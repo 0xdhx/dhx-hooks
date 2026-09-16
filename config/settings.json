@@ -154,7 +154,10 @@
     "deny": [
       "Read(./.env*)",
       "Read(~/.aws/**)",
-      "Read(~/.ssh/**)",
+      "Read(~/.ssh/id_*)",
+      "Read(~/.ssh/redacted-key-2)",
+      "Read(~/.ssh/redacted-key-4)",
+      "Read(~/.ssh/redacted-key-5)",
       "Read(//mnt/c/Users/WINUSER/.ssh/id_*)",
       "Bash(*|*taskkill*)",
       "Bash(get-shit-done-cc:*)",

@@ -4,5 +4,8 @@
     "~/.ssh/config",
     "/mnt/c/Users/WINUSER/.ssh/config"
   ],
-  "extra_key_basenames": []
+  "extra_key_basenames": [
+    "redacted-key-4",
+    "redacted-key-5"
+  ]
 }
