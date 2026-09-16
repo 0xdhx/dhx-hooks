@@ -154,7 +154,12 @@
     "deny": [
       "Read(./.env*)",
       "Read(~/.aws/**)",
-      "Read(~/.ssh/id_*)",
+      "Read(~/.ssh/id_rsa)",
+      "Read(~/.ssh/id_dsa)",
+      "Read(~/.ssh/id_ecdsa)",
+      "Read(~/.ssh/id_ecdsa_sk)",
+      "Read(~/.ssh/id_ed25519)",
+      "Read(~/.ssh/id_ed25519_sk)",
       "Read(~/.ssh/redacted-key-2)",
       "Read(~/.ssh/redacted-key-4)",
       "Read(~/.ssh/redacted-key-5)",
