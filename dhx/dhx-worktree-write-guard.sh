@@ -2,11 +2,11 @@
 # dhx-worktree-write-guard.sh — PreToolUse hook (Edit|Write|MultiEdit matcher)
 # Patterns: HP-003, HP-007, HP-009, HP-066
 #
-# Blocks Edit/Write/MultiEdit calls whose absolute file_path escapes the
-# enclosing Claude Code managed worktree when cwd is inside one. Protects
-# against the silent-write-to-main-repo class of issue anthropics/claude-code
-# #36182. Two scratch roots pass after canonicalization — /tmp and this
-# session's job dir (2026-09-25; see the "Scratch roots" block below).
+# Blocks Edit/Write/MultiEdit calls whose file_path, once symlinks are resolved,
+# escapes the enclosing Claude Code managed worktree when cwd is inside one.
+# Protects against the silent-write-to-main-repo class of issue
+# anthropics/claude-code #36182. Two scratch roots pass, also resolved — /tmp and
+# this session's job dir (2026-09-25; see the "Scratch roots" block below).
 #
 # ════════════════════════════════════════════════════════════════════════════
 # SCOPE (HP-003 reframe, 2026-04-21): fires for parent AND subagent writes.
@@ -40,9 +40,11 @@
 #     — MultiEdit tool absent from current CC 2.1.112 invocable set)
 #
 # Prior art: @yurukusa's 2026-03-30 comment on #36182 proposed a git rev-parse
-# --git-dir / --git-common-dir based detection. This implementation uses cwd
-# string-prefix matching instead — ~20× faster (3ms vs 60ms) and we only care
-# about CC-managed worktrees under .claude/worktrees/.
+# --git-dir / --git-common-dir based detection. This implementation finds the
+# worktree from the cwd string instead (no git spawn; we only care about
+# CC-managed worktrees under .claude/worktrees/), then compares CANONICAL paths —
+# the 2026-04-19 design's `realpath -m`, restored 2026-09-25 after a lexical
+# prefix let symlinks out (see "Inside the worktree" below).
 
 set -euo pipefail
 
@@ -69,15 +71,46 @@ if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 # No file_path (some tool variants pass different shapes) — let through
 [[ -n "$FILE" ]] || exit 0
 
-# Only guard absolute paths. Relative paths resolve against cwd correctly
-# by CC's path resolver — no leak vector there.
-[[ "$FILE" == /* ]] || exit 0
+# Derive worktree root: everything up through the agent-ID segment. A bash regex, greedy like the
+# `sed` it replaced (one fork fewer); on a cwd containing a newline it keeps the root, where the
+# line-oriented sed kept the tail of the second line too.
+if [[ "$CWD" =~ ^(.*\.claude/worktrees/[^/]+) ]]; then WT_ROOT=${BASH_REMATCH[1]}; else WT_ROOT=$CWD; fi
 
-# Derive worktree root: everything up through the agent-ID segment
-WT_ROOT=$(echo "$CWD" | sed -E 's|(.*\.claude/worktrees/[^/]+).*|\1|')
-
-# File inside worktree → OK
-[[ "$FILE" == "$WT_ROOT"/* ]] && exit 0
+# --- Inside the worktree → OK, decided on RESOLVED paths (2026-09-25) ---
+# The allow used to be lexical, `[[ $FILE == $WT_ROOT/* ]]`, and a symlink inside a worktree carried
+# a write wherever it pointed. Measured on CC 2.1.282 through a headless `claude -p`, this guard
+# loaded: Write and Edit via `<wt>/link/…` (link -> the repo) changed the main checkout, and an Edit
+# of a FINAL-component symlink wrote through it ([45], [46]). So both paths are canonicalized with
+# one `realpath -m` and compared ([47] keeps a link that stays inside allowed). Faster than the
+# lexical version it replaces: 4.0-4.3 vs 4.9 ms per allow (300 calls x2, 2026-09-25), because the
+# `echo | sed` above cost more than this one fork. A hard link inside the worktree is not a leak:
+# CC writes temp + rename, which breaks the link (measured the same day).
+# Input shapes. CC 2.1.282 hands hooks an absolute, lexically normalized path — `~` expanded, `..`
+# collapsed, a relative path joined to cwd (`backfillObservableInput`; hook stdin captured live
+# 2026-09-25 against raw `sub/rel.txt`, `…/sub/../dd.txt`, `~/.cache/…`). The guard does not rely
+# on it: a relative path is joined to cwd ([48]), a leading `~` is expanded ([50]), and a `..`
+# component that survives is refused outright ([49]) — seeing one means CC's normalization
+# regressed, and resolving it physically could disagree with the lexical write CC then makes
+# (`<wt>/link/../../x`, found by the pre-steer review).
+# If the worktree root, its `.claude/worktrees` or its `.claude` is itself a symlink, nothing counts
+# as inside: a root aliased onto the main checkout would otherwise admit all of it ([51]). None is
+# on this host (2026-09-25). realpath failing is a deny, never an exit. A symlink LOOP is not a
+# failure: `realpath -m` stops resolving and returns the rest as written, which may read as inside,
+# and the kernel refuses the same chain (ELOOP), so the write cannot land anywhere.
+[[ "$FILE" == "~" || "$FILE" == "~/"* ]] && FILE="$HOME${FILE:1}"
+[[ "$FILE" == /* ]] || FILE="$CWD/$FILE"
+REAL=""
+DOTDOT=0
+[[ "/$FILE/" == */../* ]] && DOTDOT=1
+WT_LINKED=0
+[[ -L "$WT_ROOT" || -L "${WT_ROOT%/*}" || -L "${WT_ROOT%/*/*}" ]] && WT_LINKED=1
+if [[ "$DOTDOT" == 0 ]]; then
+  mapfile -d '' -t RP < <(realpath -m -z -- "$WT_ROOT" "$FILE" 2>/dev/null)
+  if [[ ${#RP[@]} -eq 2 && "${RP[0]}" == /* && "${RP[1]}" == /* ]]; then
+    REAL=${RP[1]}
+    [[ "$WT_LINKED" == 0 && "$REAL" == "${RP[0]}"/* ]] && exit 0
+  fi
+fi
 
 # --- Scratch roots: /tmp and THIS session's job dir (2026-09-25, operator ruling) ---
 # 136 of this guard's 141 false denies in 90 days were worktree agents writing scratch files
@@ -170,7 +203,7 @@ resolve_job_dirs() {
   JOB_DIRS+=("$d"); LINEAGE_DIR=$d
   return 0
 }
-if REAL=$(realpath -m -- "$FILE" 2>/dev/null) && [[ "$REAL" == /* ]]; then
+if [[ "$REAL" == /* ]]; then
   SCRATCH_OK=0
   [[ "$REAL" == /tmp/* ]] && SCRATCH_OK=1
   if [[ "$SCRATCH_OK" == 0 ]]; then
@@ -203,7 +236,21 @@ JOB_SHOW="none"
 # The fallback's own result, only when it ran: `none` there means no job's recorded id is a fork
 # parent of this session (or the job dir failed a check), not that the lookup was skipped.
 [[ "$LINEAGE_TRIED" == 1 ]] && JOB_SHOW="$JOB_SHOW; fork lineage: ${LINEAGE_DIR:-none}"
-REASON="Worktree-leak guard: Edit/Write file_path escapes the worktree boundary (issue #36182). cwd=$CWD file_path=$FILE worktree=$WT_ROOT — use a worktree-rooted absolute path or a cwd-relative path. Scratch writes may go to /tmp or this session's job dir; job dir resolved from hook stdin session_id=$SID_SHOW via <config>/jobs/*/state.json (live id): $JOB_SHOW. Both are checked after resolving symlinks, and a target with a second hard link is refused."
+# The reason names what the path RESOLVED to when that differs from what was asked, and drops the
+# "use a worktree-rooted path" advice when a symlink is the reason: every spelling through the link
+# gets the same deny ([52]). The extra `realpath -s` runs on the deny path only.
+RESOLVED=""
+ADVICE="use a worktree-rooted absolute path or a cwd-relative path."
+if [[ "$DOTDOT" == 1 ]]; then
+  RESOLVED=" (contains a '..' component; CC normalizes those away before hooks run, so one arriving here is refused, not resolved)"
+elif [[ -z "$REAL" ]]; then
+  RESOLVED=" (could not be resolved)"
+elif [[ "$REAL" != "$(realpath -m -s -- "$FILE" 2>/dev/null)" ]]; then
+  RESOLVED=" (goes through a symlink and resolves to $REAL)"
+  ADVICE="the symlink leads out of the worktree, so no spelling through it is allowed; edit the real target from a session rooted in its own repo."
+fi
+[[ "$WT_LINKED" == 1 ]] && RESOLVED="$RESOLVED (the worktree root, its .claude/worktrees or its .claude is a symlink, so nothing counts as inside the worktree)"
+REASON="Worktree-leak guard: Edit/Write file_path escapes the worktree boundary (issue #36182). cwd=$CWD file_path=$FILE$RESOLVED worktree=$WT_ROOT — $ADVICE Scratch writes may go to /tmp or this session's job dir; job dir resolved from hook stdin session_id=$SID_SHOW via <config>/jobs/*/state.json (live id): $JOB_SHOW. The worktree, /tmp and the job dir are all checked after resolving symlinks, and a scratch target with a second hard link is refused."
 if DENY_JSON=$(jq -cn --arg r "$REASON" \
       '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}' 2>/dev/null) \
    && printf '%s\n' "$DENY_JSON"; then

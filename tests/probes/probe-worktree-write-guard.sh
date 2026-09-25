@@ -7,8 +7,9 @@
 #   permissionDecision:"deny" on stdout with exit 0 (D-03; fail-closed to exit 2
 #   if the emit fails) when
 #   (a) cwd is inside a Claude Code managed worktree (.claude/worktrees/),
-#   (b) tool_input.file_path is absolute, and
-#   (c) file_path is outside the enclosing worktree prefix.
+#   (b) tool_input.file_path (relative ones joined to cwd, a leading ~ expanded)
+#       is outside the enclosing worktree once symlinks are resolved, and
+#   (c) it is not a scratch root (/tmp, this session's job dir), also resolved.
 # All other paths exit 0 + silent (allow).
 #
 # Backs: docs/decisions.md 2026-04-19 worktree-write-guard row.
@@ -70,7 +71,7 @@ run "[3] cwd=worktree, file=main-repo → BLOCK" \
   '{"cwd":"/home/dhx/repos/hooks/.claude/worktrees/agent-aaa","tool_input":{"file_path":"/home/dhx/repos/hooks/dhx/x.sh"}}' \
   deny
 
-# [4] In worktree, relative file_path → allow (CC resolves against cwd)
+# [4] In worktree, relative file_path → allow (joined to cwd, which is inside)
 run "[4] cwd=worktree, file=relative → allow" \
   '{"cwd":"/home/dhx/repos/hooks/.claude/worktrees/agent-aaa","tool_input":{"file_path":"dhx/x.sh"}}' \
   allow
@@ -304,6 +305,37 @@ if [[ "$R3" == *"(live id): none; fork lineage: $REAL_LIN."* && "$R4" == *"(live
   echo "OK   [42] deny text names the fork-lineage result when the fallback ran (dir / none)"; PASS=$((PASS+1))
 else
   echo "FAIL [42] deny text does not name the fork-lineage result (R3=$R3 | R4=$R4)"; FAIL=$((FAIL+1))
+fi
+
+# --- [45]-[52]: RESOLVED in-worktree test (2026-09-25, /dhx:hooks modify, operator steer) ---
+# The allow used to be lexical. Measured on CC 2.1.282 through a headless print-mode session with the guard
+# loaded: Write and Edit via `<wt>/link/…` (link -> the repo) changed the main checkout; an Edit of a
+# final-component symlink wrote through it. Every BLOCK arm here reds against the lexical guard.
+# Fixture repo under $FIX (not /tmp), so no arm can pass on the /tmp rule.
+LR="$FIX/lr"; LW="$LR/.claude/worktrees/w1"
+mkdir -p "$LW/sub" && : > "$LR/main.txt"
+ln -s "$LR" "$LW/out"; ln -s "$LR/main.txt" "$LW/fl.txt"; ln -s sub "$LW/in"
+_lx() { jq -nc --arg c "$1" --arg f "$2" '{cwd:$c,tool_input:{file_path:$f}}'; }
+run "[45] symlinked dir inside the worktree leads to the main checkout → BLOCK" "$(_lx "$LW" "$LW/out/main.txt")" deny
+run "[46] final-component symlink onto a main-checkout file → BLOCK" "$(_lx "$LW" "$LW/fl.txt")" deny
+run "[47] symlink that stays inside the worktree → allow" "$(_lx "$LW" "$LW/in/a.txt")" allow
+run "[47b] plain in-worktree file, same fixture → allow" "$(_lx "$LW" "$LW/sub/a.txt")" allow
+run "[48] relative path through the outward symlink → BLOCK" "$(_lx "$LW" "out/main.txt")" deny
+# [49] CC collapses `..` before hooks run (stdin captured live 2026-09-25), so one arriving here means
+# that normalization regressed; refuse it rather than resolve it physically, which can disagree with
+# the lexical write CC makes (`<wt>/link/../../x` with link pointing deeper inside).
+run "[49] '..' component, even one that normalizes inside → BLOCK" "$(_lx "$LW" "$LW/sub/../a.txt")" deny
+run "[50] leading ~ expands to \$HOME, outside the worktree → BLOCK" "$(_lx "$LW" "~/x.txt")" deny
+# [51] a worktree root that is itself a symlink onto the repo would make the whole checkout "inside".
+LR2="$FIX/lr2"; mkdir -p "$LR2/.claude/worktrees"; : > "$LR2/main.txt"; ln -s "$LR2" "$LR2/.claude/worktrees/w2"
+run "[51] worktree root is a symlink onto the repo → BLOCK" "$(_lx "$LR2/.claude/worktrees/w2" "$LR2/.claude/worktrees/w2/main.txt")" deny
+# [52] the reason names the resolved target and drops the worktree-rooted-path advice for a symlink.
+R5=$(printf '%s' "$(_lx "$LW" "$LW/out/main.txt")" | "$HOOK" 2>/dev/null | jq -r '.hookSpecificOutput.permissionDecisionReason // ""' 2>/dev/null)
+REAL_LR=$(realpath -e -- "$LR")
+if [[ "$R5" == *"goes through a symlink and resolves to $REAL_LR/main.txt"* && "$R5" == *"no spelling through it is allowed"* && "$R5" != *"use a worktree-rooted absolute path"* ]]; then
+  echo "OK   [52] deny text names the symlink's real target and the right advice"; PASS=$((PASS+1))
+else
+  echo "FAIL [52] deny text does not name the symlink target (R5=$R5)"; FAIL=$((FAIL+1))
 fi
 
 echo ""
