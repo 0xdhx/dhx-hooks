@@ -190,7 +190,7 @@ run_env "CLAUDE_CONFIG_DIR=$CFG" "[25] session with no job dir (interactive) →
 
 # --- [26]-[33]: session-id ROTATION (2026-09-25 follow-up) — the job dir is found through its
 # state.json's LIVE id, not its name. A job dir is named after the BIRTH id; after /clear (or a
-# resume that mints, or some /compact continuations) hook stdin carries a NEW id and CC rewrites
+# resume that mints, or /branch) hook stdin carries a NEW id and CC rewrites
 # `resumeSessionId` to it. The name-keyed guard looked for jobs/<new 8>, found nothing and denied
 # the session its own scratch dir ([26] reds on that guard, naming the rotation; [27] reds too,
 # because the name-keyed guard kept admitting the dead birth id).

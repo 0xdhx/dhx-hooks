@@ -62,7 +62,7 @@
 #      mode that would get it disabled within a day.
 #   4. born without SessionStart, channel live (2026-09-24) -> no birth stamp, no beat, but
 #      plugin prompt records -> SILENT. CC fires NO SessionStart, in either channel, for a
-#      fork's id, a continuation-mint on /exit-resume, or some /compact continuations. Keying
+#      fork's id or a continuation-mint on resume (/compact keeps the id; HP-015). Keying
 #      on the beat alone false-alarmed on every one of them: 7 of 7 warnings on this host up
 #      to 2026-09-24 were false (5 this shape; 2 from 2fd26c1c's QW_CELL early exit, which
 #      skipped the beat for 22 minutes). Zero genuine catches.
