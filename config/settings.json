@@ -165,7 +165,6 @@
       "Read(~/.ssh/redacted-key-5)",
       "Read(//mnt/c/Users/WINUSER/.ssh/id_ed25519)",
       "Read(//mnt/c/Users/WINUSER/.ssh/redacted-key-3)",
-      "Bash(*|*taskkill*)",
       "Bash(get-shit-done-cc:*)",
       "Bash(*npm i*get-shit-done*)",
       "Bash(*npx*get-shit-done*)",
