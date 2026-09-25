@@ -95,14 +95,27 @@ WT_ROOT=$(echo "$CWD" | sed -E 's|(.*\.claude/worktrees/[^/]+).*|\1|')
 #   - the job dir is the one whose state.json names hook STDIN's session_id as the job's LIVE id,
 #     `(.resumeSessionId // .sessionId)` — never $CLAUDE_JOB_DIR, which is settable to anything
 #     including the main checkout ([18]). NOT the dir NAME: a job dir is named after the BIRTH id
-#     (`jobs/<first 8 of sessionId>`), and STDIN carries the LIVE id, which moves on /clear, on a
-#     resume that mints a new id, and on some /compact continuations. 85 of 193 job dirs on this
-#     host had rotated away from their name (2026-09-25, `resumeSessionId != sessionId` over
-#     ~/.ccs/instances/*/jobs/*/state.json), and the name-keyed version false-denied every one
-#     of them ([26]). CC 2.1.282 keeps the field current in two places: the /clear path rewrites
-#     it immediately, and the per-turn state classifier rewrites it with the current id on every
-#     classified turn (HP-066). Live id only, not "either id": the birth id after a rotation is a
-#     dead conversation, and admitting it would outlive the job's own addressing ([27]).
+#     (`jobs/<first 8 of sessionId>`), and STDIN carries the LIVE id, which moves on /clear, on
+#     /branch and rewind, on an in-session /resume, and on a resume that mints a new id (never on
+#     /compact in 2.1.282). 85 of 193 job dirs on this host had rotated away from their name
+#     (2026-09-25, `resumeSessionId != sessionId` over ~/.ccs/instances/*/jobs/*/state.json), and
+#     the name-keyed version false-denied every one of them ([26]). CC 2.1.282 rewrites the field
+#     at once only on /clear; /branch, rewind and /resume switch the id without touching it, and
+#     the per-turn state classifier records it later — on the turn's first assistant message, or
+#     only at turn end while the job is `blocked` (HP-066). Live id only, not "either id": the
+#     birth id after a rotation is a dead conversation, and admitting it would outlive the job's
+#     own addressing ([27]).
+#   - FORK-LINEAGE fallback, for the window before the classifier records a /branch or rewind
+#     (captured 2026-09-25: the next Write was denied; the latest rotation of 45 of 88 rotated job
+#     dirs here was a fork). Only when no state.json names the stdin id: the job dir named by
+#     $CLAUDE_JOB_DIR is admitted iff it is a direct child of <config>/jobs with a regular
+#     state.json AND that state.json's live id appears as a `forkedFrom` parent in the session's
+#     OWN transcript (stdin transcript_path, canonical, directly under <config>/projects/<slug>/,
+#     named <stdin id>.jsonl). Neither input admits alone: the variable is settable ([18]), and a
+#     lineage names a conversation, not a job — a branch of another job's conversation stays
+#     denied ([36]); a nested `claude` that inherited the variable has no such parent ([35]).
+#     Fixed-string search, no ordering assumption: a branch of a branch carries its grandparent's
+#     marker first (7 of 35 fork transcripts here carry two parents) ([34]).
 #     Hardening: session_id must be a full UUID; state.json must be a regular file, not a
 #     symlink ([29]); an id found only in another field (fork parents, intent text) does not
 #     count — grep -F prefilters, jq decides ([28]); the dir must canonicalize to a DIRECT child
@@ -115,6 +128,8 @@ SESSION_ID=$(jq -r '.session_id // ""' <<<"$INPUT" 2>/dev/null || true)
 # 59 state files, measured 2026-09-25).
 JOB_DIRS=()
 JOBS_RESOLVED=0
+LINEAGE_TRIED=0
+LINEAGE_DIR=""
 resolve_job_dirs() {
   [[ "$JOBS_RESOLVED" == 1 ]] && return 0
   JOBS_RESOLVED=1
@@ -129,6 +144,24 @@ resolve_job_dirs() {
       JOB_DIRS+=("$d")
     fi
   done < <(grep -l -Z -F -- "$SESSION_ID" "$cfg_jobs"/*/state.json 2>/dev/null)
+  [[ ${#JOB_DIRS[@]} -eq 0 && -n "${CLAUDE_JOB_DIR:-}" ]] || return 0
+  # Fork-lineage fallback (see the block comment above). Every step fails toward "no dir".
+  LINEAGE_TRIED=1
+  local live tp tpr projects rel
+  d=$(realpath -e -- "$CLAUDE_JOB_DIR" 2>/dev/null) || return 0
+  [[ "$d" == "$cfg_jobs"/* && "${d#"$cfg_jobs"/}" != */* ]] || return 0
+  state="$d/state.json"
+  [[ -f "$state" && ! -L "$state" ]] || return 0
+  live=$(jq -r '(.resumeSessionId // .sessionId) // ""' "$state" 2>/dev/null) || return 0
+  [[ "$live" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 0
+  tp=$(jq -r '.transcript_path // ""' <<<"$INPUT" 2>/dev/null) || return 0
+  [[ -n "$tp" ]] || return 0
+  projects=$(realpath -e -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" 2>/dev/null) || return 0
+  tpr=$(realpath -e -- "$tp" 2>/dev/null) || return 0
+  rel=${tpr#"$projects"/}
+  [[ "$tpr" == "$projects"/* && "$rel" == */"$SESSION_ID.jsonl" && "${rel%/*}" != */* && -f "$tpr" ]] || return 0
+  grep -q -F -- "\"forkedFrom\":{\"sessionId\":\"$live\"" "$tpr" 2>/dev/null || return 0
+  JOB_DIRS+=("$d"); LINEAGE_DIR=$d
   return 0
 }
 if REAL=$(realpath -m -- "$FILE" 2>/dev/null) && [[ "$REAL" == /* ]]; then
@@ -160,7 +193,10 @@ fi
 resolve_job_dirs
 if [[ "$SESSION_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then SID_SHOW="${SESSION_ID:0:8}"; else SID_SHOW="none"; fi
 JOB_SHOW="none"
-[[ ${#JOB_DIRS[@]} -gt 0 ]] && JOB_SHOW="${JOB_DIRS[*]}"
+[[ ${#JOB_DIRS[@]} -gt 0 && -z "$LINEAGE_DIR" ]] && JOB_SHOW="${JOB_DIRS[*]}"
+# The fallback's own result, only when it ran: `none` there means no job's recorded id is a fork
+# parent of this session (or the job dir failed a check), not that the lookup was skipped.
+[[ "$LINEAGE_TRIED" == 1 ]] && JOB_SHOW="$JOB_SHOW; fork lineage: ${LINEAGE_DIR:-none}"
 REASON="Worktree-leak guard: Edit/Write file_path escapes the worktree boundary (issue #36182). cwd=$CWD file_path=$FILE worktree=$WT_ROOT — use a worktree-rooted absolute path or a cwd-relative path. Scratch writes may go to /tmp or this session's job dir; job dir resolved from hook stdin session_id=$SID_SHOW via <config>/jobs/*/state.json (live id): $JOB_SHOW. Both are checked after resolving symlinks, and a target with a second hard link is refused."
 if DENY_JSON=$(jq -cn --arg r "$REASON" \
       '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}' 2>/dev/null) \

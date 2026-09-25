@@ -234,6 +234,62 @@ else
   echo "FAIL [33] deny text does not name the resolution (R1=$R1 | R2=$R2)"; FAIL=$((FAIL+1))
 fi
 
+# --- [34]-[42]: FORK-LINEAGE fallback (2026-09-25, /dhx:hooks modify, operator steer) — the window
+# after /branch or rewind, before CC's state classifier records the new id: stdin carries the new
+# id S, state.json still names the old one L. Captured live: the next Write was denied, and on a
+# `blocked` job the whole next turn was (HP-066). Admitted iff $CLAUDE_JOB_DIR is a direct child of
+# <config>/jobs with a regular state.json AND its live id L is a `forkedFrom` parent in S's OWN
+# transcript. The projects root is a symlink, as on this host (CCS shared root).
+mkdir -p "$FIX/shared-projects/-wt-slug" "$CFG/jobs/10101010/tmp" "$CFG/jobs/20202020/tmp" "$CFG/jobs/30303030/tmp"
+ln -s "$FIX/shared-projects" "$CFG/projects"
+LIN_L='10101010-0000-4000-8000-000000000000'; LIN_S='5e5e5e5e-0000-4000-8000-000000000000'
+OTH_L='20202020-0000-4000-8000-000000000000'; GP='6a6a6a6a-0000-4000-8000-000000000000'
+_state "$CFG/jobs/10101010" "$LIN_L" "$LIN_L"
+_state "$CFG/jobs/20202020" "$OTH_L" "$OTH_L"
+TR="$FIX/shared-projects/-wt-slug/$LIN_S.jsonl"
+_fork() { printf '{"type":"user","sessionId":"%s","forkedFrom":{"sessionId":"%s","messageUuid":"m"}}\n' "$LIN_S" "$1"; }
+{ printf '{"type":"attachment","sessionId":"%s","forkedFrom":null}\n' "$LIN_S"; _fork "$GP"; _fork "$LIN_L"; } > "$TR"
+_pl() { jq -nc --arg c "$WT" --arg f "$1" --arg s "$2" --arg t "$3" '{session_id:$s,transcript_path:$t,cwd:$c,tool_input:{file_path:$f}}'; }
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[34] /branch before the classifier: job's live id is a fork parent (grandparent marker first) → allow" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$LIN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl")" allow
+NEST_S='7c7c7c7c-0000-4000-8000-000000000000'
+printf '{"type":"user","sessionId":"%s","forkedFrom":null}\n' "$NEST_S" > "$FIX/shared-projects/-wt-slug/$NEST_S.jsonl"
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[35] inherited CLAUDE_JOB_DIR, no fork lineage (nested claude) → BLOCK" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$NEST_S" "$CFG/projects/-wt-slug/$NEST_S.jsonl")" deny
+X_S='8d8d8d8d-0000-4000-8000-000000000000'
+printf '{"type":"user","sessionId":"%s","forkedFrom":{"sessionId":"%s","messageUuid":"m"}}\n' "$X_S" "$OTH_L" > "$FIX/shared-projects/-wt-slug/$X_S.jsonl"
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[36] fork parent is ANOTHER job's live id → its dir BLOCK (lineage names a conversation, not a job)" \
+  "$(_pl "$CFG/jobs/20202020/tmp/x.txt" "$X_S" "$CFG/projects/-wt-slug/$X_S.jsonl")" deny
+_state "$FIX/outside" "$LIN_L" "$LIN_L"
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$FIX/outside" "[37] CLAUDE_JOB_DIR outside <config>/jobs, lineage valid → BLOCK" \
+  "$(_pl "$FIX/outside/x.txt" "$LIN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl")" deny
+OWN_S='9e9e9e9e-0000-4000-8000-000000000000'
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[38] transcript_path names ANOTHER session's transcript → BLOCK" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$OWN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl")" deny
+cp "$TR" "$TFIX/$OWN_S.jsonl"; ln -s "$TFIX/$OWN_S.jsonl" "$FIX/shared-projects/-wt-slug/$OWN_S.jsonl"
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[39] transcript symlinked in from outside <config>/projects → BLOCK" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$OWN_S" "$CFG/projects/-wt-slug/$OWN_S.jsonl")" deny
+mv "$CFG/jobs/30303030" "$FIX/j3"; mkdir -p "$CFG/jobs/30303030/tmp"; _state "$FIX/j3" "$LIN_L" "$LIN_L"
+ln -s "$FIX/j3/state.json" "$CFG/jobs/30303030/state.json"
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/30303030" "[40] job dir's state.json is a symlink → BLOCK" \
+  "$(_pl "$CFG/jobs/30303030/tmp/x.txt" "$LIN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl")" deny
+mkdir -p "$CFG/jobs/40404040/tmp"; printf '{"sessionId":"","resumeSessionId":""}' > "$CFG/jobs/40404040/state.json"
+E_S='4f4f4f4f-0000-4000-8000-000000000000'
+printf '{"type":"user","sessionId":"%s","forkedFrom":{"sessionId":"","messageUuid":"m"}}\n' "$E_S" > "$FIX/shared-projects/-wt-slug/$E_S.jsonl"
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/40404040" "[41] empty live id vs an empty forkedFrom parent → BLOCK (full UUID required)" \
+  "$(_pl "$CFG/jobs/40404040/tmp/x.txt" "$E_S" "$CFG/projects/-wt-slug/$E_S.jsonl")" deny
+# [42] a deny after the fallback ran names ITS result, so a `none` here reads as "no job's recorded
+# id is a fork parent", not as a lookup that was skipped. The live-id clause keeps its old shape.
+_deny_env() { printf '%s' "$2" | env "CLAUDE_CONFIG_DIR=$CFG" "CLAUDE_JOB_DIR=$1" "$HOOK" 2>/dev/null | jq -r '.hookSpecificOutput.permissionDecisionReason // ""' 2>/dev/null; }
+REAL_LIN=$(realpath -e -- "$CFG/jobs/10101010")
+R3=$(_deny_env "$CFG/jobs/10101010" "$(_pl "/home/dhx/repos/hooks/dhx/x.sh" "$LIN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl")")
+R4=$(_deny_env "$CFG/jobs/10101010" "$(_pl "/home/dhx/repos/hooks/dhx/x.sh" "$NEST_S" "$CFG/projects/-wt-slug/$NEST_S.jsonl")")
+if [[ "$R3" == *"(live id): none; fork lineage: $REAL_LIN."* && "$R4" == *"(live id): none; fork lineage: none."* && "$R3$R4" != *'CLAUDE_JOB_DIR'* ]]; then
+  echo "OK   [42] deny text names the fork-lineage result when the fallback ran (dir / none)"; PASS=$((PASS+1))
+else
+  echo "FAIL [42] deny text does not name the fork-lineage result (R3=$R3 | R4=$R4)"; FAIL=$((FAIL+1))
+fi
+
 echo ""
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
