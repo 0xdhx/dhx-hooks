@@ -17,6 +17,10 @@
 #      generated yet).
 #   5. hooks_wiring="BROKEN:1" when a dhx symlink exists but resolves to the
 #      wrong target (e.g., a moved/renamed file).
+#   6. The script path is the command's FIRST token: args, redirections and a
+#      `|| true` wrapper after it are ignored (quoted and unquoted forms), and
+#      they do not mask a genuinely missing symlink. A shape the parser does not
+#      handle (env prefix, other interpreter) is COUNTED, never silently passed.
 #
 # Fixture isolation: every case uses a fake $HOME under TMPDIR plus three env-
 # var overrides (DHX_HOOKS_MANIFEST, DHX_HOOKS_REPO_ROOT, DHX_HOOKS_INSTALL_DIR)
@@ -214,6 +218,51 @@ build_node_interpreter() {
     "node \"$hooks_dir/something.js\""
 }
 run_case "node-interpreter-parses" build_node_interpreter "ok"
+
+# ---------- Case I: quoted path followed by args + wrapper ----------
+# The 2026-09-25 PreCompact/PostCompact registration shape. Healthy symlink → ok.
+build_quoted_with_args() {
+  local home="$1" repo="$2" manifest="$3" hooks_dir="$4"
+  touch "$repo/modal.sh"
+  ln -s "$repo/modal.sh" "$hooks_dir/modal.sh"
+  write_manifest "$manifest" \
+    "bash \"$hooks_dir/modal.sh\" pre 2>/dev/null || true" \
+    "bash \"$hooks_dir/modal.sh\" post 2>/dev/null || true"
+}
+run_case "quoted-path-with-args" build_quoted_with_args "ok"
+
+# ---------- Case J: args must not mask a missing symlink ----------
+build_quoted_args_missing() {
+  local home="$1" repo="$2" manifest="$3" hooks_dir="$4"
+  touch "$repo/modal.sh"
+  write_manifest "$manifest" \
+    "bash \"$hooks_dir/modal.sh\" pre 2>/dev/null || true"
+}
+run_case "quoted-args-missing-symlink" build_quoted_args_missing "BROKEN:1"
+
+# ---------- Case K: unquoted path followed by args ----------
+build_unquoted_with_args() {
+  local home="$1" repo="$2" manifest="$3" hooks_dir="$4"
+  touch "$repo/plain.sh"
+  ln -s "$repo/plain.sh" "$hooks_dir/plain.sh"
+  write_manifest "$manifest" \
+    "bash $hooks_dir/plain.sh check"
+}
+run_case "unquoted-path-with-args" build_unquoted_with_args "ok"
+
+# ---------- Case L: an UNHANDLED shape is counted, never silently passed ----------
+# The parser knows `bash`/`node` + a `$HOME`-anchored or absolute path. A shape outside that
+# (env prefix, other interpreter, ${HOME}/~ spelling) must read BROKEN — loud — so a future entry
+# in such a shape is investigated, not missed. Widening the parser is a separate change (hooks
+# backlog brief 2026-09-25-hooks-wiring-canary-parse-class).
+build_unhandled_shape() {
+  local home="$1" repo="$2" manifest="$3" hooks_dir="$4"
+  touch "$repo/envp.sh"
+  ln -s "$repo/envp.sh" "$hooks_dir/envp.sh"
+  write_manifest "$manifest" \
+    "FOO=1 bash \"$hooks_dir/envp.sh\""
+}
+run_case "unhandled-shape-counted" build_unhandled_shape "BROKEN:1"
 
 echo ""
 echo "PASS: $PASS  FAIL: $FAIL"

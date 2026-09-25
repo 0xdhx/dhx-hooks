@@ -342,7 +342,9 @@ fi
 # clobber; this canary catches the symlink-side drift.
 #
 # For each command line in the manifest:
-#   1. Strip interpreter (bash|node) and quotes; expand $HOME and ${CLAUDE_PLUGIN_ROOT}.
+#   1. Strip interpreter (bash|node), take the script path as the FIRST token (a quoted path runs to
+#      its closing quote, an unquoted one to the first space — so trailing args / redirections /
+#      `|| true` wrappers are not part of it); expand $HOME and ${CLAUDE_PLUGIN_ROOT}.
 #   2. Verify the target path exists on disk (script-missing → broken).
 #   3. If readlink-resolved path is under the dhx repo root, verify the
 #      basename is symlinked under ~/.claude/hooks/ AND the symlink resolves
@@ -378,9 +380,15 @@ if [[ -f "$manifest" ]]; then
     # Strip leading interpreter + space (`bash ` or `node `).
     path="${cmdline#bash }"
     path="${path#node }"
-    # Strip surrounding double-quotes.
-    path="${path#\"}"
-    path="${path%\"}"
+    # The script path is the FIRST token. Stripping only a trailing quote treated everything after the
+    # interpreter as the path, so an entry with args (`bash "<p>" pre 2>/dev/null || true`, 2026-09-25)
+    # tested `<p>" pre 2>/dev/null || true` and read BROKEN on a correctly symlinked script.
+    if [[ "$path" == \"* ]]; then
+      path="${path#\"}"
+      path="${path%%\"*}"
+    else
+      path="${path%% *}"
+    fi
     # Expand env vars. Use sed for ${CLAUDE_PLUGIN_ROOT} because bash's `//`
     # substitution misinterprets the literal `${...}` as a nested expansion;
     # ${HOME} is fine since `$HOME` (no braces) escapes cleanly.
