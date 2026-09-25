@@ -114,8 +114,9 @@ WT_ROOT=$(echo "$CWD" | sed -E 's|(.*\.claude/worktrees/[^/]+).*|\1|')
 #     named <stdin id>.jsonl). Neither input admits alone: the variable is settable ([18]), and a
 #     lineage names a conversation, not a job — a branch of another job's conversation stays
 #     denied ([36]); a nested `claude` that inherited the variable has no such parent ([35]).
-#     Fixed-string search, no ordering assumption: a branch of a branch carries its grandparent's
-#     marker first (7 of 35 fork transcripts here carry two parents) ([34]).
+#     Any record's own `forkedFrom` counts, no ordering assumption: a branch of a branch carries
+#     its grandparent's marker first (7 of 35 fork transcripts here carry two parents) ([34]); the
+#     same bytes nested inside a record do not ([43]).
 #     Hardening: session_id must be a full UUID; state.json must be a regular file, not a
 #     symlink ([29]); an id found only in another field (fork parents, intent text) does not
 #     count — grep -F prefilters, jq decides ([28]); the dir must canonicalize to a DIRECT child
@@ -160,7 +161,12 @@ resolve_job_dirs() {
   tpr=$(realpath -e -- "$tp" 2>/dev/null) || return 0
   rel=${tpr#"$projects"/}
   [[ "$tpr" == "$projects"/* && "$rel" == */"$SESSION_ID.jsonl" && "${rel%/*}" != */* && -f "$tpr" ]] || return 0
-  grep -q -F -- "\"forkedFrom\":{\"sessionId\":\"$live\"" "$tpr" 2>/dev/null || return 0
+  # The match must be a RECORD's own top-level `forkedFrom`, not the same bytes nested inside one
+  # (a tool result can carry a structured object that says anything) ([43]). grep -F only narrows
+  # the lines jq has to parse; jq decides. Process substitution, not a pipe: under pipefail, grep's
+  # SIGPIPE when jq's `any` stops early would turn every hit into a failure.
+  jq -n -e --arg l "$live" 'any(inputs; (.forkedFrom | objects | .sessionId) == $l)' \
+    < <(grep -F -- "\"forkedFrom\":{\"sessionId\":\"$live\"" "$tpr" 2>/dev/null) >/dev/null 2>&1 || return 0
   JOB_DIRS+=("$d"); LINEAGE_DIR=$d
   return 0
 }

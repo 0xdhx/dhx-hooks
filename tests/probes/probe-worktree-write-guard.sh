@@ -234,7 +234,7 @@ else
   echo "FAIL [33] deny text does not name the resolution (R1=$R1 | R2=$R2)"; FAIL=$((FAIL+1))
 fi
 
-# --- [34]-[42]: FORK-LINEAGE fallback (2026-09-25, /dhx:hooks modify, operator steer) — the window
+# --- [34]-[44]: FORK-LINEAGE fallback (2026-09-25, /dhx:hooks modify, operator steer) — the window
 # after /branch or rewind, before CC's state classifier records the new id: stdin carries the new
 # id S, state.json still names the old one L. Captured live: the next Write was denied, and on a
 # `blocked` job the whole next turn was (HP-066). Admitted iff $CLAUDE_JOB_DIR is a direct child of
@@ -278,6 +278,22 @@ E_S='4f4f4f4f-0000-4000-8000-000000000000'
 printf '{"type":"user","sessionId":"%s","forkedFrom":{"sessionId":"","messageUuid":"m"}}\n' "$E_S" > "$FIX/shared-projects/-wt-slug/$E_S.jsonl"
 run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/40404040" "[41] empty live id vs an empty forkedFrom parent → BLOCK (full UUID required)" \
   "$(_pl "$CFG/jobs/40404040/tmp/x.txt" "$E_S" "$CFG/projects/-wt-slug/$E_S.jsonl")" deny
+# [43] the lineage must be a RECORD's own top-level `forkedFrom`. A tool result can carry a
+# structured object, so the same bytes nested inside a record — whose own forkedFrom is null —
+# must not admit (found by the close-gate review, 2026-09-25: a raw fixed-string grep matched it).
+NEST2_S='3a3a3a3a-0000-4000-8000-000000000000'
+printf '{"type":"user","sessionId":"%s","forkedFrom":null,"toolUseResult":{"data":{"forkedFrom":{"sessionId":"%s","messageUuid":"m"}}}}\n' "$NEST2_S" "$LIN_L" > "$FIX/shared-projects/-wt-slug/$NEST2_S.jsonl"
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[43] forkedFrom nested inside a record, not the record's own → BLOCK" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$NEST2_S" "$CFG/projects/-wt-slug/$NEST2_S.jsonl")" deny
+# [44] a hit in a LARGE transcript still admits. The check reads grep's output from a process
+# substitution: piped instead, jq's `any` exits at the first hit, grep takes SIGPIPE, and pipefail
+# turns the hit into a failure — measured 5/5 denies at 1,000 lines (360 KB) with the pipe form.
+# 2,000 lines keeps grep writing well past the 64 KB pipe buffer; awk builds it in milliseconds.
+BIG_S='2b2b2b2b-0000-4000-8000-000000000000'
+awk -v s="$BIG_S" -v l="$LIN_L" 'BEGIN{p=sprintf("%0200d",0); for(i=0;i<2000;i++) printf "{\"type\":\"user\",\"sessionId\":\"%s\",\"forkedFrom\":{\"sessionId\":\"%s\",\"messageUuid\":\"%d\"},\"pad\":\"%s\"}\n", s, l, i, p}' \
+  > "$FIX/shared-projects/-wt-slug/$BIG_S.jsonl"
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[44] lineage hit in a 2,000-line transcript → allow (no SIGPIPE false deny)" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$BIG_S" "$CFG/projects/-wt-slug/$BIG_S.jsonl")" allow
 # [42] a deny after the fallback ran names ITS result, so a `none` here reads as "no job's recorded
 # id is a fork parent", not as a lookup that was skipped. The live-id clause keeps its old shape.
 _deny_env() { printf '%s' "$2" | env "CLAUDE_CONFIG_DIR=$CFG" "CLAUDE_JOB_DIR=$1" "$HOOK" 2>/dev/null | jq -r '.hookSpecificOutput.permissionDecisionReason // ""' 2>/dev/null; }
