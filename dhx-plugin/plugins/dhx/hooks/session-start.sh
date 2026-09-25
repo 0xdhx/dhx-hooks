@@ -35,7 +35,7 @@ fi
 _SCH_HB_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start"
 # printf '%s', never echo — echo appends a newline, the hasher hashes it, and this digest
 # would then never equal the Node side's for the same session.
-# Digest chain: sha256sum, then shasum -a 256 (macOS) — the dhx/poll-guard.sh SESSION_HASH
+# Digest chain: sha256sum, then shasum -a 256 (macOS) — the dhx/dhx-poll-guard.sh SESSION_HASH
 # precedent. Inlined (no sourced lib) so this file stays a single self-contained unit. Both
 # the SESSION key and the EVENT key go through it; neither tool present -> empty -> the
 # guarded beat block below skips, fail-open, exactly as an empty key always did.

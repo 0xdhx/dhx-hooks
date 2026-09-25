@@ -1,5 +1,5 @@
 #!/bin/bash
-# poll-guard: PreToolUse hook for Claude Code Read tool
+# dhx-poll-guard: PreToolUse hook for Claude Code Read tool
 # Patterns: HP-007, HP-028
 # Rate-limits reads of background task output files to prevent busy-polling.
 # Division of labour on PreToolUse:Read — this hook is FREQUENCY rate-limiting,

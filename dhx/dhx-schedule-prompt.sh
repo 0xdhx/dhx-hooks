@@ -62,7 +62,7 @@ export DHX_SCHEDULE_CACHE_DIR="$CACHE_DIR"
 # hashes it, and the two legs would then silently disagree forever. This shim computes no
 # session key of its own (the renderer derives that in Node from --session-id), so the event
 # digest is its only chain consumer.
-# Digest chain: sha256sum, then shasum -a 256 (macOS) — the dhx/poll-guard.sh SESSION_HASH
+# Digest chain: sha256sum, then shasum -a 256 (macOS) — the dhx/dhx-poll-guard.sh SESSION_HASH
 # precedent. Inlined (no sourced lib) so this file stays a single self-contained unit. Neither
 # tool present -> empty, and the renderer records the pre-forwarding floor, as before.
 _dhx_digest16() {

@@ -508,7 +508,7 @@ fi
 
 # B9-B11 — DIGEST-TOOL PORTABILITY (cross-repo brief 2026-08-23 "schedule digest tool policy").
 # Policy: every computing site runs ONE chain, `sha256sum` then `shasum -a 256`, for BOTH the
-# session key and the event key (the dhx/poll-guard.sh SESSION_HASH precedent). Before this,
+# session key and the event key (the dhx/dhx-poll-guard.sh SESSION_HASH precedent). Before this,
 # a shasum-only host (macOS) produced NO reference beat at all — the guarded block was skipped
 # on an empty session key — while the renderer still wrote its own beat, so health reported
 # MISSING-REFERENCE and FAILed. Driven with a PATH that holds every tool EXCEPT sha256sum.

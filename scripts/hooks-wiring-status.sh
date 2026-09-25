@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Patterns: HP-017
+# scripts/hooks-wiring-status.sh — name what `hooks_wiring: BROKEN:N` counted. Read-only.
+#
+# Prints the rows of scripts/lib/hooks-wiring.sh `hw_classify` — the SAME predicate
+# dhx/dhx-health-check.sh counts — for the live manifest and install dir:
+#     <cause>\t<link>\t<source>\t<command>
+# Causes and the naming contract are documented in the lib header. MISSING_LINK / WRONG_TARGET /
+# REAL_FILE are actionable; SCRIPT_MISSING / UNPARSED are report-only (no trustworthy source).
+#
+# Consumer: `/dhx:sym repair` (skills repo, dhx/sym/references/sym-repair.md steps 2j + 6m) runs
+# this LIVE rather than reading the SessionStart cache, and dispatches by absolute path behind a
+# [ -x ] guard. Also the operator's answer to "which two?" when the statusline says BROKEN:2.
+#
+# Rows are printed de-duplicated per (cause, link): the manifest can run one script from two
+# commands (the compaction hook's pre/post), which health.json counts twice but repair fixes once.
+# So the row count here can be LOWER than the N in BROKEN:N — never higher.
+#
+# Exit: 0 = nothing broken (no output) · 1 = rows printed · 2 = the classifier lib is missing
+# (the same condition dhx-health-check.sh reports as LIB_MISSING) or jq is absent.
+# The same three env overrides as the health check isolate fixtures:
+#   DHX_HOOKS_MANIFEST, DHX_HOOKS_REPO_ROOT, DHX_HOOKS_INSTALL_DIR; plus DHX_HOOKS_WIRING_LIB.
+
+set -uo pipefail
+
+HERE="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
+manifest_default="/home/dhx/repos/hooks/dhx-plugin/plugins/dhx/hooks/hooks.json"
+manifest="${DHX_HOOKS_MANIFEST:-$manifest_default}"
+dhx_repo_root="${DHX_HOOKS_REPO_ROOT:-/home/dhx/repos/hooks/dhx}"
+hooks_dir="${DHX_HOOKS_INSTALL_DIR:-$HOME/.claude/hooks}"
+hw_lib="${DHX_HOOKS_WIRING_LIB:-$HERE/lib/hooks-wiring.sh}"
+
+command -v jq >/dev/null 2>&1 || { echo "hooks-wiring-status: jq not found" >&2; exit 2; }
+if [[ ! -r "$hw_lib" ]] || ! source "$hw_lib" || ! declare -F hw_classify >/dev/null; then
+  echo "hooks-wiring-status: classifier lib unavailable at $hw_lib" >&2
+  exit 2
+fi
+
+rows=$(hw_classify "$manifest" "$(dirname "$(dirname "$manifest_default")")" "$dhx_repo_root" "$hooks_dir" \
+  | awk -F'\t' '!seen[$1 FS ($2 == "-" ? $4 : $2)]++')   # UNPARSED has no link: key it on its command
+[[ -z "$rows" ]] && exit 0
+printf '%s\n' "$rows"
+exit 1

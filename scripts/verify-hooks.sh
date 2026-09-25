@@ -3,7 +3,8 @@
 #
 # Confirms each dhx/*.{sh,js} source file has at least one symlink in
 # ~/.claude/hooks/ pointing to it. Name-agnostic: resolves symlinks by
-# target, so dhx/poll-guard.sh symlinked as dhx-poll-guard.sh still matches.
+# target, so a source symlinked under a different link name still matches (none does since the
+# 2026-09-25 naming contract — scripts/lib/hooks-wiring.sh; the check stays name-agnostic anyway).
 # Reports:
 #   - OK      source is wired (shows the link name)
 #   - MISS    source exists, no symlink points to it — suggests ln -s
