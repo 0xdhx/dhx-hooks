@@ -328,6 +328,26 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-compact-summary-instructions.sh\" pre 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-compact-summary-instructions.sh\" post 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }

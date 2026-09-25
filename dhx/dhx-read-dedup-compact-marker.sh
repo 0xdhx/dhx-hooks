@@ -11,19 +11,19 @@
 #
 # HOW: PreCompact fires before `/compact` truncates context (HP-022, plugin-manifest-registered). This
 # hook appends one {ts,trigger} marker to the per-session compaction log in the read-dedup STATE dir.
-# `trigger` (manual|auto) is captured BUT defensively defaulted to "unknown" — HP-022 only verified
-# PreCompact firing on MANUAL /compact; whether it fires on AUTO compaction is unconfirmed for this
-# host's CC. Capturing the trigger lets the check-in SEE its own reliability: if 7 days of long sessions
-# log zero `auto` markers, that is the signal PreCompact-on-auto is unreliable → fall back to the
-# transcript-join / gap_reads proxy. We do not bet the measurement window on an unverified signal.
+# `trigger` (manual|auto) is captured and defensively defaulted to "unknown". HP-022 originally verified
+# PreCompact firing on MANUAL /compact only; AUTO was confirmed 2026-09-25 (HP-067, 3/3 auto compactions,
+# and this hook's own log held 13 `auto` markers that day), so an `auto` marker is a trusted signal;
+# a stretch of long sessions with none now means no auto compaction happened, not a missed fire.
 #
 # CONTRACT (cross-process INVARIANT with dhx-read-dedup.sh): both derive the marker path identically —
 #   ${DHX_READ_DEDUP_STATE_DIR:-~/.cache/dhx}/read-dedup/compaction/<session_id>.jsonl
 # and both honor DHX_READ_DEDUP_STATE_DIR for fixture injection. probe-read-dedup.sh V-COMPACT-* asserts
 # the writer here lands a marker the reader there consumes for `compaction_since_prior`.
 #
-# LOG-ONLY: no stdout (PreCompact is advisory-only — see docs/hook-dev-guide.md; a `hookSpecificOutput`
-# payload would fail validation anyway). Always exit 0; a marker-write failure must never break /compact.
+# LOG-ONLY: no stdout, and it MUST stay that way — a PreCompact hook's plain stdout is appended to the
+# compaction summariser prompt as instructions (HP-067; a `hookSpecificOutput` payload has no channel here).
+# Always exit 0: an exit 2 BLOCKS the compaction, and a marker-write failure must never break /compact.
 #
 # Fires: PreCompact (matcher-less). Registered in dhx-plugin/plugins/dhx/hooks/hooks.json — needs a
 # session restart / /reload-plugins to take effect (HP-022 registration timing; manifest is NOT hot-

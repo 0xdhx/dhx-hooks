@@ -417,6 +417,14 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 _dhx_child key-coverage bash /home/dhx/.claude/hooks/dhx-key-coverage-audit.sh < /dev/null
 # Phase 14 (DETECT-01): warn when cross-repo PRIMARY is off main.
 printf '%s' "$INPUT" | _dhx_child off-main-detector bash /home/dhx/.claude/hooks/dhx-off-main-detector.sh
+# Compaction-instruction sentinel check (2026-09-25, HP-067). The PreCompact half of
+# dhx-compact-summary-instructions.sh asks the summariser for a sentinel line and its PostCompact
+# half logs whether each summary carried it; this reads that log. It exists because the channel
+# is undocumented, so a CC upgrade can make the instruction inert with nothing failing. One
+# stdout line, only when the last five summaries all lack the sentinel, once per newest failing
+# record; filesystem-only (< /dev/null), exits 0 always. Probe:
+# tests/probes/probe-compact-summary-instructions.sh. See docs/decisions.md 2026-09-25 D1 row.
+_dhx_child compact-instructions-check bash /home/dhx/.claude/hooks/dhx-compact-summary-instructions.sh check < /dev/null
 
 # Last: the slow-child median surface over the samples every _dhx_child above just wrote.
 _dhx_child_slow_check

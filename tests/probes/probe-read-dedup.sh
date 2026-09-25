@@ -295,7 +295,7 @@ MARKER="/home/dhx/repos/hooks/dhx/dhx-read-dedup-compact-marker.sh"
 SBX_CM="$SBX/cmark"; mkdir -p "$SBX_CM/cache"
 runCM(){ DHX_READ_DEDUP_STATE_DIR="$SBX_CM/cache" bash "$MARKER"; }
 OUT=$(printf '{"session_id":"sidcm","trigger":"manual","hook_event_name":"PreCompact"}' | runCM); RC=$?
-chk "V-COMPACT-MARKER stdout-empty (log-only)" "${OUT:-<empty>}" "<empty>"
+chk "V-COMPACT-MARKER stdout-empty (PreCompact stdout = summariser instructions, HP-067)" "${OUT:-<empty>}" "<empty>"
 chk "V-COMPACT-MARKER exit-0" "$RC" "0"
 CM_FILE="$SBX_CM/cache/read-dedup/compaction/sidcm.jsonl"
 chk "V-COMPACT-MARKER trigger recorded" "$(tail -1 "$CM_FILE" 2>/dev/null | jq -r '.trigger')" "manual"

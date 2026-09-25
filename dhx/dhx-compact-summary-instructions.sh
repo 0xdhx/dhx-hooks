@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# dhx-compact-summary-instructions.sh — a standing instruction to the compaction summariser, plus
+# the sentinel that proves it still arrives.
+# Patterns: HP-022, HP-023, HP-067
+#
+# WHY. The 2026-09-25 compaction-fidelity study (cross-repo
+# docs/research/2026-09-25-compaction-fidelity-corpus-study.md) found the losses that cost
+# anything after a compaction are operational specifics — exact flags, a script path, a file
+# schema, a resolved config value — and a rare summary that cites the `<analysis>` block CC
+# deletes before the summary is used. A PreCompact hook's plain stdout is appended to the
+# summariser prompt as "Additional Instructions: <stdout>" (HP-067 — UNDOCUMENTED, observed on
+# 2.1.282), so one line here reaches the summariser on every main-session compaction, manual and
+# auto, at zero per-turn context cost. Subagent compactions drop it (bundle, `Bue`). Decision:
+# D1 of that study, operator-ruled 2026-09-25 (docs/decisions.md 2026-09-25 row).
+#
+# MODES (one file so the sentinel is spelled once — INVARIANT: `pre` asks for exactly the
+# SENTINEL that `post` looks for; probe-compact-summary-instructions.sh asserts both):
+#   pre    PreCompact.  Prints the instruction. stdout IS the deliverable.
+#   post   PostCompact. Reads `compact_summary` from stdin (PostCompact carries the finished
+#          summary; SessionStart:compact fires BEFORE the summary row is written, HP-067) and
+#          appends {ts,trigger,sentinel} to the log. Silent.
+#   check  session-start.sh dispatcher child. If the last CHECK_N records all lack the sentinel,
+#          prints ONE warning line (session context), once per newest failing record. Five in a
+#          row, not one: subagent compactions never carry the sentinel and their hook payloads
+#          carry no agent identity (anthropics/claude-code#91910), so a single miss is noise.
+#
+# EXIT: 0 on every path. An exit 2 from a PreCompact hook BLOCKS the compaction (HP-067), so the
+# registration also wraps it `2>/dev/null || true`; a failure here must only ever cost the
+# instruction, never the compaction.
+#
+# Opt-outs — `pre` prints nothing when either is set, so a measurement's compactions are not perturbed
+# by text it did not declare:
+#   QW_CELL=1                a measured quota cell (qw-call.sh).
+#   DHX_COMPACT_INSTR_OFF=1  anything that studies UNINSTRUCTED summaries — a repro of the "summary cites
+#                            the stripped analysis block" defect (this instruction suppresses exactly that),
+#                            a compaction-fidelity baseline, the live observer's negative leg.
+#
+# State: ${DHX_COMPACT_INSTR_STATE_DIR:-~/.cache/dhx/compact-instructions}/{log.jsonl,warned}.
+# Machine-wide on purpose: every CCS lane loads the same plugin, so a lane-local view would only
+# delay the signal. Trimmed to the last 200 records once it passes 400.
+
+set -uo pipefail
+
+SENTINEL='[dhx:precompact-v1]'
+CHECK_N=5
+STATE_DIR="${DHX_COMPACT_INSTR_STATE_DIR:-$HOME/.cache/dhx/compact-instructions}"
+LOG="$STATE_DIR/log.jsonl"
+WARNED="$STATE_DIR/warned"
+
+mode="${1:-}"
+
+case "$mode" in
+  pre)
+    cat >/dev/null 2>&1 || true
+    [ "${QW_CELL:-}" = "1" ] && exit 0
+    [ "${DHX_COMPACT_INSTR_OFF:-}" = "1" ] && exit 0
+    printf '%s\n' \
+      "Keep the exact commands, flags, file paths, schemas and config values the current step depends on verbatim in the summary." \
+      "Never refer to the analysis block: it is deleted before the summary is used, so copy anything you need from it into the summary." \
+      "End the summary with the line ${SENTINEL} on its own."
+    ;;
+  post)
+    input=$(cat 2>/dev/null) || input=""
+    command -v jq >/dev/null 2>&1 || exit 0
+    mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
+    rec=$(printf '%s' "$input" | jq -c --arg s "$SENTINEL" --argjson ts "$(date +%s)" '
+      {ts:$ts, trigger:(.trigger // "unknown"),
+       sentinel:((.compact_summary // "") | type == "string" and contains($s)),
+       has_summary:((.compact_summary // "") | type == "string" and length > 0)}' 2>/dev/null) || exit 0
+    [ -n "$rec" ] || exit 0
+    printf '%s\n' "$rec" >> "$LOG" 2>/dev/null || exit 0
+    lines=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+    if [ "${lines:-0}" -gt 400 ]; then
+      tmp="$LOG.tmp.$$"
+      tail -n 200 "$LOG" > "$tmp" 2>/dev/null && mv -f "$tmp" "$LOG" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    fi
+    ;;
+  check)
+    command -v jq >/dev/null 2>&1 || exit 0
+    [ -r "$LOG" ] || exit 0
+    last=$(tail -n "$CHECK_N" "$LOG" 2>/dev/null) || exit 0
+    n=$(printf '%s\n' "$last" | jq -s 'length' 2>/dev/null) || exit 0
+    [ "${n:-0}" -ge "$CHECK_N" ] || exit 0
+    hits=$(printf '%s\n' "$last" | jq -s 'map(select(.sentinel == true)) | length' 2>/dev/null) || exit 0
+    [ "$hits" = "0" ] || exit 0
+    newest=$(printf '%s\n' "$last" | tail -n 1 | jq -r '.ts' 2>/dev/null) || exit 0
+    [ "$(cat "$WARNED" 2>/dev/null)" = "$newest" ] && exit 0
+    printf '⚠ compaction summaries: the last %s lack %s — PreCompact stdout may no longer reach the summariser (CC upgrade?). Re-verify with: bash /home/dhx/repos/hooks/.inactive/probe-precompact-stdout-instructions.sh (hooks HP-067)\n' "$CHECK_N" "$SENTINEL"
+    printf '%s' "$newest" > "$WARNED" 2>/dev/null || true
+    ;;
+  *) : ;;
+esac
+exit 0
