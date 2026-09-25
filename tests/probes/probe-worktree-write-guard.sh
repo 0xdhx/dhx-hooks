@@ -151,6 +151,14 @@ _state "$CFG/jobs/ffff0000" 'ffff0000-0000-4000-8000-000000000000' 'ffff0000-000
 ln -s /home/dhx/repos/hooks "$TFIX/main-alias"
 printf 'x' > "$TFIX/linked"; ln "$TFIX/linked" "$TFIX/linked2"
 printf '#!/bin/sh\nexit 1\n' > "$FIX/fakebin/realpath"; chmod +x "$FIX/fakebin/realpath"
+# Setup is load-bearing, so a failed fixture is a FAIL, never a quiet pass: with TFIX empty, [19]'s
+# path becomes /main-alias/… and [21]'s /linked, and both deny for the wrong reason (outside /tmp).
+# Found by the close review 2026-09-25, whose sandbox mounts /tmp read-only: the probe printed 53/0.
+if ! [[ -n "$FIX" && -n "$TFIX" && -L "$TFIX/main-alias" && "$(stat -c %h -- "$TFIX/linked" 2>/dev/null)" == 2 \
+        && -x "$FIX/fakebin/realpath" && -f "$CFG/jobs/abcd1234/state.json" ]]; then
+  echo "FAIL fixture setup: FIX='$FIX' TFIX='$TFIX' — the scratch fixtures did not build, so the arms below would not test what they name"
+  exit 1
+fi
 _p() { jq -nc --arg c "$WT" --arg f "$1" --arg s "${2-}" \
   'if $s == "" then {cwd:$c,tool_input:{file_path:$f}} else {session_id:$s,cwd:$c,tool_input:{file_path:$f}} end'; }
 run_env() { # $1 env assignment(s) as one string, then run's args
@@ -315,6 +323,8 @@ fi
 LR="$FIX/lr"; LW="$LR/.claude/worktrees/w1"
 mkdir -p "$LW/sub" && : > "$LR/main.txt"
 ln -s "$LR" "$LW/out"; ln -s "$LR/main.txt" "$LW/fl.txt"; ln -s sub "$LW/in"
+[[ -L "$LW/out" && -L "$LW/fl.txt" && -L "$LW/in" && -f "$LR/main.txt" ]] \
+  || { echo "FAIL fixture setup for [45]-[52]: symlinks under $LW did not build"; exit 1; }
 _lx() { jq -nc --arg c "$1" --arg f "$2" '{cwd:$c,tool_input:{file_path:$f}}'; }
 run "[45] symlinked dir inside the worktree leads to the main checkout → BLOCK" "$(_lx "$LW" "$LW/out/main.txt")" deny
 run "[46] final-component symlink onto a main-checkout file → BLOCK" "$(_lx "$LW" "$LW/fl.txt")" deny
@@ -328,6 +338,7 @@ run "[49] '..' component, even one that normalizes inside → BLOCK" "$(_lx "$LW
 run "[50] leading ~ expands to \$HOME, outside the worktree → BLOCK" "$(_lx "$LW" "~/x.txt")" deny
 # [51] a worktree root that is itself a symlink onto the repo would make the whole checkout "inside".
 LR2="$FIX/lr2"; mkdir -p "$LR2/.claude/worktrees"; : > "$LR2/main.txt"; ln -s "$LR2" "$LR2/.claude/worktrees/w2"
+[[ -L "$LR2/.claude/worktrees/w2" ]] || { echo "FAIL fixture setup for [51]: $LR2/.claude/worktrees/w2 did not build"; exit 1; }
 run "[51] worktree root is a symlink onto the repo → BLOCK" "$(_lx "$LR2/.claude/worktrees/w2" "$LR2/.claude/worktrees/w2/main.txt")" deny
 # [52] the reason names the resolved target and drops the worktree-rooted-path advice for a symlink.
 R5=$(printf '%s' "$(_lx "$LW" "$LW/out/main.txt")" | "$HOOK" 2>/dev/null | jq -r '.hookSpecificOutput.permissionDecisionReason // ""' 2>/dev/null)
