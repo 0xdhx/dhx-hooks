@@ -188,10 +188,12 @@ missing=0
 # would be counted either way) would collapse "real dir standing in" and "link to the wrong
 # place" into one indistinguishable state, and the diagnose snippet names them separately.
 #
-# KNOWN GAP, filed not fixed: `/dhx:sym repair` cannot currently fix what this branch
-# counts. Its per-path audit (cmd_check) prints `symlink` for a decoy-pointing link, so
-# repair never collects the item — though cmd_link repoints one correctly when asked.
-# Brief: ~/repos/skills/.planning/backlog/2026-09-15-sym-audit-check-is-destination-blind.md
+# RECOVERY: `/dhx:sym repair` clears every cause this branch counts. Its collector is skills
+# `dhx-sym.sh repair-profile-links`, which classifies each item with `check <lane>/<item>
+# ~/.claude/<item>` — `wrong-target` for a decoy-pointing link, decided by the same realpath
+# comparison as this loop and as its link primitive — and repoints it. Proven by the skills
+# round trip tests/probe-sym-repair-roundtrip-missing-symlinks.sh, which plants all four causes
+# and asks THIS hook for the count (skills 2026-09-25).
 for item in gsd-core hooks gsd-file-manifest.json gsd-local-patches dhx-tools; do
   p="$config_dir_real/$item"
   expected_real="$(readlink -f "$claude_home_real/$item" 2>/dev/null || echo "$claude_home_real/$item")"

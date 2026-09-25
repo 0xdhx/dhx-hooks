@@ -41,11 +41,10 @@
 #       deleted `-e`. Measured, not reasoned — the first draft of this probe asserted the
 #       branch-order claim on [4]'s fixture and a mutation run showed it blind.
 #
-# WHAT THIS PROBE DOES NOT COVER, said plainly: `/dhx:sym repair` cannot fix what case [2]
-# counts. The skills-repo per-path audit (cmd_check) reports a decoy-pointing link as a
-# healthy `symlink`, so repair never collects the item. Filed as
-# ~/repos/skills/.planning/backlog/2026-09-15-sym-audit-check-is-destination-blind.md;
-# the manual relink in docs/troubleshooting.md is the working recovery meanwhile.
+# WHAT THIS PROBE DOES NOT COVER: whether `/dhx:sym repair` clears what case [2] counts. That
+# is the skills repo's round trip, ~/repos/skills/tests/probe-sym-repair-roundtrip-missing-symlinks.sh:
+# it plants a decoy-pointing link (plus the other three causes), runs the shipped repair block,
+# and asks this hook for the count before and after.
 #
 # Backs docs/decisions.md 2026-09-15 symlink-destination-check row.
 # Run: bash tests/probes/probe-symlink-target-check.sh
