@@ -44,6 +44,7 @@ if [[ ! -f "$HEALTH_CHECK" ]]; then
 fi
 
 TMPDIR_BASE=$(mktemp -d)
+[[ -n "$TMPDIR_BASE" && -d "$TMPDIR_BASE" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — every case's fake HOME would be /home-<case>"; exit 1; }
 trap 'rm -rf "$TMPDIR_BASE"' EXIT
 
 PASS=0
@@ -192,6 +193,11 @@ build_target_mismatch() {
   mkdir -p "$decoy_dir"
   touch "$decoy_dir/real-target.sh"
   ln -s "$decoy_dir/real-target.sh" "$hooks_dir/real-target.sh"
+  # The link must exist AND resolve to a real decoy: a missing link is itself BROKEN:1, so
+  # this case would pass without testing a mismatch at all (2026-09-25 fixture-setup sweep).
+  [[ -L "$hooks_dir/real-target.sh" && -f "$decoy_dir/real-target.sh" \
+     && "$(readlink -f "$hooks_dir/real-target.sh")" == "$(readlink -f "$decoy_dir/real-target.sh")" ]] \
+    || { echo "FAIL fixture setup: symlink-target-mismatch link $hooks_dir/real-target.sh -> decoy did not build"; exit 1; }
   write_manifest "$manifest" \
     "bash \"$hooks_dir/real-target.sh\""
 }
@@ -259,6 +265,10 @@ build_unhandled_shape() {
   local home="$1" repo="$2" manifest="$3" hooks_dir="$4"
   touch "$repo/envp.sh"
   ln -s "$repo/envp.sh" "$hooks_dir/envp.sh"
+  # A correct, resolving link: BROKEN:1 must come from the unhandled SHAPE, not from a
+  # missing link (2026-09-25 fixture-setup sweep).
+  [[ -L "$hooks_dir/envp.sh" && "$(readlink -f "$hooks_dir/envp.sh")" == "$(readlink -f "$repo/envp.sh")" && -f "$repo/envp.sh" ]] \
+    || { echo "FAIL fixture setup: unhandled-shape link $hooks_dir/envp.sh -> repo did not build"; exit 1; }
   write_manifest "$manifest" \
     "FOO=1 bash \"$hooks_dir/envp.sh\""
 }

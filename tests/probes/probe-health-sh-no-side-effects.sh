@@ -34,6 +34,9 @@ snapshot() {
 }
 
 TMPDIR=$(mktemp -d)
+# With TMPDIR empty, HOME="" below and both "mutates nothing" checks compare two empty
+# snapshots of "" (2026-09-25 fixture-setup sweep). Refuse instead.
+[[ -n "$TMPDIR" && -d "$TMPDIR" ]] || { echo "FAIL fixture setup: mktemp -d failed — refusing to run health.sh with HOME=''"; exit 1; }
 trap 'rm -rf "$TMPDIR"' EXIT
 
 # Build minimal fake HOME with sub-dirs that health.sh might touch
@@ -83,6 +86,9 @@ if [[ ! -x "$REPO/scripts/health.sh" ]]; then
 fi
 
 SNAP_BEFORE=$(snapshot "$TMPDIR")
+# The snapshot must see the fixture, or the equality checks below compare nothing to nothing.
+grep -q '/.ccs/shared/settings.json$' <<<"$SNAP_BEFORE" \
+  || { echo "FAIL fixture setup: the fake HOME snapshot does not contain its own settings.json — nothing to compare"; exit 1; }
 
 HOME="$TMPDIR" CLAUDE_CONFIG_DIR="$TMPDIR/.claude" PATH="$TMPDIR/bin:$PATH" \
   DHX_HEALTH_REPO_ROOT="$TMPDIR/fakerepo" \

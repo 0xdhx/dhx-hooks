@@ -143,19 +143,24 @@ function check(name, actual, expected, extraInfo) {
 // ---------------------------------------------------------------------------
 {
   const root = path.join(tmpDir, 's5');
+  // One ACTIVE item, so the same tree READABLE scores 1 and a 0 below can only come from the
+  // unreadable branch. Until 2026-09-25 the dir was empty (pressure 0 either way) and a chmod
+  // that failed or did not bite was recorded as a PASS (fixture-setup sweep).
+  makeSkillTree(root, 'unreadable-skill', { 'active-item': 'active' });
   const actionDir = path.join(root, 'reports', 'skills', 'unreadable-skill', 'actionable');
-  fs.mkdirSync(actionDir, { recursive: true });
-  // Make actionable/ unreadable
+  check('unreadable actionable/ control: the same tree READABLE counts 1', countSkillPressure(root).pressure, 1);
+  let unreadable = false;
   try {
     fs.chmodSync(actionDir, 0o000);
-    const { pressure } = countSkillPressure(root);
-    check('unreadable actionable/ dir → fail-silent, pressure 0', pressure, 0);
-    fs.chmodSync(actionDir, 0o755); // restore for cleanup
-  } catch {
-    // On some systems chmod may not prevent root access; treat as pass (fail-silent holds)
-    fs.chmodSync(actionDir, 0o755);
-    check('unreadable actionable/ dir → fail-silent, pressure 0', 0, 0, '(chmod skipped on this platform)');
+    try { fs.readdirSync(actionDir); } catch { unreadable = true; }
+  } catch { /* chmod itself failed: unreadable stays false */ }
+  if (unreadable) {
+    check('unreadable actionable/ dir → fail-silent, pressure 0', countSkillPressure(root).pressure, 0);
+  } else {
+    // Not a pass: the fail-silent branch was never reached (root, or mode bits ignored here).
+    console.log('SKIP  unreadable actionable/ dir → fail-silent: chmod 000 did not make it unreadable on this host, so the branch was not exercised');
   }
+  try { fs.chmodSync(actionDir, 0o755); } catch { /* cleanup best-effort */ }
 }
 
 // ---------------------------------------------------------------------------

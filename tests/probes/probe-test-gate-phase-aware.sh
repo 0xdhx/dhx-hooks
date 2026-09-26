@@ -31,6 +31,7 @@ set -u
 
 HOOK="/home/dhx/repos/hooks/dhx/dhx-test-gate.sh"
 TMP=$(mktemp -d /tmp/probe-test-gate-phase-aware.XXXXXX)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d under /tmp failed (read-only /tmp?) — refusing to build the projects in the real repo"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 # Shared schema-shape helper for advisory-only event output (Stop,
@@ -48,13 +49,18 @@ HOOK_EXIT=0
 # Helpers
 # ----------------------------------------------------------------------------
 
-# setup_project NAME — fresh project with pyproject.toml, .pytest_cache, a stub
+# setup_project <out-var> NAME — fresh project with pyproject.toml, .pytest_cache, a stub
 # python that records argv (so we can detect whether the runner was invoked),
-# and an initialized git repo with a baseline commit.
+# and an initialized git repo with a baseline commit; sets <out-var> to its path.
+# OUT-VAR, never `X=$(setup_project …)`: a builder run inside $( ) is a subshell, so its setup
+# gate's `exit 1` would stop only the subshell, the caller would carry on with an empty path
+# into `git -C ""` (= the real repo), and `TMPS+=` would be discarded (the sandbox leaked).
+# 2026-09-25 fixture-setup brief.
 setup_project() {
-  local name="$1"
+  local _out="$1" name="$2"
   local proj="$TMP/$name"
-  mkdir -p "$proj/.claude/hooks/logs" "$proj/.venv/bin" "$proj/.pytest_cache"
+  mkdir -p "$proj/.claude/hooks/logs" "$proj/.venv/bin" "$proj/.pytest_cache" \
+    || { echo "FAIL fixture setup: cannot create project $proj"; exit 1; }
   cat > "$proj/pyproject.toml" <<'EOF'
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -71,15 +77,16 @@ exit 0
 EOF
   chmod +x "$proj/.venv/bin/python"
   (
-    cd "$proj"
+    cd "$proj" || exit 1
     git init -q
+    [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] || exit 1
     git config user.email "probe@example"
     git config user.name "probe"
     echo "baseline" > README
     git add README
     git -c commit.gpgsign=false commit -qm "chore: baseline"
-  )
-  echo "$proj"
+  ) || { echo "FAIL fixture setup: project $proj did not build as its own git repo — refusing to go on"; exit 1; }
+  printf -v "$_out" '%s' "$proj"
 }
 
 # write_state PROJ STATUS_LINE — write .planning/STATE.md frontmatter.
@@ -101,7 +108,8 @@ write_plan() {
   mkdir -p "$proj/.planning/phases/$phase"
   printf '%s\n' "$body" > "$proj/.planning/phases/$phase/${plan}-PLAN.md"
   (
-    cd "$proj"
+    cd "$proj" || exit 1
+    [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] || exit 1
     git add ".planning/phases/$phase/${plan}-PLAN.md"
     git -c commit.gpgsign=false commit -qm "$subject"
   )
@@ -220,7 +228,7 @@ must_haves:
 # Scenario 1 — All three conditions hold → skip with structured stdout.
 # ----------------------------------------------------------------------------
 clear_state
-PROJ=$(setup_project s1)
+setup_project PROJ s1
 write_state "$PROJ" "status: executing"
 write_plan "$PROJ" "31.1-test-drive" "01-red" "$PLAN_BODY_RED"
 set_source_flag "s1"
@@ -237,7 +245,7 @@ assert_log_contains "$PROJ" "Phase-aware skip:" "[1] log records skip branch"
 # Scenario 2 — STATE.md absent → no skip; runner runs normally.
 # ----------------------------------------------------------------------------
 clear_state
-PROJ=$(setup_project s2)
+setup_project PROJ s2
 write_plan "$PROJ" "07-some-phase" "01-plan" "$PLAN_BODY_RED"
 set_source_flag "s2"
 run_hook "$PROJ" "s2"
@@ -249,7 +257,7 @@ assert_runner_invoked "$PROJ" "[2] runner was invoked"
 # Scenario 3 — STATE.md status:complete → no skip eval (only `executing` triggers).
 # ----------------------------------------------------------------------------
 clear_state
-PROJ=$(setup_project s3)
+setup_project PROJ s3
 write_state "$PROJ" "status: complete"
 write_plan "$PROJ" "07-some-phase" "01-plan" "$PLAN_BODY_RED"
 set_source_flag "s3"
@@ -262,7 +270,7 @@ assert_runner_invoked "$PROJ" "[3] runner was invoked"
 # Scenario 4 — Mid-execute but PLAN.md lacks RED markers → no skip.
 # ----------------------------------------------------------------------------
 clear_state
-PROJ=$(setup_project s4)
+setup_project PROJ s4
 write_state "$PROJ" "status: executing"
 write_plan "$PROJ" "08-no-red-phase" "01-plan" "$PLAN_BODY_NO_RED"
 set_source_flag "s4"
@@ -276,7 +284,7 @@ assert_runner_invoked "$PROJ" "[4] runner was invoked"
 # (the GREEN flip just landed; user wants the gate to run and verify it).
 # ----------------------------------------------------------------------------
 clear_state
-PROJ=$(setup_project s5)
+setup_project PROJ s5
 write_state "$PROJ" "status: executing"
 write_plan "$PROJ" "31.1-test-drive" "01-red" "$PLAN_BODY_RED" "feat(green): flip RED → GREEN"
 set_source_flag "s5"
@@ -290,7 +298,7 @@ assert_log_contains "$PROJ" "Phase-aware: HEAD subject names GREEN/flip" "[5] lo
 # Scenario 6 — Mid-execute but no PLAN.md reachable from HEAD → no skip.
 # ----------------------------------------------------------------------------
 clear_state
-PROJ=$(setup_project s6)
+setup_project PROJ s6
 write_state "$PROJ" "status: executing"
 # No write_plan call — there are no PLAN.md files at all.
 set_source_flag "s6"
@@ -304,7 +312,7 @@ assert_runner_invoked "$PROJ" "[6] runner was invoked"
 # git commands fail → empty PLAN_FILES → no skip → gate runs.
 # ----------------------------------------------------------------------------
 clear_state
-PROJ=$(setup_project s7)
+setup_project PROJ s7
 write_state "$PROJ" "status: executing"
 rm -rf "$PROJ/.git"
 set_source_flag "s7"
@@ -318,7 +326,7 @@ assert_runner_invoked "$PROJ" "[7] runner was invoked"
 # `.planning/phases/12-some-phase/02-followup-PLAN.md` → phase=`12-some-phase`.
 # ----------------------------------------------------------------------------
 clear_state
-PROJ=$(setup_project s8)
+setup_project PROJ s8
 write_state "$PROJ" "status: executing"
 write_plan "$PROJ" "12-some-phase" "02-followup" "$PLAN_BODY_RED"
 set_source_flag "s8"

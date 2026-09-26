@@ -45,6 +45,44 @@ Both were confirmed by replacing the producer with `/bin/true`: of twenty-one as
 - **A sentinel like `ABSENT` is a value, not an error.** Any helper that substitutes one for a missing file has made its callers' equality checks vacuous by default; guard at each call site, or return a distinguishable rc.
 - **Negative controls are the test of the test.** An assertion that stays green when the surface it covers is broken is decoration. Run each new assertion against a deliberately broken subject and record which one reddened — that recording is the artifact, and it has caught an assertion authored so that both sides read the same value and it passed its own control.
 
+## Fixture setup is load-bearing — gate it, and build it in the parent shell
+
+Probes run `set -uo pipefail` **without** `-e` (D-25: they count past a failing assertion), so a
+failed setup step does not stop them. `t=$(mktemp -d)` failing leaves `t` empty; `cd ""` returns 0
+and stays put; `git -C ""` means the current directory. The pre-commit tier runs probes from the repo
+root, so an unchecked fixture writes into the **real repo**.
+
+**Failure mode** (swept and reproduced 2026-09-25 on dirty `git clone --shared` clones under `bwrap`;
+never fired on the live repos). With `/tmp` read-only or the per-lane `TMPDIR` gone, 12 probes committed
+peer work on `main` under a probe identity, wrote `user.email` into the repo's local git config, or ran
+a real `npm install` in it; 9 more passed a check for the wrong reason (an absent link counted like a
+repointed one, two empty snapshots compared equal). `docs/decisions.md` 2026-09-25, "Probe fixture
+setup is gated".
+
+**Rule:**
+
+- **Gate every temp-dir assignment right after it**, the `d865fff5` shape:
+  `t=$(mktemp -d)` then `[[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: …"; exit 1; }`,
+  or guard the line itself: `t=$(mktemp -d) || exit 1`. A staged lint enforces this on added lines
+  (`verify-hook-patterns.sh`, `lint_probe_mktemp_gates`).
+- **Before any `git config` / `add` / `commit` in a scratch repo, prove it is its own toplevel:**
+  `[[ "$(git -C "$t" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$t" && pwd -P)" ]]`.
+- **A function that builds a fixture sets an out-var; it is never called as `X=$(fn)`.**
+  `sandbox T` with `printf -v "$1" '%s' "$t"` inside. Inside `$( )` the builder is a subshell: its
+  gate's `exit 1` stops only the subshell, the caller carries on with an empty `X`, a FAIL line echoed
+  there is captured into `X` rather than shown, and `TMPS+=("$t")` is discarded, so the sandbox also
+  leaks (60 leaked dirs from one run of 20 probes, measured 2026-09-25). Name the builder's own locals
+  so they cannot shadow the caller's variable (`local _fx`, not `local t`, when callers pass `t`).
+  The lint cannot see this shape; `probe-fixture-setup-gates.sh` catches it at runtime.
+- **Prove the fixture has the shape the arm names**, not just that its directory exists: the link
+  resolves where the arm says, the tool is absent from the PATH that claims to lack it, the file the
+  control needs is really there. Where a fixture cannot be made (root ignores `chmod 000`), record SKIP,
+  never PASS.
+
+`scripts/run-probes.sh` also refuses to start the tier when `mktemp -d` fails under `$TMPDIR` or under a
+literal `/tmp` template. That covers the tier as a whole; the per-probe gates cover a probe run by hand
+and a root that fails after the preflight.
+
 ## A guard has two layers, and either can be a spelling
 
 The section above says run a negative control. This one is the gap *past* it: on **2026-09-17 three
@@ -313,6 +351,7 @@ A probe is a **version-gated behavior probe** when it asserts a *per-CC-version*
 |-------|-------|-----|
 | `probe-cc-stderr-classifier-net.sh` | decisions.md 2026-09-18 stderr-classifier-input row + § "A classifier's INPUT is a surface too" (fail-closed net: every file that can reach a CC binary carries exactly one `# CC-STDERR*` tag; § 5 crosses the live settings' permission rules against the classifier regexes harvested from the tree) | `bash tests/probes/probe-cc-stderr-classifier-net.sh` |
 | `probe-empirical-arm-oracle.sh` | decisions.md 2026-09-19 "the D-01 arm needs credentials" row (the arm's verdict oracle in `lib/empirical-arm-classify.sh`: REFUTE needs ≥1 Stop-dispatch line; the credential gate; § 4 is the pre-fix rule as negative control) + the 2026-09-24 re-stamp-only-on-a-verdict-change row (§ 11: `arm_restamp_owed`, the `write-result` guard through the `CC_D01_RESULT_ARTIFACT` seam, the arm's Step 9) | `bash tests/probes/probe-empirical-arm-oracle.sh` |
+| `probe-fixture-setup-gates.sh` | decisions.md 2026-09-25 "Probe fixture setup is gated" row + § "Fixture setup is load-bearing" (runs the 12 SAFE_FOR_LIVE: yes hazard probes from a dirty scratch clone with setup forced to fail — missing `TMPDIR`, and read-only `/` under bwrap — and requires each to stop at a named gate and leave the clone byte-identical) | `bash tests/probes/probe-fixture-setup-gates.sh` |
 | `probe-settings-hash.js` | decisions.md 2026-04-16 drift settings_hash row | `node tests/probes/probe-settings-hash.js` |
 | `probe-migration.js` | same row (graceful schema migration) | `node tests/probes/probe-migration.js` |
 | `probe-plugin-keys.sh` | decisions.md 2026-04-16 plugin-keys row (direct jq-check + sym-health.json fast-path) | `bash tests/probes/probe-plugin-keys.sh` |

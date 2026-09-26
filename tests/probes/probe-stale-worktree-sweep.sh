@@ -39,8 +39,24 @@ if [[ ! -x "$HOOK" ]]; then
 fi
 
 TMP=$(mktemp -d -t probe-stale-wt-sweep-XXXXXX)
+# Setup is load-bearing: every scenario below `cd`s into "$TMP/<x>" and runs a bare
+# `git init`/`git commit`. With TMP empty the cd target is "/<x>", the mkdir fails, the `&&`
+# skips the cd, and the commits land on whatever cwd the probe started in — the repo root
+# under the pre-commit tier (12 empty commits and 12 branches on main, reproduced 2026-09-25).
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d -t failed (TMPDIR='${TMPDIR-}') — refusing to run git in the current directory"; exit 1; }
 cleanup() { rm -rf "$TMP" 2>/dev/null; }
 trap cleanup EXIT
+
+# _enter <dir> — create a scenario root and cd into it, or stop the probe. Runs in the parent
+# shell, so the exit is real and the cd persists.
+_enter() {
+  mkdir -p "$1" && cd "$1" || { echo "FAIL fixture setup: cannot create/enter scenario root $1"; exit 1; }
+}
+# _own_repo — after `git init`: the scenario root must be its own toplevel before any commit.
+_own_repo() {
+  [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] \
+    || { echo "FAIL fixture setup: $(pwd) is not its own git toplevel — refusing to commit"; exit 1; }
+}
 
 PASSED=0
 FAILED=0
@@ -71,25 +87,43 @@ _assert_not() {
   fi
 }
 
+# _assert_empty <name> <actual> — exact emptiness. Never `_assert <name> "" …`: an empty
+# expected substring is contained in every string, so that form cannot fail. A1, B1, F1 and G1
+# used it until 2026-09-25 (A1 named by the fixture-setup sweep; B1/F1/G1 same shape).
+_assert_empty() {
+  local name="$1" actual="$2"
+  if [[ -z "$actual" ]]; then
+    echo "OK   $name"
+    PASSED=$((PASSED + 1))
+  else
+    echo "FAIL $name"
+    echo "     expected: no output"
+    echo "     actual: $actual"
+    FAILED=$((FAILED + 1))
+  fi
+}
+
 # ------------------------------------------------------------------
 # Scenario A: repo with no worktrees → silent exit 0
 # ------------------------------------------------------------------
 REPO_A="$TMP/a"
-mkdir -p "$REPO_A" && cd "$REPO_A"
+_enter "$REPO_A"
 git init -q -b main
+_own_repo
 git commit -q --allow-empty -m "initial"
 
 OUT=$(echo "{\"cwd\":\"$REPO_A\"}" | bash "$HOOK" 2>&1)
 RC=$?
-_assert "A1: no worktrees exits silently" "" "$OUT"
+_assert_empty "A1: no worktrees exits silently" "$OUT"
 _assert "A1: no worktrees exits 0" "0" "$RC"
 
 # ------------------------------------------------------------------
 # Scenario B: locked worktree, alive PID → silent skip (respect lock)
 # ------------------------------------------------------------------
 REPO_B="$TMP/b"
-mkdir -p "$REPO_B" && cd "$REPO_B"
+_enter "$REPO_B"
 git init -q -b main
+_own_repo
 git commit -q --allow-empty -m "initial"
 
 WT_B="$REPO_B/.claude/worktrees/wt-live"
@@ -99,7 +133,7 @@ git worktree add -q -b wt-live-branch "$WT_B"
 echo "claude agent wt-live (pid $$)" > "$REPO_B/.git/worktrees/wt-live/locked"
 
 OUT=$(echo "{\"cwd\":\"$REPO_B\"}" | bash "$HOOK" 2>&1)
-_assert "B1: alive-PID locked worktree: silent" "" "$OUT"
+_assert_empty "B1: alive-PID locked worktree: silent" "$OUT"
 # Verify worktree still exists
 if [[ -d "$WT_B" ]]; then
   echo "OK   B2: alive-PID worktree preserved on disk"; PASSED=$((PASSED + 1))
@@ -111,8 +145,9 @@ fi
 # Scenario C: locked worktree, dead PID, dirty tree → skip with reason
 # ------------------------------------------------------------------
 REPO_C="$TMP/c"
-mkdir -p "$REPO_C" && cd "$REPO_C"
+_enter "$REPO_C"
 git init -q -b main
+_own_repo
 git commit -q --allow-empty -m "initial"
 
 WT_C="$REPO_C/.claude/worktrees/wt-dirty"
@@ -144,8 +179,9 @@ fi
 # so the false zero went uncaught. New assertions pin the TRUE count.
 # ------------------------------------------------------------------
 REPO_D="$TMP/d"
-mkdir -p "$REPO_D" && cd "$REPO_D"
+_enter "$REPO_D"
 git init -q -b main
+_own_repo
 git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "initial"
 
 WT_D="$REPO_D/.claude/worktrees/wt-unmerged"
@@ -174,8 +210,9 @@ fi
 # Scenario E: locked, dead PID, clean tree, merged base → SWEEP
 # ------------------------------------------------------------------
 REPO_E="$TMP/e"
-mkdir -p "$REPO_E" && cd "$REPO_E"
+_enter "$REPO_E"
 git init -q -b main
+_own_repo
 git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "initial"
 
 WT_E="$REPO_E/.claude/worktrees/wt-stale"
@@ -198,8 +235,9 @@ fi
 # Scenario F: non-locked worktree → ignored (not swept, not warned)
 # ------------------------------------------------------------------
 REPO_F="$TMP/f"
-mkdir -p "$REPO_F" && cd "$REPO_F"
+_enter "$REPO_F"
 git init -q -b main
+_own_repo
 git commit -q --allow-empty -m "initial"
 
 WT_F="$REPO_F/.claude/worktrees/wt-unlocked"
@@ -208,7 +246,7 @@ git worktree add -q -b wt-unlocked-branch "$WT_F"
 # Explicitly NO locked file
 
 OUT=$(echo "{\"cwd\":\"$REPO_F\"}" | bash "$HOOK" 2>&1)
-_assert "F1: unlocked worktree produces no output" "" "$OUT"
+_assert_empty "F1: unlocked worktree produces no output" "$OUT"
 if [[ -d "$WT_F" ]]; then
   echo "OK   F2: unlocked worktree preserved"; PASSED=$((PASSED + 1))
 else
@@ -220,8 +258,9 @@ fi
 # ------------------------------------------------------------------
 # Reuse a dirty stale worktree but with DHX_SKIP_STALE_WORKTREE_SWEEP=1
 REPO_G="$TMP/g"
-mkdir -p "$REPO_G" && cd "$REPO_G"
+_enter "$REPO_G"
 git init -q -b main
+_own_repo
 git commit -q --allow-empty -m "initial"
 WT_G="$REPO_G/.claude/worktrees/wt-sup"
 mkdir -p "$(dirname "$WT_G")"
@@ -230,15 +269,16 @@ echo "x" > "$WT_G/dirty.txt"
 echo "claude agent wt-sup (pid $DEAD_PID)" > "$REPO_G/.git/worktrees/wt-sup/locked"
 
 OUT=$(DHX_SKIP_STALE_WORKTREE_SWEEP=1 bash -c "echo '{\"cwd\":\"$REPO_G\"}' | bash '$HOOK' 2>&1")
-_assert "G1: suppression env var produces no output" "" "$OUT"
+_assert_empty "G1: suppression env var produces no output" "$OUT"
 
 # ------------------------------------------------------------------
 # Scenario H: locked, dead PID, ONLY .claude/ untracked, merged base → SWEEP
 # (allowlist: CC-managed .claude/ untracked does NOT block Gate 2)
 # ------------------------------------------------------------------
 REPO_H="$TMP/h"
-mkdir -p "$REPO_H" && cd "$REPO_H"
+_enter "$REPO_H"
 git init -q -b main
+_own_repo
 git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "initial"
 
 WT_H="$REPO_H/.claude/worktrees/wt-claude-only"
@@ -265,8 +305,9 @@ fi
 # (allowlist residual: non-allowlisted untracked blocks; count cites only residuals)
 # ------------------------------------------------------------------
 REPO_I="$TMP/i"
-mkdir -p "$REPO_I" && cd "$REPO_I"
+_enter "$REPO_I"
 git init -q -b main
+_own_repo
 git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "initial"
 
 WT_I="$REPO_I/.claude/worktrees/wt-mixed"
@@ -293,8 +334,9 @@ fi
 # (allowlist applies only to untracked; modifications always block)
 # ------------------------------------------------------------------
 REPO_J="$TMP/j"
-mkdir -p "$REPO_J" && cd "$REPO_J"
+_enter "$REPO_J"
 git init -q -b main
+_own_repo
 ( cd "$REPO_J" && \
   echo "tracked-content" > tracked.md && \
   git add tracked.md && \
@@ -326,8 +368,9 @@ fi
 # (auto-removal stays mainline-only — a phase branch can still be discarded).
 # ------------------------------------------------------------------
 REPO_K="$TMP/k"
-mkdir -p "$REPO_K" && cd "$REPO_K"
+_enter "$REPO_K"
 git init -q -b main
+_own_repo
 git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "initial"
 
 WT_K="$REPO_K/.claude/worktrees/wt-phase"
@@ -366,8 +409,9 @@ _assert_not "K7: all-safe header does NOT claim manual review" "need manual revi
 # branch at all → "real unmerged work" (the containing-branch scan finds nothing).
 # ------------------------------------------------------------------
 REPO_L="$TMP/l"
-mkdir -p "$REPO_L" && cd "$REPO_L"
+_enter "$REPO_L"
 git init -q -b main
+_own_repo
 git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "initial"
 
 WT_L="$REPO_L/.claude/worktrees/wt-detached"
@@ -397,8 +441,9 @@ fi
 # safe-before-review grouping, and that NEITHER is auto-removed.
 # ------------------------------------------------------------------
 REPO_M="$TMP/m"
-mkdir -p "$REPO_M" && cd "$REPO_M"
+_enter "$REPO_M"
 git init -q -b main
+_own_repo
 git -c user.email=t@t -c user.name=t commit -q --allow-empty -m "initial"
 
 # Safe worktree: agent branch with 2 commits, folded into a phase lane

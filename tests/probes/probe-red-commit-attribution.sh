@@ -59,10 +59,16 @@ assert() {
   else echo "FAIL $name"; FAIL=$((FAIL+1)); fi
 }
 
-# sandbox [wire_audit_hook:yes|no] -> echoes tmp repo path
+# sandbox <out-var> [wire_audit_hook:yes|no] -> sets <out-var> to the tmp repo path
+# OUT-VAR, never `X=$(sandbox …)`: a builder run inside $( ) is a subshell, so its setup
+# gate's `exit 1` would stop only the subshell, the caller would carry on with an empty path
+# into `git -C ""` (= the real repo), and `TMPS+=` would be discarded (the sandbox leaked).
+# 2026-09-25 fixture-setup brief.
 sandbox() {
-  local wire="${1:-yes}" t
-  t=$(mktemp -d); TMPS+=("$t")
+  local _out="$1" wire="${2:-yes}" t
+  t=$(mktemp -d)
+  [[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — refusing to build the sandbox in the real repo"; exit 1; }
+  TMPS+=("$t")
   mkdir -p "$t/scripts/hooks" "$t/tests/probes" "$t/docs" "$t/dhx"
   cp "$REPO/scripts/verify-hook-patterns.sh" "$t/scripts/"
   bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$t"   # the gate's staged-lint detectors (#5, #5b); it fails CLOSED without them
@@ -81,6 +87,8 @@ sandbox() {
   printf '{"gsd_version":"%s","ran_at":"1970-01-01T00:00:00Z","passed":0,"failing":[]}\n' \
     "$gv" > "$t/tests/probes/.results/live-tier/status.json"
   git -C "$t" init -q
+  [[ "$(git -C "$t" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$t" && pwd -P)" ]] \
+    || { echo "FAIL fixture setup: $t is not its own git toplevel — refusing git config/add/commit"; exit 1; }
   git -C "$t" config user.email p@example.invalid
   git -C "$t" config user.name Probe
   git -C "$t" add -A >/dev/null 2>&1
@@ -88,7 +96,7 @@ sandbox() {
   if [ "$wire" = "yes" ] && [ -f "$t/scripts/hooks/commit-msg" ]; then
     ln -sf "$t/scripts/hooks/commit-msg" "$t/.git/hooks/commit-msg"
   fi
-  printf '%s' "$t"
+  printf -v "$_out" '%s' "$t"
 }
 
 # write_probe <repo> <name> <exit-rc>
@@ -101,7 +109,7 @@ write_probe() {
 echo "=== check #8d: attribution ==="
 
 # ---- CASE 1: every red is staged -> ALLOWED ---------------------------------
-T1=$(sandbox yes)
+sandbox T1 yes
 write_probe "$T1" probe-fixture-mine.sh 1          # red, and staged below
 git -C "$T1" add -f tests/probes/probe-fixture-mine.sh >/dev/null 2>&1
 OUT1=$(cd "$T1" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="red half of a pair" \
@@ -115,7 +123,7 @@ assert "1: names the red it attributed to this commit" \
 
 # ---- CASE 2: an inherited red -> REFUSED ------------------------------------
 # The shape of 24afeee: a probe IS staged, but the red is somewhere else.
-T2=$(sandbox yes)
+sandbox T2 yes
 write_probe "$T2" probe-fixture-mine.sh 0          # staged, and green
 write_probe "$T2" probe-fixture-inherited.sh 1     # red, NOT staged
 git -C "$T2" add -f tests/probes/probe-fixture-inherited.sh >/dev/null 2>&1
@@ -133,7 +141,7 @@ assert "2: does NOT name the staged-but-green probe as unattributed" \
   "$(grep -q 'unattributed red: probe-fixture-mine.sh' < <(printf '%s' "$OUT2") && echo false || echo true)"
 
 # ---- CASE 3: no reason -> REFUSED, and before the tier runs -----------------
-T3=$(sandbox yes)
+sandbox T3 yes
 write_probe "$T3" probe-fixture-mine.sh 1
 git -C "$T3" add -f tests/probes/probe-fixture-mine.sh >/dev/null 2>&1
 OUT3=$(cd "$T3" && DHX_RED_COMMIT=1 bash scripts/verify-hook-patterns.sh 2>&1); RC3=$?
@@ -145,7 +153,7 @@ assert "3: refuses BEFORE paying for the tier run" \
   "$(grep -q 'Running hermetic probe tier' < <(printf '%s' "$OUT3") && echo false || echo true)"
 
 # ---- CASE 4: audit hook not wired -> REFUSED fail-closed --------------------
-T4=$(sandbox no)
+sandbox T4 no
 write_probe "$T4" probe-fixture-mine.sh 1
 git -C "$T4" add -f tests/probes/probe-fixture-mine.sh >/dev/null 2>&1
 OUT4=$(cd "$T4" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="red half" \
@@ -156,7 +164,7 @@ assert "4: the refusal prints the installer command" \
   "$(grep -q 'install-hooks.sh' < <(printf '%s' "$OUT4") && echo true || echo false)"
 
 # ---- CASE 5: opt-out set but the tier is green -> allowed, and says so ------
-T5=$(sandbox yes)
+sandbox T5 yes
 write_probe "$T5" probe-fixture-mine.sh 0
 git -C "$T5" add -f tests/probes/probe-fixture-mine.sh >/dev/null 2>&1
 OUT5=$(cd "$T5" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="belt and braces" \
@@ -183,8 +191,7 @@ msg_case() {
   MBODY=$(cat "$f")
 }
 
-T6=$(sandbox yes)
-
+sandbox T6 yes
 msg_case "$T6" "" "test(x): a RED probe"
 assert "6: DHX_RED_COMMIT=1 with no trailer and no reason -> REFUSED" \
   "$([[ "$MRC" -ne 0 ]] && echo true || echo false)"

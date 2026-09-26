@@ -56,6 +56,10 @@ check() {
 
 # --- Fixture: throwaway repo with a declared v1.0 milestone ---
 TMP=$(mktemp -d)
+# With TMP empty the subshell below would `cd ""` (stays in the probe's cwd — the repo root
+# under the pre-commit tier) and `git add -A && git commit` every peer's work as "init"
+# (reproduced 2026-09-25). Gate the dir, then gate that the fixture is its own repo.
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — refusing to build the fixture repo in the real repo"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 mkdir -p "$TMP/.planning/backlog/rejected"
@@ -68,7 +72,11 @@ EOF
 cat > "$TMP/.planning/STATE.md" <<'EOF'
 **Current milestone:** v1.0 — Foundations
 EOF
-( cd "$TMP" && git init -q && git add -A && git commit -q -m init ) >/dev/null 2>&1
+( cd "$TMP" && git init -q \
+    && [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] \
+    && git add -A && git commit -q -m init ) >/dev/null 2>&1
+[[ "$(git -C "$TMP" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$TMP" && pwd -P)" ]] \
+  || { echo "FAIL fixture setup: $TMP is not its own git repo — the milestone fixture did not build"; exit 1; }
 
 emit_input() {
   local path="$1"

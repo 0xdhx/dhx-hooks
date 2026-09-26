@@ -61,11 +61,17 @@ assert() {
 }
 has() { grep -qF -- "$1" <<<"$2" && echo true || echo false; }
 
-# sandbox -> echoes tmp repo path. The invocation log lives OUTSIDE the tree at
+# sandbox <out-var> -> sets <out-var> to the tmp repo path.
+# OUT-VAR, never `X=$(sandbox …)`: a builder run inside $( ) is a subshell, so its setup
+# gate's `exit 1` would stop only the subshell, the caller would carry on with an empty path
+# into `git -C ""` (= the real repo), and `TMPS+=` would be discarded (the sandbox leaked).
+# 2026-09-25 fixture-setup brief. The invocation log lives OUTSIDE the tree at
 # "$t.invocations" — inside it, the log itself would change the key every run.
 sandbox() {
-  local t
-  t=$(mktemp -d); TMPS+=("$t")
+  local _out="$1" t
+  t=$(mktemp -d)
+  [[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — refusing to build the sandbox in the real repo"; exit 1; }
+  TMPS+=("$t")
   mkdir -p "$t/scripts/hooks" "$t/tests/probes" "$t/docs" "$t/dhx"
   cp "$REPO/scripts/verify-hook-patterns.sh" "$t/scripts/"
   bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$t"   # the gate's staged-lint detectors (#5, #5b); it fails CLOSED without them
@@ -85,13 +91,15 @@ sandbox() {
   printf '{"gsd_version":"%s","ran_at":"1970-01-01T00:00:00Z","passed":0,"failing":[]}\n' \
     "$gv" > "$t/tests/probes/.results/live-tier/status.json"
   git -C "$t" init -q
+  [[ "$(git -C "$t" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$t" && pwd -P)" ]] \
+    || { echo "FAIL fixture setup: $t is not its own git toplevel — refusing git config/add/commit"; exit 1; }
   git -C "$t" config user.email p@example.invalid
   git -C "$t" config user.name Probe
   git -C "$t" add -A >/dev/null 2>&1
   git -C "$t" commit -q -m base --no-verify >/dev/null 2>&1
   ln -sf "$t/scripts/hooks/commit-msg" "$t/.git/hooks/commit-msg"
   : > "$t.invocations"
-  printf '%s' "$t"
+  printf -v "$_out" '%s' "$t"
 }
 
 # write_probe <repo> <name> <exit-rc>
@@ -108,7 +116,7 @@ HIT='identical rerun, not re-run'
 echo "=== check #8a: green token ==="
 
 # ---- 1. green run writes a token; identical rerun hits ----------------------
-T1=$(sandbox)
+sandbox T1
 write_probe "$T1" probe-fixture-green.sh 0
 git -C "$T1" add -f tests/probes/probe-fixture-green.sh >/dev/null 2>&1
 STAGED_BEFORE=$(git -C "$T1" diff --cached --name-only)
@@ -170,7 +178,7 @@ gate "$T1"
 assert "3e: tracked edit under docs/ -> the tier ran again" "$([ "$(invocations "$T1")" = $((N+1)) ] && echo true || echo false)"
 
 # ---- 4. red run: no token, identical rerun re-runs ----------------------------
-T4=$(sandbox)
+sandbox T4
 write_probe "$T4" probe-fixture-red.sh 1
 git -C "$T4" add -f tests/probes/probe-fixture-red.sh >/dev/null 2>&1
 gate "$T4"
@@ -181,7 +189,7 @@ assert "4: identical rerun after a red re-runs the tier" "$([ "$(invocations "$T
 assert "4: and still blocks" "$([ "$GRC" -ne 0 ] && echo true || echo false)"
 
 # ---- 5. DHX_RED_COMMIT=1 + green: runs, writes; flagged rerun hits ------------
-T5=$(sandbox)
+sandbox T5
 write_probe "$T5" probe-fixture-optout.sh 0
 git -C "$T5" add -f tests/probes/probe-fixture-optout.sh >/dev/null 2>&1
 gate "$T5" DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="green under the flag"
@@ -195,7 +203,7 @@ gate "$T5"
 assert "5: unflagged rerun on the same state also hits" "$([ "$(invocations "$T5")" = 1 ] && echo true || echo false)"
 
 # ---- 6. TTL: expired token re-runs; TTL=0 / off force a run --------------------
-T6=$(sandbox)
+sandbox T6
 write_probe "$T6" probe-fixture-ttl.sh 0
 git -C "$T6" add -f tests/probes/probe-fixture-ttl.sh >/dev/null 2>&1
 gate "$T6"
@@ -215,7 +223,7 @@ assert "6: back to the default -> hits" "$([ "$(invocations "$T6")" = 4 ] && [ "
 # Replace the snapshot write-tree with a constant in the fixture's COPY of the
 # gate. Case 3b's assertion ("worktree-only edit -> ran again") must now be
 # violated: the mutated gate HITS. Behaviour changes, not bytes.
-T7=$(sandbox)
+sandbox T7
 sed -i 's|_tt_snap=$(GIT_INDEX_FILE="$_tt_idx" git write-tree 2>/dev/null \|\| true)|_tt_snap=constant0000|' "$T7/scripts/verify-hook-patterns.sh"
 assert "7: control mutation applied to the fixture copy" \
   "$([ "$(grep -c '_tt_snap=constant0000' "$T7/scripts/verify-hook-patterns.sh")" = 1 ] && echo true || echo false)"

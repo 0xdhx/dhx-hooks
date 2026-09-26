@@ -70,36 +70,51 @@ chk() { # chk <name> <got> <want>
   if [[ "$2" == "$3" ]]; then ok "$1 -> $2"; else bad "$1" "got:  $2" "want: $3"; fi
 }
 
-# RUN-SCOPED ROOT, deliberately: `make_home` is called as `H="$(make_home)"`, and an
-# `arr+=()` inside a command substitution is discarded when the subshell exits, so an EXIT
-# trap iterating a registry built that way removes nothing and the probe leaks a tree per
-# run at a GREEN exit. One root, removed wholesale, sidesteps the boundary.
+# RUN-SCOPED ROOT, deliberately: one root, removed wholesale, so cleanup never depends on a
+# registry that a subshell could drop (`arr+=()` inside $( ) is discarded at the boundary).
 SCRATCH="$(mktemp -d)"
+[[ -n "$SCRATCH" && -d "$SCRATCH" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — no fake HOME can be built"; exit 1; }
 trap 'rm -rf "$SCRATCH"' EXIT
 
 ITEMS=(gsd-core hooks gsd-file-manifest.json gsd-local-patches dhx-tools)
 
+# make_home <out-var> — builds a fresh fake HOME and sets <out-var> to it. OUT-VAR, never
+# `make_home H`: inside $( ) a failed build's `exit 1` stops only the subshell and the
+# caller carries on with an empty HOME (2026-09-25 fixture-setup brief). mktemp, not a counter,
+# so every home is distinct whatever the call order.
 make_home() {
-  # mktemp, not a counter: a `_n=$((_n+1))` here dies with the command-substitution
-  # subshell, so every "fresh" home would be the same directory and a later fixture would
-  # inherit an earlier one's sidecar — turning a real divergence into a pass.
-  local h; h="$(mktemp -d "$SCRATCH/home.XXXXXX")"
+  local _out="$1" h; h="$(mktemp -d "$SCRATCH/home.XXXXXX")"
   mkdir -p "$h/.claude/hooks" "$h/.cache/dhx" "$h/repos/dotfiles/claude" "$h/decoy"
   echo canonical > "$h/repos/dotfiles/claude/CLAUDE.md"
   ln -s "$h/repos/dotfiles/claude/CLAUDE.md" "$h/.claude/CLAUDE.md"
   local i
   for i in "${ITEMS[@]}"; do mkdir -p "$h/.claude/$i"; done
   ln -s "$RENDERER" "$h/.claude/hooks/dhx-statusline.js"
-  echo "$h"
+  local _miss=""
+  for i in "${ITEMS[@]}"; do [[ -d "$h/.claude/$i" ]] || _miss="$_miss $i"; done
+  [[ -n "$h" && -z "$_miss" && -L "$h/.claude/CLAUDE.md" && -d "$h/decoy" && -L "$h/.claude/hooks/dhx-statusline.js" ]] \
+    || { echo "FAIL fixture setup: fake HOME '$h' did not build (missing:${_miss:- none})"; exit 1; }
+  printf -v "$_out" '%s' "$h"
 }
 
-make_lane() { # make_lane <home> <name>  — every item linked to canonical (healthy)
-  local h="$1"
-  local l="$h/.ccs/instances/$2"
+make_lane() { # make_lane <out-var> <home> <name>  — every item linked to canonical (healthy)
+  local _out="$1" h="$2"
+  local l="$h/.ccs/instances/$3"
   mkdir -p "$l"
   local i
-  for i in "${ITEMS[@]}"; do ln -s "$h/.claude/$i" "$l/$i"; done
-  echo "$l"
+  for i in "${ITEMS[@]}"; do
+    ln -s "$h/.claude/$i" "$l/$i"
+    [[ -L "$l/$i" ]] || { echo "FAIL fixture setup: lane link $l/$i did not build"; exit 1; }
+  done
+  printf -v "$_out" '%s' "$l"
+}
+
+# _relink <link> <target> — re-point a lane item, then PROVE it points where the arm says.
+# Without this, a failed `ln -s` leaves the item ABSENT, which the hook also counts as 1, so
+# [2], [4], [4b] and [12b] passed without testing the fault they name (2026-09-25 sweep).
+_relink() {
+  rm -rf "$1"; ln -s "$2" "$1"
+  [[ -L "$1" && "$(readlink "$1")" == "$2" ]] || { echo "FAIL fixture setup: $1 -> $2 did not build"; exit 1; }
 }
 
 run_hook() { echo '{}' | HOME="$1" CLAUDE_CONFIG_DIR="$2" bash "$HOOK" >/dev/null 2>&1; }
@@ -121,15 +136,16 @@ reading() { # reading <home> <config_dir> <lane-id>
 #   "counts everything" — an assertion that only ever goes up would pass on a loop that
 #   had been broken to count unconditionally.
 # ===================================================================================
-H1="$(make_home)"; L1="$(make_lane "$H1" one)"
+make_home H1; make_lane L1 "$H1" one
 mkdir -p "$H1/decoy/dhx-tools"
 
 chk "[1] a healthy lane counts nothing" "$(reading "$H1" "$L1" one)" "0"
 
-rm "$L1/dhx-tools"; ln -s "$H1/decoy/dhx-tools" "$L1/dhx-tools"
+[[ -d "$H1/decoy/dhx-tools" ]] || { echo "FAIL fixture setup: [2]'s decoy $H1/decoy/dhx-tools is absent"; exit 1; }
+_relink "$L1/dhx-tools" "$H1/decoy/dhx-tools"
 chk "[2] a link repointed at an EXISTING decoy is counted" "$(reading "$H1" "$L1" one)" "1"
 
-rm "$L1/dhx-tools"; ln -s "$H1/.claude/dhx-tools" "$L1/dhx-tools"
+_relink "$L1/dhx-tools" "$H1/.claude/dhx-tools"
 chk "[3] repointing it back clears the count" "$(reading "$H1" "$L1" one)" "0"
 
 # ===================================================================================
@@ -137,7 +153,8 @@ chk "[3] repointing it back clears the count" "$(reading "$H1" "$L1" one)" "0"
 #   the branch-order case — see claim (b) in the header for why it, and not [4], is the
 #   one that reds when `-e` is deleted as redundant.
 # ===================================================================================
-rm "$L1/dhx-tools"; ln -s "$H1/.claude/no-such-item" "$L1/dhx-tools"
+_relink "$L1/dhx-tools" "$H1/.claude/no-such-item"
+[[ ! -e "$L1/dhx-tools" ]] || { echo "FAIL fixture setup: [4]'s link is meant to dangle but resolves"; exit 1; }
 chk "[4] a DANGLING link is still counted" "$(reading "$H1" "$L1" one)" "1"
 
 # [4b] THE BRANCH-ORDER CASE, and it is a DIFFERENT fixture from [4] on purpose. [4]'s link
@@ -146,8 +163,9 @@ chk "[4] a DANGLING link is still counted" "$(reading "$H1" "$L1" one)" "1"
 # only bites when the link names the canonical item AND that item is itself absent: both
 # operands then resolve EQUAL to the same nonexistent path, the comparison passes, and `-e`
 # is the only thing left. Authored after a mutation run showed [4] could not see it.
-rm "$L1/dhx-tools"; ln -s "$H1/.claude/dhx-tools" "$L1/dhx-tools"
+_relink "$L1/dhx-tools" "$H1/.claude/dhx-tools"
 rm -rf "$H1/.claude/dhx-tools"
+[[ ! -e "$H1/.claude/dhx-tools" ]] || { echo "FAIL fixture setup: [4b]'s canonical item is meant to be absent"; exit 1; }
 chk "[4b] a link naming an ABSENT canonical item is counted (the -e branch, which must run first)" \
     "$(reading "$H1" "$L1" one)" "1"
 mkdir -p "$H1/.claude/dhx-tools"
@@ -164,17 +182,17 @@ chk "[6] an ABSENT item is still counted" "$(reading "$H1" "$L1" one)" "1"
 #   here: this loop has twice shipped a permanently-false count (the 2026-06-05 rename, the
 #   2026-08-08 package.json removal), and each one trains the operator to ignore the token.
 # ===================================================================================
-H2="$(make_home)"
+make_home H2
 chk "[7] canonical's real dirs are exempt with no special case in the comparison" \
     "$(reading "$H2" "$H2/.claude" default)" "0"
 
 # The LIVE shape: canonical's own gsd-local-patches is a symlink into ~/repos/dotfiles.
 # A lexical compare against "$HOME/.claude/$item" reds both of the next two.
-H3="$(make_home)"
+make_home H3
 rm -rf "$H3/.claude/gsd-local-patches"
 mkdir -p "$H3/repos/dotfiles/claude/gsd-local-patches"
 ln -s "$H3/repos/dotfiles/claude/gsd-local-patches" "$H3/.claude/gsd-local-patches"
-L3="$(make_lane "$H3" three)"
+make_lane L3 "$H3" three
 chk "[8] a lane linking THROUGH an indirect canonical item is healthy" \
     "$(reading "$H3" "$L3" three)" "0"
 
@@ -194,9 +212,9 @@ chk "[9] a link to canonical's ULTIMATE referent is healthy (agrees with cmd_lin
 #   predicate is materialised HERE rather than by mutating the hook file: a checkout-based
 #   mutation restore reverts to HEAD and would wipe this session's uncommitted work.
 # ===================================================================================
-H4="$(make_home)"; L4="$(make_lane "$H4" four)"
+make_home H4; make_lane L4 "$H4" four
 mkdir -p "$H4/decoy/dhx-tools"
-rm "$L4/dhx-tools"; ln -s "$H4/decoy/dhx-tools" "$L4/dhx-tools"
+_relink "$L4/dhx-tools" "$H4/decoy/dhx-tools"
 
 old_loop() { # the loop exactly as it stood before 2026-09-15's second edit
   local cdr chr p m=0 item
@@ -271,21 +289,26 @@ else
 fi
 
 # All five states at once, so the comparison is over the whole vocabulary rather than one.
-H5="$(make_home)"; L5="$(make_lane "$H5" five)"
+make_home H5; make_lane L5 "$H5" five
 mkdir -p "$H5/decoy/dhx-tools"
-rm "$L5/dhx-tools";            ln -s "$H5/decoy/dhx-tools" "$L5/dhx-tools"   # WRONG
+_relink "$L5/dhx-tools" "$H5/decoy/dhx-tools"                                  # WRONG
 rm "$L5/gsd-core";             mkdir -p "$L5/gsd-core"                        # REAL
-rm "$L5/hooks";                ln -s "$H5/.claude/gone" "$L5/hooks"           # DANGLING
+_relink "$L5/hooks" "$H5/.claude/gone"                                         # DANGLING
 rm "$L5/gsd-file-manifest.json"                                               # MISSING
+# Four DISTINCT faults, or the snippet-vs-hook agreement below can hold on fewer.
+[[ -d "$L5/gsd-core" && ! -L "$L5/gsd-core" && -L "$L5/hooks" && ! -e "$L5/hooks" \
+   && ! -e "$L5/gsd-file-manifest.json" && ! -L "$L5/gsd-file-manifest.json" ]] \
+  || { echo "FAIL fixture setup: [12b]'s four-fault lane did not build as four distinct faults"; exit 1; }
 snip_counted="$(HOME="$H5" CLAUDE_CONFIG_DIR="$L5" bash "$SNIP" | grep -c -- '<-- counted')"
 chk "[12b] the snippet's counted lines match the hook's count on a four-fault lane" \
     "$snip_counted" "$(reading "$H5" "$L5" five)"
+make_lane L6 "$H5" six
 chk "[12c] ...and on a healthy lane both say zero" \
-    "$(HOME="$H5" CLAUDE_CONFIG_DIR="$(make_lane "$H5" six)" bash "$SNIP" | grep -c -- '<-- counted')" \
+    "$(HOME="$H5" CLAUDE_CONFIG_DIR="$L6" bash "$SNIP" | grep -c -- '<-- counted')" \
     "0"
 
 # The fourth wrong label, as an assertion: canonical's own indirect item must not read `real`.
-H7="$(make_home)"
+make_home H7
 rm -rf "$H7/.claude/gsd-local-patches"
 mkdir -p "$H7/repos/dotfiles/claude/gsd-local-patches"
 ln -s "$H7/repos/dotfiles/claude/gsd-local-patches" "$H7/.claude/gsd-local-patches"

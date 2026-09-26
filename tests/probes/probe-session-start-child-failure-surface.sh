@@ -36,6 +36,7 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DISPATCHER="$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/session-start.sh"
 TMPROOT=$(mktemp -d)
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — the extracted functions and every marker dir would land at the filesystem root"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
 PASS=0
@@ -143,14 +144,41 @@ check "_DHX_CF_DIR honours DHX_HOOKS_CACHE_DIR like the schedule beat" \
   "$( grep -q '^_DHX_CF_DIR="\${DHX_HOOKS_CACHE_DIR:-\$HOME/.cache/dhx/hooks}/session-start-child-failures"$' "$DISPATCHER" && echo ok )"
 
 # 9. no digest tool → fail-open (child runs, nothing printed, nothing written)
+# The arm needs a PATH that has every tool _dhx_child uses EXCEPT a digest tool. Two ways it
+# used to pass without testing that (2026-09-25 fixture-setup sweep): an empty tool dir (every
+# tool missing, so nothing runs at all), and a digest tool still reachable. So: prove the dir
+# has the tools, prove neither digest tool resolves on it, prove the child ran by its replayed
+# stderr, and run the SAME call with sha256sum added as a positive control that must surface.
 NOTOOLS="$TMPROOT/notools"; mkdir -p "$NOTOOLS"
+# `type -P`, not `command -v`: for a builtin (printf) `command -v` returns the bare name, which
+# made a dangling relative link here until 2026-09-25.
 for t in bash sed head cut cat mktemp rm mv mkdir printf; do
-  p=$(command -v "$t" 2>/dev/null) && ln -s "$p" "$NOTOOLS/$t"
+  p=$(type -P "$t" 2>/dev/null) && ln -s "$p" "$NOTOOLS/$t"
 done
+_nt_missing=""
+for t in bash sed head cut cat mktemp rm mv mkdir printf; do [ -x "$NOTOOLS/$t" ] || _nt_missing="$_nt_missing $t"; done
+if [ -n "$_nt_missing" ] || PATH="$NOTOOLS" command -v sha256sum >/dev/null 2>&1 || PATH="$NOTOOLS" command -v shasum >/dev/null 2>&1; then
+  echo "FAIL fixture setup: no-digest PATH $NOTOOLS is wrong (missing:${_nt_missing:- none}; a digest tool must NOT resolve)"; exit 1
+fi
 rm -rf "$_DHX_CF_DIR"
-GOT=$(PATH="$NOTOOLS" _dhx_child nodigest child_fail 2>/dev/null)
-check "without sha256sum/shasum: child ran, nothing printed" "$( [ -z "$GOT" ] && echo ok )" "got: $GOT"
+GOT=$(PATH="$NOTOOLS" _dhx_child nodigest child_fail 2>"$TMPROOT/nodigest.err")
+check "without sha256sum/shasum: child ran (its stderr was replayed)" \
+  "$( grep -qx 'boom: first line' "$TMPROOT/nodigest.err" && echo ok )" "stderr: $(cat "$TMPROOT/nodigest.err")"
+check "without sha256sum/shasum: nothing printed" "$( [ -z "$GOT" ] && echo ok )" "got: $GOT"
 check "without sha256sum/shasum: nothing written" "$( [ "$(ls -d "$_DHX_CF_DIR"/nodigest.* 2>/dev/null | wc -l)" = 0 ] && echo ok )"
+# Positive control: the identical call with ONLY sha256sum added must surface, or the two
+# checks above cannot tell a missing digest tool from anything else that silences the shim.
+WITHDIGEST="$TMPROOT/withdigest"; cp -a "$NOTOOLS" "$WITHDIGEST"
+p=$(type -P sha256sum 2>/dev/null) && ln -s "$p" "$WITHDIGEST/sha256sum"
+if [ -x "$WITHDIGEST/sha256sum" ]; then
+  rm -rf "$_DHX_CF_DIR"
+  GOT=$(PATH="$WITHDIGEST" _dhx_child nodigest child_fail 2>/dev/null)
+  check "control: the same call WITH sha256sum surfaces the failure" \
+    "$( [ "$(sed -n 1p <<<"$GOT")" = "⚠ session-start child nodigest failed (rc=1): boom: first line" ] && echo ok )" "got: $GOT"
+  check "control: ...and writes its marker" "$( [ "$(ls -d "$_DHX_CF_DIR"/nodigest.* 2>/dev/null | wc -l)" = 1 ] && echo ok )"
+else
+  echo "FAIL fixture setup: sha256sum not found on this host — the no-digest arm's control cannot run"; exit 1
+fi
 
 # ---- 9. a child that exits WITHOUT draining stdin must not surface anything ----
 # Every child is invoked as `printf '%s' "$INPUT" | _dhx_child <label> bash <hook>`

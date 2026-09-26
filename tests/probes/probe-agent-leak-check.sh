@@ -77,7 +77,10 @@ trap cleanup EXIT
 
 # Seed a minimal fake git repo we can mutate
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — refusing to build the fake repo in the real repo"; exit 1; }
 git -C "$TMP" init -q
+[[ "$(git -C "$TMP" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$TMP" && pwd -P)" ]] \
+  || { echo "FAIL fixture setup: $TMP is not its own git toplevel — refusing git config/add/commit"; exit 1; }
 echo "existing" > "$TMP/baseline.txt"
 git -C "$TMP" add baseline.txt >/dev/null 2>&1
 git -C "$TMP" -c user.email=probe@test -c user.name=probe commit -q -m "init"

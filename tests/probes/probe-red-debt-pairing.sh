@@ -48,9 +48,16 @@ assert() {
   else echo "FAIL $name"; FAIL=$((FAIL+1)); fi
 }
 
+# sandbox <out-var> -> sets <out-var> to the tmp repo path.
+# OUT-VAR, never `X=$(sandbox …)`: a builder run inside $( ) is a subshell, so its setup
+# gate's `exit 1` would stop only the subshell, the caller would carry on with an empty path
+# into `git -C ""` (= the real repo), and `TMPS+=` would be discarded (the sandbox leaked).
+# 2026-09-25 fixture-setup brief.
 sandbox() {
-  local t
-  t=$(mktemp -d); TMPS+=("$t")
+  local _out="$1" t
+  t=$(mktemp -d)
+  [[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — refusing to build the sandbox in the real repo"; exit 1; }
+  TMPS+=("$t")
   mkdir -p "$t/scripts/hooks" "$t/tests/probes" "$t/docs" "$t/dhx"
   cp "$REPO/scripts/verify-hook-patterns.sh" "$t/scripts/"
   bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$t"   # the gate's staged-lint detectors (#5, #5b); it fails CLOSED without them
@@ -67,12 +74,14 @@ sandbox() {
   printf '{"gsd_version":"%s","ran_at":"1970-01-01T00:00:00Z","passed":0,"failing":[]}\n' \
     "$gv" > "$t/tests/probes/.results/live-tier/status.json"
   git -C "$t" init -q
+  [[ "$(git -C "$t" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$t" && pwd -P)" ]] \
+    || { echo "FAIL fixture setup: $t is not its own git toplevel — refusing git config/add/commit"; exit 1; }
   git -C "$t" config user.email p@example.invalid
   git -C "$t" config user.name Probe
   git -C "$t" add -A >/dev/null 2>&1
   git -C "$t" commit -q -m base --no-verify >/dev/null 2>&1
   ln -sf "$t/scripts/hooks/commit-msg" "$t/.git/hooks/commit-msg"
-  printf '%s' "$t"
+  printf -v "$_out" '%s' "$t"
 }
 
 # write_probe <repo> <name> <exit-rc>
@@ -109,7 +118,7 @@ run_gate() {
 echo "=== check #8e: unpaired RED debt ==="
 
 # ---- A1: no RED commits at all -> the check is silent ------------------------
-TA1=$(sandbox)
+sandbox TA1
 run_gate "$TA1"
 assert "A1: no RED commit in history -> gate passes (exit 0)" \
   "$([[ "$GRC" -eq 0 ]] && echo true || echo false)"
@@ -117,7 +126,7 @@ assert "A1: says nothing about red debt" \
   "$(grep -qi 'shipped red' <<<"$GOUT" && echo false || echo true)"
 
 # ---- A2: RED commit whose roster is now GREEN -> debt paid, silent -----------
-TA2=$(sandbox)
+sandbox TA2
 write_probe "$TA2" probe-fixture-paid.sh 0
 git -C "$TA2" add -f tests/probes/probe-fixture-paid.sh >/dev/null 2>&1
 git -C "$TA2" commit -q --no-verify -m "add fixture" >/dev/null 2>&1
@@ -129,7 +138,7 @@ assert "A2: a PAID debt is not reported at all (no warn, no block)" \
   "$(grep -qi 'shipped red' <<<"$GOUT" && echo false || echo true)"
 
 # ---- A3: still red, INSIDE the grace window -> WARN, must NOT block ----------
-TA3=$(sandbox)
+sandbox TA3
 write_probe "$TA3" probe-fixture-owed.sh 1
 git -C "$TA3" add -f tests/probes/probe-fixture-owed.sh >/dev/null 2>&1
 git -C "$TA3" commit -q --no-verify -m "add fixture" >/dev/null 2>&1
@@ -147,7 +156,7 @@ assert "A3: states that it will block later" \
   "$(grep -qi 'does NOT block yet' <<<"$GOUT" && echo true || echo false)"
 
 # ---- A4: still red, PAST the grace window -> BLOCK ---------------------------
-TA4=$(sandbox)
+sandbox TA4
 write_probe "$TA4" probe-fixture-owed.sh 1
 git -C "$TA4" add -f tests/probes/probe-fixture-owed.sh >/dev/null 2>&1
 git -C "$TA4" commit -q --no-verify -m "add fixture" >/dev/null 2>&1
@@ -167,7 +176,7 @@ assert "A4: does NOT suggest --no-verify as a fix" \
 # ---- A5: grace BOUNDARY — exactly at the window is still a warn --------------
 # The comparison is `-gt GRACE`, so day 2 warns and day 3 blocks. Pinned because
 # an off-by-one here silently converts the grace window into a block-on-sight.
-TA5=$(sandbox)
+sandbox TA5
 write_probe "$TA5" probe-fixture-owed.sh 1
 git -C "$TA5" add -f tests/probes/probe-fixture-owed.sh >/dev/null 2>&1
 git -C "$TA5" commit -q --no-verify -m "add fixture" >/dev/null 2>&1
@@ -176,7 +185,7 @@ run_gate "$TA5"
 assert "A5: exactly AT the 2-day grace -> still warns, does not block" \
   "$([[ "$GRC" -eq 0 ]] && grep -q 'WARNING: a DHX_RED_COMMIT' <<<"$GOUT" && echo true || echo false)"
 
-TA6=$(sandbox)
+sandbox TA6
 write_probe "$TA6" probe-fixture-owed.sh 1
 git -C "$TA6" add -f tests/probes/probe-fixture-owed.sh >/dev/null 2>&1
 git -C "$TA6" commit -q --no-verify -m "add fixture" >/dev/null 2>&1
@@ -186,7 +195,7 @@ assert "A6: one day past grace -> blocks (boundary is 'greater than', not 'at')"
   "$([[ "$GRC" -ne 0 ]] && grep -q 'BLOCKED: a DHX_RED_COMMIT' <<<"$GOUT" && echo true || echo false)"
 
 # ---- A7: RED commit predating the trailer contract -> noted, never blocking ---
-TA7=$(sandbox)
+sandbox TA7
 red_commit "$TA7" 5 "-"
 run_gate "$TA7"
 assert "A7: RED commit with no roster -> does not block" \
@@ -195,7 +204,7 @@ assert "A7: says the debt cannot be re-checked rather than reporting none" \
   "$(grep -q 'no DHX-Red-Probes: roster' <<<"$GOUT" && echo true || echo false)"
 
 # ---- A8: roster naming a probe deleted since -> not an outstanding debt -------
-TA8=$(sandbox)
+sandbox TA8
 red_commit "$TA8" 5 "probe-fixture-vanished.sh"
 run_gate "$TA8"
 assert "A8: roster probe no longer exists -> no debt, gate passes" \
@@ -204,7 +213,7 @@ assert "A8: a vanished probe is not reported as still red" \
   "$(grep -q 'still red' <<<"$GOUT" && echo false || echo true)"
 
 # ---- A9: outside the lookback window -> not scanned ---------------------------
-TA9=$(sandbox)
+sandbox TA9
 write_probe "$TA9" probe-fixture-owed.sh 1
 git -C "$TA9" add -f tests/probes/probe-fixture-owed.sh >/dev/null 2>&1
 git -C "$TA9" commit -q --no-verify -m "add fixture" >/dev/null 2>&1
@@ -217,7 +226,7 @@ echo
 echo "=== commit-msg: DHX-Red-Probes roster trailer ==="
 
 # ---- B1: pending drop whose stamp matches HEAD -> trailer appended ------------
-TB1=$(sandbox)
+sandbox TB1
 HEAD_B1=$(git -C "$TB1" rev-parse HEAD)
 printf '%s\nprobe-a.sh\nprobe-b.sh\n' "$HEAD_B1" > "$TB1/.git/dhx-red-probes.pending"
 MSG_B1="$TB1/msg1.txt"; printf 'feat: thing\n' > "$MSG_B1"
@@ -230,7 +239,7 @@ assert "B1: the reason trailer is still written alongside it" \
 # ---- B2: STALENESS GUARD — stamp does not match HEAD -> ignored ---------------
 # Without this, an abandoned editor leaves a drop on disk that would attach a
 # roster to some unrelated commit days later, inventing a debt never incurred.
-TB2=$(sandbox)
+sandbox TB2
 printf '%s\nprobe-stale.sh\n' "0000000000000000000000000000000000000000" \
   > "$TB2/.git/dhx-red-probes.pending"
 MSG_B2="$TB2/msg2.txt"; printf 'feat: unrelated\n' > "$MSG_B2"
@@ -239,7 +248,7 @@ assert "B2: a stale drop (stamp != HEAD) is IGNORED, no roster trailer" \
   "$(grep -q '^DHX-Red-Probes:' "$MSG_B2" && echo false || echo true)"
 
 # ---- B3: inert on an ordinary commit -----------------------------------------
-TB3=$(sandbox)
+sandbox TB3
 HEAD_B3=$(git -C "$TB3" rev-parse HEAD)
 printf '%s\nprobe-a.sh\n' "$HEAD_B3" > "$TB3/.git/dhx-red-probes.pending"
 MSG_B3="$TB3/msg3.txt"; printf 'chore: ordinary\n' > "$MSG_B3"
@@ -251,7 +260,7 @@ echo
 echo "=== run-probes.sh --only (what makes #8e cheap) ==="
 
 # ---- C1: --only narrows the run ----------------------------------------------
-TC1=$(sandbox)
+sandbox TC1
 write_probe "$TC1" probe-fixture-one.sh 0
 write_probe "$TC1" probe-fixture-two.sh 0
 OUT_C1=$(cd "$TC1" && bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes \
@@ -262,7 +271,7 @@ assert "C1: --only runs exactly the named probe" \
 # ---- C2: an unmatched --only is an ERROR, never a quiet clean sweep -----------
 # This is the assertion that stops a typo'd or stale roster from reading as
 # "debt paid" — the single most dangerous way #8e could fail silently.
-TC2=$(sandbox)
+sandbox TC2
 write_probe "$TC2" probe-fixture-one.sh 0
 ( cd "$TC2" && bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes \
     --only probe-nope.sh >/dev/null 2>&1 ); RC_C2=$?
@@ -273,7 +282,7 @@ assert "C2: --only naming no probe exits 2 rather than reporting a clean sweep" 
 # A4/A6 assert a non-zero rc. Prove that rc is reachable ONLY via the debt path
 # by re-running A4's exact setup with the debt paid: same fixture, same staging,
 # same unarmed commit, roster green. If this also blocked, A4 proved nothing.
-TC3=$(sandbox)
+sandbox TC3
 write_probe "$TC3" probe-fixture-owed.sh 0        # <- the ONLY difference vs A4
 git -C "$TC3" add -f tests/probes/probe-fixture-owed.sh >/dev/null 2>&1
 git -C "$TC3" commit -q --no-verify -m "add fixture" >/dev/null 2>&1
@@ -289,7 +298,7 @@ echo "=== end-to-end: #8d writes the roster, commit-msg lands it in history ==="
 # The link B1 cannot see. If #8d never drops the file, the trailer never appears,
 # #8e has no roster, and the whole chain degrades to silence that LOOKS like "no
 # debt" — the exact failure mode this arc exists to remove.
-TD1=$(sandbox)
+sandbox TD1
 write_probe "$TD1" probe-fixture-mine.sh 1
 git -C "$TD1" add -f tests/probes/probe-fixture-mine.sh >/dev/null 2>&1
 HEAD_D1=$(git -C "$TD1" rev-parse HEAD)
@@ -306,7 +315,7 @@ assert "D1: the drop names the attributed red probe" \
 # The only assertion that proves the chain end to end rather than a link at a
 # time: pre-commit measures the roster, commit-msg writes it, git stores it, and
 # #8e's own reader (git log --format=%(trailers:...)) gets it back.
-TD2=$(sandbox)
+sandbox TD2
 printf '#!/bin/bash\nexec bash "$(git rev-parse --show-toplevel)/scripts/verify-hook-patterns.sh"\n' \
   > "$TD2/.git/hooks/pre-commit"
 chmod +x "$TD2/.git/hooks/pre-commit"

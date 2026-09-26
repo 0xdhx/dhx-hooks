@@ -42,9 +42,10 @@
 # scheduling effect; a tag that answers the wrong question is a lie the next
 # reader inherits. See tests/probes/LIVE_RUNTIME.md § "The three axes".
 # Exit code 0 = all probes passed. Nonzero = at least one probe failed
-# or timed out (124). Exit 2 = invalid flag value or D-27 PWD+CONFIG_DIR
+# or timed out (124). Exit 2 = invalid flag value, D-27 PWD+CONFIG_DIR
 # refusal under --filter SAFE_FOR_LIVE=no when cwd or CONFIG_DIR resolves
-# under live ~/.ccs.
+# under live ~/.ccs, or the temp-dir preflight refusal (mktemp -d fails under
+# $TMPDIR or /tmp — see the preflight block below).
 
 set -uo pipefail
 
@@ -159,6 +160,30 @@ if [[ "$(filter_val_for SAFE_FOR_LIVE)" == "no" ]]; then
     echo "ERROR: --filter SAFE_FOR_LIVE=no refuses — cwd ($cwd_resolved) or CONFIG_DIR ($curr) resolves under live $live (~/.ccs). Run from a sandbox cwd with sandbox CLAUDE_CONFIG_DIR." >&2
     exit 2
   fi
+fi
+
+# ----- 2026-09-25: temp-dir preflight — refuse to start when a fixture root is unusable -----
+# Most probes run `set -uo pipefail` WITHOUT -e, so a failed `x=$(mktemp -d)` leaves x empty and
+# the probe keeps going: `cd ""` stays put and `git -C ""` means the current directory, which is
+# the repo root, because the pre-commit tier runs from there. Reproduced 2026-09-25 on dirty
+# clones: 12 probes committed peer work on main, set a probe git identity, or ran a real npm
+# install. Two roots, because probes reach both: a bare `mktemp -d`, `mktemp -t` or node's
+# os.tmpdir() honours TMPDIR (the per-lane /tmp/claude-lane-<n>, which can vanish), while 20
+# probes hardcode a literal `/tmp/…XXXXXX` template (which a read-only /tmp breaks). This is a
+# startup check only: a probe run by hand, or a root that fails after this point, is caught by
+# the probe's own setup gate (the d865fff5 shape). Refusal is exit 2, the existing refusal code.
+# Companion assertions: tests/probes/probe-run-probes-convention-a.sh (CASE P1-P3).
+_pf_fail=""
+for _pf_root in TMPDIR /tmp; do
+  if [ "$_pf_root" = TMPDIR ]; then _pf_d=$(mktemp -d 2>/dev/null)
+  else _pf_d=$(mktemp -d /tmp/run-probes-preflight.XXXXXX 2>/dev/null); fi
+  if [ -n "$_pf_d" ] && [ -d "$_pf_d" ]; then rmdir "$_pf_d" 2>/dev/null
+  else _pf_fail="$_pf_root"; break; fi
+done
+if [ -n "$_pf_fail" ]; then
+  [ "$_pf_fail" = TMPDIR ] && _pf_fail='$TMPDIR'
+  echo "run-probes: refusing to start — mktemp -d fails under $_pf_fail (TMPDIR='${TMPDIR-<unset>}'), so probes would build their fixtures in the repo" >&2
+  exit 2
 fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"

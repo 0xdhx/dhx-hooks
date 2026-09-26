@@ -77,10 +77,16 @@ cell_json() {
 }
 
 # ---- runner sandbox: REPO-shaped tree, one fixture probe, one planted cell ----
-# build_runner_sandbox <probe_exit_rc> <conclusion>
+# build_runner_sandbox <out-var> <probe_exit_rc> <conclusion> — sets <out-var> to the sandbox.
+# OUT-VAR, never `X=$(build_runner_sandbox …)`: a builder run inside $( ) is a subshell, so its setup
+# gate's `exit 1` would stop only the subshell, the caller would carry on with an empty path
+# into `git -C ""` (= the real repo), and `TMPS+=` would be discarded (the sandbox leaked).
+# 2026-09-25 fixture-setup brief.
 build_runner_sandbox() {
-  local rc="$1" conc="$2" t
-  t=$(mktemp -d); TMPS+=("$t")
+  local _out="$1" rc="$2" conc="$3" t
+  t=$(mktemp -d)
+  [[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — refusing to build the runner sandbox in the real repo"; exit 1; }
+  TMPS+=("$t")
   mkdir -p "$t/scripts" "$t/tests/probes" "$t/tests/probes/.results/v1.3-multi-cc-ver/$ACTIVE_CC"
   cp "$REPO/scripts/run-probes.sh" "$t/scripts/"
   cp "$REPO/scripts/verify-multi-cc-results.sh" "$t/scripts/"
@@ -90,13 +96,13 @@ build_runner_sandbox() {
   chmod +x "$t/tests/probes/probe-fixture-decoupling.sh"
   cell_json "$conc" \
     > "$t/tests/probes/.results/v1.3-multi-cc-ver/$ACTIVE_CC/probe-known-marketplaces-natural-heal.json"
-  printf '%s' "$t"
+  printf -v "$_out" '%s' "$t"
 }
 
 echo "=== A/B/C: the runner must never fold the validator into the probe FAIL counter ==="
 
 # ---- CASE A: green tier + invalid cell -> exit 0, agreeing signals ----------
-TA=$(build_runner_sandbox 0 banana)
+build_runner_sandbox TA 0 banana
 OUT_A=$(cd "$TA" && bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes --filter LIVE_RUNTIME=no 2>&1); RC_A=$?
 assert "A: green tier + invalid corpus cell -> run-probes exits 0" \
   "$([[ "$RC_A" -eq 0 ]] && echo true || echo false)"
@@ -112,7 +118,7 @@ assert "A: the NOTE states the probe tier itself PASSED" \
   "$(grep -qi 'tier .*passed\|passed.*tier' < <(printf '%s' "$OUT_A") && echo true || echo false)"
 
 # ---- CASE B: --stamp accounting agrees with the exit status -----------------
-TB=$(build_runner_sandbox 0 banana)
+build_runner_sandbox TB 0 banana
 OUT_B=$(cd "$TB" && bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes --filter LIVE_RUNTIME=no --stamp 2>&1); RC_B=$?
 STAMP_B="$TB/tests/probes/.results/live-tier/status.json"
 FAILING_B=$(jq -c '.failing' "$STAMP_B" 2>/dev/null || echo '"<unreadable>"')
@@ -122,7 +128,7 @@ assert "B: status.json failing[] is empty AND the run agrees (exit 0)" \
   "$([[ "$FAILING_B" == "[]" && "$RC_B" -eq 0 ]] && echo true || echo false)"
 
 # ---- CASE C: red tier -> exit 1, roster names ONLY the red probe ------------
-TC=$(build_runner_sandbox 1 banana)
+build_runner_sandbox TC 1 banana
 OUT_C=$(cd "$TC" && bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes --filter LIVE_RUNTIME=no 2>&1); RC_C=$?
 SUMFAIL_C=$(printf '%s' "$OUT_C" | grep -oE '^Probes: [0-9]+ passed, [0-9]+ failed' | grep -oE '[0-9]+ failed' | grep -oE '^[0-9]+')
 assert "C: red tier exits 1" "$([[ "$RC_C" -eq 1 ]] && echo true || echo false)"
@@ -135,11 +141,14 @@ echo
 echo "=== D/E: corpus blocking authority lives at STAGING a cell, and reads the INDEX ==="
 
 # ---- git sandbox for the staged-corpus gate --------------------------------
-# build_git_sandbox — throwaway git repo carrying the gate + the two scripts it
+# build_git_sandbox <out-var> — throwaway git repo carrying the gate + the two scripts it
 # drives. No hooks installed: the probe invokes verify-hook-patterns.sh directly,
 # which is the unit under test (git would invoke it via the dispatcher).
+# Out-var for the same reason as build_runner_sandbox above.
 build_git_sandbox() {
-  local t; t=$(mktemp -d); TMPS+=("$t")
+  local _out="$1" t; t=$(mktemp -d)
+  [[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — refusing to build the git sandbox in the real repo"; exit 1; }
+  TMPS+=("$t")
   mkdir -p "$t/scripts" "$t/tests/probes" "$t/docs"
   cp "$REPO/scripts/verify-hook-patterns.sh" "$t/scripts/"
   bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$t"   # the gate's staged-lint detectors (#5, #5b); it fails CLOSED without them
@@ -158,17 +167,19 @@ build_git_sandbox() {
   printf '{"gsd_version":"%s","ran_at":"1970-01-01T00:00:00Z","passed":0,"failing":[]}\n' \
     "$_gsdv" > "$t/tests/probes/.results/live-tier/status.json"
   git -C "$t" init -q
+  [[ "$(git -C "$t" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$t" && pwd -P)" ]] \
+    || { echo "FAIL fixture setup: $t is not its own git toplevel — refusing git config/add/commit"; exit 1; }
   git -C "$t" config user.email p@example.invalid
   git -C "$t" config user.name Probe
   git -C "$t" add -A >/dev/null 2>&1
   git -C "$t" commit -q -m "base" --no-verify >/dev/null 2>&1
-  printf '%s' "$t"
+  printf -v "$_out" '%s' "$t"
 }
 
 CELLDIR="tests/probes/.results/v1.3-multi-cc-ver/$ACTIVE_CC"
 
 # ---- CASE D: staging an INVALID cell blocks --------------------------------
-TD=$(build_git_sandbox)
+build_git_sandbox TD
 mkdir -p "$TD/$CELLDIR"
 cell_json banana > "$TD/$CELLDIR/probe-known-marketplaces-natural-heal.json"
 git -C "$TD" add -f "$CELLDIR/probe-known-marketplaces-natural-heal.json" >/dev/null 2>&1
@@ -183,7 +194,7 @@ assert "D: the block message names the offending cell" \
 # ---- CASE E: a VALID staged cell + an INVALID UNSTAGED orphan does NOT block -
 # This is the regression that cost the repo two incidents: the orphan is
 # machine-local, was never staged, and carries no evidentiary weight.
-TE=$(build_git_sandbox)
+build_git_sandbox TE
 mkdir -p "$TE/$CELLDIR"
 cell_json validated_stable > "$TE/$CELLDIR/probe-effort-level-stdin-absent.json"
 git -C "$TE" add -f "$CELLDIR/probe-effort-level-stdin-absent.json" >/dev/null 2>&1

@@ -35,6 +35,7 @@ set -u
 PROBE_REPO_ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || echo "/home/dhx/repos/hooks")
 HELPER="$PROBE_REPO_ROOT/scripts/repair-installed-plugins.sh"
 TMPROOT=$(mktemp -d)
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — every case's HOME and CONFIG_DIR would sit at the filesystem root"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
 PASS=0
@@ -267,6 +268,11 @@ echo '{"name":"dhx","version":"0.1.3"}' > "$HOSTILE_HOME/.claude/plugins/cache/d
 # Attack: $HOSTILE_CFG/plugins symlinks into $HOSTILE_HOME/.claude/plugins. The helper opening
 # "$CFG/plugins/installed_plugins.json" follows through to the live victim.
 ln -s "$HOSTILE_HOME/.claude/plugins" "$HOSTILE_CFG/plugins"
+# Without the attack link the helper refuses for a DIFFERENT reason (installed_plugins.json
+# absent under $HOSTILE_CFG), which the generic REFUSE match below would count as this case
+# passing (2026-09-25 fixture-setup sweep). Gate the link, and pin the reason further down.
+[[ -L "$HOSTILE_CFG/plugins" && -f "$HOSTILE_CFG/plugins/installed_plugins.json" ]] \
+  || { echo "FAIL fixture setup: hostile-config-dir attack link $HOSTILE_CFG/plugins did not build"; exit 1; }
 hostile_stderr=$(HOME="$HOSTILE_HOME" CLAUDE_CONFIG_DIR="$HOSTILE_CFG" bash "$HELPER" BADJSON < /dev/null 2>&1 >/dev/null)
 hostile_rc=$?
 AFTER_HASH=$(sha256sum "$HOSTILE_HOME/.claude/plugins/installed_plugins.json" | awk '{print $1}')
@@ -275,8 +281,8 @@ if [[ "$hostile_rc" != "0" ]]; then
 else
   fail "hostile-config-dir: helper returned rc=0 (expected non-zero REFUSE)"
 fi
-if grep -qE '^repair-installed-plugins: REFUSE:' <<< "$hostile_stderr"; then
-  pass "hostile-config-dir: stderr matches REFUSE regex with structured prefix"
+if grep -qE '^repair-installed-plugins: REFUSE: target IP resolves outside CONFIG_DIR' <<< "$hostile_stderr"; then
+  pass "hostile-config-dir: stderr matches REFUSE regex with structured prefix (the realpath-pin reason)"
 else
   fail "hostile-config-dir: stderr does not match REFUSE regex (got: $hostile_stderr)"
 fi

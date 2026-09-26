@@ -90,6 +90,10 @@ AUTH_FAIL_RE='Not logged in|Please run /login|Invalid API key|invalid x-api-key|
 CC_VERSION=$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || echo "unknown")
 
 WORK=$(mktemp -d)
+# With WORK empty, the `claude -p --permission-mode bypassPermissions` children below would
+# run in the current directory and be told to write .claude/agents/<name>.md there (brief
+# 2026-09-25, not reproduced live: it needs a login). Refuse before anything is spawned.
+[[ -n "$WORK" && -d "$WORK" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — refusing to spawn claude -p in the current directory"; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 
 # Unique per run so a stale roster entry from an earlier run can never satisfy

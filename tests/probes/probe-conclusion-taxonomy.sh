@@ -75,7 +75,9 @@ VER="9.9.9"   # explicit-version mode everywhere — no `claude --version` depen
 R_RC=0; R_OUT=""
 route_token() {
   local conc="$1" t d
-  t=$(mktemp -d); TMPS+=("$t")
+  t=$(mktemp -d)
+  [[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — with t empty, the run-probes.sh call below would run the LIVE suite from the repo"; exit 1; }
+  TMPS+=("$t")
   mkdir -p "$t/scripts" "$t/tests/probes"
   cp "$REPO/scripts/run-probes.sh" "$t/scripts/"
   printf '#!/bin/bash\n# SAFE_FOR_LIVE: yes\n# LIVE_RUNTIME: no\nexit 2\n' \
@@ -135,7 +137,9 @@ assert "an UNKNOWN token -> FAIL, never SUPERSESSION (fail SAFE)" \
 V_RC=0; V_OUT=""
 validate_token() {
   local conc="$1" t
-  t=$(mktemp -d); TMPS+=("$t")
+  t=$(mktemp -d)
+  [[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — with t empty, the run-probes.sh call below would run the LIVE suite from the repo"; exit 1; }
+  TMPS+=("$t")
   mkdir -p "$t/scripts" "$t/docs" "$t/tests/probes/.results/v1.3-multi-cc-ver/$VER"
   cp "$REPO/scripts/verify-multi-cc-results.sh" "$t/scripts/"
   chmod +x "$t/scripts/verify-multi-cc-results.sh"
@@ -167,7 +171,9 @@ echo "=== Part 3: assertion 5 spans all non-decisive conclusions ==="
 
 cite_check() {
   local conc="$1" t
-  t=$(mktemp -d); TMPS+=("$t")
+  t=$(mktemp -d)
+  [[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — with t empty, the run-probes.sh call below would run the LIVE suite from the repo"; exit 1; }
+  TMPS+=("$t")
   mkdir -p "$t/scripts" "$t/docs" "$t/tests/probes/.results/v1.3-multi-cc-ver/$VER"
   cp "$REPO/scripts/verify-multi-cc-results.sh" "$t/scripts/"
   chmod +x "$t/scripts/verify-multi-cc-results.sh"

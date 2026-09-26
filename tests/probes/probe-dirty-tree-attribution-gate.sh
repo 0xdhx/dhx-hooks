@@ -45,6 +45,7 @@ check_eq() { # label, got, want
 }
 
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — the fixture repos would be /fixture-repo and /clean-repo"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 # Defence in depth for the OUTCOME LOG: even a hook whose hermetic branch is broken (a
 # mutant, a regression) writes its default log under $TMP, never the operator's real one.
@@ -53,6 +54,8 @@ export XDG_STATE_HOME="$TMP/state"
 # ---- fixture repos ---------------------------------------------------------
 REPO="$TMP/fixture-repo"
 git init -q "$REPO"
+[[ "$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$REPO" && pwd -P)" ]] \
+  || { echo "FAIL fixture setup: $REPO is not its own git repo — refusing to commit"; exit 1; }
 git -C "$REPO" -c user.email=p@e -c user.name=p commit -q --allow-empty -m init
 echo tracked > "$REPO/a.txt"
 git -C "$REPO" add a.txt
@@ -66,6 +69,11 @@ CLEAN="$TMP/clean-repo"
 git init -q "$CLEAN"
 git -C "$CLEAN" -c user.email=p@e -c user.name=p commit -q --allow-empty -m init
 CLEAN_TOP=$(git -C "$CLEAN" rev-parse --show-toplevel)
+# "clean tree emits nothing" is silent for a MISSING dir too, so the arm must start from a
+# real, clean repo (2026-09-25 fixture-setup sweep).
+[[ -n "$CLEAN_TOP" && "$CLEAN_TOP" == "$(cd "$CLEAN" 2>/dev/null && pwd -P)" && -z "$(git -C "$CLEAN" status --porcelain 2>/dev/null)" ]] \
+  && git -C "$CLEAN" rev-parse -q --verify HEAD >/dev/null \
+  || { echo "FAIL fixture setup: $CLEAN did not build as a clean committed repo"; exit 1; }
 
 STDIN_JSON=$(printf '{"cwd":"%s","session_id":"probe-uuid-1234"}' "$REPO")
 

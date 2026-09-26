@@ -45,6 +45,7 @@ REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 PASS=0
 FAIL=0
 TMPROOT=$(mktemp -d)
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — every fixture below would be built in the real repo"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
 # A pre-commit hook exports GIT_DIR/GIT_INDEX_FILE; left set, every fixture git call
@@ -76,23 +77,33 @@ cell_json() {
   printf '"cc_version":"9.9.9","cc_version_match":true,"conclusion":"%s"}\n' "$2"
 }
 
-# new_fixture [--no-registry] — prints the fixture root. Scaffolding is committed with
-# --no-verify; the caller stages only the case under test. mktemp, never a counter:
-# callers run this inside $( ), where a counter's increment dies with the subshell.
+# new_fixture <out-var> [--no-registry] — sets <out-var> to the fixture root. Scaffolding is
+# committed with --no-verify; the caller stages only the case under test. mktemp, never a
+# counter, so a fixture name never depends on call order.
+# OUT-VAR, never `X=$(new_fixture …)`: a builder run inside $( ) is a subshell, so its setup
+# gate's `exit 1` would stop only the subshell, the caller would carry on with an empty path
+# into `git -C ""` (= the real repo), and `TMPS+=` would be discarded (the sandbox leaked).
+# 2026-09-25 fixture-setup brief.
+# The local is `_fx`, not `t`: callers pass `t` as the out-var, and a `local t` would
+# shadow it, so `printf -v t` would set the local and the caller's `t` would stay stale.
 new_fixture() {
-  local t; t=$(mktemp -d "$TMPROOT/fx-XXXXXX")
-  mkdir -p "$t/scripts" "$t/docs" "$t/dhx" "$t/tests/probes" "$t/home"
-  cp "$REPO/scripts/verify-hook-patterns.sh" "$REPO/scripts/verify-multi-cc-results.sh" "$t/scripts/"
-  bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$t"   # #5/#5b detectors; the gate fails CLOSED without them
-  chmod +x "$t/scripts/verify-hook-patterns.sh" "$t/scripts/verify-multi-cc-results.sh"
-  [ "${1:-}" = "--no-registry" ] || printf '%s\n' "$REGISTRY_OK" > "$t/docs/hook-patterns.md"
-  : > "$t/docs/decisions.md"
-  git -C "$t" init -q
-  git -C "$t" config user.email probe@example.invalid
-  git -C "$t" config user.name Probe
-  git -C "$t" add -A >/dev/null 2>&1
-  git -C "$t" commit -q --no-verify -m base >/dev/null 2>&1
-  printf '%s' "$t"
+  local _out="$1" _fx; shift
+  _fx=$(mktemp -d "$TMPROOT/fx-XXXXXX")
+  [[ -n "$_fx" && -d "$_fx" ]] || { echo "FAIL fixture setup: mktemp -d under $TMPROOT failed (TMPDIR='${TMPDIR-}') — refusing to build the fixture in the real repo"; exit 1; }
+  mkdir -p "$_fx/scripts" "$_fx/docs" "$_fx/dhx" "$_fx/tests/probes" "$_fx/home"
+  cp "$REPO/scripts/verify-hook-patterns.sh" "$REPO/scripts/verify-multi-cc-results.sh" "$_fx/scripts/"
+  bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$_fx"   # #5/#5b detectors; the gate fails CLOSED without them
+  chmod +x "$_fx/scripts/verify-hook-patterns.sh" "$_fx/scripts/verify-multi-cc-results.sh"
+  [ "${1:-}" = "--no-registry" ] || printf '%s\n' "$REGISTRY_OK" > "$_fx/docs/hook-patterns.md"
+  : > "$_fx/docs/decisions.md"
+  git -C "$_fx" init -q
+  [[ "$(git -C "$_fx" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$_fx" && pwd -P)" ]] \
+    || { echo "FAIL fixture setup: $_fx is not its own git toplevel — refusing git config/add/commit"; exit 1; }
+  git -C "$_fx" config user.email probe@example.invalid
+  git -C "$_fx" config user.name Probe
+  git -C "$_fx" add -A >/dev/null 2>&1
+  git -C "$_fx" commit -q --no-verify -m base >/dev/null 2>&1
+  printf -v "$_out" '%s' "$_fx"
 }
 
 # seed <fixture> <path> <content> — commit one more file, bypassing the gate.
@@ -121,26 +132,26 @@ passed() { [ "$GRC" -eq 0 ] && echo yes || echo no; }
 
 echo "=== checks #1-#3: dhx hook # Patterns: header ==="
 
-t=$(new_fixture); stage "$t" dhx/new.sh "#!/usr/bin/env bash
+new_fixture t; stage "$t" dhx/new.sh "#!/usr/bin/env bash
 $HOOK_BODY"; run_gate "$t"
 chk "$(blocked_with "dhx/new.sh is missing a '# Patterns:' header line")" "A-ctl: added hook without a header BLOCKS (#2)"
 
-t=$(new_fixture); stage "$t" dhx/new.sh "#!/usr/bin/env bash
+new_fixture t; stage "$t" dhx/new.sh "#!/usr/bin/env bash
 # Patterns: none yet
 $HOOK_BODY"; run_gate "$t"
 chk "$(blocked_with "dhx/new.sh has a '# Patterns:' header but no HP-NNN IDs")" "A-ctl: header with no HP ids BLOCKS (#2b)"
 
-t=$(new_fixture); stage "$t" dhx/new.sh "#!/usr/bin/env bash
+new_fixture t; stage "$t" dhx/new.sh "#!/usr/bin/env bash
 # Patterns: HP-999
 $HOOK_BODY"; run_gate "$t"
 chk "$(blocked_with "dhx/new.sh references unknown pattern HP-999")" "A-ctl: unresolved HP id BLOCKS (#3)"
 
-t=$(new_fixture); stage "$t" dhx/new.sh "#!/usr/bin/env bash
+new_fixture t; stage "$t" dhx/new.sh "#!/usr/bin/env bash
 # Patterns: HP-001
 $HOOK_BODY"; run_gate "$t"
 chk "$(passed)" "A-ctl: added hook with a resolving header PASSES"
 
-t=$(new_fixture); seed "$t" dhx/old.sh "#!/usr/bin/env bash
+new_fixture t; seed "$t" dhx/old.sh "#!/usr/bin/env bash
 # Patterns: HP-001
 $HOOK_BODY"
 git -C "$t" mv dhx/old.sh dhx/new.sh
@@ -149,7 +160,7 @@ chk "$(is_rename "$t" dhx/old.sh dhx/new.sh)" "A-ren precondition: git reports t
 run_gate "$t"
 chk "$(blocked_with "dhx/new.sh is missing a '# Patterns:' header line")" "A-ren: renamed hook that drops its header BLOCKS at the new path"
 
-t=$(new_fixture); seed "$t" dhx/old.sh "#!/usr/bin/env bash
+new_fixture t; seed "$t" dhx/old.sh "#!/usr/bin/env bash
 # Patterns: HP-001
 $HOOK_BODY"
 git -C "$t" mv dhx/old.sh dhx/new.sh
@@ -158,7 +169,7 @@ chk "$(is_rename "$t" dhx/old.sh dhx/new.sh)" "A-ren precondition: git reports t
 run_gate "$t"
 chk "$(blocked_with "dhx/new.sh references unknown pattern HP-999")" "A-ren: renamed hook with an unresolved HP id BLOCKS"
 
-t=$(new_fixture); seed "$t" dhx/old.sh "#!/usr/bin/env bash
+new_fixture t; seed "$t" dhx/old.sh "#!/usr/bin/env bash
 # Patterns: HP-001
 $HOOK_BODY"
 git -C "$t" mv dhx/old.sh dhx/new.sh
@@ -168,14 +179,14 @@ chk "$(passed)" "A-ren: a pure move of a valid hook PASSES (no false block)"
 
 echo "=== check #4: HP registry Evidence ==="
 
-t=$(new_fixture); stage "$t" docs/hook-patterns.md "$REGISTRY_OK
+new_fixture t; stage "$t" docs/hook-patterns.md "$REGISTRY_OK
 
 ## HP-002 Unevidenced
 
 A claim with no evidence block."; run_gate "$t"
 chk "$(blocked_with "docs/hook-patterns.md § HP-002 has no evidence")" "B-ctl: registry section without Evidence BLOCKS"
 
-t=$(new_fixture); stage "$t" docs/hook-patterns.md "$REGISTRY_OK
+new_fixture t; stage "$t" docs/hook-patterns.md "$REGISTRY_OK
 
 ## HP-002 Evidenced
 
@@ -183,7 +194,7 @@ t=$(new_fixture); stage "$t" docs/hook-patterns.md "$REGISTRY_OK
 - a second fixture line"; run_gate "$t"
 chk "$(passed)" "B-ctl: registry section with Evidence PASSES"
 
-t=$(new_fixture --no-registry); seed "$t" docs/hp-draft.md "$REGISTRY_OK
+new_fixture t --no-registry; seed "$t" docs/hp-draft.md "$REGISTRY_OK
 
 ## HP-002 Unevidenced
 
@@ -195,11 +206,11 @@ chk "$(blocked_with "docs/hook-patterns.md § HP-002 has no evidence")" "B-ren: 
 
 echo "=== check #9: staged multi-cc corpus cells ==="
 
-t=$(new_fixture); stage "$t" "$CELLDIR/probe-known-marketplaces-natural-heal.json" \
+new_fixture t; stage "$t" "$CELLDIR/probe-known-marketplaces-natural-heal.json" \
   "$(cell_json probe-known-marketplaces-natural-heal banana)"; run_gate "$t"
 chk "$(blocked_with "BLOCKED: a multi-cc corpus cell staged in this commit")" "C-ctl: staged invalid cell BLOCKS"
 
-t=$(new_fixture); seed "$t" "$CELLDIR/probe-known-marketplaces-natural-heal.json" \
+new_fixture t; seed "$t" "$CELLDIR/probe-known-marketplaces-natural-heal.json" \
   "$(cell_json probe-known-marketplaces-natural-heal banana)"
 git -C "$t" mv "$CELLDIR/probe-known-marketplaces-natural-heal.json" "$CELLDIR/probe-effort-level-stdin-absent.json"
 chk "$(is_rename "$t" "$CELLDIR/probe-known-marketplaces-natural-heal.json" "$CELLDIR/probe-effort-level-stdin-absent.json")" \
@@ -209,7 +220,7 @@ chk "$(blocked_with "BLOCKED: a multi-cc corpus cell staged in this commit")" "C
 chk "$(grep -qF "$CELLDIR/probe-effort-level-stdin-absent.json" <<<"$GOUT" && echo yes || echo no)" \
   "C-ren: the block names the cell's NEW path"
 
-t=$(new_fixture); seed "$t" "$CELLDIR/probe-known-marketplaces-natural-heal.json" \
+new_fixture t; seed "$t" "$CELLDIR/probe-known-marketplaces-natural-heal.json" \
   "$(cell_json probe-known-marketplaces-natural-heal validated_stable)"
 git -C "$t" mv "$CELLDIR/probe-known-marketplaces-natural-heal.json" "$CELLDIR/probe-effort-level-stdin-absent.json"
 run_gate "$t"
@@ -225,14 +236,14 @@ echo \"probe line a\"
 echo \"probe line b\"
 echo \"probe line c\""
 
-t=$(new_fixture); seed "$t" tests/probes/probe-old.sh "$PROBE_BODY"
+new_fixture t; seed "$t" tests/probes/probe-old.sh "$PROBE_BODY"
 git -C "$t" mv tests/probes/probe-old.sh tests/probes/probe-new.sh
 printf '%s\n' 'echo "appended, not a set flag"' >> "$t/tests/probes/probe-new.sh"; git -C "$t" add tests/probes/probe-new.sh
 chk "$(is_rename "$t" tests/probes/probe-old.sh tests/probes/probe-new.sh)" "D1 precondition: the probe move is R"
 run_gate "$t"
 chk "$(passed)" "D1: a renamed probe's PRE-EXISTING set-plus-e is not re-counted as new"
 
-t=$(new_fixture); seed "$t" tests/probes/probe-old.sh "$PROBE_BODY"
+new_fixture t; seed "$t" tests/probes/probe-old.sh "$PROBE_BODY"
 git -C "$t" mv tests/probes/probe-old.sh tests/probes/probe-new.sh
 printf '%s\n' "$SPE  # added in the rename commit" >> "$t/tests/probes/probe-new.sh"; git -C "$t" add tests/probes/probe-new.sh
 chk "$(is_rename "$t" tests/probes/probe-old.sh tests/probes/probe-new.sh)" "D2 precondition: the probe move is R"

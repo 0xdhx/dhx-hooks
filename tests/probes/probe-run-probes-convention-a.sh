@@ -60,14 +60,19 @@ assert() {
 ACTIVE_CC=$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
 [[ -n "$ACTIVE_CC" ]] || ACTIVE_CC="unknown"
 
-# build_sandbox <case> <exit_rc> <write_json:yes|no> [jq-args for the JSON object]
+# build_sandbox <out-var> <case> <exit_rc> <write_json:yes|no> [jq-args for the JSON object]
 # Creates the tmp tree, the fake probe, and (optionally) the outcome JSON in
-# both the active-cc dir and the unknown dir. Echoes the tmp REPO path.
+# both the active-cc dir and the unknown dir, and sets <out-var> to the tmp REPO path.
+# OUT-VAR, never `X=$(build_sandbox …)`: a builder run inside $( ) is a subshell, so its
+# setup gate's `exit 1` would stop only the subshell and the caller would carry on with an
+# empty path — `cd ""` stays in the real repo (2026-09-25 fixture-setup brief).
 build_sandbox() {
-  local case_name="$1" rc="$2" write_json="$3"; shift 3
+  local _out="$1" case_name="$2" rc="$3" write_json="$4"; shift 4
   local tmp; tmp=$(mktemp -d)
+  [[ -n "$tmp" && -d "$tmp" ]] || { echo "FAIL fixture setup: mktemp -d failed for case $case_name (TMPDIR='${TMPDIR-}') — the cases below would run run-probes.sh from the real repo"; exit 1; }
   mkdir -p "$tmp/scripts" "$tmp/tests/probes"
   cp "$REAL_RUN_PROBES" "$tmp/scripts/run-probes.sh"
+  [[ -f "$tmp/scripts/run-probes.sh" ]] || { echo "FAIL fixture setup: run-probes.sh copy missing in $tmp (case $case_name)"; exit 1; }
 
   local probe="$tmp/tests/probes/probe-fixture-${case_name}.sh"
   {
@@ -85,7 +90,7 @@ build_sandbox() {
       printf '%s\n' "$obj" > "$tmp/tests/probes/.results/v1.3-multi-cc-ver/$d/probe-fixture-${case_name}.json"
     done
   fi
-  echo "$tmp"
+  printf -v "$_out" '%s' "$tmp"
 }
 
 # run_case <tmp-repo> → captures stdout into RUN_OUT, exit into RUN_RC, and
@@ -102,8 +107,8 @@ run_case() {
 }
 
 # ---- CASE A: Convention A pass-through (exit 1, supersession_found_*) --------
-TA=$(build_sandbox "case-a" 1 yes \
-  '{probe_id:"probe-fixture-case-a", exit_code:1, exit_code_convention:"exit_0_means_v1_2_work_warranted", conclusion:"supersession_found_drop_p3"}')
+build_sandbox TA "case-a" 1 yes \
+  '{probe_id:"probe-fixture-case-a", exit_code:1, exit_code_convention:"exit_0_means_v1_2_work_warranted", conclusion:"supersession_found_drop_p3"}'
 run_case "$TA"
 assert "CASE A: supersession_found at exit 1 → FAIL count == 0" "$([[ "$SUM_FAIL" -eq 0 ]] && echo true || echo false)"
 assert "CASE A: SUPERSESSION count >= 1" "$([[ "$SUM_SUP" -ge 1 ]] && echo true || echo false)"
@@ -112,8 +117,8 @@ assert "CASE A: run-probes exits 0" "$([[ "$RUN_RC" -eq 0 ]] && echo true || ech
 rm -rf "$TA"
 
 # ---- CASE B: Convention A ambiguous (exit 2) → FAIL -------------------------
-TB=$(build_sandbox "case-b" 2 yes \
-  '{probe_id:"probe-fixture-case-b", exit_code:2, exit_code_convention:"exit_0_means_v1_2_work_warranted", conclusion:"ambiguous"}')
+build_sandbox TB "case-b" 2 yes \
+  '{probe_id:"probe-fixture-case-b", exit_code:2, exit_code_convention:"exit_0_means_v1_2_work_warranted", conclusion:"ambiguous"}'
 run_case "$TB"
 assert "CASE B: conclusion=ambiguous → FAIL count >= 1" "$([[ "$SUM_FAIL" -ge 1 ]] && echo true || echo false)"
 assert "CASE B: run-probes exits non-zero" "$([[ "$RUN_RC" -ne 0 ]] && echo true || echo false)"
@@ -123,27 +128,64 @@ rm -rf "$TB"
 # WARNING (plan-checker): the fake probe MUST exit non-zero, else RC==0 routes
 # to the PASS branch and the Convention-A gating block is never entered. We use
 # exit 1 so the conclusion:error path is actually exercised.
-TC=$(build_sandbox "case-c" 1 yes \
-  '{probe_id:"probe-fixture-case-c", exit_code:1, exit_code_convention:"exit_0_means_v1_2_work_warranted", conclusion:"error"}')
+build_sandbox TC "case-c" 1 yes \
+  '{probe_id:"probe-fixture-case-c", exit_code:1, exit_code_convention:"exit_0_means_v1_2_work_warranted", conclusion:"error"}'
 run_case "$TC"
 assert "CASE C: conclusion=error → FAIL count >= 1" "$([[ "$SUM_FAIL" -ge 1 ]] && echo true || echo false)"
 assert "CASE C: run-probes exits non-zero" "$([[ "$RUN_RC" -ne 0 ]] && echo true || echo false)"
 rm -rf "$TC"
 
 # ---- CASE D: Convention B unchanged (exit 1, no exit_code_convention) → FAIL -
-TD=$(build_sandbox "case-d" 1 yes \
-  '{probe_id:"probe-fixture-case-d", exit_code:1, conclusion:"failed"}')
+build_sandbox TD "case-d" 1 yes \
+  '{probe_id:"probe-fixture-case-d", exit_code:1, conclusion:"failed"}'
 run_case "$TD"
 assert "CASE D: Convention B non-zero → FAIL count >= 1" "$([[ "$SUM_FAIL" -ge 1 ]] && echo true || echo false)"
 assert "CASE D: run-probes exits non-zero" "$([[ "$RUN_RC" -ne 0 ]] && echo true || echo false)"
 rm -rf "$TD"
 
 # ---- CASE E: fail-SAFE (exit 1, NO outcome JSON written) → FAIL -------------
-TE=$(build_sandbox "case-e" 1 no)
+build_sandbox TE "case-e" 1 no
 run_case "$TE"
 assert "CASE E: missing JSON fails SAFE → FAIL count >= 1" "$([[ "$SUM_FAIL" -ge 1 ]] && echo true || echo false)"
 assert "CASE E: run-probes exits non-zero" "$([[ "$RUN_RC" -ne 0 ]] && echo true || echo false)"
 rm -rf "$TE"
+
+# ---- CASE P: temp-dir preflight (2026-09-25) --------------------------------
+# run-probes.sh refuses to START when `mktemp -d` fails under $TMPDIR or under a literal
+# /tmp template, because a probe whose mktemp fails builds its fixture in the repo it runs
+# from. Discriminator: the fixture probe touches a marker, so "refused" is proven by the
+# marker's absence, not by the message alone.
+build_sandbox TP "case-p" 0 no
+printf '#!/bin/bash\n# SAFE_FOR_LIVE: yes\ntouch "%s/RAN"\n' "$TP" > "$TP/tests/probes/probe-fixture-case-p.sh"
+P_OUT=$(cd "$TP" && TMPDIR="$TP/no-such-dir" bash scripts/run-probes.sh 2>&1); P_RC=$?
+assert "CASE P1: missing TMPDIR → run-probes exits 2" "$([[ "$P_RC" -eq 2 ]] && echo true || echo false)"
+assert "CASE P1: ...with one line naming \$TMPDIR and its value" \
+  "$([[ "$(grep -c 'refusing to start' <<<"$P_OUT")" -eq 1 ]] && grep -qF "under \$TMPDIR (TMPDIR='$TP/no-such-dir')" <<<"$P_OUT" && echo true || echo false)"
+assert "CASE P1: ...and no probe ran" "$([[ ! -e "$TP/RAN" ]] && ! grep -q '^Probes:' <<<"$P_OUT" && echo true || echo false)"
+# A caller that deliberately points TMPDIR at an existing writable fixture dir must NOT be
+# refused, and the preflight must leave nothing behind in it.
+mkdir -p "$TP/fixture-tmp"
+P_OUT=$(cd "$TP" && TMPDIR="$TP/fixture-tmp" bash scripts/run-probes.sh 2>&1); P_RC=$?
+assert "CASE P2: writable fixture TMPDIR → not refused, probe ran" \
+  "$([[ "$P_RC" -eq 0 && -e "$TP/RAN" ]] && ! grep -q 'refusing to start' <<<"$P_OUT" && echo true || echo false)"
+assert "CASE P2: ...and the preflight left no directory behind" \
+  "$([[ -z "$(ls -A "$TP/fixture-tmp")" ]] && echo true || echo false)"
+rm -f "$TP/RAN"
+# The /tmp arm needs /tmp read-only, which only a mount namespace gives without root. bwrap
+# with --unshare-pid (the kernel reaps the namespace on exit) and / read-only, the sandbox
+# dir re-bound writable and TMPDIR pointed inside it, so ONLY the literal /tmp arm can fail.
+# Where bwrap is absent or cannot create a namespace (nested sandbox), record SKIP — never PASS.
+if command -v bwrap >/dev/null 2>&1 && bwrap --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then
+  P_OUT=$(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc \
+            --bind "$TP" "$TP" --setenv TMPDIR "$TP/fixture-tmp" --chdir "$TP" \
+            bash scripts/run-probes.sh 2>&1); P_RC=$?
+  assert "CASE P3: read-only /tmp (TMPDIR fine) → exits 2 naming /tmp" \
+    "$([[ "$P_RC" -eq 2 ]] && grep -qF "under /tmp (TMPDIR='$TP/fixture-tmp')" <<<"$P_OUT" && echo true || echo false)"
+  assert "CASE P3: ...and no probe ran" "$([[ ! -e "$TP/RAN" ]] && echo true || echo false)"
+else
+  echo "SKIP CASE P3: bwrap unavailable or cannot create a namespace here — the /tmp arm is unverified on this run"
+fi
+rm -rf "$TP"
 
 # ---- Summary ----------------------------------------------------------------
 echo "---"
@@ -203,11 +245,14 @@ rm -f "$BUDGET_FN"
 
 # End-to-end: the budget must actually reach `timeout`. A parser that returns the
 # right number while the loop still passes 30 to `timeout` satisfies every cell above.
-# bsleep <case> <tagline> <sleep-secs> -> tmp REPO root
+# bsleep <out-var> <case> <tagline> <sleep-secs> -> sets <out-var> to the tmp REPO root
+# (out-var for the same reason as build_sandbox above).
 bsleep() {
-  local name="$1" tagline="$2" secs="$3" tmp; tmp=$(mktemp -d)
+  local _out="$1" name="$2" tagline="$3" secs="$4" tmp; tmp=$(mktemp -d)
+  [[ -n "$tmp" && -d "$tmp" ]] || { echo "FAIL fixture setup: mktemp -d failed for budget case $name (TMPDIR='${TMPDIR-}')"; exit 1; }
   mkdir -p "$tmp/scripts" "$tmp/tests/probes"
   cp "$REAL_RUN_PROBES" "$tmp/scripts/run-probes.sh"
+  [[ -f "$tmp/scripts/run-probes.sh" ]] || { echo "FAIL fixture setup: run-probes.sh copy missing in $tmp (budget case $name)"; exit 1; }
   { echo '#!/usr/bin/env bash'
     echo '# SAFE_FOR_LIVE: yes'
     [[ -n "$tagline" ]] && echo "$tagline"
@@ -215,17 +260,17 @@ bsleep() {
     echo "sleep $secs"
     echo 'echo "1 passed, 0 failed"'
   } > "$tmp/tests/probes/probe-fixture-$name.sh"
-  echo "$tmp"
+  printf -v "$_out" '%s' "$tmp"
 }
 
-T=$(bsleep budget-tiny '# SUITE_TIMEOUT: 1' 3)
+bsleep T budget-tiny '# SUITE_TIMEOUT: 1' 3
 OUT=$(bash "$T/scripts/run-probes.sh" 2>&1 || true)
 assert "tiny budget actually reaches timeout — probe is killed and named" \
   "$(grep -q 'TIMED OUT.*probe-fixture-budget-tiny.*exceeded 1s' <<<"$OUT" && echo true || echo false)"
 rm -rf "$T"
 
 # The mutation PAIR: identical body, only the tag differs, opposite outcome.
-T=$(bsleep budget-generous '# SUITE_TIMEOUT: 60' 3)
+bsleep T budget-generous '# SUITE_TIMEOUT: 60' 3
 OUT=$(bash "$T/scripts/run-probes.sh" 2>&1 || true)
 assert "same 3s body under a 60s budget completes — the pair proves the tag is causal" \
   "$(! grep -q 'TIMED OUT' <<<"$OUT" && grep -q '1 passed, 0 failed' <<<"$OUT" && echo true || echo false)"
@@ -236,7 +281,7 @@ rm -rf "$T"
 # A malformed tag must REFUSE THE RUN, not run it under the default. If the probe
 # executes, its marker file appears — that is the discriminator a message-only
 # assertion would miss.
-T=$(bsleep budget-bad '# SUITE_TIMEOUT: banana' 0)
+bsleep T budget-bad '# SUITE_TIMEOUT: banana' 0
 OUT=$(bash "$T/scripts/run-probes.sh" 2>&1 || true)
 assert "malformed budget is reported as a FAIL, not skipped silently" \
   "$(grep -q 'FAIL.*probe-fixture-budget-bad.*malformed SUITE_TIMEOUT' <<<"$OUT" && echo true || echo false)"
@@ -245,7 +290,7 @@ assert "...and the probe did NOT execute under a fallback budget" \
 rm -rf "$T"
 
 # An untagged fast probe must stay quiet, or a 150-probe run drowns in [BUDGET].
-T=$(bsleep budget-quiet '' 0)
+bsleep T budget-quiet '' 0
 OUT=$(bash "$T/scripts/run-probes.sh" 2>&1 || true)
 assert "untagged fast probe emits no [BUDGET] line (the suite stays readable)" \
   "$(! grep -q '\[BUDGET\] probe-fixture-budget-quiet' <<<"$OUT" && echo true || echo false)"

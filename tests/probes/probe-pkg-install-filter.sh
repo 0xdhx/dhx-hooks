@@ -47,16 +47,26 @@ decision_of() { j "$1" | bash "$FILTER" | jq -r '.hookSpecificOutput.permissionD
 has()  { grep -qF -- "$2" <<<"$1"; }   # literal substring present
 hasnt() { ! grep -qF -- "$2" <<<"$1"; }
 
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — the end-to-end cases would run the REAL npm/pip in the current directory"; exit 1; }
+trap 'rm -rf "$TMP"' EXIT
 
 # Fake package-manager binary that cats a fixture file and exits a chosen code,
 # ignoring its args — lets the end-to-end test run the rewritten wrapper without
-# touching the network. Echoes the bin dir to prepend to PATH.
-make_fake_bin() { # $1=binname  $2=fixture-file  $3=exit-code
-  local bin; bin=$(mktemp -d)
-  printf '#!/usr/bin/env bash\ncat %q\nexit %s\n' "$2" "$3" > "$bin/$1"
-  chmod +x "$bin/$1"
-  printf '%s' "$bin"
+# touching the network. Sets <out-var> to the bin dir to prepend to PATH. The dir lives under
+# the trapped $TMP (it used to be a bare mktemp that nothing removed).
+# OUT-VAR, never `X=$(make_fake_bin …)`: a builder run inside $( ) is a subshell, so its setup
+# gate's `exit 1` would stop only the subshell, the caller would carry on with an empty path
+# into `git -C ""` (= the real repo), and `TMPS+=` would be discarded (the sandbox leaked).
+# 2026-09-25 fixture-setup brief.
+# Gate on the binary itself: with it missing, PATH falls through to the REAL npm/pip, which
+# then installs into the current directory (reproduced 2026-09-25: package-lock.json created).
+make_fake_bin() { # $1=out-var  $2=binname  $3=fixture-file  $4=exit-code
+  local _out="$1" bin; bin=$(mktemp -d "$TMP/bin-XXXXXX")
+  printf '#!/usr/bin/env bash\ncat %q\nexit %s\n' "$3" "$4" > "$bin/$2"
+  chmod +x "$bin/$2"
+  [[ -n "$bin" && -x "$bin/$2" ]] || { echo "FAIL fixture setup: fake $2 did not build under $TMP — refusing to let the real $2 run"; exit 1; }
+  printf -v "$_out" '%s' "$bin"
 }
 
 # ============================ (1) SUMMARIZER ===============================
@@ -210,7 +220,7 @@ full=$(j "npm install" | bash "$FILTER")
 # ============================ (3) HYBRID END-TO-END =======================
 echo "=== end-to-end: SUCCESS path compacts; exit 0 ==="
 printf '%s\n' "$NPM_LARGE" > "$TMP/npm-large.txt"
-OKBIN=$(make_fake_bin npm "$TMP/npm-large.txt" 0)
+make_fake_bin OKBIN npm "$TMP/npm-large.txt" 0
 rw=$(rewrite_of "npm install")
 e2e=$(PATH="$OKBIN:$PATH" bash -c "$rw" 2>&1); rc=$?
 [ "$rc" -eq 0 ];                          ck $? "e2e-success: wrapper exits 0"
@@ -222,7 +232,7 @@ hasnt "$e2e" "looking for funding";       ck $? "e2e-success: funding noise remo
 echo "=== end-to-end: FAILURE path is byte-identical full passthrough; exit preserved (HP-040) ==="
 NPM_404=$'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@scope%2fpkg - Not found\nnpm error 404  \x27@scope/pkg@*\x27 is not in this registry.\nnpm error A complete log of this run can be found in: /home/x/.npm/_logs/debug-0.log'
 printf '%s\n' "$NPM_404" > "$TMP/npm-404.txt"
-FAILBIN=$(make_fake_bin npm "$TMP/npm-404.txt" 1)
+make_fake_bin FAILBIN npm "$TMP/npm-404.txt" 1
 rw=$(rewrite_of "npm install @scope/pkg")
 PATH="$FAILBIN:$PATH" bash -c "$rw" > "$TMP/e2e-fail.out" 2>&1; rc=$?
 [ "$rc" -eq 1 ];                          ck $? "e2e-failure: runner exit code 1 preserved"
@@ -234,7 +244,7 @@ has "$out" "npm error 404";               ck $? "e2e-failure: the 404 cause surv
 echo "=== end-to-end: native-build failure (THE TRAP) — full passthrough, exit 1 ==="
 PIP_WHEEL=$'Collecting cffi\n  Building wheel for cffi (pyproject.toml): started\n  gcc -pthread -B /usr/bin ... cffi/_cffi_backend.c\n  cffi/_cffi_backend.c:15:10: fatal error: ffi.h: No such file or directory\n     15 | #include <ffi.h>\n        |          ^~~~~~~\n  compilation terminated.\n  error: command \x27gcc\x27 failed with exit code 1\nERROR: Failed building wheel for cffi'
 printf '%s\n' "$PIP_WHEEL" > "$TMP/pip-wheel.txt"
-WHEELBIN=$(make_fake_bin pip "$TMP/pip-wheel.txt" 1)
+make_fake_bin WHEELBIN pip "$TMP/pip-wheel.txt" 1
 rw=$(rewrite_of "pip install cffi")
 PATH="$WHEELBIN:$PATH" bash -c "$rw" > "$TMP/e2e-wheel.out" 2>&1; rc=$?
 [ "$rc" -eq 1 ];                          ck $? "e2e-trap: pip wheel-build failure exit 1 preserved"
@@ -242,7 +252,7 @@ diff -q "$TMP/pip-wheel.txt" "$TMP/e2e-wheel.out" >/dev/null; ck $? "e2e-trap: f
 
 echo "=== end-to-end: exit code other than 1 also preserved ==="
 printf 'boom\n' > "$TMP/boom.txt"
-B7=$(make_fake_bin npm "$TMP/boom.txt" 7)
+make_fake_bin B7 npm "$TMP/boom.txt" 7
 rw=$(rewrite_of "npm ci")
 PATH="$B7:$PATH" bash -c "$rw" >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 7 ];                          ck $? "e2e: arbitrary exit code 7 preserved through wrapper"

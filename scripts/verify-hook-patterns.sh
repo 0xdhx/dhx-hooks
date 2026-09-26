@@ -187,6 +187,85 @@ EOF
   [ "$found" -eq 0 ]
 }
 
+# ---------------------------------------------------------------------------
+# Probe unchecked-mktemp lint (2026-09-25, next to #7b and called beside it).
+#
+# Most probes run `set -uo pipefail` WITHOUT -e (D-25), so a failed `x=$(mktemp …)`
+# leaves x empty and the probe keeps going: `cd ""` stays put and `git -C ""` means
+# the current directory — the repo root under the pre-commit tier. On 2026-09-25 that
+# let 12 probes commit peer work on main, set a probe git identity, or run a real npm
+# install when /tmp was read-only or the per-lane TMPDIR had vanished.
+#
+# Rule, on ADDED lines only (so the ~80 legacy probes are not flooded; a line is
+# linted when it is written or rewritten): an added `VAR=$(mktemp …)` in a staged
+# tests/probes/**/*.sh BLOCKS unless
+#   (a) the same line guards the substitution — `VAR=$(mktemp -d) || exit 1`, or
+#   (b) the staged file tests the variable somewhere — `[[ -d "$VAR" ]]`,
+#       `[ -n "$VAR" ]` (-d/-n/-e/-f/-s, bracket or double bracket).
+# (b) is deliberately loose on ORDER: it catches the forgot-entirely case without
+# parsing bash. A fixture built inside a function called as `X=$(fn)` is NOT caught
+# here — reading function bodies out of a staged blob is unreliable (heredocs, nested
+# braces), and the pre-steer review refused it; that class is guarded at runtime by
+# tests/probes/probe-fixture-setup-gates.sh and tracked in the backlog.
+# Renames are diffed as the pair, exactly as lint_probe_set_flags does, so a moved
+# probe's pre-existing lines never read as new. Harness: tests/test-probe-mktemp-gate-lint.sh.
+_MKTEMP_ASSIGN_RE='(^|[[:space:];])([A-Za-z_][A-Za-z0-9_]*)="?\$\(mktemp([[:space:]]|\))'
+_MKTEMP_SAMELINE_RE='\$\(mktemp[^)]*\)"?[[:space:]]*\|\|'
+lint_probe_mktemp_gates() {
+  local status old file added var line full_content hits
+  local found=0
+  while IFS= read -r -d '' status; do
+    old=""
+    case "$status" in
+      R*) IFS= read -r -d '' old || break
+          IFS= read -r -d '' file || break ;;
+      *)  IFS= read -r -d '' file || break ;;
+    esac
+    case "$file" in *.sh) ;; *) continue ;; esac
+    if [ -n "$old" ]; then
+      added=$(git diff --cached -M -U0 -- "$old" "$file" | grep -E '^\+[^+]' || true)
+    else
+      added=$(git diff --cached -U0 -- "$file" | grep -E '^\+[^+]' || true)
+    fi
+    [ -z "$added" ] && continue
+    full_content=$(git show ":$file" 2>/dev/null || true)
+    hits=""
+    while IFS= read -r line; do
+      line=${line#+}
+      [[ "$line" =~ ^[[:space:]]*# ]] && continue
+      [[ "$line" =~ $_MKTEMP_ASSIGN_RE ]] || continue
+      var=${BASH_REMATCH[2]}
+      # (a) the substitution is guarded on its own line
+      [[ "$line" =~ $_MKTEMP_SAMELINE_RE ]] && continue
+      # (b) the staged file tests the variable somewhere
+      if grep -qE '\[\[?[[:space:]]+(![[:space:]]+)?-[dnefs][[:space:]]+"?\$\{?'"$var"'\}?"?([[:space:]]|$)' <<<"$full_content"; then
+        continue
+      fi
+      hits="$hits
+    $line"
+    done <<< "$added"
+    [ -z "$hits" ] && continue
+    cat >&2 <<LINTMSG
+ERROR: $file assigns a mktemp result that is never checked (probe unchecked-mktemp lint).
+$hits
+
+Probes run without errexit, so a failed mktemp leaves the variable EMPTY and the probe
+carries on: cd "" stays in the repo and git -C "" means the repo. Gate it right after
+the assignment, the d865fff5 shape:
+
+    t=\$(mktemp -d)
+    [[ -n "\$t" && -d "\$t" ]] || { echo "FAIL fixture setup: mktemp -d failed"; exit 1; }
+
+or guard the line itself: t=\$(mktemp -d) || exit 1. If the fixture is built inside a
+function, have it set an out-var (printf -v) rather than being called as X=\$(fn):
+an exit inside \$( ) stops only the subshell.
+LINTMSG
+    FAIL=1
+    found=1
+  done < <(git diff --cached -z --name-status -M --diff-filter=ACMR -- 'tests/probes/' 2>/dev/null || true)
+  [ "$found" -eq 0 ]
+}
+
 # Staged paths for WHOLE-FILE checks — every caller reads the staged blob (`git show ":$f"`),
 # never the staged diff. Prints added/copied/modified paths, optionally limited by the pathspec
 # args. Shared by checks #1-#3 (hook headers), #4 (the HP registry), #9 (corpus cells) and the
@@ -582,6 +661,10 @@ fi
 #     produces misleading no-op code). The function increments FAIL on a hit;
 #     the consolidated `exit 1` at the bottom blocks the commit.
 lint_probe_set_flags || true
+# 7b'. Probe unchecked-mktemp lint (2026-09-25) — same placement argument as #7b:
+#     a code-quality lint on added lines, not a suite run, so it fires on TDD-RED
+#     commits too. Increments FAIL on a hit; the consolidated `exit 1` blocks.
+lint_probe_mktemp_gates || true
 
 # 7c. Run the set-flag lint test harness when probe/test files are staged. The
 #     harness is a test-* (not a probe-*), so run-probes.sh won't auto-run it —
@@ -592,6 +675,10 @@ lint_probe_set_flags || true
 if [ "${DHX_SKIP_SET_FLAG_LINT_TESTS:-0}" != "1" ] && [ -n "$STAGED_HOOKS" ] && [ -x "tests/test-probe-set-flag-lint.sh" ]; then
   echo "Running probe set-flag lint tests..."
   bash tests/test-probe-set-flag-lint.sh || { echo "FAILED: set-flag lint tests"; exit 1; }
+fi
+if [ "${DHX_SKIP_SET_FLAG_LINT_TESTS:-0}" != "1" ] && [ -n "$STAGED_HOOKS" ] && [ -x "tests/test-probe-mktemp-gate-lint.sh" ]; then
+  echo "Running probe unchecked-mktemp lint tests..."
+  bash tests/test-probe-mktemp-gate-lint.sh || { echo "FAILED: unchecked-mktemp lint tests"; exit 1; }
 fi
 
 # 8. Run probe suite when dhx/*.js or tests/probes/* are staged. Catches

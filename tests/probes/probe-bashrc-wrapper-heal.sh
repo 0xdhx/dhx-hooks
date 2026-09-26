@@ -95,6 +95,10 @@ done
 # asserted by running them.
 WRAPPER_JS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/dhx/statusline-wrapper.js"
 PARITY_TMP="$(mktemp -d)"
+# Every fixture below lives here. With it unbuildable each fixture dir is "/<name>", mkdir
+# fails, and bash and JS both answer MISSING, so all 13 parity checks agreed for the wrong
+# reason (2026-09-25 fixture-setup sweep; reproduced with /tmp read-only or TMPDIR missing).
+[[ -n "$PARITY_TMP" && -d "$PARITY_TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — the plugin-keys parity fixtures cannot be built"; exit 1; }
 trap 'rm -rf "$PARITY_TMP"' EXIT
 
 # bash side: the hook's own resolution — an unreadable settings.json is MISSING, not an error
@@ -142,6 +146,16 @@ for fx in \
 ; do
   name="${fx%%|*}"; body="${fx#*|}"
   d="$(mk_fixture "$name" "$body")"
+  # The fixture must have the shape its name promises, or both verdicts can agree on MISSING
+  # for a fixture that never existed.
+  case "$body" in
+    ABSENT)   _fx_ok=$([[ -d "$d" && ! -e "$d/settings.json" && ! -L "$d/settings.json" ]] && echo y) ;;
+    DANGLING) _fx_ok=$([[ -d "$d" && -L "$d/settings.json" && ! -e "$d/settings.json" ]] && echo y) ;;
+    *)        _fx_ok=$([[ -f "$d/settings.json" && "$(cat "$d/settings.json")" == "$body" ]] && echo y) ;;
+  esac
+  if [[ "${_fx_ok:-}" != y ]]; then
+    echo "FAIL fixture setup: plugin-keys parity fixture [$name] did not build at '$d'"; fail=$((fail+1)); continue
+  fi
   b="$(bash_verdict "$d")"; j="$(js_verdict "$d")"
   if [[ -z "$j" ]]; then
     assert_eq "plugin-keys parity [$name] — JS predicate could not be driven" "driven" "not-driven"

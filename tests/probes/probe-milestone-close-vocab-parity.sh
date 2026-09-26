@@ -114,9 +114,12 @@ check "Section 1 (D1): hook declares readonly ${HOOK_CONSTANT_NAME}='${HOOK_CONS
 # be a real repo with the briefs committed; an untracked brief is skipped silently
 # and every assertion below would go vacuous.
 FIX=$(mktemp -d /tmp/probe-mc-vocab.XXXXXX)
+[[ -n "$FIX" && -d "$FIX" ]] || { echo "FAIL fixture setup: mktemp -d under /tmp failed (read-only /tmp?) — refusing to build the fixture repo in the real repo"; exit 1; }
 trap 'rm -rf "$FIX"' EXIT
 mkdir -p "$FIX/.planning/backlog"
 git -C "$FIX" init -q .
+[[ "$(git -C "$FIX" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$FIX" && pwd -P)" ]] \
+  || { echo "FAIL fixture setup: $FIX is not its own git toplevel — refusing git config/add/commit"; exit 1; }
 git -C "$FIX" config user.email probe@localhost
 git -C "$FIX" config user.name probe
 

@@ -301,6 +301,7 @@ _assert_allow "54: git commit -m (not push subcommand)"
 # SAFE_FOR_LIVE: yes claim above still holds.
 
 _D=$(mktemp -d)
+[[ -n "$_D" && -d "$_D" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — the shared/solo/lane fixtures below cannot be built"; exit 1; }
 trap 'rm -rf "$_D"' EXIT
 
 _mkrepo() {  # _mkrepo <dir> <config-json>
@@ -315,6 +316,10 @@ _mkrepo "$_D/solo"   '{}'
 _mkrepo "$_D/legacy" '{"primary_must_stay_on_main": true}'
 git -C "$_D/shared" worktree add -q "$_D/lane" -b lane 2>/dev/null
 mkdir -p "$_D/norepo"
+for _r in shared solo legacy lane; do
+  [[ "$(git -C "$_D/$_r" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$_D/$_r" 2>/dev/null && pwd -P)" ]] \
+    || { echo "FAIL fixture setup: $_D/$_r did not build as its own git tree — the shared-primary arms would not test what they name"; exit 1; }
+done
 
 # Run the hook with its process cwd inside <dir> — the only way to test a BARE
 # `git add -A` (no cd/-C redirection), which is the common accident shape.
@@ -410,6 +415,10 @@ echo x > "$_D/shared/pkg/f.txt"
 echo x > "$_D/solo/pkg/f.txt"
 echo x > "$_D/lane/pkg/f.txt"
 ln -s pkg "$_D/shared/pkglink"
+# Check 82 ("symlink-to-dir pathspec — silent") would otherwise pass as check 80's
+# nonexistent-pathspec case when the link did not build (2026-09-25 fixture-setup sweep).
+[[ -L "$_D/shared/pkglink" && -d "$_D/shared/pkglink" && -f "$_D/shared/pkg/f.txt" ]] \
+  || { echo "FAIL fixture setup: $_D/shared/pkglink -> pkg did not build — check 82 would pass as a nonexistent pathspec"; exit 1; }
 
 _run_in "$_D/shared" "git commit -m msg -- pkg"
 _assert_warn "74: bare 'commit -- <dir>' on a declared shared primary WARNS"
