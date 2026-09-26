@@ -9,27 +9,37 @@
 # schema, a resolved config value — and a rare summary that cites the `<analysis>` block CC
 # deletes before the summary is used. A PreCompact hook's plain stdout is appended to the
 # summariser prompt as "Additional Instructions: <stdout>" (HP-067 — UNDOCUMENTED, observed on
-# 2.1.282), so one line here reaches the summariser on every main-session compaction, manual and
-# auto, at zero per-turn context cost. Subagent compactions drop it (bundle, `Bue`). Decision:
-# D1 of that study, operator-ruled 2026-09-25 (docs/decisions.md 2026-09-25 row).
+# 2.1.282), so one line here reaches the summariser on every compaction, manual and auto, at zero
+# per-turn context cost. Ordinary subagent compactions receive it too (3/3 observed 2026-09-25);
+# only delegated-observation subagents drop it (bundle `Uo`, HP-067). Decision: D1 of that study,
+# operator-ruled 2026-09-25 (docs/decisions.md 2026-09-25 rows).
 #
 # MODES (one file so the sentinel is spelled once — INVARIANT: `pre` asks for exactly the
 # SENTINEL that `post` looks for; probe-compact-summary-instructions.sh asserts both):
 #   pre    PreCompact.  Prints the instruction. stdout IS the deliverable.
 #   post   PostCompact. Reads `compact_summary` from stdin (PostCompact carries the finished
 #          summary; SessionStart:compact fires BEFORE the summary row is written, HP-067) and
-#          appends {ts,trigger,sentinel} to the log. Silent.
-#   check  session-start.sh dispatcher child. If the last CHECK_N records all lack the sentinel,
-#          prints ONE warning line (session context), once per newest failing record. Five in a
-#          row, not one: subagent compactions never carry the sentinel and their hook payloads
-#          carry no agent identity (anthropics/claude-code#91910), so a single miss is noise.
+#          appends {ts,trigger,sentinel,has_summary,optout,session_id,transcript_path,agent_id,
+#          keys} to the log. Silent. `optout` is true when an opt-out below silenced `pre` — the
+#          row is still written (the live observer's negative leg asserts that miss), but it is
+#          an uninstructed compaction, not a delivery failure. The identity fields are CONTEXT,
+#          not a join key: subagent hook payloads carry the PARENT's session_id/transcript_path
+#          (HP-003 isolation table), and `keys` records what the payload actually offers so the
+#          first logged subagent compaction settles whether PostCompact carries agent identity.
+#   check  session-start.sh dispatcher child. If the last CHECK_N records NOT marked optout all
+#          lack the sentinel, prints ONE warning line (session context), once per newest failing
+#          record. Opted-out rows are skipped: they cannot say whether the ENABLED instruction
+#          still arrives, and seven of them in a row fired a false warning on 2026-09-25. Five
+#          in a row, not one: delegated-observation subagents drop the instruction and their
+#          payloads carry no agent identity (anthropics/claude-code#91910), so a single miss is
+#          noise.
 #
 # EXIT: 0 on every path. An exit 2 from a PreCompact hook BLOCKS the compaction (HP-067), so the
 # registration also wraps it `2>/dev/null || true`; a failure here must only ever cost the
 # instruction, never the compaction.
 #
 # Opt-outs — `pre` prints nothing when either is set, so a measurement's compactions are not perturbed
-# by text it did not declare:
+# by text it did not declare; `post` tags the row optout:true and `check` skips it:
 #   QW_CELL=1                a measured quota cell (qw-call.sh).
 #   DHX_COMPACT_INSTR_OFF=1  anything that studies UNINSTRUCTED summaries — a repro of the "summary cites
 #                            the stripped analysis block" defect (this instruction suppresses exactly that),
@@ -63,10 +73,15 @@ case "$mode" in
     input=$(cat 2>/dev/null) || input=""
     command -v jq >/dev/null 2>&1 || exit 0
     mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
-    rec=$(printf '%s' "$input" | jq -c --arg s "$SENTINEL" --argjson ts "$(date +%s)" '
+    optout=false
+    { [ "${QW_CELL:-}" = "1" ] || [ "${DHX_COMPACT_INSTR_OFF:-}" = "1" ]; } && optout=true
+    rec=$(printf '%s' "$input" | jq -c --arg s "$SENTINEL" --argjson ts "$(date +%s)" --argjson optout "$optout" '
       {ts:$ts, trigger:(.trigger // "unknown"),
        sentinel:((.compact_summary // "") | type == "string" and contains($s)),
-       has_summary:((.compact_summary // "") | type == "string" and length > 0)}' 2>/dev/null) || exit 0
+       has_summary:((.compact_summary // "") | type == "string" and length > 0),
+       optout:$optout,
+       session_id:(.session_id // null), transcript_path:(.transcript_path // null),
+       agent_id:(.agent_id // null), keys:(if type == "object" then keys else [] end)}' 2>/dev/null) || exit 0
     [ -n "$rec" ] || exit 0
     printf '%s\n' "$rec" >> "$LOG" 2>/dev/null || exit 0
     lines=$(wc -l < "$LOG" 2>/dev/null || echo 0)
@@ -78,7 +93,9 @@ case "$mode" in
   check)
     command -v jq >/dev/null 2>&1 || exit 0
     [ -r "$LOG" ] || exit 0
-    last=$(tail -n "$CHECK_N" "$LOG" 2>/dev/null) || exit 0
+    # Opted-out rows are uninstructed by design, not evidence about delivery. `fromjson?` per line
+    # so one torn row drops only itself, never the rows after it.
+    last=$(jq -R -c 'fromjson? | select(.optout != true)' "$LOG" 2>/dev/null | tail -n "$CHECK_N") || exit 0
     n=$(printf '%s\n' "$last" | jq -s 'length' 2>/dev/null) || exit 0
     [ "${n:-0}" -ge "$CHECK_N" ] || exit 0
     hits=$(printf '%s\n' "$last" | jq -s 'map(select(.sentinel == true)) | length' 2>/dev/null) || exit 0

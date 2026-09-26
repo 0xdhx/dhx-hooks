@@ -13,6 +13,10 @@
 #   V-POST    `post` logs sentinel true/false from `compact_summary`, is silent, exits 0 on garbage.
 #   V-CHECK   `check` is silent below 5 records and on any hit in the last 5; warns ONCE on five
 #             misses; warns again only when a newer failing record lands.
+#   V-OPTOUT  `post` tags rows optout:true under QW_CELL=1 / DHX_COMPACT_INSTR_OFF=1 (and still
+#             writes them) and records the payload's identity fields + key list; `check` skips
+#             optout rows both ways — seven opted-out misses after hits stay silent, and an
+#             opted-out HIT does not rescue five real misses; one torn row drops only itself.
 #   V-TRIM    the log is cut to 200 records once it passes 400.
 #   V-EXIT    a half-saved script under the registered `2>/dev/null || true` wrapper exits 0 —
 #             an exit 2 from a PreCompact hook would BLOCK the compaction.
@@ -87,6 +91,30 @@ chk "V-CHECK same newest record → no repeat" "$(bash "$SCRIPT" check)" ""
 miss 11
 chk "V-CHECK newer failing record → warns again" "$(bash "$SCRIPT" check | grep -c '^⚠')" "1"
 chk "V-CHECK no log → silent" "$(DHX_COMPACT_INSTR_STATE_DIR="$SBX/none" bash "$SCRIPT" check)" ""
+
+# --- V-OPTOUT ---
+export DHX_COMPACT_INSTR_STATE_DIR="$SBX/optout"; mkdir -p "$SBX/optout"
+PAY='{"hook_event_name":"PostCompact","trigger":"manual","session_id":"S1","transcript_path":"/t/S1.jsonl","compact_summary":"x"}'
+printf '%s' "$PAY" | bash "$SCRIPT" post
+chk "V-OPTOUT default row optout:false" "$(tail -n 1 "$SBX/optout/log.jsonl" | jq -r '.optout')" "false"
+chk "V-OPTOUT identity fields recorded" "$(tail -n 1 "$SBX/optout/log.jsonl" | jq -c '{session_id,transcript_path,agent_id}')" '{"session_id":"S1","transcript_path":"/t/S1.jsonl","agent_id":null}'
+chk "V-OPTOUT payload key list recorded" "$(tail -n 1 "$SBX/optout/log.jsonl" | jq -c '.keys')" '["compact_summary","hook_event_name","session_id","transcript_path","trigger"]'
+printf '%s' "$PAY" | DHX_COMPACT_INSTR_OFF=1 bash "$SCRIPT" post
+chk "V-OPTOUT DHX_COMPACT_INSTR_OFF=1 row written, optout:true" "$(tail -n 1 "$SBX/optout/log.jsonl" | jq -c '{sentinel,optout}')" '{"sentinel":false,"optout":true}'
+printf '%s' "$PAY" | QW_CELL=1 bash "$SCRIPT" post
+chk "V-OPTOUT QW_CELL=1 row optout:true" "$(tail -n 1 "$SBX/optout/log.jsonl" | jq -r '.optout')" "true"
+: > "$SBX/optout/log.jsonl"; rm -f "$SBX/optout/warned"
+ohit()  { printf '{"ts":%s,"trigger":"manual","sentinel":true,"has_summary":true,"optout":true}\n'  "$1" >> "$SBX/optout/log.jsonl"; }
+omiss() { printf '{"ts":%s,"trigger":"manual","sentinel":false,"has_summary":true,"optout":true}\n' "$1" >> "$SBX/optout/log.jsonl"; }
+rmiss() { printf '{"ts":%s,"trigger":"auto","sentinel":false,"has_summary":true,"optout":false}\n' "$1" >> "$SBX/optout/log.jsonl"; }
+rhit()  { printf '{"ts":%s,"trigger":"auto","sentinel":true,"has_summary":true,"optout":false}\n'  "$1" >> "$SBX/optout/log.jsonl"; }
+for t in 1 2 3 4 5; do rhit $t; done; for t in 6 7 8 9 10 11 12; do omiss $t; done
+chk "V-OPTOUT seven opted-out misses after hits → silent" "$(bash "$SCRIPT" check)" ""
+rmiss 13; rmiss 14; ohit 15; rmiss 16; rmiss 17; rmiss 18
+chk "V-OPTOUT an opted-out hit does not rescue five real misses" "$(bash "$SCRIPT" check | grep -c '^⚠')" "1"
+: > "$SBX/optout/log.jsonl"; rm -f "$SBX/optout/warned"
+for t in 1 2 3 4; do rmiss $t; done; printf '{"ts":5,"trig\n' >> "$SBX/optout/log.jsonl"; rmiss 6
+chk "V-OPTOUT a torn row drops only itself" "$(bash "$SCRIPT" check | grep -c '^⚠')" "1"
 
 # --- V-TRIM ---
 export DHX_COMPACT_INSTR_STATE_DIR="$SBX/trim"; mkdir -p "$SBX/trim"
