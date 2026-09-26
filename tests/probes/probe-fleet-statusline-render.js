@@ -26,6 +26,10 @@ const FLEET_LABEL = 'conv';
 const FLEET_GLYPH = '▼'; // ▼ U+25BC
 const ORANGE_208 = '\x1b[38;5;208m';
 const FLEET_SIGIL = '⚠ fleet?'; // ⚠ fleet? — the forbidden render
+// The rendered token is `▼<n> conv`. Match THAT, never the bare label: the wrapper also prints
+// the cwd and branch, so a bare `conv` substring reds every silent case when the caller stands
+// in a `*conv*` directory (a `stamp-convergence` worktree did, 2026-09-26).
+const FLEET_TOKEN = new RegExp(`${FLEET_GLYPH}\\d+ ${FLEET_LABEL}\\b`);
 
 const FRESH = () => new Date().toISOString();
 const STALE = () => new Date(Date.now() - 49 * 3600 * 1000).toISOString(); // 49h > ~48h gate
@@ -110,14 +114,14 @@ for (const c of cases) {
   // The forbidden sigil must NEVER appear, in EVERY state.
   const sigilAbsent = !out.includes(FLEET_SIGIL);
   // Token presence: the unique `conv` label AND the ▼ glyph AND the orange code.
-  const tokenPresent = out.includes(FLEET_LABEL) && out.includes(FLEET_GLYPH) && out.includes(ORANGE_208);
+  const tokenPresent = FLEET_TOKEN.test(out) && out.includes(ORANGE_208);
   let ok;
   if (c.expectToken) {
     const countOk = out.includes(`${FLEET_GLYPH}${c.expectCount} ${FLEET_LABEL}`);
     ok = tokenPresent && countOk && sigilAbsent;
   } else {
-    // Silent: no `conv` label anywhere, and no sigil.
-    ok = !out.includes(FLEET_LABEL) && sigilAbsent;
+    // Silent: no `▼<n> conv` token anywhere, and no sigil.
+    ok = !FLEET_TOKEN.test(out) && sigilAbsent;
   }
   if (ok) {
     console.log(`  ✓ ${c.name}`);
