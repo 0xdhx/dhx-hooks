@@ -464,6 +464,124 @@ const render = (sid, tp) => recordCacheTelemetry(b2Data(sid, tp), parseTranscrip
     last.class === 'UNKNOWN' && last.prev_src === 'state' && last.gap_s === 300);
 }
 
+// --- B2 close-gate round 1 (wv:3) --------------------------------------------
+// A session with NO state file used to classify its first recorded call against
+// the 256 KiB render window alone: a predecessor 300 KB back read as `first`
+// (warm calls included), while the same call with it 50 KB back read WARM /
+// expiry / bust. The writer now backscans for the predecessor whenever the
+// window has none (operator ruling 2026-09-26: full predecessor, not
+// compaction-only), so transcript distance no longer decides the class.
+const noStateOnce = (name, lines) => {
+  const sid = b2Sid(name);
+  const t = path.join(TMP, `b2-${name}.jsonl`);
+  fs.writeFileSync(t, lines);
+  render(sid, t);
+  return b2Rows(sid);
+};
+const boundary = (ts) => JSON.stringify({ type: 'system', subtype: 'compact_boundary', isSidechain: false, timestamp: ts }) + '\n';
+const bustShape = { input_tokens: 5, cache_read_input_tokens: 20000, cache_creation_input_tokens: 130000,
+  cache_creation: { ephemeral_1h_input_tokens: 130000, ephemeral_5m_input_tokens: 0 } };
+
+// [B2-D2d] No state + compaction past the window → compact (the refuted case).
+{
+  const rows = noStateOnce('d2d', b2('2026-09-01T10:50:00.000Z', warm(150000)) + boundary('2026-09-01T11:00:00.000Z')
+    + b2Filler(150000) + b2Filler(150000) + b2('2026-09-01T11:00:30.000Z', cold(40000)));
+  const last = rows[rows.length - 1] || {};
+  ok(`[B2-D2d] no state file: post-compaction call past the window is EXPECTED_COLD:compact (saw ${last.class})`,
+    rows.length === 1 && last.class === 'EXPECTED_COLD:compact' && last.gap_s === 630 && last.prev_src === 'backscan');
+}
+
+// [B2-D2e] No state + warm call whose predecessor is past the window → WARM, never cold `first`.
+{
+  const rows = noStateOnce('d2e', b2('2026-09-01T10:00:00.000Z', warm(150000)) + b2Filler(300000, '2026-09-01T10:00:01.000Z')
+    + b2('2026-09-01T10:05:00.000Z', warm(151000)));
+  const last = rows[rows.length - 1] || {};
+  ok(`[B2-D2e] no state file: warm call with a far predecessor is WARM (saw ${last.class})`,
+    rows.length === 1 && last.class === 'WARM' && last.gap_s === 300);
+}
+
+// [B2-D2f] Distance no longer decides: the same geometry 50 KB back and 300 KB
+// back classifies the same (a 10-min bust shape, a 70-min cold return).
+{
+  const pair = (tag, gapTs, usage) => ['near', 'far'].map((d) => noStateOnce(`d2f${tag}${d}`,
+    b2('2026-09-01T10:00:00.000Z', warm(150000)) + b2Filler(d === 'near' ? 50000 : 300000, '2026-09-01T10:00:01.000Z')
+    + b2(gapTs, usage)).pop() || {});
+  const [bn, bf] = pair('b', '2026-09-01T10:10:00.000Z', bustShape);
+  const [en, ef] = pair('e', '2026-09-01T11:10:00.000Z', cold(150000));
+  ok(`[B2-D2f] bust geometry: far predecessor classifies like near (${bf.class} vs ${bn.class})`,
+    bn.class === 'UNEXPECTED_BUST' && bf.class === bn.class && bf.gap_s === bn.gap_s);
+  ok(`[B2-D2f] idle return: far predecessor classifies like near (${ef.class} vs ${en.class})`,
+    en.class === 'EXPECTED_COLD:expiry' && ef.class === en.class && ef.gap_s === en.gap_s);
+}
+
+// [B2-D2g] No state + no earlier call anywhere (only filler behind it) → still `first`.
+{
+  const rows = noStateOnce('d2g', b2Filler(300000, '2026-09-01T09:59:00.000Z') + b2('2026-09-01T10:00:00.000Z', cold(40000)));
+  ok('[B2-D2g] no state, nothing earlier in the transcript: EXPECTED_COLD:first',
+    rows.length === 1 && rows[0].class === 'EXPECTED_COLD:first' && rows[0].gap_s === null);
+}
+
+// [B2-D2h] The backscan counts only accepted calls: a sidechain terminal record
+// and a <synthetic> one between the real predecessor and the boundary are not
+// the predecessor.
+{
+  const side = JSON.stringify({ type: 'assistant', isSidechain: true, timestamp: '2026-09-01T10:55:00.000Z',
+    requestId: 'b2-side-r', uuid: 'b2-side-u', message: { id: 'b2-side-m', model: 'claude-fable-5',
+      stop_reason: 'end_turn', usage: warm(90000) } }) + '\n';
+  const syn = JSON.stringify({ type: 'assistant', isSidechain: false, timestamp: '2026-09-01T10:56:00.000Z',
+    uuid: 'b2-syn2-u', message: { id: 'b2-syn2-m', model: '<synthetic>', stop_reason: 'stop_sequence',
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }) + '\n';
+  const rows = noStateOnce('d2h', b2('2026-09-01T10:50:00.000Z', warm(150000)) + side + syn
+    + boundary('2026-09-01T11:00:00.000Z') + b2Filler(300000) + b2('2026-09-01T11:00:30.000Z', cold(40000)));
+  const last = rows[rows.length - 1] || {};
+  ok(`[B2-D2h] sidechain/synthetic records are not the predecessor (saw ${last.class}, gap ${last.gap_s})`,
+    last.class === 'EXPECTED_COLD:compact' && last.gap_s === 630);
+}
+
+// [B2-D1d] A call appended with a timestamp EARLIER than the recorded newest
+// (within the parser's disorder tolerance) is written at its own render — the
+// advance gate keys on the file-order last call too, not the ts-newest alone.
+// The meters were not read for it: no second snapshot for the unchanged newest.
+{
+  const sid = b2Sid('d1d');
+  const t = path.join(TMP, 'b2-d1d.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:10:00.000Z', warm(150000)));
+  render(sid, t);
+  fs.appendFileSync(t, b2('2026-09-01T10:09:30.000Z', warm(150500)));
+  render(sid, t);
+  let rows = b2Rows(sid);
+  ok(`[B2-D1d] a late-timestamped call is written at its own render (saw ${rows.length} of 2)`,
+    rows.length === 2 && rows[1].ts === '2026-09-01T10:09:30.000Z' && rows[1].catchup === true);
+  ok('[B2-D1d] … the recorded newest is not written again, and no second snapshot for it',
+    rows.filter((r) => r.ts === '2026-09-01T10:10:00.000Z').length === 1 && snapRowsFor(sid).length === 1);
+  render(sid, t);
+  ok('[B2-D1d] a timer-only repeat after it writes nothing', b2Rows(sid).length === 2);
+  fs.appendFileSync(t, b2('2026-09-01T10:11:00.000Z', warm(151000)));
+  render(sid, t);
+  rows = b2Rows(sid);
+  ok('[B2-D1d] the next call is written once, nothing duplicated',
+    rows.length === 3 && new Set(rows.map((r) => r.id)).size === 3 && snapRowsFor(sid).length === 2);
+}
+
+// [B2-D1e] Nothing provable left to write (the anchor is unreachable and the only
+// candidate predates the recorded newest): no throw, no row, and the state moves
+// on so the next render is a no-op.
+{
+  const sid = b2Sid('d1e');
+  const t = path.join(TMP, 'b2-d1e.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:10:00.000Z', warm(150000)));
+  render(sid, t);
+  const sf = path.join(TMP, 'cache-telemetry', `state-${sid}.json`);
+  const st = JSON.parse(fs.readFileSync(sf, 'utf8'));
+  fs.writeFileSync(sf, JSON.stringify({ ...st, lastFileKey: 'gone:gone' }));
+  fs.appendFileSync(t, b2('2026-09-01T10:09:30.000Z', warm(150500)));
+  let threw = false;
+  try { render(sid, t); } catch { threw = true; }
+  ok('[B2-D1e] an empty batch does not throw and writes no row', !threw && b2Rows(sid).length === 1);
+  ok('[B2-D1e] … and records the file-order last call so the next render is a no-op',
+    JSON.parse(fs.readFileSync(sf, 'utf8')).lastFileKey !== 'gone:gone');
+}
+
 // [B2-D3] Idle past the TTL, cold-shaped → EXPECTED_COLD:expiry, no glyph.
 const b2Classify = (lines) => {
   const t = path.join(TMP, 'b2-cls.jsonl');
@@ -532,9 +650,9 @@ const b2Classify = (lines) => {
 {
   const rows = b2Rows(b2Sid('d1'));
   const snaps = snapRowsFor(b2Sid('d1'));
-  ok('[B2-wv] every new event and snapshot row carries wv:2 and keeps v:1',
-    rows.length > 0 && rows.every((r) => r.wv === 2 && r.v === 1)
-    && snaps.length > 0 && snaps.every((r) => r.wv === 2 && r.v === 1));
+  ok('[B2-wv] every new event and snapshot row carries wv:3 and keeps v:1',
+    rows.length > 0 && rows.every((r) => r.wv === 3 && r.v === 1)
+    && snaps.length > 0 && snaps.every((r) => r.wv === 3 && r.v === 1));
 }
 
 Promise.resolve(typeof b2Glyph !== 'undefined' ? b2Glyph : '').then((g) => {

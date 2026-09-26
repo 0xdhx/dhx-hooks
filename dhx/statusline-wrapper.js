@@ -3238,10 +3238,19 @@ const DISORDER_TOLERANCE_MS = 60000; // matches cold-return gate's 60s slack
 // advance whose last recorded call has left the window — measured 87 of 216
 // missing-call runs over 2026-08-22..09-26; a full 8 MiB read+parse measured
 // 22.6 ms p50 / 42.6 ms max.
+// opts.untilPrior (B2 close-gate round 1): keep reading until a SECOND distinct
+// terminal main-chain call is in reach — the newest call's predecessor — for a
+// writer with no state file whose window holds no predecessor. Counted over
+// accepted records only (sidechain and <synthetic> are filtered above the
+// count, and a key repeated by fork-replay counts once), so a skipped record
+// can never stand in for the predecessor. A compact boundary is written after
+// the calls it follows, so it is in reach by the time the predecessor is; the
+// classifier still requires its timestamp to fall between the two calls.
 function parseTranscriptTail(transcriptPath, opts) {
   const o = opts || {};
   const untilKey = typeof o.untilKey === 'string' ? o.untilKey : null;
-  const maxBytes = untilKey && Number.isFinite(o.maxBytes) ? Math.max(o.maxBytes, TAIL_WINDOW) : TAIL_WINDOW;
+  const untilPrior = o.untilPrior === true;
+  const maxBytes = (untilKey || untilPrior) && Number.isFinite(o.maxBytes) ? Math.max(o.maxBytes, TAIL_WINDOW) : TAIL_WINDOW;
   let fd;
   try {
     fd = fs.openSync(transcriptPath, 'r');
@@ -3256,6 +3265,7 @@ function parseTranscriptTail(transcriptPath, opts) {
     let end = size;
     let carry = null;
     let keySeen = false;
+    const terminalKeys = new Set();   // untilPrior: distinct accepted terminal calls in reach
     for (;;) {
       const len = Math.min(TAIL_WINDOW, end);
       const start = end - len;
@@ -3285,9 +3295,11 @@ function parseTranscriptTail(transcriptPath, opts) {
         if (r.message.model === '<synthetic>') continue;
         chunk.push(r);
         if (untilKey && r.message.stop_reason && `${r.requestId || ''}:${r.message.id || ''}` === untilKey) keySeen = true;
+        if (untilPrior && r.message.stop_reason) terminalKeys.add(`${r.requestId || ''}:${r.message.id || ''}`);
       }
       recs = chunk.concat(recs);
       end = start;
+      if (untilPrior) { if (terminalKeys.size >= 2 || end === 0 || size - end >= maxBytes) break; continue; }
       if (!untilKey || keySeen || end === 0 || size - end >= maxBytes) break;
     }
     const reachedStart = end === 0;
@@ -3637,13 +3649,24 @@ function getCacheAge(data, tail) {
 // also stop misnaming three shapes: post-compaction calls (`first` → compact
 // via backscan), idle expiry (UNEXPECTED_BUST → EXPECTED_COLD:expiry), and
 // `<synthetic>` records (were rows, and made the next call `model`).
+// 2026-09-26 wv:3 (B2 close-gate round 1): (a) with NO state file the class no
+// longer depends on transcript distance — the writer backscans (untilPrior,
+// same 8 MiB bound) to the newest call's predecessor whenever the window holds
+// none, so a post-compaction first call is `compact` and a warm call is WARM,
+// not `first` (`first` = no earlier call within reach); (b) the advance gate
+// also fires when the FILE-ORDER last call changed, so a call appended with an
+// earlier timestamp than the recorded newest is written at its own render (it
+// was skipped, and lost outright once its anchor left the bound); such a
+// render writes no quota snapshot and never re-writes the recorded newest.
 // RESIDUAL LOSS, documented not fixed: (1) calls after a session's LAST render
 // (nothing later runs the writer); (2) calls before a session's first render —
 // with no state file only the newest is written; (3) calls beyond
-// TELEMETRY_BACKSCAN_BYTES — visible as catchup_truncated; (4) a session whose
-// statusline never runs (headless `-p`). (1) and (4) are invisible to a
-// span-bounded coverage query by construction; ccmine re-derives them from
-// transcripts.
+// TELEMETRY_BACKSCAN_BYTES — visible as catchup_truncated (a late-timestamped
+// call that is also past the bound is dropped by that branch's ts filter);
+// (4) a session whose statusline never runs (headless `-p`, and interactive
+// sessions tracked in .planning/backlog/2026-09-26-interactive-sessions-that-
+// never-get-a-cache-spool-row.md). (1) and (4) are invisible to a span-bounded
+// coverage query by construction; ccmine re-derives them from transcripts.
 const TELEMETRY_RETENTION_DAYS = (() => {
   const raw = parseInt(process.env.DHX_CACHE_TELEMETRY_RETENTION_DAYS, 10);
   return Number.isFinite(raw) && raw > 0 ? raw : 400;
@@ -3676,7 +3699,9 @@ const TELEMETRY_STATE_RETENTION_DAYS = (() => {
 // snapshot row so consumers can split rows written before the catch-up /
 // compaction / expiry fixes (no `wv` = revision 1) from rows written after.
 // Bump on any change to what a row MEANS; `v` stays the schema version.
-const TELEMETRY_WRITER_REV = 2;
+// wv:3 (B2 close-gate round 1, 2026-09-26): no-state calls classify against a
+// backscanned predecessor, and late-timestamped calls are written.
+const TELEMETRY_WRITER_REV = 3;
 // Writer-path backscan bound. 8 MiB covers every missing-call run measured
 // 2026-09-26 (216 runs; the widest needed 7.88 MB); past it the oldest row
 // written carries catchup_truncated:true.
@@ -3766,7 +3791,13 @@ function recordCacheTelemetry(data, tail, nowMs) {
   let state = {};
   try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch { state = {}; }
   const key = tail.newest.key;
-  if (state.lastEventKey === key) return;  // timer-only refresh — no advance
+  // Timer-only refresh — no advance. The newest call is ts-max, so a call
+  // appended with an earlier timestamp (inside the parser's disorder
+  // tolerance) leaves `key` unchanged; the file-order last call is what moves.
+  // A pre-B2 state file has no lastFileKey and keeps the ts-only gate.
+  const fileLastKey = tail.fileOrder && tail.fileOrder.length ? tail.fileOrder[tail.fileOrder.length - 1].key : key;
+  const advanced = state.lastEventKey !== key;
+  if (!advanced && (typeof state.lastFileKey !== 'string' || state.lastFileKey === fileLastKey)) return;
 
   // Catch-up (B2): every terminal main-chain call after the last one this
   // session recorded, not only the newest. `anchorKey` is the last recorded
@@ -3788,6 +3819,18 @@ function recordCacheTelemetry(data, tail, nowMs) {
     // unless the extended one ends on the same newest call.
     if (ext && ext.newest && ext.newest.key === key) { t = ext; at = findAnchor(t); }
   }
+  // No state file (a new session, state swept at 60 days, or a session whose
+  // statusline never wrote): the window alone used to decide the class, so the
+  // same call read WARM / expiry / bust with its predecessor 50 KB back and
+  // EXPECTED_COLD:first 300 KB back — including a post-compaction first call
+  // (B2 close-gate round 1). Read back, writer-only and bounded, to the
+  // predecessor; classify exactly as if it were in the window (operator ruling
+  // 2026-09-26: full predecessor, not compaction-only). Still newest-only:
+  // without an anchor nothing says which earlier calls were recorded.
+  if (!anchorKey && t.ordered.indexOf(t.newest) === 0 && !t.reachedStart && typeof tp === 'string') {
+    const ext = parseTranscriptTail(tp, { untilPrior: true, maxBytes: TELEMETRY_BACKSCAN_BYTES });
+    if (ext && ext.newest && ext.newest.key === key) t = ext;
+  }
   let pending;
   let truncated = false;
   if (!anchorKey) pending = [t.newest];
@@ -3798,7 +3841,20 @@ function recordCacheTelemetry(data, tail, nowMs) {
     truncated = true;
     pending = statePrev ? t.fileOrder.filter((g) => g.tsMs > statePrev.tsMs) : [];
   }
-  if (!pending.includes(t.newest)) pending.push(t.newest);  // an advance always writes its call
+  // An advance always writes its call; a file-order-only advance (a late call)
+  // must not write the already-recorded newest a second time.
+  if (advanced && !pending.includes(t.newest)) pending.push(t.newest);
+  if (!pending.length) {
+    // Nothing provable to write (the anchor is out of reach and every call in
+    // reach predates the recorded newest). Move the file-order anchor so the
+    // next render is a no-op instead of re-reading; lose nothing that was
+    // recorded.
+    try {
+      fs.mkdirSync(path.join(base, 'cache-telemetry'), { recursive: true, mode: 0o700 });
+      writeAtomic(stateFile, { ...state, lastFileKey: fileLastKey });
+    } catch { /* at worst the next render repeats this check */ }
+    return;
+  }
 
   const rows = pending.map((g, i) => {
     const idx = t.ordered.indexOf(g);
@@ -3851,7 +3907,9 @@ function recordCacheTelemetry(data, tail, nowMs) {
   // Quota snapshot rides the same advance gate. Sides are recorded as-is
   // (including expired windows — the consumer filters; censoring is data).
   const rl = data && data.rate_limits;
-  if (rl && typeof rl === 'object' && (rl.five_hour || rl.seven_day)) {
+  // A file-order-only advance (a late call, the newest unchanged) reads no
+  // meters for a new call: no snapshot, or the newest's id would repeat.
+  if (advanced && rl && typeof rl === 'object' && (rl.five_hour || rl.seven_day)) {
     const side = (lim) => (lim && typeof lim === 'object')
       ? { pct: Number(lim.used_percentage), resets_at: lim.resets_at != null ? lim.resets_at : null }
       : null;
