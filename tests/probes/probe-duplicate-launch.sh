@@ -166,9 +166,9 @@ fire "/dhx:vet $KEY"; silent "B8 [pre-state: control] a /dhx:vet-shaped typed pr
 echo "=== C. Background jobs ==="
 reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
 fire "run $KEY"; fires "C1 [pre-state: control] dup 91 min apart → line names the earlier job" "$KEY is already running" "job a/j1" "started 91m ago" "active now"
-# The fixture job has no transcript, so last activity is its .updatedAt (= NOW); the date repeats
-# only if the 91 minutes straddle a Chicago midnight.
-_s=$((NOW-5460)); _l="$(stamp "$NOW" '%H:%M %Z')"; [ "$(stamp "$_s" %F)" = "$(stamp "$NOW" %F)" ] || _l="$(stamp "$NOW" '%F %H:%M %Z')"
+# The fixture job has no transcript, so last activity is its .updatedAt (= NOW); both stamps carry
+# their date (stamp convergence, 2026-09-26).
+_s=$((NOW-5460)); _l="$(stamp "$NOW" '%F %H:%M %Z')"
 case "$(ctx)" in "⚠ $KEY is already running: job a/j1 started $(stamp "$_s" '%F %H:%M %Z'), last active $_l — "*) ok "C1b the model line stamps start (createdAt) and last activity (updatedAt) absolutely" ;;
   *) bad "C1b model-line stamps" "$(ctx)" ;; esac
 reset_fixtures; mk_job a j1 "$((NOW-20))" "run $KEY"
@@ -339,10 +339,10 @@ reset_fixtures; mkdir -p "$TMP/jobtx"; mk_tx "$TMP/jobtx/j1.jsonl" "$((NOW-5460)
 touch -d "@$((NOW-300))" "$TMP/jobtx/j1.jsonl"; mk_job a j1 "$((NOW-5460))" "run $KEY" "" working "$TMP/jobtx/j1.jsonl"
 A=$(ctx_at ""); B=$(ctx_at "DHX_BG_JOBS_NOW=$((NOW+90))")
 same "I3 bg job with a transcript: the helper's clock skewed +90 s from the hook's → byte-identical" "$A" "$B"
-case "$A" in *"last active $(stamp "$((NOW-300))" '%H:%M %Z')"*|*"last active $(stamp "$((NOW-300))" '%F %H:%M %Z')"*) ok "I3b …and last activity is the transcript's mtime, not .updatedAt" ;;
+case "$A" in *"last active $(stamp "$((NOW-300))" '%F %H:%M %Z')"*) ok "I3b …and last activity is the transcript's mtime, not .updatedAt" ;;
   *) bad "I3b last activity from transcript mtime" "$A" ;; esac
 
-# Day rule, on fixed epochs: the date repeats on the last-active stamp only across a local day.
+# Day rule, on fixed epochs: the last-active stamp carries its own date across a local day AND within one.
 DS=$(TZ=America/Chicago date -d '2026-09-26 23:40' +%s); DL=$(TZ=America/Chicago date -d '2026-09-27 01:05' +%s)
 reset_fixtures; mk_job a j1 "$DS" "run $KEY"
 jq --arg u "$(iso "$DL")" '.updatedAt=$u' "$JOBS/a/jobs/j1/state.json" > "$TMP/st" && mv "$TMP/st" "$JOBS/a/jobs/j1/state.json"
@@ -351,7 +351,7 @@ case "$A" in *"started 2026-09-26 23:40 CDT, last active 2026-09-27 01:05 CDT �
 DL=$(TZ=America/Chicago date -d '2026-09-26 23:55' +%s)
 jq --arg u "$(iso "$DL")" '.updatedAt=$u' "$JOBS/a/jobs/j1/state.json" > "$TMP/st" && mv "$TMP/st" "$JOBS/a/jobs/j1/state.json"
 A=$(ctx_at "DHX_DUP_LAUNCH_NOW=$((DS+700)) DHX_BG_JOBS_NOW=$((DS+700))")
-case "$A" in *"started 2026-09-26 23:40 CDT, last active 23:55 CDT — "*) ok "I4b …and the same local day prints the time only" ;; *) bad "I4b same-day form" "$A" ;; esac
+case "$A" in *"started 2026-09-26 23:40 CDT, last active 2026-09-26 23:55 CDT — "*) ok "I4b …and the same local day still prints the date (no elision)" ;; *) bad "I4b same-day form" "$A" ;; esac
 # The zone is the hook's, not the caller's: a caller TZ must not leak into the bytes.
 B=$(ctx_at "TZ=Asia/Tokyo DHX_DUP_LAUNCH_NOW=$((DS+700)) DHX_BG_JOBS_NOW=$((DS+700))")
 same "I5 a caller TZ=Asia/Tokyo renders the same bytes (zone fixed inside the hook)" "$A" "$B"

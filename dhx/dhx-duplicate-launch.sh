@@ -60,7 +60,7 @@
 #   additionalContext (model; request bytes, so HP-068 binds — absolute America/Chicago stamps, no
 #   commit clause):
 #     ⚠ docs/prompts/<file> is already running: job a/220bf73e started 2026-09-25 22:12 CDT,
-#       last active 23:40 CDT — continue anyway, or stop and check /dhx:history alive. Surface this…
+#       last active 2026-09-25 23:40 CDT — continue anyway, or stop and check /dhx:history alive. Surface this…
 # The trailer clause resolves the other session's `claude.ai/code/session_…` id from the head of
 # its transcript and matches it against `Claude-Session:` trailers on this cwd's last 20 commits;
 # absent either, the clause is dropped. It rides the operator line only: its lookup is budget-bounded,
@@ -292,13 +292,14 @@ if [ -n "$P_LAST" ]; then
   _a=$(( NOW - P_LAST )); [ "$_a" -lt 0 ] && _a=0
   if [ "$_a" -lt 60 ]; then ACTIVE="active now"; else ACTIVE="active $(_fmt_age "$_a") ago"; fi
 fi
-# MODEL line: a function of the other session's recorded times only. The date prints once and
-# repeats on the last-active stamp only when its local calendar day differs from the start's.
+# MODEL line: a function of the other session's recorded times only. Every stamp carries its date,
+# `YYYY-MM-DD HH:MM <abbrev>`, the same day or not (operator ruling 2026-09-26, stamp convergence:
+# one convention across the digest, /dhx:schedule and this line; no stamp borrows its neighbour's date).
 S_DAY=$(_stamp "$P_START" '%Y-%m-%d'); S_HM=$(_stamp "$P_START" '%H:%M %Z')
 M_ACTIVE="still active"
 if [ -n "$P_LAST" ]; then
   L_DAY=$(_stamp "$P_LAST" '%Y-%m-%d'); L_HM=$(_stamp "$P_LAST" '%H:%M %Z')
-  if [ "$L_DAY" = "$S_DAY" ]; then M_ACTIVE="last active $L_HM"; else M_ACTIVE="last active $L_DAY $L_HM"; fi
+  M_ACTIVE="last active $L_DAY $L_HM"
 fi
 
 # Last commit carrying that session's Claude-Session trailer (skip the clause if none).
