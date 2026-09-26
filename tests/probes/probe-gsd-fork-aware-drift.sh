@@ -28,6 +28,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WRAPPER="$REPO_ROOT/dhx/statusline-wrapper.js"
 
 TMPDIR=$(mktemp -d)
+[[ -n "$TMPDIR" && -d "$TMPDIR" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPDIR"; exit 1; }
 trap 'rm -rf "$TMPDIR"' EXIT
 
 PASS=0

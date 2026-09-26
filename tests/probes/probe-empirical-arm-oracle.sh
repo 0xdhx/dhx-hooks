@@ -69,6 +69,7 @@ bad() { printf 'FAIL %s\n' "$1"; FAIL=$((FAIL + 1)); }
 chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (expected '$3', got '$2')"; fi; }
 
 ROOT=$(mktemp -d -t "$PROBE_ID-XXXXXX")
+[[ -n "$ROOT" && -d "$ROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for ROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$ROOT"' EXIT
 
 # shellcheck source=lib/empirical-arm-classify.sh

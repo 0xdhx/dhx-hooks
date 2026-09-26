@@ -133,6 +133,7 @@ run_case() {
 
   local TMP
   TMP=$(mktemp -d)
+  [[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
   trap "rm -rf '$TMP'" RETURN
 
   stage_fakerepo "$TMP/fakerepo" "$verify_rc" "$plugkeys_rc" \
@@ -200,8 +201,11 @@ done
 # extended-trap pattern. Trap declared ONCE here at first new-tmpdir creation
 # site; not redeclared per block.
 JSON_TMP=$(mktemp -d)
+[[ -n "$JSON_TMP" && -d "$JSON_TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for JSON_TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 JSON_DYN_TMP=$(mktemp -d)
+[[ -n "$JSON_DYN_TMP" && -d "$JSON_DYN_TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for JSON_DYN_TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 BARE_DYN_TMP=$(mktemp -d)
+[[ -n "$BARE_DYN_TMP" && -d "$BARE_DYN_TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for BARE_DYN_TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap "rm -rf '$JSON_TMP' '$JSON_DYN_TMP' '$BARE_DYN_TMP'" EXIT
 
 # ── PLANNER DISCRETION CALL #2 — dynamic duration_ms reflects DHX_HEALTH_TIMEOUT

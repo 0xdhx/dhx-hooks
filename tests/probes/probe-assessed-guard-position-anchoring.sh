@@ -37,6 +37,7 @@ if [[ ! -f "$HOOK" ]]; then
 fi
 
 TMP="$(mktemp -d)"
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 PHASE_DIR="$TMP/.planning/phases/09-fixture"
 mkdir -p "$PHASE_DIR"
 CTX="$PHASE_DIR/09-CONTEXT.md"

@@ -95,6 +95,100 @@ s11() { probe probe-a.sh 't=$(mktemp -d)
 [[ -d "$tt" ]] || exit 1'; git add tests/probes/probe-a.sh; }
 s12() { printf 'x\n' > docs/note.md; git add docs/note.md; }
 s13() { printf '#!/bin/bash\nf=$(mktemp)\n[[ -f "$f" ]] || exit 1\n' > tests/probes/lib/helper.sh; git add tests/probes/lib/helper.sh; }
+# --- 2026-09-25 tightening: the first test must come within 3 code lines and must STOP ---
+s16() { probe probe-a.sh 'TEMP_DIRS=()
+cleanup() { for d in "${TEMP_DIRS[@]}"; do [ -d "$d" ] && rm -rf "$d"; done; }
+mk() {
+  local d
+  d=$(mktemp -d -t x-XXXXXX)
+  TEMP_DIRS+=("$d")
+  echo "$d"
+}'; git add tests/probes/probe-a.sh; }
+s17() { probe probe-a.sh 't=$(mktemp -d)
+# With t empty the cd below stays in the repo.
+# (two comment lines and a blank do not count toward the window)
+
+[[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: x"; exit 1; }'; git add tests/probes/probe-a.sh; }
+s18() { probe probe-a.sh 'f=$(mktemp)
+sed -n 1p /etc/hostname > "$f"
+ok=$([[ -s "$f" ]] && echo true || echo false)'; git add tests/probes/probe-a.sh; }
+s19() { probe probe-a.sh 'mk() {
+  local t=$(mktemp -d) || exit 1
+  cd "$t"
+}'; git add tests/probes/probe-a.sh; }
+s20() { probe probe-a.sh 'A=$(mktemp -d)   # mktemp-gate: A and B are gated together below
+B=$(mktemp -d)
+[[ -d "$B" ]] || exit 1
+trap "rm -rf $A $B" EXIT
+echo x
+[[ -d "$A" && -d "$B" ]] || exit 1'; git add tests/probes/probe-a.sh; }
+s21() { probe probe-a.sh 't=$(mktemp -d)
+if [[ -z "$t" || ! -d "$t" ]]; then
+  echo "FAIL fixture setup: x"
+  exit 1
+fi'; git add tests/probes/probe-a.sh; }
+s22() { probe probe-a.sh 't=$(mktemp -d)
+echo one
+echo two
+echo three
+[[ -d "$t" ]] || exit 1'; git add tests/probes/probe-a.sh; }
+s23() { probe probe-a.sh 't=$(mktemp -d)
+[[ -d "$t" ]] && echo built'; git add tests/probes/probe-a.sh; }
+s25() { probe probe-a.sh 'T=$(mktemp -d "${TMPDIR:-/tmp}/x-XXXXXX") \
+  || { echo "FAIL fixture setup: x"; exit 1; }
+trap "rm -rf $T" EXIT'; git add tests/probes/probe-a.sh; }
+s26() { probe probe-a.sh 'T=$(mktemp -d) \
+  --flag-that-is-not-a-guard
+cd "$T"'; git add tests/probes/probe-a.sh; }
+# advisory: an added $( ) call to a staged allocating function warns but never blocks
+s24() { probe probe-a.sh 'mk() {
+  local _fx
+  _fx=$(mktemp -d) || exit 1
+  echo "$_fx"
+}
+T=$(mk)
+[[ -d "$T" ]] || exit 1'; git add tests/probes/probe-a.sh; }
+
+# run_tree <setup-fn> — commits the setup's files, then runs the whole-tree path; echoes
+# "<rc>|<first violation file:line>".
+run_tree() {
+  local setup_fn="$1" repo
+  repo=$(mktemp -d)
+  [[ -n "$repo" && -d "$repo" ]] || { echo "FIXTURE-ERROR-mktemp"; return; }
+  (
+    cd "$repo" || exit 99
+    git init -q
+    [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] || exit 98
+    git config user.email "test@example.com"; git config user.name "test"
+    mkdir -p tests/probes/lib docs
+    "$setup_fn"
+    git add -A >/dev/null 2>&1
+    out=$(lint_probe_mktemp_gates_tree); rc=$?
+    echo "$rc|$(head -1 <<<"$out" | cut -d: -f1,2)"
+  )
+  rm -rf "$repo"
+}
+# run_adv <setup-fn> — echoes "<FAIL>|<advisory printed yes/no>"
+run_adv() {
+  local setup_fn="$1" repo
+  repo=$(mktemp -d)
+  [[ -n "$repo" && -d "$repo" ]] || { echo "FIXTURE-ERROR-mktemp"; return; }
+  (
+    cd "$repo" || exit 99
+    git init -q
+    [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] || exit 98
+    git config user.email "test@example.com"; git config user.name "test"
+    mkdir -p tests/probes/lib docs
+    "$setup_fn"
+    # stderr to a file, NOT err=$(lint …): inside $( ) the FAIL the lint sets would die with
+    # the subshell and this case's "never blocks" half would pass vacuously.
+    FAIL=0; lint_probe_mktemp_gates >/dev/null 2>"$repo/.adv-err"
+    echo "$FAIL|$(grep -q 'ADVISORY (not blocking)' "$repo/.adv-err" && echo yes || echo no)"
+  )
+  rm -rf "$repo"
+}
+t_clean() { probe probe-a.sh 't=$(mktemp -d) || exit 1'; probe probe-b.sh 'echo none'; }
+t_dirty() { probe probe-a.sh 'echo ok'; printf '#!/bin/bash\necho x\nw=$(mktemp -d)\ncd "$w"\n' > tests/probes/lib/h.sh; }
 
 echo "=== probe unchecked-mktemp lint ==="
 expect "01 an ungated t=\$(mktemp -d) then cd BLOCKS"                       1 "$(run_case s01)"
@@ -112,5 +206,19 @@ expect "12 a docs-only commit passes"                                       0 "$
 expect "13 tests/probes/lib/*.sh is in scope; a gated file mktemp passes"   0 "$(run_case s13)"
 expect "14 honest return: FAIL pre-poisoned, clean fixture → function returns 0" 0 "$(run_case s12 poison)"
 expect "15 honest return: a real hit → function returns 1"                  1 "$(run_case s01 poison)"
+expect "16 a cleanup loop's earlier [ -d \"\$d\" ] is not a gate — BLOCKS"   1 "$(run_case s16)"
+expect "17 a gate behind comment lines and a blank still passes"           0 "$(run_case s17)"
+expect "18 a test that does not STOP (inside \$( ), &&-chained) BLOCKS"     1 "$(run_case s18)"
+expect "19 'local t=\$(mktemp -d) || exit 1' — local masks the status — BLOCKS" 1 "$(run_case s19)"
+expect "20 a '# mktemp-gate: <why>' marker passes a joint gate further down" 0 "$(run_case s20)"
+expect "21 a multi-line if-then-exit gate passes"                          0 "$(run_case s21)"
+expect "22 a gate on the 4th code line is too far — BLOCKS"                1 "$(run_case s22)"
+expect "23 a test that only &&-continues does not stop — BLOCKS"           1 "$(run_case s23)"
+expect "23b a guard on a backslash-continued line passes (one statement)"   0 "$(run_case s25)"
+expect "23c a continuation that carries no guard still BLOCKS"             1 "$(run_case s26)"
+expect "24 whole-tree: a clean tree returns 0"                             "0|" "$(run_tree t_clean)"
+expect "25 whole-tree: an ungated lib/ helper returns 1, named file:line"  "1|tests/probes/lib/h.sh:3" "$(run_tree t_dirty)"
+expect "26 advisory: T=\$(mk) of an allocating builder warns, never blocks" "0|yes" "$(run_adv s24)"
+expect "27 advisory: a plain gated assignment prints no advisory"          "0|no" "$(run_adv s02)"
 
 print_results

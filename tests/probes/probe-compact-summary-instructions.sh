@@ -34,6 +34,7 @@ SCRIPT="$REPO/dhx/dhx-compact-summary-instructions.sh"
 MANIFEST="$REPO/dhx-plugin/plugins/dhx/hooks/hooks.json"
 DISPATCH="$REPO/dhx-plugin/plugins/dhx/hooks/session-start.sh"
 SBX=$(mktemp -d "${TMPDIR:-/tmp}/probe-csi.XXXXXX")
+[[ -n "$SBX" && -d "$SBX" ]] || { echo "FAIL fixture setup: mktemp -d failed for SBX (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$SBX"' EXIT
 export DHX_COMPACT_INSTR_STATE_DIR="$SBX/state"
 unset QW_CELL

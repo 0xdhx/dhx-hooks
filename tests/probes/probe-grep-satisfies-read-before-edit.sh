@@ -132,7 +132,9 @@ READ_USED_RE='"name":"Read"'
 SEARCH_REFUSED_RE='was blocked\. For security, Claude Code may only search'
 
 SANDBOX=$(mktemp -d)
+[[ -n "$SANDBOX" && -d "$SANDBOX" ]] || { echo "FAIL fixture setup: mktemp -d failed for SANDBOX (TMPDIR='${TMPDIR-}')"; exit 1; }
 WORK=$(mktemp -d)
+[[ -n "$WORK" && -d "$WORK" ]] || { echo "FAIL fixture setup: mktemp -d failed for WORK (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$SANDBOX" "$WORK"' EXIT
 
 CC_VERSION=$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || echo "unknown")

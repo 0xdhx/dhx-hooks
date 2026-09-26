@@ -43,6 +43,7 @@ ok()  { echo "OK   $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 
 ledger_sha() {  # ledger_sha <version> -> sha or ""
   awk -F'\t' -v v="$1" '!/^#/ && $1==v {print $2; exit}' "$LEDGER"

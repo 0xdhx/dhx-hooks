@@ -71,6 +71,7 @@ if [ ! -e "$INSTALLED" ] || ! command -v node >/dev/null 2>&1 || ! command -v jq
   echo "SKIP behavioral smoke — $INSTALLED not provisioned or node/jq absent"
 else
   SB=$(mktemp -d); trap 'rm -rf "$SB"' EXIT
+  [[ -n "$SB" && -d "$SB" ]] || { echo "FAIL fixture setup: mktemp -d failed for SB (TMPDIR='${TMPDIR-}')"; exit 1; }
   node "$INSTALLED" notify </dev/null >"$SB/out" 2>/dev/null || true
   COUNT=$(node "$INSTALLED" count </dev/null 2>/dev/null | tr -d '[:space:]')
   case "$COUNT" in ''|*[!0-9]*) COUNT="" ;; esac

@@ -22,6 +22,7 @@ REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || echo /h
 HOOK="$REPO/dhx/dhx-km-acceptance.sh"
 DISPATCH="$REPO/dhx-plugin/plugins/dhx/hooks/session-start.sh"
 T=$(mktemp -d)
+[[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d failed for T (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$T"' EXIT
 
 PASS=0

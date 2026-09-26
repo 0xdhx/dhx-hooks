@@ -30,6 +30,7 @@ set -u
 
 HOOK="/home/dhx/repos/hooks/dhx/dhx-test-gate.sh"
 TMP=$(mktemp -d /tmp/probe-test-gate-cgroup.XXXXXX)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0

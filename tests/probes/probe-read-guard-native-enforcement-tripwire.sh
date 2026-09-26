@@ -101,7 +101,9 @@ BLOCK_RE='has not been read yet'
 AUTH_FAIL_RE='Not logged in|Please run /login|Invalid API key|invalid x-api-key|authentication_error|authentication_failed|Invalid authentication credentials|Failed to authenticate|api_error_status":401|Credit balance is too low|OAuth token has expired'
 
 SANDBOX=$(mktemp -d)
+[[ -n "$SANDBOX" && -d "$SANDBOX" ]] || { echo "FAIL fixture setup: mktemp -d failed for SANDBOX (TMPDIR='${TMPDIR-}')"; exit 1; }
 WORK=$(mktemp -d)
+[[ -n "$WORK" && -d "$WORK" ]] || { echo "FAIL fixture setup: mktemp -d failed for WORK (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$SANDBOX" "$WORK"' EXIT
 
 CC_VERSION=$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || echo "unknown")

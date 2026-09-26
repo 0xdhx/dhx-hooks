@@ -52,6 +52,7 @@ for cmd in bash awk find grep; do
 done
 
 TMP=$(mktemp -d /tmp/probe-mc-blocker-pre.XXXXXX)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0
@@ -93,7 +94,9 @@ run_hook_with_input() {
                   '{cwd:$cwd, tool_input:{skill:$skill}, hook_event_name:"PreToolUse"}')
   local stdout_file stderr_file
   stdout_file=$(mktemp "$TMP/stdout.XXXX")
+  [[ -n "$stdout_file" && -f "$stdout_file" ]] || { echo "FAIL fixture setup: mktemp under $TMP failed for stdout_file"; exit 1; }
   stderr_file=$(mktemp "$TMP/stderr.XXXX")
+  [[ -n "$stderr_file" && -f "$stderr_file" ]] || { echo "FAIL fixture setup: mktemp under $TMP failed for stderr_file"; exit 1; }
   set +e
   echo "$payload" | HOME="$cwd" bash "$HOOK" >"$stdout_file" 2>"$stderr_file"
   EXIT_CAP=$?

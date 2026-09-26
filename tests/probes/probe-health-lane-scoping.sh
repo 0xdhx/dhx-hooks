@@ -59,22 +59,23 @@ chk() { # chk <name> <got> <want>
 # --- fixture: one fake $HOME holding a canonical ~/.claude plus N CCS lanes ---------
 # A lane is "faulted" when it is missing the dhx-tools link the hook's loop expects.
 #
-# RUN-SCOPED ROOT, deliberately. make_home() is called as `H="$(make_home)"`, and an
-# `arr+=()` inside a command substitution is discarded when the subshell exits — a
-# registry appended that way stays empty, so an EXIT trap iterating it removes nothing
-# and the probe leaks a tree per run at a green exit. Allocating every fake home under
-# one root and removing the root sidesteps the boundary entirely.
+# RUN-SCOPED ROOT: every fake home is allocated under one root that one EXIT trap removes,
+# so no per-home cleanup registry is needed. make_home sets an OUT-VAR (`make_home H`), never
+# `H="$(make_home)"`: inside $( ) its gate could not stop the probe, a FAIL line would be
+# captured into H instead of shown, and any `arr+=()` there would be discarded
+# (tests/probes/README.md, "Fixture setup is load-bearing"; converted 2026-09-25).
 SCRATCH="$(mktemp -d)"
+[[ -n "$SCRATCH" && -d "$SCRATCH" ]] || { echo "FAIL fixture setup: mktemp -d failed for SCRATCH (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$SCRATCH"' EXIT
 
 ITEMS=(gsd-core hooks gsd-file-manifest.json gsd-local-patches dhx-tools)
 
-make_home() {
-  # mktemp, not a counter. A `_n=$((_n+1))` here is discarded with the subshell of
-  # the `H="$(make_home)"` call site, so every "fresh" home would be the SAME
-  # directory — and a second fixture inheriting the first one's sidecars turns a
-  # lane-id disagreement into a pass. mktemp's uniqueness does not cross that boundary.
-  local h; h="$(mktemp -d "$SCRATCH/home.XXXXXX")"
+make_home() { # make_home <out-var>
+  # mktemp, not a counter: every home must be FRESH — a second fixture inheriting the
+  # first one's sidecars turns a lane-id disagreement into a pass.
+  local _out="$1" h
+  h="$(mktemp -d "$SCRATCH/home.XXXXXX")"
+  [[ -n "$h" && -d "$h" ]] || { echo "FAIL fixture setup: mktemp -d under SCRATCH failed for a fake HOME"; exit 1; }
   mkdir -p "$h/.claude/hooks" "$h/.cache/dhx" "$h/repos/dotfiles/claude"
   echo canonical > "$h/repos/dotfiles/claude/CLAUDE.md"
   ln -s "$h/repos/dotfiles/claude/CLAUDE.md" "$h/.claude/CLAUDE.md"
@@ -82,7 +83,7 @@ make_home() {
   for i in "${ITEMS[@]}"; do mkdir -p "$h/.claude/$i"; done
   # the wrapper resolves $HOME/.claude/hooks/dhx-statusline.js at module load
   ln -s "$RENDERER" "$h/.claude/hooks/dhx-statusline.js"
-  echo "$h"
+  printf -v "$_out" '%s' "$h"
 }
 
 make_lane() { # make_lane <home> <name> <fault|healthy>
@@ -137,7 +138,7 @@ lane_missing() { jq -r '.missing_symlinks // "ABSENT"' "$1/.cache/dhx/health-lan
 # [1]-[3] THE DEFECT, AS AN ASSERTION: a healthy lane's run must not erase a faulted
 #         lane's reading, and each lane's reading must be its own.
 # ===================================================================================
-H="$(make_home)"
+make_home H
 LANE_A="$(make_lane "$H" a fault)"
 LANE_B="$(make_lane "$H" b healthy)"
 
@@ -217,7 +218,7 @@ chk "[6b] a sidecar stamped for another lane is REFUSED (undefined)" "$got" "und
 # [7] THE TWO-LANGUAGE INVARIANT: bash producer and JS consumer derive the same id.
 #     Driven over the real inputs, not a restatement of either implementation.
 # ===================================================================================
-H2="$(make_home)"
+make_home H2
 make_lane "$H2" zz healthy >/dev/null
 agree=1
 for cfg in "$H2/.claude" "$H2/.ccs/instances/zz" "$H2/.ccs/instances/zz/" "/tmp"; do
@@ -260,7 +261,7 @@ done
 # [8]-[9] RENDER: an absent reading must surface as `symlinks:?`, never as silence,
 #         and a legacy top-level missing_symlinks must not leak into the line.
 # ===================================================================================
-H3="$(make_home)"
+make_home H3
 LANE_C="$(make_lane "$H3" c healthy)"
 run_hook "$H3" "$LANE_C"
 rm -f "$H3/.cache/dhx/health-lane-c.json"          # lane has never run under the new hook
@@ -308,7 +309,7 @@ fi
 #   it constructed, kept as assertions. The probe's earlier agreement matrix at [7] tests
 #   canonical, a normal lane, a trailing slash and /tmp; none of those is an ALIAS.
 # ===================================================================================
-H4="$(make_home)"
+make_home H4
 CANON_MISSING="$(run_hook "$H4" "$H4/.claude"; lane_missing "$H4" default)"
 chk "[11] control — canonical by its own name" "$CANON_MISSING" "0"
 
@@ -326,7 +327,7 @@ chk "[13] canonical named with a double slash counts like canonical" \
     "$(lane_missing "$H4" default)" "0"
 
 # an instance literally named `default` must not write into canonical's sidecar
-H5="$(make_home)"
+make_home H5
 # FAULTED deliberately: canonical is clean (0) and this instance is missing a link (1), so
 # the two counts DIFFER. With both healthy the assertion below reads 0 either way and cannot
 # red — it passed against the pre-remediation hook, which is the tell that it was testing

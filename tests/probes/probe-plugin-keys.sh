@@ -13,6 +13,7 @@
 set -u
 
 TMPDIR=$(mktemp -d)
+[[ -n "$TMPDIR" && -d "$TMPDIR" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPDIR"; exit 1; }
 trap 'rm -rf "$TMPDIR"' EXIT
 
 CHECK='.enabledPlugins["dhx@dhx-local"] == true and (.extraKnownMarketplaces["dhx-local"].source.path // empty) != ""'

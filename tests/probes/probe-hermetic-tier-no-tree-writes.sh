@@ -86,6 +86,7 @@ bad() { echo "FAIL $1"; FAIL=$((FAIL+1)); }
 chk() { if [[ "$2" == "yes" ]]; then ok "$1"; else bad "$1"; fi; }
 
 TMPROOT=$(mktemp -d)
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
 # ═══ 1. run-probes.sh exports DHX_PROBE_HERMETIC on the tier filter, not bare ══

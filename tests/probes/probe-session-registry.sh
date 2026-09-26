@@ -79,6 +79,7 @@ pass=0; fail=0
 chk(){ if eval "$2"; then echo "OK   $1"; pass=$((pass+1)); else echo "FAIL $1"; fail=$((fail+1)); fi; }
 
 T=$(mktemp -d)
+[[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d failed for T (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/.claude" "$T/bin"
 REG="$T/.claude/dhx-session-registry.tsv"

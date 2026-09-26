@@ -50,6 +50,7 @@ WRAPPER="$REPO_ROOT/dhx/statusline-wrapper.js"
 ALLOWLIST="$REPO_ROOT/scripts/lib/plugin-cache-allowlist.js"
 
 TMPDIR=$(mktemp -d)
+[[ -n "$TMPDIR" && -d "$TMPDIR" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPDIR"; exit 1; }
 trap 'rm -rf "$TMPDIR"' EXIT
 
 PASS=0

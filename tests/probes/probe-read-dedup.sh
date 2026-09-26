@@ -77,6 +77,7 @@ set -uo pipefail
 
 HOOK="/home/dhx/repos/hooks/dhx/dhx-read-dedup.sh"
 SBX=$(mktemp -d)
+[[ -n "$SBX" && -d "$SBX" ]] || { echo "FAIL fixture setup: mktemp -d failed for SBX (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$SBX"' EXIT
 # Split roots (2026-06-09 relocation): STATE stays in the cache root, STATS moves to the data
 # root. Sibling subdirs under one mktemp $SBX so assertions can PROVE the separation.

@@ -44,6 +44,7 @@ if ! command -v jq >/dev/null 2>&1; then echo "FAIL jq required but not installe
 if [ ! -r "$MANIFEST" ]; then echo "FAIL manifest not readable: $MANIFEST"; exit 1; fi
 
 TMP=$(mktemp -d /tmp/probe-verify-drift-gate.XXXXXX)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0

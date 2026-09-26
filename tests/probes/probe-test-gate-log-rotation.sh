@@ -65,6 +65,7 @@ command -v jq >/dev/null 2>&1 || { echo "PROBE ERROR: jq not found — the hook 
 [ -x "$HOOK" ] || { echo "PROBE ERROR: hook not executable at $HOOK"; exit 1; }
 
 TMP=$(mktemp -d /tmp/probe-test-gate-log-rotation.XXXXXX)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0

@@ -63,8 +63,15 @@ setup is gated".
 
 - **Gate every temp-dir assignment right after it**, the `d865fff5` shape:
   `t=$(mktemp -d)` then `[[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: …"; exit 1; }`,
-  or guard the line itself: `t=$(mktemp -d) || exit 1`. A staged lint enforces this on added lines
-  (`verify-hook-patterns.sh`, `lint_probe_mktemp_gates`).
+  or guard the line itself: `t=$(mktemp -d) || exit 1` — but never `local t=$(mktemp -d) || exit 1`,
+  where `local`'s own status masks mktemp's and the guard never fires. "Right after" is checked:
+  the first test of the variable must sit within the next 3 code lines and must **stop** on failure
+  (`|| … exit/return`, or an `if … then` that exits); a test that only feeds an `&&` chain, or a
+  cleanup loop's `[ -d "$d" ] && rm -rf "$d"`, is not a gate. Two dirs gated jointly further down
+  mark the first assignment `# mktemp-gate: <why>`. A staged lint enforces this on added lines
+  (`verify-hook-patterns.sh`, `lint_probe_mktemp_gates`), and `probe-mktemp-gates-whole-tree.sh`
+  runs the same checker over every line of every probe on each tier run (zero ungated sites since
+  2026-09-25).
 - **Before any `git config` / `add` / `commit` in a scratch repo, prove it is its own toplevel:**
   `[[ "$(git -C "$t" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$t" && pwd -P)" ]]`.
 - **A function that builds a fixture sets an out-var; it is never called as `X=$(fn)`.**
@@ -72,8 +79,20 @@ setup is gated".
   gate's `exit 1` stops only the subshell, the caller carries on with an empty `X`, a FAIL line echoed
   there is captured into `X` rather than shown, and `TMPS+=("$t")` is discarded, so the sandbox also
   leaks (60 leaked dirs from one run of 20 probes, measured 2026-09-25). Name the builder's own locals
-  so they cannot shadow the caller's variable (`local _fx`, not `local t`, when callers pass `t`).
-  The lint cannot see this shape; `probe-fixture-setup-gates.sh` catches it at runtime.
+  so they cannot shadow the caller's variable (`local _fx`, not `local t`, when callers pass `t`;
+  prefix them per builder, `_bt_o`, when callers pass names like `_o`): `printf -v` writes the
+  innermost variable of that name, so a shadowed out-var silently stays empty.
+  Bash bodies cannot be read reliably from a staged blob, so no commit-time rule blocks this
+  shape: the staged lint only **warns** when an added `$(fn …)` calls a staged function whose body
+  allocates. The authoritative check is `scripts/audit-probe-fixtures.sh` (daily, via cross-repo
+  `dhx-selftest`), which traces every probe and flags any probe-source mktemp whose function frame
+  never ran at subshell depth 0, or that ran at depth ≥ 2 — bash does the parsing, so only
+  unexecuted paths escape it. `probe-fixture-setup-gates.sh` still guards the 12 hazard probes on
+  every tier run. Recurrence is the reason: 18 such builders landed between 2026-05-07 and
+  2026-09-25, eight of them in the last two weeks.
+- **A probe asserts something.** One that prints `0 passed, 0 failed` and exits 0 is counted as a
+  pass while checking nothing; the audit reds any probe that exits 0 with no assertion line (two
+  scaffold probes that had done so since 2026-04-19 were deleted 2026-09-25).
 - **Prove the fixture has the shape the arm names**, not just that its directory exists: the link
   resolves where the arm says, the tool is absent from the PATH that claims to lack it, the file the
   control needs is really there. A fixture that cannot be made is a `FAIL fixture setup` naming it —
@@ -398,7 +417,7 @@ A probe is a **version-gated behavior probe** when it asserts a *per-CC-version*
 | `probe-hermetic-tier-green-token.sh` | decisions.md 2026-09-14 hermetic-tier green-token row (check #8a: a green tier run writes a token keyed on HEAD + candidate tree + forced worktree snapshot + git config/hooks; identical rerun hits and is not re-run; staged change, worktree-only edit, `info/exclude`-hidden probe and hooks-dir change all re-run; a red writes nothing; a `DHX_RED_COMMIT=1` green writes and hits; TTL expiry and `DHX_PROBE_TIER_TTL=0`/`off` force; real index untouched; one mutation control — constant snapshot term wrongly hits) | `bash tests/probes/probe-hermetic-tier-green-token.sh` |
 | `probe-hermetic-tier-no-tree-writes.sh` | decisions.md 2026-09-17 hermetic-tier-refuses-live-capture row + baseline-publish-gate row (the gate's own `--filter` invocation exports `DHX_PROBE_HERMETIC=1` while bare and live-tier invocations do not; CLASS parity is BEHAVIOURAL, not textual, and DISCOVERY is fail-closed on the mechanism rather than on a spelling — every probe referencing `XDG_RUNTIME_DIR` is a candidate that must prove itself (guarded discriminator, or comment-only references), each armed via its own assignment under whatever variable name and brace spelling it uses and run with the marker, asserting rc 0 + an explicit "arming dir present but IGNORED" line + zero writes under `.results/`, so a third such probe added later is exercised automatically and reds here. Mutation-measured 2026-09-17: the structural grep alone caught the marker being DELETED but MISSED it being INVERTED (`== "0"`, token still present); the behavioural arm catches inversion, deletion, and a newcomer latch probe that omits the guard entirely (3 mutants, all caught by name); both latches armed plus the marker writes nothing under `.results/` while the effort probe still passes its fixtures; one positive control — the same armed latch UNMARKED walks past the discriminator into the live arm and stops at the missing flag file with rc 2; the baseline publish gate withholds and then, under `DHX_PROBE_PUBLISH=1`, writes) | `bash tests/probes/probe-hermetic-tier-no-tree-writes.sh` |
 | `probe-deletion-audit-leaf.sh` | decisions.md 2026-09-14 binding-deletion-audit port row (first-sight refusal with raw `-U0` patch + column-0 `DHX-DELETION-AUDIT-FIRST-SIGHT parent=<sha>` sentinel; unchanged rerun proceeds; changed candidate re-surfaced; truncation withholds the sentinel but not the token; firing record shape; two mutation controls — oracle and sentinel) | `bash tests/probes/probe-deletion-audit-leaf.sh` |
-| `probe-watch-digest-scan.sh` | decisions.md 2026-09-14 watch-digest single-jq-pass row (the original `probe-watch-digest.sh` scaffold is left byte-identical — the brief's AC-2 names it as the unmodified instrument; exact stdout bytes + `digest_corrupt` count + pointer write for every digest row class on a 12-line negative-control fixture; pointer-compare boundaries — equality, leading zeros both sides, pointer+1, int64 max, pointer 0; six garbage-id shapes corrupt vs null-ish silent; unterminated valid/invalid tails invisible until completed; `PATH`-stubbed failing `jq` stays loud; D-11 block order with a fixtured watchlist. Against the pre-change script it fails exactly S4.a, the recorded `"123\n"` divergence) | `bash tests/probes/probe-watch-digest-scan.sh` |
+| `probe-watch-digest-scan.sh` | decisions.md 2026-09-14 watch-digest single-jq-pass row (the original `probe-watch-digest.sh` scaffold carried zero assertions and was deleted 2026-09-25 — decisions.md "Probe mktemp residual gated" row; exact stdout bytes + `digest_corrupt` count + pointer write for every digest row class on a 12-line negative-control fixture; pointer-compare boundaries — equality, leading zeros both sides, pointer+1, int64 max, pointer 0; six garbage-id shapes corrupt vs null-ish silent; unterminated valid/invalid tails invisible until completed; `PATH`-stubbed failing `jq` stays loud; D-11 block order with a fixtured watchlist. Against the pre-change script it fails exactly S4.a, the recorded `"123\n"` divergence) | `bash tests/probes/probe-watch-digest-scan.sh` |
 
 ## Running all probes
 

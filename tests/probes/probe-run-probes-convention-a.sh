@@ -210,36 +210,43 @@ echo "---"
 # exist to catch.
 
 BUDGET_FN=$(mktemp)
+[[ -n "$BUDGET_FN" && -f "$BUDGET_FN" ]] || { echo "FAIL fixture setup: mktemp failed for BUDGET_FN (TMPDIR='${TMPDIR-}')"; exit 1; }
 sed -n '/^probe_budget() {/,/^}/p' "$REAL_RUN_PROBES" > "$BUDGET_FN"
 assert "budget parser extracted from the live run-probes.sh" \
   "$([[ -s "$BUDGET_FN" ]] && grep -q 'MALFORMED' "$BUDGET_FN" && echo true || echo false)"
 
-# bt <tag-line> -> echoes "<rc>|<stdout>".
-# The rc rides on STDOUT deliberately: `bt` is called inside $( ), which is a
-# SUBSHELL, so a variable it sets is discarded at the boundary while stdout
-# crosses it. An earlier cut set BT_RC in the function and read it in the parent,
-# where under `set -u` it was simply unbound — the same shape as the documented
-# `arr+=()` inside $( ) trap.
+# bt <rc-var> <out-var> <tag-line> — runs the live parser over a one-line probe carrying
+# <tag-line>; sets its rc and stdout into the two out-vars. Out-vars, never `$(bt …)`: inside
+# $( ) (and the pipes the old bt_out/bt_rc wrappers used) a failed mktemp left the probe file
+# path empty, the parser then refused for the WRONG reason, and every "malformed budget
+# REFUSES" cell passed anyway; the gate below could not stop the probe from there either
+# (tests/probes/README.md, "Fixture setup is load-bearing"; converted 2026-09-25). Locals are
+# _bt_-prefixed so they cannot shadow the out-var names a caller passes.
 bt() {
-  local tagline="$1" f; f=$(mktemp)
-  { echo '#!/usr/bin/env bash'; [[ -n "$tagline" ]] && echo "$tagline"; echo 'echo hi'; } > "$f"
-  local out rc
-  out=$(bash -c 'BUDGET_DEFAULT=30; source "$1"; probe_budget "$2"' _ "$BUDGET_FN" "$f"); rc=$?
-  rm -f "$f"; echo "${rc}|${out}"
+  local _rcv="$1" _outv="$2" tagline="$3" _bt_f _bt_o _bt_r
+  _bt_f=$(mktemp)
+  [[ -n "$_bt_f" && -f "$_bt_f" ]] || { echo "FAIL fixture setup: mktemp failed for a budget-parser case (TMPDIR='${TMPDIR-}')"; exit 1; }
+  { echo '#!/usr/bin/env bash'; [[ -n "$tagline" ]] && echo "$tagline"; echo 'echo hi'; } > "$_bt_f"
+  _bt_o=$(bash -c 'BUDGET_DEFAULT=30; source "$1"; probe_budget "$2"' _ "$BUDGET_FN" "$_bt_f"); _bt_r=$?
+  rm -f "$_bt_f"
+  printf -v "$_rcv" '%s' "$_bt_r"
+  printf -v "$_outv" '%s' "$_bt_o"
 }
-bt_out() { bt "$1" | cut -d'|' -f2-; }
-bt_rc()  { bt "$1" | cut -d'|' -f1; }
 
+bt _r _o ''
 assert "untagged probe gets exactly the 30s default (asserted, not assumed)" \
-  "$([[ "$(bt_out '')" == "30" ]] && echo true || echo false)"
+  "$([[ "$_o" == "30" ]] && echo true || echo false)"
+bt _r _o '# SUITE_TIMEOUT: 120'
 assert "a declared budget is honoured verbatim (120)" \
-  "$([[ "$(bt_out '# SUITE_TIMEOUT: 120')" == "120" ]] && echo true || echo false)"
+  "$([[ "$_o" == "120" ]] && echo true || echo false)"
+bt _r _o '// SUITE_TIMEOUT: 90'
 assert "the // comment form is read too (JS probes)" \
-  "$([[ "$(bt_out '// SUITE_TIMEOUT: 90')" == "90" ]] && echo true || echo false)"
+  "$([[ "$_o" == "90" ]] && echo true || echo false)"
+bt _r _o '# SUITE_TIMEOUT: 900'
 assert "upper bound 900 accepted" \
-  "$([[ "$(bt_out '# SUITE_TIMEOUT: 900')" == "900" ]] && echo true || echo false)"
+  "$([[ "$_o" == "900" ]] && echo true || echo false)"
 for bad in 'banana' '-5' '901' '0'; do
-  _o=$(bt_out "# SUITE_TIMEOUT: $bad"); _r=$(bt_rc "# SUITE_TIMEOUT: $bad")
+  bt _r _o "# SUITE_TIMEOUT: $bad"
   assert "malformed budget '$bad' REFUSES (rc!=0), never silently falls back to 30" \
     "$([[ "$_r" -ne 0 && "$_o" != "30" ]] && echo true || echo false)"
 done

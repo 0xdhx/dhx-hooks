@@ -87,6 +87,7 @@ check() { # check <label> <ok?>
 # a surviving/silenced verdict attributable to the contract under test.
 
 FIXTURE=$(mktemp -d /tmp/probe-req-id-behaviour.XXXXXX)
+[[ -n "$FIXTURE" && -d "$FIXTURE" ]] || { echo "FAIL fixture setup: mktemp -d failed for FIXTURE (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$FIXTURE"' EXIT
 
 mkdir -p "$FIXTURE/.planning/phases/00-fixture" "$FIXTURE/.planning/backlog" "$FIXTURE/.planning/todos"
@@ -229,6 +230,7 @@ v=$(verdict "- Cross-ref: DATA-F01 and QUAL-01 both gate STEL-02")
 # its input unchanged would fail Sections 2/3/4/6/7 loudly — but a helper that
 # silenced EVERYTHING would pass them all and only this cell catches it.
 EMPTY=$(mktemp -d /tmp/probe-req-id-empty.XXXXXX)
+[[ -n "$EMPTY" && -d "$EMPTY" ]] || { echo "FAIL fixture setup: mktemp -d failed for EMPTY (TMPDIR='${TMPDIR-}')"; exit 1; }
 out=$(printf '%s\n' "- Deferred work tracked under REQ-V2-004" \
       | bash -c '. "'"$CLASSIFIER"'"; auto_silence_deferred_lines "'"$EMPTY"'/nowhere/CONTEXT.md"')
 rm -rf "$EMPTY"

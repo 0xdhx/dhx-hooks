@@ -52,6 +52,7 @@ bad() { echo "FAIL $1"; shift; for l in "$@"; do echo "     $l"; done; fail=$((f
 chk() { if [[ "$2" == "$3" ]]; then ok "$1 -> $2"; else bad "$1" "got:  $2" "want: $3"; fi; }
 
 SCRATCH="$(mktemp -d)"
+[[ -n "$SCRATCH" && -d "$SCRATCH" ]] || { echo "FAIL fixture setup: mktemp -d failed for SCRATCH (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$SCRATCH"' EXIT
 
 # --- fixture ------------------------------------------------------------------------
@@ -59,8 +60,12 @@ trap 'rm -rf "$SCRATCH"' EXIT
 # publisher's verdict is computed from, and the one the symlink loop cannot see.
 GOOD_SETTINGS='{"enabledPlugins":{"dhx@dhx-local":true},"extraKnownMarketplaces":{"dhx-local":{"source":{"source":"directory","path":"/p"}}}}'
 
-make_home() {
-  local h; h="$(mktemp -d "$SCRATCH/home.XXXXXX")"
+# Out-var (`make_home H`), never `H="$(make_home)"`: inside $( ) the gate below could not
+# stop the probe (tests/probes/README.md, "Fixture setup is load-bearing").
+make_home() { # make_home <out-var>
+  local _out="$1" h
+  h="$(mktemp -d "$SCRATCH/home.XXXXXX")"
+  [[ -n "$h" && -d "$h" ]] || { echo "FAIL fixture setup: mktemp -d under SCRATCH failed for a fake HOME"; exit 1; }
   mkdir -p "$h/.ccs/instances" "$h/.ccs/shared" "$h/.cache/dhx" "$h/.claude/hooks"
   # the wrapper resolves $HOME/.claude/hooks/dhx-statusline.js at MODULE LOAD, so
   # without this every `require()` below dies before the predicate is even reached —
@@ -68,7 +73,7 @@ make_home() {
   ln -sf "$RENDERER" "$h/.claude/hooks/dhx-statusline.js"
   printf '%s' "$GOOD_SETTINGS" > "$h/.ccs/shared/settings.json"
   ln -sf "$h/.ccs/shared/settings.json" "$h/.claude/settings.json"
-  echo "$h"
+  printf -v "$_out" '%s' "$h"
 }
 
 make_lane() { # make_lane <home> <name> healthy|broken -> lane path
@@ -135,7 +140,7 @@ ok "[0] publisher present — the cross-repo half can be driven"
 # [1]-[3] THE DEFECT, AS AN ASSERTION: a healthy lane's publish must not erase a
 #         broken lane's verdict.
 # ===================================================================================
-H="$(make_home)"
+make_home H
 BROKEN="$(make_lane "$H" broken broken)"
 HEALTHY="$(make_lane "$H" healthy healthy)"
 
@@ -197,7 +202,7 @@ chk "[5e] an explicit FAILED resolution refuses rather than resolving again" "$g
 # [6] THE FALSE-CLEAN, END TO END through the real hook: a FRESH, well-formed,
 #     entirely correct `ok` that belongs to another lane must not clear this lane.
 # ===================================================================================
-H2="$(make_home)"
+make_home H2
 B2="$(make_lane "$H2" broken broken)"
 now_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '{"plugin_keys":"ok","config_dir":"/nonexistent/other-lane","checked_at":"%s"}' "$now_utc" \
@@ -211,7 +216,7 @@ run_hook "$H2" "$B2"
 chk "[6b] an UNSTAMPED legacy file is refused, not trusted" "$(hook_pk "$H2" "$B2")" "MISSING"
 
 # and the mirror direction: a foreign MISSING must not raise a false alarm
-H3="$(make_home)"
+make_home H3
 G3="$(make_lane "$H3" healthy healthy)"
 printf '{"plugin_keys":"MISSING","config_dir":"/nonexistent/other-lane","checked_at":"%s"}' "$now_utc" \
   > "$H3/.cache/dhx/sym-health.json"
@@ -231,7 +236,7 @@ chk "[6d] an OWN-lane publish still overrides the local check (60s clear preserv
 #     repo) and wrapper predicate (JS, hooks repo) must agree on identity over the
 #     same inputs. Driven, not restated.
 # ===================================================================================
-H4="$(make_home)"
+make_home H4
 L4="$(make_lane "$H4" zz healthy)"
 ln -sfn "$L4" "$H4/.ccs/instances/aliased" 2>/dev/null
 # TWO OUTCOMES, deliberately. A matrix where every row agrees on `true` cannot tell
@@ -292,7 +297,7 @@ done
 # [8] RENDER: the statusline must not show another lane's verdict either. The
 #     wrapper applies the override a SECOND time, after the hook already resolved it.
 # ===================================================================================
-H5="$(make_home)"
+make_home H5
 B5="$(make_lane "$H5" broken broken)"
 run_hook "$H5" "$B5"                                     # health.json = MISSING (true)
 printf '{"plugin_keys":"ok","config_dir":"/nonexistent/other-lane","checked_at":"%s"}' "$now_utc" \
@@ -322,7 +327,7 @@ fi
 #     of evidence under one timing, and an assertion that cannot red on demand is decoration
 #     (tests/probes/README.md § Liveness guards).
 # ===================================================================================
-H6="$(make_home)"
+make_home H6
 mkdir -p "$H6/good" "$H6/bad" "$SCRATCH/stubbin"
 printf '%s' "$GOOD_SETTINGS" > "$H6/good/settings.json"
 printf '{}'                  > "$H6/bad/settings.json"
@@ -377,7 +382,7 @@ fi
 #      is fresh, foreign-stamped, and says ok. A consumer deciding from one read reports
 #      MISSING; one that re-reads reports the foreign ok.
 # ===================================================================================
-H7="$(make_home)"
+make_home H7
 L7="$(make_lane "$H7" split healthy)"
 mkdir -p "$SCRATCH/jqbin"
 now7="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -419,7 +424,7 @@ fi
 #      sym-health.json present at all. The wrapper now computes this lane's verdict from
 #      its own settings.json instead of inheriting that shared slot.
 # ===================================================================================
-H8="$(make_home)"
+make_home H8
 B8="$(make_lane "$H8" broken broken)"
 rm -f "$H8/.cache/dhx/sym-health.json"
 # a health.json written by some OTHER, healthy lane
@@ -448,7 +453,7 @@ fi
 #      realpath walks a symlink chain that can be retargeted in between. Deterministic, via
 #      the same stub technique as [9]: retarget immediately after the head resolution.
 # ===================================================================================
-H9="$(make_home)"
+make_home H9
 # good/ and bad/ live UNDER .ccs/instances/ (they were $H9/good and $H9/bad until
 # 2026-09-16). Not cosmetic: plugin_keys now lands in the per-lane sidecar, which is
 # written only for a config dir the allowlist at the head of dhx-health-check.sh admits
@@ -518,7 +523,7 @@ fi
 #      with no sidecar, so ABSENT == ABSENT would pass having observed nothing. [14a]
 #      anchors it on a value only a live producer can emit, and gates the rest.
 # ===================================================================================
-H10="$(make_home)"
+make_home H10
 B10="$(make_lane "$H10" broken broken)"
 G10="$(make_lane "$H10" healthy healthy)"
 rm -f "$H10/.cache/dhx/sym-health.json"       # no publisher: the lane-local check decides

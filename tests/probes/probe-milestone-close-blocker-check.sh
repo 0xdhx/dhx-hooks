@@ -71,6 +71,7 @@ for cmd in bash awk find grep; do
 done
 
 TMP=$(mktemp -d /tmp/probe-mc-blocker.XXXXXX)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0
@@ -114,7 +115,9 @@ run_hook_with_input() {
                   '{cwd:$cwd, stop_hook_active:$sha}')
   local stdout_file stderr_file
   stdout_file=$(mktemp "$TMP/stdout.XXXX")
+  [[ -n "$stdout_file" && -f "$stdout_file" ]] || { echo "FAIL fixture setup: mktemp under $TMP failed for stdout_file"; exit 1; }
   stderr_file=$(mktemp "$TMP/stderr.XXXX")
+  [[ -n "$stderr_file" && -f "$stderr_file" ]] || { echo "FAIL fixture setup: mktemp under $TMP failed for stderr_file"; exit 1; }
   set +e
   echo "$payload" | HOME="$cwd" bash "$HOOK" >"$stdout_file" 2>"$stderr_file"
   EXIT_CAP=$?
@@ -303,7 +306,9 @@ else
   cwd_iii="${FIX_III%/.planning}"
   payload_iii=$(jq -n --arg cwd "$cwd_iii" '{cwd:$cwd, stop_hook_active:false}')
   iii_stdout=$(mktemp "$TMP/iii-stdout.XXXX")
+  [[ -n "$iii_stdout" && -f "$iii_stdout" ]] || { echo "FAIL fixture setup: mktemp failed for iii_stdout (TMPDIR='${TMPDIR-}')"; exit 1; }
   iii_stderr=$(mktemp "$TMP/iii-stderr.XXXX")
+  [[ -n "$iii_stderr" && -f "$iii_stderr" ]] || { echo "FAIL fixture setup: mktemp failed for iii_stderr (TMPDIR='${TMPDIR-}')"; exit 1; }
   echo "$payload_iii" | env -i PATH="$JQLESS_BIN" HOME="$cwd_iii" \
     bash "$HOOK" >"$iii_stdout" 2>"$iii_stderr" || true
   iii_stdout_content=$(cat "$iii_stdout")

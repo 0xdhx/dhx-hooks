@@ -141,8 +141,10 @@ run "[14] NUL inside a worktree cwd → BLOCK, as the @tsv parse did (a guard ne
 # here: /tmp and $HOME share one filesystem on this host (df, 2026-09-25).
 WT='/home/dhx/repos/hooks/.claude/worktrees/agent-aaa'
 FIX="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/probe-wwg.XXXXXX")"
+[[ -n "$FIX" && -d "$FIX" ]] || { echo "FAIL fixture setup: mktemp -d under the cache dir failed for FIX"; exit 1; }
+trap 'rm -rf "$FIX" "${TFIX-}"' EXIT
 TFIX="$(mktemp -d /tmp/probe-wwg.XXXXXX)"
-trap 'rm -rf "$FIX" "$TFIX"' EXIT
+[[ -n "$TFIX" && -d "$TFIX" ]] || { echo "FAIL fixture setup: mktemp -d under /tmp failed for TFIX (read-only /tmp?)"; exit 1; }
 CFG="$FIX/cfg"; mkdir -p "$CFG/jobs/abcd1234/tmp" "$CFG/jobs/ffff0000/tmp" "$FIX/fakebin"
 SID='abcd1234-0000-4000-8000-000000000000'
 _state() { jq -nc --arg s "$2" --arg r "${3-}" 'if $r == "" then {sessionId:$s} else {sessionId:$s,resumeSessionId:$r} end' > "$1/state.json"; }

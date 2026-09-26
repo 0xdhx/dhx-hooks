@@ -139,6 +139,7 @@ if [ ! -e "$INSTALLED_OBS" ] || [ ! -x "$(readlink -f "$INSTALLED_OBS" 2>/dev/nu
   echo "SKIP behavioral smoke — $INSTALLED_OBS not provisioned (run cross-repo install-dhx-tools.sh)"
 else
   SB=$(mktemp -d)
+  [[ -n "$SB" && -d "$SB" ]] || { echo "FAIL fixture setup: mktemp -d failed for SB (TMPDIR='${TMPDIR-}')"; exit 1; }
   trap 'rm -rf "$SB"' EXIT
   mkdir -p "$SB/versions" "$SB/bin" "$SB/state" "$SB/fleet/repo-x/.planning/backlog"
   : > "$SB/versions/2.1.273"

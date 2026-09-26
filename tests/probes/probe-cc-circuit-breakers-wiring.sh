@@ -30,6 +30,7 @@ bad() { echo "FAIL $1"; fail=$((fail+1)); }
 ck()  { if [ "$1" -eq 0 ]; then ok "$2"; else bad "$2"; fi; }
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 
 echo "--- A. SessionStart wiring ---"
 [ -f "$DISPATCHER" ]; ck $? "dispatcher present"

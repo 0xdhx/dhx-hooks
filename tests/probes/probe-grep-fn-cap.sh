@@ -54,6 +54,7 @@ PASS=0
 FAIL=0
 
 T=$(mktemp -d /tmp/probe-grep-fn-cap.XXXXXX)
+[[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d failed for T (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$T"' EXIT
 
 ok()   { echo "OK   $1"; PASS=$((PASS + 1)); }

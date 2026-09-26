@@ -35,7 +35,9 @@ set -uo pipefail
 
 GUARD="/home/dhx/repos/hooks/dhx/dhx-read-guard.js"
 TMPHOME=$(mktemp -d)
+[[ -n "$TMPHOME" && -d "$TMPHOME" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPHOME (TMPDIR='${TMPDIR-}')"; exit 1; }
 WORK=$(mktemp -d)
+[[ -n "$WORK" && -d "$WORK" ]] || { echo "FAIL fixture setup: mktemp -d failed for WORK (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPHOME" "$WORK"' EXIT
 
 cleanup_fail() { echo "[FAIL] $1" >&2; exit 1; }

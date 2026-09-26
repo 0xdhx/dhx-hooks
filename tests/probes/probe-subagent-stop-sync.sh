@@ -245,6 +245,7 @@ case "${DHX_PROBE_FORCE_RED:-}" in
     # via $MANIFEST_BAK (set here, read by trap on EXIT).
     if [[ -f "$MANIFEST" ]]; then
       MANIFEST_BAK="$(mktemp "${MANIFEST}.dhx-probe-bak.XXXXXX")"
+      [[ -n "$MANIFEST_BAK" && -f "$MANIFEST_BAK" ]] || { echo "FAIL fixture setup: mktemp failed for MANIFEST_BAK (TMPDIR='${TMPDIR-}')"; exit 1; }
       # IN-03: explicit rc-handling — set -uo pipefail (no -e) wouldn't catch
       # a cp failure here, and a missed backup would prevent the trap from
       # restoring the manifest after the jq edit below.
@@ -254,6 +255,7 @@ case "${DHX_PROBE_FORCE_RED:-}" in
       # in the operator's plugin directory. Failure path explicitly rm's the
       # mktemp file; success path mv's it to the canonical name.
       MANIFEST_TMP="$(mktemp "${MANIFEST}.dhx-probe-edit.XXXXXX")"
+      [[ -n "$MANIFEST_TMP" && -f "$MANIFEST_TMP" ]] || { echo "FAIL fixture setup: mktemp failed for MANIFEST_TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
       if jq '(.hooks.SubagentStop[].hooks) |= map(select((.command // "") | test("dhx-subagent-stop-sync-probe-marker") | not))' \
         "$MANIFEST" > "$MANIFEST_TMP"; then
         mv "$MANIFEST_TMP" "$MANIFEST"

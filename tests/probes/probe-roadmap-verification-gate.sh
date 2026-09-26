@@ -42,22 +42,26 @@ fi
 TMP=$(mktemp -d) || { echo "FATAL: mktemp failed" >&2; exit 99; }
 trap 'rm -rf "$TMP"' EXIT
 
-# mkcase <space-separated phase dirs> — builds a fresh .planning tree, echoes ROADMAP path.
-# Pass dirs WITH a trailing '+' to also drop a VERIFICATION.md inside (e.g. "09-foo+ 10-bar").
-# Each call gets its OWN mktemp dir: mkcase runs inside $(...), a subshell, so a parent-scope
-# counter would never advance here and every case would collide in one tree.
+# mkcase <out-var> <space-separated phase dirs> — builds a fresh .planning tree and sets the
+# ROADMAP path into the out-var. Pass dirs WITH a trailing '+' to also drop a VERIFICATION.md
+# inside (e.g. "09-foo+ 10-bar"). Each call gets its OWN mktemp dir under $TMP, so cases never
+# collide. Out-var, never `rm="$(mkcase …)"`: inside $( ) a failed mktemp made the path
+# "/.planning/ROADMAP.md", the gate could not stop the probe, and a DENY case could pass for
+# the wrong reason (tests/probes/README.md, "Fixture setup is load-bearing").
 mkcase() {
-  local root; root="$(mktemp -d -p "$TMP")/.planning"
-  mkdir -p "$root/phases"
-  local spec d dir
-  for spec in $1; do
+  local _out="$1" _fx root spec dir
+  _fx="$(mktemp -d -p "$TMP")"
+  [[ -n "$_fx" && -d "$_fx" ]] || { echo "FAIL fixture setup: mktemp -d under TMP failed for a .planning tree"; exit 1; }
+  root="$_fx/.planning"
+  mkdir -p "$root/phases" || { echo "FAIL fixture setup: could not create $root/phases"; exit 1; }
+  for spec in $2; do
     case "$spec" in
       *+) dir="${spec%+}"; mkdir -p "$root/phases/$dir"; : > "$root/phases/$dir/${dir%%-*}-VERIFICATION.md" ;;
       *)  dir="$spec";     mkdir -p "$root/phases/$dir" ;;
     esac
   done
   : > "$root/ROADMAP.md"
-  echo "$root/ROADMAP.md"
+  printf -v "$_out" '%s' "$root/ROADMAP.md"
 }
 
 # run_edit <roadmap> <old_string> <new_string> [env]   -> sets RC
@@ -77,25 +81,25 @@ run_write() {
 }
 
 # 1. Edit flip, VERIFICATION absent -> DENY (exit 2)
-rm="$(mkcase "09-foo")"
+mkcase rm "09-foo"
 run_edit "$rm" "- [ ] Phase 9: Foo" "- [x] Phase 9: Foo"
 [ "$RC" -eq 2 ] && ok "Edit flip + no VERIFICATION.md -> deny (exit 2)" \
                 || bad "Edit flip + no VERIFICATION.md should deny, got rc=$RC"
 
 # 2. Edit flip, VERIFICATION present -> ALLOW (exit 0)
-rm="$(mkcase "09-foo+")"
+mkcase rm "09-foo+"
 run_edit "$rm" "- [ ] Phase 9: Foo" "- [x] Phase 9: Foo"
 [ "$RC" -eq 0 ] && ok "Edit flip + VERIFICATION.md present -> allow (exit 0)" \
                 || bad "Edit flip + VERIFICATION.md should allow, got rc=$RC"
 
 # 3. Edit non-flip (already [x] in old_string) -> ALLOW even with no VERIFICATION
-rm="$(mkcase "09-foo")"
+mkcase rm "09-foo"
 run_edit "$rm" "- [x] Phase 9: Foo old" "- [x] Phase 9: Foo new"
 [ "$RC" -eq 0 ] && ok "Edit non-flip (was already [x]) -> allow (exit 0)" \
                 || bad "Edit non-flip should allow, got rc=$RC"
 
 # 4. Non-ROADMAP target -> ALLOW (basename gate, before any phase logic)
-rm="$(mkcase "09-foo")"
+mkcase rm "09-foo"
 notes="$(dirname "$rm")/NOTES.md"
 run_edit "$notes" "- [ ] Phase 9: Foo" "- [x] Phase 9: Foo"
 [ "$RC" -eq 0 ] && ok "Non-ROADMAP file (NOTES.md) -> allow (exit 0)" \
@@ -103,45 +107,45 @@ run_edit "$notes" "- [ ] Phase 9: Foo" "- [x] Phase 9: Foo"
 
 # 5. Boundary guard: flipping Phase 1 must check phase 1's OWN dir, not be satisfied
 #    by Phase 10's VERIFICATION.  dir 01 has no VERIFICATION; dir 10 has one.
-rm="$(mkcase "01-a 10-b+")"
+mkcase rm "01-a 10-b+"
 run_edit "$rm" "- [ ] Phase 1: A" "- [x] Phase 1: A"
 [ "$RC" -eq 2 ] && ok "Boundary: flip Phase 1 not satisfied by Phase 10's VERIFICATION -> deny" \
                 || bad "Boundary 1-vs-10 should deny phase 1, got rc=$RC"
 
 # 6. Boundary guard, inverse: flipping Phase 10 (has VERIFICATION) -> ALLOW, and the
 #    unflipped Phase 1 (no VERIFICATION) must NOT be dragged in.
-rm="$(mkcase "01-a 10-b+")"
+mkcase rm "01-a 10-b+"
 run_edit "$rm" "- [ ] Phase 10: B" "- [x] Phase 10: B"
 [ "$RC" -eq 0 ] && ok "Boundary: flip only Phase 10 (verified); Phase 1 not implicated -> allow" \
                 || bad "Boundary 10-only flip should allow, got rc=$RC"
 
 # 7. Boundary guard, sub-phase: "Phase 11" must not match "Phase 11.1".
 #    dir 11 has VERIFICATION, dir 11.1 does not; flip Phase 11 only -> ALLOW.
-rm="$(mkcase "11-x+ 11.1-y")"
+mkcase rm "11-x+ 11.1-y"
 run_edit "$rm" "- [ ] Phase 11: X" "- [x] Phase 11: X"
 [ "$RC" -eq 0 ] && ok "Boundary: flip Phase 11 not confused with Phase 11.1 -> allow" \
                 || bad "Boundary 11-vs-11.1 should allow phase 11, got rc=$RC"
 
 # 8. Synthetic 999.* phase is skipped -> ALLOW even on flip + no VERIFICATION
-rm="$(mkcase "999.1-scratch")"
+mkcase rm "999.1-scratch"
 run_edit "$rm" "- [ ] Phase 999.1: scratch" "- [x] Phase 999.1: scratch"
 [ "$RC" -eq 0 ] && ok "Synthetic 999.1 phase skipped -> allow (exit 0)" \
                 || bad "999.1 phase should be skipped, got rc=$RC"
 
 # 9. Write whole-file flip, VERIFICATION absent -> DENY
-rm="$(mkcase "09-foo")"
+mkcase rm "09-foo"
 run_write "$rm" "# Roadmap"$'\n'"- [x] Phase 9: Foo" "# Roadmap"$'\n'"- [ ] Phase 9: Foo"
 [ "$RC" -eq 2 ] && ok "Write flip (vs on-disk) + no VERIFICATION.md -> deny (exit 2)" \
                 || bad "Write flip should deny, got rc=$RC"
 
 # 10. Write whole-file, phase already [x] on disk and stays [x] -> ALLOW (not a flip)
-rm="$(mkcase "09-foo")"
+mkcase rm "09-foo"
 run_write "$rm" "# Roadmap"$'\n'"- [x] Phase 9: Foo" "# Roadmap"$'\n'"- [x] Phase 9: Foo"
 [ "$RC" -eq 0 ] && ok "Write non-flip (already [x] on disk) -> allow (exit 0)" \
                 || bad "Write non-flip should allow, got rc=$RC"
 
 # 11. Suppression env -> ALLOW even on a deny-worthy flip
-rm="$(mkcase "09-foo")"
+mkcase rm "09-foo"
 run_edit "$rm" "- [ ] Phase 9: Foo" "- [x] Phase 9: Foo" "DHX_SKIP_ROADMAP_VERIFICATION_GATE=1"
 [ "$RC" -eq 0 ] && ok "DHX_SKIP_ROADMAP_VERIFICATION_GATE=1 -> allow (exit 0)" \
                 || bad "Suppression env should allow, got rc=$RC"

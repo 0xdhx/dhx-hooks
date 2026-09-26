@@ -82,6 +82,7 @@ banner() { printf '\n=== %s ===\n' "$*"; }
 # === 1. Fresh sandbox ===
 banner "1. Sandbox"
 SANDBOX=$(mktemp -d -t dhx-cache-probe-XXXXXX)
+[[ -n "$SANDBOX" && -d "$SANDBOX" ]] || { echo "FAIL fixture setup: mktemp -d failed for SANDBOX (TMPDIR='${TMPDIR-}')"; exit 1; }
 mkdir -p "$SANDBOX/home" "$SANDBOX/config"
 export HOME="$SANDBOX/home" CLAUDE_CONFIG_DIR="$SANDBOX/config"
 # The dhx hooks' cache root, honoured by session-start.sh (`_SCH_HB_DIR`). Its

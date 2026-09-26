@@ -73,6 +73,7 @@ if [[ -n "$BIN" && -x "$BIN" ]]; then
 fi
 
 TMPROOT=$(mktemp -d)
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 PASS=0
 FAIL=0

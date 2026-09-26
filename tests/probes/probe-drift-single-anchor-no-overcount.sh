@@ -23,6 +23,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 EMITTER="$REPO_ROOT/dhx/dhx-gsd-drift-surface.sh"
 
 TMPDIR=$(mktemp -d)
+[[ -n "$TMPDIR" && -d "$TMPDIR" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPDIR"; exit 1; }
 trap 'rm -rf "$TMPDIR"' EXIT
 
 PASS=0

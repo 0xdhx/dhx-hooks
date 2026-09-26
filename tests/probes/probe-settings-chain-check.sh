@@ -43,17 +43,20 @@ assert_eq() {
 
 # Run the health check in a fake $HOME whose settings state is set up by $1 (a function
 # receiving the fake-home path). The shared canonical exists unless the setup removes it.
+# Out-var, never `x=$(run_case …)`: inside $( ) the gate below could not stop the probe
+# (tests/probes/README.md, "Fixture setup is load-bearing").
 run_case() {
-  local setup="$1" home state
+  local _out="$1" setup="$2" home state
   home="$(mktemp -d)"
+  [[ -n "$home" && -d "$home" ]] || { echo "FAIL fixture setup: mktemp -d failed for the fake HOME (TMPDIR='${TMPDIR-}')"; exit 1; }
   mkdir -p "$home/.claude" "$home/.cache/dhx" "$home/.ccs/shared"
   echo '{"model":"canonical"}' > "$home/.ccs/shared/settings.json"
   "$setup" "$home"
   HOME="$home" CLAUDE_CONFIG_DIR="$home/.claude" \
     bash "$SCRIPT" <<<'{"session_id":"probe-settings-chain"}' >/dev/null 2>&1
   state="$(jq -r '.settings_chain // "ABSENT"' "$home/.cache/dhx/health.json" 2>/dev/null)"
-  echo "$state"
   rm -rf "$home"
+  printf -v "$_out" '%s' "$state"
 }
 
 setup_intact()   { ln -s "$1/.ccs/shared/settings.json" "$1/.claude/settings.json"; }
@@ -64,13 +67,13 @@ setup_realfile() { echo '{"model":"orphan"}' > "$1/.claude/settings.json"; }
 setup_wrong()    { echo '{}' > "$1/elsewhere.json"; ln -s "$1/elsewhere.json" "$1/.claude/settings.json"; }
 setup_shared()   { rm -f "$1/.ccs/shared/settings.json"; echo '{}' > "$1/.claude/settings.json"; }
 
-assert_eq "intact symlink"            "$(run_case setup_intact)"   "ok"
-assert_eq "absent entirely"           "$(run_case setup_absent)"   "MISSING"
-assert_eq "dangling symlink"          "$(run_case setup_dangling)" "MISSING"
-assert_eq "self-loop symlink"         "$(run_case setup_loop)"     "MISSING"
-assert_eq "regular file"              "$(run_case setup_realfile)" "REAL_FILE"
-assert_eq "symlink -> wrong target"   "$(run_case setup_wrong)"    "WRONG_TARGET"
-assert_eq "shared canonical absent"   "$(run_case setup_shared)"   "SHARED_MISSING"
+run_case got setup_intact; assert_eq "intact symlink"            "$got" "ok"
+run_case got setup_absent; assert_eq "absent entirely"           "$got" "MISSING"
+run_case got setup_dangling; assert_eq "dangling symlink"          "$got" "MISSING"
+run_case got setup_loop; assert_eq "self-loop symlink"         "$got" "MISSING"
+run_case got setup_realfile; assert_eq "regular file"              "$got" "REAL_FILE"
+run_case got setup_wrong; assert_eq "symlink -> wrong target"   "$got" "WRONG_TARGET"
+run_case got setup_shared; assert_eq "shared canonical absent"   "$got" "SHARED_MISSING"
 
 echo
 echo "PASS: $pass  FAIL: $fail"

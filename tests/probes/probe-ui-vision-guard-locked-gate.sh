@@ -35,6 +35,7 @@ if [[ ! -f "$HOOK" ]]; then
 fi
 
 TMP="$(mktemp -d)"
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 PASSED=0

@@ -40,6 +40,7 @@ BASELINE_REAL="$REPO/config/gsd-secret-guard-baseline.json"
 [[ -f "$HOOK" ]] || { echo "FAIL hook not found: $HOOK"; exit 1; }
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 PASSED=0; FAILED=0
 _assert() { if [[ "$2" == "$3" ]]; then echo "OK   $1"; PASSED=$((PASSED+1));
             else echo "FAIL $1 (expected [$2], got [$3])"; FAILED=$((FAILED+1)); fi; }

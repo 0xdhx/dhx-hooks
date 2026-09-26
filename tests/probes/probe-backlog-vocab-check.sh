@@ -87,7 +87,9 @@ run_hook() {
   local path="$1"
   local stderr_file stdout_file
   stderr_file=$(mktemp)
+  [[ -n "$stderr_file" && -f "$stderr_file" ]] || { echo "FAIL fixture setup: mktemp failed for stderr_file (TMPDIR='${TMPDIR-}')"; exit 1; }
   stdout_file=$(mktemp)
+  [[ -n "$stdout_file" && -f "$stdout_file" ]] || { echo "FAIL fixture setup: mktemp failed for stdout_file (TMPDIR='${TMPDIR-}')"; exit 1; }
   local rc
   emit_input "$path" | bash "$HOOK" >"$stdout_file" 2>"$stderr_file"
   rc=$?

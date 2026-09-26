@@ -31,6 +31,7 @@ if [[ ! -f "$HOOK" ]]; then
 fi
 
 TMP="$(mktemp -d)"
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 MEMDIR="$TMP/.ccs/instances/x/projects/-home-dhx-repos-forgefinder/memory"
 mkdir -p "$MEMDIR" "$TMP/repo"
 NEW="$MEMDIR/reference_new.md"                 # never created — birth cells

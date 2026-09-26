@@ -196,23 +196,145 @@ EOF
 # let 12 probes commit peer work on main, set a probe git identity, or run a real npm
 # install when /tmp was read-only or the per-lane TMPDIR had vanished.
 #
-# Rule, on ADDED lines only (so the ~80 legacy probes are not flooded; a line is
-# linted when it is written or rewritten): an added `VAR=$(mktemp …)` in a staged
-# tests/probes/**/*.sh BLOCKS unless
-#   (a) the same line guards the substitution — `VAR=$(mktemp -d) || exit 1`, or
-#   (b) the staged file tests the variable somewhere — `[[ -d "$VAR" ]]`,
-#       `[ -n "$VAR" ]` (-d/-n/-e/-f/-s, bracket or double bracket).
-# (b) is deliberately loose on ORDER: it catches the forgot-entirely case without
-# parsing bash. A fixture built inside a function called as `X=$(fn)` is NOT caught
-# here — reading function bodies out of a staged blob is unreliable (heredocs, nested
-# braces), and the pre-steer review refused it; that class is guarded at runtime by
-# tests/probes/probe-fixture-setup-gates.sh and tracked in the backlog.
-# Renames are diffed as the pair, exactly as lint_probe_set_flags does, so a moved
-# probe's pre-existing lines never read as new. Harness: tests/test-probe-mktemp-gate-lint.sh.
+# Rule (one checker, _mktemp_site_violations, used by BOTH paths below): a
+# `VAR=$(mktemp …)` in tests/probes/**/*.sh passes only if
+#   (a) the same statement guards the substitution — `VAR=$(mktemp -d) || exit 1`, also split
+#       over a `\` continuation — and the
+#       assignment is not a `local`/`declare`/`export`/`readonly`/`typeset` word, whose own
+#       status would mask mktemp's (`local t=$(mktemp) || exit 1` never exits); or
+#   (b) within the next 3 code lines (comments and blanks skipped), the FIRST test of the
+#       variable (`[[ -n "$VAR" && -d "$VAR" ]]`, -d/-n/-e/-f/-s/-z, any operand of the
+#       test, so `[[ -z "$VAR" || ! -d "$VAR" ]]` counts) STOPS on failure: the
+#       line carries `|| … exit|return`, or it opens an `if … then` that exits/returns within
+#       two more lines; or
+#   (c) the assignment line carries `# mktemp-gate: <reason>` — for a joint gate placed
+#       further down; the reason is the reviewable part.
+# (b) was order-blind until 2026-09-25 (a test ANYWHERE counted), which let a cleanup loop's
+# `[ -d "$d" ] && rm -rf "$d"` pass for a builder three probes shared; tightened then.
+#   - Staged path (lint_probe_mktemp_gates): only ADDED/rewritten lines, located by the -U0
+#     hunk headers, are checked; renames are diffed as the pair, as lint_probe_set_flags does.
+#   - Whole-tree path (lint_probe_mktemp_gates_tree): every line of every tracked
+#     tests/probes/**/*.sh, same checker. tests/probes/probe-mktemp-gates-whole-tree.sh
+#     asserts it reports zero, so an untouched regression or a rule edit cannot hide.
+# A fixture BUILT inside a function called as `X=$(fn)` is a different hazard (a gate inside
+# it cannot stop the probe; its TMPS+= is discarded). Bash bodies cannot be read reliably from
+# a staged blob, so that class is NOT blocked here: _mktemp_builder_advisory WARNS (never
+# blocks) on an added `$(fn` call to a staged function whose body allocates, and
+# scripts/audit-probe-fixtures.sh finds it authoritatively by tracing every probe (daily, via
+# cross-repo dhx-selftest). Harness: tests/test-probe-mktemp-gate-lint.sh.
 _MKTEMP_ASSIGN_RE='(^|[[:space:];])([A-Za-z_][A-Za-z0-9_]*)="?\$\(mktemp([[:space:]]|\))'
 _MKTEMP_SAMELINE_RE='\$\(mktemp[^)]*\)"?[[:space:]]*\|\|'
+_MKTEMP_DECL_RE='(^|[[:space:];])(local|declare|export|readonly|typeset)[[:space:]]+[^;]*\$\(mktemp'
+_MKTEMP_MARKER_RE='#[[:space:]]*mktemp-gate:[[:space:]]*[^[:space:]]'
+_MKTEMP_STOP_RE='\|\|.*(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
+_MKTEMP_EXIT_RE='(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
+
+# _mktemp_site_violations <content> <line-numbers|ALL> — prints "<lineno>: <line>" for every
+# mktemp assignment on the named lines (space-separated, 1-based) that fails the rule above.
+_mktemp_site_violations() {
+  local want="$2" line stmt var test_re i j k n ok seg
+  local -a L
+  mapfile -t L <<<"$1"
+  n=${#L[@]}
+  for ((i = 0; i < n; i++)); do
+    if [ "$want" != ALL ]; then [[ " $want " == *" $((i + 1)) "* ]] || continue; fi
+    line=${L[i]}
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    [[ "$line" =~ $_MKTEMP_ASSIGN_RE ]] || continue
+    var=${BASH_REMATCH[2]}
+    [[ "$line" =~ $_MKTEMP_MARKER_RE ]] && continue
+    # (a) reads the whole STATEMENT: `t=$(mktemp -d) \` + `  || { …; exit 1; }` is one line to bash.
+    stmt=$line j=$i
+    while [[ "$stmt" == *\\ ]] && (( j + 1 < n )); do j=$((j + 1)); stmt="${stmt%\\} ${L[j]}"; done
+    if [[ "$stmt" =~ $_MKTEMP_SAMELINE_RE ]] && ! [[ "$stmt" =~ $_MKTEMP_DECL_RE ]]; then continue; fi
+    test_re='(\[\[?|&&|\|\|)[[:space:]]+(![[:space:]]+)?-[dnefsz][[:space:]]+"?\$\{?'"$var"'\}?"?([[:space:]]|$)'
+    ok=0 k=0
+    for ((j = i + 1; j < n && k < 3; j++)); do
+      [[ "${L[j]}" =~ ^[[:space:]]*(#|$) ]] && continue
+      k=$((k + 1))
+      [[ "${L[j]}" =~ $test_re ]] || continue
+      if [[ "${L[j]}" =~ $_MKTEMP_STOP_RE ]]; then ok=1
+      else
+        seg="${L[j]} ${L[j+1]:-} ${L[j+2]:-}"
+        [[ "$seg" =~ (^|[^A-Za-z_])then([^A-Za-z_]|$) && "$seg" =~ $_MKTEMP_EXIT_RE ]] && ok=1
+      fi
+      break   # the FIRST test of the variable decides
+    done
+    [ "$ok" -eq 1 ] && continue
+    printf '%d: %s\n' "$((i + 1))" "$line"
+  done
+}
+
+# _mktemp_allocating_functions — stdin: a shell file; stdout: names of functions whose body
+# runs mktemp (heuristic span reader — advisory use ONLY, never a blocking verdict).
+_mktemp_allocating_functions() {
+  awk '
+    function fname(s) { sub(/^[[:space:]]*(function[[:space:]]+)?/, "", s); sub(/[[:space:]]*\(\).*/, "", s); return s }
+    /^[[:space:]]*(function[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)/ {
+      name = fname($0); ind = $0; sub(/[^[:space:]].*/, "", ind)
+      if ($0 ~ /\{.*\}[[:space:]]*(#.*)?$/) {
+        if ($0 ~ /(^|[^A-Za-z_])mktemp([[:space:]]|\)|$)/ && !(name in seen)) { print name; seen[name] = 1 }
+        infn = 0; next
+      }
+      infn = 1; next
+    }
+    infn && $0 ~ ("^" ind "}") { infn = 0; next }
+    infn && $0 !~ /^[[:space:]]*#/ && $0 ~ /(^|[^A-Za-z_])mktemp([[:space:]]|\)|$)/ {
+      if (!(name in seen)) { print name; seen[name] = 1 }
+    }
+  '
+}
+
+# _mktemp_builder_advisory <file> <content> <added-lines-text> — WARNS (stderr, never FAIL) on
+# an added `$(fn …` whose fn is a staged function that allocates.
+_mktemp_builder_advisory() {
+  local file="$1" content="$2" added="$3" fn line hits=""
+  local -a fns
+  mapfile -t fns < <(_mktemp_allocating_functions <<<"$content")
+  [ "${#fns[@]}" -eq 0 ] && return 0
+  while IFS= read -r line; do
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    for fn in "${fns[@]}"; do
+      [ -n "$fn" ] || continue
+      if [[ "$line" =~ \$\([[:space:]]*"$fn"([[:space:]]|\)) ]]; then hits="$hits
+    $line"; break; fi
+    done
+  done <<<"$added"
+  [ -z "$hits" ] && return 0
+  cat >&2 <<ADVMSG
+ADVISORY (not blocking): $file captures a fixture builder with \$( ):
+$hits
+
+Inside \$( ) the builder is a subshell: a gate's exit 1 there stops only the subshell, a FAIL
+line it echoes is captured instead of shown, and TMPS+=/TEMP_DIRS+= is discarded (the dirs
+leak). Pass an out-var instead: \`fn T\`, with printf -v "\$1" '%s' "\$t" inside. See
+tests/probes/README.md, "Fixture setup is load-bearing". scripts/audit-probe-fixtures.sh
+finds these by tracing; this heuristic only reads staged text.
+ADVMSG
+}
+
+_mktemp_lint_message() { # <file> <hits>
+  cat >&2 <<LINTMSG
+ERROR: $1 assigns a mktemp result that nothing stops on (probe unchecked-mktemp lint).
+$2
+
+Probes run without errexit, so a failed mktemp leaves the variable EMPTY and the probe
+carries on: cd "" stays in the repo and git -C "" means the repo. Gate it within the next
+3 code lines with a test that STOPS, the d865fff5 shape:
+
+    t=\$(mktemp -d)
+    [[ -n "\$t" && -d "\$t" ]] || { echo "FAIL fixture setup: mktemp -d failed"; exit 1; }
+
+or guard the line itself: t=\$(mktemp -d) || exit 1 (not after local/declare/export,
+whose own status masks mktemp's). For a joint gate further down, mark the assignment
+line: # mktemp-gate: <why>. If the fixture is built inside a function, have it set an
+out-var (printf -v) rather than being called as X=\$(fn): an exit inside \$( ) stops
+only the subshell.
+LINTMSG
+}
+
 lint_probe_mktemp_gates() {
-  local status old file added var line full_content hits
+  local status old file diff added nums full_content hits
   local found=0
   while IFS= read -r -d '' status; do
     old=""
@@ -223,47 +345,39 @@ lint_probe_mktemp_gates() {
     esac
     case "$file" in *.sh) ;; *) continue ;; esac
     if [ -n "$old" ]; then
-      added=$(git diff --cached -M -U0 -- "$old" "$file" | grep -E '^\+[^+]' || true)
+      diff=$(git diff --cached -M -U0 -- "$old" "$file" || true)
     else
-      added=$(git diff --cached -U0 -- "$file" | grep -E '^\+[^+]' || true)
+      diff=$(git diff --cached -U0 -- "$file" || true)
     fi
+    added=$(grep -E '^\+[^+]' <<<"$diff" | sed 's/^+//' || true)
     [ -z "$added" ] && continue
+    # New-file line numbers of every added line, from the -U0 hunk headers (+start[,count]).
+    nums=$(awk '/^@@/ { s = $3; sub(/^\+/, "", s); c = split(s, a, ","); n = (c > 1) ? a[2] : 1
+                        for (i = 0; i < n; i++) printf "%d ", a[1] + i }' <<<"$diff")
     full_content=$(git show ":$file" 2>/dev/null || true)
-    hits=""
-    while IFS= read -r line; do
-      line=${line#+}
-      [[ "$line" =~ ^[[:space:]]*# ]] && continue
-      [[ "$line" =~ $_MKTEMP_ASSIGN_RE ]] || continue
-      var=${BASH_REMATCH[2]}
-      # (a) the substitution is guarded on its own line
-      [[ "$line" =~ $_MKTEMP_SAMELINE_RE ]] && continue
-      # (b) the staged file tests the variable somewhere
-      if grep -qE '\[\[?[[:space:]]+(![[:space:]]+)?-[dnefs][[:space:]]+"?\$\{?'"$var"'\}?"?([[:space:]]|$)' <<<"$full_content"; then
-        continue
-      fi
-      hits="$hits
-    $line"
-    done <<< "$added"
+    _mktemp_builder_advisory "$file" "$full_content" "$added"
+    hits=$(_mktemp_site_violations "$full_content" "$nums" | sed 's/^/    /')
     [ -z "$hits" ] && continue
-    cat >&2 <<LINTMSG
-ERROR: $file assigns a mktemp result that is never checked (probe unchecked-mktemp lint).
-$hits
-
-Probes run without errexit, so a failed mktemp leaves the variable EMPTY and the probe
-carries on: cd "" stays in the repo and git -C "" means the repo. Gate it right after
-the assignment, the d865fff5 shape:
-
-    t=\$(mktemp -d)
-    [[ -n "\$t" && -d "\$t" ]] || { echo "FAIL fixture setup: mktemp -d failed"; exit 1; }
-
-or guard the line itself: t=\$(mktemp -d) || exit 1. If the fixture is built inside a
-function, have it set an out-var (printf -v) rather than being called as X=\$(fn):
-an exit inside \$( ) stops only the subshell.
-LINTMSG
+    _mktemp_lint_message "$file" "$hits"
     FAIL=1
     found=1
   done < <(git diff --cached -z --name-status -M --diff-filter=ACMR -- 'tests/probes/' 2>/dev/null || true)
   [ "$found" -eq 0 ]
+}
+
+# lint_probe_mktemp_gates_tree — the same checker over EVERY line of every tracked
+# tests/probes/**/*.sh in the working tree (run from the repo root). Prints
+# "<file>:<lineno>: <line>" per violation; returns 1 if any. Does not touch FAIL.
+lint_probe_mktemp_gates_tree() {
+  local f out rc=0
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    out=$(_mktemp_site_violations "$(cat "$f")" ALL)
+    [ -z "$out" ] && continue
+    sed "s|^|$f:|" <<<"$out"
+    rc=1
+  done < <(git ls-files -- 'tests/probes/*.sh' 2>/dev/null)
+  return "$rc"
 }
 
 # Staged paths for WHOLE-FILE checks — every caller reads the staged blob (`git show ":$f"`),

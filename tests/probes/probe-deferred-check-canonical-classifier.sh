@@ -283,6 +283,7 @@ fi
 # future platform with a larger pipe buffer names the cause instead of just flapping.
 
 _SIGPIPE_FIXTURE=$(mktemp -d /tmp/probe-deferred-pipefail.XXXXXX)
+[[ -n "$_SIGPIPE_FIXTURE" && -d "$_SIGPIPE_FIXTURE" ]] || { echo "FAIL fixture setup: mktemp -d failed for _SIGPIPE_FIXTURE (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "${_SIGPIPE_FIXTURE:-}"' EXIT
 
 # SIGPIPE DISPOSITION MUST BE NORMALIZED, and this is not optional plumbing.
@@ -452,6 +453,7 @@ fi
 # $bname present and verify `find -print -quit` detects it. These exercise
 # the exact idioms the hook now uses, not the hook's full Stop pipeline.
 TMP_FIXTURE=$(mktemp -d /tmp/probe-deferred-collapse.XXXXXX)
+[[ -n "$TMP_FIXTURE" && -d "$TMP_FIXTURE" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP_FIXTURE (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP_FIXTURE" "${_SIGPIPE_FIXTURE:-}"' EXIT
 
 mkdir -p "$TMP_FIXTURE/.planning/backlog"
@@ -786,6 +788,7 @@ fi
 #      item (REQ-ID resolvable in REQUIREMENTS.md, no Stage-1 marker) — the
 #      two-stage pipeline must silence it; the single-stage pipeline would NOT.
 TMP_FIXTURE_HF=$(mktemp -d /tmp/probe-deferred-hf-stage2.XXXXXX)
+[[ -n "$TMP_FIXTURE_HF" && -d "$TMP_FIXTURE_HF" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP_FIXTURE_HF (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP_FIXTURE" "$TMP_FIXTURE_HF" "${_SIGPIPE_FIXTURE:-}"' EXIT
 
 mkdir -p "$TMP_FIXTURE_HF/.planning/phases/01-stage2-test"
@@ -871,6 +874,7 @@ fi
 # Source: docs/prompts/done/2026-07-14-deferred-check-indent-blind-count-prompt.md
 
 TMP_FIXTURE_E2E=$(mktemp -d /tmp/probe-deferred-e2e-indent.XXXXXX)
+[[ -n "$TMP_FIXTURE_E2E" && -d "$TMP_FIXTURE_E2E" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP_FIXTURE_E2E (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP_FIXTURE" "$TMP_FIXTURE_HF" "$TMP_FIXTURE_E2E" "${_SIGPIPE_FIXTURE:-}"' EXIT
 
 mkdir -p "$TMP_FIXTURE_E2E/.planning/phases/01-indent-bypass"

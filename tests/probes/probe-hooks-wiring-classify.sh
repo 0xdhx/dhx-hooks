@@ -40,6 +40,7 @@ for f in "$HEALTH_CHECK" "$LISTER" "$LIB"; do
 done
 
 T=$(mktemp -d)
+[[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d failed for T (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 ok()  { echo "  OK   $1"; PASS=$((PASS + 1)); }

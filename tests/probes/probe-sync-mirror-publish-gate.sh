@@ -71,6 +71,7 @@ if [[ ! -f "$SCRIPT" ]]; then
 fi
 
 TMP="$(mktemp -d)"
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 # --- CAPABILITY LOCKOUT (Codex adversarial review 2026-07-21, findings 1 + 4) ---------
@@ -96,7 +97,10 @@ export GIT_CONFIG_NOSYSTEM=1
 # EVERY invocation in this file is ALSO bound to a local fixture remote — belt to the
 # lockout's braces, not a substitute for it.
 SAFE_REMOTE="$TMP/safe-remote.git"
-git init --bare -q "$SAFE_REMOTE"
+# The TMP gate above keeps this from reading "/safe-remote.git" (which the absolute-path
+# check below would accept); this one proves the fixture remote actually exists.
+git init --bare -q "$SAFE_REMOTE" && [[ -d "$SAFE_REMOTE/objects" ]] \
+  || { echo "FAIL fixture setup: could not create the local fixture remote $SAFE_REMOTE — refusing to run the publisher"; exit 1; }
 export PUBLIC_REMOTE="$SAFE_REMOTE"   # inherited by every child, independent of line spelling
 
 # Fail closed if the fixture is not local. A probe that silently loses its override is
@@ -326,7 +330,12 @@ _assert "[34] ...and the version tag actually lands" "yes" \
 # Drive the trap. The mutant lives under the repo's gitignored tmp/ because the publisher
 # derives REPO_ROOT from `realpath "$0"/..` — a copy in /tmp resolves to a non-repo and
 # dies before it could prove anything. Removed on EXIT.
-MUTANT_DIR="$REPO/tmp"; mkdir -p "$MUTANT_DIR"
+MUTANT_DIR="$REPO/tmp"
+# Needs a WRITABLE repo: with $REPO read-only the mutants were never written, and [36]/[37]
+# failed with a misleading "no MAIN IS ALREADY PUBLISHED" (the 2026-09-25 residual brief's
+# "red baseline inside the sweep's sandbox", reproduced with the repo mounted read-only).
+mkdir -p "$MUTANT_DIR" && [[ -w "$MUTANT_DIR" ]] \
+  || { echo "FAIL fixture setup: $MUTANT_DIR is not writable — the post-push mutants must live inside the repo"; exit 1; }
 MUTANT_POST="$MUTANT_DIR/.probe-mutant-postpush-$$.sh"
 MUTANT_PRE="$MUTANT_DIR/.probe-mutant-prepush-$$.sh"
 trap 'rm -rf "$TMP" "$MUTANT_POST" "$MUTANT_PRE"' EXIT
@@ -334,6 +343,8 @@ awk '{print} /^MAIN_PUBLISHED=1/ {print "false  # probe: simulated post-push fai
   "$SCRIPT" > "$MUTANT_POST"
 awk '{print} /^echo "\[sync\] BUILD_DIR=/ {print "false  # probe: simulated PRE-push failure"}' \
   "$SCRIPT" > "$MUTANT_PRE"
+grep -q 'probe: simulated post-push failure' "$MUTANT_POST" && grep -q 'probe: simulated PRE-push failure' "$MUTANT_PRE" \
+  || { echo "FAIL fixture setup: a mutant publisher was not written, or its injection anchor no longer matches $SCRIPT"; exit 1; }
 
 BARE_TRAP="$TMP/fake-mirror-trap.git"; git init --bare -q "$BARE_TRAP"
 TRAP_OUT=$( cd "$REPO" && PUBLIC_REMOTE="$BARE_TRAP" timeout 900 bash "$MUTANT_POST" --push 2>&1; echo "rc=$?" )

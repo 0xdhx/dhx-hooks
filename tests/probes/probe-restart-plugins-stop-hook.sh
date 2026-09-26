@@ -30,6 +30,7 @@ set -u
 
 HOOK="/home/dhx/repos/hooks/dhx/dhx-restart-plugins-stop.sh"
 TMP=$(mktemp -d /tmp/probe-restart-plugins-stop.XXXXXX)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0

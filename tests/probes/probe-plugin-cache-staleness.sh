@@ -51,6 +51,7 @@ HOOK="$PROBE_REPO_ROOT/dhx/dhx-plugin-cache-staleness-detector.sh"
 RESULT_ARTIFACT="${CC_D01_RESULT_ARTIFACT:-$PROBE_REPO_ROOT/tests/probes/fixtures/10.1-D-01-RESULT.md}"
 LIVE_DISPATCHER="$PROBE_REPO_ROOT/dhx-plugin/plugins/dhx/hooks/session-start.sh"
 TMPROOT=$(mktemp -d)
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
 PASS=0

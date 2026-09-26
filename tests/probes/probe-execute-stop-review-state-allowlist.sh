@@ -92,15 +92,19 @@ EOF
 }
 
 # Build a fixture CWD with fresh VERIFICATION+SUMMARY in one phase dir.
-# $1=phase-dir-name  $2=plan-id  $3=state-mode  -> echoes the CWD path.
+# $1=out-var  $2=phase-dir-name  $3=plan-id  $4=state-mode  -> sets the CWD path into $1.
+# Out-var, never `X=$(build_fixture …)`: inside $( ) the gate below could not stop the probe,
+# and an empty cwd would hand the hook `cwd:""` (tests/probes/README.md, "Fixture setup is
+# load-bearing").
 build_fixture() {
-  local phase_dir_name="$1" plan_id="$2" mode="$3" cwd pdir
-  cwd=$(mktemp -d /tmp/probe-stop-review-allowlist.XXXXXX)
-  pdir="$cwd/.planning/phases/$phase_dir_name"
-  mkdir -p "$pdir"
+  local _out="$1" phase_dir_name="$2" plan_id="$3" mode="$4" _fx pdir
+  _fx=$(mktemp -d /tmp/probe-stop-review-allowlist.XXXXXX)
+  [[ -n "$_fx" && -d "$_fx" ]] || { echo "FAIL fixture setup: mktemp -d under /tmp failed (read-only /tmp?)"; exit 1; }
+  pdir="$_fx/.planning/phases/$phase_dir_name"
+  mkdir -p "$pdir" || { echo "FAIL fixture setup: could not create $pdir"; exit 1; }
   touch "$pdir/${plan_id}-VERIFICATION.md" "$pdir/${plan_id}-SUMMARY.md"
-  write_sdk_state "$cwd" "$mode"
-  echo "$cwd"
+  write_sdk_state "$_fx" "$mode"
+  printf -v "$_out" '%s' "$_fx"
 }
 
 run_hook() {
@@ -132,19 +136,19 @@ assert_silent() {
 }
 
 # --- [A] just-completed phase 27, full SDK shape → review FIRES ---
-CWD_A=$(build_fixture "27-test-phase" "27" "full")
+build_fixture CWD_A "27-test-phase" "27" "full"
 OUT_A=$(run_hook "$CWD_A")
 assert_blocks "[A] SDK STATE (Current Phase=28); VERIFICATION in just-completed phase 27 → fires (27 in allowlist: stopped_at + N-1)" "$OUT_A"
 rm -rf "$CWD_A"
 
 # --- [B] unrelated phase 5 → review SKIPS (negative control) ---
-CWD_B=$(build_fixture "05-old-phase" "05" "full")
+build_fixture CWD_B "05-old-phase" "05" "full"
 OUT_B=$(run_hook "$CWD_B")
 assert_silent "[B] same SDK STATE; VERIFICATION in unrelated phase 5 → skips (5 not in {26,27,28})" "$OUT_B"
 rm -rf "$CWD_B"
 
 # --- [C] N-1 route isolated (stopped_at silent on phase) → review FIRES ---
-CWD_C=$(build_fixture "27-test-phase" "27" "n1only")
+build_fixture CWD_C "27-test-phase" "27" "n1only"
 OUT_C=$(run_hook "$CWD_C")
 assert_blocks "[C] stopped_at does NOT name phase; only Current Phase=28 → fires (27 recovered via N-1 union alone — load-bearing invariant)" "$OUT_C"
 rm -rf "$CWD_C"

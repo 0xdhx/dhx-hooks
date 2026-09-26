@@ -2,10 +2,9 @@
 # probe-watch-digest-scan.sh — the digest SCAN contract of dhx-watch-digest.sh
 # Test groups: S (scan logic), R (render), T (system signal)
 #
-# A separate file from the original scaffold probe-watch-digest.sh, which is left byte-identical
-# on purpose: the brief this backs (2026-09-14 watch-digest per-line jq fan-out) names that probe
-# "stays green unmodified" as its AC-2 instrument, and the close-gate reviewer (round 1) held it
-# to the letter. The scaffold carries zero assertions; this file carries the scan contract.
+# Split out of the original scaffold probe-watch-digest.sh (2026-09-14), which carried zero
+# assertions and was deleted 2026-09-25 (docs/decisions.md "Probe mktemp residual gated" row).
+# This file carries the scan contract.
 #
 # Backs docs/decisions.md 2026-09-14 "watch-digest single jq pass" row. The digest scan was
 # rewritten from a per-line double `jq` spawn (>=3,600 processes to surface zero rows) to ONE
@@ -43,11 +42,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# mktemp_state <out-var> — a fresh state dir, registered for the EXIT trap. Out-var, never
+# `S=$(mktemp_state)`: inside $( ) the TEMP_DIRS+= was discarded (every dir leaked, 15 per run)
+# and the gate below could not stop the probe (tests/probes/README.md, "Fixture setup is
+# load-bearing"; converted 2026-09-25).
 mktemp_state() {
-  local d
-  d=$(mktemp -d -t watch-digest-probe-XXXXXX)
-  TEMP_DIRS+=("$d")
-  echo "$d"
+  local _out="$1" _fx
+  _fx=$(mktemp -d -t watch-digest-probe-XXXXXX)
+  [[ -n "$_fx" && -d "$_fx" ]] || { echo "FAIL fixture setup: mktemp -d -t failed for a state dir (TMPDIR='${TMPDIR-}')"; exit 1; }
+  TEMP_DIRS+=("$_fx")
+  printf -v "$_out" '%s' "$_fx"
 }
 
 # run_surfacer <fixture-dir> -> stdout; rc in $RC. Same stdin the dispatcher hands it,
@@ -85,7 +89,7 @@ lines() { local IFS=$'\n'; printf '%s' "$*"; }
 
 # ── S1: the negative-control fixture — every row class, exact bytes, corrupt count, pointer ──
 # 12 physical lines, 9 classes, pointer 100. Order matters: the render is file order.
-S1=$(mktemp_state)
+mktemp_state S1
 printf '100' > "$S1/pointer.txt"
 {
   row '"98"'  t98  https://github.com/o/r/issues/98  new_comment  "seen 98"            null
@@ -123,7 +127,7 @@ assert_eq S1.d "second run is silent (null-id ack never re-warns digest_corrupt)
 assert_eq S1.e "pointer unchanged on second run" 104 "$(cat "$S1/pointer.txt")"
 
 # ── S2: pointer-compare boundaries (pointer 100) ──
-S2=$(mktemp_state)
+mktemp_state S2
 printf '100' > "$S2/pointer.txt"
 {
   row '"100"'  eq   u/100 x "equal to pointer"       null   # dropped
@@ -146,7 +150,7 @@ assert_eq S2.a "equality / adjacency / leading zeros both sides / int64 max" "$E
 assert_eq S2.b "pointer lands on int64 max" 9223372036854775807 "$(cat "$S2/pointer.txt")"
 
 # ── S3: pointer 0 surfaces everything numeric; id "0" and "000" do not (0 <= 0) ──
-S3=$(mktemp_state)
+mktemp_state S3
 printf '0' > "$S3/pointer.txt"
 {
   row '"0"'   z   u/0 x "zero"        null
@@ -164,7 +168,7 @@ assert_eq S3.a "pointer 0: ids 0/000 dropped, 1 and bare-number 7 surfaced" "$EX
 assert_eq S3.b "pointer -> 7" 7 "$(cat "$S3/pointer.txt")"
 
 # ── S4: id classes that must be CORRUPT (present, not a digit string) vs SILENT (null-ish) ──
-S4=$(mktemp_state)
+mktemp_state S4
 printf '100' > "$S4/pointer.txt"
 {
   row '"123\n"' nl   u/1 x "trailing newline in id" null   # corrupt (\z anchor); the OLD loop
@@ -192,13 +196,13 @@ assert_eq S4.a "6 garbage-id shapes counted corrupt; false/\"\"/absent/non-objec
 assert_eq S4.b "pointer -> 200" 200 "$(cat "$S4/pointer.txt")"
 
 # ── S5: record framing — an unterminated final line is invisible, valid or not ──
-S5=$(mktemp_state)
+mktemp_state S5
 printf '100' > "$S5/pointer.txt"
 { row '"101"' a u/101 x "terminated" null; printf '{"entry_id":"102","tag":"b","url":"u/102","event_type":"x","event_summary":"NO trailing newline"}'; } > "$S5/digest.jsonl"
 OUT=$(run_surfacer "$S5")
 assert_eq S5.a "unterminated VALID last line: not surfaced, not corrupt" "$(lines '    a · #101 · x' '    "terminated" ')" "$OUT"
 assert_eq S5.b "pointer stops at 101 (never advanced by a half-framed record)" 101 "$(cat "$S5/pointer.txt")"
-S5b=$(mktemp_state)
+mktemp_state S5b
 printf '100' > "$S5b/pointer.txt"
 { row '"101"' a u/101 x "terminated" null; printf '{"entry_id":"102","tag":"b"'; } > "$S5b/digest.jsonl"
 OUT=$(run_surfacer "$S5b")
@@ -210,7 +214,7 @@ assert_eq S5.d "completed row surfaces on the next run" "$(lines '    b · #102 
 assert_eq S5.e "pointer -> 102" 102 "$(cat "$S5b/pointer.txt")"
 
 # ── S6: no digest / empty digest / missing pointer ──
-S6=$(mktemp_state)
+mktemp_state S6
 OUT=$(run_surfacer "$S6")
 assert_eq S6.a "no digest, no pointer, no watchlist: silent" "" "$OUT"
 assert_eq S6.b "exit 0" 0 "$RC"
@@ -235,7 +239,7 @@ s7_fixture() {  # <dir> <pointer> — three rows, out of file order, ids ...0001
     row '"1789794047266000003"' c u/3 x three null
     row '"1789794047266000002"' b u/2 x two   null; } > "$1/digest.jsonl"
 }
-S7=$(mktemp_state); s7_fixture "$S7" 99999999999999999999
+mktemp_state S7; s7_fixture "$S7" 99999999999999999999
 OUT=$(run_surfacer "$S7")
 assert_eq S7.a "20-digit pointer: one [!] digest_pointer line, length-bounded quote, nothing rendered" \
   '[!] digest_pointer · pointer.txt (20 digits, 9999…9999) was ahead of every digest id; resynced to 1789794047266000003' "$OUT"
@@ -243,30 +247,30 @@ assert_eq S7.b "pointer resynced to the digest max (…0003, not the last row �
 assert_eq S7.c "rc 0 on the resync (a repaired state is not a failed child)" 0 "$RC"
 OUT=$(run_surfacer "$S7")
 assert_eq S7.d "second run after the resync: silent, pointer unchanged" "|1789794047266000003" "$OUT|$(cat "$S7/pointer.txt")"
-S7b=$(mktemp_state); s7_fixture "$S7b" 9223372036854775808   # 19 digits, one above int64 max: a length check misses it
+mktemp_state S7b; s7_fixture "$S7b" 9223372036854775808   # 19 digits, one above int64 max: a length check misses it
 OUT=$(run_surfacer "$S7b")
 assert_eq S7.e "19 digits above int64 max: resynced (the case a length test misses)" \
   '[!] digest_pointer · pointer.txt (19 digits, 9223…5808) was ahead of every digest id; resynced to 1789794047266000003' "$OUT"
-S7c=$(mktemp_state); s7_fixture "$S7c" 1789794047266009999     # a plausible 19-digit FUTURE pointer (hand edit)
+mktemp_state S7c; s7_fixture "$S7c" 1789794047266009999     # a plausible 19-digit FUTURE pointer (hand edit)
 OUT=$(run_surfacer "$S7c")
 assert_eq S7.f "19-digit future pointer: resynced (bash could compare it; the fault is 'ahead', not 'uncomparable')" \
   '[!] digest_pointer · pointer.txt (19 digits, 1789…9999) was ahead of every digest id; resynced to 1789794047266000003' "$OUT"
-S7d=$(mktemp_state); s7_fixture "$S7d" 1789794047266000003     # pointer == max: eq, no notice, no write
+mktemp_state S7d; s7_fixture "$S7d" 1789794047266000003     # pointer == max: eq, no notice, no write
 OUT=$(run_surfacer "$S7d")
 assert_eq S7.g "pointer == digest max: silent, no rewrite" "|1789794047266000003" "$OUT|$(cat "$S7d/pointer.txt")"
-S7e=$(mktemp_state); printf '100' > "$S7e/pointer.txt"          # a 20-digit ID: surfaced, becomes the pointer, then quiet
+mktemp_state S7e; printf '100' > "$S7e/pointer.txt"          # a 20-digit ID: surfaced, becomes the pointer, then quiet
 { row '"101"' a u/101 x "one-oh-one" null; row '"12345678901234567890"' big u/big x "twenty digits" null; } > "$S7e/digest.jsonl"
 OUT=$(run_surfacer "$S7e")
 assert_eq S7.h "20-digit id: surfaced like any other row" "$(lines '    a · #101 · x' '    "one-oh-one" ' '    big · #big · x' '    "twenty digits" ')" "$OUT"
 assert_eq S7.i "20-digit id becomes the pointer (old: bash -gt errored, pointer stuck at 101, storm every session)" 12345678901234567890 "$(cat "$S7e/pointer.txt")"
 OUT=$(run_surfacer "$S7e")
 assert_eq S7.j "next run under the 20-digit pointer: silent (eq)" "" "$OUT"
-S7f=$(mktemp_state); printf '5' > "$S7f/pointer.txt"; : > "$S7f/digest.jsonl"   # no digit-string id at all: no trailer, no write
+mktemp_state S7f; printf '5' > "$S7f/pointer.txt"; : > "$S7f/digest.jsonl"   # no digit-string id at all: no trailer, no write
 OUT=$(run_surfacer "$S7f")
 assert_eq S7.k "empty digest under a pointer: no trailer, pointer left alone" "|5" "$OUT|$(cat "$S7f/pointer.txt")"
 
 # ── T1: system signal — a broken jq must stay LOUD (every line counted corrupt), never silent ──
-T1=$(mktemp_state)
+mktemp_state T1
 printf '100' > "$T1/pointer.txt"
 { row '"101"' a u/101 x "would surface" null; row '"102"' b u/102 x "would surface" null; } > "$T1/digest.jsonl"
 mkdir -p "$T1/bin"; printf '#!/bin/sh\nexit 3\n' > "$T1/bin/jq"; chmod +x "$T1/bin/jq"
@@ -286,7 +290,7 @@ OUT=$(printf '{}' | PATH="$T1/bin:$PATH" DHX_WATCH_DIR="$T1" DHX_WATCH_HEALTH_CA
 assert_eq T1.d "jq exits 3 + NUL-ending tail: still 2 (last byte read via od, not \$())" "[!] digest_corrupt · skipped 2 unparseable line(s)" "$OUT"
 
 # ── R1: the scan must not disturb the non-digest blocks (watchlist-derived), D-11 order ──
-R1=$(mktemp_state)
+mktemp_state R1
 printf '100' > "$R1/pointer.txt"
 { printf '{not json\n'; row '"101"' t101 https://github.com/o/r/issues/101 new_comment "delta" '"maintainer_activity"'; } > "$R1/digest.jsonl"
 printf '{"schema_version":1,"items":[{"id":"o-r-1","url":"https://github.com/o/r/issues/1","tag":"claude-code","status":"active","action_state":"awaiting_us","snooze_until":null,"last_seen_labels":["bug"]},{"id":"o-r-7","url":"https://github.com/o/r/issues/7","tag":"gsd-core","status":"active","action_state":"awaiting_them","last_seen_state":"closed","snooze_until":null}]}' > "$R1/watchlist.json"

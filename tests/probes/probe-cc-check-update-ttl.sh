@@ -29,6 +29,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PARENT_SRC="$REPO_ROOT/dhx/cc-check-update.js"
 
 TMPDIR=$(mktemp -d)
+[[ -n "$TMPDIR" && -d "$TMPDIR" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPDIR"; exit 1; }
 trap 'rm -rf "$TMPDIR"' EXIT
 
 PASS=0

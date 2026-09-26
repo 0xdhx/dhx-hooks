@@ -73,6 +73,7 @@ prune_this_session() {
 }
 
 CACHE=$(mktemp -d)
+[[ -n "$CACHE" && -d "$CACHE" ]] || { echo "FAIL fixture setup: mktemp -d failed for CACHE (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$CACHE"' EXIT
 seed_cache() {
   rm -f "$CACHE"/drift-snapshot-*.json

@@ -78,6 +78,7 @@ note(){ echo "NOTE $1"; }
 ck()  { if [ "$1" -eq 0 ]; then ok "$2"; else bad "$2"; fi; }
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 command -v node >/dev/null 2>&1 || { bad "node is required (fixture and live cells are JS)"; echo "---"; echo "$pass passed, $fail failed"; exit 1; }
 
 # --- The vector table: label | family | argv (JSON) | expected (2.1.259) ------------------------

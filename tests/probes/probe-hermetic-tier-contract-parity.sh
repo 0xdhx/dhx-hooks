@@ -41,6 +41,7 @@ bad() { echo "FAIL $1"; fail=$((fail+1)); }
 chk() { if [ "$1" = "yes" ]; then ok "$2"; else bad "$2"; fi; }
 
 TMPROOT="$(mktemp -d)"
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
 # The over-claim, as a single literal. Both the assertion and the negative control

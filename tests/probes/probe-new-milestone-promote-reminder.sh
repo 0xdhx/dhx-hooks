@@ -74,12 +74,14 @@ check "A1 wrong skill silent" "" "$OUT"
 
 # --- Assertion 2: Missing .planning/ → silent ---
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 OUT=$(run "$TMP")
 check "A2 missing .planning silent" "" "$OUT"
 rm -rf "$TMP"
 
 # --- Assertion 3: Missing PROJECT.md → silent ---
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mkdir -p "$TMP/.planning/backlog"
 add_brief "$TMP" "a.md" "next"
 OUT=$(run "$TMP")
@@ -88,6 +90,7 @@ rm -rf "$TMP"
 
 # --- Assertion 4: Unparseable version → silent ---
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "vX.Y"  # invalid format
 add_brief "$TMP" "a.md" "next"
 OUT=$(run "$TMP")
@@ -96,6 +99,7 @@ rm -rf "$TMP"
 
 # --- Assertion 5: Mixed next + next+N produces combined summary + action ---
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "v1.5"
 add_brief "$TMP" "a.md" "next"
 add_brief "$TMP" "b.md" "next"
@@ -110,6 +114,7 @@ rm -rf "$TMP"
 # --- Assertion 7: Stale-only fires — the failure shape from the driving brief ---
 # Zero next-tagged briefs; equal-to-closing and below tags counted, future not.
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "v1.4"
 add_brief "$TMP" "a.md" "v1.4"   # equal to closing milestone → stale (<=)
 add_brief "$TMP" "b.md" "v1.3"   # below → stale
@@ -122,6 +127,7 @@ rm -rf "$TMP"
 
 # --- Assertion 8: Per-component compare — v1.10 > v1.9, not string/decimal ---
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "v1.9"
 add_brief "$TMP" "a.md" "v1.10"  # numerically ABOVE v1.9 → not stale
 add_brief "$TMP" "b.md" "v1.9"   # equal → stale
@@ -133,6 +139,7 @@ rm -rf "$TMP"
 
 # --- Assertion 9: Bare major tag + non-version tags ---
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "v2.1"
 add_brief "$TMP" "a.md" "v2"      # bare major = v2.0 <= v2.1 → stale
 add_brief "$TMP" "b.md" "post-1"  # not a version tag → ignored
@@ -145,6 +152,7 @@ rm -rf "$TMP"
 
 # --- Assertion 10: All three counts compose in one summary line ---
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "v1.5"
 add_brief "$TMP" "a.md" "next"
 add_brief "$TMP" "b.md" "next+2"
@@ -162,6 +170,7 @@ rm -rf "$TMP"
 # while backlog-promote-next.cjs returned version:null and exit 2 on that same
 # file. Measured in ~/repos/barca with 34 stranded next briefs.
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "v0.3.0"
 add_brief "$TMP" "a.md" "next"
 add_brief "$TMP" "b.md" "v0.2.9"  # below closing → stale
@@ -177,6 +186,7 @@ rm -rf "$TMP"
 # `v0.3.0.1` is not a version the planner can parse, so the hook must stay
 # silent rather than point at a command that would exit 2.
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "v0.3.0.1"
 add_brief "$TMP" "a.md" "next"
 OUT=$(run "$TMP")
@@ -193,6 +203,7 @@ if [ -f "$PLANNER" ] && command -v node >/dev/null 2>&1; then
   PARITY_FAIL=0
   for ver in "v2" "v1.5" "v0.3.0" "v10.0.1" "v0.3.0.1"; do
     TMP=$(mktemp -d)
+    [[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
     mk_fixture "$TMP" "$ver"
     add_brief "$TMP" "a.md" "next"
     HOOK_OUT=$(run "$TMP")
@@ -221,6 +232,7 @@ fi
 PLANNER="$HOME/repos/skills/scripts/backlog-promote-next.cjs"
 if [ -f "$PLANNER" ] && command -v node >/dev/null 2>&1; then
   TMP=$(mktemp -d)
+  [[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
   mk_fixture "$TMP" "v1.5"                    # PRE-cut: v1.5 is the CLOSING milestone
   cat > "$TMP/.planning/MILESTONES.md" <<'MS'
 # Milestones
@@ -264,6 +276,7 @@ fi
 # The same fixture pins the inverse: a `target_milestone:` line in BODY prose is
 # outside the frontmatter block and must NOT count.
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "v1.5"
 {
   echo "---"
@@ -295,6 +308,7 @@ rm -rf "$TMP"
 PLANNER="$HOME/repos/skills/scripts/backlog-promote-next.cjs"
 if [ -f "$PLANNER" ] && command -v node >/dev/null 2>&1; then
   TMP=$(mktemp -d)
+  [[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
   mk_fixture "$TMP" "v1.5"
   {
     echo "---"
@@ -331,10 +345,12 @@ fi
 # 17a uses the no-resolver branch, so it runs identically on a machine with no
 # gsd-core; 17b drives the live resolver and self-skips when gsd-core is absent.
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "v1.5"
 add_brief "$TMP" "a.md" "next"
 mkdir -p "$TMP/.planning/workstreams/alpha"
 NOGSD=$(mktemp -d)
+[[ -n "$NOGSD" && -d "$NOGSD" ]] || { echo "FAIL fixture setup: mktemp -d failed for NOGSD (TMPDIR='${TMPDIR-}')"; exit 1; }
 OUT=$(echo "{\"tool_input\":{\"skill\":\"gsd-new-milestone\"},\"cwd\":\"$TMP\"}" \
   | CLAUDE_CONFIG_DIR="$NOGSD" bash "$HOOK" 2>/dev/null)
 check "A17a silent under a workstreams dir with no resolver (undetermined != flat)" "" "$OUT"
@@ -373,6 +389,7 @@ rm -rf "$TMP"
 
 # --- Assertion 6: Exit code is 0 across all scenarios ---
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 mk_fixture "$TMP" "v1.5"
 add_brief "$TMP" "a.md" "next"
 echo "{\"tool_input\":{\"skill\":\"gsd-new-milestone\"},\"cwd\":\"$TMP\"}" \

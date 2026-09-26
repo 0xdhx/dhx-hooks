@@ -80,6 +80,7 @@ ok()  { echo "OK   $1"; PASS=$((PASS + 1)); }
 bad() { echo "FAIL $1${2:+ — $2}"; FAIL=$((FAIL + 1)); }
 
 TMP=$(mktemp -d)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 # The net: tracked + untracked-not-ignored files under the roots that are shell — `*.sh`

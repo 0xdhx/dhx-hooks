@@ -40,6 +40,7 @@ SCRIPT="$REPO/scripts/verify-hooks.sh"
 [[ -f "$SCRIPT" ]] || { echo "FATAL: $SCRIPT not found"; exit 2; }
 
 TMPROOT="$(mktemp -d -t verify-hooks-worktree.XXXXXX)"
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
 # --- Sandbox setup -----------------------------------------------------------

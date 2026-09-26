@@ -27,6 +27,7 @@ WRAPPER="$REPO_ROOT/dhx/statusline-wrapper.js"
 LIVE_MK_PATH="/home/dhx/repos/hooks/dhx-plugin"
 
 TMPDIR=$(mktemp -d)
+[[ -n "$TMPDIR" && -d "$TMPDIR" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPDIR"; exit 1; }
 trap 'rm -rf "$TMPDIR"' EXIT
 
 PASS=0

@@ -61,6 +61,7 @@ assert_rc() {  # label expected_rc actual_rc
 }
 
 T=$(mktemp -d)
+[[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d failed for T (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$T"' EXIT
 
 # ---------------------------------------------------------------------------

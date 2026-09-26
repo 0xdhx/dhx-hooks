@@ -96,6 +96,7 @@ run_one_flag() {
   # Per-row sandbox build
   local SANDBOX
   SANDBOX=$(mktemp -d -t schema-02-trac-XXXXXX)
+  [[ -n "$SANDBOX" && -d "$SANDBOX" ]] || { echo "FAIL fixture setup: mktemp -d failed for SANDBOX (TMPDIR='${TMPDIR-}')"; exit 1; }
   mkdir -p "$SANDBOX/home" "$SANDBOX/config"
   export HOME="$SANDBOX/home" CLAUDE_CONFIG_DIR="$SANDBOX/config"
 

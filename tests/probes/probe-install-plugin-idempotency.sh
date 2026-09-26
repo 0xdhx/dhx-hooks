@@ -35,6 +35,7 @@ set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMPDIR=$(mktemp -d)
+[[ -n "$TMPDIR" && -d "$TMPDIR" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPDIR"; exit 1; }
 trap 'rm -rf "$TMPDIR"' EXIT
 
 pass=0
@@ -93,6 +94,7 @@ case "$1 $2" in
     kmf="$INST/plugins/known_marketplaces.json"
     [ -f "$kmf" ] || { mkdir -p "$(dirname "$kmf")"; echo '{}' > "$kmf"; }
     tmp=$(mktemp)
+    [[ -n "$tmp" && -f "$tmp" ]] || { echo "FAIL fixture setup: mktemp failed for tmp (TMPDIR='${TMPDIR-}')"; exit 1; }
     if jq '. + {"dhx-local": {"name":"dhx-local","source":{"source":"directory","path":"/path/to/dhx-plugin"}}}' "$kmf" > "$tmp" 2>/dev/null; then
       mv "$tmp" "$kmf"
     else
@@ -104,6 +106,7 @@ case "$1 $2" in
     sf="$INST/settings.json"
     [ -f "$sf" ] || echo '{}' > "$sf"
     tmp=$(mktemp)
+    [[ -n "$tmp" && -f "$tmp" ]] || { echo "FAIL fixture setup: mktemp failed for tmp (TMPDIR='${TMPDIR-}')"; exit 1; }
     if jq '. + {"enabledPlugins":((.enabledPlugins // {}) + {"dhx@dhx-local":true}), "extraKnownMarketplaces":((.extraKnownMarketplaces // {}) + {"dhx-local":{"source":{"source":"directory","path":"/path/to/dhx-plugin"}}})}' "$sf" > "$tmp" 2>/dev/null; then
       mv "$tmp" "$sf"
     else

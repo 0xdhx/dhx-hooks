@@ -23,6 +23,7 @@ HOOK="$(cd "$(dirname "$0")/../.." && pwd)/dhx/dhx-health-check.sh"
 [[ -x "$HOOK" ]] || { echo "FAIL: hook not found/executable at $HOOK"; exit 1; }
 
 TMPHOME=$(mktemp -d)
+[[ -n "$TMPHOME" && -d "$TMPHOME" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPHOME (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPHOME"' EXIT
 
 CACHE="$TMPHOME/.cache/dhx"

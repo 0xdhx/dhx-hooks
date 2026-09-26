@@ -64,6 +64,7 @@ command -v jq >/dev/null 2>&1 || { echo "PROBE ERROR: jq missing"; exit 2; }
 [ -f "$HELPER" ] || { echo "PROBE ERROR: helper missing at $HELPER (skills repo not checked out)"; exit 2; }
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 NOW=$(date +%s)
 JOBS="$TMP/jobs"; TXD="$TMP/tx"; CACHE="$TMP/cache"; CWD="$TMP/repo"
 mkdir -p "$JOBS" "$TXD" "$CACHE" "$CWD"

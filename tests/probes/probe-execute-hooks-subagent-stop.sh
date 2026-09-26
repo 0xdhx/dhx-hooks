@@ -48,6 +48,7 @@ CHECKPOINT="/home/dhx/repos/hooks/dhx/dhx-execute-checkpoint.sh"
 REVIEW="/home/dhx/repos/hooks/dhx/dhx-execute-review.sh"
 AUDIT="/home/dhx/repos/hooks/dhx/dhx-audit-checkpoint.sh"
 TMP=$(mktemp -d /tmp/probe-execute-hooks-subagent-stop.XXXXXX)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
 
 PASS=0

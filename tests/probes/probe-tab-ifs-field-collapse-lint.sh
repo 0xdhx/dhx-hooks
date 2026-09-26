@@ -73,6 +73,7 @@ list_shell_files() {
 }
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 
 # judge <base> <scanner> [extra-args…] — runs the scanner over the whole net of <base>; sets OUT to
 # its stdout and JRC to its exit code. Never call it inside $( ): JRC would stay in the subshell.

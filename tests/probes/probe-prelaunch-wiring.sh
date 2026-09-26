@@ -33,6 +33,7 @@ PRELAUNCH="$REPO/dhx/dhx-prelaunch.sh"
 CAPPED="${DHX_PROBE_CAPPED:-/home/dhx/repos/cross-repo/health/scripts/claude-capped.sh}"
 BRIDGE="${DHX_PROBE_BRIDGE:-/home/dhx/repos/dotfiles/bin/clodex-bridge}"
 TMPROOT=$(mktemp -d)
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
 PASS=0

@@ -65,6 +65,7 @@ ok()   { echo "OK   $*"; PASS=$((PASS+1)); }
 bad()  { echo "FAIL $*"; FAIL=$((FAIL+1)); }
 
 WORK="$(mktemp -d)"
+[[ -n "$WORK" && -d "$WORK" ]] || { echo "FAIL fixture setup: mktemp -d failed for WORK (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 
 # ---------------------------------------------------------------------------

@@ -100,6 +100,7 @@ if [ ! -e "$INSTALLED_GUARD" ] || [ ! -x "$(readlink -f "$INSTALLED_GUARD" 2>/de
   echo "SKIP behavioral smoke — $INSTALLED_GUARD not provisioned (run cross-repo install-dhx-tools.sh)"
 else
   SB=$(mktemp -d)
+  [[ -n "$SB" && -d "$SB" ]] || { echo "FAIL fixture setup: mktemp -d failed for SB (TMPDIR='${TMPDIR-}')"; exit 1; }
   trap 'rm -rf "$SB"' EXIT
   mkdir -p "$SB/versions" "$SB/bin"
   printf '#!/bin/sh\necho 2.1.159\n' > "$SB/versions/2.1.159"; chmod +x "$SB/versions/2.1.159"

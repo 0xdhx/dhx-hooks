@@ -40,6 +40,7 @@ set -u
 PROBE_REPO_ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || echo "/home/dhx/repos/hooks")
 HOOK="$PROBE_REPO_ROOT/dhx/dhx-plugin-registry-heal.sh"
 TMPROOT=$(mktemp -d)
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
 PASS=0
@@ -507,12 +508,14 @@ if command -v strace >/dev/null 2>&1 && strace -f -e trace=openat -o /dev/null t
   ctl_hook="$(dirname "$cfg")/reads-the-registry.sh"
   printf '#!/usr/bin/env bash\ncat "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json" >/dev/null 2>&1\n' > "$ctl_hook"
   ctl_trace=$(mktemp)
+  [[ -n "$ctl_trace" && -f "$ctl_trace" ]] || { echo "FAIL fixture setup: mktemp failed for ctl_trace (TMPDIR='${TMPDIR-}')"; exit 1; }
   HOME=$(dirname "$cfg") CLAUDE_CONFIG_DIR="$cfg" \
     strace -f -e trace=openat -o "$ctl_trace" bash "$ctl_hook" < /dev/null >/dev/null 2>&1
   ctl_opens=$(grep -c 'installed_plugins\.json' "$ctl_trace" 2>/dev/null || true)
   rm -f "$ctl_trace" "$ctl_hook"
 
   hook_trace=$(mktemp)
+  [[ -n "$hook_trace" && -f "$hook_trace" ]] || { echo "FAIL fixture setup: mktemp failed for hook_trace (TMPDIR='${TMPDIR-}')"; exit 1; }
   HOME=$(dirname "$cfg") CLAUDE_CONFIG_DIR="$cfg" \
     strace -f -e trace=openat -o "$hook_trace" bash "$HOOK" < /dev/null >/dev/null 2>&1
   hook_opens=$(grep -c 'installed_plugins\.json' "$hook_trace" 2>/dev/null || true)

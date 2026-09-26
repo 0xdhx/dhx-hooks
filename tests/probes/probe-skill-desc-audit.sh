@@ -26,6 +26,7 @@ WORKER="$REPO_ROOT/dhx/dhx-skill-desc-audit.cjs"
 CHAIN="$REPO_ROOT/dhx/dhx-skill-desc-audit.sh"
 
 T=$(mktemp -d /tmp/probe-skill-desc-audit.XXXXXX)
+[[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d failed for T (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$T"' EXIT
 
 PASS=0

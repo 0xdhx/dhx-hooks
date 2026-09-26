@@ -84,6 +84,7 @@ ITEMS=(gsd-core hooks gsd-file-manifest.json gsd-local-patches dhx-tools)
 # so every home is distinct whatever the call order.
 make_home() {
   local _out="$1" h; h="$(mktemp -d "$SCRATCH/home.XXXXXX")"
+  [[ -n "$h" && -d "$h" ]] || { echo "FAIL fixture setup: mktemp -d under SCRATCH failed for h"; exit 1; }
   mkdir -p "$h/.claude/hooks" "$h/.cache/dhx" "$h/repos/dotfiles/claude" "$h/decoy"
   echo canonical > "$h/repos/dotfiles/claude/CLAUDE.md"
   ln -s "$h/repos/dotfiles/claude/CLAUDE.md" "$h/.claude/CLAUDE.md"

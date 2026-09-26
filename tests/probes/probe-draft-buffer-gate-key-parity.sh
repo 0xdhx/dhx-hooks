@@ -52,6 +52,7 @@ LIB="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/dhx-shared/lib/session-identity.sh"
 SHARED_REAL="$(readlink -f "$(dirname "$(dirname "$LIB")")")"   # …/dhx-shared
 
 TMPDIR=$(mktemp -d)
+[[ -n "$TMPDIR" && -d "$TMPDIR" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPDIR"; exit 1; }
 trap 'rm -rf "$TMPDIR"' EXIT
 
 PASS=0

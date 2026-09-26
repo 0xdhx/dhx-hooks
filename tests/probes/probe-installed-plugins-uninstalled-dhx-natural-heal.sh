@@ -161,6 +161,7 @@ cell1_stderr=""
 # Sandbox setup
 # ----------------------------------------------------------------------------
 TMPROOT=$(mktemp -d)
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 SANDBOX="$TMPROOT/cfg"
 mkdir -p "$SANDBOX/plugins" "$TMPROOT/cwd"

@@ -24,6 +24,7 @@ PASS=0
 FAIL=0
 
 TMPROOT=$(mktemp -d)
+[[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
 NOW=1780000000   # fixed clock; every fixture timestamp is derived from it

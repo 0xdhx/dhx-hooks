@@ -38,6 +38,7 @@ if [ ! -f "$HOOK" ] || [ ! -f "$REAL_GSD_TOOLS" ]; then
 fi
 
 T="$(mktemp -d)"; trap 'chmod -R u+rw "$T" 2>/dev/null; rm -rf "$T"' EXIT
+[[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d failed for T (TMPDIR='${TMPDIR-}')"; exit 1; }
 CCD="$T/ccd"; mkdir -p "$CCD/skills/xr-global-probe"
 LOG="$CCD/dhx-state/agent-skills-inject.jsonl"
 

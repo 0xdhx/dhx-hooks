@@ -37,18 +37,21 @@ assert_eq() {
 
 # Run dhx-health-check.sh in a fake $HOME whose ~/.claude/CLAUDE.md state is set up
 # by $1 (a function receiving the fake-home path). The dotfiles canonical always
-# exists; cases vary only the ~/.claude/CLAUDE.md side. Echoes the claude_md field.
+# exists; cases vary only the ~/.claude/CLAUDE.md side. Sets the claude_md field into the out-var $1.
+# Out-var, never `x=$(run_case …)`: inside $( ) the gate below could not stop the probe
+# (tests/probes/README.md, "Fixture setup is load-bearing").
 run_case() {
-  local setup="$1" home state
+  local _out="$1" setup="$2" home state
   home="$(mktemp -d)"
+  [[ -n "$home" && -d "$home" ]] || { echo "FAIL fixture setup: mktemp -d failed for the fake HOME (TMPDIR='${TMPDIR-}')"; exit 1; }
   mkdir -p "$home/.claude" "$home/.cache/dhx" "$home/repos/dotfiles/claude"
   echo "canonical" > "$home/repos/dotfiles/claude/CLAUDE.md"
   "$setup" "$home"
   HOME="$home" CLAUDE_CONFIG_DIR="$home/.claude" \
     bash "$SCRIPT" <<<'{"session_id":"probe-claude-md"}' >/dev/null 2>&1
   state="$(jq -r '.claude_md // "ABSENT"' "$home/.cache/dhx/health.json" 2>/dev/null)"
-  echo "$state"
   rm -rf "$home"
+  printf -v "$_out" '%s' "$state"
 }
 
 setup_intact()   { ln -s "$1/repos/dotfiles/claude/CLAUDE.md" "$1/.claude/CLAUDE.md"; }
@@ -56,10 +59,10 @@ setup_realfile() { echo "drifted regular file" > "$1/.claude/CLAUDE.md"; }
 setup_missing()  { : ; }   # leave ~/.claude/CLAUDE.md absent
 setup_wrong()    { echo other > "$1/elsewhere.md"; ln -s "$1/elsewhere.md" "$1/.claude/CLAUDE.md"; }
 
-assert_eq "intact symlink"          "$(run_case setup_intact)"   "ok"
-assert_eq "regular file (drifted)"  "$(run_case setup_realfile)" "REAL_FILE"
-assert_eq "missing entirely"        "$(run_case setup_missing)"  "MISSING"
-assert_eq "symlink -> wrong target" "$(run_case setup_wrong)"    "WRONG_TARGET"
+run_case got setup_intact; assert_eq "intact symlink"          "$got" "ok"
+run_case got setup_realfile; assert_eq "regular file (drifted)"  "$got" "REAL_FILE"
+run_case got setup_missing; assert_eq "missing entirely"        "$got" "MISSING"
+run_case got setup_wrong; assert_eq "symlink -> wrong target" "$got" "WRONG_TARGET"
 
 echo
 echo "PASS: $pass  FAIL: $fail"

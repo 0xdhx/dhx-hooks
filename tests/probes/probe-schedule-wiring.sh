@@ -164,6 +164,7 @@ fi
 echo "=== B. Behavioural smoke — graceful absence (mktemp cache root, absent renderer) ==="
 
 SB=$(mktemp -d); trap 'rm -rf "$SB"' EXIT
+[[ -n "$SB" && -d "$SB" ]] || { echo "FAIL fixture setup: mktemp -d failed for SB (TMPDIR='${TMPDIR-}')"; exit 1; }
 PAYLOAD='{"session_id":"probe-sched-0001","transcript_path":"/probe/probe-sched-0001.jsonl","cwd":"/probe","prompt":"probe"}'
 ABSENT="$SB/definitely-not-provisioned.cjs"
 

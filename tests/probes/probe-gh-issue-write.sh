@@ -71,6 +71,7 @@ if [[ ! -f "$HOOK" ]]; then
 fi
 
 TMP="$(mktemp -d)"
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 export CLAUDE_CONFIG_DIR="$TMP"
 MARKERDIR="$TMP/dhx-tools"
 mkdir -p "$MARKERDIR"
