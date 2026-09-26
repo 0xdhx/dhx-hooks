@@ -2,7 +2,8 @@
 # dhx-duplicate-launch.sh — UserPromptSubmit hook
 # Patterns: HP-008 (.prompt / .session_id / .transcript_path / flat .cwd), HP-009 (advisory, exit 0),
 #           HP-017 (plugin manifest), HP-046 (hookSpecificOutput.additionalContext reaches the model),
-#           HP-055 (systemMessage RENDERS to the operator on UserPromptSubmit)
+#           HP-055 (systemMessage RENDERS to the operator on UserPromptSubmit, and stays out of the
+#           API request), HP-068 (model-visible hook text is a function of on-disk state, never the clock)
 #
 # ONE ADVISORY LINE when the typed prompt names a `docs/prompts/…\.md` handoff that ANOTHER session
 # is already executing. Never blocks, never asks, never exits non-zero on a hit. Ruling:
@@ -52,13 +53,19 @@
 # A `/dhx:vet …` opener is a READER — excluded as a candidate, and a vet-shaped typed prompt
 # exits before any lookup.
 #
-# THE LINE (one line; HP-055 renders systemMessage as a single attributed line):
-#   ⚠ docs/prompts/<file> is already running: job a/220bf73e started 91m ago, active 2m ago
-#     (last commit 3e2b879 by that session) — continue anyway, or stop and check /dhx:history alive
+# THE LINE — one JSON object, two channels, two renderings of the same facts (2026-09-26):
+#   systemMessage (operator; HP-055 renders it as one attributed line, and it is NOT sent to the API):
+#     ⚠ docs/prompts/<file> is already running: job a/220bf73e started 91m ago, active 2m ago
+#       (last commit 3e2b879 by that session) — continue anyway, or stop and check /dhx:history alive
+#   additionalContext (model; request bytes, so HP-068 binds — absolute America/Chicago stamps, no
+#   commit clause):
+#     ⚠ docs/prompts/<file> is already running: job a/220bf73e started 2026-09-25 22:12 CDT,
+#       last active 23:40 CDT — continue anyway, or stop and check /dhx:history alive. Surface this…
 # The trailer clause resolves the other session's `claude.ai/code/session_…` id from the head of
 # its transcript and matches it against `Claude-Session:` trailers on this cwd's last 20 commits;
-# absent either, the clause is dropped. Emitted on BOTH channels of one JSON object: systemMessage
-# (the operator decides whether to stop) and additionalContext (the model would otherwise re-merge).
+# absent either, the clause is dropped. It rides the operator line only: its lookup is budget-bounded,
+# so its presence depends on invocation timing. The operator decides whether to stop; the model is
+# told not to re-merge.
 #
 # OUTPUT CONTRACT: exactly one JSON object on stdout, or nothing. Every error path exits 0 silently.
 # A probe asserts what this EMITS; that CC RENDERS it is HP-055's observation, not this file's.
@@ -157,7 +164,10 @@ SIGNAL="$(dirname "$HELPER")/extract-recent-signal.sh"
 JOBS_ROOT="${DHX_BG_JOBS_ROOT:-$HOME/.ccs/instances}"
 SELF_JOB_DIR="${CLAUDE_JOB_DIR:-}"; SELF_JOB_DIR="${SELF_JOB_DIR%/}"
 
-# Candidates: start_epoch <TAB> label <TAB> uuid <TAB> transcript <TAB> age_secs
+# Candidates: start_epoch <TAB> label <TAB> uuid <TAB> transcript <TAB> last_active_epoch (or empty)
+# last_active is READ from the primary record — the transcript's mtime, else the job's .updatedAt —
+# never `NOW - age`: the helper's age column is `helper_now - mtime`, so subtracting it from this
+# hook's NOW couples two clocks that differ by the helper's runtime (HP-068; probe section I3).
 CANDS=()
 SEEN_TX=()
 
@@ -207,8 +217,8 @@ if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ] && [ -f "$SIGNAL" ]; then
     start=$(head -n 80 "$tx" 2>/dev/null | jq -r 'select(.timestamp != null) | .timestamp' 2>/dev/null | head -1)
     [ -n "$start" ] || continue
     sepoch=$(_iso_epoch "$start") || continue
-    mt=$(stat -c %Y "$tx" 2>/dev/null) || mt="$NOW"
-    ICANDS+=("$sepoch"$'\t'"session ${uuid:0:8}"$'\t'"$uuid"$'\t'"$tx"$'\t'"$(( NOW - mt ))")
+    mt=$(stat -c %Y "$tx" 2>/dev/null) || mt=""
+    ICANDS+=("$sepoch"$'\t'"session ${uuid:0:8}"$'\t'"$uuid"$'\t'"$tx"$'\t'"$mt")
   done < <(command find "$TX_DIR" -maxdepth 1 -name '*.jsonl' -mmin "-$WINDOW" -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -12 | cut -d' ' -f2-)
 fi
 
@@ -221,7 +231,7 @@ if [ -n "$HELPER_FD" ]; then
   if [ -n "$ROWS" ]; then
     while IFS= read -r _row; do
       _split_tab "$_row"
-      lane=${_F[0]-} job=${_F[1]-} uuid=${_F[4]-} tx=${_F[5]-} age=${_F[6]-} sig=${_F[10]-}
+      lane=${_F[0]-} job=${_F[1]-} uuid=${_F[4]-} tx=${_F[5]-} sig=${_F[10]-}
       [ -n "${job:-}" ] || continue
       [ "$uuid" = "$SESSION_ID" ] && continue
       [ -n "$TRANSCRIPT" ] && [ "$tx" = "$TRANSCRIPT" ] && continue
@@ -229,14 +239,17 @@ if [ -n "$HELPER_FD" ]; then
       case "$sig" in *"$KEY"*) ;; *) continue ;; esac
       JOB_DIR="$JOBS_ROOT/$lane/jobs/$job"
       [ -n "$SELF_JOB_DIR" ] && [ "$JOB_DIR" = "$SELF_JOB_DIR" ] && continue
-      { IFS= read -r -d '' created; IFS= read -r -d '' sid; } < <(jq -j '
+      { IFS= read -r -d '' created; IFS= read -r -d '' sid; IFS= read -r -d '' updated; } < <(jq -j '
         def f: (. // "") | tostring | if (explode | index(0)) != null then error("NUL in field") else . end;
-        (.createdAt | f), "\u0000", (.sessionId | f), "\u0000"' "$JOB_DIR/state.json" 2>/dev/null) || continue
+        (.createdAt | f), "\u0000", (.sessionId | f), "\u0000", (.updatedAt | f), "\u0000"' "$JOB_DIR/state.json" 2>/dev/null) || continue
       [ -n "$created" ] || continue
       [ -n "$SESSION_ID" ] && [ "$sid" = "$SESSION_ID" ] && continue
       cepoch=$(_iso_epoch "$created") || continue
-      [[ "$age" =~ ^[0-9]+$ ]] || age=""
-      CANDS+=("$cepoch"$'\t'"job $lane/$job"$'\t'"$uuid"$'\t'"$tx"$'\t'"$age")
+      # The helper's own source order for its age column: transcript mtime, else .updatedAt.
+      last=""
+      if [ "$tx" != "-" ] && [ -f "$tx" ]; then last=$(stat -c %Y "$tx" 2>/dev/null) || last=""
+      elif [ -n "$updated" ]; then last=$(_iso_epoch "$updated") || last=""; fi
+      CANDS+=("$cepoch"$'\t'"job $lane/$job"$'\t'"$uuid"$'\t'"$tx"$'\t'"$last")
       [ "$tx" != "-" ] && SEEN_TX+=("$tx")
     done <<<"$ROWS"
   fi
@@ -254,19 +267,38 @@ done
 # The primary is the earliest start. Fan-out (primary younger than MIN_GAP) → no line.
 PRIMARY=$(printf '%s\n' "${CANDS[@]}" | LC_ALL=C sort -t$'\t' -k1,1n | head -1)
 _split_tab "$PRIMARY"
-P_START=${_F[0]-} P_LABEL=${_F[1]-} P_UUID=${_F[2]-} P_TX=${_F[3]-} P_AGE=${_F[4]-}
+P_START=${_F[0]-} P_LABEL=${_F[1]-} P_UUID=${_F[2]-} P_TX=${_F[3]-} P_LAST=${_F[4]-}
 [[ "$P_START" =~ ^[0-9]+$ ]] || exit 0
 GAP=$(( NOW - P_START ))
+# A once-per-state-change clock comparison (HP-068 allows it): the line appears when the gap first
+# reaches MIN_GAP and stays; it never re-renders text as the clock moves.
 [ "$GAP" -ge "$MIN_GAP" ] || exit 0
+[[ "$P_LAST" =~ ^[0-9]+$ ]] || P_LAST=""
 
 # Minutes below two hours (the incident reads "91m"), hours+minutes above.
 _fmt_age() { local s=$1; [ "$s" -lt 0 ] && s=0
   if [ "$s" -lt 7200 ]; then printf '%dm' $(( s / 60 )); else printf '%dh%02dm' $(( s / 3600 )) $(( (s % 3600) / 60 )); fi; }
+# Absolute stamps for the MODEL channel. The zone is fixed HERE, not taken from the process: a
+# `claude -p` fan-out under `env -i` and an interactive session can carry different TZ, and the
+# same epoch must render the same bytes in both (HP-068). A NAMED zone, so CDT/CST follows DST;
+# the operator is in US Central time (docs/decisions.md 2026-09-26 row).
+_stamp() { TZ=America/Chicago date -d "@$1" "+$2" 2>/dev/null; }
 
+# OPERATOR line: relative ages, read at a glance. systemMessage stays out of the API request
+# (measured 2026-09-26, CC 2.1.282 + 2.1.283, docs/hook-patterns.md HP-055), so its clock text
+# costs no prompt bytes.
 ACTIVE="still active"
-if [[ "${P_AGE:-}" =~ ^-?[0-9]+$ ]]; then
-  [ "$P_AGE" -lt 0 ] && P_AGE=0
-  if [ "$P_AGE" -lt 60 ]; then ACTIVE="active now"; else ACTIVE="active $(_fmt_age "$P_AGE") ago"; fi
+if [ -n "$P_LAST" ]; then
+  _a=$(( NOW - P_LAST )); [ "$_a" -lt 0 ] && _a=0
+  if [ "$_a" -lt 60 ]; then ACTIVE="active now"; else ACTIVE="active $(_fmt_age "$_a") ago"; fi
+fi
+# MODEL line: a function of the other session's recorded times only. The date prints once and
+# repeats on the last-active stamp only when its local calendar day differs from the start's.
+S_DAY=$(_stamp "$P_START" '%Y-%m-%d'); S_HM=$(_stamp "$P_START" '%H:%M %Z')
+M_ACTIVE="still active"
+if [ -n "$P_LAST" ]; then
+  L_DAY=$(_stamp "$P_LAST" '%Y-%m-%d'); L_HM=$(_stamp "$P_LAST" '%H:%M %Z')
+  if [ "$L_DAY" = "$S_DAY" ]; then M_ACTIVE="last active $L_HM"; else M_ACTIVE="last active $L_DAY $L_HM"; fi
 fi
 
 # Last commit carrying that session's Claude-Session trailer (skip the clause if none).
@@ -283,7 +315,9 @@ if [ -n "$CWD" ] && [ -f "$P_TX" ] && [ -d "$CWD" ]; then
 fi
 
 LINE="⚠ $KEY is already running: $P_LABEL started $(_fmt_age "$GAP") ago, $ACTIVE$COMMIT_CLAUSE — continue anyway, or stop and check /dhx:history alive"
-MODEL="$LINE. Surface this to the operator before starting; do not duplicate or re-merge that session's work."
+# No commit clause here: its lookup is skipped when the budget runs short, so on identical state a
+# loaded invocation would drop it and an idle one print it — invocation-timed text (HP-068).
+MODEL="⚠ $KEY is already running: $P_LABEL started $S_DAY $S_HM, $M_ACTIVE — continue anyway, or stop and check /dhx:history alive. Surface this to the operator before starting; do not duplicate or re-merge that session's work."
 
 jq -nc --arg m "$LINE" --arg c "$MODEL" \
   '{systemMessage: $m, hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $c}}' 2>/dev/null

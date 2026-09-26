@@ -21,9 +21,10 @@
 #                      `attachment` row + an isMeta row is silent (the naive-grep refutation);
 #                      vet command opener, self transcript, outside the mtime window all silent;
 #                      a transcript that is also a bg job's is counted once, as the job
-#   E. channels      — systemMessage + additionalContext on one object; trailer clause present
-#                      with a fixture commit carrying the session's Claude-Session trailer,
-#                      absent without
+#   E. channels      — systemMessage + additionalContext on one object; the model line carries
+#                      absolute America/Chicago stamps and no relative age; trailer clause present
+#                      on the OPERATOR line with a fixture commit carrying the session's
+#                      Claude-Session trailer, absent without, and never on the model line
 #   F. marker        — second turn naming the same path in the same session is silent; another
 #                      session is not
 #   G. both sources  — earliest start wins across job + interactive
@@ -34,6 +35,12 @@
 #                      complete; a legacy empty marker stays permanent; the clock accepts a
 #                      decimal-comma EPOCHREALTIME; a SIGKILL mid-lookup leaves the expiring form.
 #                      Backs docs/decisions.md 2026-09-25 duplicate-launch deadline row.
+#   I. clock-free    — (2026-09-26, HP-068) additionalContext is byte-identical when both clocks
+#                      advance 60 s (bg-job and interactive fixtures) and when the helper's clock
+#                      is skewed 90 s from the hook's (the case that separates a direct last-activity
+#                      read from `NOW - helper_age`); moving the other session's last activity
+#                      changes it (negative control); the date repeats only across a local day.
+#                      RED against the 54c74bbb hook. Backs docs/decisions.md 2026-09-26 row.
 #
 # NEGATIVE CONTROLS RUN 2026-09-19 (mutant copies of the hook via DHX_PROBE_HOOK; section A reads
 # the real file so it stays green under every mutant; each mutant reds exactly the cells named):
@@ -112,6 +119,9 @@ fire(){
         ${FIRE_ENV:-} bash "$HOOK" 2>/dev/null); RC=$?
 }
 msg(){ printf '%s' "$OUT" | jq -r '.systemMessage // ""' 2>/dev/null; }
+ctx(){ printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // ""' 2>/dev/null; }
+# The hook's model-line stamp form, rendered here independently of the hook.
+stamp(){ TZ=America/Chicago date -d "@$1" "+$2"; }
 # silent <label>: rc 0 and empty stdout
 silent(){ if [ "$RC" -eq 0 ] && [ -z "$OUT" ]; then ok "$1"; else bad "$1" "rc=$RC out=${OUT:0:80}"; fi; }
 # fires <label> <substring...>: rc 0, systemMessage contains every substring
@@ -156,6 +166,11 @@ fire "/dhx:vet $KEY"; silent "B8 [pre-state: control] a /dhx:vet-shaped typed pr
 echo "=== C. Background jobs ==="
 reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
 fire "run $KEY"; fires "C1 [pre-state: control] dup 91 min apart → line names the earlier job" "$KEY is already running" "job a/j1" "started 91m ago" "active now"
+# The fixture job has no transcript, so last activity is its .updatedAt (= NOW); the date repeats
+# only if the 91 minutes straddle a Chicago midnight.
+_s=$((NOW-5460)); _l="$(stamp "$NOW" '%H:%M %Z')"; [ "$(stamp "$_s" %F)" = "$(stamp "$NOW" %F)" ] || _l="$(stamp "$NOW" '%F %H:%M %Z')"
+case "$(ctx)" in "⚠ $KEY is already running: job a/j1 started $(stamp "$_s" '%F %H:%M %Z'), last active $_l — "*) ok "C1b the model line stamps start (createdAt) and last activity (updatedAt) absolutely" ;;
+  *) bad "C1b model-line stamps" "$(ctx)" ;; esac
 reset_fixtures; mk_job a j1 "$((NOW-20))" "run $KEY"
 fire "run $KEY"; silent "C2 [pre-state: control] same fixture, primary created 20s ago → fan-out, no line"
 reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY" "" stopped
@@ -202,8 +217,12 @@ reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"
 fire "run $KEY"
 printf '%s' "$OUT" | jq -e '.systemMessage and .hookSpecificOutput.hookEventName == "UserPromptSubmit" and .hookSpecificOutput.additionalContext' >/dev/null 2>&1 \
   && ok "E1 one JSON object carrying BOTH systemMessage (operator) and additionalContext (model)" || bad "E1 both channels" "${OUT:0:120}"
-m=$(msg); c=$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // ""')
-case "$c" in "$m"*) ok "E2 additionalContext opens with the operator line verbatim" ;; *) bad "E2 additionalContext prefix" ;; esac
+m=$(msg); c=$(ctx)
+# E2 (2026-09-26): the channels split — relative ages for the operator, absolute stamps for the model.
+S0=$(stamp "$((NOW-5460))" '%Y-%m-%d %H:%M %Z')
+case "$c" in "⚠ $KEY is already running: session 22222222 started $S0, last active "*". Surface this to the operator before starting; do not duplicate or re-merge that session's work.")
+  ok "E2 additionalContext names the same session with an absolute America/Chicago start stamp" ;; *) bad "E2 model-line shape" "$c" ;; esac
+case "$c" in *" ago"*|*"active now"*) bad "E2b the model line carries no relative age" "$c" ;; *) ok "E2b the model line carries no relative age" ;; esac
 case "$m" in "⚠ $KEY is already running:"*) ok "E3 operator line opens '⚠ <path> is already running:'" ;; *) bad "E3 line shape" "$m" ;; esac
 case "$m" in *"last commit"*) bad "E4 no trailer clause when the transcript carries no session URL" "$m" ;; *) ok "E4 no trailer clause when the transcript carries no session URL" ;; esac
 # fixture repo with a commit carrying that session's Claude-Session trailer, and the URL in the transcript head
@@ -214,6 +233,9 @@ rm -rf "$CACHE"/*
      '{type:"user",timestamp:$ts,isMeta:true,message:{role:"user",content:[{type:"text",text:$c}]}}'; } > "$PRE"
 mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY" "$PRE"
 fire "run $KEY"; fires "E5 [pre-state: control] trailer clause names the last commit carrying that session's Claude-Session trailer" "(last commit $H by that session)"
+# The clause's lookup is budget-bounded, so its presence is invocation-timed: operator line only (HP-068).
+case "$(ctx)" in "") bad "E5b the commit clause stays off the model line" "no additionalContext" ;;
+  *"last commit"*) bad "E5b the commit clause stays off the model line" "$(ctx)" ;; *) ok "E5b the commit clause stays off the model line" ;; esac
 
 echo "=== F. Once per (session, path) ==="
 reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"; mk_job a j3 "$((NOW-5460))" "run $KEY2"
@@ -290,6 +312,49 @@ PAYLOAD=$(jq -nc --arg p "run $KEY" --arg s "$SELF" --arg t "$SELF_TX" --arg c "
   DHX_PROBE_HELPER_SLEEP=3 DHX_DUP_LAUNCH_BUDGET_MS=2500 timeout -s KILL 1 bash "$HOOK" >/dev/null 2>&1 ) 2>/dev/null
 case "$(mark)" in "incomplete $NOW"*) ok "H8 a SIGKILL mid-lookup (CC's hook timeout) leaves the EXPIRING marker, never a permanent one" ;;
   *) bad "H8 SIGKILL leaves incomplete" "marker='$(mark)'" ;; esac
+
+echo "=== I. Model line is clock-free (HP-068) ==="
+# ctx_at <extra env>: fire on a FRESH marker dir (the marker would otherwise silence the 2nd turn)
+# and print additionalContext.
+ctx_at(){ rm -rf "$CACHE"/*; FIRE_ENV="$1" fire "run $KEY"; FIRE_ENV=""; ctx; }
+same(){ if [ -n "$2" ] && [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "a='${2:0:120}' b='${3:0:120}'"; fi; }
+differs(){ if [ -n "$2" ] && [ -n "$3" ] && [ "$2" != "$3" ]; then ok "$1"; else bad "$1" "a='${2:0:120}' b='${3:0:120}'"; fi; }
+T1="DHX_DUP_LAUNCH_NOW=$((NOW+60)) DHX_BG_JOBS_NOW=$((NOW+60))"
+
+reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
+A=$(ctx_at ""); B=$(ctx_at "$T1")
+same "I1 [pre-state: control] bg job (last activity = .updatedAt): both clocks +60 s → additionalContext byte-identical" "$A" "$B"
+jq --arg u "$(iso "$((NOW-600))")" '.updatedAt=$u' "$JOBS/a/jobs/j1/state.json" > "$TMP/st" && mv "$TMP/st" "$JOBS/a/jobs/j1/state.json"
+C=$(ctx_at ""); differs "I1- negative control: the job's .updatedAt moved 10 min → additionalContext changes" "$A" "$C"
+
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; touch -d "@$((NOW-120))" "$TXD/$O.jsonl"
+A=$(ctx_at ""); B=$(ctx_at "$T1")
+same "I2 [pre-state: control] interactive session (last activity = transcript mtime): both clocks +60 s → byte-identical" "$A" "$B"
+touch -d "@$((NOW-900))" "$TXD/$O.jsonl"
+C=$(ctx_at ""); differs "I2- negative control: the transcript's mtime moved 13 min → additionalContext changes" "$A" "$C"
+
+# The helper's age is `helper_now - mtime`. Skewing ONLY the helper's clock is what separates a
+# direct mtime read from `hook_now - helper_age` — advancing both clocks together cancels out.
+reset_fixtures; mkdir -p "$TMP/jobtx"; mk_tx "$TMP/jobtx/j1.jsonl" "$((NOW-5460))" "run $KEY"
+touch -d "@$((NOW-300))" "$TMP/jobtx/j1.jsonl"; mk_job a j1 "$((NOW-5460))" "run $KEY" "" working "$TMP/jobtx/j1.jsonl"
+A=$(ctx_at ""); B=$(ctx_at "DHX_BG_JOBS_NOW=$((NOW+90))")
+same "I3 bg job with a transcript: the helper's clock skewed +90 s from the hook's → byte-identical" "$A" "$B"
+case "$A" in *"last active $(stamp "$((NOW-300))" '%H:%M %Z')"*|*"last active $(stamp "$((NOW-300))" '%F %H:%M %Z')"*) ok "I3b …and last activity is the transcript's mtime, not .updatedAt" ;;
+  *) bad "I3b last activity from transcript mtime" "$A" ;; esac
+
+# Day rule, on fixed epochs: the date repeats on the last-active stamp only across a local day.
+DS=$(TZ=America/Chicago date -d '2026-09-26 23:40' +%s); DL=$(TZ=America/Chicago date -d '2026-09-27 01:05' +%s)
+reset_fixtures; mk_job a j1 "$DS" "run $KEY"
+jq --arg u "$(iso "$DL")" '.updatedAt=$u' "$JOBS/a/jobs/j1/state.json" > "$TMP/st" && mv "$TMP/st" "$JOBS/a/jobs/j1/state.json"
+A=$(ctx_at "DHX_DUP_LAUNCH_NOW=$((DL+60)) DHX_BG_JOBS_NOW=$((DL+60))")
+case "$A" in *"started 2026-09-26 23:40 CDT, last active 2026-09-27 01:05 CDT — "*) ok "I4 last activity on the next local day repeats its date" ;; *) bad "I4 day repeat" "$A" ;; esac
+DL=$(TZ=America/Chicago date -d '2026-09-26 23:55' +%s)
+jq --arg u "$(iso "$DL")" '.updatedAt=$u' "$JOBS/a/jobs/j1/state.json" > "$TMP/st" && mv "$TMP/st" "$JOBS/a/jobs/j1/state.json"
+A=$(ctx_at "DHX_DUP_LAUNCH_NOW=$((DS+700)) DHX_BG_JOBS_NOW=$((DS+700))")
+case "$A" in *"started 2026-09-26 23:40 CDT, last active 23:55 CDT — "*) ok "I4b …and the same local day prints the time only" ;; *) bad "I4b same-day form" "$A" ;; esac
+# The zone is the hook's, not the caller's: a caller TZ must not leak into the bytes.
+B=$(ctx_at "TZ=Asia/Tokyo DHX_DUP_LAUNCH_NOW=$((DS+700)) DHX_BG_JOBS_NOW=$((DS+700))")
+same "I5 a caller TZ=Asia/Tokyo renders the same bytes (zone fixed inside the hook)" "$A" "$B"
 
 echo
 echo "$PASS passed, $FAIL failed"
