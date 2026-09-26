@@ -137,7 +137,7 @@ process.stdin.on('end', () => {
     withSegmentDiag('health',     readHealthCache(data && data.session_id)),
     withSegmentDiag('drift',      checkDrift(data)),
     withSegmentDiag('fleet',      readFleetFeed()),
-    withSegmentDiag('watch',      readWatchHealth()),
+    withSegmentDiag('watch',      readWatchHealth(data && data.session_id)),
     withSegmentDiag('skillPressure', readSkillPressure()),  // D-01/D-02/D-03: fail-silent, not sigil-generating
     withSegmentDiag('wslPressure',   readWslPressure()),    // wsl-pressure cadence alarm: fail-silent, not sigil-generating
     withSegmentDiag('wslProbeBroken', readWslProbeBroken()), // wsl-pressure PROBE-BROKEN (dead-monitor): fail-silent, not sigil-generating
@@ -250,12 +250,12 @@ process.stdin.on('end', () => {
     // Fleet drift (SURF-02): a third orange-208 front member, additive only.
     // Order: drift (session identity) → health (session wiring) → fleet
     // (cross-repo convention drift). Local-session warnings precede the broader
-    // fleet signal. Silent at zero / stale / error (readFleetFeed returns '').
+    // fleet signal. Silent at zero / error; `conv:?` when stale or unvouched.
     if (fleetWarning) front.push(fleetWarning);
     // Watch-health (cross-repo D-08): a fourth orange-208 front member, additive.
     // Order placed after fleet — both are cross-repo signals; watch:stale /
-    // watch:Nfail report upstream-watch checker health. Silent when healthy /
-    // stale / error (readWatchHealth returns '').
+    // watch:Nfail report upstream-watch checker health; `watch:?` when the cache
+    // predates this CC process. Silent when healthy / error.
     if (watchWarning) front.push(watchWarning);
     // Skill-pressure (D-03, R-05): fifth orange-208 front member. Aggregate token
     // ⚑N — silent at zero pressure. Order: drift → health → fleet → watch →
@@ -1335,14 +1335,28 @@ const FLEET_FEED_FILE = path.join(os.homedir(), '.cache', 'dhx', 'fleet-statusli
 // per-scan, so a stale feed must not assert "newly" drift that should have aged out.
 const FLEET_STALE_MS = 48 * 3600 * 1000;
 
+// UNKNOWN STATE (2026-09-26). A stale feed used to return '' — the same render as zero
+// drift, so a fleet timer that stopped firing looked like a clean fleet. It now renders
+// `conv:?`: the COUNT is still withheld (D-03d above holds — "newly" decays), but the
+// fact that nothing vouches for the fleet is shown. An absent / malformed / unparseable
+// feed renders `conv:?` too, but ONLY with install evidence — the dhx-fleet.timer stamp,
+// which systemd writes on every trigger — so a machine that never installed the scan
+// carries no permanent token. Same class as health:? (docs/decisions.md 2026-09-26).
+const FLEET_TIMER_STAMP = path.join(
+  os.homedir(), '.local', 'share', 'systemd', 'timers', 'stamp-dhx-fleet.timer');
+const FLEET_UNKNOWN = '\x1b[38;5;208mconv:?\x1b[0m';
+
 function readFleetFeed() {
+  const unvouched = () => (fs.existsSync(FLEET_TIMER_STAMP) ? FLEET_UNKNOWN : '');
   try {
-    const feed = JSON.parse(fs.readFileSync(FLEET_FEED_FILE, 'utf8'));
-    if (!feed || feed.schema_version !== 1) return '';
+    let feed;
+    try { feed = JSON.parse(fs.readFileSync(FLEET_FEED_FILE, 'utf8')); } catch { return unvouched(); }
+    if (!feed || feed.schema_version !== 1) return unvouched();
     const n = feed.required_newly_missing;
-    if (!Number.isInteger(n) || n < 0) return '';
+    if (!Number.isInteger(n) || n < 0) return unvouched();
     const ageMs = Date.now() - Date.parse(feed.computed_at);
-    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs >= FLEET_STALE_MS) return '';
+    if (!Number.isFinite(ageMs) || ageMs < 0) return unvouched();
+    if (ageMs >= FLEET_STALE_MS) return FLEET_UNKNOWN; // a stale feed proves the install
     if (n === 0) return ''; // silent at zero
     return `\x1b[38;5;208m▼${n} conv\x1b[0m`;
   } catch {
@@ -1356,20 +1370,37 @@ function readFleetFeed() {
 // error, schema-version gate, computed_at freshness gate, silent when healthy) so a
 // `⚠ watch?` sigil can never render — but its freshness window is DELIBERATELY 1h,
 // NOT FLEET_STALE_MS (48h). The cache is recomputed every SessionStart (the
-// dispatcher runs the computer), so computed_at older than 1h means the computer
-// didn't run / the symlink is broken — show NOTHING rather than a stale verdict.
-// This 1h window is the RENDERER freshness gate; it is distinct from the cache's
-// own internal timer_stale_threshold_hours (3h, cross-repo D-04) verdict we read below.
+// dispatcher runs the computer), so a cache older than THIS CC PROCESS means the
+// computer didn't run for this session / the symlink is broken.
+//
+// 2026-09-26: that condition renders `watch:?`, not nothing. The old rule was a 1h
+// fixed window that returned '' — the same render as a healthy verdict, so the fault
+// it diagnosed displayed as health — and a fixed age also mis-fires the other way: any
+// quiet hour with no session start anywhere ages a perfectly good cache past 1h. The
+// judge is now healthReadingStale() — the health.json rule: stale when computed_at
+// predates this CC process (5-min skew allowance), not judged without a session_id or
+// inside the 60s startup grace. A stale cache KEEPS its faults (a last-known
+// `watch:3fail` stays visible) and adds `watch:?`. Absent / malformed renders `watch:?`
+// only when the computer is installed — ~/.claude/dhx-tools/dhx-watch-health.cjs, the
+// file the dispatcher itself checks before running it. Distinct from the cache's own
+// timer_stale_threshold_hours (3h, cross-repo D-04) verdict we read below: that one
+// reports the POLL timer; this one reports the COMPUTER that writes the cache.
 const WATCH_HEALTH_FILE = path.join(os.homedir(), '.cache', 'dhx', 'dhx-watch-health.json');
-const HEALTH_CACHE_STALE_MS = 3600 * 1000; // 1h — NOT FLEET_STALE_MS
+const WATCH_HEALTH_COMPUTER = path.join(os.homedir(), '.claude', 'dhx-tools', 'dhx-watch-health.cjs');
+const WATCH_UNKNOWN = 'watch:?';
 
-function readWatchHealth() {
+function readWatchHealth(sessionId) {
   try {
-    const feed = JSON.parse(fs.readFileSync(WATCH_HEALTH_FILE, 'utf8'));
-    if (!feed || feed.schema_version !== 1) return '';
-    const ageMs = Date.now() - Date.parse(feed.computed_at);
-    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs >= HEALTH_CACHE_STALE_MS) return '';
+    const ctx = healthStaleContext(sessionId);
+    const unvouched = () => (ctx.judge && fs.existsSync(WATCH_HEALTH_COMPUTER)
+      ? `\x1b[38;5;208m${WATCH_UNKNOWN}\x1b[0m` : '');
+    let feed;
+    try { feed = JSON.parse(fs.readFileSync(WATCH_HEALTH_FILE, 'utf8')); } catch { return unvouched(); }
+    if (!feed || feed.schema_version !== 1) return unvouched();
+    const computedMs = Date.parse(feed.computed_at);
+    if (!Number.isFinite(computedMs) || computedMs > Date.now()) return unvouched();
     const tokens = [];
+    if (healthReadingStale(computedMs / 1000, ctx)) tokens.push(WATCH_UNKNOWN);
     // timer_stale: the dead-man's-switch verdict (window #2) — read, not recomputed.
     if (feed.timer_stale === true) tokens.push('watch:stale');
     // failing-items: count interpolated (D-22d — NOT the literal `watch:Nfail`).

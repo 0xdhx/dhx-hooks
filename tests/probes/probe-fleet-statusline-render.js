@@ -3,7 +3,9 @@
 // against fixture fleet-statusline.json feeds by spawning the wrapper with HOME
 // pointed at a temp dir. Verifies the always-visible fleet-drift segment:
 //   - newly-missing fresh → orange-208 ▼N conv token renders, NEVER a ⚠ fleet? sigil
-//   - zero-drift / stale / absent / malformed → segment is SILENT (no token), NEVER a sigil
+//   - zero-drift / stale / absent / malformed → no `▼N conv` count token, NEVER a sigil
+//     (since 2026-09-26 stale, and absent/malformed with a timer stamp, render `conv:?` —
+//     asserted by probe-fleet-watch-stale-unknown.js; this fake HOME has no stamp)
 // Side-effects on real $HOME are zero — each spawn runs in an isolated tmpdir.
 //
 // Backs docs/decisions.md phase-10 SURF-02 render-half row + the D-14 resource-

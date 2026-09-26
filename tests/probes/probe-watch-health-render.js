@@ -12,9 +12,9 @@
 // SAME fixture cache file from one write; side-effects on real $HOME are zero.
 //
 // Backs docs/decisions.md 2026-05-28 watch-health consumer row. Verifies the
-// renderer freshness gate (1h, HEALTH_CACHE_STALE_MS / HEALTH_CACHE_STALE_SECONDS)
+// banner freshness gate (1h, HEALTH_CACHE_STALE_SECONDS; the statusline's twin was retired 2026-09-26)
 // is DISTINCT from the cache's internal timer_stale_threshold_hours (3h) — a fresh
-// cache with timer_stale:true SHOWS, a >1h cache HIDES everything regardless.
+// cache with timer_stale:true SHOWS; a >1h cache hides the banner sections (the statusline keeps them).
 // Run: node tests/probes/probe-watch-health-render.js
 //
 // SAFE_FOR_LIVE: yes   (uses `_make-fake-home` (mktemp + HOME override per spawn); fully sandboxed)
@@ -138,9 +138,12 @@ function check(name, cond, detail) {
   check('(c) no ⚠ watch? sigil', !r.statusline.includes(WATCH_SIGIL));
 }
 
-// ── (d) computed_at > 1h old → BOTH silent (renderer freshness gate) ──
-// Cache asserts timer_stale:true + failing_items, but the >1h gate must hide ALL of
-// it: the computer itself didn't run recently, so no verdict is trustworthy.
+// ── (d) computed_at > 1h old → banner silent; statusline KEEPS the faults ──
+// The banner still applies its >1h gate. The statusline's 1h window was retired
+// 2026-09-26: a fixed age hid a fault by rendering it as health, and a quiet hour
+// legitimately ages a good cache. Its staleness judge (process start + startup grace,
+// `watch:?`) is covered by probe-fleet-watch-stale-unknown.js; this render is inside
+// the grace, so it is not judged and the last-known faults show.
 {
   const r = runBoth(j({
     schema_version: 1, computed_at: STALE(),
@@ -151,8 +154,9 @@ function check(name, cond, detail) {
     !r.banner.includes(BANNER_TIMER_STALE) && !r.banner.includes(BANNER_FAILING)
       && !r.banner.includes('polls degraded'),
     `banner=${JSON.stringify(r.banner)}`);
-  check('(d) statusline silent on >1h cache',
-    !r.statusline.includes('watch:'), `sl=${JSON.stringify(r.statusline)}`);
+  check('(d) statusline keeps last-known faults on >1h cache',
+    r.statusline.includes('watch:stale') && r.statusline.includes('watch:1fail'),
+    `sl=${JSON.stringify(r.statusline)}`);
   check('(d) no ⚠ watch? sigil', !r.statusline.includes(WATCH_SIGIL));
 }
 
