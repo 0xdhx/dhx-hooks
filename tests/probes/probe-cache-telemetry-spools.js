@@ -734,6 +734,23 @@ const b2Classify = (lines) => {
     far.cls === 'EXPECTED_COLD:expiry');
 }
 
+// [B2-D3c] Criterion 3 as rewritten 2026-09-26 (operator-accepted rewrite brief:
+// it and criterion 2 demanded different labels for a post-compaction call after a
+// long idle). An idle return that also crossed a compaction or a model change is
+// named by that change — still expected-cold, never UNEXPECTED_BUST, no glyph.
+{
+  const idle2h = b2('2026-09-01T10:00:00.000Z', warm(150000));
+  const cmp = wrapper.classifyCacheEvent(b2Classify(idle2h + boundary('2026-09-01T11:59:50.000Z')
+    + b2('2026-09-01T12:00:00.000Z', cold(150000))));
+  ok(`[B2-D3c] 2 h idle + compaction → EXPECTED_COLD:compact, not a bust (saw ${cmp.cls})`,
+    cmp.cls === 'EXPECTED_COLD:compact');
+  const other = JSON.parse(b2('2026-09-01T12:00:00.000Z', cold(150000)));
+  other.message.model = 'claude-sonnet-5';
+  const mdl = wrapper.classifyCacheEvent(b2Classify(idle2h + JSON.stringify(other) + '\n'));
+  ok(`[B2-D3c] 2 h idle + model change → EXPECTED_COLD:model, not a bust (saw ${mdl.cls})`,
+    mdl.cls === 'EXPECTED_COLD:model');
+}
+
 Promise.all([typeof b2Glyph !== 'undefined' ? b2Glyph : '', typeof b2Glyph3 !== 'undefined' ? b2Glyph3 : '']).then(([g, g3]) => {
   ok('[B2-D3] an expiry does not light the bust glyph', typeof g === 'string' && !/bust/.test(g));
   ok('[B2-D3b] … and the render glyph does not claim a bust it cannot establish', typeof g3 === 'string' && !/bust/.test(g3));
