@@ -1,6 +1,6 @@
 ---
 name: executing-plans
-description: Use when you have a written implementation plan to execute in a separate session with review checkpoints
+description: Use when executing a written implementation plan inline in the current session with review checkpoints — for small plans or tightly coupled tasks; independent tasks go to superpowers:subagent-driven-development
 ---
 
 # Executing Plans
@@ -11,7 +11,7 @@ Load plan, review critically, execute all tasks, report when complete.
 
 **Announce at start:** "I'm using the executing-plans skill to implement this plan."
 
-**Note:** Tell your human partner that Superpowers works much better with access to subagents. The quality of its work will be significantly higher if run on a platform with subagent support (such as Claude Code or Codex). If subagents are available, use superpowers:subagent-driven-development instead of this skill.
+**Choosing between this and subagent-driven-development:** when the plan's tasks are independent, use superpowers:subagent-driven-development — each task runs in a fresh subagent and the main context stays free for more work. Use this skill when inline is genuinely better: the plan is small, its tasks are tightly coupled (each result changes the next step), or this session holds context the plan does not carry.
 
 ## The Process
 
