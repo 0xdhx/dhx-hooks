@@ -6,7 +6,10 @@
 # dhx/dhx-health-check.sh counts — for the live manifest and install dir:
 #     <cause>\t<link>\t<source>\t<command>
 # Causes and the naming contract are documented in the lib header. MISSING_LINK / WRONG_TARGET /
-# REAL_FILE are actionable; SCRIPT_MISSING / UNPARSED are report-only (no trustworthy source).
+# REAL_FILE are actionable; SCRIPT_MISSING / UNPARSED / UNPARSEABLE are report-only (no trustworthy
+# source). UNPARSEABLE is a lone row naming the manifest itself — present but empty or invalid JSON —
+# and exits 1 like any other row, so a consumer can neither read it as "nothing broken" (exit 0)
+# nor relink from a manifest it cannot read (it is not an actionable cause).
 #
 # Consumer: `/dhx:sym repair` (skills repo, dhx/sym/references/sym-repair.md steps 2j + 6m) runs
 # this LIVE rather than reading the SessionStart cache, and dispatches by absolute path behind a

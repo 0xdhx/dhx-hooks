@@ -19,6 +19,10 @@
 #   [5] No row carries an empty field (TAB-IFS collapse class): exactly 4 fields, none empty.
 #   [6] A missing classifier lib is LOUD: the health check writes LIB_MISSING (never ok) and the
 #       lister exits 2.
+#   [7] An unparseable manifest (present, invalid JSON) is ONE row — UNPARSEABLE, naming the
+#       manifest — with the lister exiting 1 (never 0, "nothing broken") and the health check
+#       writing UNPARSEABLE (never ok, never BROKEN:1). No other row: nothing is classified, so
+#       nothing is ever relinked, from a manifest that cannot be read.
 #
 # Fixture isolation: fake $HOME under mktemp plus the env overrides both consumers honour
 # (DHX_HOOKS_MANIFEST, DHX_HOOKS_REPO_ROOT, DHX_HOOKS_INSTALL_DIR, DHX_HOOKS_WIRING_LIB). Resolves
@@ -130,6 +134,16 @@ LIBOVR="$F/no-such-lib.sh"
 lister >/dev/null; rc=$?
 [[ $rc -eq 2 ]] && ok "lister rc=2" || bad "lister rc=$rc, expected 2"
 LIBOVR=""
+
+echo "[7] unparseable manifest is one named row, never healthy"
+fixture badjson '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"bash \"$HOME/.claude/hooks/a.sh\""'
+link a.sh a.sh
+jq -e . "$F/hooks.json" >/dev/null 2>&1 && { echo "FAIL fixture setup: badjson manifest parses"; exit 1; }
+out=$(lister); rc=$?
+[[ $rc -eq 1 ]] && ok "lister rc=1 (not 0)" || bad "lister rc=$rc, expected 1"
+[[ "$out" == "UNPARSEABLE	-	-	$F/hooks.json" ]] && ok "lone UNPARSEABLE row names the manifest" \
+  || bad "lister out=[$out]"
+[[ "$(health)" == "UNPARSEABLE" ]] && ok "health reads UNPARSEABLE" || bad "health=$(health), expected UNPARSEABLE"
 
 echo
 echo "PASS: $PASS  FAIL: $FAIL"

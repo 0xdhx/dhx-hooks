@@ -21,6 +21,9 @@
 #      `|| true` wrapper after it are ignored (quoted and unquoted forms), and
 #      they do not mask a genuinely missing symlink. A shape the parser does not
 #      handle (env prefix, other interpreter) is COUNTED, never silently passed.
+#   7. hooks_wiring="UNPARSEABLE" — distinct from ok AND from BROKEN:N — when the
+#      manifest is present but invalid JSON (a half-saved live edit) or empty (a
+#      truncate-then-write save caught mid-way). Invariant 4's absent arm stays ok.
 #
 # Fixture isolation: every case uses a fake $HOME under TMPDIR plus three env-
 # var overrides (DHX_HOOKS_MANIFEST, DHX_HOOKS_REPO_ROOT, DHX_HOOKS_INSTALL_DIR)
@@ -273,6 +276,30 @@ build_unhandled_shape() {
     "FOO=1 bash \"$hooks_dir/envp.sh\""
 }
 run_case "unhandled-shape-counted" build_unhandled_shape "BROKEN:1"
+
+# ---------- Case M: manifest present but NOT valid JSON ----------
+# The half-saved live edit. Before 2026-09-26 jq's parse error went to /dev/null, zero commands
+# came out, and this read ok. A healthy link is planted so only the manifest can make it non-ok.
+build_unparseable() {
+  local home="$1" repo="$2" manifest="$3" hooks_dir="$4"
+  touch "$repo/alpha.sh"
+  ln -s "$repo/alpha.sh" "$hooks_dir/alpha.sh"
+  write_manifest "$manifest" "bash \"$hooks_dir/alpha.sh\""
+  head -c 40 "$manifest" > "$manifest.cut" && mv "$manifest.cut" "$manifest"
+  ! jq -e . "$manifest" >/dev/null 2>&1 \
+    || { echo "FAIL fixture setup: unparseable manifest $manifest still parses"; exit 1; }
+}
+run_case "manifest-unparseable" build_unparseable "UNPARSEABLE"
+
+# ---------- Case N: manifest present but EMPTY ----------
+# jq reads an empty file as zero inputs and exits 0, so the parse check alone would pass it.
+build_empty_manifest() {
+  local home="$1" repo="$2" manifest="$3" hooks_dir="$4"
+  : > "$manifest"
+  [[ -f "$manifest" && ! -s "$manifest" ]] \
+    || { echo "FAIL fixture setup: empty manifest $manifest not built"; exit 1; }
+}
+run_case "manifest-empty" build_empty_manifest "UNPARSEABLE"
 
 echo ""
 echo "PASS: $PASS  FAIL: $FAIL"

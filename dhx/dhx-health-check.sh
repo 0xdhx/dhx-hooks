@@ -365,10 +365,14 @@ fi
 # arm. The lib path otherwise resolves from THIS file's real location, so a worktree copy under
 # test sources the worktree lib and the live symlink sources main's.
 #
-# INVARIANT: Manifest absent or unparseable → hooks_wiring="ok". Don't false-
-# positive a fresh-clone state where the manifest hasn't been generated yet;
-# the SessionStart-only execution cadence means a single noisy "broken" reading
+# INVARIANT: Manifest ABSENT → hooks_wiring="ok". Don't false-positive a
+# fresh-clone state where the manifest hasn't been generated yet; the
+# SessionStart-only execution cadence means a single noisy "broken" reading
 # would persist across the entire session.
+# INVARIANT: Manifest PRESENT but empty or invalid JSON → hooks_wiring="UNPARSEABLE",
+# never ok and never BROKEN:1. That is a half-saved live edit, not a fresh clone,
+# and it unregisters every dhx hook on the next load. The lib prints it as a lone
+# UNPARSEABLE row; this block names it rather than counting it.
 hooks_wiring="ok"
 manifest_default="/home/dhx/repos/hooks/dhx-plugin/plugins/dhx/hooks/hooks.json"
 manifest="${DHX_HOOKS_MANIFEST:-$manifest_default}"
@@ -380,8 +384,13 @@ if [[ -f "$manifest" ]]; then
   if [[ -r "$hw_lib" ]] && source "$hw_lib" 2>/dev/null && declare -F hw_classify >/dev/null; then
     # ${CLAUDE_PLUGIN_ROOT} resolves to the plugin dir two levels up from hooks/hooks.json.
     # Default uses the canonical path; fixture manifests don't reference it.
-    broken=$(hw_classify "$manifest" "$(dirname "$(dirname "$manifest_default")")" "$dhx_repo_root" "$hooks_dir" | grep -c .)
-    (( broken > 0 )) && hooks_wiring="BROKEN:$broken"
+    hw_rows=$(hw_classify "$manifest" "$(dirname "$(dirname "$manifest_default")")" "$dhx_repo_root" "$hooks_dir")
+    if [[ "$hw_rows" == UNPARSEABLE$'\t'* ]]; then
+      hooks_wiring="UNPARSEABLE"
+    else
+      broken=$(grep -c . <<<"$hw_rows")
+      (( broken > 0 )) && hooks_wiring="BROKEN:$broken"
+    fi
   else
     hooks_wiring="LIB_MISSING"
   fi

@@ -18,12 +18,14 @@
 #   (tests/probes/probe-tab-ifs-field-collapse-lint.sh). Split rows with parameter expansion.
 #   A script referenced by two commands yields two rows (the count stays per-command, as
 #   health.json has always reported it); a consumer acting per link de-duplicates.
-#   Returns 0 always; prints nothing when every entry is ok or the manifest is absent.
-#   An unparseable manifest also prints nothing — the absent-manifest invariant is
-#   inherited, and the distinct UNPARSEABLE value is .planning/backlog/
-#   2026-09-25-hooks-wiring-canary-parse-class.md criterion 1, still open.
+#   Returns 0 always; prints nothing when every entry is ok or the manifest is absent (a fresh
+#   clone that has not generated one yet is not broken wiring).
+#   A manifest that is PRESENT but empty or not valid JSON prints exactly one row and nothing else:
+#       UNPARSEABLE\t-\t-\t<manifest path>
+#   That is the half-saved hooks.json a live edit leaves behind — every dhx hook unregistered on the
+#   next load — and before 2026-09-26 it printed nothing, so it read as healthy wiring.
 #
-# Causes. The first three are ACTIONABLE — a repair relinks <link> to <source>. The last two are
+# Causes. The first three are ACTIONABLE — a repair relinks <link> to <source>. The last three are
 # REPORT-ONLY: there is no trustworthy source to link to.
 #   MISSING_LINK   nothing at <link>; <source> exists.
 #   WRONG_TARGET   <link> is a symlink that is dangling or resolves anywhere other than <source>.
@@ -34,6 +36,9 @@
 #   UNPARSED       the extracted path is not absolute after expansion (an env prefix, an
 #                  interpreter other than bash/node, a `${HOME}` / `~` spelling). Criterion 3 of
 #                  the same brief; counted, never guessed at.
+#   UNPARSEABLE    the manifest itself cannot be read as JSON. The ONLY row printed: no command in it
+#                  can be trusted, so nothing is classified and nothing is repaired from it. The
+#                  health check writes this as its own value, never as BROKEN:1.
 #
 # NAMING CONTRACT (2026-09-25): a dhx hook's link and its source share a basename —
 # $HOOKS_DIR/<name> -> $DHX_REPO_ROOT/<name>, 48 of 48 since dhx/poll-guard.sh was renamed
@@ -49,6 +54,15 @@ hw_classify() {
   # itself a symlink. A per-entry `readlink -f "$src"` was measured at +52ms across the 48 live
   # entries (every one of which is a symlink, so it cannot be skipped by branch) — 2026-09-25.
   dhx_repo_root=$(readlink -f "$dhx_repo_root" 2>/dev/null || printf '%s' "$dhx_repo_root")
+  # One jq call both parses and extracts: its exit status is the parse verdict, so the check costs
+  # no extra fork. `-s` first because jq reads an EMPTY file as zero inputs and exits 0 — a
+  # truncate-then-write save caught mid-way would otherwise read as a manifest with no commands.
+  local cmds
+  if [[ ! -s "$manifest" ]] \
+     || ! cmds=$(jq -r '.. | objects | select(.command) | .command' "$manifest" 2>/dev/null); then
+    printf 'UNPARSEABLE\t-\t-\t%s\n' "$manifest"
+    return 0
+  fi
   while IFS= read -r cmdline; do
     [[ -z "$cmdline" ]] && continue
     # The script path is the FIRST token after the interpreter: a quoted path runs to its closing
@@ -106,6 +120,6 @@ hw_classify() {
       cause=MISSING_LINK
     fi
     [[ -n "$cause" ]] && printf '%s\t%s\t%s\t%s\n' "$cause" "$link" "$src" "$cmdline"
-  done < <(jq -r '.. | objects | select(.command) | .command' "$manifest" 2>/dev/null)
+  done <<<"$cmds"
   return 0
 }
