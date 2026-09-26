@@ -164,6 +164,27 @@ JOB_DIRS=()
 JOBS_RESOLVED=0
 LINEAGE_TRIED=0
 LINEAGE_DIR=""
+LINEAGE_JD=""
+LINEAGE_LIVE=""
+# One line per fallback run in <config>/dhx-state/write-guard-lineage.jsonl (2026-09-25): an admit
+# proves CC still lags after /branch; a `none` names the check that stopped it, so a CC change to
+# forkedFrom, stdin transcript_path or $CLAUDE_JOB_DIR shows up by step. Built and appended inside
+# ONE error-absorbing group: under `set -e` a failed jq, mkdir or append must never exit 1 (hook exit
+# 1 does not block). Only a regular file or an absent path is written; a FIFO would block the open
+# ([56]). DHX_WRITE_GUARD_LINEAGE_LOG overrides the path (the .inactive observer's replay uses
+# /dev/null, which the regular-file check skips).
+lineage_log() {  # $1 = admit|none, $2 = step
+  { local log line in_job=false
+    log=${DHX_WRITE_GUARD_LINEAGE_LOG:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/dhx-state/write-guard-lineage.jsonl}
+    [[ -n "$LINEAGE_JD" && "$REAL" == "$LINEAGE_JD"/* ]] && in_job=true
+    line=$(jq -cn --arg ts "$(date -u +%FT%T.%3NZ)" --arg cc "${AI_AGENT:-}" --arg o "$1" --arg st "$2" \
+      --arg sid "$SESSION_ID" --arg job "${CLAUDE_JOB_DIR:-}" --arg live "$LINEAGE_LIVE" --argjson in "$in_job" \
+      '{ts:$ts, cc:$cc, outcome:$o, step:$st, session_id:$sid, job:$job, live_id:$live, target_in_job:$in}') \
+      && mkdir -p -- "${log%/*}" \
+      && [[ ! -L "$log" ]] && { [[ ! -e "$log" ]] || [[ -f "$log" ]]; } \
+      && printf '%s\n' "$line" >> "$log"
+  } 2>/dev/null || true
+}
 resolve_job_dirs() {
   [[ "$JOBS_RESOLVED" == 1 ]] && return 0
   JOBS_RESOLVED=1
@@ -181,26 +202,36 @@ resolve_job_dirs() {
   [[ ${#JOB_DIRS[@]} -eq 0 && -n "${CLAUDE_JOB_DIR:-}" ]] || return 0
   # Fork-lineage fallback (see the block comment above). Every step fails toward "no dir".
   LINEAGE_TRIED=1
-  local live tp tpr projects rel
-  d=$(realpath -e -- "$CLAUDE_JOB_DIR" 2>/dev/null) || return 0
-  [[ "$d" == "$cfg_jobs"/* && "${d#"$cfg_jobs"/}" != */* ]] || return 0
+  local live tp tpr projects rel jrc=0
+  d=$(realpath -e -- "$CLAUDE_JOB_DIR" 2>/dev/null) || { lineage_log none jobdir-missing; return 0; }
+  [[ "$d" == "$cfg_jobs"/* && "${d#"$cfg_jobs"/}" != */* ]] || { lineage_log none jobdir-outside-jobs; return 0; }
+  LINEAGE_JD=$d
   state="$d/state.json"
-  [[ -f "$state" && ! -L "$state" ]] || return 0
-  live=$(jq -r '(.resumeSessionId // .sessionId) // ""' "$state" 2>/dev/null) || return 0
-  [[ "$live" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 0
-  tp=$(jq -r '.transcript_path // ""' <<<"$INPUT" 2>/dev/null) || return 0
-  [[ -n "$tp" ]] || return 0
-  projects=$(realpath -e -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" 2>/dev/null) || return 0
-  tpr=$(realpath -e -- "$tp" 2>/dev/null) || return 0
+  [[ -f "$state" && ! -L "$state" ]] || { lineage_log none state-not-regular; return 0; }
+  live=$(jq -r '(.resumeSessionId // .sessionId) // ""' "$state" 2>/dev/null) || { lineage_log none state-parse; return 0; }
+  [[ "$live" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { lineage_log none live-id; return 0; }
+  LINEAGE_LIVE=$live
+  tp=$(jq -r '.transcript_path // ""' <<<"$INPUT" 2>/dev/null) || tp=""
+  [[ -n "$tp" ]] || { lineage_log none transcript-path; return 0; }
+  projects=$(realpath -e -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" 2>/dev/null) || { lineage_log none projects-root; return 0; }
+  tpr=$(realpath -e -- "$tp" 2>/dev/null) || { lineage_log none transcript-missing; return 0; }
   rel=${tpr#"$projects"/}
-  [[ "$tpr" == "$projects"/* && "$rel" == */"$SESSION_ID.jsonl" && "${rel%/*}" != */* && -f "$tpr" ]] || return 0
+  [[ "$tpr" == "$projects"/* && "$rel" == */"$SESSION_ID.jsonl" && "${rel%/*}" != */* && -f "$tpr" ]] || { lineage_log none transcript-location; return 0; }
   # The match must be a RECORD's own top-level `forkedFrom`, not the same bytes nested inside one
   # (a tool result can carry a structured object that says anything) ([43]). grep -F only narrows
   # the lines jq has to parse; jq decides. Process substitution, not a pipe: under pipefail, grep's
   # SIGPIPE when jq's `any` stops early would turn every hit into a failure.
+  # jq -e exits 1 on a clean miss (no candidate, or none is a record's own forkedFrom) and 2+ when
+  # a candidate line does not parse: logged apart, since a changed transcript format is exactly what
+  # the log exists to catch ([55]).
   jq -n -e --arg l "$live" 'any(inputs; (.forkedFrom | objects | .sessionId) == $l)' \
-    < <(grep -F -- "\"forkedFrom\":{\"sessionId\":\"$live\"" "$tpr" 2>/dev/null) >/dev/null 2>&1 || return 0
+    < <(grep -F -- "\"forkedFrom\":{\"sessionId\":\"$live\"" "$tpr" 2>/dev/null) >/dev/null 2>&1 || jrc=$?
+  if [[ "$jrc" != 0 ]]; then
+    if [[ "$jrc" == 1 ]]; then lineage_log none no-fork-parent; else lineage_log none transcript-parse; fi
+    return 0
+  fi
   JOB_DIRS+=("$d"); LINEAGE_DIR=$d
+  lineage_log admit ok
   return 0
 }
 if [[ "$REAL" == /* ]]; then

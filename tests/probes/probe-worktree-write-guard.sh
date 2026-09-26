@@ -356,6 +356,65 @@ else
   echo "FAIL [52] deny text does not name the symlink target (R5=$R5)"; FAIL=$((FAIL+1))
 fi
 
+# --- [53]-[59]: fallback LOG (2026-09-25, /dhx:hooks modify, operator steer) — one line per
+# fork-lineage fallback run in <config>/dhx-state/write-guard-lineage.jsonl, so the fallback retires by
+# observation: an admit proves CC still lags after /branch; a `none` names the check that stopped it.
+# The log must never move a verdict: under `set -e` a failed log build or append must not exit 1
+# (hook exit 1 does not block), and a FIFO at the log path must not hang the open.
+LOG="$CFG/dhx-state/write-guard-lineage.jsonl"
+_last() { tail -n 1 "$LOG" 2>/dev/null | jq -r "$1" 2>/dev/null; }
+_n() { if [[ -f "$LOG" ]]; then wc -l < "$LOG"; else echo 0; fi; }
+_logchk() { # $1 name, $2 lines before, $3 jq test on the last line
+  if [[ $(( $(_n) - $2 )) -eq 1 && "$(_last "$3")" == true ]]; then echo "OK   $1"; PASS=$((PASS+1));
+  else echo "FAIL $1 (lines added=$(( $(_n) - $2 )) last=$(tail -n 1 "$LOG" 2>/dev/null))"; FAIL=$((FAIL+1)); fi; }
+N0=$(_n)
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010 AI_AGENT=claude-code_9-9-9_agent" "[53a] fallback admit still allows" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$LIN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl")" allow
+_logchk "[53] an admit logs one line: outcome admit, step ok, the live id, target in job, cc from AI_AGENT" "$N0" \
+  '.outcome == "admit" and .step == "ok" and .live_id == "'"$LIN_L"'" and .target_in_job == true and .cc == "claude-code_9-9-9_agent" and .session_id == "'"$LIN_S"'"'
+N0=$(_n)
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[54a] fallback with no fork parent still denies" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$NEST_S" "$CFG/projects/-wt-slug/$NEST_S.jsonl")" deny
+_logchk "[54] a clean miss logs outcome none, step no-fork-parent" "$N0" '.outcome == "none" and .step == "no-fork-parent"'
+BAD_S='1c1c1c1c-0000-4000-8000-000000000000'
+printf '{"type":"user","sessionId":"%s","forkedFrom":{"sessionId":"%s","messageUuid":"m"\n' "$BAD_S" "$LIN_L" > "$FIX/shared-projects/-wt-slug/$BAD_S.jsonl"
+_fx '[55]' -s "$FIX/shared-projects/-wt-slug/$BAD_S.jsonl"
+N0=$(_n)
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[55a] malformed candidate line → BLOCK" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$BAD_S" "$CFG/projects/-wt-slug/$BAD_S.jsonl")" deny
+_logchk "[55] a candidate that does not parse logs step transcript-parse, not no-fork-parent" "$N0" '.outcome == "none" and .step == "transcript-parse"'
+# [56] a FIFO at the log path: `|| true` catches errors, not a blocked open. Bounded by timeout 5.
+mkfifo "$FIX/fifo.jsonl"
+_fx '[56]' -p "$FIX/fifo.jsonl"
+code=0; out=$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$LIN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl" \
+  | timeout 5 env "CLAUDE_CONFIG_DIR=$CFG" "CLAUDE_JOB_DIR=$CFG/jobs/10101010" "DHX_WRITE_GUARD_LINEAGE_LOG=$FIX/fifo.jsonl" "$HOOK" 2>/dev/null) || code=$?
+if [[ "$code" == 0 && -z "$out" ]]; then echo "OK   [56] FIFO at the log path: no hang, admit unchanged"; PASS=$((PASS+1));
+else echo "FAIL [56] FIFO at the log path (exit=$code out=$out; 124 = hung)"; FAIL=$((FAIL+1)); fi
+# [57] the log's jq build fails (a jq shim that fails only on it): the verdicts must not move — an
+# admit stays allow, and a deny still emits its JSON with exit 0 rather than a fail-open exit 1.
+# A literal PATH: run_env word-splits its env string, and this host's PATH carries Windows dirs with spaces.
+mkdir -p "$FIX/jqfail"; RJQ=$(command -v jq)
+printf '#!/bin/bash\n[[ "$*" == *target_in_job* ]] && exit 3\nexec %q "$@"\n' "$RJQ" > "$FIX/jqfail/jq"; chmod +x "$FIX/jqfail/jq"
+_fx '[57]' -x "$FIX/jqfail/jq"
+N0=$(_n)
+run_env "PATH=$FIX/jqfail:/usr/bin:/bin CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[57a] log build fails → admit still allows" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$LIN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl")" allow
+run_env "PATH=$FIX/jqfail:/usr/bin:/bin CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[57b] log build fails → deny still denies (no fail-open exit 1)" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$NEST_S" "$CFG/projects/-wt-slug/$NEST_S.jsonl")" deny
+if [[ $(_n) -eq $N0 ]]; then echo "OK   [57] a failed log build writes nothing"; PASS=$((PASS+1));
+else echo "FAIL [57] a failed log build still wrote a line"; FAIL=$((FAIL+1)); fi
+# [58] the main lookup (state.json names the session) never reaches the fallback, so logs nothing.
+N0=$(_n)
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/abcd1234" "[58a] live id in state.json → allow" \
+  "$(_p "$CFG/jobs/abcd1234/tmp/x.txt" "$SID")" allow
+if [[ $(_n) -eq $N0 ]]; then echo "OK   [58] the main lookup writes no log line"; PASS=$((PASS+1));
+else echo "FAIL [58] the main lookup wrote a log line"; FAIL=$((FAIL+1)); fi
+# [59] an unwritable log dir: the deny is unchanged. (Skipped as root, where 555 does not bind.)
+mkdir -p "$FIX/rolog"; chmod 555 "$FIX/rolog"
+run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010 DHX_WRITE_GUARD_LINEAGE_LOG=$FIX/rolog/sub/l.jsonl" "[59] unwritable log dir → deny unchanged" \
+  "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$NEST_S" "$CFG/projects/-wt-slug/$NEST_S.jsonl")" deny
+chmod 755 "$FIX/rolog"
+
 echo ""
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
