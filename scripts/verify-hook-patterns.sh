@@ -513,7 +513,8 @@ function heredoc_close(line,   t, i) {
 # A function is a mkdir builder when its body (or a callee, transitively):
 #   W  holds the word mkdir anywhere once quotes and backslashes are removed — `env mkdir`,
 #      `xargs mkdir`, `timeout 5 mkdir`, `"mk""dir"`, `bash -c "mkdir …"`, a heredoc fed to bash;
-#   D  runs ANY command word bash only knows at run time — `$m`, `"${a[@]}"`, `"$@"`, found by
+#   D  runs ANY command word bash only knows at run time — `$m`, `"${a[@]}"`, `"$@"`, or one it
+#      transforms before running (`m${K}dir`, a glob `/bin/mk*r`, brace expansion `m{k,}dir`, round 7) — found by
 #      dynscan on the masked line with [[ ]], (( )) and array literals blanked and case patterns
 #      skipped. No binding clears it: round 6 refuted judging a variable by the assignments the
 #      reader could see (`if false; then M=printf; fi` never runs, and the environment supplies
@@ -556,12 +557,17 @@ function blank(m, r, op, cl,   i, j) {
 # only knows at run time — `$m`, `"$m"`, `"${a[@]}"` — recorded as DYNV[f, var]. Command
 # positions are found on the MASKED text (quoted content hidden) with [[ ]] and (( )) blanked,
 # so an operand after && inside a test is not read as a command.
-function dynscan(s, f,   texts, nt, k, m, r, n, i, seg, ms, w, v, cut, ns) {
+function dynscan(s, f,   texts, nt, k, m, r, n, i, seg, ms, w, v, cut, ns, wq, wu, bx) {
   nt = 1; texts[1] = s
   ns = spans(s); for (k = 1; k <= ns; k++) texts[++nt] = SP[k]
   for (k = 1; k <= nt; k++) {
     r = texts[k]; m = mask(r)
-    r = blank(m, r, "[[", "]]"); m = BM; r = blank(m, r, "((", "))"); m = BM; r = blank(m, r, "=(", ")"); m = BM
+    r = blank(m, r, "[[", " ]]"); m = BM; r = blank(m, r, "((", "))"); m = BM; r = blank(m, r, "=(", ")"); m = BM
+    # ${…} is one word: its braces and operators (${x%%:*}, ${a:-[]}) are not separators
+    while (match(m, /\$\{[^{}]*\}/)) m = substr(m, 1, RSTART) sprintf("%" (RLENGTH - 1) "s", "") substr(m, RSTART + RLENGTH)
+    # so is brace expansion (m{k,}dir, {1..3}): its braces are not a group
+    while (match(m, /\{[^{}[:space:]]*(,|\.\.)[^{}[:space:]]*\}/)) { bx = sprintf("%" RLENGTH "s", ""); gsub(/ /, "b", bx); m = substr(m, 1, RSTART - 1) bx substr(m, RSTART + RLENGTH) }
+    gsub(/\$ +/, "$x", m)
     gsub(/\$\(/, "  ", m)
     while (length(m) > 0) {
       if (match(m, /(\|\||&&|[;&|(){}`])/)) { cut = RSTART; seg = substr(r, 1, cut - 1); ms = substr(m, 1, cut - 1); m = substr(m, cut + RLENGTH); r = substr(r, cut + RLENGTH) }
@@ -573,6 +579,14 @@ function dynscan(s, f,   texts, nt, k, m, r, n, i, seg, ms, w, v, cut, ns) {
       }
       w = seg; sub(/[[:space:]].*/, "", w)
       if (w ~ /^"?\$[{A-Za-z0-9_@*#?]/) { v = w; sub(/^"?\$\{?/, "", v); sub(/[^A-Za-z0-9_@*#?].*/, "", v); DYNV[f, v] = 1 }
+      # a word bash TRANSFORMS before running — an expansion or backtick anywhere in it (`m${K}dir`),
+      # a glob (`/bin/mk*r`), brace expansion (`m{k,}dir`) — is not a literal program name
+      else if (w != "[" && w !~ /^"?[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=/) {
+        # judged as bash reads it: single-quoted text is literal; $ and ` expand bare or in "…";
+        # globs and brace expansion only bare
+        wq = w; gsub(/\047[^\047]*(\047|$)/, "", wq); wu = wq; gsub(/"[^"]*("|$)/, "", wu)
+        if (wq ~ /[$`]/ || wu ~ /[*?[]/ || wu ~ /\{[^}]*(,|\.\.)[^}]*\}/) DYNV[f, "~word"] = 1
+      }
     }
   }
 }
@@ -823,7 +837,7 @@ function srcscan(b,   i, m, r, m0, r0, seg, ms, cut, sl, e, base, pos, j, c, d) 
   for (i = 1; i <= NL[b]; i++) {
     if (HD[b, i]) continue
     m = MK[b, i]; r = T[b, i]
-    r = blank(m, r, "[[", "]]"); m = BM; r = blank(m, r, "((", "))"); m = BM
+    r = blank(m, r, "[[", " ]]"); m = BM; r = blank(m, r, "((", "))"); m = BM
     m0 = m; r0 = r; base = 0
     gsub(/\$\(/, " ;", m)
     while (length(m) > 0) {

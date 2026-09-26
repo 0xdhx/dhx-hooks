@@ -111,7 +111,8 @@ setup is gated".
   `( setup )`, `setup | cat`: no). A file may not redefine `exit` (a function named exit,
   `expand_aliases`, `enable`, `extdebug`). Which helpers count is decided closed-world: the word
   `mkdir` anywhere in the helper or a callee (`env mkdir`, `xargs mkdir`, `bash -c "mkdir …"`), ANY
-  command word only known at run time (`"$HOOK"`, `"$bin"`, `"${BW[@]}"`, `"$@"`), `eval`, or
+  command word only known at run time (`"$HOOK"`, `"$bin"`, `"${BW[@]}"`, `"$@"`, `m${K}dir`, a glob,
+  a brace expansion), `eval`, or
   `sh -c` of a spliced string. A helper like that which prints text rather than a path marks each
   call `# mkdir-gate: prints <what>`; `DHX_BUILDER_WHY=1` names the clause that flagged it. The
   lint reads every file a probe sources (resolving `$(dirname "$0")`, `$(cd … && pwd)` and

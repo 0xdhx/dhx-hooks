@@ -639,6 +639,37 @@ printf "h() { :; }\n" > "$T/h.sh"
 source "$T/h.sh"  # mkdir-gate: defines h, never captured
 source "$T/h.sh"
 echo ok'; git add tests/probes/probe-a.sh; }
+# Round 7 (2026-09-26): a command word bash transforms before running is not a literal program name.
+t01() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+K=k
+fx() { local d="$T/$1"; m${K}dir -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+t02() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; /bin/mk*r -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+t03() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; m{k,}dir -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+t04() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; '"'"'m*dir'"'"' -p "$d" 2>/dev/null || :; printf "%s" "$d"; }
+X=$(fx a)
+echo "$X"'; git add tests/probes/probe-a.sh; }
+t05() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+spec=a:b
+fx() { local d="$T/$1"; : "${spec%%:*}"; x=${spec##*:}; printf "%s" "$d"; }
+X=$(fx a)
+echo "$X"'; git add tests/probes/probe-a.sh; }
+t06() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; [[ "$d" =~ ^/.*[/[:space:]](ba|z)?sh([[:space:]]|$) ]] || :; printf "%s" "$d"; }
+X=$(fx a)
+echo "$X"'; git add tests/probes/probe-a.sh; }
+t07() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; true; rc=$?; printf "%s" "$d"; }
+X=$(fx a)
+echo "$X"'; git add tests/probes/probe-a.sh; }
 # run_pwned <setup-fn> — echoes "<FAIL>|<PWNED file created yes/no>"
 run_pwned() {
   local setup_fn="$1" repo
@@ -839,5 +870,12 @@ expect "z11 a tracked lib that sources a file outside the repo — BLOCKS" 1 "$(
 expect "z12 the staged lib runs mkdir, its worktree copy does not — the index decides — BLOCKS" 1 "$(run_case z12)"
 expect "z13 an unmarked source with a marked copy inside a heredoc — the heredoc line is text — BLOCKS" 1 "$(run_case z13)"
 expect "z14 two sources of one file, one marked — each needs its own — BLOCKS" 1 "$(run_case z14)"
+expect "t01 m\${K}dir — an expansion inside the command word — the round-7 plant — BLOCKS" 1 "$(run_case t01)"
+expect "t02 /bin/mk*r — a glob command word — BLOCKS" 1 "$(run_case t02)"
+expect "t03 m{k,}dir — brace expansion — BLOCKS" 1 "$(run_case t03)"
+expect "t04 a single-quoted 'm*dir' is a literal name — passes" 0 "$(run_case t04)"
+expect "t05 \${spec%%:*} / \${spec##*:} are one word, not commands — passes" 0 "$(run_case t05)"
+expect "t06 a [[ =~ ]] regex holding ]] and ?sh is not a command — passes" 0 "$(run_case t06)"
+expect "t07 rc=\$? is an assignment, not a command — passes" 0 "$(run_case t07)"
 
 print_results
