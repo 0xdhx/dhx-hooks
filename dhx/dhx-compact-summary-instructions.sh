@@ -34,6 +34,10 @@
 #          in a row, not one: delegated-observation subagents drop the instruction and their
 #          payloads carry no agent identity (anthropics/claude-code#91910), so a single miss is
 #          noise.
+#   classify  NOT registered — run by hand or by the retention rerun. Prints every log row with
+#          class main | subagent | unknown | ambiguous, looked up in the transcripts afterwards
+#          (the one way to tell a subagent row from a main-session one; see the arm for why not
+#          at fire time). Projects root: $DHX_COMPACT_PROJECTS_DIR, else $CLAUDE_CONFIG_DIR/projects.
 #
 # EXIT: 0 on every path. An exit 2 from a PreCompact hook BLOCKS the compaction (HP-067), so the
 # registration also wraps it `2>/dev/null || true`; a failure here must only ever cost the
@@ -105,6 +109,41 @@ case "$mode" in
     [ "$(cat "$WARNED" 2>/dev/null)" = "$newest" ] && exit 0
     printf '⚠ compaction summaries: the last %s lack %s — PreCompact stdout may no longer reach the summariser (CC upgrade?). Re-verify with: bash /home/dhx/repos/hooks/.inactive/probe-precompact-stdout-instructions.sh (hooks HP-067)\n' "$CHECK_N" "$SENTINEL"
     printf '%s' "$newest" > "$WARNED" 2>/dev/null || true
+    ;;
+  classify)
+    # Read side only — never registered, never on the compaction path. Prints each log row with
+    # `class` added: main | subagent | unknown | ambiguous, from the transcript's own
+    # compact_boundary row (`isSidechain`). Not done in `post`: in 3 of 14 live rows the boundary
+    # row is timestamped AFTER post ran, so a fire-time lookup races the write. Window [ts-15, ts+3]:
+    # post's `ts` is truncated to the second and ran 0.2-5.2 s after the boundary when it followed it.
+    # Rows with transcript_path search that session's transcript + its subagents/; older rows fall
+    # back to every transcript under the projects root touched since ts-60 (slower, still bounded).
+    command -v jq >/dev/null 2>&1 || exit 0
+    [ -r "$LOG" ] || exit 0
+    PROJ="${DHX_COMPACT_PROJECTS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects}"
+    jq -R -c 'fromjson? | select(type == "object" and (.ts | type) == "number")' "$LOG" 2>/dev/null |
+    while IFS= read -r row; do
+      ts=$(printf '%s' "$row" | jq -r '.ts' 2>/dev/null) || continue
+      tp=$(printf '%s' "$row" | jq -r '.transcript_path // ""' 2>/dev/null) || tp=""
+      files=()
+      if [ -n "$tp" ]; then
+        files=("$tp" "${tp%.jsonl}"/subagents/*.jsonl)
+      else
+        mapfile -d '' files < <(find -H "$PROJ" -name '*.jsonl' -newermt "@$((ts - 60))" -print0 2>/dev/null)
+      fi
+      sides=$(for f in "${files[@]}"; do [ -r "$f" ] && grep -hF '"compact_boundary"' -- "$f" 2>/dev/null; done |
+        jq -R -r --argjson lo "$((ts - 15))" --argjson hi "$((ts + 3))" '
+          fromjson? | select(type == "object" and (.timestamp | type) == "string") | . as $r
+          | ($r.timestamp | sub("\\.[0-9]+"; "") | fromdateiso8601) as $t
+          | select($t >= $lo and $t <= $hi) | ($r.isSidechain // false)' 2>/dev/null)
+      n=$(printf '%s' "$sides" | grep -c . 2>/dev/null)
+      case "${n:-0}" in
+        0) class=unknown ;;
+        1) [ "$sides" = "true" ] && class=subagent || class=main ;;
+        *) class=ambiguous ;;
+      esac
+      printf '%s' "$row" | jq -c --arg c "$class" '. + {class: $c}' 2>/dev/null
+    done
     ;;
   *) : ;;
 esac

@@ -17,6 +17,9 @@
 #             writes them) and records the payload's identity fields + key list; `check` skips
 #             optout rows both ways — seven opted-out misses after hits stay silent, and an
 #             opted-out HIT does not rescue five real misses; one torn row drops only itself.
+#   V-CLASS   `classify` labels rows main / subagent / unknown / ambiguous from fixture transcripts —
+#             including a boundary timestamped after post's truncated second, and a row with no
+#             transcript_path via the projects-root fallback — and never writes the log.
 #   V-TRIM    the log is cut to 200 records once it passes 400.
 #   V-EXIT    a half-saved script under the registered `2>/dev/null || true` wrapper exits 0 —
 #             an exit 2 from a PreCompact hook would BLOCK the compaction.
@@ -115,6 +118,33 @@ chk "V-OPTOUT an opted-out hit does not rescue five real misses" "$(bash "$SCRIP
 : > "$SBX/optout/log.jsonl"; rm -f "$SBX/optout/warned"
 for t in 1 2 3 4; do rmiss $t; done; printf '{"ts":5,"trig\n' >> "$SBX/optout/log.jsonl"; rmiss 6
 chk "V-OPTOUT a torn row drops only itself" "$(bash "$SCRIPT" check | grep -c '^⚠')" "1"
+
+# --- V-CLASS: read-side main/subagent labelling from the transcripts' compact_boundary rows ---
+export DHX_COMPACT_INSTR_STATE_DIR="$SBX/class" DHX_COMPACT_PROJECTS_DIR="$SBX/proj"
+mkdir -p "$SBX/class" "$SBX/proj/p1/S1/subagents" || { echo "FAIL fixture setup: V-CLASS dirs"; exit 1; }
+T0=$(( $(date +%s) - 1000 ))
+bnd() { printf '{"type":"system","subtype":"compact_boundary","timestamp":"%s","isSidechain":%s}\n' "$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%S).600Z" "$2"; }
+MAIN="$SBX/proj/p1/S1.jsonl"; SUB="$SBX/proj/p1/S1/subagents/agent-x.jsonl"
+{ bnd "$T0" false; bnd $((T0+200)) false; bnd $((T0+300)) false; } > "$MAIN"
+{ bnd $((T0+100)) true; bnd $((T0+302)) true; } > "$SUB"
+[ -s "$MAIN" ] && [ -s "$SUB" ] || { echo "FAIL fixture setup: V-CLASS transcripts"; exit 1; }
+row() { printf '{"ts":%s,"trigger":"auto","sentinel":true,"has_summary":true,"optout":false,"session_id":"S1","transcript_path":"%s","id":"%s"}\n' "$1" "$MAIN" "$2"; }
+{ row $((T0+1)) A; row $((T0+102)) B; row $((T0+199)) C; row $((T0+500)) D; row $((T0+303)) E
+  printf '{"ts":%s,"trigger":"manual","sentinel":false,"has_summary":true,"id":"F"}\n' $((T0+2))
+  printf '{"ts":1,"trig\n'; } > "$SBX/class/log.jsonl"
+SUM0=$(sha256sum < "$SBX/class/log.jsonl")
+COUT=$(bash "$SCRIPT" classify); RC=$?
+cls() { printf '%s\n' "$COUT" | jq -r --arg i "$1" 'select(.id == $i) | .class'; }
+chk "V-CLASS exit-0" "$RC" "0"
+chk "V-CLASS main-session boundary → main" "$(cls A)" "main"
+chk "V-CLASS boundary in subagents/ (isSidechain) → subagent" "$(cls B)" "subagent"
+chk "V-CLASS boundary timestamped after post's truncated second → still found" "$(cls C)" "main"
+chk "V-CLASS no boundary in window → unknown" "$(cls D)" "unknown"
+chk "V-CLASS two boundaries in window → ambiguous" "$(cls E)" "ambiguous"
+chk "V-CLASS row without transcript_path → projects-root fallback" "$(cls F)" "main"
+chk "V-CLASS torn row skipped, the rest printed" "$(printf '%s\n' "$COUT" | grep -c .)" "6"
+chk "V-CLASS never writes the log" "$(sha256sum < "$SBX/class/log.jsonl")" "$SUM0"
+unset DHX_COMPACT_PROJECTS_DIR
 
 # --- V-TRIM ---
 export DHX_COMPACT_INSTR_STATE_DIR="$SBX/trim"; mkdir -p "$SBX/trim"
