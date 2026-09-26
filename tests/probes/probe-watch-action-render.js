@@ -37,9 +37,10 @@
 //      that prepends `def now: $DHX_PROBE_NOW;` to each filter (jq 1.7 lets a program
 //      shadow a builtin); a negative control straddles the overdue edge and must CHANGE,
 //      proving the shim reaches the banner's `now` rather than passing vacuously.
-//  12. FIXED ZONE, DST-CORRECT LABEL (stamp convergence, 2026-09-26) — literal stamps at both
-//      2026-27 DST edges and a year boundary, as `TZ=America/Chicago date` prints them (jq 1.7's
-//      strflocaltime %Z labels September CST, so a label pin is the tooth), and byte-identical
+//  12. FIXED ZONE, TZDATA'S LABEL (stamp convergence, 2026-09-26) — literal stamps at both 2026-27
+//      DST edges, a year boundary and 1943 war time (CWT, the close review's witness against an
+//      offset-to-name map), as `TZ=America/Chicago date` prints them (jq 1.7's strflocaltime %Z
+//      labels September CST, so a label pin is the tooth), and byte-identical
 //      stdout under caller TZ=Asia/Tokyo / UTC / America/Los_Angeles: the zone is the hook's
 //      STAMP_ZONE, never the process TZ (HP-068). A control proves the caller TZ reaches children.
 //
@@ -517,6 +518,7 @@ exec "$REAL" "\${out[@]}"
     ['2027-03-14T07:59:00.000Z', '2027-03-14 01:59 CST'], // spring forward: last minute before the gap
     ['2027-03-14T08:00:00.000Z', '2027-03-14 03:00 CDT'], //                 first minute after it
     ['2027-01-01T03:00:00.000Z', '2026-12-31 21:00 CST'], // still the old year in Chicago
+    ['1943-07-01T12:00:00.000Z', '1943-07-01 07:00 CWT'], // war time: same offset as CDT, different name
   ];
   const items = cases.map(([iso], i) => item({ id: `zone-${i}`, cadence_hours: 24, last_checked_at: iso }));
   const base = runBanner(items);
