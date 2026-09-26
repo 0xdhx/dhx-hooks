@@ -326,5 +326,219 @@ ok(`[S4b] ${minRow.dir}: a ${midDays}d file is swept under its own ${minRow.days
 ok('[S5] TELEMETRY_STATE_RETENTION_DAYS is separate from the 400-day spool window',
    TELEMETRY_STATE_RETENTION_DAYS !== TELEMETRY_RETENTION_DAYS && TELEMETRY_STATE_RETENTION_DAYS > 0);
 
-console.log(`${pass} passed, ${fail} failed`);
-process.exit(fail === 0 ? 0 : 1);
+// --- [B2] drops and mislabels (2026-09-26) -----------------------------------
+// Backs the docs/decisions.md 2026-09-26 B2 row. Each arm reproduces one
+// measured defect and was RED on the pre-fix wrapper (hooks b1e4254f):
+//   D1  a call completed between two renders was never written (453 calls
+//       absent from both spools; 450 reachable from the next render);
+//   D2  a post-compaction first call whose re-injected attachments pushed the
+//       boundary and the previous call out of the 256 KiB tail was `:first`;
+//   D3  a cold return after an idle gap longer than the cache TTL was an
+//       UNEXPECTED_BUST and lit the bust glyph.
+// Each arm uses its own session id so the state files above cannot leak in.
+const b2 = (() => {
+  let n = 0;
+  return (ts, usage, opts) => {
+    const o = opts || {};
+    n++;
+    return JSON.stringify({
+      type: 'assistant', isSidechain: false, timestamp: ts, requestId: `b2r${n}`,
+      uuid: `b2u${n}`, effort: 'medium', version: '2.1.233',
+      message: { id: `b2m${n}`, model: 'claude-fable-5', stop_reason: o.stop || 'tool_use',
+        usage, diagnostics: o.diag ? { cache_miss_reason: o.diag } : null },
+    }) + '\n';
+  };
+})();
+const b2Filler = (bytes, ts) => JSON.stringify({ type: 'attachment', isSidechain: false,
+  timestamp: ts || '2026-09-01T11:00:01.000Z',
+  attachment: { type: 'instructions', content: 'x'.repeat(bytes) } }) + '\n';
+const cold = (c) => ({ input_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: c,
+  cache_creation: { ephemeral_1h_input_tokens: c, ephemeral_5m_input_tokens: 0 } });
+const b2Sid = (h) => `b2b2b2b2-0000-4000-8000-${h.padStart(12, '0')}`;
+const b2Data = (sid, tp) => ({ session_id: sid, transcript_path: tp, version: '2.1.233', rate_limits: RL });
+const b2Rows = (sid) => { try { return readLines(path.join(TMP, 'cache-events', `q-${sid}.jsonl`)).map(JSON.parse); } catch { return []; } };
+const snapRowsFor = (sid) => fs.readdirSync(snapDir).flatMap((f) => readLines(path.join(snapDir, f)).map(JSON.parse))
+  .filter((r) => r.session === sid);
+const render = (sid, tp) => recordCacheTelemetry(b2Data(sid, tp), parseTranscriptTail(tp));
+
+// [B2-D1] Two completions between two renders → both rows; one snapshot.
+{
+  const sid = b2Sid('d1');
+  const t = path.join(TMP, 'b2-d1.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:00:00.000Z', warm(150000)));
+  render(sid, t);
+  fs.appendFileSync(t, b2('2026-09-01T10:00:05.000Z', warm(151000)) + b2('2026-09-01T10:00:09.000Z', warm(152000)));
+  render(sid, t);
+  const rows = b2Rows(sid);
+  ok(`[B2-D1] two calls between renders are both written (saw ${rows.length} of 3 rows)`, rows.length === 3);
+  ok('[B2-D1] rows are written oldest first',
+    rows.length === 3 && rows[0].ts < rows[1].ts && rows[1].ts < rows[2].ts);
+  ok('[B2-D1] the missed call is marked catchup:true, the rendered call catchup:false',
+    rows.length === 3 && rows[1].catchup === true && rows[2].catchup === false && rows[0].catchup === false);
+  ok('[B2-D1] a catch-up call gets NO quota snapshot (the meters were not read at that call)',
+    snapRowsFor(sid).length === 2);
+  ok('[B2-D1] the catch-up row is classified against its own predecessor (WARM, gap_s 5)',
+    rows.length === 3 && rows[1].class === 'WARM' && rows[1].gap_s === 5);
+  render(sid, t);
+  ok('[B2-D1] a timer-only repeat after a catch-up writes nothing', b2Rows(sid).length === 3);
+}
+
+// [B2-D1b] Eviction: a call followed by > 256 KiB of tool output before the
+// next render is out of the window — recovered by the writer's backscan.
+{
+  const sid = b2Sid('d1b');
+  const t = path.join(TMP, 'b2-d1b.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:00:00.000Z', warm(150000)));
+  render(sid, t);
+  fs.appendFileSync(t, b2('2026-09-01T10:00:05.000Z', warm(151000)) + b2Filler(300000, '2026-09-01T10:00:06.000Z')
+    + b2('2026-09-01T10:00:30.000Z', warm(152000)));
+  render(sid, t);
+  const rows = b2Rows(sid);
+  ok(`[B2-D1b] a call evicted from the tail by 300 KB of output is recovered (saw ${rows.length} of 3)`, rows.length === 3);
+  ok('[B2-D1b] the recovered row records where its predecessor came from (prev_src backscan)',
+    rows.length === 3 && rows[1].prev_src === 'backscan' && rows[1].class === 'WARM');
+}
+
+// [B2-D1c] Beyond the backscan bound the loss is VISIBLE, not silent.
+{
+  const sid = b2Sid('d1c');
+  const t = path.join(TMP, 'b2-d1c.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:00:00.000Z', warm(150000)));
+  render(sid, t);
+  const chunk = b2Filler(1024 * 1024, '2026-09-01T10:00:02.000Z');
+  fs.appendFileSync(t, b2('2026-09-01T10:00:01.000Z', warm(151000)));
+  for (let i = 0; i < 9; i++) fs.appendFileSync(t, chunk);
+  fs.appendFileSync(t, b2('2026-09-01T10:00:40.000Z', warm(152000)));
+  render(sid, t);
+  const rows = b2Rows(sid);
+  ok('[B2-D1c] past the 8 MiB bound the newest call is still written',
+    rows.length === 2 && rows[1].ts === '2026-09-01T10:00:40.000Z');
+  ok('[B2-D1c] … and flagged catchup_truncated:true (calls before it may be missing)',
+    rows.length === 2 && rows[1].catchup_truncated === true);
+}
+
+// [B2-D2] Compaction whose re-injection exceeds the 256 KiB tail.
+{
+  const sid = b2Sid('d2');
+  const t = path.join(TMP, 'b2-d2.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:50:00.000Z', warm(150000)));
+  render(sid, t);
+  fs.appendFileSync(t, JSON.stringify({ type: 'system', subtype: 'compact_boundary', isSidechain: false,
+    timestamp: '2026-09-01T11:00:00.000Z' }) + '\n' + b2Filler(150000) + b2Filler(150000)
+    + b2('2026-09-01T11:00:30.000Z', cold(40000)));
+  ok('[B2-D2] fixture: boundary → first post-compaction call spans > 262,144 bytes',
+    parseTranscriptTail(t).prev === null && parseTranscriptTail(t).compactTsMs === null);
+  render(sid, t);
+  const rows = b2Rows(sid);
+  const last = rows[rows.length - 1] || {};
+  ok(`[B2-D2] post-compaction first call is EXPECTED_COLD:compact (saw ${last.class})`,
+    last.class === 'EXPECTED_COLD:compact' && last.cause === 'compact');
+  ok('[B2-D2] … with gap_s restored (630 s), not null', last.gap_s === 630);
+}
+
+// [B2-D2b] `first` means the session's first RECORDED call — nothing earlier in state.
+{
+  const sid = b2Sid('d2b');
+  const t = path.join(TMP, 'b2-d2b.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:00:00.000Z', cold(40000)));
+  render(sid, t);
+  const rows = b2Rows(sid);
+  ok('[B2-D2b] a session\'s first recorded call is still EXPECTED_COLD:first',
+    rows.length === 1 && rows[0].class === 'EXPECTED_COLD:first');
+}
+
+// [B2-D2c] Predecessor known only from state (beyond reach): never a bust —
+// the compaction marker between the two calls cannot be seen.
+{
+  const sid = b2Sid('d2c');
+  const t = path.join(TMP, 'b2-d2c.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:00:00.000Z', warm(150000)));
+  render(sid, t);
+  // Replace the transcript (the recorded call is no longer in it at all) and
+  // hand the writer a bust-shaped call 5 minutes later.
+  fs.writeFileSync(t, b2('2026-09-01T10:05:00.000Z', { input_tokens: 5, cache_read_input_tokens: 20000,
+    cache_creation_input_tokens: 130000, cache_creation: { ephemeral_1h_input_tokens: 130000, ephemeral_5m_input_tokens: 0 } }));
+  render(sid, t);
+  const last = b2Rows(sid).pop() || {};
+  ok(`[B2-D2c] predecessor from state + bust geometry → UNKNOWN, not UNEXPECTED_BUST (saw ${last.class})`,
+    last.class === 'UNKNOWN' && last.prev_src === 'state' && last.gap_s === 300);
+}
+
+// [B2-D3] Idle past the TTL, cold-shaped → EXPECTED_COLD:expiry, no glyph.
+const b2Classify = (lines) => {
+  const t = path.join(TMP, 'b2-cls.jsonl');
+  fs.writeFileSync(t, lines);
+  return parseTranscriptTail(t);
+};
+{
+  const tl = b2Classify(b2('2026-09-01T10:00:00.000Z', warm(150000)) + b2('2026-09-01T11:10:00.000Z', cold(150000)));
+  const ev = wrapper.classifyCacheEvent(tl);
+  ok(`[B2-D3] 70 min idle (1h bucket) + read=0 → EXPECTED_COLD:expiry (saw ${ev.cls})`,
+    ev.cls === 'EXPECTED_COLD:expiry' && ev.cause === 'expiry' && ev.heuristic === true);
+  const sid = b2Sid('d3');
+  const t = path.join(TMP, 'b2-d3.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:00:00.000Z', warm(150000)));
+  render(sid, t);
+  fs.appendFileSync(t, b2('2026-09-01T11:10:00.000Z', cold(150000)));
+  render(sid, t);
+  const last = b2Rows(sid).pop() || {};
+  ok('[B2-D3] … and the spool row says so', last.class === 'EXPECTED_COLD:expiry');
+  // The glyph: getCacheAge is async; collect and assert at the end.
+  var b2Glyph = wrapper.getCacheAge({}, tl);
+
+  const bustAfter = wrapper.classifyCacheEvent(b2Classify(b2('2026-09-01T10:00:00.000Z', warm(150000))
+    + b2('2026-09-01T10:50:00.000Z', { input_tokens: 5, cache_read_input_tokens: 20000, cache_creation_input_tokens: 130000 })));
+  ok('[B2-D3] inside the TTL (50 min) the same geometry stays UNEXPECTED_BUST',
+    bustAfter.cls === 'UNEXPECTED_BUST');
+  const warmAfter = wrapper.classifyCacheEvent(b2Classify(b2('2026-09-01T10:00:00.000Z', warm(150000))
+    + b2('2026-09-01T11:30:00.000Z', warm(151000))));
+  ok('[B2-D3] past the TTL a warm-shaped read stays WARM', warmAfter.cls === 'WARM');
+  const diagWins = wrapper.classifyCacheEvent(b2Classify(b2('2026-09-01T10:00:00.000Z', warm(150000))
+    + b2('2026-09-01T11:10:00.000Z', cold(150000), { diag: { type: 'tools_changed', cache_missed_input_tokens: 150000 } })));
+  ok('[B2-D3] a named non-TTL server verdict still wins past the TTL (UNEXPECTED_BUST tools_changed)',
+    diagWins.cls === 'UNEXPECTED_BUST' && diagWins.cause === 'tools_changed');
+  const blind = wrapper.classifyCacheEvent(b2Classify(b2('2026-09-01T10:00:00.000Z', warm(150000))
+    + b2('2026-09-01T11:10:00.000Z', cold(150000), { diag: { type: 'previous_message_not_found' } })));
+  ok('[B2-D3] a blind verdict past the TTL is expiry', blind.cls === 'EXPECTED_COLD:expiry');
+  const five = { input_tokens: 5, cache_read_input_tokens: 150000, cache_creation_input_tokens: 900,
+    cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 900 } };
+  const fiveMin = wrapper.classifyCacheEvent(b2Classify(b2('2026-09-01T10:00:00.000Z', five)
+    + b2('2026-09-01T10:10:00.000Z', cold(150000))));
+  ok('[B2-D3] the TTL is the PREDECESSOR\'s bucket: 10 min after a 5m write is expiry',
+    fiveMin.cls === 'EXPECTED_COLD:expiry');
+}
+
+// [B2-syn] CC's synthetic assistant records (model "<synthetic>", no request
+// id) are not API calls. Measured 2026-09-26: 240 spool rows WERE synthetic
+// records and 83 more read EXPECTED_COLD:model only because one was their
+// predecessor — 236 of the spool's 253 model-change rows.
+{
+  const sid = b2Sid('syn');
+  const t = path.join(TMP, 'b2-syn.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:00:00.000Z', warm(150000)));
+  render(sid, t);
+  fs.appendFileSync(t, JSON.stringify({ type: 'assistant', isSidechain: false, timestamp: '2026-09-01T10:00:03.000Z',
+    uuid: 'b2-syn-u', message: { id: 'b2-syn-m', model: '<synthetic>', stop_reason: 'stop_sequence',
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }) + '\n'
+    + b2('2026-09-01T10:00:09.000Z', warm(151000)));
+  render(sid, t);
+  const rows = b2Rows(sid);
+  ok(`[B2-syn] a synthetic record gets no row (saw ${rows.length} of 2)`, rows.length === 2 && rows.every((r) => r.model !== '<synthetic>'));
+  ok('[B2-syn] … and is never the next call\'s predecessor (WARM, not EXPECTED_COLD:model)',
+    rows.length === 2 && rows[1].class === 'WARM' && rows[1].gap_s === 9);
+}
+
+// [B2-wv] Writer revision stamp on every new row; schema version unchanged.
+{
+  const rows = b2Rows(b2Sid('d1'));
+  const snaps = snapRowsFor(b2Sid('d1'));
+  ok('[B2-wv] every new event and snapshot row carries wv:2 and keeps v:1',
+    rows.length > 0 && rows.every((r) => r.wv === 2 && r.v === 1)
+    && snaps.length > 0 && snaps.every((r) => r.wv === 2 && r.v === 1));
+}
+
+Promise.resolve(typeof b2Glyph !== 'undefined' ? b2Glyph : '').then((g) => {
+  ok('[B2-D3] an expiry does not light the bust glyph', typeof g === 'string' && !/bust/.test(g));
+  console.log(`${pass} passed, ${fail} failed`);
+  process.exit(fail === 0 ? 0 : 1);
+});

@@ -3229,40 +3229,88 @@ const TAIL_WINDOW = 262144;          // matches DHX_COLD_RETURN_WINDOW default
 const ANCHOR_CREATION_MIN = 10000;   // matches cold-return gate CRT_MIN
 const DISORDER_TOLERANCE_MS = 60000; // matches cold-return gate's 60s slack
 
-function parseTranscriptTail(transcriptPath) {
+// Backward extension (B2, 2026-09-26) — the WRITER's reach, never the render's.
+// Called with no opts the parse is the single TAIL_WINDOW read it always was
+// (hot path unchanged, TAIL_WINDOW untouched, so the N6 coupling holds). With
+// opts.untilKey it keeps reading earlier TAIL_WINDOW chunks until a terminal
+// main-chain record with that key is in reach, the file start is reached, or
+// opts.maxBytes is spent. Only recordCacheTelemetry asks, and only on an
+// advance whose last recorded call has left the window — measured 87 of 216
+// missing-call runs over 2026-08-22..09-26; a full 8 MiB read+parse measured
+// 22.6 ms p50 / 42.6 ms max.
+function parseTranscriptTail(transcriptPath, opts) {
+  const o = opts || {};
+  const untilKey = typeof o.untilKey === 'string' ? o.untilKey : null;
+  const maxBytes = untilKey && Number.isFinite(o.maxBytes) ? Math.max(o.maxBytes, TAIL_WINDOW) : TAIL_WINDOW;
   let fd;
   try {
     fd = fs.openSync(transcriptPath, 'r');
     const size = fs.fstatSync(fd).size;
     if (size === 0) return null;
-    const len = Math.min(TAIL_WINDOW, size);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    const lines = buf.toString('utf8').split('\n');
-    // Skip the first split when the window starts mid-record — partial line.
-    const startIdx = size > TAIL_WINDOW ? 1 : 0;
+
+    // Read backwards in TAIL_WINDOW chunks. `carry` is the partial first line
+    // of the chunk just read: dropped when the read stops (exactly the old
+    // "skip the first split when the window starts mid-record"), completed by
+    // the next chunk when it continues.
+    let recs = [];                // relevant parsed records, file order
+    let end = size;
+    let carry = null;
+    let keySeen = false;
+    for (;;) {
+      const len = Math.min(TAIL_WINDOW, end);
+      const start = end - len;
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, start);
+      const whole = carry ? Buffer.concat([buf, carry]) : buf;
+      let body = whole;
+      carry = null;
+      if (start > 0) {
+        const nl = whole.indexOf(0x0a);
+        carry = nl < 0 ? whole : whole.subarray(0, nl);
+        body = nl < 0 ? Buffer.alloc(0) : whole.subarray(nl + 1);
+      }
+      const chunk = [];
+      for (const line of body.toString('utf8').split('\n')) {
+        if (!line) continue;
+        let r;
+        try { r = JSON.parse(line); } catch { continue; }
+        if (r.isSidechain === true) continue;
+        if (r.type === 'system' && typeof r.subtype === 'string' && r.subtype.includes('compact')) { chunk.push(r); continue; }
+        if (r.type !== 'assistant' || !r.message || !r.message.usage) continue;
+        // CC-synthesized assistant records (model "<synthetic>", no requestId:
+        // interrupts, local errors) are not API calls. Kept, they became rows
+        // and — as a predecessor — turned the next real call into
+        // EXPECTED_COLD:model (236 of 253 such spool rows, measured 2026-09-26).
+        // Zero usage, so the TTL anchor and bucket never used them.
+        if (r.message.model === '<synthetic>') continue;
+        chunk.push(r);
+        if (untilKey && r.message.stop_reason && `${r.requestId || ''}:${r.message.id || ''}` === untilKey) keySeen = true;
+      }
+      recs = chunk.concat(recs);
+      end = start;
+      if (!untilKey || keySeen || end === 0 || size - end >= maxBytes) break;
+    }
+    const reachedStart = end === 0;
+    const bytesRead = size - end;
 
     const seenUuids = new Set();
-    const groups = new Map();     // key → terminal-group summary (file order)
+    const groups = new Map();     // key → terminal-group summary (file order of first terminal record)
+    const compacts = [];          // every compact-boundary marker in reach
     let compactTsMs = null;       // newest compact-boundary marker in window
     let maxTs = -Infinity;
     let corrupt = false;
 
-    for (let i = startIdx; i < lines.length; i++) {
-      const line = lines[i];
-      if (!line) continue;
-      let r;
-      try { r = JSON.parse(line); } catch { continue; }
-      if (r.isSidechain === true) continue;
+    for (const r of recs) {
       // /compact writes a system boundary record — expected-cold cause marker.
-      if (r.type === 'system' && typeof r.subtype === 'string' && r.subtype.includes('compact')) {
+      if (r.type === 'system') {
         const t = Date.parse(r.timestamp || '');
-        if (Number.isFinite(t) && (compactTsMs == null || t > compactTsMs)) compactTsMs = t;
+        if (Number.isFinite(t)) {
+          compacts.push(t);
+          if (compactTsMs == null || t > compactTsMs) compactTsMs = t;
+        }
         continue;
       }
-      if (r.type !== 'assistant') continue;
       const m = r.message;
-      if (!m || !m.usage) continue;
       if (r.uuid) {
         if (seenUuids.has(r.uuid)) continue; // fork-replay double-count
         seenUuids.add(r.uuid);
@@ -3312,7 +3360,20 @@ function parseTranscriptTail(transcriptPath) {
       if (g.e1h + g.e5m > 0) { ttlSecs = g.e1h >= g.e5m ? 3600 : 300; break; }
     }
 
-    return { newest, prev, anchor, ttlSecs, corrupt, compactTsMs };
+    // ttlAt (B2): the bucket of the newest bucketed write at-or-before each
+    // call, i.e. the TTL of the cache that call left behind. The expiry cause
+    // reads it off the PREDECESSOR — the cache that could have expired.
+    let cur = null;
+    for (const g of ordered) {
+      if (g.e1h + g.e5m > 0) cur = g.e1h >= g.e5m ? 3600 : 300;
+      g.ttlAt = cur;
+    }
+
+    // Additive (B2): fileOrder = terminal groups by first terminal record in the
+    // file — the writer's novelty order, because ts order can put a record
+    // appended up to DISORDER_TOLERANCE_MS late BEFORE a recorded one.
+    return { newest, prev, anchor, ttlSecs, corrupt, compactTsMs,
+      ordered, fileOrder: [...groups.values()], compacts, reachedStart, bytesRead };
   } catch {
     return null;
   } finally {
@@ -3332,22 +3393,55 @@ function parseTranscriptTail(transcriptPath) {
 //
 // Classes: WARM | UNKNOWN_SMALL | UNKNOWN | EXPECTED_COLD:<cause> | UNEXPECTED_BUST
 // Causes:  first | compact | model | effort | cc-upgrade (structural, from the
-//          adjacent terminal records) or the server's diag type / ratio-bust /
-//          ratio-cold on the unexpected path.
+//          adjacent terminal records), expiry (idle gap > TTL, B2 — see below),
+//          or the server's diag type / ratio-bust / ratio-cold on the
+//          unexpected path.
 const HEUR_SMALL_FLOOR = 30000;      // below: base ≈ whole prefix, no separation
 const HEUR_BUST_BASE_MAX = 30000;    // collapsed-read ceiling (~20k fleet-warm base + slack)
 const HEUR_BUST_CREATION_MIN = 50000;
 const HEUR_COLD_CREATION_MIN = 10000;
 
+//
+// B2 (2026-09-26) — `first` and `expiry`:
+//   first   the session's first RECORDED call. The render path passes a bare
+//           tail and keeps the old reading (no predecessor in the window); the
+//           writer passes tail.noEarlierRecord = false when its state file shows
+//           an earlier recorded call, and then a missing predecessor is never
+//           `first` (79 of 83 post-compaction first calls were, CB-5).
+//   expiry  EXPECTED_COLD:expiry, heuristic:true — no usable server verdict, no
+//           structural cause, the gap since the predecessor exceeds the TTL of
+//           the cache the PREDECESSOR left (DHX_CACHE_TTL || prev.ttlAt || 3600),
+//           and the read is not warm-shaped. Evaluated before the small-prefix
+//           floor: the gap decides, not a size threshold. Measured 2026-09-26:
+//           all 73 UNEXPECTED_BUST rows with gap_s > 3900 were heuristic, and
+//           on returns > 65 min the server sent no diag (414) or the blind
+//           `previous_message_not_found` (640); no observed diag type names a
+//           TTL. Diagnostics-first still holds: a NON-blind verdict naming a
+//           non-TTL cause wins (UNEXPECTED_BUST <type>); a verdict whose type
+//           matches /ttl|expir/ — none seen yet — maps to this same cause, and
+//           is then server-vouched (heuristic:false). gap_s is completion to
+//           completion, so it overstates idle by (reply time of the newer call −
+//           reply time of the older); rows keep gap_s so a consumer can re-cut.
+//   prevFromState  the predecessor came from the writer's persisted last event
+//           (beyond the backscan bound): a compaction between the two cannot be
+//           seen, so no bust is claimed — UNEXPECTED_BUST degrades to UNKNOWN.
 function classifyCacheEvent(tail) {
   if (!tail || !tail.newest) return null;
+  const ev = classifyCore(tail);
+  if (tail.prevFromState && ev.cls === 'UNEXPECTED_BUST') return { ...ev, cls: 'UNKNOWN', cause: null };
+  return ev;
+}
+
+function classifyCore(tail) {
   const { newest, prev, compactTsMs } = tail;
   const read = newest.read, creation = newest.creation;
   const gapS = prev ? Math.round((newest.tsMs - prev.tsMs) / 1000) : null;
+  const ttl = parseInt(process.env.DHX_CACHE_TTL, 10) || (prev && prev.ttlAt) || 3600;
+  const expired = gapS != null && gapS > ttl;
 
   // Structural expected-cold causes, visible from the adjacent records.
   let cause = null;
-  if (!prev) cause = 'first';
+  if (!prev) cause = tail.noEarlierRecord === false ? null : 'first';
   else if (compactTsMs != null && compactTsMs > prev.tsMs && compactTsMs <= newest.tsMs) cause = 'compact';
   else if (prev.model && newest.model && prev.model !== newest.model) cause = 'model';
   else if (prev.effort && newest.effort && prev.effort !== newest.effort) cause = 'effort';
@@ -3365,6 +3459,7 @@ function classifyCacheEvent(tail) {
   const diagBlind = diag && (diag.type === 'unavailable' || diag.type === 'previous_message_not_found');
   if (diag && typeof diag.type === 'string' && !diagBlind) {
     if (diag.type === 'model_changed' && !cause) cause = 'model';
+    if (!cause && expired && /ttl|expir/i.test(diag.type)) cause = 'expiry';
     const missed = Number.isFinite(diag.cache_missed_input_tokens) ? diag.cache_missed_input_tokens : null;
     if (cause) return { ...base, cls: `EXPECTED_COLD:${cause}`, cause, heuristic: false, diagType: diag.type, missed };
     return { ...base, cls: 'UNEXPECTED_BUST', cause: diag.type, heuristic: false, diagType: diag.type, missed };
@@ -3379,6 +3474,8 @@ function classifyCacheEvent(tail) {
 
   const prior = prev ? prev.input + prev.read + prev.creation : null;
   const h = { ...base, heuristic: true, diagType, missed: null };
+  const warmShaped = prior != null && read >= prior * 0.8;
+  if (expired && !warmShaped) return { ...h, cls: 'EXPECTED_COLD:expiry', cause: 'expiry' };
   if (prior != null && prior < HEUR_SMALL_FLOOR) {
     // Below the separability floor: warm-shaped geometry stays quiet, anything
     // bust/cold-shaped is undecidable — never BUST/COLD from thresholds here.
@@ -3519,6 +3616,34 @@ function getCacheAge(data, tail) {
 // cannot tell a float artefact from a genuinely fractional meter after the
 // fact); every CONSUMER rounds to the nearest integer within a declared
 // epsilon (qs-7d-ratio.py / qs-request-units.py: 1e-6) — never int()/floor.
+//
+// 2026-09-26 B2 (writer revision wv:2 — rows without `wv` are revision 1):
+//   event row    + wv, catchup (true = a call completed between renders and was
+//                  written by the next advancing render; it has NO quota-snapshot
+//                  row, the meters were not read at that call — join snapshots on
+//                  their own id), prev_src (window | backscan | state | null),
+//                  catchup_truncated (present, true, on the oldest row of a batch
+//                  whose anchor could not be reached: calls before it may be
+//                  missing)
+//   snapshot row + wv
+//   state file   + lastFileKey (catch-up anchor, file order), last (the newest
+//                  written call's ts/model/effort/version/usage/ttlAt — fallback
+//                  predecessor past the backscan bound)
+// Why catch-up: CC debounces refreshes at 300 ms and CANCELS an in-flight run
+// (HP-013), and a large tool result appended before the next render pushes a
+// call out of the 256 KiB tail — measured 2026-09-26, 453 main-chain calls were
+// absent from both spools, in 216 runs; replayed through this writer, all 216
+// runs (666 rows) are recovered and none hits the bound. From wv:2, class/cause
+// also stop misnaming three shapes: post-compaction calls (`first` → compact
+// via backscan), idle expiry (UNEXPECTED_BUST → EXPECTED_COLD:expiry), and
+// `<synthetic>` records (were rows, and made the next call `model`).
+// RESIDUAL LOSS, documented not fixed: (1) calls after a session's LAST render
+// (nothing later runs the writer); (2) calls before a session's first render —
+// with no state file only the newest is written; (3) calls beyond
+// TELEMETRY_BACKSCAN_BYTES — visible as catchup_truncated; (4) a session whose
+// statusline never runs (headless `-p`). (1) and (4) are invisible to a
+// span-bounded coverage query by construction; ccmine re-derives them from
+// transcripts.
 const TELEMETRY_RETENTION_DAYS = (() => {
   const raw = parseInt(process.env.DHX_CACHE_TELEMETRY_RETENTION_DAYS, 10);
   return Number.isFinite(raw) && raw > 0 ? raw : 400;
@@ -3547,6 +3672,16 @@ const TELEMETRY_STATE_RETENTION_DAYS = (() => {
   return Number.isFinite(raw) && raw > 0 ? raw : 60;
 })();
 
+// Writer revision (B2, 2026-09-26): stamped as `wv` on every event and
+// snapshot row so consumers can split rows written before the catch-up /
+// compaction / expiry fixes (no `wv` = revision 1) from rows written after.
+// Bump on any change to what a row MEANS; `v` stays the schema version.
+const TELEMETRY_WRITER_REV = 2;
+// Writer-path backscan bound. 8 MiB covers every missing-call run measured
+// 2026-09-26 (216 runs; the widest needed 7.88 MB); past it the oldest row
+// written carries catchup_truncated:true.
+const TELEMETRY_BACKSCAN_BYTES = 8 * 1048576;
+
 function telemetryBaseDir() {
   return process.env.DHX_CACHE_TELEMETRY_DIR || path.join(os.homedir(), '.cache', 'dhx');
 }
@@ -3559,9 +3694,13 @@ function telemetryProfileLetter() {
 }
 
 function appendSpoolLine(file, row) {
+  appendSpoolLines(file, [row]);
+}
+
+function appendSpoolLines(file, rows) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const fd = fs.openSync(file, 'a', 0o600);
-  try { fs.writeSync(fd, JSON.stringify(row) + '\n'); }
+  try { fs.writeSync(fd, rows.map((r) => JSON.stringify(r) + '\n').join('')); }
   finally { try { fs.closeSync(fd); } catch { /* nothing */ } }
 }
 
@@ -3629,36 +3768,85 @@ function recordCacheTelemetry(data, tail, nowMs) {
   const key = tail.newest.key;
   if (state.lastEventKey === key) return;  // timer-only refresh — no advance
 
-  const ev = classifyCacheEvent(tail);
-  const eventRow = {
-    v: 1,
-    id: `${sid}:${key}`,
-    ts: new Date(tail.newest.tsMs).toISOString(),
-    observed_at: new Date(now).toISOString(),
-    cc: (data && data.version) || tail.newest.version || null,
-    profile,
-    session: sid,
-    gap_s: ev.gapS,
-    read: ev.read,
-    creation: ev.creation,
-    class: ev.cls,
-    cause: ev.cause,
-    heuristic: ev.heuristic,
-    missed: ev.missed,
-    diag_type: ev.diagType,
-    model: tail.newest.model,
-    effort: tail.newest.effort,
-    ttl_bucket: tail.newest.e1h + tail.newest.e5m > 0
-      ? (tail.newest.e1h >= tail.newest.e5m ? '1h' : '5m') : null,
-    corrupt: ev.corrupt,
-    // 2026-09-16 additive (P0-b): the usage fields the transcript already carries.
-    input: tail.newest.input || 0,
-    output: tail.newest.output || 0,
-    c1h: tail.newest.e1h || 0,
-    c5m: tail.newest.e5m || 0,
-    stop: tail.newest.stop || null,
-  };
-  appendSpoolLine(path.join(base, 'cache-events', `${profile}-${sid}.jsonl`), eventRow);
+  // Catch-up (B2): every terminal main-chain call after the last one this
+  // session recorded, not only the newest. `anchorKey` is the last recorded
+  // call in FILE order (lastFileKey; lastEventKey on a pre-B2 state file).
+  // When it has left the render's window the writer re-reads backwards up to
+  // TELEMETRY_BACKSCAN_BYTES. No state file at all (a new session, or state
+  // swept at 60 days) keeps the old newest-only write: nothing says which of
+  // the calls in reach were already recorded.
+  const anchorKey = typeof state.lastFileKey === 'string' ? state.lastFileKey
+    : (typeof state.lastEventKey === 'string' ? state.lastEventKey : null);
+  const statePrev = state.last && Number.isFinite(state.last.tsMs) ? state.last : null;
+  let t = tail;
+  const findAnchor = (tt) => (tt.fileOrder || []).findIndex((g) => g.key === anchorKey);
+  let at = anchorKey ? findAnchor(t) : -1;
+  const tp = data && data.transcript_path;
+  if (anchorKey && at < 0 && !tail.reachedStart && typeof tp === 'string') {
+    const ext = parseTranscriptTail(tp, { untilKey: anchorKey, maxBytes: TELEMETRY_BACKSCAN_BYTES });
+    // The file may have grown between the two reads; keep the render's view
+    // unless the extended one ends on the same newest call.
+    if (ext && ext.newest && ext.newest.key === key) { t = ext; at = findAnchor(t); }
+  }
+  let pending;
+  let truncated = false;
+  if (!anchorKey) pending = [t.newest];
+  else if (at >= 0) pending = t.fileOrder.slice(at + 1);
+  else {
+    // Anchor not in reach: write what is provably newer than the last recorded
+    // call, and say that calls before the oldest of them may be missing.
+    truncated = true;
+    pending = statePrev ? t.fileOrder.filter((g) => g.tsMs > statePrev.tsMs) : [];
+  }
+  if (!pending.includes(t.newest)) pending.push(t.newest);  // an advance always writes its call
+
+  const rows = pending.map((g, i) => {
+    const idx = t.ordered.indexOf(g);
+    let prev = idx > 0 ? t.ordered[idx - 1] : null;
+    let prevSrc = prev ? (t === tail ? 'window' : 'backscan') : null;
+    if (!prev && anchorKey && statePrev && statePrev.tsMs < g.tsMs) { prev = statePrev; prevSrc = 'state'; }
+    let compactTsMs = null;
+    for (const c of t.compacts || []) if (c <= g.tsMs && (compactTsMs == null || c > compactTsMs)) compactTsMs = c;
+    const ev = classifyCacheEvent({ newest: g, prev, compactTsMs, corrupt: t.corrupt,
+      noEarlierRecord: !anchorKey, prevFromState: prevSrc === 'state' });
+    const row = {
+      v: 1,
+      wv: TELEMETRY_WRITER_REV,
+      id: `${sid}:${g.key}`,
+      ts: new Date(g.tsMs).toISOString(),
+      observed_at: new Date(now).toISOString(),
+      cc: (g === t.newest && data && data.version) || g.version || null,
+      profile,
+      session: sid,
+      gap_s: ev.gapS,
+      read: ev.read,
+      creation: ev.creation,
+      class: ev.cls,
+      cause: ev.cause,
+      heuristic: ev.heuristic,
+      missed: ev.missed,
+      diag_type: ev.diagType,
+      model: g.model,
+      effort: g.effort,
+      ttl_bucket: g.e1h + g.e5m > 0 ? (g.e1h >= g.e5m ? '1h' : '5m') : null,
+      corrupt: ev.corrupt,
+      // 2026-09-16 additive (P0-b): the usage fields the transcript already carries.
+      input: g.input || 0,
+      output: g.output || 0,
+      c1h: g.e1h || 0,
+      c5m: g.e5m || 0,
+      stop: g.stop || null,
+      // 2026-09-26 additive (B2).
+      catchup: g !== t.newest,
+      prev_src: prevSrc,
+    };
+    if (truncated && i === 0) row.catchup_truncated = true;
+    return row;
+  });
+  // ONE write for the whole batch, before the snapshot and the state: a render
+  // cancelled after it re-writes the batch next time (duplicate ids, deduped
+  // offline) rather than losing any of it.
+  appendSpoolLines(path.join(base, 'cache-events', `${profile}-${sid}.jsonl`), rows);
 
   // Quota snapshot rides the same advance gate. Sides are recorded as-is
   // (including expired windows — the consumer filters; censoring is data).
@@ -3675,6 +3863,7 @@ function recordCacheTelemetry(data, tail, nowMs) {
     for (const k of rlKeys) if (k !== 'five_hour' && k !== 'seven_day') rlExtra[k] = rl[k];
     const snapRow = {
       v: 1,
+      wv: TELEMETRY_WRITER_REV,
       id: `${sid}:${key}`,
       ts: new Date(now).toISOString(),
       cc: (data && data.version) || null,
@@ -3703,7 +3892,14 @@ function recordCacheTelemetry(data, tail, nowMs) {
   }
   try {
     fs.mkdirSync(path.join(base, 'cache-telemetry'), { recursive: true, mode: 0o700 });
-    writeAtomic(stateFile, { v: 1, lastEventKey: key, lastSweepMs });
+    // lastFileKey anchors the next catch-up; `last` is the fallback
+    // predecessor when that anchor is beyond the backscan bound (B2).
+    const nw = t.newest;
+    const pos = (g) => t.fileOrder.indexOf(g);
+    const fileLast = pending.reduce((a, g) => (pos(g) > pos(a) ? g : a));
+    writeAtomic(stateFile, { v: 1, lastEventKey: key, lastFileKey: fileLast.key, lastSweepMs,
+      last: { tsMs: nw.tsMs, model: nw.model, effort: nw.effort, version: nw.version,
+        input: nw.input, read: nw.read, creation: nw.creation, ttlAt: nw.ttlAt == null ? null : nw.ttlAt } });
   } catch { /* state-write failure → at worst a duplicate row; id dedupes offline */ }
 }
 
