@@ -57,14 +57,16 @@ settings() {
 run() { DHX_KEY_GUARD_CONFIG="$1" DHX_KEY_COVERAGE_SETTINGS="$2" bash "$HOOK" 2>&1; }
 
 # --- 1. fully covered → silent ----------------------------------------------------
-d=$(mkfixture c1); addkey "$d" id_ed25519
+d=$(mkfixture c1)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" id_ed25519
 out=$(run "$(guardcfg "$d")" "$(settings "[\"Read(/$d/id_ed25519)\"]")")
 [[ -z "$out" ]] && ok "covered key → silent" || bad "covered key → silent" "got: $out"
 
 # --- 2. missing deny rule, guard-covered name → fires, names the rule -------------
-d=$(mkfixture c2); addkey "$d" id_ed25519
+d=$(mkfixture c2)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" id_ed25519
 out=$(run "$(guardcfg "$d")" "$(settings '[]')")
 if [[ "$out" == *"key-coverage"* && "$out" == *"deny rule: MISSING"* \
       && "$out" == *"read-guard: covered"* && "$out" == *"permissions.deny += \"Read(/$d/id_ed25519)\""* ]]; then
@@ -72,8 +74,9 @@ if [[ "$out" == *"key-coverage"* && "$out" == *"deny rule: MISSING"* \
 else bad "rule gap on a guard-covered key" "got: $out"; fi
 
 # --- 3. neither layer → both remediation lines ------------------------------------
-d=$(mkfixture c3); addkey "$d" backup_key
+d=$(mkfixture c3)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" backup_key
 out=$(run "$(guardcfg "$d")" "$(settings '[]')")
 if [[ "$out" == *"deny rule: MISSING · read-guard: MISSING"* \
       && "$out" == *"permissions.deny += "* && "$out" == *'extra_key_basenames += "backup_key"'* ]]; then
@@ -83,8 +86,9 @@ else bad "no layer covers → both remediation lines" "got: $out"; fi
 # --- 4. algorithm-anchored predicate (mirrors KEY_BASENAME_RE) --------------------
 # id_ed25519_work is guard-covered (suffix arm); id_generator.py is NOT a key name at
 # all and must not be claimed as guard-covered. Both assert the regex shape.
-d=$(mkfixture c4); addkey "$d" id_ed25519_work; addkey "$d" id_generator.py
+d=$(mkfixture c4)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" id_ed25519_work; addkey "$d" id_generator.py
 out=$(run "$(guardcfg "$d")" "$(settings '[]')")
 work_line=$(printf '%s' "$out" | grep -A1 "id_ed25519_work$" | tail -1)
 gen_line=$(printf '%s' "$out" | grep -A1 "id_generator.py$" | tail -1)
@@ -96,15 +100,17 @@ gen_line=$(printf '%s' "$out" | grep -A1 "id_generator.py$" | tail -1)
   || bad "id_generator.py → NOT guard-covered" "got: $gen_line"
 
 # --- 5. extra_key_basenames covers the guard layer --------------------------------
-d=$(mkfixture c5); addkey "$d" oddly_named
+d=$(mkfixture c5)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" oddly_named
 out=$(run "$(guardcfg "$d" '["oddly_named"]')" "$(settings '[]')")
 [[ "$out" == *"read-guard: covered"* ]] \
   && ok "extra_key_basenames entry → guard-covered" || bad "extra_key_basenames entry" "got: $out"
 
 # --- 6. IdentityFile target with NO .pub is still discovered ----------------------
-d=$(mkfixture c6); addkey "$d" deploy_key nopub
+d=$(mkfixture c6)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" deploy_key nopub
 printf '  IdentityFile %s/deploy_key\n' "$d" > "$d/config"
 out=$(run "$(guardcfg "$d")" "$(settings '[]')")
 [[ "$out" == *"deploy_key"* && "$out" == *"read-guard: covered"* ]] \
@@ -112,29 +118,33 @@ out=$(run "$(guardcfg "$d")" "$(settings '[]')")
   || bad "IdentityFile target without a .pub" "got: $out"
 
 # --- 7. a .pub with NO private sibling is not a candidate (no false positive) -----
-d=$(mkfixture c7); printf 'ssh-ed25519 AAAA orphan\n' > "$d/orphan.pub"
+d=$(mkfixture c7)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+printf 'ssh-ed25519 AAAA orphan\n' > "$d/orphan.pub"
 out=$(run "$(guardcfg "$d")" "$(settings '[]')")
 [[ -z "$out" ]] && ok "orphan .pub → not a candidate" || bad "orphan .pub → not a candidate" "got: $out"
 
 # --- 8. a glob deny rule covers (matching spans /) --------------------------------
-d=$(mkfixture c8); addkey "$d" id_ed25519
+d=$(mkfixture c8)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" id_ed25519
 out=$(run "$(guardcfg "$d")" "$(settings "[\"Read(/$WORK/**)\"]")")
 [[ -z "$out" ]] && ok "glob deny rule → covered (pattern match spans /)" \
   || bad "glob deny rule → covered" "got: $out"
 
 # --- 9. a relative deny rule must NOT be credited as covering an absolute key -----
-d=$(mkfixture c9); addkey "$d" id_ed25519
+d=$(mkfixture c9)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" id_ed25519
 out=$(run "$(guardcfg "$d")" "$(settings '["Read(./.env*)","Read(.secrets)"]')")
 [[ "$out" == *"deny rule: MISSING"* ]] \
   && ok "relative deny rules → not credited for an absolute key path" \
   || bad "relative deny rules → not credited" "got: $out"
 
 # --- 10. unreadable private key still enumerated (proves no content read) --------
-d=$(mkfixture c10); addkey "$d" id_ed25519; chmod 000 "$d/id_ed25519"
+d=$(mkfixture c10)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" id_ed25519; chmod 000 "$d/id_ed25519"
 out=$(run "$(guardcfg "$d")" "$(settings '[]')")
 chmod 644 "$d/id_ed25519"
 [[ "$out" == *"id_ed25519"* ]] \
@@ -147,8 +157,9 @@ out=$(DHX_KEY_GUARD_CONFIG="$WORK/nope.json" DHX_KEY_COVERAGE_SETTINGS="$(settin
   || bad "missing guard config → fail-open" "rc=$rc out=$out"
 
 # --- 12. a finding still exits 0 (rc != 0 is the dispatcher's child-failure surface)
-d=$(mkfixture c12); addkey "$d" id_ed25519
+d=$(mkfixture c12)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" id_ed25519
 DHX_KEY_GUARD_CONFIG="$(guardcfg "$d")" DHX_KEY_COVERAGE_SETTINGS="$(settings '[]')" bash "$HOOK" >/dev/null 2>&1
 [[ $? -eq 0 ]] && ok "a finding exits 0 (never the child-failure surface)" || bad "a finding exits 0" "rc=$?"
 
@@ -157,8 +168,9 @@ DHX_KEY_GUARD_CONFIG="$(guardcfg "$d")" DHX_KEY_COVERAGE_SETTINGS="$(settings '[
 # realistic home-relative length AND the path the `~` display abbreviation produces.
 # Measuring against an mktemp path instead would assert the width of the tmpdir name,
 # not of the emission (it measured 101 and the emission was never the reason).
-d=$(mkfixture c13); addkey "$d" backup_key
+d=$(mkfixture c13)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" backup_key
 home13="$WORK/c13"
 longest=$(HOME="$home13" DHX_KEY_GUARD_CONFIG="$(guardcfg "$d")" \
   DHX_KEY_COVERAGE_SETTINGS="$(settings '[]')" bash "$HOOK" 2>&1 \
@@ -167,8 +179,9 @@ longest=$(HOME="$home13" DHX_KEY_GUARD_CONFIG="$(guardcfg "$d")" \
   || bad "emission within 76-char width" "longest=$longest"
 
 # --- 14. $HOME paths display as ~ (the spelling the pasted rule uses) -------------
-d=$(mkfixture c14); addkey "$d" id_ed25519
+d=$(mkfixture c14)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+addkey "$d" id_ed25519
 out=$(HOME="$WORK/c14" DHX_KEY_GUARD_CONFIG="$(guardcfg "$d")" \
   DHX_KEY_COVERAGE_SETTINGS="$(settings '[]')" bash "$HOOK" 2>&1)
 [[ "$out" == *"~/ssh/id_ed25519"* && "$out" == *'"Read(~/ssh/id_ed25519)"'* ]] \

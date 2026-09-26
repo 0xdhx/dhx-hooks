@@ -227,11 +227,16 @@ EOF
 #   - `$(fn …)` where fn runs mktemp (directly or through a same-file / lib callee) always
 #     fails: build it with an out-var (`fn T`, printf -v inside) — even for a scratch file the
 #     function deletes; the daily audit's traced pass reds that shape too.
-#   - `X=$(fn …)` where fn creates a directory with mkdir is an allocation site under the SAME
-#     rule as a mktemp assignment — (a)/(b) above, via the shared _alloc_gated — or carries
-#     `# mkdir-gate: <reason>` (for a helper that returns something other than a dir path, or
-#     a joint gate). A `$(fn …)` that is not assigned, or whose `$(` ends a line, fails: it
-#     cannot be gated.
+#   - `X=$(fn …)` where fn creates a directory with mkdir must be followed, as the next
+#     statement in the probe's own shell, by EXACTLY the gate
+#     `[[ -n "$X" && -d "$X" ]] || { echo "…"; exit 1; }` (or `|| exit 1`), judged on bash's
+#     canonical parse by _PROBE_GATE_AWK — or carry `# mkdir-gate: <reason>` (for a helper that
+#     returns something other than a dir path). Stricter than the mktemp rule on purpose: four
+#     close-review rounds (2026-09-26) each found a gate a textual rule accepted whose exit
+#     stopped something other than the probe (wrong polarity, `-n ||`, a quoted or else-branch
+#     exit, a function body or subshell exit, a multi-line `( )` around site and gate); the
+#     canonical parse fixes the structure, so one exact form suffices. A `$(fn …)` that is not
+#     assigned, or whose `$(` ends a line, fails: it cannot be gated.
 # Function bodies come from BASH, not a text reader (_probe_canon): the file is checked with
 # `bash -n`, wrapped as one function body, eval'd in `PATH=/nonexistent bash -r` (a
 # definition only; with no PATH and no slashes allowed, nothing external is reachable) and
@@ -256,8 +261,9 @@ _MKTEMP_EXIT_RE='(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
 
 # _alloc_gated <index> <var> <kind> <sameline-re> <decl-re> — 0 when the allocation assigned to
 # <var> on line L[index] is STOPPED in the probe's own shell. Reads L[] and n from the CALLER's
-# scope (bash dynamic scoping), so the mktemp and builder checkers judge a gate with one
-# implementation. <kind> is mktemp or mkdir; <sameline-re> empty disables rule (a).
+# scope (bash dynamic scoping). Used by the mktemp checker; a mkdir builder site is judged by
+# _PROBE_GATE_AWK instead (one exact gate on bash's canonical parse). <kind> is mktemp or mkdir;
+# <sameline-re> empty disables rule (a).
 #
 # A gate is accepted by what it PROVES, not by how it looks (2026-09-26, close review rounds 1-2:
 # `[[ ! -d "$X" ]] || exit 1` and `[[ -n "$X" || -d "$X" ]] || exit 1` both passed a
@@ -331,7 +337,9 @@ _gate_code() {
 _gate_noredir() { sed -E 's/[0-9]*[<>]&[0-9-]*//g; s/&>>?//g; s/>\|//g' <<<"$1"; }
 
 # _stop_runs_exit <code right of ||> — 0 when it is `exit …`, or a { … } group whose commands run
-# in sequence to an exit: no && / || / | / nested group inside it, no return / continue / break.
+# in sequence to an exit: straight-line simple commands only — no && / || / | / &, no ( ) { } or
+# backtick inside it (a subshell's or a function body's exit stops that, not the probe; round 4),
+# no return / continue / break.
 _stop_runs_exit() {
   local c="$1" body
   c="${c#*||}"
@@ -340,19 +348,21 @@ _stop_runs_exit() {
   [[ "$c" =~ ^\{([^{}]*)\}[[:space:]]*(\;.*)?$ ]] || return 1
   body=${BASH_REMATCH[1]}
   body=$(_gate_noredir "$body")
-  [[ "$body" =~ \&|\||(^|[^A-Za-z_])(return|continue|break)([^A-Za-z_]|$) ]] && return 1
+  [[ "$body" =~ \&|\||[\(\)\{\}\`]|(^|[^A-Za-z_])(return|continue|break|function|coproc)([^A-Za-z_]|$) ]] && return 1
   body="${body%"${body##*[![:space:]\;]}"}"
   [[ "$body" =~ (^|\;)[[:space:]]*exit([[:space:]]+[^[:space:]\;]+)?$ ]]
 }
 
 # _then_runs_exit <code after `then`, then the next lines> — 0 when the then-branch (up to the
-# first else / elif / fi) runs an exit at command position, with no nested control flow and no
-# return / continue / break / && / || / | in it.
+# first else / elif / fi) runs an exit at command position and is straight-line code: no nested
+# control flow, no ( ) { } or backtick (`then f() { exit 1; }` defines, it does not exit), no
+# function / coproc / return / continue / break / && / || / | in it.
 _then_runs_exit() {
   local c b
   c=$(tr '\n' ';' <<<"$1")
   b=$(sed -E 's/(^|[;[:space:]])(else|elif|fi)([;[:space:]]|$).*//' <<<"$c")
-  [[ "$b" =~ (^|[\;[:space:]])(if|while|until|for|case|select|return|continue|break)([\;[:space:]]|$) ]] && return 1
+  [[ "$b" =~ (^|[\;[:space:]])(if|while|until|for|case|select|return|continue|break|function|coproc)([\;[:space:]]|$) ]] && return 1
+  [[ "$b" =~ [\(\)\{\}\`] ]] && return 1
   [[ "$(_gate_noredir "$b")" =~ \&|\| ]] && return 1
   [[ "$b" =~ (^|\;)[[:space:]]*exit([[:space:]]+[^[:space:]\;]+)?[[:space:]]*(\;|$) ]]
 }
@@ -595,6 +605,214 @@ function scan(line, no,   m, code, f, pre, v, ns, k, nc, c) {
 }
 END { print "RAWCALLS\t" n + 0 }'
 
+# Judges every `$(fn …)` call of a mkdir builder on BASH's canonical text (`declare -f`, blocks
+# headed "@@DHX-SRC file|lib"), where the structure is bash's own, not the author's layout:
+# compound bodies indent +4, a subshell opens with `( ` at the same indent, a pipe or `&` after a
+# closer sits on the closer's line. -v mk / -v mt: |-joined builder names, as for the call reader.
+# Prints, for the file block, "SITE<TAB>k<TAB>fn<TAB>var<TAB>ok|<why>" for the k-th call (the
+# same order the raw reader lists them, so the caller can align the two and refuse a mismatch),
+# and "VIOL<TAB><why>" for each violation not tied to one call.
+#
+# A site passes only when all hold (2026-09-26, close review round 4 — see _builder_site_violations):
+#   - it is a whole statement `X=$(…)` / `local X=$(…)` on its own line;
+#   - that line runs in the probe's own shell: not inside a ( ) subshell, $( ), backticks or
+#     <( ), and not inside a block that is piped, backgrounded or a coproc;
+#   - the next statement is EXACTLY the fixture gate, in bash's canonical form:
+#       [[ -n "$X" && -d "$X" ]] || { echo "…"; exit 1; }   (or `|| exit 1`)
+#     with nothing in the message that runs (no $( ), no backtick, no backslash);
+#   - a function that holds such a site (or calls one that does, transitively) runs in the probe's
+#     own process wherever it is called — `( setup )`, `setup | cat`, `setup &` would each run its
+#     exit somewhere that is not the probe (`if setup` and `setup || …` are fine; `X=$(setup)` is
+#     itself a builder site, gated in turn).
+# And the file must not be able to redefine what `exit` means: no function named exit, no
+# expand_aliases (an alias for exit), no `enable` (enable -n exit), no extdebug (a DEBUG trap that
+# skips the next command). Anything outside this grammar fails closed.
+_PROBE_GATE_AWK="$_PROBE_AWK_LIB"'
+BEGIN { na = split(mk, a1, "|"); for (i = 1; i <= na; i++) if (a1[i] != "") K[a1[i]] = "mkdir"
+        na = split(mt, a2, "|"); for (i = 1; i <= na; i++) if (a2[i] != "") K[a2[i]] = "mktemp"
+        WRAP = "__dhx_probe_parse__" }
+/^@@DHX-SRC / { NBLK++; BSRC[NBLK] = $2; NL[NBLK] = 0; next }
+{ NL[NBLK]++; T[NBLK, NL[NBLK]] = $0 }
+# lex(b) — per line of block b: HD (1 unquoted heredoc body, 2 quoted body, 3 terminator), CL (the
+# line starts in plain code), CB (it starts inside a subshell, $( ), backtick or <( )), IND, MK
+# (the line with quoted text as x). Quote and paren state carry across lines.
+function lex(b,   i, s, j, c, o, top, sq, k, pat, pre, ncs, ST, CS) {
+  top = 0; sq = 0; nhd = 0; ncs = 0
+  for (i = 1; i <= NL[b]; i++) {
+    s = T[b, i]; HD[b, i] = 0
+    if (nhd > 0) { if (heredoc_close(s)) HD[b, i] = 3; else HD[b, i] = hq[1] ? 2 : 1; CL[b, i] = 0; MK[b, i] = ""; continue }
+    CL[b, i] = !sq; CB[b, i] = 0
+    for (k = 1; k <= top; k++) {
+      if (ST[k] != "OTHER" && ST[k] != "SUB") CL[b, i] = 0
+      if (ST[k] != "OTHER" && ST[k] != "DQ") CB[b, i] = 1
+    }
+    IND[b, i] = match(s, /[^ ]/) ? RSTART - 1 : length(s)
+    pat = (CL[b, i] && ncs > 0 && IND[b, i] == CS[ncs] + 4)
+    if (CL[b, i] && ncs > 0 && IND[b, i] == CS[ncs] && s ~ /^ *esac/) ncs--
+    o = ""
+    for (j = 1; j <= length(s); j++) {
+      c = substr(s, j, 1)
+      if (sq) { if (c == "\047") { sq = 0; o = o c } else o = o "x"; continue }
+      if (top > 0 && ST[top] == "DQ") {
+        if (c == "\\") { o = o "xx"; j++; continue }
+        if (c == "\"") { top--; o = o c; continue }
+        if (c == "`") { ST[++top] = "BT"; o = o c; continue }
+        if (c == "$" && substr(s, j + 1, 1) == "(") {
+          if (substr(s, j + 2, 1) == "(") { ST[++top] = "OTHER"; ST[++top] = "OTHER"; o = o "$(("; j += 2; continue }
+          ST[++top] = "SPAN"; o = o "$("; j++; continue
+        }
+        o = o "x"; continue
+      }
+      if (c == "\\") { o = o substr(s, j, 2); j++; continue }
+      if (c == "\047") { sq = 1; o = o c; continue }
+      if (c == "\"") { ST[++top] = "DQ"; o = o c; continue }
+      if (c == "`") { if (top > 0 && ST[top] == "BT") top--; else ST[++top] = "BT"; o = o c; continue }
+      if (c == "$" && substr(s, j + 1, 1) == "(") {
+        if (substr(s, j + 2, 1) == "(") { ST[++top] = "OTHER"; ST[++top] = "OTHER"; o = o "$(("; j += 2; continue }
+        ST[++top] = "SPAN"; o = o "$("; j++; continue
+      }
+      if (c == "(" && !pat) {
+        pre = o; sub(/[ \t]+$/, "", pre)
+        if (o ~ /[<>]$/) ST[++top] = "PROC"
+        else if (pre ~ /^ *$/ || pre ~ /[;|&!{(]$/ || pre ~ /(^|[ ;])(then|do|else|elif|if|while|until|time|coproc)$/) {
+          if (substr(s, j + 1, 1) == "(") { ST[++top] = "OTHER"; ST[++top] = "OTHER"; o = o "(("; j++; continue }
+          ST[++top] = "SUB"
+        } else ST[++top] = "OTHER"
+        o = o c; continue
+      }
+      if (c == ")" && !pat) { if (top > 0) top--; o = o c; continue }
+      o = o c
+    }
+    MK[b, i] = o
+    if (CL[b, i] && o ~ /^ *case .* in $/) CS[++ncs] = IND[b, i]
+    if (CL[b, i]) heredoc_open(s)
+  }
+}
+function body(b, i,   t) { t = MK[b, i]; return substr(t, IND[b, i] + 1) }
+function plain(b, i) { return CL[b, i] && !HD[b, i] }
+function opener(b, i,   j) {
+  for (j = i - 1; j >= 1; j--) if (plain(b, j) && IND[b, j] == IND[b, i] && body(b, j) !~ /^(else|elif)([ ;]|$)/) return j
+  return 1
+}
+function closer(b, i,   j) {
+  for (j = i + 1; j <= NL[b]; j++) if (plain(b, j) && IND[b, j] == IND[b, i] && body(b, j) ~ /^(\}|fi|done|esac)/) return j
+  return NL[b]
+}
+# BR[b, i] — line i lies in a block that runs in a pipeline, in the background or as a coproc.
+function badranges(b,   i, t, u, o, c, j) {
+  for (i = 1; i <= NL[b]; i++) {
+    if (!plain(b, i)) continue
+    t = body(b, i)
+    if (t ~ /^(\}|fi|done|esac)/) {
+      u = t; sub(/^(\}|fi|done|esac)/, "", u); gsub(/\|\||&&|[0-9]*>&[0-9-]*|[0-9]*<&[0-9-]*|&>>?/, "", u)
+      if (u ~ /[|&]/) { o = opener(b, i); for (j = o; j <= i; j++) BR[b, j] = 1 }
+    }
+    if (t ~ /^coproc / || t ~ /(^|[^|])\|&? *(while|until|for|if|case|select|\{)( |$)/) {
+      c = closer(b, i); for (j = i; j <= c; j++) BR[b, j] = 1
+    }
+  }
+}
+# function ranges: FNS/FNE/FNN/FNB; encl(b, i) — the innermost function holding line i
+function fnranges(b,   i, j, name) {
+  for (i = 1; i <= NL[b]; i++) {
+    if (!plain(b, i) || MK[b, i] !~ /^ *function [^ ]+ \(\) $/) continue
+    name = MK[b, i]; sub(/^ *function /, "", name); sub(/ \(\) $/, "", name)
+    for (j = i + 1; j <= NL[b]; j++) if (plain(b, j) && IND[b, j] == IND[b, i] && body(b, j) ~ /^\}/) break
+    NF_++; FNS[NF_] = i; FNE[NF_] = j; FNN[NF_] = name; FNB[NF_] = b
+  }
+}
+function encl(b, i,   f, best, bs) {
+  best = ""; bs = 0
+  for (f = 1; f <= NF_; f++) if (FNB[f] == b && FNS[f] < i && i <= FNE[f] && FNS[f] > bs) { bs = FNS[f]; best = FNN[f] }
+  return best
+}
+# hasword(s, w) — w occurs in s as a whole word
+function hasword(s, w,   p, r, a, z) {
+  r = s
+  while ((p = index(r, w)) > 0) {
+    a = (p == 1) ? "" : substr(r, p - 1, 1); z = substr(r, p + length(w), 1)
+    if (a !~ /[A-Za-z0-9_:.-]/ && z !~ /[A-Za-z0-9_:.-]/) return 1
+    r = substr(r, p + length(w))
+  }
+  return 0
+}
+function gate(b, i, v,   P, x, e) {
+  P = sprintf("%" IND[b, i] "s", "")
+  x = P "[[ -n \"$" v "\" && -d \"$" v "\" ]] || "
+  if (T[b, i + 1] == x "exit 1;" || T[b, i + 1] == x "exit 1") return 1
+  if (T[b, i + 1] != x "{ ") return 0
+  e = T[b, i + 2]
+  if (substr(e, 1, length(P) + 10) != P "    echo \"") return 0
+  e = substr(e, length(P) + 11)
+  if (e !~ /^[^"`\\]*"( 1>&2)?;$/ || e ~ /\$\(/) return 0
+  return T[b, i + 3] == P "    exit 1" && (T[b, i + 4] == P "};" || T[b, i + 4] == P "}")
+}
+END {
+  for (b = 1; b <= NBLK; b++) { lex(b); badranges(b); fnranges(b) }
+  # every builder call in the file block, in the raw reader order, with its verdict
+  for (b = 1; b <= NBLK; b++) {
+    if (BSRC[b] != "file") continue
+    for (i = 1; i <= NL[b]; i++) {
+      if (HD[b, i] == 2 || HD[b, i] == 3) continue
+      code = T[b, i]; m = mask(code)
+      while (match(m, /\047x+\047/)) { code = substr(code, 1, RSTART) substr(code, RSTART + RLENGTH - 1); m = substr(m, 1, RSTART) substr(m, RSTART + RLENGTH - 1) }
+      ns = spans(code)
+      for (k = 1; k <= ns; k++) {
+        nc = cmdwords(SP[k])
+        for (c = 1; c <= nc; c++) {
+          f = CWD[c]; if (!(f in K)) continue
+          nk++; v = "-"; why = ""
+          if (K[f] == "mktemp") { print "SITE\t" nk "\t" f "\t-\tmktemp"; continue }
+          if (HD[b, i]) why = "inside a heredoc body"
+          else if (!CL[b, i]) why = "not on a statement line of its own"
+          else if (!match(MK[b, i], /^ *(local )?[A-Za-z_][A-Za-z0-9_]*="?\$\(/)) why = "not a whole X=$(fn …) statement"
+          else {
+            v = MK[b, i]; sub(/^ *(local )?/, "", v); sub(/=.*/, "", v); dq = (substr(MK[b, i], RLENGTH - 2, 1) == "\"")
+            off = RLENGTH - 2; endp = -1
+            for (q = 1; q <= ns; q++) if (SS[q] == off) endp = off + 2 + length(SP[q]) + 1
+            rest = (endp < 0) ? "x" : substr(code, endp + 1)
+            if (dq) { if (substr(rest, 1, 1) == "\"") rest = substr(rest, 2); else rest = "x" }
+            if (rest != "" && rest != ";") why = "the $( ) is not the whole statement — a use of $" v " after it on the line runs before any gate"
+            else if (CB[b, i]) why = "runs inside ( ), $( ), a backtick or <( ) — its exit would stop that, not the probe"
+            else if (BR[b, i]) why = "runs in a piped, backgrounded or coproc block — its exit would stop that, not the probe"
+            else if (!gate(b, i, v)) why = "the next statement is not the fixture gate [[ -n \"$" v "\" && -d \"$" v "\" ]] || { echo \"FAIL fixture setup: …\"; exit 1; }"
+          }
+          SL[b, i, f] = 1
+          if (why == "") { e = encl(b, i); if (e != "" && e != WRAP) G[e] = 1 }
+          print "SITE\t" nk "\t" f "\t" v "\t" (why == "" ? "ok" : why)
+        }
+      }
+    }
+  }
+  # a function holding a gated site must be called as a plain statement, transitively
+  do {
+    ch = 0
+    for (b = 1; b <= NBLK; b++) for (i = 1; i <= NL[b]; i++) {
+      if (!plain(b, i) || MK[b, i] ~ /^ *function [^ ]+ \(\) $/) continue
+      for (g in G) if (hasword(MK[b, i], g)) { e = encl(b, i); if (e != "" && e != WRAP && !(e in G)) { G[e] = 1; ch = 1 } }
+    }
+  } while (ch)
+  for (b = 1; b <= NBLK; b++) {
+    if (BSRC[b] != "file") continue
+    for (i = 1; i <= NL[b]; i++) {
+      if (HD[b, i]) continue
+      t = MK[b, i]; lt = t; sub(/^ +/, "", lt)
+      if (plain(b, i) && t ~ /^ *function exit \(\) $/) print "VIOL\tdefines a function named exit, so no gate in it can be trusted to stop: " lt
+      if (T[b, i] ~ /expand_aliases|extdebug/) print "VIOL\tsets expand_aliases or extdebug, which can make exit do something else: " lt
+      nc = cmdwords(t); for (c = 1; c <= nc; c++) if (CWD[c] == "enable") print "VIOL\truns enable, which can switch the exit builtin off: " lt
+      if (t ~ /^ *function [^ ]+ \(\) $/) continue
+      # `X=$(g …)` is itself a builder site, judged above (its own gate catches an exit in g); anywhere
+      # else g must run in the same process as the probe: not in ( ), $( ), backticks, a pipe, & or coproc
+      u = t; gsub(/\|\||&&|[0-9]*>&[0-9-]*|[0-9]*<&[0-9-]*|&>>?/, "", u)
+      for (g in G) {
+        if (!hasword(t, g) || (b, i, g) in SL) continue
+        if (!plain(b, i) || CB[b, i] || BR[b, i] || u ~ /[()`|&]/ || lt ~ /^coproc /)
+          print "VIOL\t" g " holds a gated fixture builder, so it must run in the probe'"'"'s own shell (not in ( ), $( ), backticks, a pipe, & or a coproc): " lt
+      }
+    }
+  }
+}'
+
 # _probe_canon <content> — the content as `declare -f` prints it (see above); rc 3 when bash
 # cannot parse it.
 _probe_canon() {
@@ -625,11 +843,14 @@ _probe_alloc_table() {
   printf '@@DHX-SRC file\n%s\n%s\n' "$t" "${2:-}" | awk "$_PROBE_FN_AWK"
 }
 
-# _builder_site_violations <content> <table> — prints "<lineno>: <line>  [<why>]" for every
-# `$(fn …)` call of an allocating function that fails the rule above.
+# _builder_site_violations <content> <table> <verdicts> — prints "<lineno>: <line>  [<why>]" for
+# every `$(fn …)` call of an allocating function that fails the rule above. <verdicts> is
+# _PROBE_GATE_AWK's output: the k-th SITE row judges the k-th call the raw reader lists, and a
+# row whose function or variable differs from the raw call's fails closed rather than lending
+# one call's verdict to another.
 _builder_site_violations() {
-  local table="$2" mk="" mt="" row no kind fn var canon raw i n line
-  local -a L
+  local table="$2" mk="" mt="" row no kind fn var canon raw i n line k=0 vf vv vw
+  local -a L VF VV VW
   while read -r row fn kind; do   # default IFS: no field is ever empty (var is - when absent)
     [ "$row" = FN ] || continue
     if [ "$kind" = mktemp ]; then mt+="${mt:+|}$fn"; else mk+="${mk:+|}$fn"; fi
@@ -638,8 +859,16 @@ _builder_site_violations() {
   mapfile -t L <<<"$1"
   n=${#L[@]}
   canon=$(awk -F'\t' '$1 == "CALLS" { print $2 }' <<<"$table")
+  while IFS= read -r row; do
+    case "$row" in
+      SITE$'\t'*) row=${row#SITE$'\t'}; i=${row%%$'\t'*}; row=${row#*$'\t'}
+                  VF[i]=${row%%$'\t'*}; row=${row#*$'\t'}; VV[i]=${row%%$'\t'*}; VW[i]=${row#*$'\t'} ;;
+      VIOL$'\t'*) printf '0: %s\n' "${row#VIOL$'\t'}" ;;
+    esac
+  done <<<"${3:-}"
   while read -r no kind fn var; do
     if [ "$no" = RAWCALLS ]; then raw=$kind; continue; fi
+    k=$((k + 1))
     line=${L[no - 1]}
     case "$kind" in
       mktemp) printf '%d: %s  [%s runs mktemp: inside $( ) no gate can stop the probe — use an out-var]\n' "$no" "$line" "$fn" ;;
@@ -648,8 +877,13 @@ _builder_site_violations() {
         [[ "$line" =~ $_MKDIR_MARKER_RE ]] && continue
         if [ "$var" = - ]; then
           printf '%d: %s  [%s creates a directory; capture it in a variable and gate it]\n' "$no" "$line" "$fn"
-        elif ! _alloc_gated "$((no - 1))" "$var" mkdir "" ""; then
-          printf '%d: %s  [%s creates a directory; nothing stops the probe if it failed]\n' "$no" "$line" "$fn"
+        else
+          vf=${VF[k]-} vv=${VV[k]-} vw=${VW[k]-}
+          if [ "$vf" != "$fn" ] || [ "$vv" != "$var" ]; then
+            printf '%d: %s  [bash'"'"'s reading of this call (%s) does not line up with the line reader'"'"'s (%s) — the check cannot place it]\n' "$no" "$line" "${vf:-none}=${vv:-none}" "$fn=$var"
+          elif [ "$vw" != ok ]; then
+            printf '%d: %s  [%s creates a directory; %s]\n' "$no" "$line" "$fn" "$vw"
+          fi
         fi ;;
     esac
   done < <(awk -v mk="$mk" -v mt="$mt" "$_PROBE_CALLS_AWK" <<<"$1")
@@ -667,7 +901,9 @@ $2
 Inside \$( ) the function runs in a subshell: an exit there stops only the subshell, and
 the probe carries on with whatever the substitution printed — nothing, or a path that was
 never created — so its next cd or git lands in the repo. For a function that creates
-directories, gate the result in the probe's own shell within 3 code lines:
+directories, gate the result in the probe's own shell with EXACTLY this line, next — nothing
+may use the variable before it, not even later on the same line, and neither line may sit
+inside ( ), a pipe, & or a coproc:
 
     d=\$(mkfixture a)
     [[ -n "\$d" && -d "\$d" ]] || { echo "FAIL fixture setup: mkfixture a"; exit 1; }
@@ -701,12 +937,19 @@ LINTMSG
 # _builder_file_violations <path> <content> <lib-canon> — the builder rule for one file;
 # a file bash cannot parse is itself a violation.
 _builder_file_violations() {
-  local table
-  if ! table=$(_probe_alloc_table "$2" "$3"); then
+  local canon table mk="" mt="" row fn kind
+  if ! canon=$(_probe_canon "$2"); then
     echo "0: bash cannot parse $1 (bash -n) — a probe that does not parse cannot be checked or run"
     return
   fi
-  _builder_site_violations "$2" "$table"
+  table=$(printf '@@DHX-SRC file\n%s\n%s\n' "$canon" "${3:-}" | awk "$_PROBE_FN_AWK")
+  while read -r row fn kind; do
+    [ "$row" = FN ] || continue
+    if [ "$kind" = mktemp ]; then mt+="${mt:+|}$fn"; else mk+="${mk:+|}$fn"; fi
+  done <<<"$table"
+  [ -z "$mk$mt" ] && return 0
+  _builder_site_violations "$2" "$table" \
+    "$(printf '@@DHX-SRC file\n%s\n%s\n' "$canon" "${3:-}" | awk -v mk="$mk" -v mt="$mt" "$_PROBE_GATE_AWK")"
 }
 
 lint_probe_mktemp_gates() {

@@ -343,6 +343,113 @@ cd "$X"'; }
 v05() { probe probe-a.sh 'TMP=$(mktemp -d) || { echo "FATAL: mktemp failed" >&2; exit 99; }'; git add tests/probes/probe-a.sh; }
 v06() { qp 'X=$(mkfx a)
 [[ -d "$X" ]] || { echo "FAIL" | tee /dev/stderr; exit 1; }'; }
+# Round 4 (2026-09-26): builder gates are judged on bash's canonical parse. A site must be a
+# whole X=$(fn …) statement running in the probe's own shell, followed by EXACTLY the canonical
+# gate; a function holding one must run in the probe's own process wherever it is called.
+w01() { qp 'X=$(mkfx a)
+if [[ ! -d "$X" ]]; then f() { :; exit 1; }; fi'; }
+w02() { qp 'X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { (:; exit 1); }'; }
+w03() { qp 'X=$(mkfx a)
+if [[ ! -d "$X" ]]; then (echo x; exit 1); fi'; }
+w04() { qp '(
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+)
+cd "$X"'; }
+w05() { qp '{
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+} | cat'; }
+w06() { qp 'if true; then
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+fi &'; }
+w07() { qp 'printf x | while read -r l; do
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+done'; }
+w08() { qp 'coproc {
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+}'; }
+w09() { qp 'setup() {
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+}
+( setup )
+cd "$X"'; }
+w10() { qp 'setup() {
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+}
+setup | cat'; }
+w11() { qp 'setup() {
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+}
+setup
+if setup; then :; fi
+setup || true'; }
+w12() { qp 'setup() (
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+)
+setup'; }
+w13() { qp 'X=$(mkfx a); cd "$X"
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; }
+w14() { qp 'X="$(mkfx a)"
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; }
+w15() { qp 'setup() {
+local X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+}
+setup'; }
+w16() { qp 'exit() { :; }
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; }
+w17() { qp 'shopt -s expand_aliases
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; }
+w18() { qp 'enable -n exit
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; }
+w19() { qp 'shopt -s extdebug
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; }
+w20() { qp 'X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: $(exit 0)"; exit 1; }'; }
+w21() { probe probe-a.sh 't=$(mktemp -d) || { (:; exit 1); }
+cd "$t"'; git add tests/probes/probe-a.sh; }
+w22() { probe probe-a.sh 't=$(mktemp -d)
+if [[ -z "$t" ]]; then f() { exit 1; }; fi
+cd "$t"'; git add tests/probes/probe-a.sh; }
+w23() { qp 'setup_y() {
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+printf "%s" "$X"
+}
+Y=$(setup_y)
+[[ -n "$Y" && -d "$Y" ]] || { echo "FAIL fixture setup: setup_y"; exit 1; }'; }
+w24() { qp '(
+:
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+:
+)
+cd "$X"'; }
+w25() { qp 'X=$(mkfx a) && cd "$X"
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; }
+w26() { probe probe-a.sh 't=$(mktemp -d)
+if [[ -z "$t" ]]; then (echo x; exit 1); fi
+cd "$t"'; git add tests/probes/probe-a.sh; }
+w27() { qp 'setup() (
+:
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+:
+)
+setup'; }
 # run_pwned <setup-fn> — echoes "<FAIL>|<PWNED file created yes/no>"
 run_pwned() {
   local setup_fn="$1" repo
@@ -450,7 +557,7 @@ expect "q01 [[ -n X || -d X ]] || exit behind a SKIP — a disjunction proves no
 expect "q02 a builder gate on -n alone (the path prints anyway) BLOCKS"      1 "$(run_case q02)"
 expect "q03 X=\$(helper) || exit — the helper's printf status — BLOCKS"     1 "$(run_case q03)"
 expect "q04 a use of X before its gate BLOCKS"                              1 "$(run_case q04)"
-expect "q05 a trap naming X before the gate passes"                         0 "$(run_case q05)"
+expect "q05 a trap between a builder site and its gate — for a builder only the canonical gate, NEXT, passes — BLOCKS" 1 "$(run_case q05)"
 expect "q06 a parenthesised test is not recognised — BLOCKS"                1 "$(run_case q06)"
 expect "q07 if [[ ! -d X && -n X ]]; then exit — a conjunction in form N — BLOCKS" 1 "$(run_case q07)"
 expect "q08 mktemp: [[ -n \"\$t\" ]] || exit 1 still passes (empty exactly on failure)" 0 "$(run_case q08)"
@@ -462,7 +569,7 @@ expect "r03 t=\$(mktemp -d) || true does not stop — BLOCKS"                   
 expect "r04 t=\$(mktemp -d) || return 1 does not stop the probe — BLOCKS"     1 "$(run_case r04)"
 expect "u01 || { echo \"exit 1\"; } — a quoted exit is text — BLOCKS"        1 "$(run_case u01)"
 expect "u02 if [[ ! -d X ]]; then :; else exit 1; fi — exit on the wrong branch — BLOCKS" 1 "$(run_case u02)"
-expect "u03 if [[ ! -d X ]]; then …; exit 1; else :; fi passes"              0 "$(run_case u03)"
+expect "u03 a builder gated by if [[ ! -d X ]]; then …; exit 1; fi — not the canonical gate — BLOCKS" 1 "$(run_case u03)"
 expect "u04 || { …; false && exit 1; } — a conditional exit — BLOCKS"        1 "$(run_case u04)"
 expect "u05 X=\$(cd \"\$T\" && mkfx a), ungated — a call after && — BLOCKS"    1 "$(run_case u05)"
 expect "u06 the same call gated passes"                                     0 "$(run_case u06)"
@@ -470,10 +577,37 @@ expect "u07 a trailing comment mentioning exit does not matter — passes"    0 
 expect "u08 || { echo \"FAIL; exit 1\"; } — a quoted ; exit — BLOCKS"        1 "$(run_case u08)"
 expect "u09 a multi-line if whose exit is in the else-branch BLOCKS"        1 "$(run_case u09)"
 expect "v01 [ -d \$X ] unquoted — with X empty it is [ -d ], TRUE — BLOCKS" 1 "$(run_case v01)"
-expect "v02 [ -d \"\$X\" ] || { …; exit 1; } passes"                          0 "$(run_case v02)"
+expect "v02 a builder gated by [ -d \"\$X\" ] — not the canonical gate — BLOCKS" 1 "$(run_case v02)"
 expect "v03 t=\$(mktemp -d) || { …; false && exit 1; } — rule (a) needs an exit that runs — BLOCKS" 1 "$(run_case v03)"
 expect "v04 [[ -d \"\${X:-/tmp}\" ]] — a defaulted operand proves nothing — BLOCKS" 1 "$(run_case v04)"
 expect "v05 || { echo … >&2; exit 99; } — a redirection is not a control operator — passes" 0 "$(run_case v05)"
 expect "v06 a pipe inside the stop group is not reasoned about — BLOCKS (fails closed)" 1 "$(run_case v06)"
+expect "w01 then f() { :; exit 1; } — the round-4 plant: a definition, not an exit — BLOCKS" 1 "$(run_case w01)"
+expect "w02 || { (:; exit 1); } — a subshell exit — BLOCKS" 1 "$(run_case w02)"
+expect "w03 then (echo x; exit 1) — a subshell exit — BLOCKS" 1 "$(run_case w03)"
+expect "w04 site + canonical gate inside a multi-line ( ) — BLOCKS" 1 "$(run_case w04)"
+expect "w05 site + gate in a { } block piped to cat — BLOCKS" 1 "$(run_case w05)"
+expect "w06 site + gate in an if block run with & — BLOCKS" 1 "$(run_case w06)"
+expect "w07 site + gate in a while loop on the right of a pipe — BLOCKS" 1 "$(run_case w07)"
+expect "w08 site + gate in a coproc — BLOCKS" 1 "$(run_case w08)"
+expect "w09 a function holding a gated site, called as ( setup ) — BLOCKS" 1 "$(run_case w09)"
+expect "w10 the same function called as setup | cat — BLOCKS" 1 "$(run_case w10)"
+expect "w11 the same function called plainly, as an if condition and in || — passes" 0 "$(run_case w11)"
+expect "w12 a function whose body is a ( ) subshell — BLOCKS" 1 "$(run_case w12)"
+expect "w13 X=\$(mkfx a); cd \"\$X\" — a use on the site line runs before the gate — BLOCKS" 1 "$(run_case w13)"
+expect "w14 X=\"\$(mkfx a)\" + the canonical gate passes" 0 "$(run_case w14)"
+expect "w15 local X=\$(mkfx a) + the gate, in a function called plainly, passes" 0 "$(run_case w15)"
+expect "w16 a function named exit — BLOCKS" 1 "$(run_case w16)"
+expect "w17 shopt -s expand_aliases — BLOCKS" 1 "$(run_case w17)"
+expect "w18 enable -n exit — BLOCKS" 1 "$(run_case w18)"
+expect "w19 shopt -s extdebug — BLOCKS" 1 "$(run_case w19)"
+expect "w20 a gate message holding \$( ) — BLOCKS" 1 "$(run_case w20)"
+expect "w21 mktemp: t=\$(mktemp -d) || { (:; exit 1); } — BLOCKS" 1 "$(run_case w21)"
+expect "w22 mktemp: if [[ -z t ]]; then f() { exit 1; }; fi — BLOCKS" 1 "$(run_case w22)"
+expect "w23 Y=\$(setup_y) where setup_y holds a gated site, itself gated — passes" 0 "$(run_case w23)"
+expect "w24 a site on a LATER line of a multi-line ( ) — BLOCKS" 1 "$(run_case w24)"
+expect "w25 X=\$(mkfx a) && cd \"\$X\" — the use runs before the gate — BLOCKS" 1 "$(run_case w25)"
+expect "w26 mktemp: then (echo x; exit 1) — a subshell exit — BLOCKS" 1 "$(run_case w26)"
+expect "w27 a site on a later line of a function whose body is ( ) — BLOCKS" 1 "$(run_case w27)"
 
 print_results

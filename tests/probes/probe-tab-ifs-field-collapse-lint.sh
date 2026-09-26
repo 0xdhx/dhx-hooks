@@ -224,58 +224,70 @@ gate_case() {  # label want_rc repo [stderr-substring]
   fi
 }
 
-R=$(mkrepo g-red); printf '#!/usr/bin/env bash\n%s\n' "$RED_LINE" > "$R/scripts/zz.sh"; git -C "$R" add -A
+R=$(mkrepo g-red)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+printf '#!/usr/bin/env bash\n%s\n' "$RED_LINE" > "$R/scripts/zz.sh"; git -C "$R" add -A
 gate_case "blocks a staged scripts/*.sh site (the measured gap)" 1 "$R" "scripts/zz.sh:2 assigns IFS"
 
-R=$(mkrepo g-suffixless); printf '#!/usr/bin/env bash\n%s\n' "$RED_LINE" > "$R/scripts/hooks/zz"; git -C "$R" add -A
+R=$(mkrepo g-suffixless)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+printf '#!/usr/bin/env bash\n%s\n' "$RED_LINE" > "$R/scripts/hooks/zz"; git -C "$R" add -A
 gate_case "blocks a staged suffix-less shebang file" 1 "$R" "scripts/hooks/zz:2"
 
-R=$(mkrepo g-inactive); mkdir -p "$R/tests/probes/.inactive"; printf '%s\n' "$RED_LINE" > "$R/tests/probes/.inactive/zz.sh"; git -C "$R" add -A
+R=$(mkrepo g-inactive)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+mkdir -p "$R/tests/probes/.inactive"; printf '%s\n' "$RED_LINE" > "$R/tests/probes/.inactive/zz.sh"; git -C "$R" add -A
 gate_case "skips a staged .inactive/ file (the header's Exclusions line)" 0 "$R"
 
-R=$(mkrepo g-revived); mkdir -p "$R/tests/probes/.inactive"; printf '%s\n' "$RED_LINE" > "$R/tests/probes/.inactive/zz.sh"
+R=$(mkrepo g-revived)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+mkdir -p "$R/tests/probes/.inactive"; printf '%s\n' "$RED_LINE" > "$R/tests/probes/.inactive/zz.sh"
 git -C "$R" add -A && git -C "$R" commit -q --no-verify -m "dormant spike"
 git -C "$R" mv tests/probes/.inactive/zz.sh tests/probes/zz.sh
 gate_case "a dormant file moved to a live path is scanned there and blocks" 1 "$R" "tests/probes/zz.sh:1"
 
-R=$(mkrepo g-rename-edit); seq 1 30 | sed 's/^/echo line /' > "$R/scripts/a.sh"
+R=$(mkrepo g-rename-edit)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+seq 1 30 | sed 's/^/echo line /' > "$R/scripts/a.sh"
 git -C "$R" add -A && git -C "$R" commit -q --no-verify -m "live file"
 git -C "$R" mv scripts/a.sh scripts/b.sh; printf '%s\n' "$RED_LINE" >> "$R/scripts/b.sh"; git -C "$R" add scripts/b.sh
 gate_case "a rename that also adds a violation (git status R) blocks" 1 "$R" "scripts/b.sh:31"
 
-R=$(mkrepo g-nonshell); printf 'notes\n%s\n' "$RED_LINE" > "$R/scripts/notes.txt"; git -C "$R" add -A
+R=$(mkrepo g-nonshell)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+printf 'notes\n%s\n' "$RED_LINE" > "$R/scripts/notes.txt"; git -C "$R" add -A
 gate_case "passes a staged non-shell file" 0 "$R"
 
-R=$(mkrepo g-clean); printf '#!/usr/bin/env bash\nmapfile -t -d $%s\\t%s F <<<"$row"\n' "$Q" "$Q" > "$R/scripts/zz.sh"; git -C "$R" add -A
+R=$(mkrepo g-clean)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+printf '#!/usr/bin/env bash\nmapfile -t -d $%s\\t%s F <<<"$row"\n' "$Q" "$Q" > "$R/scripts/zz.sh"; git -C "$R" add -A
 gate_case "passes a clean staged shell file" 0 "$R"
 
-R=$(mkrepo g-partial-clean); printf 'echo ok\n' > "$R/scripts/zz.sh"; git -C "$R" add -A
+R=$(mkrepo g-partial-clean)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+printf 'echo ok\n' > "$R/scripts/zz.sh"; git -C "$R" add -A
 printf '%s\n' "$RED_LINE" >> "$R/scripts/zz.sh"
 gate_case "judges the INDEX: a worktree-only violation passes" 0 "$R"
 
-R=$(mkrepo g-partial-red); printf '%s\n' "$RED_LINE" > "$R/scripts/zz.sh"; git -C "$R" add -A
+R=$(mkrepo g-partial-red)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+printf '%s\n' "$RED_LINE" > "$R/scripts/zz.sh"; git -C "$R" add -A
 printf 'echo ok\n' > "$R/scripts/zz.sh"
 gate_case "judges the INDEX: an index-only violation blocks" 1 "$R" "scripts/zz.sh:1"
 
-R=$(mkrepo g-allow-ok); printf '# touched\n' >> "$R/scripts/hooks/pre-commit.d/30-deletion-audit.sh"; git -C "$R" add -A
+R=$(mkrepo g-allow-ok)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+printf '# touched\n' >> "$R/scripts/hooks/pre-commit.d/30-deletion-audit.sh"; git -C "$R" add -A
 gate_case "passes a staged exempt file whose two sites are intact" 0 "$R"
 
-R=$(mkrepo g-allow-dup); printf '%s\n' "  while ${I}\$${Q}\\t${Q} read -r _sha _ct; do :; done" >> "$R/scripts/verify-hook-patterns.sh"; git -C "$R" add -A
+R=$(mkrepo g-allow-dup)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+printf '%s\n' "  while ${I}\$${Q}\\t${Q} read -r _sha _ct; do :; done" >> "$R/scripts/verify-hook-patterns.sh"; git -C "$R" add -A
 gate_case "blocks a second line behind a staged file's ALLOW anchor" 1 "$R" "matches 2 hits"
 
-R=$(mkrepo g-allow-gone); sed -i "s/^while ${I}\\\$'\\\\t' read -r added deleted path; do/while read -r added deleted path; do/" "$R/scripts/hooks/pre-commit.d/30-deletion-audit.sh"
+R=$(mkrepo g-allow-gone)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+sed -i "s/^while ${I}\\\$'\\\\t' read -r added deleted path; do/while read -r added deleted path; do/" "$R/scripts/hooks/pre-commit.d/30-deletion-audit.sh"
 git -C "$R" add -A
 gate_case "blocks a converted exempt site until its entry is dropped" 1 "$R" "read -r added deleted path is stale"
 
@@ -286,32 +298,38 @@ git -C "$R" add -A && git -C "$R" commit -q --no-verify -m "site converted, entr
 printf '# touched\n' >> "$R/scripts/lib/tab-ifs-scan.sh"; git -C "$R" add -A
 gate_case "scanner staged alone: every ALLOW entry is judged from the index" 1 "$R" "read -r added deleted path is stale"
 
-R=$(mkrepo g-missing); git -C "$R" rm -q --cached scripts/lib/tab-ifs-scan.sh
+R=$(mkrepo g-missing)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+git -C "$R" rm -q --cached scripts/lib/tab-ifs-scan.sh
 printf 'echo ok\n' > "$R/scripts/zz.sh"; git -C "$R" add scripts/zz.sh
 gate_case "fails CLOSED when the scanner is absent from the index" 1 "$R" "is not in the index"
 
 # The break goes MID-file (after `set -uo pipefail`) — bash parses as it runs, so garbage past the
 # scanner's last `exit` would never be reached; the gate's `bash -n` pre-parse is what catches both.
-R=$(mkrepo g-broken); sed -i '/^set -uo pipefail$/a if then' "$R/scripts/lib/tab-ifs-scan.sh"; git -C "$R" add -A
+R=$(mkrepo g-broken)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+sed -i '/^set -uo pipefail$/a if then' "$R/scripts/lib/tab-ifs-scan.sh"; git -C "$R" add -A
 gate_case "fails CLOSED on a staged scanner bash cannot parse (mid-file)" 1 "$R" "does not parse"
 
-R=$(mkrepo g-broken-tail); printf 'if then\n' >> "$R/scripts/lib/tab-ifs-scan.sh"; git -C "$R" add -A
+R=$(mkrepo g-broken-tail)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+printf 'if then\n' >> "$R/scripts/lib/tab-ifs-scan.sh"; git -C "$R" add -A
 gate_case "fails CLOSED on a parse error past the scanner's last exit" 1 "$R" "does not parse"
 
-R=$(mkrepo g-badpat); sed -i 's#^PAT=.*#PAT="(("#' "$R/scripts/lib/tab-ifs-scan.sh"; git -C "$R" add -A
+R=$(mkrepo g-badpat)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+sed -i 's#^PAT=.*#PAT="(("#' "$R/scripts/lib/tab-ifs-scan.sh"; git -C "$R" add -A
 gate_case "fails CLOSED on a staged scanner whose pattern grep rejects" 1 "$R" "exited 2"
 
-R=$(mkrepo g-worktree-broken); printf 'echo ok\n' > "$R/scripts/zz.sh"; git -C "$R" add scripts/zz.sh
+R=$(mkrepo g-worktree-broken)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+printf 'echo ok\n' > "$R/scripts/zz.sh"; git -C "$R" add scripts/zz.sh
 sed -i '/^set -uo pipefail$/a if then' "$R/scripts/lib/tab-ifs-scan.sh"
 gate_case "a broken WORKTREE scanner over an intact index copy still passes" 0 "$R"
 
-R=$(mkrepo g-noshell); git -C "$R" rm -q --cached scripts/lib/tab-ifs-scan.sh
+R=$(mkrepo g-noshell)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
+git -C "$R" rm -q --cached scripts/lib/tab-ifs-scan.sh
 printf 'notes\n' > "$R/scripts/notes.txt"; git -C "$R" add scripts/notes.txt
 gate_case "ignores a missing scanner when no shell file is staged" 0 "$R"
 

@@ -101,9 +101,15 @@ setup is gated".
   depth 0, or ran at depth ≥ 2. `probe-fixture-setup-gates.sh` guards the 12 hazard probes on every
   tier run.
 - **A helper that creates directories, called as `X=$(fn …)`, is gated in the probe's own shell**,
-  exactly like a mktemp assignment: `X=$(mkfixture a)` then
-  `[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfixture a"; exit 1; }` within 3 code
-  lines. Inside `$( )` a failed `mkdir` is invisible: a helper that prints its path anyway hands back
+  more strictly than a mktemp assignment: `X=$(mkfixture a)` on a line of its own, then EXACTLY
+  `[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfixture a"; exit 1; }` (or `|| exit 1`)
+  as the next statement. Nothing may use `$X` first, not even later on the site's own line
+  (`X=$(fn); cd "$X"` runs the `cd` before the gate). The lint reads bash's canonical parse, so the
+  site and its gate must run in the probe's own shell — not inside `( )`, a pipe, `&` or a coproc,
+  where the gate's `exit` would stop that instead — and a function holding one must run in the
+  probe's own process wherever it is called (`setup`, `if setup`, `X=$(setup)` gated in turn: yes;
+  `( setup )`, `setup | cat`: no). A file may not redefine `exit` (a function named exit,
+  `expand_aliases`, `enable`, `extdebug`). Inside `$( )` a failed `mkdir` is invisible: a helper that prints its path anyway hands back
   a directory that does not exist (the caller's `cd` fails and the probe carries on in the repo), and
   one that prints only on success hands back an empty string (`git -C ""` is the repo). A helper
   that returns something other than a directory path marks the call `# mkdir-gate: <why>`. The staged
