@@ -76,8 +76,10 @@ setup is gated".
   The lint cannot see this shape; `probe-fixture-setup-gates.sh` catches it at runtime.
 - **Prove the fixture has the shape the arm names**, not just that its directory exists: the link
   resolves where the arm says, the tool is absent from the PATH that claims to lack it, the file the
-  control needs is really there. Where a fixture cannot be made (root ignores `chmod 000`), record SKIP,
-  never PASS.
+  control needs is really there. A fixture that cannot be made is a `FAIL fixture setup` naming it —
+  never PASS, and not SKIP (a `chmod 000` that root ignores reds `probe-skill-pressure.js`; the
+  2026-09-25 close review refuted the SKIP form). SKIP is for a *tool* the probe can do without, such
+  as no usable bwrap, and the capability check must use the exact flags the run uses.
 
 `scripts/run-probes.sh` also refuses to start the tier when `mktemp -d` fails under `$TMPDIR` or under a
 literal `/tmp` template. That covers the tier as a whole; the per-probe gates cover a probe run by hand
