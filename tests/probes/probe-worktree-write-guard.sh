@@ -159,6 +159,9 @@ if ! [[ -n "$FIX" && -n "$TFIX" && -L "$TFIX/main-alias" && "$(stat -c %h -- "$T
   echo "FAIL fixture setup: FIX='$FIX' TFIX='$TFIX' — the scratch fixtures did not build, so the arms below would not test what they name"
   exit 1
 fi
+# Per-arm gate for a fixture an arm builds for itself: every such arm expects a deny, and a missing
+# symlinked state file or transcript is denied too, for a different reason (probe sweep 2026-09-25).
+_fx() { local tag=$1; shift; test "$@" || { echo "FAIL fixture setup $tag: test $*"; exit 1; }; }
 _p() { jq -nc --arg c "$WT" --arg f "$1" --arg s "${2-}" \
   'if $s == "" then {cwd:$c,tool_input:{file_path:$f}} else {session_id:$s,cwd:$c,tool_input:{file_path:$f}} end'; }
 run_env() { # $1 env assignment(s) as one string, then run's args
@@ -216,9 +219,11 @@ run_env "CLAUDE_CONFIG_DIR=$CFG" "[28] id only in fork-parent / intent fields �
   "$(_p "$CFG/jobs/f0f0f0f0/x.txt" "$SID")" deny
 jq -nc --arg s "$SID" '{sessionId:$s,resumeSessionId:$s}' > "$FIX/borrowed-state.json"
 ln -s "$FIX/borrowed-state.json" "$CFG/jobs/c0c0c0c0/state.json"
+_fx '[29]' -L "$CFG/jobs/c0c0c0c0/state.json" -a -s "$FIX/borrowed-state.json"
 run_env "CLAUDE_CONFIG_DIR=$CFG" "[29] symlinked state.json naming this session → BLOCK" \
   "$(_p "$CFG/jobs/c0c0c0c0/x.txt" "$SID")" deny
 _state "$FIX/outside" "$SID" "$SID"; rmdir "$CFG/jobs/d0d0d0d0"; ln -s "$FIX/outside" "$CFG/jobs/d0d0d0d0"
+_fx '[30]' -L "$CFG/jobs/d0d0d0d0" -a -s "$FIX/outside/state.json"
 run_env "CLAUDE_CONFIG_DIR=$CFG" "[30] job dir symlinked OUTSIDE <config>/jobs → BLOCK" \
   "$(_p "$CFG/jobs/d0d0d0d0/x.txt" "$SID")" deny
 _state "$CFG/jobs/e0e0e0e0" 'e0e0e0e0-0000-4000-8000-000000000000'
@@ -276,10 +281,12 @@ OWN_S='9e9e9e9e-0000-4000-8000-000000000000'
 run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[38] transcript_path names ANOTHER session's transcript → BLOCK" \
   "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$OWN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl")" deny
 cp "$TR" "$TFIX/$OWN_S.jsonl"; ln -s "$TFIX/$OWN_S.jsonl" "$FIX/shared-projects/-wt-slug/$OWN_S.jsonl"
+_fx '[39]' -L "$FIX/shared-projects/-wt-slug/$OWN_S.jsonl" -a -s "$TFIX/$OWN_S.jsonl"
 run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010" "[39] transcript symlinked in from outside <config>/projects → BLOCK" \
   "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$OWN_S" "$CFG/projects/-wt-slug/$OWN_S.jsonl")" deny
 mv "$CFG/jobs/30303030" "$FIX/j3"; mkdir -p "$CFG/jobs/30303030/tmp"; _state "$FIX/j3" "$LIN_L" "$LIN_L"
 ln -s "$FIX/j3/state.json" "$CFG/jobs/30303030/state.json"
+_fx '[40]' -L "$CFG/jobs/30303030/state.json" -a -s "$FIX/j3/state.json"
 run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/30303030" "[40] job dir's state.json is a symlink → BLOCK" \
   "$(_pl "$CFG/jobs/30303030/tmp/x.txt" "$LIN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl")" deny
 mkdir -p "$CFG/jobs/40404040/tmp"; printf '{"sessionId":"","resumeSessionId":""}' > "$CFG/jobs/40404040/state.json"
