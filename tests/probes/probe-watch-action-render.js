@@ -20,7 +20,7 @@
 //   4. FAIL-SILENT — absent / empty / non-JSON watchlist renders nothing + exits 0.
 //   5. NOT BARE IDS — each rendered item carries the copy-ready ack/snooze shortcuts.
 //   6. POLL STAMP SUFFIX — a parseable last_checked_at renders the ABSOLUTE
-//      "· polled YYYY-MM-DD HH:MMZ" (ms-precision ISO exercised — the producer's real
+//      "· polled YYYY-MM-DD HH:MM CDT|CST" in America/Chicago (ms-precision ISO exercised — the producer's real
 //      format, which needs the fractional-second strip before fromdateiso8601), never a
 //      relative "N ago"; " (overdue)" appends only past the item's cadence_hours (junk ->
 //      24) + 2 h; a missing or malformed last_checked_at renders the row BARE.
@@ -37,9 +37,15 @@
 //      that prepends `def now: $DHX_PROBE_NOW;` to each filter (jq 1.7 lets a program
 //      shadow a builtin); a negative control straddles the overdue edge and must CHANGE,
 //      proving the shim reaches the banner's `now` rather than passing vacuously.
+//  12. FIXED ZONE, DST-CORRECT LABEL (stamp convergence, 2026-09-26) — literal stamps at both
+//      2026-27 DST edges and a year boundary, as `TZ=America/Chicago date` prints them (jq 1.7's
+//      strflocaltime %Z labels September CST, so a label pin is the tooth), and byte-identical
+//      stdout under caller TZ=Asia/Tokyo / UTC / America/Los_Angeles: the zone is the hook's
+//      STAMP_ZONE, never the process TZ (HP-068). A control proves the caller TZ reaches children.
 //
 // Backs docs/decisions.md 2026-05-28 watch action-required banner-consumer row
-// + the 2026-09-04 Gap 7 / AC9 row + the 2026-09-25 DEC-4 absolute-stamp row.
+// + the 2026-09-04 Gap 7 / AC9 row + the 2026-09-25 DEC-4 absolute-stamp row
+// + the 2026-09-26 stamp-convergence row.
 // Hermetic: each spawn points DHX_WATCH_DIR at a throwaway mktemp dir holding only a
 // fixtured watchlist.json, and DHX_WATCH_HEALTH_CACHE at a nonexistent path — so the
 // banner reads ONLY the fixture (no live ~/repos/cross-repo/watch, no live health
@@ -183,7 +189,16 @@ for (const c of SILENT_CASES) {
 
 // ── (6) POLL STAMP SUFFIX — absolute last_checked_at, cadence-keyed overdue, D-13 fail-silent ──
 {
-  const stamp = (iso) => `${iso.slice(0, 10)} ${iso.slice(11, 16)}Z`;
+  // Expected stamp from Node's ICU, an oracle independent of the hook's jq arithmetic.
+  const chi = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+  });
+  const stamp = (iso) => {
+    const o = {};
+    for (const p of chi.formatToParts(new Date(iso))) o[p.type] = p.value;
+    return `${o.year}-${o.month}-${o.day} ${o.hour}:${o.minute} ${o.timeZoneName}`;
+  };
   const ago = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString();
   // 9h ago, ms-precision ISO (toISOString) — the producer's real format; proves the
   // fractional-second strip works (without it, fromdateiso8601 throws on every real
@@ -489,6 +504,35 @@ exec "$REAL" "\${out[@]}"
   } finally {
     fs.rmSync(bin, { recursive: true, force: true });
   }
+}
+
+// ── (12) FIXED ZONE, DST-CORRECT LABEL — America/Chicago from the hook, not the caller ──
+{
+  // Literals verified against `TZ=America/Chicago date '+%Y-%m-%d %H:%M %Z'` (2026-09-26).
+  const cases = [
+    ['2026-09-26T02:50:12.345Z', '2026-09-25 21:50 CDT'], // the jq %Z trap: strflocaltime says CST
+    ['2026-12-26T02:50:00.000Z', '2026-12-25 20:50 CST'],
+    ['2026-11-01T06:59:00.000Z', '2026-11-01 01:59 CDT'], // fall back: the repeated hour, first pass
+    ['2026-11-01T07:00:00.000Z', '2026-11-01 01:00 CST'], //            ... second pass
+    ['2027-03-14T07:59:00.000Z', '2027-03-14 01:59 CST'], // spring forward: last minute before the gap
+    ['2027-03-14T08:00:00.000Z', '2027-03-14 03:00 CDT'], //                 first minute after it
+    ['2027-01-01T03:00:00.000Z', '2026-12-31 21:00 CST'], // still the old year in Chicago
+  ];
+  const items = cases.map(([iso], i) => item({ id: `zone-${i}`, cadence_hours: 24, last_checked_at: iso }));
+  const base = runBanner(items);
+  for (const [iso, want] of cases) {
+    check(`(12) ${iso} renders "· polled ${want}"`, new RegExp(`· polled ${want}( \\(overdue\\))?\\n`).test(base.stdout),
+      `out=${j(base.stdout)}`);
+  }
+  for (const tz of ['Asia/Tokyo', 'UTC', 'America/Los_Angeles']) {
+    const r = runBanner(items, undefined, { TZ: tz });
+    check(`(12) caller TZ=${tz}: stdout byte-identical to the default run`,
+      r.status === 0 && base.status === 0 && r.stdout === base.stdout, `base=${j(base.stdout)} tz=${j(r.stdout)}`);
+  }
+  // Control: the caller TZ does reach a child, so the identity above is the hook pinning its zone.
+  const ctl = spawnSync('date', ['-d', '2026-09-26T02:50:12Z', '+%Z'], { env: { ...process.env, TZ: 'Asia/Tokyo' }, encoding: 'utf8' });
+  check('(12) control: a child given TZ=Asia/Tokyo renders JST (the env reaches it)', (ctl.stdout || '').trim() === 'JST',
+    `got=${j(ctl.stdout)}`);
 }
 
 console.log('');

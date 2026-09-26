@@ -45,7 +45,8 @@
 # dhx-watch-shared.cjs, byte-for-rule — the SAME value the checker stamps as a digest event's flat
 # `tag`, so an item reads identically in its inbox row and its digest line. Reading the legacy
 # single `.tag` alone rendered a BLANK tag for every tags[]-only item (#4936, 2026-09-25).
-# Row poll suffix (both inbox blocks): ` · polled YYYY-MM-DD HH:MMZ` plus ` (overdue)` past the item's
+# Row poll suffix (both inbox blocks): ` · polled YYYY-MM-DD HH:MM CDT` (America/Chicago, fixed in-hook; see
+# STAMP_ZONE) plus ` (overdue)` past the item's
 # cadence_hours + 2 h -- ABSOLUTE, never `N ago` (DEC-4, 2026-09-25): this stdout is prompt bytes, see the
 # ABSOLUTE, NEVER RELATIVE note at the first inbox row program.
 # Emitted lines (lead token · trigger):
@@ -399,6 +400,35 @@ fi
 # Residual window narrows from "closed but action_state not-yet-RECOMPUTED" to "closed but
 # not-yet-RECORDED" (one poll). `!=` is null-safe in jq -- an item that has never been
 # polled has no `last_seen_state`, and `null != "closed"` is true, so it still renders.
+#
+# Poll-stamp zone + renderer, shared by BOTH inbox row programs (stamp convergence, 2026-09-26):
+# `YYYY-MM-DD HH:MM <abbrev>` in America/Chicago, the operator's zone and format, hard-coded here as
+# dhx-duplicate-launch.sh's `_stamp` hard-codes it (operator ruling: zone fixed per hook, not read
+# from the /dhx:schedule store). The jq runs take TZ from THIS constant, never the caller's process
+# TZ, so every session renders the same bytes (HP-068). Two jq-1.7 traps shape the def:
+#   - strflocaltime("%Z") mislabels DST: 2026-09-26T02:50Z renders `21:50 CST`, hours right and
+#     label wrong (jq's broken-down time drops tm_isdst). So the abbreviation comes from the UTC
+#     offset, taken as localtime minus gmtime field by field. No mktime: jq's mktime is timegm
+#     today, and an upgrade making it zone-aware would silently zero the offset.
+#   - the CDT/CST map is valid ONLY for America/Chicago, so it is gated on the zone string. Any
+#     other zone, or missing tzdata (glibc resolves that to UTC), renders `UTC` / `UTC±H[:MM]`:
+#     honest, never a wrong abbreviation. Residual: Chicago's 1942-45 war time (CWT) would read
+#     CDT; poll stamps are producer-written, 2026 onward.
+# If the operator moves: STAMP_ZONE and the map here, `_stamp` in dhx-duplicate-launch.sh, and the
+# schedule store's config.timezone. probe-watch-action-render.js (12) pins the rendered stamps.
+STAMP_ZONE="America/Chicago"
+STAMP_DEF='def zone_stamp($zone): . as $e | ($e | localtime) as $l | ($e | gmtime) as $g
+  | ((if $l[0] == $g[0] then $l[7] - $g[7] elif $l[0] > $g[0] then 1 else -1 end) * 1440
+     + ($l[3] - $g[3]) * 60 + ($l[4] - $g[4])) as $off
+  | ($off | fabs) as $abs
+  | ($l | strftime("%Y-%m-%d %H:%M")) + " "
+    + (if $zone == "America/Chicago" and $off == -300 then "CDT"
+       elif $zone == "America/Chicago" and $off == -360 then "CST"
+       elif $off == 0 then "UTC"
+       else "UTC" + (if $off < 0 then "-" else "+" end) + ($abs / 60 | floor | tostring)
+         + (if $abs % 60 == 0 then "" else ":" + ($abs % 60 | tostring | if length == 1 then "0" + . else . end) end)
+       end);
+'
 ACTION_BLOCK=""
 if [ -f "$WATCHLIST" ]; then
   ACTION_COUNT=$(jq '[.items[]
@@ -421,7 +451,7 @@ if [ -f "$WATCHLIST" ]; then
     # ack/snooze shortcuts -- the driver subcommands `ack <id>` / `snooze <id> 8h`,
     # which users invoke via /dhx:watch -- never bare ids.
     #
-    # The `· polled 2026-09-25 23:00Z` suffix is POLL freshness (last_checked_at), NOT
+    # The `· polled 2026-09-25 18:00 CDT` suffix is POLL freshness (last_checked_at), NOT
     # action age -- it dates the row's labels/state so a poll-stale row self-discounts
     # instead of reading as a live demand. D-13 fail-silent: the same fractional-
     # second strip as the snooze gate above (producer stamps ms-precision ISO;
@@ -442,7 +472,7 @@ if [ -f "$WATCHLIST" ]; then
     # keeps a row self-discounting when the health cache is absent. Do NOT reintroduce `now`
     # into the rendered text anywhere else -- probe-watch-action-render.js (6) and
     # probe-session-start-byte-identity.sh assert byte-identical output a minute apart.
-    ACTION_ROWS=$(jq -r 'def primary_tag: (if (.tags | type) == "array" then .tags elif (.tag | type) == "string" and .tag != "" then [.tag] else [] end) | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")) | .[0] // "untagged";
+    ACTION_ROWS=$(TZ="$STAMP_ZONE" jq -r --arg zone "$STAMP_ZONE" "$STAMP_DEF"'def primary_tag: (if (.tags | type) == "array" then .tags elif (.tag | type) == "string" and .tag != "" then [.tag] else [] end) | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")) | .[0] // "untagged";
       .items[]
       | select(.status == "active"
           and .action_state == "awaiting_us"
@@ -457,7 +487,7 @@ if [ -f "$WATCHLIST" ]; then
         + " · " + .url
         + ((((.last_checked_at | sub("\\.[0-9]+";"") | fromdateiso8601)? // null) as $polled
             | if $polled == null then ""
-              else " · polled " + ($polled | strftime("%Y-%m-%d %H:%MZ"))
+              else " · polled " + ((($polled | zone_stamp($zone))? // ($polled | strftime("%Y-%m-%d %H:%M UTC"))))
                 + ((if (.cadence_hours | type) == "number" and .cadence_hours >= 1
                     then (.cadence_hours | floor) else 24 end) as $cad
                   | if (now - $polled) > (($cad + 2) * 3600) then " (overdue)" else "" end)
@@ -527,7 +557,7 @@ if [ -f "$WATCHLIST" ]; then
     # the argument. The line runs ~119 chars against a 76-char content width and will wrap; that is
     # this surface\'s existing condition, not a regression introduced here (every item row above
     # already renders 92-109), and the probe\'s NOT-BARE-IDS contract wants the shortcut present.
-    PR_READY_ROWS=$(jq -r 'def primary_tag: (if (.tags | type) == "array" then .tags elif (.tag | type) == "string" and .tag != "" then [.tag] else [] end) | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")) | .[0] // "untagged";
+    PR_READY_ROWS=$(TZ="$STAMP_ZONE" jq -r --arg zone "$STAMP_ZONE" "$STAMP_DEF"'def primary_tag: (if (.tags | type) == "array" then .tags elif (.tag | type) == "string" and .tag != "" then [.tag] else [] end) | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")) | .[0] // "untagged";
       .items[]
       | select(.status == "active"
           and .pr_eligible == true
@@ -542,7 +572,7 @@ if [ -f "$WATCHLIST" ]; then
         + " · " + .url
         + ((((.last_checked_at | sub("\\.[0-9]+";"") | fromdateiso8601)? // null) as $polled
             | if $polled == null then ""
-              else " · polled " + ($polled | strftime("%Y-%m-%d %H:%MZ"))
+              else " · polled " + ((($polled | zone_stamp($zone))? // ($polled | strftime("%Y-%m-%d %H:%M UTC"))))
                 + ((if (.cadence_hours | type) == "number" and .cadence_hours >= 1
                     then (.cadence_hours | floor) else 24 end) as $cad
                   | if (now - $polled) > (($cad + 2) * 3600) then " (overdue)" else "" end)
