@@ -20,6 +20,10 @@
 #   V-CLASS   `classify` labels rows main / subagent / unknown / ambiguous from fixture transcripts —
 #             including a boundary timestamped after post's truncated second, and a row with no
 #             transcript_path via the projects-root fallback — and never writes the log.
+#   V-CLASS-MOVE  a transcript moved by EnterWorktree / ExitWorktree (payload path absent, or a
+#             bridge-session stub) is found in its sibling project dir; one boundary seen in two
+#             copies, or one file reached twice through a symlinked root, is not ambiguous; two
+#             uuid-less boundaries in the same second and side stay ambiguous.
 #   V-TRIM    the log is cut to 200 records once it passes 400.
 #   V-EXIT    a half-saved script under the registered `2>/dev/null || true` wrapper exits 0 —
 #             an exit 2 from a PreCompact hook would BLOCK the compaction.
@@ -145,6 +149,42 @@ chk "V-CLASS two boundaries in window → ambiguous" "$(cls E)" "ambiguous"
 chk "V-CLASS row without transcript_path → projects-root fallback" "$(cls F)" "main"
 chk "V-CLASS torn row skipped, the rest printed" "$(printf '%s\n' "$COUT" | grep -c .)" "6"
 chk "V-CLASS never writes the log" "$(sha256sum < "$SBX/class/log.jsonl")" "$SUM0"
+
+# --- V-CLASS-MOVE: EnterWorktree / ExitWorktree move a transcript (and its subagents/) to the new
+# cwd's project dir; the payload's transcript_path keeps the launch-time dir, now absent or a
+# one-row bridge-session stub. classify searches every same-named copy, reads each file once by
+# realpath, and merges boundary rows only by uuid — a uuid-less row is never merged. ---
+export DHX_COMPACT_INSTR_STATE_DIR="$SBX/mv" DHX_COMPACT_PROJECTS_DIR="$SBX/mvproj"
+MV="$SBX/mvproj"
+mkdir -p "$SBX/mv" "$MV/prim" "$MV/lane/S2/subagents" "$MV/other" || { echo "FAIL fixture setup: V-CLASS-MOVE dirs"; exit 1; }
+ln -s "$MV" "$SBX/alias" || { echo "FAIL fixture setup: V-CLASS-MOVE alias"; exit 1; }
+bndu() { printf '{"type":"system","subtype":"compact_boundary","uuid":"%s","timestamp":"%s","isSidechain":%s}\n' "$3" "$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%S).600Z" "$2"; }
+bnd "$T0" false > "$MV/lane/S2.jsonl"                                   # G: moved, $tp absent
+bnd $((T0+100)) true > "$MV/lane/S2/subagents/agent-y.jsonl"            # H: moved subagents/
+printf '{"type":"bridge-session","sessionId":"S3"}\n' > "$MV/prim/S3.jsonl"   # I: stub at $tp
+bnd $((T0+200)) false > "$MV/lane/S3.jsonl"
+bndu $((T0+300)) false U4 > "$MV/prim/S4.jsonl"; cp "$MV/prim/S4.jsonl" "$MV/lane/S4.jsonl"   # J: one uuid, two copies
+bnd $((T0+400)) false > "$MV/prim/S5.jsonl"; bnd $((T0+400)) false > "$MV/lane/S5.jsonl"      # K: uuid-less, two copies
+bnd $((T0+500)) false > "$MV/other/X.jsonl"; bnd $((T0+500)) false > "$MV/other/Y.jsonl"      # L: uuid-less, no-path fallback
+bnd $((T0+600)) false > "$MV/lane/S7.jsonl"                             # N: $tp through a symlinked root
+for f in "$MV/lane/S2.jsonl" "$MV/prim/S3.jsonl" "$MV/prim/S4.jsonl" "$MV/prim/S5.jsonl" "$MV/other/X.jsonl" "$MV/lane/S7.jsonl"; do
+  [ -s "$f" ] || { echo "FAIL fixture setup: V-CLASS-MOVE $f"; exit 1; }
+done
+mrow() { printf '{"ts":%s,"trigger":"manual","sentinel":true,"has_summary":true,"optout":false,"session_id":"%s","transcript_path":"%s","id":"%s"}\n' "$1" "$2" "$3" "$4"; }
+{ mrow $((T0+1)) S2 "$MV/prim/S2.jsonl" G; mrow $((T0+101)) S2 "$MV/prim/S2.jsonl" H
+  mrow $((T0+201)) S3 "$MV/prim/S3.jsonl" I; mrow $((T0+301)) S4 "$MV/prim/S4.jsonl" J
+  mrow $((T0+401)) S5 "$MV/prim/S5.jsonl" K
+  printf '{"ts":%s,"trigger":"manual","sentinel":true,"has_summary":true,"id":"L"}\n' $((T0+501))
+  mrow $((T0+601)) S7 "$SBX/alias/lane/S7.jsonl" N; } > "$SBX/mv/log.jsonl"
+MOUT=$(bash "$SCRIPT" classify)
+mcls() { printf '%s\n' "$MOUT" | jq -r --arg i "$1" 'select(.id == $i) | .class'; }
+chk "V-CLASS-MOVE transcript moved, \$tp absent → found in sibling dir" "$(mcls G)" "main"
+chk "V-CLASS-MOVE subagents/ moved with it → subagent" "$(mcls H)" "subagent"
+chk "V-CLASS-MOVE \$tp a bridge-session stub → real copy found" "$(mcls I)" "main"
+chk "V-CLASS-MOVE one uuid in two copies → main, not ambiguous" "$(mcls J)" "main"
+chk "V-CLASS-MOVE two uuid-less boundaries, same second+side → stay ambiguous" "$(mcls K)" "ambiguous"
+chk "V-CLASS-MOVE no-path fallback, two uuid-less boundaries → stay ambiguous" "$(mcls L)" "ambiguous"
+chk "V-CLASS-MOVE \$tp via a symlinked root, same file globbed → read once" "$(mcls N)" "main"
 unset DHX_COMPACT_PROJECTS_DIR
 
 # --- V-TRIM ---

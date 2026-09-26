@@ -127,15 +127,27 @@ case "$mode" in
       tp=$(printf '%s' "$row" | jq -r '.transcript_path // ""' 2>/dev/null) || tp=""
       files=()
       if [ -n "$tp" ]; then
-        files=("$tp" "${tp%.jsonl}"/subagents/*.jsonl)
+        # $tp names the LAUNCH-time project dir. EnterWorktree / ExitWorktree move a transcript and
+        # its subagents/ to the new cwd's project dir, leaving $tp absent or a one-row
+        # bridge-session stub (e8b77140 read unknown; 27 names sit in two dirs, measured
+        # 2026-09-26). So search every same-named copy under the projects root as well.
+        for c in "$tp" "$PROJ"/*/"$(basename -- "$tp")"; do
+          files+=("$c" "${c%.jsonl}"/subagents/*.jsonl)
+        done
       else
         mapfile -d '' files < <(find -H "$PROJ" -name '*.jsonl' -newermt "@$((ts - 60))" -print0 2>/dev/null)
       fi
-      sides=$(for f in "${files[@]}"; do [ -r "$f" ] && grep -hF '"compact_boundary"' -- "$f" 2>/dev/null; done |
+      # Each file once (by realpath: $tp is usually one of the same-named copies), then each
+      # boundary once by uuid. A row WITHOUT a uuid is never merged: two distinct uuid-less
+      # boundaries can share a second and a side, and must stay ambiguous.
+      sides=$(for f in "${files[@]}"; do [ -r "$f" ] && readlink -f -- "$f"; done | sort -u |
+        while IFS= read -r f; do grep -hF '"compact_boundary"' -- "$f" 2>/dev/null; done |
         jq -R -r --argjson lo "$((ts - 15))" --argjson hi "$((ts + 3))" '
           fromjson? | select(type == "object" and (.timestamp | type) == "string") | . as $r
           | ($r.timestamp | sub("\\.[0-9]+"; "") | fromdateiso8601) as $t
-          | select($t >= $lo and $t <= $hi) | ($r.isSidechain // false)' 2>/dev/null)
+          | select($t >= $lo and $t <= $hi)
+          | [($r.uuid // "line:\(input_line_number)"), ($r.isSidechain // false)] | @tsv' 2>/dev/null |
+        sort -u | cut -f2)
       n=$(printf '%s' "$sides" | grep -c . 2>/dev/null)
       case "${n:-0}" in
         0) class=unknown ;;
