@@ -24,8 +24,9 @@
 #          row is still written (the live observer's negative leg asserts that miss), but it is
 #          an uninstructed compaction, not a delivery failure. The identity fields are CONTEXT,
 #          not a join key: subagent hook payloads carry the PARENT's session_id/transcript_path
-#          (HP-003 isolation table), and `keys` records what the payload actually offers so the
-#          first logged subagent compaction settles whether PostCompact carries agent identity.
+#          (HP-003 isolation table). Measured for PostCompact itself 2026-09-26 (CC 2.1.283): a
+#          subagent row carries no agent_id and the parent's ids, so only a transcript join tells
+#          it from a main-session row. `keys` stays to catch CC adding agent identity later.
 #   check  session-start.sh dispatcher child. If the last CHECK_N records NOT marked optout all
 #          lack the sentinel, prints ONE warning line (session context), once per newest failing
 #          record. Opted-out rows are skipped: they cannot say whether the ENABLED instruction
