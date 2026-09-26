@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-watch-digest.sh — Phase 6.1 (REQ-CROSS-06) SessionStart surfacer.
-# Patterns: HP-009, HP-015
+# Patterns: HP-009, HP-015, HP-068
 # Reads pointer.txt + scans digest.jsonl + emits unsurfaced events to stdout.
 # Atomic-rewrites pointer.txt to the digest's highest entry_id (forward after a surface;
 # BACK to the tail when a corrupt/hand-edited pointer sits ahead of every id, 2026-09-19).
@@ -45,6 +45,9 @@
 # dhx-watch-shared.cjs, byte-for-rule — the SAME value the checker stamps as a digest event's flat
 # `tag`, so an item reads identically in its inbox row and its digest line. Reading the legacy
 # single `.tag` alone rendered a BLANK tag for every tags[]-only item (#4936, 2026-09-25).
+# Row poll suffix (both inbox blocks): ` · polled YYYY-MM-DD HH:MMZ` plus ` (overdue)` past the item's
+# cadence_hours + 2 h -- ABSOLUTE, never `N ago` (DEC-4, 2026-09-25): this stdout is prompt bytes, see the
+# ABSOLUTE, NEVER RELATIVE note at the first inbox row program.
 # Emitted lines (lead token · trigger):
 #   [!] watch checker stale · …    timer_stale verdict   (health cache)
 #   [!] watch polls degraded · …   polls_degraded verdict (health cache)
@@ -418,13 +421,27 @@ if [ -f "$WATCHLIST" ]; then
     # ack/snooze shortcuts -- the driver subcommands `ack <id>` / `snooze <id> 8h`,
     # which users invoke via /dhx:watch -- never bare ids.
     #
-    # The `· polled Xh ago` suffix is POLL freshness (last_checked_at), NOT action
-    # age -- it dates the row's labels/state so a poll-stale row self-discounts
+    # The `· polled 2026-09-25 23:00Z` suffix is POLL freshness (last_checked_at), NOT
+    # action age -- it dates the row's labels/state so a poll-stale row self-discounts
     # instead of reading as a live demand. D-13 fail-silent: the same fractional-
     # second strip as the snooze gate above (producer stamps ms-precision ISO;
     # jq-1.7 fromdateiso8601 throws on it), whole pipe wrapped in (..)? // null so
     # a missing/malformed/non-string last_checked_at renders the row bare, never
     # throws. Display-only (D-05) -- read from disk, no recompute, no poll.
+    #
+    # ABSOLUTE, NEVER RELATIVE (DEC-4, 2026-09-25): this text is prompt bytes -- it lands in
+    # the first request, and a relative age (`polled 31m ago`) changed every minute, so no two
+    # identical-prompt `claude -p` runs a minute apart sent the same bytes and each re-created
+    # the ~22k cached tail after it. The stamp moves only when THIS row is re-polled (per its
+    # effective cadence, 2-336 h -- the checker polls due items, not all items hourly). The one
+    # clock comparison left is ` (overdue)`: age > the item's OWN cadence_hours (normalizeCadence
+    # rule: finite number >= 1 -> floor, else 24) + 2 h grace. That is an upper bound on the
+    # checker's effective cadence (its hot / PR-eligible overlays only tighten, via Math.min), so
+    # it never fires on a healthy row; it flips once per outage, not per minute. Poller death is
+    # ALSO the health lines' job (timer_stale / polls_degraded / failing_items above); this flag
+    # keeps a row self-discounting when the health cache is absent. Do NOT reintroduce `now`
+    # into the rendered text anywhere else -- probe-watch-action-render.js (6) and
+    # probe-session-start-byte-identity.sh assert byte-identical output a minute apart.
     ACTION_ROWS=$(jq -r 'def primary_tag: (if (.tags | type) == "array" then .tags elif (.tag | type) == "string" and .tag != "" then [.tag] else [] end) | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")) | .[0] // "untagged";
       .items[]
       | select(.status == "active"
@@ -440,9 +457,10 @@ if [ -f "$WATCHLIST" ]; then
         + " · " + .url
         + ((((.last_checked_at | sub("\\.[0-9]+";"") | fromdateiso8601)? // null) as $polled
             | if $polled == null then ""
-              else (((now - $polled) | if . < 0 then 0 else . end) as $s
-                | if $s < 3600 then " · polled \($s / 60 | floor)m ago"
-                  else " · polled \($s / 3600 | floor)h ago" end)
+              else " · polled " + ($polled | strftime("%Y-%m-%d %H:%MZ"))
+                + ((if (.cadence_hours | type) == "number" and .cadence_hours >= 1
+                    then (.cadence_hours | floor) else 24 end) as $cad
+                  | if (now - $polled) > (($cad + 2) * 3600) then " (overdue)" else "" end)
               end))
         + ((.origin_report.path? // null) as $o
             | if ($o | type) == "string" and $o != "" then "\n      ↳ from " + $o else "" end)
@@ -524,9 +542,10 @@ if [ -f "$WATCHLIST" ]; then
         + " · " + .url
         + ((((.last_checked_at | sub("\\.[0-9]+";"") | fromdateiso8601)? // null) as $polled
             | if $polled == null then ""
-              else (((now - $polled) | if . < 0 then 0 else . end) as $s
-                | if $s < 3600 then " · polled \($s / 60 | floor)m ago"
-                  else " · polled \($s / 3600 | floor)h ago" end)
+              else " · polled " + ($polled | strftime("%Y-%m-%d %H:%MZ"))
+                + ((if (.cadence_hours | type) == "number" and .cadence_hours >= 1
+                    then (.cadence_hours | floor) else 24 end) as $cad
+                  | if (now - $polled) > (($cad + 2) * 3600) then " (overdue)" else "" end)
               end))
         + ((.origin_report.path? // null) as $o
             | if ($o | type) == "string" and $o != "" then "\n      ↳ from " + $o else "" end)

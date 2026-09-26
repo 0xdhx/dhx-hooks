@@ -19,10 +19,11 @@
 //      is a renderer; the gate-confirm guard lives in the driver/skill, not here).
 //   4. FAIL-SILENT — absent / empty / non-JSON watchlist renders nothing + exits 0.
 //   5. NOT BARE IDS — each rendered item carries the copy-ready ack/snooze shortcuts.
-//   6. POLL-AGE SUFFIX — a parseable last_checked_at renders "· polled Xh ago" /
-//      "Xm ago" (ms-precision ISO exercised — the producer's real format, which
-//      needs the fractional-second strip before fromdateiso8601); a missing or
-//      malformed last_checked_at renders the row BARE (fail-silent, never throws).
+//   6. POLL STAMP SUFFIX — a parseable last_checked_at renders the ABSOLUTE
+//      "· polled YYYY-MM-DD HH:MMZ" (ms-precision ISO exercised — the producer's real
+//      format, which needs the fractional-second strip before fromdateiso8601), never a
+//      relative "N ago"; " (overdue)" appends only past the item's cadence_hours (junk ->
+//      24) + 2 h; a missing or malformed last_checked_at renders the row BARE.
 //   7. UPSTREAM-STATE EXCLUSION (Gap 7 / AC9) — WR-04's upstream twin. An item whose
 //      last_seen_state is "closed" or "merged" HIDES even while its stored action_state
 //      still reads awaiting_us; "open" and a never-polled item (field absent) RENDER.
@@ -30,9 +31,15 @@
 //      recomputes to `resolved` on that item's next due poll -- so without this clause a
 //      closed-upstream item demands action for up to cadence_hours (24h). Both selects
 //      (count + rows) carry the clause, asserted together so divergence is caught.
+//  11. BYTE-IDENTITY A MINUTE APART (DEC-4) — the banner is prompt bytes, so the same
+//      watchlist must render the same stdout when the CLOCK advances 60 s (fresh, mid-
+//      cadence and overdue rows, both inbox blocks). The clock is moved by a PATH-shim `jq`
+//      that prepends `def now: $DHX_PROBE_NOW;` to each filter (jq 1.7 lets a program
+//      shadow a builtin); a negative control straddles the overdue edge and must CHANGE,
+//      proving the shim reaches the banner's `now` rather than passing vacuously.
 //
 // Backs docs/decisions.md 2026-05-28 watch action-required banner-consumer row
-// + the 2026-09-04 Gap 7 / AC9 row.
+// + the 2026-09-04 Gap 7 / AC9 row + the 2026-09-25 DEC-4 absolute-stamp row.
 // Hermetic: each spawn points DHX_WATCH_DIR at a throwaway mktemp dir holding only a
 // fixtured watchlist.json, and DHX_WATCH_HEALTH_CACHE at a nonexistent path — so the
 // banner reads ONLY the fixture (no live ~/repos/cross-repo/watch, no live health
@@ -55,7 +62,7 @@ const EXPIRED = () => new Date(Date.now() - 8 * 3600 * 1000).toISOString(); // s
 
 // Run the banner against a watchlist.json holding `items` (or, if `raw` is a string,
 // that literal file content — for the non-JSON / empty cases). Returns {stdout, status}.
-function runBanner(items, raw) {
+function runBanner(items, raw, extraEnv) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dhx-watch-action-probe-'));
   try {
     const content = raw !== undefined ? raw : j({ schema_version: 1, items });
@@ -66,6 +73,7 @@ function runBanner(items, raw) {
         ...process.env,
         DHX_WATCH_DIR: tmp,
         DHX_WATCH_HEALTH_CACHE: path.join(tmp, 'no-health-cache.json'), // guaranteed absent
+        ...(extraEnv || {}),
       },
       encoding: 'utf8',
       timeout: 5000,
@@ -173,21 +181,42 @@ for (const c of SILENT_CASES) {
     r.stdout.includes('https://github.com/o/r/issues/1'), `out=${j(r.stdout)}`);
 }
 
-// ── (6) POLL-AGE SUFFIX — last_checked_at freshness age, D-13 fail-silent ──
+// ── (6) POLL STAMP SUFFIX — absolute last_checked_at, cadence-keyed overdue, D-13 fail-silent ──
 {
+  const stamp = (iso) => `${iso.slice(0, 10)} ${iso.slice(11, 16)}Z`;
+  const ago = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString();
   // 9h ago, ms-precision ISO (toISOString) — the producer's real format; proves the
   // fractional-second strip works (without it, fromdateiso8601 throws on every real
   // timestamp and the suffix never renders).
-  const nineH = new Date(Date.now() - 9 * 3600 * 1000).toISOString();
+  const nineH = ago(9);
   const rH = runBanner([item({ id: 'age-hours', last_checked_at: nineH })]);
-  check('(6) renders hour-granularity poll age (ms-precision ISO parsed)',
-    rH.stdout.includes('· polled 9h ago'), `out=${j(rH.stdout)}`);
+  check('(6) renders the absolute poll stamp (ms-precision ISO parsed)',
+    rH.stdout.includes(`· polled ${stamp(nineH)}\n`), `out=${j(rH.stdout)}`);
+  check('(6) renders no relative age text (" ago") on an inbox row',
+    rH.status === 0 && !/polled [^\n]* ago/.test(rH.stdout), `out=${j(rH.stdout)}`);
 
-  // 12m ago → minute granularity below the 1h threshold.
-  const twelveM = new Date(Date.now() - 12 * 60 * 1000).toISOString();
-  const rM = runBanner([item({ id: 'age-minutes', last_checked_at: twelveM })]);
-  check('(6) renders minute-granularity poll age under 1h',
-    rM.stdout.includes('· polled 12m ago'), `out=${j(rM.stdout)}`);
+  // Overdue edge: the item's own cadence_hours (default 24) + 2 h grace.
+  const r25 = runBanner([item({ id: 'age-25h', cadence_hours: 24, last_checked_at: ago(25) })]);
+  check('(6) 25h on a 24h cadence → within grace, no "(overdue)"',
+    r25.stdout.includes('· polled ') && !r25.stdout.includes('(overdue)'), `out=${j(r25.stdout)}`);
+  const t27 = ago(27);
+  const r27 = runBanner([item({ id: 'age-27h', cadence_hours: 24, last_checked_at: t27 })]);
+  check('(6) 27h on a 24h cadence → "· polled <stamp> (overdue)"',
+    r27.stdout.includes(`· polled ${stamp(t27)} (overdue)\n`), `out=${j(r27.stdout)}`);
+  const r168 = runBanner([item({ id: 'age-27h-weekly', cadence_hours: 168, last_checked_at: t27 })]);
+  check('(6) 27h on a 168h cadence → no "(overdue)" (the item\'s own cadence governs)',
+    r168.stdout.includes('· polled ') && !r168.stdout.includes('(overdue)'), `out=${j(r168.stdout)}`);
+  const rJunk = runBanner([item({ id: 'age-27h-junk', cadence_hours: 'x', last_checked_at: t27 }),
+                           item({ id: 'age-27h-absent', last_checked_at: t27 })]);
+  check('(6) junk / absent cadence_hours fall back to 24 (normalizeCadence rule) → both overdue',
+    (rJunk.stdout.match(/\(overdue\)/g) || []).length === 2, `out=${j(rJunk.stdout)}`);
+  const rSkew = runBanner([item({ id: 'age-future', last_checked_at: ago(-0.2) })]);
+  check('(6) a future stamp (clock skew) renders its stamp, never "(overdue)"',
+    rSkew.stdout.includes('· polled ') && !rSkew.stdout.includes('(overdue)'), `out=${j(rSkew.stdout)}`);
+  const rPr = runBanner([item({ id: 'age-pr', pr_eligible: true, cadence_hours: 24, last_checked_at: t27 })]);
+  check('(6) the PR-ready block renders the same stamp + overdue suffix',
+    rPr.stdout.includes('Ready for your PR (1)') && rPr.stdout.includes(`· polled ${stamp(t27)} (overdue)\n`),
+    `out=${j(rPr.stdout)}`);
 
   // Missing field → row renders bare, no suffix (fail-silent leg).
   const rNone = runBanner([item({ id: 'age-absent' })]);
@@ -413,6 +442,53 @@ const prItem = (over) => item(Object.assign({ url: `https://github.com/o/r/issue
   check('(10) no row renders a blank tag slot', !/\n     · /.test(r.stdout), `out=${j(r.stdout)}`);
   check('(10) both blocks still count every row (5 + 5)',
     r.stdout.includes('Action required (5)') && r.stdout.includes('Ready for your PR (5)'), `out=${j(r.stdout)}`);
+}
+
+// ── (11) BYTE-IDENTITY A MINUTE APART (DEC-4) — this stdout is prompt bytes ──
+{
+  const realJq = spawnSync('bash', ['-c', 'command -v jq'], { encoding: 'utf8' }).stdout.trim();
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'dhx-watch-clock-shim-'));
+  try {
+    // Prepend `def now: <DHX_PROBE_NOW>;` to the first non-option argument (the filter).
+    fs.writeFileSync(path.join(bin, 'jq'), `#!/usr/bin/env bash
+REAL=${JSON.stringify(realJq)}
+[ -n "\${DHX_PROBE_NOW:-}" ] || exec "$REAL" "$@"
+out=(); done=0
+while [ $# -gt 0 ]; do
+  if [ $done = 1 ]; then out+=("$1"); shift; continue; fi
+  case "$1" in
+    --arg|--argjson|--slurpfile|--rawfile) out+=("$1" "$2" "$3"); shift 3 ;;
+    -*) out+=("$1"); shift ;;
+    *) out+=("def now: \${DHX_PROBE_NOW}; $1"); done=1; shift ;;
+  esac
+done
+exec "$REAL" "\${out[@]}"
+`, { mode: 0o755 });
+    const T0 = Math.floor(Date.now() / 1000);
+    const at = (secs) => new Date((T0 - secs) * 1000 + 123).toISOString();
+    const clock = (t) => ({ PATH: `${bin}:${process.env.PATH}`, DHX_PROBE_NOW: String(t) });
+    const pair = (items) => [runBanner(items, undefined, clock(T0)), runBanner(items, undefined, clock(T0 + 60))];
+    const cases = [
+      { name: 'fresh (30m → 31m)', secs: 30 * 60, overdue: false },
+      { name: 'mid-cadence (3h10m → 3h11m)', secs: 190 * 60, overdue: false },
+      { name: 'overdue (30h → 30h01m)', secs: 30 * 3600, overdue: true },
+    ];
+    for (const c of cases) {
+      const items = [item({ id: 'bi-act', cadence_hours: 24, last_checked_at: at(c.secs) }),
+                     item({ id: 'bi-pr', pr_eligible: true, cadence_hours: 24, last_checked_at: at(c.secs) })];
+      const [a, b] = pair(items);
+      check(`(11) ${c.name}: both inbox blocks render, stdout byte-identical a minute apart`,
+        a.status === 0 && a.stdout.includes('bi-act') && a.stdout.includes('Ready for your PR (1)')
+          && a.stdout.includes('(overdue)') === c.overdue && a.stdout === b.stdout,
+        `a=${j(a.stdout)} b=${j(b.stdout)}`);
+    }
+    // Negative control: 30 s short of the overdue edge (26 h) at T0, 30 s past it at T0+60.
+    const [e1, e2] = pair([item({ id: 'bi-edge', cadence_hours: 24, last_checked_at: at(26 * 3600 - 30) })]);
+    check('(11) negative control: crossing the overdue edge DOES change stdout (the clock shim reaches `now`)',
+      !e1.stdout.includes('(overdue)') && e2.stdout.includes('(overdue)'), `t0=${j(e1.stdout)} t60=${j(e2.stdout)}`);
+  } finally {
+    fs.rmSync(bin, { recursive: true, force: true });
+  }
 }
 
 console.log('');
