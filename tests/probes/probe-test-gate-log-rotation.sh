@@ -133,7 +133,7 @@ if [ "$seed_bytes" -le "$MAX_BYTES" ]; then
   exit 1
 fi
 
-rc_big=$(fire_hook "$PROJ_BIG")
+rc_big=$(fire_hook "$PROJ_BIG")   # mkdir-gate: prints the hook exit code, not a path; its mkdir is PROJ/tmp under the gated $TMP
 
 # [1] LIVENESS — prove the hook ran before judging what it produced. A dead
 # harness (or an early abort) appends nothing, and every assertion below would
@@ -205,7 +205,7 @@ if [ "$small_seed_lines" -le "$KEEP_LINES" ]; then
   exit 1
 fi
 
-rc_small=$(fire_hook "$PROJ_SMALL")
+rc_small=$(fire_hook "$PROJ_SMALL")   # mkdir-gate: prints the hook exit code, not a path; its mkdir is PROJ/tmp under the gated $TMP
 
 if ! grep -q 'session=probe' "$LOG_SMALL"; then
   echo "FAIL [7] PROBE ERROR: hook wrote no entry to the control log (exit $rc_small) — cell did not run"
@@ -229,7 +229,7 @@ echo "--- no opt-in ---"
 
 PROJ_NONE="$TMP/none"
 mkdir -p "$PROJ_NONE"
-rc_none=$(fire_hook "$PROJ_NONE")
+rc_none=$(fire_hook "$PROJ_NONE")   # mkdir-gate: prints the hook exit code, not a path; its mkdir is PROJ/tmp under the gated $TMP
 
 chk "[9] no .claude/hooks/logs/ — hook still exits 0 (fail-open contract)" "$rc_none" "0"
 chk "[10] no .claude/hooks/logs/ — hook created no log file" \

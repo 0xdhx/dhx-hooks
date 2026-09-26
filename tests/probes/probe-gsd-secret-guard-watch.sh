@@ -64,24 +64,24 @@ _fire() { # $1 cache root, $2 settings file, $3 guard path, $4 baseline
 OK_SET=$(_settings "Read|Grep|Bash")
 
 # --- [1] healthy -> silent ---
-C1="$TMP/c1"; mkdir -p "$C1"
+C1="$TMP/c1"; mkdir -p "$C1" || { echo "FAIL fixture setup: could not create $C1"; exit 1; }
 _assert "[1] present + registered + covers Bash + sha matches -> silent" "" \
   "$(_fire "$C1" "$OK_SET" "$GUARD" "$BASE")"
 
 # --- [2] absent ---
-C2="$TMP/c2"; mkdir -p "$C2"
+C2="$TMP/c2"; mkdir -p "$C2" || { echo "FAIL fixture setup: could not create $C2"; exit 1; }
 OUT=$(_fire "$C2" "$OK_SET" "$TMP/not-there.js" "$BASE")
 _assert "[2] guard file gone -> speaks ABSENT" "yes" \
   "$(grep -q 'ABSENT:' <<<"$OUT" && echo yes || echo no)"
 
 # --- [3] present but not registered ---
-C3="$TMP/c3"; mkdir -p "$C3"; NOREG=$(_settings "")
+C3="$TMP/c3"; mkdir -p "$C3" || { echo "FAIL fixture setup: could not create $C3"; exit 1; }; NOREG=$(_settings "")
 OUT=$(_fire "$C3" "$NOREG" "$GUARD" "$BASE")
 _assert "[3] file present, no PreToolUse entry names it -> speaks UNREGISTERED" "yes" \
   "$(grep -q 'UNREGISTERED:' <<<"$OUT" && echo yes || echo no)"
 
 # --- [4]-[5] THE QUIET CASE: matcher narrowed, everything else green ---
-C4="$TMP/c4"; mkdir -p "$C4"; NARROW=$(_settings "Read")
+C4="$TMP/c4"; mkdir -p "$C4" || { echo "FAIL fixture setup: could not create $C4"; exit 1; }; NARROW=$(_settings "Read")
 OUT=$(_fire "$C4" "$NARROW" "$GUARD" "$BASE")
 _assert "[4] matcher narrowed to Read -> speaks BASH UNCOVERED" "yes" \
   "$(grep -q 'BASH UNCOVERED:' <<<"$OUT" && echo yes || echo no)"
@@ -89,18 +89,18 @@ _assert "[5] ...and does NOT mis-report it as absent or unregistered" "no" \
   "$( { grep -q 'ABSENT:' <<<"$OUT" || grep -q 'UNREGISTERED:' <<<"$OUT"; } && echo yes || echo no)"
 
 # --- [6] sha drift ---
-C6="$TMP/c6"; mkdir -p "$C6"; OTHER="$TMP/other-guard.js"; echo 'console.log("different");' > "$OTHER"
+C6="$TMP/c6"; mkdir -p "$C6" || { echo "FAIL fixture setup: could not create $C6"; exit 1; }; OTHER="$TMP/other-guard.js"; echo 'console.log("different");' > "$OTHER"
 OUT=$(_fire "$C6" "$OK_SET" "$OTHER" "$BASE")
 _assert "[6] bytes changed under us -> speaks SHA CHANGED" "yes" \
   "$(grep -q 'SHA CHANGED:' <<<"$OUT" && echo yes || echo no)"
 
 # --- [7] matcher "*" counts as covering Bash ---
-C7="$TMP/c7"; mkdir -p "$C7"; STAR=$(_settings "*")
+C7="$TMP/c7"; mkdir -p "$C7" || { echo "FAIL fixture setup: could not create $C7"; exit 1; }; STAR=$(_settings "*")
 _assert "[7] matcher '*' covers every tool -> silent" "" \
   "$(_fire "$C7" "$STAR" "$GUARD" "$BASE")"
 
 # --- [8]-[10] once per NEW STATE ---
-C8="$TMP/c8"; mkdir -p "$C8"
+C8="$TMP/c8"; mkdir -p "$C8" || { echo "FAIL fixture setup: could not create $C8"; exit 1; }
 FIRST=$(_fire "$C8" "$NOREG" "$GUARD" "$BASE")
 SECOND=$(_fire "$C8" "$NOREG" "$GUARD" "$BASE")
 _assert "[8] a steady bad state speaks once" "yes" \
@@ -113,16 +113,16 @@ FOURTH=$(_fire "$C8" "$NOREG" "$GUARD" "$BASE")
 _assert "[11] returning to an ALREADY-SEEN state stays silent" "" "$FOURTH"
 
 # --- [12] guards ---
-C12="$TMP/c12"; mkdir -p "$C12"
+C12="$TMP/c12"; mkdir -p "$C12" || { echo "FAIL fixture setup: could not create $C12"; exit 1; }
 _assert "[12] DHX_SKIP_GSD_GUARD_WATCH=1 -> silent" "" \
   "$(echo '{}' | DHX_SKIP_GSD_GUARD_WATCH=1 DHX_HOOKS_CACHE_DIR="$C12" DHX_GSD_GUARD_SETTINGS="$NOREG" \
        DHX_GSD_GUARD_PATH="$TMP/not-there.js" DHX_GSD_GUARD_BASELINE="$BASE" bash "$HOOK" 2>&1)"
-C13="$TMP/c13"; mkdir -p "$C13"
+C13="$TMP/c13"; mkdir -p "$C13" || { echo "FAIL fixture setup: could not create $C13"; exit 1; }
 _assert "[13] no baseline file -> silent (nothing to compare against)" "" \
   "$(_fire "$C13" "$NOREG" "$TMP/not-there.js" "$TMP/no-baseline.json")"
 
 # --- [14] the message states the consequence, not just the state ---
-C14="$TMP/c14"; mkdir -p "$C14"
+C14="$TMP/c14"; mkdir -p "$C14" || { echo "FAIL fixture setup: could not create $C14"; exit 1; }
 OUT=$(_fire "$C14" "$NARROW" "$GUARD" "$BASE")
 _assert "[14] message names the Bash-path consequence and the sha-proves-bytes limit" "yes" \
   "$(grep -qi 'unguarded' <<<"$OUT" && grep -qi 'proves bytes' <<<"$OUT" && echo yes || echo no)"
@@ -140,14 +140,14 @@ _settings_node() { # $1 absolute node path (embedded as the RUNNER'S ARGUMENT, n
   echo "$f"
 }
 REAL_NODE="$(command -v node 2>/dev/null || true)"
-C19="$TMP/c19"; mkdir -p "$C19"
+C19="$TMP/c19"; mkdir -p "$C19" || { echo "FAIL fixture setup: could not create $C19"; exit 1; }
 OUT=$(_fire "$C19" "$(_settings_node /nonexistent/versions/node/v9.9.9/bin/node)" "$GUARD" "$BASE")
 _assert "[19] pinned interpreter not executable -> speaks INTERPRETER GONE" "yes" \
   "$(grep -q 'INTERPRETER GONE:' <<<"$OUT" && echo yes || echo no)"
 _assert "[20] ...found in the RUNNER'S ARGUMENT, not just a leading token" "yes" \
   "$(grep -q '/nonexistent/versions/node/v9.9.9/bin/node' <<<"$OUT" && echo yes || echo no)"
 if [[ -n "$REAL_NODE" ]]; then
-  C21="$TMP/c21"; mkdir -p "$C21"
+  C21="$TMP/c21"; mkdir -p "$C21" || { echo "FAIL fixture setup: could not create $C21"; exit 1; }
   # NON-VACUITY: an interpreter that DOES exist must be silent. Without this arm, [19] would
   # pass just as well against a check that flagged every path it found, or found none at all.
   _assert "[21] NON-VACUITY: an interpreter that exists -> silent" "" \
@@ -155,7 +155,7 @@ if [[ -n "$REAL_NODE" ]]; then
 else
   echo "SKIP [21] no node on PATH"
 fi
-C22="$TMP/c22"; mkdir -p "$C22"
+C22="$TMP/c22"; mkdir -p "$C22" || { echo "FAIL fixture setup: could not create $C22"; exit 1; }
 OUT=$(_fire "$C22" "$(_settings_node /nonexistent/versions/node/v9.9.9/bin/node)" "$GUARD" "$BASE")
 _assert "[22] a missing interpreter alone does not mis-report the guard as absent" "no" \
   "$(grep -q 'ABSENT:' <<<"$OUT" && echo yes || echo no)"

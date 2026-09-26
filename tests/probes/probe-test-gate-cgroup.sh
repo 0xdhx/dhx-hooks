@@ -238,6 +238,7 @@ fi
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s1)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 rm -rf "$PROJ/.pytest_cache"
 stub_pytest "$PROJ" 0 ""
 set_source_flag "s1"
@@ -260,6 +261,7 @@ assert_log_contains "$PROJ" "Tests passed" "[1] log records pass"
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s2)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 5 ""
 set_source_flag "s2"
 run_hook "$PROJ" "s2"
@@ -272,6 +274,7 @@ assert_log_contains "$PROJ" "No tests collected (pytest exit 5)" "[2] log record
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s3)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 0 "============== no tests ran in 0.01s =============="
 set_source_flag "s3"
 run_hook "$PROJ" "s3"
@@ -284,6 +287,7 @@ assert_argv_contains "$PROJ" "--last-failed" "[3] runner argv carries --last-fai
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s4)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 1 "FAILED tests/test_x.py::test_foo - AssertionError"
 set_source_flag "s4"
 run_hook "$PROJ" "s4"
@@ -309,6 +313,7 @@ assert_log_contains "$PROJ" "Last-failed tests still failing (exit 1)" "[4] log 
 if [ "$HOST_HAS_CGROUP" -eq 1 ]; then
   clear_state
   PROJ=$(setup_project s5)
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
   cat > "$PROJ/.venv/bin/python" <<EOF
 #!/usr/bin/env bash
 printf '%q ' "\$0" "\$@" >> "$PROJ/.runner-argv.log"
@@ -341,6 +346,7 @@ fi
 if [ "$HOST_HAS_CGROUP" -eq 1 ]; then
   clear_state
   PROJ=$(setup_project s6)
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
   cat > "$PROJ/.venv/bin/python" <<EOF
 #!/usr/bin/env bash
 printf '%q ' "\$0" "\$@" >> "$PROJ/.runner-argv.log"
@@ -365,6 +371,7 @@ fi
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s7)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 0 ""
 touch "$PROJ/.claude/skip-test-gate"
 set_source_flag "s7"
@@ -379,6 +386,7 @@ assert_log_contains "$PROJ" "skip-test-gate sentinel present" "[7] log records s
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s8)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 0 ""
 echo '{"enabled": false}' > "$PROJ/.claude/test-gate.json"
 set_source_flag "s8"
@@ -394,6 +402,7 @@ assert_log_contains "$PROJ" ".enabled=false" "[8] log records enabled=false bran
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s9)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 0 "no tests ran"
 echo '{"target": "tests/test unit"}' > "$PROJ/.claude/test-gate.json"
 set_source_flag "s9"
@@ -415,6 +424,7 @@ fi
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s10)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 0 ""
 set_source_flag "s10"
 run_hook "$PROJ" "s10" false "DHX_SKIP_TEST_GATE=1"
@@ -430,9 +440,11 @@ assert_log_contains "$PROJ" "DHX_SKIP_TEST_GATE=1" "[10] log records env opt-out
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s11)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 0 "no tests ran"
 set_source_flag "s11"
 SHIM_PATH=$(build_path_without_systemd_run)
+[[ -n "$SHIM_PATH" && -d "$SHIM_PATH" ]] || { echo "FAIL fixture setup: build_path_without_systemd_run did not create a directory for SHIM_PATH"; exit 1; }
 run_hook "$PROJ" "s11" false "PATH=$SHIM_PATH"
 assert_exit 0 "[11] no systemd-run on PATH → exit 0"
 # Runner argv recorded by the stub starts with the python path (no cgroup
@@ -456,9 +468,11 @@ fi
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s12)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 0 "no tests ran"
 set_source_flag "s12"
 INACTIVE_BIN=$(build_path_with_inactive_user_systemd)
+[[ -n "$INACTIVE_BIN" && -d "$INACTIVE_BIN" ]] || { echo "FAIL fixture setup: build_path_with_inactive_user_systemd did not create a directory for INACTIVE_BIN"; exit 1; }
 run_hook "$PROJ" "s12" false "PATH=$INACTIVE_BIN:$PATH"
 assert_exit 0 "[12] inactive user-systemd → exit 0"
 LOG_LINE=$(grep "Running:" "$PROJ/.claude/hooks/logs/test-gate.log" | tail -n 1)
@@ -479,6 +493,7 @@ fi
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s13)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 # Build a body >64 KiB followed by the marker on the last line.
 LONG_BODY=$(python3 -c '
 n = 70 * 1024  # ~70 KiB of filler
@@ -500,6 +515,7 @@ assert_log_contains "$PROJ" "No previously-failed tests" "[13] here-string detec
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s14a)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 0 ""
 set_source_flag "s14a"
 run_hook "$PROJ" "s14a" true   # stop_hook_active=true
@@ -509,6 +525,7 @@ assert_log_contains "$PROJ" "stop_hook_active=true" "[14a] log records primary-g
 
 clear_state
 PROJ=$(setup_project s14b)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 1 "FAILED"
 set_source_flag "s14b"
 # First fire: counter increments to 1, source flag triggers runner, runner
@@ -547,18 +564,21 @@ EOF
   }
 
   clear_state; PROJ=$(setup_project s15); _mk_fast_runner "$PROJ"
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
   printf '%s' '{"memory_max":"999G"}' > "$PROJ/.claude/test-gate.json"
   set_source_flag "s15"; run_hook "$PROJ" "s15" false
   assert_log_contains "$PROJ" "exceeds ceiling → clamped to 12G" \
     "[15] repo config over ceiling → clamped (a repo may lower, never raise)"
 
   clear_state; PROJ=$(setup_project s16); _mk_fast_runner "$PROJ"
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
   printf '%s' '{"memory_max":"99999999999G"}' > "$PROJ/.claude/test-gate.json"
   set_source_flag "s16"; run_hook "$PROJ" "s16" false
   assert_log_contains "$PROJ" "exceeds ceiling → clamped to 12G" \
     "[16] signed-64 overflow value → clamped, not honored"
 
   clear_state; PROJ=$(setup_project s17); _mk_fast_runner "$PROJ"
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
   printf '%s' '{"memory_max":"bogus"}' > "$PROJ/.claude/test-gate.json"
   set_source_flag "s17"; run_hook "$PROJ" "s17" false
   assert_log_contains "$PROJ" "malformed" \
@@ -569,6 +589,7 @@ EOF
   # that incident with the sign flipped. 8G was statforge's shipped value through
   # 2026-08-14 (now 12G); it stays a below-ceiling in-range check.
   clear_state; PROJ=$(setup_project s18); _mk_fast_runner "$PROJ"
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
   printf '%s' '{"memory_max":"8G"}' > "$PROJ/.claude/test-gate.json"
   set_source_flag "s18"; run_hook "$PROJ" "s18" false
   assert_log_not_contains "$PROJ" "clamped" \
@@ -593,6 +614,7 @@ EOF
   # through dhx-cgroup-cap.sh — a factory bypass. Accepting both shapes would have
   # kept the empty-prefix guard while admitting exactly that.
   clear_state; PROJ=$(setup_project s19)
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
   cat > "$PROJ/.venv/bin/python" <<EOF
 #!/usr/bin/env bash
 case "\$*" in *"--version"*) echo "pytest 0.0.0 (probe stub)"; exit 0 ;; esac
@@ -612,6 +634,7 @@ EOF
   # Same observable for a percentage spec — the other systemd form the first cut of
   # DHX-7c silently refused.
   clear_state; PROJ=$(setup_project s19b)
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
   cat > "$PROJ/.venv/bin/python" <<EOF
 #!/usr/bin/env bash
 case "\$*" in *"--version"*) echo "pytest 0.0.0 (probe stub)"; exit 0 ;; esac
@@ -650,6 +673,7 @@ EOF
   # config-sourced value — jq's `//` substitutes the TRUSTED env into it, so keying
   # presence on has()/non-null clamped a trusted 16G down to 8G.
   clear_state; PROJ=$(setup_project s20); _mk_fast_runner "$PROJ"
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
   printf '%s' '{"memory_max":false}' > "$PROJ/.claude/test-gate.json"
   set_source_flag "s20"; run_hook "$PROJ" "s20" false "DHX_TEST_GATE_MEM=16G"
   assert_log_not_contains "$PROJ" "clamped" \

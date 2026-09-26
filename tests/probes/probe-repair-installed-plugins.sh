@@ -172,10 +172,12 @@ echo "=== repair-installed-plugins.sh — repair-action probe (SC2 empirical anc
 
 # ---- 1. BADJSON: invalid JSON → v2 seed + .bak + WARN ----
 cfg=$(make_case "badjson" '{ not json }')
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 run_helper "$cfg" >/dev/null
 assert_v2_seed_written "BADJSON: repair wrote valid v2 dhx-only seed + .bak" "$cfg"
 # WARN assertion (D-08).
 cfg2=$(make_case "badjson-warn" '{ also not json {{{')
+[[ -n "$cfg2" && -d "$cfg2" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg2"; exit 1; }
 badjson_stderr=$(run_helper_capture_stderr "$cfg2")
 if grep -qF "WARN: BADJSON recovery" <<< "$badjson_stderr"; then
   pass "BADJSON: WARN substring present on stderr (D-08)"
@@ -186,22 +188,26 @@ fi
 # ---- 2. UNINSTALLED: valid JSON, dhx absent, fake-other present → dhx inserted, other preserved ----
 UNINST_JSON='{"version":2,"plugins":{"other@mp":[{"scope":"user","installPath":"/other","version":"1.0","installedAt":"2026-01-01T00:00:00.000Z","lastUpdated":"2026-01-01T00:00:00.000Z"}]}}'
 cfg=$(make_case "uninstalled" "$UNINST_JSON")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 run_helper "$cfg" >/dev/null
 assert_dhx_inserted_others_preserved "UNINSTALLED: dhx inserted, other@mp preserved" "$cfg" "other@mp"
 
 # ---- 3. HEALTHY: valid v2 file with dhx entry → idempotent no-op ----
 HEALTHY_JSON='{"version":2,"plugins":{"dhx@dhx-local":[{"scope":"user","installPath":"/fake/path","version":"0.1.3","installedAt":"2026-04-24T00:00:00.000Z","lastUpdated":"2026-04-24T00:00:00.000Z"}]}}'
 cfg=$(make_case "healthy" "$HEALTHY_JSON")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 before=$(cat "$cfg/plugins/installed_plugins.json")
 rc=$(run_helper "$cfg")
 assert_idempotent "HEALTHY: repair is idempotent no-op" "$cfg" "$before" "$rc"
 
 # ---- 4. post-repair HP-025 token clears (BADJSON repaired → both checks pass) ----
 cfg=$(make_case "hp025-badjson" '{ broken')
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 run_helper "$cfg" >/dev/null
 assert_hp025_clears "HP-025: BADJSON repaired → taxonomy clean" "$cfg"
 # UNINSTALLED repaired → both checks pass.
 cfg=$(make_case "hp025-uninstalled" "$UNINST_JSON")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 run_helper "$cfg" >/dev/null
 assert_hp025_clears "HP-025: UNINSTALLED repaired → taxonomy clean" "$cfg"
 
@@ -212,6 +218,7 @@ assert_hp025_clears "HP-025: UNINSTALLED repaired → taxonomy clean" "$cfg"
 # and assert the original sha256 is UNCHANGED post-run — proves there is no rm-after-mv data loss.
 echo "EXPECT: D-16 build-validation-failure-preserves-original"
 cfg=$(make_case "d16-validate" "$UNINST_JSON")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home=$(dirname "$cfg")
 ip="$cfg/plugins/installed_plugins.json"
 ORIG_HASH=$(sha256sum "$ip" | awk '{print $1}')
@@ -298,6 +305,7 @@ fi
 # This is NOT the LLM-orchestrated SKILL.md execution and is not labeled as such.
 echo "EXPECT: dispatch-seam-shape-smoke"
 cfg=$(make_case "dispatch-smoke" '{ corrupt')
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home=$(dirname "$cfg")
 STATE=BADJSON
 dispatch_rc=1
@@ -319,6 +327,7 @@ fi
 # Exercises the previously-unused NONE fixture in make_case.
 echo "EXPECT: WR-01-absent-registry-graceful-refuse"
 cfg=$(make_case "absent-none" NONE)
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 ip="$cfg/plugins/installed_plugins.json"
 none_rc=$(run_helper "$cfg")
 none_stderr=$(run_helper_capture_stderr "$cfg")
@@ -352,6 +361,7 @@ fi
 # .PID — mirroring the $$-scoped TMP idiom — so the second cp cannot clobber the first backup.
 echo "EXPECT: WR-02-bak-name-disambiguation"
 cfg=$(make_case "wr02-baknames" '{ corrupt')
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 ip="$cfg/plugins/installed_plugins.json"
 run_helper "$cfg" >/dev/null
 shopt -s nullglob

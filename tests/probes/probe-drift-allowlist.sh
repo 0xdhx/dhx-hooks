@@ -89,6 +89,7 @@ echo "=== Phase 18 DRIFT-ALLOW-03 three-state boundary (tmpdir-isolated) ==="
 # classify `novel`, and content-count would be 0 — so this fails LOUDLY on the
 # D-20 bug. classifyEntry is required from the live allowlist module (D-18).
 S20="$(make_sandbox d20)"
+[[ -n "$S20" && -d "$S20" ]] || { echo "FAIL fixture setup: make_sandbox did not create a directory for S20"; exit 1; }
 CACHE20="$S20/home/.claude/plugins/cache"
 mkdir -p "$CACHE20/claude-plugins-official/superpowers/5.0.7"
 echo x > "$CACHE20/claude-plugins-official/superpowers/5.0.7/plugin.json"
@@ -118,6 +119,7 @@ fi
 
 # ---- [D-21 content] content-file mtime change → resolved carries `plugins` ----
 SC="$(make_sandbox d21-content)"
+[[ -n "$SC" && -d "$SC" ]] || { echo "FAIL fixture setup: make_sandbox did not create a directory for SC"; exit 1; }
 CC="$SC/home/.claude/plugins/cache"
 mkdir -p "$CC/anthropic-agent-skills/document-skills/690f15cac7f7/skills"
 echo x > "$CC/anthropic-agent-skills/document-skills/690f15cac7f7/plugin.json"
@@ -147,6 +149,7 @@ fi
 # carry the `plugins` token (the resolved string may be '' or carry only
 # unrelated triggers).
 SB="$(make_sandbox d21-bookkeeping)"
+[[ -n "$SB" && -d "$SB" ]] || { echo "FAIL fixture setup: make_sandbox did not create a directory for SB"; exit 1; }
 CB="$SB/home/.claude/plugins/cache"
 mkdir -p "$CB/anthropic-agent-skills/document-skills/690f15cac7f7"
 echo x > "$CB/anthropic-agent-skills/document-skills/690f15cac7f7/plugin.json"
@@ -177,6 +180,7 @@ fi
 # cohort-gated production route (D-28a / D-06): direct enumeration proves the
 # detector's scope, not the full CC-version-cohort-gated route.
 SN="$(make_sandbox d21-novel)"
+[[ -n "$SN" && -d "$SN" ]] || { echo "FAIL fixture setup: make_sandbox did not create a directory for SN"; exit 1; }
 CN="$SN/home/.claude/plugins/cache"
 mkdir -p "$CN/anthropic-agent-skills/document-skills/690f15cac7f7"
 echo x > "$CN/anthropic-agent-skills/document-skills/690f15cac7f7/plugin.json"
@@ -260,6 +264,7 @@ fi
 # Both checkDrift calls + the glob/strip/rewrite run in one node process under
 # the SAME HOME/session_id so the snapshot file persists across the pair.
 SM="$(make_sandbox d22-schema)"
+[[ -n "$SM" && -d "$SM" ]] || { echo "FAIL fixture setup: make_sandbox did not create a directory for SM"; exit 1; }
 CM="$SM/home/.claude/plugins/cache"
 CACHEDIR_M="$SM/home/.cache/dhx"
 mkdir -p "$CM/anthropic-agent-skills/document-skills/690f15cac7f7"

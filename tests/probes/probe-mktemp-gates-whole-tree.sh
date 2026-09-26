@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# probe-mktemp-gates-whole-tree.sh — every mktemp assignment in tests/probes/**/*.sh is gated.
+# probe-mktemp-gates-whole-tree.sh — every fixture allocation in tests/probes/**/*.sh is gated.
 #
 # The staged lint (scripts/verify-hook-patterns.sh, lint_probe_mktemp_gates) sees only lines a
 # commit adds or rewrites, so an untouched file, a `--no-verify` commit or an edit to the rule
@@ -7,10 +7,15 @@
 # per-file checker over every line of every tracked tests/probes/**/*.sh and requires zero
 # violations. Two controls keep a zero from meaning "the checker read nothing": a synthetic
 # ungated line must be flagged, and a real probe with its gate lines stripped must be flagged.
+# Since 2026-09-26 the same holds for the builder rule (_builder_file_violations): a `$(fn …)`
+# call of a function that runs mktemp, or an ungated `X=$(fn …)` of one that creates a
+# directory, is a violation on every path — including branches this host SKIPs, which the
+# daily traced audit cannot see — with the same two kinds of control.
 #
-# Backs docs/decisions.md "Probe mktemp residual gated" row (2026-09-25).
+# Backs docs/decisions.md "Probe mktemp residual gated" row (2026-09-25) and "Probe fixture
+# builders blocked on every path" row (2026-09-26).
 # SAFE_FOR_LIVE: yes   (reads tracked files and in-memory strings only; writes nothing)
-# HERMETIC_TIER: yes   (grep-speed, ~1 s)
+# HERMETIC_TIER: yes   (~3 s: bash parses every probe once, 8 at a time — measured 2026-09-26)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -27,7 +32,7 @@ bad() { echo "FAIL $1"; shift; for l in "$@"; do echo "     $l"; done; FAIL=$((F
 lintfn() {
   DHX_SKIP_SET_FLAG_LINT_TESTS=1 bash -c 'source "$1/scripts/verify-hook-patterns.sh" || exit 97; shift; "$@"' _ "$REPO" "$@"
 }
-lintfn declare -F lint_probe_mktemp_gates_tree _mktemp_site_violations >/dev/null \
+lintfn declare -F lint_probe_mktemp_gates_tree _mktemp_site_violations _builder_file_violations >/dev/null \
   || { echo "FAIL fixture setup: the mktemp lint functions are not defined by scripts/verify-hook-patterns.sh"; exit 1; }
 
 # Control 1 — the checker flags an ungated assignment and passes a gated one.
@@ -48,6 +53,24 @@ else
   bad "control: $REAL is missing — pick another gated probe for this control"
 fi
 
+# Control 3 — the builder rule: an ungated X=$(mkdir-helper) is flagged, the gated one is not,
+# and a REAL probe with its builder gates stripped is flagged.
+FX=$'T=$(mktemp -d) || exit 1\nmkfx() { local d="$T/$1"; mkdir -p "$d"; printf "%s" "$d"; }\nX=$(mkfx a)'
+got=$(lintfn _builder_file_violations synthetic "$FX"$'\ncd "$X"' "")
+[[ "$got" == "3: X=\$(mkfx a)  ["* ]] && ok "control: an ungated X=\$(mkdir-helper) is flagged" \
+  || bad "control: an ungated builder site was not flagged" "got: [$got]"
+got=$(lintfn _builder_file_violations synthetic "$FX"$'\n[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: x"; exit 1; }' "")
+[[ -z "$got" ]] && ok "control: the same site gated in the probe's shell passes" || bad "control: a gated builder site was flagged" "got: [$got]"
+REAL2=tests/probes/probe-health-lane-scoping.sh
+if [[ -f "$REAL2" ]]; then
+  stripped=$(grep -v 'make_lane did not create a directory' "$REAL2")
+  n=$(lintfn _builder_file_violations "$REAL2" "$stripped" "" | grep -c . || true)
+  [[ "$n" -ge 3 ]] && ok "control: $REAL2 with its builder gates removed yields $n violation(s)" \
+    || bad "control: stripping $REAL2's builder gates produced $n violation(s), want >= 3 — the builder rule cannot see real probes"
+else
+  bad "control: $REAL2 is missing — pick another probe with a gated mkdir helper for this control"
+fi
+
 # The net — how many files the whole-tree path reads; a tiny number means a broken pathspec.
 nfiles=$(git ls-files -- 'tests/probes/*.sh' | grep -c . || true)
 [[ "$nfiles" -ge 100 ]] && ok "the whole-tree path covers $nfiles tracked tests/probes/**/*.sh files" \
@@ -56,9 +79,9 @@ nfiles=$(git ls-files -- 'tests/probes/*.sh' | grep -c . || true)
 # The assertion.
 out=$(lintfn lint_probe_mktemp_gates_tree); rc=$?
 if [[ "$rc" -eq 0 && -z "$out" ]]; then
-  ok "zero ungated mktemp assignments across tests/probes/**/*.sh"
+  ok "zero ungated mktemp assignments and fixture-builder sites across tests/probes/**/*.sh"
 else
-  bad "ungated mktemp assignments (gate each within 3 code lines with a test that stops — tests/probes/README.md, \"Fixture setup is load-bearing\"):" \
+  bad "ungated fixture allocations (gate each within 3 code lines with a test that stops; build mktemp fixtures with an out-var — tests/probes/README.md, \"Fixture setup is load-bearing\"):" \
     "${out:-<rc $rc with no output>}"
 fi
 

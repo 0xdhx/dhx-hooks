@@ -198,6 +198,7 @@ EOF
 
 # --- Scenario [Aa]: verifying + 1 BACKLOG row + 0 todos → block JSON ---
 FIX_AA=$(setup_fixture "Aa" "verifying" "$BACKLOG_1_ROW")
+[[ -n "$FIX_AA" && -d "$FIX_AA" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_AA"; exit 1; }
 run_hook_with_input "$FIX_AA"
 assert_block_json "[Aa] verifying + 1 BACKLOG row + 0 todos → block JSON"
 assert_reason_contains "[Aa] reason names 1 in BACKLOG.md" "1 in BACKLOG.md"
@@ -205,6 +206,7 @@ assert_reason_contains "[Aa] reason names 0 in .planning/todos/pending/" "0 in .
 
 # --- Scenario [Ab]: milestone-shipped + 0 BACKLOG + 2 todos → block JSON ---
 FIX_AB=$(setup_fixture "Ab" "milestone-shipped")
+[[ -n "$FIX_AB" && -d "$FIX_AB" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_AB"; exit 1; }
 cat > "$FIX_AB/todos/pending/todo-a.md" <<'EOF'
 ---
 urgency: milestone-close
@@ -224,6 +226,7 @@ assert_reason_contains "[Ab] reason names 2 in .planning/todos/pending/" "2 in .
 
 # --- Scenario [Aa+v]: verifying + 1 bare header + 1 em-dash header → TOTAL=2 ---
 FIX_DUAL=$(setup_fixture "Aav" "verifying" "$BACKLOG_DUAL_FORM")
+[[ -n "$FIX_DUAL" && -d "$FIX_DUAL" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_DUAL"; exit 1; }
 run_hook_with_input "$FIX_DUAL"
 assert_block_json "[Aa+v] verifying + dual-form headers → block JSON (D-08)"
 # 2 BACKLOG rows total via dual-form awk pattern; the 2nd `## Milestone Close — v1.3`
@@ -232,6 +235,7 @@ assert_reason_contains "[Aa+v] reason names 2 in BACKLOG.md (dual-form awk match
 
 # --- Scenario [Ac]: planning + items present → silent ---
 FIX_AC=$(setup_fixture "Ac" "planning" "$BACKLOG_1_ROW")
+[[ -n "$FIX_AC" && -d "$FIX_AC" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_AC"; exit 1; }
 cat > "$FIX_AC/todos/pending/todo-1.md" <<'EOF'
 ---
 urgency: milestone-close
@@ -242,6 +246,7 @@ assert_silent_no_stderr "[Ac] planning + items → silent"
 
 # --- Scenario [Ad]: executing + items present → silent ---
 FIX_AD=$(setup_fixture "Ad" "executing" "$BACKLOG_1_ROW")
+[[ -n "$FIX_AD" && -d "$FIX_AD" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_AD"; exit 1; }
 cat > "$FIX_AD/todos/pending/todo-1.md" <<'EOF'
 ---
 urgency: milestone-close
@@ -252,6 +257,7 @@ assert_silent_no_stderr "[Ad] executing + items → silent"
 
 # --- Scenario [i]: verifying + items + stop_hook_active=true → silent (HP-002) ---
 FIX_I=$(setup_fixture "i" "verifying" "$BACKLOG_1_ROW")
+[[ -n "$FIX_I" && -d "$FIX_I" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_I"; exit 1; }
 run_hook_with_input "$FIX_I" true
 assert_silent_no_stderr "[i] stop_hook_active=true → silent (HP-002)"
 
@@ -289,6 +295,7 @@ assert_silent_no_stderr "[iia] body-text false-positive avoided → silent (D-16
 # EXCEPT jq. The hook's `command -v jq` MUST return non-zero so the hook
 # exits 0 silently at the gate (Pitfall 6).
 FIX_III=$(setup_fixture "iii" "verifying" "$BACKLOG_1_ROW")
+[[ -n "$FIX_III" && -d "$FIX_III" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_III"; exit 1; }
 JQLESS_BIN="$TMP/iii-bin"
 mkdir -p "$JQLESS_BIN"
 # Symlink required tools (NOT jq).
@@ -342,6 +349,7 @@ assert_silent_no_stderr "[iv] verifying + missing surfaces → silent (D-15 herm
 # D-15 -maxdepth 1 + pointing at .planning/todos/pending/ specifically means
 # done/ and archived/ siblings are not scanned.
 FIX_VI=$(setup_fixture "vi" "verifying")
+[[ -n "$FIX_VI" && -d "$FIX_VI" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_VI"; exit 1; }
 # 2 done/, 1 archived/ files with milestone-close urgency — should NOT count
 for i in 1 2; do
   cat > "$FIX_VI/todos/done/done-$i.md" <<'EOF'

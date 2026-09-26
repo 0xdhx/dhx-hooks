@@ -136,6 +136,7 @@ clear_markers() {
 # ----------------------------------------------------------------------------
 clear_markers
 PROJ=$(setup_project s1)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 STDIN='{"agent_type":"gsd-executor","session_id":"sid-s1","cwd":"'"$PROJ"'","hook_event_name":"SubagentStop"}'
 run_hook "$CHECKPOINT" "$PROJ" "$STDIN"
 assert_exit 0 "[1] checkpoint SubagentStop stdin (gsd-executor) → exit 0"
@@ -149,6 +150,7 @@ assert_stdout_contains "EXECUTION CHECKPOINT" "[1] output carries checkpoint mes
 # ----------------------------------------------------------------------------
 clear_markers
 PROJ=$(setup_project s2)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 STDIN='{"agent_type":"gsd-verifier","session_id":"sid-s2","cwd":"'"$PROJ"'","hook_event_name":"SubagentStop"}'
 run_hook "$REVIEW" "$PROJ" "$STDIN"
 assert_exit 0 "[2] execute-review SubagentStop stdin (gsd-verifier, mid-execute) → exit 0"
@@ -162,6 +164,7 @@ assert_stdout_contains "Phase 31.1 verifier completed" "[2] phase preamble deriv
 # ----------------------------------------------------------------------------
 clear_markers
 PROJ=$(setup_project s3)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 STDIN='{"agent_type":"gsd-verifier","session_id":"sid-s3","cwd":"'"$PROJ"'","hook_event_name":"SubagentStop"}'
 run_hook "$AUDIT" "$PROJ" "$STDIN"
 assert_exit 0 "[3] audit-checkpoint SubagentStop stdin (gsd-verifier) → exit 0"
@@ -174,6 +177,7 @@ assert_stdout_contains "AUDIT CHECKPOINT" "[3] output carries audit message"
 # ----------------------------------------------------------------------------
 clear_markers
 PROJ=$(setup_project s4)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 STDIN='{"agent_type":"general-purpose","session_id":"sid-s4","cwd":"'"$PROJ"'","hook_event_name":"SubagentStop"}'
 run_hook "$CHECKPOINT" "$PROJ" "$STDIN"
 assert_exit 0 "[4a] checkpoint general-purpose → exit 0"
@@ -193,6 +197,7 @@ assert_stdout_empty "[4c] audit-checkpoint silent for non-verifier agent"
 # ----------------------------------------------------------------------------
 clear_markers
 PROJ=$(setup_project s5)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 STDIN='{"tool_input":{"subagent_type":"gsd-executor"},"session_id":"sid-s5","cwd":"'"$PROJ"'"}'
 run_hook "$CHECKPOINT" "$PROJ" "$STDIN"
 assert_exit 0 "[5] checkpoint legacy PostToolUse:Agent shape → exit 0"
@@ -204,6 +209,7 @@ assert_stdout_contains "EXECUTION CHECKPOINT" "[5] checkpoint fires under legacy
 # ----------------------------------------------------------------------------
 clear_markers
 PROJ=$(setup_project s6)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 STDIN='{"agent_type":"gsd-executor","session_id":"sid-s6","cwd":"'"$PROJ"'","hook_event_name":"SubagentStop"}'
 run_hook "$CHECKPOINT" "$PROJ" "$STDIN"
 assert_stdout_contains "EXECUTION CHECKPOINT" "[6a] first fire emits checkpoint"
@@ -217,6 +223,7 @@ assert_stdout_empty "[6b] second fire silent (once-per-phase marker)"
 # ----------------------------------------------------------------------------
 clear_markers
 PROJ=$(setup_project s7 no)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 STDIN='{"agent_type":"gsd-verifier","session_id":"sid-s7","cwd":"'"$PROJ"'","hook_event_name":"SubagentStop"}'
 run_hook "$REVIEW" "$PROJ" "$STDIN"
 assert_exit 0 "[7] execute-review without SUMMARY.md → exit 0"

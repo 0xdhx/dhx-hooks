@@ -118,6 +118,7 @@ FAKE
 
 # ---- W4 real bridge, step-aside branch ----
 r=$(mkfix bridge)
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkfix did not create a directory for r"; exit 1; }
 printf 'STDIN-PAYLOAD' | env -i PATH=/usr/bin:/bin HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cfg" \
   ANTHROPIC_BASE_URL=http://probe.invalid FAKE_RECORD="$r/record" \
   sh "$BRIDGE" "$r/bin/claude" one "two words" >/dev/null 2>&1
@@ -128,6 +129,7 @@ check "W4 bridge: registry repaired before launch; argv and stdin reach the bina
 
 # ---- W5 real capped launcher ----
 r=$(mkfix capped)
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkfix did not create a directory for r"; exit 1; }
 mkdir -p "$r/home/.local/bin"
 ln -s "$r/bin/claude" "$r/home/.local/bin/claude"
 printf 'CAPPED-STDIN' | env -i PATH=/usr/bin:/bin HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cfg" \
@@ -145,6 +147,7 @@ check "W5 capped: registry repaired before launch (capped's own call); argv and 
 
 # ---- W6 fail-open: hanging child bounded; missing script harmless ----
 r=$(mkfix hang)
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkfix did not create a directory for r"; exit 1; }
 mkdir -p "$r/stub"
 printf '#!/bin/bash\nsleep 20\n' > "$r/stub/dhx-plugin-registry-heal.sh"
 t0=$(date +%s)
@@ -155,6 +158,7 @@ elapsed=$(( $(date +%s) - t0 ))
 [[ -f "$r/record" ]] && (( elapsed < 5 ))
 check "W6 fail-open: a hanging child is cut off (launched after ${elapsed}s, bound 1s)" $?
 r=$(mkfix absent)
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkfix did not create a directory for r"; exit 1; }
 rm -f "$r/home/.claude/hooks/dhx-prelaunch.sh"
 env -i PATH=/usr/bin:/bin HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cfg" ANTHROPIC_BASE_URL=http://probe.invalid \
   FAKE_RECORD="$r/record" sh "$BRIDGE" "$r/bin/claude" </dev/null >/dev/null 2>&1
@@ -177,6 +181,7 @@ check "W8 dhx-prelaunch.sh: keys heal (line ${keys_line:-?}) runs before registr
 
 # ---- W9 real bridge, HP-017 clobber shape ----
 r=$(mkfix clobber)
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkfix did not create a directory for r"; exit 1; }
 printf '{"permissions":{"allow":[]}}' > "$r/cfg/settings.json"
 env -i PATH=/usr/bin:/bin HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cfg" ANTHROPIC_BASE_URL=http://probe.invalid \
   FAKE_RECORD="$r/record" sh "$BRIDGE" "$r/bin/claude" </dev/null >/dev/null 2>&1

@@ -326,7 +326,7 @@ check_eq "rotation: the fresh log holds just this run" "$(wc -l < "$RLOG" | tr -
 # Hermetic default. POSITIVE CONTROL first: with NO seam, a fake HOME whose
 # default-allowlisted ~/repos/skills is the dirty repo logs helper-absent to the
 # default path — so the negative below is not vacuous.
-FH="$TMP/fakehome"; mkdir -p "$FH/repos"
+FH="$TMP/fakehome"; mkdir -p "$FH/repos" || { echo "FAIL fixture setup: could not create $FH/repos"; exit 1; }
 git clone -q "$REPO" "$FH/repos/skills" 2>/dev/null
 echo dirty > "$FH/repos/skills/c.txt"
 DEF="$FH/.local/state/dhx/dirty-tree-who.tsv"

@@ -217,23 +217,72 @@ EOF
 #   - Whole-tree path (lint_probe_mktemp_gates_tree): every line of every tracked
 #     tests/probes/**/*.sh, same checker. tests/probes/probe-mktemp-gates-whole-tree.sh
 #     asserts it reports zero, so an untouched regression or a rule edit cannot hide.
-# A fixture BUILT inside a function called as `X=$(fn)` is a different hazard (a gate inside
-# it cannot stop the probe; its TMPS+= is discarded). Bash bodies cannot be read reliably from
-# a staged blob, so that class is NOT blocked here: _mktemp_builder_advisory WARNS (never
-# blocks) on an added `$(fn` call to a staged function whose body allocates, and
-# scripts/audit-probe-fixtures.sh finds it authoritatively by tracing every probe (daily, via
-# cross-repo dhx-selftest). Harness: tests/test-probe-mktemp-gate-lint.sh.
+# A fixture BUILT inside a function called as `X=$(fn)` is a different hazard: a gate inside it
+# stops only the $( ) subshell, a FAIL line it echoes is captured instead of shown, and its
+# TMPS+= is discarded. Since 2026-09-26 that class is BLOCKED, by _builder_site_violations,
+# on every line of every staged probe (index blob) and on every tracked probe when a
+# tests/probes/lib/*.sh is staged — not only on added lines, because an edit to a helper's
+# BODY changes the verdict of call sites the diff never touched:
+#   - `$(fn …)` where fn runs mktemp (directly or through a same-file / lib callee) always
+#     fails: build it with an out-var (`fn T`, printf -v inside) — even for a scratch file the
+#     function deletes; the daily audit's traced pass reds that shape too.
+#   - `X=$(fn …)` where fn creates a directory with mkdir is an allocation site under the SAME
+#     rule as a mktemp assignment — (a)/(b) above, via the shared _alloc_gated — or carries
+#     `# mkdir-gate: <reason>` (for a helper that returns something other than a dir path, or
+#     a joint gate). A `$(fn …)` that is not assigned, or whose `$(` ends a line, fails: it
+#     cannot be gated.
+# Function bodies come from BASH, not a text reader (_probe_canon): the file is checked with
+# `bash -n`, wrapped as one function body, eval'd in `PATH=/nonexistent bash -r` (a
+# definition only; with no PATH and no slashes allowed, nothing external is reachable) and
+# printed with `declare -f`, whose canonical form puts every nested function at an exact
+# indent with comments stripped. `bash -n` passing means the file's group braces balance, so
+# the wrapper cannot be closed early and nothing in the file runs at parse time. A file that
+# does not parse FAILS (it could not run as a probe either). The canonical text also counts
+# the `$(fn` calls bash sees; a different count from the line reader (a call split across
+# lines, a backtick form the reader missed) fails closed rather than passing an unread site.
+# 2026-09-25 kept this class warn-only because "bash bodies cannot be read reliably from a
+# staged blob"; the bash-parsed reader answered that (156/156 probes parse; on deeaa342 it
+# finds exactly the 8 builders that row names). The daily scripts/audit-probe-fixtures.sh
+# still traces every probe (executed paths) and fault-injects mkdir (pass M).
+# Harness: tests/test-probe-mktemp-gate-lint.sh.
 _MKTEMP_ASSIGN_RE='(^|[[:space:];])([A-Za-z_][A-Za-z0-9_]*)="?\$\((command[[:space:]]+)?([^[:space:])]*/)?mktemp([[:space:]]|\))'
 _MKTEMP_SAMELINE_RE='\$\((command[[:space:]]+)?([^[:space:])]*/)?mktemp[^)]*\)"?[[:space:]]*\|\|'
 _MKTEMP_DECL_RE='(^|[[:space:];])(local|declare|export|readonly|typeset)[[:space:]]+[^;]*\$\((command[[:space:]]+)?([^[:space:])]*/)?mktemp'
 _MKTEMP_MARKER_RE='#[[:space:]]*mktemp-gate:[[:space:]]*[^[:space:]]'
+_MKDIR_MARKER_RE='#[[:space:]]*mkdir-gate:[[:space:]]*[^[:space:]]'
 _MKTEMP_STOP_RE='\|\|.*(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
 _MKTEMP_EXIT_RE='(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
+
+# _alloc_gated <index> <var> <sameline-re> <decl-re> — 0 when the allocation assigned to <var>
+# on line L[index] is stopped by rule (a) or (b). Reads L[] and n from the CALLER's scope
+# (bash dynamic scoping), so both checkers judge a gate with one implementation.
+_alloc_gated() {
+  local i="$1" var="$2" same="$3" decl="$4" stmt j k test_re code seg
+  # (a) reads the whole STATEMENT: `t=$(mktemp -d) \` + `  || { …; exit 1; }` is one line to bash.
+  stmt=${L[i]} j=$i
+  while [[ "$stmt" == *\\ ]] && (( j + 1 < n )); do j=$((j + 1)); stmt="${stmt%\\} ${L[j]}"; done
+  if [[ "$stmt" =~ $same ]] && ! [[ "$stmt" =~ $decl ]]; then return 0; fi
+  test_re='(\[\[?|&&|\|\|)[[:space:]]+(![[:space:]]+)?-[dnefsz][[:space:]]+"?\$\{?'"$var"'\}?"?([[:space:]]|$)'
+  k=0
+  for ((j = i + 1; j < n && k < 3; j++)); do
+    [[ "${L[j]}" =~ ^[[:space:]]*(#|$) ]] && continue
+    k=$((k + 1))
+    [[ "${L[j]}" =~ $test_re ]] || continue
+    # Judge the stop on CODE, not text: blank quoted strings first, so `|| echo "exit 1"`
+    # (which prints and carries on) is not read as `|| exit 1` (2026-09-26 close review).
+    code=$(sed -E "s/\"([^\"\\]|\\.)*\"/\"\"/g; s/'[^']*'/''/g" <<<"${L[j]}")
+    [[ "$code" =~ $_MKTEMP_STOP_RE ]] && return 0
+    seg="$code ${L[j+1]:-} ${L[j+2]:-}"
+    [[ "$seg" =~ (^|[^A-Za-z_])then([^A-Za-z_]|$) && "$seg" =~ $_MKTEMP_EXIT_RE ]] && return 0
+    return 1   # the FIRST test of the variable decides
+  done
+  return 1
+}
 
 # _mktemp_site_violations <content> <line-numbers|ALL> — prints "<lineno>: <line>" for every
 # mktemp assignment on the named lines (space-separated, 1-based) that fails the rule above.
 _mktemp_site_violations() {
-  local want="$2" line stmt var test_re i j k n ok seg code
+  local want="$2" line var i n
   local -a L
   mapfile -t L <<<"$1"
   n=${#L[@]}
@@ -244,77 +293,236 @@ _mktemp_site_violations() {
     [[ "$line" =~ $_MKTEMP_ASSIGN_RE ]] || continue
     var=${BASH_REMATCH[2]}
     [[ "$line" =~ $_MKTEMP_MARKER_RE ]] && continue
-    # (a) reads the whole STATEMENT: `t=$(mktemp -d) \` + `  || { …; exit 1; }` is one line to bash.
-    stmt=$line j=$i
-    while [[ "$stmt" == *\\ ]] && (( j + 1 < n )); do j=$((j + 1)); stmt="${stmt%\\} ${L[j]}"; done
-    if [[ "$stmt" =~ $_MKTEMP_SAMELINE_RE ]] && ! [[ "$stmt" =~ $_MKTEMP_DECL_RE ]]; then continue; fi
-    test_re='(\[\[?|&&|\|\|)[[:space:]]+(![[:space:]]+)?-[dnefsz][[:space:]]+"?\$\{?'"$var"'\}?"?([[:space:]]|$)'
-    ok=0 k=0
-    for ((j = i + 1; j < n && k < 3; j++)); do
-      [[ "${L[j]}" =~ ^[[:space:]]*(#|$) ]] && continue
-      k=$((k + 1))
-      [[ "${L[j]}" =~ $test_re ]] || continue
-      # Judge the stop on CODE, not text: blank quoted strings first, so `|| echo "exit 1"`
-      # (which prints and carries on) is not read as `|| exit 1` (2026-09-26 close review).
-      code=$(sed -E "s/\"([^\"\\]|\\.)*\"/\"\"/g; s/'[^']*'/''/g" <<<"${L[j]}")
-      if [[ "$code" =~ $_MKTEMP_STOP_RE ]]; then ok=1
-      else
-        seg="$code ${L[j+1]:-} ${L[j+2]:-}"
-        [[ "$seg" =~ (^|[^A-Za-z_])then([^A-Za-z_]|$) && "$seg" =~ $_MKTEMP_EXIT_RE ]] && ok=1
-      fi
-      break   # the FIRST test of the variable decides
-    done
-    [ "$ok" -eq 1 ] && continue
+    _alloc_gated "$i" "$var" "$_MKTEMP_SAMELINE_RE" "$_MKTEMP_DECL_RE" && continue
     printf '%d: %s\n' "$((i + 1))" "$line"
   done
 }
 
-# _mktemp_allocating_functions — stdin: a shell file; stdout: names of functions whose body
-# runs mktemp (heuristic span reader — advisory use ONLY, never a blocking verdict).
-_mktemp_allocating_functions() {
-  awk '
-    function fname(s) { sub(/^[[:space:]]*(function[[:space:]]+)?/, "", s); sub(/[[:space:]]*\(\).*/, "", s); return s }
-    /^[[:space:]]*(function[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)/ {
-      name = fname($0); ind = $0; sub(/[^[:space:]].*/, "", ind)
-      if ($0 ~ /\{.*\}[[:space:]]*(#.*)?$/) {
-        if ($0 ~ /(^|[^A-Za-z_])mktemp([[:space:]]|\)|$)/ && !(name in seen)) { print name; seen[name] = 1 }
-        infn = 0; next
-      }
-      infn = 1; next
+# Shared awk functions for the two readers below. mask() keeps a line's length but turns every
+# character inside '…' or "…" into x (the quote characters stay), so a pattern matched on the
+# mask never matches text inside a string while positions still index the real line.
+# heredoc_open() queues the delimiters a line opens (`<<` not `<<<`; `<<-` strips tabs; a
+# quoted delimiter makes the body literal).
+_PROBE_AWK_LIB='
+function mask(s,   o, i, c, q) {
+  o = ""; q = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (q == "") { if (c == "\047" || c == "\"") q = c; o = o c; continue }
+    if (q == "\"" && c == "\\") { o = o "xx"; i++; continue }
+    if (c == q) { q = ""; o = o c; continue }
+    o = o "x"
+  }
+  return o
+}
+function heredoc_open(s,   m, rest, off, tok, pre) {
+  m = mask(s); off = 0
+  while (match(m, /<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*/)) {
+    pre = (RSTART > 1) ? substr(m, RSTART - 1, 1) : ""
+    tok = substr(s, off + RSTART, RLENGTH + 1)
+    off += RSTART + RLENGTH - 1; m = substr(m, RSTART + RLENGTH)
+    if (pre == "<") continue
+    nhd++; hstrip[nhd] = (substr(tok, 3, 1) == "-"); hq[nhd] = (tok ~ /[\047"]/)
+    sub(/^<<-?[[:space:]]*[\047"]?/, "", tok); sub(/[^A-Za-z0-9_].*$/, "", tok); hword[nhd] = tok
+  }
+}
+function heredoc_close(line,   t, i) {
+  t = line; if (hstrip[1]) sub(/^\t+/, "", t)
+  if (t != hword[1]) return 0
+  for (i = 1; i < nhd; i++) { hword[i] = hword[i+1]; hstrip[i] = hstrip[i+1]; hq[i] = hq[i+1] }
+  nhd--; return 1
+}
+'
+
+# Walks `declare -f` output (blocks headed "@@DHX-SRC file|lib"). Prints "FN<TAB>name<TAB>kind"
+# for every function that allocates — kind mktemp when it (or a callee, transitively) runs
+# mktemp, else mkdir when it creates a directory — and "CALLS<TAB>n", the number of `$(name` /
+# backtick calls of those functions bash sees in the file block (unquoted heredoc bodies count:
+# a `$( )` there runs). A command word is the first word of a ;&|(){} segment after leading
+# keywords, `command`/`exec`/`builtin` and VAR=value prefixes; the canonical form makes that
+# reliable enough, and an over-read only makes a function look allocating (fails safe).
+_PROBE_FN_AWK="$_PROBE_AWK_LIB"'
+function words(s, f,   n, a, i, w) {
+  gsub(/\$\(/, ";", s); gsub(/`/, ";", s)
+  n = split(s, a, /[;&|(){}]/)
+  for (i = 1; i <= n; i++) {
+    w = a[i]; sub(/^[[:space:]]+/, "", w)
+    while (w ~ /^(then|do|else|elif|if|while|until|time|!|command|exec|builtin)([[:space:]]|$)/ \
+           || w ~ /^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=[^[:space:]]*[[:space:]]/)
+      sub(/^[^[:space:]]*[[:space:]]*/, "", w)
+    sub(/[[:space:]].*/, "", w)
+    if (w == "") continue
+    HAS[f, w] = 1
+    if (w == "mkdir" || w ~ /\/mkdir$/) MKD[f] = 1
+    if (w == "mktemp" || w ~ /\/mktemp$/) MKT[f] = 1
+  }
+}
+/^@@DHX-SRC / { src = $2; nst = 0; nhd = 0; pend = ""; next }
+{
+  line = $0
+  if (nhd > 0) {
+    if (heredoc_close(line)) next
+    if (!hq[1] && src == "file") FL[++nfl] = line
+    next
+  }
+  if (pend != "") {
+    p = pend; pend = ""
+    if (line == pind "{ ") { st[++nst] = p; sind[nst] = pind; FN[p] = 1; next }
+  }
+  if (line ~ /^[[:space:]]*function [^ ]+ \(\) $/) {
+    pind = line; sub(/function .*/, "", pind)
+    pend = line; sub(/^[[:space:]]*function /, "", pend); sub(/ \(\) $/, "", pend)
+    next
+  }
+  if (nst > 0 && (line == sind[nst] "}" || line == sind[nst] "};")) { nst--; next }
+  m = mask(line); code = line
+  # blank single-quoted text only: "$(…)" inside double quotes still runs
+  while (match(m, /\047x+\047/)) { code = substr(code, 1, RSTART) substr(code, RSTART + RLENGTH - 1); m = substr(m, 1, RSTART) substr(m, RSTART + RLENGTH - 1) }
+  if (nst > 0) words(code, st[nst])
+  if (src == "file") FL[++nfl] = code
+  heredoc_open(line)
+}
+END {
+  for (f in FN) A[f] = MKT[f] ? 2 : (MKD[f] ? 1 : 0)
+  do {
+    ch = 0
+    for (f in FN) for (g in FN) if (g != f && ((f, g) in HAS) && A[g] > A[f]) { A[f] = A[g]; ch = 1 }
+  } while (ch)
+  for (f in FN) if (A[f]) print "FN\t" f "\t" (A[f] == 2 ? "mktemp" : "mkdir")
+  n = 0
+  for (i = 1; i <= nfl; i++) for (f in FN) if (A[f]) {
+    s = FL[i]; re = "(\\$\\(|`)" f "([[:space:])`;]|$)"; gsub(/\./, "\\.", re)
+    while (match(s, re)) { n++; s = substr(s, RSTART + RLENGTH) }
+  }
+  print "CALLS\t" n
+}'
+
+# Reads the RAW file (line numbers are what a reader needs). -v mk / -v mt: |-joined names.
+# Prints "<lineno><TAB><kind><TAB><name><TAB><var or ->" per `$(name` / backtick call on a code
+# line or in an unquoted heredoc body, "<lineno><TAB>split<TAB><name><TAB>-" for a `$(` that
+# ends a line with the call on the next, and "RAWCALLS<TAB>n" last.
+_PROBE_CALLS_AWK="$_PROBE_AWK_LIB"'
+BEGIN { na = split(mk, a1, "|"); for (i = 1; i <= na; i++) if (a1[i] != "") K[a1[i]] = "mkdir"
+        nb = split(mt, a2, "|"); for (i = 1; i <= nb; i++) if (a2[i] != "") K[a2[i]] = "mktemp" }
+function scan(line, no,   m, code, f, re, s, off, pre, v, rs, rl) {
+  m = mask(line); code = line
+  while (match(m, /\047x+\047/)) { code = substr(code, 1, RSTART) substr(code, RSTART + RLENGTH - 1); m = substr(m, 1, RSTART) substr(m, RSTART + RLENGTH - 1) }
+  if (match(m, /(^|[[:space:]])#/)) code = substr(code, 1, RSTART)
+  for (f in K) {
+    re = "(\\$\\([[:space:]]*|`[[:space:]]*)" f "([[:space:])`;]|$)"; gsub(/\./, "\\.", re)
+    s = code; off = 0
+    while (match(s, re)) {
+      rs = RSTART; rl = RLENGTH   # the match() below would clobber both
+      pre = substr(code, 1, off + rs - 1); v = "-"
+      if (match(pre, /[A-Za-z_][A-Za-z0-9_]*="?$/)) { v = substr(pre, RSTART); sub(/="?$/, "", v) }
+      print no "\t" K[f] "\t" f "\t" v; n++
+      off += rs + rl - 1; s = substr(code, off + 1)
     }
-    infn && $0 ~ ("^" ind "}") { infn = 0; next }
-    infn && $0 !~ /^[[:space:]]*#/ && $0 ~ /(^|[^A-Za-z_])mktemp([[:space:]]|\)|$)/ {
-      if (!(name in seen)) { print name; seen[name] = 1 }
-    }
-  '
+  }
+  return code
+}
+{
+  if (nhd > 0) {
+    if (heredoc_close($0)) next
+    if (!hq[1]) scan($0, NR)
+    next
+  }
+  if ($0 ~ /^[[:space:]]*#/) next
+  if (split_at && $0 ~ /[^[:space:]]/) {
+    w = $0; sub(/^[[:space:]]+/, "", w); sub(/[^A-Za-z0-9_:.-].*$/, "", w)
+    if (w in K) { print NR "\tsplit\t" w "\t-"; n++ }
+    split_at = 0
+  }
+  code = scan($0, NR)
+  split_at = (code ~ /\$\([[:space:]]*\\?[[:space:]]*$/)
+  heredoc_open($0)
+}
+END { print "RAWCALLS\t" n + 0 }'
+
+# _probe_canon <content> — the content as `declare -f` prints it (see above); rc 3 when bash
+# cannot parse it.
+_probe_canon() {
+  bash -O extglob -n <<<"$1" 2>/dev/null || return 3
+  printf '%s\n' "$1" | BASH_ENV= ENV= PATH=/nonexistent "$BASH" --norc --noprofile -O extglob -r -c '
+src=$(</dev/stdin)
+eval "__dhx_probe_parse__() {
+$src
+}" || exit 3
+declare -f __dhx_probe_parse__' 2>/dev/null || return 3   # no redirect INSIDE: -r refuses any output redirection
 }
 
-# _mktemp_builder_advisory <file> <content> <added-lines-text> — WARNS (stderr, never FAIL) on
-# an added `$(fn …` whose fn is a staged function that allocates.
-_mktemp_builder_advisory() {
-  local file="$1" content="$2" added="$3" fn line hits=""
-  local -a fns
-  mapfile -t fns < <(_mktemp_allocating_functions <<<"$content")
-  [ "${#fns[@]}" -eq 0 ] && return 0
-  while IFS= read -r line; do
-    [[ "$line" =~ ^[[:space:]]*# ]] && continue
-    for fn in "${fns[@]}"; do
-      [ -n "$fn" ] || continue
-      if [[ "$line" =~ \$\([[:space:]]*"$fn"([[:space:]]|\)) ]]; then hits="$hits
-    $line"; break; fi
-    done
-  done <<<"$added"
-  [ -z "$hits" ] && return 0
-  cat >&2 <<ADVMSG
-ADVISORY (not blocking): $file captures a fixture builder with \$( ):
-$hits
+# _probe_lib_canon <content>… — "@@DHX-SRC lib" blocks for the given lib files; rc 3 on a
+# parse failure. Computed once per lint run and passed to every _probe_alloc_table call.
+_probe_lib_canon() {
+  local c t
+  for c in "$@"; do
+    t=$(_probe_canon "$c") || return 3
+    printf '@@DHX-SRC lib\n%s\n' "$t"
+  done
+}
 
-Inside \$( ) the builder is a subshell: a gate's exit 1 there stops only the subshell, a FAIL
-line it echoes is captured instead of shown, and TMPS+=/TEMP_DIRS+= is discarded (the dirs
-leak). Pass an out-var instead: \`fn T\`, with printf -v "\$1" '%s' "\$t" inside. See
-tests/probes/README.md, "Fixture setup is load-bearing". scripts/audit-probe-fixtures.sh
-finds these by tracing; this heuristic only reads staged text.
-ADVMSG
+# _probe_alloc_table <content> [<lib-canon>] — FN/CALLS rows (see _PROBE_FN_AWK); rc 3 when the
+# content does not parse.
+_probe_alloc_table() {
+  local t
+  t=$(_probe_canon "$1") || return 3
+  printf '@@DHX-SRC file\n%s\n%s\n' "$t" "${2:-}" | awk "$_PROBE_FN_AWK"
+}
+
+# _builder_site_violations <content> <table> — prints "<lineno>: <line>  [<why>]" for every
+# `$(fn …)` call of an allocating function that fails the rule above.
+_builder_site_violations() {
+  local table="$2" mk="" mt="" row no kind fn var canon raw same decl alt i n line
+  local -a L
+  while read -r row fn kind; do   # default IFS: no field is ever empty (var is - when absent)
+    [ "$row" = FN ] || continue
+    if [ "$kind" = mktemp ]; then mt+="${mt:+|}$fn"; else mk+="${mk:+|}$fn"; fi
+  done <<<"$table"
+  [ -z "$mk$mt" ] && return 0
+  mapfile -t L <<<"$1"
+  n=${#L[@]}
+  canon=$(awk -F'\t' '$1 == "CALLS" { print $2 }' <<<"$table")
+  alt=$(sed 's/\./\\./g' <<<"$mk")
+  same='\$\([[:space:]]*('"$alt"')([[:space:]][^)]*)?\)"?[[:space:]]*\|\|'
+  decl='(^|[[:space:];])(local|declare|export|readonly|typeset)[[:space:]]+[^;]*\$\([[:space:]]*('"$alt"')([[:space:]]|\)|$)'
+  while read -r no kind fn var; do
+    if [ "$no" = RAWCALLS ]; then raw=$kind; continue; fi
+    line=${L[no - 1]}
+    case "$kind" in
+      mktemp) printf '%d: %s  [%s runs mktemp: inside $( ) no gate can stop the probe — use an out-var]\n' "$no" "$line" "$fn" ;;
+      split)  printf '%d: %s  [the $( ) holding %s spans lines — put the call on one line so it can be gated]\n' "$no" "$line" "$fn" ;;
+      mkdir)
+        [[ "$line" =~ $_MKDIR_MARKER_RE ]] && continue
+        if [ "$var" = - ]; then
+          printf '%d: %s  [%s creates a directory; capture it in a variable and gate it]\n' "$no" "$line" "$fn"
+        elif ! _alloc_gated "$((no - 1))" "$var" "$same" "$decl"; then
+          printf '%d: %s  [%s creates a directory; nothing stops the probe if it failed]\n' "$no" "$line" "$fn"
+        fi ;;
+    esac
+  done < <(awk -v mk="$mk" -v mt="$mt" "$_PROBE_CALLS_AWK" <<<"$1")
+  if [ "${raw:-0}" != "${canon:-0}" ]; then
+    printf '0: bash sees %s $( ) call(s) of allocating functions, the line reader %s — a call it cannot place (split across lines, inside an unusual quote); rewrite it as X=$(fn …) on one line\n' "${canon:-0}" "${raw:-0}"
+  fi
+}
+
+_builder_lint_message() { # <file> <hits>
+  cat >&2 <<LINTMSG
+ERROR: $1 calls a fixture-allocating function inside \$( ) with nothing to stop the probe
+(probe fixture-builder lint).
+$2
+
+Inside \$( ) the function runs in a subshell: an exit there stops only the subshell, and
+the probe carries on with whatever the substitution printed — nothing, or a path that was
+never created — so its next cd or git lands in the repo. For a function that creates
+directories, gate the result in the probe's own shell within 3 code lines:
+
+    d=\$(mkfixture a)
+    [[ -n "\$d" && -d "\$d" ]] || { echo "FAIL fixture setup: mkfixture a"; exit 1; }
+
+(or mark the line # mkdir-gate: <why> when it returns something other than a dir path).
+A function that runs mktemp must set an out-var instead (fn T; printf -v "\$1" inside).
+See tests/probes/README.md, "Fixture setup is load-bearing".
+LINTMSG
 }
 
 _mktemp_lint_message() { # <file> <hits>
@@ -337,9 +545,21 @@ only the subshell.
 LINTMSG
 }
 
+# _builder_file_violations <path> <content> <lib-canon> — the builder rule for one file;
+# a file bash cannot parse is itself a violation.
+_builder_file_violations() {
+  local table
+  if ! table=$(_probe_alloc_table "$2" "$3"); then
+    echo "0: bash cannot parse $1 (bash -n) — a probe that does not parse cannot be checked or run"
+    return
+  fi
+  _builder_site_violations "$2" "$table"
+}
+
 lint_probe_mktemp_gates() {
-  local status old file diff added nums full_content hits
+  local status old file diff added nums full_content hits libcanon f
   local found=0
+  local -a staged=() libs=() files=()
   while IFS= read -r -d '' status; do
     old=""
     case "$status" in
@@ -348,6 +568,7 @@ lint_probe_mktemp_gates() {
       *)  IFS= read -r -d '' file || break ;;
     esac
     case "$file" in *.sh) ;; *) continue ;; esac
+    staged+=("$file")
     if [ -n "$old" ]; then
       diff=$(git diff --cached -M -U0 -- "$old" "$file" || true)
     else
@@ -359,28 +580,70 @@ lint_probe_mktemp_gates() {
     nums=$(awk '/^@@/ { s = $3; sub(/^\+/, "", s); c = split(s, a, ","); n = (c > 1) ? a[2] : 1
                         for (i = 0; i < n; i++) printf "%d ", a[1] + i }' <<<"$diff")
     full_content=$(git show ":$file" 2>/dev/null || true)
-    _mktemp_builder_advisory "$file" "$full_content" "$added"
     hits=$(_mktemp_site_violations "$full_content" "$nums" | sed 's/^/    /')
     [ -z "$hits" ] && continue
     _mktemp_lint_message "$file" "$hits"
     FAIL=1
     found=1
   done < <(git diff --cached -z --name-status -M --diff-filter=ACMR -- 'tests/probes/' 2>/dev/null || true)
+
+  # Builder rule: every line of each staged probe's INDEX blob; every tracked probe when a lib
+  # is staged (a lib body edit changes call sites in files the commit never touched).
+  [ "${#staged[@]}" -eq 0 ] && { [ "$found" -eq 0 ]; return; }
+  mapfile -t libs < <(git ls-files -- 'tests/probes/lib/*.sh' 2>/dev/null)
+  libcanon=""
+  for f in "${libs[@]}"; do
+    if ! full_content=$(git show ":$f" 2>/dev/null) || ! hits=$(_probe_lib_canon "$full_content"); then
+      _builder_lint_message "$f" "    0: bash cannot parse this lib — every probe's helper table depends on it"
+      FAIL=1; return 1
+    fi
+    libcanon+="$hits"$'\n'
+  done
+  files=("${staged[@]}")
+  for f in "${staged[@]}"; do
+    [[ "$f" == tests/probes/lib/* ]] || continue
+    mapfile -t files < <(git ls-files -- 'tests/probes/*.sh' 2>/dev/null)
+    break
+  done
+  for f in "${files[@]}"; do
+    full_content=$(git show ":$f" 2>/dev/null) || continue
+    hits=$(_builder_file_violations "$f" "$full_content" "$libcanon" | sed 's/^/    /')
+    [ -z "$hits" ] && continue
+    _builder_lint_message "$f" "$hits"
+    FAIL=1
+    found=1
+  done
   [ "$found" -eq 0 ]
 }
 
-# lint_probe_mktemp_gates_tree — the same checker over EVERY line of every tracked
+# lint_probe_mktemp_gates_tree — both checkers over EVERY line of every tracked
 # tests/probes/**/*.sh in the working tree (run from the repo root). Prints
 # "<file>:<lineno>: <line>" per violation; returns 1 if any. Does not touch FAIL.
 lint_probe_mktemp_gates_tree() {
-  local f out rc=0
+  local f out rc=0 libcanon="" c w i=0
   while IFS= read -r f; do
     [ -f "$f" ] || continue
-    out=$(_mktemp_site_violations "$(cat "$f")" ALL)
-    [ -z "$out" ] && continue
-    sed "s|^|$f:|" <<<"$out"
-    rc=1
+    c=$(_probe_lib_canon "$(cat "$f")") || { echo "$f:0: bash cannot parse this lib"; rc=1; continue; }
+    libcanon+="$c"$'\n'
+  done < <(git ls-files -- 'tests/probes/lib/*.sh' 2>/dev/null)
+  # Files are independent and each costs a handful of process spawns, so they run 8 at a
+  # time into numbered files, read back in ls-files order (the report stays deterministic).
+  w=$(mktemp -d "${TMPDIR:-/tmp}/probe-lint-tree.XXXXXX") || { echo "tests/probes:0: cannot create a scratch dir for the whole-tree lint"; return 1; }
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    i=$((i + 1))
+    (
+      c=$(cat "$f")
+      { _mktemp_site_violations "$c" ALL || true; _builder_file_violations "$f" "$c" "$libcanon" || true; } | sed "s|^|$f:|" > "$w/$i"
+    ) &
+    (( i % 8 == 0 )) && wait
   done < <(git ls-files -- 'tests/probes/*.sh' 2>/dev/null)
+  wait
+  for ((c = 1; c <= i; c++)); do
+    [ -s "$w/$c" ] || continue
+    cat "$w/$c"; rc=1
+  done
+  rm -rf "$w"
   return "$rc"
 }
 

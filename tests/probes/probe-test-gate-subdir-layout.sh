@@ -123,6 +123,7 @@ assert_argv_lacks()  { if grep -qF -- "$2" "$1/.runner-argv.log" 2>/dev/null; th
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(new_project s1)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: new_project did not create a directory for PROJ"; exit 1; }
 mkdir -p "$PROJ/tts-service"
 printf '[pytest]\naddopts = -q\n' > "$PROJ/tts-service/pytest.ini"
 stub_python "$PROJ" 0 ""
@@ -137,6 +138,7 @@ assert_log "$PROJ" "Subdir pytest config discovered at tts-service" "[1] log rec
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(new_project s2)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: new_project did not create a directory for PROJ"; exit 1; }
 mkdir -p "$PROJ/svc-a" "$PROJ/svc-b"
 printf '[pytest]\n' > "$PROJ/svc-a/pytest.ini"
 printf '[pytest]\n' > "$PROJ/svc-b/pytest.ini"
@@ -153,6 +155,7 @@ assert_log "$PROJ" "Multiple subdir pytest configs" "[2] log records ambiguity"
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(new_project s3)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: new_project did not create a directory for PROJ"; exit 1; }
 mkdir -p "$PROJ/tts-service/tests"
 printf '[pytest]\n' > "$PROJ/tts-service/pytest.ini"
 echo '{"target": "tts-service/tests"}' > "$PROJ/.claude/test-gate.json"
@@ -169,6 +172,7 @@ assert_argv_lacks "$PROJ" "tts-service/tests" "[3] did NOT pass the root-relativ
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(new_project s4)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: new_project did not create a directory for PROJ"; exit 1; }
 mkdir -p "$PROJ/tts-service"
 printf '[pytest]\n' > "$PROJ/tts-service/pytest.ini"
 echo '{"target": "tts-service"}' > "$PROJ/.claude/test-gate.json"
@@ -184,6 +188,7 @@ assert_argv_lacks "$PROJ" " tts-service " "[4] no redundant target arg when targ
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(new_project s5)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: new_project did not create a directory for PROJ"; exit 1; }
 mkdir -p "$PROJ/mytests"
 echo '{"target": "mytests"}' > "$PROJ/.claude/test-gate.json"
 stub_python "$PROJ" 0 ""
@@ -197,6 +202,7 @@ assert_cwd "$PROJ" "$PROJ/mytests" "[5] cd'd to the target dir (canonical cd <di
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(new_project s6)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: new_project did not create a directory for PROJ"; exit 1; }
 printf '[tool.pytest.ini_options]\n' > "$PROJ/pyproject.toml"   # root config
 echo '{"target": "tests/test_x.py::test_foo"}' > "$PROJ/.claude/test-gate.json"
 stub_python "$PROJ" 0 ""
@@ -214,6 +220,7 @@ assert_argv_has "$PROJ" "tests/test_x.py::test_foo" "[6] appended the node-id as
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(new_project s7a)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: new_project did not create a directory for PROJ"; exit 1; }
 mkdir -p "$PROJ/svc/.pytest_cache"
 printf '[pytest]\n' > "$PROJ/svc/pytest.ini"
 stub_python "$PROJ" 0 "no tests ran"
@@ -224,6 +231,7 @@ assert_argv_has "$PROJ" "--last-failed" "[7a] cache probe keyed on the subdir ro
 
 clear_state
 PROJ=$(new_project s7b)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: new_project did not create a directory for PROJ"; exit 1; }
 mkdir -p "$PROJ/.pytest_cache"            # stale root cache
 mkdir -p "$PROJ/svc"
 printf '[pytest]\n' > "$PROJ/svc/pytest.ini"
@@ -238,6 +246,7 @@ assert_argv_lacks "$PROJ" "--last-failed" "[7b] stale root cache did NOT trigger
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(new_project s8)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: new_project did not create a directory for PROJ"; exit 1; }
 printf '[tool.pytest.ini_options]\n' > "$PROJ/pyproject.toml"
 stub_python "$PROJ" 0 ""
 set_source_flag s8

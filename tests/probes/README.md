@@ -82,14 +82,28 @@ setup is gated".
   so they cannot shadow the caller's variable (`local _fx`, not `local t`, when callers pass `t`;
   prefix them per builder, `_bt_o`, when callers pass names like `_o`): `printf -v` writes the
   innermost variable of that name, so a shadowed out-var silently stays empty.
-  Bash bodies cannot be read reliably from a staged blob, so no commit-time rule blocks this
-  shape: the staged lint only **warns** when an added `$(fn …)` calls a staged function whose body
-  allocates. The authoritative check is `scripts/audit-probe-fixtures.sh` (daily, via cross-repo
-  `dhx-selftest`), which traces every probe and flags any probe-source mktemp whose function frame
-  never ran at subshell depth 0, or that ran at depth ≥ 2 — bash does the parsing, so only
-  unexecuted paths escape it. `probe-fixture-setup-gates.sh` still guards the 12 hazard probes on
-  every tier run. Recurrence is the reason: 18 such builders landed between 2026-05-07 and
-  2026-09-25, eight of them in the last two weeks.
+  Since 2026-09-26 the staged lint **blocks** this shape on every path, SKIP branches included:
+  `$(fn …)` where `fn` runs mktemp — directly, or through a same-file or `lib/` callee — fails at
+  commit, even for a scratch file the function deletes. The function bodies come from bash itself
+  (`bash -n`, then `declare -f` in a restricted shell), not from a text reader, and the lint reads
+  the staged blob; every probe is re-checked when a `lib/*.sh` is staged. Recurrence is the reason:
+  18 such builders landed between 2026-05-07 and 2026-09-25, eight of them in its last two weeks.
+  `scripts/audit-probe-fixtures.sh` (daily, via cross-repo `dhx-selftest`) is the behavioural half:
+  it traces every probe and flags a probe-source mktemp whose function frame never ran at subshell
+  depth 0, or ran at depth ≥ 2. `probe-fixture-setup-gates.sh` guards the 12 hazard probes on every
+  tier run.
+- **A helper that creates directories, called as `X=$(fn …)`, is gated in the probe's own shell**,
+  exactly like a mktemp assignment: `X=$(mkfixture a)` then
+  `[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfixture a"; exit 1; }` within 3 code
+  lines. Inside `$( )` a failed `mkdir` is invisible: a helper that prints its path anyway hands back
+  a directory that does not exist (the caller's `cd` fails and the probe carries on in the repo), and
+  one that prints only on success hands back an empty string (`git -C ""` is the repo). A helper
+  that returns something other than a directory path marks the call `# mkdir-gate: <why>`. The staged
+  lint blocks an ungated site, a `$(fn` that is not assigned, and a `$(` split across lines; 199 such
+  sites in 21 probes were gated on 2026-09-26. Build under a probe-owned mktemp root: the daily
+  audit's traced pass reds a `$( )` helper whose mkdir lands anywhere else, and its pass M makes
+  every probe-shell mkdir fail and reds a probe that then exits 0 without a SKIP or writes into its
+  clone. An unchecked `mkdir` at top level is the same defect as an ungated mktemp: gate it.
 - **A probe asserts something.** One that prints `0 passed, 0 failed` and exits 0 is counted as a
   pass while checking nothing; the audit reds any probe that exits 0 with no assertion line (two
   scaffold probes that had done so since 2026-04-19 were deleted 2026-09-25).

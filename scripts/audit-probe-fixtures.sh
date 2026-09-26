@@ -19,13 +19,26 @@
 #         was entered inside $( ), a pipeline or ( ) — the `X=$(fn)` fixture builder,
 #         including one that calls mktemp directly), or
 #       - it ran at depth >= 2 (a nested subshell, with or without a function).
+#       - (2026-09-26) a probe-source mkdir run in such a frame whose target is not under a
+#         directory some traced mktemp returned (the assignment xtrace prints on the mktemp's
+#         own line): the helper builds OUTSIDE a probe-owned root ($REPO, $HOME, cwd-relative).
 #     Bash does the parsing, so heredocs, nested braces and multi-line definitions need no
-#     reader. The limit is coverage: only EXECUTED paths are seen (a SKIP branch is not).
+#     reader. The limit is coverage: only EXECUTED paths are seen (a SKIP branch is not) — the
+#     staged lint in scripts/verify-hook-patterns.sh (_builder_file_violations) reads every path.
+#   Pass M (mkdir fails, 2026-09-26): as pass T, but the bootstrap makes `mkdir` a function
+#     that fails and logs, in the probe's OWN shell and its subshells only (not exported, so
+#     a hook under test keeps the real one; `command mkdir` and a path-qualified /bin/mkdir
+#     bypass it). The clone is snapshotted around pass T and pass M alike. RED when
+#       - the probe exits 0 after a denied mkdir and printed no SKIP line: a failed fixture
+#         setup was swallowed and its assertions passed without the fixture; or
+#       - it changed its clone in a way pass T's normal run did not (untracked files compared
+#         by path, so a results cell written on every run is not blamed): a failed mkdir sent
+#         a later cd, git or write into the repo.
 #
 # Verdict: exit 0 GREEN (every probe verified, no defect) · 1 RED (a defect, named) ·
 #          3 UNVERIFIED (no defect found, but bwrap was unusable or a probe timed out —
 #          never reported as green) · 2 usage.
-# Runs daily from ~/repos/cross-repo/scripts/selftest/dhx-selftest-run.sh; ~4 min at -j 8.
+# Runs daily from ~/repos/cross-repo/scripts/selftest/dhx-selftest-run.sh; ~6 min at -j 8.
 # Backs docs/decisions.md "Probe mktemp residual gated" row. Reference: docs/scripts-reference.md.
 #
 # Usage: bash scripts/audit-probe-fixtures.sh [-j N] [--out DIR] [probe-basename ...]
@@ -40,7 +53,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -j) PAR="${2:-}"; shift 2 ;;
     --out) OUT="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
     --trace-verdict) TRACE_ONLY="${2:-}"; shift 2; ONLY+=("$@"); set -- ;;
     -*) echo "audit-probe-fixtures: unknown flag $1" >&2; exit 2 ;;
     *) ONLY+=("$1"); shift ;;
@@ -91,6 +104,14 @@ PS4='+|${BASH_SOURCE[0]##*/}|${LINENO}|${BASH_SUBSHELL}|${FUNCNAME[*]-}| '
 set -x
 TRACEENV
 
+cat > "$WORK/mkdir-env.sh" <<'MKDIRENV'
+# BASH_ENV bootstrap for pass M: mkdir fails (and is logged) in the probe's OWN shell and its
+# subshells, which inherit functions; the function is not exported, so no child bash sees it.
+unset BASH_ENV
+__dhx_mkdir_log=$PROBE_MKDIR_LOG; unset PROBE_MKDIR_LOG
+mkdir() { printf 'MKDIR-DENIED %s\n' "$*" >> "$__dhx_mkdir_log"; return 1; }
+MKDIRENV
+
 snap() {
   local c="$1"
   echo "== HEAD"; git -C "$c" rev-parse HEAD
@@ -112,17 +133,37 @@ dirty_clone() {
   echo "peer untracked" > "$c/peer-untracked.txt"
 }
 
-# trace_verdict <trace> — prints one line per unstoppable probe-source mktemp, then a final
+# trace_verdict <trace> — prints one line per unstoppable probe-source mktemp and per
+# probe-source mkdir in such a frame that builds outside every traced mktemp root, then a final
 # "MKTEMP_COUNT <n>" (every probe-source mktemp executed, any depth).
 trace_verdict() {
   awk -F'|' -v srcs="$SRC_NAMES" '
     BEGIN { n = split(srcs, a, " "); for (i = 1; i <= n; i++) SRC[a[i]] = 1; cn = 0 }
-    function close_to(k,   j, e, m, parts) {
+    # outside(<mkdir command as xtrace printed it>) — its targets not under any root, or ""
+    function outside(c,   n, a, i, t, r, ok, bad, skip) {
+      gsub(/\047/, "", c); n = split(c, a, /[ \t]+/); bad = ""; skip = 1
+      for (i = 1; i <= n; i++) {
+        t = a[i]
+        if (skip) { if (t ~ /(^|\/)mkdir$/) skip = 0; continue }
+        if (t == "-m") { i++; continue }
+        if (t ~ /^-/) continue
+        ok = 0
+        for (r in roots) if (t == r || index(t, r "/") == 1) { ok = 1; break }
+        if (!ok) bad = bad (bad == "" ? "" : ",") t
+      }
+      return bad
+    }
+    function report(parts, f, m,   o) {
+      if (parts[4] == "mktemp")
+        printf "%s:%s depth=%s frame=%s frame-min-depth=%s\n", parts[1], parts[2], parts[3], f, m
+      else if ((o = outside(parts[5])) != "")
+        printf "%s:%s depth=%s frame=%s frame-min-depth=%s mkdir-outside-root=%s\n", parts[1], parts[2], parts[3], f, m, o
+    }
+    function close_to(k,   j, e, parts) {
       for (j = cn; j > k; j--) {
         for (e = 1; e <= ne[j]; e++) {
           split(ev[j, e], parts, SUBSEP)
-          if (minv[j] >= 1 || parts[3] >= 2)
-            printf "%s:%s depth=%s frame=%s frame-min-depth=%s\n", parts[1], parts[2], parts[3], nm[j], minv[j]
+          if (minv[j] >= 1 || parts[3] >= 2) report(parts, nm[j], minv[j])
         }
         ne[j] = 0
       }
@@ -139,10 +180,18 @@ trace_verdict() {
       for (k = cn + 1; k <= nf; k++) { nm[k] = fr[nf - k + 1]; minv[k] = d; ne[k] = 0 }
       cn = nf
       if (cn > 0 && d < minv[cn]) minv[cn] = d
-      if (cmd ~ /^(command[ \t]+)?([^ \t]*\/)?mktemp([ \t]|$)/ && (src in SRC)) {
-        total++
-        if (cn == 0) { if (d >= 2) printf "%s:%s depth=%s frame=- frame-min-depth=0\n", src, ln, d }
-        else { ne[cn]++; ev[cn, ne[cn]] = src SUBSEP ln SUBSEP d }
+      if (cmd ~ /^(command[ \t]+)?([^ \t]*\/)?mktemp([ \t]|$)/) mtk[src ":" ln] = 1
+      # the assignment xtrace prints on the same line as a mktemp carries the root it returned
+      if ((src ":" ln) in mtk && cmd ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+        v = cmd; sub(/^[^=]*=/, "", v); gsub(/\047/, "", v); if (v ~ /^\//) roots[v] = 1
+      }
+      kind = ""
+      if (cmd ~ /^(command[ \t]+)?([^ \t]*\/)?mktemp([ \t]|$)/ && (src in SRC)) { kind = "mktemp"; total++ }
+      else if (cmd ~ /^(command[ \t]+)?([^ \t]*\/)?mkdir([ \t]|$)/ && (src in SRC)) kind = "mkdir"
+      if (kind != "") {
+        ev1 = src SUBSEP ln SUBSEP d SUBSEP kind SUBSEP cmd
+        if (cn == 0) { if (d >= 2) { split(ev1, parts, SUBSEP); report(parts, "-", 0) } }
+        else { ne[cn]++; ev[cn, ne[cn]] = ev1 }
       }
     }
     END { close_to(0); printf "MKTEMP_COUNT %d\n", total + 0 }
@@ -182,12 +231,45 @@ audit_one() {
   # the bootstrap goes inside $w: --tmpfs /tmp hides everything else under /tmp, which is
   # where $WORK lives by default
   cp "$WORK/trace-env.sh" "$w/trace-env.sh"
+  snap "$c" > "$o/T.before" 2>&1
   ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp --bind "$w" "$w" \
       --setenv TMPDIR /tmp --setenv BASH_ENV "$w/trace-env.sh" --setenv PROBE_TRACE_FILE "$w/trace" \
       --chdir "$c" bash "tests/probes/$p" ) > "$o/T.log" 2>&1
   echo "$?" > "$o/T.rc"
+  snap "$c" > "$o/T.after" 2>&1
   if [ -s "$w/trace" ]; then trace_verdict "$w/trace" > "$o/T.sites"; else echo "NO_TRACE" > "$o/T.sites"; fi
   rm -rf "$w"
+  # --- pass M ---
+  w=$(mktemp -d "$WORK/m.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/M.verdict"; return; }
+  if ! dirty_clone "$w"; then echo "UNVERIFIED clone" > "$o/M.verdict"; rm -rf "$w"; return; fi
+  c="$w/hooks"
+  cp "$WORK/mkdir-env.sh" "$w/mkdir-env.sh"; : > "$w/mlog"
+  snap "$c" > "$o/M.before" 2>&1
+  ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp --bind "$w" "$w" \
+      --setenv TMPDIR /tmp --setenv BASH_ENV "$w/mkdir-env.sh" --setenv PROBE_MKDIR_LOG "$w/mlog" \
+      --chdir "$c" bash "tests/probes/$p" ) > "$o/M.log" 2>&1
+  echo "$?" > "$o/M.rc"
+  snap "$c" > "$o/M.after" 2>&1
+  cp "$w/mlog" "$o/M.mlog"
+  rm -rf "$w"
+}
+
+# delta_keys <before> <after> — the snapshot lines that changed, direction-marked; an untracked
+# file's line is reduced to its path, so pass M and pass T compare by WHICH file was written.
+delta_keys() {
+  diff "$1" "$2" | sed -nE 's/^([<>]) [0-9a-f]{64}  /\1 untracked /p; t; s/^([<>]) /\1 /p' | sort -u
+}
+
+# m_verdict <probe-out-dir> — one line naming every pass-M defect that holds, or nothing.
+m_verdict() {
+  local o="$1" n extra why=""
+  n=$(grep -c '^MKDIR-DENIED' "$o/M.mlog" 2>/dev/null || true)
+  if [ "$(cat "$o/M.rc")" = 0 ] && [ "${n:-0}" -gt 0 ] && ! grep -qE '^[[:space:]]*SKIP' "$o/M.log"; then
+    why="exit 0 after $n denied mkdir(s) and no SKIP — a failed fixture setup was swallowed"
+  fi
+  extra=$(comm -23 <(delta_keys "$o/M.before" "$o/M.after") <(delta_keys "$o/T.before" "$o/T.after"))
+  [ -z "$extra" ] || why="${why:+$why; }changed its clone only when mkdir failed: $(head -3 <<<"$extra" | tr '\n' ';')"
+  printf '%s' "$why"
 }
 export -f audit_one snap dirty_clone trace_verdict
 export REPO OUT WORK SRC_NAMES PER_PROBE_TIMEOUT
@@ -201,17 +283,19 @@ red=0 unver=0
 : > "$OUT/summary.txt"
 for p in "${PROBES[@]}"; do
   o="$OUT/$p"; line=""
-  if [ -f "$o/R.verdict" ] || [ -f "$o/T.verdict" ]; then
-    line="UNVERIFIED $p: $(cat "$o/R.verdict" "$o/T.verdict" 2>/dev/null | tr '\n' ' ')"; unver=1
+  if [ -f "$o/R.verdict" ] || [ -f "$o/T.verdict" ] || [ -f "$o/M.verdict" ]; then
+    line="UNVERIFIED $p: $(cat "$o/R.verdict" "$o/T.verdict" "$o/M.verdict" 2>/dev/null | tr '\n' ' ')"; unver=1
   else
-    rrc=$(cat "$o/R.rc"); trc=$(cat "$o/T.rc")
+    rrc=$(cat "$o/R.rc"); trc=$(cat "$o/T.rc"); mrc=$(cat "$o/M.rc")
     count=$(awk '/^MKTEMP_COUNT/ {print $2}' "$o/T.sites")
     sites=$(grep -v '^MKTEMP_COUNT' "$o/T.sites" | grep -v '^NO_TRACE' || true)
     if [ -f "$o/R.diff" ]; then line="RED $p: wrote into the clone it ran from under a failed mktemp (see $o/R.diff)"; red=1
     elif [ -n "$sites" ]; then
-      line="RED $p: mktemp a gate cannot stop (inside \$( ), a pipeline or a subshell): $(tr '\n' ';' <<<"$sites")"; red=1
-    elif [ "$rrc" = 124 ] || [ "$trc" = 124 ] || grep -q '^NO_TRACE' "$o/T.sites"; then
-      line="UNVERIFIED $p: timed out or left no trace (R rc=$rrc, T rc=$trc)"; unver=1
+      line="RED $p: fixture allocation a gate cannot stop (inside \$( ), a pipeline or a subshell), or mkdir outside a probe-owned root: $(tr '\n' ';' <<<"$sites")"; red=1
+    elif [ "$rrc" = 124 ] || [ "$trc" = 124 ] || [ "$mrc" = 124 ] || grep -q '^NO_TRACE' "$o/T.sites"; then
+      line="UNVERIFIED $p: timed out or left no trace (R rc=$rrc, T rc=$trc, M rc=$mrc)"; unver=1
+    elif mline=$(m_verdict "$o") && [ -n "$mline" ]; then
+      line="RED $p: pass M (mkdir fails): $mline"; red=1
     elif [ "$rrc" = 0 ]; then
       if [ -n "${ALLOW[$p]:-}" ]; then line="ok $p: exit 0 under rotmp, allowlisted — ${ALLOW[$p]}"
       elif [ "${count:-0}" -gt 0 ]; then
@@ -233,6 +317,6 @@ if [ "$red" -eq 1 ]; then
 elif [ "$unver" -eq 1 ]; then
   echo "audit-probe-fixtures: UNVERIFIED — 0 defects, $nun of $total probes not verified (details: $OUT)"; exit 3
 fi
-echo "audit-probe-fixtures: GREEN — $total probes, no repo write, no swallowed setup, no unstoppable mktemp"
+echo "audit-probe-fixtures: GREEN — $total probes, no repo write, no swallowed setup, no unstoppable mktemp, no mkdir outside a probe root"
 [ "$AUTO_OUT" -eq 1 ] && rm -rf "$OUT"
 exit 0

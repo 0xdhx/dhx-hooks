@@ -359,6 +359,7 @@ fi
 # Plan 2 GREEN additionally verifies rc=0 + silent exit.
 echo "EXPECT: 0-lines"
 home=$(make_case_staleness "clean" 0 "0.1.0:100" 1)
+[[ -n "$home" && -d "$home" ]] || { echo "FAIL fixture setup: make_case_staleness did not create a directory for home"; exit 1; }
 snapshot_cache "$home"
 captured=$(run_hook_capture_stderr_staleness "$home"); rc=$?
 plines=$(grep -cE '^dhx-plugin-cache-staleness:' <<< "$captured" || true)
@@ -381,6 +382,7 @@ else
   echo "EXPECT: 1-line+WARN"; expect_mode="WARN"
 fi
 home=$(make_case_staleness "single-stale" 0 "0.1.3:-21600" 1)
+[[ -n "$home" && -d "$home" ]] || { echo "FAIL fixture setup: make_case_staleness did not create a directory for home"; exit 1; }
 snapshot_cache "$home"
 captured=$(run_hook_capture_stderr_staleness "$home"); rc=$?
 plines=$(grep -cE '^dhx-plugin-cache-staleness:' <<< "$captured" || true)
@@ -404,6 +406,7 @@ else
   echo "EXPECT: 2-lines+WARN"; expect_mode="WARN"
 fi
 home=$(make_case_staleness "multi-stale" 0 "0.1.2:-86400 0.1.3:-21600" 1)
+[[ -n "$home" && -d "$home" ]] || { echo "FAIL fixture setup: make_case_staleness did not create a directory for home"; exit 1; }
 snapshot_cache "$home"
 captured=$(run_hook_capture_stderr_staleness "$home"); rc=$?
 plines=$(grep -cE '^dhx-plugin-cache-staleness:' <<< "$captured" || true)
@@ -438,6 +441,7 @@ assert_cache_untouched "multi-stale"
 # ordering heal < detector < sweep.
 echo "EXPECT: dispatcher-integration"
 home=$(make_case_staleness "dispatcher-integration" 0 "0.1.3:-21600" 1)
+[[ -n "$home" && -d "$home" ]] || { echo "FAIL fixture setup: make_case_staleness did not create a directory for home"; exit 1; }
 sandbox_dispatcher="$home/session-start-sandbox.sh"
 if [[ -f "$LIVE_DISPATCHER" ]]; then
   cp "$LIVE_DISPATCHER" "$sandbox_dispatcher"
@@ -489,6 +493,7 @@ fi
 # Plan 2 GREEN additionally verifies rc=0 + no glob-expansion error output.
 echo "EXPECT: 0-lines"
 home=$(make_case_staleness "cache-dir-missing" 0 "" 0)
+[[ -n "$home" && -d "$home" ]] || { echo "FAIL fixture setup: make_case_staleness did not create a directory for home"; exit 1; }
 captured=$(run_hook_capture_stderr_staleness "$home"); rc=$?
 plines=$(grep -cE '^dhx-plugin-cache-staleness:' <<< "$captured" || true)
 if [[ "$plines" == "0" ]]; then
@@ -557,6 +562,7 @@ fi
 # source; Plan 2 (after the detector lands) makes it a hard FAIL gate. Plan 1
 # emits the measurement informationally and never FAILs on it.
 home=$(make_case_staleness "timing" 0 "0.1.0:100" 1)
+[[ -n "$home" && -d "$home" ]] || { echo "FAIL fixture setup: make_case_staleness did not create a directory for home"; exit 1; }
 t_start=$(date +%s%N)
 run_hook_capture_stderr_staleness "$home" >/dev/null 2>&1
 t_end=$(date +%s%N)

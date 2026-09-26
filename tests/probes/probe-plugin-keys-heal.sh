@@ -65,6 +65,7 @@ echo "=== dhx-plugin-keys-heal — P1-P17 ==="
 
 # ---- P1 healthy ----
 r=$(mkcell p1 "{$OTHER,\"x\":1}")
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 jq --argjson s "$SRC" '.enabledPlugins["dhx@dhx-local"] = true | .extraKnownMarketplaces["dhx-local"].source = $s' \
   "$r/cfg/settings.json" > "$r/s.tmp" && mv "$r/s.tmp" "$r/cfg/settings.json"
 before=$(fp "$r/cfg/settings.json"); sleep 1.1
@@ -74,6 +75,7 @@ check "P1 healthy: rc 0, silent, not rewritten, no log" $?
 
 # ---- P2 enabledPlugins missing ----
 r=$(mkcell p2 "{$OTHER}")
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 jq --argjson s "$SRC" '.extraKnownMarketplaces["dhx-local"].source = $s' "$r/cfg/settings.json" > "$r/s.tmp" && mv "$r/s.tmp" "$r/cfg/settings.json"
 orig=$(strip "$r/cfg/settings.json")
 run "$r"
@@ -86,6 +88,7 @@ check "P2 enabledPlugins missing: set, source untouched, other keys preserved, o
 
 # ---- P3 extraKnownMarketplaces missing ----
 r=$(mkcell p3 "{$OTHER}")
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 jq '.enabledPlugins["dhx@dhx-local"] = true' "$r/cfg/settings.json" > "$r/s.tmp" && mv "$r/s.tmp" "$r/cfg/settings.json"
 orig=$(strip "$r/cfg/settings.json")
 run "$r"
@@ -95,6 +98,7 @@ check "P3 marketplace missing: source {directory, <mp dir>} written, other keys 
 
 # ---- P4 clobber shape ----
 r=$(mkcell p4 '{"permissions":{"allow":[]}}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 run "$r"
 [[ $RC == 0 ]] && jq -e "$PRED" "$r/cfg/settings.json" >/dev/null \
   && jq -e '.permissions == {allow: []}' "$r/cfg/settings.json" >/dev/null \
@@ -103,22 +107,26 @@ check "P4 both keys missing: both restored, stderr names both" $?
 
 # ---- P5 explicit false / P6 empty path ----
 r=$(mkcell p5 "{\"enabledPlugins\":{\"dhx@dhx-local\":false},\"extraKnownMarketplaces\":{\"dhx-local\":{\"source\":$SRC}}}")
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 run "$r"
 [[ $RC == 0 ]] && jq -e '.enabledPlugins["dhx@dhx-local"] == true' "$r/cfg/settings.json" >/dev/null
 check "P5 enabledPlugins false → true" $?
 r=$(mkcell p6 '{"enabledPlugins":{"dhx@dhx-local":true},"extraKnownMarketplaces":{"dhx-local":{"source":{"source":"directory","path":""}}}}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 run "$r"
 [[ $RC == 0 ]] && jq -e --arg p "$r/mp" '.extraKnownMarketplaces["dhx-local"].source.path == $p' "$r/cfg/settings.json" >/dev/null
 check "P6 empty source path → written" $?
 
 # ---- P7 declared non-empty path never replaced ----
 r=$(mkcell p7 "{\"enabledPlugins\":{},\"extraKnownMarketplaces\":{\"dhx-local\":{\"source\":$SRC,\"autoUpdate\":false}}}")
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 run "$r"
 [[ $RC == 0 ]] && jq -e --argjson s "$SRC" '.extraKnownMarketplaces["dhx-local"] == {source: $s, autoUpdate: false}' "$r/cfg/settings.json" >/dev/null
 check "P7 declared non-empty path and sibling fields left alone" $?
 
 # ---- P8 symlink chain + mode ----
 r=$(mkcell p8 "")
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 mkdir -p "$r/shared"
 printf '{"model":"y"}\n' > "$r/shared/settings.json"
 # 640, not 600: mktemp creates 0600, so a 600 fixture could not tell a kept mode from a lost one.
@@ -139,6 +147,7 @@ check "P9 second run after repair: silent, not rewritten" $?
 
 # ---- P10 unparseable ----
 r=$(mkcell p10 'not json {{{')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 sum=$(sha256sum < "$r/cfg/settings.json")
 run "$r"; rc1=$RC; err1=$ERR
 run "$r"
@@ -149,6 +158,7 @@ check "P10 unparseable: rc 1, bytes unchanged, REFUSE printed once then silent, 
 
 # ---- P11 non-object ----
 r=$(mkcell p11 '[1,2]')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 sum=$(sha256sum < "$r/cfg/settings.json")
 run "$r"
 [[ $RC == 1 && "$(sha256sum < "$r/cfg/settings.json")" == "$sum" ]]
@@ -156,11 +166,13 @@ check "P11 non-object settings: refused, unchanged" $?
 
 # ---- P12 identity guard ----
 r=$(mkcell p12 '{"enabledPlugins":{"dhx@dhx-local":true}}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 printf '{"name":"not-dhx","plugins":[{"name":"dhx"}]}' > "$r/mp/.claude-plugin/marketplace.json"
 sum=$(sha256sum < "$r/cfg/settings.json")
 run "$r"
 guard_rc=$RC; guard_err=$ERR; guard_sum=$(sha256sum < "$r/cfg/settings.json")
 r2=$(mkcell p12b "{\"extraKnownMarketplaces\":{\"dhx-local\":{\"source\":$SRC}}}")
+[[ -n "$r2" && -d "$r2" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r2"; exit 1; }
 printf '{"name":"not-dhx"}' > "$r2/mp/.claude-plugin/marketplace.json"
 run "$r2"
 [[ $guard_rc == 1 && "$guard_err" == *"no dhx-local marketplace manifest"* && "$guard_sum" == "$sum" ]] \
@@ -169,12 +181,14 @@ check "P12 identity guard refuses a wrong manifest only when the source must be 
 
 # ---- P13 no settings ----
 r=$(mkcell p13 "")
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 run "$r"
 [[ $RC == 0 && -z "$ERR" && ! -e "$r/cfg/settings.json" ]]
 check "P13 no settings file: rc 0, nothing created" $?
 
 # ---- P14 healthy re-arms the refusal marker ----
 r=$(mkcell p14 'broken')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 run "$r"; e1=$ERR
 printf '{"enabledPlugins":{"dhx@dhx-local":true},"extraKnownMarketplaces":{"dhx-local":{"source":%s}}}\n' "$SRC" > "$r/cfg/settings.json"
 run "$r"
@@ -185,6 +199,7 @@ check "P14 a healthy run re-arms: the same refusal prints again after recovery" 
 
 # ---- P15 fresh lock / P16 stale lock ----
 r=$(mkcell p15 '{"permissions":{}}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 real=$(readlink -f "$r/cfg/settings.json")
 mkdir -p "$r/cache/plugin-keys-heal.$(printf '%s' "$real" | sha256sum | cut -c1-16).lock"
 sum=$(sha256sum < "$r/cfg/settings.json")
@@ -192,6 +207,7 @@ run "$r"
 [[ $RC == 0 && "$(sha256sum < "$r/cfg/settings.json")" == "$sum" ]] && grep -q $'\tCONTENTION\t' "$r/cache/plugin-keys-heal.log"
 check "P15 lock held: rc 0, unchanged, CONTENTION logged" $?
 r=$(mkcell p16 '{"permissions":{}}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 real=$(readlink -f "$r/cfg/settings.json")
 lock="$r/cache/plugin-keys-heal.$(printf '%s' "$real" | sha256sum | cut -c1-16).lock"
 mkdir -p "$lock"; touch -d '1 minute ago' "$lock"
@@ -201,6 +217,7 @@ check "P16 stale lock: taken over, repaired, released" $?
 
 # ---- P17 default marketplace dir ----
 r=$(mkcell p17 '{}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
 ERR=$(env -i PATH=/usr/bin:/bin HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cfg" DHX_HOOKS_CACHE_DIR="$r/cache" \
   bash "$HEAL" </dev/null 2>&1 >/dev/null); RC=$?
 [[ $RC == 0 ]] && jq -e --arg p "$(readlink -f "$REPO/dhx-plugin")" '.extraKnownMarketplaces["dhx-local"].source.path == $p' "$r/cfg/settings.json" >/dev/null

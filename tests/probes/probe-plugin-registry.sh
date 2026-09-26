@@ -141,6 +141,7 @@ echo "=== plugin-registry drift detector (tmpdir-isolated) ==="
 
 # ---- 1. UNREADABLE on known_marketplaces.json ----
 cfg=$(make_case_dir "unreadable-km")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
 write_baseline "$cfg"
 rm -f "$cfg/plugins/known_marketplaces.json"
 out=$(run_wrapper "$cfg")
@@ -148,6 +149,7 @@ assert_contains "UNREADABLE:known_marketplaces.json" "registry:UNREADABLE:known_
 
 # ---- 2. UNREADABLE on installed_plugins.json ----
 cfg=$(make_case_dir "unreadable-ip")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
 write_baseline "$cfg"
 rm -f "$cfg/plugins/installed_plugins.json"
 out=$(run_wrapper "$cfg")
@@ -155,6 +157,7 @@ assert_contains "UNREADABLE:installed_plugins.json" "registry:UNREADABLE:install
 
 # ---- 3. BADJSON on known_marketplaces.json ----
 cfg=$(make_case_dir "badjson-km")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
 write_baseline "$cfg"
 printf '{ this is not json ' > "$cfg/plugins/known_marketplaces.json"
 out=$(run_wrapper "$cfg")
@@ -162,6 +165,7 @@ assert_contains "BADJSON:known_marketplaces.json" "registry:BADJSON:known_market
 
 # ---- 4. BADJSON on installed_plugins.json ----
 cfg=$(make_case_dir "badjson-ip")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
 write_baseline "$cfg"
 printf '}}}' > "$cfg/plugins/installed_plugins.json"
 out=$(run_wrapper "$cfg")
@@ -169,6 +173,7 @@ assert_contains "BADJSON:installed_plugins.json" "registry:BADJSON:installed_plu
 
 # ---- 5. MISSING: km lacks the dhx-local key ----
 cfg=$(make_case_dir "missing")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
 write_baseline "$cfg"
 cat > "$cfg/plugins/known_marketplaces.json" <<'JSON'
 {
@@ -183,6 +188,7 @@ assert_contains "MISSING:dhx-local" "registry:MISSING:dhx-local" "$out"
 
 # ---- 6. PATH: km points at a different directory than settings ----
 cfg=$(make_case_dir "path")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
 write_baseline "$cfg"
 BOGUS_DIR="$cfg/bogus-location"
 mkdir -p "$BOGUS_DIR"
@@ -200,6 +206,7 @@ assert_contains "PATH:dhx-local" "registry:PATH:dhx-local" "$out"
 
 # ---- 7. UNINSTALLED: plugin absent from installed_plugins ----
 cfg=$(make_case_dir "uninstalled")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
 write_baseline "$cfg"
 cat > "$cfg/plugins/installed_plugins.json" <<'JSON'
 {
@@ -214,6 +221,7 @@ assert_contains "UNINSTALLED:dhx@dhx-local" "registry:UNINSTALLED:dhx@dhx-local"
 
 # ---- 8. DISABLED: installed but enabledPlugins[...] !== true ----
 cfg=$(make_case_dir "disabled")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
 write_baseline "$cfg"
 cat > "$cfg/settings-real.json" <<JSON
 {
@@ -230,6 +238,7 @@ assert_contains "DISABLED:dhx@dhx-local" "registry:DISABLED:dhx@dhx-local" "$out
 
 # ---- 9. Clean (positive case): baseline everything, no mutation ----
 cfg=$(make_case_dir "clean")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
 write_baseline "$cfg"
 out=$(run_wrapper "$cfg")
 assert_not_contains "clean-state-no-registry-segment" "registry:" "$out"
@@ -241,6 +250,7 @@ assert_not_contains "clean-state-no-registry-segment" "registry:" "$out"
 # (snapshot just written by checkDrift this same call → mtime ≈ now). Either
 # way the MISSING token must NOT appear.
 cfg=$(make_case_dir "suppress-fresh")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
 write_baseline "$cfg"
 cat > "$cfg/plugins/known_marketplaces.json" <<'JSON'
 {"other-marketplace": {"source": {"source": "github", "repo": "foo/bar"}, "installLocation": "/dev/null"}}

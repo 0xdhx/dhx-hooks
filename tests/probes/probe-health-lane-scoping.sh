@@ -140,7 +140,9 @@ lane_missing() { jq -r '.missing_symlinks // "ABSENT"' "$1/.cache/dhx/health-lan
 # ===================================================================================
 make_home H
 LANE_A="$(make_lane "$H" a fault)"
+[[ -n "$LANE_A" && -d "$LANE_A" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for LANE_A"; exit 1; }
 LANE_B="$(make_lane "$H" b healthy)"
+[[ -n "$LANE_B" && -d "$LANE_B" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for LANE_B"; exit 1; }
 
 run_hook "$H" "$LANE_A"
 chk "[1] faulted lane a computes its own count" "$(lane_missing "$H" a)" "1"
@@ -263,6 +265,7 @@ done
 # ===================================================================================
 make_home H3
 LANE_C="$(make_lane "$H3" c healthy)"
+[[ -n "$LANE_C" && -d "$LANE_C" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for LANE_C"; exit 1; }
 run_hook "$H3" "$LANE_C"
 rm -f "$H3/.cache/dhx/health-lane-c.json"          # lane has never run under the new hook
 if ! out="$(render_live "$H3" "$LANE_C")"; then

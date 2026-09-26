@@ -146,6 +146,7 @@ for fx in \
 ; do
   name="${fx%%|*}"; body="${fx#*|}"
   d="$(mk_fixture "$name" "$body")"
+  [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mk_fixture did not create a directory for d"; exit 1; }
   # The fixture must have the shape its name promises, or both verdicts can agree on MISSING
   # for a fixture that never existed.
   case "$body" in

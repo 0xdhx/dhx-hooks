@@ -148,7 +148,7 @@ s28() { probe probe-a.sh "t=\$(mktemp -d)
 s29() { probe probe-a.sh 't=$(command mktemp -d)
 cd "$t"'; git add tests/probes/probe-a.sh; }
 s30() { probe probe-a.sh 't=$(/usr/bin/mktemp -d) || exit 1'; git add tests/probes/probe-a.sh; }
-# advisory: an added $( ) call to a staged allocating function warns but never blocks
+# a $( ) call to a function that runs mktemp BLOCKS (2026-09-26; was a warn-only advisory)
 s24() { probe probe-a.sh 'mk() {
   local _fx
   _fx=$(mktemp -d) || exit 1
@@ -156,6 +156,111 @@ s24() { probe probe-a.sh 'mk() {
 }
 T=$(mk)
 [[ -d "$T" ]] || exit 1'; git add tests/probes/probe-a.sh; }
+
+
+# --- 2026-09-26: $( )-called fixture builders (bash-parsed function table, index blobs) ---
+FX='mkfx() {
+  local d="$T/$1"
+  mkdir -p "$d/sub"
+  printf "%s" "$d"
+}'
+ROOT='T=$(mktemp -d) || exit 1'
+b01() { probe probe-a.sh "$ROOT
+$FX"'
+X=$(mkfx a)
+cd "$X" && git init -q'; git add tests/probes/probe-a.sh; }
+b02() { probe probe-a.sh "$ROOT
+$FX"'
+X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; git add tests/probes/probe-a.sh; }
+b03() { probe probe-a.sh "$ROOT
+$FX"'
+X=$(mkfx a)   # mkdir-gate: planted — a reason makes the site reviewable'; git add tests/probes/probe-a.sh; }
+b04() { probe probe-a.sh "$ROOT"'
+mkc() { local d="$T/$1"; mkdir -p "$d" && printf "%s" "$d"; }
+X=$(mkc a)
+git -C "$X" init -q'; git add tests/probes/probe-a.sh; }
+b05() { probe probe-a.sh "$ROOT
+$FX"'
+outer() { mkfx "$1"; }
+X=$(outer a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+b06() { printf '%s\n' "$FX" > tests/probes/lib/fx.sh; probe probe-a.sh "$ROOT"'
+source "$(dirname "$0")/lib/fx.sh"
+X=$(mkfx a)
+cd "$X"'; git add tests/probes/lib/fx.sh tests/probes/probe-a.sh; }
+b07() { printf 'mkfx() { printf "%%s" "$T/$1"; }\n' > tests/probes/lib/fx.sh; probe probe-a.sh "$ROOT"'
+source "$(dirname "$0")/lib/fx.sh"
+X=$(mkfx a)
+cd "$X"'; base_commit; printf '%s\n' "$FX" > tests/probes/lib/fx.sh; git add tests/probes/lib/fx.sh; }
+b08() { probe probe-a.sh "$ROOT"'
+command -v nosuchbin-dhx >/dev/null 2>&1 || { echo "SKIP: nosuchbin-dhx absent"; exit 0; }
+mkb() { local d; d=$(mktemp -d) || return 1; printf "%s" "$d"; }
+X=$(mkb)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkb"; exit 1; }'; git add tests/probes/probe-a.sh; }
+b09() { probe probe-a.sh "$ROOT
+$FX"'
+command -v nosuchbin-dhx >/dev/null 2>&1 || { echo "SKIP: nosuchbin-dhx absent"; exit 0; }
+X=$(mkfx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+b10() { probe probe-a.sh "$ROOT
+$FX"'
+X=$(
+  mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; git add tests/probes/probe-a.sh; }
+b11() { probe probe-a.sh "$ROOT
+$FX"'
+X=`mkfx a`
+cd "$X"'; git add tests/probes/probe-a.sh; }
+b12() { probe probe-a.sh "$ROOT
+$FX"'
+ls "$(mkfx a)"'; git add tests/probes/probe-a.sh; }
+b13() { probe probe-a.sh 'if true; then
+echo unterminated'; git add tests/probes/probe-a.sh; }
+b14() { probe probe-a.sh "}
+touch \"$PWD/PWNED\"
+f() {"; git add tests/probes/probe-a.sh; }
+b15() { probe probe-a.sh "$ROOT
+$FX"'
+X=$(mkfx a)
+cd "$X"'; git add tests/probes/probe-a.sh; printf '[[ -d "$X" ]] || exit 1\n' >> tests/probes/probe-a.sh; }
+b16() { probe probe-a.sh "$ROOT
+$FX"'
+cat <<'"'"'EOF'"'"'
+X=$(mkfx a)
+EOF
+echo '"'"'Y=$(mkfx b)'"'"''; git add tests/probes/probe-a.sh; }
+b17() { probe probe-a.sh "$ROOT"'
+mkb() { local d; d=$(mktemp -d) || return 1; printf "%s" "$d"; }
+X=$(mkb)   # mktemp-gate: a marker cannot excuse a mktemp builder in $( )
+[[ -n "$X" && -d "$X" ]] || exit 1'; git add tests/probes/probe-a.sh; }
+b18() { probe probe-a.sh "$ROOT
+$FX"'
+local_use() {
+  local X
+  X=$(mkfx a)
+  [[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+}'; git add tests/probes/probe-a.sh; }
+# run_pwned <setup-fn> — echoes "<FAIL>|<PWNED file created yes/no>"
+run_pwned() {
+  local setup_fn="$1" repo
+  repo=$(mktemp -d)
+  [[ -n "$repo" && -d "$repo" ]] || { echo "FIXTURE-ERROR-mktemp"; return; }
+  (
+    cd "$repo" || exit 99
+    git init -q; git config user.email t@e; git config user.name t
+    mkdir -p tests/probes/lib docs
+    "$setup_fn"
+    FAIL=0; lint_probe_mktemp_gates >/dev/null 2>&1
+    echo "$FAIL|$([ -e "$repo/PWNED" ] && echo yes || echo no)"
+  )
+  rm -rf "$repo"
+}
+t_builder() { probe probe-a.sh "$ROOT
+$FX"'
+echo one
+X=$(mkfx a)
+cd "$X"'; }
 
 # run_tree <setup-fn> — commits the setup's files, then runs the whole-tree path; echoes
 # "<rc>|<first violation file:line>".
@@ -173,25 +278,6 @@ run_tree() {
     git add -A >/dev/null 2>&1
     out=$(lint_probe_mktemp_gates_tree); rc=$?
     echo "$rc|$(head -1 <<<"$out" | cut -d: -f1,2)"
-  )
-  rm -rf "$repo"
-}
-# run_adv <setup-fn> — echoes "<FAIL>|<advisory printed yes/no>"
-run_adv() {
-  local setup_fn="$1" repo
-  repo=$(mktemp -d)
-  [[ -n "$repo" && -d "$repo" ]] || { echo "FIXTURE-ERROR-mktemp"; return; }
-  (
-    cd "$repo" || exit 99
-    git init -q
-    [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] || exit 98
-    git config user.email "test@example.com"; git config user.name "test"
-    mkdir -p tests/probes/lib docs
-    "$setup_fn"
-    # stderr to a file, NOT err=$(lint …): inside $( ) the FAIL the lint sets would die with
-    # the subshell and this case's "never blocks" half would pass vacuously.
-    FAIL=0; lint_probe_mktemp_gates >/dev/null 2>"$repo/.adv-err"
-    echo "$FAIL|$(grep -q 'ADVISORY (not blocking)' "$repo/.adv-err" && echo yes || echo no)"
   )
   rm -rf "$repo"
 }
@@ -230,7 +316,28 @@ expect "23f an ungated \$(command mktemp -d) BLOCKS"                        1 "$
 expect "23g a guarded path-qualified \$(/usr/bin/mktemp -d) passes"        0 "$(run_case s30)"
 expect "24 whole-tree: a clean tree returns 0"                             "0|" "$(run_tree t_clean)"
 expect "25 whole-tree: an ungated lib/ helper returns 1, named file:line"  "1|tests/probes/lib/h.sh:3" "$(run_tree t_dirty)"
-expect "26 advisory: T=\$(mk) of an allocating builder warns, never blocks" "0|yes" "$(run_adv s24)"
-expect "27 advisory: a plain gated assignment prints no advisory"          "0|no" "$(run_adv s02)"
+expect "26 T=\$(mk) of a builder that runs mktemp BLOCKS (was an advisory)" 1 "$(run_case s24)"
+expect "27 a plain gated assignment still passes"                         0 "$(run_case s02)"
+echo "=== \$( )-called fixture builders (2026-09-26) ==="
+expect "b01 (b) ungated X=\$(mkdir-helper) then cd BLOCKS"                1 "$(run_case b01)"
+expect "b02 (a) the same site gated in the probe's shell passes"           0 "$(run_case b02)"
+expect "b03 a '# mkdir-gate: <why>' marker passes"                         0 "$(run_case b03)"
+expect "b04 (b) a helper that prints only on mkdir success, ungated, BLOCKS" 1 "$(run_case b04)"
+expect "b05 a helper that mkdirs through a callee (transitive) BLOCKS"      1 "$(run_case b05)"
+expect "b06 a helper from tests/probes/lib/, ungated, BLOCKS"              1 "$(run_case b06)"
+expect "b07 staging ONLY a lib edit that makes a helper mkdir re-checks its callers — BLOCKS" 1 "$(run_case b07)"
+expect "b08 a mktemp builder behind a SKIP the host takes, gated, still BLOCKS" 1 "$(run_case b08)"
+expect "b09 an ungated mkdir helper behind a SKIP BLOCKS"                   1 "$(run_case b09)"
+expect "b10 a \$( ) split across lines BLOCKS even when gated"              1 "$(run_case b10)"
+expect "b11 a backtick call, ungated, BLOCKS"                             1 "$(run_case b11)"
+expect "b12 an unassigned \"\$(helper)\" argument BLOCKS"                   1 "$(run_case b12)"
+expect "b13 a probe bash cannot parse BLOCKS"                             1 "$(run_case b13)"
+expect "b14 a stray } cannot break out of the parse wrapper: blocked, nothing ran" "1|no" "$(run_pwned b14)"
+expect "b15 the INDEX blob decides: ungated staged, gated only in the worktree, BLOCKS" 1 "$(run_case b15)"
+expect "b16 calls inside a quoted heredoc or single quotes are text — passes" 0 "$(run_case b16)"
+expect "b17 a mktemp-gate marker does not excuse a mktemp builder in \$( )" 1 "$(run_case b17)"
+expect "b18 a local X then X=\$(helper) gated inside a function passes"      0 "$(run_case b18)"
+expect "b19 honest return: an ungated builder site → function returns 1"   1 "$(run_case b01 poison)"
+expect "b20 whole-tree: an ungated builder site returns 1, named file:line" "1|tests/probes/probe-a.sh:11" "$(run_tree t_builder)"
 
 print_results

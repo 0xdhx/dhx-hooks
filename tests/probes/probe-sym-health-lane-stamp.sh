@@ -142,7 +142,9 @@ ok "[0] publisher present — the cross-repo half can be driven"
 # ===================================================================================
 make_home H
 BROKEN="$(make_lane "$H" broken broken)"
+[[ -n "$BROKEN" && -d "$BROKEN" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for BROKEN"; exit 1; }
 HEALTHY="$(make_lane "$H" healthy healthy)"
+[[ -n "$HEALTHY" && -d "$HEALTHY" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for HEALTHY"; exit 1; }
 
 publish "$H" "$BROKEN"
 run_hook "$H" "$BROKEN"
@@ -204,6 +206,7 @@ chk "[5e] an explicit FAILED resolution refuses rather than resolving again" "$g
 # ===================================================================================
 make_home H2
 B2="$(make_lane "$H2" broken broken)"
+[[ -n "$B2" && -d "$B2" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for B2"; exit 1; }
 now_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '{"plugin_keys":"ok","config_dir":"/nonexistent/other-lane","checked_at":"%s"}' "$now_utc" \
   > "$H2/.cache/dhx/sym-health.json"
@@ -218,6 +221,7 @@ chk "[6b] an UNSTAMPED legacy file is refused, not trusted" "$(hook_pk "$H2" "$B
 # and the mirror direction: a foreign MISSING must not raise a false alarm
 make_home H3
 G3="$(make_lane "$H3" healthy healthy)"
+[[ -n "$G3" && -d "$G3" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for G3"; exit 1; }
 printf '{"plugin_keys":"MISSING","config_dir":"/nonexistent/other-lane","checked_at":"%s"}' "$now_utc" \
   > "$H3/.cache/dhx/sym-health.json"
 run_hook "$H3" "$G3"
@@ -238,6 +242,7 @@ chk "[6d] an OWN-lane publish still overrides the local check (60s clear preserv
 # ===================================================================================
 make_home H4
 L4="$(make_lane "$H4" zz healthy)"
+[[ -n "$L4" && -d "$L4" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for L4"; exit 1; }
 ln -sfn "$L4" "$H4/.ccs/instances/aliased" 2>/dev/null
 # TWO OUTCOMES, deliberately. A matrix where every row agrees on `true` cannot tell
 # agreement from two implementations that both just say yes — the decoration shape
@@ -299,6 +304,7 @@ done
 # ===================================================================================
 make_home H5
 B5="$(make_lane "$H5" broken broken)"
+[[ -n "$B5" && -d "$B5" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for B5"; exit 1; }
 run_hook "$H5" "$B5"                                     # health.json = MISSING (true)
 printf '{"plugin_keys":"ok","config_dir":"/nonexistent/other-lane","checked_at":"%s"}' "$now_utc" \
   > "$H5/.cache/dhx/sym-health.json"                     # a foreign 'ok' arrives
@@ -384,6 +390,7 @@ fi
 # ===================================================================================
 make_home H7
 L7="$(make_lane "$H7" split healthy)"
+[[ -n "$L7" && -d "$L7" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for L7"; exit 1; }
 mkdir -p "$SCRATCH/jqbin"
 now7="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '{"plugin_keys":"MISSING","config_dir":"%s","checked_at":"%s"}' "$(readlink -f "$L7")" "$now7" \
@@ -426,6 +433,7 @@ fi
 # ===================================================================================
 make_home H8
 B8="$(make_lane "$H8" broken broken)"
+[[ -n "$B8" && -d "$B8" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for B8"; exit 1; }
 rm -f "$H8/.cache/dhx/sym-health.json"
 # a health.json written by some OTHER, healthy lane
 cat > "$H8/.cache/dhx/health.json" <<'HJ'
@@ -525,7 +533,9 @@ fi
 # ===================================================================================
 make_home H10
 B10="$(make_lane "$H10" broken broken)"
+[[ -n "$B10" && -d "$B10" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for B10"; exit 1; }
 G10="$(make_lane "$H10" healthy healthy)"
+[[ -n "$G10" && -d "$G10" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for G10"; exit 1; }
 rm -f "$H10/.cache/dhx/sym-health.json"       # no publisher: the lane-local check decides
 
 run_hook "$H10" "$B10"

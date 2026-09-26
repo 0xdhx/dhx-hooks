@@ -84,6 +84,7 @@ LOCKED_ROW='| primary | #1A2B3C |'
 
 # --- Scenario A: no DESIGN-VISION.md → silent no-op --------------------
 FA=$(_fixture "a-no-vision")
+[[ -n "$FA" && -d "$FA" ]] || { echo "FAIL fixture setup: _fixture did not create a directory for FA"; exit 1; }
 _run "$FA" "$(_json_agent gsd-ui-researcher)"
 _assert "[1] no vision: exit 0" "0" "$RC"
 _assert "[2] no vision: no scaffold" "absent" \
@@ -94,6 +95,7 @@ _assert "[4] no vision: stderr empty" "" "$ERR"
 # --- Scenario B: vision present, ZERO locked rows → exit clean, NO
 #     scaffold (the pre-fix `|| echo "0"` regression) -------------------
 FB=$(_fixture "b-unlocked")
+[[ -n "$FB" && -d "$FB" ]] || { echo "FAIL fixture setup: _fixture did not create a directory for FB"; exit 1; }
 printf '%s' "$UNLOCKED_VISION" > "$FB/docs/design/DESIGN-VISION.md"
 _run "$FB" "$(_json_agent gsd-ui-researcher)"
 _assert "[5] unlocked vision: exit 0" "0" "$RC"
@@ -104,6 +106,7 @@ _assert "[8] unlocked vision: stdout empty (no advisory)" "" "$OUT"
 
 # --- Scenario C: vision with a locked hex row → scaffold + advisory ----
 FC=$(_fixture "c-locked")
+[[ -n "$FC" && -d "$FC" ]] || { echo "FAIL fixture setup: _fixture did not create a directory for FC"; exit 1; }
 printf '%s%s\n' "$UNLOCKED_VISION" "$LOCKED_ROW" > "$FC/docs/design/DESIGN-VISION.md"
 _run "$FC" "$(_json_agent gsd-ui-checker)"
 _assert "[9] locked vision: exit 0" "0" "$RC"
@@ -115,6 +118,7 @@ _assert "[11] locked vision: advisory is valid JSON carrying the count" "yes" \
 
 # --- Scenario D: non-UI agent type gated out even with a locked vision -
 FD=$(_fixture "d-other-agent")
+[[ -n "$FD" && -d "$FD" ]] || { echo "FAIL fixture setup: _fixture did not create a directory for FD"; exit 1; }
 printf '%s%s\n' "$UNLOCKED_VISION" "$LOCKED_ROW" > "$FD/docs/design/DESIGN-VISION.md"
 _run "$FD" "$(_json_agent general-purpose)"
 _assert "[12] non-UI agent: no scaffold, silent" "0//absent" \

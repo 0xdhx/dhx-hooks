@@ -208,6 +208,7 @@ RED_LINE='x | grep -Eq a'                 # HP-028 fixture: payload written into
 
 # ── [netfx] — a shebang-only file is scanned, a non-shell file is not ───────────
 R=$(mkrepo netfx)
+[[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
 printf '#!/usr/bin/env bash\n%s\n' "$RED_LINE" > "$R/scripts/hooks/suffixless"
 printf 'plain text\n%s\n' "$RED_LINE" > "$R/scripts/notes.txt"
 NF=$(net_files "$R")
@@ -234,39 +235,46 @@ gate_case() {  # label want_rc repo [stderr-substring]
 }
 
 R=$(mkrepo g-block); cp "$SCANNER" "$R/scripts/lib/hp028-scan.awk"
+[[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
 printf '#!/usr/bin/env bash\n%s\n' "$RED_LINE" > "$R/scripts/hooks/suffixless"
 git -C "$R" add -A
 gate_case "blocks a staged suffix-less scripts/ hook carrying the shape" 1 "$R" "scripts/hooks/suffixless:2"
 
 R=$(mkrepo g-rename); cp "$SCANNER" "$R/scripts/lib/hp028-scan.awk"
+[[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
 seq 1 30 | sed 's/^/echo line /' > "$R/scripts/a.sh"
 git -C "$R" add -A && git -C "$R" commit -q --no-verify -m "live file"
 git -C "$R" mv scripts/a.sh scripts/b.sh; printf '%s\n' "$RED_LINE" >> "$R/scripts/b.sh"; git -C "$R" add scripts/b.sh
 gate_case "blocks a rename that also adds the shape (git status R, not ACM)" 1 "$R" "scripts/b.sh:31"
 
 R=$(mkrepo g-clean); cp "$SCANNER" "$R/scripts/lib/hp028-scan.awk"
+[[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
 printf '#!/usr/bin/env bash\ngrep -Eq a <<<"$x"\n' > "$R/scripts/ok.sh"
 git -C "$R" add -A
 gate_case "passes a staged clean shell file" 0 "$R"
 
 R=$(mkrepo g-index); cp "$SCANNER" "$R/scripts/lib/hp028-scan.awk"
+[[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
 printf '#!/usr/bin/env bash\ngrep -Eq a <<<"$x"\n' > "$R/dhx/ok.sh"
 git -C "$R" add -A
 printf 'BEGIN { this is not awk\n' > "$R/scripts/lib/hp028-scan.awk"    # worktree broken, index intact
 gate_case "runs the scanner from the INDEX (a broken worktree copy does not change the verdict)" 0 "$R"
 
 R=$(mkrepo g-missing)
+[[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
 printf '#!/usr/bin/env bash\ngrep -Eq a <<<"$x"\n' > "$R/dhx/ok.sh"
 git -C "$R" add -A
 gate_case "fails CLOSED when the scanner is not in the index" 1 "$R" "not in the index"
 
 R=$(mkrepo g-broken)
+[[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
 printf 'BEGIN { this is not awk\n' > "$R/scripts/lib/hp028-scan.awk"
 printf '#!/usr/bin/env bash\ngrep -Eq a <<<"$x"\n' > "$R/dhx/ok.sh"
 git -C "$R" add -A
 gate_case "fails CLOSED when the staged scanner makes awk error" 1 "$R" "fails on"
 
 R=$(mkrepo g-noshell)
+[[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
 printf 'notes\n' > "$R/scripts/notes.txt"
 git -C "$R" add -A
 gate_case "no staged shell file: a missing scanner does not block" 0 "$R"

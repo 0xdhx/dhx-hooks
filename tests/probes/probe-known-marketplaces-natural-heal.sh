@@ -159,6 +159,7 @@ km_valid_healed() {  # km path
 
 # ---- control: a healthy registry must load plugins, or no cell below means anything ----
 r=$(new_cell control)
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: new_cell did not create a directory for r"; exit 1; }
 write_fixture HEALTHY "$r/cfg/plugins/known_marketplaces.json"
 launch "$r"
 CONTROL_PLUGINS=$L_PLUGINS
@@ -175,6 +176,7 @@ ACC_JSON='{}'
 ACC_FAILED=()
 for s in "${STATES[@]}"; do
   r=$(new_cell "accept-$s")
+  [[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: new_cell did not create a directory for r"; exit 1; }
   km="$r/cfg/plugins/known_marketplaces.json"
   write_fixture "$s" "$km"
   env -i PATH=/usr/bin:/bin HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cfg" bash "$HEAL" </dev/null >/dev/null 2>"$r/heal.err"
@@ -218,6 +220,7 @@ json_validity_post=false
 dhx_marketplace_present_post=false
 for s in "${STATES[@]}"; do
   r=$(new_cell "natural-$s")
+  [[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: new_cell did not create a directory for r"; exit 1; }
   km="$r/cfg/plugins/known_marketplaces.json"
   write_fixture "$s" "$km"
   launch "$r"

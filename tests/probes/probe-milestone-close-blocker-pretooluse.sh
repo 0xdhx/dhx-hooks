@@ -182,6 +182,7 @@ EOF
 
 # --- [pre.Aa]: skill match + verifying + 1 BACKLOG row → exit 2 ---
 FIX_AA=$(setup_fixture "pre_Aa" "verifying" "$BACKLOG_1_ROW")
+[[ -n "$FIX_AA" && -d "$FIX_AA" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_AA"; exit 1; }
 run_hook_with_input "$FIX_AA"
 assert_block_pretooluse "[pre.Aa] skill match + verifying + 1 BACKLOG row → exit 2"
 assert_stderr_contains "[pre.Aa] stderr names 1 in BACKLOG.md" "1 in BACKLOG.md"
@@ -189,6 +190,7 @@ assert_stderr_contains "[pre.Aa] stderr names 0 in .planning/todos/pending/" "0 
 
 # --- [pre.Ab]: skill match + milestone-shipped + 2 todos → exit 2 ---
 FIX_AB=$(setup_fixture "pre_Ab" "milestone-shipped")
+[[ -n "$FIX_AB" && -d "$FIX_AB" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_AB"; exit 1; }
 cat > "$FIX_AB/todos/pending/todo-a.md" <<'EOF'
 ---
 urgency: milestone-close
@@ -208,12 +210,14 @@ assert_stderr_contains "[pre.Ab] stderr names 2 in .planning/todos/pending/" "2 
 
 # --- [pre.dual]: skill match + verifying + dual-form BACKLOG → count=2 ---
 FIX_DUAL=$(setup_fixture "pre_dual" "verifying" "$BACKLOG_DUAL_FORM")
+[[ -n "$FIX_DUAL" && -d "$FIX_DUAL" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_DUAL"; exit 1; }
 run_hook_with_input "$FIX_DUAL"
 assert_block_pretooluse "[pre.dual] dual-form awk regression → exit 2 (D-08)"
 assert_stderr_contains "[pre.dual] stderr names 2 in BACKLOG.md (dual-form awk)" "2 in BACKLOG.md"
 
 # --- [pre.skip.skill]: wrong skill identifier → silent (Skill-identifier gate) ---
 FIX_SKIP=$(setup_fixture "pre_skip" "verifying" "$BACKLOG_1_ROW")
+[[ -n "$FIX_SKIP" && -d "$FIX_SKIP" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_SKIP"; exit 1; }
 cat > "$FIX_SKIP/todos/pending/todo-1.md" <<'EOF'
 ---
 urgency: milestone-close
@@ -224,6 +228,7 @@ assert_silent_no_stderr "[pre.skip.skill] wrong skill identifier → silent (gat
 
 # --- [pre.Ac]: skill match + status=planning + items → silent (trigger gate) ---
 FIX_AC=$(setup_fixture "pre_Ac" "planning" "$BACKLOG_1_ROW")
+[[ -n "$FIX_AC" && -d "$FIX_AC" ]] || { echo "FAIL fixture setup: setup_fixture did not create a directory for FIX_AC"; exit 1; }
 cat > "$FIX_AC/todos/pending/todo-1.md" <<'EOF'
 ---
 urgency: milestone-close

@@ -409,23 +409,27 @@ echo "=== dhx-plugin-registry-heal.sh — 28 scenarios (8 IP no-op regression + 
 # ---- 1. healthy: valid v2 file with dhx entry → no-op (was no-op pre-Phase-6 too) ----
 HEALTHY_JSON='{"version":2,"plugins":{"dhx@dhx-local":[{"scope":"user","installPath":"/fake/path","version":"0.1.0","installedAt":"2026-04-24T00:00:00.000Z","lastUpdated":"2026-04-24T00:00:00.000Z"}]}}'
 cfg=$(make_case "healthy" "$HEALTHY_JSON")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 run_hook "$cfg" >/dev/null
 assert_unchanged "healthy: valid-with-dhx is no-op" "$cfg/plugins/installed_plugins.json" "$HEALTHY_JSON"
 
 # ---- 2. 0-byte file (was: heal writes v2 seed; now: scope guard early-exit, file stays 0-byte) ----
 cfg=$(make_case "zero-byte" "EMPTY")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 run_hook "$cfg" >/dev/null
 assert_still_empty "0-byte: scope guard early-exits, no IP write" "$cfg/plugins/installed_plugins.json"
 
 # ---- 3. unparseable JSON (was: overwrite with v2 seed; now: scope guard early-exit, content unchanged) ----
 BAD_JSON='{ not json }'
 cfg=$(make_case "bad-json" "$BAD_JSON")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 run_hook "$cfg" >/dev/null
 assert_unchanged "bad-json: scope guard early-exits, content unchanged" "$cfg/plugins/installed_plugins.json" "$BAD_JSON"
 
 # ---- 4. missing entry (was: dhx inserted; now: scope guard early-exit, file unchanged) ----
 OTHER_JSON='{"version":2,"plugins":{"other@market":[{"scope":"user","installPath":"/other","version":"1.0","installedAt":"2026-01-01T00:00:00.000Z","lastUpdated":"2026-01-01T00:00:00.000Z"}]}}'
 cfg=$(make_case "missing-entry" "$OTHER_JSON")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 run_hook "$cfg" >/dev/null
 ip="$cfg/plugins/installed_plugins.json"
 assert_unchanged "missing-entry: scope guard early-exits, dhx NOT inserted" "$ip" "$OTHER_JSON"
@@ -441,6 +445,7 @@ fi
 
 # ---- 5. missing file (was: creates file with v2 seed; now: scope guard early-exit, file stays missing) ----
 cfg=$(make_case "missing-file" "NONE")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 run_hook "$cfg" >/dev/null
 assert_still_missing "missing-file: scope guard early-exits, file NOT created" "$cfg/plugins/installed_plugins.json"
 
@@ -448,6 +453,7 @@ assert_still_missing "missing-file: scope guard early-exits, file NOT created" "
 # Pre-Phase-6 the cache-source-of-truth probe early-exited. Post-Phase-6 the
 # scope guard early-exits even before the cache probe. Net: still no-op.
 cfg=$(make_case "no-cache" "EMPTY" 0)
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 rc=$(run_hook "$cfg")
 if [[ "$rc" == "0" ]]; then
   printf '  ✓ no-cache: exit 0 (Phase 6 scope guard)\n'
@@ -472,6 +478,7 @@ fi
 # Either way: IP file is no-op. (km branch is HEAL-07 follow-on; not exercised here.)
 KM_UNRELATED='{"other-marketplace":{"source":{"source":"github"},"installLocation":"/x"}}'
 cfg=$(make_case "wrong-class" "$HEALTHY_JSON")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 printf '%s' "$KM_UNRELATED" > "$cfg/plugins/known_marketplaces.json"
 run_hook "$cfg" >/dev/null
 assert_unchanged "wrong-class: IP unchanged regardless of km state (Phase 6 scope guard)" "$cfg/plugins/installed_plugins.json" "$HEALTHY_JSON"
@@ -496,6 +503,7 @@ assert_unchanged "wrong-class: IP unchanged regardless of km state (Phase 6 scop
 # still printed, because a zero-opens assertion cannot see a hook that becomes
 # slow without touching the file — but it never fails the probe again.
 cfg=$(make_case "timing" "$HEALTHY_JSON")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 t_start=$(date +%s%N)
 HOME=$(dirname "$cfg") CLAUDE_CONFIG_DIR="$cfg" bash "$HOOK" < /dev/null >/dev/null 2>&1
 t_end=$(date +%s%N)
@@ -555,6 +563,7 @@ fi
 echo "EXPECT: HEAL-uninstalled-dhx-local"
 KM_OTHERS='{"anthropic-agent-skills":{"source":{"source":"github","repo":"anthropics/agent-skills"},"installLocation":"/fake/aas","lastUpdated":"2026-01-01T00:00:00.000Z"},"claude-plugins-official":{"source":{"source":"github","repo":"anthropics/claude-plugins"},"installLocation":"/fake/cpo","lastUpdated":"2026-01-01T00:00:00.000Z"}}'
 cfg=$(make_case "km-uninstalled-dhx-local-healed" "NONE" 1 0.1.0 "$KM_OTHERS")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home_for_case=$(dirname "$cfg")
 # Seed settings.json INSIDE $CONFIG_DIR with dhx-local entry so heal sees it declared.
 cat > "$cfg/settings.json" <<JSON
@@ -580,6 +589,7 @@ echo "EXPECT: HEAL-stale-installlocation"
 STALE_IL='/nonexistent/stale/path'
 KM_STALE='{"dhx-local":{"source":{"source":"directory","path":"'"$TMPROOT"'/km-stale-il/.ccs/instances/probe/plugins/marketplaces/dhx-local"},"installLocation":"'"$STALE_IL"'","lastUpdated":"2026-01-01T00:00:00.000Z"},"anthropic-agent-skills":{"source":{"source":"github","repo":"anthropics/agent-skills"},"installLocation":"/fake/aas","lastUpdated":"2026-01-01T00:00:00.000Z"},"claude-plugins-official":{"source":{"source":"github","repo":"anthropics/claude-plugins"},"installLocation":"/fake/cpo","lastUpdated":"2026-01-01T00:00:00.000Z"}}'
 cfg=$(make_case "km-stale-il" "NONE" 1 0.1.0 "$KM_STALE")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home_for_case=$(dirname "$cfg")
 cat > "$cfg/settings.json" <<JSON
 {"extraKnownMarketplaces":{"dhx-local":{"source":{"source":"directory","path":"$home_for_case/.ccs/instances/probe/plugins/marketplaces/dhx-local"}}}}
@@ -677,6 +687,7 @@ fi
 echo "EXPECT: HEAL-semantic-validity"
 KM_OTHERS_PRE='{"anthropic-agent-skills":{"source":{"source":"github","repo":"anthropics/agent-skills"},"installLocation":"/fake/aas","lastUpdated":"2026-01-01T00:00:00.000Z"},"claude-plugins-official":{"source":{"source":"github","repo":"anthropics/claude-plugins"},"installLocation":"/fake/cpo","lastUpdated":"2026-01-01T00:00:00.000Z"}}'
 cfg=$(make_case "semantic-validity-of-healed-entry" "NONE" 1 0.1.0 "$KM_OTHERS_PRE")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home_for_case=$(dirname "$cfg")
 cat > "$cfg/settings.json" <<JSON
 {"extraKnownMarketplaces":{"dhx-local":{"source":{"source":"directory","path":"$home_for_case/.ccs/instances/probe/plugins/marketplaces/dhx-local"}}}}
@@ -725,6 +736,7 @@ fi
 echo "EXPECT: HEAL-badjson-warn-recovery"
 KM_BADJSON='not json {{{'
 cfg=$(make_case "km-badjson-warn" "NONE" 1 0.1.0 "$KM_BADJSON")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home_for_case=$(dirname "$cfg")
 cat > "$cfg/settings.json" <<JSON
 {"extraKnownMarketplaces":{"dhx-local":{"source":{"source":"directory","path":"$home_for_case/.ccs/instances/probe/plugins/marketplaces/dhx-local"}}}}
@@ -774,6 +786,7 @@ SETTINGS_BAD='{"enabledPlugins":{"dhx@dhx-local":true},"extraKnownMarketplaces":
 # Pre-existing km with other-marketplace entries — heal must REFUSE before writing.
 KM_BAD_PRE='{"anthropic-agent-skills":{"source":{"source":"github","repo":"anthropics/agent-skills"},"installLocation":"/fake/aas","lastUpdated":"2026-01-01T00:00:00.000Z"}}'
 cfg=$(make_case "bad-il" "NONE" 1 0.1.0 "$KM_BAD_PRE")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home_for_case=$(dirname "$cfg")
 # Settings INSIDE $CONFIG_DIR (settings-derived poison; NOT $HOME/.claude).
 printf '%s' "$SETTINGS_BAD" > "$cfg/settings.json"
@@ -801,6 +814,7 @@ assert_km_unchanged_with_stderr_match \
 # (Pattern B). Hook MUST exit 0, emit NOTHING on stderr, and leave km byte-identical.
 echo "EXPECT: HEALTHY-live-shape-silent"
 cfg=$(make_case "live-healthy" "NONE" 1 0.1.0 "NONE")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home_for_case=$(dirname "$cfg")
 LIVE_SRC="$home_for_case/repos/hooks/dhx-plugin"
 seed_marketplace_manifest "$LIVE_SRC" dhx-local
@@ -827,6 +841,7 @@ fi
 # Hook MUST rewrite ONLY installLocation to source.path; other keys byte-preserved.
 echo "EXPECT: HEAL-live-shape-stale"
 cfg=$(make_case "live-stale" "NONE" 1 0.1.0 "NONE")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home_for_case=$(dirname "$cfg")
 LIVE_SRC="$home_for_case/repos/hooks/dhx-plugin"
 seed_marketplace_manifest "$LIVE_SRC" dhx-local
@@ -860,6 +875,7 @@ fi
 # check would have accepted.
 echo "EXPECT: REJECT-identity-wrong-name"
 cfg=$(make_case "wrong-identity" "NONE" 1 0.1.0 "$KM_BAD_PRE")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home_for_case=$(dirname "$cfg")
 OTHER_SRC="$home_for_case/repos/other-market"
 seed_marketplace_manifest "$OTHER_SRC" other-market
@@ -876,6 +892,7 @@ assert_km_unchanged_with_stderr_match \
 # ---- 17. malformed-manifest-rejected (existing dir, unparseable manifest) ----
 echo "EXPECT: REJECT-identity-malformed"
 cfg=$(make_case "malformed-manifest" "NONE" 1 0.1.0 "$KM_BAD_PRE")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 home_for_case=$(dirname "$cfg")
 BAD_SRC="$home_for_case/repos/bad-manifest"
 mkdir -p "$BAD_SRC/.claude-plugin"
@@ -935,6 +952,7 @@ check() {
 live_case() {
   local cfg home src
   cfg=$(make_case "$1" "NONE" 1 0.1.0 "NONE")
+  [[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
   home=$(dirname "$cfg")
   src="$home/repos/hooks/dhx-plugin"
   seed_marketplace_manifest "$src" dhx-local
@@ -955,6 +973,7 @@ OFFICIAL_ENTRY='"claude-plugins-official":{"source":{"source":"github","repo":"a
 # ---- 18. unreadable-healed-timestamped: absent km → dhx-local seeded WITH lastUpdated; lock released ----
 echo "EXPECT: HEAL-unreadable-timestamped"
 cfg=$(live_case "ts-unreadable")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: live_case did not create a directory for cfg"; exit 1; }
 km_path="$cfg/plugins/known_marketplaces.json"
 run_hook "$cfg" >/dev/null
 assert_km_dhx_local_healed "ts-unreadable: absent km → dhx-local seeded (Pattern B)" \
@@ -965,6 +984,7 @@ assert_all_entries_timestamped "ts-unreadable" "$km_path"
 # ---- 19. missing-healed-timestamped: dhx-local absent beside a CC-written entry ----
 echo "EXPECT: HEAL-missing-timestamped"
 cfg=$(live_case "ts-missing")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: live_case did not create a directory for cfg"; exit 1; }
 km_path="$cfg/plugins/known_marketplaces.json"
 printf '{%s}' "$OFFICIAL_ENTRY" > "$km_path"
 pre_snap_dir="$TMPROOT/ts-missing.snap"
@@ -978,6 +998,7 @@ assert_all_entries_timestamped "ts-missing" "$km_path"
 # ---- 20. badjson-healed-timestamped: minimal km still carries lastUpdated ----
 echo "EXPECT: HEAL-badjson-timestamped"
 cfg=$(live_case "ts-badjson")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: live_case did not create a directory for cfg"; exit 1; }
 km_path="$cfg/plugins/known_marketplaces.json"
 printf '%s' '{"version": 2, "marke' > "$km_path"
 ts_badjson_stderr=$(HOME="$(dirname "$cfg")" CLAUDE_CONFIG_DIR="$cfg" bash "$HOOK" < /dev/null 2>&1 >/dev/null)
@@ -989,6 +1010,7 @@ assert_all_entries_timestamped "ts-badjson" "$km_path"
 # ~/.claude file: rc 0, bytes unchanged).
 echo "EXPECT: HEAL-no-timestamp-dhx-local"
 cfg=$(live_case "no-ts-dhx")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: live_case did not create a directory for cfg"; exit 1; }
 src="$(dirname "$cfg")/repos/hooks/dhx-plugin"
 km_path="$cfg/plugins/known_marketplaces.json"
 printf '{%s,"dhx-local":{"source":{"source":"directory","path":"%s"},"installLocation":"%s"}}' \
@@ -1005,6 +1027,7 @@ assert_all_entries_timestamped "no-ts-dhx" "$km_path"
 # ---- 22. no-timestamp-other-marketplace: rejection is file-wide, so another entry is repaired too ----
 echo "EXPECT: HEAL-no-timestamp-other"
 cfg=$(live_case "no-ts-other")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: live_case did not create a directory for cfg"; exit 1; }
 src="$(dirname "$cfg")/repos/hooks/dhx-plugin"
 km_path="$cfg/plugins/known_marketplaces.json"
 printf '{"dhx-local":{"source":{"source":"directory","path":"%s"},"installLocation":"%s","lastUpdated":"2026-01-01T00:00:00.000Z"},"other":{"source":{"source":"github","repo":"a/b"},"installLocation":"/fake/other","autoUpdate":true}}' \
@@ -1021,6 +1044,7 @@ check "no-ts-other: dhx-local entry byte-preserved" $?
 # ---- 23. empty-installlocation-rederived ----
 echo "EXPECT: HEAL-empty-installlocation"
 cfg=$(live_case "empty-il")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: live_case did not create a directory for cfg"; exit 1; }
 src="$(dirname "$cfg")/repos/hooks/dhx-plugin"
 km_path="$cfg/plugins/known_marketplaces.json"
 printf '{%s,"dhx-local":{"source":{"source":"directory","path":"%s"},"installLocation":"","lastUpdated":"2026-01-01T00:00:00.000Z"}}' \
@@ -1037,6 +1061,7 @@ check "empty-il: installLocation == source.path" $?
 # ---- 24. lock-held-fresh-contention: CC's lock dir is fresh → no write, lock untouched, CONTENTION logged ----
 echo "EXPECT: CONTENTION-fresh-lock"
 cfg=$(live_case "lock-fresh")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: live_case did not create a directory for cfg"; exit 1; }
 km_path="$cfg/plugins/known_marketplaces.json"
 printf '{}' > "$km_path"
 mkdir "$km_path.lock"
@@ -1051,6 +1076,7 @@ check "lock-fresh: CONTENTION logged" $?
 # ---- 25. lock-stale-taken-over: lock dir older than CC's 10 s stale window → taken over, repaired, released ----
 echo "EXPECT: HEAL-stale-lock-takeover"
 cfg=$(live_case "lock-stale")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: live_case did not create a directory for cfg"; exit 1; }
 km_path="$cfg/plugins/known_marketplaces.json"
 printf '{}' > "$km_path"
 mkdir "$km_path.lock"
@@ -1062,6 +1088,7 @@ jq -e '."dhx-local"' "$km_path" >/dev/null 2>&1; check "lock-stale: dhx-local re
 # ---- 26. prelaunch-first-sight: one line per distinct outcome; repeats silent; HEALTHY re-arms ----
 echo "EXPECT: SURFACE-prelaunch-first-sight"
 cfg=$(live_case "surface")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: live_case did not create a directory for cfg"; exit 1; }
 km_path="$cfg/plugins/known_marketplaces.json"
 surface_counts=""
 for step in break break healthy break; do
@@ -1077,6 +1104,7 @@ check "surface: every repair logged, printed or not (3 REPAIRED lines)" $?
 # ---- 27. prelaunch-reject-once: a refusal prints once per config dir, exits 1 every time ----
 echo "EXPECT: SURFACE-prelaunch-reject-once"
 cfg=$(make_case "reject-once" "NONE" 1 0.1.0 '{}')
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
 printf '{"extraKnownMarketplaces":{"dhx-local":{"source":{"source":"directory","path":"/nonexistent/reject-once"}}}}' \
   > "$cfg/settings.json"
 e1=$(run_hook_prelaunch_stderr "$cfg"); rc1=$?
@@ -1088,6 +1116,7 @@ check "reject-once: REJECT printed on the first run only" $?
 # ---- 28. non-object-entry-badjson: a non-object entry fails CC's schema like a parse error ----
 echo "EXPECT: HEAL-non-object-entry"
 cfg=$(live_case "non-object")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: live_case did not create a directory for cfg"; exit 1; }
 src="$(dirname "$cfg")/repos/hooks/dhx-plugin"
 km_path="$cfg/plugins/known_marketplaces.json"
 printf '{"dhx-local":{"source":{"source":"directory","path":"%s"},"installLocation":"%s","lastUpdated":"2026-01-01T00:00:00.000Z"},"junk":5}' \

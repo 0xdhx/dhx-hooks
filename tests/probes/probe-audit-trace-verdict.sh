@@ -3,7 +3,8 @@
 #
 # The audit's traced pass flags a probe-source mktemp that a gate in the probe's own shell cannot
 # stop: its innermost function frame never ran a line at subshell depth 0 (entered inside $( ), a
-# pipeline or ( )), or it ran at depth >= 2. This probe traces nine small scripts with the audit's
+# pipeline or ( )), or it ran at depth >= 2 — and, since 2026-09-26, a probe-source mkdir in such
+# a frame whose target is not under a directory a traced mktemp returned. This probe traces small scripts with the audit's
 # OWN BASH_ENV bootstrap (extracted from the live script, never transcribed) and checks the verdict
 # for each shape, so a regression in the frame bookkeeping or the command match reds here instead
 # of silently shrinking what the daily audit can see. Shapes include the two the 2026-09-25/26
@@ -12,7 +13,7 @@
 #
 # Backs docs/decisions.md "Probe mktemp residual gated" row (2026-09-25).
 # SAFE_FOR_LIVE: yes   (runs synthetic scripts whose mktemp calls land in a probe-owned TMPDIR)
-# HERMETIC_TIER: yes   (~5 s wall, measured 2026-09-26)
+# HERMETIC_TIER: yes   (~7 s wall, measured 2026-09-26)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -61,6 +62,13 @@ case_ pipeline       flag  'mk() { local d; d=$(mktemp -d); echo "$d"; }; mk | c
 case_ subshell       flag  '( t=$(mktemp -d) )'   # mktemp-gate: fixture text written into a throwaway script, not an allocation here
 case_ command-spell  flag  'mk() { command mktemp -d; }; X=$(mk)'
 case_ path-spell     flag  "mk() { $MKTEMP_BIN -d; }; X=\$(mk)"
+# mkdir in a $( ) frame (2026-09-26): under a traced mktemp root is the gated-at-the-call-site
+# shape the lint allows; outside every root (the repo, cwd-relative) is flagged wherever it runs.
+case_ mkdir-under-root   clean 'R=$(mktemp -d); mk() { mkdir -p "$R/a"; echo "$R/a"; }; X=$(mk)'   # mktemp-gate: fixture text written into a throwaway script, not an allocation here
+case_ mkdir-outvar-root  clean 'mk() { local t; t=$(mktemp -d); printf -v "$1" %s "$t"; }; mk R; sub() { mkdir -p "$R/s"; echo "$R/s"; }; X=$(sub)'   # mktemp-gate: fixture text written into a throwaway script, not an allocation here
+case_ mkdir-outside-root flag  'R=$(mktemp -d); mk() { mkdir -p "$PWD/escape"; echo x; }; X=$(mk)'   # mktemp-gate: fixture text written into a throwaway script, not an allocation here
+case_ mkdir-relative     flag  'R=$(mktemp -d); mk() { mkdir -p -m 700 rel/x; echo x; }; X=$(mk)'   # mktemp-gate: fixture text written into a throwaway script, not an allocation here
+case_ mkdir-top-level    clean 'R=$(mktemp -d); mkdir -p "$PWD/top"'   # mktemp-gate: fixture text written into a throwaway script, not an allocation here
 
 echo ""
 echo "$PASS passed, $FAIL failed"
