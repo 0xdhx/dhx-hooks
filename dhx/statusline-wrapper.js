@@ -3452,10 +3452,12 @@ const TTL_BUCKET_MAX_S = 3600;       // … and 1 h
 //           all 73 UNEXPECTED_BUST rows with gap_s > 3900 were heuristic, and
 //           on returns > 65 min the server sent no diag (414) or the blind
 //           `previous_message_not_found` (640); no observed diag type names a
-//           TTL. Diagnostics-first still holds: a NON-blind verdict naming a
-//           non-TTL cause wins (UNEXPECTED_BUST <type>); a verdict whose type
-//           matches /ttl|expir/ — none seen yet — maps to this same cause, and
-//           is then server-vouched (heuristic:false). gap_s is completion to
+//           TTL. Diagnostics-first holds inside the TTL only: a NON-blind verdict naming a
+//           non-TTL cause is recorded as diagType but, past the TTL, expiry
+//           wins (operator ruling 2026-09-26, close-gate round 3 — the cache was
+//           gone either way); a verdict whose type matches /ttl|expir/ — none
+//           seen yet — maps to this same cause, and is then server-vouched
+//           (heuristic:false). gap_s is completion to
 //           completion, so it overstates idle by (reply time of the newer call −
 //           reply time of the older); rows keep gap_s so a consumer can re-cut.
 //   prevFromState  the predecessor came from the writer's persisted last event
@@ -3504,9 +3506,17 @@ function classifyCore(tail) {
   const diagBlind = diag && (diag.type === 'unavailable' || diag.type === 'previous_message_not_found');
   if (diag && typeof diag.type === 'string' && !diagBlind) {
     if (diag.type === 'model_changed' && !cause) cause = 'model';
-    if (!cause && expired && /ttl|expir/i.test(diag.type)) cause = 'expiry';
     const missed = Number.isFinite(diag.cache_missed_input_tokens) ? diag.cache_missed_input_tokens : null;
     if (cause) return { ...base, cls: `EXPECTED_COLD:${cause}`, cause, heuristic: false, diagType: diag.type, missed };
+    // Past the TTL the cache was gone whatever else changed, so expiry wins over
+    // a named non-TTL verdict too (operator ruling 2026-09-26, B2 close-gate
+    // round 3; supersedes "a non-TTL verdict wins"): the verdict stays as
+    // diagType provenance, and the expiry is ours unless the verdict itself
+    // names a TTL. With the bucket unknown and the gap between the buckets,
+    // expiry can be neither shown nor ruled out: UNKNOWN, never a bust.
+    if (expired) return { ...base, cls: 'EXPECTED_COLD:expiry', cause: 'expiry',
+      heuristic: !/ttl|expir/i.test(diag.type), diagType: diag.type, missed };
+    if (ttlAmbiguous) return { ...base, cls: 'UNKNOWN', cause: null, heuristic: true, diagType: diag.type, missed };
     return { ...base, cls: 'UNEXPECTED_BUST', cause: diag.type, heuristic: false, diagType: diag.type, missed };
   }
   const diagType = diag && typeof diag.type === 'string' ? diag.type : null;
@@ -3750,7 +3760,8 @@ const TELEMETRY_STATE_RETENTION_DAYS = (() => {
 // wv:4 (round 2, same day): that predecessor read is not byte-bounded, on
 // either path. wv:5 (round 3): the predecessor's TTL bucket is read back to the
 // write that set it, and an unknown bucket never yields a 5–60 min heuristic bust.
-const TELEMETRY_WRITER_REV = 5;
+// wv:6 (round-3 disposition): past the TTL, expiry wins over a named verdict.
+const TELEMETRY_WRITER_REV = 6;
 // Writer-path backscan bound. 8 MiB covers every missing-call run measured
 // 2026-09-26 (216 runs; the widest needed 7.88 MB); past it the oldest row
 // written carries catchup_truncated:true.

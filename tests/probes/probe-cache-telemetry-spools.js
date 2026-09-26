@@ -636,8 +636,21 @@ const b2Classify = (lines) => {
   ok('[B2-D3] past the TTL a warm-shaped read stays WARM', warmAfter.cls === 'WARM');
   const diagWins = wrapper.classifyCacheEvent(b2Classify(b2('2026-09-01T10:00:00.000Z', warm(150000))
     + b2('2026-09-01T11:10:00.000Z', cold(150000), { diag: { type: 'tools_changed', cache_missed_input_tokens: 150000 } })));
-  ok('[B2-D3] a named non-TTL server verdict still wins past the TTL (UNEXPECTED_BUST tools_changed)',
-    diagWins.cls === 'UNEXPECTED_BUST' && diagWins.cause === 'tools_changed');
+  // Operator ruling 2026-09-26 (close-gate round 3 disposition): past the TTL the
+  // cache was gone whatever else changed, so expiry wins over a named non-TTL
+  // verdict — the verdict survives as diag_type provenance, and the expiry is
+  // ours, so heuristic:true. Inside the TTL a named verdict still wins.
+  ok(`[B2-D3] past the TTL, expiry wins over a named non-TTL verdict, kept as diag_type (saw ${diagWins.cls})`,
+    diagWins.cls === 'EXPECTED_COLD:expiry' && diagWins.diagType === 'tools_changed' && diagWins.heuristic === true);
+  const diagInside = wrapper.classifyCacheEvent(b2Classify(b2('2026-09-01T10:00:00.000Z', warm(150000))
+    + b2('2026-09-01T10:10:00.000Z', cold(150000), { diag: { type: 'tools_changed', cache_missed_input_tokens: 150000 } })));
+  ok(`[B2-D3] control: inside the TTL a named verdict still wins (saw ${diagInside.cls} ${diagInside.cause})`,
+    diagInside.cls === 'UNEXPECTED_BUST' && diagInside.cause === 'tools_changed');
+  const diagAmbig = wrapper.classifyCacheEvent(b2Classify(
+    b2('2026-09-01T10:00:00.000Z', { input_tokens: 5, cache_read_input_tokens: 150000, cache_creation_input_tokens: 0 })
+    + b2('2026-09-01T10:10:00.000Z', cold(150000), { diag: { type: 'tools_changed', cache_missed_input_tokens: 150000 } })));
+  ok(`[B2-D3] bucket unknown, 10 min, named verdict: expiry cannot be ruled out → UNKNOWN, no bust (saw ${diagAmbig.cls})`,
+    diagAmbig.cls === 'UNKNOWN' && diagAmbig.diagType === 'tools_changed');
   const blind = wrapper.classifyCacheEvent(b2Classify(b2('2026-09-01T10:00:00.000Z', warm(150000))
     + b2('2026-09-01T11:10:00.000Z', cold(150000), { diag: { type: 'previous_message_not_found' } })));
   ok('[B2-D3] a blind verdict past the TTL is expiry', blind.cls === 'EXPECTED_COLD:expiry');
@@ -673,9 +686,9 @@ const b2Classify = (lines) => {
 {
   const rows = b2Rows(b2Sid('d1'));
   const snaps = snapRowsFor(b2Sid('d1'));
-  ok('[B2-wv] every new event and snapshot row carries wv:5 and keeps v:1',
-    rows.length > 0 && rows.every((r) => r.wv === 5 && r.v === 1)
-    && snaps.length > 0 && snaps.every((r) => r.wv === 5 && r.v === 1));
+  ok('[B2-wv] every new event and snapshot row carries wv:6 and keeps v:1',
+    rows.length > 0 && rows.every((r) => r.wv === 6 && r.v === 1)
+    && snaps.length > 0 && snaps.every((r) => r.wv === 6 && r.v === 1));
 }
 
 // [B2-D3b] close-gate round 3: the predecessor's TTL bucket was set by a write
