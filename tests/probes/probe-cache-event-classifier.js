@@ -52,7 +52,11 @@ function classify(name, content) {
 
 const T1 = '2026-08-15T10:00:00.000Z';
 const T2 = '2026-08-15T10:10:00.000Z';
-const bigWarm = { input_tokens: 5, cache_read_input_tokens: 150000, cache_creation_input_tokens: 2000 };
+// The 1h/5m split is on every live cache write (15,063 of 15,063 over 24 h,
+// measured 2026-09-26): without it the predecessor's TTL bucket is unknown and,
+// from the B2 close-gate round 3, a 5–60 min gap is not called a heuristic bust.
+const bigWarm = { input_tokens: 5, cache_read_input_tokens: 150000, cache_creation_input_tokens: 2000,
+  cache_creation: { ephemeral_1h_input_tokens: 2000, ephemeral_5m_input_tokens: 0 } };
 
 // --- diagnostics-first (f4) --------------------------------------------------
 let ev = classify('diag-bust.jsonl',
@@ -132,6 +136,13 @@ ev = classify('h-cold.jsonl',
   rec(T2, { usage: { input_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 145000 } }));
 ok('read=0 + creation ≥10k → UNEXPECTED_BUST (ratio-cold)',
   ev.cls === 'UNEXPECTED_BUST' && ev.cause === 'ratio-cold');
+
+// Unknown bucket (no split on the predecessor's write): 10 min is inside one
+// bucket's TTL and past the other's, so the heuristic claims no bust.
+ev = classify('h-cold-nobucket.jsonl',
+  rec(T1, { usage: { input_tokens: 5, cache_read_input_tokens: 150000, cache_creation_input_tokens: 2000 } }) +
+  rec(T2, { usage: { input_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 145000 } }));
+ok('bucket unknown + 10 min + cold geometry → UNKNOWN, not a heuristic bust', ev.cls === 'UNKNOWN' && ev.heuristic === true);
 
 // --- UNKNOWN_SMALL floor (f24) -----------------------------------------------
 const smallPrior = { input_tokens: 5, cache_read_input_tokens: 18000, cache_creation_input_tokens: 2000 };

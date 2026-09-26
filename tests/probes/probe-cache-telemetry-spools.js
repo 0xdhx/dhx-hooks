@@ -673,13 +673,57 @@ const b2Classify = (lines) => {
 {
   const rows = b2Rows(b2Sid('d1'));
   const snaps = snapRowsFor(b2Sid('d1'));
-  ok('[B2-wv] every new event and snapshot row carries wv:4 and keeps v:1',
-    rows.length > 0 && rows.every((r) => r.wv === 4 && r.v === 1)
-    && snaps.length > 0 && snaps.every((r) => r.wv === 4 && r.v === 1));
+  ok('[B2-wv] every new event and snapshot row carries wv:5 and keeps v:1',
+    rows.length > 0 && rows.every((r) => r.wv === 5 && r.v === 1)
+    && snaps.length > 0 && snaps.every((r) => r.wv === 5 && r.v === 1));
 }
 
-Promise.resolve(typeof b2Glyph !== 'undefined' ? b2Glyph : '').then((g) => {
+// [B2-D3b] close-gate round 3: the predecessor's TTL bucket was set by a write
+// that is out of the window. A 5-minute write at 10:00, a read-only warm call at
+// 10:01 (it writes nothing, so it carries no bucket of its own), 300 KB between
+// them, and a cold return at 10:11 — 10 minutes idle, past the 5-minute TTL.
+// The writer reads back until that write is in reach (no byte limit, as for the
+// predecessor); the render path, which never reads back, must not claim a bust
+// when no write in its window says which TTL applied.
+{
+  const w5 = { input_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 150000,
+    cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 150000 } };
+  const readOnly = { input_tokens: 5, cache_read_input_tokens: 150000, cache_creation_input_tokens: 0 };
+  const lines = b2('2026-09-01T10:00:00.000Z', w5) + b2Filler(300000, '2026-09-01T10:00:30.000Z')
+    + b2('2026-09-01T10:01:00.000Z', readOnly) + b2('2026-09-01T10:11:00.000Z', cold(150000));
+  const nsRows = noStateOnce('d3b', lines);
+  const ns = nsRows[nsRows.length - 1] || {};
+  ok(`[B2-D3b] no state: 10 min after a 5-minute write out of the window → EXPECTED_COLD:expiry (saw ${ns.class})`,
+    ns.class === 'EXPECTED_COLD:expiry' && ns.gap_s === 600);
+  const sid = b2Sid('d3bs');
+  const t = path.join(TMP, 'b2-d3bs.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:00:00.000Z', w5) + b2Filler(300000, '2026-09-01T10:00:30.000Z')
+    + b2('2026-09-01T10:01:00.000Z', readOnly));
+  render(sid, t);
+  fs.appendFileSync(t, b2('2026-09-01T10:11:00.000Z', cold(150000)));
+  render(sid, t);
+  const st = b2Rows(sid).pop() || {};
+  ok(`[B2-D3b] with state: the same return → EXPECTED_COLD:expiry (saw ${st.class})`,
+    st.class === 'EXPECTED_COLD:expiry' && st.gap_s === 600);
+  const tl3 = parseTranscriptTail(t);
+  const ev3 = wrapper.classifyCacheEvent(tl3);
+  ok(`[B2-D3b] render window (no write in view names the TTL, gap 5–60 min): not UNEXPECTED_BUST (saw ${ev3.cls})`,
+    tl3.prev && tl3.prev.ttlAt == null && ev3.cls === 'UNKNOWN');
+  var b2Glyph3 = wrapper.getCacheAge({}, tl3);
+  // Controls: the bucket still decides once it is known, and > 60 min is
+  // expired under every bucket even when unknown.
+  const ctl = wrapper.classifyCacheEvent({ newest: tl3.newest, prev: { ...tl3.prev, ttlAt: 3600 }, compactTsMs: null });
+  ok(`[B2-D3b] control: the same gap under a known 1h bucket stays UNEXPECTED_BUST (saw ${ctl.cls})`,
+    ctl.cls === 'UNEXPECTED_BUST');
+  const far = wrapper.classifyCacheEvent({ newest: { ...tl3.newest, tsMs: tl3.prev.tsMs + 3700 * 1000 },
+    prev: tl3.prev, compactTsMs: null });
+  ok(`[B2-D3b] control: > 60 min with the bucket unknown is expiry under any bucket (saw ${far.cls})`,
+    far.cls === 'EXPECTED_COLD:expiry');
+}
+
+Promise.all([typeof b2Glyph !== 'undefined' ? b2Glyph : '', typeof b2Glyph3 !== 'undefined' ? b2Glyph3 : '']).then(([g, g3]) => {
   ok('[B2-D3] an expiry does not light the bust glyph', typeof g === 'string' && !/bust/.test(g));
+  ok('[B2-D3b] … and the render glyph does not claim a bust it cannot establish', typeof g3 === 'string' && !/bust/.test(g3));
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail === 0 ? 0 : 1);
 });

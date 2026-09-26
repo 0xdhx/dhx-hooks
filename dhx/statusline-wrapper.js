@@ -3256,7 +3256,11 @@ function parseTranscriptTail(transcriptPath, opts) {
   const o = opts || {};
   const untilKey = typeof o.untilKey === 'string' ? o.untilKey : null;
   const untilTerminals = Number.isInteger(o.untilTerminals) && o.untilTerminals > 1 ? o.untilTerminals : 0;
-  const maxBytes = !(untilKey || untilTerminals) ? TAIL_WINDOW
+  // opts.untilBucketAtOrBefore = tsMs (close-gate round 3): also keep reading
+  // until a terminal call that WROTE the cache (a 1h or 5m bucket) at or before
+  // tsMs is in reach — the write that set a predecessor's TTL.
+  const untilBucketTs = Number.isFinite(o.untilBucketAtOrBefore) ? o.untilBucketAtOrBefore : null;
+  const maxBytes = !(untilKey || untilTerminals || untilBucketTs != null) ? TAIL_WINDOW
     : o.maxBytes === Infinity ? Infinity
     : Number.isFinite(o.maxBytes) ? Math.max(o.maxBytes, TAIL_WINDOW) : TAIL_WINDOW;
   let fd;
@@ -3274,6 +3278,7 @@ function parseTranscriptTail(transcriptPath, opts) {
     let carry = null;
     let keySeen = false;
     const terminalKeys = new Set();   // untilTerminals: distinct accepted terminal calls in reach
+    let bucketSeen = false;           // untilBucketAtOrBefore: a bucketed write at or before the ts
     for (;;) {
       const len = Math.min(TAIL_WINDOW, end);
       const start = end - len;
@@ -3304,10 +3309,19 @@ function parseTranscriptTail(transcriptPath, opts) {
         chunk.push(r);
         if (untilKey && r.message.stop_reason && `${r.requestId || ''}:${r.message.id || ''}` === untilKey) keySeen = true;
         if (untilTerminals && r.message.stop_reason) terminalKeys.add(`${r.requestId || ''}:${r.message.id || ''}`);
+        if (untilBucketTs != null && r.message.stop_reason) {
+          const cc = r.message.usage.cache_creation;
+          const bucketed = cc && ((cc.ephemeral_1h_input_tokens || 0) + (cc.ephemeral_5m_input_tokens || 0)) > 0;
+          if (bucketed && Date.parse(r.timestamp || '') <= untilBucketTs) bucketSeen = true;
+        }
       }
       recs = chunk.concat(recs);
       end = start;
-      if (untilTerminals) { if (terminalKeys.size >= untilTerminals || end === 0 || size - end >= maxBytes) break; continue; }
+      if (untilTerminals || untilBucketTs != null) {
+        const met = (!untilTerminals || terminalKeys.size >= untilTerminals) && (untilBucketTs == null || bucketSeen);
+        if (met || end === 0 || size - end >= maxBytes) break;
+        continue;
+      }
       if (!untilKey || keySeen || end === 0 || size - end >= maxBytes) break;
     }
     const reachedStart = end === 0;
@@ -3420,6 +3434,8 @@ const HEUR_SMALL_FLOOR = 30000;      // below: base ≈ whole prefix, no separat
 const HEUR_BUST_BASE_MAX = 30000;    // collapsed-read ceiling (~20k fleet-warm base + slack)
 const HEUR_BUST_CREATION_MIN = 50000;
 const HEUR_COLD_CREATION_MIN = 10000;
+const TTL_BUCKET_MIN_S = 300;        // the two cache-write buckets: 5 min …
+const TTL_BUCKET_MAX_S = 3600;       // … and 1 h
 
 //
 // B2 (2026-09-26) — `first` and `expiry`:
@@ -3456,8 +3472,17 @@ function classifyCore(tail) {
   const { newest, prev, compactTsMs } = tail;
   const read = newest.read, creation = newest.creation;
   const gapS = prev ? Math.round((newest.tsMs - prev.tsMs) / 1000) : null;
-  const ttl = parseInt(process.env.DHX_CACHE_TTL, 10) || (prev && prev.ttlAt) || 3600;
+  // The predecessor's TTL bucket is known only if a bucketed write at or before
+  // it is in view (env override aside). Unknown (close-gate round 3): every
+  // bucket is 300 or 3600 s, so a gap over 3600 s is expired under either and a
+  // gap of 300 s or less under neither; in between the bucket decides, and a
+  // cold-shaped call there is not claimed as a heuristic bust (UNKNOWN). The
+  // writer reads back until the bucket is known, so the spool gets the answer;
+  // the render window, which never reads back, stays quiet instead of guessing.
+  const ttlKnown = parseInt(process.env.DHX_CACHE_TTL, 10) || (prev && prev.ttlAt) || null;
+  const ttl = ttlKnown || TTL_BUCKET_MAX_S;
   const expired = gapS != null && gapS > ttl;
+  const ttlAmbiguous = !ttlKnown && gapS != null && gapS > TTL_BUCKET_MIN_S && gapS <= TTL_BUCKET_MAX_S;
 
   // Structural expected-cold causes, visible from the adjacent records.
   let cause = null;
@@ -3503,6 +3528,7 @@ function classifyCore(tail) {
     return { ...h, cls: 'UNKNOWN_SMALL', cause: null };
   }
   if (prior != null && read >= prior * 0.8) return { ...h, cls: 'WARM', cause: null };
+  if (ttlAmbiguous) return { ...h, cls: 'UNKNOWN', cause: null };
   if (read === 0 && creation >= HEUR_COLD_CREATION_MIN) return { ...h, cls: 'UNEXPECTED_BUST', cause: 'ratio-cold' };
   if (read > 0 && read <= HEUR_BUST_BASE_MAX && creation >= HEUR_BUST_CREATION_MIN) {
     return { ...h, cls: 'UNEXPECTED_BUST', cause: 'ratio-bust' };
@@ -3671,6 +3697,13 @@ function getCacheAge(data, tail) {
 // paths — with no state file, and on a catch-up whose anchor is past the bound
 // (which read UNKNOWN from the state predecessor) — so a compaction followed by
 // more than 8 MiB still reads `compact`. Catch-up ROWS keep the 8 MiB bound.
+// 2026-09-26 wv:5 (close-gate round 3): a row's expiry test uses the TTL bucket
+// of the cache its predecessor left, and that bucket comes from the newest cache
+// WRITE at or before the predecessor — a read-only call carries none. The writer
+// reads back (untilBucketAtOrBefore, unbounded) until that write is in reach, so
+// a 5-minute write out of the window no longer defaults to 1 h; the classifier,
+// when no write in view names the bucket, calls a 5–60 min cold return UNKNOWN
+// rather than a heuristic bust (the render glyph cannot read back).
 // RESIDUAL LOSS, documented not fixed: (1) calls after a session's LAST render
 // (nothing later runs the writer); (2) calls before a session's first render —
 // with no state file only the newest is written; (3) calls beyond
@@ -3715,8 +3748,9 @@ const TELEMETRY_STATE_RETENTION_DAYS = (() => {
 // wv:3 (B2 close-gate round 1, 2026-09-26): no-state calls classify against a
 // backscanned predecessor, and late-timestamped calls are written.
 // wv:4 (round 2, same day): that predecessor read is not byte-bounded, on
-// either path.
-const TELEMETRY_WRITER_REV = 4;
+// either path. wv:5 (round 3): the predecessor's TTL bucket is read back to the
+// write that set it, and an unknown bucket never yields a 5–60 min heuristic bust.
+const TELEMETRY_WRITER_REV = 5;
 // Writer-path backscan bound. 8 MiB covers every missing-call run measured
 // 2026-09-26 (216 runs; the widest needed 7.88 MB); past it the oldest row
 // written carries catchup_truncated:true.
@@ -3867,6 +3901,19 @@ function recordCacheTelemetry(data, tail, nowMs) {
     const ext = parseTranscriptTail(tp, { untilTerminals: t.fileOrder.length + 1, maxBytes: Infinity });
     if (ext && ext.newest && ext.newest.key === key) tc = ext;
   }
+  // The oldest row's predecessor carries no TTL bucket when no cache write at or
+  // before it is in view (close-gate round 3: a 5-minute write followed by a
+  // read-only call, the write out of reach, read as the 1h default and a 10-min
+  // return became UNEXPECTED_BUST). Read on, unbounded like the predecessor, to
+  // that write; later rows inherit the bucket through ttlAt.
+  if (pending.length && !tc.reachedStart && typeof tp === 'string') {
+    const oi = tc.ordered.findIndex((x) => x.key === pending[0].key);
+    const op = oi > 0 ? tc.ordered[oi - 1] : null;
+    if (op && op.ttlAt == null) {
+      const ext = parseTranscriptTail(tp, { untilTerminals: tc.fileOrder.length, untilBucketAtOrBefore: op.tsMs, maxBytes: Infinity });
+      if (ext && ext.newest && ext.newest.key === key) tc = ext;
+    }
+  }
   // An advance always writes its call; a file-order-only advance (a late call)
   // must not write the already-recorded newest a second time.
   if (advanced && !pending.includes(t.newest)) pending.push(t.newest);
@@ -3887,7 +3934,7 @@ function recordCacheTelemetry(data, tail, nowMs) {
     // parse, so the call is looked up by key, not by identity.
     const idx = tc === t ? t.ordered.indexOf(g) : tc.ordered.findIndex((x) => x.key === g.key);
     let prev = idx > 0 ? tc.ordered[idx - 1] : null;
-    let prevSrc = prev ? (tc === tail ? 'window' : 'backscan') : null;
+    let prevSrc = prev ? (tail.ordered.some((x) => x.key === prev.key) ? 'window' : 'backscan') : null;
     if (!prev && anchorKey && statePrev && statePrev.tsMs < g.tsMs) { prev = statePrev; prevSrc = 'state'; }
     let compactTsMs = null;
     for (const c of tc.compacts || []) if (c <= g.tsMs && (compactTsMs == null || c > compactTsMs)) compactTsMs = c;
