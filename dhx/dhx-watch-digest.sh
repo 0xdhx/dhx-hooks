@@ -407,7 +407,10 @@ fi
 # from the /dhx:schedule store). The zone never comes from the caller's process TZ, so every session
 # renders the same bytes (HP-068).
 # The stamp is tzdata's own rendering of the instant: ONE `TZ=$STAMP_ZONE date -f -` call formats
-# every distinct parseable last_checked_at, and the row programs look the result up by epoch. That is
+# every parseable last_checked_at, and the row programs pair each epoch with date's output line BY
+# POSITION -- never by date's own `%s` echo, which is not the input epoch at a transition carrying
+# seconds (Chicago's 1883 switch to standard time: `@-2717647200` echoes -2717647764). A line-count
+# mismatch discards the whole map, so a stamp can fall back but never shift onto another row. That is
 # the same source `date` reads, so the label is right for every instant it can parse -- both DST edges,
 # and Chicago's 1942-45 war time (CWT), which an offset-to-name map cannot tell from CDT. jq cannot do
 # this itself: 1.7's strflocaltime("%Z") drops DST (2026-09-26T02:50Z renders `21:50 CST`). An epoch
@@ -416,16 +419,21 @@ fi
 # If the operator moves: STAMP_ZONE here, `_stamp` in dhx-duplicate-launch.sh, and the schedule
 # store's config.timezone. probe-watch-action-render.js (12) pins the rendered stamps.
 STAMP_ZONE="America/Chicago"
-STAMP_RAW=""
+STAMP_EPOCHS=""
+STAMP_LINES=""
 STAMP_RAW_DONE=0
 stamp_raw() {
   [ "$STAMP_RAW_DONE" = 1 ] && return 0
   STAMP_RAW_DONE=1
-  STAMP_RAW=$(jq -r '.items[]? | ((.last_checked_at | sub("\\.[0-9]+";"") | fromdateiso8601)? // empty) | "@\(.)"' \
-      "$WATCHLIST" 2>/dev/null | TZ="$STAMP_ZONE" date -f - '+%s %Y-%m-%d %H:%M %Z' 2>/dev/null)
+  STAMP_EPOCHS=$(jq -r '.items[]? | ((.last_checked_at | sub("\\.[0-9]+";"") | fromdateiso8601)? // empty) | "@\(.)"' \
+      "$WATCHLIST" 2>/dev/null)
+  [ -n "$STAMP_EPOCHS" ] || return 0
+  STAMP_LINES=$(printf '%s\n' "$STAMP_EPOCHS" | TZ="$STAMP_ZONE" date -f - '+%Y-%m-%d %H:%M %Z' 2>/dev/null)
   return 0
 }
-STAMP_LOOKUP='($stamp_raw | split("\n") | map(select(length > 0) | capture("^(?<e>-?[0-9]+) (?<s>.+)$") | {(.e): .s}) | add // {}) as $stamps
+STAMP_LOOKUP='($stamp_epochs | split("\n") | map(select(length > 0) | ltrimstr("@"))) as $se
+      | ($stamp_lines | split("\n") | map(select(length > 0))) as $sl
+      | (if ($se | length) == ($sl | length) then [range(0; $se | length) | {($se[.]): $sl[.]}] | add // {} else {} end) as $stamps
       | '
 ACTION_BLOCK=""
 if [ -f "$WATCHLIST" ]; then
@@ -471,7 +479,7 @@ if [ -f "$WATCHLIST" ]; then
     # into the rendered text anywhere else -- probe-watch-action-render.js (6) and
     # probe-session-start-byte-identity.sh assert byte-identical output a minute apart.
     stamp_raw
-    ACTION_ROWS=$(jq -r --arg stamp_raw "$STAMP_RAW" 'def primary_tag: (if (.tags | type) == "array" then .tags elif (.tag | type) == "string" and .tag != "" then [.tag] else [] end) | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")) | .[0] // "untagged";
+    ACTION_ROWS=$(jq -r --arg stamp_epochs "$STAMP_EPOCHS" --arg stamp_lines "$STAMP_LINES" 'def primary_tag: (if (.tags | type) == "array" then .tags elif (.tag | type) == "string" and .tag != "" then [.tag] else [] end) | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")) | .[0] // "untagged";
       '"$STAMP_LOOKUP"'.items[]
       | select(.status == "active"
           and .action_state == "awaiting_us"
@@ -557,7 +565,7 @@ if [ -f "$WATCHLIST" ]; then
     # this surface\'s existing condition, not a regression introduced here (every item row above
     # already renders 92-109), and the probe\'s NOT-BARE-IDS contract wants the shortcut present.
     stamp_raw
-    PR_READY_ROWS=$(jq -r --arg stamp_raw "$STAMP_RAW" 'def primary_tag: (if (.tags | type) == "array" then .tags elif (.tag | type) == "string" and .tag != "" then [.tag] else [] end) | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")) | .[0] // "untagged";
+    PR_READY_ROWS=$(jq -r --arg stamp_epochs "$STAMP_EPOCHS" --arg stamp_lines "$STAMP_LINES" 'def primary_tag: (if (.tags | type) == "array" then .tags elif (.tag | type) == "string" and .tag != "" then [.tag] else [] end) | map(select(type == "string") | gsub("^\\s+|\\s+$"; "") | ascii_downcase | select(. != "")) | .[0] // "untagged";
       '"$STAMP_LOOKUP"'.items[]
       | select(.status == "active"
           and .pr_eligible == true

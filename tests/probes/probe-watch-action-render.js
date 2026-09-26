@@ -519,6 +519,7 @@ exec "$REAL" "\${out[@]}"
     ['2027-03-14T08:00:00.000Z', '2027-03-14 03:00 CDT'], //                 first minute after it
     ['2027-01-01T03:00:00.000Z', '2026-12-31 21:00 CST'], // still the old year in Chicago
     ['1943-07-01T12:00:00.000Z', '1943-07-01 07:00 CWT'], // war time: same offset as CDT, different name
+    ['1883-11-18T18:00:00.000Z', '1883-11-18 12:00 CST'], // the switch to standard time: date's %s echo differs here
   ];
   const items = cases.map(([iso], i) => item({ id: `zone-${i}`, cadence_hours: 24, last_checked_at: iso }));
   const base = runBanner(items);
