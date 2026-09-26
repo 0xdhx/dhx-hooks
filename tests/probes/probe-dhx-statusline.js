@@ -75,9 +75,32 @@ ok('renderEffort: medium', strip(renderEffort('medium')), '⣀');
 ok('renderEffort: high',   strip(renderEffort('high')),   '⣤');
 ok('renderEffort: xhigh',  strip(renderEffort('xhigh')),  '⣶');
 ok('renderEffort: max',    strip(renderEffort('max')),    '⣿');
-ok('renderEffort: unknown → empty',  renderEffort('weird'), '');
+// Absent → hidden. Only a MISSING level may hide the segment.
 ok('renderEffort: null → empty',     renderEffort(null),    '');
 ok('renderEffort: undefined → empty', renderEffort(undefined), '');
+ok('renderEffort: empty string → empty', renderEffort(''), '');
+
+// Unmapped → VISIBLE `?<name>` (2026-09-25). This is the invariant that retired
+// the per-release hand-armed effort probe: a CC level rename/addition must never
+// blank the glyph silently again. Every present level renders non-empty.
+ok('renderEffort: unknown → ?name',       strip(renderEffort('weird')), '?weird');
+ok('renderEffort: unknown is dim',        renderEffort('weird').includes('\x1b[2m'), true);
+ok('renderEffort: case-sensitive → fallback', strip(renderEffort('HIGH')), '?HIGH');
+ok('renderEffort: name capped at 8',      strip(renderEffort('abcdefghijkl')), '?abcdefgh');
+ok('renderEffort: escape chars stripped', strip(renderEffort('x\x1b[31m')), '?x31m');
+ok('renderEffort: fully-stripped → bare ?', strip(renderEffort('🧪')), '?');
+// Own-property lookup: a prototype key must not take the mapped branch
+// (it rendered `undefinedundefined` before 2026-09-25).
+ok('renderEffort: toString → fallback',   strip(renderEffort('toString')), '?toString');
+ok('renderEffort: constructor → fallback', strip(renderEffort('constructor')), '?construc');
+ok('renderEffort: __proto__ → fallback',  strip(renderEffort('__proto__')), '?__proto_');
+// Non-string levels render a bare `?` and never throw — a throw here reaches the
+// runner's catch and blanks the WHOLE statusline, not just the glyph.
+ok('renderEffort: number → bare ?',       strip(renderEffort(5)), '?');
+ok('renderEffort: boolean → bare ?',      strip(renderEffort(true)), '?');
+ok('renderEffort: array → bare ?',        strip(renderEffort([])), '?');
+ok('renderEffort: hostile toString → bare ? (no throw)',
+  (() => { try { return strip(renderEffort({ toString: 1 })); } catch (e) { return 'THROW'; } })(), '?');
 
 // Color carries the meter ramp — confirm each level wears its band.
 ok('renderEffort: low is dim',       renderEffort('low').includes('\x1b[2m'),     true);
@@ -336,6 +359,12 @@ ok('formatLine2Gsd: full state',
 
 ok('formatLine2Gsd: empty state → empty', formatLine2Gsd({}), '');
 ok('formatLine2Gsd: null state → empty', formatLine2Gsd(null), '');
+// Unknown status stays visible as its own text; a prototype-named status must
+// not take the mapped branch (rendered `undefined` before 2026-09-25).
+ok('formatLine2Gsd: unknown status passes through dim',
+  strip(formatLine2Gsd({ status: 'paused' })), 'paused');
+ok('formatLine2Gsd: prototype-named status → own text, not undefined',
+  strip(formatLine2Gsd({ status: 'constructor' })), 'constructor');
 
 ok('formatLine2Gsd: partial (no status/phase)',
   strip(formatLine2Gsd({ milestone: 'v1.0', milestoneName: 'Init' })),

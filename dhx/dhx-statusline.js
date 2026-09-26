@@ -72,11 +72,24 @@ function compactModel(displayName) {
 // Effort level → colored braille-density glyph (set B from menu: both-column
 // bottom-up fill). Read from the statusline stdin payload (data.effort?.level);
 // CC emits effort per-session and refreshes it on /effort, so the next render
-// reflects the change. Absent/unknown level → glyph hidden. (Source pivoted
+// reflects the change. Absent level → segment hidden. (Source pivoted
 // settings.json → tmux pane-scrape → stdin; pane-scrape retired ad9cf44.)
 //
 // States + colors track the context-bar ramp so both meters read with the
-// same "hotter = more burn" polarity. Unknown / missing → '' (hide segment).
+// same "hotter = more burn" polarity.
+//
+// A level with no glyph renders VISIBLY as a dim `?<name>` (2026-09-25), the
+// same keep-unknowns-visible rule STATUS_RENDER and compactModel follow. Before
+// this a CC release that renamed or added a level blanked the glyph silently,
+// and a hand-armed probe had to be run after every release to notice. The `?`
+// says "no glyph mapped yet"; the name says which level to map. The name is cut
+// to [A-Za-z0-9_-] and EFFORT_FALLBACK_MAX chars — it is payload data landing
+// in a terminal line — and a non-string or fully-stripped level shows a bare
+// `?` rather than vanishing. The lookup is OWN-property only: a plain `in`/index
+// read resolves `toString`, `constructor` and `__proto__` off the prototype and
+// rendered `undefinedundefined`; and a non-string level used to reach a property
+// key coercion that can throw, which the runner's catch turns into a BLANK
+// statusline rather than a blank glyph.
 const EFFORT_RENDER = {
   low:    { glyph: '⡀', color: '\x1b[2m' },           // dim gray — spark
   medium: { glyph: '⣀', color: '\x1b[36m' },          // cyan — warming up
@@ -84,10 +97,18 @@ const EFFORT_RENDER = {
   xhigh:  { glyph: '⣶', color: '\x1b[38;5;208m' },    // orange 208 — hot
   max:    { glyph: '⣿', color: '\x1b[31m' },          // red — all-in
 };
+const EFFORT_FALLBACK_MAX = 8;
 
 function renderEffort(level) {
-  const r = EFFORT_RENDER[level];
-  return r ? `${r.color}${r.glyph}\x1b[0m` : '';
+  if (level === undefined || level === null || level === '') return '';
+  if (typeof level === 'string' && Object.prototype.hasOwnProperty.call(EFFORT_RENDER, level)) {
+    const r = EFFORT_RENDER[level];
+    return `${r.color}${r.glyph}\x1b[0m`;
+  }
+  const name = typeof level === 'string'
+    ? level.replace(/[^A-Za-z0-9_-]/g, '').slice(0, EFFORT_FALLBACK_MAX)
+    : '';
+  return `\x1b[2m?${name}\x1b[0m`;
 }
 
 // Return the CCS profile letter when CLAUDE_CONFIG_DIR resolves to a CCS
@@ -514,7 +535,11 @@ function formatLine2Gsd(s) {
 
   // Status — color-accented short form.
   if (s.status) {
-    const render = STATUS_RENDER[s.status] || { short: s.status, color: '\x1b[2m' };
+    // Own-property lookup — a bare index reads the prototype, so a status named
+    // `constructor` rendered `undefined` (same fix as renderEffort, 2026-09-25).
+    const render = Object.prototype.hasOwnProperty.call(STATUS_RENDER, s.status)
+      ? STATUS_RENDER[s.status]
+      : { short: s.status, color: '\x1b[2m' };
     parts.push(`${render.color}${render.short}\x1b[0m`);
   }
 

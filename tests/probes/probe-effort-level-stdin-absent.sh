@@ -14,15 +14,20 @@
 # scripts/verify-multi-cc-results.sh keys its allowlist on that id — a rename
 # orphans them for no behavioural gain.
 #
-# WHAT IT ASSERTS NOW (2026-09-18): the effort level CC publishes is one the
-# statusline can actually RENDER. `dhx/dhx-statusline.js` does
-# `renderEffort(data.effort?.level)`, and renderEffort is a lookup into the
-# five-key EFFORT_RENDER map returning '' on a miss — so a CC release that
-# RENAMES or ADDS a level blanks the glyph exactly as silently as one that drops
-# the key. That value-side gap is the half a single capture CAN prove.
+# WHAT IT ASSERTS NOW (2026-09-25): the effort level CC publishes actually
+# RENDERS — judged by calling the exported renderEffort() on the captured level,
+# not by checking map membership. Since 2026-09-25 renderEffort shows an unmapped
+# level visibly as a dim `?<name>`, so a CC release that RENAMES or ADDS a level
+# is a visible `?ultra` on the statusline rather than a silently blank glyph —
+# the probe records that as `fallback` (a glyph is owed in EFFORT_RENDER) and
+# PASSES, because the operator can see it. (2026-09-18 → 2026-09-25 the verdict
+# was map membership, and a miss rendered ''; that is what the per-release
+# hand-armed firing existed to catch, and why it retired — see the 2026-09-25
+# docs/decisions.md row.)
 #
-#   exit 0 = the observed level renders, OR no observation was made
-#   exit 1 = level present but UNRENDERABLE  (the glyph is silently broken)
+#   exit 0 = the observed level renders (glyph OR visible fallback), OR no observation
+#   exit 1 = level present but the renderer drew NOTHING for it (a real regression
+#            in renderEffort — the one silent case left for a present level)
 #   exit 2 = malfunction (capture timed out, payload not JSON, source unreadable)
 #
 # Convention B (`exit_0_means_pass`) — ordinary regression-probe semantics, so a
@@ -66,13 +71,12 @@
 # Backs:
 #   - .planning/REQUIREMENTS.md PROBE-01 (historical — the watchdog contract)
 #   - docs/decisions.md 2026-09-18 effort-watchdog-inverted-to-renderability row
-#   - .planning/backlog/2026-09-18-effort-renderability-guard-has-no-firing-trigger.md
-#     — WHAT IS SUPPOSED TO RUN THIS. The live arm above only fires when an
-#     operator hand-creates the arming dir, so nothing in the repo ever executes
-#     it; that brief's trigger_when is keyed on a CC version change so
-#     cc-version-observer.sh names it at SessionStart after a bump and tells a
-#     human to arm and run this probe. Do NOT auto-arm it from a hook or cron —
-#     see the 2026-09-17 hermetic-tier-refuses-live-capture row.
+#   - docs/decisions.md 2026-09-25 effort-fallback-retires-per-release-firing row
+#     — the live arm is now ON DEMAND. Nothing runs it per release: the renderer's
+#     visible fallback is what makes a new CC level noticeable, and the hermetic
+#     fixtures below pin the verdict mapping on every commit. Run it by hand when
+#     you want a corpus cell for a release. Do NOT auto-arm it from a hook or cron
+#     — see the 2026-09-17 hermetic-tier-refuses-live-capture row.
 #
 # Run: bash tests/probes/probe-effort-level-stdin-absent.sh
 #
@@ -134,6 +138,7 @@ derive_levels() {
 classify_observation() {
   case "$1" in
     renderable)   printf '0 validated_stable' ;;
+    fallback)     printf '0 validated_stable' ;;
     unrenderable) printf '1 regression_found_effort_level_unrenderable' ;;
     absent)       printf '0 skipped' ;;
     *)            printf '2 ambiguous' ;;
@@ -155,14 +160,29 @@ resolve_cell_version() {
   printf '%s' "$1" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true
 }
 
-# level_renderable <level> -> "renderable" | "unrenderable" | "absent"
+# level_renderable <level> -> "renderable" | "fallback" | "unrenderable" | "absent" | "ambiguous"
+# Judged by the RENDERER'S OWN OUTPUT (2026-09-25), not by map membership: the
+# captured level is handed to the exported renderEffort() and its drawn text is
+# classified. renderable = EXACTLY the mapped glyph; fallback = the visible
+# `?<name>` form for a level EFFORT_RENDER has no glyph for; unrenderable = drew
+# nothing, or drew anything else (the pre-2026-09-25 renderer drew
+# `undefinedundefined` for `toString` — non-empty, and still broken; a
+# non-empty test alone scored that a pass, caught by negative control);
+# ambiguous = the renderer could not be loaded.
 level_renderable() {
-  local lvl="$1" k
+  local lvl="$1"
   [[ -n "$lvl" && "$lvl" != "null" ]] || { printf 'absent'; return; }
-  for k in $RENDERABLE; do
-    [[ "$lvl" == "$k" ]] && { printf 'renderable'; return; }
-  done
-  printf 'unrenderable'
+  [[ -n "$STATUSLINE_SRC" ]] || { printf 'ambiguous'; return; }
+  DHX_EFFORT_LVL="$lvl" node -e '
+    const m = require(process.argv[1]);
+    const lvl = process.env.DHX_EFFORT_LVL;
+    let drawn = "";
+    try { drawn = String(m.renderEffort(lvl)).replace(/\x1b\[[0-9;]*m/g, ""); } catch (e) { drawn = ""; }
+    const mapped = Object.prototype.hasOwnProperty.call(m.EFFORT_RENDER, lvl);
+    if (mapped && drawn === m.EFFORT_RENDER[lvl].glyph) process.stdout.write("renderable");
+    else if (!mapped && drawn.startsWith("?")) process.stdout.write("fallback");
+    else process.stdout.write("unrenderable");
+  ' "$STATUSLINE_SRC" 2>/dev/null || printf 'ambiguous'
 }
 
 # --- Stdin key-detection self-test (D-19) -------------------------------------
@@ -192,18 +212,21 @@ for f in "${STDIN_FIXTURES[@]}"; do
   assert_eq "fixture: $name" "$got" "$expected"
 done
 
-# --- Renderability self-test (2026-09-18) ------------------------------------
-# The firing condition this probe now exists for. `ultra` is not hypothetical
-# padding: CC already uses that word for review effort, so a session-effort level
-# named `ultra` is the concrete shape of the regression being guarded.
+# --- Renderability self-test (2026-09-18; judged by render output 2026-09-25) --
+# `ultra` is not hypothetical padding: CC already uses that word for review
+# effort, so a session-effort level named `ultra` is the concrete shape of a new
+# level. Since 2026-09-25 it renders as a visible `?ultra` — a fallback, not a
+# regression. These rows call the REAL renderer, so they fail if renderEffort
+# ever goes back to drawing nothing for a present level.
 if derive_levels; then
   assert_eq "derived level set is non-empty" \
     "$([[ -n "${RENDERABLE// /}" ]] && echo yes || echo no)" "yes"
   for known in low medium high xhigh max; do
     assert_eq "renderer maps known level: $known" "$(level_renderable "$known")" "renderable"
   done
-  assert_eq "unknown level is unrenderable: ultra" "$(level_renderable ultra)" "unrenderable"
-  assert_eq "level lookup is case-sensitive: HIGH"  "$(level_renderable HIGH)"  "unrenderable"
+  assert_eq "unknown level renders as fallback: ultra" "$(level_renderable ultra)" "fallback"
+  assert_eq "case-different level renders as fallback: HIGH" "$(level_renderable HIGH)" "fallback"
+  assert_eq "prototype-named level is not 'mapped': toString" "$(level_renderable toString)" "fallback"
   assert_eq "empty level reads as absent"           "$(level_renderable "")"    "absent"
   assert_eq "json-null level reads as absent"       "$(level_renderable null)"  "absent"
 else
@@ -225,14 +248,15 @@ assert_eq "cell version: junk reads as none"  "$(resolve_cell_version 'not-a-ver
 assert_eq "cell version: traversal is not a version" "$(resolve_cell_version '../../../etc')"    ""
 
 assert_eq "verdict map: renderable"     "$(classify_observation renderable)"   "0 validated_stable"
+assert_eq "verdict map: fallback"       "$(classify_observation fallback)"     "0 validated_stable"
 assert_eq "verdict map: unrenderable"   "$(classify_observation unrenderable)" "1 regression_found_effort_level_unrenderable"
 assert_eq "verdict map: absent"         "$(classify_observation absent)"       "0 skipped"
 assert_eq "verdict map: unexpected arg" "$(classify_observation bogus)"        "2 ambiguous"
 if [[ -n "${RENDERABLE// /}" ]]; then
   assert_eq "composed: level 'high' -> pass"  \
     "$(classify_observation "$(level_renderable high)")"  "0 validated_stable"
-  assert_eq "composed: level 'ultra' -> FAIL" \
-    "$(classify_observation "$(level_renderable ultra)")" "1 regression_found_effort_level_unrenderable"
+  assert_eq "composed: level 'ultra' -> visible fallback, pass" \
+    "$(classify_observation "$(level_renderable ultra)")" "0 validated_stable"
   assert_eq "composed: no level -> declines a verdict" \
     "$(classify_observation "$(level_renderable "")")"    "0 skipped"
 fi
@@ -338,9 +362,14 @@ else
       echo "OK   effort level '$observed_level' is renderable by EFFORT_RENDER"
       PASS=$((PASS+1))
       ;;
+    fallback)
+      echo "OK   effort level '$observed_level' renders as the visible fallback (no glyph in [${RENDERABLE% }])"
+      echo "     NOTE a glyph is owed — add '$observed_level' to ${STATUSLINE_SRC##*/} EFFORT_RENDER"
+      PASS=$((PASS+1))
+      ;;
     unrenderable)
-      echo "FAIL effort level '$observed_level' is NOT in the renderer's set [${RENDERABLE% }]"
-      echo "     the statusline glyph is silently hidden for this level — see ${STATUSLINE_SRC##*/} EFFORT_RENDER"
+      echo "FAIL effort level '$observed_level' is present but renderEffort drew NOTHING for it"
+      echo "     the statusline segment is silently blank — see ${STATUSLINE_SRC##*/} renderEffort"
       FAIL=$((FAIL+1))
       ;;
     *)
