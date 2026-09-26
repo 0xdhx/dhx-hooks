@@ -149,16 +149,25 @@ function check(name, actual, expected, extraInfo) {
   makeSkillTree(root, 'unreadable-skill', { 'active-item': 'active' });
   const actionDir = path.join(root, 'reports', 'skills', 'unreadable-skill', 'actionable');
   check('unreadable actionable/ control: the same tree READABLE counts 1', countSkillPressure(root).pressure, 1);
+  // The fixture is "an actionable/ dir this process cannot read". If chmod THROWS, or succeeds
+  // without making the dir unreadable (root, or a filesystem that ignores mode bits), the fixture
+  // did not build, and that is a FAIL naming it — never a PASS, and never a SKIP: the brief's
+  // criterion is that a failed setup step reds its probe. The close review of 2026-09-25 refuted
+  // an intermediate version that recorded SKIP here (reports/2026-09-25-close-review-2026-09-25-
+  // probe-unchecked-fixture-setup-writes-to-the-real-repo-evidence/round-1.out). Cost accepted: run
+  // as root, this scenario is red, because as root the fail-silent branch cannot be exercised.
+  let chmodErr = null;
+  try { fs.chmodSync(actionDir, 0o000); } catch (e) { chmodErr = e; }
   let unreadable = false;
-  try {
-    fs.chmodSync(actionDir, 0o000);
-    try { fs.readdirSync(actionDir); } catch { unreadable = true; }
-  } catch { /* chmod itself failed: unreadable stays false */ }
-  if (unreadable) {
-    check('unreadable actionable/ dir → fail-silent, pressure 0', countSkillPressure(root).pressure, 0);
+  if (!chmodErr) { try { fs.readdirSync(actionDir); } catch { unreadable = true; } }
+  if (chmodErr) {
+    console.log(`FAIL fixture setup: chmod 000 on ${actionDir} threw (${chmodErr.code || chmodErr.message}) — the unreadable-dir scenario was not built`);
+    fail++;
+  } else if (!unreadable) {
+    console.log(`FAIL fixture setup: chmod 000 did not make ${actionDir} unreadable (running as root, or mode bits ignored) — the fail-silent branch cannot be exercised here`);
+    fail++;
   } else {
-    // Not a pass: the fail-silent branch was never reached (root, or mode bits ignored here).
-    console.log('SKIP  unreadable actionable/ dir → fail-silent: chmod 000 did not make it unreadable on this host, so the branch was not exercised');
+    check('unreadable actionable/ dir → fail-silent, pressure 0', countSkillPressure(root).pressure, 0);
   }
   try { fs.chmodSync(actionDir, 0o755); } catch { /* cleanup best-effort */ }
 }

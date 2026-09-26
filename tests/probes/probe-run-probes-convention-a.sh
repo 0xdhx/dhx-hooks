@@ -175,9 +175,11 @@ rm -f "$TP/RAN"
 # with --unshare-pid (the kernel reaps the namespace on exit) and / read-only, the sandbox
 # dir re-bound writable and TMPDIR pointed inside it, so ONLY the literal /tmp arm can fail.
 # Where bwrap is absent or cannot create a namespace (nested sandbox), record SKIP — never PASS.
-if command -v bwrap >/dev/null 2>&1 && bwrap --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then
-  P_OUT=$(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc \
-            --bind "$TP" "$TP" --setenv TMPDIR "$TP/fixture-tmp" --chdir "$TP" \
+# One flag set for the capability check and the run (they differed on --unshare-net until the
+# 2026-09-25 close review, which made the check pass where the run could not start).
+BW=(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc)
+if command -v bwrap >/dev/null 2>&1 && "${BW[@]}" true 2>/dev/null; then
+  P_OUT=$("${BW[@]}" --bind "$TP" "$TP" --setenv TMPDIR "$TP/fixture-tmp" --chdir "$TP" \
             bash scripts/run-probes.sh 2>&1); P_RC=$?
   assert "CASE P3: read-only /tmp (TMPDIR fine) → exits 2 naming /tmp" \
     "$([[ "$P_RC" -eq 2 ]] && grep -qF "under /tmp (TMPDIR='$TP/fixture-tmp')" <<<"$P_OUT" && echo true || echo false)"

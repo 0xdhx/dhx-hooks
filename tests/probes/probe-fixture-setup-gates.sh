@@ -111,15 +111,19 @@ for p in "${PROBES[@]}"; do
 done
 
 echo "=== trigger B: / read-only, /tmp included; only the clone writable ==="
-if command -v bwrap >/dev/null 2>&1 && bwrap --unshare-pid --die-with-parent --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then
+# ONE flag set for the capability check and every run. They used to differ (the check omitted
+# --unshare-net), so where bwrap can run but cannot build a network namespace — a sandbox that
+# denies NETLINK_ROUTE, e.g. the codex reviewer's — the check passed and all 12 runs died before
+# their probe started, reading as 12 false FAILs (close review round 1, 2026-09-25).
+BW=(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc)
+if command -v bwrap >/dev/null 2>&1 && "${BW[@]}" true 2>/dev/null; then
   for p in "${PROBES[@]}"; do
     before=$(snap)
-    out=$(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc \
-            --bind "$C" "$C" --unsetenv TMPDIR --chdir "$C" timeout 60 bash "tests/probes/$p" 2>&1); rc=$?
+    out=$("${BW[@]}" --bind "$C" "$C" --unsetenv TMPDIR --chdir "$C" timeout 60 bash "tests/probes/$p" 2>&1); rc=$?
     check_run B "$p" "$rc" "$out" "$before" "$(snap)"
   done
 else
-  echo "SKIP trigger B: bwrap unavailable or cannot create a namespace here — the read-only-/tmp trigger is unverified on this run"
+  echo "SKIP trigger B: bwrap unavailable, or cannot create its pid/net namespaces here — the read-only-/tmp trigger is unverified on this run"
   SKIP=$((SKIP+1))
 fi
 
