@@ -241,6 +241,25 @@ local_use() {
   X=$(mkfx a)
   [[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
 }'; git add tests/probes/probe-a.sh; }
+# polarity (2026-09-26 close review, round 1): a test that says the fixture is MISSING stops only
+# as `if … then exit`; one that says it is PRESENT stops only with `|| exit`.
+p01() { probe probe-a.sh "$ROOT
+$FX"'
+command -v nosuchbin-dhx >/dev/null 2>&1 || { echo "SKIP: nosuchbin-dhx absent"; exit 0; }
+X=$(mkfx a)
+[[ ! -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }
+cd "$X"'; git add tests/probes/probe-a.sh; }
+p02() { probe probe-a.sh 't=$(mktemp -d)
+[[ -z "$t" ]] || exit 1
+cd "$t"'; git add tests/probes/probe-a.sh; }
+p03() { probe probe-a.sh 't=$(mktemp -d)
+if [[ -d "$t" ]]; then
+  exit 1
+fi'; git add tests/probes/probe-a.sh; }
+p04() { probe probe-a.sh 't=$(mktemp -d)
+if ! [[ -d "$t" ]]; then echo "FAIL fixture setup: x"; exit 1; fi'; git add tests/probes/probe-a.sh; }
+p05() { probe probe-a.sh 't=$(mktemp -d)
+[[ ! -z "$t" && -d "$t" ]] || { echo "FAIL fixture setup: x"; exit 1; }'; git add tests/probes/probe-a.sh; }
 # run_pwned <setup-fn> — echoes "<FAIL>|<PWNED file created yes/no>"
 run_pwned() {
   local setup_fn="$1" repo
@@ -339,5 +358,10 @@ expect "b17 a mktemp-gate marker does not excuse a mktemp builder in \$( )" 1 "$
 expect "b18 a local X then X=\$(helper) gated inside a function passes"      0 "$(run_case b18)"
 expect "b19 honest return: an ungated builder site → function returns 1"   1 "$(run_case b01 poison)"
 expect "b20 whole-tree: an ungated builder site returns 1, named file:line" "1|tests/probes/probe-a.sh:11" "$(run_tree t_builder)"
+expect "p01 an INVERTED gate ([[ ! -d ]] || exit) on a SKIP-branch mkdir helper BLOCKS" 1 "$(run_case p01)"
+expect "p02 [[ -z \"\$t\" ]] || exit 1 is inverted — BLOCKS"                1 "$(run_case p02)"
+expect "p03 if [[ -d \"\$t\" ]]; then exit — inverted — BLOCKS"             1 "$(run_case p03)"
+expect "p04 if ! [[ -d \"\$t\" ]]; then exit passes"                        0 "$(run_case p04)"
+expect "p05 [[ ! -z \"\$t\" && -d \"\$t\" ]] || exit passes (double negation is a present-test)" 0 "$(run_case p05)"
 
 print_results

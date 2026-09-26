@@ -207,7 +207,9 @@ EOF
 #       variable (`[[ -n "$VAR" && -d "$VAR" ]]`, -d/-n/-e/-f/-s/-z, any operand of the
 #       test, so `[[ -z "$VAR" || ! -d "$VAR" ]]` counts) STOPS on failure: the
 #       line carries `|| … exit|return`, or it opens an `if … then` that exits/returns within
-#       two more lines; or
+#       two more lines — and the POLARITY fits (2026-09-26): a test that the fixture is
+#       PRESENT (-n/-d/-e/-f/-s) pairs with `|| exit`, one that it is MISSING (-z, `! -d`, or
+#       `! [[ … ]]`) with `if … then exit`; `[[ ! -d "$VAR" ]] || exit 1` exits on success; or
 #   (c) the assignment line carries `# mktemp-gate: <reason>` — for a joint gate placed
 #       further down; the reason is the reviewable part.
 # (b) was order-blind until 2026-09-25 (a test ANYWHERE counted), which let a cleanup loop's
@@ -263,17 +265,27 @@ _alloc_gated() {
   while [[ "$stmt" == *\\ ]] && (( j + 1 < n )); do j=$((j + 1)); stmt="${stmt%\\} ${L[j]}"; done
   if [[ "$stmt" =~ $same ]] && ! [[ "$stmt" =~ $decl ]]; then return 0; fi
   test_re='(\[\[?|&&|\|\|)[[:space:]]+(![[:space:]]+)?-[dnefsz][[:space:]]+"?\$\{?'"$var"'\}?"?([[:space:]]|$)'
+  # POLARITY (2026-09-26 close review, round 1): a test can say the fixture is MISSING
+  # (-z "$t", ! -d "$t", or the whole test negated: `! [[ -d "$t" ]]`) or PRESENT (-n/-d/-e/-f/-s,
+  # or ! -z). A missing-test stops the probe only as `if … then exit`; a present-test only with
+  # `|| exit`. `[[ ! -d "$t" ]] || exit 1` carries on exactly when the dir is missing, and
+  # passed the gate until this check.
+  neg_re='(\[\[?|&&|\|\|)[[:space:]]+(![[:space:]]+-[defns]|-z)[[:space:]]+"?\$\{?'"$var"'\}?"?([[:space:]]|$)'
+  local neg
   k=0
   for ((j = i + 1; j < n && k < 3; j++)); do
     [[ "${L[j]}" =~ ^[[:space:]]*(#|$) ]] && continue
     k=$((k + 1))
     [[ "${L[j]}" =~ $test_re ]] || continue
+    neg=0
+    [[ "${L[j]}" =~ $neg_re ]] && neg=1
+    [[ "${L[j]}" =~ (^|[\;\&\|\(\{[:space:]])![[:space:]]+\[ ]] && neg=$((1 - neg))
     # Judge the stop on CODE, not text: blank quoted strings first, so `|| echo "exit 1"`
     # (which prints and carries on) is not read as `|| exit 1` (2026-09-26 close review).
     code=$(sed -E "s/\"([^\"\\]|\\.)*\"/\"\"/g; s/'[^']*'/''/g" <<<"${L[j]}")
-    [[ "$code" =~ $_MKTEMP_STOP_RE ]] && return 0
+    if [[ "$code" =~ $_MKTEMP_STOP_RE ]]; then [ "$neg" -eq 0 ]; return; fi
     seg="$code ${L[j+1]:-} ${L[j+2]:-}"
-    [[ "$seg" =~ (^|[^A-Za-z_])then([^A-Za-z_]|$) && "$seg" =~ $_MKTEMP_EXIT_RE ]] && return 0
+    if [[ "$seg" =~ (^|[^A-Za-z_])then([^A-Za-z_]|$) && "$seg" =~ $_MKTEMP_EXIT_RE ]]; then [ "$neg" -eq 1 ]; return; fi
     return 1   # the FIRST test of the variable decides
   done
   return 1
