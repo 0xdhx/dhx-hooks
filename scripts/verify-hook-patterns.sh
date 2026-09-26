@@ -513,15 +513,11 @@ function heredoc_close(line,   t, i) {
 # A function is a mkdir builder when its body (or a callee, transitively):
 #   W  holds the word mkdir anywhere once quotes and backslashes are removed — `env mkdir`,
 #      `xargs mkdir`, `timeout 5 mkdir`, `"mk""dir"`, `bash -c "mkdir …"`, a heredoc fed to bash;
-#   D  runs a command word bash only knows at run time (`$m`, `"${a[@]}"`, found by dynscan on
-#      the masked line with [[ ]], (( )) and array literals blanked and case patterns skipped)
-#      whose variable is not SAFELY BOUND: every value it is given in the file or its libs must
-#      end in a literal final path component that is not mkdir (`HOOK="$REPO/dhx/x.sh"`, an
-#      array whose first element is literal) — never assigned, `+=`, `$( )`, an expansion or glob
-#      in that component, read/for/printf -v/mapfile/nameref all make it unsafe; a positional
-#      command (`"$@"`, `$1`) is judged by what its callers pass (the word mkdir on the call line,
-#      an unsafe first argument, or an exec wrapper — env/xargs/timeout/nice/eval/source/… — or a
-#      shell given -c; a shell given a script FILE runs that script, which is not mkdir);
+#   D  runs ANY command word bash only knows at run time — `$m`, `"${a[@]}"`, `"$@"`, found by
+#      dynscan on the masked line with [[ ]], (( )) and array literals blanked and case patterns
+#      skipped. No binding clears it: round 6 refuted judging a variable by the assignments the
+#      reader could see (`if false; then M=printf; fi` never runs, and the environment supplies
+#      M=mkdir);
 #   E  runs eval;  S  runs `sh -c`/`bash -c` or `source`/`.` with an expansion in it.
 # False positives only ask for a gate — or, for a helper that prints something other than a
 # path, `# mkdir-gate: <why>` on the call line. DHX_BUILDER_WHY=1 in the environment adds a
@@ -545,38 +541,6 @@ function words(s, f,   n, a, i, w, v) {
     if ((w ~ /(^|\/)(sh|bash|dash|zsh|ksh|busybox)$/ && a[i] ~ /[[:space:]]-[A-Za-z]*c/ && a[i] ~ /\$/) \
         || ((w == "source" || w == ".") && a[i] ~ /\$/)) SHC[f] = 1
     if (w == "mktemp" || w ~ /\/mktemp$/) MKT[f] = 1
-  }
-}
-# bindings(s) — every value a variable is given on this line: UNSAFE[v] when the value could name
-# mkdir — its final path component is not fully literal (an expansion, a glob, a $( )), or is mkdir;
-# `+=`, read, for, printf -v, mapfile/readarray and namerefs bind values no reader can see, so
-# they make the variable unsafe outright. BOUND[v] counts the bindings seen.
-function bindings(s,   t, v, val, q, i, c, fin) {
-  t = s
-  while (match(t, /(^|[^A-Za-z0-9_$])[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=/)) {
-    v = substr(t, RSTART, RLENGTH); sub(/^[^A-Za-z_]/, "", v); plus = (v ~ /\+=$/); sub(/[[+=].*/, "", v)
-    t = substr(t, RSTART + RLENGTH)
-    if (substr(t, 1, 1) == "=") continue
-    val = ""; q = ""
-    for (i = 1; i <= length(t); i++) {
-      c = substr(t, i, 1)
-      if (q == "" && c ~ /[[:space:];&|)]/ && substr(val, 1, 1) != "(") break
-      if (q == "" && c == ")" && substr(val, 1, 1) == "(") { val = val c; break }
-      if (c == "\047" || c == "\"") { if (q == "") q = c; else if (q == c) q = ""; continue }
-      val = val c
-    }
-    BOUND[v]++
-    if (val ~ /^\(/) {   # an array: its FIRST element is the program; `+=( … )` only appends arguments
-      if (plus) continue
-      val = substr(val, 2); sub(/[[:space:]].*/, "", val); sub(/\)$/, "", val); plus = 0
-    }
-    fin = val; sub(/.*\//, "", fin)
-    if (plus || fin ~ /[$`*?[()]/ || val == "" || mkword(fin)) UNSAFE[v] = 1
-  }
-  t = s
-  while (match(t, /(^|[[:space:];])(read( -[A-Za-z]+( [^ -][^ ]*)?)*|for|printf -v|mapfile( -[A-Za-z]+)*|readarray( -[A-Za-z]+)*|(local|declare|typeset) -[A-Za-z]*n[A-Za-z]*)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/)) {
-    v = substr(t, RSTART, RLENGTH); sub(/.*[[:space:]]/, "", v); UNSAFE[v] = 1; BOUND[v]++
-    t = substr(t, RSTART + RLENGTH)
   }
 }
 # blank(m, r, open, close) — r with every open…close region of the masked m turned to spaces
@@ -628,7 +592,6 @@ function mkword(s) { gsub(/[\047"\\]/, "", s); return s ~ /(^|[^A-Za-z0-9_.-])mk
 {
   line = $0
   if (nst > 0 && mkword(line)) MKW[st[nst]] = 1
-  bindings(line); ALL[++nall] = line
   if (nhd > 0) {
     if (heredoc_close(line)) next
     if (!hq[1] && src == "file") FL[++nfl] = line
@@ -657,24 +620,9 @@ function mkword(s) { gsub(/[\047"\\]/, "", s); return s ~ /(^|[^A-Za-z0-9_.-])mk
   heredoc_open(line)
 }
 END {
-  # a dynamic command word is a possible mkdir unless every binding of its variable is safe; a
-  # positional one ($1, "$@") is judged by what the callers of the function pass first
-  for (k in DYNV) {
-    split(k, kk, SUBSEP); f = kk[1]; v = kk[2]
-    if (v ~ /^[0-9@*]$/) { POS[f] = 1; continue }
-    if (!(v in BOUND) || (v in UNSAFE)) DYN[f] = 1
-  }
-  for (f in POS) for (i = 1; i <= nall; i++) {
-    t = ALL[i]
-    if (!match(t, "(^|[;&|({[:space:]]|[$][(])[[:space:]]*" f "[[:space:]]+[^[:space:]]+")) continue
-    if (t ~ /^[[:space:]]*function /) continue
-    fa = substr(t, RSTART, RLENGTH); sub(/^.*[[:space:]]/, "", fa); gsub(/[\047"]/, "", fa)
-    if (mkword(t)) { DYN[f] = 1; break }
-    if (fa ~ /^\$/) { v = fa; gsub(/[^A-Za-z0-9_]/, "", v); if (!(v in BOUND) || (v in UNSAFE)) { DYN[f] = 1; break } }
-    if (fa ~ /(^|\/)(env|xargs|command|exec|builtin|nice|nohup|timeout|sudo|stdbuf|setsid|time|busybox|eval|source|\.|find|parallel|watch|flock|chroot|unshare|bwrap)$/) { DYN[f] = 1; break }
-    # a shell given a script FILE runs that script, not mkdir; given -c it runs a string that may be mkdir
-    if (fa ~ /(^|\/)(sh|bash|dash|zsh|ksh)$/ && t ~ ("[[:space:]]" f "[[:space:]]+[^[:space:]]+[[:space:]]+-[A-Za-z]*c")) { DYN[f] = 1; break }
-  }
+  # any command word bash only knows at run time is a possible mkdir (round 6 refuted judging it
+  # by the bindings the reader could see: `if false; then M=printf; fi` never runs)
+  for (k in DYNV) { split(k, kk, SUBSEP); if (kk[1] != "") DYN[kk[1]] = 1 }
   for (f in FN) {
     if (!MKD[f] && (MKW[f] || DYN[f] || EVL[f] || SHC[f])) {
       MKD[f] = 1
@@ -868,6 +816,49 @@ function hasword(s, w,   p, r, a, z) {
   }
   return 0
 }
+# srcscan(b) — every `source`/`.` in block b, at a command position of the lexed text (quotes,
+# $( ) and backticks nested across lines), as "SRC<TAB>arg"; an eval outside every function as
+# "TOPEVAL<TAB>line". Test brackets and arithmetic are blanked first.
+function srcscan(b,   i, m, r, m0, r0, seg, ms, cut, sl, e, base, pos, j, c, d) {
+  for (i = 1; i <= NL[b]; i++) {
+    if (HD[b, i]) continue
+    m = MK[b, i]; r = T[b, i]
+    r = blank(m, r, "[[", "]]"); m = BM; r = blank(m, r, "((", "))"); m = BM
+    m0 = m; r0 = r; base = 0
+    gsub(/\$\(/, " ;", m)
+    while (length(m) > 0) {
+      if (match(m, /(\|\||&&|[;&|(){}`])/)) { cut = RSTART; sl = RLENGTH; seg = substr(r, 1, cut - 1); ms = substr(m, 1, cut - 1); m = substr(m, cut + sl); r = substr(r, cut + sl) }
+      else { cut = length(m) + 1; sl = 0; seg = r; ms = m; m = ""; r = "" }
+      pos = base + 1
+      while (match(ms, /^[[:space:]]+/) || match(ms, /^(then|do|else|elif|if|while|until|time|!|command|builtin)[[:space:]]+/) \
+             || match(ms, /^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=[^[:space:]]*[[:space:]]+/)) {
+        pos += RLENGTH; ms = substr(ms, RLENGTH + 1); seg = substr(seg, RLENGTH + 1)
+      }
+      if (ms ~ /^(source|\.)[[:space:]]+[^[:space:]]/ && match(ms, /^[^[:space:]]+[[:space:]]+/)) {
+        # the argument runs to the first unquoted space outside any $( ) — read on the unsplit line
+        pos += RLENGTH; d = 0
+        for (j = pos; j <= length(m0); j++) {
+          c = substr(m0, j, 1)
+          if (c == "$" && substr(m0, j + 1, 1) == "(") { d++; j++; continue }
+          if (c == "(" && d > 0) { d++; continue }
+          if (c == ")") { if (d == 0) break; d--; continue }
+          if (c ~ /[[:space:];&|]/ && d == 0) break
+        }
+        print "SRC\t" substr(r0, pos, j - pos)
+      }
+      if (ms ~ /^eval([[:space:]]|$)/) { e = encl(b, i); if (e == "" || e == WRAP) print "TOPEVAL\t" T[b, i] }
+      base += cut - 1 + sl
+    }
+  }
+}
+function blank(m, r, op, cl,   i, j) {
+  while ((i = index(m, op)) > 0) {
+    j = index(substr(m, i + length(op)), cl); j = (j > 0) ? i + length(op) + j - 1 + length(cl) - 1 : length(m)
+    m = substr(m, 1, i - 1) sprintf("%" (j - i + 1) "s", "") substr(m, j + 1)
+    r = substr(r, 1, i - 1) sprintf("%" (j - i + 1) "s", "") substr(r, j + 1)
+  }
+  BM = m; return r
+}
 function gate(b, i, v,   P, x, e) {
   P = sprintf("%" IND[b, i] "s", "")
   x = P "[[ -n \"$" v "\" && -d \"$" v "\" ]] || "
@@ -881,6 +872,7 @@ function gate(b, i, v,   P, x, e) {
 }
 END {
   for (b = 1; b <= NBLK; b++) { lex(b); badranges(b); fnranges(b) }
+  for (b = 1; b <= NBLK; b++) if (BSRC[b] == "file") srcscan(b)
   # every builder call in the file block, in the raw reader order, with its verdict
   for (b = 1; b <= NBLK; b++) {
     if (BSRC[b] != "file") continue
@@ -931,6 +923,8 @@ END {
       t = MK[b, i]; lt = t; sub(/^ +/, "", lt)
       if (plain(b, i) && t ~ /^ *function exit \(\) $/) print "VIOL\tdefines a function named exit, so no gate in it can be trusted to stop: " lt
       if (T[b, i] ~ /expand_aliases|extdebug/) print "VIOL\tsets expand_aliases or extdebug, which can make exit do something else: " lt
+      if (T[b, i] ~ /command_not_found_handle/) print "VIOL\tdefines command_not_found_handle, which runs code no reader attributes to the command that triggered it: " lt
+      if (t ~ /(^|[;&|{( ])set +(-[A-Za-z]*[TE]|-o +(functrace|errtrace))/ || t ~ /(declare|typeset|local) +-[A-Za-z]*t/ || T[b, i] ~ /functrace|errtrace/) print "VIOL\tlets a DEBUG, RETURN or ERR trap run inside functions (functrace/errtrace), code no builder check sees: " lt
       nc = cmdwords(t); for (c = 1; c <= nc; c++) if (CWD[c] == "enable") print "VIOL\truns enable, which can switch the exit builtin off: " lt
       if (t ~ /^ *function [^ ]+ \(\) $/) continue
       # `X=$(g …)` is itself a builder site, judged above (its own gate catches an exit in g); anywhere
@@ -1066,22 +1060,129 @@ only the subshell.
 LINTMSG
 }
 
-# _builder_file_violations <path> <content> <lib-canon> — the builder rule for one file;
-# a file bash cannot parse is itself a violation.
-_builder_file_violations() {
-  local canon table mk="" mt="" row fn kind
+# _probe_resolve_src <probe-path> <sourcing-file> <canon of sourcing file> <expr> — the repo-relative
+# path a `source <expr>` names, or rc 1. `$(dirname "$0")` is the probe's directory,
+# `$(dirname "${BASH_SOURCE[0]}")` the sourcing file's, `$(cd X && pwd)` is X, and a variable is
+# replaced by its value only when the sourcing file assigns it exactly once. Anything else — a
+# second assignment, an argument, `~`, an absolute path, a value still holding `$` — fails.
+_probe_resolve_src() {
+  local probe_dir src_dir canon="$3" e="$4" v val i out="" part
+  local -a parts=()
+  probe_dir=$(dirname -- "$1"); src_dir=$(dirname -- "$2")
+  for ((i = 0; i < 12; i++)); do
+    e=${e//\"/}
+    e=${e//'$(dirname $0)'/"$probe_dir"}; e=${e//'$(dirname -- $0)'/"$probe_dir"}
+    e=${e//'$(dirname ${BASH_SOURCE[0]})'/"$src_dir"}; e=${e//'$(dirname -- ${BASH_SOURCE[0]})'/"$src_dir"}
+    e=${e//'$(dirname $BASH_SOURCE)'/"$src_dir"}
+    if [[ "$e" =~ \$\(git\ [^\)]*rev-parse\ --show-toplevel[^\)]*\) ]]; then
+      e=${e/"${BASH_REMATCH[0]}"/"."}; continue
+    fi
+    if [[ "$e" =~ \$\(cd\ (--\ )?([^\;\&\)\$]*)(\ \&\&\ |\;\ ?)pwd(\ -P)?\) ]]; then
+      e=${e/"${BASH_REMATCH[0]}"/"${BASH_REMATCH[2]}"}; continue
+    fi
+    if [[ "$e" =~ \$\{?([A-Za-z_][A-Za-z0-9_]*)\}? ]]; then
+      v=${BASH_REMATCH[1]}
+      [ "$(grep -cE "(^|[^A-Za-z0-9_])$v\+?=" <<<"$canon")" -eq 1 ] || return 1
+      val=$(grep -oE "(^|[^A-Za-z0-9_])$v=[^;]*" <<<"$canon" | head -1); val=${val#*"$v="}
+      e=${e/"${BASH_REMATCH[0]}"/"$val"}; continue
+    fi
+    break
+  done
+  e=${e//\"/}
+  [[ -z "$e" || "$e" == *'$'* || "$e" == *'`'* || "$e" == '~'* || "$e" == /* ]] && return 1
+  IFS=/ read -r -a parts <<<"$e"
+  local -a st=()
+  for part in "${parts[@]}"; do
+    case "$part" in ''|.) ;; ..) [ "${#st[@]}" -gt 0 ] || return 1; unset 'st[${#st[@]}-1]' ;; *) st+=("$part") ;; esac
+  done
+  out=$(IFS=/; printf '%s' "${st[*]}")
+  [ -n "$out" ] && printf '%s\n' "$out"
+}
+
+# _probe_marked_sources <content> <expr> — how many code lines (heredoc bodies skipped) source
+# <expr> and carry `# mkdir-gate:`; each unreadable source statement needs one of its own.
+_PROBE_MARKSRC_AWK="$_PROBE_AWK_LIB"'
+{ if (nhd > 0) { heredoc_close($0); next }
+  if ($0 ~ /#[[:space:]]*mkdir-gate:[[:space:]]*[^[:space:]]/ && index($0, e) \
+      && $0 ~ /(^|[;&|{(]|then|do)[[:space:]]*(source|\.)[[:space:]]/) n++
+  heredoc_open($0) }
+END { print n + 0 }'
+_probe_marked_sources() { awk -v e="$2" "$_PROBE_MARKSRC_AWK" <<<"$1"; }
+
+# _probe_read_src <path> — a tracked file's content: the index blob when _PROBE_READ=index (the
+# staged lint), else the working tree. rc 1 when the path is not tracked.
+_probe_read_src() {
+  git ls-files --error-unmatch -- "$1" >/dev/null 2>&1 || return 1
+  if [ "${_PROBE_READ:-worktree}" = index ]; then git show ":$1" 2>/dev/null; else cat -- "$1"; fi
+}
+
+# _builder_file_model <path> <content> <lib-canon> — everything the builder rule reads for one
+# file, as prefixed lines: "V <violation>" (file-level: unparseable, an unreadable source, a
+# top-level eval, the exit/trace bans), "T <row>" (the allocating-function table) and "G <row>"
+# (the canonical-gate verdicts). _builder_file_violations and the AC-1 record generator
+# (reports/2026-09-26-probe-mkdir-helpers-evidence/record-sites-at-close.sh) both read it, so
+# the record is the lint's own reading. A file bash cannot parse is itself a violation.
+#
+# A file the probe SOURCES defines functions this reader would otherwise never see, so a
+# `$(fn …)` of one of them could be an unread builder (2026-09-26, round 6 follow-through). Every
+# `source`/`.` is resolved (_probe_resolve_src); a tracked file is read as a lib, and followed in
+# turn; one that cannot be resolved or is not tracked (outside the repo, generated at run time, an
+# argument) FAILS unless its source line carries `# mkdir-gate: <why>`. A top-level eval can
+# define functions no reader sees: it fails outright (none in the tree, 2026-09-26).
+_builder_file_model() {
+  local canon table mk="" mt="" row fn kind extra="" p c q e from
+  local -a queue=() seen=()
   if ! canon=$(_probe_canon "$2"); then
-    echo "0: bash cannot parse $1 (bash -n) — a probe that does not parse cannot be checked or run"
+    echo "V 0: bash cannot parse $1 (bash -n) — a probe that does not parse cannot be checked or run"
     return
   fi
   table=$(printf '@@DHX-SRC file\n%s\n%s\n' "$canon" "${3:-}" | awk "$_PROBE_FN_AWK")
+  # follow what the file sources (breadth-first, each tracked file once)
+  local bans=""
+  queue=("$1"); local -A CAN=(["$1"]="$canon") SEEN=(["$1"]=1) SRCN=()
+  while [ "${#queue[@]}" -gt 0 ]; do
+    from=${queue[0]}; queue=("${queue[@]:1}")
+    while IFS= read -r row; do
+      case "$row" in
+        VIOL$'\t'*) [ "$from" = "$1" ] && bans+="V 0: ${row#VIOL$'\t'}"$'\n' ;;
+        TOPEVAL$'\t'*) [ "$from" = "$1" ] && echo "V 0: runs eval at top level, which can define functions no reader sees — move the code into a function or a tests/probes/lib file" ;;
+        SRC$'\t'*)
+          e=${row#SRC$'\t'}
+          if p=$(_probe_resolve_src "$1" "$from" "${CAN[$from]}" "$e") && c=$(_probe_read_src "$p"); then
+            [[ "$p" == tests/probes/lib/* ]] && continue
+            [ -n "${SEEN[$p]:-}" ] && continue
+            SEEN[$p]=1
+            if q=$(_probe_canon "$c"); then CAN[$p]=$q; extra+="@@DHX-SRC lib"$'\n'"$q"$'\n'; queue+=("$p")
+            else echo "V 0: sources $p, which bash cannot parse"; fi
+          else
+            [ "$from" = "$1" ] || e="$e (sourced from $from)"
+            SRCN[${row#SRC$'\t'}]=$(( ${SRCN[${row#SRC$'\t'}]:-0} + 1 ))
+            [ "$from" = "$1" ] && [ "$(_probe_marked_sources "$2" "${row#SRC$'\t'}")" -ge "${SRCN[${row#SRC$'\t'}]}" ] \
+              || echo "V 0: sources $e, a file the lint cannot read (not resolvable to a tracked file) — its functions could be builders no check sees; move them to tests/probes/lib, or mark the source line # mkdir-gate: <why none is called as X=\$(fn …)>"
+          fi ;;
+      esac
+    done < <(printf '@@DHX-SRC file\n%s\n' "${CAN[$from]}" | awk -v mk= -v mt= "$_PROBE_GATE_AWK")
+  done
+  [ -n "$extra" ] && table=$(printf '@@DHX-SRC file\n%s\n%s\n%s\n' "$canon" "${3:-}" "$extra" | awk "$_PROBE_FN_AWK")
   while read -r row fn kind; do
     [ "$row" = FN ] || continue
     if [ "$kind" = mktemp ]; then mt+="${mt:+|}$fn"; else mk+="${mk:+|}$fn"; fi
   done <<<"$table"
-  [ -z "$mk$mt" ] && return 0
-  _builder_site_violations "$2" "$table" \
-    "$(printf '@@DHX-SRC file\n%s\n%s\n' "$canon" "${3:-}" | awk -v mk="$mk" -v mt="$mt" "$_PROBE_GATE_AWK")"
+  # the bans (exit, command_not_found_handle, functrace …) guard every gate — mktemp gates too —
+  # so they apply to a file with no builder; with builders the verdict pass prints them
+  [ -z "$mk$mt" ] && { printf '%s' "$bans"; return 0; }
+  sed 's/^/T /' <<<"$table"
+  printf '@@DHX-SRC file\n%s\n%s\n%s\n' "$canon" "${3:-}" "$extra" | awk -v mk="$mk" -v mt="$mt" "$_PROBE_GATE_AWK" | sed 's/^/G /'
+}
+
+# _builder_file_violations <path> <content> <lib-canon> — the builder rule for one file, printed
+# as violations (see _builder_file_model for what is read).
+_builder_file_violations() {
+  local model
+  model=$(_builder_file_model "$@")
+  sed -n 's/^V //p' <<<"$model"
+  grep -q '^T ' <<<"$model" || return 0
+  _builder_site_violations "$2" "$(sed -n 's/^T //p' <<<"$model")" "$(sed -n 's/^G //p' <<<"$model")"
 }
 
 lint_probe_mktemp_gates() {
@@ -1135,7 +1236,7 @@ lint_probe_mktemp_gates() {
   done
   for f in "${files[@]}"; do
     full_content=$(git show ":$f" 2>/dev/null) || continue
-    hits=$(_builder_file_violations "$f" "$full_content" "$libcanon" | sed 's/^/    /')
+    hits=$(_PROBE_READ=index _builder_file_violations "$f" "$full_content" "$libcanon" | sed 's/^/    /')
     [ -z "$hits" ] && continue
     _builder_lint_message "$f" "$hits"
     FAIL=1

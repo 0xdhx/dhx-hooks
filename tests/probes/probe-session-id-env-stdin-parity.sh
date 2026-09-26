@@ -50,7 +50,7 @@ CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 LIB="$CFG/dhx-shared/lib/session-identity.sh"; [ -r "$LIB" ] || LIB="$HOME/.claude/dhx-shared/lib/session-identity.sh"
 [ -r "$LIB" ] || { echo "SKIP: session-identity resolver not found ($LIB)"; exit 0; }
 # shellcheck disable=SC1090
-. "$LIB"
+. "$LIB"  # mkdir-gate: session-identity.sh (skills repo) runs no mkdir
 
 # Precondition 3: a REAL captured hook-stdin .session_id for THIS session. The
 # UserPromptSubmit registry writes to LITERAL $HOME/.claude (hook comment); col 3

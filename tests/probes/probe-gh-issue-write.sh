@@ -716,7 +716,7 @@ _assert "[93] BITE: -R before the subcommand (pr edit) -> deny" "deny" \
 _assert "[94] BITE: GH_REPO=foreign assignment, own cwd -> deny" "deny" \
   "$(_verdict "$(_json s1 "GH_REPO=$F_REPO $GH $ISSUE $COMMENT 1 --body y" "$OWN_REPO")")"
 _assert "[95] BITE: foreign GH_REPO in the hook's environment, own cwd -> deny" "deny" \
-  "$(_verdict_env "GH_REPO=$F_REPO" "$(_json s1 "$GH $ISSUE $COMMENT 1 --body y" "$OWN_REPO")")"
+  "$(_verdict_env "GH_REPO=$F_REPO" "$(_json s1 "$GH $ISSUE $COMMENT 1 --body y" "$OWN_REPO")")"  # mkdir-gate: prints a verdict word, never a path
 # The four holes the pre-steer pass verified against the first union design (explicit-owner
 # precedence hid lower rungs). Each is denied today; each must stay denied.
 _assert "[96] CTRL: foreign positional URL + own --repo= in body prose -> deny" "deny" \
@@ -724,7 +724,7 @@ _assert "[96] CTRL: foreign positional URL + own --repo= in body prose -> deny" 
 _assert "[97] CTRL: own GH_REPO= assignment + foreign positional URL -> deny" "deny" \
   "$(_verdict "$(_json s1 "GH_REPO=$O_REPO $GH $ISSUE $COMMENT https://github.com/$F_REPO/issues/1 --body x" "$OWN_REPO")")"
 _assert "[98] CTRL: own GH_REPO in hook env + foreign api path -> deny" "deny" \
-  "$(_verdict_env "GH_REPO=$O_REPO" "$(_json s1 "$GH $API repos/$F_REPO/issues/1/comments -X POST -f body=x" "$OWN_REPO")")"
+  "$(_verdict_env "GH_REPO=$O_REPO" "$(_json s1 "$GH $API repos/$F_REPO/issues/1/comments -X POST -f body=x" "$OWN_REPO")")"  # mkdir-gate: prints a verdict word, never a path
 _assert "[99] CTRL: foreign cwd + own --repo= only in body prose -> deny" "deny" \
   "$(_verdict "$(_json s1 "$GH $ISSUE $COMMENT 1 --body \"usage --repo=$O_REPO\"" "$FOREIGN_REPO")")"
 _assert "[100] ACCEPTED: explicit own --repo from a foreign-origin cwd -> deny" "deny" \

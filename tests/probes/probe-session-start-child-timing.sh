@@ -63,7 +63,7 @@ _DHX_CF_DIR="$TMPROOT/cf"
 _DHX_TM_DIR="$TMPROOT/tm"
 _DHX_TM_WINDOW=10
 # shellcheck disable=SC1090
-source "$FUNCS"
+source "$FUNCS"  # mkdir-gate: funcs.sh is extracted from the tracked dispatcher; the two functions called in $( ) only read, the one that runs mkdir (_dhx_child_sample) is never captured
 
 slow_samples() { printf '1 1100\n2 1500\n3 1200\n4 1300\n5 1400\n6 1900\n7 1300\n8 1350\n9 1250\n10 2000\n'; }   # upper median 1350
 fast_with_outlier() { printf '1 50\n2 60\n3 55\n4 9000\n5 52\n6 58\n7 61\n8 49\n9 57\n10 53\n'; }             # upper median 58

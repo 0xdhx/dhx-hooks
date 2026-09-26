@@ -110,11 +110,15 @@ setup is gated".
   probe's own process wherever it is called (`setup`, `if setup`, `X=$(setup)` gated in turn: yes;
   `( setup )`, `setup | cat`: no). A file may not redefine `exit` (a function named exit,
   `expand_aliases`, `enable`, `extdebug`). Which helpers count is decided closed-world: the word
-  `mkdir` anywhere in the helper or a callee (`env mkdir`, `xargs mkdir`, `bash -c "mkdir …"`), a
-  command word only known at run time whose variable is not bound to a literal program (`"$bin"`
-  from `$(command -v …)`, an unassigned `$X`, `"$@"` called with a wrapper), `eval`, or `sh -c` of
-  a spliced string. A helper like that which prints text rather than a path marks each call
-  `# mkdir-gate: prints <what>`; `DHX_BUILDER_WHY=1` names the clause that flagged it. Inside `$( )` a failed `mkdir` is invisible: a helper that prints its path anyway hands back
+  `mkdir` anywhere in the helper or a callee (`env mkdir`, `xargs mkdir`, `bash -c "mkdir …"`), ANY
+  command word only known at run time (`"$HOOK"`, `"$bin"`, `"${BW[@]}"`, `"$@"`), `eval`, or
+  `sh -c` of a spliced string. A helper like that which prints text rather than a path marks each
+  call `# mkdir-gate: prints <what>`; `DHX_BUILDER_WHY=1` names the clause that flagged it. The
+  lint reads every file a probe sources (resolving `$(dirname "$0")`, `$(cd … && pwd)` and
+  variables assigned once) so their helpers count too; a source it cannot resolve to a tracked
+  file — outside the repo, generated at run time, an argument — needs `# mkdir-gate: <why>` on
+  its line. A top-level `eval`, a `command_not_found_handle` and trap inheritance (`set -T`,
+  `set -E`, `declare -t`) are refused outright. Inside `$( )` a failed `mkdir` is invisible: a helper that prints its path anyway hands back
   a directory that does not exist (the caller's `cd` fails and the probe carries on in the repo), and
   one that prints only on success hands back an empty string (`git -C ""` is the repo). A helper
   that returns something other than a directory path marks the call `# mkdir-gate: <why>`. The staged

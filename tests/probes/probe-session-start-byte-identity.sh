@@ -154,7 +154,7 @@ run() {
 }
 
 # ── (1) The real dispatcher, T0 vs T0+61 ──
-rc1=$(run "$T/r1.out" "$T0"); rc2=$(run "$T/r2.out" "$((T0 + 61))")
+rc1=$(run "$T/r1.out" "$T0"); rc2=$(run "$T/r2.out" "$((T0 + 61))")  # mkdir-gate: prints the hook output, never a path
 if [ "$rc1" = 0 ] && [ "$rc2" = 0 ]; then ok "(1) both dispatcher runs exit 0"
 else fail "(1) both dispatcher runs exit 0" "rc1=$rc1 rc2=$rc2 err1=$(head -c 300 "$T/r1.out.err")"; fi
 

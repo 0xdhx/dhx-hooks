@@ -137,19 +137,19 @@ assert_silent() {
 
 # --- [A] just-completed phase 27, full SDK shape → review FIRES ---
 build_fixture CWD_A "27-test-phase" "27" "full"
-OUT_A=$(run_hook "$CWD_A")
+OUT_A=$(run_hook "$CWD_A")  # mkdir-gate: prints the hook output, never a path
 assert_blocks "[A] SDK STATE (Current Phase=28); VERIFICATION in just-completed phase 27 → fires (27 in allowlist: stopped_at + N-1)" "$OUT_A"
 rm -rf "$CWD_A"
 
 # --- [B] unrelated phase 5 → review SKIPS (negative control) ---
 build_fixture CWD_B "05-old-phase" "05" "full"
-OUT_B=$(run_hook "$CWD_B")
+OUT_B=$(run_hook "$CWD_B")  # mkdir-gate: prints the hook output, never a path
 assert_silent "[B] same SDK STATE; VERIFICATION in unrelated phase 5 → skips (5 not in {26,27,28})" "$OUT_B"
 rm -rf "$CWD_B"
 
 # --- [C] N-1 route isolated (stopped_at silent on phase) → review FIRES ---
 build_fixture CWD_C "27-test-phase" "27" "n1only"
-OUT_C=$(run_hook "$CWD_C")
+OUT_C=$(run_hook "$CWD_C")  # mkdir-gate: prints the hook output, never a path
 assert_blocks "[C] stopped_at does NOT name phase; only Current Phase=28 → fires (27 recovered via N-1 union alone — load-bearing invariant)" "$OUT_C"
 rm -rf "$CWD_C"
 

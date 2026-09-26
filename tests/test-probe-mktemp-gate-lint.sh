@@ -578,6 +578,67 @@ c=mk
 fx() { local d="$T/$1"; eval "${c}dir -p $d"; printf "%s" "$d"; }
 X=$(fx a)
 cd "$X"'; git add tests/probes/probe-a.sh; }
+# Round 6 (2026-09-26): no binding clears a run-time command word; code the reader cannot see is refused.
+libfile() { mkdir -p scripts/lib; printf '%s\n' "$2" > "scripts/lib/$1"; git add "scripts/lib/$1"; }
+z01() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+if false; then M=printf; fi
+fx() { local d="$T/$1"; "$M" -p "$d" && printf "%s" "$d"; }
+X=$(fx a)
+git -C "$X" rev-parse --show-toplevel'; git add tests/probes/probe-a.sh; }
+z02() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+command_not_found_handle() { return 127; }
+echo ok'; git add tests/probes/probe-a.sh; }
+z03() { probe probe-a.sh 'set -T
+echo ok'; git add tests/probes/probe-a.sh; }
+z04() { probe probe-a.sh 'set -o errtrace
+echo ok'; git add tests/probes/probe-a.sh; }
+z05() { probe probe-a.sh 'f() { :; }
+declare -t f
+echo ok'; git add tests/probes/probe-a.sh; }
+z06() { probe probe-a.sh 'eval "echo ok"'; git add tests/probes/probe-a.sh; }
+z07() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+printf "h() { :; }\n" > "$T/h.sh"
+source "$T/h.sh"
+echo ok'; git add tests/probes/probe-a.sh; }
+z08() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+printf "h() { :; }\n" > "$T/h.sh"
+source "$T/h.sh"  # mkdir-gate: defines h, which prints nothing and is never captured
+echo ok'; git add tests/probes/probe-a.sh; }
+z09() { libfile mk.sh 'mkh() { mkdir -p "$1"; printf "%s" "$1"; }'
+  probe probe-a.sh 'T=$(mktemp -d) || exit 1
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$REPO/scripts/lib/mk.sh"
+X=$(mkh "$T/a")
+cd "$X"'; git add tests/probes/probe-a.sh; }
+z10() { libfile mk.sh 'mkh() { mkdir -p "$1"; printf "%s" "$1"; }'
+  probe probe-a.sh 'T=$(mktemp -d) || exit 1
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$REPO/scripts/lib/mk.sh"
+X=$(mkh "$T/a")
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: fx"; exit 1; }'; git add tests/probes/probe-a.sh; }
+z11() { libfile outer.sh 'source "$HOME/elsewhere.sh"'
+  probe probe-a.sh 'REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$REPO/scripts/lib/outer.sh"
+echo ok'; git add tests/probes/probe-a.sh; }
+z12() { libfile mk.sh 'mkh() { mkdir -p "$1"; printf "%s" "$1"; }'
+  printf '%s\n' 'mkh() { printf "%s" "$1"; }' > scripts/lib/mk.sh
+  probe probe-a.sh 'T=$(mktemp -d) || exit 1
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$REPO/scripts/lib/mk.sh"
+X=$(mkh "$T/a")
+cd "$X"'; git add tests/probes/probe-a.sh; }
+z13() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+printf "h() { :; }\n" > "$T/h.sh"
+source "$T/h.sh"
+cat > "$T/x" <<EOF
+source "$T/h.sh"  # mkdir-gate: a marked copy inside a heredoc is text
+EOF
+echo ok'; git add tests/probes/probe-a.sh; }
+z14() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+printf "h() { :; }\n" > "$T/h.sh"
+source "$T/h.sh"  # mkdir-gate: defines h, never captured
+source "$T/h.sh"
+echo ok'; git add tests/probes/probe-a.sh; }
 # run_pwned <setup-fn> — echoes "<FAIL>|<PWNED file created yes/no>"
 run_pwned() {
   local setup_fn="$1" repo
@@ -754,15 +815,29 @@ expect "x14 eval — BLOCKS" 1 "$(run_case x14)"
 expect "x15 source of a file the probe wrote — BLOCKS" 1 "$(run_case x15)"
 expect "x16 a heredoc fed to bash — BLOCKS" 1 "$(run_case x16)"
 expect "x17 eval \"\${c}dir …\" — only the eval says so — BLOCKS" 1 "$(run_case x17)"
-expect "n01 a dynamic command bound to a literal file (the hook under test) is not mkdir — passes" 0 "$(run_case n01)"
-expect "n02 an array whose first element is bwrap — passes" 0 "$(run_case n02)"
+expect "n01 \"\$HOOK\" bound to a literal file — every run-time command word is a possible mkdir since round 6 — BLOCKS" 1 "$(run_case n01)"
+expect "n02 \"\${BW[@]}\" with BW=(bwrap …) — a run-time command word — BLOCKS" 1 "$(run_case n02)"
 expect "n03 an operand after && inside [[ ]] is not a command — passes" 0 "$(run_case n03)"
 expect "n04 a case pattern is not a command — passes" 0 "$(run_case n04)"
 expect "x01g the env-mkdir helper WITH the canonical gate passes" 0 "$(run_case x01g)"
 expect "y01 run() { \"\$@\"; } called as \$(run mkdir …) — BLOCKS" 1 "$(run_case y01)"
 expect "y02 run() { \"\$@\"; } called with an unbound \$MKDIR_BIN — BLOCKS" 1 "$(run_case y02)"
-expect "y03 a runner given bash and a script FILE is not mkdir — passes" 0 "$(run_case y03)"
+expect "y03 a \"\$@\" runner — a run-time command word, whatever its callers pass — BLOCKS" 1 "$(run_case y03)"
 expect "y04 an unknown runner (bash -c \"\$1\") site marked # mkdir-gate: <why> passes" 0 "$(run_case y04)"
 expect "n05 \$NF at the start of a line INSIDE a multi-line quoted awk program is not a command — passes" 0 "$(run_case n05)"
+expect "z01 if false; then M=printf; fi — a binding that never runs; M=mkdir from the environment — the round-6 plant — BLOCKS" 1 "$(run_case z01)"
+expect "z02 a command_not_found_handle — BLOCKS" 1 "$(run_case z02)"
+expect "z03 set -T (functrace) — BLOCKS" 1 "$(run_case z03)"
+expect "z04 set -o errtrace — BLOCKS" 1 "$(run_case z04)"
+expect "z05 declare -t — BLOCKS" 1 "$(run_case z05)"
+expect "z06 an eval at top level can define functions no reader sees — BLOCKS" 1 "$(run_case z06)"
+expect "z07 source of a file the probe generates, unmarked — BLOCKS" 1 "$(run_case z07)"
+expect "z08 the same source line marked # mkdir-gate: <why> passes" 0 "$(run_case z08)"
+expect "z09 a tracked scripts/lib file, sourced via \$REPO, whose helper runs mkdir — read and gated — ungated call BLOCKS" 1 "$(run_case z09)"
+expect "z10 the same helper with the canonical gate passes" 0 "$(run_case z10)"
+expect "z11 a tracked lib that sources a file outside the repo — BLOCKS" 1 "$(run_case z11)"
+expect "z12 the staged lib runs mkdir, its worktree copy does not — the index decides — BLOCKS" 1 "$(run_case z12)"
+expect "z13 an unmarked source with a marked copy inside a heredoc — the heredoc line is text — BLOCKS" 1 "$(run_case z13)"
+expect "z14 two sources of one file, one marked — each needs its own — BLOCKS" 1 "$(run_case z14)"
 
 print_results

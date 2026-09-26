@@ -60,7 +60,7 @@ else
 fi
 _DHX_CF_DIR="$TMPROOT/cf"
 # shellcheck disable=SC1090
-source "$FUNCS"
+source "$FUNCS"  # mkdir-gate: funcs.sh is extracted from the tracked dispatcher; none of its functions is called as X=$(fn)
 
 # ---- stub children ----
 child_fail()   { echo "boom: first line" >&2; echo "second line" >&2; return 1; }

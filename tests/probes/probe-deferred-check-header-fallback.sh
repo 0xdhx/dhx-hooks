@@ -101,7 +101,7 @@ if [[ ! -f "$CLASSIFIER" ]]; then
   exit 1
 fi
 # shellcheck source=/dev/null
-. "$CLASSIFIER"
+. "$CLASSIFIER"  # mkdir-gate: the classifier is only piped into, inside run_fallback, itself marked
 
 run_fallback() {
   local range="$1"

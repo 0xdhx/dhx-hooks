@@ -88,7 +88,7 @@ fixture causes "$(manifest "bash \"$H/a.sh\"" "bash \"$H/b.sh\" pre 2>/dev/null 
   "bash \"$H/gone.sh\"" 'FOO=1 bash "$HOME/.claude/hooks/a.sh"')"
 printf 'local edit\n' > "$F/home/.claude/hooks/b.sh"        # REAL_FILE
 ln -s "$F/nowhere.sh" "$F/home/.claude/hooks/c.sh"          # WRONG_TARGET (dangling)
-out=$(lister); rc=$?                                         # a.sh: no link → MISSING_LINK
+out=$(lister); rc=$?                                         # a.sh: no link → MISSING_LINK  # mkdir-gate: prints the lister rows, never a path
 [[ $rc -eq 1 ]] && ok "lister rc=1 with rows" || bad "lister rc=$rc, expected 1"
 for want in "MISSING_LINK	$F/home/.claude/hooks/a.sh	$F/repo/dhx/a.sh" \
             "REAL_FILE	$F/home/.claude/hooks/b.sh	$F/repo/dhx/b.sh" \
@@ -101,29 +101,27 @@ done
 echo "[2] exact target — a link to ANOTHER dhx script is WRONG_TARGET"
 fixture exact "$(manifest "bash \"$H/a.sh\"" "bash \"$H/b.sh\"")"
 link a.sh a.sh; link b.sh a.sh                               # b.sh → dhx/a.sh: inside the repo, wrong file
-out=$(lister)
+out=$(lister)  # mkdir-gate: prints the lister rows, never a path
 grep -qF "WRONG_TARGET	$F/home/.claude/hooks/b.sh	$F/repo/dhx/b.sh" <<<"$out" \
   && ok "link to a sibling dhx script caught" || bad "sibling-target link not caught: [$out]"
-[[ "$(health)" == "BROKEN:1" ]] && ok "health reads BROKEN:1" || bad "health=$(health), expected BROKEN:1"
+[[ "$(health)" == "BROKEN:1" ]] && ok "health reads BROKEN:1" || bad "health=$(health), expected BROKEN:1"  # mkdir-gate: prints the health.json verdict, never a path
 
 echo "[3] healthy wiring is silent"
 fixture healthy "$(manifest "bash \"$H/a.sh\"" "node \"$H/b.sh\" x")"
 link a.sh a.sh; link b.sh b.sh
-out=$(lister); rc=$?
+out=$(lister); rc=$?  # mkdir-gate: prints the lister rows, never a path
 [[ $rc -eq 0 && -z "$out" ]] && ok "lister silent, rc=0" || bad "lister rc=$rc out=[$out]"
-[[ "$(health)" == "ok" ]] && ok "health reads ok" || bad "health=$(health), expected ok"
+[[ "$(health)" == "ok" ]] && ok "health reads ok" || bad "health=$(health), expected ok"  # mkdir-gate: prints the health.json verdict, never a path
 
 echo "[4] count and rows agree; lister de-duplicates per link"
 fixture agree "$(manifest "bash \"$H/a.sh\" pre" "bash \"$H/a.sh\" post" "bash \"$H/b.sh\"")"
 link b.sh b.sh                                               # a.sh missing, run by TWO commands
 rows=$(HOME="$F/home"; source "$LIB"; hw_classify "$F/hooks.json" /nonexistent "$F/repo/dhx" "$F/home/.claude/hooks" | grep -c .)
-[[ "$(health)" == "BROKEN:$rows" && $rows -eq 2 ]] && ok "health BROKEN:$rows == classifier rows" \
-  || bad "health=$(health) classifier rows=$rows (want BROKEN:2 / 2)"
-[[ $(lister | grep -c .) -eq 1 ]] && ok "lister prints one row for the shared script" \
-  || bad "lister printed $(lister | grep -c .) rows, expected 1"
+[[ "$(health)" == "BROKEN:$rows" && $rows -eq 2 ]] && ok "health BROKEN:$rows == classifier rows" || bad "health=$(health) classifier rows=$rows (want BROKEN:2 / 2)"  # mkdir-gate: prints the health.json verdict, never a path
+[[ $(lister | grep -c .) -eq 1 ]] && ok "lister prints one row for the shared script" || bad "lister printed $(lister | grep -c .) rows, expected 1"  # mkdir-gate: prints the lister rows, never a path
 
 echo "[5] no empty fields"
-F="$T/causes"; out=$(lister); badrow=0
+F="$T/causes"; out=$(lister); badrow=0  # mkdir-gate: prints the lister rows, never a path
 while IFS= read -r row; do
   n=$(awk -F'\t' '{print NF}' <<<"$row")
   empty=$(awk -F'\t' '{for(i=1;i<=NF;i++) if($i=="") {print 1; exit}}' <<<"$row")
@@ -135,7 +133,7 @@ echo "[6] missing lib is loud"
 fixture nolib "$(manifest "bash \"$H/a.sh\"")"
 link a.sh a.sh
 LIBOVR="$F/no-such-lib.sh"
-[[ "$(health)" == "LIB_MISSING" ]] && ok "health reads LIB_MISSING" || bad "health=$(health), expected LIB_MISSING"
+[[ "$(health)" == "LIB_MISSING" ]] && ok "health reads LIB_MISSING" || bad "health=$(health), expected LIB_MISSING"  # mkdir-gate: prints the health.json verdict, never a path
 lister >/dev/null; rc=$?
 [[ $rc -eq 2 ]] && ok "lister rc=2" || bad "lister rc=$rc, expected 2"
 LIBOVR=""
@@ -144,21 +142,21 @@ echo "[7] unparseable manifest is one named row, never healthy"
 fixture badjson '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"bash \"$HOME/.claude/hooks/a.sh\""'
 link a.sh a.sh
 jq -e . "$F/hooks.json" >/dev/null 2>&1 && { echo "FAIL fixture setup: badjson manifest parses"; exit 1; }
-out=$(lister); rc=$?
+out=$(lister); rc=$?  # mkdir-gate: prints the lister rows, never a path
 [[ $rc -eq 1 ]] && ok "lister rc=1 (not 0)" || bad "lister rc=$rc, expected 1"
 [[ "$out" == "UNPARSEABLE	-	-	$F/hooks.json" ]] && ok "lone UNPARSEABLE row names the manifest" \
   || bad "lister out=[$out]"
-[[ "$(health)" == "UNPARSEABLE" ]] && ok "health reads UNPARSEABLE" || bad "health=$(health), expected UNPARSEABLE"
+[[ "$(health)" == "UNPARSEABLE" ]] && ok "health reads UNPARSEABLE" || bad "health=$(health), expected UNPARSEABLE"  # mkdir-gate: prints the health.json verdict, never a path
 
 echo "[8] concatenated JSON values are unparseable, though jq accepts them"
 fixture concat "$(manifest "bash \"$H/a.sh\"")
 {}"
 link a.sh a.sh
 jq . "$F/hooks.json" >/dev/null 2>&1 || { echo "FAIL fixture setup: jq rejects the concat manifest — not the jq-accepted class"; exit 1; }
-out=$(lister); rc=$?
+out=$(lister); rc=$?  # mkdir-gate: prints the lister rows, never a path
 [[ $rc -eq 1 && "$out" == "UNPARSEABLE	-	-	$F/hooks.json" ]] && ok "lister: lone UNPARSEABLE row, rc=1" \
   || bad "lister rc=$rc out=[$out]"
-[[ "$(health)" == "UNPARSEABLE" ]] && ok "health reads UNPARSEABLE" || bad "health=$(health), expected UNPARSEABLE"
+[[ "$(health)" == "UNPARSEABLE" ]] && ok "health reads UNPARSEABLE" || bad "health=$(health), expected UNPARSEABLE"  # mkdir-gate: prints the health.json verdict, never a path
 
 echo "[9] no node → the classifier cannot run, and says so"
 fixture nonode "$(manifest "bash \"$H/a.sh\"")"
@@ -168,11 +166,11 @@ ln -s "$(command -v readlink)" "$T/nonode-bin/readlink"
 out=$(PATH="$T/nonode-bin"; source "$LIB"; hw_classify "$F/hooks.json" /x "$F/repo/dhx" "$F/home/.claude/hooks"); rc=$?
 [[ $rc -eq 2 && -z "$out" ]] && ok "hw_classify rc=2, no rows, with node off PATH" || bad "hw_classify rc=$rc out=[$out]"
 for b in bash dirname awk; do ln -s "$(command -v $b)" "$T/nonode-bin/$b"; done
-out=$(fx_env PATH="$T/nonode-bin" bash "$LISTER" 2>/dev/null); rc=$?
+out=$(fx_env PATH="$T/nonode-bin" bash "$LISTER" 2>/dev/null); rc=$?  # mkdir-gate: prints the command output, never a path
 [[ $rc -eq 2 && -z "$out" ]] && ok "lister rc=2 with node off PATH (never 0)" || bad "lister rc=$rc out=[$out]"
 printf 'hw_classify() { return 2; }\n' > "$T/rc2-lib.sh"
 LIBOVR="$T/rc2-lib.sh"
-[[ "$(health)" == "LIB_MISSING" ]] && ok "classifier rc=2 → health LIB_MISSING" || bad "health=$(health), expected LIB_MISSING"
+[[ "$(health)" == "LIB_MISSING" ]] && ok "classifier rc=2 → health LIB_MISSING" || bad "health=$(health), expected LIB_MISSING"  # mkdir-gate: prints the health.json verdict, never a path
 LIBOVR=""
 
 echo
