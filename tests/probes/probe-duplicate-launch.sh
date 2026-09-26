@@ -27,6 +27,13 @@
 #   F. marker        — second turn naming the same path in the same session is silent; another
 #                      session is not
 #   G. both sources  — earliest start wins across job + interactive
+#   H. deadline      — (2026-09-25) a helper slower than DHX_DUP_LAUNCH_BUDGET_MS cannot hold the
+#                      hook past it; the run is INCOMPLETE and its marker expires: suppressed inside
+#                      DHX_DUP_LAUNCH_RETRY_SECS without re-running the helper, re-checked after it,
+#                      permanent once an evaluation completes; an absent helper is incomplete, never
+#                      complete; a legacy empty marker stays permanent; the clock accepts a
+#                      decimal-comma EPOCHREALTIME; a SIGKILL mid-lookup leaves the expiring form.
+#                      Backs docs/decisions.md 2026-09-25 duplicate-launch deadline row.
 #
 # NEGATIVE CONTROLS RUN 2026-09-19 (mutant copies of the hook via DHX_PROBE_HOOK; section A reads
 # the real file so it stays green under every mutant; each mutant reds exactly the cells named):
@@ -219,6 +226,69 @@ reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; mk_job a j1 "$
 fire "run $KEY"; fires "G1 interactive at 91m beats job at 30m → the earliest start is named" "session 22222222" "started 91m ago"
 reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-1800))" "run $KEY"; mk_job a j1 "$((NOW-5460))" "run $KEY"
 fire "run $KEY"; fires "G2 …and the other way round" "job a/j1" "started 91m ago"
+
+echo "=== H. One deadline, expiring marker for incomplete runs ==="
+# Stub helper: records that it ran, sleeps DHX_PROBE_HELPER_SLEEP, then execs the REAL helper
+# (which resolves its own siblings). extract-recent-signal.sh is linked beside it because the hook
+# resolves the signal extractor next to whatever helper it is handed.
+SLOW="$TMP/slowhelper"; mkdir -p "$SLOW"
+ln -s "$(dirname "$HELPER")/extract-recent-signal.sh" "$SLOW/extract-recent-signal.sh"
+cat > "$SLOW/enumerate-bg-jobs.sh" <<STUB
+#!/usr/bin/env bash
+: > "\${DHX_PROBE_HELPER_CALLED:-/dev/null}"
+sleep "\${DHX_PROBE_HELPER_SLEEP:-0}"
+exec bash "$HELPER" "\$@"
+STUB
+CALLED="$TMP/helper-called"
+mark(){ head -c 40 "$CACHE/$SELF".* 2>/dev/null; }
+
+reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
+T0=$(date +%s%N)
+FIRE_ENV="DHX_DUP_LAUNCH_HELPER=$SLOW/enumerate-bg-jobs.sh DHX_PROBE_HELPER_SLEEP=3 DHX_DUP_LAUNCH_BUDGET_MS=1500" fire "run $KEY"; FIRE_ENV=""
+EL=$(( ($(date +%s%N) - T0) / 1000000 ))
+if [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ "$EL" -lt 2300 ]; then ok "H1 a helper slower than the 1500ms budget cannot hold the hook past it (${EL}ms, silent)"
+else bad "H1 a helper slower than the 1500ms budget cannot hold the hook past it" "rc=$RC el=${EL}ms out=${OUT:0:60}"; fi
+case "$(mark)" in "incomplete $NOW"*) ok "H1b …and the run is marked INCOMPLETE with its epoch" ;; *) bad "H1b incomplete marker" "marker='$(mark)'" ;; esac
+rm -f "$CALLED"
+FIRE_ENV="DHX_DUP_LAUNCH_HELPER=$SLOW/enumerate-bg-jobs.sh DHX_PROBE_HELPER_CALLED=$CALLED" fire "run $KEY"; FIRE_ENV=""
+if [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ ! -e "$CALLED" ]; then ok "H2 inside the retry window the next turn is silent WITHOUT re-running the helper"
+else bad "H2 retry window suppresses" "rc=$RC called=$([ -e "$CALLED" ] && echo yes || echo no) out=${OUT:0:60}"; fi
+FIRE_ENV="DHX_DUP_LAUNCH_HELPER=$SLOW/enumerate-bg-jobs.sh DHX_DUP_LAUNCH_NOW=$((NOW+601))" fire "run $KEY"; FIRE_ENV=""
+fires "H3 after the 600s window the same session re-checks and the line fires" "job a/j1"
+case "$(mark)" in done*) ok "H3b …and a completed evaluation makes the marker permanent" ;; *) bad "H3b done marker" "marker='$(mark)'" ;; esac
+FIRE_ENV="DHX_DUP_LAUNCH_NOW=$((NOW+5000))" fire "run $KEY"; FIRE_ENV=""
+silent "H4 a permanent marker suppresses however late the next turn"
+
+reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
+FIRE_ENV="DHX_DUP_LAUNCH_HELPER=$SLOW/enumerate-bg-jobs.sh" fire "run $KEY"; FIRE_ENV=""
+fires "H1+ [pre-state: control] the same fixture with a fast helper fires inside the default budget" "job a/j1"
+
+reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
+FIRE_ENV="DHX_DUP_LAUNCH_HELPER=$TMP/nonexistent/enumerate-bg-jobs.sh" fire "run $KEY"; FIRE_ENV=""
+case "$RC:$OUT:$(mark)" in "0::incomplete "*) ok "H5 an ABSENT helper is an incomplete evaluation, never a complete one" ;;
+  *) bad "H5 absent helper → incomplete" "rc=$RC marker='$(mark)'" ;; esac
+
+reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
+KH=$(printf '%s' "$KEY" | md5sum | cut -c1-12); : > "$CACHE/$SELF.$KH"
+fire "run $KEY"; silent "H6 a legacy EMPTY marker (pre-2026-09-25 format) stays permanent"
+
+NOWUS=$(sed -n '/^_now_us()/,/fi; }$/p' "$HOOK")
+if [ -n "$NOWUS" ]; then
+  GOT=$(bash -c "$NOWUS"'
+    unset EPOCHREALTIME; EPOCHREALTIME="1790381513,755080"; a=$(_now_us)
+    EPOCHREALTIME="1790381513.7"; b=$(_now_us); echo "$a $b"')
+  [ "$GOT" = "1790381513755080 1790381513700000" ] && ok "H7 the clock parses a decimal-comma and a short-fraction EPOCHREALTIME" \
+    || bad "H7 clock parse" "got '$GOT'"
+else bad "H7 clock parse" "_now_us() not found in the hook"; fi
+
+reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
+PAYLOAD=$(jq -nc --arg p "run $KEY" --arg s "$SELF" --arg t "$SELF_TX" --arg c "$CWD" '{prompt:$p, session_id:$s, transcript_path:$t, cwd:$c}')
+# The subshell's stderr swallows bash's own job-control "Killed" notice for the pipeline.
+( printf '%s' "$PAYLOAD" | env -u CLAUDE_JOB_DIR DHX_BG_JOBS_ROOT="$JOBS" DHX_BG_JOBS_NOW="$NOW" DHX_DUP_LAUNCH_NOW="$NOW" \
+  DHX_DUP_LAUNCH_TX_DIR="$TXD" DHX_DUP_LAUNCH_CACHE_DIR="$CACHE" DHX_DUP_LAUNCH_HELPER="$SLOW/enumerate-bg-jobs.sh" \
+  DHX_PROBE_HELPER_SLEEP=3 DHX_DUP_LAUNCH_BUDGET_MS=2500 timeout -s KILL 1 bash "$HOOK" >/dev/null 2>&1 ) 2>/dev/null
+case "$(mark)" in "incomplete $NOW"*) ok "H8 a SIGKILL mid-lookup (CC's hook timeout) leaves the EXPIRING marker, never a permanent one" ;;
+  *) bad "H8 SIGKILL leaves incomplete" "marker='$(mark)'" ;; esac
 
 echo
 echo "$PASS passed, $FAIL failed"

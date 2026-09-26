@@ -13,9 +13,14 @@
 #
 # COST SHAPE. Six hooks already share this seam. The prefix test on the RAW stdin bytes runs before
 # any jq, so a prompt that does not mention `docs/prompts/` exits in about a millisecond —
-# dhx-routing.sh's shape. The ~2s row-source call is paid only on a matching turn, and once per
+# dhx-routing.sh's shape. The row-source lookup is paid only on a matching turn, and once per
 # (session, path): a marker under $DHX_DUP_LAUNCH_CACHE_DIR suppresses re-evaluation, so a session
 # that keeps naming its own prompt (the closeout `git mv`, a re-read) pays nothing after the first.
+# ONE DEADLINE ($DHX_DUP_LAUNCH_BUDGET_MS, 4000 against the manifest's 5s) bounds the whole lookup:
+# the bg-jobs helper runs CONCURRENTLY with the transcript scan, and every child `timeout` is cut
+# from what is left. Until 2026-09-25 the stages ran back to back with their own fixed timeouts
+# (4s + up to 12x2s + 2s); at load 173 the helper alone took 3.9-4.3s and CC killed the hook at 5s
+# (reports/2026-09-25-duplicate-launch-timeout-leaked-update-workers.md). Idle: helper ~1.6s.
 #
 # ROW SOURCES (both PRIMARY on-disk; no process table):
 #   1. Background jobs — `~/repos/skills/scripts/dhx-history/enumerate-bg-jobs.sh` (working jobs from
@@ -66,10 +71,27 @@
 #   DHX_DUP_LAUNCH_NOW=<epoch>    this hook's clock for the gap (default DHX_BG_JOBS_NOW, then date)
 #   DHX_DUP_LAUNCH_TX_DIR=<dir>   interactive transcript dir (default dirname of .transcript_path)
 #   DHX_DUP_LAUNCH_WINDOW_MIN / DHX_DUP_LAUNCH_MIN_GAP / DHX_DUP_LAUNCH_CACHE_DIR
+#   DHX_DUP_LAUNCH_BUDGET_MS=<ms>   the whole-lookup deadline (default 4000)
+#   DHX_DUP_LAUNCH_RETRY_SECS=<s>   how long an INCOMPLETE evaluation's marker suppresses (600)
 #
 # Source-of-truth: ~/repos/hooks/dhx/dhx-duplicate-launch.sh
 # Symlinked to:    ~/.claude/hooks/dhx-duplicate-launch.sh
 set -uo pipefail
+
+# Monotonic-enough wall clock in microseconds from $EPOCHREALTIME, taken before stdin is read so the
+# budget counts everything CC's timer counts. A locale with a decimal COMMA renders it `1790381513,755080`
+# (probe-session-start-child-timing.sh pins that input), so both separators are accepted; an unset or
+# unparseable value falls back to whole seconds from `date`.
+_now_us() { local t="${EPOCHREALTIME:-}"
+  if [[ "$t" =~ ^([0-9]+)[.,]([0-9]{1,6}) ]]; then local f="${BASH_REMATCH[2]}000000"
+    printf '%s' $(( ${BASH_REMATCH[1]} * 1000000 + 10#${f:0:6} ))
+  else printf '%s' $(( $(date +%s) * 1000000 )); fi; }
+T0_US=$(_now_us)
+BUDGET_MS="${DHX_DUP_LAUNCH_BUDGET_MS:-4000}"
+[[ "$BUDGET_MS" =~ ^[0-9]+$ ]] || BUDGET_MS=4000
+_remaining_ms() { printf '%s' $(( BUDGET_MS - ( $(_now_us) - T0_US ) / 1000 )); }
+# `timeout` takes a decimal duration; always emit a `.` separator, whatever the locale.
+_ms_to_s() { printf '%d.%03d' $(( $1 / 1000 )) $(( $1 % 1000 )); }
 
 [ "${DHX_SKIP_DUPLICATE_LAUNCH:-0}" = "1" ] && exit 0
 
@@ -97,15 +119,37 @@ case "$PROMPT" in /dhx:vet*) exit 0 ;; esac
 KEY=$(command grep -oE 'docs/prompts/[^[:space:]"'"'"'`<>]*\.md' <<<"$PROMPT" 2>/dev/null | head -1)
 [ -n "$KEY" ] || exit 0
 
-# Once per (session, path): the marker is written whether or not the line fires — a later
-# launcher of the same handoff is the one that needs telling, and it gets its own turn.
+# Once per (session, path), with an expiry for evaluations that could not finish. A COMPLETED
+# evaluation (every row source answered inside the budget) writes a permanent marker whether or not
+# the line fires — a later launcher of the same handoff is the one that needs telling, and it gets
+# its own turn. An INCOMPLETE one (helper timed out, failed or absent; transcript scan cut short)
+# writes `incomplete <epoch>`, which expires after $DHX_DUP_LAUNCH_RETRY_SECS (600): a later turn
+# naming the same path re-checks, at most once per window. Until 2026-09-25 the marker was written
+# BEFORE the lookup, so one overloaded turn (helper killed by its own timeout, zero job rows) hid a
+# live duplicate for the rest of the session — measured: the hook ran 4.8s and printed nothing while
+# job a/1e026510 was executing the named handoff. The incomplete marker is also written FIRST, so a
+# SIGKILL from CC's 5s hook timeout (no trap runs) still leaves the expiring form, never nothing.
+# An empty marker (the pre-2026-09-25 format) reads as permanent.
 CACHE_DIR="${DHX_DUP_LAUNCH_CACHE_DIR:-$HOME/.cache/dhx/duplicate-launch}"
 KEY_HASH=$(printf '%s' "$KEY" | md5sum 2>/dev/null | cut -c1-12)
 MARK="$CACHE_DIR/${SESSION_ID:-nosession}.${KEY_HASH:-nokey}"
-[ -e "$MARK" ] && exit 0
-mkdir -p "$CACHE_DIR" 2>/dev/null && : > "$MARK" 2>/dev/null
-
 NOW="${DHX_DUP_LAUNCH_NOW:-${DHX_BG_JOBS_NOW:-$(date +%s)}}"
+RETRY_SECS="${DHX_DUP_LAUNCH_RETRY_SECS:-600}"
+[[ "$RETRY_SECS" =~ ^[0-9]+$ ]] || RETRY_SECS=600
+if [ -e "$MARK" ]; then
+  _m=$(head -c 64 "$MARK" 2>/dev/null)
+  case "$_m" in
+    incomplete\ *) _t=${_m#incomplete }; _t=${_t%%[!0-9]*}
+                   [[ "$_t" =~ ^[0-9]+$ ]] && [ $(( NOW - _t )) -lt "$RETRY_SECS" ] && exit 0 ;;
+    *) exit 0 ;;
+  esac
+fi
+mkdir -p "$CACHE_DIR" 2>/dev/null && printf 'incomplete %s\n' "$NOW" > "$MARK" 2>/dev/null
+COMPLETE=1
+# Normal exits past this point settle the marker; a SIGKILL leaves the `incomplete` form above.
+_settle_marker() { [ "$COMPLETE" = 1 ] && printf 'done\n' > "$MARK" 2>/dev/null; return 0; }
+trap _settle_marker EXIT
+
 MIN_GAP="${DHX_DUP_LAUNCH_MIN_GAP:-600}"
 [[ "$MIN_GAP" =~ ^[0-9]+$ ]] || MIN_GAP=600
 HELPER="${DHX_DUP_LAUNCH_HELPER:-$HOME/repos/skills/scripts/dhx-history/enumerate-bg-jobs.sh}"
@@ -125,10 +169,56 @@ _iso_epoch() { date -d "$1" +%s 2>/dev/null; }
 # element and is stripped.
 _split_tab() { mapfile -t -d $'\t' _F <<<"$1"; _F[-1]=${_F[-1]%$'\n'}; }
 
-# --- source 1: background jobs (working only; the helper's own filter) --------------------
-if [ -f "$HELPER" ]; then
-  ROWS=$(timeout 4 bash "$HELPER" 2>/dev/null); RC=$?
-  if [ "$RC" -eq 0 ] && [ -n "$ROWS" ]; then
+# --- source 1: background jobs, STARTED NOW and read after source 2 ------------------------
+# Process substitution, not a temp file: nothing to clean if CC SIGKILLs the hook. `timeout` is
+# the remaining budget less a 300ms tail reserve, so the child can never outlive the deadline by
+# more than that. Its exit status rides the stream as a final `__DHX_RC__<n>` line. rc 3 is the
+# helper's "no jobs directory here" — a complete answer (no rows), not a failure. Residual: rows
+# beyond the ~64KB pipe buffer block the helper until read, i.e. until source 2 is done — that is
+# several hundred working jobs; the worst case is a timeout, which marks the run incomplete.
+HELPER_FD=""
+_hb=$(( $(_remaining_ms) - 300 ))
+if [ -f "$HELPER" ] && [ "$_hb" -gt 100 ]; then
+  exec {HELPER_FD}< <(timeout "$(_ms_to_s "$_hb")" bash "$HELPER" 2>/dev/null; printf '__DHX_RC__%s\n' "$?")
+else
+  COMPLETE=0
+fi
+
+# --- source 2: interactive transcripts beside this session's own (runs concurrently) -------
+TX_DIR="${DHX_DUP_LAUNCH_TX_DIR:-}"
+[ -z "$TX_DIR" ] && [ -n "$TRANSCRIPT" ] && TX_DIR=$(dirname "$TRANSCRIPT")
+WINDOW="${DHX_DUP_LAUNCH_WINDOW_MIN:-120}"
+[[ "$WINDOW" =~ ^[0-9]+$ ]] || WINDOW=120
+ICANDS=()
+if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ] && [ -f "$SIGNAL" ]; then
+  while IFS= read -r tx; do
+    [ -n "$tx" ] || continue
+    [ -n "$TRANSCRIPT" ] && [ "$tx" = "$TRANSCRIPT" ] && continue
+    uuid=$(basename "$tx" .jsonl)
+    [ "$uuid" = "$SESSION_ID" ] && continue
+    # Budget per transcript: min(2s, remaining less a 400ms reserve for the helper read + tail).
+    _tb=$(( $(_remaining_ms) - 400 ))
+    [ "$_tb" -gt 2000 ] && _tb=2000
+    if [ "$_tb" -lt 100 ]; then COMPLETE=0; break; fi
+    sig=$(timeout "$(_ms_to_s "$_tb")" bash "$SIGNAL" --file "$tx" --max-chars 200 2>/dev/null | sed -n 's/^SIGNAL: //p' | head -1)
+    case "$sig" in /dhx:vet*) continue ;; esac
+    case "$sig" in *"$KEY"*) ;; *) continue ;; esac
+    # Start = the first timestamped row (the leading last-prompt/mode rows carry none).
+    start=$(head -n 80 "$tx" 2>/dev/null | jq -r 'select(.timestamp != null) | .timestamp' 2>/dev/null | head -1)
+    [ -n "$start" ] || continue
+    sepoch=$(_iso_epoch "$start") || continue
+    mt=$(stat -c %Y "$tx" 2>/dev/null) || mt="$NOW"
+    ICANDS+=("$sepoch"$'\t'"session ${uuid:0:8}"$'\t'"$uuid"$'\t'"$tx"$'\t'"$(( NOW - mt ))")
+  done < <(command find "$TX_DIR" -maxdepth 1 -name '*.jsonl' -mmin "-$WINDOW" -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -12 | cut -d' ' -f2-)
+fi
+
+# --- source 1, read: rows from the helper started above ------------------------------------
+if [ -n "$HELPER_FD" ]; then
+  ROWS=$(cat <&"$HELPER_FD" 2>/dev/null); exec {HELPER_FD}<&-
+  RC=$(sed -n 's/^__DHX_RC__//p' <<<"$ROWS" | tail -1)
+  ROWS=$(command grep -v '^__DHX_RC__' <<<"$ROWS")
+  case "$RC" in 0|3) ;; *) COMPLETE=0; ROWS="" ;; esac
+  if [ -n "$ROWS" ]; then
     while IFS= read -r _row; do
       _split_tab "$_row"
       lane=${_F[0]-} job=${_F[1]-} uuid=${_F[4]-} tx=${_F[5]-} age=${_F[6]-} sig=${_F[10]-}
@@ -152,30 +242,12 @@ if [ -f "$HELPER" ]; then
   fi
 fi
 
-# --- source 2: interactive transcripts beside this session's own -------------------------
-TX_DIR="${DHX_DUP_LAUNCH_TX_DIR:-}"
-[ -z "$TX_DIR" ] && [ -n "$TRANSCRIPT" ] && TX_DIR=$(dirname "$TRANSCRIPT")
-WINDOW="${DHX_DUP_LAUNCH_WINDOW_MIN:-120}"
-[[ "$WINDOW" =~ ^[0-9]+$ ]] || WINDOW=120
-if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ] && [ -f "$SIGNAL" ]; then
-  while IFS= read -r tx; do
-    [ -n "$tx" ] || continue
-    [ -n "$TRANSCRIPT" ] && [ "$tx" = "$TRANSCRIPT" ] && continue
-    uuid=$(basename "$tx" .jsonl)
-    [ "$uuid" = "$SESSION_ID" ] && continue
-    skip=0; for s in "${SEEN_TX[@]+"${SEEN_TX[@]}"}"; do [ "$s" = "$tx" ] && { skip=1; break; }; done
-    [ "$skip" -eq 1 ] && continue
-    sig=$(timeout 2 bash "$SIGNAL" --file "$tx" --max-chars 200 2>/dev/null | sed -n 's/^SIGNAL: //p' | head -1)
-    case "$sig" in /dhx:vet*) continue ;; esac
-    case "$sig" in *"$KEY"*) ;; *) continue ;; esac
-    # Start = the first timestamped row (the leading last-prompt/mode rows carry none).
-    start=$(head -n 80 "$tx" 2>/dev/null | jq -r 'select(.timestamp != null) | .timestamp' 2>/dev/null | head -1)
-    [ -n "$start" ] || continue
-    sepoch=$(_iso_epoch "$start") || continue
-    mt=$(stat -c %Y "$tx" 2>/dev/null) || mt="$NOW"
-    CANDS+=("$sepoch"$'\t'"session ${uuid:0:8}"$'\t'"$uuid"$'\t'"$tx"$'\t'"$(( NOW - mt ))")
-  done < <(command find "$TX_DIR" -maxdepth 1 -name '*.jsonl' -mmin "-$WINDOW" -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -12 | cut -d' ' -f2-)
-fi
+# An interactive transcript that is also a job's transcript is counted once, as the job.
+for _c in "${ICANDS[@]+"${ICANDS[@]}"}"; do
+  _split_tab "$_c"
+  skip=0; for s in "${SEEN_TX[@]+"${SEEN_TX[@]}"}"; do [ "$s" = "${_F[3]-}" ] && { skip=1; break; }; done
+  [ "$skip" -eq 1 ] || CANDS+=("$_c")
+done
 
 [ "${#CANDS[@]}" -gt 0 ] || exit 0
 
@@ -201,8 +273,10 @@ fi
 COMMIT_CLAUSE=""
 if [ -n "$CWD" ] && [ -f "$P_TX" ] && [ -d "$CWD" ]; then
   SURL=$(head -c 400000 "$P_TX" 2>/dev/null | command grep -oE 'claude\.ai/code/session_[A-Za-z0-9]+' 2>/dev/null | head -1)
-  if [ -n "$SURL" ]; then
-    H=$(timeout 2 git -C "$CWD" log --format='%h %(trailers:key=Claude-Session,valueonly)' -20 2>/dev/null \
+  _gb=$(( $(_remaining_ms) - 100 ))
+  [ "$_gb" -gt 2000 ] && _gb=2000
+  if [ -n "$SURL" ] && [ "$_gb" -gt 100 ]; then
+    H=$(timeout "$(_ms_to_s "$_gb")" git -C "$CWD" log --format='%h %(trailers:key=Claude-Session,valueonly)' -20 2>/dev/null \
         | command grep -F "$SURL" 2>/dev/null | head -1 | cut -d' ' -f1)
     [ -n "$H" ] && COMMIT_CLAUSE=" (last commit $H by that session)"
   fi

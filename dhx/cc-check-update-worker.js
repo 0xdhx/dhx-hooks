@@ -30,6 +30,40 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
+// Bounded mkdir -p — replaces fs.mkdirSync(dir, {recursive: true}), which NEVER
+// RETURNS when an ancestor is a deleted-but-still-mounted directory (Node
+// v24.14.1, reproduced 2026-09-25): mkdir(child) → ENOENT, mkdir(parent) →
+// EEXIST, stat(parent) says directory, retry child, forever. 162 detached
+// workers spun in that loop for 2h+ inside bwrap namespaces whose bind-mounted
+// /tmp had been deleted (reports/2026-09-25-duplicate-launch-timeout-leaked-
+// update-workers.md). This walk creates each missing ancestor once, retries the
+// child ONCE, and lets a second ENOENT throw. EEXIST counts only when the path
+// really is a directory — a file there throws ENOTDIR, as recursive mkdir did
+// (WR-04). Duplicated in cc-check-update.js / cc-check-update-worker.js on
+// purpose: each runs standalone from ~/.claude/hooks via symlink, and the two
+// probes copy each file alone into a tmpdir.
+// INVARIANT: keep the two copies byte-identical (probe-cc-check-update-worker.sh).
+function mkdirBounded(dir, depth = 0) {
+  try { fs.mkdirSync(dir); return; } catch (e) {
+    if (e.code === 'EEXIST') {
+      if (fs.statSync(dir).isDirectory()) return;
+      const err = new Error('ENOTDIR: not a directory, mkdir \'' + dir + '\'');
+      err.code = 'ENOTDIR';
+      throw err;
+    }
+    if (e.code !== 'ENOENT' || depth >= 64) throw e;
+  }
+  const parent = path.dirname(dir);
+  if (parent === dir) {
+    const err = new Error('ENOENT: no such root, mkdir \'' + dir + '\'');
+    err.code = 'ENOENT';
+    throw err;
+  }
+  mkdirBounded(parent, depth + 1);
+  try { fs.mkdirSync(dir); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+}
+// END mkdirBounded
+
 // CC_CACHE_FILE is the parent->worker output-path handoff (D-17). The parent
 // (cc-check-update.js) sets it in the spawn env; the worker reads it here.
 const cacheFile = process.env.CC_CACHE_FILE;
@@ -154,7 +188,10 @@ if (cacheFile) {
     // asynchronous write, fs.writeFileSync would otherwise throw a fatal
     // ENOENT (it does not recursively create directories). Inside the same
     // try/catch as the write, before the temp file.
-    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    // Bounded (mkdirBounded above): a recursive mkdir under a deleted-but-
+    // mounted ancestor never returns, and this worker is detached — nothing
+    // would ever reap it.
+    mkdirBounded(path.dirname(cacheFile));
     // Atomic temp+rename — the worker is a detached background process
     // writing while a statusline refresh may concurrently read
     // cc-update-check.json. A torn read is a real race (T-17-06); writing to

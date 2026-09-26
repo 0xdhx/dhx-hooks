@@ -164,6 +164,33 @@ else
   check "[4] future checked_at (clock skew) -> worker spawned (WR-01)" "fail (no sentinel)"
 fi
 
+# ---- Scenario 5: fixture HOME, no seam -> worker NOT spawned, nothing created --
+# A $HOME that is not the passwd home is a probe / harness / sandbox (2026-09-25:
+# two probes ran the real dispatcher under fixture HOMEs and leaked detached
+# networked workers). The parent must exit before the TTL gate, the mkdir and
+# the spawn. CC_CHECK_UPDATE_CACHE is deliberately UNSET here — it is the
+# explicit test seam that re-enables the parent (Scenario 6).
+S5_HOME="$TMPDIR/s5-home"; mkdir -p "$S5_HOME"
+S5_SENTINEL="$TMPDIR/s5-sentinel"; rm -f "$S5_SENTINEL"
+env -u CC_CHECK_UPDATE_CACHE HOME="$S5_HOME" CC_PROBE_SENTINEL="$S5_SENTINEL" \
+  node "$HOOKDIR/cc-check-update.js" < /dev/null >/dev/null 2>&1
+S5_RC=$?
+i=0; while [ $i -lt 25 ]; do [ -f "$S5_SENTINEL" ] && break; i=$((i + 1)); sleep 0.02; done
+if [ "$S5_RC" = "0" ] && [ ! -f "$S5_SENTINEL" ] && [ ! -e "$S5_HOME/.cache" ]; then
+  check "[5] fixture HOME, no seam -> exit 0, worker NOT spawned, no dir created" ok
+else
+  check "[5] fixture HOME, no seam -> exit 0, worker NOT spawned, no dir created" \
+    "fail (rc=$S5_RC sentinel=$([ -f "$S5_SENTINEL" ] && echo yes || echo no) cache_dir=$([ -e "$S5_HOME/.cache" ] && echo yes || echo no))"
+fi
+
+# ---- Scenario 6: fixture HOME + explicit seam -> parent runs normally ---------
+S6_SENTINEL="$TMPDIR/s6-sentinel"
+if HOME="$S5_HOME" invoke_parent "$TMPDIR/s6-missing-cc-update-check.json" "$S6_SENTINEL"; then
+  check "[6] fixture HOME + CC_CHECK_UPDATE_CACHE seam -> worker spawned (seam wins)" ok
+else
+  check "[6] fixture HOME + CC_CHECK_UPDATE_CACHE seam -> worker spawned (seam wins)" "fail (no sentinel)"
+fi
+
 echo "---"
 echo "$PASS passed, $FAIL failed"
 exit $((FAIL > 0 ? 1 : 0))

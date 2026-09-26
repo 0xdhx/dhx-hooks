@@ -1,5 +1,5 @@
 #!/bin/bash
-# SAFE_FOR_LIVE: yes   (mktemp cache + stubbed PATH; CC_CACHE_FILE override points the worker at a fixture cache; never touches live ~/.cache/cc and never hits the network)
+# SAFE_FOR_LIVE: yes   (mktemp cache + stubbed PATH; CC_CACHE_FILE override points the worker at a fixture cache; never touches live ~/.cache/cc and never hits the network; [5]'s bind mount lives in an unprivileged `unshare -rm` namespace, invisible to the host)
 #
 # Exercises the npm-probe + cache write in dhx/cc-check-update-worker.js:
 #   - installed_at_check capture (RAT-06b — the auto-updater-vs-TTL
@@ -28,6 +28,13 @@
 #       unguarded behavior when the field is absent — no regression, no crash)
 #   [4] npm emits non-JSON -> latest='unknown', max_published OMITTED (graceful:
 #       the combined-call JSON.parse throws, both fields degrade, no crash)
+#   [5] cache dir under a DELETED-BUT-MOUNTED directory -> the worker EXITS (bounded
+#       mkdir). fs.mkdirSync({recursive:true}) never returned there: 162 detached
+#       workers spun for 2h+ (2026-09-25). Needs `unshare -rm` (an unprivileged
+#       user+mount namespace, so SAFE_FOR_LIVE holds); prints SKIP, never a silent
+#       pass, where the kernel refuses it.
+#   [6] the mkdirBounded helper is byte-identical in the parent and the worker
+#       (the // INVARIANT: comment at both copies).
 
 #
 # CC-STDERR-EXEMPT: spawns no real Claude Code child — `claude` is STUBBED on a
@@ -172,6 +179,37 @@ if [ "$S4_LATEST" = "unknown" ] && [ -z "$S4_MAXPUB" ]; then
 else
   check "[4] npm non-JSON -> latest='unknown', max_published omitted (graceful, no crash)" \
     "fail (latest=$S4_LATEST max_published='$S4_MAXPUB')"
+fi
+
+# ---- Scenario 5: deleted-but-mounted ancestor -> worker exits (bounded mkdir) -
+# Bind-mount a dir, rmdir its source, and point the cache INSIDE the mount: mkdir
+# there returns ENOENT while the mount point itself still stats as a directory —
+# the exact state that looped recursive mkdir forever. `timeout 20` is the hang
+# detector: rc 124 == the loop is back. PATH stubs keep it offline (npm non-JSON
+# from Scenario 4 — the write path is what is under test, not the npm parse).
+if unshare -rm true 2>/dev/null; then
+  S5_SRC="$TMPDIR/s5-src"; S5_MNT="$TMPDIR/s5-mnt"; mkdir -p "$S5_SRC" "$S5_MNT"
+  S5_RC=$(unshare -rm sh -c 'mount --bind "$1" "$2" && rmdir "$1" || exit 90
+    PATH="$3:$PATH" CC_CACHE_FILE="$2/a/b/cc-update-check.json" timeout 20 node "$4" >/dev/null 2>&1
+    echo $?' _ "$S5_SRC" "$S5_MNT" "$STUBBIN" "$WORKER_SRC")
+  if [ "$S5_RC" = "0" ]; then
+    check "[5] cache under a deleted-but-mounted dir -> worker exits (bounded mkdir, no spin)" ok
+  else
+    check "[5] cache under a deleted-but-mounted dir -> worker exits (bounded mkdir, no spin)" \
+      "fail (rc=$S5_RC; 124 = the recursive-mkdir loop is back, 90 = fixture mount failed)"
+  fi
+else
+  echo "SKIP [5] deleted-but-mounted dir: unshare -rm refused on this kernel (not counted)"
+fi
+
+# ---- Scenario 6: the two mkdirBounded copies are byte-identical ---------------
+_helper() { sed -n '/^\/\/ Bounded mkdir -p/,/^\/\/ END mkdirBounded/p' "$1"; }
+H_W=$(_helper "$WORKER_SRC"); H_P=$(_helper "$REPO_ROOT/dhx/cc-check-update.js")
+if [ -n "$H_W" ] && [ "$H_W" = "$H_P" ]; then
+  check "[6] mkdirBounded is byte-identical in cc-check-update.js and the worker" ok
+else
+  check "[6] mkdirBounded is byte-identical in cc-check-update.js and the worker" \
+    "fail (worker=${#H_W}B parent=${#H_P}B — edit both copies or neither)"
 fi
 
 echo "---"

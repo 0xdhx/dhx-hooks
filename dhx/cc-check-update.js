@@ -21,6 +21,40 @@ const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
 
+// Bounded mkdir -p — replaces fs.mkdirSync(dir, {recursive: true}), which NEVER
+// RETURNS when an ancestor is a deleted-but-still-mounted directory (Node
+// v24.14.1, reproduced 2026-09-25): mkdir(child) → ENOENT, mkdir(parent) →
+// EEXIST, stat(parent) says directory, retry child, forever. 162 detached
+// workers spun in that loop for 2h+ inside bwrap namespaces whose bind-mounted
+// /tmp had been deleted (reports/2026-09-25-duplicate-launch-timeout-leaked-
+// update-workers.md). This walk creates each missing ancestor once, retries the
+// child ONCE, and lets a second ENOENT throw. EEXIST counts only when the path
+// really is a directory — a file there throws ENOTDIR, as recursive mkdir did
+// (WR-04). Duplicated in cc-check-update.js / cc-check-update-worker.js on
+// purpose: each runs standalone from ~/.claude/hooks via symlink, and the two
+// probes copy each file alone into a tmpdir.
+// INVARIANT: keep the two copies byte-identical (probe-cc-check-update-worker.sh).
+function mkdirBounded(dir, depth = 0) {
+  try { fs.mkdirSync(dir); return; } catch (e) {
+    if (e.code === 'EEXIST') {
+      if (fs.statSync(dir).isDirectory()) return;
+      const err = new Error('ENOTDIR: not a directory, mkdir \'' + dir + '\'');
+      err.code = 'ENOTDIR';
+      throw err;
+    }
+    if (e.code !== 'ENOENT' || depth >= 64) throw e;
+  }
+  const parent = path.dirname(dir);
+  if (parent === dir) {
+    const err = new Error('ENOENT: no such root, mkdir \'' + dir + '\'');
+    err.code = 'ENOENT';
+    throw err;
+  }
+  mkdirBounded(parent, depth + 1);
+  try { fs.mkdirSync(dir); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+}
+// END mkdirBounded
+
 // Cache-path resolution with the D-17 test seam. CC_CHECK_UPDATE_CACHE is the
 // PARENT's own cache-path override — it makes the TTL gate unit-testable
 // without touching the live ~/.cache/cc. It is NOT CC_CACHE_FILE: per D-17,
@@ -31,6 +65,23 @@ const cacheFile = process.env.CC_CHECK_UPDATE_CACHE
 // Derive the cache dir FROM the resolved cacheFile so a test override
 // relocates the directory too.
 const cacheDir = path.dirname(cacheFile);
+
+// FIXTURE-HOME SKIP (2026-09-25). A caller whose $HOME is not the passwd home
+// is a probe, harness or sandbox with a throwaway HOME — never a place a real
+// update check belongs. Two probes run the real SessionStart dispatcher under a
+// fixture HOME, one probe launches real `claude` with HOME=$TMPROOT, and a
+// bwrap mutation harness wrapped those probes: each run spawned a detached,
+// networked worker into a directory about to be deleted. Skipping here covers
+// every such caller without a per-probe flag. The explicit test seam wins: with
+// CC_CHECK_UPDATE_CACHE set, the parent runs normally (probe-cc-check-update-ttl.sh).
+// os.userInfo() can throw (no passwd entry for the uid) — that is treated as
+// "cannot tell", i.e. no skip. Residual, accepted: a persistent real session
+// launched with an overridden HOME silently loses the update-check segment.
+if (!process.env.CC_CHECK_UPDATE_CACHE) {
+  let pwHome = null;
+  try { pwHome = os.userInfo().homedir; } catch { /* unmapped uid — cannot tell */ }
+  if (pwHome && path.resolve(os.homedir()) !== path.resolve(pwHome)) process.exit(0);
+}
 
 // NET-NEW TTL gate — no equivalent in gsd-check-update.js (which spawns the
 // worker every SessionStart). Placed BEFORE the spawn AND before the mkdir so
@@ -58,12 +109,12 @@ try {
 
 // Cache is stale, missing, or malformed — ensure the cache dir exists, then
 // spawn the worker. Placed AFTER the TTL early-return so a fresh-cache run
-// creates no directory. mkdirSync({recursive:true}) is already idempotent on
+// creates no directory. mkdirBounded (above) is already idempotent on
 // an existing directory, so no existsSync pre-check is needed. Dropping the
 // guard also means a path collision (a *file* sitting at cacheDir) throws
 // ENOTDIR here and surfaces the bad state, instead of an existsSync==true skip
 // that silently defers the failure to a swallowed worker write (WR-04).
-fs.mkdirSync(cacheDir, { recursive: true });
+mkdirBounded(cacheDir);
 
 // Spawn the detached worker. CC_CACHE_FILE carries the resolved cacheFile to
 // the worker as its OUTPUT path — this is the only role of CC_CACHE_FILE
