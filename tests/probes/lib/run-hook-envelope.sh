@@ -55,7 +55,9 @@ RHE_WRITER_RC=0
 run_hook_envelope() {
   local envelope="$1" hook="$2"; shift 2
   local outf st
-  outf=$(mktemp) || return 0
+  # A failed mktemp must STOP the probe: returning 0 here left RHE_OUT empty and RHE_RC stale,
+  # which reads as "the hook ran silently and exited 0" — a pass for the arms that assert exactly that.
+  outf=$(mktemp) || { echo "FAIL fixture setup: run_hook_envelope: mktemp failed (TMPDIR='${TMPDIR-}')"; exit 1; }
 
   # The pipeline runs OUTSIDE a command substitution on purpose: PIPESTATUS
   # describes the most recent pipeline, and `out=$(a | b)` overwrites it with

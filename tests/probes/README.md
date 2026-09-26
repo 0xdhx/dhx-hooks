@@ -72,7 +72,10 @@ setup is gated".
   (`-d`; for a mktemp result `-n` too), or `if [[ E ]]; then … exit` with E a pure `||` disjunction
   holding a *missing*-test (`! -d`; `-z` for mktemp). `[[ ! -d "$t" ]] || exit 1` exits when setup
   worked; `[[ -n "$X" || -d "$X" ]] || exit 1` lets a printed-but-missing path through; both fail.
-  The first line that uses the variable must be the gate (a `trap` naming it is fine). Two dirs gated jointly further down
+  The first line that uses the variable must be the gate (a `trap` naming it is fine), and the stop
+  must be an `exit` that runs: `|| exit 1`, `|| { echo "FAIL …"; exit 1; }`, or an `if` whose
+  then-branch exits — not `return` (the caller carries on), not an exit in the else-branch or in a
+  quoted message. In `[ ]` quote the variable: `[ -d $X ]` with `X` empty is `[ -d ]`, which is true. Two dirs gated jointly further down
   mark the first assignment `# mktemp-gate: <why>`. A staged lint enforces this on added lines
   (`verify-hook-patterns.sh`, `lint_probe_mktemp_gates`), and `probe-mktemp-gates-whole-tree.sh`
   runs the same checker over every line of every probe on each tier run (zero ungated sites since

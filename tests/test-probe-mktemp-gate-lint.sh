@@ -289,6 +289,60 @@ q09() { qp 'X=$(mkfx a)
 [[ -d "$X" && -n " ]] || exit 1" ]] && cd "$X"'; }
 q10() { qp 'X=$(mkfx a)
 [[ -n "$X" && -d "$X" ]] || die "mkfx"'; }
+# only exit stops, and an if-form must exit (2026-09-26, pre-round-4 self-review)
+r01() { qp 'X=$(mkfx a)
+if ! [[ -d "$X" ]]; then echo "missing"; fi
+cd "$X"'; }
+r02() { qp 'mkx() {
+  X=$(mkfx a)
+  [[ -n "$X" && -d "$X" ]] || return 1
+}
+mkx; cd "$X"'; }
+r03() { probe probe-a.sh 't=$(mktemp -d) || true
+cd "$t"'; git add tests/probes/probe-a.sh; }
+r04() { probe probe-a.sh 'mk() {
+  t=$(mktemp -d) || return 1
+}
+mk; cd "$t"'; git add tests/probes/probe-a.sh; }
+# the stop is judged by what EXECUTES (2026-09-26, close review round 3): a quoted "exit" is text,
+# an else-branch exit runs when the dir EXISTS; and a call is seen anywhere inside $( ).
+u01() { qp 'X=$(mkfx a)
+[[ -d "$X" ]] || { echo "exit 1"; }
+cd "$X"'; }
+u02() { qp 'X=$(mkfx a)
+if [[ ! -d "$X" ]]; then :; else exit 1; fi
+cd "$X"'; }
+u03() { qp 'X=$(mkfx a)
+if [[ ! -d "$X" ]]; then echo "FAIL fixture setup: mkfx"; exit 1; else :; fi'; }
+u04() { qp 'X=$(mkfx a)
+[[ -d "$X" ]] || { echo "FAIL"; false && exit 1; }'; }
+u05() { qp 'X=$(cd "$T" && mkfx a)
+cd "$X"'; }
+u06() { qp 'X=$(cd "$T" && mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; }
+u07() { qp 'X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: mkfx"; exit 1; }   # exit (a comment)'; }
+u08() { qp 'X=$(mkfx a)
+[[ -d "$X" ]] || { echo "FAIL; exit 1"; }
+cd "$X"'; }
+u09() { qp 'X=$(mkfx a)
+if [[ ! -d "$X" ]]; then :
+else
+  exit 1
+fi'; }
+v01() { qp 'X=$(mkfx a)
+[ -d $X ] || exit 1
+cd "$X"'; }
+v02() { qp 'X=$(mkfx a)
+[ -d "$X" ] || { echo "FAIL fixture setup: mkfx"; exit 1; }'; }
+v03() { probe probe-a.sh 't=$(mktemp -d) || { echo x; false && exit 1; }
+cd "$t"'; git add tests/probes/probe-a.sh; }
+v04() { qp 'X=$(mkfx a)
+[[ -d "${X:-/tmp}" ]] || exit 1
+cd "$X"'; }
+v05() { probe probe-a.sh 'TMP=$(mktemp -d) || { echo "FATAL: mktemp failed" >&2; exit 99; }'; git add tests/probes/probe-a.sh; }
+v06() { qp 'X=$(mkfx a)
+[[ -d "$X" ]] || { echo "FAIL" | tee /dev/stderr; exit 1; }'; }
 # run_pwned <setup-fn> — echoes "<FAIL>|<PWNED file created yes/no>"
 run_pwned() {
   local setup_fn="$1" repo
@@ -402,5 +456,24 @@ expect "q07 if [[ ! -d X && -n X ]]; then exit — a conjunction in form N — B
 expect "q08 mktemp: [[ -n \"\$t\" ]] || exit 1 still passes (empty exactly on failure)" 0 "$(run_case q08)"
 expect "q09 a quoted \"]] || exit 1\" does not fake a gate — BLOCKS"          1 "$(run_case q09)"
 expect "q10 || some_function (not exit/return) is not recognised — BLOCKS"   1 "$(run_case q10)"
+expect "r01 if ! [[ -d X ]]; then … with no exit is not a gate — BLOCKS"     1 "$(run_case r01)"
+expect "r02 a builder gate that only returns (the caller carries on) BLOCKS" 1 "$(run_case r02)"
+expect "r03 t=\$(mktemp -d) || true does not stop — BLOCKS"                   1 "$(run_case r03)"
+expect "r04 t=\$(mktemp -d) || return 1 does not stop the probe — BLOCKS"     1 "$(run_case r04)"
+expect "u01 || { echo \"exit 1\"; } — a quoted exit is text — BLOCKS"        1 "$(run_case u01)"
+expect "u02 if [[ ! -d X ]]; then :; else exit 1; fi — exit on the wrong branch — BLOCKS" 1 "$(run_case u02)"
+expect "u03 if [[ ! -d X ]]; then …; exit 1; else :; fi passes"              0 "$(run_case u03)"
+expect "u04 || { …; false && exit 1; } — a conditional exit — BLOCKS"        1 "$(run_case u04)"
+expect "u05 X=\$(cd \"\$T\" && mkfx a), ungated — a call after && — BLOCKS"    1 "$(run_case u05)"
+expect "u06 the same call gated passes"                                     0 "$(run_case u06)"
+expect "u07 a trailing comment mentioning exit does not matter — passes"    0 "$(run_case u07)"
+expect "u08 || { echo \"FAIL; exit 1\"; } — a quoted ; exit — BLOCKS"        1 "$(run_case u08)"
+expect "u09 a multi-line if whose exit is in the else-branch BLOCKS"        1 "$(run_case u09)"
+expect "v01 [ -d \$X ] unquoted — with X empty it is [ -d ], TRUE — BLOCKS" 1 "$(run_case v01)"
+expect "v02 [ -d \"\$X\" ] || { …; exit 1; } passes"                          0 "$(run_case v02)"
+expect "v03 t=\$(mktemp -d) || { …; false && exit 1; } — rule (a) needs an exit that runs — BLOCKS" 1 "$(run_case v03)"
+expect "v04 [[ -d \"\${X:-/tmp}\" ]] — a defaulted operand proves nothing — BLOCKS" 1 "$(run_case v04)"
+expect "v05 || { echo … >&2; exit 99; } — a redirection is not a control operator — passes" 0 "$(run_case v05)"
+expect "v06 a pipe inside the stop group is not reasoned about — BLOCKS (fails closed)" 1 "$(run_case v06)"
 
 print_results

@@ -199,13 +199,13 @@ EOF
 # Rule (one checker, _mktemp_site_violations, used by BOTH paths below): a
 # `VAR=$(mktemp …)` — also `$(command mktemp …)` and a path-qualified `$(/usr/bin/mktemp …)` —
 # in tests/probes/**/*.sh passes only if
-#   (a) the same statement guards the substitution — `VAR=$(mktemp -d) || exit 1`, also split
+#   (a) the same statement guards the substitution with an exit — `VAR=$(mktemp -d) || exit 1`, also split
 #       over a `\` continuation — and the
 #       assignment is not a `local`/`declare`/`export`/`readonly`/`typeset` word, whose own
 #       status would mask mktemp's (`local t=$(mktemp) || exit 1` never exits); or
 #   (b) within the next 3 code lines (comments and blanks skipped), the FIRST line that uses the
 #       variable (a `trap` naming it excepted) is a gate that PROVES the fixture exists on the
-#       path that continues: `[[ E ]] || … exit|return` with E a pure conjunction holding a
+#       path that continues: `[[ E ]] || … exit` with E a pure conjunction holding a
 #       present-test (-n/-d/-e/-f/-s), or `if [[ E ]]; then … exit` with E a pure disjunction
 #       holding a missing-test (-z, `! -d`) — see _alloc_gated for why that one term suffices;
 #       or
@@ -247,7 +247,7 @@ EOF
 # still traces every probe (executed paths) and fault-injects mkdir (pass M).
 # Harness: tests/test-probe-mktemp-gate-lint.sh.
 _MKTEMP_ASSIGN_RE='(^|[[:space:];])([A-Za-z_][A-Za-z0-9_]*)="?\$\((command[[:space:]]+)?([^[:space:])]*/)?mktemp([[:space:]]|\))'
-_MKTEMP_SAMELINE_RE='\$\((command[[:space:]]+)?([^[:space:])]*/)?mktemp[^)]*\)"?[[:space:]]*\|\|'
+_MKTEMP_SAMELINE_RE='\$\((command[[:space:]]+)?([^[:space:])]*/)?mktemp[^)]*\)"?[[:space:]]*(\|\|.*)$'
 _MKTEMP_DECL_RE='(^|[[:space:];])(local|declare|export|readonly|typeset)[[:space:]]+[^;]*\$\((command[[:space:]]+)?([^[:space:])]*/)?mktemp'
 _MKTEMP_MARKER_RE='#[[:space:]]*mktemp-gate:[[:space:]]*[^[:space:]]'
 _MKDIR_MARKER_RE='#[[:space:]]*mkdir-gate:[[:space:]]*[^[:space:]]'
@@ -263,7 +263,7 @@ _MKTEMP_EXIT_RE='(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
 # `[[ ! -d "$X" ]] || exit 1` and `[[ -n "$X" || -d "$X" ]] || exit 1` both passed a
 # "first test that stops" rule while letting a missing dir through). Three forms, each judged on
 # the test expression E inside ONE `[[ … ]]` / `[ … ]`:
-#   P   `[[ E ]] || … exit|return`      the probe continues only if E is true, so E must be a
+#   P   `[[ E ]] || … exit`             the probe continues only if E is true, so E must be a
 #       `if ! [[ E ]]; then … exit`     pure conjunction (no top-level || / -o) with a conjunct
 #                                       that the fixture is PRESENT;
 #   N   `if [[ E ]]; then … exit`       the probe continues only if E is false, so E must be a
@@ -274,7 +274,9 @@ _MKTEMP_EXIT_RE='(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
 # builder — it prints a path whether or not its mkdir worked — and also -n/-f/-s (or ! -z) for
 # mktemp, whose output is empty exactly when it failed. MISSING is the negation. Anything else —
 # parentheses, `test`, a chain of `[ ]`, a function that exits — is not recognised and fails
-# closed. The FIRST line after the assignment that uses the variable (outside single quotes;
+# closed. Only `exit` stops: a `return` ends the function and its caller carries on with the
+# variable (no committed gate relied on one, measured 2026-09-26). The FIRST line after the
+# assignment that uses the variable (outside single quotes;
 # a `trap` line excepted) must BE the gate: a use before it is the damage the gate prevents.
 # Rule (a) is kept for mktemp only: `t=$(mktemp -d) || exit 1` carries mktemp's own status,
 # while `X=$(helper) || exit 1` carries the helper's last command's (a printf that succeeded).
@@ -282,7 +284,12 @@ _alloc_gated() {
   local i="$1" var="$2" kind="$3" same="$4" decl="$5" stmt j k unq ref_re
   stmt=${L[i]} j=$i
   while [[ "$stmt" == *\\ ]] && (( j + 1 < n )); do j=$((j + 1)); stmt="${stmt%\\} ${L[j]}"; done
-  if [ -n "$same" ] && [[ "$stmt" =~ $same ]] && ! [[ "$stmt" =~ $decl ]]; then return 0; fi
+  # (a) is judged on CODE: quoted text blanked, so `|| echo "exit"` is not a stop
+  unq=$(sed -E "s/\"([^\"\\]|\\.)*\"/\"\"/g; s/'[^']*'/''/g" <<<"$stmt")
+  if [ -n "$same" ] && [[ "$unq" =~ $same ]]; then
+    local rhs=${BASH_REMATCH[${#BASH_REMATCH[@]}-1]}   # read before the decl test resets it
+    ! [[ "$stmt" =~ $decl ]] && _stop_runs_exit "$rhs" && return 0
+  fi
   ref_re='\$\{?'"$var"'([^A-Za-z0-9_]|$)'
   k=0
   for ((j = j + 1; j < n && k < 3; j++)); do
@@ -292,7 +299,7 @@ _alloc_gated() {
     while [[ "$stmt" == *\\ ]] && (( j + 1 < n )); do j=$((j + 1)); stmt="${stmt%\\} ${L[j]}"; done
     unq=$(sed -E "s/'[^']*'/''/g" <<<"$stmt")
     [[ "$unq" =~ $ref_re ]] || continue
-    _gate_proves "$stmt" "$var" "$kind" "${L[j+1]:-} ${L[j+2]:-}" && return 0
+    _gate_proves "$stmt" "$var" "$kind" "${L[j+1]:-}"$'\n'"${L[j+2]:-}" && return 0
     [[ "$unq" =~ ^[[:space:]]*trap[[:space:]] ]] && continue
     return 1
   done
@@ -313,25 +320,66 @@ _gate_mask() {
          print o }' <<<"$1"
 }
 
+# _gate_code <text> — the text with every quoted string blanked and a trailing comment dropped:
+# what bash will EXECUTE, so a quoted "exit 1" is not an exit.
+_gate_code() {
+  sed -E "s/\"([^\"\\\\]|\\\\.)*\"/\"\"/g; s/'[^']*'/''/g; s/(^|[[:space:]])#.*$//" <<<"$1"
+}
+
+# _gate_noredir <code> — the code without redirections (>&2, 2>&1, &>, >|), whose & and | are
+# not control operators.
+_gate_noredir() { sed -E 's/[0-9]*[<>]&[0-9-]*//g; s/&>>?//g; s/>\|//g' <<<"$1"; }
+
+# _stop_runs_exit <code right of ||> — 0 when it is `exit …`, or a { … } group whose commands run
+# in sequence to an exit: no && / || / | / nested group inside it, no return / continue / break.
+_stop_runs_exit() {
+  local c="$1" body
+  c="${c#*||}"
+  c="${c#"${c%%[![:space:]]*}"}"
+  [[ "$c" =~ ^exit([[:space:]]+[^[:space:]\;\&\|]+)?[[:space:]]*(\;.*)?$ ]] && return 0
+  [[ "$c" =~ ^\{([^{}]*)\}[[:space:]]*(\;.*)?$ ]] || return 1
+  body=${BASH_REMATCH[1]}
+  body=$(_gate_noredir "$body")
+  [[ "$body" =~ \&|\||(^|[^A-Za-z_])(return|continue|break)([^A-Za-z_]|$) ]] && return 1
+  body="${body%"${body##*[![:space:]\;]}"}"
+  [[ "$body" =~ (^|\;)[[:space:]]*exit([[:space:]]+[^[:space:]\;]+)?$ ]]
+}
+
+# _then_runs_exit <code after `then`, then the next lines> — 0 when the then-branch (up to the
+# first else / elif / fi) runs an exit at command position, with no nested control flow and no
+# return / continue / break / && / || / | in it.
+_then_runs_exit() {
+  local c b
+  c=$(tr '\n' ';' <<<"$1")
+  b=$(sed -E 's/(^|[;[:space:]])(else|elif|fi)([;[:space:]]|$).*//' <<<"$c")
+  [[ "$b" =~ (^|[\;[:space:]])(if|while|until|for|case|select|return|continue|break)([\;[:space:]]|$) ]] && return 1
+  [[ "$(_gate_noredir "$b")" =~ \&|\| ]] && return 1
+  [[ "$b" =~ (^|\;)[[:space:]]*exit([[:space:]]+[^[:space:]\;]+)?[[:space:]]*(\;|$) ]]
+}
+
 # _gate_proves <statement> <var> <kind> <next-two-lines> — 0 when the statement is a form-P or
 # form-N gate (see _alloc_gated) that proves <var>'s fixture exists on the path that continues.
 _gate_proves() {
-  local m var="$2" kind="$3" form e tail t has_and=0 has_or=0 ok=0 pos neg
+  local m var="$2" kind="$3" form e tail t has_and=0 has_or=0 ok=0 pos neg iff=0 br
   local -a terms
   m=$(_gate_mask "$1")
   if [[ "$m" =~ ^[[:space:]]*if[[:space:]]+![[:space:]]+(\[\[?)[[:space:]]([^]]*)[[:space:]]\]\]?[[:space:]]*\;[[:space:]]*then(.*)$ ]]; then
-    form=P e=${BASH_REMATCH[2]} tail="${BASH_REMATCH[3]} $4"
+    form=P e=${BASH_REMATCH[2]} tail="${BASH_REMATCH[3]} $4" iff=1 br=${BASH_REMATCH[1]}
   elif [[ "$m" =~ ^[[:space:]]*if[[:space:]]+(\[\[?)[[:space:]]([^]]*)[[:space:]]\]\]?[[:space:]]*\;[[:space:]]*then(.*)$ ]]; then
-    form=N e=${BASH_REMATCH[2]} tail="${BASH_REMATCH[3]} $4"
+    form=N e=${BASH_REMATCH[2]} tail="${BASH_REMATCH[3]} $4" iff=1 br=${BASH_REMATCH[1]}
   elif [[ "$m" =~ ^[[:space:]]*(\[\[?)[[:space:]]([^]]*)[[:space:]]\]\]?[[:space:]]*\|\|(.*)$ ]]; then
-    form=P e=${BASH_REMATCH[2]} tail=${BASH_REMATCH[3]}
-    # the stop must be the whole right side: `exit`/`return`, or a { … } group containing one
-    [[ "$tail" =~ ^[[:space:]]*(exit|return)([^A-Za-z_]|$) || "$tail" =~ ^[[:space:]]*\{[^}]*(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$) ]] || return 1
+    form=P e=${BASH_REMATCH[2]} tail=${BASH_REMATCH[3]} br=${BASH_REMATCH[1]}
+    # the right side of || must RUN an exit: judged on code with quoted text blanked
+    _stop_runs_exit "$(_gate_code "${1#*]]}")" || return 1
   else
     return 1
   fi
   [[ "$e" == *'('* || "$e" == *')'* ]] && return 1
-  [[ "$form" == N ]] && { [[ "$tail" =~ (^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$) ]] || return 1; }
+  # in [ ], an unquoted operand that expands empty drops out: `[ -d $X ]` becomes `[ -d ]`, a
+  # one-argument test of the string "-d", which is TRUE — so there the variable must be quoted
+  [ "$br" = "[" ] && [[ "$e" =~ -[a-z][[:space:]]+\$\{?"$var"([^A-Za-z0-9_]|$) ]] && return 1
+  # an `if` form stops only if its THEN-branch runs an exit (not an else-branch, not a quoted word)
+  [ "$iff" -eq 1 ] && { _then_runs_exit "$(_gate_code "${1#*then}")"$'\n'"$(_gate_code "$4")" || return 1; }
   [[ "$e" =~ \&\&|[[:space:]]-a[[:space:]] ]] && has_and=1
   [[ "$e" =~ \|\||[[:space:]]-o[[:space:]] ]] && has_or=1
   if [ "$kind" = mkdir ]; then pos='de'; else pos='defns'; fi
@@ -399,6 +447,41 @@ function heredoc_open(s,   m, rest, off, tok, pre) {
     sub(/^<<-?[[:space:]]*[\047"]?/, "", tok); sub(/[^A-Za-z0-9_].*$/, "", tok); hword[nhd] = tok
   }
 }
+# spans(s) — every command substitution in s: SP[k] its inner text, SS[k] the offset of its
+# opening `$(` (or backtick) in s; returns the count. A paren stack pairs `$(` with its `)`, so a
+# nested $( ) and a $(( )) arithmetic group are handled (arithmetic records no span).
+function spans(s,   i, c, top, ns, bt) {
+  ns = 0; top = 0; bt = 0
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "`") { if (bt) { SP[++ns] = substr(s, bt + 1, i - bt - 1); SS[ns] = bt - 1; bt = 0 } else bt = i; continue }
+    if (c == "$" && substr(s, i + 1, 1) == "(") {
+      if (substr(s, i + 2, 1) == "(") { STK[++top] = 0; STK[++top] = -1; i += 2; continue }
+      STK[++top] = i; i++; continue
+    }
+    if (c == "(") { STK[++top] = -1; continue }
+    if (c == ")" && top > 0) {
+      if (STK[top] > 0) { SP[++ns] = substr(s, STK[top] + 2, i - STK[top] - 2); SS[ns] = STK[top] - 1 }
+      top--
+    }
+  }
+  return ns
+}
+# cmdwords(s) — the command words of s (first word of each ;&|(){} segment, after keywords and
+# VAR=value prefixes) into CWD[1..n]; returns n.
+function cmdwords(s,   n, a, i, w, nc) {
+  gsub(/\$\(/, ";", s); gsub(/`/, ";", s)
+  n = split(s, a, /[;&|(){}]/); nc = 0
+  for (i = 1; i <= n; i++) {
+    w = a[i]; sub(/^[[:space:]]+/, "", w)
+    while (w ~ /^(then|do|else|elif|if|while|until|time|!|command|exec|builtin)([[:space:]]|$)/ \
+           || w ~ /^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=[^[:space:]]*[[:space:]]/)
+      sub(/^[^[:space:]]*[[:space:]]*/, "", w)
+    sub(/[[:space:]].*/, "", w)
+    if (w != "") CWD[++nc] = w
+  }
+  return nc
+}
 function heredoc_close(line,   t, i) {
   t = line; if (hstrip[1]) sub(/^\t+/, "", t)
   if (t != hword[1]) return 0
@@ -463,9 +546,9 @@ END {
   } while (ch)
   for (f in FN) if (A[f]) print "FN\t" f "\t" (A[f] == 2 ? "mktemp" : "mkdir")
   n = 0
-  for (i = 1; i <= nfl; i++) for (f in FN) if (A[f]) {
-    s = FL[i]; re = "(\\$\\(|`)" f "([[:space:])`;]|$)"; gsub(/\./, "\\.", re)
-    while (match(s, re)) { n++; s = substr(s, RSTART + RLENGTH) }
+  for (i = 1; i <= nfl; i++) {
+    ns = spans(FL[i])
+    for (k = 1; k <= ns; k++) { nc = cmdwords(SP[k]); for (c = 1; c <= nc; c++) if ((CWD[c] in FN) && A[CWD[c]]) n++ }
   }
   print "CALLS\t" n
 }'
@@ -477,19 +560,19 @@ END {
 _PROBE_CALLS_AWK="$_PROBE_AWK_LIB"'
 BEGIN { na = split(mk, a1, "|"); for (i = 1; i <= na; i++) if (a1[i] != "") K[a1[i]] = "mkdir"
         nb = split(mt, a2, "|"); for (i = 1; i <= nb; i++) if (a2[i] != "") K[a2[i]] = "mktemp" }
-function scan(line, no,   m, code, f, re, s, off, pre, v, rs, rl) {
+function scan(line, no,   m, code, f, pre, v, ns, k, nc, c) {
   m = mask(line); code = line
   while (match(m, /\047x+\047/)) { code = substr(code, 1, RSTART) substr(code, RSTART + RLENGTH - 1); m = substr(m, 1, RSTART) substr(m, RSTART + RLENGTH - 1) }
   if (match(m, /(^|[[:space:]])#/)) code = substr(code, 1, RSTART)
-  for (f in K) {
-    re = "(\\$\\([[:space:]]*|`[[:space:]]*)" f "([[:space:])`;]|$)"; gsub(/\./, "\\.", re)
-    s = code; off = 0
-    while (match(s, re)) {
-      rs = RSTART; rl = RLENGTH   # the match() below would clobber both
-      pre = substr(code, 1, off + rs - 1); v = "-"
+  # every command word inside every $( … ) / backtick span — `$(cd d && fn)` is a call too
+  ns = spans(code)
+  for (k = 1; k <= ns; k++) {
+    nc = cmdwords(SP[k])
+    for (c = 1; c <= nc; c++) {
+      f = CWD[c]; if (!(f in K)) continue
+      pre = substr(code, 1, SS[k]); v = "-"
       if (match(pre, /[A-Za-z_][A-Za-z0-9_]*="?$/)) { v = substr(pre, RSTART); sub(/="?$/, "", v) }
       print no "\t" K[f] "\t" f "\t" v; n++
-      off += rs + rl - 1; s = substr(code, off + 1)
     }
   }
   return code
