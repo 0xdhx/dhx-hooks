@@ -212,11 +212,18 @@ done
 # bypassed (subshells, repair scripts using `mv tmp target` on the symlink).
 # When the chain breaks, ~/.claude/settings.json silently stops tracking CCS
 # changes — no user-visible error, just drift.
+# States: ok | MISSING | REAL_FILE | WRONG_TARGET | SHARED_MISSING. MISSING is bare
+# `! -e`, tested before `! -L` like the claude_md block below, so an absent path, a
+# dangling link and a self-loop all read MISSING (not REAL_FILE / WRONG_TARGET) — the
+# same predicate order as the repair side's classifier (skills scripts/lib/sym-core.sh
+# _classify_config_symlink), so detector and repair name every input alike.
 settings_chain="ok"
 claude_settings="$HOME/.claude/settings.json"
 shared_settings="$HOME/.ccs/shared/settings.json"
 if [[ ! -f "$shared_settings" ]] || [[ -L "$shared_settings" ]]; then
   settings_chain="SHARED_MISSING"
+elif [[ ! -e "$claude_settings" ]]; then
+  settings_chain="MISSING"
 elif [[ ! -L "$claude_settings" ]]; then
   settings_chain="REAL_FILE"
 elif [[ "$(readlink -f "$claude_settings")" != "$(readlink -f "$shared_settings")" ]]; then
