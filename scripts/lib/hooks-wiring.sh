@@ -18,9 +18,12 @@
 #   (tests/probes/probe-tab-ifs-field-collapse-lint.sh). Split rows with parameter expansion.
 #   A script referenced by two commands yields two rows (the count stays per-command, as
 #   health.json has always reported it); a consumer acting per link de-duplicates.
-#   Returns 0 always; prints nothing when every entry is ok or the manifest is absent (a fresh
-#   clone that has not generated one yet is not broken wiring).
-#   A manifest that is PRESENT but empty or not valid JSON prints exactly one row and nothing else:
+#   Returns 0 when it classified (prints nothing when every entry is ok or the manifest is absent —
+#   a fresh clone that has not generated one yet is not broken wiring). Returns 2, printing
+#   nothing, when it could not run: `node` is not on PATH, or node itself failed. The health check
+#   writes that as LIB_MISSING — the classifier is unavailable — never ok and never UNPARSEABLE.
+#   A manifest that is PRESENT but empty or not valid JSON (JSON.parse over a fatal UTF-8 decode;
+#   a BOM counts as invalid, as it does for the loader's JSON.parse) prints exactly one row:
 #       UNPARSEABLE\t-\t-\t<manifest path>
 #   That is the half-saved hooks.json a live edit leaves behind — every dhx hook unregistered on the
 #   next load — and before 2026-09-26 it printed nothing, so it read as healthy wiring.
@@ -54,15 +57,46 @@ hw_classify() {
   # itself a symlink. A per-entry `readlink -f "$src"` was measured at +52ms across the 48 live
   # entries (every one of which is a symlink, so it cannot be skipped by branch) — 2026-09-25.
   dhx_repo_root=$(readlink -f "$dhx_repo_root" 2>/dev/null || printf '%s' "$dhx_repo_root")
-  # One jq call both parses and extracts: its exit status is the parse verdict, so the check costs
-  # no extra fork. `-s` first because jq reads an EMPTY file as zero inputs and exits 0 — a
-  # truncate-then-write save caught mid-way would otherwise read as a manifest with no commands.
-  local cmds
-  if [[ ! -s "$manifest" ]] \
-     || ! cmds=$(jq -r '.. | objects | select(.command) | .command' "$manifest" 2>/dev/null); then
+  # One node call both parses and extracts; exit 3 is the parse verdict. The parser is
+  # JSON.parse — the plugin loader's own — over a FATAL UTF-8 decode that keeps a BOM, so the
+  # accepted language is JSON itself. It was jq until 2026-09-26, and jq's is not: it exits 0 on
+  # concatenated values (`{}{}`), `nan`/`NaN`/`Infinity`, a BOM, `01`, `.5` and whitespace-only
+  # input, all of which JSON.parse rejects, so each read `ok` (close-review round 1 of the
+  # parse-class brief; matrix in its closure note). The walk mirrors jq's
+  # `.. | objects | select(.command) | .command` (pre-order; jq truthiness — null/false/absent
+  # skipped; a non-string command printed as JSON so it lands in UNPARSED). Iterative, so nesting
+  # depth cannot throw outside the try. `-s` stays as a no-fork fast path for the truncated save.
+  local cmds rc
+  if [[ ! -s "$manifest" ]]; then
+    rc=3
+  else
+    command -v node >/dev/null 2>&1 || return 2
+    cmds=$(node -e '
+      let v;
+      try {
+        const td = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+        v = JSON.parse(td.decode(require("fs").readFileSync(process.argv[1])));
+      } catch (e) { process.exit(3); }
+      const out = [], stack = [v];
+      while (stack.length) {
+        const x = stack.pop();
+        if (x === null || typeof x !== "object") continue;
+        if (!Array.isArray(x)) {
+          const c = x.command;
+          if (c !== undefined && c !== null && c !== false) out.push(typeof c === "string" ? c : JSON.stringify(c));
+        }
+        const kids = Object.values(x);
+        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      }
+      if (out.length) process.stdout.write(out.join("\n") + "\n");
+    ' "$manifest" 2>/dev/null)
+    rc=$?
+  fi
+  if (( rc == 3 )); then
     printf 'UNPARSEABLE\t-\t-\t%s\n' "$manifest"
     return 0
   fi
+  (( rc == 0 )) || return 2
   while IFS= read -r cmdline; do
     [[ -z "$cmdline" ]] && continue
     # The script path is the FIRST token after the interpreter: a quoted path runs to its closing

@@ -20,7 +20,8 @@
 # So the row count here can be LOWER than the N in BROKEN:N — never higher.
 #
 # Exit: 0 = nothing broken (no output) · 1 = rows printed · 2 = the classifier lib is missing
-# (the same condition dhx-health-check.sh reports as LIB_MISSING) or jq is absent.
+# or cannot run — `node` absent, since the lib parses the manifest with JSON.parse (the same
+# condition dhx-health-check.sh reports as LIB_MISSING).
 # The same three env overrides as the health check isolate fixtures:
 #   DHX_HOOKS_MANIFEST, DHX_HOOKS_REPO_ROOT, DHX_HOOKS_INSTALL_DIR; plus DHX_HOOKS_WIRING_LIB.
 
@@ -33,14 +34,16 @@ dhx_repo_root="${DHX_HOOKS_REPO_ROOT:-/home/dhx/repos/hooks/dhx}"
 hooks_dir="${DHX_HOOKS_INSTALL_DIR:-$HOME/.claude/hooks}"
 hw_lib="${DHX_HOOKS_WIRING_LIB:-$HERE/lib/hooks-wiring.sh}"
 
-command -v jq >/dev/null 2>&1 || { echo "hooks-wiring-status: jq not found" >&2; exit 2; }
+command -v node >/dev/null 2>&1 || { echo "hooks-wiring-status: node not found (the classifier parses with JSON.parse)" >&2; exit 2; }
 if [[ ! -r "$hw_lib" ]] || ! source "$hw_lib" || ! declare -F hw_classify >/dev/null; then
   echo "hooks-wiring-status: classifier lib unavailable at $hw_lib" >&2
   exit 2
 fi
 
+# pipefail carries hw_classify's rc 2 (could not run) through the awk; it is exit 2, never "clean".
 rows=$(hw_classify "$manifest" "$(dirname "$(dirname "$manifest_default")")" "$dhx_repo_root" "$hooks_dir" \
-  | awk -F'\t' '!seen[$1 FS ($2 == "-" ? $4 : $2)]++')   # UNPARSED has no link: key it on its command
+  | awk -F'\t' '!seen[$1 FS ($2 == "-" ? $4 : $2)]++') \
+  || { echo "hooks-wiring-status: the classifier could not run" >&2; exit 2; }   # UNPARSED has no link: key it on its command
 [[ -z "$rows" ]] && exit 0
 printf '%s\n' "$rows"
 exit 1

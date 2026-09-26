@@ -13,7 +13,8 @@
 # one-fork batched form is refused because it costs the literal `for item in ...` line that
 # probe-gsd-roots-resolve.sh pins against list staleness. SessionStart only — the repo rule
 # "keep hooks fast" is about per-tool-call hooks and does not bind here.
-# No network, no git, no node.
+# No network, no git. One node call: the hooks_wiring manifest parse (scripts/lib/hooks-wiring.sh),
+# ~10ms, because JSON.parse is the only parser here whose accepted language is JSON (2026-09-26).
 
 CACHE_DIR="$HOME/.cache/dhx"
 CACHE_FILE="$CACHE_DIR/health.json"
@@ -356,7 +357,8 @@ fi
 # counts rows. The lib header documents the causes and the naming contract that makes a
 # wrong-target link detectable (a link must resolve to exactly $DHX_HOOKS_REPO_ROOT/<its name>).
 #
-# A MISSING LIB IS LOUD, never `ok`: the value becomes LIB_MISSING, which the statusline renders
+# A MISSING LIB IS LOUD, never `ok`: the value becomes LIB_MISSING — also when the lib is present
+# but cannot run (hw_classify returns 2: `node` is not on PATH) — which the statusline renders
 # as a critical token and sym-gsd-update-report.md check 2 refuses. Silence here would be the
 # canary reporting that its own detector did not run as "all clear".
 #
@@ -385,7 +387,10 @@ if [[ -f "$manifest" ]]; then
     # ${CLAUDE_PLUGIN_ROOT} resolves to the plugin dir two levels up from hooks/hooks.json.
     # Default uses the canonical path; fixture manifests don't reference it.
     hw_rows=$(hw_classify "$manifest" "$(dirname "$(dirname "$manifest_default")")" "$dhx_repo_root" "$hooks_dir")
-    if [[ "$hw_rows" == UNPARSEABLE$'\t'* ]]; then
+    hw_rc=$?
+    if (( hw_rc != 0 )); then
+      hooks_wiring="LIB_MISSING"
+    elif [[ "$hw_rows" == UNPARSEABLE$'\t'* ]]; then
       hooks_wiring="UNPARSEABLE"
     else
       broken=$(grep -c . <<<"$hw_rows")

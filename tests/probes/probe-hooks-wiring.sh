@@ -24,6 +24,12 @@
 #   7. hooks_wiring="UNPARSEABLE" — distinct from ok AND from BROKEN:N — when the
 #      manifest is present but invalid JSON (a half-saved live edit) or empty (a
 #      truncate-then-write save caught mid-way). Invariant 4's absent arm stays ok.
+#   8. "Invalid JSON" means what JSON.parse rejects, not what jq rejects. Cases O-S are each
+#      ACCEPTED by jq (exit 0) and REJECTED by JSON.parse — concatenated values, a NaN literal,
+#      a BOM, a leading-zero number, whitespace only — and each read ok until 2026-09-26
+#      (close-review round 1 of the parse-class brief found the first). Case T is the reverse: valid
+#      JSON jq rejects (a lone-surrogate escape) reads ok, not UNPARSEABLE. Every fixture checks
+#      its own class membership against both parsers before the case runs.
 #
 # Fixture isolation: every case uses a fake $HOME under TMPDIR plus three env-
 # var overrides (DHX_HOOKS_MANIFEST, DHX_HOOKS_REPO_ROOT, DHX_HOOKS_INSTALL_DIR)
@@ -300,6 +306,41 @@ build_empty_manifest() {
     || { echo "FAIL fixture setup: empty manifest $manifest not built"; exit 1; }
 }
 run_case "manifest-empty" build_empty_manifest "UNPARSEABLE"
+
+# ---------- Cases O-T: the parser's language is JSON's, not jq's ----------
+# strict_json <file>: 0 iff JSON.parse accepts it over a fatal UTF-8 decode (the lib's own rule).
+strict_json() {
+  node -e 'try { JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+    .decode(require("fs").readFileSync(process.argv[1]))) } catch (e) { process.exit(1) }' "$1"
+}
+# build_raw: a healthy link plus a manifest whose bytes are "$RAW_PRE<valid manifest>$RAW_POST"
+# after $RAW_SED; RAW_CLASS=jq-only asserts jq accepts + JSON.parse rejects, json-only the reverse.
+build_raw() {
+  local home="$1" repo="$2" manifest="$3" hooks_dir="$4"
+  touch "$repo/alpha.sh"
+  ln -s "$repo/alpha.sh" "$hooks_dir/alpha.sh"
+  write_manifest "$manifest" "bash \"$hooks_dir/alpha.sh\""
+  { printf '%b' "$RAW_PRE"; sed "$RAW_SED" "$manifest"; printf '%b' "$RAW_POST"; } > "$manifest.raw"
+  [[ -n "$RAW_WHOLE" ]] && printf '%b' "$RAW_WHOLE" > "$manifest.raw"
+  mv "$manifest.raw" "$manifest"
+  local jq_ok=0 js_ok=0
+  jq . "$manifest" >/dev/null 2>&1 && jq_ok=1
+  strict_json "$manifest" && js_ok=1
+  case "$RAW_CLASS:$jq_ok$js_ok" in
+    jq-only:10|json-only:01) ;;
+    *) echo "FAIL fixture setup: $manifest is not $RAW_CLASS (jq=$jq_ok json=$js_ok)"; exit 1 ;;
+  esac
+}
+raw_case() {  # raw_case <name> <class> <expected> <pre> <sed> <post> [whole]
+  RAW_CLASS="$2" RAW_PRE="$4" RAW_SED="$5" RAW_POST="$6" RAW_WHOLE="${7-}"
+  run_case "$1" build_raw "$3"
+}
+raw_case "concatenated-values"  jq-only   UNPARSEABLE ''             ''                            '\n{}\n'
+raw_case "nan-literal"          jq-only   UNPARSEABLE ''             's/"type": "command"/"type": "command", "timeout": NaN/' ''
+raw_case "bom-prefixed"         jq-only   UNPARSEABLE '\xef\xbb\xbf' ''                            ''
+raw_case "leading-zero-number"  jq-only   UNPARSEABLE ''             's/"type": "command"/"type": "command", "timeout": 01/'  ''
+raw_case "whitespace-only"      jq-only   UNPARSEABLE ''             ''                            ''  ' \n\t\n'
+raw_case "lone-surrogate-valid" json-only ok          ''             's/"type": "command"/"type": "command", "note": "\\ud800"/' ''
 
 echo ""
 echo "PASS: $PASS  FAIL: $FAIL"
