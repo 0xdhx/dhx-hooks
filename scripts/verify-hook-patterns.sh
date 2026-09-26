@@ -197,7 +197,8 @@ EOF
 # install when /tmp was read-only or the per-lane TMPDIR had vanished.
 #
 # Rule (one checker, _mktemp_site_violations, used by BOTH paths below): a
-# `VAR=$(mktemp …)` in tests/probes/**/*.sh passes only if
+# `VAR=$(mktemp …)` — also `$(command mktemp …)` and a path-qualified `$(/usr/bin/mktemp …)` —
+# in tests/probes/**/*.sh passes only if
 #   (a) the same statement guards the substitution — `VAR=$(mktemp -d) || exit 1`, also split
 #       over a `\` continuation — and the
 #       assignment is not a `local`/`declare`/`export`/`readonly`/`typeset` word, whose own
@@ -222,9 +223,9 @@ EOF
 # blocks) on an added `$(fn` call to a staged function whose body allocates, and
 # scripts/audit-probe-fixtures.sh finds it authoritatively by tracing every probe (daily, via
 # cross-repo dhx-selftest). Harness: tests/test-probe-mktemp-gate-lint.sh.
-_MKTEMP_ASSIGN_RE='(^|[[:space:];])([A-Za-z_][A-Za-z0-9_]*)="?\$\(mktemp([[:space:]]|\))'
-_MKTEMP_SAMELINE_RE='\$\(mktemp[^)]*\)"?[[:space:]]*\|\|'
-_MKTEMP_DECL_RE='(^|[[:space:];])(local|declare|export|readonly|typeset)[[:space:]]+[^;]*\$\(mktemp'
+_MKTEMP_ASSIGN_RE='(^|[[:space:];])([A-Za-z_][A-Za-z0-9_]*)="?\$\((command[[:space:]]+)?([^[:space:])]*/)?mktemp([[:space:]]|\))'
+_MKTEMP_SAMELINE_RE='\$\((command[[:space:]]+)?([^[:space:])]*/)?mktemp[^)]*\)"?[[:space:]]*\|\|'
+_MKTEMP_DECL_RE='(^|[[:space:];])(local|declare|export|readonly|typeset)[[:space:]]+[^;]*\$\((command[[:space:]]+)?([^[:space:])]*/)?mktemp'
 _MKTEMP_MARKER_RE='#[[:space:]]*mktemp-gate:[[:space:]]*[^[:space:]]'
 _MKTEMP_STOP_RE='\|\|.*(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
 _MKTEMP_EXIT_RE='(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
@@ -232,7 +233,7 @@ _MKTEMP_EXIT_RE='(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
 # _mktemp_site_violations <content> <line-numbers|ALL> — prints "<lineno>: <line>" for every
 # mktemp assignment on the named lines (space-separated, 1-based) that fails the rule above.
 _mktemp_site_violations() {
-  local want="$2" line stmt var test_re i j k n ok seg
+  local want="$2" line stmt var test_re i j k n ok seg code
   local -a L
   mapfile -t L <<<"$1"
   n=${#L[@]}
@@ -253,9 +254,12 @@ _mktemp_site_violations() {
       [[ "${L[j]}" =~ ^[[:space:]]*(#|$) ]] && continue
       k=$((k + 1))
       [[ "${L[j]}" =~ $test_re ]] || continue
-      if [[ "${L[j]}" =~ $_MKTEMP_STOP_RE ]]; then ok=1
+      # Judge the stop on CODE, not text: blank quoted strings first, so `|| echo "exit 1"`
+      # (which prints and carries on) is not read as `|| exit 1` (2026-09-26 close review).
+      code=$(sed -E "s/\"([^\"\\]|\\.)*\"/\"\"/g; s/'[^']*'/''/g" <<<"${L[j]}")
+      if [[ "$code" =~ $_MKTEMP_STOP_RE ]]; then ok=1
       else
-        seg="${L[j]} ${L[j+1]:-} ${L[j+2]:-}"
+        seg="$code ${L[j+1]:-} ${L[j+2]:-}"
         [[ "$seg" =~ (^|[^A-Za-z_])then([^A-Za-z_]|$) && "$seg" =~ $_MKTEMP_EXIT_RE ]] && ok=1
       fi
       break   # the FIRST test of the variable decides

@@ -29,15 +29,19 @@
 # Backs docs/decisions.md "Probe mktemp residual gated" row. Reference: docs/scripts-reference.md.
 #
 # Usage: bash scripts/audit-probe-fixtures.sh [-j N] [--out DIR] [probe-basename ...]
+#        bash scripts/audit-probe-fixtures.sh --trace-verdict TRACE [SRC-NAME ...]
+#          (applies the pass-T rule to one trace file; SRC-NAMEs default to the tracked probes'
+#           basenames — tests/probes/probe-audit-trace-verdict.sh drives this)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-PAR=8 OUT="" ONLY=()
+PAR=8 OUT="" ONLY=() TRACE_ONLY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -j) PAR="${2:-}"; shift 2 ;;
     --out) OUT="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+    --trace-verdict) TRACE_ONLY="${2:-}"; shift 2; ONLY+=("$@"); set -- ;;
     -*) echo "audit-probe-fixtures: unknown flag $1" >&2; exit 2 ;;
     *) ONLY+=("$1"); shift ;;
   esac
@@ -135,7 +139,7 @@ trace_verdict() {
       for (k = cn + 1; k <= nf; k++) { nm[k] = fr[nf - k + 1]; minv[k] = d; ne[k] = 0 }
       cn = nf
       if (cn > 0 && d < minv[cn]) minv[cn] = d
-      if (cmd ~ /^mktemp([ \t]|$)/ && (src in SRC)) {
+      if (cmd ~ /^(command[ \t]+)?([^ \t]*\/)?mktemp([ \t]|$)/ && (src in SRC)) {
         total++
         if (cn == 0) { if (d >= 2) printf "%s:%s depth=%s frame=- frame-min-depth=0\n", src, ln, d }
         else { ne[cn]++; ev[cn, ne[cn]] = src SUBSEP ln SUBSEP d }
@@ -144,6 +148,12 @@ trace_verdict() {
     END { close_to(0); printf "MKTEMP_COUNT %d\n", total + 0 }
   ' "$1" | sort -u
 }
+
+if [ -n "$TRACE_ONLY" ]; then
+  [ -r "$TRACE_ONLY" ] || { echo "audit-probe-fixtures: cannot read trace $TRACE_ONLY" >&2; exit 2; }
+  [ "${#ONLY[@]}" -gt 0 ] && SRC_NAMES="${ONLY[*]}"
+  trace_verdict "$TRACE_ONLY"; exit 0
+fi
 
 ASSERT_RE='^[[:space:]]*(OK|PASS|ok|✓|✔)([^[:alnum:]]|$)|^\[?PASS\]?|[1-9][0-9]* passed|PASS: [1-9]'
 

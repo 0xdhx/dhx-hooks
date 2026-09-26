@@ -140,6 +140,14 @@ trap "rm -rf $T" EXIT'; git add tests/probes/probe-a.sh; }
 s26() { probe probe-a.sh 'T=$(mktemp -d) \
   --flag-that-is-not-a-guard
 cd "$T"'; git add tests/probes/probe-a.sh; }
+s27() { probe probe-a.sh 't=$(mktemp -d)
+[[ -n "$t" ]] || echo "exit 1"
+cd "$t"'; git add tests/probes/probe-a.sh; }
+s28() { probe probe-a.sh "t=\$(mktemp -d)
+[[ -n \"\$t\" ]] || { echo 'FAIL fixture setup: exit code 1 follows'; exit 1; }"; git add tests/probes/probe-a.sh; }
+s29() { probe probe-a.sh 't=$(command mktemp -d)
+cd "$t"'; git add tests/probes/probe-a.sh; }
+s30() { probe probe-a.sh 't=$(/usr/bin/mktemp -d) || exit 1'; git add tests/probes/probe-a.sh; }
 # advisory: an added $( ) call to a staged allocating function warns but never blocks
 s24() { probe probe-a.sh 'mk() {
   local _fx
@@ -216,6 +224,10 @@ expect "22 a gate on the 4th code line is too far — BLOCKS"                1 "
 expect "23 a test that only &&-continues does not stop — BLOCKS"           1 "$(run_case s23)"
 expect "23b a guard on a backslash-continued line passes (one statement)"   0 "$(run_case s25)"
 expect "23c a continuation that carries no guard still BLOCKS"             1 "$(run_case s26)"
+expect "23d 'exit' inside a quoted echo is text, not a stop — BLOCKS"      1 "$(run_case s27)"
+expect "23e a real exit after a message that mentions exit still passes"   0 "$(run_case s28)"
+expect "23f an ungated \$(command mktemp -d) BLOCKS"                        1 "$(run_case s29)"
+expect "23g a guarded path-qualified \$(/usr/bin/mktemp -d) passes"        0 "$(run_case s30)"
 expect "24 whole-tree: a clean tree returns 0"                             "0|" "$(run_tree t_clean)"
 expect "25 whole-tree: an ungated lib/ helper returns 1, named file:line"  "1|tests/probes/lib/h.sh:3" "$(run_tree t_dirty)"
 expect "26 advisory: T=\$(mk) of an allocating builder warns, never blocks" "0|yes" "$(run_adv s24)"
