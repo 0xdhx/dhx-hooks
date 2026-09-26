@@ -3238,9 +3238,15 @@ const DISORDER_TOLERANCE_MS = 60000; // matches cold-return gate's 60s slack
 // advance whose last recorded call has left the window — measured 87 of 216
 // missing-call runs over 2026-08-22..09-26; a full 8 MiB read+parse measured
 // 22.6 ms p50 / 42.6 ms max.
-// opts.untilPrior (B2 close-gate round 1): keep reading until a SECOND distinct
-// terminal main-chain call is in reach — the newest call's predecessor — for a
-// writer with no state file whose window holds no predecessor. Counted over
+// opts.untilTerminals = k (B2 close-gate rounds 1–2): keep reading until k
+// distinct terminal main-chain calls are in reach — k = 2 is the newest call's
+// predecessor (a writer with no state file whose window holds none); k = n + 1
+// is the predecessor of the oldest of n calls already in reach (a catch-up
+// whose anchor is past the bound). Pass maxBytes: Infinity to read until the
+// count is met or the file starts: CLASSIFYING a call needs its predecessor and
+// the compaction markers in between wherever they are (operator ruling
+// 2026-09-26: a post-compaction first call is `compact` at any distance), and
+// the read still stops at the nearest earlier call. Counted over
 // accepted records only (sidechain and <synthetic> are filtered above the
 // count, and a key repeated by fork-replay counts once), so a skipped record
 // can never stand in for the predecessor. A compact boundary is written after
@@ -3249,8 +3255,10 @@ const DISORDER_TOLERANCE_MS = 60000; // matches cold-return gate's 60s slack
 function parseTranscriptTail(transcriptPath, opts) {
   const o = opts || {};
   const untilKey = typeof o.untilKey === 'string' ? o.untilKey : null;
-  const untilPrior = o.untilPrior === true;
-  const maxBytes = (untilKey || untilPrior) && Number.isFinite(o.maxBytes) ? Math.max(o.maxBytes, TAIL_WINDOW) : TAIL_WINDOW;
+  const untilTerminals = Number.isInteger(o.untilTerminals) && o.untilTerminals > 1 ? o.untilTerminals : 0;
+  const maxBytes = !(untilKey || untilTerminals) ? TAIL_WINDOW
+    : o.maxBytes === Infinity ? Infinity
+    : Number.isFinite(o.maxBytes) ? Math.max(o.maxBytes, TAIL_WINDOW) : TAIL_WINDOW;
   let fd;
   try {
     fd = fs.openSync(transcriptPath, 'r');
@@ -3265,7 +3273,7 @@ function parseTranscriptTail(transcriptPath, opts) {
     let end = size;
     let carry = null;
     let keySeen = false;
-    const terminalKeys = new Set();   // untilPrior: distinct accepted terminal calls in reach
+    const terminalKeys = new Set();   // untilTerminals: distinct accepted terminal calls in reach
     for (;;) {
       const len = Math.min(TAIL_WINDOW, end);
       const start = end - len;
@@ -3295,11 +3303,11 @@ function parseTranscriptTail(transcriptPath, opts) {
         if (r.message.model === '<synthetic>') continue;
         chunk.push(r);
         if (untilKey && r.message.stop_reason && `${r.requestId || ''}:${r.message.id || ''}` === untilKey) keySeen = true;
-        if (untilPrior && r.message.stop_reason) terminalKeys.add(`${r.requestId || ''}:${r.message.id || ''}`);
+        if (untilTerminals && r.message.stop_reason) terminalKeys.add(`${r.requestId || ''}:${r.message.id || ''}`);
       }
       recs = chunk.concat(recs);
       end = start;
-      if (untilPrior) { if (terminalKeys.size >= 2 || end === 0 || size - end >= maxBytes) break; continue; }
+      if (untilTerminals) { if (terminalKeys.size >= untilTerminals || end === 0 || size - end >= maxBytes) break; continue; }
       if (!untilKey || keySeen || end === 0 || size - end >= maxBytes) break;
     }
     const reachedStart = end === 0;
@@ -3650,14 +3658,19 @@ function getCacheAge(data, tail) {
 // via backscan), idle expiry (UNEXPECTED_BUST → EXPECTED_COLD:expiry), and
 // `<synthetic>` records (were rows, and made the next call `model`).
 // 2026-09-26 wv:3 (B2 close-gate round 1): (a) with NO state file the class no
-// longer depends on transcript distance — the writer backscans (untilPrior,
-// same 8 MiB bound) to the newest call's predecessor whenever the window holds
+// longer depends on transcript distance — the writer backscans (untilTerminals,
+// no byte limit) to the newest call's predecessor whenever the window holds
 // none, so a post-compaction first call is `compact` and a warm call is WARM,
-// not `first` (`first` = no earlier call within reach); (b) the advance gate
+// not `first` (`first` = no earlier call in the transcript); (b) the advance gate
 // also fires when the FILE-ORDER last call changed, so a call appended with an
 // earlier timestamp than the recorded newest is written at its own render (it
 // was skipped, and lost outright once its anchor left the bound); such a
 // render writes no quota snapshot and never re-writes the recorded newest.
+// 2026-09-26 wv:4 (close-gate round 2; operator ruling: no byte limit when
+// classifying): the predecessor read behind a row's CLASS is unbounded on both
+// paths — with no state file, and on a catch-up whose anchor is past the bound
+// (which read UNKNOWN from the state predecessor) — so a compaction followed by
+// more than 8 MiB still reads `compact`. Catch-up ROWS keep the 8 MiB bound.
 // RESIDUAL LOSS, documented not fixed: (1) calls after a session's LAST render
 // (nothing later runs the writer); (2) calls before a session's first render —
 // with no state file only the newest is written; (3) calls beyond
@@ -3701,7 +3714,9 @@ const TELEMETRY_STATE_RETENTION_DAYS = (() => {
 // Bump on any change to what a row MEANS; `v` stays the schema version.
 // wv:3 (B2 close-gate round 1, 2026-09-26): no-state calls classify against a
 // backscanned predecessor, and late-timestamped calls are written.
-const TELEMETRY_WRITER_REV = 3;
+// wv:4 (round 2, same day): that predecessor read is not byte-bounded, on
+// either path.
+const TELEMETRY_WRITER_REV = 4;
 // Writer-path backscan bound. 8 MiB covers every missing-call run measured
 // 2026-09-26 (216 runs; the widest needed 7.88 MB); past it the oldest row
 // written carries catchup_truncated:true.
@@ -3823,12 +3838,13 @@ function recordCacheTelemetry(data, tail, nowMs) {
   // statusline never wrote): the window alone used to decide the class, so the
   // same call read WARM / expiry / bust with its predecessor 50 KB back and
   // EXPECTED_COLD:first 300 KB back — including a post-compaction first call
-  // (B2 close-gate round 1). Read back, writer-only and bounded, to the
-  // predecessor; classify exactly as if it were in the window (operator ruling
-  // 2026-09-26: full predecessor, not compaction-only). Still newest-only:
-  // without an anchor nothing says which earlier calls were recorded.
+  // (B2 close-gate round 1). Read back, writer-only and unbounded, to the
+  // predecessor; classify exactly as if it were in the window (operator
+  // rulings 2026-09-26: full predecessor, not compaction-only; no byte limit
+  // when classifying). Still newest-only: without an anchor nothing says which
+  // earlier calls were recorded.
   if (!anchorKey && t.ordered.indexOf(t.newest) === 0 && !t.reachedStart && typeof tp === 'string') {
-    const ext = parseTranscriptTail(tp, { untilPrior: true, maxBytes: TELEMETRY_BACKSCAN_BYTES });
+    const ext = parseTranscriptTail(tp, { untilTerminals: 2, maxBytes: Infinity });
     if (ext && ext.newest && ext.newest.key === key) t = ext;
   }
   let pending;
@@ -3840,6 +3856,16 @@ function recordCacheTelemetry(data, tail, nowMs) {
     // call, and say that calls before the oldest of them may be missing.
     truncated = true;
     pending = statePrev ? t.fileOrder.filter((g) => g.tsMs > statePrev.tsMs) : [];
+  }
+  // The rows are bounded; their CLASSIFICATION is not (close-gate round 2). With
+  // the anchor past the bound, the oldest row's predecessor — and a compaction
+  // just before it — is out of reach, so it fell back to the state predecessor
+  // and read UNKNOWN. Read on, unbounded, to one call before the oldest in reach
+  // and classify every row against that view.
+  let tc = t;
+  if (truncated && pending.length && !t.reachedStart && typeof tp === 'string') {
+    const ext = parseTranscriptTail(tp, { untilTerminals: t.fileOrder.length + 1, maxBytes: Infinity });
+    if (ext && ext.newest && ext.newest.key === key) tc = ext;
   }
   // An advance always writes its call; a file-order-only advance (a late call)
   // must not write the already-recorded newest a second time.
@@ -3857,13 +3883,15 @@ function recordCacheTelemetry(data, tail, nowMs) {
   }
 
   const rows = pending.map((g, i) => {
-    const idx = t.ordered.indexOf(g);
-    let prev = idx > 0 ? t.ordered[idx - 1] : null;
-    let prevSrc = prev ? (t === tail ? 'window' : 'backscan') : null;
+    // Classified against `tc` (t, or its unbounded extension): a separate
+    // parse, so the call is looked up by key, not by identity.
+    const idx = tc === t ? t.ordered.indexOf(g) : tc.ordered.findIndex((x) => x.key === g.key);
+    let prev = idx > 0 ? tc.ordered[idx - 1] : null;
+    let prevSrc = prev ? (tc === tail ? 'window' : 'backscan') : null;
     if (!prev && anchorKey && statePrev && statePrev.tsMs < g.tsMs) { prev = statePrev; prevSrc = 'state'; }
     let compactTsMs = null;
-    for (const c of t.compacts || []) if (c <= g.tsMs && (compactTsMs == null || c > compactTsMs)) compactTsMs = c;
-    const ev = classifyCacheEvent({ newest: g, prev, compactTsMs, corrupt: t.corrupt,
+    for (const c of tc.compacts || []) if (c <= g.tsMs && (compactTsMs == null || c > compactTsMs)) compactTsMs = c;
+    const ev = classifyCacheEvent({ newest: g, prev, compactTsMs, corrupt: tc.corrupt,
       noEarlierRecord: !anchorKey, prevFromState: prevSrc === 'state' });
     const row = {
       v: 1,

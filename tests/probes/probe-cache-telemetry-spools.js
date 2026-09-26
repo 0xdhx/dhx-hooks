@@ -538,6 +538,29 @@ const bustShape = { input_tokens: 5, cache_read_input_tokens: 20000, cache_creat
     last.class === 'EXPECTED_COLD:compact' && last.gap_s === 630);
 }
 
+// [B2-D2i] Classification is not byte-bounded (close-gate round 2; operator
+// ruling 2026-09-26: remove the limit when classifying). 9 MiB between the
+// boundary and the first post-compaction call — past the 8 MiB catch-up bound —
+// still reads compact, with and without a state file. Catch-up ROWS keep the
+// bound (and the catchup_truncated flag); only the predecessor read is unbounded.
+{
+  const nine = (() => { const c = b2Filler(1024 * 1024); let s = ''; for (let i = 0; i < 9; i++) s += c; return s; })();
+  const post = boundary('2026-09-01T11:00:00.000Z') + nine + b2('2026-09-01T11:00:30.000Z', cold(40000));
+  const rows = noStateOnce('d2i', b2('2026-09-01T10:50:00.000Z', warm(150000)) + post);
+  const last = rows[rows.length - 1] || {};
+  ok(`[B2-D2i] no state, 9 MiB after the boundary: EXPECTED_COLD:compact (saw ${last.class})`,
+    rows.length === 1 && last.class === 'EXPECTED_COLD:compact' && last.gap_s === 630);
+  const sid = b2Sid('d2j');
+  const t = path.join(TMP, 'b2-d2j.jsonl');
+  fs.writeFileSync(t, b2('2026-09-01T10:50:00.000Z', warm(150000)));
+  render(sid, t);
+  fs.appendFileSync(t, post);
+  render(sid, t);
+  const sl = b2Rows(sid).pop() || {};
+  ok(`[B2-D2i] with state, 9 MiB after the boundary: EXPECTED_COLD:compact, not UNKNOWN (saw ${sl.class})`,
+    sl.class === 'EXPECTED_COLD:compact' && sl.gap_s === 630 && sl.prev_src === 'backscan');
+}
+
 // [B2-D1d] A call appended with a timestamp EARLIER than the recorded newest
 // (within the parser's disorder tolerance) is written at its own render — the
 // advance gate keys on the file-order last call too, not the ts-newest alone.
@@ -650,9 +673,9 @@ const b2Classify = (lines) => {
 {
   const rows = b2Rows(b2Sid('d1'));
   const snaps = snapRowsFor(b2Sid('d1'));
-  ok('[B2-wv] every new event and snapshot row carries wv:3 and keeps v:1',
-    rows.length > 0 && rows.every((r) => r.wv === 3 && r.v === 1)
-    && snaps.length > 0 && snaps.every((r) => r.wv === 3 && r.v === 1));
+  ok('[B2-wv] every new event and snapshot row carries wv:4 and keeps v:1',
+    rows.length > 0 && rows.every((r) => r.wv === 4 && r.v === 1)
+    && snaps.length > 0 && snaps.every((r) => r.wv === 4 && r.v === 1));
 }
 
 Promise.resolve(typeof b2Glyph !== 'undefined' ? b2Glyph : '').then((g) => {
