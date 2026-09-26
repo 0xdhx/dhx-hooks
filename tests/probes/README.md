@@ -67,9 +67,12 @@ setup is gated".
   where `local`'s own status masks mktemp's and the guard never fires. "Right after" is checked:
   the first test of the variable must sit within the next 3 code lines and must **stop** on failure
   (`|| … exit/return`, or an `if … then` that exits); a test that only feeds an `&&` chain, or a
-  cleanup loop's `[ -d "$d" ] && rm -rf "$d"`, is not a gate. The polarity must fit: `|| exit` after
-  a test that the dir is *present* (`-n`, `-d`), `if … then exit` after one that it is *missing*
-  (`-z`, `! -d`) — `[[ ! -d "$t" ]] || exit 1` exits when setup worked and carries on when it failed. Two dirs gated jointly further down
+  cleanup loop's `[ -d "$d" ] && rm -rf "$d"`, is not a gate. A gate is accepted for what it
+  *proves*: `[[ E ]] || exit` with E a pure `&&` conjunction holding a *present*-test of the variable
+  (`-d`; for a mktemp result `-n` too), or `if [[ E ]]; then … exit` with E a pure `||` disjunction
+  holding a *missing*-test (`! -d`; `-z` for mktemp). `[[ ! -d "$t" ]] || exit 1` exits when setup
+  worked; `[[ -n "$X" || -d "$X" ]] || exit 1` lets a printed-but-missing path through; both fail.
+  The first line that uses the variable must be the gate (a `trap` naming it is fine). Two dirs gated jointly further down
   mark the first assignment `# mktemp-gate: <why>`. A staged lint enforces this on added lines
   (`verify-hook-patterns.sh`, `lint_probe_mktemp_gates`), and `probe-mktemp-gates-whole-tree.sh`
   runs the same checker over every line of every probe on each tier run (zero ungated sites since

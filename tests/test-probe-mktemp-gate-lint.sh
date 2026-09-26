@@ -260,6 +260,35 @@ p04() { probe probe-a.sh 't=$(mktemp -d)
 if ! [[ -d "$t" ]]; then echo "FAIL fixture setup: x"; exit 1; fi'; git add tests/probes/probe-a.sh; }
 p05() { probe probe-a.sh 't=$(mktemp -d)
 [[ ! -z "$t" && -d "$t" ]] || { echo "FAIL fixture setup: x"; exit 1; }'; git add tests/probes/probe-a.sh; }
+# gates are accepted by what they PROVE (2026-09-26, close review round 2): `[[ E ]] || exit` needs a
+# pure conjunction with a present-term, `if [[ E ]]; then exit` a pure disjunction with a missing-term.
+qp() { probe probe-a.sh "$ROOT
+$FX"'
+command -v nosuchbin-dhx >/dev/null 2>&1 || { echo "SKIP: nosuchbin-dhx absent"; exit 0; }'"
+$1"; git add tests/probes/probe-a.sh; }
+q01() { qp 'X=$(mkfx a)
+[[ -n "$X" || -d "$X" ]] || exit 1
+cd "$X"'; }
+q02() { qp 'X=$(mkfx a)
+[[ -n "$X" ]] || exit 1'; }
+q03() { qp 'X=$(mkfx a) || exit 1
+cd "$X"'; }
+q04() { qp 'X=$(mkfx a)
+cd "$X"
+[[ -n "$X" && -d "$X" ]] || exit 1'; }
+q05() { qp 'X=$(mkfx a)
+trap '"'"'rm -rf "$X"'"'"' EXIT
+[[ -n "$X" && -d "$X" ]] || exit 1'; }
+q06() { qp 'X=$(mkfx a)
+[[ ( -d "$X" ) ]] || exit 1'; }
+q07() { qp 'X=$(mkfx a)
+if [[ ! -d "$X" && -n "$X" ]]; then exit 1; fi'; }
+q08() { probe probe-a.sh 't=$(mktemp -d)
+[[ -n "$t" ]] || exit 1'; git add tests/probes/probe-a.sh; }
+q09() { qp 'X=$(mkfx a)
+[[ -d "$X" && -n " ]] || exit 1" ]] && cd "$X"'; }
+q10() { qp 'X=$(mkfx a)
+[[ -n "$X" && -d "$X" ]] || die "mkfx"'; }
 # run_pwned <setup-fn> — echoes "<FAIL>|<PWNED file created yes/no>"
 run_pwned() {
   local setup_fn="$1" repo
@@ -363,5 +392,15 @@ expect "p02 [[ -z \"\$t\" ]] || exit 1 is inverted — BLOCKS"                1 
 expect "p03 if [[ -d \"\$t\" ]]; then exit — inverted — BLOCKS"             1 "$(run_case p03)"
 expect "p04 if ! [[ -d \"\$t\" ]]; then exit passes"                        0 "$(run_case p04)"
 expect "p05 [[ ! -z \"\$t\" && -d \"\$t\" ]] || exit passes (double negation is a present-test)" 0 "$(run_case p05)"
+expect "q01 [[ -n X || -d X ]] || exit behind a SKIP — a disjunction proves nothing — BLOCKS" 1 "$(run_case q01)"
+expect "q02 a builder gate on -n alone (the path prints anyway) BLOCKS"      1 "$(run_case q02)"
+expect "q03 X=\$(helper) || exit — the helper's printf status — BLOCKS"     1 "$(run_case q03)"
+expect "q04 a use of X before its gate BLOCKS"                              1 "$(run_case q04)"
+expect "q05 a trap naming X before the gate passes"                         0 "$(run_case q05)"
+expect "q06 a parenthesised test is not recognised — BLOCKS"                1 "$(run_case q06)"
+expect "q07 if [[ ! -d X && -n X ]]; then exit — a conjunction in form N — BLOCKS" 1 "$(run_case q07)"
+expect "q08 mktemp: [[ -n \"\$t\" ]] || exit 1 still passes (empty exactly on failure)" 0 "$(run_case q08)"
+expect "q09 a quoted \"]] || exit 1\" does not fake a gate — BLOCKS"          1 "$(run_case q09)"
+expect "q10 || some_function (not exit/return) is not recognised — BLOCKS"   1 "$(run_case q10)"
 
 print_results

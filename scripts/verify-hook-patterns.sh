@@ -203,13 +203,12 @@ EOF
 #       over a `\` continuation — and the
 #       assignment is not a `local`/`declare`/`export`/`readonly`/`typeset` word, whose own
 #       status would mask mktemp's (`local t=$(mktemp) || exit 1` never exits); or
-#   (b) within the next 3 code lines (comments and blanks skipped), the FIRST test of the
-#       variable (`[[ -n "$VAR" && -d "$VAR" ]]`, -d/-n/-e/-f/-s/-z, any operand of the
-#       test, so `[[ -z "$VAR" || ! -d "$VAR" ]]` counts) STOPS on failure: the
-#       line carries `|| … exit|return`, or it opens an `if … then` that exits/returns within
-#       two more lines — and the POLARITY fits (2026-09-26): a test that the fixture is
-#       PRESENT (-n/-d/-e/-f/-s) pairs with `|| exit`, one that it is MISSING (-z, `! -d`, or
-#       `! [[ … ]]`) with `if … then exit`; `[[ ! -d "$VAR" ]] || exit 1` exits on success; or
+#   (b) within the next 3 code lines (comments and blanks skipped), the FIRST line that uses the
+#       variable (a `trap` naming it excepted) is a gate that PROVES the fixture exists on the
+#       path that continues: `[[ E ]] || … exit|return` with E a pure conjunction holding a
+#       present-test (-n/-d/-e/-f/-s), or `if [[ E ]]; then … exit` with E a pure disjunction
+#       holding a missing-test (-z, `! -d`) — see _alloc_gated for why that one term suffices;
+#       or
 #   (c) the assignment line carries `# mktemp-gate: <reason>` — for a joint gate placed
 #       further down; the reason is the reviewable part.
 # (b) was order-blind until 2026-09-25 (a test ANYWHERE counted), which let a cleanup loop's
@@ -255,40 +254,102 @@ _MKDIR_MARKER_RE='#[[:space:]]*mkdir-gate:[[:space:]]*[^[:space:]]'
 _MKTEMP_STOP_RE='\|\|.*(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
 _MKTEMP_EXIT_RE='(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$)'
 
-# _alloc_gated <index> <var> <sameline-re> <decl-re> — 0 when the allocation assigned to <var>
-# on line L[index] is stopped by rule (a) or (b). Reads L[] and n from the CALLER's scope
-# (bash dynamic scoping), so both checkers judge a gate with one implementation.
+# _alloc_gated <index> <var> <kind> <sameline-re> <decl-re> — 0 when the allocation assigned to
+# <var> on line L[index] is STOPPED in the probe's own shell. Reads L[] and n from the CALLER's
+# scope (bash dynamic scoping), so the mktemp and builder checkers judge a gate with one
+# implementation. <kind> is mktemp or mkdir; <sameline-re> empty disables rule (a).
+#
+# A gate is accepted by what it PROVES, not by how it looks (2026-09-26, close review rounds 1-2:
+# `[[ ! -d "$X" ]] || exit 1` and `[[ -n "$X" || -d "$X" ]] || exit 1` both passed a
+# "first test that stops" rule while letting a missing dir through). Three forms, each judged on
+# the test expression E inside ONE `[[ … ]]` / `[ … ]`:
+#   P   `[[ E ]] || … exit|return`      the probe continues only if E is true, so E must be a
+#       `if ! [[ E ]]; then … exit`     pure conjunction (no top-level || / -o) with a conjunct
+#                                       that the fixture is PRESENT;
+#   N   `if [[ E ]]; then … exit`       the probe continues only if E is false, so E must be a
+#                                       pure disjunction (no top-level && / -a) with a disjunct
+#                                       that it is MISSING.
+# Every conjunct holds (P) or every disjunct fails (N) on the path that continues, so that one
+# term is enough and the other terms cannot weaken it. PRESENT is existence (-d/-e) for a
+# builder — it prints a path whether or not its mkdir worked — and also -n/-f/-s (or ! -z) for
+# mktemp, whose output is empty exactly when it failed. MISSING is the negation. Anything else —
+# parentheses, `test`, a chain of `[ ]`, a function that exits — is not recognised and fails
+# closed. The FIRST line after the assignment that uses the variable (outside single quotes;
+# a `trap` line excepted) must BE the gate: a use before it is the damage the gate prevents.
+# Rule (a) is kept for mktemp only: `t=$(mktemp -d) || exit 1` carries mktemp's own status,
+# while `X=$(helper) || exit 1` carries the helper's last command's (a printf that succeeded).
 _alloc_gated() {
-  local i="$1" var="$2" same="$3" decl="$4" stmt j k test_re code seg
-  # (a) reads the whole STATEMENT: `t=$(mktemp -d) \` + `  || { …; exit 1; }` is one line to bash.
+  local i="$1" var="$2" kind="$3" same="$4" decl="$5" stmt j k unq ref_re
   stmt=${L[i]} j=$i
   while [[ "$stmt" == *\\ ]] && (( j + 1 < n )); do j=$((j + 1)); stmt="${stmt%\\} ${L[j]}"; done
-  if [[ "$stmt" =~ $same ]] && ! [[ "$stmt" =~ $decl ]]; then return 0; fi
-  test_re='(\[\[?|&&|\|\|)[[:space:]]+(![[:space:]]+)?-[dnefsz][[:space:]]+"?\$\{?'"$var"'\}?"?([[:space:]]|$)'
-  # POLARITY (2026-09-26 close review, round 1): a test can say the fixture is MISSING
-  # (-z "$t", ! -d "$t", or the whole test negated: `! [[ -d "$t" ]]`) or PRESENT (-n/-d/-e/-f/-s,
-  # or ! -z). A missing-test stops the probe only as `if … then exit`; a present-test only with
-  # `|| exit`. `[[ ! -d "$t" ]] || exit 1` carries on exactly when the dir is missing, and
-  # passed the gate until this check.
-  neg_re='(\[\[?|&&|\|\|)[[:space:]]+(![[:space:]]+-[defns]|-z)[[:space:]]+"?\$\{?'"$var"'\}?"?([[:space:]]|$)'
-  local neg
+  if [ -n "$same" ] && [[ "$stmt" =~ $same ]] && ! [[ "$stmt" =~ $decl ]]; then return 0; fi
+  ref_re='\$\{?'"$var"'([^A-Za-z0-9_]|$)'
   k=0
-  for ((j = i + 1; j < n && k < 3; j++)); do
+  for ((j = j + 1; j < n && k < 3; j++)); do
     [[ "${L[j]}" =~ ^[[:space:]]*(#|$) ]] && continue
     k=$((k + 1))
-    [[ "${L[j]}" =~ $test_re ]] || continue
-    neg=0
-    [[ "${L[j]}" =~ $neg_re ]] && neg=1
-    [[ "${L[j]}" =~ (^|[\;\&\|\(\{[:space:]])![[:space:]]+\[ ]] && neg=$((1 - neg))
-    # Judge the stop on CODE, not text: blank quoted strings first, so `|| echo "exit 1"`
-    # (which prints and carries on) is not read as `|| exit 1` (2026-09-26 close review).
-    code=$(sed -E "s/\"([^\"\\]|\\.)*\"/\"\"/g; s/'[^']*'/''/g" <<<"${L[j]}")
-    if [[ "$code" =~ $_MKTEMP_STOP_RE ]]; then [ "$neg" -eq 0 ]; return; fi
-    seg="$code ${L[j+1]:-} ${L[j+2]:-}"
-    if [[ "$seg" =~ (^|[^A-Za-z_])then([^A-Za-z_]|$) && "$seg" =~ $_MKTEMP_EXIT_RE ]]; then [ "$neg" -eq 1 ]; return; fi
-    return 1   # the FIRST test of the variable decides
+    stmt=${L[j]}
+    while [[ "$stmt" == *\\ ]] && (( j + 1 < n )); do j=$((j + 1)); stmt="${stmt%\\} ${L[j]}"; done
+    unq=$(sed -E "s/'[^']*'/''/g" <<<"$stmt")
+    [[ "$unq" =~ $ref_re ]] || continue
+    _gate_proves "$stmt" "$var" "$kind" "${L[j+1]:-} ${L[j+2]:-}" && return 0
+    [[ "$unq" =~ ^[[:space:]]*trap[[:space:]] ]] && continue
+    return 1
   done
   return 1
+}
+
+# _gate_mask <line> — the line with every ] & | ; { } ( ) # inside '…' or "…" turned into _, so
+# the structure below can be matched without a quoted "]]" or "||" faking it; "$X" stays readable.
+_gate_mask() {
+  awk '{ o = ""; q = ""
+         for (i = 1; i <= length($0); i++) {
+           c = substr($0, i, 1)
+           if (q == "") { if (c == "\047" || c == "\"") q = c; o = o c; continue }
+           if (q == "\"" && c == "\\") { o = o c substr($0, i + 1, 1); i++; continue }
+           if (c == q) { q = ""; o = o c; continue }
+           o = o (index("]&|;{}()#", c) ? "_" : c)
+         }
+         print o }' <<<"$1"
+}
+
+# _gate_proves <statement> <var> <kind> <next-two-lines> — 0 when the statement is a form-P or
+# form-N gate (see _alloc_gated) that proves <var>'s fixture exists on the path that continues.
+_gate_proves() {
+  local m var="$2" kind="$3" form e tail t has_and=0 has_or=0 ok=0 pos neg
+  local -a terms
+  m=$(_gate_mask "$1")
+  if [[ "$m" =~ ^[[:space:]]*if[[:space:]]+![[:space:]]+(\[\[?)[[:space:]]([^]]*)[[:space:]]\]\]?[[:space:]]*\;[[:space:]]*then(.*)$ ]]; then
+    form=P e=${BASH_REMATCH[2]} tail="${BASH_REMATCH[3]} $4"
+  elif [[ "$m" =~ ^[[:space:]]*if[[:space:]]+(\[\[?)[[:space:]]([^]]*)[[:space:]]\]\]?[[:space:]]*\;[[:space:]]*then(.*)$ ]]; then
+    form=N e=${BASH_REMATCH[2]} tail="${BASH_REMATCH[3]} $4"
+  elif [[ "$m" =~ ^[[:space:]]*(\[\[?)[[:space:]]([^]]*)[[:space:]]\]\]?[[:space:]]*\|\|(.*)$ ]]; then
+    form=P e=${BASH_REMATCH[2]} tail=${BASH_REMATCH[3]}
+    # the stop must be the whole right side: `exit`/`return`, or a { … } group containing one
+    [[ "$tail" =~ ^[[:space:]]*(exit|return)([^A-Za-z_]|$) || "$tail" =~ ^[[:space:]]*\{[^}]*(^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$) ]] || return 1
+  else
+    return 1
+  fi
+  [[ "$e" == *'('* || "$e" == *')'* ]] && return 1
+  [[ "$form" == N ]] && { [[ "$tail" =~ (^|[^A-Za-z_])(exit|return)([^A-Za-z_]|$) ]] || return 1; }
+  [[ "$e" =~ \&\&|[[:space:]]-a[[:space:]] ]] && has_and=1
+  [[ "$e" =~ \|\||[[:space:]]-o[[:space:]] ]] && has_or=1
+  if [ "$kind" = mkdir ]; then pos='de'; else pos='defns'; fi
+  neg=$pos
+  mapfile -t terms < <(sed -E 's/&&|\|\||[[:space:]]-a[[:space:]]|[[:space:]]-o[[:space:]]/\n/g' <<<"$e")
+  for t in "${terms[@]}"; do
+    t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+    if [ "$form" = P ]; then
+      [ "$has_or" -eq 1 ] && return 1
+      if [[ "$t" =~ ^-([a-z])[[:space:]]+\"?\$\{?"$var"\}?\"?$ ]] && [[ "$pos" == *"${BASH_REMATCH[1]}"* ]]; then ok=1; fi
+      if [ "$kind" = mktemp ] && [[ "$t" =~ ^![[:space:]]+-z[[:space:]]+\"?\$\{?"$var"\}?\"?$ ]]; then ok=1; fi
+    else
+      [ "$has_and" -eq 1 ] && return 1
+      if [[ "$t" =~ ^![[:space:]]+-([a-z])[[:space:]]+\"?\$\{?"$var"\}?\"?$ ]] && [[ "$neg" == *"${BASH_REMATCH[1]}"* ]]; then ok=1; fi
+      if [ "$kind" = mktemp ] && [[ "$t" =~ ^-z[[:space:]]+\"?\$\{?"$var"\}?\"?$ ]]; then ok=1; fi
+    fi
+  done
+  [ "$ok" -eq 1 ]
 }
 
 # _mktemp_site_violations <content> <line-numbers|ALL> — prints "<lineno>: <line>" for every
@@ -305,7 +366,7 @@ _mktemp_site_violations() {
     [[ "$line" =~ $_MKTEMP_ASSIGN_RE ]] || continue
     var=${BASH_REMATCH[2]}
     [[ "$line" =~ $_MKTEMP_MARKER_RE ]] && continue
-    _alloc_gated "$i" "$var" "$_MKTEMP_SAMELINE_RE" "$_MKTEMP_DECL_RE" && continue
+    _alloc_gated "$i" "$var" mktemp "$_MKTEMP_SAMELINE_RE" "$_MKTEMP_DECL_RE" && continue
     printf '%d: %s\n' "$((i + 1))" "$line"
   done
 }
@@ -484,7 +545,7 @@ _probe_alloc_table() {
 # _builder_site_violations <content> <table> — prints "<lineno>: <line>  [<why>]" for every
 # `$(fn …)` call of an allocating function that fails the rule above.
 _builder_site_violations() {
-  local table="$2" mk="" mt="" row no kind fn var canon raw same decl alt i n line
+  local table="$2" mk="" mt="" row no kind fn var canon raw i n line
   local -a L
   while read -r row fn kind; do   # default IFS: no field is ever empty (var is - when absent)
     [ "$row" = FN ] || continue
@@ -494,9 +555,6 @@ _builder_site_violations() {
   mapfile -t L <<<"$1"
   n=${#L[@]}
   canon=$(awk -F'\t' '$1 == "CALLS" { print $2 }' <<<"$table")
-  alt=$(sed 's/\./\\./g' <<<"$mk")
-  same='\$\([[:space:]]*('"$alt"')([[:space:]][^)]*)?\)"?[[:space:]]*\|\|'
-  decl='(^|[[:space:];])(local|declare|export|readonly|typeset)[[:space:]]+[^;]*\$\([[:space:]]*('"$alt"')([[:space:]]|\)|$)'
   while read -r no kind fn var; do
     if [ "$no" = RAWCALLS ]; then raw=$kind; continue; fi
     line=${L[no - 1]}
@@ -507,7 +565,7 @@ _builder_site_violations() {
         [[ "$line" =~ $_MKDIR_MARKER_RE ]] && continue
         if [ "$var" = - ]; then
           printf '%d: %s  [%s creates a directory; capture it in a variable and gate it]\n' "$no" "$line" "$fn"
-        elif ! _alloc_gated "$((no - 1))" "$var" "$same" "$decl"; then
+        elif ! _alloc_gated "$((no - 1))" "$var" mkdir "" ""; then
           printf '%d: %s  [%s creates a directory; nothing stops the probe if it failed]\n' "$no" "$line" "$fn"
         fi ;;
     esac

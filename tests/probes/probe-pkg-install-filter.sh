@@ -63,6 +63,7 @@ trap 'rm -rf "$TMP"' EXIT
 # then installs into the current directory (reproduced 2026-09-25: package-lock.json created).
 make_fake_bin() { # $1=out-var  $2=binname  $3=fixture-file  $4=exit-code
   local _out="$1" bin; bin=$(mktemp -d "$TMP/bin-XXXXXX")
+  [[ -n "$bin" && -d "$bin" ]] || { echo "FAIL fixture setup: mktemp -d failed for the fake $2 bin under $TMP"; exit 1; }
   printf '#!/usr/bin/env bash\ncat %q\nexit %s\n' "$3" "$4" > "$bin/$2"
   chmod +x "$bin/$2"
   [[ -n "$bin" && -x "$bin/$2" ]] || { echo "FAIL fixture setup: fake $2 did not build under $TMP — refusing to let the real $2 run"; exit 1; }
