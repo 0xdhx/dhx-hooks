@@ -478,7 +478,7 @@ exec "$REAL" "\${out[@]}"
                      item({ id: 'bi-pr', pr_eligible: true, cadence_hours: 24, last_checked_at: at(c.secs) })];
       const [a, b] = pair(items);
       check(`(11) ${c.name}: both inbox blocks render, stdout byte-identical a minute apart`,
-        a.status === 0 && a.stdout.includes('bi-act') && a.stdout.includes('Ready for your PR (1)')
+        a.status === 0 && b.status === 0 && a.stdout.includes('bi-act') && a.stdout.includes('Ready for your PR (1)')
           && a.stdout.includes('(overdue)') === c.overdue && a.stdout === b.stdout,
         `a=${j(a.stdout)} b=${j(b.stdout)}`);
     }
