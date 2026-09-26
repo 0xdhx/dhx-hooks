@@ -707,16 +707,9 @@ function checkPluginRegistry(configDir, sessionId) {
   // ad-hoc invocation; keep historical behavior of firing immediately) or
   // when the env override is 0 (probes/strict mode).
   if (sessionId && REGISTRY_STARTUP_SUPPRESS_MS > 0) {
-    try {
-      const cacheDir = path.join(os.homedir(), '.cache', 'dhx');
-      const ccTicks = findCCTicks(process.ppid);
-      const suffix = ccTicks ? `-p${ccTicks}` : '';
-      const snapshotFile = path.join(cacheDir, `drift-snapshot-${sessionId}${suffix}.json`);
-      const ageMs = Date.now() - fs.statSync(snapshotFile).mtimeMs;
-      if (ageMs >= 0 && ageMs < REGISTRY_STARTUP_SUPPRESS_MS) return '';
-    } catch {
-      return ''; // snapshot absent → in startup window
-    }
+    const ageMs = driftSnapshotAgeMs(sessionId);
+    if (ageMs === null) return ''; // snapshot absent → in startup window
+    if (ageMs >= 0 && ageMs < REGISTRY_STARTUP_SUPPRESS_MS) return '';
   }
 
   // Settings is the declaring source — this is the gate. If settings is
@@ -978,23 +971,134 @@ function laneIdFor(configDir, home) {
 // this lane's. undefined is NOT zero: the advisory handler renders it as
 // `symlinks:?` so an absent reading can never present as a clean one.
 function readLaneHealth(configDir, home) {
+  return readLaneHealthReading(configDir, home).count;
+}
+
+// The same read, also returning the sidecar's `checked` stamp (epoch seconds, or
+// undefined) so readHealthCache can judge its staleness from the ONE observation
+// that produced the count — never a second read of a file that can be rewritten
+// between the two.
+function readLaneHealthReading(configDir, home) {
+  const none = { count: undefined, checked: undefined };
   try {
     // ONE resolution of configDir. This used to realpath it inside laneIdFor() to build the
     // path, then realpath it AGAIN for the stamp comparison — two observations of a path
     // that is free to change between them, the same shape a close-gate reviewer refuted in
     // the publisher and in the hook. laneIdFor() is idempotent on an already-real path.
     let real;
-    try { real = fs.realpathSync(configDir); } catch { return undefined; }
+    try { real = fs.realpathSync(configDir); } catch { return none; }
     const id = laneIdFor(real, home);
-    if (!id) return undefined;
+    if (!id) return none;
     const laneFile = path.join(home, '.cache', 'dhx', `health-lane-${id}.json`);
     const lane = JSON.parse(fs.readFileSync(laneFile, 'utf8'));
-    if (!lane || lane.config_dir !== real) return undefined;
-    if (!Number.isInteger(lane.missing_symlinks) || lane.missing_symlinks < 0) return undefined;
-    return lane.missing_symlinks;
+    if (!lane || lane.config_dir !== real) return none;
+    if (!Number.isInteger(lane.missing_symlinks) || lane.missing_symlinks < 0) return none;
+    return { count: lane.missing_symlinks, checked: lane.checked };
   } catch {
-    return undefined;
+    return none;
   }
+}
+
+// --- Health-reading staleness (2026-09-26) ---
+//
+// health.json and the lane sidecar are written by dhx-health-check.sh, which runs from
+// the plugin manifest's SessionStart dispatcher. Anything that stops that check from
+// running — a corrupt hooks.json on a CC version that reads the live manifest, a broken
+// dispatcher, a missing link — leaves the PREVIOUS reading in place, and a previous `ok`
+// used to render as silence, i.e. as healthy. A reading is now judged before it is
+// trusted, and an unvouched one renders `health:?` (machine-wide file) or `symlinks:?`
+// (sidecar) instead. Faults a stale reading carries STILL render: only the `ok` is
+// unvouched, and hiding a last-known fault would recreate the silent-ok defect for
+// faults. Operator-chosen rule, 2026-09-26 (docs/decisions.md row of that date).
+//
+// STALE when either holds, once the startup grace has passed:
+//   1. `checked` predates this CC process's start. Every session runs the check at its
+//      own start and every later writer only moves `checked` forward, so a stamp older
+//      than the process means no check ran in this process's life. A pre-spawned
+//      `--bg-spare` process starts before its session is claimed, which only makes the
+//      rule MORE conservative (the anchor is earlier), never wrong.
+//   2. (health.json only) hooks.json was modified after `checked`: the wiring verdict
+//      predates the manifest it describes. Catches a manifest edited mid-session, which
+//      rule 1 cannot see in a long-lived session. Whole-second compare, because
+//      `checked` is floored to seconds and an edit + check in one second is not stale.
+// There is deliberately NO fixed-age rule: health.json is machine-wide and a quiet night
+// legitimately leaves it hours old, so an age cap would fire on a healthy box.
+//
+// NOT JUDGED (renders as before) during the startup grace: this session's check ran 5s
+// BEFORE its first render on 2026-09-26 but can also land after it, so the first minute
+// is left alone. The anchor is the drift snapshot's mtime — the same one
+// REGISTRY_STARTUP_SUPPRESS_MS uses, written by checkDrift's first invocation and by no
+// hook, so it exists even when the manifest is broken. Snapshot re-baselines move it
+// forward, which can only re-open the grace for a minute. No session_id → not judged.
+//
+// RESIDUAL (stated): rule 1 converts the process's start ticks to wall time through
+// /proc/stat btime. A wall-clock STEP after the process started (WSL resyncing after a
+// host sleep) shifts that anchor by the step size; HEALTH_CLOCK_SKEW_MS absorbs small
+// steps, and a larger one self-heals at the next session start on any lane.
+const HEALTH_STALE_GRACE_MS = (() => {
+  const raw = parseInt(process.env.DHX_HEALTH_STALE_GRACE_MS, 10);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 60_000;
+})();
+const HEALTH_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+// Age of this session's drift snapshot in ms, or null when it is absent/unreadable
+// (= first refresh, still in startup). Shared by the registry startup suppression and
+// the health staleness grace so the two agree on what "session start" means.
+function driftSnapshotAgeMs(sessionId) {
+  try {
+    const ccTicks = findCCTicks(process.ppid);
+    const suffix = ccTicks ? `-p${ccTicks}` : '';
+    const snapshotFile = path.join(os.homedir(), '.cache', 'dhx', `drift-snapshot-${sessionId}${suffix}.json`);
+    return Date.now() - fs.statSync(snapshotFile).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+// Wall-clock start of the CC process in ms, or null (non-Linux / unreadable). Probe
+// override DHX_HEALTH_PROC_START_MS mirrors DHX_WSL_UPTIME_MS: /proc is not under $HOME,
+// so a fake-HOME fixture cannot control it. Validated, not blindly trusted.
+function ccProcessStartMs() {
+  const override = parseFloat(process.env.DHX_HEALTH_PROC_START_MS);
+  if (Number.isFinite(override) && override >= 0) return override;
+  try {
+    const ticks = parseInt(findCCTicks(process.ppid), 10);
+    if (!Number.isFinite(ticks)) return null;
+    const m = /^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'));
+    if (!m) return null;
+    return (parseInt(m[1], 10) + ticks / 100) * 1000; // USER_HZ is 100 on Linux
+  } catch {
+    return null;
+  }
+}
+
+// The manifest dhx-health-check.sh measures; same env override it honours.
+function hooksManifestPath() {
+  return process.env.DHX_HOOKS_MANIFEST
+    || path.join(__dirname, '..', 'dhx-plugin', 'plugins', 'dhx', 'hooks', 'hooks.json');
+}
+
+// Is a reading stamped `checked` (epoch seconds) too old to vouch for? `ctx` carries
+// the per-render inputs so both files are judged against ONE observation of each.
+// A missing or non-numeric stamp is unvouched once judged.
+function healthReadingStale(checked, ctx, { manifest = false } = {}) {
+  if (!ctx.judge) return false;
+  if (!Number.isFinite(checked)) return true;
+  if (ctx.procStartMs !== null && checked * 1000 < ctx.procStartMs - HEALTH_CLOCK_SKEW_MS) return true;
+  if (manifest && ctx.manifestMtimeMs !== null && Math.floor(ctx.manifestMtimeMs / 1000) > checked) return true;
+  return false;
+}
+
+function healthStaleContext(sessionId) {
+  let judge = !!sessionId;
+  if (judge && HEALTH_STALE_GRACE_MS > 0) {
+    const age = driftSnapshotAgeMs(sessionId);
+    judge = age !== null && age >= HEALTH_STALE_GRACE_MS;
+  }
+  if (!judge) return { judge: false, procStartMs: null, manifestMtimeMs: null };
+  let manifestMtimeMs = null;
+  try { manifestMtimeMs = fs.statSync(hooksManifestPath()).mtimeMs; } catch { /* absent → rule 2 n/a */ }
+  return { judge: true, procStartMs: ccProcessStartMs(), manifestMtimeMs };
 }
 
 function readHealthCache(sessionId) {
@@ -1008,6 +1112,13 @@ function readHealthCache(sessionId) {
       if (!err) {
         try { h = JSON.parse(data); } catch { h = {}; }
       }
+      if (!h || typeof h !== 'object') h = {};
+
+      // Judge the machine-wide reading BEFORE the lane-local overrides below write
+      // into `h` — its own `checked` is the stamp on the fields it carries. Absent or
+      // unparseable health.json has no stamp, so past the grace it is unvouched too.
+      const staleCtx = healthStaleContext(sessionId);
+      const machineStale = healthReadingStale(h.checked, staleCtx, { manifest: true });
 
       // ONE resolution of this lane's config dir for the whole render pass.
       //
@@ -1066,7 +1177,14 @@ function readHealthCache(sessionId) {
       // `symlinks:?`. It does NOT render as a clean line: an absent reading
       // presenting as healthy is the same silent-zero class as a stale list
       // producing a permanently-false count.
-      h.missing_symlinks = readLaneHealth(cfgForLane, os.homedir());
+      //
+      // A STALE sidecar keeps a fault (`symlinks:N`) but not a clean 0: an unvouched
+      // zero becomes undefined, which renders the same `symlinks:?` as no reading.
+      const laneReading = readLaneHealthReading(cfgForLane, os.homedir());
+      h.missing_symlinks = laneReading.count;
+      if (laneReading.count === 0 && healthReadingStale(laneReading.checked, staleCtx)) {
+        h.missing_symlinks = undefined;
+      }
 
       // Tier classification — field set comes from scripts/lib/tiers.json (D-07
       // Phase 5 migration; Phase 4 D-02 source-of-truth lock). Comparator + format
@@ -1155,7 +1273,11 @@ function readHealthCache(sessionId) {
         if (h[k] && h[k] !== 'ok') critical.push(`${CRITICAL_PREFIX[k]}:${h[k]}`);
       }
 
-      const advisory = [];
+      // `health:?` leads the advisory tail when the machine-wide reading is unvouched
+      // (see healthReadingStale). It is not a tiers.json field — it describes the
+      // reading, not one of its values — and its faults still render beside it.
+      // `/dhx:sym repair` is the right shared suffix: its step 7.5 re-runs the check.
+      const advisory = machineStale ? ['health:?'] : [];
       for (const k of TIERS.advisory) {
         if (!ADVISORY_HANDLERS[k]) continue; // D-10 skip silently: unknown advisory field
         const piece = ADVISORY_HANDLERS[k](h[k]);
