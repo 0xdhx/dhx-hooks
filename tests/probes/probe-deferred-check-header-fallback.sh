@@ -110,7 +110,7 @@ run_fallback() {
 }
 
 # 3. Live pattern against fixture: exactly one bullet survives the filter chain.
-RESULT=$(run_fallback "'$HOOK_SED'" "$FIXTURE")
+RESULT=$(run_fallback "'$HOOK_SED'" "$FIXTURE")  # mkdir-gate: prints classified lines, never a path
 LINE_COUNT=$(echo "$RESULT" | sed '/^$/d' | wc -l | tr -d ' ')
 if [[ "$LINE_COUNT" == "1" ]]; then
   check "fixture produces exactly 1 bullet after filter chain (live pattern)" 1

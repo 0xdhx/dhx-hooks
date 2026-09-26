@@ -97,12 +97,12 @@ if command grep -q '^PEER_VAR=kept$' "$ENVF2" && command grep -q '__dhx_orig_gre
 else fail "[4] append-only: a peer hook's earlier lines survive"; fi
 
 # ── [5] sourced with a grep FUNCTION in scope: interposed, both defined ──────
-out=$(in_wrapped_shell "$ENVF" 'echo "$(type -t grep):$(type -t __dhx_orig_grep)"')
+out=$(in_wrapped_shell "$ENVF" 'echo "$(type -t grep):$(type -t __dhx_orig_grep)"')  # mkdir-gate: prints the snippet output, never a path
 if [ "$out" = "function:function" ]; then ok "[5] wrapper installs: grep + __dhx_orig_grep are functions"
 else fail "[5] wrapper installs" "got=$out"; fi
 
 # ── [6] args, stdout, and exit status pass through to the original ───────────
-out=$(in_wrapped_shell "$ENVF" 'grep -E "a|b" /dev/null; echo "rc=$?"')
+out=$(in_wrapped_shell "$ENVF" 'grep -E "a|b" /dev/null; echo "rc=$?"')  # mkdir-gate: prints the snippet output, never a path
 if [ "$out" = "STUB:-E a|b /dev/null
 rc=7" ]; then ok "[6] args + stdout + exit status pass through"
 else fail "[6] args + stdout + exit status pass through" "got=$out"; fi

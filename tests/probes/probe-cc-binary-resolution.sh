@@ -131,21 +131,21 @@ export HOME="$HOME_SAVED"
 # ---------------------------------------------------------------------------
 echo "### 2. resolve_cc_version"
 
-out=$(resolve_cc_version "$T/2.1.999"); rc=$?
+out=$(resolve_cc_version "$T/2.1.999"); rc=$?  # mkdir-gate: prints a version string or nothing, never a path
 assert_rc "version-named basename resolves"         0 "$rc"
 assert_eq "basename taken as the version"           "2.1.999" "$out"
 
-out=$(resolve_cc_version "$T/elsewhere/claude-build"); rc=$?
+out=$(resolve_cc_version "$T/elsewhere/claude-build"); rc=$?  # mkdir-gate: prints a version string or nothing, never a path
 assert_rc "non-version basename falls through to --version" 0 "$rc"
 assert_eq "banner parsed to a bare triple"          "2.1.888" "$out"
 
-out=$(resolve_cc_version "$T/elsewhere/mute"); rc=$?
+out=$(resolve_cc_version "$T/elsewhere/mute"); rc=$?  # mkdir-gate: prints a version string or nothing, never a path
 assert_rc "unparseable --version REFUSES"           1 "$rc"
 assert_eq "unparseable --version yields nothing"    "" "$out"
 
-out=$(resolve_cc_version "$T/elsewhere/inert"); rc=$?
+out=$(resolve_cc_version "$T/elsewhere/inert"); rc=$?  # mkdir-gate: prints a version string or nothing, never a path
 assert_rc "non-executable REFUSES a version"        1 "$rc"
-out=$(resolve_cc_version ""); rc=$?
+out=$(resolve_cc_version ""); rc=$?  # mkdir-gate: prints a version string or nothing, never a path
 assert_rc "empty path REFUSES a version"            1 "$rc"
 
 # ---------------------------------------------------------------------------

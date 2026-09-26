@@ -36,17 +36,19 @@ lintfn declare -F lint_probe_mktemp_gates_tree _mktemp_site_violations _builder_
   || { echo "FAIL fixture setup: the mktemp lint functions are not defined by scripts/verify-hook-patterns.sh"; exit 1; }
 
 # Control 1 — the checker flags an ungated assignment and passes a gated one.
-got=$(lintfn _mktemp_site_violations $'t=$(mktemp -d)\ncd "$t"' ALL)
+src=$'t=$(mktemp -d)\ncd "$t"'
+got=$(lintfn _mktemp_site_violations "$src" ALL)  # mkdir-gate: prints lint output, never a path
 [[ "$got" == "1: t=\$(mktemp -d)" ]] && ok "control: an ungated t=\$(mktemp -d) is flagged" \
   || bad "control: an ungated assignment was not flagged" "got: [$got]"
-got=$(lintfn _mktemp_site_violations $'t=$(mktemp -d)\n[[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: x"; exit 1; }' ALL)
+src=$'t=$(mktemp -d)\n[[ -n "$t" && -d "$t" ]] || { echo "FAIL fixture setup: x"; exit 1; }'
+got=$(lintfn _mktemp_site_violations "$src" ALL)  # mkdir-gate: prints lint output, never a path
 [[ -z "$got" ]] && ok "control: the d865fff5 gate passes" || bad "control: a gated assignment was flagged" "got: [$got]"
 
 # Control 2 — a REAL probe, gates stripped, is flagged (the checker handles real-world shapes).
 REAL=tests/probes/probe-red-debt-pairing.sh
 if [[ -f "$REAL" ]]; then
   stripped=$(grep -v 'FAIL fixture setup' "$REAL")
-  n=$(lintfn _mktemp_site_violations "$stripped" ALL | grep -c . || true)
+  n=$(lintfn _mktemp_site_violations "$stripped" ALL | grep -c . || true)  # mkdir-gate: prints lint output, never a path
   [[ "$n" -ge 1 ]] && ok "control: $REAL with its gate lines removed yields $n violation(s)" \
     || bad "control: stripping $REAL's gates produced no violation — the checker cannot see real probes"
 else
@@ -56,15 +58,17 @@ fi
 # Control 3 — the builder rule: an ungated X=$(mkdir-helper) is flagged, the gated one is not,
 # and a REAL probe with its builder gates stripped is flagged.
 FX=$'T=$(mktemp -d) || exit 1\nmkfx() { local d="$T/$1"; mkdir -p "$d"; printf "%s" "$d"; }\nX=$(mkfx a)'
-got=$(lintfn _builder_file_violations synthetic "$FX"$'\ncd "$X"' "")
+src="$FX"$'\ncd "$X"'
+got=$(lintfn _builder_file_violations synthetic "$src" "")  # mkdir-gate: prints lint output, never a path
 [[ "$got" == "3: X=\$(mkfx a)  ["* ]] && ok "control: an ungated X=\$(mkdir-helper) is flagged" \
   || bad "control: an ungated builder site was not flagged" "got: [$got]"
-got=$(lintfn _builder_file_violations synthetic "$FX"$'\n[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: x"; exit 1; }' "")
+src="$FX"$'\n[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: x"; exit 1; }'
+got=$(lintfn _builder_file_violations synthetic "$src" "")  # mkdir-gate: prints lint output, never a path
 [[ -z "$got" ]] && ok "control: the same site gated in the probe's shell passes" || bad "control: a gated builder site was flagged" "got: [$got]"
 REAL2=tests/probes/probe-health-lane-scoping.sh
 if [[ -f "$REAL2" ]]; then
   stripped=$(grep -v 'make_lane did not create a directory' "$REAL2")
-  n=$(lintfn _builder_file_violations "$REAL2" "$stripped" "" | grep -c . || true)
+  n=$(lintfn _builder_file_violations "$REAL2" "$stripped" "" | grep -c . || true)  # mkdir-gate: prints lint output, never a path
   [[ "$n" -ge 3 ]] && ok "control: $REAL2 with its builder gates removed yields $n violation(s)" \
     || bad "control: stripping $REAL2's builder gates produced $n violation(s), want >= 3 — the builder rule cannot see real probes"
 else
@@ -77,7 +81,7 @@ nfiles=$(git ls-files -- 'tests/probes/*.sh' | grep -c . || true)
   || bad "only $nfiles tracked tests/probes/**/*.sh files found — the pathspec or the checkout is wrong"
 
 # The assertion.
-out=$(lintfn lint_probe_mktemp_gates_tree); rc=$?
+out=$(lintfn lint_probe_mktemp_gates_tree); rc=$?  # mkdir-gate: prints lint output, never a path
 if [[ "$rc" -eq 0 && -z "$out" ]]; then
   ok "zero ungated mktemp assignments and fixture-builder sites across tests/probes/**/*.sh"
 else

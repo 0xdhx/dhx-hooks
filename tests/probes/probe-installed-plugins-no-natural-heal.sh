@@ -94,7 +94,7 @@ done
 
 BIN=$(resolve_cc_binary "$BIN_ARG") || BIN=""
 CC_VERSION=""
-[[ -n "$BIN" ]] && { CC_VERSION=$(resolve_cc_version "$BIN") || CC_VERSION=""; }
+[[ -n "$BIN" ]] && { CC_VERSION=$(resolve_cc_version "$BIN") || CC_VERSION=""; }  # mkdir-gate: prints a version string or nothing, never a path
 
 if [[ -z "$BIN" || ! -x "$BIN" ]] || ! cc_version_is_sane "$CC_VERSION"; then
   echo "FAIL binary: no runnable Claude Code binary resolved (bin='${BIN:-}' version='${CC_VERSION:-}')"
@@ -330,7 +330,7 @@ if [[ "$SKIP_CELLS" == "false" ]]; then
   pre_size_cell1=$(stat -c %s "$SANDBOX_IP" 2>/dev/null || echo 0)
   echo "Cell 1 (default -p): truncated sandbox IP to $pre_size_cell1 bytes; invoking claude -p (auth: $cell1_auth_method)"
   set +e
-  cell1_stderr=$(launch_cell -p "noop")
+  cell1_stderr=$(launch_cell -p "noop")  # mkdir-gate: captures the CLI stderr, never a path
   cell1_rc=$?
   set +e
   post_size_default=$(stat -c %s "$SANDBOX_IP" 2>/dev/null || echo 0)
@@ -359,7 +359,7 @@ if [[ "$SKIP_CELLS" == "false" ]]; then
   pre_size_cell2=$(stat -c %s "$SANDBOX_IP" 2>/dev/null || echo 0)
   echo "Cell 2 (--bare -p): truncated sandbox IP to $pre_size_cell2 bytes; invoking claude --bare -p (auth: $cell2_auth_method)"
   set +e
-  cell2_stderr=$(launch_cell --bare -p "noop")
+  cell2_stderr=$(launch_cell --bare -p "noop")  # mkdir-gate: captures the CLI stderr, never a path
   cell2_rc=$?
   set +e
   post_size_bare=$(stat -c %s "$SANDBOX_IP" 2>/dev/null || echo 0)

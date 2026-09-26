@@ -370,8 +370,7 @@ printf '%s/2026-04-20-target-todo.md\0' "${_pf_dirs[@]}" | xargs -0 touch
 # 6.3a — backlog branch, behavioural. Runs the helper under pipefail explicitly: the
 # hook's own Stop path inherits pipefail, and without it here a regressed pipeline
 # would return the reader's status and the cell would pass against the broken form.
-_pf_out=$(printf '%s\n' "- Deferred work tracked under REQ-PIPE-02" \
-  | _pf_sh 'set -o pipefail; . "'"$CLASSIFIER"'"; auto_silence_deferred_lines "'"$_PF_CTX"'"' 2>/dev/null)
+_pf_out=$(_pf_sh 'set -o pipefail; . "'"$CLASSIFIER"'"; auto_silence_deferred_lines "'"$_PF_CTX"'"' <<< "- Deferred work tracked under REQ-PIPE-02" 2>/dev/null)  # mkdir-gate: prints the snippet status or output, never a path
 if [[ -z "$_pf_out" ]]; then
   check "6.3a backlog branch (arm 4, id defined ONLY in backlog/) silences across 400 matching briefs under pipefail" 1
 else
@@ -380,8 +379,7 @@ fi
 
 # 6.4a — todos branch, behavioural. A dated-filename citation resolving through the
 # basename lookup, against 100 nested copies of the same basename.
-_pf_out=$(printf '%s\n' "- Follow-up captured in 2026-04-20-target-todo" \
-  | _pf_sh 'set -o pipefail; . "'"$CLASSIFIER"'"; auto_silence_deferred_lines "'"$_PF_CTX"'"' 2>/dev/null)
+_pf_out=$(_pf_sh 'set -o pipefail; . "'"$CLASSIFIER"'"; auto_silence_deferred_lines "'"$_PF_CTX"'"' <<< "- Follow-up captured in 2026-04-20-target-todo" 2>/dev/null)  # mkdir-gate: prints the snippet status or output, never a path
 if [[ -z "$_pf_out" ]]; then
   check "6.4a todos branch silences a dated-filename citation across 600 nested duplicates under pipefail" 1
 else
@@ -390,8 +388,7 @@ fi
 
 # 6.4b — negative control for both. An item resolving to NOTHING must survive. Without
 # it, a helper that silenced unconditionally would pass 6.3a and 6.4a outright.
-_pf_out=$(printf '%s\n' "- Nothing here resolves at all" \
-  | _pf_sh 'set -o pipefail; . "'"$CLASSIFIER"'"; auto_silence_deferred_lines "'"$_PF_CTX"'"' 2>/dev/null)
+_pf_out=$(_pf_sh 'set -o pipefail; . "'"$CLASSIFIER"'"; auto_silence_deferred_lines "'"$_PF_CTX"'"' <<< "- Nothing here resolves at all" 2>/dev/null)  # mkdir-gate: prints the snippet status or output, never a path
 if [[ -n "$_pf_out" ]]; then
   check "6.4b negative control — an unresolvable item survives both branches" 1
 else
@@ -416,8 +413,8 @@ else
   check "6.5 fixture output BELOW the pipe buffer (grep ${_grep_bytes}B, find ${_find_bytes}B vs ${_PIPE_FLOOR}B) — 6.3a/6.4a would be racy; enlarge the fixture" 0
 fi
 
-_broken_grep=$(_pf_sh 'set -o pipefail; grep -rlE "\*\*REQ-PIPE-02\*\*" "'"$_PF_ROOT"'/.planning/backlog/" 2>/dev/null | head -1 | grep -q .; echo $?')  # HP-028 EXEMPT: deliberately the broken form — this IS the 6.5 fixture
-_good_grep=$(_pf_sh 'set -o pipefail; grep -rqE "\*\*REQ-PIPE-02\*\*" "'"$_PF_ROOT"'/.planning/backlog/" 2>/dev/null; echo $?')
+_broken_grep=$(_pf_sh 'set -o pipefail; grep -rlE "\*\*REQ-PIPE-02\*\*" "'"$_PF_ROOT"'/.planning/backlog/" 2>/dev/null | head -1 | grep -q .; echo $?')  # HP-028 EXEMPT: deliberately the broken form — this IS the 6.5 fixture  # mkdir-gate: prints the snippet status or output, never a path
+_good_grep=$(_pf_sh 'set -o pipefail; grep -rqE "\*\*REQ-PIPE-02\*\*" "'"$_PF_ROOT"'/.planning/backlog/" 2>/dev/null; echo $?')  # mkdir-gate: prints the snippet status or output, never a path
 if [[ "$_broken_grep" != "$_good_grep" ]]; then
   check "6.5a fixture is large enough — broken grep pipeline diverges from the short-circuit form (rc $_broken_grep vs $_good_grep)" 1
 else
@@ -429,7 +426,7 @@ fi
 # failure this section exists to remove; "we wrapped it" is not evidence it worked.
 # `head -c1` closes the pipe immediately, so under DEFAULT SIGPIPE `yes` is killed (141)
 # and under SIG_IGN it is not.
-_sig_probe=$(_pf_sh 'set -o pipefail; yes 2>/dev/null | head -c1 >/dev/null; echo ${PIPESTATUS[0]}')
+_sig_probe=$(_pf_sh 'set -o pipefail; yes 2>/dev/null | head -c1 >/dev/null; echo ${PIPESTATUS[0]}')  # mkdir-gate: prints the snippet status or output, never a path
 if [[ "$_sig_probe" == "141" ]]; then
   check "6.5c SIGPIPE restored to default for the cells above (producer killed, rc=141)" 1
 elif [[ -z "$_PF_SIGDFL" ]]; then
@@ -438,8 +435,8 @@ else
   check "6.5c SIGPIPE NOT restored (producer rc=$_sig_probe, expected 141) — the shim did not take effect and 6.3a/6.4a cannot see an HP-028 regression" 0
 fi
 
-_broken_find=$(_pf_sh 'set -o pipefail; find "'"$_PF_ROOT"'/.planning/todos" -name "2026-04-20-target-todo.md" 2>/dev/null | head -1 | grep -q .; echo $?')  # HP-028 EXEMPT: deliberately the broken form — this IS the 6.5 fixture
-_good_find=$(_pf_sh 'set -o pipefail; [ -n "$(find "'"$_PF_ROOT"'/.planning/todos" -name "2026-04-20-target-todo.md" -print -quit 2>/dev/null)" ]; echo $?')
+_broken_find=$(_pf_sh 'set -o pipefail; find "'"$_PF_ROOT"'/.planning/todos" -name "2026-04-20-target-todo.md" 2>/dev/null | head -1 | grep -q .; echo $?')  # HP-028 EXEMPT: deliberately the broken form — this IS the 6.5 fixture  # mkdir-gate: prints the snippet status or output, never a path
+_good_find=$(_pf_sh 'set -o pipefail; [ -n "$(find "'"$_PF_ROOT"'/.planning/todos" -name "2026-04-20-target-todo.md" -print -quit 2>/dev/null)" ]; echo $?')  # mkdir-gate: prints the snippet status or output, never a path
 if [[ "$_broken_find" != "$_good_find" ]]; then
   check "6.5b fixture is large enough — broken find pipeline diverges from -print -quit (rc $_broken_find vs $_good_find)" 1
 else

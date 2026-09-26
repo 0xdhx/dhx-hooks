@@ -141,7 +141,7 @@ verdict() { # verdict <item>
 # citing a decision would vanish from the hook's surface.
 
 for token in "D-19" "D-01" "Q-03" "F-02" "A-01" "B-05"; do
-  v=$(verdict "- Wider carve-out (see $token in ROADMAP)")
+  v=$(verdict "- Wider carve-out (see $token in ROADMAP)")  # mkdir-gate: prints SILENCED or SURVIVED, never a path
   [[ "$v" == "SURVIVED" ]] && check "GSD label $token does not resolve — item surfaces" 1 \
                            || check "GSD label $token resolved and SILENCED the item — prefix floor regressed" 0
 done
@@ -154,7 +154,7 @@ done
 # from "resolution broke entirely".
 
 for token in "REQ-V2-004" "DATA-F01" "STEL-02" "QUAL-01" "BACK-01" "HP-001" "UI-03" "AI-07"; do
-  v=$(verdict "- Deferred work tracked under $token")
+  v=$(verdict "- Deferred work tracked under $token")  # mkdir-gate: prints SILENCED or SURVIVED, never a path
   [[ "$v" == "SILENCED" ]] && check "requirement ID $token resolves — item silenced" 1 \
                            || check "requirement ID $token did NOT resolve — item surfaced unexpectedly" 0
 done
@@ -162,7 +162,7 @@ done
 # --- Section 3: the traceability-row anchor ---
 # REQ-TABLE-09 appears ONLY as a `| REQ-TABLE-09 |` row, never in bold. The helper
 # accepts either anchor; this cell keeps the table arm from rotting unnoticed.
-v=$(verdict "- Work item covered by REQ-TABLE-09")
+v=$(verdict "- Work item covered by REQ-TABLE-09")  # mkdir-gate: prints SILENCED or SURVIVED, never a path
 [[ "$v" == "SILENCED" ]] && check "traceability-row anchor resolves (| REQ-TABLE-09 | row, no bold def)" 1 \
                          || check "traceability-row anchor did NOT resolve — table arm regressed" 0
 
@@ -183,16 +183,16 @@ v=$(verdict "- Work item covered by REQ-TABLE-09")
 # leak; see report:
 # ~/repos/skills/reports/done/2026-05-22-classify-deferred-auto-silence-false-positive.md
 
-v=$(verdict "- Chunked output from REVIEW-CODE needs a home")
+v=$(verdict "- Chunked output from REVIEW-CODE needs a home")  # mkdir-gate: prints SILENCED or SURVIVED, never a path
 [[ "$v" == "SILENCED" ]] && check "artifact-shaped token REVIEW-CODE resolves when DEFINED" 1 \
                          || check "REVIEW-CODE is defined but did not resolve" 0
 
-v=$(verdict "- Chunked output from MILESTONE-AUDIT needs a home")
+v=$(verdict "- Chunked output from MILESTONE-AUDIT needs a home")  # mkdir-gate: prints SILENCED or SURVIVED, never a path
 [[ "$v" == "SURVIVED" ]] && check "artifact-shaped token MILESTONE-AUDIT does NOT resolve when undefined (resolution filters)" 1 \
                          || check "undefined MILESTONE-AUDIT silenced an item — the definition anchor regressed" 0
 
 # --- Section 5: undefined requirement-shaped tokens must not resolve ---
-v=$(verdict "- Undefined token ZZ-99 has no durable home anywhere")
+v=$(verdict "- Undefined token ZZ-99 has no durable home anywhere")  # mkdir-gate: prints SILENCED or SURVIVED, never a path
 [[ "$v" == "SURVIVED" ]] && check "undefined ZZ-99 does not resolve — item surfaces" 1 \
                          || check "undefined ZZ-99 silenced an item — definition anchor bypassed" 0
 
@@ -201,24 +201,24 @@ v=$(verdict "- Undefined token ZZ-99 has no durable home anywhere")
 # Mixed line: a real REQ-ID and a D-NN together. The REQ-ID resolves, so the item is
 # silenced — and the D-NN's presence must not be what did it (Section 1 already
 # proved D-NN alone cannot).
-v=$(verdict "- MCP elicitation rollback path — REQ-V2-004 (tracked under D-01)")
+v=$(verdict "- MCP elicitation rollback path — REQ-V2-004 (tracked under D-01)")  # mkdir-gate: prints SILENCED or SURVIVED, never a path
 [[ "$v" == "SILENCED" ]] && check "mixed line with REQ-V2-004 + D-01 silences on the real ID" 1 \
                          || check "mixed line did not silence despite a resolvable REQ-V2-004" 0
 
 # Prose noise: incidental single-letter-dash tokens must not resolve, and the real ID
 # in the same line must still carry the verdict.
-v=$(verdict "- The A-team considered option B-1 before picking QUAL-01")
+v=$(verdict "- The A-team considered option B-1 before picking QUAL-01")  # mkdir-gate: prints SILENCED or SURVIVED, never a path
 [[ "$v" == "SILENCED" ]] && check "prose with A-team/B-1 noise still silences on QUAL-01" 1 \
                          || check "prose noise blocked resolution of QUAL-01" 0
 
 # Same prose noise WITHOUT a real ID must survive — the negative half of the pair.
-v=$(verdict "- The A-team considered option B-1 and never filed anything")
+v=$(verdict "- The A-team considered option B-1 and never filed anything")  # mkdir-gate: prints SILENCED or SURVIVED, never a path
 [[ "$v" == "SURVIVED" ]] && check "prose with A-team/B-1 noise ALONE does not resolve — item surfaces" 1 \
                          || check "A-team/B-1 prose noise resolved as a requirement ID" 0
 
 # --- Section 7: multi-ID line ---
 # All three resolve; any one of them is sufficient for a durable home.
-v=$(verdict "- Cross-ref: DATA-F01 and QUAL-01 both gate STEL-02")
+v=$(verdict "- Cross-ref: DATA-F01 and QUAL-01 both gate STEL-02")  # mkdir-gate: prints SILENCED or SURVIVED, never a path
 [[ "$v" == "SILENCED" ]] && check "multi-ID line silences" 1 \
                          || check "multi-ID line did not silence" 0
 

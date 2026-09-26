@@ -205,7 +205,7 @@ fi
 
 # ---- Scenario 6: the two mkdirBounded copies are byte-identical ---------------
 _helper() { sed -n '/^\/\/ Bounded mkdir -p/,/^\/\/ END mkdirBounded/p' "$1"; }
-H_W=$(_helper "$WORKER_SRC"); H_P=$(_helper "$REPO_ROOT/dhx/cc-check-update.js")
+H_W=$(_helper "$WORKER_SRC"); H_P=$(_helper "$REPO_ROOT/dhx/cc-check-update.js")  # mkdir-gate: prints a sed extract of a JS file; mkdir is only a word in its pattern
 if [ -n "$H_W" ] && [ "$H_W" = "$H_P" ]; then
   check "[6] mkdirBounded is byte-identical in cc-check-update.js and the worker" ok
 else

@@ -115,7 +115,7 @@ done
 
 BIN=$(resolve_cc_binary "$BIN_ARG") || BIN=""
 CC_VERSION=""
-[[ -n "$BIN" ]] && { CC_VERSION=$(resolve_cc_version "$BIN") || CC_VERSION=""; }
+[[ -n "$BIN" ]] && { CC_VERSION=$(resolve_cc_version "$BIN") || CC_VERSION=""; }  # mkdir-gate: prints a version string or nothing, never a path
 
 if [[ -z "$BIN" || ! -x "$BIN" ]] || ! cc_version_is_sane "$CC_VERSION"; then
   echo "FAIL binary: no runnable Claude Code binary resolved (bin='${BIN:-}' version='${CC_VERSION:-}')"
@@ -342,7 +342,7 @@ if [[ "$SKIP_CELLS" == "false" ]]; then
   pre_size="$pre_size_cell1"   # WR-01: pre_size in JSON reflects actual pre-Hn() state
                                # (post-fixture write), NOT the cp'd-live snapshot.
   echo "Cell 1 (default -p): wrote BADJSON fixture ($pre_size_cell1 bytes); invoking claude -p (auth: $cell1_auth_method)"
-  cell1_stderr=$(launch_cell -p "noop")
+  cell1_stderr=$(launch_cell -p "noop")  # mkdir-gate: captures the CLI stderr, never a path
   cell1_rc=$?
   post_size=$(stat -c %s "$SANDBOX_IP" 2>/dev/null || echo 0)
 

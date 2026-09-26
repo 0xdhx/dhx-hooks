@@ -450,6 +450,134 @@ X=$(mkfx a)
 :
 )
 setup'; }
+# Round 5 (2026-09-26): which functions are mkdir builders is decided closed-world, not by spelling.
+x01() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; env mkdir -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x02() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; xargs mkdir -p <<< "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x03() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; timeout 5 mkdir -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x04() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; nice mkdir -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x05() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; "mk""dir" -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x06() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; bash -c "mkdir -p $d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x07() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+c="mk"
+fx() { local d="$T/$1"; bash -c "${c}dir -p $d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x08() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+M=mkdir
+fx() { local d="$T/$1"; "$M" -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x09() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+M=mk; M+=dir
+fx() { local d="$T/$1"; "$M" -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x10() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+M=$(printf mk; printf dir)
+fx() { local d="$T/$1"; "$M" -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x11() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; "$MKDIR_BIN" -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x12() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+CMD=(mkdir -p)
+fx() { local d="$T/$1"; "${CMD[@]}" "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x13() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+read -r M <<< mkdir
+fx() { local d="$T/$1"; "$M" -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x14() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; eval "mk""dir -p $d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x15() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+printf "mkdir -p \"\$1\"\n" > "$T/m.sh"
+fx() { local d="$T/$1"; source "$T/m.sh" "$d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+x16() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() {
+local d="$T/$1"
+bash <<EOF
+mk""dir -p "$d"
+EOF
+printf "%s" "$d"
+}
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
+n01() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+HOOK="$T/hook.sh"
+fx() { local d="$T/$1"; "$HOOK" "$d" || true; printf "%s" "$d"; }
+X=$(fx a)
+echo "$X"'; git add tests/probes/probe-a.sh; }
+n02() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+BW=(bwrap --die-with-parent)
+fx() { local d="$T/$1"; "${BW[@]}" true || true; printf "%s" "$d"; }
+X=$(fx a)
+echo "$X"'; git add tests/probes/probe-a.sh; }
+n03() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; [[ -n "$d" && "$d" != x ]] && :; printf "%s" "$d"; }
+X=$(fx a)
+echo "$X"'; git add tests/probes/probe-a.sh; }
+n04() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+p="x*"
+fx() { local d="$T/$1"; case "$d" in $p) : ;; esac; printf "%s" "$d"; }
+X=$(fx a)
+echo "$X"'; git add tests/probes/probe-a.sh; }
+x01g() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; env mkdir -p "$d"; printf "%s" "$d"; }
+X=$(fx a)
+[[ -n "$X" && -d "$X" ]] || { echo "FAIL fixture setup: fx"; exit 1; }'; git add tests/probes/probe-a.sh; }
+y01() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+run() { "$@"; }
+X=$(run mkdir -p "$T/a")
+cd "$X"'; git add tests/probes/probe-a.sh; }
+y02() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+run() { "$@"; printf "%s" "$T/a"; }
+X=$(run "$MKDIR_BIN" -p "$T/a")
+cd "$X"'; git add tests/probes/probe-a.sh; }
+y03() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx_env() { env -i PATH=/usr/bin "$@"; }
+out=$(fx_env bash "$T/script.sh")
+echo "$out"'; git add tests/probes/probe-a.sh; }
+y04() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+verdict() { bash -c "$1"; }
+v=$(verdict "echo ok")  # mkdir-gate: prints ok, never a path
+echo "$v"'; git add tests/probes/probe-a.sh; }
+n05() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+fx() { local d="$T/$1"; awk '"'"'
+$NF == "x" { print }
+'"'"' /dev/null; printf "%s" "$d"; }
+X=$(fx a)
+echo "$X"'; git add tests/probes/probe-a.sh; }
+x17() { probe probe-a.sh 'T=$(mktemp -d) || exit 1
+c=mk
+fx() { local d="$T/$1"; eval "${c}dir -p $d"; printf "%s" "$d"; }
+X=$(fx a)
+cd "$X"'; git add tests/probes/probe-a.sh; }
 # run_pwned <setup-fn> — echoes "<FAIL>|<PWNED file created yes/no>"
 run_pwned() {
   local setup_fn="$1" repo
@@ -609,5 +737,32 @@ expect "w24 a site on a LATER line of a multi-line ( ) — BLOCKS" 1 "$(run_case
 expect "w25 X=\$(mkfx a) && cd \"\$X\" — the use runs before the gate — BLOCKS" 1 "$(run_case w25)"
 expect "w26 mktemp: then (echo x; exit 1) — a subshell exit — BLOCKS" 1 "$(run_case w26)"
 expect "w27 a site on a later line of a function whose body is ( ) — BLOCKS" 1 "$(run_case w27)"
+expect "x01 env mkdir in the helper — the round-5 plant — BLOCKS" 1 "$(run_case x01)"
+expect "x02 xargs mkdir — BLOCKS" 1 "$(run_case x02)"
+expect "x03 timeout 5 mkdir — BLOCKS" 1 "$(run_case x03)"
+expect "x04 nice mkdir — BLOCKS" 1 "$(run_case x04)"
+expect "x05 a split literal \"mk\"\"dir\" — BLOCKS" 1 "$(run_case x05)"
+expect "x06 bash -c \"mkdir …\" — BLOCKS" 1 "$(run_case x06)"
+expect "x07 bash -c with an expanded string — BLOCKS" 1 "$(run_case x07)"
+expect "x08 M=mkdir at top level, \"\$M\" in the helper — BLOCKS" 1 "$(run_case x08)"
+expect "x09 M=mk; M+=dir — BLOCKS" 1 "$(run_case x09)"
+expect "x10 M=\$( … ) — a value no reader can see — BLOCKS" 1 "$(run_case x10)"
+expect "x11 a variable never assigned in the file (from the environment) — BLOCKS" 1 "$(run_case x11)"
+expect "x12 an array whose first element is mkdir — BLOCKS" 1 "$(run_case x12)"
+expect "x13 read M — BLOCKS" 1 "$(run_case x13)"
+expect "x14 eval — BLOCKS" 1 "$(run_case x14)"
+expect "x15 source of a file the probe wrote — BLOCKS" 1 "$(run_case x15)"
+expect "x16 a heredoc fed to bash — BLOCKS" 1 "$(run_case x16)"
+expect "x17 eval \"\${c}dir …\" — only the eval says so — BLOCKS" 1 "$(run_case x17)"
+expect "n01 a dynamic command bound to a literal file (the hook under test) is not mkdir — passes" 0 "$(run_case n01)"
+expect "n02 an array whose first element is bwrap — passes" 0 "$(run_case n02)"
+expect "n03 an operand after && inside [[ ]] is not a command — passes" 0 "$(run_case n03)"
+expect "n04 a case pattern is not a command — passes" 0 "$(run_case n04)"
+expect "x01g the env-mkdir helper WITH the canonical gate passes" 0 "$(run_case x01g)"
+expect "y01 run() { \"\$@\"; } called as \$(run mkdir …) — BLOCKS" 1 "$(run_case y01)"
+expect "y02 run() { \"\$@\"; } called with an unbound \$MKDIR_BIN — BLOCKS" 1 "$(run_case y02)"
+expect "y03 a runner given bash and a script FILE is not mkdir — passes" 0 "$(run_case y03)"
+expect "y04 an unknown runner (bash -c \"\$1\") site marked # mkdir-gate: <why> passes" 0 "$(run_case y04)"
+expect "n05 \$NF at the start of a line INSIDE a multi-line quoted awk program is not a command — passes" 0 "$(run_case n05)"
 
 print_results

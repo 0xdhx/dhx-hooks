@@ -502,13 +502,32 @@ function heredoc_close(line,   t, i) {
 
 # Walks `declare -f` output (blocks headed "@@DHX-SRC file|lib"). Prints "FN<TAB>name<TAB>kind"
 # for every function that allocates — kind mktemp when it (or a callee, transitively) runs
-# mktemp, else mkdir when it creates a directory — and "CALLS<TAB>n", the number of `$(name` /
+# mktemp, else mkdir when it MAY create a directory with mkdir — and "CALLS<TAB>n", the number of `$(name` /
 # backtick calls of those functions bash sees in the file block (unquoted heredoc bodies count:
 # a `$( )` there runs). A command word is the first word of a ;&|(){} segment after leading
 # keywords, `command`/`exec`/`builtin` and VAR=value prefixes; the canonical form makes that
 # reliable enough, and an over-read only makes a function look allocating (fails safe).
+#
+# "May create a directory with mkdir" is decided CLOSED-WORLD (2026-09-26, close review round 5:
+# `env mkdir` in a helper made no builder, because only a command word spelled mkdir counted).
+# A function is a mkdir builder when its body (or a callee, transitively):
+#   W  holds the word mkdir anywhere once quotes and backslashes are removed — `env mkdir`,
+#      `xargs mkdir`, `timeout 5 mkdir`, `"mk""dir"`, `bash -c "mkdir …"`, a heredoc fed to bash;
+#   D  runs a command word bash only knows at run time (`$m`, `"${a[@]}"`, found by dynscan on
+#      the masked line with [[ ]], (( )) and array literals blanked and case patterns skipped)
+#      whose variable is not SAFELY BOUND: every value it is given in the file or its libs must
+#      end in a literal final path component that is not mkdir (`HOOK="$REPO/dhx/x.sh"`, an
+#      array whose first element is literal) — never assigned, `+=`, `$( )`, an expansion or glob
+#      in that component, read/for/printf -v/mapfile/nameref all make it unsafe; a positional
+#      command (`"$@"`, `$1`) is judged by what its callers pass (the word mkdir on the call line,
+#      an unsafe first argument, or an exec wrapper — env/xargs/timeout/nice/eval/source/… — or a
+#      shell given -c; a shell given a script FILE runs that script, which is not mkdir);
+#   E  runs eval;  S  runs `sh -c`/`bash -c` or `source`/`.` with an expansion in it.
+# False positives only ask for a gate — or, for a helper that prints something other than a
+# path, `# mkdir-gate: <why>` on the call line. DHX_BUILDER_WHY=1 in the environment adds a
+# "WHY<TAB>fn<TAB>clauses" row naming which clause made each such function a builder.
 _PROBE_FN_AWK="$_PROBE_AWK_LIB"'
-function words(s, f,   n, a, i, w) {
+function words(s, f,   n, a, i, w, v) {
   gsub(/\$\(/, ";", s); gsub(/`/, ";", s)
   n = split(s, a, /[;&|(){}]/)
   for (i = 1; i <= n; i++) {
@@ -520,12 +539,96 @@ function words(s, f,   n, a, i, w) {
     if (w == "") continue
     HAS[f, w] = 1
     if (w == "mkdir" || w ~ /\/mkdir$/) MKD[f] = 1
+    # closed world (2026-09-26, close review round 5): a command word bash only knows at run
+    # time could be mkdir, and so could an eval, a `sh -c` / `bash -c` or a `source` of one
+    if (w == "eval") EVL[f] = 1
+    if ((w ~ /(^|\/)(sh|bash|dash|zsh|ksh|busybox)$/ && a[i] ~ /[[:space:]]-[A-Za-z]*c/ && a[i] ~ /\$/) \
+        || ((w == "source" || w == ".") && a[i] ~ /\$/)) SHC[f] = 1
     if (w == "mktemp" || w ~ /\/mktemp$/) MKT[f] = 1
   }
 }
-/^@@DHX-SRC / { src = $2; nst = 0; nhd = 0; pend = ""; next }
+# bindings(s) — every value a variable is given on this line: UNSAFE[v] when the value could name
+# mkdir — its final path component is not fully literal (an expansion, a glob, a $( )), or is mkdir;
+# `+=`, read, for, printf -v, mapfile/readarray and namerefs bind values no reader can see, so
+# they make the variable unsafe outright. BOUND[v] counts the bindings seen.
+function bindings(s,   t, v, val, q, i, c, fin) {
+  t = s
+  while (match(t, /(^|[^A-Za-z0-9_$])[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=/)) {
+    v = substr(t, RSTART, RLENGTH); sub(/^[^A-Za-z_]/, "", v); plus = (v ~ /\+=$/); sub(/[[+=].*/, "", v)
+    t = substr(t, RSTART + RLENGTH)
+    if (substr(t, 1, 1) == "=") continue
+    val = ""; q = ""
+    for (i = 1; i <= length(t); i++) {
+      c = substr(t, i, 1)
+      if (q == "" && c ~ /[[:space:];&|)]/ && substr(val, 1, 1) != "(") break
+      if (q == "" && c == ")" && substr(val, 1, 1) == "(") { val = val c; break }
+      if (c == "\047" || c == "\"") { if (q == "") q = c; else if (q == c) q = ""; continue }
+      val = val c
+    }
+    BOUND[v]++
+    if (val ~ /^\(/) {   # an array: its FIRST element is the program; `+=( … )` only appends arguments
+      if (plus) continue
+      val = substr(val, 2); sub(/[[:space:]].*/, "", val); sub(/\)$/, "", val); plus = 0
+    }
+    fin = val; sub(/.*\//, "", fin)
+    if (plus || fin ~ /[$`*?[()]/ || val == "" || mkword(fin)) UNSAFE[v] = 1
+  }
+  t = s
+  while (match(t, /(^|[[:space:];])(read( -[A-Za-z]+( [^ -][^ ]*)?)*|for|printf -v|mapfile( -[A-Za-z]+)*|readarray( -[A-Za-z]+)*|(local|declare|typeset) -[A-Za-z]*n[A-Za-z]*)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/)) {
+    v = substr(t, RSTART, RLENGTH); sub(/.*[[:space:]]/, "", v); UNSAFE[v] = 1; BOUND[v]++
+    t = substr(t, RSTART + RLENGTH)
+  }
+}
+# blank(m, r, open, close) — r with every open…close region of the masked m turned to spaces
+function blank(m, r, op, cl,   i, j) {
+  while ((i = index(m, op)) > 0) {
+    j = index(substr(m, i + length(op)), cl); j = (j > 0) ? i + length(op) + j - 1 + length(cl) - 1 : length(m)
+    m = substr(m, 1, i - 1) sprintf("%" (j - i + 1) "s", "") substr(m, j + 1)
+    r = substr(r, 1, i - 1) sprintf("%" (j - i + 1) "s", "") substr(r, j + 1)
+  }
+  BM = m; return r
+}
+# dynscan(s, f) — every command word of s (and of each $( ) inside it, quoted or not) that bash
+# only knows at run time — `$m`, `"$m"`, `"${a[@]}"` — recorded as DYNV[f, var]. Command
+# positions are found on the MASKED text (quoted content hidden) with [[ ]] and (( )) blanked,
+# so an operand after && inside a test is not read as a command.
+function dynscan(s, f,   texts, nt, k, m, r, n, i, seg, ms, w, v, cut, ns) {
+  nt = 1; texts[1] = s
+  ns = spans(s); for (k = 1; k <= ns; k++) texts[++nt] = SP[k]
+  for (k = 1; k <= nt; k++) {
+    r = texts[k]; m = mask(r)
+    r = blank(m, r, "[[", "]]"); m = BM; r = blank(m, r, "((", "))"); m = BM; r = blank(m, r, "=(", ")"); m = BM
+    gsub(/\$\(/, "  ", m)
+    while (length(m) > 0) {
+      if (match(m, /(\|\||&&|[;&|(){}`])/)) { cut = RSTART; seg = substr(r, 1, cut - 1); ms = substr(m, 1, cut - 1); m = substr(m, cut + RLENGTH); r = substr(r, cut + RLENGTH) }
+      else { seg = r; ms = m; m = ""; r = "" }
+      while (match(ms, /^[[:space:]]+/) || match(ms, /^(then|do|else|elif|if|while|until|time|!|command|exec|builtin|nohup|nice|env|xargs|timeout|stdbuf|setsid|sudo)[[:space:]]+/) \
+             || match(ms, /^-[A-Za-z0-9-]*[[:space:]]+/) || match(ms, /^[0-9][0-9smhd.]*[[:space:]]+/) \
+             || match(ms, /^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=[^[:space:]]*[[:space:]]+/)) {
+        ms = substr(ms, RLENGTH + 1); seg = substr(seg, RLENGTH + 1)
+      }
+      w = seg; sub(/[[:space:]].*/, "", w)
+      if (w ~ /^"?\$[{A-Za-z0-9_@*#?]/) { v = w; sub(/^"?\$\{?/, "", v); sub(/[^A-Za-z0-9_@*#?].*/, "", v); DYNV[f, v] = 1 }
+    }
+  }
+}
+# qend(s, q) — the quote a line ends inside, given the quote it starts inside (q: "", "\047" or "\"")
+function qend(s, q,   i, c) {
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (q == "") { if (c == "\\") { i++; continue } if (c == "\047" || c == "\"") q = c; continue }
+    if (q == "\"" && c == "\\") { i++; continue }
+    if (c == q) q = ""
+  }
+  return q
+}
+# mkword(s) — s holds the word mkdir once quotes and backslashes are removed (`"mk""dir"`, `\mkdir`)
+function mkword(s) { gsub(/[\047"\\]/, "", s); return s ~ /(^|[^A-Za-z0-9_.-])mkdir([^A-Za-z0-9_-]|$)/ }
+/^@@DHX-SRC / { src = $2; nst = 0; nhd = 0; pend = ""; ncase = 0; lq = ""; next }
 {
   line = $0
+  if (nst > 0 && mkword(line)) MKW[st[nst]] = 1
+  bindings(line); ALL[++nall] = line
   if (nhd > 0) {
     if (heredoc_close(line)) next
     if (!hq[1] && src == "file") FL[++nfl] = line
@@ -544,11 +647,40 @@ function words(s, f,   n, a, i, w) {
   m = mask(line); code = line
   # blank single-quoted text only: "$(…)" inside double quotes still runs
   while (match(m, /\047x+\047/)) { code = substr(code, 1, RSTART) substr(code, RSTART + RLENGTH - 1); m = substr(m, 1, RSTART) substr(m, RSTART + RLENGTH - 1) }
-  if (nst > 0) words(code, st[nst])
+  ci = match(line, /[^ ]/) ? RSTART - 1 : 0
+  if (ncase > 0 && ci == CASEI[ncase] && line ~ /^ *esac/) ncase--
+  pat = (ncase > 0 && ci == CASEI[ncase] + 4)
+  if (nst > 0) { words(code, st[nst]); if (!pat) dynscan(lq line, st[nst]) }
+  lq = qend(line, lq)
+  if (mask(line) ~ /^ *case .* in $/) CASEI[++ncase] = ci
   if (src == "file") FL[++nfl] = code
   heredoc_open(line)
 }
 END {
+  # a dynamic command word is a possible mkdir unless every binding of its variable is safe; a
+  # positional one ($1, "$@") is judged by what the callers of the function pass first
+  for (k in DYNV) {
+    split(k, kk, SUBSEP); f = kk[1]; v = kk[2]
+    if (v ~ /^[0-9@*]$/) { POS[f] = 1; continue }
+    if (!(v in BOUND) || (v in UNSAFE)) DYN[f] = 1
+  }
+  for (f in POS) for (i = 1; i <= nall; i++) {
+    t = ALL[i]
+    if (!match(t, "(^|[;&|({[:space:]]|[$][(])[[:space:]]*" f "[[:space:]]+[^[:space:]]+")) continue
+    if (t ~ /^[[:space:]]*function /) continue
+    fa = substr(t, RSTART, RLENGTH); sub(/^.*[[:space:]]/, "", fa); gsub(/[\047"]/, "", fa)
+    if (mkword(t)) { DYN[f] = 1; break }
+    if (fa ~ /^\$/) { v = fa; gsub(/[^A-Za-z0-9_]/, "", v); if (!(v in BOUND) || (v in UNSAFE)) { DYN[f] = 1; break } }
+    if (fa ~ /(^|\/)(env|xargs|command|exec|builtin|nice|nohup|timeout|sudo|stdbuf|setsid|time|busybox|eval|source|\.|find|parallel|watch|flock|chroot|unshare|bwrap)$/) { DYN[f] = 1; break }
+    # a shell given a script FILE runs that script, not mkdir; given -c it runs a string that may be mkdir
+    if (fa ~ /(^|\/)(sh|bash|dash|zsh|ksh)$/ && t ~ ("[[:space:]]" f "[[:space:]]+[^[:space:]]+[[:space:]]+-[A-Za-z]*c")) { DYN[f] = 1; break }
+  }
+  for (f in FN) {
+    if (!MKD[f] && (MKW[f] || DYN[f] || EVL[f] || SHC[f])) {
+      MKD[f] = 1
+      if ("DHX_BUILDER_WHY" in ENVIRON) print "WHY\t" f "\t" (MKW[f] ? "W" : "") (DYN[f] ? "D" : "") (EVL[f] ? "E" : "") (SHC[f] ? "S" : "")
+    }
+  }
   for (f in FN) A[f] = MKT[f] ? 2 : (MKD[f] ? 1 : 0)
   do {
     ch = 0
