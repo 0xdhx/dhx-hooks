@@ -164,7 +164,7 @@ else
   echo "    (no beat record — the dispatcher registered in the live manifest did not run)"
 fi
 echo "    debug-file SessionStart lines (informational, NOT the control — see header):"
-grep -E '\[DEBUG\] "Hook SessionStart' "$DEBUG_LOG" 2>/dev/null | head -4 | cut -c1-160 | sed 's/^/      /'
+grep -E '\[(DEBUG|ERROR)\] "Hook SessionStart' "$DEBUG_LOG" 2>/dev/null | head -4 | cut -c1-160 | sed 's/^/      /'
 
 banner "8c. Debug log: Stop-dispatch trace (LOAD-BEARING — REFUTE needs >= 1 line)"
 STOPS_DISPATCHED=$(arm_stop_dispatched "$DEBUG_LOG")

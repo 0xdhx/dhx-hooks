@@ -236,6 +236,8 @@ chk "arm carries no inline REFUTE assignment (the pre-fix rule is gone)" "$(grep
 chk "arm is tagged # CC-STDERR-EXEMPT: exactly once" "$(grep -c '^# CC-STDERR-EXEMPT:' "$ARM")" 1
 chk "arm no longer carries # CC-STDERR-UNMEASURED:" "$(grep -c '^# CC-STDERR-UNMEASURED:' "$ARM")" 0
 chk "lib pins the LINE-ANCHORED Stop regex (DEBUG or ERROR level)" "$(grep -cF "ARM_STOP_RE='^[^ ]+ \\[(DEBUG|ERROR)\\] \"Hook Stop \\(Stop\\) (success|error):'" "$LIB")" 1
+chk "arm's informational SessionStart listing reads both levels (a 2.1.284+ failed dispatcher logs at [ERROR])" \
+    "$(grep -cF "grep -E '\\[(DEBUG|ERROR)\\] \"Hook SessionStart' \"\$DEBUG_LOG\"" "$ARM")" 1
 
 # ---------------------------------------------------------------------------
 echo "### 10. CONTROL (D4) — the beat record is the control, the debug line is not"
