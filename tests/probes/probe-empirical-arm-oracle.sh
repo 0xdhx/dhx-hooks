@@ -18,7 +18,7 @@
 #
 # Arms:
 #   1. fixtures — debug-file excerpts in the 2.1.278 line shape (H5 runs 1 and 2)
-#   2. arm_stop_dispatched counts exactly the LINE-START `<ts> [DEBUG] "Hook Stop (Stop) …`
+#   2. arm_stop_dispatched counts exactly the LINE-START `<ts> [DEBUG|ERROR] "Hook Stop (Stop) …`
 #      records: 0 on the unauthenticated log, 6 on the authenticated one (5 error +
 #      1 success); a SubagentStop line, a permission-rule ECHO whose rule text spells
 #      the Stop line (the one settings-text carrier that reaches the debug file — H3),
@@ -48,10 +48,16 @@
 #      refuses a no-owed rewrite with rc 3 and writes nothing, judges a D-05-
 #      downgraded `no` as inconclusive, writes on --restamp / a flip / no fixture;
 #      the tracked fixture is untouched; the arm's Step 9 asks the same function
+#  12. 2.1.284+ SHAPE (2026-09-29) — a failed hook logs at `[ERROR]` with a status
+#      line; the 2.1.285 run's five Stop dispatches count 5 and classify REFUTE.
+#      NEGATIVE CONTROL: the pre-fix `[DEBUG]`-anchored regex, reproduced inline,
+#      counts 0 on the same log and classifies INCONCLUSIVE. `[ERROR]`-level
+#      distractors (SubagentStop, rule echo, unquoted, embedded, `[WARN]`) count 0
 #
 # Backs docs/decisions.md 2026-09-19 "prompt-type Stop hooks block for real on
-# 2.1.278; the D-01 arm needs credentials" row, and the 2026-09-24 re-stamp-
-# only-on-a-verdict-change row (§ 11).
+# 2.1.278; the D-01 arm needs credentials" row, the 2026-09-24 re-stamp-
+# only-on-a-verdict-change row (§ 11), and the 2026-09-29 `[ERROR]`-level
+# Stop-dispatch row (§ 12).
 #
 # Run: bash tests/probes/probe-empirical-arm-oracle.sh
 set -uo pipefail
@@ -229,7 +235,7 @@ chk "arm calls arm_classify with four observations" "$(grep -cE '^arm_classify "
 chk "arm carries no inline REFUTE assignment (the pre-fix rule is gone)" "$(grep -c 'CLASS_LABEL="REFUTE' "$ARM")" 0
 chk "arm is tagged # CC-STDERR-EXEMPT: exactly once" "$(grep -c '^# CC-STDERR-EXEMPT:' "$ARM")" 1
 chk "arm no longer carries # CC-STDERR-UNMEASURED:" "$(grep -c '^# CC-STDERR-UNMEASURED:' "$ARM")" 0
-chk "lib pins the LINE-ANCHORED Stop regex" "$(grep -cF "ARM_STOP_RE='^[^ ]+ \\[DEBUG\\] \"Hook Stop \\(Stop\\) (success|error):'" "$LIB")" 1
+chk "lib pins the LINE-ANCHORED Stop regex (DEBUG or ERROR level)" "$(grep -cF "ARM_STOP_RE='^[^ ]+ \\[(DEBUG|ERROR)\\] \"Hook Stop \\(Stop\\) (success|error):'" "$LIB")" 1
 
 # ---------------------------------------------------------------------------
 echo "### 10. CONTROL (D4) — the beat record is the control, the debug line is not"
@@ -318,6 +324,59 @@ chk "arm no longer prints the unconditional write-result step" "$(grep -c 'run w
 g_line=$(grep -nF 'arm_restamp_owed "$RESULT_ARTIFACT" "$cache_read_path"' "$STALE" | cut -d: -f1)
 o_line=$(grep -nF 'cache_read_path="inconclusive"' "$STALE" | head -1 | cut -d: -f1)
 chk "write-result's guard sits AFTER the D-05 downgrade" "$([ -n "$g_line" ] && [ -n "$o_line" ] && [ "$g_line" -gt "$o_line" ] && echo after)" after
+
+# ---------------------------------------------------------------------------
+echo "### 12. 2.1.284+ SHAPE — a failed hook logs at [ERROR] with a status line (2.1.285 run)"
+# ---------------------------------------------------------------------------
+# 2.1.284: "failed hooks now also log their status code". A failed hook's record moved
+# from `[DEBUG] "Hook Stop (Stop) error:\nbash: …` to `[ERROR] "Hook Stop (Stop) error:
+# status code 127\nstderr:\nbash: …`. The 2.1.285 credentialed run dispatched five source
+# Stop hooks in exactly that shape, the `[DEBUG]`-anchored regex counted 0, and the arm
+# printed INCONCLUSIVE on a run whose hand-read was REFUTE
+# (reports/2026-09-29-cc-2.1.285-version-triggers/, debug-file lines 299-307). Excerpt
+# below keeps the run's shape: `[ERROR]` failures, `[DEBUG]` successes, and the
+# `Hook output does not start with {` line CC writes before each record.
+AUTH285="$ROOT/debug-auth-2.1.285.log"
+SB285='/tmp/claude-lane-3937/dhx-cache-probe-1QVe2l/home'
+{
+  printf '2026-09-29T20:05:41.066Z [ERROR] "Hook SessionStart:startup (SessionStart) error: status code 127\\nstderr:\\nbash: %s/.claude/hooks/dhx-vitals-banner.sh: No such file or directory"\n' "$SB285"
+  echo '2026-09-29T20:05:41.385Z [DEBUG] "Hook SessionStart:startup (SessionStart) success:\nstdout:\nWorking tree has 164 uncommitted changes (0 modified, 164 untracked)"'
+  printf '2026-09-29T20:05:41.428Z [ERROR] "Hook UserPromptSubmit (UserPromptSubmit) error: status code 127\\nstderr:\\nbash: %s/.claude/hooks/dhx-routing.sh: No such file or directory"\n' "$SB285"
+  for h in dhx-deferred-check dhx-milestone-close-blocker-check dhx-execute-stop-review dhx-test-gate dhx-restart-plugins-stop; do
+    echo '2026-09-29T20:05:43.629Z [DEBUG] Hook output does not start with {, treating as plain text'
+    printf '2026-09-29T20:05:43.629Z [ERROR] "Hook Stop (Stop) error: status code 127\\nstderr:\\nbash: %s/.claude/hooks/%s.sh: No such file or directory"\n' "$SB285" "$h"
+  done
+  echo '2026-09-29T20:05:43.638Z [DEBUG] [engine] turn 1 end (turns=1 usage in=10 out=114 cost=$0.0397 api=2157ms stop=end_turn resultLen=75)'
+} > "$AUTH285"
+# Distractors in the 2.1.285 shape: the same five non-dispatch carriers as § 1, now at
+# [ERROR], plus a `[WARN]` record — the level set is pinned to the two MEASURED levels, so
+# an unmeasured one reads 0 → INCONCLUSIVE (the safe direction) until it is measured.
+DISTRACT285="$ROOT/debug-distractors-2.1.285.log"
+cat > "$DISTRACT285" <<'EOF'
+2026-09-29T20:05:40.000Z [DEBUG] Applying permission update: Adding 1 allow rule(s) to destination 'localSettings': ["Bash([ERROR] \"Hook Stop (Stop) error: status code *)"]
+2026-09-29T20:05:43.629Z [ERROR] "Hook SubagentStop (SubagentStop) error: status code 127\nstderr:\nbash: x: No such file or directory"
+2026-09-29T20:05:43.630Z [ERROR] Hook Stop (Stop) error: status code 127, not quoted, not a dispatch line
+2026-09-29T20:05:41.429Z [ERROR] "Hook UserPromptSubmit (UserPromptSubmit) error: status code 1\nstderr:\n[ERROR] "Hook Stop (Stop) error: status code 127\n (embedded, inner quote NOT escaped)"
+2026-09-29T20:05:43.631Z [WARN] "Hook Stop (Stop) error: status code 127\nstderr:\nbash: x: No such file or directory"
+EOF
+PRE285_RE='^[^ ]+ \[DEBUG\] "Hook Stop \(Stop\) (success|error):'   # ARM_STOP_RE until 2026-09-29, verbatim
+chk "fixture: the 2.1.285 log has 5 verbatim [ERROR] Stop dispatch lines" \
+    "$(grep -c '^[^ ]* \[ERROR\] "Hook Stop (Stop) error: status code 127' "$AUTH285")" 5
+chk "fixture: every 2.1.285 distractor spells the Stop record (positive control for the 0 below)" \
+    "$(grep -c 'Hook Stop (Stop) error: status code' "$DISTRACT285")" 4
+chk "NEGATIVE CONTROL: the pre-fix [DEBUG]-anchored regex counts 0 on the 2.1.285 log" \
+    "$(grep -cE "$PRE285_RE" "$AUTH285")" 0
+arm_classify no yes "$(grep -cE "$PRE285_RE" "$AUTH285")" "$(arm_auth_failed "$AUTH285")"
+chk "…and so classifies the run INCONCLUSIVE  [the 2.1.285 break]" "$CLASS_VERDICT" INCONCLUSIVE
+chk "arm_stop_dispatched on the 2.1.285 log → 5" "$(arm_stop_dispatched "$AUTH285")" 5
+chk "arm_auth_failed on the 2.1.285 log → no" "$(arm_auth_failed "$AUTH285")" no
+arm_classify "$(arm_marker_fired "$MARKER_ABSENT")" yes "$(arm_stop_dispatched "$AUTH285")" "$(arm_auth_failed "$AUTH285")"
+chk "oracle on the 2.1.285 inputs → REFUTE (matches the recorded hand-read)" "$CLASS_VERDICT" REFUTE
+case "$CLASS_LABEL" in *"5 source Stop hook(s) dispatched"*) ok "label carries the 5 dispatched" ;; *) bad "label lacks the count: $CLASS_LABEL" ;; esac
+chk "[ERROR]-level SubagentStop + rule-echo + unquoted + embedded + [WARN] distractors → 0" \
+    "$(arm_stop_dispatched "$DISTRACT285")" 0
+cat "$AUTH" "$AUTH285" > "$ROOT/debug-mixed.log"
+chk "both levels in one file (2.1.278 [DEBUG] 6 + 2.1.285 [ERROR] 5) → 11" "$(arm_stop_dispatched "$ROOT/debug-mixed.log")" 11
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

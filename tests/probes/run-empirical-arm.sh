@@ -27,9 +27,10 @@
 #   cwd whose settings.local.json carries a rule naming SessionStart.
 #   (2026-09-19 D4: CONTROL_FIRED no longer reads $DEBUG_LOG at all — it keys on
 #   session-start.sh's own beat record under $DHX_HOOKS_CACHE_DIR; the one
-#   load-bearing $DEBUG_LOG classifier left is 8c's `[DEBUG] "Hook Stop (Stop) `
-#   anchor, which a rule echo — a line beginning `[DEBUG] Applying permission
-#   update:` — cannot produce. The 8b debug-line listing is informational.)
+#   load-bearing $DEBUG_LOG classifier left is 8c's line-start
+#   `[DEBUG|ERROR] "Hook Stop (Stop) ` anchor — `[ERROR]` since 2.1.284 logs a
+#   failed hook there — which a rule echo — a line beginning `[DEBUG] Applying
+#   permission update:` — cannot produce. The 8b debug-line listing is informational.)
 #   Evidence: reports/2026-09-19-h3-debug-file-settings-lint-cc-2.1.278/
 #   Convention: tests/probes/README.md § "A classifier's INPUT is a surface too".
 #

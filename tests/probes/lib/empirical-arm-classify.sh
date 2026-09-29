@@ -30,8 +30,13 @@
 #       error:` for it (H3 cells E/P), so the control could not tell "dispatcher
 #       ran" from "dispatcher was attempted".
 #   arm_stop_dispatched <debug-log>   → prints N (count of Stop-dispatch lines)
-#       8c — LOAD-BEARING since 2026-09-19. Pinned to the 2.1.278 line shape
-#       `<timestamp> [DEBUG] "Hook Stop (Stop) success:|error:` — anchored at
+#       8c — LOAD-BEARING since 2026-09-19. Pinned to the line shape
+#       `<timestamp> [DEBUG|ERROR] "Hook Stop (Stop) success:|error:` — the level
+#       is `[DEBUG]` through 2.1.283 and, since 2.1.284 ("failed hooks now also
+#       log their status code"), `[ERROR]` for a failed hook: `[ERROR] "Hook Stop
+#       (Stop) error: status code 127\nstderr:\n…` (2.1.285 run, 2026-09-29 — the
+#       `[DEBUG]`-only regex counted 0 there and the arm said INCONCLUSIVE on a
+#       REFUTE run). Anchored at
 #       LINE START (one non-space token, the timestamp, then the record) so that
 #       neither a permission-rule echo (a line beginning `<ts> [DEBUG] Applying
 #       permission update:`, the one settings-text carrier that reaches the
@@ -39,7 +44,8 @@
 #       hook's stdout into its own `"Hook <Event> … success:\n…"` record, escaped
 #       `\n`, one line — so embedded text never starts a line; close-gate
 #       finding 1, 2026-09-19) can produce a match whatever the text says. A
-#       future CC that changes the shape reads 0 → INCONCLUSIVE, the safe direction.
+#       future CC that changes the shape (or logs at an unmeasured level) reads
+#       0 → INCONCLUSIVE, the safe direction.
 #   arm_auth_failed     <debug-log>   → prints yes|no
 #       The child never reached the model (`Could not resolve authentication
 #       method` / `Not logged in`). Named in the INCONCLUSIVE label so the
@@ -59,10 +65,11 @@
 #       exists once.
 #
 # Backs: docs/decisions.md 2026-09-19 (H5 row: the arm needs credentials; D4 row: control re-key),
-#        2026-09-24 (re-stamp only on a verdict change);
+#        2026-09-24 (re-stamp only on a verdict change),
+#        2026-09-29 (Stop dispatch at `[ERROR]` level since 2.1.284);
 #        tests/probes/probe-empirical-arm-oracle.sh.
 
-ARM_STOP_RE='^[^ ]+ \[DEBUG\] "Hook Stop \(Stop\) (success|error):'
+ARM_STOP_RE='^[^ ]+ \[(DEBUG|ERROR)\] "Hook Stop \(Stop\) (success|error):'
 ARM_AUTH_FAIL_RE='Could not resolve authentication method|Not logged in'
 
 arm_marker_fired() {
