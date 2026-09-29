@@ -258,7 +258,7 @@ emit_capped_diff() {   # $1 = old file, $2 = new file
   local d n
   d="$(diff "$1" "$2" 2>/dev/null | grep '^[<>]' || true)"
   n="$(printf '%s\n' "$d" | grep -c '^[<>]' || true)"
-  printf '%s\n' "$d" | head -20 | sed 's/^< /  - /; s/^> /  + /'
+  head -n 20 <<<"$d" | sed 's/^< /  - /; s/^> /  + /'
   [ "${n:-0}" -gt 20 ] && echo "  … and $((n - 20)) more differing lines (run the regen to see all)."
 }
 
