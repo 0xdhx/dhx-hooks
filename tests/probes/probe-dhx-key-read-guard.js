@@ -121,6 +121,10 @@ for (const rt of ['docker run', 'podman run', 'nerdctl run', 'docker-compose run
 expect('docker run -v ./sub/<dotenv>.local:/s:ro', cbash(`docker run -v ./sub/${E}.local:/s:ro alpine cat /s`), 'block');
 expect('docker run --mount source=<dotenv>', cbash(`docker run --mount type=bind,source=${E},target=/s alpine cat /s`), 'block');
 expect('docker run --mount src=.secrets', cbash('docker run --mount type=bind,src=.secrets,dst=/s alpine cat /s'), 'block');
+expect('docker run --mount CSV-quoted "source=<dotenv>" field', cbash(`docker run --mount 'type=bind,"source=/w/${E}",target=/s' alpine cat /s`), 'block');
+expect('docker run --mount quoted source= value holding a comma', cbash(`docker run --mount 'type=bind,"source=/w/a,b/${E}",target=/s' alpine cat /s`), 'block');
+expect('docker run --mount "" escape inside a quoted source=', cbash(`docker run --mount 'type=bind,"source=/w/q""d/${E}",target=/s' alpine cat /s`), 'block');
+expect('docker run --secret CSV-quoted "src=<dotenv>"', cbash(`docker build --secret 'id=k,"src=${E}"' .`), 'block');
 expect('docker build --secret src=<dotenv>', cbash(`docker build --secret id=k,src=${E} .`), 'block');
 expect('docker compose --env-file <dotenv> (global flag)', cbash(`docker compose --env-file ${E} up`), 'block');
 expect('docker run -itv <dotenv>:/s (combined short)', cbash(`docker run -itv ${E}:/s alpine cat /s`), 'block');

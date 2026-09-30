@@ -473,9 +473,26 @@ function volumeHost(spec) {
   return host;
 }
 
-// `--mount` / `--secret` CSV fields → the source value, or null.
+// `--mount` / `--secret` fields → the source value, or null. The runtime reads the value as
+// CSV (docker/cli opts/mount.go: encoding/csv), so a field may be double-quoted whole —
+// `"source=/p/.env"` — and a quoted field may hold commas or `""`. Split the same way: commas
+// outside quotes only, quotes removed, `""` → `"`.
+function csvFields(value) {
+  const out = [];
+  let cur = '';
+  let inQ = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '"') {
+      if (inQ && value[i + 1] === '"') { cur += '"'; i++; } else inQ = !inQ;
+    } else if (ch === ',' && !inQ) { out.push(cur); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
 function fieldSource(value) {
-  for (const f of unquote(value).split(',')) {
+  for (const f of csvFields(unquote(value))) {
     const m = /^(source|src)=(.*)$/i.exec(f.trim());
     if (m) return m[2];
   }
