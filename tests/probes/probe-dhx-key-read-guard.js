@@ -171,6 +171,8 @@ expect('docker compose config --no-interpolate', cbash('docker compose -f x.yml 
 expect('docker compose config --services', cbash('docker compose config --services'), 'allow');
 expect('docker ps --format (no mount)', cbash('docker ps --format "{{.Names}}"'), 'allow');
 expect('git show <branch named like a key>:<path> (colon scope)', cbash('git show feature/id_ed25519-support:README.md'), 'allow');
+expect('ls <dotenv> (non-container, a name not contents)', cbash(`ls -l ${E}`), 'allow');
+expect('chmod 600 <dotenv> (non-container)', cbash(`chmod 600 ${E}`), 'allow');
 
 console.log('--- stated RESIDUAL (text matching cannot see it; pinned so a change is noticed) ---');
 expect('fully obfuscated dir + wildcard', bash('cat "$(ls -d ~/.s?h)"/*'), 'allow');
