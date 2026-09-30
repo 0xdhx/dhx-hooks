@@ -1,21 +1,43 @@
 #!/usr/bin/env python3
 """Build dhx/dhx-key-read-guard.js from GSD's gsd-secret-read-guard.js (1.14.0).
 
+The source is the gsd-core fork's release TAG, not the live ~/.claude/hooks copy: the live
+file moves with every /gsd:update (1.15.0 on 2026-09-29 broke the old live-file read), while
+`git show <TAG>:hooks/gsd-secret-read-guard.js` with `{{GSD_VERSION}}` stamped is the exact
+installed byte stream of that release (sha asserted below).
+
 Re-sync after a GSD update: diff the new GSD guard against the vendored parser, then bump
-EXPECT_SHA and re-run `python3 scripts/vendor-dhx-key-read-guard.py`; the probe
+TAG + EXPECT_SHA and re-run `python3 scripts/vendor-dhx-key-read-guard.py`; the probe
 (tests/probes/probe-dhx-key-read-guard.js) must stay green. An anchor that no longer
-matches exactly once aborts the build rather than guessing.
+matches exactly once aborts the build rather than guessing. Do NOT re-sync to 1.15.0 blind:
+its #4639 `--env-file` exemption is exactly the door the container scan below closes.
 
-Every replacement must match EXACTLY once (asserted), so the delta against the
-vendored source stays small and auditable.
+Most replacements must match EXACTLY once (asserted), so the delta against the vendored
+source stays small and auditable; the section swaps (D, E, F, I) slice between two anchors.
+
+  --src FILE   build from FILE instead of the tag (the sha is still asserted)
+  --out FILE   write to FILE instead of dhx/ — build a candidate, probe it, then mv it in
+               (dhx/ hooks are live for every session the moment they are written)
 """
-import hashlib, pathlib
+import argparse, hashlib, pathlib, subprocess
 
-SRC = pathlib.Path.home() / '.claude/hooks/gsd-secret-read-guard.js'
+FORK = pathlib.Path.home() / 'repos/gsd-core-fork'
+TAG = 'v1.14.0'
 DST = pathlib.Path(__file__).resolve().parent.parent / 'dhx' / 'dhx-key-read-guard.js'
 EXPECT_SHA = '486ca81ea2e44050'
 
-src = SRC.read_text()
+ap = argparse.ArgumentParser()
+ap.add_argument('--src')
+ap.add_argument('--out')
+args = ap.parse_args()
+if args.src:
+    src, src_name = pathlib.Path(args.src).read_text(), args.src
+else:
+    src = subprocess.check_output(['git', '-C', str(FORK), 'show', f'{TAG}:hooks/gsd-secret-read-guard.js'],
+                                  text=True).replace('{{GSD_VERSION}}', TAG.lstrip('v'))
+    src_name = f'{FORK.name}@{TAG}'
+if args.out:
+    DST = pathlib.Path(args.out)
 sha = hashlib.sha256(src.encode()).hexdigest()
 assert sha.startswith(EXPECT_SHA), f'source changed: {sha[:16]}'
 
@@ -26,7 +48,8 @@ def once(text, old, new, label):
 
 HEADER = f"""#!/usr/bin/env node
 // dhx-key-read-guard.js — PreToolUse (Read | Grep | Bash): block reads of SSH private keys
-// and AWS credentials into the conversation.
+// and AWS credentials into the conversation, and container-runtime commands that hand a
+// secret file to a container under a name no read guard sees.
 // Patterns: HP-003, HP-009, HP-061
 //
 // WHY: CC 2.1.273 removed the `denyRulesUnjudged` circuit (hooks docs/decisions.md
@@ -49,11 +72,28 @@ HEADER = f"""#!/usr/bin/env node
 // commands are never parsed; a plain exit-2 deny (HP-009) instead of GSD's terminateNow.
 // The Kimi normalizer below is carried unchanged; GSD's parity test does not bind this copy.
 //
+// CONTAINER RUNTIMES (dhx addition, 2026-09-29 — hooks docs/decisions.md row of that date).
+// docker / docker.exe / docker-compose / podman / podman-compose / nerdctl open a file for the
+// agent and the container can print it back RENAMED (`-v <dotenv>:/s … cat /s`), which no
+// text guard sees; GSD 1.15.0 (#4639) also exempts the `--env-file` value by design. In a
+// runtime segment EVERY operand is scanned (compose takes --env-file before its subcommand):
+// the --env-file and --secret src=/source= values and the HOST side of -v / --volume /
+// --mount source=|src= are denied when they name a dotenv-class file (the GSD predicate,
+// copied as isDotenvBasename) or a key-class path; a directory mount is denied when its host
+// is broad — `/`, home or an ancestor of it, the session cwd or an ancestor, a git repo root,
+// a Windows drive / Users dir, or unknowable (`$(pwd)`, a bare `$VAR`). Named subdirectories
+// pass. `compose config` is denied unless --quiet / --no-interpolate / a listing flag, because
+// it renders env_file VALUES into its output. The scan runs in its own try/catch: a throw
+// there skips the container checks only and never unwinds the key checks.
+//
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
 // custom IdentityFile name is protected only on a path that also shows `.ssh` (the
-// prefilter). Fail-open on a hook-internal error, like the GSD original.
+// prefilter). Fail-open on a hook-internal error, like the GSD original. Containers: a
+// named subdirectory holding a dotenv, compose.yaml `env_file:` / `volumes:`, image-defined
+// commands, `docker inspect` / `exec … env`, and a flag-shaped word in a container's own
+// argv (denied — scan-everything's price) are not distinguished by text.
 // Config: config/key-read-guard.json (DHX_KEY_GUARD_CONFIG=<path> overrides; probes use it).
 // Probe: tests/probes/probe-dhx-key-read-guard.js.
 
@@ -97,6 +137,10 @@ const KEY_BASENAME_RE = /^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?(?:[._-][a-z0-9._-
 // Prefilter: a command or path containing none of these cannot name a protected file, so it
 // is never parsed — the per-call cost for ordinary commands stays near zero.
 const KEY_PREFILTER_RE = /id_|\\.ssh|\\.aws/i;
+
+// The Bash fast path also admits the container-runtime words (docker covers docker-compose
+// and docker.exe; podman covers podman-compose). KEY_PREFILTER_RE stays the per-token gate.
+const BASH_PREFILTER_RE = /id_|\\.ssh|\\.aws|docker|podman|nerdctl/i;
 
 // Commands that USE a key without printing it: all of their operands are exempt.
 const KEY_USE_COMMANDS = new Set(['ssh-add', 'ssh-keygen']);
@@ -256,6 +300,26 @@ function reasonFor(code, tool, target) {
     return `Key read guard: the Grep glob '${target}' expands to more than ${MAX_GLOB_ALTERNATIVES} ` +
       'alternatives and cannot be checked for key-file matches. Use a narrower glob.';
   }
+  if (code === 'container-read') {
+    return `Key read guard: this container command hands '${target}' to a container (--env-file, ` +
+      'a file bind-mount, or a --mount / --secret source). It is a secret-class file (.env, ' +
+      `.env.<suffix>, .secrets, or ${PATTERN_TEXT}), and the container can print it back under a ` +
+      'name no read guard sees. If the operator needs this run, they can run it themselves with ' +
+      '`! <command>`; to give a container config, use a non-secret file (.env.example) or ' +
+      'individual -e VAR=value flags the operator supplies.';
+  }
+  if (code === 'container-broad-mount') {
+    return `Key read guard: this container command mounts '${target}', a broad host directory ` +
+      '(/, home or an ancestor of it, the session cwd or an ancestor, a git repo root, a Windows ' +
+      'drive, or an unknowable path like $(pwd)). It holds secret files (.env, SSH keys) the ' +
+      'container could print. Mount the specific subdirectory the container needs ' +
+      '(-v ./data:/data), or ask the operator to run it with `! <command>`.';
+  }
+  if (code === 'container-readback') {
+    return 'Key read guard: `compose config` renders env_file VALUES (secrets) into its output. ' +
+      'Validate with `config --quiet`, inspect structure with `config --no-interpolate`, or list ' +
+      'with --services / --images / --volumes / --profiles.';
+  }
   return `Key read guard: ${tool} would read '${target}', which matches a protected credential ` +
     `(${PATTERN_TEXT}). Key material must not be read into the conversation. To USE a key, ` +
     'pass it with -i to ssh/scp or load it with ssh-add; for a fingerprint run ssh-keygen -lf on ' +
@@ -314,7 +378,8 @@ e1 = out.index("  deny({ decision: 'block', code, tool, path: target, reason }, 
 out = out[:e0] + EMISSION + out[e1:]
 # K: Bash prefilter; Grep glob only when the search is aimed at .ssh / .aws
 out = once(out, "    if (command === '') allow(undefined);\n",
-           "    if (command === '' || !KEY_PREFILTER_RE.test(command)) allow(undefined);\n", 'bash-prefilter')
+           "    if (command === '' || !BASH_PREFILTER_RE.test(command)) allow(undefined);\n"
+           "    hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();\n", 'bash-prefilter')
 out = once(out, "      if (glob !== '') {\n        const verdict = classifyGrepGlob(glob);",
            "      if (glob !== '' && /\\.ssh|\\.aws/i.test(grepPath + ' ' + glob)) {\n        const verdict = classifyGrepGlob(glob);",
            'grep-glob-gate')
@@ -362,6 +427,138 @@ function producedKeyName(subs) {
 """
 out = once(out, "// Returns the offending token text, or null.\nfunction findSecretRead(",
            PRODUCED + "// Returns the offending token text, or null.\nfunction findSecretRead(", 'produced-fn')
+CONTAINER = r"""// ---------------------------------------------------------------------------
+// Container runtimes (dhx addition — see header)
+// ---------------------------------------------------------------------------
+
+// Command words whose operands can hand a host file to a container. `.exe` is stripped first
+// (runtimeBase) so the Windows docker.exe reachable from WSL resolves to docker.
+const CONTAINER_RUNTIMES = new Set(['docker', 'docker-compose', 'podman', 'podman-compose', 'nerdctl']);
+function runtimeBase(base) { return base.endsWith('.exe') ? base.slice(0, -4) : base; }
+
+// The dotenv-class predicate, copied from GSD's guard (1.14.0's secret-basename check +
+// filename-classification's final-extension rule): `.env`, `.secrets`, `.env.<suffix>` unless the
+// suffix's last extension is a template marker. Distinct names so the vendor script's
+// leftover check still proves GSD's own copy was removed.
+const DOTENV_TEMPLATE_SUFFIXES = new Set(['example', 'sample', 'template', 'dist']);
+function isDotenvBasename(name) {
+  const n = normalizeWindowsBasename(name).toLowerCase();
+  if (n === '.env' || n === '.secrets') return true;
+  if (!n.startsWith('.env.')) return false;
+  const suffix = n.slice('.env.'.length);
+  const dot = suffix.lastIndexOf('.');
+  return suffix !== '' && !DOTENV_TEMPLATE_SUFFIXES.has(dot === -1 ? suffix : suffix.slice(dot + 1));
+}
+
+// `compose config` flags that print no interpolated env values.
+const COMPOSE_CONFIG_SAFE = new Set(['-q', '--quiet', '--no-interpolate', '--services', '--images',
+  '--volumes', '--profiles', '--networks', '--hash']);
+
+// Set by the Bash entry point from the payload's cwd (process.cwd() when absent).
+let hookCwd = process.cwd();
+// Deny code of the last container hit; read by the entry point when findKeyRead returns.
+let containerHitCode = null;
+
+function unquote(s) { return s.replace(/^["']+|["']+$/g, ''); }
+
+// Host side of a `-v` spec: `host:ctr[:opts]`, a Windows drive kept whole. null when the spec
+// is only a container path (anonymous volume) or a NAMED volume (`docker_data:/data`) — the
+// runtime reads no host file for either.
+function volumeHost(spec) {
+  const s = unquote(spec);
+  const drive = /^([A-Za-z]:[\\/][^:]*)(?::|$)/.exec(s);
+  const host = drive ? drive[1] : (s.indexOf(':') === -1 ? null : s.slice(0, s.indexOf(':')));
+  if (host === null) return null;
+  if (/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(host)) return null; // named volume, not a host path
+  return host;
+}
+
+// `--mount` / `--secret` CSV fields → the source value, or null.
+function fieldSource(value) {
+  for (const f of unquote(value).split(',')) {
+    const m = /^(source|src)=(.*)$/i.exec(f.trim());
+    if (m) return m[2];
+  }
+  return null;
+}
+
+// A path that holds more than a container needs: `/`, home or an ancestor of it, the cwd or
+// an ancestor, a git repo root, a Windows drive / Users dir, or one the text cannot resolve.
+function isBroadHost(raw) {
+  const h = unquote(raw);
+  if (h === '' || /^\/+$/.test(h)) return true;               // `$(pwd)` stripped to '', or `/`
+  if (/^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\/*$/.test(h) && !/^\$\{?(PWD|HOME)\}?\/*$/.test(h)) return true; // bare $VAR
+  const home = os.homedir();
+  let p = h.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home).replace(/^\$\{?PWD\}?(?=\/|$)/, hookCwd);
+  if (p.includes('$') || p.includes('`')) return false;        // partly unknowable: residual
+  const r = path.resolve(hookCwd, p);
+  const within = (anc, x) => x === anc || x.startsWith(anc.endsWith('/') ? anc : anc + '/');
+  if (within(r, hookCwd) || within(r, home) || r === '/root') return true;
+  if (/^\/mnt\/[a-z](\/users(\/[^/]+)?)?$/i.test(r)) return true;
+  try { if (fs.existsSync(path.join(r, '.git'))) return true; } catch { /* unreadable: not broad */ }
+  return false;
+}
+
+function isSecretSource(host) {
+  const h = unquote(host);
+  return isDotenvBasename(lastSegment(h)) || namesKey(h);
+}
+
+// Returns the offending operand text (setting containerHitCode) or null. Runs in its own
+// try/catch: a throw here fails open for the container checks ONLY; the caller goes on to the
+// ordinary key checks for the same segment.
+function scanContainerSegment(base, operands) {
+  containerHitCode = null;
+  try {
+    const texts = operands.map((w) => w.text);
+    const hit = (code, text) => { containerHitCode = code; return text; };
+    for (let i = 0; i < texts.length; i++) {
+      const t = texts[i];
+      const next = texts[i + 1];
+      let kind = null;
+      let value;
+      for (const [flag, k] of [['--env-file', 'file'], ['--volume', 'vol'], ['--mount', 'field'], ['--secret', 'secret']]) {
+        if (t === flag) { kind = k; value = next; }
+        else if (t.startsWith(flag + '=')) { kind = k; value = t.slice(flag.length + 1); }
+      }
+      if (!kind && /^-[A-Za-z]*v$/.test(t)) { kind = 'vol'; value = next; }         // -v, -itv
+      else if (!kind && /^-v[^A-Za-z-]/.test(t)) { kind = 'vol'; value = t.slice(2).replace(/^=/, ''); } // -v./x:/y, -v=x
+      if (!kind || typeof value !== 'string' || value === '' || value.startsWith('-')) continue;
+      if (kind === 'file') {
+        if (isSecretSource(value)) return hit('container-read', value);
+      } else if (kind === 'secret') {
+        const src = fieldSource(value);
+        if (src !== null && isSecretSource(src)) return hit('container-read', src);
+      } else {
+        const host = kind === 'vol' ? volumeHost(value) : fieldSource(value);
+        if (host === null) continue;
+        if (isSecretSource(host)) return hit('container-read', host);
+        if (isBroadHost(host)) return hit('container-broad-mount', host === '' ? value : host);
+      }
+    }
+    const compose = base === 'docker-compose' || base === 'podman-compose' || texts.includes('compose');
+    if (compose && texts.includes('config') && !texts.some((t) => COMPOSE_CONFIG_SAFE.has(t))) {
+      return hit('container-readback', 'compose config');
+    }
+  } catch {
+    containerHitCode = null;
+  }
+  return null;
+}
+
+"""
+out = once(out, "// Returns the offending token text, or null.\nfunction findSecretRead(",
+           CONTAINER + "// Returns the offending token text, or null.\nfunction findSecretRead(", 'container-fn')
+out = once(out, "    const { base, operands } = cmd;\n    const heredocs = heredocsBySeg.get(s) || [];\n",
+           "    const { base, operands } = cmd;\n    const heredocs = heredocsBySeg.get(s) || [];\n\n"
+           "    // Container runtimes: every operand, before the ordinary checks (see header).\n"
+           "    if (CONTAINER_RUNTIMES.has(runtimeBase(base))) {\n"
+           "      const hit = scanContainerSegment(runtimeBase(base), operands);\n"
+           "      if (hit !== null) return hit;\n"
+           "    }\n", 'container-hook')
+out = once(out, "    const hit = findSecretRead(command, 0);\n    if (hit !== null) emitBlock('secret-read', tool, hit);\n",
+           "    const hit = findKeyRead(command, 0);\n    if (hit !== null) emitBlock(containerHitCode || 'key-read', tool, hit);\n",
+           'container-emit')
 # comments that name removed GSD symbols — rewrite to the key vocabulary
 out = once(out, "  // Case-fold the last segment (GLOB_PROBES are lower case) so `.ENV*` and",
            "  // Case-fold the last segment (KEY_PROBES are lower case) so `ID_RSA*` and", 'comment-probes')
@@ -377,4 +574,4 @@ for bad in ['isSecretBasename', 'GLOB_PROBES', 'NON_SECRET_ENV_SUFFIXES', 'final
     assert bad not in out, f'leftover: {bad}'
 
 DST.write_text(out)
-print(f'wrote {DST} ({len(out.splitlines())} lines) from {SRC.name} sha {sha[:16]}')
+print(f'wrote {DST} ({len(out.splitlines())} lines) from {src_name} sha {sha[:16]}')

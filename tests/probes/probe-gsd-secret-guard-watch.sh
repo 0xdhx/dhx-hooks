@@ -4,7 +4,7 @@
 # TWO LAYERS, and the split is the whole point of the file:
 #   [1]-[13]  the WATCHER, against fixtures. Proves it notices absence, deregistration, a
 #             narrowed matcher and a changed sha, and that it speaks once per NEW STATE.
-#   [14]-[18] the LIVE GUARD, fired for real. A sha match proves BYTES; it does not prove
+#   [14]-[18], [23] the LIVE GUARD, fired for real. A sha match proves BYTES; it does not prove
 #             the guard still refuses. Only invoking it does. This layer is why the watcher's
 #             own green may never be read as "the secret-file class is covered".
 #
@@ -185,11 +185,19 @@ if [[ -f "$LIVE_GUARD" ]] && command -v node >/dev/null 2>&1; then
   NJ=$(jq -nc '{session_id:"probe",cwd:"/tmp",tool_name:"Read",tool_input:{file_path:"/tmp/ordinary-notes.txt"}}')
   _assert "[17] CONTROL: LIVE guard allows an ordinary path (not refuse-everything)" "0" "$(_verdict_rc "$NJ")"
 
+  # [23] The container ruling (docs/decisions.md 2026-09-29) ALLOWS named-subdirectory mounts
+  # and states their residual as "an explicit read through the mount still spells the name".
+  # That clause is THIS guard's verdict on a docker operand (only the --env-file value is
+  # exempt since 1.15.0), so a later /gsd:update that widens the container carve-out must red
+  # here rather than silently hollow the dhx residual text.
+  CJ=$(jq -nc --arg c "docker run -v ./docker:/d alpine cat /d/${D}${EV}" '{session_id:"probe",cwd:"/tmp",tool_name:"Bash",tool_input:{command:$c}}')
+  _assert "[23] LIVE guard refuses an explicit read through a subdir mount (docker operand)" "2" "$(_verdict_rc "$CJ")"
+
   LSHA=$(sha256sum "$LIVE_GUARD" | cut -c1-16)
   BSHA=$(jq -r '.sha256_16 // ""' "$BASELINE_REAL" 2>/dev/null)
   _assert "[18] live guard bytes match the recorded baseline" "$BSHA" "$LSHA"
 else
-  echo "SKIP [15]-[18] live guard or node absent — the watcher reports this state, see [2]"
+  echo "SKIP [15]-[18], [23] live guard or node absent — the watcher reports this state, see [2]"
 fi
 
 echo "---"

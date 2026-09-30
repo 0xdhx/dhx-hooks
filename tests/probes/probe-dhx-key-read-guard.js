@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // SAFE_FOR_LIVE: yes  (spawns dhx/dhx-key-read-guard.js on synthetic PreToolUse payloads with
 //   DHX_KEY_GUARD_CONFIG pointed at a mkdtemp fixture; the hook reads only the fixture ssh
-//   config — never a real key, never the live ~/.ssh or /mnt/c configs)
+//   config — never a real key, never the live ~/.ssh or /mnt/c configs. Container cells add a
+//   mkdtemp `repo/.git` fixture as the payload cwd; the hook only existsSync-stats mount sources)
 //
 // probe-dhx-key-read-guard.js
 //
@@ -11,7 +12,10 @@
 //    forms that pass Claude Code's own deny rules on 2.1.273 — and ALLOWS (exit 0) key USE
 //    (ssh/scp -i, ssh-add, ssh-keygen), .pub / config / known_hosts reads, the operator's
 //    grep-family secret scans, and ordinary code files named id_*.
-// 2. Backs: docs/decisions.md 2026-09-15 key-read-guard row.
+//    Since 2026-09-29 also: container-runtime commands that hand a secret-class file to a
+//    container, mount a broad host directory, or run an interpolating `compose config` BLOCK;
+//    named subdirs / volumes, template env files and `config --quiet` ALLOW.
+// 2. Backs: docs/decisions.md 2026-09-15 key-read-guard row + 2026-09-29 container row.
 // 3. Run: node tests/probes/probe-dhx-key-read-guard.js
 'use strict';
 
@@ -20,7 +24,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const HOOK = path.join(__dirname, '..', '..', 'dhx', 'dhx-key-read-guard.js');
+// DHX_KEY_GUARD_HOOK: drive a candidate build or the pre-change guard (negative control).
+const HOOK = process.env.DHX_KEY_GUARD_HOOK || path.join(__dirname, '..', '..', 'dhx', 'dhx-key-read-guard.js');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-key-guard-'));
 const sshCfg = path.join(tmp, 'ssh_config');
 fs.writeFileSync(sshCfg, 'Host work\n    HostName w.example\n    IdentityFile ~/.ssh/work_key\n');
@@ -38,10 +43,11 @@ function run(payload) {
   });
   return r;
 }
-function expect(label, payload, want) {
+// `re`, when given, must match the deny reason — pins WHICH reason fired, not just that one did.
+function expect(label, payload, want, re) {
   const r = run(payload);
   const got = r.status === 2 ? 'block' : r.status === 0 ? 'allow' : `status-${r.status}`;
-  const okMsg = got === want && (want !== 'block' || /Key read guard:/.test(r.stderr));
+  const okMsg = got === want && (want !== 'block' || /Key read guard:/.test(r.stderr)) && (!re || re.test(r.stderr));
   if (okMsg) { pass++; console.log(`OK   ${label} → ${got}`); }
   else { fail++; console.log(`FAIL ${label} → ${got} (want ${want}) stderr=${(r.stderr || '').slice(0, 160)}`); }
 }
@@ -93,8 +99,85 @@ expect('Grep glob id_* in a code repo', grep('/home/u/repos/x', 'id_*'), 'allow'
 expect('Write tool ignored', { tool_name: 'Write', tool_input: { file_path: '/home/u/.ssh/id_rsa' } }, 'allow');
 expect('malformed JSON fails open', '{not json', 'allow');
 
+// ---------------------------------------------------------------------------
+// Container runtimes (docs/decisions.md 2026-09-29 row). cwd-dependent rules run against a
+// fixture: `repo` has its own .git (a repo root), `repo/data` does not.
+// ---------------------------------------------------------------------------
+const repo = path.join(tmp, 'repo');
+fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+fs.mkdirSync(path.join(repo, 'data'), { recursive: true });
+const cbash = (command) => ({ tool_name: 'Bash', cwd: repo, tool_input: { command } });
+const E = '.env';
+
+console.log('--- container: must BLOCK (secret-class source) ---');
+for (const rt of ['docker run', 'podman run', 'nerdctl run', 'docker-compose run', 'docker compose run']) {
+  const img = rt.includes('compose') ? 'svc' : 'alpine';
+  expect(`${rt} --env-file <dotenv>`, cbash(`${rt} --env-file ${E} ${img} printenv`), 'block', /hands '\.env' to a container/);
+  expect(`${rt} --env-file=<dotenv>`, cbash(`${rt} --env-file=${E} ${img} printenv`), 'block');
+  expect(`${rt} -v <dotenv>:/s`, cbash(`${rt} -v ${E}:/s ${img} cat /s`), 'block');
+  expect(`${rt} --volume <dotenv>:/s`, cbash(`${rt} --volume ${E}:/s ${img} cat /s`), 'block');
+  expect(`${rt} --volume=<dotenv>:/s`, cbash(`${rt} --volume=${E}:/s ${img} cat /s`), 'block');
+}
+expect('docker run -v ./sub/<dotenv>.local:/s:ro', cbash(`docker run -v ./sub/${E}.local:/s:ro alpine cat /s`), 'block');
+expect('docker run --mount source=<dotenv>', cbash(`docker run --mount type=bind,source=${E},target=/s alpine cat /s`), 'block');
+expect('docker run --mount src=.secrets', cbash('docker run --mount type=bind,src=.secrets,dst=/s alpine cat /s'), 'block');
+expect('docker build --secret src=<dotenv>', cbash(`docker build --secret id=k,src=${E} .`), 'block');
+expect('docker compose --env-file <dotenv> (global flag)', cbash(`docker compose --env-file ${E} up`), 'block');
+expect('docker run -itv <dotenv>:/s (combined short)', cbash(`docker run -itv ${E}:/s alpine cat /s`), 'block');
+expect('docker run -v=<dotenv>:/s', cbash(`docker run -v=${E}:/s alpine cat /s`), 'block');
+expect('sudo docker run --env-file <dotenv>', cbash(`sudo docker run --env-file ${E} alpine env`), 'block');
+expect('docker.exe run -v <dotenv>:/s', cbash(`/mnt/c/Program\\ Files/Docker/Docker/resources/bin/docker.exe run -v ${E}:/s alpine cat /s`), 'block');
+expect('bash -c docker run --env-file <dotenv>', cbash(`bash -c 'docker run --env-file ${E} alpine env'`), 'block');
+expect('docker run -v ~/.ssh/id_ed25519:/k (key file)', cbash('docker run -v ~/.ssh/id_ed25519:/k alpine cat /k'), 'block');
+expect('docker run -v ~/.ssh:/k sh -c glob', cbash("docker run -v ~/.ssh:/k alpine sh -c 'cat /k/*'"), 'block');
+expect('docker run -v ~/.aws/credentials:/c', cbash('docker run -v ~/.aws/credentials:/c alpine cat /c'), 'block');
+expect('docker compose run -v ~/.aws:/a', cbash('docker compose run -v ~/.aws:/a svc ls /a'), 'block');
+expect('mixed: key cat then an ordinary docker command', cbash('cat ~/.ssh/id_ed25519; docker run alpine true'), 'block');
+
+console.log('--- container: must BLOCK (broad directory mount) ---');
+expect('docker run -v .:/app (cwd)', cbash('docker run -v .:/app alpine sh'), 'block', /broad host directory/);
+expect('docker run -v <session cwd by absolute path, no .git>', { ...cbash(`docker run -v ${path.join(repo, 'data')}:/d alpine ls`), cwd: path.join(repo, 'data') }, 'block');
+expect('docker run -v $PWD:/src', cbash('docker run -v $PWD:/src alpine sh'), 'block');
+expect('docker run -v "$(pwd)":/w (unknowable)', cbash('docker run -v "$(pwd)":/w alpine ls'), 'block');
+expect('docker run --mount source="$(pwd)"', cbash('docker run --mount type=bind,source="$(pwd)",target=/w alpine ls'), 'block');
+expect('docker run -v <repo root by absolute path>', { ...cbash(`docker run -v ${repo}:/app alpine ls`), cwd: tmp }, 'block');
+expect('docker run -v ..:/up (cwd ancestor)', cbash('docker run -v ..:/up alpine ls'), 'block');
+expect('docker run -v ~:/h (home)', cbash('docker run -v ~:/h alpine ls'), 'block');
+expect('docker run -v /:/host', cbash('docker run -v /:/host alpine ls'), 'block');
+expect('docker run -v $X:/x (bare variable)', cbash('docker run -v $X:/x alpine ls'), 'block');
+expect('docker run -v /mnt/c/Users/WINUSER (Windows home)', cbash('docker run -v /mnt/c/Users/WINUSER/w alpine ls'), 'block');
+
+console.log('--- container: must BLOCK (compose config renders env_file values) ---');
+expect('docker compose config', cbash('docker compose -f x.yml config'), 'block', /renders env_file VALUES/);
+expect('docker-compose config', cbash('docker-compose config'), 'block');
+
+console.log('--- container: must ALLOW ---');
+expect('docker run alpine true', cbash('docker run alpine true'), 'allow');
+expect('docker compose up -d', cbash('docker compose up -d'), 'allow');
+expect('docker compose down -v', cbash('docker compose down -v'), 'allow');
+expect('docker run -v ./data:/data (named subdir)', cbash('docker run -v ./data:/data alpine ls /data'), 'allow');
+expect('docker run -v $PWD/data:/data', cbash('docker run -v $PWD/data:/data alpine ls'), 'allow');
+expect('docker run -v <abs subdir>:/r:ro', cbash(`docker run -v ${path.join(repo, 'data')}:/r:ro alpine ls`), 'allow');
+expect('docker run -v /tmp/x-episodes:/e', cbash('docker run -v /tmp/x-episodes:/e alpine ls'), 'allow');
+expect('docker run -v docker_data:/data:ro (named volume)', cbash('docker run -v docker_data:/data:ro alpine ls'), 'allow');
+expect('docker run -v id_ed25519:/k (a named volume, not the key file)', cbash('docker run -v id_ed25519:/k alpine ls'), 'allow');
+expect('docker run -v /data (anonymous volume)', cbash('docker run -v /data alpine ls'), 'allow');
+expect('docker run --env-file app.env (non-secret name)', cbash('docker run --env-file app.env alpine env'), 'allow');
+expect('docker run --env-file <dotenv>.example (template)', cbash(`docker run --env-file ${E}.example alpine env`), 'allow');
+expect('docker run --env-file <dotenv>.local.sample (template)', cbash(`docker run --env-file ${E}.local.sample alpine env`), 'allow');
+expect('docker build --secret src=~/.npmrc (not secret-class)', cbash('docker build --secret id=npm,src=~/.npmrc .'), 'allow');
+expect('docker compose config --quiet', cbash('docker compose config --quiet'), 'allow');
+expect('docker compose config --no-interpolate', cbash('docker compose -f x.yml config --no-interpolate'), 'allow');
+expect('docker compose config --services', cbash('docker compose config --services'), 'allow');
+expect('docker ps --format (no mount)', cbash('docker ps --format "{{.Names}}"'), 'allow');
+expect('git show <branch named like a key>:<path> (colon scope)', cbash('git show feature/id_ed25519-support:README.md'), 'allow');
+
 console.log('--- stated RESIDUAL (text matching cannot see it; pinned so a change is noticed) ---');
 expect('fully obfuscated dir + wildcard', bash('cat "$(ls -d ~/.s?h)"/*'), 'allow');
+expect('container: named subdir that holds a dotenv', cbash('docker run -v ./docker:/d alpine cat /d/x'), 'allow');
+expect('container: compose.yaml env_file: (no name in the text)', cbash('docker compose up'), 'allow');
+expect('container: docker inspect renders Config.Env', cbash('docker inspect web'), 'allow');
+expect('container: exec env in a running container', cbash('docker exec web env'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
