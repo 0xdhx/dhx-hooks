@@ -53,6 +53,11 @@
 # run_runner() composes with the cgroup prefix + optional target + extra args,
 # invoked from RUN_CWD (pytest's rootdir for subdir layouts — see the
 # 2026-05-29 subdir-layout decisions row).
+#
+# Interpreter: own .venv → the primary checkout's .venv (git linked worktrees,
+# with an editable-root PYTHONPATH remap) → bare python. Resolved just before
+# runner detection — see the `# --- Resolve Python` block and the 2026-09-29
+# worktree-interpreter decisions row.
 
 set -uo pipefail
 
@@ -99,15 +104,8 @@ else
   log() { :; }
 fi
 
-# --- Resolve Python (venv-aware, cross-platform) ---
+# --- Project dir (the interpreter resolves below, just before runner detection) ---
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-.}"
-if [ -x "$PROJECT_DIR/.venv/Scripts/python.exe" ]; then
-  PYTHON="$PROJECT_DIR/.venv/Scripts/python.exe"
-elif [ -x "$PROJECT_DIR/.venv/bin/python" ]; then
-  PYTHON="$PROJECT_DIR/.venv/bin/python"
-else
-  PYTHON="python"
-fi
 
 # --- Parse input ---
 INPUT=$(cat)
@@ -264,6 +262,96 @@ fi
 
 # --- Detect test runner (cascade → TEST_RUNNER_ARGV array) ---
 cd "$PROJECT_DIR" || exit 0
+
+# --- Resolve Python (venv-aware, cross-platform, worktree-aware) ---
+# Tiers, first executable wins; each checks the Windows `Scripts/python.exe`
+# twin before `bin/python`:
+#   1. this checkout's own .venv
+#   2. the primary checkout's .venv — a git linked worktree has none of its own.
+#      Primary = <git-common-dir>/.., accepted only when the common dir is named
+#      `.git`: above a bare repo or a --separate-git-dir gitdir sits some other
+#      directory, whose .venv belongs to something else. The session's offset
+#      inside its worktree (--show-prefix) carries over, so a subproject session
+#      takes the primary's same subproject.
+#   3. bare `python` — CI, venv-less repos, and any git failure (fail open).
+# Tier 2 also remaps editable roots. The primary venv's editable installs point
+# at the PRIMARY's source: flat layouts survive (`python -m` puts cwd first), but
+# a src layout imports the primary's src/ and reports the primary's result as
+# the worktree's (measured 2026-09-29, ttsfilter). So every root that venv
+# imports from inside the primary checkout — sys.path entries and setuptools
+# finder MAPPING dirs, the venv itself excluded — is mapped to its worktree
+# counterpart and, where that exists, prepended to PYTHONPATH.
+# Placed here, below every early exit, so the spawns run only when tests do.
+# See docs/decisions.md 2026-09-29 row.
+
+# _venv_python DIR — echo DIR's venv interpreter (Windows twin first); 1 if none.
+_venv_python() {
+  if [ -x "$1/.venv/Scripts/python.exe" ]; then printf '%s\n' "$1/.venv/Scripts/python.exe"
+  elif [ -x "$1/.venv/bin/python" ]; then printf '%s\n' "$1/.venv/bin/python"
+  else return 1
+  fi
+}
+
+# argv: <primary toplevel> <worktree toplevel>. Prints the worktree counterparts
+# of the interpreter's primary-rooted import roots, joined with os.pathsep (so a
+# Windows interpreter gets `;`). Any failure prints nothing.
+read -r -d '' _REMAP_PY <<'PY'
+import ast, glob, os, re, site, sys
+prim, wt = (os.path.normcase(os.path.realpath(p)) for p in sys.argv[1:3])
+venv = os.path.join(prim, ".venv")
+def under(p, root):
+    return p == root or p.startswith(root + os.sep)
+roots = [p for p in sys.path if p]
+try:
+    sps = list(site.getsitepackages()) + [site.getusersitepackages()]
+except Exception:
+    sps = []
+for sp in sps:
+    for f in glob.glob(os.path.join(sp, "__editable__*finder.py")):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                m = re.search(r"^MAPPING[^=]*=\s*(\{.*?\})\s*$", fh.read(), re.S | re.M)
+            roots += [os.path.dirname(v) for v in ast.literal_eval(m.group(1)).values()]
+        except Exception:
+            pass
+out = []
+for r in roots:
+    r = os.path.normcase(os.path.realpath(r))
+    if not under(r, prim) or under(r, venv) or under(r, wt):
+        continue
+    c = os.path.normpath(os.path.join(wt, os.path.relpath(r, prim)))
+    if os.path.isdir(c) and c not in out:
+        out.append(c)
+print(os.pathsep.join(out))
+PY
+
+PYTHON_TIER="own .venv"
+if ! PYTHON=$(_venv_python "$PROJECT_DIR"); then
+  PYTHON="python"
+  PYTHON_TIER="bare python"
+  _git_lines=()
+  mapfile -t _git_lines < <(git -C "$PROJECT_DIR" rev-parse --path-format=absolute \
+                              --git-common-dir --show-toplevel --show-prefix 2>/dev/null)
+  _common="${_git_lines[0]-}"
+  _wt_top="${_git_lines[1]-}"
+  _prefix="${_git_lines[2]-}"
+  _prefix="${_prefix%/}"
+  if [ "${_common##*/}" = ".git" ] && [ -n "$_wt_top" ]; then
+    _primary_top="${_common%/*}"
+    if [ "$_primary_top" != "$_wt_top" ] && \
+       _primary_py=$(_venv_python "$_primary_top${_prefix:+/$_prefix}"); then
+      PYTHON="$_primary_py"
+      PYTHON_TIER="primary checkout .venv"
+      _remap=$("$PYTHON" -c "$_REMAP_PY" "$_primary_top" "$_wt_top" 2>/dev/null) || _remap=""
+      if [ -n "$_remap" ]; then
+        case "$PYTHON" in *.exe) _sep=';' ;; *) _sep=':' ;; esac
+        export PYTHONPATH="$_remap${PYTHONPATH:+$_sep$PYTHONPATH}"
+        log "PYTHONPATH prepend (primary editable roots → worktree): $_remap"
+      fi
+    fi
+  fi
+fi
+log "Interpreter: $PYTHON_TIER ($PYTHON)"
 
 # Subdir/monorepo layout helpers (2026-05-29). A repo can keep its pytest
 # config (pytest.ini / pyproject[tool.pytest] / setup.cfg / tox.ini) in a

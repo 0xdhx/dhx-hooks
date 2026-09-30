@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# probe-test-gate-worktree-venv.sh
+#
+# Regression probe for dhx/dhx-test-gate.sh interpreter resolution in git linked
+# worktrees. Backs the docs/decisions.md 2026-09-29 row and
+# .planning/backlog/shipped/2026-09-29-test-gate-worktree-falls-back-to-system-python.md.
+#
+# INVARIANT: the gate runs a worktree's tests under the interpreter that can
+# import the WORKTREE's code. Tiers, first executable wins:
+#   own .venv/Scripts/python.exe → own .venv/bin/python
+#   → primary checkout's .venv/Scripts/python.exe → its .venv/bin/python
+#   → bare `python`.
+# The primary is `<git-common-dir>/..`, accepted only when the common dir is
+# named `.git` — a bare repo or a --separate-git-dir gitdir has no checkout
+# above it, and its parent directory's .venv belongs to something else.
+# The session's offset inside its worktree carries over (subproject sessions).
+# On the primary tier, the venv's editable roots inside the primary are remapped
+# to the worktree and prepended to PYTHONPATH: an editable install points at the
+# PRIMARY's source, so without it a src-layout worktree would test the primary's
+# code and report green.
+#
+# Covers:
+#   [1] worktree without .venv, primary has bin/python → primary bin
+#   [2] worktree with its own bin/python → own (primary ignored)
+#   [3] neither → bare python (PATH stub)
+#   [4] primary has Scripts/python.exe AND bin/python → primary Scripts (twin order)
+#   [5] own bin + primary Scripts → own bin (own tier beats primary tier)
+#   [6] own Scripts + own bin → own Scripts (pre-existing order, regression)
+#   [7] bare repo + worktree, a .venv beside bare.git → bare python (guard)
+#   [8] project dir outside any git repo, no .venv → bare python (git fails open)
+#   [9] editable-root remap: on the primary tier, a real venv's .pth root and
+#       setuptools finder MAPPING root inside the primary are remapped to the
+#       worktree and prepended ahead of an inherited PYTHONPATH; a root with no
+#       worktree counterpart and the venv itself are dropped; the own tier and a
+#       primary tier with nothing to remap leave PYTHONPATH untouched
+#   [10] the log names the tier that resolved
+#   [11] a subproject session (<wt>/svc) takes <primary>/svc/.venv, not the root's
+#   [12] a session in the primary itself without .venv → bare python
+#
+# Run: bash tests/probes/probe-test-gate-worktree-venv.sh
+#      DHX_TEST_GATE_HOOK_UNDER_TEST=<candidate> bash tests/probes/probe-test-gate-worktree-venv.sh
+#
+# SAFE_FOR_LIVE: yes  (mktemp + HOME / TMPDIR / CLAUDE_PROJECT_DIR / PATH overrides;
+#                      per-fixture `git init` + `git worktree add` confine git state
+#                      to the sandbox; every interpreter is a stub that records $0
+#                      and PYTHONPATH — no real pytest; no live writes.)
+# RUNTIME: ~4s
+
+set -u
+
+HOOK="${DHX_TEST_GATE_HOOK_UNDER_TEST:-/home/dhx/repos/hooks/dhx/dhx-test-gate.sh}"
+TMP=$(mktemp -d /tmp/probe-test-gate-wtvenv.XXXXXX)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
+trap 'rm -rf "$TMP"' EXIT
+
+PASS=0
+FAIL=0
+HOOK_OUT=""
+HOOK_EXIT=0
+RECORD="$TMP/interp.log"
+BAREBIN="$TMP/barebin"
+
+# ----------------------------------------------------------------------------
+# Helpers
+# ----------------------------------------------------------------------------
+
+# stub PATH — an interpreter stub that records its own path and PYTHONPATH.
+stub() {
+  mkdir -p "$(dirname "$1")" || { echo "FAIL fixture setup: cannot create $(dirname "$1")"; exit 1; }
+  cat > "$1" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *"--version"*) echo "pytest 0.0.0 (probe stub)"; exit 0 ;; esac
+[ "\${1-}" = "-c" ] && exit 0   # the gate's editable-root remap: nothing to remap
+printf '%s|%s\n' "\$0" "\${PYTHONPATH-<unset>}" >> "$RECORD"
+echo "no tests ran"
+exit 0
+EOF
+  chmod +x "$1"
+}
+
+stub "$BAREBIN/python"
+
+# git_q ARGS — git with a fixed sandbox identity, unsigned.
+git_q() { git -c user.email=probe@example -c user.name=probe -c commit.gpgsign=false "$@"; }
+
+# new_pair <out-primary> <out-worktree> NAME — a primary checkout with a
+# committed pytest config and a linked worktree beside it.
+new_pair() {
+  local _op="$1" _ow="$2" name="$3"
+  local p="$TMP/$name/primary" w="$TMP/$name/wt"
+  mkdir -p "$p" || { echo "FAIL fixture setup: cannot create $p"; exit 1; }
+  (
+    cd "$p" || exit 1
+    git_q init -q
+    [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] || exit 1
+    printf '[tool.pytest.ini_options]\n' > pyproject.toml
+    git_q add pyproject.toml && git_q commit -qm baseline
+    git_q worktree add -q "$w" 2>/dev/null
+  ) || { echo "FAIL fixture setup: $name did not build as primary + worktree — refusing to go on"; exit 1; }
+  [ -f "$w/pyproject.toml" ] || { echo "FAIL fixture setup: worktree $w missing"; exit 1; }
+  mkdir -p "$w/.claude/hooks/logs"
+  printf -v "$_op" '%s' "$p"
+  printf -v "$_ow" '%s' "$w"
+}
+
+# run_hook PROJ SID [PYTHONPATH] — fire the gate at PROJ with a set source flag.
+run_hook() {
+  local proj="$1" sid="$2" pp="${3-}"
+  : > "$RECORD"
+  rm -f "$TMP"/claude-stop-*.count
+  touch "$TMP/claude-source-dirty-$sid.flag"
+  HOOK_EXIT=0
+  local -a envv=("HOME=$TMP" "TMPDIR=$TMP" "CLAUDE_PROJECT_DIR=$proj" "PATH=$BAREBIN:$PATH")
+  [ -n "$pp" ] && envv+=("PYTHONPATH=$pp")
+  HOOK_OUT=$(env -u PYTHONPATH "${envv[@]}" \
+    bash "$HOOK" <<< "{\"session_id\":\"$sid\",\"stop_hook_active\":false}" 2>&1) || HOOK_EXIT=$?
+}
+
+last_interp() { tail -n 1 "$RECORD" 2>/dev/null | cut -d'|' -f1; }
+last_pypath() { tail -n 1 "$RECORD" 2>/dev/null | cut -d'|' -f2-; }
+
+assert_eq() {
+  local got="$1" want="$2" label="$3"
+  if [ "$got" = "$want" ]; then echo "OK   $label"; PASS=$((PASS+1))
+  else echo "FAIL $label (want '$want', got '$got'; exit $HOOK_EXIT; out: $(tail -n2 <<<"$HOOK_OUT"))"; FAIL=$((FAIL+1)); fi
+}
+
+assert_log() {
+  local proj="$1" pat="$2" label="$3"
+  if grep -qF -- "$pat" "$proj/.claude/hooks/logs/test-gate.log" 2>/dev/null; then echo "OK   $label"; PASS=$((PASS+1))
+  else echo "FAIL $label (log missing '$pat')"; FAIL=$((FAIL+1)); fi
+}
+
+# ----------------------------------------------------------------------------
+# [1] worktree without .venv → primary bin
+# ----------------------------------------------------------------------------
+new_pair P W s1
+stub "$P/.venv/bin/python"
+run_hook "$W" s1
+assert_eq "$(last_interp)" "$P/.venv/bin/python" "[1] worktree without .venv ran the primary's .venv/bin/python"
+
+# [10] the log names the tier (same fixture)
+assert_log "$W" "Interpreter: primary checkout .venv ($P/.venv/bin/python)" "[10] log names the primary tier"
+
+# ----------------------------------------------------------------------------
+# [2] worktree with its own .venv → own
+# ----------------------------------------------------------------------------
+new_pair P W s2
+stub "$P/.venv/bin/python"
+stub "$W/.venv/bin/python"
+run_hook "$W" s2
+assert_eq "$(last_interp)" "$W/.venv/bin/python" "[2] worktree's own .venv beats the primary's"
+assert_log "$W" "Interpreter: own .venv ($W/.venv/bin/python)" "[2] log names the own tier"
+
+# ----------------------------------------------------------------------------
+# [3] neither → bare python
+# ----------------------------------------------------------------------------
+new_pair P W s3
+run_hook "$W" s3
+assert_eq "$(last_interp)" "$BAREBIN/python" "[3] no .venv anywhere → bare python from PATH"
+assert_log "$W" "Interpreter: bare python" "[3] log names the bare tier"
+
+# ----------------------------------------------------------------------------
+# [4] primary Scripts + bin → primary Scripts (Windows twin first)
+# ----------------------------------------------------------------------------
+new_pair P W s4
+stub "$P/.venv/bin/python"
+stub "$P/.venv/Scripts/python.exe"
+run_hook "$W" s4
+assert_eq "$(last_interp)" "$P/.venv/Scripts/python.exe" "[4] primary tier checks Scripts/python.exe before bin/python"
+
+# ----------------------------------------------------------------------------
+# [5] own bin + primary Scripts → own bin
+# ----------------------------------------------------------------------------
+new_pair P W s5
+stub "$P/.venv/Scripts/python.exe"
+stub "$W/.venv/bin/python"
+run_hook "$W" s5
+assert_eq "$(last_interp)" "$W/.venv/bin/python" "[5] own tier (bin) beats primary tier (Scripts)"
+
+# ----------------------------------------------------------------------------
+# [6] own Scripts + own bin → own Scripts (pre-existing order)
+# ----------------------------------------------------------------------------
+new_pair P W s6
+stub "$W/.venv/bin/python"
+stub "$W/.venv/Scripts/python.exe"
+run_hook "$W" s6
+assert_eq "$(last_interp)" "$W/.venv/Scripts/python.exe" "[6] own tier keeps Scripts/python.exe before bin/python"
+
+# ----------------------------------------------------------------------------
+# [7] bare repo + worktree, .venv beside bare.git → bare python
+# ----------------------------------------------------------------------------
+B="$TMP/s7"
+mkdir -p "$B" || { echo "FAIL fixture setup: cannot create $B"; exit 1; }
+(
+  cd "$B" || exit 1
+  git_q init -q seed && printf '[tool.pytest.ini_options]\n' > seed/pyproject.toml \
+    && git_q -C seed add pyproject.toml && git_q -C seed commit -qm baseline \
+    && git_q clone -q --bare seed bare.git \
+    && git_q -C bare.git worktree add -q ../wt 2>/dev/null
+) || { echo "FAIL fixture setup: bare layout did not build — refusing to go on"; exit 1; }
+W="$B/wt"
+[ -f "$W/pyproject.toml" ] || { echo "FAIL fixture setup: bare-layout worktree missing"; exit 1; }
+mkdir -p "$W/.claude/hooks/logs"
+stub "$B/.venv/bin/python"   # <common-dir>/.. = $B — an unrelated venv
+run_hook "$W" s7
+assert_eq "$(last_interp)" "$BAREBIN/python" "[7] bare-repo layout does not borrow the .venv beside bare.git"
+
+# ----------------------------------------------------------------------------
+# [8] non-git project dir, no .venv → bare python
+# ----------------------------------------------------------------------------
+N="$TMP/s8/plain"
+mkdir -p "$N/.claude/hooks/logs" || { echo "FAIL fixture setup: cannot create $N"; exit 1; }
+printf '[tool.pytest.ini_options]\n' > "$N/pyproject.toml"
+run_hook "$N" s8
+assert_eq "$(last_interp)" "$BAREBIN/python" "[8] outside any git repo → bare python (git failure falls through)"
+
+# ----------------------------------------------------------------------------
+# [9] editable-root remap (primary tier only). The primary .venv is a REAL venv
+# (--without-pip, ~30ms) so the remap runs against real `site` machinery: a .pth
+# editable (the ttsfilter shape) and a setuptools finder MAPPING (the statforge
+# shape) both point into the primary. bin/python is then swapped for a stub that
+# records the runner call and hands the remap's `-c` to the venv's real python3.
+# ----------------------------------------------------------------------------
+new_pair P W s9
+python3 -m venv --without-pip "$P/.venv" \
+  || { echo "FAIL fixture setup: python3 -m venv failed"; exit 1; }
+SP=$("$P/.venv/bin/python3" -c 'import site; print(site.getsitepackages()[0])')
+[[ -n "$SP" && "$SP" == "$P/.venv/"* && -d "$SP" ]] \
+  || { echo "FAIL fixture setup: venv site-packages '$SP' not inside $P/.venv"; exit 1; }
+printf '%s\n' "$P/src" "$P/only-primary" > "$SP/_editable_impl_fixture.pth"
+printf "MAPPING: dict[str, str] = {'ypkg': '%s'}\n" "$P/lib2/ypkg" > "$SP/__editable___fixture_finder.py"
+mkdir -p "$P/src" "$P/only-primary" "$P/lib2/ypkg" "$W/src" "$W/lib2"
+rm -f "$P/.venv/bin/python"
+printf '%s\n' \
+  '#!/usr/bin/env bash' \
+  'case "$*" in *"--version"*) echo "pytest 0.0.0 (probe stub)"; exit 0 ;; esac' \
+  "[ \"\${1-}\" = \"-c\" ] && exec \"$P/.venv/bin/python3\" \"\$@\"" \
+  "printf '%s|%s\\n' \"\$0\" \"\${PYTHONPATH-<unset>}\" >> \"$RECORD\"" \
+  'echo "no tests ran"' \
+  'exit 0' > "$P/.venv/bin/python"
+chmod +x "$P/.venv/bin/python"
+run_hook "$W" s9a "/inherited"
+assert_eq "$(last_interp)" "$P/.venv/bin/python" "[9a] primary tier selected for the remap fixture"
+assert_eq "$(last_pypath)" "$W/src:$W/lib2:/inherited" "[9a] .pth + finder roots remapped to the worktree ahead of the inherited PYTHONPATH (primary-only root and the venv dropped)"
+assert_log "$W" "PYTHONPATH prepend (primary editable roots → worktree): $W/src:$W/lib2" "[9a] log records the prepend"
+run_hook "$W" s9b
+assert_eq "$(last_pypath)" "$W/src:$W/lib2" "[9b] no inherited PYTHONPATH → exactly the remapped roots"
+stub "$W/.venv/bin/python"
+run_hook "$W" s9c "/inherited"
+assert_eq "$(last_pypath)" "/inherited" "[9c] own tier → no remap, PYTHONPATH untouched"
+new_pair P W s9d
+stub "$P/.venv/bin/python"
+run_hook "$W" s9d
+assert_eq "$(last_pypath)" "<unset>" "[9d] primary tier, nothing to remap → PYTHONPATH stays unset"
+
+# ----------------------------------------------------------------------------
+# [11] subproject session: the offset inside the worktree carries to the primary
+# ----------------------------------------------------------------------------
+S="$TMP/s11"
+mkdir -p "$S/primary/svc" || { echo "FAIL fixture setup: cannot create $S"; exit 1; }
+(
+  cd "$S/primary" || exit 1
+  git_q init -q
+  [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] || exit 1
+  printf '[tool.pytest.ini_options]\n' > pyproject.toml
+  printf '[tool.pytest.ini_options]\n' > svc/pyproject.toml
+  git_q add pyproject.toml svc/pyproject.toml && git_q commit -qm baseline
+  git_q worktree add -q "$S/wt" 2>/dev/null
+) || { echo "FAIL fixture setup: s11 did not build — refusing to go on"; exit 1; }
+[ -f "$S/wt/svc/pyproject.toml" ] || { echo "FAIL fixture setup: s11 worktree missing"; exit 1; }
+mkdir -p "$S/wt/svc/.claude/hooks/logs"
+stub "$S/primary/.venv/bin/python"
+stub "$S/primary/svc/.venv/bin/python"
+run_hook "$S/wt/svc" s11
+assert_eq "$(last_interp)" "$S/primary/svc/.venv/bin/python" "[11] subproject session takes the primary's same subproject .venv, not the root's"
+
+# ----------------------------------------------------------------------------
+# [12] session in the primary itself, no .venv → bare python (no self-loop)
+# ----------------------------------------------------------------------------
+new_pair P W s12
+mkdir -p "$P/.claude/hooks/logs"
+run_hook "$P" s12
+assert_eq "$(last_interp)" "$BAREBIN/python" "[12] primary checkout without .venv → bare python"
+
+# ----------------------------------------------------------------------------
+echo
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
