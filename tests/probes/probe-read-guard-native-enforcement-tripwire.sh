@@ -7,21 +7,27 @@
 # is the contract tripwire: if CC WEAKENS that native enforcement, it flips red
 # → revive signal (the strong advisory may need to come back).
 #
-# THE PREMISE IS NOW MODEL-GATED (root-caused 2026-08-29, CC 2.1.251). Read the
-# guard out of the bundle and it is a three-way conjunction, not a flat rule:
+# THE PREMISE IS NOW MODEL-GATED (root-caused 2026-08-29, CC 2.1.251; re-read at
+# 2.1.285). Read the guard out of the bundle and it is a three-way conjunction,
+# not a flat rule:
 #
 #   guardSkipped = no prior read
-#               && (remoteCall || model NOT IN R)      # R = the 4.x-and-earlier set
+#               && model NOT IN R       # served call: the CALLER's model, and only
+#                                       # when it is known (2.1.285; 2.1.251 skipped
+#                                       # every served call outright)
 #               && toolset does not expose the edit tool while withholding Read/REPL
-#               && a Read of THIS path would be permission-allowed
+#               && a Read of THIS path is permitted   # no Read deny / ask rule; an
+#                                       # out-of-dir path counts only under
+#                                       # bypassPermissions
+#   (Write also never skips for .ipynb or after a partial-view read.)
 #
 #   R = {claude-opus-4-6, claude-haiku-4-5, claude-opus-4-5, claude-opus-4-1,
 #        claude-opus-4-0, claude-sonnet-4-5, claude-sonnet-4-0,
 #        claude-3-7-sonnet, claude-3-5-sonnet, claude-3-5-haiku}
 #
 # The 5-family is ABSENT from R, so on this machine's configured model the guard
-# is SKIPPED and unread Edit/Write SUCCEEDS. See HP-058 and the 2026-08-29
-# decisions row for the measured matrix.
+# is SKIPPED and unread Edit/Write SUCCEEDS. HP-058 is the authority for the
+# conditions, the measured matrix and the satisfier set.
 #
 # WHY THE OLD SHAPE FALSE-PASSED (the defect this rewrite fixes). The previous
 # version drove its cells at `mktemp -d` targets with NO --add-dir, so a Read of
@@ -81,7 +87,10 @@
 # init event actually reported (`observed_model`), so the verdict is never read
 # without knowing what it was measured against.
 #
-# Operator-invoked. Outcome JSON → tests/probes/.results/v1.x-option-c/<cc-version>/.
+# Operator-invoked, from the repo root: the outcome JSON path
+# (tests/probes/.results/v1.x-option-c/<cc-version>/) is relative to the invoking
+# cwd, unlike the grep probe's PROBE_DIR-rooted one. A run without the key records
+# `skipped` and exits 0 — every run from 2.1.275 to 2.1.285 did.
 #
 # SAFE_FOR_LIVE: no    (spawns claude -p subprocesses; sandbox CLAUDE_CONFIG_DIR + mktemp targets)
 # RUNTIME: ~90-180s    (three claude -p turns)

@@ -150,17 +150,20 @@ process.stdin.on('end', () => {
       // no detection store / unreadable → not partial-read this session
     }
 
-    // No partial read recorded → SILENT. CC's native runtime owns full
-    // read-before-edit enforcement (Probes 1a–1f); there is nothing for this shim
-    // to add. (This replaces both the old State-1 strong advisory and the old
-    // State-2 full-read suppress — neither delivered net value under CC.)
+    // No partial read recorded → SILENT. (This replaces both the old State-1
+    // strong advisory and the old State-2 full-read suppress — neither delivered
+    // net value under CC.)
     //
-    // INVARIANT: this silence DEPENDS on CC's tool layer hard-blocking an Edit or
-    // Write to a file not Read this session ("File has not been read yet."). If a
-    // future CC release weakens that, blind edits to unread files would proceed
-    // un-warned. The dependency is asserted by the supersession-watchdog
-    // tests/probes/probe-read-guard-native-enforcement-tripwire.sh — when it flips
-    // red, revisit the Option C collapse (the strong advisory may need reviving).
+    // INVARIANT: this silence was designed on the premise that CC's tool layer
+    // hard-blocks an Edit or Write to a file not Read this session ("File has not
+    // been read yet."). That block is MODEL-GATED (HP-058): it is skipped for any
+    // model outside CC's hardcoded set — this machine's 5-family main loop included
+    // — so here an unread Edit/Write proceeds and this shim stays silent. That is
+    // accepted, not an oversight: reviving the strong advisory was considered and
+    // declined (.planning/backlog/2026-08-29-read-before-edit-advisory-revival-declined.md,
+    // which names its revisit triggers). Watchers:
+    // tests/probes/probe-read-guard-model-set-pin.sh (reds when the model set moves)
+    // and tests/probes/probe-read-guard-native-enforcement-tripwire.sh.
     if (!hasPartialRead) process.exit(0);
 
     // DEDUP: once-per-(session_id, ticks) — Q4 keep-as-is. null ticks (non-Linux /

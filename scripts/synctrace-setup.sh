@@ -14,8 +14,10 @@
 # WHY NOT auditd
 #   This WSL2 kernel has CONFIG_AUDIT(SYSCALL)=y, but the daemon fails with EPERM
 #   on the audit-control interface even as root ("Error setting audit daemon pid
-#   (Operation not permitted)") — systemd (PID 1) owns that path and the kernel
-#   won't grant it to a second consumer. bpftrace uses the execve tracepoint
+#   (Operation not permitted)"). The distro, systemd included, runs in a
+#   non-initial PID namespace, and audit_netlink_ok() (kernel/audit.c) returns
+#   -EPERM for audit control outside init_pid_ns before any capability check —
+#   unfixable from inside the distro. bpftrace uses the execve tracepoint
 #   instead (BTF present) — no audit subsystem, no permission wall.
 #
 # PERSISTENCE
@@ -23,7 +25,7 @@
 #   survives `wsl --shutdown` and the trap re-arms from boot. The sync calls recur
 #   sporadically across days, so a boot-persistent trap catches the next one.
 #
-# See reports/2026-05-25-ccburn-storm-statusline-spawn-hardening.md.
+# See reports/done/2026-05-25-ccburn-storm-statusline-spawn-hardening.md.
 #
 # USAGE
 #   sudo bash scripts/synctrace-setup.sh             # install (idempotent) + verify

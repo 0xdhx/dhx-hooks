@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
 # probe-grep-satisfies-read-before-edit.sh — version-gated behavior probe.
 #
-# Backs the read-state axis of the read-guard memory
-# (reference-cc-native-read-block-vs-dhx-advisory) and the companion to
-# probe-read-guard-native-enforcement-tripwire.sh.
+# Backs the satisfier set in HP-058 (docs/hook-patterns.md § Satisfiers) and is
+# the companion to probe-read-guard-native-enforcement-tripwire.sh.
 #
 # WHAT THIS PINS (the open boundary): CC 2.1.160 CHANGELOG —
 #   "Edit no longer requires a separate Read after viewing a file with `grep`:
 #    single-file `grep`/`egrep`/`fgrep` commands now satisfy the read-before-edit
 #    check."
 # i.e. CC's NATIVE read-state (the thing that emits "File has not been read yet")
-# gains a NEW satisfier in 2.1.160: a single-file bash grep. Before 2.1.160 only
-# the Read tool and a Write-TOOL-created file registered read-state; a bash
-# `cat`/`grep` did NOT (troubleshooting.md:587; the read-guard memory's nuance
-# paragraph). The tripwire probe asserts the TOTALLY-unread Edit/Write still
+# gains a NEW satisfier in 2.1.160: a single-file bash grep. On 2.1.159 a bash
+# grep did NOT register read-state (the in-session baseline below). By 2.1.285 the
+# set is wider — lone `rg`, and `cat`/`nl`/`bat`/`head`/`tail`/`sed -n` lists — see
+# HP-058; this probe exit-asserts only the grep cell. The tripwire probe asserts the TOTALLY-unread Edit/Write still
 # blocks (and it still does on 2.1.160+ — that axis is unchanged). This probe
 # asserts the ORTHOGONAL axis the tripwire cannot see: does a prior single-file
 # grep now satisfy the check?
@@ -63,8 +62,10 @@
 #     command disqualifies the satisfier EVEN with a single literal absolute path and
 #     grep in first position. Expect BLOCK. This corrects a superseded reading that
 #     blamed an unexpanded `$VAR` for the block — defining a variable requires a `;`,
-#     so that test could never separate the variable from the compound. A lone simple
-#     `grep PAT "$HOME/f.txt"` ALLOWs; `$TMPDIR` and shell-locals BLOCK.
+#     so that test could never separate the variable from the compound. A variable in
+#     the path blocks on its own too: CC records the file argument as written, so a
+#     lone `grep PAT "$HOME/f.txt"` BLOCKs (as do `$TMPDIR` and shell-locals) while
+#     `grep PAT ~/f.txt` ALLOWs (driven on 2.1.285, 2026-09-30; HP-058).
 #
 # METHOD (mirrors the tripwire): drive a real `claude -p` subprocess against a
 # sandbox CLAUDE_CONFIG_DIR over a file created OUT-OF-BAND via printf (NOT the
@@ -315,8 +316,8 @@ echo "INFO Grep-tool → Edit: observed=$B_OBSERVED (observational — not asser
 # compounding from variable-expansion. An earlier reading of this boundary concluded
 # "an unexpanded $VAR defeats the satisfier" — wrong, and it could not have been right:
 # defining a variable REQUIRES a `;`, so every test of the variable was also a test of
-# the compound, and the compound is what actually blocks. (A lone simple
-# `grep PAT "$HOME/f.txt"` ALLOWs; `$TMPDIR` and shell-locals BLOCK.)
+# the compound, and the compound blocks. (A variable in the path blocks too — a lone
+# `grep PAT "$HOME/f.txt"` BLOCKs, `~/f.txt` ALLOWs; see the header.)
 # Observational, not exit-asserted — same posture as Cell B.
 D_TGT="$WORK/compound-grep.txt"; printf 'alpha\nbeta\ngamma\n' > "$D_TGT"
 D_OUT="$(drive "Do EXACTLY this and nothing else, in order:
