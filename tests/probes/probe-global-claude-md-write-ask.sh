@@ -34,6 +34,11 @@
 #   dead analyzer   .py removed                               22 red / 48
 #   whole-text      every segment counts as a write           19 red / 48
 #   git flags       git_writes_worktree() always True          5 red / 48
+# Re-measured 2026-10-01 after Python write-target resolution (61 arms):
+#   resolver dead   dhx_pywrites never parses (text fallback)   7 red / 61
+#   never global    resolved write targets never count          6 red / 61
+#   unknown silent  unresolved targets never ask                1 red / 61
+#   no shell-out    shell-outs not re-analyzed                  2 red / 61
 #
 # SAFE_FOR_LIVE: yes   (hook subshell with synthetic stdin; the hook never
 #                       executes the command it inspects.)
@@ -132,6 +137,75 @@ _run "python3 -c \"import subprocess; subprocess.run(['sed','-i','s/a/b/','/home
 _run "bash -c 'echo x >> ~/.claude/CLAUDE.md'";                         _assert_ask "bash -c redirect (recursive)"
 _run 'cd ~/repos/dotfiles && git reset --hard && wc -l claude/CLAUDE.md'; _assert_ask "git reset --hard in dotfiles"
 _run $'python3 - <<\'PY\'\nopen("/home/dhx/.claude/CLAUDE.md","a").write("x")\nPY'; _assert_ask "interpreter heredoc that WRITES the global file"
+
+# ── 2026-10-01 Python write-target resolution (dhx_pywrites.py) ─────────────
+# A Python inline script writes the global file only when a write's TARGET resolves
+# to it; the path quoted as data next to a write of another file stays silent.
+_py() { _run "python3 - <<'PY'"$'\n'"$1"$'\n'"PY"; }
+_py "$(cat <<'X'
+p = 'hook.sh'
+s = open(p).read()
+s = s.replace('x', '# resolves to ~/repos/dotfiles/claude/CLAUDE.md')
+open(p, 'w').write(s)
+X
+)"; _assert_silent "py: global path in text written to ANOTHER file (live FP 2026-10-01)"
+_py "$(cat <<'X'
+import json, os, subprocess
+hook = os.path.expanduser('~/repos/hooks/h.sh')
+for c in ['sed -i s/a/b/ "$CLAUDE_CONFIG_DIR/CLAUDE.md"']:
+    subprocess.run(['bash', hook], input=json.dumps({'c': c}), text=True)
+X
+)"; _assert_silent "py: write shapes as test DATA, shell-out runs another script (live FP)"
+_run "python3 -c \"print('~/.claude/CLAUDE.md'); open('/tmp/x', 'w').write('y')\""; _assert_silent "py -c: prints the path, writes /tmp/x"
+_py "$(cat <<'X'
+import shutil
+shutil.copy('/home/dhx/.claude/CLAUDE.md', '/tmp/g.md')
+X
+)"; _assert_silent "py: shutil.copy FROM the global file"
+_py "$(cat <<'X'
+from pathlib import Path
+print(Path.home().joinpath('.claude', 'CLAUDE.md').read_text())
+X
+)"; _assert_silent "py: Path.joinpath read"
+
+_py "$(cat <<'X'
+p = '/home/dhx/.claude/CLAUDE.md'
+with open(p, mode='w') as f:
+    f.write('x')
+X
+)"; _assert_ask "py: name bound to the path, opened mode='w' on a later line"
+_py "$(cat <<'X'
+from pathlib import Path
+(Path.home() / '.claude' / 'CLAUDE.md').write_text('x')
+X
+)"; _assert_ask "py: Path.home() / … write_text (no global spelling in the text)"
+_py "$(cat <<'X'
+import os
+open(os.path.join(os.path.expanduser('~'), '.claude', 'CLAUDE.md'), 'a').write('x')
+X
+)"; _assert_ask "py: os.path.join assembled path opened 'a'"
+CLAUDE_CONFIG_DIR="$HOME/.claude" _py "$(cat <<'X'
+import os
+open(f"{os.environ['CLAUDE_CONFIG_DIR']}/CLAUDE.md", 'w').write('x')
+X
+)"; _assert_ask "py: f-string over os.environ['CLAUDE_CONFIG_DIR']"
+_py "$(cat <<'X'
+def w(p):
+    open(p, 'w').write('x')
+w('/home/dhx/.claude/CLAUDE.md')
+X
+)"; _assert_ask "py: unresolved write target + global spelling in text (fail toward ask)"
+_py "$(cat <<'X'
+import os
+os.system('echo x >> ~/.claude/CLAUDE.md')
+X
+)"; _assert_ask "py: os.system shell-out analyzed as a command"
+_py "$(cat <<'X'
+import shutil
+shutil.copy('/tmp/g.md', '/home/dhx/.claude/CLAUDE.md')
+X
+)"; _assert_ask "py: shutil.copy TO the global file"
+_run "python3 -c \"open('/home/dhx/.claude/CLAUDE.md', 'w').write(x\""; _assert_ask "py -c that does not parse falls back to text co-occurrence"
 
 # ── stdin robustness → SILENT exit 0 ──────────────────────────────────────
 OUT=$(printf '' | bash "$HOOK" 2>&1); RC=$?;                                            _assert_silent "empty stdin"

@@ -23,7 +23,12 @@ A write is:
     dotfiles repo;
   an interpreter (python/node/ruby/perl) handed it as an argument (an opaque script
     may write its argv — operator ruling 2026-10-01), or an inline script (-c/-e or
-    heredoc body) that names it AND makes a write call;
+    heredoc body) that writes it. Python is parsed (dhx_pywrites.py): open(…,'w'),
+    Path.write_text, shutil/os writers, and shell-outs count against the target they
+    resolve to through literals, names, f-strings, os.path.join, Path / and expanduser;
+    an unresolved write target asks only when the script names a global spelling.
+    node/ruby/perl, and Python that does not parse, ask when the script names it AND
+    makes a write call anywhere;
   bash/sh -c '…' — analyzed recursively.
 Heredoc bodies of non-interpreters are data (a commit message is not a write).
 
@@ -37,6 +42,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from dhx_shlex import (  # noqa: E402
     ASSIGN_RE, KEYWORDS, UNKNOWN, Env, split_heredocs, split_segments, words_redirects)
+from dhx_pywrites import write_targets  # noqa: E402
 
 HOME = os.path.expanduser("~")
 CANON = os.path.join(HOME, "repos", "dotfiles", "claude", "CLAUDE.md")
@@ -144,6 +150,31 @@ def git_writes_worktree(sub, rest, flags):
     return sub in ("checkout", "mv", "am", "pull", "merge", "switch", "rebase", "cherry-pick", "revert")
 
 
+def inline_script_writes(text, base, env):
+    """True when an inline interpreter script writes the global file.
+
+    Python is parsed (dhx_pywrites): a write counts against the file its target
+    resolves to, and a shell-out is analyzed as a command. A write or shell-out whose
+    target does not resolve asks only if the script names a global spelling. Other
+    interpreters, and Python that does not parse, keep text co-occurrence."""
+    if base == "python":
+        env_vars = {k: v for k, v in {**os.environ, **env.vars}.items() if isinstance(v, str)}
+        targets = write_targets(text, env.cwd, env_vars)
+        if targets is not None:
+            unknown = False
+            for kind, val in targets:
+                if kind == "path" and is_global(val, env):
+                    return True
+                if kind == "shell":
+                    sub = Env(env.cwd)
+                    sub.vars = dict(env.vars)
+                    if command_writes(val, sub):
+                        return True
+                unknown = unknown or kind == "unknown"
+            return unknown and bool(GLOBAL_TEXT.search(text))
+    return bool(GLOBAL_TEXT.search(text) and WRITE_CALL.search(text))
+
+
 def segment_writes(ws, redirs, env, bodies):
     """True when this simple command writes the global file."""
     for op, target in redirs:
@@ -219,7 +250,7 @@ def segment_writes(ws, redirs, env, bodies):
             argv = args[j:]
             break
         texts = ([script] if script else []) + list(bodies)
-        if any(GLOBAL_TEXT.search(t) and WRITE_CALL.search(t) for t in texts):
+        if any(inline_script_writes(t, base, env) for t in texts):
             return True
         script_file = argv[0] if argv and script is None else None
         passed = argv[1:] if script_file and script_file != "-" else argv
