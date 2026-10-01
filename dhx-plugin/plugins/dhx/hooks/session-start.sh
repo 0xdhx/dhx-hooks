@@ -425,6 +425,14 @@ printf '%s' "$INPUT" | _dhx_child off-main-detector bash /home/dhx/.claude/hooks
 # record; filesystem-only (< /dev/null), exits 0 always. Probe:
 # tests/probes/probe-compact-summary-instructions.sh. See docs/decisions.md 2026-09-25 D1 row.
 _dhx_child compact-instructions-check bash /home/dhx/.claude/hooks/dhx-compact-summary-instructions.sh check < /dev/null
+# Skills drift detector DARK markers (2026-10-01 operator ruling). ~/repos/skills tests/run.sh
+# writes ${XDG_STATE_HOME:-~/.local/state}/dhx-drift/<machine>-<repo12>/STUCK after >= 2 days with
+# no live-ARMED full run and deletes it on the next ARMED one; this leaf only prints them (<= 4
+# lines each), so the notice repeats every session until the detector is re-armed — the durable
+# signal the 15-day dark spell in Sept 2026 lacked. Glob + builtin read, no subprocess; silent when
+# none exist; exits 0 always. Filesystem-only (< /dev/null). Suppress: DHX_SKIP_DRIFT_DARK=1.
+# Probe: tests/probes/probe-drift-dark-notice.sh.
+_dhx_child drift-dark bash /home/dhx/.claude/hooks/dhx-drift-dark-notice.sh < /dev/null
 
 # Last: the slow-child median surface over the samples every _dhx_child above just wrote.
 _dhx_child_slow_check
