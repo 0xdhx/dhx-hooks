@@ -75,6 +75,10 @@ _is_exempt() { # $1 repo-relative path
     # trusted-shapes array (line ~19), never as an executed command. Same guard class as
     # the two above — it decides about publishes, it does not perform them.
     dhx/dhx-sandbox-escape-allow.sh) return 0 ;;
+    # Bash scope guard's analyzer: `git push` appears in docstrings and deny-reason
+    # strings telling the agent what to run; it parses push commands to deny them and
+    # never executes one (its only subprocess verbs are read-only git queries).
+    dhx/dhx-bash-scope-guard.py) return 0 ;;
     *) return 1 ;;
   esac
 }

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# dhx-bash-scope-guard.sh — PreToolUse hook (Bash matcher)
+# Patterns: HP-003, HP-009, HP-061, HP-069
+#
+# Turns two classes of unattended-run permission PROMPTS into one-turn DENIES with
+# the rewrite that clears them. A prompt in a bg orchestrator run blocks until a
+# human answers; measured 2026-10-01 over six days of debug logs, 94 Bash waits,
+# 30.4 h in one statforge run (cross-repo harness-internals §48-§50).
+#
+#   A (always on) — a recursive `rm` whose target trips CC's built-in
+#     `dangerousRemoval` safety check (loop/positional variable, command
+#     substitution), which prompts even under bypassPermissions and which no rule
+#     can allow (HP-069); plus an unset-variable target, which CC lets through and
+#     which really does remove `/<name>`.
+#   B, C (opt-in per repo, `.claude/bash-scope-guard.json`) — recursive `rm`
+#     outside scratch roots, and `git push` that lands non-allow-listed paths on
+#     the protected branch. These replace `permissions.ask` rules, which a
+#     command-rewriting hook silently escapes (§49) and which block for hours.
+#
+# Decision: `permissionDecision:"deny"` JSON on stdout, exit 0 (HP-061 — a hook
+# deny short-circuits ahead of rules and safety checks). Silent otherwise.
+# The analysis lives in the sibling dhx-bash-scope-guard.py; this wrapper only
+# pre-filters so python3 starts on the few commands that can match.
+set -uo pipefail
+
+INPUT=$(cat)
+[[ -z "$INPUT" ]] && exit 0
+
+CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || echo "")
+[[ -z "$CMD" ]] && exit 0
+
+# Pre-filter: a recursive rm (any flag spelling) or a git push, anywhere.
+grep -Eq '(^|[^[:alnum:]_.-])rm([[:space:]]+[^;&|[:space:]]+)*[[:space:]]+(-[A-Za-z]*[rR][A-Za-z]*|--recursive)([[:space:]]|$)|(^|[^[:alnum:]_.-])git([[:space:]]+[^;&|[:space:]]+)*[[:space:]]+push([[:space:]]|$)' <<<"$CMD" || exit 0
+
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+ANALYZER="${SELF%.sh}.py"
+[[ -f "$ANALYZER" ]] || exit 0
+command -v python3 >/dev/null 2>&1 || exit 0
+
+python3 "$ANALYZER" <<<"$INPUT"
+exit 0
