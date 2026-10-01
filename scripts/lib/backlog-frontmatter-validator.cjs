@@ -300,9 +300,10 @@ function main() {
     for (const v of violations) {
       process.stderr.write(`backlog-frontmatter: ${v}\n`);
     }
-    process.exit(1); // fail-CLOSED on any violation (D-06)
+    process.exitCode = 1; // fail-CLOSED on any violation (D-06)
+    return;
   }
-  process.exit(0);
+  process.exitCode = 0;
 }
 
 main();
