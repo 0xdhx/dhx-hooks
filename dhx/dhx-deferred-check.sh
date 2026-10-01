@@ -51,14 +51,22 @@ if [ -z "$CWD" ]; then exit 0; fi
 # Gate: GSD project check
 if [ ! -d "$CWD/.planning/phases" ]; then exit 0; fi
 
-# Build STATE.md phase allowlist — same logic as dhx-execute-stop-review.sh.
+# Build STATE.md phase allowlist (HP-005).
 # Restricts CONTEXT.md discovery to phases STATE.md says Claude is actively
 # working on. Kills bulk-restore false positives where historical CONTEXT.md
 # files get fresh mtimes via `git checkout <sha> -- .planning/` and `ls -t`
 # then picks an ancient phase's deferred items.
 #
-# See dhx-execute-stop-review.sh:49-93 for the rationale behind N-1 fallback
-# and the field list below.
+# Allowlist sources:
+#   1. Frontmatter `stopped_at:` (session-end + phase-complete marker, free-form)
+#   2. Body fields **Phase:**, **Current Phase:**, **Current focus:**,
+#      **Last Activity Description:** (format varies across projects and GSD
+#      versions)
+#   3. For each Phase N found, also N-1: `gsd-sdk query phase.complete X` has
+#      already advanced Current Phase to X+1 by the time a Stop hook fires
+#      (HP-006).
+# This rationale lived in dhx-execute-stop-review.sh until that hook was
+# retired on 2026-09-30.
 STATE_FILE="$CWD/.planning/STATE.md"
 PHASE_ALLOWLIST=""
 if [ -f "$STATE_FILE" ]; then

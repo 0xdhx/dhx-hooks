@@ -383,12 +383,12 @@ PA_AGENT_BLOCKS=$(jq '[.hooks.PostToolUse[] | select(.matcher == "Agent")] | len
 #     from any position. That is precisely what should trip a probe.
 #
 # What actually guards dhx-agent-leak-check.sh is that every sibling in the
-# bucket is an audited non-mutator. Audited 2026-09-05: execute-review and
-# audit-checkpoint are read-only; execute-checkpoint touches only
-# /tmp/dhx-checkpoint-<session>-phase-<n>; subagent-stop-sync-probe-marker
-# writes only under ${XDG_RUNTIME_DIR:-/tmp}/dhx-subagent-stop-sync-probe/ and
-# is a production no-op. None touches $HOME/.cache/dhx/agent-leak-* or any git
-# working tree.
+# bucket is an audited non-mutator. Audited 2026-09-05:
+# subagent-stop-sync-probe-marker writes only under
+# ${XDG_RUNTIME_DIR:-/tmp}/dhx-subagent-stop-sync-probe/ and is a production
+# no-op; it does not touch $HOME/.cache/dhx/agent-leak-* or any git working
+# tree. (execute-checkpoint, execute-review and audit-checkpoint were in the
+# bucket until their retirement on 2026-09-30.)
 #
 # INVARIANT: every hook in SubagentStop[0].hooks[] must be a non-mutator with
 # respect to the leak-check's tracked set — the agent-leak-* cache namespace and
@@ -398,9 +398,6 @@ PA_AGENT_BLOCKS=$(jq '[.hooks.PostToolUse[] | select(.matcher == "Agent")] | len
 # Registration presence is already covered by [13b]; this assertion is about
 # composition.
 EXPECTED_ROSTER="dhx-agent-leak-check.sh
-dhx-audit-checkpoint.sh
-dhx-execute-checkpoint.sh
-dhx-execute-review.sh
 dhx-subagent-stop-sync-probe-marker.sh"
 ACTUAL_ROSTER=$(jq -r '.hooks.SubagentStop[0].hooks[].command' "$MANIFEST" 2>/dev/null \
   | grep -oE '[^/"]+\.sh' | sort)

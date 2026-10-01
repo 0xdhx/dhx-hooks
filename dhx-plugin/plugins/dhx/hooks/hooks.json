@@ -269,18 +269,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$HOME/.claude/hooks/dhx-execute-checkpoint.sh\""
-          },
-          {
-            "type": "command",
-            "command": "bash \"$HOME/.claude/hooks/dhx-execute-review.sh\""
-          },
-          {
-            "type": "command",
-            "command": "bash \"$HOME/.claude/hooks/dhx-audit-checkpoint.sh\""
-          },
-          {
-            "type": "command",
             "command": "bash \"$HOME/.claude/hooks/dhx-subagent-stop-sync-probe-marker.sh\""
           },
           {
@@ -297,10 +285,6 @@
           {
             "type": "command",
             "command": "bash \"$HOME/.claude/hooks/dhx-deferred-check.sh\""
-          },
-          {
-            "type": "command",
-            "command": "bash \"$HOME/.claude/hooks/dhx-execute-stop-review.sh\""
           },
           {
             "type": "command",

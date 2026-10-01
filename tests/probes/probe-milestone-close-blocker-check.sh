@@ -39,7 +39,7 @@
 #             (D-15 -maxdepth 1 scope-isolation)
 #
 # SAFE_FOR_LIVE: yes
-#   - HOME=$TMP fixture isolation per scenario (mirrors probe-execute-stop-review.sh)
+#   - HOME=$TMP fixture isolation per scenario (the isolation pattern of the retired probe-execute-stop-review.sh)
 #   - mktemp -d + trap 'rm -rf $TMP' EXIT
 #   - no live ~/.claude, ~/.cache/dhx, or git state touched
 #   - no subprocess invocation of CC; no live writes anywhere
