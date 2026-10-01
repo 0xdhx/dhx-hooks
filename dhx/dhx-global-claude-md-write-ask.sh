@@ -26,19 +26,18 @@
 # (docs § "Actions no mode auto-approves"; measured live 2026-09-19). In a
 # headless `-p` run `canUseTool` hardens the ask into a deny.
 #
-# NET (what decides which commands the tooth applies to):
-#   global-path predicate  AND  write-verb predicate  →  ask
-#   global-path predicate: any of the three spellings above, home-anchored
-#     (`~`, `$HOME`, `/home/<u>`) so a PROJECT's `.claude/CLAUDE.md` does
-#     not trip it; plus the relative form `claude/CLAUDE.md` when the same
-#     command mentions `dotfiles` (the `cd ~/repos/dotfiles && sed -i …
-#     claude/CLAUDE.md` shape).
-#   write-verb predicate: `sed`/`perl` with an in-place flag; a `>`/`>>`
-#     redirect whose target is a CLAUDE.md (fd-dup and /dev/null forms are
-#     stripped first); tee/cp/mv/rm/install/truncate/rsync/ln/patch/shred;
-#     interpreters (python/node/ruby) — they can write; and
-#     `git checkout|restore|mv|rm|reset|stash|clean|apply|am`.
-# Reads stay silent: cat/head/tail/grep/sed -n/diff/git diff|log|show.
+# NET (what decides which commands the tooth applies to) — reworked 2026-10-01:
+#   This wrapper only pre-filters on the text `CLAUDE.md`; the decision is made
+#   per simple command by the sibling dhx-global-claude-md-write-ask.py (shared
+#   lexer dhx_shlex.py): a write verb counts only when the global file is ITS
+#   operand (or the write-redirect target), not when verb and path merely share
+#   the command text — that whole-text match produced 8 of 9 asks in a 7-day
+#   replay of 619 real commands, all false. The global file is anything that
+#   resolves to ~/repos/dotfiles/claude/CLAUDE.md (so ~/.claude/CLAUDE.md, every
+#   ~/.ccs/instances/*/CLAUDE.md, $CLAUDE_CONFIG_DIR/CLAUDE.md), with `cd` and
+#   same-command variables followed. Verb rules are listed in the .py header.
+#   Reads stay silent: cat/head/tail/grep/sed -n/diff/git diff|log|show, an
+#   interpreter that only reads it, a heredoc body that only mentions it.
 #
 # KNOWN HOLE (structural, not fixable at this layer): a path bound in an
 # EARLIER Bash call and written via a variable in a later one carries no
@@ -61,42 +60,11 @@ CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || echo "")
 # Cheap pre-filter: nothing to gate unless CLAUDE.md is even mentioned.
 grep -q 'CLAUDE\.md' <<<"$CMD" || exit 0
 
-# ── global-path predicate ─────────────────────────────────────────────────
-HOME_RE='(~|\$HOME|\$\{HOME\}|/home/[A-Za-z0-9_.-]+)'
-is_global_path() {
-  grep -Eq "dotfiles/claude/CLAUDE\.md" <<<"$CMD" && return 0
-  grep -Eq "${HOME_RE}/\.claude/CLAUDE\.md" <<<"$CMD" && return 0
-  grep -Eq "${HOME_RE}/\.ccs/instances/[^/[:space:]\"']+/CLAUDE\.md" <<<"$CMD" && return 0
-  # relative form after a cd into the dotfiles repo
-  grep -Eq 'dotfiles' <<<"$CMD" && grep -Eq '(^|[^A-Za-z0-9_./-])claude/CLAUDE\.md' <<<"$CMD" && return 0
-  return 1
-}
-is_global_path || exit 0
-
-# ── write-verb predicate ──────────────────────────────────────────────────
-# Strip redirect forms that never write a file: fd dups and /dev/null.
-SCRUB=$(sed -E 's/[0-9]*>&[0-9]+//g; s/[0-9]*>{1,2}[[:space:]]*\/dev\/null//g' <<<"$CMD")
-is_write() {
-  # sed/perl in-place: any flag cluster carrying `i`, or --in-place
-  grep -Eq '(^|[;&|(`[:space:]])(sed|perl)([[:space:]]+-[A-Za-z]+)*[[:space:]]+-[A-Za-z]*i' <<<"$SCRUB" && return 0
-  grep -Eq '(^|[;&|(`[:space:]])(sed|perl)[[:space:]].*--in-place' <<<"$SCRUB" && return 0
-  # redirect straight onto a CLAUDE.md
-  grep -Eq '>{1,2}[[:space:]]*["'"'"']?[^[:space:]"'"'"'|;&]*CLAUDE\.md' <<<"$SCRUB" && return 0
-  # file-writing utilities and interpreters (position-independent)
-  grep -Eq '(^|[;&|(`[:space:]])(tee|rm|truncate|ln|patch|shred|python3?|node|ruby)([[:space:]]|$)' <<<"$SCRUB" && return 0
-  # copy-shaped verbs write their LAST operand: `cp CLAUDE.md /tmp/bak` is a
-  # read, `cp /tmp/x …/CLAUDE.md` is a write. Split on segment separators and
-  # ask only when a segment led by one of these ends on a CLAUDE.md.
-  local seg
-  while IFS= read -r seg; do
-    grep -Eq '^[[:space:]]*(cp|mv|install|rsync)([[:space:]]|$)' <<<"$seg" || continue
-    grep -Eq 'CLAUDE\.md["'"'"']?[[:space:]]*$' <<<"$seg" && return 0
-  done < <(sed -E 's/(&&|\|\||[;|])/\n/g' <<<"$SCRUB")
-  # git verbs that rewrite the worktree file
-  grep -Eq '(^|[;&|(`[:space:]])git([[:space:]]+-[A-Za-z-]+([[:space:]]+[^[:space:]]+)?)*[[:space:]]+(checkout|restore|mv|rm|reset|stash|clean|apply|am)([[:space:]]|$)' <<<"$SCRUB" && return 0
-  return 1
-}
-is_write || exit 0
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+ANALYZER="${SELF%.sh}.py"
+[[ -f "$ANALYZER" ]] || exit 0
+command -v python3 >/dev/null 2>&1 || exit 0
+[[ "$(python3 -B "$ANALYZER" <<<"$INPUT" 2>/dev/null)" == "ask" ]] || exit 0
 
 # ── ask ───────────────────────────────────────────────────────────────────
 REASON='This command writes to the GLOBAL CLAUDE.md (~/repos/dotfiles/claude/CLAUDE.md via one of its spellings). Writes there are ask-gated — the operator approves each one. If approved, proceed; otherwise leave the file alone. Prefer the Edit tool on the canonical path so the diff is visible in the prompt.'

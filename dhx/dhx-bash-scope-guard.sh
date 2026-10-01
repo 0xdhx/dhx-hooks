@@ -37,5 +37,5 @@ ANALYZER="${SELF%.sh}.py"
 [[ -f "$ANALYZER" ]] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
-python3 "$ANALYZER" <<<"$INPUT"
+python3 -B "$ANALYZER" <<<"$INPUT"
 exit 0

@@ -14,7 +14,8 @@
 # vocabulary — an inverted predicate (ask-on-read) reds the silent arms and
 # a deleted one reds the ask arms (README § "A guard has two layers").
 #
-# Backs: docs/decisions.md 2026-09-19 dhx-global-claude-md-write-ask row
+# Backs: docs/decisions.md 2026-09-19 dhx-global-claude-md-write-ask row, and the
+#        2026-10-01 "per-segment rework" section
 #        (companion to the `permissions.ask` Edit(path) rules, hooks 29aacddb).
 # Companion: probe-git-destructive-guard.sh (same harness shape; orthogonal
 #        surface).
@@ -28,6 +29,11 @@
 #              (exactly the three PROJECT-CLAUDE.md silent arms)
 #   dead harness  hook replaced by `exit 0`                   15 red / 33
 #              (every ASK arm — the silent arms alone would not see it)
+# Re-measured 2026-10-01 after the per-segment rework (48 arms; mutants are
+# copies of the .sh + .py + dhx_shlex.py pair):
+#   dead analyzer   .py removed                               22 red / 48
+#   whole-text      every segment counts as a write           19 red / 48
+#   git flags       git_writes_worktree() always True          5 red / 48
 #
 # SAFE_FOR_LIVE: yes   (hook subshell with synthetic stdin; the hook never
 #                       executes the command it inspects.)
@@ -107,6 +113,25 @@ _run 'cp ~/.claude/CLAUDE.md /tmp/bak';                                         
 _run 'cp ~/repos/dotfiles/claude/CLAUDE.md ~/repos/dotfiles/claude/CLAUDE.md.bak';      _assert_silent "cp to a .bak sibling (dest is not CLAUDE.md)"
 _run 'wc -l ~/repos/dotfiles/claude/CLAUDE.md';                                         _assert_silent "wc -l"
 _run 'ls';                                                                              _assert_silent "unrelated command"
+
+# ── 2026-10-01 per-segment rework: census false positives (silent) ──────────
+_run $'python3 - <<\'PY\'\nprint(open("/home/dhx/.ccs/instances/d/CLAUDE.md").read()[:10])\nPY'; _assert_silent "interpreter heredoc that only READS the global file"
+_run "python3 analyze.py out.json --needle 'claudeMd=Contents of /home/dhx/.ccs/instances/d/CLAUDE.md' > /tmp/analysis.md"; _assert_silent "global path inside a quoted argument string"
+_run 'cp ~/repos/dotfiles/claude/CLAUDE.md /tmp/a/global-CLAUDE.md && python3 /tmp/rw.py /tmp'; _assert_silent "cp FROM global into a *-CLAUDE.md copy, then a script on the copy"
+_run 'cd ~/repos/dotfiles; F=claude/CLAUDE.md; (cd /tmp && patch -s g.after < ~/p/02-global-CLAUDE.md.patch)'; _assert_silent "patch applied to a temp copy"
+_run $'dhx-commit -C ~/repos/dotfiles -- claude/CLAUDE.md <<\'EOF\'\nfix: python3 node rm tee patch\nEOF'; _assert_silent "commit whose message body names write verbs"
+_run 'git -C ~/repos/dotfiles apply --check ~/p/02-global-CLAUDE.md.patch'; _assert_silent "git apply --check (dry run) in dotfiles"
+_run 'git -C ~/repos/dotfiles restore --staged claude/CLAUDE.md';      _assert_silent "git restore --staged (index only)"
+_run 'git -C ~/repos/dotfiles reset -- claude/CLAUDE.md';              _assert_silent "git reset without --hard (index only)"
+
+# ── 2026-10-01: census false negatives and adversarial-review shapes (ask) ──
+_run 'sed -i "s/a/b/" "$CLAUDE_CONFIG_DIR/CLAUDE.md"';                  _assert_ask "\$CLAUDE_CONFIG_DIR spelling"
+_run 'cd ~/.claude && sed -i "s/a/b/" CLAUDE.md';                       _assert_ask "cd ~/.claude + relative CLAUDE.md"
+_run 'p=$(readlink -f ~/.claude/CLAUDE.md); sed -i "s/a/b/" "$p"';      _assert_ask "variable from a substitution naming the file"
+_run "python3 -c \"import subprocess; subprocess.run(['sed','-i','s/a/b/','/home/dhx/.claude/CLAUDE.md'])\""; _assert_ask "interpreter -c shelling out to sed -i"
+_run "bash -c 'echo x >> ~/.claude/CLAUDE.md'";                         _assert_ask "bash -c redirect (recursive)"
+_run 'cd ~/repos/dotfiles && git reset --hard && wc -l claude/CLAUDE.md'; _assert_ask "git reset --hard in dotfiles"
+_run $'python3 - <<\'PY\'\nopen("/home/dhx/.claude/CLAUDE.md","a").write("x")\nPY'; _assert_ask "interpreter heredoc that WRITES the global file"
 
 # ── stdin robustness → SILENT exit 0 ──────────────────────────────────────
 OUT=$(printf '' | bash "$HOOK" 2>&1); RC=$?;                                            _assert_silent "empty stdin"
