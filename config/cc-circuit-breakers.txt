@@ -1,11 +1,13 @@
-# baseline-build: 2.1.285
-registry dangerousRemoval bypassImmune=1 classifierRouted=1 autoModeDeny=1 hostPersonOnly=0 localProjectionOnly=0
-registry backgroundOperator bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0
-registry suspiciousWindowsPath bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0
-registry isolatePeerMachines bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0
-registry restrictedMode bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0
-registry outsideReadsBlocked bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0
-registry claudeSettingsFile bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=1 localProjectionOnly=0
+# baseline-build: 2.1.287
+registry dangerousRemoval bypassImmune=1 classifierRouted=1 autoModeDeny=1 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
+registry backgroundOperator bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
+registry suspiciousWindowsPath bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
+registry isolatePeerMachines bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
+registry restrictedMode bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
+registry outsideReadsBlocked bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
+registry claudeSettingsFile bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=1 localProjectionOnly=0 servedUnplaceable=0
+registry internalHardDeny bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=1
+reducer .name
 reducer .mode
 reducer "plan"
 reducer .isReadOnly
