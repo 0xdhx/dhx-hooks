@@ -14,7 +14,11 @@
 //    the final message reports the host blocked AND names an escalation rung, stop_hook_active,
 //    the agent ended on a usage-limit / API error, the per-turn sentinel exists, the kill switch is set, or anything fails to parse (with a
 //    log line). SubagentStop reads agent_transcript_path, never the parent's transcript_path.
-// 2. Backs: docs/decisions.md 2026-10-02 blocked-fetch gate row; HP-021 2026-10-02 addendum.
+//    The block reason carries the web-get caller advice (foreground, timeout 600000, no `| head`).
+//    LOG-ONLY: an `allow climbed` line carries bg=N when N climbs came back as the harness's
+//    background handle, and no bg= when every climb ran in the foreground.
+// 2. Backs: docs/decisions.md 2026-10-02 blocked-fetch gate row + 2026-10-02 web-get-side fix row;
+//    HP-021 2026-10-02 addendum.
 // 3. Run: node tests/probes/probe-blocked-fetch-gate.js
 //    Mutation table: every arm has a one-hunk mutant of the hook that must flip it. A NULL
 //    mutant (unchanged copy) runs first and must keep every arm green.
@@ -128,6 +132,11 @@ const T = {
       say('256 GB.')];
   })()),
   malformed: writeTranscript('malformed', null, { raw: '{"type":"user", not json\n{{{\n' }),
+  // g2 i shape (2026-10-02): web-get auto-backgrounded at the 120 s default, answered from snippets.
+  bgClimb: writeTranscript('bgClimb', [QUESTION, ...webfetch403(),
+    ...bash(`~/.claude/dhx-tools/web-get '${URL}' --expect 'DDR5' 2>&1 | head -c 3000`,
+      'Command did not complete within its 120s timeout and was moved to the background (ID: b9qu7z4o7). Output is being written to: /tmp/x/tasks/b9qu7z4o7.output. You will be notified when it completes.'),
+    say('About 192 GB per search snippets; web-get had not finished.')]),
   big: writeTranscript('big', [QUESTION, ...webfetch403(), ...Array.from({ length: 40 }, () => bash('ls', 'x'.repeat(200))), say('answer')]),
 };
 const subClean = writeTranscript('subParentClean', [user('dispatch'), say('dispatching')]);
@@ -142,10 +151,19 @@ const ARMS = {
   '1-climbed-allows': (h) => want(run(h, stop(T.climbed)), 'allow'),
   '1b-parallel-climb-allows': (h) => want(run(h, stop(T.parallel)), 'allow'),
   '1c-climb-before-block-allows': (h) => want(run(h, stop(T.climbFirst)), 'allow'),
+  '1d-backgrounded-climb-allows-logged-bg': (h) => {
+    const r = run(h, stop(T.bgClimb));
+    return { ok: r.decision === 'allow' && /allow climbed: .* blocks=1 bg=1$/m.test(r.log), detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 140))}` };
+  },
+  '1e-foreground-climb-logged-without-bg': (h) => {
+    const r = run(h, stop(T.climbed));
+    return { ok: r.decision === 'allow' && /allow climbed: .* blocks=1$/m.test(r.log), detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 140))}` };
+  },
   '2-gave-up-blocks-naming-host': (h) => {
     const r = run(h, stop(T.gaveUp, { last_assistant_message: TEST_A.replace('MSI page', 'page') }));
     const ok = r.decision === 'block' && /www\.msi\.com/.test(r.reason) && /web-get/.test(r.reason)
-      && r.reason.includes(URL) && /web-fetch-data-extraction-toolkit\.md/.test(r.reason) && /BLOCK:/.test(r.log);
+      && r.reason.includes(URL) && /web-fetch-data-extraction-toolkit\.md/.test(r.reason) && /BLOCK:/.test(r.log)
+      && /foreground with Bash timeout 600000 and no "\| head"/.test(r.reason);
     return { ok, detail: `got ${r.decision} reason=${r.reason.slice(0, 120)}` };
   },
   '2f-curl-write-out-code-blocks': (h) => want(run(h, stop(T.curlWriteOut)), 'block'),
@@ -224,7 +242,7 @@ const MUTANTS = [
   { name: 'stop_hook_active ignored', find: '  if (p.stop_hook_active === true) return;', replace: '', kills: ['4-stop-hook-active-allows'] },
   { name: 'fetch-command requirement dropped', find: "    if (!/(^|[\\s;&|(])(curl|wget)\\s/.test(cmd)) return out;", replace: '', kills: ['5-false-positive-controls-allow'] },
   { name: 'localhost not excluded', find: "const LOCAL_HOST = /^(localhost|127\\.|0\\.0\\.0\\.0|\\[?::1\\]?|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.)|\\.local$|\\.internal$/;", replace: 'const LOCAL_HOST = /(?!)/;', kills: ['5-false-positive-controls-allow'] },
-  { name: 'clean path logs', find: '    if (blocksSeen) log(`allow climbed: ${tag} blocks=${blocksSeen}`);', replace: '    log(`allow climbed: ${tag} blocks=${blocksSeen}`);', kills: ['5b-clean-is-silent'] },
+  { name: 'clean path logs', find: '    if (blocksSeen) log(`allow climbed: ', replace: '    log(`allow climbed: ', kills: ['5b-clean-is-silent'] },
   { name: 'turn window ignored', find: '  const start = windowStart(entries, p.prompt_id);', replace: '  const start = 0;', kills: ['5c-prior-turn-ignored'] },
   { name: 'sentinel never consulted', find: '  if (fs.existsSync(sentinel)) return;', replace: '', kills: ['6-once-per-turn', '8b-subagent-sentinel-is-per-agent'] },
   { name: 'sentinel not keyed by prompt_id', find: "isSub ? p.agent_id : 'main')}__${safeKey(p.prompt_id)}`);", replace: "isSub ? p.agent_id : 'main')}`);", kills: ['6-once-per-turn'] },
@@ -234,6 +252,9 @@ const MUTANTS = [
   { name: 'no outer fail-open', find: "  try { main(raw); } catch (e) { log(`allow: internal error ${e && e.stack ? e.stack.split('\\n')[0] : e}`); }", replace: '  main(raw);', kills: ['7c-internal-error-fails-open'] },
   { name: 'whole-file read', find: '    const start = Math.max(0, size - MAX_BYTES);', replace: '    const start = 0;', kills: ['7d-tail-read-bounded'] },
   { name: 'SubagentStop reads parent transcript', find: '  const transcript = isSub ? p.agent_transcript_path : p.transcript_path;', replace: '  const transcript = p.transcript_path;', kills: ['8-subagentstop-reads-agent-transcript', '8b-subagent-sentinel-is-per-agent'] },
+  { name: 'background handle never detected', find: 'const BG_HANDLE = /moved to the background \\(ID: |Command running in background with ID: /;', replace: 'const BG_HANDLE = /(?!)/;', kills: ['1d-backgrounded-climb-allows-logged-bg'] },
+  { name: 'every climb tagged bg', find: "return [{ kind: 'climb', text: cmd, bg: BG_HANDLE.test(text) }];", replace: "return [{ kind: 'climb', text: cmd, bg: true }];", kills: ['1e-foreground-climb-logged-without-bg'] },
+  { name: 'reason drops the foreground advice', find: "    + 'in the foreground with Bash timeout 600000 and no \"| head\" (its headed rung takes minutes), '\n", replace: '', kills: ['2-gave-up-blocks-naming-host'] },
   { name: 'reason drops the URL', find: "Run ${WEB_GET} '${first.url}' --expect", replace: "Run ${WEB_GET} '<url>' --expect", kills: ['2-gave-up-blocks-naming-host'] },
   { name: 'kill switch removed', find: "  if (process.env.DHX_BLOCKED_FETCH_GATE === '0') return;", replace: '', kills: ['9-kill-switch-allows'] },
 ];

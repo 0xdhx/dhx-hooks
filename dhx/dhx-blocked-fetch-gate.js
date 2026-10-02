@@ -37,6 +37,14 @@
 // working and re-stops with stop_hook_active=true (HP-046 destination note); the orchestrator only
 // sees the result through the agent's returned text.
 //
+// LOG TAG bg=N (2026-10-02, log-only — never changes a verdict): on `allow climbed`, N climbs whose
+// result was the harness's background handle ("moved to the background (ID: …)" when the Bash 120 s
+// default timeout auto-backgrounds a call; "Command running in background with ID: …" for
+// run_in_background). Such a climb's output may never have been read — the 2026-10-02 blind re-test
+// lost both g2 runs that way. The fix shipped in web-get (progress line + caller advice, echoed in the
+// block reason below); this tag measures whether the shape still occurs. Brief:
+// .planning/backlog/2026-10-02-blocked-fetch-gate-abandoned-background-climb.md
+//
 // FAIL OPEN: any exception → log + exit 0. Silent when nothing was blocked. Tail-reads at most
 // DHX_BLOCKED_FETCH_GATE_MAX_BYTES (default 4 MiB) — never slurps an 80 MB JSONL.
 'use strict';
@@ -55,6 +63,8 @@ const PLAYBOOK = '~/repos/cross-repo/docs/research/2026-06-18-web-fetch-data-ext
 const BLOCK_CODES = new Set([401, 403, 429, 503]);
 const BLOCK_MARKER = /Access Denied|Just a moment\.\.\.|Just a moment|verify you are human|Attention Required! \| Cloudflare|cf-chl-|Request unsuccessful\. Incapsula|Pardon Our Interruption/i;
 const CLIMB_MARKER = /web-get|r\.jina\.ai|headed-fetch|web\.archive\.org/;
+// The harness's background handle as a Bash tool_result (CC 2.1.287, measured on the g2 transcripts).
+const BG_HANDLE = /moved to the background \(ID: |Command running in background with ID: /;
 const BROWSER_TOOL = /^mcp__.*(chrome-devtools__(navigate_page|new_page|take_snapshot)|playwright__browser_(navigate|snapshot))$/;
 const LOCAL_HOST = /^(localhost|127\.|0\.0\.0\.0|\[?::1\]?|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|\.local$|\.internal$/;
 // A fetch status is read only from a STATUS position — "HTTP/2 403" (-I/-i/-v), "returned error:
@@ -149,7 +159,7 @@ function classify(use, resBlock, tur, state) {
 
   if (name === 'Bash') {
     const cmd = String(input.command || '');
-    if (CLIMB_MARKER.test(cmd)) return [{ kind: 'climb', text: cmd }];
+    if (CLIMB_MARKER.test(cmd)) return [{ kind: 'climb', text: cmd, bg: BG_HANDLE.test(text) }];
     if (!/(^|[\s;&|(])(curl|wget)\s/.test(cmd)) return out;
     const url = urlsIn(cmd).find((u) => { const h = hostOf(u); return h && !LOCAL_HOST.test(h); });
     if (!url || API_URL.test(url)) return out;
@@ -186,6 +196,7 @@ function scan(entries, start) {
   const climbTexts = [];
   const browserOk = new Set();
   let blocksSeen = 0;
+  let bgClimbs = 0;
   const apply = (ev) => {
     if (process.env.DHX_BLOCKED_FETCH_GATE_DEBUG === '1') process.stderr.write(`event ${ev.kind} ${ev.host || ''} ${ev.evidence || ev.text.slice(0, 140)}\n`);
     if (ev.kind === 'block') {
@@ -193,6 +204,7 @@ function scan(entries, start) {
       if (!hosts.has(ev.host)) hosts.set(ev.host, { url: ev.url, evidence: ev.evidence });
       if (ev.browser) browserOk.delete(ev.host);
     } else if (ev.browser) browserOk.add(ev.host);
+    else if (ev.bg) { bgClimbs++; climbTexts.push(ev.text.toLowerCase()); }
     else climbTexts.push(ev.text.toLowerCase());
   };
   for (let i = start; i < entries.length; i++) {
@@ -215,7 +227,7 @@ function scan(entries, start) {
   }
   const climbed = (h) => browserOk.has(h) || climbTexts.some((t) => t.includes(stripWww(h)));
   const unresolved = [...hosts].filter(([h]) => !climbed(h)).map(([host, v]) => ({ host, ...v }));
-  return { unresolved, blocksSeen };
+  return { unresolved, blocksSeen, bgClimbs };
 }
 
 function namesHost(msg, host) {
@@ -266,10 +278,10 @@ function main(raw) {
   if (!entries.length) return;
 
   const start = windowStart(entries, p.prompt_id);
-  const { unresolved, blocksSeen } = scan(entries, start);
+  const { unresolved, blocksSeen, bgClimbs } = scan(entries, start);
   const tag = `${p.hook_event_name || '?'} session=${p.session_id || '?'} agent=${isSub ? p.agent_id : 'main'}`;
   if (!unresolved.length) {
-    if (blocksSeen) log(`allow climbed: ${tag} blocks=${blocksSeen}`);
+    if (blocksSeen) log(`allow climbed: ${tag} blocks=${blocksSeen}${bgClimbs ? ` bg=${bgClimbs}` : ''}`);
     return;
   }
   const msg = typeof p.last_assistant_message === 'string' && p.last_assistant_message
@@ -289,7 +301,8 @@ function main(raw) {
   }
   const shown = unresolved.slice(0, 3).map((u) => `${u.host} (${u.evidence})`).join(', ');
   const first = unresolved[0];
-  const reason = `Web block on ${shown} with no escalation. Run ${WEB_GET} '${first.url}' --expect '<what you need>', `
+  const reason = `Web block on ${shown} with no escalation. Run ${WEB_GET} '${first.url}' --expect '<what you need>' `
+    + 'in the foreground with Bash timeout 600000 and no "| head" (its headed rung takes minutes), '
     + `or report the source as blocked with the rungs tried.\nLadder: ${PLAYBOOK}`;
   log(`BLOCK: ${tag} hosts=${unresolved.map((u) => `${u.host}[${u.evidence}]`).join(',')}`);
   process.stdout.write(JSON.stringify({ decision: 'block', reason }));
