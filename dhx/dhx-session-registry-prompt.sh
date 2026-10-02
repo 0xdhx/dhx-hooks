@@ -39,7 +39,11 @@
 # (4096 B); concurrent appends from other sessions cannot interleave. A given
 # session fires UserPromptSubmit serially (one turn at a time), so a uuid never
 # races itself; the consumer keys by uuid, so a worst-case cross-session dup is
-# harmless. No flock (per contract).
+# harmless. No flock (per contract). Durability: no fsync, by decision (2026-10-02,
+# docs/decisions.md "Registry NUL zero-fill"): on a WSL2 distro stop an append can keep
+# its size and lose its data, leaving NUL bytes where the row was (HP-042). A start row
+# is written on a session's first turn, so it is rarely in flight at a stop — none has
+# been measured lost — and the readers tolerate the NUL runs.
 #
 # Subagent defense-in-depth (optional per research — a Task subagent fired ZERO
 # UserPromptSubmit at 2.1.170, so this is belt-and-suspenders): skip any payload

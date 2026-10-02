@@ -2,11 +2,18 @@
 # dhx-session-registry-end.sh — SessionEnd hook
 # Patterns: HP-042 (SessionEnd fires + provides session_id + is plugin-hostable), HP-017 (plugin manifest)
 #
-# Appends one `end` row to the shared session registry on clean session exit. A
-# crash (kill -9 / power loss) kills the process before SessionEnd fires, so a
-# crashed session correctly leaves a `start` with NO matching `end` — which the
-# consumer's reduce reads as "alive at crash". That is the whole mechanism: the
-# absence of an end row, not its presence, is the signal.
+# Appends one `end` row to the shared session registry on session exit. A crash
+# (kill -9 / power loss) kills the process before SessionEnd fires, so a crashed
+# session leaves a `start` with no matching `end`. An `end` row is a SOFT last-seen
+# hint only (HP-042): the reader decides liveness from a live PID, never from end rows,
+# and one id can collect several ends.
+#
+# Durability: a plain O_APPEND with no fsync, by decision (2026-10-02, docs/decisions.md
+# "Registry NUL zero-fill"). When a WSL2 distro powers off, every live session ends at
+# once and this hook writes their end rows in the last seconds before the VM goes; those
+# rows can keep their size and lose their data, leaving NUL bytes (14 such rows on
+# 2026-10-02 alone). The readers tolerate it, and a lost row costs only the last-seen
+# stamp of a session that really did end.
 #
 # Contract: ~/repos/cross-repo/.planning/backlog/2026-06-08-alive-session-recovery-registry.md
 # Registry path is LITERAL $HOME/.claude (see dhx-session-registry-start.sh header
