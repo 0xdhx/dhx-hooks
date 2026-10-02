@@ -1,5 +1,5 @@
 #!/bin/bash
-# Patterns: HP-009, HP-016, HP-020
+# Patterns: HP-009, HP-016, HP-020, HP-070
 # DHX Health Check — SessionStart hook
 # Runs fork verification and symlink checks, writes results to cache.
 # Clears this session's drift snapshot so wrapper writes a fresh baseline on resume.
@@ -429,9 +429,21 @@ fi
 # that classification was wrong for plugin_keys and remains correct for
 # hooks_wiring, which walks $HOME/.claude/hooks paths only.
 # See docs/decisions.md 2026-09-16 plugin-keys lane-scoping row.
+# --- Windows managed-settings root (machine-wide, 2026-10-02) ---
+# On WSL, CC 2.1.287 lets "/mnt/c/Program Files/ClaudeCode" REPLACE /etc/claude-code as the
+# managed file tier when wslInheritsWindowsSettings is on, so the mod policy seated in /etc could
+# be outranked without /etc changing. statusline-wrapper.js reads the policy live every render
+# (scripts/lib/mod-policy.js) but must not stat /mnt/c there: it is 9p and can stall. So this
+# one existence test runs here, at session start, and the wrapper renders `mod-policy:?` on
+# `present`. Existence only — whether inheritance is on lives in that folder or in HKLM, and
+# HKLM needs reg.exe. Absent today (measured 2026-10-02). See docs/decisions.md row
+# "Mod policy lapse check".
+mod_policy_windows="absent"
+[[ -e "${DHX_MOD_POLICY_WINDOWS_ROOT:-/mnt/c/Program Files/ClaudeCode}" ]] && mod_policy_windows="present"
+
 tmp="$CACHE_FILE.tmp.$$"
 cat > "$tmp" <<EOF
-{"worktree_patches":"$wt_state","read_guard":"$rg_state","claude_md":"$claude_md_state","settings_chain":"$settings_chain","hooks_wiring":"$hooks_wiring","checked":$(date +%s)}
+{"worktree_patches":"$wt_state","read_guard":"$rg_state","claude_md":"$claude_md_state","settings_chain":"$settings_chain","hooks_wiring":"$hooks_wiring","mod_policy_windows":"$mod_policy_windows","checked":$(date +%s)}
 EOF
 mv -f "$tmp" "$CACHE_FILE"
 

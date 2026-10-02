@@ -47,6 +47,11 @@ function render(tmp, envExtra, sessionId = 'probe-stale') {
                 DHX_HOOKS_MANIFEST: path.join(tmp, 'hooks.json') };
   delete env.DHX_HEALTH_STALE_GRACE_MS;
   delete env.DHX_HEALTH_PROC_START_MS;
+  // The wrapper reads the managed mod policy live (2026-10-02); pin it in force so a policy
+  // moved aside for a mods pilot cannot add a token to these renders. The fixture's ctime is
+  // "now" and PROC_START above is an hour ago, so the restart hint is switched off too.
+  env.DHX_MOD_POLICY_ROOT = path.join(__dirname, 'fixtures', 'mod-policy-in-force');
+  env.DHX_MOD_POLICY_PROC_START_MS = 'none';
   Object.assign(env, envExtra);
   const input = sessionId ? { session_id: sessionId, version: '2.1.112' } : { version: '2.1.112' };
   const res = spawnSync(process.execPath, [WRAPPER], {

@@ -198,7 +198,11 @@ function glyphFrom(wrapperPath, { pressureMin = 5, censusMin = 5, trip = null, b
     if (bypass !== null) fs.writeFileSync(path.join(dir, 'claude-cap-bypass.flag'), bypass);
     const res = spawnSync(process.execPath, [wrapperPath], {
       input: JSON.stringify({ session_id: 'probe-metaglyph-front-agreement', version: '2.1.177' }),
-      env: { ...process.env, HOME: tmp, CLAUDE_CONFIG_DIR: path.join(tmp, '.claude'), DHX_WSL_UPTIME_MS: UP_OLD },
+      // DHX_MOD_POLICY_ROOT: the wrapper reads the managed mod policy live (2026-10-02); pinned
+      // in force so a policy moved aside for a mods pilot cannot flip an "all clean" arm.
+      env: { ...process.env, HOME: tmp, CLAUDE_CONFIG_DIR: path.join(tmp, '.claude'), DHX_WSL_UPTIME_MS: UP_OLD,
+        DHX_MOD_POLICY_ROOT: path.join(__dirname, 'fixtures', 'mod-policy-in-force'),
+        DHX_MOD_POLICY_PROC_START_MS: 'none' },
       encoding: 'utf8',
       timeout: 8000,
     });

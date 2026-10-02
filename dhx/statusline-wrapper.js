@@ -5,7 +5,7 @@
 //     reconciliation-lineage stamp, NOT a wrapper-content version. A hand-bump
 //     overshoots the real gsd-core line (1.4.6 overshot live 1.4.5, 2026-06-15).
 //     Guard: tests/probes/probe-gsd-hook-version-mirrors-runtime.sh
-// Patterns: HP-013, HP-014, HP-016, HP-019, HP-025, HP-026, HP-031, HP-032, HP-034, HP-053, HP-054, HP-056, HP-064
+// Patterns: HP-013, HP-014, HP-016, HP-019, HP-025, HP-026, HP-031, HP-032, HP-034, HP-053, HP-054, HP-056, HP-064, HP-070
 // Statusline wrapper — pipes stdin through dhx-statusline.js, appends git/cache/burn.
 // Previously delegated to gsd-statusline.js; switched 2026-04-18 to dhx-owned renderer
 // so dhx-specific segments (compact model, CCS letter, conditional line 2, repo signals)
@@ -998,6 +998,50 @@ function modsToken(state) {
   return '';
 }
 
+// Managed mod policy token (2026-10-02). State from scripts/lib/mod-policy.js, read LIVE every
+// render (about 7 us, no subprocess) rather than from a session-start cache: the lapse it exists
+// to catch is a `sudo mv …{,.off}` for a mods pilot that is never undone, and a cache written at
+// session start would miss it in every session already open (operator steer 2026-10-02,
+// docs/decisions.md row "Mod policy lapse check"). `on` is silent. Only the moved-aside state
+// names a fix — every other state's fix depends on which file or tier is responsible, so it says
+// what was seen and `node ~/repos/hooks/scripts/lib/mod-policy.js` prints the detail. An
+// unrecognised state renders `mod-policy:?`, never silence. <file> comes from a directory listing
+// root controls; it is allowlisted and cut to 24 chars, which keeps every token within 76.
+function modPolicyToken(state) {
+  if (state === 'on') return '';
+  const red = (s) => `\x1b[31m⚠ mod-policy:${s}\x1b[0m`;
+  const file = (s) => (s.replace(/[^A-Za-z0-9_.@-]/g, '').slice(0, 24) || '?');
+  if (state === 'off:aside') return red('off — sudo mv /etc/claude-code/managed-settings.json{.off,}');
+  if (state === 'off:absent') return red('off — managed-settings.json missing');
+  if (typeof state === 'string' && state.startsWith('off:option:')) {
+    const f = state.slice('off:option:'.length);
+    return red(f ? `off — option not true in ${file(f)}` : 'off — option missing from managed settings');
+  }
+  if (typeof state === 'string' && state.startsWith('?:parse:')) return red(`? — ${file(state.slice('?:parse:'.length))} unparseable`);
+  if (state === '?:remote') return red('? — remote managed settings outrank /etc');
+  if (state === '?:windows') return red('? — Windows managed settings outrank /etc');
+  if (state === '?:read') return red('? — /etc/claude-code unreadable');
+  if (state === 'restart') return red('restart — restored after this session started');
+  return red('?');
+}
+
+// Live policy read for THIS render. Any throw (lib missing, a bug) is `?`, never `on`.
+// DHX_MOD_POLICY_PROC_START_MS replaces the restart hint's process-start anchor (a finite epoch
+// ms) or, set to anything else, disables the hint. It exists because a fixture's ctime is always
+// "now" and cannot be backdated, so a probe that fakes an older process start for the staleness
+// judge would otherwise see every pinned fixture as restored mid-session. run-probes.sh sets it
+// to `none` tier-wide beside DHX_MOD_POLICY_ROOT.
+function readModPolicyState({ configDir, windows, procStartMs }) {
+  try {
+    const { policyState } = require(path.join(__dirname, '..', 'scripts', 'lib', 'mod-policy.js'));
+    const seam = process.env.DHX_MOD_POLICY_PROC_START_MS;
+    const anchor = seam === undefined ? procStartMs : parseFloat(seam);
+    return policyState({ configDir, windows, procStartMs: Number.isFinite(anchor) ? anchor : null, skewMs: HEALTH_CLOCK_SKEW_MS });
+  } catch {
+    return '?:lib';
+  }
+}
+
 // The same read, also returning the sidecar's `checked` stamp (epoch seconds, or
 // undefined) so readHealthCache can judge its staleness from the ONE observation
 // that produced the count — never a second read of a file that can be rewritten
@@ -1321,7 +1365,16 @@ function readHealthCache(sessionId) {
       // Mod inventory (2026-10-01): its own token, deliberately OUTSIDE the tier machinery,
       // because every tier token above shares `— /dhx:sym repair` and that cannot remove a mod.
       // Appended to `tail` so the caller's { front, tail } contract is unchanged.
-      const tail = [advisoryTail, modsToken(laneReading.mods)].filter(Boolean).join(' ');
+      // Managed mod policy (2026-10-02): a third own-token, read live. `mod_policy_windows` is the
+      // health check's session-start stat of the Windows managed root, kept off this hot path
+      // because /mnt/c is 9p and can stall. The restart hint uses the same process-start anchor
+      // as the staleness judge, so it stays quiet through the startup grace like everything else.
+      const modPolicy = readModPolicyState({
+        configDir: cfgForLane,
+        windows: h.mod_policy_windows,
+        procStartMs: staleCtx.procStartMs,
+      });
+      const tail = [advisoryTail, modsToken(laneReading.mods), modPolicyToken(modPolicy)].filter(Boolean).join(' ');
       resolve({ front, tail });
     });
   });
@@ -4274,6 +4327,8 @@ function getGitInfo(cwd) {
 module.exports = {
   // Mod inventory token (2026-10-01) — exported so probe-health-mods.js pins the render.
   modsToken,
+  // Managed mod policy token (2026-10-02) — same probe pins every state's text and width.
+  modPolicyToken,
   // ccburn segment — stdin-rendered (2026-05-29). buildCcburnFromStdin is the
   // render entry; ccburnPace + ccburnResetSecs are exported so the probe can pin
   // the pace classification + resets_at normalization deterministically.

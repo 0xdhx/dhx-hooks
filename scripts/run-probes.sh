@@ -187,6 +187,17 @@ if [ -n "$_pf_fail" ]; then
 fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
+
+# statusline-wrapper.js reads the managed mod policy LIVE from /etc/claude-code every render
+# (2026-10-02, docs/decisions.md row "Mod policy lapse check"), so any probe comparing wrapper
+# output would otherwise depend on this machine's policy — and the operator moves that file
+# aside for every mods pilot (measured: two probes red with it aside). Pin the tier to a
+# committed in-force fixture. A caller's own value wins; probe-health-mods.js sets one per arm.
+# The fixture's ctime is the checkout time and cannot be backdated, so the wrapper's restart hint
+# (policy changed after this process started) is switched off with it for probes that fake an
+# older process start; probe-health-mods.js re-arms it for its own restart arms.
+export DHX_MOD_POLICY_ROOT="${DHX_MOD_POLICY_ROOT:-$REPO/tests/probes/fixtures/mod-policy-in-force}"
+export DHX_MOD_POLICY_PROC_START_MS="${DHX_MOD_POLICY_PROC_START_MS:-none}"
 FAIL=0
 PASS=0
 TIMEOUT=0
