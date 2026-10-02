@@ -301,7 +301,7 @@ function main(raw) {
   }
   const shown = unresolved.slice(0, 3).map((u) => `${u.host} (${u.evidence})`).join(', ');
   const first = unresolved[0];
-  const reason = `Web block on ${shown} with no escalation. Run ${WEB_GET} '${first.url}' --expect '<what you need>' `
+  const reason = `Web block on ${shown} with no escalation. Run ${WEB_GET} '${first.url}' --expect '<exact text the page must contain, e.g. GHz>' `
     + 'in the foreground with Bash timeout 600000 and no "| head" (its headed rung takes minutes), '
     + `or report the source as blocked with the rungs tried.\nLadder: ${PLAYBOOK}`;
   log(`BLOCK: ${tag} hosts=${unresolved.map((u) => `${u.host}[${u.evidence}]`).join(',')}`);

@@ -163,7 +163,8 @@ const ARMS = {
     const r = run(h, stop(T.gaveUp, { last_assistant_message: TEST_A.replace('MSI page', 'page') }));
     const ok = r.decision === 'block' && /www\.msi\.com/.test(r.reason) && /web-get/.test(r.reason)
       && r.reason.includes(URL) && /web-fetch-data-extraction-toolkit\.md/.test(r.reason) && /BLOCK:/.test(r.log)
-      && /foreground with Bash timeout 600000 and no "\| head"/.test(r.reason);
+      && /foreground with Bash timeout 600000 and no "\| head"/.test(r.reason)
+      && r.reason.includes("--expect '<exact text the page must contain");
     return { ok, detail: `got ${r.decision} reason=${r.reason.slice(0, 120)}` };
   },
   '2f-curl-write-out-code-blocks': (h) => want(run(h, stop(T.curlWriteOut)), 'block'),
@@ -255,6 +256,7 @@ const MUTANTS = [
   { name: 'background handle never detected', find: 'const BG_HANDLE = /moved to the background \\(ID: |Command running in background with ID: /;', replace: 'const BG_HANDLE = /(?!)/;', kills: ['1d-backgrounded-climb-allows-logged-bg'] },
   { name: 'every climb tagged bg', find: "return [{ kind: 'climb', text: cmd, bg: BG_HANDLE.test(text) }];", replace: "return [{ kind: 'climb', text: cmd, bg: true }];", kills: ['1e-foreground-climb-logged-without-bg'] },
   { name: 'reason drops the foreground advice', find: "    + 'in the foreground with Bash timeout 600000 and no \"| head\" (its headed rung takes minutes), '\n", replace: '', kills: ['2-gave-up-blocks-naming-host'] },
+  { name: 'reason invites a description for --expect', find: "--expect '<exact text the page must contain, e.g. GHz>' `", replace: "--expect '<what you need>' `", kills: ['2-gave-up-blocks-naming-host'] },
   { name: 'reason drops the URL', find: "Run ${WEB_GET} '${first.url}' --expect", replace: "Run ${WEB_GET} '<url>' --expect", kills: ['2-gave-up-blocks-naming-host'] },
   { name: 'kill switch removed', find: "  if (process.env.DHX_BLOCKED_FETCH_GATE === '0') return;", replace: '', kills: ['9-kill-switch-allows'] },
 ];
