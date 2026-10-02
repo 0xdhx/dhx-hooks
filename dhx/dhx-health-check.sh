@@ -1,5 +1,5 @@
 #!/bin/bash
-# Patterns: HP-009, HP-016
+# Patterns: HP-009, HP-016, HP-020
 # DHX Health Check — SessionStart hook
 # Runs fork verification and symlink checks, writes results to cache.
 # Clears this session's drift snapshot so wrapper writes a fresh baseline on resume.
@@ -13,8 +13,9 @@
 # one-fork batched form is refused because it costs the literal `for item in ...` line that
 # probe-gsd-roots-resolve.sh pins against list staleness. SessionStart only — the repo rule
 # "keep hooks fast" is about per-tool-call hooks and does not bind here.
-# No network, no git. One node call: the hooks_wiring manifest parse (scripts/lib/hooks-wiring.sh),
-# ~10ms, because JSON.parse is the only parser here whose accepted language is JSON (2026-09-26).
+# No network, no git. Two node calls, each because JSON.parse is the only parser here whose
+# accepted language is JSON: the hooks_wiring manifest parse (scripts/lib/hooks-wiring.sh, ~10ms,
+# 2026-09-26) and the mod inventory (scripts/lib/mods-scan.js, 10-20ms measured 2026-10-01).
 
 CACHE_DIR="$HOME/.cache/dhx"
 CACHE_FILE="$CACHE_DIR/health.json"
@@ -434,6 +435,35 @@ cat > "$tmp" <<EOF
 EOF
 mv -f "$tmp" "$CACHE_FILE"
 
+# --- Mod inventory (lane-sensitive, 2026-10-01) ---
+# Does any plugin enabled in THIS lane ship a Claude Code mod (a hooks file naming
+# `"modules"`)? A mod runs above every non-managed command hook, dhx's guards included, and
+# can rewrite or answer a tool call before they see it (measured 2026-10-01:
+# reports/2026-10-01-mod-prevention-probe/). INVENTORY, not protection — a loaded mod has
+# $.fs and could rewrite this very cache. The scope, the three places `modules` can sit and
+# the root resolution live in the lib header (scripts/lib/mods-scan.js); this block only
+# turns its JSON into one token. Plain scan every start, no change gate: a gate must read the
+# same files to know they changed (operator steer 2026-10-01, docs/decisions.md row).
+#
+# THIRD lane-sensitive field (after missing_symlinks and plugin_keys): enabledPlugins comes
+# from $config_dir/settings.json, so the reading goes to $LANE_FILE, never $CACHE_FILE.
+#
+# States: ok | found:<names> | unknown:<names>. A missing lib, a missing node, a scanner that
+# times out or prints garbage all land on `unknown:scanner` — never `ok`, the same rule the
+# hooks_wiring block above follows for LIB_MISSING. found outranks unknown. The value is
+# allowlisted to [A-Za-z0-9_.,:@?-] before it is interpolated into JSON, because plugin
+# names come from a settings file's keys and nothing else bounds them.
+mods_state="unknown:scanner"
+mods_lib="${DHX_MODS_SCAN_LIB:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../scripts/lib/mods-scan.js}"
+if [[ -r "$mods_lib" ]] && command -v node >/dev/null 2>&1; then
+  mods_json=$(timeout 5 node "$mods_lib" "$config_dir" 2>/dev/null)
+  mods_parsed=$(jq -r 'if (.found|length)>0 then "found:" + (.found|join(","))
+                       elif (.unknown|length)>0 then "unknown:" + (.unknown|join(","))
+                       else "ok" end' <<<"$mods_json" 2>/dev/null)
+  mods_parsed=$(tr -cd 'A-Za-z0-9_.,:@?-' <<<"$mods_parsed")
+  [[ -n "$mods_parsed" ]] && mods_state="$mods_parsed"
+fi
+
 # --- Write PER-LANE health sidecar (atomic via temp + mv) ---
 # Empty $LANE_FILE means the config dir failed the allowlist at the head of this
 # script (a sandbox tmpdir, an unexpected root). Writing nothing is deliberate:
@@ -458,7 +488,7 @@ mv -f "$tmp" "$CACHE_FILE"
 if [[ -n "$LANE_FILE" ]]; then
   ltmp="$LANE_FILE.tmp.$$"
   cat > "$ltmp" <<EOF
-{"config_dir":"$config_dir_real","missing_symlinks":$missing,"plugin_keys":"$plugin_keys","checked":$(date +%s)}
+{"config_dir":"$config_dir_real","missing_symlinks":$missing,"plugin_keys":"$plugin_keys","mods":"$mods_state","checked":$(date +%s)}
 EOF
   mv -f "$ltmp" "$LANE_FILE"
 fi

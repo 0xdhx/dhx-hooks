@@ -974,6 +974,30 @@ function readLaneHealth(configDir, home) {
   return readLaneHealthReading(configDir, home).count;
 }
 
+// Mod inventory token (2026-10-01). Producer: dhx-health-check.sh via scripts/lib/mods-scan.js,
+// field `mods` in THIS lane's sidecar: ok | found:<names> | unknown:<names>.
+//   found:a,b,c → `⚠ mods:a,b+1 — review or /plugin disable` (two names, then a count, so a
+//                 worst case stays inside the 76-char content ceiling)
+//   unknown:…   → `⚠ mods:? — a plugin's hooks could not be read` (never silence: an
+//                 unreadable plugin is not a clean one)
+//   ok, or no field → '' . No field means no reading from this lane yet (legacy sidecar, or
+//                 none at all); that case already renders `symlinks:?` from the same file, so
+//                 a second unknown token would only repeat it.
+// A found/unknown value renders even from a STALE sidecar, the same rule the tiers follow:
+// only an `ok` is unvouched by staleness, never a fault.
+function modsToken(state) {
+  if (typeof state !== 'string') return '';
+  if (state.startsWith('found:')) {
+    const names = state.slice('found:'.length).split(',').filter(Boolean);
+    const shown = names.slice(0, 2).join(',') + (names.length > 2 ? `+${names.length - 2}` : '');
+    return `\x1b[31m⚠ mods:${shown || '?'} — review or /plugin disable\x1b[0m`;
+  }
+  if (state.startsWith('unknown')) {
+    return '\x1b[31m⚠ mods:? — a plugin\'s hooks could not be read\x1b[0m';
+  }
+  return '';
+}
+
 // The same read, also returning the sidecar's `checked` stamp (epoch seconds, or
 // undefined) so readHealthCache can judge its staleness from the ONE observation
 // that produced the count — never a second read of a file that can be rewritten
@@ -993,7 +1017,11 @@ function readLaneHealthReading(configDir, home) {
     const lane = JSON.parse(fs.readFileSync(laneFile, 'utf8'));
     if (!lane || lane.config_dir !== real) return none;
     if (!Number.isInteger(lane.missing_symlinks) || lane.missing_symlinks < 0) return none;
-    return { count: lane.missing_symlinks, checked: lane.checked };
+    return {
+      count: lane.missing_symlinks,
+      checked: lane.checked,
+      mods: typeof lane.mods === 'string' ? lane.mods : undefined,
+    };
   } catch {
     return none;
   }
@@ -1287,9 +1315,13 @@ function readHealthCache(sessionId) {
       const front = critical.length
         ? `\x1b[38;5;208m⚠ ${critical.join(' ')} — /dhx:sym repair\x1b[0m`
         : '';
-      const tail = advisory.length
+      const advisoryTail = advisory.length
         ? `\x1b[31m⚠ ${advisory.join(' ')} — /dhx:sym repair\x1b[0m`
         : '';
+      // Mod inventory (2026-10-01): its own token, deliberately OUTSIDE the tier machinery,
+      // because every tier token above shares `— /dhx:sym repair` and that cannot remove a mod.
+      // Appended to `tail` so the caller's { front, tail } contract is unchanged.
+      const tail = [advisoryTail, modsToken(laneReading.mods)].filter(Boolean).join(' ');
       resolve({ front, tail });
     });
   });
@@ -4240,6 +4272,8 @@ function getGitInfo(cwd) {
 }
 
 module.exports = {
+  // Mod inventory token (2026-10-01) — exported so probe-health-mods.js pins the render.
+  modsToken,
   // ccburn segment — stdin-rendered (2026-05-29). buildCcburnFromStdin is the
   // render entry; ccburnPace + ccburnResetSecs are exported so the probe can pin
   // the pace classification + resets_at normalization deterministically.

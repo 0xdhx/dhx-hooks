@@ -273,6 +273,13 @@ _dhx_child() {
 # Dispatch to canonical scripts. Hand each its own stdin copy.
 # Run each even if one fails — they are independent (_dhx_child always returns 0).
 printf '%s' "$INPUT" | _dhx_child health-check bash /home/dhx/.claude/hooks/dhx-health-check.sh
+# Mod inventory note for the MODEL (2026-10-01). The health check above records the same scan
+# for the status line and stays zero-stdout; this child prints one note into session context
+# ONLY when an enabled plugin ships a mod (or one could not be read), so the model knows its
+# guard results may be pre-empted. Silent when clean. It re-runs the scan (10-20ms) rather
+# than reading the lane sidecar, so the lane-id derivation stays in two places, not three.
+# Scope, locations and states: scripts/lib/mods-scan.js header.
+printf '%s' "$INPUT" | _dhx_child mods-notice node /home/dhx/repos/hooks/scripts/lib/mods-scan.js --notice
 printf '%s' "$INPUT" | _dhx_child dirty-tree bash /home/dhx/.claude/hooks/dhx-dirty-tree.sh
 # Function-level grep address-space cap (successor to the retired PreToolUse:Bash
 # rewriter dhx-grep-vsz-cap.sh — DHX-8b, HP-057): appends a `grep` wrapper to
