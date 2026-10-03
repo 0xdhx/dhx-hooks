@@ -145,9 +145,7 @@ strip_head() {
       env|*/env)         c=$R; skip_opts 'uC' 'unset|chdir' '-S.*|--split-string.*' || return 1 ;;
       nice|*/nice)       c=$R; skip_opts 'n' 'adjustment' || return 1 ;;
       nohup|*/nohup)     c=$R ;;
-      command)           c=$R
-                         case "$c" in -v*|-V*) return 1 ;; esac
-                         skip_opts '' '' || return 1 ;;
+      command)           c=$R; skip_opts '' '' '-[^-]*[vV].*' || return 1 ;;   # any -v/-V (also -p -v, -pv) is a lookup
       stdbuf|*/stdbuf)   c=$R; skip_opts 'ioe' 'input|output|error' || return 1 ;;
       poetry)            peel_sub run || return 1 ;;
       uv)                [[ $R =~ ^run([[:space:]]|$) ]] || break

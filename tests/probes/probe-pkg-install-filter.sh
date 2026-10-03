@@ -193,7 +193,8 @@ echo "=== classifier: wrappers stop the peel where they must ==="
 # in the matcher set.
 for c in "sudo pytest" "timeout 600 pytest" "nice -n 10 python -m pytest" "env pytest" \
          "time pytest tests/" "uv run pytest" "poetry run pytest" \
-         "command -v pip install six" "env -S 'pip install six'" "xargs pip install" \
+         "command -v pip install six" "command -p -v pip install" "command -pv pip install" \
+         "command -V pip install six" "env -S 'pip install six'" "xargs pip install" \
          "timeout pip install six" "poetry install" "sudo echo pip install six"; do
   [ "$(out_of "$c")" = "NOOP" ]; ck $? "peel stops: $c"
 done
