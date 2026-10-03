@@ -177,9 +177,10 @@ SELF_JOB_DIR="${CLAUDE_JOB_DIR:-}"; SELF_JOB_DIR="${SELF_JOB_DIR%/}"
 # Candidates: start_epoch <TAB> label <TAB> uuid <TAB> transcript <TAB> last_active_epoch (or empty)
 # last_active is READ from the primary record — the transcript's newest timestamped row, else the
 # job's .updatedAt — never the transcript's mtime (untimestamped metadata appends move it; see ROW
-# SOURCES 2) and never `NOW - age`: the helper's age column is `helper_now - mtime`, so subtracting
-# it from this hook's NOW couples two clocks that differ by the helper's runtime (HP-068; probe
-# section I3). A job's last activity is read once, for the PRIMARY only (below the dup rule).
+# SOURCES 2) and never `NOW - age`: the helper's age column is `helper_now − <its last-activity
+# read>`, so subtracting it from this hook's NOW couples two clocks that differ by the helper's
+# runtime (HP-068; probe section I3). A job's last activity is read once, for the PRIMARY only
+# (below the dup rule).
 CANDS=()
 SEEN_TX=()
 
