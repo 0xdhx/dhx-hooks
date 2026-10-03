@@ -167,6 +167,11 @@ if [ "$SYNTHETIC" -eq 0 ] && [ -f "$MARKER" ]; then
   # guessable — a directory planted there made the rename fail, the cleanup was
   # skipped, and the unexpired marker granted a SECOND pass (close review round 2,
   # 2026-10-03). If the claim cannot be made at all, remove the marker directly.
+  # Residual, operator-accepted 2026-10-03 (close review round 3): a cache dir
+  # that stops being WRITABLE between the block and the resend cannot be
+  # cleaned — nothing can be unlinked there. The resend still passes; marker and
+  # stage stay until the marker's 600 s expiry (inside the block's 900 s
+  # cooldown, which already passes every prompt) and the 24 h orphan sweep.
   CLAIM_DIR=$(mktemp -d "$CACHE_DIR/.cold-return-claim-$SID.XXXXXX" 2>/dev/null) || CLAIM_DIR=""
   if [ -n "$CLAIM_DIR" ] && mv -fT "$MARKER" "$CLAIM_DIR/marker" 2>/dev/null; then
     rm -f "$CLAIM_DIR/marker" 2>/dev/null
