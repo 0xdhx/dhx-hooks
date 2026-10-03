@@ -5,6 +5,6 @@
   "marketplace_json": "sha256:d012b15746ab6560279df94499c99865f64bb9f11a42d2398f0a8cfab6d97b7f",
   "plugins": {
     "compactptr@dhx-mods": "sha256:209adfe80dd523bf4a5072044a93015081c8deebf69509b358991cd63cbbb43d",
-    "opsband@dhx-mods": "sha256:ae550456dd849a725b8b109cdc5834de9e68682a30bdf19261d9d61ed31142b6"
+    "opsband@dhx-mods": "sha256:10db6b894aad160ed84ce65774f5efcabe3cfa75e2997e54caaf4ed2d0d15460"
   }
 }
