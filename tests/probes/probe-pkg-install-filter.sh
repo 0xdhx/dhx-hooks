@@ -167,6 +167,18 @@ for c in "/usr/bin/time -po /dev/null pip install six" "/usr/bin/time -ao /tmp/t
          "env -iu PYTHONPATH pip install six"; do
   fires "$c"; ck $? "clustered option takes its value: $c"
 done
+# A value is one SHELL word: quotes and backslash escapes keep its spaces inside
+# it (round 2 of the same close: `time -pf "%e seconds"` consumed only `"%e`).
+# Long options may be abbreviated to any unambiguous prefix, as getopt_long
+# accepts (`--form` is `--format`).
+for c in '/usr/bin/time -pf "%e seconds" pip install six' "/usr/bin/time -f '%e s' npm install" \
+         '/usr/bin/time -f %e\ s pip install six' '/usr/bin/time --format="%e s" pip install six' \
+         '/usr/bin/time -o "/tmp/my log" pip install six' 'FOO="a b" pip install six' \
+         'sudo -u "root" pip install six' "sudo --prompt 'pw for %u: ' pip install six" \
+         '/usr/bin/time --form "%e s" pip install six' "timeout --sig KILL 60 pip install six" \
+         "stdbuf --out L pip install six" "nice --adj 5 npm install"; do
+  fires "$c"; ck $? "quoted value / abbreviated long option: $c"
+done
 
 echo "=== classifier: no-op cases (emit {}) ==="
 for c in "ls -la" "npm test" "npm run build" "npm run install" "pip download six" \
@@ -222,6 +234,15 @@ for c in "sudo -l pip install six" "sudo -ll pip install six" "sudo -V pip insta
          "/usr/bin/time -V pip install six" "/usr/bin/time --version pip install six" \
          "uv run -V pip install six" "uv run --version pip install six" "env -iS 'pip install six'"; do
   [ "$(out_of "$c")" = "NOOP" ]; ck $? "lookup mode is not an install: $c"
+done
+# GNU long options abbreviate: `env --ver` IS `env --version` and exits 0 without
+# running the command (round 2 of the same close found these summarized as PASS).
+for c in "env --ver pip install six" "nice --ver npm install" "stdbuf --ver pip install six" \
+         "nohup --ver npm install" "/usr/bin/time --vers pip install six" "timeout --vers pip install six" \
+         "sudo --li pip install six" "sudo --vers pip install six" "sudo --val pip install six" \
+         "sudo --ed pip install six" "env --split-str 'pip install six'" \
+         '/usr/bin/time -f "%e pip install six' 'sudo -u root\'; do
+  [ "$(out_of "$c")" = "NOOP" ]; ck $? "abbreviated lookup / unterminated quote is not an install: $c"
 done
 
 # ============================ (3) OUTPUT CONTRACT ===========================

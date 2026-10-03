@@ -96,35 +96,66 @@ esac
 # Deliberately NOT stripped: `xargs` (the install is built from stdin, so its
 # output shape is not the summarizer's), LOOKUP modes that exit 0 without running
 # the command (`command -v/-V`, `sudo -l/-ll/-V/-v/-K`, `sudo -e` (sudoedit), any
-# wrapper's `--version`, `time -V`, `uv run -V`), `env -S` (re-splits a string),
+# wrapper's `--version` or an abbreviation of it, `time -V`, `uv run -V`),
+# `env -S` / `--split-string` (re-splits a string),
 # and wrapper options outside the grammar below (the peel stops, the hook emits
 # {}: a lost optimization, never a wrong one).
 
 W=""; R=""
-peel() { # split $c into first word W and the rest R (left-trimmed)
-  [[ $c =~ ^([^[:space:]]+)[[:space:]]*(.*)$ ]] || return 1
-  W=${BASH_REMATCH[1]}; R=${BASH_REMATCH[2]}
+peel() { # split $c into its first shell WORD W (raw, quotes kept) and the rest R (left-trimmed)
+  # Quote-aware: '...' is literal, "..." honours backslash escapes, and an unquoted
+  # backslash escapes the next character, so `-f "%e seconds"` is two words, not
+  # three. An unterminated quote or a trailing backslash is not a word: fail.
+  local s="${c#"${c%%[![:space:]]*}"}" i=0 n q="" ch
+  n=${#s}; [ "$n" -gt 0 ] || return 1
+  while [ "$i" -lt "$n" ]; do
+    ch=${s:i:1}
+    if [ -n "$q" ]; then
+      if [ "$ch" = "$q" ]; then q=""
+      elif [ "$q" = '"' ] && [ "$ch" = '\' ]; then i=$((i + 1)); fi
+    else
+      case "$ch" in
+        [[:space:]]) break ;;
+        "'"|'"') q=$ch ;;
+        '\') i=$((i + 1)) ;;
+      esac
+    fi
+    i=$((i + 1))
+  done
+  [ -z "$q" ] && [ "$i" -le "$n" ] || return 1
+  W=${s:0:i}; R=${s:i}; R="${R#"${R%%[![:space:]]*}"}"
 }
 
-# skip_opts <short letters taking a value> <long-name regex taking a value>
-#           [reject word regex] [reject short letters]
-# Peels option words off $c until a non-option word. `--` ends options. An
-# option WORD matching the reject regex, or a short option LETTER in the reject
-# set (lookup modes: `sudo -l`, `command -v`), makes the command unclassifiable.
+# lmatch <given long name> <a|b|c> — true when the given name is one of the
+# names or an abbreviation of one: GNU getopt_long accepts any unambiguous prefix
+# (`--ver` is `--version`, `--form` is `--format`).
+lmatch() {
+  local g="$1" n IFS='|'
+  [ -n "$g" ] && [ -n "$2" ] || return 1
+  for n in $2; do [[ $n == "$g"* ]] && return 0; done
+  return 1
+}
+
+# skip_opts <short letters taking a value> <long names taking a value, a|b>
+#           [rejected long names, a|b] [rejected short letters]
+# Peels option words off $c until a non-option word. `--` ends options. A long
+# option that names or abbreviates a rejected name, or a short option LETTER in
+# the reject set (lookup modes: `sudo -l`, `--version`, `command -v`), makes the
+# command unclassifiable; a long option that names or abbreviates a value-taking
+# name takes the next word unless it carries `=value`.
 # A short-option cluster is read the way getopt reads it, letter by letter: the
 # first letter that takes a value takes the rest of the word as that value
 # (`stdbuf -oL`, `sudo -uroot`), or the NEXT word when it ends the cluster
 # (`sudo -Eu root`, `/usr/bin/time -po FILE`).
 skip_opts() {
-  local short="$1" long="$2" reject="${3:-}" rejl="${4:-}" rest ch
+  local short="$1" long="$2" rejlong="${3:-}" rejl="${4:-}" rest ch g
   while peel; do
-    if [ -n "$reject" ] && [[ $W =~ ^($reject)$ ]]; then return 1; fi
     case "$W" in
       --) c=$R; return 0 ;;
-      --*=*) c=$R ;;
       --*)
-        c=$R
-        if [ -n "$long" ] && [[ ${W#--} =~ ^($long)$ ]]; then peel || return 1; c=$R; fi ;;
+        c=$R; g=${W#--}; g=${g%%=*}
+        lmatch "$g" "$rejlong" && return 1
+        if [[ $W != *=* ]] && lmatch "$g" "$long"; then peel || return 1; c=$R; fi ;;
       -[0-9]*) c=$R ;;                       # nice -10
       -?*)
         c=$R; rest=${W#-}
@@ -151,22 +182,22 @@ strip_head() {
       *=*)               [[ $W =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || break
                          c=$R ;;
       sudo|*/sudo)       c=$R; skip_opts 'ugCDprtTUh' 'user|group|close-from|chdir|prompt|role|type|other-user|command-timeout|host' \
-                           '--(list|version|validate|remove-timestamp|reset-timestamp|edit)' 'lVvKe' || return 1 ;;
-      timeout|*/timeout) c=$R; skip_opts 'ks' 'kill-after|signal' '--version' || return 1
+                           'list|version|validate|remove-timestamp|reset-timestamp|edit' 'lVvKe' || return 1 ;;
+      timeout|*/timeout) c=$R; skip_opts 'ks' 'kill-after|signal' 'version' || return 1
                          peel || return 1
                          [[ $W =~ ^[0-9]+(\.[0-9]+)?[smhd]?$ ]] || return 1
                          c=$R ;;
-      time|*/time)       c=$R; skip_opts 'of' 'output|format' '--version' 'V' || return 1 ;;
-      env|*/env)         c=$R; skip_opts 'uC' 'unset|chdir' '--split-string.*|--version' 'S' || return 1 ;;
-      nice|*/nice)       c=$R; skip_opts 'n' 'adjustment' '--version' || return 1 ;;
-      nohup|*/nohup)     c=$R; skip_opts '' '' '--version' || return 1 ;;
+      time|*/time)       c=$R; skip_opts 'of' 'output|format' 'version' 'V' || return 1 ;;
+      env|*/env)         c=$R; skip_opts 'uC' 'unset|chdir' 'split-string|version' 'S' || return 1 ;;
+      nice|*/nice)       c=$R; skip_opts 'n' 'adjustment' 'version' || return 1 ;;
+      nohup|*/nohup)     c=$R; skip_opts '' '' 'version' || return 1 ;;
       command)           c=$R; skip_opts '' '' '' 'vV' || return 1 ;;   # any -v/-V (also -p -v, -pv) is a lookup
-      stdbuf|*/stdbuf)   c=$R; skip_opts 'ioe' 'input|output|error' '--version' || return 1 ;;
+      stdbuf|*/stdbuf)   c=$R; skip_opts 'ioe' 'input|output|error' 'version' || return 1 ;;
       poetry)            peel_sub run || return 1 ;;
       uv)                [[ $R =~ ^run([[:space:]]|$) ]] || break
                          c=$R; peel; c=$R
                          skip_opts 'pw' 'with|with-editable|with-requirements|python|project|directory|package|extra|group|only-group|no-group|env-file|index|index-url|extra-index-url|find-links' \
-                           '--version' 'V' || return 1 ;;
+                           'version' 'V' || return 1 ;;
       *) break ;;
     esac
   done
