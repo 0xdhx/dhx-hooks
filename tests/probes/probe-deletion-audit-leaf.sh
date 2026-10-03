@@ -1,31 +1,31 @@
 #!/usr/bin/env bash
 # probe-deletion-audit-leaf.sh
 #
-# Regression probe for the binding deletion audit, ported to this repo 2026-09-14:
+# Regression probe for the REPORT-ONLY deletion audit, ported to this repo 2026-09-14 and
+# converted 2026-10-03:
 #   scripts/hooks/pre-commit                          (run-parts dispatcher)
 #   scripts/hooks/pre-commit.d/30-deletion-audit.sh   (the leaf under test)
 #
-# Invariant: the first `git commit` of any deletion-carrying candidate is REFUSED with the
-# raw -U0 patch on stderr plus a column-0 `DHX-DELETION-AUDIT-FIRST-SIGHT parent=<sha>`
-# sentinel; the byte-identical rerun proceeds with no input; a changed candidate is
-# surfaced again; a truncated patch withholds the sentinel (so no scripted retry) AND the
-# token (so no rerun passes until one prints the whole set); addition-only candidates never fire.
-# Every arm is MUTATION-CONTROLLED where a false green is possible: case 10 breaks the
-# deletion oracle, case 13g breaks the sentinel emission, and both must make the probe RED.
+# Invariant: every commit LANDS on its first attempt; a deletion-carrying candidate prints a
+# one-line summary and the raw -U0 deletion set to stderr; no pass token and no first-sight
+# sentinel exist; a capped surface's footer names refs that still work after the commit
+# lands; addition-only candidates print nothing. Cases 10 and 11 are MUTATION CONTROLS: a
+# broken oracle (no surface) and a refusing leaf (rc 1) must each make this probe RED.
+# Body mirrors ~/repos/skills/tests/probe-pre-commit-deletion-audit.sh cases 1-14; its case 15
+# (the git-safe consumer) is skills-owned and stays there.
 #
-# Backs: docs/decisions.md 2026-09-14 row "binding deletion audit ported to the hooks
-#        pre-commit chain". Contract it honours (skills-repo rulings, absolute paths):
+# Backs: docs/decisions.md 2026-09-14 port row and its 2026-10-03 report-only row. Contract
+# (skills-repo rulings): ~/repos/skills DEC-2026-10-03-deletion-audit-report-only-conversion;
 #        ~/repos/skills/docs/decisions/2026-09-07-pre-commit-deletion-audit-binds-at-the-candidate.md
 #        ~/repos/skills/docs/decisions/2026-09-06-u0-patch-is-the-deletion-authority.md
-#        ~/repos/skills/docs/decisions/2026-09-12-deletion-audit-first-sight-sentinel-bounded-retry.md
 #
-# WHY THIS PROBE EXISTS. The leaf is the ONLY runtime enforcement of the deletion-naming
-# floor in this repo. Check 4 in ~/repos/skills/dhx-shared/verification/hooks/modify.md
-# asserts that PROSE EXISTS in dhx/hooks/SKILL.md — it cannot observe whether a commit was
-# audited. If this probe goes green while the leaf is broken, nothing else in the corpus reds.
+# WHY THIS PROBE EXISTS. The leaf is the ONLY runtime surface of the deletion-naming floor in
+# this repo. Check 4 in ~/repos/skills/dhx-shared/verification/hooks/modify.md asserts that
+# PROSE EXISTS in dhx/hooks/SKILL.md — it cannot observe whether a commit's deletion set was
+# shown. If this probe goes green while the leaf is broken, nothing else in the corpus reds.
 #
 # Strategy: throwaway `git init` repo under mktemp; copy ONLY the dispatcher + this leaf
-# (a whole-chain copy would let 05-/10-/11-/20-'s verdicts decide these exit codes); wire
+# (a whole-chain copy would let 05-/10-/11-/20-/25-'s verdicts decide these exit codes); wire
 # .git/hooks/pre-commit at the copied dispatcher; drive real `git commit`s.
 #
 # How to run: bash tests/probes/probe-deletion-audit-leaf.sh
@@ -44,10 +44,9 @@ REPO_ROOT=$(cd "$PROBE_DIR/../.." && pwd)
 # a hook context does not point the fixture's git at the outer commit's temp index.
 unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
 
-# scripts/run-probes.sh exports DHX_DELETION_AUDIT=off so that a fixture which installs the
-# whole chain is never audited. THIS probe must watch the leaf fire, so it opts back in.
-# Without this line every refusal assertion below silently inverts and the probe greens
-# on a leaf that never ran.
+# scripts/run-probes.sh exports DHX_DELETION_AUDIT=off so fixtures stay quiet. THIS probe must
+# watch the leaf fire, so it opts back in. Without this line every surface assertion below
+# inverts and the probe greens on a leaf that never ran.
 unset DHX_DELETION_AUDIT
 
 PASS=0
@@ -62,11 +61,11 @@ done
 if [ -x "$REPO_ROOT/$LEAF" ]; then ok "leaf is executable (the dispatcher skips a non-exec leaf)"
 else bad "leaf is not executable — the dispatcher would skip it"; fi
 
-# AC-4 of the port brief: the fixture exemption for THIS repo's probe runner.
+# The fixture opt-out for THIS repo's probe runner.
 if grep -qE '^export DHX_DELETION_AUDIT=off' "$REPO_ROOT/scripts/run-probes.sh"; then
-  ok "run-probes.sh exports DHX_DELETION_AUDIT=off (whole-chain fixtures stay exempt)"
+  ok "run-probes.sh exports DHX_DELETION_AUDIT=off (whole-chain fixtures stay quiet)"
 else
-  bad "run-probes.sh does not export DHX_DELETION_AUDIT=off — a whole-chain fixture would red the suite"
+  bad "run-probes.sh does not export DHX_DELETION_AUDIT=off — whole-chain fixtures would print surfaces"
 fi
 
 FIXTURE=$(mktemp -d) || { echo "FATAL: mktemp failed" >&2; exit 99; }
@@ -83,103 +82,116 @@ cp "$REPO_ROOT/$LEAF"                    "$FIXTURE/scripts/hooks/pre-commit.d/"
 chmod +x "$FIXTURE/scripts/hooks/pre-commit" "$FIXTURE/scripts/hooks/pre-commit.d/"*
 ln -sf "$FIXTURE/scripts/hooks/pre-commit" "$FIXTURE/.git/hooks/pre-commit"
 
+check() { # check <expected-rc> <actual-rc> <label>
+  if [ "$1" = "$2" ]; then ok "$3"; else bad "$3 (expected rc=$1, got rc=$2)"; fi
+}
+check_has()   { if grep -qF -- "$2" "$1"; then ok "$3"; else bad "$3 (missing: $2)"; fi; }
+check_lacks() { if grep -qF -- "$2" "$1"; then bad "$3 (unexpectedly present: $2)"; else ok "$3"; fi; }
+
+# The surface's first line. Every deletion-carrying commit prints it; nothing else does.
+SURFACE='deletion audit (report-only, the commit proceeds)'
+SENT_RE='^DHX-DELETION-AUDIT-FIRST-SIGHT '
 ERR="$FIXTURE/.probe-stderr"
 COMMIT_RC=0
-commit_run() { # commit_run <msg> [pathspec...]   (no errexit here — rc is captured, never trapped)
+LANDED=0
+commit_run() { # commit_run <msg> [pathspec...] — sets COMMIT_RC and LANDED (1 if HEAD moved)
   local msg="$1"; shift
+  local before; before=$(git -C "$FIXTURE" rev-parse -q --verify HEAD 2>/dev/null || true)
   if [ "$#" -gt 0 ]; then
     git -C "$FIXTURE" commit -q -m "$msg" -- "$@" >/dev/null 2>"$ERR"
   else
     git -C "$FIXTURE" commit -q -m "$msg" >/dev/null 2>"$ERR"
   fi
   COMMIT_RC=$?
+  local after; after=$(git -C "$FIXTURE" rev-parse -q --verify HEAD 2>/dev/null || true)
+  if [ -n "$after" ] && [ "$after" != "$before" ]; then LANDED=1; else LANDED=0; fi
 }
-check() { # check <expected-rc> <actual-rc> <label>
-  if [ "$1" = "$2" ]; then ok "$3"; else bad "$3 (expected rc=$1, got rc=$2)"; fi
+lands_first_time() { # lands_first_time <label> — rc 0 AND HEAD moved on this ONE attempt
+  check 0 "$COMMIT_RC" "$1: lands on the FIRST attempt (rc 0)"
+  check 1 "$LANDED"    "$1: ...and HEAD actually moved"
 }
-check_has()   { if grep -qF -- "$2" "$1"; then ok "$3"; else bad "$3 (missing: $2)"; fi; }
-check_lacks() { if grep -qF -- "$2" "$1"; then bad "$3 (unexpectedly present: $2)"; else ok "$3"; fi; }
-# Column-0 anchored sentinel count on a file. `grep -c` exits 1 on zero matches; that is a
-# count, not an error, so the rc is deliberately discarded.
-SENT='DHX-DELETION-AUDIT-FIRST-SIGHT '
-SENT_RE='^DHX-DELETION-AUDIT-FIRST-SIGHT '
-sent_count()   { grep -c -- "$SENT_RE" "$1" 2>/dev/null || true; }
-unanch_count() { grep -c -- 'DHX-DELETION-AUDIT-FIRST-SIGHT' "$1" 2>/dev/null || true; }
 
 # --- Case 1: seed. An initial commit has no HEAD; the leaf must not fire. -----------
 printf 'alpha\nbeta\ngamma\n' > "$FIXTURE/a.txt"
 git -C "$FIXTURE" add a.txt
 commit_run 'seed'
-check 0 "$COMMIT_RC" "case 1: initial commit (no HEAD) is not audited"
+lands_first_time "case 1: initial commit (no HEAD)"
+check_lacks "$ERR" "$SURFACE" "case 1: ...and is not audited"
 
 # --- Case 2: an addition-only candidate deletes nothing and passes silently ---------
 printf 'one\ntwo\n' > "$FIXTURE/b.txt"
 git -C "$FIXTURE" add b.txt
 commit_run 'add b'
-check 0 "$COMMIT_RC" "case 2: deletion-free candidate passes"
-check_lacks "$ERR" "FIRST SIGHT" "case 2: ...and emits no audit surface"
+lands_first_time "case 2: deletion-free candidate"
+check_lacks "$ERR" "$SURFACE" "case 2: ...and emits no audit surface"
 
-# --- Case 3: a deletion is surfaced and the FIRST attempt is refused ----------------
+# --- Case 3: a deletion LANDS and its deletion set is on stderr ---------------------
 printf 'alpha\ngamma\n' > "$FIXTURE/a.txt"          # 'beta' removed
 git -C "$FIXTURE" add a.txt
+_git4_before=$(ls -A "$FIXTURE/.git")
 commit_run 'delete beta'
-check 1 "$COMMIT_RC" "case 3: first sight of a deletion-carrying candidate is refused"
-check_has "$ERR" "FIRST SIGHT"        "case 3: the surface is emitted"
-check_has "$ERR" "-beta"              "case 3: the removed line appears in the raw -U0 patch"
-check_has "$ERR" "text deletions 1"   "case 3: the deletion count is reported"
-check_has "$ERR" "blocked by 30-deletion-audit.sh" "case 3: the dispatcher attributes the block to this leaf"
+_git4_after=$(ls -A "$FIXTURE/.git")
+lands_first_time "case 3: a deletion-carrying candidate"
+check_has "$ERR" "$SURFACE"                    "case 3: the report-only surface is emitted"
+check_has "$ERR" "1 deleted line(s) across 1 file(s)" "case 3: the summary line counts the deletion"
+check_has "$ERR" "-beta"                       "case 3: the removed line appears in the raw -U0 patch"
+check_has "$ERR" "-- scope: every path in the candidate --" "case 3: the per-file stat section is on the surface"
+check_has "$ERR" "a.txt | 1 -"                 "case 3: ...and names the file with its deletion count"
+# The summary LEADS: a landed commit's output is skimmed, and the first line is what a skim reads.
+_first3=$(grep -m1 . "$ERR" || true)
+if grep -qF -- "$SURFACE" <<<"$_first3"; then ok "case 3: the summary line is the FIRST non-empty line"
+else bad "case 3: the first non-empty stderr line is not the summary ($_first3)"; fi
 
-# --- Case 4: the UNCHANGED rerun proceeds with no input (NOT a confirm gate) --------
-commit_run 'delete beta'
-check 0 "$COMMIT_RC" "case 4: identical rerun proceeds without input"
+# --- Case 4: no refusal machinery survives — no sentinel, no token directory --------
+_s4=$(grep -c -- "$SENT_RE" "$ERR" || true)
+if [ "${_s4:-0}" = "0" ]; then ok "case 4: no first-sight sentinel is emitted"
+else bad "case 4: a first-sight sentinel was emitted ($_s4)"; fi
+if [ ! -e "$FIXTURE/.git/dhx-deletion-audit" ]; then ok "case 4: no pass-token directory is created"
+else bad "case 4: .git/dhx-deletion-audit exists — the token store came back"; fi
+# Any name: a seeded repo's commit adds no top-level .git entry, so a new one is a store.
+if [ "$_git4_before" = "$_git4_after" ]; then ok "case 4: the commit added no top-level .git entry (no token store under ANY name)"
+else bad "case 4: new .git entries: $(comm -13 <(printf '%s\n' "$_git4_before") <(printf '%s\n' "$_git4_after") | tr '\n' ' ')"; fi
 
-# --- Case 5: a CHANGED candidate is a new (HEAD,tree) pair and is surfaced again ----
+# --- Case 5: every deletion-carrying commit is surfaced, not just the first ----------
 printf 'alpha\n' > "$FIXTURE/a.txt"                 # 'gamma' removed too
 git -C "$FIXTURE" add a.txt
 commit_run 'delete gamma'
-check 1 "$COMMIT_RC" "case 5: a changed candidate is surfaced again"
-check_has "$ERR" "-gamma" "case 5: the new deletion is named"
-commit_run 'delete gamma'
-check 0 "$COMMIT_RC" "case 5: ...and its own rerun proceeds"
+lands_first_time "case 5: a second deletion commit"
+check_has "$ERR" "-gamma" "case 5: ...and its deletion is shown too"
 
 # --- Case 6: the `---` trap. A deleted '---' must survive to the patch --------------
-# `^---` (no space) eats a deleted `---` (rendered `----`); `^--- ` (with space) keeps it
-# but eats a deleted line starting `-- ` (rendered `--- <rest>`). This is why the leaf
-# emits the patch RAW and never hand-rolls a `grep '^-'`.
+# Every filter shape loses a DIFFERENT deletion, silently: `^---` (no space) eats a deleted
+# `---` (rendered `----`), while `^--- ` (with space) keeps that one but eats a deleted line
+# starting `-- ` (rendered `--- <rest>`). This is why the leaf emits the patch RAW.
 printf -- '---\ntitle: x\n---\nbody\n' > "$FIXTURE/c.md"
 git -C "$FIXTURE" add c.md
 commit_run 'seed frontmatter'
-check 0 "$COMMIT_RC" "case 6: the addition-only seed is not audited"
+lands_first_time "case 6: the addition-only seed"
 printf 'title: x\nbody\n' > "$FIXTURE/c.md"          # both --- lines removed
 git -C "$FIXTURE" add c.md
 commit_run 'strip frontmatter'
-check 1 "$COMMIT_RC" "case 6: a deleted '---' fires the audit"
+lands_first_time "case 6: a deleted '---'"
 check_has "$ERR" "----" "case 6: the deleted '---' survives raw into the patch as '----'"
 
 # --- Case 6b: the OTHER collision — a deleted `-- ` line renders as `--- <rest>` -------
-commit_run 'strip frontmatter'                       # clear case 6
 printf -- '-- sql comment\nkeep\n' > "$FIXTURE/e.sql"
 git -C "$FIXTURE" add e.sql
-commit_run 'seed sql'; commit_run 'seed sql'
+commit_run 'seed sql'
 printf 'keep\n' > "$FIXTURE/e.sql"                   # the `-- ` line removed
 git -C "$FIXTURE" add e.sql
 commit_run 'delete sql comment'
-check 1 "$COMMIT_RC" "case 6b: a deleted '-- ' line fires the audit"
-check_has "$ERR" "--- sql comment" "case 6b: it renders as '--- sql comment' — the shape both filter forms eat"
-commit_run 'delete sql comment'
-check 0 "$COMMIT_RC" "case 6b: rerun proceeds"
+lands_first_time "case 6b: a deleted '-- ' line"
+check_has "$ERR" "--- sql comment" \
+  "case 6b: it renders as '--- sql comment' — the shape '^--- ' eats and '^---' also eats"
 
 # --- Case 7: pathspec commit audits the TEMP INDEX candidate, not the whole index ---
-commit_run 'strip frontmatter'                       # clear case 6
 printf 'one\n' > "$FIXTURE/b.txt"                    # 'two' removed  -> pathspec'd
 printf 'zeta\n' > "$FIXTURE/d.txt"                   # unrelated, staged but NOT committed
 git -C "$FIXTURE" add d.txt
 commit_run 'pathspec delete' b.txt
-check 1 "$COMMIT_RC" "case 7: pathspec commit is audited"
+lands_first_time "case 7: a pathspec commit"
 check_has  "$ERR" "-two"  "case 7: the pathspec'd deletion is in the candidate"
 check_lacks "$ERR" "d.txt" "case 7: a path outside the pathspec is NOT in the temp-index candidate"
-commit_run 'pathspec delete' b.txt
-check 0 "$COMMIT_RC" "case 7: rerun proceeds"
 
 # --- Case 8: the fixture opt-out disables the leaf entirely ------------------------
 git -C "$FIXTURE" rm -q --cached d.txt >/dev/null 2>&1 || true
@@ -188,196 +200,109 @@ git -C "$FIXTURE" add a.txt
 DHX_DELETION_AUDIT=off git -C "$FIXTURE" commit -q -m 'opt-out' -- a.txt >/dev/null 2>"$ERR"
 RC=$?
 check 0 "$RC" "case 8: DHX_DELETION_AUDIT=off passes a deletion-carrying candidate"
-check_lacks "$ERR" "FIRST SIGHT" "case 8: ...and emits nothing"
+check_lacks "$ERR" "$SURFACE" "case 8: ...and emits nothing"
 
-# --- Case 9: concurrency. Two DIFFERENT candidates get different tokens ------------
-TOKDIR="$FIXTURE/.git/dhx-deletion-audit"
-BEFORE=$(find "$TOKDIR" -maxdepth 1 -type f 2>/dev/null | wc -l)
-printf 'p\nq\nr\n' > "$FIXTURE/e.txt"; git -C "$FIXTURE" add e.txt
-commit_run 'seed e'; commit_run 'seed e'
-printf 'p\nr\n' > "$FIXTURE/e.txt"; git -C "$FIXTURE" add e.txt
-commit_run 'cand A'
-check 1 "$COMMIT_RC" "case 9: candidate A refused on first sight"
-printf 'p\n' > "$FIXTURE/e.txt"; git -C "$FIXTURE" add e.txt
-commit_run 'cand B'
-check 1 "$COMMIT_RC" "case 9: candidate B (different tree) ALSO refused — A's token did not green-light it"
-AFTER=$(find "$TOKDIR" -maxdepth 1 -type f 2>/dev/null | wc -l)
-if [ "$AFTER" -gt "$BEFORE" ]; then ok "case 9: distinct tokens are written per candidate"
-else bad "case 9: expected distinct token files (before=$BEFORE after=$AFTER)"; fi
-commit_run 'cand B'
-check 0 "$COMMIT_RC" "case 9: candidate B's own rerun proceeds"
-
-# --- Case 10: MUTATION CONTROL on the deletion oracle -------------------------------
+# --- Case 10: MUTATION CONTROL on the deletion oracle ------------------------------
+# Force the gate to see zero deletions and assert the surface goes MISSING for a real
+# deletion — so cases 3/5/6/7's surface assertions are shown able to go red.
 MUT="$FIXTURE/scripts/hooks/pre-commit.d/30-deletion-audit.sh"
 cp "$MUT" "$FIXTURE/.leaf.bak"
 sed -i 's/^TEXT_DELETIONS=0$/TEXT_DELETIONS=0; DHX_MUTANT=1/; s/^if \[ "\$TEXT_DELETIONS" -eq 0 \]/if [ -n "${DHX_MUTANT:-}" ] || [ "$TEXT_DELETIONS" -eq 0 ]/' "$MUT"
-if cmp -s "$MUT" "$FIXTURE/.leaf.bak"; then
-  bad "case 10: mutation control could not locate the oracle gate — the control is DEAD"
-fi
 printf 'alpha-only\nsurvivor\n' > "$FIXTURE/a.txt"
 git -C "$FIXTURE" add a.txt
-commit_run 'mutant seed'; commit_run 'mutant seed'
+commit_run 'mutant seed'
 printf 'alpha-only\n' > "$FIXTURE/a.txt"            # a real deletion
 git -C "$FIXTURE" add a.txt
-commit_run 'mutant: deletion must NOT be caught'
-if [ "$COMMIT_RC" = "0" ]; then
-  ok "case 10: mutation control — a broken oracle lets the deletion through (this probe CAN go red)"
+commit_run 'mutant: deletion must NOT be shown'
+if [ "$COMMIT_RC" = "0" ] && ! grep -qF -- "$SURFACE" "$ERR"; then
+  ok "case 10: mutation control — a broken oracle shows nothing for a real deletion (the surface arms CAN go red)"
 else
-  bad "case 10: mutation control did not take effect; the assertions above may be inert"
+  bad "case 10: mutation control did not take effect (rc=$COMMIT_RC); the surface assertions may be inert"
 fi
 cp "$FIXTURE/.leaf.bak" "$MUT"
 
-# --- Case 13: THE FIRST-SIGHT SENTINEL ------------------------------------------------
-# Consumers pin these bytes: ~/repos/skills/dhx-shared/lib/git-safe.sh git_safe_commit
-# (dhx-commit -C ~/repos/hooks) and the backlog committers' shared retry helper. A reword
-# here must break them loudly — that is what this case is for.
-printf 's1\ns2\ns3\n' > "$FIXTURE/sent.txt"
-git -C "$FIXTURE" add sent.txt
-commit_run 'c13 seed'; commit_run 'c13 seed'
-C13_PARENT=$(git -C "$FIXTURE" rev-parse --verify HEAD)
-printf 's1\n' > "$FIXTURE/sent.txt"            # deletes two lines
-git -C "$FIXTURE" add sent.txt
-commit_run 'c13 first sight' sent.txt
-check 1 "$COMMIT_RC" "case 13a: a deletion-carrying candidate is still refused on first sight"
-N13=$(sent_count "$ERR")
-if [ "$N13" = "1" ]; then ok "case 13a: first-sight refusal emits EXACTLY ONE anchored sentinel line"
-else bad "case 13a: expected 1 anchored sentinel line, got $N13"; fi
-check_has "$ERR" "${SENT}parent=${C13_PARENT}" \
-  "case 13b: the sentinel carries parent=<HEAD at hook time>, the retry's HEAD-unmoved interlock"
-# ORDERING: the sentinel follows the final patch line (NOT "is the last stderr line" — the
-# dispatcher appends `pre-commit: blocked by …` afterwards). Whole match sets captured, then
-# first/last taken by parameter expansion — no early-exit pipe reader (HP-028).
-_sl=$(grep -n -- "$SENT_RE" "$ERR" || true); _sl="${_sl%%$'\n'*}"; SENT_LN="${_sl%%:*}"
-_dl=$(grep -n '^-' "$ERR" || true); _dl="${_dl##*$'\n'}"; LASTDEL_LN="${_dl%%:*}"
-if [ -n "$SENT_LN" ] && [ -n "$LASTDEL_LN" ] && [ "$SENT_LN" -gt "$LASTDEL_LN" ]; then
-  ok "case 13c: the sentinel follows the last patch line (line $SENT_LN > $LASTDEL_LN), so its presence implies the full surface"
+# --- Case 11: MUTATION CONTROL on report-only itself -------------------------------
+# A leaf that refuses again (its final `exit 0` turned into `exit 1`) must turn the
+# lands-first-time arms RED: the regression this conversion exists to prevent.
+sed -i 's/^exit 0$/exit 1/' "$MUT"
+_n11=$(grep -c '^exit 1$' "$MUT" || true)
+printf 'm1\nm2\n' > "$FIXTURE/mut11.txt"; git -C "$FIXTURE" add mut11.txt
+DHX_DELETION_AUDIT=off commit_run 'mut11 seed'
+printf 'm1\n' > "$FIXTURE/mut11.txt"; git -C "$FIXTURE" add mut11.txt
+commit_run 'mut11 refuse'
+if [ "${_n11:-0}" -ge 1 ] && [ "$COMMIT_RC" = "1" ] && [ "$LANDED" = "0" ]; then
+  ok "case 11: mutation control — a refusing leaf blocks the commit, so the rc-0 arms CAN go red"
 else
-  bad "case 13c: sentinel line '$SENT_LN' does not follow the last patch '-' line '$LASTDEL_LN' (truncation would fail OPEN)"
+  bad "case 11: mutation control did not bite (edits=$_n11 rc=$COMMIT_RC landed=$LANDED)"
 fi
-commit_run 'c13 first sight' sent.txt
-check 0 "$COMMIT_RC" "case 13d: the unchanged rerun still proceeds"
-N13D=$(sent_count "$ERR")
-if [ "$N13D" = "0" ]; then ok "case 13d: the PASSING second sight emits no sentinel"
-else bad "case 13d: sentinel leaked onto the passed path ($N13D line(s))"; fi
-printf 's1\ns9\n' > "$FIXTURE/sent.txt"
-git -C "$FIXTURE" add sent.txt
-commit_run 'c13 addition only' sent.txt
-check 0 "$COMMIT_RC" "case 13e: an addition-only candidate still passes silently"
-N13E=$(sent_count "$ERR")
-if [ "$N13E" = "0" ]; then ok "case 13e: an addition-only candidate emits no sentinel"
-else bad "case 13e: sentinel emitted on a deletion-free candidate ($N13E line(s))"; fi
+cp "$FIXTURE/.leaf.bak" "$MUT"
+git -C "$FIXTURE" reset -q --mixed >/dev/null 2>&1 || true
+git -C "$FIXTURE" checkout -q -- mut11.txt 2>/dev/null || true
 
-# (f) FORGERY CONTROL — column-0 anchoring is load-bearing. A commit that DELETES a line
-# quoting the sentinel renders it `-DHX-DELETION-AUDIT-FIRST-SIGHT …` inside the patch.
-printf '%sparent=deadbeef\nkeep\n' "$SENT" > "$FIXTURE/quotes.txt"
-git -C "$FIXTURE" add quotes.txt
-commit_run 'c13 forgery seed'; commit_run 'c13 forgery seed'
-printf 'keep\n' > "$FIXTURE/quotes.txt"
-git -C "$FIXTURE" add quotes.txt
-commit_run 'c13 forgery' quotes.txt
-N13F_ANCH=$(sent_count "$ERR")
-N13F_UNANCH=$(unanch_count "$ERR")
-if [ "$N13F_ANCH" = "1" ] && [ "$N13F_UNANCH" -gt 1 ]; then
-  ok "case 13f: a deleted line quoting the sentinel is visible UNANCHORED ($N13F_UNANCH) but the anchored match stays 1 — the anchor is load-bearing"
-else
-  bad "case 13f: anchored=$N13F_ANCH unanchored=$N13F_UNANCH — expected anchored=1 and unanchored>1"
-fi
-check_has "$ERR" "-${SENT}parent=deadbeef" "case 13f: the quoting line reaches the patch with git's own '-' prefix"
-commit_run 'c13 forgery' quotes.txt   # clear
-
-# (g) MUTATION CONTROL ON THE SENTINEL ITSELF — case 10 would pass vacuously here.
-MUT13="$FIXTURE/.mut13-leaf.sh"
-cp "$REPO_ROOT/$LEAF" "$MUT13"
-if python3 - "$MUT13" <<'MUTPY'
-import sys
-p=sys.argv[1]; s=open(p).read()
-needle="printf 'DHX-DELETION-AUDIT-FIRST-SIGHT parent=%s\\n'"
-n=s.count(needle)
-if n!=1: sys.exit(1)
-open(p,'w').write(s.replace(needle,"printf 'MUTATED-NO-SENTINEL parent=%s\\n'",1))
-MUTPY
-then
-  printf 'm1\nm2\nm3\n' > "$FIXTURE/mut13.txt"
-  git -C "$FIXTURE" add mut13.txt
-  commit_run 'c13 mut seed'; commit_run 'c13 mut seed'
-  printf 'm1\n' > "$FIXTURE/mut13.txt"
-  git -C "$FIXTURE" add mut13.txt
-  MUTERR="$FIXTURE/.mut13-stderr"
-  ( cd "$FIXTURE" && bash "$MUT13" >/dev/null 2>"$MUTERR" )
-  MUT13_RC=$?
-  N13G=$(sent_count "$MUTERR")
-  if [ "$MUT13_RC" = "1" ] && [ "$N13G" = "0" ]; then
-    ok "case 13g: mutation control — a reworded sentinel still refuses (rc 1) but emits NO anchored match, so 13a-13f can go RED"
-  else
-    bad "case 13g: mutation control did not bite (rc=$MUT13_RC, anchored=$N13G) — the sentinel arms may be false-green"
-  fi
-  commit_run 'c13 mut'; commit_run 'c13 mut'   # clear through the REAL leaf
-else
-  bad "case 13g: mutation control could not locate the sentinel emission exactly once — the control is DEAD"
-fi
-
-# (h) TRUNCATION SUPPRESSES THE SENTINEL **and the token** (2026-10-03). skills 0286ebf8a landed an
-# EMPTIED 7,986-line file because the caller reran an identical truncated candidate 4 s after "must
-# NOT retry unattended" and the token passed it. A truncated candidate stays refused until a rerun
-# with the cap RAISED prints it whole; the rerun after that passes. Do not "restore" the token.
+# --- Case 13: TRUNCATION — capped surface, footer that survives the landing ----------
+# The commit LANDS right after the leaf, so the footer must name refs that are still valid
+# afterwards: the parent sha and the candidate tree. A `git diff --cached … HEAD` recipe is
+# EMPTY by then — the premise arm asserts exactly that, so the fixed-ref footer is shown to
+# be load-bearing rather than cosmetic.
 seq 1 60 | sed 's/^/tline /' > "$FIXTURE/trunc13.txt"
 git -C "$FIXTURE" add trunc13.txt
-commit_run 'c13h seed'; commit_run 'c13h seed'
+commit_run 'c13 seed'
 printf 'tline 1\n' > "$FIXTURE/trunc13.txt"      # 59 deletions
 git -C "$FIXTURE" add trunc13.txt
-DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
-check 1 "$COMMIT_RC" "case 13h: a truncated candidate is still refused"
-check_has "$ERR" "NOT a clean read" "case 13h: the truncation warning is emitted"
-N13H=$(sent_count "$ERR")
-if [ "$N13H" = "0" ]; then ok "case 13h: a TRUNCATED patch emits NO sentinel, so no scripted caller may retry it unattended"
-else bad "case 13h: sentinel emitted alongside a truncated patch ($N13H) — a scripted retry would land a commit whose deletion set nobody saw"; fi
-check_has "$ERR" "NO first-sight sentinel emitted" "case 13h: the suppression says WHY"
-check_has "$ERR" "DHX_DELETION_AUDIT_CAP=" "case 13h: the refusal names the cap that prints the whole set"
-DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
-check 1 "$COMMIT_RC" "case 13h: the identical rerun of a TRUNCATED candidate is refused again (no token was recorded)"
-DHX_DELETION_AUDIT_CAP=100000 commit_run 'c13h trunc' trunc13.txt
-check 1 "$COMMIT_RC" "case 13h: the rerun with the cap raised is a complete first sight — refused once"
-check_lacks "$ERR" "NOT a clean read" "case 13h: the raised-cap surface is complete (no truncation warning)"
-N13HF=$(sent_count "$ERR")
-if [ "$N13HF" = "1" ]; then ok "case 13h: the complete surface emits the sentinel"
-else bad "case 13h: the complete raised-cap surface emitted $N13HF sentinel(s), want 1"; fi
-DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
-check 0 "$COMMIT_RC" "case 13h: after one COMPLETE surface the unchanged rerun proceeds"
-# 13h at the DEFAULT cap — the incident's own path (0286ebf8a ran with the cap unset, 1500), and the
-# rerun at EXACTLY the cap the refusal prints. Both were green to a mutant that withheld the token
-# only for an explicitly set cap, and to an off-by-one boundary that keeps the printed cap truncated.
+DHX_DELETION_AUDIT_CAP=3 commit_run 'c13 trunc' trunc13.txt
+lands_first_time "case 13: a TRUNCATED candidate"
+check_has "$ERR" "TRUNCATED at 3 of" "case 13: the truncation is stated"
+_cmd13=$(grep -o 'git diff --no-color --no-ext-diff --no-textconv --unified=0 [0-9a-f]\{40\} [0-9a-f]\{40\}' "$ERR" || true)
+_cmd13="${_cmd13%%$'\n'*}"
+if [ -n "$_cmd13" ]; then
+  _full=$(cd "$FIXTURE" && $_cmd13 2>/dev/null | grep -c '^-tline' || true)
+  if [ "$_full" = "59" ]; then ok "case 13: the footer's fixed-ref command, run AFTER the commit landed, returns all 59 deletions"
+  else bad "case 13: the footer command returned $_full deletion line(s), want 59"; fi
+else
+  bad "case 13: no fixed-ref footer command (parent sha + tree) on the surface"
+fi
+_stale=$(git -C "$FIXTURE" diff --cached --no-color --unified=0 HEAD | grep -c '^-tline' || true)
+if [ "$_stale" = "0" ]; then ok "case 13 premise: the old '--cached … HEAD' recipe is EMPTY after landing (why the footer names fixed refs)"
+else bad "case 13 premise: the --cached recipe still shows $_stale line(s); the premise moved"; fi
+# The DEFAULT cap (1,500 lines) — the incident's own size class.
 seq 1 1700 | sed 's/^/dline /' > "$FIXTURE/trunc13d.txt"
 git -C "$FIXTURE" add trunc13d.txt
-commit_run 'c13hd seed'; commit_run 'c13hd seed'
-printf 'dline 1\n' > "$FIXTURE/trunc13d.txt"      # 1699 deletions -> patch > 1500 lines
+commit_run 'c13d seed'
+printf 'dline 1\n' > "$FIXTURE/trunc13d.txt"     # 1699 deletions -> patch > 1500 lines
 git -C "$FIXTURE" add trunc13d.txt
-( unset DHX_DELETION_AUDIT_CAP; commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
-check 1 "$(cat "$FIXTURE/.rc13d")" "case 13h-default: a truncated candidate at the DEFAULT cap is refused"
-check_has "$ERR" "NOT a clean read" "case 13h-default: ...and was truncated at the default cap"
-PRINTED13D=$(grep -m1 -o 'DHX_DELETION_AUDIT_CAP=[0-9][0-9]*' "$ERR" | cut -d= -f2)
-( unset DHX_DELETION_AUDIT_CAP; commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
-check 1 "$(cat "$FIXTURE/.rc13d")" "case 13h-default: the identical rerun at the DEFAULT cap is refused again (no token)"
-if [ -n "$PRINTED13D" ]; then
-  DHX_DELETION_AUDIT_CAP="$PRINTED13D" commit_run 'c13hd trunc' trunc13d.txt
-  check 1 "$COMMIT_RC" "case 13h-printed: the rerun at EXACTLY the printed cap ($PRINTED13D) is a complete first sight — refused once"
-  check_lacks "$ERR" "NOT a clean read" "case 13h-printed: the printed cap prints the WHOLE set (no truncation)"
-else
-  bad "case 13h-printed: the refusal printed no DHX_DELETION_AUDIT_CAP=<n> to rerun with"
-fi
-( unset DHX_DELETION_AUDIT_CAP; commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
-check 0 "$(cat "$FIXTURE/.rc13d")" "case 13h-default: after the complete surface the default-cap rerun proceeds"
-
+( unset DHX_DELETION_AUDIT_CAP; commit_run 'c13d trunc' trunc13d.txt; echo "$COMMIT_RC $LANDED" > "$FIXTURE/.rc13d" )
+read -r _rc13d _ld13d < "$FIXTURE/.rc13d"
+check 0 "$_rc13d" "case 13-default: a candidate over the DEFAULT cap lands on the first attempt"
+check 1 "$_ld13d" "case 13-default: ...and HEAD moved"
+check_has "$ERR" "TRUNCATED at 1500 of" "case 13-default: ...truncated at the default cap of 1500"
+check_has "$ERR" "-dline 1000" "case 13-default: a deletion INSIDE the cap is printed (truncation keeps the head of the patch)"
+check_lacks "$ERR" "-dline 1600" "case 13-default: ...and one past the cap is not"
+# The boundary: a patch of exactly CAP lines is whole, CAP+1 is not. CAP is measured from the
+# same command the leaf runs, so the arm pins the comparison, not a guessed header count.
+printf 'b1\nb2\nb3\nb4\n' > "$FIXTURE/bound13.txt"
+git -C "$FIXTURE" add bound13.txt
+commit_run 'c13b seed'
+printf 'b1\n' > "$FIXTURE/bound13.txt"
+git -C "$FIXTURE" add bound13.txt
+_n13b=$(git -C "$FIXTURE" diff --cached --no-color --no-ext-diff --no-textconv --unified=0 HEAD | wc -l)
+DHX_DELETION_AUDIT_CAP="$_n13b" commit_run 'c13b at cap' bound13.txt
+lands_first_time "case 13-boundary: a patch of exactly CAP ($_n13b) lines"
+check_has  "$ERR" "-b4"       "case 13-boundary: ...prints the whole patch"
+check_lacks "$ERR" "TRUNCATED" "case 13-boundary: ...and does NOT claim truncation"
+printf 'b1\nb2\nb3\nb4\n' > "$FIXTURE/bound13.txt"
+git -C "$FIXTURE" add bound13.txt
+DHX_DELETION_AUDIT=off commit_run 'c13b reseed'
+printf 'b1\n' > "$FIXTURE/bound13.txt"
+git -C "$FIXTURE" add bound13.txt
+DHX_DELETION_AUDIT_CAP="$((_n13b - 1))" commit_run 'c13b over cap' bound13.txt
+check_has "$ERR" "TRUNCATED at $((_n13b - 1)) of $_n13b" "case 13-boundary: CAP+1 lines is truncated"
 
 # --- Case 14: binary pathnames in EVERY byte class git quotes or the shell mangles ----------
-# Round 1 of the port's close review refuted AC-3 with a modified `café.bin` (git QUOTES non-ASCII
-# in non -z output; the rendered name is not a pathspec). Round 2 refuted the -z repair with a pure
-# RENAME to $'sub\té.bin' (a tab-split of the -z token truncated the path). Two members of one
-# open class, so this arm enumerates the class instead of adding the latest fixture: git's
-# quote_c_style set — non-ASCII, `"`, `\`, control bytes (TAB, LF), DEL — plus a leading space
-# (unquoted but IFS-hazardous), each in BOTH shapes a binary can carry a deletion: modified, and
-# purely renamed (R100). Pass rule: refused on first sight AND the binary named on the surface
-# (control-byte names in bash $'…' form, others raw). Control: an ADDED quoted-name binary is a
-# pure addition and still passes silently, so the repair is not "refuse every odd name".
+# git's quote_c_style set — non-ASCII, `"`, `\`, control bytes (TAB, LF), DEL — plus a leading
+# space, each in BOTH shapes a binary can carry a deletion: modified, and purely renamed (R100).
+# Pass rule: the commit lands AND the binary is named on the surface (control-byte names in
+# bash $'…' form, others raw). Control: an ADDED quoted-name binary is a pure addition and
+# emits no surface.
 C14_NAMES=( 'café.bin' 'q"uote.bin' 'back\slash.bin' $'tab\tname.bin' $'new\nline.bin' ' lead-space.bin' $'del\x7fbyte.bin' )
 mkdir -p "$FIXTURE/sub14"
 for _nm in "${C14_NAMES[@]}"; do
@@ -385,27 +310,23 @@ for _nm in "${C14_NAMES[@]}"; do
   case "$_nm" in *[[:cntrl:]]*) _want="$(printf '%q' "$_nm")" ;; *) _want="$_nm" ;; esac
   printf 'a\0b' > "$FIXTURE/$_nm"
   git -C "$FIXTURE" add -- "$_nm"
-  commit_run "c14 seed $_lbl"; commit_run "c14 seed $_lbl"
+  commit_run "c14 seed $_lbl"
   printf 'a\0c' > "$FIXTURE/$_nm"
   git -C "$FIXTURE" add -- "$_nm"
   commit_run "c14 modify $_lbl" "$_nm"
-  check 1 "$COMMIT_RC" "case 14 modify $_lbl: refused on first sight"
+  lands_first_time "case 14 modify $_lbl"
   check_has "$ERR" "$_want (M)" "case 14 modify $_lbl: named on the binary-path surface"
-  commit_run "c14 modify $_lbl" "$_nm"
-  check 0 "$COMMIT_RC" "case 14 modify $_lbl: unchanged rerun proceeds"
   git -C "$FIXTURE" mv -- "$_nm" "sub14/$_nm"
   case "$_nm" in *[[:cntrl:]]*) _wantd="$(printf '%q' "sub14/$_nm")" ;; *) _wantd="sub14/$_nm" ;; esac
   commit_run "c14 rename $_lbl"
-  check 1 "$COMMIT_RC" "case 14 rename $_lbl: a pure rename of a binary is refused on first sight"
+  lands_first_time "case 14 rename $_lbl"
   check_has "$ERR" "$_wantd (R100)" "case 14 rename $_lbl: the DESTINATION is named with its rename status"
-  commit_run "c14 rename $_lbl"
-  check 0 "$COMMIT_RC" "case 14 rename $_lbl: unchanged rerun proceeds"
 done
 printf 'n\0"q' > "$FIXTURE/"'new "q".bin'
 git -C "$FIXTURE" add -- 'new "q".bin'
 commit_run 'c14 add quoted binary' 'new "q".bin'
-check 0 "$COMMIT_RC" "case 14 control: an ADDED binary with a quoted name is a pure addition and passes"
-check_lacks "$ERR" "FIRST SIGHT" "case 14 control: ...silently"
+lands_first_time "case 14 control: an ADDED binary with a quoted name"
+check_lacks "$ERR" "$SURFACE" "case 14 control: ...emits no surface"
 
 
 echo "$PASS passed, $FAIL failed"

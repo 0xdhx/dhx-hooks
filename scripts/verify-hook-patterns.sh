@@ -44,8 +44,10 @@ set -euo pipefail
 #           tests/probes/.results/) + git config/hooks; an attempt
 #           with the same key inside DHX_PROBE_TIER_TTL (900s; 0/off forces)
 #           prints a hit line and is not re-run. Never written by a red.
-#           Exists because 30-deletion-audit.sh refuses the first attempt of
-#           every deletion-carrying commit AFTER this leaf ran the tier.
+#           Built when 30-deletion-audit.sh refused the first attempt of every
+#           deletion-carrying commit after the tier ran; that audit is
+#           report-only since 2026-10-03, and the token still spares the tier
+#           on a rerun after any LATER leaf blocks.
 #        8b STAGED LIVE SUBJECTS — each LIVE_RUNTIME:yes probe runs iff the
 #           commit stages the probe itself or one of its declared
 #           LIVE_SUBJECT files. Blocks on red. This is what keeps a live
