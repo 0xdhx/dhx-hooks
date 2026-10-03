@@ -5,7 +5,7 @@
 //     reconciliation-lineage stamp, NOT a wrapper-content version. A hand-bump
 //     overshoots the real gsd-core line (1.4.6 overshot live 1.4.5, 2026-06-15).
 //     Guard: tests/probes/probe-gsd-hook-version-mirrors-runtime.sh
-// Patterns: HP-013, HP-014, HP-016, HP-019, HP-025, HP-026, HP-031, HP-032, HP-034, HP-053, HP-054, HP-056, HP-064, HP-070
+// Patterns: HP-013, HP-014, HP-016, HP-019, HP-025, HP-026, HP-031, HP-032, HP-034, HP-053, HP-054, HP-056, HP-064, HP-070, HP-077
 // Statusline wrapper — pipes stdin through dhx-statusline.js, appends git/cache/burn.
 // Previously delegated to gsd-statusline.js; switched 2026-04-18 to dhx-owned renderer
 // so dhx-specific segments (compact model, CCS letter, conditional line 2, repo signals)
@@ -1173,6 +1173,43 @@ function healthStaleContext(sessionId) {
   return { judge: true, procStartMs: ccProcessStartMs(), manifestMtimeMs };
 }
 
+// Per-session mod reading (2026-10-03). Producer: scripts/lib/mods-scan.js --session, run by the
+// session-start dispatcher's `mods-notice` child, writes ~/.cache/dhx/mods-session-<sid>.json:
+// the sources CC merges for ONE session (cwd settings, cwd .claude/skills, --add-dir settings,
+// CLAUDE_CODE_PLUGIN_DIRS, --plugin-dir, --settings, dev-mods) with CC's own load verdict when
+// its debug log gave one. Kept OUT of the lane sidecar: one lane serves sessions in different
+// projects. Only `admitted` and `unconfirmed` reach the status line; `refused` and `not-loaded`
+// stay in the model note (operator steer F2, 2026-10-03). A missing file renders nothing (no
+// result yet, or a pre-change session). The file must name this session, and when both sides
+// know it, this CC process (start ticks), so an old result never stands in for a new process.
+function readSessionMods(sessionId) {
+  if (typeof sessionId !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(sessionId)) return null;
+  try {
+    const r = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.cache', 'dhx', `mods-session-${sessionId}.json`), 'utf8'));
+    if (!r || r.session_id !== sessionId) return null;
+    const mine = findCCTicks(process.ppid);
+    if (r.cc_ticks && mine && String(r.cc_ticks) !== String(mine)) return null;
+    const names = (Array.isArray(r.found) ? r.found : [])
+      .filter((f) => f && (f.state === 'admitted' || f.state === 'unconfirmed'))
+      .map((f) => String(f.name).replace(/[^A-Za-z0-9_.@-]/g, '')).filter(Boolean);
+    return { names, unknown: Array.isArray(r.unknown) && r.unknown.length > 0 };
+  } catch {
+    return null;
+  }
+}
+
+// Lane `mods` state + the session reading → one state for modsToken(). Names union; a found
+// outranks an unknown, as in the producer.
+function mergeModsState(lane, sess) {
+  if (!sess) return lane;
+  const laneNames = typeof lane === 'string' && lane.startsWith('found:') ? lane.slice(6).split(',').filter(Boolean) : [];
+  const names = [...new Set([...laneNames, ...sess.names])];
+  if (names.length) return `found:${names.join(',')}`;
+  if (typeof lane === 'string' && lane.startsWith('unknown')) return lane;
+  if (sess.unknown) return 'unknown:session';
+  return lane;
+}
+
 function readHealthCache(sessionId) {
   return new Promise((resolve) => {
     const cacheFile = path.join(os.homedir(), '.cache', 'dhx', 'health.json');
@@ -1374,7 +1411,8 @@ function readHealthCache(sessionId) {
         windows: h.mod_policy_windows,
         procStartMs: staleCtx.procStartMs,
       });
-      const tail = [advisoryTail, modsToken(laneReading.mods), modPolicyToken(modPolicy)].filter(Boolean).join(' ');
+      const modsState = mergeModsState(laneReading.mods, readSessionMods(sessionId));
+      const tail = [advisoryTail, modsToken(modsState), modPolicyToken(modPolicy)].filter(Boolean).join(' ');
       resolve({ front, tail });
     });
   });
@@ -4327,6 +4365,9 @@ function getGitInfo(cwd) {
 module.exports = {
   // Mod inventory token (2026-10-01) — exported so probe-health-mods.js pins the render.
   modsToken,
+  // Per-session mod reading (2026-10-03) — probe-health-mods.js section G.
+  readSessionMods,
+  mergeModsState,
   // Managed mod policy token (2026-10-02) — same probe pins every state's text and width.
   modPolicyToken,
   // ccburn segment — stdin-rendered (2026-05-29). buildCcburnFromStdin is the

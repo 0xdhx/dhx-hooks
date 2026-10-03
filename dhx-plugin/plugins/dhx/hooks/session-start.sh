@@ -278,8 +278,14 @@ printf '%s' "$INPUT" | _dhx_child health-check bash /home/dhx/.claude/hooks/dhx-
 # ONLY when an enabled plugin ships a mod (or one could not be read), so the model knows its
 # guard results may be pre-empted. Silent when clean. It re-runs the scan (10-20ms) rather
 # than reading the lane sidecar, so the lane-id derivation stays in two places, not three.
+# Since 2026-10-03 (`--session`) it also scans the sources CC merges for THIS session (cwd
+# settings and .claude/skills, --add-dir settings, CLAUDE_CODE_PLUGIN_DIRS, --plugin-dir,
+# --settings, dev-mods), reads CC's own load verdict from the debug log, and writes
+# ~/.cache/dhx/mods-session-<sid>.json for the status line — never the lane sidecar. It needs
+# the payload on stdin (session_id, cwd, source). When the log's registration episode is not on
+# disk yet (it races this hook), it leaves a detached --log-pass behind for up to 15s.
 # Scope, locations and states: scripts/lib/mods-scan.js header.
-printf '%s' "$INPUT" | _dhx_child mods-notice node /home/dhx/repos/hooks/scripts/lib/mods-scan.js --notice
+printf '%s' "$INPUT" | _dhx_child mods-notice node /home/dhx/repos/hooks/scripts/lib/mods-scan.js --session
 printf '%s' "$INPUT" | _dhx_child dirty-tree bash /home/dhx/.claude/hooks/dhx-dirty-tree.sh
 # Function-level grep address-space cap (successor to the retired PreToolUse:Bash
 # rewriter dhx-grep-vsz-cap.sh — DHX-8b, HP-057): appends a `grep` wrapper to

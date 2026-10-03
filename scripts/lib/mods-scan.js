@@ -13,15 +13,22 @@
 //   node mods-scan.js [<config_dir>]            prints {"found":[...],"unknown":[...]}
 //   node mods-scan.js --notice [<config_dir>]   prints the model-facing note, or nothing
 //   node mods-scan.js --digest <plugin_dir>     prints the folder digest the lock records
+//   node mods-scan.js --session [<config_dir>]  SessionStart payload on stdin: the lane note plus
+//        the per-session scan (SESSION SCAN below); writes ~/.cache/dhx/mods-session-<sid>.json
+//   node mods-scan.js --log-pass <result> <log> <since_ms>   internal: the deferred log read
 // <config_dir> defaults to $CLAUDE_CONFIG_DIR, then ~/.claude. Exit 0 always: a scanner that
 // cannot run must not take SessionStart down with it — the caller turns a missing or
 // unparseable result into `unknown`, never `ok`.
 //
-// SCOPE (operator steer 2026-10-01, v1): plugins set `true` in <config_dir>/settings.json
-// `enabledPlugins`, and since 2026-10-02 the MANAGED `enabledPlugins` too (below). NOT covered:
-// project/local settings enablement, a project's .claude/skills/<name> plugins, --plugin-dir /
-// CLAUDE_CODE_PLUGIN_DIRS, the session dev-mods folder, built-ins. Widening is filed as
-// .planning/backlog/2026-10-01-mod-tripwire-scope-widening.md.
+// SCOPE. The LANE scan (scan(), the health check's sidecar): plugins set `true` in
+// <config_dir>/settings.json `enabledPlugins` (operator steer 2026-10-01, v1), and since
+// 2026-10-02 the MANAGED `enabledPlugins` too (below). The SESSION scan (sessionRun(), since
+// 2026-10-03, `--session`): every other source CC merges for one session — cwd project/local
+// settings, cwd .claude/skills, --add-dir settings, CLAUDE_CODE_PLUGIN_DIRS, --plugin-dir,
+// --settings, the session dev-mods folder — plus CC's own registration verdict from its debug
+// log, written per session, never into the lane sidecar. Measured exclusions and the residual
+// (anything that loads after SessionStart) are in the SESSION SCAN block. Built-ins are not
+// reported. docs/decisions.md "Mod tripwire widened" (2026-10-03).
 //
 // MANAGED MODS (2026-10-02, docs/decisions.md "Managed mods adopted"). The adopted dhx mods load
 // from managed settings (HP-070 file tier, read through mod-policy.js managedDoc so the order
@@ -189,54 +196,407 @@ function scanUser(configDir, out, managedIds, extra) {
   const enabled = [...new Set([...Object.entries((settings && settings.enabledPlugins) || {})
     .filter(([, on]) => on === true).map(([id]) => id), ...extra])].filter((id) => !managedIds.has(id));
   if (enabled.length === 0) return out;
+  const reg = pluginRegistry(configDir);
+  for (const id of enabled) {
+    const v = pluginVerdict(id, reg.installed, reg.known);
+    const name = splitId(id).name;
+    if (v === 'found') out.found.push(name);
+    else if (v === 'unknown') out.unknown.push(name);
+  }
+  return out;
+}
 
+function splitId(id) {
+  const at = id.lastIndexOf('@');
+  return { name: at > 0 ? id.slice(0, at) : id, mkt: at > 0 ? id.slice(at + 1) : '' };
+}
+
+function pluginRegistry(configDir) {
   let installed = {};
   let known = {};
   try { installed = readJson(path.join(configDir, 'plugins', 'installed_plugins.json')).plugins || {}; } catch { installed = {}; }
   try { known = readJson(path.join(configDir, 'plugins', 'known_marketplaces.json')) || {}; } catch { known = {}; }
+  return { installed, known };
+}
 
-  for (const id of enabled) {
-    const at = id.lastIndexOf('@');
-    const name = at > 0 ? id.slice(0, at) : id;
-    const mkt = at > 0 ? id.slice(at + 1) : '';
-    const roots = new Set();
-    let verdict = 'clean';
+// One enabled plugin id → 'found' | 'clean' | 'unknown', resolved through installPath(s) and the
+// marketplace entry's relative source (header § WHERE <root> IS). `known` maps a marketplace name
+// to {source:{source,path}} or {installLocation} — the known_marketplaces.json shape, which an
+// `extraKnownMarketplaces` entry shares.
+function pluginVerdict(id, installed, known) {
+  const { name, mkt } = splitId(id);
+  const roots = new Set();
+  let verdict = 'clean';
 
-    for (const rec of [].concat(installed[id] || [])) {
-      if (rec && typeof rec.installPath === 'string' && isDir(rec.installPath)) roots.add(fs.realpathSync(rec.installPath));
-    }
+  for (const rec of [].concat(installed[id] || [])) {
+    if (rec && typeof rec.installPath === 'string' && isDir(rec.installPath)) roots.add(fs.realpathSync(rec.installPath));
+  }
 
-    const m = known[mkt];
-    const src = m && m.source;
-    const mktDir = src && src.source === 'directory' && typeof src.path === 'string' ? src.path
-      : (m && typeof m.installLocation === 'string' ? m.installLocation : null);
-    if (mktDir && isDir(mktDir)) {
-      const mf = path.join(mktDir, '.claude-plugin', 'marketplace.json');
-      if (fs.existsSync(mf)) {
-        let entry;
-        try {
-          entry = (readJson(mf).plugins || []).find((p) => p && p.name === name);
-        } catch { verdict = 'unknown'; }
-        if (entry) {
-          if (entry.hooks !== undefined && hasModules(entry.hooks)) verdict = 'found';
-          if (typeof entry.source === 'string') {
-            const r = path.resolve(mktDir, entry.source);
-            if (isDir(r)) roots.add(fs.realpathSync(r));
-          }
+  const m = known[mkt];
+  const src = m && m.source;
+  const mktDir = src && src.source === 'directory' && typeof src.path === 'string' ? src.path
+    : (m && typeof m.installLocation === 'string' ? m.installLocation : null);
+  if (mktDir && isDir(mktDir)) {
+    const mf = path.join(mktDir, '.claude-plugin', 'marketplace.json');
+    if (fs.existsSync(mf)) {
+      let entry;
+      try {
+        entry = (readJson(mf).plugins || []).find((p) => p && p.name === name);
+      } catch { verdict = 'unknown'; }
+      if (entry) {
+        if (entry.hooks !== undefined && hasModules(entry.hooks)) verdict = 'found';
+        if (typeof entry.source === 'string') {
+          const r = path.resolve(mktDir, entry.source);
+          if (isDir(r)) roots.add(fs.realpathSync(r));
         }
       }
     }
+  }
 
-    if (roots.size === 0 && verdict !== 'found') verdict = 'unknown';
-    for (const r of roots) {
-      const v = scanRoot(r);
-      if (v === 'found') verdict = 'found';
-      else if (v === 'unknown' && verdict !== 'found') verdict = 'unknown';
+  if (roots.size === 0 && verdict !== 'found') verdict = 'unknown';
+  for (const r of roots) {
+    const v = scanRoot(r);
+    if (v === 'found') verdict = 'found';
+    else if (v === 'unknown' && verdict !== 'found') verdict = 'unknown';
+  }
+  return verdict;
+}
+
+// ---------------------------------------------------------------------------------------------
+// SESSION SCAN (2026-10-03, .planning/backlog/shipped/2026-10-01-mod-tripwire-scope-widening.md).
+// The sources CC merges for ONE session, beside the lane scan above, written to a per-session
+// file and never into the lane sidecar: one lane serves sessions in different projects.
+// Measured 2026-10-03, CC 2.1.288, reports/2026-10-03-mod-tripwire-widening/ — what loads a mod:
+//   project  <cwd>/.claude/settings.json enabledPlugins, incl. a directory marketplace the same
+//            file declares in extraKnownMarketplaces (loads in place, no install). Trusted cwd.
+//   local    <cwd>/.claude/settings.local.json, same. Trusted cwd.
+//   skills-dir <cwd>/.claude/skills/<n> carrying modules. Trusted cwd. cwd ONLY: neither
+//            settings nor skills walk up to a parent or git root (4 cells).
+//   add-dir  argv --add-dir D: D/.claude/settings.json loads on CWD trust alone (D untrusted
+//            still loads). D/.claude/skills does NOT. permissions.additionalDirectories does NOT
+//            load D's settings at all (2 cells) — so only argv names these dirs.
+//   plugin-dirs-env  CLAUDE_CODE_PLUGIN_DIRS (process env or a settings `env` block; CC
+//            re-exports the settled value, so this process inherits it). No trust needed.
+//   plugin-dir / flag  argv --plugin-dir, --settings (file or inline JSON). No trust needed.
+//   dev-mods $CLAUDE_CONFIG_DIR/dev-mods/<session_id>/<n> (HP-011: loads after a consent dialog).
+// Trust is NOT read (operator steer F4): a static finding is a CANDIDATE, "loading unconfirmed",
+// until CC's own log says otherwise.
+//
+// ARGV is /proc/$CLAUDE_PID/cmdline. A background session runs in a pre-spawned `--bg-spare`
+// process whose argv carries none of the session's flags: coverage.argv = "blind:bg-spare".
+//
+// CC'S VERDICT comes from its debug log (<CLAUDE_CODE_DEBUG_LOGS_DIR>/<session_id>.txt, or argv
+// --debug-file), which exists here only because the shared settings `env` sets that variable;
+// `claude -p` writes none. The SessionStart hook runs CONCURRENTLY with plugin registration
+// (measured: 2 of 5 hook-time snapshots held no verdict line yet), so the log is read once now
+// and, if the episode is not complete, by a detached --log-pass that polls for it. The episode
+// is the FIRST `engine.create … $ built for <names>` line stamped at or after this CC process
+// started (later ones are reloads listing only what changed, e.g. "built for nobody"); it is
+// complete when every listed name has its `plugin.register: <name> (<tier>, <id>), judged by
+// …: admitted|refused` line. Every non-managed vector measured logs tier `user`; `builtin` and
+// `prepend` (managed, digest-checked by the lane scan) are not reported here.
+// States: admitted | refused | not-loaded (the episode is complete and does not list it) |
+// unconfirmed (no complete episode). Nothing that loads AFTER SessionStart is seen: hot-reload,
+// /plugin install, a dev-mods folder created mid-session.
+
+const SESSION_ID_RX = /^[A-Za-z0-9-]{1,64}$/;
+const SAFE_NAME = (s) => String(s).replace(/[^A-Za-z0-9_.@-]/g, '');
+
+function sessionDir(env) {
+  return env.DHX_MODS_SESSION_DIR || path.join(env.HOME || os.homedir(), '.cache', 'dhx');
+}
+function sessionFile(env, sid) { return path.join(sessionDir(env), `mods-session-${sid}.json`); }
+
+function readArgv(env) {
+  const src = env.DHX_MODS_CMDLINE || (/^\d+$/.test(env.CLAUDE_PID || '') ? `/proc/${env.CLAUDE_PID}/cmdline` : null);
+  if (!src) return { argv: null, coverage: 'unavailable' };
+  let raw;
+  try { raw = fs.readFileSync(src, 'utf8'); } catch { return { argv: null, coverage: 'unreadable' }; }
+  const argv = raw.split('\0').filter((x) => x !== '');
+  if (argv.includes('--bg-spare') || argv.includes('--bg-pty-host')) return { argv: null, coverage: 'blind:bg-spare' };
+  return { argv, coverage: 'read' };
+}
+
+// --flag V, --flag=V; `variadic` also takes every following token up to the next `-…`.
+function argValues(argv, flag, variadic = false) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith(flag + '=')) { out.push(a.slice(flag.length + 1)); continue; }
+    if (a !== flag) continue;
+    for (let j = i + 1; j < argv.length && !argv[j].startsWith('-'); j++) {
+      out.push(argv[j]);
+      if (!variadic) break;
     }
-    if (verdict === 'found') out.found.push(name);
-    else if (verdict === 'unknown') out.unknown.push(name);
   }
   return out;
+}
+
+function ccTicks(env) {
+  if (env.DHX_MODS_CC_TICKS !== undefined) return /^\d+$/.test(env.DHX_MODS_CC_TICKS) ? env.DHX_MODS_CC_TICKS : null;
+  if (!/^\d+$/.test(env.CLAUDE_PID || '')) return null;
+  try {
+    const stat = fs.readFileSync(`/proc/${env.CLAUDE_PID}/stat`, 'utf8');
+    return stat.substring(stat.lastIndexOf(')') + 2).split(' ')[19] || null;
+  } catch { return null; }
+}
+function procStartMs(ticks) {
+  if (ticks === null) return null;
+  try {
+    const m = /^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'));
+    return m ? (parseInt(m[1], 10) + parseInt(ticks, 10) / 100) * 1000 : null;
+  } catch { return null; }
+}
+
+const expandHome = (p, env) => (p === '~' || p.startsWith('~/') ? path.join(env.HOME || os.homedir(), p.slice(1)) : p);
+
+// The name CC registers a folder plugin under: its plugin.json name, else the folder name.
+function folderPluginName(root) {
+  try { const n = readJson(path.join(root, '.claude-plugin', 'plugin.json')).name; if (typeof n === 'string' && n) return n; } catch { /* folder name */ }
+  return path.basename(root);
+}
+
+function sessionScan({ cwd, configDir, sid, env, argv }) {
+  const found = [];
+  const unknown = [];
+  const add = (name, via, verdict) => {
+    if (verdict === 'found') found.push({ name: SAFE_NAME(name), via, state: 'unconfirmed' });
+    else if (verdict === 'unknown') unknown.push(`${SAFE_NAME(name)}(${via})`);
+  };
+  const reg = pluginRegistry(configDir);
+  let userExtra = {};
+  try { userExtra = readJson(fs.realpathSync(path.join(configDir, 'settings.json'))).extraKnownMarketplaces || {}; } catch { userExtra = {}; }
+
+  // A settings document: its enabledPlugins, resolved through its own and the user's declared
+  // marketplaces and the lane's known ones. Relative directory paths resolve against `base`.
+  const settingsDoc = (doc, via, base) => {
+    const own = {};
+    for (const [k, v] of Object.entries((doc && doc.extraKnownMarketplaces) || {})) {
+      const src = v && v.source;
+      own[k] = src && src.source === 'directory' && typeof src.path === 'string'
+        ? { source: { source: 'directory', path: path.resolve(base, expandHome(src.path, env)) } } : v;
+    }
+    const known = { ...reg.known, ...userExtra, ...own };
+    for (const [id, on] of Object.entries((doc && doc.enabledPlugins) || {})) {
+      if (on === true) add(splitId(id).name, via, pluginVerdict(id, reg.installed, known));
+    }
+  };
+  const settingsFile = (file, via, base) => {
+    if (!fs.existsSync(file)) return;
+    let doc;
+    try { doc = readJson(file); } catch { unknown.push(`${path.basename(file)}(${via})`); return; }
+    settingsDoc(doc, via, base);
+  };
+  const folder = (root, via) => {
+    if (!isDir(root)) return;
+    add(folderPluginName(root), via, scanRoot(root));
+  };
+  const subfolders = (dir, via) => {
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const d of ents) if (d.isDirectory() || d.isSymbolicLink()) folder(path.join(dir, d.name), via);
+  };
+
+  if (cwd && path.isAbsolute(cwd)) {
+    settingsFile(path.join(cwd, '.claude', 'settings.json'), 'project', cwd);
+    settingsFile(path.join(cwd, '.claude', 'settings.local.json'), 'local', cwd);
+    subfolders(path.join(cwd, '.claude', 'skills'), 'skills-dir');
+  }
+  const delim = path.delimiter;
+  for (const p of String(env.CLAUDE_CODE_PLUGIN_DIRS || '').split(delim).map((x) => x.trim()).filter(Boolean)) {
+    folder(path.resolve(cwd || '/', expandHome(p, env)), 'plugin-dirs-env');
+  }
+  if (sid) subfolders(path.join(configDir, 'dev-mods', sid), 'dev-mods');
+  if (argv) {
+    const rel = (p) => path.resolve(cwd || '/', expandHome(p, env));
+    for (const p of argValues(argv, '--plugin-dir')) folder(rel(p), 'plugin-dir');
+    for (const d of argValues(argv, '--add-dir', true)) {
+      const D = rel(d);
+      settingsFile(path.join(D, '.claude', 'settings.json'), 'add-dir', D);
+      settingsFile(path.join(D, '.claude', 'settings.local.json'), 'add-dir', D);
+    }
+    for (const v of argValues(argv, '--settings')) {
+      if (v.trim().startsWith('{')) {
+        try { settingsDoc(JSON.parse(v), 'flag', cwd || '/'); } catch { unknown.push('inline(flag)'); }
+      } else settingsFile(rel(v), 'flag', path.dirname(rel(v)));
+    }
+  }
+  return { found, unknown };
+}
+
+const TS_RX = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) /;
+const BUILT_RX = /engine\.create:.*\$ built for (\S+)\s*$/;
+const REG_RX = /plugin\.register: (\S+) \((\w+), (\S+)\), judged by .*?: (admitted|refused)/;
+
+// The startup registration episode in a debug log's text → { complete, modules:[{name,tier,id,verdict}] }
+// or null when no episode line at or after `sinceMs` exists yet.
+function parseEpisode(text, sinceMs) {
+  const lines = text.split('\n');
+  let start = -1;
+  let names = null;
+  for (let i = 0; i < lines.length; i++) {
+    const b = BUILT_RX.exec(lines[i]);
+    if (!b) continue;
+    const t = TS_RX.exec(lines[i]);
+    const ms = t ? Date.parse(t[1]) : NaN;
+    if (sinceMs !== null && !(ms >= sinceMs - 2000)) continue;
+    start = i;
+    names = b[1] === 'nobody' ? [] : b[1].split(',').filter(Boolean);
+    break;
+  }
+  if (start < 0) return null;
+  const seen = new Map();
+  for (let i = start + 1; i < lines.length && seen.size < names.length; i++) {
+    const r = REG_RX.exec(lines[i]);
+    if (r && names.includes(r[1]) && !seen.has(r[1])) seen.set(r[1], { name: r[1], tier: r[2], id: r[3], verdict: r[4] });
+  }
+  return { complete: names.every((n) => seen.has(n)), listed: names, modules: [...seen.values()] };
+}
+
+function logPath(env, argv, sid) {
+  const df = argv ? argValues(argv, '--debug-file') : [];
+  if (df.length) return path.resolve(df[df.length - 1]);
+  if (env.CLAUDE_CODE_DEBUG_LOGS_DIR && sid) return path.join(env.CLAUDE_CODE_DEBUG_LOGS_DIR, `${sid}.txt`);
+  return null;
+}
+
+function readEpisode(file, sinceMs) {
+  let st;
+  try { st = fs.statSync(file); } catch { return { state: 'absent' }; }
+  if (st.size > 32 * 1024 * 1024) return { state: 'unknown:size' };
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return { state: 'unknown:read' }; }
+  const ep = parseEpisode(text, sinceMs);
+  if (!ep) return { state: 'pending' };
+  return ep.complete ? { state: 'complete', modules: ep.modules } : { state: 'pending' };
+}
+
+// Fold the log verdict into a session result (pure: returns a new object).
+function applyLog(result, log) {
+  const r = { ...result, log: { state: log.state } };
+  const userMods = log.state === 'complete'
+    ? log.modules.filter((m) => m.tier !== 'builtin' && m.tier !== 'prepend') : [];
+  const byName = new Map(userMods.map((m) => [m.name, m]));
+  const seen = new Set();
+  r.found = result.found.map((f) => {
+    seen.add(f.name);
+    if (log.state !== 'complete') return { ...f, state: 'unconfirmed' };
+    const m = byName.get(f.name);
+    return { ...f, state: m ? m.verdict : 'not-loaded' };
+  });
+  // A module CC registered that no static source names: a vector the scan does not model, or an
+  // argv source a bg spare hides. Lane-scope plugins are the lane token's, not repeated here.
+  for (const m of userMods) {
+    if (seen.has(m.name) || (result.lane_names || []).includes(m.name)) continue;
+    r.found.push({ name: SAFE_NAME(m.name), via: `log:${SAFE_NAME(m.id)}`, state: m.verdict });
+  }
+  if (log.state.startsWith('unknown')) r.unknown = [...new Set([...(result.unknown || []), 'debug-log'])];
+  return r;
+}
+
+function writeAtomic(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(obj) + '\n');
+  fs.renameSync(tmp, file);
+}
+
+function pruneSessions(dir, maxAgeMs = 7 * 24 * 3600e3) {
+  let ents = [];
+  try { ents = fs.readdirSync(dir); } catch { return; }
+  const now = Date.now();
+  for (const n of ents) {
+    if (!/^mods-session-[A-Za-z0-9-]+\.json$/.test(n)) continue;
+    try { const p = path.join(dir, n); if (now - fs.statSync(p).mtimeMs > maxAgeMs) fs.rmSync(p, { force: true }); } catch { /* next */ }
+  }
+}
+
+// The deferred pass: poll the log until the episode completes or the wait runs out, then merge.
+// Only ever rewrites a result file that still names the same session and process.
+function logPass(file, log, sinceMs, env) {
+  const waitMs = Number(env.DHX_MODS_LOG_WAIT_MS) || 15000;
+  const pollMs = Number(env.DHX_MODS_LOG_POLL_MS) || 200;
+  const until = Date.now() + waitMs;
+  let ep = readEpisode(log, sinceMs);
+  while ((ep.state === 'pending' || ep.state === 'absent') && Date.now() < until) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pollMs);
+    ep = readEpisode(log, sinceMs);
+  }
+  if (ep.state === 'pending') ep = { state: 'unknown:incomplete' };
+  if (ep.state === 'absent') ep = { state: 'absent' };
+  let cur;
+  try { cur = readJson(file); } catch { return; }
+  writeAtomic(file, { ...applyLog(cur, ep), log_checked: Math.floor(Date.now() / 1000) });
+}
+
+// SessionStart entry: lane scan + session scan → per-session file + the model note.
+function sessionRun(payload, configDir, env, { spawnPass = true } = {}) {
+  const sid = typeof payload.session_id === 'string' && SESSION_ID_RX.test(payload.session_id) ? payload.session_id : null;
+  const cwd = typeof payload.cwd === 'string' ? payload.cwd : null;
+  let lane;
+  try { lane = scan(configDir); } catch { lane = { found: [], unknown: ['scanner'], managed: [] }; }
+  const { argv, coverage: argvCov } = readArgv(env);
+  let s;
+  try { s = sessionScan({ cwd, configDir, sid, env, argv }); } catch { s = { found: [], unknown: ['session-scanner'] }; }
+  const ticks = ccTicks(env);
+  const sinceMs = procStartMs(ticks);
+  let result = {
+    session_id: sid, cc_ticks: ticks, cwd, source: payload.source || null,
+    found: s.found, unknown: s.unknown, lane_names: lane.found,
+    coverage: { argv: argvCov }, checked: Math.floor(Date.now() / 1000),
+  };
+  const log = logPath(env, argv, sid);
+  const printOnly = argv && (argv.includes('-p') || argv.includes('--print'));
+  let pass = false;
+  if (!log) result = applyLog(result, { state: 'off' });
+  else {
+    const ep = readEpisode(log, sinceMs);
+    if (ep.state === 'complete' || ep.state.startsWith('unknown')) result = applyLog(result, ep);
+    else if (ep.state === 'absent' && printOnly) result = applyLog(result, { state: 'off:print' });
+    else { result = applyLog(result, { state: 'pending' }); pass = true; }
+  }
+  if (sid) {
+    const file = sessionFile(env, sid);
+    try {
+      writeAtomic(file, result);
+      pruneSessions(path.dirname(file));
+      if (pass && spawnPass) {
+        const { spawn } = require('child_process');
+        spawn(process.execPath, [__filename, '--log-pass', file, log, String(sinceMs === null ? '' : sinceMs)],
+          { detached: true, stdio: 'ignore', env }).unref();
+      }
+    } catch { /* the note below still reaches the model */ }
+  }
+  return { lane, session: result, pass };
+}
+
+const VIA = { project: 'project settings', local: 'local settings', 'skills-dir': '.claude/skills',
+  'add-dir': '--add-dir settings', 'plugin-dirs-env': 'CLAUDE_CODE_PLUGIN_DIRS', 'plugin-dir': '--plugin-dir',
+  flag: '--settings', 'dev-mods': 'dev-mods' };
+const via = (f) => `${f.name} (${VIA[f.via] || f.via})`;
+
+function sessionNotice(r) {
+  const laneNames = new Set(r.lane_names || []);
+  const fs_ = (r.found || []).filter((f) => !laneNames.has(f.name));
+  const pick = (st) => fs_.filter((f) => f.state === st).map(via);
+  const lines = [];
+  const admitted = pick('admitted');
+  const unconfirmed = pick('unconfirmed');
+  const refused = pick('refused');
+  const notLoaded = pick('not-loaded');
+  if (admitted.length) {
+    lines.push(`⚠ mods: ${admitted.join(', ')} — CC LOADED this Claude Code mod for this session (in-process hook`
+      + ' code that runs before the dhx guards). Treat guard decisions as possibly pre-empted until the operator reviews it.');
+  }
+  if (unconfirmed.length) {
+    lines.push(`⚠ mods: ${unconfirmed.join(', ')} ships a Claude Code mod; whether CC loaded it is unconfirmed`
+      + ' (it runs once the folder is trusted and the managed mod policy admits it). Treat guard decisions as possibly pre-empted until the operator reviews it.');
+  }
+  if (refused.length) lines.push(`ℹ mods: ${refused.join(', ')} ships a Claude Code mod the managed policy refused at load; it would run if the policy lapsed.`);
+  if (notLoaded.length) lines.push(`ℹ mods: ${notLoaded.join(', ')} ships a Claude Code mod CC did not load this session.`);
+  const unk = (r.unknown || []).filter((u) => u !== 'debug-log');
+  if (unk.length) lines.push(`⚠ mods:? could not read: ${unk.join(', ')} — whether they ship a mod is unknown.`);
+  return lines.length ? lines.join('\n') + '\n' : '';
 }
 
 function notice(r) {
@@ -260,6 +620,22 @@ if (require.main === module) {
     try { process.stdout.write(digestDir(args[1]) + '\n'); } catch (e) { process.stderr.write(`digest: ${e.message}\n`); process.exit(1); }
     process.exit(0);
   }
+  if (args[0] === '--log-pass') {
+    try { logPass(args[1], args[2], args[3] ? Number(args[3]) : null, process.env); } catch { /* best effort */ }
+    process.exit(0);
+  }
+  if (args[0] === '--session') {
+    const configDir = args[1] || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+    let payload = {};
+    try { payload = JSON.parse(fs.readFileSync(0, 'utf8') || '{}') || {}; } catch { payload = {}; }
+    let out = '';
+    try {
+      const r = sessionRun(payload, configDir, process.env);
+      out = notice(r.lane) + sessionNotice(r.session);
+    } catch { out = notice({ found: [], unknown: ['scanner'] }); }
+    process.stdout.write(out);
+    process.exit(0);
+  }
   const wantNotice = args[0] === '--notice';
   const dirArg = wantNotice ? args[1] : args[0];
   const configDir = dirArg || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -268,4 +644,7 @@ if (require.main === module) {
   process.stdout.write(wantNotice ? notice(r) : JSON.stringify(r) + '\n');
 }
 
-module.exports = { scan, scanRoot, hasModules, notice, digestDir, managedPlugins };
+module.exports = {
+  scan, scanRoot, hasModules, notice, digestDir, managedPlugins,
+  sessionScan, sessionRun, sessionNotice, parseEpisode, applyLog, argValues, logPass, sessionFile,
+};

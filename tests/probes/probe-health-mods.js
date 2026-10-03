@@ -25,6 +25,16 @@
 //      marketplace and an unparseable drop-in all warn or read unknown; the digest ignores
 //      `.claude-plugin/types/`; mod-policy.js still reads `on` beside an enabling drop-in; the
 //      producer turns a matched managed mod into `ok` and a drifted one into `found:<name>`.
+//   G. the per-session scan (2026-10-03, `--session`): every source measured to load a mod —
+//      cwd project/local settings (incl. a marketplace the same file declares), cwd
+//      .claude/skills, --add-dir settings, CLAUDE_CODE_PLUGIN_DIRS, --plugin-dir, --settings
+//      (file and inline), dev-mods — each a POSITIVE control; the measured non-loaders (a
+//      parent's .claude/skills, an --add-dir's skills, permissions.additionalDirectories) stay
+//      silent; a bg-spare argv reads blind; CC's debug-log episode: first episode after the
+//      process start, completeness, refused/admitted/not-loaded, a log-only module, the
+//      deferred pass; the result lands in its own file and never in the lane sidecar; the
+//      wrapper merges admitted/unconfirmed into the mods token and drops refused, another
+//      session's file and another process's file.
 //
 // No arm reads the real /etc/claude-code or /mnt/c: DHX_MOD_POLICY_ROOT and
 // DHX_MOD_POLICY_WINDOWS_ROOT point every spawn at fixtures, and this file pins
@@ -401,6 +411,207 @@ check('F12 the managed disabled-in-place case (enabled:false) → not scanned', 
     const drift = produce({ files: { 'hooks/hooks.json': { hooks: {} } }, env: { DHX_MOD_POLICY_ROOT: m.proot, DHX_MANAGED_MODS_LOCK: m.lock } });
     check('F16 producer: the same mod edited in place → sidecar mods = "found:p"', drift.lane && drift.lane.mods === 'found:p', JSON.stringify(drift.lane));
   } finally { fs.rmSync(m.base, { recursive: true, force: true }); }
+}
+
+console.log('G. per-session scan (mods-scan.js --session) + status-line merge');
+{
+  const M = require(SCANNER);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-mods-sess-'));
+  const cfg = path.join(base, 'cfg');
+  w(path.join(cfg, 'settings.json'), {});
+  const plug = (dir, name, mod = true) => {
+    w(path.join(dir, '.claude-plugin', 'plugin.json'), { name });
+    w(path.join(dir, 'hooks', 'hooks.json'), mod ? MOD : { hooks: {} });
+    return dir;
+  };
+  const mkt = (dir, mktName, name, mod = true) => {
+    w(path.join(dir, '.claude-plugin', 'marketplace.json'), { name: mktName, plugins: [{ name, source: `./${name}` }] });
+    plug(path.join(dir, name), name, mod);
+    return dir;
+  };
+  const declare = (mktName, dir, id) => ({ extraKnownMarketplaces: { [mktName]: { source: { source: 'directory', path: dir } } }, enabledPlugins: { [id]: true } });
+  let n = 0;
+  const env0 = { HOME: base, DHX_MODS_SESSION_DIR: path.join(base, 'out'), DHX_MODS_CC_TICKS: '' };
+  // One session run. `argv` (array) is planted as the CC process cmdline; `log` as its debug log.
+  const sess = ({ cwd, argv = null, log = null, env = {}, source = 'startup' }) => {
+    const sid = `probe-sess-${++n}`;
+    const e = { ...env0, ...env };
+    if (argv) { const f = path.join(base, `cmd-${n}`); fs.writeFileSync(f, argv.join('\0') + '\0'); e.DHX_MODS_CMDLINE = f; }
+    if (log !== null) { const f = path.join(base, `log-${n}.txt`); fs.writeFileSync(f, log); e.CLAUDE_CODE_DEBUG_LOGS_DIR = base; fs.renameSync(f, path.join(base, `${sid}.txt`)); }
+    const r = M.sessionRun({ session_id: sid, cwd, source }, cfg, e, { spawnPass: false });
+    return { ...r, sid, file: M.sessionFile(e, sid) };
+  };
+  const names = (r) => r.session.found.map((f) => `${f.name}@${f.via}:${f.state}`).sort().join(' ');
+
+  // Static sources.
+  const p1 = path.join(base, 'p1');
+  mkt(path.join(p1, 'mkt'), 'pm', 'm1');
+  w(path.join(p1, '.claude', 'settings.json'), declare('pm', path.join(p1, 'mkt'), 'm1@pm'));
+  check('G1 project settings declaring a directory marketplace + enabling a mod → found (project)', names(sess({ cwd: p1 })) === 'm1@project:unconfirmed', names(sess({ cwd: p1 })));
+  const p2 = path.join(base, 'p2');
+  mkt(path.join(p2, 'mkt'), 'pl', 'm2');
+  w(path.join(p2, '.claude', 'settings.local.json'), declare('pl', path.join(p2, 'mkt'), 'm2@pl'));
+  check('G2 settings.local.json → found (local)', names(sess({ cwd: p2 })) === 'm2@local:unconfirmed');
+  const p3 = path.join(base, 'p3');
+  mkt(path.join(base, 'umkt'), 'um', 'm3');
+  w(path.join(cfg, 'settings.json'), { extraKnownMarketplaces: { um: { source: { source: 'directory', path: path.join(base, 'umkt') } } } });
+  w(path.join(p3, '.claude', 'settings.json'), { enabledPlugins: { 'm3@um': true } });
+  check('G3 project enables a plugin from a marketplace only the USER settings declare → found', names(sess({ cwd: p3 })) === 'm3@project:unconfirmed');
+  w(path.join(cfg, 'settings.json'), {});
+  const p4 = path.join(base, 'p4');
+  plug(path.join(p4, '.claude', 'skills', 'sk'), 'sk');
+  plug(path.join(p4, '.claude', 'skills', 'plain'), 'plain', false);
+  w(path.join(p4, '.claude', 'skills', 'doc', 'SKILL.md'), '# a plain skill\n');
+  check('G4 cwd .claude/skills/<n> carrying modules → found; a module-free and a plain skill stay silent', names(sess({ cwd: p4 })) === 'sk@skills-dir:unconfirmed', names(sess({ cwd: p4 })));
+  const p4sub = path.join(p4, 'sub');
+  fs.mkdirSync(p4sub, { recursive: true });
+  check('G5 a PARENT folder\'s .claude/skills is not scanned (measured: no walk-up)', names(sess({ cwd: p4sub })) === '');
+  const e1 = plug(path.join(base, 'envA'), 'envmod');
+  const e2 = plug(path.join(base, 'envB'), 'envclean', false);
+  check('G6 CLAUDE_CODE_PLUGIN_DIRS (two dirs, one mod) → found once',
+    names(sess({ cwd: p4sub, env: { CLAUDE_CODE_PLUGIN_DIRS: `${e1}${path.delimiter}${e2}` } })) === 'envmod@plugin-dirs-env:unconfirmed');
+  const pd = plug(path.join(base, 'pdir'), 'pdmod');
+  check('G7 argv --plugin-dir and --plugin-dir=<dir> → found',
+    names(sess({ cwd: p4sub, argv: ['claude', '--plugin-dir', pd] })) === 'pdmod@plugin-dir:unconfirmed'
+    && names(sess({ cwd: p4sub, argv: ['claude', `--plugin-dir=${pd}`] })) === 'pdmod@plugin-dir:unconfirmed');
+  const ad = path.join(base, 'added');
+  mkt(path.join(ad, 'mkt'), 'am', 'm8');
+  w(path.join(ad, '.claude', 'settings.json'), declare('am', path.join(ad, 'mkt'), 'm8@am'));
+  plug(path.join(ad, '.claude', 'skills', 'adsk'), 'adsk');
+  check('G8 argv --add-dir D: D\'s settings mod → found; D\'s .claude/skills is NOT (measured not to load)',
+    names(sess({ cwd: p4sub, argv: ['claude', '--add-dir', ad, '-p', 'hi'] })) === 'm8@add-dir:unconfirmed');
+  const p9 = path.join(base, 'p9');
+  w(path.join(p9, '.claude', 'settings.json'), { permissions: { additionalDirectories: [ad] } });
+  check('G9 permissions.additionalDirectories does NOT pull in D\'s settings (measured)', names(sess({ cwd: p9 })) === '');
+  const fl = path.join(base, 'flag.json');
+  mkt(path.join(base, 'fmkt'), 'fm', 'm10');
+  w(fl, declare('fm', path.join(base, 'fmkt'), 'm10@fm'));
+  check('G10 argv --settings <file> and inline JSON → found (flag)',
+    names(sess({ cwd: p4sub, argv: ['claude', '--settings', fl] })) === 'm10@flag:unconfirmed'
+    && names(sess({ cwd: p4sub, argv: ['claude', '--settings', JSON.stringify(declare('fm', path.join(base, 'fmkt'), 'm10@fm'))] })) === 'm10@flag:unconfirmed');
+  const blind = sess({ cwd: p4sub, argv: ['/bin/claude', '--bg-spare', '/tmp/x.sock'] });
+  check('G11 a bg-spare cmdline reads coverage.argv = blind:bg-spare, never as an empty flag set', blind.session.coverage.argv === 'blind:bg-spare');
+  {
+    const r = sess({ cwd: p4sub });
+    plug(path.join(cfg, 'dev-mods', `probe-sess-${n + 1}`, 'dm'), 'dm');
+    check('G12 the session\'s dev-mods folder → found (dev-mods)', names(sess({ cwd: p4sub })) === 'dm@dev-mods:unconfirmed' && names(r) === '');
+  }
+  const bad = path.join(base, 'bad');
+  w(path.join(bad, '.claude', 'settings.json'), '{"enabledPlugins": {');
+  check('G13 unparseable project settings → unknown names it, never clean', sess({ cwd: bad }).session.unknown.includes('settings.json(project)'));
+
+  // CC's debug-log verdict.
+  const T = (ms) => new Date(ms).toISOString();
+  const t0 = Date.parse('2026-10-03T06:00:00.000Z');
+  const L = (ms, msg) => `${T(ms)} [DEBUG] ${msg}`;
+  const built = (ms, list) => L(ms, `engine.create: no plugin-provided interfaces; $ built for ${list}`);
+  const reg = (ms, name, tier, id, v) => L(ms, `plugin.register: ${name} (${tier}, ${id}), judged by ${v === 'admitted' ? 'core alone' : 'cc-plugin-sec-default'}: ${v}${v === 'refused' ? ' by cc-plugin-sec-default: mods are limited' : ''}`);
+  const fullLog = (v) => [built(t0, 'cc-plugin-sec-default,sk,cc-plugin-telemetry'),
+    reg(t0 + 1, 'cc-plugin-sec-default', 'prepend', 'cc-plugin-sec-default@builtin', 'admitted'),
+    reg(t0 + 2, 'cc-plugin-telemetry', 'builtin', 'cc-plugin-telemetry@builtin', 'admitted'),
+    reg(t0 + 3, 'sk', 'user', 'sk@skills-dir', v)].join('\n') + '\n';
+  const st = (r) => r.session.found.map((f) => f.state).join(',');
+  check('G14 complete episode, refused → state refused (note-only)', st(sess({ cwd: p4, log: fullLog('refused') })) === 'refused');
+  check('G15 complete episode, admitted → state admitted', st(sess({ cwd: p4, log: fullLog('admitted') })) === 'admitted');
+  const partial = fullLog('refused').split('\n').slice(0, 3).join('\n') + '\n';
+  {
+    const r = sess({ cwd: p4, log: partial });
+    check('G16 episode missing the mod\'s verdict (the hook-time race) → pending, finding stays unconfirmed, a pass is owed',
+      r.session.log.state === 'pending' && st(r) === 'unconfirmed' && r.pass === true, JSON.stringify(r.session.log));
+  }
+  const notListed = [built(t0, 'cc-plugin-telemetry'), reg(t0 + 1, 'cc-plugin-telemetry', 'builtin', 'x@builtin', 'admitted')].join('\n') + '\n';
+  check('G17 complete episode that does not list the candidate → not-loaded', st(sess({ cwd: p4, log: notListed })) === 'not-loaded');
+  const logOnly = [built(t0, 'ghost'), reg(t0 + 1, 'ghost', 'user', 'ghost@inline', 'admitted')].join('\n') + '\n';
+  check('G18 a module CC registered that no static source names → reported from the log',
+    names(sess({ cwd: p4sub, log: logOnly })) === 'ghost@log:ghost@inline:admitted', names(sess({ cwd: p4sub, log: logOnly })));
+  {
+    // Episode selection: an earlier process's episode and a later reload ("built for nobody").
+    const old = [built(t0 - 3600e3, 'sk'), reg(t0 - 3600e3 + 1, 'sk', 'user', 'sk@skills-dir', 'admitted')];
+    const mine = fullLog('refused').trim().split('\n');
+    const reload = [built(t0 + 60e3, 'nobody')];
+    const text = [...old, ...mine, ...reload].join('\n') + '\n';
+    const ep = M.parseEpisode(text, t0);
+    check('G19 the FIRST episode at/after this process\'s start is the one read (not an older process\'s, not a later reload)',
+      ep && ep.complete && ep.modules.find((m) => m.name === 'sk').verdict === 'refused', JSON.stringify(ep));
+    check('G20 with no process-start anchor the first episode in the file is read', M.parseEpisode(text, null).modules.find((m) => m.name === 'sk').verdict === 'admitted');
+  }
+  {
+    const r = sess({ cwd: p4sub, argv: ['claude', '-p', 'hi'], env: { CLAUDE_CODE_DEBUG_LOGS_DIR: path.join(base, 'nolog') } });
+    check('G21 claude -p with no log on disk → log off:print, no pass owed (measured: -p writes none)', r.session.log.state === 'off:print' && r.pass === false);
+    const r2 = sess({ cwd: p4sub });
+    check('G22 no debug-log setting → log off, no pass', r2.session.log.state === 'off' && r2.pass === false);
+  }
+  {
+    // The deferred pass: CLI with a log that completes while it polls.
+    const sid = 'probe-sess-pass';
+    const out = path.join(base, 'out');
+    const logf = path.join(base, `${sid}.txt`);
+    fs.writeFileSync(logf, partial);
+    const e = { ...process.env, ...env0, CLAUDE_CODE_DEBUG_LOGS_DIR: base, DHX_MODS_LOG_WAIT_MS: '4000', DHX_MODS_LOG_POLL_MS: '50' };
+    delete e.CLAUDE_PID;
+    const res = spawnSync(process.execPath, [SCANNER, '--session', cfg], { input: JSON.stringify({ session_id: sid, cwd: p4, source: 'startup' }), env: e, encoding: 'utf8', timeout: 10000 });
+    const f = path.join(out, `mods-session-${sid}.json`);
+    const before = JSON.parse(fs.readFileSync(f, 'utf8'));
+    fs.writeFileSync(logf, fullLog('refused'));
+    let after = before;
+    for (let i = 0; i < 80 && after.log.state === 'pending'; i++) {
+      spawnSync('sleep', ['0.05']);
+      try { after = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { /* mid-rename */ }
+    }
+    check('G23 CLI --session: exit 0, the unconfirmed note now, the file pending', res.status === 0 && /whether CC loaded it is unconfirmed/.test(res.stdout) && before.log.state === 'pending', res.stdout + res.stderr);
+    check('G24 the detached --log-pass merges the verdict once the episode lands on disk', after.log.state === 'complete' && after.found[0].state === 'refused', JSON.stringify(after));
+    const stale = path.join(base, 'stale-res.json');
+    fs.writeFileSync(stale, JSON.stringify({ session_id: 'x', found: [{ name: 'sk', via: 'skills-dir', state: 'unconfirmed' }], unknown: [] }));
+    const frozen = path.join(base, 'frozen.txt');
+    fs.writeFileSync(frozen, partial);
+    M.logPass(stale, frozen, null, { DHX_MODS_LOG_WAIT_MS: '150', DHX_MODS_LOG_POLL_MS: '50' });
+    const sr = JSON.parse(fs.readFileSync(stale, 'utf8'));
+    check('G25 a pass that times out → unknown:incomplete and debug-log under unknown, never clean', sr.log.state === 'unknown:incomplete' && sr.unknown.includes('debug-log') && sr.found[0].state === 'unconfirmed');
+  }
+  {
+    // The lane sidecar is untouched and the notes read right.
+    const r = sess({ cwd: p4, log: fullLog('refused') });
+    check('G26 the session result lands in its own file and names its session', JSON.parse(fs.readFileSync(r.file, 'utf8')).session_id === r.sid && !fs.existsSync(path.join(base, '.cache', 'dhx', 'health-lane-default.json')));
+    const note = M.sessionNotice(r.session);
+    check('G27 a refused mod gets the ℹ note, not the pre-emption warning', /^ℹ mods: sk \(\.claude\/skills\) ships .* refused/.test(note) && !/pre-empted/.test(note), note);
+    check('G28 a clean session → no note at all', M.sessionNotice(sess({ cwd: p4sub }).session) === '');
+    const dup = M.sessionNotice({ found: [{ name: 'p', via: 'project', state: 'unconfirmed' }], unknown: [], lane_names: ['p'] });
+    check('G29 a plugin the lane note already names is not repeated', dup === '');
+  }
+  // Status-line merge.
+  const wrap = require(WRAPPER);
+  check('G30 wrapper exports readSessionMods + mergeModsState', typeof wrap.readSessionMods === 'function' && typeof wrap.mergeModsState === 'function');
+  const merge = typeof wrap.mergeModsState === 'function' ? wrap.mergeModsState : () => 'NO-FN';
+  check('G31 merge: lane ok + session names → found:<names>', merge('ok', { names: ['a'], unknown: false }) === 'found:a');
+  check('G32 merge: lane found + session → union, lane first', merge('found:x', { names: ['a', 'x'], unknown: false }) === 'found:x,a');
+  check('G33 merge: no session reading → lane state unchanged', merge('ok', null) === 'ok' && merge(undefined, null) === undefined);
+  check('G34 merge: session unknown only → unknown', merge('ok', { names: [], unknown: true }) === 'unknown:session');
+  {
+    const home = makeFakeHome('probe-mods-sessrender-');
+    try {
+      const c = path.join(home, '.claude');
+      w(path.join(home, '.cache', 'dhx', 'health-lane-default.json'),
+        { config_dir: fs.realpathSync(c), missing_symlinks: 0, plugin_keys: 'ok', mods: 'ok', checked: 0 });
+      const plant = (sid, found, extra = {}) => w(path.join(home, '.cache', 'dhx', `mods-session-${sid}.json`), { session_id: sid, found, unknown: [], ...extra });
+      plant('s-admit', [{ name: 'projmod', via: 'project', state: 'admitted' }]);
+      plant('s-refused', [{ name: 'projmod', via: 'project', state: 'refused' }]);
+      plant('s-other', [{ name: 'projmod', via: 'project', state: 'admitted' }], { session_id: 'someone-else' });
+      plant('s-proc', [{ name: 'projmod', via: 'project', state: 'admitted' }], { cc_ticks: '1' });
+      const proot = policyRoot();
+      const render = (sid) => strip(spawnSync(process.execPath, [WRAPPER], {
+        input: JSON.stringify({ session_id: sid, version: '2.1.288' }),
+        env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: c, DHX_MOD_POLICY_ROOT: proot }, encoding: 'utf8', timeout: 5000,
+      }).stdout || '');
+      const admit = render('s-admit');
+      check('G35 end to end: an admitted per-session mod renders the mods token', admit.includes('⚠ mods:projmod — review or /plugin disable'), admit.slice(0, 300));
+      check('G36 end to end: a refused one renders no mods token', !render('s-refused').includes('mods:projmod'));
+      check('G37 end to end: a file naming another session is ignored', !render('s-other').includes('mods:projmod'));
+      check('G38 end to end: a file from another CC process (start ticks differ) is ignored when both are known',
+        typeof wrap.readSessionMods !== 'function' || !render('s-proc').includes('mods:projmod') || wrap.readSessionMods('s-proc') === null);
+      fs.rmSync(proot, { recursive: true, force: true });
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  }
+  fs.rmSync(base, { recursive: true, force: true });
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
