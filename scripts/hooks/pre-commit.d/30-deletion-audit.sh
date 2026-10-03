@@ -559,7 +559,7 @@ PATCH_TRUNCATED=0   # never inherited from the environment: only the emission be
   PATCH="$(git diff --cached --no-color --no-ext-diff --no-textconv --unified=0 HEAD 2>/dev/null)"
   PATCH_LINES="$(printf '%s\n' "$PATCH" | wc -l)"
   if [ "$PATCH_LINES" -gt "$PATCH_CAP" ]; then
-    printf '%s\n' "$PATCH" | head -n "$PATCH_CAP"
+    head -n "$PATCH_CAP" <<<"$PATCH"
     echo
     echo "  !! TRUNCATED at ${PATCH_CAP} of ${PATCH_LINES} lines — this is NOT a clean read."
     echo "  !! See the rest before committing:"
