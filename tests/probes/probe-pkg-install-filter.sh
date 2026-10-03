@@ -6,20 +6,32 @@
 # SAFE_FOR_LIVE: yes
 #
 # Invariants exercised (the reducer's behavioral contract):
-#   1. SUMMARIZER (rc==0 compactor, stdin fixtures): keeps the success summary,
+#   1. SUMMARIZER (success compactor, stdin fixtures): keeps the success summary,
 #      collapses npm `warn deprecated` / yarn `warning` to a count, drops
-#      progress/funding/fetch noise, ALWAYS emits a positive PASS signal, and
-#      tail-dumps unrecognized success output (never silent).
-#   2. REWRITER (PreToolUse JSON in, decision out): fires only on a single clean
-#      install-class invocation; emits {} (no-op) for non-installs, run scripts,
-#      compound/piped/redirected commands, output-shaping flags, and self-refs.
-#   3. HYBRID END-TO-END contract (the load-bearing guarantees):
-#      a. SUCCESS  -> output is COMPACTED (summary kept, noise gone), exit 0.
-#      b. FAILURE  -> output is BYTE-IDENTICAL to the raw failure (full
-#         passthrough, HP-040 cause never eaten) AND the runner's exit code is
-#         PRESERVED through the wrapper.
+#      progress/funding/fetch noise, keeps `time` output, ALWAYS emits a positive
+#      PASS signal, and tail-dumps unrecognized success output (never silent).
+#   2. CLASSIFIER (PostToolUse JSON in, decision out): reduces only a single clean
+#      install-class invocation — at the command head after env assignments and
+#      the command-prefix wrapper set are peeled — and emits {} for non-installs,
+#      run scripts, compound/piped/redirected commands, output-shaping flags, and
+#      an install token in argument position.
+#   3. OUTPUT CONTRACT (HP-074): the reply is a schema-matching Bash output object
+#      — the ORIGINAL tool_response with only .stdout (the summary) and .stderr
+#      (cleared; it was folded into the summary) overridden — and it never carries
+#      updatedInput or a permission decision, so the call's tool_input (timeout,
+#      run_in_background, …) is untouched by construction.
+#   4. STRUCTURAL GATES: {} for anything but a foreground, completed PostToolUse:Bash
+#      result — a PreToolUse or PostToolUseFailure payload, a backgrounded / interrupted
+#      / image / persisted-to-disk result, a non-Bash tool, bad JSON, a missing summarizer.
+#   5. WIRING: registered on PostToolUse:Bash only (never PreToolUse, never
+#      PostToolUseFailure), and the only updatedToolOutput producer the manifest
+#      routes to PostToolUse:Bash (two would race last-write-wins).
 #
-# Backs: docs/decisions.md 2026-05-31 package-install output-reducer row (HP-040 cause-eating + HP-041 updatedInput).
+# The live half — CC actually replacing an exit-0 result and routing a failure raw
+# past the hook — is the HP-074 observer, .inactive/probe-posttooluse-updatedtooloutput-contract.sh.
+#
+# Backs: docs/decisions.md 2026-10-02 "pkg-install reducer moves to PostToolUse" row
+#   (+ the 2026-05-31 package-install output-reducer row), HP-040, HP-074.
 # Mirrors the forgefinder ff-test-output-filter.test.js assertion template (17 cases).
 #
 # How to run: bash tests/probes/probe-pkg-install-filter.sh
@@ -30,45 +42,30 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 FILTER="$ROOT/dhx/dhx-pkg-install-filter.sh"
 SUMMARIZE="$ROOT/dhx/dhx-pkg-install-summarize.sh"
+MANIFEST="$ROOT/dhx-plugin/plugins/dhx/hooks/hooks.json"
 
 PASS=0; FAIL=0
 ck() { if [ "$1" -eq 0 ]; then printf 'OK   %s\n' "$2"; PASS=$((PASS+1)); else printf 'FAIL %s\n' "$2"; FAIL=$((FAIL+1)); fi; }
 
-# JSON PreToolUse payload for a Bash command. Carries the OPTIONAL Bash fields
-# (timeout / description / run_in_background) every real CC call can carry:
-# updatedInput REPLACES the whole tool-input object (CC consumes
-# `updatedInput ?? t`, no merge — verified from CC 2.1.241 source, see
-# .planning/backlog 2026-08-18 updatedInput brief), so a rewrite emitting
-# {command} alone silently drops them and the probe must be able to see that.
-j() { printf '{"tool_name":"Bash","tool_input":{"command":%s,"timeout":600000,"description":"probe payload","run_in_background":true}}' "$(jq -Rn --arg c "$1" '$c')"; }
-# Rewritten command (empty string if the hook emitted {}).
-rewrite_of() { j "$1" | bash "$FILTER" | jq -r '.hookSpecificOutput.updatedInput.command // empty'; }
-decision_of() { j "$1" | bash "$FILTER" | jq -r '.hookSpecificOutput.permissionDecision // "NOOP"'; }
+# PostToolUse payload for a completed foreground Bash call. Carries the optional
+# Bash input fields every real call can carry, and the Bash output shape CC sends
+# (2.1.288: {stdout, stderr, interrupted, isImage, noOutputExpected}).
+#   $1 command  $2 stdout  $3 stderr (default empty)
+j() {
+  jq -nc --arg c "$1" --arg o "${2-added 2 packages, and audited 3 packages in 401ms}" --arg e "${3:-}" '{
+    hook_event_name:"PostToolUse", tool_name:"Bash", tool_use_id:"toolu_probe",
+    tool_input:{command:$c, timeout:600000, description:"probe payload"},
+    tool_response:{stdout:$o, stderr:$e, interrupted:false, isImage:false, noOutputExpected:false}}'
+}
+reduce() { bash "$FILTER"; }                       # payload on stdin -> hook reply
+out_of() { j "$@" | reduce | jq -r '.hookSpecificOutput.updatedToolOutput.stdout // "NOOP"'; }
+fires()  { [ "$(out_of "$1" | head -n 1 | cut -c1-26)" = "[pkg-install-filter] PASS:" ]; }
 has()  { grep -qF -- "$2" <<<"$1"; }   # literal substring present
 hasnt() { ! grep -qF -- "$2" <<<"$1"; }
 
 TMP=$(mktemp -d)
-[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — the end-to-end cases would run the REAL npm/pip in the current directory"; exit 1; }
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — the missing-summarizer case would write a hook copy into the current directory"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
-
-# Fake package-manager binary that cats a fixture file and exits a chosen code,
-# ignoring its args — lets the end-to-end test run the rewritten wrapper without
-# touching the network. Sets <out-var> to the bin dir to prepend to PATH. The dir lives under
-# the trapped $TMP (it used to be a bare mktemp that nothing removed).
-# OUT-VAR, never `X=$(make_fake_bin …)`: a builder run inside $( ) is a subshell, so its setup
-# gate's `exit 1` would stop only the subshell, the caller would carry on with an empty path
-# into `git -C ""` (= the real repo), and `TMPS+=` would be discarded (the sandbox leaked).
-# 2026-09-25 fixture-setup brief.
-# Gate on the binary itself: with it missing, PATH falls through to the REAL npm/pip, which
-# then installs into the current directory (reproduced 2026-09-25: package-lock.json created).
-make_fake_bin() { # $1=out-var  $2=binname  $3=fixture-file  $4=exit-code
-  local _out="$1" bin; bin=$(mktemp -d "$TMP/bin-XXXXXX")
-  [[ -n "$bin" && -d "$bin" ]] || { echo "FAIL fixture setup: mktemp -d failed for the fake $2 bin under $TMP"; exit 1; }
-  printf '#!/usr/bin/env bash\ncat %q\nexit %s\n' "$3" "$4" > "$bin/$2"
-  chmod +x "$bin/$2"
-  [[ -n "$bin" && -x "$bin/$2" ]] || { echo "FAIL fixture setup: fake $2 did not build under $TMP — refusing to let the real $2 run"; exit 1; }
-  printf -v "$_out" '%s' "$bin"
-}
 
 # ============================ (1) SUMMARIZER ===============================
 echo "=== summarizer: npm small install (already terse — both lines kept) ==="
@@ -102,6 +99,13 @@ out=$(printf '%s\n' "$PIP_WARN" | bash "$SUMMARIZE")
 has "$out" "WARNING: You are using pip";  ck $? "pip: keeps ^WARNING: advisory"
 has "$out" "Successfully installed";      ck $? "pip: still keeps Successfully installed"
 
+echo "=== summarizer: \`time <install>\` keeps the timing the caller asked for ==="
+TIMED=$'Collecting six\nSuccessfully installed six-1.17.0\n\nreal\t0m1.234s\nuser\t0m0.901s\nsys\t0m0.100s'
+out=$(printf '%s\n' "$TIMED" | bash "$SUMMARIZE")
+has "$out" $'real\t0m1.234s';             ck $? "time: keeps real"
+has "$out" $'sys\t0m0.100s';              ck $? "time: keeps sys"
+hasnt "$out" "Collecting six";            ck $? "time: still drops the install noise"
+
 echo "=== summarizer: unrecognized success output -> raw tail, never silent ==="
 WEIRD=$'some unmodeled tool output\nthat matches no summary shape\nfinal line'
 out=$(printf '%s\n' "$WEIRD" | bash "$SUMMARIZE")
@@ -112,151 +116,153 @@ echo "=== summarizer: empty input -> explicit message, never silent ==="
 out=$(printf '' | bash "$SUMMARIZE")
 has "$out" "no output";                   ck $? "empty: explicit 'no output' message"
 
-# ============================ (2) REWRITER ================================
-echo "=== rewriter: fires on a bare install, with the hybrid wrapper shape ==="
-rw=$(rewrite_of "npm install")
-[ -n "$rw" ];                             ck $? "npm install: emits a rewrite (not {})"
-has "$rw" "dhx-pkg-install-summarize.sh"; ck $? "npm install: routes success through the summarizer"
-has "$rw" 'exit $rc';                     ck $? "npm install: preserves the runner exit code"
-has "$rw" '2>&1';                         ck $? "npm install: merges stderr into the capture"
-has "$rw" 'if [ "$rc" -eq 0 ]';           ck $? "npm install: branches on exit code (hybrid)"
-has "$rw" 'else cat "$T"';                ck $? "npm install: failure branch cats the full capture"
-[ "$(decision_of "npm install")" = "allow" ]; ck $? "npm install: permissionDecision allow"
-
-echo "=== rewriter: candidates across managers ==="
-for c in "npm i" "npm ci" "pnpm install" "pnpm add lodash" "yarn" "yarn add react" \
+# ============================ (2) CLASSIFIER ===============================
+echo "=== classifier: candidates across managers (bare, path-prefixed, env/whitespace-prefixed) ==="
+for c in "npm install" "npm i" "npm ci" "pnpm install" "pnpm add lodash" "yarn" "yarn add react" \
+         "yarn --frozen-lockfile" \
          "pip install requests" "pip3 install -r requirements.txt" \
          "python3 -m pip install six" "uv pip install ruff" \
          "/home/u/.venv/bin/pip install six" "./venv/bin/pip install -r reqs.txt" \
          "../env/bin/pip3 install ruff" "/opt/py/bin/python3 -m pip install six" \
-         "/usr/local/bin/npm install"; do
-  [ "$(decision_of "$c")" = "allow" ]; ck $? "candidate fires (path-prefixed ok): $c"
+         "/usr/local/bin/npm install" \
+         "FOO=bar pip install six" "FOO=bar BAZ=qux npm ci" "  pip install six"; do
+  fires "$c"; ck $? "candidate reduces: $c"
 done
 
-echo "=== rewriter: bypass / no-op cases (emit {}) ==="
+echo "=== classifier: command-prefix wrappers are peeled (coverage restored 2026-10-02) ==="
+# The ten shapes measured regressing on 2026-08-23, when head-anchoring was
+# introduced for producer disjointness and only env assignments were stripped
+# (.planning/backlog/2026-08-23-pkg-install-filter-command-prefix-coverage.md).
+# On the output side the reducer emits no updatedInput, so peeling a wrapper can
+# no longer create a race with dhx-pytest-cgroup-cap.sh.
+for c in "sudo pip install six" "timeout 600 pip install six" "time pip install six" \
+         "env pip install six" "nice -n 10 npm install" "nohup npm install" \
+         "command pip install six" "stdbuf -oL pip install six" \
+         "poetry run pip install six" "uv run pip install six"; do
+  fires "$c"; ck $? "wrapper peeled (measured regression restored): $c"
+done
+# Each wrapper's own argument grammar: an option that takes a value consumes the
+# next word; clustered/attached values and `--opt=value` are one word.
+for c in "sudo -E pip install six" "sudo -u root -H pip install six" "sudo --preserve-env=PATH npm ci" \
+         "sudo -- pip install six" \
+         "timeout --preserve-status 600 pip install six" "timeout -k 5 -s KILL 10m npm ci" \
+         "timeout 1.5h pip install six" \
+         "time -p npm install" "/usr/bin/time -o /tmp/t pip install six" \
+         "env -i FOO=1 pip install six" "env -u PYTHONPATH pip install six" \
+         "nice -5 npm install" "nice --adjustment=5 npm install" \
+         "command -p pip install six" "stdbuf -o L pip install six" "stdbuf -i0 -oL -eL npm install" \
+         "uv run --with ruff pip install six" "uv run -p 3.12 python -m pip install six" \
+         "/usr/bin/sudo pip install six" \
+         "FOO=1 sudo -E BAR=2 timeout 60 nice -n 5 pip install six"; do
+  fires "$c"; ck $? "wrapper grammar: $c"
+done
+
+echo "=== classifier: no-op cases (emit {}) ==="
 for c in "ls -la" "npm test" "npm run build" "npm run install" "pip download six" \
          "npm install foo | tail -5" "npm install > out.txt" "cd app && npm install" \
          "npm install --silent" "pip install --dry-run six" "pip install --help" \
          "npm install --json" "echo \$(npm install)" \
          "/opt/py/bin/python3 script.py" "/home/u/.venv/bin/pip download six" \
-         "pip install six 2>&1" "/home/u/.venv/bin/pip install six 2>&1"; do
-  [ "$(decision_of "$c")" = "NOOP" ]; ck $? "bypass no-op: $c"
+         "pip install six 2>&1" "/home/u/.venv/bin/pip install six 2>&1" "/usr/bin/yarn"; do
+  [ "$(out_of "$c")" = "NOOP" ]; ck $? "no-op: $c"
 done
-echo "=== rewriter: HEAD-anchored is_install + bare-& / paren compound bail (2026-08-23) ==="
-# Producer disjointness is STRUCTURAL: this hook classifies at the command HEAD,
-# so it can never claim a command whose head belongs to another PreToolUse:Bash
-# rewriter. The two shapes below are the families measured OVERLAPPING with
-# dhx-pytest-cgroup-cap.sh at dbac90c — CC resolves competing updatedInput in
-# COMPLETION ORDER (nondeterministic; see docs/hook-dev-guide.md § Two hooks
-# rewriting the same Bash input), so an overlap silently drops one rewrite
-# wholesale. Cross-producer enforcement:
-# tests/probes/probe-updatedinput-producer-disjointness.sh.
-#
-# (A) bare `&`, `(`, `)` are compound separators this hook's header already
-#     declares out of scope; the old bail-list carried `&&` but not `&`, so it
-#     wrapped both halves and summarized the SECOND command's output as install
-#     noise — wrong on its own terms, before disjointness enters.
+
+echo "=== classifier: compound commands are never summarized (bare & / parens / newline) ==="
+# The summarizer models install output only: a compound command's other half would
+# be summarized as install noise. A newline separates commands exactly like `;`.
 for c in "pip install six & pytest" "npm install & pytest" \
          "pip install -e . & pytest tests/" "(pip install six)" \
-         "pip install six ( x )" "npm install &"; do
-  [ "$(decision_of "$c")" = "NOOP" ]; ck $? "compound bail (bare & / parens): $c"
+         "pip install six ( x )" "npm install &" \
+         "$(printf 'pytest\npip install six')" "$(printf 'pip install -e .\npytest')" \
+         "$(printf 'set -e\npip install six\npytest')" "$(printf 'npm install\npytest tests/')"; do
+  [ "$(out_of "$c")" = "NOOP" ]; ck $? "compound bail: $(printf '%s' "$c" | tr '\n' '|')"
 done
-# (B) an install token in ARGUMENT position is NOT an install invocation. The old
-#     leading class (^|[[:space:]]|/) matched anywhere, so a pytest-headed command
-#     merely carrying one fired this hook too.
+
+echo "=== classifier: an install token in ARGUMENT position is not an install ==="
 for c in "echo pip install six" "pytest tests/ pip install" \
          "pytest --rootdir=/x/npm i" "pytest /x/yarn add" \
          "pytest --basetemp=/tmp/pip install" "python -m pytest pip install"; do
-  [ "$(decision_of "$c")" = "NOOP" ]; ck $? "head-anchored (install token in arg position): $c"
-done
-# (D) a NEWLINE is a separator too, and grep -E anchors ^ at every LINE start —
-#     so without a newline bail, is_install matches an install on line 2 of a
-#     command whose real head is something else. Found by adversarial review of
-#     the head-anchoring change itself; ~half of all Bash calls are multi-line.
-for c in "$(printf 'pytest\npip install six')" \
-         "$(printf 'pip install -e .\npytest')" \
-         "$(printf 'set -e\npip install six\npytest')" \
-         "$(printf 'npm install\npytest tests/')"; do
-  [ "$(decision_of "$c")" = "NOOP" ]; ck $? "newline bail: multi-line command not claimed"
-done
-# (E) ACCEPTED COVERAGE REGRESSION, pinned so restoring it is a deliberate flip.
-#     Only env-assignments are stripped before the head anchor, so any COMMAND-
-#     PREFIX wrapper blocks the match. These are REAL installs that used to
-#     compact and no longer do — a lost optimization on a fail-open hook, not a
-#     correctness break. Restoring the wrapper set is deferred to
-#     .planning/backlog/2026-08-23-pkg-install-filter-command-prefix-coverage.md;
-#     when it lands, these assertions flip to "allow" and that is the signal.
-for c in "sudo pip install six" "timeout 600 pip install six" \
-         "nice -n 10 npm install" "poetry run pip install six" \
-         "env pip install six" "command pip install six"; do
-  [ "$(decision_of "$c")" = "NOOP" ]; ck $? "known regression (command-prefix wrapper not stripped): $c"
+  [ "$(out_of "$c")" = "NOOP" ]; ck $? "head-anchored: $c"
 done
 
-# (C) the head may still be whitespace- or env-assignment-prefixed, and
-#     path-prefixed heads keep firing (the venv-direct-call pattern).
-for c in "FOO=bar pip install six" "FOO=bar BAZ=qux npm ci" "  pip install six" \
-         "/home/u/.venv/bin/pip install six"; do
-  [ "$(decision_of "$c")" = "allow" ]; ck $? "head-anchored (env/whitespace/path prefix still fires): $c"
+echo "=== classifier: wrappers stop the peel where they must ==="
+# Peeling never turns a non-install into an install: a wrapper around pytest is
+# still pytest; `command -v` is a lookup; `env -S` re-splits a string; `xargs`
+# builds the install from stdin (its output is not the summarizer's shape);
+# `timeout` without a duration is not timeout's grammar; `poetry install` is not
+# in the matcher set.
+for c in "sudo pytest" "timeout 600 pytest" "nice -n 10 python -m pytest" "env pytest" \
+         "time pytest tests/" "uv run pytest" "poetry run pytest" \
+         "command -v pip install six" "env -S 'pip install six'" "xargs pip install" \
+         "timeout pip install six" "poetry install" "sudo echo pip install six"; do
+  [ "$(out_of "$c")" = "NOOP" ]; ck $? "peel stops: $c"
 done
 
-# Idempotency: an already-wrapped command must not double-wrap.
-rw=$(rewrite_of "npm install")
-[ "$(decision_of "$rw")" = "NOOP" ];      ck $? "idempotent: already-wrapped command not re-wrapped"
+# ============================ (3) OUTPUT CONTRACT ===========================
+echo "=== output contract: schema-matching Bash object, original fields kept, no input rewrite ==="
+reply=$(jq -nc '{hook_event_name:"PostToolUse", tool_name:"Bash",
+  tool_input:{command:"npm install", timeout:600000, description:"d"},
+  tool_response:{stdout:"added 3 packages\n47 packages are looking for funding",
+                 stderr:"npm warn deprecated a@1: x\nnpm warn deprecated b@2: y",
+                 interrupted:false, isImage:false, noOutputExpected:false,
+                 returnCodeInterpretation:"probe-extra-field"}}' | reduce)
+[ "$(jq -r '.hookSpecificOutput.hookEventName' <<<"$reply")" = "PostToolUse" ]; ck $? "contract: hookEventName PostToolUse"
+[ "$(jq -r '.hookSpecificOutput.updatedToolOutput | type' <<<"$reply")" = "object" ]; ck $? "contract: updatedToolOutput is an OBJECT (a string is not applied — HP-074)"
+[ "$(jq -c '.hookSpecificOutput.updatedToolOutput | keys' <<<"$reply")" = '["interrupted","isImage","noOutputExpected","returnCodeInterpretation","stderr","stdout"]' ]; \
+                                          ck $? "contract: every original tool_response field re-emitted (incl. an extra one)"
+[ "$(jq -r '.hookSpecificOutput.updatedToolOutput.returnCodeInterpretation' <<<"$reply")" = "probe-extra-field" ]; \
+                                          ck $? "contract: extra field value preserved"
+[ "$(jq -c '.hookSpecificOutput.updatedToolOutput | [.interrupted,.isImage,.noOutputExpected]' <<<"$reply")" = '[false,false,false]' ]; \
+                                          ck $? "contract: interrupted/isImage/noOutputExpected preserved"
+[ "$(jq -r '.hookSpecificOutput.updatedToolOutput.stderr' <<<"$reply")" = "" ]; ck $? "contract: stderr cleared (folded into the summary)"
+sout=$(jq -r '.hookSpecificOutput.updatedToolOutput.stdout' <<<"$reply")
+has "$sout" "added 3 packages";           ck $? "contract: stdout carries the summary"
+has "$sout" "npm warn deprecated (x2)";   ck $? "contract: stderr deprecations counted in the summary"
+hasnt "$sout" "looking for funding";      ck $? "contract: stdout noise dropped"
+[ "$(jq -r '[.. | objects | has("updatedInput") or has("permissionDecision")] | any' <<<"$reply")" = "false" ]; \
+                                          ck $? "contract: no updatedInput / permissionDecision anywhere (tool_input untouched by construction)"
+reply=$(j "pip install six" "" "" | reduce)
+has "$(jq -r '.hookSpecificOutput.updatedToolOutput.stdout' <<<"$reply")" "no output"; \
+                                          ck $? "contract: empty success output -> explicit 'no output' summary"
 
-echo "=== rewriter: caller's optional fields SURVIVE the rewrite (whole-object updatedInput) ==="
-# updatedInput replaces the entire tool_input, so the rewrite must re-emit the
-# original object with only .command overridden — {command} alone reverts the
-# caller's timeout to the default (and auto-backgrounds a capped 600000ms call)
-# and silently flips run_in_background:true to false.
-full=$(j "npm install" | bash "$FILTER")
-[ "$(jq -r '.hookSpecificOutput.updatedInput.timeout // empty' <<< "$full")" = "600000" ]; \
-                                          ck $? "preserve: timeout 600000 re-emitted in updatedInput"
-[ "$(jq -r '.hookSpecificOutput.updatedInput.description // empty' <<< "$full")" = "probe payload" ]; \
-                                          ck $? "preserve: description re-emitted in updatedInput"
-[ "$(jq -r '.hookSpecificOutput.updatedInput.run_in_background // empty' <<< "$full")" = "true" ]; \
-                                          ck $? "preserve: run_in_background true re-emitted in updatedInput"
-[ "$(jq -r '.hookSpecificOutput.updatedInput.command // empty' <<< "$full")" != "npm install" ]; \
-                                          ck $? "preserve: command is still the REWRITTEN one, not the original"
+# ============================ (4) STRUCTURAL GATES ==========================
+echo "=== structural gates: only a foreground, completed PostToolUse:Bash result is reduced ==="
+base=$(j "npm install")
+gate() { [ "$(jq -c "$1" <<<"$base" | reduce)" = "{}" ]; }
+gate '.hook_event_name = "PreToolUse" | del(.tool_response)'; ck $? "gate: PreToolUse payload (stale registration) -> {}"
+gate '.hook_event_name = "PreToolUse"';                       ck $? "gate: PreToolUse event name even with a tool_response -> {}"
+gate '.hook_event_name = "PostToolUseFailure" | del(.tool_response) | .error = "Exit code 1\nnpm error 404"'; \
+                                                              ck $? "gate: PostToolUseFailure payload -> {} (failure output is never touched)"
+gate '.tool_input.run_in_background = true';                  ck $? "gate: run_in_background -> {}"
+gate '.tool_response.backgroundTaskId = "b1"';                ck $? "gate: backgroundTaskId -> {}"
+gate '.tool_response.interrupted = true';                     ck $? "gate: interrupted -> {}"
+gate '.tool_response.isImage = true';                         ck $? "gate: isImage -> {}"
+gate '.tool_response.persistedOutputPath = "/x/tool-results/t"'; ck $? "gate: persisted-to-disk output -> {}"
+gate '.tool_name = "Read"';                                   ck $? "gate: non-Bash tool -> {}"
+gate '.tool_response = "added 2 packages"';                   ck $? "gate: non-object tool_response -> {}"
+[ "$(printf 'not json' | reduce)" = "{}" ];                   ck $? "gate: malformed stdin -> {}"
+mkdir -p "$TMP/lonely" && cp "$FILTER" "$TMP/lonely/" && [ -f "$TMP/lonely/dhx-pkg-install-filter.sh" ] \
+  || { echo "FAIL fixture setup: could not stage the missing-summarizer copy under $TMP"; exit 1; }
+[ "$(printf '%s' "$base" | bash "$TMP/lonely/dhx-pkg-install-filter.sh")" = "{}" ]; ck $? "gate: summarizer missing -> {} (fail-open)"
 
-# ============================ (3) HYBRID END-TO-END =======================
-echo "=== end-to-end: SUCCESS path compacts; exit 0 ==="
-printf '%s\n' "$NPM_LARGE" > "$TMP/npm-large.txt"
-make_fake_bin OKBIN npm "$TMP/npm-large.txt" 0
-rw=$(rewrite_of "npm install")
-e2e=$(PATH="$OKBIN:$PATH" bash -c "$rw" 2>&1); rc=$?
-[ "$rc" -eq 0 ];                          ck $? "e2e-success: wrapper exits 0"
-has "$e2e" "PASS:";                       ck $? "e2e-success: PASS header present"
-has "$e2e" "added 215 packages";          ck $? "e2e-success: summary line surfaced"
-has "$e2e" "npm warn deprecated (x3)";    ck $? "e2e-success: deprecations collapsed end-to-end"
-hasnt "$e2e" "looking for funding";       ck $? "e2e-success: funding noise removed end-to-end"
-
-echo "=== end-to-end: FAILURE path is byte-identical full passthrough; exit preserved (HP-040) ==="
-NPM_404=$'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@scope%2fpkg - Not found\nnpm error 404  \x27@scope/pkg@*\x27 is not in this registry.\nnpm error A complete log of this run can be found in: /home/x/.npm/_logs/debug-0.log'
-printf '%s\n' "$NPM_404" > "$TMP/npm-404.txt"
-make_fake_bin FAILBIN npm "$TMP/npm-404.txt" 1
-rw=$(rewrite_of "npm install @scope/pkg")
-PATH="$FAILBIN:$PATH" bash -c "$rw" > "$TMP/e2e-fail.out" 2>&1; rc=$?
-[ "$rc" -eq 1 ];                          ck $? "e2e-failure: runner exit code 1 preserved"
-diff -q "$TMP/npm-404.txt" "$TMP/e2e-fail.out" >/dev/null; ck $? "e2e-failure: output BYTE-IDENTICAL to raw failure (cause not eaten)"
-out=$(cat "$TMP/e2e-fail.out")
-hasnt "$out" "PASS:";                     ck $? "e2e-failure: summarizer NOT applied on failure"
-has "$out" "npm error 404";               ck $? "e2e-failure: the 404 cause survives intact"
-
-echo "=== end-to-end: native-build failure (THE TRAP) — full passthrough, exit 1 ==="
-PIP_WHEEL=$'Collecting cffi\n  Building wheel for cffi (pyproject.toml): started\n  gcc -pthread -B /usr/bin ... cffi/_cffi_backend.c\n  cffi/_cffi_backend.c:15:10: fatal error: ffi.h: No such file or directory\n     15 | #include <ffi.h>\n        |          ^~~~~~~\n  compilation terminated.\n  error: command \x27gcc\x27 failed with exit code 1\nERROR: Failed building wheel for cffi'
-printf '%s\n' "$PIP_WHEEL" > "$TMP/pip-wheel.txt"
-make_fake_bin WHEELBIN pip "$TMP/pip-wheel.txt" 1
-rw=$(rewrite_of "pip install cffi")
-PATH="$WHEELBIN:$PATH" bash -c "$rw" > "$TMP/e2e-wheel.out" 2>&1; rc=$?
-[ "$rc" -eq 1 ];                          ck $? "e2e-trap: pip wheel-build failure exit 1 preserved"
-diff -q "$TMP/pip-wheel.txt" "$TMP/e2e-wheel.out" >/dev/null; ck $? "e2e-trap: full traceback BYTE-IDENTICAL (ffi.h cause + summary both survive)"
-
-echo "=== end-to-end: exit code other than 1 also preserved ==="
-printf 'boom\n' > "$TMP/boom.txt"
-make_fake_bin B7 npm "$TMP/boom.txt" 7
-rw=$(rewrite_of "npm ci")
-PATH="$B7:$PATH" bash -c "$rw" >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 7 ];                          ck $? "e2e: arbitrary exit code 7 preserved through wrapper"
+# ============================ (5) WIRING ==================================
+echo "=== wiring: PostToolUse:Bash only, and the only output producer there ==="
+reg() { jq -r --arg ev "$1" '.hooks[$ev] // [] | .[] | select((.matcher // "") | test("^(|\\*|.*\\bBash\\b.*)$")) | .hooks[].command' "$MANIFEST"; }
+has "$(reg PostToolUse)" 'dhx-pkg-install-filter.sh';          ck $? "wiring: registered on PostToolUse:Bash"
+hasnt "$(reg PreToolUse)" 'dhx-pkg-install-filter.sh';         ck $? "wiring: NOT registered on PreToolUse (no updatedInput producer left behind)"
+hasnt "$(reg PostToolUseFailure)" 'dhx-pkg-install-filter.sh'; ck $? "wiring: NOT registered on PostToolUseFailure (CC drops the rewrite there anyway)"
+# Two PostToolUse updatedToolOutput producers on one call race last-write-wins
+# (CC 2.1.288 schema text: "hooks run in parallel on the ORIGINAL output"). Roster
+# from source text: a non-comment line naming updatedToolOutput. Covers the plugin
+# manifest only — the live settings.json channel (gsd-* hooks) is not in-repo.
+producers=()
+while IFS= read -r entry; do
+  script=$(printf '%s' "$entry" | sed -E 's/.*hooks\/([^"]+)".*/\1/')
+  case "$entry" in *CLAUDE_PLUGIN_ROOT*) path="$ROOT/dhx-plugin/plugins/dhx/hooks/$script" ;; *) path="$ROOT/dhx/$script" ;; esac
+  [ -f "$path" ] && awk '/updatedToolOutput/ && $0 !~ /^[[:space:]]*#/ {f=1} END{exit !f}' "$path" && producers+=("$script")
+done < <(reg PostToolUse)
+[ "${#producers[@]}" -eq 1 ] && [ "${producers[0]}" = "dhx-pkg-install-filter.sh" ]; \
+  ck $? "wiring: exactly one PostToolUse:Bash updatedToolOutput producer (${producers[*]:-none})"
 
 echo
 echo "$PASS passed, $FAIL failed"

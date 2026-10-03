@@ -29,6 +29,14 @@
 # the same head. No hook carries knowledge of any other hook. This probe is what
 # keeps that true.
 #
+# ONE PRODUCER SINCE 2026-10-02. The output reducer (dhx-pkg-install-filter.sh)
+# moved to PostToolUse `updatedToolOutput` — it no longer touches the command —
+# so dhx-pytest-cgroup-cap.sh is the only registered input producer and the
+# disjointness assertion currently holds by construction. The probe stays because
+# the next input rewriter is swept in the moment it is registered, and the install
+# rows stay because they are exactly the shapes an install-side rewriter would
+# claim (docs/decisions.md 2026-10-02 "pkg-install reducer moves to PostToolUse").
+#
 # INVARIANT: no single Bash command may draw an `updatedInput` rewrite from more
 # than one hook registered on the PreToolUse:Bash matcher. If this reds, the
 # completion-order race is LIVE again for the named command — fix the classifier
@@ -237,7 +245,8 @@ done
 echo "     (enumerated ${#HOOKS[@]} PreToolUse:Bash hooks from the manifest)"
 
 # --- Corpus ------------------------------------------------------------------
-# Every install-class head from the reducer's is_install and every pytest head
+# Every install-class head the former input-side reducer claimed (its is_install
+# until 2026-10-02, now an output-side classifier) and every pytest head
 # from the cap's is_pytest (bare, path-prefixed, env-prefixed), the `uv`
 # collision candidates that share a head token between `uv pip install` and
 # `uv run pytest`, compound forms, and the 17 measured 2026-08-23 overlaps.
@@ -262,7 +271,7 @@ CORPUS=(
   # --- env-assignment prefixes (both classifiers strip these) ---
   "FOO=bar pip install six" "FOO=bar pytest" "FOO=bar BAZ=qux python -m pytest"
   "FOO=bar pytest pip install"
-  # --- compound forms: the reducer bails, the cap wraps the whole thing ---
+  # --- compound forms: the cap wraps the whole thing ---
   "pip install -e . && pytest" "pip install six; pytest" "pytest && pip install six"
   "npm install | tee log" "pip install six > out.txt"
   "(pip install six)" "(pytest)"
@@ -324,6 +333,14 @@ pytest"
   "cd /etc; pip install six"
   "cd /etc; npm install"
   "cd /tmp; grep -n x .env"
+  # --- command-prefix wrappers crossed with BOTH heads (2026-10-02) ---
+  # The output reducer now peels these wrappers before classifying; it emits no
+  # updatedInput, so a wrapped install can never collide with the cap. These rows
+  # keep that true if the reducer, or any future install-side rewriter, ever
+  # produces input again.
+  "sudo pytest" "timeout 600 pytest" "nice -n 10 python -m pytest" "env pytest"
+  "sudo pip install six" "timeout 600 pip install six" "nice -n 10 npm install"
+  "env pip install six" "time pip install six" "stdbuf -oL pip install six"
   # --- neither should fire ---
   "echo pip install six" "grep pytest dhx/" "cat pytest.ini"
   "npm test" "npm run install" "pip download six"
@@ -413,14 +430,15 @@ for i in "${!HOOKS[@]}"; do
   [ -n "${PRODUCED_BY[${NAMES[$i]}]:-}" ] || SILENT+=("${NAMES[$i]}")
 done
 
-# The floor of 2 is the CURRENT producer count, not a law. It catches a producer
+# The floor of 1 is the CURRENT producer count, not a law (it was 2 until
+# 2026-10-02, when dhx-pkg-install-filter.sh moved to the output side). It catches a producer
 # silently disappearing (renamed, unregistered, deleted) — which is exactly the
-# vacuous-green case — so it is not decoration. But if a producer is ever
-# deliberately retired down to one, this reds for a legitimate reason, and a bare
+# vacuous-green case — so it is not decoration. But if the last producer is ever
+# deliberately retired, this reds for a legitimate reason, and a bare
 # red with no explanation is how a correct assertion gets deleted by a hurried
 # reader. Say so out loud.
-[ "${#CAPABLE[@]}" -ge 2 ]; ck $? "liveness: at least 2 hooks are capable of producing updatedInput (${#CAPABLE[@]}: ${CAPABLE[*]:-none})"
-[ "${#CAPABLE[@]}" -ge 2 ] || {
+[ "${#CAPABLE[@]}" -ge 1 ]; ck $? "liveness: at least 1 hook is capable of producing updatedInput (${#CAPABLE[@]}: ${CAPABLE[*]:-none})"
+[ "${#CAPABLE[@]}" -ge 1 ] || {
   echo "       Either a producer vanished (renamed/unregistered/deleted — investigate),"
   echo "       or one was DELIBERATELY retired. If retired: update this floor in the same"
   echo "       commit as the retirement. Do not delete the assertion — it is the only"

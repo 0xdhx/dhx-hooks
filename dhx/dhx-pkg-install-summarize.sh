@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 #
-# dhx-pkg-install-summarize.sh — the rc==0 compactor for dhx-pkg-install-filter.sh.
-# Patterns: HP-040, HP-041
+# dhx-pkg-install-summarize.sh — the success compactor for dhx-pkg-install-filter.sh.
+# Patterns: HP-040, HP-074
 #
-# Reads the merged stdout+stderr of a SUCCESSFUL package install on stdin and
+# Reads the stdout+stderr of a SUCCESSFUL package install on stdin and
 # writes only the success summary: keep the authoritative summary lines, COLLAPSE
 # the dominant repeating noise (npm `warn deprecated`, yarn `warning`) to a count,
 # DROP progress/fetch/funding chatter.
 #
-# This runs ONLY on exit 0 — the filter's failure branch passes the raw output
-# through with `cat`, so this compactor can never eat a failure cause (HP-040).
+# This runs ONLY on exit 0 — the filter is a PostToolUse hook, and a failed
+# install routes to PostToolUseFailure instead, where no output is rewritten
+# (HP-074) — so this compactor can never eat a failure cause (HP-040).
 #
 # Two invariants (mirrors ff-test-filter.sh's success/crash discipline):
 #   1. POSITIVE SUCCESS SIGNAL — always print a `[pkg-install-filter] PASS:`
@@ -18,7 +19,7 @@
 #      known summary shape (an unmodeled tool) dumps the raw tail instead of
 #      nothing.
 #
-# Exit code: always 0. The caller preserves the runner's real exit code.
+# Exit code: always 0. The tool call's own exit code is never touched.
 #
 set -uo pipefail
 
@@ -43,6 +44,9 @@ awk '
   /^Packages: /                              { keep[++k] = $0; next }
   /^Done([ .]|$)/                            { keep[++k] = $0; next }
   /^success /                                { keep[++k] = $0; next }   # yarn "success Saved N..."
+  # `time <install>`: the caller asked for the timing — keep it (bash keyword
+  # `real/user/sys`, and `time -p` / GNU time -p spell it the same way).
+  /^(real|user|sys)[ \t]+[0-9]/              { keep[++k] = $0; next }
 
   # everything else (Collecting / Downloading / Using cached / Requirement
   # already satisfied / Installing collected packages / funding / progress /
