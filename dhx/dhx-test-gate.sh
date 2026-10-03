@@ -801,7 +801,7 @@ run_runner() {
 # re-reads a Stop/SubagentStop exit 2 with empty stdout and stderr matching
 # /no such file|can't open/i as "Hook script appears to be missing" and treats
 # it as NON-blocking — so any failing suite whose output carried a
-# FileNotFoundError silently stopped blocking (barca 2026-10-03, 8 fires). That
+# FileNotFoundError silently stopped blocking (barca 2026-10-03, 5 fires). That
 # check reads only exit 2; this path never reaches it. The reason is streamed
 # into jq on stdin (a single output line over 128 KiB overflows a `--arg`) and
 # byte-bounded. If serialization still fails, fall back to the old stderr +
