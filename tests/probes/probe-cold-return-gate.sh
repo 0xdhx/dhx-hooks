@@ -3,13 +3,21 @@
 # SAFE_FOR_LIVE: yes
 # RUNTIME: ~5s
 #
-# Invariant exercised: the cold-return gate blocks (exit 2) ONLY on positive
-# evidence of a dead cache over a large context, stages the erased prompt, and
-# passes the immediate resend — and fails OPEN on every ambiguous transcript
-# state, because exit 2 erases the operator's prompt.
+# Invariant exercised: the cold-return gate blocks ONLY on positive evidence of
+# a dead cache over a large context, stages a copy of the prompt, and passes the
+# immediate resend — and fails OPEN on every ambiguous transcript state, because
+# a block clears the operator's input box.
+#
+# Block channel (2026-10-03, HP-075/HP-078): stdout {"decision":"block"} at exit
+# 0, never stderr + exit 2. A block and an allow therefore BOTH exit 0, so no
+# cell may assert on the exit code alone: every verdict comes from verdict(),
+# which reads rc AND stdout (exactly one JSON object; .decision=="block" is a
+# block, an empty stdout is an allow). An rc-only assertion would let an
+# always-allow (or always-block) mutant pass.
 #
 # Backs: docs/decisions.md 2026-08-15 "cold-return advisory gate" row
-#        (arc node N6, manifest Item B as amended by the N5 codex review).
+#        (arc node N6, manifest Item B as amended by the N5 codex review), and the
+#        2026-10-03 "cold-return gate blocks through JSON" row ([25]-[29]).
 #
 # Run: bash tests/probes/probe-cold-return-gate.sh
 #
@@ -50,7 +58,19 @@ user_entry() {
   printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$(iso "$1")" "$2"
 }
 
-# run_case <name> <transcript-file> [extra env assignments...] — sets RC/OUT/ERR
+# verdict <rc> <stdout-file> — block | allow | advisory | rc=N | malformed | objects=N | other
+verdict() {
+  local rc=$1 out=$2 n
+  [ "$rc" = 0 ] || { echo "rc=$rc"; return; }
+  [ -s "$out" ] || { echo allow; return; }
+  n=$(jq -s 'length' "$out" 2>/dev/null) || { echo malformed; return; }
+  [ "$n" = 1 ] || { echo "objects=$n"; return; }
+  jq -r 'if .decision == "block" then "block"
+         elif (.systemMessage | type) == "string" and (has("decision") | not) then "advisory"
+         else "other" end' "$out" 2>/dev/null || echo malformed
+}
+
+# run_case <name> <transcript-file> [extra env assignments...] — sets RC/OUT/ERR/V/REASON
 run_case() {
   local name=$1 transcript=$2; shift 2
   CASE_DIR="$TMPROOT/$name"
@@ -63,6 +83,17 @@ run_case() {
     bash "$HOOK" < "$CASE_DIR/in.json" > "$OUT_F" 2> "$ERR_F" )
   RC=$?
   OUT=$(cat "$OUT_F"); ERR=$(cat "$ERR_F")
+  V=$(verdict "$RC" "$OUT_F")
+  REASON=$(jq -r '.reason // empty' "$OUT_F" 2>/dev/null)
+}
+
+# run_raw <dir> <stdin-json> [env...] — inline cases: stdout/stderr to <dir>/out,err; sets V
+run_raw() {
+  local dir=$1 input=$2; shift 2
+  mkdir -p "$dir"
+  ( export DHX_COLD_RETURN_CACHE_DIR="$dir/cache" DHX_COLD_RETURN_NOW="$NOW" "$@"
+    printf '%s' "$input" | bash "$HOOK" > "$dir/out" 2> "$dir/err" )
+  V=$(verdict "$?" "$dir/out")
 }
 
 printf '=== dhx-cold-return-gate ===\n'
@@ -71,7 +102,7 @@ printf '=== dhx-cold-return-gate ===\n'
 T="$TMPROOT/warm.jsonl"
 assistant_entry $((NOW - 600)) 200000 600 600 0 > "$T"
 run_case warm "$T"
-check '[1] warm anchor (10m old) -> allow' "$RC" 0
+check '[1] warm anchor (10m old) -> allow' "$V" allow
 check '[1] warm anchor -> silent stderr' "$([ -z "$ERR" ] && echo empty || echo noisy)" empty
 
 # --- [2] cold + large context -> block, stage, message -----------------------
@@ -79,28 +110,33 @@ T="$TMPROOT/cold.jsonl"
 { user_entry $((NOW - 7300)) "hello"
   assistant_entry $((NOW - 7200)) 200000 600 600 0; } > "$T"
 run_case cold "$T"
-check '[2] cold anchor (2h) + 200k ctx -> BLOCK' "$RC" 2
-check '[2] block writes nothing to stdout' "$([ -z "$OUT" ] && echo empty || echo leaked)" empty
+check '[2] cold anchor (2h) + 200k ctx -> BLOCK' "$V" block
+check '[2] block exits 0 (the JSON channel, never exit 2)' "$RC" 0
+check '[2] block writes nothing to stderr' "$([ -z "$ERR" ] && echo empty || echo leaked)" empty
+check '[2] block suppresses CC'"'"'s echo of the prompt' \
+  "$(jq -r '.hookSpecificOutput | "\(.hookEventName)/\(.suppressOriginalPrompt)"' "$OUT_F" 2>/dev/null)" UserPromptSubmit/true
 STAGE="$TMPROOT/cold/cache/cold-return-stage-cold.txt"
 check '[2] stage file exists' "$([ -f "$STAGE" ] && echo yes || echo no)" yes
 check '[2] stage file mode 0600' "$(stat -c '%a' "$STAGE" 2>/dev/null)" 600
 check '[2] stage preserves multiline prompt bytes' \
   "$(printf 'do the thing\nline two — keep these bytes' | cmp -s - "$STAGE" && echo exact || echo differs)" exact
-case "$ERR" in *"$STAGE"*) ok '[2] stderr names the stage path' ;; *) bad '[2] stderr names the stage path' ;; esac
-case "$ERR" in *"≈401k"*) ok '[2] stderr states the ~2x cold cost (401k)' ;; *) bad "[2] stderr states the ~2x cold cost — got: $ERR" ;; esac
-case "$ERR" in *"/clear"*"/compact"*) ok '[2] stderr states both fork options' ;; *) bad '[2] stderr states both fork options' ;; esac
-case "$ERR" in *"observed write bucket"*) ok '[2] TTL labelled observed' ;; *) bad '[2] TTL labelled observed' ;; esac
+case "$REASON" in *"$STAGE"*) ok '[2] reason names the stage path' ;; *) bad '[2] reason names the stage path' ;; esac
+case "$REASON" in *"≈401k"*) ok '[2] reason states the ~2x cold cost (401k)' ;; *) bad "[2] reason states the ~2x cold cost — got: $REASON" ;; esac
+case "$REASON" in *"/clear"*"/compact"*) ok '[2] reason states both fork options' ;; *) bad '[2] reason states both fork options' ;; esac
+case "$REASON" in *"observed write bucket"*) ok '[2] TTL labelled observed' ;; *) bad '[2] TTL labelled observed' ;; esac
+case "$REASON" in *"↑ restores your prompt"*) ok '[2] reason gives the ↑ resend path' ;; *) bad '[2] reason gives the ↑ resend path' ;; esac
+case "$REASON" in *erased*) bad '[2] reason no longer claims the prompt was erased' ;; *) ok '[2] reason no longer claims the prompt was erased' ;; esac
 # Renderer ceiling: <=76 cols, no emoji/PUA (terminal-constraints.md).
-WIDE=$(awk 'length($0) > 76 {c++} END {print c+0}' "$TMPROOT/cold/stderr")
-check '[2] every stderr line <= 76 cols' "$WIDE" 0
-check '[2] no emoji / PUA in stderr' \
-  "$(LC_ALL=C grep -cP '[\x{1F300}-\x{1FAFF}\x{E000}-\x{F8FF}]' "$TMPROOT/cold/stderr" 2>/dev/null || echo 0)" 0
+printf '%s\n' "$REASON" > "$TMPROOT/cold/reason"
+WIDE=$(awk 'length($0) > 76 {c++} END {print c+0}' "$TMPROOT/cold/reason")
+check '[2] every reason line <= 76 cols' "$WIDE" 0
+check '[2] no emoji / PUA in reason' \
+  "$(LC_ALL=C grep -cP '[\x{1F300}-\x{1FAFF}\x{E000}-\x{F8FF}]' "$TMPROOT/cold/reason" 2>/dev/null || echo 0)" 0
 
 # --- [3] marker consume: the immediate resend passes -------------------------
 ( export DHX_COLD_RETURN_CACHE_DIR="$TMPROOT/cold/cache" DHX_COLD_RETURN_NOW="$NOW"
   bash "$HOOK" < "$TMPROOT/cold/in.json" > "$TMPROOT/cold/stdout2" 2> "$TMPROOT/cold/stderr2" )
-RC=$?
-check '[3] resend consumes marker -> allow' "$RC" 0
+check '[3] resend consumes marker -> allow' "$(verdict "$?" "$TMPROOT/cold/stdout2")" allow
 check '[3] resend is silent' "$([ -s "$TMPROOT/cold/stderr2" ] && echo noisy || echo empty)" empty
 check '[3] marker removed on consume' \
   "$([ -f "$TMPROOT/cold/cache/cold-return-marker-cold.json" ] && echo present || echo gone)" gone
@@ -108,18 +144,18 @@ check '[3] stage file removed on consume' "$([ -f "$STAGE" ] && echo present || 
 
 # --- [4] cooldown: no second block inside the window -------------------------
 ( export DHX_COLD_RETURN_CACHE_DIR="$TMPROOT/cold/cache" DHX_COLD_RETURN_NOW=$((NOW + 300))
-  bash "$HOOK" < "$TMPROOT/cold/in.json" > /dev/null 2> "$TMPROOT/cold/stderr3" )
-check '[4] second cold prompt inside cooldown -> allow' "$?" 0
+  bash "$HOOK" < "$TMPROOT/cold/in.json" > "$TMPROOT/cold/stdout3" 2> "$TMPROOT/cold/stderr3" )
+check '[4] second cold prompt inside cooldown -> allow' "$(verdict "$?" "$TMPROOT/cold/stdout3")" allow
 # ...and blocks again once the cooldown has expired (state is not a permanent mute)
 ( export DHX_COLD_RETURN_CACHE_DIR="$TMPROOT/cold/cache" DHX_COLD_RETURN_NOW=$((NOW + 1000))
-  bash "$HOOK" < "$TMPROOT/cold/in.json" > /dev/null 2> /dev/null )
-check '[4] cold prompt after cooldown -> BLOCK again' "$?" 2
+  bash "$HOOK" < "$TMPROOT/cold/in.json" > "$TMPROOT/cold/stdout4" 2> /dev/null )
+check '[4] cold prompt after cooldown -> BLOCK again' "$(verdict "$?" "$TMPROOT/cold/stdout4")" block
 
 # --- [5] deadband: over threshold but under the arm level --------------------
 T="$TMPROOT/deadband.jsonl"
 assistant_entry $((NOW - 7200)) 155000 600 600 0 > "$T"
 run_case deadband "$T"
-check '[5] 155k ctx (>150k, <165k arm) -> allow' "$RC" 0
+check '[5] 155k ctx (>150k, <165k arm) -> allow' "$V" allow
 
 # --- [6] anchoring on a cold WRITE, not only on reads ------------------------
 # The read-only predicate in readCacheAnchor is the source of its one-turn lag;
@@ -127,120 +163,110 @@ check '[5] 155k ctx (>150k, <165k arm) -> allow' "$RC" 0
 T="$TMPROOT/writeanchor.jsonl"
 assistant_entry $((NOW - 7200)) 0 220000 220000 0 > "$T"
 run_case writeanchor "$T"
-check '[6] read=0 + 220k creation anchors -> BLOCK' "$RC" 2
+check '[6] read=0 + 220k creation anchors -> BLOCK' "$V" block
 
 # --- [7] sidechain entries never anchor the main conversation ----------------
 T="$TMPROOT/sidechain.jsonl"
 { assistant_entry $((NOW - 7200)) 200000 600 600 0
   assistant_entry $((NOW - 60)) 190000 500 0 500 true; } > "$T"
 run_case sidechain "$T"
-check '[7] fresh sidechain read does not refresh anchor -> BLOCK' "$RC" 2
+check '[7] fresh sidechain read does not refresh anchor -> BLOCK' "$V" block
 
 # --- [8] HP-019 file-order/timestamp disorder -> fail open -------------------
 T="$TMPROOT/disorder.jsonl"
 { assistant_entry $((NOW - 7200)) 200000 600 600 0
   assistant_entry $((NOW - 20000)) 200000 600 600 0; } > "$T"
 run_case disorder "$T"
-check '[8] late-flushed out-of-order entry -> allow (fail open)' "$RC" 0
+check '[8] late-flushed out-of-order entry -> allow (fail open)' "$V" allow
 
 # --- [9] HP-027 /model + /login observed after the anchor -> fail open -------
 T="$TMPROOT/modelswitch.jsonl"
 { assistant_entry $((NOW - 7200)) 200000 600 600 0
   user_entry $((NOW - 300)) '<command-name>/model</command-name>'; } > "$T"
 run_case modelswitch "$T"
-check '[9] /model after anchor -> allow (anchor invalidated)' "$RC" 0
+check '[9] /model after anchor -> allow (anchor invalidated)' "$V" allow
 T="$TMPROOT/loginswitch.jsonl"
 { assistant_entry $((NOW - 7200)) 200000 600 600 0
   user_entry $((NOW - 300)) '<command-name>/login</command-name>'; } > "$T"
 run_case loginswitch "$T"
-check '[9] /login after anchor -> allow (anchor invalidated)' "$RC" 0
+check '[9] /login after anchor -> allow (anchor invalidated)' "$V" allow
 # A /model BEFORE the anchor is history, not invalidation.
 T="$TMPROOT/modelbefore.jsonl"
 { user_entry $((NOW - 9000)) '<command-name>/model</command-name>'
   assistant_entry $((NOW - 7200)) 200000 600 600 0; } > "$T"
 run_case modelbefore "$T"
-check '[9] /model BEFORE anchor -> still BLOCK' "$RC" 2
+check '[9] /model BEFORE anchor -> still BLOCK' "$V" block
 
 # --- [10] future-dated anchor -> fail open -----------------------------------
 T="$TMPROOT/future.jsonl"
 assistant_entry $((NOW + 7200)) 200000 600 600 0 > "$T"
 run_case future "$T"
-check '[10] anchor dated in the future -> allow' "$RC" 0
+check '[10] anchor dated in the future -> allow' "$V" allow
 
 # --- [11] TTL source: 5m bucket observed -------------------------------------
 # 20 minutes idle is warm under 1h and dead under 5m — the bucket read decides.
 T="$TMPROOT/ttl5m.jsonl"
 assistant_entry $((NOW - 1200)) 200000 60000 0 60000 > "$T"
 run_case ttl5m "$T"
-check '[11] 20m idle on an observed 5m bucket -> BLOCK' "$RC" 2
-case "$ERR" in *"TTL 5m"*) ok '[11] message reports TTL 5m' ;; *) bad "[11] message reports TTL 5m — got: $ERR" ;; esac
+check '[11] 20m idle on an observed 5m bucket -> BLOCK' "$V" block
+case "$REASON" in *"TTL 5m"*) ok '[11] message reports TTL 5m' ;; *) bad "[11] message reports TTL 5m — got: $REASON" ;; esac
 T="$TMPROOT/ttl1h.jsonl"
 assistant_entry $((NOW - 1200)) 200000 600 600 0 > "$T"
 run_case ttl1h "$T"
-check '[11] 20m idle on an observed 1h bucket -> allow' "$RC" 0
+check '[11] 20m idle on an observed 1h bucket -> allow' "$V" allow
 
 # --- [12] TTL unreadable -> 3600 assumed, and the message says so ------------
 T="$TMPROOT/ttlassumed.jsonl"
 printf '{"type":"assistant","timestamp":"%s","message":{"model":"claude-opus-5","usage":{"input_tokens":4,"cache_read_input_tokens":200000,"cache_creation_input_tokens":0,"output_tokens":50}}}\n' \
   "$(iso $((NOW - 7200)))" > "$T"
 run_case ttlassumed "$T"
-check '[12] no write bucket in tail -> BLOCK on assumed 1h' "$RC" 2
-case "$ERR" in *"assumed"*) ok '[12] message flags the TTL as assumed' ;; *) bad "[12] message flags the TTL as assumed — got: $ERR" ;; esac
-case "$ERR" in *"overage"*) ok '[12] assumed branch carries the overage caveat' ;; *) bad '[12] assumed branch carries the overage caveat' ;; esac
+check '[12] no write bucket in tail -> BLOCK on assumed 1h' "$V" block
+case "$REASON" in *"assumed"*) ok '[12] message flags the TTL as assumed' ;; *) bad "[12] message flags the TTL as assumed — got: $REASON" ;; esac
+case "$REASON" in *"overage"*) ok '[12] assumed branch carries the overage caveat' ;; *) bad '[12] assumed branch carries the overage caveat' ;; esac
 
 # --- [13] no anchor candidate in the window -> fail open ---------------------
 T="$TMPROOT/noanchor.jsonl"
 { user_entry $((NOW - 7200)) "hello"
   assistant_entry $((NOW - 7200)) 0 900 900 0; } > "$T"   # creation below CRT_MIN
 run_case noanchor "$T"
-check '[13] no read + sub-threshold creation -> allow' "$RC" 0
+check '[13] no read + sub-threshold creation -> allow' "$V" allow
 
 # --- [14] torn first line in the tail window is dropped, not fatal -----------
 T="$TMPROOT/torn.jsonl"
 { printf '{"type":"assistant","timestamp":"trunc\n'
   assistant_entry $((NOW - 7200)) 200000 600 600 0; } > "$T"
 run_case torn "$T"
-check '[14] torn leading record -> still BLOCK on the valid anchor' "$RC" 2
+check '[14] torn leading record -> still BLOCK on the valid anchor' "$V" block
 
 # --- [15] malformed / missing payloads -> fail open --------------------------
-CASE_DIR="$TMPROOT/malformed"; mkdir -p "$CASE_DIR/cache"
-( export DHX_COLD_RETURN_CACHE_DIR="$CASE_DIR/cache" DHX_COLD_RETURN_NOW="$NOW"
-  printf 'not json at all' | bash "$HOOK" > "$CASE_DIR/out" 2> "$CASE_DIR/err" )
-check '[15] non-JSON stdin -> allow' "$?" 0
-( export DHX_COLD_RETURN_CACHE_DIR="$CASE_DIR/cache" DHX_COLD_RETURN_NOW="$NOW"
-  printf '' | bash "$HOOK" > /dev/null 2>&1 )
-check '[15] empty stdin -> allow' "$?" 0
-( export DHX_COLD_RETURN_CACHE_DIR="$CASE_DIR/cache" DHX_COLD_RETURN_NOW="$NOW"
-  printf '{"session_id":"x","prompt":"hi"}' | bash "$HOOK" > /dev/null 2>&1 )
-check '[15] missing transcript_path -> allow' "$?" 0
-( export DHX_COLD_RETURN_CACHE_DIR="$CASE_DIR/cache" DHX_COLD_RETURN_NOW="$NOW"
-  printf '{"session_id":"x","transcript_path":"/nonexistent/nope.jsonl","prompt":"hi"}' | bash "$HOOK" > /dev/null 2>&1 )
-check '[15] unreadable transcript -> allow' "$?" 0
+CASE_DIR="$TMPROOT/malformed"
+run_raw "$CASE_DIR" 'not json at all'
+check '[15] non-JSON stdin -> allow' "$V" allow
+run_raw "$CASE_DIR" ''
+check '[15] empty stdin -> allow' "$V" allow
+run_raw "$CASE_DIR" '{"session_id":"x","prompt":"hi"}'
+check '[15] missing transcript_path -> allow' "$V" allow
+run_raw "$CASE_DIR" '{"session_id":"x","transcript_path":"/nonexistent/nope.jsonl","prompt":"hi"}'
+check '[15] unreadable transcript -> allow' "$V" allow
 
 # --- [16] subagent payload -> never blocked ----------------------------------
 T="$TMPROOT/agent.jsonl"
 assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
-CASE_DIR="$TMPROOT/agentcase"; mkdir -p "$CASE_DIR/cache"
-( export DHX_COLD_RETURN_CACHE_DIR="$CASE_DIR/cache" DHX_COLD_RETURN_NOW="$NOW"
-  printf '{"session_id":"a1","agent_id":"ag-1","transcript_path":"%s","prompt":"hi"}' "$T" \
-    | bash "$HOOK" > /dev/null 2>&1 )
-check '[16] payload carrying agent_id -> allow' "$?" 0
+run_raw "$TMPROOT/agentcase" "$(printf '{"session_id":"a1","agent_id":"ag-1","transcript_path":"%s","prompt":"hi"}' "$T")"
+check '[16] payload carrying agent_id -> allow' "$V" allow
 
 # --- [17] kill switch --------------------------------------------------------
 T="$TMPROOT/kill.jsonl"
 assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
 run_case killswitch "$T" DHX_COLD_RETURN_DISABLE=1
-check '[17] DHX_COLD_RETURN_DISABLE=1 -> allow' "$RC" 0
+check '[17] DHX_COLD_RETURN_DISABLE=1 -> allow' "$V" allow
 
 # --- [18] session_id sanitization: no path escape ----------------------------
 T="$TMPROOT/traversal.jsonl"
 assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
 CASE_DIR="$TMPROOT/traversal"; mkdir -p "$CASE_DIR/cache" "$CASE_DIR/outside"
-( export DHX_COLD_RETURN_CACHE_DIR="$CASE_DIR/cache" DHX_COLD_RETURN_NOW="$NOW"
-  printf '{"session_id":"../outside/evil","transcript_path":"%s","prompt":"hi"}' "$T" \
-    | bash "$HOOK" > /dev/null 2>&1 )
-RC=$?
-check '[18] traversal session_id still evaluates' "$RC" 2
+run_raw "$CASE_DIR" "$(printf '{"session_id":"../outside/evil","transcript_path":"%s","prompt":"hi"}' "$T")"
+check '[18] traversal session_id still evaluates' "$V" block
 check '[18] nothing written outside the cache dir' \
   "$(find "$CASE_DIR/outside" -type f | wc -l)" 0
 check '[18] stage lands inside the cache dir' \
@@ -261,11 +287,12 @@ synth_case() {
   ( export DHX_COLD_RETURN_CACHE_DIR="$dir/cache" DHX_COLD_RETURN_NOW="$NOW"
     bash "$HOOK" < "$dir/in.json" > "$dir/out" 2> "$dir/err" )
   SRC=$?; SOUT=$(cat "$dir/out"); SERR=$(cat "$dir/err"); SDIR="$dir"
+  SV=$(verdict "$SRC" "$dir/out")
 }
 COLD_T="$TMPROOT/cold.jsonl"
 
 synth_case notif '"<task-notification>\n<task-id>abc</task-id>\n</task-notification>"'
-check '[20] task-notification -> allow (never exit 2)' "$SRC" 0
+check '[20] task-notification -> advisory, never a block' "$SV" advisory
 check '[20] task-notification -> stderr silent' "$([ -s "$SDIR/err" ] && echo noisy || echo empty)" empty
 check '[20] advisory rides systemMessage JSON' \
   "$(printf '%s' "$SOUT" | jq -r 'if (.systemMessage|type)=="string" then "yes" else "no" end' 2>/dev/null)" yes
@@ -285,17 +312,17 @@ for pair in 'caveat:<local-command-caveat>Caveat: ...' 'cmdname:<command-name>/c
             'sysrem:<system-reminder>note</system-reminder>' 'cmdout:<local-command-stdout>x</local-command-stdout>'; do
   nm=${pair%%:*}; body=${pair#*:}
   synth_case "$nm" "$(jq -Rn --arg b "$body" '$b')"
-  check "[20] ${nm} wrapper -> allow" "$SRC" 0
+  check "[20] ${nm} wrapper -> advisory, never a block" "$SV" advisory
 done
 
 # Non-vacuity: a human prompt that merely MENTIONS the tag still blocks.
 synth_case mentions '"please read the <task-notification> format docs"'
-check '[20] human prompt merely citing the tag still BLOCKS' "$SRC" 2
+check '[20] human prompt merely citing the tag still BLOCKS' "$SV" block
 
 # --- [21] cooldown applies to the advisory lane too --------------------------
 ( export DHX_COLD_RETURN_CACHE_DIR="$TMPROOT/notif/cache" DHX_COLD_RETURN_NOW=$((NOW + 300))
   bash "$HOOK" < "$TMPROOT/notif/in.json" > "$TMPROOT/notif/out2" 2>/dev/null )
-check '[21] second notification inside cooldown -> allow' "$?" 0
+check '[21] second notification inside cooldown -> allow' "$(verdict "$?" "$TMPROOT/notif/out2")" allow
 check '[21] ...and emits nothing (no advisory spam)' \
   "$([ -s "$TMPROOT/notif/out2" ] && echo noisy || echo empty)" empty
 
@@ -312,8 +339,8 @@ check '[19] allow path leaves no marker/stage behind' \
 MDIR="$TMPROOT/mid-empty/cache"; mkdir -p "$MDIR"
 printf '{"expires_at_epoch":%s}' $((NOW + 600)) > "$MDIR/cold-return-marker-m1.json"
 ( export DHX_COLD_RETURN_CACHE_DIR="$MDIR" DHX_COLD_RETURN_NOW="$NOW"
-  printf '{"session_id":"m1","agent_id":"ag-1","cwd":"/tmp","prompt":"hi"}' | bash "$HOOK" > /dev/null 2>&1 )
-check '[23] subagent payload without transcript_path -> allow' "$?" 0
+  printf '{"session_id":"m1","agent_id":"ag-1","cwd":"/tmp","prompt":"hi"}' | bash "$HOOK" > "$TMPROOT/mid-empty/out" 2>/dev/null )
+check '[23] subagent payload without transcript_path -> allow' "$(verdict "$?" "$TMPROOT/mid-empty/out")" allow
 check '[23] ...and leaves the main session override marker unconsumed' \
   "$([ -f "$MDIR/cold-return-marker-m1.json" ] && echo present || echo consumed)" present
 # [24] leading: an EMPTY session_id over a COLD transcript — CHARACTERIZATION, green on BOTH
@@ -324,9 +351,107 @@ T="$TMPROOT/lead-empty.jsonl"
 assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
 LDIR="$TMPROOT/lead-empty/cache"; mkdir -p "$LDIR"
 ( export DHX_COLD_RETURN_CACHE_DIR="$LDIR" DHX_COLD_RETURN_NOW="$NOW"
-  printf '{"session_id":"","transcript_path":"%s","cwd":"/tmp","prompt":"hi"}' "$T" | bash "$HOOK" > /dev/null 2>&1 )
-check '[24] CHARACTERIZATION: empty session_id over a cold transcript -> allow (no session, no gate)' "$?" 0
+  printf '{"session_id":"","transcript_path":"%s","cwd":"/tmp","prompt":"hi"}' "$T" | bash "$HOOK" > "$TMPROOT/lead-empty/out" 2>/dev/null )
+check '[24] CHARACTERIZATION: empty session_id over a cold transcript -> allow (no session, no gate)' "$(verdict "$?" "$TMPROOT/lead-empty/out")" allow
 check '[24] ...and writes no state' "$(find "$LDIR" -type f 2>/dev/null | wc -l)" 0
+
+
+# --- [25] HP-075: stderr text cannot downgrade the block ----------------------------------
+# CC drops a plugin UserPromptSubmit exit 2 whose stdout is empty and whose stderr matches
+# /no such file|can't open/i ("Hook script appears to be missing"); the stage path in the
+# message comes from DHX_COLD_RETURN_CACHE_DIR. Reproduced live 2026-10-03 (HP-078): such a
+# hook at exit 2 let the prompt through and billed the turn. RED against the af44cb17 copy
+# (rc=2, the path on stderr) — the contract here is the output shape CC's check never reads.
+T="$TMPROOT/cantopen.jsonl"
+assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
+run_case cantopen "$T" "DHX_COLD_RETURN_CACHE_DIR=$TMPROOT/cantopen/can't open"
+check "[25] cache dir containing \"can't open\" -> still a JSON BLOCK" "$V" block
+check '[25] ...at exit 0' "$RC" 0
+check '[25] ...with empty stderr (nothing for the missing-script check to match)' \
+  "$([ -z "$ERR" ] && echo empty || echo leaked)" empty
+case "$REASON" in *"can't open/cold-return-stage-cantopen.txt"*) ok "[25] reason names the can't-open stage path" ;;
+  *) bad "[25] reason names the can't-open stage path — got: $REASON" ;; esac
+
+# --- [26] block JSON cannot be serialized -> fail open, nothing armed ----------------------
+# A jq shim fails only the block serialization (the one jq call carrying
+# suppressOriginalPrompt); every other jq call reaches the real binary.
+SHIM="$TMPROOT/jqshim"; mkdir -p "$SHIM"
+REAL_JQ=$(command -v jq)
+printf '#!/usr/bin/env bash\ncase "$*" in *suppressOriginalPrompt*) exit 1 ;; esac\nexec %q "$@"\n' "$REAL_JQ" > "$SHIM/jq"
+chmod +x "$SHIM/jq"
+run_case jqfail "$TMPROOT/cold.jsonl" "PATH=$SHIM:$PATH"
+check '[26] block serialization fails -> allow (fail open)' "$V" allow
+check '[26] ...and writes no marker, stage or state' "$(find "$TMPROOT/jqfail/cache" -type f 2>/dev/null | wc -l)" 0
+
+# --- [27] the emit itself fails -> roll back marker, stage AND the prior cooldown record ---
+# A prior state record dated in the future passes the cooldown check (NOW-LAST < 0) yet turns
+# into a live cooldown once the clock reaches it — so a rollback must RESTORE it, not delete
+# it. Two failure shapes: a pipe whose reader is gone (EPIPE, and SIGPIPE unless ignored —
+# python makes the closed pipe deterministically, restoring default SIGPIPE in the child) and
+# a closed stdout (EBADF).
+emit_fail_case() {
+  local name=$1 shape=$2 dir="$TMPROOT/$1"
+  mkdir -p "$dir/cache"
+  printf '{"session_id":"%s","transcript_path":"%s","cwd":"/tmp","prompt":"hi there"}' \
+    "$name" "$TMPROOT/cold.jsonl" > "$dir/in.json"
+  printf '{"blocked_at_epoch":%s,"lane":"prior"}\n' $((NOW + 60)) > "$dir/cache/cold-return-state-$name.json"
+  cp "$dir/cache/cold-return-state-$name.json" "$dir/prior.json"
+  if [ "$shape" = epipe ]; then
+    EF_RC=$(DHX_COLD_RETURN_CACHE_DIR="$dir/cache" DHX_COLD_RETURN_NOW="$NOW" python3 -c '
+import os, subprocess, sys
+r, w = os.pipe(); os.close(r)
+p = subprocess.run(["bash", sys.argv[1]], stdin=open(sys.argv[2]), stdout=w, stderr=subprocess.DEVNULL)
+print(p.returncode)' "$HOOK" "$dir/in.json")
+  else
+    ( export DHX_COLD_RETURN_CACHE_DIR="$dir/cache" DHX_COLD_RETURN_NOW="$NOW"
+      bash "$HOOK" < "$dir/in.json" >&- 2>/dev/null )
+    EF_RC=$?
+  fi
+  check "[27] $shape: hook survives the failed emit (exit 0, not SIGPIPE)" "$EF_RC" 0
+  check "[27] $shape: override marker un-armed" \
+    "$([ -e "$dir/cache/cold-return-marker-$name.json" ] && echo armed || echo absent)" absent
+  check "[27] $shape: staged copy removed" \
+    "$([ -e "$dir/cache/cold-return-stage-$name.txt" ] && echo present || echo absent)" absent
+  check "[27] $shape: prior cooldown record restored byte-for-byte" \
+    "$(cmp -s "$dir/prior.json" "$dir/cache/cold-return-state-$name.json" && echo restored || echo changed)" restored
+  check "[27] $shape: no temp files left behind" \
+    "$(find "$dir/cache" -name '.cold-return-*' | wc -l)" 0
+}
+emit_fail_case efpipe epipe
+emit_fail_case efclosed closed
+
+# --- [28] machine input after a block never spends the human's override ------------------
+# Block a human prompt, then a <task-notification> lands before the resend. It must leave the
+# marker and the staged copy alone, and the human's resend must still pass and consume them.
+T="$TMPROOT/synthafter.jsonl"
+assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
+run_case synthafter "$T"
+check '[28] human prompt -> BLOCK' "$V" block
+SA_DIR="$TMPROOT/synthafter"
+run_raw "$SA_DIR" "$(printf '{"session_id":"synthafter","transcript_path":"%s","cwd":"/tmp","prompt":"<task-notification>\\n<task-id>x</task-id>\\n</task-notification>"}' "$T")" \
+  DHX_COLD_RETURN_NOW=$((NOW + 30))
+check '[28] notification after the block -> allow (cooldown), not consumed as the resend' "$V" allow
+check '[28] ...marker still armed for the human' \
+  "$([ -f "$SA_DIR/cache/cold-return-marker-synthafter.json" ] && echo armed || echo consumed)" armed
+check '[28] ...staged copy still on disk' \
+  "$([ -f "$SA_DIR/cache/cold-return-stage-synthafter.txt" ] && echo present || echo deleted)" present
+( export DHX_COLD_RETURN_CACHE_DIR="$SA_DIR/cache" DHX_COLD_RETURN_NOW=$((NOW + 60))
+  bash "$HOOK" < "$SA_DIR/in.json" > "$SA_DIR/out2" 2>/dev/null )
+check '[28] human resend -> allow' "$(verdict "$?" "$SA_DIR/out2")" allow
+check '[28] ...and consumes the marker' \
+  "$([ -f "$SA_DIR/cache/cold-return-marker-synthafter.json" ] && echo armed || echo consumed)" consumed
+
+# --- [29] a planted symlink at the stage path is replaced, never written through ---------
+T="$TMPROOT/symstage.jsonl"
+assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
+mkdir -p "$TMPROOT/symstage/cache"; : > "$TMPROOT/symstage/victim"
+ln -s "$TMPROOT/symstage/victim" "$TMPROOT/symstage/cache/cold-return-stage-symstage.txt"
+run_case symstage "$T"
+check '[29] block still fires' "$V" block
+check '[29] symlink target untouched' "$([ -s "$TMPROOT/symstage/victim" ] && echo written || echo untouched)" untouched
+SS="$TMPROOT/symstage/cache/cold-return-stage-symstage.txt"
+check '[29] stage is now a regular 0600 file' \
+  "$([ -f "$SS" ] && [ ! -L "$SS" ] && stat -c '%a' "$SS")" 600
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

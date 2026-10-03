@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-cold-return-gate.sh — UserPromptSubmit hook (matchless)
-# Patterns: HP-008, HP-009, HP-012, HP-017, HP-019, HP-027, HP-049, HP-055
+# Patterns: HP-008, HP-009, HP-012, HP-017, HP-019, HP-027, HP-049, HP-055, HP-075, HP-078
 #
 # HP-049 / HP-055 SCOPE NOTE (read before trusting the advisory lane): HP-049
 # verifies the `systemMessage` (operator) / `additionalContext` (model) split on
@@ -19,16 +19,28 @@
 # mode is a raw JSON blob injected into the model's context (ugly + a few tokens),
 # never a block and never a lost prompt.
 #
-# Cold-return advisory gate. Blocks exactly ONE prompt (exit 2) when the
-# session is about to pay a full cold-cache prefix rewrite, names the cost
-# fork in stderr, stages the erased prompt to disk, and lets the immediate
+# Cold-return advisory gate. Blocks exactly ONE prompt when the session is
+# about to pay a full cold-cache prefix rewrite, names the cost fork in the
+# block reason, stages a copy of the prompt to disk, and lets the immediate
 # resend through untouched.
 #
-# Why exit 2 and not an advisory: exit 2 on UserPromptSubmit blocks BEFORE any
-# API call — zero tokens burn, nothing lands in the transcript, and Claude never
-# sees the turn. A non-blocking advisory forfeits exactly that property, which
-# is the whole point: the send this gate intercepts costs ~2x the context in
-# base-input-token equivalents (1h cache write = 2.0x, warm read = 0.1x).
+# Why a block and not an advisory: a UserPromptSubmit block stops the turn
+# BEFORE any API call — zero tokens burn, no user turn lands in the transcript,
+# and Claude never sees the prompt (HP-078, measured CC 2.1.288). A non-blocking
+# advisory forfeits exactly that property, which is the whole point: the send
+# this gate intercepts costs ~2x the context in base-input-token equivalents
+# (1h cache write = 2.0x, warm read = 0.1x).
+#
+# Block channel: stdout `{"decision":"block","reason":…}` at exit 0, NOT stderr +
+# exit 2. CC re-reads a plugin UserPromptSubmit hook that exits 2 with empty
+# stdout and stderr matching /no such file|can't open/i as a MISSING SCRIPT and
+# drops the block (HP-075). This gate's message carries the stage path, which
+# derives from DHX_COLD_RETURN_CACHE_DIR, so the text was never fixed:
+# reproduced live 2026-10-03, a plugin hook printing "…/tmp/can't open/…" at
+# exit 2 let the prompt through and billed the turn. The JSON channel never
+# reaches that check and lands on the same blockingError path exit 2 used.
+# `suppressOriginalPrompt` keeps CC from echoing the whole prompt under the
+# reason — a long paste would otherwise push the cost fork off-screen.
 #
 # Fire condition (ALL must hold):
 #   (a) cache anchor age > TTL          — the warm prefix is gone
@@ -36,8 +48,8 @@
 #   (c) anchor state is unambiguous     — see "fail open" below
 #   (d) no cooldown / no live marker    — at most one block per cooldown window
 #
-# Fail open (load-bearing). Blocking erases the operator's prompt (CC-documented
-# exit-2 semantics), so an uncertain read must never block. Every ambiguity —
+# Fail open (load-bearing). A block clears the operator's input box and costs
+# them a resend, so an uncertain read must never block. Every ambiguity —
 # absent/unreadable transcript, no anchor candidate in the tail window, JSONL
 # timestamp disorder (HP-019 addendum: file order is NOT timestamp order after a
 # suspend/resume), future-dated anchor, unparseable context — exits 0 silently.
@@ -73,9 +85,12 @@
 # and hash-strict matching would re-block a resend the operator lightly edited —
 # precisely the paste-repair path the stage file exists to protect.
 #
-# Stage file. mode 0600, holds the exact `.prompt` bytes, path named in the
-# stderr message, removed when the marker is consumed. Exit 2 ERASES the
-# submitted prompt, so a multiline paste would otherwise be unrecoverable.
+# Stage file. mode 0600 (mktemp + rename, so a planted symlink is replaced, never
+# followed), holds the exact `.prompt` bytes, path named in the block reason,
+# removed when the marker is consumed. A block CLEARS the input box. In the
+# terminal ↑ restores it — a 60-line paste resent byte-identical (HP-078) — but
+# the desktop, IDE and phone clients are unmeasured, so this file is the
+# client-independent copy.
 #
 # Cost: one jq parse of a bounded transcript tail per user turn (not per tool
 # call). Silent on the happy path.
@@ -123,10 +138,24 @@ MARKER="$CACHE_DIR/cold-return-marker-$SID.json"
 STATE="$CACHE_DIR/cold-return-state-$SID.json"
 NOW="${DHX_COLD_RETURN_NOW:-$(printf '%(%s)T' -1)}"
 
+# Synthetic input (Step 4.5 has the why). Classified HERE, before the marker
+# consume, so machine input never spends the human's one-shot override: a
+# <task-notification> landing between a block and the operator's resend used to
+# consume the marker and delete the staged copy (Codex pre-steer, 2026-10-03).
+# Skipping the consume costs nothing: a live marker implies a block within 600 s,
+# whose state record holds the synthetic turn in the 900 s cooldown below.
+PROMPT_HEAD=$(printf '%s' "$INPUT" | jq -j '(.prompt // "") | .[0:32]' 2>/dev/null) || PROMPT_HEAD=""
+SYNTHETIC=0
+case "$PROMPT_HEAD" in
+  '<task-notification>'*|'<local-command-caveat>'*|'<local-command-stdout>'*|\
+  '<command-name>'*|'<system-reminder>'*|'<user-prompt-submit-hook>'*) SYNTHETIC=1 ;;
+esac
+
 # --- Step 1: marker consume (the one-shot override) -------------------------
 # Present + unexpired => this is the operator's resend. Consume atomically and
 # let it through. Present + expired => stale; clean up and keep evaluating.
-if [ -f "$MARKER" ]; then
+# Human input only (see SYNTHETIC above).
+if [ "$SYNTHETIC" -eq 0 ] && [ -f "$MARKER" ]; then
   M_EXP=$(jq -r '.expires_at_epoch // 0' "$MARKER" 2>/dev/null) || M_EXP=0
   M_STAGE=$(jq -r '.stage_path // ""' "$MARKER" 2>/dev/null) || M_STAGE=""
   case "$M_EXP" in ''|*[!0-9]*) M_EXP=0 ;; esac
@@ -264,31 +293,14 @@ ARM=$((CTX_MIN + CTX_MIN / 10))
 # synthetic input takes the NON-BLOCKING lane: same measurement, same cost fork,
 # delivered via `systemMessage` (operator-visible, not injected into the model's
 # context) at exit 0. Nothing is ever erased.
-PROMPT_HEAD=$(printf '%s' "$INPUT" | jq -j '(.prompt // "") | .[0:32]' 2>/dev/null) || PROMPT_HEAD=""
-SYNTHETIC=0
-case "$PROMPT_HEAD" in
-  '<task-notification>'*|'<local-command-caveat>'*|'<local-command-stdout>'*|\
-  '<command-name>'*|'<system-reminder>'*|'<user-prompt-submit-hook>'*) SYNTHETIC=1 ;;
-esac
+#
+# SYNTHETIC is computed before Step 1 (the marker consume), not here: see there.
 
 # --- Step 5: stage the prompt, arm the marker, block ------------------------
-umask 077
-mkdir -p "$CACHE_DIR" 2>/dev/null || exit 0
-
-# Shared state writer — both lanes record the fire so the cooldown applies
-# uniformly (a burst of task notifications must not produce a burst of
-# advisories any more than a burst of blocks).
-write_state() {
-  local tmp
-  tmp=$(mktemp "$CACHE_DIR/.cold-return-state-$SID.XXXXXX" 2>/dev/null) || return 0
-  if jq -n --argjson b "$NOW" --argjson ctx "$CTX" --argjson age "$AGE" --argjson syn "$SYNTHETIC" \
-        '{blocked_at_epoch:$b, context_estimate:$ctx, anchor_age_s:$age, lane:(if $syn==1 then "advisory" else "block" end)}' \
-        > "$tmp" 2>/dev/null; then
-    mv -f "$tmp" "$STATE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
-  else
-    rm -f "$tmp" 2>/dev/null
-  fi
-}
+# Order is load-bearing: everything that can fail without a side effect runs
+# first (the message text, the block JSON), then stage -> marker -> cooldown
+# state, then the emit. A failure before the emit exits 0 with nothing armed; a
+# failed emit rolls the three writes back (Step 6).
 
 # --- Step 5a: the measurement text (shared by both lanes) -------------------
 # Flush-left, <=76 cols, one status symbol from the safe set, no padded label
@@ -310,6 +322,37 @@ esac
 HEAD_TXT=$(printf '⚠ Cold cache — the next send pays a full prefix rewrite.\n\nAnchor %s old · %s\nContext ~%sk → ≈%sk equivalents to rewarm (~%sk if it were warm)\n\n/clear if this arc is done · /compact if it is not (cold, keeps context)' \
   "$AGE_TXT" "$TTL_NOTE" "$CTX_K" "$COLD_K" "$WARM_K")
 
+STAGE="$CACHE_DIR/cold-return-stage-$SID.txt"
+
+# The block JSON, serialized before anything is written: jq failing here means
+# no block can be emitted, so fail open with nothing staged, armed or recorded.
+# CC renders `reason` verbatim under "UserPromptSubmit operation blocked by
+# hook:"; suppressOriginalPrompt drops CC's echo of the prompt beneath it.
+if [ "$SYNTHETIC" -eq 0 ]; then
+  BLOCK_MSG=$(printf '%s\nResend to send it anyway — ↑ restores your prompt.\nA copy is saved at:\n%s' "$HEAD_TXT" "$STAGE")
+  BLOCK_JSON=$(jq -cn --arg r "$BLOCK_MSG" \
+    '{decision:"block", reason:$r, hookSpecificOutput:{hookEventName:"UserPromptSubmit", suppressOriginalPrompt:true}}' 2>/dev/null) || BLOCK_JSON=""
+  [ -n "$BLOCK_JSON" ] || exit 0
+fi
+
+umask 077
+mkdir -p "$CACHE_DIR" 2>/dev/null || exit 0
+
+# Shared state writer — both lanes record the fire so the cooldown applies
+# uniformly (a burst of task notifications must not produce a burst of
+# advisories any more than a burst of blocks).
+write_state() {
+  local tmp
+  tmp=$(mktemp "$CACHE_DIR/.cold-return-state-$SID.XXXXXX" 2>/dev/null) || return 0
+  if jq -n --argjson b "$NOW" --argjson ctx "$CTX" --argjson age "$AGE" --argjson syn "$SYNTHETIC" \
+        '{blocked_at_epoch:$b, context_estimate:$ctx, anchor_age_s:$age, lane:(if $syn==1 then "advisory" else "block" end)}' \
+        > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$STATE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  else
+    rm -f "$tmp" 2>/dev/null
+  fi
+}
+
 # --- Step 5b: ADVISORY lane (synthetic input) -------------------------------
 # Non-blocking: `systemMessage` surfaces to the operator without entering the
 # model's context, and exit 0 lets the turn through untouched. No stage file and
@@ -324,15 +367,17 @@ if [ "$SYNTHETIC" -eq 1 ]; then
 fi
 
 # --- Step 5c: BLOCK lane (human prompt) -------------------------------------
-STAGE="$CACHE_DIR/cold-return-stage-$SID.txt"
+# Staged through mktemp + rename: mktemp creates the file 0600 whatever the
+# umask, and `mv -T` REPLACES whatever sits at $STAGE (a permissive leftover, a
+# planted symlink) instead of writing through it (Codex pre-steer, 2026-10-03).
 # `jq -j`, not `-r`: -r appends a newline, and the staged copy must be the
-# operator's exact bytes — this file IS the paste they cannot otherwise recover.
-if ! printf '%s' "$INPUT" | jq -j '.prompt // empty' > "$STAGE" 2>/dev/null; then
-  rm -f "$STAGE" 2>/dev/null
-  exit 0   # cannot stage => cannot safely erase the prompt => never block
+# operator's exact bytes.
+STMP=$(mktemp "$CACHE_DIR/.cold-return-stage-$SID.XXXXXX" 2>/dev/null) || exit 0
+if ! printf '%s' "$INPUT" | jq -j '.prompt // empty' > "$STMP" 2>/dev/null || [ ! -s "$STMP" ]; then
+  rm -f "$STMP" 2>/dev/null
+  exit 0   # no copy => no block
 fi
-chmod 600 "$STAGE" 2>/dev/null
-[ -s "$STAGE" ] || { rm -f "$STAGE" 2>/dev/null; exit 0; }
+mv -fT "$STMP" "$STAGE" 2>/dev/null || { rm -f "$STMP" 2>/dev/null; exit 0; }
 
 P_HASH=$(sha256sum < "$STAGE" 2>/dev/null | cut -c1-16) || P_HASH=""
 EXP=$((NOW + 600))
@@ -347,17 +392,33 @@ if ! jq -n --arg s "$SESSION_ID" --arg st "$STAGE" --arg h "$P_HASH" \
 fi
 mv -f "$MTMP" "$MARKER" 2>/dev/null || { rm -f "$MTMP" "$STAGE" 2>/dev/null; exit 0; }
 
+# Keep the prior cooldown record so a failed emit can put it back. Deleting it
+# is NOT the same: the cooldown check lets a future-dated record through, and
+# that record turns into a live cooldown once the clock reaches it.
+PREV_STATE=""
+if [ -f "$STATE" ]; then
+  PREV_STATE=$(mktemp "$CACHE_DIR/.cold-return-prev-$SID.XXXXXX" 2>/dev/null) \
+    && cp -p "$STATE" "$PREV_STATE" 2>/dev/null \
+    || { rm -f ${PREV_STATE:+"$PREV_STATE"} "$MARKER" "$STAGE" 2>/dev/null; exit 0; }
+fi
+
 write_state
 
 # Sweep stage files orphaned by sessions that never resent. Block path only —
 # never on the hot path. Bounded by the cache dir's own size.
 find "$CACHE_DIR" -maxdepth 1 -name 'cold-return-stage-*.txt' -mmin +1440 -delete 2>/dev/null
 
-# --- Step 6: the block message ----------------------------------------------
-{
-  printf '%s\n' "$HEAD_TXT"
-  printf 'Resend to send it anyway. Your prompt was erased on block and saved at:\n'
-  printf '%s\n' "$STAGE"
-} >&2
-
-exit 2
+# --- Step 6: the block ------------------------------------------------------
+# SIGPIPE ignored, so a closed reader makes printf FAIL (EPIPE) instead of
+# killing bash before the rollback below. A failed emit is a block that never
+# happened: unarm the override, drop the copy, restore the cooldown record.
+# Residual, accepted: a completed write is not proof CC parsed and honoured the
+# block (a timeout or kill after the write) — the hook has no acknowledgment.
+trap '' PIPE
+if printf '%s\n' "$BLOCK_JSON" 2>/dev/null; then
+  rm -f ${PREV_STATE:+"$PREV_STATE"} 2>/dev/null
+  exit 0
+fi
+rm -f "$MARKER" "$STAGE" 2>/dev/null
+if [ -n "$PREV_STATE" ]; then mv -f "$PREV_STATE" "$STATE" 2>/dev/null; else rm -f "$STATE" 2>/dev/null; fi
+exit 0
