@@ -339,6 +339,8 @@ pytest"
   # keep that true if the reducer, or any future install-side rewriter, ever
   # produces input again.
   "sudo pytest" "timeout 600 pytest" "nice -n 10 python -m pytest" "env pytest"
+  "time pytest" "nohup pytest" "command pytest" "stdbuf -oL pytest"
+  "poetry run pytest" "uv run pytest"
   "sudo pip install six" "timeout 600 pip install six" "nice -n 10 npm install"
   "env pip install six" "time pip install six" "stdbuf -oL pip install six"
   # --- neither should fire ---
