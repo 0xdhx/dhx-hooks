@@ -156,6 +156,17 @@ for c in "sudo -E pip install six" "sudo -u root -H pip install six" "sudo --pre
          "FOO=1 sudo -E BAR=2 timeout 60 nice -n 5 pip install six"; do
   fires "$c"; ck $? "wrapper grammar: $c"
 done
+# Short-option clusters are read letter by letter, as getopt reads them: the
+# first value-taking letter takes the rest of the word, or the NEXT word when it
+# ends the cluster. Close review round 1 of the 2026-08-23 prefix brief found
+# `/usr/bin/time -po FILE` and `sudo -Eu root` dropping the cluster without its
+# value, so FILE / root blocked the install head.
+for c in "/usr/bin/time -po /dev/null pip install six" "/usr/bin/time -ao /tmp/t npm install" \
+         "sudo -Eu root pip install six" "sudo -Eu root -H pip install six" "sudo -uroot pip install six" \
+         "sudo -Eg wheel npm ci" "timeout -sKILL 60 pip install six" "nice -n10 npm install" \
+         "env -iu PYTHONPATH pip install six"; do
+  fires "$c"; ck $? "clustered option takes its value: $c"
+done
 
 echo "=== classifier: no-op cases (emit {}) ==="
 for c in "ls -la" "npm test" "npm run build" "npm run install" "pip download six" \
@@ -197,6 +208,20 @@ for c in "sudo pytest" "timeout 600 pytest" "nice -n 10 python -m pytest" "env p
          "command -V pip install six" "env -S 'pip install six'" "xargs pip install" \
          "timeout pip install six" "poetry install" "sudo echo pip install six"; do
   [ "$(out_of "$c")" = "NOOP" ]; ck $? "peel stops: $c"
+done
+# Lookup modes exit 0 WITHOUT running the command, so a PASS summary would report
+# an install that never happened (the `command -v` class, extended to every peeled
+# wrapper that has one): sudo -l/-ll/-V/-v/-K list/version/validate/kill, sudo -e
+# is sudoedit, and each wrapper's --version (time and uv also spell it -V).
+for c in "sudo -l pip install six" "sudo -ll pip install six" "sudo -V pip install six" \
+         "sudo -v pip install six" "sudo -K pip install six" "sudo -e pip install six" \
+         "sudo -El pip install six" "sudo -lU root pip install six" "sudo --list pip install six" \
+         "sudo --version pip install six" "sudo -E --validate pip install six" \
+         "env --version pip install six" "nice --version npm install" "stdbuf --version pip install six" \
+         "timeout --version pip install six" "nohup --version npm install" \
+         "/usr/bin/time -V pip install six" "/usr/bin/time --version pip install six" \
+         "uv run -V pip install six" "uv run --version pip install six" "env -iS 'pip install six'"; do
+  [ "$(out_of "$c")" = "NOOP" ]; ck $? "lookup mode is not an install: $c"
 done
 
 # ============================ (3) OUTPUT CONTRACT ===========================

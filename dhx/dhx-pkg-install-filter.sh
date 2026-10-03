@@ -94,9 +94,11 @@ esac
 # with dhx-pytest-cgroup-cap.sh.
 #
 # Deliberately NOT stripped: `xargs` (the install is built from stdin, so its
-# output shape is not the summarizer's), `command -v/-V` (a lookup, not a run),
-# `env -S` (re-splits a string), and wrapper options outside the grammar below
-# (the peel stops, the hook emits {}: a lost optimization, never a wrong one).
+# output shape is not the summarizer's), LOOKUP modes that exit 0 without running
+# the command (`command -v/-V`, `sudo -l/-ll/-V/-v/-K`, `sudo -e` (sudoedit), any
+# wrapper's `--version`, `time -V`, `uv run -V`), `env -S` (re-splits a string),
+# and wrapper options outside the grammar below (the peel stops, the hook emits
+# {}: a lost optimization, never a wrong one).
 
 W=""; R=""
 peel() { # split $c into first word W and the rest R (left-trimmed)
@@ -104,11 +106,17 @@ peel() { # split $c into first word W and the rest R (left-trimmed)
   W=${BASH_REMATCH[1]}; R=${BASH_REMATCH[2]}
 }
 
-# skip_opts <short letters taking a value> <long-name regex taking a value> [reject regex]
+# skip_opts <short letters taking a value> <long-name regex taking a value>
+#           [reject word regex] [reject short letters]
 # Peels option words off $c until a non-option word. `--` ends options. An
-# option matching the reject regex makes the whole command unclassifiable.
+# option WORD matching the reject regex, or a short option LETTER in the reject
+# set (lookup modes: `sudo -l`, `command -v`), makes the command unclassifiable.
+# A short-option cluster is read the way getopt reads it, letter by letter: the
+# first letter that takes a value takes the rest of the word as that value
+# (`stdbuf -oL`, `sudo -uroot`), or the NEXT word when it ends the cluster
+# (`sudo -Eu root`, `/usr/bin/time -po FILE`).
 skip_opts() {
-  local short="$1" long="$2" reject="${3:-}"
+  local short="$1" long="$2" reject="${3:-}" rejl="${4:-}" rest ch
   while peel; do
     if [ -n "$reject" ] && [[ $W =~ ^($reject)$ ]]; then return 1; fi
     case "$W" in
@@ -118,10 +126,16 @@ skip_opts() {
         c=$R
         if [ -n "$long" ] && [[ ${W#--} =~ ^($long)$ ]]; then peel || return 1; c=$R; fi ;;
       -[0-9]*) c=$R ;;                       # nice -10
-      -?)
-        c=$R
-        if [ -n "$short" ] && [[ $short == *"${W#-}"* ]]; then peel || return 1; c=$R; fi ;;
-      -*) c=$R ;;                            # clustered / attached value: -oL, -uroot, -E
+      -?*)
+        c=$R; rest=${W#-}
+        while [ -n "$rest" ]; do
+          ch=${rest:0:1}; rest=${rest:1}
+          if [ -n "$rejl" ] && [[ $rejl == *"$ch"* ]]; then return 1; fi
+          if [ -n "$short" ] && [[ $short == *"$ch"* ]]; then
+            if [ -z "$rest" ]; then peel || return 1; c=$R; fi
+            break
+          fi
+        done ;;
       *) return 0 ;;
     esac
   done
@@ -136,21 +150,23 @@ strip_head() {
     case "$W" in
       *=*)               [[ $W =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || break
                          c=$R ;;
-      sudo|*/sudo)       c=$R; skip_opts 'ugCDprtTUh' 'user|group|close-from|chdir|prompt|role|type|other-user|command-timeout|host' || return 1 ;;
-      timeout|*/timeout) c=$R; skip_opts 'ks' 'kill-after|signal' || return 1
+      sudo|*/sudo)       c=$R; skip_opts 'ugCDprtTUh' 'user|group|close-from|chdir|prompt|role|type|other-user|command-timeout|host' \
+                           '--(list|version|validate|remove-timestamp|reset-timestamp|edit)' 'lVvKe' || return 1 ;;
+      timeout|*/timeout) c=$R; skip_opts 'ks' 'kill-after|signal' '--version' || return 1
                          peel || return 1
                          [[ $W =~ ^[0-9]+(\.[0-9]+)?[smhd]?$ ]] || return 1
                          c=$R ;;
-      time|*/time)       c=$R; skip_opts 'of' 'output|format' || return 1 ;;
-      env|*/env)         c=$R; skip_opts 'uC' 'unset|chdir' '-S.*|--split-string.*' || return 1 ;;
-      nice|*/nice)       c=$R; skip_opts 'n' 'adjustment' || return 1 ;;
-      nohup|*/nohup)     c=$R ;;
-      command)           c=$R; skip_opts '' '' '-[^-]*[vV].*' || return 1 ;;   # any -v/-V (also -p -v, -pv) is a lookup
-      stdbuf|*/stdbuf)   c=$R; skip_opts 'ioe' 'input|output|error' || return 1 ;;
+      time|*/time)       c=$R; skip_opts 'of' 'output|format' '--version' 'V' || return 1 ;;
+      env|*/env)         c=$R; skip_opts 'uC' 'unset|chdir' '--split-string.*|--version' 'S' || return 1 ;;
+      nice|*/nice)       c=$R; skip_opts 'n' 'adjustment' '--version' || return 1 ;;
+      nohup|*/nohup)     c=$R; skip_opts '' '' '--version' || return 1 ;;
+      command)           c=$R; skip_opts '' '' '' 'vV' || return 1 ;;   # any -v/-V (also -p -v, -pv) is a lookup
+      stdbuf|*/stdbuf)   c=$R; skip_opts 'ioe' 'input|output|error' '--version' || return 1 ;;
       poetry)            peel_sub run || return 1 ;;
       uv)                [[ $R =~ ^run([[:space:]]|$) ]] || break
                          c=$R; peel; c=$R
-                         skip_opts 'pw' 'with|with-editable|with-requirements|python|project|directory|package|extra|group|only-group|no-group|env-file|index|index-url|extra-index-url|find-links' || return 1 ;;
+                         skip_opts 'pw' 'with|with-editable|with-requirements|python|project|directory|package|extra|group|only-group|no-group|env-file|index|index-url|extra-index-url|find-links' \
+                           '--version' 'V' || return 1 ;;
       *) break ;;
     esac
   done
