@@ -68,8 +68,9 @@ unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE \
 # bind in them. No probe fixture in this repo copies that leaf today — fixtures copy the
 # dispatcher plus NAMED leaves (probe-backlog-frontmatter-gate.sh) or write their own
 # .git/hooks/pre-commit (probe-red-debt-pairing.sh) — but a future fixture that installs
-# the WHOLE chain (scripts/install-hooks.sh on a clone) would otherwise red on the leaf's
-# first-sight refusal, suite-wide, with no defect under it. Exporting here is the ONLY
+# the WHOLE chain (scripts/install-hooks.sh on a clone) would otherwise print the leaf's
+# report-only deletion surface (2026-10-03: it never refuses) into that probe's captured
+# stderr, where an exact-stderr assertion would trip on it. Exporting here is the ONLY
 # sanctioned use of this variable (AC-4 of the port brief). The one probe that must watch
 # the leaf fire, tests/probes/probe-deletion-audit-leaf.sh, unsets it on entry.
 export DHX_DELETION_AUDIT=off

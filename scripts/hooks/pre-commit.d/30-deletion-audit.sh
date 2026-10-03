@@ -22,22 +22,11 @@
 #      must watch this leaf fire and unsets it.
 #   3. The Probe/Ruling pointers at the end of this header.
 # INTENTIONAL NON-DIVERGENCES, stated so nobody "fixes" them:
-#   - ORDERING COST. The hooks dispatcher runs 05-verify-hook-patterns.sh FIRST, and
-#     that leaf runs the hermetic probe tier (~2.4 min) whenever dhx/*.js or
-#     tests/probes/* is staged (check #8). This leaf sits at 30-, AFTER it, so a
-#     first-sight refusal on a probe-touching commit arrives after the tier. Since
-#     2026-09-14 the byte-identical rerun does NOT pay it again: check #8a leaves a
-#     green token keyed on the candidate PLUS a forced worktree snapshot and git-meta
-#     (the tier reads the worktree, so this leaf's candidate-only key would be the
-#     wrong key there) and the retry prints a hit line instead of running. The
-#     filename is kept for cross-repo parity: git-safe.sh, the backlog committers'
-#     retry helper, and every ruling name `30-deletion-audit.sh`.
-#   - THE SENTINEL CONTRACT IS THE CONSUMER'S, NOT THIS LEAF'S. The line, its column-0
-#     anchoring and its parent= field are pinned by dhx-shared/lib/git-safe.sh
-#     (git_safe_commit ≥ 1.9, which `dhx-commit -C ~/repos/hooks` sources) and by the
-#     skills-repo backlog committers' shared helper — the same consumers that retry a
-#     commit in THIS repo. Emit the same bytes or every scripted commit here blocks on
-#     first sight with no retry.
+#   - ORDERING. The hooks dispatcher runs 05-verify-hook-patterns.sh FIRST, and that leaf
+#     runs the hermetic probe tier (~2.4 min) whenever dhx/*.js or tests/probes/* is
+#     staged (check #8). This leaf sits at 30-, AFTER it. It never refuses (report-only
+#     since 2026-10-03), so a probe-touching commit pays the tier once and lands. The
+#     filename is kept for cross-repo parity with the skills leaf and every ruling.
 #
 # WHY THIS EXISTS. /dhx:skills Step 5a and /dhx:hooks Step 4a require an agent to
 # enumerate every deleted line from a raw zero-context patch and name each by class,
@@ -55,18 +44,18 @@
 # ~/repos/skills/reports/2026-09-14-hooks-deletion-audit-base-rate-evidence/. This leaf
 # closes that gap at the only layer that cannot be skipped.
 #
-# WHAT IT IS NOT. It is not a confirm gate. It asks no question and accepts an
-# unchanged rerun with no input: on FIRST SIGHT of a given (HEAD, write-tree) pair it
-# prints git's real candidate patch and exits non-zero; rerun the identical commit and
-# it proceeds automatically. A CHANGED candidate is a new pair and is surfaced again.
-# See ~/repos/skills/dhx-shared/references/confirm-gate-disposition.md — the two floors it honours are
-# "never auto-proceed on a red" and "surface is not silence".
+# WHAT IT IS NOT. It is not a gate. It REPORTS: every deletion-carrying candidate gets its
+# real -U0 deletion patch printed to stderr, and the commit proceeds (exit 0, always).
+# There is no refusal, no pass token and no machine-readable sentinel, so there is nothing
+# for a caller to rerun or retry. See ~/repos/skills/dhx-shared/references/confirm-gate-disposition.md —
+# the floor it honours is "surface is not silence".
 #
-# WHAT IT ENFORCES, STATED HONESTLY. It forces the deletion set into context at the
-# commit boundary, on every commit, before the commit is durable. It CANNOT force an
-# agent to name each deletion by class — nothing can. It converts "the deletion set was
-# never seen" into "the deletion set was always seen", which is a bounded gain, not the
-# whole floor.
+# WHAT IT ENFORCES, STATED HONESTLY. It forces the deletion set into the committing
+# agent's output at the commit boundary, on every commit. It CANNOT force an agent to read
+# it or name each deletion by class — nothing can, and a successful commit's output is the
+# easiest kind to skim, which is why the surface opens with a one-line summary and
+# /dhx:skills Step 5a / /dhx:hooks Step 4a say to read it on rc 0 too. It converts "the
+# deletion set was never shown" into "the deletion set was always shown".
 #
 # WHY THE CANDIDATE, NOT A RECONSTRUCTION. During a pathspec commit
 # (`git commit -- <paths>`) git hands the hook a TEMPORARY index of HEAD plus that
@@ -97,93 +86,25 @@
 # file-changes carrying deletions hid a removed line from the patch). So numstat >= the
 # patch's deletion set — this gate can over-fire, never under-fire.
 #
-# CONCURRENCY (this repo runs many sessions against one worktree). The token is
-# CONTENT-ADDRESSED on (HEAD, candidate tree), so two concurrent sessions holding
-# different candidates compute different keys and cannot wedge each other; there is no
-# lock and nothing to contend. An abandoned commit leaves a token that green-lights only
-# a BYTE-IDENTICAL candidate on the same parent, and a TTL (default 900s) expires it far
-# inside the window in which HEAD moves on this tree anyway. Stale tokens are pruned on
-# every run.
+# REPORT-ONLY SINCE 2026-10-03 (skills DEC-2026-10-03-deletion-audit-report-only-conversion). From
+# 2026-09-14 (skills: 2026-09-07) this leaf REFUSED the first commit of each (HEAD, candidate tree) pair, kept a
+# content-addressed pass token, and emitted a column-0 first-sight sentinel on which
+# git-safe (git_safe_commit 1.9-1.11) and the backlog committers retried once. Its firing
+# record, read at 1,890 refusals, showed 94.6% landing the surfaced tree unchanged, at most
+# 1.5-1.9% changing a surfaced deletion afterwards, and a median 1 s rerun — the refusal
+# bought a round trip, and its machinery let a blind rerun land an emptied file and kept a
+# private-index landing from converging. Token, sentinel and every retry consumer are gone.
+# Emptying a tracked file is still REFUSED, by a separate leaf: 25-empty-file-guard.sh.
 #
-# RULED REPORT-ONLY, CONVERSION PENDING (2026-10-03). The firing record this leaf kept from
-# 2026-09-07 was read once at 1,890 `surfaced` events: 94.6% landed the surfaced tree
-# unchanged, at most 1.5-1.9% changed a surfaced deletion afterwards, and 65% of reruns came
-# within 3 s through the scripted single retry. The leaf is ruled REPORT-ONLY — print the
-# surface on every deletion-carrying commit, never refuse — and the record, its writer and
-# its record-only inputs are retired
-# (DEC-2026-10-03-deletion-audit-ruled-report-only-firing-record-retired). Everything below
-# still describes the DEPLOYED refusing behaviour until that conversion lands.
-#
-# THE FIRST-SIGHT SENTINEL — a PINNED CONTRACT, not incidental output.
-# A SCRIPTED caller cannot do what an interactive agent does (read the patch, rerun). It
-# commits once and branches on the return code, so it reports a failed transition and hands
-# the operator something that reads like a git fault. Three channels were tried and two are
-# dead: a reserved EXIT CODE cannot reach any caller because git NORMALIZES hook exit status
-# (a hook exiting 42 yields `git commit` rc 1; control: exit 0 yields rc 0), and bare TOKEN
-# EXISTENCE cannot attribute a failure, because this leaf exits 0 on second sight so later
-# leaves run — a surviving token plus a LATER leaf's refusal is indistinguishable from a
-# first-sight refusal here. What survives is stderr, and it is attributable BY CONSTRUCTION:
-# each `git commit` is its own process with its own stderr, so a sentinel on it cannot be
-# confused with a later leaf's failure or a concurrent session's candidate.
-#
-# THE LINE, exactly:   DHX-DELETION-AUDIT-FIRST-SIGHT parent=<40-hex HEAD sha>
-#
-# THE MATCHER CONTRACT consumers pin: a stderr line whose START is the literal
-# `DHX-DELETION-AUDIT-FIRST-SIGHT ` (trailing space included). ANCHORING AT COLUMN 0 IS
-# LOAD-BEARING, not style: this leaf's own surface embeds a raw patch, and a commit that
-# DELETES a line quoting the sentinel renders it as `-DHX-DELETION-AUDIT-FIRST-SIGHT …`.
-# Every content and header line of a -U0 patch carries a prefix byte, so a bare sentinel at
-# column 0 is producible by nothing but this leaf. An unanchored substring match would let a
-# documentation edit forge a refusal.
-#
-# WHY `parent=` AND NOT `tree=`. The consumer needs two facts: that THIS leaf refused, and
-# that HEAD has not moved under it. `parent` carries the second, so the retry's precondition
-# reads off the one line. The candidate TREE is deliberately absent: a faithful retry re-runs
-# the IDENTICAL commit with no re-staging, which presents the same tree implicitly, and a
-# worktree that moved between attempts is a NEW candidate this leaf surfaces afresh — which a
-# bounded single retry then correctly declines. Carrying it would add 46 chars, wrap the line,
-# and answer nothing.
-#
-# EMITTED AFTER THE PATCH, AND THAT ORDERING IS A GUARANTEE. The sentinel is the final line
-# THIS LEAF writes, so its presence implies the whole surface — scope, binary accounting,
-# patch — was written. A sentinel reaching a caller WITHOUT its patch would license a retry of
-# a commit whose deletion set never reached anyone, which is the exact failure the token's
-# write-after-emit ordering below exists to prevent. Truncation therefore fails CLOSED: no
-# sentinel, no retry.
-#   AND IT IS SUPPRESSED ENTIRELY WHEN THE PATCH IS TRUNCATED (DHX_DELETION_AUDIT_CAP).
-#   The sentinel licenses an unattended retry, which is only sound while the emitted surface
-#   IS the deletion set; a truncated patch is not. Measured 2026-09-12 before the guard:
-#   at CAP=3 on a 59-deletion candidate the retry fired, the commit LANDED, and ZERO deletion
-#   lines reached the caller. The audit was automated past on exactly the big sweeps it exists
-#   for. And NO TOKEN is written either (2026-10-03): a truncated candidate is refused on
-#   EVERY rerun until one rerun prints the whole set — `DHX_DELETION_AUDIT_CAP=<patch lines>`
-#   — which records the token like any complete first sight, so the rerun after it passes.
-#   Writing the token on a truncated emission let skills 0286ebf8a land an EMPTIED 7,986-line
-#   file: the leaf said "must NOT retry unattended", the caller reran the identical script
-#   4 s later, and the token passed it. Ruling: DEC-2026-10-03-landing-blob-contract-and-
-#   truncated-audit-withholds-token.
-#
-#   NOT the last line of the COMMIT's stderr, and a consumer must not assume it is. The
-#   run-parts dispatcher (scripts/hooks/pre-commit) appends its own
-#   `pre-commit: blocked by <leaf> (exit N)` line after whichever leaf refused, so anything
-#   downstream of this leaf adds lines this leaf does not control. Match the sentinel
-#   ANYWHERE in stderr, anchored at column 0 — never by reading the tail. (Measured
-#   2026-09-12: a last-line probe arm went RED on the dispatcher's trailer while the leaf
-#   was behaving correctly; the arm now asserts the sentinel FOLLOWS the final patch line.)
-#
-# EMITTED ON FIRST-SIGHT REFUSAL ONLY — never on the passing second sight. A sentinel on the
-# `passed` path would assert a refusal that did not happen and break attribution outright.
-#
-# CONSUMERS (a reword must break all of them loudly, which the probe enforces). All of
-# them live in ~/repos/skills and commit into THIS repo through the shared tooling:
-#   ~/repos/skills/dhx-shared/lib/git-safe.sh          git_safe_commit >= 1.9 (dhx-commit -C ~/repos/hooks)
-#   ~/repos/skills/scripts/lib/deletion-audit-retry.cjs  all FOUR backlog committers (.planning/backlog/ here)
-#   ~/repos/skills/tests/probe-deletion-audit-scripted-retry.sh   pins these exact bytes
-# Ruling: ~/repos/skills/docs/decisions/2026-09-12-deletion-audit-first-sight-sentinel-bounded-retry.md
+# CONSUMERS. Anything that runs `git commit` and wants the deletion set to reach a reader
+# must forward the commit's stderr on SUCCESS, not only on failure — a report-only surface
+# rides on a commit that lands. The backlog committers do it through
+# skills scripts/lib/commit-forwarding-stderr.cjs; skills git-safe streams stderr straight through.
 #
 # Probe (this repo): tests/probes/probe-deletion-audit-leaf.sh
 # Ruling (this repo): docs/decisions.md 2026-09-14 row "binding deletion audit ported to the hooks pre-commit chain"
-# Source ruling: ~/repos/skills/docs/decisions/2026-09-07-pre-commit-deletion-audit-binds-at-the-candidate.md
+# Source rulings: ~/repos/skills/docs/decisions/2026-09-07-pre-commit-deletion-audit-binds-at-the-candidate.md
+#   (why the candidate); ~/repos/skills DEC-2026-10-03-deletion-audit-report-only-conversion (why report-only).
 # Source leaf:   ~/repos/skills/scripts/hooks/pre-commit.d/30-deletion-audit.sh
 
 set -uo pipefail
@@ -298,42 +219,18 @@ if [ "$TEXT_DELETIONS" -eq 0 ] && [ -z "$BINARY_CHANGED" ]; then
   exit 0
 fi
 
-# ── Two-phase token, content-addressed on (HEAD, candidate tree) ───────────────────
-TTL="${DHX_DELETION_AUDIT_TTL:-900}"
-TOKEN_DIR="$(git rev-parse --git-path dhx-deletion-audit 2>/dev/null)"
-[ -n "$TOKEN_DIR" ] || TOKEN_DIR=".git/dhx-deletion-audit"
-mkdir -p "$TOKEN_DIR" 2>/dev/null || true
-
-KEY="$(printf '%s %s' "$HEAD_SHA" "$TREE" | sha1sum 2>/dev/null | cut -d' ' -f1)"
-[ -n "$KEY" ] || KEY="${HEAD_SHA}-${TREE}"
-TOKEN="${TOKEN_DIR}/${KEY}"
-
-# Prune expired tokens so an abandoned candidate cannot green-light a later identical one.
-if [ -d "$TOKEN_DIR" ]; then
-  find "$TOKEN_DIR" -maxdepth 1 -type f -mmin "+$(( (TTL + 59) / 60 ))" -delete 2>/dev/null || true
-fi
-
-# Second sight of an UNCHANGED candidate: the audit was surfaced, proceed with no input.
-#
-# The token is NOT consumed here, and its mtime is NOT refreshed. Consuming it would
-# re-surface this same candidate on every retry whenever a LATER leaf (40-, 50-) blocks
-# after this one passed — an audit loop with no new information in it. Leaving it lets
-# TTL expire it from the moment of first sight. Nothing unrelated is green-lit by this:
-# the key is content-addressed, so the only candidate a surviving token admits is a
-# BYTE-IDENTICAL tree on the same parent, which is the very content already surfaced.
-if [ -f "$TOKEN" ]; then
-  exit 0
-fi
-
 PATCH_CAP="${DHX_DELETION_AUDIT_CAP:-1500}"
-PATCH_TRUNCATED=0   # never inherited from the environment: only the emission below sets it
+PATCH="$(git diff --cached --no-color --no-ext-diff --no-textconv --unified=0 HEAD 2>/dev/null)"
+PATCH_LINES="$(printf '%s\n' "$PATCH" | wc -l)"
+FILES_TOUCHED="$(git diff --cached --no-ext-diff --no-textconv --name-only HEAD 2>/dev/null | wc -l)"
 
 {
   echo
-  echo "pre-commit: deletion audit — FIRST SIGHT of this candidate"
+  # THE SUMMARY LINE leads, because the commit LANDS: a successful commit's output is the
+  # one most likely to be skimmed, and this line is the part a skim still reads.
+  echo "pre-commit: deletion audit (report-only, the commit proceeds) — ${TEXT_DELETIONS} deleted line(s) across ${FILES_TOUCHED} file(s); read the set below"
   echo "  parent HEAD    ${HEAD_SHA}"
   echo "  candidate tree ${TREE}"
-  echo "  text deletions ${TEXT_DELETIONS} (numstat; conservative — never under-reports the patch)"
   echo
   echo "-- scope: every path in the candidate --"
   git diff --cached --no-color --no-ext-diff --no-textconv --stat HEAD 2>/dev/null
@@ -346,68 +243,21 @@ PATCH_TRUNCATED=0   # never inherited from the environment: only the emission be
 
   echo
   echo "-- which lines went: raw -U0 patch, the authority on WHICH lines went --"
-  PATCH="$(git diff --cached --no-color --no-ext-diff --no-textconv --unified=0 HEAD 2>/dev/null)"
-  PATCH_LINES="$(printf '%s\n' "$PATCH" | wc -l)"
   if [ "$PATCH_LINES" -gt "$PATCH_CAP" ]; then
     head -n "$PATCH_CAP" <<<"$PATCH"
     echo
-    echo "  !! TRUNCATED at ${PATCH_CAP} of ${PATCH_LINES} lines — this is NOT a clean read."
-    echo "  !! See the rest before committing:"
-    echo "  !!   git diff --cached --no-color --no-ext-diff --no-textconv --unified=0 HEAD"
-    PATCH_TRUNCATED=1
+    # THE FOOTER NAMES IMMUTABLE REFS. The commit lands right after this leaf, so a
+    # `git diff --cached` recipe would be EMPTY by the time anyone runs it. The parent sha
+    # and the candidate tree (written by `git write-tree` above) stay valid afterwards.
+    echo "  !! TRUNCATED at ${PATCH_CAP} of ${PATCH_LINES} lines. The full set, still valid after this commit lands:"
+    echo "  !!   git diff --no-color --no-ext-diff --no-textconv --unified=0 ${HEAD_SHA} ${TREE}"
   else
     printf '%s\n' "$PATCH"
   fi
 
   echo
-  echo "Name every '-' line above by class before proceeding. A deletion is a defect"
-  if [ "${PATCH_TRUNCATED:-0}" -eq 0 ]; then
-    echo "until named. This is a SURFACE, not a question: rerun the identical commit and"
-    echo "it proceeds with no input. Change the candidate and it is surfaced again."
-  else
-    echo "until named. This candidate was NOT fully surfaced, so no rerun at this cap passes"
-    echo "it. Rerun with DHX_DELETION_AUDIT_CAP=${PATCH_LINES} to print the whole set; the rerun"
-    echo "after THAT complete surface proceeds."
-  fi
-
-  # THE SENTINEL — the machine-readable half, emitted AFTER the patch so its presence
-  # implies the whole surface above it was written. See THE FIRST-SIGHT SENTINEL in the
-  # header for the matcher contract, the column-0 anchoring requirement and the consumer
-  # list. Do not reword, reorder, or emit on the `passed` path without updating every
-  # consumer.
-  #
-  # SUPPRESSED WHEN THE PATCH WAS TRUNCATED, and this is the guarantee, not an edge case.
-  # The sentinel licenses a scripted caller to retry ONCE without human input. That is only
-  # sound while the emitted surface IS the deletion set — and a truncated patch is by
-  # definition not. Measured 2026-09-12 before this guard existed: at
-  # DHX_DELETION_AUDIT_CAP=3 on a 59-deletion candidate, the retry fired, the commit LANDED,
-  # and ZERO deletion lines reached the caller — only the `NOT a clean read` warning. The
-  # audit had been fully automated past on exactly the sweeps it exists for. So: no complete
-  # surface, no sentinel, no retry. The caller reports a failed commit, the warning above
-  # says why, and a human reads the rest. Interactive callers get the same refusal: the
-  # token is withheld below too (2026-10-03), so only a COMPLETE surface opens the rerun.
-  if [ "${PATCH_TRUNCATED:-0}" -eq 0 ]; then
-    echo
-    printf 'DHX-DELETION-AUDIT-FIRST-SIGHT parent=%s\n' "$HEAD_SHA"
-  else
-    echo
-    echo "  !! NO first-sight sentinel emitted: the patch above is TRUNCATED, so a scripted"
-    echo "  !! caller must NOT retry this candidate unattended — and no pass token was"
-    echo "  !! recorded, so an identical rerun is refused again. Print the whole set with"
-    echo "  !!   DHX_DELETION_AUDIT_CAP=${PATCH_LINES} <the same commit>"
-    echo "  !! then rerun once more after reading it."
-  fi
+  echo "Name every '-' line above by class. A deletion is a defect until named — and this"
+  echo "commit is landing, so an unnamed deletion is fixed with a NEW commit, not a rerun."
 } >&2
 
-# Write the token only AFTER the surface has actually been emitted, and only when that
-# surface was COMPLETE. Writing it first, or after a truncated emission, means a crashed
-# or truncated emission still green-lights the rerun — a commit that never saw its own
-# deletion set, recorded as though it had. Until 2026-10-03 the truncated case did exactly
-# that, and an identical rerun 4 s later landed skills 0286ebf8a with a 7,986-line file
-# emptied. A truncated candidate stays refused until a rerun with the cap raised prints it
-# whole (DEC-2026-10-03-landing-blob-contract-and-truncated-audit-withholds-token).
-if [ "${PATCH_TRUNCATED:-0}" -eq 0 ]; then
-  : > "$TOKEN" 2>/dev/null || true
-fi
-
-exit 1
+exit 0

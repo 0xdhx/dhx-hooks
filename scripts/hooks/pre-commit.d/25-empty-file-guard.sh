@@ -40,9 +40,9 @@
 # cannot stop a caller determined to empty a file.
 #
 # ORDERING. 25- runs before 30-deletion-audit.sh. A refusal here ends the chain, so the audit
-# neither records a pass token nor emits its DHX-DELETION-AUDIT-FIRST-SIGHT retry sentinel for
-# this candidate — no scripted committer auto-retries into it. This leaf never emits that
-# sentinel.
+# (report-only since 2026-10-03 — it prints the deletion set and never refuses) does not run
+# for this candidate. Nothing retries a refused commit automatically: this leaf emits no
+# sentinel, and no consumer of one remains.
 #
 # READS THE CANDIDATE. `git diff --cached` honours GIT_INDEX_FILE, so a pathspec commit's temp
 # index and a private-index landing (`git hook run pre-commit` before commit-tree) are both seen.
