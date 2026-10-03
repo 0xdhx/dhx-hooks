@@ -129,6 +129,7 @@ tier, it needs a **new** tag and a new roster, not a redefinition of this one.
 | `probe-gsd-roots-resolve.sh` | `dhx/dhx-gsd-canonical-mirror-gate.sh`, `dhx/dhx-gsd-drift-surface.sh`, `scripts/dhx-gsd-triad.sh`, `scripts/dhx-draft-buffer.sh` | demonstrated by absence of `skills/gsd-*` (weaker: not a faithful install simulation) | repo, session |
 | `probe-gate-6-canonical-mirror-discipline.sh` | *(none — deliberate)* | appended a line to the copied live `ui-review.md` → rc=2 | **live state** — re-apply the fork |
 | `probe-cc-matcher-routing-fingerprint.sh` | `tests/probes/probe-updatedinput-producer-disjointness.sh`, `tests/probes/lib/cc-matcher-routing-fingerprint.py`, `config/cc-matcher-routing.tsv` | a one-token router mutant presented as the newest build under a synthetic `CC_VERSIONS_DIR` → rc=1 CHANGED (section D2, runs every time). The flipping install is a **CC** release, not a gsd-core one | repo, **session** — re-derive `BASH_MATCHER_FILTER` against the new cluster, then `--record` |
+| `probe-mods-log-episode-live.sh` | `scripts/lib/mods-scan.js` | `REG_RX` reworded to `plugin.registered:` and `BUILT_RX` to `assembled for` in copied `mods-scan.js` → rc=1 each; an in-probe `REG_RX`-broken copy must also fail on every run. The flipping install is a **CC** release (its debug-log wording), not a gsd-core one | repo, **session** — re-fit `BUILT_RX`/`REG_RX` to the new lines, re-run the HP-077 cells |
 
 Every flip above was produced by mutating a **copy** of `~/.claude/gsd-core` under a
 scratch `$HOME`. The live runtime was never mutated.
