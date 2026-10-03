@@ -371,8 +371,9 @@ M=$(ctx_at ""); same "I2m an untimestamped metadata append + fresh mtime → byt
 add_row "$TXD/$O.jsonl" "$((NOW-120))"
 C=$(ctx_at ""); differs "I2- negative control: a newer TIMESTAMPED row (13 min later) → additionalContext changes" "$A" "$C"
 
-# The helper's age is `helper_now - mtime`. Skewing ONLY the helper's clock is what separates a
-# direct mtime read from `hook_now - helper_age` — advancing both clocks together cancels out.
+# The helper's age is `helper_now − <its last-activity read>`. Skewing ONLY the helper's clock is
+# what separates a direct last-activity read from `hook_now - helper_age` — advancing both clocks
+# together cancels out.
 reset_fixtures; mkdir -p "$TMP/jobtx"; mk_tx "$TMP/jobtx/j1.jsonl" "$((NOW-5460))" "run $KEY"
 touch -d "@$((NOW-300))" "$TMP/jobtx/j1.jsonl"; mk_job a j1 "$((NOW-5460))" "run $KEY" "" working "$TMP/jobtx/j1.jsonl"
 A=$(ctx_at ""); B=$(ctx_at "DHX_BG_JOBS_NOW=$((NOW+90))")
