@@ -16,6 +16,8 @@
 #     a Stop exit 2 whose stderr says "No such file"/"can't open" to non-blocking
 #     ("Hook script appears to be missing"). [4b] ENOENT text, [4c] a single line
 #     past jq's 128 KiB argument limit, [4d] serialization failure → exit-2 fallback
+#   - self-location (2026-10-03) — [21] a RELATIVE invocation from another cwd still
+#     loads the cap lib and runs the suite in a dhx-cap-*.scope (it ran uncapped)
 #
 # Backs:
 #   - docs/decisions.md — 2026-05-03 cgroup-bound test-gate row
@@ -765,6 +767,47 @@ EOF
     "[20] non-string memory_max does not clamp the TRUSTED env"
 else
   echo "SKIP [15]-[20] DHX-7c budget ceiling (host lacks systemd-run + active user-systemd)"
+fi
+
+# ----------------------------------------------------------------------------
+# Scenario 21 — self-location. Invoked by a RELATIVE path from a cwd other than
+# the project, the gate must still find dhx-cgroup-cap.sh beside its real script.
+# Before 2026-10-03 it took dirname AFTER cd'ing into the project, missed the lib,
+# and ran the suite uncapped with no log line.
+# ----------------------------------------------------------------------------
+if [ "$HOST_HAS_CGROUP" -eq 1 ]; then
+  clear_state; PROJ=$(setup_project s21)
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
+  cat > "$PROJ/.venv/bin/python" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *"--version"*) echo "pytest 0.0.0 (probe stub)"; exit 0 ;; esac
+cat /proc/self/cgroup > "$PROJ/.runner-cgroup"
+echo "no tests ran"; exit 0
+EOF
+  chmod +x "$PROJ/.venv/bin/python"
+  set_source_flag "s21"
+  _hook_dir=$(dirname "$HOOK"); _hook_base=$(basename "$HOOK")
+  HOOK_EXIT=0
+  HOOK_STDOUT=$(cd "$(dirname "$_hook_dir")" && env "HOME=$TMP" "TMPDIR=$TMP" "CLAUDE_PROJECT_DIR=$PROJ" \
+    bash "$(basename "$_hook_dir")/$_hook_base" <<< '{"session_id":"s21","stop_hook_active":false}' 2>/dev/null) || HOOK_EXIT=$?
+  if grep -q 'dhx-cap-' "$PROJ/.runner-cgroup" 2>/dev/null; then
+    echo "OK   [21] relative invocation from another cwd → runner in a dhx-cap scope"; PASS=$((PASS + 1))
+  else
+    echo "FAIL [21] relative invocation ran outside a dhx-cap scope: $(cat "$PROJ/.runner-cgroup" 2>/dev/null | tail -1)"; FAIL=$((FAIL + 1))
+  fi
+  assert_log_not_contains "$PROJ" "cgroup cap lib not found" "[21] no missing-lib warning on a relative invocation"
+
+  # [21b] a gate copy with NO lib beside it: the uncapped run leaves a breadcrumb.
+  clear_state; PROJ=$(setup_project s21b)
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
+  stub_pytest "$PROJ" 0 "no tests ran"
+  mkdir -p "$TMP/lonely-gate" && cp "$HOOK" "$TMP/lonely-gate/dhx-test-gate.sh"
+  set_source_flag "s21b"
+  env "HOME=$TMP" "TMPDIR=$TMP" "CLAUDE_PROJECT_DIR=$PROJ" bash "$TMP/lonely-gate/dhx-test-gate.sh" \
+    <<< '{"session_id":"s21b","stop_hook_active":false}' >/dev/null 2>&1
+  assert_log_contains "$PROJ" "cgroup cap lib not found" "[21b] missing lib → logged UNCAPPED warning"
+else
+  echo "SKIP [21] self-location (host lacks systemd-run + active user-systemd)"
 fi
 
 # ----------------------------------------------------------------------------

@@ -70,6 +70,16 @@
 
 set -uo pipefail
 
+# --- Own directory (before any cd; follows the ~/.claude/hooks symlink) ---
+# The gate cd's into the project further down. Taken after that cd, a dirname
+# of a RELATIVE invocation (`bash dhx/dhx-test-gate.sh`, scripts-reference's
+# manual dry-run) resolved against the project, the cgroup cap lib was not
+# found, and the runner ran UNCAPPED with no trace (found 2026-10-03).
+# readlink -f lands on the real script in ~/repos/hooks/dhx/, so the lib loads
+# beside it whether invoked via the symlink, a relative path or a worktree.
+_SELF_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")
+_SELF_DIR=$(cd "$_SELF_DIR" 2>/dev/null && pwd) || _SELF_DIR=""
+
 # --- Temp directory (Windows-portable) ---
 # Hoisted above the logging block on purpose: log()'s rotation writes its
 # staging file here, and log() is CALLED before the old assignment site (the
@@ -694,7 +704,7 @@ fi
 TEST_GATE_MEM_CEILING="12G"
 TEST_GATE_MEM_FALLBACK="4G"   # known-good; the pre-config default
 CGROUP_PREFIX=()
-_CAP_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dhx-cgroup-cap.sh"
+_CAP_LIB="$_SELF_DIR/dhx-cgroup-cap.sh"   # _SELF_DIR: resolved at the top, before any cd
 if [ -f "$_CAP_LIB" ] && . "$_CAP_LIB" 2>/dev/null && dhx_cgroup_available; then
 
   # (a) UNTRUSTED repo config is ceiling-clamped. `.claude/test-gate.json`
@@ -760,6 +770,10 @@ if [ -f "$_CAP_LIB" ] && . "$_CAP_LIB" 2>/dev/null && dhx_cgroup_available; then
     [ "${#CGROUP_PREFIX[@]}" -eq 0 ] && \
       log "DHX-7c/HP-051: WARNING factory still emitted no prefix → runner will be UNCAPPED"
   fi
+elif [ ! -f "$_CAP_LIB" ]; then
+  # A host without cgroup delegation falls back silently by design; a MISSING lib
+  # is an install defect, and its uncapped run must leave a breadcrumb.
+  log "WARNING: cgroup cap lib not found at '${_CAP_LIB}' → runner will be UNCAPPED"
 fi
 
 # --- Helper: compose argv with cgroup prefix + runner + optional target +
