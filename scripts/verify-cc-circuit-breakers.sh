@@ -26,10 +26,27 @@
 #   3. GENERIC BRANCH — the `bashMissKind:"cd-compound-read"` ask must stay `type:"other"`
 #      with no `circuitBreaker`. ABSENT is reported, not failed: an upstream deletion of the
 #      generic ask strengthens the retirement premise rather than weakening it.
+#   4. CALLERS — how many sites per bundle copy SET the reducer option `crashIsObjection`
+#      (an object key: `{crashIsObjection:` / `,crashIsObjection:`) and how many READ it
+#      (`.crashIsObjection`). 2.1.288 gave the outer reducer an early `ask` in its
+#      checkPermissions catch, gated on its options argument carrying `crashIsObjection:!0`,
+#      ahead of the bypass allow. No 2.1.288 caller passes that option to the reducer (the four
+#      setting sites all go to the inner rule checker), so the ask is unreachable — but a later
+#      build that arms it from the main path changes the CALLER, not the reducer body, and check
+#      2 would stay green. A new setting site anywhere, armed directly, through the forwarding
+#      wrapper or via a variable, moves `set=`; a new consumer moves `read=`. Counts, not call-
+#      site arities: `crashIsObjection` is a property name, which the minifier never renames,
+#      while the reducer's own name is a 3-char identifier the bundle reuses across chunks for
+#      unrelated functions (2.1.286 `czt` is the reducer and also a regex helper and a React
+#      component), so an arity fingerprint keyed on it drifts on every rebuild. Counts are
+#      divided by the bundle copy count, taken from check 2 as (anchor windows that fingerprinted
+#      their own anchor) / (distinct fingerprints) — each distinct reducer segment recurs once
+#      per copy; an uneven split is emitted raw (`set=9/2`), which is itself a drift.
 #
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
-# byte-identical, so every literal anchor hits twice; the registry reads the first hit and the
-# reducer collapses identical fingerprints, so a doubled bundle is not a drift.
+# byte-identical, so every literal anchor hits twice; the registry reads the first hit, the
+# reducer collapses identical fingerprints and the caller counts are taken per copy, so a doubled
+# bundle is not a drift.
 #
 # FAIL CLOSED. An empty extraction is exit 2, never a pass: the shape of this repo's `find`
 # false-clean trap (docs/troubleshooting.md) is exactly an anchor that stops matching while the
@@ -72,7 +89,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
-    -h|--help) sed -n '2,54p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,76p' "$0"; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
   shift
@@ -143,10 +160,13 @@ extract_registry() {
 # allow return after it, and keep only quoted literals and multi-char property accesses —
 # never bare identifiers, which the minifier renames per build.
 extract_reducer() {
-  local exe=$1 off chunk found=0 seen=""
+  local exe=$1 off chunk found=0 seen="" prev=-100000 hits=0 distinct=0 own
   # Every occurrence: the literal also appears in an inner helper that returns null before
   # any mode logic; only the outer reducer has the allow-return within reach of it.
   for off in $(command grep -aob -- 'reason:"requiresUserInteraction"' "$exe" 2>/dev/null | cut -d: -f1); do
+    # A window whose 1200-byte lead-in holds an EARLIER anchor fingerprints that anchor's
+    # segment again (awk takes the first anchor in the buffer), so it is not a new copy.
+    own=1; [ $((off - prev)) -le 1200 ] && own=0; prev=$off
     chunk=$(seek "$exe" $((off - 1200)) 2800)
     out=$(printf '%s' "$chunk" | awk '
       { buf = buf $0 }
@@ -166,14 +186,37 @@ extract_reducer() {
         if (n < 8) exit 1
       }') || continue
     [ -n "$out" ] || continue
+    hits=$((hits + own))   # windows that fingerprinted their OWN anchor — check 4's divisor
     # 2.1.270 ships the bundle more than once in one executable (three copies of the reducer
     # at distinct offsets), so identical fingerprints are collapsed to their first sighting.
     # Only a DIFFERENT fingerprint from a later copy is emitted — and then it is a drift.
     case "$seen" in *"|$out|"*) continue ;; esac
-    seen="$seen|$out|"
+    seen="$seen|$out|"; distinct=$((distinct + 1))
     printf '%s\n' "$out"; found=1
   done
-  [ "$found" -eq 1 ]
+  [ "$found" -eq 1 ] || return 1
+  # Bundle copies = own-anchor hits / distinct fingerprints, consumed by snapshot() and never
+  # part of the fingerprint. Not a whole number: emit 0, which makes check 4 print its raw
+  # totals (a drift, not a guess).
+  if [ $((hits % distinct)) -eq 0 ]; then printf 'copies %s\n' $((hits / distinct)); else printf 'copies 0\n'; fi
+}
+
+# --- 4. callers of the reducer option crashIsObjection ---------------------------------------
+# One pass over the executable: a match preceded by `.` is a read, one preceded by `{` or `,`
+# and followed by `:`, `}` or `,` is a setting key (shorthand included). Anything else (the
+# bundle's own string table carries the bare name once per copy) is not counted.
+extract_callers() {
+  local exe=$1 copies=$2 counts nset nread
+  counts=$(command grep -aoE -- '[{,.]crashIsObjection[:},]?' "$exe" 2>/dev/null | awk '
+    /^\./ { r++; next }
+    /^[{,]crashIsObjection[:},]$/ { s++ }
+    END { printf "%d %d\n", s, r }')
+  nset=${counts% *}; nread=${counts#* }
+  if [ "${copies:-0}" -gt 0 ] && [ $((nset % copies)) -eq 0 ] && [ $((nread % copies)) -eq 0 ]; then
+    printf 'callers crashIsObjection set=%d read=%d\n' $((nset / copies)) $((nread / copies))
+  else
+    printf 'callers crashIsObjection set=%d/%d read=%d/%d\n' "$nset" "${copies:-0}" "$nread" "${copies:-0}"
+  fi
 }
 
 # --- 3. generic branch -----------------------------------------------------------------------
@@ -198,13 +241,16 @@ extract_generic() {
 }
 
 snapshot() {
-  local exe=$1 r g
+  local exe=$1 r g copies
   r=$(extract_registry "$exe") || return 2
   [ -n "$r" ] || return 2
   printf '%s\n' "$r"
   r=$(extract_reducer "$exe") || return 2
+  copies=$(printf '%s\n' "$r" | sed -n 's/^copies //p')
+  r=$(printf '%s\n' "$r" | command grep -v '^copies ')
   [ -n "$r" ] || return 2
   printf '%s\n' "$r"
+  extract_callers "$exe" "$copies"
   g=$(extract_generic "$exe")
   printf '%s\n' "$g"
 }

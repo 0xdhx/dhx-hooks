@@ -14,8 +14,13 @@
 #    never a pass), an ABSENT generic ask is a note (exit 0), a clean verdict is cached and a
 #    drift is not, a build older than the baseline's is skipped, a registry entry that carries
 #    flags beyond the two fixed columns still extracts (2.1.269 shape), and a bundle embedded
-#    twice in one executable yields one reducer fingerprint (2.1.270 shape).
-# 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04).
+#    twice in one executable yields one reducer fingerprint (2.1.270 shape). Caller side
+#    (2.1.288): the per-copy count of sites that SET or READ the reducer option
+#    `crashIsObjection` is in the snapshot — a caller that arms it (literal, or a variable
+#    through the forwarding wrapper) is a DRIFT, a new consumer is a DRIFT, a minifier
+#    rename of every function involved is NOT, and an armed copy beside an unarmed one is.
+# 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04) and the
+#    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02).
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
 set -uo pipefail
 
@@ -48,21 +53,29 @@ grep -q '^registry dangerousRemoval bypassImmune=1' "$BASELINE"; ck $? "baseline
 ! grep -q '^registry deniedPathInsideDirectory' "$BASELINE"; ck $? "baseline does NOT carry deniedPathInsideDirectory (the 2.1.259-only key)"
 grep -q '^reducer "bypassPermissions"' "$BASELINE"; ck $? "baseline carries the reducer fingerprint (bypassPermissions literal)"
 grep -q '^generic other$' "$BASELINE"; ck $? "baseline pins the generic cd-compound-read ask as type:\"other\""
+grep -qE '^callers crashIsObjection set=[0-9]+ read=[0-9]+$' "$BASELINE"; ck $? "baseline carries the per-copy crashIsObjection caller counts"
 
 echo "--- B. behavioural cells against SYNTHETIC executables ---"
 # A synthetic "binary": the three anchored regions in a plausible minified shape. The reducer
 # text is a faithful abridgement of the real one (same literal/property sequence order).
-mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-before-allow]
-  local p=$1 reg=$2 gen=$3 extra=${4:-}
+mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-before-allow] [callers]
+  local p=$1 reg=$2 gen=$3 extra=${4:-} callers=${5:-$CALLERS_NOW}
   {
     printf 'PADDING%.0s' $(seq 1 40); printf '\n'
     printf 'var Pse=`x`,Lur={%s,...{}};function EUe(e){return e.circuitBreaker!==void 0&&Lur[e.circuitBreaker]?.bypassImmune===!0}\n' "$reg"
     printf 'function inner(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let F=e.inputSchema.parse(n);v=await e.checkPermissions(F,r)}catch(F){}if(v?.behavior==="deny")return v;if(!Hzt(e)&&e.requiresUserInteraction?.())return{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};return null}\n'
     printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=B==="bypassPermissions"||B==="plan"&&F.isBypassPermissionsModeAvailable&&r.forRemoteExecution!==!0;if(v?.behavior==="ask"&&(cS(v.decisionReason)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra"
     printf 'function grepBranch(e){return{behavior:"ask",message:`${e} reads a file`,decisionReason:{%s}}}\n' "$gen"
+    printf '%s\n' "$callers"
     printf 'TRAILER%.0s' $(seq 1 40); printf '\n'
   } > "$p"
 }
+# The 2.1.288 caller shape, abridged: four sites pass {crashIsObjection:!0} to the INNER rule
+# checker (OP: two artifact-comment autoreact probes, the autoreact gate, the forwarded-machine
+# refusal), three functions read the option (OP, its sibling, and the outer reducer's new catch
+# branch), the main path calls the outer reducer b3t with 5 arguments and the wrapper nOo
+# forwards its 4th argument as b3t's 6th with no caller passing it. Per copy: set=4 read=3.
+CALLERS_NOW='async function OP(e,n,r,s){try{}catch(S){if(w===void 0&&s?.crashIsObjection===!0)return{behavior:"ask"}}}async function k3t(e,n,r,w,s){if(s?.crashIsObjection===!0&&eC(e)===void 0)return{behavior:"ask"}}function hit(){if(h?.crashIsObjection===!0&&!V)return{behavior:"ask",decisionReason:{type:"other",reason:"permission_check_crashed"}}}async function A1(){if(await OP(i,r,{...s,toolUseId:h},{crashIsObjection:!0})!==null||!v())return S()}async function A2(){return await OP(r,{action:"reply",url:t,thread_id:n.id,text:""},i,{crashIsObjection:!0})===null}async function A3(){let S=await OP(t,s,{...n,toolUseId:g},{crashIsObjection:!0})}async function A4(){let O=await OP(e,n,WSe(s,[gi]),{crashIsObjection:!0})}function nOo(e,n,r,s){return b3t(e,n,r,void 0,_j,s)}async function main(){let Se=await b3t(e,n,B,S,be),Ce=Lbn(B.session,e.name);return nOo(B,h,K)}'
 REG6='dangerousRemoval:{bypassImmune:!0,classifierRouted:!0},backgroundOperator:{bypassImmune:!1,classifierRouted:!0},suspiciousWindowsPath:{bypassImmune:!1,classifierRouted:!0},isolatePeerMachines:{bypassImmune:!0,classifierRouted:!1},restrictedMode:{bypassImmune:!0,classifierRouted:!1},outsideReadsBlocked:{bypassImmune:!0,classifierRouted:!1}'
 GEN_OTHER='type:"other",reason:"Compound command contains cd",bashMissKind:"cd-compound-read"'
 
@@ -147,7 +160,42 @@ out2=$(bash "$MON" --print "$TMP/v/9.1.1" 2>/dev/null); rc=$?
 [ $rc -eq 0 ] && [ "$(printf '%s\n' "$out2" | grep -c '^reducer ')" = "$(printf '%s\n' "$out" | grep -c '^reducer ')" ] \
   && [ "$(printf '%s\n' "$out2" | grep -v '^#')" = "$(printf '%s\n' "$out" | grep -v '^#')" ]
 ck $? "T12 bundle embedded twice (2.1.270 shape): one reducer fingerprint, snapshot identical to the single copy (rc=$rc)"
+grep -q '^callers crashIsObjection set=4 read=3$' <<<"$out2"
+ck $? "T12b caller counts are per bundle copy: the doubled build still reads set=4 read=3, not 8/6"
 rm -f "$TMP/v/9.1.1"
+
+# Caller side (2.1.288). The reducer's catch branch returns an unclearable ask only when its
+# options argument carries crashIsObjection:!0, and no 2.1.288 caller passes it there. Arming it
+# changes a CALLER, not the reducer body, so the reducer fingerprint (T5) cannot see it; the
+# per-copy set/read counts can. Every cell below leaves the registry and the reducer untouched.
+mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
+CALLERS_RENAMED=$(sed 's/\bOP(/Qx(/g; s/b3t(/czt(/g; s/nOo(/Hkr(/g; s/k3t(/Zz9(/g; s/WSe(/Ab2(/g; s/Lbn(/q7T(/g' <<<"$CALLERS_NOW")
+[ "$CALLERS_RENAMED" != "$CALLERS_NOW" ]; ck $? "T13 fixture: the renamed caller shape really differs from the current one"
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' "$CALLERS_RENAMED"
+rc=$(run --no-cache); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "T13 current caller shape with every function minifier-renamed: exit 0, silent (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' "${CALLERS_NOW/b3t(e,n,B,S,be)/b3t(e,n,B,S,be,\{crashIsObjection:!0\})}"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q 'callers crashIsObjection set=5 read=3' "$TMP/err"
+ck $? "T14 ARMED: the main path passes {crashIsObjection:!0} as the reducer's 6th argument: exit 1, set 4 -> 5 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' "${CALLERS_NOW/nOo(B,h,K)/nOo(B,h,K,\{crashIsObjection:Zq\})}"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q 'callers crashIsObjection set=5 read=3' "$TMP/err"
+ck $? "T15 ARMED through the forwarding wrapper with a variable value: exit 1 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' "${CALLERS_NOW}function Nx(r){if(r?.crashIsObjection===!0)return{behavior:\"ask\"}}"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q 'callers crashIsObjection set=4 read=4' "$TMP/err"
+ck $? "T16 a NEW consumer reads the option: exit 1, read 3 -> 4 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/armed" "$REG6" "$GEN_OTHER" '' "${CALLERS_NOW/b3t(e,n,B,S,be)/b3t(e,n,B,S,be,\{crashIsObjection:!0\})}"
+cat "$TMP/v/9.0.0" "$TMP/armed" > "$TMP/v/9.0.1"; rm -f "$TMP/armed"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q 'callers crashIsObjection set=9/2 read=6/2' "$TMP/err"
+ck $? "T17 two bundle copies, only one armed: exit 1, uneven split emitted raw (rc=$rc)"
+rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
 
 echo "--- C. the LIVE baseline still matches the newest installed build (informational if none) ---"
 if ls "${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"/* >/dev/null 2>&1; then

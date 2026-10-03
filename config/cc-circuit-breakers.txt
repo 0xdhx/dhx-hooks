@@ -73,4 +73,5 @@ reducer .decisionReason
 reducer .type
 reducer "sandboxOverride"
 reducer .decisionReason
+callers crashIsObjection set=4 read=3
 generic other
