@@ -11,6 +11,11 @@
 #   - HP-028 SIGPIPE regression — here-string preserves "no tests ran" detection on >64 KiB output
 #   - dual-guard — primary (stop_hook_active) + secondary (counter ≥ 2)
 #   - dropped dead `pytest -x` full-suite fallback
+#   - block channel (2026-10-03) — a failing suite blocks via stdout JSON
+#     {decision:"block"} at exit 0, never stderr + exit 2: CC 2.1.288 downgrades
+#     a Stop exit 2 whose stderr says "No such file"/"can't open" to non-blocking
+#     ("Hook script appears to be missing"). [4b] ENOENT text, [4c] a single line
+#     past jq's 128 KiB argument limit, [4d] serialization failure → exit-2 fallback
 #
 # Backs:
 #   - docs/decisions.md — 2026-05-03 cgroup-bound test-gate row
@@ -36,6 +41,8 @@ trap 'rm -rf "$TMP"' EXIT
 PASS=0
 FAIL=0
 HOOK_OUT=""
+HOOK_STDOUT=""
+HOOK_STDERR=""
 HOOK_EXIT=0
 
 # ----------------------------------------------------------------------------
@@ -96,12 +103,36 @@ run_hook() {
   local stdin_json
   stdin_json="{\"session_id\":\"$sid\",\"stop_hook_active\":$stop_active}"
   HOOK_EXIT=0
-  HOOK_OUT=$(env \
+  # stdout and stderr are captured apart: the block channel is stdout JSON, and
+  # an assertion reading a merged stream cannot tell which channel carried it.
+  HOOK_STDOUT=$(env \
     "HOME=$TMP" \
     "TMPDIR=$TMP" \
     "CLAUDE_PROJECT_DIR=$proj" \
     "${extra_env[@]}" \
-    bash "$HOOK" <<< "$stdin_json" 2>&1) || HOOK_EXIT=$?
+    bash "$HOOK" <<< "$stdin_json" 2>"$TMP/.hook-stderr") || HOOK_EXIT=$?
+  HOOK_STDERR=$(cat "$TMP/.hook-stderr" 2>/dev/null)
+  HOOK_OUT="$HOOK_STDOUT"$'\n'"$HOOK_STDERR"
+}
+
+# assert_block_json LABEL [NEEDLE] — the hook blocked through the JSON channel:
+# exit 0, stdout one object with decision=="block", a reason carrying the
+# header (and NEEDLE when given), and nothing on stderr.
+assert_block_json() {
+  local label="$1" needle="${2-}" ok=1 why=""
+  [ "$HOOK_EXIT" -eq 0 ] || { ok=0; why="exit $HOOK_EXIT"; }
+  if ! jq -e '.decision == "block"' <<< "$HOOK_STDOUT" >/dev/null 2>&1; then
+    ok=0; why="${why:+$why; }stdout not a decision:block object"
+  elif ! jq -e '.reason | startswith("Test suite failed. Fix these failures before completing:")' \
+         <<< "$HOOK_STDOUT" >/dev/null 2>&1; then
+    ok=0; why="${why:+$why; }reason lacks the header"
+  elif [ -n "$needle" ] && ! jq -e --arg n "$needle" '.reason | contains($n)' \
+         <<< "$HOOK_STDOUT" >/dev/null 2>&1; then
+    ok=0; why="${why:+$why; }reason lacks '$needle'"
+  fi
+  [ -z "$HOOK_STDERR" ] || { ok=0; why="${why:+$why; }stderr not empty"; }
+  if [ "$ok" = 1 ]; then echo "OK   $label"; PASS=$((PASS + 1))
+  else echo "FAIL $label ($why)"; echo "     stdout: $(head -c 200 <<< "$HOOK_STDOUT")"; FAIL=$((FAIL + 1)); fi
 }
 
 set_source_flag() {
@@ -283,7 +314,8 @@ assert_log_contains "$PROJ" "No previously-failed tests" "[3] log records 'no te
 assert_argv_contains "$PROJ" "--last-failed" "[3] runner argv carries --last-failed"
 
 # ----------------------------------------------------------------------------
-# Scenario 4 — --last-failed failing → block (exit 2), stderr carries tail.
+# Scenario 4 — --last-failed failing → block via stdout JSON at exit 0, the
+# reason carrying the runner's tail. 4b-4d pin the channel's failure modes.
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s4)
@@ -291,15 +323,62 @@ PROJ=$(setup_project s4)
 stub_pytest "$PROJ" 1 "FAILED tests/test_x.py::test_foo - AssertionError"
 set_source_flag "s4"
 run_hook "$PROJ" "s4"
-assert_exit 2 "[4] --last-failed failing → exit 2 (block)"
-if grep -qF -- "Test suite failed" <<< "$HOOK_OUT"; then
-  echo "OK   [4] block emits 'Test suite failed' header on stderr"
-  PASS=$((PASS + 1))
-else
-  echo "FAIL [4] block did not emit 'Test suite failed' header"
-  FAIL=$((FAIL + 1))
-fi
+assert_block_json "[4] --last-failed failing → JSON decision:block, exit 0, stderr empty" \
+  "FAILED tests/test_x.py::test_foo - AssertionError"
 assert_log_contains "$PROJ" "Last-failed tests still failing (exit 1)" "[4] log records block branch"
+
+# [4b] The barca shape: the failure text carries both phrases CC 2.1.288 reads as
+# "script missing". On the exit-2 channel this block was silently dropped.
+clear_state
+PROJ=$(setup_project s4b)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
+stub_pytest "$PROJ" 1 "E   FileNotFoundError: [Errno 2] No such file or directory: '/x/10-BRANCHES.md'
+sh: 1: can't open /x/y"
+set_source_flag "s4b"
+run_hook "$PROJ" "s4b"
+assert_block_json "[4b] ENOENT / can't-open failure text → still a JSON block (stdout non-empty)" \
+  "No such file or directory"
+
+# [4c] One output line past jq's 128 KiB per-argument limit (MAX_ARG_STRLEN):
+# a `--arg` reason would fail and, without errexit, fall through to exit 0 with
+# no block. Streamed + byte-bounded, the block survives and stays small.
+clear_state
+PROJ=$(setup_project s4c)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
+stub_pytest "$PROJ" 1 "$(head -c 200000 /dev/zero | tr '\0' 'x')"
+set_source_flag "s4c"
+run_hook "$PROJ" "s4c"
+assert_block_json "[4c] a 200,000-char single line → JSON block survives"
+_rlen=$(jq -r '.reason | length' <<< "$HOOK_STDOUT" 2>/dev/null || echo 0)
+if [ "$_rlen" -gt 0 ] && [ "$_rlen" -le 16200 ]; then
+  echo "OK   [4c] reason is byte-bounded (${_rlen} chars ≤ 16200)"; PASS=$((PASS + 1))
+else
+  echo "FAIL [4c] reason length ${_rlen} outside (0, 16200]"; FAIL=$((FAIL + 1))
+fi
+
+# [4d] Serialization failure (a jq that refuses the -Rsc call) → the old stderr +
+# exit-2 channel, never a silent allow.
+clear_state
+PROJ=$(setup_project s4d)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
+stub_pytest "$PROJ" 1 "FAILED tests/test_x.py::test_bar"
+mkdir -p "$TMP/jq-refuses-bin"
+_realjq=$(command -v jq)
+cat > "$TMP/jq-refuses-bin/jq" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" -Rsc "*) exit 5 ;; esac
+exec "$_realjq" "\$@"
+EOF
+chmod +x "$TMP/jq-refuses-bin/jq"
+set_source_flag "s4d"
+run_hook "$PROJ" "s4d" false "PATH=$TMP/jq-refuses-bin:$PATH"
+assert_exit 2 "[4d] block serialization fails → exit-2 fallback (block not lost)"
+if grep -qF -- "Test suite failed" <<< "$HOOK_STDERR"; then
+  echo "OK   [4d] fallback carries the header on stderr"; PASS=$((PASS + 1))
+else
+  echo "FAIL [4d] fallback stderr lacks the header"; FAIL=$((FAIL + 1))
+fi
+assert_log_contains "$PROJ" "block JSON serialization failed" "[4d] log records the fallback"
 
 # ----------------------------------------------------------------------------
 # Scenario 5 — Collection blow-up → cgroup MemoryMax + MemorySwapMax=0 → OOM
@@ -531,7 +610,8 @@ set_source_flag "s14b"
 # First fire: counter increments to 1, source flag triggers runner, runner
 # exits 1 → block. Re-set source flag because the gate consumes it.
 run_hook "$PROJ" "s14b" false
-[ "$HOOK_EXIT" -eq 2 ] || { echo "FAIL [14b] precondition: first fire should block"; FAIL=$((FAIL + 1)); }
+jq -e '.decision == "block"' <<< "$HOOK_STDOUT" >/dev/null 2>&1 \
+  || { echo "FAIL [14b] precondition: first fire should block (JSON decision:block)"; FAIL=$((FAIL + 1)); }
 # Counter is now at 1. Second fire: counter becomes 2 → secondary guard fires.
 set_source_flag "s14b"
 rm -f "$PROJ/.runner-argv.log"   # Clear so we can assert no further invocation.

@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # dhx-test-gate.sh — Stop hook
-# Patterns: HP-001, HP-002, HP-009, HP-020, HP-028, HP-045, HP-051, HP-059
+# Patterns: HP-001, HP-002, HP-009, HP-020, HP-028, HP-045, HP-051, HP-059, HP-075, HP-076
 # Blocks task completion if tests fail. Dual-guard prevents infinite loops.
+#
+# Block channel (2026-10-03): stdout {"decision":"block","reason":…} at exit 0
+# (block_stop), never stderr + exit 2 — CC 2.1.288 downgrades a Stop exit 2
+# whose stderr says "No such file"/"can't open" to non-blocking (HP-075).
+# Verification target (2026-10-03): the checkout this turn's writes landed in,
+# not CLAUDE_PROJECT_DIR, which stays the launch dir across EnterWorktree
+# (HP-076) — see the `# --- Verification target` block.
 #
 # Cgroup wrap (2026-05-03): when systemd-run + active user@.service are
 # present, the test runner is wrapped in `systemd-run --user --scope` with
@@ -106,8 +113,8 @@ else
   log() { :; }
 fi
 
-# --- Project dir (the interpreter resolves below, just before runner detection) ---
-PROJECT_DIR="${CLAUDE_PROJECT_DIR:-.}"
+# --- Project dir: resolved below, after input parse (# --- Verification target) ---
+# The interpreter resolves later still, just before runner detection.
 
 # --- Parse input ---
 INPUT=$(cat)
@@ -124,6 +131,113 @@ SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // "unknown"')
 COUNTER_FILE="$_TMPDIR/claude-stop-${SESSION_ID}.count"
 
 log "Stop hook fired. session=$SESSION_ID stop_hook_active=$STOP_ACTIVE"
+
+# --- Verification target (write-located, 2026-10-03) ---
+# CLAUDE_PROJECT_DIR is fixed at launch, but a session moves: EnterWorktree
+# switches it into a linked worktree mid-session. Keyed on the launch dir, the
+# gate ran `pytest --last-failed` in the PRIMARY against main's stale cache
+# while the session worked in the worktree (barca 2026-10-03: 18 red on main,
+# the same tests green in the worktree). The target is the checkout this turn's
+# source writes landed in — dhx-source-write-flag.sh appends each written path
+# to the session flag. Every rule is scoped to checkouts sharing the launch
+# dir's git common dir (worktrees of one repo); a non-git launch dir keeps
+# CLAUDE_PROJECT_DIR unchanged.
+#   - writes in one checkout → that checkout
+#   - writes in several → the one holding the session cwd (stdin .cwd), else
+#     the last-written; the rest are named in an advisory (TARGET_NOTE)
+#   - an empty flag (pre-2026-10-03 producer, probes) → the stdin cwd's checkout
+#   - writes only outside the repo → nothing to verify here, allow stop
+#   - the launch dir's offset inside its checkout (a subproject session)
+#     carries over. A counterpart that is missing, or resolves outside the
+#     target checkout (a symlink back into the primary), is UNRESOLVED →
+#     advisory, allow stop. Never fall back to the target's root (a different
+#     project and policy) or to the launch checkout (the original bug).
+# Stdin .cwd is the session's CURRENT cwd: CC builds it with the same call
+# that stamps transcript entries' cwd (2.1.288). The opt-in log stays at the
+# launch dir (LOG_DIR above). Outcomes act after the source flag is consumed.
+LAUNCH_DIR="${CLAUDE_PROJECT_DIR:-.}"
+PROJECT_DIR="$LAUNCH_DIR"
+SOURCE_FLAG="$_TMPDIR/claude-source-dirty-${SESSION_ID}.flag"
+TARGET_OUTCOME="launch"   # launch | retarget | foreign | unresolved
+TARGET_NOTE=""
+TARGET_MSG=""
+
+# _checkout_of PATH — print the checkout toplevel holding PATH (its nearest
+# existing ancestor: a written file's dir can be gone by Stop) when that
+# checkout belongs to the launch repo; fail otherwise.
+_checkout_of() {
+  local d="$1" c
+  while [ -n "$d" ] && [ ! -d "$d" ]; do
+    [ "$d" = "${d%/*}" ] && return 1
+    d="${d%/*}"
+  done
+  [ -n "$d" ] || return 1
+  c=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  [ "$c" = "$_L_COMMON" ] || return 1
+  git -C "$d" rev-parse --show-toplevel 2>/dev/null
+}
+
+_L_COMMON=$(git -C "$LAUNCH_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || _L_COMMON=""
+if [ -n "$_L_COMMON" ]; then
+  _L_TOP=$(git -C "$LAUNCH_DIR" rev-parse --show-toplevel 2>/dev/null)
+  _L_PFX=$(git -C "$LAUNCH_DIR" rev-parse --show-prefix 2>/dev/null)
+  _CWD=$(jq -r '.cwd // empty' <<< "$INPUT" 2>/dev/null)
+  _CWD_TOP=""
+  [ -n "$_CWD" ] && _CWD_TOP=$(_checkout_of "$_CWD")
+  _TOPS=()        # written checkouts, deduped, ordered by LAST write
+  _SAW_PATH=0
+  if [ -s "$SOURCE_FLAG" ]; then
+    while IFS= read -r _p; do
+      [ -n "$_p" ] || continue
+      _SAW_PATH=1
+      case "$_p" in /*) ;; *) _p="${_CWD:-$LAUNCH_DIR}/$_p" ;; esac
+      _t=$(_checkout_of "${_p%/*}") || continue
+      _keep=()
+      for _k in "${_TOPS[@]}"; do [ "$_k" = "$_t" ] || _keep+=("$_k"); done
+      _TOPS=("${_keep[@]}" "$_t")
+    done < "$SOURCE_FLAG"
+  fi
+  _TARGET=""
+  if [ "${#_TOPS[@]}" -gt 0 ]; then
+    _TARGET="${_TOPS[${#_TOPS[@]}-1]}"
+    for _k in "${_TOPS[@]}"; do [ "$_k" = "$_CWD_TOP" ] && _TARGET="$_k"; done
+    for _k in "${_TOPS[@]}"; do
+      [ "$_k" = "$_TARGET" ] || TARGET_NOTE="${TARGET_NOTE:+$TARGET_NOTE, }$_k"
+    done
+  elif [ "$_SAW_PATH" = 1 ]; then
+    TARGET_OUTCOME="foreign"
+  elif [ -n "$_CWD_TOP" ]; then
+    _TARGET="$_CWD_TOP"
+  fi
+  if [ -n "$_TARGET" ] && [ "$_TARGET" != "$_L_TOP" ]; then
+    _cand="$_TARGET${_L_PFX:+/${_L_PFX%/}}"
+    _real=$(realpath -e -- "$_cand" 2>/dev/null) || _real=""
+    _rtop=""
+    [ -d "$_real" ] && _rtop=$(git -C "$_real" rev-parse --show-toplevel 2>/dev/null)
+    if [ -n "$_rtop" ] && [ "$_rtop" = "$(realpath -e -- "$_TARGET" 2>/dev/null)" ]; then
+      PROJECT_DIR="$_real"
+      TARGET_OUTCOME="retarget"
+    else
+      TARGET_OUTCOME="unresolved"
+      TARGET_MSG="[stop-hook] Skipping test-gate: this turn wrote to $_TARGET, but the session's project dir (${_L_PFX%/}) has no counterpart inside that checkout (missing, or a symlink out of it). Run its tests there by hand."
+    fi
+  fi
+  log "Target: outcome=$TARGET_OUTCOME project_dir=$PROJECT_DIR cwd=${_CWD:-<none>} written_checkouts=${#_TOPS[@]}${TARGET_NOTE:+ unverified=$TARGET_NOTE}"
+fi
+
+# Advisory for sibling checkouts this turn also wrote to. Armed just before the
+# runner fires; emitted on exit unless a JSON object already went to stdout
+# (two objects on one stdout would not parse). block_stop folds it into its
+# reason instead.
+JSON_EMITTED=0
+TARGET_NOTE_ARMED=0
+_emit_target_note() {
+  if [ "$TARGET_NOTE_ARMED" = 1 ] && [ "$JSON_EMITTED" = 0 ] && [ -n "$TARGET_NOTE" ]; then
+    jq -nc --arg msg "[stop-hook] test-gate verified $PROJECT_DIR only; this turn also wrote to: $TARGET_NOTE (not verified)." \
+      '{systemMessage:$msg}'
+  fi
+}
+trap '_emit_target_note' EXIT
 
 # --- Opt-out cascade (env → sentinel → JSON config) ---
 if [ "${DHX_SKIP_TEST_GATE:-}" = "1" ]; then
@@ -194,9 +308,7 @@ if [ "$COUNT" -ge 2 ]; then
   exit 0
 fi
 
-# --- Skip if no source files written this turn ---
-SOURCE_FLAG="$_TMPDIR/claude-source-dirty-${SESSION_ID}.flag"
-
+# --- Skip if no source files written this turn (SOURCE_FLAG set at the target block) ---
 if [ ! -f "$SOURCE_FLAG" ]; then
   log "No source files written this turn → skipping tests"
   rm -f "$COUNTER_FILE"
@@ -206,6 +318,21 @@ fi
 # Flag exists → source was written. Consume it.
 rm -f "$SOURCE_FLAG"
 log "Source files written this turn → running tests"
+
+# --- Verification-target outcomes (resolved at # --- Verification target) ---
+case "$TARGET_OUTCOME" in
+  foreign)
+    log "Every write this turn is outside $_L_TOP's repo → nothing to verify here, allowing stop"
+    rm -f "$COUNTER_FILE"
+    exit 0
+    ;;
+  unresolved)
+    log "Verification target unresolved → advisory, allowing stop"
+    jq -nc --arg msg "$TARGET_MSG" '{systemMessage:$msg}'
+    rm -f "$COUNTER_FILE"
+    exit 0
+    ;;
+esac
 
 # --- Phase-aware skip: defer gate during intentional-RED phase windows ---
 # When a multi-plan phase is mid-execute and a HEAD-reachable PLAN.md
@@ -655,6 +782,45 @@ run_runner() {
   ( cd "$RUN_CWD" && "${argv[@]}" 2>&1 )
 }
 
+# --- Helper: block Stop with the runner's tail (HP-009 JSON form) ---
+# JSON `decision:block` on stdout at exit 0, NOT stderr + exit 2: CC 2.1.288
+# re-reads a Stop/SubagentStop exit 2 with empty stdout and stderr matching
+# /no such file|can't open/i as "Hook script appears to be missing" and treats
+# it as NON-blocking — so any failing suite whose output carried a
+# FileNotFoundError silently stopped blocking (barca 2026-10-03, 8 fires). That
+# check reads only exit 2; this path never reaches it. The reason is streamed
+# into jq on stdin (a single output line over 128 KiB overflows a `--arg`) and
+# byte-bounded. If serialization still fails, fall back to the old stderr +
+# exit 2 rather than lose the block. The Guard 2 counter is deliberately left
+# alone: the old exit-2 path kept it, so the second fire allows stop.
+BLOCK_REASON_MAX_BYTES=16000
+block_stop() {
+  local out="$1" json
+  json=$(
+    {
+      printf 'Test suite failed. Fix these failures before completing:\n'
+      tail -n 60 <<< "$out" | tail -c "$BLOCK_REASON_MAX_BYTES"
+      # an `if`, not `[ ] &&`: a false test as the group's last command would
+      # fail the pipeline under pipefail and send every block to the fallback
+      if [ -n "$TARGET_NOTE" ]; then
+        printf '\nNot verified (this turn also wrote there): %s\n' "$TARGET_NOTE"
+      fi
+    } | jq -Rsc '{decision:"block", reason:.}' 2>/dev/null
+  ) || json=""
+  if [ -n "$json" ]; then
+    JSON_EMITTED=1
+    printf '%s\n' "$json"
+    exit 0
+  fi
+  log "WARN: block JSON serialization failed → stderr + exit 2 fallback"
+  echo "Test suite failed. Fix these failures before completing:" >&2
+  tail -n 60 <<< "$out" >&2
+  exit 2
+}
+
+# Runner is about to fire: from here, any exit reports unverified siblings.
+TARGET_NOTE_ARMED=1
+
 # --- pytest --last-failed branch (primary; no dead -x full-suite fallback) ---
 if [ "$IS_PYTEST" = "1" ] && [ -d "$RUN_CWD/.pytest_cache" ]; then
   LF_EXIT=0
@@ -682,9 +848,7 @@ if [ "$IS_PYTEST" = "1" ] && [ -d "$RUN_CWD/.pytest_cache" ]; then
       ;;
     *)
       log "Last-failed tests still failing (exit $LF_EXIT) → blocking stop"
-      echo "Test suite failed. Fix these failures before completing:" >&2
-      tail -n 60 <<< "$LF_OUTPUT" >&2
-      exit 2
+      block_stop "$LF_OUTPUT"
       ;;
   esac
 fi
@@ -706,9 +870,7 @@ case "$TEST_EXIT" in
       exit 0
     fi
     log "Tests FAILED (exit 5) → blocking stop"
-    echo "Test suite failed. Fix these failures before completing:" >&2
-    tail -n 60 <<< "$TEST_OUTPUT" >&2
-    exit 2
+    block_stop "$TEST_OUTPUT"
     ;;
   137|143|124)
     log "Test runner exceeded resource budget (exit $TEST_EXIT, mem=$TEST_BUDGET_MEM, runtime=${TEST_BUDGET_TIME}s) → fail open. Tune via .claude/test-gate.json."
@@ -717,8 +879,6 @@ case "$TEST_EXIT" in
     ;;
   *)
     log "Tests FAILED (exit $TEST_EXIT) → blocking stop"
-    echo "Test suite failed. Fix these failures before completing:" >&2
-    tail -n 60 <<< "$TEST_OUTPUT" >&2
-    exit 2
+    block_stop "$TEST_OUTPUT"
     ;;
 esac

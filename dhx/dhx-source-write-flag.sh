@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # dhx-source-write-flag.sh — PostToolUse hook (Write|Edit matcher)
 # Patterns: HP-003, HP-007
-# Sets per-turn flag when a source file is written. The Stop hook
-# (dhx-test-gate.sh) consumes this flag to decide whether to run tests.
+# Sets per-turn flag when a source file is written, appending the written
+# path. The Stop hook (dhx-test-gate.sh) consumes this flag to decide whether
+# to run tests, and where: the paths locate the checkout to verify.
 # No flag = no source changes this turn = skip tests.
 #
 # Supported extensions: .py .js .ts .tsx .jsx .rs .go
@@ -49,7 +50,10 @@ SOURCE_EXTS="py js ts tsx jsx rs go"
 EXT="${FILE_PATH##*.}"
 for src_ext in $SOURCE_EXTS; do
   if [ "$EXT" = "$src_ext" ]; then
-    touch "$_TMPDIR/claude-source-dirty-${SESSION_ID}.flag"
+    # Append the path, not just touch: dhx-test-gate.sh verifies the checkout
+    # the writes landed in (EnterWorktree moves a session off its launch dir —
+    # 2026-10-03 write-located target row). An empty flag still means "dirty".
+    printf '%s\n' "$FILE_PATH" >> "$_TMPDIR/claude-source-dirty-${SESSION_ID}.flag"
     mkdir -p "$HOME/.cache/dhx" 2>/dev/null || true
     echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] ext=$EXT path=$FILE_PATH session=$SESSION_ID agent_id=$AGENT_ID agent_type=$AGENT_TYPE" \
       >> "$HOME/.cache/dhx/source-write-flag.log" 2>/dev/null || true
