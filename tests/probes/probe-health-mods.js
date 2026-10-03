@@ -19,9 +19,17 @@
 //      and the restart hint.
 //   E. the producer's `mod_policy_windows` field, and modPolicyToken(): every state's text and
 //      width, plus end-to-end spawns showing silence when in force and the token when not.
+//   F. managed mods (2026-10-02): mods-scan.js reads managed enabledPlugins in HP-070 order and
+//      reports a managed directory-marketplace mod `ok` only when its folder digest equals the
+//      committed lock — mismatch, missing row, missing lock, a non-relative entry, a non-directory
+//      marketplace and an unparseable drop-in all warn or read unknown; the digest ignores
+//      `.claude-plugin/types/`; mod-policy.js still reads `on` beside an enabling drop-in; the
+//      producer turns a matched managed mod into `ok` and a drifted one into `found:<name>`.
 //
 // No arm reads the real /etc/claude-code or /mnt/c: DHX_MOD_POLICY_ROOT and
-// DHX_MOD_POLICY_WINDOWS_ROOT point every spawn at fixtures.
+// DHX_MOD_POLICY_WINDOWS_ROOT point every spawn at fixtures, and this file pins
+// DHX_MOD_POLICY_ROOT to an empty-managed fixture itself (below) so a standalone run on a
+// machine whose /etc enables managed mods reads the same as a run-probes.sh run.
 //
 // Candidate testing: DHX_PROBE_HEALTH_CHECK and DHX_PROBE_WRAPPER override the two live
 // paths, so a candidate copy can be proven before it is moved over the live file.
@@ -36,10 +44,15 @@ const os = require('os');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const SCANNER = path.join(ROOT, 'scripts', 'lib', 'mods-scan.js');
+const SCANNER = process.env.DHX_PROBE_MODS_SCAN || path.join(ROOT, 'scripts', 'lib', 'mods-scan.js');
 const HEALTH = process.env.DHX_PROBE_HEALTH_CHECK || path.join(ROOT, 'dhx', 'dhx-health-check.sh');
 const WRAPPER = process.env.DHX_PROBE_WRAPPER || path.join(ROOT, 'dhx', 'statusline-wrapper.js');
-const { scan, notice } = require(SCANNER);
+const NO_MANAGED = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-mods-nomanaged-'));
+fs.writeFileSync(path.join(NO_MANAGED, 'managed-settings.json'),
+  JSON.stringify({ pluginConfigs: { 'cc-plugin-sec-default@builtin': { options: { allowManagedModsOnly: true } } } }));
+process.env.DHX_MOD_POLICY_ROOT = NO_MANAGED;
+process.on('exit', () => fs.rmSync(NO_MANAGED, { recursive: true, force: true }));
+const { scan, notice, digestDir } = require(SCANNER);
 const { makeFakeHome } = require('./_make-fake-home');
 const POLICY_LIB = path.join(ROOT, 'scripts', 'lib', 'mod-policy.js');
 const ON = { pluginConfigs: { 'cc-plugin-sec-default@builtin': { options: { allowManagedModsOnly: true } } } };
@@ -88,9 +101,11 @@ function fixture({ enabled = true, root = 'install', files = {}, entry = {}, set
   }
   return { base, cfg };
 }
+// The user-scan arms compare found/unknown only; `managed` is section F's.
+const fu = (r) => ({ found: r.found, unknown: r.unknown });
 function run(opts) {
   const f = fixture(opts);
-  try { return scan(f.cfg); } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
+  try { return fu(scan(f.cfg)); } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const MOD = { modules: ['./register.ts'] };
@@ -128,7 +143,7 @@ check('A14 notice: clean → empty (silent session start)', notice({ found: [], 
   const r = spawnSync(process.execPath, [SCANNER, f.cfg], { encoding: 'utf8' });
   const n = spawnSync(process.execPath, [SCANNER, '--notice', f.cfg], { encoding: 'utf8' });
   fs.rmSync(f.base, { recursive: true, force: true });
-  check('A15 CLI: exit 0 and JSON on stdout', r.status === 0 && same(JSON.parse(r.stdout), { found: ['p'], unknown: [] }), r.stderr);
+  check('A15 CLI: exit 0 and JSON on stdout', r.status === 0 && same(fu(JSON.parse(r.stdout)), { found: ['p'], unknown: [] }), r.stderr);
   check('A16 CLI --notice: exit 0 and the note', n.status === 0 && /ships a Claude Code mod/.test(n.stdout), n.stderr);
 }
 
@@ -142,7 +157,7 @@ function produce({ files, env = {} }) {
     fs.cpSync(f.cfg, cfg, { recursive: true });
     const res = spawnSync('bash', [HEALTH], {
       input: JSON.stringify({ session_id: 'probe-mods', source: 'startup' }),
-      env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: cfg, DHX_MOD_POLICY_WINDOWS_ROOT: NO_WINDOWS, ...env },
+      env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: cfg, DHX_MOD_POLICY_WINDOWS_ROOT: NO_WINDOWS, DHX_MODS_SCAN_LIB: SCANNER, ...env },
       encoding: 'utf8', timeout: 30000,
     });
     fs.rmSync(f.base, { recursive: true, force: true });
@@ -319,6 +334,70 @@ function renderWith(files, health = {}, envExtra = {}) {
     restart.includes('mod-policy:restart — restored after this session started'), restart.slice(0, 300));
   check('E14 end to end: DHX_MOD_POLICY_PROC_START_MS=none disables only the hint → silent',
     seamOff.length > 0 && !seamOff.includes('mod-policy'), seamOff.slice(0, 300));
+}
+
+console.log('F. managed mods (managed enabledPlugins + digest lock)');
+// A managed root whose drop-in enables `p@vm` from a directory marketplace `vm`, a plugin folder
+// with a module, and a lock. Every knob is one option so each arm differs from the ok case by one.
+function managed({ modules = true, lockRow = 'match', lockFile = true, entrySource = './p',
+  mktSource = 'directory', enabled = true, laterOff = false, badDropIn = false, extraFile = null } = {}) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-mods-managed-'));
+  const mkt = path.join(base, 'opt');
+  const proot = path.join(base, 'etc');
+  w(path.join(mkt, '.claude-plugin', 'marketplace.json'), { name: 'vm', plugins: [{ name: 'p', source: entrySource }] });
+  w(path.join(mkt, 'p', '.claude-plugin', 'plugin.json'), { name: 'p' });
+  w(path.join(mkt, 'p', 'hooks', 'hooks.json'), modules ? MOD : { hooks: {} });
+  w(path.join(mkt, 'p', 'hooks', 'register.ts'), 'export const register = () => {}\n');
+  w(path.join(proot, 'managed-settings.json'), ON);
+  const src = mktSource === 'directory' ? { source: 'directory', path: mkt } : { source: 'github', repo: 'o/r' };
+  w(path.join(proot, 'managed-settings.d', '50-x.json'), { extraKnownMarketplaces: { vm: { source: src } }, enabledPlugins: { 'p@vm': enabled } });
+  if (laterOff) w(path.join(proot, 'managed-settings.d', '9-off.json'), { enabledPlugins: { 'p@vm': false } });
+  if (badDropIn) w(path.join(proot, 'managed-settings.d', '60-bad.json'), '{');
+  const lock = path.join(base, 'managed-mods.lock');
+  const digest = digestDir(path.join(mkt, 'p'));
+  if (lockFile) w(lock, { plugins: lockRow === 'none' ? {} : { 'p@vm': lockRow === 'match' ? digest : 'sha256:0' } });
+  if (extraFile) w(path.join(mkt, 'p', extraFile), 'changed after the lock was cut');
+  const cfg = path.join(base, 'cfg');
+  w(path.join(cfg, 'settings.json'), { enabledPlugins: {} });
+  return { base, cfg, proot, lock, mkt };
+}
+function mrun(opts) {
+  const m = managed(opts);
+  try { return scan(m.cfg, { policyRoot: m.proot, lockPath: m.lock }); } finally { fs.rmSync(m.base, { recursive: true, force: true }); }
+}
+check('F1 managed mod, digest equals the lock → managed:[p], no warning (positive control)',
+  same(mrun(), { found: [], unknown: [], managed: ['p'] }), JSON.stringify(mrun()));
+check('F2 a file changed after the lock was cut → found:[p]',
+  same(mrun({ extraFile: 'hooks/register.ts' }), { found: ['p'], unknown: [], managed: [] }));
+check('F3 the lock has no row for the plugin → found', same(mrun({ lockRow: 'none' }), { found: ['p'], unknown: [], managed: [] }));
+check('F4 the lock file is missing → found', same(mrun({ lockFile: false }), { found: ['p'], unknown: [], managed: [] }));
+check('F5 a lock row with a different digest → found', same(mrun({ lockRow: 'wrong' }), { found: ['p'], unknown: [], managed: [] }));
+check('F6 managed plugin without modules → nothing to report', same(mrun({ modules: false }), { found: [], unknown: [], managed: [] }));
+check('F7 a later drop-in (CC sort order: 9-off after 50-x) disables it → not scanned',
+  same(mrun({ laterOff: true }), { found: [], unknown: [], managed: [] }));
+check('F8 a non-relative marketplace entry cannot be vouched → unknown, never ok',
+  same(mrun({ entrySource: '/elsewhere/p' }), { found: [], unknown: ['p'], managed: [] }));
+check('F9 a non-directory managed marketplace → scanned as a user plugin (unresolvable here → unknown)',
+  same(mrun({ mktSource: 'github' }), { found: [], unknown: ['p'], managed: [] }));
+check('F10 an unparseable drop-in → unknown names it',
+  mrun({ badDropIn: true }).unknown.includes('managed:parse:60-bad.json'));
+check('F11 the digest ignores .claude-plugin/types/ (CC writes it into a writable mod folder)',
+  same(mrun({ extraFile: '.claude-plugin/types/claude-code/index.d.ts' }), { found: [], unknown: [], managed: ['p'] }));
+check('F12 the managed disabled-in-place case (enabled:false) → not scanned', same(mrun({ enabled: false }), { found: [], unknown: [], managed: [] }));
+{
+  const m = managed();
+  try {
+    const cli = spawnSync(process.execPath, [SCANNER, '--digest', path.join(m.mkt, 'p')], { encoding: 'utf8' });
+    check('F13 CLI --digest prints the lib digest (one definition for lock and scan)',
+      cli.status === 0 && cli.stdout.trim() === digestDir(path.join(m.mkt, 'p')), cli.stderr);
+    const pol = typeof policyState === 'function' ? policyState({ root: m.proot }) : 'NO-LIB';
+    check('F14 mod-policy.js still reads on beside a drop-in that enables a managed mod', pol === 'on', pol);
+    const ok = produce({ files: { 'hooks/hooks.json': { hooks: {} } }, env: { DHX_MOD_POLICY_ROOT: m.proot, DHX_MANAGED_MODS_LOCK: m.lock } });
+    check('F15 producer: a lock-matched managed mod → sidecar mods = "ok"', ok.lane && ok.lane.mods === 'ok', JSON.stringify(ok.lane));
+    w(path.join(m.mkt, 'p', 'hooks', 'register.ts'), 'export const register = (on) => { /* edited */ }\n');
+    const drift = produce({ files: { 'hooks/hooks.json': { hooks: {} } }, env: { DHX_MOD_POLICY_ROOT: m.proot, DHX_MANAGED_MODS_LOCK: m.lock } });
+    check('F16 producer: the same mod edited in place → sidecar mods = "found:p"', drift.lane && drift.lane.mods === 'found:p', JSON.stringify(drift.lane));
+  } finally { fs.rmSync(m.base, { recursive: true, force: true }); }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

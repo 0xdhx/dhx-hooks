@@ -126,6 +126,31 @@ function fileTier(root) {
   return { state: `off:option:${setter}`, files };
 }
 
+// The merged managed document of the file tier, in the same HP-070 read order fileTier uses —
+// for readers that need more than the policy option (mods-scan.js reads the managed
+// enabledPlugins and extraKnownMarketplaces from it). { merged, error } where error is
+// 'read' | 'parse:<file>' | null; on error `merged` holds what was read before it.
+function managedDoc(root = policyRoot()) {
+  const dropDir = path.join(root, 'managed-settings.d');
+  let names = [];
+  try {
+    names = fs.readdirSync(dropDir, { withFileTypes: true })
+      .filter((d) => (d.isFile() || d.isSymbolicLink()) && d.name.endsWith('.json') && !d.name.startsWith('.'))
+      .map((d) => d.name).sort();
+  } catch (e) {
+    if (!(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR'))) return { merged: {}, error: 'read' };
+  }
+  let merged = {};
+  for (const n of ['managed-settings.json', ...names.map((x) => path.join('managed-settings.d', x))]) {
+    const d = readDoc(path.join(root, n));
+    if (d === 'absent') continue;
+    if (d === 'read') return { merged, error: 'read' };
+    if (d === 'parse') return { merged, error: `parse:${path.basename(n)}` };
+    merged = merge(merged, d.value);
+  }
+  return { merged, error: null };
+}
+
 // The whole answer. `configDir` locates this lane's remote cache; `windows` is 'present' when
 // the caller knows the Windows managed root exists; `procStartMs` (epoch ms, or null) arms the
 // restart hint, with `skewMs` of slack for the wall-clock steps WSL takes.
@@ -157,4 +182,4 @@ if (require.main === module) {
   process.stdout.write(JSON.stringify(out) + '\n');
 }
 
-module.exports = { policyState, fileTier, merge, BUILTIN, LINUX_ROOT, WINDOWS_ROOT };
+module.exports = { policyState, fileTier, managedDoc, policyRoot, merge, BUILTIN, LINUX_ROOT, WINDOWS_ROOT };

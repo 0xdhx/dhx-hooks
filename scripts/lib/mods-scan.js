@@ -12,14 +12,28 @@
 // Usage:
 //   node mods-scan.js [<config_dir>]            prints {"found":[...],"unknown":[...]}
 //   node mods-scan.js --notice [<config_dir>]   prints the model-facing note, or nothing
+//   node mods-scan.js --digest <plugin_dir>     prints the folder digest the lock records
 // <config_dir> defaults to $CLAUDE_CONFIG_DIR, then ~/.claude. Exit 0 always: a scanner that
 // cannot run must not take SessionStart down with it — the caller turns a missing or
 // unparseable result into `unknown`, never `ok`.
 //
 // SCOPE (operator steer 2026-10-01, v1): plugins set `true` in <config_dir>/settings.json
-// `enabledPlugins`. NOT covered: project/local settings enablement, a project's
-// .claude/skills/<name> plugins, --plugin-dir / CLAUDE_CODE_PLUGIN_DIRS, the session dev-mods
-// folder, built-ins. Widening is filed as .planning/backlog/2026-10-01-mod-tripwire-scope-widening.md.
+// `enabledPlugins`, and since 2026-10-02 the MANAGED `enabledPlugins` too (below). NOT covered:
+// project/local settings enablement, a project's .claude/skills/<name> plugins, --plugin-dir /
+// CLAUDE_CODE_PLUGIN_DIRS, the session dev-mods folder, built-ins. Widening is filed as
+// .planning/backlog/2026-10-01-mod-tripwire-scope-widening.md.
+//
+// MANAGED MODS (2026-10-02, docs/decisions.md "Managed mods adopted"). The adopted dhx mods load
+// from managed settings (HP-070 file tier, read through mod-policy.js managedDoc so the order
+// lives in one place): `enabledPlugins` there, resolved through the managed
+// `extraKnownMarketplaces` directory source — the vouched, tier-prepend shape (HP-071). A managed
+// plugin that ships `modules` is `ok` (listed under `managed`, no warning) only when the sha256
+// digest of its deployed folder equals the committed lock (config/managed-mods.lock: plugin id ->
+// digest), which binds the exemption to identity AND content (tripwire brief criterion 3). Any
+// other managed mod — no lock row, a different digest, an unreadable folder — lands in `found`
+// and warns. A managed id whose marketplace is not a managed directory source cannot be vouched,
+// so it is scanned as a user plugin would be. Seams: DHX_MOD_POLICY_ROOT (the managed root, as
+// mod-policy.js) and DHX_MANAGED_MODS_LOCK (the lock).
 //
 // WHERE `modules` CAN SIT — every place CC 2.1.287's plugin schema admits a hooks object
 // (binary strings: "Path to file with additional hooks (in addition to those in
@@ -38,9 +52,13 @@
 // under the marketplace dir (directory source path, else installLocation). A plugin with NO
 // resolvable root is `unknown` — never clean.
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { managedDoc } = require('./mod-policy.js');
+
+const LOCK_DEFAULT = path.join(__dirname, '..', '..', 'config', 'managed-mods.lock');
 
 function readJson(p) {
   return JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -84,15 +102,92 @@ function scanRoot(root) {
   return found ? 'found' : 'clean';
 }
 
-function scan(configDir) {
-  const out = { found: [], unknown: [] };
+// Digest of a deployed plugin folder: sha256 over the sorted lines "<sha256 of file>  <relpath>",
+// every regular file (a symlink hashes its target string), skipping `.claude-plugin/types/`,
+// which CC writes into a mod folder it can write to. One definition: the lock is generated and
+// checked through this function (scripts/deploy-managed-mods.sh calls --digest).
+function digestDir(root) {
+  const lines = [];
+  const walk = (rel) => {
+    for (const d of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${d.name}` : d.name;
+      if (r === '.claude-plugin/types') continue;
+      const abs = path.join(root, r);
+      if (d.isDirectory()) walk(r);
+      else if (d.isSymbolicLink()) lines.push(`${crypto.createHash('sha256').update(`symlink:${fs.readlinkSync(abs)}`).digest('hex')}  ${r}`);
+      else if (d.isFile()) lines.push(`${crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex')}  ${r}`);
+      else throw new Error(`unsupported entry ${r}`);
+    }
+  };
+  walk('');
+  lines.sort((a, b) => (a.slice(66) < b.slice(66) ? -1 : a.slice(66) > b.slice(66) ? 1 : 0));
+  return 'sha256:' + crypto.createHash('sha256').update(lines.join('\n') + '\n').digest('hex');
+}
+
+function readLock(lockPath) {
+  try { return (readJson(lockPath).plugins) || {}; } catch { return null; }
+}
+
+// Managed enabledPlugins (HP-070 order). Returns { ids: [{id,name,mkt,root|null}], error }.
+function managedPlugins(policyRoot) {
+  const { merged, error } = managedDoc(policyRoot);
+  const ids = [];
+  for (const [id, on] of Object.entries((merged && merged.enabledPlugins) || {})) {
+    if (on !== true) continue;
+    const at = id.lastIndexOf('@');
+    const name = at > 0 ? id.slice(0, at) : id;
+    const mkt = at > 0 ? id.slice(at + 1) : '';
+    const src = merged.extraKnownMarketplaces && merged.extraKnownMarketplaces[mkt]
+      && merged.extraKnownMarketplaces[mkt].source;
+    let root = null;
+    let vouchable = false;
+    if (src && src.source === 'directory' && typeof src.path === 'string') {
+      vouchable = true;
+      try {
+        const entry = (readJson(path.join(src.path, '.claude-plugin', 'marketplace.json')).plugins || [])
+          .find((p) => p && p.name === name);
+        if (entry && typeof entry.source === 'string' && entry.source.startsWith('./')) {
+          const r = path.resolve(src.path, entry.source);
+          if (isDir(r)) root = r;
+        }
+      } catch { root = null; }
+    }
+    ids.push({ id, name, mkt, root, vouchable });
+  }
+  return { ids, error };
+}
+
+function scan(configDir, { policyRoot, lockPath = process.env.DHX_MANAGED_MODS_LOCK || LOCK_DEFAULT } = {}) {
+  const out = { found: [], unknown: [], managed: [] };
+  const managedIds = new Set();
+  const userScanned = [];
+  const mp = managedPlugins(policyRoot);
+  if (mp.error) out.unknown.push(`managed:${mp.error}`);
+  const lock = mp.ids.length ? readLock(lockPath) : {};
+  for (const m of mp.ids) {
+    if (!m.vouchable) { userScanned.push(m.id); continue; }
+    managedIds.add(m.id);
+    if (!m.root) { out.unknown.push(m.name); continue; }
+    const v = scanRoot(m.root);
+    if (v === 'clean') continue;
+    if (v === 'unknown') { out.unknown.push(m.name); continue; }
+    let d = null;
+    try { d = digestDir(m.root); } catch { d = null; }
+    if (d && lock && lock[m.id] === d) out.managed.push(m.name);
+    else out.found.push(m.name);
+  }
+  return scanUser(configDir, out, managedIds, userScanned);
+}
+
+// The user-enabled scan (v1), plus managed ids that cannot be vouched, minus the vouched ones.
+function scanUser(configDir, out, managedIds, extra) {
   let settings;
   try { settings = readJson(fs.realpathSync(path.join(configDir, 'settings.json'))); } catch {
     out.unknown.push('settings.json');
     return out;
   }
-  const enabled = Object.entries((settings && settings.enabledPlugins) || {})
-    .filter(([, on]) => on === true).map(([id]) => id);
+  const enabled = [...new Set([...Object.entries((settings && settings.enabledPlugins) || {})
+    .filter(([, on]) => on === true).map(([id]) => id), ...extra])].filter((id) => !managedIds.has(id));
   if (enabled.length === 0) return out;
 
   let installed = {};
@@ -161,6 +256,10 @@ function notice(r) {
 
 if (require.main === module) {
   const args = process.argv.slice(2);
+  if (args[0] === '--digest') {
+    try { process.stdout.write(digestDir(args[1]) + '\n'); } catch (e) { process.stderr.write(`digest: ${e.message}\n`); process.exit(1); }
+    process.exit(0);
+  }
   const wantNotice = args[0] === '--notice';
   const dirArg = wantNotice ? args[1] : args[0];
   const configDir = dirArg || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -169,4 +268,4 @@ if (require.main === module) {
   process.stdout.write(wantNotice ? notice(r) : JSON.stringify(r) + '\n');
 }
 
-module.exports = { scan, scanRoot, hasModules, notice };
+module.exports = { scan, scanRoot, hasModules, notice, digestDir, managedPlugins };

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "marketplace": "dhx-mods",
+  "root": "/opt/dhx-mods",
+  "marketplace_json": "sha256:d012b15746ab6560279df94499c99865f64bb9f11a42d2398f0a8cfab6d97b7f",
+  "plugins": {
+    "compactptr@dhx-mods": "sha256:209adfe80dd523bf4a5072044a93015081c8deebf69509b358991cd63cbbb43d",
+    "opsband@dhx-mods": "sha256:8b9fccebea5f20be517e87d60b80005eb9da94a9ec5a44063cb7eedb94934d1c"
+  }
+}

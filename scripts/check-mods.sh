@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# check-mods.sh — the three gates for every mod under mods/ (the dhx-mods managed marketplace
+# source, deployed root-owned to /opt/dhx-mods by scripts/deploy-managed-mods.sh):
+#   1. claude plugin validate <mod>     what the engine would refuse
+#   2. tsc -p <generated tsconfig>      against THIS build's claude-code.d.ts
+#   3. claude plugin test <mod>         the mod's *.test.ts(x)
+#
+# usage: scripts/check-mods.sh [<mod-name>...]        (default: every mods/*/ with a plugin.json)
+#
+# TYPES. The engine writes claude-code.d.ts when the plugin-authoring skill loads, into this
+# process's bundled-skills folder; there is no command that lays it. Point DHX_CC_TYPES at it, or
+# let this script take the newest one written for $CC_VER (default: the newest installed build).
+# The tsconfig is generated under a temp dir, never inside a mod folder: a tsconfig in mods/
+# would be deployed to /opt and carry a machine-local path.
+#
+# Exit 0 only when every gate passes for every mod. Read-only on mods/.
+set -uo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VERS="$HOME/.local/share/claude/versions"
+CC_VER="${CC_VER:-$(ls "$VERS" | sort -V | tail -1)}"
+BIN="$VERS/$CC_VER"
+[[ -x "$BIN" ]] || { echo "check-mods: no CC build at $BIN" >&2; exit 2; }
+
+TYPES="${DHX_CC_TYPES:-}"
+if [[ -z "$TYPES" ]]; then
+  TYPES=$(ls -t /tmp/claude-*/claude-*/bundled-skills/"$CC_VER"/*/plugin-authoring/types/claude-code.d.ts 2>/dev/null | head -1)
+fi
+[[ -f "$TYPES" ]] || { echo "check-mods: no claude-code.d.ts for $CC_VER — load the plugin-authoring skill once, or set DHX_CC_TYPES" >&2; exit 2; }
+command -v tsc >/dev/null || { echo "check-mods: tsc not on PATH" >&2; exit 2; }
+
+mods=("$@")
+if [[ ${#mods[@]} -eq 0 ]]; then
+  for d in "$REPO"/mods/*/; do [[ -f "$d.claude-plugin/plugin.json" ]] && mods+=("$(basename "$d")"); done
+fi
+
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+fail=0
+for m in "${mods[@]}"; do
+  dir="$REPO/mods/$m"
+  echo "== $m (CC $CC_VER)"
+  if out=$("$BIN" plugin validate "$dir" 2>&1); then echo "  validate: pass"; else echo "  validate: FAIL"; echo "$out" | sed 's/^/    /'; fail=1; fi
+  paths=("$TYPES" "$dir/hooks"); for sub in types test; do [[ -d "$dir/$sub" ]] && paths+=("$dir/$sub"); done
+  inc=$(printf '%s\n' "${paths[@]}" | jq -R . | jq -sc .)
+  jq -n --argjson inc "$inc" '{compilerOptions:{target:"es2023",lib:["es2023"],types:[],module:"esnext",moduleResolution:"bundler",
+    strict:true,noUncheckedIndexedAccess:true,noEmit:true,skipLibCheck:true,allowImportingTsExtensions:true,
+    jsx:"react",jsxFactory:"h",jsxFragmentFactory:"Fragment"},include:$inc}' > "$TMP/tsconfig.$m.json"
+  if out=$(tsc -p "$TMP/tsconfig.$m.json" 2>&1); then echo "  tsc: rc=0"; else echo "  tsc: FAIL"; echo "$out" | sed 's/^/    /' | head -40; fail=1; fi
+  if out=$("$BIN" plugin test "$dir" 2>&1); then echo "  test: $(echo "$out" | tail -1)"; else echo "  test: FAIL"; echo "$out" | sed 's/^/    /' | tail -40; fail=1; fi
+done
+exit $fail

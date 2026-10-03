@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# deploy-managed-mods.sh — deploy and watch the dhx-mods managed marketplace.
+#
+# WHAT IT DEPLOYS. mods/ (this repo) is the source of the `dhx-mods` marketplace. It is served
+# root-owned from /opt/dhx-mods and enabled by drop-ins in /etc/claude-code/managed-settings.d/
+# (sources: config/managed-settings.d/). A plugin enabled from managed settings whose marketplace
+# those settings declare as a local directory, listing it by a relative path, is "vouched": it
+# loads at tier prepend, past allowManagedModsOnly (HP-071; docs/decisions.md "Managed mods
+# adopted", 2026-10-02). Whatever can write /opt/dhx-mods therefore runs code above every dhx
+# guard, which is why it is root-owned and why this script NEVER runs as root.
+#
+# WHY IT ONLY PRINTS (operator ruling F3, 2026-10-02). Any bypass-mode session can edit this
+# repo, this script included. A script run under sudo hands root to whichever session edited it
+# last; a printed `sudo install` line still copies working-tree files a session can change
+# between the review and the paste. So deploys come from a COMMIT: the operator reviews
+# `git show <sha>`, and the paste line extracts exactly that commit's tree (`git archive`) into
+# a fresh root-owned staging dir and swaps it into place. Approval binds to bytes, not paths.
+#
+# usage:
+#   deploy-managed-mods.sh print [<rev>]   the review command and paste-ready sudo lines for
+#                                          <rev> (default HEAD); refuses when <rev>'s mods/ does
+#                                          not match <rev>'s lock
+#   deploy-managed-mods.sh check           drift: /opt vs the lock, the lock vs mods/, each
+#                                          /etc drop-in vs config/managed-settings.d/ (no sudo)
+#   deploy-managed-mods.sh lock            rewrite config/managed-mods.lock from mods/
+#
+# check exits 0 in sync · 1 drift · 2 usage/unreadable. A drop-in not yet installed is reported,
+# not drift (the rollout is staged: 51-dhx-opsband.json lands after 50-dhx-mods.json).
+set -uo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OPT="${DHX_MODS_OPT:-/opt/dhx-mods}"
+ETC="${DHX_MODS_ETC:-/etc/claude-code/managed-settings.d}"
+LOCK="$REPO/config/managed-mods.lock"
+SCAN="$REPO/scripts/lib/mods-scan.js"
+MKT=dhx-mods
+
+plugins_in() {  # <tree root> → plugin names listed by its marketplace.json
+  jq -r '.plugins[].name' "$1/.claude-plugin/marketplace.json"
+}
+
+lock_json() {  # <tree root> → the lock document for that tree
+  local root=$1 obj='{}' n d
+  for n in $(plugins_in "$root"); do
+    d=$(node "$SCAN" --digest "$root/$n") || return 1
+    obj=$(jq -c --arg k "$n@$MKT" --arg v "$d" '. + {($k): $v}' <<<"$obj")
+  done
+  jq -n --arg m "$MKT" --arg r /opt/dhx-mods --arg mj "sha256:$(sha256sum < "$root/.claude-plugin/marketplace.json" | cut -d' ' -f1)" \
+    --argjson p "$obj" '{version: 1, marketplace: $m, root: $r, marketplace_json: $mj, plugins: $p}'
+}
+
+case "${1:-}" in
+  lock)
+    lock_json "$REPO/mods" > "$LOCK.tmp" && mv "$LOCK.tmp" "$LOCK" && cat "$LOCK"
+    ;;
+
+  print)
+    rev="${2:-HEAD}"
+    sha=$(git -C "$REPO" rev-parse --verify "$rev^{commit}" 2>/dev/null) || { echo "print: no commit $rev" >&2; exit 2; }
+    T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+    git -C "$REPO" archive "$sha" mods | tar -x -C "$T" || { echo "print: $sha has no mods/" >&2; exit 2; }
+    want=$(git -C "$REPO" show "$sha:config/managed-mods.lock" 2>/dev/null) || { echo "print: $sha has no config/managed-mods.lock" >&2; exit 2; }
+    have=$(lock_json "$T/mods") || exit 2
+    if [[ "$(jq -S . <<<"$want")" != "$(jq -S . <<<"$have")" ]]; then
+      echo "print: REFUSED — $sha's mods/ does not match its own lock; run '$0 lock' and commit first" >&2
+      diff <(jq -S . <<<"$want") <(jq -S . <<<"$have") >&2
+      exit 1
+    fi
+    short=${sha:0:12}
+    echo "# 1. Review exactly what root will install (commit $short):"
+    echo "git -C $REPO show $short --stat -- mods config/managed-settings.d config/managed-mods.lock"
+    echo
+    echo "# 2. Deploy $OPT from that commit (staged, swapped in, previous copy restored on failure):"
+    P="$(dirname "$OPT")/.$(basename "$OPT")"   # staging + previous copy sit beside $OPT
+    echo "S=$sha; [ ! -e $P.prev ] && T=\$(sudo mktemp -d $P.new.XXXXXX) && git -C $REPO -c tar.umask=0022 archive \"\$S\" mods | sudo tar -x -C \"\$T\" --strip-components=1 --no-same-owner --no-same-permissions && sudo chmod 755 \"\$T\" && { [ ! -e $OPT ] || sudo mv $OPT $P.prev; } && sudo mv \"\$T\" $OPT && sudo rm -rf $P.prev; [ -d $OPT ] || { [ -d $P.prev ] && sudo mv $P.prev $OPT; }; sudo rm -rf $P.new.*; bash $REPO/scripts/deploy-managed-mods.sh check"
+    for f in $(git -C "$REPO" ls-tree --name-only "$sha" config/managed-settings.d/ | sort); do
+      b=$(basename "$f")
+      if [[ -f "$ETC/$b" ]] && cmp -s "$ETC/$b" <(git -C "$REPO" show "$sha:$f"); then state="installed, unchanged"
+      elif [[ -f "$ETC/$b" ]]; then state="installed, DIFFERS"; else state="not installed"; fi
+      echo
+      echo "# 3. Drop-in $b ($state). Validated before it lands; removed again if the policy stops reading 'on':"
+      echo "git -C $REPO show $short:$f | jq -e 'type==\"object\"' >/dev/null && sudo install -d -m 755 $ETC && git -C $REPO show $short:$f | sudo tee $ETC/$b >/dev/null && sudo chmod 644 $ETC/$b && { node $REPO/scripts/lib/mod-policy.js | grep -q '\"state\":\"on\"' || { sudo rm -f $ETC/$b; echo 'REVERTED: mod policy not on with $b'; }; }"
+      echo "#    undo: sudo rm -f $ETC/$b   (stops future loads; running sessions keep the mod until restart)"
+    done
+    ;;
+
+  check)
+    rc=0
+    [[ -f "$LOCK" ]] || { echo "check: no $LOCK" >&2; exit 2; }
+    repo_lock=$(lock_json "$REPO/mods") || exit 2
+    if [[ "$(jq -S . "$LOCK")" == "$(jq -S . <<<"$repo_lock")" ]]; then echo "lock: matches mods/"
+    else echo "lock: DRIFT — mods/ changed since the lock was cut ('$0 lock', commit, redeploy)"; rc=1; fi
+    if [[ -d "$OPT" ]]; then
+      opt_lock=$(lock_json "$OPT") || { echo "opt: UNREADABLE $OPT" >&2; exit 2; }
+      if [[ "$(jq -S . "$LOCK")" == "$(jq -S . <<<"$opt_lock")" ]]; then echo "opt: $OPT matches the lock"
+      else echo "opt: DRIFT — $OPT differs from the lock:"; diff <(jq -S . "$LOCK") <(jq -S . <<<"$opt_lock") | sed 's/^/  /'; rc=1; fi
+      own=$(find "$OPT" \( ! -user root -o -perm /022 \) -printf '%u %m %P\n' 2>/dev/null | head -5)
+      if [[ -n "$own" ]]; then echo "opt: NOT ROOT-ONLY-WRITABLE:"; echo "$own" | sed 's/^/  /'; rc=1; else echo "opt: root-owned, not group/other-writable"; fi
+    else
+      echo "opt: $OPT not deployed"
+    fi
+    for f in "$REPO"/config/managed-settings.d/*.json; do
+      b=$(basename "$f")
+      if [[ ! -f "$ETC/$b" ]]; then echo "etc: $b not installed"
+      elif cmp -s "$f" "$ETC/$b"; then echo "etc: $b matches"
+      else echo "etc: $b DIFFERS from config/managed-settings.d/$b"; rc=1; fi
+    done
+    for f in "$ETC"/*.json; do
+      [[ -f "$f" ]] || continue
+      [[ -f "$REPO/config/managed-settings.d/$(basename "$f")" ]] || { echo "etc: $(basename "$f") installed but not in config/managed-settings.d/"; rc=1; }
+    done
+    exit $rc
+    ;;
+
+  *)
+    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac
