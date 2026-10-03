@@ -54,11 +54,12 @@
 #                      event; J3 a primary JOB's last activity ignores the same appends; J4 the line
 #                      still never blocks; J5 more than 64 trailing untimestamped rows fall through
 #                      to the whole-file read; J6 idle metadata-touched files cannot crowd a live
-#                      one out of the 12-transcript cap. RED against the 9f2ed629 hook (mtime
-#                      reader), 12 cells: D1 I2m I3b J1 J1+ J2 J2c J2b J3 J3b J5 J6; J4 green on
-#                      both. Mutants 2026-10-02: window check deleted → J1 J2b; strict `jq -r` →
+#                      one out of the 12-transcript cap; J7 out-of-order rows → the last timestamped
+#                      row in FILE order wins, not the max. RED against the 9f2ed629 hook (mtime
+#                      reader), 13 cells: D1 I2m I3b J1 J1+ J2 J2c J2b J3 J3b J5 J6 J7; J4 green on
+#                      both. Mutants 2026-10-02: window check deleted → J1 J2b J6; strict `jq -r` →
 #                      J2c; whole-file fallback deleted → J5; primary-job re-read deleted → I3b J3
-#                      J3b; prefilter back to `head -12` → J6. Survivor: whole-file-only (no
+#                      J3b; prefilter back to `head -12` → J6; a max (`sort`) reader → J7. Survivor: whole-file-only (no
 #                      64-line tail pass) — equivalent output, cost only.
 #                      Backs docs/decisions.md 2026-10-02 duplicate-launch last-event row.
 #
@@ -426,6 +427,11 @@ reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/
 for _i in $(seq 10 22); do _f="$TXD/aaaaaa$_i-0000-4000-8000-000000000000.jsonl"
   mk_tx "$_f" "$H19" "run $KEY2"; add_meta "$_f"; touch -d "@$((NOW-60))" "$_f"; done
 fire "run $KEY"; fires "J6 13 idle transcripts touched by metadata appends after a live one → the live one is still found" "session 22222222" "active 20m ago"
+# J7 — rows written out of order (seen on real transcripts, 2-4 s): last activity is the LAST
+# timestamped row in file order — the brief's "reading the file tail backwards until one is found" —
+# not the max. Fixture from the 2026-10-02 close review: a row at NOW-120 then one at NOW-300.
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-120))"; add_row "$TXD/$O.jsonl" "$((NOW-300))"; add_meta "$TXD/$O.jsonl"
+fire "run $KEY"; fires "J7 out-of-order final rows → the last timestamped row in FILE order is the last event (5m), not the max (2m)" "session 22222222" "active 5m ago"
 # J4 — surface, never gate (ruling 2026-09-19): every fire above exited 0, and the hook emits no
 # decision/block field on its one object.
 reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-60))"

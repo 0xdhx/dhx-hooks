@@ -184,11 +184,12 @@ CANDS=()
 SEEN_TX=()
 
 _iso_epoch() { date -d "$1" +%s 2>/dev/null; }
-# _last_event <file> <budget_ms> → the epoch of the newest .timestamp, read from the END of the
-# file: `tail -n 64` seeks there, so the usual cost is a few trailing rows, not the file; only when
-# those 64 lines hold no timestamp is the whole file read (same deadline). The MAX in that span,
-# not the last in file order: CC writes a few rows seconds out of order (3 of 60 real transcripts,
-# 2-4 s, 2026-10-02); the stamps are one fixed-width UTC ISO form, so a byte sort orders them.
+# _last_event <file> <budget_ms> → the epoch of the LAST row (in file order) carrying a .timestamp,
+# searched from the END of the file: `tail -n 64` seeks there, so the usual cost is a few trailing
+# rows, not the file; only when those 64 lines hold no timestamp is the whole file read (same
+# deadline). Last in file order, as the brief specifies ("reading the file tail backwards until one
+# is found") — NOT the max: CC writes a few rows seconds out of order (3 of 60 real transcripts,
+# 2-4 s, 2026-10-02), and the close review refuted a max reader on exactly that (probe J7).
 # Lines are read raw (`-R` + `fromjson?`), so one malformed line — a crash-truncated row with later
 # rows after it, or a live session's last line caught mid-write — is skipped instead of ending the
 # parse (probe J2, J2c). Returns 0 with the epoch; 2 when a read hit its deadline (the reader's `timeout` rc 124 —
@@ -201,7 +202,7 @@ _last_event() {
     [ "$b" -lt 100 ] && return 2
     if [ "$span" = all ]; then rd=(cat --); else rd=(tail -n "$span" --); fi
     r=$(timeout "$(_ms_to_s "$b")" "${rd[@]}" "$1" 2>/dev/null \
-          | jq -Rr 'fromjson? | .timestamp? // empty | strings' 2>/dev/null | LC_ALL=C sort | tail -n 1
+          | jq -Rr 'fromjson? | .timestamp? // empty | strings' 2>/dev/null | tail -n 1
         printf '\037%s' "${PIPESTATUS[0]}")
     rc=${r##*$'\037'}; ts=${r%$'\037'*}; ts=${ts%$'\n'}
     if [ -n "$ts" ]; then _iso_epoch "$ts" && return 0; return 1; fi
