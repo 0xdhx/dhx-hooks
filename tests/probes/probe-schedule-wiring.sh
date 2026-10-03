@@ -47,7 +47,8 @@
 # A10-A11, A13, B6, B7b, B12-B14 back the 2026-08-23 "reference writers emit per-occurrence
 # records (schema_version 2)" row. A4 (repinned) + B15 back the 2026-09-14 "schedule child runs
 # directly under the reference record, emitted later" row. B17 backs the 2026-09-25 "one
-# schedule cache-root rule across the two roots" row. The `kind:"undigested"` arm is NOT behaviourally reachable
+# schedule cache-root rule across the two roots" row. B18-B18b back the 2026-10-02 "context shim
+# forwards the SessionStart source" row. The `kind:"undigested"` arm is NOT behaviourally reachable
 # from a probe: both keys share one digest chain, so with no digest tool the session key is
 # empty and the guarded block is skipped before the arm is reached (B9-B11 cover the chain).
 # Run: bash tests/probes/probe-schedule-wiring.sh
@@ -353,6 +354,8 @@ const j=a.indexOf('--session-key');
 const fs=require('fs');
 fs.appendFileSync(process.env.REC,(i>=0?a[i+1]:'<none>')+'\n');
 if(process.env.REC_SK)fs.appendFileSync(process.env.REC_SK,(j>=0&&a[j+1]!==''?a[j+1]:'<none>')+'\n');
+const k=a.indexOf('--source');
+if(process.env.REC_SRC)fs.appendFileSync(process.env.REC_SRC,(k<0?'<none>':a[k+1]===''?'<empty>':a[k+1])+'\n');
 JS2EOF
   mkdir -p "$SB/fakebin"
   cat > "$SB/fakebin/bash" <<'FBEOF'
@@ -368,7 +371,8 @@ FBEOF
   # `$(cat)` must strip identically on both sides.
   P2='{"session_id":"probe-ctx-0001","source":"startup","note":"100% - cafe UTF8 check"}'
   REC2SK="$SB/rec2sk.txt"; : > "$REC2SK"
-  printf '%s\n\n\n' "$P2" | env PATH="$SB/fakebin:$PATH" HOME="$FH2" REC="$REC2" REC_SK="$REC2SK" \
+  REC2SRC="$SB/rec2src.txt"; : > "$REC2SRC"
+  printf '%s\n\n\n' "$P2" | env PATH="$SB/fakebin:$PATH" HOME="$FH2" REC="$REC2" REC_SK="$REC2SK" REC_SRC="$REC2SRC" \
     DHX_SCHEDULE_RENDERER="$SB/render2.cjs" DHX_SCHEDULE_CACHE_DIR="$SB/cache2" \
     /bin/bash "$DISPATCHER" >/dev/null 2>&1
   CTX_SEEN=$(head -1 "$REC2" 2>/dev/null)
@@ -431,6 +435,33 @@ console.log(String(bad));' "$STORE" "$SD2" 2>/dev/null)
   else
     check "[B12] context leg: the renderer's session key matches the reference beat's directory" fail \
       "renderer=${CTX_SK:-none} reference-dir=${REF_DIR:-none}"
+  fi
+  # B18 — THE SessionStart `source`, END TO END (2026-10-02). The renderer withholds the due list
+  # on source=startup and source=clear (cross-repo 3a0f92624 / 4191b2a6e) but can only do so if
+  # this shim forwards the payload's `source` as `--source`; before that it ignored the flag and
+  # every startup got the list twice. Reads the B7 dispatcher run above (P2 carries "startup").
+  CTX_SRC=$(head -1 "$REC2SRC" 2>/dev/null)
+  if [ "$CTX_SRC" = startup ]; then
+    check "[B18] context leg: the payload's source reaches the renderer as --source (startup)" ok
+  else
+    check "[B18] context leg: the payload's source reaches the renderer as --source startup" fail "renderer=${CTX_SRC:-none}"
+  fi
+  # B18b — the second withheld source, and the fail-open floor: a value that is not lowercase
+  # letters only (here `CLEAR`) and an absent `source` both reach the renderer as an EMPTY
+  # --source, which renders. Withholding on a value the renderer does not know would be a loss.
+  SRC_SEEN=""
+  for _p in '{"session_id":"probe-ctx-0001","source":"clear"}' \
+            '{"session_id":"probe-ctx-0001","source":"CLEAR"}' \
+            '{"session_id":"probe-ctx-0001"}'; do
+    : > "$REC2SRC"
+    printf '%s' "$_p" | env HOME="$FH2" REC="$REC2" REC_SRC="$REC2SRC" DHX_SCHEDULE_RENDERER="$SB/render2.cjs" \
+      DHX_SCHEDULE_CACHE_DIR="$SB/cache2" /bin/bash "$CTX_SHIM" >/dev/null 2>&1
+    SRC_SEEN="$SRC_SEEN$(head -1 "$REC2SRC" 2>/dev/null)/"
+  done
+  if [ "$SRC_SEEN" = "clear/<empty>/<empty>/" ]; then
+    check "[B18b] context shim forwards clear verbatim; CLEAR and an absent source forward empty (renders)" ok
+  else
+    check "[B18b] context shim: clear verbatim, CLEAR and absent -> empty" fail "seen=${SRC_SEEN:-none} (want clear/<empty>/<empty>/)"
   fi
   # B13 — the forgery floor, same contract as B8. This variable picks a whole session DIRECTORY
   # rather than one filename, so a non-digest value must degrade to empty and let the renderer

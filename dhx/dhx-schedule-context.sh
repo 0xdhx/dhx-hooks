@@ -31,9 +31,16 @@ fi
 INPUT=$(cat 2>/dev/null || true)
 
 SESSION_ID=""
+SOURCE=""
 if command -v jq >/dev/null 2>&1 && [ -n "$INPUT" ]; then
   SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
+  SOURCE=$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null)
 fi
+# The SessionStart `source` (startup | resume | clear | compact). The renderer withholds the due
+# list on `startup` and `clear` — the prompt leg's first prompt reaches the model in the same first
+# request (cross-repo converged spec § Delivery dedupe across the two legs). Lowercase letters only
+# or nothing: an empty or odd value makes the renderer render, which is the fail-open floor.
+case "$SOURCE" in *[!a-z]*) SOURCE="" ;; esac
 
 # ONE CACHE-ROOT RULE, shared with cross-repo store.resolveCacheDir (2026-09-25): the schedule
 # override, else a root DERIVED INSIDE a hooks-only override, else the live default. Exported
@@ -86,5 +93,5 @@ RENDERER="${DHX_SCHEDULE_RENDERER:-$HOME/.claude/dhx-tools/dhx-schedule-render.c
 [ -e "$RENDERER" ] || exit 0
 command -v node >/dev/null 2>&1 || exit 0
 
-node "$RENDERER" context --session-id "$SESSION_ID" --event-hash "$EVENT_HASH" --session-key "$SESSION_KEY" 2>/dev/null </dev/null || true
+node "$RENDERER" context --session-id "$SESSION_ID" --event-hash "$EVENT_HASH" --session-key "$SESSION_KEY" --source "$SOURCE" 2>/dev/null </dev/null || true
 exit 0
