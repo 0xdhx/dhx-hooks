@@ -64,17 +64,24 @@ mktemp_state() {
   printf -v "$_out" '%s' "$_fx"
 }
 
-# run_surfacer <fixture-dir> -> stdout; rc in $RC. Same stdin the dispatcher hands it,
+# run_surfacer <fixture-dir> -> stdout; rc via `last_rc`. Same stdin the dispatcher hands it,
 # health cache at a nonexistent path so those sections are inert, watchlist absent unless
 # the fixture wrote one. LC_ALL pinned: the surfacer truncates summaries by `${#SUMMARY}`,
 # which counts characters under a UTF-8 locale and bytes under C — the S1 quirky row carries
 # multibyte characters, so an unpinned locale would move the `...` cut.
+# The rc crosses the `OUT=$(run_surfacer …)` subshell through a FILE: a plain `RC=$?` set inside
+# it is discarded, so until 2026-10-02 every `"$RC"` assert read the parent's stale 0 and passed
+# against a surfacer exiting 7 (close review of the watch-digest attendedness brief, round 1).
 RC=0
+mktemp_state RC_DIR
+RC_FILE="$RC_DIR/rc"
+last_rc() { cat "$RC_FILE" 2>/dev/null || printf 'unset'; }
 run_surfacer() {
   local out
   out=$(printf '{"session_id":"x","source":"resume"}' \
     | LC_ALL=C.UTF-8 DHX_WATCH_DIR="$1" DHX_WATCH_HEALTH_CACHE="$1/no-health-cache.json" bash "$SURFACER")
   RC=$?
+  printf '%s' "$RC" > "$RC_FILE"
   printf '%s' "$out"
 }
 
@@ -129,7 +136,7 @@ EXPECT_S1=$(lines \
   '    "no emitted_at" ')
 OUT=$(run_surfacer "$S1")
 assert_eq S1.a "12-line fixture renders exact bytes (corrupt=3, 4 surfaced in file order, quirky row compacted)" "$EXPECT_S1" "$OUT"
-assert_eq S1.b "exit 0" 0 "$RC"
+assert_eq S1.b "exit 0" 0 "$(last_rc)"
 assert_eq S1.c "pointer advances to max surfaced id (104), not the last row (103)" 104 "$(cat "$S1/pointer.txt")"
 # Second run: nothing new, the null-id ack does not re-warn, the pointer is not rewritten.
 OUT=$(run_surfacer "$S1")
@@ -227,7 +234,7 @@ assert_eq S5.e "pointer -> 102" 102 "$(cat "$S5b/pointer.txt")"
 mktemp_state S6
 OUT=$(run_surfacer "$S6")
 assert_eq S6.a "no digest, no pointer, no watchlist: silent" "" "$OUT"
-assert_eq S6.b "exit 0" 0 "$RC"
+assert_eq S6.b "exit 0" 0 "$(last_rc)"
 [ -e "$S6/pointer.txt" ] && fail S6.c "pointer must not be created when nothing surfaced" || ok S6.c "pointer not created when nothing surfaced"
 : > "$S6/digest.jsonl"
 OUT=$(run_surfacer "$S6")
@@ -254,7 +261,7 @@ OUT=$(run_surfacer "$S7")
 assert_eq S7.a "20-digit pointer: one [!] digest_pointer line, length-bounded quote, nothing rendered" \
   '[!] digest_pointer · pointer.txt (20 digits, 9999…9999) was ahead of every digest id; resynced to 1789794047266000003' "$OUT"
 assert_eq S7.b "pointer resynced to the digest max (…0003, not the last row …0002)" 1789794047266000003 "$(cat "$S7/pointer.txt")"
-assert_eq S7.c "rc 0 on the resync (a repaired state is not a failed child)" 0 "$RC"
+assert_eq S7.c "rc 0 on the resync (a repaired state is not a failed child)" 0 "$(last_rc)"
 OUT=$(run_surfacer "$S7")
 assert_eq S7.d "second run after the resync: silent, pointer unchanged" "|1789794047266000003" "$OUT|$(cat "$S7/pointer.txt")"
 mktemp_state S7b; s7_fixture "$S7b" 9223372036854775808   # 19 digits, one above int64 max: a length check misses it
@@ -290,7 +297,7 @@ a1_fixture() {  # <dir> — pointer 100, two deltas above it
 mktemp_state A1; a1_fixture "$A1"
 OUT_UNATT=$(CLAUDE_CODE_SESSION_ATTENDED=0 run_surfacer "$A1")
 assert_eq A1.a "ATTENDED=0: pointer unchanged (the delta is not consumed)" 100 "$(cat "$A1/pointer.txt")"
-assert_eq A1.b "ATTENDED=0: rc 0, render non-empty" "0|yes" "$RC|$([ -n "$OUT_UNATT" ] && echo yes)"
+assert_eq A1.b "ATTENDED=0: rc 0, render non-empty" "0|yes" "$(last_rc)|$([ -n "$OUT_UNATT" ] && echo yes)"
 OUT_ATT=$(run_surfacer "$A1")
 assert_eq A1.c "next ATTENDED=1 run surfaces the SAME delta, byte-identical to the unattended render" "$OUT_UNATT" "$OUT_ATT"
 assert_eq A1.d "ATTENDED=1: pointer advances to the max (interactive path unchanged)" 102 "$(cat "$A1/pointer.txt")"
