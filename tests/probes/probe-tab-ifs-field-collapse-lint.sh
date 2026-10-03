@@ -278,7 +278,7 @@ gate_case "judges the INDEX: an index-only violation blocks" 1 "$R" "scripts/zz.
 R=$(mkrepo g-allow-ok)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }
 printf '# touched\n' >> "$R/scripts/hooks/pre-commit.d/30-deletion-audit.sh"; git -C "$R" add -A
-gate_case "passes a staged exempt file whose two sites are intact" 0 "$R"
+gate_case "passes a staged exempt file whose exempt site is intact" 0 "$R"
 
 R=$(mkrepo g-allow-dup)
 [[ -n "$R" && -d "$R" ]] || { echo "FAIL fixture setup: mkrepo did not create a directory for R"; exit 1; }

@@ -30,10 +30,8 @@
 #
 # How to run: bash tests/probes/probe-deletion-audit-leaf.sh
 #
-# SAFE_FOR_LIVE: yes   (every commit lands in a mktemp fixture; the leaf's firing record is
-#                       redirected into the fixture via DHX_DELETION_AUDIT_RECORD_DIR so no
-#                       fixture event reaches the live $CLAUDE_CONFIG_DIR/dhx-state sample;
-#                       never touches the live repo, its index, history, or .git/hooks)
+# SAFE_FOR_LIVE: yes   (every commit lands in a mktemp fixture; never touches the live repo,
+#                       its index, history, or .git/hooks)
 # RUNTIME: ~5s
 
 set -uo pipefail
@@ -73,7 +71,6 @@ fi
 
 FIXTURE=$(mktemp -d) || { echo "FATAL: mktemp failed" >&2; exit 99; }
 trap 'rm -rf "$FIXTURE"' EXIT
-export DHX_DELETION_AUDIT_RECORD_DIR="$FIXTURE/.record"
 
 git init -q "$FIXTURE"
 git -C "$FIXTURE" config user.email probe@example.invalid
@@ -230,88 +227,6 @@ else
 fi
 cp "$FIXTURE/.leaf.bak" "$MUT"
 
-# --- Case 11: the firing record ------------------------------------------------------
-RECDIR="$FIXTURE/.record.case11"
-DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR"
-printf 'keep\ngoes-away\n' > "$FIXTURE/rec.txt"
-git -C "$FIXTURE" add rec.txt
-commit_run 'rec seed'; commit_run 'rec seed'
-printf 'keep\n' > "$FIXTURE/rec.txt"
-git -C "$FIXTURE" add rec.txt
-commit_run 'rec cut'; commit_run 'rec cut'
-EVENTS=$(cat "$RECDIR"/*.jsonl 2>/dev/null | sed -n 's/.*"event":"\([a-z]*\)".*/\1/p' | tr '\n' ',')
-if [ "$EVENTS" = "surfaced,passed," ]; then ok "case 11: record emits surfaced then passed for one candidate"
-else bad "case 11: expected 'surfaced,passed,' got '$EVENTS'"; fi
-if cat "$RECDIR"/*.jsonl 2>/dev/null | python3 -c 'import json,sys; [json.loads(l) for l in sys.stdin]' 2>/dev/null; then
-  ok "case 11: every record line parses as JSON"
-else bad "case 11: record contains a line that is not valid JSON"; fi
-REPOF=$(cat "$RECDIR"/*.jsonl 2>/dev/null | python3 -c 'import json,sys; print(json.loads(next(iter(sys.stdin)))["repo"])' 2>/dev/null)
-if [ "$REPOF" = "$(git -C "$FIXTURE" rev-parse --show-toplevel)" ]; then ok "case 11: repo carries the absolute toplevel, not the shared basename"
-else bad "case 11: repo field '$REPOF' is not the fixture toplevel"; fi
-RECBASE=$(basename "$(ls "$RECDIR"/*.jsonl 2>/dev/null | head -n1)")
-if [ "$RECBASE" = "$(basename "$FIXTURE").jsonl" ]; then ok "case 11: the record file is named by repo basename (hooks.jsonl in the live repo)"
-else bad "case 11: record file '$RECBASE' is not '<basename>.jsonl'"; fi
-MUTREC="$FIXTURE/.record.case11b"
-printf 'keep\nalso-goes\n' > "$FIXTURE/rec.txt"
-git -C "$FIXTURE" add rec.txt
-DHX_DELETION_AUDIT_RECORD_DIR="$MUTREC" DHX_DELETION_AUDIT_RECORD=off commit_run 'rec optout'
-DHX_DELETION_AUDIT_RECORD_DIR="$MUTREC" DHX_DELETION_AUDIT_RECORD=off commit_run 'rec optout'
-if [ "$(cat "$MUTREC"/*.jsonl 2>/dev/null | wc -l)" -eq 0 ]; then ok "case 11: opt-out writes nothing (so case 11's pass is not vacuous)"
-else bad "case 11: DHX_DELETION_AUDIT_RECORD=off still wrote records"; fi
-DHX_DELETION_AUDIT_RECORD_DIR="$FIXTURE/.record"
-
-# --- Case 12: del_paths is the DELETION set with the candidate blob ------------------
-RECDIR12="$FIXTURE/.record.case12"
-DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR12"
-printf 'keep\ngoes-away\n' > "$FIXTURE/d12.txt"
-printf 'first\n'            > "$FIXTURE/a12.txt"
-git -C "$FIXTURE" add d12.txt a12.txt
-commit_run 'c12 seed'; commit_run 'c12 seed'
-printf 'keep\n'             > "$FIXTURE/d12.txt"
-printf 'first\nsecond\n'    > "$FIXTURE/a12.txt"
-git -C "$FIXTURE" add d12.txt a12.txt
-commit_run 'c12 cut'
-DELP=$(cat "$RECDIR12"/*.jsonl 2>/dev/null | python3 -c '
-import json,sys
-for l in sys.stdin:
-    o=json.loads(l)
-    if o["event"]=="surfaced":
-        print(",".join(sorted(e["p"] for e in o["del_paths"]))); break
-' 2>/dev/null)
-if [ "$DELP" = "d12.txt" ]; then ok "case 12: del_paths is the DELETION set — the addition-only sibling is absent"
-else bad "case 12: expected del_paths 'd12.txt', got '$DELP'"; fi
-DELB=$(cat "$RECDIR12"/*.jsonl 2>/dev/null | python3 -c '
-import json,sys
-for l in sys.stdin:
-    o=json.loads(l)
-    if o["event"]=="surfaced":
-        print(o["del_paths"][0]["b"]); break
-' 2>/dev/null)
-WANTB=$(git -C "$FIXTURE" rev-parse ":d12.txt" 2>/dev/null)
-if [ -n "$WANTB" ] && [ "$DELB" = "$WANTB" ]; then ok "case 12: del_paths carries the CANDIDATE blob at full length"
-else bad "case 12: blob '$DELB' is not the candidate blob '$WANTB'"; fi
-# Renames must record BOTH real endpoints, never git's `old => new` display form.
-RECDIR12R="$FIXTURE/.record.case12r"
-commit_run 'c12 cut'                                  # clear the candidate above
-printf 'r1\nr2\nr3\n' > "$FIXTURE/moved.txt"
-git -C "$FIXTURE" add moved.txt
-commit_run 'c12 rename seed'; commit_run 'c12 rename seed'
-mkdir -p "$FIXTURE/sub12"
-git -C "$FIXTURE" mv moved.txt sub12/moved.txt
-printf 'r1\nr2\n' > "$FIXTURE/sub12/moved.txt"
-git -C "$FIXTURE" add sub12/moved.txt
-DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR12R" commit_run 'c12 rename'
-RENP=$(cat "$RECDIR12R"/*.jsonl 2>/dev/null | python3 -c '
-import json,sys
-o=json.loads(next(iter(sys.stdin))); print(",".join(sorted(e["p"] for e in o["del_paths"])))' 2>/dev/null)
-case "$RENP" in
-  *'=>'*|*'{'*)             bad "case 12: a rename leaked git's display form into del_paths: '$RENP'" ;;
-  'moved.txt,sub12/moved.txt') ok "case 12: a rename records BOTH real endpoints, not git's display form" ;;
-  *)                        bad "case 12: expected both rename endpoints in del_paths, got '$RENP'" ;;
-esac
-DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR12R" commit_run 'c12 rename'   # clear
-DHX_DELETION_AUDIT_RECORD_DIR="$FIXTURE/.record"
-
 # --- Case 13: THE FIRST-SIGHT SENTINEL ------------------------------------------------
 # Consumers pin these bytes: ~/repos/skills/dhx-shared/lib/git-safe.sh git_safe_commit
 # (dhx-commit -C ~/repos/hooks) and the backlog committers' shared retry helper. A reword
@@ -405,13 +320,12 @@ fi
 # EMPTIED 7,986-line file because the caller reran an identical truncated candidate 4 s after "must
 # NOT retry unattended" and the token passed it. A truncated candidate stays refused until a rerun
 # with the cap RAISED prints it whole; the rerun after that passes. Do not "restore" the token.
-RECDIR13H="$FIXTURE/.record.case13h"
 seq 1 60 | sed 's/^/tline /' > "$FIXTURE/trunc13.txt"
 git -C "$FIXTURE" add trunc13.txt
 commit_run 'c13h seed'; commit_run 'c13h seed'
 printf 'tline 1\n' > "$FIXTURE/trunc13.txt"      # 59 deletions
 git -C "$FIXTURE" add trunc13.txt
-DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13H" DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
+DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
 check 1 "$COMMIT_RC" "case 13h: a truncated candidate is still refused"
 check_has "$ERR" "NOT a clean read" "case 13h: the truncation warning is emitted"
 N13H=$(sent_count "$ERR")
@@ -419,39 +333,38 @@ if [ "$N13H" = "0" ]; then ok "case 13h: a TRUNCATED patch emits NO sentinel, so
 else bad "case 13h: sentinel emitted alongside a truncated patch ($N13H) — a scripted retry would land a commit whose deletion set nobody saw"; fi
 check_has "$ERR" "NO first-sight sentinel emitted" "case 13h: the suppression says WHY"
 check_has "$ERR" "DHX_DELETION_AUDIT_CAP=" "case 13h: the refusal names the cap that prints the whole set"
-DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13H" DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
+DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
 check 1 "$COMMIT_RC" "case 13h: the identical rerun of a TRUNCATED candidate is refused again (no token was recorded)"
-DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13H" DHX_DELETION_AUDIT_CAP=100000 commit_run 'c13h trunc' trunc13.txt
+DHX_DELETION_AUDIT_CAP=100000 commit_run 'c13h trunc' trunc13.txt
 check 1 "$COMMIT_RC" "case 13h: the rerun with the cap raised is a complete first sight — refused once"
 check_lacks "$ERR" "NOT a clean read" "case 13h: the raised-cap surface is complete (no truncation warning)"
 N13HF=$(sent_count "$ERR")
 if [ "$N13HF" = "1" ]; then ok "case 13h: the complete surface emits the sentinel"
 else bad "case 13h: the complete raised-cap surface emitted $N13HF sentinel(s), want 1"; fi
-DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13H" DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
+DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
 check 0 "$COMMIT_RC" "case 13h: after one COMPLETE surface the unchanged rerun proceeds"
 # 13h at the DEFAULT cap — the incident's own path (0286ebf8a ran with the cap unset, 1500), and the
 # rerun at EXACTLY the cap the refusal prints. Both were green to a mutant that withheld the token
 # only for an explicitly set cap, and to an off-by-one boundary that keeps the printed cap truncated.
-RECDIR13D="$FIXTURE/.record.case13hd"
 seq 1 1700 | sed 's/^/dline /' > "$FIXTURE/trunc13d.txt"
 git -C "$FIXTURE" add trunc13d.txt
 commit_run 'c13hd seed'; commit_run 'c13hd seed'
 printf 'dline 1\n' > "$FIXTURE/trunc13d.txt"      # 1699 deletions -> patch > 1500 lines
 git -C "$FIXTURE" add trunc13d.txt
-( unset DHX_DELETION_AUDIT_CAP; DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13D" commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
+( unset DHX_DELETION_AUDIT_CAP; commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
 check 1 "$(cat "$FIXTURE/.rc13d")" "case 13h-default: a truncated candidate at the DEFAULT cap is refused"
 check_has "$ERR" "NOT a clean read" "case 13h-default: ...and was truncated at the default cap"
 PRINTED13D=$(grep -m1 -o 'DHX_DELETION_AUDIT_CAP=[0-9][0-9]*' "$ERR" | cut -d= -f2)
-( unset DHX_DELETION_AUDIT_CAP; DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13D" commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
+( unset DHX_DELETION_AUDIT_CAP; commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
 check 1 "$(cat "$FIXTURE/.rc13d")" "case 13h-default: the identical rerun at the DEFAULT cap is refused again (no token)"
 if [ -n "$PRINTED13D" ]; then
-  DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13D" DHX_DELETION_AUDIT_CAP="$PRINTED13D" commit_run 'c13hd trunc' trunc13d.txt
+  DHX_DELETION_AUDIT_CAP="$PRINTED13D" commit_run 'c13hd trunc' trunc13d.txt
   check 1 "$COMMIT_RC" "case 13h-printed: the rerun at EXACTLY the printed cap ($PRINTED13D) is a complete first sight — refused once"
   check_lacks "$ERR" "NOT a clean read" "case 13h-printed: the printed cap prints the WHOLE set (no truncation)"
 else
   bad "case 13h-printed: the refusal printed no DHX_DELETION_AUDIT_CAP=<n> to rerun with"
 fi
-( unset DHX_DELETION_AUDIT_CAP; DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13D" commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
+( unset DHX_DELETION_AUDIT_CAP; commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
 check 0 "$(cat "$FIXTURE/.rc13d")" "case 13h-default: after the complete surface the default-cap rerun proceeds"
 
 
@@ -494,42 +407,6 @@ commit_run 'c14 add quoted binary' 'new "q".bin'
 check 0 "$COMMIT_RC" "case 14 control: an ADDED binary with a quoted name is a pure addition and passes"
 check_lacks "$ERR" "FIRST SIGHT" "case 14 control: ...silently"
 
-# --- Case 15: the firing record carries REAL names for quotable pathnames --------------------
-# Same defect class as case 14, record half: the non -z --raw/--numstat join recorded git's
-# display form ("caf\303\251.txt") where the tree holds café.txt, so the retire-time blob
-# comparison at that path would miss every such name. Asserted on the parsed JSON: `p` equals
-# the real name and `b` equals the candidate blob at that real path.
-RECDIR15="$FIXTURE/.record.case15"
-for _nm in 'café.txt' 'q"uote.txt' 'back\slash.txt'; do
-  printf 'keep\ngoes\n' > "$FIXTURE/$_nm"; git -C "$FIXTURE" add -- "$_nm"
-done
-commit_run 'c15 seed'; commit_run 'c15 seed'
-for _nm in 'café.txt' 'q"uote.txt' 'back\slash.txt'; do
-  printf 'keep\n' > "$FIXTURE/$_nm"; git -C "$FIXTURE" add -- "$_nm"
-done
-DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR15" commit_run 'c15 cut'
-C15=$(cat "$RECDIR15"/*.jsonl 2>/dev/null | python3 -c '
-import json,sys,subprocess
-o=json.loads(next(iter(sys.stdin)))
-ps=sorted(e["p"] for e in o["del_paths"]); print(",".join(ps))
-' 2>/dev/null)
-if [ "$C15" = 'back\slash.txt,café.txt,q"uote.txt' ]; then
-  check 0 0 "case 15: del_paths carries the REAL names of quotable paths (no display-form quoting)"
-else
-  check 0 1 "case 15: del_paths expected real names, got '$C15'"
-fi
-C15B=$(cat "$RECDIR15"/*.jsonl 2>/dev/null | python3 -c '
-import json,sys
-o=json.loads(next(iter(sys.stdin)))
-print(next((e["b"] for e in o["del_paths"] if e["p"]=="café.txt"),""))' 2>/dev/null)
-WANT15=$(git -C "$FIXTURE" rev-parse ':café.txt' 2>/dev/null)
-if [ -n "$WANT15" ] && [ "$C15B" = "$WANT15" ]; then
-  check 0 0 "case 15: the blob recorded under the real name is the candidate blob at that path"
-else
-  check 0 1 "case 15: blob '$C15B' != candidate blob '$WANT15' for café.txt"
-fi
-DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR15" commit_run 'c15 cut'
-DHX_DELETION_AUDIT_RECORD_DIR="$FIXTURE/.record"
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

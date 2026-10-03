@@ -32,11 +32,6 @@
 #     wrong key there) and the retry prints a hit line instead of running. The
 #     filename is kept for cross-repo parity: git-safe.sh, the backlog committers'
 #     retry helper, and every ruling name `30-deletion-audit.sh`.
-#   - THE FIRING RECORD IS A SHARED INSTRUMENT. Both leaves append under
-#     $CLAUDE_CONFIG_DIR/dhx-state/deletion-audit/, one file per repo BASENAME
-#     (`hooks.jsonl` here). The RETIRE CONDITION below deletes the whole directory, so
-#     retirement is JOINT: retire both writers in the same pass, never one — a surviving
-#     writer would recreate the directory and the retired half's sidecar sweep with it.
 #   - THE SENTINEL CONTRACT IS THE CONSUMER'S, NOT THIS LEAF'S. The line, its column-0
 #     anchoring and its parent= field are pinned by dhx-shared/lib/git-safe.sh
 #     (git_safe_commit ≥ 1.9, which `dhx-commit -C ~/repos/hooks` sources) and by the
@@ -110,55 +105,14 @@
 # inside the window in which HEAD moves on this tree anyway. Stale tokens are pruned on
 # every run.
 #
-# THE FIRING RECORD, AND WHAT IT CAN AND CANNOT ANSWER. This leaf enforces EXPOSURE, not
-# naming; the conversion between the two — its find rate — was unmeasured at ship. One JSON
-# line per event is appended to $CLAUDE_CONFIG_DIR/dhx-state/deletion-audit/<repo>.jsonl —
-# OUTSIDE every consumer repo, because an untracked unowned file in a shared working tree is
-# debris in every peer's `git status`, not instrumentation (the siting precedent and its
-# refusal: ~/repos/skills/docs/decisions/2026-09-02-oracle-prestate-gate-report-only-execute-item-f.md).
-# TWO events, and the pair is what carries the signal:
-#   surfaced — first sight of a candidate, this leaf refusing
-#   passed   — the unchanged rerun proceeding
-# Read as a sequence per parent HEAD: surfaced(T1) then passed(T1) then a commit at T1 means
-# exposure changed nothing. surfaced(T1) then surfaced(T2) means the candidate moved after
-# exposure. A repeated passed(T1) with no surfaced between them means a LATER leaf blocked —
-# which is the block-reason discriminator, derived from the log's own shape rather than from
-# this leaf knowing anything about its siblings.
-# THE SURFACED DELETION SET IS RECORDED, not left to be re-derived. `del_paths` is a list of
-# {"p": path, "b": candidate blob sha} captured AT EXPOSURE. Both halves are load-bearing and
-# the second is the one that took two review rounds to get right: a path NAME alone cannot
-# answer "did anything in the surfaced deletion set change between the candidate and what
-# finally committed", because that comparison needs the candidate's CONTENT — and the
-# candidate tree is reachable from no ref, so `git gc` prunes it at ~14 days against a 30-day
-# horizon. A landed commit is reachable forever, so `b` versus the committed blob at the same
-# path answers it from the row alone, with nothing left to re-derive. `del_paths_truncated`
-# reports that the inline array is a PREFIX, and `del_paths_spill` then names the sidecar
-# under `sets/` holding the COMPLETE set — the cap bounds the row, never the evidence, because
-# a discarded tail is exactly the uncomputable case. `repo` carries the absolute toplevel
-# because the FILENAME is a bare basename that two checkouts can share. Line granularity is
-# NOT recorded and is not claimed: a changed path is as fine as this instrument resolves.
-# WHAT IT STILL CANNOT DO, stated so nobody reads more out of it than is there. It measures
-# post-exposure CHANGE, which is an upper bound on the find rate, never causation — a peer
-# moving HEAD or an unrelated gate forcing a re-stage looks the same from here. The value is
-# asymmetric: a near-zero rate refutes this leaf decisively; a high rate proves little. And
-# it does NOT name which sibling leaf refused: a leaf cannot observe a later leaf's exit, and
-# the only component that can is the vendored dispatcher, which this repo does not hand-edit.
-# What stands in for it is the log's own shape — a repeated `passed` with no `surfaced`
-# between them means something after this leaf blocked, without naming it.
-# RETENTION AND POSTURE, decided rather than deferred. WHERE: outside every consumer repo,
-# under $CLAUDE_CONFIG_DIR/dhx-state/deletion-audit/, so the question of tracked-vs-ignored
-# does not arise — the file is in no working tree and no `.gitignore` governs it. WHAT PRUNES
-# IT: the writer itself, keeping the most recent DHX_DELETION_AUDIT_RECORD_CAP (5000) lines,
-# which is far above the horizon's expected volume and exists so growth is bounded by a rule
-# instead of by a promise. WHOLE-FILE END: the retire condition below deletes it outright.
-# RETIRE CONDITION, written here so the later ruling is not re-derived: at 100 `surfaced`
-# events, or 2026-10-08, whichever comes first — read the record once, rule on the leaf, then
-# DELETE THE WHOLE $CLAUDE_CONFIG_DIR/dhx-state/deletion-audit/ DIRECTORY — the record file AND
-# the sets/ sidecars — along with this block and its writer. Naming only the record file would
-# orphan the sidecars permanently: retiring the writer removes the only code that prunes them. An instrument with no retire
-# condition becomes permanent instrumentation nobody reads. Opt out with
-# DHX_DELETION_AUDIT_RECORD=off; redirect with DHX_DELETION_AUDIT_RECORD_DIR (the probe sets
-# it, so fixtures never pollute the sample).
+# RULED REPORT-ONLY, CONVERSION PENDING (2026-10-03). The firing record this leaf kept from
+# 2026-09-07 was read once at 1,890 `surfaced` events: 94.6% landed the surfaced tree
+# unchanged, at most 1.5-1.9% changed a surfaced deletion afterwards, and 65% of reruns came
+# within 3 s through the scripted single retry. The leaf is ruled REPORT-ONLY — print the
+# surface on every deletion-carrying commit, never refuse — and the record, its writer and
+# its record-only inputs are retired
+# (DEC-2026-10-03-deletion-audit-ruled-report-only-firing-record-retired). Everything below
+# still describes the DEPLOYED refusing behaviour until that conversion lands.
 #
 # THE FIRST-SIGHT SENTINEL — a PINNED CONTRACT, not incidental output.
 # A SCRIPTED caller cannot do what an interactive agent does (read the patch, rerun). It
@@ -344,77 +298,6 @@ if [ "$TEXT_DELETIONS" -eq 0 ] && [ -z "$BINARY_CHANGED" ]; then
   exit 0
 fi
 
-# ── Record inputs: the surfaced deletion set, with the CANDIDATE BLOB per path ─────
-# Runs only past the gate, so an addition-only commit pays nothing for it.
-#
-# WHY `--raw` AND NOT `--numstat` FOR IDENTITY. `--numstat` and `--stat` render a renamed
-# path as a DISPLAY expression — `.planning/backlog/{ => shipped}/x.md` — which is neither
-# the old path nor the new one and intersects with nothing. That is a property of those two
-# formats alone: `--raw` emits the real old and new paths in separate TAB fields, plus both
-# blob shas, and never a brace. So identity comes from `--raw`, with rename detection LEFT
-# ON, and `--numstat` is read only for its line counts, joined POSITIONALLY because the two
-# formats walk the same diff queue in the same order and numstat's own path field is the
-# unusable one. (Recorded because an earlier cut reached for `--no-renames` instead: that
-# hides the brace by splitting the pair into D(old) + A(new), and then every deletion sits
-# on the old half while the DESTINATION — where a post-exposure correction actually lands —
-# carries zero deletions and drops out of the set entirely. It traded a wrong path for a
-# missing one.)
-#
-# A RENAME CONTRIBUTES BOTH ENDPOINTS. The source vanishes from the candidate, so it is
-# recorded with an all-zero blob; the destination is recorded with its candidate blob,
-# because that is where a correction to the surfaced deletion would appear. Recording only
-# the source makes such a correction indistinguishable from no change at all.
-#
-# BOUND, stated rather than discovered: paths are carried through TAB- and newline-delimited
-# text, so a path containing either is not represented.
-# REAL NAMES VIA -z (2026-09-14, the record half of the quoted-display-form defect). The
-# non -z --raw / --numstat forms QUOTE any path git deems unsafe for a terminal, so the
-# record carried "caf\303\251.bin" where the tree holds café.bin — and the retire-time
-# comparison of `b` against the committed blob AT THAT PATH would have missed every such
-# name. Both streams are now read -z, one pass each, joined by the real bytes: --raw -z
-# gives "<header>\0<path>\0" (R/C: "<header>\0<src>\0<dst>\0") with the candidate blob in
-# the header's 4th field; --numstat -z gives "<add>\t<del>\t<path>\0" (R/C: "<add>\t<del>\t"
-# then two bare path tokens). The keep rule is unchanged from the awk join it replaces.
-# The TAB/newline bound stands (the collection is TSV): a path carrying either is SKIPPED
-# rather than emitted broken, which is the same unrepresentability stated below.
-DELETION_SET="$(
-  ZERO=0000000000000000000000000000000000000000
-  declare -A _rst=() _rblob=()
-  _st=""; _blob=""; _p1=""
-  while IFS= read -r -d '' _tok; do
-    if [ -z "$_st" ]; then
-      set -- $_tok; _blob="${4:-}"; _st="${5:-?}"; _p1=""; continue   # header: no path bytes here
-    fi
-    case "$_st" in
-      R*|C*) if [ -z "$_p1" ]; then _p1="$_tok"; continue; fi
-             _rst["$_p1"]="$_st"; _rblob["$_p1"]="$ZERO"
-             _rst["$_tok"]="$_st"; _rblob["$_tok"]="$_blob"; _st="" ;;
-      *)     _rst["$_tok"]="$_st"; _rblob["$_tok"]="$_blob"; _st="" ;;
-    esac
-  done < <(git diff --cached --no-color --no-ext-diff --no-textconv --raw -z --abbrev=40 HEAD 2>/dev/null)
-  _rn=0; _bina=""; _bind=""
-  while IFS= read -r -d '' _tok; do
-    if [ "$_rn" -gt 0 ]; then
-      _rn=$(( _rn - 1 ))
-      if [ "$_rn" -eq 1 ]; then _src="$_tok"; continue; fi     # source first
-      _p="$_tok"; _a="$_bina"; _d="$_bind"; _isr=1
-    else
-      _a="${_tok%%$'\t'*}"; _rest="${_tok#*$'\t'}"
-      _d="${_rest%%$'\t'*}"; _p="${_rest#*$'\t'}"; _isr=0; _src=""
-      if [ -z "$_p" ]; then _rn=2; _bina="$_a"; _bind="$_d"; continue; fi
-    fi
-    _s="${_rst[$_p]:-?}"; _keep=0
-    if [ "$_a" = "-" ] || [ "$_d" = "-" ]; then [ "$_s" != "A" ] && _keep=1
-    else case "$_d" in ''|*[!0-9]*) : ;; *) [ "$_d" -gt 0 ] && _keep=1 ;; esac; fi
-    [ "$_keep" -eq 1 ] || continue
-    _b="${_rblob[$_p]:-$ZERO}"; [ -n "$_b" ] || _b="$ZERO"
-    if [ "$_isr" -eq 1 ]; then
-      case "$_src" in *$'\t'*|*$'\n'*) : ;; *) printf '%s\t%s\n' "$_src" "$ZERO" ;; esac
-    fi
-    case "$_p" in *$'\t'*|*$'\n'*) : ;; *) printf '%s\t%s\n' "$_p" "$_b" ;; esac
-  done < <(git diff --cached --no-color --no-ext-diff --no-textconv --numstat -z HEAD 2>/dev/null)
-)"
-
 # ── Two-phase token, content-addressed on (HEAD, candidate tree) ───────────────────
 TTL="${DHX_DELETION_AUDIT_TTL:-900}"
 TOKEN_DIR="$(git rev-parse --git-path dhx-deletion-audit 2>/dev/null)"
@@ -424,98 +307,6 @@ mkdir -p "$TOKEN_DIR" 2>/dev/null || true
 KEY="$(printf '%s %s' "$HEAD_SHA" "$TREE" | sha1sum 2>/dev/null | cut -d' ' -f1)"
 [ -n "$KEY" ] || KEY="${HEAD_SHA}-${TREE}"
 TOKEN="${TOKEN_DIR}/${KEY}"
-
-# ── Firing record (see THE FIRING RECORD above; retires 2026-10-08 or at 100 surfaced) ──
-# Never allowed to affect the commit: every step is best-effort and the function always
-# returns 0. One short line appended O_APPEND is atomic under PIPE_BUF, so concurrent
-# sessions on this shared tree cannot interleave a partial write.
-_dhx_record() {
-  case "${DHX_DELETION_AUDIT_RECORD:-}" in off|0|skip) return 0 ;; esac
-  _rd="${DHX_DELETION_AUDIT_RECORD_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/dhx-state/deletion-audit}"
-  mkdir -p "$_rd" 2>/dev/null || return 0
-  # The FILENAME is a basename and two checkouts can share one; `repo` carries the absolute
-  # toplevel so a row stays attributable when they do. Do not read the filename as identity.
-  _root="$(git rev-parse --show-toplevel 2>/dev/null)"
-  [ -n "$_root" ] || _root=unknown
-  _repo="$(basename "$_root" 2>/dev/null)"
-  [ -n "$_repo" ] || _repo=unknown
-  _file="${_rd}/${_repo}.jsonl"
-
-  # del_paths — [{"p":<path>,"b":<candidate blob>}]. One sed over the whole set, never one
-  # process per path: a pre-commit leaf pays this on every deletion-carrying commit. Capped,
-  # and the cap is REPORTED rather than silently applied, so a truncated row is never read
-  # as a complete deletion set. `b` is what makes the row self-sufficient once the candidate
-  # tree is gc-pruned: compare it against the committed blob at the same path.
-  _pcap="${DHX_DELETION_AUDIT_PATH_CAP:-200}"
-  # NO control character may reach the JSON. One raw control byte inside a string makes the
-  # whole line unparseable, and a pathname may legally contain any of them — an earlier range
-  # spared 011/012/015 and so let CARRIAGE RETURN through, which emitted rows nothing could
-  # parse. Losing a control byte from a recorded path is a stated bound; emitting a row nobody
-  # can read is a defect.
-  #
-  # The two escapers take DIFFERENT ranges and that is deliberate, not drift. `_root` is one
-  # scalar with no internal structure, so every control goes. `$DELETION_SET` is still
-  # TAB-delimited records at this point and is split below, so TAB and NEWLINE must survive
-  # the escape — stripping them collapses each record into one field and the blob disappears
-  # into the path. Neither can occur INSIDE a field: a path containing one is already
-  # unrepresentable in this collection, which is the bound stated where it is built.
-  _dhx_json_esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\001-\037'; }
-  _esc="$(printf '%s' "$DELETION_SET" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\001-\010\013-\037')"
-  _arr=""; _n=0; _trunc=false
-  while IFS="$(printf '\t')" read -r _p _b; do
-    [ -n "$_p" ] || continue
-    if [ "$_n" -ge "$_pcap" ]; then _trunc=true; break; fi
-    if [ "$_n" -gt 0 ]; then _arr="${_arr},"; fi
-    _arr="${_arr}{\"p\":\"${_p}\",\"b\":\"${_b}\"}"
-    _n=$(( _n + 1 ))
-  done <<< "$_esc"
-
-  # SPILL — the cap bounds the ROW, never the EVIDENCE. A truncated inline array used to
-  # discard the remainder outright, which made `del_paths` a strict prefix of the surfaced
-  # deletion set and left the intersection uncomputable for exactly the commits that most
-  # need it. Measured over the last 1500 commits here: median 1 deletion-carrying path, p99
-  # 14, but three commits over 200 and a maximum of 552 — rare, and precisely the big sweeps.
-  # So the complete set goes to a sidecar keyed by the same (HEAD, tree) sha the token uses,
-  # and the row names it. The inline prefix stays for cheap reading; nothing is lost.
-  _spill=null
-  if [ "$_trunc" = true ] && [ -n "${KEY:-}" ]; then
-    if mkdir -p "${_rd}/sets" 2>/dev/null &&
-       printf '%s' "$DELETION_SET" > "${_rd}/sets/${KEY}.tsv" 2>/dev/null; then
-      _spill="\"${KEY}\""
-    fi
-  fi
-  _rootesc="$(_dhx_json_esc "$_root")"
-
-  printf '{"ts":"%s","event":"%s","repo":"%s","parent":"%s","tree":"%s","deletions":%s,"binary":%s,"del_paths":[%s],"del_paths_truncated":%s,"del_paths_spill":%s}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$_rootesc" "$HEAD_SHA" "$TREE" "$TEXT_DELETIONS" \
-    "$([ -n "$BINARY_CHANGED" ] && echo true || echo false)" "$_arr" "$_trunc" "$_spill" \
-    >> "$_file" 2>/dev/null || true
-
-  # RETENTION, implemented rather than merely promised. The whole file is deleted at the
-  # retire condition; between now and then this cap is what bounds it. Rewrite-and-rename
-  # is atomic, so a concurrent appender loses at most its own in-flight line — acceptable
-  # for best-effort telemetry, and stated instead of discovered.
-  # Sidecar backstop, and it is ONLY a backstop. 45 days is deliberately ABOVE the 30-day
-  # horizon, so this can never remove a set some row still needs; in a run that retires on
-  # time it therefore never fires, and retirement deleting the whole directory is what
-  # actually collects them. It exists for the run that is NOT retired on time.
-  if [ -d "${_rd}/sets" ]; then
-    find "${_rd}/sets" -maxdepth 1 -type f -mtime +45 -delete 2>/dev/null || true
-  fi
-  _lcap="${DHX_DELETION_AUDIT_RECORD_CAP:-5000}"
-  _lines="$(wc -l < "$_file" 2>/dev/null)"
-  case "${_lines:-0}" in
-    ''|*[!0-9]*) : ;;
-    *) if [ "$_lines" -gt "$_lcap" ]; then
-         _tmp="${_file}.prune.$$"
-         if tail -n "$_lcap" "$_file" > "$_tmp" 2>/dev/null; then
-           mv -f "$_tmp" "$_file" 2>/dev/null || true
-         fi
-         rm -f "$_tmp" 2>/dev/null || true
-       fi ;;
-  esac
-  return 0
-}
 
 # Prune expired tokens so an abandoned candidate cannot green-light a later identical one.
 if [ -d "$TOKEN_DIR" ]; then
@@ -531,7 +322,6 @@ fi
 # the key is content-addressed, so the only candidate a surviving token admits is a
 # BYTE-IDENTICAL tree on the same parent, which is the very content already surfaced.
 if [ -f "$TOKEN" ]; then
-  _dhx_record passed
   exit 0
 fi
 
@@ -619,6 +409,5 @@ PATCH_TRUNCATED=0   # never inherited from the environment: only the emission be
 if [ "${PATCH_TRUNCATED:-0}" -eq 0 ]; then
   : > "$TOKEN" 2>/dev/null || true
 fi
-_dhx_record surfaced
 
 exit 1

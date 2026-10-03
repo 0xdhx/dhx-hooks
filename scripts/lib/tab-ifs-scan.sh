@@ -53,7 +53,6 @@ PAT="${I}\\\$'[^']*(\\\\t|\\\\011|\\\\x09)|${I}\"[^\"]*${TAB}|${I}'[^']*${TAB}|$
 ALLOW=(
   "scripts/verify-hook-patterns.sh|read -r _sha _ct|git log --format='%H%x09%ct': a 40-hex sha and an epoch, never empty; a row without a sha is skipped"
   "scripts/hooks/pre-commit.d/30-deletion-audit.sh|read -r added deleted path|git --numstat: added/deleted are digits or '-' (binary), never empty; path is LAST and absorbs the rest"
-  "scripts/hooks/pre-commit.d/30-deletion-audit.sh|read -r _p _b|DELETION_SET rows are built in-file as path<TAB>blob from git -z path tokens (never empty; TAB/newline paths dropped at construction); blob is LAST"
 )
 
 die() { printf 'tab-ifs-scan: %s\n' "$1" >&2; exit 2; }
