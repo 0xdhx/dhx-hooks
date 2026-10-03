@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # dhx-watch-digest.sh — Phase 6.1 (REQ-CROSS-06) SessionStart surfacer.
-# Patterns: HP-009, HP-015, HP-068
+# Patterns: HP-009, HP-015, HP-068, HP-073
 # Reads pointer.txt + scans digest.jsonl + emits unsurfaced events to stdout.
 # Atomic-rewrites pointer.txt to the digest's highest entry_id (forward after a surface;
 # BACK to the tail when a corrupt/hand-edited pointer sits ahead of every id, 2026-09-19).
 # Silent if pointer is current (no output -> no SessionStart noise).
+# The pointer write is SKIPPED (render unchanged) when the output cannot reach a human:
+# QW_CELL=1 (the dispatcher discards stdout) or CLAUDE_CODE_SESSION_ATTENDED="0" (headless
+# `claude -p`, background jobs). Deltas then wait for the next attended session (2026-10-02).
 # Load-bearing silent-on-no-deltas property per BACKLOG-INTEGRATION section AI triage layer.
 #
 # D-48 design intent: label_change events emitted by the checker carry
@@ -646,7 +649,20 @@ printf '%s%s%s%s%s%s%s%s%s' \
 # the digest's max id (the `M` trailer): `gt` -- rows surfaced, advance; `lt` -- the pointer
 # was ahead of the file, move it BACK to the tail (the resync the notice above announced);
 # `eq` or no trailer (empty digest, no digit-string id, a failed jq) -- leave it alone.
-if [ -n "$DIGEST_MAX" ] && [ "$DIGEST_REL" != "eq" ]; then
+#
+# Attendedness gate (2026-10-02, brief watch-digest-pointer-burned-by-headless-cells): the delta
+# rows are edge-triggered, so writing the pointer in a session nobody reads consumes them unseen
+# (9 of 56 digest-delta sessions in the 2026-10-02 census were headless rigs). Skip the WRITE,
+# never the read or the render -- the emitted lines are byte-identical either way. Signals:
+#   QW_CELL=1                          the SessionStart dispatcher's `exec >/dev/null` branch
+#   CLAUDE_CODE_SESSION_ATTENDED="0"   CC-computed, exported to every child: 0 for `claude -p`
+#                                      (sdk-cli) and background jobs, 1 for an interactive TUI
+#                                      (measured, docs/decisions.md 2026-09-17 cc-version row)
+# Only the literal "0" suppresses: an unset/renamed variable falls back to advancing, so a
+# vanished signal can never pin the pointer forever. An unattended `lt` keeps re-printing the
+# `[!] digest_pointer` notice until an attended session performs the resync.
+if [ -n "$DIGEST_MAX" ] && [ "$DIGEST_REL" != "eq" ] \
+  && [ "${QW_CELL:-}" != "1" ] && [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" != "0" ]; then
   PTR_TMP="$POINTER.tmp"
   printf '%s' "$DIGEST_MAX" > "$PTR_TMP"
   mv "$PTR_TMP" "$POINTER"

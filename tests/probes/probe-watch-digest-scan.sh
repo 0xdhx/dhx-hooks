@@ -16,6 +16,9 @@
 # the pointer-ahead resync (S7): a pointer above every digest id (20 digits, 19 digits above
 # int64 max, or a 19-digit future value) moves BACK to the digest max, renders nothing, and
 # says so once via `[!] digest_pointer`; a 20-digit id advances the pointer and goes quiet.
+# Since 2026-10-02 (A1): the pointer write is skipped when the session is unattended
+# (QW_CELL=1 or CLAUDE_CODE_SESSION_ATTENDED="0"); the render is byte-identical either way and
+# the next attended run surfaces the same delta.
 #
 # The emitted-line SHAPE is a cross-repo contract (see the surfacer header's INVARIANT block);
 # the cross-repo consumer probe asserts lead tokens by `grep -F`. This probe asserts the full
@@ -26,7 +29,14 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-SURFACER="$REPO/dhx/dhx-watch-digest.sh"
+# DHX_WATCH_SURFACER points the probe at a candidate copy (build-probe-mv for a live hook).
+SURFACER="${DHX_WATCH_SURFACER:-$REPO/dhx/dhx-watch-digest.sh}"
+# Attendedness is PINNED, never inherited: the surfacer skips its pointer write when
+# CLAUDE_CODE_SESSION_ATTENDED="0" or QW_CELL=1, and a background session exports
+# ATTENDED=0 — an unpinned run would report on its runner, not its subject (2026-09-17
+# lesson). Every group below runs attended; group A1 sets the unattended cells explicitly.
+export CLAUDE_CODE_SESSION_ATTENDED=1
+unset QW_CELL
 PASS=0
 FAIL=0
 
@@ -268,6 +278,41 @@ assert_eq S7.j "next run under the 20-digit pointer: silent (eq)" "" "$OUT"
 mktemp_state S7f; printf '5' > "$S7f/pointer.txt"; : > "$S7f/digest.jsonl"   # no digit-string id at all: no trailer, no write
 OUT=$(run_surfacer "$S7f")
 assert_eq S7.k "empty digest under a pointer: no trailer, pointer left alone" "|5" "$OUT|$(cat "$S7f/pointer.txt")"
+
+# ── A1: attendedness gate — an unattended run renders but never moves the pointer ──
+# Brief 2026-10-02 watch-digest-pointer-burned-by-headless-cells: 9 of 56 digest-delta sessions
+# were headless rigs whose stdout nobody read, and each one consumed its delta for good.
+a1_fixture() {  # <dir> — pointer 100, two deltas above it
+  printf '100' > "$1/pointer.txt"
+  { row '"101"' t101 https://github.com/o/r/issues/101 state_change "open -> merged" '"state_transition"'
+    row '"102"' t102 https://github.com/o/r/issues/102 new_comment "reply" '"maintainer_activity"'; } > "$1/digest.jsonl"
+}
+mktemp_state A1; a1_fixture "$A1"
+OUT_UNATT=$(CLAUDE_CODE_SESSION_ATTENDED=0 run_surfacer "$A1")
+assert_eq A1.a "ATTENDED=0: pointer unchanged (the delta is not consumed)" 100 "$(cat "$A1/pointer.txt")"
+assert_eq A1.b "ATTENDED=0: rc 0, render non-empty" "0|yes" "$RC|$([ -n "$OUT_UNATT" ] && echo yes)"
+OUT_ATT=$(run_surfacer "$A1")
+assert_eq A1.c "next ATTENDED=1 run surfaces the SAME delta, byte-identical to the unattended render" "$OUT_UNATT" "$OUT_ATT"
+assert_eq A1.d "ATTENDED=1: pointer advances to the max (interactive path unchanged)" 102 "$(cat "$A1/pointer.txt")"
+assert_eq A1.e "after the attended surface: silent" "" "$(run_surfacer "$A1")"
+mktemp_state A1q; a1_fixture "$A1q"
+OUT=$(QW_CELL=1 run_surfacer "$A1q")
+assert_eq A1.f "QW_CELL=1 (ATTENDED=1): pointer unchanged" 100 "$(cat "$A1q/pointer.txt")"
+mktemp_state A1u; a1_fixture "$A1u"
+OUT=$(printf '{}' | env -u CLAUDE_CODE_SESSION_ATTENDED DHX_WATCH_DIR="$A1u" DHX_WATCH_HEALTH_CACHE="$A1u/none" bash "$SURFACER")
+assert_eq A1.g "ATTENDED unset: fail-OPEN, pointer advances (a vanished signal never pins the pointer)" 102 "$(cat "$A1u/pointer.txt")"
+mktemp_state A1v; a1_fixture "$A1v"
+OUT=$(CLAUDE_CODE_SESSION_ATTENDED=false run_surfacer "$A1v")
+assert_eq A1.h "ATTENDED=false (not the literal 0): advances" 102 "$(cat "$A1v/pointer.txt")"
+mktemp_state A1r; s7_fixture "$A1r" 99999999999999999999
+OUT=$(CLAUDE_CODE_SESSION_ATTENDED=0 run_surfacer "$A1r")
+assert_eq A1.i "ATTENDED=0 + pointer ahead: notice printed, resync deferred (pointer untouched)" \
+  '[!] digest_pointer · pointer.txt (20 digits, 9999…9999) was ahead of every digest id; resynced to 1789794047266000003|99999999999999999999' \
+  "$OUT|$(cat "$A1r/pointer.txt")"
+OUT=$(run_surfacer "$A1r")
+assert_eq A1.j "next attended run: same notice, resync performed" \
+  '[!] digest_pointer · pointer.txt (20 digits, 9999…9999) was ahead of every digest id; resynced to 1789794047266000003|1789794047266000003' \
+  "$OUT|$(cat "$A1r/pointer.txt")"
 
 # ── T1: system signal — a broken jq must stay LOUD (every line counted corrupt), never silent ──
 mktemp_state T1
