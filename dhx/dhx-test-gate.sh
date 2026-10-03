@@ -49,7 +49,9 @@
 #
 # Test runner detection: cascade. Config files → project type indicators →
 # subdir/monorepo config discovery → ambient tools → generic fallbacks. Fails
-# open if no runner found. Produces a TEST_RUNNER_ARGV array (no `eval`) that
+# open if no runner found. The JS step runs the repo's declared package manager
+# (resolve_js_package_manager; fails open with a systemMessage if it is not on
+# PATH). Produces a TEST_RUNNER_ARGV array (no `eval`) that
 # run_runner() composes with the cgroup prefix + optional target + extra args,
 # invoked from RUN_CWD (pytest's rootdir for subdir layouts — see the
 # 2026-05-29 subdir-layout decisions row).
@@ -419,6 +421,35 @@ discover_subdir_pytest_rootdir() {
   return 1
 }
 
+# resolve_js_package_manager — sets JS_PM (npm|pnpm|yarn|bun) and JS_PM_SOURCE.
+# A repo that declares a manager must not be tested with `npm test`: npm aborts
+# on a devEngines runtime it cannot provision (EBADDEVENGINES) before any test
+# runs. Order: package.json top-level `packageManager` (node's JSON parser; a
+# regex only when node is absent) → exactly one non-npm lockfile with no
+# package-lock.json → npm. Several lockfiles are ambiguous evidence: keep npm.
+resolve_js_package_manager() {
+  JS_PM=npm; JS_PM_SOURCE=default
+  local field=""
+  if command -v node >/dev/null 2>&1; then
+    field=$(node -e 'try{const p=JSON.parse(require("fs").readFileSync("package.json","utf8")).packageManager;if(typeof p==="string")process.stdout.write(p)}catch{}' 2>/dev/null)
+  else
+    field=$(sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' package.json 2>/dev/null | head -n 1)
+  fi
+  case "$field" in
+    npm@*|pnpm@*|yarn@*|bun@*) JS_PM="${field%%@*}"; JS_PM_SOURCE="packageManager field"; return 0 ;;
+  esac
+  local locks=()
+  [ -f pnpm-lock.yaml ] && locks+=(pnpm)
+  [ -f yarn.lock ] && locks+=(yarn)
+  { [ -f bun.lock ] || [ -f bun.lockb ]; } && locks+=(bun)
+  [ "${#locks[@]}" -eq 0 ] && return 0
+  if [ "${#locks[@]}" -eq 1 ] && [ ! -f package-lock.json ] && [ ! -f npm-shrinkwrap.json ]; then
+    JS_PM="${locks[0]}"; JS_PM_SOURCE="lockfile"
+  else
+    log "JS lockfiles ambiguous (${locks[*]}$( [ -f package-lock.json ] && printf ' npm')) → keeping npm"
+  fi
+}
+
 IS_PYTEST=0
 DISCOVERED_ROOTDIR=""
 TEST_RUNNER_ARGV=()
@@ -437,7 +468,19 @@ elif [ -f "go.mod" ]; then
   TEST_RUNNER_ARGV=(go test ./...)
 elif [ -f "package.json" ] && grep -q '"test"' package.json 2>/dev/null && \
      ! grep -q 'no test specified' package.json 2>/dev/null; then
-  TEST_RUNNER_ARGV=(npm test)
+  resolve_js_package_manager
+  if ! command -v "$JS_PM" >/dev/null 2>&1; then
+    # Never fall back to `npm test` here — in a repo declaring another manager
+    # that reproduces the false block this branch exists to avoid. Fail open,
+    # but say so: a skipped gate must not read as a passing one.
+    NO_PM_MSG="[stop-hook] test-gate could not run tests: this repo uses $JS_PM ($JS_PM_SOURCE) but $JS_PM is not on PATH. Allowing stop without running tests."
+    log "$NO_PM_MSG"
+    jq -nc --arg msg "$NO_PM_MSG" '{systemMessage:$msg}'
+    rm -f "$COUNTER_FILE"
+    exit 0
+  fi
+  [ "$JS_PM" != npm ] && log "JS package manager: $JS_PM ($JS_PM_SOURCE)"
+  TEST_RUNNER_ARGV=("$JS_PM" test)
 elif DISCOVERED_ROOTDIR=$(discover_subdir_pytest_rootdir) && [ -n "$DISCOVERED_ROOTDIR" ]; then
   # No root config matched, but a single unambiguous subdir pytest config
   # exists → anchor on it. run_runner cd's to $RUN_CWD (set below) so pytest
