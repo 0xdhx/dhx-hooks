@@ -347,7 +347,7 @@ write_state() {
   if jq -n --argjson b "$NOW" --argjson ctx "$CTX" --argjson age "$AGE" --argjson syn "$SYNTHETIC" \
         '{blocked_at_epoch:$b, context_estimate:$ctx, anchor_age_s:$age, lane:(if $syn==1 then "advisory" else "block" end)}' \
         > "$tmp" 2>/dev/null; then
-    mv -f "$tmp" "$STATE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    mv -fT "$tmp" "$STATE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
   else
     rm -f "$tmp" 2>/dev/null
   fi
@@ -390,7 +390,12 @@ if ! jq -n --arg s "$SESSION_ID" --arg st "$STAGE" --arg h "$P_HASH" \
   rm -f "$MTMP" "$STAGE" 2>/dev/null
   exit 0
 fi
-mv -f "$MTMP" "$MARKER" 2>/dev/null || { rm -f "$MTMP" "$STAGE" 2>/dev/null; exit 0; }
+# `-T` here too: without it a DIRECTORY at $MARKER swallows the rename (the marker
+# lands inside it), the resend's `[ -f "$MARKER" ]` misses, and the human's resend
+# is blocked again with the stage never consumed (close review round 1,
+# 2026-10-03). With it the rename fails and the lane fails open. Same for every
+# rename onto a fixed path below ($STATE in write_state and the rollback).
+mv -fT "$MTMP" "$MARKER" 2>/dev/null || { rm -f "$MTMP" "$STAGE" 2>/dev/null; exit 0; }
 
 # Keep the prior cooldown record so a failed emit can put it back. Deleting it
 # is NOT the same: the cooldown check lets a future-dated record through, and
@@ -420,5 +425,5 @@ if printf '%s\n' "$BLOCK_JSON" 2>/dev/null; then
   exit 0
 fi
 rm -f "$MARKER" "$STAGE" 2>/dev/null
-if [ -n "$PREV_STATE" ]; then mv -f "$PREV_STATE" "$STATE" 2>/dev/null; else rm -f "$STATE" 2>/dev/null; fi
+if [ -n "$PREV_STATE" ]; then mv -fT "$PREV_STATE" "$STATE" 2>/dev/null; else rm -f "$STATE" 2>/dev/null; fi
 exit 0

@@ -453,5 +453,32 @@ SS="$TMPROOT/symstage/cache/cold-return-stage-symstage.txt"
 check '[29] stage is now a regular 0600 file' \
   "$([ -f "$SS" ] && [ ! -L "$SS" ] && stat -c '%a' "$SS")" 600
 
+
+# --- [30] a DIRECTORY squatting a fixed path never breaks the resend contract ------------
+# Close review round 1 (2026-10-03): `mv -f tmp "$MARKER"` with a directory at $MARKER moved
+# the marker INSIDE it, so the resend's `[ -f "$MARKER" ]` missed and the human's resend was
+# blocked again, the stage never consumed. Every rename onto a fixed path is now `mv -T`.
+# Marker path is a directory -> the rename fails -> fail open: no block, no stage left armed.
+T="$TMPROOT/markerdir.jsonl"
+assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
+mkdir -p "$TMPROOT/markerdir/cache/cold-return-marker-markerdir.json"
+run_case markerdir "$T" DHX_COLD_RETURN_COOLDOWN=0
+check '[30] directory at the marker path -> allow (fail open, never a block it cannot release)' "$V" allow
+check '[30] ...no stage file left behind' \
+  "$(find "$TMPROOT/markerdir/cache" -maxdepth 1 -name 'cold-return-stage-*' | wc -l)" 0
+check '[30] ...nothing moved into the squatting directory' \
+  "$(find "$TMPROOT/markerdir/cache/cold-return-marker-markerdir.json" -mindepth 1 | wc -l)" 0
+# State path is a directory -> the block still fires and the resend still passes on the marker.
+T="$TMPROOT/statedir.jsonl"
+assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
+mkdir -p "$TMPROOT/statedir/cache/cold-return-state-statedir.json"
+run_case statedir "$T"
+check '[30] directory at the state path -> still BLOCK' "$V" block
+( export DHX_COLD_RETURN_CACHE_DIR="$TMPROOT/statedir/cache" DHX_COLD_RETURN_NOW="$NOW"
+  bash "$HOOK" < "$TMPROOT/statedir/in.json" > "$TMPROOT/statedir/out2" 2>/dev/null )
+check '[30] ...and the immediate resend passes' "$(verdict "$?" "$TMPROOT/statedir/out2")" allow
+check '[30] ...nothing moved into the squatting state directory' \
+  "$(find "$TMPROOT/statedir/cache/cold-return-state-statedir.json" -mindepth 1 | wc -l)" 0
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
