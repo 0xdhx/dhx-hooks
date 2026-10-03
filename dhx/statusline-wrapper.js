@@ -1021,7 +1021,7 @@ function modPolicyToken(state) {
   if (state === '?:remote') return red('? — remote managed settings outrank /etc');
   if (state === '?:windows') return red('? — Windows managed settings outrank /etc');
   if (state === '?:read') return red('? — /etc/claude-code unreadable');
-  if (state === 'restart') return red('restart — restored after this session started');
+  if (state === 'restart') return red('restart — policy changed after this session started');
   return red('?');
 }
 

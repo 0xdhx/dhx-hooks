@@ -31,8 +31,12 @@
 //
 // STATES (one string; the wrapper's modPolicyToken() renders each):
 //   on                  merged option === true (silent)
-//   restart             on, but a source changed after this CC process started — this session
-//                       began under whatever was there before (e.g. mid-pilot) and stays so
+//   restart             on, but the BASE file (managed-settings.json, where the policy option
+//                       lives) changed after this CC process started. Whether a running session
+//                       re-applies a restored option to mods it already loaded is unmeasured, so
+//                       it says restart. Drop-ins do not arm it: adding or removing one reaches a
+//                       running session within ~2s (plugin hooks reload, a late mod gets its
+//                       session.start), measured 2026-10-03 (decisions "Managed mods adopted").
 //   off:aside           not on, base file absent, managed-settings.json.off present
 //   off:absent          not on, base file absent
 //   off:option:<file>   files parse, option not true; <file> last set it ('' when none did)
@@ -165,8 +169,9 @@ function policyState({ root = policyRoot(), configDir, windows, procStartMs = nu
   if (windows === 'present') return '?:windows';
   const { state, files } = fileTier(root);
   if (state === 'on' && Number.isFinite(procStartMs)) {
-    const changed = Math.max(...files.map(ctimeMs).filter(Number.isFinite), -Infinity);
-    if (changed > procStartMs + skewMs) return 'restart';
+    const base = path.join(root, 'managed-settings.json');
+    const changed = files.includes(base) ? ctimeMs(base) : null;
+    if (Number.isFinite(changed) && changed > procStartMs + skewMs) return 'restart';
   }
   return state;
 }

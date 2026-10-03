@@ -101,6 +101,8 @@ PROBE_ID="probe-installed-plugins-uninstalled-dhx-natural-heal"
 # ----------------------------------------------------------------------------
 # shellcheck source=lib/resolve-cc-binary.sh
 source "$(dirname "$0")/lib/resolve-cc-binary.sh"
+# shellcheck source=lib/cp-deref-tolerate-dangling.sh
+source "$(dirname "$0")/lib/cp-deref-tolerate-dangling.sh"
 # shellcheck source=lib/cc-cell-stderr.sh
 source "$(dirname "$0")/lib/cc-cell-stderr.sh"
 
@@ -228,7 +230,9 @@ fi
 # D-25 (WR-04): cp_rc=$? captures rc directly; errexit never enabled.
 # ----------------------------------------------------------------------------
 if [[ "$SKIP_CELLS" == "false" ]]; then
-  cp -rL "$LIVE_CFG/plugins/." "$SANDBOX/plugins/"
+  # A dangling symlink in the live lane is skipped with a NOTE, never a setup failure
+  # (lib/cp-deref-tolerate-dangling.sh); any other copy error still fails here.
+  cp_deref_tolerate_dangling "$LIVE_CFG/plugins/." "$SANDBOX/plugins/"
   cp_rc=$?
   if [[ "$cp_rc" -ne 0 ]]; then
     echo "FATAL: cp -rL failed (rc=$cp_rc) — cannot construct sandbox"

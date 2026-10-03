@@ -258,6 +258,9 @@ check('D19 changed after this process started → restart', pol({ 'managed-setti
 check('D20 changed before this process started → on', pol({ 'managed-settings.json': ON }, { procStartMs: Date.now() + 3600e3 }) === 'on');
 check('D21 no process-start anchor → on (the hint never guesses)', pol({ 'managed-settings.json': ON }, { procStartMs: null }) === 'on');
 check('D22 restart hint respects the clock-skew slack', pol({ 'managed-settings.json': ON }, { procStartMs: Date.now() - 1000, skewMs: 300e3 }) === 'on');
+// A drop-in change reaches a running session live (measured 2026-10-03), so it never arms the hint.
+{ const d23 = pol({ 'managed-settings.d/50-x.json': ON }, { procStartMs: Date.now() - 3600e3 });
+  check('D23 only a drop-in changed after this process started → on, not restart', d23 === 'on', d23); }
 
 console.log('E. mod-policy producer field + renderer');
 {
@@ -282,7 +285,7 @@ const TOKENS = {
   '?:remote': '⚠ mod-policy:? — remote managed settings outrank /etc',
   '?:windows': '⚠ mod-policy:? — Windows managed settings outrank /etc',
   '?:read': '⚠ mod-policy:? — /etc/claude-code unreadable',
-  restart: '⚠ mod-policy:restart — restored after this session started',
+  restart: '⚠ mod-policy:restart — policy changed after this session started',
   '?:lib': '⚠ mod-policy:?',
 };
 check('E4 on → no token', mpt('on') === '');
@@ -331,7 +334,7 @@ function renderWith(files, health = {}, envExtra = {}) {
   const restart = renderWith({ 'managed-settings.json': ON }, {}, { DHX_MOD_POLICY_PROC_START_MS: hourAgo });
   const seamOff = renderWith({ 'managed-settings.json': ON }, {}, { DHX_MOD_POLICY_PROC_START_MS: 'none' });
   check('E13 end to end: policy file changed after the process started → restart hint',
-    restart.includes('mod-policy:restart — restored after this session started'), restart.slice(0, 300));
+    restart.includes('mod-policy:restart — policy changed after this session started'), restart.slice(0, 300));
   check('E14 end to end: DHX_MOD_POLICY_PROC_START_MS=none disables only the hint → silent',
     seamOff.length > 0 && !seamOff.includes('mod-policy'), seamOff.slice(0, 300));
 }
