@@ -191,11 +191,19 @@ _iso_epoch() { date -d "$1" +%s 2>/dev/null; }
 # deadline). Last in file order, as the brief specifies ("reading the file tail backwards until one
 # is found") — NOT the max: CC writes a few rows seconds out of order (3 of 60 real transcripts,
 # 2-4 s, 2026-10-02), and the close review refuted a max reader on exactly that (probe J7).
-# Lines are read raw (`-R` + `fromjson?`), so one malformed line — a crash-truncated row with later
+# NUL runs are squeezed to a newline before the parse (`tr -s '\0' '\n'`): a crash-time torn write
+# leaves <half-event><NUL run><intact event> on ONE physical line, which fails `fromjson?` whole, so
+# without the squeeze the intact event is lost and an EARLIER stamp is returned (probe J9). Never
+# delete the NULs instead — that glues the half-event onto the intact one. Lines are then read raw
+# (`-R` + `fromjson?`), so one malformed line — a torn half-event, a crash-truncated row with later
 # rows after it, or a live session's last line caught mid-write — is skipped instead of ending the
-# parse (probe J2, J2c). Returns 0 with the epoch; 2 when a read did not finish — its deadline
-# (`timeout` rc 124) or any other reader failure; the caller marks the run incomplete (probe J8);
-# 1 when the file holds no timestamped row.
+# parse (probe J2, J2c). The 64 span counts PHYSICAL lines (tail splits on newlines only), so a
+# squeezed line can carry several events into it; that costs nothing: either span is a file suffix
+# starting at a line boundary, and squeezing a suffix yields exactly the whole file's events from
+# that point. Twin: skills scripts/dhx-history/lib/last-stamp.sh `_last_stamp`. Returns 0 with the
+# epoch; 2 when a read did not finish — its deadline (`timeout` rc 124) or any other reader, squeeze
+# or parse-stage failure; the caller marks the run incomplete (probe J8); 1 when the file holds no
+# timestamped row.
 _last_event() {
   local r ts rc span b
   local -a rd
@@ -203,14 +211,15 @@ _last_event() {
     b=$(( $(_remaining_ms) - 400 )); [ "$b" -gt "$2" ] && b=$2
     [ "$b" -lt 100 ] && return 2
     if [ "$span" = all ]; then rd=(cat --); else rd=(tail -n "$span" --); fi
-    r=$(timeout "$(_ms_to_s "$b")" "${rd[@]}" "$1" 2>/dev/null \
+    r=$(timeout "$(_ms_to_s "$b")" "${rd[@]}" "$1" 2>/dev/null | tr -s '\0' '\n' \
           | jq -Rr 'fromjson? | .timestamp? // empty | strings' 2>/dev/null | tail -n 1
-        printf '\037%s' "${PIPESTATUS[0]}")
+        printf '\037%s %s %s' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}" "${PIPESTATUS[2]}")
     rc=${r##*$'\037'}; ts=${r%$'\037'*}; ts=${ts%$'\n'}
-    # The reader's status FIRST: a read cut short (deadline, rc 124, or any reader failure) saw only
-    # a prefix of the span, so the last timestamp it did see is an EARLIER event, not the last one
-    # (close review round 2: a timed-out whole-file read returned the opener's stamp as success).
-    [ "$rc" = 0 ] || return 2
+    # The reader's status FIRST (PIPESTATUS[0], the `timeout` stage; [1] is the squeeze, [2] jq): a
+    # read cut short (deadline, rc 124, or any reader failure) saw only a prefix of the span, so the
+    # last timestamp it did see is an EARLIER event, not the last one (close review round 2: a
+    # timed-out whole-file read returned the opener's stamp as success).
+    [ "$rc" = "0 0 0" ] || return 2
     if [ -n "$ts" ]; then _iso_epoch "$ts" && return 0; return 1; fi
   done
   return 1

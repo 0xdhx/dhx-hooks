@@ -57,6 +57,13 @@
 #                      one out of the 12-transcript cap; J7 out-of-order rows → the last timestamped
 #                      row in FILE order wins, not the max; J8/J8b a read cut short by its deadline
 #                      marks the run incomplete instead of reporting the prefix's stamp.
+#                      (2026-10-03) J9 a torn write — <half-event><NUL run><intact event> on one
+#                      physical line — still yields the intact event (NUL runs squeezed before the
+#                      parse); J9r the fixture control (the raw-line parse loses that row); J9b the
+#                      same tear past the 120-min window still fires; J9c a squeeze stage exiting
+#                      non-zero marks the run incomplete. RED against the 419066df hook: J9 J9b J9c.
+#                      Mutants: NULs deleted (`tr -d`) → J9 J9b J9c; status check back to
+#                      PIPESTATUS[0] only → J9c.
 #                      RED against the 9f2ed629 hook (mtime reader), 16 cells: D1 I2m I3b J1 J1+
 #                      J2 J2c J2b J3 J3b J5 J6 J7 J8+ J8 J8b; J4 green on both.
 #                      Mutants 2026-10-02: window check deleted → J1 J2b J6; strict `jq -r` → J2c;
@@ -460,6 +467,38 @@ reset_fixtures; mk_slow "$TXD/slow-$O.jsonl"
 FIRE_ENV="PATH=$SHIM:$PATH" fire "run $KEY"; FIRE_ENV=""
 case "$RC:$OUT:$(mark)" in "0::incomplete $NOW"*) ok "J8b interactive: the same cut-off read → silent + INCOMPLETE marker" ;;
   *) bad "J8b truncated read → incomplete" "rc=$RC marker='$(mark)' out=${OUT:0:100}" ;; esac
+# J9 — a crash-time torn write leaves <half-event><NUL run><intact event> on ONE physical line. Raw,
+# that line fails `fromjson?` whole and the intact event is lost, so an EARLIER stamp comes back;
+# the reader squeezes NUL runs to a newline first (twin of skills 0899f9201). Fixture: a stale row
+# (90m), then half-event + 512 NULs + an intact row at 2m — the brief's repro shape.
+mk_torn(){ add_row "$1" "$2"; { printf '%s' '{"type":"assistant","timestamp":"2026-10-0'; head -c 512 /dev/zero
+  jq -nc --arg ts "$(iso "$3")" '{type:"assistant",timestamp:$ts,message:{role:"assistant",content:[{type:"text",text:"intact"}]}}'; } >> "$1"; }
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; mk_torn "$TXD/$O.jsonl" "$((NOW-5400))" "$((NOW-120))"
+fire "run $KEY"; fires "J9 an intact row after a NUL run on the torn line → it is the last event (2m), not the stale row before it (90m)" "session 22222222" "active 2m ago"
+# J9r — the fixture still tears: the retired raw-line parse on the same file returns the stale
+# stamp. If the fixture stops reproducing the tear, J9 above proves nothing — this cell reds.
+_raw=$(jq -Rr 'fromjson? | .timestamp? // empty | strings' "$TXD/$O.jsonl" 2>/dev/null | tail -n 1)
+[ "$_raw" = "$(iso "$((NOW-5400))")" ] && ok "J9r [fixture control] the raw-line parse of the J9 file loses the intact row (returns the stale 90m stamp)" \
+  || bad "J9r fixture still tears" "raw parse returned '$_raw'"
+# J9b — the window consequence: stale row 2h01m old, intact row after the NUL run 3 min old. A raw
+# reader reads the session as idle past the 120-min window and stays silent on a live duplicate.
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-7300))" "run $KEY"; mk_torn "$TXD/$O.jsonl" "$((NOW-7290))" "$((NOW-180))"
+fire "run $KEY"; fires "J9b the same tear with the stale row past the 120-min window → still live, fires (active 3m)" "session 22222222" "active 3m ago"
+# J9c — the squeeze stage's status is checked too: a `tr` that prints the right bytes and then fails
+# is a read that did not finish → silent + INCOMPLETE marker, never the stamp it passed through.
+# PATH shim: only the hook's piped squeeze fails (stdin a pipe); the skills signal extractor's own
+# `tr -s '\0' '\n' < file` (stdin a regular file) and any other `tr` run the real one.
+TRSHIM="$TMP/badtr"; mkdir -p "$TRSHIM"; REALTR=$(command -v tr)
+cat > "$TRSHIM/tr" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = "-s" ] && [ "\${2:-}" = '\0' ] && [ -p /dev/stdin ]; then "$REALTR" "\$@"; exit 1; fi
+exec "$REALTR" "\$@"
+SH
+chmod +x "$TRSHIM/tr"
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; mk_torn "$TXD/$O.jsonl" "$((NOW-5400))" "$((NOW-120))"
+FIRE_ENV="PATH=$TRSHIM:$PATH" fire "run $KEY"; FIRE_ENV=""
+case "$RC:$OUT:$(mark)" in "0::incomplete $NOW"*) ok "J9c a squeeze stage that exits non-zero → silent + INCOMPLETE marker, not the stamp it passed through" ;;
+  *) bad "J9c squeeze failure → incomplete" "rc=$RC marker='$(mark)' out=${OUT:0:100}" ;; esac
 # J4 — surface, never gate (ruling 2026-09-19): every fire above exited 0, and the hook emits no
 # decision/block field on its one object.
 reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-60))"
