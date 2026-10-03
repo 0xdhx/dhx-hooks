@@ -136,6 +136,7 @@ SID=${SESSION_ID//[^A-Za-z0-9_-]/}
 CACHE_DIR="${DHX_COLD_RETURN_CACHE_DIR:-$HOME/.cache/dhx}"
 MARKER="$CACHE_DIR/cold-return-marker-$SID.json"
 STATE="$CACHE_DIR/cold-return-state-$SID.json"
+STAGE="$CACHE_DIR/cold-return-stage-$SID.txt"
 NOW="${DHX_COLD_RETURN_NOW:-$(printf '%(%s)T' -1)}"
 
 # Synthetic input (Step 4.5 has the why). Classified HERE, before the marker
@@ -157,16 +158,26 @@ esac
 # Human input only (see SYNTHETIC above).
 if [ "$SYNTHETIC" -eq 0 ] && [ -f "$MARKER" ]; then
   M_EXP=$(jq -r '.expires_at_epoch // 0' "$MARKER" 2>/dev/null) || M_EXP=0
-  M_STAGE=$(jq -r '.stage_path // ""' "$MARKER" 2>/dev/null) || M_STAGE=""
   case "$M_EXP" in ''|*[!0-9]*) M_EXP=0 ;; esac
-  # rename-then-remove: whoever wins the rename owns the consume. A given
-  # session submits prompts serially, so this only guards against a stray
-  # concurrent reader, never a real race.
-  CLAIM="$MARKER.consumed.$$"
-  if mv -f "$MARKER" "$CLAIM" 2>/dev/null; then
-    rm -f "$CLAIM" 2>/dev/null
-    [ -n "$M_STAGE" ] && rm -f "$M_STAGE" 2>/dev/null
+  # Consume = the marker and the staged copy are GONE afterwards, whatever else
+  # sits in the cache dir. rename-then-remove (whoever wins the rename owns the
+  # consume; a session submits serially, so this only guards a stray concurrent
+  # reader), but into a FRESH directory: `mktemp -d` creates it O_EXCL, so nothing
+  # can be pre-planted inside it. The old destination, "$MARKER.consumed.$$", was
+  # guessable — a directory planted there made the rename fail, the cleanup was
+  # skipped, and the unexpired marker granted a SECOND pass (close review round 2,
+  # 2026-10-03). If the claim cannot be made at all, remove the marker directly.
+  CLAIM_DIR=$(mktemp -d "$CACHE_DIR/.cold-return-claim-$SID.XXXXXX" 2>/dev/null) || CLAIM_DIR=""
+  if [ -n "$CLAIM_DIR" ] && mv -fT "$MARKER" "$CLAIM_DIR/marker" 2>/dev/null; then
+    rm -f "$CLAIM_DIR/marker" 2>/dev/null
+  else
+    rm -f "$MARKER" 2>/dev/null
   fi
+  [ -n "$CLAIM_DIR" ] && rmdir "$CLAIM_DIR" 2>/dev/null
+  # The stage path is DERIVED here, never read from the marker's stage_path
+  # field (kept for provenance only): an `rm -f` of a path taken from file
+  # content deletes whatever that content names.
+  rm -f "$STAGE" 2>/dev/null
   if [ "$M_EXP" -gt "$NOW" ] 2>/dev/null; then
     exit 0   # operator acknowledged the advisory — pass untouched
   fi
@@ -321,8 +332,6 @@ case "$TTL_SRC" in
 esac
 HEAD_TXT=$(printf '⚠ Cold cache — the next send pays a full prefix rewrite.\n\nAnchor %s old · %s\nContext ~%sk → ≈%sk equivalents to rewarm (~%sk if it were warm)\n\n/clear if this arc is done · /compact if it is not (cold, keeps context)' \
   "$AGE_TXT" "$TTL_NOTE" "$CTX_K" "$COLD_K" "$WARM_K")
-
-STAGE="$CACHE_DIR/cold-return-stage-$SID.txt"
 
 # The block JSON, serialized before anything is written: jq failing here means
 # no block can be emitted, so fail open with nothing staged, armed or recorded.

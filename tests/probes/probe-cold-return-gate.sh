@@ -480,5 +480,47 @@ check '[30] ...and the immediate resend passes' "$(verdict "$?" "$TMPROOT/stated
 check '[30] ...nothing moved into the squatting state directory' \
   "$(find "$TMPROOT/statedir/cache/cold-return-state-statedir.json" -mindepth 1 | wc -l)" 0
 
+
+# --- [31] the resend CONSUMES: marker and stage are gone afterwards, whatever the cache holds --
+# Close review round 2 (2026-10-03): the consume renamed to the guessable "$MARKER.consumed.$$";
+# a directory planted there (PID predicted via exec) made the rename fail, cleanup was skipped
+# and the unexpired marker granted a second pass. The claim now goes into a fresh mktemp -d dir,
+# falling back to a direct rm; the stage path is derived, never read from the marker.
+consume_case() {   # <name> <how>: block once, then resend under <how>; sets CDIR, CV
+  local name=$1 how=$2 T="$TMPROOT/$1.jsonl"
+  assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
+  run_case "$name" "$T"
+  CDIR="$TMPROOT/$name"
+  local mk="$CDIR/cache/cold-return-marker-$name.json"
+  case "$how" in
+    pidplant)   # the round-2 witness, verbatim: plant the old claim path for the PID the hook will have
+      ( export DHX_COLD_RETURN_CACHE_DIR="$CDIR/cache" DHX_COLD_RETURN_NOW="$NOW"
+        bash -c 'mkdir -p "$1.consumed.$$/$(basename "$1")"; exec bash "$2" < "$3"' _ "$mk" "$HOOK" "$CDIR/in.json" \
+          > "$CDIR/out2" 2>/dev/null ) ;;
+    noclaim)    # mktemp -d refused -> the direct-rm fallback
+      mkdir -p "$CDIR/shim"
+      printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = -d ] && exit 1; done\nexec %q "$@"\n' "$(command -v mktemp)" > "$CDIR/shim/mktemp"
+      chmod +x "$CDIR/shim/mktemp"
+      ( export DHX_COLD_RETURN_CACHE_DIR="$CDIR/cache" DHX_COLD_RETURN_NOW="$NOW" PATH="$CDIR/shim:$PATH"
+        bash "$HOOK" < "$CDIR/in.json" > "$CDIR/out2" 2>/dev/null ) ;;
+    victim)     # the marker's stage_path names an unrelated file
+      : > "$CDIR/victim"; printf 'keep me' > "$CDIR/victim"
+      jq --arg v "$CDIR/victim" '.stage_path = $v' "$mk" > "$mk.tmp" && mv "$mk.tmp" "$mk"
+      ( export DHX_COLD_RETURN_CACHE_DIR="$CDIR/cache" DHX_COLD_RETURN_NOW="$NOW"
+        bash "$HOOK" < "$CDIR/in.json" > "$CDIR/out2" 2>/dev/null ) ;;
+  esac
+  CV=$(verdict "$?" "$CDIR/out2")
+  check "[31] $how: first prompt -> BLOCK" "$V" block
+  check "[31] $how: resend -> allow" "$CV" allow
+  check "[31] $how: marker consumed" "$([ -e "$mk" ] && echo present || echo gone)" gone
+  check "[31] $how: stage removed" \
+    "$([ -e "$CDIR/cache/cold-return-stage-$name.txt" ] && echo present || echo gone)" gone
+  check "[31] $how: no claim dir left behind" "$(find "$CDIR/cache" -maxdepth 1 -name '.cold-return-claim-*' | wc -l)" 0
+}
+consume_case cpid pidplant
+consume_case cnoclaim noclaim
+consume_case cvictim victim
+check '[31] victim: the file the marker named is untouched' "$(cat "$TMPROOT/cvictim/victim" 2>/dev/null)" 'keep me'
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
