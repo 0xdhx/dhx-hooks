@@ -55,12 +55,16 @@
 #                      still never blocks; J5 more than 64 trailing untimestamped rows fall through
 #                      to the whole-file read; J6 idle metadata-touched files cannot crowd a live
 #                      one out of the 12-transcript cap; J7 out-of-order rows → the last timestamped
-#                      row in FILE order wins, not the max. RED against the 9f2ed629 hook (mtime
-#                      reader), 13 cells: D1 I2m I3b J1 J1+ J2 J2c J2b J3 J3b J5 J6 J7; J4 green on
-#                      both. Mutants 2026-10-02: window check deleted → J1 J2b J6; strict `jq -r` →
-#                      J2c; whole-file fallback deleted → J5; primary-job re-read deleted → I3b J3
-#                      J3b; prefilter back to `head -12` → J6; a max (`sort`) reader → J7. Survivor: whole-file-only (no
-#                      64-line tail pass) — equivalent output, cost only.
+#                      row in FILE order wins, not the max; J8/J8b a read cut short by its deadline
+#                      marks the run incomplete instead of reporting the prefix's stamp.
+#                      RED against the 9f2ed629 hook (mtime reader), 16 cells: D1 I2m I3b J1 J1+
+#                      J2 J2c J2b J3 J3b J5 J6 J7 J8+ J8 J8b; J4 green on both.
+#                      Mutants 2026-10-02: window check deleted → J1 J2b J6; strict `jq -r` → J2c;
+#                      whole-file fallback deleted → J5 J8+ J8 J8b; primary-job re-read deleted →
+#                      I3b J3 J3b J8+ J8; prefilter back to `head -12` → J6; a max (`sort`) reader
+#                      → J7; reader status check deleted → J8 J8b (the 94671604 hook, which checked
+#                      it only after accepting a stamp, reds the same two). Survivor:
+#                      whole-file-only (no 64-line tail pass) — equivalent output, cost only.
 #                      Backs docs/decisions.md 2026-10-02 duplicate-launch last-event row.
 #
 # NEGATIVE CONTROLS RUN 2026-09-19 (mutant copies of the hook via DHX_PROBE_HOOK; section A reads
@@ -432,6 +436,29 @@ fire "run $KEY"; fires "J6 13 idle transcripts touched by metadata appends after
 # not the max. Fixture from the 2026-10-02 close review: a row at NOW-120 then one at NOW-300.
 reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-120))"; add_row "$TXD/$O.jsonl" "$((NOW-300))"; add_meta "$TXD/$O.jsonl"
 fire "run $KEY"; fires "J7 out-of-order final rows → the last timestamped row in FILE order is the last event (5m), not the max (2m)" "session 22222222" "active 5m ago"
+# J8 — a read cut short by its deadline saw only a PREFIX of the file, so the last timestamp it saw
+# is an earlier event; it must mark the run incomplete, never report that stamp (close review round 2:
+# a timed-out whole-file read on a 537 MB transcript returned the opener's stamp as success). A PATH
+# shim stands in for the slow disk: `cat -- <slow-*.jsonl>` prints the first 4 rows, then stalls;
+# every other `cat` is the real one. The last 64 lines carry no timestamp, so the whole-file pass runs.
+SHIM="$TMP/slowcat"; mkdir -p "$SHIM"; REALCAT=$(command -v cat)
+cat > "$SHIM/cat" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = "--" ] && [[ "\${2:-}" == */slow-*.jsonl ]]; then "$REALCAT" -- "\$2" | head -n 4; sleep 10; exit 0; fi
+exec "$REALCAT" "\$@"
+SH
+chmod +x "$SHIM/cat"
+mk_slow(){ mk_tx "$1" "$((NOW-5460))" "run $KEY"; add_row "$1" "$((NOW-120))"; for _i in $(seq 1 15); do add_meta "$1"; done; }
+reset_fixtures; mkdir -p "$TMP/jobtx"; rm -f "$TMP/jobtx/"*; mk_slow "$TMP/jobtx/slow-j1.jsonl"
+mk_job a j1 "$((NOW-5460))" "run $KEY" "" working "$TMP/jobtx/slow-j1.jsonl"
+fire "run $KEY"; fires "J8+ [pre-state: control] the slow-read fixture WITHOUT the shim → fires with the real last event" "job a/j1" "active 2m ago"
+rm -rf "$CACHE"/*; FIRE_ENV="PATH=$SHIM:$PATH" fire "run $KEY"; FIRE_ENV=""
+case "$RC:$OUT:$(mark)" in "0::incomplete $NOW"*) ok "J8 primary job: a whole-file read cut off at its deadline → silent + INCOMPLETE marker, not the prefix's stamp" ;;
+  *) bad "J8 truncated read → incomplete" "rc=$RC marker='$(mark)' out=${OUT:0:100}" ;; esac
+reset_fixtures; mk_slow "$TXD/slow-$O.jsonl"
+FIRE_ENV="PATH=$SHIM:$PATH" fire "run $KEY"; FIRE_ENV=""
+case "$RC:$OUT:$(mark)" in "0::incomplete $NOW"*) ok "J8b interactive: the same cut-off read → silent + INCOMPLETE marker" ;;
+  *) bad "J8b truncated read → incomplete" "rc=$RC marker='$(mark)' out=${OUT:0:100}" ;; esac
 # J4 — surface, never gate (ruling 2026-09-19): every fire above exited 0, and the hook emits no
 # decision/block field on its one object.
 reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-60))"

@@ -192,8 +192,9 @@ _iso_epoch() { date -d "$1" +%s 2>/dev/null; }
 # 2-4 s, 2026-10-02), and the close review refuted a max reader on exactly that (probe J7).
 # Lines are read raw (`-R` + `fromjson?`), so one malformed line — a crash-truncated row with later
 # rows after it, or a live session's last line caught mid-write — is skipped instead of ending the
-# parse (probe J2, J2c). Returns 0 with the epoch; 2 when a read hit its deadline (the reader's `timeout` rc 124 —
-# the caller marks the run incomplete); 1 when the file holds no timestamped row.
+# parse (probe J2, J2c). Returns 0 with the epoch; 2 when a read did not finish — its deadline
+# (`timeout` rc 124) or any other reader failure; the caller marks the run incomplete (probe J8);
+# 1 when the file holds no timestamped row.
 _last_event() {
   local r ts rc span b
   local -a rd
@@ -205,8 +206,11 @@ _last_event() {
           | jq -Rr 'fromjson? | .timestamp? // empty | strings' 2>/dev/null | tail -n 1
         printf '\037%s' "${PIPESTATUS[0]}")
     rc=${r##*$'\037'}; ts=${r%$'\037'*}; ts=${ts%$'\n'}
+    # The reader's status FIRST: a read cut short (deadline, rc 124, or any reader failure) saw only
+    # a prefix of the span, so the last timestamp it did see is an EARLIER event, not the last one
+    # (close review round 2: a timed-out whole-file read returned the opener's stamp as success).
+    [ "$rc" = 0 ] || return 2
     if [ -n "$ts" ]; then _iso_epoch "$ts" && return 0; return 1; fi
-    [ "$rc" = 124 ] && return 2
   done
   return 1
 }
