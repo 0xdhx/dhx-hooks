@@ -8,8 +8,8 @@
 # Invariant: the first `git commit` of any deletion-carrying candidate is REFUSED with the
 # raw -U0 patch on stderr plus a column-0 `DHX-DELETION-AUDIT-FIRST-SIGHT parent=<sha>`
 # sentinel; the byte-identical rerun proceeds with no input; a changed candidate is
-# surfaced again; a truncated patch withholds the sentinel (so no scripted retry) but not
-# the token (so an interactive rerun still proceeds); addition-only candidates never fire.
+# surfaced again; a truncated patch withholds the sentinel (so no scripted retry) AND the
+# token (so no rerun passes until one prints the whole set); addition-only candidates never fire.
 # Every arm is MUTATION-CONTROLLED where a false green is possible: case 10 breaks the
 # deletion oracle, case 13g breaks the sentinel emission, and both must make the probe RED.
 #
@@ -401,7 +401,10 @@ else
   bad "case 13g: mutation control could not locate the sentinel emission exactly once — the control is DEAD"
 fi
 
-# (h) TRUNCATION SUPPRESSES THE SENTINEL but NOT the token.
+# (h) TRUNCATION SUPPRESSES THE SENTINEL **and the token** (2026-10-03). skills 0286ebf8a landed an
+# EMPTIED 7,986-line file because the caller reran an identical truncated candidate 4 s after "must
+# NOT retry unattended" and the token passed it. A truncated candidate stays refused until a rerun
+# with the cap RAISED prints it whole; the rerun after that passes. Do not "restore" the token.
 RECDIR13H="$FIXTURE/.record.case13h"
 seq 1 60 | sed 's/^/tline /' > "$FIXTURE/trunc13.txt"
 git -C "$FIXTURE" add trunc13.txt
@@ -415,8 +418,42 @@ N13H=$(sent_count "$ERR")
 if [ "$N13H" = "0" ]; then ok "case 13h: a TRUNCATED patch emits NO sentinel, so no scripted caller may retry it unattended"
 else bad "case 13h: sentinel emitted alongside a truncated patch ($N13H) — a scripted retry would land a commit whose deletion set nobody saw"; fi
 check_has "$ERR" "NO first-sight sentinel emitted" "case 13h: the suppression says WHY"
+check_has "$ERR" "DHX_DELETION_AUDIT_CAP=" "case 13h: the refusal names the cap that prints the whole set"
 DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13H" DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
-check 0 "$COMMIT_RC" "case 13h: the INTERACTIVE unchanged rerun still proceeds (suppression withholds the sentinel, not the token)"
+check 1 "$COMMIT_RC" "case 13h: the identical rerun of a TRUNCATED candidate is refused again (no token was recorded)"
+DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13H" DHX_DELETION_AUDIT_CAP=100000 commit_run 'c13h trunc' trunc13.txt
+check 1 "$COMMIT_RC" "case 13h: the rerun with the cap raised is a complete first sight — refused once"
+check_lacks "$ERR" "NOT a clean read" "case 13h: the raised-cap surface is complete (no truncation warning)"
+N13HF=$(sent_count "$ERR")
+if [ "$N13HF" = "1" ]; then ok "case 13h: the complete surface emits the sentinel"
+else bad "case 13h: the complete raised-cap surface emitted $N13HF sentinel(s), want 1"; fi
+DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13H" DHX_DELETION_AUDIT_CAP=3 commit_run 'c13h trunc' trunc13.txt
+check 0 "$COMMIT_RC" "case 13h: after one COMPLETE surface the unchanged rerun proceeds"
+# 13h at the DEFAULT cap — the incident's own path (0286ebf8a ran with the cap unset, 1500), and the
+# rerun at EXACTLY the cap the refusal prints. Both were green to a mutant that withheld the token
+# only for an explicitly set cap, and to an off-by-one boundary that keeps the printed cap truncated.
+RECDIR13D="$FIXTURE/.record.case13hd"
+seq 1 1700 | sed 's/^/dline /' > "$FIXTURE/trunc13d.txt"
+git -C "$FIXTURE" add trunc13d.txt
+commit_run 'c13hd seed'; commit_run 'c13hd seed'
+printf 'dline 1\n' > "$FIXTURE/trunc13d.txt"      # 1699 deletions -> patch > 1500 lines
+git -C "$FIXTURE" add trunc13d.txt
+( unset DHX_DELETION_AUDIT_CAP; DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13D" commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
+check 1 "$(cat "$FIXTURE/.rc13d")" "case 13h-default: a truncated candidate at the DEFAULT cap is refused"
+check_has "$ERR" "NOT a clean read" "case 13h-default: ...and was truncated at the default cap"
+PRINTED13D=$(grep -m1 -o 'DHX_DELETION_AUDIT_CAP=[0-9][0-9]*' "$ERR" | cut -d= -f2)
+( unset DHX_DELETION_AUDIT_CAP; DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13D" commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
+check 1 "$(cat "$FIXTURE/.rc13d")" "case 13h-default: the identical rerun at the DEFAULT cap is refused again (no token)"
+if [ -n "$PRINTED13D" ]; then
+  DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13D" DHX_DELETION_AUDIT_CAP="$PRINTED13D" commit_run 'c13hd trunc' trunc13d.txt
+  check 1 "$COMMIT_RC" "case 13h-printed: the rerun at EXACTLY the printed cap ($PRINTED13D) is a complete first sight — refused once"
+  check_lacks "$ERR" "NOT a clean read" "case 13h-printed: the printed cap prints the WHOLE set (no truncation)"
+else
+  bad "case 13h-printed: the refusal printed no DHX_DELETION_AUDIT_CAP=<n> to rerun with"
+fi
+( unset DHX_DELETION_AUDIT_CAP; DHX_DELETION_AUDIT_RECORD_DIR="$RECDIR13D" commit_run 'c13hd trunc' trunc13d.txt; echo "$COMMIT_RC" > "$FIXTURE/.rc13d" )
+check 0 "$(cat "$FIXTURE/.rc13d")" "case 13h-default: after the complete surface the default-cap rerun proceeds"
+
 
 # --- Case 14: binary pathnames in EVERY byte class git quotes or the shell mangles ----------
 # Round 1 of the port's close review refuted AC-3 with a modified `café.bin` (git QUOTES non-ASCII

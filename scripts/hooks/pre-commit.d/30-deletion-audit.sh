@@ -201,7 +201,13 @@
 #   IS the deletion set; a truncated patch is not. Measured 2026-09-12 before the guard:
 #   at CAP=3 on a 59-deletion candidate the retry fired, the commit LANDED, and ZERO deletion
 #   lines reached the caller. The audit was automated past on exactly the big sweeps it exists
-#   for. The token is still written, so an INTERACTIVE rerun proceeds as before.
+#   for. And NO TOKEN is written either (2026-10-03): a truncated candidate is refused on
+#   EVERY rerun until one rerun prints the whole set — `DHX_DELETION_AUDIT_CAP=<patch lines>`
+#   — which records the token like any complete first sight, so the rerun after it passes.
+#   Writing the token on a truncated emission let skills 0286ebf8a land an EMPTIED 7,986-line
+#   file: the leaf said "must NOT retry unattended", the caller reran the identical script
+#   4 s later, and the token passed it. Ruling: DEC-2026-10-03-landing-blob-contract-and-
+#   truncated-audit-withholds-token.
 #
 #   NOT the last line of the COMMIT's stderr, and a consumer must not assume it is. The
 #   run-parts dispatcher (scripts/hooks/pre-commit) appends its own
@@ -530,6 +536,7 @@ if [ -f "$TOKEN" ]; then
 fi
 
 PATCH_CAP="${DHX_DELETION_AUDIT_CAP:-1500}"
+PATCH_TRUNCATED=0   # never inherited from the environment: only the emission below sets it
 
 {
   echo
@@ -564,8 +571,14 @@ PATCH_CAP="${DHX_DELETION_AUDIT_CAP:-1500}"
 
   echo
   echo "Name every '-' line above by class before proceeding. A deletion is a defect"
-  echo "until named. This is a SURFACE, not a question: rerun the identical commit and"
-  echo "it proceeds with no input. Change the candidate and it is surfaced again."
+  if [ "${PATCH_TRUNCATED:-0}" -eq 0 ]; then
+    echo "until named. This is a SURFACE, not a question: rerun the identical commit and"
+    echo "it proceeds with no input. Change the candidate and it is surfaced again."
+  else
+    echo "until named. This candidate was NOT fully surfaced, so no rerun at this cap passes"
+    echo "it. Rerun with DHX_DELETION_AUDIT_CAP=${PATCH_LINES} to print the whole set; the rerun"
+    echo "after THAT complete surface proceeds."
+  fi
 
   # THE SENTINEL — the machine-readable half, emitted AFTER the patch so its presence
   # implies the whole surface above it was written. See THE FIRST-SIGHT SENTINEL in the
@@ -581,23 +594,31 @@ PATCH_CAP="${DHX_DELETION_AUDIT_CAP:-1500}"
   # and ZERO deletion lines reached the caller — only the `NOT a clean read` warning. The
   # audit had been fully automated past on exactly the sweeps it exists for. So: no complete
   # surface, no sentinel, no retry. The caller reports a failed commit, the warning above
-  # says why, and a human reads the rest. Interactive callers are unaffected — the token is
-  # still written below, so THEIR unchanged rerun proceeds as it always did.
+  # says why, and a human reads the rest. Interactive callers get the same refusal: the
+  # token is withheld below too (2026-10-03), so only a COMPLETE surface opens the rerun.
   if [ "${PATCH_TRUNCATED:-0}" -eq 0 ]; then
     echo
     printf 'DHX-DELETION-AUDIT-FIRST-SIGHT parent=%s\n' "$HEAD_SHA"
   else
     echo
     echo "  !! NO first-sight sentinel emitted: the patch above is TRUNCATED, so a scripted"
-    echo "  !! caller must NOT retry this candidate unattended. Read the full deletion set"
-    echo "  !! with the command above, then rerun the identical commit by hand."
+    echo "  !! caller must NOT retry this candidate unattended — and no pass token was"
+    echo "  !! recorded, so an identical rerun is refused again. Print the whole set with"
+    echo "  !!   DHX_DELETION_AUDIT_CAP=${PATCH_LINES} <the same commit>"
+    echo "  !! then rerun once more after reading it."
   fi
 } >&2
 
-# Write the token only AFTER the surface has actually been emitted. Writing it first
-# would mean a crashed or truncated emission still green-lights the rerun — a commit
-# that never saw its own deletion set, recorded as though it had.
-: > "$TOKEN" 2>/dev/null || true
+# Write the token only AFTER the surface has actually been emitted, and only when that
+# surface was COMPLETE. Writing it first, or after a truncated emission, means a crashed
+# or truncated emission still green-lights the rerun — a commit that never saw its own
+# deletion set, recorded as though it had. Until 2026-10-03 the truncated case did exactly
+# that, and an identical rerun 4 s later landed skills 0286ebf8a with a 7,986-line file
+# emptied. A truncated candidate stays refused until a rerun with the cap raised prints it
+# whole (DEC-2026-10-03-landing-blob-contract-and-truncated-audit-withholds-token).
+if [ "${PATCH_TRUNCATED:-0}" -eq 0 ]; then
+  : > "$TOKEN" 2>/dev/null || true
+fi
 _dhx_record surfaced
 
 exit 1
