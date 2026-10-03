@@ -20,7 +20,8 @@
 #   D. interactive   — dup fires naming session <uuid8>; a path present ONLY in a hook-injected
 #                      `attachment` row + an isMeta row is silent (the naive-grep refutation);
 #                      vet command opener, self transcript, outside the mtime window all silent;
-#                      a transcript that is also a bg job's is counted once, as the job
+#                      a transcript that is also a bg job's is counted once, as the job; last
+#                      activity is the newest TIMESTAMPED row, not "now"
 #   E. channels      — systemMessage + additionalContext on one object; the model line carries
 #                      absolute America/Chicago stamps and no relative age; trailer clause present
 #                      on the OPERATOR line with a fixture commit carrying the session's
@@ -41,6 +42,25 @@
 #                      read from `NOW - helper_age`); moving the other session's last activity
 #                      changes it (negative control); the date repeats only across a local day.
 #                      RED against the 54c74bbb hook. Backs docs/decisions.md 2026-09-26 row.
+#                      (2026-10-02) I2-/I3b move the last TIMESTAMPED row, not the mtime; I2m: an
+#                      untimestamped metadata append + fresh mtime leaves the bytes identical.
+#   J. last event    — (2026-10-02) liveness and last activity come from the newest row carrying a
+#                      .timestamp, read from the file's end — never the mtime, which CC's
+#                      untimestamped ai-title / agent-name / cost-state / last-prompt / bridge-session
+#                      appends move hours after the last turn. J1 is the live 2026-10-02 false
+#                      positive (last event 19 h old, mtime 1 min) → silent; J1+ its control (one
+#                      fresh timestamped row) fires; J2 a mid-write trailing line and J2c a malformed
+#                      mid-file row do not hide the last event; J2b the window applies to that
+#                      event; J3 a primary JOB's last activity ignores the same appends; J4 the line
+#                      still never blocks; J5 more than 64 trailing untimestamped rows fall through
+#                      to the whole-file read; J6 idle metadata-touched files cannot crowd a live
+#                      one out of the 12-transcript cap. RED against the 9f2ed629 hook (mtime
+#                      reader), 12 cells: D1 I2m I3b J1 J1+ J2 J2c J2b J3 J3b J5 J6; J4 green on
+#                      both. Mutants 2026-10-02: window check deleted → J1 J2b; strict `jq -r` →
+#                      J2c; whole-file fallback deleted → J5; primary-job re-read deleted → I3b J3
+#                      J3b; prefilter back to `head -12` → J6. Survivor: whole-file-only (no
+#                      64-line tail pass) — equivalent output, cost only.
+#                      Backs docs/decisions.md 2026-10-02 duplicate-launch last-event row.
 #
 # NEGATIVE CONTROLS RUN 2026-09-19 (mutant copies of the hook via DHX_PROBE_HOOK; section A reads
 # the real file so it stays green under every mutant; each mutant reds exactly the cells named):
@@ -108,6 +128,14 @@ mk_tx_cmd(){
   mk_tx "$1" "$2" "$c"
 }
 reset_fixtures(){ rm -rf "$JOBS" "$TXD" "$CACHE"; mkdir -p "$JOBS" "$TXD" "$CACHE"; }
+# add_row <path> <epoch>  — append one TIMESTAMPED assistant row (a real event)
+add_row(){ jq -nc --arg ts "$(iso "$2")" '{type:"assistant",timestamp:$ts,message:{role:"assistant",content:[{type:"text",text:"later"}]}}' >> "$1"; }
+# add_meta <path>  — append CC's untimestamped metadata rows, the shapes observed trailing a real
+# transcript 14 h after its last turn (2026-10-02): none carries .timestamp, every one moves the mtime.
+add_meta(){ printf '%s\n' '{"type":"cost-state","sessionId":"x","startTime":1790000000000,"totalCostUSD":1.5}' \
+  '{"type":"ai-title","aiTitle":"fixture","sessionId":"x"}' '{"type":"agent-name","agentName":"fx","sessionId":"x"}' \
+  '{"type":"bridge-session","bridgeSessionId":"b","lastSequenceNum":3,"sessionId":"x"}' \
+  '{"type":"last-prompt","sessionId":"x"}' >> "$1"; }
 
 # fire <prompt> [session_id] [extra jq object]  → stdout of the hook; sets RC
 fire(){
@@ -188,7 +216,8 @@ fire "run $KEY"; silent "C8 a job on a DIFFERENT handoff is not a duplicate"
 
 echo "=== D. Interactive transcripts ==="
 reset_fixtures; O="22222222-2222-4222-8222-222222222222"; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"
-fire "run $KEY"; fires "D1 [pre-state: control] an interactive session on the path 91 min ago → line names session <uuid8>" "session 22222222" "started 91m ago" "active now"
+# mk_tx's last timestamped row is first+5 s, so last activity reads 90m — not "now", whatever the mtime.
+fire "run $KEY"; fires "D1 [pre-state: control] an interactive session on the path 91 min ago → line names session <uuid8>" "session 22222222" "started 91m ago" "active 90m ago"
 reset_fixtures
 PRE="$TMP/pre.jsonl"
 { jq -nc --arg c "SessionStart:startup hook success: Scheduled work is due (1): source: /home/x/$KEY" \
@@ -327,11 +356,15 @@ same "I1 [pre-state: control] bg job (last activity = .updatedAt): both clocks +
 jq --arg u "$(iso "$((NOW-600))")" '.updatedAt=$u' "$JOBS/a/jobs/j1/state.json" > "$TMP/st" && mv "$TMP/st" "$JOBS/a/jobs/j1/state.json"
 C=$(ctx_at ""); differs "I1- negative control: the job's .updatedAt moved 10 min → additionalContext changes" "$A" "$C"
 
-reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; touch -d "@$((NOW-120))" "$TXD/$O.jsonl"
+# The mtime is pinned to the last event first, so I2m's later touch is a real mtime move (an
+# unpinned mtime lands in the same minute as NOW and the cell is hollow against an mtime reader).
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-900))"; touch -d "@$((NOW-900))" "$TXD/$O.jsonl"
 A=$(ctx_at ""); B=$(ctx_at "$T1")
-same "I2 [pre-state: control] interactive session (last activity = transcript mtime): both clocks +60 s → byte-identical" "$A" "$B"
-touch -d "@$((NOW-900))" "$TXD/$O.jsonl"
-C=$(ctx_at ""); differs "I2- negative control: the transcript's mtime moved 13 min → additionalContext changes" "$A" "$C"
+same "I2 [pre-state: control] interactive session (last activity = newest timestamped row): both clocks +60 s → byte-identical" "$A" "$B"
+add_meta "$TXD/$O.jsonl"; touch -d "@$((NOW-30))" "$TXD/$O.jsonl"
+M=$(ctx_at ""); same "I2m an untimestamped metadata append + fresh mtime → byte-identical (mtime is not activity)" "$A" "$M"
+add_row "$TXD/$O.jsonl" "$((NOW-120))"
+C=$(ctx_at ""); differs "I2- negative control: a newer TIMESTAMPED row (13 min later) → additionalContext changes" "$A" "$C"
 
 # The helper's age is `helper_now - mtime`. Skewing ONLY the helper's clock is what separates a
 # direct mtime read from `hook_now - helper_age` — advancing both clocks together cancels out.
@@ -339,8 +372,9 @@ reset_fixtures; mkdir -p "$TMP/jobtx"; mk_tx "$TMP/jobtx/j1.jsonl" "$((NOW-5460)
 touch -d "@$((NOW-300))" "$TMP/jobtx/j1.jsonl"; mk_job a j1 "$((NOW-5460))" "run $KEY" "" working "$TMP/jobtx/j1.jsonl"
 A=$(ctx_at ""); B=$(ctx_at "DHX_BG_JOBS_NOW=$((NOW+90))")
 same "I3 bg job with a transcript: the helper's clock skewed +90 s from the hook's → byte-identical" "$A" "$B"
-case "$A" in *"last active $(stamp "$((NOW-300))" '%F %H:%M %Z')"*) ok "I3b …and last activity is the transcript's mtime, not .updatedAt" ;;
-  *) bad "I3b last activity from transcript mtime" "$A" ;; esac
+# mk_tx's last timestamped row is NOW-5455; the mtime (NOW-300) and .updatedAt (NOW) are both decoys.
+case "$A" in *"last active $(stamp "$((NOW-5455))" '%F %H:%M %Z') — "*) ok "I3b …and last activity is the transcript's newest timestamped row, not its mtime or .updatedAt" ;;
+  *) bad "I3b last activity from the newest timestamped row" "$A" ;; esac
 
 # Day rule, on fixed epochs: the last-active stamp carries its own date across a local day AND within one.
 DS=$(TZ=America/Chicago date -d '2026-09-26 23:40' +%s); DL=$(TZ=America/Chicago date -d '2026-09-27 01:05' +%s)
@@ -355,6 +389,50 @@ case "$A" in *"started 2026-09-26 23:40 CDT, last active 2026-09-26 23:55 CDT �
 # The zone is the hook's, not the caller's: a caller TZ must not leak into the bytes.
 B=$(ctx_at "TZ=Asia/Tokyo DHX_DUP_LAUNCH_NOW=$((DS+700)) DHX_BG_JOBS_NOW=$((DS+700))")
 same "I5 a caller TZ=Asia/Tokyo renders the same bytes (zone fixed inside the hook)" "$A" "$B"
+
+echo "=== J. Last event, not mtime (2026-10-02) ==="
+# J1 — the live false positive: the other session AUTHORED the handoff 19 h ago (its opener names
+# the path), went idle, and CC's metadata appends kept its mtime fresh. Not a running duplicate.
+H19=$((NOW-68400))
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$H19" "write $KEY"; add_meta "$TXD/$O.jsonl"; touch -d "@$((NOW-60))" "$TXD/$O.jsonl"
+fire "run $KEY"; silent "J1 last timestamped row 19 h old + untimestamped metadata rows with a 1-min mtime → NOT live, silent"
+rm -rf "$CACHE"/*; add_row "$TXD/$O.jsonl" "$((NOW-120))"; add_meta "$TXD/$O.jsonl"; touch -d "@$((NOW-60))" "$TXD/$O.jsonl"
+fire "run $KEY"; fires "J1+ [pre-state: control] the SAME fixture with one timestamped row 2 min ago → fires, last active from that row" "session 22222222" "started 19h00m ago" "active 2m ago"
+# J2 — a live session's final line can be mid-write when the hook reads it; it must not hide the event.
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-180))"
+printf '%s' '{"type":"assistant","timestamp":"2026-10-0' >> "$TXD/$O.jsonl"
+fire "run $KEY"; fires "J2 a truncated trailing line (mid-write) → the last COMPLETE timestamped row is read" "session 22222222" "active 3m ago"
+# J2c — a crash-truncated row in the MIDDLE (later rows after it) must not end the read early.
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"
+printf '%s\n' '{"type":"assistant","timestamp":"2026-10-0' >> "$TXD/$O.jsonl"; add_row "$TXD/$O.jsonl" "$((NOW-240))"
+fire "run $KEY"; fires "J2c a malformed row mid-file → the timestamped row after it is still the last event" "session 22222222" "active 4m ago"
+# J2b — a transcript with NO timestamped row past its 120-min window but only in the window by mtime.
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-7300))" "run $KEY"; add_meta "$TXD/$O.jsonl"
+fire "run $KEY"; silent "J2b last event 2h01m old, mtime fresh → outside the window, silent"
+# J3 — a primary JOB: liveness is its state (working), so it fires; its last activity is the
+# transcript's newest timestamped row, not the mtime the appends moved, nor .updatedAt.
+reset_fixtures; mkdir -p "$TMP/jobtx"; mk_tx "$TMP/jobtx/j1.jsonl" "$H19" "run $KEY"; add_meta "$TMP/jobtx/j1.jsonl"
+touch -d "@$((NOW-60))" "$TMP/jobtx/j1.jsonl"; mk_job a j1 "$H19" "run $KEY" "" working "$TMP/jobtx/j1.jsonl"
+fire "run $KEY"; fires "J3 a working job whose transcript has fresh-mtime metadata appends → fires with its real last event" "job a/j1" "active 18h59m ago"
+case "$(ctx)" in *"last active $(stamp "$((H19+5))" '%F %H:%M %Z') — "*) ok "J3b …and the model line stamps that last event" ;; *) bad "J3b model-line last event" "$(ctx)" ;; esac
+# J5 — more than 64 trailing untimestamped rows: the tail pass finds nothing and the whole-file
+# pass must still find the last event (a session resumed and re-titled many times).
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-300))"
+for _i in $(seq 1 15); do add_meta "$TXD/$O.jsonl"; done
+fire "run $KEY"; fires "J5 75 trailing untimestamped rows → the whole-file pass still reads the last event" "session 22222222" "active 5m ago"
+# J6 — 13 idle transcripts whose metadata appends left them NEWER by mtime than a live one: the
+# cap of 12 counts live transcripts, so the idle ones cannot push the live session out of the scan.
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-1200))"; touch -d "@$((NOW-1200))" "$TXD/$O.jsonl"
+for _i in $(seq 10 22); do _f="$TXD/aaaaaa$_i-0000-4000-8000-000000000000.jsonl"
+  mk_tx "$_f" "$H19" "run $KEY2"; add_meta "$_f"; touch -d "@$((NOW-60))" "$_f"; done
+fire "run $KEY"; fires "J6 13 idle transcripts touched by metadata appends after a live one → the live one is still found" "session 22222222" "active 20m ago"
+# J4 — surface, never gate (ruling 2026-09-19): every fire above exited 0, and the hook emits no
+# decision/block field on its one object.
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-60))"
+fire "run $KEY"
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | jq -e 'has("systemMessage") and (has("decision")|not) and (has("continue")|not) and ((.hookSpecificOutput|has("permissionDecision"))|not)' >/dev/null 2>&1; then
+  ok "J4 a firing line exits 0 and carries no decision / continue / permissionDecision field (advisory only)"
+else bad "J4 advisory only" "rc=$RC out=${OUT:0:120}"; fi
 
 echo
 echo "$PASS passed, $FAIL failed"

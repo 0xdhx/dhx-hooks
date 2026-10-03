@@ -3,7 +3,8 @@
 # Patterns: HP-008 (.prompt / .session_id / .transcript_path / flat .cwd), HP-009 (advisory, exit 0),
 #           HP-017 (plugin manifest), HP-046 (hookSpecificOutput.additionalContext reaches the model),
 #           HP-055 (systemMessage RENDERS to the operator on UserPromptSubmit, and stays out of the
-#           API request), HP-068 (model-visible hook text is a function of on-disk state, never the clock)
+#           API request), HP-068 (model-visible hook text is a function of on-disk state, never the clock),
+#           HP-072 (a transcript's mtime is not its last activity; read the newest .timestamp row)
 #
 # ONE ADVISORY LINE when the typed prompt names a `docs/prompts/…\.md` handoff that ANOTHER session
 # is already executing. Never blocks, never asks, never exits non-zero on a hit. Ruling:
@@ -28,11 +29,20 @@
 #      ~/.ccs/instances/<lane>/jobs/<id>/state.json; column 11 = the prompt/command the job is on).
 #      CALLED, never copied (distribution-copy drift class). Absent, exit 3, or timeout → no rows.
 #   2. Interactive sessions — not in that list. Covered by the transcripts beside this session's
-#      own (`dirname .transcript_path` = the cwd slug dir) modified in the last
-#      $DHX_DUP_LAUNCH_WINDOW_MIN minutes (120), newest 12, each read through
+#      own (`dirname .transcript_path` = the cwd slug dir) whose newest TIMESTAMPED row is inside
+#      the last $DHX_DUP_LAUNCH_WINDOW_MIN minutes (120), each read through
 #      `extract-recent-signal.sh --file` — the FIRST USER-TYPED turn, which skips hook-injected
 #      rows. A worktree session on the same handoff lives under a different slug and is NOT seen
 #      here (bg jobs are, across every cwd). Stated residual, not a bug.
+#      LIVENESS IS THE LAST EVENT, NEVER THE MTIME (2026-10-02). CC appends untimestamped
+#      `ai-title` / `agent-name` / `cost-state` / `last-prompt` / `bridge-session` rows to a
+#      transcript long after its last turn, so the file's mtime said "active 1 min ago" of a
+#      session idle for 19 h (10 of the 60 newest hooks-repo transcripts ran 1-73 h past their
+#      last timestamped row). `find -mmin` stays as a cheap PREFILTER only — a row is written
+#      no later than the file's mtime, so it never drops a live transcript — over the newest 48;
+#      each one's last event is read from the file's END (its last 64 lines; the whole file only
+#      if those carry no .timestamp), the window is applied to that, and the cap of 12 counts
+#      LIVE transcripts only, so metadata-touched idle files cannot crowd a live one out.
 #
 # WHY NOT `grep -c <path> <transcript>`: the scheduled-work hook injects prompt paths as `source:`
 # lines (transcript `attachment` rows) before the user types, so every session in the repo
@@ -165,13 +175,40 @@ JOBS_ROOT="${DHX_BG_JOBS_ROOT:-$HOME/.ccs/instances}"
 SELF_JOB_DIR="${CLAUDE_JOB_DIR:-}"; SELF_JOB_DIR="${SELF_JOB_DIR%/}"
 
 # Candidates: start_epoch <TAB> label <TAB> uuid <TAB> transcript <TAB> last_active_epoch (or empty)
-# last_active is READ from the primary record — the transcript's mtime, else the job's .updatedAt —
-# never `NOW - age`: the helper's age column is `helper_now - mtime`, so subtracting it from this
-# hook's NOW couples two clocks that differ by the helper's runtime (HP-068; probe section I3).
+# last_active is READ from the primary record — the transcript's newest timestamped row, else the
+# job's .updatedAt — never the transcript's mtime (untimestamped metadata appends move it; see ROW
+# SOURCES 2) and never `NOW - age`: the helper's age column is `helper_now - mtime`, so subtracting
+# it from this hook's NOW couples two clocks that differ by the helper's runtime (HP-068; probe
+# section I3). A job's last activity is read once, for the PRIMARY only (below the dup rule).
 CANDS=()
 SEEN_TX=()
 
 _iso_epoch() { date -d "$1" +%s 2>/dev/null; }
+# _last_event <file> <budget_ms> → the epoch of the newest .timestamp, read from the END of the
+# file: `tail -n 64` seeks there, so the usual cost is a few trailing rows, not the file; only when
+# those 64 lines hold no timestamp is the whole file read (same deadline). The MAX in that span,
+# not the last in file order: CC writes a few rows seconds out of order (3 of 60 real transcripts,
+# 2-4 s, 2026-10-02); the stamps are one fixed-width UTC ISO form, so a byte sort orders them.
+# Lines are read raw (`-R` + `fromjson?`), so one malformed line — a crash-truncated row with later
+# rows after it, or a live session's last line caught mid-write — is skipped instead of ending the
+# parse (probe J2, J2c). Returns 0 with the epoch; 2 when a read hit its deadline (the reader's `timeout` rc 124 —
+# the caller marks the run incomplete); 1 when the file holds no timestamped row.
+_last_event() {
+  local r ts rc span b
+  local -a rd
+  for span in 64 all; do
+    b=$(( $(_remaining_ms) - 400 )); [ "$b" -gt "$2" ] && b=$2
+    [ "$b" -lt 100 ] && return 2
+    if [ "$span" = all ]; then rd=(cat --); else rd=(tail -n "$span" --); fi
+    r=$(timeout "$(_ms_to_s "$b")" "${rd[@]}" "$1" 2>/dev/null \
+          | jq -Rr 'fromjson? | .timestamp? // empty | strings' 2>/dev/null | LC_ALL=C sort | tail -n 1
+        printf '\037%s' "${PIPESTATUS[0]}")
+    rc=${r##*$'\037'}; ts=${r%$'\037'*}; ts=${ts%$'\n'}
+    if [ -n "$ts" ]; then _iso_epoch "$ts" && return 0; return 1; fi
+    [ "$rc" = 124 ] && return 2
+  done
+  return 1
+}
 # Split one TAB-framed row into _F, keeping EMPTY fields in place. `mapfile -d` splits on the
 # delimiter byte itself; `IFS=$'\t' read` does not — TAB is IFS whitespace, so read collapses an
 # empty leading/middle field and shifts the rest left. The row is never re-framed onto another
@@ -200,13 +237,23 @@ TX_DIR="${DHX_DUP_LAUNCH_TX_DIR:-}"
 WINDOW="${DHX_DUP_LAUNCH_WINDOW_MIN:-120}"
 [[ "$WINDOW" =~ ^[0-9]+$ ]] || WINDOW=120
 ICANDS=()
+LIVE_N=0
 if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ] && [ -f "$SIGNAL" ]; then
   while IFS= read -r tx; do
     [ -n "$tx" ] || continue
     [ -n "$TRANSCRIPT" ] && [ "$tx" = "$TRANSCRIPT" ] && continue
     uuid=$(basename "$tx" .jsonl)
     [ "$uuid" = "$SESSION_ID" ] && continue
-    # Budget per transcript: min(2s, remaining less a 400ms reserve for the helper read + tail).
+    # Budget per read: min(2s, remaining less a 400ms reserve for the helper read + tail).
+    _tb=$(( $(_remaining_ms) - 400 ))
+    [ "$_tb" -gt 2000 ] && _tb=2000
+    if [ "$_tb" -lt 100 ]; then COMPLETE=0; break; fi
+    # Liveness first (the cheap read): the last EVENT inside the window, not the mtime.
+    last=$(_last_event "$tx" "$_tb"); _lr=$?
+    if [ "$_lr" -eq 2 ]; then COMPLETE=0; continue; fi
+    [ "$_lr" -eq 0 ] || continue
+    [ $(( NOW - last )) -lt $(( WINDOW * 60 )) ] || continue
+    LIVE_N=$(( LIVE_N + 1 )); [ "$LIVE_N" -gt 12 ] && break
     _tb=$(( $(_remaining_ms) - 400 ))
     [ "$_tb" -gt 2000 ] && _tb=2000
     if [ "$_tb" -lt 100 ]; then COMPLETE=0; break; fi
@@ -217,9 +264,8 @@ if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ] && [ -f "$SIGNAL" ]; then
     start=$(head -n 80 "$tx" 2>/dev/null | jq -r 'select(.timestamp != null) | .timestamp' 2>/dev/null | head -1)
     [ -n "$start" ] || continue
     sepoch=$(_iso_epoch "$start") || continue
-    mt=$(stat -c %Y "$tx" 2>/dev/null) || mt=""
-    ICANDS+=("$sepoch"$'\t'"session ${uuid:0:8}"$'\t'"$uuid"$'\t'"$tx"$'\t'"$mt")
-  done < <(command find "$TX_DIR" -maxdepth 1 -name '*.jsonl' -mmin "-$WINDOW" -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -12 | cut -d' ' -f2-)
+    ICANDS+=("$sepoch"$'\t'"session ${uuid:0:8}"$'\t'"$uuid"$'\t'"$tx"$'\t'"$last")
+  done < <(command find "$TX_DIR" -maxdepth 1 -name '*.jsonl' -mmin "-$WINDOW" -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -48 | cut -d' ' -f2-)
 fi
 
 # --- source 1, read: rows from the helper started above ------------------------------------
@@ -245,10 +291,10 @@ if [ -n "$HELPER_FD" ]; then
       [ -n "$created" ] || continue
       [ -n "$SESSION_ID" ] && [ "$sid" = "$SESSION_ID" ] && continue
       cepoch=$(_iso_epoch "$created") || continue
-      # The helper's own source order for its age column: transcript mtime, else .updatedAt.
+      # .updatedAt here is the FALLBACK; a primary job with a transcript re-reads its last event
+      # below. A job's liveness is its state (`working`, the helper's set), not this time.
       last=""
-      if [ "$tx" != "-" ] && [ -f "$tx" ]; then last=$(stat -c %Y "$tx" 2>/dev/null) || last=""
-      elif [ -n "$updated" ]; then last=$(_iso_epoch "$updated") || last=""; fi
+      [ -n "$updated" ] && { last=$(_iso_epoch "$updated") || last=""; }
       CANDS+=("$cepoch"$'\t'"job $lane/$job"$'\t'"$uuid"$'\t'"$tx"$'\t'"$last")
       [ "$tx" != "-" ] && SEEN_TX+=("$tx")
     done <<<"$ROWS"
@@ -273,6 +319,18 @@ GAP=$(( NOW - P_START ))
 # A once-per-state-change clock comparison (HP-068 allows it): the line appears when the gap first
 # reaches MIN_GAP and stays; it never re-renders text as the clock moves.
 [ "$GAP" -ge "$MIN_GAP" ] || exit 0
+# A primary JOB with a transcript: last activity is that transcript's newest timestamped row (the
+# interactive read, once); .updatedAt only when the transcript holds none. A read that runs out of
+# budget emits NOTHING and leaves the expiring marker: printing the .updatedAt fallback instead would
+# make the model line depend on invocation timing (HP-068), the reason the commit clause left it.
+case "$P_LABEL" in job\ *)
+  if [ "$P_TX" != "-" ] && [ -f "$P_TX" ]; then
+    _tb=$(( $(_remaining_ms) - 200 )); [ "$_tb" -gt 1000 ] && _tb=1000
+    if [ "$_tb" -lt 100 ]; then COMPLETE=0; exit 0; fi
+    _l=$(_last_event "$P_TX" "$_tb"); _lr=$?
+    case "$_lr" in 0) P_LAST=$_l ;; 2) COMPLETE=0; exit 0 ;; esac
+  fi ;;
+esac
 [[ "$P_LAST" =~ ^[0-9]+$ ]] || P_LAST=""
 
 # Minutes below two hours (the incident reads "91m"), hours+minutes above.
