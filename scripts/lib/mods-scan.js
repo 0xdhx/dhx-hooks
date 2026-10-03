@@ -298,6 +298,18 @@ function pluginVerdict(id, installed, known) {
 // States: admitted | refused | not-loaded (the episode is complete and does not list it) |
 // unconfirmed (no complete episode). Nothing that loads AFTER SessionStart is seen: hot-reload,
 // /plugin install, a dev-mods folder created mid-session.
+//
+// ONE LOG PER PROCESS, NOT PER SESSION (2026-10-03, CC 2.1.288). /clear and /resume hand the hook a
+// new session_id, but CC keeps appending to the log named after the id the process had first, and
+// holds no fd on it (0 of ~20 live processes), so the new id names no file. At 10 MiB CC renames
+// <sid>.txt to <sid>.1.txt and starts a fresh one, taking the startup episode with it. So the first
+// SessionStart of a process records the parsed episode and its log in mods-proc-<boot>-<pid>-<ticks>
+// .json, and every later SessionStart of that process (clear, resume, compact) reads the record
+// instead of the log. An inherited verdict keeps admitted and refused; not-loaded becomes
+// unconfirmed, since a mod added mid-process is exactly what a startup verdict misses. A later
+// session re-reads the log only when the record holds no complete episode AND the log has not rotated
+// since the process started; otherwise unknown:rotated. A process with no record (it predates this)
+// stays unconfirmed. HP-077; docs/decisions.md "Mod verdict survives /clear" (2026-10-03).
 
 const SESSION_ID_RX = /^[A-Za-z0-9-]{1,64}$/;
 const SAFE_NAME = (s) => String(s).replace(/[^A-Za-z0-9_.@-]/g, '');
@@ -447,6 +459,8 @@ function parseEpisode(text, sinceMs) {
   if (start < 0) return null;
   const seen = new Map();
   for (let i = start + 1; i < lines.length && seen.size < names.length; i++) {
+    // A later header opens a reload; its register lines must not complete this episode.
+    if (BUILT_RX.test(lines[i])) break;
     const r = REG_RX.exec(lines[i]);
     if (r && names.includes(r[1]) && !seen.has(r[1])) seen.set(r[1], { name: r[1], tier: r[2], id: r[3], verdict: r[4] });
   }
@@ -460,9 +474,18 @@ function logPath(env, argv, sid) {
   return null;
 }
 
+// CC rotated this log after the process started: the startup episode left with <sid>.1.txt, and a
+// reload header in the live file would read as the episode. Unknown start time → any .1 counts.
+function rotatedSince(file, sinceMs) {
+  const seg = file.replace(/\.txt$/, '.1.txt');
+  if (seg === file) return false;
+  try { return fs.statSync(seg).mtimeMs >= (sinceMs === null ? 0 : sinceMs - 2000); } catch { return false; }
+}
+
 function readEpisode(file, sinceMs) {
   let st;
   try { st = fs.statSync(file); } catch { return { state: 'absent' }; }
+  if (rotatedSince(file, sinceMs)) return { state: 'unknown:rotated' };
   if (st.size > 32 * 1024 * 1024) return { state: 'unknown:size' };
   let text;
   try { text = fs.readFileSync(file, 'utf8'); } catch { return { state: 'unknown:read' }; }
@@ -473,7 +496,7 @@ function readEpisode(file, sinceMs) {
 
 // Fold the log verdict into a session result (pure: returns a new object).
 function applyLog(result, log) {
-  const r = { ...result, log: { state: log.state } };
+  const r = { ...result, log: log.inherited ? { state: log.state, inherited: true } : { state: log.state } };
   const userMods = log.state === 'complete'
     ? log.modules.filter((m) => m.tier !== 'builtin' && m.tier !== 'prepend') : [];
   const byName = new Map(userMods.map((m) => [m.name, m]));
@@ -482,7 +505,9 @@ function applyLog(result, log) {
     seen.add(f.name);
     if (log.state !== 'complete') return { ...f, state: 'unconfirmed' };
     const m = byName.get(f.name);
-    return { ...f, state: m ? m.verdict : 'not-loaded' };
+    // A startup verdict cannot speak for a mod added since: absent from it is not "not loaded".
+    if (!m) return { ...f, state: log.inherited ? 'unconfirmed' : 'not-loaded' };
+    return { ...f, state: m.verdict };
   });
   // A module CC registered that no static source names: a vector the scan does not model, or an
   // argv source a bg spare hides. Lane-scope plugins are the lane token's, not repeated here.
@@ -506,14 +531,41 @@ function pruneSessions(dir, maxAgeMs = 7 * 24 * 3600e3) {
   try { ents = fs.readdirSync(dir); } catch { return; }
   const now = Date.now();
   for (const n of ents) {
-    if (!/^mods-session-[A-Za-z0-9-]+\.json$/.test(n)) continue;
+    if (!/^mods-(session|proc)-[A-Za-z0-9-]+\.json$/.test(n)) continue;
     try { const p = path.join(dir, n); if (now - fs.statSync(p).mtimeMs > maxAgeMs) fs.rmSync(p, { force: true }); } catch { /* next */ }
   }
 }
 
+// The CC process across its sessions: boot id + pid + start ticks (pid and ticks each recur after
+// a reboot). null when any part is unknown — then no record is read or written.
+function procKey(env, ticks) {
+  const pid = /^\d+$/.test(env.CLAUDE_PID || '') ? env.CLAUDE_PID : null;
+  let boot = env.DHX_MODS_BOOT_ID;
+  if (boot === undefined) {
+    try { boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { boot = null; }
+  }
+  if (!pid || ticks === null || !SESSION_ID_RX.test(boot || '')) return null;
+  return { boot_id: boot, pid, cc_ticks: ticks };
+}
+function procFile(env, key) { return path.join(sessionDir(env), `mods-proc-${key.boot_id}-${key.pid}-${key.cc_ticks}.json`); }
+function readProc(file, key) {
+  let r;
+  try { r = readJson(file); } catch { return null; }
+  if (!r || r.boot_id !== key.boot_id || r.pid !== key.pid || r.cc_ticks !== key.cc_ticks) return null;
+  return r;
+}
+// Merge: the first log bound and the first complete episode are never replaced. Callers bind a log
+// only once it exists, so a session id that names no file (a cleared session of a process that has
+// no record) can never become the process's log.
+function writeProc(file, key, { log_file = null, episode = null }) {
+  const cur = readProc(file, key) || { ...key, log_file: null, episode: null };
+  writeAtomic(file, { ...cur, log_file: cur.log_file || log_file, episode: cur.episode || episode, checked: Math.floor(Date.now() / 1000) });
+}
+const recordable = (ep) => (ep.state === 'complete' ? { state: 'complete', modules: ep.modules } : null);
+
 // The deferred pass: poll the log until the episode completes or the wait runs out, then merge.
 // Only ever rewrites a result file that still names the same session and process.
-function logPass(file, log, sinceMs, env) {
+function logPass(file, log, sinceMs, env, { proc = null, key = null, inherited = false } = {}) {
   const waitMs = Number(env.DHX_MODS_LOG_WAIT_MS) || 15000;
   const pollMs = Number(env.DHX_MODS_LOG_POLL_MS) || 200;
   const until = Date.now() + waitMs;
@@ -524,9 +576,12 @@ function logPass(file, log, sinceMs, env) {
   }
   if (ep.state === 'pending') ep = { state: 'unknown:incomplete' };
   if (ep.state === 'absent') ep = { state: 'absent' };
+  if (proc && key && ep.state !== 'absent') {
+    try { writeProc(proc, key, { log_file: log, episode: recordable(ep) }); } catch { /* the session file still lands */ }
+  }
   let cur;
   try { cur = readJson(file); } catch { return; }
-  writeAtomic(file, { ...applyLog(cur, ep), log_checked: Math.floor(Date.now() / 1000) });
+  writeAtomic(file, { ...applyLog(cur, inherited ? { ...ep, inherited: true } : ep), log_checked: Math.floor(Date.now() / 1000) });
 }
 
 // SessionStart entry: lane scan + session scan → per-session file + the model note.
@@ -545,15 +600,28 @@ function sessionRun(payload, configDir, env, { spawnPass = true } = {}) {
     found: s.found, unknown: s.unknown, lane_names: lane.found,
     coverage: { argv: argvCov }, checked: Math.floor(Date.now() / 1000),
   };
-  const log = logPath(env, argv, sid);
+  // The process record, when an earlier SessionStart of this CC process wrote one. clear and
+  // compact are never a process's first SessionStart, record or not.
+  const key = procKey(env, ticks);
+  const proc = key ? procFile(env, key) : null;
+  const rec = proc ? readProc(proc, key) : null;
+  const inherited = rec !== null || payload.source === 'clear' || payload.source === 'compact';
+  const tag = (ep) => (inherited ? { ...ep, inherited: true } : ep);
+  if (rec) { try { const now = new Date(); fs.utimesSync(proc, now, now); } catch { /* prune may take it */ } }
+  const log = (rec && rec.log_file) || logPath(env, argv, sid);
+  if (log) result.log_file = log;
   const printOnly = argv && (argv.includes('-p') || argv.includes('--print'));
   let pass = false;
-  if (!log) result = applyLog(result, { state: 'off' });
+  if (rec && rec.episode && rec.episode.state === 'complete') result = applyLog(result, tag(rec.episode));
+  else if (!log) result = applyLog(result, { state: 'off' });
   else {
     const ep = readEpisode(log, sinceMs);
-    if (ep.state === 'complete' || ep.state.startsWith('unknown')) result = applyLog(result, ep);
+    if (ep.state === 'complete' || ep.state.startsWith('unknown')) result = applyLog(result, tag(ep));
     else if (ep.state === 'absent' && printOnly) result = applyLog(result, { state: 'off:print' });
-    else { result = applyLog(result, { state: 'pending' }); pass = true; }
+    else { result = applyLog(result, tag({ state: 'pending' })); pass = true; }
+    if (proc && ep.state !== 'absent') {
+      try { writeProc(proc, key, { log_file: log, episode: recordable(ep) }); } catch { /* the session file still lands */ }
+    }
   }
   if (sid) {
     const file = sessionFile(env, sid);
@@ -562,8 +630,9 @@ function sessionRun(payload, configDir, env, { spawnPass = true } = {}) {
       pruneSessions(path.dirname(file));
       if (pass && spawnPass) {
         const { spawn } = require('child_process');
-        spawn(process.execPath, [__filename, '--log-pass', file, log, String(sinceMs === null ? '' : sinceMs)],
-          { detached: true, stdio: 'ignore', env }).unref();
+        spawn(process.execPath, [__filename, '--log-pass', file, log, String(sinceMs === null ? '' : sinceMs),
+          proc || '', key ? JSON.stringify(key) : '', inherited ? '1' : ''],
+        { detached: true, stdio: 'ignore', env }).unref();
       }
     } catch { /* the note below still reaches the model */ }
   }
@@ -621,7 +690,11 @@ if (require.main === module) {
     process.exit(0);
   }
   if (args[0] === '--log-pass') {
-    try { logPass(args[1], args[2], args[3] ? Number(args[3]) : null, process.env); } catch { /* best effort */ }
+    try {
+      let key = null;
+      try { key = args[5] ? JSON.parse(args[5]) : null; } catch { key = null; }
+      logPass(args[1], args[2], args[3] ? Number(args[3]) : null, process.env, { proc: args[4] || null, key, inherited: args[6] === '1' });
+    } catch { /* best effort */ }
     process.exit(0);
   }
   if (args[0] === '--session') {
@@ -647,4 +720,5 @@ if (require.main === module) {
 module.exports = {
   scan, scanRoot, hasModules, notice, digestDir, managedPlugins,
   sessionScan, sessionRun, sessionNotice, parseEpisode, applyLog, argValues, logPass, sessionFile,
+  procKey, procFile, readEpisode,
 };

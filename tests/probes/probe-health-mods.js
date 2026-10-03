@@ -34,7 +34,10 @@
 //      process start, completeness, refused/admitted/not-loaded, a log-only module, the
 //      deferred pass; the result lands in its own file and never in the lane sidecar; the
 //      wrapper merges admitted/unconfirmed into the mods token and drops refused, another
-//      session's file and another process's file.
+//      session's file and another process's file; and ONE LOG PER PROCESS (G39-G49): the
+//      process record carries the verdict across /clear, compact and rotation, inherited
+//      not-loaded reads unconfirmed, a rotated log is never re-read, an episode ends at the
+//      next header.
 //
 // No arm reads the real /etc/claude-code or /mnt/c: DHX_MOD_POLICY_ROOT and
 // DHX_MOD_POLICY_WINDOWS_ROOT point every spawn at fixtures, and this file pins
@@ -577,6 +580,87 @@ console.log('G. per-session scan (mods-scan.js --session) + status-line merge');
     check('G28 a clean session → no note at all', M.sessionNotice(sess({ cwd: p4sub }).session) === '');
     const dup = M.sessionNotice({ found: [{ name: 'p', via: 'project', state: 'unconfirmed' }], unknown: [], lane_names: ['p'] });
     check('G29 a plugin the lane note already names is not repeated', dup === '');
+  }
+  {
+    // One log per CC PROCESS (2026-10-03): /clear hands the hook a new session id while CC keeps
+    // writing the log named after the process's first id. The first SessionStart records the
+    // episode per process (boot id + pid + start ticks); later ones read the record.
+    const pdir = fs.mkdtempSync(path.join(base, 'proc-'));
+    const out = path.join(pdir, 'out');
+    const cmd = path.join(pdir, 'cmd');
+    fs.writeFileSync(cmd, 'claude\0');
+    const now = Date.now();
+    const live = (v, list = 'cc-plugin-telemetry,sk') => [built(now, list),
+      reg(now + 1, 'cc-plugin-telemetry', 'builtin', 'cc-plugin-telemetry@builtin', 'admitted'),
+      ...(list.includes('sk') ? [reg(now + 2, 'sk', 'user', 'sk@skills-dir', v)] : [])].join('\n') + '\n';
+    const penv = (pid, extra = {}) => ({ HOME: base, DHX_MODS_SESSION_DIR: out, DHX_MODS_CMDLINE: cmd, CLAUDE_CODE_DEBUG_LOGS_DIR: pdir,
+      CLAUDE_PID: pid, DHX_MODS_CC_TICKS: '777', DHX_MODS_BOOT_ID: 'boot-probe', ...extra });
+    const run = (sid, source, pid) => M.sessionRun({ session_id: sid, cwd: p4, source }, cfg, penv(pid), { spawnPass: false }).session;
+    const recOf = (pid) => { try { return JSON.parse(fs.readFileSync(M.procFile(penv(pid), { boot_id: 'boot-probe', pid, cc_ticks: '777' }), 'utf8')); } catch { return null; } };
+
+    fs.writeFileSync(path.join(pdir, 'pa.txt'), live('refused'));
+    const a = run('pa', 'startup', '4001');
+    const ra = recOf('4001');
+    check('G39 the first SessionStart of a process records its log and the parsed episode',
+      st({ session: a }) === 'refused' && ra && ra.log_file === path.join(pdir, 'pa.txt') && ra.episode && ra.episode.state === 'complete', JSON.stringify(ra));
+    const b = run('pb', 'clear', '4001');
+    check('G40 /clear: the new id names no log, the verdict comes from the process record (refused, complete)',
+      !fs.existsSync(path.join(pdir, 'pb.txt')) && b.log.state === 'complete' && b.log.inherited === true && st({ session: b }) === 'refused'
+      && b.log_file === path.join(pdir, 'pa.txt'), JSON.stringify(b));
+    fs.renameSync(path.join(pdir, 'pa.txt'), path.join(pdir, 'pa.1.txt'));
+    fs.writeFileSync(path.join(pdir, 'pa.txt'), built(now + 9e3, 'nobody') + '\n');
+    const c = run('pa', 'compact', '4001');
+    check('G41 compact after the log rotated: the record still answers, the live segment\'s reload header is never read as the episode',
+      c.log.state === 'complete' && st({ session: c }) === 'refused', JSON.stringify(c));
+
+    fs.writeFileSync(path.join(pdir, 'qa.txt'), live('admitted', 'cc-plugin-telemetry'));
+    const qa = run('qa', 'startup', '4002');
+    const qb = run('qb', 'clear', '4002');
+    check('G42 a mod the startup episode does not list: not-loaded at startup, unconfirmed once inherited (it may have been added since)',
+      st({ session: qa }) === 'not-loaded' && st({ session: qb }) === 'unconfirmed', `${st({ session: qa })} / ${st({ session: qb })}`);
+
+    const orphan = run('ob', 'clear', '4003');
+    check('G43 /clear in a process with no record (it predates the record): honest absent/pending, unconfirmed, and no record is bound to a missing log',
+      ['absent', 'pending'].includes(orphan.log.state) && st({ session: orphan }) === 'unconfirmed' && recOf('4003') === null, JSON.stringify(orphan));
+    const other = M.sessionRun({ session_id: 'pb2', cwd: p4, source: 'clear' }, cfg, penv('4001', { DHX_MODS_BOOT_ID: 'boot-other' }), { spawnPass: false }).session;
+    check('G44 the same pid and start ticks under another boot id do not read the record',
+      other.log.state !== 'complete' && st({ session: other }) === 'unconfirmed', JSON.stringify(other.log));
+
+    // The record holds no episode yet (the startup pass never completed).
+    fs.writeFileSync(path.join(pdir, 'ra.txt'), live('refused').split('\n').slice(0, 2).join('\n') + '\n');
+    const ra0 = run('ra', 'startup', '4004');
+    fs.writeFileSync(path.join(pdir, 'ra.txt'), live('refused'));
+    const rb = run('rb', 'clear', '4004');
+    check('G45 no episode in the record, log not rotated → a later session re-reads it, and the record gains the episode',
+      ra0.log.state === 'pending' && rb.log.state === 'complete' && st({ session: rb }) === 'refused' && recOf('4004').episode !== null, JSON.stringify(rb.log));
+    fs.writeFileSync(path.join(pdir, 'sa.txt'), live('refused').split('\n').slice(0, 2).join('\n') + '\n');
+    run('sa', 'startup', '4005');
+    fs.renameSync(path.join(pdir, 'sa.txt'), path.join(pdir, 'sa.1.txt'));
+    fs.writeFileSync(path.join(pdir, 'sa.txt'), [built(now + 9e3, 'sk'), reg(now + 9e3 + 1, 'sk', 'user', 'sk@skills-dir', 'admitted')].join('\n') + '\n');
+    const sb = run('sb', 'clear', '4005');
+    check('G46 no episode in the record and the log rotated since the process started → unknown:rotated, never the reload as a verdict',
+      sb.log.state === 'unknown:rotated' && sb.unknown.includes('debug-log') && st({ session: sb }) === 'unconfirmed', JSON.stringify(sb));
+    fs.writeFileSync(path.join(pdir, 'ta.1.txt'), 'old process\n');
+    fs.utimesSync(path.join(pdir, 'ta.1.txt'), 1000, 1000);
+    fs.writeFileSync(path.join(pdir, 'ta.txt'), live('refused'));
+    const ta = run('ta', 'resume', '4006');
+    check('G47 a .1 segment older than the process (a resume appending to an old log) is not a rotation',
+      ta.log.state === 'complete' && st({ session: ta }) === 'refused', JSON.stringify(ta.log));
+
+    const split = [built(t0, 'sk'), built(t0 + 60e3, 'sk'), reg(t0 + 60e3 + 1, 'sk', 'user', 'sk@skills-dir', 'admitted')].join('\n') + '\n';
+    const ep = M.parseEpisode(split, t0);
+    check('G48 an episode ends at the next header: a reload\'s register line never completes it', ep && ep.complete === false, JSON.stringify(ep));
+
+    // The detached pass, through its CLI, binds the record once the episode lands.
+    const ua = path.join(pdir, 'ua.txt');
+    fs.writeFileSync(ua, live('refused'));
+    const uf = path.join(out, 'mods-session-ua.json');
+    fs.writeFileSync(uf, JSON.stringify({ session_id: 'ua', found: [{ name: 'sk', via: 'skills-dir', state: 'unconfirmed' }], unknown: [] }));
+    const key = { boot_id: 'boot-probe', pid: '4007', cc_ticks: '777' };
+    const pr = spawnSync(process.execPath, [SCANNER, '--log-pass', uf, ua, '', M.procFile(penv('4007'), key), JSON.stringify(key), ''],
+      { env: { ...process.env, DHX_MODS_LOG_WAIT_MS: '500', DHX_MODS_LOG_POLL_MS: '50' }, encoding: 'utf8', timeout: 10000 });
+    check('G49 --log-pass writes the process record (log + episode) and the session verdict',
+      pr.status === 0 && recOf('4007') && recOf('4007').episode && JSON.parse(fs.readFileSync(uf, 'utf8')).found[0].state === 'refused', pr.stderr);
   }
   // Status-line merge.
   const wrap = require(WRAPPER);
