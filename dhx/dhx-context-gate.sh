@@ -43,8 +43,15 @@ fi
 
 FAILURES=""
 
-# Check 1: Numbered decisions (D-XX: pattern)
-if ! grep -qE 'D-[0-9]+:' <<< "$CONTENT"; then
+# Check 1: Numbered decisions, searched INSIDE <decisions> only.
+# The ID grammar is gsd-core's DECISION_ID_SOURCE (`D[0-9]*-[A-Za-z0-9][A-Za-z0-9_-]*`,
+# bin/lib/decisions.cjs), the same one its decision-coverage gate extracts, so a
+# phase-qualified `D-12-01:` passes here exactly when the coverage gate can track it
+# (barca's v0.4.0 rule qualifies every ID by phase). Before 2026-10-05 this grepped
+# `D-[0-9]+:` over the WHOLE file: it rejected `D-12-01:`, and any stray `D-03:`
+# citation elsewhere made a decision-less file pass — a gate that could not fail.
+DECISIONS=$(echo "$CONTENT" | sed -n '/^[[:space:]]*<decisions>[[:space:]]*$/,/^[[:space:]]*<\/decisions>[[:space:]]*$/p')
+if ! grep -qE '(^|[^A-Za-z0-9_])D[0-9]*-[A-Za-z0-9][A-Za-z0-9_-]*:' <<< "$DECISIONS"; then
   FAILURES="${FAILURES}- Decisions are not numbered (use D-01, D-02, etc.)\n"
 fi
 
