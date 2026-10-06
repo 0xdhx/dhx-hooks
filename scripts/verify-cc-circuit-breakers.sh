@@ -42,6 +42,14 @@
 #      divided by the bundle copy count, taken from check 2 as (anchor windows that fingerprinted
 #      their own anchor) / (distinct fingerprints) — each distinct reducer segment recurs once
 #      per copy; an uneven split is emitted raw (`set=9/2`), which is itself a drift.
+#   5. RESOLVER — the effective-mode resolver's bypass-exclusion terms: the disjunction that
+#      answers "auto"/"default" instead of the session's bypass mode for a tool, so the reducer
+#      (check 2) never sees bypass for it. Both recent bypass removals landed HERE, not in the
+#      reducer: 2.1.285 added `excludedFromModeBypassAllow` (Claude in Chrome) and 2.1.292 added
+#      a hosted-desktop MCP term; the 2.1.292 one surfaced only because its ask also landed in
+#      the reducer window. One identifier-free line per term (`resolver exclude _(_?.mcpInfo)`),
+#      plus the answer expression, anchored on the property literal
+#      `.mcpPermissionModeOverrides?.[`.
 #
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
 # byte-identical, so every literal anchor hits twice; the registry reads the first hit, the
@@ -89,7 +97,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
-    -h|--help) sed -n '2,76p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,85p' "$0"; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
   shift
@@ -219,6 +227,60 @@ extract_callers() {
   fi
 }
 
+# --- 5. effective-mode resolver --------------------------------------------------------------
+# Anchor: the property literal `.mcpPermissionModeOverrides?.[`, once per bundle copy, inside the
+# function that turns the session's mode into a tool's effective mode. Its `if(<i>&&( … ))return`
+# disjunction lists the tools taken OUT of bypass (answered "auto"/"default" instead), so the
+# reducer's `bypassPermissions` test never sees bypass for them. One line per disjunct, every
+# bare identifier replaced by `_`, property names and literals kept — a new exclusion term is a
+# new line. Copies collapse to their first sighting, as in check 2.
+extract_resolver() {
+  local exe=$1 off chunk out seen="" found=0
+  for off in $(command grep -aobF -- 'mcpPermissionModeOverrides?.[' "$exe" 2>/dev/null | cut -d: -f1); do
+    chunk=$(seek "$exe" $((off - 200)) 1400)
+    out=$(printf '%s' "$chunk" | awk '
+      function norm(s,   o, t) {
+        o = ""
+        while (length(s) > 0) {
+          if (match(s, /^"[^"]*"/) || match(s, /^\.[A-Za-z_$][A-Za-z0-9_$]*/) || match(s, /^[0-9]+/)) {
+            o = o substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+          } else if (match(s, /^[A-Za-z_$][A-Za-z0-9_$]*/)) {
+            o = o "_"; s = substr(s, RLENGTH + 1)
+          } else { o = o substr(s, 1, 1); s = substr(s, 2) }
+        }
+        return o
+      }
+      { buf = buf $0 }
+      END {
+        a = index(buf, "mcpPermissionModeOverrides?.["); if (!a) exit 1
+        rest = substr(buf, a)
+        # The exclusion test: the first `if(<ident>&&(` after the anchor.
+        if (!match(rest, /if\([A-Za-z_$][A-Za-z0-9_$]*&&\(/)) exit 1
+        body = substr(rest, RSTART + RLENGTH)
+        depth = 1; cur = ""; n = 0
+        for (i = 1; i <= length(body); i++) {
+          c = substr(body, i, 1)
+          if (c == "(") depth++
+          else if (c == ")") { depth--; if (depth == 0) break }
+          if (depth == 1 && substr(body, i, 2) == "||") { terms[++n] = cur; cur = ""; i++; continue }
+          cur = cur c
+        }
+        if (depth != 0) exit 1
+        terms[++n] = cur
+        tail = substr(body, i + 1, 80)
+        if (tail !~ /^\)return /) exit 1
+        for (k = 1; k <= n; k++) printf "resolver exclude %s\n", norm(terms[k])
+        r = tail; sub(/^\)return /, "", r); sub(/;.*/, "", r); sub(/}.*/, "", r)
+        printf "resolver answers %s\n", norm(r)
+        if (n < 2) exit 1
+      }') || continue
+    [ -n "$out" ] || continue
+    case "$seen" in *"|$out|"*) continue ;; esac
+    seen="$seen|$out|"; printf '%s\n' "$out"; found=1
+  done
+  [ "$found" -eq 1 ]
+}
+
 # --- 3. generic branch -----------------------------------------------------------------------
 extract_generic() {
   local exe=$1 off chunk
@@ -251,6 +313,8 @@ snapshot() {
   [ -n "$r" ] || return 2
   printf '%s\n' "$r"
   extract_callers "$exe" "$copies"
+  r=$(extract_resolver "$exe") || return 2
+  printf '%s\n' "$r"
   g=$(extract_generic "$exe")
   printf '%s\n' "$g"
 }

@@ -1,4 +1,4 @@
-# baseline-build: 2.1.288
+# baseline-build: 2.1.292
 registry dangerousRemoval bypassImmune=1 classifierRouted=1 autoModeDeny=1 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
 registry backgroundOperator bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
 registry suspiciousWindowsPath bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
@@ -7,10 +7,13 @@ registry restrictedMode bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPer
 registry outsideReadsBlocked bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
 registry claudeSettingsFile bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=1 localProjectionOnly=0 servedUnplaceable=0
 registry internalHardDeny bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=1
+reducer .behavior
+reducer "deny"
+reducer .behavior
+reducer "allow"
+reducer "passthrough"
 reducer .name
-reducer .mode
-reducer "plan"
-reducer .isReadOnly
+reducer .name
 reducer .behavior
 reducer "passthrough"
 reducer "ask"
@@ -73,5 +76,10 @@ reducer .decisionReason
 reducer .type
 reducer "sandboxOverride"
 reducer .decisionReason
-callers crashIsObjection set=4 read=3
+callers crashIsObjection set=6 read=3
+resolver exclude _(_?.mcpInfo)
+resolver exclude _(_?.mcpInfo)
+resolver exclude _?.excludedFromModeBypassAllow?.()===!0
+resolver exclude _(_?.mcpInfo)&&_.chromeClassifierFloorEnabled===!0
+resolver answers _.canAutoClassifierRun===!0?"auto":"default"
 generic other

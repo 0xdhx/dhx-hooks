@@ -19,8 +19,12 @@
 #    `crashIsObjection` is in the snapshot — a caller that arms it (literal, or a variable
 #    through the forwarding wrapper) is a DRIFT, a new consumer is a DRIFT, a minifier
 #    rename of every function involved is NOT, and an armed copy beside an unarmed one is.
-# 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04) and the
-#    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02).
+#    Resolver side (2.1.292): the effective-mode resolver's bypass-exclusion terms are in the
+#    snapshot — a NEW term is a DRIFT, a minifier rename of every identifier is NOT, and a build
+#    whose resolver anchor is gone is an EMPTY EXTRACTION.
+# 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
+#    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02) and the
+#    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06).
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
 set -uo pipefail
 
@@ -54,12 +58,14 @@ grep -q '^registry dangerousRemoval bypassImmune=1' "$BASELINE"; ck $? "baseline
 grep -q '^reducer "bypassPermissions"' "$BASELINE"; ck $? "baseline carries the reducer fingerprint (bypassPermissions literal)"
 grep -q '^generic other$' "$BASELINE"; ck $? "baseline pins the generic cd-compound-read ask as type:\"other\""
 grep -qE '^callers crashIsObjection set=[0-9]+ read=[0-9]+$' "$BASELINE"; ck $? "baseline carries the per-copy crashIsObjection caller counts"
+grep -q '^resolver exclude _?.excludedFromModeBypassAllow?.()===!0$' "$BASELINE" && grep -q '^resolver answers ' "$BASELINE"
+ck $? "baseline carries the effective-mode resolver's bypass-exclusion terms"
 
 echo "--- B. behavioural cells against SYNTHETIC executables ---"
 # A synthetic "binary": the three anchored regions in a plausible minified shape. The reducer
 # text is a faithful abridgement of the real one (same literal/property sequence order).
-mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-before-allow] [callers]
-  local p=$1 reg=$2 gen=$3 extra=${4:-} callers=${5:-$CALLERS_NOW}
+mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-before-allow] [callers] [resolver]
+  local p=$1 reg=$2 gen=$3 extra=${4:-} callers=${5:-$CALLERS_NOW} resolver=${6:-$RESOLVER_NOW}
   {
     printf 'PADDING%.0s' $(seq 1 40); printf '\n'
     printf 'var Pse=`x`,Lur={%s,...{}};function EUe(e){return e.circuitBreaker!==void 0&&Lur[e.circuitBreaker]?.bypassImmune===!0}\n' "$reg"
@@ -67,6 +73,7 @@ mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-b
     printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=B==="bypassPermissions"||B==="plan"&&F.isBypassPermissionsModeAvailable&&r.forRemoteExecution!==!0;if(v?.behavior==="ask"&&(cS(v.decisionReason)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra"
     printf 'function grepBranch(e){return{behavior:"ask",message:`${e} reads a file`,decisionReason:{%s}}}\n' "$gen"
     printf '%s\n' "$callers"
+    printf '%s\n' "$resolver"
     printf 'TRAILER%.0s' $(seq 1 40); printf '\n'
   } > "$p"
 }
@@ -76,6 +83,8 @@ mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-b
 # branch), the main path calls the outer reducer b3t with 5 arguments and the wrapper nOo
 # forwards its 4th argument as b3t's 6th with no caller passing it. Per copy: set=4 read=3.
 CALLERS_NOW='async function OP(e,n,r,s){try{}catch(S){if(w===void 0&&s?.crashIsObjection===!0)return{behavior:"ask"}}}async function k3t(e,n,r,w,s){if(s?.crashIsObjection===!0&&eC(e)===void 0)return{behavior:"ask"}}function hit(){if(h?.crashIsObjection===!0&&!V)return{behavior:"ask",decisionReason:{type:"other",reason:"permission_check_crashed"}}}async function A1(){if(await OP(i,r,{...s,toolUseId:h},{crashIsObjection:!0})!==null||!v())return S()}async function A2(){return await OP(r,{action:"reply",url:t,thread_id:n.id,text:""},i,{crashIsObjection:!0})===null}async function A3(){let S=await OP(t,s,{...n,toolUseId:g},{crashIsObjection:!0})}async function A4(){let O=await OP(e,n,WSe(s,[gi]),{crashIsObjection:!0})}function nOo(e,n,r,s){return b3t(e,n,r,void 0,_j,s)}async function main(){let Se=await b3t(e,n,B,S,be),Ce=Lbn(B.session,e.name);return nOo(B,h,K)}'
+# The 2.1.289 effective-mode resolver, verbatim but for its name: three bypass-exclusion terms.
+RESOLVER_NOW='function T0(e,n){let s=e?.mcpInfo?.serverName,r=s!==void 0?n.mcpPermissionModeOverrides?.[s]:void 0,i=n.mode==="bypassPermissions"||n.mode==="auto"||Tz(n.mode,n.isBypassPermissionsModeAvailable);if(r!==void 0&&i)return r;if(i&&(fu(e?.mcpInfo)||e?.excludedFromModeBypassAllow?.()===!0||hu(e?.mcpInfo)&&n.chromeClassifierFloorEnabled===!0))return n.canAutoClassifierRun===!0?"auto":"default";return n.mode}'
 REG6='dangerousRemoval:{bypassImmune:!0,classifierRouted:!0},backgroundOperator:{bypassImmune:!1,classifierRouted:!0},suspiciousWindowsPath:{bypassImmune:!1,classifierRouted:!0},isolatePeerMachines:{bypassImmune:!0,classifierRouted:!1},restrictedMode:{bypassImmune:!0,classifierRouted:!1},outsideReadsBlocked:{bypassImmune:!0,classifierRouted:!1}'
 GEN_OTHER='type:"other",reason:"Compound command contains cd",bashMissKind:"cd-compound-read"'
 
@@ -195,6 +204,27 @@ mk "$TMP/armed" "$REG6" "$GEN_OTHER" '' "${CALLERS_NOW/b3t(e,n,B,S,be)/b3t(e,n,B
 cat "$TMP/v/9.0.0" "$TMP/armed" > "$TMP/v/9.0.1"; rm -f "$TMP/armed"
 rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q 'callers crashIsObjection set=9/2 read=6/2' "$TMP/err"
 ck $? "T17 two bundle copies, only one armed: exit 1, uneven split emitted raw (rc=$rc)"
+rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
+
+# Resolver side (2.1.292). A tool family taken out of bypass at the resolver never touches the
+# reducer body, so T5 cannot see it; 2.1.292's hosted-desktop term was caught only because its
+# ask also landed in the reducer window. Registry, reducer and callers are untouched below.
+mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "${RESOLVER_NOW/fu(e?.mcpInfo)||/fu(e?.mcpInfo)||GJ(e?.mcpInfo)||}"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> resolver exclude _(_?.mcpInfo)' "$TMP/err"
+ck $? "T18 a NEW bypass-exclusion term in the resolver (2.1.292 shape): exit 1, diff names the term (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+RESOLVER_RENAMED=$(sed 's/function T0(/function eI(/; s/Tz(/T2(/; s/fu(/xu(/; s/hu(/Mu(/; s/\be?\./a?./g; s/\bn\./b./g; s/,n)/,b)/; s/(e,n)/(a,b)/' <<<"$RESOLVER_NOW")
+[ "$RESOLVER_RENAMED" != "$RESOLVER_NOW" ]; ck $? "T19 fixture: the renamed resolver really differs from the current one"
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "$RESOLVER_RENAMED"
+rc=$(run --no-cache); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "T19 the current resolver with its identifiers minifier-renamed: exit 0, silent (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' 'function T0(e,n){return n.mode}'
+rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err"
+ck $? "T20 resolver anchor gone: exit 2 EMPTY EXTRACTION, never a pass (rc=$rc)"
 rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
 
 echo "--- C. the LIVE baseline still matches the newest installed build (informational if none) ---"
