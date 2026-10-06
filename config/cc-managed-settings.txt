@@ -1,4 +1,4 @@
-# baseline-build: 2.1.287
+# baseline-build: 2.1.292
 root function _(){
 root let _=_();
 root if(_!==void 0)return _;
@@ -15,15 +15,17 @@ loader merged:{
 loader }
 loader ,found:!1,authored:!1,floors:new _}
 loader ,_=!1,_="absent",_=_(_(_,"managed-settings.json"),_,void 0,!0);
-loader _(_,_,_),_||=_(_),_=_(_,_(_));
+loader if(_(_,_,_),_||=_(_),_=_(_,_(_)),_(_)!=="absent")_(_,_,["managed-settings.json"]);
 loader let _=_(_,"managed-settings.d");
 loader try{
-loader let _=_.folderListingForPolicyWalk(_),_;
+loader let _=_.folderListingForPolicyWalk(_),_,_;
 loader if(_!==void 0)_=_;
-loader else _=_().readdirSync(_).filter(_).map((_)=>_.name).sort(),_.noteWalkListing(_,_);
+loader else{
+loader let _=_().readdirSync(_).filter(_);
+loader _=_.map((_)=>_.name).sort(),_=new _(_.filter((_)=>!_.isFile()).map((_)=>_.name)),_.noteWalkListing(_,_)}
 loader for(let _ of _){
 loader let _=_(_(_,_),_,void 0,!0);
-loader _(_,_,_),_||=_(_),_=_(_,_(_))}
+loader if(_(_,_,_),_||=_(_),_=_(_,_(_)),_(_)!=="absent")_(_,_,["managed-settings.d",_],_?.has(_))}
 loader }
 loader catch(_){
 loader let _=_(_);

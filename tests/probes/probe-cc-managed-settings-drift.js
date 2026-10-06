@@ -50,13 +50,16 @@ function bundle(n = NAMES, o = {}) {
   const ext = o.ext || '.json';
   const order = o.order || '[...a!==null?["remote"]:[],...b!==null?[q()]:[],...c!==null?["file"]:[],...w.map(([,x])=>x)]';
   const ovBody = o.ovBody || 'return';
+  const listing = o.bound
+    ? `let S=Z().readdirSync(p).filter(${n.dirent});let m=S.map((y)=>y.name).sort(),k=new Set(S.filter((y)=>!y.isFile()).map((y)=>y.name));`
+    : `let m=Z().readdirSync(p).filter(${n.dirent}).map((y)=>y.name).sort();`;
   return [
     'var pad0=1;',
     `function ${n.root}(){let e=${n.ov}();if(e!==void 0)return e;switch(${n.plat}()){case"macos":return"/Library/Application Support/ClaudeCode";default:return"/etc/claude-code"}}`,
     `function ${n.ov}(){${ovBody}}`,
     `function ${n.jsonf}(e){return e.endsWith("${ext}")&&!e.startsWith(".")}`,
     `function ${n.dirent}(e){return(e.isFile()||e.isSymbolicLink())&&${n.jsonf}(e.name)}`,
-    `function ${n.loader}(e,n){let s=[],r={merged:{},found:!1,floors:new Set},c=X(Y(e,"managed-settings.json"));${n.merge}(r,c,s);let p=Y(e,"managed-settings.d");try{let m=Z().readdirSync(p).filter(${n.dirent}).map((y)=>y.name).sort();for(let y of m)${n.merge}(r,X(Y(p,y)),s)}catch(${n.err}){if(${n.err}.code!=="ENOENT")s.push(\`managed-settings.d read failed: \${${n.err}}\`)}return{settings:r.found?r.merged:null,errors:s}}`,
+    `function ${n.loader}(e,n){let s=[],r={merged:{},found:!1,floors:new Set},c=X(Y(e,"managed-settings.json"));${n.merge}(r,c,s);let p=Y(e,"managed-settings.d");try{${listing}for(let y of m)${n.merge}(r,X(Y(p,y)),s)}catch(${n.err}){if(${n.err}.code!=="ENOENT")s.push(\`managed-settings.d read failed: \${${n.err}}\`)}return{settings:r.found?r.merged:null,errors:s}}`,
     `function ${n.merge}(e,n,s){let{settings:r}=n;if(!r)return;for(let i of K)if(e.floors.has(i))continue;e.merged=D(e.merged,r,${n.cust}),e.found=!0}`,
     `function ${n.cust}(e,n,s){if(Array.isArray(e)&&Array.isArray(n)){if(s==="fallbackModel")return n;return U([...e,...n])}return}`,
     `var ${n.pathv}=["pluginConfigs","cc-plugin-sec-default@builtin","options"];var ${n.get}=(e,r)=>[...${n.pathv},r].reduce(R,e);`,
@@ -132,6 +135,17 @@ console.log('C. drift');
   check('C6 the env override comes back to life → 1', o.rc === 1 && /override/.test(o.err), o.err);
   const two = run({ '2.1.288': bundle() + '\n' + bundle(NAMES, { pred: 'return r===!0' }) });
   check('C7 a doubled bundle whose second copy differs → 1', two.rc === 1, two.err);
+}
+
+console.log('E. loader shapes');
+{
+  // 2.1.292 binds the filtered listing to a local before .map (link-check bookkeeping); the
+  // dirent-filter anchor must still resolve, and only the loader may move.
+  const b = run({ '2.1.292': bundle(NAMES, { bound: true }) });
+  check('E1 filtered listing bound to a local → extraction succeeds (no EMPTY)', (b.rc === 0 || b.rc === 1) && !/EMPTY EXTRACTION/.test(b.err), b.err);
+  check('E2 …and reads as a loader-only drift → 1', b.rc === 1 && /^    > loader /m.test(b.err) && !/^    [<>] (filter|merge|customizer) /m.test(b.err), b.err);
+  const br = run({ '2.1.292': bundle(renamed, { bound: true }) }, { baselineFrom: bundle(NAMES, { bound: true }) });
+  check('E3 bound shape, renamed, against its own baseline → 0', br.rc === 0, br.err);
 }
 
 console.log('D. fail closed');

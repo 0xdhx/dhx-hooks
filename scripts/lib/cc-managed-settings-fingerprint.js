@@ -163,7 +163,10 @@ function sectionsAt(buf) {
     const loader = need(enclosingFunction(buf, off), 'loader: enclosing function');
     if (!loader) return;
     emit('loader', loader);
-    const f1 = need((/\.filter\(([\w$]+)\)\.map\(/.exec(loader) || [])[1], 'filter: dirent filter name in loader');
+    // Keyed on the readdirSync call, not on a trailing `.map(`: 2.1.292 binds the filtered
+    // listing to a local (`let S=…readdirSync(p).filter(F);h=S.map(…)`) to also collect the
+    // non-regular names for its link check, and `.filter(F).map(` stopped matching.
+    const f1 = need((/\.readdirSync\([\w$]+\)\.filter\(([\w$]+)\)/.exec(loader) || [])[1], 'filter: dirent filter name in loader');
     const dirent = f1 && need(namedFunction(buf, f1, off), `filter: function ${f1}`);
     if (!dirent) return;
     emit('filter', dirent);
