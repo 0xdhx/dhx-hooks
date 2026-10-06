@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # dhx-pytest-cgroup-cap.sh — PreToolUse:Bash memory-cap interceptor (DHX-7).
-# Patterns: HP-003, HP-041, HP-045, HP-059
+# Patterns: HP-003, HP-041, HP-045, HP-059, HP-061
 #
 # Closes the DHX-7 OOM gap: dhx-test-gate.sh wraps pytest in a memory-capped
 # cgroup, but ONLY at Stop-hook time around the gate's OWN runner. A subagent (or
