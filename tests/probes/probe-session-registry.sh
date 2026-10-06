@@ -49,11 +49,24 @@
 #      once its reason->continuation answer landed in HP-042; this guard keeps it
 #      retired. A positive control (the registry row IS written) keeps it from
 #      passing vacuously.
+#   --- detached fdatasync after each append (2026-10-05 ruling, HP-079) ---
+#  18. both producers launch exactly one `sync -d <registry>` after an append, and
+#      the prompt hook none on an idempotent (already-registered) turn.
+#  19. the off switch: the sentinel $HOME/.claude/dhx-registry-skip-sync, or
+#      DHX_REGISTRY_SKIP_SYNC=1, suppresses the launch and keeps the row.
+#  20. a failed append launches nothing; a failing `sync` or a failing `setsid`
+#      leaves the hook silent, exit 0, row kept (fail-open).
+#  21. a `sync` that never returns does not hold the hook: it returns promptly
+#      through an EOF-waiting pipe, and the stuck sync sits in its own session
+#      holding only /dev/null on fds 0-2 (the 2026-05-25 inherited-pipe leak
+#      cannot recur). A 10-way concurrent SessionEnd burst under that stuck sync
+#      returns promptly with 10 intact rows.
 #
 # Backs: docs/decisions.md 2026-06-08 session-registry-producer row +
 #        docs/decisions.md 2026-06-09 UserPromptSubmit-backfill producer-fix row +
 #        docs/decisions.md 2026-09-18 end-reason sidecar instrument row +
-#        docs/decisions.md 2026-10-02 end-reason instrument retirement row.
+#        docs/decisions.md 2026-10-02 end-reason instrument retirement row +
+#        docs/decisions.md 2026-10-05 detached-fdatasync producer row.
 # Run:   bash tests/probes/probe-session-registry.sh
 #
 # SAFE_FOR_LIVE: yes
@@ -72,9 +85,17 @@ chk(){ if eval "$2"; then echo "OK   $1"; pass=$((pass+1)); else echo "FAIL $1";
 
 T=$(mktemp -d)
 [[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d failed for T (TMPDIR='${TMPDIR-}')"; exit 1; }
-trap 'rm -rf "$T"' EXIT
+SLOG="$T/sync.calls"   # the recording sync stub's ledger: one "<pid>\t<argv>" line per exec
+# Kill any stub still sleeping (hang mode) by its recorded PID, checked to be OUR sleep first.
+kill_hangs(){ local p _; [ -s "$SLOG" ] || return 0
+  while read -r p _; do [ "$(cat "/proc/$p/comm" 2>/dev/null)" = sleep ] && kill "$p" 2>/dev/null; done < "$SLOG"; return 0; }
+trap 'kill_hangs; rm -rf "$T"' EXIT
 mkdir -p "$T/.claude" "$T/bin"
 REG="$T/.claude/dhx-session-registry.tsv"
+# Off switch ON by default: the cases below spawn no real detached `sync` (a probe that leaks
+# detached workers is the 2026-09-25 leak class). The sync section removes it.
+SKIP="$T/.claude/dhx-registry-skip-sync"
+touch "$SKIP"
 
 # tmux stub: arg-aware, deterministic, no live server needed.
 #   display-message → a fixed session\twindow\tpane triple ($TMUX-present path).
@@ -278,6 +299,124 @@ chk "killswitch row still 9 fields"    '[ "$(awk -F"\t" "{print NF}" <<<"$row")"
 chk "killswitch field7 blank"          '[ -z "$(cut -f7 <<<"$row")" ]'
 chk "killswitch field9 blank"          '[ -z "$(cut -f9 <<<"$row")" ]'
 chk "killswitch made NO list-panes call" '[ ! -s "$MARK" ]'
+
+# ============================================================================
+# Detached fdatasync after each append (2026-10-05 ruling, HP-079).
+# The hooks run through a recording `sync` stub first on PATH, so no real sync
+# runs and its argv and count are observable. SYNC_MODE: log | fail | hang.
+# ============================================================================
+SB="$T/syncbin"; mkdir -p "$SB"
+cat > "$SB/sync" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\t%s\n' "$$" "$*" >> "$SYNC_LOG"
+case "${SYNC_MODE:-log}" in
+  fail) echo "sync stub failing" >&2; exit 1 ;;
+  hang) exec sleep 30 ;;
+esac
+STUB
+chmod +x "$SB/sync"
+calls(){ if [ -s "$SLOG" ]; then wc -l < "$SLOG"; else echo 0; fi; }
+# The sync is detached: wait (bounded, 2.5 s) for N recorded calls before asserting.
+settle(){ local i; for i in $(seq 1 50); do [ "$(calls)" -ge "$1" ] && return 0; sleep 0.05; done; return 0; }
+ms(){ echo $(( $(date +%s%N) / 1000000 )); }
+rm -f "$SKIP"
+
+# --- 20. end: one `sync -d <registry>` after the append ---
+: > "$REG"; : > "$SLOG"
+echo '{"session_id":"uuid-SE1"}' | env -i HOME="$T" SYNC_LOG="$SLOG" PATH="$SB:/usr/bin:/bin" bash "$E"; rc=$?
+settle 1
+chk "sync: end exit 0"                    '[ "$rc" = 0 ]'
+chk "sync: end row written"               '[ "$(cut -f3 "$REG")" = uuid-SE1 ]'
+chk "sync: end launched exactly 1 sync"   '[ "$(calls)" = 1 ]'
+chk "sync: end argv = -d <registry>"      '[ "$(cut -f2 "$SLOG")" = "-d $REG" ]'
+
+# --- 21. prompt: one sync on the appending turn, none on the idempotent turn ---
+: > "$REG"; : > "$SLOG"
+echo '{"session_id":"uuid-SP1","cwd":"/tmp"}' \
+  | env -i HOME="$T" CLAUDE_CONFIG_DIR="$CCDIR" SYNC_LOG="$SLOG" PATH="$SB:/usr/bin:/bin" bash "$P"; rc=$?
+settle 1
+chk "sync: prompt exit 0"                 '[ "$rc" = 0 ]'
+chk "sync: prompt launched exactly 1 sync" '[ "$(calls)" = 1 ]'
+chk "sync: prompt argv = -d <registry>"   '[ "$(cut -f2 "$SLOG")" = "-d $REG" ]'
+echo '{"session_id":"uuid-SP1","cwd":"/tmp"}' \
+  | env -i HOME="$T" CLAUDE_CONFIG_DIR="$CCDIR" SYNC_LOG="$SLOG" PATH="$SB:/usr/bin:/bin" bash "$P"
+sleep 0.3
+chk "sync: idempotent turn appends nothing" '[ "$(wc -l < "$REG")" = 1 ]'
+chk "sync: idempotent turn launches no sync" '[ "$(calls)" = 1 ]'
+
+# --- 22. off switch: sentinel file, then the env var — row kept, no sync ---
+: > "$REG"; : > "$SLOG"; touch "$SKIP"
+echo '{"session_id":"uuid-OFF1"}' | env -i HOME="$T" SYNC_LOG="$SLOG" PATH="$SB:/usr/bin:/bin" bash "$E"
+echo '{"session_id":"uuid-OFF2","cwd":"/tmp"}' \
+  | env -i HOME="$T" CLAUDE_CONFIG_DIR="$CCDIR" SYNC_LOG="$SLOG" PATH="$SB:/usr/bin:/bin" bash "$P"
+rm -f "$SKIP"
+echo '{"session_id":"uuid-OFF3"}' | env -i HOME="$T" DHX_REGISTRY_SKIP_SYNC=1 SYNC_LOG="$SLOG" PATH="$SB:/usr/bin:/bin" bash "$E"
+sleep 0.3
+chk "off: all 3 rows written"             '[ "$(wc -l < "$REG")" = 3 ]'
+chk "off: sentinel + env launched no sync" '[ "$(calls)" = 0 ]'
+# positive control: with both off, the next end DOES sync (the switch is not just broken)
+echo '{"session_id":"uuid-OFF4"}' | env -i HOME="$T" DHX_REGISTRY_SKIP_SYNC=0 SYNC_LOG="$SLOG" PATH="$SB:/usr/bin:/bin" bash "$E"
+settle 1
+chk "off: SKIP_SYNC=0 still syncs"        '[ "$(calls)" = 1 ]'
+
+# --- 23. fail-open: failed append, failing sync, failing setsid ---
+: > "$SLOG"; H2="$T/h2"; mkdir -p "$H2/.claude/dhx-session-registry.tsv"   # registry path is a DIRECTORY
+echo '{"session_id":"uuid-FA"}' | env -i HOME="$H2" SYNC_LOG="$SLOG" PATH="$SB:/usr/bin:/bin" bash "$E" 2>/dev/null; rc=$?
+sleep 0.3
+chk "failopen: failed append exit 0"      '[ "$rc" = 0 ]'
+chk "failopen: failed append launches no sync" '[ "$(calls)" = 0 ]'
+: > "$REG"
+out=$(echo '{"session_id":"uuid-FS"}' | env -i HOME="$T" SYNC_LOG="$SLOG" SYNC_MODE=fail PATH="$SB:/usr/bin:/bin" bash "$E" 2>&1); rc=$?
+settle 1
+chk "failopen: failing sync exit 0"       '[ "$rc" = 0 ]'
+chk "failopen: failing sync silent"       '[ -z "$out" ]'
+chk "failopen: failing sync row kept"     '[ "$(cut -f3 "$REG")" = uuid-FS ]'
+chk "failopen: failing sync DID run (control)" '[ "$(calls)" = 1 ]'
+FB="$T/failsetsid"; mkdir -p "$FB"
+printf '#!/usr/bin/env bash\necho "setsid stub failing" >&2\nexit 1\n' > "$FB/setsid"; chmod +x "$FB/setsid"
+: > "$REG"
+out=$(echo '{"session_id":"uuid-FSS","cwd":"/tmp"}' \
+  | env -i HOME="$T" CLAUDE_CONFIG_DIR="$CCDIR" SYNC_LOG="$SLOG" PATH="$FB:$SB:/usr/bin:/bin" bash "$P" 2>&1); rc=$?
+chk "failopen: failing setsid exit 0"     '[ "$rc" = 0 ]'
+chk "failopen: failing setsid silent"     '[ -z "$out" ]'
+chk "failopen: failing setsid row kept"   '[ "$(cut -f3 "$REG")" = uuid-FSS ]'
+
+# --- 24. a sync that never returns does not hold the hook ---
+# `out=$(...)` waits for EOF on the hook's stdout pipe, so an inherited pipe in the stuck
+# sync would hold this for the stub's full 30 s. Bound: 3 s (the hook takes ~10-30 ms).
+for h in E P; do
+  : > "$REG"; : > "$SLOG"
+  t0=$(ms)
+  out=$(echo "{\"session_id\":\"uuid-HANG-$h\",\"cwd\":\"/tmp\"}" \
+    | env -i HOME="$T" CLAUDE_CONFIG_DIR="$CCDIR" SYNC_LOG="$SLOG" SYNC_MODE=hang PATH="$SB:/usr/bin:/bin" bash "${!h}" 2>&1); rc=$?
+  dt=$(( $(ms) - t0 ))
+  settle 1
+  hp=$(cut -f1 "$SLOG" | head -1)
+  st=$(cat "/proc/$hp/stat" 2>/dev/null); rest=${st##*) }; read -r _ _ _ hsid _ <<< "$rest"
+  fds=$(for f in /proc/"$hp"/fd/*; do readlink "$f"; done 2>/dev/null | sort -u | tr '\n' ' ')
+  chk "hang[$h]: exit 0, silent"           '[ "$rc" = 0 ] && [ -z "$out" ]'
+  chk "hang[$h]: returned < 3 s (${dt} ms)" '[ "$dt" -lt 3000 ]'
+  chk "hang[$h]: row written"              '[ "$(cut -f3 "$REG")" = "uuid-HANG-$h" ]'
+  chk "hang[$h]: stuck sync still alive"   '[ "$(cat "/proc/$hp/comm" 2>/dev/null)" = sleep ]'
+  chk "hang[$h]: stuck sync in own session" '[ -n "$hsid" ] && [ "$hsid" = "$hp" ]'
+  chk "hang[$h]: stuck sync holds only /dev/null" '[ "$fds" = "/dev/null " ]'
+  kill_hangs
+done
+
+# --- 25. concurrent SessionEnd burst under a stuck sync: 10 rows, prompt return ---
+: > "$REG"; : > "$SLOG"
+t0=$(ms)
+for i in $(seq 1 10); do
+  echo "{\"session_id\":\"uuid-BURST-$i\"}" \
+    | env -i HOME="$T" SYNC_LOG="$SLOG" SYNC_MODE=hang PATH="$SB:/usr/bin:/bin" bash "$E" &
+done
+wait
+dt=$(( $(ms) - t0 ))
+settle 10
+chk "burst: 10 hooks returned < 5 s (${dt} ms)" '[ "$dt" -lt 5000 ]'
+chk "burst: 10 intact 3-field rows"       '[ "$(awk -F"\t" "NF==3" "$REG" | wc -l)" = 10 ] && [ "$(wc -l < "$REG")" = 10 ]'
+chk "burst: 10 syncs launched"            '[ "$(calls)" = 10 ]'
+kill_hangs
 
 echo "${pass} passed, ${fail} failed"
 [ "$fail" = 0 ]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-session-registry-end.sh — SessionEnd hook
-# Patterns: HP-042 (SessionEnd fires + provides session_id + is plugin-hostable), HP-017 (plugin manifest)
+# Patterns: HP-042 (SessionEnd fires + provides session_id + is plugin-hostable), HP-017 (plugin manifest), HP-079 (CC neither waits on nor kills a hook's setsid-detached child)
 #
 # Appends one `end` row to the shared session registry on session exit. A crash
 # (kill -9 / power loss) kills the process before SessionEnd fires, so a crashed
@@ -8,12 +8,20 @@
 # hint only (HP-042): the reader decides liveness from a live PID, never from end rows,
 # and one id can collect several ends.
 #
-# Durability: a plain O_APPEND with no fsync, by decision (2026-10-02, docs/decisions.md
-# "Registry NUL zero-fill"). When a WSL2 distro powers off, every live session ends at
-# once and this hook writes their end rows in the last seconds before the VM goes; those
-# rows can keep their size and lose their data, leaving NUL bytes (14 such rows on
-# 2026-10-02 alone). The readers tolerate it, and a lost row costs only the last-seen
-# stamp of a session that really did end.
+# Durability: O_APPEND, then a DETACHED fdatasync (operator ruling 2026-10-05, docs/decisions.md
+# "Registry producers: a detached fdatasync after each append"; it supersedes the 2026-10-02
+# no-fsync ruling). When a WSL2 distro powers off, every live session ends at once and this
+# hook writes their end rows in the last seconds before the VM goes; rows still in the page
+# cache keep their size and lose their data, leaving NUL bytes (14 such rows on 2026-10-02).
+# A host-crash canary lost 28 rows to plain append and 0 with fdatasync (HP-042).
+# `setsid -f sync -d` narrows the window to the sync's own few ms WITHOUT the hook waiting:
+# the sync runs in its own session with every fd on /dev/null, so a sync stuck in D state
+# (2026-05-25, ~/repos/cross-repo/docs/git/precommit-fd-leak-via-d-state-sync.md) holds no
+# pipe, and CC neither waits on nor kills it (HP-079). Measured: +0.8 ms median; 8 ms with
+# a sync that never returns. Best effort, not a guarantee: the sync stays in CC's cgroup, so
+# a stop can still kill it before it starts. Off switch, effective on the next append in
+# every running session: `touch ~/.claude/dhx-registry-skip-sync` (or
+# DHX_REGISTRY_SKIP_SYNC=1 in a new session's env). The readers tolerate NUL runs either way.
 #
 # Contract: ~/repos/cross-repo/.planning/backlog/2026-06-08-alive-session-recovery-registry.md
 # Registry path is LITERAL $HOME/.claude (see dhx-session-registry-start.sh header
@@ -53,6 +61,12 @@ fi
 
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-printf '%s\t%s\t%s\n' "$TS" end "$UUID" >> "$REGISTRY"
+printf '%s\t%s\t%s\n' "$TS" end "$UUID" >> "$REGISTRY" || exit 0
+
+# Durability: a DETACHED fdatasync after the append (see the header). It runs only after a
+# successful append, and the hook never waits on it.
+if [ "${DHX_REGISTRY_SKIP_SYNC:-0}" != 1 ] && [ ! -e "$HOME/.claude/dhx-registry-skip-sync" ]; then
+  setsid -f sync -d "$REGISTRY" </dev/null >/dev/null 2>&1
+fi
 
 exit 0

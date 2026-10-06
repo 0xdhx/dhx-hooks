@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-session-registry-prompt.sh — UserPromptSubmit hook
-# Patterns: HP-008 (UserPromptSubmit session_id/cwd/transcript_path), HP-017 (plugin manifest), HP-043 + HP-044 ($TMUX-absent pane resolution via /proc-ancestry → pane_pid), HP-028 (no `cmd | grep -m` under pipefail — pane map built via here-string)
+# Patterns: HP-008 (UserPromptSubmit session_id/cwd/transcript_path), HP-017 (plugin manifest), HP-043 + HP-044 ($TMUX-absent pane resolution via /proc-ancestry → pane_pid), HP-028 (no `cmd | grep -m` under pipefail — pane map built via here-string), HP-079 (CC neither waits on nor kills a hook's setsid-detached child)
 #
 # Self-backfill producer for the alive-session recovery registry. Replaces the
 # retired SessionStart `dhx-session-registry-start.sh` (birth capture). On each
@@ -39,11 +39,12 @@
 # (4096 B); concurrent appends from other sessions cannot interleave. A given
 # session fires UserPromptSubmit serially (one turn at a time), so a uuid never
 # races itself; the consumer keys by uuid, so a worst-case cross-session dup is
-# harmless. No flock (per contract). Durability: no fsync, by decision (2026-10-02,
-# docs/decisions.md "Registry NUL zero-fill"): on a WSL2 distro stop an append can keep
-# its size and lose its data, leaving NUL bytes where the row was (HP-042). A start row
-# is written on a session's first turn, so it is rarely in flight at a stop — none has
-# been measured lost — and the readers tolerate the NUL runs.
+# harmless. No flock (per contract). Durability: the append is followed by a DETACHED
+# fdatasync, on the appending (first) turn only — the same block, switch and rationale as
+# dhx-session-registry-end.sh's header (operator ruling 2026-10-05, docs/decisions.md
+# "Registry producers: a detached fdatasync after each append"; HP-042, HP-079). Measured
+# cost: +0.7 ms median on the first prompt; with a sync that never returns, the hook still
+# returned in 22 ms.
 #
 # Subagent defense-in-depth (optional per research — a Task subagent fired ZERO
 # UserPromptSubmit at 2.1.170, so this is belt-and-suspenders): skip any payload
@@ -251,6 +252,12 @@ fi
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$TS" start "$UUID" "$INSTANCE" "$SLUG" "$REPO" \
-  "$TMUX_SESSION" "$TMUX_WINDOW" "$PANE_ID" >> "$REGISTRY"
+  "$TMUX_SESSION" "$TMUX_WINDOW" "$PANE_ID" >> "$REGISTRY" || exit 0
+
+# Durability: a DETACHED fdatasync after the append (see the header). It runs only after a
+# successful append, and the hook never waits on it.
+if [ "${DHX_REGISTRY_SKIP_SYNC:-0}" != 1 ] && [ ! -e "$HOME/.claude/dhx-registry-skip-sync" ]; then
+  setsid -f sync -d "$REGISTRY" </dev/null >/dev/null 2>&1
+fi
 
 exit 0
