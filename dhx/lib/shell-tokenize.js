@@ -69,6 +69,41 @@ function findParenClose(str, i) {
   return str.length;
 }
 
+// Index of the `}` closing a `${` opened just before `i` (str.length - 1 when unterminated).
+// Nested `${ … }`, quoted spans, backslash escapes and `$( … )` are skipped, so
+// `${A[@]+"${A[@]}"}` closes at its own brace.
+function findBraceClose(str, i) {
+  let depth = 1;
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === "'") {
+      const j = str.indexOf("'", i + 1);
+      i = j === -1 ? str.length : j + 1;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < str.length && str[i] !== '"') {
+        if (str[i] === '\\') { i += 2; continue; }
+        if (str[i] === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
+        if (str[i] === '$' && str[i + 1] === '{') { i = findBraceClose(str, i + 2) + 1; continue; }
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
+    if (ch === '$' && str[i + 1] === '{') { depth++; i += 2; continue; }
+    if (ch === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return str.length - 1;
+}
+
 // Reads the tag word after `<<` / `<<-` starting at `i`.
 function readHeredocTag(str, i) {
   let stripTabs = false;
@@ -238,8 +273,11 @@ function tokenize(str) {
 
     if (ch === '$' && str[i + 1] === '{') {
       hasWord = true;
-      const j = str.indexOf('}', i);
-      const e = j === -1 ? str.length - 1 : j;
+      const e = findBraceClose(str, i + 2);
+      const inner = str.slice(i + 2, e);
+      const innerSubs = [];
+      collectSubstitutions(inner, innerSubs);
+      for (const sub of innerSubs) { nested.push(sub); wordSubs.push(sub); }
       buf += str.slice(i, e + 1);
       i = e + 1;
       continue;
@@ -377,4 +415,4 @@ function tokenize(str) {
 }
 
 
-module.exports = { findParenClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize };
+module.exports = { findParenClose, findBraceClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize };

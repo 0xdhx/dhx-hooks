@@ -1,0 +1,212 @@
+#!/usr/bin/env node
+// SAFE_FOR_LIVE: yes  (pure in-process unit cells: requires dhx/lib/shell-commands.js and
+//   dhx/lib/deny-rules.js and calls them on literal strings; the only file it touches is a
+//   mkdtempSync fixture settings.json for the evaluate() cells — never the live settings)
+//
+// probe-shell-commands.js
+//
+// 1. Invariant: the shared extractor (dhx/lib/shell-commands.js) returns the simple commands
+//    that will EXECUTE — wrappers / assignments (PATH= included) stripped; bash -c / sh -c /
+//    eval / env -S / xargs / find -exec / shell-stdin bodies unwrapped; $( ) recursed — while
+//    quoted text, grep patterns, commit messages and non-shell heredoc bodies stay data; and a
+//    body whose command head is built at runtime is reported OPAQUE. The matcher
+//    (dhx/lib/deny-rules.js) reproduces Claude Code's Bash rule shapes (legacy `X:*` prefix,
+//    wildcard with the single-trailing-star optional tail, exact, and the `xargs` variant), and
+//    evaluate() fails closed on unreadable settings / opaque bodies only for wrapped commands.
+// 2. Backs: docs/decisions.md 2026-10-07 deny re-evaluator row; HP-037 rule-shape model.
+// 3. Run: node tests/probes/probe-shell-commands.js
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const LIB = process.env.DHX_SHELL_LIB || path.join(__dirname, '..', '..', 'dhx', 'lib');
+let sc;
+let dr = null;
+try { sc = require(path.join(LIB, 'shell-commands.js')); } catch (e) {
+  console.log(`FAIL require shell-commands.js: ${e.message}`);
+  console.log('0 passed, 1 failed');
+  process.exit(1);
+}
+try { dr = require(path.join(LIB, 'deny-rules.js')); } catch { dr = null; }
+
+let pass = 0;
+let fail = 0;
+function ok(label, cond, detail) {
+  if (cond) { pass++; console.log(`OK   ${label}`); }
+  else { fail++; console.log(`FAIL ${label}${detail ? ` — ${detail}` : ''}`); }
+}
+const joined = (str) => sc.extractCommands(str).commands.map((c) => c.words.join(' '));
+
+// `want` = commands that must be present; `only` = exact list; `opaque` = expected opaque count.
+function cell(label, str, { want = [], only = null, opaque = 0, absent = [] }) {
+  let r;
+  try { r = sc.extractCommands(str); } catch (e) { ok(label, false, `threw ${e.message}`); return; }
+  const got = r.commands.map((c) => c.words.join(' '));
+  const miss = want.filter((w) => !got.includes(w));
+  const extra = absent.filter((a) => got.includes(a));
+  const onlyOk = only === null || JSON.stringify(got) === JSON.stringify(only);
+  ok(label, !miss.length && !extra.length && onlyOk && r.opaque.length === opaque,
+    `got ${JSON.stringify(got)} opaque=${r.opaque.length}`);
+}
+
+console.log('--- wrapped forms unwrap ---');
+cell('bash -c body', "bash -c 'git push --force x'", { want: ['git push --force x'] });
+cell('sh -c body (double-quoted)', 'sh -c "fakecmdR1 --force x"', { want: ['fakecmdR1 --force x'] });
+cell('eval body', "eval 'fakecmdR1 --force x'", { want: ['fakecmdR1 --force x'] });
+cell('eval operands concatenated', 'eval fakecmdR1 --force x', { want: ['fakecmdR1 --force x'] });
+cell('bash -lc combined flag', "bash -lc 'git push -f'", { want: ['git push -f'] });
+cell('nested bash -c in eval', `eval "bash -c 'git push -f'"`, { want: ['git push -f'] });
+cell('PATH= prefix stripped', 'PATH=/usr/bin:$PATH npm i gsd-core', { only: ['npm i gsd-core'] });
+cell('ordinary VAR= stripped', 'FOO=1 BAR=2 git push -f', { only: ['git push -f'] });
+cell('env with assignment', 'env FOO=1 git push -f', { only: ['git push -f'] });
+cell('env -i -u X', 'env -i -u HOME git push -f', { only: ['git push -f'] });
+cell('env -S split string', "env -S 'git push -f origin'", { want: ['git push -f origin'] });
+cell('command wrapper', 'command git push -f', { only: ['git push -f'] });
+cell('command -v is a lookup', 'command -v git', { only: [] });
+cell('timeout DURATION', 'timeout 5 git push -f', { only: ['git push -f'] });
+cell('timeout -k flag', 'timeout -k 2 30s git push -f', { only: ['git push -f'] });
+cell('sudo -u user', 'sudo -u root git push -f', { only: ['git push -f'] });
+cell('nice -n', 'nice -n 5 git push -f', { only: ['git push -f'] });
+cell('nohup + time', 'nohup time git push -f', { only: ['git push -f'] });
+cell('flock lockfile -c body', "flock /tmp/l -c 'git push -f'", { want: ['git push -f'] });
+cell('watch body', "watch -n 5 'git push -f'", { want: ['git push -f'] });
+cell('subshell + & + chain', '(cd /x && git push -f) & echo done', { only: ['cd /x', 'git push -f', 'echo done'] });
+cell('xargs sub-command', 'echo o | xargs git push -f', { want: ['echo o', 'git push -f'] });
+cell('xargs -I sh -c', "xargs -I{} sh -c 'git push -f {}'", { want: ['git push -f {}'] });
+cell('xargs -0 -n1 env', 'xargs -0 -n 1 env A=1 git push -f', { want: ['git push -f'] });
+cell('find -exec', 'find . -name x -exec git push -f \\;', { want: ['git push -f'] });
+cell('find -exec sh -c', "find . -exec sh -c 'git push -f' \\;", { want: ['git push -f'] });
+cell('$( ) in double quotes', 'echo "x $(git add -A) y"', { want: ['git add -A'] });
+cell('backticks', 'echo "`git checkout -b x`"', { want: ['git checkout -b x'] });
+cell('assignment-only $( )', 'FOO=$(git add -A)', { only: ['git add -A'] });
+cell('procsub', 'diff <(git push -f) b', { want: ['git push -f'] });
+cell('bash stdin heredoc', "bash <<'EOF'\ngit push --force\nEOF", { want: ['git push --force'] });
+cell('sh here-string', "sh <<< 'git push -f'", { want: ['git push -f'] });
+cell('piped echo into bash', "echo 'git push -f' | bash", { want: ['git push -f'] });
+cell('bash <(echo …) file mode', "bash <(echo 'git push -f')", { want: ['git push -f'] });
+cell('unquoted heredoc $( ) runs', 'cat <<EOF\n$(git add -A)\nEOF', { want: ['git add -A'] });
+cell('redirect target $( )', 'echo hi > "$(git add -A)"', { want: ['git add -A'] });
+cell('if keyword stripped', 'if git push --force x; then :; fi', { want: ['git push --force x'] });
+cell('while/do keywords stripped', 'while true; do git push -f; done', { want: ['git push -f'] });
+cell('! negation stripped', '! git push -f', { only: ['git push -f'] });
+cell('elif/else stripped', 'if a; then b; elif git push -f; then c; else git reset --hard; fi', { want: ['git push -f', 'git reset --hard'] });
+cell('$VAR in operand is determinable', 'bash -c "cd $D && make"', { want: ['cd $D', 'make'], opaque: 0 });
+
+console.log('--- data stays data ---');
+cell('rg pattern', "rg -n 'git push --force' docs/", { only: ['rg -n git push --force docs/'] });
+cell('grep alternation pipe in quotes', "grep -E 'x|git checkout -b f' notes.md", { only: ['grep -E x|git checkout -b f notes.md'] });
+cell('commit heredoc body', "git commit -F- <<'EOF'\nfix\n\ngit push origin +main\nEOF", { only: ['git commit -F-'] });
+cell('runbook heredoc', 'cat > r.md <<EOF\ngit reset --hard\nEOF', { only: ['cat'] });
+cell('quoted heredoc $( ) is literal', "cat <<'EOF'\n$(git add -A)\nEOF", { only: ['cat'] });
+cell('commit message with ; and |', 'git commit -m "fix parser; update | docs"', { only: ['git commit -m fix parser; update | docs'] });
+cell('single-quoted $( ) is literal', "echo '$(git add -A)'", { only: ['echo $(git add -A)'] });
+cell('comment', 'ls # git push -f', { only: ['ls'] });
+cell('bash file mode is a residual, not opaque', 'bash scripts/x.sh --force', { only: ['bash scripts/x.sh --force'], opaque: 0 });
+cell('cat file | bash is a residual', 'cat gen.sh | bash', { only: ['cat gen.sh', 'bash'], opaque: 0 });
+
+console.log('--- opaque bodies ---');
+cell('eval "$X"', 'eval "$X"', { opaque: 1 });
+cell('eval $cmd', 'eval $cmd', { opaque: 1 });
+cell('eval "$(ssh-agent -s)"', 'eval "$(ssh-agent -s)"', { want: ['ssh-agent -s'], opaque: 1 });
+cell('bash -c "$(cat f)"', 'bash -c "$(cat f)"', { want: ['cat f'], opaque: 1 });
+cell('bash -c double-quoted outer $( ) anywhere', 'bash -c "git push $(echo -f)"', { opaque: 1 });
+cell("bash -c '$CMD --force' (head var)", "bash -c '$CMD --force'", { opaque: 1 });
+cell("sudo $X in body", "bash -c 'sudo $X'", { opaque: 1 });
+cell('[[ && ]] inside a body is one test, not two commands', `bash -c '[[ -n "$A" && "$B" != x ]] && echo ok'`, { want: ['echo ok'], opaque: 0 });
+cell('[[ =~ (regex|alt) ]] inside a body', "bash -c '[[ $f =~ (^|/)r.out$ ]] && ls'", { want: ['ls'], opaque: 0 });
+cell('array literal inside a body', `bash -c 'ov=("$F/a:b" "$G/c"); echo "\${ov[@]}"'`, { opaque: 0 });
+cell('$( ) inside [[ ]] still runs', "[[ -n $(git add -A) ]] && echo y", { want: ['git add -A', 'echo y'] });
+cell('git push after ]] still seen', "[[ -d x ]] && git push -f", { want: ['git push -f'] });
+cell('nested ${A[@]+"${A[@]}"} keeps quoting in sync', `bash -c 'git commit -m "x \${S} (\${D})" -- \${A[@]+"\${A[@]}"}; echo "done (\${D})"'`, { want: ['echo done (${D})'], opaque: 0 });
+cell('$( ) inside ${X:-…} runs', 'echo ${X:-$(git add -A)}', { want: ['git add -A'] });
+cell('case arm patterns are not commands', `bash -c 'case "$f" in "/a $S"|"/b $S"*) echo one ;; *) echo two ;; esac'`, { want: ['echo one', 'echo two'], opaque: 0 });
+cell('case arm body still scanned', "case x in a) git push -f ;; esac", { want: ['git push -f'] });
+cell('same-command literal resolves eval "$SMOKE"', `SMOKE='git push --force x'; ( cd /tmp && eval "$SMOKE" )`, { want: ['git push --force x'], opaque: 0 });
+cell('same-command literal resolves bash -c "$X"', 'X="ls -la"; bash -c "$X"', { want: ['ls -la'], opaque: 0 });
+cell('${NAME} form resolves', "X='git push -f'; eval \"${X}\"", { want: ['git push -f'], opaque: 0 });
+cell('local NAME= resolves', "f(){ local X='git push -f'; eval \"$X\"; }; f", { want: ['git push -f'], opaque: 0 });
+cell('for-list values resolve', `for c in "git push -f" ls; do eval "$c"; done`, { want: ['git push -f', 'ls'], opaque: 0 });
+cell('every assigned value is scanned', `X=ls; X='git push -f'; eval "$X"`, { want: ['ls', 'git push -f'], opaque: 0 });
+cell('value from $( ) stays opaque', 'X=$(cat f); eval "$X"', { opaque: 1 });
+cell('unassigned name stays opaque', 'eval "$NEVER_SET"', { opaque: 1 });
+cell('positional stays opaque', `f(){ eval "$1"; }; f 'git push -f'`, { opaque: 1 });
+cell('top-level $X head is NOT a body', '$EDITOR file', { only: ['$EDITOR file'], opaque: 0 });
+
+if (dr) {
+  console.log('--- rule shapes (CC 2.1.292 parser) ---');
+  const m = (content, cand) => dr.matchRule(dr.parseRule(content), cand);
+  const shape = (content, type) => ok(`parseRule ${content} → ${type}`, dr.parseRule(content).type === type);
+  shape('get-shit-done-cc:*', 'prefix');
+  shape('git push --force *', 'wildcard');
+  shape('rm -rf /', 'exact');
+  shape('echo \\*', 'exact');
+  const mc = (content, cand, want) => ok(`${content} ${want ? 'matches' : 'misses'} '${cand}'`, m(content, cand) === want);
+  mc('git push --force *', 'git push --force', true);
+  mc('git push --force *', 'git push --force origin main', true);
+  mc('git push --force *', 'git push --force-with-lease', false);
+  mc('git reset --hard*', 'git reset --hard', true);
+  mc('git reset --hard*', 'git reset --hardly', true);
+  mc('git reset --hard*', 'git reset --soft', false);
+  mc('npm i *gsd-core*', 'npm i gsd-core', true);
+  mc('npm i *gsd-core*', 'npm i -g @opengsd/gsd-core@1', true);
+  mc('npm i *gsd-core*', 'npm info gsd-core', false);
+  mc('npm ins*gsd-core*', 'npm install gsd-core', true);
+  mc('get-shit-done-cc:*', 'get-shit-done-cc', true);
+  mc('get-shit-done-cc:*', 'get-shit-done-cc --x', true);
+  mc('get-shit-done-cc:*', 'get-shit-done-ccx', false);
+  mc('get-shit-done-cc:*', 'xargs get-shit-done-cc', true);
+  mc('git push -f *', 'xargs git push -f', true);
+  mc('rm -rf /', 'rm -rf /', true);
+  mc('rm -rf /', 'rm -rf /tmp', false);
+  mc('dd if=*', 'dd if=/dev/zero of=x', true);
+  mc('dd if=*', 'echo dd if=x', false);
+  mc('mkfs *', 'mkfs', true);
+  mc('two * stars *', 'two  stars', false);
+  mc('echo \\*', 'echo *', true);
+  mc('echo \\*', 'echo x', false);
+  mc('ls *', 'lsof', false);
+  mc('ls*', 'lsof', true);
+
+  console.log('--- evaluate() ---');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-shell-commands-'));
+  const settings = path.join(tmp, 'settings.json');
+  fs.writeFileSync(settings, JSON.stringify({ permissions: { deny: [
+    'Read(./.env*)', 'Bash(git push --force *)', 'Bash(dd if=*)', 'Bash(get-shit-done-cc:*)', 'Bash(rm -rf /)',
+  ] } }));
+  const empty = path.join(tmp, 'empty.json');
+  fs.writeFileSync(empty, JSON.stringify({ permissions: { deny: ['Read(./.env*)'] } }));
+  const env = (f) => ({ DHX_DENY_SETTINGS: f, HOME: os.homedir() });
+  const ev = (label, f, cmd, code) => {
+    let v;
+    try { v = dr.evaluate(cmd, env(f)); } catch (e) { ok(label, false, `threw ${e.message}`); return; }
+    ok(label, code === null ? v === null : (v !== null && v.code === code), `got ${v ? v.code : 'null'}`);
+  };
+  ev('rule via bash -c', settings, "bash -c 'git push --force x'", 'rule');
+  ev('rule via PATH=', settings, 'PATH=/x:$PATH dd if=/dev/zero of=y', 'rule');
+  ev('rule bare (redundant with CC, still denied)', settings, 'dd if=/dev/zero of=y', 'rule');
+  ev('quoted --force dequoted', settings, 'git push "--force" origin', 'rule');
+  ev('data allowed', settings, "rg 'git push --force' docs/", null);
+  ev('commit message allowed', settings, `git commit -m "bash -c 'dd if=/dev/zero'"`, null);
+  ev('opaque body denied', settings, 'eval "$X"', 'body-undeterminable');
+  ev('resolved variable body hits the rule', settings, `CMD='git push --force o'; eval "$CMD"`, 'rule');
+  ev('opaque body, zero Bash rules → allow', empty, 'eval "$X"', null);
+  ev('unreadable + wrapped → deny', path.join(tmp, 'missing.json'), "bash -c 'ls'", 'settings-unreadable');
+  ev('unreadable + PATH= → deny', path.join(tmp, 'missing.json'), 'PATH=/x ls', 'settings-unreadable');
+  ev('unreadable + plain → allow', path.join(tmp, 'missing.json'), 'ls -la', null);
+  fs.writeFileSync(path.join(tmp, 'bad.json'), '{not json');
+  ev('unparsable + wrapped → deny', path.join(tmp, 'bad.json'), "eval 'ls'", 'settings-unreadable');
+  const v = dr.evaluate("bash -c 'git push --force x'", env(settings));
+  ok('reason names the rule and the via chain', v && /Bash\(git push --force \*\)/.test(v.reason) && /bash -c/.test(v.reason),
+    v && v.reason.split('\n')[0]);
+  ok('reason lines fit 76 columns', v && v.reason.split('\n').every((l) => l.length <= 76),
+    v && String(Math.max(...v.reason.split('\n').map((l) => l.length))));
+  fs.rmSync(tmp, { recursive: true, force: true });
+} else {
+  fail++;
+  console.log('FAIL require deny-rules.js');
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

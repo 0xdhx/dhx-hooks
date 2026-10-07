@@ -590,6 +590,71 @@ for bad in ['isSecretBasename', 'GLOB_PROBES', 'NON_SECRET_ENV_SUFFIXES', 'final
             "require('./lib/"]:
     assert bad not in out, f'leftover: {bad}'
 
+# Tokenizer fix (dhx, 2026-10-07): GSD's `${` branch ends at the FIRST `}`, so a nested
+# parameter expansion — `${A[@]+"${A[@]}"}`, the prompt-closeout block's own idiom — closes
+# early and the stray `"` desyncs quoting for the rest of the command (measured over 60 days
+# of transcripts: every closeout run through `bash -c` / `bash <<` mis-split). Match the brace
+# with nesting, quotes and `$( )` honoured, and record `$( )` / backticks inside it as the
+# word's substitutions, since bash runs them (`${X:-$(cmd)}`).
+out = once(out, """    if (ch === '$' && str[i + 1] === '{') {
+      hasWord = true;
+      const j = str.indexOf('}', i);
+      const e = j === -1 ? str.length - 1 : j;
+      buf += str.slice(i, e + 1);
+      i = e + 1;
+      continue;
+    }
+""", """    if (ch === '$' && str[i + 1] === '{') {
+      hasWord = true;
+      const e = findBraceClose(str, i + 2);
+      const inner = str.slice(i + 2, e);
+      const innerSubs = [];
+      collectSubstitutions(inner, innerSubs);
+      for (const sub of innerSubs) { nested.push(sub); wordSubs.push(sub); }
+      buf += str.slice(i, e + 1);
+      i = e + 1;
+      continue;
+    }
+""", 'brace-expansion')
+out = once(out, "// Reads the tag word after `<<` / `<<-` starting at `i`.\n",
+           """// Index of the `}` closing a `${` opened just before `i` (str.length - 1 when unterminated).
+// Nested `${ … }`, quoted spans, backslash escapes and `$( … )` are skipped, so
+// `${A[@]+"${A[@]}"}` closes at its own brace.
+function findBraceClose(str, i) {
+  let depth = 1;
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\\\') { i += 2; continue; }
+    if (ch === "'") {
+      const j = str.indexOf("'", i + 1);
+      i = j === -1 ? str.length : j + 1;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < str.length && str[i] !== '"') {
+        if (str[i] === '\\\\') { i += 2; continue; }
+        if (str[i] === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
+        if (str[i] === '$' && str[i + 1] === '{') { i = findBraceClose(str, i + 2) + 1; continue; }
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
+    if (ch === '$' && str[i + 1] === '{') { depth++; i += 2; continue; }
+    if (ch === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return str.length - 1;
+}
+
+// Reads the tag word after `<<` / `<<-` starting at `i`.
+""", 'brace-close-fn')
+
 # L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
 # re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
 # transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.
@@ -611,7 +676,7 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 'use strict';
 
 """
-TOK_FOOTER = '\nmodule.exports = { findParenClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize };\n'
+TOK_FOOTER = '\nmodule.exports = { findParenClose, findBraceClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize };\n'
 TOK_REQUIRE = (RULE + '// Bash command scan — pass 1: tokenizer (shared: dhx/lib/shell-tokenize.js)\n' + RULE +
                '\nconst { tokenize } = require(\'./lib/shell-tokenize.js\');\n\n')
 out = out[:t0] + TOK_REQUIRE + out[t1:]
