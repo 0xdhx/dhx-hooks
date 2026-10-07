@@ -8,9 +8,9 @@
 # stamp this writes is inert. Script kept on disk ONE CYCLE for one-line
 # reversibility (re-add the hooks.json entry) per Checkpoint-8 deliberate-retirement
 # (mirrors the dhx-plugin-cache-staleness-detector retirement, docs/decisions.md
-# 2026-06-11). Live unwire takes effect on the operator's next `claude plugin
-# install dhx@dhx-local --scope user` re-cache + `/exit`+resume (HP-012); until then
-# the cached 0.1.x manifest keeps firing this harmlessly. See docs/decisions.md
+# 2026-06-11). The unwire took effect at the next session start or /reload-plugins:
+# CC reads a directory-source plugin's manifest live, not the cache copy (HP-020
+# read-path; docs/decisions.md 2026-09-19 row, D-01 fixture `cache_read_path: no`). See docs/decisions.md
 # 2026-06-13 retirement row + docs/backlog.md current-session-stamp-retire-migrate.
 # ============================================================================
 # dhx-session-id-stamp.sh — SessionStart hook
