@@ -340,7 +340,7 @@ assert "[p] scripts/changeset/cli.cjs (listed) → exit 2" bash -c '[ "$1" = "2"
 # // INVARIANT: the arm is manifest MEMBERSHIP, not the directory. dhx-* hooks,
 # // scripts/dhx-sym.sh, stale gsd-era lib files the manifest dropped, and other
 # // local files share these dirs and must never block.
-for f in hooks/dhx-gsd-canonical-mirror-gate.sh hooks/cc-check-update.js hooks/lib/cli-exit.js \
+for f in hooks/dhx-gsd-canonical-mirror-gate.sh hooks/dhx-statusline.js hooks/cc-check-update.js hooks/lib/cli-exit.js \
          hooks/archive/CHANGELOG.md scripts/dhx-sym.sh scripts/context-bar.sh scripts/changeset/README.md; do
   run_gate_m "$HOME/.claude/$f" "$MANIFEST_OK"
   assert "[q] unlisted $f → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
