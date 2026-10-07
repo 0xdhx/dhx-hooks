@@ -26,7 +26,9 @@
 #
 # --- What it observes, and why that is evidence ---
 # Two plugin-channel writers leave records under <cache>/<leg>/<sha256-16 of session id>/:
-#   session-start/  the manifest's SessionStart dispatcher, as its FIRST action (the "beat")
+#   session-start/  the manifest's SessionStart beat writer, session-start-schedule.sh, as its
+#                   FIRST action (the "beat"; written by the session-start.sh dispatcher until
+#                   the 2026-10-06 split)
 #   prompt/         dhx-session-registry-prompt.sh, on every UserPromptSubmit
 # A record from either is proof the manifest channel loaded AND CC routed an event into it.
 # Disk state is not proof of that and never was -- correct symlinks, a correct manifest and a
@@ -56,7 +58,7 @@
 #                                 are genuinely not in the running process.
 #   3. manifest edited mid-session -> beat PRESENT -> SILENT. HP-020: registration does not
 #      hot-reload, so a hook added to the manifest just now legitimately will not fire until
-#      a reload -- but the dispatcher already ran at SessionStart and its beat is already on
+#      a reload -- but the beat writer already ran at SessionStart and its beat is already on
 #      disk. Keying on channel records rather than on manifest freshness is what keeps this
 #      hook quiet through every hook-development session in this repo, which is the failure
 #      mode that would get it disabled within a day.
@@ -99,10 +101,10 @@
 #     warning text says "two independent misses, not proof" for exactly this reason (close
 #     review rounds 1-2, 2026-09-24).
 #
-# --- Digest chain must match the dispatcher's byte for byte ---
+# --- Digest chain must match the beat writer's byte for byte ---
 # `printf '%s'` (never echo -- the trailing newline would be hashed), sha256sum then shasum,
-# cut -c1-16. Same chain as the dispatcher's _dhx_digest16. If neither tool exists, the
-# dispatcher writes no beat AND this hook computes no key, so both sides fail together and
+# cut -c1-16. Same chain as session-start-schedule.sh's _dhx_digest16. If neither tool exists,
+# the beat writer writes no beat AND this hook computes no key, so both sides fail together and
 # this exits silent rather than crying wolf. That symmetry is deliberate.
 #
 # Kill switch: DHX_GUARD_LOAD_ASSERT=0.
@@ -276,7 +278,7 @@ LIMIT="This is a channel-level assertion only; it does not speak to whether any 
 FIX="Run '/reload-plugins' or restart, then 'bash ~/repos/hooks/scripts/verify-hooks.sh'."
 if [ "$STATE" = "sessionstart" ]; then
   MSG="SECURITY: the dhx plugin did not load this session -- SessionStart fired, but no dhx plugin hook has left a record since. Its PreToolUse guards are not running. $FIX"
-  CTX="The dhx plugin channel did not load for this session. SessionStart fired for it (the settings channel stamped it), yet the manifest's SessionStart dispatcher left no beat record under $BEAT_DIR -- writing one is its first action -- and the plugin's prompt hook wrote nothing under $PROMPT_DIR within ${WAIT_MS} ms of this prompt. Consequence: the following PreToolUse guards are NOT running, and tool calls they would normally refuse will now succeed silently -- $GUARDS. $LIMIT Treat destructive, credential-reading and outbound-write operations as UNGUARDED until a reload is confirmed. Warned once per session."
+  CTX="The dhx plugin channel did not load for this session. SessionStart fired for it (the settings channel stamped it), yet the manifest's SessionStart beat writer left no beat record under $BEAT_DIR -- writing one is its first action -- and the plugin's prompt hook wrote nothing under $PROMPT_DIR within ${WAIT_MS} ms of this prompt. Consequence: the following PreToolUse guards are NOT running, and tool calls they would normally refuse will now succeed silently -- $GUARDS. $LIMIT Treat destructive, credential-reading and outbound-write operations as UNGUARDED until a reload is confirmed. Warned once per session."
 else
   MSG="SECURITY: the dhx plugin appears not to have loaded -- no dhx plugin hook has left any record for this session over two prompts. Treat its PreToolUse guards as absent. $FIX"
   CTX="The dhx plugin channel appears not to have loaded for this session. Claude Code fired no SessionStart for this session id (the shape of a fork, a resume-mint or a continuation), so there is no SessionStart evidence either way; but the plugin's prompt hook, which records every prompt under $PROMPT_DIR, wrote nothing for the previous prompt and nothing within ${WAIT_MS} ms of this one. That is two independent misses, not proof. Likely consequence: the following PreToolUse guards are not running, and tool calls they would normally refuse would succeed silently -- $GUARDS. $LIMIT Treat destructive, credential-reading and outbound-write operations as UNGUARDED until a reload is confirmed or a guarded command is seen refused. Warned once per session."

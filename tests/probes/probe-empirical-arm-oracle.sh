@@ -36,13 +36,13 @@
 #      discriminating pair, so the gate is shown to key on the variables
 #   9. WIRING — the arm sources the lib, calls arm_classify, carries no inline
 #      REFUTE assignment, and is tagged `# CC-STDERR-EXEMPT:` exactly once
-#  10. CONTROL (D4, 2026-09-19) — CONTROL_FIRED keys on session-start.sh's OWN
-#      beat record under $DHX_HOOKS_CACHE_DIR/session-start, never on a debug
+#  10. CONTROL (D4, 2026-09-19) — CONTROL_FIRED keys on the dhx plugin's OWN
+#      SessionStart beat record (session-start-schedule.sh since 2026-10-06) under $DHX_HOOKS_CACHE_DIR/session-start, never on a debug
 #      line: a log carrying the `Hook SessionStart:startup (SessionStart) error:`
 #      ENOENT line (what the old control read, satisfied by the sandbox's own
 #      dhx-vitals-banner.sh miss — H3 cell E) with no beat → control no →
 #      INCONCLUSIVE; a beat record → yes; the arm exports DHX_HOOKS_CACHE_DIR and
-#      the dispatcher's `_SCH_HB_DIR` honours it with the `/session-start` suffix
+#      the beat writer's `_SCH_HB_DIR` honours it with the `/session-start` suffix
 #  11. RE-STAMP POLICY (2026-09-24) — arm_restamp_owed's truth table (absent /
 #      same / flip / inconclusive / malformed, frontmatter-only read); write-result
 #      refuses a no-owed rewrite with rc 3 and writes nothing, judges a D-05-
@@ -242,7 +242,9 @@ chk "arm's informational SessionStart listing reads both levels (a 2.1.284+ fail
 # ---------------------------------------------------------------------------
 echo "### 10. CONTROL (D4) — the beat record is the control, the debug line is not"
 # ---------------------------------------------------------------------------
-DISPATCHER="$REPO/dhx-plugin/plugins/dhx/hooks/session-start.sh"
+# The beat writer: the schedule pair hook, split out of session-start.sh on 2026-10-06
+# (same manifest, same cache root, same record — only the file that writes it moved).
+BEAT_WRITER="$REPO/dhx-plugin/plugins/dhx/hooks/session-start-schedule.sh"
 BEAT="$ROOT/hooks-cache/session-start"
 chk "no cache dir → no" "$(arm_control_fired "$BEAT")" no
 mkdir -p "$BEAT/058549d3851b258a"
@@ -261,15 +263,15 @@ chk "…args carry control no" "$CLASS_ARGS" "--cache-read-path inconclusive --c
 case "$CLASS_LABEL" in *"beat record"*) ok "label names the missing beat record" ;; *) bad "label does not name the beat: $CLASS_LABEL" ;; esac
 arm_classify no "$(arm_control_fired "$BEAT")" "$(arm_stop_dispatched "$AUTH")" no
 chk "same log WITH the beat → REFUTE" "$CLASS_VERDICT" REFUTE
-# wiring: arm ↔ dispatcher agree on the env var and the suffix
+# wiring: arm ↔ beat writer agree on the env var and the suffix
 chk "arm exports DHX_HOOKS_CACHE_DIR into the sandbox" "$(grep -cE '^export DHX_HOOKS_CACHE_DIR="\$SANDBOX/hooks-cache"$' "$ARM")" 1
 chk "arm reads CONTROL_DIR=\$DHX_HOOKS_CACHE_DIR/session-start" "$(grep -cE '^CONTROL_DIR="\$DHX_HOOKS_CACHE_DIR/session-start"$' "$ARM")" 1
 chk "arm sets CONTROL_FIRED from arm_control_fired only" "$(grep -cE '^CONTROL_FIRED=\$\(arm_control_fired "\$CONTROL_DIR"\)$' "$ARM")" 1
 chk "arm no longer derives CONTROL_FIRED from a debug-file grep" "$(grep -cE 'grep -q?E "session-start\|SessionStart"' "$ARM")" 0
-chk "dispatcher's _SCH_HB_DIR honours DHX_HOOKS_CACHE_DIR with the /session-start suffix" \
-    "$(grep -cF '_SCH_HB_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start"' "$DISPATCHER")" 1
-chk "dispatcher writes the record as <dir>/<session16>/<event>.<ms>.<pid>.<nonce>.json" \
-    "$(grep -cF '_SCH_REC_F="$_SCH_REC_DIR/$_SCH_EV_NAME.$_SCH_MS.$$.$RANDOM.json"' "$DISPATCHER")" 1
+chk "beat writer's _SCH_HB_DIR honours DHX_HOOKS_CACHE_DIR with the /session-start suffix" \
+    "$(grep -cF '_SCH_HB_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start"' "$BEAT_WRITER")" 1
+chk "beat writer writes the record as <dir>/<session16>/<event>.<ms>.<pid>.<nonce>.json" \
+    "$(grep -cF '_SCH_REC_F="$_SCH_REC_DIR/$_SCH_EV_NAME.$_SCH_MS.$$.$RANDOM.json"' "$BEAT_WRITER")" 1
 
 # ---------------------------------------------------------------------------
 echo "### 11. RE-STAMP POLICY (2026-09-24) — the fixture records the last verdict CHANGE"

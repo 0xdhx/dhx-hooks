@@ -7,9 +7,12 @@
 # Exercises the /dhx:schedule DELIVERY-LEG wiring (cross-repo phase 40):
 #
 #   A. UserPromptSubmit leg — dhx/dhx-schedule-prompt.sh, registered in the plugin manifest.
-#   B. SessionStart leg     — dhx/dhx-schedule-context.sh, invoked as a session-start.sh
-#                             DISPATCHER CHILD (deliberately NOT a registered hook; a second
-#                             registration would run it twice).
+#   B. SessionStart leg     — dhx/dhx-schedule-context.sh, invoked as the CHILD of
+#                             dhx-plugin/.../hooks/session-start-schedule.sh, which is its own
+#                             registered SessionStart hook beside the advisory dispatcher
+#                             session-start.sh (2026-10-06), so the due list rides an attachment
+#                             of its own (HP-080). The shim itself is deliberately NOT registered:
+#                             that would run it twice.
 #   C. Two event-correlated reference writers, one per leg's reference hook, each writing ONE
 #      immutable record per occurrence (schema_version 2, cross-repo design note
 #      2026-08-23-dhx-schedule-beat-record-layout-and-gc-design.md §1-§2) under
@@ -57,6 +60,9 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOOKS_JSON="$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/hooks.json"
 DISPATCHER="$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/session-start.sh"
+# The SessionStart PAIR hook: reference record, then the schedule child, then its list — split out
+# of DISPATCHER on 2026-10-06. Override seam so a mutant copy can be driven as a negative control.
+SCHED_HOOK="${DHX_PROBE_SCHED_HOOK_OVERRIDE:-$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/session-start-schedule.sh}"
 # DHX_PROBE_*_OVERRIDE: the hook-path seam, so [B16] can be driven against a pre-fix copy.
 PROMPT_SHIM="${DHX_PROBE_PROMPT_SHIM_OVERRIDE:-$REPO_ROOT/dhx/dhx-schedule-prompt.sh}"
 CTX_SHIM="$REPO_ROOT/dhx/dhx-schedule-context.sh"
@@ -82,25 +88,46 @@ if command -v jq >/dev/null 2>&1 && [ -f "$HOOKS_JSON" ]; then
     && check "[A2] that entry carries \"timeout\": 5 (parity with its neighbours)" ok \
     || check "[A2] that entry carries \"timeout\": 5" fail
 
-  # The context leg is a DISPATCHER CHILD. A SessionStart registration would run it twice.
+  # The context leg is session-start-schedule.sh's CHILD. A registration would run it twice.
   jq -e '[.hooks.SessionStart[]?.hooks[]?
           | select(.command | test("dhx-schedule-context\\.sh"))] | length == 0' \
      "$HOOKS_JSON" >/dev/null 2>&1 \
     && check "[A3] dhx-schedule-context.sh is NOT registered under SessionStart (child, not hook — would double-fire)" ok \
     || check "[A3] dhx-schedule-context.sh is NOT registered under SessionStart" fail
+
+  # A3b — the pair hook IS registered, once. Position is not asserted (concurrent execution).
+  jq -e '[.hooks.SessionStart[]?.hooks[]?
+          | select(.command | test("hooks/session-start-schedule\\.sh"))] | length == 1' \
+     "$HOOKS_JSON" >/dev/null 2>&1 \
+    && check "[A3b] session-start-schedule.sh is registered under SessionStart (exactly once — its own attachment)" ok \
+    || check "[A3b] session-start-schedule.sh is registered under SessionStart exactly once" fail
 else
   check "[A1-A3] hooks.json present + jq available" fail "missing"
 fi
 
-# A4 — dispatcher child line, hardcoded absolute path form (matches every sibling). Repinned
+# A4 — the pair hook's child line, hardcoded absolute path form. Retargeted 2026-10-06 from
+# session-start.sh to session-start-schedule.sh, the line itself unchanged. Repinned
 # 2026-09-03 when the SESSION key joined the event digest on this line; pinning the whole line
 # is the point — it is why adding a forwarded value cannot pass silently.
 # Repinned again 2026-09-14: the line is now a command substitution into `_SCH_CTX_OUT` — the
 # child RUNS directly under the reference record and its stdout is EMITTED later (see [B15]).
-grep -qE '^_SCH_CTX_OUT=\$\(printf .%s. "\$INPUT" \| DHX_SCHEDULE_EVENT_HASH="\$_SCH_EV_KEY" DHX_SCHEDULE_SESSION_KEY="\$_SCH_HB_KEY" bash /home/dhx/\.claude/hooks/dhx-schedule-context\.sh \|\| true\)$' "$DISPATCHER" 2>/dev/null \
-  && grep -qE '^if \[ -n "\$_SCH_CTX_OUT" \]; then printf .%s\\n. "\$_SCH_CTX_OUT"; fi$' "$DISPATCHER" 2>/dev/null \
-  && check "[A4] session-start.sh dispatches dhx-schedule-context.sh (absolute path + BOTH forwarded values; captured, then emitted)" ok \
-  || check "[A4] session-start.sh dispatches dhx-schedule-context.sh (absolute path + BOTH forwarded values; captured, then emitted)" fail
+grep -qE '^_SCH_CTX_OUT=\$\(printf .%s. "\$INPUT" \| DHX_SCHEDULE_EVENT_HASH="\$_SCH_EV_KEY" DHX_SCHEDULE_SESSION_KEY="\$_SCH_HB_KEY" bash /home/dhx/\.claude/hooks/dhx-schedule-context\.sh \|\| true\)$' "$SCHED_HOOK" 2>/dev/null \
+  && grep -qE '^if \[ -n "\$_SCH_CTX_OUT" \]; then printf .%s\\n. "\$_SCH_CTX_OUT"; fi$' "$SCHED_HOOK" 2>/dev/null \
+  && check "[A4] session-start-schedule.sh dispatches dhx-schedule-context.sh (absolute path + BOTH forwarded values; captured, then emitted)" ok \
+  || check "[A4] session-start-schedule.sh dispatches dhx-schedule-context.sh (absolute path + BOTH forwarded values; captured, then emitted)" fail
+
+# A3c — the advisory dispatcher no longer runs the schedule child or writes the reference record.
+# Either one back in session-start.sh is a second schedule invocation (a surplus record the health
+# verb reads as MISSING-REFERENCE) or a second reference beat (a deficit it reads as DEAD) — and
+# a list back in the shared attachment is the persisted-preview loss [B19] measures. Code lines
+# only: comments there may name the pair hook.
+# One process, no pipe: a `grep -v … | grep -q …` under pipefail is the SIGPIPE false-negative
+# shape probe-sigpipe-pipefail-shapes.sh rejects.
+if awk '!/^[[:space:]]*#/ && /dhx-schedule-context\.sh|_dhx_sch_record|_SCH_CTX_OUT/ {f=1} END {exit !f}' "$DISPATCHER"; then
+  check "[A3c] session-start.sh runs neither the schedule child nor the reference record" fail "found a schedule-pair code line"
+else
+  check "[A3c] session-start.sh runs neither the schedule child nor the reference record (the pair lives in session-start-schedule.sh)" ok
+fi
 
 # A5-A6 — both shims are structurally unable to break their event.
 for pair in "PROMPT_SHIM:dhx-schedule-prompt.sh" "CTX_SHIM:dhx-schedule-context.sh"; do
@@ -132,7 +159,7 @@ fi
 # A10-A11 — both reference writers emit the schema_version-2 record through the retrying
 # transaction function, honour the reader's cache-root override, and never write the legacy
 # flat slot (a `count` field or `last_fire_at` is the tell that the old printf came back).
-for pair in "A10:REGISTRY_HOOK:dhx-session-registry-prompt.sh" "A11:DISPATCHER:session-start.sh"; do
+for pair in "A10:REGISTRY_HOOK:dhx-session-registry-prompt.sh" "A11:SCHED_HOOK:session-start-schedule.sh"; do
   id="${pair%%:*}"; rest="${pair#*:}"; var="${rest%%:*}"; name="${rest##*:}"; f="${!var}"
   if grep -q '"schema_version":2,"kind":"%s","leg":"%s","fired_at":"%s","event_hash":%s,"session_hash_stdin":"%s","session_hash_env":"%s"' "$f" \
      && grep -q '^_dhx_sch_record()' "$f" \
@@ -154,12 +181,12 @@ else
   check "[A13] registry writer gates its record on the shim's eligibility predicate" fail
 fi
 
-# A12 — the never-emit-JSON rule for the dispatcher child. A JSON child corrupts the
-# dispatcher's WHOLE concatenated payload, not merely its own contribution.
+# A12 — the never-emit-JSON rule for the context child. Its parent prints the captured text as
+# plain session context, so a JSON emission would reach the model as a raw object.
 if grep -qE "jq -n|hookSpecificOutput|systemMessage|printf '\{" "$CTX_SHIM" 2>/dev/null; then
-  check "[A12] dhx-schedule-context.sh emits no JSON (plain-text-only dispatcher child)" fail "found a JSON emission shape"
+  check "[A12] dhx-schedule-context.sh emits no JSON (plain-text-only child)" fail "found a JSON emission shape"
 else
-  check "[A12] dhx-schedule-context.sh emits no JSON (plain-text-only dispatcher child)" ok
+  check "[A12] dhx-schedule-context.sh emits no JSON (plain-text-only child)" ok
 fi
 
 echo "=== B. Behavioural smoke — graceful absence (mktemp cache root, absent renderer) ==="
@@ -283,9 +310,10 @@ console.log(n+" "+bad);' "$STORE" "$FH/.cache/dhx/hooks" 2>"$SB/v-err")
     # B13b — QW_CELL=1 (a measured quota cell's client session, 2026-09-23, N9 B R-B12): nothing
     # any of these hooks prints reaches the cell's cached prompt, and every record stays true.
     # The prompt shim prints nothing and the registry writes no prompt-leg beat (the pair stays
-    # whole: neither side). The dispatcher prints NOTHING yet still writes its session-start
-    # reference beat — the settings-channel observer dhx-guard-load-assert.sh keys on that beat,
-    # and the first version of this guard exited before it, so the observer injected "the dhx
+    # whole: neither side). The dispatcher AND the schedule pair hook print NOTHING, yet the pair
+    # hook still writes its session-start reference beat — the settings-channel observer
+    # dhx-guard-load-assert.sh keys on that beat, and the first version of this guard (in the
+    # dispatcher, before the 2026-10-06 split) exited before it, so the observer injected "the dhx
     # plugin did not load" naming the per-session beat path (proof pair 2026-09-23, read 26,812).
     # So the observer is run on the same session and must print nothing. POSITIVE control: the
     # same eligible prompt payload without the term writes a prompt-leg record.
@@ -294,16 +322,17 @@ console.log(n+" "+bad);' "$STORE" "$FH/.cache/dhx/hooks" 2>"$SB/v-err")
     printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$REGISTRY_HOOK" >"$SB/b13b-reg.out" 2>&1
     printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$PROMPT_SHIM" >"$SB/b13b-shim.out" 2>/dev/null
     printf '{"session_id":"probe-sched-0001","source":"startup"}' | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 timeout 120 bash "$DISPATCHER" >"$SB/b13b-disp.out" 2>/dev/null
+    printf '{"session_id":"probe-sched-0001","source":"startup"}' | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 timeout 120 bash "$SCHED_HOOK" >"$SB/b13b-sched.out" 2>/dev/null
     printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$GLA" >"$SB/b13b-gla.out" 2>&1
     NPROMPT=$(find "$CC6/prompt" -type f 2>/dev/null | wc -l | tr -d ' ')
     NSS=$(find "$CC6/session-start" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
-    O13B=$(cat "$SB/b13b-reg.out" "$SB/b13b-shim.out" "$SB/b13b-disp.out" "$SB/b13b-gla.out" | wc -c | tr -d ' ')
+    O13B=$(cat "$SB/b13b-reg.out" "$SB/b13b-shim.out" "$SB/b13b-disp.out" "$SB/b13b-sched.out" "$SB/b13b-gla.out" | wc -c | tr -d ' ')
     CC7="$SB/cache7"; printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC7" bash "$REGISTRY_HOOK" >/dev/null 2>&1
     P13B=$(find "$CC7" -type f 2>/dev/null | wc -l | tr -d ' ')
     if [ "${NPROMPT:-1}" -eq 0 ] && [ "${NSS:-0}" -ge 1 ] && [ "${O13B:-1}" -eq 0 ] && [ "${P13B:-0}" -ge 1 ]; then
-      check "[B13b] QW_CELL=1: shim / registry / dispatcher / guard-load observer print 0 bytes; no prompt-leg record; the dispatcher's beat still written ($NSS); unset control writes $P13B" ok
+      check "[B13b] QW_CELL=1: shim / registry / dispatcher / schedule pair hook / guard-load observer print 0 bytes; no prompt-leg record; the pair hook's beat still written ($NSS); unset control writes $P13B" ok
     else
-      check "[B13b] QW_CELL=1 silences the prompt, keeps the dispatcher's beat, observer silent" fail "prompt-records=${NPROMPT:-?} session-start-records=${NSS:-?} bytes=${O13B:-?} control=${P13B:-?} gla='$(head -c 120 "$SB/b13b-gla.out")'"
+      check "[B13b] QW_CELL=1 silences the prompt, keeps the pair hook's beat, observer silent" fail "prompt-records=${NPROMPT:-?} session-start-records=${NSS:-?} bytes=${O13B:-?} control=${P13B:-?} gla='$(head -c 120 "$SB/b13b-gla.out")'"
     fi
     # B14 — DHX_HOOKS_CACHE_DIR is honoured (the reader's HOOKS_CACHE_ENV) and the writer
     # re-runs its whole transaction when the session directory vanishes mid-write: a stub
@@ -333,16 +362,17 @@ else
   echo "SKIP [B5-B6] correlation smoke — sha256sum/jq absent"
 fi
 
-# B7 — THE CONTEXT LEG'S DIGEST, END TO END, THROUGH THE REAL DISPATCHER.
+# B7 — THE CONTEXT LEG'S DIGEST, END TO END, THROUGH THE REAL PAIR HOOK (session-start-schedule.sh;
+# the session-start.sh dispatcher until 2026-10-06).
 # This is the assertion whose absence let the leg ship inert: [B5] above exercises the PROMPT
 # pair only, so a context leg that passed no digest at all stayed green for a full phase.
 #
 # It is deliberately BEHAVIOURAL, not a source-level re-derivation. Re-implementing the hash in
 # the probe would only prove the probe agrees with itself; what matters is that the value the
-# dispatcher WROTE to its reference beat is the value the renderer RECEIVED. The dispatcher
-# invokes each child as `bash <abs-path>`, so a fake `bash` earlier on PATH runs the real
-# schedule child and silently no-ops every sibling — the dispatcher's own shebang has already
-# resolved by then, so it is unaffected.
+# pair hook WROTE to its reference beat is the value the renderer RECEIVED. The hook invokes its
+# child as `bash <abs-path>`, so a fake `bash` earlier on PATH runs the real schedule child (and
+# would no-op anything else) — the hook's own interpreter is pinned as /bin/bash below, so it is
+# unaffected.
 if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 \
    && command -v node >/dev/null 2>&1 && [ -e "$HOME/.claude/hooks/dhx-schedule-context.sh" ]; then
   FH2="$SB/home2"; mkdir -p "$FH2/.claude"
@@ -374,14 +404,14 @@ FBEOF
   REC2SRC="$SB/rec2src.txt"; : > "$REC2SRC"
   printf '%s\n\n\n' "$P2" | env PATH="$SB/fakebin:$PATH" HOME="$FH2" REC="$REC2" REC_SK="$REC2SK" REC_SRC="$REC2SRC" \
     DHX_SCHEDULE_RENDERER="$SB/render2.cjs" DHX_SCHEDULE_CACHE_DIR="$SB/cache2" \
-    /bin/bash "$DISPATCHER" >/dev/null 2>&1
+    /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
   CTX_SEEN=$(head -1 "$REC2" 2>/dev/null)
   BEAT2=$(ls "$FH2"/.cache/dhx/hooks/session-start/*/*.json 2>/dev/null | head -1)
   CTX_REF=$(sed -n 's/.*"event_hash":"\([^"]*\)".*/\1/p' "$BEAT2" 2>/dev/null)
   if [ -n "$CTX_SEEN" ] && [ "$CTX_SEEN" != "<none>" ] && [ "$CTX_SEEN" = "$CTX_REF" ]; then
-    check "[B7] context leg: the dispatcher's reference digest reaches the renderer verbatim ($CTX_SEEN)" ok
+    check "[B7] context leg: the pair hook's reference digest reaches the renderer verbatim ($CTX_SEEN)" ok
   else
-    check "[B7] context leg: the dispatcher's reference digest reaches the renderer" fail \
+    check "[B7] context leg: the pair hook's reference digest reaches the renderer" fail \
       "renderer=${CTX_SEEN:-none} reference=${CTX_REF:-none}"
   fi
   # B7b — THE REPEATED-EVENT CASE on the SessionStart leg: the same payload fired again
@@ -389,7 +419,7 @@ FBEOF
   # and every record in the session directory must pass cross-repo's validateRecord.
   printf '%s\n\n\n' "$P2" | env PATH="$SB/fakebin:$PATH" HOME="$FH2" REC="$REC2" \
     DHX_SCHEDULE_RENDERER="$SB/render2.cjs" DHX_SCHEDULE_CACHE_DIR="$SB/cache2" \
-    /bin/bash "$DISPATCHER" >/dev/null 2>&1
+    /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
   SD2=$(dirname "$BEAT2")
   N2=$(ls "$SD2"/*.json 2>/dev/null | wc -l | tr -d ' ')
   NH2=$(ls "$SD2" 2>/dev/null | sed -n 's/^\([0-9a-f]\{16\}\)\..*\.json$/\1/p' | sort -u | wc -l | tr -d ' ')
@@ -424,10 +454,10 @@ console.log(String(bad));' "$STORE" "$SD2" 2>/dev/null)
   fi
   # B12 — THE SESSION KEY, END TO END, AND AGAINST THE RIGHT TARGET (2026-09-03).
   # The assertion is NOT "a value arrived". It is that the key the renderer received is the
-  # DIRECTORY NAME the dispatcher filed its own reference beat under, because that directory is
+  # DIRECTORY NAME the pair hook filed its own reference beat under, because that directory is
   # what cross-repo's classifier groups the two trees by. A beat placed anywhere else is not a
   # weaker match — it leaves the reference session DEAD and adds a MISSING-REFERENCE row.
-  # Reads the B7 dispatcher run above; no second dispatch.
+  # Reads the B7 pair-hook run above; no second dispatch.
   CTX_SK=$(head -1 "$REC2SK" 2>/dev/null)
   REF_DIR=$(basename "$(dirname "$BEAT2")" 2>/dev/null)
   if [ -n "$CTX_SK" ] && [ "$CTX_SK" != "<none>" ] && [ "$CTX_SK" = "$REF_DIR" ]; then
@@ -439,7 +469,7 @@ console.log(String(bad));' "$STORE" "$SD2" 2>/dev/null)
   # B18 — THE SessionStart `source`, END TO END (2026-10-02). The renderer withholds the due list
   # on source=startup and source=clear (cross-repo 3a0f92624 / 4191b2a6e) but can only do so if
   # this shim forwards the payload's `source` as `--source`; before that it ignored the flag and
-  # every startup got the list twice. Reads the B7 dispatcher run above (P2 carries "startup").
+  # every startup got the list twice. Reads the B7 pair-hook run above (P2 carries "startup").
   CTX_SRC=$(head -1 "$REC2SRC" 2>/dev/null)
   if [ "$CTX_SRC" = startup ]; then
     check "[B18] context leg: the payload's source reaches the renderer as --source (startup)" ok
@@ -476,34 +506,32 @@ console.log(String(bad));' "$STORE" "$SD2" 2>/dev/null)
   else
     check "[B13] context shim rejects a malformed forwarded session key" fail "forwarded=${FORGED_SK}"
   fi
-  # B15 — THE SCHEDULE CHILD SURVIVES A MID-DISPATCH KILL (2026-09-14). CC terminates a
-  # still-running SessionStart hook when the session exits; before 2026-09-14 the child ran
-  # ~10 siblings (5-30 s) after the reference record, so a session quitting inside that window
-  # left reference-without-schedule and the health verb scored the leg DEAD (8/8 all-time
-  # unpaired occurrences ended 5-32 s after the fire; 0/568 paired ever ended before their
-  # record). The child now runs directly under the reference record and is EMITTED later.
+  # B15 — NOTHING RUNS BETWEEN THE REFERENCE RECORD AND THE SCHEDULE CHILD (2026-09-14;
+  # retargeted 2026-10-06). CC terminates a still-running SessionStart hook when the session
+  # exits, and the health verb pairs the reference record with the schedule record, so any work
+  # placed between the two is a window in which a quitting session scores DEAD on a leg that
+  # never got its turn. Before 2026-09-14 that window was ~10 advisory siblings (5-30 s; 8/8
+  # all-time unpaired occurrences ended 5-32 s after the fire). Since the 2026-10-06 split those
+  # siblings live in another hook entirely, and the property this cell pins is the one that is
+  # left: the reference record ALREADY EXISTS at the instant the pair hook launches its child,
+  # and the hook being SIGTERM'd at that instant does not stop the schedule record landing.
   #
-  # Synchronised, not timed: every `bash`-launched sibling is replaced by a PATH-local stub
-  # that drains stdin, writes a marker and then blocks, so the kill lands once the first such
-  # sibling has started (marker polled at 100 ms — "first sibling started", not a literal
-  # process-start instant). The shim intercepts `bash` only: a sibling launched directly via
-  # `node` (dhx-roadmap-status-vocab.js) writes no marker, so if a reorder ever put a non-bash
-  # sibling FIRST the marker would never appear and this cell would FAIL on marker-seen=0 —
-  # loud, never a vacuous pass (close-review round-2 finding, 2026-09-14). At HEAD the first
-  # sibling is the `bash`-launched dhx-health-check.sh. A sleep-then-kill would be a race.
-  # SIGTERM to the dispatcher pid
-  # alone is what a Node child.kill() sends; the fixture reproduction showed SIGKILL gives the
-  # same shape. NOT a line-order assertion: line order is not the property, completion-before-
-  # the-first-sibling is. Negative control (run once, 2026-09-14): the pre-reorder dispatcher
-  # leaves the schedule record absent under this exact cell.
+  # Synchronised, not timed: a PATH-local `bash` intercepts the child launch, counts the
+  # reference records on disk AT THAT INSTANT (it IS the launch, so there is no race), touches a
+  # marker and then runs the real shim; the hook is SIGTERM'd once the marker appears. A
+  # sleep-then-kill would be a race. Negative control (2026-10-06): a copy of the hook with the
+  # reference block moved below the child, driven through DHX_PROBE_SCHED_HOOK_OVERRIDE, FAILS
+  # on reference-at-launch=0.
   FH15="$SB/home15"; mkdir -p "$FH15/.claude"
-  MARK15="$SB/mark15"; rm -f "$MARK15"
+  MARK15="$SB/mark15"; rm -f "$MARK15"; RAL15="$SB/ref-at-launch15"; rm -f "$RAL15"
   mkdir -p "$SB/fakebin15"
   cat > "$SB/fakebin15/bash" <<FB15EOF
 #!/bin/sh
 case "\$*" in
-  *dhx-schedule-context.sh*) exec /bin/bash "\$@" ;;
-  *) cat >/dev/null 2>&1; : > "$MARK15"; exec sleep 30 ;;
+  *dhx-schedule-context.sh*)
+    ls "$FH15"/.cache/dhx/hooks/session-start/*/*.json 2>/dev/null | wc -l > "$RAL15"
+    : > "$MARK15"; exec /bin/bash "\$@" ;;
+  *) cat >/dev/null 2>&1; exit 0 ;;
 esac
 FB15EOF
   chmod +x "$SB/fakebin15/bash"
@@ -519,20 +547,24 @@ JS15EOF
   K15=$(printf '%s' "probe-ctx-kill-0001" | sha256sum | cut -c1-16)
   printf '%s' "$P15" | env PATH="$SB/fakebin15:$PATH" HOME="$FH15" \
     DHX_SCHEDULE_RENDERER="$SB/render15.cjs" DHX_SCHEDULE_CACHE_DIR="$SB/cache15" \
-    setsid /bin/bash "$DISPATCHER" >/dev/null 2>&1 &
+    setsid /bin/bash "$SCHED_HOOK" >/dev/null 2>&1 &
   DPID15=$!
   SEEN15=0
   for _i in $(seq 1 100); do [ -e "$MARK15" ] && { SEEN15=1; break; }; sleep 0.1; done
   kill -TERM "$DPID15" 2>/dev/null
-  wait "$DPID15" 2>/dev/null; RC15=$?
-  kill -9 -- "-$DPID15" 2>/dev/null   # the orphaned `sleep 30` sibling stub
-  REF15=$(ls "$FH15"/.cache/dhx/hooks/session-start/"$K15"/*.json 2>/dev/null | wc -l | tr -d ' ')
-  SCH15=$(ls "$SB/cache15/health/session-start/$K15"/*.json 2>/dev/null | wc -l | tr -d ' ')
-  if [ "$SEEN15" = 1 ] && [ "$RC15" = 143 ] && [ "${REF15:-0}" -ge 1 ] && [ "${SCH15:-0}" -ge 1 ]; then
-    check "[B15] dispatcher SIGTERM'd the instant its first sibling starts -> reference AND schedule records both present (child ran before any sibling)" ok
+  wait "$DPID15" 2>/dev/null
+  SCH15=0
+  for _i in $(seq 1 50); do
+    SCH15=$(ls "$SB/cache15/health/session-start/$K15"/*.json 2>/dev/null | wc -l | tr -d ' ')
+    [ "${SCH15:-0}" -ge 1 ] && break; sleep 0.1
+  done
+  kill -9 -- "-$DPID15" 2>/dev/null
+  RAL=$(tr -d ' ' < "$RAL15" 2>/dev/null)
+  if [ "$SEEN15" = 1 ] && [ "${RAL:-0}" -ge 1 ] && [ "${SCH15:-0}" -ge 1 ]; then
+    check "[B15] reference record already on disk when the pair hook launches its child ($RAL), and the schedule record lands though the hook is SIGTERM'd at that instant" ok
   else
-    check "[B15] dispatcher killed at first sibling -> both records present" fail \
-      "marker-seen=$SEEN15 rc=$RC15 reference=${REF15:-0} schedule=${SCH15:-0}"
+    check "[B15] reference record precedes the child launch; schedule record survives a kill at launch" fail \
+      "marker-seen=$SEEN15 reference-at-launch=${RAL:-0} schedule=${SCH15:-0}"
   fi
 else
   echo "SKIP [B7-B8,B12-B13,B15] context-leg forwarding smoke — sha256sum/jq/node or the installed shim absent"
@@ -593,7 +625,7 @@ if command -v sha256sum >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1 \
       check "[B9] registry reference beat written via shasum fallback with sha256sum-identical keys" fail \
         "beat=$( [ -n "$B9F" ] && [ -f "$B9F" ] && echo present || echo ABSENT ) event=${B9E:-none} want=$EXP_EV"
     fi
-    # B10 — dispatcher (session-start leg reference beat + forwarded digest)
+    # B10 — the pair hook (session-start leg reference beat + forwarded digest)
     FH4="$SB/home4"; mkdir -p "$FH4/.claude"
     REC4="$SB/rec4.txt"; : > "$REC4"
     cat > "$SB/render4.cjs" <<'JS4EOF'
@@ -612,13 +644,13 @@ FB4EOF
     chmod +x "$SB/fakebin4/bash"
     printf '%s' "$P3" | env PATH="$SB/fakebin4:$NS" HOME="$FH4" REC="$REC4" \
       DHX_SCHEDULE_RENDERER="$SB/render4.cjs" DHX_SCHEDULE_CACHE_DIR="$SB/cache4" \
-      /bin/bash "$DISPATCHER" >/dev/null 2>&1
+      /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
     B10F=$(ls "$FH4/.cache/dhx/hooks/session-start/$EXP_SK/$EXP_EV".*.json 2>/dev/null | head -1)
     B10E=$(sed -n 's/.*"event_hash":"\([^"]*\)".*/\1/p' "$B10F" 2>/dev/null)
     if [ -n "$B10F" ] && [ -f "$B10F" ] && [ "$B10E" = "$EXP_EV" ]; then
-      check "[B10] dispatcher reference beat written via shasum fallback; session key + event digest identical to sha256sum's" ok
+      check "[B10] pair-hook reference beat written via shasum fallback; session key + event digest identical to sha256sum's" ok
     else
-      check "[B10] dispatcher reference beat written via shasum fallback with sha256sum-identical keys" fail \
+      check "[B10] pair-hook reference beat written via shasum fallback with sha256sum-identical keys" fail \
         "beat=$( [ -n "$B10F" ] && [ -f "$B10F" ] && echo present || echo ABSENT ) event=${B10E:-none} want=$EXP_EV"
     fi
     # B11 — prompt shim (already had the fallback; pinned so the chain stays symmetric)
@@ -677,7 +709,7 @@ fi
 # the temp root and its schedule records to the LIVE schedule root — the `dryrun-xyz` phantom
 # health reported on 2026-09-20. Rule (cross-repo store.resolveCacheDir): schedule override,
 # else `$DHX_HOOKS_CACHE_DIR/.schedule`, else ~/.cache/dhx/schedule.
-#   B17a  the half-redirected dispatcher AND prompt shim, real renderer, fake HOME: nothing
+#   B17a  the half-redirected pair hook AND prompt shim, real renderer, fake HOME: nothing
 #         reaches the unredirected root (HOME's default), and — the POSITIVE control that makes
 #         the zero mean something — records DO land under the derived root.
 #   B17b  parity: both shims export the directory store.resolveCacheDir() resolves, for all
@@ -691,7 +723,7 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
   FH17="$SB/home17"; HC17="$SB/hc17"; mkdir -p "$FH17/.claude"
   printf '{"session_id":"probe-sched-b17","source":"startup"}' \
     | env -u DHX_SCHEDULE_CACHE_DIR HOME="$FH17" DHX_HOOKS_CACHE_DIR="$HC17" DHX_SCHEDULE_RENDERER="$R17" \
-      timeout 120 bash "$DISPATCHER" >/dev/null 2>&1
+      timeout 120 bash "$SCHED_HOOK" >/dev/null 2>&1
   printf '{"session_id":"probe-sched-b17","transcript_path":"/p/b17.jsonl","cwd":"/p","prompt":"x"}' \
     | env -u DHX_SCHEDULE_CACHE_DIR HOME="$FH17" DHX_HOOKS_CACHE_DIR="$HC17" DHX_SCHEDULE_RENDERER="$R17" \
       bash "$PROMPT_SHIM" >/dev/null 2>&1
@@ -738,6 +770,75 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
   b17 both "$SB/sc17" "$SB/hc17b"
 else
   echo "SKIP [B17] cache-root rule — sha256sum/jq/node or the cross-repo renderer/store absent on this host"
+fi
+
+# B19 — THE DUE LIST RIDES ITS OWN ATTACHMENT, UNDER CC's PERSIST LINE (2026-10-06). Claude Code
+# persists ONE hook's output over ~10 KB to a file and shows the model a 2 KB preview, and it
+# judges each registered hook SEPARATELY (docs/hook-patterns.md HP-080). While the list was
+# a child of session-start.sh it shared that hook's output with every advisory child, so a long
+# advisory run hid it (cross-repo .planning/backlog/2026-10-06-schedule-sessionstart-output-own-
+# hook-attachment.md; witness session 7d464d3e, list from char 12,138 of 16,138).
+#
+# Driven from the MANIFEST, the way CC runs it: every SessionStart command hooks.json registers
+# runs as its own process with its own captured stdout — one attachment each. A fake `bash` on
+# PATH passes the plugin's own hook scripts and the schedule child through and turns every
+# `bash`-launched advisory child into 11,000 characters of filler (a fake `node` silences the
+# node-launched ones), so whichever attachment carries the advisories
+# is past the line. The cell needs BOTH: the list in exactly one attachment under 10,240
+# characters, AND some attachment at or over 10,240 — the positive control that the filler
+# arrived, without which "under the line" would pass on a run that printed nothing at all.
+# Negative control (2026-10-06, pre-split wiring): FAIL — `list-attachments=1 list-size=178844
+# largest=178844`, the list riding inside the dispatcher's own attachment.
+if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1 \
+   && [ -e "$HOME/.claude/hooks/dhx-schedule-context.sh" ]; then
+  FH19="$SB/home19"; mkdir -p "$FH19/.claude"
+  mkdir -p "$SB/fakebin19"
+  cat > "$SB/fakebin19/bash" <<'FB19EOF'
+#!/bin/sh
+case "$*" in
+  */plugins/dhx/hooks/session-start*.sh*|*dhx-schedule-context.sh*) exec /bin/bash "$@" ;;
+  *) cat >/dev/null 2>&1; head -c 11000 /dev/zero | tr '\0' 'a'; echo; exit 0 ;;
+esac
+FB19EOF
+  chmod +x "$SB/fakebin19/bash"
+  # node-launched advisory children (mods-scan, roadmap vocab, cc-check-update) are stubbed too,
+  # so this cell runs nothing real but the hook scripts, the shim and the stub renderer below.
+  REALNODE19=$(command -v node)
+  cat > "$SB/fakebin19/node" <<FN19EOF
+#!/bin/sh
+case "\$1" in
+  "$SB/render19.cjs") exec "$REALNODE19" "\$@" ;;
+  *) cat >/dev/null 2>&1; exit 0 ;;
+esac
+FN19EOF
+  chmod +x "$SB/fakebin19/node"
+  cat > "$SB/render19.cjs" <<'JS19EOF'
+process.stdout.write('Scheduled work is due (2):\n' + '- item '.repeat(400) + '\n');
+JS19EOF
+  P19='{"session_id":"probe-ctx-attach-0001","source":"resume"}'
+  OUT19="$SB/out19"; mkdir -p "$OUT19"; n19=0
+  while IFS= read -r cmd19; do
+    n19=$((n19+1))
+    printf '%s' "$P19" | env PATH="$SB/fakebin19:$PATH" HOME="$FH19" \
+      CLAUDE_PLUGIN_ROOT="$REPO_ROOT/dhx-plugin/plugins/dhx" \
+      DHX_HOOKS_CACHE_DIR="$SB/hc19" DHX_SCHEDULE_CACHE_DIR="$SB/sc19" \
+      DHX_SCHEDULE_RENDERER="$SB/render19.cjs" \
+      /bin/bash -c "$cmd19" > "$OUT19/$n19.out" 2>/dev/null
+  done < <(jq -r '.hooks.SessionStart[].hooks[].command' "$HOOKS_JSON")
+  WITH19=0; WSIZE19=""; MAX19=0
+  for f19 in "$OUT19"/*.out; do
+    s19=$(wc -c < "$f19" | tr -d ' ')
+    [ "$s19" -gt "$MAX19" ] && MAX19=$s19
+    if grep -q 'Scheduled work is due (' "$f19"; then WITH19=$((WITH19+1)); WSIZE19="$WSIZE19$s19 "; fi
+  done
+  if [ "$WITH19" -eq 1 ] && [ "${WSIZE19% }" -lt 10240 ] && [ "$MAX19" -ge 10240 ]; then
+    check "[B19] advisory output past 10 KB, due list still arrives in its own attachment under the line (${WSIZE19% } chars; largest attachment $MAX19)" ok
+  else
+    check "[B19] due list arrives in one attachment under 10,240 chars while another crosses it" fail \
+      "list-attachments=$WITH19 list-size=${WSIZE19:-none} largest=$MAX19 hooks=$n19"
+  fi
+else
+  echo "SKIP [B19] own-attachment cell — jq/node or the installed context shim absent"
 fi
 
 echo "---"

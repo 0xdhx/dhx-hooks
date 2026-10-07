@@ -26,7 +26,7 @@
 #   dropped in an untrusted workspace). Re-measure if the arm is ever run from a
 #   cwd whose settings.local.json carries a rule naming SessionStart.
 #   (2026-09-19 D4: CONTROL_FIRED no longer reads $DEBUG_LOG at all — it keys on
-#   session-start.sh's own beat record under $DHX_HOOKS_CACHE_DIR; the one
+#   the dhx plugin's own SessionStart beat record under $DHX_HOOKS_CACHE_DIR; the one
 #   load-bearing $DEBUG_LOG classifier left is 8c's line-start
 #   `[DEBUG|ERROR] "Hook Stop (Stop) ` anchor — `[ERROR]` since 2.1.284 logs a
 #   failed hook there — which a rule echo — a line beginning `[DEBUG] Applying
@@ -89,9 +89,9 @@ SANDBOX=$(mktemp -d -t dhx-cache-probe-XXXXXX)
 [[ -n "$SANDBOX" && -d "$SANDBOX" ]] || { echo "FAIL fixture setup: mktemp -d failed for SANDBOX (TMPDIR='${TMPDIR-}')"; exit 1; }
 mkdir -p "$SANDBOX/home" "$SANDBOX/config"
 export HOME="$SANDBOX/home" CLAUDE_CONFIG_DIR="$SANDBOX/config"
-# The dhx hooks' cache root, honoured by session-start.sh (`_SCH_HB_DIR`). Its
-# session-start/ beat record is the CONTROL (8b, D4 2026-09-19): written by the
-# dispatcher itself, in the sandbox, before any child runs.
+# The dhx hooks' cache root, honoured by session-start-schedule.sh (`_SCH_HB_DIR`). Its
+# session-start/ beat record is the CONTROL (8b, D4 2026-09-19): written by that plugin
+# hook itself, in the sandbox, before its one child runs.
 export DHX_HOOKS_CACHE_DIR="$SANDBOX/hooks-cache"
 CONTROL_DIR="$DHX_HOOKS_CACHE_DIR/session-start"
 echo "    HOME              = $HOME"
@@ -158,7 +158,7 @@ else
   MARKER_FIRED=no
 fi
 
-banner "8b. SessionStart control: session-start.sh's own beat record ($CONTROL_DIR)"
+banner "8b. SessionStart control: the plugin's own beat record ($CONTROL_DIR)"
 CONTROL_FIRED=$(arm_control_fired "$CONTROL_DIR")
 if [ "$CONTROL_FIRED" = "yes" ]; then
   find "$CONTROL_DIR" -type f -name '*.json' 2>/dev/null | head -3 | while IFS= read -r f; do

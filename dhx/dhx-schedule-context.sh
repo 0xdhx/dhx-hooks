@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# dhx-schedule-context.sh — SessionStart chain script for the /dhx:schedule context leg.
+# dhx-schedule-context.sh — SessionStart child script for the /dhx:schedule context leg.
 # Patterns: HP-015
 #
-# OUTPUT CONTRACT: PLAIN TEXT ONLY, NEVER JSON. This is a dispatcher child, and
-# session-start.sh concatenates its children's plain stdout — a JSON child corrupts the
-# WHOLE payload, not merely its own part (see dhx/dhx-vitals-banner.sh's header).
+# OUTPUT CONTRACT: PLAIN TEXT ONLY, NEVER JSON. This is the one child of
+# dhx-plugin/plugins/dhx/hooks/session-start-schedule.sh, which prints what it captures as plain
+# session context — a JSON emission would reach the model as a raw object. (It was a child of the
+# concatenating session-start.sh dispatcher until 2026-10-06; it moved so the due list rides an
+# attachment of its own, HP-080.)
 #
-# Thin dispatcher-called shim: drains the stdin envelope (HP-015 — stdin must be drained to
+# Thin parent-called shim: drains the stdin envelope (HP-015 — stdin must be drained to
 # avoid SIGPIPE upstream), then delegates. Clean path = EMPTY stdout (zero context tokens).
 # NEVER blocks session start.
 #
@@ -56,8 +58,8 @@ export DHX_SCHEDULE_CACHE_DIR="$CACHE_DIR"
 # THE EVENT DIGEST IS FORWARDED BY THE PARENT, NOT RECOMPUTED HERE — and that asymmetry with
 # dhx-schedule-prompt.sh is deliberate. The prompt leg's two sides are two INDEPENDENTLY
 # REGISTERED hooks, so they genuinely cannot talk and each must hash the payload itself. This
-# leg is different: session-start.sh computes the reference digest and then invokes this shim
-# as its own CHILD, in the same process, so the value is already in hand and parent-to-child
+# leg is different: session-start-schedule.sh computes the reference digest and then invokes
+# this shim as its own CHILD, in the same process, so the value is already in hand and parent-to-child
 # environment is not the forbidden inter-hook channel. Recomputing it here would buy nothing
 # and would add a second canonicalisation that could drift from the first.
 #

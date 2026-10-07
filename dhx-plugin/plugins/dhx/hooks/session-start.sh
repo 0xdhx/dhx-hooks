@@ -3,6 +3,9 @@
 # Logs probe + dispatches to the canonical dhx scripts in ~/.claude/hooks/.
 # Receives the same stdin JSON CC hands the hook (session_id, source, etc.).
 # Silent on happy path for both children; logs probe on every fire.
+# The /dhx:schedule reference record and due list are NOT here: they run in their own
+# registered hook, session-start-schedule.sh, so the list never shares this hook's attachment
+# (CC persists one hook's output over ~10 KB behind a 2 KB preview — HP-080, 2026-10-06).
 
 set -uo pipefail
 
@@ -17,132 +20,25 @@ echo "[$TS] dhx-plugin-dispatch session=$SID source=$SRC" >> /tmp/dhx-plugin-pro
 # lands in the first user turn, i.e. INSIDE the cached prompt prefix the cell measures — and
 # the watch digest's `· polled Nm ago` ticks per minute, so no two cell sessions sent the
 # same bytes and every warm re-send re-created the ≈ 22k tail (B run 1, report § 8). The
-# dispatcher still RUNS WHOLE — its first-action reference beat, the schedule child, every
-# sibling — and only its stdout is discarded. Do NOT turn this into an early exit: the first
-# version did (2fd26c1c), so no beat was written, and dhx-guard-load-assert.sh (the settings-
-# channel observer) then injected "the dhx plugin did not load" naming the per-session beat
-# path — a new per-session string in the same prefix (proof pair, 2026-09-23: read 26,812).
+# dispatcher still RUNS WHOLE — every sibling — and only its stdout is discarded, so children
+# that keep state (markers, samples, stamps) keep it on a cell too. The first version was an
+# early exit (2fd26c1c) and lost the per-session reference beat, which made
+# dhx-guard-load-assert.sh inject "the dhx plugin did not load" into the cached prefix (proof
+# pair, 2026-09-23: read 26,812); that beat now lives in session-start-schedule.sh, which keeps
+# the same run-whole rule for it.
 if [ "${QW_CELL:-}" = "1" ]; then
   echo "[$TS] dhx-plugin-dispatch qw-cell-silent session=$SID" >> /tmp/dhx-plugin-probe.log
   exec >/dev/null
 fi
 
-# --- /dhx:schedule liveness reference beat (cross-repo phase 40, D-03/D-22/D-28) ----------
-# Reuses $SID/$INPUT already in hand — no second jq call. One ~200-byte write; no lock, no
-# directory scan (scans belong to the health verb alone); every failure path silent.
-# Root honours DHX_HOOKS_CACHE_DIR (the Node reader's HOOKS_CACHE_ENV) so a probe can drive
-# this into a fixture tree; the literal default is the reader's default, byte for byte.
-_SCH_HB_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start"
-# printf '%s', never echo — echo appends a newline, the hasher hashes it, and this digest
-# would then never equal the Node side's for the same session.
-# Digest chain: sha256sum, then shasum -a 256 (macOS) — the dhx/dhx-poll-guard.sh SESSION_HASH
-# precedent. Inlined (no sourced lib) so this file stays a single self-contained unit. Both
-# the SESSION key and the EVENT key go through it; neither tool present -> empty -> the
-# guarded beat block below skips, fail-open, exactly as an empty key always did.
+# 16-hex digest helper for the child-failure surface's signatures below. Inlined (no sourced
+# lib) so this file stays a single self-contained unit — the same chain session-start-schedule.sh
+# uses for its keys: sha256sum, then shasum -a 256 (macOS); neither present -> empty, fail-open.
 _dhx_digest16() {
   if command -v sha256sum >/dev/null 2>&1; then printf '%s' "$1" | sha256sum 2>/dev/null | cut -c1-16
   elif command -v shasum >/dev/null 2>&1; then printf '%s' "$1" | shasum -a 256 2>/dev/null | cut -c1-16
   fi
 }
-_SCH_HB_KEY=$(_dhx_digest16 "$SID") || _SCH_HB_KEY=""
-# The literal string `unknown` must never become a session key.
-[ "$SID" = "unknown" ] && _SCH_HB_KEY=""
-# The EVENT digest: the RAW payload this dispatcher already holds. `$(cat)` above already
-# stripped trailing newlines — that is the canonicalisation, and the Node side strips
-# identically. Never compare beat timestamps: hooks on one event run concurrently, so a
-# healthy leg's beat can legitimately be older than this one.
-#
-# THIS VALUE IS FORWARDED TO THE SCHEDULE CHILD (see its dispatch line below) rather than
-# recomputed there. An earlier revision of this comment claimed the two sides agree "without
-# any inter-hook communication, which the execution model forbids" — that sentence was
-# inherited verbatim from dhx-session-registry-prompt.sh and is FALSE here. It is true of the
-# PROMPT leg, whose two sides are separately registered hooks that genuinely cannot talk. This
-# leg's schedule side is this dispatcher's own CHILD, in this process (hooks.json registers
-# only this dispatcher for SessionStart), so handing it the value is parent-to-child, not the
-# forbidden channel. Correcting the sentence matters because the false premise is what made a
-# second, independent hash in the child look necessary.
-_SCH_EV_KEY=$(_dhx_digest16 "$INPUT") || _SCH_EV_KEY=""
-# RECORD LAYOUT (schema_version 2 — cross-repo docs/research/2026-08-23-dhx-schedule-beat-record-
-# layout-and-gc-design.md §1-§2): one directory per session, one IMMUTABLE file per occurrence,
-#   <root>/session-start/<session16>/<event16|none>.<fired_ms>.<pid>.<nonce>.json
-# Never overwritten, no `count` field — "how many" is the cardinality of the directory, and
-# repeated byte-identical events (startup|resume|clear|compact) are MEANT to produce N files
-# sharing one <event16>. The name is for uniqueness only; dating is the record's `fired_at`.
-# Field names/types must pass the Node side's `validateRecord` exactly (the schedule-only
-# `result`/`due_hash` fields are deliberately absent on a reference record).
-#
-# _dhx_sch_record IS the whole transaction: mkdir -p the session dir, printf to a `.tmp.$$`
-# sibling, rename. It is called a second time on failure because the schedule driver's GC
-# quarantines an idle session directory by RENAMING it away — a writer that had already opened
-# its temp file inside then loses the rename target; re-running the three steps recreates the
-# directory, and the orphaned temp dies with the quarantine. That retry is what makes the
-# GC's directory removal lossless.
-_dhx_sch_record() {
-  mkdir -p "$_SCH_REC_DIR" 2>/dev/null || return 1
-  printf '{"schema_version":2,"kind":"%s","leg":"%s","fired_at":"%s","event_hash":%s,"session_hash_stdin":"%s","session_hash_env":"%s"}\n' \
-    "$_SCH_KIND" "$_SCH_LEG" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_SCH_EV_JSON" "$_SCH_HB_KEY" "$_SCH_ENV_KEY" \
-    > "$_SCH_REC_F.tmp.$$" 2>/dev/null \
-    && mv -f "$_SCH_REC_F.tmp.$$" "$_SCH_REC_F" 2>/dev/null && return 0
-  rm -f "$_SCH_REC_F.tmp.$$" 2>/dev/null
-  return 1
-}
-if [ -n "$_SCH_HB_KEY" ]; then
-  _SCH_LEG=session-start
-  # D-28: BOTH identities — the one from stdin and the one visible in this process's
-  # environment — so a later plan can OBSERVE whether they agree instead of assuming it.
-  _SCH_ENV_KEY=$(_dhx_digest16 "${CLAUDE_CODE_SESSION_ID:-}") || _SCH_ENV_KEY=""
-  # `kind:"undigested"` (event_hash null, file part `none`) keeps the printf total. In
-  # practice the session key and the event key share one digest chain, so an empty event
-  # key with a non-empty session key does not occur — the arm exists so no shape is unwritable.
-  if [ -n "$_SCH_EV_KEY" ]; then
-    _SCH_KIND=event; _SCH_EV_JSON='"'"$_SCH_EV_KEY"'"'; _SCH_EV_NAME="$_SCH_EV_KEY"
-  else
-    _SCH_KIND=undigested; _SCH_EV_JSON=null; _SCH_EV_NAME=none
-  fi
-  # Epoch ms for the file name; BSD date prints `%3N` literally, so anything not all-digits
-  # falls back to whole seconds padded with 000. Nonce $RANDOM covers pid reuse.
-  _SCH_MS=$(date +%s%3N 2>/dev/null)
-  case "$_SCH_MS" in ''|*[!0-9]*) _SCH_MS="$(date +%s)000" ;; esac
-  _SCH_REC_DIR="$_SCH_HB_DIR/$_SCH_HB_KEY"
-  _SCH_REC_F="$_SCH_REC_DIR/$_SCH_EV_NAME.$_SCH_MS.$$.$RANDOM.json"
-  _dhx_sch_record || _dhx_sch_record || true
-fi
-# --- end /dhx:schedule beat ---------------------------------------------------------------
-
-# --- /dhx:schedule context child: RUNS HERE, EMITS BELOW (2026-09-14) -------------------
-# The child runs IMMEDIATELY after the reference record and BEFORE every sibling, but its
-# stdout is captured and printed later, at the position the D-11 tier ordering gives it.
-# Why run-early: the reference record above is deliberately the first thing this dispatcher
-# does, so a crash anywhere later still leaves "I fired" evidence. The health verb pairs that
-# record against the one the renderer writes; while this child has not run, the session looks
-# byte-for-byte like a dead leg. That window used to be every sibling between here and the
-# emit line — 5-30 s healthy, 200 s degraded, and ONE sibling (dhx-watch-digest.sh) was ~10 s
-# of it — and CC terminates a still-running SessionStart hook when the session exits, so a
-# session quitting inside the window left reference-without-schedule and scored DEAD on a leg
-# that never got its turn (8/8 all-time unpaired occurrences ended 5-32 s after the fire;
-# 0/568 paired ones ever ended before their record). The child itself is ~0.06 s, so the
-# window is now its own runtime. Never move the reference record DOWN to meet it: that turns
-# every mid-dispatch exit into a zero-record miss the health verb cannot see.
-# Why capture rather than print here: CC discards a cancelled hook's output wholesale, so
-# buffering costs nothing on the delivery axis, keeps the context block's line order exactly
-# as before, and hands the child a pipe to THIS process instead of CC's — a closed CC pipe
-# can no longer SIGPIPE the child mid-record. Only stdout is captured; stderr passes through.
-# BOTH correlation values are forwarded, for one reason: this leg's two sides are a parent and
-# its child in ONE PROCESS, not two independently registered hooks, so the child never has to
-# re-derive what the parent already computed and validated. `_SCH_EV_KEY` is the event digest
-# (2026-08-22). `_SCH_HB_KEY` is the SESSION key, added 2026-09-03 — and it is the more
-# load-bearing of the two: the health classifier groups the reference and schedule trees per
-# session by DIRECTORY key, and that directory is this variable. A child that re-parses its own
-# stdin copy and comes up empty writes under no key at all, which is exactly the shape measured
-# on 2026-09-03 — the renderer emitted the user's due block and wrote nothing, so a leg that had
-# DELIVERED scored DEAD. Forwarding an EMPTY value is correct and expected when `$SID` was
-# absent or `unknown`: the shim refuses anything that is not a 16-hex digest, and the renderer
-# then falls back to its own derivation, and failing that stays silent rather than speak
-# unaccountably. See cross-repo f7aa48df5 and its design doc § 3b.
-# Probe: tests/probes/probe-schedule-wiring.sh [B15] kills this dispatcher the instant the
-# first sibling starts and requires both records — the pre-2026-09-14 order fails it.
-_SCH_CTX_OUT=$(printf '%s' "$INPUT" | DHX_SCHEDULE_EVENT_HASH="$_SCH_EV_KEY" DHX_SCHEDULE_SESSION_KEY="$_SCH_HB_KEY" bash /home/dhx/.claude/hooks/dhx-schedule-context.sh || true)
-# --- end /dhx:schedule context child ------------------------------------------------------
 
 # --- child-failure first-sight surface (2026-09-14) -------------------------------------
 # Every child below is `|| true`d so one failure cannot stop its siblings — and that, plus
@@ -163,8 +59,7 @@ _SCH_CTX_OUT=$(printf '%s' "$INPUT" | DHX_SCHEDULE_EVENT_HASH="$_SCH_EV_KEY" DHX
 # that was seen, replaced by another message, and came back; rc 0 removes every marker for
 # the label so a fixed-then-broken-again child surfaces again. Fail-open on every path: no
 # digest tool / unwritable cache → the child still ran and the surface just skips.
-# NOT wrapped: the schedule-context child (its stdout is captured by design, above) and
-# dhx-watch-health.cjs (explicitly silenced, by design). Probe: tests/probes/
+# NOT wrapped: dhx-watch-health.cjs (explicitly silenced, by design). Probe: tests/probes/
 # probe-session-start-child-failure-surface.sh.
 _DHX_CF_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start-child-failures"
 # --- child wall-time samples + the slow-child median surface (2026-09-19) ------------------
@@ -348,14 +243,6 @@ printf '%s' "$INPUT" | _dhx_child watch-digest bash /home/dhx/.claude/hooks/dhx-
 # dhx-watch-digest.sh. Empty stdout on the clean path (the common case). The action it
 # surfaces is a RE-VET, never a close command — see the INVARIANT block in the worker.
 printf '%s' "$INPUT" | _dhx_child vet-closures bash /home/dhx/.claude/hooks/dhx-vet-closures.sh
-# Due /dhx:schedule commitments as session context — EMITTED here, RUN above (see the
-# "/dhx:schedule context child" block directly under the reference record). Plain text only —
-# a JSON child would corrupt the dispatcher's concatenated stdout (see dhx/dhx-vitals-banner.sh).
-# Empty on the clean path, and empty until the renderer's session-start mode lands in a later
-# cross-repo plan, which is a designed graceful absence rather than a gap. Sits in the same D-11
-# "direct ask on the user" tier as the vet-closure offers above. `$( )` stripped the child's
-# trailing newlines; exactly one is restored.
-if [ -n "$_SCH_CTX_OUT" ]; then printf '%s\n' "$_SCH_CTX_OUT"; fi
 # Skill-description delta auditor (SPEC: cross-repo docs/prompts/2026-07-17-skill-
 # description-token-contract-SPEC.md §4.5/§4.6): consumes the skills-side collector
 # via the dhx-tools provisioning path. Empty stdout when clean (zero tokens); one
