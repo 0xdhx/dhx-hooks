@@ -34,12 +34,13 @@ INPUT=$(cat) || exit 0
 # ONE NUL-framed parse (the 2026-09-25 envelope shape), BYTE-EXACT since 2026-10-07:
 # `$(jq -r …)` stripped a trailing newline, so a distinct file `<task>.output<LF>` matched
 # the task-output pattern and shared the real output file's cooldown entry. Exactly ONE
-# envelope. NUL policy (a guard never loosens): file_path DROPS a NUL, as the old `$( )`
-# did; session_id ESCAPES it to `\0` (a hash key — two ids never collide onto one).
+# envelope. NUL policy (a guard never loosens): both fields DROP a NUL, exactly as the old
+# `$( )` did. NOT an escape to `\0` for session_id: that collided `s<NUL>x` with the literal
+# `s\0x`, a pairing the old drop kept apart (close review round 1, 2026-10-07).
 { IFS= read -r -d '' FILE_PATH; IFS= read -r -d '' SESSION_ID; } < <(printf '%s' "$INPUT" | jq -n -j '
   [inputs] | if length != 1 then error("not one envelope") else .[0] end |
   (.tool_input.file_path // "" | tostring | gsub("\u0000"; "")), "\u0000",
-  (.session_id // "" | tostring | gsub("\u0000"; "\\0")), "\u0000"' 2>/dev/null) || exit 0
+  (.session_id // "" | tostring | gsub("\u0000"; "")), "\u0000"' 2>/dev/null) || exit 0
 
 # D-07: Narrow path match — must match task output pattern. The path is ONE record
 # (`grep -z`, fed with no trailing newline): line-mode grep matched `$` at the end of any

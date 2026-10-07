@@ -8,7 +8,8 @@
 # parse (and any parent dir / repo root without a `$( )` strip). Per hook, a distinct
 # `<name><LF>` target is driven next to a positive control on `<name>`:
 #
-#   poll-guard          `t.output<LF>` is not a task output: no deny, no shared cooldown
+#   poll-guard          `t.output<LF>` is not a task output: no deny, no shared cooldown;
+#                       a NUL in session_id is dropped, never escaped onto a literal `\0` id
 #   memory-scope-guard  `new.md<LF>` is not a memory .md: no reminder
 #   artifact-coverage   `r.md<LF>` is not observed; a repo root `ac<LF>` is not `ac`
 #   assessed-guard      `01-CONTEXT.md<LF>` is not gated (and a NUL is still DROPPED)
@@ -86,6 +87,12 @@ chk "poll-guard: <t.output><LF> is not a task output (no deny, no shared cooldow
 pg "$TOUT"; R=${R#*|}
 chk "poll-guard: control — <t.output> re-read in cooldown is denied" \
     "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$R" 2>/dev/null)" "deny"
+# session_id NUL policy is DROP, as the old `$( )`: an escape to `\0` made `s<NUL>x` and the
+# literal `s\0x` one cooldown key (close review round 1) — each id's first read is its own.
+pgs() { local p; printf -v p '{"session_id":%s,"tool_name":"Read","tool_input":{"file_path":%s}}' "$1" "$(js "$TOUT")"
+        runh dhx-poll-guard.sh "$p" POLL_GUARD_DIR="$TMP/pgs" POLL_GUARD_NOW=1000000; }
+pgs '"s\u0000x"'; pgs '"s\\0x"'
+chk "poll-guard: session ids s<NUL>x and the literal s\\0x do not share a cooldown" "$R" "0|"
 
 # --- memory-scope-guard -------------------------------------------------------------------
 MEM="$TMP/.ccs/instances/x/projects/p/memory"; mkdir -p "$MEM"
