@@ -188,7 +188,6 @@
     ],
     "defaultMode": "bypassPermissions"
   },
-  "model": "opus[1m]",
   "deniedMcpServers": [
     {
       "serverName": "claude.ai Desktop Commander Remote"
@@ -482,7 +481,7 @@
       "effortLevel": "high"
     },
     "claude-fable-5-1": {
-      "effortLevel": "medium"
+      "effortLevel": "high"
     },
     "astra": {
       "effortLevel": "medium"
