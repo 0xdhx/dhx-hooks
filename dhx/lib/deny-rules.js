@@ -50,7 +50,19 @@
 // (`cd /dev; cd /nope || dd of=sda`), so the directory before it stays a candidate. The dd command's own output redirections (`dd … > /dev/sdX`,
 // `2>`, `>>`, `&>`, read-write `<>`) are judged by the same policy. A runtime-built head (`$DD …`) is
 // treated as dd when it carries an `of=`; without one, only an output redirection to an actual
-// device refuses it (`$CMD > "$LOG"` runs). Residual: a write by ANOTHER command
+// device refuses it (`$CMD > "$LOG"` runs). A dd run by xargs or parallel takes operands from its
+// input at runtime (`xargs dd if=x` can receive `of=/dev/sdX`) and is refused; `{}` (find -exec,
+// xargs -I, parallel) is a runtime value. /proc/<self|N>/fd/N is judged like /dev/fd/N. A dd that
+// appears in shell code read from a process substitution or a here-string (`source <(echo dd …)`,
+// `. /dev/stdin <<< "dd …"`, `bash < <(…)`) is code the hook cannot resolve and is refused. A
+// redirection the dd inherits from an enclosing construct
+// — a group, subshell, loop, `if`, `case`, a function call, `exec > f` — is not tied to a command by
+// the extractor, so when the string holds a dd, EVERY output redirection in it, at any depth, is
+// judged by the same policy (`{ dd …; } > /dev/sdX`, `exec >/dev/sdX; dd …`; a device write by
+// another command in the same string is refused with it). A target known only at runtime is refused
+// there only when it sits on a construct — a group / subshell close, `done` / `fi` / `esac`, `exec`,
+// or a call to a function the string defines — never on another command's own redirect
+// (`dd … | tr … > "/tmp/seg.$k"` runs: 2 such corpus calls). Residual: a write by ANOTHER command
 // (`dd … | tee /dev/sdX`, `echo > /dev/sdX`) — `.planning/backlog/2026-10-07-device-writes-by-redirection-or-tee-are-unguarded.md`.
 //
 // SETTINGS SOURCES (operator ruling 2026-10-07) — the union of every file CC can take Bash deny
@@ -281,15 +293,16 @@ function realOrSame(file) {
   try { return fs.realpathSync(file); } catch { return file; }
 }
 
-const DD_SAFE_RE = /^\/dev\/(?:null|zero|full|random|urandom|tty|stdout|stderr|fd\/[012])$/;
-const DD_INHERITED_FD_RE = /^\/dev\/fd\/\d+$/;
+const DD_SAFE_RE = /^\/(?:dev\/(?:null|zero|full|random|urandom|tty|stdout|stderr|fd\/[012])|proc\/(?:self|thread-self|\d+)\/fd\/[012])$/;
+const DD_INHERITED_FD_RE = /^\/(?:dev|proc\/(?:self|thread-self|\d+))\/fd\/\d+$/;
 const DD_DISK_NAME_RE = /^\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|md|sg|mapper\/|disk\/)/;
 
 // Why a dd output target is refused (see header), or null when it may be written.
 function ddTargetVerdict(v, unknown, cwd, home) {
   // Empty = a top-level `$( )` the extractor resolved to nothing (a literal `of=` only fails).
   // A brace list (`/dev/{null,sda}`) is several words to bash, and dd writes the LAST `of=`.
-  if (unknown || /[$`]/.test(v) || v === '' || /\{[^}]*,[^}]*\}/.test(v) || /^~[^/]/.test(v)) return 'is known only at runtime';
+  // `{}` is filled in by find -exec / xargs -I / parallel.
+  if (unknown || /[$`]/.test(v) || v === '' || /\{[^}]*,[^}]*\}/.test(v) || v.includes('{}') || /^~[^/]/.test(v)) return 'is known only at runtime';
   const exp = v === '~' ? home : v.startsWith('~/') ? home + v.slice(1) : v;
   // `cwd` null = the shell cd'd somewhere known only at runtime.
   if (cwd === null && !path.isAbsolute(exp)) return 'is relative to a directory known only at runtime';
@@ -331,6 +344,9 @@ function ddStart(words) {
 function ddDeviceWrite(c, cwds, home) {
   const start = ddStart(c.words);
   if (start < 0) return null;
+  if (start > 0 && (c.via.some((v) => /^xargs\b/.test(v)) || (start > 1 && path.basename(c.words[0]) === 'parallel'))) {
+    return { target: '(input)', why: 'is an operand list xargs / parallel completes at runtime (it could carry of=)' };
+  }
   if (start === 0) {
     // A runtime head with no of=: refuse only an output redirection that IS a device.
     for (const v of c.out || []) {
@@ -362,6 +378,34 @@ function ddDeviceWrite(c, cwds, home) {
   for (const op of c.dups || []) {
     const m = /&(\d+)$/.exec(op);
     if (m && Number(m[1]) > 2) return { target: op, why: 'duplicates an inherited file descriptor the hook cannot see' };
+  }
+  return null;
+}
+
+// Every output redirection of a string holding a dd (see header). `strict` false = only a runtime
+// head may be dd: refuse only an actual device, as ddDeviceWrite does for it.
+// A shell reading code it is handed at runtime: `source` / `.` of a process substitution or an
+// fd / stdin path, or an interpreter whose stdin is a process substitution or a here-string.
+const RUNTIME_CODE_RE = /(?:^|[\s;&|(])(?:source|\.)\s+(?:<\(|\/dev\/(?:stdin|fd\/)|\/proc\/[^/\s]+\/fd\/)|(?:^|[\s;&|(\/])(?:ba|z|da|k)?sh\b[^;&|\n]*(?:<\s*<\(|<<<)/;
+const CONSTRUCT_HEADS = new Set(['', '}', ')', 'done', 'fi', 'esac', 'exec']);
+function definedFunctions(command) {
+  const out = new Set();
+  const re = /(?:^|[\s;&|({])(?:function\s+([A-Za-z_][\w.-]*)|([A-Za-z_][\w.-]*)\s*\(\s*\))/g;
+  for (let m; (m = re.exec(command));) out.add(m[1] || m[2]);
+  return out;
+}
+function ddInheritedWrite(redirects, cwds, home, strict, fns) {
+  const onConstruct = (r) => CONSTRUCT_HEADS.has(r.head || '') || fns.has(r.head);
+  for (const r of redirects) {
+    if (r.dup !== undefined) {
+      const m = /&(\d+)$/.exec(r.dup);
+      if (strict && onConstruct(r) && m && Number(m[1]) > 2) return { target: r.dup, why: 'duplicates an inherited file descriptor the hook cannot see' };
+      continue;
+    }
+    for (const d of cwds) {
+      const why = ddTargetVerdict(r.target, false, d, home);
+      if (why && (!/runtime/.test(why) || (strict && onConstruct(r)))) return { target: `> ${r.target || '$(…)'}`, why };
+    }
   }
   return null;
 }
@@ -483,6 +527,15 @@ function evaluate(command, env = process.env, cwd = undefined) {
       const hit = ddDeviceWrite(ex.commands[k], cwds[k], home);
       if (hit) return { code: 'dd-device', reason: ddReason(ex.commands[k], hit) };
     }
+    if (/\bdd\b/.test(command) && RUNTIME_CODE_RE.test(command)) {
+      return { code: 'dd-device', reason: ddReason({ words: ['dd'], via: [] }, { target: '(generated code)', why: 'is in shell code read from a process substitution or here-string, which the hook cannot resolve' }) };
+    }
+    const ddK = ex.commands.findIndex((c) => ddStart(c.words) > 0);
+    const maybeK = ddK >= 0 ? ddK : ex.commands.findIndex((c) => ddStart(c.words) === 0);
+    if (maybeK >= 0) {
+      const hit = ddInheritedWrite(ex.redirects || [], [...new Set(cwds.flat())], home, ddK >= 0, definedFunctions(command));
+      if (hit) return { code: 'dd-device', reason: ddReason(ex.commands[maybeK], hit) };
+    }
     const rules = [];
     for (const src of resolveSettingsSources(env, cwd)) {
       let got;
@@ -521,7 +574,8 @@ function evaluate(command, env = process.env, cwd = undefined) {
     }
     return null;
   } catch (err) {
-    return WRAP_HINT_RE.test(String(command)) ? { code: 'internal-error', reason: internalReason(err) } : null;
+    // A `dd` word also fails closed: the dd clause is always on, so a crash must not read as safe.
+    return WRAP_HINT_RE.test(String(command)) || /\bdd\b/.test(String(command)) ? { code: 'internal-error', reason: internalReason(err) } : null;
   }
 }
 

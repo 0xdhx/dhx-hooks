@@ -4,10 +4,14 @@
 //   - ./deny-rules.js — the deny re-evaluator hosted in dhx/dhx-key-read-guard.js;
 //   - dhx/dhx-git-destructive-guard.sh — through the CLI at the bottom of this file.
 //
-// extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt?, out?, dups? }], opaque, markers }
+// extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt?, out?, dups? }], opaque, markers, redirects }
 // `out`: the targets of the command's output redirections (`>`, `>>`, `>|`, `&>`, `2>`, read-write
 // `<>`), dequoted, in order; absent when there are none. `>&N`
 // duplications are not targets; they are listed, as written (`>&3`, `2>&1`), in `dups`.
+// `redirects`: EVERY output redirection in the string, at any depth, as `{ target, head }` or
+// `{ dup, head }` (`head` = the first word of the segment carrying it, '' for none) —
+// including those no extracted command carries: on a group or subshell (`{ …; } > f`, `( … ) > f`),
+// a loop / `if` / `case` close, a function call, or a bare `exec > f`.
 //   words   the command's words, dequoted, after leading `NAME=` assignments (PATH= included)
 //           and wrapper commands are stripped — CC 2.1.292's deny-side wrapper table (bundle
 //           literal `tkr={env:`) plus time / nohup / timeout / nice / stdbuf.
@@ -394,6 +398,7 @@ class Extractor {
     // its running `cd` on it.
     this.scope = '0';
     this.scopeSeq = 0;
+    this.redirects = [];
   }
 
   newScope() {
@@ -638,22 +643,24 @@ class Extractor {
     const hereStrings = [];
     const outs = [];
     const dups = [];
+    const firstRedirect = this.redirects.length;
     for (let k = 0; k < segTokens.length; k++) {
       const t = segTokens[k];
       if (t.kind === 'op') {
-        if (t.dup) { if (t.text.includes('>')) dups.push(t.text); continue; }
+        if (t.dup) { if (t.text.includes('>')) { dups.push(t.text); this.redirects.push({ dup: t.text }); } continue; }
         const target = segTokens[k + 1];
         if (target && target.kind === 'word') {
           k++;
           this.subs(target, via, depth);
           if (t.text.endsWith('<<<')) hereStrings.push(target);
-          else if (!t.read || t.text.endsWith('<>')) outs.push(target.text);
+          else if (!t.read || t.text.endsWith('<>')) { outs.push(target.text); this.redirects.push({ target: target.text }); }
         }
         continue;
       }
       this.subs(t, via, depth);
       words.push(t);
     }
+    for (let k = firstRedirect; k < this.redirects.length; k++) this.redirects[k].head = words.length ? words[0].text : '';
     for (const h of heredocs) {
       if (h.quoted) continue;
       const found = [];
@@ -844,7 +851,7 @@ function emptyCtx() {
 function extractCommands(str) {
   const ex = new Extractor();
   ex.walk(String(str), [], 0, false);
-  return { commands: ex.commands, opaque: ex.opaque, markers: ex.markers };
+  return { commands: ex.commands, opaque: ex.opaque, markers: ex.markers, redirects: ex.redirects };
 }
 
 module.exports = { extractCommands, stripPrefixes };

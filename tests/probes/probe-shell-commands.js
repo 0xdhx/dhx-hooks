@@ -162,6 +162,13 @@ if (dr) {
     ok('>&3 recorded in dups', same(dupsOf('dd if=x >&3', 'dd'), ['>&3']));
     ok('2>&1 recorded in dups, not out', same(dupsOf('dd if=x 2>&1', 'dd'), ['2>&1']) && outOf('dd if=x 2>&1', 'dd') === undefined);
     ok('<&3 (input dup) not recorded', dupsOf('dd if=x <&3', 'dd') === undefined);
+    const red = (str) => JSON.stringify(sc.extractCommands(str).redirects);
+    ok('redirects: a group close', red('{ dd if=x; } > /dev/sda') === '[{"target":"/dev/sda","head":""}]');
+    ok('redirects: a bare exec', red('exec >/dev/sda 2>&1; dd if=x') === '[{"target":"/dev/sda","head":"exec"},{"dup":"2>&1","head":"exec"}]');
+    ok('redirects: inside bash -c', red('bash -c "(dd) > /dev/sda"') === '[{"target":"/dev/sda","head":""}]');
+    ok('redirects: a loop close carries its keyword', red('for i in 1; do dd; done > /dev/sda') === '[{"target":"/dev/sda","head":"done"}]');
+    ok('redirects: an ordinary command carries its head', red('dd | tr > /tmp/x') === '[{"target":"/tmp/x","head":"tr"}]');
+    ok('redirects: input is not output', red('dd < /dev/sda') === '[]');
   }
 
   console.log('--- rule shapes (CC 2.1.292 parser) ---');

@@ -386,6 +386,41 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   dd('fd duplication to an inherited fd', 'dd if=x >&3', 'block');
   dd('fd duplication 2>&1 runs', 'dd if=x 2>&1 | od', 'allow');
   dd('/dev/fd/3 (inherited)', 'dd if=x of=/dev/fd/3', 'block');
+  // dd close review round 3: a redirection the dd inherits from an enclosing construct.
+  dd('group redirected to a disk', '{ dd if=/dev/zero bs=1 count=1; } > /dev/sda', 'block');
+  dd('subshell redirected to a disk', '(dd if=/dev/zero bs=1 count=1) > /dev/sda', 'block');
+  dd('nested group', '{ { dd if=x; }; } >/dev/sda', 'block');
+  dd('for loop redirected', 'for i in 1; do dd if=x; done > /dev/sda', 'block');
+  dd('while loop redirected', 'while :; do dd if=x; done >/dev/sda', 'block');
+  dd('if redirected', 'if true; then dd if=x; fi > /dev/sda', 'block');
+  dd('case redirected', 'case a in a) dd if=x;; esac > /dev/sda', 'block');
+  dd('function called with a redirect', 'f(){ dd if=x; }; f > /dev/sda', 'block');
+  dd('exec redirect before dd', 'exec >/dev/sda; dd if=x', 'block');
+  dd('exec to fd 3, dd onto it', 'exec 3>/dev/sda; dd if=x >&3', 'block');
+  dd('group duplicated onto fd 3', '{ dd if=x; } >&3', 'block');
+  dd('group inside bash -c', 'bash -c "{ dd if=x; } > /dev/sda"', 'block');
+  dd('runtime head in a redirected group', 'DD=dd; { $DD if=x; } > /dev/sda', 'block');
+  dd('group stderr to /dev/null runs', '{ dd if=x of=/tmp/o; } 2>/dev/null', 'allow');
+  dd('group to a regular file runs', '{ dd if=x; } > /tmp/out', 'allow');
+  dd('subshell 2>&1 into a pipe runs', '(dd if=/bin/ls bs=1 count=4) 2>&1 | od', 'allow');
+  dd('no dd: a group to a disk is the other-command residual', '{ echo hi; } > /dev/sda', 'allow');
+  dd('a runtime target on a redirected group', '{ dd if=x; } > "$DEV"', 'block');
+  dd('a runtime target on exec', 'exec > "$DEV"; dd if=x', 'block');
+  dd('a runtime target on a called function', 'f(){ dd if=x; }; f > "$DEV"', 'block');
+  // Self-review before round 4: operands supplied at runtime, /proc fds, generated code.
+  dd('xargs supplies operands', 'xargs dd if=x < list', 'block');
+  dd('xargs -I{} target', 'echo x | xargs -I{} dd of={}', 'block');
+  dd('find -exec {} target', 'find . -name img -exec dd if=x of={} \\;', 'block');
+  dd('parallel supplies operands', 'parallel dd if=x ::: of=/dev/sda', 'block');
+  dd('/proc/self/fd/3 (inherited)', 'dd if=x of=/proc/self/fd/3', 'block');
+  dd('> /proc/self/fd/3 (inherited)', 'dd if=x > /proc/self/fd/3', 'block');
+  dd('/proc/self/fd/1 runs', 'dd if=x of=/proc/self/fd/1', 'allow');
+  dd('source of a process substitution', 'source <(echo dd if=x of=/dev/sda)', 'block');
+  dd('. /dev/stdin with a here-string', '. /dev/stdin <<< "dd if=x of=/dev/sda"', 'block');
+  dd('bash reading a process substitution', 'bash < <(echo dd if=x of=/dev/sda)', 'block');
+  dd('a piped shell body is walked', 'echo "dd if=x of=/dev/sda" | bash', 'block');
+  dd('source of a real file with no dd in the string runs', 'source ~/.bashrc', 'allow');
+  dd('a runtime target on ANOTHER command in the pipe runs (corpus shape)', 'dd if=/bin/ls bs=1 skip=$((100-6)) count=14 2>/dev/null | tr -c x y > /tmp/seg.$k', 'allow');
   // Every named safe output target, AS AN OUTPUT (AC-3: "the probe asserts each named case").
   for (const t of ['/dev/null', '/dev/zero', '/dev/full', '/dev/random', '/dev/urandom', '/dev/tty', '/dev/stdout', '/dev/stderr', '/dev/fd/0', '/dev/fd/1', '/dev/fd/2']) {
     dd(`safe output ${t}`, `dd if=x of=${t}`, 'allow');
