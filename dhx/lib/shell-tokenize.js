@@ -1,0 +1,380 @@
+// shell-tokenize.js — the shell tokenizer shared by dhx Bash guards.
+//
+// GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
+// of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
+// gsd-hook-version 1.14.0, sha256 486ca81ea2e44050…, plus the dhx per-word `subs` record).
+// A parser fix goes into that script and both files are rebuilt together.
+//
+// Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny
+// re-evaluator in that same process, and the CLI dhx/dhx-git-destructive-guard.sh calls).
+
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Bash command scan — pass 1: tokenizer
+// ---------------------------------------------------------------------------
+
+// Index of the `)` closing a `$(` / `<(` / `>(` opened just before `i`, or
+// str.length when unterminated. Quote- and heredoc-aware so a `)` inside a
+// quoted string or a heredoc body never closes the span early.
+function findParenClose(str, i) {
+  let depth = 1;
+  let heredocTags = [];
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === "'") {
+      const j = str.indexOf("'", i + 1);
+      i = j === -1 ? str.length : j + 1;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < str.length && str[i] !== '"') {
+        if (str[i] === '\\') { i += 2; continue; }
+        if (str[i] === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
+        if (str[i] === '`') {
+          const j = str.indexOf('`', i + 1);
+          i = j === -1 ? str.length : j + 1;
+          continue;
+        }
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      const j = str.indexOf('`', i + 1);
+      i = j === -1 ? str.length : j + 1;
+      continue;
+    }
+    if (ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
+      const tag = readHeredocTag(str, i + 2);
+      heredocTags.push(tag);
+      i = tag.end;
+      continue;
+    }
+    if (ch === '\n' && heredocTags.length) {
+      i = consumeHeredocBodies(str, i + 1, heredocTags).end;
+      heredocTags = [];
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return str.length;
+}
+
+// Reads the tag word after `<<` / `<<-` starting at `i`.
+function readHeredocTag(str, i) {
+  let stripTabs = false;
+  if (str[i] === '-') { stripTabs = true; i++; }
+  while (str[i] === ' ' || str[i] === '\t') i++;
+  let quoted = false;
+  let tag = '';
+  if (str[i] === "'" || str[i] === '"') {
+    const q = str[i];
+    const j = str.indexOf(q, i + 1);
+    tag = str.slice(i + 1, j === -1 ? str.length : j);
+    quoted = true;
+    i = j === -1 ? str.length : j + 1;
+  } else {
+    if (str[i] === '\\') { quoted = true; i++; }
+    while (i < str.length && !/[\s;&|<>()]/.test(str[i])) tag += str[i++];
+  }
+  return { tag, quoted, stripTabs, end: i };
+}
+
+// From `i` (start of the line after the heredoc-opening line), consume one
+// body per pending tag in order. Returns every body with its `quoted`/`seg`
+// (the caller emits a token per body and recurses substitutions only for
+// unquoted ones) and the index just past the last terminator line. An
+// unterminated body consumes to end of input.
+function consumeHeredocBodies(str, i, tags) {
+  const bodies = [];
+  for (const t of tags) {
+    let body = '';
+    let terminated = false;
+    while (i < str.length) {
+      const nl = str.indexOf('\n', i);
+      const lineEnd = nl === -1 ? str.length : nl;
+      const line = str.slice(i, lineEnd);
+      i = nl === -1 ? str.length : nl + 1;
+      const probe = t.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (probe === t.tag) { terminated = true; break; }
+      body += line + '\n';
+    }
+    bodies.push({ body, quoted: t.quoted, seg: t.seg });
+    if (!terminated) break;
+  }
+  return { bodies, end: i };
+}
+
+// `$( )` and backtick spans inside an unquoted heredoc body.
+function collectSubstitutions(body, nested) {
+  let i = 0;
+  while (i < body.length) {
+    if (body[i] === '$' && body[i + 1] === '(') {
+      const e = findParenClose(body, i + 2);
+      nested.push(body.slice(i + 2, e));
+      i = e + 1;
+      continue;
+    }
+    if (body[i] === '`') {
+      const j = body.indexOf('`', i + 1);
+      const e = j === -1 ? body.length : j;
+      nested.push(body.slice(i + 1, e));
+      i = e + 1;
+      continue;
+    }
+    i++;
+  }
+}
+
+// Tokens: { kind: 'word'|'op'|'sep', text, quoted: 'none'|'single'|'double', seg }.
+// `op` tokens carry `read` (an input redirect) and `dup` (`>&N`, consumes no
+// target). Nested command strings are collected separately.
+function tokenize(str) {
+  const tokens = [];
+  const nested = [];
+  let buf = '';
+  let wordSubs = [];
+  let quoted = 'none';
+  let hasWord = false;
+  let seg = 0;
+  let heredocs = [];
+  let expectTag = null;
+
+  const flush = () => {
+    if (!hasWord) return;
+    if (expectTag) {
+      // Record the current seg (still the `<<` segment — flush runs before the
+      // newline sep increments it) so pass 2 can attach the body to the shell.
+      heredocs.push({ tag: buf, quoted: quoted !== 'none', stripTabs: expectTag.stripTabs, seg });
+      expectTag = null;
+    } else {
+      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs });
+    }
+    buf = '';
+    wordSubs = [];
+    quoted = 'none';
+    hasWord = false;
+  };
+  // The operator text ends segment `seg`; pass 2 reads it to tell `a | bash`
+  // (pipe inference) from `a || bash` and to skip grouping seps.
+  const sep = (text) => {
+    flush();
+    tokens.push({ kind: 'sep', text, quoted: 'none', seg });
+    seg++;
+  };
+  const op = (text, read, dup) => {
+    tokens.push({ kind: 'op', text, quoted: 'none', seg, read, dup });
+  };
+
+  let i = 0;
+  while (i < str.length) {
+    const ch = str[i];
+
+    if (ch === "'") {
+      hasWord = true;
+      if (quoted === 'none') quoted = 'single';
+      const j = str.indexOf("'", i + 1);
+      const end = j === -1 ? str.length : j;
+      buf += str.slice(i + 1, end);
+      i = end + 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      hasWord = true;
+      if (quoted === 'none') quoted = 'double';
+      i++;
+      while (i < str.length && str[i] !== '"') {
+        const c = str[i];
+        if (c === '\\' && i + 1 < str.length && '"\\$`\n'.includes(str[i + 1])) {
+          if (str[i + 1] !== '\n') buf += str[i + 1];
+          i += 2;
+          continue;
+        }
+        if (c === '$' && str[i + 1] === '(') {
+          const e = findParenClose(str, i + 2);
+          { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); }
+          i = e + 1;
+          continue;
+        }
+        if (c === '`') {
+          const j = str.indexOf('`', i + 1);
+          const e = j === -1 ? str.length : j;
+          { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); }
+          i = e + 1;
+          continue;
+        }
+        buf += c;
+        i++;
+      }
+      i++;
+      continue;
+    }
+
+    if (ch === '\\') {
+      if (str[i + 1] === '\n') { i += 2; continue; } // line continuation
+      hasWord = true;
+      if (i + 1 < str.length) buf += str[i + 1];
+      i += 2;
+      continue;
+    }
+
+    if (ch === '$' && str[i + 1] === '(') {
+      hasWord = true;
+      const e = findParenClose(str, i + 2);
+      { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); }
+      i = e + 1;
+      continue;
+    }
+
+    if (ch === '$' && str[i + 1] === '{') {
+      hasWord = true;
+      const j = str.indexOf('}', i);
+      const e = j === -1 ? str.length - 1 : j;
+      buf += str.slice(i, e + 1);
+      i = e + 1;
+      continue;
+    }
+
+    if (ch === '`') {
+      hasWord = true;
+      const j = str.indexOf('`', i + 1);
+      const e = j === -1 ? str.length : j;
+      { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); }
+      i = e + 1;
+      continue;
+    }
+
+    if ((ch === '<' || ch === '>') && str[i + 1] === '(') {
+      flush();
+      const e = findParenClose(str, i + 2);
+      const inner = str.slice(i + 2, e);
+      nested.push(inner);
+      // Emit a word carrying the inner script so a shell / `source` operand
+      // (`sh <(echo 'cat .env')`) can reconstruct it; the bare nested recursion
+      // above only sees `echo …`, whose operands are not read.
+      tokens.push({ kind: 'word', text: str.slice(i, e + 1), quoted: 'none', seg, procsub: inner });
+      i = e + 1;
+      continue;
+    }
+
+    if (ch === '\n') {
+      sep('\n');
+      i++;
+      if (heredocs.length) {
+        const r = consumeHeredocBodies(str, i, heredocs);
+        for (const b of r.bodies) {
+          // Emit a heredoc token per body (quoted included) — the body is the
+          // stdin script only a shell interpreter runs. Kept out of `words`.
+          tokens.push({ kind: 'heredoc', text: b.body, quoted: b.quoted, seg: b.seg });
+          if (!b.quoted) collectSubstitutions(b.body, nested); // bash expands $( ) here
+        }
+        heredocs = [];
+        i = r.end;
+      }
+      continue;
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      flush();
+      i++;
+      continue;
+    }
+
+    if (ch === '#' && !hasWord) {
+      const j = str.indexOf('\n', i);
+      i = j === -1 ? str.length : j;
+      continue;
+    }
+
+    if (ch === '<' || ch === '>' || (ch === '&' && str[i + 1] === '>')) {
+      let fd = '';
+      if (hasWord && quoted === 'none' && /^\d+$/.test(buf)) {
+        fd = buf;
+        buf = '';
+        hasWord = false;
+      } else {
+        flush();
+      }
+      let j = i;
+      let text;
+      if (str.startsWith('<<<', j)) { text = '<<<'; j += 3; }
+      else if (str.startsWith('<<-', j)) { text = '<<-'; j += 3; }
+      else if (str.startsWith('<<', j)) { text = '<<'; j += 2; }
+      else if (str.startsWith('&>>', j)) { text = '&>>'; j += 3; }
+      else if (str.startsWith('&>', j)) { text = '&>'; j += 2; }
+      else if (str.startsWith('>>', j)) { text = '>>'; j += 2; }
+      else if (str.startsWith('>|', j)) { text = '>|'; j += 2; }
+      else { text = ch; j += 1; }
+      if (text === '<<' || text === '<<-') {
+        expectTag = { stripTabs: text === '<<-' };
+        i = j;
+        continue;
+      }
+      let dup = false;
+      if ((text === '<' || text === '>') && str[j] === '&' && /[\d-]/.test(str[j + 1] || '')) {
+        let k = j + 1;
+        while (k < str.length && /[\d-]/.test(str[k])) k++;
+        text += str.slice(j, k);
+        j = k;
+        dup = true;
+      }
+      op(fd + text, text[0] === '<' && text !== '<<<', dup);
+      i = j;
+      continue;
+    }
+
+    // Lookahead first, THEN record the full operator, so `a || bash` reports
+    // `||` (no pipe inference) and `a | bash` reports `|` (pipe inference).
+    if (ch === ';') {
+      let text = ';';
+      i++;
+      if (str[i] === ';') { text = ';;'; i++; }
+      sep(text);
+      continue;
+    }
+    if (ch === '|') {
+      let text = '|';
+      i++;
+      if (str[i] === '|') { text = '||'; i++; }
+      else if (str[i] === '&') { text = '|&'; i++; }
+      sep(text);
+      continue;
+    }
+    if (ch === '&') {
+      let text = '&';
+      i++;
+      if (str[i] === '&') { text = '&&'; i++; }
+      sep(text);
+      continue;
+    }
+    if (ch === '(' || ch === ')') {
+      sep(ch);
+      i++;
+      continue;
+    }
+    if ((ch === '{' || ch === '}') && !hasWord && (i + 1 >= str.length || /[\s;&|)]/.test(str[i + 1]))) {
+      sep(ch);
+      i++;
+      continue;
+    }
+
+    hasWord = true;
+    buf += ch;
+    i++;
+  }
+  flush();
+  return { tokens, nested };
+}
+
+
+module.exports = { findParenClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize };

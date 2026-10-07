@@ -590,5 +590,34 @@ for bad in ['isSecretBasename', 'GLOB_PROBES', 'NON_SECRET_ENV_SUFFIXES', 'final
             "require('./lib/"]:
     assert bad not in out, f'leftover: {bad}'
 
+# L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
+# re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
+# transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.
+RULE = '// ' + '-' * 75 + '\n'
+t0 = out.index(RULE + '// Bash command scan — pass 1: tokenizer\n')
+t1 = out.index(RULE + '// Bash command scan — pass 2: per-segment evaluation\n')
+tok_body = out[t0:t1]
+assert out.count('function tokenize(') == 1 and 'function tokenize(' in tok_body, 'tokenizer slice'
+TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash guards.
+//
+// GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
+// of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
+// gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…, plus the dhx per-word `subs` record).
+// A parser fix goes into that script and both files are rebuilt together.
+//
+// Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny
+// re-evaluator in that same process, and the CLI dhx/dhx-git-destructive-guard.sh calls).
+
+'use strict';
+
+"""
+TOK_FOOTER = '\nmodule.exports = { findParenClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize };\n'
+TOK_REQUIRE = (RULE + '// Bash command scan — pass 1: tokenizer (shared: dhx/lib/shell-tokenize.js)\n' + RULE +
+               '\nconst { tokenize } = require(\'./lib/shell-tokenize.js\');\n\n')
+out = out[:t0] + TOK_REQUIRE + out[t1:]
+TOK_DST = DST.parent / 'lib' / 'shell-tokenize.js'
+
+TOK_DST.parent.mkdir(parents=True, exist_ok=True)
+TOK_DST.write_text(TOK_HEADER + tok_body + TOK_FOOTER)
 DST.write_text(out)
-print(f'wrote {DST} ({len(out.splitlines())} lines) from {src_name} sha {sha[:16]}')
+print(f'wrote {DST} ({len(out.splitlines())} lines) + {TOK_DST} from {src_name} sha {sha[:16]}')
