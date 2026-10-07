@@ -402,6 +402,23 @@ if [[ -f "$manifest" ]]; then
   fi
 fi
 
+# --- gsd-shipped file integrity (machine-wide, 2026-10-06) ---
+# Do the manifest-listed gsd files under ~/.claude/hooks/ + scripts/ still hold the bytes the
+# installer wrote? The canonical-mirror gate guards these paths against Edit/Write, but a shell
+# write (the 2026-07-14 dotfiles `ln -sf` clobber, silent ~2 days) is invisible to it, and the
+# statusline drift trees re-baseline each session. The classifier is scripts/lib/gsd-integrity.sh
+# (raw-bytes-first, sym's version-stamp tolerated, symlinks flagged); this block only summarises
+# its rows. A lib that cannot run reads LIB_MISSING, never ok — the hooks_wiring rule above.
+# Machine-wide: it reads $HOME/.claude only. ~5ms at gsd-core 1.16.0 (57 files, 2026-10-06).
+gsd_integrity="ok"
+gi_lib="${DHX_GSD_INTEGRITY_LIB:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../scripts/lib/gsd-integrity.sh}"
+if [[ -r "$gi_lib" ]] && source "$gi_lib" 2>/dev/null && declare -F gi_classify >/dev/null; then
+  gi_rows=$(gi_classify "$HOME/.claude"); gi_rc=$?
+  if (( gi_rc != 0 )); then gsd_integrity="LIB_MISSING"; else gsd_integrity=$(gi_summary "$gi_rows"); fi
+else
+  gsd_integrity="LIB_MISSING"
+fi
+
 # --- Write MACHINE-WIDE health cache (atomic via temp + mv) ---
 # Every field here is computed against a hardcoded $HOME path, so whichever lane
 # wrote last, the reading is valid for all of them — last-writer-wins is CORRECT
@@ -443,7 +460,7 @@ mod_policy_windows="absent"
 
 tmp="$CACHE_FILE.tmp.$$"
 cat > "$tmp" <<EOF
-{"worktree_patches":"$wt_state","read_guard":"$rg_state","claude_md":"$claude_md_state","settings_chain":"$settings_chain","hooks_wiring":"$hooks_wiring","mod_policy_windows":"$mod_policy_windows","checked":$(date +%s)}
+{"worktree_patches":"$wt_state","read_guard":"$rg_state","claude_md":"$claude_md_state","settings_chain":"$settings_chain","hooks_wiring":"$hooks_wiring","gsd_integrity":"$gsd_integrity","mod_policy_windows":"$mod_policy_windows","checked":$(date +%s)}
 EOF
 mv -f "$tmp" "$CACHE_FILE"
 

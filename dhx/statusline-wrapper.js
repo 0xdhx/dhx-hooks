@@ -998,6 +998,30 @@ function modsToken(state) {
   return '';
 }
 
+// gsd-shipped file integrity token (2026-10-06). Producer: dhx-health-check.sh via
+// scripts/lib/gsd-integrity.sh, health.json `gsd_integrity` (machine-wide):
+//   ok | DRIFT:<n> | STALE_MANIFEST | UNPARSEABLE | LIB_MISSING.
+// Do the manifest-listed gsd files under ~/.claude/hooks/ + scripts/ still hold the installer's
+// bytes? The 2026-07-14 `ln -sf` clobber of gsd hooks ran silent ~2 days because nothing asked.
+// Its OWN token, outside the tiers.json advisory tail: that tail's shared `— /dhx:sym repair`
+// does not restore a gsd file. Every fault names the classifier, which prints the per-file rows
+// (MISSING / SYMLINK / MISMATCH) — the fix depends on which file and why (a reinstall, or a
+// registered fork that was never registered). Faults render even from a stale health.json (the
+// tier rule: only an `ok` is unvouched by staleness). ok / no field → ''. Unrecognised → `?`.
+const GSD_INTEGRITY_CMD = '~/repos/hooks/scripts/lib/gsd-integrity.sh';
+function gsdIntegrityToken(state) {
+  if (state === undefined || state === null || state === 'ok') return '';
+  const red = (s) => `\x1b[31m⚠ ${s}\x1b[0m`;
+  if (typeof state === 'string') {
+    const m = /^DRIFT:(\d{1,4})$/.exec(state);
+    if (m) return red(`gsd-files:${m[1]} — ${GSD_INTEGRITY_CMD}`);
+    if (state === 'STALE_MANIFEST') return red(`gsd-manifest:stale — ${GSD_INTEGRITY_CMD}`);
+    if (state === 'UNPARSEABLE') return red('gsd-manifest:unparseable — /dhx:sym gsd-update');
+    if (state === 'LIB_MISSING') return red('gsd-files:? — integrity check could not run');
+  }
+  return red('gsd-files:?');
+}
+
 // Managed mod policy token (2026-10-02). State from scripts/lib/mod-policy.js, read LIVE every
 // render (about 7 us, no subprocess) rather than from a session-start cache: the lapse it exists
 // to catch is a `sudo mv …{,.off}` for a mods pilot that is never undone, and a cache written at
@@ -1412,7 +1436,7 @@ function readHealthCache(sessionId) {
         procStartMs: staleCtx.procStartMs,
       });
       const modsState = mergeModsState(laneReading.mods, readSessionMods(sessionId));
-      const tail = [advisoryTail, modsToken(modsState), modPolicyToken(modPolicy)].filter(Boolean).join(' ');
+      const tail = [advisoryTail, gsdIntegrityToken(h.gsd_integrity), modsToken(modsState), modPolicyToken(modPolicy)].filter(Boolean).join(' ');
       resolve({ front, tail });
     });
   });
@@ -4363,6 +4387,8 @@ function getGitInfo(cwd) {
 }
 
 module.exports = {
+  // gsd-shipped file integrity token (2026-10-06) — probe-gsd-integrity-check.sh pins the render.
+  gsdIntegrityToken,
   // Mod inventory token (2026-10-01) — exported so probe-health-mods.js pins the render.
   modsToken,
   // Per-session mod reading (2026-10-03) — probe-health-mods.js section G.
