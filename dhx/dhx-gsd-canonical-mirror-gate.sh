@@ -208,25 +208,45 @@ fi
 # A match re-keys FILE to the listed spelling, so the arms, the message, the
 # `add` path and the marker key all see the canonical one.
 # Cost: the key list is the 57 listed hooks/ + scripts/ paths, read from a cache
-# file refreshed only when the manifest is newer (`-nt`, builtin), so the steady
-# state forks nothing here: `mapfile` + up to 57 `-ef` tests (~114 stat calls).
+# file refreshed only when the manifest is newer (`-nt`, builtin; read directly
+# whenever the cache is unusable — see below), so the steady state forks nothing here: `mapfile` + up to 57 `-ef` tests (~114 stat calls).
 # With DHX_GSD_MANIFEST set (probes) the list is read from it directly, no cache.
 # An absent or unparseable manifest yields no keys; the arms' degraded-state
 # tiers below still apply.
 GSD_MANIFEST="${DHX_GSD_MANIFEST:-$HOME/.claude/gsd-file-manifest.json}"
 _keys=()
 _kq='if (.files | type) == "object" then (.files | keys[] | select(startswith("hooks/") or startswith("scripts/"))) else empty end'
+# The cache is an optimization, NEVER a precondition (close review round 5: with
+# ~/.cache/dhx unwritable the cache was never created, the key list came back
+# empty, and identity silently switched off under a valid manifest). It is used
+# only when it exists, is readable and is not older than the manifest; in every
+# other case — absent, unwritable, stale after a failed refresh — the keys are read
+# from the manifest directly (one jq fork, the pre-cache cost). The whole refresh
+# is wrapped so a failed redirect cannot print "Permission denied" either.
 if [ -f "$GSD_MANIFEST" ]; then
-  if [ -z "${DHX_GSD_MANIFEST:-}" ]; then
-    _kc="$HOME/.cache/dhx/gsd-manifest-surface-keys"
-    if [ ! -f "$_kc" ] || [ "$GSD_MANIFEST" -nt "$_kc" ]; then
-      mkdir -p "${_kc%/*}" 2>/dev/null
-      jq -r "$_kq" "$GSD_MANIFEST" > "$_kc.$$" 2>/dev/null && mv -f "$_kc.$$" "$_kc" 2>/dev/null
-      rm -f "$_kc.$$" 2>/dev/null
+  _kc=""
+  [ -z "${DHX_GSD_MANIFEST:-}" ] && _kc="$HOME/.cache/dhx/gsd-manifest-surface-keys"
+  # The cache is trusted only when it exists, is readable, is not older than the
+  # manifest, and ends with the `#end` sentinel written after a SUCCESSFUL jq (a
+  # truncated write — disk full, a partial copy — lacks it).
+  _use_cache=0
+  if [ -n "$_kc" ] && [ -f "$_kc" ] && [ -r "$_kc" ] && ! [ "$GSD_MANIFEST" -nt "$_kc" ]; then
+    mapfile -t _keys < "$_kc"
+    if [ "${#_keys[@]}" -gt 0 ] && [ "${_keys[-1]}" = "#end" ]; then
+      unset '_keys[-1]'; _use_cache=1
     fi
-    [ -f "$_kc" ] && mapfile -t _keys < "$_kc"
-  else
-    mapfile -t _keys < <(jq -r "$_kq" "$GSD_MANIFEST" 2>/dev/null)
+  fi
+  # Anything else reads the manifest directly, and — only when that jq succeeded —
+  # rewrites the cache from it, so one bad cache costs one jq, not one per call.
+  if [ "$_use_cache" = 0 ]; then
+    _keys=()
+    if _kout=$(jq -r "$_kq" "$GSD_MANIFEST" 2>/dev/null); then
+      [ -n "$_kout" ] && mapfile -t _keys <<<"$_kout"
+      if [ -n "$_kc" ]; then
+        { mkdir -p "${_kc%/*}" && printf '%s\n%s\n' "$_kout" '#end' > "$_kc.$$" && mv -f "$_kc.$$" "$_kc"; } 2>/dev/null
+        rm -f "$_kc.$$" 2>/dev/null
+      fi
+    fi
   fi
 fi
 if [ "${#_keys[@]}" -gt 0 ]; then
