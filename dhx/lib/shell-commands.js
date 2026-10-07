@@ -4,7 +4,9 @@
 //   - ./deny-rules.js — the deny re-evaluator hosted in dhx/dhx-key-read-guard.js;
 //   - dhx/dhx-git-destructive-guard.sh — through the CLI at the bottom of this file.
 //
-// extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt? }], opaque, markers }
+// extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt?, out? }], opaque, markers }
+// `out`: the targets of the command's output redirections (`>`, `>>`, `>|`, `&>`, `2>`, read-write
+// `<>`), dequoted, in order; absent when there are none. `>&N` duplications are not targets.
 //   words   the command's words, dequoted, after leading `NAME=` assignments (PATH= included)
 //           and wrapper commands are stripped — CC 2.1.292's deny-side wrapper table (bundle
 //           literal `tkr={env:`) plus time / nohup / timeout / nice / stdbuf.
@@ -633,6 +635,7 @@ class Extractor {
     const heredocs = heredocsBySeg.get(s) || [];
     const words = [];
     const hereStrings = [];
+    const outs = [];
     for (let k = 0; k < segTokens.length; k++) {
       const t = segTokens[k];
       if (t.kind === 'op') {
@@ -642,6 +645,7 @@ class Extractor {
           k++;
           this.subs(target, via, depth);
           if (t.text.endsWith('<<<')) hereStrings.push(target);
+          else if (!t.read || t.text.endsWith('<>')) outs.push(target.text);
         }
         continue;
       }
@@ -683,7 +687,7 @@ class Extractor {
     if (words.length && ARRAY_OPEN_RE.test(words[words.length - 1].text) && sepHere === '(') state.inArray = true;
     if (leadText === '[[' && !words.some((x) => x.text === ']]')) state.inTest = true;
     if (!words.length) return false;
-    const ctx = { heredocs, hereStrings, s, bySeg, sepAfter, segWords };
+    const ctx = { heredocs, hereStrings, outs, s, bySeg, sepAfter, segWords };
     this.command(words, ctx, via, depth, inBody);
     return false;
   }
@@ -712,7 +716,9 @@ class Extractor {
       return;
     }
     if (!inBody) {
-      this.commands.push({ words: w.map((x) => x.text), via, scope: this.scope });
+      const entry = { words: w.map((x) => x.text), via, scope: this.scope };
+      if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
+      this.commands.push(entry);
     } else {
       // Each filled-in form replaces the words as written; forms after the first are
       // alternatives of one command (`alt`), not commands run one after another.
@@ -720,6 +726,7 @@ class Extractor {
         const entry = { words: f.words, via: f.changed ? via.concat('expanded') : via, scope: this.scope };
         if (k > 0) entry.alt = true;
         if (f.unresolvedAt !== undefined) entry.unresolvedAt = f.unresolvedAt;
+        if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
         this.commands.push(entry);
       });
     }

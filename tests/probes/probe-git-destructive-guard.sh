@@ -715,6 +715,57 @@ else
   echo "FAIL B11a: the payload cwd made a bare reset read as 'redirected'"; FAILED=$((FAILED + 1))
 fi
 
+# 2026-10-07 FRESH REVIEW — unknown globals, abbreviated --hard, --end-of-options,
+# and the shell's own expansions of a cd / -C target. HOME points at the fixture dir.
+_run_home() {  # _run_home <home> <payload-cwd> <cmd> — the hook process runs in the payload cwd
+  local input
+  input=$(jq -cn --arg c "$2" --arg x "$3" '{cwd:$c,tool_input:{command:$x}}')
+  OUT=$(cd "$2" && echo "$input" | HOME="$1" bash "$HOOK" 2>&1)
+  RC=$?
+}
+_run_in "$_D/scratch" "git --no-advice reset --hard"
+_assert_block "R1: an unknown global option is not the subcommand (reset --hard)"
+_run_in "$_D/shared" "git --no-lazy-fetch clean -fdx"
+_assert_block "R2: …nor for clean -fdx in the primary"
+_run_in "$_D/scratch" "git --attr-source=HEAD reset --hard"
+_assert_block "R3: an unknown =-form global"
+_run_in "$_D/shared" "git --no-advice status"
+_assert_allow "R4: an unknown global before a harmless subcommand"
+_run_in "$_D/scratch" "git reset --h"
+_assert_block "R5: abbreviated --h"
+_run_in "$_D/scratch" "git reset --ha HEAD"
+_assert_block "R6: abbreviated --ha"
+_run_in "$_D/scratch" "git reset --har"
+_assert_block "R7: abbreviated --har"
+_run_in "$_D/scratch" "git reset --end-of-options --hard"
+_assert_allow "R8: --hard after --end-of-options is a revision"
+_run_in "$_D/shared" "git checkout --end-of-options -b"
+_assert_allow "R9: -b after --end-of-options is a ref name"
+_run_home "$_D" "$_D/lane" "cd ~/shared && git clean -fdx"
+_assert_block "H1: cd ~/<primary> resolves through HOME"
+_run_home "$_D" "$_D/lane" 'cd $HOME/shared && git checkout -b x'
+_assert_block "H2: cd \$HOME/<primary>"
+_run_home "$_D" "$_D/lane" 'cd ${HOME}/shared && git switch -c x'
+_assert_block "H3: cd \${HOME}/<primary>"
+_run_home "$_D" "$_D/lane" "git -C ~/shared clean -fdx"
+_assert_block "H4: git -C ~/<primary>"
+_run_home "$_D" "$_D/shared" "git -C ~/lane clean -fdx"
+_assert_allow "H5: git -C ~/<lane> from the primary"
+_run_home "$_D/shared" "$_D/lane" "cd && git clean -fdx"
+_assert_block "H6: a bare cd goes to HOME"
+_run_in "$_D/lane" "cd -P $_D/shared && git clean -fdx"
+_assert_block "C1: cd -P <primary> (the option is not the target)"
+_run_in "$_D/lane" "cd -- $_D/shared && git clean -fdx"
+_assert_block "C2: cd -- <primary>"
+_run_in "$_D/shared" "cd $_D/lane && cd - && git clean -fdx"
+_assert_block "C3: cd - returns to the primary"
+_run_in "$_D/lane" "cd $_D/shared && cd - && git clean -fdx"
+_assert_allow "C4: cd - returns to the lane"
+_run_in "$_D/lane" "pushd $_D/shared && git clean -fdx"
+_assert_block "C5: pushd <primary> moves like cd"
+_run_in "$_D/lane" "pushd $_D/shared && popd && git clean -fdx"
+_assert_allow "C6: popd returns to the lane"
+
 # ── Non-vacuity: the two new classes must FAIL against the pre-fix arm ───────
 # A probe case that passes against the code it is meant to guard is testing
 # nothing. 066fd2a is the commit that shipped the arm WITHOUT the _skip_arg

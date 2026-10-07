@@ -240,6 +240,20 @@ WARN_REASON=""
 # session cwd ($HOOK_CWD) — no redirection.
 RUNNING_CWD=""
 
+# _expand_home <path> — the shell's own expansion of a leading `~`, `~/`, `$HOME` or
+# `${HOME}` (the extractor keeps them literal); anything else is printed unchanged.
+_expand_home() {
+  local p="$1"
+  case "$p" in
+    "~") p="$HOME" ;;
+    "~/"*) p="$HOME/${p#\~/}" ;;
+    '$HOME'|'${HOME}') p="$HOME" ;;
+    '$HOME/'*) p="$HOME/${p#\$HOME/}" ;;
+    '${HOME}/'*) p="$HOME/${p#\$\{HOME\}/}" ;;
+  esac
+  printf '%s' "$p"
+}
+
 # is_primary <running-cwd> <global-prefix-token...> — true (return 0) when the
 # EFFECTIVE post-redirection gitdir is the common gitdir (the primary). Resolve
 # the effective dir by REPLAYING the retained ordered global prefix AND the
@@ -367,7 +381,8 @@ inspect_segment() {
   # segments resolve against it. Resolve relative paths against the prior
   # running cwd.
   if [[ "${tokens[$i]:-}" == "cd" ]]; then
-    local target="${tokens[$((i + 1))]:-}"
+    local target
+    target="$(_expand_home "${tokens[$((i + 1))]:-}")"
     if [[ -n "$target" ]]; then
       case "$target" in
         /*) RUNNING_CWD="$target" ;;
@@ -393,7 +408,7 @@ inspect_segment() {
     case "$t" in
       # arg-takers (consume next token) — RETAIN both the flag and its arg
       -C|--git-dir|--work-tree|--namespace|--super-prefix)
-        global_prefix+=("$t" "${tokens[$((i + 1))]:-}")
+        global_prefix+=("$t" "$(_expand_home "${tokens[$((i + 1))]:-}")")
         i=$((i + 2)); continue ;;
       # -c standalone — consumes next (the k=v pair). NOT gitdir-affecting, but
       # retain it so the replay is byte-faithful.
@@ -401,7 +416,10 @@ inspect_segment() {
         global_prefix+=("$t" "${tokens[$((i + 1))]:-}")
         i=$((i + 2)); continue ;;
       # =-form globals (self-contained, single token)
-      --git-dir=*|--work-tree=*|--namespace=*|--super-prefix=*|--exec-path=*)
+      --git-dir=*|--work-tree=*)
+        global_prefix+=("${t%%=*}=$(_expand_home "${t#*=}")")
+        i=$((i + 1)); continue ;;
+      --namespace=*|--super-prefix=*|--exec-path=*)
         global_prefix+=("$t")
         i=$((i + 1)); continue ;;
       # -c with key=value bundled (e.g., -chttp.proxy=foo)
@@ -417,6 +435,12 @@ inspect_segment() {
         i=$((i + 1)); continue ;;
       --exec-path|--html-path|--man-path|--info-path|--version|--help)
         global_prefix+=("$t")
+        i=$((i + 1)); continue ;;
+      # Any other option is a global git accepts or rejects — never the subcommand
+      # (2026-10-07 review: `git --no-advice reset --hard` used to read
+      # `--no-advice` as the subcommand and pass every arm). Not retained: none of
+      # them moves the gitdir. git's value-taking globals are all listed above.
+      -*)
         i=$((i + 1)); continue ;;
       # First non-option token is the subcommand
       *)
@@ -481,10 +505,11 @@ inspect_segment() {
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
-        if [[ $seen_ddash -eq 0 && "$t" == "--" ]]; then
+        if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
           seen_ddash=1; j=$((j + 1)); continue
         fi
-        if [[ $seen_ddash -eq 0 && "$t" == "--hard" ]]; then
+        # git accepts any unambiguous prefix: --h, --ha, --har (2026-10-07 review).
+        if [[ $seen_ddash -eq 0 && "$t" =~ ^--h(a(r(d)?)?)?$ ]]; then
           has_hard=1
         fi
         j=$((j + 1))
@@ -508,7 +533,7 @@ inspect_segment() {
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
-        if [[ $seen_ddash -eq 0 && "$t" == "--" ]]; then
+        if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
           seen_ddash=1; j=$((j + 1)); continue
         fi
         if [[ $seen_ddash -eq 0 ]]; then
@@ -546,7 +571,7 @@ inspect_segment() {
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
-        if [[ $seen_ddash -eq 0 && "$t" == "--" ]]; then
+        if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
           seen_ddash=1; j=$((j + 1)); continue
         fi
         if [[ $seen_ddash -eq 0 ]]; then
@@ -579,7 +604,7 @@ inspect_segment() {
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
-        if [[ $seen_ddash -eq 0 && "$t" == "--" ]]; then
+        if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
           seen_ddash=1; j=$((j + 1)); continue
         fi
         if [[ $seen_ddash -eq 0 ]]; then
@@ -618,7 +643,7 @@ inspect_segment() {
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
-        if [[ $seen_ddash -eq 0 && "$t" == "--" ]]; then
+        if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
           seen_ddash=1; j=$((j + 1)); continue
         fi
         if [[ $seen_ddash -eq 0 ]]; then
@@ -807,6 +832,7 @@ EOF
 RS=$'\x1e'
 declare -A SCOPE_CWDS=()
 declare -A CD_BASE=()
+declare -A PREV_CWDS=()
 scope_cwds() {
   local s="$1"
   while :; do
@@ -827,11 +853,28 @@ if [[ $EXTRACTED -eq 1 ]]; then
     seg=("${FIELDS[@]:$((idx + 2)):$n}")
     idx=$((idx + n + 2))
     [[ $n -gt 0 ]] || continue
-    if [[ "${seg[0]}" == "cd" ]]; then
-      target="${seg[1]:-}"
-      [[ -n "$target" ]] || continue
+    if [[ "${seg[0]}" == "cd" || "${seg[0]}" == "pushd" || "${seg[0]}" == "popd" ]]; then
+      # cd [-L|-P|-e|-@]… [--] [dir]: no dir = $HOME; `cd -`, `popd` and a bare
+      # `pushd` go back to the scope's previous directory (OLDPWD, tracked from the
+      # last cd in this scope; unknown before it, so the scope stays where it is).
+      ci=1
+      while [[ $ci -lt $n && "${seg[$ci]}" =~ ^-[LPe@]+$ ]]; do ci=$((ci + 1)); done
+      [[ "${seg[$ci]:-}" == "--" ]] && ci=$((ci + 1))
+      target="${seg[$ci]:-}"
+      [[ "${seg[0]}" == "popd" || ( "${seg[0]}" == "pushd" && -z "$target" ) ]] && target="-"
+      [[ -n "$target" ]] || target="$HOME"
+      if [[ "$target" == "-" ]]; then
+        if [[ $alt -eq 0 ]]; then
+          cur="$(scope_cwds "$sc")"
+          SCOPE_CWDS[$sc]="${PREV_CWDS[$sc]-$cur}"
+          PREV_CWDS[$sc]="$cur"
+        fi
+        continue
+      fi
+      target="$(_expand_home "$target")"
       if [[ $alt -eq 0 ]]; then
         CD_BASE[$sc]="$(scope_cwds "$sc")"
+        PREV_CWDS[$sc]="${CD_BASE[$sc]}"
         out=""
       else
         out="${SCOPE_CWDS[$sc]-}"

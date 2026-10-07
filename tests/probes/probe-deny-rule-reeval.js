@@ -242,6 +242,24 @@ console.log('--- settings sources: managed, project, local, lane (2026-10-07 rul
   expect('broken managed file: wrapped refused', "sh -c 'echo hi'", 'block', /could not be read[\s\S]*managed-settings\.json/, settings, { env: { DHX_DENY_MANAGED_DIR: bman } });
   expect('broken managed file: plain runs', 'echo hi', 'allow', null, settings, { env: { DHX_DENY_MANAGED_DIR: bman } });
   expect('missing project files contribute nothing', "bash -c 'echo hi'", 'allow', null, settings, P(path.join(S, 'nowhere')));
+  // A dangling symlink is a file that cannot be read, not an absent one (2026-10-07 close review).
+  const dproj = path.join(S, 'dproj');
+  fs.mkdirSync(path.join(dproj, '.claude'), { recursive: true });
+  fs.symlinkSync(path.join(S, 'gone-settings.json'), path.join(dproj, '.claude', 'settings.json'));
+  expect('dangling project settings.json symlink: wrapped refused', "bash -c 'echo hi'", 'block', /could not be read[\s\S]*dproj\/\.claude\/settings\.json/, settings, P(dproj));
+  const dlocal = path.join(S, 'dlocal');
+  fs.mkdirSync(path.join(dlocal, '.claude'), { recursive: true });
+  fs.symlinkSync(path.join(S, 'gone-local.json'), path.join(dlocal, '.claude', 'settings.local.json'));
+  expect('dangling settings.local.json symlink: wrapped refused', "bash -c 'echo hi'", 'block', /could not be read[\s\S]*settings\.local\.json/, settings, P(dlocal));
+  expect('dangling settings.local.json symlink: plain runs', 'echo hi', 'allow', null, settings, P(dlocal));
+  const dman = path.join(S, 'dman');
+  fs.mkdirSync(path.join(dman, 'managed-settings.d'), { recursive: true });
+  fs.symlinkSync(path.join(S, 'gone-managed.json'), path.join(dman, 'managed-settings.json'));
+  expect('dangling managed-settings.json symlink: wrapped refused', "bash -c 'echo hi'", 'block', /could not be read[\s\S]*managed-settings\.json/, settings, { env: { DHX_DENY_MANAGED_DIR: dman } });
+  const dmand = path.join(S, 'dmand');
+  fs.mkdirSync(path.join(dmand, 'managed-settings.d'), { recursive: true });
+  fs.symlinkSync(path.join(S, 'gone-dropin.json'), path.join(dmand, 'managed-settings.d', '20-gone.json'));
+  expect('dangling managed drop-in symlink: wrapped refused', "bash -c 'echo hi'", 'block', /could not be read[\s\S]*20-gone\.json/, settings, { env: { DHX_DENY_MANAGED_DIR: dmand } });
 
   console.log('--- canonical root and unreadable git state (2026-10-07 review) ---');
   // Submodule: its .git file names a gitdir WITHOUT commondir — CC's canonical root is the
@@ -312,6 +330,29 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   dd('/dev/fd/1 by name', 'dd if=x of=/dev/fd/1', 'allow');
   dd('dd as data (echo)', 'echo dd of=/dev/sda', 'allow');
   dd('dd as data (rg pattern)', "rg 'dd of=/dev/sda' docs/", 'allow');
+  // 2026-10-07 fresh review: output redirection, brace lists, ~, runtime operands, launchers.
+  dd('stdout redirected to a disk', 'dd if=x > /dev/sda', 'block');
+  dd('stderr redirected to a disk', 'dd if=x 2>/dev/sda', 'block');
+  dd('append redirect to a disk', 'dd if=x >> /dev/sdb', 'block');
+  dd('&> to a disk', 'dd if=x &> /dev/sdb', 'block');
+  dd('read-write <> on fd 1', 'dd if=x 1<>/dev/sda', 'block');
+  dd('redirect inside bash -c', 'bash -c "dd if=x > /dev/sda"', 'block');
+  dd('redirect to a runtime target', 'dd if=x > "$F"', 'block');
+  dd('brace list (dd writes the last of=)', 'dd of=/dev/{null,sda}', 'block');
+  dd('~ resolves to HOME, not the cwd', 'dd if=/dev/zero of=~/../../dev/sda', 'block', { env: { HOME: '/home/dhx' } });
+  dd('~user is runtime-only', 'dd if=x of=~root/x', 'block');
+  dd('a bare runtime operand', 'dd if=x $OUT', 'block');
+  dd('a runtime operand from $( )', 'dd if=x $(echo of=/dev/sda)', 'block');
+  dd('a runtime head with of=', 'DD=dd; $DD of=/dev/sda', 'block');
+  dd('busybox dd', 'busybox dd of=/dev/sda', 'block');
+  dd('chroot / dd', 'chroot / dd of=/dev/sda', 'block');
+  dd('coreutils --coreutils-prog=dd', 'coreutils --coreutils-prog=dd of=/dev/sda', 'block');
+  dd('redirect to /dev/null', 'dd if=x > /dev/null 2>/dev/null', 'allow');
+  dd('2>&1 into a pipe', 'dd if=x 2>&1 | od', 'allow');
+  dd('runtime INPUT operands', 'dd if=$SRC of=/tmp/out bs=$BS count=$N', 'allow');
+  dd('of=~/file', 'dd if=x of=~/out.bin', 'allow', { env: { HOME: '/home/dhx' } });
+  dd('busybox, not dd', 'busybox ls /dev/sda', 'allow');
+  dd('another command redirecting to a disk is out of scope (residual)', 'echo hi > /dev/sda', 'allow');
 }
 
 console.log('--- node compile cache (2026-10-07): best effort, never fatal ---');

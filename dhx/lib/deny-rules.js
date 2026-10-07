@@ -41,9 +41,10 @@
 // (/dev/sd*, nvme*, vd*, hd*, xvd*, mmcblk*, loop*, dm-*, md*, sg*, mapper/, disk/) is refused,
 // any other absent path runs, and a stat error other than absence is refused (unknown is not
 // regular). A value known only at runtime (`of=$OUT`, `of=$(…)`, an empty `of=`) is refused. Relative targets
-// resolve against the payload cwd. Residuals: a relative target after a `cd`, a write through
-// redirection (`dd … > /dev/sdX`, `| tee /dev/sdX`, `>&3`) — the extractor exposes no redirect
-// targets — and an inherited fd already aimed at a disk (`of=/dev/fd/3`).
+// resolve against the payload cwd. The dd command's own output redirections (`dd … > /dev/sdX`,
+// `2>`, `>>`, `&>`, read-write `<>`) are judged by the same policy. Residuals: a relative target
+// after a `cd`, a write by ANOTHER command (`dd … | tee /dev/sdX`), an fd duplication (`>&3`)
+// and an inherited fd already aimed at a disk (`of=/dev/fd/3`).
 //
 // SETTINGS SOURCES (operator ruling 2026-10-07) — the union of every file CC can take Bash deny
 // rules from, as a stated SUPERSET of CC's own set (HP-082):
@@ -217,8 +218,10 @@ function resolveSettingsSources(env, cwd) {
 // holds a non-array permissions.deny; an `optional` file that does not exist yields [].
 function loadBashDenyRules(file, optional = false) {
   if (optional) {
+    // lstat, not stat: a symlink whose target is gone is a file that cannot be read (fails
+    // closed below), never an absent one (2026-10-07 close review).
     let st;
-    try { st = fs.statSync(file, { throwIfNoEntry: false }); } catch (err) { if (err.code === 'ENOTDIR') return []; throw err; }
+    try { st = fs.lstatSync(file, { throwIfNoEntry: false }); } catch (err) { if (err.code === 'ENOTDIR') return []; throw err; }
     if (!st) return [];
   }
   const text = fs.readFileSync(file, 'utf8');
@@ -268,30 +271,67 @@ function realOrSame(file) {
 const DD_SAFE_RE = /^\/dev\/(?:null|zero|full|random|urandom|tty|stdout|stderr|fd\/\d+)$/;
 const DD_DISK_NAME_RE = /^\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|md|sg|mapper\/|disk\/)/;
 
-// The first device-writing `of=` of a dd command: { target, why } or null (see header).
-function ddDeviceWrite(c, cwd) {
-  if (!c.words.length || path.basename(c.words[0]) !== 'dd') return null;
-  for (let i = 1; i < c.words.length; i++) {
+// Why a dd output target is refused (see header), or null when it may be written.
+function ddTargetVerdict(v, unknown, cwd, home) {
+  // Empty = a top-level `$( )` the extractor resolved to nothing (a literal `of=` only fails).
+  // A brace list (`/dev/{null,sda}`) is several words to bash, and dd writes the LAST `of=`.
+  if (unknown || /[$`]/.test(v) || v === '' || /\{[^}]*,[^}]*\}/.test(v) || /^~[^/]/.test(v)) return 'is known only at runtime';
+  const exp = v === '~' ? home : v.startsWith('~/') ? home + v.slice(1) : v;
+  const abs = path.resolve(cwd || process.cwd(), exp);
+  if (DD_SAFE_RE.test(abs)) return null;
+  let st;
+  try { st = fs.statSync(abs, { throwIfNoEntry: false }); } catch (err) {
+    if (err.code === 'ENOTDIR') return null;
+    return `cannot be checked (${err.code || err.message})`;
+  }
+  if (st && (st.isBlockDevice() || st.isCharacterDevice())) return `is a ${st.isBlockDevice() ? 'block' : 'character'} device`;
+  if (!st && DD_DISK_NAME_RE.test(abs)) return 'names a disk device';
+  return null;
+}
+
+// Launchers that run their argument as a command but are not stripped by the extractor.
+const DD_LAUNCHERS = new Set(['busybox', 'toybox', 'chroot', 'parallel', 'unbuffer', 'systemd-run', 'stdbuf', 'ionice', 'taskset', 'coreutils']);
+// dd operands that never name the output: a runtime value in one of these cannot redirect it.
+const DD_INPUT_KEY_RE = /^(?:if|bs|ibs|obs|cbs|skip|iseek|seek|oseek|count|conv|iflag|oflag|status)=/;
+const isRuntime = (w) => /[$`]/.test(w) || w === '';
+
+// Where a dd command's operands start: the word after `dd` (direct or behind a launcher),
+// -1 when this is not a dd, and 1 for a runtime-built head (it may be dd).
+function ddStart(words) {
+  if (!words.length) return -1;
+  if (path.basename(words[0]) === 'dd') return 1;
+  if (isRuntime(words[0])) return words.some((w) => w.startsWith('of=')) ? 1 : -1;
+  if (!DD_LAUNCHERS.has(path.basename(words[0]))) return -1;
+  for (let i = 1; i < words.length; i++) {
+    if (words[i] === '--coreutils-prog=dd' || path.basename(words[i]) === 'dd') return i + 1;
+  }
+  return -1;
+}
+
+// The first device-writing target of a dd command — an `of=` operand, a runtime word that could
+// be one, then an output redirection: { target, why } or null (see header).
+function ddDeviceWrite(c, cwd, home) {
+  const start = ddStart(c.words);
+  if (start < 0) return null;
+  for (let i = start; i < c.words.length; i++) {
     const w = c.words[i];
-    if (!w.startsWith('of=')) continue;
-    const v = w.slice(3);
-    // Empty = a top-level `$( )` the extractor resolved to nothing (a literal `of=` only fails).
-    if ((c.unresolvedAt !== undefined && i >= c.unresolvedAt) || /[$`]/.test(v) || v === '') return { target: v || '$(…)', why: 'is known only at runtime' };
-    const abs = path.resolve(cwd || process.cwd(), v);
-    if (DD_SAFE_RE.test(abs)) continue;
-    let st;
-    try { st = fs.statSync(abs, { throwIfNoEntry: false }); } catch (err) {
-      if (err.code === 'ENOTDIR') continue;
-      return { target: v, why: `cannot be checked (${err.code || err.message})` };
+    if (w.startsWith('of=')) {
+      const v = w.slice(3);
+      const why = ddTargetVerdict(v, c.unresolvedAt !== undefined && i >= c.unresolvedAt, cwd, home);
+      if (why) return { target: `of=${v || '$(…)'}`, why };
+    } else if ((isRuntime(w) || (c.unresolvedAt !== undefined && i >= c.unresolvedAt)) && !DD_INPUT_KEY_RE.test(w)) {
+      return { target: w || '$(…)', why: 'is an operand known only at runtime (it could be of=)' };
     }
-    if (st && (st.isBlockDevice() || st.isCharacterDevice())) return { target: v, why: `is a ${st.isBlockDevice() ? 'block' : 'character'} device` };
-    if (!st && DD_DISK_NAME_RE.test(abs)) return { target: v, why: 'names a disk device' };
+  }
+  for (const v of c.out || []) {
+    const why = ddTargetVerdict(v, false, cwd, home);
+    if (why) return { target: `> ${v || '$(…)'}`, why };
   }
   return null;
 }
 
 function ddReason(c, hit) {
-  return wrap(`Deny-rule guard: \`${clip(oneLine(c.words.join(' ')), 60)}\` writes to \`of=${clip(hit.target, 40)}\`, which ${hit.why}` +
+  return wrap(`Deny-rule guard: \`${clip(oneLine(c.words.join(' ')), 60)}\` writes to \`${clip(hit.target, 40)}\`, which ${hit.why}` +
     `${c.via.length ? ` (reached via ${c.via.join(' > ')})` : ''}.\n` +
     'dd may not write a device from this session (accident tripwire). If the operator needs this run, they can run it themselves with `! <command>`.');
 }
@@ -361,7 +401,7 @@ function evaluate(command, env = process.env, cwd = undefined) {
     const ex = extractCommands(command);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));
     for (const c of ex.commands) {
-      const hit = ddDeviceWrite(c, cwd);
+      const hit = ddDeviceWrite(c, cwd, env.HOME || os.homedir());
       if (hit) return { code: 'dd-device', reason: ddReason(c, hit) };
     }
     const rules = [];

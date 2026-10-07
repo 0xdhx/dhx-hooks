@@ -145,6 +145,21 @@ cell('same-string IFS makes a resolved head opaque', `IFS=:; X='a:b'; eval "$X"`
 cell('top-level $X head is NOT a body', '$EDITOR file', { only: ['$EDITOR file'], opaque: 0 });
 
 if (dr) {
+  console.log('--- output redirection targets (`out`, 2026-10-07) ---');
+  {
+    const outOf = (str, head) => (sc.extractCommands(str).commands.find((c) => c.words[0] === head) || {}).out;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    ok('> target recorded', same(outOf('dd if=x > /dev/sda', 'dd'), ['/dev/sda']));
+    ok('2> and >> both recorded, in order', same(outOf('dd if=x 2>/tmp/e >> "/tmp/o"', 'dd'), ['/tmp/e', '/tmp/o']));
+    ok('&> recorded', same(outOf('dd if=x &> /dev/sdb', 'dd'), ['/dev/sdb']));
+    ok('read-write <> recorded', same(outOf('dd if=x 1<>/dev/sda', 'dd'), ['/dev/sda']));
+    ok('input < is not an output', outOf('dd if=x < /dev/sda', 'dd') === undefined);
+    ok('here-string is not an output', outOf('cat <<< hi', 'cat') === undefined);
+    ok('2>&1 duplication is not a target', outOf('dd if=x 2>&1', 'dd') === undefined);
+    ok('a redirect belongs to its own command', outOf('dd if=x | od > /tmp/o', 'dd') === undefined && same(outOf('dd if=x | od > /tmp/o', 'od'), ['/tmp/o']));
+    ok('inside bash -c', same(outOf('bash -c "dd if=x > /dev/sda"', 'dd'), ['/dev/sda']));
+  }
+
   console.log('--- rule shapes (CC 2.1.292 parser) ---');
   const m = (content, cand) => dr.matchRule(dr.parseRule(content), cand);
   const shape = (content, type) => ok(`parseRule ${content} → ${type}`, dr.parseRule(content).type === type);
