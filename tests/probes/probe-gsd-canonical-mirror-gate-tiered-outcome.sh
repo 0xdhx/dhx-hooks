@@ -442,6 +442,48 @@ ln -s "$SB2/real-claude" "$SB2/.claude"
 run_gate_m "$SB2/.claude/hooks/lib/../gsd-statusline.js" "$MANIFEST_OK" "$SB2"
 assert "[w] ~/.claude itself a link: the physical prefix maps back → listed hooks/gsd-statusline.js → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 
+# ════ 2026-10-07 physical location + file identity (sandbox HOME $SB3) ════
+# // INVARIANT: the gate classifies where a write PHYSICALLY lands, and a manifest-
+# // surface write that names no listed key is compared by file identity (-ef) with
+# // the listed files. Close review round 3 reproduced both gaps on fc4c2530: with
+# // hooks/lib -> backing, `hooks/lib/nested/../git-cmd.js` resolved to the unlisted
+# // spelling hooks/backing/git-cmd.js, and `hooks/direct/git-cmd.js` (direct -> lib)
+# // was never resolved at all. Each [x] case expecting exit 2 exits 0 on fc4c2530
+# // except the linked-skill regression guard, which must hold on both.
+SB3="$TMPDIR/sbhome-identity"
+mkdir -p "$SB3/.claude/hooks/backing/nested" "$SB3/.claude/scripts/sbacking" "$SB3/repo/gsd-x" "$SB3/.claude/skills"
+ln -s backing "$SB3/.claude/hooks/lib"
+ln -s lib "$SB3/.claude/hooks/direct"
+ln -s sbacking "$SB3/.claude/scripts/lib"
+printf 'x\n' > "$SB3/.claude/hooks/backing/git-cmd.js"
+printf 'x\n' > "$SB3/repo/dhx-a.sh"; ln -s "$SB3/repo/dhx-a.sh" "$SB3/.claude/hooks/dhx-a.sh"
+ln "$SB3/.claude/hooks/backing/git-cmd.js" "$SB3/.claude/hooks/hl.js"
+ln -s "$SB3/.claude/hooks" "$SB3/x"
+ln -s "$SB3/repo/gsd-x" "$SB3/.claude/skills/gsd-x"
+rm -f "$MARKER"
+run_gate_m "$SB3/.claude/hooks/lib/nested/../git-cmd.js" "$MANIFEST_OK" "$SB3"
+assert "[x] key's own dir is a link (lib -> backing): hooks/lib/nested/../git-cmd.js → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[x] …and the message names the LISTED key hooks/lib/git-cmd.js, with its canonical add path" \
+  bash -c 'grep -qF "edit of hooks/lib/git-cmd.js —" <<<"$1" && grep -qF "add $2 --reason" <<<"$1"' _ "$OUT" "$SB3/.claude/hooks/lib/git-cmd.js"
+for sp in "hooks/direct/git-cmd.js" "hooks/direct/./git-cmd.js" "hooks/direct//git-cmd.js" "hooks/backing/git-cmd.js"; do
+  run_gate_m "$SB3/.claude/$sp" "$MANIFEST_OK" "$SB3"
+  assert "[x] $sp (same inode as listed hooks/lib/git-cmd.js) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+done
+run_gate_m "$SB3/.claude/hooks/hl.js" "$MANIFEST_OK" "$SB3"
+assert "[x] hooks/hl.js, a HARDLINK of the listed file under another name → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$SB3/x/gsd-statusline.js" "$MANIFEST_OK" "$SB3"
+assert "[x] ~/x -> ~/.claude/hooks (alias from OUTSIDE ~/.claude), listed name → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$SB3/.claude/scripts/sbacking/cli-exit.cjs" "$MANIFEST_OK" "$SB3"
+assert "[x] creating a MISSING listed file through its linked dir (scripts/lib -> sbacking) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$SB3/.claude/hooks/backing/other.js" "$MANIFEST_OK" "$SB3"
+assert "[x] precision: an unlisted file beside the aliased listed one → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+run_gate_m "$SB3/.claude/hooks/dhx-a.sh" "$MANIFEST_OK" "$SB3"
+assert "[x] precision: a dhx-* hook symlink into a repo → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+run_gate_m "$SB3/x/../outside.txt" "$MANIFEST_OK" "$SB3"
+assert "[x] precision: x/../outside.txt (lands at \$HOME/outside.txt) → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+run_gate_m "$SB3/.claude/skills/gsd-x/SKILL.md" "$MANIFEST_OK" "$SB3"
+assert "[x] regression guard: a gsd skill dir that is a link OUT of ~/.claude stays guarded → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+
 echo "---"
 echo "$PASS passed, $FAIL failed"
 exit $((FAIL > 0 ? 1 : 0))

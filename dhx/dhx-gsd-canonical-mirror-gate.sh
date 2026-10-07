@@ -29,17 +29,23 @@
 #   gsd-update's mirror replay skips).
 #
 # Silent (exit 0) outside both families and whenever a valid marker names
-# the file. Before any arm is tried, `//` and `/./` are resolved lexically
-# and `/../` physically (2026-10-07), and a path spelled through a CCS lane alias
-# (~/.ccs/instances/<lane>/<dir> → ~/.claude/<dir>) is rewritten to its
-# ~/.claude/ form, so neither spelling can dodge an arm.
+# the file. Before any arm is tried, the path's directory is resolved
+# PHYSICALLY (2026-10-07): a write whose directory really lives under
+# ~/.claude is classified by that ~/.claude spelling, however it was spelled
+# (`//`, `.`, `..`, a CCS lane alias, any directory symlink). A manifest-surface
+# write that names no listed key is then compared by FILE IDENTITY (`-ef`)
+# against the listed hooks/ + scripts/ files.
 #
 # Hot path (per D-07/D-27): a single jq parse extracts `tool_input.file_path`
 # from the stdin envelope, then a `case` path-prefix check exits 0 immediately
-# for writes outside the guarded dirs. No further jq, no stat — the common
-# (non-GSD) write pays only one jq fork. The lane-alias readlinks, the
-# manifest jq read, and the marker + backup-meta reads run ONLY on their own
-# rare branches.
+# for writes outside the guarded dirs. The common (non-GSD) write pays the
+# envelope jq parse plus ONE `realpath` fork (its directory, ~1 ms; measured
+# 2026-10-07: the whole gate ~13 ms/call on an unguarded path before it). That
+# fork departs from the D-07/D-27 "fork-free hot path" rule by operator ruling
+# 2026-10-07 ("A: fork on every write"): it is what catches a directory alias
+# planted anywhere, including outside ~/.claude. The
+# lane-alias readlinks, the manifest jq read, the identity stats, and the marker
+# + backup-meta reads run ONLY on their own rare branches.
 #
 # ════════════════════════════════════════════════════════════════════════════
 # SCOPE (HP-003 reframe, 2026-04-21): fires for parent AND subagent writes.
@@ -110,41 +116,47 @@ case "$SESSION_ID" in
   ''|*[/\\]*|*..*) SESSION_ID="" ;;   # normalize: no valid marker possible
 esac
 
-# Path normalization (2026-10-07). Every arm below — and the manifest key REL_PATH —
-# is a LITERAL string match, so a spelling that reaches the same file through `//`,
-# `/./` or `/../` matched nothing and exited 0: the close review of the manifest arms
-# reproduced `~/.claude/hooks//lib/git-cmd.js` (same inode as the listed file)
-# passing silently, and `~/.claude//gsd-core/...` slips the older arms the same way.
-#   `//` and `/./` are resolved LEXICALLY (`realpath -ms`) — always exact for them.
-#   `..` is NOT: the kernel follows a symlinked component BEFORE applying the `..`
-#   after it, so `hooks/alias/../git-cmd.js` with `alias -> lib/nested` writes
-#   hooks/lib/git-cmd.js, while a lexical collapse reads hooks/git-cmd.js (close
-#   review round 2 reproduced exactly that, silent). A `..` spelling therefore
-#   resolves its DIRECTORY physically (`realpath -m`, symlinks followed, missing tail
-#   lexical) and re-appends the final component unresolved — following the final
-#   component would turn a ~/.claude/hooks/dhx-* file link into its ~/repos target and
-#   misclassify it. If ~/.claude is itself a link, its physical prefix maps back.
-# -m everywhere: the target need not exist yet (a Write). INVARIANT: a fork runs only
-# for a path carrying one of these segments — the `[[ ]]` test is the whole cost for
-# every other write. A failed resolution leaves FILE unchanged.
-# Residual (not handled): a path with no such segment that reaches a guarded file
-# through a symlinked directory other than a CCS lane dir (below).
+# Physical location (2026-10-07). Every arm below — and the manifest key REL_PATH —
+# is a LITERAL string match, so the gate must classify the spelling the KERNEL
+# writes, not the one the tool call typed. Three close-review rounds of the
+# manifest arms each found a spelling that reached a listed file past every
+# arm: `hooks//lib/git-cmd.js`; `hooks/alias/../git-cmd.js` with `alias ->
+# lib/nested` (the kernel follows `alias` BEFORE applying `..`, so no lexical
+# collapse is right); and `hooks/direct/git-cmd.js` with `direct -> lib`. Chasing
+# spellings does not converge; resolving where the write physically lands does.
+#   The DIRECTORY is resolved with `realpath -m` (every component, symlinks
+#   followed in the kernel's order; a missing tail lexical, since the kernel
+#   would ENOENT and a Write creating it makes the lexical result the real one).
+#   The FINAL component is re-appended unresolved: Claude Code 2.1.292's Edit and
+#   Write refuse a file_path whose final component is a symlink ("it is a
+#   symbolic link"), and following it would turn a ~/.claude/hooks/dhx-* link
+#   into its ~/repos target.
+#   A result under the physical ~/.claude is classified by its ~/.claude spelling
+#   (a ~/.claude that is itself a link maps back). One with a `..` segment is
+#   classified physically wherever it lands. Anything else keeps its spelling with
+#   `//` and `/./` collapsed lexically (`realpath -ms`; exact, they never meet a
+#   symlink) — so a guarded spelling whose physical home is OUTSIDE ~/.claude (a
+#   linked gsd skill dir) stays guarded.
+# Cost: the one `realpath` fork; a second only for `//`/`/./` spellings or a
+# linked ~/.claude. A failed resolution leaves FILE unchanged.
+# Residual: a HARDLINK to a listed file under a different name outside ~/.claude
+# (no path names it; creating one needs a Bash `ln`, which this gate never sees).
 # `if [[ ]]`, never a `case "$FILE"` block: the arm block below must stay the FIRST
 # `case "$FILE" in` (probe-draft-buffer-gate-key-parity.sh discovers arms from it).
-if [[ "$FILE" == */../* || "$FILE" == */.. ]]; then
-  _base=${FILE##*/}
-  if [ "$_base" = ".." ] || [ "$_base" = "." ] || [ -z "$_base" ]; then
-    _norm=$(realpath -m -- "$FILE" 2>/dev/null)
-  else
-    _dir=${FILE%/*}
-    _pd=$(realpath -m -- "${_dir:-/}" 2>/dev/null)
-    _norm=""; [ -n "$_pd" ] && _norm="${_pd%/}/$_base"
-  fi
-  if [ -n "$_norm" ] && [ -L "$HOME/.claude" ]; then
-    _hc=$(realpath -m -- "$HOME/.claude" 2>/dev/null)
-    case "$_norm" in "$_hc"/*) [ -n "$_hc" ] && _norm="$HOME/.claude/${_norm#"$_hc"/}" ;; esac
-  fi
-  [ -n "$_norm" ] && FILE="$_norm"
+_base=${FILE##*/}
+if [[ "$FILE" == */* ]]; then _dir=${FILE%/*}; else _dir=.; fi
+if [ -z "$_base" ] || [ "$_base" = "." ] || [ "$_base" = ".." ]; then
+  _phys=$(realpath -m -- "$FILE" 2>/dev/null)
+else
+  _pd=$(realpath -m -- "${_dir:-/}" 2>/dev/null)
+  _phys=""; [ -n "$_pd" ] && _phys="${_pd%/}/$_base"
+fi
+_hc="$HOME/.claude"
+if [ -L "$_hc" ]; then _phc=$(realpath -m -- "$_hc" 2>/dev/null); else _phc="$_hc"; fi
+if [ -n "$_phys" ] && [ -n "$_phc" ] && [[ "$_phys" == "$_phc/"* ]]; then
+  FILE="$_hc/${_phys#"$_phc"/}"
+elif [ -n "$_phys" ] && [[ "$FILE" == */../* || "$FILE" == */.. ]]; then
+  FILE="$_phys"
 elif [[ "$FILE" == *//* || "$FILE" == */./* || "$FILE" == */. ]]; then
   _norm=$(realpath -ms -- "$FILE" 2>/dev/null)
   [ -n "$_norm" ] && FILE="$_norm"
@@ -160,8 +172,8 @@ fi
 # and d keep a REAL scripts/ dir of their own, which must stay unguarded; only a
 # lane top-level dir whose realpath equals that of ~/.claude/<same> is rewritten.
 # Cost: two readlink forks, paid only on writes under ~/.ccs/instances/.
-# Residual (not handled here): symlinked parents other than a lane dir. (`..`/`.`/`//`
-# segments are resolved by the normalization block above.)
+# (Since 2026-10-07 the physical-location block above already maps a lane alias
+# that resolves into ~/.claude; this rewrite is kept as the explicit, probed form.)
 # (An `if [[ ]]`, not a `case "$FILE"` block, on purpose: the arm block below must
 # stay the FIRST `case "$FILE" in` — probe-draft-buffer-gate-key-parity.sh
 # discovers the guarded arms from exactly that block.)
@@ -257,10 +269,32 @@ if [ -n "$MANIFEST_SURFACE" ]; then
   if [ ! -f "$GSD_MANIFEST" ]; then
     MANIFEST_STATE=absent
   else
-    MANIFEST_STATE=$(jq -r --arg p "$REL_PATH" \
-      'if (.files | type) == "object" then (if .files | has($p) then "listed" else "unlisted" end) else "corrupt" end' \
-      "$GSD_MANIFEST" 2>/dev/null) || MANIFEST_STATE=corrupt
+    _mout=$(jq -r --arg p "$REL_PATH" \
+      'if (.files | type) == "object" then (if .files | has($p) then "listed" else "unlisted", (.files | keys[] | select(startswith("hooks/") or startswith("scripts/"))) end) else "corrupt" end' \
+      "$GSD_MANIFEST" 2>/dev/null) || _mout=corrupt
+    MANIFEST_STATE=${_mout%%$'\n'*}
     case "$MANIFEST_STATE" in listed|unlisted) ;; *) MANIFEST_STATE=corrupt ;; esac
+    # Identity fallback (2026-10-07): a spelling that names no listed key may still
+    # BE a listed file — a directory symlink on the key's own path (`hooks/lib ->
+    # backing` makes the listed hooks/lib/git-cmd.js physically hooks/backing/
+    # git-cmd.js), or a hardlink. `-ef` is a builtin same-device-and-inode test (no
+    # fork); for a target that does not exist yet, the same basename in the same
+    # physical directory as a listed-but-missing file is that file. A match is
+    # re-keyed to the listed spelling, so the message, the `add` path and the
+    # marker key are the canonical ones.
+    if [ "$MANIFEST_STATE" = unlisted ]; then
+      while IFS= read -r _k; do
+        [ -n "$_k" ] || continue
+        _kf="$HOME/.claude/$_k"
+        if [ -e "$FILE" ]; then
+          [ "$FILE" -ef "$_kf" ] || continue
+        else
+          [ ! -e "$_kf" ] && [ "${_k##*/}" = "${FILE##*/}" ] && [ "${FILE%/*}" -ef "${_kf%/*}" ] || continue
+        fi
+        FILE="$_kf"; REL_PATH="$_k"; MANIFEST_SURFACE="${_k%%/*}"; MANIFEST_STATE=listed
+        break
+      done <<<"${_mout#*$'\n'}"
+    fi
   fi
   [ "$MANIFEST_STATE" = unlisted ] && exit 0
   if [ "$MANIFEST_STATE" != listed ]; then
