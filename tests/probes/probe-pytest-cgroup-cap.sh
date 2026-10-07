@@ -181,6 +181,9 @@ run_hook 'not valid json at all';                                       assert_n
 run_hook '{"tool_input":{"command":"systemd-run --user --scope -- pytest"}}'; assert_noop "[27] already cgroup-wrapped → {}"
 run_hook '{"tool_input":{"command":"MemoryMax-mention pytest"}}';       assert_noop "[28] MemoryMax substring bypass → {}"
 run_hook '{"tool_input":{"command":"/x/dhx-cgroup-selfscope.sh MemoryMax=1G Label=x; pytest"}}'; assert_noop "[27c] already self-scoped → {} (no double move)"
+# The helper's NAME inside an argument is not a wrap: still capped (the pre-fix
+# hook capped it; a substring bypass on the name lost it — close review 2026-10-06).
+run_hook '{"tool_input":{"command":"pytest --basetemp=/x/dhx-cgroup-selfscope-probe"}}'; assert_rewritten "[43] helper name as an argument → still rewritten" "pytest --basetemp=/x/dhx-cgroup-selfscope-probe"
 
 # Host lacks systemd-run → even a real pytest command is left unchanged.
 HOOK_OUT=$(printf '%s' '{"tool_input":{"command":"pytest"}}' \

@@ -108,9 +108,14 @@ cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null) || cwd=""
 # --- Bypass: already cgroup-wrapped (avoid double-wrap / self-reference). ------
 # The gate runs pytest as a Stop-hook subprocess, NOT via the Bash tool, so it
 # never reaches this hook — but a manually-wrapped command (or our own rewrite,
-# defensively) must pass through untouched.
+# defensively) must pass through untouched. Our own rewrite — and any working
+# dhx-cgroup-selfscope.sh call — carries `MemoryMax=`, so the MemoryMax arm
+# already covers a self-scoped command. The helper's NAME is deliberately NOT an
+# arm: a bare substring un-capped a pytest that merely mentions it (e.g.
+# `--basetemp=…/dhx-cgroup-selfscope-x`), a shape the pre-2026-10-06 hook capped
+# (close review 2026-10-06, probe cell [43]).
 case "$cmd" in
-  *"systemd-run"*|*"MemoryMax"*|*"dhx-pytest-cgroup-cap"*|*"dhx-cgroup-selfscope"*) emit_noop ;;
+  *"systemd-run"*|*"MemoryMax"*|*"dhx-pytest-cgroup-cap"*) emit_noop ;;
 esac
 
 # --- Classify: is pytest the COMMAND being run (not merely an argument)? -------
