@@ -197,7 +197,21 @@ if [ -n "$_L_COMMON" ]; then
   _TOPS=()        # written checkouts, deduped, ordered by LAST write
   _SAW_PATH=0
   if [ -s "$SOURCE_FLAG" ]; then
-    while IFS= read -r _p; do
+    # Records are NUL-PREFIXED (dhx-source-write-flag.sh, 2026-10-07): a path may
+    # hold a newline, never a NUL. The text before the first NUL is the legacy
+    # newline-delimited format (a producer from before the upgrade, probes),
+    # split on newlines; every record after a NUL is one path, byte-exact.
+    _RECS=()
+    _seg0=1
+    while IFS= read -r -d '' _r || [ -n "$_r" ]; do
+      if [ "$_seg0" = 1 ]; then
+        _seg0=0
+        while IFS= read -r _l; do _RECS+=("$_l"); done <<< "$_r"
+      else
+        _RECS+=("$_r")
+      fi
+    done < "$SOURCE_FLAG"
+    for _p in "${_RECS[@]}"; do
       [ -n "$_p" ] || continue
       _SAW_PATH=1
       case "$_p" in /*) ;; *) _p="${_CWD:-$LAUNCH_DIR}/$_p" ;; esac
@@ -205,7 +219,7 @@ if [ -n "$_L_COMMON" ]; then
       _keep=()
       for _k in "${_TOPS[@]}"; do [ "$_k" = "$_t" ] || _keep+=("$_k"); done
       _TOPS=("${_keep[@]}" "$_t")
-    done < "$SOURCE_FLAG"
+    done
   fi
   _TARGET=""
   if [ "${#_TOPS[@]}" -gt 0 ]; then

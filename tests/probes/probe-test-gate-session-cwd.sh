@@ -27,7 +27,9 @@
 #   [9]  writes only in an unrelated repo → runner NOT invoked, log says outside
 #   [10] launch dir outside git → launch dir, flag paths ignored
 #   [11] end-to-end barca shape: worktree red, primary green → JSON block
-#   [12] the producer appends each source path; a non-source write appends nothing
+#   [12] the producer appends each source path, NUL-prefixed; a non-source write appends nothing
+#   [13] producer → gate: a path with an interior newline is ONE record (worktree only)
+#   [14] a flag a pre-upgrade producer began (newline head) + NUL records → both read
 #
 # Run: bash tests/probes/probe-test-gate-session-cwd.sh
 #      DHX_TEST_GATE_HOOK_UNDER_TEST=<gate> DHX_SOURCE_WRITE_FLAG_UNDER_TEST=<producer> \
@@ -98,14 +100,22 @@ new_pair() {
 }
 
 # fire LAUNCH SID CWD [flag-line ...] — CWD "" omits .cwd from stdin. No flag
-# lines → an EMPTY flag (the pre-2026-10-03 producer's touch).
+# lines → an EMPTY flag (the pre-2026-10-03 producer's touch). Flag lines are
+# written NEWLINE-delimited, the pre-2026-10-07 producer's format, so [1]-[11]
+# keep pinning that a legacy flag still reads; [12]-[14] cover the NUL format.
 fire() {
   local launch="$1" sid="$2" cwd="$3"; shift 3
-  : > "$RECORD"
-  rm -f "$TMP"/claude-stop-*.count
   local flag="$TMP/claude-source-dirty-$sid.flag"
   : > "$flag"
   local l; for l in "$@"; do printf '%s\n' "$l" >> "$flag"; done
+  gate "$launch" "$sid" "$cwd"
+}
+
+# gate LAUNCH SID CWD — run the gate on whatever flag the session already has.
+gate() {
+  local launch="$1" sid="$2" cwd="$3"
+  : > "$RECORD"
+  rm -f "$TMP"/claude-stop-*.count
   local stdin
   if [ -n "$cwd" ]; then
     stdin=$(jq -nc --arg s "$sid" --arg c "$cwd" '{session_id:$s, stop_hook_active:false, cwd:$c}')
@@ -216,8 +226,32 @@ _prod() {
 }
 rm -f "$TMP/claude-source-dirty-s12.flag"
 _prod "$TMP/a/one.py"; _prod "$TMP/b/two.ts"; _prod "$TMP/c/notes.md"
-assert_eq "$(cat "$TMP/claude-source-dirty-s12.flag" 2>/dev/null | tr '\n' '|')" \
-  "$TMP/a/one.py|$TMP/b/two.ts|" "[12] producer appends source paths in order; .md appends nothing"
+assert_eq "$(tr '\0\n' '|~' < "$TMP/claude-source-dirty-s12.flag" 2>/dev/null)" \
+  "|$TMP/a/one.py|$TMP/b/two.ts" "[12] producer appends source paths NUL-prefixed, in order; .md appends nothing"
+
+# ----------------------------------------------------------------------------
+# [13]-[14] record framing (2026-10-07): a path may hold a newline, never a NUL
+# ----------------------------------------------------------------------------
+# [13] red on cf1e976f: the newline-delimited flag split `$W/d<LF>sub/a.py` into
+# `$W/d` (the worktree) and `sub/a.py` (cwd-relative → the primary), and the
+# cwd rule then verified the PRIMARY, naming the worktree as unverified.
+new_pair s13
+rm -f "$TMP/claude-source-dirty-s13.flag"
+jq -nc --arg p "$W/d"$'\n'"sub/a.py" '{session_id:"s13", tool_input:{file_path:$p}}' \
+  | env "HOME=$TMP" "TMPDIR=$TMP" bash "$PRODUCER" >/dev/null 2>&1
+gate "$P" s13 "$P"
+assert_eq "$(ran_in)" "$W" "[13] producer → gate: an interior-newline path is one record → worktree only"
+assert_eq "$(jq -r '.systemMessage // ""' <<< "$HOOK_STDOUT" 2>/dev/null)" "" "[13] no advisory naming a phantom checkout"
+# [14] upgrade compatibility: a session flag begun newline-delimited (a live
+# session's pre-upgrade producer), then continued NUL-prefixed. Red on cf1e976f:
+# the pre-fix consumer drops the NUL record (measured), which is also why the
+# consumer must be installed before the producer.
+new_pair s14
+printf '%s\n' "$P/x.py" > "$TMP/claude-source-dirty-s14.flag"
+printf '\0%s' "$W/y.py" >> "$TMP/claude-source-dirty-s14.flag"
+gate "$P" s14 ""
+assert_eq "$(ran_in)" "$W" "[14] legacy head + NUL record, no cwd → last-written (worktree)"
+assert_msg_has "$P" "[14] advisory names the legacy-head primary"
 
 echo
 echo "$PASS passed, $FAIL failed"

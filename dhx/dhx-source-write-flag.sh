@@ -61,9 +61,14 @@ for src_ext in $SOURCE_EXTS; do
     # Append the path, not just touch: dhx-test-gate.sh verifies the checkout
     # the writes landed in (EnterWorktree moves a session off its launch dir —
     # 2026-10-03 write-located target row). An empty flag still means "dirty".
-    printf '%s\n' "$FILE_PATH" >> "$_TMPDIR/claude-source-dirty-${SESSION_ID}.flag"
+    # Each record is NUL-PREFIXED (2026-10-07): a path may hold a newline but never
+    # a NUL, and a newline-delimited flag split `/a/b<LF>c/x.py` into two "paths".
+    # Prefix, not terminator, so a flag a pre-upgrade producer began in the same
+    # session stays readable: everything before the first NUL is legacy
+    # newline-delimited text, every record after one is a path byte-exact.
+    printf '\0%s' "$FILE_PATH" >> "$_TMPDIR/claude-source-dirty-${SESSION_ID}.flag"
     mkdir -p "$HOME/.cache/dhx" 2>/dev/null || true
-    echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] ext=$EXT path=$FILE_PATH session=$SESSION_ID agent_id=$AGENT_ID agent_type=$AGENT_TYPE" \
+    echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] ext=$EXT path=${FILE_PATH//$'\n'/\\n} session=$SESSION_ID agent_id=$AGENT_ID agent_type=$AGENT_TYPE" \
       >> "$HOME/.cache/dhx/source-write-flag.log" 2>/dev/null || true
     break
   fi
