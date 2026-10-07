@@ -214,6 +214,12 @@ if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 
 CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || echo "")
 [[ -n "$CMD" ]] || exit 0
+# The session's cwd (stdin .cwd): every arm and every relative `cd` resolves
+# against it, never the hook PROCESS cwd. The two differ for a propagated fire
+# from an isolated subagent (HP-003: .cwd = the agent worktree, the hook runs at
+# the parent's cwd). Absent, or not a directory → the process cwd.
+HOOK_CWD=$(jq -r '.cwd // ""' <<<"$INPUT" 2>/dev/null || echo "")
+[[ -n "$HOOK_CWD" && -d "$HOOK_CWD" ]] || HOOK_CWD="$PWD"
 # Every arm needs a `git` word; a command that never says git cannot trip one.
 [[ "$CMD" == *git* ]] || exit 0
 
@@ -246,7 +252,7 @@ WARN_REASON=""
 
 # Running effective-cwd, carried across segments so a bare `cd <path>` segment
 # redirects subsequent `git` segments (shell-state redirection). Empty = the
-# hook process cwd (let git resolve relative to its own cwd).
+# session cwd ($HOOK_CWD) — no redirection.
 RUNNING_CWD=""
 
 # is_primary <running-cwd> <global-prefix-token...> — true (return 0) when the
@@ -260,8 +266,7 @@ RUNNING_CWD=""
 is_primary() {
   local run_cwd="$1"; shift
   local -a gp=("$@")
-  local -a cdopt=()
-  [[ -n "$run_cwd" ]] && cdopt=(-C "$run_cwd")
+  local -a cdopt=(-C "${run_cwd:-$HOOK_CWD}")
   local absdir commondir
   # Replay the running-cwd redirection (cdopt) FIRST, then the retained git
   # global prefix (gp) — git applies -C/--git-dir in order; an empty effective
@@ -303,8 +308,7 @@ is_primary() {
 declares_shared_primary() {
   local run_cwd="$1"; shift
   local -a gp=("$@")
-  local -a cdopt=()
-  [[ -n "$run_cwd" ]] && cdopt=(-C "$run_cwd")
+  local -a cdopt=(-C "${run_cwd:-$HOOK_CWD}")
   local toplevel
   toplevel=$(git "${cdopt[@]}" "${gp[@]}" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || return 1
   [[ -n "$toplevel" ]] || return 1
@@ -383,7 +387,7 @@ inspect_segment() {
       case "$target" in
         /*) RUNNING_CWD="$target" ;;
         *)
-          local base="${RUNNING_CWD:-$PWD}"
+          local base="${RUNNING_CWD:-$HOOK_CWD}"
           RUNNING_CWD="$base/$target" ;;
       esac
     fi
@@ -727,10 +731,10 @@ inspect_segment() {
       done
       [[ ${#specs[@]} -gt 0 ]] || return 0
       # Resolve each pathspec against the EFFECTIVE working dir: the running cd
-      # target (or the hook process cwd), then each retained global `-C <path>`
+      # target (or the session cwd, $HOOK_CWD), then each retained global `-C <path>`
       # applied in order — matching git's own chdir sequence. --git-dir does not
       # chdir, so it deliberately does not participate here.
-      local eff="${RUNNING_CWD:-$PWD}"
+      local eff="${RUNNING_CWD:-$HOOK_CWD}"
       local k=0
       while [[ $k -lt ${#global_prefix[@]} ]]; do
         if [[ "${global_prefix[$k]}" == "-C" ]]; then
@@ -812,7 +816,7 @@ EOF
 }
 
 # Running `cd` per shell scope: SCOPE_CWDS[<scope>] is the list of directories
-# that scope may be in, each entry ending in $RS ("" = the hook cwd). A scope
+# that scope may be in, each entry ending in $RS ("" = the session cwd, $HOOK_CWD). A scope
 # without an entry inherits its nearest ancestor's, so a `cd` inside `( )`,
 # `$( )`, a pipeline stage or `bash -c` never moves the outer shell. A `cd`
 # with alternative forms leaves several candidates, and every later git
@@ -854,7 +858,7 @@ if [[ $EXTRACTED -eq 1 ]]; then
         [[ "$b" == $'\n' ]] && continue
         case "$target" in
           /*) out+="$target$RS" ;;
-          *) out+="${b:-$PWD}/$target$RS" ;;
+          *) out+="${b:-$HOOK_CWD}/$target$RS" ;;
         esac
       done
       SCOPE_CWDS[$sc]="$out"
