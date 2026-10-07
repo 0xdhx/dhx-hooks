@@ -37,6 +37,11 @@
 #   SYNCTRACE_LOG. Read: `cat ~/.local/state/wsl-stack/synctrace.launchers`, then
 #   `grep … ~/.local/state/wsl-stack/synctrace.log*`.
 #
+# PIDS ARE NOT THE DISTRO'S
+#   bpftrace's pid / ppid are root-PID-namespace numbers; the distro (systemd
+#   included) lives in a nested one (see WHY NOT auditd). They do not match `ps`,
+#   `$!` or /proc inside WSL — identify a launcher by time, comm and cadence.
+#
 # See reports/done/2026-05-25-ccburn-storm-statusline-spawn-hardening.md.
 #
 # USAGE
@@ -191,8 +196,10 @@ verify() {
   [ "$enabled" = enabled ] || { echo "  ✗ service not boot-enabled"; ok=0; }
 
   say "bpftrace probe attached?"
-  if pgrep -af 'bpftrace.*synctrace' >/dev/null 2>&1; then
-    pgrep -af 'bpftrace.*synctrace'
+  # -x on the comm, never -f on the cmdline: `-f 'bpftrace.*synctrace'` also matched
+  # any shell whose command line mentioned both words (2026-10-07: the agent's own).
+  if pgrep -ax bpftrace 2>/dev/null | grep -F "$PROBE"; then
+    :
   else
     echo "  ✗ no running bpftrace synctrace process"; ok=0
   fi
@@ -244,7 +251,7 @@ verify() {
     last="$(journalctl -u "$SERVICE" ${since:+--since "$since"} -o cat --no-pager 2>/dev/null | grep ' SYNC-EXEC ' | tail -n 1)"
     if [ -z "$last" ]; then
       echo "  · no sync exec'd since the unit started — run --trigger to prove the path"
-    elif grep -qxF -- "$last" "$LOG" "$LOG.1" 2>/dev/null; then
+    elif grep -qxF -- "$last" "$LOG" $( [ -f "$LOG.1" ] && echo "$LOG.1" ) 2>/dev/null; then
       echo "  ✓ newest journal capture is in the durable log"
     else
       echo "  ✗ newest journal capture is NOT in the durable log: $last"; ok=0
@@ -270,7 +277,6 @@ trigger_test() {
   echo "  (adds one D-state sync; cleared by the next 'wsl --shutdown')"
   local since; since="$(date '+%Y-%m-%d %H:%M:%S')"
   sync &            # background so a wedged sync doesn't block the script
-  local spid=$!
   sleep 2
   say "did the SERVICE capture it?"
   if journalctl -u "$SERVICE" --since "$since" --no-pager 2>/dev/null | grep SYNC-EXEC; then
@@ -281,10 +287,19 @@ trigger_test() {
     return 1
   fi
   say "did the DURABLE LOG capture it?"
-  if grep -F " pid=${spid} " "$LOG" 2>/dev/null | tail -n 1 | grep .; then
-    echo "  ✓ captured in $LOG — durable path confirmed"
+  # Match the journal's own lines verbatim, never `$!`: bpftrace's pid/ppid are
+  # root-PID-namespace numbers and this distro runs in a nested namespace, so the
+  # traced pid of this very sync differs from `$!` (measured 2026-10-07: $!=28695,
+  # traced pid=88201). A pid match passed once on an unrelated 10-03 line.
+  local l missing=0 files=("$LOG")
+  [ -f "$LOG.1" ] && files+=("$LOG.1")   # a missing file makes some greps (ugrep) fail -q
+  while IFS= read -r l; do
+    grep -qxF -- "$l" "${files[@]}" 2>/dev/null || { echo "  ✗ missing: $l"; missing=1; }
+  done < <(journalctl -u "$SERVICE" --since "$since" -o cat --no-pager 2>/dev/null | grep ' SYNC-EXEC ')
+  if [ "$missing" -eq 0 ]; then
+    echo "  ✓ every journal capture since $since is in $LOG — durable path confirmed"
   else
-    echo "  ✗ pid=${spid} not in $LOG — the sink is not writing (see verify above)"
+    echo "  ✗ the sink is not writing everything the journal gets (see verify above)"
     return 1
   fi
 }
