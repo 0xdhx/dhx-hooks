@@ -484,6 +484,59 @@ assert "[x] precision: x/../outside.txt (lands at \$HOME/outside.txt) → exit 0
 run_gate_m "$SB3/.claude/skills/gsd-x/SKILL.md" "$MANIFEST_OK" "$SB3"
 assert "[x] regression guard: a gsd skill dir that is a link OUT of ~/.claude stays guarded → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 
+# ════ 2026-10-07 universal file identity (sandbox HOME $SB4) ════
+# // INVARIANT: a write that IS a listed hooks/ or scripts/ file (same inode) blocks
+# // under the listed name WHATEVER its spelling — checked before any arm. Close review
+# // round 4: with hooks/lib -> <outside>/backing, `hooks/lib/nested/../git-cmd.js`
+# // landed outside ~/.claude, missed every arm, and exited 0 on ab625ede (Edit and
+# // Write). The four blocking spellings and the outside hardlink red on ab625ede; the
+# // precision cases pass on both.
+SB4="$TMPDIR/sbhome-outlink"
+mkdir -p "$SB4/.claude/hooks" "$SB4/.claude/agents" "$SB4/outside/backing/nested" "$SB4/elsewhere"
+ln -s "$SB4/outside/backing" "$SB4/.claude/hooks/lib"
+printf 'x\n' > "$SB4/outside/backing/git-cmd.js"
+printf 'x\n' > "$SB4/outside/backing/other.js"
+ln "$SB4/outside/backing/git-cmd.js" "$SB4/elsewhere/renamed.js"
+printf 'x\n' > "$SB4/elsewhere/unrelated.js"
+rm -f "$MARKER"
+run_gate_m "$SB4/.claude/hooks/lib/nested/../git-cmd.js" "$MANIFEST_OK" "$SB4"
+assert "[y] key dir links OUT of ~/.claude: hooks/lib/nested/../git-cmd.js → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[y] …re-keyed to the listed hooks/lib/git-cmd.js and its canonical add path" \
+  bash -c 'grep -qF "edit of hooks/lib/git-cmd.js —" <<<"$1" && grep -qF "add $2 --reason" <<<"$1"' _ "$OUT" "$SB4/.claude/hooks/lib/git-cmd.js"
+_env=$(jq -n --arg sid "$SESSION_ID" --arg file "$SB4/.claude/hooks/lib/nested/../git-cmd.js" \
+  '{session_id:$sid, tool_name:"Write", cwd:"/tmp", tool_input:{file_path:$file, content:"y"}}')
+printf '%s' "$_env" | HOME="$SB4" DHX_DRAFT_BUFFER_DIR="$MARKER_DIR" DHX_BACKUP_META="$BACKUP_META_EMPTY" \
+  DHX_GSD_MANIFEST="$MANIFEST_OK" bash "$GATE" >/dev/null 2>&1; EC=$?
+assert "[y] …same spelling as a Write envelope → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$SB4/.claude//hooks/lib/nested/../git-cmd.js" "$MANIFEST_OK" "$SB4"
+assert "[y] ~/.claude//hooks/lib/nested/../git-cmd.js (doubled slash before the surface) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$SB4/.claude/agents/../hooks/lib/nested/../git-cmd.js" "$MANIFEST_OK" "$SB4"
+assert "[y] ~/.claude/agents/../hooks/lib/nested/../git-cmd.js → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$SB4/elsewhere/renamed.js" "$MANIFEST_OK" "$SB4"
+assert "[y] a HARDLINK of the listed file under another name OUTSIDE ~/.claude → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$SB4/.claude/hooks/lib/nested/../other.js" "$MANIFEST_OK" "$SB4"
+assert "[y] precision: an unlisted file in the linked-out dir, via .. → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+run_gate_m "$SB4/elsewhere/unrelated.js" "$MANIFEST_OK" "$SB4"
+assert "[y] precision: an unrelated file outside ~/.claude → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+
+# // INVARIANT: with the DEFAULT manifest (no DHX_GSD_MANIFEST), the key list is cached
+# // in ~/.cache/dhx/gsd-manifest-surface-keys and refreshed only when the manifest is
+# // newer — so the steady state forks nothing for identity, yet a reinstall is seen.
+cp "$MANIFEST_OK" "$SB4/.claude/gsd-file-manifest.json"
+_kc="$SB4/.cache/dhx/gsd-manifest-surface-keys"
+_env=$(jq -n --arg sid "$SESSION_ID" --arg file "$SB4/elsewhere/renamed.js" \
+  '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
+printf '%s' "$_env" | env -u DHX_GSD_MANIFEST HOME="$SB4" DHX_DRAFT_BUFFER_DIR="$MARKER_DIR" \
+  DHX_BACKUP_META="$BACKUP_META_EMPTY" bash "$GATE" >/dev/null 2>&1; EC=$?
+assert "[y] default manifest: identity still blocks the outside hardlink → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[y] …and the key cache was written with the listed key" bash -c 'grep -qx "hooks/lib/git-cmd.js" "$1"' _ "$_kc"
+jq '.files |= with_entries(select(.key != "hooks/lib/git-cmd.js"))' "$MANIFEST_OK" > "$SB4/m.new"
+touch -d '+5 seconds' "$SB4/m.new"; mv -f "$SB4/m.new" "$SB4/.claude/gsd-file-manifest.json"
+printf '%s' "$_env" | env -u DHX_GSD_MANIFEST HOME="$SB4" DHX_DRAFT_BUFFER_DIR="$MARKER_DIR" \
+  DHX_BACKUP_META="$BACKUP_META_EMPTY" bash "$GATE" >/dev/null 2>&1; EC=$?
+assert "[y] a NEWER manifest that un-lists the key refreshes the cache → exit 0" bash -c '[ "$1" = "0" ]' _ "$EC"
+assert "[y] …and the refreshed cache no longer lists it" bash -c '! grep -qx "hooks/lib/git-cmd.js" "$1"' _ "$_kc"
+
 echo "---"
 echo "$PASS passed, $FAIL failed"
 exit $((FAIL > 0 ? 1 : 0))

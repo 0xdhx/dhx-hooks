@@ -32,9 +32,9 @@
 # the file. Before any arm is tried, the path's directory is resolved
 # PHYSICALLY (2026-10-07): a write whose directory really lives under
 # ~/.claude is classified by that ~/.claude spelling, however it was spelled
-# (`//`, `.`, `..`, a CCS lane alias, any directory symlink). A manifest-surface
-# write that names no listed key is then compared by FILE IDENTITY (`-ef`)
-# against the listed hooks/ + scripts/ files.
+# (`//`, `.`, `..`, a CCS lane alias, any directory symlink). Then any write
+# that IS a listed hooks/ or scripts/ file (same inode, `-ef`) is re-keyed to
+# the listed spelling, whatever it was typed as.
 #
 # Hot path (per D-07/D-27): a single jq parse extracts `tool_input.file_path`
 # from the stdin envelope, then a `case` path-prefix check exits 0 immediately
@@ -44,8 +44,10 @@
 # fork departs from the D-07/D-27 "fork-free hot path" rule by operator ruling
 # 2026-10-07 ("A: fork on every write"): it is what catches a directory alias
 # planted anywhere, including outside ~/.claude. The
-# lane-alias readlinks, the manifest jq read, the identity stats, and the marker
-# + backup-meta reads run ONLY on their own rare branches.
+# identity step reads a cached key list and stats (no fork; the cache refresh
+# forks jq only when the manifest changes). The lane-alias readlinks, the
+# manifest jq read, and the marker + backup-meta reads run ONLY on their own
+# rare branches.
 #
 # ════════════════════════════════════════════════════════════════════════════
 # SCOPE (HP-003 reframe, 2026-04-21): fires for parent AND subagent writes.
@@ -139,8 +141,8 @@ esac
 #   linked gsd skill dir) stays guarded.
 # Cost: the one `realpath` fork; a second only for `//`/`/./` spellings or a
 # linked ~/.claude. A failed resolution leaves FILE unchanged.
-# Residual: a HARDLINK to a listed file under a different name outside ~/.claude
-# (no path names it; creating one needs a Bash `ln`, which this gate never sees).
+# (Spelling-independent membership for the hooks/ + scripts/ surfaces is the File
+# identity step below; this block serves the prefix arms and the arm routing.)
 # `if [[ ]]`, never a `case "$FILE"` block: the arm block below must stay the FIRST
 # `case "$FILE" in` (probe-draft-buffer-gate-key-parity.sh discovers arms from it).
 _base=${FILE##*/}
@@ -192,6 +194,53 @@ if [[ "$FILE" == "$HOME/.ccs/instances/"*/*/* ]]; then
       fi
       ;;
   esac
+fi
+
+# File identity (2026-10-07). A write is to a listed hooks/ or scripts/ file iff it
+# IS that file — same device + inode (`-ef`, a builtin: no fork) — whatever the
+# spelling. Four close-review rounds each found a spelling that reached a listed
+# file past the string arms (`//`; `alias/../`; a key whose OWN directory is a
+# link; then that link pointing OUT of ~/.claude, where no arm could see it);
+# identity has no spelling to miss, and catches a hardlink under any name too. A
+# target that does not exist yet is the listed file iff a listed file of that
+# basename lives in the same directory (`-ef` on the parent dirs) — the listed
+# file is then necessarily missing too, or the target would exist.
+# A match re-keys FILE to the listed spelling, so the arms, the message, the
+# `add` path and the marker key all see the canonical one.
+# Cost: the key list is the 57 listed hooks/ + scripts/ paths, read from a cache
+# file refreshed only when the manifest is newer (`-nt`, builtin), so the steady
+# state forks nothing here: `mapfile` + up to 57 `-ef` tests (~114 stat calls).
+# With DHX_GSD_MANIFEST set (probes) the list is read from it directly, no cache.
+# An absent or unparseable manifest yields no keys; the arms' degraded-state
+# tiers below still apply.
+GSD_MANIFEST="${DHX_GSD_MANIFEST:-$HOME/.claude/gsd-file-manifest.json}"
+_keys=()
+_kq='if (.files | type) == "object" then (.files | keys[] | select(startswith("hooks/") or startswith("scripts/"))) else empty end'
+if [ -f "$GSD_MANIFEST" ]; then
+  if [ -z "${DHX_GSD_MANIFEST:-}" ]; then
+    _kc="$HOME/.cache/dhx/gsd-manifest-surface-keys"
+    if [ ! -f "$_kc" ] || [ "$GSD_MANIFEST" -nt "$_kc" ]; then
+      mkdir -p "${_kc%/*}" 2>/dev/null
+      jq -r "$_kq" "$GSD_MANIFEST" > "$_kc.$$" 2>/dev/null && mv -f "$_kc.$$" "$_kc" 2>/dev/null
+      rm -f "$_kc.$$" 2>/dev/null
+    fi
+    [ -f "$_kc" ] && mapfile -t _keys < "$_kc"
+  else
+    mapfile -t _keys < <(jq -r "$_kq" "$GSD_MANIFEST" 2>/dev/null)
+  fi
+fi
+if [ "${#_keys[@]}" -gt 0 ]; then
+  if [ -e "$FILE" ]; then
+    for _k in "${_keys[@]}"; do
+      [ -n "$_k" ] && [ "$FILE" -ef "$HOME/.claude/$_k" ] && { FILE="$HOME/.claude/$_k"; break; }
+    done
+  else
+    _b=${FILE##*/}
+    for _k in "${_keys[@]}"; do
+      [ "${_k##*/}" = "$_b" ] || continue
+      [ "${FILE%/*}" -ef "$HOME/.claude/${_k%/*}" ] && { FILE="$HOME/.claude/$_k"; break; }
+    done
+  fi
 fi
 
 # D-07 happy path — case-statement path-prefix check; sub-millisecond, no fork,
@@ -265,36 +314,13 @@ REL_PATH="${FILE#$HOME/.claude/}"
 # 2026-07-14 clobber itself.
 MANIFEST_STATE=""
 if [ -n "$MANIFEST_SURFACE" ]; then
-  GSD_MANIFEST="${DHX_GSD_MANIFEST:-$HOME/.claude/gsd-file-manifest.json}"
   if [ ! -f "$GSD_MANIFEST" ]; then
     MANIFEST_STATE=absent
   else
-    _mout=$(jq -r --arg p "$REL_PATH" \
-      'if (.files | type) == "object" then (if .files | has($p) then "listed" else "unlisted", (.files | keys[] | select(startswith("hooks/") or startswith("scripts/"))) end) else "corrupt" end' \
-      "$GSD_MANIFEST" 2>/dev/null) || _mout=corrupt
-    MANIFEST_STATE=${_mout%%$'\n'*}
+    MANIFEST_STATE=$(jq -r --arg p "$REL_PATH" \
+      'if (.files | type) == "object" then (if .files | has($p) then "listed" else "unlisted" end) else "corrupt" end' \
+      "$GSD_MANIFEST" 2>/dev/null) || MANIFEST_STATE=corrupt
     case "$MANIFEST_STATE" in listed|unlisted) ;; *) MANIFEST_STATE=corrupt ;; esac
-    # Identity fallback (2026-10-07): a spelling that names no listed key may still
-    # BE a listed file — a directory symlink on the key's own path (`hooks/lib ->
-    # backing` makes the listed hooks/lib/git-cmd.js physically hooks/backing/
-    # git-cmd.js), or a hardlink. `-ef` is a builtin same-device-and-inode test (no
-    # fork); for a target that does not exist yet, the same basename in the same
-    # physical directory as a listed-but-missing file is that file. A match is
-    # re-keyed to the listed spelling, so the message, the `add` path and the
-    # marker key are the canonical ones.
-    if [ "$MANIFEST_STATE" = unlisted ]; then
-      while IFS= read -r _k; do
-        [ -n "$_k" ] || continue
-        _kf="$HOME/.claude/$_k"
-        if [ -e "$FILE" ]; then
-          [ "$FILE" -ef "$_kf" ] || continue
-        else
-          [ ! -e "$_kf" ] && [ "${_k##*/}" = "${FILE##*/}" ] && [ "${FILE%/*}" -ef "${_kf%/*}" ] || continue
-        fi
-        FILE="$_kf"; REL_PATH="$_k"; MANIFEST_SURFACE="${_k%%/*}"; MANIFEST_STATE=listed
-        break
-      done <<<"${_mout#*$'\n'}"
-    fi
   fi
   [ "$MANIFEST_STATE" = unlisted ] && exit 0
   if [ "$MANIFEST_STATE" != listed ]; then
