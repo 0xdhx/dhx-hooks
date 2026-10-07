@@ -254,6 +254,9 @@ assert "[l] commands/gsd-* w/o marker → exit 2 (block-all)" \
 # // INVARIANT: the draft-buffer marker suppresses the gate for agents/... rel
 # // paths exactly as for gsd-core/... ones (REL_PATH strip is prefix-agnostic;
 # // the operator-authorized-edit valve must not be subtree-only).
+# // This case pins the READER half only — it hand-writes the marker. The WRITER
+# // half could not produce this key until 2026-10-06; it is pinned per gate arm
+# // by probe-draft-buffer-gate-key-parity.sh.
 FUTURE=$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
 jq -n --arg sid "$SESSION_ID" --arg exp "$FUTURE" \
   '{session_id:$sid, paths:["agents/gsd-ui-auditor.md"], expires_at:$exp, reason:"probe agents-dialect fixture"}' \

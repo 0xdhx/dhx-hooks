@@ -109,6 +109,90 @@ run_gate "${S}-WRONG" "$GATEFILE"
 assert "[parity-] gate with different session_id does NOT match marker → exit 2 (session-scoped)" \
   bash -c '[ "$1" = "2" ]' _ "$EC"
 
+# ---- ARMS: every guarded prefix arm of the gate must be keyable by the writer. ----
+# The fixture above is a gsd-core/ path, the one shape both halves always agreed on
+# (reports/done/2026-08-01-draft-buffer-escape-valve-unreachable-outside-gsd-core.md).
+# Here the arms are READ FROM THE GATE'S OWN case block and pinned to an expected
+# set, so a new arm reds this probe until the writer and this list both learn it —
+# the 2026-07-15 agents/skills/commands widen landed with no writer change and no
+# failing check for 82 days.
+EXPECTED_ARMS='$HOME/.claude/agents/gsd-
+$HOME/.claude/commands/gsd-
+$HOME/.claude/gsd-core/
+$HOME/.claude/skills/gsd-'
+DISCOVERED_ARMS=$(awk '/^case "\$FILE" in$/{on=1; next} on && /^esac$/{exit} on' "$GATE" \
+  | sed -nE 's/^[[:space:]]*"([^"]+)"\*\).*/\1/p' \
+  | sed 's|^\$GSD_LIVE_ROOT/|$HOME/.claude/gsd-core/|' | LC_ALL=C sort)
+assert "[arms] gate's guarded case arms == pinned expected set (discovered: $(printf '%s' "$DISCOVERED_ARMS" | tr '\n' ' '))" \
+  bash -c '[ "$1" = "$2" ]' _ "$DISCOVERED_ARMS" "$EXPECTED_ARMS"
+
+ARM_META="$TMPDIR/backup-meta-arms.json"
+jq -n '{version:1, files:[]}' > "$ARM_META"     # empty files[] = the block-all steady state
+gate_ec() {  # $1=session_id $2=file_path → echoes the gate's exit code
+  local env; env=$(jq -n --arg sid "$1" --arg file "$2" \
+    '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
+  printf '%s' "$env" | HOME="$HOME_SB" DHX_DRAFT_BUFFER_DIR="$HOME_SB/.cache/dhx" DHX_BACKUP_META="$ARM_META" \
+    bash "$GATE" >/dev/null 2>&1
+  echo $?
+}
+buffer_add() {  # $1=session_id $2=path-arg → writer stdout+stderr; exit code in BUF_EC
+  BUF_OUT=$(HOME="$HOME_SB" CLAUDE_CONFIG_DIR="$HOME_SB/.claude" CLAUDE_CODE_SESSION_ID="$1" \
+    bash "$BUFFER" add "$2" --reason "parity probe (arms)" --expires 1h 2>&1); BUF_EC=$?
+}
+n=0
+while IFS= read -r arm; do
+  [ -n "$arm" ] || continue
+  n=$((n + 1))
+  rel_prefix="${arm#\$HOME/.claude/}"                       # e.g. agents/gsd-
+  case "$rel_prefix" in */) leaf="probe/arm-fixture.md"; sib="probe/arm-sibling.md" ;;
+                        *)  leaf="probe-arm-fixture.md"; sib="probe-arm-sibling.md" ;; esac
+  rel="$rel_prefix$leaf"; abs="$HOME_SB/.claude/$rel"; sib_abs="$HOME_SB/.claude/$rel_prefix$sib"
+  for form in bare absolute; do
+    sid="arms-$n-$form-$$"
+    [ "$form" = bare ] && arg="$rel" || arg="$abs"
+    assert "[arms:$rel_prefix:$form] gate blocks before any add (control)" \
+      bash -c '[ "$1" = "2" ]' _ "$(gate_ec "$sid" "$abs")"
+    buffer_add "$sid" "$arg"
+    assert "[arms:$rel_prefix:$form] writer 'add' exits 0" bash -c '[ "$1" = "0" ]' _ "$BUF_EC"
+    assert "[arms:$rel_prefix:$form] marker key == the gate's REL_PATH ($rel)" \
+      bash -c 'jq -e --arg p "$2" "(.paths // []) | index(\$p) != null" "$1" >/dev/null 2>&1' \
+      _ "$HOME_SB/.cache/dhx/draft-buffer-${sid}.json" "$rel"
+    assert "[arms:$rel_prefix:$form] gate allows the edit after add → exit 0" \
+      bash -c '[ "$1" = "0" ]' _ "$(gate_ec "$sid" "$abs")"
+    assert "[arms:$rel_prefix:$form] a sibling path the marker does not name stays blocked" \
+      bash -c '[ "$1" = "2" ]' _ "$(gate_ec "$sid" "$sib_abs")"
+  done
+  # The command the gate's BLOCKED message prescribes must itself produce a working key.
+  sid="arms-$n-prescribed-$$"
+  env=$(jq -n --arg sid "$sid" --arg file "$abs" '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
+  msg=$(printf '%s' "$env" | HOME="$HOME_SB" DHX_DRAFT_BUFFER_DIR="$HOME_SB/.cache/dhx" DHX_BACKUP_META="$ARM_META" bash "$GATE" 2>&1 >/dev/null)
+  prescribed=$(printf '%s\n' "$msg" | sed -nE 's/^  .*dhx-draft-buffer\.sh add ([^ ]+) --reason.*/\1/p' | head -1)
+  assert "[arms:$rel_prefix:prescribed] BLOCKED message prescribes an add argument" test -n "$prescribed"
+  buffer_add "$sid" "$prescribed"
+  assert "[arms:$rel_prefix:prescribed] running the prescribed add, the gate allows the edit" \
+    bash -c '[ "$1" = "0" ] && [ "$2" = "0" ]' _ "$BUF_EC" "$(gate_ec "$sid" "$abs")"
+done <<< "$DISCOVERED_ARMS"
+assert "[arms] every pinned arm was exercised (4)" bash -c '[ "$1" = "4" ]' _ "$n"
+
+# Bare agents/gsd-* names the managed dir, never the gsd-core twin (34 agent files
+# exist in both ~/.claude/agents/ and ~/.claude/gsd-core/agents/ — measured
+# 2026-10-06). When the twin exists the writer says how to name it instead.
+mkdir -p "$HOME_SB/.claude/gsd-core/agents"; : > "$HOME_SB/.claude/gsd-core/agents/gsd-probe-twin.md"
+buffer_add "twin-$$" "agents/gsd-probe-twin.md"
+assert "[twin] bare agents/gsd-* keys the managed dir even when a gsd-core twin exists" \
+  bash -c 'jq -e ".paths == [\"agents/gsd-probe-twin.md\"]" "$1" >/dev/null 2>&1' _ "$HOME_SB/.cache/dhx/draft-buffer-twin-$$.json"
+assert "[twin] writer NOTE names the gsd-core twin's spelling" \
+  bash -c 'printf "%s" "$1" | grep -q "^NOTE:.*gsd-core/agents/gsd-probe-twin.md"' _ "$BUF_OUT"
+
+# Legacy dialect + the two real guards are unchanged.
+buffer_add "legacy-$$" "workflows/x.md"
+assert "[legacy] bare workflow-relative path still keys under gsd-core/" \
+  bash -c 'jq -e ".paths == [\"gsd-core/workflows/x.md\"]" "$1" >/dev/null 2>&1' _ "$HOME_SB/.cache/dhx/draft-buffer-legacy-$$.json"
+buffer_add "reject1-$$" "agents/../settings.json"
+assert "[reject] '..' traversal still rejected" bash -c '[ "$1" != "0" ]' _ "$BUF_EC"
+buffer_add "reject2-$$" "/etc/passwd"
+assert "[reject] absolute path outside \$HOME/.claude/ still rejected" bash -c '[ "$1" != "0" ]' _ "$BUF_EC"
+
 # ---- RESOLVER unit: env-primary returns $CLAUDE_CODE_SESSION_ID verbatim. ----
 # (This is the link that makes the buffer's key equal the gate's stdin id in prod.)
 RID=$(CLAUDE_CODE_SESSION_ID="env-id-xyz" bash -c '. "$1"; resolve_session_id' _ "$LIB")

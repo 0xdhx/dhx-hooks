@@ -102,9 +102,15 @@ esac
 # commands) exactly these prefix-matched entries, so an unmirrored direct edit
 # there is clobbered on update just like an in-subtree edit — the 2026-07-15
 # agents/ blind-spot closure (dotfiles c91968f registered the first fork-tracked
-# agent; this gate arm makes the discipline reach it). REL_PATH derivation,
-# backup-meta membership, and the draft-buffer escape valve are prefix-agnostic
-# and work unchanged for these arms. NOT guarded (naming is mixed/unprefixed —
+# agent; this gate arm makes the discipline reach it). REL_PATH derivation and
+# backup-meta membership are prefix-agnostic and work unchanged for these arms.
+# The draft-buffer escape valve was NOT, until 2026-10-06: the writer stored only
+# gsd-core/-prefixed keys, so no `add` spelling could authorise an agents/,
+# skills/ or commands/ file (reports/done/2026-08-01-draft-buffer-escape-valve-
+# unreachable-outside-gsd-core.md). The writer now strips $HOME/.claude/ exactly
+# as REL_PATH does, and the BLOCKED message below prescribes the absolute path,
+# so a new arm needs no writer change — probe-draft-buffer-gate-key-parity.sh
+# reads these arms and pins them. NOT guarded (naming is mixed/unprefixed —
 # needs manifest-derived matching, tracked separately): ~/.claude/hooks/,
 # ~/.claude/scripts/. probe-gsd-roots-resolve.sh asserts all three arm literals;
 # probe-gsd-canonical-mirror-gate-tiered-outcome.sh pins block + dhx-* pass.
@@ -219,7 +225,12 @@ DRAFT_BUFFER="$(dirname "$(dirname "$SELF_RESOLVED")")/scripts/dhx-draft-buffer.
 {
   echo "$REASON"
   echo "Either annotate the draft buffer first:"
-  echo "  $DRAFT_BUFFER add $REL_PATH --reason \"<why>\""
+  # The ABSOLUTE path, not $REL_PATH: the writer strips $HOME/.claude/ off it with
+  # the same expression that derived REL_PATH, so the prescribed command keys this
+  # exact file for every guarded arm — a bare `agents/gsd-x.md` would also work, but
+  # 34 agent names exist under gsd-core/agents/ too, and the absolute form cannot
+  # be mistaken for either.
+  echo "  $DRAFT_BUFFER add $FILE --reason \"<why>\""
   echo "Or mirror after editing:"
   echo "  cp $FILE $CANONICAL"
 } >&2

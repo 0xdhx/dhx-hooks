@@ -7,9 +7,12 @@
 # Exit codes: 0 happy path; 1 on setup failure (missing session file, missing jq, invalid path arg, path-dialect rejection).
 #
 # Dialect contract (per D-23 — see 'Dialect contract' subsection in the body):
-#   Accepts 3 input dialects: canonical 'gsd-core/...', absolute '$HOME/.claude/gsd-core/...', bare 'workflows/...'.
+#   Stores the key the gate looks up — its REL_PATH, "${FILE#$HOME/.claude/}" — so an
+#   absolute path under $HOME/.claude/ (what the gate's BLOCKED message prescribes) is
+#   stripped exactly as the gate strips it, for every guarded arm present and future.
+#   Bare forms: 'gsd-core/...' and '{agents,skills,commands}/gsd-*' as-is; any other
+#   bare path ('workflows/...') is legacy gsd-core-relative and gets 'gsd-core/' prepended.
 #   Rejects: absolute paths outside $HOME/.claude/; any '..' traversal segment.
-#   Stores canonical 'gsd-core/...' form exclusively in the marker paths[] array.
 set -uo pipefail
 
 # ---------------------------------------------------------------------------
@@ -34,21 +37,34 @@ Usage: scripts/dhx-draft-buffer.sh <add|clear|show> [args]
   add <rel-path> [--reason "<text>"] [--expires <Nh>]
   clear
   show
-Path dialects accepted: 'gsd-core/X', '$HOME/.claude/gsd-core/X', 'X' (bare).
+Path dialects accepted: '$HOME/.claude/X' (absolute, any guarded file),
+  'gsd-core/X', 'agents/gsd-X' / 'skills/gsd-X' / 'commands/gsd-X' (as-is),
+  'X' (bare, gsd-core-relative: 'workflows/X' → 'gsd-core/workflows/X').
 Schema documented in docs/hook-dev-guide.md § Marker File Schemas.
 EOF
 }
 
 # ========================================================================
-# Dialect contract (D-23) — see CLI doc string above for summary.
+# Dialect contract (D-23; widened 2026-10-06) — see CLI doc string above for summary.
+# INVARIANT (cross-process — gate↔buffer marker-key parity; this is the WRITER half,
+# the READER is dhx/dhx-gsd-canonical-mirror-gate.sh): the stored key MUST equal the
+# gate's REL_PATH="${FILE#$HOME/.claude/}" for the file being authorised. Arm (b)
+# computes that very expression, and the gate's BLOCKED message prescribes the
+# absolute path, so the two agree for every guarded arm without this file listing
+# the arms. Enforced by tests/probes/probe-draft-buffer-gate-key-parity.sh, which
+# reads the gate's case arms and pins them.
 # normalize_rel_path() input arms:
+#   (b) Absolute under "$HOME/.claude/"           → strip "$HOME/.claude/" (any subtree)
 #   (a) Starts with literal "gsd-core/"           → accept as-is
-#   (b) Starts with "$HOME/.claude/gsd-core/"     → strip "$HOME/.claude/" prefix
-#   (c) No leading "/", no ".." segment, NOT (a)       → prepend "gsd-core/"
+#   (f) Starts with agents/gsd-, skills/gsd-, commands/gsd- (the gate's prefix-managed
+#       arms)                                     → accept as-is; NOTE on stderr when a
+#       gsd-core twin exists (34 agent files exist in both ~/.claude/agents/ and
+#       ~/.claude/gsd-core/agents/, measured 2026-10-06 — the twin is 'gsd-core/agents/...')
+#   (c) No leading "/", no ".." segment, none of the above → prepend "gsd-core/"
 # Rejected (exit 1 with stderr error):
-#   (d) Absolute path NOT under "$HOME/.claude/"
+#   (d) Absolute path NOT under "$HOME/.claude/", or "$HOME/.claude/" itself
 #   (e) Any segment ".." anywhere in the path
-# Output: canonical "gsd-core/..." form on stdout (no trailing newline if used in $())
+# Output: the marker key on stdout (no trailing newline if used in $())
 # ========================================================================
 normalize_rel_path() {
   local input="$1"
@@ -63,23 +79,26 @@ normalize_rel_path() {
 
   # Arm (d): absolute path NOT under $HOME/.claude/ → reject
   if [[ "$input" == /* ]]; then
-    if [[ "$input" != "$HOME/.claude/"* ]]; then
+    if [[ "$input" != "$HOME/.claude/"?* ]]; then
       echo "ERROR: absolute path outside \$HOME/.claude/ rejected: $input" >&2
       return 1
     fi
-    # Edge: under $HOME/.claude/ but NOT in gsd-core/ subtree
-    if [[ "$input" != "$HOME/.claude/gsd-core/"* ]]; then
-      echo "ERROR: path under \$HOME/.claude/ but not in gsd-core/ subtree: $input" >&2
-      return 1
-    fi
-    # Arm (b): absolute under $HOME/.claude/gsd-core/ → strip prefix
+    # Arm (b): absolute under $HOME/.claude/ → the gate's own REL_PATH expression
     printf '%s' "${input#$HOME/.claude/}"
     return 0
   fi
 
-  # Arm (a): canonical form "gsd-core/..." → accept as-is
   case "$input" in
+    # Arm (a): canonical form "gsd-core/..." → accept as-is
     gsd-core/*)
+      printf '%s' "$input"
+      return 0
+      ;;
+    # Arm (f): the gate's prefix-managed arms → accept as-is (managed-dir key)
+    agents/gsd-*|skills/gsd-*|commands/gsd-*)
+      if [ -e "$HOME/.claude/gsd-core/$input" ]; then
+        echo "NOTE: keyed as $input (~/.claude/$input); the gsd-core copy is a different file — add gsd-core/$input to authorise that one." >&2
+      fi
       printf '%s' "$input"
       return 0
       ;;
