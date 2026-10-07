@@ -3,7 +3,9 @@
 //   DHX_DENY_SETTINGS pointed at a mkdtemp fixture settings.json and DHX_KEY_GUARD_CONFIG at a
 //   mkdtemp empty key config; the hook reads only those fixtures and never runs the command. The
 //   inventory section READS the live settings.json once (never writes it) to copy its Bash rules
-//   into a mkdtemp fixture)
+//   into a mkdtemp fixture; every cell pins DHX_DENY_MANAGED_DIR to a fixture dir and drops
+//   CLAUDE_PROJECT_DIR unless it names a fixture; the settings-source section builds throwaway
+//   git repos / a linked worktree / a bare clone inside the same mkdtemp dir)
 //
 // probe-deny-rule-reeval.js
 //
@@ -15,6 +17,10 @@
 //    exit-2 PreToolUse deny holds in every mode: HP-009, HP-061). Data (grep patterns, commit
 //    messages, heredoc bodies) is ALLOWED. Unreadable settings, an opaque body or an internal
 //    error fail CLOSED for wrapped commands only. The key-read checks still fire after it.
+//    SETTINGS SOURCES (2026-10-07): user + managed (file + drop-ins) + project / local files of
+//    CLAUDE_PROJECT_DIR and of a same-repo lane named by the payload cwd, plus the canonical
+//    git root's local file (submodule / bare-worktree roots included); broken non-user files
+//    fail closed for wrapped commands only and never cost the readable sources.
 //    INVENTORY: every Bash rule in the live settings file (read-only) is driven wrapped in
 //    bash -c / sh -c / eval under both modes, so the backstop covers each live rule by name.
 //    Seed cells: the five CC 2.1.287 cells and the two CC 2.1.292 PATH= cells recorded in
@@ -43,22 +49,28 @@ fs.writeFileSync(settings, JSON.stringify({ permissions: { defaultMode: 'bypassP
   'Bash(git reset --hard*)', 'Bash(mkfs *)', 'Bash(rm -rf /)', 'Bash(rm -rf ~)',
 ] } }));
 const noBashRules = path.join(tmp, 'read-only.json');
+// Hermetic by default: no managed files, no project dir (a cell opts in through `opts.env`).
+const emptyManaged = path.join(tmp, 'managed-empty');
+fs.mkdirSync(emptyManaged);
 fs.writeFileSync(noBashRules, JSON.stringify({ permissions: { deny: ['Read(./.env*)'] } }));
 
 let pass = 0;
 let fail = 0;
-function run(command, mode, settingsFile) {
+function run(command, mode, settingsFile, opts = {}) {
+  const env = { ...process.env, DHX_KEY_GUARD_CONFIG: keyCfg, DHX_DENY_SETTINGS: settingsFile,
+    DHX_DENY_MANAGED_DIR: emptyManaged, ...(opts.env || {}) };
+  if (!(opts.env && 'CLAUDE_PROJECT_DIR' in opts.env)) delete env.CLAUDE_PROJECT_DIR;
   return spawnSync(process.execPath, [HOOK], {
-    input: JSON.stringify({ tool_name: 'Bash', permission_mode: mode, cwd: tmp, tool_input: { command } }),
-    env: { ...process.env, DHX_KEY_GUARD_CONFIG: keyCfg, DHX_DENY_SETTINGS: settingsFile },
+    input: JSON.stringify({ tool_name: 'Bash', permission_mode: mode, cwd: opts.cwd || tmp, tool_input: { command } }),
+    env,
     encoding: 'utf8',
     timeout: 10000,
   });
 }
 // want: 'block' | 'allow'; re: the reason must match (pins WHICH arm fired).
-function expect(label, command, want, re, settingsFile = settings) {
+function expect(label, command, want, re, settingsFile = settings, opts = {}) {
   for (const mode of ['default', 'bypassPermissions']) {
-    const r = run(command, mode, settingsFile);
+    const r = run(command, mode, settingsFile, opts);
     const got = r.status === 2 ? 'block' : r.status === 0 ? 'allow' : `status-${r.status}`;
     const good = got === want && (want !== 'block' || (re || /Deny-rule guard:/).test(r.stderr)) &&
       (want !== 'allow' || r.stderr === '');
@@ -162,6 +174,114 @@ if (liveRules) {
         /Deny-rule guard:/, inv);
     }
   }
+}
+
+console.log('--- settings sources: managed, project, local, lane (2026-10-07 ruling) ---');
+{
+  const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
+  const put = (f, deny) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof deny === 'string' ? deny : JSON.stringify({ permissions: { deny } })); };
+  const S = path.join(tmp, 'src');
+  const managed = path.join(S, 'managed');
+  put(path.join(managed, 'managed-settings.json'), ['Bash(fakemanaged *)']);
+  put(path.join(managed, 'managed-settings.d', '10-x.json'), ['Bash(fakedropin *)']);
+  put(path.join(managed, 'managed-settings.d', 'notes.txt'), '{ not json, and not .json');
+  const proj = path.join(S, 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  git(proj, 'init', '-q', '-b', 'main');
+  git(proj, '-c', 'user.email=p@p', '-c', 'user.name=p', 'commit', '-q', '--allow-empty', '-m', 'root');
+  const lane = path.join(proj, '.claude', 'worktrees', 'lane');
+  git(proj, 'worktree', 'add', '-q', '-b', 'lane', lane);
+  put(path.join(proj, '.claude', 'settings.json'), ['Bash(fakeproj *)']);
+  put(path.join(proj, '.claude', 'settings.local.json'), ['Bash(fakelocal *)']);
+  put(path.join(lane, '.claude', 'settings.json'), ['Bash(fakelane *)']);
+  put(path.join(lane, '.claude', 'settings.local.json'), ['Bash(fakelanelocal *)']);
+  const sub = path.join(proj, 'sub');
+  fs.mkdirSync(sub);
+  const other = path.join(S, 'other');
+  fs.mkdirSync(other);
+  git(other, 'init', '-q', '-b', 'main');
+  put(path.join(other, '.claude', 'settings.json'), ['Bash(fakeother *)']);
+  const P = (dir, cwd = dir) => ({ env: { CLAUDE_PROJECT_DIR: dir }, cwd });
+  const M = { env: { DHX_DENY_MANAGED_DIR: managed } };
+  const ok = fs.existsSync(path.join(lane, '.git'));
+  if (!ok) { fail++; console.log('FAIL fixture: git worktree add did not create the lane'); }
+
+  expect('managed-settings.json rule, bare', 'fakemanaged x', 'block', /`Bash\(fakemanaged \*\)` matches[\s\S]*managed-settings\.json/, settings, M);
+  expect('managed-settings.d drop-in rule, wrapped', "bash -c 'fakedropin x'", 'block', /fakedropin[\s\S]*10-x\.json/, settings, M);
+  expect('managed rules absent without the managed dir', "bash -c 'fakemanaged x'", 'allow', null, settings);
+  expect('project settings.json rule, wrapped', "bash -c 'fakeproj x'", 'block', /`Bash\(fakeproj \*\)`[\s\S]*proj\/\.claude\/settings\.json/, settings, P(proj));
+  expect('project settings.local.json rule, wrapped', "eval 'fakelocal x'", 'block', /fakelocal[\s\S]*settings\.local\.json/, settings, P(proj));
+  expect('user rules still apply beside project rules', "bash -c 'fakecmdR1 --force x'", 'block', /fakecmdR1/, settings, P(proj));
+  expect('no CLAUDE_PROJECT_DIR → no project rules', "bash -c 'fakeproj x'", 'allow', null, settings, { cwd: proj });
+  expect('anchor is CLAUDE_PROJECT_DIR, not a cd: cwd in another repo', "bash -c 'fakeother x'", 'allow', null, settings, P(proj, other));
+  expect('launch rules still apply with cwd in another repo', "bash -c 'fakeproj x'", 'block', /fakeproj/, settings, P(proj, other));
+  expect('no walk-up: launched in a subdir, the repo root settings.json is not read', "bash -c 'fakeproj x'", 'allow', null, settings, P(sub));
+  expect('launched in a subdir, the canonical root settings.local.json IS read', "bash -c 'fakelocal x'", 'block', /fakelocal/, settings, P(sub));
+  expect('EnterWorktree: cwd in a lane of the same repo adds the lane settings.json', "bash -c 'fakelane x'", 'block', /fakelane[\s\S]*worktrees\/lane/, settings, P(proj, path.join(lane)));
+  expect('EnterWorktree: lane local file is read too', "bash -c 'fakelanelocal x'", 'block', /fakelanelocal/, settings, P(proj, lane));
+  expect('lane cwd keeps the launch rules', "bash -c 'fakeproj x'", 'block', /fakeproj/, settings, P(proj, lane));
+  expect('launched in the lane: the primary local store (canonical root) is read', "bash -c 'fakelocal x'", 'block', /fakelocal/, settings, P(lane));
+  expect('launched in the lane: the primary settings.json is not', "bash -c 'fakeproj x'", 'allow', null, settings, P(lane));
+  expect('lane cwd from a different repo adds nothing', "bash -c 'fakelane x'", 'allow', null, settings, P(other, lane));
+
+  console.log('--- broken non-user files fail closed for wrapped commands only ---');
+  const bproj = path.join(S, 'bproj');
+  put(path.join(bproj, '.claude', 'settings.json'), '{ "permissions": { "deny": [ "Bash(fakeb *)" ');
+  put(path.join(bproj, '.claude', 'settings.local.json'), ['Bash(fakebl *)']);
+  expect('broken project file: wrapped command refused, file named', "bash -c 'echo hi'", 'block', /could not be read[\s\S]*bproj\/\.claude\/settings\.json/, settings, P(bproj));
+  expect('broken project file: plain command still checked against readable files', 'fakebl x', 'block', /fakebl/, settings, P(bproj));
+  expect('broken project file: plain user-rule command still refused', 'fakecmdR1 --force x', 'block', /fakecmdR1/, settings, P(bproj));
+  expect('broken project file: plain harmless command runs', 'echo hi', 'allow', null, settings, P(bproj));
+  const nproj = path.join(S, 'nproj');
+  put(path.join(nproj, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: 'Bash(x *)' } }));
+  expect('non-array permissions.deny counts as broken', "bash -c 'echo hi'", 'block', /permissions\.deny is not an array/, settings, P(nproj));
+  const bman = path.join(S, 'bman');
+  put(path.join(bman, 'managed-settings.json'), 'nope');
+  expect('broken managed file: wrapped refused', "sh -c 'echo hi'", 'block', /could not be read[\s\S]*managed-settings\.json/, settings, { env: { DHX_DENY_MANAGED_DIR: bman } });
+  expect('broken managed file: plain runs', 'echo hi', 'allow', null, settings, { env: { DHX_DENY_MANAGED_DIR: bman } });
+  expect('missing project files contribute nothing', "bash -c 'echo hi'", 'allow', null, settings, P(path.join(S, 'nowhere')));
+
+  console.log('--- canonical root and unreadable git state (2026-10-07 review) ---');
+  // Submodule: its .git file names a gitdir WITHOUT commondir — CC's canonical root is the
+  // submodule's own top, not its gitdir's parent.
+  const sm = path.join(S, 'super', 'sm');
+  fs.mkdirSync(path.join(S, 'super', '.git', 'modules', 'sm'), { recursive: true });
+  fs.mkdirSync(path.join(sm, 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(sm, '.git'), 'gitdir: ../.git/modules/sm\n');
+  put(path.join(sm, '.claude', 'settings.local.json'), ['Bash(fakesmlocal *)']);
+  expect('submodule: canonical root is the submodule top', "bash -c 'fakesmlocal x'", 'block', /fakesmlocal/, settings, P(path.join(sm, 'deep')));
+  // Bare repo + linked worktree: the common dir is the bare dir itself, the canonical root.
+  const bare = path.join(S, 'bare.git');
+  git(S, 'clone', '-q', '--bare', proj, bare);
+  const bwt = path.join(S, 'bwt');
+  git(bare, 'worktree', 'add', '-q', bwt, 'main');
+  fs.mkdirSync(path.join(bwt, 'deep'), { recursive: true });
+  put(path.join(bare, '.claude', 'settings.local.json'), ['Bash(fakebarelocal *)']);
+  expect('bare-repo worktree: canonical root is the bare dir', "bash -c 'fakebarelocal x'", 'block', /fakebarelocal/, settings, P(path.join(bwt, 'deep')));
+  // An unreadable .git in the payload cwd must not cost the user rules (fail-open regression).
+  const badgit = path.join(S, 'badgit');
+  fs.mkdirSync(badgit);
+  fs.writeFileSync(path.join(badgit, '.git'), 'gitdir: x\n');
+  fs.chmodSync(path.join(badgit, '.git'), 0o000);
+  expect("unreadable .git in cwd: a trap body still meets the user rules", "trap 'fakecmdR1 --force x' EXIT", 'block', /fakecmdR1/, settings, P(proj, badgit));
+  expect('unreadable .git in cwd: a harmless wrapped command runs', "bash -c 'echo hi'", 'allow', null, settings, P(proj, badgit));
+  // A canonical root equal to $HOME is not read (CC keeps the store at the anchor then).
+  const fakeHome = path.join(S, 'home');
+  fs.mkdirSync(path.join(fakeHome, 'work'), { recursive: true });
+  git(fakeHome, 'init', '-q', '-b', 'main');
+  put(path.join(fakeHome, '.claude', 'settings.local.json'), ['Bash(fakehomelocal *)']);
+  expect('canonical root == HOME is skipped', "bash -c 'fakehomelocal x'", 'allow', null, settings,
+    { env: { CLAUDE_PROJECT_DIR: path.join(fakeHome, 'work'), HOME: fakeHome }, cwd: path.join(fakeHome, 'work') });
+  expect('canonical root != HOME is read (control for the cell above)', "bash -c 'fakehomelocal x'", 'block', /fakehomelocal/, settings,
+    { env: { CLAUDE_PROJECT_DIR: path.join(fakeHome, 'work') }, cwd: path.join(fakeHome, 'work') });
+  // A managed-settings.d that exists but cannot be listed fails closed for wrapped commands.
+  const lman = path.join(S, 'lman');
+  fs.mkdirSync(path.join(lman, 'managed-settings.d'), { recursive: true });
+  fs.chmodSync(path.join(lman, 'managed-settings.d'), 0o000);
+  expect('unlistable managed-settings.d: wrapped refused', "bash -c 'echo hi'", 'block', /could not be read[\s\S]*managed-settings\.d/, settings, { env: { DHX_DENY_MANAGED_DIR: lman } });
+  expect('unlistable managed-settings.d: plain runs', 'echo hi', 'allow', null, settings, { env: { DHX_DENY_MANAGED_DIR: lman } });
+  fs.chmodSync(path.join(lman, 'managed-settings.d'), 0o755);
+  fs.chmodSync(path.join(badgit, '.git'), 0o644);
 }
 
 console.log('--- key-read guard still runs after the re-evaluator ---');

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // SAFE_FOR_LIVE: yes  (pure in-process unit cells: requires dhx/lib/shell-commands.js and
 //   dhx/lib/deny-rules.js and calls them on literal strings; the only file it touches is a
-//   mkdtempSync fixture settings.json for the evaluate() cells — never the live settings)
+//   mkdtempSync fixture settings.json for the evaluate() cells — never the live settings, and
+//   never managed or project settings: DHX_DENY_MANAGED_DIR is a nonexistent path and no
+//   CLAUDE_PROJECT_DIR is passed)
 //
 // probe-shell-commands.js
 //
@@ -19,6 +21,7 @@
 
 const fs = require('fs');
 const os = require('os');
+const NO_MANAGED = '/nonexistent/dhx-probe-no-managed-settings';
 const path = require('path');
 
 const LIB = process.env.DHX_SHELL_LIB || path.join(__dirname, '..', '..', 'dhx', 'lib');
@@ -177,6 +180,7 @@ if (dr) {
   mc('ls*', 'lsof', true);
 
   console.log('--- evaluate() ---');
+  // Hermetic: no managed settings, no project dir (evaluate() reads both since 2026-10-07).
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-shell-commands-'));
   const settings = path.join(tmp, 'settings.json');
   fs.writeFileSync(settings, JSON.stringify({ permissions: { deny: [
@@ -184,7 +188,7 @@ if (dr) {
   ] } }));
   const empty = path.join(tmp, 'empty.json');
   fs.writeFileSync(empty, JSON.stringify({ permissions: { deny: ['Read(./.env*)'] } }));
-  const env = (f) => ({ DHX_DENY_SETTINGS: f, HOME: os.homedir() });
+  const env = (f) => ({ DHX_DENY_SETTINGS: f, HOME: os.homedir(), DHX_DENY_MANAGED_DIR: NO_MANAGED });
   const ev = (label, f, cmd, code) => {
     let v;
     try { v = dr.evaluate(cmd, env(f)); } catch (e) { ok(label, false, `threw ${e.message}`); return; }
@@ -273,7 +277,7 @@ if (dr) {
   ] } }));
   const ev2 = (label, cmd, code) => {
     let v;
-    try { v = dr.evaluate(cmd, { DHX_DENY_SETTINGS: st, HOME: os.homedir() }); } catch (e) { ok(label, false, `threw ${e.message}`); return; }
+    try { v = dr.evaluate(cmd, { DHX_DENY_SETTINGS: st, HOME: os.homedir(), DHX_DENY_MANAGED_DIR: NO_MANAGED }); } catch (e) { ok(label, false, `threw ${e.message}`); return; }
     ok(label, code === null ? v === null : (v !== null && v.code === code), `got ${v ? v.code : 'null'}`);
   };
   ev2('flag via literal variable → rule', "bash -c 'c=--force; git push $c x'", 'rule');
@@ -309,7 +313,7 @@ if (dr) {
   ev2('xargs-supplied positionals stay unknown', `echo --force | xargs sh -c 'git push "$1" o' _`, 'arg-undeterminable');
   ev2('a head that starts with a literal variable resolves', `c=gi; bash -c 'c=gi; \${c}t push --force x'`, 'rule');
   ev2('"$T/x.sh" head with T literal: a script file (residual)', `T=/tmp/w; eval '"$T/run.sh" --force'`, null);
-  const v2 = dr.evaluate("bash -c 'git push $F x'", { DHX_DENY_SETTINGS: st, HOME: os.homedir() });
+  const v2 = dr.evaluate("bash -c 'git push $F x'", { DHX_DENY_SETTINGS: st, HOME: os.homedir(), DHX_DENY_MANAGED_DIR: NO_MANAGED });
   ok('unknown-argument reason names the rule and fits 76 columns',
     v2 && /git push --force \*/.test(v2.reason) && v2.reason.split('\n').every((l) => l.length <= 76), v2 && v2.reason);
   fs.rmSync(tmp2, { recursive: true, force: true });

@@ -2,7 +2,7 @@
 // dhx-key-read-guard.js — PreToolUse (Read | Grep | Bash): block reads of SSH private keys
 // and AWS credentials into the conversation, and container-runtime commands that hand a
 // secret file to a container under a name no read guard sees.
-// Patterns: HP-003, HP-009, HP-037, HP-060, HP-061
+// Patterns: HP-003, HP-009, HP-037, HP-060, HP-061, HP-076, HP-082
 //
 // DENY RE-EVALUATION (dhx, 2026-10-07 — hooks docs/decisions.md row of that date). Every Bash
 // payload is first handed to dhx/lib/deny-rules.js, which re-matches each command the call
@@ -996,7 +996,8 @@ process.stdin.on('end', () => {
     // Bash
     const command = typeof data.tool_input.command === 'string' ? data.tool_input.command : '';
     if (command !== '') {
-      const verdict = denyRules.evaluate(command, process.env);
+      const cwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
+      const verdict = denyRules.evaluate(command, process.env, cwd);
       if (verdict) deny(verdict.reason);
     }
     if (command === '' || !BASH_PREFILTER_RE.test(command)) allow(undefined);

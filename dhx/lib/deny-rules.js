@@ -25,12 +25,26 @@
 //
 // FAIL CLOSED, SCOPED: an unreadable / unparsable settings file, an opaque body, or an internal
 // error denies only a command that carries an unwrap construct (body, find -exec, PATH=, an
-// opaque body) — the forms CC's matcher cannot see. A plain command is left to CC, which reads
-// the same file. With zero Bash deny rules nothing is denied.
+// opaque body) — the forms CC's matcher cannot see. A plain command is still checked against
+// every readable file; CC itself skips an invalid non-user file, so while one is broken its
+// rules guard nothing CC runs unwrapped either (HP-082). With zero Bash deny rules nothing is
+// denied.
 //
-// Settings: DHX_DENY_SETTINGS=<path>, else ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json
-// (CCS: a symlink to ~/.ccs/shared/settings.json). Probe: tests/probes/probe-shell-commands.js,
-// tests/probes/probe-deny-rule-reeval.js.
+// SETTINGS SOURCES (operator ruling 2026-10-07) — the union of every file CC can take Bash deny
+// rules from, as a stated SUPERSET of CC's own set (HP-082):
+//   user     DHX_DENY_SETTINGS=<path>, else ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json
+//            (CCS: a symlink to ~/.ccs/shared/settings.json); absent = unreadable.
+//   managed  ${DHX_DENY_MANAGED_DIR:-/etc/claude-code}/managed-settings.json + managed-settings.d/*.json
+//   project  <anchor>/.claude/settings.json and <anchor>/.claude/settings.local.json, plus the
+//            anchor's canonical git root's .claude/settings.local.json (CC moves the local store
+//            there and still merges the anchor's legacy copy). Anchors: CLAUDE_PROJECT_DIR, and
+//            the payload cwd's worktree when it is a worktree of the same repo — EnterWorktree
+//            re-points CC's settings anchor to the lane while CLAUDE_PROJECT_DIR stays the
+//            launch dir, and no hook-visible field names the anchor CC is holding.
+// A non-user file that does not exist contributes nothing; a non-array permissions.deny makes
+// any file, the user file included, unreadable. Not reachable from a hook, so never read:
+// `--settings` / flag settings and server-delivered managed settings. Probe:
+// tests/probes/probe-shell-commands.js, tests/probes/probe-deny-rule-reeval.js.
 
 'use strict';
 
@@ -43,7 +57,7 @@ const { extractCommands } = require('./shell-commands.js');
 // Constructs whose presence makes the scoped fail-closed apply (see header).
 const SCOPE_MARKERS = ['body', 'find-exec', 'path-assign', 'opaque'];
 // Raw-text fallback for the same scope when extraction itself failed.
-const WRAP_HINT_RE = /\b(?:eval|bash|sh|zsh|dash|ksh|su|xargs|env|flock|script|watch|find)\b|\bPATH\+?=/;
+const WRAP_HINT_RE = /\b(?:eval|bash|sh|zsh|dash|ksh|su|xargs|env|flock|script|watch|find|trap|coproc)\b|\bPATH\+?=/;
 
 function hasUnescapedStar(s) {
   for (let i = 0; i < s.length; i++) {
@@ -126,10 +140,77 @@ function resolveSettingsPath(env) {
   return path.join(dir, 'settings.json');
 }
 
-// [{ raw, rule }] for every Bash deny rule. Throws when the file cannot be read or parsed.
-function loadBashDenyRules(file) {
-  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const deny = settings && settings.permissions && Array.isArray(settings.permissions.deny) ? settings.permissions.deny : [];
+// The worktree holding `dir`: { top, common, root } or null. `common` is the shared git dir
+// (worktrees of one repo share it); `root` is CC's canonical root — the main worktree for a
+// linked worktree (a gitdir carrying `commondir`), else `top` itself (a plain repo, a
+// submodule, --separate-git-dir). Never throws: an unreadable .git means no repo, as in CC.
+function gitTop(dir) {
+  try {
+    for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+      const g = path.join(d, '.git');
+      const st = fs.statSync(g, { throwIfNoEntry: false });
+      if (st && st.isDirectory()) return { top: d, common: realOrSame(g), root: d };
+      if (st && st.isFile()) {
+        if (st.size > 4096) return null;
+        const m = /^gitdir:[ \t]*(.+?)[ \t\r]*$/m.exec(fs.readFileSync(g, 'utf8'));
+        if (!m) return null;
+        const gd = path.resolve(d, m[1]);
+        let cd = null;
+        try { cd = fs.readFileSync(path.join(gd, 'commondir'), 'utf8').trim(); } catch { /* not a linked worktree */ }
+        if (!cd) return { top: d, common: realOrSame(gd), root: d };
+        const common = realOrSame(path.resolve(gd, cd));
+        return { top: d, common, root: path.basename(common) === '.git' ? path.dirname(common) : common };
+      }
+      if (d === path.dirname(d)) return null;
+    }
+  } catch { return null; }
+}
+
+// Every settings file to read, in order: [{ file, optional, error? }] (see header, SETTINGS
+// SOURCES). `error` marks a source that exists but could not be listed.
+function resolveSettingsSources(env, cwd) {
+  const out = [{ file: resolveSettingsPath(env), optional: false }];
+  const managed = env.DHX_DENY_MANAGED_DIR || '/etc/claude-code';
+  out.push({ file: path.join(managed, 'managed-settings.json'), optional: true });
+  const dropDir = path.join(managed, 'managed-settings.d');
+  let dropins = [];
+  try { dropins = fs.readdirSync(dropDir).filter((n) => n.endsWith('.json')).sort(); } catch (err) {
+    if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') out.push({ file: dropDir, optional: false, error: err });
+  }
+  for (const n of dropins) out.push({ file: path.join(dropDir, n), optional: true });
+  const anchors = [];
+  const home = path.resolve(env.HOME || os.homedir());
+  if (env.CLAUDE_PROJECT_DIR) {
+    const p = path.resolve(env.CLAUDE_PROJECT_DIR);
+    const pg = gitTop(p);
+    anchors.push({ dir: p, git: pg });
+    if (cwd && pg) {
+      const cg = gitTop(cwd);
+      if (cg && cg.common === pg.common && cg.top !== pg.top) anchors.push({ dir: cg.top, git: cg });
+    }
+  }
+  for (const a of anchors) {
+    out.push({ file: path.join(a.dir, '.claude', 'settings.json'), optional: true });
+    out.push({ file: path.join(a.dir, '.claude', 'settings.local.json'), optional: true });
+    if (a.git && a.git.root !== home) out.push({ file: path.join(a.git.root, '.claude', 'settings.local.json'), optional: true });
+  }
+  const seen = new Set();
+  return out.filter((s) => { const k = path.resolve(s.file); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+
+// [{ raw, rule }] for every Bash deny rule. Throws when the file cannot be read or parsed, or
+// holds a non-array permissions.deny; an `optional` file that does not exist yields [].
+function loadBashDenyRules(file, optional = false) {
+  if (optional) {
+    let st;
+    try { st = fs.statSync(file, { throwIfNoEntry: false }); } catch (err) { if (err.code === 'ENOTDIR') return []; throw err; }
+    if (!st) return [];
+  }
+  const text = fs.readFileSync(file, 'utf8');
+  const settings = JSON.parse(text);
+  const perms = settings && typeof settings === 'object' ? settings.permissions : undefined;
+  if (perms && perms.deny !== undefined && !Array.isArray(perms.deny)) throw new Error('permissions.deny is not an array');
+  const deny = perms && Array.isArray(perms.deny) ? perms.deny : [];
   const out = [];
   for (const raw of deny) {
     if (typeof raw !== 'string') continue;
@@ -197,11 +278,12 @@ function ruleReason(hit, cand, via, file) {
     'If the operator needs this run, they can run it themselves with `! <command>`.');
 }
 
-function opaqueReason(o, n, file) {
+function opaqueReason(o, n, files) {
   const route = o.via.length ? o.via.join(' > ') : 'wrapped';
+  const where = files.length === 1 ? files[0] : `${files.length} settings files`;
   return wrap(`Deny-rule guard: the ${route} body here is built at runtime ` +
     `(\`${clip(oneLine(o.text), 50)}\`), so it cannot be checked against the live deny list ` +
-    `(${n} Bash rule${n === 1 ? '' : 's'} in ${file}).\n` +
+    `(${n} Bash rule${n === 1 ? '' : 's'} in ${where}).\n` +
     'Write the inner command out literally, or ask the operator to run it with `! <command>`.');
 }
 
@@ -226,22 +308,32 @@ function internalReason(err) {
     'Fails closed; rewrite the command without the wrapper, or report the error.');
 }
 
-// null when the command may run; otherwise { code, reason }. Never throws.
-function evaluate(command, env = process.env) {
+// null when the command may run; otherwise { code, reason }. Never throws. `cwd` is the
+// PreToolUse payload's cwd (it can name a lane whose settings CC is reading; see header).
+function evaluate(command, env = process.env, cwd = undefined) {
   try {
-    const file = resolveSettingsPath(env);
     const ex = extractCommands(command);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));
-    let rules;
-    try { rules = loadBashDenyRules(file); } catch (err) {
-      return scoped ? { code: 'settings-unreadable', reason: unreadableReason(realOrSame(file), err) } : null;
+    const rules = [];
+    for (const src of resolveSettingsSources(env, cwd)) {
+      let got;
+      try {
+        if (src.error) throw src.error;
+        got = loadBashDenyRules(src.file, src.optional);
+      } catch (err) {
+        if (scoped) return { code: 'settings-unreadable', reason: unreadableReason(realOrSame(src.file), err) };
+        continue;
+      }
+      if (!got.length) continue;
+      const file = realOrSame(src.file);
+      for (const r of got) rules.push({ ...r, file });
     }
     if (!rules.length) return null;
     for (const c of ex.commands) {
       const cand = c.words.join(' ');
       for (const r of rules) {
         if (matchRule(r.rule, cand)) {
-          return { code: 'rule', rule: r.raw, reason: ruleReason(r, cand, c.via, realOrSame(file)) };
+          return { code: 'rule', rule: r.raw, reason: ruleReason(r, cand, c.via, r.file) };
         }
       }
     }
@@ -250,12 +342,13 @@ function evaluate(command, env = process.env) {
       const prefix = c.words.slice(0, c.unresolvedAt).join(' ');
       for (const r of rules) {
         if (couldMatch(r.rule, prefix)) {
-          return { code: 'arg-undeterminable', rule: r.raw, reason: unknownArgReason(r.raw, c, realOrSame(file)) };
+          return { code: 'arg-undeterminable', rule: r.raw, reason: unknownArgReason(r.raw, c, r.file) };
         }
       }
     }
     if (ex.opaque.length) {
-      return { code: 'body-undeterminable', reason: opaqueReason(ex.opaque[0], rules.length, realOrSame(file)) };
+      const files = [...new Set(rules.map((r) => r.file))];
+      return { code: 'body-undeterminable', reason: opaqueReason(ex.opaque[0], rules.length, files) };
     }
     return null;
   } catch (err) {
@@ -263,4 +356,4 @@ function evaluate(command, env = process.env) {
   }
 }
 
-module.exports = { parseRule, matchRule, wildcardRegex, literalHead, couldMatch, loadBashDenyRules, resolveSettingsPath, evaluate };
+module.exports = { parseRule, matchRule, wildcardRegex, literalHead, couldMatch, loadBashDenyRules, resolveSettingsPath, resolveSettingsSources, evaluate };
