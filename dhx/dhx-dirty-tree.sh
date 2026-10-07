@@ -9,9 +9,15 @@
 # runtime gate), the bare count is replaced by dhx-who's per-file attribution
 # payload (who holds each dirty file), invoked through a strict fail-open
 # wrapper:
-#   - hard timeout      DHX_DIRTY_TREE_WHO_TIMEOUT, default 8s — covers the
-#                       observed legitimate cold-cache range (3.5-6.3s);
-#                       worst-case block is 2x timeout only when the helper
+#   - hard timeout      DHX_DIRTY_TREE_WHO_TIMEOUT, default 8s. Measured
+#                       2026-10-07 (dirty-tree-who.tsv since 2026-09-24): ok
+#                       runs p50 ~6.8s, max 7.97s; 234 of 443 runs (53%) hit
+#                       the timeout; uncapped cross-repo 16.3s cold / 7.3s warm.
+#                       The cost is dhx-who's full transcript-store scan, not
+#                       this hook: the budget stays at 8s (docs/decisions.md
+#                       2026-10-07 dirty-tree section) and the fix lives in skills
+#                       .planning/backlog/2026-10-07-dhx-who-full-transcript-store-scan-dominates-sessionstart-budget.md
+#                       Worst-case block is 2x timeout only when the helper
 #                       hangs in BOTH the --version probe and the payload run
 #   - output-size cap   CEILING, 16384 bytes. Over-cap DISCARDS WHOLE rather
 #                       than truncates — a mid-payload cut would drop the
@@ -43,10 +49,11 @@
 #   SILENT (transient — bare count only, byte-identical):
 #     - helper absent / repo outside allowlist   expected absence, not breakage
 #     - `--version` exits nonzero                broken or mid-install helper
-#     - timeout                                  per-run race; the legitimate
-#                                                cold range sits just under the
-#                                                bound, so a notice here is the
-#                                                cry-wolf case
+#     - timeout                                  ok runs sit just under the
+#                                                bound and over half of runs
+#                                                exceed it (2026-10-07, fix in
+#                                                skills dhx-who), so a notice
+#                                                here is the cry-wolf case
 #     - zero-byte or malformed payload           indistinguishable from a partial
 #                                                write under the F3 skew below
 # Both guards that changed had the SAME defect: an `||` fusing a transient
