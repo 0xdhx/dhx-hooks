@@ -50,7 +50,16 @@ HEADER = f"""#!/usr/bin/env node
 // dhx-key-read-guard.js — PreToolUse (Read | Grep | Bash): block reads of SSH private keys
 // and AWS credentials into the conversation, and container-runtime commands that hand a
 // secret file to a container under a name no read guard sees.
-// Patterns: HP-003, HP-009, HP-061
+// Patterns: HP-003, HP-009, HP-037, HP-060, HP-061
+//
+// DENY RE-EVALUATION (dhx, 2026-10-07 — hooks docs/decisions.md row of that date). Every Bash
+// payload is first handed to dhx/lib/deny-rules.js, which re-matches each command the call
+// will EXECUTE (dhx/lib/shell-commands.js: bash -c / sh -c / eval / env -S / xargs / find -exec
+// bodies unwrapped, PATH= and wrappers stripped) against the LIVE `Bash(...)` deny list with
+// Claude Code's own rule shapes. CC's matcher never unwraps those bodies, so under
+// bypassPermissions they used to execute. It fails closed — on unreadable settings, an opaque
+// body, or its own error — only for commands that carry such a wrapper. Hosted here so it adds
+// no node process per Bash call. Probe: tests/probes/probe-deny-rule-reeval.js.
 //
 // WHY: CC 2.1.273 removed the `denyRulesUnjudged` circuit (hooks docs/decisions.md
 // 2026-09-15): a Bash path built at runtime — `grep … "$(ls -d ~/.s?h)/config"` — now passes
@@ -678,8 +687,17 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 """
 TOK_FOOTER = '\nmodule.exports = { findParenClose, findBraceClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize };\n'
 TOK_REQUIRE = (RULE + '// Bash command scan — pass 1: tokenizer (shared: dhx/lib/shell-tokenize.js)\n' + RULE +
-               '\nconst { tokenize } = require(\'./lib/shell-tokenize.js\');\n\n')
+               '\nconst { tokenize } = require(\'./lib/shell-tokenize.js\');\n' +
+               '// The deny re-evaluator (see header) runs on the same tokenizer.\n' +
+               'const denyRules = require(\'./lib/deny-rules.js\');\n\n')
 out = out[:t0] + TOK_REQUIRE + out[t1:]
+# M: the deny re-evaluation runs on every Bash payload, BEFORE the key-read prefilter's allow.
+out = once(out, "    if (command === '' || !BASH_PREFILTER_RE.test(command)) allow(undefined);\n",
+           "    if (command !== '') {\n"
+           "      const verdict = denyRules.evaluate(command, process.env);\n"
+           "      if (verdict) deny(verdict.reason);\n"
+           "    }\n"
+           "    if (command === '' || !BASH_PREFILTER_RE.test(command)) allow(undefined);\n", 'deny-reeval-call')
 TOK_DST = DST.parent / 'lib' / 'shell-tokenize.js'
 
 TOK_DST.parent.mkdir(parents=True, exist_ok=True)

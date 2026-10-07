@@ -2,7 +2,16 @@
 // dhx-key-read-guard.js — PreToolUse (Read | Grep | Bash): block reads of SSH private keys
 // and AWS credentials into the conversation, and container-runtime commands that hand a
 // secret file to a container under a name no read guard sees.
-// Patterns: HP-003, HP-009, HP-061
+// Patterns: HP-003, HP-009, HP-037, HP-060, HP-061
+//
+// DENY RE-EVALUATION (dhx, 2026-10-07 — hooks docs/decisions.md row of that date). Every Bash
+// payload is first handed to dhx/lib/deny-rules.js, which re-matches each command the call
+// will EXECUTE (dhx/lib/shell-commands.js: bash -c / sh -c / eval / env -S / xargs / find -exec
+// bodies unwrapped, PATH= and wrappers stripped) against the LIVE `Bash(...)` deny list with
+// Claude Code's own rule shapes. CC's matcher never unwraps those bodies, so under
+// bypassPermissions they used to execute. It fails closed — on unreadable settings, an opaque
+// body, or its own error — only for commands that carry such a wrapper. Hosted here so it adds
+// no node process per Bash call. Probe: tests/probes/probe-deny-rule-reeval.js.
 //
 // WHY: CC 2.1.273 removed the `denyRulesUnjudged` circuit (hooks docs/decisions.md
 // 2026-09-15): a Bash path built at runtime — `grep … "$(ls -d ~/.s?h)/config"` — now passes
@@ -361,6 +370,8 @@ function classifyGrepGlob(glob) {
 // ---------------------------------------------------------------------------
 
 const { tokenize } = require('./lib/shell-tokenize.js');
+// The deny re-evaluator (see header) runs on the same tokenizer.
+const denyRules = require('./lib/deny-rules.js');
 
 // ---------------------------------------------------------------------------
 // Bash command scan — pass 2: per-segment evaluation
@@ -984,6 +995,10 @@ process.stdin.on('end', () => {
 
     // Bash
     const command = typeof data.tool_input.command === 'string' ? data.tool_input.command : '';
+    if (command !== '') {
+      const verdict = denyRules.evaluate(command, process.env);
+      if (verdict) deny(verdict.reason);
+    }
     if (command === '' || !BASH_PREFILTER_RE.test(command)) allow(undefined);
     hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
     if (command.length > MAX_COMMAND_LENGTH) emitBlock('command-too-large', tool, '');
