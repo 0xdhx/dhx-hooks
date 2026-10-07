@@ -697,6 +697,9 @@ run_gate_o "$SB7/lane/hooks/../gsd-file-manifest.json" Write
 assert "[bb] manifest ABSENT: creating it through a dir alias + .. → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 run_gate_m "$MANIFEST_OK" "$MANIFEST_OK"
 assert "[bb] DHX_GSD_MANIFEST override: the overridden file is the oracle → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+cp "$MANIFEST_OK" "$SB7/.claude/gsd-file-manifest.json"
+run_gate_m "$SB7/lane/gsd-file-manifest.json" "$MANIFEST_OK" "$SB7"
+assert "[bb] …and the live default stays an oracle under that override (alias spelling) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

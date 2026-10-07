@@ -191,13 +191,16 @@ assert "[arms] every pinned arm was exercised (6)" bash -c '[ "$1" = "6" ]' _ "$
 # the inverse of the prefix arms': the writer CAN key it, and the gate must STILL block,
 # and its BLOCKED message must prescribe no `add`. A new exact-file arm reds the pin
 # below until it gets a case here.
-EXPECTED_FILE_ARMS='$GSD_MANIFEST'
+EXPECTED_FILE_ARMS='$GSD_MANIFEST
+$GSD_MANIFEST_DEFAULT'
 DISCOVERED_FILE_ARMS=$(awk '/^case "\$FILE" in$/{on=1; next} on && /^esac$/{exit} on' "$GATE" \
   | sed -nE 's/^[[:space:]]*"([^"*]+)"\).*/\1/p' | LC_ALL=C sort)
 assert "[file-arms] gate's exact-file arms == pinned expected set (discovered: $(printf '%s' "$DISCOVERED_FILE_ARMS" | tr '\n' ' '))" \
   bash -c '[ "$1" = "$2" ]' _ "$DISCOVERED_FILE_ARMS" "$EXPECTED_FILE_ARMS"
 assert "[file-arms] \$GSD_MANIFEST defaults to \$HOME/.claude/gsd-file-manifest.json" \
   grep -qF 'GSD_MANIFEST="${DHX_GSD_MANIFEST:-$HOME/.claude/gsd-file-manifest.json}"' "$GATE"
+assert "[file-arms] \$GSD_MANIFEST_DEFAULT is \$HOME/.claude/gsd-file-manifest.json" \
+  grep -qF 'GSD_MANIFEST_DEFAULT="$HOME/.claude/gsd-file-manifest.json"' "$GATE"
 gate_ec_default() {  # $1=session_id $2=file_path → exit code; DEFAULT manifest (no DHX_GSD_MANIFEST)
   local env; env=$(jq -n --arg sid "$1" --arg file "$2" \
     '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
@@ -228,10 +231,22 @@ while IFS= read -r farm; do
         bash -c '! grep -qF "dhx-draft-buffer.sh add" <<<"$1" && grep -qF "never hand-edit" <<<"$1"' _ "$msg"
       rm -f "$abs"
       ;;
+    '$GSD_MANIFEST_DEFAULT')
+      # The live default stays guarded while DHX_GSD_MANIFEST points the gate's trust elsewhere.
+      abs="$HOME_SB/.claude/gsd-file-manifest.json"; rel="gsd-file-manifest.json"
+      cp "$ARM_MANIFEST" "$abs"
+      sid="farm-$nf-$$"
+      assert "[file-arms:default] with DHX_GSD_MANIFEST set elsewhere, the default path still blocks" \
+        bash -c '[ "$1" = "2" ]' _ "$(gate_ec "$sid" "$abs")"
+      buffer_add "$sid" "$abs"
+      assert "[file-arms:default] …and a marker naming it does not open it" \
+        bash -c '[ "$1" = "0" ] && [ "$2" = "2" ]' _ "$BUF_EC" "$(gate_ec "$sid" "$abs")"
+      rm -f "$abs"
+      ;;
     *) assert "[file-arms] exact-file arm '$farm' has a parity case in this probe" false ;;
   esac
 done <<< "$DISCOVERED_FILE_ARMS"
-assert "[file-arms] every pinned exact-file arm was exercised (1)" bash -c '[ "$1" = "1" ]' _ "$nf"
+assert "[file-arms] every pinned exact-file arm was exercised (2)" bash -c '[ "$1" = "2" ]' _ "$nf"
 
 # A manifest arm is a ROUTE, not a guard: a path under hooks/ the manifest does not
 # list passes with no marker at all, so the escape valve is never needed there.

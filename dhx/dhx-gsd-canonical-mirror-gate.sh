@@ -34,7 +34,9 @@
 #   legitimate writer is the gsd installer (a node process, never a tool call),
 #   which regenerates it on every gsd update, so ANY Edit/Write that IS the
 #   manifest (same inode, `-ef`, whatever the spelling: a CCS lane's file
-#   symlink, `..`, a hardlink) BLOCKS (exit 2), whatever its content or state.
+#   symlink, `..`, a hardlink) BLOCKS (exit 2), whatever its content or state —
+#   the file the gate trusts AND the live ~/.claude default when the
+#   DHX_GSD_MANIFEST probe seam points that trust elsewhere.
 #   Nothing unlocks it — no draft-buffer marker (there is no hand-edit to
 #   authorise) and not DHX_SKIP_DRIFT_GATE=1 either (that switch disables every
 #   OTHER arm; a session launched with it set, e.g. a headless child, must still
@@ -278,15 +280,21 @@ fi
 # symlink to it, a `..` route, a hardlink under any name all match) is re-keyed to
 # $GSD_MANIFEST for the arm below. With the manifest absent, a write that would
 # CREATE it (same basename, parent `-ef` its parent) is re-keyed too. Runs after the
-# hooks/ + scripts/ identity step so the oracle has the last word. Cost: one `-e` and
-# one `-ef` (builtins, no fork) on every write.
-if [ "$FILE" != "$GSD_MANIFEST" ]; then
-  if [ -e "$GSD_MANIFEST" ]; then
-    [ "$FILE" -ef "$GSD_MANIFEST" ] && FILE="$GSD_MANIFEST"
-  elif [ "${FILE##*/}" = "${GSD_MANIFEST##*/}" ] && [ "${FILE%/*}" -ef "${GSD_MANIFEST%/*}" ]; then
-    FILE="$GSD_MANIFEST"
+# hooks/ + scripts/ identity step so the oracle has the last word. The live default
+# ~/.claude/gsd-file-manifest.json is guarded even while DHX_GSD_MANIFEST points the
+# gate's trust elsewhere (a probe seam): both are oracles. Cost: one `-e` and one `-ef`
+# per oracle (builtins, no fork) on every write.
+GSD_MANIFEST_DEFAULT="$HOME/.claude/gsd-file-manifest.json"
+_oracles=("$GSD_MANIFEST")
+[ "$GSD_MANIFEST" != "$GSD_MANIFEST_DEFAULT" ] && _oracles+=("$GSD_MANIFEST_DEFAULT")
+for _o in "${_oracles[@]}"; do
+  [ "$FILE" = "$_o" ] && break
+  if [ -e "$_o" ]; then
+    [ "$FILE" -ef "$_o" ] && { FILE="$_o"; break; }
+  elif [ "${FILE##*/}" = "${_o##*/}" ] && [ "${FILE%/*}" -ef "${_o%/*}" ]; then
+    FILE="$_o"; break
   fi
-fi
+done
 
 # D-07 happy path — case-statement path-prefix check; sub-millisecond, no fork,
 # no further jq for non-GSD paths (per D-27 reword).
@@ -324,15 +332,17 @@ fi
 # They live INSIDE this case block so probe-draft-buffer-gate-key-parity.sh's
 # arm discovery sees them.
 #
-# INVARIANT (the oracle, 2026-10-07): the "$GSD_MANIFEST" arm is an EXACT-FILE arm
-# (no trailing `*`) and the only arm no marker can open — it blocks below, before
-# the marker read. probe-draft-buffer-gate-key-parity.sh discovers exact-file arms
-# separately from the prefix arms and pins that a marker naming it does NOT pass.
+# INVARIANT (the oracle, 2026-10-07): the "$GSD_MANIFEST" and "$GSD_MANIFEST_DEFAULT"
+# arms are EXACT-FILE arms (no trailing `*`; the same string unless DHX_GSD_MANIFEST is
+# set) and the only arms nothing opens — they block below, before the marker read.
+# probe-draft-buffer-gate-key-parity.sh discovers exact-file arms separately from
+# the prefix arms and pins that a marker naming either does NOT pass.
 GSD_LIVE_ROOT="$HOME/.claude/gsd-core"
 MANIFEST_SURFACE=""
 ORACLE=0
 case "$FILE" in
   "$GSD_MANIFEST") ORACLE=1 ;;           # the manifest itself — blocked outright (below)
+  "$GSD_MANIFEST_DEFAULT") ORACLE=1 ;;   # the live default, even under a DHX_GSD_MANIFEST seam
   "$GSD_LIVE_ROOT/"*) ;;                 # in guarded subtree — continue to gate check
   "$HOME/.claude/agents/gsd-"*) ;;       # gsd-shipped agent (34 live) — overwritten on update
   "$HOME/.claude/skills/gsd-"*) ;;       # gsd-shipped skill dir — sweep-dir prune on update
