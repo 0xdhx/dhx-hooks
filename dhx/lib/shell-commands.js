@@ -51,7 +51,7 @@ const XARGS_VALUE_FLAGS = new Set(['-n', '-I', '-i', '-L', '-l', '-P', '-s', '-d
 const FIND_EXEC = new Set(['-exec', '-execdir', '-ok', '-okdir']);
 const GROUPING_SEPS = new Set(['(', ')', '{', '}']);
 // Reserved words that PRECEDE a command in the same segment (`if git …`, `do git …`, `! git …`).
-const LEADING_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!']);
+const LEADING_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', 'coproc']);
 // Reserved words that open a non-command clause; their own segment runs nothing.
 const CLAUSE_KEYWORDS = new Set(['for', 'select', 'case', 'function']);
 const ARRAY_OPEN_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=$/;
@@ -185,6 +185,10 @@ function stripPrefixes(words) {
         if (eq > 0 && bodyFlags.has(x.slice(0, eq))) {
           return { words: [], body: x.slice(eq + 1), bodyWord: { text: x.slice(eq + 1), subs: w[n].subs }, bodyVia: `${head} ${x.slice(0, eq)}`, pathAssign };
         }
+        // flock / script: a short-flag cluster holding c (`-qc`, `-nc`) also takes the command.
+        if ((head === 'flock' || head === 'script') && /^-[A-Za-z]*c[A-Za-z]*$/.test(x) && x !== '-c' && n + 1 < t.length) {
+          return { words: [], body: t[n + 1], bodyWord: w[n + 1], bodyVia: `${head} ${x}`, pathAssign };
+        }
         if (x.length > 2 && x[1] !== '-' && bodyFlags.has(x.slice(0, 2))) {
           return { words: [], body: x.slice(2), bodyWord: { text: x.slice(2), subs: w[n].subs }, bodyVia: `${head} ${x.slice(0, 2)}`, pathAssign };
         }
@@ -283,6 +287,8 @@ class Extractor {
     const m = VAR_REF_RE.exec(w[0].text);
     if (!m || (w[0].subs || []).length) return false;
     const name = m[1] || m[2];
+    // A same-string IFS assignment changes how the value splits; do not guess.
+    if (this.vars.has('IFS')) return false;
     const values = this.vars.get(name);
     if (!values || !values.length || values.some((v) => v.subs.length)) return false;
     const rest = w.slice(1).map((x) => x.text).join(' ');
@@ -424,6 +430,11 @@ class Extractor {
       return;
     }
     if (SHELLS.has(head)) { this.shell(head, ops, ctx, via, depth); return; }
+    // `trap '<command>' SIG…` runs its first operand as a command string later.
+    if (head === 'trap') {
+      if (ops.length >= 2 && !ops[0].text.startsWith('-')) this.body(ops[0].text, ops[0].subs, via.concat('trap'), depth);
+      return;
+    }
     if (head === 'xargs') { this.xargs(ops, via, depth); return; }
     if (head === 'find') this.findExec(ops, via, depth);
   }

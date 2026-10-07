@@ -132,6 +132,11 @@ cell('every assigned value is scanned', `X=ls; X='git push -f'; eval "$X"`, { wa
 cell('value from $( ) stays opaque', 'X=$(cat f); eval "$X"', { opaque: 1 });
 cell('unassigned name stays opaque', 'eval "$NEVER_SET"', { opaque: 1 });
 cell('positional stays opaque', `f(){ eval "$1"; }; f 'git push -f'`, { opaque: 1 });
+cell('script -qc cluster body', "script -qc 'fakecmdR1 --force x' /dev/null", { want: ['fakecmdR1 --force x'] });
+cell('flock -nc cluster body', "flock -nc 'fakecmdR1 --force x' /tmp/l", { want: ['fakecmdR1 --force x'] });
+cell('trap command string', "trap 'fakecmdR1 --force x' EXIT", { want: ['fakecmdR1 --force x'] });
+cell('coproc keyword stripped', 'coproc fakecmdR1 --force x', { want: ['fakecmdR1 --force x'] });
+cell('same-string IFS makes a resolved head opaque', `IFS=:; X='a:b'; eval "$X"`, { opaque: 1 });
 cell('top-level $X head is NOT a body', '$EDITOR file', { only: ['$EDITOR file'], opaque: 0 });
 
 if (dr) {
