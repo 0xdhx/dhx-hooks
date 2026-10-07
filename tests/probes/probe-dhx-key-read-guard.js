@@ -2,7 +2,8 @@
 // SAFE_FOR_LIVE: yes  (spawns dhx/dhx-key-read-guard.js on synthetic PreToolUse payloads with
 //   DHX_KEY_GUARD_CONFIG pointed at a mkdtemp fixture; the hook reads only the fixture ssh
 //   config — never a real key, never the live ~/.ssh or /mnt/c configs. Container cells add a
-//   mkdtemp `repo/.git` fixture as the payload cwd; the hook only existsSync-stats mount sources)
+//   mkdtemp `repo/.git` fixture as the payload cwd; the hook only existsSync-stats mount sources.
+//   The deny re-evaluator gets no managed or project settings and its compile cache stays in mkdtemp)
 //
 // probe-dhx-key-read-guard.js
 //
@@ -34,10 +35,16 @@ fs.writeFileSync(guardCfg, JSON.stringify({ ssh_configs: [sshCfg], extra_key_bas
 
 let pass = 0;
 let fail = 0;
+// Hermetic deny re-evaluator inputs (2026-10-07): no managed or project settings from this
+// machine, and the host's compile cache in the fixture dir, never ~/.cache.
+const hermeticEnv = { ...process.env, DHX_KEY_GUARD_CONFIG: guardCfg,
+  DHX_DENY_MANAGED_DIR: path.join(tmp, 'no-managed'), DHX_NODE_COMPILE_CACHE: path.join(tmp, 'compile-cache') };
+delete hermeticEnv.CLAUDE_PROJECT_DIR;
+
 function run(payload) {
   const r = spawnSync(process.execPath, [HOOK], {
     input: typeof payload === 'string' ? payload : JSON.stringify(payload),
-    env: { ...process.env, DHX_KEY_GUARD_CONFIG: guardCfg },
+    env: hermeticEnv,
     encoding: 'utf8',
     timeout: 10000,
   });

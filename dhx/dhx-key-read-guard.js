@@ -369,6 +369,17 @@ function classifyGrepGlob(glob) {
 // Bash command scan — pass 1: tokenizer (shared: dhx/lib/shell-tokenize.js)
 // ---------------------------------------------------------------------------
 
+// Node compile cache for the ./lib modules below (the deny re-evaluator is most of the
+// per-call compile work): best effort, never fatal. hooks docs/decisions.md 2026-10-07.
+// Never under procfs: node 24's recursive mkdir loops forever there (measured — every Bash
+// call would hang), so the nearest existing ancestor is realpath'd and /proc refused.
+try {
+  const ccDir = path.resolve(process.env.DHX_NODE_COMPILE_CACHE ||
+    path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'dhx', 'node-compile-cache'));
+  let anc = ccDir;
+  while (!fs.existsSync(anc) && path.dirname(anc) !== anc) anc = path.dirname(anc);
+  if (!/^\/proc(?:\/|$)/.test(fs.realpathSync(anc))) require('module').enableCompileCache(ccDir);
+} catch { /* an older node, or an unwritable cache: compile as before */ }
 const { tokenize } = require('./lib/shell-tokenize.js');
 // The deny re-evaluator (see header) runs on the same tokenizer.
 const denyRules = require('./lib/deny-rules.js');

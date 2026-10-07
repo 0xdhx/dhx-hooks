@@ -4,7 +4,8 @@
 //   mkdtemp empty key config; the hook reads only those fixtures and never runs the command. The
 //   inventory section READS the live settings.json once (never writes it) to copy its Bash rules
 //   into a mkdtemp fixture; every cell pins DHX_DENY_MANAGED_DIR to a fixture dir and drops
-//   CLAUDE_PROJECT_DIR unless it names a fixture; the settings-source section builds throwaway
+//   CLAUDE_PROJECT_DIR unless it names a fixture, and DHX_NODE_COMPILE_CACHE to the mkdtemp dir
+//   (the host's compile cache never lands in ~/.cache); the settings-source section builds throwaway
 //   git repos / a linked worktree / a bare clone inside the same mkdtemp dir)
 //
 // probe-deny-rule-reeval.js
@@ -58,7 +59,7 @@ let pass = 0;
 let fail = 0;
 function run(command, mode, settingsFile, opts = {}) {
   const env = { ...process.env, DHX_KEY_GUARD_CONFIG: keyCfg, DHX_DENY_SETTINGS: settingsFile,
-    DHX_DENY_MANAGED_DIR: emptyManaged, ...(opts.env || {}) };
+    DHX_DENY_MANAGED_DIR: emptyManaged, DHX_NODE_COMPILE_CACHE: path.join(tmp, 'compile-cache'), ...(opts.env || {}) };
   if (!(opts.env && 'CLAUDE_PROJECT_DIR' in opts.env)) delete env.CLAUDE_PROJECT_DIR;
   return spawnSync(process.execPath, [HOOK], {
     input: JSON.stringify({ tool_name: 'Bash', permission_mode: mode, cwd: opts.cwd || tmp, tool_input: { command } }),
@@ -282,6 +283,24 @@ console.log('--- settings sources: managed, project, local, lane (2026-10-07 rul
   expect('unlistable managed-settings.d: plain runs', 'echo hi', 'allow', null, settings, { env: { DHX_DENY_MANAGED_DIR: lman } });
   fs.chmodSync(path.join(lman, 'managed-settings.d'), 0o755);
   fs.chmodSync(path.join(badgit, '.git'), 0o644);
+}
+
+console.log('--- node compile cache (2026-10-07): best effort, never fatal ---');
+// A cache path under procfs HANGS node 24's recursive mkdir (every Bash call would time out);
+// the host must refuse it, including through a symlink. Each cell is bounded by run()'s timeout.
+expect('compile cache under /proc: no hang, the guard still denies', "bash -c 'fakecmdR1 --force x'", 'block', /fakecmdR1/, settings,
+  { env: { DHX_NODE_COMPILE_CACHE: '/proc/dhx-probe-unwritable/cache' } });
+const procLink = path.join(tmp, 'proc-link');
+fs.symlinkSync('/proc/self', procLink);
+expect('compile cache through a symlink into /proc: no hang', 'echo hi', 'allow', null, settings,
+  { env: { DHX_NODE_COMPILE_CACHE: path.join(procLink, 'x', 'cache') } });
+expect('unwritable compile-cache dir (EACCES): the guard still allows', 'echo hi', 'allow', null, settings,
+  { env: { DHX_NODE_COMPILE_CACHE: '/sys/dhx-probe-unwritable/cache' } });
+{
+  const cdir = path.join(tmp, 'compile-cache');
+  const n = fs.existsSync(cdir) ? fs.readdirSync(cdir).length : 0;
+  if (n > 0) { pass++; console.log(`OK   compile cache populated under DHX_NODE_COMPILE_CACHE (${n} entr${n === 1 ? 'y' : 'ies'})`); }
+  else { fail++; console.log(`FAIL compile cache: nothing written under ${cdir}`); }
 }
 
 console.log('--- key-read guard still runs after the re-evaluator ---');

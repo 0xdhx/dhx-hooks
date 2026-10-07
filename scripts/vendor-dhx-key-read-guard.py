@@ -687,7 +687,18 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 """
 TOK_FOOTER = '\nmodule.exports = { findParenClose, findBraceClose, readHeredocTag, consumeHeredocBodies, collectSubstitutions, tokenize };\n'
 TOK_REQUIRE = (RULE + '// Bash command scan — pass 1: tokenizer (shared: dhx/lib/shell-tokenize.js)\n' + RULE +
-               '\nconst { tokenize } = require(\'./lib/shell-tokenize.js\');\n' +
+               '\n// Node compile cache for the ./lib modules below (the deny re-evaluator is most of the\n' +
+               '// per-call compile work): best effort, never fatal. hooks docs/decisions.md 2026-10-07.\n' +
+               '// Never under procfs: node 24\'s recursive mkdir loops forever there (measured — every Bash\n' +
+               '// call would hang), so the nearest existing ancestor is realpath\'d and /proc refused.\n' +
+               'try {\n' +
+               '  const ccDir = path.resolve(process.env.DHX_NODE_COMPILE_CACHE ||\n' +
+               '    path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), \'.cache\'), \'dhx\', \'node-compile-cache\'));\n' +
+               '  let anc = ccDir;\n' +
+               '  while (!fs.existsSync(anc) && path.dirname(anc) !== anc) anc = path.dirname(anc);\n' +
+               '  if (!/^\\/proc(?:\\/|$)/.test(fs.realpathSync(anc))) require(\'module\').enableCompileCache(ccDir);\n' +
+               '} catch { /* an older node, or an unwritable cache: compile as before */ }\n' +
+               'const { tokenize } = require(\'./lib/shell-tokenize.js\');\n' +
                '// The deny re-evaluator (see header) runs on the same tokenizer.\n' +
                'const denyRules = require(\'./lib/deny-rules.js\');\n\n')
 out = out[:t0] + TOK_REQUIRE + out[t1:]
