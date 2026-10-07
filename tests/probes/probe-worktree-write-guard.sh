@@ -417,6 +417,17 @@ run_env "CLAUDE_CONFIG_DIR=$CFG CLAUDE_JOB_DIR=$CFG/jobs/10101010 DHX_WRITE_GUAR
   "$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$NEST_S" "$CFG/projects/-wt-slug/$NEST_S.jsonl")" deny
 chmod 755 "$FIX/rolog"
 
+# [60] (2026-10-07) a PLAIN out-of-worktree target named `x<LF>` is not labelled a symlink. The
+# reason-builder compared REAL (read `-z`, byte-exact) with a `$(realpath -m -s …)` capture that
+# stripped the trailing newline, so the two differed and the deny said "goes through a symlink"
+# with the symlink advice. Verdict unaffected (message only). Red on cf1e976f; [52] is the control.
+R60=$(printf '%s' "$(_lx "$LW" "$LR/x"$'\n')" | "$HOOK" 2>/dev/null | jq -r '.hookSpecificOutput.permissionDecisionReason // ""' 2>/dev/null)
+if [[ -n "$R60" && "$R60" != *"goes through a symlink"* && "$R60" == *"use a worktree-rooted absolute path"* ]]; then
+  echo "OK   [60] plain <x><LF> target: deny text has no symlink label and keeps the worktree-path advice"; PASS=$((PASS+1))
+else
+  echo "FAIL [60] plain <x><LF> target mislabelled or not denied (R60=$R60)"; FAIL=$((FAIL+1))
+fi
+
 echo ""
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

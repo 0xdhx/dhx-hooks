@@ -269,14 +269,18 @@ JOB_SHOW="none"
 [[ "$LINEAGE_TRIED" == 1 ]] && JOB_SHOW="$JOB_SHOW; fork lineage: ${LINEAGE_DIR:-none}"
 # The reason names what the path RESOLVED to when that differs from what was asked, and drops the
 # "use a worktree-rooted path" advice when a symlink is the reason: every spelling through the link
-# gets the same deny ([52]). The extra `realpath -s` runs on the deny path only.
+# gets the same deny ([52]). The extra `realpath -s` runs on the deny path only, and reads
+# `-z` like the resolution above: a `$( )` capture stripped a trailing newline, so a plain
+# target named `x<LF>` compared unequal to its own REAL and was labelled a symlink ([60]).
+_LEX=""
+IFS= read -r -d '' _LEX < <(realpath -m -s -z -- "$FILE" 2>/dev/null) || _LEX=""
 RESOLVED=""
 ADVICE="use a worktree-rooted absolute path or a cwd-relative path."
 if [[ "$DOTDOT" == 1 ]]; then
   RESOLVED=" (contains a '..' component; CC normalizes those away before hooks run, so one arriving here is refused, not resolved)"
 elif [[ -z "$REAL" ]]; then
   RESOLVED=" (could not be resolved)"
-elif [[ "$REAL" != "$(realpath -m -s -- "$FILE" 2>/dev/null)" ]]; then
+elif [[ "$REAL" != "$_LEX" ]]; then
   RESOLVED=" (goes through a symlink and resolves to $REAL)"
   ADVICE="the symlink leads out of the worktree, so no spelling through it is allowed; edit the real target from a session rooted in its own repo."
 fi
