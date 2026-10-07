@@ -142,6 +142,7 @@ dhx-gsd-canonical-mirror-gate.sh|RECOMMEND|cp $FILE $CANONICAL
 dhx-gsd-canonical-mirror-gate.sh|DATA|a dhx-* parallel file in ~/repos/hooks/dhx/
 dhx-gsd-canonical-mirror-gate.sh|DATA|settings rewired to it, plus a fork-registry entry
 dhx-gsd-canonical-mirror-gate.sh|POINTER|see ~/.claude/dhx-shared/references/forks.md (worked example
+dhx-gsd-canonical-mirror-gate.sh|DATA|verified by dhx-sym.sh verify-read-guard-fork)
 dhx-gsd-canonical-mirror-gate.sh|DATA|a bare cp into gsd-local-patches/ is NOT reapplied
 dhx-gsd-canonical-mirror-gate.sh|DATA|mirror + rebase_proof + fork-registry entry
 dhx-gsd-canonical-mirror-gate.sh|POINTER|see ~/.claude/dhx-shared/references/forks.md + fork-registry.md

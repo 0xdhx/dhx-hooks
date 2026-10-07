@@ -29,9 +29,10 @@
 #   gsd-update's mirror replay skips).
 #
 # Silent (exit 0) outside both families and whenever a valid marker names
-# the file. A path spelled through a CCS lane alias
+# the file. Before any arm is tried, `//`, `/./` and `/../` are resolved
+# lexically (2026-10-07), and a path spelled through a CCS lane alias
 # (~/.ccs/instances/<lane>/<dir> → ~/.claude/<dir>) is rewritten to its
-# ~/.claude/ form first, so the alias cannot dodge any arm.
+# ~/.claude/ form, so neither spelling can dodge an arm.
 #
 # Hot path (per D-07/D-27): a single jq parse extracts `tool_input.file_path`
 # from the stdin envelope, then a `case` path-prefix check exits 0 immediately
@@ -109,6 +110,24 @@ case "$SESSION_ID" in
   ''|*[/\\]*|*..*) SESSION_ID="" ;;   # normalize: no valid marker possible
 esac
 
+# Lexical path normalization (2026-10-07). Every arm below — and the manifest key
+# REL_PATH — is a LITERAL string match, so a spelling that reaches the same file
+# through `//`, `/./` or `/../` matched nothing and exited 0: the close review of
+# the manifest arms reproduced `~/.claude/hooks//lib/git-cmd.js` (same inode as the
+# listed file) passing silently, and `~/.claude//gsd-core/...` slips the older arms
+# the same way. `realpath -ms` resolves those segments LEXICALLY (-s: never follows
+# a symlink, so ~/.claude/hooks/dhx-* links keep their ~/.claude spelling; -m: the
+# file need not exist yet, as for a Write). INVARIANT: the fork runs only for a path
+# carrying one of these segments — the `case` glob is the whole cost for every other
+# write. A failed resolution leaves FILE unchanged (no worse than before this block).
+# Residual (not handled): a symlinked parent other than a CCS lane dir (below).
+# An `if [[ ]]`, never a `case "$FILE"` block: the arm block below must stay the FIRST
+# `case "$FILE" in` (probe-draft-buffer-gate-key-parity.sh discovers arms from it).
+if [[ "$FILE" == *//* || "$FILE" == */./* || "$FILE" == */../* || "$FILE" == */. || "$FILE" == */.. ]]; then
+  _norm=$(realpath -ms -- "$FILE" 2>/dev/null)
+  [ -n "$_norm" ] && FILE="$_norm"
+fi
+
 # CCS lane-alias rewrite (2026-10-06). Every lane dir carries symlinks
 # ~/.ccs/instances/<lane>/{hooks,gsd-core,agents,…} → ~/.claude/<same>, and
 # "$CLAUDE_CONFIG_DIR/gsd-core/…" spells exactly that alias — so before this a
@@ -119,7 +138,8 @@ esac
 # and d keep a REAL scripts/ dir of their own, which must stay unguarded; only a
 # lane top-level dir whose realpath equals that of ~/.claude/<same> is rewritten.
 # Cost: two readlink forks, paid only on writes under ~/.ccs/instances/.
-# Residual (not handled here): `..`/`.` segments and other symlinked parents.
+# Residual (not handled here): symlinked parents other than a lane dir. (`..`/`.`/`//`
+# segments are resolved by the normalization block above.)
 # (An `if [[ ]]`, not a `case "$FILE"` block, on purpose: the arm block below must
 # stay the FIRST `case "$FILE" in` — probe-draft-buffer-gate-key-parity.sh
 # discovers the guarded arms from exactly that block.)
@@ -351,8 +371,9 @@ DRAFT_BUFFER="$(dirname "$(dirname "$SELF_RESOLVED")")/scripts/dhx-draft-buffer.
     hooks)
       echo "Or, to keep the change, register a fork (NOT a cp into gsd-local-patches/):"
       echo "  a dhx-* parallel file in ~/repos/hooks/dhx/, symlinked into ~/.claude/hooks/,"
-      echo "  settings rewired to it, plus a fork-registry entry"
-      echo "  see ~/.claude/dhx-shared/references/forks.md (worked example: forks-read-guard.md)"
+      echo "  settings rewired to it, plus a fork-registry entry and a dhx-sym.sh verify verb"
+      echo "  see ~/.claude/dhx-shared/references/forks.md (worked example: forks-read-guard.md,"
+      echo "  verified by dhx-sym.sh verify-read-guard-fork)"
       ;;
     scripts)
       echo "Or, to keep the change, register a build-artifact-patch fork:"

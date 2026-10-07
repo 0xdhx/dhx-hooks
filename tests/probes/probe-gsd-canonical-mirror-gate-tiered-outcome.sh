@@ -317,6 +317,8 @@ run_gate_m "$HOME/.claude/hooks/gsd-statusline.js" "$MANIFEST_OK"
 assert "[n] hooks/ manifest-listed → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 assert "[n] hooks/ → 'gsd-shipped file' message" bash -c 'grep -qF "gsd-shipped file" <<<"$1"' _ "$OUT"
 assert "[n] hooks/ → names the fork route (forks.md)" bash -c 'grep -qF "register a fork" <<<"$1" && grep -qF "forks.md" <<<"$1"' _ "$OUT"
+assert "[n] hooks/ → names the fork-registry entry AND a verify verb (brief AC-3)" \
+  bash -c 'grep -qF "fork-registry entry" <<<"$1" && grep -qF "verify verb" <<<"$1" && grep -qF "verify-read-guard-fork" <<<"$1"' _ "$OUT"
 assert "[n] hooks/ → prints NO cp mirror line" bash -c '! grep -qE "^  cp " <<<"$1"' _ "$OUT"
 assert "[n] hooks/ → prescribes the absolute-path draft-buffer add" \
   bash -c 'grep -qF "dhx-draft-buffer.sh add $2 --reason" <<<"$1"' _ "$OUT" "$HOME/.claude/hooks/gsd-statusline.js"
@@ -373,6 +375,27 @@ assert "[t] valid marker on hooks/ key → exit 0 silent" bash -c '[ "$1" = "0" 
 run_gate_m "$HOME/.claude/hooks/gsd-statusline.js" "$MANIFEST_CORRUPT"
 assert "[t] valid marker beats a corrupt manifest (marker precedes the tier)" bash -c '[ "$1" = "0" ]' _ "$EC"
 rm -f "$MARKER"
+
+# ════ 2026-10-07 lexical path normalization (//, /./, /../) ════
+# // INVARIANT: every arm and the manifest key are literal matches, so a spelling that
+# // reaches a guarded file through `//`, `/./` or `/../` must be normalized before them.
+# // Found by the close review of the manifest arms (round 1): `hooks//lib/git-cmd.js`
+# // passed silently. Each case below exits 0 on the 2026-10-06 gate.
+rm -f "$MARKER"
+run_gate_m "$HOME/.claude/hooks//lib/git-cmd.js" "$MANIFEST_OK"
+assert "[v] hooks//lib/git-cmd.js (doubled slash, listed file) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[v] the BLOCKED message names the normalized path" \
+  bash -c 'grep -qF "edit of hooks/lib/git-cmd.js —" <<<"$1" && grep -qF "add $2 --reason" <<<"$1"' _ "$OUT" "$HOME/.claude/hooks/lib/git-cmd.js"
+run_gate_m "$HOME/.claude/scripts/./lib/cli-exit.cjs" "$MANIFEST_OK"
+assert "[v] scripts/./lib/cli-exit.cjs (dot segment, listed file) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$HOME/.claude/hooks/lib/../gsd-statusline.js" "$MANIFEST_OK"
+assert "[v] hooks/lib/../gsd-statusline.js (dot-dot segment, listed file) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$HOME/.claude//gsd-core/workflows/execute-phase.md" "$MANIFEST_OK"
+assert "[v] ~/.claude//gsd-core/... (doubled slash before the arm) → exit 2 (old arms too)" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$HOME/.claude/hooks/../hooks/dhx-routing.sh" "$MANIFEST_OK"
+assert "[v] a dot-dot spelling of an UNLISTED cohabitant still passes silently (precision)" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+run_gate_m "/tmp/../tmp/random-non-gsd-file.txt" "$MANIFEST_OK"
+assert "[v] a dot-dot spelling outside ~/.claude → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
 
 # ════ 2026-10-06 CCS lane-alias rewrite (sandbox HOME) ════
 # // INVARIANT: ~/.ccs/instances/<lane>/<dir> that RESOLVES to ~/.claude/<dir> is
