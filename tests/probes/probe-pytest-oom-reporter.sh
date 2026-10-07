@@ -16,6 +16,8 @@
 #   [6] NEGATIVE — the helper merely mentioned (not the prefix), and run_in_background → silent.
 #   [7] label shape: the call token survives a 60-char repo name inside the 40-char bound,
 #       and the `dhx-cap-pytest-<repo>-` stem is kept.
+#   [8] NEGATIVE — two ids sharing a token tail in different repos: only the OOM'd call speaks
+#       (the reporter matches the whole label, not the token alone).
 # The "without the reporter" control is the e2e probe's [C2]: the same compound, rc 0, a
 # `Killed` line, and nothing else.
 #
@@ -172,6 +174,21 @@ L7=$(grep -o 'Label=[A-Za-z0-9_-]*' <<< "$R7"); L7="${L7#Label=}"
 if [[ "$L7" == pytest-rrr*-tOPQRSTUVWX ]] && [ "${#L7}" -le 40 ]; then
   ok "[7] 60-char repo: label '$L7' (${#L7} chars) keeps the pytest-<repo>- stem and the full token"
 else bad "[7] label '$L7' (${#L7} chars) from rewrite '$R7'"; fi
+
+# ---- [8] same token tail, different repo → silent (close review 2026-10-06, round 1) -----
+# Two ids whose last 10 alphanumerics agree share a token. The reporter must match the
+# whole label from its own call's rewrite, not the token alone, or repo B's call reads
+# repo A's kill. Liveness: repo A's own call DOES get the note.
+TAIL8="${RUNID:0:9}H"
+IDA="toolu_01AAAAAAAAAAAA${TAIL8}"; IDB="toolu_01BBBBBBBBBBBB${TAIL8}"
+RA=$(rewrite "$CAP" "$IDA" "pytest; echo trailing" "/x/collideA${RUNID:0:6}")
+RB=$(rewrite "$CAP" "$IDB" "pytest; echo trailing" "/x/collideB${RUNID:0:6}")
+env "PATH=$BIN_OOM:$PATH" bash -c "$RA" >/dev/null 2>&1
+env "PATH=$BIN_OK:$PATH" bash -c "$RB" >/dev/null 2>&1
+OUTA=$(report PostToolUse "$IDA" "$RA"); OUTB=$(report PostToolUse "$IDB" "$RB")
+if [ -n "$(ctx "$OUTA")" ] && [ -z "$OUTB" ]; then
+  ok "[8] ids sharing a token tail in two repos: the OOM'd call gets its note, the other stays silent"
+else bad "[8] A='${OUTA:0:60}' B='$OUTB'"; fi
 
 echo
 echo "$PASS passed, $FAIL failed"

@@ -21,9 +21,11 @@
 #     `Failed with result 'oom-kill'`. The kill's journal record is the per-kill
 #     line `<unit>: A process of this unit has been killed by the OOM killer.`,
 #     MESSAGE_ID fe6faa94e7774663a0da52717891d8ef (HP-081).
-#   - CORRELATION: the interceptor labels the scope `…-t<token>-<pid>-<rand>.scope`,
-#     token = dhx_cgroup_call_token(tool_use_id) (dhx-cgroup-cap.sh). This hook
-#     derives the same token from the same id, so it reads THIS call's scope only.
+#   - CORRELATION: the interceptor labels the scope `dhx-cap-<label>-<pid>-<rand>.scope`
+#     with label `pytest-<repo>-t<token>`, token = dhx_cgroup_call_token(tool_use_id)
+#     (dhx-cgroup-cap.sh). This hook reads the label from the call's own rewritten
+#     command, requires it to end in the token it derives from the same id, and
+#     matches the unit on the WHOLE label — so it reads THIS call's scope only.
 #   - The query is by MESSAGE_ID (~10 ms), never `journalctl -u '<glob>'`, which
 #     enumerates every unit and measured 5.4 s here (HP-081).
 #
@@ -63,10 +65,10 @@ command -v journalctl >/dev/null 2>&1 || exit 0
 # by the interceptor, the id is [A-Za-z0-9_]).
 fields=$(printf '%s' "$input" | jq -r '
   (.tool_input.command // "") as $c
-  | ($c | capture("^/[A-Za-z0-9/._-]+/dhx-cgroup-selfscope\\.sh MemoryMax=(?<m>[0-9]+[KMGT]?) ") | .m) as $m
+  | ($c | capture("^/[A-Za-z0-9/._-]+/dhx-cgroup-selfscope\\.sh MemoryMax=(?<m>[0-9]+[KMGT]?) (RuntimeMaxSec=[0-9]+s )?Label=(?<l>[A-Za-z0-9_-]+); ")) as $p
   | [.hook_event_name // "", .tool_use_id // "", ((.duration_ms // -1) | floor | tostring),
-     (if .tool_input.run_in_background == true then "bg" else "fg" end), $m] | .[]' 2>/dev/null) || exit 0
-{ IFS= read -r ev; IFS= read -r tuid; IFS= read -r dur_ms; IFS= read -r bg; IFS= read -r mem; } <<< "$fields"
+     (if .tool_input.run_in_background == true then "bg" else "fg" end), $p.m, $p.l] | .[]' 2>/dev/null) || exit 0
+{ IFS= read -r ev; IFS= read -r tuid; IFS= read -r dur_ms; IFS= read -r bg; IFS= read -r mem; IFS= read -r label; } <<< "$fields"
 [ -n "${mem:-}" ] || exit 0          # the helper is not this command's prefix
 [ "${bg:-}" = "fg" ] || exit 0
 case "${ev:-}" in PostToolUse|PostToolUseFailure) ;; *) exit 0 ;; esac
@@ -77,6 +79,11 @@ hook_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 0
 declare -F dhx_cgroup_call_token >/dev/null 2>&1 || exit 0
 tok=$(dhx_cgroup_call_token "$tuid")
 [ -n "$tok" ] || exit 0
+# The label must be the one THIS call's interceptor wrote: ending in this id's token.
+# The unit is then matched on the whole label, never the token alone — a token-only
+# match let a same-tail id in another repo read this call's kill (close review
+# 2026-10-06, round 1; probe cell [8]).
+case "${label:-}" in *-t"$tok") ;; *) exit 0 ;; esac
 
 # Window: the call's own duration plus slack; 700 s when the payload has none (the
 # Bash tool's ceiling is 600 s).
@@ -86,7 +93,7 @@ since=$(( $(date +%s) - dur_ms / 1000 - 5 ))
 ID_OOM=fe6faa94e7774663a0da52717891d8ef
 ID_DEACT=7ad2d189f7e94e70a38c781354912448
 ID_FAIL=d9b373ed55a64feb8242e02dbe79a49c
-re="^dhx-cap-.*-t${tok}-[0-9]+-[0-9]+\\.scope\$"
+re="^dhx-cap-${label}-[0-9]+-[0-9]+\\.scope\$"
 
 kills=0 unit="" ended=0
 for _try in 1 2 3 4 5 6 7 8 9 10; do
