@@ -46,7 +46,8 @@
 // resolve against the directory the dd runs in: the payload cwd moved by every `cd` / `pushd` /
 // `popd` of its shell scope (a `cd` inside `( )`, `$( )` or `bash -c` moves only that shell, as in
 // the git guard); a `cd` whose target is known only at runtime makes that directory unknown, and a
-// relative target there is refused. The dd command's own output redirections (`dd … > /dev/sdX`,
+// relative target there is refused. Any `cd` can FAIL and leave the shell where it was
+// (`cd /dev; cd /nope || dd of=sda`), so the directory before it stays a candidate. The dd command's own output redirections (`dd … > /dev/sdX`,
 // `2>`, `>>`, `&>`, read-write `<>`) are judged by the same policy. A runtime-built head (`$DD …`) is
 // treated as dd when it carries an `of=`; without one, only an output redirection to an actual
 // device refuses it (`$CMD > "$LOG"` runs). Residual: a write by ANOTHER command
@@ -371,7 +372,8 @@ const expandHome = (t, home) => (t === '~' ? home : t.startsWith('~/') ? home + 
 
 // The directories each extracted command may run in, in order (null = known only at runtime).
 // A `cd` / `pushd` / `popd` moves its own shell scope and the scopes inside it, never the enclosing
-// shell; alternative forms of one `cd` leave several candidates (the git guard's model).
+// shell; alternative forms of one `cd` leave several candidates (the git guard's model), and the
+// directory before a `cd` stays one, since the `cd` may fail (2026-10-07 close review, round 2).
 function commandCwds(commands, cwd, home) {
   const at = new Map();
   const prev = new Map();
@@ -398,9 +400,9 @@ function commandCwds(commands, cwd, home) {
     }
     const exp = expandHome(t, home);
     const unknown = /[$`]/.test(exp) || exp === '' || /^~/.test(exp) || (c.unresolvedAt !== undefined && i >= c.unresolvedAt);
-    if (!c.alt) { base.set(sc, lookup(sc)); prev.set(sc, base.get(sc)); at.set(sc, []); }
+    if (!c.alt) { base.set(sc, lookup(sc)); prev.set(sc, base.get(sc)); at.set(sc, [...base.get(sc)]); }
     const next = (base.get(sc) || lookup(sc)).map((d) => (unknown || (d === null && !path.isAbsolute(exp)) ? null : path.resolve(d, exp)));
-    at.set(sc, [...(at.get(sc) || []), ...next]);
+    at.set(sc, [...new Set([...(at.get(sc) || []), ...next])]);
     return lookup(sc);
   });
 }

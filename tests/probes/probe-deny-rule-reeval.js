@@ -366,7 +366,9 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   // 2026-10-07 close review round 1: the directory a relative target resolves in follows `cd`.
   const devdir = path.join(tmp, 'devdir');
   fs.mkdirSync(devdir);
-  fs.symlinkSync('/dev/sda', path.join(devdir, 'disk'));
+  // /dev/zero: a character device every host and sandbox has, under a name the safe list does not
+  // hold — so these cells exercise the stat arm anywhere (a dangling link would only allow).
+  fs.symlinkSync('/dev/zero', path.join(devdir, 'disk'));
   dd('cd into the target dir, relative of=', `cd ${devdir} && dd if=x of=disk`, 'block');
   dd('cd into the target dir, relative > redirect', `cd ${devdir}; dd if=x > disk`, 'block');
   dd('cd inside a subshell that runs the dd', `(cd ${devdir}; dd of=disk)`, 'block');
@@ -377,6 +379,8 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   dd('cd -P <dir>', `cd -P ${devdir} && dd of=disk`, 'block');
   dd('a runtime cd makes a relative target unknown', 'cd $X && dd if=x of=out.bin', 'block');
   dd('…an absolute target under a runtime cd still runs', 'cd $X && dd if=x of=/tmp/out.bin', 'allow');
+  dd('a failed cd leaves the shell where it was', `cd ${devdir}; cd /dev/null || dd if=x of=disk`, 'block');
+  dd('…and a cd that may fail keeps the start directory', `cd /dev/null; dd if=x of=disk`, 'block', { cwd: devdir });
   dd('a runtime head with a device redirect', 'DD=dd; $DD if=x > /dev/sda', 'block');
   dd('a runtime head with a runtime redirect runs', '$CMD > "$LOG"', 'allow');
   dd('fd duplication to an inherited fd', 'dd if=x >&3', 'block');
