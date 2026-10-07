@@ -259,6 +259,16 @@ console.log('--- settings sources: managed, project, local, lane (2026-10-07 rul
   const dmand = path.join(S, 'dmand');
   fs.mkdirSync(path.join(dmand, 'managed-settings.d'), { recursive: true });
   fs.symlinkSync(path.join(S, 'gone-dropin.json'), path.join(dmand, 'managed-settings.d', '20-gone.json'));
+  // A managed-settings.d that exists but cannot be listed (2026-10-07 close review, round 2).
+  const fman = path.join(S, 'fman');
+  fs.mkdirSync(fman, { recursive: true });
+  fs.writeFileSync(path.join(fman, 'managed-settings.d'), 'not a directory');
+  expect('managed-settings.d is a regular file: wrapped refused', "bash -c 'echo hi'", 'block', /could not be read[\s\S]*managed-settings\.d/, settings, { env: { DHX_DENY_MANAGED_DIR: fman } });
+  const lnman = path.join(S, 'lnman');
+  fs.mkdirSync(lnman, { recursive: true });
+  fs.symlinkSync(path.join(S, 'gone-dir'), path.join(lnman, 'managed-settings.d'));
+  expect('managed-settings.d is a dangling directory link: wrapped refused', "bash -c 'echo hi'", 'block', /could not be read[\s\S]*managed-settings\.d/, settings, { env: { DHX_DENY_MANAGED_DIR: lnman } });
+  expect('managed-settings.d is a dangling directory link: plain runs', 'echo hi', 'allow', null, settings, { env: { DHX_DENY_MANAGED_DIR: lnman } });
   expect('dangling managed drop-in symlink: wrapped refused', "bash -c 'echo hi'", 'block', /could not be read[\s\S]*20-gone\.json/, settings, { env: { DHX_DENY_MANAGED_DIR: dmand } });
 
   console.log('--- canonical root and unreadable git state (2026-10-07 review) ---');
@@ -353,6 +363,29 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   dd('of=~/file', 'dd if=x of=~/out.bin', 'allow', { env: { HOME: '/home/dhx' } });
   dd('busybox, not dd', 'busybox ls /dev/sda', 'allow');
   dd('another command redirecting to a disk is out of scope (residual)', 'echo hi > /dev/sda', 'allow');
+  // 2026-10-07 close review round 1: the directory a relative target resolves in follows `cd`.
+  const devdir = path.join(tmp, 'devdir');
+  fs.mkdirSync(devdir);
+  fs.symlinkSync('/dev/sda', path.join(devdir, 'disk'));
+  dd('cd into the target dir, relative of=', `cd ${devdir} && dd if=x of=disk`, 'block');
+  dd('cd into the target dir, relative > redirect', `cd ${devdir}; dd if=x > disk`, 'block');
+  dd('cd inside a subshell that runs the dd', `(cd ${devdir}; dd of=disk)`, 'block');
+  dd('a subshell cd does not move the outer shell', `(cd ${devdir}); dd of=disk`, 'allow', { cwd: tmp });
+  dd('cd - returns before the dd', `cd ${devdir} && cd - && dd of=disk`, 'allow', { cwd: tmp });
+  dd('pushd moves like cd', `pushd ${devdir} && dd of=disk`, 'block');
+  dd('cd inside bash -c', `bash -c "cd ${devdir} && dd of=disk"`, 'block');
+  dd('cd -P <dir>', `cd -P ${devdir} && dd of=disk`, 'block');
+  dd('a runtime cd makes a relative target unknown', 'cd $X && dd if=x of=out.bin', 'block');
+  dd('…an absolute target under a runtime cd still runs', 'cd $X && dd if=x of=/tmp/out.bin', 'allow');
+  dd('a runtime head with a device redirect', 'DD=dd; $DD if=x > /dev/sda', 'block');
+  dd('a runtime head with a runtime redirect runs', '$CMD > "$LOG"', 'allow');
+  dd('fd duplication to an inherited fd', 'dd if=x >&3', 'block');
+  dd('fd duplication 2>&1 runs', 'dd if=x 2>&1 | od', 'allow');
+  dd('/dev/fd/3 (inherited)', 'dd if=x of=/dev/fd/3', 'block');
+  // Every named safe output target, AS AN OUTPUT (AC-3: "the probe asserts each named case").
+  for (const t of ['/dev/null', '/dev/zero', '/dev/full', '/dev/random', '/dev/urandom', '/dev/tty', '/dev/stdout', '/dev/stderr', '/dev/fd/0', '/dev/fd/1', '/dev/fd/2']) {
+    dd(`safe output ${t}`, `dd if=x of=${t}`, 'allow');
+  }
 }
 
 console.log('--- node compile cache (2026-10-07): best effort, never fatal ---');

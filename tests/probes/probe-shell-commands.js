@@ -158,6 +158,10 @@ if (dr) {
     ok('2>&1 duplication is not a target', outOf('dd if=x 2>&1', 'dd') === undefined);
     ok('a redirect belongs to its own command', outOf('dd if=x | od > /tmp/o', 'dd') === undefined && same(outOf('dd if=x | od > /tmp/o', 'od'), ['/tmp/o']));
     ok('inside bash -c', same(outOf('bash -c "dd if=x > /dev/sda"', 'dd'), ['/dev/sda']));
+    const dupsOf = (str, head) => (sc.extractCommands(str).commands.find((c) => c.words[0] === head) || {}).dups;
+    ok('>&3 recorded in dups', same(dupsOf('dd if=x >&3', 'dd'), ['>&3']));
+    ok('2>&1 recorded in dups, not out', same(dupsOf('dd if=x 2>&1', 'dd'), ['2>&1']) && outOf('dd if=x 2>&1', 'dd') === undefined);
+    ok('<&3 (input dup) not recorded', dupsOf('dd if=x <&3', 'dd') === undefined);
   }
 
   console.log('--- rule shapes (CC 2.1.292 parser) ---');

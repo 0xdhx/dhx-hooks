@@ -36,15 +36,21 @@
 // names a DEVICE is refused — block or character: /dev/sg* and /dev/mem are character devices
 // and as destructive as /dev/sdX. Allowed devices, by spelling and never stat'd (/dev/stdout
 // and /dev/fd/N would stat the HOOK's descriptors): /dev/null, /dev/zero, /dev/full,
-// /dev/random, /dev/urandom, /dev/tty, /dev/stdout, /dev/stderr, /dev/fd/N. The target is
+// /dev/random, /dev/urandom, /dev/tty, /dev/stdout, /dev/stderr, /dev/fd/0-2. An inherited
+// descriptor (/dev/fd/3 and up, or a `>&3` duplication) names nothing the hook can see and is
+// refused as unknown. The target is
 // stat'd following symlinks (/dev/disk/by-id/…); an absent path that names a disk
 // (/dev/sd*, nvme*, vd*, hd*, xvd*, mmcblk*, loop*, dm-*, md*, sg*, mapper/, disk/) is refused,
 // any other absent path runs, and a stat error other than absence is refused (unknown is not
 // regular). A value known only at runtime (`of=$OUT`, `of=$(…)`, an empty `of=`) is refused. Relative targets
-// resolve against the payload cwd. The dd command's own output redirections (`dd … > /dev/sdX`,
-// `2>`, `>>`, `&>`, read-write `<>`) are judged by the same policy. Residuals: a relative target
-// after a `cd`, a write by ANOTHER command (`dd … | tee /dev/sdX`), an fd duplication (`>&3`)
-// and an inherited fd already aimed at a disk (`of=/dev/fd/3`).
+// resolve against the directory the dd runs in: the payload cwd moved by every `cd` / `pushd` /
+// `popd` of its shell scope (a `cd` inside `( )`, `$( )` or `bash -c` moves only that shell, as in
+// the git guard); a `cd` whose target is known only at runtime makes that directory unknown, and a
+// relative target there is refused. The dd command's own output redirections (`dd … > /dev/sdX`,
+// `2>`, `>>`, `&>`, read-write `<>`) are judged by the same policy. A runtime-built head (`$DD …`) is
+// treated as dd when it carries an `of=`; without one, only an output redirection to an actual
+// device refuses it (`$CMD > "$LOG"` runs). Residual: a write by ANOTHER command
+// (`dd … | tee /dev/sdX`, `echo > /dev/sdX`) — `.planning/backlog/2026-10-07-device-writes-by-redirection-or-tee-are-unguarded.md`.
 //
 // SETTINGS SOURCES (operator ruling 2026-10-07) — the union of every file CC can take Bash deny
 // rules from, as a stated SUPERSET of CC's own set (HP-082):
@@ -191,7 +197,13 @@ function resolveSettingsSources(env, cwd) {
   const dropDir = path.join(managed, 'managed-settings.d');
   let dropins = [];
   try { dropins = fs.readdirSync(dropDir).filter((n) => n.endsWith('.json')).sort(); } catch (err) {
-    if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') out.push({ file: dropDir, optional: false, error: err });
+    // Absent = none. An entry that EXISTS but cannot be listed (unreadable, a regular file, a
+    // dangling directory link) is unreadable, as for a settings file (2026-10-07 close review).
+    let present = true;
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+      try { present = !!fs.lstatSync(dropDir, { throwIfNoEntry: false }); } catch { present = false; }
+    }
+    if (present) out.push({ file: dropDir, optional: false, error: err });
   }
   for (const n of dropins) out.push({ file: path.join(dropDir, n), optional: true });
   const anchors = [];
@@ -268,7 +280,8 @@ function realOrSame(file) {
   try { return fs.realpathSync(file); } catch { return file; }
 }
 
-const DD_SAFE_RE = /^\/dev\/(?:null|zero|full|random|urandom|tty|stdout|stderr|fd\/\d+)$/;
+const DD_SAFE_RE = /^\/dev\/(?:null|zero|full|random|urandom|tty|stdout|stderr|fd\/[012])$/;
+const DD_INHERITED_FD_RE = /^\/dev\/fd\/\d+$/;
 const DD_DISK_NAME_RE = /^\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|md|sg|mapper\/|disk\/)/;
 
 // Why a dd output target is refused (see header), or null when it may be written.
@@ -277,8 +290,11 @@ function ddTargetVerdict(v, unknown, cwd, home) {
   // A brace list (`/dev/{null,sda}`) is several words to bash, and dd writes the LAST `of=`.
   if (unknown || /[$`]/.test(v) || v === '' || /\{[^}]*,[^}]*\}/.test(v) || /^~[^/]/.test(v)) return 'is known only at runtime';
   const exp = v === '~' ? home : v.startsWith('~/') ? home + v.slice(1) : v;
+  // `cwd` null = the shell cd'd somewhere known only at runtime.
+  if (cwd === null && !path.isAbsolute(exp)) return 'is relative to a directory known only at runtime';
   const abs = path.resolve(cwd || process.cwd(), exp);
   if (DD_SAFE_RE.test(abs)) return null;
+  if (DD_INHERITED_FD_RE.test(abs)) return 'is an inherited file descriptor the hook cannot see';
   let st;
   try { st = fs.statSync(abs, { throwIfNoEntry: false }); } catch (err) {
     if (err.code === 'ENOTDIR') return null;
@@ -296,11 +312,12 @@ const DD_INPUT_KEY_RE = /^(?:if|bs|ibs|obs|cbs|skip|iseek|seek|oseek|count|conv|
 const isRuntime = (w) => /[$`]/.test(w) || w === '';
 
 // Where a dd command's operands start: the word after `dd` (direct or behind a launcher),
-// -1 when this is not a dd, and 1 for a runtime-built head (it may be dd).
+// -1 when this is not a dd, 1 for a runtime-built head carrying an `of=` (it is dd-shaped), and 0
+// for a runtime-built head without one (it may be dd: only its device redirections count).
 function ddStart(words) {
   if (!words.length) return -1;
   if (path.basename(words[0]) === 'dd') return 1;
-  if (isRuntime(words[0])) return words.some((w) => w.startsWith('of=')) ? 1 : -1;
+  if (isRuntime(words[0])) return words.some((w) => w.startsWith('of=')) ? 1 : 0;
   if (!DD_LAUNCHERS.has(path.basename(words[0]))) return -1;
   for (let i = 1; i < words.length; i++) {
     if (words[i] === '--coreutils-prog=dd' || path.basename(words[i]) === 'dd') return i + 1;
@@ -310,24 +327,82 @@ function ddStart(words) {
 
 // The first device-writing target of a dd command — an `of=` operand, a runtime word that could
 // be one, then an output redirection: { target, why } or null (see header).
-function ddDeviceWrite(c, cwd, home) {
+function ddDeviceWrite(c, cwds, home) {
   const start = ddStart(c.words);
   if (start < 0) return null;
+  if (start === 0) {
+    // A runtime head with no of=: refuse only an output redirection that IS a device.
+    for (const v of c.out || []) {
+      for (const d of cwds) {
+        const why = ddTargetVerdict(v, false, d, home);
+        if (why && !/runtime/.test(why)) return { target: `> ${v}`, why };
+      }
+    }
+    return null;
+  }
   for (let i = start; i < c.words.length; i++) {
     const w = c.words[i];
     if (w.startsWith('of=')) {
       const v = w.slice(3);
-      const why = ddTargetVerdict(v, c.unresolvedAt !== undefined && i >= c.unresolvedAt, cwd, home);
-      if (why) return { target: `of=${v || '$(…)'}`, why };
+      for (const d of cwds) {
+        const why = ddTargetVerdict(v, c.unresolvedAt !== undefined && i >= c.unresolvedAt, d, home);
+        if (why) return { target: `of=${v || '$(…)'}`, why };
+      }
     } else if ((isRuntime(w) || (c.unresolvedAt !== undefined && i >= c.unresolvedAt)) && !DD_INPUT_KEY_RE.test(w)) {
       return { target: w || '$(…)', why: 'is an operand known only at runtime (it could be of=)' };
     }
   }
   for (const v of c.out || []) {
-    const why = ddTargetVerdict(v, false, cwd, home);
-    if (why) return { target: `> ${v || '$(…)'}`, why };
+    for (const d of cwds) {
+      const why = ddTargetVerdict(v, false, d, home);
+      if (why) return { target: `> ${v || '$(…)'}`, why };
+    }
+  }
+  for (const op of c.dups || []) {
+    const m = /&(\d+)$/.exec(op);
+    if (m && Number(m[1]) > 2) return { target: op, why: 'duplicates an inherited file descriptor the hook cannot see' };
   }
   return null;
+}
+
+const expandHome = (t, home) => (t === '~' ? home : t.startsWith('~/') ? home + t.slice(1)
+  : t === '$HOME' || t === '${HOME}' ? home : t.startsWith('$HOME/') ? home + t.slice(5)
+    : t.startsWith('${HOME}/') ? home + t.slice(7) : t);
+
+// The directories each extracted command may run in, in order (null = known only at runtime).
+// A `cd` / `pushd` / `popd` moves its own shell scope and the scopes inside it, never the enclosing
+// shell; alternative forms of one `cd` leave several candidates (the git guard's model).
+function commandCwds(commands, cwd, home) {
+  const at = new Map();
+  const prev = new Map();
+  const base = new Map();
+  const lookup = (s) => {
+    for (let k = s; ; k = k.slice(0, k.lastIndexOf('.'))) {
+      if (at.has(k)) return at.get(k);
+      if (!k.includes('.')) return [cwd];
+    }
+  };
+  return commands.map((c) => {
+    const sc = c.scope || '0';
+    const head = c.words[0];
+    if (head !== 'cd' && head !== 'pushd' && head !== 'popd') return lookup(sc);
+    let i = 1;
+    while (i < c.words.length && /^-[LPe@]+$/.test(c.words[i])) i++;
+    if (c.words[i] === '--') i++;
+    let t = c.words[i];
+    if (head === 'popd' || (head === 'pushd' && t === undefined)) t = '-';
+    if (t === undefined) t = home;
+    if (t === '-') {
+      if (!c.alt) { const cur = lookup(sc); at.set(sc, prev.get(sc) || cur); prev.set(sc, cur); }
+      return lookup(sc);
+    }
+    const exp = expandHome(t, home);
+    const unknown = /[$`]/.test(exp) || exp === '' || /^~/.test(exp) || (c.unresolvedAt !== undefined && i >= c.unresolvedAt);
+    if (!c.alt) { base.set(sc, lookup(sc)); prev.set(sc, base.get(sc)); at.set(sc, []); }
+    const next = (base.get(sc) || lookup(sc)).map((d) => (unknown || (d === null && !path.isAbsolute(exp)) ? null : path.resolve(d, exp)));
+    at.set(sc, [...(at.get(sc) || []), ...next]);
+    return lookup(sc);
+  });
 }
 
 function ddReason(c, hit) {
@@ -400,9 +475,11 @@ function evaluate(command, env = process.env, cwd = undefined) {
   try {
     const ex = extractCommands(command);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));
-    for (const c of ex.commands) {
-      const hit = ddDeviceWrite(c, cwd, env.HOME || os.homedir());
-      if (hit) return { code: 'dd-device', reason: ddReason(c, hit) };
+    const home = env.HOME || os.homedir();
+    const cwds = commandCwds(ex.commands, cwd || process.cwd(), home);
+    for (let k = 0; k < ex.commands.length; k++) {
+      const hit = ddDeviceWrite(ex.commands[k], cwds[k], home);
+      if (hit) return { code: 'dd-device', reason: ddReason(ex.commands[k], hit) };
     }
     const rules = [];
     for (const src of resolveSettingsSources(env, cwd)) {
