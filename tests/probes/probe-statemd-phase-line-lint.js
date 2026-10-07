@@ -540,11 +540,14 @@ if (!fs.existsSync(GSD_LIB)) {
   // write path instead of text-scanning it. `syncStateFrontmatter(content, cwd)`
   // is content->content and takes no I/O path when cwd is undefined, which is how
   // §4h calls it — see the SAFE_FOR_LIVE note in this file's header.
-  let PI = null, SD = null, FMOD = null, MS = null, SMOD = null, loadErr = null;
+  let PI = null, SD = null, FMOD = null, FFENCE = null, MS = null, SMOD = null, loadErr = null;
   try {
     PI = require(path.join(GSD_LIB, 'phase-id.cjs'));
     SD = require(path.join(GSD_LIB, 'state-document.cjs'));
     FMOD = require(path.join(GSD_LIB, 'frontmatter.cjs'));
+    // frontmatter-fence.cjs is NEW in gsd-core 1.16.0; the hook mirrors it, so a
+    // tree without it is drift (FAIL), not an absent-gsd-core SKIP.
+    FFENCE = require(path.join(GSD_LIB, 'frontmatter-fence.cjs'));
     MS = require(path.join(GSD_LIB, 'markdown-sectionizer.cjs'));
     SMOD = require(path.join(GSD_LIB, 'state.cjs'));
   } catch (e) { loadErr = e.message; }
@@ -553,6 +556,7 @@ if (!fs.existsSync(GSD_LIB)) {
     && typeof (SD || {}).stateExtractField === 'function'
     && typeof (FMOD || {}).stripFrontmatter === 'function'
     && typeof (FMOD || {}).parseFrontmatter === 'function'
+    && typeof (FFENCE || {}).locateFrontmatterFence === 'function'
     && typeof (MS || {}).collectSection === 'function'
     && typeof (MS || {}).tokenizeHeadings === 'function'
     // The §4h oracle's whole premise: this seam IS reachable. If a future bump
@@ -629,9 +633,29 @@ if (!fs.existsSync(GSD_LIB)) {
       { label: 'frontmatter only', doc: '---\na: 1\n---\n' },
       { label: 'empty document', doc: '' },
       { label: 'four dashes is not a fence', doc: '----\na: 1\n----\nbody\n' },
+      // 1.16.0 fence rules (frontmatter-fence.cjs) — added with the re-mirror.
+      { label: 'BOM before the fence', doc: '\ufeff---\na: 1\n---\nbody\n' },
+      { label: 'adjacent blocks strip together', doc: '---\na: 1\n---\n---\nb: 2\n---\nbody\n' },
+      { label: 'lenient four-dash closer', doc: '---\na: 1\n----\nbody\n' },
+      { label: 'closer with trailing text is not a closer', doc: '---\na: 1\n--- x\nb: 2\n---\nbody\n' },
+      { label: 'indented block (writer strips the whitespace)', doc: '  \n---\na: 1\n---\nbody\n' },
+      { label: 'CRLF empty frontmatter', doc: '---\r\n---\r\nbody\r\n' },
     ];
     differential('stripFrontmatter', FENCE_DOCS, 8,
       (e) => [h.stripFrontmatter(e.doc), FMOD.stripFrontmatter(e.doc)]);
+    differential('stripFrontmatter (opts.once)', FENCE_DOCS, 8,
+      (e) => [h.stripFrontmatter(e.doc, { once: true }), FMOD.stripFrontmatter(e.doc, { once: true })]);
+
+    // ── 4c'. locateFrontmatterFence — the shared fence owner (gsd-core 1.16.0) ─
+    // Both stripFrontmatter AND the scalar reader (4d) read the fence from this
+    // one mirrored function, so it gets its own oracle: compare the WHOLE located
+    // record (offsets, bom, eol, closed), with and without allowPreamble.
+    const LOCATE_DOCS = FENCE_DOCS.flatMap((e) => [
+      { label: e.label, doc: e.doc, opts: {} },
+      { label: `${e.label} [allowPreamble]`, doc: e.doc, opts: { allowPreamble: true } },
+    ]).concat([{ label: 'preamble then fence [allowPreamble]', doc: 'intro\n---\na: 1\n---\nbody\n', opts: { allowPreamble: true } }]);
+    differential('locateFrontmatterFence', LOCATE_DOCS, 16,
+      (e) => [h.locateFrontmatterFence(e.doc, e.opts), FFENCE.locateFrontmatterFence(e.doc, e.opts)]);
 
     // ── 4d. Frontmatter scalar read — the quote-strip leg ─────────────────────
     // NOT a verbatim mirror, so this differential is normalized at the boundary.
@@ -667,6 +691,13 @@ if (!fs.existsSync(GSD_LIB)) {
       { label: 'CRLF', doc: '---\r\ncurrent_phase_name: "crlf"\r\n---\r\nb\r\n', key: 'current_phase_name' },
       { label: 'value contains a colon', doc: '---\ncurrent_phase_name: a: b\n---\nb\n', key: 'current_phase_name' },
       { label: 'trailing spaces', doc: '---\ncurrent_phase_name: name   \n---\nb\n', key: 'current_phase_name' },
+      // Fence-location cases (gsd-core 1.16.0 locateFrontmatterFence). The BOM one
+      // diverged before the scalar reader was routed through the mirrored locator.
+      { label: 'BOM before the fence', doc: '\ufeff---\ncurrent_phase_name: bom\n---\nb\n', key: 'current_phase_name' },
+      { label: 'lenient four-dash closer', doc: '---\ncurrent_phase_name: four\n----\nb\n', key: 'current_phase_name' },
+      { label: 'closer with trailing spaces', doc: '---\ncurrent_phase_name: sp\n---   \nb\n', key: 'current_phase_name' },
+      { label: 'key after an empty block is body', doc: '---\n---\ncurrent_phase_name: nope\n', key: 'current_phase_name' },
+      { label: 'unterminated block', doc: '---\ncurrent_phase_name: open\nb\n', key: 'current_phase_name' },
     ];
     differential('frontmatter scalar (normalized)', SCALAR_DOCS, 8, (e) => {
       let map;

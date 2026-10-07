@@ -30,7 +30,7 @@
 // equals the frontmatter `current_phase`. A lint that fired on the forward
 // transition would train the operator to ignore it — worse than no lint.
 //
-// MIRROR PROVENANCE (last re-verified against gsd-core 1.12.0, 2026-08-30 —
+// MIRROR PROVENANCE (last re-verified against gsd-core 1.16.0, 2026-10-06 —
 // re-verify on gsd-core bumps). Resolve every entry by SYMBOL, never by line
 // number: these modules are build artifacts compiled from src/*.cts and replaced
 // wholesale on every install, so a line cite here is stale the moment it is
@@ -39,9 +39,13 @@
 //                           #2121/#2125; state.cjs's own parseProsePhaseField is
 //                           a one-line delegation to it)
 //   stateExtractField     @ ~/.claude/gsd-core/bin/lib/state-document.cjs
-//   stripFrontmatter      @ ~/.claude/gsd-core/bin/lib/frontmatter.cjs (moved
-//                           from state.cjs in the #2143 dedup; byte-identical logic)
-//   extractFrontmatter    @ ~/.claude/gsd-core/bin/lib/frontmatter.cjs (scalar form)
+//   locateFrontmatterFence @ ~/.claude/gsd-core/bin/lib/frontmatter-fence.cjs
+//                           (NEW in 1.16.0 — the one owner of where a frontmatter
+//                           block starts and stops; both entries below read it)
+//   stripFrontmatter      @ ~/.claude/gsd-core/bin/lib/frontmatter.cjs (rebuilt
+//                           on locateFrontmatterFence in 1.16.0; was a regex loop)
+//   extractFrontmatter    @ ~/.claude/gsd-core/bin/lib/frontmatter.cjs (scalar
+//                           form; fence via frontmatterRegion → the locator)
 //   stripFencedCode       @ ~/.claude/gsd-core/bin/lib/markdown-sectionizer.cjs
 //   tokenizeHeadings      @ ~/.claude/gsd-core/bin/lib/markdown-sectionizer.cjs
 //   collectSection        @ ~/.claude/gsd-core/bin/lib/markdown-sectionizer.cjs
@@ -62,6 +66,13 @@
 // differential stayed green through that bump while the lint silently disagreed
 // with the harvest it warns about. The probe now pins the composition too
 // (§4f/§4g) — when adding a mirror, ask what CALLS it, not just what it is.
+//
+// AND A SHARED HELPER UPSTREAM REACHES EVERY MIRROR THAT CALLS IT. gsd-core 1.16.0
+// moved fence location into one module (frontmatter-fence.cjs). Only the
+// stripFrontmatter differential went red — the scalar reader also found its fence
+// by hand (`indexOf('\n---')`) and silently disagreed on a BOM-prefixed STATE.md,
+// invisible because no corpus entry carried a BOM. Both now read the mirrored
+// locator; on a bump, grep the new lib for helpers the mirrored symbols import.
 //
 // CHANNEL (dual, per HP-038/HP-039): stderr (human, terminal) + stdout JSON
 // {hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext}} (Claude
@@ -177,16 +188,89 @@ function stateExtractField(content, fieldName) {
   return null;
 }
 
-// ── MIRROR: gsd-core stripFrontmatter (frontmatter.cjs) — VERBATIM ─────────────
-function stripFrontmatter(content) {
-  let result = content;
-  while (true) {
-    const stripped = result.replace(/^\s*---\r?\n[\s\S]*?\r?\n---\s*/, '');
-    if (stripped === result)
-      break;
-    result = stripped;
-  }
-  return result;
+// ── MIRROR: gsd-core locateFrontmatterFence (frontmatter-fence.cjs) — VERBATIM ─
+// gsd-core 1.16.0's single owner of fence location (ADR-5057 one-owner rule).
+// Upstream it is a genuine leaf — zero imports — so it mirrors whole, options and
+// lenient closer included, rather than only the branches this lint reaches.
+/** A closing fence is a WHOLE line: three dashes, then only spaces or tabs. */
+const CLOSING_FENCE_LINE = /^---[ \t]*$/;
+/** The lenient closer: four or more dashes; closes only when no exact closer follows. */
+const LENIENT_CLOSING_FENCE_LINE = /^-{4,}[ \t]*$/;
+function locateFrontmatterFence(text, options = {}) {
+    if (typeof text !== 'string') {
+        throw new TypeError(`locateFrontmatterFence: expected a string, got ${typeof text}`);
+    }
+    const bom = text.charCodeAt(0) === 0xfeff ? String.fromCharCode(0xfeff) : '';
+    const openingEolAt = (at) => {
+        if (text.startsWith('---\r\n', at))
+            return '\r\n';
+        if (text.startsWith('---\n', at))
+            return '\n';
+        return null;
+    };
+    let start = bom.length;
+    let found = openingEolAt(start);
+    if (found === null && options.allowPreamble === true) {
+        for (let newline = text.indexOf('\n', start); newline !== -1; newline = text.indexOf('\n', newline + 1)) {
+            found = openingEolAt(newline + 1);
+            if (found !== null) {
+                start = newline + 1;
+                break;
+            }
+        }
+    }
+    if (found === null)
+        return null;
+    const eol = found;
+    const openEnd = start + 3 + eol.length;
+    const closedAt = (lineStart, lineEnd) => {
+        let bodyEnd = openEnd;
+        if (lineStart > openEnd) {
+            // Back over the line ending that ends the last content line.
+            bodyEnd = lineStart - 1;
+            if (bodyEnd > openEnd && text[bodyEnd - 1] === '\r')
+                bodyEnd -= 1;
+        }
+        return { bom, eol, openEnd, closed: true, closingStart: lineStart, closingFenceEnd: lineEnd, bodyEnd };
+    };
+    let lenient = null;
+    let lineStart = openEnd;
+    while (lineStart <= text.length) {
+        const newline = text.indexOf('\n', lineStart);
+        const lineEnd = newline === -1 ? text.length : newline > lineStart && text[newline - 1] === '\r' ? newline - 1 : newline;
+        const line = text.slice(lineStart, lineEnd);
+        if (CLOSING_FENCE_LINE.test(line))
+            return closedAt(lineStart, lineEnd);
+        if (lenient === null && LENIENT_CLOSING_FENCE_LINE.test(line))
+            lenient = [lineStart, lineEnd];
+        if (newline === -1)
+            break;
+        lineStart = newline + 1;
+    }
+    if (lenient !== null)
+        return closedAt(lenient[0], lenient[1]);
+    return { bom, eol, openEnd, closed: false, closingStart: -1, closingFenceEnd: -1, bodyEnd: text.length };
+}
+
+// ── MIRROR: gsd-core stripFrontmatter (frontmatter.cjs, 1.16.0) — VERBATIM ─────
+// Rebuilt in 1.16.0 on locateFrontmatterFence. The 1.15.0 form was a regex loop
+// (`/^\s*---\r?\n[\s\S]*?\r?\n---\s*/`) that needed a newline before the closing
+// fence, so an empty `---\n---\n` block never stripped. Leading whitespace goes
+// only when a CLOSED block follows it; `opts.once` stops after one block.
+function stripFrontmatter(content, opts = {}) {
+    let result = content;
+    const unindented = content.replace(/^\s+/, '');
+    if (unindented !== content && locateFrontmatterFence(unindented)?.closed)
+        result = unindented;
+    for (;;) {
+        const fence = locateFrontmatterFence(result);
+        if (!fence || !fence.closed)
+            break;
+        result = result.slice(fence.closingFenceEnd).replace(/^\s*/, '');
+        if (opts.once)
+            break;
+    }
+    return result;
 }
 
 // ── MIRROR: gsd-core section scoping (#2956, gsd-core 1.10.0) — VERBATIM ───────
@@ -396,20 +480,23 @@ function matchCurrentPositionSection(body) {
 }
 
 // ── Minimal frontmatter scalar reader ─────────────────────────────────────────
-// gsd-core's extractFrontmatter (frontmatter.cjs) is a hand-rolled YAML-ish line
-// parser that stores every scalar as a STRING (quote-stripped). We only need two
-// top-level keys, so we mirror just that branch: byte-0 `---` block, top-level
-// `key: value`, single leading/trailing quote stripped. Matches
-// `value.replace(/^["']|["']$/g, '')`.
+// NOT a verbatim mirror. As of gsd-core 1.16.0, extractFrontmatter (frontmatter.cjs)
+// locates the block via frontmatterRegion → locateFrontmatterFence and parses it
+// with vendored js-yaml (parseGuardedYamlRegion). We need two top-level scalars,
+// so only the FENCE is mirrored (the locator above); inside it this reads
+// top-level `key: value` lines and strips one leading/trailing quote
+// (`value.replace(/^["']|["']$/g, '')`). It does no YAML, so YAML-semantic shapes
+// still differ by design — e.g. a `--- x` line inside the block makes js-yaml
+// fail (upstream reads nothing) while this still reads the key. The probe's §4d
+// differential is normalized for exactly that reason.
 function extractFrontmatterScalar(content, key) {
-  const headerEnd = content.startsWith('---\r\n') ? 5 : content.startsWith('---\n') ? 4 : -1;
-  if (headerEnd === -1)
+  // WHERE the block is comes from the mirrored locator — the same region upstream's
+  // frontmatterRegion hands its YAML parser (openEnd..bodyEnd, closed blocks only),
+  // so BOM, whole-line closer and lenient `----` closer agree by construction.
+  const fence = locateFrontmatterFence(content);
+  if (!fence || !fence.closed)
     return null;
-  const closingLineStart = content.indexOf('\n---', headerEnd);
-  if (closingLineStart === -1)
-    return null;
-  const yamlEnd = content[closingLineStart - 1] === '\r' ? closingLineStart - 1 : closingLineStart;
-  const yaml = content.slice(headerEnd, yamlEnd);
+  const yaml = content.slice(fence.openEnd, fence.bodyEnd);
   for (const line of yaml.split(/\r?\n/)) {
     // top-level keys only (no leading indent) — current_phase / current_phase_name
     // are always top-level scalars.
@@ -609,6 +696,7 @@ if (require.main === module) {
   module.exports = {
     parseProsePhaseField,
     stateExtractField,
+    locateFrontmatterFence,
     stripFrontmatter,
     tokenizeHeadings,
     collectSection,
