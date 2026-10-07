@@ -42,7 +42,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BUFFER="$REPO_ROOT/scripts/dhx-draft-buffer.sh"
-GATE="$REPO_ROOT/dhx/dhx-gsd-canonical-mirror-gate.sh"
+GATE="${GATE:-$REPO_ROOT/dhx/dhx-gsd-canonical-mirror-gate.sh}"   # overridable: run against a candidate gate
 
 # Resolve the installed shared lib the way the buffer does (tier-1 CLAUDE_CONFIG_DIR,
 # tier-2 $HOME/.claude literal). SKIP cleanly if the skills repo isn't mounted.
@@ -183,6 +183,55 @@ while IFS= read -r arm; do
     bash -c '[ "$1" = "0" ] && [ "$2" = "0" ]' _ "$BUF_EC" "$(gate_ec "$sid" "$abs")"
 done <<< "$DISCOVERED_ARMS"
 assert "[arms] every pinned arm was exercised (6)" bash -c '[ "$1" = "6" ]' _ "$n"
+
+# ---- FILE ARMS: exact-file arms (no trailing `*`) are discovered separately. ----
+# 2026-10-07: the gate's "$GSD_MANIFEST" arm guards gsd-file-manifest.json itself, the
+# oracle the hooks/ + scripts/ arms trust. It is the one arm NO marker opens (the file
+# has no legitimate hand-edit; the gsd installer regenerates it), so its parity case is
+# the inverse of the prefix arms': the writer CAN key it, and the gate must STILL block,
+# and its BLOCKED message must prescribe no `add`. A new exact-file arm reds the pin
+# below until it gets a case here.
+EXPECTED_FILE_ARMS='$GSD_MANIFEST'
+DISCOVERED_FILE_ARMS=$(awk '/^case "\$FILE" in$/{on=1; next} on && /^esac$/{exit} on' "$GATE" \
+  | sed -nE 's/^[[:space:]]*"([^"*]+)"\).*/\1/p' | LC_ALL=C sort)
+assert "[file-arms] gate's exact-file arms == pinned expected set (discovered: $(printf '%s' "$DISCOVERED_FILE_ARMS" | tr '\n' ' '))" \
+  bash -c '[ "$1" = "$2" ]' _ "$DISCOVERED_FILE_ARMS" "$EXPECTED_FILE_ARMS"
+assert "[file-arms] \$GSD_MANIFEST defaults to \$HOME/.claude/gsd-file-manifest.json" \
+  grep -qF 'GSD_MANIFEST="${DHX_GSD_MANIFEST:-$HOME/.claude/gsd-file-manifest.json}"' "$GATE"
+gate_ec_default() {  # $1=session_id $2=file_path → exit code; DEFAULT manifest (no DHX_GSD_MANIFEST)
+  local env; env=$(jq -n --arg sid "$1" --arg file "$2" \
+    '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
+  printf '%s' "$env" | env -u DHX_GSD_MANIFEST HOME="$HOME_SB" DHX_DRAFT_BUFFER_DIR="$HOME_SB/.cache/dhx" \
+    DHX_BACKUP_META="$ARM_META" bash "$GATE" >/dev/null 2>&1
+  echo $?
+}
+nf=0
+while IFS= read -r farm; do
+  [ -n "$farm" ] || continue
+  nf=$((nf + 1))
+  case "$farm" in
+    '$GSD_MANIFEST')
+      abs="$HOME_SB/.claude/gsd-file-manifest.json"; rel="gsd-file-manifest.json"
+      cp "$ARM_MANIFEST" "$abs"
+      sid="farm-$nf-$$"
+      assert "[file-arms:$rel] gate blocks the oracle (control)" bash -c '[ "$1" = "2" ]' _ "$(gate_ec_default "$sid" "$abs")"
+      buffer_add "$sid" "$abs"
+      assert "[file-arms:$rel] writer 'add' keys it as the gate's REL_PATH ($rel)" \
+        bash -c '[ "$1" = "0" ] && jq -e --arg p "$3" "(.paths // []) | index(\$p) != null" "$2" >/dev/null 2>&1' \
+        _ "$BUF_EC" "$HOME_SB/.cache/dhx/draft-buffer-${sid}.json" "$rel"
+      assert "[file-arms:$rel] …and the gate STILL blocks: no marker opens the oracle" \
+        bash -c '[ "$1" = "2" ]' _ "$(gate_ec_default "$sid" "$abs")"
+      env=$(jq -n --arg sid "$sid" --arg file "$abs" '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
+      msg=$(printf '%s' "$env" | env -u DHX_GSD_MANIFEST HOME="$HOME_SB" DHX_DRAFT_BUFFER_DIR="$HOME_SB/.cache/dhx" \
+        DHX_BACKUP_META="$ARM_META" bash "$GATE" 2>&1 >/dev/null)
+      assert "[file-arms:$rel] BLOCKED message prescribes NO draft-buffer add" \
+        bash -c '! grep -qF "dhx-draft-buffer.sh add" <<<"$1" && grep -qF "never hand-edit" <<<"$1"' _ "$msg"
+      rm -f "$abs"
+      ;;
+    *) assert "[file-arms] exact-file arm '$farm' has a parity case in this probe" false ;;
+  esac
+done <<< "$DISCOVERED_FILE_ARMS"
+assert "[file-arms] every pinned exact-file arm was exercised (1)" bash -c '[ "$1" = "1" ]' _ "$nf"
 
 # A manifest arm is a ROUTE, not a guard: a path under hooks/ the manifest does not
 # list passes with no marker at all, so the escape valve is never needed there.

@@ -101,6 +101,10 @@ for dir in hooks scripts; do
 done
 GATE_MANIFEST_DEFAULT="$(grep -cF 'DHX_GSD_MANIFEST:-$HOME/.claude/gsd-file-manifest.json' "$GATE" || true)"
 assert "gate manifest default names ~/.claude/gsd-file-manifest.json" "[ \"$GATE_MANIFEST_DEFAULT\" -ge 1 ]"
+# The oracle arm (2026-10-07): the manifest itself is write-guarded. A dropped arm
+# lets an Edit un-list a gsd file and silence the two arms above for it.
+GATE_ORACLE_ARM="$(grep -cF '"$GSD_MANIFEST") ORACLE=1' "$GATE" || true)"
+assert "gate guards the manifest itself (\"\$GSD_MANIFEST\" arm)" "[ \"$GATE_ORACLE_ARM\" -ge 1 ]"
 
 # Drift-surface: the cp repair-command printf line.
 DRIFT_CP_LINE="$(grep -nF 'printf '\''  cp ~/.claude/' "$DRIFT_SURFACE" || true)"

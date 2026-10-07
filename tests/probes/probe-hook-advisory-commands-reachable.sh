@@ -146,6 +146,7 @@ dhx-gsd-canonical-mirror-gate.sh|DATA|verified by dhx-sym.sh verify-read-guard-f
 dhx-gsd-canonical-mirror-gate.sh|DATA|a bare cp into gsd-local-patches/ is NOT reapplied
 dhx-gsd-canonical-mirror-gate.sh|DATA|mirror + rebase_proof + fork-registry entry
 dhx-gsd-canonical-mirror-gate.sh|POINTER|see ~/.claude/dhx-shared/references/forks.md + fork-registry.md
+dhx-gsd-canonical-mirror-gate.sh|SLASH|/dhx:sym gsd-update
 dhx-gsd-drift-surface.sh|DATA|first seen
 dhx-gsd-drift-surface.sh|SLASH|run /dhx:statusline triad
 dhx-gsd-drift-surface.sh|RECOMMEND|cp ~/.claude/gsd-core/
