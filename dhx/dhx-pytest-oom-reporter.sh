@@ -5,7 +5,7 @@
 # status is therefore not a test result.
 # Patterns: HP-003, HP-039, HP-041, HP-074, HP-081
 #
-# WHY (2026-10-06, brief .planning/backlog/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md).
+# WHY (2026-10-06, brief .planning/backlog/shipped/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md).
 # dhx-pytest-cgroup-cap.sh moves a pytest call's shell into a MemoryMax scope with
 # OOMPolicy=continue: the kernel kills only the victim and the shell runs on. So
 # `pytest …; echo done` reports the trailing step's status — 0 included — after the

@@ -24,7 +24,7 @@
 # Backs:
 #   - docs/decisions.md — 2026-10-06 exit-0 OOM reporter row
 #   - docs/hook-patterns.md — HP-081 (journal record + timing), HP-041 / HP-074 2026-10-06 paragraphs
-#   - .planning/backlog/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md (AC 3: a probe
+#   - .planning/backlog/shipped/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md (AC 3: a probe
 #     covers the compound shape under a cap)
 #
 # Host-gated like probe-pytest-cgroup-cap-e2e.sh: no delegated memory controller → soft-SKIP.

@@ -38,8 +38,9 @@
 #                                 `continue` keeps the pre-2026-10-06 visible semantics: the
 #                                 victim dies, bash prints its `Killed` line, the call
 #                                 returns 137 when pytest ran last. Operator ruling
-#                                 2026-10-06; the exit-0 hole for compounds stays tracked in
-#                                 .planning/backlog/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md
+#                                 2026-10-06. The exit-0 case for compounds is reported to the
+#                                 model by dhx-pytest-oom-reporter.sh (brief shipped:
+#                                 .planning/backlog/shipped/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md)
 # COUPLING: the first three properties mirror dhx_cgroup_prefix_tokens in
 # dhx-cgroup-cap.sh (the gate's systemd-run wrap). Change one, change both.
 #
