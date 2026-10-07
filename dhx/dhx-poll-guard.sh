@@ -160,9 +160,11 @@ RESULT=$(
 # Handle results from critical section
 case "$RESULT" in
   FIRST_READ)
-    # D-10: Stats logging — first_read event
-    printf '{"ts":%d,"path":"%s","event":"first_read","session":"%s"}\n' \
-      "$NOW" "$FILE_PATH" "$SESSION_HASH" >> "$STATS_FILE" 2>/dev/null || true
+    # D-10: Stats logging — first_read event. Every stats line is built by jq (2026-10-07):
+    # a raw printf put a path holding `"`, `\` or a control char into the line unescaped, an
+    # invalid JSON line. Same fields, same order, same bytes for an ordinary path.
+    jq -cn --argjson ts "$NOW" --arg p "$FILE_PATH" --arg s "$SESSION_HASH" \
+      '{ts:$ts,path:$p,event:"first_read",session:$s}' >> "$STATS_FILE" 2>/dev/null || true
     exit 0
     ;;
   ALLOW_FLOCK_FAIL|ALLOW_JQ_FAIL|"")
@@ -172,8 +174,8 @@ case "$RESULT" in
   ALLOW:*)
     # Cooldown expired — allowed
     RETRY_GAP=${RESULT#ALLOW:}
-    printf '{"ts":%d,"path":"%s","event":"allow","cooldown":%d,"retry_gap":%s,"block_count":0,"session":"%s"}\n' \
-      "$NOW" "$FILE_PATH" "$BASE" "$RETRY_GAP" "$SESSION_HASH" >> "$STATS_FILE" 2>/dev/null || true
+    jq -cn --argjson ts "$NOW" --arg p "$FILE_PATH" --argjson c "$BASE" --argjson g "$RETRY_GAP" --arg s "$SESSION_HASH" \
+      '{ts:$ts,path:$p,event:"allow",cooldown:$c,retry_gap:$g,block_count:0,session:$s}' >> "$STATS_FILE" 2>/dev/null || true
     exit 0
     ;;
   BLOCK:*)
@@ -210,7 +212,7 @@ else
 fi
 
 # D-10: Stats logging — block event
-printf '{"ts":%d,"path":"%s","event":"block","cooldown":%s,"block_count":%s,"session":"%s"}\n' \
-  "$NOW" "$FILE_PATH" "$COOLDOWN" "$NEW_BLOCK_COUNT" "$SESSION_HASH" >> "$STATS_FILE" 2>/dev/null || true
+jq -cn --argjson ts "$NOW" --arg p "$FILE_PATH" --argjson c "$COOLDOWN" --argjson b "$NEW_BLOCK_COUNT" --arg s "$SESSION_HASH" \
+  '{ts:$ts,path:$p,event:"block",cooldown:$c,block_count:$b,session:$s}' >> "$STATS_FILE" 2>/dev/null || true
 
 exit 0

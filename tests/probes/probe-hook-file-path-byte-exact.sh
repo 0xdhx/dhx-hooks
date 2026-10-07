@@ -9,7 +9,9 @@
 # `<name><LF>` target is driven next to a positive control on `<name>`:
 #
 #   poll-guard          `t.output<LF>` is not a task output: no deny, no shared cooldown;
-#                       a NUL in session_id is dropped, never escaped onto a literal `\0` id
+#                       a NUL in session_id is dropped, never escaped onto a literal `\0` id;
+#                       stats.jsonl lines stay valid JSON for a path with `"` `\` TAB
+#                       (2026-10-07 residuals row), the printf shape kept for others
 #   memory-scope-guard  `new.md<LF>` is not a memory .md: no reminder
 #   artifact-coverage   `r.md<LF>` is not observed; a repo root `ac<LF>` is not `ac`
 #   assessed-guard      `01-CONTEXT.md<LF>` is not gated (and a NUL is still DROPPED)
@@ -93,6 +95,25 @@ pgs() { local p; printf -v p '{"session_id":%s,"tool_name":"Read","tool_input":{
         runh dhx-poll-guard.sh "$p" POLL_GUARD_DIR="$TMP/pgs" POLL_GUARD_NOW=1000000; }
 pgs '"s\u0000x"'; pgs '"s\\0x"'
 chk "poll-guard: session ids s<NUL>x and the literal s\\0x do not share a cooldown" "$R" "0|"
+# stats.jsonl (2026-10-07): each line is built by jq. A raw printf wrote a path holding `"`, `\`
+# or a control char unescaped — an invalid JSON line. Drive first_read, block, then allow (past
+# the cooldown) on such a path: every line must parse and carry the path byte-exact (red on
+# cf1e976f). The control pins the line SHAPE for an ordinary path: same fields, order and bytes
+# as the printf form (characterization — green before and after, by design).
+pgq() { local p; printf -v p '{"session_id":"pgq","tool_name":"Read","tool_input":{"file_path":%s}}' "$(js "$1")"
+        runh dhx-poll-guard.sh "$p" POLL_GUARD_DIR="$2" POLL_GUARD_NOW="$3"; }
+QP="$TMP/x/tasks/q\"b\\c"$'\t'"d.output"
+pgq "$QP" "$TMP/pgq" 1000000; pgq "$QP" "$TMP/pgq" 1000000; pgq "$QP" "$TMP/pgq" 1000100
+QS=$(jq -cR --arg p "$QP" 'fromjson? | select(.path == $p) | .event' "$TMP/pgq/stats.jsonl" 2>/dev/null | tr '\n' ',')
+chk "poll-guard: stats lines for a path with \" \\ and TAB parse and carry it byte-exact" \
+    "$(wc -l < "$TMP/pgq/stats.jsonl" 2>/dev/null | tr -d ' '):$QS" '3:"first_read","block","allow",'
+QH=$(printf '%s' pgq | sha256sum | cut -c1-16)
+pgq "$TOUT" "$TMP/pgc" 1000000; pgq "$TOUT" "$TMP/pgc" 1000000; pgq "$TOUT" "$TMP/pgc" 1000100
+chk "poll-guard: control — an ordinary path's stats lines keep the printf shape byte-for-byte" \
+    "$(cat "$TMP/pgc/stats.jsonl" 2>/dev/null)" \
+    "{\"ts\":1000000,\"path\":\"$TOUT\",\"event\":\"first_read\",\"session\":\"$QH\"}
+{\"ts\":1000000,\"path\":\"$TOUT\",\"event\":\"block\",\"cooldown\":15,\"block_count\":1,\"session\":\"$QH\"}
+{\"ts\":1000100,\"path\":\"$TOUT\",\"event\":\"allow\",\"cooldown\":15,\"retry_gap\":100,\"block_count\":0,\"session\":\"$QH\"}"
 
 # --- memory-scope-guard -------------------------------------------------------------------
 MEM="$TMP/.ccs/instances/x/projects/p/memory"; mkdir -p "$MEM"
@@ -152,7 +173,8 @@ sw swf1 "$TMP/src/x.py$LF"
 chk "source-write-flag: <x.py><LF> is not a source write (no flag)" \
     "$([[ -e "$TMP/tmpdir/claude-source-dirty-swf1.flag" ]] && echo flag || echo none)" "none"
 sw swf2 "$TMP/src/x.py"
-chk "source-write-flag: control — <x.py> flags its own path" "$(cat "$TMP/tmpdir/claude-source-dirty-swf2.flag" 2>/dev/null)" "$TMP/src/x.py"
+chk "source-write-flag: control — <x.py> flags its own path (one NUL-prefixed record)" \
+    "$(tr '\0' '|' < "$TMP/tmpdir/claude-source-dirty-swf2.flag" 2>/dev/null)" "|$TMP/src/x.py"
 
 # --- context-gate -------------------------------------------------------------------------
 CG_BODY='<decisions>\nnone\n</decisions>\n'                 # DHX-format, every other section missing
