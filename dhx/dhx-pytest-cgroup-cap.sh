@@ -11,24 +11,35 @@
 # collection, a fork-bomb fixture, an xdist worker explosion) can OOM the whole
 # WSL2 box mid-session.
 #
-# This hook intercepts such commands at the Bash tool call and REWRITES them,
-# wrapped in the SAME `systemd-run --user --scope` MemoryMax cgroup the gate uses
-# (single-sourced via dhx-cgroup-cap.sh — no copy-drift). The cap then fires
-# inside the runaway pytest's OWN scope (OOM SIGKILL → exit 137), so the blast
-# radius of the cap is the runaway command, never the session.
+# This hook intercepts such commands at the Bash tool call and REWRITES them to
+# run inside a transient `--user` scope with the gate's MemoryMax +
+# MemorySwapMax=0 (validation single-sourced via dhx-cgroup-cap.sh — no
+# copy-drift). Since 2026-10-06 the rewrite PREPENDS `dhx-cgroup-selfscope.sh`,
+# which moves the Bash tool's own shell into the capped scope, and leaves the
+# original command top-level and byte-identical after a `;`. The previous
+# `systemd-run … -- bash -c '<original>'` wrap hid the original inside a quoted
+# argument, so CC's settings ask/deny rules — re-checked against the REWRITTEN
+# input — stopped matching any pytest compound (HP-061 "Measured 2026-10-06").
+# The cap then fires inside that scope (OOM SIGKILL of the runaway), so the blast
+# radius is this one call, never the session.
+#
+# OOM semantics (OOMPolicy=continue, set by the helper): only the kernel's victim
+# dies; the shell survives, bash prints its `Killed` line, and the call returns
+# 137 when pytest ran last — the same visible result the bash -c wrap gave. A
+# shape the cap no longer covers: none — every command this classifier matches
+# is capped, compounds included, as before.
 #
 # KNOWN HOLE (2026-09-03, open brief
-# `.planning/backlog/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md`):
-# the "→ exit 137" above holds only while the wrapped command's MAIN process is
-# the one the kernel kills. This hook rewrites to `prefix + bash -c '<original>'`,
-# and bash exec-optimizes the LAST command of a -c string — so a bare
-# `pytest …` becomes pytest, which is the 137 case. A COMPOUND original with a
-# trailing non-pytest step (`pytest …; echo done`) leaves bash as the main
-# process: the OOM killer takes pytest, bash runs the trailing step, and the
-# caller sees bash's status — measured as **rc 0** with `Failed with result
-# 'oom-kill'` in the journal. The gate's `137|143|124` cascade is STRUCTURALLY
-# blind to that, because 0 is also what a passing suite returns. Do not try to
-# widen the cascade; detection has to read the cgroup or the scope's UNIT_RESULT. PreToolUse:Bash
+# `.planning/backlog/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md`), kept
+# as-is by the 2026-10-06 ruling: a COMPOUND original with a trailing
+# non-pytest step (`pytest …; echo done`) lets the shell run the trailing step
+# after pytest is OOM-killed, and the caller sees that step's status —
+# **rc 0**, with `Failed with result 'oom-kill'` in the journal. The gate's
+# `137|143|124` cascade is STRUCTURALLY blind to that, because 0 is also what a
+# passing suite returns. Do not try to widen the cascade; detection has to read
+# the cgroup or the scope's UNIT_RESULT. (OOMPolicy=kill would close it for
+# foreground calls but turns every OOM into CC's opaque "Exit code 1" with the
+# output cut — measured 2026-10-06, refused.) PreToolUse:Bash
 # fires for a SUBAGENT's Bash calls too (HP-003), which is exactly the executor /
 # subagent pytest that the source incident OOM-killed.
 #
@@ -38,10 +49,12 @@
 # DHX_PYTEST_CAP_RUNTIME=<sec> to opt into a runtime ceiling.
 #
 # Mechanism: HP-041 PreToolUse input-rewrite — hookSpecificOutput.updatedInput
-# .command paired with permissionDecision "allow", applied on exit 0. The wrapped
-# command's real exit code propagates because `systemd-run --scope` runs
-# synchronously and returns the child's status (the same propagation the gate
-# relies on for its 137/143 fail-open cascade); no pipe, so no PIPESTATUS dance.
+# .command paired with permissionDecision "allow", applied on exit 0. The
+# original's exit code is untouched because the original runs unwrapped in the
+# tool's own shell; the helper only moved that shell first. A side effect, and a
+# correction: `cd` and `exit` in the original now behave exactly as unhooked —
+# the old inner `bash -c` silently discarded a `cd` and turned `exit N` into a
+# plain status.
 #
 # Budget resolution — TRUSTED env > UNTRUSTED per-project config > default:
 #   DHX_PYTEST_CAP_MEM      memory ceiling. Operator-set, so TRUSTED and
@@ -56,7 +69,7 @@
 #                           raise it past the ceiling. Closes the DHX-7 deferral.
 #
 # WHY THE VALIDATION IS A SECURITY CONTROL, NOT A NICETY: the rewrite below
-# FLATTENS the factory's tokens into a command STRING (`prefix + bash -c '…'`),
+# FLATTENS its tokens into a command STRING (`<helper> MemoryMax=… …; <original>`),
 # unlike the gate which execs an argv ARRAY. So an unvalidated budget value is
 # arbitrary command injection — `4G; rm -rf ~; echo` would land as executable
 # shell in the command CC then runs. Measured 2026-08-07 before the validator
@@ -97,7 +110,7 @@ cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null) || cwd=""
 # never reaches this hook — but a manually-wrapped command (or our own rewrite,
 # defensively) must pass through untouched.
 case "$cmd" in
-  *"systemd-run"*|*"MemoryMax"*|*"dhx-pytest-cgroup-cap"*) emit_noop ;;
+  *"systemd-run"*|*"MemoryMax"*|*"dhx-pytest-cgroup-cap"*|*"dhx-cgroup-selfscope"*) emit_noop ;;
 esac
 
 # --- Classify: is pytest the COMMAND being run (not merely an argument)? -------
@@ -142,7 +155,7 @@ cap_lib="$hook_dir/dhx-cgroup-cap.sh"
 . "$cap_lib" 2>/dev/null || emit_noop
 # Functions must exist after sourcing (truncated lib → fail open, run uncapped).
 declare -F dhx_cgroup_available >/dev/null 2>&1 || emit_noop
-declare -F dhx_cgroup_prefix_tokens >/dev/null 2>&1 || emit_noop
+declare -F dhx_cgroup_unit_label >/dev/null 2>&1 || emit_noop
 
 # Host can't honor the cap → run unchanged (uncapped, same as the gate's bare
 # fallback). Capping is defense-in-depth, never a hard gate on the command.
@@ -213,30 +226,47 @@ else
   fi
 fi
 TIME="${DHX_PYTEST_CAP_RUNTIME:-}"
+# The runtime ceiling lands in the command STRING too (2026-10-06 — the old
+# systemd-run token path never validated it): digits only, else drop it.
+case "$TIME" in *[!0-9]*|0*) TIME="" ;; esac
 
 # Belt-and-suspenders: whatever path produced MEM, it must satisfy the grammar
 # before it is interpolated. An env override that fails this falls back to the
 # default rather than injecting.
 dhx_cgroup_mem_token_valid "$MEM" || MEM="$DEFAULT_MEM"
 
-# --- Rewrite: wrap the WHOLE original command in the cgroup scope. -------------
-# The entire command (compound commands, cd-prefixes, env-prefixes included) runs
-# under `bash -c '<original>'` inside the scope, so the cap covers the full
-# subtree without argv-surgery. Single-quote escaping is the standard '\'' idiom;
-# jq --arg then handles JSON escaping. Tokens from the factory are whitespace-free
-# so the space-join is safe.
+# --- Rewrite: PREPEND the self-scope helper; the original stays top-level. ------
+# `<helper> MemoryMax=… [RuntimeMaxSec=…s] Label=…; <original>`. The helper moves
+# the Bash tool's own shell (its $PPID — CC spawns one per call and evals the
+# command in it) into a new capped scope, then the original runs in that shell,
+# so the cap covers the whole call exactly as the old `bash -c` wrap did — but
+# the original is no longer a quoted argument. CC re-checks its settings ask/deny
+# rules against the rewritten input (HP-061 "Measured 2026-10-06"); with the old
+# wrap a pytest compound slipped every prefix rule. Now each of the original's
+# segments is a top-level segment the rule matcher sees.
 #
-# Scope LABEL — `dhx-cap-pytest-<repo>-…` (2026-09-02). The factory names every
-# scope it builds so an OOM kill in `journalctl --user` is attributable on sight.
-# THIS consumer's kills are the ones a future investigation is most likely to
-# misread: they happen during ordinary work, not during a probe run someone
-# remembers starting. `dhx_cgroup_unit_label` sanitizes and never refuses, and the
-# emitted `--unit=` token is a whitespace-free literal — required, because the
-# space-join below hands the result to a shell this hook does not control.
-CAP_LABEL="pytest-${cwd##*/}"
-prefix=$(dhx_cgroup_prefix_tokens "$MEM" "$TIME" "$CAP_LABEL" | tr '\n' ' ') || emit_noop
-esc=${cmd//\'/\'\\\'\'}
-rewritten="${prefix}bash -c '$esc'"
+# `;`, not `&&`: a failed helper (it prints one stderr line) must fail OPEN —
+# `&&` would skip the original's first pipeline instead. The original is never
+# re-quoted or re-parsed: jq appends it to the prefix byte-for-byte (`$(…)` above
+# strips trailing newlines, so it is never round-tripped through a shell string).
+#
+# Every token is shell-inert by construction: MEM passed the narrow grammar, TIME
+# is digits, the label is `dhx_cgroup_unit_label`-sanitized ([A-Za-z0-9_-]), and
+# the helper path is refused unless it is [A-Za-z0-9/._-] — the space-join hands
+# the result to a shell this hook does not control.
+#
+# Scope LABEL — `dhx-cap-pytest-<repo>-…` (2026-09-02). The helper names the scope
+# so an OOM kill in `journalctl --user` is attributable on sight. THIS consumer's
+# kills are the ones a future investigation is most likely to misread: they
+# happen during ordinary work, not during a probe run someone remembers starting.
+helper="$hook_dir/dhx-cgroup-selfscope.sh"
+[ -x "$helper" ] || emit_noop
+case "$helper" in *[!A-Za-z0-9/._-]*) emit_noop ;; esac
+command -v busctl >/dev/null 2>&1 || emit_noop
+CAP_LABEL=$(dhx_cgroup_unit_label "pytest-${cwd##*/}") || emit_noop
+prefix="$helper MemoryMax=$MEM"
+[ -n "$TIME" ] && prefix="$prefix RuntimeMaxSec=${TIME}s"
+prefix="$prefix Label=$CAP_LABEL; "
 
 # updatedInput REPLACES the whole tool-input object — CC consumes it as
 # `updatedInput ?? original`, never a merge (verified from CC 2.1.241 source;
@@ -247,11 +277,15 @@ rewritten="${prefix}bash -c '$esc'"
 # premise. So: re-emit the ORIGINAL tool_input with only .command overridden.
 # $input parsed successfully above (cmd extraction gated on it), so this jq
 # cannot fail on parse.
-printf '%s' "$input" | jq -c --arg cmd "$rewritten" '{
+#
+# permissionDecision stays "allow": `updatedInput` without a decision is IGNORED
+# (HP-061). The allow no longer hides anything — CC's rule pass re-runs on the
+# rewritten input, whose segments are the original's plus the helper's.
+printf '%s' "$input" | jq -c --arg prefix "$prefix" '{
   hookSpecificOutput: {
     hookEventName: "PreToolUse",
     permissionDecision: "allow",
-    permissionDecisionReason: "dhx-pytest-cgroup-cap: wrapped mid-session pytest in a MemoryMax cgroup (DHX-7 OOM cap); exit code preserved",
-    updatedInput: (.tool_input | .command = $cmd)
+    permissionDecisionReason: "dhx-pytest-cgroup-cap: moved this call into a MemoryMax cgroup scope (DHX-7 OOM cap); command unchanged",
+    updatedInput: (.tool_input | .command = $prefix + .command)
   }
 }'

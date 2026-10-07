@@ -262,6 +262,39 @@ else
 fi
 
 # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# Scenario C (2026-10-06) — the cap reaches pytest inside a COMPOUND command.
+# Since the self-scope rewrite the original runs top-level in the calling shell
+# (the helper moved that shell into the scope), so a pytest that is NOT the first
+# segment must still land in the capped dhx-cap-*.scope. Reuses FAKE_A (it
+# publishes its cgroup + memory.max into $DHX_EV, then allocates 256 MB). With
+# OOMPolicy=continue the trailing step still runs after the kill — the visible
+# semantics the bash -c wrap had; the exit-0 hole stays tracked in its own brief.
+# The `sleep 0.5` makes [C2] discriminate the policy: under the default
+# OOMPolicy=stop systemd SIGTERMs the surviving shell inside that window (the
+# pre-fix wrap fails [C2] this way), an instant trailing step can win the race.
+# ----------------------------------------------------------------------------
+EVC="$TMP/evidence-c"; mkdir -p "$EVC"
+REW_C=$(printf '%s' '{"tool_input":{"command":"true; pytest; sleep 0.5; echo trail-ran"}}' \
+  | env "DHX_PYTEST_CAP_MEM=64M" bash "$HOOK" 2>/dev/null \
+  | jq -r '.hookSpecificOutput.updatedInput.command // empty' 2>/dev/null)
+if [ -z "$REW_C" ]; then
+  echo "FAIL [C] hook did not rewrite the compound command"; FAIL=$((FAIL+1))
+else
+  C_OUT=$(env "PATH=$FAKE_A:$PATH" "DHX_EV=$EVC" bash -c "$REW_C" 2>&1)
+  C_CG=$(cat "$EVC/cgpath" 2>/dev/null); C_MEM=$(cat "$EVC/memory.max" 2>/dev/null)
+  case "$C_CG" in
+    */dhx-cap-[A-Za-z0-9]*.scope)
+      if [ "$C_MEM" = "67108864" ]; then
+        echo "OK   [C1] compound: pytest (2nd segment) ran in ${C_CG##*/} under memory.max=64M"; PASS=$((PASS+1))
+      else echo "FAIL [C1] compound: scope found but memory.max='$C_MEM' (want 67108864)"; FAIL=$((FAIL+1)); fi ;;
+    *) echo "FAIL [C1] compound: pytest did not run in a dhx-cap-*.scope (cgroup '${C_CG:-<unpublished>}')"; FAIL=$((FAIL+1)) ;;
+  esac
+  if grep -q 'trail-ran' <<< "$C_OUT" && grep -q 'Killed' <<< "$C_OUT"; then
+    echo "OK   [C2] OOMPolicy=continue: pytest killed, the shell survived and ran the trailing step"; PASS=$((PASS+1))
+  else echo "FAIL [C2] expected a 'Killed' report AND the trailing step: $(tr '\n' ' ' <<< "$C_OUT")"; FAIL=$((FAIL+1)); fi
+fi
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

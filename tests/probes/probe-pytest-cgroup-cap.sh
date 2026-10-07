@@ -4,11 +4,12 @@
 # Deterministic regression probe for dhx/dhx-pytest-cgroup-cap.sh (DHX-7
 # mid-session pytest OOM cap). Covers, with NO real systemd-run invocation:
 #   - classifier — pytest-as-command (positive) vs pytest-as-argument (negative)
-#   - rewrite shape — systemd-run --user --scope + MemoryMax + MemorySwapMax=0,
-#     the ORIGINAL command preserved inside `bash -c '…'`, NO RuntimeMaxSec by
-#     default (memory-only)
-#   - quoting — a single-quoted -k expression survives (rewrite parses + the
-#     reconstructed inner argv is byte-identical to the original)
+#   - rewrite shape (2026-10-06) — `<dhx-cgroup-selfscope.sh> MemoryMax=… Label=…; `
+#     PREPENDED to the ORIGINAL command, which stays top-level and byte-identical
+#     (so CC's settings ask/deny rules still see its segments — HP-061), NO
+#     RuntimeMaxSec by default (memory-only). Cells [40]-[42] fail on the pre-fix
+#     `systemd-run … bash -c '<original>'` hook (negative-controlled 2026-10-06).
+#   - quoting — a single-quoted -k expression survives (rewrite parses)
 #   - config — DHX_PYTEST_CAP_MEM overrides the ceiling; DHX_PYTEST_CAP_RUNTIME
 #     opts a runtime cap back in
 #   - fail-open — empty command / bad JSON / already-wrapped / host lacks
@@ -20,7 +21,9 @@
 # Backs:
 #   - docs/decisions.md — 2026-06-30 DHX-7 mid-session pytest cgroup-cap row
 #   - docs/hook-patterns.md — HP-003 (PreToolUse:Bash fires for subagent calls),
-#     HP-041 (updatedInput rewrite), HP-045 (cgroup MemoryMax → 137)
+#     HP-041 (updatedInput rewrite), HP-045 (cgroup MemoryMax → 137), HP-061
+#     (rules are re-checked on the rewritten input — why the original stays top-level)
+#   - docs/decisions.md — 2026-10-06 self-scope rewrite row
 #   - .planning/backlog/shipped/2026-06-30-test-gate-cgroup-cap-mid-session-pytest-oom-design.md
 #
 # Run: bash tests/probes/probe-pytest-cgroup-cap.sh
@@ -88,11 +91,10 @@ assert_rewritten() {  # LABEL  ORIGINAL_CMD
     echo "FAIL $label (expected a rewrite, got: $HOOK_OUT)"; FAIL=$((FAIL+1)); return
   fi
   local ok=1
-  grep -Eq 'systemd-run --user --scope' <<< "$rc" || ok=0
-  grep -Eq 'MemoryMax=' <<< "$rc"                  || ok=0
-  grep -Eq 'MemorySwapMax=0' <<< "$rc"             || ok=0
-  grep -Fq "bash -c '" <<< "$rc"                   || ok=0
-  grep -Fq "$orig" <<< "$rc"                       || ok=0
+  grep -Eq '/dhx-cgroup-selfscope\.sh MemoryMax=' <<< "$rc" || ok=0
+  grep -Fq "bash -c '" <<< "$rc"                   && ok=0
+  # The original is the byte-identical TAIL, after the helper's `; ` (top-level).
+  [[ "$rc" == *"; $orig" ]]                        || ok=0
   # Preservation: updatedInput replaces the WHOLE tool_input, so the rewrite
   # must re-emit the caller's optional fields intact ({command} alone drops
   # them — the caller's 600000ms timeout reverts to the default and
@@ -178,11 +180,18 @@ run_hook '{"tool_input":{"command":""}}';                               assert_n
 run_hook 'not valid json at all';                                       assert_noop "[26] bad JSON → {}"
 run_hook '{"tool_input":{"command":"systemd-run --user --scope -- pytest"}}'; assert_noop "[27] already cgroup-wrapped → {}"
 run_hook '{"tool_input":{"command":"MemoryMax-mention pytest"}}';       assert_noop "[28] MemoryMax substring bypass → {}"
+run_hook '{"tool_input":{"command":"/x/dhx-cgroup-selfscope.sh MemoryMax=1G Label=x; pytest"}}'; assert_noop "[27c] already self-scoped → {} (no double move)"
 
 # Host lacks systemd-run → even a real pytest command is left unchanged.
 HOOK_OUT=$(printf '%s' '{"tool_input":{"command":"pytest"}}' \
   | env "PATH=$NO_SYSTEMD_BIN" bash "$HOOK" 2>/dev/null)
 assert_noop "[29] no systemd-run on PATH → fail-open {}"
+
+# systemd-run present but busctl absent → the helper could not move the shell, so
+# the hook must not rewrite at all (fail-open, unchanged command).
+HOOK_OUT=$(printf '%s' '{"tool_input":{"command":"pytest"}}' \
+  | env "PATH=$AVAIL_BIN:$NO_SYSTEMD_BIN" bash "$HOOK" 2>/dev/null)
+assert_noop "[29b] no busctl on PATH → fail-open {}"
 
 # ----------------------------------------------------------------------------
 # Per-project .claude/test-gate.json memory_max (2026-08-07 — DHX-7 deferral
@@ -255,6 +264,34 @@ cfg_run '{"memory_max":"8G"}'
 assert_mem "[39e] in-range 8G (statforge's pre-12G value) unchanged by the fix" "8G"
 cfg_run '{"memory_max":"1K"}'
 assert_mem "[39f] smallest suffixed value still honored" "1K"
+
+# ----------------------------------------------------------------------------
+# Rule visibility (2026-10-06, HP-061). CC re-checks its settings ask/deny rules on
+# the REWRITTEN input, so the original must remain a TOP-LEVEL command: the rewrite
+# is exactly `<helper> <tokens>; ` + the original, byte for byte. The pre-fix hook
+# quoted the original inside `bash -c '…'` and fails all three cells below.
+# ----------------------------------------------------------------------------
+ORIG40='python3 -m pytest --version >/dev/null 2>&1; echo dhx-deny-token ran'
+run_hook "$(jq -cn --arg c "$ORIG40" '{tool_input:{command:$c},cwd:"/tmp/repo-x"}')"
+RC=$(rewritten_cmd)
+PFX="${RC%"$ORIG40"}"
+if [ -n "$RC" ] && [ "$PFX$ORIG40" = "$RC" ] && \
+   grep -Eq '^/[A-Za-z0-9/._-]+/dhx-cgroup-selfscope\.sh MemoryMax=[0-9]+[KMGT]? Label=[A-Za-z0-9_-]+; $' <<< "$PFX"; then
+  echo "OK   [40] original stays top-level: rewrite = helper prefix + original, byte-exact"; PASS=$((PASS+1))
+else echo "FAIL [40] original is not a top-level tail of the rewrite: $RC"; FAIL=$((FAIL+1)); fi
+
+# Trailing newline survives (jq appends .command; never round-tripped through $(…)).
+run_hook "$(jq -cn --arg c $'pytest -q\n' '{tool_input:{command:$c}}')"
+if [ "$(jq -r '.hookSpecificOutput.updatedInput.command | endswith("; pytest -q\n")' <<< "$HOOK_OUT" 2>/dev/null)" = "true" ]; then
+  echo "OK   [41] original's trailing newline preserved byte-exact"; PASS=$((PASS+1))
+else echo "FAIL [41] original not preserved byte-exact: $HOOK_OUT"; FAIL=$((FAIL+1)); fi
+
+# The runtime ceiling now lands in the command string: digits only.
+run_hook '{"tool_input":{"command":"pytest"}}' "DHX_PYTEST_CAP_RUNTIME=30; touch $TMP/PWNED42; echo"
+RC=$(rewritten_cmd)
+if [ -n "$RC" ] && ! grep -Fq 'PWNED42' <<< "$RC" && ! grep -Fq 'RuntimeMaxSec' <<< "$RC"; then
+  echo "OK   [42] non-numeric DHX_PYTEST_CAP_RUNTIME dropped, never interpolated"; PASS=$((PASS+1))
+else echo "FAIL [42] runtime value reached the command unvalidated: $RC"; FAIL=$((FAIL+1)); fi
 
 # ----------------------------------------------------------------------------
 echo

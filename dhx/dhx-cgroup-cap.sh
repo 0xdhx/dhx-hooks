@@ -2,11 +2,17 @@
 # dhx-cgroup-cap.sh — shared cgroup memory-cap factory (NOT a hook; sourced).
 # Patterns: HP-045, HP-051, HP-059
 #
-# Single source of truth for the `systemd-run --user --scope` memory-cap wrap.
-# Sourced by BOTH consumers so the cap construction can never copy-drift:
-#   - dhx/dhx-test-gate.sh  (Stop hook — caps its OWN pytest runner)
+# Single source of truth for the memory-cap grammar, arithmetic, unit labels and
+# the gate's `systemd-run --user --scope` wrap. Sourced by:
+#   - dhx/dhx-test-gate.sh  (Stop hook — caps its OWN pytest runner via
+#     dhx_cgroup_prefix_tokens)
 #   - dhx/dhx-pytest-cgroup-cap.sh (PreToolUse:Bash — caps a subagent's OWN
 #     mid-session pytest, the DHX-7 OOM gap the gate's Stop-time wrap can't see)
+#   - dhx/dhx-cgroup-selfscope.sh (the helper that interceptor prepends since
+#     2026-10-06; it moves the Bash tool's shell into the scope over D-Bus)
+# COUPLING: the helper sets the SAME scope properties as dhx_cgroup_prefix_tokens
+# (MemoryMax, MemorySwapMax=0, CollectMode=inactive-or-failed), encoded for
+# StartTransientUnit instead of systemd-run. Change one, change both.
 #
 # Runtime behavior this lib relies on is HP-045: on this WSL2 host a
 # `systemd-run --user --scope` with `MemoryMax` + `MemorySwapMax=0` OOM-kills an
