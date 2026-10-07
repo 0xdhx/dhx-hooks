@@ -46,20 +46,29 @@ case "$INPUT" in
   *) exit 0 ;;
 esac
 
-FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
+# ONE NUL-framed parse of every field this hook reads (the 2026-09-25 envelope shape), so
+# file_path and session_id are BYTE-EXACT: `$(jq -r …)` stripped trailing newlines, and a
+# partial Read of a file named `x<LF>` was recorded as `x` — wrong-file state that
+# dhx-read-guard.js then matched against an Edit of `x` (2026-10-07 file_path newline row).
+# Exactly ONE envelope. NUL policy: a NUL in ANY field REJECTS the parse — no record, the
+# fail-toward-silence direction (the 2026-09-25 non-guard policy; no kernel path holds one).
+# The last `read` fails whenever jq dies before its final delimiter, so `|| exit 0` covers it.
+{ IFS= read -r -d '' FILE_PATH; IFS= read -r -d '' OFFSET; IFS= read -r -d '' LIMIT
+  IFS= read -r -d '' SESSION_ID; } < <(printf '%s' "$INPUT" | jq -n -j '
+  def f: (. // "") | tostring | if test("\u0000") then error("NUL in a field") else . end;
+  [inputs] | if length != 1 then error("not one envelope") else .[0] end |
+  (.tool_input.file_path | f), "\u0000", (.tool_input.offset | f), "\u0000",
+  (.tool_input.limit | f), "\u0000", (.session_id | f), "\u0000"' 2>/dev/null) || exit 0
 [ -z "$FILE_PATH" ] && exit 0
 
 # Confirm it is genuinely partial: offset/limit present-and-non-null (D-07 schema
 # treats null/absent equivalently — the case match above can hit on a present-but-
-# null field, so re-check with jq).
-OFFSET=$(echo "$INPUT" | jq -r '.tool_input.offset // empty' 2>/dev/null)
-LIMIT=$(echo "$INPUT" | jq -r '.tool_input.limit // empty' 2>/dev/null)
+# null field, so the parse re-checks).
 [ -z "$OFFSET" ] && [ -z "$LIMIT" ] && exit 0
 
 # D-11: session_id is untrusted and is a filename component. Reject-and-disable
 # (NOT sanitize) if empty / contains a path separator / `..` — exit silently so we
 # never write outside the cache dir or collide two session_ids onto one store.
-SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 [ -z "$SESSION_ID" ] && exit 0
 case "$SESSION_ID" in
   */*|*'\'*|*..*) exit 0 ;;
@@ -75,7 +84,8 @@ mkdir -p "$CACHE_DIR" 2>/dev/null || exit 0
 DETECT="${CACHE_DIR}/partial-read-detect-${SESSION_ID}.jsonl"
 
 # IN-02: resolve symlinks so the recorded path matches the guard's realpath lookup.
-RESOLVED=$(realpath "$FILE_PATH" 2>/dev/null || echo "$FILE_PATH")
+# Read NUL-terminated (`realpath -z`), never `$( )`, which strips a trailing newline.
+IFS= read -r -d '' RESOLVED < <(realpath -z -- "$FILE_PATH" 2>/dev/null) || RESOLVED=$FILE_PATH
 
 # WR-01: jq for JSONL escaping — paths containing `"` no longer break the schema.
 # REQ READ-06: bash `>>` is one atomic open(O_APPEND)+write() (< PIPE_BUF); no lock

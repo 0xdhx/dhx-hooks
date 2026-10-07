@@ -27,7 +27,15 @@ if ! command -v jq &>/dev/null; then
   exit 0
 fi
 
-FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // ""')
+# file_path is NUL-framed (the 2026-09-25 envelope shape), BYTE-EXACT since 2026-10-07:
+# `$(jq -r …)` stripped a trailing newline, so a write to `x.py<LF>` (not a source file)
+# flagged the turn and recorded `x.py`, another path, as where the write landed. Exactly
+# ONE envelope. NUL policy: DROP, as the old `$( )` did — the flag (tests run) never
+# loosens on one. session_id stays `$(jq -r)` on purpose: it keys the flag file, and
+# dhx-test-gate.sh reads its own copy the same way, so both sides must spell it alike.
+IFS= read -r -d '' FILE_PATH < <(printf '%s' "$INPUT" | jq -n -j '
+  [inputs] | if length != 1 then error("not one envelope") else .[0] end |
+  (.tool_input.file_path // "" | tostring | gsub("\u0000"; "")), "\u0000"' 2>/dev/null) || FILE_PATH=""
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // "unknown"')
 AGENT_ID=$(echo "$INPUT" | jq -r '.agent_id // ""')
 AGENT_TYPE=$(echo "$INPUT" | jq -r '.agent_type // ""')

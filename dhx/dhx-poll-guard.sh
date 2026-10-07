@@ -30,15 +30,24 @@ fi
 # D-14: cat fail-open
 INPUT=$(cat) || exit 0
 
-# D-14: jq guard, D-15: printf for paths
-FILE_PATH=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // empty') || exit 0
-SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty') || exit 0
+# D-14: jq guard (any parse failure exits 0), D-15: printf for paths.
+# ONE NUL-framed parse (the 2026-09-25 envelope shape), BYTE-EXACT since 2026-10-07:
+# `$(jq -r …)` stripped a trailing newline, so a distinct file `<task>.output<LF>` matched
+# the task-output pattern and shared the real output file's cooldown entry. Exactly ONE
+# envelope. NUL policy (a guard never loosens): file_path DROPS a NUL, as the old `$( )`
+# did; session_id ESCAPES it to `\0` (a hash key — two ids never collide onto one).
+{ IFS= read -r -d '' FILE_PATH; IFS= read -r -d '' SESSION_ID; } < <(printf '%s' "$INPUT" | jq -n -j '
+  [inputs] | if length != 1 then error("not one envelope") else .[0] end |
+  (.tool_input.file_path // "" | tostring | gsub("\u0000"; "")), "\u0000",
+  (.session_id // "" | tostring | gsub("\u0000"; "\\0")), "\u0000"' 2>/dev/null) || exit 0
 
-# D-07: Narrow path match — must match task output pattern
+# D-07: Narrow path match — must match task output pattern. The path is ONE record
+# (`grep -z`, fed with no trailing newline): line-mode grep matched `$` at the end of any
+# line, so `<task>.output<LF>` (or `…output<LF>x`) still looked like a task output file.
 PATTERNS="${POLL_GUARD_PATTERNS:-/tasks/.*\.output$}"
 MATCH=false
 for pat in $PATTERNS; do
-  if grep -qE "$pat" <<< "$FILE_PATH"; then
+  if grep -qzE "$pat" < <(printf '%s' "$FILE_PATH"); then
     MATCH=true; break
   fi
 done

@@ -66,9 +66,16 @@ INPUT=$(cat)
 
 if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 
-FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
-TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty')
-SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
+# ONE NUL-framed parse (the 2026-09-25 envelope shape), BYTE-EXACT since 2026-10-07:
+# `$(jq -r …)` stripped a trailing newline, so a write to `x.md<LF>` was observed as an
+# event on `x.md`, a different artifact. Exactly ONE envelope. NUL policy: a NUL in ANY
+# field REJECTS the parse (no observation), the 2026-09-25 non-guard policy.
+{ IFS= read -r -d '' FILE_PATH; IFS= read -r -d '' TOOL_NAME; IFS= read -r -d '' SESSION_ID; } < <(
+  printf '%s' "$INPUT" | jq -n -j '
+    def f: (. // "") | tostring | if test("\u0000") then error("NUL in a field") else . end;
+    [inputs] | if length != 1 then error("not one envelope") else .[0] end |
+    (.tool_input.file_path | f), "\u0000", (.tool_name | f), "\u0000", (.session_id | f), "\u0000"' 2>/dev/null) \
+  || exit 0
 
 [ -z "$FILE_PATH" ] && exit 0
 
@@ -87,7 +94,10 @@ esac
 
 [ -f "$FILE_PATH" ] || exit 0
 
-REPO_ROOT=$(git -C "$(dirname "$FILE_PATH")" rev-parse --show-toplevel 2>/dev/null) || exit 0
+# The parent dir by expansion and the root through a sentinel: `$( )` strips a trailing
+# newline from either (the prefilter above guarantees FILE_PATH has a `/`).
+REPO_ROOT=$(git -C "${FILE_PATH%/*}" rev-parse --show-toplevel 2>/dev/null && printf x) || exit 0
+REPO_ROOT=${REPO_ROOT%x}; REPO_ROOT=${REPO_ROOT%$'\n'}
 
 # Arming gate: inert in any repo without a committed cutover manifest --
 # arming is a property of the OBSERVED repo, not of hook installation (D-17,

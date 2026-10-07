@@ -27,10 +27,16 @@ INPUT=$(cat)
 
 command -v jq >/dev/null 2>&1 || exit 0
 
-TOOL=$(printf '%s' "$INPUT" | jq -r '.tool_name // empty')
+# ONE NUL-framed parse (the 2026-09-25 envelope shape), BYTE-EXACT since 2026-10-07:
+# `$(jq -r …)` stripped a trailing newline, so a new file `x.md<LF>` passed the `*.md` gate
+# and its birth was judged by whether `x.md` existed. Exactly ONE envelope (a bad one is a
+# silent pass). NUL policy: both fields DROP a NUL, as the old `$( )` did — the ask never
+# loosens on one.
+{ IFS= read -r -d '' TOOL; IFS= read -r -d '' FILE_PATH; } < <(printf '%s' "$INPUT" | jq -n -j '
+  [inputs] | if length != 1 then error("not one envelope") else .[0] end |
+  (.tool_name // "" | tostring | gsub("\u0000"; "")), "\u0000",
+  (.tool_input.file_path // "" | tostring | gsub("\u0000"; "")), "\u0000"' 2>/dev/null) || exit 0
 [ "$TOOL" = "Write" ] || exit 0
-
-FILE_PATH=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // empty')
 
 # Path gate: a memory FILE under an instance's (symlink) OR the resolved (shared)
 # memory dir — both contain "/.ccs/" … "/memory/" and end in .md. A repo's own

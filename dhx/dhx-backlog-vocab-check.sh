@@ -53,7 +53,14 @@ INPUT=$(cat)
 
 if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 
-FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
+# NUL-framed (the 2026-09-25 envelope shape), BYTE-EXACT since 2026-10-07: `$(jq -r …)`
+# stripped a trailing newline, so a write to `brief.md<LF>` checked `brief.md` — another
+# file — and reported its drift. Exactly ONE envelope. NUL policy: a NUL REJECTS the parse
+# (no check), the 2026-09-25 non-guard policy.
+IFS= read -r -d '' FILE_PATH < <(printf '%s' "$INPUT" | jq -n -j '
+  [inputs] | if length != 1 then error("not one envelope") else .[0] end |
+  (.tool_input.file_path // "" | tostring | if test("\u0000") then error("NUL in a field") else . end),
+  "\u0000"' 2>/dev/null) || exit 0
 [ -z "$FILE_PATH" ] && exit 0
 
 # Path gate: top-level .planning/backlog/*.md only. Terminal-subdir patterns
@@ -74,7 +81,10 @@ esac
 
 # Locate repo root from the touched brief; required to anchor --check's vocab
 # derivation (reads MILESTONES.md / ROADMAP.md / STATE.md relative to root).
-REPO_ROOT=$(git -C "$(dirname "$FILE_PATH")" rev-parse --show-toplevel 2>/dev/null) || exit 0
+# The parent dir by expansion and the root through a sentinel: `$( )` strips a trailing
+# newline from either (the path gate above guarantees FILE_PATH has a `/`).
+REPO_ROOT=$(git -C "${FILE_PATH%/*}" rev-parse --show-toplevel 2>/dev/null && printf x) || exit 0
+REPO_ROOT=${REPO_ROOT%x}; REPO_ROOT=${REPO_ROOT%$'\n'}
 
 # Locate the canonical regen tool. Honors DHX_TOOLS override (used by probes).
 REGEN="${DHX_TOOLS:-$HOME/.claude/dhx-tools}/backlog-regen.cjs"

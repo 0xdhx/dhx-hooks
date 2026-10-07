@@ -80,10 +80,20 @@ INPUT=$(cat 2>/dev/null || true)
 command -v jq >/dev/null 2>&1 || exit 0
 echo "$INPUT" | jq -e . >/dev/null 2>&1 || exit 0
 
-# Hot path: extract file_path, exit 0 unless this is a ROADMAP.md edit.
-FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
+# Hot path: extract file_path, exit 0 unless this is a ROADMAP.md edit. NUL-framed (the
+# 2026-09-25 envelope shape), BYTE-EXACT since 2026-10-07: `$(jq -r …)` and `$(basename …)`
+# stripped a trailing newline, so a write to a distinct file `ROADMAP.md<LF>` was gated as
+# the roadmap, its flips judged against the real ROADMAP.md on disk. Exactly ONE envelope
+# (a bad one never blocks). NUL policy (a gate never loosens): DROP, as the old `$( )` did.
+IFS= read -r -d '' FILE < <(printf '%s' "$INPUT" | jq -n -j '
+  [inputs] | if length != 1 then error("not one envelope") else .[0] end |
+  (.tool_input.file_path // "" | tostring | gsub("\u0000"; "")), "\u0000"' 2>/dev/null) || exit 0
 [ -z "$FILE" ] && exit 0
-case "$(basename "$FILE")" in
+# basename/dirname by expansion — no `$( )` strip. Trailing slashes go first, as
+# basename(1) and dirname(1) drop them.
+_f=$FILE
+while [[ "$_f" == ?*/ ]]; do _f=${_f%/}; done
+case "${_f##*/}" in
   ROADMAP.md) ;;     # the only target we gate
   *) exit 0 ;;       # any other write — silent pass
 esac
@@ -91,7 +101,7 @@ esac
 # Resolve the phase dir as the probe does: <planning>/phases/ next to ROADMAP.md.
 # A ROADMAP.md with no sibling phases/ dir is not a GSD active-milestone roadmap
 # (or has no phases yet) — nothing to check.
-PLANNING_DIR=$(dirname "$FILE")
+if [[ "$_f" == */* ]]; then PLANNING_DIR=${_f%/*}; PLANNING_DIR=${PLANNING_DIR:-/}; else PLANNING_DIR=.; fi
 PHASES_DIR="$PLANNING_DIR/phases"
 [ -d "$PHASES_DIR" ] || exit 0
 

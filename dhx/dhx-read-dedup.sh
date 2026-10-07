@@ -113,32 +113,35 @@ set -uo pipefail   # NOT -e; a hook error must never fail the user's Read.
 
 INPUT=$(cat)
 
-# --- parse (2 jq forks: file_path alone since it can hold spaces; rest as TSV) ---
-FILE_PATH=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
+# --- parse: ONE NUL-framed jq pass (the 2026-09-25 envelope shape), BYTE-EXACT ---
+# NOT `$(jq -r …)` for file_path: command substitution stripped a trailing newline, so a
+# Read of a distinct file `x<LF>` was resolved, stat'ed and recorded as `x` — and DENIED as
+# an in-window re-read of `x` (2026-10-07 file_path newline row). NOT @tsv either: tab is
+# IFS-whitespace, so `read` collapsed the empty offset/limit of a full read. NUL follows
+# every field, so an empty one keeps its delimiter. Exactly ONE envelope. NUL policy: a NUL
+# in ANY field REJECTS the parse (exit 0: pass the Read, record nothing) — this hook's
+# fail-toward-not-denying direction and the 2026-09-25 non-guard policy.
+{ IFS= read -r -d '' FILE_PATH; IFS= read -r -d '' TOOL_NAME; IFS= read -r -d '' OFFSET
+  IFS= read -r -d '' LIMIT; IFS= read -r -d '' SESSION_ID; IFS= read -r -d '' AGENT_ID; } < <(
+  printf '%s' "$INPUT" | jq -n -j '
+    def f: (. // "") | tostring | if test("\u0000") then error("NUL in a field") else . end;
+    [inputs] | if length != 1 then error("not one envelope") else .[0] end |
+    (.tool_input.file_path | f), "\u0000", (.tool_name | f), "\u0000",
+    (.tool_input.offset | f), "\u0000", (.tool_input.limit | f), "\u0000",
+    (.session_id | f), "\u0000", (.agent_id | f), "\u0000"' 2>/dev/null) || exit 0
 [ -z "$FILE_PATH" ] && exit 0
-
-# One field per line (NOT @tsv): tab is IFS-whitespace, so `read` collapses the empty
-# offset/limit fields of a full read and mis-assigns session_id. Line-per-field with
-# `IFS= read` keeps empty fields as empty lines. (offset/limit/session_id/tool_name
-# never contain newlines; file_path — which could — is extracted separately above.)
-{
-  IFS= read -r TOOL_NAME
-  IFS= read -r OFFSET
-  IFS= read -r LIMIT
-  IFS= read -r SESSION_ID
-  IFS= read -r AGENT_ID
-} < <(
-  printf '%s' "$INPUT" | jq -r '.tool_name // "", (.tool_input.offset // ""), (.tool_input.limit // ""), .session_id // "", .agent_id // ""' 2>/dev/null
-)
 
 # Matcher should scope to Read, but be defensive — only act on Read.
 [ "${TOOL_NAME:-}" = "Read" ] || exit 0
 
 # D-11: session_id is an untrusted filename component. Reject-and-disable (NOT sanitize)
 # if empty / path-separator / `..` — never write outside the cache dir or collide IDs.
+# A control char (newline included) rejects too: the parse is byte-exact now, while the
+# compaction-marker hook keys its file on the id's FIRST LINE — a split key would miss a
+# compaction and deny a Read whose content left context (2026-10-07 file_path newline row).
 [ -z "${SESSION_ID:-}" ] && exit 0
 case "$SESSION_ID" in
-  */*|*'\'*|*..*) exit 0 ;;
+  */*|*'\'*|*..*|*[[:cntrl:]]*) exit 0 ;;
 esac
 
 # Per-agent keying (HP-003): agent_id is populated on subagent tool calls, absent/empty on
@@ -148,7 +151,7 @@ esac
 AGENT_ID="${AGENT_ID:-}"
 if [ -n "$AGENT_ID" ]; then
   case "$AGENT_ID" in
-    */*|*'\'*|*..*) exit 0 ;;
+    */*|*'\'*|*..*|*[[:cntrl:]]*) exit 0 ;;
   esac
   AGENT_SUFFIX=".agent-${AGENT_ID}"
   AGENT_LABEL="$AGENT_ID"
@@ -157,8 +160,9 @@ else
   AGENT_LABEL="main"
 fi
 
-# IN-02: realpath so overlap keys on the canonical inode path.
-RESOLVED=$(realpath "$FILE_PATH" 2>/dev/null || printf '%s' "$FILE_PATH")
+# IN-02: realpath so overlap keys on the canonical inode path. Read NUL-terminated
+# (`realpath -z`), never `$( )`, which strips a trailing newline.
+IFS= read -r -d '' RESOLVED < <(realpath -z -- "$FILE_PATH" 2>/dev/null) || RESOLVED=$FILE_PATH
 # File must exist to stat it; if not, let Read surface the error.
 [ -f "$RESOLVED" ] || exit 0
 
@@ -260,7 +264,16 @@ SEQ=$(( SEQ + 1 ))
 PRIORS=""
 LINES_HINT=""   # set by the re-read branch when python resolves a line count to cache
 if [ -f "$STATE_FILE" ]; then
-  PRIORS=$(grep -F "\"path\":\"${RESOLVED}\"" "$STATE_FILE" 2>/dev/null || true)
+  # The prefilter key is the path AS jq WROTE IT. A path jq escapes (`"`, `\`, a control
+  # char such as the trailing <LF> the parse now keeps) gets its key from jq itself: spliced
+  # raw, a newline split `grep -F` into two patterns, the second (`"`) matching EVERY record,
+  # so another file's reads became this one's priors. python re-checks the path exactly.
+  case "$RESOLVED" in
+    *[\"\\[:cntrl:]]*) KEY=$(jq -cn --arg p "$RESOLVED" '{path: $p}' 2>/dev/null) || KEY=""
+                       KEY=${KEY#\{}; KEY=${KEY%\}} ;;
+    *) KEY="\"path\":\"${RESOLVED}\"" ;;
+  esac
+  [ -n "$KEY" ] && PRIORS=$(grep -F -- "$KEY" "$STATE_FILE" 2>/dev/null || true)
 fi
 
 if [ -n "$PRIORS" ] && command -v python3 >/dev/null 2>&1; then
@@ -302,6 +315,9 @@ for line in os.environ.get("PRIORS_DATA", "").splitlines():
     try:
         r = json.loads(line)
     except Exception:
+        continue
+    # The grep prefilter is a substring match; only THIS path's records are priors.
+    if not isinstance(r, dict) or r.get("path") != path:
         continue
     # TTL window: a read at/older than TTL is treated as scrolled-out / post-compaction,
     # i.e. no longer "in context" -> not counted toward overlap. `>=` matches Boucle's

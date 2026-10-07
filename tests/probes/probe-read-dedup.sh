@@ -61,6 +61,17 @@
 #                    per-agent stores (<sid>.jsonl vs <sid>.agent-<id>.jsonl)
 #   V-AGENT-WITHIN   the SAME agent's in-window repeat → denied, stats agent=<id>
 #   V-AGENT-BADID    unsafe agent_id (path-sep / `..`) → reject-and-disable, nothing written (D-11)
+#   --- file_path read byte-exact (2026-10-07 file_path newline row) ---
+#   V-NEWLINE-NAME   a Read of an existing file named `<name><LF>` records `<name><LF>`, never
+#                    `<name>`; a following in-window read of the DISTINCT file `<name>` is NOT
+#                    denied as its re-read (reds against dd4e67f1's `$(jq -r …)` extraction)
+#   V-NEWLINE-REREAD the newline-named file's own in-window re-read IS denied (prefilter key)
+#   V-NEWLINE-NOCROSS a first read of `<b><LF>` after a read of `<a>` (same size) is NOT denied:
+#                    a raw LF split the `grep -F` prefilter into a `"` pattern matching every record
+#   V-QUOTE-REREAD   a `"`-named file's in-window re-read IS denied (jq-escaped prefilter key)
+#   V-NEWLINE-BADID  a control char in session_id → reject-and-disable (the compaction marker
+#                    keys on the id's first line, so a split key must never deny)
+#   DHX_PROBE_HOOK overrides the hook under test (drive a pre-fix copy to see the reds).
 #   NOTE: legacy measurement sections above run with DHX_READ_DEDUP_DENY_DISABLED=1 (they assert
 #   Phase-1 log-only semantics, which the kill-switch preserves exactly).
 #
@@ -75,7 +86,7 @@
 #                       all writes contained in $SBX — both roots are mktemp subdirs)
 set -uo pipefail
 
-HOOK="/home/dhx/repos/hooks/dhx/dhx-read-dedup.sh"
+HOOK="${DHX_PROBE_HOOK:-/home/dhx/repos/hooks/dhx/dhx-read-dedup.sh}"
 SBX=$(mktemp -d)
 [[ -n "$SBX" && -d "$SBX" ]] || { echo "FAIL fixture setup: mktemp -d failed for SBX (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$SBX"' EXIT
@@ -440,6 +451,36 @@ for bad_aid in "a/b" ".." 'x\y'; do
     bad "V-AGENT-BADID leaked on [$bad_aid] (rc=$RC out=[$OUT] files=$WROTE)"
   fi
 done
+
+# --- V-NEWLINE-*: file_path is read byte-exact (2026-10-07 file_path newline row) ---
+SBX_NL="$SBX/newline"; mkdir -p "$SBX_NL/cache" "$SBX_NL/w"
+runNL(){ DHX_READ_DEDUP_STATE_DIR="$SBX_NL/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_NL/data" \
+         DHX_READ_DEDUP_DENY_DISABLED=0 bash "$HOOK"; }
+mkNL(){ printf '{"tool_name":"Read","session_id":"%s","tool_input":{"file_path":%s}}' "${2:-sidnl}" \
+          "$(jq -cn --arg p "$1" '$p')"; }   # JSON-encoded, so a trailing LF survives as \n
+NLW=$(realpath "$SBX_NL/w")
+printf 'plain\n' > "$NLW/n"; printf 'newline-named\n' > "$NLW/n"$'\n'
+OUT=$(mkNL "$NLW/n"$'\n' | runNL)
+chk "V-NEWLINE-NAME first read of <n><LF> not denied" "${OUT:-<empty>}" "<empty>"
+chk "V-NEWLINE-NAME recorded path is <n><LF>, byte-exact" \
+    "$(tail -1 "$SBX_NL/cache/read-dedup/sidnl.jsonl" 2>/dev/null | jq -r --arg p "$NLW/n"$'\n' '.path == $p')" "true"
+OUT=$(mkNL "$NLW/n" | runNL)
+chk "V-NEWLINE-NAME distinct <n> not denied as a re-read of <n><LF>" "${OUT:-<empty>}" "<empty>"
+OUT=$(mkNL "$NLW/n"$'\n' | runNL)
+chk "V-NEWLINE-REREAD <n><LF> own in-window re-read denied" \
+    "$(echo "$OUT" | jq -r '.hookSpecificOutput.permissionDecision' 2>/dev/null)" "deny"
+printf 'same\n' > "$NLW/a"; printf 'same\n' > "$NLW/b"$'\n'; touch -r "$NLW/a" "$NLW/b"$'\n'
+mkNL "$NLW/a" sidnc | runNL >/dev/null
+OUT=$(mkNL "$NLW/b"$'\n' sidnc | runNL)
+chk "V-NEWLINE-NOCROSS first read of <b><LF> after <a> not denied" "${OUT:-<empty>}" "<empty>"
+printf 'quoted\n' > "$NLW/q\"x"
+mkNL "$NLW/q\"x" sidq | runNL >/dev/null
+OUT=$(mkNL "$NLW/q\"x" sidq | runNL)
+chk "V-QUOTE-REREAD a quote-named file's in-window re-read denied" \
+    "$(echo "$OUT" | jq -r '.hookSpecificOutput.permissionDecision' 2>/dev/null)" "deny"
+OUT=$(mkNL "$NLW/a" "sid"'\n'"x" | runNL); RC=$?
+WROTE=$(find "$SBX_NL/cache/read-dedup" -maxdepth 1 -name 'sid*x*' 2>/dev/null | wc -l)
+chk "V-NEWLINE-BADID control char in session_id → silent, nothing written" "$RC:${OUT:-<empty>}:$WROTE" "0:<empty>:0"
 
 echo
 echo "$PASS passed, $FAIL failed"

@@ -34,8 +34,15 @@ INPUT=$(cat)
 
 if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 
-TOOL=$(echo "$INPUT" | jq -r '.tool_name // empty')
-FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
+# ONE NUL-framed parse (the 2026-09-25 envelope shape), BYTE-EXACT since 2026-10-07:
+# `$(jq -r …)` stripped a trailing newline, so a write to a distinct file
+# `NN-CONTEXT.md<LF>` was gated as `NN-CONTEXT.md` and its marker count read from that
+# other file. Exactly ONE envelope (a bad one never blocks). NUL policy (a guard never
+# loosens): both fields DROP a NUL, exactly as the old `$( )` did.
+{ IFS= read -r -d '' TOOL; IFS= read -r -d '' FILE_PATH; } < <(printf '%s' "$INPUT" | jq -n -j '
+  [inputs] | if length != 1 then error("not one envelope") else .[0] end |
+  (.tool_name // "" | tostring | gsub("\u0000"; "")), "\u0000",
+  (.tool_input.file_path // "" | tostring | gsub("\u0000"; "")), "\u0000"' 2>/dev/null) || exit 0
 
 # Gate: Only CONTEXT.md files in .planning/phases/
 case "$FILE_PATH" in

@@ -18,7 +18,13 @@ INPUT=$(cat)
 
 if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 
-FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
+# NUL-framed (the 2026-09-25 envelope shape), BYTE-EXACT since 2026-10-07: `$(jq -r …)`
+# stripped a trailing newline, so a Write to a distinct file `NN-CONTEXT.md<LF>` was gated
+# (and could be blocked) as a CONTEXT.md. Exactly ONE envelope (a bad one never blocks).
+# NUL policy (a gate never loosens): DROP, exactly as the old `$( )` did.
+IFS= read -r -d '' FILE_PATH < <(printf '%s' "$INPUT" | jq -n -j '
+  [inputs] | if length != 1 then error("not one envelope") else .[0] end |
+  (.tool_input.file_path // "" | tostring | gsub("\u0000"; "")), "\u0000"' 2>/dev/null) || exit 0
 
 # Gate 1: Only CONTEXT.md files in .planning/phases/
 case "$FILE_PATH" in
