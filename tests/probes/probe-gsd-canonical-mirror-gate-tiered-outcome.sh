@@ -52,6 +52,13 @@
 #                           identity under every spelling, own remediation, no
 #                           marker opens it, nor does DHX_SKIP_DRIFT_GATE (which
 #                           still silences every other arm)
+#   (cc) byte-exact target — 2026-10-07 a newline (file name or directory segment) is
+#                           part of the name: distinct newline-bearing files pass, a
+#                           hardlink that IS a guarded file blocks (71e67b52 let it
+#                           through — the strip was a bypass too), NUL keeps its
+#                           denial, a LF/NUL-suffixed session_id borrows no marker.
+#                           GATE=<71e67b52 gate> reds 19: the exit-0, hardlink,
+#                           NUL-warning and session cases
 #   Negative control 2026-10-06: GATE=<pre-change gate> reds 19 assertions across
 #   (n)(o)(p)(r)(s)(u). The precision/valve assertions (q)(r-dhx)(s-dhx)(t)(u-real)
 #   assert exit 0, which a gate guarding nothing passes trivially; they were proven
@@ -700,6 +707,93 @@ assert "[bb] DHX_GSD_MANIFEST override: the overridden file is the oracle → ex
 cp "$MANIFEST_OK" "$SB7/.claude/gsd-file-manifest.json"
 run_gate_m "$SB7/lane/gsd-file-manifest.json" "$MANIFEST_OK" "$SB7"
 assert "[bb] …and the live default stays an oracle under that override (alias spelling) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+
+# ════ 2026-10-07 byte-exact target: a newline is part of the name (sandbox HOME $SB8) ════
+# // INVARIANT: the gate classifies the exact bytes file_path names. `$( )` strips trailing
+# // newlines, so before this a DISTINCT file named `gsd-file-manifest.json<LF>` blocked as the
+# // manifest, `hooks/<listed><LF>` was re-keyed onto the listed file, and a directory segment
+# // ending in <LF> (`.claude<LF>/…`) resolved onto ~/.claude through the realpath captures —
+# // all false BLOCKs (backlog brief 2026-10-07-mirror-gate-trailing-newline-path-
+# // misidentified). The strip cut the other way too: a HARDLINK of the manifest or of a listed
+# // hook, named with a trailing <LF>, was stripped to a name that does not exist, so identity
+# // (`-ef`) never matched it and the write passed — a silent bypass. On 71e67b52 every exit-0
+# // case, both hardlink cases, the NUL-warning case and both session cases red (19); only the
+# // real-path controls pass on both.
+SB8="$TMPDIR/sbhome-newline"
+NL=$'\n'
+mkdir -p "$SB8/.claude/hooks" "$SB8/.claude$NL" "$SB8/.claude/hooks$NL" "$SB8/elsewhere"
+cp "$MANIFEST_OK" "$SB8/.claude/gsd-file-manifest.json"
+printf 'g\n' > "$SB8/.claude/hooks/gsd-statusline.js"
+printf 'd\n' > "$SB8/.claude/gsd-file-manifest.json$NL"
+printf 'd\n' > "$SB8/.claude/gsd-file-manifest.json$NL$NL"
+printf 'd\n' > "$SB8/.claude/hooks/gsd-statusline.js$NL"
+printf 'd\n' > "$SB8/.claude$NL/gsd-file-manifest.json"
+printf 'd\n' > "$SB8/.claude/hooks$NL/gsd-statusline.js"
+ln "$SB8/.claude/gsd-file-manifest.json" "$SB8/elsewhere/m.json$NL"
+ln "$SB8/.claude/hooks/gsd-statusline.js" "$SB8/.claude/hooks/alias.js$NL"
+run_gate_e() {  # $1=envelope JSON → OUT, EC — DEFAULT manifest under $SB8
+  OUT=$(printf '%s' "$1" | env -u DHX_GSD_MANIFEST HOME="$SB8" DHX_DRAFT_BUFFER_DIR="$MARKER_DIR" \
+    DHX_BACKUP_META="$BACKUP_META_EMPTY" bash "$GATE" 2>&1)
+  EC=$?
+}
+env_for() {  # $1=file_path [$2=tool] [$3=jq session_id expression] → envelope on stdout
+  jq -n --arg sid "$SESSION_ID" --arg file "$1" --arg t "${2:-Edit}" \
+    "{session_id:(${3:-\$sid}), tool_name:\$t, cwd:\"/tmp\", tool_input:{file_path:\$file}}"
+}
+rm -f "$MARKER"
+# Fixture identity is asserted, not assumed: each distinct name exists and is NOT the file
+# its newline-stripped spelling names; each hardlink IS.
+for pair in "gsd-file-manifest.json$NL|gsd-file-manifest.json" "gsd-file-manifest.json$NL$NL|gsd-file-manifest.json" \
+            "hooks/gsd-statusline.js$NL|hooks/gsd-statusline.js" "$NL/gsd-file-manifest.json|/gsd-file-manifest.json" \
+            "hooks$NL/gsd-statusline.js|hooks/gsd-statusline.js"; do
+  d="$SB8/.claude${pair%%|*}"; [[ "${pair%%|*}" == "$NL"* ]] || d="$SB8/.claude/${pair%%|*}"
+  s="$SB8/.claude${pair#*|}"; [[ "${pair#*|}" == /* ]] || s="$SB8/.claude/${pair#*|}"
+  assert "[cc] fixture $(printf %q "${d#"$SB8"/}") exists and is NOT -ef $(printf %q "${s#"$SB8"/}")" \
+    bash -c '[ -f "$1" ] && ! [ "$1" -ef "$2" ]' _ "$d" "$s"
+done
+assert "[cc] fixture: elsewhere/m.json<LF> IS the manifest, hooks/alias.js<LF> IS the listed hook" \
+  bash -c '[ "$1" -ef "$2" ] && [ "$3" -ef "$4" ]' _ "$SB8/elsewhere/m.json$NL" "$SB8/.claude/gsd-file-manifest.json" \
+  "$SB8/.claude/hooks/alias.js$NL" "$SB8/.claude/hooks/gsd-statusline.js"
+for t in Edit Write; do
+  for sp in ".claude/gsd-file-manifest.json$NL" ".claude/gsd-file-manifest.json$NL$NL" ".claude/hooks/gsd-statusline.js$NL" \
+            ".claude$NL/gsd-file-manifest.json" ".claude/hooks$NL/gsd-statusline.js" ".claude$NL//gsd-file-manifest.json"; do
+    run_gate_e "$(env_for "$SB8/$sp" "$t")"
+    assert "[cc] $t $(printf %q "$sp") (a distinct file) → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+  done
+  run_gate_e "$(env_for "$SB8/elsewhere/m.json$NL" "$t")"
+  assert "[cc] $t hardlink elsewhere/m.json<LF> (IS the manifest) → exit 2, keyed as gsd-file-manifest.json" \
+    bash -c '[ "$1" = "2" ] && grep -qF "edit of gsd-file-manifest.json —" <<<"$2"' _ "$EC" "$OUT"
+  run_gate_e "$(env_for "$SB8/.claude/hooks/alias.js$NL" "$t")"
+  assert "[cc] $t hardlink hooks/alias.js<LF> (IS the listed hook) → exit 2, keyed as hooks/gsd-statusline.js" \
+    bash -c '[ "$1" = "2" ] && grep -qF "edit of hooks/gsd-statusline.js —" <<<"$2"' _ "$EC" "$OUT"
+  run_gate_e "$(env_for "$SB8/.claude/gsd-file-manifest.json" "$t")"
+  assert "[cc] $t control: the real manifest → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+  run_gate_e "$(env_for "$SB8/.claude/hooks/gsd-statusline.js" "$t")"
+  assert "[cc] $t control: the real listed hook → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+done
+# NUL policy. file_path: a NUL is dropped exactly as the old `$( )` dropped it, so the denial
+# stands — and no bash `ignored null byte` warning leaks into the block message any more.
+run_gate_e "$(jq -n --arg sid "$SESSION_ID" --arg f "$SB8/.claude/gsd-file-manifest.json" \
+  '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:($f + "\u0000")}}')"
+assert "[cc] manifest + NUL → still exit 2 (a guard never loosens on a NUL)" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[cc] …and the message opens with BLOCKED:, no bash null-byte warning" bash -c '[[ "$1" == BLOCKED:* ]]' _ "$OUT"
+# session_id: a marker for $SESSION_ID opens the listed hook (control); a session_id carrying a
+# trailing LF or a NUL is a DIFFERENT id and must not borrow that marker (71e67b52 stripped/dropped
+# the byte and unlocked it).
+jq -n --arg sid "$SESSION_ID" --arg exp "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" \
+  '{session_id:$sid, paths:["hooks/gsd-statusline.js"], expires_at:$exp, reason:"probe newline fixture"}' > "$MARKER"
+run_gate_e "$(env_for "$SB8/.claude/hooks/gsd-statusline.js" Edit)"
+assert "[cc] control: a valid marker for this session opens the listed hook → exit 0" bash -c '[ "$1" = "0" ]' _ "$EC"
+run_gate_e "$(env_for "$SB8/.claude/hooks/gsd-statusline.js" Edit '$sid + "\n"')"
+assert "[cc] session_id + LF does NOT borrow that marker → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_e "$(env_for "$SB8/.claude/hooks/gsd-statusline.js" Edit '$sid + "\u0000"')"
+assert "[cc] session_id + NUL does NOT borrow that marker → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+rm -f "$MARKER"
+for e in '{"session_id":"s","tool_input":"str"}' '{"session_id":"s","tool_input":{"file_path":null}}' \
+         '{"session_id":"s","tool_input":{}}' 'null'; do
+  run_gate_e "$e"
+  assert "[cc] malformed / empty envelope $e → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+done
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

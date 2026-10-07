@@ -120,9 +120,21 @@ echo "$INPUT" | jq -e . >/dev/null 2>&1 || exit 0
 # jq precondition — if jq is missing the gate cannot reason; fail open (exit 0)
 command -v jq >/dev/null 2>&1 || exit 0
 
-# Single jq parse (per D-27): extract file_path + session_id from the envelope
-FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
-SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
+# Single field-extraction parse (per D-27; the `jq -e .` above is the only other parse):
+# file_path + session_id, NUL-framed (the 2026-09-25 envelope-parse ruling). BYTE-EXACT
+# since 2026-10-07: `$(jq -r …)` stripped trailing newlines, so a distinct file named
+# `gsd-file-manifest.json<LF>` was classified as the manifest and `hooks/<listed><LF>` was
+# re-keyed onto the listed file — false BLOCKs (backlog brief 2026-10-07-mirror-gate-
+# trailing-newline-path-misidentified) — while a HARDLINK of a guarded file named with a
+# trailing <LF> was stripped to a name that does not exist, missed identity, and PASSED.
+# NUL policy per field: file_path DROPS a NUL, exactly
+# as the old `$( )` did, so a guard decision never loosens on one; session_id ESCAPES it to
+# the two chars `\0`, which the sanitizer below empties (no marker possible — fail-safe).
+# The fallback catches a parse that dies before the delimiters (e.g. a non-object
+# tool_input); `read` cannot see a jq failure after both were written, and none exists here.
+{ IFS= read -r -d '' FILE; IFS= read -r -d '' SESSION_ID; } < <(printf '%s' "$INPUT" | jq -j '
+  (.tool_input.file_path // "" | tostring | gsub("\u0000"; "")), "\u0000",
+  (.session_id // "" | tostring | gsub("\u0000"; "\\0")), "\u0000"' 2>/dev/null) || { FILE=""; SESSION_ID=""; }
 [ -z "$FILE" ] && exit 0
 
 # Session-id sanitization (T-16-06 marker-path-injection defense). This guard
@@ -162,6 +174,9 @@ esac
 #   linked gsd skill dir) stays guarded.
 # Cost: the one `realpath` fork; a second only for `//`/`/./` spellings or a
 # linked ~/.claude. A failed resolution leaves FILE unchanged.
+# Every resolution is read NUL-terminated (`realpath -z` + `read -d ''`), never `$( )`:
+# command substitution strips trailing newlines, so a directory segment ending in one
+# (`~/.claude<LF>/gsd-file-manifest.json`) resolved onto the manifest (2026-10-07).
 # (Spelling-independent membership for the hooks/ + scripts/ surfaces is the File
 # identity step below; this block serves the prefix arms and the arm routing.)
 # `if [[ ]]`, never a `case "$FILE"` block: the arm block below must stay the FIRST
@@ -169,19 +184,19 @@ esac
 _base=${FILE##*/}
 if [[ "$FILE" == */* ]]; then _dir=${FILE%/*}; else _dir=.; fi
 if [ -z "$_base" ] || [ "$_base" = "." ] || [ "$_base" = ".." ]; then
-  _phys=$(realpath -m -- "$FILE" 2>/dev/null)
+  IFS= read -r -d '' _phys < <(realpath -mz -- "$FILE" 2>/dev/null) || _phys=""
 else
-  _pd=$(realpath -m -- "${_dir:-/}" 2>/dev/null)
+  IFS= read -r -d '' _pd < <(realpath -mz -- "${_dir:-/}" 2>/dev/null) || _pd=""
   _phys=""; [ -n "$_pd" ] && _phys="${_pd%/}/$_base"
 fi
 _hc="$HOME/.claude"
-if [ -L "$_hc" ]; then _phc=$(realpath -m -- "$_hc" 2>/dev/null); else _phc="$_hc"; fi
+if [ -L "$_hc" ]; then IFS= read -r -d '' _phc < <(realpath -mz -- "$_hc" 2>/dev/null) || _phc=""; else _phc="$_hc"; fi
 if [ -n "$_phys" ] && [ -n "$_phc" ] && [[ "$_phys" == "$_phc/"* ]]; then
   FILE="$_hc/${_phys#"$_phc"/}"
 elif [ -n "$_phys" ] && [[ "$FILE" == */../* || "$FILE" == */.. ]]; then
   FILE="$_phys"
 elif [[ "$FILE" == *//* || "$FILE" == */./* || "$FILE" == */. ]]; then
-  _norm=$(realpath -ms -- "$FILE" 2>/dev/null)
+  IFS= read -r -d '' _norm < <(realpath -msz -- "$FILE" 2>/dev/null) || _norm=""
   [ -n "$_norm" ] && FILE="$_norm"
 fi
 
