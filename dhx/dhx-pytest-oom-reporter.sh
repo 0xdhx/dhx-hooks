@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+#
+# dhx-pytest-oom-reporter.sh — PostToolUse + PostToolUseFailure:Bash. Tells the model
+# when this call's pytest memory cap OOM-killed a process, and that the call's exit
+# status is therefore not a test result.
+# Patterns: HP-003, HP-039, HP-041, HP-074, HP-081
+#
+# WHY (2026-10-06, brief .planning/backlog/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md).
+# dhx-pytest-cgroup-cap.sh moves a pytest call's shell into a MemoryMax scope with
+# OOMPolicy=continue: the kernel kills only the victim and the shell runs on. So
+# `pytest …; echo done` reports the trailing step's status — 0 included — after the
+# suite was memory-killed. The operator ruled (2026-10-06) that this is a BUDGET
+# OVERRUN SURFACED TO THE MODEL: exit codes stay untouched, OOMPolicy stays
+# `continue`, and this hook adds the missing signal. `$?` cannot be the detector —
+# it is 0 by construction in exactly the case that matters.
+#
+# DETECTION reads the journal, never `$?`:
+#   - the scope is gone by the time this hook runs (CollectMode=inactive-or-failed;
+#     5/5 samples on CC 2.1.292, HP-081), so `memory.events` cannot be read post-hoc;
+#   - under OOMPolicy=continue the scope ends `Deactivated successfully`, NOT
+#     `Failed with result 'oom-kill'`. The kill's journal record is the per-kill
+#     line `<unit>: A process of this unit has been killed by the OOM killer.`,
+#     MESSAGE_ID fe6faa94e7774663a0da52717891d8ef (HP-081).
+#   - CORRELATION: the interceptor labels the scope `…-t<token>-<pid>-<rand>.scope`,
+#     token = dhx_cgroup_call_token(tool_use_id) (dhx-cgroup-cap.sh). This hook
+#     derives the same token from the same id, so it reads THIS call's scope only.
+#   - The query is by MESSAGE_ID (~10 ms), never `journalctl -u '<glob>'`, which
+#     enumerates every unit and measured 5.4 s here (HP-081).
+#
+# BOUND: the kill line was journaled 14-37 ms BEFORE this hook started and was
+# readable on the first query in 5/5 samples (HP-081). The query also asks for the
+# scope's end record (Deactivated / Failed with result): seeing the end without a
+# kill line is a definite "no OOM", so the common capped call costs ONE query. Only
+# a scope that has not ended (a backgrounded child still running in it, or a cap
+# that was never applied) retries: at most 10 queries 50 ms apart, ~0.6 s, then
+# silence. `run_in_background` calls are skipped outright: their PostToolUse fires
+# before the work ends, so no answer exists yet.
+#
+# COST on every other Bash call: a `read` builtin and one `case` — no fork — before
+# the exit (the payload must contain the helper's rewrite prefix to go further).
+#
+# EVENTS: PostToolUse carries the hole itself (exit 0 is a success). PostToolUseFailure
+# carries the 137/non-zero case, where bash's `Killed` line already shows but does
+# not say WHY; its additionalContext reaches the model (HP-074 2026-10-06 paragraph).
+# Both payloads carry the REWRITTEN command (HP-041 2026-10-06 paragraph), which is
+# what the prefix match below keys on.
+#
+# NOT COVERED: a pytest backgrounded INSIDE the call (`pytest … & …`) that is killed
+# after the call returns, and the Stop-hook gate (dhx-test-gate.sh), which is not a
+# tool call — see docs/decisions.md 2026-10-06 exit-0 reporter row.
+#
+# FAIL-OPEN and SILENT: any missing tool, parse failure, or journal error exits 0 with
+# no output. Only a positively identified kill speaks.
+set -u
+
+IFS= read -r -d '' input || true
+case "$input" in *"dhx-cgroup-selfscope.sh MemoryMax="*) ;; *) exit 0 ;; esac
+
+command -v jq >/dev/null 2>&1 || exit 0
+command -v journalctl >/dev/null 2>&1 || exit 0
+
+# One jq pass; none of these fields can carry a newline (MemoryMax is grammar-bound
+# by the interceptor, the id is [A-Za-z0-9_]).
+fields=$(printf '%s' "$input" | jq -r '
+  (.tool_input.command // "") as $c
+  | ($c | capture("^/[A-Za-z0-9/._-]+/dhx-cgroup-selfscope\\.sh MemoryMax=(?<m>[0-9]+[KMGT]?) ") | .m) as $m
+  | [.hook_event_name // "", .tool_use_id // "", ((.duration_ms // -1) | floor | tostring),
+     (if .tool_input.run_in_background == true then "bg" else "fg" end), $m] | .[]' 2>/dev/null) || exit 0
+{ IFS= read -r ev; IFS= read -r tuid; IFS= read -r dur_ms; IFS= read -r bg; IFS= read -r mem; } <<< "$fields"
+[ -n "${mem:-}" ] || exit 0          # the helper is not this command's prefix
+[ "${bg:-}" = "fg" ] || exit 0
+case "${ev:-}" in PostToolUse|PostToolUseFailure) ;; *) exit 0 ;; esac
+
+hook_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 0
+# shellcheck source=/dev/null
+. "$hook_dir/dhx-cgroup-cap.sh" 2>/dev/null || exit 0
+declare -F dhx_cgroup_call_token >/dev/null 2>&1 || exit 0
+tok=$(dhx_cgroup_call_token "$tuid")
+[ -n "$tok" ] || exit 0
+
+# Window: the call's own duration plus slack; 700 s when the payload has none (the
+# Bash tool's ceiling is 600 s).
+case "$dur_ms" in ''|*[!0-9]*) dur_ms=695000 ;; esac
+since=$(( $(date +%s) - dur_ms / 1000 - 5 ))
+
+ID_OOM=fe6faa94e7774663a0da52717891d8ef
+ID_DEACT=7ad2d189f7e94e70a38c781354912448
+ID_FAIL=d9b373ed55a64feb8242e02dbe79a49c
+re="^dhx-cap-.*-t${tok}-[0-9]+-[0-9]+\\.scope\$"
+
+kills=0 unit="" ended=0
+for _try in 1 2 3 4 5 6 7 8 9 10; do
+  rows=$(timeout 2 journalctl --user --since "@$since" \
+           "MESSAGE_ID=$ID_OOM" "MESSAGE_ID=$ID_DEACT" "MESSAGE_ID=$ID_FAIL" \
+           -o json --no-pager 2>/dev/null \
+         | jq -r --arg re "$re" 'select((.USER_UNIT // "") | test($re)) | "\(.MESSAGE_ID) \(.USER_UNIT)"' 2>/dev/null)
+  if [ -n "$rows" ]; then
+    kills=$(grep -c "^$ID_OOM " <<< "$rows")
+    unit=$(awk 'NR==1{print $2}' <<< "$rows")
+    grep -Eq "^($ID_DEACT|$ID_FAIL) " <<< "$rows" && ended=1
+  fi
+  [ "$kills" -gt 0 ] && break
+  [ "$ended" -eq 1 ] && exit 0
+  sleep 0.05
+done
+[ "$kills" -gt 0 ] || exit 0
+
+note="dhx-pytest-oom-reporter: this call ran under a MemoryMax=$mem memory cap and the kernel OOM-killed $kills process(es) in it (journal: $unit — 'A process of this unit has been killed by the OOM killer.')."
+if [ "$ev" = "PostToolUse" ]; then
+  note="$note The call reported success only because a command after the kill ran and set the exit status: it is NOT a test result, and the suite did not finish."
+else
+  note="$note The non-zero exit is that memory kill (137 when pytest ran last), not a test verdict."
+fi
+note="$note Treat it as a memory-budget overrun: rerun a narrower selection, or raise the cap with DHX_PYTEST_CAP_MEM (a repo's .claude/test-gate.json memory_max can only lower it)."
+
+jq -nc --arg ev "$ev" --arg note "$note" \
+  '{hookSpecificOutput: {hookEventName: $ev, additionalContext: $note}}'
+exit 0

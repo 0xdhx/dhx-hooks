@@ -258,6 +258,23 @@
             "type": "command",
             "command": "bash \"$HOME/.claude/hooks/dhx-pkg-install-filter.sh\"",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-pytest-oom-reporter.sh\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-pytest-oom-reporter.sh\"",
+            "timeout": 5
           }
         ]
       }

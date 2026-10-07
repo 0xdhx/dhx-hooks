@@ -188,6 +188,19 @@ dhx_cgroup_unit_label() {
   printf '%s\n' "$s"
 }
 
+# dhx_cgroup_call_token RAW — a short correlation token from a CC `tool_use_id`
+# (2026-10-06, the exit-0 OOM reporter). The PreToolUse interceptor appends it to its
+# scope label as `-t<token>`, and dhx-pytest-oom-reporter.sh derives the same token
+# from the same id in the post-call payload, so the reporter finds THIS call's scope
+# in the journal and no other. The token is the last 10 of the id's [A-Za-z0-9]
+# characters (the random tail of `toolu_…`). An id with fewer than 10 yields an empty
+# line: no correlation, never a weak one. Never returns nonzero.
+dhx_cgroup_call_token() {
+  local s="${1:-}"
+  s="${s//[^A-Za-z0-9]/}"
+  if [ "${#s}" -ge 10 ]; then printf '%s\n' "${s: -10}"; else printf '\n'; fi
+}
+
 # dhx_cgroup_prefix_tokens MEM [TIME] [LABEL] — emit the systemd-run scope prefix as
 # one token per line, terminated by `--`. Every token is whitespace-free, so a caller
 # may either `mapfile` it into an array (direct argv exec — the gate) OR join it

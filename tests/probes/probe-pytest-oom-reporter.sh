@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# probe-pytest-oom-reporter.sh
+#
+# End-to-end probe for dhx/dhx-pytest-oom-reporter.sh — the exit-0-after-OOM signal.
+# Runs the REAL interceptor (dhx-pytest-cgroup-cap.sh) and helper under a 64M cap, executes
+# the rewrite with a faked 256 MB pytest, then feeds the reporter the post-call payload CC
+# would send (the REWRITTEN command, the same tool_use_id — HP-041 2026-10-06 paragraph).
+#
+#   [1] compound `pytest; echo trailing` → rc 0 → PostToolUse note: OOM, "NOT a test result"
+#   [2] `pytest` last → rc 137 → PostToolUseFailure note: "not a test verdict"
+#   [3] NEGATIVE — a non-OOM compound → silent. Liveness: the call's scope is in the journal.
+#   [4] NEGATIVE — the same OOM compound rewritten by the PRE-CHANGE interceptor (pinned at
+#       c91237fb, no call token in the label) → silent. Liveness: the kill IS journaled for
+#       that scope, so the silence is the missing correlation, not a missing kill.
+#   [5] NEGATIVE — isolation: a non-OOM call right after [1]'s OOM, same window → silent.
+#   [6] NEGATIVE — the helper merely mentioned (not the prefix), and run_in_background → silent.
+#   [7] label shape: the call token survives a 60-char repo name inside the 40-char bound,
+#       and the `dhx-cap-pytest-<repo>-` stem is kept.
+# The "without the reporter" control is the e2e probe's [C2]: the same compound, rc 0, a
+# `Killed` line, and nothing else.
+#
+# Backs:
+#   - docs/decisions.md — 2026-10-06 exit-0 OOM reporter row
+#   - docs/hook-patterns.md — HP-081 (journal record + timing), HP-041 / HP-074 2026-10-06 paragraphs
+#   - .planning/backlog/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md (AC 3: a probe
+#     covers the compound shape under a cap)
+#
+# Host-gated like probe-pytest-cgroup-cap-e2e.sh: no delegated memory controller → soft-SKIP.
+#
+# Run: bash tests/probes/probe-pytest-oom-reporter.sh
+#
+# SAFE_FOR_LIVE: no   (executes real transient user scopes via busctl StartTransientUnit that
+#                       OOM-kill a faked pytest, and reads the live user journal; scopes
+#                       self-clean under live user@.service. Fixtures under a per-run mktemp.)
+# RUNTIME: ~5s
+
+set -u
+
+REPO="/home/dhx/repos/hooks"
+CAP="$REPO/dhx/dhx-pytest-cgroup-cap.sh"
+REP="$REPO/dhx/dhx-pytest-oom-reporter.sh"
+PRE_CHANGE_SHA="c91237fb"
+TMP=$(mktemp -d /tmp/probe-pytest-oom-reporter.XXXXXX)
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed"; exit 1; }
+trap 'rm -rf "$TMP"' EXIT
+
+PASS=0 FAIL=0
+ok()   { echo "OK   $1"; PASS=$((PASS+1)); }
+bad()  { echo "FAIL $1"; FAIL=$((FAIL+1)); }
+
+CONTROLLERS="/sys/fs/cgroup/user.slice/user-${UID}.slice/user@${UID}.service/cgroup.controllers"
+if [ ! -r "$CONTROLLERS" ] || ! grep -qw memory "$CONTROLLERS" 2>/dev/null \
+   || ! command -v journalctl >/dev/null 2>&1 || ! command -v busctl >/dev/null 2>&1; then
+  echo "SKIP probe-pytest-oom-reporter — memory controller undelegated or journalctl/busctl missing"
+  echo "0 passed, 0 failed (skipped)"
+  exit 0
+fi
+
+BIN_OOM="$TMP/bin-oom"; BIN_OK="$TMP/bin-ok"; mkdir -p "$BIN_OOM" "$BIN_OK"
+cat > "$BIN_OOM/pytest" <<'EOF'
+#!/usr/bin/env bash
+exec /usr/bin/python3 -c '
+b = bytearray(256 * 1024 * 1024)
+for i in range(0, len(b), 4096):
+    b[i] = 1
+'
+EOF
+printf '#!/bin/sh\necho small-pytest-ok\nexit 0\n' > "$BIN_OK/pytest"
+chmod +x "$BIN_OOM/pytest" "$BIN_OK/pytest"
+
+ID_OOM=fe6faa94e7774663a0da52717891d8ef
+RUNID="$$${RANDOM}${RANDOM}000000000"
+# mkid X → a tool_use_id whose 10-char token tail is unique per run AND per cell (real ids end
+# in random characters; ids sharing a tail would share a token, which is not a real-world shape)
+mkid() { printf 'toolu_01%s%s' "${RUNID:0:9}" "$1"; }
+
+# rewrite HOOK ID CMD [CWD] → the interceptor's updatedInput.command
+rewrite() {
+  jq -nc --arg id "$2" --arg c "$3" --arg cwd "${4:-$REPO}" \
+     '{tool_use_id:$id, cwd:$cwd, tool_input:{command:$c}}' \
+    | env DHX_PYTEST_CAP_MEM=64M bash "$1" 2>/dev/null \
+    | jq -r '.hookSpecificOutput.updatedInput.command // empty' 2>/dev/null
+}
+# report EVENT ID REWRITTEN [BG] → the reporter's stdout
+report() {
+  jq -nc --arg ev "$1" --arg id "$2" --arg c "$3" --argjson bg "${4:-false}" \
+     '{hook_event_name:$ev, tool_use_id:$id, duration_ms:2000, tool_input:{command:$c, run_in_background:$bg}}' \
+    | bash "$REP" 2>/dev/null
+}
+# oom_units / any_units FRAG → this run's scopes matching FRAG with a kill / an end record.
+# Retried for up to ~1 s: a query issued a few ms after the shell exits can beat the
+# scope's end record into the journal (seen once, with the reporter stubbed out).
+T_START=$(( $(date +%s) - 2 ))
+_jq_units() {  # FRAG MESSAGE_ID…
+  local frag="$1" out i; shift
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    out=$(journalctl --user --since "@$T_START" "${@/#/MESSAGE_ID=}" -o json --no-pager 2>/dev/null \
+            | jq -r '.USER_UNIT // empty' | grep -F -- "$frag")
+    [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+    sleep 0.1
+  done
+}
+oom_units() { _jq_units "$1" "$ID_OOM"; }
+any_units() { _jq_units "$1" 7ad2d189f7e94e70a38c781354912448 d9b373ed55a64feb8242e02dbe79a49c; }
+ctx() { jq -r '.hookSpecificOutput.additionalContext // empty' <<< "$1" 2>/dev/null; }
+
+# ---- [1] OOM compound, rc 0 → PostToolUse note ----------------------------------------
+ID1=$(mkid A); TOK1="${ID1//[^A-Za-z0-9]/}"; TOK1="${TOK1: -10}"
+R1=$(rewrite "$CAP" "$ID1" "pytest; echo trailing")
+O1=$(env "PATH=$BIN_OOM:$PATH" bash -c "$R1" 2>&1); RC1=$?
+OUT1=$(report PostToolUse "$ID1" "$R1"); C1=$(ctx "$OUT1")
+if [ "$RC1" -eq 0 ] && grep -q Killed <<< "$O1" \
+   && [ "$(jq -r '.hookSpecificOutput.hookEventName' <<< "$OUT1" 2>/dev/null)" = "PostToolUse" ] \
+   && grep -q "OOM-killed 1 process" <<< "$C1" && grep -q "NOT a test result" <<< "$C1" \
+   && grep -q -- "-t${TOK1}-" <<< "$C1"; then
+  ok "[1] OOM compound exits 0 → PostToolUse note names this call's scope (-t$TOK1-) and says NOT a test result"
+else bad "[1] rc=$RC1 out='$(tr '\n' ' ' <<< "$O1")' reporter='$OUT1'"; fi
+
+# ---- [2] pytest last, rc 137 → PostToolUseFailure note --------------------------------
+ID2=$(mkid B)
+R2=$(rewrite "$CAP" "$ID2" "pytest")
+{ env "PATH=$BIN_OOM:$PATH" bash -c "$R2" >/dev/null 2>&1; RC2=$?; } 2>/dev/null
+OUT2=$(report PostToolUseFailure "$ID2" "$R2"); C2=$(ctx "$OUT2")
+if [ "$RC2" -eq 137 ] && [ "$(jq -r '.hookSpecificOutput.hookEventName' <<< "$OUT2" 2>/dev/null)" = "PostToolUseFailure" ] \
+   && grep -q "not a test verdict" <<< "$C2"; then
+  ok "[2] OOM with pytest last exits 137 → PostToolUseFailure note (not a test verdict)"
+else bad "[2] rc=$RC2 reporter='$OUT2'"; fi
+
+# ---- [3] non-OOM compound → silent; liveness: the scope ran and ended ------------------
+ID3=$(mkid C); TOK3="${ID3//[^A-Za-z0-9]/}"; TOK3="${TOK3: -10}"
+R3=$(rewrite "$CAP" "$ID3" "pytest; echo trailing")
+env "PATH=$BIN_OK:$PATH" bash -c "$R3" >/dev/null 2>&1; RC3=$?
+OUT3=$(report PostToolUse "$ID3" "$R3")
+if [ "$RC3" -eq 0 ] && [ -z "$OUT3" ] && [ -n "$(any_units "-t${TOK3}-")" ] && [ -z "$(oom_units "-t${TOK3}-")" ]; then
+  ok "[3] non-OOM capped compound → silent (its scope -t$TOK3- ran and ended with no kill)"
+else bad "[3] rc=$RC3 reporter='$OUT3' scope_seen='$(any_units "-t${TOK3}-")'"; fi
+
+# ---- [4] pre-change interceptor → no token → silent; liveness: the kill IS journaled ----
+PRE="$TMP/pre"; mkdir -p "$PRE"
+if git -C "$REPO" show "$PRE_CHANGE_SHA:dhx/dhx-pytest-cgroup-cap.sh" > "$PRE/dhx-pytest-cgroup-cap.sh" 2>/dev/null; then
+  cp "$REPO/dhx/dhx-cgroup-cap.sh" "$REPO/dhx/dhx-cgroup-selfscope.sh" "$PRE/"
+  ID4=$(mkid D)
+  R4=$(rewrite "$PRE/dhx-pytest-cgroup-cap.sh" "$ID4" "pytest; echo trailing" "/x/prerun${RUNID}")
+  env "PATH=$BIN_OOM:$PATH" bash -c "$R4" >/dev/null 2>&1; RC4=$?
+  OUT4=$(report PostToolUse "$ID4" "$R4")
+  if [ "$RC4" -eq 0 ] && [ -z "$OUT4" ] && [ -n "$(oom_units "pytest-prerun${RUNID}-")" ] \
+     && ! grep -q -- "-t" <<< "$(grep -o 'Label=[^;]*' <<< "$R4")"; then
+    ok "[4] pre-change interceptor ($PRE_CHANGE_SHA): kill journaled, no call token → reporter silent"
+  else bad "[4] rc=$RC4 rewrite='$R4' reporter='$OUT4' kill='$(oom_units "pytest-prerun${RUNID}-")'"; fi
+else bad "[4] cannot read the pre-change interceptor at $PRE_CHANGE_SHA"; fi
+
+# ---- [5] isolation: a clean call after [1]'s OOM, same window → silent ------------------
+ID5=$(mkid E)
+R5=$(rewrite "$CAP" "$ID5" "pytest; echo trailing")
+env "PATH=$BIN_OK:$PATH" bash -c "$R5" >/dev/null 2>&1
+OUT5=$(report PostToolUse "$ID5" "$R5")
+if [ -z "$OUT5" ] && [ -n "$C1" ]; then ok "[5] a clean call after another call's OOM → silent (no cross-talk)"
+else bad "[5] reporter='$OUT5' (after [1]: '${C1:0:40}')"; fi
+
+# ---- [6] mention-only and run_in_background → silent -------------------------------------
+OUT6a=$(report PostToolUse "$ID1" "echo /x/dhx-cgroup-selfscope.sh MemoryMax=64M Label=y; pytest")
+OUT6b=$(report PostToolUse "$ID1" "$R1" true)
+if [ -z "$OUT6a" ] && [ -z "$OUT6b" ] && [ -n "$C1" ]; then
+  ok "[6] helper mentioned but not the prefix → silent; run_in_background (same OOM'd id) → silent"
+else bad "[6] mention='$OUT6a' bg='$OUT6b'"; fi
+
+# ---- [7] label shape under a long repo name ----------------------------------------------
+LONG="/x/$(printf 'r%.0s' $(seq 1 60))"
+R7=$(jq -nc --arg cwd "$LONG" '{tool_use_id:"toolu_01ABCDEFGHIJKLMNOPQRSTUVWX", cwd:$cwd, tool_input:{command:"pytest"}}' \
+      | env DHX_PYTEST_CAP_MEM=64M bash "$CAP" 2>/dev/null | jq -r '.hookSpecificOutput.updatedInput.command // empty')
+L7=$(grep -o 'Label=[A-Za-z0-9_-]*' <<< "$R7"); L7="${L7#Label=}"
+if [[ "$L7" == pytest-rrr*-tOPQRSTUVWX ]] && [ "${#L7}" -le 40 ]; then
+  ok "[7] 60-char repo: label '$L7' (${#L7} chars) keeps the pytest-<repo>- stem and the full token"
+else bad "[7] label '$L7' (${#L7} chars) from rewrite '$R7'"; fi
+
+echo
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

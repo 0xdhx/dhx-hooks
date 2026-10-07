@@ -29,15 +29,18 @@
 # shape the cap no longer covers: none — every command this classifier matches
 # is capped, compounds included, as before.
 #
-# KNOWN HOLE (2026-09-03, open brief
-# `.planning/backlog/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md`), kept
-# as-is by the 2026-10-06 ruling: a COMPOUND original with a trailing
-# non-pytest step (`pytest …; echo done`) lets the shell run the trailing step
-# after pytest is OOM-killed, and the caller sees that step's status —
-# **rc 0**, with `Failed with result 'oom-kill'` in the journal. The gate's
-# `137|143|124` cascade is STRUCTURALLY blind to that, because 0 is also what a
-# passing suite returns. Do not try to widen the cascade; detection has to read
-# the cgroup or the scope's UNIT_RESULT. (OOMPolicy=kill would close it for
+# EXIT-0 AFTER OOM — REPORTED, NOT CHANGED (2026-10-06): a COMPOUND original with
+# a trailing non-pytest step (`pytest …; echo done`) lets the shell run the
+# trailing step after pytest is OOM-killed, and the caller sees that step's
+# status — **rc 0**. Under OOMPolicy=continue the scope then ends `Deactivated
+# successfully`; the kill's only journal record is the per-kill line
+# `A process of this unit has been killed by the OOM killer.` (MESSAGE_ID
+# fe6faa94…). The gate's `137|143|124` cascade is STRUCTURALLY blind to that,
+# because 0 is also what a passing suite returns. Do not try to widen the
+# cascade. dhx-pytest-oom-reporter.sh (PostToolUse + PostToolUseFailure) reads
+# that journal line for the scope carrying this call's `-t<token>` label and
+# tells the model the status is not a test result; the exit code stays as is
+# (operator ruling 2026-10-06, docs/decisions.md). (OOMPolicy=kill would close it for
 # foreground calls but turns every OOM into CC's opaque "Exit code 1" with the
 # output cut — measured 2026-10-06, refused.) PreToolUse:Bash
 # fires for a SUBAGENT's Bash calls too (HP-003), which is exactly the executor /
@@ -269,6 +272,21 @@ helper="$hook_dir/dhx-cgroup-selfscope.sh"
 case "$helper" in *[!A-Za-z0-9/._-]*) emit_noop ;; esac
 command -v busctl >/dev/null 2>&1 || emit_noop
 CAP_LABEL=$(dhx_cgroup_unit_label "pytest-${cwd##*/}") || emit_noop
+# Call token (2026-10-06): `-t<token>` from this call's tool_use_id, so
+# dhx-pytest-oom-reporter.sh can find THIS call's scope in the journal after the
+# call returns (the scope is already collected by then). The repo part is cut to 27
+# chars so the token always survives dhx_cgroup_unit_label's 40-char bound:
+# 27 + `-t` + 10 = 39. The `dhx-cap-pytest-<repo>-` stem is unchanged — the e2e
+# probe's [A3]/[C1] glob, cross-repo claude-scope-peaks.sh and the troubleshooting
+# scope-name table all read it. No id, or a missing token function → today's label,
+# still capped; the reporter just cannot correlate, so it stays silent.
+call_tok=""
+if declare -F dhx_cgroup_call_token >/dev/null 2>&1; then
+  call_tok=$(dhx_cgroup_call_token "$(printf '%s' "$input" | jq -r '.tool_use_id // empty' 2>/dev/null)")
+fi
+if [ -n "$call_tok" ]; then
+  CAP_LABEL="${CAP_LABEL:0:27}"; CAP_LABEL="${CAP_LABEL%-}-t$call_tok"
+fi
 prefix="$helper MemoryMax=$MEM"
 [ -n "$TIME" ] && prefix="$prefix RuntimeMaxSec=${TIME}s"
 prefix="$prefix Label=$CAP_LABEL; "
