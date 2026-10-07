@@ -164,9 +164,16 @@
 # commands — precisely the autonomous-runtime threat the deny rule guards
 # (#7232). No branching on agent_id; uniform enforcement.
 #
-# Detection (each shell-separator-delimited segment is parsed independently,
-# with a running effective-cwd carried ACROSS segments for `cd` redirection):
-#   1. Tokenize segment on whitespace (v1 floor: no full shell-quoting).
+# Detection (each simple command is parsed independently, with a running
+# effective-cwd carried ACROSS commands for `cd` redirection):
+#   1. Split the command into the simple commands that will EXECUTE with the shared
+#      shell tokenizer (dhx/lib/shell-commands.js CLI, 2026-10-07): quotes honoured,
+#      heredoc bodies and quoted text kept as data, `NAME=` / env / command / timeout /
+#      sudo / nice wrappers and if / then / do / ! stripped, and bash -c / sh -c /
+#      eval / xargs / find -exec bodies, ( … ) subshells, `&`, $( … ) and backticks
+#      unwrapped. Only invoked when the command mentions `git`. If node or the CLI is
+#      unavailable, the legacy whitespace / sed splitter runs instead (degraded,
+#      never fail-open).
 #   2. A bare `cd <path>` segment updates the running effective-cwd; subsequent
 #      `git` segments resolve their effective dir against it (catches
 #      `cd /common && git checkout -b x`).
@@ -176,29 +183,17 @@
 #      Arg-takers consume the next token.
 #   5. Dispatch on the subcommand: push / reset / clean / checkout / switch / add.
 #
-# Known v1 false-positives (acceptable; widen if observed):
-#   - Quoted positional args containing literal `+`/colons (e.g.,
-#     `git push origin "+special-tag"`). v1 whitespace tokenizer doesn't
-#     unquote; the `+` still looks like a refspec. Rare in practice.
+# A quoted `"+tag"` refspec IS a force refspec once unquoted — git receives `+tag` —
+# so blocking it is correct, not a false positive.
 #
-# KNOWN v1 FALSE-NEGATIVE — COMMAND SUBSTITUTION (every arm, not just `add`):
-#   A `git` invocation inside `$(...)` or backticks is INVISIBLE to this hook. Step 3
-#   requires the segment's FIRST token to be `git`; in `echo "x $(git add -A) y"` the
-#   first token is `echo`, so the segment is allowed and bash then runs `git add -A`
-#   anyway. Verified 2026-07-09 for all four shapes — `echo "\`git add -A\`"`,
-#   `echo "$(git add -A)"`, `cd <shared> && echo "\`git add -A\`"`, `FOO=$(git add -A)`
-#   — and it applies equally to the pre-existing checkout/switch/clean/reset arms
-#   (`echo "\`git checkout -b x\`"` also slips through). It is NOT specific to the add arm.
-#
-#   Found the hard way: a session writing `echo "  \`git add -A\` -> rc=$?"` as a LABEL
-#   accidentally executed it against the skills primary. It staged nothing only because
-#   the tree happened to be clean at that instant. This is precisely the accident class
-#   the guard exists for, arriving through the one door it does not watch.
-#
-#   Fixing it needs a real shell tokenizer (or a bash `-n`-style parse), which the HP-037
-#   anchor deliberately scoped out. Until then this is a documented hole, not a covered
-#   case — do NOT read a green probe run as coverage of it.
-#   Tracked: docs/backlog.md `command-substitution-blind-spot`.
+# COMMAND SUBSTITUTION — closed 2026-10-07. A `git` inside `$( … )` or backticks used to
+# be invisible (the first token of `echo "x $(git add -A) y"` is `echo`); a session once
+# executed `echo "  \`git add -A\` -> rc=$?"` against the skills primary that way. The
+# extractor now returns the substitution as its own command (probe cells T17/T18).
+# RESIDUALS (stated): a script run from a FILE (`bash x.sh`, `cat x | bash`) is not read;
+# a body built at runtime (`eval "$X"` with X not assigned literally in the same string)
+# is not seen here — the deny re-evaluator in dhx-key-read-guard.js refuses those when a
+# Bash deny rule exists; push-option VALUES are not parsed.
 #
 # HP-028 discipline: all command inspection uses here-strings (`<<<`),
 # never `cmd | grep -q`.
@@ -211,12 +206,24 @@ if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 
 CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || echo "")
 [[ -n "$CMD" ]] || exit 0
+# Every arm needs a `git` word; a command that never says git cannot trip one.
+[[ "$CMD" == *git* ]] || exit 0
 
-# ── Split the command on shell separators ────────────────────────────────
-# Convert &&, ||, ;, |, and literal newlines into newline-delimited segments.
-# Use a here-string into sed (no pipe — sidesteps HP-028 entirely; sed reads
-# all input either way).
-SPLIT=$(sed -e 's/&&/\n/g' -e 's/||/\n/g' -e 's/;/\n/g' -e 's/|/\n/g' <<<"$CMD")
+# ── Split the command into the simple commands that will execute ─────────
+# The shared extractor prints `<argc>\0<word>\0…` per command. Its exit code is
+# appended as one more NUL field so an extractor failure cannot pass for "no
+# commands": anything but `__rc=0` drops to the legacy splitter below.
+SELF_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+SHELL_COMMANDS_CLI="${DHX_SHELL_COMMANDS_CLI:-$SELF_DIR/lib/shell-commands.js}"
+FIELDS=()
+EXTRACTED=0
+if command -v node >/dev/null 2>&1 && [[ -f "$SHELL_COMMANDS_CLI" ]]; then
+  mapfile -d '' -t FIELDS < <(node "$SHELL_COMMANDS_CLI" <<<"$CMD" 2>/dev/null; printf '__rc=%s\0' "$?")
+  if [[ ${#FIELDS[@]} -gt 0 && "${FIELDS[-1]}" == "__rc=0" ]]; then
+    unset 'FIELDS[-1]'
+    EXTRACTED=1
+  fi
+fi
 
 BLOCK_REASON=""
 # WARN channel (commit arm, v1): non-blocking advisory on exit 0 — HP-049:
@@ -342,12 +349,9 @@ is_redirected() {
 #   1  segment blocked; sets BLOCK_REASON
 # Reads/updates RUNNING_CWD (a bare `cd <path>` segment updates it).
 inspect_segment() {
-  local segment="$1"
-  local -a tokens
-  # v1 floor: whitespace-split. Real shell tokenization (quotes, $-expansion)
-  # is out of scope; the HP-037 anchor narrows this hook to syntactic bypasses
-  # of the deny strings — those bypasses are themselves whitespace-tokenized.
-  read -ra tokens <<<"$segment" || return 0
+  # One simple command's words: dequoted by the shared extractor (or, in the
+  # degraded legacy path, whitespace-split).
+  local -a tokens=("$@")
   [[ ${#tokens[@]} -gt 0 ]] || return 0
 
   # Strip leading shell-noise (a trimmed segment can start with empty token)
@@ -358,7 +362,7 @@ inspect_segment() {
 
   # ── Shell-state redirection: a bare `cd <path>` segment updates the running
   # effective-cwd so subsequent `git` segments resolve against it. The
-  # separator splitter already turned `cd /x && git …` into two segments, so a
+  # splitter already turned `cd /x && git …` into two segments, so a
   # `cd` segment here is bare (`cd <path>` possibly with trailing tokens we
   # ignore). Resolve relative paths against the prior running cwd.
   if [[ "${tokens[$i]:-}" == "cd" ]]; then
@@ -374,7 +378,7 @@ inspect_segment() {
     return 0
   fi
 
-  # First-token must be `git` (v1 floor — bare git, no leading env/assignments)
+  # First token must be `git` (assignments and wrappers were stripped upstream)
   [[ "${tokens[$i]:-}" == "git" ]] || return 0
   i=$((i + 1))
 
@@ -756,11 +760,11 @@ inspect_segment() {
   esac
 }
 
-# Iterate segments
-while IFS= read -r SEGMENT; do
-  [[ -n "$SEGMENT" ]] || continue
-  if ! inspect_segment "$SEGMENT"; then
-    cat >&2 <<EOF
+# Inspect one command's words; on a block, print the refusal and exit 2.
+run_segment() {
+  SEGMENT="$*"
+  inspect_segment "$@" && return 0
+  cat >&2 <<EOF
 BLOCKED: git destructive-op guard tripped on $BLOCK_REASON
 
   command: $CMD
@@ -791,10 +795,31 @@ If this command is genuinely correct, invoke git directly outside Claude's
 Bash tool. This guard is an accident tripwire for the shared working tree,
 not an unforgeable boundary.
 EOF
-    echo "BLOCKED: git destructive-op guard tripped on $BLOCK_REASON"
-    exit 2
-  fi
-done <<<"$SPLIT"
+  echo "BLOCKED: git destructive-op guard tripped on $BLOCK_REASON"
+  exit 2
+}
+
+if [[ $EXTRACTED -eq 1 ]]; then
+  idx=0
+  while [[ $idx -lt ${#FIELDS[@]} ]]; do
+    n="${FIELDS[$idx]}"
+    [[ "$n" =~ ^[0-9]+$ ]] || break
+    if [[ $n -gt 0 ]]; then
+      run_segment "${FIELDS[@]:$((idx + 1)):$n}"
+    fi
+    idx=$((idx + n + 1))
+  done
+else
+  # Legacy splitter (degraded): &&, ||, ;, | and newlines, quote-blind; each
+  # segment whitespace-split. Here-string into sed — no pipe (HP-028).
+  SPLIT=$(sed -e 's/&&/\n/g' -e 's/||/\n/g' -e 's/;/\n/g' -e 's/|/\n/g' <<<"$CMD")
+  while IFS= read -r LINE; do
+    [[ -n "$LINE" ]] || continue
+    read -ra LEGACY_TOKENS <<<"$LINE" || continue
+    [[ ${#LEGACY_TOKENS[@]} -gt 0 ]] || continue
+    run_segment "${LEGACY_TOKENS[@]}"
+  done <<<"$SPLIT"
+fi
 
 # Non-blocking WARN (commit dir-pathspec arm). Emitted only when no segment
 # blocked; additionalContext reaches the model's context, the command proceeds.

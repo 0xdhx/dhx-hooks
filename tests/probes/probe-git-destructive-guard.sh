@@ -44,7 +44,9 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-HOOK="$REPO/dhx/dhx-git-destructive-guard.sh"
+# DHX_GIT_GUARD_HOOK: drive a candidate build (must sit beside a lib/ with shell-commands.js,
+# or set DHX_SHELL_COMMANDS_CLI).
+HOOK="${DHX_GIT_GUARD_HOOK:-$REPO/dhx/dhx-git-destructive-guard.sh}"
 
 if [[ ! -x "$HOOK" ]]; then
   echo "FAIL hook not found or not executable: $HOOK"
@@ -274,10 +276,8 @@ _run "$CWD" "git push origin main --force-with-lease=refs/heads/main"
 _assert_allow "53: --force-with-lease=ref after refspec (substring trap)"
 
 # ── Edge: + in commit message / quoted arg should NOT trigger ────────────
-# This is hard to test perfectly without full shell tokenization. The hook's
-# v1 floor is whitespace-tokenized — quoted `+text` as a positional WILL
-# false-positive. Documented gap; flagged here so a future tightening lands
-# a real shell-tokenizer.
+# Since 2026-10-07 the hook reads the shared shell tokenizer's words, so a quoted
+# message is one word and never a refspec (see the TOKENIZER section below).
 _run "$CWD" "git commit -m '+fixup'"
 _assert_allow "54: git commit -m (not push subcommand)"
 
@@ -478,6 +478,88 @@ _assert_allow "89: flag-only amend — silent"
 
 _run_in "$_D/solo" "git commit -m msg pkg"
 _assert_allow "90: positional dir in an UNDECLARED primary — silent (over-warn guard)"
+
+# ═══════════════════════════════════════════════════════════════════════════
+# TOKENIZER (2026-10-07) — segments come from dhx/lib/shell-commands.js, not sed
+# ═══════════════════════════════════════════════════════════════════════════
+# Backs .planning/backlog/shipped/2026-09-25-git-destructive-guard-splitter-is-quote-
+# and-heredoc-unaware.md: data no longer denies, wrapped invocations do, and the
+# deliberate fail-closed block on a redirected `reset --hard` keeps its behaviour.
+_mkrepo "$_D/scratch" '{}'
+
+# DATA — must stay silent (run inside the declared shared primary, where the
+# checkout / add arms are live, so a mis-split segment WOULD block).
+_run_in "$_D/shared" "rg -n 'git push --force' docs/"
+_assert_allow "T1: rg pattern naming a force-push"
+_run_in "$_D/shared" "grep -E 'x|git checkout -b f' notes.md"
+_assert_allow "T2: grep alternation whose quoted | used to split a checkout -b segment"
+_run_in "$_D/solo" "git commit -F- <<'EOF'
+fix the parser
+
+git push origin +main
+EOF"
+_assert_allow "T3: commit heredoc body holding a +refspec line"
+_run_in "$_D/shared" "cat > runbook.md <<EOF
+git reset --hard
+git -C /tmp reset --hard
+git checkout -b feature
+EOF"
+_assert_allow "T4: runbook heredoc holding reset --hard / checkout -b"
+_run_in "$_D/solo" 'git commit -m "fix parser; update | docs" -- README.md'
+_assert_allow "T5: separators inside a quoted commit message"
+_run "$CWD" "echo 'git push origin +main'"
+_assert_allow "T6: echo of a force-push"
+_run "$CWD" "git push origin main -o 'note=+fast'"
+_assert_allow "T7: a quoted push-option value holding + is not a refspec"
+
+# WRAPPED — must block.
+_run "$CWD" "env A=1 git push origin +main"
+_assert_block "T8: env A=1 prefix"
+_run "$CWD" "FOO=1 git push -f origin"
+_assert_block "T9: VAR= prefix"
+_run "$CWD" "command git push --force"
+_assert_block "T10: command wrapper"
+_run "$CWD" "timeout 9 git push origin +main"
+_assert_block "T11: timeout wrapper"
+_run "$CWD" "bash -c 'git push --force'"
+_assert_block "T12: bash -c body"
+_run "$CWD" "(git push origin +main)"
+_assert_block "T13: subshell"
+_run "$CWD" "git push origin +main & wait"
+_assert_block "T14: background &"
+_run "$CWD" "echo o | xargs git push origin +main"
+_assert_block "T15: xargs sub-command"
+_run "$CWD" 'git push "--force" origin'
+_assert_block "T16: quoted \"--force\""
+_run "$CWD" 'echo "$(git push origin +main)"'
+_assert_block "T17: \$( ) substitution (command-substitution-blind-spot closed)"
+_run_in "$_D/shared" 'echo "`git checkout -b x`"'
+_assert_block "T18: backtick checkout -b in the shared primary"
+_run "$CWD" "if git push -f origin; then :; fi"
+_assert_block "T19: if-prefixed"
+_run "$CWD" "sh -c 'git -C /tmp reset --hard'"
+_assert_block "T20: sh -c redirected reset --hard"
+_run "$CWD" "env X=1 git -C /tmp reset --hard"
+_assert_block "T21: env-wrapped redirected reset --hard"
+_run "$CWD" 'git -C /tmp reset "--hard"'
+_assert_block "T22: quoted \"--hard\" on a redirected reset"
+
+# FAIL-CLOSED PIN — a redirected reset --hard in a scratch fixture repo BLOCKS;
+# the bare form stays the deny string's job (no double-jeopardy).
+_run "$CWD" "git -C $_D/scratch reset --hard"
+_assert_block "T23: git -C <scratch> reset --hard (deliberate fail-closed)"
+_run "$CWD" "cd $_D/scratch && git reset --hard HEAD"
+_assert_block "T24: cd <scratch> && git reset --hard (deliberate fail-closed)"
+_run "$CWD" "bash -c 'cd $_D/scratch && git reset --hard'"
+_assert_block "T25: the same inside bash -c"
+_run_in "$_D/scratch" "git reset --hard"
+_assert_allow "T26: bare reset --hard — left to the Bash(git reset --hard*) deny string"
+
+# FALLBACK — with the extractor unreachable the legacy splitter still guards.
+OUT=$(jq -cn '{cwd:"/tmp",tool_input:{command:"git push origin +main"}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>&1); RC=$?
+_assert_block "T27: extractor unreachable → legacy splitter still blocks +refspec"
+OUT=$(jq -cn '{cwd:"/tmp",tool_input:{command:"ls -la"}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>&1); RC=$?
+_assert_allow "T28: extractor unreachable, no git → silent"
 
 # ── Non-vacuity: the two new classes must FAIL against the pre-fix arm ───────
 # A probe case that passes against the code it is meant to guard is testing
