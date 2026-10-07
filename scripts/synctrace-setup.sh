@@ -25,6 +25,18 @@
 #   survives `wsl --shutdown` and the trap re-arms from boot. The sync calls recur
 #   sporadically across days, so a boot-persistent trap catches the next one.
 #
+# DURABLE SINK
+#   The journal is not a record: it rotated the first named launcher (2026-09-29
+#   snapd) out within days. bpftrace's output is piped through
+#   scripts/synctrace-sink.sh (installed as /usr/local/bin/synctrace-sink), which
+#   echoes every line on to the journal AND appends SYNC-EXEC lines to
+#   ~<user>/.local/state/wsl-stack/synctrace.log, size-rotated (32 MiB × 4: one
+#   test loop logged ~80k lines in a day), plus a never-rotated first-sighting
+#   index per launcher in synctrace.launchers. The sink runs as the invoking user
+#   (`runuser`), so the files stay user-owned. Override with SYNCTRACE_USER /
+#   SYNCTRACE_LOG. Read: `cat ~/.local/state/wsl-stack/synctrace.launchers`, then
+#   `grep … ~/.local/state/wsl-stack/synctrace.log*`.
+#
 # See reports/done/2026-05-25-ccburn-storm-statusline-spawn-hardening.md.
 #
 # USAGE
@@ -40,6 +52,21 @@ BPFTRACE="$(command -v bpftrace 2>/dev/null || echo /usr/bin/bpftrace)"
 PROBE=/usr/local/bin/synctrace.bt
 UNIT=/etc/systemd/system/synctrace.service
 SERVICE=synctrace.service
+SINK=/usr/local/bin/synctrace-sink
+SINK_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/synctrace-sink.sh"
+RUNUSER="$(command -v runuser 2>/dev/null || echo /usr/sbin/runuser)"
+
+# Whose state dir holds the durable log: SYNCTRACE_USER, else the sudo caller,
+# else (unprivileged --verify) the current user. Root itself is refused for install.
+TUSER="${SYNCTRACE_USER:-}"
+if [ -z "$TUSER" ]; then
+  if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != root ]; then TUSER="$SUDO_USER"
+  elif [ "$(id -u)" -ne 0 ]; then TUSER="$(id -un)"
+  fi
+fi
+THOME=""; [ -n "$TUSER" ] && THOME="$(getent passwd "$TUSER" | cut -d: -f6)"
+LOG="${SYNCTRACE_LOG:-${THOME:+$THOME/.local/state/wsl-stack/synctrace.log}}"
+LAUNCHERS="${LOG%.log}.launchers"
 
 MODE=install
 case "${1:-}" in
@@ -60,6 +87,21 @@ need_root() {
 # ---------------------------------------------------------------------------
 install_trap() {
   need_root "$MODE"
+
+  if [ -z "$TUSER" ] || [ -z "$LOG" ]; then
+    echo "No target user for the durable log. Run via sudo from your own shell, or set SYNCTRACE_USER." >&2
+    exit 1
+  fi
+  # The path lands verbatim in ExecStart: no whitespace, quotes, \$ (env expansion)
+  # or % (systemd specifiers).
+  case "$LOG" in
+    *[[:space:]\'\"\$%\\]*) echo "Unsafe log path for a unit file: $LOG" >&2; exit 1 ;;
+  esac
+  [ -f "$SINK_SRC" ] || { echo "Sink source missing: $SINK_SRC (run from the hooks repo)" >&2; exit 1; }
+
+  say "installing durable sink → $SINK (log: $LOG, owner: $TUSER)"
+  install -m 0755 "$SINK_SRC" "$SINK"
+  "$RUNUSER" -u "$TUSER" -- mkdir -p "${LOG%/*}"
 
   say "writing bpftrace probe → $PROBE"
   # Quoted heredoc — nothing expands. Matches the two common absolute paths the
@@ -89,8 +131,12 @@ BT
   chmod 0644 "$PROBE"
 
   say "writing systemd unit → $UNIT"
-  # Explicit, variable-free ExecStart (the empty-${BPFTRACE} footgun). bpftrace is
-  # the executable; the .bt is just an argument, so it needn't be +x.
+  # Explicit, variable-free ExecStart (the empty-${BPFTRACE} footgun): every path
+  # is expanded here, at install time. bpftrace is the executable; the .bt is just
+  # an argument, so it needn't be +x. `-B none` flushes each event into the pipe;
+  # pipefail makes a bpftrace failure the unit's failure, so Restart= still fires.
+  # Whether bpftrace exits on EPIPE if the sink dies is unmeasured — verify's
+  # "sink process" check is what catches a dead sink.
   cat > "$UNIT" <<UNIT
 [Unit]
 Description=Trace launcher of /usr/bin/sync (forensic: 2026-05-25 D-state sync wedge)
@@ -98,7 +144,7 @@ After=multi-user.target
 
 [Service]
 Type=simple
-ExecStart=${BPFTRACE} ${PROBE}
+ExecStart=/bin/bash -c 'set -o pipefail; ${BPFTRACE} -B none ${PROBE} | ${RUNUSER} -u ${TUSER} -- ${SINK} ${LOG}'
 Restart=on-failure
 RestartSec=5
 Nice=10
@@ -106,6 +152,21 @@ Nice=10
 [Install]
 WantedBy=multi-user.target
 UNIT
+
+  say "backfilling the log from the journal (captures newer than its newest line)"
+  # Lines the old unit sent only to the journal — e.g. everything between a seed
+  # and this re-install. Fed through the sink so rotation and the launcher index
+  # apply. ISO stamps compare as strings; same-second lines are de-duplicated
+  # exactly. Re-running is a no-op once the sink is live. Runs before the restart:
+  # a sync landing in that ~1 s gap reaches the journal only.
+  local newest
+  newest="$(tail -n 1 "$LOG" 2>/dev/null | cut -d' ' -f1)"
+  journalctl -u "$SERVICE" -o cat --no-pager 2>/dev/null \
+    | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8} SYNC-EXEC ' \
+    | awk -v t="$newest" -v lf="$LOG" '
+        BEGIN { if (t != "") while ((getline l < lf) > 0) if (substr(l, 1, length(t)) == t) have[l] = 1 }
+        t == "" || $1 > t || ($1 == t && !($0 in have))' \
+    | "$RUNUSER" -u "$TUSER" -- "$SINK" "$LOG" | wc -l | sed 's/^/  lines appended: /'
 
   say "reloading + enabling + (re)starting $SERVICE"
   systemctl daemon-reload
@@ -141,10 +202,53 @@ verify() {
 
   say "ExecStart sanity (must name bpftrace, not a bare .bt path)"
   grep -E '^ExecStart=' "$UNIT" 2>/dev/null || echo "  ✗ unit file missing"
-  if grep -qE '^ExecStart=\S*bpftrace\s' "$UNIT" 2>/dev/null; then
-    echo "  ✓ ExecStart invokes bpftrace"
+  if grep -qE "^ExecStart=.*/bpftrace -B none ${PROBE} \\|" "$UNIT" 2>/dev/null; then
+    echo "  ✓ ExecStart invokes bpftrace, piped to the sink"
   else
-    echo "  ✗ ExecStart does not invoke bpftrace (the empty-variable bug)"; ok=0
+    echo "  ✗ ExecStart does not invoke '<path>/bpftrace -B none ${PROBE} |' (empty-variable bug, or pre-sink unit — re-install)"; ok=0
+  fi
+
+  say "durable sink (journal rotates; this file is the record)"
+  if [ -z "$LOG" ]; then
+    echo "  ✗ no target user — run via sudo from your own shell, or set SYNCTRACE_USER"; ok=0
+  else
+    echo "  log:       $LOG"
+    if [ -x "$SINK" ]; then
+      if [ -f "$SINK_SRC" ] && ! cmp -s "$SINK" "$SINK_SRC"; then
+        echo "  ✗ $SINK differs from $SINK_SRC — re-install"; ok=0
+      else
+        echo "  ✓ $SINK installed"
+      fi
+    else
+      echo "  ✗ $SINK not installed"; ok=0
+    fi
+    if grep -qF -- "-u ${TUSER} -- ${SINK} ${LOG}'" "$UNIT" 2>/dev/null; then
+      echo "  ✓ unit target: ExecStart pipes into $SINK $LOG as $TUSER"
+    else
+      echo "  ✗ unit does not target $LOG via $SINK as $TUSER — re-install"; ok=0
+    fi
+    if pgrep -u "$TUSER" -f -- "${SINK} ${LOG}\$" >/dev/null 2>&1; then
+      echo "  ✓ sink process running as $TUSER → $LOG"
+    else
+      echo "  ✗ no running sink writing $LOG"; ok=0
+    fi
+    if [ -s "$LOG" ] && [ "$(stat -c %U "$LOG")" = "$TUSER" ]; then
+      echo "  ✓ log exists, owned by $TUSER: $(grep -c ' SYNC-EXEC ' "$LOG") lines, newest: $(tail -n 1 "$LOG" | cut -d' ' -f1)"
+    else
+      echo "  ✗ log missing, empty, or not owned by $TUSER"; ok=0
+    fi
+    [ -f "$LAUNCHERS" ] && echo "  launcher index: $(wc -l < "$LAUNCHERS") first sightings ($LAUNCHERS)"
+    # End-to-end: the newest capture since the unit (re)started must be in the log.
+    local since last
+    since="$(systemctl show -p ActiveEnterTimestamp --value "$SERVICE" 2>/dev/null)"
+    last="$(journalctl -u "$SERVICE" ${since:+--since "$since"} -o cat --no-pager 2>/dev/null | grep ' SYNC-EXEC ' | tail -n 1)"
+    if [ -z "$last" ]; then
+      echo "  · no sync exec'd since the unit started — run --trigger to prove the path"
+    elif grep -qxF -- "$last" "$LOG" "$LOG.1" 2>/dev/null; then
+      echo "  ✓ newest journal capture is in the durable log"
+    else
+      echo "  ✗ newest journal capture is NOT in the durable log: $last"; ok=0
+    fi
   fi
 
   say "captures in service journal so far"
@@ -166,6 +270,7 @@ trigger_test() {
   echo "  (adds one D-state sync; cleared by the next 'wsl --shutdown')"
   local since; since="$(date '+%Y-%m-%d %H:%M:%S')"
   sync &            # background so a wedged sync doesn't block the script
+  local spid=$!
   sleep 2
   say "did the SERVICE capture it?"
   if journalctl -u "$SERVICE" --since "$since" --no-pager 2>/dev/null | grep SYNC-EXEC; then
@@ -173,6 +278,13 @@ trigger_test() {
   else
     echo "  ✗ no capture since $since — widen the path filter in $PROBE if 'sync' resolves elsewhere"
     echo "    (resolved sync path on this box: $(readlink -f "$(command -v sync)"))"
+    return 1
+  fi
+  say "did the DURABLE LOG capture it?"
+  if grep -F " pid=${spid} " "$LOG" 2>/dev/null | tail -n 1 | grep .; then
+    echo "  ✓ captured in $LOG — durable path confirmed"
+  else
+    echo "  ✗ pid=${spid} not in $LOG — the sink is not writing (see verify above)"
     return 1
   fi
 }
