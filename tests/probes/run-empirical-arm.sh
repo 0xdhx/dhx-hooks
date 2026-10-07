@@ -73,6 +73,9 @@ if [ -z "${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}${CLAUDE_CODE_OAUTH_TOKE
   err=1
 fi
 [ $err -eq 0 ] || exit 2
+# Pin the child's model (overridable). The verdict does not depend on the model; the
+# default spend does — unpinned, 2.1.292 ran Opus 5.5 at $0.1562 vs ~$0.04 on Haiku.
+export ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-claude-haiku-4-5-20251001}"
 
 SID="$$-$(date +%s)"
 MARKER_LOG="/tmp/dhx-cache-probe-marker-$SID.log"
@@ -99,6 +102,7 @@ echo "    DHX_HOOKS_CACHE_DIR = $DHX_HOOKS_CACHE_DIR"
 banner "2. CC version"
 CC_VER=$(claude --version)
 echo "    $CC_VER"
+echo "    model: $ANTHROPIC_MODEL  (ANTHROPIC_MODEL; override to change)"
 
 # === 3–4. Install dhx plugin via local marketplace ===
 banner "3–4. Install dhx plugin"
