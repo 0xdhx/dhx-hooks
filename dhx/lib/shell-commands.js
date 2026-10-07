@@ -15,7 +15,7 @@
 //           guard keys its running `cd` on it, so a `cd` never moves an enclosing shell.
 //   alt     set on the second and later filled-in forms of one body command (alternative
 //           values of a variable), which are not run one after another.
-//   opaque  a body whose command HEAD is built at runtime (`eval "$X"`, `bash -c "$(cat f)"`,
+//   opaque  a body whose command HEAD is built at runtime (`eval "$X"`, `bash -c "$(curl -s u)"`,
 //           `bash -c '$CMD x'`): its text cannot be known, so it is reported, never guessed.
 //   markers which unwrap kinds occurred: body | xargs | find-exec | path-assign | opaque.
 //

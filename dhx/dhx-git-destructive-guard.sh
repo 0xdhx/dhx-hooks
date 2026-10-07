@@ -172,8 +172,11 @@
 #      sudo / nice wrappers and if / then / do / ! stripped, and bash -c / sh -c /
 #      eval / xargs / find -exec bodies, ( … ) subshells, `&`, $( … ) and backticks
 #      unwrapped. Only invoked when the command mentions `git`. If node or the CLI is
-#      unavailable, the legacy whitespace / sed splitter runs instead (degraded,
-#      never fail-open).
+#      unavailable, the legacy whitespace / sed splitter runs instead. It is
+#      DEGRADED in both directions — quote- and wrapper-blind, so it misses
+#      `env A=1 git push --force` and blocks a quoted pattern like
+#      `grep 'git push origin +main' f` (close review 2026-10-07). The rc sentinel
+#      only stops an extractor FAILURE from passing as "no commands".
 #   2. A `cd <path>` updates the running effective-cwd OF THE SHELL IT RUNS IN (the
 #      extractor's scope: a `( )` subshell, $( ), pipeline stage or bash -c is its own
 #      shell and inherits the enclosing one's cwd); subsequent `git` commands in that
