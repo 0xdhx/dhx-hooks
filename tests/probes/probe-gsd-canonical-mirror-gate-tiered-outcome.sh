@@ -519,26 +519,21 @@ assert "[y] precision: an unlisted file in the linked-out dir, via .. → exit 0
 run_gate_m "$SB4/elsewhere/unrelated.js" "$MANIFEST_OK" "$SB4"
 assert "[y] precision: an unrelated file outside ~/.claude → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
 
-# // INVARIANT: with the DEFAULT manifest (no DHX_GSD_MANIFEST), the key list is cached
-# // in ~/.cache/dhx/gsd-manifest-surface-keys and refreshed only when the manifest is
-# // newer — so the steady state forks nothing for identity, yet a reinstall is seen.
+# // INVARIANT: with the DEFAULT manifest (no DHX_GSD_MANIFEST), the key list is read from
+# // the manifest itself on every call — no cache, so a reinstall takes effect at once.
 cp "$MANIFEST_OK" "$SB4/.claude/gsd-file-manifest.json"
-_kc="$SB4/.cache/dhx/gsd-manifest-surface-keys"
 _env=$(jq -n --arg sid "$SESSION_ID" --arg file "$SB4/elsewhere/renamed.js" \
   '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
 printf '%s' "$_env" | env -u DHX_GSD_MANIFEST HOME="$SB4" DHX_DRAFT_BUFFER_DIR="$MARKER_DIR" \
   DHX_BACKUP_META="$BACKUP_META_EMPTY" bash "$GATE" >/dev/null 2>&1; EC=$?
-assert "[y] default manifest: identity still blocks the outside hardlink → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
-assert "[y] …and the key cache was written with the listed key" bash -c 'grep -qx "hooks/lib/git-cmd.js" "$1"' _ "$_kc"
-jq '.files |= with_entries(select(.key != "hooks/lib/git-cmd.js"))' "$MANIFEST_OK" > "$SB4/m.new"
-touch -d '+5 seconds' "$SB4/m.new"; mv -f "$SB4/m.new" "$SB4/.claude/gsd-file-manifest.json"
+assert "[y] default manifest: identity blocks the outside hardlink → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+jq '.files |= with_entries(select(.key != "hooks/lib/git-cmd.js"))' "$MANIFEST_OK" > "$SB4/.claude/gsd-file-manifest.json"
 printf '%s' "$_env" | env -u DHX_GSD_MANIFEST HOME="$SB4" DHX_DRAFT_BUFFER_DIR="$MARKER_DIR" \
   DHX_BACKUP_META="$BACKUP_META_EMPTY" bash "$GATE" >/dev/null 2>&1; EC=$?
-assert "[y] a NEWER manifest that un-lists the key refreshes the cache → exit 0" bash -c '[ "$1" = "0" ]' _ "$EC"
-assert "[y] …and the refreshed cache no longer lists it" bash -c '! grep -qx "hooks/lib/git-cmd.js" "$1"' _ "$_kc"
+assert "[y] a manifest that un-lists the key takes effect on the very next call → exit 0" bash -c '[ "$1" = "0" ]' _ "$EC"
 
-# ════ 2026-10-07 the key cache is never a precondition (sandbox HOME $SB5) ════
-# // INVARIANT: identity membership must not depend on a writable or fresh cache.
+# ════ 2026-10-07 identity never depends on ~/.cache (sandbox HOME $SB5) ════
+# // INVARIANT: identity membership reads the manifest itself; nothing under ~/.cache.
 # // Close review round 5: with ~/.cache/dhx unwritable (chmod 555) and no cache, the
 # // key list came back empty and the round-4 spelling, an outside hardlink and a
 # // missing listed file all exited 0 on 107ad0c1, printing "Permission denied".
@@ -567,22 +562,16 @@ assert "[z] …same, Write → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 run_gate_default "$SB5/elsewhere/renamed.js" Edit
 assert "[z] cache dir unwritable: outside hardlink → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 chmod 755 "$SB5/.cache/dhx"
-# Stale cache whose refresh then FAILS: written from a manifest WITHOUT the key, then the
-# manifest is replaced (newer) WITH it, and the cache dir is made unwritable.
+# A reinstall under a WSL2 clock lag: the gate runs against a manifest WITHOUT the key
+# (a cached gate would cache that list now), then the manifest is reinstalled WITH the
+# key but an OLDER mtime. A cache trusted by `-nt` would stay stale; the manifest must win.
 jq '.files |= with_entries(select(.key != "hooks/lib/git-cmd.js"))' "$MANIFEST_OK" > "$SB5/.claude/gsd-file-manifest.json"
 run_gate_default "$SB5/elsewhere/renamed.js" Edit
-assert "[z] precondition: a cache written from a manifest without the key → exit 0" bash -c '[ "$1" = "0" ]' _ "$EC"
-cp "$MANIFEST_OK" "$SB5/m.new"; touch -d '+5 seconds' "$SB5/m.new"; mv -f "$SB5/m.new" "$SB5/.claude/gsd-file-manifest.json"
-chmod 555 "$SB5/.cache/dhx"
+assert "[z] precondition: manifest without the key → exit 0" bash -c '[ "$1" = "0" ]' _ "$EC"
+cp "$MANIFEST_OK" "$SB5/m.old"; touch -d '-1 day' "$SB5/m.old"; mv -f "$SB5/m.old" "$SB5/.claude/gsd-file-manifest.json"
 run_gate_default "$SB5/elsewhere/renamed.js" Edit
-assert "[z] stale cache + failed refresh: the NEWER manifest is read directly → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
-chmod 755 "$SB5/.cache/dhx"
-# A TRUNCATED cache (fresh mtime, no `#end` sentinel — a partial write) is not trusted.
-printf 'scripts/lib/cli-exit.cjs\n' > "$SB5/.cache/dhx/gsd-manifest-surface-keys"
-touch -d '+10 seconds' "$SB5/.cache/dhx/gsd-manifest-surface-keys"
-run_gate_default "$SB5/elsewhere/renamed.js" Edit
-assert "[z] truncated cache without the #end sentinel: manifest read directly → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
-assert "[z] …and a refreshed cache ends with the sentinel" bash -c 'rm -f "$1"; printf "%s" "$2" | env -u DHX_GSD_MANIFEST HOME="$3" DHX_DRAFT_BUFFER_DIR="$4" DHX_BACKUP_META="$5" bash "$6" >/dev/null 2>&1; [ "$(tail -n1 "$1")" = "#end" ]' _ "$SB5/.cache/dhx/gsd-manifest-surface-keys" "$(jq -n --arg f "$SB5/x.txt" '{session_id:"s",tool_name:"Edit",tool_input:{file_path:$f}}')" "$SB5" "$MARKER_DIR" "$BACKUP_META_EMPTY" "$GATE"
+assert "[z] reinstalled WITH the key but an OLDER mtime (clock lag) → honoured at once → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[z] the gate writes nothing under ~/.cache/dhx" bash -c '[ -z "$(ls -A "$1")" ]' _ "$SB5/.cache/dhx"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"
