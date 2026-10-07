@@ -17,6 +17,12 @@
 // here and not there). A rule holding quotes or backslashes is compared in that same dequoted
 // form as well.
 //
+// UNKNOWN ARGUMENTS (operator ruling 2026-10-07): a body command whose word `unresolvedAt` is
+// only known at runtime (an env value, a `$( )` result, a positional the body can shift) is
+// refused when a wildcard or `X:*` rule could still match with that word unknown — its literal
+// head (the text before the first `*`) is consistent with the words before it. Exact rules
+// (`rm -rf /`) compare literally only: `trap 'rm -rf "$T"' EXIT` is not refused.
+//
 // FAIL CLOSED, SCOPED: an unreadable / unparsable settings file, an opaque body, or an internal
 // error denies only a command that carries an unwrap construct (body, find -exec, PATH=, an
 // opaque body) — the forms CC's matcher cannot see. A plain command is left to CC, which reads
@@ -136,6 +142,29 @@ function loadBashDenyRules(file) {
   return out;
 }
 
+// The literal text a rule's command must start with: before the first unescaped `*` of a
+// wildcard, the prefix plus a space for `X:*`; null for exact rules (literal comparison only).
+function literalHead(rule) {
+  if (rule.type === 'prefix') return `${ws(rule.prefix)} `;
+  if (rule.type !== 'wildcard') return null;
+  const p = rule.pattern.trim();
+  let i = 0;
+  for (; i < p.length; i++) {
+    if (p[i] === '\\' && i + 1 < p.length) { i++; continue; }
+    if (p[i] === '*') break;
+  }
+  return ws(p.slice(0, i).replace(/\\(.)/g, '$1'));
+}
+
+// True when the rule could match a command whose words from `prefix` on are unknown.
+function couldMatch(rule, prefix) {
+  if (rule.type === 'all') return true;
+  const head = literalHead(rule);
+  if (head === null) return false;
+  const p = ws(prefix);
+  return p.startsWith(head) || head.startsWith(`${p} `) || head === p;
+}
+
 function realOrSame(file) {
   try { return fs.realpathSync(file); } catch { return file; }
 }
@@ -176,6 +205,15 @@ function opaqueReason(o, n, file) {
     'Write the inner command out literally, or ask the operator to run it with `! <command>`.');
 }
 
+function unknownArgReason(raw, c, file) {
+  const at = c.unresolvedAt;
+  const shown = c.words.slice(0, at).concat(c.words[at] === '' ? '$(…)' : c.words[at]).join(' ');
+  return wrap(`Deny-rule guard: in the ${c.via.length ? c.via.join(' > ') : 'wrapped'} body, ` +
+    `\`${clip(oneLine(shown), 50)}\` passes a value known only at runtime where \`${raw}\` could match, ` +
+    `so it cannot be checked against the live deny list (${file}).\n` +
+    'Write the value out literally, or ask the operator to run it with `! <command>`.');
+}
+
 function unreadableReason(file, err) {
   return wrap(`Deny-rule guard: the live deny list could not be read (${file}: ${clip(oneLine(String(err && err.message || err)), 100)}), ` +
     'and this command wraps another (bash -c / eval / xargs / find -exec / PATH=), which Claude Code\'s own ' +
@@ -207,6 +245,15 @@ function evaluate(command, env = process.env) {
         }
       }
     }
+    for (const c of ex.commands) {
+      if (c.unresolvedAt === undefined) continue;
+      const prefix = c.words.slice(0, c.unresolvedAt).join(' ');
+      for (const r of rules) {
+        if (couldMatch(r.rule, prefix)) {
+          return { code: 'arg-undeterminable', rule: r.raw, reason: unknownArgReason(r.raw, c, realOrSame(file)) };
+        }
+      }
+    }
     if (ex.opaque.length) {
       return { code: 'body-undeterminable', reason: opaqueReason(ex.opaque[0], rules.length, realOrSame(file)) };
     }
@@ -216,4 +263,4 @@ function evaluate(command, env = process.env) {
   }
 }
 
-module.exports = { parseRule, matchRule, wildcardRegex, loadBashDenyRules, resolveSettingsPath, evaluate };
+module.exports = { parseRule, matchRule, wildcardRegex, literalHead, couldMatch, loadBashDenyRules, resolveSettingsPath, evaluate };

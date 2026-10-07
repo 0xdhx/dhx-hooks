@@ -108,7 +108,17 @@ expect('bash file mode is a stated residual', 'bash scripts/x.sh --force', 'allo
 
 console.log('--- fail closed (scoped) ---');
 expect('opaque eval "$X"', 'eval "$X"', 'block', /built at runtime/);
-expect('opaque bash -c "$(cat f)"', 'bash -c "$(cat f)"', 'block', /built at runtime/);
+expect('opaque bash -c "$(curl -s u)"', 'bash -c "$(curl -s u)"', 'block', /built at runtime/);
+
+console.log('--- 2026-10-07 rulings: argument values (fork A), file-read bodies (fork B) ---');
+expect('flag through a same-string variable', "bash -c 'c=--force; git push $c x'", 'block', /git push --force \*/);
+expect('flag through a bash -c positional', "bash -c 'git push $1 x' _ --force", 'block', /git push --force \*/);
+expect('runtime value where a rule could match', "bash -c 'git push $(echo --force) x'", 'block', /known\s+only\s+at\s+runtime/);
+expect('runtime value no rule can reach', "bash -c 'git push origin $B'", 'allow');
+expect('temp-dir cleanup trap', `T=$(mktemp -d); trap 'rm -rf "$T"' EXIT`, 'allow');
+expect('body read from a file', `BLOCK="$(awk '/a/,/b/' f.md)"; eval "$BLOCK"`, 'allow');
+expect('body read from stdin stays opaque', `echo 'git push -f o' | eval "$(sed -n p)"`, 'block', /built at runtime/);
+expect('literal tail after a file read', 'eval "$(cat f); git push -f o"', 'block', /git push -f \*/);
 expect('opaque body, no Bash rules → allow', 'eval "$X"', 'allow', null, noBashRules);
 expect('missing settings + wrapped → block', "bash -c 'ls'", 'block', /could not be read/, path.join(tmp, 'missing.json'));
 expect('missing settings + PATH= → block', 'PATH=/x ls', 'block', /could not be read/, path.join(tmp, 'missing.json'));

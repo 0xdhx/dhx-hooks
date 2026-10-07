@@ -174,9 +174,12 @@
 #      unwrapped. Only invoked when the command mentions `git`. If node or the CLI is
 #      unavailable, the legacy whitespace / sed splitter runs instead (degraded,
 #      never fail-open).
-#   2. A bare `cd <path>` segment updates the running effective-cwd; subsequent
-#      `git` segments resolve their effective dir against it (catches
-#      `cd /common && git checkout -b x`).
+#   2. A `cd <path>` updates the running effective-cwd OF THE SHELL IT RUNS IN (the
+#      extractor's scope: a `( )` subshell, $( ), pipeline stage or bash -c is its own
+#      shell and inherits the enclosing one's cwd); subsequent `git` commands in that
+#      shell resolve their effective dir against it (catches `cd /common && git
+#      checkout -b x`, not `(cd /common); git checkout -b x`). A body `cd` with several
+#      filled-in values leaves several candidates and git is checked against each.
 #   3. If first token != `git`, segment is non-git — ALLOW.
 #   4. Skip git global options to find the subcommand, RETAINING the ordered
 #      prefix (-C path, --git-dir[=], --work-tree[=], -c k=v / -c<k=v>, ...).
@@ -190,10 +193,12 @@
 # be invisible (the first token of `echo "x $(git add -A) y"` is `echo`); a session once
 # executed `echo "  \`git add -A\` -> rc=$?"` against the skills primary that way. The
 # extractor now returns the substitution as its own command (probe cells T17/T18).
-# RESIDUALS (stated): a script run from a FILE (`bash x.sh`, `cat x | bash`) is not read;
-# a body built at runtime (`eval "$X"` with X not assigned literally in the same string)
-# is not seen here — the deny re-evaluator in dhx-key-read-guard.js refuses those when a
-# Bash deny rule exists; push-option VALUES are not parsed.
+# RESIDUALS (stated): a script run from a FILE (`bash x.sh`, `cat x | bash`, or a body
+# spliced from a file read such as `eval "$(sed -n … f)"`) is not read; a body built at
+# runtime (`eval "$X"` with X not assigned literally in the same string) is not seen here —
+# the deny re-evaluator in dhx-key-read-guard.js refuses those when a Bash deny rule exists;
+# push-option VALUES are not parsed. Argument values a body fixes in the same string
+# (`bash -c 'f=-b; git checkout $f x'`, `bash -c '…' _ args`) arrive filled in.
 #
 # HP-028 discipline: all command inspection uses here-strings (`<<<`),
 # never `cmd | grep -q`.
@@ -210,15 +215,19 @@ CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || echo "")
 [[ "$CMD" == *git* ]] || exit 0
 
 # ── Split the command into the simple commands that will execute ─────────
-# The shared extractor prints `<argc>\0<word>\0…` per command. Its exit code is
-# appended as one more NUL field so an extractor failure cannot pass for "no
-# commands": anything but `__rc=0` drops to the legacy splitter below.
+# The shared extractor prints `<argc>\0<scope>[+]\0<word>\0…` per command
+# (--scoped): <scope> names the shell the command runs in ('0' = this Bash
+# call; '0.3' = a subshell, $( ), pipeline stage or child shell inside it) and
+# `+` marks an alternative form of the previous command (a body's variable with
+# several values). Its exit code is appended as one more NUL field so an
+# extractor failure cannot pass for "no commands": anything but `__rc=0` drops
+# to the legacy splitter below.
 SELF_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 SHELL_COMMANDS_CLI="${DHX_SHELL_COMMANDS_CLI:-$SELF_DIR/lib/shell-commands.js}"
 FIELDS=()
 EXTRACTED=0
 if command -v node >/dev/null 2>&1 && [[ -f "$SHELL_COMMANDS_CLI" ]]; then
-  mapfile -d '' -t FIELDS < <(node "$SHELL_COMMANDS_CLI" <<<"$CMD" 2>/dev/null; printf '__rc=%s\0' "$?")
+  mapfile -d '' -t FIELDS < <(node "$SHELL_COMMANDS_CLI" --scoped <<<"$CMD" 2>/dev/null; printf '__rc=%s\0' "$?")
   if [[ ${#FIELDS[@]} -gt 0 && "${FIELDS[-1]}" == "__rc=0" ]]; then
     unset 'FIELDS[-1]'
     EXTRACTED=1
@@ -360,11 +369,11 @@ inspect_segment() {
     i=$((i + 1))
   done
 
-  # ── Shell-state redirection: a bare `cd <path>` segment updates the running
-  # effective-cwd so subsequent `git` segments resolve against it. The
-  # splitter already turned `cd /x && git …` into two segments, so a
-  # `cd` segment here is bare (`cd <path>` possibly with trailing tokens we
-  # ignore). Resolve relative paths against the prior running cwd.
+  # ── Shell-state redirection (legacy splitter only — the extracted path tracks
+  # `cd` per shell scope in the main loop and never passes a `cd` here): a bare
+  # `cd <path>` segment updates the running effective-cwd so subsequent `git`
+  # segments resolve against it. Resolve relative paths against the prior
+  # running cwd.
   if [[ "${tokens[$i]:-}" == "cd" ]]; then
     local target="${tokens[$((i + 1))]:-}"
     if [[ -n "$target" ]]; then
@@ -799,15 +808,60 @@ EOF
   exit 2
 }
 
+# Running `cd` per shell scope: SCOPE_CWDS[<scope>] is the list of directories
+# that scope may be in, each entry ending in $RS ("" = the hook cwd). A scope
+# without an entry inherits its nearest ancestor's, so a `cd` inside `( )`,
+# `$( )`, a pipeline stage or `bash -c` never moves the outer shell. A `cd`
+# with alternative forms leaves several candidates, and every later git
+# command in that scope is checked against each.
+RS=$'\x1e'
+declare -A SCOPE_CWDS=()
+declare -A CD_BASE=()
+scope_cwds() {
+  local s="$1"
+  while :; do
+    if [[ -n "${SCOPE_CWDS[$s]+x}" ]]; then printf '%s' "${SCOPE_CWDS[$s]}"; return 0; fi
+    [[ "$s" == *.* ]] || { printf '%s' "$RS"; return 0; }
+    s="${s%.*}"
+  done
+}
+
 if [[ $EXTRACTED -eq 1 ]]; then
   idx=0
   while [[ $idx -lt ${#FIELDS[@]} ]]; do
     n="${FIELDS[$idx]}"
     [[ "$n" =~ ^[0-9]+$ ]] || break
-    if [[ $n -gt 0 ]]; then
-      run_segment "${FIELDS[@]:$((idx + 1)):$n}"
+    sc="${FIELDS[$((idx + 1))]:-0}"
+    alt=0
+    if [[ "$sc" == *+ ]]; then alt=1; sc="${sc%+}"; fi
+    seg=("${FIELDS[@]:$((idx + 2)):$n}")
+    idx=$((idx + n + 2))
+    [[ $n -gt 0 ]] || continue
+    if [[ "${seg[0]}" == "cd" ]]; then
+      target="${seg[1]:-}"
+      [[ -n "$target" ]] || continue
+      if [[ $alt -eq 0 ]]; then
+        CD_BASE[$sc]="$(scope_cwds "$sc")"
+        out=""
+      else
+        out="${SCOPE_CWDS[$sc]-}"
+      fi
+      mapfile -d "$RS" -t bases <<<"${CD_BASE[$sc]:-$RS}"
+      for b in "${bases[@]}"; do
+        [[ "$b" == $'\n' ]] && continue
+        case "$target" in
+          /*) out+="$target$RS" ;;
+          *) out+="${b:-$PWD}/$target$RS" ;;
+        esac
+      done
+      SCOPE_CWDS[$sc]="$out"
+      continue
     fi
-    idx=$((idx + n + 1))
+    mapfile -d "$RS" -t cwds <<<"$(scope_cwds "$sc")"
+    for RUNNING_CWD in "${cwds[@]}"; do
+      [[ "$RUNNING_CWD" == $'\n' ]] && continue
+      run_segment "${seg[@]}"
+    done
   done
 else
   # Legacy splitter (degraded): &&, ||, ;, | and newlines, quote-blind; each

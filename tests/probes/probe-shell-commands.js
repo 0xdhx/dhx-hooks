@@ -110,7 +110,8 @@ console.log('--- opaque bodies ---');
 cell('eval "$X"', 'eval "$X"', { opaque: 1 });
 cell('eval $cmd', 'eval $cmd', { opaque: 1 });
 cell('eval "$(ssh-agent -s)"', 'eval "$(ssh-agent -s)"', { want: ['ssh-agent -s'], opaque: 1 });
-cell('bash -c "$(cat f)"', 'bash -c "$(cat f)"', { want: ['cat f'], opaque: 1 });
+cell('bash -c "$(curl -s u)" is opaque', 'bash -c "$(curl -s u)"', { want: ['curl -s u'], opaque: 1 });
+cell('bash -c "$(cat f)" is the file residual', 'bash -c "$(cat f)"', { want: ['cat f'], opaque: 0 });
 cell('bash -c double-quoted outer $( ) anywhere', 'bash -c "git push $(echo -f)"', { opaque: 1 });
 cell("bash -c '$CMD --force' (head var)", "bash -c '$CMD --force'", { opaque: 1 });
 cell("sudo $X in body", "bash -c 'sudo $X'", { opaque: 1 });
@@ -129,7 +130,8 @@ cell('${NAME} form resolves', "X='git push -f'; eval \"${X}\"", { want: ['git pu
 cell('local NAME= resolves', "f(){ local X='git push -f'; eval \"$X\"; }; f", { want: ['git push -f'], opaque: 0 });
 cell('for-list values resolve', `for c in "git push -f" ls; do eval "$c"; done`, { want: ['git push -f', 'ls'], opaque: 0 });
 cell('every assigned value is scanned', `X=ls; X='git push -f'; eval "$X"`, { want: ['ls', 'git push -f'], opaque: 0 });
-cell('value from $( ) stays opaque', 'X=$(cat f); eval "$X"', { opaque: 1 });
+cell('value from $( ) stays opaque', 'X=$(echo f); eval "$X"', { opaque: 1 });
+cell('value read from a file is the file residual', 'X=$(cat f); eval "$X"', { opaque: 0 });
 cell('unassigned name stays opaque', 'eval "$NEVER_SET"', { opaque: 1 });
 cell('positional stays opaque', `f(){ eval "$1"; }; f 'git push -f'`, { opaque: 1 });
 cell('script -qc cluster body', "script -qc 'fakecmdR1 --force x' /dev/null", { want: ['fakecmdR1 --force x'] });
@@ -211,6 +213,105 @@ if (dr) {
 } else {
   fail++;
   console.log('FAIL require deny-rules.js');
+}
+
+console.log('--- 2026-10-07 rulings: argument values (fork A) and file-read bodies (fork B) ---');
+cell('literal assignment fills an argument', "bash -c 'c=--force; git push $c x'", { want: ['git push --force x'] });
+cell('${X:-default} with X unassigned', "bash -c 'git push ${F:---force} x'", { want: ['git push --force x'] });
+cell('${X:-default} with X empty', "bash -c 'c=; git push ${c:---force} x'", { want: ['git push --force x'] });
+cell('positional $1 bound', "bash -c 'git push $1 x' _ --force", { want: ['git push --force x'] });
+{
+  const r = sc.extractCommands(`bash -c 'git push "$@"' _ --force x`);
+  ok('"$@" splits into separate words', r.commands.some((c) => JSON.stringify(c.words) === '["git","push","--force","x"]'),
+    JSON.stringify(r.commands.map((c) => c.words)));
+  const u = sc.extractCommands(`bash -c 'shift; git push "$1" x' _ --force origin`);
+  ok('positionals after shift stay unknown', u.commands.some((c) => c.words[0] === 'git' && c.unresolvedAt === 2),
+    JSON.stringify(u.commands));
+  const q = sc.extractCommands(`bash -c 'bash -c "git push $1"' _ --force`);
+  ok('a double-quoted nested script leaves positionals unknown', q.commands.some((c) => c.words[0] === 'git' && c.unresolvedAt === 2),
+    JSON.stringify(q.commands));
+  const t = sc.extractCommands(`bash -c 'git push origin "$(git branch --show-current)"'`);
+  ok('a $( ) argument is marked unknown at its index', t.commands.some((c) => c.words[0] === 'git' && c.unresolvedAt === 3),
+    JSON.stringify(t.commands));
+}
+cell('reader with a file: eval "$(sed -n … f)"', `eval "$(sed -n '/a/,/b/p' f.md)"`, { opaque: 0 });
+cell('reader with a file: BLOCK=$(awk … f); eval', `BLOCK="$(awk '/a/,/b/' f.md)"; eval "$BLOCK"`, { opaque: 0 });
+cell('literal tail after a file read still runs', 'eval "$(cat f); git push --force x"', { want: ['git push --force x'] });
+cell('literal alternative of a file-read variable still runs', `X=$(cat f); X='git push --force x'; eval "$X"`, { want: ['git push --force x'] });
+cell('sed fed by stdin is not a file read', `echo 'git push --force x' | eval "$(sed -n p)"`, { opaque: 1 });
+cell('grep -f is not a file read', 'eval "$(grep -f pats)"', { opaque: 1 });
+cell('awk system() is not a file read', `eval "$(awk 'BEGIN{system("x")}' f)"`, { opaque: 1 });
+cell('sed s///e is not a file read', `eval "$(sed 's/a/b/e' f)"`, { opaque: 1 });
+cell('cat with no operand reads stdin', 'eval "$(cat)"', { opaque: 1 });
+cell('cat of a heredoc is not a file read', 'eval "$(cat <<E\ngit push --force x\nE\n)"', { opaque: 1 });
+cell('echo producer stays opaque', 'eval "$(echo git push --force)"', { opaque: 1 });
+cell('head -n 1 with no file reads stdin', 'eval "$(head -n 1)"', { opaque: 1 });
+cell('grep -m 1 with no file reads stdin', 'eval "$(grep -m 1 x)"', { opaque: 1 });
+cell('awk -v with no file reads stdin', `eval "$(awk -v a=1 '{print}')"`, { opaque: 1 });
+cell('a file read piped through readers is a file read', `eval "$(sed -n '/a/,/b/p' f | grep -v '^#')"`, { opaque: 0 });
+cell('a pipeline whose first stage reads stdin is not', `eval "$(grep -v x | cat)"`, { opaque: 1 });
+{
+  const sc2 = (str) => sc.extractCommands(str).commands;
+  const scopes = sc2('(cd /a && git status); git checkout -b x');
+  const cd = scopes.find((c) => c.words[0] === 'cd');
+  const co = scopes.find((c) => c.words[1] === 'checkout');
+  ok('a subshell cd and the outer command have different scopes', cd && co && cd.scope !== co.scope && co.scope === '0',
+    JSON.stringify(scopes.map((c) => [c.words.join(' '), c.scope])));
+  const loop = sc2(`for d in /a /b; do bash -c "cd $d"; done`).filter((c) => c.words[0] === 'cd');
+  ok('alternative values of a body cd are marked alt', loop.length === 2 && !loop[0].alt && loop[1].alt,
+    JSON.stringify(loop));
+  const raw = sc2("bash -c 'c=--force; git push $c x'").map((c) => c.words.join(' '));
+  ok('a filled-in form replaces the words as written', raw.includes('git push --force x') && !raw.includes('git push $c x'),
+    JSON.stringify(raw));
+}
+
+if (dr) {
+  const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-shell-commands-'));
+  const st = path.join(tmp2, 'settings.json');
+  fs.writeFileSync(st, JSON.stringify({ permissions: { deny: [
+    'Bash(git push --force *)', 'Bash(npm ins*gsd-core*)', 'Bash(fakegit push:*)', 'Bash(rm -rf /)', 'Bash(npx *gsd-core*)',
+  ] } }));
+  const ev2 = (label, cmd, code) => {
+    let v;
+    try { v = dr.evaluate(cmd, { DHX_DENY_SETTINGS: st, HOME: os.homedir() }); } catch (e) { ok(label, false, `threw ${e.message}`); return; }
+    ok(label, code === null ? v === null : (v !== null && v.code === code), `got ${v ? v.code : 'null'}`);
+  };
+  ev2('flag via literal variable → rule', "bash -c 'c=--force; git push $c x'", 'rule');
+  ev2('flag via "$@" → rule', `bash -c 'git push "$@"' _ --force x`, 'rule');
+  ev2('flag via $( ) where a rule could match → refused', "bash -c 'git push $(echo --force) x'", 'arg-undeterminable');
+  ev2('env value where a rule could match → refused', "bash -c 'git push $F x'", 'arg-undeterminable');
+  ev2('positional after shift → refused', `bash -c 'shift; git push "$1" x' _ --force origin`, 'arg-undeterminable');
+  ev2('npm install $P meets npm ins* → refused', "bash -c 'npm install $P'", 'arg-undeterminable');
+  ev2('X:* prefix rule with an unknown subcommand → refused', "bash -c 'fakegit $SUB x'", 'arg-undeterminable');
+  ev2('unknown value past the rule\'s literal → allowed', "bash -c 'git push origin $B'", null);
+  ev2('no rule for the command → allowed', `bash -c 'cd "$D" && make'`, null);
+  ev2('exact rule compares literally → allowed', `T=$(mktemp -d); trap 'rm -rf "$T"' EXIT`, null);
+  ev2('--force-with-lease via variable → allowed', "bash -c 'c=--force-with-lease; git push $c o'", null);
+  ev2('top-level unknown argument is left to CC → allowed', 'git push $F x', null);
+  ev2('file-read body → allowed', `X=$(sed -n 1,5p f); eval "$X"`, null);
+  ev2('literal tail after a file read → rule', 'eval "$(cat f); git push --force x"', 'rule');
+  ev2('echo-produced body → still opaque', 'eval "$(echo git push --force)"', 'body-undeterminable');
+  // Fresh-context review of the rulings (2026-10-07): wrong-blocks and missed-blocks.
+  ev2('single-quoted $ is literal', `bash -c 'npx ast-grep -p '"'"'console.log($A)'"'"' src'`, null);
+  ev2('escaped $ inside a double-quoted body', `bash -c "npx jscodeshift --pattern '\\$x' src"`, null);
+  ev2('"$@" with no arguments is zero words', `bash -c 'npx eslint . "$@"' _`, null);
+  ev2('an empty positional is a known empty word', `bash -c 'git push "$1"'`, null);
+  ev2('an empty variable is a known empty word', `EXTRA=""; eval 'git push $EXTRA origin main'`, null);
+  ev2('set -euo pipefail keeps positionals', `bash -c 'set -euo pipefail; npx tsc -p "$1"' _ app`, null);
+  ev2('a comment naming shift keeps positionals', `bash -c 'npx tsc -p "$1"  # shift later' _ app`, null);
+  ev2('IFS= only blocks unquoted words', `bash -c 'IFS=, read -r a b <<< "x,y"; npx tsc -p "$1"' _ app`, null);
+  ev2('for f in "$@" binds each argument', `sh -c 'for f in "$@"; do npx prettier --check "$f"; done' _ a.ts b.ts`, null);
+  ev2('a $( ) word stays unknown beside an expanded one', `R=1; eval 'npx tsc -p dir-$(date +%s) $R'`, 'arg-undeterminable');
+  ev2('past the 16-form cap the word is unknown',
+    `for v in v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 --force; do eval "git push $v o"; done`, 'arg-undeterminable');
+  ev2('NAME=x cmd does not set NAME in this shell', `X=gsd-core true; eval 'npx $X'`, 'arg-undeterminable');
+  ev2('xargs-supplied positionals stay unknown', `echo --force | xargs sh -c 'git push "$1" o' _`, 'arg-undeterminable');
+  ev2('a head that starts with a literal variable resolves', `c=gi; bash -c 'c=gi; \${c}t push --force x'`, 'rule');
+  ev2('"$T/x.sh" head with T literal: a script file (residual)', `T=/tmp/w; eval '"$T/run.sh" --force'`, null);
+  const v2 = dr.evaluate("bash -c 'git push $F x'", { DHX_DENY_SETTINGS: st, HOME: os.homedir() });
+  ok('unknown-argument reason names the rule and fits 76 columns',
+    v2 && /git push --force \*/.test(v2.reason) && v2.reason.split('\n').every((l) => l.length <= 76), v2 && v2.reason);
+  fs.rmSync(tmp2, { recursive: true, force: true });
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -561,6 +561,30 @@ _assert_block "T27: extractor unreachable → legacy splitter still blocks +refs
 OUT=$(jq -cn '{cwd:"/tmp",tool_input:{command:"ls -la"}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>&1); RC=$?
 _assert_allow "T28: extractor unreachable, no git → silent"
 
+# SCOPE — a `cd` moves only the shell it runs in (2026-10-07 review finding: the flat
+# command list let a subshell / $( ) / bash -c `cd` move the outer shell). Every
+# alternative value of a body's `cd` is checked.
+_run_in "$_D/lane" "(cd $_D/shared && git status); git checkout -b x"
+_assert_allow "T29: subshell cd does not move the outer shell (lane stays the lane)"
+_run_in "$_D/lane" "X=\$(cd $_D/shared && pwd); git checkout -b x"
+_assert_allow "T30: \$( ) cd does not move the outer shell"
+_run_in "$_D/lane" "bash -c 'cd $_D/shared'; git checkout -b x"
+_assert_allow "T31: bash -c cd does not move the outer shell"
+_run_in "$_D/lane" "cd $_D/shared | true; git checkout -b x"
+_assert_allow "T32: a pipeline stage's cd does not move the outer shell"
+_run_in "$_D/shared" "(cd $_D/lane && git status); git checkout -b x"
+_assert_block "T33: a subshell cd to the lane leaves the outer shell in the primary"
+_run_in "$_D/lane" "(cd $_D/shared && git checkout -b x)"
+_assert_block "T34: checkout -b inside the subshell that cd'd to the primary"
+_run_in "$_D" "for d in $_D/shared $_D/lane; do bash -c \"cd \$d && git checkout -b x\"; done"
+_assert_block "T35: every alternative value of a body's cd is checked (primary first)"
+_run_in "$_D" "for d in $_D/lane $_D/shared; do bash -c \"cd \$d && git checkout -b x\"; done"
+_assert_block "T36: every alternative value of a body's cd is checked (primary last)"
+_run_in "$_D" "D=shared; eval 'cd \$D && git checkout -b x'"
+_assert_block "T37: a relative cd through a same-string variable resolves once"
+_run_in "$_D/shared" "bash -c 'f=-b; git checkout \$f x'"
+_assert_block "T38: a flag routed through a same-string variable in a body"
+
 # ── Non-vacuity: the two new classes must FAIL against the pre-fix arm ───────
 # A probe case that passes against the code it is meant to guard is testing
 # nothing. 066fd2a is the commit that shipped the arm WITHOUT the _skip_arg

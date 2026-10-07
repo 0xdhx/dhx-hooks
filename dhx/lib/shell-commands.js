@@ -4,11 +4,17 @@
 //   - ./deny-rules.js — the deny re-evaluator hosted in dhx/dhx-key-read-guard.js;
 //   - dhx/dhx-git-destructive-guard.sh — through the CLI at the bottom of this file.
 //
-// extractCommands(str) → { commands: [{ words, via }], opaque: [{ via, text }], markers }
+// extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt? }], opaque, markers }
 //   words   the command's words, dequoted, after leading `NAME=` assignments (PATH= included)
 //           and wrapper commands are stripped — CC 2.1.292's deny-side wrapper table (bundle
 //           literal `tkr={env:`) plus time / nohup / timeout / nice / stdbuf.
 //   via     the unwrap chain that reached it ([] at top level), e.g. ['bash -c'], ['$()'].
+//   scope   the shell it runs in: '0' is the Bash call's own shell; a `( )` subshell, a $( ) /
+//           backtick / `<( )`, a pipeline stage and a child shell (bash -c, env -S, xargs,
+//           find -exec) each get a child id ('0.3'); eval and `{ }` share their shell. The git
+//           guard keys its running `cd` on it, so a `cd` never moves an enclosing shell.
+//   alt     set on the second and later filled-in forms of one body command (alternative
+//           values of a variable), which are not run one after another.
 //   opaque  a body whose command HEAD is built at runtime (`eval "$X"`, `bash -c "$(cat f)"`,
 //           `bash -c '$CMD x'`): its text cannot be known, so it is reported, never guessed.
 //   markers which unwrap kinds occurred: body | xargs | find-exec | path-assign | opaque.
@@ -19,17 +25,39 @@
 // backtick and `<( )` substitution, including those in redirect targets and unquoted heredocs.
 // Data stays data: quoted words, grep patterns, commit messages, non-shell heredoc bodies,
 // comments. RESIDUAL (stated): a script from a FILE (`bash x.sh`, `cat x | bash`, `source x`)
-// is not read — no text guard can see a file's content.
+// is not read — no text guard can see a file's content. The same residual covers a body
+// spliced from a substitution that only READS files (`eval "$(sed -n … f)"`,
+// `B=$(awk … f); eval "$B"`; operator ruling 2026-10-07): every command in it is cat / head /
+// tail / sed / awk / grep / rg with a real file operand — a reader fed by stdin, a heredoc,
+// /dev/stdin, `-f` / `--pre`, an awk program holding `system` or `|`, or a sed `e` command
+// stays opaque (a flag's value such as `head -n 1` is not a file operand) — and the literal
+// text around the read is still walked. A pipeline counts when its first stage reads a file
+// and every later stage is such a reader (`sed -n … f | grep -v x`).
 //
 // A body whose $( ) / backtick substitution sits in an outer double-quoted or bare word
 // (`bash -c "git push $(echo -f)"`) is OPAQUE: the substitution's output is spliced into the
 // body before the inner shell parses it, and the tokenizer does not keep its position. A `$VAR`
 // keeps its position, so only a `$` in a command-head slot makes a body opaque — the same
-// standard Claude Code applies at top level. A head that is exactly `$NAME` / `${NAME}` is
-// RESOLVED when this same string assigns NAME only literals (`NAME=…`, local / export /
-// declare / readonly / typeset, a `for NAME in …` list): Claude Code runs each Bash call in a
-// fresh shell, so no earlier call can have set it. Every assigned value is walked in its place.
-// A value from `$( )`, a positional (`$1`, `$@`), or a name this string never sets stays opaque.
+// standard Claude Code applies at top level. A head that starts with `$NAME` / `${NAME}` and
+// continues literally (`$T/run.sh`, `${c}t`) is RESOLVED when this same string assigns NAME
+// only literals (`NAME=…` on its own, local / export / declare / readonly / typeset, a
+// `for NAME in …` list): Claude Code runs each Bash call in a fresh shell, so no earlier call
+// can have set it. Every assigned value is walked in its place. `NAME=x cmd` sets NAME only in
+// cmd's environment and is not an assignment here. A value from `$( )`, a positional (`$1`,
+// `$@`), or a name this string never sets stays opaque.
+//
+// ARGUMENT slots of a body (operator ruling 2026-10-07): a `$NAME` / `${NAME}` /
+// `${NAME:-lit}` naming a same-string literal, and a `bash -c 'body' $0 $1 …` positional, are
+// filled in, and each resulting form REPLACES the words as written (via `expanded`), so a flag
+// routed through a variable meets the rules. `"$@"` is one word per argument (none without
+// arguments); an unquoted empty value vanishes; single-quoted text is literal. Positionals are
+// left unknown when the body can change them (shift / getopts / `set --` or `set` with
+// operands / a function definition, read from the script's tokens, not its comments), when the
+// script is not single-quoted (the enclosing shell expands it first), or under xargs / find
+// -exec (which append arguments). A same-string IFS assignment leaves unquoted words unknown.
+// A value still unknown — or one past the 16-form cap — is marked `unresolvedAt`, the index of
+// its word, and deny-rules.js refuses it only when a wildcard / prefix rule could still match
+// at that position. Residual (stated): xargs `-I {}` / find `{}` placeholders are literal.
 //
 // The tokenizer splits `&&` `||` `|` `(` `)` everywhere, so `[[ a && b ]]` tests, `name=( … )`
 // array literals and `case` arm patterns arrive as several segments; their tails are skipped as
@@ -57,8 +85,40 @@ const CLAUSE_KEYWORDS = new Set(['for', 'select', 'case', 'function']);
 const ARRAY_OPEN_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=$/;
 const ASSIGNMENT_SPLIT_RE = /^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$/s;
 // A word that is exactly one variable reference: `$NAME`, `${NAME}` (quotes already removed).
-const VAR_REF_RE = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/;
 const DECLARE_COMMANDS = new Set(['local', 'export', 'declare', 'readonly', 'typeset']);
+// A variable / positional reference inside a word: `${NAME}`, `${NAME:-lit}` / `${NAME-lit}`,
+// `$NAME`, `$1`, `$@`, `$*` (and the braced positional forms).
+const REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9@*])(?:(:?[-=])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*])/g;
+// Any expansion still left in a word after REF_RE substitution.
+const LEFT_EXPANSION_RE = /\$[{A-Za-z_0-9@*#?!$-]/;
+const MAX_VARIANTS = 16;
+// Splits a "$@" / "$*" value into separate words.
+const ARG_SEP = '\u0001';
+// "$@" with no arguments: zero words, not one empty word.
+const NO_WORDS = '\u0002';
+// A head that starts with one variable and continues literally: `$T/x.sh`, `${c}t`.
+const HEAD_REF_RE = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))([^$`]*)$/;
+// Commands that only read: a substitution made of them, with real file operands, is the file residual.
+const READERS = new Set(['cat', 'head', 'tail', 'sed', 'awk', 'grep', 'rg']);
+// Reader flags that take the NEXT word as their value (so it is not a file operand).
+const READER_VALUE_FLAGS = {
+  cat: new Set([]),
+  head: new Set(['-n', '-c', '--lines', '--bytes']),
+  tail: new Set(['-n', '-c', '--lines', '--bytes', '-s', '--sleep-interval', '--pid', '--max-unchanged-stats']),
+  grep: new Set(['-e', '-f', '-m', '-A', '-B', '-C', '-d', '-D', '--regexp', '--file', '--max-count',
+    '--after-context', '--before-context', '--context', '--label', '--directories', '--devices', '--exclude',
+    '--include', '--exclude-dir', '--binary-files', '--group-separator']),
+  rg: new Set(['-e', '-f', '-m', '-A', '-B', '-C', '-g', '-t', '-T', '-M', '-j', '-E', '-r', '--regexp', '--file',
+    '--max-count', '--after-context', '--before-context', '--context', '--glob', '--iglob', '--type', '--type-not',
+    '--type-add', '--max-columns', '--threads', '--encoding', '--replace', '--sort', '--sortr', '--max-depth',
+    '--max-filesize', '--pre', '--pre-glob', '--colors', '--context-separator', '--field-match-separator',
+    '--path-separator', '--engine', '--dfa-size-limit', '--regex-size-limit']),
+  awk: new Set(['-v', '-F', '-f', '--assign', '--field-separator', '--file']),
+  sed: new Set(['-e', '-f', '-l', '--expression', '--file', '--line-length']),
+};
+const SCRIPT_FLAGS = new Set(['-e', '--expression', '--regexp']);
+// sed `e` (run a command) as a command or an `s///e` flag.
+const SED_EXEC_RE = /(?:^|[;{}\n]|[0-9$\/]\s*)e(?:[\s;}]|$)|s([^\w\s\\])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[A-Za-z0-9]*e/;
 
 // Wrapper → its value-taking flags (CC 2.1.292 `tkr`, verbatim sets).
 const WRAPPERS = {
@@ -243,6 +303,78 @@ function firstSegmentWords(inner) {
   return words;
 }
 
+// True when `words` is a reader command that runs nothing; `needFile` also requires a file
+// operand (a later pipeline stage reads the pipe instead).
+function readsOnlyFiles(words, needFile) {
+  const h = baseName(words[0] || '');
+  if (!READERS.has(h)) return false;
+  const valueFlags = READER_VALUE_FLAGS[h];
+  const scripts = [];
+  const ops = [];
+  const args = words.slice(1);
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a === '--') { ops.push(...args.slice(k + 1)); break; }
+    if (a.startsWith('-') && a !== '-') {
+      const eq = a.indexOf('=');
+      const name = eq === -1 ? a : a.slice(0, eq);
+      // A script or pattern FILE, or rg's preprocessor command: not a plain read.
+      if (h !== 'cat' && h !== 'head' && h !== 'tail' && (name === '-f' || name === '--file' || name === '--pre')) return false;
+      if (valueFlags.has(name) && eq === -1) {
+        if (SCRIPT_FLAGS.has(name)) scripts.push(args[k + 1] || '');
+        k++;
+      } else if (eq !== -1 && SCRIPT_FLAGS.has(name)) scripts.push(a.slice(eq + 1));
+      continue;
+    }
+    ops.push(a);
+  }
+  let files = ops;
+  if (h !== 'cat' && h !== 'head' && h !== 'tail' && !scripts.length) {
+    scripts.push(ops[0] || '');
+    files = ops.slice(1);
+  }
+  if (needFile && !files.some((f) => f !== '' && f !== '-')) return false;
+  if (h === 'awk' && scripts.some((x) => /system|\|/.test(x))) return false;
+  if (h === 'sed' && scripts.some((x) => SED_EXEC_RE.test(x))) return false;
+  return true;
+}
+
+// True when a `bash -c` script can change its own positionals (shift / getopts / `set --` /
+// `set` with operands) or defines a function (whose $1 is the function's argument).
+function mutatesPositionals(script) {
+  let tokens;
+  try { ({ tokens } = tokenize(script)); } catch { return true; }
+  const segs = new Map();
+  const sepAfter = new Map();
+  let max = 0;
+  for (const t of tokens) {
+    if (t.seg > max) max = t.seg;
+    if (t.kind === 'sep') sepAfter.set(t.seg, t.text);
+    else if (t.kind === 'word') {
+      if (!segs.has(t.seg)) segs.set(t.seg, []);
+      segs.get(t.seg).push(t.text);
+    }
+  }
+  for (let s = 0; s <= max; s++) {
+    const w = segs.get(s) || [];
+    let i = 0;
+    while (i < w.length && (LEADING_KEYWORDS.has(w[i]) || ASSIGNMENT_RE.test(w[i]))) i++;
+    const h = w[i];
+    if (h === 'function' || h === 'shift' || h === 'getopts') return true;
+    if (w.length && sepAfter.get(s) === '(' && !ARRAY_OPEN_RE.test(w[w.length - 1]) &&
+        !(segs.get(s + 1) || []).length && sepAfter.get(s + 1) === ')') return true;
+    if (h === 'set') {
+      for (let k = i + 1; k < w.length; k++) {
+        const a = w[k];
+        if (a === '--') return true;
+        if (/^[-+][A-Za-z]*o$/.test(a)) { k++; continue; }
+        if (!/^[-+]/.test(a)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 class Extractor {
   constructor() {
     this.commands = [];
@@ -252,6 +384,18 @@ class Extractor {
     // Bash call in a fresh shell, so a variable a body reads was set in this same string or
     // comes from the environment; same-string literals are resolved, anything else is opaque.
     this.vars = new Map();
+    // `bash -c 'body' $0 $1 …` argument lists, innermost last; `null` = unknown.
+    this.positionals = [];
+    // Shell-state scope of the command being walked: '0' is the Bash call's own shell; a
+    // subshell / $( ) / pipeline stage / child shell gets a child id ('0.3'). The git guard keys
+    // its running `cd` on it.
+    this.scope = '0';
+    this.scopeSeq = 0;
+  }
+
+  newScope() {
+    this.scopeSeq += 1;
+    return `${this.scope}.${this.scopeSeq}`;
   }
 
   assign(name, text, subs) {
@@ -265,13 +409,23 @@ class Extractor {
     const w0 = words[i];
     if (w0 && (w0.text === 'for' || w0.text === 'select') && words[i + 2] && words[i + 2].text === 'in' &&
         /^[A-Za-z_][A-Za-z0-9_]*$/.test(words[i + 1].text)) {
-      for (const v of words.slice(i + 3)) this.assign(words[i + 1].text, v.text, v.subs);
+      // Each list word as the loop sees it: `for f in "$@"` takes the positionals.
+      for (const v of words.slice(i + 3)) {
+        for (const a of this.expandWord(v)) {
+          if (a.unknown) this.assign(words[i + 1].text, v.text, ['?']);
+          else for (const part of a.parts) this.assign(words[i + 1].text, part, v.subs);
+        }
+      }
       return;
     }
-    for (; i < words.length; i++) {
-      const m = ASSIGNMENT_SPLIT_RE.exec(words[i].text);
-      if (!m) break;
-      this.assign(m[1], m[2], words[i].subs);
+    const first = i;
+    while (i < words.length && ASSIGNMENT_SPLIT_RE.test(words[i].text)) i++;
+    // `NAME=x cmd` sets NAME in cmd's environment only, not in this shell.
+    if (i === words.length) {
+      for (let k = first; k < i; k++) {
+        const m = ASSIGNMENT_SPLIT_RE.exec(words[k].text);
+        this.assign(m[1], m[2], words[k].subs);
+      }
     }
     if (i < words.length && DECLARE_COMMANDS.has(words[i].text)) {
       for (const v of words.slice(i + 1)) {
@@ -281,39 +435,149 @@ class Extractor {
     }
   }
 
+  // Every same-string value of a reference, or null when one is not knowable here.
+  refValues(name, op, dflt) {
+    if (/^[0-9@*]$/.test(name)) {
+      const pos = this.positionals.length ? this.positionals[this.positionals.length - 1] : null;
+      if (!pos) return null;
+      if (name === '@' || name === '*') return [pos.length > 1 ? pos.slice(1).join(ARG_SEP) : NO_WORDS];
+      const v = pos[Number(name)];
+      return [v === undefined || (v === '' && op && op[0] === ':') ? (op ? dflt : '') : v];
+    }
+    const vals = this.vars.get(name);
+    if (!vals || !vals.length) return op ? [dflt] : null;
+    if (vals.some((v) => v.subs.length)) return null;
+    return vals.map((v) => (v.text === '' && op && op[0] === ':' ? dflt : v.text));
+  }
+
+  // One word with its references filled in: alternatives { parts, unknown, changed }. `parts` is
+  // the words it becomes (an unquoted value splits on whitespace and an empty one vanishes; "$@"
+  // is one word per argument, none without arguments). `unknown`: some part is not knowable
+  // here — a reference with no same-string value, a $( ) result, or a truncated alternative set.
+  // Single-quoted text is literal and never unknown.
+  expandWord(x) {
+    const sub = x.quoted !== 'single' && (x.subs || []).length > 0;
+    if (x.quoted === 'single' || !x.text.includes('$')) return [{ parts: [x.text], unknown: sub, changed: false }];
+    if (x.quoted === 'none' && this.vars.has('IFS')) return [{ parts: [x.text], unknown: true, changed: false }];
+    const re = new RegExp(REF_RE.source, 'g');
+    let alts = [{ t: '', unknown: false }];
+    let changed = false;
+    let capped = false;
+    let last = 0;
+    let m;
+    while ((m = re.exec(x.text))) {
+      const vals = this.refValues(m[1] || m[4], m[2], m[3]);
+      if (vals !== null) changed = true;
+      const lit = x.text.slice(last, m.index);
+      const next = [];
+      for (const a of alts) {
+        if (vals === null) next.push({ t: a.t + lit + m[0], unknown: true });
+        else for (const v of vals) next.push({ t: a.t + lit + v, unknown: a.unknown });
+      }
+      if (next.length > MAX_VARIANTS) capped = true;
+      alts = next.slice(0, MAX_VARIANTS);
+      last = re.lastIndex;
+    }
+    const tail = x.text.slice(last);
+    return alts.map((a) => {
+      const text = a.t + tail;
+      let parts = text.split(ARG_SEP);
+      if (x.quoted === 'none') parts = parts.flatMap((p) => p.split(/\s+/)).filter((p) => p !== '');
+      parts = parts.filter((p) => p !== NO_WORDS).map((p) => p.split(NO_WORDS).join(''));
+      const unknown = a.unknown || sub || capped || LEFT_EXPANSION_RE.test(text);
+      return { parts, unknown, changed };
+    });
+  }
+
+  // The words of a body command with its argument references filled in:
+  // [{ words, unresolvedAt, changed }]; unresolvedAt indexes the first word not knowable here.
+  argForms(w) {
+    let forms = [{ words: [w[0].text], at: undefined }];
+    let changed = false;
+    for (let i = 1; i < w.length; i++) {
+      const alts = this.expandWord(w[i]);
+      if (alts.some((a) => a.changed)) changed = true;
+      const next = [];
+      for (const f of forms) {
+        for (const a of alts) {
+          next.push({ words: f.words.concat(a.parts), at: f.at === undefined && a.unknown ? f.words.length : f.at, start: f.words.length });
+        }
+      }
+      // Forms past the cap are dropped, so the word they came from is unknown.
+      if (next.length > MAX_VARIANTS) for (const n of next) if (n.at === undefined) n.at = n.start;
+      forms = next.slice(0, MAX_VARIANTS);
+    }
+    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed }));
+  }
+
   // A body head that is one variable: walk each same-string literal value in its place.
   // Returns false when any value is unknown (the caller reports the body opaque).
   resolveHead(w, via, depth) {
-    const m = VAR_REF_RE.exec(w[0].text);
+    const m = HEAD_REF_RE.exec(w[0].text);
     if (!m || (w[0].subs || []).length) return false;
     const name = m[1] || m[2];
+    const suffix = m[3];
     // A same-string IFS assignment changes how the value splits; do not guess.
     if (this.vars.has('IFS')) return false;
     const values = this.vars.get(name);
-    if (!values || !values.length || values.some((v) => v.subs.length)) return false;
+    if (!values || !values.length) return false;
+    // A value read from files is the file residual; the literal values are still walked.
+    if (values.some((v) => v.subs.length && !this.fileReadOnly(v.subs))) return false;
+    if (values.some((v) => v.subs.length)) this.markers.add('file-residual');
     const rest = w.slice(1).map((x) => x.text).join(' ');
-    for (const v of values) this.walk(rest ? `${v.text} ${rest}` : v.text, via.concat(`$${name}`), depth + 1, true);
+    for (const v of values) {
+      if (v.subs.length) continue;
+      const head = `${v.text}${suffix}`;
+      this.walk(rest ? `${head} ${rest}` : head, via.concat(`$${name}`), depth + 1, true);
+    }
     return true;
   }
 
   // A body: run it unless its text is not knowable. `subs` are the substitutions the outer
   // shell splices into the body before the inner shell parses it.
-  body(text, subs, via, depth) {
+  // `child`: the body runs in another shell (bash -c, env -S, …), not this one (eval, trap).
+  body(text, subs, via, depth, child) {
     this.markers.add('body');
+    const scope = child ? this.newScope() : this.scope;
+    if (subs && subs.length && this.fileReadOnly(subs)) {
+      // The spliced output is the file residual; the literal text around it still runs.
+      this.markers.add('file-residual');
+      this.walk(text, via, depth + 1, true, scope);
+      return;
+    }
     if (subs && subs.length) {
       this.markers.add('opaque');
       this.opaque.push({ via, text });
       return;
     }
-    this.walk(text, via, depth + 1, true);
+    this.walk(text, via, depth + 1, true, scope);
   }
 
-  walk(str, via, depth, inBody) {
+  // True when every substitution only reads files (see the header's residual).
+  fileReadOnly(subs) {
+    return subs.every((sub) => {
+      if (/<<|<\(|\/dev\/(?:stdin|fd\/)|\/proc\/self\/fd/.test(sub)) return false;
+      let e;
+      try { e = extractCommands(sub); } catch { return false; }
+      if (e.opaque.length || !e.commands.length || ['body', 'xargs', 'find-exec', 'path-assign'].some((k) => e.markers.has(k))) return false;
+      // One pipeline (`sed -n … f | grep -v x`): its first stage reads a file, the rest the pipe.
+      const pipeline = tokenize(sub).tokens.every((t) => t.kind !== 'sep' || t.text === '|');
+      return e.commands.every((c, k) => readsOnlyFiles(c.words, !pipeline || k === 0));
+    });
+  }
+
+  walk(str, via, depth, inBody, scope) {
     if (depth > MAX_DEPTH) {
       this.markers.add('opaque');
       this.opaque.push({ via, text: str, reason: 'nesting too deep' });
       return;
     }
+    const saved = this.scope;
+    if (scope !== undefined) this.scope = scope;
+    try { this.walkSegments(str, via, depth, inBody); } finally { this.scope = saved; }
+  }
+
+  walkSegments(str, via, depth, inBody) {
     const { tokens } = tokenize(str);
     const bySeg = new Map();
     const heredocsBySeg = new Map();
@@ -334,73 +598,99 @@ class Extractor {
     // The tokenizer splits on `&&` `||` `|` `(` `)` everywhere, so a `[[ a && b ]]` test or a
     // `name=( … )` array literal arrives as several segments. Their tail segments are data, not
     // commands (substitutions inside them still run and are still walked above).
-    let inTest = false;
-    let inArray = false;
     // `case w in p1|p2) body ;; … esac`: pattern segments (split on `|` and `)`) are data.
-    let caseDepth = 0;
-    let expectPattern = false;
-    let armEnded = false;
+    const state = { inTest: false, inArray: false, caseDepth: 0, expectPattern: false, armEnded: false };
+    // `( … )` subshells: a scope stack, with the kind of every open paren so an array literal,
+    // a `f()` definition or a case pattern closes without popping a subshell.
+    const scopes = [this.scope];
+    const parens = [];
+    const PIPES = new Set(['|', '|&']);
 
     for (let s = 0; s <= maxSeg; s++) {
-      const segTokens = bySeg.get(s) || [];
-      const heredocs = heredocsBySeg.get(s) || [];
-      const words = [];
-      const hereStrings = [];
-      for (let k = 0; k < segTokens.length; k++) {
-        const t = segTokens[k];
-        if (t.kind === 'op') {
-          if (t.dup) continue;
-          const target = segTokens[k + 1];
-          if (target && target.kind === 'word') {
-            k++;
-            this.subs(target, via, depth);
-            if (t.text.endsWith('<<<')) hereStrings.push(target);
-          }
-          continue;
-        }
-        this.subs(t, via, depth);
-        words.push(t);
+      const base = scopes[scopes.length - 1];
+      // A pipeline stage runs in its own subshell.
+      this.scope = base;
+      if (PIPES.has(sepAfter.get(s)) || (s > 0 && PIPES.has(sepAfter.get(s - 1)))) this.scope = this.newScope();
+      const caseSeg = this.segment(s, { bySeg, heredocsBySeg, sepAfter, segWords, via, depth, inBody, state });
+      this.scope = base;
+      const sep = sepAfter.get(s);
+      if (caseSeg) continue;
+      if (sep === '(') {
+        const w = segWords(s);
+        const syntactic = (w.length && ARRAY_OPEN_RE.test(w[w.length - 1].text)) ||
+          (w.length && !segWords(s + 1).length && sepAfter.get(s + 1) === ')');
+        parens.push(syntactic ? 'syntax' : 'subshell');
+        if (!syntactic) scopes.push(this.newScope());
+      } else if (sep === ')' && parens.length) {
+        if (parens.pop() === 'subshell' && scopes.length > 1) scopes.pop();
       }
-      for (const h of heredocs) {
-        if (h.quoted) continue;
-        const found = [];
-        collectSubstitutions(h.text, found);
-        for (const sub of found) this.walk(sub, via.concat('$()'), depth + 1, inBody);
-      }
-      const sepHere = sepAfter.get(s);
-      if (armEnded) { expectPattern = true; armEnded = false; }
-      if (caseDepth > 0 && sepHere !== undefined && sepHere.startsWith(';;')) armEnded = true;
-      const leadIdx = words.findIndex((x) => !LEADING_KEYWORDS.has(x.text));
-      const leadText = leadIdx === -1 ? null : words[leadIdx].text;
-      if (caseDepth > 0 && leadText === 'esac') { caseDepth--; expectPattern = false; armEnded = false; continue; }
-      if (caseDepth > 0 && expectPattern) {
-        if (sepHere === ')') expectPattern = false;
-        continue;
-      }
-      if (leadText === 'case') {
-        caseDepth++;
-        expectPattern = sepHere !== ')';
-        continue;
-      }
-      if (inTest) {
-        if (words.some((x) => x.text === ']]')) inTest = false;
-        continue;
-      }
-      if (inArray) {
-        if (sepAfter.get(s) === ')') inArray = false;
-        continue;
-      }
-      if (words.length && ARRAY_OPEN_RE.test(words[words.length - 1].text) && sepAfter.get(s) === '(') inArray = true;
-      if (leadText === '[[' && !words.some((x) => x.text === ']]')) inTest = true;
-      if (!words.length) continue;
-      const ctx = { heredocs, hereStrings, s, bySeg, sepAfter, segWords };
-      this.command(words, ctx, via, depth, inBody);
     }
   }
 
+  // One segment; returns true when it was a case pattern (its parens are syntax, not subshells).
+  segment(s, { bySeg, heredocsBySeg, sepAfter, segWords, via, depth, inBody, state }) {
+    const segTokens = bySeg.get(s) || [];
+    const heredocs = heredocsBySeg.get(s) || [];
+    const words = [];
+    const hereStrings = [];
+    for (let k = 0; k < segTokens.length; k++) {
+      const t = segTokens[k];
+      if (t.kind === 'op') {
+        if (t.dup) continue;
+        const target = segTokens[k + 1];
+        if (target && target.kind === 'word') {
+          k++;
+          this.subs(target, via, depth);
+          if (t.text.endsWith('<<<')) hereStrings.push(target);
+        }
+        continue;
+      }
+      this.subs(t, via, depth);
+      words.push(t);
+    }
+    for (const h of heredocs) {
+      if (h.quoted) continue;
+      const found = [];
+      collectSubstitutions(h.text, found);
+      for (const sub of found) this.walk(sub, via.concat('$()'), depth + 1, inBody, this.newScope());
+    }
+    const sepHere = sepAfter.get(s);
+    if (state.armEnded) { state.expectPattern = true; state.armEnded = false; }
+    if (state.caseDepth > 0 && sepHere !== undefined && sepHere.startsWith(';;')) state.armEnded = true;
+    const leadIdx = words.findIndex((x) => !LEADING_KEYWORDS.has(x.text));
+    const leadText = leadIdx === -1 ? null : words[leadIdx].text;
+    if (state.caseDepth > 0 && leadText === 'esac') {
+      state.caseDepth--; state.expectPattern = false; state.armEnded = false;
+      return false;
+    }
+    if (state.caseDepth > 0 && state.expectPattern) {
+      if (sepHere === ')') state.expectPattern = false;
+      return true;
+    }
+    if (leadText === 'case') {
+      state.caseDepth++;
+      state.expectPattern = sepHere !== ')';
+      return true;
+    }
+    if (state.inTest) {
+      if (words.some((x) => x.text === ']]')) state.inTest = false;
+      return false;
+    }
+    if (state.inArray) {
+      if (sepHere === ')') state.inArray = false;
+      return false;
+    }
+    if (words.length && ARRAY_OPEN_RE.test(words[words.length - 1].text) && sepHere === '(') state.inArray = true;
+    if (leadText === '[[' && !words.some((x) => x.text === ']]')) state.inTest = true;
+    if (!words.length) return false;
+    const ctx = { heredocs, hereStrings, s, bySeg, sepAfter, segWords };
+    this.command(words, ctx, via, depth, inBody);
+    return false;
+  }
+
   subs(word, via, depth) {
-    if (Array.isArray(word.subs)) for (const sub of word.subs) this.walk(sub, via.concat('$()'), depth + 1, false);
-    if (word.procsub !== undefined) this.walk(word.procsub, via.concat('<()'), depth + 1, false);
+    if (Array.isArray(word.subs)) for (const sub of word.subs) this.walk(sub, via.concat('$()'), depth + 1, false, this.newScope());
+    if (word.procsub !== undefined) this.walk(word.procsub, via.concat('<()'), depth + 1, false, this.newScope());
   }
 
   command(words, ctx, via, depth, inBody) {
@@ -408,7 +698,7 @@ class Extractor {
     const st = stripPrefixes(words);
     if (st.pathAssign) this.markers.add('path-assign');
     if (st.body !== undefined) {
-      this.body(st.body, st.bodyWord && st.bodyWord.subs, via.concat(st.bodyVia), depth);
+      this.body(st.body, st.bodyWord && st.bodyWord.subs, via.concat(st.bodyVia), depth, true);
       return;
     }
     if (st.lookup || !st.words.length) return;
@@ -421,18 +711,29 @@ class Extractor {
       this.opaque.push({ via, text: w.map((x) => x.text).join(' ') });
       return;
     }
-    this.commands.push({ words: w.map((x) => x.text), via });
+    if (!inBody) {
+      this.commands.push({ words: w.map((x) => x.text), via, scope: this.scope });
+    } else {
+      // Each filled-in form replaces the words as written; forms after the first are
+      // alternatives of one command (`alt`), not commands run one after another.
+      this.argForms(w).forEach((f, k) => {
+        const entry = { words: f.words, via: f.changed ? via.concat('expanded') : via, scope: this.scope };
+        if (k > 0) entry.alt = true;
+        if (f.unresolvedAt !== undefined) entry.unresolvedAt = f.unresolvedAt;
+        this.commands.push(entry);
+      });
+    }
     const head = baseName(headText).toLowerCase();
     const ops = w.slice(1);
 
     if (head === 'eval') {
-      if (ops.length) this.body(ops.map((x) => x.text).join(' '), ops.flatMap((x) => x.subs || []), via.concat('eval'), depth);
+      if (ops.length) this.body(ops.map((x) => x.text).join(' '), ops.flatMap((x) => x.subs || []), via.concat('eval'), depth, false);
       return;
     }
     if (SHELLS.has(head)) { this.shell(head, ops, ctx, via, depth); return; }
     // `trap '<command>' SIG…` runs its first operand as a command string later.
     if (head === 'trap') {
-      if (ops.length >= 2 && !ops[0].text.startsWith('-')) this.body(ops[0].text, ops[0].subs, via.concat('trap'), depth);
+      if (ops.length >= 2 && !ops[0].text.startsWith('-')) this.body(ops[0].text, ops[0].subs, via.concat('trap'), depth, false);
       return;
     }
     if (head === 'xargs') { this.xargs(ops, via, depth); return; }
@@ -451,7 +752,15 @@ class Extractor {
         break;
       }
       const script = ops[m];
-      if (script) this.body(script.text, script.subs, via.concat(`${head} -c`), depth);
+      if (script) {
+        // xargs / find -exec append their own arguments; a nested double-quoted script is expanded
+        // by the enclosing shell first.
+        const known = script.quoted === 'single' && !mutatesPositionals(script.text) &&
+          !via.some((v) => v === 'xargs' || v.startsWith('find ')) &&
+          ops.slice(m + 1).every((x) => !(x.subs || []).length && (x.quoted === 'single' || !x.text.includes('$')));
+        this.positionals.push(known ? ops.slice(m + 1).map((x) => x.text) : null);
+        try { this.body(script.text, script.subs, via.concat(`${head} -c`), depth, true); } finally { this.positionals.pop(); }
+      }
       return;
     }
     let fileTok;
@@ -462,12 +771,12 @@ class Extractor {
     if (fileTok) {
       if (fileTok.procsub !== undefined) {
         const src = reconstructedScript(firstSegmentWords(fileTok.procsub));
-        if (src) this.body(src.text, src.subs, via.concat(`${head} <()`), depth);
+        if (src) this.body(src.text, src.subs, via.concat(`${head} <()`), depth, true);
       }
       return; // script from a file: stated residual
     }
-    for (const h of ctx.heredocs) this.body(h.text, [], via.concat(`${head} <<`), depth);
-    for (const hs of ctx.hereStrings) this.body(hs.text, hs.subs, via.concat(`${head} <<<`), depth);
+    for (const h of ctx.heredocs) this.body(h.text, [], via.concat(`${head} <<`), depth, true);
+    for (const hs of ctx.hereStrings) this.body(hs.text, hs.subs, via.concat(`${head} <<<`), depth, true);
     // stdin piped from the preceding segment, when that segment is an echo / printf.
     let p = ctx.s - 1;
     while (p >= 0 && !ctx.segWords(p).length) p--;
@@ -479,7 +788,7 @@ class Extractor {
     }
     if (op !== '|' && op !== '|&') return;
     const src = reconstructedScript(ctx.segWords(p));
-    if (src) this.body(src.text, src.subs, via.concat(`| ${head}`), depth);
+    if (src) this.body(src.text, src.subs, via.concat(`| ${head}`), depth, true);
   }
 
   xargs(ops, via, depth) {
@@ -495,7 +804,9 @@ class Extractor {
     const sub = ops.slice(m);
     if (!sub.length) return;
     this.markers.add('xargs');
-    this.command(sub, emptyCtx(), via.concat('xargs'), depth + 1, false);
+    const saved = this.scope;
+    this.scope = this.newScope();
+    try { this.command(sub, emptyCtx(), via.concat('xargs'), depth + 1, false); } finally { this.scope = saved; }
   }
 
   findExec(ops, via, depth) {
@@ -506,7 +817,9 @@ class Extractor {
       const sub = ops.slice(m + 1, e);
       if (sub.length) {
         this.markers.add('find-exec');
-        this.command(sub, emptyCtx(), via.concat(`find ${ops[m].text}`), depth + 1, false);
+        const saved = this.scope;
+        this.scope = this.newScope();
+        try { this.command(sub, emptyCtx(), via.concat(`find ${ops[m].text}`), depth + 1, false); } finally { this.scope = saved; }
       }
       m = e;
     }
@@ -525,8 +838,10 @@ function extractCommands(str) {
 
 module.exports = { extractCommands, stripPrefixes };
 
-// CLI: the command on stdin → for each extracted command, `<argc>\0<word>\0…`. Consumed by
-// dhx/dhx-git-destructive-guard.sh (NUL-delimited so a word may hold spaces or newlines).
+// CLI: the command on stdin → for each extracted command, `<argc>\0<word>\0…`; with
+// `--scoped`, `<argc>\0<scope>[+]\0<word>\0…` (`+` = an alternative form of the previous
+// command). Consumed by dhx/dhx-git-destructive-guard.sh with --scoped (NUL-delimited so a word
+// may hold spaces or newlines).
 // Exit 0 on success; any throw exits 3 so the caller can fall back.
 if (require.main === module) {
   let input = '';
@@ -536,7 +851,12 @@ if (require.main === module) {
     try {
       const { commands } = extractCommands(input);
       let out = '';
-      for (const c of commands) out += `${c.words.length}\0${c.words.map((x) => `${x}\0`).join('')}`;
+      const scoped = process.argv.includes('--scoped');
+      for (const c of commands) {
+        out += `${c.words.length}\0`;
+        if (scoped) out += `${c.scope || '0'}${c.alt ? '+' : ''}\0`;
+        out += c.words.map((x) => `${x}\0`).join('');
+      }
       process.stdout.write(out);
     } catch (e) {
       process.stderr.write(`shell-commands: ${e && e.message}\n`);
