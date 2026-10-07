@@ -794,6 +794,12 @@ for e in '{"session_id":"s","tool_input":"str"}' '{"session_id":"s","tool_input"
   run_gate_e "$e"
   assert "[cc] malformed / empty envelope $e → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
 done
+# A JSON STREAM of two envelopes is a bad envelope, and a bad envelope never blocks — even when
+# the first targets the manifest (close review round 1: per-envelope reads took the first
+# object's fields and blocked; 71e67b52's joined `$(jq -r)` string matched nothing and passed).
+_one=$(env_for "$SB8/.claude/gsd-file-manifest.json" Edit | jq -c .)
+run_gate_e "$_one$_one"
+assert "[cc] two concatenated manifest envelopes (a stream) → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

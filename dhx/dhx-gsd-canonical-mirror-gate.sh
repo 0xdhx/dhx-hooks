@@ -130,9 +130,13 @@ command -v jq >/dev/null 2>&1 || exit 0
 # NUL policy per field: file_path DROPS a NUL, exactly
 # as the old `$( )` did, so a guard decision never loosens on one; session_id ESCAPES it to
 # the two chars `\0`, which the sanitizer below empties (no marker possible — fail-safe).
-# The fallback catches a parse that dies before the delimiters (e.g. a non-object
+# Exactly ONE envelope: `jq -e .` above accepts a JSON STREAM, and per-envelope reads would
+# take the first object's fields and block where the old joined `$(jq -r)` string matched
+# nothing (close review round 1) — a bad envelope never blocks, so a stream errors here.
+# The fallback catches a parse that dies before the delimiters (a stream, a non-object
 # tool_input); `read` cannot see a jq failure after both were written, and none exists here.
-{ IFS= read -r -d '' FILE; IFS= read -r -d '' SESSION_ID; } < <(printf '%s' "$INPUT" | jq -j '
+{ IFS= read -r -d '' FILE; IFS= read -r -d '' SESSION_ID; } < <(printf '%s' "$INPUT" | jq -n -j '
+  [inputs] | if length != 1 then error("not one envelope") else .[0] end |
   (.tool_input.file_path // "" | tostring | gsub("\u0000"; "")), "\u0000",
   (.session_id // "" | tostring | gsub("\u0000"; "\\0")), "\u0000"' 2>/dev/null) || { FILE=""; SESSION_ID=""; }
 [ -z "$FILE" ] && exit 0
