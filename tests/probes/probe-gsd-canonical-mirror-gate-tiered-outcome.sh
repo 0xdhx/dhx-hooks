@@ -573,6 +573,53 @@ run_gate_default "$SB5/elsewhere/renamed.js" Edit
 assert "[z] reinstalled WITH the key but an OLDER mtime (clock lag) → honoured at once → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 assert "[z] the gate writes nothing under ~/.cache/dhx" bash -c '[ -z "$(ls -A "$1")" ]' _ "$SB5/.cache/dhx"
 
+# ════ 2026-10-07 manifest keys decoded byte-exact (sandbox HOME $SB6) ════
+# // INVARIANT: each manifest key reaches the identity step WHOLE, and a spelling that
+# // is itself a listed key is never re-keyed. Close review round 6: a listed key
+# // `hooks/aaa<LF>z` was split by newline decoding into a phantom `hooks/aaa`; with
+# // hooks/aaa a hardlink of the listed hooks/lib/git-cmd.js, the CANONICAL path was
+# // re-keyed onto the unlisted phantom and passed silently (e30ffda4, both surfaces).
+SB6="$TMPDIR/sbhome-nlkey"
+mkdir -p "$SB6/.claude/hooks/lib" "$SB6/.claude/scripts/lib" "$SB6/outside" "$SB6/jqshim"
+printf 'x\n' > "$SB6/.claude/hooks/lib/git-cmd.js"; ln "$SB6/.claude/hooks/lib/git-cmd.js" "$SB6/.claude/hooks/aaa"
+printf 'x\n' > "$SB6/.claude/scripts/lib/cli-exit.cjs"; ln "$SB6/.claude/scripts/lib/cli-exit.cjs" "$SB6/.claude/scripts/aaa"
+printf 'y\n' > "$SB6/.claude/hooks/aaa"$'\n'"z"; printf 'y\n' > "$SB6/.claude/scripts/aaa"$'\n'"z"
+ln "$SB6/.claude/hooks/lib/git-cmd.js" "$SB6/outside/renamed.js"
+MANIFEST_NL="$TMPDIR/gsd-file-manifest-nlkey.json"
+jq '.files += {"hooks/aaa\nz":"0", "scripts/aaa\nz":"0"}' "$MANIFEST_OK" > "$MANIFEST_NL"
+rm -f "$MARKER"
+run_gate_m "$SB6/.claude/hooks/lib/git-cmd.js" "$MANIFEST_NL" "$SB6"
+assert "[aa] newline-bearing key + phantom hardlink: canonical hooks/lib/git-cmd.js → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[aa] …and the message names the canonical key, not the phantom" bash -c 'grep -qF "edit of hooks/lib/git-cmd.js —" <<<"$1"' _ "$OUT"
+run_gate_m "$SB6/.claude/scripts/lib/cli-exit.cjs" "$MANIFEST_NL" "$SB6"
+assert "[aa] …same on scripts/: canonical scripts/lib/cli-exit.cjs → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$SB6/.claude/hooks/aaa" "$MANIFEST_NL" "$SB6"
+assert "[aa] the unlisted hardlink hooks/aaa itself → exit 2, re-keyed to the listed file" \
+  bash -c '[ "$1" = "2" ] && grep -qF "edit of hooks/lib/git-cmd.js —" <<<"$2"' _ "$EC" "$OUT"
+# Fallback: a jq without --raw-output0 (< 1.7) must not empty the key list.
+REAL_JQ=$(command -v jq)
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = --raw-output0 ] && { echo "jq: Unknown option: --raw-output0" >&2; exit 2; }; done\nexec %q "$@"\n' "$REAL_JQ" > "$SB6/jqshim/jq"
+chmod +x "$SB6/jqshim/jq"
+_env=$(jq -n --arg sid "$SESSION_ID" --arg file "$SB6/outside/renamed.js" '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
+OUT=$(printf '%s' "$_env" | PATH="$SB6/jqshim:$PATH" HOME="$SB6" DHX_DRAFT_BUFFER_DIR="$MARKER_DIR" \
+  DHX_BACKUP_META="$BACKUP_META_EMPTY" DHX_GSD_MANIFEST="$MANIFEST_NL" bash "$GATE" 2>&1); EC=$?
+assert "[aa] jq without --raw-output0: fallback keeps identity → outside hardlink → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+_env=$(jq -n --arg sid "$SESSION_ID" --arg file "$SB6/.claude/hooks/lib/git-cmd.js" '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
+OUT=$(printf '%s' "$_env" | PATH="$SB6/jqshim:$PATH" HOME="$SB6" DHX_DRAFT_BUFFER_DIR="$MARKER_DIR" \
+  DHX_BACKUP_META="$BACKUP_META_EMPTY" DHX_GSD_MANIFEST="$MANIFEST_NL" bash "$GATE" 2>&1); EC=$?
+assert "[aa] jq without --raw-output0: canonical path with the phantom hardlink → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+# Two LISTED keys on one inode: `add` for the later one must unlock it — a listed
+# spelling is never re-keyed onto the other listed key (whose marker it would miss).
+mkdir -p "$SB6/.claude/hooks/pair"
+printf 'p\n' > "$SB6/.claude/hooks/pair/a.js"; ln "$SB6/.claude/hooks/pair/a.js" "$SB6/.claude/hooks/pair/b.js"
+MANIFEST_PAIR="$TMPDIR/gsd-file-manifest-pair.json"
+jq '.files += {"hooks/pair/a.js":"0", "hooks/pair/b.js":"0"}' "$MANIFEST_OK" > "$MANIFEST_PAIR"
+jq -n --arg sid "$SESSION_ID" --arg exp "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" \
+  '{session_id:$sid, paths:["hooks/pair/b.js"], expires_at:$exp, reason:"probe pair fixture"}' > "$MARKER"
+run_gate_m "$SB6/.claude/hooks/pair/b.js" "$MANIFEST_PAIR" "$SB6"
+assert "[aa] two listed keys on one inode: a marker for hooks/pair/b.js unlocks b.js → exit 0" bash -c '[ "$1" = "0" ]' _ "$EC"
+rm -f "$MARKER"
+
 echo "---"
 echo "$PASS passed, $FAIL failed"
 exit $((FAIL > 0 ? 1 : 0))

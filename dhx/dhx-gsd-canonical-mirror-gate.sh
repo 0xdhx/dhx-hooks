@@ -217,10 +217,29 @@ fi
 # the arms' degraded-state tiers below still apply.
 GSD_MANIFEST="${DHX_GSD_MANIFEST:-$HOME/.claude/gsd-file-manifest.json}"
 _keys=()
+# Keys are read NUL-delimited (`--raw-output0`, jq >= 1.7) so a key containing a
+# newline stays ONE key: close review round 6 split `hooks/aaa<LF>z` into a phantom
+# `hooks/aaa`, which — hardlinked to a listed file — re-keyed that file's CANONICAL
+# path onto an unlisted spelling and let the write through. A key containing NUL
+# cannot name a file and is dropped. On an older jq the flag fails; the fallback is
+# newline-delimited with every newline-bearing key DROPPED (no phantom possible; such
+# a key is then checked by its exact spelling only).
+_kf='if (.files | type) == "object" then (.files | keys[] | select(startswith("hooks/") or startswith("scripts/")) | select(test("\u0000") | not)) else empty end'
 if [ -f "$GSD_MANIFEST" ]; then
-  mapfile -t _keys < <(jq -r 'if (.files | type) == "object" then (.files | keys[] | select(startswith("hooks/") or startswith("scripts/"))) else empty end' "$GSD_MANIFEST" 2>/dev/null)
+  mapfile -d '' -t _keys < <(jq --raw-output0 "$_kf" "$GSD_MANIFEST" 2>/dev/null)
+  wait "$!" 2>/dev/null; _krc=$?          # jq's own status (bash >= 4.4 waits on a process substitution)
+  if [ "$_krc" != 0 ]; then
+    _keys=()
+    mapfile -t _keys < <(jq -r "$_kf"' | select(test("\n") | not)' "$GSD_MANIFEST" 2>/dev/null)
+  fi
 fi
-if [ "${#_keys[@]}" -gt 0 ]; then
+# A spelling that is ITSELF a listed key is never re-keyed: identity only maps an
+# UNLISTED spelling onto a listed file, so the canonical path never depends on it.
+_listed_as_is=0
+if [[ "$FILE" == "$HOME/.claude/"* ]]; then
+  for _k in "${_keys[@]}"; do [ "$_k" = "${FILE#"$HOME/.claude/"}" ] && { _listed_as_is=1; break; }; done
+fi
+if [ "${#_keys[@]}" -gt 0 ] && [ "$_listed_as_is" = 0 ]; then
   if [ -e "$FILE" ]; then
     for _k in "${_keys[@]}"; do
       [ -n "$_k" ] && [ "$FILE" -ef "$HOME/.claude/$_k" ] && { FILE="$HOME/.claude/$_k"; break; }
