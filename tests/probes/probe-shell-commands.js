@@ -289,6 +289,7 @@ if (dr) {
   ev2('--force-with-lease via variable → allowed', "bash -c 'c=--force-with-lease; git push $c o'", null);
   ev2('top-level unknown argument is left to CC → allowed', 'git push $F x', null);
   ev2('file-read body → allowed', `X=$(sed -n 1,5p f); eval "$X"`, null);
+  ev2('eval "$(cat f)" → allowed (file residual)', 'eval "$(cat f)"', null);
   ev2('literal tail after a file read → rule', 'eval "$(cat f); git push --force x"', 'rule');
   ev2('echo-produced body → still opaque', 'eval "$(echo git push --force)"', 'body-undeterminable');
   // Fresh-context review of the rulings (2026-10-07): wrong-blocks and missed-blocks.
