@@ -376,7 +376,7 @@ run_gate_m "$HOME/.claude/hooks/gsd-statusline.js" "$MANIFEST_CORRUPT"
 assert "[t] valid marker beats a corrupt manifest (marker precedes the tier)" bash -c '[ "$1" = "0" ]' _ "$EC"
 rm -f "$MARKER"
 
-# ════ 2026-10-07 lexical path normalization (//, /./, /../) ════
+# ════ 2026-10-07 path normalization (//, /./ lexical; /../ physical — see [w]) ════
 # // INVARIANT: every arm and the manifest key are literal matches, so a spelling that
 # // reaches a guarded file through `//`, `/./` or `/../` must be normalized before them.
 # // Found by the close review of the manifest arms (round 1): `hooks//lib/git-cmd.js`
@@ -415,6 +415,32 @@ run_gate_m "$SB/.ccs/instances/q/hooks/gsd-statusline.js" "$MANIFEST_OK" "$SB"
 assert "[u] lane alias → hooks/ manifest arm → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 run_gate_m "$SB/.ccs/instances/r/scripts/lib/cli-exit.cjs" "$MANIFEST_OK" "$SB"
 assert "[u] lane's OWN real scripts/ dir (not an alias) → exit 0" bash -c '[ "$1" = "0" ]' _ "$EC"
+
+# ════ 2026-10-07 `..` after a symlinked component resolves PHYSICALLY (sandbox HOME) ════
+# // INVARIANT: the kernel follows a symlinked directory BEFORE applying the `..` after
+# // it, so the gate must too. Close review round 2 reproduced `hooks/alias/../git-cmd.js`
+# // (alias -> lib/nested) writing the listed hooks/lib/git-cmd.js while a lexical
+# // collapse (realpath -s) keyed hooks/git-cmd.js and exited 0. Each [w] case below
+# // that expects exit 2 exits 0 on the lexical gate; the precision case expects 0 and
+# // gets 2 there (lexical lands on a LISTED file the write never touches).
+mkdir -p "$SB/.claude/hooks/lib/nested" "$SB/.claude/scripts/lib/deep"
+ln -s lib/nested "$SB/.claude/hooks/alias"
+ln -s lib/deep "$SB/.claude/scripts/salias"
+rm -f "$MARKER"
+run_gate_m "$SB/.claude/hooks/alias/../git-cmd.js" "$MANIFEST_OK" "$SB"
+assert "[w] hooks/alias/../git-cmd.js (alias -> lib/nested; writes listed lib/git-cmd.js) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[w] …and the message names the physically reached key hooks/lib/git-cmd.js" \
+  bash -c 'grep -qF "edit of hooks/lib/git-cmd.js —" <<<"$1"' _ "$OUT"
+run_gate_m "$SB/.claude/scripts/salias/../cli-exit.cjs" "$MANIFEST_OK" "$SB"
+assert "[w] scripts/salias/../cli-exit.cjs (salias -> lib/deep; writes listed lib/cli-exit.cjs) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$SB/.claude/hooks/alias/../gsd-statusline.js" "$MANIFEST_OK" "$SB"
+assert "[w] precision: hooks/alias/../gsd-statusline.js writes UNLISTED lib/gsd-statusline.js → exit 0 silent" \
+  bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+SB2="$TMPDIR/sbhome-linked"
+mkdir -p "$SB2/real-claude/hooks/lib"
+ln -s "$SB2/real-claude" "$SB2/.claude"
+run_gate_m "$SB2/.claude/hooks/lib/../gsd-statusline.js" "$MANIFEST_OK" "$SB2"
+assert "[w] ~/.claude itself a link: the physical prefix maps back → listed hooks/gsd-statusline.js → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

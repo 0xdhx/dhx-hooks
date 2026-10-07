@@ -29,8 +29,8 @@
 #   gsd-update's mirror replay skips).
 #
 # Silent (exit 0) outside both families and whenever a valid marker names
-# the file. Before any arm is tried, `//`, `/./` and `/../` are resolved
-# lexically (2026-10-07), and a path spelled through a CCS lane alias
+# the file. Before any arm is tried, `//` and `/./` are resolved lexically
+# and `/../` physically (2026-10-07), and a path spelled through a CCS lane alias
 # (~/.ccs/instances/<lane>/<dir> → ~/.claude/<dir>) is rewritten to its
 # ~/.claude/ form, so neither spelling can dodge an arm.
 #
@@ -110,20 +110,42 @@ case "$SESSION_ID" in
   ''|*[/\\]*|*..*) SESSION_ID="" ;;   # normalize: no valid marker possible
 esac
 
-# Lexical path normalization (2026-10-07). Every arm below — and the manifest key
-# REL_PATH — is a LITERAL string match, so a spelling that reaches the same file
-# through `//`, `/./` or `/../` matched nothing and exited 0: the close review of
-# the manifest arms reproduced `~/.claude/hooks//lib/git-cmd.js` (same inode as the
-# listed file) passing silently, and `~/.claude//gsd-core/...` slips the older arms
-# the same way. `realpath -ms` resolves those segments LEXICALLY (-s: never follows
-# a symlink, so ~/.claude/hooks/dhx-* links keep their ~/.claude spelling; -m: the
-# file need not exist yet, as for a Write). INVARIANT: the fork runs only for a path
-# carrying one of these segments — the `case` glob is the whole cost for every other
-# write. A failed resolution leaves FILE unchanged (no worse than before this block).
-# Residual (not handled): a symlinked parent other than a CCS lane dir (below).
-# An `if [[ ]]`, never a `case "$FILE"` block: the arm block below must stay the FIRST
+# Path normalization (2026-10-07). Every arm below — and the manifest key REL_PATH —
+# is a LITERAL string match, so a spelling that reaches the same file through `//`,
+# `/./` or `/../` matched nothing and exited 0: the close review of the manifest arms
+# reproduced `~/.claude/hooks//lib/git-cmd.js` (same inode as the listed file)
+# passing silently, and `~/.claude//gsd-core/...` slips the older arms the same way.
+#   `//` and `/./` are resolved LEXICALLY (`realpath -ms`) — always exact for them.
+#   `..` is NOT: the kernel follows a symlinked component BEFORE applying the `..`
+#   after it, so `hooks/alias/../git-cmd.js` with `alias -> lib/nested` writes
+#   hooks/lib/git-cmd.js, while a lexical collapse reads hooks/git-cmd.js (close
+#   review round 2 reproduced exactly that, silent). A `..` spelling therefore
+#   resolves its DIRECTORY physically (`realpath -m`, symlinks followed, missing tail
+#   lexical) and re-appends the final component unresolved — following the final
+#   component would turn a ~/.claude/hooks/dhx-* file link into its ~/repos target and
+#   misclassify it. If ~/.claude is itself a link, its physical prefix maps back.
+# -m everywhere: the target need not exist yet (a Write). INVARIANT: a fork runs only
+# for a path carrying one of these segments — the `[[ ]]` test is the whole cost for
+# every other write. A failed resolution leaves FILE unchanged.
+# Residual (not handled): a path with no such segment that reaches a guarded file
+# through a symlinked directory other than a CCS lane dir (below).
+# `if [[ ]]`, never a `case "$FILE"` block: the arm block below must stay the FIRST
 # `case "$FILE" in` (probe-draft-buffer-gate-key-parity.sh discovers arms from it).
-if [[ "$FILE" == *//* || "$FILE" == */./* || "$FILE" == */../* || "$FILE" == */. || "$FILE" == */.. ]]; then
+if [[ "$FILE" == */../* || "$FILE" == */.. ]]; then
+  _base=${FILE##*/}
+  if [ "$_base" = ".." ] || [ "$_base" = "." ] || [ -z "$_base" ]; then
+    _norm=$(realpath -m -- "$FILE" 2>/dev/null)
+  else
+    _dir=${FILE%/*}
+    _pd=$(realpath -m -- "${_dir:-/}" 2>/dev/null)
+    _norm=""; [ -n "$_pd" ] && _norm="${_pd%/}/$_base"
+  fi
+  if [ -n "$_norm" ] && [ -L "$HOME/.claude" ]; then
+    _hc=$(realpath -m -- "$HOME/.claude" 2>/dev/null)
+    case "$_norm" in "$_hc"/*) [ -n "$_hc" ] && _norm="$HOME/.claude/${_norm#"$_hc"/}" ;; esac
+  fi
+  [ -n "$_norm" ] && FILE="$_norm"
+elif [[ "$FILE" == *//* || "$FILE" == */./* || "$FILE" == */. ]]; then
   _norm=$(realpath -ms -- "$FILE" 2>/dev/null)
   [ -n "$_norm" ] && FILE="$_norm"
 fi
