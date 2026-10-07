@@ -40,7 +40,8 @@ const HOOK = process.env.DHX_KEY_GUARD_HOOK || path.join(__dirname, '..', '..', 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-deny-reeval-'));
 const keyCfg = path.join(tmp, 'key-read-guard.json');
 fs.writeFileSync(keyCfg, JSON.stringify({ ssh_configs: [], extra_key_basenames: [] }));
-// The live list's Bash shapes (2026-10-07) plus the brief's fake rule.
+// The live list's Bash shapes (2026-10-07) plus the brief's fake rule. `Bash(dd if=*)` left the
+// live list later that day (the dd clause replaced it); it stays here as a rule SHAPE.
 const settings = path.join(tmp, 'settings.json');
 fs.writeFileSync(settings, JSON.stringify({ permissions: { defaultMode: 'bypassPermissions', deny: [
   'Read(./.env*)', 'Bash(fakecmdR1 --force *)',
@@ -283,6 +284,34 @@ console.log('--- settings sources: managed, project, local, lane (2026-10-07 rul
   expect('unlistable managed-settings.d: plain runs', 'echo hi', 'allow', null, settings, { env: { DHX_DENY_MANAGED_DIR: lman } });
   fs.chmodSync(path.join(lman, 'managed-settings.d'), 0o755);
   fs.chmodSync(path.join(badgit, '.git'), 0o644);
+}
+
+console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) ---');
+{
+  const dd = (label, cmd, want, opts = {}) => expect(`dd: ${label}`, cmd, want, want === 'block' ? /dd may not write a device/ : null, noBashRules, opts);
+  dd('of= first, block device', 'dd of=/dev/sda if=x', 'block');
+  dd('quoted of=', 'dd if=x of="/dev/sda"', 'block');
+  dd('no if= at all', 'dd count=1 of=/dev/sdd', 'block');
+  dd('inside bash -c', "bash -c 'dd if=/dev/zero of=/dev/nvme0n1 bs=1M'", 'block');
+  dd('timeout-wrapped, absolute dd path', 'timeout 5 /bin/dd if=x of=/dev/sdb', 'block');
+  dd('character device that is a disk path (/dev/sg0)', 'dd if=x of=/dev/sg0', 'block');
+  dd('character device /dev/mem', 'dd if=x of=/dev/mem', 'block');
+  dd('a disk name that does not exist here', 'dd if=x of=/dev/nvme9n9', 'block');
+  dd('runtime-only target $OUT', 'dd if=x of=$OUT', 'block');
+  dd('runtime-only target $( )', 'dd if=x of=$(echo /dev/sda)', 'block');
+  const disk = path.join(tmp, 'disk-link');
+  fs.symlinkSync('/dev/sda', disk);
+  dd('a symlink to a disk, absolute', `dd if=x of=${disk}`, 'block');
+  dd('a symlink to a disk, relative to the payload cwd', 'dd if=x of=disk-link', 'block', { cwd: tmp });
+  dd('/dev/null', 'dd if=/dev/zero of=/dev/null bs=1 count=0', 'allow');
+  dd('of= before if=, /dev/null', 'dd of=/dev/null if=/dev/zero bs=1 count=0', 'allow');
+  dd('regular file', 'dd if=/dev/zero of=/tmp/x.bin bs=1M count=1', 'allow');
+  dd('relative regular file', 'dd if=x of=out.bin', 'allow');
+  dd('read-only extraction (no of=)', 'dd if=/bin/ls bs=1 skip=100 count=10 | tr -d x', 'allow');
+  dd('/dev/stdout by name', 'dd if=x of=/dev/stdout', 'allow');
+  dd('/dev/fd/1 by name', 'dd if=x of=/dev/fd/1', 'allow');
+  dd('dd as data (echo)', 'echo dd of=/dev/sda', 'allow');
+  dd('dd as data (rg pattern)', "rg 'dd of=/dev/sda' docs/", 'allow');
 }
 
 console.log('--- node compile cache (2026-10-07): best effort, never fatal ---');

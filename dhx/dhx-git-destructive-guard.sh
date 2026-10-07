@@ -67,28 +67,13 @@
 # `rev-parse --absolute-git-dir` == `rev-parse --git-common-dir`
 # (resolution shape copied from install-hooks.sh:76–82).
 #
-# THE RESET ONE-TRUTH-TABLE (no self-contradiction; D-06 fail-closed):
-#   | invocation                                   | disposition                |
-#   | bare `git reset --hard` (no redirection)     | NOT this hook's concern —   |
-#   |                                              | the existing                |
-#   |                                              | `Bash(git reset --hard*)`   |
-#   |                                              | deny string covers it;      |
-#   |                                              | hook returns 0 (no          |
-#   |                                              | double-jeopardy)            |
-#   | redirected `-C <X>`/`--git-dir=<X>`/`cd <X>` | BLOCK (exit 2) — D-06       |
-#   |   reset --hard, effective == COMMON          | fail-closed                 |
-#   | redirected reset --hard, effective == a LANE | BLOCK (exit 2) — D-06       |
-#   |                                              | fail-closed, block-ALL-     |
-#   |                                              | redirected, not intent-aware|
-#   | bare `git reset --hard` from inside a lane   | NOT this hook's concern —   |
-#   |                                              | existing deny posture       |
-#   |                                              | unchanged                   |
-#   Net rule: the hook BLOCKS reset --hard IFF a redirection
-#   (-C/--git-dir/--work-tree/cd) is present (regardless of common vs lane);
-#   the BARE form is left entirely to the unchanged deny string. This removes
-#   the prior "block only GITDIR==COMMON" vs "block all redirected"
-#   contradiction (D-06 reads "fail-closed, not intent-aware" → block all
-#   redirected reset --hard).
+# THE RESET RULE (D-06 fail-closed; widened 2026-10-07): the hook BLOCKS every
+# `reset --hard`, bare or redirected (-C/--git-dir/--work-tree/cd), primary,
+# lane or scratch repo alike — `--hard` is found in ANY position before `--`.
+# Until 2026-10-07 the bare form was left to the `Bash(git reset --hard*)` deny
+# string, which is position-literal: `git reset -q --hard` (45 calls in 60 days,
+# one in a real checkout) slipped it. A `--hard` after `--` is a pathspec and is
+# not a hard reset. Operator ruling: hooks docs/decisions.md 2026-10-07.
 #
 # clean / checkout / switch arms are scoped to GITDIR==COMMON (the primary):
 #   - clean : BLOCK any force form (`-f`/`-fd`/`-fdx`/`-ff`/`--force`/any
@@ -505,16 +490,13 @@ inspect_segment() {
         j=$((j + 1))
       done
       [[ $has_hard -eq 1 ]] || return 0
-      # The hook BLOCKS reset --hard IFF a redirection is present (-C/--git-dir/
-      # --work-tree OR a running cd). The BARE form (no redirection) is left
-      # ENTIRELY to the existing `Bash(git reset --hard*)` deny string — return
-      # 0 to avoid double-jeopardy. Redirected (common OR lane) → BLOCK.
+      # Every reset --hard blocks, bare or redirected (see THE RESET RULE).
       if is_redirected "${global_prefix[@]}" || [[ -n "$RUNNING_CWD" ]]; then
-        BLOCK_REASON="redirected 'reset --hard' (-C/--git-dir/cd redirection — blocked fail-closed; the bare form is left to the existing deny string)"
-        return 1
+        BLOCK_REASON="redirected 'reset --hard' (-C/--git-dir/cd redirection — blocked fail-closed)"
+      else
+        BLOCK_REASON="'reset --hard' discards uncommitted work (blocked in any flag order — the deny string only matches it written first)"
       fi
-      # Bare reset --hard — not this hook's concern (existing deny string).
-      return 0
+      return 1
       ;;
 
     clean)
@@ -787,8 +769,9 @@ BLOCKED: git destructive-op guard tripped on $BLOCK_REASON
   segment: $SEGMENT
 
 This guard closes the SYNTACTIC bypasses that prefix-anchored deny strings
-structurally cannot see — force-push via +refspec / -f, and (AUTHZ-01)
-redirected 'reset --hard'/'clean -f' aimed at the shared common gitdir plus
+structurally cannot see — force-push via +refspec / -f, 'reset --hard' in
+any flag order (bare or redirected), and (AUTHZ-01) 'clean -f' aimed at the
+shared common gitdir plus
 off-base 'checkout -b'/'switch -c' in the primary that retarget the shared
 HEAD symref, plus a whole-index 'add -A' on a declared shared primary.
 

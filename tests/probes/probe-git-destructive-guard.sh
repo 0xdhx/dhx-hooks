@@ -544,8 +544,8 @@ _assert_block "T21: env-wrapped redirected reset --hard"
 _run "$CWD" 'git -C /tmp reset "--hard"'
 _assert_block "T22: quoted \"--hard\" on a redirected reset"
 
-# FAIL-CLOSED PIN — a redirected reset --hard in a scratch fixture repo BLOCKS;
-# the bare form stays the deny string's job (no double-jeopardy).
+# FAIL-CLOSED PIN — a redirected reset --hard in a scratch fixture repo BLOCKS.
+# Since 2026-10-07 the bare form blocks too, in any flag order (THE RESET RULE).
 _run "$CWD" "git -C $_D/scratch reset --hard"
 _assert_block "T23: git -C <scratch> reset --hard (deliberate fail-closed)"
 _run "$CWD" "cd $_D/scratch && git reset --hard HEAD"
@@ -553,7 +553,25 @@ _assert_block "T24: cd <scratch> && git reset --hard (deliberate fail-closed)"
 _run "$CWD" "bash -c 'cd $_D/scratch && git reset --hard'"
 _assert_block "T25: the same inside bash -c"
 _run_in "$_D/scratch" "git reset --hard"
-_assert_allow "T26: bare reset --hard — left to the Bash(git reset --hard*) deny string"
+_assert_block "T26: bare reset --hard blocks (2026-10-07; was left to the deny string)"
+_run_in "$_D/scratch" "git reset -q --hard HEAD~1"
+_assert_block "T26a: reset -q --hard — the order the deny string's prefix missed"
+_run_in "$_D/scratch" "git reset HEAD --hard"
+_assert_block "T26b: --hard after the commit"
+_run_in "$_D/lane" "git -c user.name=x reset -q --hard"
+_assert_block "T26c: a global -c is not a redirection, still blocks"
+_run_in "$_D/norepo" "git reset --hard"
+_assert_block "T26d: outside any repo (the deny string's scope: everywhere)"
+_run_in "$_D/scratch" "git reset HEAD -- --hard"
+_assert_allow "T26e: --hard after -- is a pathspec"
+_run_in "$_D/scratch" "git reset --soft HEAD~1"
+_assert_allow "T26f: reset --soft"
+_run_in "$_D/scratch" "git reset --keep HEAD~1"
+_assert_allow "T26g: reset --keep"
+_run_in "$_D/scratch" "git reset -q"
+_assert_allow "T26h: plain reset -q"
+_run_in "$_D/scratch" "git reset --hardly"
+_assert_allow "T26i: a whole-token match only (--hardly is not --hard)"
 
 # FALLBACK — with the extractor unreachable the legacy splitter still guards.
 OUT=$(jq -cn '{cwd:"/tmp",tool_input:{command:"git push origin +main"}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>&1); RC=$?
@@ -690,7 +708,12 @@ _assert_block "B9: a relative cd resolves against the payload cwd"
 _run_split "$_D/lane" "$_D/shared" "cd . && git switch -c x"
 _assert_allow "B10: a relative cd from a lane payload stays in the lane"
 _run_split "$_D/shared" "$_D/norepo" "git reset --hard"
-_assert_allow "B11: bare reset --hard with a payload cwd is still not 'redirected'"
+_assert_block "B11: bare reset --hard with a payload cwd blocks"
+if [[ "$OUT" == *"tripped on 'reset --hard' discards"* && "$OUT" != *"tripped on redirected"* ]]; then
+  echo "OK   B11a: …as a bare reset, not as 'redirected' (the payload cwd is not a cd)"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL B11a: the payload cwd made a bare reset read as 'redirected'"; FAILED=$((FAILED + 1))
+fi
 
 # ── Non-vacuity: the two new classes must FAIL against the pre-fix arm ───────
 # A probe case that passes against the code it is meant to guard is testing

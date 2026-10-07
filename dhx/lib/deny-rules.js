@@ -30,6 +30,21 @@
 // rules guard nothing CC runs unwrapped either (HP-082). With zero Bash deny rules nothing is
 // denied.
 //
+// DD OUTPUT TARGET (operator ruling 2026-10-07; replaces the old `Bash(dd if=*)` rule, which
+// refused every dd whose FIRST operand was if= and missed `dd of=/dev/sdX if=x`). Always on,
+// whatever the settings say: a dd (any wrapper, any body) whose `of=` operand, in any position,
+// names a DEVICE is refused — block or character: /dev/sg* and /dev/mem are character devices
+// and as destructive as /dev/sdX. Allowed devices, by spelling and never stat'd (/dev/stdout
+// and /dev/fd/N would stat the HOOK's descriptors): /dev/null, /dev/zero, /dev/full,
+// /dev/random, /dev/urandom, /dev/tty, /dev/stdout, /dev/stderr, /dev/fd/N. The target is
+// stat'd following symlinks (/dev/disk/by-id/…); an absent path that names a disk
+// (/dev/sd*, nvme*, vd*, hd*, xvd*, mmcblk*, loop*, dm-*, md*, sg*, mapper/, disk/) is refused,
+// any other absent path runs, and a stat error other than absence is refused (unknown is not
+// regular). A value known only at runtime (`of=$OUT`, `of=$(…)`, an empty `of=`) is refused. Relative targets
+// resolve against the payload cwd. Residuals: a relative target after a `cd`, a write through
+// redirection (`dd … > /dev/sdX`, `| tee /dev/sdX`, `>&3`) — the extractor exposes no redirect
+// targets — and an inherited fd already aimed at a disk (`of=/dev/fd/3`).
+//
 // SETTINGS SOURCES (operator ruling 2026-10-07) — the union of every file CC can take Bash deny
 // rules from, as a stated SUPERSET of CC's own set (HP-082):
 //   user     DHX_DENY_SETTINGS=<path>, else ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json
@@ -250,6 +265,37 @@ function realOrSame(file) {
   try { return fs.realpathSync(file); } catch { return file; }
 }
 
+const DD_SAFE_RE = /^\/dev\/(?:null|zero|full|random|urandom|tty|stdout|stderr|fd\/\d+)$/;
+const DD_DISK_NAME_RE = /^\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|md|sg|mapper\/|disk\/)/;
+
+// The first device-writing `of=` of a dd command: { target, why } or null (see header).
+function ddDeviceWrite(c, cwd) {
+  if (!c.words.length || path.basename(c.words[0]) !== 'dd') return null;
+  for (let i = 1; i < c.words.length; i++) {
+    const w = c.words[i];
+    if (!w.startsWith('of=')) continue;
+    const v = w.slice(3);
+    // Empty = a top-level `$( )` the extractor resolved to nothing (a literal `of=` only fails).
+    if ((c.unresolvedAt !== undefined && i >= c.unresolvedAt) || /[$`]/.test(v) || v === '') return { target: v || '$(…)', why: 'is known only at runtime' };
+    const abs = path.resolve(cwd || process.cwd(), v);
+    if (DD_SAFE_RE.test(abs)) continue;
+    let st;
+    try { st = fs.statSync(abs, { throwIfNoEntry: false }); } catch (err) {
+      if (err.code === 'ENOTDIR') continue;
+      return { target: v, why: `cannot be checked (${err.code || err.message})` };
+    }
+    if (st && (st.isBlockDevice() || st.isCharacterDevice())) return { target: v, why: `is a ${st.isBlockDevice() ? 'block' : 'character'} device` };
+    if (!st && DD_DISK_NAME_RE.test(abs)) return { target: v, why: 'names a disk device' };
+  }
+  return null;
+}
+
+function ddReason(c, hit) {
+  return wrap(`Deny-rule guard: \`${clip(oneLine(c.words.join(' ')), 60)}\` writes to \`of=${clip(hit.target, 40)}\`, which ${hit.why}` +
+    `${c.via.length ? ` (reached via ${c.via.join(' > ')})` : ''}.\n` +
+    'dd may not write a device from this session (accident tripwire). If the operator needs this run, they can run it themselves with `! <command>`.');
+}
+
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const oneLine = (s) => s.replace(/\s+/g, ' ').trim();
 
@@ -314,6 +360,10 @@ function evaluate(command, env = process.env, cwd = undefined) {
   try {
     const ex = extractCommands(command);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));
+    for (const c of ex.commands) {
+      const hit = ddDeviceWrite(c, cwd);
+      if (hit) return { code: 'dd-device', reason: ddReason(c, hit) };
+    }
     const rules = [];
     for (const src of resolveSettingsSources(env, cwd)) {
       let got;
