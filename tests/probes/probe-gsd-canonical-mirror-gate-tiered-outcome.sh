@@ -50,7 +50,8 @@
 #                           each section's INVARIANT)
 #   (bb) the oracle       — 2026-10-07 gsd-file-manifest.json itself: blocked by
 #                           identity under every spelling, own remediation, no
-#                           marker opens it, DHX_SKIP_DRIFT_GATE still does
+#                           marker opens it, nor does DHX_SKIP_DRIFT_GATE (which
+#                           still silences every other arm)
 #   Negative control 2026-10-06: GATE=<pre-change gate> reds 19 assertions across
 #   (n)(o)(p)(r)(s)(u). The precision/valve assertions (q)(r-dhx)(s-dhx)(t)(u-real)
 #   assert exit 0, which a gate guarding nothing passes trivially; they were proven
@@ -671,8 +672,17 @@ assert "[bb] a valid marker naming gsd-file-manifest.json does NOT open it → e
 rm -f "$MARKER"
 ORACLE_ENV="DHX_SKIP_DRIFT_GATE=1"
 run_gate_o "$SB7/.claude/gsd-file-manifest.json"
-assert "[bb] DHX_SKIP_DRIFT_GATE=1 still disables the whole gate, oracle included → exit 0" bash -c '[ "$1" = "0" ]' _ "$EC"
+assert "[bb] DHX_SKIP_DRIFT_GATE=1 does NOT open the oracle → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_o "$SB7/lane/gsd-file-manifest.json"
+assert "[bb] …nor through an alias spelling → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+mkdir -p "$SB7/.claude/hooks/lib" "$SB7/.claude/gsd-core/workflows"
+run_gate_o "$SB7/.claude/hooks/gsd-statusline.js"
+assert "[bb] …while it still silences a LISTED hooks/ file → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+run_gate_o "$SB7/.claude/gsd-core/workflows/execute-phase.md"
+assert "[bb] …and a gsd-core/ file → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
 ORACLE_ENV=""
+run_gate_o "$SB7/.claude/hooks/gsd-statusline.js"
+assert "[bb] control: without the switch that listed hooks/ file blocks → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
 run_gate_o "$SB7/.claude/gsd-file-manifest.json.bak"
 assert "[bb] precision: gsd-file-manifest.json.bak → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
 run_gate_o "$SB7/.claude/other/gsd-file-manifest.json"

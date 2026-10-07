@@ -35,9 +35,11 @@
 #   which regenerates it on every gsd update, so ANY Edit/Write that IS the
 #   manifest (same inode, `-ef`, whatever the spelling: a CCS lane's file
 #   symlink, `..`, a hardlink) BLOCKS (exit 2), whatever its content or state.
-#   No draft-buffer marker unlocks it (there is no hand-edit to authorise);
-#   DHX_SKIP_DRIFT_GATE=1 still disables it with the rest of the gate.
-#   Remediation: re-run the gsd installer, never hand-edit.
+#   Nothing unlocks it — no draft-buffer marker (there is no hand-edit to
+#   authorise) and not DHX_SKIP_DRIFT_GATE=1 either (that switch disables every
+#   OTHER arm; a session launched with it set, e.g. a headless child, must still
+#   not hand-edit the oracle). Bash, which this gate never sees, stays the
+#   operator's emergency route. Remediation: re-run the gsd installer.
 #
 # Silent (exit 0) outside these families and whenever a valid marker names
 # the file. Before any arm is tried, the path's directory is resolved
@@ -68,7 +70,7 @@
 # the canonical mirror just as a top-level edit does — uniform enforcement
 # intended; the hook does NOT branch on agent_id.
 #
-# Suppression: DHX_SKIP_DRIFT_GATE=1
+# Suppression: DHX_SKIP_DRIFT_GATE=1 — every arm EXCEPT the oracle (see THE ORACLE).
 #
 # Env overrides (for SAFE_FOR_LIVE probes per Plan 16-05 Task 5.3):
 #   DHX_DRAFT_BUFFER_DIR — defaults to $HOME/.cache/dhx
@@ -96,13 +98,17 @@
 #      valid marker. Manifest surfaces never consult backup-meta: their tier
 #      is the manifest state (see the INVARIANT at the manifest read below).
 #   4. The oracle (gsd-file-manifest.json itself) is the one exception to 1-3:
-#      exit 2 always, decided before the marker test, which it never reaches.
+#      exit 2 always, decided before the marker test, which it never reaches,
+#      and before DHX_SKIP_DRIFT_GATE is honoured.
 # ────────────────────────────────────────────────────────────────────────────
 
 set -uo pipefail   # NOT -e: must tolerate jq failures in the optional marker-read path
 
-# Suppression escape valve (matches dhx-watch-digest.sh convention)
-[ "${DHX_SKIP_DRIFT_GATE:-0}" = "1" ] && exit 0
+# Suppression escape valve (matches dhx-watch-digest.sh convention). Since 2026-10-07 it
+# is honoured right AFTER the oracle check (below), not here: the switch silences every
+# arm but the manifest itself. Cost when set: the path work up to that check.
+SKIP_GATE=0
+[ "${DHX_SKIP_DRIFT_GATE:-0}" = "1" ] && SKIP_GATE=1
 
 # Stdin envelope (HP-009 + HP-015 graceful-degrade — never block on a bad envelope)
 INPUT=$(cat 2>/dev/null || true)
@@ -353,6 +359,7 @@ if [ "$ORACLE" = 1 ]; then
   } >&2
   exit 2
 fi
+[ "$SKIP_GATE" = 1 ] && exit 0           # the suppression switch — every arm but the oracle
 
 # Manifest membership (manifest surfaces only — hooks/, scripts/). One jq fork,
 # reached only by writes under those two dirs.
