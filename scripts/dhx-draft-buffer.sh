@@ -38,7 +38,8 @@ Usage: scripts/dhx-draft-buffer.sh <add|clear|show> [args]
   clear
   show
 Path dialects accepted: '$HOME/.claude/X' (absolute, any guarded file),
-  'gsd-core/X', 'agents/gsd-X' / 'skills/gsd-X' / 'commands/gsd-X' (as-is),
+  'gsd-core/X', 'agents/gsd-X' / 'skills/gsd-X' / 'commands/gsd-X',
+  'hooks/X' / 'scripts/X' (as-is),
   'X' (bare, gsd-core-relative: 'workflows/X' → 'gsd-core/workflows/X').
 Schema documented in docs/hook-dev-guide.md § Marker File Schemas.
 EOF
@@ -60,6 +61,11 @@ EOF
 #       arms)                                     → accept as-is; NOTE on stderr when a
 #       gsd-core twin exists (34 agent files exist in both ~/.claude/agents/ and
 #       ~/.claude/gsd-core/agents/, measured 2026-10-06 — the twin is 'gsd-core/agents/...')
+#       Also hooks/* and scripts/* (the gate's manifest arms, 2026-10-06): before, a
+#       bare 'hooks/x' fell to arm (c) and keyed 'gsd-core/hooks/x', a file that does
+#       not exist — `add` succeeded and the gate kept blocking. No gsd-core/hooks or
+#       gsd-core/scripts dir exists (gsd-core 1.16.0), so the bare form has no other
+#       meaning; the twin NOTE still fires if one ever appears.
 #   (c) No leading "/", no ".." segment, none of the above → prepend "gsd-core/"
 # Rejected (exit 1 with stderr error):
 #   (d) Absolute path NOT under "$HOME/.claude/", or "$HOME/.claude/" itself
@@ -94,8 +100,8 @@ normalize_rel_path() {
       printf '%s' "$input"
       return 0
       ;;
-    # Arm (f): the gate's prefix-managed arms → accept as-is (managed-dir key)
-    agents/gsd-*|skills/gsd-*|commands/gsd-*)
+    # Arm (f): the gate's prefix-managed + manifest arms → accept as-is (managed-dir key)
+    agents/gsd-*|skills/gsd-*|commands/gsd-*|hooks/*|scripts/*)
       if [ -e "$HOME/.claude/gsd-core/$input" ]; then
         echo "NOTE: keyed as $input (~/.claude/$input); the gsd-core copy is a different file — add gsd-core/$input to authorise that one." >&2
       fi

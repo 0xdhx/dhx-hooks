@@ -30,6 +30,7 @@
 # Run: bash tests/probes/probe-gsd-roots-resolve.sh
 # SAFE_FOR_LIVE: yes   (grep-only against in-repo source + read-only dir-exists checks on live ~/.claude; no writes)
 # LIVE_RUNTIME: yes  (asserts the live gsd-core root + agents/skills populations resolve; a gsd layout move flips it with the repo unchanged)
+# Also: the gate's hooks/ + scripts/ manifest arms and the live manifest's staleness (2026-10-06).
 # LIVE_SUBJECT: dhx/dhx-gsd-canonical-mirror-gate.sh dhx/dhx-gsd-drift-surface.sh scripts/dhx-gsd-triad.sh scripts/dhx-draft-buffer.sh
 set -uo pipefail
 
@@ -90,6 +91,17 @@ for dir in agents skills commands; do
   assert "gate guards prefix-managed arm '$dir/gsd-*'" "[ \"$GATE_ARM_COUNT\" -ge 1 ]"
 done
 
+# Gate manifest arms (2026-10-06): hooks/ and scripts/ route to a
+# gsd-file-manifest.json membership test. A dropped arm silently un-guards every
+# gsd-shipped file there; a renamed manifest default does the same through the
+# `absent` → WARN tier. Grep the arm pattern AND its routing assignment.
+for dir in hooks scripts; do
+  GATE_MARM_COUNT="$(grep -cF "\"\$HOME/.claude/$dir/\"*) MANIFEST_SURFACE=$dir" "$GATE" || true)"
+  assert "gate routes '$dir/' to the manifest test" "[ \"$GATE_MARM_COUNT\" -ge 1 ]"
+done
+GATE_MANIFEST_DEFAULT="$(grep -cF 'DHX_GSD_MANIFEST:-$HOME/.claude/gsd-file-manifest.json' "$GATE" || true)"
+assert "gate manifest default names ~/.claude/gsd-file-manifest.json" "[ \"$GATE_MANIFEST_DEFAULT\" -ge 1 ]"
+
 # Drift-surface: the cp repair-command printf line.
 DRIFT_CP_LINE="$(grep -nF 'printf '\''  cp ~/.claude/' "$DRIFT_SURFACE" || true)"
 assert "drift-surface cp command names 'gsd-core'"          "grep -q 'gsd-core' <<<\"\$DRIFT_CP_LINE\""
@@ -123,6 +135,25 @@ if [[ -e "$HOME/.claude/gsd-file-manifest.json" ]]; then
   # so it gets no live-population assertion.
   assert "live agents/gsd-* population exists" "compgen -G \"$HOME/.claude/agents/gsd-*\" >/dev/null"
   assert "live skills/gsd-* population exists" "compgen -G \"$HOME/.claude/skills/gsd-*\" >/dev/null"
+  # Manifest staleness (2026-10-06): the gate's hooks/ + scripts/ arms trust
+  # gsd-file-manifest.json for membership. A manifest that stops parsing fails the
+  # gate safe (BLOCK); one whose `.files` stops being a path-keyed object, or that
+  # describes a different install than the one on disk, silently mis-scopes it.
+  MANIFEST="$HOME/.claude/gsd-file-manifest.json"
+  assert "manifest parses and .files is an object" "jq -e '.files | type == \"object\"' \"$MANIFEST\" >/dev/null 2>&1"
+  assert "manifest member hooks/managed-hooks-registry.cjs listed AND on disk" \
+    "jq -e '.files | has(\"hooks/managed-hooks-registry.cjs\")' \"$MANIFEST\" >/dev/null 2>&1 && [[ -f \"$HOME/.claude/hooks/managed-hooks-registry.cjs\" ]]"
+  MANIFEST_HOOKS_N="$(jq -r '.files | keys[]' "$MANIFEST" 2>/dev/null | grep -c '^hooks/' || true)"
+  MANIFEST_SCRIPTS_N="$(jq -r '.files | keys[]' "$MANIFEST" 2>/dev/null | grep -c '^scripts/' || true)"
+  assert "manifest lists a hooks/ population ($MANIFEST_HOOKS_N)" "[ \"$MANIFEST_HOOKS_N\" -ge 1 ]"
+  assert "manifest lists a scripts/ population ($MANIFEST_SCRIPTS_N)" "[ \"$MANIFEST_SCRIPTS_N\" -ge 1 ]"
+  if [[ -f "$LIVE_ROOT/VERSION" ]]; then
+    MANIFEST_VER="$(jq -r '.version // empty' "$MANIFEST" 2>/dev/null)"
+    LIVE_VER="$(tr -d '[:space:]' < "$LIVE_ROOT/VERSION")"
+    assert "manifest .version ($MANIFEST_VER) == gsd-core/VERSION ($LIVE_VER)" "[ -n \"$MANIFEST_VER\" ] && [ \"$MANIFEST_VER\" = \"$LIVE_VER\" ]"
+  else
+    echo "SKIP manifest-version check — $LIVE_ROOT/VERSION absent"
+  fi
   # Fork mirror is optional infrastructure; only assert if the fork tree exists.
   if [[ -d "$FORK_PARENT" ]]; then
     assert "live fork mirror resolves ($FORK_ROOT)" "[[ -d \"$FORK_ROOT\" ]]"

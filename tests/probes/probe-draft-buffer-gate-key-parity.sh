@@ -116,9 +116,14 @@ assert "[parity-] gate with different session_id does NOT match marker → exit 
 # set, so a new arm reds this probe until the writer and this list both learn it —
 # the 2026-07-15 agents/skills/commands widen landed with no writer change and no
 # failing check for 82 days.
+# hooks/ and scripts/ (2026-10-06) are manifest arms: the directory routes the
+# write to a gsd-file-manifest.json membership test, so their fixtures below must
+# be manifest-listed (ARM_MANIFEST, fed through the gate's DHX_GSD_MANIFEST).
 EXPECTED_ARMS='$HOME/.claude/agents/gsd-
 $HOME/.claude/commands/gsd-
 $HOME/.claude/gsd-core/
+$HOME/.claude/hooks/
+$HOME/.claude/scripts/
 $HOME/.claude/skills/gsd-'
 DISCOVERED_ARMS=$(awk '/^case "\$FILE" in$/{on=1; next} on && /^esac$/{exit} on' "$GATE" \
   | sed -nE 's/^[[:space:]]*"([^"]+)"\*\).*/\1/p' \
@@ -128,11 +133,15 @@ assert "[arms] gate's guarded case arms == pinned expected set (discovered: $(pr
 
 ARM_META="$TMPDIR/backup-meta-arms.json"
 jq -n '{version:1, files:[]}' > "$ARM_META"     # empty files[] = the block-all steady state
+# Every directory arm's leaf + sibling fixture, listed — only the manifest arms read it.
+ARM_MANIFEST="$TMPDIR/gsd-file-manifest-arms.json"
+jq -n '{version:"probe", files:{"hooks/probe/arm-fixture.md":"x","hooks/probe/arm-sibling.md":"x",
+  "scripts/probe/arm-fixture.md":"x","scripts/probe/arm-sibling.md":"x"}}' > "$ARM_MANIFEST"
 gate_ec() {  # $1=session_id $2=file_path → echoes the gate's exit code
   local env; env=$(jq -n --arg sid "$1" --arg file "$2" \
     '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
   printf '%s' "$env" | HOME="$HOME_SB" DHX_DRAFT_BUFFER_DIR="$HOME_SB/.cache/dhx" DHX_BACKUP_META="$ARM_META" \
-    bash "$GATE" >/dev/null 2>&1
+    DHX_GSD_MANIFEST="$ARM_MANIFEST" bash "$GATE" >/dev/null 2>&1
   echo $?
 }
 buffer_add() {  # $1=session_id $2=path-arg → writer stdout+stderr; exit code in BUF_EC
@@ -165,14 +174,20 @@ while IFS= read -r arm; do
   # The command the gate's BLOCKED message prescribes must itself produce a working key.
   sid="arms-$n-prescribed-$$"
   env=$(jq -n --arg sid "$sid" --arg file "$abs" '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
-  msg=$(printf '%s' "$env" | HOME="$HOME_SB" DHX_DRAFT_BUFFER_DIR="$HOME_SB/.cache/dhx" DHX_BACKUP_META="$ARM_META" bash "$GATE" 2>&1 >/dev/null)
+  msg=$(printf '%s' "$env" | HOME="$HOME_SB" DHX_DRAFT_BUFFER_DIR="$HOME_SB/.cache/dhx" DHX_BACKUP_META="$ARM_META" \
+    DHX_GSD_MANIFEST="$ARM_MANIFEST" bash "$GATE" 2>&1 >/dev/null)
   prescribed=$(printf '%s\n' "$msg" | sed -nE 's/^  .*dhx-draft-buffer\.sh add ([^ ]+) --reason.*/\1/p' | head -1)
   assert "[arms:$rel_prefix:prescribed] BLOCKED message prescribes an add argument" test -n "$prescribed"
   buffer_add "$sid" "$prescribed"
   assert "[arms:$rel_prefix:prescribed] running the prescribed add, the gate allows the edit" \
     bash -c '[ "$1" = "0" ] && [ "$2" = "0" ]' _ "$BUF_EC" "$(gate_ec "$sid" "$abs")"
 done <<< "$DISCOVERED_ARMS"
-assert "[arms] every pinned arm was exercised (4)" bash -c '[ "$1" = "4" ]' _ "$n"
+assert "[arms] every pinned arm was exercised (6)" bash -c '[ "$1" = "6" ]' _ "$n"
+
+# A manifest arm is a ROUTE, not a guard: a path under hooks/ the manifest does not
+# list passes with no marker at all, so the escape valve is never needed there.
+assert "[manifest] an unlisted hooks/ path passes with no marker (precision)" \
+  bash -c '[ "$1" = "0" ]' _ "$(gate_ec "unlisted-$$" "$HOME_SB/.claude/hooks/dhx-probe-cohabitant.sh")"
 
 # Bare agents/gsd-* names the managed dir, never the gsd-core twin (34 agent files
 # exist in both ~/.claude/agents/ and ~/.claude/gsd-core/agents/ — measured

@@ -34,6 +34,23 @@
 #                           same-dir precision control passes (j), skills/
 #                           commands block (k)/(l), marker escape valve honors
 #                           the agents/ rel dialect (m)
+#   (n)-(t) manifest-arms — 2026-10-06 ~/.claude/hooks/ + scripts/ arms, keyed on
+#                           gsd-file-manifest.json membership (DHX_GSD_MANIFEST
+#                           fixtures): hooks/ listed → fork-route message, no cp
+#                           (n); listed without a gsd- prefix still blocks (o);
+#                           scripts/ → build-artifact-patch message (p); unlisted
+#                           cohabitants silent (q); manifest absent → WARN, dhx-*
+#                           silent (r); corrupt / non-object .files → BLOCK,
+#                           dhx-* silent (s); marker valve on the hooks/ key and
+#                           over a corrupt manifest (t)
+#   (u) lane alias        — sandbox HOME: ~/.ccs/instances/<lane>/<dir> that
+#                           resolves to ~/.claude/<dir> is guarded like the
+#                           canonical path; a lane's own real dir is not
+#   Negative control 2026-10-06: GATE=<pre-change gate> reds 19 assertions across
+#   (n)(o)(p)(r)(s)(u). The precision/valve assertions (q)(r-dhx)(s-dhx)(t)(u-real)
+#   assert exit 0, which a gate guarding nothing passes trivially; they were proven
+#   by mutants instead (a directory-wide arm, no dhx-* carve-out, marker ignored,
+#   alias rewrite by spelling) — each mutant reds its case.
 #
 # Backs: 16-SPEC.md REQ-DRIFT-ACTION-03 acceptance criteria (a)-(e), extended
 # (f)-(h) for the 2026-07-14 corrupt/parseable-empty split + block-all ratify.
@@ -47,7 +64,7 @@
 # DHX_BACKUP_META env overrides (locked as MUST-haves by Plan 16-02 Task 2.1).
 # The live ~/.cache/dhx/ and ~/.claude/gsd-local-patches/ are never touched.
 
-# SAFE_FOR_LIVE: yes  (mktemp + env-override via DHX_DRAFT_BUFFER_DIR + DHX_BACKUP_META; never reads/writes live ~/.cache/dhx/ or ~/.claude/gsd-local-patches/)
+# SAFE_FOR_LIVE: yes  (mktemp + env-override via DHX_DRAFT_BUFFER_DIR + DHX_BACKUP_META + DHX_GSD_MANIFEST, sandbox HOME for the lane-alias cases; never reads/writes live ~/.cache/dhx/, ~/.claude/gsd-local-patches/ or the live manifest)
 set -u
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -267,6 +284,114 @@ assert "[m] valid marker on agents/ dialect → exit 0" \
 assert "[m] valid marker on agents/ dialect → silent" \
   bash -c '[ -z "$1" ]' _ "$OUT"
 rm -f "$MARKER"
+
+# ════ 2026-10-06 manifest arms (~/.claude/hooks/, ~/.claude/scripts/) ════
+# // INVARIANT: under hooks/ and scripts/ the discriminator is membership of
+# // REL_PATH in gsd-file-manifest.json `.files` (fed here via DHX_GSD_MANIFEST):
+# // listed → BLOCK with a FORK-route message and NO cp line; unlisted → silent;
+# // manifest absent → WARN; unparseable / `.files` not an object → fail-safe
+# // BLOCK; in both degraded states a dhx-* basename still passes. Every case
+# // below fails against the pre-2026-10-06 gate, which exits 0 for both dirs.
+MANIFEST_OK="$TMPDIR/gsd-file-manifest.json"
+jq -n '{version:"probe", files:{"hooks/gsd-statusline.js":"x","hooks/lib/git-cmd.js":"x",
+  "hooks/managed-hooks-registry.cjs":"x","scripts/lib/cli-exit.cjs":"x","scripts/changeset/cli.cjs":"x"}}' > "$MANIFEST_OK"
+MANIFEST_CORRUPT="$TMPDIR/gsd-file-manifest-corrupt.json"
+printf '{"files":' > "$MANIFEST_CORRUPT"
+MANIFEST_ARRAY="$TMPDIR/gsd-file-manifest-array.json"     # parses, but .files is not an object
+jq -n '{files:["hooks/gsd-statusline.js"]}' > "$MANIFEST_ARRAY"
+MANIFEST_ABSENT="$TMPDIR/gsd-file-manifest-absent.json"   # deliberately never created
+
+run_gate_m() {  # $1=file_path $2=manifest fixture [$3=HOME override] → OUT, EC
+  local envelope
+  envelope=$(jq -n --arg sid "$SESSION_ID" --arg file "$1" \
+    '{session_id:$sid, tool_name:"Edit", cwd:"/tmp", tool_input:{file_path:$file}}')
+  OUT=$(printf '%s' "$envelope" | HOME="${3:-$HOME}" \
+    DHX_DRAFT_BUFFER_DIR="$MARKER_DIR" DHX_BACKUP_META="$BACKUP_META_EMPTY" DHX_GSD_MANIFEST="$2" \
+    bash "$GATE" 2>&1)
+  EC=$?
+}
+
+# ---- Case (n): hooks/ listed (gsd- prefix) → BLOCK, fork-route message, no cp ----
+rm -f "$MARKER"
+run_gate_m "$HOME/.claude/hooks/gsd-statusline.js" "$MANIFEST_OK"
+assert "[n] hooks/ manifest-listed → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[n] hooks/ → 'gsd-shipped file' message" bash -c 'grep -qF "gsd-shipped file" <<<"$1"' _ "$OUT"
+assert "[n] hooks/ → names the fork route (forks.md)" bash -c 'grep -qF "register a fork" <<<"$1" && grep -qF "forks.md" <<<"$1"' _ "$OUT"
+assert "[n] hooks/ → prints NO cp mirror line" bash -c '! grep -qE "^  cp " <<<"$1"' _ "$OUT"
+assert "[n] hooks/ → prescribes the absolute-path draft-buffer add" \
+  bash -c 'grep -qF "dhx-draft-buffer.sh add $2 --reason" <<<"$1"' _ "$OUT" "$HOME/.claude/hooks/gsd-statusline.js"
+
+# ---- Case (o): hooks/ listed WITHOUT a gsd- prefix → still BLOCK (why no prefix arm) ----
+run_gate_m "$HOME/.claude/hooks/lib/git-cmd.js" "$MANIFEST_OK"
+assert "[o] hooks/lib/git-cmd.js (listed, no gsd- prefix) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$HOME/.claude/hooks/managed-hooks-registry.cjs" "$MANIFEST_OK"
+assert "[o] hooks/managed-hooks-registry.cjs (listed, no gsd- prefix) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+
+# ---- Case (p): scripts/ listed → BLOCK, build-artifact-patch message, no cp ----
+run_gate_m "$HOME/.claude/scripts/lib/cli-exit.cjs" "$MANIFEST_OK"
+assert "[p] scripts/ manifest-listed → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[p] scripts/ → 'build-artifact-patch' fork route" bash -c 'grep -qF "build-artifact-patch" <<<"$1"' _ "$OUT"
+assert "[p] scripts/ → says a bare cp is NOT reapplied" bash -c 'grep -qF "NOT reapplied" <<<"$1"' _ "$OUT"
+assert "[p] scripts/ → prints NO cp mirror line" bash -c '! grep -qE "^  cp " <<<"$1"' _ "$OUT"
+run_gate_m "$HOME/.claude/scripts/changeset/cli.cjs" "$MANIFEST_OK"
+assert "[p] scripts/changeset/cli.cjs (listed) → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+
+# ---- Case (q): PRECISION — unlisted cohabitants pass silently (healthy manifest) ----
+# // INVARIANT: the arm is manifest MEMBERSHIP, not the directory. dhx-* hooks,
+# // scripts/dhx-sym.sh, stale gsd-era lib files the manifest dropped, and other
+# // local files share these dirs and must never block.
+for f in hooks/dhx-gsd-canonical-mirror-gate.sh hooks/cc-check-update.js hooks/lib/cli-exit.js \
+         hooks/archive/CHANGELOG.md scripts/dhx-sym.sh scripts/context-bar.sh scripts/changeset/README.md; do
+  run_gate_m "$HOME/.claude/$f" "$MANIFEST_OK"
+  assert "[q] unlisted $f → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+done
+
+# ---- Case (r): manifest ABSENT → WARN for non-dhx, silent for dhx-* ----
+run_gate_m "$HOME/.claude/hooks/gsd-statusline.js" "$MANIFEST_ABSENT"
+assert "[r] manifest absent → exit 1 (WARN advisory)" bash -c '[ "$1" = "1" ]' _ "$EC"
+assert "[r] manifest absent → 'WARN:' + 'not found'" bash -c 'grep -qF "WARN:" <<<"$1" && grep -qF "not found" <<<"$1"' _ "$OUT"
+run_gate_m "$HOME/.claude/hooks/dhx-routing.sh" "$MANIFEST_ABSENT"
+assert "[r] manifest absent → dhx-* hook still silent (exit 0)" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+
+# ---- Case (s): manifest CORRUPT / non-object .files → fail-safe BLOCK; dhx-* passes ----
+run_gate_m "$HOME/.claude/scripts/lib/cli-exit.cjs" "$MANIFEST_CORRUPT"
+assert "[s] corrupt manifest → exit 2 (fail-safe)" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[s] corrupt manifest → 'unreadable/corrupt' message" bash -c 'grep -qF "gsd-file-manifest.json unreadable/corrupt" <<<"$1"' _ "$OUT"
+run_gate_m "$HOME/.claude/hooks/some-local-file.js" "$MANIFEST_CORRUPT"
+assert "[s] corrupt manifest → non-dhx unknown file also BLOCKS (membership unknowable)" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$HOME/.claude/hooks/gsd-statusline.js" "$MANIFEST_ARRAY"
+assert "[s] .files an array (not an object) → exit 2 (corrupt, not 'unlisted')" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$HOME/.claude/scripts/dhx-sym.sh" "$MANIFEST_CORRUPT"
+assert "[s] corrupt manifest → dhx-* script still silent (exit 0)" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+
+# ---- Case (t): escape valve — valid marker on the hooks/ key → silent ----
+FUTURE=$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
+jq -n --arg sid "$SESSION_ID" --arg exp "$FUTURE" \
+  '{session_id:$sid, paths:["hooks/gsd-statusline.js"], expires_at:$exp, reason:"probe hooks fixture"}' > "$MARKER"
+run_gate_m "$HOME/.claude/hooks/gsd-statusline.js" "$MANIFEST_OK"
+assert "[t] valid marker on hooks/ key → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+run_gate_m "$HOME/.claude/hooks/gsd-statusline.js" "$MANIFEST_CORRUPT"
+assert "[t] valid marker beats a corrupt manifest (marker precedes the tier)" bash -c '[ "$1" = "0" ]' _ "$EC"
+rm -f "$MARKER"
+
+# ════ 2026-10-06 CCS lane-alias rewrite (sandbox HOME) ════
+# // INVARIANT: ~/.ccs/instances/<lane>/<dir> that RESOLVES to ~/.claude/<dir> is
+# // rewritten to the ~/.claude form before the arms, so the alias cannot dodge a
+# // guard; a lane dir that is its OWN real directory is never rewritten. Pre-fix,
+# // every aliased write exited 0.
+SB="$TMPDIR/sbhome"
+mkdir -p "$SB/.claude/hooks" "$SB/.claude/gsd-core/workflows" "$SB/.claude/scripts" \
+         "$SB/.ccs/instances/q" "$SB/.ccs/instances/r/scripts/lib"
+ln -s "$SB/.claude/hooks" "$SB/.ccs/instances/q/hooks"
+ln -s "$SB/.claude/gsd-core" "$SB/.ccs/instances/q/gsd-core"
+run_gate_m "$SB/.ccs/instances/q/gsd-core/workflows/execute-phase.md" "$MANIFEST_OK" "$SB"
+assert "[u] lane alias → gsd-core/ arm → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+assert "[u] lane alias → message names the canonical ~/.claude path" \
+  bash -c 'grep -qF "add $2 --reason" <<<"$1"' _ "$OUT" "$SB/.claude/gsd-core/workflows/execute-phase.md"
+run_gate_m "$SB/.ccs/instances/q/hooks/gsd-statusline.js" "$MANIFEST_OK" "$SB"
+assert "[u] lane alias → hooks/ manifest arm → exit 2" bash -c '[ "$1" = "2" ]' _ "$EC"
+run_gate_m "$SB/.ccs/instances/r/scripts/lib/cli-exit.cjs" "$MANIFEST_OK" "$SB"
+assert "[u] lane's OWN real scripts/ dir (not an alias) → exit 0" bash -c '[ "$1" = "0" ]' _ "$EC"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

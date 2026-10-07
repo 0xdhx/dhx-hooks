@@ -2,23 +2,43 @@
 # dhx-gsd-canonical-mirror-gate.sh — PreToolUse hook (Write|Edit matcher)
 # Patterns: HP-007, HP-009, HP-015, HP-031
 #
-# Guards direct Edit/Write to gsd-managed files against unmirrored drift:
-# the ~/.claude/gsd-core/ subtree plus the prefix-managed dirs gsd-update
-# also clobbers — ~/.claude/{agents,skills,commands}/gsd-* (added 2026-07-15).
-# With a READABLE backup-meta.json, blocks (exit 2) every in-subtree edit that
-# lacks a valid draft-buffer marker: registered `files[]` members are flagged
-# load-bearing, all other in-subtree paths as unmirrored work-in-progress
-# (block-all steady state, ratified 2026-07-14 — post-fork-retirement an empty
-# `files[]` is the norm, so any direct edit is unmirrored WIP; the membership
-# split now selects only the message, not block-vs-warn). A corrupt/unreadable
-# backup-meta fails safe to BLOCK; an ABSENT backup-meta (fresh install) warns
-# (exit 1). Silent (exit 0) outside the subtree and when a valid marker present.
+# Guards direct Edit/Write to gsd-managed files against unmirrored drift.
+# Two families of guarded surface, each with its own tier source:
+#
+#   MIRROR surfaces — the ~/.claude/gsd-core/ subtree plus the prefix-managed
+#   dirs gsd-update also clobbers, ~/.claude/{agents,skills,commands}/gsd-*
+#   (added 2026-07-15). Tier source: backup-meta.json. With a READABLE
+#   backup-meta, blocks (exit 2) every edit that lacks a valid draft-buffer
+#   marker: registered `files[]` members are flagged load-bearing, all other
+#   paths as unmirrored work-in-progress (block-all steady state, ratified
+#   2026-07-14 — membership selects only the message). Corrupt/unreadable
+#   backup-meta fails safe to BLOCK; ABSENT backup-meta (fresh install) warns
+#   (exit 1). Remediation: draft-buffer marker, or cp into gsd-local-patches/.
+#
+#   MANIFEST surfaces — ~/.claude/hooks/ and ~/.claude/scripts/ (added
+#   2026-10-06). gsd-shipped files there share the directory with dhx-owned
+#   ones and follow no naming convention (hooks/ is mixed, scripts/ has no
+#   gsd- prefix at all), so the discriminator is membership of REL_PATH in
+#   gsd-file-manifest.json `.files`. Listed → BLOCK; not listed → silent;
+#   manifest absent → WARN; manifest unparseable / `.files` not an object →
+#   fail-safe BLOCK; in those two degraded states a dhx-* basename still
+#   passes (the manifest never lists a dhx- name). Remediation: draft-buffer
+#   marker, or a REGISTERED FORK — never cp into gsd-local-patches/, which
+#   is not how these surfaces survive an update (hooks: parallel file +
+#   settings rewire; scripts: build-artifact-patch, whose *.cjs files
+#   gsd-update's mirror replay skips).
+#
+# Silent (exit 0) outside both families and whenever a valid marker names
+# the file. A path spelled through a CCS lane alias
+# (~/.ccs/instances/<lane>/<dir> → ~/.claude/<dir>) is rewritten to its
+# ~/.claude/ form first, so the alias cannot dodge any arm.
 #
 # Hot path (per D-07/D-27): a single jq parse extracts `tool_input.file_path`
 # from the stdin envelope, then a `case` path-prefix check exits 0 immediately
-# for writes outside ~/.claude/gsd-core/. No further jq, no stat — the
-# common (non-GSD) write pays only one jq fork. Marker + backup-meta jq reads
-# run ONLY on the rare in-subtree branch.
+# for writes outside the guarded dirs. No further jq, no stat — the common
+# (non-GSD) write pays only one jq fork. The lane-alias readlinks, the
+# manifest jq read, and the marker + backup-meta reads run ONLY on their own
+# rare branches.
 #
 # ════════════════════════════════════════════════════════════════════════════
 # SCOPE (HP-003 reframe, 2026-04-21): fires for parent AND subagent writes.
@@ -33,6 +53,7 @@
 # Env overrides (for SAFE_FOR_LIVE probes per Plan 16-05 Task 5.3):
 #   DHX_DRAFT_BUFFER_DIR — defaults to $HOME/.cache/dhx
 #   DHX_BACKUP_META      — defaults to $HOME/.claude/gsd-local-patches/backup-meta.json
+#   DHX_GSD_MANIFEST     — defaults to $HOME/.claude/gsd-file-manifest.json
 #
 # Source-of-truth: ~/repos/hooks/dhx/dhx-gsd-canonical-mirror-gate.sh
 # Symlinked to:    ~/.claude/hooks/dhx-gsd-canonical-mirror-gate.sh
@@ -49,10 +70,11 @@
 #      (load-bearing member vs unmirrored non-member), not block-vs-warn —
 #      under the block-all steady state both tiers exit 2.
 #   3. Tiered emit (block-all steady state, ratified 2026-07-14): exit 2 for
-#      ANY in-subtree path when backup-meta is readable (member or not) or
+#      ANY mirror-surface path when backup-meta is readable (member or not) or
 #      corrupt (fail-safe); exit 1 ONLY when backup-meta is absent
-#      (fresh-install advisory); exit 0 silent for non-subtree paths or a
-#      valid marker.
+#      (fresh-install advisory); exit 0 silent for unguarded paths or a
+#      valid marker. Manifest surfaces never consult backup-meta: their tier
+#      is the manifest state (see the INVARIANT at the manifest read below).
 # ────────────────────────────────────────────────────────────────────────────
 
 set -uo pipefail   # NOT -e: must tolerate jq failures in the optional marker-read path
@@ -87,6 +109,37 @@ case "$SESSION_ID" in
   ''|*[/\\]*|*..*) SESSION_ID="" ;;   # normalize: no valid marker possible
 esac
 
+# CCS lane-alias rewrite (2026-10-06). Every lane dir carries symlinks
+# ~/.ccs/instances/<lane>/{hooks,gsd-core,agents,…} → ~/.claude/<same>, and
+# "$CLAUDE_CONFIG_DIR/gsd-core/…" spells exactly that alias — so before this a
+# write through it missed every literal arm below and exited 0 (reproduced
+# against the 2026-10-06 gate on a lane gsd-core workflow). The draft-buffer
+# writer also rejects the alias spelling, so it could not be authorised either.
+# INVARIANT: the rewrite is decided by RESOLUTION, never by spelling — lanes b
+# and d keep a REAL scripts/ dir of their own, which must stay unguarded; only a
+# lane top-level dir whose realpath equals that of ~/.claude/<same> is rewritten.
+# Cost: two readlink forks, paid only on writes under ~/.ccs/instances/.
+# Residual (not handled here): `..`/`.` segments and other symlinked parents.
+# (An `if [[ ]]`, not a `case "$FILE"` block, on purpose: the arm block below must
+# stay the FIRST `case "$FILE" in` — probe-draft-buffer-gate-key-parity.sh
+# discovers the guarded arms from exactly that block.)
+if [[ "$FILE" == "$HOME/.ccs/instances/"*/*/* ]]; then
+  _lane_rest="${FILE#"$HOME/.ccs/instances/"}"        # <lane>/<top>/<rest>
+  _lane="${_lane_rest%%/*}"
+  _below="${_lane_rest#*/}"                             # <top>/<rest>
+  _top="${_below%%/*}"
+  case "$_lane/$_top" in
+    *..*|./*|*/.) ;;                                    # never resolve a traversal-bearing spelling
+    *)
+      _alias_real=$(readlink -f "$HOME/.ccs/instances/$_lane/$_top" 2>/dev/null)
+      _canon_real=$(readlink -f "$HOME/.claude/$_top" 2>/dev/null)
+      if [ -n "$_alias_real" ] && [ "$_alias_real" = "$_canon_real" ]; then
+        FILE="$HOME/.claude/$_below"
+      fi
+      ;;
+  esac
+fi
+
 # D-07 happy path — case-statement path-prefix check; sub-millisecond, no fork,
 # no further jq for non-GSD paths (per D-27 reword).
 # INVARIANT (gsd-core 1.3.1, 2026-06-05): this literal MUST track the live gsd
@@ -110,16 +163,27 @@ esac
 # unreachable-outside-gsd-core.md). The writer now strips $HOME/.claude/ exactly
 # as REL_PATH does, and the BLOCKED message below prescribes the absolute path,
 # so a new arm needs no writer change — probe-draft-buffer-gate-key-parity.sh
-# reads these arms and pins them. NOT guarded (naming is mixed/unprefixed —
-# needs manifest-derived matching, tracked separately): ~/.claude/hooks/,
-# ~/.claude/scripts/. probe-gsd-roots-resolve.sh asserts all three arm literals;
-# probe-gsd-canonical-mirror-gate-tiered-outcome.sh pins block + dhx-* pass.
+# reads these arms and pins them. probe-gsd-roots-resolve.sh asserts every arm
+# literal; probe-gsd-canonical-mirror-gate-tiered-outcome.sh pins block + dhx-* pass.
+#
+# INVARIANT (manifest surfaces, 2026-10-06): the hooks/ and scripts/ arms are
+# DIRECTORY arms on purpose, and are NOT a guard by themselves — they only route
+# the write to the manifest-membership test below, which exits 0 for anything
+# gsd-file-manifest.json does not list. A prefix arm cannot express these
+# surfaces (gsd 1.16.0 ships 33 hooks/ files, 5 without a gsd- prefix, and 24
+# scripts/ files with none) and a directory-wide block would catch the 93 dhx-
+# owned and stale cohabitants (every dhx-* hook symlink, scripts/dhx-sym.sh).
+# They live INSIDE this case block so probe-draft-buffer-gate-key-parity.sh's
+# arm discovery sees them.
 GSD_LIVE_ROOT="$HOME/.claude/gsd-core"
+MANIFEST_SURFACE=""
 case "$FILE" in
   "$GSD_LIVE_ROOT/"*) ;;                 # in guarded subtree — continue to gate check
   "$HOME/.claude/agents/gsd-"*) ;;       # gsd-shipped agent (34 live) — overwritten on update
   "$HOME/.claude/skills/gsd-"*) ;;       # gsd-shipped skill dir — sweep-dir prune on update
   "$HOME/.claude/commands/gsd-"*) ;;     # gsd-staged command — sweep-dir prune on update
+  "$HOME/.claude/hooks/"*) MANIFEST_SURFACE=hooks ;;      # guarded iff manifest-listed (below)
+  "$HOME/.claude/scripts/"*) MANIFEST_SURFACE=scripts ;;  # guarded iff manifest-listed (below)
   *) exit 0 ;;             # not gsd-managed — silent pass
 esac
 
@@ -127,6 +191,40 @@ esac
 # e.g. /home/dhx/.claude/gsd-core/workflows/execute-phase.md
 #   →  gsd-core/workflows/execute-phase.md
 REL_PATH="${FILE#$HOME/.claude/}"
+
+# Manifest membership (manifest surfaces only — hooks/, scripts/). One jq fork,
+# reached only by writes under those two dirs.
+# INVARIANT (2026-10-06): gsd-file-manifest.json `.files` is an OBJECT keyed by
+# the ~/.claude-relative path — the same dialect as REL_PATH — so membership is
+# `.files | has(REL_PATH)`. Four states, kept distinct:
+#   listed    → guarded; continue to the marker check, then BLOCK (exit 2).
+#   unlisted  → a dhx-owned or stale cohabitant → silent pass (exit 0) HERE,
+#               before any marker read.
+#   absent    → WARN (exit 1): cannot tell gsd-shipped from local.
+#   corrupt   → unparseable JSON, or `.files` not an object → fail-safe BLOCK.
+# In the two degraded states (absent, corrupt) membership is unknowable, so a
+# dhx-* basename still passes: gsd never ships a dhx- name (0 of 57 hooks/ +
+# scripts/ manifest keys, gsd-core 1.16.0, 2026-10-06), and without this carve-
+# out a corrupt manifest would block every dhx hook edit through ~/.claude/hooks/
+# — 11 of the 14 direct edits ever made under these dirs. A symlink is NOT an
+# exemption: link type proves no fork registration, and `ln -sf` was the
+# 2026-07-14 clobber itself.
+MANIFEST_STATE=""
+if [ -n "$MANIFEST_SURFACE" ]; then
+  GSD_MANIFEST="${DHX_GSD_MANIFEST:-$HOME/.claude/gsd-file-manifest.json}"
+  if [ ! -f "$GSD_MANIFEST" ]; then
+    MANIFEST_STATE=absent
+  else
+    MANIFEST_STATE=$(jq -r --arg p "$REL_PATH" \
+      'if (.files | type) == "object" then (if .files | has($p) then "listed" else "unlisted" end) else "corrupt" end' \
+      "$GSD_MANIFEST" 2>/dev/null) || MANIFEST_STATE=corrupt
+    case "$MANIFEST_STATE" in listed|unlisted) ;; *) MANIFEST_STATE=corrupt ;; esac
+  fi
+  [ "$MANIFEST_STATE" = unlisted ] && exit 0
+  if [ "$MANIFEST_STATE" != listed ]; then
+    case "${REL_PATH##*/}" in dhx-*) exit 0 ;; esac
+  fi
+fi
 
 # D-08 marker check — single `[ -f ... ]` test gates the hot path; jq parse runs
 # only on the marker-exists branch. DHX_DRAFT_BUFFER_DIR override lets Plan 5
@@ -196,7 +294,20 @@ fi
 BACKUP_META="${DHX_BACKUP_META:-$HOME/.claude/gsd-local-patches/backup-meta.json}"
 EXIT_CODE=1          # default: backup-meta absent → fresh-install advisory (WARN)
 REASON="WARN: edit of $REL_PATH may cause canonical-mirror drift (backup-meta not installed; advisory)."
-if [ -f "$BACKUP_META" ]; then
+if [ -n "$MANIFEST_SURFACE" ]; then
+  # Manifest surfaces: tier from MANIFEST_STATE (unlisted already exited above).
+  case "$MANIFEST_STATE" in
+    listed)
+      EXIT_CODE=2
+      REASON="BLOCKED: edit of $REL_PATH — gsd-shipped file (listed in gsd-file-manifest.json); the next gsd update overwrites it." ;;
+    absent)
+      EXIT_CODE=1
+      REASON="WARN: edit of $REL_PATH — gsd-file-manifest.json not found, so a gsd-shipped file cannot be told from a local one (advisory)." ;;
+    *)
+      EXIT_CODE=2
+      REASON="BLOCKED: edit of $REL_PATH — gsd-file-manifest.json unreadable/corrupt; failing safe (cannot tell gsd-shipped from local)." ;;
+  esac
+elif [ -f "$BACKUP_META" ]; then
   if ! jq -e '.files | type == "array"' "$BACKUP_META" >/dev/null 2>&1; then
     # present but unreadable / corrupt / missing-key / non-array — WR-02 fail-safe.
     EXIT_CODE=2
@@ -231,8 +342,29 @@ DRAFT_BUFFER="$(dirname "$(dirname "$SELF_RESOLVED")")/scripts/dhx-draft-buffer.
   # 34 agent names exist under gsd-core/agents/ too, and the absolute form cannot
   # be mistaken for either.
   echo "  $DRAFT_BUFFER add $FILE --reason \"<why>\""
-  echo "Or mirror after editing:"
-  echo "  cp $FILE $CANONICAL"
+  # Remediation forks per surface family (2026-10-06). A cp into gsd-local-patches/
+  # is the mirror discipline for gsd-core/ and the gsd-* prefix dirs ONLY: a hook
+  # survives an update as a registered fork, and step 8.55's mirror replay skips
+  # *.cjs — every scripts/ file gsd ships — so a mirrored copy there is never
+  # reapplied. INVARIANT: never print the cp line for a manifest surface.
+  case "$MANIFEST_SURFACE" in
+    hooks)
+      echo "Or, to keep the change, register a fork (NOT a cp into gsd-local-patches/):"
+      echo "  a dhx-* parallel file in ~/repos/hooks/dhx/, symlinked into ~/.claude/hooks/,"
+      echo "  settings rewired to it, plus a fork-registry entry"
+      echo "  see ~/.claude/dhx-shared/references/forks.md (worked example: forks-read-guard.md)"
+      ;;
+    scripts)
+      echo "Or, to keep the change, register a build-artifact-patch fork:"
+      echo "  a bare cp into gsd-local-patches/ is NOT reapplied (gsd-update skips *.cjs);"
+      echo "  mirror + rebase_proof + fork-registry entry"
+      echo "  see ~/.claude/dhx-shared/references/forks.md + fork-registry.md (build-artifact-patch)"
+      ;;
+    *)
+      echo "Or mirror after editing:"
+      echo "  cp $FILE $CANONICAL"
+      ;;
+  esac
 } >&2
 
 exit "$EXIT_CODE"
