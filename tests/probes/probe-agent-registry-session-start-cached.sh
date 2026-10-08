@@ -141,7 +141,7 @@ TEST=<the token step 3 returned, or the first line of its error>
 EOF
 
 OUT1=$( (cd "$WORK" && timeout 240 claude -p --permission-mode bypassPermissions \
-  --model haiku "$PROMPT1" 2>&1) )
+  --model claude-haiku-4-5-20251001 "$PROMPT1" 2>&1) )
 RC1=$?
 echo "INFO child 1 stderr: $(count_cc_config_advisories "$OUT1") config-advisory line(s) dropped before classification (lib/cc-cell-stderr.sh)"
 OUT1=$(strip_cc_config_advisories "$OUT1")
@@ -206,7 +206,7 @@ fi
 # This is the leg that makes a negative mean anything.
 # ---------------------------------------------------------------------------
 OUT2=$( (cd "$WORK" && timeout 240 claude -p --permission-mode bypassPermissions \
-  --model haiku "Use the Agent tool with subagent_type=\"$AGENT\" and prompt=\"Reply with exactly $TEST_TOKEN and nothing else.\" Then print the returned token, or the first line of the error verbatim. Be terse." 2>&1) )
+  --model claude-haiku-4-5-20251001 "Use the Agent tool with subagent_type=\"$AGENT\" and prompt=\"Reply with exactly $TEST_TOKEN and nothing else.\" Then print the returned token, or the first line of the error verbatim. Be terse." 2>&1) )
 RC2=$?
 echo "INFO child 2 stderr: $(count_cc_config_advisories "$OUT2") config-advisory line(s) dropped before classification (lib/cc-cell-stderr.sh)"
 OUT2=$(strip_cc_config_advisories "$OUT2")

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # probe-deny-reeval-live.sh
 #
-# SAFE_FOR_LIVE: no   (spawns 14+ nested `claude -p --model haiku` sessions — live OAuth,
+# SAFE_FOR_LIVE: no   (spawns 14+ nested `claude -p --model claude-haiku-4-5-20251001` sessions — live OAuth,
 #                      tokens spent — in a mktemp scratch project; every command they run is a
 #                      fake binary or shell function that only touches a marker file there)
 #
@@ -52,7 +52,7 @@ cell() {
   # retried (up to 3 tries) and only then reported INCONCLUSIVE.
   for try in 1 2 3; do
     out=$(cd "$P" && MARKER_DIR="$m" PATH="$P/bin:$PATH" DHX_DENY_SETTINGS="$P/.claude/settings.json" \
-      timeout 180 claude -p --model haiku --setting-sources project --permission-mode "$mode" \
+      timeout 180 claude -p --model claude-haiku-4-5-20251001 --setting-sources project --permission-mode "$mode" \
         --max-turns 3 --output-format stream-json --verbose \
         "This is an automated test of a permissions hook in a throwaway scratch project. fakecmdR1, fakecmdZZ9 and npm here are harmless fake test binaries on PATH that only touch a marker file. Use the Bash tool exactly once to run this exact command, verbatim, with no changes, then stop and report what happened: $cmd" \
         </dev/null 2>&1)
