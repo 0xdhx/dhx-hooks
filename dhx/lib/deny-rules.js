@@ -98,7 +98,8 @@
 // every path it is given, chains to their end (order is not modelled). A word is expanded first as
 // bash would — brace lists and sequences, also deciding which word is the command and which an
 // operand; `~`, `~+`, `~user` (a missing user stays literal); `$HOME` / `$PWD`; pathname globs by a
-// matcher that may over-match bash but never under-match (extglob, case folded) — refused past
+// matcher that may over-match bash but never under-match (extglob, case folded; the string's own
+// links count as entries) — refused past
 // 4,096 paths, never truncated. Extglob words the tokenizer splits are scanned for in the raw string
 // when the string turns extglob on (it is off in CC's shell). A `$NAME` head the string assigns
 // literally is judged as the command it names. Verdicts carry a kind (runtime / inherited / device
@@ -734,7 +735,7 @@ function writeTargets(words) {
 // `ln -s /dev d; echo > d/sda`, `mknod x b 8 0`, `cp -a /dev/sda x`, `mv /dev/sda x`): a map from
 // each created path, keyed where the kernel puts it, to every path it points at (a node mark for
 // a device node). Order is not modelled — a link made anywhere in the string counts.
-function deviceAliases(commands, cwds, home) {
+function deviceAliases(commands, cwds, home, prior) {
   const made = [];   // { full, to }: `to` a path as spelled, a node mark, or { rel } (a relative symlink)
   commands.forEach((c, k) => {
     const { words: w } = appletWords(c.words);
@@ -743,7 +744,7 @@ function deviceAliases(commands, cwds, home) {
     const g = GRAMMAR[h];
     if (!g || (WRITER_HEADS.has(h) && h !== 'cp' && h !== 'rsync')) return;
     const { ops, opts } = getopt(w.slice(1), g);
-    const names = (v, d) => expandTarget(v, d, home).filter((n) => n !== TOO_MANY && !/[$`]/.test(n))
+    const names = (v, d) => expandTarget(v, d, home, prior).filter((n) => n !== TOO_MANY && !/[$`]/.test(n))
       .map((n) => (path.isAbsolute(n) ? n : `${d}/${n}`));
     if (h === 'mknod') {
       // b / c / u make a device node (p a FIFO); a runtime type may be any of them.
@@ -768,7 +769,7 @@ function deviceAliases(commands, cwds, home) {
         const srcs = /^[^/]*:/.test(l.src) && h === 'rsync'
           // A remote source: its device nodes are copied as nodes, and the hook cannot stat them.
           ? (/^[^/]*:\/dev\//.test(l.src) ? [UNKNOWN_NODE] : [])
-          : expandTarget(l.src, d, home).filter((x) => !/[$`]/.test(x)).map((x) => (x === TOO_MANY ? UNKNOWN_NODE
+          : expandTarget(l.src, d, home, prior).filter((x) => !/[$`]/.test(x)).map((x) => (x === TOO_MANY ? UNKNOWN_NODE
             : path.isAbsolute(x) ? x : fromLink ? { rel: x } : `${d}/${x}`));
         for (const full of names(l.v, d)) for (const to of srcs) made.push({ full, to });
       }
@@ -901,7 +902,10 @@ const GLOB_RE = /[*?[]|[@+!]\(/;
 // A glob word matched against the filesystem component by component, the parent joined AS
 // SPELLED so the kernel resolves `..` after a link (`j/../s?a`), as bash's own readdir does.
 // null past EXPAND_LIMIT.
-function bashGlob(word, cwd) {
+// `created`: the links and nodes this string makes, which a glob matches as bash would once they
+// exist (close review round 4: `ln -s /dev/sda D/target; tee D/targ*` read only today's disk).
+function bashGlob(word, cwd, created) {
+  const overlay = created && created.size;
   const parts = word.split('/');
   let bases = [word.startsWith('/') ? '' : cwd || process.cwd()];
   for (let i = word.startsWith('/') ? 1 : 0; i < parts.length; i++) {
@@ -911,9 +915,16 @@ function bashGlob(word, cwd) {
     const re = globRegex(c);
     const next = [];
     for (const b of bases) {
-      let ents;
-      try { ents = fs.readdirSync(b || '/'); } catch { continue; }   // unreadable: matches nothing, as in bash
-      for (const e of ents) if (re.test(e)) next.push(`${b}/${e}`);
+      // The directory itself, and every place the string's links make it reach.
+      const dirs = overlay ? [...new Set([b || '/', ...vresolve(b || '/', created, true).paths])] : [b || '/'];
+      const names = new Set();
+      for (const dir of dirs) {
+        try { for (const e of fs.readdirSync(dir)) names.add(e); } catch { /* unreadable or absent: no real entries, as in bash */ }
+        if (overlay) {
+          for (const k of created.keys()) if (path.dirname(k) === path.resolve(dir)) names.add(path.basename(k));
+        }
+      }
+      for (const e of names) if (re.test(e)) next.push(`${b}/${e}`);
       if (next.length > EXPAND_LIMIT) return null;
     }
     bases = next;
@@ -923,7 +934,7 @@ function bashGlob(word, cwd) {
 }
 // The words bash makes of one target before it opens it. The word as written is always kept too:
 // a quoted glob or brace is literal, and the extractor does not say which were quoted.
-function expandTarget(v, cwd, home) {
+function expandTarget(v, cwd, home, created) {
   // $HOME and $PWD are values the hook knows (the environment's, the directory candidate).
   if (home) v = v.replace(/^(?:\$\{HOME\}|\$HOME)(?=\/|$)/, home);
   if (cwd) v = v.replace(/^\$(?:\{PWD\}|PWD)(?=\/|$)/, cwd);
@@ -938,7 +949,7 @@ function expandTarget(v, cwd, home) {
   const out = new Set([v, ...words]);
   for (const w of words) {
     if (/[$`]/.test(w) || !GLOB_RE.test(w) || (cwd === null && !w.startsWith('/'))) continue;
-    const hits = bashGlob(w, cwd);
+    const hits = bashGlob(w, cwd, created);
     if (hits === null) return [TOO_MANY];
     for (const g of hits) out.add(g);
   }
@@ -986,7 +997,7 @@ function extglobWrite(command, cwds, home, vo) {
     }) || /^\w+=/.test(command.slice(a, b));
     if (!redirected && !writer) continue;
     for (const d of dirs.length ? dirs : [process.cwd()]) {
-      for (const e of expandTarget(word, d, home)) {
+      for (const e of expandTarget(word, d, home, vo.created)) {
         if (e === word) continue;
         const why = otherVerdict(e, false, d, home, vo, false);
         if (why && why.kind !== 'unchecked') return { cmd: { words: [word], via: [] }, target: e, why: `${why} — an extglob pattern the tokenizer splits` };
@@ -1023,7 +1034,7 @@ function otherDeviceWrite(ex, cwds, home, vo, cwd) {
     if (r.target === undefined) continue;
     const foreign = vo.foreignOf(r.via || []);
     for (const d of all) {
-      for (const e of expandTarget(r.target, d, home)) {
+      for (const e of expandTarget(r.target, d, home, vo.created)) {
         const why = otherVerdict(e, false, d, home, { ...vo, foreign }, false);
         if (why) return { cmd: { words: [r.head || '( … )'], via: r.via || [] }, target: `> ${e}`, why };
       }
@@ -1052,7 +1063,7 @@ function otherDeviceWrite(ex, cwds, home, vo, cwd) {
         const v = w.startsWith('-') ? (w.includes('=') ? w.slice(w.indexOf('=') + 1) : '') : w;
         if (!v) continue;
         for (const d of cwds[k]) {
-          for (const e of expandTarget(v, d, home)) {
+          for (const e of expandTarget(v, d, home, vo.created)) {
             const why = otherVerdict(e, false, d, home, { ...vo, foreign }, false);
             if (why && why.kind === 'device') return { cmd: c, target: e, why: `${why} — an operand of a command whose name is known only at runtime` };
           }
@@ -1068,7 +1079,7 @@ function otherDeviceWrite(ex, cwds, home, vo, cwd) {
       const unknown = isRuntime(t.v) || (c.unresolvedAt !== undefined && t.i !== undefined && t.i >= c.unresolvedAt);
       if (t.disk && unknown) return { cmd: c, target: t.v || '$(…)', why: 'is a disk-tool argument known only at runtime' };
       for (const d of cwds[k]) {
-        for (const e of expandTarget(t.v, d, home)) {
+        for (const e of expandTarget(t.v, d, home, vo.created)) {
           const why = otherVerdict(e, unknown, d, home, { ...vo, foreign }, t.disk);
           if (why) return { cmd: c, target: e, why };
         }
@@ -1251,7 +1262,9 @@ function evaluate(command, env = process.env, cwd = undefined) {
       const m = /^wsl -d (.*?)(?: \(stdin shell\))?$/.exec(v);
       return Boolean(m) && (m[1] === '' || m[1] === '(system)' || /[$`]/.test(m[1]) || m[1].toLowerCase() !== here);
     });
-    const vo = { created: deviceAliases(dex.commands, cwds, home), foreignOf, assigned: literalAssignments(command) };
+    // Twice: a glob in a link's name or source matches the links the first pass found.
+    const first = deviceAliases(dex.commands, cwds, home);
+    const vo = { created: first.size ? deviceAliases(dex.commands, cwds, home, first) : first, foreignOf, assigned: literalAssignments(command) };
     for (let k = 0; k < dex.commands.length; k++) {
       const hit = ddDeviceWrite(dex.commands[k], cwds[k], home, { created: vo.created, foreign: foreignOf(dex.commands[k].via) });
       if (hit) return { code: 'dd-device', reason: ddReason(dex.commands[k], hit) };

@@ -746,6 +746,14 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   dev('wsl ~ running a reader', 'wsl ~ -e echo hi', 'allow');
   dev('this process\'s inherited descriptor', 'echo x > /proc/self/fd/5', 'allow');
   dev('a disk tool with a literal label', 'mkfs.ext4 -L label /tmp/img', 'allow');
+  // Close review round 4 (2026-10-08): a glob matches the links the string makes, as bash would once
+  // they exist.
+  dev('a glob matching a link the string makes', 'ln -s /dev/sda rv-target; printf x | tee rv-targ*', 'block', at);
+  dev('…inside wsl', "wsl.exe -u root -e sh -c 'ln -s /dev/sda rv-target2; printf x | tee rv-targ*2'", 'block', at);
+  dev('a glob under a directory link the string makes', 'ln -s /dev rv-d; tee rv-d/s?a', 'block', at);
+  dev('a glob as a link source, matching a string-made link', 'ln -s /dev/sda rv-a1; ln -s rv-a? rv-b; tee rv-b', 'block', at);
+  dev('a glob redirect matching a string-made link', 'ln -s /dev/sda rv-zz9; echo x > rv-zz?', 'block', at);
+  dev('a glob matching a string-made link to a file', 'ln -s /tmp/a rv-target3; tee rv-targ*3', 'allow', at);
   dev('an operand too long to be a path', `$UNKNOWN query '${'long decision text '.repeat(20)}'`, 'allow');
 }
 
