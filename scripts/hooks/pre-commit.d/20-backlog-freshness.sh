@@ -85,6 +85,12 @@
 # index view INCLUDES that brief, so the candidate carries its row before the peer
 # lands — a dangling aggregate row until they do. Self-heals at the next scripted
 # regen.
+# MERGES (2026-10-08; skills brief 2026-09-12-freshness-gate-blocked-merge-prints-a-
+# commit-remedy-and-strands-merge-head): the repo's pre-merge-commit hook links this
+# same dispatcher, so a `git merge` whose result leaves the aggregate stale BLOCKS too.
+# A plain textual merge of two branches' aggregates can do that with no --no-verify
+# anywhere (observed 2026-07-29 .. 2026-09-24). The fix printed for a merge CONCLUDES
+# it (candidate + stage + `git commit --no-edit`); see MERGE detection below.
 #
 # TRIGGER SCOPING (load-bearing): fires ONLY when the commit stages a path under
 # .planning/backlog/ (terminal subdirs INCLUDED — a `git mv` to shipped/ must drop
@@ -277,17 +283,17 @@ if [ -n "$GITDIR" ] && [ -d "$GITDIR" ]; then
   cp "$GEN_STAGED" "$_cand" 2>/dev/null && CANDIDATE="$_cand"
 fi
 
-# recover_commit_cmd — walk up /proc ancestry to the invoking `git commit` and print
-# it shell-quoted, so the fix can retry the ORIGINAL commit (same message, same
-# pathspec). The leaf usually runs git -> dispatcher -> leaf, but the depth is not
-# contractual, so walk up to 6 ancestors. A scoped pathspec (a `--` section) that
-# omits .planning/BACKLOG.md gets it APPENDED — a scoped retry whose pathspec omits
-# the aggregate would re-block, because the commit view would keep HEAD's stale
-# blob. Best-effort: returns 1 when no `git commit` ancestor exists (e.g. a probe
-# driving the leaf directly); the printed fix then says to re-run the original
-# commit command verbatim.
-recover_commit_cmd() {
-  local pid=$$ i a out seen_commit seen_dashdash has_agg
+# find_invoking_git — walk up /proc ancestry to the NEAREST `git` process (the one
+# whose hook chain ran this leaf) and record its SUBCOMMAND: the first non-option
+# argument after git's global options (-C <dir>, -c <k=v> and friends take a value).
+# Sets INVOKER_SUB (empty when no git ancestor exists — e.g. a probe driving the leaf
+# directly) and INVOKER_ARGS. The leaf usually runs git -> dispatcher(s) -> leaf, but
+# the depth is not contractual, so walk up to 6 ancestors. Matching the SUBCOMMAND,
+# not any `commit` token, is what tells `git merge -m commit lane` from a commit.
+INVOKER_SUB=""
+INVOKER_ARGS=()
+find_invoking_git() {
+  local pid=$$ i a skip
   local -a args
   for i in 1 2 3 4 5 6; do
     pid="$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $2}')"
@@ -297,27 +303,66 @@ recover_commit_cmd() {
     mapfile -d '' -t args < "/proc/$pid/cmdline" 2>/dev/null
     [ "${#args[@]}" -ge 2 ] || continue
     case "${args[0]##*/}" in git) ;; *) continue ;; esac
-    seen_commit=0; seen_dashdash=0; has_agg=0
+    skip=0
     for a in "${args[@]:1}"; do
-      [ "$a" = commit ] && seen_commit=1
-      [ "$a" = -- ] && seen_dashdash=1
-      [ "$seen_dashdash" = 1 ] && [ "$a" = .planning/BACKLOG.md ] && has_agg=1
+      if [ "$skip" = 1 ]; then skip=0; continue; fi
+      case "$a" in
+        -C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix) skip=1 ;;
+        -*) ;;
+        *) INVOKER_SUB="$a"; INVOKER_ARGS=("${args[@]}"); return 0 ;;
+      esac
     done
-    [ "$seen_commit" = 1 ] || continue
-    out=""
-    for a in "${args[@]}"; do out+="$(printf '%q' "$a") "; done
-    out="${out% }"
-    [ "$seen_dashdash" = 1 ] && [ "$has_agg" = 0 ] && out+=" .planning/BACKLOG.md"
-    printf '%s' "$out"
-    return 0
+    return 1
   done
   return 1
 }
 
+# recover_commit_cmd — print the invoking `git commit` shell-quoted, so the fix can
+# retry the ORIGINAL commit (same message, same pathspec). A scoped pathspec (a `--`
+# section) that omits .planning/BACKLOG.md gets it APPENDED — a scoped retry whose
+# pathspec omits the aggregate would re-block, because the commit view would keep
+# HEAD's stale blob. Returns 1 when the invoker is not a `git commit`; the printed
+# fix then says to re-run the original commit command verbatim.
+recover_commit_cmd() {
+  local a out seen_dashdash=0 has_agg=0
+  [ "$INVOKER_SUB" = commit ] || return 1
+  for a in "${INVOKER_ARGS[@]:1}"; do
+    [ "$a" = -- ] && seen_dashdash=1
+    [ "$seen_dashdash" = 1 ] && [ "$a" = .planning/BACKLOG.md ] && has_agg=1
+  done
+  out=""
+  for a in "${INVOKER_ARGS[@]}"; do out+="$(printf '%q' "$a") "; done
+  out="${out% }"
+  [ "$seen_dashdash" = 1 ] && [ "$has_agg" = 0 ] && out+=" .planning/BACKLOG.md"
+  printf '%s' "$out"
+}
+
+# MERGE detection (2026-10-08). The dispatcher also runs this leaf as pre-merge-commit,
+# and MERGE_HEAD does NOT exist yet there — git writes it only AFTER the hook refuses
+# ("Not committing merge"). So the invoker's subcommand is the in-hook signal; MERGE_HEAD
+# is the fallback when ancestry is unreadable (a `git commit` concluding a merge is
+# itself the conclusion, so retrying it stays the commit-shaped fix). A blocked merge
+# must be CONCLUDED (install candidate, stage, `git commit --no-edit`) — re-running
+# `git merge` fails with a merge in progress, and aborting it to retry re-blocks.
+find_invoking_git || true
+IN_MERGE=0
+case "$INVOKER_SUB" in
+  merge) IN_MERGE=1 ;;
+  commit) ;;
+  *) git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && IN_MERGE=1 ;;
+esac
+
 {
   echo "pre-commit: .planning/BACKLOG.md would be stale after this commit — regenerate before committing."
   emit_capped_diff "$STAGED_TREE/.blob-staged" "$GEN_STAGED"
-  if [ -n "$CANDIDATE" ]; then
+  if [ -n "$CANDIDATE" ] && [ "$IN_MERGE" = 1 ]; then
+    echo "  this is a MERGE: git stops with \"Not committing merge\" and leaves MERGE_HEAD in place."
+    echo "  It is NOT a text conflict, and re-running git merge fails while one is in progress."
+    echo "  fix (ONE command — installs the gate's computed post-merge aggregate, stages it, and"
+    echo "       concludes the in-progress merge with its prepared message):"
+    echo "    cp $(printf '%q' "$CANDIDATE") $(printf '%q' "$REPO_ROOT/.planning/BACKLOG.md") && git -C $(printf '%q' "$REPO_ROOT") add .planning/BACKLOG.md && git -C $(printf '%q' "$REPO_ROOT") commit --no-edit"
+    echo "  (to abandon the merge instead: git -C $(printf '%q' "$REPO_ROOT") merge --abort)"
+  elif [ -n "$CANDIDATE" ]; then
     if ORIG_CMD="$(recover_commit_cmd)"; then
       echo "  fix (ONE command — the gate already computed the correct post-commit aggregate and"
       echo "       saved it as an untracked candidate; this installs it, stages it, and retries"
@@ -330,6 +375,9 @@ recover_commit_cmd() {
       echo "       pathspec — a SCOPED commit must keep .planning/BACKLOG.md IN the pathspec:"
       echo "        git commit -- <your-paths> .planning/BACKLOG.md)"
     fi
+  elif [ "$IN_MERGE" = 1 ]; then
+    echo "  fix (MERGE in progress — conclude it, never re-run git merge):"
+    echo "    node $REGEN && git add .planning/BACKLOG.md && git commit --no-edit"
   else
     echo "  fix: node $REGEN && git add .planning/BACKLOG.md"
     echo "       (SCOPED commit? .planning/BACKLOG.md must be IN the pathspec, not merely staged:"
