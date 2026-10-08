@@ -174,10 +174,15 @@ const BODY_FLAGS = {
   flock: new Set(['-c', '--command']),
   script: new Set(['-c', '--command']),
 };
+// A word whose value only the running shell knows (`$T`, `${T:-30}`, a `$( )` result, which
+// arrives here as empty text). In a wrapper's positional slot it is still that positional:
+// `timeout "$T" git push` runs git whatever $T holds.
+const runtimeWord = (x) => /[$`]/.test(x) || x === '';
+
 // One positional the wrapper takes before its command (CC `okr`).
 const POSITIONAL = {
-  chrt: (w) => /^\d+$/.test(w),
-  taskset: (w) => /^(0x[\da-f]+|\d+)$/i.test(w),
+  chrt: (w) => /^\d+$/.test(w) || runtimeWord(w),
+  taskset: (w) => /^(0x[\da-f]+|\d+)$/i.test(w) || runtimeWord(w),
   flock: () => true,
   script: () => true,
 };
@@ -246,7 +251,7 @@ function timeoutCommandIndex(t) {
     else if (w.startsWith('-')) return -1;
     else break;
   }
-  if (n >= t.length || !/^\d+(?:\.\d+)?[smhd]?$/.test(t[n])) return -1;
+  if (n >= t.length || !(/^\d+(?:\.\d+)?[smhd]?$/.test(t[n]) || runtimeWord(t[n]))) return -1;
   return n + 1;
 }
 

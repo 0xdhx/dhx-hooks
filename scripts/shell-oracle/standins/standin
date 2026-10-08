@@ -1,0 +1,117 @@
+#!/bin/sh
+# standin — the shell oracle's stand-in for root launchers that cannot run in its sandbox (no
+# setuid in an unprivileged user namespace; wsl.exe is a Windows binary). Each name in this
+# directory is a symlink here; the behaviour follows the tool's OWN documented argument parsing
+# (man sudo / doas / pkexec / su / run0, `wsl.exe --help`), never the extractor's model of it —
+# an oracle that copied the extractor would agree with it by construction. What each runs, it
+# runs as the sandbox user: privilege is not the question, which command runs is.
+#
+# Written for dash: dash ignores BASH_ENV, so the oracle's xtrace sees only what this execs.
+# Stated limits: `sudo -i` / `su -` do not move to the target user's home; `wsl -d OTHER` runs
+# here, not in that distro; wsl's management verbs (--list, --shutdown, …) run nothing.
+
+me=${0##*/}
+sh_=${SHELL:-/bin/bash}
+
+# Backslash-quote every argument for a `-c` string, as sudo -s / -i does with its command.
+quote_all() {
+  out=
+  for a in "$@"; do
+    q=$(printf '%s' "$a" | sed 's/[^A-Za-z0-9_\/.,:=+-]/\\&/g')
+    out="${out:+$out }$q"
+  done
+  printf '%s' "$out"
+}
+
+case $me in
+sudo)
+  shell=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --) shift; break ;;
+      --user|--group|--other-user|--close-from|--chdir|--host|--prompt|--role|--type|--command-timeout|--auth-type|--chroot) shift 2 ;;
+      --login|--shell) shell=1; shift ;;
+      --*) shift ;;
+      -?*)
+        c=${1#-}; shift
+        while [ -n "$c" ]; do
+          ch=${c%"${c#?}"}; c=${c#?}
+          case $ch in
+            i|s) shell=1 ;;
+            u|g|U|C|D|h|p|r|R|t|T|a) [ -z "$c" ] && shift; c= ;;
+          esac
+        done ;;
+      *) break ;;
+    esac
+  done
+  if [ $shell = 1 ]; then
+    [ $# -eq 0 ] && exec "$sh_"
+    exec "$sh_" -c "$(quote_all "$@")"
+  fi
+  exec "$@" ;;
+doas)
+  shell=0
+  while getopts 'Lnsa:C:u:' o; do [ "$o" = s ] && shell=1; done
+  shift $((OPTIND - 1))
+  [ $shell = 1 ] && exec "$sh_"
+  exec "$@" ;;
+pkexec)
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --user) shift 2 ;;
+      --disable-internal-agent|--keep-cwd) shift ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  [ $# -eq 0 ] && exec "$sh_"
+  exec "$@" ;;
+run0)
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -u|--user|-g|--group|--setenv|--unit|-p|--property|--description|--slice|--nice|--machine) shift 2 ;;
+      -D|--chdir) cd "$2" || exit 1; shift 2 ;;
+      --chdir=*) cd "${1#*=}" || exit 1; shift ;;
+      --) shift; break ;;
+      -*) shift ;;
+      *) break ;;
+    esac
+  done
+  [ $# -eq 0 ] && exec "$sh_"
+  exec "$@" ;;
+su)
+  cmd= cmd_set=0 sh2=$sh_
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -c|--command) cmd=$2; cmd_set=1; shift 2 ;;
+      --command=*) cmd=${1#*=}; cmd_set=1; shift ;;
+      -s|--shell) sh2=$2; shift 2 ;;
+      -g|--group|-G|--supp-group|-w|--whitelist-environment) shift 2 ;;
+      -|-l|--login|-m|-p|--preserve-environment|-f|-P|--pty) shift ;;
+      --) shift; break ;;
+      -*) shift ;;
+      *) if [ -z "${user_seen-}" ]; then user_seen=1; shift; else break; fi ;;
+    esac
+  done
+  [ $cmd_set = 1 ] && exec "$sh2" -c "$cmd" "$@"
+  exec "$sh2" "$@" ;;
+wsl|wsl.exe)
+  ex=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -d|--distribution|-u|--user|--shell-type) shift 2 ;;
+      --cd) d=$2; [ "$d" = "~" ] && d=$HOME; cd "$d" || exit 1; shift 2 ;;
+      -e|--exec) ex=1; shift; break ;;
+      --system) shift ;;
+      --) shift; break ;;
+      -*) exit 0 ;;
+      *) break ;;
+    esac
+  done
+  [ $ex = 1 ] && exec "$@"
+  [ $# -eq 0 ] && exec "$sh_"
+  exec "$sh_" -c "$*" ;;
+*)
+  echo "standin: unknown name $me" >&2
+  exit 127 ;;
+esac

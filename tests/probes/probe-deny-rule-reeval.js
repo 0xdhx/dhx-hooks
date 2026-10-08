@@ -119,6 +119,9 @@ expect('exact rm -rf / in eval', "eval 'rm -rf /'", 'block', /`Bash\(rm -rf \/\)
 expect('exact rm -rf /tmp is not rm -rf /', "eval 'rm -rf /tmp/probe-x'", 'allow');
 expect('env -S body', "env -S 'git push -f origin'", 'block', /git push -f \*/);
 expect('timeout + sudo wrappers', 'timeout 5 sudo -u x git push --force o', 'block', /git push --force \*/);
+expect('timeout with a runtime DURATION', 'timeout "$T" git push --force o', 'block', /git push --force \*/);
+expect('chrt with a runtime priority', 'chrt "$P" git push --force o', 'block', /git push --force \*/);
+expect('taskset with a runtime mask', 'taskset "$M" git push --force o', 'block', /git push --force \*/);
 expect('bash heredoc stdin', "bash <<'EOF'\nnpx gsd-core\nEOF", 'block', /npx \*gsd-core\*/);
 expect('$( ) in unquoted heredoc', 'cat > p.md <<EOF\nrun `npm install -g @opengsd/gsd-core@1`\nEOF', 'block', /npm ins\*gsd-core\*/);
 expect('quoted --force dequoted', 'git push "--force" origin', 'block', /git push --force \*/);

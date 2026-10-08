@@ -521,6 +521,8 @@ _run "$CWD" "command git push --force"
 _assert_block "T10: command wrapper"
 _run "$CWD" "timeout 9 git push origin +main"
 _assert_block "T11: timeout wrapper"
+_run "$CWD" 'timeout "$T" git reset --hard HEAD~1'
+_assert_block "T11b: timeout with a runtime DURATION (shell oracle 2026-10-08)"
 _run "$CWD" "bash -c 'git push --force'"
 _assert_block "T12: bash -c body"
 _run "$CWD" "(git push origin +main)"

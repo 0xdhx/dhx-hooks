@@ -72,6 +72,15 @@ cell('command wrapper', 'command git push -f', { only: ['git push -f'] });
 cell('command -v is a lookup', 'command -v git', { only: [] });
 cell('timeout DURATION', 'timeout 5 git push -f', { only: ['git push -f'] });
 cell('timeout -k flag', 'timeout -k 2 30s git push -f', { only: ['git push -f'] });
+// A DURATION / priority / mask known only at runtime is still that positional (shell oracle,
+// 2026-10-08: `timeout "$CODEX_REVIEW_TIMEOUT_BG" codex exec …` in the 60-day corpus hid codex).
+cell('timeout runtime DURATION', 'timeout "$T" git push -f', { only: ['git push -f'] });
+cell('timeout unquoted runtime DURATION', 'timeout $T git push -f', { only: ['git push -f'] });
+cell('timeout ${T:-30} DURATION', 'timeout ${T:-30} git push -f', { only: ['git push -f'] });
+cell('timeout -s SIG then runtime DURATION', 'timeout -s KILL "$T" git push -f', { only: ['git push -f'] });
+cell('timeout $( ) DURATION', 'timeout "$(cat t)" git push -f', { only: ['cat t', 'git push -f'] });
+cell('chrt runtime priority', 'chrt "$P" git push -f', { only: ['git push -f'] });
+cell('taskset runtime mask', 'taskset "$M" git push -f', { only: ['git push -f'] });
 cell('sudo -u user', 'sudo -u root git push -f', { only: ['git push -f'] });
 cell('nice -n', 'nice -n 5 git push -f', { only: ['git push -f'] });
 cell('nohup + time', 'nohup time git push -f', { only: ['git push -f'] });
