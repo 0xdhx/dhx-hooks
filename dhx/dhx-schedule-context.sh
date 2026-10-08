@@ -95,5 +95,7 @@ RENDERER="${DHX_SCHEDULE_RENDERER:-$HOME/.claude/dhx-tools/dhx-schedule-render.c
 [ -e "$RENDERER" ] || exit 0
 command -v node >/dev/null 2>&1 || exit 0
 
-node "$RENDERER" context --session-id "$SESSION_ID" --event-hash "$EVENT_HASH" --session-key "$SESSION_KEY" --source "$SOURCE" 2>/dev/null </dev/null || true
+# The hook-origin marker, on the same terms as dhx-schedule-prompt.sh (2026-10-08): the renderer
+# writes a health record only when it is set. Parity: probe-schedule-wiring.sh [B21].
+DHX_SCHEDULE_HOOK_ORIGIN=1 node "$RENDERER" context --session-id "$SESSION_ID" --event-hash "$EVENT_HASH" --session-key "$SESSION_KEY" --source "$SOURCE" 2>/dev/null </dev/null || true
 exit 0

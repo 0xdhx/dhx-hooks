@@ -721,8 +721,13 @@ fi
 #         four set/unset combinations. The store is the cross-repo checkout's (B12's precedent).
 # The renderer is pinned explicitly: under a fake HOME the shims' default renderer path is
 # absent, the shim exits before writing, and a leak check would pass vacuously.
-R17="$HOME/repos/cross-repo/scripts/schedule/dhx-schedule-render.cjs"
-S17="$HOME/repos/cross-repo/scripts/schedule/dhx-schedule-store.cjs"
+# DHX_PROBE_XR_ROOT points B17 at a cross-repo LANE instead of the primary, so a
+# renderer change can be proven against the real shims before it lands (2026-10-08). B17a is
+# the end-to-end leg of the hook-origin marker: a renderer that requires it writes nothing
+# unless the real shims supply it.
+XR17="${DHX_PROBE_XR_ROOT:-$HOME/repos/cross-repo}"
+R17="$XR17/scripts/schedule/dhx-schedule-render.cjs"
+S17="$XR17/scripts/schedule/dhx-schedule-store.cjs"
 if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1 \
    && [ -r "$R17" ] && [ -r "$S17" ]; then
   FH17="$SB/home17"; HC17="$SB/hc17"; mkdir -p "$FH17/.claude"
@@ -934,6 +939,42 @@ JS19EOF
   fi
 else
   echo "SKIP [B19] own-attachment cell — jq/node or the installed context shim absent"
+fi
+
+# B21 — THE HOOK-ORIGIN MARKER (2026-10-08, cross-repo brief "digested hand run blames the reference
+# hook"). The renderer writes a health record only when DHX_SCHEDULE_HOOK_ORIGIN=1 is in its
+# environment, so both shims must set it — a shim that dropped it would make every real session
+# read DEAD. B21a: a stub renderer reports the variable each shim handed it, and the caller's own
+# environment is scrubbed of it first, so only the shim can be the source. Positive control: the
+# stub must have RUN for both shims (a missing report is a fail, never a pass).
+if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+  printf '%s\n' "require('fs').writeFileSync(process.env.OUT21, process.env.DHX_SCHEDULE_HOOK_ORIGIN || '<unset>');" > "$SB/render21.cjs"
+  FH21="$SB/home21"; mkdir -p "$FH21/.claude"
+  for shim21 in prompt context; do
+    out21="$SB/b21-$shim21.out"; rm -f "$out21"
+    if [ "$shim21" = context ]; then
+      printf '{"session_id":"s21","source":"resume"}' | env -u DHX_SCHEDULE_HOOK_ORIGIN HOME="$FH21" OUT21="$out21" \
+        DHX_SCHEDULE_CACHE_DIR="$SB/sc21" DHX_SCHEDULE_RENDERER="$SB/render21.cjs" bash "$CTX_SHIM" >/dev/null 2>&1
+    else
+      printf '{"session_id":"s21","transcript_path":"/p/s21.jsonl","cwd":"/p","prompt":"x"}' | env -u DHX_SCHEDULE_HOOK_ORIGIN \
+        HOME="$FH21" OUT21="$out21" DHX_SCHEDULE_CACHE_DIR="$SB/sc21" DHX_SCHEDULE_RENDERER="$SB/render21.cjs" bash "$PROMPT_SHIM" >/dev/null 2>&1
+    fi
+    got21=$(cat "$out21" 2>/dev/null || echo '<renderer-not-run>')
+    if [ "$got21" = 1 ]; then
+      check "[B21a:$shim21] shim hands the renderer DHX_SCHEDULE_HOOK_ORIGIN=1" ok
+    else
+      check "[B21a:$shim21] shim hands the renderer DHX_SCHEDULE_HOOK_ORIGIN=1" fail "renderer saw '$got21'"
+    fi
+  done
+  # B21a': the marker is set for the renderer invocation only — never exported into the shim's
+  # own environment, where a child the shim might later gain would inherit it.
+  if grep -qE '^export DHX_SCHEDULE_HOOK_ORIGIN' "$PROMPT_SHIM" "$CTX_SHIM"; then
+    check "[B21a'] marker is a per-invocation prefix, not exported" fail "export found"
+  else
+    check "[B21a'] marker is a per-invocation prefix, not exported" ok
+  fi
+else
+  echo "SKIP [B21a] hook-origin marker — jq/node absent"
 fi
 
 echo "---"

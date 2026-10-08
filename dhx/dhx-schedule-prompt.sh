@@ -82,5 +82,10 @@ command -v node >/dev/null 2>&1 || exit 0
 # Pass the renderer's stdout through UNMODIFIED and swallow its stderr. Anything added here —
 # a newline, a prefix, a second line — would be injected into the model's context on every
 # single prompt.
-node "$RENDERER" prompt --session-id "$SESSION_ID" --event-hash "$EVENT_HASH" 2>/dev/null </dev/null || true
+#
+# DHX_SCHEDULE_HOOK_ORIGIN=1 (2026-10-08) is the hook-origin marker: the renderer writes its
+# health record only when it is set, so a hand run with a valid --event-hash can no longer
+# score a healthy session MISSING-REFERENCE (cross-repo render.cjs "HOOK ORIGIN, OR NO RECORD").
+# Set for this one invocation, never exported. Parity: probe-schedule-wiring.sh [B21].
+DHX_SCHEDULE_HOOK_ORIGIN=1 node "$RENDERER" prompt --session-id "$SESSION_ID" --event-hash "$EVENT_HASH" 2>/dev/null </dev/null || true
 exit 0
