@@ -215,6 +215,19 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   try { got = A.imageAt(st, 30000, Infinity).image; } catch (e) { got = String(e.message).slice(0, 40); }
   eq(got, 'bash', 'imageAt: a 30,000-deep fork chain resolves to its image without overflowing the stack');
 }
+{
+  // The extractor hands a `$( )` result in the head slot over as empty text (`$(command -v node)
+  // --test x`): a runtime head it declared it cannot know, so a miss there is `-opaque`.
+  const st = A.parseStrace([
+    '80    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+    '80    clone(child_stack=NULL, flags=SIGCHLD) = 81',
+  ].join('\n'));
+  const xt = A.parseXtrace(`${M(81)}/usr/bin/node --test x\n`);
+  const kinds = (head) => A.compare({ c: 'x', ex: { commands: [{ words: [head, '--test', 'x'] }] }, verdict: null, st, xt, builtins: new Set(), timedOut: false })
+    .findings.map((f) => f.kind).filter((k) => k.startsWith('miss'));
+  eq(kinds(''), ['miss-exec-opaque'], 'opaque: an empty-text head (a $( ) result) is a runtime head');
+  eq(kinds('nodejs'), ['miss-exec'], 'opaque: control — a literal head that is not the command run is a plain miss');
+}
 ok(A.NOT_STRAIGHT.test('a && b') && A.NOT_STRAIGHT.test('x; exec 3>f') && !A.NOT_STRAIGHT.test('a | b; c > f'),
   'over-extraction is judged only on straight-line strings');
 

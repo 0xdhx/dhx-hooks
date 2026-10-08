@@ -349,7 +349,8 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
   const findings = [];
   const cmds = (ex && ex.commands) || [];
   const heads = new Set(cmds.filter((k) => k.words && k.words.length).map((k) => baseName(k.words[0])));
-  const runtimeHead = cmds.some((k) => k.words && k.words.length && /[$`]/.test(k.words[0]));
+  // A head the extractor resolved to empty text is a `$( )` result: runtime, like `$X`.
+  const runtimeHead = cmds.some((k) => k.words && k.words.length && (/[$`]/.test(k.words[0]) || k.words[0] === ''));
   const opaque = !!(ex && ex.opaque && ex.opaque.length) || runtimeHead || !!(ex && ex.error);
 
   // Observed commands with their origin.
