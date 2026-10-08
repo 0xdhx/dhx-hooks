@@ -89,12 +89,20 @@
 // `DEV=/dev/sda; cp img "$DEV"` and `exec 3>"$DEV"` are the stated residual); an inherited fd is
 // allowed (CC spawns the shell with fds 0-2 only; an fd opened in the string is judged where it
 // opens); and a character device is allowed only when stat says it is a Unix98 pseudo-terminal
-// (major 136-143) — never by name, since a link named /dev/ttyUSB9 can point at /dev/sda.
-// A path the string itself makes into a link or node before writing it — `ln` / `link`, `mv`,
-// `cp -a/-R/-r/-d/-P/-s/-l`, `rsync -a/-D`, `mknod … b|c` — is judged through EVERY path it is given anywhere in the
-// string, chains followed to their end (order is not modelled). A target is expanded first as bash
-// would — brace lists, `~user`, `$HOME` / `$PWD`, pathname globs (refused past 4,096 paths, never truncated) — and a
-// `$NAME` head the string assigns literally is judged as the command it names. Under `wsl -d NAME`
+// (major 136-143) or a dd-safe device under another name (1:3/5/7/8/9, 5:0) — never by name, since
+// a link named /dev/ttyUSB9 can point at /dev/sda.
+// Every path — a target, a link's name and source, a `cd` — goes through ONE resolver (vresolve):
+// the kernel's component walk, real symlinks followed where they stand (so `..` after them is
+// physical), with the links and nodes THIS STRING makes (`ln` / `link`, `mv`, `cp -a/-R/-r/-d/-P/
+// -s/-l`, `rsync -a/-D`, `mknod b|c|u` with its device number) laid over it: each forks the walk to
+// every path it is given, chains to their end (order is not modelled). A word is expanded first as
+// bash would — brace lists and sequences, also deciding which word is the command and which an
+// operand; `~`, `~+`, `~user` (a missing user stays literal); `$HOME` / `$PWD`; pathname globs by a
+// matcher that may over-match bash but never under-match (extglob, case folded) — refused past
+// 4,096 paths, never truncated. Extglob words the tokenizer splits are scanned for in the raw string
+// when the string turns extglob on (it is off in CC's shell). A `$NAME` head the string assigns
+// literally is judged as the command it names. Verdicts carry a kind (runtime / inherited / device
+// / unchecked); every allowance tests the kind, never the prose. Under `wsl -d NAME`
 // with NAME other than $WSL_DISTRO_NAME (or `--system`, or a runtime name), the host cannot stat
 // that distro's files: a /dev path is judged by name (refused unless dd-safe or /dev/pts/N) and
 // any other path is allowed. NOT CLAIMED: script files,
@@ -331,7 +339,7 @@ function realOrSame(file) {
 }
 
 const DD_SAFE_RE = /^\/(?:dev\/(?:null|zero|full|random|urandom|tty|stdout|stderr|fd\/[012])|proc\/(?:self|thread-self|\d+)\/fd\/[012])$/;
-const DD_INHERITED_FD_RE = /^\/(?:dev|proc\/(?:self|thread-self|\d+))\/fd\/\d+$/;
+const DD_INHERITED_FD_RE = /^\/(?:dev|proc\/(?:self|thread-self))\/fd\/\d+$/;
 const DD_DISK_NAME_RE = /^\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|md|sg|mapper\/|disk\/)/;
 
 const DOTDOT_RE = /(?:^|\/)\.\.(?:\/|$)/;
@@ -358,13 +366,17 @@ const throughPerProcess = (raw) => PER_PROCESS_RE.test(raw.replace(/\/\.(?=\/|$)
 // `set -o physical`, `bash -P`): which scope and order that applies in is not modelled, so both stay
 // candidates (2026-10-07 fresh review: `(set -P); cd x/..` and `set -P; set +P` lost the logical one).
 // The two only differ when the target holds `..`.
+// A target the hook cannot resolve physically — it does not exist yet, or exists only once the
+// string links it (`ln -s /dev/shm d; cd -P d/..`) — stays as spelled, never null: a target under
+// it is then resolved component by component when it is judged (fresh review: null read as
+// runtime and allowed). A directory kept as spelled is joined as spelled, never lexically.
 function cdTargets(d, exp, mode, physicalHint) {
   const raw = path.isAbsolute(exp) ? exp : `${d}/${exp}`;
   if (throughPerProcess(raw)) return [null];
-  const logical = path.resolve(d, exp);
+  const logical = path.isAbsolute(exp) || !DOTDOT_RE.test(d) ? path.resolve(d, exp) : raw;
   if (!DOTDOT_RE.test(exp) || mode === 'L' || (mode !== 'P' && !physicalHint)) return [logical];
   let physical;
-  try { physical = physicalPath(raw); } catch { physical = null; }
+  try { physical = fs.realpathSync.native(raw); } catch { physical = raw; }
   return mode === 'P' ? [physical] : [logical, physical];
 }
 
@@ -375,25 +387,76 @@ function cdTargets(d, exp, mode, physicalHint) {
 // to /dev/null).
 const devMajor = (st) => Math.floor(st.rdev / 256) & 0xfff;
 const devMinor = (st) => (st.rdev & 0xff) | ((Math.floor(st.rdev / 4096) & 0xfff00));
-const isWritableChar = (st) => { const ma = devMajor(st); const mi = devMinor(st); return (ma >= 136 && ma <= 143) || (ma === 1 && [3, 5, 7, 8, 9].includes(mi)) || (ma === 5 && mi === 0); };
-// A path this string creates as a link or node before writing it (see deviceAliases): EVERY
-// path it may point at (MKNOD for a device node). A link made, written, then retargeted holds all
-// of its targets — order is not modelled, so no later `ln -sf` can launder an earlier write (close
-// review round 1: the map kept only the last target).
-const MKNOD = '\u0000mknod';
+const isWritableNum = (ma, mi) => (ma >= 136 && ma <= 143) || (ma === 1 && [3, 5, 7, 8, 9].includes(mi)) || (ma === 5 && mi === 0);
+const isWritableChar = (st) => isWritableNum(devMajor(st), devMinor(st));
+// A verdict is a String carrying `.kind`: 'runtime' (known only at runtime), 'inherited' (a
+// descriptor the shell inherits), 'device' (it IS a device or a device node), 'unchecked' (the hook
+// cannot check it). Callers filter on the kind, never on the prose: the prose quotes paths (fresh
+// review: a link target named /tmp/runtime read as a runtime verdict and was allowed).
+const verdict = (kind, text) => Object.assign(new String(text), { kind });
+// A device node this string creates (`mknod x c 1 3`): type and numbers, '?' where not literal.
+const nodeMark = (t, ma, mi) => `\u0000node:${t}:${ma}:${mi}`;
+const UNKNOWN_NODE = nodeMark('?', '?', '?');
+const isNode = (to) => to.startsWith('\u0000node:');
+function nodeVerdict(mark, opts) {
+  const [, t, ma, mi] = mark.split(':');
+  if ((t === 'c' || t === 'u') && opts.pty && ma !== '?' && mi !== '?' && isWritableNum(Number(ma), Number(mi))) return null;
+  const what = t === 'b' ? 'a block device node' : t === 'c' || t === 'u' ? 'a character device node' : 'a device node';
+  return verdict('device', `is ${what} this command creates first`);
+}
+const devNum = (x) => (x === undefined ? '?' : /^0x[0-9a-f]+$/i.test(x) ? String(parseInt(x, 16))
+  : /^0[0-7]*$/.test(x) ? String(parseInt(x, 8) || 0) : /^\d+$/.test(x) ? String(Number(x)) : '?');
 const ALIAS_HOPS = 4096;   // a backstop: real strings never reach it; running out refuses
-function aliasesOf(map, p) {
-  const out = [];
-  for (const [link, tos] of map) {
-    for (const to of tos) {
-      // A link to itself or into its own subtree resolves nowhere (the kernel's ELOOP; cp refuses
-      // to copy a directory into itself): following it would only make ever-longer paths.
-      if (to !== MKNOD && (to === link || to.startsWith(`${link}/`))) continue;
-      if (p === link) out.push(to);
-      else if (to !== MKNOD && p.startsWith(`${link}/`)) out.push(to + p.slice(link.length));
+// Never readlink'd: they name the HOOK's descriptors here, and are judged by spelling.
+const NO_FOLLOW_RE = /^\/(?:dev\/(?:fd|std(?:in|out|err))|proc\/(?:self|thread-self))(?:\/|$)/;
+// A path resolved the way the kernel resolves it, with the links and nodes THIS STRING makes laid
+// over the real filesystem: component by component, a real symlink is followed where it stands
+// (so `..` after it is physical), and a string-made link or copy at that exact path forks the walk
+// to every path it is given — in addition to the real path, never instead. One resolver serves the
+// link names, the link sources, `cd` and every target, so no two of them can disagree (fresh review
+// after round 3: names keyed by spelling missed `lnk/x`, `j/../sda`, `nl/../sda`, `cd dl; ../sda`).
+// `all`: also return the paths reached through real links alone (to key a link at its real place).
+// Returns { paths (absolute, physical), nodes (marks reached as the last component), over }.
+function vresolve(raw, created, all = false) {
+  const paths = [];
+  const nodes = [];
+  const split = (x) => x.split('/').filter((c) => c !== '' && c !== '.');
+  const work = [{ dir: '/', rest: split(raw), via: false, real: 0 }];
+  const seen = new Set();
+  let hops = 0;
+  while (work.length) {
+    const st = work.pop();
+    const key = `${st.dir}\u0000${st.rest.join('/')}\u0000${st.via}`;
+    if (seen.has(key)) continue;   // a cycle of string-made links: nothing new down this branch
+    seen.add(key);
+    if (++hops > ALIAS_HOPS) return { paths, nodes, over: true };
+    let dir = st.dir;
+    let done = true;
+    for (let i = 0; i < st.rest.length; i++) {
+      const c = st.rest[i];
+      if (c === '..') { dir = path.dirname(dir); continue; }
+      const cand = dir === '/' ? `/${c}` : `${dir}/${c}`;
+      const tail = st.rest.slice(i + 1);
+      for (const to of (created && created.get(cand)) || []) {
+        if (isNode(to)) { if (!tail.length) nodes.push(to); continue; }
+        // A link to itself or into its own subtree resolves nowhere (the kernel's ELOOP).
+        if (to === cand || to.startsWith(`${cand}/`)) continue;
+        work.push({ dir: '/', rest: [...split(to), ...tail], via: true, real: st.real });
+      }
+      if (NO_FOLLOW_RE.test(cand)) { dir = [cand, ...tail].join('/'); break; }
+      let target;
+      try { if (fs.lstatSync(cand).isSymbolicLink()) target = fs.readlinkSync(cand); } catch { /* absent or unreadable: as spelled */ }
+      if (target !== undefined) {
+        // Past the kernel's 40 links the open fails ELOOP; the path's own stat reports that.
+        if (st.real < 40) work.push({ dir: target.startsWith('/') ? '/' : dir, rest: [...split(target), ...tail], via: st.via, real: st.real + 1 });
+        done = false;
+        break;
+      }
+      dir = cand;
     }
+    if (done && (st.via || all)) paths.push(dir);
   }
-  return out;
+  return { paths: [...new Set(paths)], nodes: [...new Set(nodes)], over: false };
 }
 
 // Why a dd output target is refused (see header), or null when it may be written. `opts`:
@@ -404,53 +467,59 @@ function ddTargetVerdict(v, unknown, cwd, home, opts = {}) {
   // Empty = a top-level `$( )` the extractor resolved to nothing (a literal `of=` only fails).
   // A brace list (`/dev/{null,sda}`) is several words to bash, and dd writes the LAST `of=`.
   // `{}` is filled in by find -exec / xargs -I / parallel.
-  if (unknown || /[$`]/.test(v) || v === '' || /\{[^}]*,[^}]*\}/.test(v) || v.includes('{}') || /^~[^/]/.test(v)) return 'is known only at runtime';
-  const exp = v === '~' ? home : v.startsWith('~/') ? home + v.slice(1) : v;
+  const RUNTIME = verdict('runtime', 'is known only at runtime');
+  if (unknown || /[$`]/.test(v) || v === '' || /\{[^}]*,[^}]*\}/.test(v) || v.includes('{}')) return RUNTIME;
+  // `~`, `~/x` = HOME; `~+` = the directory; `~-` = OLDPWD (runtime); `~user` = that user's home,
+  // and a user who does not exist leaves the word as it is, a relative name (bash does).
+  let exp = v;
+  const tm = /^~([^/]*)(?=\/|$)/.exec(v);
+  if (tm) {
+    if (tm[1] === '-' || (tm[1] === '+' && cwd === null)) return RUNTIME;
+    const h = tm[1] === '' ? home : tm[1] === '+' ? cwd || process.cwd() : userHome(tm[1]);
+    if (h) exp = h + v.slice(tm[0].length);
+  }
   // `cwd` null = the shell cd'd somewhere known only at runtime.
-  if (cwd === null && !path.isAbsolute(exp)) return 'is relative to a directory known only at runtime';
+  if (cwd === null && !path.isAbsolute(exp)) return verdict('runtime', 'is relative to a directory known only at runtime');
   const raw = path.isAbsolute(exp) ? exp : `${cwd || process.cwd()}/${exp}`;
-  if (throughPerProcess(raw)) return 'runs through a per-process path (/dev/fd, /dev/stdout, /proc/self) the hook cannot see';
-  if (opts.created && opts.created.size) {
-    // An alias only ADDS a refusal: the path itself is still judged below (`cp -at /dev sda`
-    // lands on /dev/sda, whatever it copies there).
-    // Followed to the end of every chain: `seen` stops a cycle, and nothing else stops the walk
-    // (close review round 2: a depth cap of 8 let a nine-link chain to /dev/sda run).
-    // A link into its own subtree (`ln -s /a /a/b`) makes a new path at every step, so a visited set
-    // alone never ends the walk: one budget is shared by the whole walk, and running out REFUSES.
-    const walk = opts.walk || { seen: new Set(), hops: 0 };
-    for (const to of aliasesOf(opts.created, path.resolve(raw))) {
-      if (to === MKNOD) return 'is a device node this command creates first';
-      if (walk.seen.has(to)) continue;
-      walk.seen.add(to);
-      if (++walk.hops > ALIAS_HOPS) return `is reached through more than ${ALIAS_HOPS} links this command makes, more than the hook follows`;
-      const why = ddTargetVerdict(to, false, '/', home, { ...opts, walk });
-      if (why) return `is a link this command makes to \`${clip(to, 30)}\`, which ${why}`;
+  if (throughPerProcess(raw)) return verdict('unchecked', 'runs through a per-process path (/dev/fd, /dev/stdout, /proc/self) the hook cannot see');
+  if (opts.created && opts.created.size && !opts.resolved) {
+    // A path the string links ADDS refusals: the path itself is still judged below (`cp -at /dev
+    // sda` lands on /dev/sda, whatever it copies there).
+    const r = vresolve(raw, opts.created);
+    if (r.over) return verdict('unchecked', `is reached through more than ${ALIAS_HOPS} links this command makes, more than the hook follows`);
+    for (const n of r.nodes) {
+      const why = nodeVerdict(n, opts);
+      if (why) return why;
+    }
+    for (const p of r.paths) {
+      const why = ddTargetVerdict(p, false, '/', home, { ...opts, resolved: true });
+      if (why) return verdict(why.kind, `is a link this command makes, reaching \`${clip(p, 30)}\`, which ${why}`);
     }
   }
   if (opts.foreign) {
     const lex = path.resolve(raw);
     if (DD_SAFE_RE.test(lex) || !/^\/dev\//.test(lex) || (opts.pty && /^\/dev\/pts\/\d+$/.test(lex))) return null;
-    return 'is a device path in another WSL distro, which the hook cannot check';
+    return verdict('device', 'is a device path in another WSL distro, which the hook cannot check');
   }
   let abs = path.resolve(raw);
-  if (DOTDOT_RE.test(exp)) {
+  if (DOTDOT_RE.test(raw)) {   // raw, not exp: a directory kept as spelled can hold `..` too
     // The kernel follows a symlink BEFORE applying the `..` after it; path.resolve does not
     // (`of=jump/../disk`, jump → elsewhere/sub: 2026-10-07 close review, round 4).
     try { abs = physicalPath(raw); } catch (err) {
       if (err.code === 'ENOTDIR') return null;
-      return `cannot be checked (${err.code || err.message})`;
+      return verdict('unchecked', `cannot be checked (${err.code || err.message})`);
     }
   }
   if (DD_SAFE_RE.test(abs)) return null;
-  if (DD_INHERITED_FD_RE.test(abs)) return 'is an inherited file descriptor the hook cannot see';
+  if (DD_INHERITED_FD_RE.test(abs)) return verdict('inherited', 'is an inherited file descriptor the hook cannot see');
   let st;
   try { st = fs.statSync(abs, { throwIfNoEntry: false }); } catch (err) {
     if (err.code === 'ENOTDIR') return null;
-    return `cannot be checked (${err.code || err.message})`;
+    return verdict('unchecked', `cannot be checked (${err.code || err.message})`);
   }
   if (st && st.isCharacterDevice() && opts.pty && isWritableChar(st)) return null;
-  if (st && (st.isBlockDevice() || st.isCharacterDevice())) return `is a ${st.isBlockDevice() ? 'block' : 'character'} device`;
-  if (!st && DD_DISK_NAME_RE.test(abs)) return 'names a disk device';
+  if (st && (st.isBlockDevice() || st.isCharacterDevice())) return verdict('device', `is a ${st.isBlockDevice() ? 'block' : 'character'} device`);
+  if (!st && DD_DISK_NAME_RE.test(abs)) return verdict('device', 'names a disk device');
   return null;
 }
 
@@ -493,7 +562,7 @@ function ddDeviceWrite(c, cwds, home, vo = {}) {
     for (const v of c.out || []) {
       for (const d of cwds) {
         const why = ddTargetVerdict(v, false, d, home, vo);
-        if (why && !/runtime/.test(why)) return { target: `> ${v}`, why };
+        if (why && why.kind !== 'runtime') return { target: `> ${v}`, why };
       }
     }
     return null;
@@ -546,7 +615,7 @@ function ddInheritedWrite(redirects, cwds, home, strict, fns, vo = {}) {
     }
     for (const d of cwds) {
       const why = ddTargetVerdict(r.target, false, d, home, { ...vo, foreign: vo.foreignOf && vo.foreignOf(r.via || []) });
-      if (why && (!/runtime/.test(why) || (strict && onConstruct(r)))) return { target: `> ${r.target || '$(…)'}`, why };
+      if (why && (why.kind !== 'runtime' || (strict && onConstruct(r)))) return { target: `> ${r.target || '$(…)'}`, why };
     }
   }
   return null;
@@ -645,7 +714,11 @@ function writeTargets(words) {
   const h = path.basename(w[0] || '');
   const at = (list) => list.map((o) => ({ v: o.v, i: o.i === undefined ? undefined : o.i + shift, disk: o.disk }));
   const args = w.slice(1);
-  if (isDiskTool(h)) return at(args.flatMap((a, k) => (a.startsWith('-') && !a.includes('=') ? [] : [{ v: a.startsWith('-') ? a.slice(a.indexOf('=') + 1) : a, i: k + 1, disk: true }])));
+  // Every word of a disk tool: a runtime word anywhere (`-L"$N"`, `-$F`) refuses it.
+  if (isDiskTool(h)) {
+    return at(args.flatMap((a, k) => (isRuntime(a) ? [{ v: a, i: k + 1, disk: true }]
+      : a.startsWith('-') && !a.includes('=') ? [] : [{ v: a.startsWith('-') ? a.slice(a.indexOf('=') + 1) : a, i: k + 1, disk: true }])));
+  }
   const g = GRAMMAR[h];
   if (!g || !WRITER_HEADS.has(h)) return [];
   const { ops, opts } = getopt(args, g);
@@ -654,65 +727,76 @@ function writeTargets(words) {
   if (h === 'ddrescue') return at(ops.slice(1));
   // rsync: only --write-devices writes INTO a device (it otherwise replaces the node).
   if (!hasOpt(opts, '--write-devices')) return [];
-  return ops.some((o) => /^[^/]*:/.test(o.v)) ? [] : at(landings(ops, opts, g));
+  // A remote DESTINATION is another host's file; a remote source still writes here.
+  return ops.length && /^[^/]*:/.test(ops[ops.length - 1].v) ? [] : at(landings(ops, opts, g));
 }
 // Links and nodes this string creates before writing through them (`ln -s /dev/sda x; cp img x`,
 // `ln -s /dev d; echo > d/sda`, `mknod x b 8 0`, `cp -a /dev/sda x`, `mv /dev/sda x`): a map from
-// each created path to what it points at (MKNOD for a device node), resolved by the policy in
-// place of the path. A relative symlink source resolves from the link's directory. Order is not
-// modelled — a link made anywhere in the string counts.
+// each created path, keyed where the kernel puts it, to every path it points at (a node mark for
+// a device node). Order is not modelled — a link made anywhere in the string counts.
 function deviceAliases(commands, cwds, home) {
-  const created = new Map();
-  const put = (name, to, ds) => {
-    if (/[$`]/.test(name) || (to !== MKNOD && /[$`]/.test(to))) return;
-    for (const d of ds) {
-      if (d === null) continue;
-      const at = path.resolve(d, name);
-      if (!created.has(at)) created.set(at, new Set());
-      created.get(at).add(to);
-    }
-  };
+  const made = [];   // { full, to }: `to` a path as spelled, a node mark, or { rel } (a relative symlink)
   commands.forEach((c, k) => {
     const { words: w } = appletWords(c.words);
     const h = path.basename(w[0] || '');
-    const ds = cwds[k];
+    const ds = cwds[k].filter((d) => d !== null);
     const g = GRAMMAR[h];
     if (!g || (WRITER_HEADS.has(h) && h !== 'cp' && h !== 'rsync')) return;
     const { ops, opts } = getopt(w.slice(1), g);
+    const names = (v, d) => expandTarget(v, d, home).filter((n) => n !== TOO_MANY && !/[$`]/.test(n))
+      .map((n) => (path.isAbsolute(n) ? n : `${d}/${n}`));
     if (h === 'mknod') {
-      if (ops[1] && /^[bcu]$/.test(ops[1].v)) for (const d of ds) for (const n of expandTarget(ops[0].v, d, home)) put(n, MKNOD, [d]);
+      // b / c / u make a device node (p a FIFO); a runtime type may be any of them.
+      const t = ops[1] ? (isRuntime(ops[1].v) ? '?' : ops[1].v) : undefined;
+      if (!/^[bcu?]$/.test(t || '')) return;
+      const mark = nodeMark(t, devNum(ops[2] && ops[2].v), devNum(ops[3] && ops[3].v));
+      for (const d of ds) for (const full of names(ops[0].v, d)) made.push({ full, to: mark });
       return;
     }
     // cp -l / --link makes a hard link; rsync -a / -D / --devices copies a device node as a node.
     if (h === 'cp' && !hasOpt(opts, '-a', '-R', '-r', '-d', '-P', '-s', '-l', '--archive', '--recursive', '--no-dereference', '--symbolic-link', '--link')) return;
-    if (h === 'rsync' && (!hasOpt(opts, '-a', '-D', '--archive', '--devices') || ops.some((o) => /^[^/]*:/.test(o.v)))) return;
+    if (h === 'rsync' && (!hasOpt(opts, '-a', '-D', '--archive', '--devices') || (ops.length && /^[^/]*:/.test(ops[ops.length - 1].v)))) return;
     const symbolic = (h === 'ln' && hasOpt(opts, '-s', '--symbolic')) || (h === 'cp' && hasOpt(opts, '-s', '--symbolic-link'));
+    // `ln -r` resolves the source from the cwd (and stores it relative); plain -s from the link's dir.
+    const fromLink = symbolic && !(h === 'ln' && hasOpt(opts, '-r', '--relative'));
     const lands = h === 'link' ? (ops.length === 2 ? [{ ...ops[1], src: ops[0].v }] : [])
       : h === 'ln' && ops.length === 1 && optVal(opts, '-t', '--target-directory') === undefined ? [{ v: path.basename(ops[0].v), src: ops[0].v }]
         : landings(ops, opts, g);
-    // Names and sources are expanded exactly as a write target is (`~/x`, `$HOME`, braces, globs),
-    // so the map and the lookup agree (close review round 3: `ln -s /dev/ptmx ~/x; echo > ~/x`).
     for (const l of lands) {
       if (l.src === undefined) continue;
       for (const d of ds) {
-        if (d === null) continue;
-        for (const name of expandTarget(l.v, d, home)) {
-          if (name === TOO_MANY) continue;
-          const at = path.resolve(d, name);
-          for (const src of expandTarget(l.src, d, home)) {
-            const to = src === TOO_MANY ? MKNOD
-              : symbolic && !path.isAbsolute(src) ? path.resolve(path.dirname(at), src) : path.resolve(d, src);
-            put(at, to, [d]);
-          }
-        }
+        const srcs = /^[^/]*:/.test(l.src) && h === 'rsync'
+          // A remote source: its device nodes are copied as nodes, and the hook cannot stat them.
+          ? (/^[^/]*:\/dev\//.test(l.src) ? [UNKNOWN_NODE] : [])
+          : expandTarget(l.src, d, home).filter((x) => !/[$`]/.test(x)).map((x) => (x === TOO_MANY ? UNKNOWN_NODE
+            : path.isAbsolute(x) ? x : fromLink ? { rel: x } : `${d}/${x}`));
+        for (const full of names(l.v, d)) for (const to of srcs) made.push({ full, to });
       }
     }
   });
-  return created;
+  if (!made.length) return new Map();
+  // Keyed at the link's parent as the kernel resolves it — through real links, then through the
+  // string's own links — so a link made under a linked directory is found at its real path.
+  const build = (over) => {
+    const out = new Map();
+    for (const m of made) {
+      const trimmed = m.full.replace(/\/+$/, '');
+      const cut = trimmed.lastIndexOf('/');
+      const base = trimmed.slice(cut + 1);
+      if (!base || base === '.' || base === '..') continue;
+      const parent = trimmed.slice(0, cut) || '/';
+      for (const dir of new Set([path.resolve(parent), ...vresolve(parent, over, true).paths])) {
+        const key = dir === '/' ? `/${base}` : `${dir}/${base}`;
+        const to = typeof m.to === 'object' ? `${dir === '/' ? '' : dir}/${m.to.rel}` : m.to;
+        if (!out.has(key)) out.set(key, new Set());
+        out.get(key).add(to);
+      }
+    }
+    return out;
+  };
+  return build(build(new Map()));
 }
-// The words bash makes of one target before it opens it — a brace list (`/dev/sd{a,b}` is static,
-// not runtime), `~user`, and a pathname glob matched against the filesystem as bash would match it
-// (`/dev/s?a`). The word as written is always kept too: a quoted glob is literal.
+// A user's home directory from /etc/passwd (`~root`), or undefined: bash leaves `~nosuchuser` as is.
 let passwdHomes;
 function userHome(user) {
   if (!passwdHomes) {
@@ -728,34 +812,135 @@ function userHome(user) {
 }
 const EXPAND_LIMIT = 4096;
 const TOO_MANY = '\u0000too-many';   // an expansion past EXPAND_LIMIT: refused, never truncated
-function expandTarget(v, cwd, home) {
-  // $HOME and $PWD are values the hook knows (the environment's, the directory candidate).
-  if (home) v = v.replace(/^(?:\$\{HOME\}|\$HOME|~)(?=\/|$)/, home);
-  if (cwd) v = v.replace(/^\$(?:\{PWD\}|PWD)(?=\/|$)/, cwd);
-  if (/[$`]/.test(v)) return [v];
+// Bash brace expansion of one word: `{a,b}` lists and `{1..3}` / `{a..c}` sequences, nested, never
+// a `${…}` parameter expansion. null past EXPAND_LIMIT.
+const BRACE_LIST_RE = /^(.*?)(?<!\$)\{([^{}]*,[^{}]*)\}(.*)$/s;
+const BRACE_SEQ_RE = /^(.*?)(?<!\$)\{(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?\}(.*)$/s;
+function braceSeq(a, b, step) {
+  const n = Math.abs(Number(step) || 1);
+  const num = /^-?\d+$/.test(a) && /^-?\d+$/.test(b);
+  if (!num && !(/^[A-Za-z]$/.test(a) && /^[A-Za-z]$/.test(b))) return null;
+  const [x, y] = num ? [Number(a), Number(b)] : [a.charCodeAt(0), b.charCodeAt(0)];
+  if (Math.abs(y - x) / n >= EXPAND_LIMIT) return undefined;
+  const width = num && /^-?0\d/.test(a) || /^-?0\d/.test(b) ? Math.max(a.length, b.length) : 0;
+  const out = [];
+  for (let v = x; x <= y ? v <= y : v >= y; v += x <= y ? n : -n) {
+    out.push(num ? (width ? `${v < 0 ? '-' : ''}${String(Math.abs(v)).padStart(width - (v < 0 ? 1 : 0), '0')}` : String(v)) : String.fromCharCode(v));
+  }
+  return out;
+}
+function braceWords(v) {
   let words = [v];
   for (;;) {   // each pass expands one brace group per word, so the word's length bounds the passes
+    let tooMany = false;
     const next = words.flatMap((w) => {
-      const m = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/s.exec(w);
+      const q = BRACE_SEQ_RE.exec(w);
+      if (q) {
+        const seq = braceSeq(q[2], q[3], q[4]);
+        if (seq === undefined) { tooMany = true; return []; }
+        if (seq) return seq.map((x) => q[1] + x + q[5]);
+      }
+      const m = BRACE_LIST_RE.exec(w);
       return m ? m[2].split(',').map((x) => m[1] + x + m[3]) : [w];
     });
-    if (next.length > EXPAND_LIMIT) return [TOO_MANY];
+    if (tooMany || next.length > EXPAND_LIMIT) return null;
     if (next.length === words.length && next.every((w, i) => w === words[i])) break;
     words = next;
   }
-  words = words.map((w) => {
-    const m = /^~([A-Za-z_][\w.-]*)(?=\/|$)/.exec(w);
-    const h = m && userHome(m[1]);
+  return words;
+}
+// A bash pattern as a regex that matches AT LEAST what bash matches: extglob forms always on
+// (`@(…)` `?(…)` `*(…)` `+(…)`; `!(…)` as anything), case folded (nocaseglob may be set),
+// dotfiles included, POSIX classes as any character. Over-matching only adds paths to judge.
+function globRegex(pat) {
+  let i = 0;
+  const esc = (ch) => ch.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  const parse = (stop) => {
+    let out = '';
+    while (i < pat.length) {
+      const ch = pat[i];
+      if (stop.includes(ch)) return out;
+      if (ch === '\\' && i + 1 < pat.length) { out += esc(pat[i + 1]); i += 2; continue; }
+      if ('?*+@!'.includes(ch) && pat[i + 1] === '(') {
+        i += 2;
+        const alts = [];
+        for (;;) {
+          alts.push(parse('|)'));
+          if (pat[i] === '|') { i++; continue; }
+          break;
+        }
+        const closed = pat[i] === ')';
+        i++;
+        const grp = `(?:${alts.join('|')})`;
+        out += !closed || ch === '!' ? '.*' : ch === '?' ? `${grp}?` : ch === '*' ? `${grp}*` : ch === '+' ? `${grp}+` : grp;
+        continue;
+      }
+      if (ch === '*') { out += '.*'; i++; continue; }
+      if (ch === '?') { out += '.'; i++; continue; }
+      if (ch === '[') {
+        let j = i + 1;
+        if (pat[j] === '!' || pat[j] === '^') j++;
+        if (pat[j] === ']') j++;
+        while (j < pat.length && pat[j] !== ']') j++;
+        if (j >= pat.length) { out += '\\['; i++; continue; }
+        const body = pat.slice(i + 1, j);
+        i = j + 1;
+        if (/\[[:=.]/.test(body)) { out += '.'; continue; }
+        const neg = body[0] === '!' || body[0] === '^';
+        out += `[${neg ? '^' : ''}${(neg ? body.slice(1) : body).replace(/[\\\]^[]/g, '\\$&')}]`;
+        continue;
+      }
+      out += esc(ch);
+      i++;
+    }
+    return out;
+  };
+  try { return new RegExp(`^${parse('')}$`, 'is'); } catch { return /^/; }
+}
+const GLOB_RE = /[*?[]|[@+!]\(/;
+// A glob word matched against the filesystem component by component, the parent joined AS
+// SPELLED so the kernel resolves `..` after a link (`j/../s?a`), as bash's own readdir does.
+// null past EXPAND_LIMIT.
+function bashGlob(word, cwd) {
+  const parts = word.split('/');
+  let bases = [word.startsWith('/') ? '' : cwd || process.cwd()];
+  for (let i = word.startsWith('/') ? 1 : 0; i < parts.length; i++) {
+    const c = parts[i];
+    if (c === '') continue;
+    if (!GLOB_RE.test(c)) { bases = bases.map((b) => `${b}/${c}`); continue; }
+    const re = globRegex(c);
+    const next = [];
+    for (const b of bases) {
+      let ents;
+      try { ents = fs.readdirSync(b || '/'); } catch { continue; }   // unreadable: matches nothing, as in bash
+      for (const e of ents) if (re.test(e)) next.push(`${b}/${e}`);
+      if (next.length > EXPAND_LIMIT) return null;
+    }
+    bases = next;
+    if (!bases.length) return [];
+  }
+  return bases.map((b) => b || '/');
+}
+// The words bash makes of one target before it opens it. The word as written is always kept too:
+// a quoted glob or brace is literal, and the extractor does not say which were quoted.
+function expandTarget(v, cwd, home) {
+  // $HOME and $PWD are values the hook knows (the environment's, the directory candidate).
+  if (home) v = v.replace(/^(?:\$\{HOME\}|\$HOME)(?=\/|$)/, home);
+  if (cwd) v = v.replace(/^\$(?:\{PWD\}|PWD)(?=\/|$)/, cwd);
+  const braced = braceWords(v);
+  if (!braced) return [TOO_MANY];
+  const words = braced.map((w) => {
+    const m = /^~([^/]*)(?=\/|$)/.exec(w);
+    if (!m || m[1] === '-') return w;
+    const h = m[1] === '' ? home : m[1] === '+' ? cwd : userHome(m[1]);
     return h ? h + w.slice(m[0].length) : w;
   });
   const out = new Set([v, ...words]);
   for (const w of words) {
-    if (!/[*?[]/.test(w) || typeof fs.globSync !== 'function' || (cwd === null && !path.isAbsolute(w))) continue;
-    try {
-      const hits = fs.globSync(w, cwd ? { cwd } : {});
-      if (hits.length > EXPAND_LIMIT) return [TOO_MANY];
-      for (const g of hits) out.add(path.isAbsolute(g) ? g : path.resolve(cwd, g));
-    } catch { /* an unreadable directory matches nothing, as in bash */ }
+    if (/[$`]/.test(w) || !GLOB_RE.test(w) || (cwd === null && !w.startsWith('/'))) continue;
+    const hits = bashGlob(w, cwd);
+    if (hits === null) return [TOO_MANY];
+    for (const g of hits) out.add(g);
   }
   return [...out];
 }
@@ -763,11 +948,52 @@ function expandTarget(v, cwd, home) {
 // inherited descriptor are allowed (CC spawns the shell with fds 0-2 only; an fd opened in the
 // string is judged where it opens); some character devices are allowed by device number.
 function otherVerdict(v, unknown, cwd, home, vo, disk) {
-  if (v === TOO_MANY) return `expands to more than ${EXPAND_LIMIT} paths, more than the hook checks`;
+  if (v === TOO_MANY) return verdict('unchecked', `expands to more than ${EXPAND_LIMIT} paths, more than the hook checks`);
   const why = ddTargetVerdict(v, disk && unknown, cwd, home, { ...vo, pty: true });
   if (!why) return null;
-  if (disk) return /inherited file descriptor/.test(why) ? null : why;
-  return /runtime|inherited file descriptor/.test(why) ? null : why;
+  if (disk) return why.kind === 'inherited' ? null : why;
+  return why.kind === 'runtime' || why.kind === 'inherited' ? null : why;
+}
+// The shared tokenizer splits an extglob word at its `(` (`/dev/+(sda)` arrives as `/dev/+` and a
+// command `sda`). CC's shell runs with extglob OFF (its snapshot runs `shopt -u extglob`, measured
+// 2026-10-07), so such a word is a syntax error — unless the string turns extglob on: `shopt -s
+// extglob` on an earlier line, `bash -O extglob`, `BASHOPTS=…extglob`. Then the raw string, quoted
+// bodies included, is scanned for extglob words in a write position — after an output redirection,
+// or in a simple command naming a writer, a disk tool or dd — matched by the superset matcher.
+const EXTGLOB_ON_RE = /\bshopt\b[^;&|\n]*\s-[a-z]*s[a-z]*\b[^;&|\n]*\bextglob\b|(?:^|\s)-O\s*extglob\b|\bBASHOPTS=\S*extglob/;
+const EXTGLOB_AT_RE = /[?*+@!]\(/g;
+const WORD_STOP = new Set([' ', '\t', '\n', ';', '&', '|', '<', '>', '"', "'", '`']);
+function extglobWrite(command, cwds, home, vo) {
+  const dirs = [...new Set(cwds.flat())].filter((d) => d !== null);
+  for (const m of command.matchAll(EXTGLOB_AT_RE)) {
+    let a = m.index;
+    while (a > 0 && !WORD_STOP.has(command[a - 1]) && command[a - 1] !== '(') a--;
+    let b = a;
+    for (let depth = 0; b < command.length; b++) {
+      const ch = command[b];
+      if (ch === '(') depth++;
+      else if (ch === ')') { if (depth === 0) break; depth--; }
+      else if (depth === 0 && WORD_STOP.has(ch)) break;
+    }
+    const word = command.slice(a, b).replace(/^\w+=/, '');
+    if (!word) continue;
+    const before = command.slice(0, a).replace(/\s+$/, '');
+    const redirected = /(?:^|[^<>])(?:&>>?|\d*>>?|\d*>\||<>)$/.test(before);
+    const seg = before.slice(Math.max(before.lastIndexOf(';'), before.lastIndexOf('&'), before.lastIndexOf('|'), before.lastIndexOf('\n'), before.lastIndexOf('(')) + 1);
+    const writer = seg.split(/\s+/).some((x) => {
+      const h = path.basename(x.replace(/^['"]+/, ''));
+      return WRITER_HEADS.has(h) || DD_FAMILY.has(h) || isDiskTool(h) || /^of\d?=/.test(x);
+    }) || /^\w+=/.test(command.slice(a, b));
+    if (!redirected && !writer) continue;
+    for (const d of dirs.length ? dirs : [process.cwd()]) {
+      for (const e of expandTarget(word, d, home)) {
+        if (e === word) continue;
+        const why = otherVerdict(e, false, d, home, vo, false);
+        if (why && why.kind !== 'unchecked') return { cmd: { words: [word], via: [] }, target: e, why: `${why} — an extglob pattern the tokenizer splits` };
+      }
+    }
+  }
+  return null;
 }
 // Same-string literal assignments (`T=tee`, `export C="npx -p x tool"`): NAME → its values.
 function literalAssignments(command) {
@@ -828,7 +1054,7 @@ function otherDeviceWrite(ex, cwds, home, vo, cwd) {
         for (const d of cwds[k]) {
           for (const e of expandTarget(v, d, home)) {
             const why = otherVerdict(e, false, d, home, { ...vo, foreign }, false);
-            if (why && /device|alias|node/.test(why)) return { cmd: c, target: e, why: `${why} — an operand of a command whose name is known only at runtime` };
+            if (why && why.kind === 'device') return { cmd: c, target: e, why: `${why} — an operand of a command whose name is known only at runtime` };
           }
         }
       }
@@ -856,11 +1082,34 @@ const expandHome = (t, home) => {
   const u = /^~([A-Za-z_][\w.-]*)(?=\/|$)/.exec(t);
   const uh = u && userHome(u[1]);
   if (uh) return uh + t.slice(u[0].length);
-  t = t.replace(/^\$(?:\{PWD\}|PWD)(?=\/|$)/, '.');   // the directory the cd runs in
+  t = t.replace(/^(?:\$\{PWD\}|\$PWD|~\+)(?=\/|$)/, '.');   // the directory the cd runs in
   return t === '~' ? home : t.startsWith('~/') ? home + t.slice(1)
     : t === '$HOME' || t === '${HOME}' ? home : t.startsWith('$HOME/') ? home + t.slice(5)
       : t.startsWith('${HOME}/') ? home + t.slice(7) : t;
 };
+
+// The device clauses also see each command as bash's brace expansion makes it (`cp {img,/dev/sda}`,
+// `{tee,/dev/sda}`, `dd if=x {of=/dev/sda,}`): a word's role is decided after expansion. The variant
+// is an alternative form (`alt`): it is added beside the command as written, never in its place,
+// since the extractor does not say which braces were quoted. A word holding whitespace WAS quoted
+// (unquoted whitespace splits words), so bash never expands its braces: it is kept whole (corpus:
+// `node -e '{…}'` bodies). A word past EXPAND_LIMIT builds no variant; as a target it is still
+// judged, and refused, by expandTarget.
+const braceable = (w) => !/\s/.test(w) && (BRACE_LIST_RE.test(w) || BRACE_SEQ_RE.test(w));
+function braceVariants(commands) {
+  return commands.flatMap((c) => {
+    if (!c.words.some(braceable)) return [c];
+    const lists = c.words.map((w) => (braceable(w) ? braceWords(w) : [w]));
+    if (lists.some((l) => l === null)) return [c];
+    const words = [];
+    let unresolvedAt;
+    lists.forEach((l, k) => {
+      if (k === c.unresolvedAt) unresolvedAt = words.length;
+      words.push(...l.filter((x) => x !== ''));
+    });
+    return [c, { ...c, words, alt: true, unresolvedAt }];
+  });
+}
 
 // The directories each extracted command may run in, in order (null = known only at runtime).
 // A `cd` / `pushd` / `popd` moves its own shell scope and the scopes inside it, never the enclosing
@@ -899,7 +1148,7 @@ function commandCwds(commands, cwd, home, physicalHint = false, cdpath = []) {
       return lookup(sc);
     }
     const exp = expandHome(t, home);
-    const unknown = /[$`]/.test(exp) || exp === '' || /^~/.test(exp) || (c.unresolvedAt !== undefined && i >= c.unresolvedAt);
+    const unknown = /[$`]/.test(exp) || exp === '' || /^~-(?:\/|$)/.test(exp) || (c.unresolvedAt !== undefined && i >= c.unresolvedAt);
     if (!c.alt) { base.set(sc, lookup(sc)); prev.set(sc, base.get(sc)); at.set(sc, [...base.get(sc)]); }
     const viaCdpath = cdpath.length && !unknown && !path.isAbsolute(exp) && !/^\.\.?(?:\/|$)/.test(exp);
     const next = (base.get(sc) || lookup(sc)).flatMap((d) => (unknown || (d === null && !path.isAbsolute(exp)) ? [null]
@@ -995,27 +1244,29 @@ function evaluate(command, env = process.env, cwd = undefined) {
       for (const e of val.split(':')) cdpath.push(/[$`]/.test(e) ? null : expandHome(e, home));
     }
     if (env.CDPATH) for (const e of String(env.CDPATH).split(':')) cdpath.push(expandHome(e, home));
-    const cwds = commandCwds(ex.commands, cwd || process.cwd(), home, PHYSICAL_HINT_RE.test(command), cdpath);
+    const dex = { ...ex, commands: braceVariants(ex.commands) };
+    const cwds = commandCwds(dex.commands, cwd || process.cwd(), home, PHYSICAL_HINT_RE.test(command), cdpath);
     const here = String(env.WSL_DISTRO_NAME || '').toLowerCase();
     const foreignOf = (via) => via.some((v) => {
       const m = /^wsl -d (.*?)(?: \(stdin shell\))?$/.exec(v);
       return Boolean(m) && (m[1] === '' || m[1] === '(system)' || /[$`]/.test(m[1]) || m[1].toLowerCase() !== here);
     });
-    const vo = { created: deviceAliases(ex.commands, cwds, home), foreignOf, assigned: literalAssignments(command) };
-    for (let k = 0; k < ex.commands.length; k++) {
-      const hit = ddDeviceWrite(ex.commands[k], cwds[k], home, { created: vo.created, foreign: foreignOf(ex.commands[k].via) });
-      if (hit) return { code: 'dd-device', reason: ddReason(ex.commands[k], hit) };
+    const vo = { created: deviceAliases(dex.commands, cwds, home), foreignOf, assigned: literalAssignments(command) };
+    for (let k = 0; k < dex.commands.length; k++) {
+      const hit = ddDeviceWrite(dex.commands[k], cwds[k], home, { created: vo.created, foreign: foreignOf(dex.commands[k].via) });
+      if (hit) return { code: 'dd-device', reason: ddReason(dex.commands[k], hit) };
     }
     if (/\bdd\b/.test(command) && RUNTIME_CODE_RE.test(command)) {
       return { code: 'dd-device', reason: ddReason({ words: ['dd'], via: [] }, { target: '(generated code)', why: 'is in shell code read from a process substitution or here-string, which the hook cannot resolve' }) };
     }
-    const ddK = ex.commands.findIndex((c) => ddStart(c.words) > 0);
-    const maybeK = ddK >= 0 ? ddK : ex.commands.findIndex((c) => ddStart(c.words) === 0);
+    const ddK = dex.commands.findIndex((c) => ddStart(c.words) > 0);
+    const maybeK = ddK >= 0 ? ddK : dex.commands.findIndex((c) => ddStart(c.words) === 0);
     if (maybeK >= 0) {
       const hit = ddInheritedWrite(ex.redirects || [], [...new Set(cwds.flat())], home, ddK >= 0, definedFunctions(command), vo);
-      if (hit) return { code: 'dd-device', reason: ddReason(ex.commands[maybeK], hit) };
+      if (hit) return { code: 'dd-device', reason: ddReason(dex.commands[maybeK], hit) };
     }
-    const dev = otherDeviceWrite(ex, cwds, home, vo, cwd || process.cwd());
+    const dev = otherDeviceWrite(dex, cwds, home, vo, cwd || process.cwd())
+      || (EXTGLOB_ON_RE.test(command) ? extglobWrite(command, cwds, home, vo) : null);
     if (dev) return { code: 'device-write', reason: deviceReason(dev) };
     const rules = [];
     for (const src of resolveSettingsSources(env, cwd)) {

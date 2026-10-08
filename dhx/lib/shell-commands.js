@@ -212,6 +212,8 @@ function wslCommand(w, t, pathAssign) {
       continue;
     }
     if (x === '--system') { distro = '(system)'; n++; continue; }
+    // `wsl ~` (first argument only) starts in the user's home, as `--cd ~` does; options follow.
+    if (x === '~' && n === 1) { cd = '~'; n++; continue; }
     if (x.startsWith('-')) return { words: w, pathAssign };
     break;
   }
@@ -221,7 +223,7 @@ function wslCommand(w, t, pathAssign) {
   const sq = (x) => `'${x.replace(/'/g, "'\\''")}'`;
   const line = exec ? rest.map((x) => sq(x.text)).join(' ')
     : rest.map((x) => (/[\s"]/.test(x.text) ? `"${x.text.replace(/(["\\])/g, '\\$1')}"` : x.text)).join(' ');
-  const body = (cd !== undefined ? `cd ${sq(cd)} && ` : '') + line;
+  const body = (cd !== undefined ? `cd ${cdWord(cd)} && ` : '') + line;
   // A shell run with no -c reads the OUTER segment's stdin (`wsl -e sh -s <<EOF`): the heredoc
   // belongs to the wsl segment, so the body walk alone would never see it.
   const inner = stripPrefixes(rest);
@@ -257,6 +259,9 @@ const WRAP_CAPTURE = {
   env: { '-C': 'chdir', '--chdir': 'chdir' },
 };
 const shq = (x) => `'${x.replace(/'/g, "'\\''")}'`;
+// A directory for a `cd` the extractor writes: quoted, except a leading `~` / `~/`, which the
+// outer shell (sudo -D ~) or wsl itself (wsl ~, wsl --cd ~) resolves to a home directory.
+const cdWord = (x) => (/^~(?:\/|$)/.test(x) ? `~${x.length > 1 ? `/${shq(x.slice(2))}` : ''}` : shq(x));
 
 // Strip leading assignments and wrappers. Returns { words, body, bodyWord, bodyVia, lookup,
 // pathAssign }: `body` set when a wrapper's flag value (env -S, flock -c, script -c) or watch's
@@ -377,7 +382,7 @@ function stripPrefixes(words, acc = {}) {
     // A wrapper that runs its command in another directory: the command is a body behind a `cd`.
     if (chdir !== undefined && n < t.length) {
       const rest = w.slice(n);
-      const body = `cd ${shq(chdir)} && ${rest.map((x) => shq(x.text)).join(' ')}`;
+      const body = `cd ${cdWord(chdir)} && ${rest.map((x) => shq(x.text)).join(' ')}`;
       return { words: [], body, bodyWord: { text: body, subs: rest.flatMap((x) => x.subs || []) }, bodyVia: `${head} --chdir`, pathAssign };
     }
     if (head === 'watch') {
@@ -883,7 +888,7 @@ class Extractor {
 
   // `chdir`: the shell starts in that directory (sudo -D, wsl --cd): its stdin script runs behind a cd.
   shell(head, ops, ctx, via, depth, chdir) {
-    const pre = chdir === undefined ? '' : `cd ${shq(chdir)}\n`;
+    const pre = chdir === undefined ? '' : `cd ${cdWord(chdir)}\n`;
     const cIdx = ops.findIndex((x) => DASH_C_RE.test(x.text));
     if (cIdx !== -1) {
       let m = cIdx + 1;

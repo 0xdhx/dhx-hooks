@@ -491,6 +491,9 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   fs.symlinkSync('/dev/ptmx', path.join(fx, 'chardev'));
   fs.symlinkSync('/dev/ptmx', path.join(fx, 'ttyUSB999'));   // a terminal NAME is no exemption
   fs.symlinkSync('/dev/null', path.join(fx, 'nulllink'));
+  fs.mkdirSync(path.join(fx, 'rv-real'));
+  fs.symlinkSync('rv-real', path.join(fx, 'rv-lnk'));   // a real link to a real directory
+  fs.symlinkSync('/dev/shm', path.join(fx, 'rv-j'));     // so rv-j/.. is /dev, physically
   const pty = fs.readdirSync('/dev/pts').find((n) => /^\d+$/.test(n));
   // The brief's five shapes, plain and inside bash -c.
   dev('echo > disk', 'echo x > /dev/sdd', 'block');
@@ -703,6 +706,46 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   dev('cd ~user resolves through /etc/passwd', 'cd ~root/../dev; tee sda', 'block');
   dev('cd $PWD/.. is relative to the cd', 'cd /tmp && cd $PWD/../dev && tee sda', 'block');
   dev('a link under ~ to a regular file', 'ln -s /tmp/a ~/dhx-probe-ok; echo x > ~/dhx-probe-ok', 'allow', { env: { HOME: fx } });
+  // Fresh review before round 4 (2026-10-07): ONE resolver for link names, sources, cd and
+  // targets — the kernel's walk with the string's own links laid over it.
+  const at = { cwd: fx };
+  dev('a link made under a real dir, written through a real link to it', 'ln -s /dev/sda rv-real/x; echo hi > rv-lnk/x', 'block', at);
+  dev('a link source with .. after a real link', `ln -s ${fx}/rv-j/../sda x; echo hi > x`, 'block', at);
+  dev('a copy source with .. after a real link', `cp -a ${fx}/rv-j/../sda x; echo hi > x`, 'block', at);
+  dev('.. after a link the string makes', 'ln -s /dev/shm nl; echo hi > nl/../sda', 'block', at);
+  dev('cd into a link the string makes, then ..', 'ln -s /dev/shm dl; cd dl; tee ../sda', 'block', at);
+  dev('cd -P through a link the string makes', 'ln -s /dev/shm dl; cd -P dl/..; tee sda', 'block', at);
+  dev('ln -r resolves its source from the cwd', 'cd /dev/shm && ln -sr ../sda sub/x; echo hi > sub/x', 'block');
+  dev('a link target NAMED runtime is not a runtime verdict', 'ln -s /dev/sda /tmp/runtime; ln -s /tmp/runtime x; echo hi > x', 'block', at);
+  dev('~user with no such user is a literal name', "ln -s /dev/sda '~zz'; echo hi > ~zz", 'block', at);
+  dev('roles after brace expansion: a cp operand', 'cp {img,/dev/sda}', 'block');
+  dev('roles after brace expansion: the command name', '{tee,/dev/sda}', 'block');
+  ddb('roles after brace expansion: dd itself', '{dd,of=/dev/sda}');
+  ddb('roles after brace expansion: an of= with an empty alternative', 'dd if=/x {of=/dev/sda,}');
+  dev('roles after brace expansion: a mv source', 'mv {/dev/sda,/tmp/dhx-probe-q}; tee /tmp/dhx-probe-q', 'block');
+  dev('roles after brace expansion: an ln source', 'ln -s {/dev/sda,x}; echo hi > x', 'block', at);
+  dev('a brace sequence', 'tee /dev/sd{a..b}', 'block');
+  dev('an extglob the tokenizer splits', 'shopt -s extglob\ntee /dev/+(sda)', 'block');
+  dev('an extglob in a redirect', 'shopt -s extglob\necho x > /dev/@(sda)', 'block');
+  dev('an extglob inside bash -O extglob -c', "bash -O extglob -c 'tee /dev/+(sda)'", 'block');
+  dev('an extglob word with extglob off is a syntax error in CC\'s shell', 'echo x > /dev/@(sda)', 'allow');
+  dev('a glob matched case-folded (nocaseglob)', 'tee /dev/SD[A]', 'block');
+  dev('a glob after .. through a real link', 'tee rv-j/../s?a', 'block', at);
+  dev('a glob after .. in a redirect', 'echo hi > rv-j/../s?a', 'block', at);
+  dev('wsl ~ is a cd, not a command', "wsl '~' -e tee /dev/sda", 'block');
+  dev('wsl ~ with a stdin root shell', "wsl.exe '~' -u root <<< 'tee /dev/sda'", 'block');
+  dev('a disk tool runtime word inside an option', 'mkfs.ext4 -L"$N" /tmp/img', 'block');
+  dev('a disk tool runtime option', 'wipefs -$F /tmp/img', 'block');
+  dev('rsync --write-devices from a remote source', 'rsync --write-devices host:img /dev/sda', 'block');
+  dev('another process\'s descriptor is a per-process path', 'echo x > /proc/1/fd/5', 'block');
+  dev('mknod c 1 3 is /dev/null by number', 'mknod x c 1 3; echo > x', 'allow', at);
+  dev('a link to a file named rt', 'ln -s /tmp/rt x; echo hi > x', 'allow', at);
+  dev('an extglob that only lists', 'shopt -s extglob\nls -l /dev/@(sd|nvme)*', 'allow');
+  dev('an extglob matching no device', 'shopt -s extglob\ntee /tmp/@(dhx-probe-out).txt', 'allow');
+  dev('a brace list of files', 'cp {a,b}.txt /tmp', 'allow');
+  dev('wsl ~ running a reader', 'wsl ~ -e echo hi', 'allow');
+  dev('this process\'s inherited descriptor', 'echo x > /proc/self/fd/5', 'allow');
+  dev('a disk tool with a literal label', 'mkfs.ext4 -L label /tmp/img', 'allow');
   dev('an operand too long to be a path', `$UNKNOWN query '${'long decision text '.repeat(20)}'`, 'allow');
 }
 
