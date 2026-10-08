@@ -8,8 +8,9 @@
 // `out`: the targets of the command's output redirections (`>`, `>>`, `>|`, `&>`, `2>`, read-write
 // `<>`), dequoted, in order; absent when there are none. `>&N`
 // duplications are not targets; they are listed, as written (`>&3`, `2>&1`), in `dups`.
-// `redirects`: EVERY output redirection in the string, at any depth, as `{ target, head }` or
-// `{ dup, head }` (`head` = the first word of the segment carrying it, '' for none) —
+// `redirects`: EVERY output redirection in the string, at any depth, as `{ target, head, via }` or
+// `{ dup, head, via }` (`head` = the first word of the segment carrying it, '' for none; `via` =
+// the unwrap chain of that segment) —
 // including those no extracted command carries: on a group or subshell (`{ …; } > f`, `( … ) > f`),
 // a loop / `if` / `case` close, a function call, or a bare `exec > f`.
 //   words   the command's words, dequoted, after leading `NAME=` assignments (PATH= included)
@@ -28,7 +29,9 @@
 //
 // Unwrapped: eval operands; bash/sh/zsh/dash/ksh/su `-c` scripts; env -S, flock -c, script -c
 // values; watch's command; a shell's stdin script (heredoc, here-string, piped echo/printf, a
-// `<(echo …)` file); xargs's sub-command; find -exec/-execdir/-ok/-okdir; every `$( )`,
+// `<(echo …)` file); wsl / wsl.exe (`-e` words, else a shell body; via `wsl` or `wsl -d NAME`)
+// and a root shell with no command, which reads that stdin script (sudo -i / -s, doas -s, bare
+// pkexec, bare wsl; via `<head> (stdin shell)`); xargs's sub-command; find -exec/-execdir/-ok/-okdir; every `$( )`,
 // backtick and `<( )` substitution, including those in redirect targets and unquoted heredocs.
 // Data stays data: quoted words, grep patterns, commit messages, non-shell heredoc bodies,
 // comments. RESIDUAL (stated): a script from a FILE (`bash x.sh`, `cat x | bash`, `source x`)
@@ -78,7 +81,7 @@ const { tokenize, collectSubstitutions } = require('./shell-tokenize.js');
 const MAX_DEPTH = 8;
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 const PATH_ASSIGNMENT_RE = /^PATH\+?=/;
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'su']);
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'su', 'ash', 'mksh', 'hush']);
 // `-c`, or a short-flag cluster holding c (`-lc`, `-ec`, `-ce`, `-euc`).
 const DASH_C_RE = /^-[A-Za-z]*c[A-Za-z]*$/;
 const SHELL_VALUE_FLAGS = new Set(['-o', '-O', '+o', '+O', '--rcfile', '--init-file']);
@@ -158,6 +161,12 @@ const WRAPPERS = {
   noglob: new Set([]),
   nocorrect: new Set([]),
   stdbuf: new Set(['-i', '-o', '-e', '--input', '--output', '--error']),
+  // Not in CC's table (2026-10-07 device-write ruling): a multi-call binary runs its first word;
+  // run0 is systemd's sudo (with no command it is a root shell reading stdin).
+  busybox: new Set([]),
+  toybox: new Set([]),
+  run0: new Set(['-u', '--user', '-g', '--group', '-D', '--chdir', '--setenv', '--unit', '-p', '--property',
+    '--description', '--slice', '--nice', '--machine']),
 };
 // Flags whose value is itself a command line (CC `nkr`).
 const BODY_FLAGS = {
@@ -179,6 +188,50 @@ function baseName(text) {
   return i === -1 ? s : s.slice(i + 1);
 }
 
+// wsl / wsl.exe (2026-10-07 device-write ruling): `-u root` is a root shell with no password.
+// `-e` / `--exec` runs the next words as they are; otherwise (and after `--`) wsl hands the rest to
+// the distro's shell as one line — a word holding whitespace stays one double-quoted word — so it
+// is a body like `bash -c`, in its own shell scope. `--cd DIR` starts it in DIR. With no command,
+// the shell reads its script from stdin (a heredoc, a here-string, a pipe). A management flag
+// (`--list`, `--shutdown`, …) is no command. `-d` / `--distribution` / `--system` name the distro,
+// carried in the via tag (`wsl -d NAME`): another distro's files are not this host's.
+const WSL_VALUE_FLAGS = new Set(['-d', '--distribution', '--distribution-id', '-u', '--user', '--cd', '--shell-type']);
+function wslCommand(w, t, pathAssign) {
+  let n = 1;
+  let exec = false;
+  let cd;
+  let distro;
+  while (n < t.length) {
+    const x = t[n];
+    if (x === '-e' || x === '--exec') { exec = true; n++; break; }
+    if (x === '--') { n++; break; }
+    if (WSL_VALUE_FLAGS.has(x)) {
+      if (x === '-d' || x === '--distribution' || x === '--distribution-id') distro = t[n + 1] === undefined ? '' : t[n + 1];
+      if (x === '--cd') cd = t[n + 1];
+      n += 2;
+      continue;
+    }
+    if (x === '--system') { distro = '(system)'; n++; continue; }
+    if (x.startsWith('-')) return { words: w, pathAssign };
+    break;
+  }
+  const tag = distro === undefined ? 'wsl' : `wsl -d ${distro}`;
+  const rest = w.slice(n);
+  if (!rest.length) return { words: [{ text: 'sh', subs: [] }], viaTag: `${tag} (stdin shell)`, outer: w, chdir: cd, pathAssign };
+  const sq = (x) => `'${x.replace(/'/g, "'\\''")}'`;
+  const line = exec ? rest.map((x) => sq(x.text)).join(' ')
+    : rest.map((x) => (/[\s"]/.test(x.text) ? `"${x.text.replace(/(["\\])/g, '\\$1')}"` : x.text)).join(' ');
+  const body = (cd !== undefined ? `cd ${sq(cd)} && ` : '') + line;
+  // A shell run with no -c reads the OUTER segment's stdin (`wsl -e sh -s <<EOF`): the heredoc
+  // belongs to the wsl segment, so the body walk alone would never see it.
+  const inner = stripPrefixes(rest);
+  const iw = inner.body === undefined ? inner.words || [] : [];
+  const sh = iw.length ? baseName(iw[0].text).toLowerCase() : '';
+  const stdinShell = SHELLS.has(sh) && !iw.slice(1).some((x) => DASH_C_RE.test(x.text)) ? { head: sh, ops: iw.slice(1), chdir: cd } : undefined;
+  // `outer`: the wsl command itself is still a command (a deny rule may name it).
+  return { words: [], body, bodyWord: { text: body, subs: rest.flatMap((x) => x.subs || []) }, bodyVia: tag, stdinShell, outer: w, pathAssign };
+}
+
 // Index past `timeout`'s own flags and DURATION, or -1 when the shape is not recognised.
 function timeoutCommandIndex(t) {
   let n = 1;
@@ -195,10 +248,22 @@ function timeoutCommandIndex(t) {
   return n + 1;
 }
 
+const WRAP_CAPTURE = {
+  strace: { '-o': 'out', '--output': 'out' },
+  ltrace: { '-o': 'out', '--output': 'out' },
+  script: { '-O': 'out', '--log-out': 'out', '-I': 'out', '--log-in': 'out', '-B': 'out', '--log-io': 'out', '-T': 'out', '--log-timing': 'out' },
+  sudo: { '-D': 'chdir', '--chdir': 'chdir' },
+  run0: { '-D': 'chdir', '--chdir': 'chdir' },
+  env: { '-C': 'chdir', '--chdir': 'chdir' },
+};
+const shq = (x) => `'${x.replace(/'/g, "'\\''")}'`;
+
 // Strip leading assignments and wrappers. Returns { words, body, bodyWord, bodyVia, lookup,
 // pathAssign }: `body` set when a wrapper's flag value (env -S, flock -c, script -c) or watch's
 // command is the real command line.
-function stripPrefixes(words) {
+// `acc.outs` collects files a wrapper itself writes (`strace -o F`, `script F`): the caller records
+// them as output redirections.
+function stripPrefixes(words, acc = {}) {
   let w = words.slice();
   let pathAssign = false;
   for (;;) {
@@ -231,12 +296,29 @@ function stripPrefixes(words) {
       w = w.slice(n);
       continue;
     }
+    if (head.toLowerCase() === 'wsl' || head.toLowerCase() === 'wsl.exe') return wslCommand(w, t, pathAssign);
     const valueFlags = WRAPPERS[head];
     if (!valueFlags) return { words: w, pathAssign };
     const bodyFlags = BODY_FLAGS[head];
     const positional = POSITIONAL[head];
     let n = 1;
     let tookPositional = false;
+    let shellOpt = false;   // sudo -i / -s / --login / --shell, doas -s: a root shell reading stdin
+    const shellLetters = head === 'sudo' ? 'is' : head === 'doas' ? 's' : '';
+    const capture = WRAP_CAPTURE[head] || {};
+    if (head === 'script') {
+      // script [options] [file]: its one positional is the typescript it writes, wherever -c sits.
+      for (let i = 1; i < t.length; i++) {
+        if (t[i] === '-c' || t[i] === '--command' || valueFlags.has(t[i])) { i++; continue; }
+        if (!t[i].startsWith('-')) { (acc.outs ||= []).push(t[i]); break; }
+      }
+    }
+    let chdir;
+    const take = (flag, v) => {
+      if (v === undefined) return;
+      if (capture[flag] === 'out') (acc.outs ||= []).push(v);
+      if (capture[flag] === 'chdir') chdir = v;
+    };
     while (n < t.length) {
       const x = t[n];
       if (x === '--') {
@@ -262,6 +344,22 @@ function stripPrefixes(words) {
       }
       if (x.startsWith('-') && x !== '-') {
         if (head === 'command' && /^-[pvV]+$/.test(x) && /[vV]/.test(x)) return { words: [], lookup: true, pathAssign };
+        if (!x.startsWith('--') && x.length > 2) {
+          // A short-option cluster, getopt-style: a value letter takes the rest of the word, or the
+          // next word when it ends the cluster (`sudo -iu root`, `env -iu VAR cmd`).
+          let k = 1;
+          for (; k < x.length; k++) {
+            if (shellLetters.includes(x[k])) shellOpt = true;
+            if (valueFlags.has(`-${x[k]}`)) break;
+          }
+          if (k < x.length) take(`-${x[k]}`, k < x.length - 1 ? x.slice(k + 1) : t[n + 1]);
+          n += k === x.length - 1 && n + 1 < t.length ? 2 : 1;
+          continue;
+        }
+        if ((x.length === 2 && shellLetters.includes(x[1])) || (head === 'sudo' && (x === '--login' || x === '--shell'))) shellOpt = true;
+        const eqAt = x.indexOf('=');
+        if (eqAt > 0) take(x.slice(0, eqAt), x.slice(eqAt + 1));
+        else if (valueFlags.has(x)) take(x, t[n + 1]);
         n += valueFlags.has(x) && n + 1 < t.length ? 2 : 1;
         continue;
       }
@@ -272,6 +370,15 @@ function stripPrefixes(words) {
       }
       if (positional && !tookPositional && n + 1 < t.length && positional(x)) { tookPositional = true; n++; continue; }
       break;
+    }
+    if (n >= t.length && (shellOpt || head === 'pkexec' || head === 'run0')) {
+      return { words: [{ text: 'sh', subs: [] }], viaTag: `${head} (stdin shell)`, chdir, pathAssign };
+    }
+    // A wrapper that runs its command in another directory: the command is a body behind a `cd`.
+    if (chdir !== undefined && n < t.length) {
+      const rest = w.slice(n);
+      const body = `cd ${shq(chdir)} && ${rest.map((x) => shq(x.text)).join(' ')}`;
+      return { words: [], body, bodyWord: { text: body, subs: rest.flatMap((x) => x.subs || []) }, bodyVia: `${head} --chdir`, pathAssign };
     }
     if (head === 'watch') {
       const rest = w.slice(n);
@@ -643,6 +750,7 @@ class Extractor {
     const hereStrings = [];
     const outs = [];
     const dups = [];
+    let stdinProc;   // `< <(…)`: the segment's stdin is a process substitution
     const firstRedirect = this.redirects.length;
     for (let k = 0; k < segTokens.length; k++) {
       const t = segTokens[k];
@@ -660,13 +768,17 @@ class Extractor {
           this.subs(target, via, depth);
           if (t.text.endsWith('<<<')) hereStrings.push(target);
           else if (!t.read || t.text.endsWith('<>')) { outs.push(target.text); this.redirects.push({ target: target.text }); }
+          else if (/^0?<$/.test(t.text) && target.procsub !== undefined) stdinProc = target.procsub;
         }
         continue;
       }
       this.subs(t, via, depth);
       words.push(t);
     }
-    for (let k = firstRedirect; k < this.redirects.length; k++) this.redirects[k].head = words.length ? words[0].text : '';
+    for (let k = firstRedirect; k < this.redirects.length; k++) {
+      this.redirects[k].head = words.length ? words[0].text : '';
+      this.redirects[k].via = via;
+    }
     for (const h of heredocs) {
       if (h.quoted) continue;
       const found = [];
@@ -702,7 +814,7 @@ class Extractor {
     if (words.length && ARRAY_OPEN_RE.test(words[words.length - 1].text) && sepHere === '(') state.inArray = true;
     if (leadText === '[[' && !words.some((x) => x.text === ']]')) state.inTest = true;
     if (!words.length) return false;
-    const ctx = { heredocs, hereStrings, outs, dups, s, bySeg, sepAfter, segWords };
+    const ctx = { heredocs, hereStrings, outs, dups, s, bySeg, sepAfter, segWords, stdinProc, heredocsOf: (q) => heredocsBySeg.get(q) || [] };
     this.command(words, ctx, via, depth, inBody);
     return false;
   }
@@ -714,10 +826,15 @@ class Extractor {
 
   command(words, ctx, via, depth, inBody) {
     this.recordAssignments(words);
-    const st = stripPrefixes(words);
+    const acc = {};
+    const st = stripPrefixes(words, acc);
+    for (const v of acc.outs || []) this.redirects.push({ target: v, head: words.length ? words[0].text : '', via });
+    if (st.outer) this.commands.push({ words: st.outer.map((x) => x.text), via, scope: this.scope });
+    if (st.viaTag) via = via.concat(st.viaTag);
     if (st.pathAssign) this.markers.add('path-assign');
     if (st.body !== undefined) {
       this.body(st.body, st.bodyWord && st.bodyWord.subs, via.concat(st.bodyVia), depth, true);
+      if (st.stdinShell) this.shell(st.stdinShell.head, st.stdinShell.ops, ctx, via.concat(st.bodyVia), depth, st.stdinShell.chdir);
       return;
     }
     if (st.lookup || !st.words.length) return;
@@ -754,7 +871,7 @@ class Extractor {
       if (ops.length) this.body(ops.map((x) => x.text).join(' '), ops.flatMap((x) => x.subs || []), via.concat('eval'), depth, false);
       return;
     }
-    if (SHELLS.has(head)) { this.shell(head, ops, ctx, via, depth); return; }
+    if (SHELLS.has(head)) { this.shell(head, ops, ctx, via, depth, st.chdir); return; }
     // `trap '<command>' SIG…` runs its first operand as a command string later.
     if (head === 'trap') {
       if (ops.length >= 2 && !ops[0].text.startsWith('-')) this.body(ops[0].text, ops[0].subs, via.concat('trap'), depth, false);
@@ -764,7 +881,9 @@ class Extractor {
     if (head === 'find') this.findExec(ops, via, depth);
   }
 
-  shell(head, ops, ctx, via, depth) {
+  // `chdir`: the shell starts in that directory (sudo -D, wsl --cd): its stdin script runs behind a cd.
+  shell(head, ops, ctx, via, depth, chdir) {
+    const pre = chdir === undefined ? '' : `cd ${shq(chdir)}\n`;
     const cIdx = ops.findIndex((x) => DASH_C_RE.test(x.text));
     if (cIdx !== -1) {
       let m = cIdx + 1;
@@ -799,8 +918,12 @@ class Extractor {
       }
       return; // script from a file: stated residual
     }
-    for (const h of ctx.heredocs) this.body(h.text, [], via.concat(`${head} <<`), depth, true);
-    for (const hs of ctx.hereStrings) this.body(hs.text, hs.subs, via.concat(`${head} <<<`), depth, true);
+    if (ctx.stdinProc !== undefined) {
+      const src = reconstructedScript(firstSegmentWords(ctx.stdinProc));
+      if (src) this.body(pre + src.text, src.subs, via.concat(`${head} < <()`), depth, true);
+    }
+    for (const h of ctx.heredocs) this.body(pre + h.text, [], via.concat(`${head} <<`), depth, true);
+    for (const hs of ctx.hereStrings) this.body(pre + hs.text, hs.subs, via.concat(`${head} <<<`), depth, true);
     // stdin piped from the preceding segment, when that segment is an echo / printf.
     let p = ctx.s - 1;
     while (p >= 0 && !ctx.segWords(p).length) p--;
@@ -812,7 +935,12 @@ class Extractor {
     }
     if (op !== '|' && op !== '|&') return;
     const src = reconstructedScript(ctx.segWords(p));
-    if (src) this.body(src.text, src.subs, via.concat(`| ${head}`), depth, true);
+    if (src) this.body(pre + src.text, src.subs, via.concat(`| ${head}`), depth, true);
+    // `cat <<EOF | sh`: a cat with no file operand passes its heredoc on.
+    const pw = ctx.segWords(p).map((x) => x.text);
+    if (!src && pw.length && baseName(pw[0]) === 'cat' && pw.slice(1).every((x) => x === '-' || x.startsWith('-')) && ctx.heredocsOf) {
+      for (const h of ctx.heredocsOf(p)) this.body(pre + h.text, [], via.concat(`cat << | ${head}`), depth, true);
+    }
   }
 
   xargs(ops, via, depth) {

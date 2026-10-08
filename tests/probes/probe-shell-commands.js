@@ -9,7 +9,9 @@
 //
 // 1. Invariant: the shared extractor (dhx/lib/shell-commands.js) returns the simple commands
 //    that will EXECUTE — wrappers / assignments (PATH= included) stripped; bash -c / sh -c /
-//    eval / env -S / xargs / find -exec / shell-stdin bodies unwrapped; $( ) recursed — while
+//    eval / env -S / xargs / find -exec / shell-stdin bodies unwrapped, and wsl.exe / stdin-fed
+//    root shells (sudo -i / -s, doas -s, pkexec, run0) with the files wrappers write and the
+//    directory they run in (2026-10-07); $( ) recursed — while
 //    quoted text, grep patterns, commit messages and non-shell heredoc bodies stay data; and a
 //    body whose command head is built at runtime is reported OPAQUE. The matcher
 //    (dhx/lib/deny-rules.js) reproduces Claude Code's Bash rule shapes (legacy `X:*` prefix,
@@ -162,7 +164,42 @@ if (dr) {
     ok('>&3 recorded in dups', same(dupsOf('dd if=x >&3', 'dd'), ['>&3']));
     ok('2>&1 recorded in dups, not out', same(dupsOf('dd if=x 2>&1', 'dd'), ['2>&1']) && outOf('dd if=x 2>&1', 'dd') === undefined);
     ok('<&3 (input dup) not recorded', dupsOf('dd if=x <&3', 'dd') === undefined);
-    const red = (str) => JSON.stringify(sc.extractCommands(str).redirects);
+    // `via` (2026-10-07) is pinned by its own cells below; these keep pinning target / dup / head.
+    const red = (str) => JSON.stringify(sc.extractCommands(str).redirects.map(({ via, ...r }) => r));
+    const redVia = (str) => JSON.stringify(sc.extractCommands(str).redirects.map((r) => r.via));
+    ok('redirects carry their via chain', redVia('bash -c "echo x > /tmp/a"; echo y > /tmp/b') === '[["bash -c"],[]]');
+    // wsl / wsl.exe and stdin-fed root shells (2026-10-07 device-write ruling).
+    const cv = (str) => sc.extractCommands(str).commands.map((c) => `${c.words.join(' ')} @${c.via.join('>')}`);
+    const has = (str, want) => cv(str).includes(want);
+    ok('wsl -e: the next words are the command', has('wsl.exe -u root -e tee /dev/sdd', 'tee /dev/sdd @wsl'));
+    ok('wsl shell line: the rest is a shell body', has("wsl.exe -u root echo one '&&' echo two", 'echo two @wsl'));
+    ok('wsl shell line: a spaced word stays one word', has("wsl.exe sh -c 'id -u; pwd'", 'pwd @wsl>sh -c'));
+    ok('wsl -d: the distro rides the via tag', redVia('wsl.exe -d docker-desktop -u root sh -c "echo x > /dev/sdd"') === '[["wsl -d docker-desktop","sh -c"]]');
+    ok('wsl -e sh -s: the outer heredoc is its script', has("wsl.exe -u root -e sh -s <<'EOF'\necho x > /dev/sda\nEOF", 'echo x @wsl>sh <<'));
+    ok('wsl --cd: the body starts with a cd', has('wsl.exe --cd /dev -e cp img sda', 'cd /dev @wsl'));
+    const wc = sc.extractCommands('wsl.exe -e sh -c "cd /dev"; pwd').commands;
+    const cdScope = (wc.find((c) => c.words.join(' ') === 'cd /dev') || {}).scope;
+    ok('wsl body is its own shell scope', cdScope !== undefined && cdScope !== '0' && wc[wc.length - 1].scope === '0', wc.map((c) => c.scope).join(','));
+    ok('bare wsl reads stdin', has('wsl -u root <<EOF\ntee /dev/sda\nEOF', 'tee /dev/sda @wsl (stdin shell)>sh <<'));
+    ok('wsl management flag is no command', JSON.stringify(cv('wsl.exe --shutdown')) === '["wsl.exe --shutdown @"]');
+    ok('sudo -i reads stdin', has('sudo -i <<EOF\necho x > /dev/sda\nEOF', 'echo x @sudo (stdin shell)>sh <<'));
+    ok('sudo -s reads a here-string', has('sudo -s <<< "tee /dev/sda"', 'tee /dev/sda @sudo (stdin shell)>sh <<<'));
+    ok('doas -s reads a heredoc', has('doas -s <<EOF\ncp a /dev/sda\nEOF', 'cp a /dev/sda @doas (stdin shell)>sh <<'));
+    ok('a pipe into sudo -s is its script', has('echo "tee /dev/sda" | sudo -s', 'tee /dev/sda @sudo (stdin shell)>| sh'));
+    ok('sudo with a command is unchanged', JSON.stringify(cv('sudo tee /dev/sda')) === '["tee /dev/sda @"]');
+    ok('sudo -iu root: a value letter ends the cluster', JSON.stringify(cv('sudo -iu root tee /dev/sda')) === '["tee /dev/sda @"]');
+    ok('env -iu X: the cluster takes the next word', JSON.stringify(cv('env -iu X tee /dev/sda')) === '["tee /dev/sda @"]');
+    ok('busybox runs its first word', has("busybox sh -c 'cat img > /dev/sda'", 'cat img @sh -c'));
+    ok('cat heredoc piped into a shell is its script', has("cat <<'X' | bash\ntee /dev/sda\nX", 'tee /dev/sda @cat << | bash'));
+    ok('bash < <(echo …) reads that script', has("bash < <(echo 'tee /dev/sda')", 'tee /dev/sda @bash < <()'));
+    ok('wsl body: a wrapped shell reads the outer stdin', has("echo 'tee /dev/sda' | wsl -u root env bash", 'tee /dev/sda @wsl>| bash'));
+    ok('wsl: the outer command is kept', has('wsl.exe -u root -e id', 'wsl.exe -u root -e id @'));
+    ok('wsl: a word holding a double quote is quoted', has("wsl -u root echo 'a\"b' ';' tee /dev/sda", 'tee /dev/sda @wsl'));
+    ok('strace -o: the file it writes is a redirect', JSON.stringify(sc.extractCommands('strace -o /dev/sda true').redirects.map((r) => r.target)) === '["/dev/sda"]');
+    ok('script -q -c CMD FILE: the typescript is a redirect', JSON.stringify(sc.extractCommands('script -q -c true /dev/sda').redirects.map((r) => r.target)) === '["/dev/sda"]');
+    ok('sudo -D DIR CMD: the command runs behind a cd', has('sudo -D /dev tee sda', 'cd /dev @sudo --chdir') && has('sudo -D /dev tee sda', 'tee sda @sudo --chdir'));
+    ok('ash is a shell', has("ash -c 'tee /dev/sda'", 'tee /dev/sda @ash -c'));
+    ok('run0 with no command reads stdin', has("echo 'tee /dev/sda' | run0", 'tee /dev/sda @run0 (stdin shell)>| sh'));
     ok('redirects: a group close', red('{ dd if=x; } > /dev/sda') === '[{"target":"/dev/sda","head":""}]');
     ok('redirects: a bare exec', red('exec >/dev/sda 2>&1; dd if=x') === '[{"target":"/dev/sda","head":"exec"},{"dup":"2>&1","head":"exec"}]');
     ok('redirects: inside bash -c', red('bash -c "(dd) > /dev/sda"') === '[{"target":"/dev/sda","head":""}]');

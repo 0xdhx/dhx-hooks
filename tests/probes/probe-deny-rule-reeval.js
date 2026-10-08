@@ -7,8 +7,9 @@
 //   CLAUDE_PROJECT_DIR unless it names a fixture, and DHX_NODE_COMPILE_CACHE to the mkdtemp dir
 //   (the host's compile cache never lands in ~/.cache); the settings-source section builds throwaway
 //   git repos / a linked worktree / a bare clone inside the same mkdtemp dir)
-// SUITE_TIMEOUT: 90  (~250 cells x 2 permission modes, each spawning the real hook: 11 s alone,
-//   30 s under the commit tier's parallel load on 2026-10-07 — the default budget fired at 503 cells)
+// SUITE_TIMEOUT: 120  (~430 cells x 2 permission modes, each spawning the real hook: 20.5 s alone at
+//   859 results on 2026-10-07; at 503 it took 11 s alone and 30 s under the commit tier's parallel
+//   load, which scales to ~51 s at 859 — 90 left 1.8x, 120 leaves 2.3x)
 //
 // probe-deny-rule-reeval.js
 //
@@ -24,11 +25,17 @@
 //    CLAUDE_PROJECT_DIR and of a same-repo lane named by the payload cwd, plus the canonical
 //    git root's local file (submodule / bare-worktree roots included); broken non-user files
 //    fail closed for wrapped commands only and never cost the readable sources.
+//    DEVICE WRITES (2026-10-07): an always-on clause refuses a write to a device by ANY command —
+//    every output redirection at any depth, the written operands of tee / cp / sponge / shred /
+//    ddrescue / rsync --write-devices and the dd family, every operand of a disk tool, through
+//    wsl.exe and stdin-fed root shells, and through links the string itself creates; runtime-only
+//    targets on a redirect or general writer, inherited fds and ptys run.
 //    INVENTORY: every Bash rule in the live settings file (read-only) is driven wrapped in
 //    bash -c / sh -c / eval under both modes, so the backstop covers each live rule by name.
 //    Seed cells: the five CC 2.1.287 cells and the two CC 2.1.292 PATH= cells recorded in
 //    .planning/backlog/shipped/2026-10-01-cc-deny-rules-never-unwrap-bash-c-sh-c-eval.md.
-// 2. Backs: docs/decisions.md 2026-10-07 deny re-evaluator row; HP-060 (matcher model).
+// 2. Backs: docs/decisions.md 2026-10-07 deny re-evaluator row and device-write clause row; HP-060
+//    (matcher model); HP-083 (the shell starts with fds 0-2 only).
 // 3. Run: node tests/probes/probe-deny-rule-reeval.js
 //    (DHX_KEY_GUARD_HOOK=<path> drives a candidate build.)
 'use strict';
@@ -364,7 +371,8 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   dd('runtime INPUT operands', 'dd if=$SRC of=/tmp/out bs=$BS count=$N', 'allow');
   dd('of=~/file', 'dd if=x of=~/out.bin', 'allow', { env: { HOME: '/home/dhx' } });
   dd('busybox, not dd', 'busybox ls /dev/sda', 'allow');
-  dd('another command redirecting to a disk is out of scope (residual)', 'echo hi > /dev/sda', 'allow');
+  // Flipped 2026-10-07 (device-write clause, brief AC-2): another command's disk write is refused.
+  expect('dd: another command redirecting to a disk is refused (device-write clause)', 'echo hi > /dev/sda', 'block', /No command may write a device/, noBashRules);
   // 2026-10-07 close review round 1: the directory a relative target resolves in follows `cd`.
   const devdir = path.join(tmp, 'devdir');
   fs.mkdirSync(devdir);
@@ -405,7 +413,7 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   dd('group stderr to /dev/null runs', '{ dd if=x of=/tmp/o; } 2>/dev/null', 'allow');
   dd('group to a regular file runs', '{ dd if=x; } > /tmp/out', 'allow');
   dd('subshell 2>&1 into a pipe runs', '(dd if=/bin/ls bs=1 count=4) 2>&1 | od', 'allow');
-  dd('no dd: a group to a disk is the other-command residual', '{ echo hi; } > /dev/sda', 'allow');
+  expect('dd: no dd: a group to a disk is refused (device-write clause)', '{ echo hi; } > /dev/sda', 'block', /No command may write a device/, noBashRules);
   dd('a runtime target on a redirected group', '{ dd if=x; } > "$DEV"', 'block');
   dd('a runtime target on exec', 'exec > "$DEV"; dd if=x', 'block');
   dd('a runtime target on a called function', 'f(){ dd if=x; }; f > "$DEV"', 'block');
@@ -469,6 +477,200 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   for (const t of ['/dev/null', '/dev/zero', '/dev/full', '/dev/random', '/dev/urandom', '/dev/tty', '/dev/stdout', '/dev/stderr', '/dev/fd/0', '/dev/fd/1', '/dev/fd/2']) {
     dd(`safe output ${t}`, `dd if=x of=${t}`, 'allow');
   }
+}
+
+console.log('--- device writes by any command (2026-10-07 ruling: the device-write clause) ---');
+{
+  const dev = (label, cmd, want, opts = {}) => expect(`device: ${label}`, cmd, want, want === 'block' ? /No command may write a device/ : null, noBashRules, opts);
+  const ddb = (label, cmd) => expect(`device: ${label}`, cmd, 'block', /dd may not write a device/, noBashRules);
+  const fx = path.join(tmp, 'devfx');
+  fs.mkdirSync(path.join(fx, 'dir'), { recursive: true });
+  // /dev/ptmx (char 5:2) is on every host with ptys and is neither a pty slave nor a dd-safe device:
+  // a link to it exercises the stat arm without a disk in the sandbox. (/dev/zero would not: a
+  // non-dd command may write the dd-safe devices under any name — a link to /dev/null is common.)
+  fs.symlinkSync('/dev/ptmx', path.join(fx, 'chardev'));
+  fs.symlinkSync('/dev/ptmx', path.join(fx, 'ttyUSB999'));   // a terminal NAME is no exemption
+  fs.symlinkSync('/dev/null', path.join(fx, 'nulllink'));
+  const pty = fs.readdirSync('/dev/pts').find((n) => /^\d+$/.test(n));
+  // The brief's five shapes, plain and inside bash -c.
+  dev('echo > disk', 'echo x > /dev/sdd', 'block');
+  dev('cat img > disk', 'cat img > /dev/sdd', 'block');
+  dev('| tee disk', 'cat img | tee /dev/sdd', 'block');
+  dev('cp img disk', 'cp img /dev/sdd', 'block');
+  dev('pv img > disk', 'pv img > /dev/sdd', 'block');
+  dev('echo > disk in bash -c', 'bash -c "echo x > /dev/sdd"', 'block');
+  dev('cat > disk in bash -c', "bash -c 'cat img > /dev/sdd'", 'block');
+  dev('| tee disk in bash -c', "bash -c 'cat img | tee -a /dev/sdd'", 'block');
+  dev('cp img disk in bash -c', "bash -c 'cp img /dev/sdd'", 'block');
+  dev('pv img > disk in bash -c', "bash -c 'pv img > /dev/sdd'", 'block');
+  // Redirections at any depth, and the policy's arms.
+  dev('sudo tee', 'echo x | sudo tee /dev/sdd > /dev/null', 'block');
+  dev('2> to a disk', 'make 2> /dev/sdb', 'block');
+  dev('&>> to a disk', 'make &>> /dev/sdb', 'block');
+  dev('<> read-write', 'cat 1<> /dev/sdb', 'block');
+  dev('subshell redirected', '(echo hi) > /dev/sda', 'block');
+  dev('loop redirected', 'for i in 1; do echo $i; done > /dev/sda', 'block');
+  dev('exec redirect', 'exec > /dev/sda; echo x', 'block');
+  dev('function call redirected', 'f(){ echo x; }; f > /dev/sda', 'block');
+  dev('cd /dev, relative target', 'cd /dev && echo x > sdd', 'block');
+  dev('a disk name that does not exist here', 'echo x > /dev/nvme9n9', 'block');
+  dev('a character device outside the safe list (/dev/mem)', 'echo x > /dev/mem', 'block');
+  dev('a link to a character device', `echo x > ${path.join(fx, 'chardev')}`, 'block');
+  dev('a link NAMED like a terminal is judged by what it is', `cp img ${path.join(fx, 'ttyUSB999')}`, 'block');
+  dev('a per-process path', 'echo x > /dev/stdout/../sda', 'block');
+  dev('a target whose stat fails (EACCES) is refused', 'echo x > /root/dhx-probe-x', 'block');
+  // Written operands, per command.
+  dev('cp into /dev (DIR/name)', 'cp /tmp/sdd /dev', 'block');
+  dev('cp -t /dev', 'cp -t /dev /tmp/sdd', 'block');
+  dev('cp --target-directory=/dev', 'cp --target-directory=/dev /tmp/sdd', 'block');
+  dev('busybox cp', 'busybox cp img /dev/sdd', 'block');
+  dev('sponge', 'cat img | sponge /dev/sdd', 'block');
+  dev('shred', 'shred -n 1 -z /dev/sdd', 'block');
+  dev('ddrescue output', 'ddrescue /dev/sdc /dev/sdd map', 'block');
+  dev('ddrescue map file on a disk', 'ddrescue img /tmp/out /dev/sdd', 'block');
+  dev('rsync --write-devices', 'rsync --write-devices img /dev/sdd', 'block');
+  ddb('sg_dd of= (dd family)', 'sg_dd if=img of=/dev/sg0');
+  ddb('dc3dd hof= (dd family)', 'dc3dd if=img hof=/dev/sdd');
+  ddb('dcfldd second of=', 'dcfldd if=img of=/tmp/a of=/dev/sdd');
+  ddb('dc3dd log= on a disk', 'dc3dd if=img of=/tmp/a log=/dev/sdd');
+  // Disk tools: every operand, and any runtime word.
+  dev('wipefs', 'wipefs -a /dev/sdd', 'block');
+  dev('mkfs.ext4', 'mkfs.ext4 /dev/sdd1', 'block');
+  dev('mkfs -t', 'mkfs -t ext4 /dev/sdd1', 'block');
+  dev('sgdisk', 'sgdisk --zap-all /dev/nvme0n1', 'block');
+  dev('parted', 'parted -s /dev/sda mklabel gpt', 'block');
+  dev('blkdiscard', 'blkdiscard /dev/sdd', 'block');
+  dev('cryptsetup', 'cryptsetup luksFormat /dev/sdd', 'block');
+  dev('fdisk -l (read flags are refused too)', 'fdisk -l /dev/sda', 'block');
+  dev('a disk tool with a runtime operand', 'wipefs -a "$DEV"', 'block');
+  dev('a disk tool with a runtime option word', 'wipefs "$ARGS"', 'block');
+  dev('a disk tool with a $( ) operand', 'mkfs.ext4 $(ls /dev/sd* | tail -1)', 'block');
+  // Aliases made earlier in the same string.
+  dev('ln -s to a disk, then write the link', 'ln -s /dev/sda /tmp/dhx-probe-alias; cp img /tmp/dhx-probe-alias', 'block');
+  dev('a link to that link', 'ln -s /dev/sda /tmp/dhx-pa1; ln -s /tmp/dhx-pa1 /tmp/dhx-pa2; echo x > /tmp/dhx-pa2', 'block');
+  dev('mknod b, then tee it', 'mknod /tmp/dhx-probe-node b 8 48; tee /tmp/dhx-probe-node < img', 'block');
+  dev('cp -a a device node, then write it', 'cp -a /dev/sda /tmp/dhx-probe-n2; cat img > /tmp/dhx-probe-n2', 'block');
+  dev('mv a device node, then write it', 'mv /dev/sda /tmp/dhx-probe-n3; echo x > /tmp/dhx-probe-n3', 'block');
+  // Root paths: wsl.exe and stdin-fed root shells.
+  dev('wsl -e tee', 'wsl.exe -u root -e tee /dev/sdd', 'block');
+  dev('wsl shell line', 'wsl.exe -u root sh -c "echo x > /dev/sdd"', 'block');
+  dev('wsl -e sh -s with a heredoc', "wsl.exe -u root -e sh -s <<'EOF'\necho x > /dev/sda\nEOF", 'block');
+  dev('wsl --cd /dev, relative target', 'wsl.exe -u root --cd /dev -e cp img sdd', 'block');
+  dev('bare wsl reading a heredoc', 'wsl -u root <<EOF\ntee /dev/sda\nEOF', 'block');
+  dev('piped into wsl -e sh', 'echo "cp img /dev/sda" | wsl.exe -u root -e sh', 'block');
+  dev('sudo -i reading a heredoc', 'sudo -i <<EOF\necho x > /dev/sda\nEOF', 'block');
+  dev('sudo -s reading a here-string', 'sudo -s <<< "cp img /dev/sda"', 'block');
+  dev('doas -s reading a heredoc', 'doas -s <<EOF\nwipefs -a /dev/sda\nEOF', 'block');
+  dev('another distro: a /dev path by name', 'wsl.exe -d docker-desktop -u root sh -c "echo x > /dev/sdz9"', 'block');
+  dev('this distro: a local link to a device is stat\'d', `wsl.exe -d ProbeDistro -e cp img ${path.join(fx, 'chardev')}`, 'block', { env: { WSL_DISTRO_NAME: 'ProbeDistro' } });
+  // Allowed.
+  dev('another distro: a non-/dev path is not this host\'s', `wsl.exe -d OtherDistro -e cp img ${path.join(fx, 'chardev')}`, 'allow', { env: { WSL_DISTRO_NAME: 'ProbeDistro' } });
+  dev('/dev/null', 'echo x > /dev/null', 'allow');
+  dev('regular file', 'echo x > /tmp/dhx-probe-out', 'allow');
+  dev('a runtime redirect target', 'cmd > "$LOG"', 'allow');
+  dev('cp to a runtime target (stated residual)', 'cp img "$DEV"', 'allow');
+  dev('tee to a runtime target', 'tee "$F" < x', 'allow');
+  dev('an inherited fd', 'echo x >&3', 'allow');
+  dev('/dev/stderr', 'echo x | tee /dev/stderr', 'allow');
+  dev('/dev/tcp is a bash pseudo-path', 'echo x > /dev/tcp/127.0.0.1/9', 'allow');
+  dev('mv onto a device replaces the node (not a write)', 'mv img /dev/sdd', 'allow');
+  dev('install replaces the node', 'install img /dev/sdd', 'allow');
+  dev('rsync without --write-devices replaces the node', 'rsync img /dev/sdd', 'allow');
+  dev('reads: ls, lsblk, blkid, smartctl', 'ls -l /dev/sda; lsblk -D /dev/sdd; blkid /dev/sdd; smartctl -a /dev/sda', 'allow');
+  dev('a disk read into a pipe', 'cat /dev/sda | head -c 512', 'allow');
+  dev('ddrescue FROM a disk', 'ddrescue /dev/sdc /tmp/rescue.img /tmp/map', 'allow');
+  dev('ln -s to a disk alone writes nothing', 'ln -s /dev/sda /tmp/dhx-probe-x', 'allow');
+  dev('a link to a regular file, then write it', 'ln -s /tmp/a /tmp/dhx-probe-b; cp img /tmp/dhx-probe-b', 'allow');
+  dev('a disk path as data (rg)', "rg '/dev/sda' docs/", 'allow');
+  dev('a disk write as data (commit message)', 'git commit -m "echo x > /dev/sda"', 'allow');
+  dev('a disk write as data (echo)', 'echo "cp img /dev/sda"', 'allow');
+  dev('wsl management', 'wsl.exe --shutdown; wsl.exe -l -v', 'allow');
+  dev('wsl root read', 'wsl.exe -u root -e id', 'allow');
+  dev('wsl in another distro, a read', 'wsl.exe -d docker-desktop -u root sh -c "cat /proc/1/status"', 'allow');
+  dev('a pty by its stat\'d device number', `printf x > /dev/pts/${pty}`, 'allow');
+  dev('a link to a pty', 'ln -sfn /dev/pts/' + pty + ' ' + path.join(fx, 'mypty') + '; echo x > ' + path.join(fx, 'mypty'), 'allow');
+  dev('a link to /dev/null (masked unit, history file)', `echo x > ${path.join(fx, 'nulllink')}; cp img ${path.join(fx, 'nulllink')}`, 'allow');
+  dev('another distro: a pty by name', "wsl -d Debian sh -c 'echo hi 2>/dev/pts/0'", 'allow');
+  // Fresh-context review of the first cut (2026-10-07): option clusters, launchers, aliases, stdin.
+  dev('sudo -iu root tee (value letter ends a cluster)', 'sudo -iu root tee /dev/sda', 'block');
+  dev('sudo -nu root sh -c', "sudo -nu root sh -c 'echo x > /dev/sda'", 'block');
+  dev('piped into sudo -iu root', "echo 'tee /dev/sda' | sudo -iu root", 'block');
+  dev('doas -su root reading a heredoc', 'doas -su root <<EOF\ntee /dev/sda\nEOF', 'block');
+  ddb('sudo -nu root dd', 'sudo -nu root dd if=img of=/dev/sda');
+  dev('rsync -t is --times, not a target dir', 'rsync -t --write-devices img /dev/sda', 'block');
+  dev('rsync -tv cluster', 'rsync -tv --write-devices img /dev/sda', 'block');
+  dev('cp -vt cluster', 'cp -vt /dev sda', 'block');
+  dev('cp -at cluster (an alias never masks the landing)', 'cp -at /dev sda', 'block');
+  dev('cp --target= (unique prefix)', 'cp --target=/dev sda', 'block');
+  dev('cp --t= (unique prefix)', 'cp --t=/dev sda', 'block');
+  dev('ln -st cluster, then write', 'ln -st /tmp /dev/sda; tee /tmp/sda', 'block');
+  dev('ln --symbolic --target=', 'ln --symbolic --target=/tmp/q /dev/sda; tee /tmp/q/sda', 'block');
+  dev('coreutils --coreutils-prog=tee', 'coreutils --coreutils-prog=tee /dev/sda', 'block');
+  dev('coreutils --coreutils-prog=cp', 'coreutils --coreutils-prog=cp img /dev/sda', 'block');
+  ddb('dc3dd wipe=', 'dc3dd wipe=/dev/sda');
+  ddb('dc3dd hwipe= beside a safe of=', 'dc3dd if=img of=/dev/null hwipe=/dev/sda');
+  dev('exec redirect alone', 'exec >/dev/sda', 'block');
+  dev('exec to fd 3 alone', 'exec 3>/dev/sda', 'block');
+  dev('a bare redirect', '> /dev/sda', 'block');
+  dev('piped into wsl env bash', "echo 'tee /dev/sda' | wsl -u root env bash", 'block');
+  dev('piped into wsl sudo bash', "echo 'tee /dev/sda' | wsl -u root sudo bash", 'block');
+  dev('wsl env bash reading a heredoc', "wsl -u root env bash <<'X'\ntee /dev/sda\nX", 'block');
+  dev('a relative symlink source resolves from the link', 'ln -s ../dev/sda /tmp/x; tee /tmp/x', 'block');
+  dev('a relative symlink inside /dev', 'ln -s sda /dev/foo; tee /dev/foo', 'block');
+  dev('mknod -Z takes no value', 'mknod -Z x b 8 0; tee x', 'block');
+  dev('cp -s makes a symlink', 'cp -s /dev/sda x; tee x', 'block');
+  dev('a link to /dev, then a path under it', 'ln -s /dev d; echo x > d/sda', 'block');
+  dev('cp -r of /dev, then a path under it', 'cp -r /dev x; tee x/sda', 'block');
+  dev('link(1) makes a hard link', 'link /dev/sda /dev/foo; tee /dev/foo', 'block');
+  dev('busybox sh -c', "busybox sh -c 'cat img > /dev/sda'", 'block');
+  ddb('busybox sh -c dd', "busybox sh -c 'dd if=x of=/dev/sda'");
+  dev('chroot / tee', 'chroot / tee /dev/sda', 'block');
+  dev('unbuffer tee', 'unbuffer tee /dev/sda', 'block');
+  dev('systemd-run tee', 'systemd-run tee /dev/sda', 'block');
+  dev('CDPATH set in the string', 'CDPATH=/ cd dev; tee sda', 'block');
+  ddb('export CDPATH, then dd', 'export CDPATH=/; cd dev; dd if=img of=sda');
+  dev('cat heredoc piped into bash', "cat <<'X' | bash\ntee /dev/sda\nX", 'block');
+  dev('cat heredoc piped into wsl', "cat <<'X' | wsl -u root\ntee /dev/sda\nX", 'block');
+  dev('bash < <(echo …)', "bash < <(echo 'tee /dev/sda')", 'block');
+  dev('wsl < <(echo …)', "wsl -u root < <(echo 'tee /dev/sda')", 'block');
+  dev('wsl quotes a word holding a double quote', "wsl -u root echo 'a\"b' ';' tee /dev/sda", 'block');
+  dev('rsync -t to a file', 'rsync -t img /tmp/dhx-probe-x', 'allow');
+  dev('cp -t to a directory of files', 'cp -t /tmp a b', 'allow');
+  dev('cd without CDPATH stays relative to the cwd', 'cd dev; tee sda', 'allow');
+  dev('sudo -u root reading a disk', 'sudo -u root ls /dev/sda', 'allow');
+  dev('cat heredoc piped into grep is data', "cat <<'X' | grep sda\ntee /dev/sda\nX", 'allow');
+  // Replay of the review's own case lists against the fixed cut: six more gaps.
+  dev('busybox ash -c', "busybox ash -c 'echo x > /dev/sda'", 'block');
+  dev('mksh -c', "mksh -c 'tee /dev/sda'", 'block');
+  dev('coreutils --coreutils-prog-shebang=tee', 'coreutils --coreutils-prog-shebang=tee /dev/sda', 'block');
+  dev('piped into run0', "echo 'tee /dev/sda' | run0", 'block');
+  dev('sudo -D /dev -s reading a pipe', "echo 'tee sda' | sudo -D /dev -s", 'block');
+  dev('sudo -D /dev with a command', 'sudo -D /dev tee sda', 'block');
+  dev('sudo --chdir=/dev', 'sudo --chdir=/dev cp img sda', 'block');
+  dev('env -C /dev', 'env -C /dev tee sda', 'block');
+  dev('wsl --cd /dev -e sh -s reading a heredoc', "wsl.exe -u root --cd /dev -e sh -s <<'EOF'\ntee sda\nEOF", 'block');
+  dev('a disk tool fed by xargs', 'echo /dev/sda | xargs wipefs -a', 'block');
+  dev('a disk tool fed by parallel', 'ls /dev/sd* | parallel wipefs -a', 'block');
+  dev('strace -o', 'strace -o /dev/sda true', 'block');
+  dev('strace -fo cluster', 'strace -fo /dev/sda true', 'block');
+  dev('strace --output=', 'strace --output=/dev/sda true', 'block');
+  dev('ltrace -o', 'ltrace -o /dev/sda true', 'block');
+  dev('script FILE', 'script /dev/sda', 'block');
+  dev('script -q -c CMD FILE', 'script -q -c true /dev/sda', 'block');
+  ddb('strace -o a disk around a dd', 'strace -o /dev/sda dd if=x of=/tmp/y');
+  dev('strace -o a file', 'strace -o /tmp/dhx-probe-trace true', 'allow');
+  dev('script to a file', 'script -q /tmp/dhx-probe-typescript', 'allow');
+  dev('sudo -D /tmp, relative name', 'sudo -D /tmp tee sda', 'allow');
+  dev('env -C /tmp, relative name', 'env -C /tmp tee sda', 'allow');
+  dev('sudo -D /tmp -s reading a pipe', "echo 'tee sda' | sudo -D /tmp -s", 'allow');
+  dev('xargs feeding a reader', 'echo /dev/sda | xargs ls -l', 'allow');
+}
+
+{
+  const wslRules = path.join(tmp, 'wsl-rules.json');
+  fs.writeFileSync(wslRules, JSON.stringify({ permissions: { deny: ['Bash(wsl:*)', 'Bash(wsl.exe:*)'] } }));
+  expect('a rule naming wsl still matches inside bash -c (the outer wsl command is kept)', "bash -c 'wsl -u root ls'", 'block', /wsl:\*/, wslRules);
+  expect('a rule naming wsl.exe still matches a bare wsl.exe in bash -c', "bash -c 'wsl.exe'", 'block', /wsl\.exe:\*/, wslRules);
 }
 
 console.log('--- node compile cache (2026-10-07): best effort, never fatal ---');

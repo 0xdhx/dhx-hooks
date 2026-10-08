@@ -62,8 +62,42 @@
 // another command in the same string is refused with it). A target known only at runtime is refused
 // there only when it sits on a construct — a group / subshell close, `done` / `fi` / `esac`, `exec`,
 // or a call to a function the string defines — never on another command's own redirect
-// (`dd … | tr … > "/tmp/seg.$k"` runs: 2 such corpus calls). Residual: a write by ANOTHER command
-// (`dd … | tee /dev/sdX`, `echo > /dev/sdX`) — `.planning/backlog/2026-10-07-device-writes-by-redirection-or-tee-are-unguarded.md`.
+// (`dd … | tr … > "/tmp/seg.$k"` runs: 2 such corpus calls). The dd FAMILY is judged the same way:
+// sg_dd, dcfldd and dc3dd, whose written operands are of= / of2= / hof= / hofs= / ofs= / fhod= and
+// every *log=. A write by ANOTHER command is the next clause's.
+//
+// DEVICE WRITES BY ANY COMMAND (operator ruling 2026-10-07 via /dhx:discuss mini, closing
+// .planning/backlog/2026-10-07-device-writes-by-redirection-or-tee-are-unguarded.md). Always on.
+// On this host a plain write to /dev/sdX fails (uid 1000 is not in group disk, sudo wants a
+// password); the accident needs root, which `wsl.exe -u root` gives with no password — so the
+// extractor unwraps wsl / wsl.exe and stdin-fed root shells (sudo -i / -s, doas -s, bare pkexec,
+// bare wsl) and this clause judges what they run. Refused (code `device-write`):
+//   - EVERY output redirection in the string, at any depth (the extractor's `redirects`), judged
+//     in every directory any command of the string may run in;
+//   - the WRITTEN operands of: tee, sponge, shred (every file); cp (the last operand, `-t DIR`,
+//     and DIR/name of each source in case the target is a directory); ddrescue (every operand
+//     after the input); rsync only with --write-devices (it otherwise replaces the node: a FIFO
+//     test on 2026-10-07 showed cp and tee write INTO an existing special file while mv, install
+//     and rsync --inplace replace it, so mv / install / truncate / pv / cat are not writers here);
+//     each also behind busybox / toybox / `coreutils --coreutils-prog=`;
+//   - EVERY operand of the disk tools (wipefs blkdiscard sgdisk sfdisk gdisk parted fdisk cfdisk
+//     mkswap mkfs mkfs.* mke2fs mkdosfs mkntfs cryptsetup badblocks), read flags included
+//     (`fdisk -l /dev/sda`), and a disk tool with ANY word known only at runtime.
+// The device policy is the dd clause's (block device, absent disk-like name, per-process path,
+// stat error other than absence) with three differences: a target known only at runtime is
+// ALLOWED on a redirect or a general writer (28,424 + 7,226 + 1,052 such calls in 60 days;
+// `DEV=/dev/sda; cp img "$DEV"` and `exec 3>"$DEV"` are the stated residual); an inherited fd is
+// allowed (CC spawns the shell with fds 0-2 only; an fd opened in the string is judged where it
+// opens); and a character device is allowed only when stat says it is a Unix98 pseudo-terminal
+// (major 136-143) — never by name, since a link named /dev/ttyUSB9 can point at /dev/sda.
+// A path the string itself turns into a device alias before writing it — `ln` (or `mv`, or
+// `cp -a/-R/-d/-P`) with a device source, `mknod … b|c` — counts as a device everywhere in the
+// string (order is not modelled). Under `wsl -d NAME` with NAME other than $WSL_DISTRO_NAME (or
+// `--system`, or a runtime name), the host cannot stat that distro's files: a /dev path is judged
+// by name (refused unless dd-safe) and any other path is allowed. NOT CLAIMED: script files,
+// downloaded code, aliases and functions from the environment, docker containers
+// (`docker run --privileged … sh -c`), a runtime-only target as above, a dd-safe name that itself
+// refers to a device (/dev/stdout), an alias made outside the string.
 //
 // SETTINGS SOURCES (operator ruling 2026-10-07) — the union of every file CC can take Bash deny
 // rules from, as a stated SUPERSET of CC's own set (HP-082):
@@ -331,8 +365,30 @@ function cdTargets(d, exp, mode, physicalHint) {
   return mode === 'P' ? [physical] : [logical, physical];
 }
 
-// Why a dd output target is refused (see header), or null when it may be written.
-function ddTargetVerdict(v, unknown, cwd, home) {
+// Character devices a non-dd command may write, judged on the stat'd device number, never the
+// spelling (a link named /dev/ttyUSB9 can point at /dev/sda): Unix98 pseudo-terminal slaves
+// (/dev/pts/N, major 136-143), and the dd-safe devices reached by another name — 1:3 null,
+// 1:5 zero, 1:7 full, 1:8 random, 1:9 urandom, 5:0 tty (a history file or masked unit linked
+// to /dev/null).
+const devMajor = (st) => Math.floor(st.rdev / 256) & 0xfff;
+const devMinor = (st) => (st.rdev & 0xff) | ((Math.floor(st.rdev / 4096) & 0xfff00));
+const isWritableChar = (st) => { const ma = devMajor(st); const mi = devMinor(st); return (ma >= 136 && ma <= 143) || (ma === 1 && [3, 5, 7, 8, 9].includes(mi)) || (ma === 5 && mi === 0); };
+// A path this string creates as a link or node before writing it (see deviceAliases): what it
+// will point at, MKNOD for a device node, or undefined.
+const MKNOD = '\u0000mknod';
+function aliasOf(map, p) {
+  for (const [link, to] of map) {
+    if (p === link) return to;
+    if (to !== MKNOD && p.startsWith(`${link}/`)) return to + p.slice(link.length);
+  }
+  return undefined;
+}
+
+// Why a dd output target is refused (see header), or null when it may be written. `opts`:
+// `pty` allows a pseudo-terminal (non-dd commands); `created` is the set of paths this string
+// makes into device aliases before they exist (`ln -s /dev/sda x`); `foreign` means the target is
+// in another WSL distro, whose files this host cannot stat — a /dev path is judged by name only.
+function ddTargetVerdict(v, unknown, cwd, home, opts = {}) {
   // Empty = a top-level `$( )` the extractor resolved to nothing (a literal `of=` only fails).
   // A brace list (`/dev/{null,sda}`) is several words to bash, and dd writes the LAST `of=`.
   // `{}` is filled in by find -exec / xargs -I / parallel.
@@ -342,6 +398,21 @@ function ddTargetVerdict(v, unknown, cwd, home) {
   if (cwd === null && !path.isAbsolute(exp)) return 'is relative to a directory known only at runtime';
   const raw = path.isAbsolute(exp) ? exp : `${cwd || process.cwd()}/${exp}`;
   if (throughPerProcess(raw)) return 'runs through a per-process path (/dev/fd, /dev/stdout, /proc/self) the hook cannot see';
+  if (opts.created && opts.created.size) {
+    const to = aliasOf(opts.created, path.resolve(raw));
+    if (to === MKNOD) return 'is a device node this command creates first';
+    // An alias only ADDS a refusal: the path itself is still judged below (`cp -at /dev sda`
+    // lands on /dev/sda, whatever it copies there).
+    if (to !== undefined && (opts.depth || 0) < 8) {
+      const why = ddTargetVerdict(to, false, '/', home, { ...opts, depth: (opts.depth || 0) + 1 });
+      if (why) return `is a link this command makes to \`${clip(to, 30)}\`, which ${why}`;
+    }
+  }
+  if (opts.foreign) {
+    const lex = path.resolve(raw);
+    if (DD_SAFE_RE.test(lex) || !/^\/dev\//.test(lex) || (opts.pty && /^\/dev\/pts\/\d+$/.test(lex))) return null;
+    return 'is a device path in another WSL distro, which the hook cannot check';
+  }
   let abs = path.resolve(raw);
   if (DOTDOT_RE.test(exp)) {
     // The kernel follows a symlink BEFORE applying the `..` after it; path.resolve does not
@@ -358,6 +429,7 @@ function ddTargetVerdict(v, unknown, cwd, home) {
     if (err.code === 'ENOTDIR') return null;
     return `cannot be checked (${err.code || err.message})`;
   }
+  if (st && st.isCharacterDevice() && opts.pty && isWritableChar(st)) return null;
   if (st && (st.isBlockDevice() || st.isCharacterDevice())) return `is a ${st.isBlockDevice() ? 'block' : 'character'} device`;
   if (!st && DD_DISK_NAME_RE.test(abs)) return 'names a disk device';
   return null;
@@ -365,6 +437,12 @@ function ddTargetVerdict(v, unknown, cwd, home) {
 
 // Launchers that run their argument as a command but are not stripped by the extractor.
 const DD_LAUNCHERS = new Set(['busybox', 'toybox', 'chroot', 'parallel', 'unbuffer', 'systemd-run', 'stdbuf', 'ionice', 'taskset', 'coreutils']);
+// The dd family: dd and the forensic / SCSI clones that take its operand syntax.
+const DD_FAMILY = new Set(['dd', 'sg_dd', 'dcfldd', 'dc3dd']);
+// Operands a dd-family command WRITES: of= (dd, all), of2= (sg_dd), hof= / hofs= / ofs= / fhod=
+// (dc3dd, hashed / split outputs), wipe= / hwipe= (dc3dd wipes that device), and every *log=
+// (dc3dd log= hlog= mlog=, dcfldd errlog= md5log=).
+const DD_OUT_KEY_RE = /^(?:of|of2|hof|hofs|ofs|fhod|h?wipe|\w*log)=/;
 // dd operands that never name the output: a runtime value in one of these cannot redirect it.
 const DD_INPUT_KEY_RE = /^(?:if|bs|ibs|obs|cbs|skip|iseek|seek|oseek|count|conv|iflag|oflag|status)=/;
 const isRuntime = (w) => /[$`]/.test(w) || w === '';
@@ -374,18 +452,18 @@ const isRuntime = (w) => /[$`]/.test(w) || w === '';
 // for a runtime-built head without one (it may be dd: only its device redirections count).
 function ddStart(words) {
   if (!words.length) return -1;
-  if (path.basename(words[0]) === 'dd') return 1;
-  if (isRuntime(words[0])) return words.some((w) => w.startsWith('of=')) ? 1 : 0;
+  if (DD_FAMILY.has(path.basename(words[0]))) return 1;
+  if (isRuntime(words[0])) return words.some((w) => DD_OUT_KEY_RE.test(w)) ? 1 : 0;
   if (!DD_LAUNCHERS.has(path.basename(words[0]))) return -1;
   for (let i = 1; i < words.length; i++) {
-    if (words[i] === '--coreutils-prog=dd' || path.basename(words[i]) === 'dd') return i + 1;
+    if (words[i] === '--coreutils-prog=dd' || DD_FAMILY.has(path.basename(words[i]))) return i + 1;
   }
   return -1;
 }
 
 // The first device-writing target of a dd command — an `of=` operand, a runtime word that could
 // be one, then an output redirection: { target, why } or null (see header).
-function ddDeviceWrite(c, cwds, home) {
+function ddDeviceWrite(c, cwds, home, vo = {}) {
   const start = ddStart(c.words);
   if (start < 0) return null;
   if (start > 0 && (c.via.some((v) => /^xargs\b/.test(v)) || (start > 1 && path.basename(c.words[0]) === 'parallel'))) {
@@ -395,7 +473,7 @@ function ddDeviceWrite(c, cwds, home) {
     // A runtime head with no of=: refuse only an output redirection that IS a device.
     for (const v of c.out || []) {
       for (const d of cwds) {
-        const why = ddTargetVerdict(v, false, d, home);
+        const why = ddTargetVerdict(v, false, d, home, vo);
         if (why && !/runtime/.test(why)) return { target: `> ${v}`, why };
       }
     }
@@ -403,11 +481,12 @@ function ddDeviceWrite(c, cwds, home) {
   }
   for (let i = start; i < c.words.length; i++) {
     const w = c.words[i];
-    if (w.startsWith('of=')) {
-      const v = w.slice(3);
+    if (DD_OUT_KEY_RE.test(w)) {
+      const key = w.slice(0, w.indexOf('=') + 1);
+      const v = w.slice(key.length);
       for (const d of cwds) {
-        const why = ddTargetVerdict(v, c.unresolvedAt !== undefined && i >= c.unresolvedAt, d, home);
-        if (why) return { target: `of=${v || '$(…)'}`, why };
+        const why = ddTargetVerdict(v, c.unresolvedAt !== undefined && i >= c.unresolvedAt, d, home, vo);
+        if (why) return { target: `${key}${v || '$(…)'}`, why };
       }
     } else if ((isRuntime(w) || (c.unresolvedAt !== undefined && i >= c.unresolvedAt)) && !DD_INPUT_KEY_RE.test(w)) {
       return { target: w || '$(…)', why: 'is an operand known only at runtime (it could be of=)' };
@@ -415,7 +494,7 @@ function ddDeviceWrite(c, cwds, home) {
   }
   for (const v of c.out || []) {
     for (const d of cwds) {
-      const why = ddTargetVerdict(v, false, d, home);
+      const why = ddTargetVerdict(v, false, d, home, vo);
       if (why) return { target: `> ${v || '$(…)'}`, why };
     }
   }
@@ -438,7 +517,7 @@ function definedFunctions(command) {
   for (let m; (m = re.exec(command));) out.add(m[1] || m[2]);
   return out;
 }
-function ddInheritedWrite(redirects, cwds, home, strict, fns) {
+function ddInheritedWrite(redirects, cwds, home, strict, fns, vo = {}) {
   const onConstruct = (r) => CONSTRUCT_HEADS.has(r.head || '') || fns.has(r.head);
   for (const r of redirects) {
     if (r.dup !== undefined) {
@@ -447,8 +526,190 @@ function ddInheritedWrite(redirects, cwds, home, strict, fns) {
       continue;
     }
     for (const d of cwds) {
-      const why = ddTargetVerdict(r.target, false, d, home);
+      const why = ddTargetVerdict(r.target, false, d, home, { ...vo, foreign: vo.foreignOf && vo.foreignOf(r.via || []) });
       if (why && (!/runtime/.test(why) || (strict && onConstruct(r)))) return { target: `> ${r.target || '$(…)'}`, why };
+    }
+  }
+  return null;
+}
+
+// ── DEVICE WRITES BY OTHER COMMANDS (see header) ──
+// Disk tools write a device by design: every operand is judged, read flags included, and a word
+// known only at runtime refuses (its operands only ever name a device).
+const DISK_TOOLS = new Set(['wipefs', 'blkdiscard', 'sgdisk', 'sfdisk', 'gdisk', 'parted', 'fdisk', 'cfdisk', 'mkswap',
+  'mkfs', 'mke2fs', 'mkdosfs', 'mkntfs', 'cryptsetup', 'badblocks']);
+const isDiskTool = (h) => DISK_TOOLS.has(h) || /^mkfs\.[\w.-]+$/.test(h);
+// Each writer's argv grammar: short options taking a value, long options taking a value, every
+// long option (GNU accepts a unique prefix: `cp --target=/dev`), and its target-directory option.
+const CP_LONG = ['archive', 'attributes-only', 'backup', 'copy-contents', 'debug', 'dereference', 'force', 'interactive',
+  'keep-directory-symlink', 'link', 'no-clobber', 'no-dereference', 'no-preserve', 'no-target-directory', 'one-file-system',
+  'parents', 'preserve', 'recursive', 'reflink', 'remove-destination', 'sparse', 'strip-trailing-slashes', 'suffix',
+  'symbolic-link', 'target-directory', 'update', 'verbose', 'context', 'help', 'version'];
+const LN_LONG = ['backup', 'directory', 'force', 'interactive', 'logical', 'no-dereference', 'no-target-directory', 'physical',
+  'relative', 'suffix', 'symbolic', 'target-directory', 'verbose', 'help', 'version'];
+const MV_LONG = ['backup', 'debug', 'exchange', 'force', 'interactive', 'no-clobber', 'no-copy', 'no-target-directory',
+  'strip-trailing-slashes', 'suffix', 'target-directory', 'update', 'verbose', 'context', 'help', 'version'];
+const GRAMMAR = {
+  tee: { short: '', long: [], all: ['append', 'ignore-interrupts', 'output-error', 'help', 'version'] },
+  sponge: { short: '', long: [], all: [] },
+  shred: { short: 'ns', long: ['iterations', 'size', 'random-source'], all: ['exact', 'force', 'iterations', 'random-source', 'remove', 'size', 'verbose', 'zero', 'help', 'version'] },
+  cp: { short: 'tS', long: ['target-directory', 'suffix'], all: CP_LONG, tdir: true },
+  ln: { short: 'tS', long: ['target-directory', 'suffix'], all: LN_LONG, tdir: true },
+  link: { short: '', long: [], all: [] },
+  mv: { short: 'tS', long: ['target-directory', 'suffix'], all: MV_LONG, tdir: true },
+  mknod: { short: 'm', long: ['mode'], all: ['mode', 'context', 'help', 'version'] },
+  rsync: { short: 'eBfTM@', long: ['rsh', 'block-size', 'filter', 'temp-dir', 'remote-option', 'rsync-path', 'exclude', 'include',
+    'exclude-from', 'include-from', 'files-from', 'partial-dir', 'log-file', 'password-file', 'backup-dir', 'suffix', 'compare-dest',
+    'copy-dest', 'link-dest', 'chmod', 'chown', 'usermap', 'groupmap', 'timeout', 'contimeout', 'port', 'sockopts', 'out-format',
+    'log-file-format', 'bwlimit', 'max-size', 'min-size', 'max-delete', 'modify-window', 'iconv', 'info', 'debug', 'stop-after',
+    'stop-at', 'checksum-choice', 'compress-choice', 'compress-level', 'skip-compress', 'outbuf'], all: null },
+  ddrescue: { short: 'abceEiKmorsTxZ', long: [], all: null },
+};
+// getopt: split argv into options ([name, value]) and operands ([{ v, i }], i = index in argv + 1).
+function getopt(args, g) {
+  const ops = [];
+  const opts = [];
+  for (let i = 0, end = false; i < args.length; i++) {
+    const a = args[i];
+    if (!end && a === '--') { end = true; continue; }
+    if (!end && a.startsWith('--') && a.length > 2) {
+      const eq = a.indexOf('=');
+      const raw = eq > 0 ? a.slice(2, eq) : a.slice(2);
+      const cands = (g.all || g.long).filter((n) => n.startsWith(raw));
+      const name = cands.includes(raw) ? raw : cands.length === 1 ? cands[0] : raw;
+      let val = eq > 0 ? a.slice(eq + 1) : undefined;
+      if (val === undefined && g.long.includes(name)) val = args[++i];
+      opts.push([`--${name}`, val]);
+      continue;
+    }
+    if (!end && a.startsWith('-') && a !== '-') {
+      for (let k = 1; k < a.length; k++) {
+        if (g.short.includes(a[k])) { opts.push([`-${a[k]}`, k < a.length - 1 ? a.slice(k + 1) : args[++i]]); break; }
+        opts.push([`-${a[k]}`, undefined]);
+      }
+      continue;
+    }
+    ops.push({ v: a, i: i + 1 });
+  }
+  return { ops, opts };
+}
+const optVal = (opts, ...names) => { for (const [n, v] of opts) if (names.includes(n)) return v === undefined ? '' : v; return undefined; };
+const hasOpt = (opts, ...names) => opts.some(([n]) => names.includes(n));
+const joinBase = (dir, src) => `${dir.replace(/\/+$/, '')}/${path.basename(src)}`;
+// Where a copy / move / link lands: [{ v, i, src }] — `-t DIR` (each source at DIR/name), else
+// the last operand and, in case it is a directory, DIR/name of each source (a non-directory makes
+// that path ENOTDIR, which the policy allows).
+function landings(ops, opts, g) {
+  const dir = g.tdir ? optVal(opts, '-t', '--target-directory') : undefined;
+  if (dir !== undefined) return ops.map((o) => ({ v: joinBase(dir, o.v), i: o.i, src: o.v })).concat([{ v: dir }]);
+  if (ops.length < 2) return [];
+  const dest = ops[ops.length - 1];
+  if (hasOpt(opts, '-T', '--no-target-directory')) return ops.slice(0, -1).map((o) => ({ ...dest, src: o.v }));
+  return ops.slice(0, -1).flatMap((o) => [{ ...dest, src: o.v }, { v: joinBase(dest.v, o.v), i: o.i, src: o.v }]);
+}
+const WRITER_HEADS = new Set(['tee', 'sponge', 'shred', 'cp', 'rsync', 'ddrescue']);
+// toybox / `coreutils --coreutils-prog=X` / a launcher the extractor does not strip (chroot DIR,
+// unbuffer, systemd-run, …) run a later word as the command: start at the first writer head.
+function appletWords(words) {
+  const b = path.basename(words[0] || '');
+  const m = /^--coreutils-prog(?:-shebang)?=(.*)$/.exec(words[1] || '');
+  if (b === 'coreutils' && m) return { words: [m[1], ...words.slice(2)], shift: 1 };
+  if (b === 'toybox' || DD_LAUNCHERS.has(b)) {
+    const k = words.findIndex((x, j) => j > 0 && (WRITER_HEADS.has(path.basename(x)) || isDiskTool(path.basename(x)) || GRAMMAR[path.basename(x)]));
+    if (k > 0) return { words: words.slice(k), shift: k };
+  }
+  return { words, shift: 0 };
+}
+// What a command other than dd writes through its operands: [{ v, i, disk? }] (i = word index).
+function writeTargets(words) {
+  const { words: w, shift } = appletWords(words);
+  const h = path.basename(w[0] || '');
+  const at = (list) => list.map((o) => ({ v: o.v, i: o.i === undefined ? undefined : o.i + shift, disk: o.disk }));
+  const args = w.slice(1);
+  if (isDiskTool(h)) return at(args.flatMap((a, k) => (a.startsWith('-') && !a.includes('=') ? [] : [{ v: a.startsWith('-') ? a.slice(a.indexOf('=') + 1) : a, i: k + 1, disk: true }])));
+  const g = GRAMMAR[h];
+  if (!g || !WRITER_HEADS.has(h)) return [];
+  const { ops, opts } = getopt(args, g);
+  if (h === 'tee' || h === 'sponge' || h === 'shred') return at(ops);
+  if (h === 'cp') return at(landings(ops, opts, g));
+  if (h === 'ddrescue') return at(ops.slice(1));
+  // rsync: only --write-devices writes INTO a device (it otherwise replaces the node).
+  if (!hasOpt(opts, '--write-devices')) return [];
+  return ops.some((o) => /^[^/]*:/.test(o.v)) ? [] : at(landings(ops, opts, g));
+}
+// Links and nodes this string creates before writing through them (`ln -s /dev/sda x; cp img x`,
+// `ln -s /dev d; echo > d/sda`, `mknod x b 8 0`, `cp -a /dev/sda x`, `mv /dev/sda x`): a map from
+// each created path to what it points at (MKNOD for a device node), resolved by the policy in
+// place of the path. A relative symlink source resolves from the link's directory. Order is not
+// modelled — a link made anywhere in the string counts.
+function deviceAliases(commands, cwds) {
+  const created = new Map();
+  const put = (name, to, ds) => {
+    if (/[$`]/.test(name) || (to !== MKNOD && /[$`]/.test(to))) return;
+    for (const d of ds) if (d !== null) created.set(path.resolve(d, name), to);
+  };
+  commands.forEach((c, k) => {
+    const { words: w } = appletWords(c.words);
+    const h = path.basename(w[0] || '');
+    const ds = cwds[k];
+    const g = GRAMMAR[h];
+    if (!g || WRITER_HEADS.has(h) && h !== 'cp') return;
+    const { ops, opts } = getopt(w.slice(1), g);
+    if (h === 'mknod') { if (ops[1] && /^[bcu]$/.test(ops[1].v)) put(ops[0].v, MKNOD, ds); return; }
+    if (h === 'cp' && !hasOpt(opts, '-a', '-R', '-r', '-d', '-P', '-s', '--archive', '--recursive', '--no-dereference', '--symbolic-link')) return;
+    const symbolic = (h === 'ln' && hasOpt(opts, '-s', '--symbolic')) || (h === 'cp' && hasOpt(opts, '-s', '--symbolic-link'));
+    const lands = h === 'link' ? (ops.length === 2 ? [{ ...ops[1], src: ops[0].v }] : [])
+      : h === 'ln' && ops.length === 1 && optVal(opts, '-t', '--target-directory') === undefined ? [{ v: path.basename(ops[0].v), src: ops[0].v }]
+        : landings(ops, opts, g);
+    for (const l of lands) {
+      if (l.src === undefined) continue;
+      for (const d of ds) {
+        if (d === null) continue;
+        const at = path.resolve(d, l.v);
+        const to = symbolic && !path.isAbsolute(l.src) ? path.resolve(path.dirname(at), l.src) : path.resolve(d, l.src);
+        put(at, to, [d]);
+      }
+    }
+  });
+  return created;
+}
+// A device-write verdict for a command other than dd: a target known only at runtime and an
+// inherited descriptor are allowed (CC spawns the shell with fds 0-2 only; an fd opened in the
+// string is judged where it opens); some character devices are allowed by device number.
+function otherVerdict(v, unknown, cwd, home, vo, disk) {
+  const why = ddTargetVerdict(v, disk && unknown, cwd, home, { ...vo, pty: true });
+  if (!why) return null;
+  if (disk) return /inherited file descriptor/.test(why) ? null : why;
+  return /runtime|inherited file descriptor/.test(why) ? null : why;
+}
+// The first device write by a command other than dd: an output redirection anywhere in the string
+// (judged in every directory any command may run in), then the written operands of each command.
+function otherDeviceWrite(ex, cwds, home, vo, cwd) {
+  const all = [...new Set(cwds.flat())];
+  if (!all.length) all.push(cwd);   // `exec > /dev/sda` alone: no command, still a redirect
+  for (const r of ex.redirects || []) {
+    if (r.target === undefined) continue;
+    const foreign = vo.foreignOf(r.via || []);
+    for (const d of all) {
+      const why = otherVerdict(r.target, false, d, home, { ...vo, foreign }, false);
+      if (why) return { cmd: { words: [r.head || '( … )'], via: r.via || [] }, target: `> ${r.target}`, why };
+    }
+  }
+  for (let k = 0; k < ex.commands.length; k++) {
+    const c = ex.commands[k];
+    if (ddStart(c.words) >= 0) continue;
+    const foreign = vo.foreignOf(c.via);
+    const head = path.basename(appletWords(c.words).words[0] || '');
+    if (isDiskTool(head) && (c.via.some((v) => /^xargs\b/.test(v)) || path.basename(c.words[0]) === 'parallel')) {
+      return { cmd: c, target: '(input)', why: 'is a disk tool whose operands xargs / parallel supply at runtime' };
+    }
+    for (const t of writeTargets(c.words)) {
+      const unknown = isRuntime(t.v) || (c.unresolvedAt !== undefined && t.i !== undefined && t.i >= c.unresolvedAt);
+      if (t.disk && unknown) return { cmd: c, target: t.v || '$(…)', why: 'is a disk-tool argument known only at runtime' };
+      for (const d of cwds[k]) {
+        const why = otherVerdict(t.v, unknown, d, home, { ...vo, foreign }, t.disk);
+        if (why) return { cmd: c, target: t.v, why };
+      }
     }
   }
   return null;
@@ -462,7 +723,9 @@ const expandHome = (t, home) => (t === '~' ? home : t.startsWith('~/') ? home + 
 // A `cd` / `pushd` / `popd` moves its own shell scope and the scopes inside it, never the enclosing
 // shell; alternative forms of one `cd` leave several candidates (the git guard's model), and the
 // directory before a `cd` stays one, since the `cd` may fail (2026-10-07 close review, round 2).
-function commandCwds(commands, cwd, home, physicalHint = false) {
+// `cdpath`: CDPATH entries (from the string's own assignments and the environment; null = known
+// only at runtime) — a relative `cd x` not starting with `.` may land under any of them.
+function commandCwds(commands, cwd, home, physicalHint = false, cdpath = []) {
   const at = new Map();
   const prev = new Map();
   const base = new Map();
@@ -495,7 +758,10 @@ function commandCwds(commands, cwd, home, physicalHint = false) {
     const exp = expandHome(t, home);
     const unknown = /[$`]/.test(exp) || exp === '' || /^~/.test(exp) || (c.unresolvedAt !== undefined && i >= c.unresolvedAt);
     if (!c.alt) { base.set(sc, lookup(sc)); prev.set(sc, base.get(sc)); at.set(sc, [...base.get(sc)]); }
-    const next = (base.get(sc) || lookup(sc)).flatMap((d) => (unknown || (d === null && !path.isAbsolute(exp)) ? [null] : cdTargets(d, exp, mode, physicalHint)));
+    const viaCdpath = cdpath.length && !unknown && !path.isAbsolute(exp) && !/^\.\.?(?:\/|$)/.test(exp);
+    const next = (base.get(sc) || lookup(sc)).flatMap((d) => (unknown || (d === null && !path.isAbsolute(exp)) ? [null]
+      : cdTargets(d, exp, mode, physicalHint).concat(viaCdpath ? cdpath.flatMap((e) => (e === null || (d === null && !path.isAbsolute(e)) ? [null]
+        : cdTargets(e === '' ? d : path.resolve(d, e), exp, mode, physicalHint))) : [])));
     at.set(sc, [...new Set([...(at.get(sc) || []), ...next])]);
     return lookup(sc);
   });
@@ -505,6 +771,13 @@ function ddReason(c, hit) {
   return wrap(`Deny-rule guard: \`${clip(oneLine(c.words.join(' ')), 60)}\` writes to \`${clip(hit.target, 40)}\`, which ${hit.why}` +
     `${c.via.length ? ` (reached via ${c.via.join(' > ')})` : ''}.\n` +
     'dd may not write a device from this session (accident tripwire). If the operator needs this run, they can run it themselves with `! <command>`.');
+}
+
+function deviceReason(hit) {
+  const c = hit.cmd;
+  return wrap(`Deny-rule guard: \`${clip(oneLine(c.words.join(' ')), 60)}\` writes to \`${clip(hit.target, 40)}\`, which ${hit.why}` +
+    `${c.via.length ? ` (reached via ${c.via.join(' > ')})` : ''}.\n` +
+    'No command may write a device from this session (accident tripwire). If the operator needs this run, they can run it themselves with `! <command>`.');
 }
 
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -525,6 +798,7 @@ function wrap(text) {
   return out.join('\n');
 }
 
+const DEVICE_HINT_RE = /\bdd\b|\/dev\b|\bwsl(?:\.exe)?\b|\b(?:mknod|wipefs|blkdiscard|[sg]?fdisk|sgdisk|parted|mkswap|mkfs|mke2fs|cryptsetup|badblocks|shred|ddrescue)\b/;
 const WHY = "Claude Code's own matcher does not look inside bash -c / sh -c / eval bodies or past a PATH= prefix, so this hook re-applies the live deny list there.";
 
 function ruleReason(hit, cand, via, file) {
@@ -572,9 +846,21 @@ function evaluate(command, env = process.env, cwd = undefined) {
     const ex = extractCommands(command);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));
     const home = env.HOME || os.homedir();
-    const cwds = commandCwds(ex.commands, cwd || process.cwd(), home, PHYSICAL_HINT_RE.test(command));
+    const cdpath = [];
+    for (const m of command.matchAll(/(?:^|[\s;&|({])(?:export\s+|local\s+|declare\s+(?:-\w+\s+)?)?CDPATH=("[^"]*"|'[^']*'|[^\s;&|)]*)/g)) {
+      const val = m[1].replace(/^(["'])(.*)\1$/, '$2');
+      for (const e of val.split(':')) cdpath.push(/[$`]/.test(e) ? null : expandHome(e, home));
+    }
+    if (env.CDPATH) for (const e of String(env.CDPATH).split(':')) cdpath.push(expandHome(e, home));
+    const cwds = commandCwds(ex.commands, cwd || process.cwd(), home, PHYSICAL_HINT_RE.test(command), cdpath);
+    const here = String(env.WSL_DISTRO_NAME || '').toLowerCase();
+    const foreignOf = (via) => via.some((v) => {
+      const m = /^wsl -d (.*?)(?: \(stdin shell\))?$/.exec(v);
+      return Boolean(m) && (m[1] === '' || m[1] === '(system)' || /[$`]/.test(m[1]) || m[1].toLowerCase() !== here);
+    });
+    const vo = { created: deviceAliases(ex.commands, cwds), foreignOf };
     for (let k = 0; k < ex.commands.length; k++) {
-      const hit = ddDeviceWrite(ex.commands[k], cwds[k], home);
+      const hit = ddDeviceWrite(ex.commands[k], cwds[k], home, { created: vo.created, foreign: foreignOf(ex.commands[k].via) });
       if (hit) return { code: 'dd-device', reason: ddReason(ex.commands[k], hit) };
     }
     if (/\bdd\b/.test(command) && RUNTIME_CODE_RE.test(command)) {
@@ -583,9 +869,11 @@ function evaluate(command, env = process.env, cwd = undefined) {
     const ddK = ex.commands.findIndex((c) => ddStart(c.words) > 0);
     const maybeK = ddK >= 0 ? ddK : ex.commands.findIndex((c) => ddStart(c.words) === 0);
     if (maybeK >= 0) {
-      const hit = ddInheritedWrite(ex.redirects || [], [...new Set(cwds.flat())], home, ddK >= 0, definedFunctions(command));
+      const hit = ddInheritedWrite(ex.redirects || [], [...new Set(cwds.flat())], home, ddK >= 0, definedFunctions(command), vo);
       if (hit) return { code: 'dd-device', reason: ddReason(ex.commands[maybeK], hit) };
     }
+    const dev = otherDeviceWrite(ex, cwds, home, vo, cwd || process.cwd());
+    if (dev) return { code: 'device-write', reason: deviceReason(dev) };
     const rules = [];
     for (const src of resolveSettingsSources(env, cwd)) {
       let got;
@@ -624,8 +912,9 @@ function evaluate(command, env = process.env, cwd = undefined) {
     }
     return null;
   } catch (err) {
-    // A `dd` word also fails closed: the dd clause is always on, so a crash must not read as safe.
-    return WRAP_HINT_RE.test(String(command)) || /\bdd\b/.test(String(command)) ? { code: 'internal-error', reason: internalReason(err) } : null;
+    // A `dd` word, a /dev path, wsl or a disk tool also fails closed: the device clauses are always
+    // on, so a crash must not read as safe.
+    return WRAP_HINT_RE.test(String(command)) || DEVICE_HINT_RE.test(String(command)) ? { code: 'internal-error', reason: internalReason(err) } : null;
   }
 }
 
