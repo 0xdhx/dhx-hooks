@@ -152,6 +152,12 @@ const WRAPPERS = {
   flock: new Set(['-w', '-E', '--timeout', '--wait', '--conflict-exit-code']),
   script: new Set(['-E', '-T', '-m', '-o', '-O', '-B', '-I', '--echo', '--log-timing', '--logging-format',
     '--output-limit', '--log-out', '--log-io', '--log-in']),
+  // systemd 255: the command goes to the service manager, which runs it as the operator (or
+  // --uid); getopt stops at the first operand.
+  'systemd-run': new Set(['-H', '-M', '-u', '-p', '-E', '--host', '--machine', '--unit', '--property',
+    '--description', '--slice', '--expand-environment', '--service-type', '--uid', '--gid', '--nice',
+    '--working-directory', '--setenv', '--path-property', '--socket-property', '--on-active', '--on-boot',
+    '--on-startup', '--on-unit-active', '--on-unit-inactive', '--on-calendar', '--timer-property']),
   unshare: new Set(['-R', '-w', '-S', '-G', '--setuid', '--setgid', '--root', '--wd', '--propagation',
     '--setgroups', '--monotonic', '--boottime']),
   nsenter: new Set(['-t', '-S', '-G', '--target', '--setuid', '--setgid']),
@@ -278,6 +284,7 @@ const WRAP_CAPTURE = {
   sudo: { '-D': 'chdir', '--chdir': 'chdir' },
   run0: { '-D': 'chdir', '--chdir': 'chdir' },
   env: { '-C': 'chdir', '--chdir': 'chdir' },
+  'systemd-run': { '--working-directory': 'chdir' },
 };
 const shq = (x) => `'${x.replace(/'/g, "'\\''")}'`;
 // A directory for a `cd` the extractor writes: quoted, except a leading `~` / `~/`, which the

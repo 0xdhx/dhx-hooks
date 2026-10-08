@@ -676,6 +676,8 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   // Oracle full pass 2026-10-08: GNU time's options hid its command, and -o FILE was never judged.
   dev('/usr/bin/time -o DISK', '/usr/bin/time -o /dev/sda true', 'block');
   ddb('/usr/bin/time -v dd to a disk', '/usr/bin/time -v dd if=/dev/zero of=/dev/sda');
+  dev('systemd-run --working-directory=/dev', 'systemd-run --user --wait --working-directory=/dev tee sda', 'block');
+  dev('systemd-run --working-directory=/tmp', 'systemd-run --user --wait --working-directory=/tmp tee sda', 'allow');
   dev('/usr/bin/time -o a file', '/usr/bin/time -o /tmp/dhx-probe-time true', 'allow');
   dev('script -qec CMD to a file', 'script -qec true /tmp/dhx-probe-typescript', 'allow');
   dev('script -qec CMD /dev/null (the corpus shape)', "script -qec 'bash -c true' /dev/null", 'allow');

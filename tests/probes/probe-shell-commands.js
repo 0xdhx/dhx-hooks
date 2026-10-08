@@ -87,6 +87,13 @@ cell('bwrap OPTIONS -- CMD', 'bwrap --ro-bind / / --dev /dev --unshare-net -- fa
 cell('bwrap CMD without --', 'bwrap --bind /a /b --setenv HOME /h --die-with-parent fakecmdR6 x', { want: ['fakecmdR6 x'] });
 cell('bwrap two-operand --chmod and one-operand --perms', 'bwrap --chmod 0755 /x --perms 0644 --tmpfs /t fakecmdR6 x', { want: ['fakecmdR6 x'] });
 cell('bwrap bash -c body', "bwrap --ro-bind / / -- bash -c 'fakecmdR6 --force x'", { want: ['fakecmdR6 --force x'] });
+// systemd-run hands its command to the service manager (oracle full pass 2026-10-08: real
+// `systemd-run --user --wait --pipe … CMD` calls left CMD unjudged; the oracle saw it only as an
+// `over` head, since the manager, not the string, runs the payload).
+cell('systemd-run --user --wait --pipe -q CMD', 'systemd-run --user --wait --pipe -q fakecmdR7 --force x', { only: ['fakecmdR7 --force x'] });
+cell('systemd-run -p NAME=VALUE --unit U CMD', 'systemd-run --user -p MemoryMax=1G --unit u1 --collect fakecmdR7 x', { only: ['fakecmdR7 x'] });
+cell('systemd-run --slice=S --scope bash -c', "systemd-run --user --scope --slice=bench.slice bash -c 'fakecmdR7 --force x'", { want: ['fakecmdR7 --force x'] });
+cell('systemd-run -E clustered value', 'systemd-run -qE A=1 -- fakecmdR7 x', { only: ['fakecmdR7 x'] });
 cell('time keyword -p (control)', 'time -p fakecmdR5 x', { only: ['fakecmdR5 x'] });
 // The keyword with another option runs a command named `-v` and fails; judging x there is the
 // deliberate over-read (the tokenizer cannot tell every binary spelling from the keyword).
