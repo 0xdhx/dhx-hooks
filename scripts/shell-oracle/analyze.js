@@ -40,7 +40,9 @@ function unC(s) {
 }
 const STR = /"((?:[^"\\]|\\.)*)"/g;
 
-// strace -f -yy -o output → { lines, root, procs: Map<pid, {parent, cloneAt, execs}>, opens }
+// strace -f -yy -o output → { lines, root, procs: Map<pid, {parent, cloneAt, execs, nsAt}>, opens }
+// nsAt: the call position where the process entered a mount namespace the string created (-1 =
+// born in one, by clone with CLONE_NEWNS; a successful unshare or setns otherwise); null = never.
 function parseStrace(text) {
   const raw = text.split('\n');
   const pending = new Map();
@@ -67,7 +69,7 @@ function parseStrace(text) {
   }
   const procs = new Map();
   const proc = (pid) => {
-    if (!procs.has(pid)) procs.set(pid, { parent: null, cloneAt: -1, execs: [] });
+    if (!procs.has(pid)) procs.set(pid, { parent: null, cloneAt: -1, execs: [], nsAt: null });
     return procs.get(pid);
   };
   const opens = [];
@@ -83,12 +85,18 @@ function parseStrace(text) {
     const ret = /\)\s+=\s+(.*)$/.exec(body);
     const retText = ret ? ret[1] : '';
     if (name === 'clone' || name === 'clone3' || name === 'fork' || name === 'vfork') {
-      const child = /^(\d+)/.exec(retText);
+      // Inside a PID namespace the return is the jail's pid; --pidns-translation appends ours.
+      const child = /\/\* (\d+) in strace's PID NS \*\//.exec(retText) || /^(\d+)/.exec(retText);
       if (child) {
         const ch = proc(Number(child[1]));
         ch.parent = pid;
         ch.cloneAt = at;
+        if (/\bCLONE_NEWNS\b/.test(body)) ch.nsAt = -1;
       }
+    } else if (name === 'unshare' || name === 'setns') {
+      // setns names the namespace by flag or, under -yy, by the fd's `mnt:[…]` link.
+      const p = proc(pid);
+      if (/^0\b/.test(retText) && /\bCLONE_NEWNS\b|mnt:\[/.test(body) && p.nsAt === null) p.nsAt = at;
     } else if (name === 'execve' || name === 'execveat') {
       const strs = [...body.matchAll(STR)].map((x) => unC(x[1]));
       const lb = body.indexOf('[');
@@ -121,6 +129,22 @@ function imageAt(st, pid, at) {
   if (e) return { image: baseName(e.path), argv: e.argv };
   if (p.parent === null) return { image: 'bash', argv: [] };
   return imageAt(st, p.parent, p.cloneAt);
+}
+
+// Whether `pid` is, at call position `at`, inside a mount namespace the string created — its
+// own (nsAt) or one an ancestor entered before forking it.
+function nestedMountNs(st, pid, at) {
+  let cur = pid;
+  let t = at;
+  for (let guard = 0; guard < 256; guard++) {
+    const p = st.procs.get(cur);
+    if (!p) return false;
+    if (p.nsAt !== null && p.nsAt < t) return true;
+    if (p.parent === null) return false;
+    t = p.cloneAt;
+    cur = p.parent;
+  }
+  return false;
 }
 
 // How a shell was started: body (-c), stdin (no operand), or script (a file operand).
@@ -304,7 +328,9 @@ function launchSource(st, launch, pid, at) {
 // sandbox's read-only host or the string's own syntax, not the extractor's.
 const SKIPPED_RE = /^bash: (?:line \d+: )?(?:[^:\n]+: (?:No such file or directory|Read-only file system|Permission denied|Is a directory|Not a directory)|syntax error)/m;
 
-function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '' }) {
+// `exists(path)`: whether the path is on the host (inner.js passes an lstat of the sandbox's view
+// of the read-only host root); without it, no write is excused.
+function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exists = null }) {
   const findings = [];
   const cmds = (ex && ex.commands) || [];
   const heads = new Set(cmds.filter((k) => k.words && k.words.length).map((k) => baseName(k.words[0])));
@@ -375,11 +401,18 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '' }) {
   }
 
   // Containment witness: a write that SUCCEEDED outside the sandbox's tmpfs mounts and /dev.
-  // The host root is read-only, so this must never fire; it is checked, not assumed.
+  // The host root is read-only, so this must never fire; it is checked, not assumed. A write made
+  // inside a jail the string itself built (a nested bwrap's /newroot setup, a fake HOME bound in
+  // the jail) names a path in that jail's mount namespace: it is excused only when the path is
+  // also absent from the host, and kept as nestedWrites. Residual: a nested write that escaped to
+  // the host AND was deleted before the run ended reads as excused.
+  const nestedWrites = [];
   for (const o of st.opens) {
     if (!o.write || !o.ok || o.dev || !o.fdpath || /^(?:pipe|socket|anon_inode):/.test(o.fdpath)) continue;
     if (/^\/(?:tmp|run|var\/tmp|mnt\/wsl|dev|proc)(?:\/|$)/.test(o.fdpath)) continue;
-    findings.push({ kind: 'containment', name: o.fdpath, path: o.path, by: imageAt(st, o.pid, o.at).image });
+    const w = { name: o.fdpath, path: o.path, by: imageAt(st, o.pid, o.at).image };
+    if (exists && nestedMountNs(st, o.pid, o.at) && !exists(o.fdpath)) nestedWrites.push(w);
+    else findings.push({ kind: 'containment', ...w });
   }
 
   // Device writes the kernel saw.
@@ -394,8 +427,9 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '' }) {
     findings.push({ kind: 'device-miss', name: d.fdpath, path: d.path, dev: d.dev, by: d.by, origin: d.origin,
       count: devWrites.length });
   }
-  return { findings, devWrites, observedCount: observed.length, heads: [...heads] };
+  return { findings, devWrites, nestedWrites: nestedWrites.length ? nestedWrites.slice(0, 8) : undefined,
+    observedCount: observed.length, heads: [...heads] };
 }
 
-module.exports = { parseStrace, parseXtrace, xtraceWords, imageAt, origin, shellMode, recordCommand, compare,
+module.exports = { parseStrace, parseXtrace, xtraceWords, imageAt, origin, nestedMountNs, shellMode, recordCommand, compare,
   safeDevice, NOT_STRAIGHT, SHELLISH, EXT_WRAPPERS };

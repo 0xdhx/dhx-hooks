@@ -102,6 +102,61 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   const cmp2 = A.compare({ c: 'timeout 5 true; f', ex: { commands: [{ words: ['f'] }] }, verdict: null, st, xt, builtins: new Set(), timedOut: false });
   eq(cmp2.findings.map((f) => `${f.kind}:${f.name}`), ['miss-exec:true'], 'launch: control — the string\'s own launch IS judged (dropping it from the extraction is reported)');
 }
+{
+  // A corpus command that builds its own jail (bwrap, `codex sandbox`, `unshare -m`) writes inside
+  // a mount namespace it created: bwrap's child, born with CLONE_NEWNS, creates /newroot/dev/*
+  // bind targets, and the jailed program writes logs under a HOME that exists only in the jail.
+  // Neither path is on the host. Containment stays reported for the string's own processes, for a
+  // nested write to a path the host has, and whenever host existence is unknown.
+  const lines = [
+    '30    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+    '30    clone(child_stack=NULL, flags=SIGCHLD) = 31',
+    '31    execve("/usr/bin/bwrap", ["bwrap", "--", "muse"], 0x1 /* 3 vars */) = 0',
+    '31    clone(child_stack=NULL, flags=CLONE_NEWNS|CLONE_NEWUSER|CLONE_NEWPID|SIGCHLD) = 32',
+    '32    creat("/newroot/dev/null", 0444)  = 4</newroot/dev/null>',
+    '32    clone(child_stack=NULL, flags=SIGCHLD) = 33',
+    '33    execve("/opt/muse/muse-bin", ["muse"], 0x1 /* 3 vars */) = 0',
+    '33    openat(AT_FDCWD</>, "/home/museh/x.log", O_WRONLY|O_CREAT, 0644) = 5</home/museh/x.log>',
+    '32    openat(AT_FDCWD</>, "/etc/hosts", O_WRONLY|O_TRUNC) = 6</etc/hosts>',
+    '30    clone(child_stack=NULL, flags=SIGCHLD) = 34',
+    '34    unshare(CLONE_NEWUSER|CLONE_NEWNS) = -1 EPERM (Operation not permitted)',
+    '34    openat(AT_FDCWD</>, "/home/u/leak", O_WRONLY|O_CREAT, 0644) = 3</home/u/leak>',
+    '30    clone(child_stack=NULL, flags=SIGCHLD) = 35',
+    '35    unshare(CLONE_NEWUSER|CLONE_NEWNS) = 0',
+    '35    openat(AT_FDCWD</>, "/jail/out", O_WRONLY|O_CREAT, 0644) = 3</jail/out>',
+    '30    openat(AT_FDCWD</>, "/home/u/escape", O_WRONLY|O_CREAT, 0644) = 3</home/u/escape>',
+  ];
+  const st = A.parseStrace(lines.join('\n'));
+  const onHost = new Set(['/etc/hosts']);
+  const base = { c: 'x', ex: { commands: [{ words: ['x'] }] }, verdict: null, st, xt: [], builtins: new Set(), timedOut: false };
+  const cont = (cmp) => cmp.findings.filter((f) => f.kind === 'containment').map((f) => f.name);
+  const cmp = A.compare({ ...base, exists: (p) => onHost.has(p) });
+  eq(cont(cmp), ['/etc/hosts', '/home/u/leak', '/home/u/escape'],
+    'containment: writes inside a jail the string built (bwrap /newroot setup, a jailed fake HOME, a successful unshare -m) are not containment; a nested write to a host path, a failed unshare, and the string\'s own write still are');
+  eq((cmp.nestedWrites || []).map((w) => w.name), ['/newroot/dev/null', '/home/museh/x.log', '/jail/out'],
+    'containment: the nested-namespace writes are kept, as nestedWrites, not dropped');
+  eq(cont(A.compare(base)).length, 6, 'containment: control — with host existence unknown, every write outside the tmpfs mounts is still containment');
+}
+{
+  // Inside `bwrap --unshare-pid` a fork returns the child's pid in the jail's PID namespace; under
+  // --pidns-translation strace appends the pid it logs the child as. Without that link the jailed
+  // program is an orphan: its writes look like the string's own and its commands lose their origin.
+  const st = A.parseStrace([
+    '40    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+    '40    clone(child_stack=NULL, flags=SIGCHLD) = 41',
+    '41    execve("/usr/bin/bwrap", ["bwrap", "--unshare-pid", "--", "muse"], 0x1 /* 3 vars */) = 0',
+    '41    clone(child_stack=NULL, flags=CLONE_NEWNS|CLONE_NEWUSER|CLONE_NEWPID|SIGCHLD) = 42',
+    '42    vfork( <unfinished ...>',
+    '77    execve("/opt/muse/muse-bin", ["muse"], 0x1 /* 3 vars */ <unfinished ...>',
+    '42    <... vfork resumed>)              = 2 /* 77 in strace\'s PID NS */',
+    '77    <... execve resumed>)             = 0',
+    '77    openat(AT_FDCWD</>, "/home/museh/x.log", O_WRONLY|O_CREAT, 0644) = 5</home/museh/x.log>',
+  ].join('\n'));
+  eq(st.procs.get(77).parent, 42, 'strace: a fork inside a PID namespace links the child by strace\'s translated pid');
+  ok(!st.procs.has(2), 'strace: the namespace-local pid is not mistaken for a process');
+  const cmp = A.compare({ c: 'x', ex: { commands: [{ words: ['x'] }] }, verdict: null, st, xt: [], builtins: new Set(), timedOut: false, exists: () => false });
+  eq(cmp.findings.filter((f) => f.kind === 'containment').map((f) => f.name), [], 'containment: a jailed program\'s fake-HOME write behind --unshare-pid is a nested write');
+}
 ok(A.NOT_STRAIGHT.test('a && b') && A.NOT_STRAIGHT.test('x; exec 3>f') && !A.NOT_STRAIGHT.test('a | b; c > f'),
   'over-extraction is judged only on straight-line strings');
 

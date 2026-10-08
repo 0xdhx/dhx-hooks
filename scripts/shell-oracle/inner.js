@@ -74,8 +74,8 @@ const bashEnv = { PATH: `${path.join(HERE, 'standins')}:${hostPath}`,
   LANG: 'C.UTF-8', TERM: 'dumb', WSL_DISTRO_NAME: process.env.WSL_DISTRO_NAME,
   BASH_ENV: path.join(HERE, 'prelude.bash'), ORACLE_XT: XT, ORACLE_EXTGLOB: kase.extglob ? '1' : '' };
 const t0 = Date.now();
-const r = spawnSync('strace', ['-f', '-qq', '-yy', '-s', '65535', '-o', ST,
-  '-e', 'trace=execve,execveat,open,openat,openat2,creat,clone,clone3,fork,vfork', '-e', 'signal=none',
+const r = spawnSync('strace', ['-f', '-qq', '-yy', '--pidns-translation', '-s', '65535', '-o', ST,
+  '-e', 'trace=execve,execveat,open,openat,openat2,creat,clone,clone3,fork,vfork,unshare,setns', '-e', 'signal=none',
   'timeout', '-k', '1', String(T), 'bash', '-c', c],
 { cwd, env: bashEnv, stdio: ['ignore', 'ignore', errFd], timeout: (T + 8) * 1000, killSignal: 'SIGKILL' });
 fs.closeSync(errFd);
@@ -88,7 +88,9 @@ const st = A.parseStrace(read(ST));
 const xt = A.parseXtrace(read(XT));
 const out = { rc: r.status, timedOut, ms, cwd, cwdFallback, staticError, verdict };
 if (verdict !== undefined) {
-  const cmp = A.compare({ c, ex, verdict, st, xt, builtins: new Set(kase.builtins || []), timedOut, stderr: err });
+  // The sandbox's view of the host root IS the host (read-only bind): a path absent here is not on it.
+  const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
+  const cmp = A.compare({ c, ex, verdict, st, xt, builtins: new Set(kase.builtins || []), timedOut, stderr: err, exists });
   Object.assign(out, cmp);
   out.extracted = (ex.commands || []).length;
   out.opaque = (ex.opaque || []).length;
