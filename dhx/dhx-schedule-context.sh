@@ -65,8 +65,8 @@ export DHX_SCHEDULE_CACHE_DIR="$CACHE_DIR"
 #
 # VALIDATED, NEVER TRUSTED: the parent is the only expected source, but this reads an
 # environment variable, so anything could set it. Only a 16-char lowercase-hex digest is
-# forwarded; anything else becomes empty and the Node side's isDigestKey() records null —
-# exactly the state this leg had before the forwarding existed, which is the safe floor.
+# forwarded; anything else becomes empty, and the renderer then writes NO record (cross-repo
+# render.cjs "NO DIGEST, NO RECORD", 2026-10-08 — it once recorded a null digest here).
 EVENT_HASH="${DHX_SCHEDULE_EVENT_HASH:-}"
 if [ "${#EVENT_HASH}" -ne 16 ] || [ -n "${EVENT_HASH//[0-9a-f]/}" ]; then
   EVENT_HASH=""

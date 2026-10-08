@@ -64,7 +64,8 @@ export DHX_SCHEDULE_CACHE_DIR="$CACHE_DIR"
 # digest is its only chain consumer.
 # Digest chain: sha256sum, then shasum -a 256 (macOS) — the dhx/dhx-poll-guard.sh SESSION_HASH
 # precedent. Inlined (no sourced lib) so this file stays a single self-contained unit. Neither
-# tool present -> empty, and the renderer records the pre-forwarding floor, as before.
+# tool present -> empty, and the renderer writes NO record for it (cross-repo render.cjs "NO DIGEST,
+# NO RECORD", 2026-10-08): the session's reference beats then go unpaired and it reads DEAD.
 _dhx_digest16() {
   if command -v sha256sum >/dev/null 2>&1; then printf '%s' "$1" | sha256sum 2>/dev/null | cut -c1-16
   elif command -v shasum >/dev/null 2>&1; then printf '%s' "$1" | shasum -a 256 2>/dev/null | cut -c1-16
