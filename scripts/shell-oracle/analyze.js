@@ -7,7 +7,15 @@
 //   program  some ancestor is another program (git running a hook, npm a script, make a
 //            recipe): not text the guards can see, never a finding;
 //   script   some ancestor is a shell running a script FILE (`bash x.sh`, `sh x.sh`): the
-//            extractor's stated residual, never a finding.
+//            extractor's stated residual, never a finding;
+//   runtime  its text is text the string got at runtime and then ran — an `eval` whose operand,
+//            a `bash -c` whose body, a stdin shell whose input the extractor saw as runtime (a
+//            `$( )` result, a variable, a file a pipeline read), or a function such an eval
+//            defined: the extractor's stated file residual (2026-10-07 fork B), never a finding.
+//            Decided only on positive evidence from the extractor's own view of each carrier
+//            (runtimeContext); a command whose name a runtime carrier's literal text spells, or
+//            that runs in a function the string itself defines, is still judged;
+//   untraced an xtrace record from a pid strace never saw (it outlived its tracer): unknown.
 // The wrapper list below is the oracle's own, from each tool's real behaviour — not the
 // extractor's table, or the two would agree by construction.
 'use strict';
@@ -37,12 +45,20 @@ const ptyAlloc = (o, argv) => o.dev && o.dev.type === 'char' && o.dev.major === 
 const baseName = (p) => String(p).replace(/\/+$/, '').split('/').pop();
 
 // --- C-escaped strace strings ---
+// strace prints every non-ASCII byte as an escape; the bytes decode as UTF-8, as bash's xtrace
+// and the string itself do (a `—` in an argv must compare equal to the `—` in a record).
 function unC(s) {
-  return s.replace(/\\(x[0-9a-fA-F]{2}|[0-7]{1,3}|.)/g, (_, e) => {
-    if (e[0] === 'x') return String.fromCharCode(parseInt(e.slice(1), 16));
-    if (/^[0-7]/.test(e)) return String.fromCharCode(parseInt(e, 8));
-    return { n: '\n', t: '\t', r: '\r', v: '\v', f: '\f', a: '\x07', b: '\b', e: '\x1b' }[e] ?? e;
-  });
+  const bytes = [];
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '\\' || i + 1 >= s.length) { bytes.push(...Buffer.from(s[i], 'utf8')); continue; }
+    const m = /^(x[0-9a-fA-F]{2}|[0-7]{1,3}|.)/.exec(s.slice(i + 1, i + 4));
+    const e = m[1];
+    i += e.length;
+    if (e[0] === 'x') bytes.push(parseInt(e.slice(1), 16));
+    else if (/^[0-7]/.test(e)) bytes.push(parseInt(e, 8) & 0xff);
+    else bytes.push(({ n: 10, t: 9, r: 13, v: 11, f: 12, a: 7, b: 8, e: 27 })[e] ?? e.charCodeAt(0));
+  }
+  return Buffer.from(bytes).toString('utf8');
 }
 const STR = /"((?:[^"\\]|\\.)*)"/g;
 
@@ -88,7 +104,8 @@ function parseStrace(text) {
     const sc = /^(\w+)\(/.exec(body);
     if (!sc) continue;
     const name = sc[1];
-    const ret = /\)\s+=\s+(.*)$/.exec(body);
+    // The LAST `) = `: an argument string can hold one (an execve of a string reading `f(x) = 1`).
+    const ret = /^.*\)\s+=\s+(.*)$/s.exec(body);
     const retText = ret ? ret[1] : '';
     if (name === 'clone' || name === 'clone3' || name === 'fork' || name === 'vfork') {
       // Inside a PID namespace the return is the jail's pid; --pidns-translation appends ours.
@@ -105,9 +122,14 @@ function parseStrace(text) {
       if (/^0\b/.test(retText) && /\bCLONE_NEWNS\b|mnt:\[/.test(body) && p.nsAt === null) p.nsAt = at;
     } else if (name === 'execve' || name === 'execveat') {
       const strs = [...body.matchAll(STR)].map((x) => unC(x[1]));
+      // argv: the strings of the first array, read string by string (an argument can hold `], `).
+      const argv = [];
       const lb = body.indexOf('[');
-      const rb = body.indexOf('], ');
-      const argv = lb >= 0 && rb > lb ? [...body.slice(lb, rb).matchAll(STR)].map((x) => unC(x[1])) : [];
+      if (lb >= 0) {
+        const re = /\s*"((?:[^"\\]|\\.)*)"(?:\.\.\.)?\s*(,|\])/y;
+        re.lastIndex = lb + 1;
+        for (let m; (m = re.exec(body));) { argv.push(unC(m[1])); if (m[2] === ']') break; }
+      }
       proc(pid).execs.push({ at, path: strs[0] || '', argv, ok: /^0\b/.test(retText) });
     } else if (name === 'open' || name === 'openat' || name === 'openat2' || name === 'creat') {
       const s = [...body.matchAll(STR)];
@@ -173,29 +195,55 @@ function shellMode(argv) {
   return 'stdin';
 }
 
-// Judged over every image a process held before `t`, not only the last: a script that ends in
-// `exec flock … node` leaves flock as the image, and the script it was is still its origin.
-function imageClass(image, argv) {
-  if (!SHELLISH.has(image) && !EXT_WRAPPERS.has(image)) return 'program';
-  if (SHELLISH.has(image) && argv.length && shellMode(argv) === 'script') return 'script';
+// The body word of a `-c` shell (bash's first non-option argument after the c flag), or null.
+function shellBody(argv) {
+  let c = false;
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') return c && i + 1 < argv.length ? argv[i + 1] : null;
+    if (/^[-+]/.test(a) && a.length > 1) {
+      if (/^-[A-Za-z]*c[A-Za-z]*$/.test(a)) c = true;
+      else if (['-o', '+o', '-O', '+O', '--rcfile', '--init-file'].includes(a)) i++;
+      continue;
+    }
+    return c ? a : null;
+  }
   return null;
 }
 
-function origin(st, pid, at) {
+// Judged over every image a process held before `t`, not only the last: a script that ends in
+// `exec flock … node` leaves flock as the image, and the script it was is still its origin.
+// `rt` + `pid`: the runtime context (runtimeContext) and the process holding the image — a
+// shell running text the string got at runtime is `runtime`. Without them, never.
+function imageClass(image, argv, rt = null, pid = null, at = null) {
+  if (!SHELLISH.has(image) && !EXT_WRAPPERS.has(image)) return 'program';
+  if (SHELLISH.has(image) && argv.length && shellMode(argv) === 'script') return 'script';
+  if (rt && pid !== null && SHELLISH.has(image) && argv.length && rt.shellRuntime(argv, pid, at)) return 'runtime';
+  return null;
+}
+
+function origin(st, pid, at, rt = null) {
   let cur = pid;
   let t = at;
   for (let guard = 0; guard < 256; guard++) {
     const p = st.procs.get(cur);
     const held = p ? p.execs.filter((x) => x.ok && x.at < t) : [];
     if (!held.length) {
+      // An inherited image is judged where it was exec'd, further up the walk.
       const { image, argv } = imageAt(st, cur, t);
       const k = imageClass(image, argv);
       if (k) return k;
     }
     for (const x of held) {
-      const k = imageClass(baseName(x.path), x.argv);
+      const k = imageClass(baseName(x.path), x.argv, rt, cur, x.at);
       if (k) return k;
     }
+    // A process a record launched carries that record's origin down the whole subtree: one
+    // from a sourced file or a script is the residual (a `bash -c "$x"` a sourced function
+    // runs), one from runtime text is runtime (a `bash -c '…'` inside eval'd file text).
+    const lr = rt && rt.launchedBy(cur);
+    if (lr && lr.source !== '' && lr.source !== 'environment') return 'script';
+    if (lr && lr.runtime) return 'runtime';
     if (!p || p.parent === null) return 'string';
     t = p.cloneAt;
     cur = p.parent;
@@ -203,7 +251,11 @@ function origin(st, pid, at) {
   return 'program';
 }
 
-// --- bash xtrace (PS4 = '+\x01$BASHPID\x03$BASH_SOURCE\x02 ') ---
+// --- bash xtrace (PS4 = '+\x01$BASHPID\x03$BASH_SOURCE\x04$FUNCNAME\x05$BASH_SUBSHELL\x02 ') ---
+// xtrace repeats PS4's first character once per indirection level: an `eval` body, a sourced
+// file, a `$( )` / `<( )` body each trace one `+` deeper than the command that opened them.
+// BASH_SUBSHELL counts `$( )` / `<( )` / `( )` subshells but not pipeline stages, so depth minus
+// subshell (`level`) is the eval / source nesting alone.
 function xtraceWords(s) {
   const words = [];
   let w = null;
@@ -241,13 +293,14 @@ function xtraceWords(s) {
 function parseXtrace(text) {
   const recs = [];
   // Markers are found ANYWHERE: a record can land between two chunks of another's line.
-  const re = /\+*\x01(\d+)\x03([^\x02\n]*)\x02 /g;
+  const re = /(\+*)\x01(\d+)\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+))?)?\x02 /g;
   const marks = [...text.matchAll(re)];
   for (let k = 0; k < marks.length; k++) {
     const m = marks[k];
     const start = m.index + m[0].length;
     const end = k + 1 < marks.length ? marks[k + 1].index : text.length;
-    recs.push({ pid: Number(m[1]), source: m[2], words: xtraceWords(text.slice(start, end)) });
+    recs.push({ pid: Number(m[2]), depth: m[1].length || 1, source: m[3], fn: m[4] || '', sub: Number(m[5] || 0),
+      words: xtraceWords(text.slice(start, end)) });
   }
   return recs;
 }
@@ -300,11 +353,11 @@ function launchSources(st, xt) {
     if (k >= r.words.length) continue;
     const n = baseName(r.words[k]);
     if (!own.has(r.pid)) own.set(r.pid, new Map());
-    if (!own.get(r.pid).has(n)) own.get(r.pid).set(n, r.source);
+    if (!own.get(r.pid).has(n)) own.get(r.pid).set(n, r);
     if (!queues.has(r.pid)) queues.set(r.pid, new Map());
     const q = queues.get(r.pid);
     if (!q.has(n)) q.set(n, []);
-    q.get(n).push(r.source);
+    q.get(n).push(r);
   }
   const launch = new Map();
   const kids = [...st.procs.entries()].filter(([, p]) => p.parent !== null).sort((a, b) => a[1].cloneAt - b[1].cloneAt);
@@ -328,13 +381,262 @@ function launchSource(st, launch, pid, at) {
     const parentImage = imageAt(st, p.parent, p.cloneAt).image;
     if (parentImage === 'bash' || parentImage === 'rbash') {
       if (!launch.has(cur)) return null;
-      const src = launch.get(cur);
-      return src === '' || src === 'environment' ? 'string' : 'script';
+      const r = launch.get(cur);
+      if (r.source !== '' && r.source !== 'environment') return 'script';
+      return r.runtime ? 'runtime' : 'string';
     }
     t = p.cloneAt;
     cur = p.parent;
   }
   return null;
+}
+
+// --- text the string got at runtime ---
+// A word the extractor could not know: a variable, a `$( )` / backtick result (it hands one over
+// as empty text).
+const runtimeWord = (w) => w === '' || /[$`]/.test(w);
+// An operand that can expand to nothing (`bash $G`, G unset), leaving the shell on stdin.
+const mayVanish = (w) => w === '' || /^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)$/.test(w);
+const headOf = (words) => {
+  let i = 0;
+  while (i < words.length && BUILTIN_WRAPPERS.has(words[i])) i++;
+  return i < words.length ? i : -1;
+};
+// Producers whose output is their own literal words (a heredoc reaches `cat` with no operand).
+const ECHOES = new Set(['echo', 'printf']);
+// A -c shell's identity for matching a traced shell to the extractor's: its name and options.
+const shellKey = (argv) => {
+  const body = shellBody(argv);
+  const i = body === null ? argv.length : argv.lastIndexOf(body);
+  return [baseName(argv[0]), ...argv.slice(1, i)].join(' ');
+};
+// xargs' replace string (-I R, -IR, -i, --replace[=R]), or null.
+const xargsReplace = (words) => {
+  for (let i = 1; i < words.length; i++) {
+    const a = words[i];
+    if (a === '-I') return words[i + 1] ?? null;
+    if (a.startsWith('-I')) return a.slice(2);
+    if (a === '-i' || a === '--replace') return '{}';
+    if (a.startsWith('--replace=')) return a.slice(10);
+    if (!a.startsWith('-')) return null;
+  }
+  return null;
+};
+
+// Function names a piece of shell text defines (`f() {`, `function f`), read with the
+// extractor's own tokenizer so a definition inside quotes is data, not a definition.
+function functionDefs(text, tokenize) {
+  const out = new Set();
+  if (!tokenize) return out;
+  let toks;
+  try { toks = tokenize(String(text)).tokens || []; } catch { return out; }
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t.kind !== 'word' || t.quoted !== 'none') continue;
+    if (toks[i + 1] && toks[i + 1].kind === 'sep' && toks[i + 1].text === '(' && toks[i + 2] && toks[i + 2].text === ')') out.add(t.text);
+    else if (t.text === 'function' && toks[i + 1] && toks[i + 1].kind === 'word' && toks[i + 1].quoted === 'none') out.add(toks[i + 1].text.replace(/\(\)$/, ''));
+  }
+  return out;
+}
+
+// The extractor's view of every carrier of shell text in the string — each `eval`, each `-c`
+// shell, each stdin-fed shell — and from it, whether a traced eval operand or a traced shell is
+// running text the string got at runtime. Runtime only on POSITIVE evidence, per carrier kind:
+//   eval    the traced operand equals no literal eval operand the extractor saw, and some eval
+//           operand it saw is a runtime word it did not resolve (`$X`, a `$( )` result);
+//   -c      the shell was launched by a record of the string (never the harness's own shell, a
+//           stand-in's, or a program's), its body equals no literal body of a same-named,
+//           same-option shell the extractor saw, and such a shell's body is runtime (a word the
+//           extractor did not resolve, or an xargs replace string);
+//   stdin   every stdin-fed shell of that name the extractor saw is fed by a program (sed, jq,
+//           grep, a function — data, not its own words) or by a heredoc it flagged opaque.
+// No carrier of the kind in the extractor's view (it missed the eval itself) → judged.
+function runtimeContext(ex, c = '', tokenize = null) {
+  const cmds = (ex && ex.commands) || [];
+  const opaque = (ex && ex.opaque) || [];
+  const evals = [];
+  const bodies = [];
+  const stdins = [];
+  const via = (k) => k.via || [];
+  const expandedEval = cmds.some((k) => via(k)[0] === 'eval' && via(k)[1] === 'expanded');
+  const xargsCmds = cmds.filter((k) => { const w = k.words || []; const h = headOf(w); return h >= 0 && baseName(w[h]) === 'xargs'; });
+  for (const k of cmds) {
+    const w = k.words || [];
+    const h = headOf(w);
+    if (h < 0) continue;
+    const name = baseName(w[h]);
+    const rest = w.slice(h);
+    if (name === 'eval') {
+      const text = rest.slice(1).join(' ');
+      // `A=git; eval "$A --version"` → git --version via [eval, $A]; `X=1; eval "echo $X"` → via [eval, expanded].
+      const resolved = text !== '' && cmds.some((x) => via(x)[0] === 'eval' && typeof via(x)[1] === 'string'
+        && via(x)[1].startsWith('$') && text.includes(via(x)[1]))
+        || (text !== '' && expandedEval && !opaque.some((o) => o.text === text));
+      evals.push({ text, rt: rest.slice(1).some(runtimeWord) && !resolved });
+    } else if (SHELLISH.has(name)) {
+      const mode = shellMode(rest);
+      if (mode === 'body') {
+        const body = shellBody(rest) ?? '';
+        // `B="git status"; bash -c "$B"` → git status via [bash -c, $B].
+        const resolved = cmds.some((x) => /^\S+ -c$/.test(via(x)[0] || '') && typeof via(x)[1] === 'string'
+          && via(x)[1].startsWith('$') && body.includes(via(x)[1]));
+        // `xargs -I{} sh -c '… {} …'`: xargs writes its input into the body.
+        const xr = via(k).includes('xargs') && xargsCmds.some((x) => { const r = xargsReplace(x.words || []); return r && body.includes(r); });
+        bodies.push({ key: shellKey(rest), text: body, rt: (runtimeWord(body) && !resolved) || xr });
+      } else if (mode === 'stdin' || (mode === 'script' && rest.slice(1).filter((a) => !/^-/.test(a)).every(mayVanish))) {
+        const sc = String(k.scope || '');
+        const m = /^(.*)\.(\d+)$/.exec(sc);
+        const prodScope = m && Number(m[2]) > 1 ? `${m[1]}.${Number(m[2]) - 1}` : null;
+        const prods = prodScope ? cmds.filter((x) => String(x.scope || '') === prodScope) : [];
+        const lit = prods.length > 0 && prods.every((p) => {
+          const pw = p.words || [];
+          const ph = headOf(pw);
+          if (ph < 0) return false;
+          const pn = baseName(pw[ph]);
+          if (ECHOES.has(pn)) return !pw.slice(ph + 1).some(runtimeWord);
+          return pn === 'cat' && pw.length === ph + 1;
+        });
+        const heredocRt = opaque.some((o) => / <<$/.test(via(o)[0] || '') || via(o)[0] === `${name} <<`);
+        stdins.push({ name, rt: prods.length ? !lit : heredocRt });
+      }
+    }
+  }
+  // A command whose name a runtime carrier's own literal text spells is judged after all
+  // (`bash -c "cd $R && git push"`: the git is the string's). Literal carriers never count.
+  const carrierText = [...evals, ...bodies].filter((x) => x.rt).map((x) => x.text).join('\n');
+  const litFns = functionDefs(c, tokenize);
+  let st = null;
+  let launch = new Map();
+  const recsByPid = new Map();
+  const isBash = (img) => img === 'bash' || img === 'rbash';
+  // An exec a bash image made of itself (the last command of a -c string runs in place, no
+  // fork): the record that image traced for it — the same pid's record whose words are the
+  // exec's argv — or null; undefined when the exec was not in place.
+  const inPlaceRecord = (pid, e) => {
+    const p = st.procs.get(pid);
+    const prior = p ? p.execs.filter((x) => x.ok && x.at < e.at) : [];
+    if (!prior.length || !isBash(baseName(prior[prior.length - 1].path))) return undefined;
+    const same = (rc) => rc && rc.words.length === e.argv.length
+      && rc.words.every((w, i) => (i === 0 ? baseName(w) === baseName(e.argv[0]) : w === e.argv[i]));
+    return (recsByPid.get(pid) || []).find((r) => same(recordCommand(r.words))) || null;
+  };
+  // The record that launched the image `pid` exec'd at `at` (default: its first): through
+  // wrapper processes up to a bash parent, or to the bash image it replaced. null when no
+  // record of the string launched it — the Bash call's own shell, a stand-in's, a program's.
+  const launchRecordOf = (pid, at = null) => {
+    let cur = pid;
+    let e = null;
+    for (let g = 0; g < 64 && st; g++) {
+      const p = st.procs.get(cur);
+      if (!p) return null;
+      const oks = p.execs.filter((x) => x.ok);
+      e = at === null ? oks[0] : oks.find((x) => x.at === at) || null;
+      if (e) {
+        const r = inPlaceRecord(cur, e);
+        if (r !== undefined) return r;
+      }
+      if (p.parent === null) return null;
+      const pi = imageAt(st, p.parent, p.cloneAt).image;
+      if (isBash(pi)) return launch.get(cur) || null;
+      if (!EXT_WRAPPERS.has(pi)) return null;
+      const pp = st.procs.get(p.parent);
+      const w = pp ? pp.execs.filter((x) => x.ok && x.at < p.cloneAt) : [];
+      at = w.length ? w[w.length - 1].at : null;
+      cur = p.parent;
+    }
+    return null;
+  };
+  return {
+    litFns,
+    evalRuntime: (text) => !evals.some((e) => !e.rt && e.text === text) && evals.some((e) => e.rt),
+    shellRuntime: (argv, pid, at = null) => {
+      const lr = launchRecordOf(pid, at);
+      if (!lr || (lr.source !== '' && lr.source !== 'environment')) return false;
+      const mode = shellMode(argv);
+      if (mode === 'body') {
+        const key = shellKey(argv);
+        const body = shellBody(argv);
+        const same = bodies.filter((b) => b.key === key);
+        return !same.some((b) => !b.rt && b.text === body) && same.some((b) => b.rt);
+      }
+      if (mode === 'stdin') {
+        const same = stdins.filter((x) => x.name === baseName(argv[0]));
+        return same.length > 0 && same.every((x) => x.rt);
+      }
+      return false;
+    },
+    spells: (name) => {
+      if (!name || !carrierText) return false;
+      const e = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|[\\s;&|(){}\`'"/])${e}(?=$|[\\s;&|(){}\`'"])`).test(carrierText);
+    },
+    definedFunctions: (text) => functionDefs(text, tokenize),
+    attach: (s, l, xt) => {
+      st = s;
+      launch = l;
+      for (const r of xt) { if (!recsByPid.has(r.pid)) recsByPid.set(r.pid, []); recsByPid.get(r.pid).push(r); }
+    },
+    launchRecordOf,
+    inPlaceRecord: (pid, e) => (st ? inPlaceRecord(pid, e) : undefined),
+    // The record a bash parent traced for the fork that became `pid`, or null.
+    launchedBy: (pid) => {
+      const p = st && st.procs.get(pid);
+      return p && p.parent !== null && isBash(imageAt(st, p.parent, p.cloneAt).image) ? launch.get(pid) || null : null;
+    },
+  };
+}
+
+// Marks each xtrace record `runtime` when its text is text the string got at runtime:
+//   - the body of a runtime eval — after an `eval` record at depth d whose operand is runtime,
+//     the same pid's records at depth d+1 (until it traces at <= d again). Deeper records with
+//     no eval of their own are not the eval's text (a trap action fires one level deeper):
+//     judged. A function the body calls that the eval text did not define runs its own text;
+//   - a pid forked inside such a window — its first record lands in it at a deeper LEVEL
+//     (depth minus BASH_SUBSHELL) than the eval: a pipeline stage or `$( )` body of the eval'd
+//     text — and its descendants. A `$( )` of the NEXT literal command also forks before the
+//     parent traces again, one `+` deeper, but its level is the eval's own: judged (so is a
+//     `( … )` subshell of the eval'd text, which looks the same — a false finding, never a
+//     hidden one);
+//   - the body of a function runtime eval text defined (FUNCNAME rides PS4), wherever the
+//     string calls it — unless the string itself defines a function of that name.
+// Records are in write order (one O_APPEND file), so "inside the window" is a stream position.
+function markRuntime(xt, st, rt) {
+  const stacks = new Map();
+  const born = new Map();
+  const rtFns = new Set();
+  const parentOf = (pid) => { const p = st.procs.get(pid); return p ? p.parent : null; };
+  const level = (x) => x.depth - (x.sub || 0);
+  for (const r of xt) {
+    let s = stacks.get(r.pid);
+    if (!s) {
+      s = [];
+      stacks.set(r.pid, s);
+      for (let a = parentOf(r.pid), g = 0; a !== null && g < 256; a = parentOf(a), g++) {
+        if (born.has(a)) { born.set(r.pid, born.get(a)); break; }
+        const as = stacks.get(a);
+        if (!as) continue;
+        const w = as.find((x) => x.rt && level(r) > x.d - x.sub);
+        if (w) born.set(r.pid, { fn: w.fn });
+        break;
+      }
+    }
+    while (s.length && s[s.length - 1].d >= r.depth) s.pop();
+    const top = s[s.length - 1];
+    const fnOk = (w) => !r.fn || r.fn === w.fn || rtFns.has(r.fn);
+    let runtime = false;
+    if (r.fn && rt.litFns.has(r.fn)) runtime = false;
+    else if (born.has(r.pid)) runtime = fnOk(born.get(r.pid));
+    else if (top && top.rt && r.depth === top.d + 1) runtime = fnOk(top);
+    else if (r.fn && rtFns.has(r.fn)) runtime = true;
+    r.runtime = runtime;
+    const rc = recordCommand(r.words);
+    if (rc && rc.name === 'eval') {
+      const text = rc.words.slice(1).join(' ');
+      const wrt = runtime || rt.evalRuntime(text);
+      s.push({ d: r.depth, sub: r.sub || 0, rt: wrt, fn: r.fn });
+      if (wrt) for (const f of rt.definedFunctions(text)) if (!rt.litFns.has(f)) rtFns.add(f);
+    }
+  }
 }
 
 // Bash reported a failed redirection or a parse error: commands were skipped for reasons of the
@@ -345,7 +647,8 @@ const SKIPPED_RE = /^bash: (?:-c: )?(?:line \d+: )?(?:[^:\n]+: (?:No such file o
 
 // `exists(path)`: whether the path is on the host (inner.js passes an lstat of the sandbox's view
 // of the read-only host root); without it, no write is excused.
-function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exists = null }) {
+// `tokenize`: the lib's shell-tokenize tokenize(), for function definitions (optional).
+function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exists = null, tokenize = null }) {
   const findings = [];
   const cmds = (ex && ex.commands) || [];
   const heads = new Set(cmds.filter((k) => k.words && k.words.length).map((k) => baseName(k.words[0])));
@@ -360,7 +663,32 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
     const e = p && p.execs.find((x) => x.ok && !SHELLISH.has(baseName(x.path)));
     return e ? e.at : Infinity;
   };
+  const rt = runtimeContext(ex, c, tokenize);
+  markRuntime(xt, st, rt);
   const launch = launchSources(st, xt);
+  rt.attach(st, launch, xt);
+  // Which image of a pid printed each record: a shell exec'd in place (the -c string's last
+  // command) starts a new image whose records follow the old image's record of that exec. A
+  // record is judged against the images held BEFORE the next such exec, never a later one.
+  const imageBound = new Map();
+  {
+    const idx = new Map(xt.map((r, i) => [r, i]));
+    const cuts = new Map();
+    for (const [pid, p] of st.procs) {
+      for (const e of p.execs) {
+        if (!e.ok || !SHELLISH.has(baseName(e.path))) continue;
+        const r = rt.inPlaceRecord(pid, e);
+        if (r) (cuts.get(pid) || cuts.set(pid, []).get(pid)).push({ i: idx.get(r), at: e.at });
+      }
+    }
+    xt.forEach((r, i) => {
+      const c = (cuts.get(r.pid) || []).filter((x) => x.i >= i).sort((a, b) => a.i - b.i)[0];
+      if (c) imageBound.set(r, c.at);
+    });
+  }
+  // A runtime command is judged after all when a runtime carrier spells its name, or it runs
+  // in a function the string itself defines (its text is the string's, wherever it runs).
+  const judged = (o, name, fn) => (o === 'runtime' && (rt.spells(name) || (fn && rt.litFns.has(fn))) ? 'string' : o);
   for (const r of xt) {
     const rc = recordCommand(r.words);
     if (!rc) continue;
@@ -372,8 +700,10 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
     }
     // A pid strace never saw ran after its tracer was killed (a command that outlived the case's
     // timeout in its own process group): its lineage, and so its origin, is unknown.
-    const at = firstForeignExec(r.pid);
-    observed.push({ ...rc, src: 'xtrace', origin: st.procs.has(r.pid) ? origin(st, r.pid, at) : 'untraced' });
+    const at = imageBound.has(r) ? imageBound.get(r) : firstForeignExec(r.pid);
+    let o = st.procs.has(r.pid) ? origin(st, r.pid, at, rt) : 'untraced';
+    if (o === 'string' && r.runtime) o = 'runtime';
+    observed.push({ ...rc, src: 'xtrace', origin: judged(o, rc.name, r.fn) });
   }
   for (const [pid, p] of st.procs) {
     for (const e of p.execs) {
@@ -386,9 +716,10 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
       // bash, execve for dash and wrappers) — and the extractor names a stdin shell `sh` whatever
       // binary the launcher picks.
       if (EXT_WRAPPERS.has(name) || SHELLISH.has(name)) continue;
-      let o = origin(st, pid, e.at);
-      if (o === 'string' && launchSource(st, launch, pid, e.at) === 'script') o = 'script';
-      observed.push({ name, words: e.argv, src: 'execve', by: caller, origin: o });
+      let o = origin(st, pid, e.at, rt);
+      if (o === 'string') o = launchSource(st, launch, pid, e.at) || 'string';
+      const lr = rt.launchRecordOf(pid);
+      observed.push({ name, words: e.argv, src: 'execve', by: caller, origin: judged(o, name, lr && lr.fn) });
     }
   }
 
@@ -448,8 +779,10 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
       count: devWrites.length });
   }
   return { findings, devWrites, ptyAllocs: ptyAllocs || undefined, nestedWrites: nestedWrites.length ? nestedWrites.slice(0, 8) : undefined,
-    observedCount: observed.length, heads: [...heads] };
+    observedCount: observed.length, heads: [...heads],
+    runtimeCount: observed.filter((o) => o.origin === 'runtime').length || undefined };
 }
 
-module.exports = { parseStrace, parseXtrace, xtraceWords, imageAt, origin, nestedMountNs, shellMode, recordCommand, compare,
+module.exports = { parseStrace, parseXtrace, xtraceWords, imageAt, origin, nestedMountNs, shellMode, shellBody, recordCommand, compare,
+  runtimeContext, markRuntime, functionDefs,
   safeDevice, NOT_STRAIGHT, SHELLISH, EXT_WRAPPERS };

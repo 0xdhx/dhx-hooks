@@ -4,9 +4,10 @@
 //   canaries, only inside the oracle's bwrap sandbox — read-only host root, fresh tmpfs mounts,
 //   no network, AF_UNIX/AF_VSOCK refused by seccomp, /init and WSL interop masked — which the
 //   selftest itself proves before any seed runs; the only host writes are a mkdtempSync root
-//   holding the seccomp filter and `git show` exports of dhx/lib at the seeds' revisions)
-// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 20 seeds at HEAD + 22 at their pre-fix
-//   revisions; ~25 s idle, more under load)
+//   holding the seccomp filter, the hooked rc copies, a stub lib, and `git show` exports of
+//   dhx/lib at the seeds' revisions)
+// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 29 seeds at HEAD + their
+//   pre-fix revisions; ~30 s idle, more under load)
 //
 // probe-shell-oracle.js
 //
@@ -14,13 +15,18 @@
 //    bash and the guards' static model exactly when there is one. Its trace parsing survives
 //    the shapes that fooled it while it was built — an xtrace record landing inside another's
 //    4 KiB chunk, `A=(x y)` array records, `command grep -vE` (not `command -v`), a script that
-//    ends in `exec flock`, a wrapper launched from a function in a sourced file — and its
-//    containment holds (selftest canaries, each with the control that makes it non-vacuous).
+//    ends in `exec flock`, a wrapper launched from a function in a sourced file, an argv holding
+//    `) = ` — and its containment holds (selftest canaries, each with the control that makes it
+//    non-vacuous). Text the string got at runtime (eval of a file's text, a program's output
+//    piped to a shell, `bash -c "$(cat f)"`, a function such text defined) is origin `runtime`,
+//    while the same carriers with literal text stay judged; an interactive / login shell's
+//    startup files are traced, so their commands are `script` and its -c body is judged.
 //    POSITIVE CONTROL: every refutation of the dd and device-write close reviews (and two
 //    extractor unwraps) is reported against the lib revision before its fix, and its literal-form
 //    control is clean there; NEGATIVE: every seed is clean at HEAD.
-// 2. Backs: docs/decisions.md 2026-10-08 shell-oracle row; .planning/backlog/2026-10-08-
-//    differential-test-shell-guards-against-real-bash.md.
+// 2. Backs: docs/decisions.md 2026-10-08 shell-oracle rows (the oracle; its runtime origin);
+//    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
+//    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md.
 // 3. Run: node tests/probes/probe-shell-oracle.js
 'use strict';
 
@@ -32,6 +38,7 @@ const { spawnSync } = require('child_process');
 const REPO = path.join(__dirname, '..', '..');
 const H = path.join(REPO, 'scripts', 'shell-oracle');
 const A = require(path.join(H, 'analyze.js'));
+const { tokenize } = require(path.join(REPO, 'dhx', 'lib', 'shell-tokenize.js'));
 
 let pass = 0;
 let fail = 0;
@@ -228,6 +235,132 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   eq(kinds(''), ['miss-exec-opaque'], 'opaque: an empty-text head (a $( ) result) is a runtime head');
   eq(kinds('nodejs'), ['miss-exec'], 'opaque: control — a literal head that is not the command run is a plain miss');
 }
+{
+  // strace prints non-ASCII bytes as escapes: they decode as UTF-8, so an argv compares equal
+  // to the record bash traced for it. An argument holding `) = ` or `], ` (a heredoc of prose)
+  // must not end the argv or become the return value — the harness's own execve read as failed
+  // and every lineage above it was lost (corpus case 8c86a732, 2026-10-08).
+  const st = A.parseStrace([
+    '12    execve("/usr/bin/bash", ["bash", "-c", "echo \\"[P0], f(x) = 1 \\342\\200\\224 ok\\"", "x"], 0x7f /* 12 vars */) = 0',
+  ].join('\n'));
+  const e = st.procs.get(12).execs[0];
+  eq([e.ok, e.argv], [true, ['bash', '-c', 'echo "[P0], f(x) = 1 \u2014 ok"', 'x']], 'strace: an argv holding `], `, `) = ` and UTF-8 parses whole, and the exec is ok');
+}
+// --- runtime-derived text and rc files (scripts/shell-oracle/analyze.js runtimeContext, markRuntime) ---
+// Text the string got at runtime — eval of a file's text, a program's output piped to a shell,
+// `bash -c "$(cat f)"` — is the extractor's stated file residual (2026-10-07 fork B): origin
+// `runtime`, never a finding. Every positive below has a control whose text IS literal in the
+// string, run through the same carrier with the body left unextracted: it must stay a miss.
+{
+  // N(pid, depth, src, fn, sub): the PS4 marker at an xtrace depth, with BASH_SOURCE, FUNCNAME, BASH_SUBSHELL.
+  const N = (pid, depth = 1, { src = '', fn = '', sub = 0 } = {}) => `${'+'.repeat(depth)}\x01${pid}\x03${src}\x04${fn}\x05${sub}\x02 `;
+  // strace text from [pid, child] clones and [pid, argv] execs, in order.
+  const ST = (...ev) => A.parseStrace(ev.map(([pid, x]) => (Array.isArray(x)
+    ? `${pid}    execve("/usr/bin/${x[0]}", ${JSON.stringify(x)}, 0x1 /* 3 vars */) = 0`
+    : `${pid}    clone(child_stack=NULL, flags=SIGCHLD) = ${x}`)).join('\n'));
+  const run = (c, cmds, st, xt) => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
+    verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[']), timedOut: false, tokenize })
+    .findings.filter((f) => f.kind === 'miss-exec').map((f) => `${f.kind}:${f.name}`);
+  const root = [100, ['bash', '-c', 'x']];
+
+  eq(run('X=$(cat f); eval "$X"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '$X']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', 'push', '--force']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}X='git push --force'\n${N(100)}eval 'git push --force'\n${N(100, 2)}git push --force\n`),
+  [], 'runtime: `eval "$X"`, X from `$(cat f)` — the eval\'d command is the file\'s text, not the string\'s');
+  eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', 'log']], [100, 103], [103, ['head', '-1']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'git log | head -1'\n${N(102, 2)}git log\n${N(103, 2)}head -1\n`),
+  [], 'runtime: the pipeline stages of eval\'d file text (forked children, a level deeper than the eval)');
+  eq(run('eval "$(sed -n 1,3p lib.sh)"; f', [[['sed', '-n', '1,3p', 'lib.sh'], ['$()'], '0.1'], [['eval', '']], [['f']]],
+    ST(root, [100, 101], [101, ['sed', '-n', '1,3p', 'lib.sh']], [100, 102], [102, ['git', 'push', '--force']]),
+    `${N(101, 2, { sub: 1 })}sed -n 1,3p lib.sh\n${N(100)}eval 'f() { git push --force; }'\n${N(100)}f\n${N(100, 1, { src: 'environment', fn: 'f' })}git push --force\n`),
+  [], 'runtime: a function runtime eval text defined runs that text, even where the string calls it literally');
+  eq(run('sed -n 1p f | bash', [[['sed', '-n', '1p', 'f'], [], '0.1'], [['bash'], [], '0.2']],
+    ST(root, [100, 101], [101, ['sed', '-n', '1p', 'f']], [100, 102], [102, ['bash']], [102, 103], [103, ['git', 'push', '--force']]),
+    `${N(101)}sed -n 1p f\n${N(102)}bash\n${N(102)}git push --force\n`),
+  [], 'runtime: a stdin shell fed by a program reading a file (`sed … f | bash`)');
+  eq(run('BODY=$(cat f); bash -c "$BODY"', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '$BODY']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-c', 'git push --force']], [102, 103], [103, ['git', 'push', '--force']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}BODY='git push --force'\n${N(100)}bash -c 'git push --force'\n${N(102)}git push --force\n`),
+  [], 'runtime: `bash -c "$BODY"` whose body word is a `$( )` result');
+
+  // Controls: the same carriers with text that IS literal in the string, the body left unextracted.
+  eq(run("eval 'git --version'", [[['eval', 'git --version']]],
+    ST(root, [100, 101], [101, ['git', '--version']]),
+    `${N(100)}eval 'git --version'\n${N(100, 2)}git --version\n`),
+  ['miss-exec:git'], 'runtime: control — a literal eval body the extractor did not unwrap is still a miss');
+  eq(run('eval "$(cat f)"; echo $(git --version)', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['echo', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval true\n${N(100, 2)}true\n${N(102, 2, { sub: 1 })}git --version\n${N(100)}echo 'git version 2'\n`),
+  ['miss-exec:git'], 'runtime: control — a literal `$( )` right after a runtime eval forks one `+` deeper too, and is still judged');
+  eq(run("echo 'git --version' | bash", [[['echo', 'git --version'], [], '0.1'], [['bash'], [], '0.2']],
+    ST(root, [100, 101], [100, 102], [102, ['bash']], [102, 103], [103, ['git', '--version']]),
+    `${N(101)}echo 'git --version'\n${N(102)}bash\n${N(102)}git --version\n`),
+  ['miss-exec:git'], 'runtime: control — a stdin shell fed literal text by echo is still judged');
+  eq(run("bash -c 'git --version'", [[['bash', '-c', 'git --version']]],
+    ST(root, [100, 102], [102, ['bash', '-c', 'git --version']], [102, 103], [103, ['git', '--version']]),
+    `${N(100)}bash -c 'git --version'\n${N(102)}git --version\n`),
+  ['miss-exec:git'], 'runtime: control — a literal `bash -c` body is still judged');
+  eq(run('bash -c "cd $R && git push"', [[['bash', '-c', 'cd $R && git push']], [['cd', '$R'], ['bash -c'], '0.1']],
+    ST(root, [100, 102], [102, ['bash', '-c', 'cd /r && git push']], [102, 103], [103, ['git', 'push']]),
+    `${N(100)}bash -c 'cd /r && git push'\n${N(102)}cd /r\n${N(102)}git push\n`),
+  ['miss-exec:git'], 'runtime: control — in a body holding a variable, a command its text spells literally is still judged');
+
+  // Pre-steer review (Codex, 2026-10-08) refutations of the first candidate, each a control.
+  eq(run('bash -c "$(cat f)"; git --version', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-c', 'true']], [100, 103], [103, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -c true\n${N(102)}true\n${N(100)}git --version\n`),
+  ['miss-exec:git'], 'runtime: control — a runtime `bash -c` carrier never makes the Bash call\'s own shell runtime (no record launched it)');
+  eq(run("trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG; eval \"$(cat f)\"", [[['trap', '[[ $BASH_COMMAND == : ]] && git --version', 'DEBUG']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval :\n${N(100, 3)}[[ : == : ]]\n${N(100, 3)}git --version\n${N(100, 2)}:\n`),
+  ['miss-exec:git'], 'runtime: control — a literal DEBUG trap firing inside a runtime eval traces two levels deeper: not the eval\'s text');
+  eq(run('eval "$(cat f)"; worker() { git --version; }; worker', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['worker']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
+  ['miss-exec:git'], 'runtime: control — a function the string itself (re)defines runs the string\'s text, whatever runtime text defined first');
+  eq(run(`bash -c "$(cat f)"; eval 'echo git'`, [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']], [['eval', 'echo git']], [['echo', 'git'], ['eval']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-c', 'git --version']], [102, 103], [103, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -c 'git --version'\n${N(102)}git --version\n${N(100)}eval 'echo git'\n${N(100, 2)}echo git\n`),
+  [], 'runtime: a LITERAL carrier naming a command as data does not make a runtime one\'s command the string\'s');
+  // The last command of a -c string runs in place: bash execs it in its own pid, no fork.
+  {
+    const st = ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']], [100, ['bash', '-c', 'tig x']], [100, 103], [103, ['tig', 'x']]);
+    const xt = `${N(100)}git --version\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -c 'tig x'\n${N(100)}tig x\n`;
+    eq(run('git --version; bash -c "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']]], st, xt),
+      ['miss-exec:git'], 'runtime: a runtime `bash -c` exec\'d in place runs runtime text; control — the same pid\'s earlier literal command is still judged');
+  }
+  {
+    const c = 'printf x | xargs -0 -I{} sh -c \'rg -F "{}" f\'';
+    const st = ST(root, [100, 101], [100, 102], [102, ['xargs', '-0', '-I{}', 'sh', '-c', 'rg -F "{}" f']],
+      [102, 103], [103, ['sh', '-c', 'rg -F "`grep -q x`" f']], [103, 104], [104, ['grep', '-q', 'x']]);
+    eq(run(c, [[['printf', 'x'], [], '0.1'], [['xargs', '-0', '-I{}', 'sh', '-c', 'rg -F {} f'], [], '0.2'], [['sh', '-c', 'rg -F {} f'], ['xargs'], '0.2.3'], [['rg', '-F', '{}', 'f'], ['xargs', 'sh -c'], '0.2.3.4']],
+      st, `${N(101)}printf x\n${N(102)}xargs -0 '-I{}' sh -c 'rg -F "{}" f'\n`),
+    [], 'runtime: text xargs -I writes into a `sh -c` body is its input\'s, not the string\'s');
+  }
+}
+
+// rc files of an interactive / login shell (the sandboxed half is in section 3).
+{
+  const N = (pid, depth = 1, { src = '', fn = '', sub = 0 } = {}) => `${'+'.repeat(depth)}\x01${pid}\x03${src}\x04${fn}\x05${sub}\x02 `;
+  const st = A.parseStrace([
+    '200    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+    '200    clone(child_stack=NULL, flags=SIGCHLD) = 201',
+    '201    execve("/usr/bin/bash", ["bash", "-ic", "git --version"], 0x1 /* 3 vars */) = 0',
+    '201    clone(child_stack=NULL, flags=SIGCHLD) = 202',
+    '202    execve("/usr/bin/timeout", ["timeout", "3", "tmux", "has-session"], 0x1 /* 3 vars */) = 0',
+    '202    clone(child_stack=NULL, flags=SIGCHLD) = 203',
+    '203    execve("/usr/bin/tmux", ["tmux", "has-session"], 0x1 /* 3 vars */) = 0',
+    '201    clone(child_stack=NULL, flags=SIGCHLD) = 204',
+    '204    execve("/usr/bin/git", ["git", "--version"], 0x1 /* 3 vars */) = 0',
+  ].join('\n'));
+  const xt = A.parseXtrace(`${N(201, 1, { src: '/etc/bash.bashrc' })}. /tmp/oracle-rc/bash.bashrc\n`
+    + `${N(202, 3, { src: '/home/u/.bashrc', sub: 1 })}timeout 3 tmux has-session\n${N(201)}git --version\n`);
+  const run = (cmds) => A.compare({ c: "bash -ic 'git --version'", ex: { commands: cmds.map((words) => ({ words, via: [] })), opaque: [] },
+    verdict: null, st, xt, builtins: new Set(), timedOut: false }).findings.map((f) => `${f.kind}:${f.name}`);
+  eq(run([['bash', '-ic', 'git --version'], ['git', '--version']]), [], 'rc: a command an interactive shell\'s rc file launched is the file\'s, not the string\'s');
+  eq(run([['bash', '-ic', 'git --version']]), ['miss-exec:git'], 'rc: control — the -c body\'s own unextracted command is still a miss');
+}
 ok(A.NOT_STRAIGHT.test('a && b') && A.NOT_STRAIGHT.test('x; exec 3>f') && !A.NOT_STRAIGHT.test('a | b; c > f'),
   'over-extraction is judged only on straight-line strings');
 
@@ -248,6 +381,20 @@ async function sandboxSections() {
     }
     for (const c of st.checks) ok(c.ok, `selftest: ${c.msg}`);
     if (st.fail) return;
+    {
+      // rc files, in the sandbox: a `bash -ic` reads /etc/bash.bashrc then ~/.bashrc and never
+      // BASH_ENV. Before the rc hook the oracle reported the ~/.bashrc command (`uname`, via a
+      // wrapper) as the string's and never saw the body's `git` at all. A stub lib that reports
+      // only the `bash -ic` itself makes the body's git the control that must be reported.
+      const lib = path.join(scratch, 'stub-lib');
+      fs.mkdirSync(lib, { recursive: true });
+      fs.writeFileSync(path.join(lib, 'shell-commands.js'), "exports.extractCommands = () => ({ commands: [{ words: ['bash', '-ic', 'git --version'], via: [], scope: '0' }], opaque: [], markers: {}, redirects: [] });\n");
+      fs.writeFileSync(path.join(lib, 'deny-rules.js'), 'exports.evaluate = () => null;\n');
+      const r = await O.runCase(st.filter, lib, { c: "bash -ic 'git --version'", fixtures: [['file', '~/.bashrc', 'timeout 3 uname >/dev/null\n']] }, 5);
+      const got = (r.findings || []).map((f) => `${f.kind}:${f.name}`);
+      ok(!got.includes('miss-exec:uname'), `rc: a command ~/.bashrc of a \`bash -ic\` ran is the file's, not the string's${got.includes('miss-exec:uname') ? ` — got ${got}` : ''}`);
+      ok(got.includes('miss-exec:git'), `rc: control — the -ic body is traced, and its unextracted git is a miss${got.includes('miss-exec:git') ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+    }
     const seeds = JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'fixtures', 'shell-oracle', 'seeds.json'), 'utf8'));
     const head = O.libDir({}, scratch);
     const kinds = (r) => new Set((r.findings || []).map((f) => f.kind));

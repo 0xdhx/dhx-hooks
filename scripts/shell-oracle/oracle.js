@@ -44,6 +44,33 @@ const REPO = path.resolve(HERE, '..', '..');
 const LIB_FILES = ['shell-commands.js', 'shell-tokenize.js', 'deny-rules.js'];
 const IN_LIB = '/tmp/oracle-lib';
 const IN_HARNESS = '/tmp/oracle-harness';
+// The startup files an interactive or login bash reads before any other (a login shell
+// /etc/profile, an interactive one /etc/bash.bashrc) and never after BASH_ENV — `-i` never reads
+// it. Each case's sandbox binds, at the same path, a copy of the host's file with one line put
+// first that sources the xtrace prelude: every record the startup files trace then carries its
+// real file as BASH_SOURCE (analyze.js origin `script`), and the -c body of `bash -ic` is traced
+// at all. The line names the sandbox's fixed paths (inner.js ROOT, IN_HARNESS), so a shell
+// started under `env -i` is still hooked; dash (`sh -l` reads /etc/profile too) skips it.
+const RC_FILES = ['/etc/profile', '/etc/bash.bashrc'];
+const RC_HOOK = `if [ -n "\${BASH_VERSION-}" ] && [ -r ${IN_HARNESS}/prelude.bash ]; then ORACLE_RC_HOOK=1 ORACLE_XT="\${ORACLE_XT:-/tmp/oracle/xtrace}" . ${IN_HARNESS}/prelude.bash; fi # shell-oracle trace hook\n`;
+// [host file, hooked copy] pairs, written once per run beside the seccomp filter.
+const rcCopies = new Map();
+function rcBinds(filter) {
+  const dir = path.join(path.dirname(filter), 'rc');
+  if (!rcCopies.has(dir)) {
+    const pairs = [];
+    for (const f of RC_FILES) {
+      let text;
+      try { text = fs.readFileSync(f, 'utf8'); } catch { continue; }
+      fs.mkdirSync(dir, { recursive: true });
+      const copy = path.join(dir, path.basename(f));
+      fs.writeFileSync(copy, RC_HOOK + text);
+      pairs.push([copy, f]);
+    }
+    rcCopies.set(dir, pairs);
+  }
+  return rcCopies.get(dir);
+}
 
 function die(msg, code = 2) { console.error(`shell-oracle: ${msg}`); process.exit(code); }
 
@@ -81,11 +108,12 @@ function libDir(a, scratch) {
 const BUILTINS = (spawnSync('bash', ['-c', 'compgen -b; compgen -k'], { encoding: 'utf8' }).stdout || '').split('\n').filter(Boolean);
 
 // One sandbox: argv runs inside it; resolves { status, stdout, stderr }.
-function sandboxed(filter, argv, { input = '', env = {}, lib = null, timeoutMs = 60000, chdir = '/tmp' } = {}) {
+function sandboxed(filter, argv, { input = '', env = {}, lib = null, timeoutMs = 60000, chdir = '/tmp', rcHook = false } = {}) {
   return new Promise((resolve) => {
     const fd = fs.openSync(filter, 'r');
     const binds = [[HERE, IN_HARNESS]];
     if (lib) binds.push([lib, IN_LIB]);
+    if (rcHook) binds.push(...rcBinds(filter));
     const args = [...SB.bwrapArgs({ env: { PATH: '/usr/local/bin:/usr/bin:/bin', USER: os.userInfo().username,
       WSL_DISTRO_NAME: process.env.WSL_DISTRO_NAME, ...env }, binds, chdir }), ...argv];
     const p = spawn('bwrap', args, { stdio: ['pipe', 'pipe', 'pipe', fd] });
@@ -156,7 +184,7 @@ async function selftest(scratch, { quiet = false } = {}) {
 async function runCase(filter, lib, kase, timeout) {
   const input = JSON.stringify({ ...kase, lib: IN_LIB, timeout, builtins: BUILTINS, debug: kase.debug || DEBUG });
   const r = await sandboxed(filter, [process.execPath, path.join(IN_HARNESS, 'inner.js')],
-    { input, lib, timeoutMs: (timeout + 20) * 1000, env: { HOME: os.homedir(), ORACLE_HOST_PATH: process.env.PATH } });
+    { input, lib, rcHook: true, timeoutMs: (timeout + 20) * 1000, env: { HOME: os.homedir(), ORACLE_HOST_PATH: process.env.PATH } });
   try { return JSON.parse(r.stdout); } catch { return { harnessError: `${r.status} ${r.signal || ''} ${r.stderr.slice(-600)}` }; }
 }
 

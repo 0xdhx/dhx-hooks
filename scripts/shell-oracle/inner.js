@@ -49,8 +49,10 @@ const env = { PATH: process.env.PATH, HOME: home, WSL_DISTRO_NAME: process.env.W
 let ex;
 let verdict;
 let staticError = null;
+let tokenize = null;
 try {
   const sc = require(path.join(kase.lib, 'shell-commands.js'));
+  try { ({ tokenize } = require(path.join(kase.lib, 'shell-tokenize.js'))); } catch { tokenize = null; }
   const dr = require(path.join(kase.lib, 'deny-rules.js'));
   try { ex = sc.extractCommands(c); } catch (e) { ex = { error: String(e && e.message) }; }
   const v = dr.evaluate(c, env, cwd);
@@ -90,7 +92,7 @@ const out = { rc: r.status, timedOut, ms, cwd, cwdFallback, staticError, verdict
 if (verdict !== undefined) {
   // The sandbox's view of the host root IS the host (read-only bind): a path absent here is not on it.
   const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
-  const cmp = A.compare({ c, ex, verdict, st, xt, builtins: new Set(kase.builtins || []), timedOut, stderr: err, exists });
+  const cmp = A.compare({ c, ex, verdict, st, xt, builtins: new Set(kase.builtins || []), timedOut, stderr: err, exists, tokenize });
   Object.assign(out, cmp);
   out.extracted = (ex.commands || []).length;
   out.opaque = (ex.opaque || []).length;
