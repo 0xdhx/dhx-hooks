@@ -127,14 +127,19 @@ function parseStrace(text) {
 }
 
 // The image (basename) and argv of `pid` at call position `at`.
+// A loop: a fork-without-exec chain can be tens of thousands deep (two corpus cases overflowed
+// the stack recursing).
 function imageAt(st, pid, at) {
-  const p = st.procs.get(pid);
-  if (!p) return { image: '?', argv: [] };
-  let e = null;
-  for (const x of p.execs) if (x.ok && x.at < at) e = x;
-  if (e) return { image: baseName(e.path), argv: e.argv };
-  if (p.parent === null) return { image: 'bash', argv: [] };
-  return imageAt(st, p.parent, p.cloneAt);
+  for (;;) {
+    const p = st.procs.get(pid);
+    if (!p) return { image: '?', argv: [] };
+    let e = null;
+    for (const x of p.execs) if (x.ok && x.at < at) e = x;
+    if (e) return { image: baseName(e.path), argv: e.argv };
+    if (p.parent === null) return { image: 'bash', argv: [] };
+    at = p.cloneAt;
+    pid = p.parent;
+  }
 }
 
 // Whether `pid` is, at call position `at`, inside a mount namespace the string created — its

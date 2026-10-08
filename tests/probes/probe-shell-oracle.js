@@ -205,6 +205,16 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   eq(over("pkill -f oracle; zz"), 0, 'over: pkill can kill the oracle\'s own shell; not straight-line');
   eq(over('zz x', 'grep: f: No such file or directory\n'), 1, 'over: control — a straight string bash ran is judged');
 }
+{
+  // A loop that forks without exec (subshells, pipelines of builtins) builds a long parent chain;
+  // two corpus cases overflowed the stack walking it recursively.
+  const lines = ['1     execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0'];
+  for (let p = 1; p < 30000; p++) lines.push(`${p}     clone(child_stack=NULL, flags=SIGCHLD) = ${p + 1}`);
+  const st = A.parseStrace(lines.join('\n'));
+  let got;
+  try { got = A.imageAt(st, 30000, Infinity).image; } catch (e) { got = String(e.message).slice(0, 40); }
+  eq(got, 'bash', 'imageAt: a 30,000-deep fork chain resolves to its image without overflowing the stack');
+}
 ok(A.NOT_STRAIGHT.test('a && b') && A.NOT_STRAIGHT.test('x; exec 3>f') && !A.NOT_STRAIGHT.test('a | b; c > f'),
   'over-extraction is judged only on straight-line strings');
 
