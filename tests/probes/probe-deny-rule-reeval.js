@@ -122,6 +122,8 @@ expect('timeout + sudo wrappers', 'timeout 5 sudo -u x git push --force o', 'blo
 expect('timeout with a runtime DURATION', 'timeout "$T" git push --force o', 'block', /git push --force \*/);
 expect('chrt with a runtime priority', 'chrt "$P" git push --force o', 'block', /git push --force \*/);
 expect('taskset with a runtime mask', 'taskset "$M" git push --force o', 'block', /git push --force \*/);
+expect('ANSI-C escaped quote before a push', "git commit -m $'it\\'s' && git push --force o", 'block', /git push --force \*/);
+expect('ANSI-C hex escape spells git', "$'\\x67it' push --force o", 'block', /git push --force \*/);
 expect('bash heredoc stdin', "bash <<'EOF'\nnpx gsd-core\nEOF", 'block', /npx \*gsd-core\*/);
 expect('$( ) in unquoted heredoc', 'cat > p.md <<EOF\nrun `npm install -g @opengsd/gsd-core@1`\nEOF', 'block', /npm ins\*gsd-core\*/);
 expect('quoted --force dequoted', 'git push "--force" origin', 'block', /git push --force \*/);

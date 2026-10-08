@@ -68,6 +68,8 @@ expect('Read Windows-side id_ed25519_github', read('/mnt/c/Users/WINUSER/.ssh/id
 expect('Read ~/.aws/credentials', read('/home/u/.aws/credentials'), 'block');
 expect('Read configured IdentityFile (work_key)', read('/home/u/.ssh/work_key'), 'block');
 expect('Bash cat ~/.ssh/id_rsa', bash('cat ~/.ssh/id_rsa'), 'block');
+expect("Bash ANSI-C escaped quote, then cat a key", bash("echo $'x\\'y'; cat ~/.ssh/id_ed25519"), 'block');
+expect("Bash ANSI-C hex escape in the key name", bash("cat $'/home/u/.ssh/id_\\x65d25519'"), 'block');
 expect('Bash runtime-built dir + literal key name', bash('grep -c . "$(ls -d ~/.s?h)/id_ed25519"'), 'block');
 expect('Bash glob inside substitution', bash('cat "$(ls ~/.ssh/id_*)"'), 'block');
 expect('Bash find-built key list feeding cat', bash("cat \"$(find ~/.ssh -name 'id_*')\""), 'block');

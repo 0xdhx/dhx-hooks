@@ -81,6 +81,18 @@ cell('timeout -s SIG then runtime DURATION', 'timeout -s KILL "$T" git push -f',
 cell('timeout $( ) DURATION', 'timeout "$(cat t)" git push -f', { only: ['cat t', 'git push -f'] });
 cell('chrt runtime priority', 'chrt "$P" git push -f', { only: ['git push -f'] });
 cell('taskset runtime mask', 'taskset "$M" git push -f', { only: ['git push -f'] });
+// ANSI-C quoting: inside `$'…'` a backslash escapes the next character, so `\'` does not close it
+// (shell oracle, 2026-10-08: a commit message `$'… it\'s …'` hid every later command). Every
+// quote-skipping scanner, and the word is bash's decoded value. `$$'x'` is the PID + a plain 'x'.
+cell("ANSI-C escaped quote, then a command", "echo $'x\\'y'; git push -f", { only: ["echo x'y", 'git push -f'] });
+cell("ANSI-C commit message, then a push", "git commit -m $'it\\'s' && git push --force o", { want: ['git push --force o'] });
+cell("ANSI-C escaped quote inside $( )", "x=$(printf $'\\''); git push -f", { want: ['git push -f'] });
+cell("ANSI-C escaped quote inside ${ }", "echo ${x:-$'\\''}; git push -f", { want: ['git push -f'] });
+cell("ANSI-C heredoc tag", "cat <<$'EOF'\n$(git push -f)\nEOF\ngit status", { want: ['git status'], absent: ['git push -f'] });
+cell("ANSI-C heredoc tag inside $( )", "y=$(cat <<$'E'\nbody\nE\n); git push -f", { want: ['git push -f'] });
+cell("ANSI-C hex escape spells the command", "$'\\x67it' push -f", { only: ['git push -f'] });
+cell('$"…" is its text', 'echo $"hi"; git push -f', { only: ['echo hi', 'git push -f'] });
+cell("$$ then a plain quote is not ANSI-C", "echo $$'x\\'; git push -f", { only: ['echo $$x\\', 'git push -f'] });
 cell('sudo -u user', 'sudo -u root git push -f', { only: ['git push -f'] });
 cell('nice -n', 'nice -n 5 git push -f', { only: ['git push -f'] });
 cell('nohup + time', 'nohup time git push -f', { only: ['git push -f'] });

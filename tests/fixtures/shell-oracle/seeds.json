@@ -46,5 +46,11 @@
   {"id": "x-wsl-exec-body", "src": "extractor: wsl.exe unwrapping (d0e7be8d)",
    "c": "wsl.exe -u root -e sh -c 'git --version'", "expect": {"missAt": "591e2ae4", "kind": "miss-exec"}},
   {"id": "x-stdin-root-shell", "src": "extractor: a root shell reading stdin (d0e7be8d)",
-   "c": "echo 'git --version' | sudo -s", "expect": {"missAt": "591e2ae4", "kind": "miss-exec"}}
+   "c": "echo 'git --version' | sudo -s", "expect": {"missAt": "591e2ae4", "kind": "miss-exec"}},
+  {"id": "t-ansi-c-escaped-quote", "src": "tokenizer: `\\'` inside $'…' closed the quote (shell oracle corpus, a sideline commit message)",
+   "c": "echo $'x\\'y'; git --version", "expect": {"missAt": "0961dcee", "kind": "miss-exec"}},
+  {"id": "t-ansi-c-hex-command", "src": "tokenizer: a $'…' word was not decoded, so an escape spelled the command name",
+   "c": "$'\\x67it' --version", "expect": {"missAt": "0961dcee", "kind": "miss-exec-opaque"}},
+  {"id": "t-ansi-c-pid-control", "src": "tokenizer: `$$'x\\'` is the PID and a plain quote, not ANSI-C (the control)",
+   "c": "echo $$'x\\'; git --version", "expect": {"cleanAt": "0961dcee"}}
 ]

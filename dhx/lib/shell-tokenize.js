@@ -14,6 +14,59 @@
 // Bash command scan — pass 1: tokenizer
 // ---------------------------------------------------------------------------
 
+// Index of the `'` closing a `$'…'` ANSI-C span whose opening quote is at `i`, or
+// str.length when unterminated. A backslash escapes the next character, so `\'`
+// and `\\` never close the span.
+function ansiCEnd(str, i) {
+  i++;
+  while (i < str.length && str[i] !== "'") i += str[i] === '\\' ? 2 : 1;
+  return i < str.length ? i : str.length;
+}
+
+const ANSI_C_ESCAPES = Object.assign(Object.create(null), {
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
+  '\\': '\\', "'": "'", '"': '"', '?': '?',
+});
+
+// bash's value of an ANSI-C span (the text between `$'` and its closing quote):
+// C escapes, `\xHH` (1-2 hex digits), `\uHHHH` / `\UHHHHHHHH`, `\nnn` octal
+// (1-3 digits), `\cX`. An unknown escape keeps its backslash; a NUL ends the
+// value, while the span itself still runs to its closing quote.
+function ansiCDecode(s) {
+  let out = '';
+  let k = 0;
+  while (k < s.length) {
+    if (s[k] !== '\\' || k + 1 >= s.length) { out += s[k++]; continue; }
+    const c = s[k + 1];
+    k += 2;
+    let v = -1;
+    let m;
+    if (ANSI_C_ESCAPES[c] !== undefined) { out += ANSI_C_ESCAPES[c]; continue; }
+    if (c >= '0' && c <= '7') {
+      m = /^[0-7]{0,2}/.exec(s.slice(k))[0];
+      k += m.length;
+      v = parseInt(c + m, 8) & 0xff;
+    } else if (c === 'x' && (m = /^[0-9a-fA-F]{1,2}/.exec(s.slice(k)))) {
+      k += m[0].length;
+      v = parseInt(m[0], 16);
+    } else if ((c === 'u' || c === 'U') && (m = (c === 'u' ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(s.slice(k)))) {
+      k += m[0].length;
+      v = parseInt(m[0], 16);
+      if (v > 0x10ffff) v = 0x3f;
+    } else if (c === 'c' && k < s.length) {
+      const x = s[k++];
+      if (x === '\\' && s[k] === '\\') k++;
+      v = x === '?' ? 0x7f : x.charCodeAt(0) & 0x1f;
+    } else {
+      out += '\\' + c;
+      continue;
+    }
+    if (v === 0) return out;
+    out += String.fromCodePoint(v);
+  }
+  return out;
+}
+
 // Index of the `)` closing a `$(` / `<(` / `>(` opened just before `i`, or
 // str.length when unterminated. Quote- and heredoc-aware so a `)` inside a
 // quoted string or a heredoc body never closes the span early.
@@ -23,6 +76,8 @@ function findParenClose(str, i) {
   while (i < str.length) {
     const ch = str[i];
     if (ch === '\\') { i += 2; continue; }
+    if (ch === '$' && str[i + 1] === '$') { i += 2; continue; }
+    if (ch === '$' && str[i + 1] === "'") { i = ansiCEnd(str, i + 1) + 1; continue; }
     if (ch === "'") {
       const j = str.indexOf("'", i + 1);
       i = j === -1 ? str.length : j + 1;
@@ -77,6 +132,8 @@ function findBraceClose(str, i) {
   while (i < str.length) {
     const ch = str[i];
     if (ch === '\\') { i += 2; continue; }
+    if (ch === '$' && str[i + 1] === '$') { i += 2; continue; }
+    if (ch === '$' && str[i + 1] === "'") { i = ansiCEnd(str, i + 1) + 1; continue; }
     if (ch === "'") {
       const j = str.indexOf("'", i + 1);
       i = j === -1 ? str.length : j + 1;
@@ -111,6 +168,10 @@ function readHeredocTag(str, i) {
   while (str[i] === ' ' || str[i] === '\t') i++;
   let quoted = false;
   let tag = '';
+  if (str[i] === '$' && str[i + 1] === "'") {
+    const e = ansiCEnd(str, i + 1);
+    return { tag: ansiCDecode(str.slice(i + 2, e)), quoted: true, stripTabs, end: Math.min(e + 1, str.length) };
+  }
   if (str[i] === "'" || str[i] === '"') {
     const q = str[i];
     const j = str.indexOf(q, i + 1);
@@ -216,6 +277,24 @@ function tokenize(str) {
   let i = 0;
   while (i < str.length) {
     const ch = str[i];
+
+    if (ch === '$' && str[i + 1] === '$') {
+      hasWord = true;
+      buf += '$$';
+      i += 2;
+      continue;
+    }
+
+    if (ch === '$' && str[i + 1] === "'") {
+      hasWord = true;
+      if (quoted === 'none') quoted = 'single';
+      const e = ansiCEnd(str, i + 1);
+      buf += ansiCDecode(str.slice(i + 2, e));
+      i = e + 1;
+      continue;
+    }
+
+    if (ch === '$' && str[i + 1] === '"') { i++; continue; } // `$"…"` is "…" outside a translation locale
 
     if (ch === "'") {
       hasWord = true;

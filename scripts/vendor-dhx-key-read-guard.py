@@ -688,6 +688,135 @@ out = once(out, """        text += str.slice(j, k);
       }
 """, 'redirect-amp-word')
 
+# K3: ANSI-C quoting. Inside `$'…'` a backslash escapes the next character, so `$'it\'s'` is ONE
+# word. Upstream reads `$` as a literal and `'` as a plain single quote, which ends at the `\'`; the
+# real closing `'` then opens a quote that never ends, and every later command on the line became
+# data to the key-read guard, the deny re-evaluator and the git guard (found by the shell oracle,
+# hooks docs/decisions.md 2026-10-08). Every quote-skipping scanner gets the span: the main loop,
+# findParenClose, findBraceClose and readHeredocTag. `$$` is consumed whole first, because
+# `$$'x'` is the PID followed by a plain `'x'`, not ANSI-C. The word's text is bash's decoded
+# value (escapes, `\xHH`, `\uHHHH`, octal, `\cX`; `\0` ends the value), and `$"…"` drops its `$`.
+out = once(out, r"""// Index of the `)` closing a `$(` / `<(` / `>(` opened just before `i`, or
+""", r"""// Index of the `'` closing a `$'…'` ANSI-C span whose opening quote is at `i`, or
+// str.length when unterminated. A backslash escapes the next character, so `\'`
+// and `\\` never close the span.
+function ansiCEnd(str, i) {
+  i++;
+  while (i < str.length && str[i] !== "'") i += str[i] === '\\' ? 2 : 1;
+  return i < str.length ? i : str.length;
+}
+
+const ANSI_C_ESCAPES = Object.assign(Object.create(null), {
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
+  '\\': '\\', "'": "'", '"': '"', '?': '?',
+});
+
+// bash's value of an ANSI-C span (the text between `$'` and its closing quote):
+// C escapes, `\xHH` (1-2 hex digits), `\uHHHH` / `\UHHHHHHHH`, `\nnn` octal
+// (1-3 digits), `\cX`. An unknown escape keeps its backslash; a NUL ends the
+// value, while the span itself still runs to its closing quote.
+function ansiCDecode(s) {
+  let out = '';
+  let k = 0;
+  while (k < s.length) {
+    if (s[k] !== '\\' || k + 1 >= s.length) { out += s[k++]; continue; }
+    const c = s[k + 1];
+    k += 2;
+    let v = -1;
+    let m;
+    if (ANSI_C_ESCAPES[c] !== undefined) { out += ANSI_C_ESCAPES[c]; continue; }
+    if (c >= '0' && c <= '7') {
+      m = /^[0-7]{0,2}/.exec(s.slice(k))[0];
+      k += m.length;
+      v = parseInt(c + m, 8) & 0xff;
+    } else if (c === 'x' && (m = /^[0-9a-fA-F]{1,2}/.exec(s.slice(k)))) {
+      k += m[0].length;
+      v = parseInt(m[0], 16);
+    } else if ((c === 'u' || c === 'U') && (m = (c === 'u' ? /^[0-9a-fA-F]{1,4}/ : /^[0-9a-fA-F]{1,8}/).exec(s.slice(k)))) {
+      k += m[0].length;
+      v = parseInt(m[0], 16);
+      if (v > 0x10ffff) v = 0x3f;
+    } else if (c === 'c' && k < s.length) {
+      const x = s[k++];
+      if (x === '\\' && s[k] === '\\') k++;
+      v = x === '?' ? 0x7f : x.charCodeAt(0) & 0x1f;
+    } else {
+      out += '\\' + c;
+      continue;
+    }
+    if (v === 0) return out;
+    out += String.fromCodePoint(v);
+  }
+  return out;
+}
+
+// Index of the `)` closing a `$(` / `<(` / `>(` opened just before `i`, or
+""", 'ansi-c-fns')
+out = once(out, r"""  let heredocTags = [];
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\') { i += 2; continue; }
+""", r"""  let heredocTags = [];
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === '$' && str[i + 1] === '$') { i += 2; continue; }
+    if (ch === '$' && str[i + 1] === "'") { i = ansiCEnd(str, i + 1) + 1; continue; }
+""", 'ansi-c-paren-close')
+out = once(out, r"""function findBraceClose(str, i) {
+  let depth = 1;
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\') { i += 2; continue; }
+""", r"""function findBraceClose(str, i) {
+  let depth = 1;
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === '$' && str[i + 1] === '$') { i += 2; continue; }
+    if (ch === '$' && str[i + 1] === "'") { i = ansiCEnd(str, i + 1) + 1; continue; }
+""", 'ansi-c-brace-close')
+out = once(out, r"""  if (str[i] === "'" || str[i] === '"') {
+    const q = str[i];
+""", r"""  if (str[i] === '$' && str[i + 1] === "'") {
+    const e = ansiCEnd(str, i + 1);
+    return { tag: ansiCDecode(str.slice(i + 2, e)), quoted: true, stripTabs, end: Math.min(e + 1, str.length) };
+  }
+  if (str[i] === "'" || str[i] === '"') {
+    const q = str[i];
+""", 'ansi-c-heredoc-tag')
+out = once(out, r"""  let i = 0;
+  while (i < str.length) {
+    const ch = str[i];
+
+    if (ch === "'") {
+      hasWord = true;
+""", r"""  let i = 0;
+  while (i < str.length) {
+    const ch = str[i];
+
+    if (ch === '$' && str[i + 1] === '$') {
+      hasWord = true;
+      buf += '$$';
+      i += 2;
+      continue;
+    }
+
+    if (ch === '$' && str[i + 1] === "'") {
+      hasWord = true;
+      if (quoted === 'none') quoted = 'single';
+      const e = ansiCEnd(str, i + 1);
+      buf += ansiCDecode(str.slice(i + 2, e));
+      i = e + 1;
+      continue;
+    }
+
+    if (ch === '$' && str[i + 1] === '"') { i++; continue; } // `$"…"` is "…" outside a translation locale
+
+    if (ch === "'") {
+      hasWord = true;
+""", 'ansi-c-tokenize')
+
 # L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
 # re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
 # transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.
