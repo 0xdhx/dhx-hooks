@@ -409,6 +409,17 @@ const devNum = (x) => (x === undefined ? '?' : /^0x[0-9a-f]+$/i.test(x) ? String
   : /^0[0-7]*$/.test(x) ? String(parseInt(x, 8) || 0) : /^\d+$/.test(x) ? String(Number(x)) : '?');
 const ALIAS_HOPS = 4096;   // a backstop: real strings never reach it; running out refuses
 // Never readlink'd: they name the HOOK's descriptors here, and are judged by spelling.
+// What a path links to (null: not a link, absent or unreadable), cached for ONE evaluation: the
+// resolver walks the same prefixes for every key and target (1,070 lstat calls on 29 paths for one
+// corpus `mv`, 600 ms), and the filesystem is read once per call, as everywhere else here.
+let linkCache = new Map();
+function linkOf(p) {
+  if (linkCache.has(p)) return linkCache.get(p);
+  let t = null;
+  try { if (fs.lstatSync(p).isSymbolicLink()) t = fs.readlinkSync(p); } catch { /* absent or unreadable: as spelled */ }
+  linkCache.set(p, t);
+  return t;
+}
 const NO_FOLLOW_RE = /^\/(?:dev\/(?:fd|std(?:in|out|err))|proc\/(?:self|thread-self))(?:\/|$)/;
 // A path resolved the way the kernel resolves it, with the links and nodes THIS STRING makes laid
 // over the real filesystem: component by component, a real symlink is followed where it stands
@@ -445,9 +456,8 @@ function vresolve(raw, created, all = false) {
         work.push({ dir: '/', rest: [...split(to), ...tail], via: true, real: st.real });
       }
       if (NO_FOLLOW_RE.test(cand)) { dir = [cand, ...tail].join('/'); break; }
-      let target;
-      try { if (fs.lstatSync(cand).isSymbolicLink()) target = fs.readlinkSync(cand); } catch { /* absent or unreadable: as spelled */ }
-      if (target !== undefined) {
+      const target = linkOf(cand);
+      if (target !== null) {
         // Past the kernel's 40 links the open fails ELOOP; the path's own stat reports that.
         if (st.real < 40) work.push({ dir: target.startsWith('/') ? '/' : dir, rest: [...split(target), ...tail], via: st.via, real: st.real + 1 });
         done = false;
@@ -685,16 +695,18 @@ function getopt(args, g) {
 const optVal = (opts, ...names) => { for (const [n, v] of opts) if (names.includes(n)) return v === undefined ? '' : v; return undefined; };
 const hasOpt = (opts, ...names) => opts.some(([n]) => names.includes(n));
 const joinBase = (dir, src) => `${dir.replace(/\/+$/, '')}/${path.basename(src)}`;
-// Where a copy / move / link lands: [{ v, i, src }] — `-t DIR` (each source at DIR/name), else
+// Where a copy / move / link lands: [{ v, i, src, dir? }] — `-t DIR` (each source at DIR/name), else
 // the last operand and, in case it is a directory, DIR/name of each source (a non-directory makes
-// that path ENOTDIR, which the policy allows).
+// that path ENOTDIR, which the policy allows). `dir` marks a DIR/name landing: its name comes from
+// the source AFTER bash expands it, so a caller pairs each expansion with its own DIR/name
+// (post-close review: `ln -s -t D /dev/ptm?` lands at D/ptmx, never at D/ptm?).
 function landings(ops, opts, g) {
   const dir = g.tdir ? optVal(opts, '-t', '--target-directory') : undefined;
-  if (dir !== undefined) return ops.map((o) => ({ v: joinBase(dir, o.v), i: o.i, src: o.v })).concat([{ v: dir }]);
+  if (dir !== undefined) return ops.map((o) => ({ v: joinBase(dir, o.v), i: o.i, src: o.v, dir })).concat([{ v: dir }]);
   if (ops.length < 2) return [];
   const dest = ops[ops.length - 1];
   if (hasOpt(opts, '-T', '--no-target-directory')) return ops.slice(0, -1).map((o) => ({ ...dest, src: o.v }));
-  return ops.slice(0, -1).flatMap((o) => [{ ...dest, src: o.v }, { v: joinBase(dest.v, o.v), i: o.i, src: o.v }]);
+  return ops.slice(0, -1).flatMap((o) => [{ ...dest, src: o.v }, { v: joinBase(dest.v, o.v), i: o.i, src: o.v, dir: dest.v }]);
 }
 const WRITER_HEADS = new Set(['tee', 'sponge', 'shred', 'cp', 'rsync', 'ddrescue']);
 // toybox / `coreutils --coreutils-prog=X` / a launcher the extractor does not strip (chroot DIR,
@@ -713,7 +725,7 @@ function appletWords(words) {
 function writeTargets(words) {
   const { words: w, shift } = appletWords(words);
   const h = path.basename(w[0] || '');
-  const at = (list) => list.map((o) => ({ v: o.v, i: o.i === undefined ? undefined : o.i + shift, disk: o.disk }));
+  const at = (list) => list.map((o) => ({ v: o.v, i: o.i === undefined ? undefined : o.i + shift, disk: o.disk, src: o.src, dir: o.dir }));
   const args = w.slice(1);
   // Every word of a disk tool: a runtime word anywhere (`-L"$N"`, `-$F`) refuses it.
   if (isDiskTool(h)) {
@@ -761,17 +773,23 @@ function deviceAliases(commands, cwds, home, prior) {
     // `ln -r` resolves the source from the cwd (and stores it relative); plain -s from the link's dir.
     const fromLink = symbolic && !(h === 'ln' && hasOpt(opts, '-r', '--relative'));
     const lands = h === 'link' ? (ops.length === 2 ? [{ ...ops[1], src: ops[0].v }] : [])
-      : h === 'ln' && ops.length === 1 && optVal(opts, '-t', '--target-directory') === undefined ? [{ v: path.basename(ops[0].v), src: ops[0].v }]
+      : h === 'ln' && ops.length === 1 && optVal(opts, '-t', '--target-directory') === undefined ? [{ v: path.basename(ops[0].v), src: ops[0].v, dir: '.' }]
         : landings(ops, opts, g);
     for (const l of lands) {
       if (l.src === undefined) continue;
       for (const d of ds) {
-        const srcs = /^[^/]*:/.test(l.src) && h === 'rsync'
+        if (/^[^/]*:/.test(l.src) && h === 'rsync') {
           // A remote source: its device nodes are copied as nodes, and the hook cannot stat them.
-          ? (/^[^/]*:\/dev\//.test(l.src) ? [UNKNOWN_NODE] : [])
-          : expandTarget(l.src, d, home, prior).filter((x) => !/[$`]/.test(x)).map((x) => (x === TOO_MANY ? UNKNOWN_NODE
-            : path.isAbsolute(x) ? x : fromLink ? { rel: x } : `${d}/${x}`));
-        for (const full of names(l.v, d)) for (const to of srcs) made.push({ full, to });
+          if (/^[^/]*:\/dev\//.test(l.src)) for (const full of names(l.v, d)) made.push({ full, to: UNKNOWN_NODE });
+          continue;
+        }
+        for (const x of expandTarget(l.src, d, home, prior).filter((y) => !/[$`]/.test(y))) {
+          const to = x === TOO_MANY ? UNKNOWN_NODE : path.isAbsolute(x) ? x : fromLink ? { rel: x } : `${d}/${x}`;
+          // A DIR/name landing takes its name from THIS expansion of the source; the spelled one is
+          // kept too (a quoted glob is literal).
+          const at = l.dir === undefined || x === TOO_MANY ? [l.v] : [...new Set([l.v, joinBase(l.dir, x)])];
+          for (const v of at) for (const full of names(v, d)) made.push({ full, to });
+        }
       }
     }
   });
@@ -1079,9 +1097,14 @@ function otherDeviceWrite(ex, cwds, home, vo, cwd) {
       const unknown = isRuntime(t.v) || (c.unresolvedAt !== undefined && t.i !== undefined && t.i >= c.unresolvedAt);
       if (t.disk && unknown) return { cmd: c, target: t.v || '$(…)', why: 'is a disk-tool argument known only at runtime' };
       for (const d of cwds[k]) {
-        for (const e of expandTarget(t.v, d, home, vo.created)) {
-          const why = otherVerdict(e, unknown, d, home, { ...vo, foreign }, t.disk);
-          if (why) return { cmd: c, target: e, why };
+        // A DIR/name landing: also each name the expanded source gives it.
+        const spelled = t.dir === undefined ? [t.v] : [...new Set([t.v, ...expandTarget(t.src, d, home, vo.created)
+          .filter((x) => x !== TOO_MANY && !/[$`]/.test(x)).map((x) => joinBase(t.dir, x))])];
+        for (const v of spelled) {
+          for (const e of expandTarget(v, d, home, vo.created)) {
+            const why = otherVerdict(e, unknown, d, home, { ...vo, foreign }, t.disk);
+            if (why) return { cmd: c, target: e, why };
+          }
         }
       }
     }
@@ -1245,6 +1268,7 @@ function internalReason(err) {
 // null when the command may run; otherwise { code, reason }. Never throws. `cwd` is the
 // PreToolUse payload's cwd (it can name a lane whose settings CC is reading; see header).
 function evaluate(command, env = process.env, cwd = undefined) {
+  linkCache = new Map();
   try {
     const ex = extractCommands(command);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));

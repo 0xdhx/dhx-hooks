@@ -754,6 +754,14 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   dev('a glob as a link source, matching a string-made link', 'ln -s /dev/sda rv-a1; ln -s rv-a? rv-b; tee rv-b', 'block', at);
   dev('a glob redirect matching a string-made link', 'ln -s /dev/sda rv-zz9; echo x > rv-zz?', 'block', at);
   dev('a glob matching a string-made link to a file', 'ln -s /tmp/a rv-target3; tee rv-targ*3', 'allow', at);
+  // Post-close Codex review (2026-10-08): a DIR/name landing takes its name from the EXPANDED source.
+  fs.mkdirSync(path.join(fx, 'rv-D'));
+  dev('ln -t DIR with a glob source', 'ln -s -t rv-D /dev/ptm?; tee rv-D/ptmx', 'block', at);
+  dev('…written by a redirect', 'ln -s -t rv-D /dev/ptm?; echo x > rv-D/ptmx', 'block', at);
+  dev('ln with a directory destination and a glob source', 'ln -s /dev/ptm? rv-D/; tee rv-D/ptmx', 'block', at);
+  dev('ln with one glob operand lands in the cwd', 'cd rv-D && ln -s /dev/ptm?; tee ptmx', 'block', at);
+  dev('ln -t DIR with a brace source', 'ln -s -t rv-D /dev/sd{a,b}; tee rv-D/sdb', 'block', at);
+  dev('ln -t DIR with a glob source matching /dev/null', 'ln -s -t rv-D /dev/nul?; tee rv-D/null', 'allow', at);
   dev('an operand too long to be a path', `$UNKNOWN query '${'long decision text '.repeat(20)}'`, 'allow');
 }
 
