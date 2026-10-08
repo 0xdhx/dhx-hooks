@@ -268,8 +268,10 @@ chk "arm exports DHX_HOOKS_CACHE_DIR into the sandbox" "$(grep -cE '^export DHX_
 chk "arm reads CONTROL_DIR=\$DHX_HOOKS_CACHE_DIR/session-start" "$(grep -cE '^CONTROL_DIR="\$DHX_HOOKS_CACHE_DIR/session-start"$' "$ARM")" 1
 chk "arm sets CONTROL_FIRED from arm_control_fired only" "$(grep -cE '^CONTROL_FIRED=\$\(arm_control_fired "\$CONTROL_DIR"\)$' "$ARM")" 1
 chk "arm no longer derives CONTROL_FIRED from a debug-file grep" "$(grep -cE 'grep -q?E "session-start\|SessionStart"' "$ARM")" 0
-chk "beat writer's _SCH_HB_DIR honours DHX_HOOKS_CACHE_DIR with the /session-start suffix" \
-    "$(grep -cF '_SCH_HB_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start"' "$BEAT_WRITER")" 1
+chk "beat writer's root honours DHX_HOOKS_CACHE_DIR first (the arm's export wins)" \
+    "$(grep -cF 'if [ -n "${DHX_HOOKS_CACHE_DIR:-}" ]; then _SCH_HB_ROOT="$DHX_HOOKS_CACHE_DIR"' "$BEAT_WRITER")" 1
+chk "beat writer's _SCH_HB_DIR is that root with the /session-start suffix" \
+    "$(grep -cF '_SCH_HB_DIR="$_SCH_HB_ROOT/session-start"' "$BEAT_WRITER")" 1
 chk "beat writer writes the record as <dir>/<session16>/<event>.<ms>.<pid>.<nonce>.json" \
     "$(grep -cF '_SCH_REC_F="$_SCH_REC_DIR/$_SCH_EV_NAME.$_SCH_MS.$$.$RANDOM.json"' "$BEAT_WRITER")" 1
 

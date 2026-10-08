@@ -20,7 +20,7 @@
 #       8b — since 2026-09-19 (D4): the dhx plugin's OWN SessionStart reference beat record
 #       exists under the sandbox's hooks cache, `<beat-dir>/<session16>/<event16>.
 #       <ms>.<pid>.<nonce>.json`, written by session-start-schedule.sh's first block on
-#       every fire (session-start.sh until the 2026-10-06 split) (`_SCH_HB_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start"`).
+#       every fire (session-start.sh until the 2026-10-06 split) (`_SCH_HB_DIR="$_SCH_HB_ROOT/session-start"`, the root being DHX_HOOKS_CACHE_DIR when set).
 #       That is evidence a dhx SessionStart hook registered in the live manifest RAN, and
 #       nothing in a debug file can forge it. The previous control —
 #       `grep -E "session-start|SessionStart"` over the debug file — was satisfied

@@ -41,9 +41,16 @@ fi
 # --- /dhx:schedule liveness reference beat (cross-repo phase 40, D-03/D-22/D-28) ----------
 # Reuses $SID/$INPUT already in hand — no second jq call. One ~200-byte write; no lock, no
 # directory scan (scans belong to the health verb alone); every failure path silent.
-# Root honours DHX_HOOKS_CACHE_DIR (the Node reader's HOOKS_CACHE_ENV) so a probe can drive
-# this into a fixture tree; the literal default is the reader's default, byte for byte.
-_SCH_HB_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start"
+# Root = DHX_HOOKS_CACHE_DIR, else `$DHX_SCHEDULE_CACHE_DIR/.hooks`, else the literal default —
+# the cross-repo reader's store.resolveHooksCacheDir() rule, case for case. The middle case
+# (2026-10-07) keeps a SCHEDULE-only redirected run's beat beside its schedule record; without
+# it the beat landed in the live root with no partner and health scored the session DEAD. Same
+# rule in dhx-session-registry-prompt.sh and dhx-guard-load-assert.sh (which reads this beat as
+# "the plugin loaded"); parity: probe-schedule-wiring.sh [B20]. Production sets neither variable.
+if [ -n "${DHX_HOOKS_CACHE_DIR:-}" ]; then _SCH_HB_ROOT="$DHX_HOOKS_CACHE_DIR"
+elif [ -n "${DHX_SCHEDULE_CACHE_DIR:-}" ]; then _SCH_HB_ROOT="$DHX_SCHEDULE_CACHE_DIR/.hooks"
+else _SCH_HB_ROOT="$HOME/.cache/dhx/hooks"; fi
+_SCH_HB_DIR="$_SCH_HB_ROOT/session-start"
 # printf '%s', never echo — echo appends a newline, the hasher hashes it, and this digest
 # would then never equal the Node side's for the same session.
 # Digest chain: sha256sum, then shasum -a 256 (macOS) — the dhx/dhx-poll-guard.sh SESSION_HASH

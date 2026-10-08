@@ -78,9 +78,16 @@ fi
 # session. Warning sign that this got moved: a session's record directory never holds more
 # than one file however many prompts it takes.
 # One ~200-byte write; no lock, no directory scan; every failure path silent.
-# Root honours DHX_HOOKS_CACHE_DIR (the Node reader's HOOKS_CACHE_ENV) so a probe can drive
-# this into a fixture tree; the literal default is the reader's default, byte for byte.
-_SCH_HB_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/prompt"
+# Root = DHX_HOOKS_CACHE_DIR, else `$DHX_SCHEDULE_CACHE_DIR/.hooks`, else the literal default —
+# the cross-repo reader's store.resolveHooksCacheDir() rule, case for case. The middle case
+# (2026-10-07) keeps a SCHEDULE-only redirected run's beats beside its schedule records: without
+# it they landed in the live root with no partner, and health scored three throwaway sessions
+# DEAD. Same rule in session-start-schedule.sh and dhx-guard-load-assert.sh (which reads these
+# beats); parity: probe-schedule-wiring.sh [B20]. Production sets neither variable.
+if [ -n "${DHX_HOOKS_CACHE_DIR:-}" ]; then _SCH_HB_ROOT="$DHX_HOOKS_CACHE_DIR"
+elif [ -n "${DHX_SCHEDULE_CACHE_DIR:-}" ]; then _SCH_HB_ROOT="$DHX_SCHEDULE_CACHE_DIR/.hooks"
+else _SCH_HB_ROOT="$HOME/.cache/dhx/hooks"; fi
+_SCH_HB_DIR="$_SCH_HB_ROOT/prompt"
 # ELIGIBILITY PARITY with dhx/dhx-schedule-prompt.sh: that shim exits on a non-empty
 # `.agent_id` and on an empty `.session_id` before it writes anything. Per-occurrence counting
 # would turn ONE such asymmetric fire into a reference record with no schedule counterpart —

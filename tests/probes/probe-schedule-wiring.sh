@@ -157,16 +157,19 @@ else
 fi
 
 # A10-A11 — both reference writers emit the schema_version-2 record through the retrying
-# transaction function, honour the reader's cache-root override, and never write the legacy
-# flat slot (a `count` field or `last_fire_at` is the tell that the old printf came back).
+# transaction function, resolve the reader's three-case root rule (hooks override, else
+# `$DHX_SCHEDULE_CACHE_DIR/.hooks`, else the default — [B20] pins its behaviour), and never write
+# the legacy flat slot (a `count` field or `last_fire_at` is the tell that the old printf came back).
 for pair in "A10:REGISTRY_HOOK:dhx-session-registry-prompt.sh" "A11:SCHED_HOOK:session-start-schedule.sh"; do
   id="${pair%%:*}"; rest="${pair#*:}"; var="${rest%%:*}"; name="${rest##*:}"; f="${!var}"
   if grep -q '"schema_version":2,"kind":"%s","leg":"%s","fired_at":"%s","event_hash":%s,"session_hash_stdin":"%s","session_hash_env":"%s"' "$f" \
      && grep -q '^_dhx_sch_record()' "$f" \
      && grep -q '_dhx_sch_record || _dhx_sch_record' "$f" \
-     && grep -q 'DHX_HOOKS_CACHE_DIR:-\$HOME/.cache/dhx/hooks' "$f" \
+     && grep -qF '_SCH_HB_ROOT="$DHX_HOOKS_CACHE_DIR"' "$f" \
+     && grep -qF '_SCH_HB_ROOT="$DHX_SCHEDULE_CACHE_DIR/.hooks"' "$f" \
+     && grep -qF '_SCH_HB_ROOT="$HOME/.cache/dhx/hooks"' "$f" \
      && ! grep -q '"count"\|last_fire_at' "$f"; then
-    check "[$id] $name writes the v2 record shape via _dhx_sch_record (retry once, DHX_HOOKS_CACHE_DIR root, no flat-file fields)" ok
+    check "[$id] $name writes the v2 record shape via _dhx_sch_record (retry once, three-case root rule, no flat-file fields)" ok
   else
     check "[$id] $name writes the v2 record shape via _dhx_sch_record" fail
   fi
@@ -406,7 +409,9 @@ FBEOF
     DHX_SCHEDULE_RENDERER="$SB/render2.cjs" DHX_SCHEDULE_CACHE_DIR="$SB/cache2" \
     /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
   CTX_SEEN=$(head -1 "$REC2" 2>/dev/null)
-  BEAT2=$(ls "$FH2"/.cache/dhx/hooks/session-start/*/*.json 2>/dev/null | head -1)
+  # The pair hook runs with ONLY the schedule root redirected, so its beat lands under the
+  # derived reference root `$DHX_SCHEDULE_CACHE_DIR/.hooks` ([B20] pins the rule).
+  BEAT2=$(ls "$SB/cache2"/.hooks/session-start/*/*.json 2>/dev/null | head -1)
   CTX_REF=$(sed -n 's/.*"event_hash":"\([^"]*\)".*/\1/p' "$BEAT2" 2>/dev/null)
   if [ -n "$CTX_SEEN" ] && [ "$CTX_SEEN" != "<none>" ] && [ "$CTX_SEEN" = "$CTX_REF" ]; then
     check "[B7] context leg: the pair hook's reference digest reaches the renderer verbatim ($CTX_SEEN)" ok
@@ -423,7 +428,7 @@ FBEOF
   SD2=$(dirname "$BEAT2")
   N2=$(ls "$SD2"/*.json 2>/dev/null | wc -l | tr -d ' ')
   NH2=$(ls "$SD2" 2>/dev/null | sed -n 's/^\([0-9a-f]\{16\}\)\..*\.json$/\1/p' | sort -u | wc -l | tr -d ' ')
-  FLAT2=$(ls "$FH2"/.cache/dhx/hooks/session-start/*.json 2>/dev/null | wc -l | tr -d ' ')
+  FLAT2=$(ls "$SB/cache2"/.hooks/session-start/*.json 2>/dev/null | wc -l | tr -d ' ')
   STORE="$HOME/repos/cross-repo/scripts/schedule/dhx-schedule-store.cjs"
   V2=""
   if [ -r "$STORE" ]; then
@@ -529,7 +534,7 @@ console.log(String(bad));' "$STORE" "$SD2" 2>/dev/null)
 #!/bin/sh
 case "\$*" in
   *dhx-schedule-context.sh*)
-    ls "$FH15"/.cache/dhx/hooks/session-start/*/*.json 2>/dev/null | wc -l > "$RAL15"
+    ls "$SB/cache15"/.hooks/session-start/*/*.json 2>/dev/null | wc -l > "$RAL15"
     : > "$MARK15"; exec /bin/bash "\$@" ;;
   *) cat >/dev/null 2>&1; exit 0 ;;
 esac
@@ -645,7 +650,7 @@ FB4EOF
     printf '%s' "$P3" | env PATH="$SB/fakebin4:$NS" HOME="$FH4" REC="$REC4" \
       DHX_SCHEDULE_RENDERER="$SB/render4.cjs" DHX_SCHEDULE_CACHE_DIR="$SB/cache4" \
       /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
-    B10F=$(ls "$FH4/.cache/dhx/hooks/session-start/$EXP_SK/$EXP_EV".*.json 2>/dev/null | head -1)
+    B10F=$(ls "$SB/cache4/.hooks/session-start/$EXP_SK/$EXP_EV".*.json 2>/dev/null | head -1)
     B10E=$(sed -n 's/.*"event_hash":"\([^"]*\)".*/\1/p' "$B10F" 2>/dev/null)
     if [ -n "$B10F" ] && [ -f "$B10F" ] && [ "$B10E" = "$EXP_EV" ]; then
       check "[B10] pair-hook reference beat written via shasum fallback; session key + event digest identical to sha256sum's" ok
@@ -770,6 +775,96 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
   b17 both "$SB/sc17" "$SB/hc17b"
 else
   echo "SKIP [B17] cache-root rule — sha256sum/jq/node or the cross-repo renderer/store absent on this host"
+fi
+
+# B20 — THE REFERENCE ROOT, THE OTHER DIRECTION (2026-10-07). B17 made a HOOKS-only override
+# safe; a SCHEDULE-only one still sent both reference beats to the LIVE ~/.cache/dhx/hooks,
+# because the writers and the cross-repo reader keyed on DHX_HOOKS_CACHE_DIR alone. Three
+# throwaway headless sessions on 2026-10-06 left reference beats with no schedule partner, and
+# live health scored them DEAD for a week (cross-repo brief 2026-10-07-schedule-health-
+# schedule-only-cache-redirect-leaks-reference). Rule, at every site: DHX_HOOKS_CACHE_DIR, else
+# `$DHX_SCHEDULE_CACHE_DIR/.hooks`, else ~/.cache/dhx/hooks — applied by both reference writers,
+# store.resolveHooksCacheDir(), and dhx-guard-load-assert.sh, which reads the same beats as its
+# proof the plugin loaded (moving the writers without it injects a false SECURITY warning).
+#   B20a  schedule-only, fake HOME, both writers + both shims (REAL renderer) + the guard:
+#         ZERO files anywhere under HOME's hooks root; positive controls — both beats, the
+#         guard's birth stamp and both schedule records land under the redirect; the guard
+#         stays silent; and a beat-less negative control under the same env DOES warn, so the
+#         silence means something.
+#   B20b  parity, four combinations, a fresh HOME and session per cell: the directory each
+#         writer's record lands in == the guard's birth-stamp root == store.resolveHooksCacheDir()
+#         == a LITERAL expected root (so four identically wrong sites cannot agree their way green).
+# DHX_PROBE_SCHEDULE_STORE / DHX_PROBE_GUARD_OVERRIDE are test-only seams: point them at a lane
+# store or a pre-fix copy to run the negative control.
+S20="${DHX_PROBE_SCHEDULE_STORE:-$HOME/repos/cross-repo/scripts/schedule/dhx-schedule-store.cjs}"
+GUARD20="${DHX_PROBE_GUARD_OVERRIDE:-$REPO_ROOT/dhx/dhx-guard-load-assert.sh}"
+if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1 \
+   && [ -r "$R17" ] && [ -r "$S20" ] && [ -r "$GUARD20" ]; then
+  # Every inherited knob that could make a writer or the guard skip silently is cleared.
+  b20env() { env -u DHX_SCHEDULE_CACHE_DIR -u DHX_HOOKS_CACHE_DIR -u QW_CELL -u DHX_GUARD_LOAD_ASSERT \
+    -u DHX_GUARD_LOAD_ASSERT_WAIT_MS -u CLAUDE_CODE_SESSION_ID "$@"; }
+  b20key() { printf '%s' "$1" | sha256sum | cut -c1-16; }
+  b20ss() { printf '{"session_id":"%s","hook_event_name":"SessionStart","source":"startup"}' "$1"; }
+  b20up() { printf '{"session_id":"%s","transcript_path":"/p/%s.jsonl","hook_event_name":"UserPromptSubmit","cwd":"/p","prompt":"x"}' "$1" "$1"; }
+
+  # --- B20a ---
+  FH20="$SB/home20"; SC20="$SB/sc20"; mkdir -p "$FH20/.claude"; SID20=probe-sched-b20a; K20=$(b20key "$SID20")
+  E20=(HOME="$FH20" DHX_SCHEDULE_CACHE_DIR="$SC20" DHX_SCHEDULE_RENDERER="$R17" DHX_GUARD_LOAD_ASSERT_WAIT_MS=300)
+  b20ss "$SID20" | b20env "${E20[@]}" bash "$GUARD20" >/dev/null 2>&1
+  b20ss "$SID20" | b20env "${E20[@]}" timeout 120 bash "$SCHED_HOOK" >/dev/null 2>&1
+  b20up "$SID20" | b20env "${E20[@]}" bash "$REGISTRY_HOOK" >/dev/null 2>&1
+  b20up "$SID20" | b20env "${E20[@]}" bash "$PROMPT_SHIM" >/dev/null 2>&1
+  G20=$(b20up "$SID20" | b20env "${E20[@]}" bash "$GUARD20" 2>/dev/null)
+  LEAK20=$(find "$FH20/.cache/dhx/hooks" -type f 2>/dev/null | wc -l | tr -d ' ')
+  RSS20=$(find "$SC20/.hooks/session-start/$K20" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+  RPR20=$(find "$SC20/.hooks/prompt/$K20" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+  BIRTH20=0; [ -s "$SC20/.hooks/guard-load-assert-state/$K20/birth" ] && BIRTH20=1
+  SSS20=$(find "$SC20/health/session-start/$K20" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+  SPR20=$(find "$SC20/health/prompt/$K20" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+  if [ "${LEAK20:-1}" -eq 0 ] && [ "${RSS20:-0}" -ge 1 ] && [ "${RPR20:-0}" -ge 1 ] && [ "$BIRTH20" -eq 1 ] \
+     && [ "${SSS20:-0}" -ge 1 ] && [ "${SPR20:-0}" -ge 1 ] && [ -z "$G20" ]; then
+    check "[B20a] schedule-only redirection: 0 files under HOME's hooks root; beats (session-start $RSS20, prompt $RPR20), guard birth and schedule records ($SSS20/$SPR20) under \$DHX_SCHEDULE_CACHE_DIR; guard silent" ok
+  else
+    check "[B20a] schedule-only redirection writes nothing under the unredirected hooks root" fail \
+      "leaked=${LEAK20:-?} ref-ss=${RSS20:-?} ref-prompt=${RPR20:-?} birth=$BIRTH20 sched-ss=${SSS20:-?} sched-prompt=${SPR20:-?} guard-out=${G20:0:60} leaked-files='$(find "$FH20/.cache/dhx/hooks" -type f 2>/dev/null | sed "s|$FH20||" | head -3 | tr '\n' ' ')'"
+  fi
+  # Negative control: same env, no writers — the guard must warn, or its silence above is vacuous.
+  SIDN20=probe-sched-b20a-nobeat
+  b20ss "$SIDN20" | b20env "${E20[@]}" bash "$GUARD20" >/dev/null 2>&1
+  GN20=$(b20up "$SIDN20" | b20env "${E20[@]}" bash "$GUARD20" 2>/dev/null)
+  case "$GN20" in
+    *'did not load'*) check "[B20a:control] beat-less session under the same env: the guard warns" ok ;;
+    *) check "[B20a:control] beat-less session under the same env: the guard warns" fail "guard-out='${GN20:0:80}'" ;;
+  esac
+
+  # --- B20b ---
+  b20() {  # b20 <label> <schedule-root|-> <hooks-root|-> <expected-root, literal>
+    local label="$1" sc="$2" hc="$3" want="$4" h sid k envs=() store g rss rpr birth
+    h="$SB/home20b-$label"; mkdir -p "$h/.claude"; sid="probe-sched-b20b-$label"; k=$(b20key "$sid")
+    [ "$sc" != - ] && envs+=("DHX_SCHEDULE_CACHE_DIR=$sc")
+    [ "$hc" != - ] && envs+=("DHX_HOOKS_CACHE_DIR=$hc")
+    envs+=(HOME="$h" DHX_SCHEDULE_RENDERER="$SB/absent-renderer-20.cjs" DHX_GUARD_LOAD_ASSERT_WAIT_MS=300)
+    store=$(b20env "${envs[@]}" node -e 'process.stdout.write(require(process.argv[1]).resolveHooksCacheDir())' "$S20" 2>/dev/null)
+    b20ss "$sid" | b20env "${envs[@]}" bash "$GUARD20" >/dev/null 2>&1
+    b20ss "$sid" | b20env "${envs[@]}" timeout 60 bash "$SCHED_HOOK" >/dev/null 2>&1
+    b20up "$sid" | b20env "${envs[@]}" bash "$REGISTRY_HOOK" >/dev/null 2>&1
+    g=$(b20up "$sid" | b20env "${envs[@]}" bash "$GUARD20" 2>/dev/null)
+    rss=$(find "$want/session-start/$k" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+    rpr=$(find "$want/prompt/$k" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+    birth=0; [ -s "$want/guard-load-assert-state/$k/birth" ] && birth=1
+    if [ "$store" = "$want" ] && [ "${rss:-0}" -ge 1 ] && [ "${rpr:-0}" -ge 1 ] && [ "$birth" -eq 1 ] && [ -z "$g" ]; then
+      check "[B20b:$label] both writers, the guard and store.resolveHooksCacheDir() share the reference root" ok
+    else
+      check "[B20b:$label] both writers, the guard and store.resolveHooksCacheDir() share the reference root" fail \
+        "want=$want store=${store:-<store failed>} ss-writer=$rss prompt-writer=$rpr guard-birth=$birth guard-out=${g:0:60} landed='$(find "$SB" -path "*/session-start/$k/*" -name '*.json' 2>/dev/null | sed "s|$SB/||" | head -2 | tr '\n' ' ')'"
+    fi
+  }
+  b20 neither - - "$SB/home20b-neither/.cache/dhx/hooks"
+  b20 hooks-only - "$SB/hc20b-h" "$SB/hc20b-h"
+  b20 schedule-only "$SB/sc20b-s" - "$SB/sc20b-s/.hooks"
+  b20 both "$SB/sc20b-b" "$SB/hc20b-b" "$SB/hc20b-b"
+else
+  echo "SKIP [B20] reference-root rule — sha256sum/jq/node, the cross-repo renderer/store, or the guard absent on this host"
 fi
 
 # B19 — THE DUE LIST RIDES ITS OWN ATTACHMENT, UNDER CC's PERSIST LINE (2026-10-06). Claude Code

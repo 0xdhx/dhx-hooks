@@ -108,7 +108,7 @@
 # this exits silent rather than crying wolf. That symmetry is deliberate.
 #
 # Kill switch: DHX_GUARD_LOAD_ASSERT=0.
-# Fixture hooks (probe-only): DHX_HOOKS_CACHE_DIR, DHX_PLUGIN_MANIFEST,
+# Fixture hooks (probe-only): DHX_HOOKS_CACHE_DIR (or DHX_SCHEDULE_CACHE_DIR — see CACHE_ROOT), DHX_PLUGIN_MANIFEST,
 #   DHX_GUARD_LOAD_ASSERT_WAIT_MS.
 
 set -uo pipefail
@@ -139,7 +139,16 @@ _digest16() {
 KEY=$(_digest16 "$SID") || KEY=""
 [ -n "$KEY" ] || exit 0
 
-CACHE_ROOT="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}"
+# The beat writers' root rule, case for case (session-start-schedule.sh,
+# dhx-session-registry-prompt.sh): DHX_HOOKS_CACHE_DIR, else `$DHX_SCHEDULE_CACHE_DIR/.hooks`,
+# else the default. This hook's evidence IS those beats, so it must look where they land: a
+# schedule-only redirected run (2026-10-07) writes them under the schedule override, and a
+# reader left on the live root warned "the dhx plugin did not load" on every such run. Its own
+# stamps and warning markers follow, so that run leaves nothing in the live tree. Parity:
+# probe-schedule-wiring.sh [B20]. Production sets neither variable.
+if [ -n "${DHX_HOOKS_CACHE_DIR:-}" ]; then CACHE_ROOT="$DHX_HOOKS_CACHE_DIR"
+elif [ -n "${DHX_SCHEDULE_CACHE_DIR:-}" ]; then CACHE_ROOT="$DHX_SCHEDULE_CACHE_DIR/.hooks"
+else CACHE_ROOT="$HOME/.cache/dhx/hooks"; fi
 BEAT_DIR="$CACHE_ROOT/session-start/$KEY"
 PROMPT_DIR="$CACHE_ROOT/prompt/$KEY"
 STATE_ROOT="$CACHE_ROOT/guard-load-assert-state"
