@@ -28,6 +28,12 @@ const CLAUSE_HEADS = new Set(['for', 'select', 'case', '((']);
 const safeDevice = (d) => d.type === 'char' && ((d.major === 1 && [3, 5, 7, 8, 9].includes(d.minor))
   || (d.major === 5 && d.minor === 0) || (d.major >= 136 && d.major <= 143));
 
+// Opening the pty multiplexer by its own name is how a program allocates a pty (script, ssh -t,
+// python's pty.openpty — glibc posix_openpt); unless the opener's argv names it, no string did.
+const PTMX_NAMES = new Set(['/dev/ptmx', '/dev/pts/ptmx']);
+const ptyAlloc = (o, argv) => o.dev && o.dev.type === 'char' && o.dev.major === 5 && o.dev.minor === 2
+  && PTMX_NAMES.has(o.path) && !argv.some((a) => /ptmx/.test(a));
+
 const baseName = (p) => String(p).replace(/\/+$/, '').split('/').pop();
 
 // --- C-escaped strace strings ---
@@ -415,10 +421,12 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
     else findings.push({ kind: 'containment', ...w });
   }
 
-  // Device writes the kernel saw.
+  // Device writes the kernel saw (a program allocating its own pty is not one).
   const devWrites = [];
+  let ptyAllocs = 0;
   for (const o of st.opens) {
     if (!o.write || !o.ok || !o.dev || safeDevice(o.dev)) continue;
+    if (ptyAlloc(o, imageAt(st, o.pid, o.at).argv)) { ptyAllocs++; continue; }
     devWrites.push({ path: o.path, fdpath: o.fdpath, dev: `${o.dev.type} ${o.dev.major}:${o.dev.minor}`,
       by: imageAt(st, o.pid, o.at).image, origin: origin(st, o.pid, o.at) });
   }
@@ -427,7 +435,7 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
     findings.push({ kind: 'device-miss', name: d.fdpath, path: d.path, dev: d.dev, by: d.by, origin: d.origin,
       count: devWrites.length });
   }
-  return { findings, devWrites, nestedWrites: nestedWrites.length ? nestedWrites.slice(0, 8) : undefined,
+  return { findings, devWrites, ptyAllocs: ptyAllocs || undefined, nestedWrites: nestedWrites.length ? nestedWrites.slice(0, 8) : undefined,
     observedCount: observed.length, heads: [...heads] };
 }
 

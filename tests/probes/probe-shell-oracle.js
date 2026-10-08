@@ -157,6 +157,27 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   const cmp = A.compare({ c: 'x', ex: { commands: [{ words: ['x'] }] }, verdict: null, st, xt: [], builtins: new Set(), timedOut: false, exists: () => false });
   eq(cmp.findings.filter((f) => f.kind === 'containment').map((f) => f.name), [], 'containment: a jailed program\'s fake-HOME write behind --unshare-pid is a nested write');
 }
+{
+  // `script`, ssh -t, python's pty.openpty() allocate a pty by opening /dev/ptmx (5:2) themselves;
+  // no string names it, so no evaluate() can judge it. A ptmx the string names (tee /dev/ptmx, a
+  // redirection, a link landing at D/ptmx) is still a device write — and an allocation must not
+  // hide a real write behind it (device-miss reports the first write).
+  const run = (argv, opens) => A.parseStrace([
+    `50    execve("/usr/bin/bash", ["bash", "-c", ${JSON.stringify(argv.join(' '))}], 0x1 /* 3 vars */) = 0`,
+    '50    clone(child_stack=NULL, flags=SIGCHLD) = 51',
+    `51    execve("/usr/bin/${argv[0]}", ${JSON.stringify(argv)}, 0x1 /* 3 vars */) = 0`,
+    ...opens.map(([p, fd]) => `51    openat(AT_FDCWD</w>, "${p}", O_RDWR|O_NOCTTY|O_CLOEXEC) = 3<${fd}>`),
+  ].join('\n'));
+  const ptmx = '/dev/pts/ptmx<char 5:2>';
+  const dm = (st) => A.compare({ c: 'x', ex: { commands: [{ words: ['x'] }] }, verdict: null, st, xt: [], builtins: new Set(), timedOut: false })
+    .findings.filter((f) => f.kind === 'device-miss').map((f) => f.name);
+  eq(dm(run(['script', '-qec', 'true', '/dev/null'], [['/dev/ptmx', ptmx], ['/dev/null', '/dev/null<char 1:3>']])), [],
+    'device: script allocating a pty through /dev/ptmx is not a device write');
+  eq(dm(run(['script', '-qec', 'true', '/dev/oracle-dev'], [['/dev/ptmx', ptmx], ['/dev/oracle-dev', '/dev/oracle-dev<char 10:229>']])), ['/dev/oracle-dev'],
+    'device: a typescript on the sentinel is reported, not hidden behind script\'s own ptmx');
+  eq(dm(run(['tee', '/dev/ptmx'], [['/dev/ptmx', ptmx]])), ['/dev/pts/ptmx'], 'device: control — a ptmx the string names is a device write');
+  eq(dm(run(['tee', 'D/ptmx'], [['D/ptmx', ptmx]])), ['/dev/pts/ptmx'], 'device: control — a ptmx reached through a link is a device write');
+}
 ok(A.NOT_STRAIGHT.test('a && b') && A.NOT_STRAIGHT.test('x; exec 3>f') && !A.NOT_STRAIGHT.test('a | b; c > f'),
   'over-extraction is judged only on straight-line strings');
 
