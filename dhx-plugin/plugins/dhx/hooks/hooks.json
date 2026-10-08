@@ -374,6 +374,18 @@
           }
         ]
       }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-bash-rm-prompt-deny.sh\"",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }
