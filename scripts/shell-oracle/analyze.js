@@ -272,7 +272,9 @@ function recordCommand(words) {
 
 // Control flow that can leave an extracted command unrun; over-extraction is judged only
 // without it.
-const NOT_STRAIGHT = /\|\||&&|(?:^|[\s;(){}])(?:if|while|until|for|case|select|function|exit|exec|return|trap|xargs|find|timeout|wait|kill|break|continue|set|shift|source|\.)(?=$|[\s;(){}])|\(\)|[^&>]&(?![&>])|<<|\bsh\s+-|\bdash\b/;
+// A word opening a quoted body (`bash -c 'set -e; …'`) counts too; pkill / killall can kill the
+// oracle's own shell (`pkill -f NAME` matches the bash -c holding NAME).
+const NOT_STRAIGHT = /\|\||&&|(?:^|[\s;(){}'"])(?:if|while|until|for|case|select|function|exit|exec|return|trap|xargs|find|timeout|wait|kill|pkill|killall|break|continue|set|shift|source|\.)(?=$|[\s;(){}'"])|\(\)|[^&>]&(?![&>])|<<|\bsh\s+-|\bdash\b/;
 const TRACED_VIA = new Set(['$()', '``', '`', '<()', '>()', 'eval', 'bash -c']);
 
 // The comparison. `ex`: extractCommands() result (or { error }); `verdict`: evaluate() result
@@ -332,7 +334,9 @@ function launchSource(st, launch, pid, at) {
 
 // Bash reported a failed redirection or a parse error: commands were skipped for reasons of the
 // sandbox's read-only host or the string's own syntax, not the extractor's.
-const SKIPPED_RE = /^bash: (?:line \d+: )?(?:[^:\n]+: (?:No such file or directory|Read-only file system|Permission denied|Is a directory|Not a directory)|syntax error)/m;
+// `bash: -c: line 1: unexpected EOF …` (an unterminated quote or backtick: nothing ran), an
+// arithmetic syntax error (aborts bash -c), or a command missing from PATH.
+const SKIPPED_RE = /^bash: (?:-c: )?(?:line \d+: )?(?:[^:\n]+: (?:No such file or directory|Read-only file system|Permission denied|Is a directory|Not a directory|command not found|syntax error)|syntax error|unexpected EOF)/m;
 
 // `exists(path)`: whether the path is on the host (inner.js passes an lstat of the sandbox's view
 // of the read-only host root); without it, no write is excused.

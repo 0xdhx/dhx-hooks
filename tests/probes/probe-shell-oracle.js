@@ -191,6 +191,20 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   eq(cmp.findings.map((f) => `${f.kind}:${f.name}`), ['miss-exec:mktemp'],
     'origin: a record from a pid strace never saw (the run outlived its tracer) is not judged; control — a traced pid of the string still is');
 }
+{
+  // Over-extraction is judged only where bash could run the string straight through (full pass
+  // 2026-10-08: 60 `over` findings were strings bash refused to parse, quoted bodies under
+  // `set -e`, a command missing from PATH, or a pkill that killed the oracle's own shell).
+  const st = A.parseStrace('70    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0');
+  const over = (c, stderr = '') => A.compare({ c, ex: { commands: [{ words: ['zz'] }] }, verdict: null, st, xt: [], builtins: new Set(), timedOut: false, stderr })
+    .findings.filter((f) => f.kind === 'over').length;
+  eq(over('zz x', "bash: -c: line 1: unexpected EOF while looking for matching ``'\n"), 0, 'over: not judged when bash could not parse the string (unexpected EOF)');
+  eq(over('zz x', 'bash: line 1: 1+: syntax error: operand expected (error token is "+")\n'), 0, 'over: not judged after an arithmetic syntax error, which aborts bash -c');
+  eq(over('zz x', 'bash: line 1: zz: command not found\n'), 0, 'over: not judged when the command is missing from PATH');
+  eq(over("bash -c 'set -e; test -f f; zz'"), 0, 'over: a quoted body under set -e is not straight-line');
+  eq(over("pkill -f oracle; zz"), 0, 'over: pkill can kill the oracle\'s own shell; not straight-line');
+  eq(over('zz x', 'grep: f: No such file or directory\n'), 1, 'over: control — a straight string bash ran is judged');
+}
 ok(A.NOT_STRAIGHT.test('a && b') && A.NOT_STRAIGHT.test('x; exec 3>f') && !A.NOT_STRAIGHT.test('a | b; c > f'),
   'over-extraction is judged only on straight-line strings');
 
