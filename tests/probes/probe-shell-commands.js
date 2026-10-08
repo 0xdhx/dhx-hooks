@@ -81,6 +81,12 @@ cell('quoted "time" is the binary', '"time" -o /tmp/t fakecmdR5 x', { only: ['fa
 cell('escaped \\time is the binary', '\\time -vf %e fakecmdR5 x', { only: ['fakecmdR5 x'] });
 cell('env time --format=FMT CMD', 'env time --format=%e fakecmdR5 x', { only: ['fakecmdR5 x'] });
 cell('time after an assignment is the binary', 'FOO=1 time -v fakecmdR5 x', { only: ['fakecmdR5 x'] });
+// bwrap runs its command on the host's kernel with the operator's identity; options take 0-3
+// operands (oracle full pass 2026-10-08: 13 real `bwrap … -- CMD` jails hid CMD).
+cell('bwrap OPTIONS -- CMD', 'bwrap --ro-bind / / --dev /dev --unshare-net -- fakecmdR6 --force x', { want: ['fakecmdR6 --force x'] });
+cell('bwrap CMD without --', 'bwrap --bind /a /b --setenv HOME /h --die-with-parent fakecmdR6 x', { want: ['fakecmdR6 x'] });
+cell('bwrap two-operand --chmod and one-operand --perms', 'bwrap --chmod 0755 /x --perms 0644 --tmpfs /t fakecmdR6 x', { want: ['fakecmdR6 x'] });
+cell('bwrap bash -c body', "bwrap --ro-bind / / -- bash -c 'fakecmdR6 --force x'", { want: ['fakecmdR6 --force x'] });
 cell('time keyword -p (control)', 'time -p fakecmdR5 x', { only: ['fakecmdR5 x'] });
 // The keyword with another option runs a command named `-v` and fails; judging x there is the
 // deliberate over-read (the tokenizer cannot tell every binary spelling from the keyword).

@@ -62,5 +62,7 @@
   {"id": "x-gnu-time-options", "src": "extractor: GNU time's options hid its command (shell oracle full pass: 40 real `/usr/bin/time -v CMD` / `-f FMT CMD` calls)",
    "c": "/usr/bin/time -f %e git --version", "expect": {"missAt": "6ac36460", "kind": "miss-exec"}},
   {"id": "x-gnu-time-keyword-control", "src": "extractor: bash's `time -p` keyword (the control)",
-   "c": "time -p git --version", "expect": {"cleanAt": "6ac36460"}}
+   "c": "time -p git --version", "expect": {"cleanAt": "6ac36460"}},
+  {"id": "x-bwrap-payload", "src": "extractor: bwrap's command was never unwrapped (shell oracle full pass: 13 real `bwrap … -- CMD` jails)",
+   "c": "bwrap --ro-bind / / --dev /dev --proc /proc -- git --version", "expect": {"missAt": "50b05ea5", "kind": "miss-exec"}}
 ]
