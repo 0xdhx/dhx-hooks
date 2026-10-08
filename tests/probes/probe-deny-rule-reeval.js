@@ -7,6 +7,8 @@
 //   CLAUDE_PROJECT_DIR unless it names a fixture, and DHX_NODE_COMPILE_CACHE to the mkdtemp dir
 //   (the host's compile cache never lands in ~/.cache); the settings-source section builds throwaway
 //   git repos / a linked worktree / a bare clone inside the same mkdtemp dir)
+// SUITE_TIMEOUT: 90  (~250 cells x 2 permission modes, each spawning the real hook: 11 s alone,
+//   30 s under the commit tier's parallel load on 2026-10-07 — the default budget fired at 503 cells)
 //
 // probe-deny-rule-reeval.js
 //
@@ -421,6 +423,24 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   dd('a piped shell body is walked', 'echo "dd if=x of=/dev/sda" | bash', 'block');
   dd('source of a real file with no dd in the string runs', 'source ~/.bashrc', 'allow');
   dd('a runtime target on ANOTHER command in the pipe runs (corpus shape)', 'dd if=/bin/ls bs=1 skip=$((100-6)) count=14 2>/dev/null | tr -c x y > /tmp/seg.$k', 'allow');
+  // dd close review round 4: `..` after a symlink is physical; fd moves; `>& word`.
+  const phy = path.join(tmp, 'phy');
+  fs.mkdirSync(path.join(phy, 'tgt', 'sub'), { recursive: true });
+  fs.symlinkSync('/dev/zero', path.join(phy, 'tgt', 'disk'));
+  fs.symlinkSync(path.join(phy, 'tgt', 'sub'), path.join(phy, 'jump'));
+  dd('of= through a symlink then ..', 'dd if=/dev/zero of=jump/../disk', 'block', { cwd: phy });
+  dd('> through a symlink then ..', 'dd if=/dev/zero > jump/../disk', 'block', { cwd: phy });
+  dd('cd -P through a symlink then ..', 'cd -P jump/.. && dd if=x of=disk', 'block', { cwd: phy });
+  dd('set -P, then cd through a symlink then ..', 'set -P; cd jump/.. && dd if=x of=disk', 'block', { cwd: phy });
+  dd('a logical cd jump/.. stays put (bash default)', 'cd jump/.. && dd if=x of=disk', 'allow', { cwd: phy });
+  dd('fd move >&3-', 'dd if=/dev/zero >&3-', 'block');
+  dd('group fd move >&3-', '{ dd if=/dev/zero; } >&3-', 'block');
+  dd('>& file (stdout+stderr), spaced', 'dd if=x >& /dev/sda', 'block');
+  dd('>&file, unspaced', 'dd if=x >&/dev/sda', 'block');
+  dd('>& to a runtime fd', 'dd if=x >&$FD', 'block');
+  dd('>& 3, spaced dup', 'dd if=x >& 3', 'block');
+  dd('closing stdout runs', 'dd if=x of=/tmp/o >&-', 'allow');
+  dd('>& to a regular file runs', 'dd if=x >& /tmp/dd.log', 'allow');
   // Every named safe output target, AS AN OUTPUT (AC-3: "the probe asserts each named case").
   for (const t of ['/dev/null', '/dev/zero', '/dev/full', '/dev/random', '/dev/urandom', '/dev/tty', '/dev/stdout', '/dev/stderr', '/dev/fd/0', '/dev/fd/1', '/dev/fd/2']) {
     dd(`safe output ${t}`, `dd if=x of=${t}`, 'allow');

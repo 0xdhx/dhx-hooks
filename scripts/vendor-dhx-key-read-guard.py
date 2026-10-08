@@ -664,6 +664,30 @@ function findBraceClose(str, i) {
 // Reads the tag word after `<<` / `<<-` starting at `i`.
 """, 'brace-close-fn')
 
+# K2: `>&word` / `<&word` with a non-digit word is a redirect op taking the word as its target
+# (`>& file` = `&> file`; `>&$FD` names an fd at runtime). Upstream emits `>` and then reads the `&`
+# as the background separator, so the word became a separate COMMAND and `dd if=x >& /dev/sdX`
+# escaped the deny re-evaluator's dd clause (hooks docs/decisions.md 2026-10-07, dd close review).
+out = once(out, """// `op` tokens carry `read` (an input redirect) and `dup` (`>&N`, consumes no
+// target). Nested command strings are collected separately.""",
+           """// `op` tokens carry `read` (an input redirect) and `dup` (`>&N`, consumes no
+// target). `>&word` / `<&word` with a non-digit word is an op `>&` / `<&` that
+// takes the word as its target (`>& file` = `&> file`; `>&$FD` names an fd at
+// runtime) — never a `>` followed by the `&` separator. Nested command strings
+// are collected separately.""", 'redirect-amp-word-doc')
+out = once(out, """        text += str.slice(j, k);
+        j = k;
+        dup = true;
+      }
+""", """        text += str.slice(j, k);
+        j = k;
+        dup = true;
+      } else if ((text === '<' || text === '>') && str[j] === '&') {
+        text += '&';
+        j += 1;
+      }
+""", 'redirect-amp-word')
+
 # L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
 # re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
 # transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.

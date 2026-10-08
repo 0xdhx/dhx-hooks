@@ -649,6 +649,12 @@ class Extractor {
       if (t.kind === 'op') {
         if (t.dup) { if (t.text.includes('>')) { dups.push(t.text); this.redirects.push({ dup: t.text }); } continue; }
         const target = segTokens[k + 1];
+        // `>& 3` (spaced) is still a duplication of fd 3.
+        if (target && target.kind === 'word' && /&$/.test(t.text) && /^(?:\d+-?|-)$/.test(target.text)) {
+          k++;
+          if (t.text.includes('>')) { dups.push(t.text + target.text); this.redirects.push({ dup: t.text + target.text }); }
+          continue;
+        }
         if (target && target.kind === 'word') {
           k++;
           this.subs(target, via, depth);

@@ -172,7 +172,10 @@ function collectSubstitutions(body, nested) {
 
 // Tokens: { kind: 'word'|'op'|'sep', text, quoted: 'none'|'single'|'double', seg }.
 // `op` tokens carry `read` (an input redirect) and `dup` (`>&N`, consumes no
-// target). Nested command strings are collected separately.
+// target). `>&word` / `<&word` with a non-digit word is an op `>&` / `<&` that
+// takes the word as its target (`>& file` = `&> file`; `>&$FD` names an fd at
+// runtime) — never a `>` followed by the `&` separator. Nested command strings
+// are collected separately.
 function tokenize(str) {
   const tokens = [];
   const nested = [];
@@ -365,6 +368,9 @@ function tokenize(str) {
         text += str.slice(j, k);
         j = k;
         dup = true;
+      } else if ((text === '<' || text === '>') && str[j] === '&') {
+        text += '&';
+        j += 1;
       }
       op(fd + text, text[0] === '<' && text !== '<<<', dup);
       i = j;

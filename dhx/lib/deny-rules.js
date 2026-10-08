@@ -298,6 +298,24 @@ const DD_INHERITED_FD_RE = /^\/(?:dev|proc\/(?:self|thread-self|\d+))\/fd\/\d+$/
 const DD_DISK_NAME_RE = /^\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|md|sg|mapper\/|disk\/)/;
 
 // Why a dd output target is refused (see header), or null when it may be written.
+const DOTDOT_RE = /(?:^|\/)\.\.(?:\/|$)/;
+// A path's DIRECTORY as the kernel resolves it, its last component kept as spelled — the safe list
+// judges a target's spelling and stat follows a final link, exactly as for a path without `..`.
+function physicalPath(raw) {
+  const base = path.basename(raw);
+  // .native: the kernel's realpath — node's JS realpathSync collapses `..` lexically first.
+  if (base === '..' || base === '.') return fs.realpathSync.native(raw);
+  let dir;
+  try { dir = fs.realpathSync.native(path.dirname(raw)); } catch (err) { if (err.code === 'ENOENT') return path.resolve(raw); throw err; }
+  return path.join(dir, base);
+}
+// Where `cd` lands: lexically by default (bash's logical `cd`), physically under `cd -P` or
+// `set -P` / `set -o physical` — which only differs when the target holds `..`.
+function cdTarget(d, exp, phys) {
+  if (!phys || !DOTDOT_RE.test(exp)) return path.resolve(d, exp);
+  try { return physicalPath(path.isAbsolute(exp) ? exp : `${d}/${exp}`); } catch { return path.resolve(d, exp); }
+}
+
 function ddTargetVerdict(v, unknown, cwd, home) {
   // Empty = a top-level `$( )` the extractor resolved to nothing (a literal `of=` only fails).
   // A brace list (`/dev/{null,sda}`) is several words to bash, and dd writes the LAST `of=`.
@@ -306,7 +324,16 @@ function ddTargetVerdict(v, unknown, cwd, home) {
   const exp = v === '~' ? home : v.startsWith('~/') ? home + v.slice(1) : v;
   // `cwd` null = the shell cd'd somewhere known only at runtime.
   if (cwd === null && !path.isAbsolute(exp)) return 'is relative to a directory known only at runtime';
-  const abs = path.resolve(cwd || process.cwd(), exp);
+  const raw = path.isAbsolute(exp) ? exp : `${cwd || process.cwd()}/${exp}`;
+  let abs = path.resolve(raw);
+  if (DOTDOT_RE.test(exp)) {
+    // The kernel follows a symlink BEFORE applying the `..` after it; path.resolve does not
+    // (`of=jump/../disk`, jump → elsewhere/sub: 2026-10-07 close review, round 4).
+    try { abs = physicalPath(raw); } catch (err) {
+      if (err.code === 'ENOTDIR') return null;
+      return `cannot be checked (${err.code || err.message})`;
+    }
+  }
   if (DD_SAFE_RE.test(abs)) return null;
   if (DD_INHERITED_FD_RE.test(abs)) return 'is an inherited file descriptor the hook cannot see';
   let st;
@@ -376,7 +403,7 @@ function ddDeviceWrite(c, cwds, home) {
     }
   }
   for (const op of c.dups || []) {
-    const m = /&(\d+)$/.exec(op);
+    const m = /&(\d+)-?$/.exec(op);
     if (m && Number(m[1]) > 2) return { target: op, why: 'duplicates an inherited file descriptor the hook cannot see' };
   }
   return null;
@@ -398,7 +425,7 @@ function ddInheritedWrite(redirects, cwds, home, strict, fns) {
   const onConstruct = (r) => CONSTRUCT_HEADS.has(r.head || '') || fns.has(r.head);
   for (const r of redirects) {
     if (r.dup !== undefined) {
-      const m = /&(\d+)$/.exec(r.dup);
+      const m = /&(\d+)-?$/.exec(r.dup);
       if (strict && onConstruct(r) && m && Number(m[1]) > 2) return { target: r.dup, why: 'duplicates an inherited file descriptor the hook cannot see' };
       continue;
     }
@@ -418,7 +445,7 @@ const expandHome = (t, home) => (t === '~' ? home : t.startsWith('~/') ? home + 
 // A `cd` / `pushd` / `popd` moves its own shell scope and the scopes inside it, never the enclosing
 // shell; alternative forms of one `cd` leave several candidates (the git guard's model), and the
 // directory before a `cd` stays one, since the `cd` may fail (2026-10-07 close review, round 2).
-function commandCwds(commands, cwd, home) {
+function commandCwds(commands, cwd, home, physicalDefault = false) {
   const at = new Map();
   const prev = new Map();
   const base = new Map();
@@ -433,7 +460,13 @@ function commandCwds(commands, cwd, home) {
     const head = c.words[0];
     if (head !== 'cd' && head !== 'pushd' && head !== 'popd') return lookup(sc);
     let i = 1;
-    while (i < c.words.length && /^-[LPe@]+$/.test(c.words[i])) i++;
+    let phys = physicalDefault;
+    while (i < c.words.length && /^-[LPe@]+$/.test(c.words[i])) {
+      const o = c.words[i];
+      const last = Math.max(o.lastIndexOf('L'), o.lastIndexOf('P'));
+      if (last > 0) phys = o[last] === 'P';
+      i++;
+    }
     if (c.words[i] === '--') i++;
     let t = c.words[i];
     if (head === 'popd' || (head === 'pushd' && t === undefined)) t = '-';
@@ -445,7 +478,7 @@ function commandCwds(commands, cwd, home) {
     const exp = expandHome(t, home);
     const unknown = /[$`]/.test(exp) || exp === '' || /^~/.test(exp) || (c.unresolvedAt !== undefined && i >= c.unresolvedAt);
     if (!c.alt) { base.set(sc, lookup(sc)); prev.set(sc, base.get(sc)); at.set(sc, [...base.get(sc)]); }
-    const next = (base.get(sc) || lookup(sc)).map((d) => (unknown || (d === null && !path.isAbsolute(exp)) ? null : path.resolve(d, exp)));
+    const next = (base.get(sc) || lookup(sc)).map((d) => (unknown || (d === null && !path.isAbsolute(exp)) ? null : cdTarget(d, exp, phys)));
     at.set(sc, [...new Set([...(at.get(sc) || []), ...next])]);
     return lookup(sc);
   });
@@ -522,7 +555,7 @@ function evaluate(command, env = process.env, cwd = undefined) {
     const ex = extractCommands(command);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));
     const home = env.HOME || os.homedir();
-    const cwds = commandCwds(ex.commands, cwd || process.cwd(), home);
+    const cwds = commandCwds(ex.commands, cwd || process.cwd(), home, /(?:^|[\s;&|(])set\s+(?:-[A-Za-z]*P|-o\s+physical)\b/.test(command));
     for (let k = 0; k < ex.commands.length; k++) {
       const hit = ddDeviceWrite(ex.commands[k], cwds[k], home);
       if (hit) return { code: 'dd-device', reason: ddReason(ex.commands[k], hit) };

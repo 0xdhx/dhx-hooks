@@ -169,6 +169,11 @@ if (dr) {
     ok('redirects: a loop close carries its keyword', red('for i in 1; do dd; done > /dev/sda') === '[{"target":"/dev/sda","head":"done"}]');
     ok('redirects: an ordinary command carries its head', red('dd | tr > /tmp/x') === '[{"target":"/tmp/x","head":"tr"}]');
     ok('redirects: input is not output', red('dd < /dev/sda') === '[]');
+    ok('>& file is one redirect, not a background split', red('dd >& /dev/sda') === '[{"target":"/dev/sda","head":"dd"}]' && joined('dd >& /dev/sda').join('|') === 'dd');
+    ok('>& file then && keeps both commands', joined('cmd >& log.txt && next').join('|') === 'cmd|next');
+    ok('>&$FD targets a runtime fd', red('dd >&$FD') === '[{"target":"$FD","head":"dd"}]');
+    ok('>& 3 (spaced) is a dup', red('dd >& 3') === '[{"dup":">&3","head":"dd"}]');
+    ok('>&3- is a dup (fd move)', red('dd >&3-') === '[{"dup":">&3-","head":"dd"}]');
   }
 
   console.log('--- rule shapes (CC 2.1.292 parser) ---');
