@@ -52,5 +52,11 @@
   {"id": "t-ansi-c-hex-command", "src": "tokenizer: a $'…' word was not decoded, so an escape spelled the command name",
    "c": "$'\\x67it' --version", "expect": {"missAt": "0961dcee", "kind": "miss-exec-opaque"}},
   {"id": "t-ansi-c-pid-control", "src": "tokenizer: `$$'x\\'` is the PID and a plain quote, not ANSI-C (the control)",
-   "c": "echo $$'x\\'; git --version", "expect": {"cleanAt": "0961dcee"}}
+   "c": "echo $$'x\\'; git --version", "expect": {"cleanAt": "0961dcee"}},
+  {"id": "x-script-qec-typescript", "src": "extractor: `script -qec CMD FILE` read CMD as the typescript (shell oracle full pass, near variant of real calls)",
+   "c": "script -qec true @DEV", "expect": {"missAt": "6d76c904", "kind": "device-miss"}},
+  {"id": "x-script-qc-attached-body", "src": "extractor: `script -qcCMD` took the next word as the command",
+   "c": "script -qc'git --version' /dev/null", "expect": {"missAt": "6d76c904", "kind": "miss-exec"}},
+  {"id": "x-script-qec-control", "src": "extractor: `script -qec CMD /dev/null`, the real-call shape (the control)",
+   "c": "script -qec 'git --version' /dev/null", "expect": {"cleanAt": "6d76c904"}}
 ]

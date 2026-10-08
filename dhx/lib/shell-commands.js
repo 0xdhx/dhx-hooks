@@ -255,6 +255,9 @@ function timeoutCommandIndex(t) {
   return n + 1;
 }
 
+// util-linux 2.39 script's long options (getopt_long resolves a unique prefix to one of them).
+const SCRIPT_LONG = ['--append', '--command', '--echo', '--return', '--flush', '--force', '--quiet', '--log-in',
+  '--log-out', '--log-io', '--log-timing', '--logging-format', '--output-limit', '--timing', '--help', '--version'];
 const WRAP_CAPTURE = {
   strace: { '-o': 'out', '--output': 'out' },
   ltrace: { '-o': 'out', '--output': 'out' },
@@ -317,11 +320,51 @@ function stripPrefixes(words, acc = {}) {
     const shellLetters = head === 'sudo' ? 'is' : head === 'doas' ? 's' : '';
     const capture = WRAP_CAPTURE[head] || {};
     if (head === 'script') {
-      // script [options] [file]: its one positional is the typescript it writes, wherever -c sits.
+      // script [options] [file] is util-linux getopt_long, which permutes: an option anywhere
+      // before `--` counts, and a value letter takes the rest of its cluster, else the next word
+      // (`-qec CMD FILE`, `-qcCMD`, `-qc CMD -O FILE`; -t's optional value is attached only).
+      // Its one positional is the typescript it writes; -O/-I/-B/-T name more files it writes;
+      // -c is the command line it runs (oracle full pass 2026-10-08: `-qec CMD FILE` read CMD as
+      // the typescript, so FILE was never judged).
+      let body = null;
+      let typescript = false;
+      const out = (v) => { if (v !== undefined) (acc.outs ||= []).push(v); };
       for (let i = 1; i < t.length; i++) {
-        if (t[i] === '-c' || t[i] === '--command' || valueFlags.has(t[i])) { i++; continue; }
-        if (!t[i].startsWith('-')) { (acc.outs ||= []).push(t[i]); break; }
+        const x = t[i];
+        if (x === '--') { if (!typescript && i + 1 < t.length) out(t[i + 1]); break; }
+        if (x.startsWith('--')) {
+          const eq = x.indexOf('=');
+          // getopt_long takes any unique prefix of a long option (`--log-o F` is --log-out F).
+          const given = eq > 0 ? x.slice(0, eq) : x;
+          const hits = SCRIPT_LONG.filter((o) => o.startsWith(given));
+          const name = SCRIPT_LONG.includes(given) ? given : hits.length === 1 ? hits[0] : given;
+          if (name !== '--command' && !valueFlags.has(name)) continue;
+          const v = eq > 0 ? x.slice(eq + 1) : t[i + 1];
+          if (name === '--command' && v !== undefined && body === null) {
+            body = eq > 0 ? { text: v, word: { text: v, subs: w[i].subs }, via: '--command' } : { text: v, word: w[i + 1], via: '--command' };
+          }
+          if (capture[name] === 'out') out(v);
+          if (eq < 0) i++;
+          continue;
+        }
+        if (x.startsWith('-') && x !== '-') {
+          for (let k = 1; k < x.length; k++) {
+            if (x[k] === 't') break;   // -t[FILE]: the rest of the cluster is its value
+            if (x[k] !== 'c' && !valueFlags.has(`-${x[k]}`)) continue;
+            const rest = x.slice(k + 1);
+            const v = rest || t[i + 1];
+            if (x[k] === 'c' && v !== undefined && body === null) {
+              body = rest ? { text: rest, word: { text: rest, subs: w[i].subs }, via: x.slice(0, k + 1) } : { text: v, word: w[i + 1], via: x };
+            }
+            if (capture[`-${x[k]}`] === 'out') out(v);
+            if (!rest) i++;
+            break;
+          }
+          continue;
+        }
+        if (!typescript) { out(x); typescript = true; }
       }
+      if (body !== null) return { words: [], body: body.text, bodyWord: body.word, bodyVia: `${head} ${body.via}`, pathAssign };
     }
     let chdir;
     const take = (flag, v) => {
@@ -344,8 +387,8 @@ function stripPrefixes(words, acc = {}) {
         if (eq > 0 && bodyFlags.has(x.slice(0, eq))) {
           return { words: [], body: x.slice(eq + 1), bodyWord: { text: x.slice(eq + 1), subs: w[n].subs }, bodyVia: `${head} ${x.slice(0, eq)}`, pathAssign };
         }
-        // flock / script: a short-flag cluster holding c (`-qc`, `-nc`) also takes the command.
-        if ((head === 'flock' || head === 'script') && /^-[A-Za-z]*c[A-Za-z]*$/.test(x) && x !== '-c' && n + 1 < t.length) {
+        // flock: a short-flag cluster holding c (`-nc`) also takes the command (script: above).
+        if (head === 'flock' && /^-[A-Za-z]*c[A-Za-z]*$/.test(x) && x !== '-c' && n + 1 < t.length) {
           return { words: [], body: t[n + 1], bodyWord: w[n + 1], bodyVia: `${head} ${x}`, pathAssign };
         }
         if (x.length > 2 && x[1] !== '-' && bodyFlags.has(x.slice(0, 2))) {

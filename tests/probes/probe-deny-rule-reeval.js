@@ -668,6 +668,13 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   ddb('strace -o a disk around a dd', 'strace -o /dev/sda dd if=x of=/tmp/y');
   dev('strace -o a file', 'strace -o /tmp/dhx-probe-trace true', 'allow');
   dev('script to a file', 'script -q /tmp/dhx-probe-typescript', 'allow');
+  // Oracle full pass 2026-10-08: `script -qec CMD FILE` (the corpus spelling) read CMD as the typescript.
+  dev('script -qec CMD FILE', 'script -qec true /dev/sda', 'block');
+  dev('script -qefc CMD FILE', "script -qefc 'node x' /dev/sda", 'block');
+  dev('script -E VALUE -qc CMD FILE', 'script -E never -qc true /dev/sda', 'block');
+  dev('script -qc CMD -O FILE (getopt permutes)', 'script -qc true -O /dev/sda /tmp/dhx-probe-typescript', 'block');
+  dev('script -qec CMD to a file', 'script -qec true /tmp/dhx-probe-typescript', 'allow');
+  dev('script -qec CMD /dev/null (the corpus shape)', "script -qec 'bash -c true' /dev/null", 'allow');
   dev('sudo -D /tmp, relative name', 'sudo -D /tmp tee sda', 'allow');
   dev('env -C /tmp, relative name', 'env -C /tmp tee sda', 'allow');
   dev('sudo -D /tmp -s reading a pipe', "echo 'tee sda' | sudo -D /tmp -s", 'allow');

@@ -161,6 +161,11 @@ cell('value read from a file is the file residual', 'X=$(cat f); eval "$X"', { o
 cell('unassigned name stays opaque', 'eval "$NEVER_SET"', { opaque: 1 });
 cell('positional stays opaque', `f(){ eval "$1"; }; f 'git push -f'`, { opaque: 1 });
 cell('script -qc cluster body', "script -qc 'fakecmdR1 --force x' /dev/null", { want: ['fakecmdR1 --force x'] });
+// script is getopt_long: a value letter takes the rest of its cluster, else the next word
+// (oracle full pass 2026-10-08: `script -qec CMD FILE` read CMD as the typescript).
+cell('script -c attached body', "script -c'fakecmdR3 --force x' /dev/null", { want: ['fakecmdR3 --force x'], absent: ['/dev/null'] });
+cell('script -qc attached body', "script -qc'fakecmdR3 --force x' /dev/null", { want: ['fakecmdR3 --force x'], absent: ['/dev/null'] });
+cell('script -E VALUE before the command', "script -E never -qc 'fakecmdR3 --force x' /dev/null", { want: ['fakecmdR3 --force x'] });
 cell('flock -nc cluster body', "flock -nc 'fakecmdR1 --force x' /tmp/l", { want: ['fakecmdR1 --force x'] });
 cell('trap command string', "trap 'fakecmdR1 --force x' EXIT", { want: ['fakecmdR1 --force x'] });
 cell('coproc keyword stripped', 'coproc fakecmdR1 --force x', { want: ['fakecmdR1 --force x'] });
@@ -217,6 +222,12 @@ if (dr) {
     ok('wsl: the outer command is kept', has('wsl.exe -u root -e id', 'wsl.exe -u root -e id @'));
     ok('wsl: a word holding a double quote is quoted', has("wsl -u root echo 'a\"b' ';' tee /dev/sda", 'tee /dev/sda @wsl'));
     ok('strace -o: the file it writes is a redirect', JSON.stringify(sc.extractCommands('strace -o /dev/sda true').redirects.map((r) => r.target)) === '["/dev/sda"]');
+    const outs = (s) => JSON.stringify(sc.extractCommands(s).redirects.map((r) => r.target));
+    ok('script -qec CMD FILE: the typescript is FILE, not CMD', outs('script -qec true /dev/sda') === '["/dev/sda"]', outs('script -qec true /dev/sda'));
+    ok('script -qc CMD -O FILE: an option after the command still writes', outs('script -qc true -O /dev/sda /tmp/t').includes('"/dev/sda"'), outs('script -qc true -O /dev/sda /tmp/t'));
+    ok('script --log-out=FILE after the command', outs('script -qc true --log-out=/dev/sda /tmp/t').includes('"/dev/sda"'), outs('script -qc true --log-out=/dev/sda /tmp/t'));
+    ok('script --log-o F: a unique long-option prefix is the option', outs('script -qc true --log-o /dev/sda /tmp/t').includes('"/dev/sda"'), outs('script -qc true --log-o /dev/sda /tmp/t'));
+    ok('script -tFILE: -t\'s optional value is attached only', outs('script -tq -c true /dev/sda') === '["/dev/sda"]', outs('script -tq -c true /dev/sda'));
     ok('script -q -c CMD FILE: the typescript is a redirect', JSON.stringify(sc.extractCommands('script -q -c true /dev/sda').redirects.map((r) => r.target)) === '["/dev/sda"]');
     ok('sudo -D DIR CMD: the command runs behind a cd', has('sudo -D /dev tee sda', 'cd /dev @sudo --chdir') && has('sudo -D /dev tee sda', 'tee sda @sudo --chdir'));
     ok('ash is a shell', has("ash -c 'tee /dev/sda'", 'tee /dev/sda @ash -c'));
