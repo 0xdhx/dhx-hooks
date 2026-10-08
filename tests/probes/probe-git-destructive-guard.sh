@@ -527,6 +527,8 @@ _run "$CWD" "git commit -m \$'it\\'s' && git push --force"
 _assert_block "T11c: ANSI-C escaped quote before a push (shell oracle 2026-10-08)"
 _run "$CWD" "script -qc'git push --force' /dev/null"
 _assert_block "T11d: script -qcCMD, the command attached to its cluster (shell oracle 2026-10-08)"
+_run "$CWD" '/usr/bin/time -f "%e s" git push --force'
+_assert_block "T11e: GNU time -f FMT before a push (shell oracle 2026-10-08)"
 _run "$CWD" "bash -c 'git push --force'"
 _assert_block "T12: bash -c body"
 _run "$CWD" "(git push origin +main)"

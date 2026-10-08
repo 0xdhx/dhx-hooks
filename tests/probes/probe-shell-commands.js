@@ -71,6 +71,20 @@ cell('env -S split string', "env -S 'git push -f origin'", { want: ['git push -f
 cell('command wrapper', 'command git push -f', { only: ['git push -f'] });
 cell('command -v is a lookup', 'command -v git', { only: [] });
 cell('timeout DURATION', 'timeout 5 git push -f', { only: ['git push -f'] });
+// `time` is bash's keyword (only -p) solely as an unquoted command-position word; a path, a quoted or
+// escaped word, or one after an assignment or wrapper is GNU time (oracle full pass 2026-10-08:
+// 40 real `/usr/bin/time -v CMD` / `-f FMT CMD` calls hid CMD).
+cell('/usr/bin/time -v CMD', '/usr/bin/time -v fakecmdR5 --force x', { only: ['fakecmdR5 --force x'] });
+cell('/usr/bin/time -f FMT CMD', '/usr/bin/time -f "wall=%es" fakecmdR5 x', { only: ['fakecmdR5 x'] });
+cell('command time -v CMD', 'command time -v fakecmdR5 x', { only: ['fakecmdR5 x'] });
+cell('quoted "time" is the binary', '"time" -o /tmp/t fakecmdR5 x', { only: ['fakecmdR5 x'] });
+cell('escaped \\time is the binary', '\\time -vf %e fakecmdR5 x', { only: ['fakecmdR5 x'] });
+cell('env time --format=FMT CMD', 'env time --format=%e fakecmdR5 x', { only: ['fakecmdR5 x'] });
+cell('time after an assignment is the binary', 'FOO=1 time -v fakecmdR5 x', { only: ['fakecmdR5 x'] });
+cell('time keyword -p (control)', 'time -p fakecmdR5 x', { only: ['fakecmdR5 x'] });
+// The keyword with another option runs a command named `-v` and fails; judging x there is the
+// deliberate over-read (the tokenizer cannot tell every binary spelling from the keyword).
+cell('time keyword with -v: x is judged (stated over-read)', '! time -v fakecmdR5 x', { only: ['fakecmdR5 x'] });
 cell('timeout -k flag', 'timeout -k 2 30s git push -f', { only: ['git push -f'] });
 // A DURATION / priority / mask known only at runtime is still that positional (shell oracle,
 // 2026-10-08: `timeout "$CODEX_REVIEW_TIMEOUT_BG" codex exec …` in the 60-day corpus hid codex).
@@ -227,6 +241,9 @@ if (dr) {
     ok('script -qc CMD -O FILE: an option after the command still writes', outs('script -qc true -O /dev/sda /tmp/t').includes('"/dev/sda"'), outs('script -qc true -O /dev/sda /tmp/t'));
     ok('script --log-out=FILE after the command', outs('script -qc true --log-out=/dev/sda /tmp/t').includes('"/dev/sda"'), outs('script -qc true --log-out=/dev/sda /tmp/t'));
     ok('script --log-o F: a unique long-option prefix is the option', outs('script -qc true --log-o /dev/sda /tmp/t').includes('"/dev/sda"'), outs('script -qc true --log-o /dev/sda /tmp/t'));
+    ok('/usr/bin/time -o FILE: the file it writes is a redirect', outs('/usr/bin/time -o /dev/sda true') === '["/dev/sda"]', outs('/usr/bin/time -o /dev/sda true'));
+    ok('/usr/bin/time -vo FILE cluster', outs('/usr/bin/time -vo /dev/sda true') === '["/dev/sda"]', outs('/usr/bin/time -vo /dev/sda true'));
+    ok('/usr/bin/time --out FILE (unique long prefix)', outs('/usr/bin/time --out /dev/sda true') === '["/dev/sda"]', outs('/usr/bin/time --out /dev/sda true'));
     ok('script -tFILE: -t\'s optional value is attached only', outs('script -tq -c true /dev/sda') === '["/dev/sda"]', outs('script -tq -c true /dev/sda'));
     ok('script -q -c CMD FILE: the typescript is a redirect', JSON.stringify(sc.extractCommands('script -q -c true /dev/sda').redirects.map((r) => r.target)) === '["/dev/sda"]');
     ok('sudo -D DIR CMD: the command runs behind a cd', has('sudo -D /dev tee sda', 'cd /dev @sudo --chdir') && has('sudo -D /dev tee sda', 'tee sda @sudo --chdir'));

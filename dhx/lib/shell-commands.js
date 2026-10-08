@@ -255,6 +255,8 @@ function timeoutCommandIndex(t) {
   return n + 1;
 }
 
+// GNU time's long options (getopt_long resolves a unique prefix to one of them).
+const TIME_LONG = ['--append', '--format', '--output', '--portability', '--quiet', '--verbose', '--help', '--version'];
 // util-linux 2.39 script's long options (getopt_long resolves a unique prefix to one of them).
 const SCRIPT_LONG = ['--append', '--command', '--echo', '--return', '--flush', '--force', '--quiet', '--log-in',
   '--log-out', '--log-io', '--log-timing', '--logging-format', '--output-limit', '--timing', '--help', '--version'];
@@ -289,9 +291,42 @@ function stripPrefixes(words, acc = {}) {
     if (CLAUSE_KEYWORDS.has(w[0].text)) return { words: [], pathAssign };
     const t = w.map((x) => x.text);
     const head = baseName(t[0]);
-    if (head === 'time' || head === 'nohup') {
+    if (head === 'nohup') {
       let n = 1;
-      while (n < t.length && (t[n] === '-p' || t[n] === '--')) n++;
+      while (n < t.length && t[n] === '--') n++;
+      w = w.slice(n);
+      continue;
+    }
+    if (head === 'time') {
+      // GNU time's grammar (getopt "+af:o:pqvV"), which also covers bash's keyword (`-p`, `--`): a
+      // path, a quoted or escaped `time`, or one after an assignment or wrapper is the binary, and
+      // the tokenizer cannot see every spelling. The keyword with another option (`time -v x`)
+      // runs a command named `-v` and fails; reading x there errs toward judging it (oracle full
+      // pass 2026-10-08: 40 real `/usr/bin/time -v CMD` / `-f FMT CMD` calls hid CMD).
+      let n = 1;
+      for (; n < t.length; n++) {
+        const x = t[n];
+        if (x === '--') { n++; break; }
+        if (x.startsWith('--')) {
+          const eq = x.indexOf('=');
+          const given = eq > 0 ? x.slice(0, eq) : x;
+          const hits = TIME_LONG.filter((o) => o.startsWith(given));
+          const name = TIME_LONG.includes(given) ? given : hits.length === 1 ? hits[0] : given;
+          if (name !== '--format' && name !== '--output') continue;
+          const v = eq > 0 ? x.slice(eq + 1) : t[n + 1];
+          if (name === '--output' && v !== undefined) (acc.outs ||= []).push(v);
+          if (eq < 0) n++;
+          continue;
+        }
+        if (!x.startsWith('-') || x === '-') break;
+        for (let k = 1; k < x.length; k++) {
+          if (x[k] !== 'f' && x[k] !== 'o') continue;
+          const v = x.slice(k + 1) || t[n + 1];
+          if (x[k] === 'o' && v !== undefined) (acc.outs ||= []).push(v);
+          if (k === x.length - 1) n++;
+          break;
+        }
+      }
       w = w.slice(n);
       continue;
     }

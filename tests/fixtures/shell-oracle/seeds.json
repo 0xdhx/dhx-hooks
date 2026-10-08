@@ -58,5 +58,9 @@
   {"id": "x-script-qc-attached-body", "src": "extractor: `script -qcCMD` took the next word as the command",
    "c": "script -qc'git --version' /dev/null", "expect": {"missAt": "6d76c904", "kind": "miss-exec"}},
   {"id": "x-script-qec-control", "src": "extractor: `script -qec CMD /dev/null`, the real-call shape (the control)",
-   "c": "script -qec 'git --version' /dev/null", "expect": {"cleanAt": "6d76c904"}}
+   "c": "script -qec 'git --version' /dev/null", "expect": {"cleanAt": "6d76c904"}},
+  {"id": "x-gnu-time-options", "src": "extractor: GNU time's options hid its command (shell oracle full pass: 40 real `/usr/bin/time -v CMD` / `-f FMT CMD` calls)",
+   "c": "/usr/bin/time -f %e git --version", "expect": {"missAt": "6ac36460", "kind": "miss-exec"}},
+  {"id": "x-gnu-time-keyword-control", "src": "extractor: bash's `time -p` keyword (the control)",
+   "c": "time -p git --version", "expect": {"cleanAt": "6ac36460"}}
 ]
