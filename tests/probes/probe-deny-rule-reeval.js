@@ -687,6 +687,13 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   dev('a head assigned a reader', 'S=/usr/sbin/smartctl; "$S" -a /dev/sda', 'allow');
   dev('a head assigned nowhere, no device operand', '$UNKNOWN query something', 'allow');
   dev('a quoted glob that matches nothing is literal', "tee '/tmp/dhx-probe-?.txt'", 'allow');
+  dev('cp -l makes a hard link', 'cp -l /dev/sda /dev/dhx-probe-hl; tee /dev/dhx-probe-hl', 'block');
+  dev('rsync -a copies a device node as a node', 'rsync -a /dev/sda /tmp/dhx-probe-rn; echo x > /tmp/dhx-probe-rn', 'block');
+  dev('$HOME in a target is known', 'echo x > $HOME/../../dev/sda', 'block');
+  dev('${HOME} in a target is known', 'echo x > ${HOME}/../../dev/sda', 'block');
+  dev('$PWD in a target is the directory', 'cd /dev && tee $PWD/sda', 'block');
+  dev('rsync -a of a directory, then a file under it', 'rsync -a src/ /tmp/dhx-probe-rd; echo x > /tmp/dhx-probe-rd/out', 'allow');
+  dev('$HOME/file', 'echo x > $HOME/dhx-probe-out.txt', 'allow');
   dev('an operand too long to be a path', `$UNKNOWN query '${'long decision text '.repeat(20)}'`, 'allow');
 }
 

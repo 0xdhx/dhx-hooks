@@ -91,9 +91,9 @@
 // opens); and a character device is allowed only when stat says it is a Unix98 pseudo-terminal
 // (major 136-143) — never by name, since a link named /dev/ttyUSB9 can point at /dev/sda.
 // A path the string itself makes into a link or node before writing it — `ln` / `link`, `mv`,
-// `cp -a/-R/-r/-d/-P/-s`, `mknod … b|c` — is judged through EVERY path it is given anywhere in the
+// `cp -a/-R/-r/-d/-P/-s/-l`, `rsync -a/-D`, `mknod … b|c` — is judged through EVERY path it is given anywhere in the
 // string, chains followed to their end (order is not modelled). A target is expanded first as bash
-// would — brace lists, `~user`, pathname globs (refused past 4,096 paths, never truncated) — and a
+// would — brace lists, `~user`, `$HOME` / `$PWD`, pathname globs (refused past 4,096 paths, never truncated) — and a
 // `$NAME` head the string assigns literally is judged as the command it names. Under `wsl -d NAME`
 // with NAME other than $WSL_DISTRO_NAME (or `--system`, or a runtime name), the host cannot stat
 // that distro's files: a /dev path is judged by name (refused unless dd-safe or /dev/pts/N) and
@@ -677,10 +677,12 @@ function deviceAliases(commands, cwds) {
     const h = path.basename(w[0] || '');
     const ds = cwds[k];
     const g = GRAMMAR[h];
-    if (!g || WRITER_HEADS.has(h) && h !== 'cp') return;
+    if (!g || (WRITER_HEADS.has(h) && h !== 'cp' && h !== 'rsync')) return;
     const { ops, opts } = getopt(w.slice(1), g);
     if (h === 'mknod') { if (ops[1] && /^[bcu]$/.test(ops[1].v)) put(ops[0].v, MKNOD, ds); return; }
-    if (h === 'cp' && !hasOpt(opts, '-a', '-R', '-r', '-d', '-P', '-s', '--archive', '--recursive', '--no-dereference', '--symbolic-link')) return;
+    // cp -l / --link makes a hard link; rsync -a / -D / --devices copies a device node as a node.
+    if (h === 'cp' && !hasOpt(opts, '-a', '-R', '-r', '-d', '-P', '-s', '-l', '--archive', '--recursive', '--no-dereference', '--symbolic-link', '--link')) return;
+    if (h === 'rsync' && (!hasOpt(opts, '-a', '-D', '--archive', '--devices') || ops.some((o) => /^[^/]*:/.test(o.v)))) return;
     const symbolic = (h === 'ln' && hasOpt(opts, '-s', '--symbolic')) || (h === 'cp' && hasOpt(opts, '-s', '--symbolic-link'));
     const lands = h === 'link' ? (ops.length === 2 ? [{ ...ops[1], src: ops[0].v }] : [])
       : h === 'ln' && ops.length === 1 && optVal(opts, '-t', '--target-directory') === undefined ? [{ v: path.basename(ops[0].v), src: ops[0].v }]
@@ -715,7 +717,10 @@ function userHome(user) {
 }
 const EXPAND_LIMIT = 4096;
 const TOO_MANY = '\u0000too-many';   // an expansion past EXPAND_LIMIT: refused, never truncated
-function expandTarget(v, cwd) {
+function expandTarget(v, cwd, home) {
+  // $HOME and $PWD are values the hook knows (the environment's, the directory candidate).
+  if (home) v = v.replace(/^\$(?:\{HOME\}|HOME)(?=\/|$)/, home);
+  if (cwd) v = v.replace(/^\$(?:\{PWD\}|PWD)(?=\/|$)/, cwd);
   if (/[$`]/.test(v)) return [v];
   let words = [v];
   for (;;) {   // each pass expands one brace group per word, so the word's length bounds the passes
@@ -781,7 +786,7 @@ function otherDeviceWrite(ex, cwds, home, vo, cwd) {
     if (r.target === undefined) continue;
     const foreign = vo.foreignOf(r.via || []);
     for (const d of all) {
-      for (const e of expandTarget(r.target, d)) {
+      for (const e of expandTarget(r.target, d, home)) {
         const why = otherVerdict(e, false, d, home, { ...vo, foreign }, false);
         if (why) return { cmd: { words: [r.head || '( … )'], via: r.via || [] }, target: `> ${e}`, why };
       }
@@ -810,7 +815,7 @@ function otherDeviceWrite(ex, cwds, home, vo, cwd) {
         const v = w.startsWith('-') ? (w.includes('=') ? w.slice(w.indexOf('=') + 1) : '') : w;
         if (!v) continue;
         for (const d of cwds[k]) {
-          for (const e of expandTarget(v, d)) {
+          for (const e of expandTarget(v, d, home)) {
             const why = otherVerdict(e, false, d, home, { ...vo, foreign }, false);
             if (why && /device|alias|node/.test(why)) return { cmd: c, target: e, why: `${why} — an operand of a command whose name is known only at runtime` };
           }
@@ -826,7 +831,7 @@ function otherDeviceWrite(ex, cwds, home, vo, cwd) {
       const unknown = isRuntime(t.v) || (c.unresolvedAt !== undefined && t.i !== undefined && t.i >= c.unresolvedAt);
       if (t.disk && unknown) return { cmd: c, target: t.v || '$(…)', why: 'is a disk-tool argument known only at runtime' };
       for (const d of cwds[k]) {
-        for (const e of expandTarget(t.v, d)) {
+        for (const e of expandTarget(t.v, d, home)) {
           const why = otherVerdict(e, unknown, d, home, { ...vo, foreign }, t.disk);
           if (why) return { cmd: c, target: e, why };
         }
