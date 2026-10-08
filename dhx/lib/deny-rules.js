@@ -297,7 +297,6 @@ const DD_SAFE_RE = /^\/(?:dev\/(?:null|zero|full|random|urandom|tty|stdout|stder
 const DD_INHERITED_FD_RE = /^\/(?:dev|proc\/(?:self|thread-self|\d+))\/fd\/\d+$/;
 const DD_DISK_NAME_RE = /^\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|md|sg|mapper\/|disk\/)/;
 
-// Why a dd output target is refused (see header), or null when it may be written.
 const DOTDOT_RE = /(?:^|\/)\.\.(?:\/|$)/;
 // A path's DIRECTORY as the kernel resolves it, its last component kept as spelled — the safe list
 // judges a target's spelling and stat follows a final link, exactly as for a path without `..`.
@@ -309,13 +308,30 @@ function physicalPath(raw) {
   try { dir = fs.realpathSync.native(path.dirname(raw)); } catch (err) { if (err.code === 'ENOENT') return path.resolve(raw); throw err; }
   return path.join(dir, base);
 }
-// Where `cd` lands: lexically by default (bash's logical `cd`), physically under `cd -P` or
-// `set -P` / `set -o physical` — which only differs when the target holds `..`.
-function cdTarget(d, exp, phys) {
-  if (!phys || !DOTDOT_RE.test(exp)) return path.resolve(d, exp);
-  try { return physicalPath(path.isAbsolute(exp) ? exp : `${d}/${exp}`); } catch { return path.resolve(d, exp); }
+// A path that runs THROUGH a per-process entry (`/dev/stdout/../x`, `/dev/fd/0/x`,
+// `/proc/self/cwd/x`) names the shell's descriptors or cwd; resolving it here would read the HOOK's
+// (2026-10-07 fresh review of 553df596: the verdict depended on where the hook's stdout pointed).
+// Physical mode turned on anywhere in the string — `set -P`, `set -e -P`, `set -o physical`,
+// `set -eo physical`, `bash -P` / `sh -o physical`. A hint only: it adds candidates, never removes one.
+const PHYSICAL_HINT_RE = /(?:^|[\s;&|(])set\b[^;&|\n]*?(?:\s-[A-Za-z]*P|\bphysical\b)|(?:^|[\s;&|(\/])(?:ba|z|da|k)?sh\b[^;&|\n]*?\s(?:-[A-Za-z]*P\b|-o\s+physical\b)/;
+const PER_PROCESS_RE = /^\/(?:dev\/(?:fd\/\d+|std(?:in|out|err))|proc\/(?:self|thread-self|\d+)\/(?:fd\/\d+|cwd|root))\/./;
+const throughPerProcess = (raw) => PER_PROCESS_RE.test(raw.replace(/\/\.(?=\/|$)/g, '').replace(/\/+/g, '/'));
+// Where `cd` may land, as candidates (null = unknown): `cd -P` physically, `cd -L` logically, and a
+// bare `cd` logically — plus physically when the string turns physical mode on anywhere (`set -P`,
+// `set -o physical`, `bash -P`): which scope and order that applies in is not modelled, so both stay
+// candidates (2026-10-07 fresh review: `(set -P); cd x/..` and `set -P; set +P` lost the logical one).
+// The two only differ when the target holds `..`.
+function cdTargets(d, exp, mode, physicalHint) {
+  const raw = path.isAbsolute(exp) ? exp : `${d}/${exp}`;
+  if (throughPerProcess(raw)) return [null];
+  const logical = path.resolve(d, exp);
+  if (!DOTDOT_RE.test(exp) || mode === 'L' || (mode !== 'P' && !physicalHint)) return [logical];
+  let physical;
+  try { physical = physicalPath(raw); } catch { physical = null; }
+  return mode === 'P' ? [physical] : [logical, physical];
 }
 
+// Why a dd output target is refused (see header), or null when it may be written.
 function ddTargetVerdict(v, unknown, cwd, home) {
   // Empty = a top-level `$( )` the extractor resolved to nothing (a literal `of=` only fails).
   // A brace list (`/dev/{null,sda}`) is several words to bash, and dd writes the LAST `of=`.
@@ -325,6 +341,7 @@ function ddTargetVerdict(v, unknown, cwd, home) {
   // `cwd` null = the shell cd'd somewhere known only at runtime.
   if (cwd === null && !path.isAbsolute(exp)) return 'is relative to a directory known only at runtime';
   const raw = path.isAbsolute(exp) ? exp : `${cwd || process.cwd()}/${exp}`;
+  if (throughPerProcess(raw)) return 'runs through a per-process path (/dev/fd, /dev/stdout, /proc/self) the hook cannot see';
   let abs = path.resolve(raw);
   if (DOTDOT_RE.test(exp)) {
     // The kernel follows a symlink BEFORE applying the `..` after it; path.resolve does not
@@ -445,7 +462,7 @@ const expandHome = (t, home) => (t === '~' ? home : t.startsWith('~/') ? home + 
 // A `cd` / `pushd` / `popd` moves its own shell scope and the scopes inside it, never the enclosing
 // shell; alternative forms of one `cd` leave several candidates (the git guard's model), and the
 // directory before a `cd` stays one, since the `cd` may fail (2026-10-07 close review, round 2).
-function commandCwds(commands, cwd, home, physicalDefault = false) {
+function commandCwds(commands, cwd, home, physicalHint = false) {
   const at = new Map();
   const prev = new Map();
   const base = new Map();
@@ -460,11 +477,11 @@ function commandCwds(commands, cwd, home, physicalDefault = false) {
     const head = c.words[0];
     if (head !== 'cd' && head !== 'pushd' && head !== 'popd') return lookup(sc);
     let i = 1;
-    let phys = physicalDefault;
+    let mode = null;
     while (i < c.words.length && /^-[LPe@]+$/.test(c.words[i])) {
       const o = c.words[i];
       const last = Math.max(o.lastIndexOf('L'), o.lastIndexOf('P'));
-      if (last > 0) phys = o[last] === 'P';
+      if (last > 0) mode = o[last];
       i++;
     }
     if (c.words[i] === '--') i++;
@@ -478,7 +495,7 @@ function commandCwds(commands, cwd, home, physicalDefault = false) {
     const exp = expandHome(t, home);
     const unknown = /[$`]/.test(exp) || exp === '' || /^~/.test(exp) || (c.unresolvedAt !== undefined && i >= c.unresolvedAt);
     if (!c.alt) { base.set(sc, lookup(sc)); prev.set(sc, base.get(sc)); at.set(sc, [...base.get(sc)]); }
-    const next = (base.get(sc) || lookup(sc)).map((d) => (unknown || (d === null && !path.isAbsolute(exp)) ? null : cdTarget(d, exp, phys)));
+    const next = (base.get(sc) || lookup(sc)).flatMap((d) => (unknown || (d === null && !path.isAbsolute(exp)) ? [null] : cdTargets(d, exp, mode, physicalHint)));
     at.set(sc, [...new Set([...(at.get(sc) || []), ...next])]);
     return lookup(sc);
   });
@@ -555,7 +572,7 @@ function evaluate(command, env = process.env, cwd = undefined) {
     const ex = extractCommands(command);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));
     const home = env.HOME || os.homedir();
-    const cwds = commandCwds(ex.commands, cwd || process.cwd(), home, /(?:^|[\s;&|(])set\s+(?:-[A-Za-z]*P|-o\s+physical)\b/.test(command));
+    const cwds = commandCwds(ex.commands, cwd || process.cwd(), home, PHYSICAL_HINT_RE.test(command));
     for (let k = 0; k < ex.commands.length; k++) {
       const hit = ddDeviceWrite(ex.commands[k], cwds[k], home);
       if (hit) return { code: 'dd-device', reason: ddReason(ex.commands[k], hit) };

@@ -441,6 +441,30 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   dd('>& 3, spaced dup', 'dd if=x >& 3', 'block');
   dd('closing stdout runs', 'dd if=x of=/tmp/o >&-', 'allow');
   dd('>& to a regular file runs', 'dd if=x >& /tmp/dd.log', 'allow');
+  // Fresh review of 553df596: physical mode is a hint that ADDS a candidate; per-process paths.
+  const lg = path.join(tmp, 'lg');             // device at the LOGICAL landing of `cd sub/jump/..`
+  fs.mkdirSync(path.join(lg, 'sub'), { recursive: true });
+  fs.mkdirSync(path.join(tmp, 'lgreal', 'inner'), { recursive: true });
+  fs.symlinkSync(path.join(tmp, 'lgreal', 'inner'), path.join(lg, 'sub', 'jump'));
+  fs.symlinkSync('/dev/zero', path.join(lg, 'sub', 'disk'));
+  dd('set -P in a subshell keeps the logical cd landing', '(set -P); cd sub/jump/.. && dd if=x of=disk', 'block', { cwd: lg });
+  dd('set -P then set +P keeps the logical cd landing', 'set -P; set +P; cd sub/jump/.. && dd if=x of=disk', 'block', { cwd: lg });
+  dd('an explicit cd -P lands physically only', 'cd -P sub/jump/.. && dd if=x of=disk', 'allow', { cwd: lg });
+  const ph = path.join(tmp, 'ph');             // device at the PHYSICAL landing
+  fs.mkdirSync(path.join(ph, 'sub'), { recursive: true });
+  fs.mkdirSync(path.join(tmp, 'phreal', 'inner'), { recursive: true });
+  fs.symlinkSync(path.join(tmp, 'phreal', 'inner'), path.join(ph, 'sub', 'jump'));
+  fs.symlinkSync('/dev/zero', path.join(tmp, 'phreal', 'disk'));
+  dd('set -e -P turns physical mode on', 'set -e -P; cd sub/jump/.. && dd if=x of=disk', 'block', { cwd: ph });
+  dd('set -eo physical turns physical mode on', 'set -eo physical; cd sub/jump/.. && dd if=x of=disk', 'block', { cwd: ph });
+  dd('bash -P -c turns physical mode on', 'bash -P -c "cd sub/jump/.. && dd if=x of=disk"', 'block', { cwd: ph });
+  dd('no physical hint: a bare cd is logical', 'cd sub/jump/.. && dd if=x of=disk', 'allow', { cwd: ph });
+  dd('.. after /dev/stdout is the shell\'s fd, not the hook\'s', 'dd if=/dev/zero of=/dev/stdout/../sda', 'block');
+  dd('a path under /dev/fd/0', 'dd if=/dev/zero of=/dev/fd/0/../sda', 'block');
+  dd('/proc/self/cwd is the shell\'s cwd', 'dd if=/dev/zero of=/proc/self/cwd/sda', 'block');
+  dd('/proc/self/root/dev/sda', 'dd if=/dev/zero of=/proc/self/root/dev/sda', 'block');
+  dd('a cd through /proc/self/cwd makes a relative target unknown', 'cd /proc/self/cwd && dd if=x of=out.bin', 'block');
+  dd('/dev/stdout itself is still safe', 'dd if=x of=/dev/stdout', 'allow');
   // Every named safe output target, AS AN OUTPUT (AC-3: "the probe asserts each named case").
   for (const t of ['/dev/null', '/dev/zero', '/dev/full', '/dev/random', '/dev/urandom', '/dev/tty', '/dev/stdout', '/dev/stderr', '/dev/fd/0', '/dev/fd/1', '/dev/fd/2']) {
     dd(`safe output ${t}`, `dd if=x of=${t}`, 'allow');
