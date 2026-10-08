@@ -669,6 +669,25 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   dev('the same inside wsl', "wsl.exe -u root -e sh -c 'ln -s /dev/sda /tmp/dhx-pr1; echo x > /tmp/dhx-pr1; ln -sf /dev/null /tmp/dhx-pr1'", 'block');
   dev('a directory link retargeted after a write under it', 'ln -s /dev /tmp/dhx-pr2; echo x > /tmp/dhx-pr2/sda; ln -sfn /tmp /tmp/dhx-pr2', 'block');
   dev('a link retargeted between two non-devices', 'ln -s /dev/null /tmp/dhx-pr3; ln -sf /tmp/a /tmp/dhx-pr3; echo x > /tmp/dhx-pr3', 'allow');
+  // Close review round 2 (2026-10-07): a chain of links is followed to its end; no silent cap.
+  dev('a nine-link chain to a disk', 'ln -s /dev/sda /tmp/dhx-ch0; ln -s /tmp/dhx-ch0 /tmp/dhx-ch1; ln -s /tmp/dhx-ch1 /tmp/dhx-ch2; ln -s /tmp/dhx-ch2 /tmp/dhx-ch3; ln -s /tmp/dhx-ch3 /tmp/dhx-ch4; ln -s /tmp/dhx-ch4 /tmp/dhx-ch5; ln -s /tmp/dhx-ch5 /tmp/dhx-ch6; ln -s /tmp/dhx-ch6 /tmp/dhx-ch7; ln -s /tmp/dhx-ch7 /tmp/dhx-ch8; echo x > /tmp/dhx-ch8', 'block');
+  dev('the nine-link chain inside wsl', "wsl.exe -u root -e sh -c 'ln -s /dev/sda /tmp/dhx-ch0; ln -s /tmp/dhx-ch0 /tmp/dhx-ch1; ln -s /tmp/dhx-ch1 /tmp/dhx-ch2; ln -s /tmp/dhx-ch2 /tmp/dhx-ch3; ln -s /tmp/dhx-ch3 /tmp/dhx-ch4; ln -s /tmp/dhx-ch4 /tmp/dhx-ch5; ln -s /tmp/dhx-ch5 /tmp/dhx-ch6; ln -s /tmp/dhx-ch6 /tmp/dhx-ch7; ln -s /tmp/dhx-ch7 /tmp/dhx-ch8; echo x > /tmp/dhx-ch8'", 'block');
+  dev('a link cycle ends (no hang), nothing to refuse', 'ln -s /tmp/dhx-cy1 /tmp/dhx-cy2; ln -s /tmp/dhx-cy2 /tmp/dhx-cy1; echo x > /tmp/dhx-cy1', 'allow');
+  dev('a copy into its own subtree is no device path', 'cp -R /tmp/dhx-sd /tmp/dhx-sd/sub; echo x > /tmp/dhx-sd/sub/out.txt', 'allow');
+  // Self-review after round 2: what bash expands before it opens a target.
+  dev('a brace list is static, not runtime', 'tee /dev/sd{a,b}', 'block');
+  dev('a nested brace list', 'cp img /dev/sd{x,{a,b}}', 'block');
+  dev('a glob matched against the filesystem', `tee ${path.join(fx, 'char?ev')}`, 'block');
+  dev('a glob in a redirect', `echo x > ${path.join(fx, 'chard[e]v')}`, 'block');
+  dev('~user resolves through /etc/passwd', 'tee ~root/../dev/sda', 'block');
+  dev('a head this string assigns: T=tee; $T', 'T=tee; $T /dev/sda', 'block');
+  dev('a head this string assigns: ${T}', 'T=tee; ${T} /dev/sda', 'block');
+  dev('a head assigned a command line', 'C="tee -a"; $C /dev/sda', 'block');
+  dev('a head assigned nowhere, with a device operand', '$UNKNOWN /dev/sda', 'block');
+  dev('a head assigned a reader', 'S=/usr/sbin/smartctl; "$S" -a /dev/sda', 'allow');
+  dev('a head assigned nowhere, no device operand', '$UNKNOWN query something', 'allow');
+  dev('a quoted glob that matches nothing is literal', "tee '/tmp/dhx-probe-?.txt'", 'allow');
+  dev('an operand too long to be a path', `$UNKNOWN query '${'long decision text '.repeat(20)}'`, 'allow');
 }
 
 {
