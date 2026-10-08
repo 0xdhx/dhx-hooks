@@ -373,15 +373,20 @@ function cdTargets(d, exp, mode, physicalHint) {
 const devMajor = (st) => Math.floor(st.rdev / 256) & 0xfff;
 const devMinor = (st) => (st.rdev & 0xff) | ((Math.floor(st.rdev / 4096) & 0xfff00));
 const isWritableChar = (st) => { const ma = devMajor(st); const mi = devMinor(st); return (ma >= 136 && ma <= 143) || (ma === 1 && [3, 5, 7, 8, 9].includes(mi)) || (ma === 5 && mi === 0); };
-// A path this string creates as a link or node before writing it (see deviceAliases): what it
-// will point at, MKNOD for a device node, or undefined.
+// A path this string creates as a link or node before writing it (see deviceAliases): EVERY
+// path it may point at (MKNOD for a device node). A link made, written, then retargeted holds all
+// of its targets — order is not modelled, so no later `ln -sf` can launder an earlier write (close
+// review round 1: the map kept only the last target).
 const MKNOD = '\u0000mknod';
-function aliasOf(map, p) {
-  for (const [link, to] of map) {
-    if (p === link) return to;
-    if (to !== MKNOD && p.startsWith(`${link}/`)) return to + p.slice(link.length);
+function aliasesOf(map, p) {
+  const out = [];
+  for (const [link, tos] of map) {
+    for (const to of tos) {
+      if (p === link) out.push(to);
+      else if (to !== MKNOD && p.startsWith(`${link}/`)) out.push(to + p.slice(link.length));
+    }
   }
-  return undefined;
+  return out;
 }
 
 // Why a dd output target is refused (see header), or null when it may be written. `opts`:
@@ -399,11 +404,11 @@ function ddTargetVerdict(v, unknown, cwd, home, opts = {}) {
   const raw = path.isAbsolute(exp) ? exp : `${cwd || process.cwd()}/${exp}`;
   if (throughPerProcess(raw)) return 'runs through a per-process path (/dev/fd, /dev/stdout, /proc/self) the hook cannot see';
   if (opts.created && opts.created.size) {
-    const to = aliasOf(opts.created, path.resolve(raw));
-    if (to === MKNOD) return 'is a device node this command creates first';
     // An alias only ADDS a refusal: the path itself is still judged below (`cp -at /dev sda`
     // lands on /dev/sda, whatever it copies there).
-    if (to !== undefined && (opts.depth || 0) < 8) {
+    for (const to of aliasesOf(opts.created, path.resolve(raw))) {
+      if (to === MKNOD) return 'is a device node this command creates first';
+      if ((opts.depth || 0) >= 8) continue;
       const why = ddTargetVerdict(to, false, '/', home, { ...opts, depth: (opts.depth || 0) + 1 });
       if (why) return `is a link this command makes to \`${clip(to, 30)}\`, which ${why}`;
     }
@@ -646,7 +651,12 @@ function deviceAliases(commands, cwds) {
   const created = new Map();
   const put = (name, to, ds) => {
     if (/[$`]/.test(name) || (to !== MKNOD && /[$`]/.test(to))) return;
-    for (const d of ds) if (d !== null) created.set(path.resolve(d, name), to);
+    for (const d of ds) {
+      if (d === null) continue;
+      const at = path.resolve(d, name);
+      if (!created.has(at)) created.set(at, new Set());
+      created.get(at).add(to);
+    }
   };
   commands.forEach((c, k) => {
     const { words: w } = appletWords(c.words);

@@ -664,6 +664,11 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   dev('env -C /tmp, relative name', 'env -C /tmp tee sda', 'allow');
   dev('sudo -D /tmp -s reading a pipe', "echo 'tee sda' | sudo -D /tmp -s", 'allow');
   dev('xargs feeding a reader', 'echo /dev/sda | xargs ls -l', 'allow');
+  // Close review round 1 (2026-10-07): a link retargeted AFTER the write must not launder it.
+  dev('a link written, then retargeted to /dev/null', 'ln -s /dev/sda /tmp/dhx-pr1; echo x > /tmp/dhx-pr1; ln -sf /dev/null /tmp/dhx-pr1', 'block');
+  dev('the same inside wsl', "wsl.exe -u root -e sh -c 'ln -s /dev/sda /tmp/dhx-pr1; echo x > /tmp/dhx-pr1; ln -sf /dev/null /tmp/dhx-pr1'", 'block');
+  dev('a directory link retargeted after a write under it', 'ln -s /dev /tmp/dhx-pr2; echo x > /tmp/dhx-pr2/sda; ln -sfn /tmp /tmp/dhx-pr2', 'block');
+  dev('a link retargeted between two non-devices', 'ln -s /dev/null /tmp/dhx-pr3; ln -sf /tmp/a /tmp/dhx-pr3; echo x > /tmp/dhx-pr3', 'allow');
 }
 
 {
