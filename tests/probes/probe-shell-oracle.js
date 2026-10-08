@@ -178,6 +178,19 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   eq(dm(run(['tee', '/dev/ptmx'], [['/dev/ptmx', ptmx]])), ['/dev/pts/ptmx'], 'device: control — a ptmx the string names is a device write');
   eq(dm(run(['tee', 'D/ptmx'], [['D/ptmx', ptmx]])), ['/dev/pts/ptmx'], 'device: control — a ptmx reached through a link is a device write');
 }
+{
+  // A command that outlives the oracle's timeout (a nested `timeout 300 bash x.sh` holds its own
+  // process group) keeps running after strace is killed, and its records reach xtrace from pids
+  // strace never saw. Their origin is unknown, not the string's.
+  const st = A.parseStrace([
+    '60    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+    '60    clone(child_stack=NULL, flags=SIGCHLD) = 61',
+  ].join('\n'));
+  const xt = A.parseXtrace(`${M(61)}mktemp -d\n${M(239)}sed -n p f\n`);
+  const cmp = A.compare({ c: 'x', ex: { commands: [{ words: ['x'] }] }, verdict: null, st, xt, builtins: new Set(), timedOut: true });
+  eq(cmp.findings.map((f) => `${f.kind}:${f.name}`), ['miss-exec:mktemp'],
+    'origin: a record from a pid strace never saw (the run outlived its tracer) is not judged; control — a traced pid of the string still is');
+}
 ok(A.NOT_STRAIGHT.test('a && b') && A.NOT_STRAIGHT.test('x; exec 3>f') && !A.NOT_STRAIGHT.test('a | b; c > f'),
   'over-extraction is judged only on straight-line strings');
 

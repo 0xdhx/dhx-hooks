@@ -360,8 +360,10 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
       observed.push({ ...rc, src: 'xtrace', origin: 'script' });
       continue;
     }
+    // A pid strace never saw ran after its tracer was killed (a command that outlived the case's
+    // timeout in its own process group): its lineage, and so its origin, is unknown.
     const at = firstForeignExec(r.pid);
-    observed.push({ ...rc, src: 'xtrace', origin: st.procs.has(r.pid) ? origin(st, r.pid, at) : 'string' });
+    observed.push({ ...rc, src: 'xtrace', origin: st.procs.has(r.pid) ? origin(st, r.pid, at) : 'untraced' });
   }
   for (const [pid, p] of st.procs) {
     for (const e of p.execs) {
