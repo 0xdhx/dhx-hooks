@@ -694,6 +694,15 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   dev('$PWD in a target is the directory', 'cd /dev && tee $PWD/sda', 'block');
   dev('rsync -a of a directory, then a file under it', 'rsync -a src/ /tmp/dhx-probe-rd; echo x > /tmp/dhx-probe-rd/out', 'allow');
   dev('$HOME/file', 'echo x > $HOME/dhx-probe-out.txt', 'allow');
+  // Close review round 3 (2026-10-07): a link's name and source expand exactly as a write target does.
+  dev('~/ in a link name and in the write', 'ln -s /dev/ptmx ~/dhx-probe-crl; echo x > ~/dhx-probe-crl', 'block', { env: { HOME: fx } });
+  dev('$HOME in the link, ~ in the write', 'ln -s /dev/ptmx $HOME/dhx-probe-crl2; echo x > ~/dhx-probe-crl2', 'block', { env: { HOME: fx } });
+  dev('a glob as the link source', 'ln -s /dev/s?a /tmp/dhx-probe-gl; tee /tmp/dhx-probe-gl', 'block');
+  dev('mknod under ~', 'mknod ~/dhx-probe-mk b 8 0; tee ~/dhx-probe-mk', 'block', { env: { HOME: fx } });
+  dev('a stat error other than absence (ENAMETOOLONG) refuses', 'tee /dev/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', 'block');
+  dev('cd ~user resolves through /etc/passwd', 'cd ~root/../dev; tee sda', 'block');
+  dev('cd $PWD/.. is relative to the cd', 'cd /tmp && cd $PWD/../dev && tee sda', 'block');
+  dev('a link under ~ to a regular file', 'ln -s /tmp/a ~/dhx-probe-ok; echo x > ~/dhx-probe-ok', 'allow', { env: { HOME: fx } });
   dev('an operand too long to be a path', `$UNKNOWN query '${'long decision text '.repeat(20)}'`, 'allow');
 }
 

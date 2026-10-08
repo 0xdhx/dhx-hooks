@@ -437,7 +437,7 @@ function ddTargetVerdict(v, unknown, cwd, home, opts = {}) {
     // The kernel follows a symlink BEFORE applying the `..` after it; path.resolve does not
     // (`of=jump/../disk`, jump → elsewhere/sub: 2026-10-07 close review, round 4).
     try { abs = physicalPath(raw); } catch (err) {
-      if (err.code === 'ENOTDIR' || err.code === 'ENAMETOOLONG') return null;
+      if (err.code === 'ENOTDIR') return null;
       return `cannot be checked (${err.code || err.message})`;
     }
   }
@@ -445,7 +445,7 @@ function ddTargetVerdict(v, unknown, cwd, home, opts = {}) {
   if (DD_INHERITED_FD_RE.test(abs)) return 'is an inherited file descriptor the hook cannot see';
   let st;
   try { st = fs.statSync(abs, { throwIfNoEntry: false }); } catch (err) {
-    if (err.code === 'ENOTDIR' || err.code === 'ENAMETOOLONG') return null;
+    if (err.code === 'ENOTDIR') return null;
     return `cannot be checked (${err.code || err.message})`;
   }
   if (st && st.isCharacterDevice() && opts.pty && isWritableChar(st)) return null;
@@ -661,7 +661,7 @@ function writeTargets(words) {
 // each created path to what it points at (MKNOD for a device node), resolved by the policy in
 // place of the path. A relative symlink source resolves from the link's directory. Order is not
 // modelled — a link made anywhere in the string counts.
-function deviceAliases(commands, cwds) {
+function deviceAliases(commands, cwds, home) {
   const created = new Map();
   const put = (name, to, ds) => {
     if (/[$`]/.test(name) || (to !== MKNOD && /[$`]/.test(to))) return;
@@ -679,7 +679,10 @@ function deviceAliases(commands, cwds) {
     const g = GRAMMAR[h];
     if (!g || (WRITER_HEADS.has(h) && h !== 'cp' && h !== 'rsync')) return;
     const { ops, opts } = getopt(w.slice(1), g);
-    if (h === 'mknod') { if (ops[1] && /^[bcu]$/.test(ops[1].v)) put(ops[0].v, MKNOD, ds); return; }
+    if (h === 'mknod') {
+      if (ops[1] && /^[bcu]$/.test(ops[1].v)) for (const d of ds) for (const n of expandTarget(ops[0].v, d, home)) put(n, MKNOD, [d]);
+      return;
+    }
     // cp -l / --link makes a hard link; rsync -a / -D / --devices copies a device node as a node.
     if (h === 'cp' && !hasOpt(opts, '-a', '-R', '-r', '-d', '-P', '-s', '-l', '--archive', '--recursive', '--no-dereference', '--symbolic-link', '--link')) return;
     if (h === 'rsync' && (!hasOpt(opts, '-a', '-D', '--archive', '--devices') || ops.some((o) => /^[^/]*:/.test(o.v)))) return;
@@ -687,13 +690,21 @@ function deviceAliases(commands, cwds) {
     const lands = h === 'link' ? (ops.length === 2 ? [{ ...ops[1], src: ops[0].v }] : [])
       : h === 'ln' && ops.length === 1 && optVal(opts, '-t', '--target-directory') === undefined ? [{ v: path.basename(ops[0].v), src: ops[0].v }]
         : landings(ops, opts, g);
+    // Names and sources are expanded exactly as a write target is (`~/x`, `$HOME`, braces, globs),
+    // so the map and the lookup agree (close review round 3: `ln -s /dev/ptmx ~/x; echo > ~/x`).
     for (const l of lands) {
       if (l.src === undefined) continue;
       for (const d of ds) {
         if (d === null) continue;
-        const at = path.resolve(d, l.v);
-        const to = symbolic && !path.isAbsolute(l.src) ? path.resolve(path.dirname(at), l.src) : path.resolve(d, l.src);
-        put(at, to, [d]);
+        for (const name of expandTarget(l.v, d, home)) {
+          if (name === TOO_MANY) continue;
+          const at = path.resolve(d, name);
+          for (const src of expandTarget(l.src, d, home)) {
+            const to = src === TOO_MANY ? MKNOD
+              : symbolic && !path.isAbsolute(src) ? path.resolve(path.dirname(at), src) : path.resolve(d, src);
+            put(at, to, [d]);
+          }
+        }
       }
     }
   });
@@ -719,7 +730,7 @@ const EXPAND_LIMIT = 4096;
 const TOO_MANY = '\u0000too-many';   // an expansion past EXPAND_LIMIT: refused, never truncated
 function expandTarget(v, cwd, home) {
   // $HOME and $PWD are values the hook knows (the environment's, the directory candidate).
-  if (home) v = v.replace(/^\$(?:\{HOME\}|HOME)(?=\/|$)/, home);
+  if (home) v = v.replace(/^(?:\$\{HOME\}|\$HOME|~)(?=\/|$)/, home);
   if (cwd) v = v.replace(/^\$(?:\{PWD\}|PWD)(?=\/|$)/, cwd);
   if (/[$`]/.test(v)) return [v];
   let words = [v];
@@ -841,9 +852,15 @@ function otherDeviceWrite(ex, cwds, home, vo, cwd) {
   return null;
 }
 
-const expandHome = (t, home) => (t === '~' ? home : t.startsWith('~/') ? home + t.slice(1)
-  : t === '$HOME' || t === '${HOME}' ? home : t.startsWith('$HOME/') ? home + t.slice(5)
-    : t.startsWith('${HOME}/') ? home + t.slice(7) : t);
+const expandHome = (t, home) => {
+  const u = /^~([A-Za-z_][\w.-]*)(?=\/|$)/.exec(t);
+  const uh = u && userHome(u[1]);
+  if (uh) return uh + t.slice(u[0].length);
+  t = t.replace(/^\$(?:\{PWD\}|PWD)(?=\/|$)/, '.');   // the directory the cd runs in
+  return t === '~' ? home : t.startsWith('~/') ? home + t.slice(1)
+    : t === '$HOME' || t === '${HOME}' ? home : t.startsWith('$HOME/') ? home + t.slice(5)
+      : t.startsWith('${HOME}/') ? home + t.slice(7) : t;
+};
 
 // The directories each extracted command may run in, in order (null = known only at runtime).
 // A `cd` / `pushd` / `popd` moves its own shell scope and the scopes inside it, never the enclosing
@@ -984,7 +1001,7 @@ function evaluate(command, env = process.env, cwd = undefined) {
       const m = /^wsl -d (.*?)(?: \(stdin shell\))?$/.exec(v);
       return Boolean(m) && (m[1] === '' || m[1] === '(system)' || /[$`]/.test(m[1]) || m[1].toLowerCase() !== here);
     });
-    const vo = { created: deviceAliases(ex.commands, cwds), foreignOf, assigned: literalAssignments(command) };
+    const vo = { created: deviceAliases(ex.commands, cwds, home), foreignOf, assigned: literalAssignments(command) };
     for (let k = 0; k < ex.commands.length; k++) {
       const hit = ddDeviceWrite(ex.commands[k], cwds[k], home, { created: vo.created, foreign: foreignOf(ex.commands[k].via) });
       if (hit) return { code: 'dd-device', reason: ddReason(ex.commands[k], hit) };
