@@ -12,7 +12,8 @@
 #      named artifact inside the repo, or does not resolve — `xargs` / `find -exec`
 #      run-time operands excepted (stated residual);  [opt-in config]
 #   C  a `git push` lands a path outside `allow_paths` on the protected branch,
-#      counting commits the same command creates before the push;  [opt-in]
+#      counting commits the same command creates before the push, inside a
+#      wrapper or not;  [opt-in]
 # and is silent (exit 0, no stdout) otherwise. The rules hold for a command bash
 # runs INSIDE `$( )`, backticks, `bash -c` / `sh -c`, `eval`, a stdin-shell
 # heredoc or a case arm in `$( )` exactly as for the bare command (2026-10-09,
@@ -28,7 +29,8 @@
 # Negative controls (measured 2026-10-01, via PROBE_HOOK_OVERRIDE=<mutant>): see
 # the decisions row — dead harness, rule-A guard-skip removed, rule-C allow-list
 # check inverted. 2026-10-09: the pre-fix guard (e135f132) fails every `inner:`
-# deny cell (26 red, rule B's included) and passes every allow cell.
+# deny cell (28 red, rule B's and the inner-commit cells included) and passes
+# every allow cell.
 #
 # SAFE_FOR_LIVE: yes   (mktemp fixture repos + a mktemp bare remote; the hook
 #                       never executes the command it inspects; fixture git
@@ -205,6 +207,8 @@ _expect deny  "C inner: quoted \$( )"      "$R" 'git add src/a.py && git commit 
 _expect deny  "C inner: assignment \$( )"  "$R" 'git add src/a.py && git commit -m x && y=$(git push origin main 2>&1)'
 _expect deny  "C inner: bash -c"           "$R" 'git add src/a.py && git commit -m x && bash -c "git push origin main"'
 _expect deny  "C inner: eval"              "$R" 'git add src/a.py && git commit -m x && eval "git push origin main"'
+_expect deny  "C inner: commit in bash -c, top-level push" "$R" 'bash -c "git add src/a.py && git commit -m x" && git push origin main'
+_expect deny  "C inner: commit and push in bash -c" "$R" "bash -c 'git commit -am x && git push origin main'"
 _expect deny  "C inner: runtime-built body" "$R" 'bash -c "cd $(git rev-parse --show-toplevel) && git push origin main"'
 _expect allow "C inner: docs pathspec, code dirt left alone" "$R" 'git commit -m d -- docs/d.md && echo "$(git push origin main)"'
 _expect allow "C inner: feature branch"    "$R" 'git commit -am x && echo "$(git push -u origin HEAD:feat)"'

@@ -32,10 +32,11 @@ order. Every command bash runs INSIDE something (a `$( )` / backtick / `<( )`
 substitution; a `bash -c` / `sh -c` / `eval` / `trap` / `env -S` / stdin-shell
 body; an `xargs` or `find -exec` sub-command) comes from the shared extractor,
 dhx/lib/shell-commands.js `--json` (one node spawn, after the wrapper's
-pre-filter), and meets the same three rules. Inner commands replay `cd` per shell
-scope and see the command's assignments without their order (class Inner). A
-body built at run time (`eval "$X"`) is not walked: under rule B or C a
-recursive rm or a `git push` in its text is denied; rule A lets it through.
+pre-filter), and meets the same three rules. A commit made inside one counts
+toward a later push. Inner commands replay `cd` per shell scope and see the
+command's assignments without their order (class Inner). A body built at run
+time (`eval "$X"`) is not walked: under rule B or C a recursive rm or a
+`git push` in its text is denied; rule A lets it through.
 
 Config discovery: the repo of the command's effective directory (after literal
 `cd` / `git -C`, falling back to stdin `.cwd`); for a linked worktree that lacks
@@ -239,7 +240,8 @@ class Pending:
         self.opaque = []          # verbs whose commits cannot be predicted
 
 
-def note_commit_verbs(ws, cwd, top, pend, branch):
+def note_commit_verbs(ws, cwd, top, pend, branch, env=None):
+    """`env` (inner commands): parse `git -C` with its variables, from its cwd."""
     gw = None
     if ws and os.path.basename(ws[0]) == "dhx-commit":
         args, i, rcwd = ws[1:], 0, cwd
@@ -252,10 +254,13 @@ def note_commit_verbs(ws, cwd, top, pend, branch):
             return
         rel_add(pend, rcwd, top, args[i + 1:])
         return
-    gw = git_words(ws, Env(cwd)) if ws else None
+    gw = git_words(ws, env if env is not None else Env(cwd)) if ws else None
     if not gw:
         return
     gcwd, rest = gw
+    if env is not None and not isinstance(gcwd, str):
+        pend.opaque.append("a commit in a directory the hook cannot resolve")
+        return
     if not rest:
         return
     verb, args = rest[0], rest[1:]
@@ -571,6 +576,32 @@ class Inner:
         return e, ws
 
 
+def inner_commits(ex, cmd, env, cfg_for):
+    """{top: Pending} for the commits the inner commands make (none → {})."""
+    seed = {}
+    inner = Inner(cmd, env)
+    for c in ex["commands"]:
+        st = inner.step(c)
+        if not st or not c.get("via"):
+            continue
+        e, ws = st
+        if not ws or os.path.basename(ws[0]) not in ("git", "dhx-commit"):
+            continue
+        gw = git_words(ws, e)
+        if gw and gw[1] and gw[1][0] == "push":
+            continue
+        cwd_here = gw[0] if gw else e.cwd
+        if not isinstance(cwd_here, str):
+            continue
+        cfg, top = cfg_for(cwd_here)
+        if cfg and "push_main" in cfg:
+            pend = seed.get(top) or Pending()
+            note_commit_verbs(ws, e.cwd, top, pend, cfg["push_main"].get("branch", "main"), env=e)
+            if pend.paths or pend.index or pend.tracked or pend.untracked or pend.opaque:
+                seed[top] = pend
+    return seed
+
+
 def inner_rm(c, e, ws, cfg, top):
     """Rules A and B for one inner recursive `rm`."""
     reasons, where = [], f" (inside {via_label(c['via'])})"
@@ -653,6 +684,12 @@ def analyze(cmd, cwd):
     ex = extract(cmd)
     if ex is None:
         return reasons
+    seed = inner_commits(ex, cmd, env, cfg_for)
+    if seed:
+        # A commit made inside a wrapper lands before a later top-level push too:
+        # walk again with it already pending.
+        pend_by_top = seed
+        reasons, env = walk(cmd, cwd, cfg_for, pend_by_top)
     return reasons + inner_reasons(ex, cmd, env, cfg_for, pend_by_top)
 
 
