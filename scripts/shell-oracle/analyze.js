@@ -517,6 +517,26 @@ function runtimeContext(ex, c = '', tokenize = null) {
   // A command whose name a runtime carrier's own literal text spells is judged after all
   // (`bash -c "cd $R && git push"`: the git is the string's). Literal carriers never count.
   const carrierText = [...evals, ...bodies].filter((x) => x.rt).map((x) => x.text).join('\n');
+  // So is one a LITERAL trap action spells (`trap '… git …' DEBUG`): a trap fires wherever the
+  // shell is — inside a runtime eval's window at its body's own depth (an ERR trap for the eval
+  // itself), in a forked child whose body never ran (a trap that exits) — and FUNCNAME / depth
+  // cannot tell its records from runtime text there. The action is the extractor's own view of
+  // the `trap` command, kept when it misses a command inside it. Read too widely, a runtime
+  // command the trap also names is judged: a false finding, never a hidden one.
+  const trapText = cmds.map((k) => {
+    const w = k.words || [];
+    const h = headOf(w);
+    if (h < 0 || baseName(w[h]) !== 'trap') return '';
+    let i = h + 1;
+    while (i < w.length && /^-[lp]+$/.test(w[i])) i++;
+    if (w[i] === '--') i++;
+    return i + 1 < w.length && w[i] !== '-' ? w[i] : '';
+  }).filter(Boolean).join('\n');
+  const spelled = (text, name) => {
+    if (!name || !text) return false;
+    const e = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[\\s;&|(){}\`'"/])${e}(?=$|[\\s;&|(){}\`'"])`).test(text);
+  };
   // Functions the string defines: at top level, in every eval operand and -c body the
   // extractor read (`bash -c 'worker() { … }; worker'`, `eval 'worker() { … }'`) — quoted at
   // top level, so the tokenizer reads them as data there — and in every literal assignment
@@ -598,11 +618,7 @@ function runtimeContext(ex, c = '', tokenize = null) {
       }
       return false;
     },
-    spells: (name) => {
-      if (!name || !carrierText) return false;
-      const e = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp(`(?:^|[\\s;&|(){}\`'"/])${e}(?=$|[\\s;&|(){}\`'"])`).test(carrierText);
-    },
+    spells: (name) => spelled(carrierText, name) || spelled(trapText, name),
     definedFunctions: (text) => functionDefs(text, tokenize),
     attach: (s, l, xt) => {
       st = s;
@@ -842,7 +858,8 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
       if (c) imageBound.set(r, c.at);
     });
   }
-  // A runtime command is judged after all when a runtime carrier spells its name, or it runs
+  // A runtime command is judged after all when a runtime carrier or a literal trap action spells
+  // its name (runtimeContext spells), or it runs
   // in a function the string itself defines (its text is the string's, wherever it runs).
   const judged = (o, name, fn) => (o === 'runtime' && (rt.spells(name) || (fn && rt.litFns.has(fn))) ? 'string' : o);
   for (const r of xt) {
