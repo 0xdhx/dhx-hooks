@@ -6,7 +6,7 @@
 //   selftest itself proves before any seed runs; the only host writes are a mkdtempSync root
 //   holding the seccomp filter, the hooked rc copies, stub libs, and `git show` exports of
 //   dhx/lib at the seeds' revisions)
-// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 9 runtime-scope cases + 39 seeds
+// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 10 runtime-scope cases + 39 seeds
 //   at HEAD + their pre-fix revisions; ~30 s idle, more under load)
 //
 // probe-shell-oracle.js
@@ -411,6 +411,12 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
     `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n${N(100)}eval 'worker() { git --version; }'\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
   ['miss-exec:git'], 'runtime: control — a function a literal eval operand defines is the string\'s, whatever runtime eval text defined first');
+  eq(run("eval \"$(cat f)\"; A='worker() { git --version; }'; eval \"$A\"; worker",
+    [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['eval', '$A']], [['worker'], ['eval', '$A']], [['worker']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n${N(100)}A='worker() { git --version; }'\n${N(100)}eval 'worker() { git --version; }'\n`
+    + `${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
+  ['miss-exec:git'], 'runtime: control — a function a RESOLVED literal eval body defines (`A=…; eval "$A"`) is the string\'s, whatever runtime eval text defined first');
   ok(run(BC, [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]], fnST, fnXT).includes('miss-exec:git'),
     'runtime: control — a runtime-defined function does not reach a shell exec\'d in place, even when the extractor missed that shell\'s carrier');
   eq(run('eval "$(cat f)"; worker | cat; echo $(worker)', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['worker'], [], '0.2'], [['cat'], [], '0.3'], [['echo', '']]],
@@ -499,6 +505,7 @@ async function sandboxSections() {
         ['trap-subst', TRAP, 'echo $(:)\n', ['git'], true, 'a literal DEBUG trap firing in a `$( )` of runtime eval text'],
         ['bash-c-fn', "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'", 'worker() { :; }\n', ['git'], true, 'a function a literal `bash -c` body defines, after runtime text defined the name'],
         ['eval-fn', "eval \"$(cat f)\"; eval 'worker() { git --version; }'; worker", 'worker() { :; }\n', ['git'], true, 'a function a literal eval operand defines, after runtime text defined the name'],
+        ['resolved-eval-fn', "eval \"$(cat f)\"; A='worker() { git --version; }'; eval \"$A\"; worker", 'worker() { :; }\n', ['git'], true, 'a function a resolved literal eval body (`A=…; eval "$A"`) defines, after runtime text defined the name'],
         ['no-carrier', "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'", 'worker() { :; }\n', ['git', 'bash', 'worker'], true, 'the same, with the `bash -c` carrier itself missing from the extractor\'s view (image scope alone)'],
         ['no-carrier-fork', "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'; :", 'worker() { :; }\n', ['git', 'bash', 'worker'], true, 'the same in a separate process (the `bash -c` forked, not run in place), its carrier missing too'],
         ['fn-forked', 'eval "$(cat f)"; worker | cat; echo $(worker)', 'worker() { git --version; }\n', ['git'], false, 'a runtime-defined function called in a pipeline stage and a `$( )`'],

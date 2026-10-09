@@ -517,11 +517,27 @@ function runtimeContext(ex, c = '', tokenize = null) {
   // A command whose name a runtime carrier's own literal text spells is judged after all
   // (`bash -c "cd $R && git push"`: the git is the string's). Literal carriers never count.
   const carrierText = [...evals, ...bodies].filter((x) => x.rt).map((x) => x.text).join('\n');
-  // Functions the string defines: at top level, and in every eval operand and -c body the
+  // Functions the string defines: at top level, in every eval operand and -c body the
   // extractor read (`bash -c 'worker() { … }; worker'`, `eval 'worker() { … }'`) — quoted at
-  // top level, so the tokenizer reads them as data there. Each text is read on its own.
+  // top level, so the tokenizer reads them as data there — and in every literal assignment
+  // value (`A='worker() { … }'; eval "$A"`: the extractor resolves that eval from it). Each
+  // text is read on its own. A name read too widely makes a runtime function judged: a false
+  // finding, never a hidden one.
+  const assignDefs = (text, depth = 0) => {
+    const out = new Set();
+    if (!tokenize || depth > 3) return out;
+    let toks;
+    try { toks = tokenize(String(text)).tokens || []; } catch { return out; }
+    for (const t of toks) {
+      if (t.kind !== 'word' || !ASSIGN.test(t.text)) continue;
+      const v = t.text.replace(ASSIGN, '');
+      for (const f of functionDefs(v, tokenize)) out.add(f);
+      for (const f of assignDefs(v, depth + 1)) out.add(f);
+    }
+    return out;
+  };
   const litFns = new Set([c, ...evals.map((e) => e.text), ...bodies.map((b) => b.text)]
-    .flatMap((t) => [...functionDefs(t, tokenize)]));
+    .flatMap((t) => [...functionDefs(t, tokenize), ...assignDefs(t)]));
   let st = null;
   let launch = new Map();
   const recsByPid = new Map();
