@@ -653,6 +653,38 @@ _run "$CWD" 'git push origin HEAD:$(git branch --show-current)'
 _assert_allow "T48: a refspec completed by \$( )"
 _run "$CWD" 'git commit -m "$(cat f)"'
 _assert_allow "T49: a commit message from \$( )"
+# Mixed-quote expansions (K5) and every gated arm (2026-10-09). Shared-primary cells
+# run in the fixture primary; the arm keeps its own location predicate.
+_run "$CWD" "bash -c 'F=-force; git push origin main '\"'\"'-'\"'\"'\$F'"
+_assert_block "T50: a body '-'\$F (single-first mixed word) is unknown, not literal"
+_run "$CWD" "bash -c 'git push \$R -\$F'"
+_assert_block "T51: every unknown word of a body form is listed, not only the first"
+_run "$CWD" "bash -c 'X=\"--force x\"; git push origin main \"\"\$X'"
+_assert_block "T52: a double-first word with a bare expansion is unknown"
+_run "$CWD" 'git push origin main -$F'
+_assert_block "T53: a top-level word holding an expanding \$ (-\$F)"
+_run "$CWD" "git reset '--'\$(printf hard)"
+_assert_block "T54: reset, spliced --hard (single-quoted first fragment)"
+_run "$CWD" 'git reset --$(printf hard)'
+_assert_block "T55: reset, spliced --hard (bare)"
+_run_in "$_D/shared" 'git clean -$(printf f)'
+_assert_block "T56: clean, spliced force flag in the primary"
+_run_in "$_D/lane" 'git clean -$(printf f)'
+_assert_allow "T57: clean, spliced flag in a lane (location predicate kept)"
+_run_in "$_D/shared" 'git checkout -$(printf b) x'
+_assert_block "T58: checkout, spliced create flag in the primary"
+_run_in "$_D/shared" 'git switch -$(printf c) x'
+_assert_block "T59: switch, spliced create flag in the primary"
+_run_in "$_D/shared" 'git add -$(printf A)'
+_assert_block "T60: add, spliced -A on a declared shared primary"
+_run_in "$_D/scratch" 'git reset --soft "$(git merge-base HEAD main)"'
+_assert_allow "T61: reset --soft to a substituted commit"
+_run_in "$_D/shared" "git add -- '-'\$(printf A)"
+_assert_allow "T62: an unknown word after -- is a pathspec"
+# RESIDUAL PIN (filed: .planning/backlog/2026-10-09-git-guard-cd-substitution-target-and-top-level-variable-flag.md):
+# a top-level whole-word \$NAME flag is read as the literal \$F, which is not an option.
+_run "$CWD" 'F=--force; git push origin main $F'
+_assert_allow "T63: RESIDUAL — top-level whole-word \$F flag stays allowed (filed)"
 
 # AUTHZ-01 ARM COVERAGE (2026-10-07) — the clean / checkout / switch arms, on the
 # add arm's fixtures. clean and the two creates gate on is_primary() alone, so an

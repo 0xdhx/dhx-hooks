@@ -194,7 +194,14 @@
 # unresolved variable). An unknown word whose known text starts with `-` and holds no
 # `=` is an unknown OPTION: in the push arm it blocks as `--force` would, so
 # `'--'$(printf force)`, `"--"$(printf force)`, `--$(printf force)` and
-# `bash -c 'git push origin main -$F'` all block. BOUNDARY: an unknown word whose known
+# `bash -c 'git push origin main -$F'` all block. The same test runs before `--` in
+# the reset arm (as `--hard`, any location), clean (as a force flag), checkout and
+# switch (as a create flag) and add (as `-A`) — each keeping its own location
+# predicate. The word is consumed by the test, so it never counts as the `--` /
+# `--end-of-options` separator, as `-n` / `--dry-run`, or as a negator. The commit
+# arm (warn only) is unchanged. Since the tokenizer's K5 flags, a MIXED-quote word
+# (`'-'$F` in a body; `-$F` at top level, where nothing is filled in) is unknown too.
+# BOUNDARY: an unknown word whose known
 # text is empty or does not start with `-` (a ref from `$(git branch --show-current)`,
 # `HEAD:$(…)`, a message) and an unknown `--name=…` word
 # (`--force-with-lease=main:$(git rev-parse origin/main)`) never block. RESIDUALS
@@ -532,10 +539,16 @@ inspect_segment() {
     reset)
       # ── RESET one-truth-table arm (D-06 fail-closed, block-ALL-redirected) ─
       # Walk args (stop flag-interpretation at `--`) for a whole-token --hard.
-      local has_hard=0 seen_ddash=0
+      local has_hard=0 seen_ddash=0 unknown_tok=""
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
+        # An option word completed at run time may be --hard (UNKNOWN WORDS); it is
+        # consumed here, so it never counts as the `--` separator.
+        if [[ $seen_ddash -eq 0 ]] && _unknown_option "$j" "$t"; then
+          [[ -n "$unknown_tok" ]] || unknown_tok="$t"
+          j=$((j + 1)); continue
+        fi
         if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
           seen_ddash=1; j=$((j + 1)); continue
         fi
@@ -545,6 +558,11 @@ inspect_segment() {
         fi
         j=$((j + 1))
       done
+      # A literal --hard keeps its own reason; an unknown option word alone gets this one.
+      if [[ $has_hard -eq 0 && -n "$unknown_tok" ]]; then
+        BLOCK_REASON="reset option word '$unknown_tok...' is completed at run time, so it may be --hard; write the flag literally"
+        return 1
+      fi
       [[ $has_hard -eq 1 ]] || return 0
       # Every reset --hard blocks, bare or redirected (see THE RESET RULE).
       if is_redirected "${global_prefix[@]}" || [[ -n "$RUNNING_CWD" ]]; then
@@ -564,6 +582,11 @@ inspect_segment() {
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
+        # An option word completed at run time may be a force flag (UNKNOWN WORDS):
+        # consumed here, never a separator, a dry-run or a negator.
+        if [[ $seen_ddash -eq 0 ]] && _unknown_option "$j" "$t"; then
+          has_force=1; force_tok="$t... (completed at run time)"; j=$((j + 1)); continue
+        fi
         if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
           seen_ddash=1; j=$((j + 1)); continue
         fi
@@ -602,6 +625,10 @@ inspect_segment() {
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
+        # An option word completed at run time may be a create flag (UNKNOWN WORDS).
+        if [[ $seen_ddash -eq 0 ]] && _unknown_option "$j" "$t"; then
+          is_create=1; create_tok="$t... (completed at run time)"; j=$((j + 1)); continue
+        fi
         if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
           seen_ddash=1; j=$((j + 1)); continue
         fi
@@ -635,6 +662,10 @@ inspect_segment() {
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
+        # An option word completed at run time may be a create flag (UNKNOWN WORDS).
+        if [[ $seen_ddash -eq 0 ]] && _unknown_option "$j" "$t"; then
+          is_create=1; create_tok="$t... (completed at run time)"; j=$((j + 1)); continue
+        fi
         if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
           seen_ddash=1; j=$((j + 1)); continue
         fi
@@ -674,6 +705,11 @@ inspect_segment() {
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
+        # An option word completed at run time may be -A (UNKNOWN WORDS): consumed
+        # here, never a separator, a dry-run or a negator.
+        if [[ $seen_ddash -eq 0 ]] && _unknown_option "$j" "$t"; then
+          all_state=1; all_tok="$t... (completed at run time)"; j=$((j + 1)); continue
+        fi
         if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
           seen_ddash=1; j=$((j + 1)); continue
         fi

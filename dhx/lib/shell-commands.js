@@ -16,8 +16,10 @@
 // literal parts around it (`$(pwd)/x` reads `/x`), so a consumer that judges a word's value must
 // treat these as unknown. Absent when none does.
 // `unknown` (2026-10-09): the sorted indices of every word whose value is not knowable at hook
-// time — every `subst` index and, in a body form, the `unresolvedAt` word. A consumer that judges
-// a word's value (a flag test, a path test) treats these as completed at run time. Absent when empty.
+// time — every `subst` index; in a body form, every word expandWord reports unknown (the first of
+// them is `unresolvedAt`); at top level, where nothing is filled in, every word holding an
+// expanding `$`. A consumer that judges a word's value (a flag test, a path test) treats these as
+// completed at run time. Absent when empty.
 // `out`: the targets of the command's output redirections (`>`, `>>`, `>|`, `&>`, `2>`, read-write
 // `<>`), dequoted, in order; absent when there are none. `>&N`
 // duplications are not targets; they are listed, as written (`>&3`, `2>&1`), in `dups`.
@@ -73,7 +75,10 @@
 // `${NAME:-lit}` naming a same-string literal, and a `bash -c 'body' $0 $1 …` positional, are
 // filled in, and each resulting form REPLACES the words as written (via `expanded`), so a flag
 // routed through a variable meets the rules. `"$@"` is one word per argument (none without
-// arguments); an unquoted empty value vanishes; single-quoted text is literal. Positionals are
+// arguments); an unquoted empty value vanishes; a purely single-quoted word is literal. A
+// MIXED-quote word — one whose first quote style misdescribes an expanding part, read from the
+// tokenizer's per-word `expBare` / `expDouble` flags (2026-10-09): `'-'$F`, `""$X` — is unknown;
+// a single-first one is not filled in, a double-first one is filled and still unknown. Positionals are
 // left unknown when the body can change them (shift / getopts / `set --` or `set` with
 // operands / a function definition, read from the script's tokens, not its comments), when the
 // script is not single-quoted (the enclosing shell expands it first), or under xargs / find
@@ -702,13 +707,18 @@ class Extractor {
   // the words it becomes (an unquoted value splits on whitespace and an empty one vanishes; "$@"
   // is one word per argument, none without arguments). `unknown`: some part is not knowable
   // here — a reference with no same-string value, a $( ) result, or a truncated alternative set.
-  // Single-quoted text is literal and never unknown.
+  // A purely single-quoted word is literal and never unknown. A MIXED-quote word (mixedExpansion:
+  // its one `quoted` value, the first quote style, misdescribes an expanding part — `'-'$F`,
+  // `""$X`) is unknown: a single-first one is not filled in at all (its text stays as written), a
+  // double-first one is filled as a double-quoted word and then marked unknown.
   expandWord(x) {
     // `subs` is recorded only from unquoted / double-quoted fragments, so it holds whatever the
     // word's first quote style: `'a'$(b)` held a substitution (see heldSubstitution).
     const sub = (x.subs || []).length > 0;
+    const mixed = mixedExpansion(x);
+    if (mixed && x.quoted === 'single') return [{ parts: [x.text], unknown: true, changed: false }];
     if (x.quoted === 'single' || !x.text.includes('$')) return [{ parts: [x.text], unknown: sub, changed: false }];
-    if (x.quoted === 'none' && this.vars.has('IFS')) return [{ parts: [x.text], unknown: true, changed: false }];
+    if ((x.quoted === 'none' || x.expBare) && this.vars.has('IFS')) return [{ parts: [x.text], unknown: true, changed: false }];
     const re = new RegExp(REF_RE.source, 'g');
     let alts = [{ t: '', unknown: false }];
     let changed = false;
@@ -734,15 +744,17 @@ class Extractor {
       let parts = text.split(ARG_SEP);
       if (x.quoted === 'none') parts = parts.flatMap((p) => p.split(/\s+/)).filter((p) => p !== '');
       parts = parts.filter((p) => p !== NO_WORDS).map((p) => p.split(NO_WORDS).join(''));
-      const unknown = a.unknown || sub || capped || LEFT_EXPANSION_RE.test(text);
+      const unknown = a.unknown || sub || capped || mixed || LEFT_EXPANSION_RE.test(text);
       return { parts, unknown, changed };
     });
   }
 
   // The words of a body command with its argument references filled in:
-  // [{ words, unresolvedAt, changed }]; unresolvedAt indexes the first word not knowable here.
+  // [{ words, unresolvedAt, changed, subst, unk }]; unresolvedAt indexes the first word not
+  // knowable here (deny-rules.js reads it), `unk` every such word (each part of an unknown
+  // alternative; a form cut by the 16-form cap gets the index where the cut word starts).
   argForms(w) {
-    let forms = [{ words: [w[0].text], at: undefined, subst: [] }];
+    let forms = [{ words: [w[0].text], at: undefined, subst: [], unk: [] }];
     let changed = false;
     for (let i = 1; i < w.length; i++) {
       const alts = this.expandWord(w[i]);
@@ -751,17 +763,24 @@ class Extractor {
       const next = [];
       for (const f of forms) {
         for (const a of alts) {
+          const idx = a.parts.map((_, k) => f.words.length + k);
           next.push({
             words: f.words.concat(a.parts), at: f.at === undefined && a.unknown ? f.words.length : f.at, start: f.words.length,
-            subst: sub ? f.subst.concat(a.parts.map((_, k) => f.words.length + k)) : f.subst,
+            subst: sub ? f.subst.concat(idx) : f.subst,
+            unk: a.unknown ? f.unk.concat(idx.length ? idx : [f.words.length]) : f.unk,
           });
         }
       }
       // Forms past the cap are dropped, so the word they came from is unknown.
-      if (next.length > MAX_VARIANTS) for (const n of next) if (n.at === undefined) n.at = n.start;
+      if (next.length > MAX_VARIANTS) {
+        for (const n of next) {
+          if (n.at === undefined) n.at = n.start;
+          n.unk = n.unk.concat([n.start]);
+        }
+      }
       forms = next.slice(0, MAX_VARIANTS);
     }
-    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst }));
+    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk }));
   }
 
   // A body head that is one variable: walk each same-string literal value in its place.
@@ -1001,7 +1020,9 @@ class Extractor {
       const entry = { words: w.map((x) => x.text), via, scope: this.scope };
       const subst = w.flatMap((x, i) => (heldSubstitution(x) ? [i] : []));
       if (subst.length) entry.subst = subst;
-      if (subst.length) entry.unknown = subst.slice();
+      // At top level nothing is filled in: a word holding an expanding `$` (K5 flags) is unknown too.
+      const unknown = indexUnion(subst, w.flatMap((x, i) => (x.expBare || x.expDouble ? [i] : [])));
+      if (unknown.length) entry.unknown = unknown;
       if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
       if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
       this.commands.push(entry);
@@ -1013,7 +1034,7 @@ class Extractor {
         if (k > 0) entry.alt = true;
         if (f.unresolvedAt !== undefined) entry.unresolvedAt = f.unresolvedAt;
         if (f.subst.length) entry.subst = f.subst;
-        const unknown = indexUnion(f.subst, f.unresolvedAt === undefined ? [] : [f.unresolvedAt]);
+        const unknown = indexUnion(f.subst, f.unk, f.unresolvedAt === undefined ? [] : [f.unresolvedAt]);
         if (unknown.length) entry.unknown = unknown;
         if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
         if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
@@ -1054,9 +1075,11 @@ class Extractor {
       if (script) {
         // xargs / find -exec append their own arguments; a nested double-quoted script is expanded
         // by the enclosing shell first.
-        const known = script.quoted === 'single' && !mutatesPositionals(script.text) &&
+        // A mixed-quote script or operand (`'…'$X`) is expanded by the enclosing shell too.
+        const known = script.quoted === 'single' && !mixedExpansion(script) && !mutatesPositionals(script.text) &&
           !via.some((v) => v === 'xargs' || v.startsWith('find ')) &&
-          ops.slice(m + 1).every((x) => !(x.subs || []).length && (x.quoted === 'single' || !x.text.includes('$')));
+          ops.slice(m + 1).every((x) => !(x.subs || []).length &&
+            ((x.quoted === 'single' && !mixedExpansion(x)) || !x.text.includes('$')));
         this.positionals.push(known ? ops.slice(m + 1).map((x) => x.text) : null);
         try { this.body(script.text, script.subs, via.concat(`${head} -c`), depth, true); } finally { this.positionals.pop(); }
       }
@@ -1141,6 +1164,14 @@ class Extractor {
 // `'--'$(printf force)` is single-quoted first and still runs the substitution (2026-10-09).
 function heldSubstitution(x) {
   return (x.subs || []).length > 0 || x.procsub !== undefined;
+}
+
+// A word whose ONE `quoted` value (its first quote style) misdescribes an expanding part — the
+// tokenizer's K5 flags: `expBare`, a `$` from an unquoted fragment; `expDouble`, from a
+// double-quoted one. `'-'$F` (single-first, bare `$F`) and `""$X` (double-first, bare `$X`) are
+// mixed; a purely single-quoted `'$A'` is not. Fail-closed: it only ever makes a word unknown.
+function mixedExpansion(x) {
+  return (x.quoted === 'single' && !!(x.expBare || x.expDouble)) || (x.quoted === 'double' && !!x.expBare);
 }
 
 // Sorted unique union of index lists.

@@ -504,6 +504,25 @@ cell('positional $1 bound', "bash -c 'git push $1 x' _ --force", { want: ['git p
   }
   ok("subst marks a $( ) word whose LAST fragment is single-quoted (--$(…)'')",
     JSON.stringify(gitOf(`git push origin main --$(printf force)''`).subst) === '[4]');
+  // Mixed-quote expansions (K5 per-word expBare / expDouble, 2026-10-09): a word whose one
+  // `quoted` value misdescribes an expanding part is unknown; a pure single-quoted $ stays literal.
+  {
+    const has4 = (g) => (g.unknown || []).includes(4);
+    const a = gitOf(`bash -c 'git push origin main '"'"'-'"'"'$F'`);
+    ok("body '-'$F (F unset) is unknown at 4", a.unresolvedAt === 4 && has4(a), JSON.stringify(a));
+    const b = gitOf(`bash -c 'F=-force; git push origin main '"'"'-'"'"'$F'`);
+    ok("body '-'$F with F literal: no fill-in for a single-first mixed word, unknown at 4",
+      b.words && b.words[4] === '-$F' && has4(b), JSON.stringify(b));
+    const c = gitOf(`bash -c 'X="--force x"; git push origin main ""$X'`);
+    ok('body ""$X: filled as before and unknown at 4', c.words && c.words[4] === '--force x' && has4(c), JSON.stringify(c));
+    const d = gitOf(`bash -c 'git push $R -$F'`);
+    ok('body form lists EVERY unknown word, not only the first', JSON.stringify(d.unknown) === '[2,3]', JSON.stringify(d));
+    const e = gitOf('git push origin main -$F');
+    ok('top-level word holding an expanding $ is unknown', JSON.stringify(e.unknown) === '[4]', JSON.stringify(e));
+    const p = sc.extractCommands(`bash -c 'npx ast-grep -p '"'"'console.log($A)'"'"' src'`).commands.find((x) => x.words[0] === 'npx') || {};
+    ok('pin: a purely single-quoted $ in a body is known', p.words && p.unknown === undefined && p.unresolvedAt === undefined,
+      JSON.stringify(p));
+  }
   {
     const run = (flag) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), flag],
       { input: `git push origin main '--'$(printf force)`, encoding: 'utf8' });
@@ -586,6 +605,9 @@ if (dr) {
   // Fresh-context review of the rulings (2026-10-07): wrong-blocks and missed-blocks.
   ev2('a $( ) after a single-quoted fragment in a body → refused',
     `bash -c 'git push '"'"'--'"'"'$(printf force) x'`, 'arg-undeterminable');
+  ev2("a body '-'$F (single-first mixed word) → refused", `bash -c 'git push '"'"'-'"'"'$F x'`, 'arg-undeterminable');
+  ev2("a body '-'$F with F literal is not filled → refused",
+    `bash -c 'F=-force; git push '"'"'-'"'"'$F x'`, 'arg-undeterminable');
   ev2('single-quoted $ is literal',`bash -c 'npx ast-grep -p '"'"'console.log($A)'"'"' src'`, null);
   ev2('escaped $ inside a double-quoted body', `bash -c "npx jscodeshift --pattern '\\$x' src"`, null);
   ev2('"$@" with no arguments is zero words', `bash -c 'npx eslint . "$@"' _`, null);

@@ -2,7 +2,8 @@
 //
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
-// gsd-hook-version 1.14.0, sha256 486ca81ea2e44050…, plus the dhx per-word `subs` record).
+// gsd-hook-version 1.14.0, sha256 486ca81ea2e44050…, plus the dhx per-word `subs` record
+// and the per-word `expBare` / `expDouble` expansion flags).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny
@@ -378,6 +379,8 @@ function tokenize(str) {
   const nested = [];
   let buf = '';
   let wordSubs = [];
+  let expBare = false;
+  let expDouble = false;
   let quoted = 'none';
   let hasWord = false;
   let seg = 0;
@@ -392,10 +395,12 @@ function tokenize(str) {
       heredocs.push({ tag: buf, quoted: quoted !== 'none', stripTabs: expectTag.stripTabs, seg });
       expectTag = null;
     } else {
-      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs });
+      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, expBare, expDouble });
     }
     buf = '';
     wordSubs = [];
+    expBare = false;
+    expDouble = false;
     quoted = 'none';
     hasWord = false;
   };
@@ -416,6 +421,7 @@ function tokenize(str) {
 
     if (ch === '$' && str[i + 1] === '$') {
       hasWord = true;
+      expBare = true;
       buf += '$$';
       i += 2;
       continue;
@@ -466,6 +472,7 @@ function tokenize(str) {
           i = e + 1;
           continue;
         }
+        if (c === '$') expDouble = true;
         buf += c;
         i++;
       }
@@ -491,6 +498,7 @@ function tokenize(str) {
 
     if (ch === '$' && str[i + 1] === '{') {
       hasWord = true;
+      expBare = true;
       const e = findBraceClose(str, i + 2);
       const inner = str.slice(i + 2, e);
       const innerSubs = [];
@@ -628,6 +636,7 @@ function tokenize(str) {
     }
 
     hasWord = true;
+    if (ch === '$') expBare = true;
     buf += ch;
     i++;
   }

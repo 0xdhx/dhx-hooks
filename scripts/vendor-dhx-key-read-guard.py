@@ -14,6 +14,7 @@ its #4639 `--env-file` exemption is exactly the door the container scan below cl
 
 Most replacements must match EXACTLY once (asserted), so the delta against the vendored
 source stays small and auditable; the section swaps (D, E, F, I) slice between two anchors.
+K5 adds per-word `expBare` / `expDouble` flags to the tokenizer (a mixed-quote word's expansions).
 
   --src FILE   build from FILE instead of the tag (the sha is still asserted)
   --out FILE   write to FILE instead of dhx/ — build a candidate, probe it, then mv it in
@@ -1651,6 +1652,33 @@ function scanParenClose(str, i, heredocTags) {
 }
 """, 'case-aware-paren-close')
 
+# K5: per-word expansion flags (2026-10-09; hooks docs/decisions.md, the "A word completed at run
+# time is unknown" section). A word's `quoted` is ONE value, its FIRST quote style, so `'-'$F` reads
+# as single-quoted (literal) and `""$X` as double-quoted (unsplit) although each holds a bare
+# expansion. Per-fragment quote tracking was declined (operator ruling F2, 2026-10-09: a missed
+# expansion class there fails open for every consumer); instead each word token carries two
+# booleans — `expBare`: a `$` reached the word's text from an unquoted fragment (`$$`, `${…}`, a
+# bare `$NAME`); `expDouble`: a `$` reached it from inside double quotes. Single-quoted, ANSI-C and
+# backslash-escaped text never sets either, and a `$( )` / backtick is already in `subs`.
+# Consumers may only use these to make a word UNKNOWN, never known.
+out = once(out, "  let wordSubs = [];\n  let quoted = 'none';\n  let hasWord = false;\n",
+           "  let wordSubs = [];\n  let expBare = false;\n  let expDouble = false;\n  let quoted = 'none';\n"
+           "  let hasWord = false;\n", 'k5-decl')
+out = once(out, "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs });\n    }\n    buf = '';\n"
+                "    wordSubs = [];\n",
+           "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, expBare, expDouble });\n    }\n"
+           "    buf = '';\n    wordSubs = [];\n    expBare = false;\n    expDouble = false;\n", 'k5-flush')
+out = once(out, "    if (ch === '$' && str[i + 1] === '$') {\n      hasWord = true;\n      buf += '$$';\n",
+           "    if (ch === '$' && str[i + 1] === '$') {\n      hasWord = true;\n      expBare = true;\n      buf += '$$';\n",
+           'k5-dollar-dollar')
+out = once(out, "    if (ch === '$' && str[i + 1] === '{') {\n      hasWord = true;\n",
+           "    if (ch === '$' && str[i + 1] === '{') {\n      hasWord = true;\n      expBare = true;\n", 'k5-brace')
+out = once(out, "    hasWord = true;\n    buf += ch;\n    i++;\n  }\n  flush();\n",
+           "    hasWord = true;\n    if (ch === '$') expBare = true;\n    buf += ch;\n    i++;\n  }\n  flush();\n", 'k5-default')
+out = once(out, "        buf += c;\n        i++;\n      }\n      i++;\n      continue;\n",
+           "        if (c === '$') expDouble = true;\n        buf += c;\n        i++;\n      }\n      i++;\n      continue;\n",
+           'k5-double')
+
 # L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
 # re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
 # transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.
@@ -1663,7 +1691,8 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 //
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
-// gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…, plus the dhx per-word `subs` record).
+// gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…, plus the dhx per-word `subs` record
+// and the per-word `expBare` / `expDouble` expansion flags).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny
