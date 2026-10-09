@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// dhx-key-read-guard.js — PreToolUse (Read | Grep | Bash): block reads of SSH private keys
-// and AWS credentials into the conversation, and container-runtime commands that hand a
-// secret file to a container under a name no read guard sees.
+// dhx-key-read-guard.js — PreToolUse (Read | Grep | Bash): block reads of SSH private keys,
+// AWS credentials and configured secret files (file-mounted Compose secrets) into the
+// conversation, and container-runtime commands that hand a secret file to a container under a
+// name no read guard sees.
 // Patterns: HP-003, HP-009, HP-037, HP-060, HP-061, HP-076, HP-082, HP-083
 //
 // DENY RE-EVALUATION (dhx, 2026-10-07 — hooks docs/decisions.md row of that date). Every Bash
@@ -47,6 +48,21 @@
 // it renders env_file VALUES into its output. The scan runs in its own try/catch: a throw
 // there skips the container checks only and never unwinds the key checks.
 //
+// CONFIGURED SECRET FILES (dhx addition, 2026-10-08 — hooks docs/decisions.md row of that
+// date). File-mounted Compose secrets (relater docker/secrets/*) carry names neither GSD's
+// dotenv class nor the key class knows. config/key-read-guard.json lists `secret_dirs` and
+// `secret_files` — an inventory, not a naming convention (a `secrets/` convention false-denies
+// `git add src/secrets/x`; `*_api_key` names ~40 non-secret files on this machine). Each call
+// reads those dirs' NAMES (never contents) and protects: every such basename anywhere,
+// case-sensitively (so env-var names like OPENAI_API_KEY never match); any path resolving into
+// a listed dir or onto a listed file; and `/run/secrets[/…]`, the in-container mount point. A
+// container exec body (`docker exec web sh -lc 'ls /run/secrets'`) is re-scanned as the
+// command it is, so in-container ls / stat pass and cat denies; a -v / --volume / --mount
+// value is checked on its HOST side only, so a fixture mounted AT /run/secrets passes. Also
+// fixed for every class: `file -f <x>` and `grep|rg -f <x>` read <x>; a `-m` / `--message`
+// value of git commit / tag / merge / stash / notes is prose, never a read; git check-ignore /
+// ls-files pathspecs are names.
+//
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
@@ -54,7 +70,11 @@
 // prefilter). Fail-open on a hook-internal error, like the GSD original. Containers: a
 // named subdirectory holding a dotenv, compose.yaml `env_file:` / `volumes:`, image-defined
 // commands, `docker inspect` / `exec … env`, and a flag-shaped word in a container's own
-// argv (denied — scan-everything's price) are not distinguished by text.
+// argv (denied — scan-everything's price) are not distinguished by text; a -e / --env value
+// is never checked (it is a string, not a read). Secret files: a
+// recursive read of a PARENT of a listed dir (`grep -r x docker/`) passes, as it does for
+// .ssh; a secret dir no one listed is covered by nothing until dhx-key-coverage-audit.sh
+// names it at session start; a throwaway fixture that reuses a protected basename denies.
 // Config: config/key-read-guard.json (DHX_KEY_GUARD_CONFIG=<path> overrides; probes use it).
 // Probe: tests/probes/probe-dhx-key-read-guard.js.
 
@@ -123,9 +143,18 @@ const KEY_USE_COMMANDS = new Set(['ssh-add', 'ssh-keygen']);
 // copying a key off the box is the exfiltration step this guard exists for.
 const IDENTITY_FLAG_COMMANDS = new Set(['ssh', 'scp', 'sftp', 'ssh-copy-id']);
 
-// Commands whose first positional operand (or every -e / -f value) is a PATTERN, not a path:
+// Commands whose first positional operand (or every -e value) is a PATTERN, not a path:
 // the operator's own `git diff --name-only | grep -iE '…|id_rsa|…'` secret scans must pass.
 const PATTERN_FIRST_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack']);
+
+// Of those, the ones whose `-f` / `--file` names a PATTERN FILE: it is read (its lines are
+// the patterns), so the value is checked like any operand, and the first positional is then a
+// path, not the pattern. ag / ack use -f for other things.
+const PATTERN_FILE_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg']);
+
+// git subcommands whose -m / --message value is prose: a commit message that mentions a key
+// or secret name is not a read of it. (check-ignore / ls-files pathspecs: exemptOperandIndexes.)
+const GIT_MESSAGE_SUBCOMMANDS = new Set(['commit', 'tag', 'merge', 'stash', 'notes']);
 
 // Command-prefix wrappers to look through when locating the command word at
 // the head of a segment (same set as hooks/gsd-windsurf-pre-command.js).
@@ -136,7 +165,7 @@ const CMD_PREFIXES = new Set(['sudo', 'env', 'command', 'nice', 'nohup', 'time',
 const NON_READING_COMMANDS = new Set([
   'test', '[', '[[', 'ls', 'stat', 'touch', 'rm', 'chmod', 'chown', 'mkdir',
   'basename', 'dirname', 'realpath', 'file', 'echo', 'printf',
-  'cd', 'pushd', 'popd',
+  'cd', 'pushd', 'popd', 'export',
 ]);
 
 // Shell interpreters that run a script from `-c`, a file operand, or stdin
@@ -178,7 +207,8 @@ function guardConfig() {
   let cfg = {};
   try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { cfg = {}; }
   const strings = (v) => (Array.isArray(v) ? v.filter((s) => typeof s === 'string') : []);
-  _config = { sshConfigs: strings(cfg.ssh_configs), extra: strings(cfg.extra_key_basenames) };
+  _config = { sshConfigs: strings(cfg.ssh_configs), extra: strings(cfg.extra_key_basenames),
+    secretDirs: strings(cfg.secret_dirs), secretFiles: strings(cfg.secret_files) };
   return _config;
 }
 
@@ -233,13 +263,19 @@ function fragmentNamesKey(frag) {
 // whitespace, quotes, `$( )` / backtick punctuation and `=` `;` `,` `<` `>`, so a key path
 // inside a substitution or a `--flag=value` is still seen; the part after a `:` is checked
 // too (git `<ref>:<path>`, Windows drives).
+// Also true for a configured secret file (fragmentNamesSecret); `secretHit` records which
+// class matched so the deny names the right one.
 function namesKey(tok) {
-  if (typeof tok !== 'string' || tok === '' || !KEY_PREFILTER_RE.test(tok)) return false;
+  if (typeof tok !== 'string' || tok === '') return false;
+  const key = KEY_PREFILTER_RE.test(tok);
+  const sec = secretPrefilter(tok);
+  if (!key && !sec) return false;
   for (const frag of tok.split(/[\s"'`()=;,<>]+/)) {
     if (frag === '') continue;
-    if (fragmentNamesKey(frag)) return true;
     const colon = frag.lastIndexOf(':');
-    if (colon !== -1 && fragmentNamesKey(frag.slice(colon + 1))) return true;
+    const tail = colon === -1 ? null : frag.slice(colon + 1);
+    if (key && (fragmentNamesKey(frag) || (tail !== null && fragmentNamesKey(tail)))) { secretHit = false; return true; }
+    if (sec && (fragmentNamesSecret(frag) || (tail !== null && fragmentNamesSecret(tail)))) { secretHit = true; return true; }
   }
   return false;
 }
@@ -255,12 +291,41 @@ function exemptOperandIndexes(base, operands) {
       else if (/^-i./.test(t) || /^-oidentityfile[=\s]/i.test(t)) skip.add(i);
     }
   }
-  if (PATTERN_FIRST_COMMANDS.has(base)) {
-    let sawPatternFlag = false;
+  if (base === 'git') {
+    let sub = null;
     for (let i = 0; i < operands.length; i++) {
       const t = operands[i].text;
-      if (t === '-e' || t === '--regexp' || t === '-f' || t === '--file') { skip.add(i + 1); sawPatternFlag = true; }
+      if (t === '-C' || t === '-c') { i++; continue; }
+      if (!t.startsWith('-')) { sub = t; break; }
+    }
+    // check-ignore / ls-files take pathspecs: names, never contents (GSD 1.16.0 #4856 made the
+    // same call). ls-files' -X / --exclude-from value IS read, so it stays checked.
+    if (sub === 'check-ignore' || sub === 'ls-files') {
+      let past = false;
+      for (let i = 0; i < operands.length; i++) {
+        const t = operands[i].text;
+        if (!past) { if (t === sub) past = true; continue; }
+        if (t === '-X' || t === '--exclude-from') { i++; continue; }
+        if (!t.startsWith('-')) skip.add(i);
+      }
+    }
+    if (GIT_MESSAGE_SUBCOMMANDS.has(sub)) {
+      for (let i = 0; i < operands.length; i++) {
+        const t = operands[i].text;
+        if (t === '-m' || t === '--message') skip.add(i + 1);
+        else if (/^(-m.|--message=)/.test(t)) skip.add(i);
+      }
+    }
+  }
+  if (PATTERN_FIRST_COMMANDS.has(base)) {
+    let sawPatternFlag = false;
+    const fileFlag = PATTERN_FILE_COMMANDS.has(base);
+    for (let i = 0; i < operands.length; i++) {
+      const t = operands[i].text;
+      if (t === '-e' || t === '--regexp') { skip.add(i + 1); sawPatternFlag = true; }
       else if (/^(-e.|--regexp=)/.test(t)) { skip.add(i); sawPatternFlag = true; }
+      // -f / --file: the value is a pattern FILE, read like any operand (never skipped).
+      else if (fileFlag && (t === '-f' || t === '--file' || /^(-f.|--file=)/.test(t))) sawPatternFlag = true;
     }
     if (!sawPatternFlag) {
       for (let i = 0; i < operands.length; i++) {
@@ -269,6 +334,102 @@ function exemptOperandIndexes(base, operands) {
     }
   }
   return skip;
+}
+
+// ---------------------------------------------------------------------------
+// Configured secret files (dhx addition, 2026-10-08 — see header)
+// ---------------------------------------------------------------------------
+
+// Set by namesKey when the configured-secret class (not the key class) matched.
+let secretHit = false;
+
+// Names too generic to protect everywhere, should one sit in a secret dir.
+const SECRET_NAME_IGNORE = new Set(['.gitkeep', '.keep', '.gitignore', 'README', 'README.md', 'readme.md']);
+const RUN_SECRETS_RE = /^\/run\/secrets(?:\/|$)/;
+
+// { roots, files, names }: absolute secret dirs and files, and every protected basename —
+// the dirs' entry NAMES (readdir, never a read of a file) plus each file's basename. An absent
+// dir still protects its path. Names stay case-sensitive.
+let _secretInv = null;
+function secretInventory() {
+  if (_secretInv) return _secretInv;
+  const { secretDirs, secretFiles } = guardConfig();
+  const roots = [];
+  const files = [];
+  const names = new Set();
+  for (const d of secretDirs) {
+    const abs = path.resolve(expandHome(d));
+    roots.push(abs);
+    let entries = [];
+    try { entries = fs.readdirSync(abs); } catch { entries = []; }
+    for (const n of entries) if (!SECRET_NAME_IGNORE.has(n)) names.add(n);
+  }
+  for (const f of secretFiles) {
+    const abs = path.resolve(expandHome(f));
+    files.push(abs);
+    const b = path.basename(abs);
+    if (b && !SECRET_NAME_IGNORE.has(b)) names.add(b);
+  }
+  _secretInv = { roots, files, names };
+  return _secretInv;
+}
+
+// Cheap gate (case-insensitive superset): text naming none of the protected words is never
+// parsed for this class.
+let _secretRe;
+function secretPrefilter(s) {
+  if (_secretRe === undefined) {
+    const inv = secretInventory();
+    const words = new Set(['/run/secrets']);
+    for (const n of inv.names) words.add(n);
+    for (const r of inv.roots) words.add(path.basename(r));
+    for (const f of inv.files) words.add(path.basename(f));
+    const esc = [...words].filter((w) => w !== '').map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    _secretRe = new RegExp(esc.join('|'), 'i');
+  }
+  return _secretRe.test(s);
+}
+
+function bashPrefilter(command) {
+  return BASH_PREFILTER_RE.test(command) || secretPrefilter(command);
+}
+
+function secretGlobSelectsName(alt) {
+  if (alt === '' || /^[*?]+$/.test(alt)) return false;
+  let re;
+  try { re = globAltToRegex(alt); } catch { return true; }
+  for (const n of secretInventory().names) if (re.test(n) || re.test(n.toLowerCase())) return true;
+  return false;
+}
+
+// One path-shaped fragment: a protected basename, a glob selecting one, a path resolving into
+// a listed dir or onto a listed file, or /run/secrets[/…].
+function fragmentNamesSecret(frag) {
+  const f = frag.replace(/[\\/]+$/, '');
+  if (f === '') return false;
+  if (RUN_SECRETS_RE.test(f)) return true;
+  const inv = secretInventory();
+  const base = normalizeWindowsBasename(lastSegment(f));
+  if (base === '') return false;
+  if (/[*?[]/.test(base)) {
+    const alts = expandBraces(base) || [base];
+    if (alts.some(secretGlobSelectsName)) return true;
+  } else if (inv.names.has(base)) return true;
+  if (f.includes('$') || f.includes('`')) return false;
+  const abs = path.resolve(hookCwd, expandHome(f));
+  return inv.files.includes(abs) || inv.roots.some((r) => abs === r || abs.startsWith(r + '/'));
+}
+
+// Grep tool: a glob selecting a protected name, or a glob whose directory part names a listed
+// dir while the search root contains it (`{path: <repo>, glob: '**/secrets/**'}`).
+function grepGlobSelectsSecret(grepPath, glob) {
+  const segment = lastSegment(glob);
+  const alts = expandBraces(segment) || [segment];
+  if (alts.some(secretGlobSelectsName)) return true;
+  const searchRoot = path.resolve(hookCwd, expandHome(grepPath || '.'));
+  const comps = glob.split(/[\\/]+/);
+  return secretInventory().roots.some((r) =>
+    (r === searchRoot || r.startsWith(searchRoot + '/')) && comps.includes(path.basename(r)));
 }
 
 // ---------------------------------------------------------------------------
@@ -584,6 +745,50 @@ function isSecretSource(host) {
   return isDotenvBasename(lastSegment(h)) || namesKey(h);
 }
 
+// Operand indexes holding a -v / --volume / --mount VALUE (the flag's next word, or the flag
+// word itself when attached) or a -e / --env VALUE. A mount's host side is
+// scanContainerSegment's job; its container side (`…:/run/secrets/x`) is where the file lands,
+// and an env value (`-e K_FILE=/run/secrets/k`) is a string handed over — neither is a read.
+function containerMountIndexes(operands) {
+  const skip = new Set();
+  for (let i = 0; i < operands.length; i++) {
+    const t = operands[i].text;
+    if (t === '--volume' || t === '--mount' || /^-[A-Za-z]*v$/.test(t) || t === '-e' || t === '--env') skip.add(i + 1);
+    else if (t.startsWith('--volume=') || t.startsWith('--mount=') || /^-v[^A-Za-z-]/.test(t) ||
+      t.startsWith('--env=')) skip.add(i);
+  }
+  return skip;
+}
+
+// `[compose|container] exec [opts] <container> <cmd…>` → { start, words } of <cmd…>, or null.
+const EXEC_VALUE_FLAGS = new Set(['-e', '--env', '--env-file', '-u', '--user', '-w', '--workdir',
+  '--detach-keys', '--index']);
+const RUNTIME_GLOBAL_VALUE_FLAGS = new Set(['-f', '--file', '-p', '--project-name', '--project-directory',
+  '--env-file', '--profile', '--context', '-c', '-H', '--host', '--log-level', '--ansi', '--progress',
+  '--parallel', '--config']);
+function containerExecBody(operands) {
+  const t = operands.map((w) => w.text);
+  let i = 0;
+  while (i < t.length) {
+    const x = t[i];
+    if (x === 'compose' || x === 'container') { i++; continue; }
+    if (RUNTIME_GLOBAL_VALUE_FLAGS.has(x)) { i += 2; continue; }
+    if (x.startsWith('-')) { i++; continue; }
+    break;
+  }
+  if (t[i] !== 'exec') return null;
+  i++;
+  while (i < t.length && t[i].startsWith('-')) {
+    if (t[i] === '--') { i++; break; }
+    i += EXEC_VALUE_FLAGS.has(t[i]) ? 2 : 1;
+  }
+  i++; // the container / service
+  if (i >= t.length) return null;
+  return { start: i, words: t.slice(i) };
+}
+
+function shQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+
 // Returns the offending operand text (setting containerHitCode) or null. Runs in its own
 // try/catch: a throw here fails open for the container checks ONLY; the caller goes on to the
 // ordinary key checks for the same segment.
@@ -686,10 +891,20 @@ function findKeyRead(command, depth) {
     const { base, operands } = cmd;
     const heredocs = heredocsBySeg.get(s) || [];
 
-    // Container runtimes: every operand, before the ordinary checks (see header).
+    // Container runtimes: every operand, before the ordinary checks (see header). Mount
+    // values are then checked on their host side only (scanContainerSegment), and an exec
+    // body is re-scanned as the in-container command it is.
+    let containerSkip = null;
     if (CONTAINER_RUNTIMES.has(runtimeBase(base))) {
       const hit = scanContainerSegment(runtimeBase(base), operands);
       if (hit !== null) return hit;
+      containerSkip = containerMountIndexes(operands);
+      const exec = containerExecBody(operands);
+      if (exec !== null && depth < MAX_NESTING_DEPTH) {
+        const inner = findKeyRead(exec.words.map(shQuote).join(' '), depth + 1);
+        if (inner) return inner;
+        for (let i = exec.start; i < operands.length; i++) containerSkip.add(i);
+      }
     }
 
     // eval concatenates ALL its operands and runs the result.
@@ -729,9 +944,20 @@ function findKeyRead(command, depth) {
       // `bash .env` (file mode) is caught by the operand check below.
     }
 
+    // `file -f <list>` reads <list> and echoes each line as a file name.
+    if (base === 'file') {
+      for (let i = 0; i < operands.length; i++) {
+        const t = operands[i].text;
+        const v = (t === '-f' || t === '--files-from') ? (operands[i + 1] || {}).text
+          : /^-f./.test(t) ? t.slice(2) : t.startsWith('--files-from=') ? t.slice(13) : null;
+        if (typeof v === 'string' && namesKey(normalizeOperand(v))) return v;
+      }
+    }
+
     if (NON_READING_COMMANDS.has(base) || KEY_USE_COMMANDS.has(base)) continue;
 
     const skip = exemptOperandIndexes(base, operands);
+    if (containerSkip) for (const i of containerSkip) skip.add(i);
     for (let i = 0; i < operands.length; i++) {
       if (skip.has(i)) continue;
       const w = operands[i];
@@ -845,7 +1071,8 @@ function reasonFor(code, tool, target) {
   if (code === 'container-read') {
     return `Key read guard: this container command hands '${target}' to a container (--env-file, ` +
       'a file bind-mount, or a --mount / --secret source). It is a secret-class file (.env, ' +
-      `.env.<suffix>, .secrets, or ${PATTERN_TEXT}), and the container can print it back under a ` +
+      `.env.<suffix>, .secrets, a configured secret file, or ${PATTERN_TEXT}), and the container ` +
+      'can print it back under a ' +
       'name no read guard sees. If the operator needs this run, they can run it themselves with ' +
       '`! <command>`; to give a container config, use a non-secret file (.env.example) or ' +
       'individual -e VAR=value flags the operator supplies.';
@@ -862,6 +1089,13 @@ function reasonFor(code, tool, target) {
       'Validate with `config --quiet`, inspect structure with `config --no-interpolate`, or list ' +
       'with --services / --images / --volumes / --profiles.';
   }
+  if (code === 'key-read') {
+    return `Key read guard: ${tool} would read '${target}', a configured secret file (a name or ` +
+      'path listed under secret_dirs / secret_files in config/key-read-guard.json, e.g. a ' +
+      'file-mounted Compose secret, or /run/secrets inside a container). Secret values must not ' +
+      'be read into the conversation. Listing, stat and chmod stay allowed; let the program that ' +
+      'needs the value read the file itself, or ask the operator to run the command with `! <command>`.';
+  }
   return `Key read guard: ${tool} would read '${target}', which matches a protected credential ` +
     `(${PATTERN_TEXT}). Key material must not be read into the conversation. To USE a key, ` +
     'pass it with -i to ssh/scp or load it with ssh-add; for a fingerprint run ssh-keygen -lf on ' +
@@ -869,7 +1103,7 @@ function reasonFor(code, tool, target) {
 }
 
 function emitBlock(code, tool, target) {
-  deny(reasonFor(code, tool, target));
+  deny(reasonFor(code === 'key-read' && secretHit ? 'key-read' : code, tool, target));
 }
 
 // Strips a `module:` prefix so Kimi's `kimi_cli.tools.file:Grep` (not in the
@@ -997,6 +1231,8 @@ process.stdin.on('end', () => {
         : (typeof data.tool_input.file_path === 'string' ? data.tool_input.file_path : '');
       if (namesKey(grepPath)) emitBlock('key-read', tool, grepPath);
       const glob = typeof data.tool_input.glob === 'string' ? data.tool_input.glob : '';
+      hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
+      if (glob !== '' && grepGlobSelectsSecret(grepPath, glob)) { secretHit = true; emitBlock('key-read', tool, glob); }
       if (glob !== '' && /\.ssh|\.aws/i.test(grepPath + ' ' + glob)) {
         const verdict = classifyGrepGlob(glob);
         if (verdict) emitBlock(verdict, tool, glob);
@@ -1011,7 +1247,7 @@ process.stdin.on('end', () => {
       const verdict = denyRules.evaluate(command, process.env, cwd);
       if (verdict) deny(verdict.reason);
     }
-    if (command === '' || !BASH_PREFILTER_RE.test(command)) allow(undefined);
+    if (command === '' || !bashPrefilter(command)) allow(undefined);
     hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
     if (command.length > MAX_COMMAND_LENGTH) emitBlock('command-too-large', tool, '');
     const hit = findKeyRead(command, 0);

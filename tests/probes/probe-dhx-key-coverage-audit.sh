@@ -14,6 +14,9 @@
 # DHX_KEY_GUARD_CONFIG + DHX_KEY_COVERAGE_SETTINGS. No live settings, no live ~/.ssh,
 # no key material anywhere — fixture "private keys" are the string "not-a-key".
 #
+# Since 2026-10-08 also the secret-coverage block (cases 15-21): unlisted / unruled secret
+# dirs and Compose secret files fire, listed + ruled ones are silent, contents never read.
+#
 # Companion INVARIANT: the guard-predicate regex in the hook mirrors KEY_BASENAME_RE
 # in dhx/dhx-key-read-guard.js. Case 4 is what reds if they drift apart on the
 # algorithm-anchored shape.
@@ -27,6 +30,10 @@ bad()  { printf 'FAIL %s\n     %s\n' "$1" "${2:-}"; FAIL=$((FAIL+1)); }
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/probe-key-coverage.XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' EXIT
+# Hermetic secret-coverage scan (2026-10-08): every case searches an empty fixture tree,
+# never the live ~/repos. Cases 15+ point it at their own tree.
+export DHX_SECRET_AUDIT_ROOT="$WORK/no-repos"
+mkdir -p "$DHX_SECRET_AUDIT_ROOT"
 
 # --- fixture builders -------------------------------------------------------------
 # mkfixture <name> — an .ssh-shaped dir with a config; caller adds keys.
@@ -187,6 +194,59 @@ out=$(HOME="$WORK/c14" DHX_KEY_GUARD_CONFIG="$(guardcfg "$d")" \
 [[ "$out" == *"~/ssh/id_ed25519"* && "$out" == *'"Read(~/ssh/id_ed25519)"'* ]] \
   && ok "\$HOME path → ~ in both the listing and the deny rule" \
   || bad "\$HOME path → ~ abbreviation" "got: $out"
+
+# --- 15-21. secret coverage (2026-10-08) -------------------------------------------
+# sroot <name> — a fixture repos tree; scfg <dirs-json> <files-json> — a guard config.
+sroot() { local r="$WORK/$1/repos"; mkdir -p "$r"; printf '%s' "$r"; }
+scfg() {
+  local f="$WORK/sguard-$RANDOM.json"
+  printf '{"ssh_configs":[],"extra_key_basenames":[],"secret_dirs":%s,"secret_files":%s}\n' "$1" "$2" > "$f"
+  printf '%s' "$f"
+}
+srun() { DHX_SECRET_AUDIT_ROOT="$1" DHX_KEY_GUARD_CONFIG="$2" DHX_KEY_COVERAGE_SETTINGS="$3" bash "$HOOK" 2>&1; }
+
+# 15. an unlisted, unruled secret dir → fires, names both layers and both paste lines
+r=$(sroot s15)
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: sroot did not create a directory for r"; exit 1; }
+mkdir -p "$r/app/docker/secrets"; printf 'SENTINEL-S15\n' > "$r/app/docker/secrets/api_token"
+out=$(srun "$r" "$(scfg '[]' '[]')" "$(settings '[]')"); rc=$?
+[[ "$out" == *"secret-coverage: 1 secret location"* && "$out" == *"app/docker/secrets (dir)"* \
+   && "$out" == *"deny rule: MISSING · read-guard: MISSING"* && "$out" == *"/app/docker/secrets/**)\""* \
+   && "$out" == *"secret_dirs += "* && "$rc" -eq 0 ]] \
+  && ok "unlisted secret dir → fires with both paste lines, rc 0" || bad "unlisted secret dir → fires" "rc=$rc got: $out"
+
+# 16. the audit never opens a secret file: its content never reaches the output
+[[ "$out" != *"SENTINEL-S15"* ]] && ok "secret file content never emitted" || bad "secret content leaked" "got: $out"
+
+# 17. listed AND ruled → silent
+out=$(srun "$r" "$(scfg "[\"$r/app/docker/secrets\"]" '[]')" "$(settings "[\"Read(/$r/app/docker/secrets/**)\"]")")
+[[ -z "$out" ]] && ok "listed + ruled secret dir → silent" || bad "listed + ruled → silent" "got: $out"
+
+# 18. listed but no rule → names only the deny layer
+out=$(srun "$r" "$(scfg "[\"$r/app/docker/secrets\"]" '[]')" "$(settings '[]')")
+[[ "$out" == *"deny rule: MISSING · read-guard: covered"* && "$out" != *"secret_dirs += "* ]] \
+  && ok "listed, unruled → deny layer only" || bad "listed, unruled → deny layer only" "got: $out"
+
+# 19. empty secrets dir, and one under node_modules → silent (nothing to protect / pruned)
+r=$(sroot s19)
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: sroot did not create a directory for r"; exit 1; }
+mkdir -p "$r/a/secrets" "$r/b/node_modules/pkg/secrets"; printf 'x\n' > "$r/b/node_modules/pkg/secrets/k"
+out=$(srun "$r" "$(scfg '[]' '[]')" "$(settings '[]')")
+[[ -z "$out" ]] && ok "empty / node_modules secrets dirs → silent" || bad "empty / pruned → silent" "got: $out"
+
+# 20. Compose secret file resolved one subdir below the compose file (project-dir trap)
+r=$(sroot s20)
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: sroot did not create a directory for r"; exit 1; }
+mkdir -p "$r/svc/deploy/run"; printf 'x\n' > "$r/svc/deploy/run/api_token"
+printf 'services:\n  web:\n    image: x\n    secrets: [tok]\nsecrets:\n  tok:\n    file: "./run/api_token"  # trap\n  gone:\n    file: ./run/absent\n' > "$r/svc/docker-compose.override.yml"
+out=$(srun "$r" "$(scfg '[]' '[]')" "$(settings '[]')")
+[[ "$out" == *"svc/deploy/run/api_token (file)"* && "$out" == *"secret_files += "* && "$out" != *"absent"* \
+   && "$out" == *"secret-coverage: 1 secret location"* ]] \
+  && ok "compose secret file found via project subdir; absent target skipped" || bad "compose secret file" "got: $out"
+
+# 21. that file listed in secret_files and ruled → silent
+out=$(srun "$r" "$(scfg '[]' "[\"$r/svc/deploy/run/api_token\"]")" "$(settings "[\"Read(/$r/svc/deploy/run/api_token)\"]")")
+[[ -z "$out" ]] && ok "listed + ruled compose secret file → silent" || bad "listed + ruled file → silent" "got: $out"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

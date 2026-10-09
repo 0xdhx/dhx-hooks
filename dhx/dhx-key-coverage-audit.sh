@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # dhx-key-coverage-audit.sh — SessionStart: warn when an SSH private key on this
-# machine is not covered by BOTH key-protection layers.
+# machine is not covered by BOTH key-protection layers — and, since 2026-10-08, when a
+# secret directory or Compose secret file under ~/repos is not (the secret-coverage block).
 # Patterns: HP-009, HP-015
 # (HP-009: exit 2 blocks / exit 1 does not — this hook exits 0 on EVERY path, so it can
 #  neither block a session nor trip the dispatcher's child-failure surface. HP-015:
@@ -27,6 +28,17 @@
 # whose sibling exists, or an `IdentityFile` target — never by opening a file to look
 # for a PEM header. The file contents of a private key are never read by this script.
 #
+# SECRET COVERAGE (2026-10-08 — hooks docs/decisions.md row of that date). The key guard
+# protects configured secret files by INVENTORY (config secret_dirs / secret_files), so a
+# repo that adopts file-mounted secrets later is covered by nothing until someone lists it.
+# This block names such locations: every non-empty directory named `secrets` under
+# $DHX_SECRET_AUDIT_ROOT (default ~/repos; node_modules / .git / venvs / worktrees pruned,
+# depth 6), and every file a Compose file's top-level `secrets:` block names via `file:`
+# that exists (resolved against the Compose file's dir or one subdir below it — Compose
+# resolves against the PROJECT dir, which may be a subdir). Same two layers as keys: a
+# `Read(<dir>/**)` / `Read(<file>)` deny rule, and a secret_dirs / secret_files entry. It
+# lists names and parses Compose YAML; it never opens a secret file.
+#
 # Silent on the happy path (hooks convention: stdout becomes model context).
 # Fail-open on every error path: a broken check must never block session start.
 # Exit 0 ALWAYS — a non-zero exit is the dispatcher's child-failure surface, which is
@@ -36,6 +48,7 @@
 # truth for ssh_configs + extra_key_basenames). Overrides, used by the probe:
 #   DHX_KEY_GUARD_CONFIG=<path>       guard config
 #   DHX_KEY_COVERAGE_SETTINGS=<path>  settings.json to audit
+#   DHX_SECRET_AUDIT_ROOT=<dir>       tree searched for secret dirs / Compose files
 # Probe: tests/probes/probe-dhx-key-coverage-audit.sh
 
 set -uo pipefail
@@ -104,8 +117,6 @@ for cfg in "${SSH_CONFIGS[@]+"${SSH_CONFIGS[@]}"}"; do
   done < <(awk 'tolower($1)=="identityfile" {print $2}' "$cfg" 2>/dev/null)
 done
 
-[[ "${#CANDIDATES[@]}" -gt 0 ]] || exit 0
-
 # --- coverage tests --------------------------------------------------------------
 # Layer 1: any deny pattern glob-matching the path. Unquoted RHS = glob match, and in
 # [[ ]] pattern matching `*` spans `/`, so `~/.ssh/**` matches a key path as CC intends.
@@ -157,7 +168,7 @@ rule_for() {
 # `read` collapses an empty field and shifts the rest left (docs/decisions.md 2026-09-25 row).
 # Three arrays need no delimiter at all.
 GAPS=() GAP_RULE=() GAP_GUARD=()
-for key in "${CANDIDATES[@]}"; do
+for key in "${CANDIDATES[@]+"${CANDIDATES[@]}"}"; do
   rule_ok=no; guard_ok=no
   covered_by_rule "$key" && rule_ok=yes
   covered_by_guard "$key" && guard_ok=yes
@@ -165,8 +176,74 @@ for key in "${CANDIDATES[@]}"; do
   GAPS+=("$key"); GAP_RULE+=("$rule_ok"); GAP_GUARD+=("$guard_ok")
 done
 
-[[ "${#GAPS[@]}" -gt 0 ]] || exit 0
+# --- configured secret locations (2026-10-08) -------------------------------------
+SECRET_ROOT="${DHX_SECRET_AUDIT_ROOT:-$HOME/repos}"
+mapfile -t CFG_SECRET_DIRS < <(jq -r '.secret_dirs[]? // empty' "$GUARD_CONFIG" 2>/dev/null)
+mapfile -t CFG_SECRET_FILES < <(jq -r '.secret_files[]? // empty' "$GUARD_CONFIG" 2>/dev/null)
+LISTED_DIRS=() LISTED_FILES=()
+for d in "${CFG_SECRET_DIRS[@]+"${CFG_SECRET_DIRS[@]}"}"; do LISTED_DIRS+=("$(readlink -m "$(expand_tilde "$d")")"); done
+for f in "${CFG_SECRET_FILES[@]+"${CFG_SECRET_FILES[@]}"}"; do LISTED_FILES+=("$(readlink -m "$(expand_tilde "$f")")"); done
 
+# The guard's own test for a path: inside a listed dir, or a listed file.
+covered_by_secret_guard() {
+  local p d f
+  p=$(readlink -m "$1")
+  for d in "${LISTED_DIRS[@]+"${LISTED_DIRS[@]}"}"; do [[ "$p" == "$d" || "$p" == "$d/"* ]] && return 0; done
+  for f in "${LISTED_FILES[@]+"${LISTED_FILES[@]}"}"; do [[ "$p" == "$f" ]] && return 0; done
+  return 1
+}
+
+# Top-level `secrets:` block → each `file:` value (quotes and trailing comments dropped).
+compose_secret_files() {
+  awk '/^secrets:[[:space:]]*(#.*)?$/ {s=1; next}
+       s && /^[^[:space:]#]/ {s=0}
+       s && /^[[:space:]]+file:[[:space:]]*/ {
+         sub(/^[[:space:]]+file:[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, ""); gsub(/["\047]/, ""); print }' "$1" 2>/dev/null
+}
+
+S_GAPS=() S_KIND=() S_RULE=() S_GUARD=()
+add_secret_gap() {
+  local p=$1 kind=$2 r=no g=no x
+  for x in "${S_GAPS[@]+"${S_GAPS[@]}"}"; do [[ "$x" == "$p" ]] && return 0; done
+  if [[ "$kind" == dir ]]; then
+    covered_by_rule "$p/x" && r=yes; covered_by_secret_guard "$p/x" && g=yes
+  else
+    covered_by_rule "$p" && r=yes; covered_by_secret_guard "$p" && g=yes
+    # A file inside an already-reported dir is that dir's finding, not a second one.
+    for x in "${S_GAPS[@]+"${S_GAPS[@]}"}"; do [[ "$p" == "$x/"* ]] && return 0; done
+  fi
+  [[ "$r" == yes && "$g" == yes ]] && return 0
+  S_GAPS+=("$p"); S_KIND+=("$kind"); S_RULE+=("$r"); S_GUARD+=("$g")
+}
+
+if [[ -d "$SECRET_ROOT" ]]; then
+  COMPOSE_FILES=()
+  while IFS= read -r -d '' hit; do
+    if [[ -d "$hit" ]]; then
+      [[ -n "$(ls -A "$hit" 2>/dev/null)" ]] && add_secret_gap "$(readlink -m "$hit")" dir
+    else
+      COMPOSE_FILES+=("$hit")
+    fi
+  done < <(find -H "$SECRET_ROOT" -maxdepth 6 \( -name node_modules -o -name .git -o -name .venv -o -name venv \
+             -o -name __pycache__ -o -name .mypy_cache -o -name worktrees \) -prune \
+             -o \( -type d -name secrets -print0 \) \
+             -o \( -type f \( -name '*compose*.yml' -o -name '*compose*.yaml' \) -print0 \) 2>/dev/null)
+  for cf in "${COMPOSE_FILES[@]+"${COMPOSE_FILES[@]}"}"; do
+    cdir=$(dirname "$cf")
+    while IFS= read -r rel; do
+      [[ -n "$rel" ]] || continue
+      rel=$(expand_tilde "$rel")
+      if [[ "$rel" == /* ]]; then cands=("$rel"); else cands=("$cdir/$rel" "$cdir"/*/"$rel"); fi
+      for c in "${cands[@]}"; do
+        [[ -f "$c" ]] && { add_secret_gap "$(readlink -m "$c")" file; break; }
+      done
+    done < <(compose_secret_files "$cf")
+  done
+fi
+
+[[ "${#GAPS[@]}" -gt 0 || "${#S_GAPS[@]}" -gt 0 ]] || exit 0
+
+if [[ "${#GAPS[@]}" -gt 0 ]]; then
 n=${#GAPS[@]}
 noun="key"; [[ "$n" -gt 1 ]] && noun="keys"
 printf '⚠ key-coverage: %d SSH private %s not fully protected\n' "$n" "$noun"
@@ -179,6 +256,28 @@ for i in "${!GAPS[@]}"; do
   [[ "$rule_ok" == no ]] && printf '      permissions.deny += "%s"\n' "$(rule_for "$key")"
   [[ "$guard_ok" == no ]] && printf '      extra_key_basenames += "%s"\n' "$(basename "$key")"
 done
+fi
+
+if [[ "${#S_GAPS[@]}" -gt 0 ]]; then
+  n=${#S_GAPS[@]}
+  noun="location"; [[ "$n" -gt 1 ]] && noun="locations"
+  printf '⚠ secret-coverage: %d secret %s not fully protected\n' "$n" "$noun"
+  for i in "${!S_GAPS[@]}"; do
+    p=${S_GAPS[$i]} kind=${S_KIND[$i]} r=${S_RULE[$i]} g=${S_GUARD[$i]}
+    printf '    %s (%s)\n' "$(display_path "$p")" "$kind"
+    printf '      deny rule: %s · read-guard: %s\n' \
+      "$([[ "$r" == yes ]] && echo covered || echo MISSING)" \
+      "$([[ "$g" == yes ]] && echo covered || echo MISSING)"
+    if [[ "$r" == no ]]; then
+      if [[ "$kind" == dir ]]; then rule=$(rule_for "$p/**"); else rule=$(rule_for "$p"); fi
+      printf '      permissions.deny += "%s"\n' "$rule"
+    fi
+    if [[ "$g" == no ]]; then
+      if [[ "$kind" == dir ]]; then printf '      secret_dirs += "%s"\n' "$(display_path "$p")"
+      else printf '      secret_files += "%s"\n' "$(display_path "$p")"; fi
+    fi
+  done
+fi
 printf '  › deny edits land in BOTH ~/.ccs/shared/settings.json and hooks\n'
 printf '    config/settings.json, same commit (drift-monitor sync)\n'
 

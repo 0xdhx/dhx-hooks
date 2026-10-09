@@ -1,5 +1,5 @@
 {
-  "_comment": "Read by dhx/dhx-key-read-guard.js. ssh_configs: files whose IdentityFile targets are protected by basename (in addition to the built-in id_<algo>[_sk][<suffix>] names). extra_key_basenames: private-key file names that appear in no ssh config. Paths may start with ~/. Override the whole file with DHX_KEY_GUARD_CONFIG=<path> (probes do).",
+  "_comment": "Read by dhx/dhx-key-read-guard.js. ssh_configs: files whose IdentityFile targets are protected by basename (in addition to the built-in id_<algo>[_sk][<suffix>] names). extra_key_basenames: private-key file names that appear in no ssh config. secret_dirs: directories of secret files (file-mounted Compose secrets) \u2014 every entry NAME in them is protected anywhere (case-sensitive), as is any path into the dir; contents are never read. secret_files: standalone secret files, protected by path and basename. A secret dir nobody lists is named at session start by dhx-key-coverage-audit.sh. Paths may start with ~/. Override the whole file with DHX_KEY_GUARD_CONFIG=<path> (probes do).",
   "ssh_configs": [
     "~/.ssh/config",
     "/mnt/c/Users/WINUSER/.ssh/config"
@@ -7,5 +7,12 @@
   "extra_key_basenames": [
     "redacted-key-4",
     "redacted-key-5"
+  ],
+  "secret_dirs": [
+    "~/repos/relater/docker/secrets",
+    "~/repos/relater/docker/docker/secrets"
+  ],
+  "secret_files": [
+    "~/repos/relater/docker/.karakeep-api-key"
   ]
 }

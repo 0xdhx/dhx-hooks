@@ -180,7 +180,10 @@
       "Bash(rm -rf ~)",
       "Read(.env)",
       "Read(.env.*)",
-      "Read(.secrets)"
+      "Read(.secrets)",
+      "Read(~/repos/relater/docker/secrets/**)",
+      "Read(~/repos/relater/docker/docker/secrets/**)",
+      "Read(~/repos/relater/docker/.karakeep-api-key)"
     ],
     "ask": [
       "Edit(~/.ccs/instances/*/CLAUDE.md)",
