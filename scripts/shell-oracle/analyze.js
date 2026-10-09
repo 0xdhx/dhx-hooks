@@ -707,8 +707,9 @@ function shellImages(xt, st, rt, launch) {
 //     of the NEXT literal command also forks before the parent traces again, one `+` deeper,
 //     but its level is the eval's own: judged (so is a `( … )` subshell or a `{ … }` pipeline
 //     stage of the eval'd text, which looks the same — a false finding, never a hidden one);
-//   - the body of a function runtime eval text defined (FUNCNAME rides PS4), wherever the
-//     string calls it in that image or one forked from it — or, once it was exported
+//   - the body of a function runtime eval text defined (FUNCNAME rides PS4) — its records at the
+//     depth it runs at, never a trap action fired inside it — wherever the string calls it in
+//     that image or one forked from it — or, once it was exported
 //     (`export -f`, `declare -fx`), in a shell that image or its process starts — unless the
 //     string itself defines a function of that name (runtimeContext litFns).
 // Records are in write order (one O_APPEND file), so "inside the window" is a stream position.
@@ -716,13 +717,20 @@ function shellImages(xt, st, rt, launch) {
 function markRuntime(xt, st, rt, launch = new Map()) {
   const img = shellImages(xt, st, rt, launch);
   const level = (x) => x.depth - (x.sub || 0);
-  // The lowest level each image traced at in each function frame: where that frame's own
-  // commands run.
+  // The lowest level, and the lowest depth, each image traced at in each function frame: where
+  // that frame's own commands run.
   const minLvl = new Map();
+  const minDepth = new Map();
   for (const r of xt) {
     const k = `${img.of.get(r)}\0${r.fn}`;
     if (!minLvl.has(k) || level(r) < minLvl.get(k)) minLvl.set(k, level(r));
+    if (!minDepth.has(k) || r.depth < minDepth.get(k)) minDepth.set(k, r.depth);
   }
+  // A record in function F's frame is F's own text only at the depth F runs at in this image:
+  // that of the latest record calling F here, or the frame's lowest. FUNCNAME stays F inside a
+  // trap action fired in F's body, which traces one level deeper: not F's text.
+  const lastCall = new Map();
+  const fnBody = (r, k) => r.depth === lastCall.get(`${k}\0${r.fn}`) || r.depth === minDepth.get(`${k}\0${r.fn}`);
   const stacks = new Map();
   const born = new Map();
   const rtFns = new Map();
@@ -769,9 +777,10 @@ function markRuntime(xt, st, rt, launch = new Map()) {
     if (r.fn && rt.litFns.has(r.fn)) runtime = false;
     else if (b && level(r) === b.lvl && minLvl.get(`${k}\0${r.fn}`) === b.lvl) runtime = fnOk(b);
     else if (top && top.rt && r.depth === top.d + 1) runtime = fnOk(top);
-    else if (r.fn && rtFn(r.fn, k)) runtime = true;
+    else if (r.fn && rtFn(r.fn, k) && fnBody(r, k)) runtime = true;
     r.runtime = runtime;
     const rc = recordCommand(r.words);
+    if (rc) lastCall.set(`${k}\0${rc.name}`, r.depth);
     if (rc && rc.name === 'eval') {
       const text = rc.words.slice(1).join(' ');
       const wrt = runtime || rt.evalRuntime(text);

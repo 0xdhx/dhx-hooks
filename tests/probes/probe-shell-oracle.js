@@ -6,7 +6,7 @@
 //   selftest itself proves before any seed runs; the only host writes are a mkdtempSync root
 //   holding the seccomp filter, the hooked rc copies, stub libs, and `git show` exports of
 //   dhx/lib at the seeds' revisions)
-// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 10 runtime-scope cases + 39 seeds
+// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 12 runtime-scope cases + 39 seeds
 //   at HEAD + their pre-fix revisions; ~30 s idle, more under load)
 //
 // probe-shell-oracle.js
@@ -377,6 +377,29 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     `${trapHead}${N(100)}eval 'echo $(:)'\n${N(100, 3)}[[ echo $(:) == : ]]\n${N(102, 4, { sub: 1 })}[[ : == : ]]\n`
     + `${N(102, 4, { sub: 1 })}[[ 102 != 100 ]]\n${N(102, 4, { sub: 1 })}git --version\n${N(102, 3, { sub: 1 })}:\n${N(100, 2)}echo git version 2\n`),
   ['miss-exec:git'], 'runtime: control — a literal DEBUG trap in a `$( )` of runtime eval text traces one level deeper than that body: judged');
+  // FUNCNAME stays a runtime function's name inside a trap action fired in its body (close
+  // review round 1, Codex): the trap traces one level deeper than the body, in the defining
+  // image and in a pipeline stage that calls the function.
+  const trapFnCmds = [[['set', '-T']], [['trap', '[[ $BASH_COMMAND == : ]] && git --version', 'DEBUG']],
+    [['[[', '$BASH_COMMAND', '==', ':'], ['trap']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['worker']]];
+  const W = { src: 'environment', fn: 'worker' };
+  eq(run("set -T; trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG; eval \"$(cat f)\"; worker", trapFnCmds,
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
+    `${N(100)}set -T\n${N(100)}trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n`
+    + `${N(100)}worker\n${N(100, 2, W)}[[ : == : ]]\n${N(100, 2, W)}git --version\n${N(100, 1, W)}:\n`),
+  ['miss-exec:git'], 'runtime: control — a literal DEBUG trap firing inside a runtime-defined function traces one level deeper than its body: judged');
+  eq(run("set -T; trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG; eval \"$(cat f)\"; eval \"$(cat g)\"",
+    [...trapFnCmds.slice(0, 5), [['cat', 'g'], ['$()'], '0.2'], [['eval', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 103], [103, ['cat', 'g']], [100, 104], [100, 105], [105, ['cat']], [104, 106], [106, ['git', '--version']]),
+    `${N(100)}set -T\n${N(100)}trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n`
+    + `${N(103, 2, { sub: 1 })}cat g\n${N(100)}eval 'worker | cat'\n${N(104, 2)}worker\n${N(105, 2)}cat\n`
+    + `${N(104, 3, { ...W, sub: 1 })}[[ : == : ]]\n${N(104, 3, { ...W, sub: 1 })}git --version\n${N(104, 2, { ...W, sub: 1 })}:\n`),
+  ['miss-exec:git'], 'runtime: control — the same trap inside a runtime-defined function a pipeline stage of runtime eval text calls: judged');
+  eq(run('eval "$(cat f)"; worker; eval worker', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['worker']], [['eval', 'worker']], [['worker'], ['eval']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']], [100, 103], [103, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { git --version; }'\n${N(100)}worker\n${N(100, 1, W)}git --version\n`
+    + `${N(100)}eval worker\n${N(100, 2)}worker\n${N(100, 2, W)}git --version\n`),
+  [], 'runtime: a runtime-defined function called at two depths in one shell (top level, and in a literal eval) runs its text at each');
   eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, 103], [102, 104], [103, ['git', '--version']], [104, ['cat']]),
     `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'echo $(git --version | cat)'\n${N(103, 3, { sub: 1 })}git --version\n${N(104, 3, { sub: 1 })}cat\n${N(100, 2)}echo git version 2\n`),
@@ -508,6 +531,9 @@ async function sandboxSections() {
         ['resolved-eval-fn', "eval \"$(cat f)\"; A='worker() { git --version; }'; eval \"$A\"; worker", 'worker() { :; }\n', ['git'], true, 'a function a resolved literal eval body (`A=…; eval "$A"`) defines, after runtime text defined the name'],
         ['no-carrier', "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'", 'worker() { :; }\n', ['git', 'bash', 'worker'], true, 'the same, with the `bash -c` carrier itself missing from the extractor\'s view (image scope alone)'],
         ['no-carrier-fork', "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'; :", 'worker() { :; }\n', ['git', 'bash', 'worker'], true, 'the same in a separate process (the `bash -c` forked, not run in place), its carrier missing too'],
+        ['trap-in-fn', "set -T; trap '[[ $BASH_COMMAND == : && ${FUNCNAME[0]-} == worker ]] && git --version' DEBUG; eval \"$(cat f)\"; worker", 'worker() { :; }\n', ['git'], true, 'a literal DEBUG trap firing inside a runtime-defined function'],
+        ['trap-in-fn-stage', "set -T; trap '[[ $BASH_COMMAND == : && $BASHPID != $ ]] && git --version' DEBUG; eval \"$(cat f)\"; eval \"$(cat g)\"", 'worker() { :; }\n', ['git'], true, 'the same trap inside a runtime-defined function a pipeline stage of runtime eval text calls',
+          [['file', 'g', 'worker | cat\n']]],
         ['fn-forked', 'eval "$(cat f)"; worker | cat; echo $(worker)', 'worker() { git --version; }\n', ['git'], false, 'a runtime-defined function called in a pipeline stage and a `$( )`'],
         ['stage-fn', '. ./lib.sh; eval "$(cat f)"', 'sfn | cat\n', ['git', 'sfn'], false, 'the call of a sourced function in a pipeline stage of runtime eval text',
           [['file', 'lib.sh', 'sfn() { git --version; }\n']], 'sfn'],
