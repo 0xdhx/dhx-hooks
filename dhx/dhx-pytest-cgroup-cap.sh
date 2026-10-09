@@ -104,6 +104,19 @@ command -v jq >/dev/null 2>&1 || emit_noop
 input=$(cat) || emit_noop
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null) || emit_noop
 [ -n "$cmd" ] || emit_noop
+
+# --- Fast path: no `pytest` substring → cannot classify as pytest. -------------
+# INVARIANT: every head shape is_pytest accepts (below) contains the literal
+# `pytest`, and every segment it inspects is a substring of $cmd, so a command
+# without that substring can never classify. This exit changes no verdict; it
+# only skips the work, and nearly every Bash call takes it. A new shape WITHOUT
+# the literal (a `py.test` alias, say) must widen this glob in the same edit —
+# probe cell [44] reds otherwise. Why it exists (2026-10-09): every Bash call
+# used to pay the classifier, and the old one forked grep ~5x PER SEGMENT, so a
+# 1,446-segment heredoc took 5.2 s on an idle host and blew the 5 s hook
+# timeout — 371 timeouts in 30 days, none of them on a pytest call.
+case "$cmd" in *pytest*) ;; *) emit_noop ;; esac
+
 # Session cwd — the ONLY project-config resolution key (see header). Absent or
 # unparseable is fine: the budget then falls back to the default.
 cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null) || cwd=""
@@ -131,27 +144,36 @@ esac
 # forks its own subprocesses) falls through UNCAPPED — fail-safe: no worse than
 # the pre-hook status quo. All matches use here-strings (`<<<`), never a pipe
 # into grep -q, per HP-028.
+#
+# ONE pass over ALL segments, constant forks at any command size (2026-10-09):
+# sed #1 splits on separators, sed #2 trims each line's leading whitespace and
+# strips its leading env-assignments — `:a … ta` repeats the strip until it no
+# longer matches, exactly as the old per-segment `while grep; do sed; done` did —
+# and ONE grep tests every segment against the four head shapes. The old loop
+# forked grep ~5x per segment. Same GNU sed/grep, same regexes, same verdict —
+# byte-identical hook output on 7,500 payloads and identical per-segment verdicts
+# on all 14,261 distinct pytest-bearing segments of the transcript corpus
+# (2026-10-09). The two diverge only on invalid UTF-8 (the old bash-glob trim
+# then fell back to bytes), which never reaches here: `jq -r` emits U+FFFD for
+# any bad byte. Probe cells [46]/[47] pin the exec count and the verdict on a
+# 2,000-segment command.
 is_pytest() {
-  local c="$1" seg norm
-  norm=$(printf '%s' "$c" | sed -E 's/(\|\||&&|[;|&()])/\n/g')
-  while IFS= read -r seg; do
-    # trim leading whitespace
-    seg="${seg#"${seg%%[![:space:]]*}"}"
-    [ -z "$seg" ] && continue
-    # strip leading env-assignments (VAR=val …), repeatable
-    while grep -Eq '^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+' <<< "$seg"; do
-      seg=$(sed -E 's/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+//' <<< "$seg")
-    done
-    # bare / path-prefixed pytest  (pytest, /x/.venv/bin/pytest, ./pytest)
-    grep -Eq '^([^[:space:]]*/)?pytest([[:space:]]|$)' <<< "$seg" && return 0
-    # python[3][.x] -m pytest
-    grep -Eq '^([^[:space:]]*/)?python[0-9.]*[[:space:]]+-m[[:space:]]+pytest([[:space:]]|$)' <<< "$seg" && return 0
-    # poetry|uv run pytest      (also path-prefixed pytest after run)
-    grep -Eq '^([^[:space:]]*/)?(poetry|uv)[[:space:]]+run[[:space:]]+([^[:space:]]*/)?pytest([[:space:]]|$)' <<< "$seg" && return 0
-    # poetry|uv run python -m pytest
-    grep -Eq '^([^[:space:]]*/)?(poetry|uv)[[:space:]]+run[[:space:]]+([^[:space:]]*/)?python[0-9.]*[[:space:]]+-m[[:space:]]+pytest([[:space:]]|$)' <<< "$seg" && return 0
-  done <<< "$norm"
-  return 1
+  local norm
+  norm=$(printf '%s' "$1" | sed -E 's/(\|\||&&|[;|&()])/\n/g' \
+           | sed -E -e 's/^[[:space:]]+//' \
+                    -e ':a' -e 's/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+//' -e 'ta')
+  # Head shapes, one -e each. Every one carries the literal `pytest` (the fast
+  # path's INVARIANT above):
+  #   bare / path-prefixed pytest     (pytest, /x/.venv/bin/pytest, ./pytest)
+  #   python[3][.x] -m pytest
+  #   poetry|uv run pytest            (also path-prefixed pytest after run)
+  #   poetry|uv run python -m pytest
+  grep -Eq \
+    -e '^([^[:space:]]*/)?pytest([[:space:]]|$)' \
+    -e '^([^[:space:]]*/)?python[0-9.]*[[:space:]]+-m[[:space:]]+pytest([[:space:]]|$)' \
+    -e '^([^[:space:]]*/)?(poetry|uv)[[:space:]]+run[[:space:]]+([^[:space:]]*/)?pytest([[:space:]]|$)' \
+    -e '^([^[:space:]]*/)?(poetry|uv)[[:space:]]+run[[:space:]]+([^[:space:]]*/)?python[0-9.]*[[:space:]]+-m[[:space:]]+pytest([[:space:]]|$)' \
+    <<< "$norm"
 }
 is_pytest "$cmd" || emit_noop
 

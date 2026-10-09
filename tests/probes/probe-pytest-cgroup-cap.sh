@@ -14,6 +14,12 @@
 #     opts a runtime cap back in
 #   - fail-open — empty command / bad JSON / already-wrapped / host lacks
 #     systemd-run  → emits {} (run unchanged)
+#   - latency (2026-10-09) — [44] the fast path's INVARIANT (every head shape
+#     carries the literal `pytest`); [45]-[47] a 2,000-segment command classifies
+#     at a CONSTANT grep/sed exec count (counted by a PATH shim): 0 without
+#     `pytest`, 1-4 with it, and a deep invocation is still rewritten; [48] wall
+#     time under 2.5 s. The pre-fix per-segment hook fails [44]-[46] and [48]
+#     (10,001 execs, ~13 s per call; negative-controlled 2026-10-09).
 #
 # The cap actually FIRING (exit 137 on a real memory-hungry pytest) is the
 # companion e2e probe (probe-pytest-cgroup-cap-e2e.sh, SAFE_FOR_LIVE: no).
@@ -24,6 +30,7 @@
 #     HP-041 (updatedInput rewrite), HP-045 (cgroup MemoryMax → 137), HP-061
 #     (rules are re-checked on the rewritten input — why the original stays top-level)
 #   - docs/decisions.md — 2026-10-06 self-scope rewrite row
+#   - docs/decisions.md — 2026-10-09 classifier latency row
 #   - .planning/backlog/shipped/2026-06-30-test-gate-cgroup-cap-mid-session-pytest-oom-design.md
 #
 # Run: bash tests/probes/probe-pytest-cgroup-cap.sh
@@ -295,6 +302,76 @@ RC=$(rewritten_cmd)
 if [ -n "$RC" ] && ! grep -Fq 'PWNED42' <<< "$RC" && ! grep -Fq 'RuntimeMaxSec' <<< "$RC"; then
   echo "OK   [42] non-numeric DHX_PYTEST_CAP_RUNTIME dropped, never interpolated"; PASS=$((PASS+1))
 else echo "FAIL [42] runtime value reached the command unvalidated: $RC"; FAIL=$((FAIL+1)); fi
+
+# ----------------------------------------------------------------------------
+# Latency (2026-10-09). Every Bash call reached the classifier, and it forked grep
+# ~5x PER SEGMENT, so a 1,446-segment heredoc took 5.2 s on an idle host and blew
+# the 5 s hook timeout (371 timeouts in 30 days, none on a pytest call). The gate
+# is a COUNT of grep/sed execs through a PATH shim, which host load cannot move;
+# wall time is a backstop at half the timeout. Negative-controlled 2026-10-09: the
+# pre-fix hook fails [44], [45], [46] and [48]; [47] passes on both (it pins the
+# verdict, not the speed).
+# ----------------------------------------------------------------------------
+# [44] INVARIANT behind the fast path: a command without the literal `pytest`
+# exits before classification, which is only verdict-neutral while EVERY head
+# shape is_pytest accepts carries that literal. A new shape without it (a
+# `py.test` alias, say) must widen the hook's fast-path glob AND this cell.
+SHAPES=$(awk '/^is_pytest\(\) \{/,/^\}/' "$HOOK" | awk '/grep -Eq/,/<<< "\$norm"/' \
+           | sed -nE "s/^[[:space:]]*-e '([^']*)'.*/\1/p")
+N_SHAPES=$(grep -c . <<< "$SHAPES")
+if [ "$N_SHAPES" -ge 4 ] && ! grep -vqF 'pytest' <<< "$SHAPES" && \
+   grep -Fq 'case "$cmd" in *pytest*) ;; *) emit_noop ;; esac' "$HOOK"; then
+  echo "OK   [44] fast path present and all $N_SHAPES head shapes carry the literal 'pytest'"; PASS=$((PASS+1))
+else echo "FAIL [44] fast-path invariant broken (shapes found: $N_SHAPES; a shape without 'pytest', or no fast path)"; FAIL=$((FAIL+1)); fi
+
+COUNT_BIN="$TMP/count-bin"; COUNT_LOG="$TMP/count.log"
+mkdir -p "$COUNT_BIN" || { echo "FAIL fixture setup: mkdir $COUNT_BIN"; exit 1; }
+for tool in grep sed; do
+  real=$(type -P "$tool") || real=""
+  [ -n "$real" ] || { echo "FAIL fixture setup: no $tool binary on PATH"; exit 1; }
+  printf '#!/bin/sh\necho %s >> "$DHX_PROBE_COUNT_LOG"\nexec %s "$@"\n' "$tool" "$real" > "$COUNT_BIN/$tool"
+  chmod +x "$COUNT_BIN/$tool"
+done
+# 500 lines x 4 segments: the `mkdir`/`cd`/`printf | tee` chain shape the timed-out
+# calls had. No `pytest` anywhere in it.
+BIG=""
+for ((i = 1; i <= 500; i++)); do
+  BIG+="mkdir -p out/d$i && cd out/d$i; printf '%s\\n' \"row $i\" | tee -a log.txt >/dev/null"$'\n'
+done
+# run_counted LABEL CMD — fires the hook through the count shim; sets N_EXEC, ELAPSED.
+MAX_ELAPSED=0; ELAPSED_LOG=""
+run_counted() {
+  : > "$COUNT_LOG"
+  local t0=$EPOCHREALTIME
+  run_hook "$(jq -cn --arg c "$2" '{tool_input:{command:$c},cwd:"/tmp/repo-x"}')" \
+    "PATH=$COUNT_BIN:$AVAIL_BIN:$PATH" "DHX_PROBE_COUNT_LOG=$COUNT_LOG"
+  local t1=$EPOCHREALTIME
+  ELAPSED=$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.3f", b - a }')
+  N_EXEC=$(grep -c . "$COUNT_LOG")
+  ELAPSED_LOG="$ELAPSED_LOG $1=${ELAPSED}s"
+  awk -v e="$ELAPSED" -v m="$MAX_ELAPSED" 'BEGIN { exit !(e > m) }' && MAX_ELAPSED=$ELAPSED
+}
+# [45] no `pytest` substring → {} with ZERO classifier execs.
+run_counted 45 "$BIG"
+if [ "$HOOK_OUT" = "{}" ] && [ "$N_EXEC" -eq 0 ]; then
+  echo "OK   [45] 2,000-segment non-pytest command → {} with 0 grep/sed execs"; PASS=$((PASS+1))
+else echo "FAIL [45] expected {} and 0 grep/sed execs, got $N_EXEC execs: $HOOK_OUT"; FAIL=$((FAIL+1)); fi
+# [46] the same command mentioning pytest as an ARGUMENT forces the classifier: it
+# must stay {} at a constant exec count (2 sed + 1 grep). The >=1 floor is [45]'s
+# liveness guard — it proves the shim is on PATH and counting.
+run_counted 46 "$BIG"$'echo run pytest later\n'
+if [ "$HOOK_OUT" = "{}" ] && [ "$N_EXEC" -ge 1 ] && [ "$N_EXEC" -le 4 ]; then
+  echo "OK   [46] 2,000-segment command mentioning pytest → {} with $N_EXEC grep/sed execs (1-4)"; PASS=$((PASS+1))
+else echo "FAIL [46] expected {} and 1-4 grep/sed execs, got $N_EXEC execs: $HOOK_OUT"; FAIL=$((FAIL+1)); fi
+# [47] a real invocation as the LAST of 2,001 segments, behind an env-assignment,
+# is still found by the one-pass classifier and rewritten.
+ORIG47="$BIG"'PYTHONPATH=. python3 -m pytest -q tests/'
+run_counted 47 "$ORIG47"
+assert_rewritten "[47] pytest as segment 2,001 behind an env-assignment → rewritten" "$ORIG47"
+# [48] wall-time backstop, well under the 5 s hook timeout.
+if awk -v m="$MAX_ELAPSED" 'BEGIN { exit !(m < 2.5) }'; then
+  echo "OK   [48] large-command calls finished under 2.5 s (${ELAPSED_LOG# })"; PASS=$((PASS+1))
+else echo "FAIL [48] a large-command call took ${MAX_ELAPSED}s, budget 2.5 s (${ELAPSED_LOG# })"; FAIL=$((FAIL+1)); fi
 
 # ----------------------------------------------------------------------------
 echo
