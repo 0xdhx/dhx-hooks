@@ -837,6 +837,19 @@ _assert "[127] REGRESSION: a GET whose spliced tail adds -X POST -> deny" "deny"
   "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS '-XGET'\$(printf ' -X POST') -f body=x" "$OWN_REPO")")"
 _assert "[128] REGRESSION: an unrecognised explicit method with a field flag -> whole-command test -> deny" "deny" \
   "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS -X P -f body=x" "$OWN_REPO")")"
+# [129]/[129b]: found by the close review (round 2). A glob in the endpoint is expanded by bash when
+# a path under the cwd matches it; the verdict read the unexpanded text. GLOB_CWD is an own-origin
+# repo holding the directory the glob matches; OWN_REPO holds none, so the same glob stays literal.
+GLOB_CWD="$TMP/glob-cwd"
+mkdir -p "$GLOB_CWD/repos/open-gsd/gsd-core/issues/1/comments" \
+  || { echo "FAIL fixture setup: glob cwd $GLOB_CWD"; exit 1; }
+git -C "$GLOB_CWD" init -q 2>/dev/null && git -C "$GLOB_CWD" remote add origin git@github.com:0xdhx/hooks.git 2>/dev/null \
+  || { echo "FAIL fixture setup: glob cwd git origin"; exit 1; }
+GLOB_EP="repos/$F_REPO/issu[e]s/1/comments"
+_assert "[129] REGRESSION: an endpoint glob matching a cwd path, beside a REST read -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API $GLOB_EP -f body=x; $REST_READ" "$GLOB_CWD")")"
+_assert "[129b] BITE: the same glob matching nothing stays literal (no issue path; the pre-change hook denied it via the sibling read) -> silent" "silent" \
+  "$(_verdict "$(_json s1 "$GH $API $GLOB_EP -f body=x; $REST_READ" "$OWN_REPO")")"
 
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]

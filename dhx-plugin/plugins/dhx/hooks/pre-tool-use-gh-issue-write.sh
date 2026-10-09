@@ -256,7 +256,12 @@ CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || true)
 #     `P` and `'-XGET'$(printf ' -X POST')` as a GET, and both read clean while the pre-change test
 #     denied them. A splice needs a substitution, so refusing to judge any command holding one is sound
 #     whatever the marker says (extractor defect: .planning/backlog/2026-10-09-extractor-drops-subst-
-#     marker-on-a-word-opening-single-quoted.md).
+#     marker-on-a-word-opening-single-quoted.md);
+#   - a REST endpoint holding a glob character (`*`, `?`, `[`) that matches a path under the call's cwd
+#     (or no usable cwd). Found by the close review's round 2: `repos/o/r/issu[e]s/1/comments` reads as
+#     no issue path, but bash expands it when that directory exists. Tested the way bash expands it —
+#     `compgen -G` from the cwd — so a pattern matching nothing stays literal and judged, as bash leaves
+#     it (the `runs?head_sha=…` endpoints of the live incident stay clean).
 # PRICE, stated: in every unsure case the old whole-command false positive survives — e.g. a REST
 #   read whose jq filter uses a `$variable`, beside a sibling call carrying a field flag. Precision
 #   there needs per-fragment quote tracking in the shared tokenizer, declined 2026-10-09 (a missed
@@ -317,7 +322,8 @@ API_VERDICT_JQ='
     go(0; {ep: null, npos: 0, methods: [], field: false, unk: false, dd: false});
   [ .commands[] | select(ghapi) | .words[2:] as $a | parse($a) as $p
     | select($p.ep != "graphql" or $p.unk)
-    | { unknown: ($p.unk or $p.npos != 1 or any($a[]; dyn) or resolved_head
+    | { ep: ($p.ep // ""),
+        unknown: ($p.unk or $p.npos != 1 or any($a[]; dyn) or resolved_head
                   or any($p.methods[]; test("^(GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS)$"; "i") | not)
                   or ((.subst // []) | length) > 0 or .unresolvedAt != null
                   or any((.via // [])[]; . == "xargs" or startswith("find "))),
@@ -328,8 +334,9 @@ API_VERDICT_JQ='
   | ([.commands[] | select(ghapi and ((.alt // false) | not) and (resolved_head | not))] | length) as $seen
   | if any($calls[]; .write) then "match"
     elif ((.opaque // []) | length) > 0 or any($calls[]; .unknown) or $latent or $seen < $raw then "unsure"
-    else "clean" end'
+    else ("clean", ($calls[] | .ep | select(test("[*?\\[]")))) end'
 # api_scope -> prints match | clean | unsure (see the block above). Every failure prints unsure.
+# The jq stage prints `clean` followed by any REST endpoint holding a glob character, one per line.
 api_scope() {
   local raw verdict
   if ! command -v node >/dev/null 2>&1 || [ ! -f "$SHELL_COMMANDS_CLI" ]; then echo unsure; return; fi
@@ -339,7 +346,19 @@ api_scope() {
   raw=$(grep -oE '(^|[^[:alnum:]_])gh[[:space:]]+api' <<< "$CMD" | wc -l) || raw=999
   verdict=$(node "$SHELL_COMMANDS_CLI" --json <<< "$CMD" 2>/dev/null \
             | jq -r --arg path "$ISSUE_PATH_RE" --argjson raw "$raw" "$API_VERDICT_JQ" 2>/dev/null) || verdict=unsure
-  case "$verdict" in match|clean) echo "$verdict" ;; *) echo unsure ;; esac
+  case "${verdict%%$'\n'*}" in
+    match) echo match ;;
+    clean)
+      while IFS= read -r ep; do
+        [ -n "$ep" ] || continue
+        if [ -z "$CWD" ] || [ ! -d "$CWD" ] \
+           || [ -n "$(cd "$CWD" 2>/dev/null && compgen -G "$ep" 2>/dev/null | head -n 1)" ]; then
+          echo unsure; return
+        fi
+      done < <(tail -n +2 <<< "$verdict")
+      echo clean ;;
+    *) echo unsure ;;
+  esac
 }
 # The pre-2026-10-09 whole-command test, unchanged: the fallback for every unsure verdict.
 api_write_whole() {
