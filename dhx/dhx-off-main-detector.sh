@@ -37,10 +37,11 @@ mkdir "$MARKER" 2>/dev/null || exit 0
 cat <<'EOF'
 WARNING: cross-repo primary checkout is OFF 'main'. Write surfaces
 (capture driver, /dhx:report, upstream wiring) will refuse to commit until the
-primary is restored. To recover, see cross-repo CLAUDE.md "Concurrent sessions
-(shared working trees)": fast-forward main with a pointer-only branch -f, then
-isolate the feature branch via git worktree add. Do NOT 'git checkout main' on
-the primary — that moves the shared HEAD for every concurrent session.
+primary is restored. To recover, follow cross-repo
+docs/git/reference-transaction-head-guard.md §8.2 (stranded-commit rescue):
+fast-forward main with a pointer-only branch -f, then isolate the feature
+branch via git worktree add. Do NOT 'git checkout main' on the primary —
+that moves the shared HEAD for every concurrent session.
 EOF
 
 exit 0
