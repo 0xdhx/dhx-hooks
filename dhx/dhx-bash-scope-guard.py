@@ -32,10 +32,10 @@ order. Every command bash runs INSIDE something (a `$( )` / backtick / `<( )`
 substitution; a `bash -c` / `sh -c` / `eval` / `trap` / `env -S` / stdin-shell
 body; an `xargs` or `find -exec` sub-command) comes from the shared extractor,
 dhx/lib/shell-commands.js `--json` (one node spawn, after the wrapper's
-pre-filter), and meets rules A and C. Inner commands replay `cd` per shell scope and
-see the command's assignments without their order (class Inner). A body built at
-run time (`eval "$X"`) is not walked: under rule C a `git push` in its text is
-denied; rule A lets a recursive rm there through.
+pre-filter), and meets the same three rules. Inner commands replay `cd` per shell
+scope and see the command's assignments without their order (class Inner). A
+body built at run time (`eval "$X"`) is not walked: under rule B or C a
+recursive rm or a `git push` in its text is denied; rule A lets it through.
 
 Config discovery: the repo of the command's effective directory (after literal
 `cd` / `git -C`, falling back to stdin `.cwd`); for a linked worktree that lacks
@@ -46,8 +46,8 @@ The extractor is additive: node missing, a non-zero exit, a 2 s timeout or bad
 output leave the top-level verdicts alone, as before it was wired in.
 Known residuals: an opaque script that commits and is followed by a push in the
 same command is not predicted; `find -delete`, `git clean`, `rsync --delete` are
-not `rm` and are not checked; a script read from a FILE (`bash x.sh`) is not
-read; rule B judges top-level commands only.
+not `rm` and are not checked, nor are the run-time operands `xargs` and
+`find -exec` hand an `rm`; a script read from a FILE (`bash x.sh`) is not read.
 """
 import fnmatch
 import json
@@ -482,6 +482,7 @@ def walk(cmd, cwd, cfg_for, pend_by_top):
 # The walk above sees only the top-level simple commands. Everything bash runs
 # INSIDE something comes from the shared extractor and meets the same rules.
 
+RECURSIVE_RM_TEXT = re.compile(r"(^|[^A-Za-z0-9_.-])rm([ \t]+[^;&|\s]+)*[ \t]+(-[A-Za-z]*[rR][A-Za-z]*|--recursive)(\s|$)", re.M)
 PUSH_TEXT = re.compile(r"(^|[^A-Za-z0-9_.-])git([ \t]+[^;&|\s]+)*[ \t]+push(\s|$)", re.M)
 NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 ASSIGN_LEAD = r"(?:^|[\s;&|(`'\"{])(?:(?:export|local|declare|readonly|typeset)(?:\s+-\w+)*\s+)?"
@@ -570,8 +571,8 @@ class Inner:
         return e, ws
 
 
-def inner_rm(c, e, ws):
-    """Rule A for one inner recursive `rm`."""
+def inner_rm(c, e, ws, cfg, top):
+    """Rules A and B for one inner recursive `rm`."""
     reasons, where = [], f" (inside {via_label(c['via'])})"
     subst, unresolved = set(c.get("subst") or []), c.get("unresolvedAt")
     runtime = c["via"][-1] in RUNTIME_OPERANDS
@@ -584,6 +585,13 @@ def inner_rm(c, e, ws):
         why = rule_a("$(…)" if spliced else raw, e)
         if why:
             reasons.append(why + where)
+            continue
+        # xargs / find -exec operands arrive at run time; like `find -delete`, they are a
+        # stated residual of rule B. Literal operands are judged.
+        if cfg and "recursive_rm" in cfg and not (runtime and raw == "{}"):
+            why = rule_b(raw, e, cfg["recursive_rm"], top)
+            if why:
+                reasons.append(why + where)
     return reasons
 
 
@@ -597,7 +605,12 @@ def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
         e, ws = st
         rmt = rm_targets(ws)
         if rmt and rmt[0]:
-            reasons += inner_rm(c, e, ws)
+            cfg, top = None, None
+            try:
+                cfg, top = cfg_for(e.cwd if isinstance(e.cwd, str) else e.base_cwd)
+            except RuntimeError as err:
+                reasons.append(str(err))
+            reasons += inner_rm(c, e, ws, cfg, top)
             continue
         gw = git_words(ws, e)
         if not (gw and gw[1] and gw[1][0] == "push"):
@@ -616,7 +629,7 @@ def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
             if why:
                 reasons.append(why + where)
     # A body built at run time (`eval "$X"`, a head from a substitution) is never walked.
-    # Rule C fails closed on what it cannot see; rule A fails open.
+    # Rules B and C fail closed on what they cannot see; rule A fails open.
     for o in ex.get("opaque") or []:
         text, label = o.get("text") or "", via_label(o.get("via") or [])
         try:
@@ -624,6 +637,9 @@ def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
         except RuntimeError as err:
             reasons.append(str(err))
             continue
+        if cfg and "recursive_rm" in cfg and RECURSIVE_RM_TEXT.search(text):
+            reasons.append(f"a recursive `rm` sits in a body built at run time ({label}), so its target cannot be checked "
+                           "against the scratch roots. Run the rm as its own command with a literal path.")
         if cfg and "push_main" in cfg and PUSH_TEXT.search(text):
             reasons.append(f"a `git push` sits in a body built at run time ({label}), so the hook cannot see where it "
                            "lands. Run the push as its own command.")

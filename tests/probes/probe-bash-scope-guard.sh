@@ -9,7 +9,8 @@
 #      it), a command substitution, or an unassigned unset variable — unless every
 #      such variable is written `${VAR:?}`;            [always on]
 #   B  a recursive rm's target resolves outside the scratch roots and is not a
-#      named artifact inside the repo, or does not resolve;  [opt-in config]
+#      named artifact inside the repo, or does not resolve — `xargs` / `find -exec`
+#      run-time operands excepted (stated residual);  [opt-in config]
 #   C  a `git push` lands a path outside `allow_paths` on the protected branch,
 #      counting commits the same command creates before the push;  [opt-in]
 # and is silent (exit 0, no stdout) otherwise. The rules hold for a command bash
@@ -27,7 +28,7 @@
 # Negative controls (measured 2026-10-01, via PROBE_HOOK_OVERRIDE=<mutant>): see
 # the decisions row — dead harness, rule-A guard-skip removed, rule-C allow-list
 # check inverted. 2026-10-09: the pre-fix guard (e135f132) fails every `inner:`
-# deny cell (21 red) and passes every allow cell.
+# deny cell (26 red, rule B's included) and passes every allow cell.
 #
 # SAFE_FOR_LIVE: yes   (mktemp fixture repos + a mktemp bare remote; the hook
 #                       never executes the command it inspects; fixture git
@@ -158,6 +159,16 @@ _expect allow "B cd into scratch, relative" "$R" 'cd /tmp/x && rm -rf sub'
 _expect deny  "B cd unresolvable"          "$R" 'cd "$(git rev-parse --show-toplevel)" && rm -rf src'
 _expect allow "B mktemp -d var"            "$R" 'D=$(mktemp -d); rm -rf "$D"'
 _expect allow "B no config, source dir"    "$T/bare-repo" 'rm -rf src'
+_expect deny  "B inner: source dir in \$( )" "$R" 'echo "$(rm -rf src)"'
+_expect deny  "B inner: source dir in bash -c" "$R" 'bash -c "rm -rf src"'
+_expect allow "B inner: scratch in bash -c" "$R" 'bash -c "rm -rf /tmp/rv-x"'
+_expect allow "B inner: cd into scratch in \$( )" "$R" 'echo "$(cd /tmp/x && rm -rf sub)"'
+_expect allow "B inner: mktemp var in a bash -c trap" "$R" "bash -c 'd=\$(mktemp -d); trap \"rm -rf \\\$d\" EXIT; true'"
+_expect deny  "B inner: unresolvable var in bash -c" "$R" "bash -c 'd=\$(pwd); rm -rf \$d'"
+_expect allow "B inner: find -exec {} (stated residual)" "$R" 'find . -name build -exec rm -rf {} +'
+_expect allow "B inner: xargs (stated residual)" "$R" 'ls | xargs rm -rf'
+_expect deny  "B inner: xargs with a literal source dir" "$R" 'echo | xargs rm -rf src'
+_expect deny  "B inner: runtime-built body" "$R" 'eval "$PRE rm -rf src"'
 
 # ── C: push to main (configured repo) ────────────────────────────────────────
 reset_repo; echo more >> "$R/docs/d.md"; G -C "$R" commit -am docs
