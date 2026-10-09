@@ -11,21 +11,27 @@
 # close reviews found: a function calling mktemp DIRECTLY under $( ) (depth alone misses it) and a
 # `command mktemp` / path-qualified spelling (the first command match missed both).
 #
+# It also pins the audit's auto output dir (no --out) to its contract (2026-10-09): every
+# --trace-verdict call and a no-probes UNVERIFIED run leave no audit-probe-fixtures.* dir in their
+# TMPDIR (each trace call used to leave one, empty — 2,212 across seven lane TMPDIRs), while a RED
+# run keeps its dir with the summary in it. The two whole-audit cases need bwrap; without it they
+# print SKIP.
+#
 # Backs docs/decisions.md "Probe mktemp residual gated" row (2026-09-25).
 # SAFE_FOR_LIVE: yes   (runs synthetic scripts whose mktemp calls land in a probe-owned TMPDIR)
-# HERMETIC_TIER: yes   (~7 s wall, measured 2026-09-26)
+# HERMETIC_TIER: yes   (~1 s wall with the two whole-audit cases, measured 2026-10-09)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 AUDIT="$REPO/scripts/audit-probe-fixtures.sh"
-PASS=0 FAIL=0
+PASS=0 FAIL=0 CALLS=0
 ok()  { echo "OK   $1"; PASS=$((PASS + 1)); }
 bad() { echo "FAIL $1"; shift; for l in "$@"; do echo "     $l"; done; FAIL=$((FAIL + 1)); }
 
 W=$(mktemp -d)
 [[ -n "$W" && -d "$W" ]] || { echo "FAIL fixture setup: mktemp -d failed for W (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$W"' EXIT
-mkdir -p "$W/tmp" || { echo "FAIL fixture setup: could not create $W/tmp"; exit 1; }
+mkdir -p "$W/tmp" "$W/atmp" || { echo "FAIL fixture setup: could not create $W/tmp and $W/atmp"; exit 1; }
 
 # The bootstrap, cut from the live script between its heredoc markers.
 sed -n "/<<'TRACEENV'\$/,/^TRACEENV\$/p" "$AUDIT" | sed '1d;$d' > "$W/boot.sh"
@@ -41,7 +47,8 @@ case_() {
   printf '%s\n' "$body" > "$f"
   : > "$W/$name.trace"
   ( cd "$W" && TMPDIR="$W/tmp" BASH_ENV="$W/boot.sh" PROBE_TRACE_FILE="$W/$name.trace" bash "$f" ) >/dev/null 2>&1
-  v=$(bash "$AUDIT" --trace-verdict "$W/$name.trace" "case-$name.sh" 2>&1)
+  v=$(TMPDIR="$W/atmp" bash "$AUDIT" --trace-verdict "$W/$name.trace" "case-$name.sh" 2>&1)
+  CALLS=$((CALLS + 1))
   count=$(awk '/^MKTEMP_COUNT/ {print $2}' <<<"$v")
   flagged=$(grep -vc '^MKTEMP_COUNT' <<<"$v")
   if [[ "${count:-0}" -lt 1 ]]; then
@@ -69,6 +76,51 @@ case_ mkdir-outvar-root  clean 'mk() { local t; t=$(mktemp -d); printf -v "$1" %
 case_ mkdir-outside-root flag  'R=$(mktemp -d); mk() { mkdir -p "$PWD/escape"; echo x; }; X=$(mk)'   # mktemp-gate: fixture text written into a throwaway script, not an allocation here
 case_ mkdir-relative     flag  'R=$(mktemp -d); mk() { mkdir -p -m 700 rel/x; echo x; }; X=$(mk)'   # mktemp-gate: fixture text written into a throwaway script, not an allocation here
 case_ mkdir-top-level    clean 'R=$(mktemp -d); mkdir -p "$PWD/top"'   # mktemp-gate: fixture text written into a throwaway script, not an allocation here
+
+# --- the auto output dir (2026-10-09) ---------------------------------------------------------
+# Every --trace-verdict call above ran with TMPDIR=$W/atmp and no --out, so any output dir it
+# allocated is still there to count.
+shopt -s nullglob
+left=("$W/atmp"/audit-probe-fixtures.*)
+if [[ "$CALLS" -lt 1 ]]; then bad "[out-dir] no --trace-verdict call ran"
+elif [[ "${#left[@]}" -eq 0 ]]; then ok "[out-dir] $CALLS --trace-verdict calls left no audit-probe-fixtures.* dir"
+else bad "[out-dir] $CALLS --trace-verdict calls left ${#left[@]} audit-probe-fixtures.* dir(s) behind" "${left[@]##*/}"
+fi
+
+# The whole audit, from a copy of the live script in a throwaway repo: first with no tracked probe
+# (the UNVERIFIED "no probes found" exit), then over one committed probe that asserts nothing (RED).
+E="$W/repo"
+mkdir -p "$E/scripts" "$E/tests/probes" "$E/docs" "$W/etmp" "$W/rtmp" \
+  || { echo "FAIL fixture setup: could not lay out $E"; exit 1; }
+cp "$AUDIT" "$E/scripts/" || { echo "FAIL fixture setup: could not copy $AUDIT"; exit 1; }
+printf 'x\n' > "$E/docs/backlog.md"; printf 'x\n' > "$E/docs/troubleshooting.md"
+git -C "$E" init -q || { echo "FAIL fixture setup: git init $E"; exit 1; }
+
+v=$(TMPDIR="$W/etmp" bash "$E/scripts/audit-probe-fixtures.sh" 2>&1); rc=$?
+left=("$W/etmp"/audit-probe-fixtures.*)
+if [[ "$v" == *"bwrap cannot run"* ]]; then
+  echo "SKIP [no-probes] bwrap cannot run here, so the audit stops before its no-probes check"
+elif [[ "$rc" -ne 3 || "$v" != *"no probes found"* ]]; then
+  bad "[no-probes] expected UNVERIFIED (exit 3) naming no probes found" "rc $rc: $v"
+elif [[ "${#left[@]}" -eq 0 ]]; then ok "[no-probes] the UNVERIFIED no-probes exit left no audit-probe-fixtures.* dir"
+else bad "[no-probes] the UNVERIFIED no-probes exit left ${#left[@]} audit-probe-fixtures.* dir(s) holding no finding" "${left[@]##*/}"
+fi
+
+printf '#!/usr/bin/env bash\ntrue\n' > "$E/tests/probes/probe-hollow.sh"
+{ git -C "$E" add -A && git -C "$E" -c user.email=probe@example.invalid -c user.name=probe commit -q -m planted; } \
+  || { echo "FAIL fixture setup: could not commit the planted probe in $E"; exit 1; }
+v=$(TMPDIR="$W/rtmp" bash "$E/scripts/audit-probe-fixtures.sh" 2>&1); rc=$?
+left=("$W/rtmp"/audit-probe-fixtures.*)
+if [[ "$v" == *"bwrap cannot run"* ]]; then
+  echo "SKIP [red-keeps] bwrap cannot run here, so no RED run can be made"
+elif [[ "$rc" -ne 1 ]]; then
+  bad "[red-keeps] expected RED (exit 1) over a probe that asserts nothing" "rc $rc: $v"
+elif [[ "${#left[@]}" -eq 1 && "$v" == *"(details: ${left[0]})"* ]] \
+     && grep -q '^RED probe-hollow\.sh:' "${left[0]}/summary.txt" 2>/dev/null; then
+  ok "[red-keeps] a RED run keeps its output dir, named on its last line, with the finding in summary.txt"
+else bad "[red-keeps] a RED run must keep exactly one output dir holding its summary" "left: ${left[*]##*/}" "audit: $v"
+fi
+shopt -u nullglob
 
 echo ""
 echo "$PASS passed, $FAIL failed"

@@ -68,70 +68,8 @@ declare -A ALLOW=()
 PER_PROBE_TIMEOUT=240
 BW=(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc)
 
-# Capability check with the EXACT flag array the runs use — a check without --unshare-net
-# once passed where the real run died (2026-09-25 close review, round 1).
-if ! "${BW[@]}" true >/dev/null 2>&1; then
-  echo "UNVERIFIED: bwrap cannot run with: ${BW[*]} — no probe was audited" >&2
-  exit 3
-fi
-
-AUTO_OUT=0
-if [ -z "$OUT" ]; then
-  OUT=$(mktemp -d "${TMPDIR:-/tmp}/audit-probe-fixtures.XXXXXX") \
-    || { echo "UNVERIFIED: cannot create an output dir" >&2; exit 3; }
-  AUTO_OUT=1   # removed on GREEN; kept on RED/UNVERIFIED so the named defects can be read
-fi
-mkdir -p "$OUT" || { echo "UNVERIFIED: cannot create $OUT" >&2; exit 3; }
-WORK=$(mktemp -d "$OUT/work.XXXXXX") || { echo "UNVERIFIED: cannot create a work dir under $OUT" >&2; exit 3; }
-trap 'rm -rf "$WORK"' EXIT
-
-if [ "${#ONLY[@]}" -gt 0 ]; then PROBES=("${ONLY[@]}")
-else mapfile -t PROBES < <(git -C "$REPO" ls-files -- 'tests/probes/probe-*.sh' | xargs -r -n1 basename)
-fi
-# An empty set must not read as a clean audit (and printf on an empty array still emits
-# one blank line, which xargs would run as a probe named "").
-[ "${#PROBES[@]}" -gt 0 ] || { echo "UNVERIFIED: no probes found under $REPO/tests/probes" >&2; exit 3; }
 # Source files whose mktemp calls are the probe's own (probes + shared probe libs).
-SRC_NAMES=$(git -C "$REPO" ls-files -- 'tests/probes/*.sh' | xargs -n1 basename | tr '\n' ' ')
-
-cat > "$WORK/trace-env.sh" <<'TRACEENV'
-# BASH_ENV bootstrap: traces ONLY the probe's own shell and its subshells; unsets itself so
-# no child bash (a hook under test) reads it; the trace fd is not exported either.
-unset BASH_ENV
-exec 219>>"$PROBE_TRACE_FILE"; unset PROBE_TRACE_FILE
-BASH_XTRACEFD=219
-PS4='+|${BASH_SOURCE[0]##*/}|${LINENO}|${BASH_SUBSHELL}|${FUNCNAME[*]-}| '
-set -x
-TRACEENV
-
-cat > "$WORK/mkdir-env.sh" <<'MKDIRENV'
-# BASH_ENV bootstrap for pass M: mkdir fails (and is logged) in the probe's OWN shell and its
-# subshells, which inherit functions; the function is not exported, so no child bash sees it.
-unset BASH_ENV
-__dhx_mkdir_log=$PROBE_MKDIR_LOG; unset PROBE_MKDIR_LOG
-mkdir() { printf 'MKDIR-DENIED %s\n' "$*" >> "$__dhx_mkdir_log"; return 1; }
-MKDIRENV
-
-snap() {
-  local c="$1"
-  echo "== HEAD"; git -C "$c" rev-parse HEAD
-  echo "== REFS"; git -C "$c" for-each-ref --format='%(refname) %(objectname)'
-  echo "== CONFIG"; git -C "$c" config --local --list
-  echo "== STATUS"; git -C "$c" status --porcelain=v1 --untracked-files=all
-  echo "== CACHED"; git -C "$c" diff --cached
-  echo "== WORKTREE"; git -C "$c" diff
-  echo "== UNTRACKED"; ( cd "$c" && git ls-files -o --exclude-standard -z | xargs -0 -r sha256sum )
-}
-
-# dirty_clone <dir> — a --shared clone of HEAD carrying all four kinds of peer work.
-dirty_clone() {
-  git clone -q --shared "$REPO" "$1/hooks" || return 1
-  local c="$1/hooks"
-  echo "peer unstaged edit" >> "$c/docs/backlog.md"
-  echo "peer staged edit" >> "$c/docs/troubleshooting.md"; git -C "$c" add docs/troubleshooting.md
-  echo "peer staged new" > "$c/peer-staged.txt"; git -C "$c" add peer-staged.txt
-  echo "peer untracked" > "$c/peer-untracked.txt"
-}
+SRC_NAMES=$(git -C "$REPO" ls-files -- 'tests/probes/*.sh' | xargs -r -n1 basename | tr '\n' ' ')
 
 # trace_verdict <trace> — prints one line per unstoppable probe-source mktemp and per
 # probe-source mkdir in such a frame that builds outside every traced mktemp root, then a final
@@ -198,11 +136,79 @@ trace_verdict() {
   ' "$1" | sort -u
 }
 
+# --trace-verdict reads one trace file and exits: it needs neither bwrap nor an output dir, so it
+# runs before either is checked or allocated (each call used to leave an empty
+# audit-probe-fixtures.* dir behind, 2026-10-09).
 if [ -n "$TRACE_ONLY" ]; then
   [ -r "$TRACE_ONLY" ] || { echo "audit-probe-fixtures: cannot read trace $TRACE_ONLY" >&2; exit 2; }
   [ "${#ONLY[@]}" -gt 0 ] && SRC_NAMES="${ONLY[*]}"
   trace_verdict "$TRACE_ONLY"; exit 0
 fi
+
+# Capability check with the EXACT flag array the runs use — a check without --unshare-net
+# once passed where the real run died (2026-09-25 close review, round 1).
+if ! "${BW[@]}" true >/dev/null 2>&1; then
+  echo "UNVERIFIED: bwrap cannot run with: ${BW[*]} — no probe was audited" >&2
+  exit 3
+fi
+
+AUTO_OUT=0 WORK=""
+if [ -z "$OUT" ]; then
+  OUT=$(mktemp -d "${TMPDIR:-/tmp}/audit-probe-fixtures.XXXXXX") \
+    || { echo "UNVERIFIED: cannot create an output dir" >&2; exit 3; }
+  AUTO_OUT=1   # removed on GREEN; kept on RED/UNVERIFIED so the named defects can be read
+fi
+# An exit that leaves the auto-created OUT empty (no probes found, no work dir) removes it too:
+# rmdir takes only an empty dir, so a RED or UNVERIFIED run that wrote its summary keeps it.
+trap 'rm -rf "$WORK"; [ "$AUTO_OUT" -eq 0 ] || rmdir "$OUT" 2>/dev/null' EXIT
+mkdir -p "$OUT" || { echo "UNVERIFIED: cannot create $OUT" >&2; exit 3; }
+WORK=$(mktemp -d "$OUT/work.XXXXXX") || { echo "UNVERIFIED: cannot create a work dir under $OUT" >&2; exit 3; }
+
+if [ "${#ONLY[@]}" -gt 0 ]; then PROBES=("${ONLY[@]}")
+else mapfile -t PROBES < <(git -C "$REPO" ls-files -- 'tests/probes/probe-*.sh' | xargs -r -n1 basename)
+fi
+# An empty set must not read as a clean audit (and printf on an empty array still emits
+# one blank line, which xargs would run as a probe named "").
+[ "${#PROBES[@]}" -gt 0 ] || { echo "UNVERIFIED: no probes found under $REPO/tests/probes" >&2; exit 3; }
+
+cat > "$WORK/trace-env.sh" <<'TRACEENV'
+# BASH_ENV bootstrap: traces ONLY the probe's own shell and its subshells; unsets itself so
+# no child bash (a hook under test) reads it; the trace fd is not exported either.
+unset BASH_ENV
+exec 219>>"$PROBE_TRACE_FILE"; unset PROBE_TRACE_FILE
+BASH_XTRACEFD=219
+PS4='+|${BASH_SOURCE[0]##*/}|${LINENO}|${BASH_SUBSHELL}|${FUNCNAME[*]-}| '
+set -x
+TRACEENV
+
+cat > "$WORK/mkdir-env.sh" <<'MKDIRENV'
+# BASH_ENV bootstrap for pass M: mkdir fails (and is logged) in the probe's OWN shell and its
+# subshells, which inherit functions; the function is not exported, so no child bash sees it.
+unset BASH_ENV
+__dhx_mkdir_log=$PROBE_MKDIR_LOG; unset PROBE_MKDIR_LOG
+mkdir() { printf 'MKDIR-DENIED %s\n' "$*" >> "$__dhx_mkdir_log"; return 1; }
+MKDIRENV
+
+snap() {
+  local c="$1"
+  echo "== HEAD"; git -C "$c" rev-parse HEAD
+  echo "== REFS"; git -C "$c" for-each-ref --format='%(refname) %(objectname)'
+  echo "== CONFIG"; git -C "$c" config --local --list
+  echo "== STATUS"; git -C "$c" status --porcelain=v1 --untracked-files=all
+  echo "== CACHED"; git -C "$c" diff --cached
+  echo "== WORKTREE"; git -C "$c" diff
+  echo "== UNTRACKED"; ( cd "$c" && git ls-files -o --exclude-standard -z | xargs -0 -r sha256sum )
+}
+
+# dirty_clone <dir> — a --shared clone of HEAD carrying all four kinds of peer work.
+dirty_clone() {
+  git clone -q --shared "$REPO" "$1/hooks" || return 1
+  local c="$1/hooks"
+  echo "peer unstaged edit" >> "$c/docs/backlog.md"
+  echo "peer staged edit" >> "$c/docs/troubleshooting.md"; git -C "$c" add docs/troubleshooting.md
+  echo "peer staged new" > "$c/peer-staged.txt"; git -C "$c" add peer-staged.txt
+  echo "peer untracked" > "$c/peer-untracked.txt"
+}
 
 ASSERT_RE='^[[:space:]]*(OK|PASS|ok|✓|✔)([^[:alnum:]]|$)|^\[?PASS\]?|[1-9][0-9]* passed|PASS: [1-9]'
 
