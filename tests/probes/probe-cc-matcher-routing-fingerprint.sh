@@ -18,6 +18,9 @@
 #    2026-09-19 operator ruling (land the H4 normalizer as this probe; positive controls = the
 #    2.1.273 diff + a one-token mutant) — and the docs/decisions.md 2026-09-23 row for this probe.
 #    Seed: reports/2026-09-19-h4-matcher-routing-fingerprint-cc-2.1.278/.
+#    Normalizer v2 (docs/decisions.md 2026-10-09 row): every comparison runs under the lib's
+#    CURRENT normalizer version against ledger rows of that version (column 5); v1 rows are
+#    history, still reproduced by `--nv 1` (A2/A2c) but never compared against a live build.
 # 3. Run:    bash tests/probes/probe-cc-matcher-routing-fingerprint.sh
 #    Record: bash tests/probes/probe-cc-matcher-routing-fingerprint.sh --record
 #            (appends the newest installed build's row — do this for a CHANGED sha only after
@@ -45,24 +48,29 @@ bad() { echo "FAIL $1"; fail=$((fail+1)); }
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 [[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 
-ledger_sha() {  # ledger_sha <version> -> sha or ""
-  awk -F'\t' -v v="$1" '!/^#/ && $1==v {print $2; exit}' "$LEDGER"
+# The normalizer version every live comparison runs under. A row is comparable only to a sha
+# produced by the SAME version (column 5): a normalizer change moves every sha by construction.
+NV=$(python3 "$LIB" --print-nv 2>/dev/null)
+ledger_sha() {  # ledger_sha <version> [nv] -> sha or ""
+  awk -F'\t' -v v="$1" -v nv="${2:-$NV}" '!/^#/ && $1==v && $5==nv {print $2; exit}' "$LEDGER"
 }
-ledger_latest() {  # -> "<version> <sha>" of the highest recorded version
-  awk -F'\t' '!/^#/ && $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ {print $1" "$2}' "$LEDGER" | sort -V | tail -1
+ledger_latest() {  # -> "<version> <sha>" of the highest version recorded under the current nv
+  awk -F'\t' -v nv="$NV" '!/^#/ && $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && $5==nv {print $1" "$2}' "$LEDGER" | sort -V | tail -1
 }
 installed() {  # installed builds, ascending
   [ -d "$VERSIONS_DIR" ] || return 0
   find "$VERSIONS_DIR" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null \
     | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V
 }
-# fp <file> -> sets FP_RC, FP_SHA, FP_SYM, FP_ERR. The rc and a non-empty sha are both required
-# before any sha is compared: an unresolved cluster must never read as "a sha that differs".
+# fp <file> [nv] -> sets FP_RC, FP_SHA, FP_SYM, FP_NV, FP_ERR. The rc and a non-empty sha are
+# both required before any sha is compared: an unresolved cluster must never read as "a sha that
+# differs". nv defaults to the lib's current normalizer version.
 fp() {
   local out
-  out=$(python3 "$LIB" "$1" 2>"$TMP/fp.err"); FP_RC=$?
+  out=$(python3 "$LIB" --nv "${2:-$NV}" "$1" 2>"$TMP/fp.err"); FP_RC=$?
   FP_SHA=$(sed -n 's/^sha256 //p' <<<"$out")
   FP_SYM=$(sed -n 's/^symbols //p' <<<"$out")
+  FP_NV=$(sed -n 's/^norm v//p' <<<"$out")
   FP_ERR=$(cat "$TMP/fp.err")
 }
 
@@ -70,12 +78,13 @@ fp() {
 if [ "${1:-}" = "--record" ]; then
   NEWEST=$(installed | tail -1)
   [ -n "$NEWEST" ] || { echo "record: no installed CC build under $VERSIONS_DIR" >&2; exit 2; }
-  [ -z "$(ledger_sha "$NEWEST")" ] || { echo "record: $NEWEST already recorded" >&2; exit 2; }
+  [ -n "$NV" ] || { echo "record: lib did not report its normalizer version" >&2; exit 2; }
+  [ -z "$(ledger_sha "$NEWEST")" ] || { echo "record: $NEWEST already recorded under normalizer v$NV" >&2; exit 2; }
   fp "$VERSIONS_DIR/$NEWEST"
-  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] || { echo "record: $NEWEST unresolved: $FP_ERR" >&2; exit 2; }
+  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_NV" = "$NV" ] || { echo "record: $NEWEST unresolved: $FP_ERR" >&2; exit 2; }
   read -r lv lsha <<<"$(ledger_latest)"
   note="probe --record"; [ "$FP_SHA" = "$lsha" ] || note="probe --record — CHANGED vs $lv, mirror re-derived"
-  printf '%s\t%s\t%s\t%s\n' "$NEWEST" "$FP_SHA" "$(date +%F)" "$note" >> "$LEDGER"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$NEWEST" "$FP_SHA" "$(date +%F)" "$note" "$FP_NV" >> "$LEDGER"
   echo "recorded $NEWEST $FP_SHA ($FP_SYM)"
   exit 0
 fi
@@ -86,9 +95,12 @@ command -v python3 >/dev/null 2>&1; r=$?; [ $r -eq 0 ] && ok "python3 available"
 [ -r "$LIB" ] && ok "lib present" || bad "PROBE ERROR lib missing: $LIB"
 [ -r "$FIX" ] && ok "fixture present (2.1.281 raw cluster)" || bad "PROBE ERROR fixture missing: $FIX"
 [ -r "$LEDGER" ] && ok "ledger present" || bad "PROBE ERROR ledger missing: $LEDGER"
+[[ "$NV" =~ ^[0-9]+$ ]] && ok "lib reports its normalizer version (v$NV)" || bad "PROBE ERROR lib --print-nv gave '$NV'"
 
 echo "--- A. hermetic cells on the committed fixture ---"
-S281=$(ledger_sha 2.1.281); S273=$(ledger_sha 2.1.273)
+# S281 is the current-normalizer row; the 2.1.273 row exists under v1 ONLY (its binary is gone,
+# so it can never be re-derived) and is checked under v1, where it was measured.
+S281=$(ledger_sha 2.1.281); S281V1=$(ledger_sha 2.1.281 1); S273=$(ledger_sha 2.1.273 1)
 
 # NULL first: an unmutated copy must come back green, or every later "caught" is a crash.
 cp "$FIX" "$TMP/base.js"
@@ -122,13 +134,24 @@ mutant() {
 # The historical positive control: 2.1.273's caller read `!s||!n` where 2.1.276+ reads
 # `s===void 0||!n`. Re-applying that ONE token to the 2.1.281 cluster must reproduce the sha the
 # H4 seed measured on the real 2.1.273 binary — the instrument discriminates a real cross-build
-# change, and lands on the right one.
+# change, and lands on the right one. That measurement exists under v1 only, so A2 runs v1;
+# A2b carries the same token through the current normalizer, where it must still move the sha.
 if mutant hist273 's = s.replace("return s===void 0||!n||", "return!s||!n||")'; then
-  fp "$TMP/hist273.js"
-  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S273" ] && [ "$FP_SHA" != "$S281" ] \
-    && ok "A2 the 2.1.273 caller token re-applied reproduces the ledger's 2.1.273 sha ${S273:0:12}…" \
+  fp "$TMP/hist273.js" 1
+  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S273" ] && [ "$FP_SHA" != "$S281V1" ] \
+    && ok "A2 the 2.1.273 caller token re-applied reproduces the ledger's 2.1.273 sha ${S273:0:12}… (v1, where it was measured)" \
     || bad "A2 historical control: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S273:0:12}'"
+  fp "$TMP/hist273.js"
+  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" != "$S281" ] \
+    && ok "A2b the same 2.1.273 caller token moves the sha under the current normalizer v$NV" \
+    || bad "A2b v$NV historical token: rc=$FP_RC sha='${FP_SHA:0:12}' (must resolve and differ from ${S281:0:12})"
 fi
+# v1 is frozen history: it must still reproduce the v1 2.1.281 row byte for byte, or every v1 row
+# (2.1.276..2.1.293; most of those binaries are gone) silently stops meaning anything.
+fp "$TMP/base.js" 1
+[ "$FP_RC" = 0 ] && [ -n "$S281V1" ] && [ "$FP_SHA" = "$S281V1" ] && [ "$FP_SHA" != "$S281" ] \
+  && ok "A2c --nv 1 still reproduces the v1 2.1.281 row ${S281V1:0:12}… (and differs from v$NV's)" \
+  || bad "A2c v1 reproduction: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S281V1:0:12}'"
 
 if mutant router1 's = s.replace("n===\"*\"", "n===\"?\"")'; then
   fp "$TMP/router1.js"
@@ -177,6 +200,22 @@ if mutant noanchor 's = s.replace("!==\"PreModelSwitch\"&&", "!==\"PreModelSwap\
     || bad "A8 anchor: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
 fi
 
+# Literal tokens are what make a routing change visible, so the normalizer must keep them: a
+# string-literal word (v1 renamed it — same sha, the change was invisible) and a .property name.
+if mutant strlit 's = s.replace("e!==\"PostModelSwitch\")", "e!==\"PostModelSwap\")")'; then
+  fp "$TMP/strlit.js"; v2sha=$FP_SHA; v2rc=$FP_RC
+  fp "$TMP/strlit.js" 1
+  [ "$v2rc" = 0 ] && [ -n "$v2sha" ] && [ "$v2sha" != "$S281" ] && [ "$FP_SHA" = "$S281V1" ] \
+    && ok "A11 string-literal word changed (\"PostModelSwitch\" -> \"PostModelSwap\"): v$NV sha moves (v1 was blind: same sha)" \
+    || bad "A11 string literal: v$NV rc=$v2rc sha='${v2sha:0:12}' (must differ from ${S281:0:12}); v1 sha='${FP_SHA:0:12}'"
+fi
+if mutant propname 's = s.replace("h.mcpInfo===void 0", "h.mcpServer===void 0")'; then
+  fp "$TMP/propname.js"
+  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" != "$S281" ] \
+    && ok "A12 .property name changed (.mcpInfo -> .mcpServer): sha moves" \
+    || bad "A12 property: rc=$FP_RC sha='${FP_SHA:0:12}' (must differ)"
+fi
+
 cat "$TMP/base.js" "$TMP/base.js" > "$TMP/double.js"
 fp "$TMP/double.js"
 [ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S281" ] \
@@ -189,13 +228,16 @@ fp "$TMP/empty.js"
 
 echo "--- B. ledger ---"
 rows=$(awk -F'\t' '!/^#/ && $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/' "$LEDGER")
-bad_rows=$(awk -F'\t' '!/^#/ && $1!="version" && NF>0 && ($1 !~ /^[0-9]+\.[0-9]+\.[0-9]+$/ || $2 !~ /^[0-9a-f]{64}$/ || NF!=4)' "$LEDGER")
-[ -n "$rows" ] && [ -z "$bad_rows" ] && ok "every row is <x.y.z> TAB <64-hex> TAB <date> TAB <source>" || bad "malformed ledger row(s): $bad_rows"
-dups=$(cut -f1 <<<"$rows" | sort | uniq -d)
-[ -z "$dups" ] && ok "one row per version" || bad "duplicate version rows: $dups"
-[ -n "$S273" ] && [ -n "$S281" ] && [ "$S273" != "$S281" ] \
-  && ok "the 2.1.273 row differs from the 2.1.281 row (the recorded cross-build change the control reproduces)" \
-  || bad "ledger lost its 2.1.273 / 2.1.281 control rows"
+bad_rows=$(awk -F'\t' '!/^#/ && $1!="version" && NF>0 && ($1 !~ /^[0-9]+\.[0-9]+\.[0-9]+$/ || $2 !~ /^[0-9a-f]{64}$/ || $5 !~ /^[0-9]+$/ || NF!=5)' "$LEDGER")
+[ -n "$rows" ] && [ -z "$bad_rows" ] && ok "every row is <x.y.z> TAB <64-hex> TAB <date> TAB <source> TAB <normalizer version>" || bad "malformed ledger row(s): $bad_rows"
+dups=$(cut -f1,5 <<<"$rows" | sort | uniq -d)
+[ -z "$dups" ] && ok "one row per (version, normalizer version)" || bad "duplicate version rows: $dups"
+[ -n "$S273" ] && [ -n "$S281V1" ] && [ "$S273" != "$S281V1" ] \
+  && ok "the 2.1.273 row differs from the 2.1.281 row (the recorded cross-build change the control reproduces; v1)" \
+  || bad "ledger lost its v1 2.1.273 / 2.1.281 control rows"
+[ -n "$S281" ] \
+  && ok "a v$NV baseline row exists for the fixture's build 2.1.281 (latest v$NV row: $(ledger_latest | cut -d' ' -f1))" \
+  || bad "no v$NV 2.1.281 row: A1 and every section-D verdict compare against an empty basis"
 
 echo "--- D. section C's own verdicts, against SYNTHETIC version dirs ---"
 # The live cell is the one that reds in anger, and on a quiet release cycle it only ever runs
@@ -207,7 +249,7 @@ live() {  # live <versions-dir> [--record] -> sets LV_RC, LV_OUT
 # 2.1.281 fixture, so a live `--record` of any later build must not move D's "latest recorded".
 awk -F'\t' '/^#/ || $1=="version" || $1=="2.1.273" || $1=="2.1.281"' "$LEDGER" >"$TMP/ledger.tsv"
 cp "$TMP/ledger.tsv" "$TMP/ledger.orig"
-mkdir -p "$TMP/v1" "$TMP/v2" "$TMP/v3" "$TMP/v4" "$TMP/v5"
+mkdir -p "$TMP/v1" "$TMP/v2" "$TMP/v3" "$TMP/v4" "$TMP/v5" "$TMP/v7"
 cp "$TMP/base.js" "$TMP/v1/9.9.9"
 live "$TMP/v1"
 [ "$LV_RC" = 0 ] && grep -q '^OK   9.9.9: routing cluster matches the latest recorded build 2.1.281' <<<"$LV_OUT" && grep -q 'NOTE 9.9.9 is unrecorded' <<<"$LV_OUT" \
@@ -230,10 +272,27 @@ live "$TMP/v5"
 live "$TMP/v1" --record
 r1=$LV_RC; row=$(awk -F'\t' '$1=="9.9.9"' "$TMP/ledger.tsv")
 live "$TMP/v1" --record
-[ "$r1" = 0 ] && [ "$(cut -f2 <<<"$row")" = "$S281" ] && [ "$LV_RC" = 2 ] && grep -q 'already recorded' <<<"$LV_OUT" \
+[ "$r1" = 0 ] && [ "$(cut -f2 <<<"$row")" = "$S281" ] && [ "$(cut -f5 <<<"$row")" = "$NV" ] && [ "$LV_RC" = 2 ] && grep -q 'already recorded' <<<"$LV_OUT" \
   && cmp -s <(head -n -1 "$TMP/ledger.tsv") "$TMP/ledger.orig" \
-  && ok "D6 --record appends exactly one row with the resolved sha, refuses a second, touches no other line" \
+  && ok "D6 --record appends exactly one row with the resolved sha + normalizer v$NV, refuses a second, touches no other line" \
   || bad "D6 record rc=$r1 row='$row' second rc=$LV_RC"
+# D7 — the real 2.1.295 shape: the minifier re-picked the cluster's local names (g->h, h->y in
+# every function that has them), so the receiver of `...h.hookMatcherFamilyNames` became `...y.`.
+# Routing did not move; v1 read that spread receiver as a `.property` and reported CHANGED. The
+# rename is simultaneous and cluster-wide, as bun's minifier emits it (`y` is unused in the base),
+# so it is binding-preserving. NOT covered: a rename confined to ONE function that collides with
+# another function's names — first-appearance numbering is cluster-global (see the lib header).
+transform recv 'import re
+assert not re.search(r"(?<![\w$])y(?![\w$])", s)
+s = re.sub(r"(?<![\w$])(g|h)(?![\w$])", lambda m: {"g": "h", "h": "y"}[m.group(1)], s)' \
+  || bad "PROBE ERROR D7 receiver-rename transform changed nothing"
+cp "$TMP/ledger.orig" "$TMP/ledger.tsv"   # D6 left a 9.9.9 row; D7 must read 9.9.9 as UNRECORDED
+cp "$TMP/recv.js" "$TMP/v7/9.9.9"
+live "$TMP/v7"
+grep -qF '...y.hookMatcherFamilyNames' "$TMP/recv.js" && ! grep -qF '...h.hookMatcherFamilyNames' "$TMP/recv.js" \
+  && [ "$LV_RC" = 0 ] && grep -q '^OK   9.9.9: routing cluster matches the latest recorded build 2.1.281' <<<"$LV_OUT" \
+  && ok "D7 receiver-identifier rename alone (locals g->h, h->y; \`...h.\` -> \`...y.\`, the 2.1.295 shape): NOT changed" \
+  || { bad "D7 rc=$LV_RC (child output below)"; sed "s/^/     | /" <<<"$LV_OUT"; }
 fi
 
 echo "--- C. installed builds vs the ledger ---"

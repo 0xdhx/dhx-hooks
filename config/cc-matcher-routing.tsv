@@ -5,18 +5,30 @@
 # (tests/probes/probe-updatedinput-producer-disjointness.sh), so record a CHANGED sha only after
 # re-deriving that mirror against the new cluster. 2.1.273/2.1.276 were measured by the H4 seed
 # (reports/2026-09-19-h4-matcher-routing-fingerprint-cc-2.1.278/) and those binaries are gone.
-version	sha256	recorded	source
-2.1.273	ae702b15b72584cf14a63c7d4120dec11d376f8386aef4539fc32560cc7c460e	2026-09-19	H4 seed norm.py (caller `!s||!n`)
-2.1.276	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-19	H4 seed norm.py
-2.1.278	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-23	lib (seed-identical norm)
-2.1.280	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-23	lib
-2.1.281	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-23	lib
-2.1.282	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-24	probe --record
-2.1.283	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-25	probe --record
-2.1.285	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-29	probe --record
-2.1.286	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-01	probe --record
-2.1.287	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-01	probe --record
-2.1.288	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-02	probe --record
-2.1.289	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-03	probe --record
-2.1.292	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-06	probe --record
-2.1.293	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-07	probe --record
+# Column `norm` is the lib's normalizer version (`--nv`). A sha is comparable only to one made by
+# the same version, and the probe compares live builds against rows of the CURRENT version only.
+# 2026-10-09 re-baseline to v2 (docs/decisions.md row of that date): v1 read the minifier's choice
+# of spread receiver in `...h.hookMatcherFamilyNames` as a routing change (2.1.295) and was blind to
+# string-literal words. v1 rows keep their sha/date/source unedited (only `norm`=1 was added) and stay
+# reproducible by `--nv 1`; v2
+# rows exist only where the bytes still exist — 2.1.281 from the committed fixture (its raw
+# cluster), 2.1.292/2.1.293 from the binaries then installed. 2.1.273 has no v2 row and never will.
+version	sha256	recorded	source	norm
+2.1.273	ae702b15b72584cf14a63c7d4120dec11d376f8386aef4539fc32560cc7c460e	2026-09-19	H4 seed norm.py (caller `!s||!n`)	1
+2.1.276	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-19	H4 seed norm.py	1
+2.1.278	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-23	lib (seed-identical norm)	1
+2.1.280	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-23	lib	1
+2.1.281	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-23	lib	1
+2.1.282	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-24	probe --record	1
+2.1.283	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-25	probe --record	1
+2.1.285	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-29	probe --record	1
+2.1.286	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-01	probe --record	1
+2.1.287	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-01	probe --record	1
+2.1.288	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-02	probe --record	1
+2.1.289	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-03	probe --record	1
+2.1.292	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-06	probe --record	1
+2.1.293	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-10-07	probe --record	1
+2.1.281	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-09	v2 re-baseline: committed raw fixture tests/probes/fixtures/cc-matcher-routing/2.1.281.raw.js	2
+2.1.292	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-09	v2 re-baseline: installed binary	2
+2.1.293	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-09	v2 re-baseline: installed binary	2
+2.1.295	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-09	probe --record	2

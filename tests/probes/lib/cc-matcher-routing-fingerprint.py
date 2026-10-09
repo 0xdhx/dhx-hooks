@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Fingerprint Claude Code's hook-matcher routing cluster in a bun-embedded bundle.
 
-Usage: cc-matcher-routing-fingerprint.py [--raw|--norm] <bundle-or-executable>
+Usage: cc-matcher-routing-fingerprint.py [--nv 1|2] [--raw|--norm] <bundle-or-executable>
+       cc-matcher-routing-fingerprint.py --print-nv   (the default normalizer version)
 
-Prints `sha256 <hex>` and a `symbols ...` line (exit 0), the raw or normalized
+Prints `sha256 <hex>`, a `symbols ...` line and `norm v<N>` (exit 0), the raw or normalized
 cluster text (--raw / --norm), or `UNRESOLVED <what>` on stderr (exit 2) —
 never a sha for a cluster it could not fully resolve.
 
@@ -32,12 +33,29 @@ wrong function fails it and resolution stops (exit 2) instead of hashing a
 neighbour. Anchors are taken from the FIRST bundle copy (2.1.270+ embeds the
 bundle more than once; copies are byte-identical).
 
-NORMALIZATION is the 2026-09-19 H4 seed's, verbatim
-(reports/2026-09-19-h4-matcher-routing-fingerprint-cc-2.1.278/norm.py): rename
-identifiers by first appearance, keep keywords and `.property` names. It also
-renames words inside string literals — a seed quirk kept deliberately, because
-changing it would change every recorded sha in config/cc-matcher-routing.tsv.
-The concatenation order S,R,C,N,A reproduces the seed's output byte-for-byte.
+NORMALIZATION — versioned, because a normalizer change moves every sha and the ledger
+(config/cc-matcher-routing.tsv) records which version produced each row:
+  v1  the 2026-09-19 H4 seed's, verbatim
+      (reports/2026-09-19-h4-matcher-routing-fingerprint-cc-2.1.278/norm.py): a regex that
+      renames every word not preceded by [A-Za-z0-9_$.] by first appearance, keeping keywords.
+      Two defects, both over/under-normalization of the SAME token class: (a) a word after the
+      `...` spread reads as a `.property` and stays literal, so the minifier's free choice of
+      receiver name in `...h.hookMatcherFamilyNames` reads as a routing change (2.1.295:
+      `...h.` -> `...y.`, nothing else moved); (b) words inside string, template and regex
+      literals are renamed, so `"PostModelSwitch"` -> `"PostModelSwap"` is INVISIBLE.
+      Kept only so the rows measured under it — 2.1.273/2.1.276, whose binaries are gone —
+      stay reproducible (`--nv 1`); never the default.
+  v2  (default, 2026-10-09) a small JS lexer. Identifiers are renamed by first appearance
+      wherever they are bindings or references, including after `...`; a word after a single
+      `.` (incl. `?.`) is a property name and stays literal; keywords stay literal; string,
+      template-text and regex-literal bodies stay literal byte for byte, while identifiers
+      inside a template `${...}` are renamed like any other code. An unterminated literal is
+      UNRESOLVED (exit 2), never a sha. Numbering stays cluster-GLOBAL (not per scope): bun
+      re-picks local names consistently across the cluster (2.1.295 moved g->h, h->y in all
+      three functions that had them), which this absorbs; a rename confined to one function
+      that collides with another function's names would still read CHANGED — loud, never silent.
+The concatenation order S,R,C,N,A is fixed (under v1 it reproduces the seed's output
+byte-for-byte).
 """
 import hashlib
 import re
@@ -136,7 +154,8 @@ def resolve(data):
     return S, R, C, N, A
 
 
-def normalize(s):
+def normalize_v1(s):
+    """The H4 seed's normalizer, verbatim. Frozen: the v1 ledger rows depend on its bytes."""
     ids = {}
 
     def rep(m):
@@ -147,13 +166,170 @@ def normalize(s):
     return re.sub(r'(?<![A-Za-z0-9_$.])[A-Za-z_$][A-Za-z0-9_$]*', rep, s)
 
 
+IDENT = re.compile(r'[A-Za-z_$][A-Za-z0-9_$]*')
+NUMBER = re.compile(r'(?:\d[A-Za-z0-9_]*(?:\.[A-Za-z0-9_]*)?|\.\d[A-Za-z0-9_]*)')
+# After these, `/` starts a regex literal; after an identifier, number, `)` `]` `}` it divides.
+REGEX_AFTER_KW = {'return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void',
+                  'throw', 'case', 'do', 'else', 'await'}
+
+
+def normalize_v2(s):
+    """Rename identifiers by first appearance; keep keywords, `.property` names and the bodies
+    of string / template / regex literals literal. See the module docstring (v2)."""
+    ids = {}
+    out = []
+    n = len(s)
+
+    def quoted(i, q):  # s[i] == q; returns index just past the closing quote
+        j = i + 1
+        while j < n:
+            c = s[j]
+            if c == '\\':
+                j += 2
+                continue
+            if c == q:
+                return j + 1
+            if c == '\n':
+                break
+            j += 1
+        raise Unresolved(f'normalizer: unterminated {q} string literal at offset {i}')
+
+    def regex(i):  # s[i] == '/'; returns index just past the flags
+        j = i + 1
+        in_class = False
+        while j < n:
+            c = s[j]
+            if c == '\\':
+                j += 2
+                continue
+            if c == '\n':
+                break
+            if in_class:
+                in_class = c != ']'
+            elif c == '[':
+                in_class = True
+            elif c == '/':
+                j += 1
+                while j < n and (s[j].isalnum() or s[j] in '_$'):
+                    j += 1
+                return j
+            j += 1
+        raise Unresolved(f'normalizer: unterminated regex literal at offset {i}')
+
+    def code(i, in_template):
+        """Lex code from i. In a template `${...}` stop at the brace that closes it."""
+        depth = 0
+        prev = None  # ('id'|'kw'|'num'|'lit'|'dot'|'punct', text) of the last token
+        while i < n:
+            c = s[i]
+            if c in ' \t\r\n':
+                out.append(c)
+                i += 1
+                continue
+            if c in '"\'':
+                j = quoted(i, c)
+                out.append(s[i:j]); prev = ('lit', ''); i = j
+                continue
+            if c == '`':
+                i = template(i); prev = ('lit', '')
+                continue
+            if s.startswith('//', i):
+                j = s.find('\n', i)
+                j = n if j < 0 else j
+                out.append(s[i:j]); i = j
+                continue
+            if s.startswith('/*', i):
+                j = s.find('*/', i + 2)
+                if j < 0:
+                    raise Unresolved(f'normalizer: unterminated comment at offset {i}')
+                out.append(s[i:j + 2]); i = j + 2
+                continue
+            if c == '/':
+                divides = prev is not None and (
+                    prev[0] in ('id', 'num', 'lit') or (prev[0] == 'punct' and prev[1] in ')]}')
+                    or (prev[0] == 'kw' and prev[1] not in REGEX_AFTER_KW))
+                if not divides:
+                    j = regex(i)
+                    out.append(s[i:j]); prev = ('lit', ''); i = j
+                    continue
+            m = NUMBER.match(s, i)
+            if m and (c.isdigit() or prev is None or prev[0] != 'id'):
+                out.append(m.group(0)); prev = ('num', ''); i = m.end()
+                continue
+            m = IDENT.match(s, i)
+            if m:
+                w = m.group(0)
+                if prev is not None and prev[0] == 'dot':
+                    out.append(w); prev = ('id', w)          # .property / ?.property
+                elif w in KW:
+                    out.append(w); prev = ('kw', w)
+                else:
+                    out.append(ids.setdefault(w, f"ID{len(ids)}")); prev = ('id', w)
+                i = m.end()
+                continue
+            if s.startswith('...', i):
+                out.append('...'); prev = ('punct', '...'); i += 3   # spread/rest: NOT a property dot
+                continue
+            if c == '.':
+                out.append(c); prev = ('dot', '.'); i += 1
+                continue
+            if in_template:
+                if c == '{':
+                    depth += 1
+                elif c == '}':
+                    if depth == 0:
+                        return i
+                    depth -= 1
+            out.append(c); prev = ('punct', c); i += 1
+        if in_template:
+            raise Unresolved('normalizer: unterminated template ${...} expression')
+        return i
+
+    def template(i):  # s[i] == '`'; returns index just past the closing backtick
+        out.append('`')
+        j = i + 1
+        while j < n:
+            c = s[j]
+            if c == '\\':
+                out.append(s[j:j + 2]); j += 2
+                continue
+            if c == '`':
+                out.append('`')
+                return j + 1
+            if s.startswith('${', j):
+                out.append('${')
+                j = code(j + 2, True)
+                out.append('}')
+                j += 1
+                continue
+            out.append(c); j += 1
+        raise Unresolved(f'normalizer: unterminated template literal at offset {i}')
+
+    code(0, False)
+    return ''.join(out)
+
+
+NORMALIZERS = {1: normalize_v1, 2: normalize_v2}
+NORM_VERSION = 2
+
+
 def main(argv):
     mode = 'sha'
+    nv = NORM_VERSION
     args = list(argv)
+    if args == ['--print-nv']:
+        print(NORM_VERSION)
+        return 0
+    if len(args) >= 2 and args[0] == '--nv':
+        if args[1] not in ('1', '2'):
+            print(f'unknown normalizer version {args[1]!r} (known: 1, 2)', file=sys.stderr)
+            return 64
+        nv = int(args[1])
+        args = args[2:]
     if args and args[0] in ('--raw', '--norm'):
         mode = args.pop(0)[2:]
     if len(args) != 1:
-        print('usage: cc-matcher-routing-fingerprint.py [--raw|--norm] <bundle>', file=sys.stderr)
+        print('usage: cc-matcher-routing-fingerprint.py [--nv 1|2] [--raw|--norm] <bundle>', file=sys.stderr)
         return 64
     try:
         data = open(args[0], 'rb').read()
@@ -162,19 +338,20 @@ def main(argv):
         return 2
     try:
         parts = resolve(data)
+        raw = '\n'.join(data[s:e].decode('latin-1') for _, s, e in parts)
+        norm = NORMALIZERS[nv](raw)
     except Unresolved as e:
         print(f'UNRESOLVED {e}', file=sys.stderr)
         return 2
-    raw = '\n'.join(data[s:e].decode('latin-1') for _, s, e in parts)
     if mode == 'raw':
         sys.stdout.write(raw)
         return 0
-    norm = normalize(raw)
     if mode == 'norm':
         sys.stdout.write(norm)
         return 0
     print('sha256 ' + hashlib.sha256(norm.encode('latin-1')).hexdigest())
     print('symbols ' + ' '.join(f'{k}={p[0]}' for k, p in zip('SRCNA', parts)))
+    print(f'norm v{nv}')
     return 0
 
 
