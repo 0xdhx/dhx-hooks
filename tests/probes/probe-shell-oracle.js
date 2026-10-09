@@ -6,7 +6,7 @@
 //   selftest itself proves before any seed runs; the only host writes are a mkdtempSync root
 //   holding the seccomp filter, the hooked rc copies, stub libs, and `git show` exports of
 //   dhx/lib at the seeds' revisions)
-// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 8 runtime-scope cases + 39 seeds
+// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 9 runtime-scope cases + 39 seeds
 //   at HEAD + their pre-fix revisions; ~30 s idle, more under load)
 //
 // probe-shell-oracle.js
@@ -500,6 +500,7 @@ async function sandboxSections() {
         ['bash-c-fn', "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'", 'worker() { :; }\n', ['git'], true, 'a function a literal `bash -c` body defines, after runtime text defined the name'],
         ['eval-fn', "eval \"$(cat f)\"; eval 'worker() { git --version; }'; worker", 'worker() { :; }\n', ['git'], true, 'a function a literal eval operand defines, after runtime text defined the name'],
         ['no-carrier', "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'", 'worker() { :; }\n', ['git', 'bash', 'worker'], true, 'the same, with the `bash -c` carrier itself missing from the extractor\'s view (image scope alone)'],
+        ['no-carrier-fork', "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'; :", 'worker() { :; }\n', ['git', 'bash', 'worker'], true, 'the same in a separate process (the `bash -c` forked, not run in place), its carrier missing too'],
         ['fn-forked', 'eval "$(cat f)"; worker | cat; echo $(worker)', 'worker() { git --version; }\n', ['git'], false, 'a runtime-defined function called in a pipeline stage and a `$( )`'],
         ['stage-fn', '. ./lib.sh; eval "$(cat f)"', 'sfn | cat\n', ['git', 'sfn'], false, 'the call of a sourced function in a pipeline stage of runtime eval text',
           [['file', 'lib.sh', 'sfn() { git --version; }\n']], 'sfn'],
