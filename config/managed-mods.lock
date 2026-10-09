@@ -4,7 +4,7 @@
   "root": "/opt/dhx-mods",
   "marketplace_json": "sha256:d012b15746ab6560279df94499c99865f64bb9f11a42d2398f0a8cfab6d97b7f",
   "plugins": {
-    "compactptr@dhx-mods": "sha256:209adfe80dd523bf4a5072044a93015081c8deebf69509b358991cd63cbbb43d",
-    "opsband@dhx-mods": "sha256:10db6b894aad160ed84ce65774f5efcabe3cfa75e2997e54caaf4ed2d0d15460"
+    "compactptr@dhx-mods": "sha256:e8a416ef8b8865a6f053d6c20a530d5e16cb11b0893e6d30949374fe0c501a27",
+    "opsband@dhx-mods": "sha256:c2b99933a6e3fea859bcbe0020bc4315a1bf449833f1c3ec25504c99d9956cc9"
   }
 }
