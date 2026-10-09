@@ -321,7 +321,7 @@ A probe is a **supersession-watchdog probe** when it asserts the negative premis
 - `# SAFE_FOR_LIVE: yes|no` — `yes` if the probe is read-only against live state (e.g., file-gated wrapper edit); `no` if it requires sandbox isolation (e.g., subprocess invocation against `CLAUDE_CONFIG_DIR=$mktemp_d`).
 - `# RUNTIME: ~Ns` — order-of-magnitude wallclock budget; informs operator scheduling.
 
-These tags are a **supersession-watchdog convention only** — regression and integration probes do NOT need them retroactively.
+`SAFE_FOR_LIVE` is **mandatory on every probe**, not only supersession watchdogs — `probe-safe-for-live-tags.sh` (D-29) fails the suite on a `probe-*.sh` / `probe-*.js` missing the tag or its `SAFE_FOR_LIVE.md` row. `RUNTIME` remains a supersession-watchdog convention.
 
 **"Arm the probe" gesture (D-16/D-17 convention; live-capture-style probes):**
 
@@ -374,7 +374,7 @@ A probe is a **schema-evolution probe** when it answers "should we migrate this 
 - **Re-run** at each milestone close to detect regression OR validate that the migration is needed.
 - **Retired** when the migration ships (REFUTE → close as not-needed; PASS → schedule v1.x impl phase).
 
-**Header tag convention:** schema-evolution probes carry `# SAFE_FOR_LIVE: yes` (read-only against live state by design — they SCAN, they don't mutate). Per D-24 strengthened parity test, every probe in `tests/probes/*.sh` MUST carry the `# SAFE_FOR_LIVE:` header (yes or no); missing headers fail the parity test.
+**Header tag convention:** schema-evolution probes carry `# SAFE_FOR_LIVE: yes` (read-only against live state by design — they SCAN, they don't mutate). Per D-24 strengthened parity test, every `tests/probes/probe-*.sh` and `probe-*.js` MUST carry the `# SAFE_FOR_LIVE:` header (`// SAFE_FOR_LIVE:` in .js; yes or no) and a `SAFE_FOR_LIVE.md` row; `probe-safe-for-live-tags.sh` fails on either missing.
 
 **Soft-verdict semantics (SCHEMA-02 pattern):** observation-only probes emit per-cell JSONL verdicts; aggregator computes HIGH/MED/LOW consensus per SCHEMA-05. HIGH gate required for irreversible decisions. Anything other than HIGH defaults to REFUTE preserving the existing branch. Per D-18a (cross-AI review), verdicts derive from CC's structured event stream (`claude -p --output-format stream-json --include-hook-events --verbose`), NOT from file content.
 
