@@ -89,6 +89,13 @@ TMPROOT=$(mktemp -d)
 [[ -n "$TMPROOT" && -d "$TMPROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMPROOT (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
+# Every child inherits a TMPDIR inside TMPROOT, so its scratch dies with it. Before
+# 2026-10-09 the copied stop-sync probe wrote its withheld baseline into the
+# CALLER's TMPDIR from sections 3 and 4a, two dirs per run, against this file's
+# own "writes nothing outside its own mktemp root".
+export TMPDIR="$TMPROOT/tmp"
+mkdir -p "$TMPDIR" || { echo "FAIL fixture setup: mkdir failed for TMPDIR='$TMPDIR'"; exit 1; }
+
 # ═══ 1. run-probes.sh exports DHX_PROBE_HERMETIC on the tier filter, not bare ══
 SB="$TMPROOT/sandbox"
 mkdir -p "$SB/scripts" "$SB/tests/probes"
