@@ -12,7 +12,8 @@
 //    eval / env -S / xargs / find -exec / shell-stdin bodies unwrapped, and wsl.exe / stdin-fed
 //    root shells (sudo -i / -s, doas -s, pkexec, run0) with the files wrappers write and the
 //    directory they run in (2026-10-07); $( ) recursed, and a case pattern's `)` never closes
-//    a `$( )` (2026-10-08) — while
+//    a `$( )` (2026-10-08); `case`/`esac` inside an array literal or a `[[ ]]` test are data,
+//    and `;&` / `;;&` end a case arm like `;;` (2026-10-08) — while
 //    quoted text, grep patterns, commit messages and non-shell heredoc bodies stay data; and a
 //    body whose command head is built at runtime is reported OPAQUE. The matcher
 //    (dhx/lib/deny-rules.js) reproduces Claude Code's Bash rule shapes (legacy `X:*` prefix,
@@ -216,6 +217,54 @@ cell('control: case after a redirection is not the keyword', 'x=$(>/dev/null cas
 cell('control: an array literal holding case', 'x=$(a=(case x in y); echo ${a[0]}); git push -f', { want: ['git push -f'] });
 cell('control: a closed case $( ) then a command', 'echo "$(case x in x) true;; esac)"; git push --force', { want: ['git push --force'] });
 cell('control: arithmetic $(( )) then a command', 'echo $((1+2)); git push -f', { want: ['git push -f'] });
+
+console.log('--- case keyword in data, and fall-through arm ends (shell oracle 2026-10-08) ---');
+// Inside an array literal or a `[[ ]]` test every word is data, so `case` / `esac` there are not
+// reserved words and must not open or close a case. `;&` (and `;;&`) end a case arm like `;;`, so
+// the next pattern is never a command; a nested case's `esac;;` still ends the OUTER arm.
+// Before the fix a keyword-shaped pattern after `;&` (`[[)`) hid every later command too.
+cell('R1 brief repro: case in an array literal', 'a=(case x in y); git push -f', { want: ['git push -f'] });
+cell('R2 a=(case)', 'a=(case); git push -f', { want: ['git push -f'] });
+cell('R3 a+=(case x in y)', 'a+=(case x in y); git push -f', { want: ['git push -f'] });
+cell('R4 declare -a a=(case x in y)', 'declare -a a=(case x in y); git push -f', { want: ['git push -f'] });
+cell('R5 array literal holding case, then &&', 'a=(case x in y) && git push -f', { want: ['git push -f'] });
+cell('R6 multi-line array literal holding case', 'a=(\ncase x in y\n); git push -f', { want: ['git push -f'] });
+cell('R7 brief miss-builtin shape: array literal holding case inside $( )', 'x=$(a=(case x in y); echo ${a[0]}); id',
+  { want: ['echo ${a[0]}', 'id'] });
+cell('R8 array literal holding case in a function body', 'f() { a=(case x); git push -f; }; f', { want: ['git push -f'] });
+cell('R9 array literal holding esac in a case body', 'case x in x) a=(esac); git push -f;; esac', { want: ['git push -f'] });
+cell('R10 array literal holding case in a case body', 'case x in x) a=(case x in y); git push -f;; esac', { want: ['git push -f'] });
+cell('R11 case inside a [[ ]] test', '[[ a && case ]]; git push -f', { want: ['git push -f'] });
+cell('R12 esac inside a [[ ]] test in a case body', 'case x in x) [[ a && esac ]]; git push -f;; esac', { want: ['git push -f'] });
+const FALL_X = 'case x in x) true;& y) id;; esac';
+cell('R13 ;& ends the arm: the next pattern is not a command', FALL_X, { only: ['true', 'id'] });
+cell('R14 ;& ends the arm, (x) spelling', 'case x in (x) true;& (y) id;; esac', { only: ['true', 'id'] });
+cell('R15 chained ;& arms', 'case x in x) true;& y) id;& z) uname;; esac', { only: ['true', 'id', 'uname'] });
+cell('R16 a newline after ;&', 'case x in x) true;&\ny) id;; esac', { only: ['true', 'id'] });
+cell('R17 ;& before | alternatives', 'case x in a|b) true;& c|d) id;; esac', { only: ['true', 'id'] });
+cell('R18 a [[ pattern after ;& no longer hides later commands', 'case x in x) true;& [[) id;; esac; git push -f',
+  { want: ['id', 'git push -f'], absent: ['[['] });
+cell('R19 ;& inside a quoted $( )', 'echo "$(case x in x) true;& y) id;; esac)"', { want: ['true', 'id'], absent: ['y'] });
+cell('R20 ;& in a loop', 'for i in a; do case $i in a) true;& b) id;; esac; done', { want: ['true', 'id'], absent: ['b'] });
+cell('R21 nested esac;; ends the outer arm', 'case x in x) case y in y) true;; esac;; w) uname;; esac', { only: ['true', 'uname'] });
+cell('R22 nested esac;& ends the outer arm', 'case x in x) case y in y) true;& z) id;; esac;& w) uname;; esac',
+  { only: ['true', 'id', 'uname'] });
+cell('R23 a [[ pattern after a nested esac;; no longer hides later commands',
+  'case x in x) case y in y) true;; esac;; [[) id;; esac; git push -f', { want: ['git push -f'], absent: ['[['] });
+twin('twin: ;& arms read x) as (x)', FALL_X, 'case x in (x) true;& (y) id;; esac');
+// Controls: right before and after the fix.
+cell('C1 control: array literal leading with esac', 'a=(esac case); git push -f', { want: ['git push -f'] });
+cell('C2 control: case mid-array', 'a=(x case y); git push -f', { want: ['git push -f'] });
+cell('C3 control: [0]=case in an array', 'a=([0]=case x); git push -f', { want: ['git push -f'] });
+cell('C4 control: array literal then a command word', 'a=(x y) id', { only: ['id'] });
+cell('C5 control: ;;& ends the arm', 'case x in x) true;;& y) id;; esac', { only: ['true', 'id'] });
+cell('C6 control: ;;& ends the arm, (x) spelling', 'case x in (x) true;;& (y) id;; esac', { only: ['true', 'id'] });
+cell('C7 control: a [[ pattern after ;;&', 'case x in x) true;;& [[) id;; esac; git push -f', { want: ['id', 'git push -f'] });
+cell('C8 control: ;; arms', 'case x in x) true;; y) id;; esac', { only: ['true', 'id'] });
+cell('C9 control: ; before an &> redirect is not a fall-through', 'case x in x) true; &>/dev/null id;; esac',
+  { want: ['true', 'id'] });
+cell('C10 control: a background & before ;;', 'case x in x) true & ;; y) id;; esac', { only: ['true', 'id'] });
+cell('C11 control: a command after esac', 'case x in x) true;; esac; id', { only: ['true', 'id'] });
 
 console.log('--- data stays data ---');
 cell('rg pattern', "rg -n 'git push --force' docs/", { only: ['rg -n git push --force docs/'] });

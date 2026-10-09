@@ -537,6 +537,14 @@ _run "$CWD" 'echo "$(case x in x) git push --force;; esac)"'
 _assert_block "T11h: a push in a case arm inside a quoted \$( ) (shell oracle 2026-10-08)"
 _run "$CWD" 'echo $(case x in x) git push --force;; esac)'
 _assert_block "T11i: a push in a case arm inside an unquoted \$( ) (shell oracle 2026-10-08)"
+_run "$CWD" 'a=(case x in y); git push --force'
+_assert_block "T11j: a push after an array literal holding case (shell oracle 2026-10-08)"
+_run "$CWD" 'case x in x) true;& [[) git push --force;; esac'
+_assert_block "T11k: a push in the arm after ;& with a [[ pattern (shell oracle 2026-10-08)"
+_run "$CWD" '[[ a && case ]]; git push --force'
+_assert_block "T11l: a push after a [[ ]] test holding case (shell oracle 2026-10-08)"
+_run "$CWD" 'a=(case x in y); git status'
+_assert_allow "T11m: control, git status after an array literal holding case (shell oracle 2026-10-08)"
 _run "$CWD" "bash -c 'git push --force'"
 _assert_block "T12: bash -c body"
 _run "$CWD" "(git push origin +main)"

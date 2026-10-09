@@ -128,6 +128,13 @@ expect('ANSI-C hex escape spells git', "$'\\x67it' push --force o", 'block', /gi
 expect('a push in a case arm inside a quoted $( )', 'echo "$(case x in x) git push --force o;; esac)"', 'block', /git push --force \*/);
 expect('a push in a case arm inside an unquoted $( )', 'echo $(case x in x) git push --force o;; esac)', 'block', /git push --force \*/);
 expect('control: a harmless case arm inside $( )', 'echo "$(case x in x) git status;; esac)"', 'allow');
+// Brief 2026-10-08 extractor-reads-case-in-an-array-literal: `case` in data, and `;&` arm ends.
+expect('a push after an array literal holding case', 'a=(case x in y); git push --force o', 'block', /git push --force \*/);
+expect('a push in the arm after ;& with a [[ pattern', 'case x in x) true;& [[) git push --force o;; esac', 'block',
+  /git push --force \*/);
+expect('a pattern word after ;& is not a command (was a false refusal)', 'case x in x) true;& get-shit-done-cc) id;; esac', 'allow');
+expect('control: git status after an array literal holding case', 'a=(case x in y); git status', 'allow');
+expect('control: a pattern word after ;;& is not a command', 'case x in x) true;;& get-shit-done-cc) id;; esac', 'allow');
 expect('bash heredoc stdin', "bash <<'EOF'\nnpx gsd-core\nEOF", 'block', /npx \*gsd-core\*/);
 expect('$( ) in unquoted heredoc', 'cat > p.md <<EOF\nrun `npm install -g @opengsd/gsd-core@1`\nEOF', 'block', /npm ins\*gsd-core\*/);
 expect('quoted --force dequoted', 'git push "--force" origin', 'block', /git push --force \*/);
