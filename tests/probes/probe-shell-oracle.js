@@ -350,6 +350,13 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     eq(run(ci, [[['printf', 'x'], [], '0.1'], [['xargs', '-0', '-iR', 'sh', '-c', 'rg -F R f'], [], '0.2'], [['sh', '-c', 'rg -F R f'], ['xargs'], '0.2.3'], [['rg', '-F', 'R', 'f'], ['xargs', 'sh -c'], '0.2.3.4']],
       sti, `${N(101)}printf x\n${N(102)}xargs -0 -iR sh -c 'rg -F "R" f'\n`),
     [], 'runtime: xargs `-iR` (replace string attached to the deprecated -i) is a replace string too');
+    // A replace string after an option that takes its own argument (`-n 1 -I{}`).
+    const cn = 'printf x | xargs -n 1 -I{} sh -c \'rg -F "{}" f\'';
+    const stn = ST(root, [100, 101], [100, 102], [102, ['xargs', '-n', '1', '-I{}', 'sh', '-c', 'rg -F "{}" f']],
+      [102, 103], [103, ['sh', '-c', 'rg -F "`grep -q x`" f']], [103, 104], [104, ['grep', '-q', 'x']]);
+    eq(run(cn, [[['printf', 'x'], [], '0.1'], [['xargs', '-n', '1', '-I{}', 'sh', '-c', 'rg -F {} f'], [], '0.2'], [['sh', '-c', 'rg -F {} f'], ['xargs'], '0.2.3'], [['rg', '-F', '{}', 'f'], ['xargs', 'sh -c'], '0.2.3.4']],
+      stn, `${N(101)}printf x\n${N(102)}xargs -n 1 '-I{}' sh -c 'rg -F "{}" f'\n`),
+    [], 'runtime: an xargs replace string after an option that takes its own argument (`-n 1 -I{}`) is still one');
   }
 
   // Scope (2026-10-09 review of 6f6695e9, Codex): a runtime attribution holds only in the shell

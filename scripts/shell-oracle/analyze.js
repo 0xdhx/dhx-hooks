@@ -410,17 +410,28 @@ const shellKey = (argv) => {
   const i = body === null ? argv.length : argv.lastIndexOf(body);
   return [baseName(argv[0]), ...argv.slice(1, i)].join(' ');
 };
-// xargs' replace string (-I R, -IR, -i, -iR, --replace[=R]), or null.
+// xargs' replace string (-I R, -IR, -i, -iR, --replace[=R]), or null — read the way GNU
+// xargs' getopt_long reads its options: a short cluster ends at an option that takes an
+// argument (attached, or the next word: `-n 1 -I{}`, `-0n1`), -e / -i / -l take theirs
+// attached only, and the long options that require one may take the next word.
+const XARGS_ARG = new Set(['a', 'd', 'E', 'I', 'L', 'n', 'P', 's']);
+const XARGS_OPT = new Set(['e', 'i', 'l']);
+const XARGS_LONG_ARG = new Set(['--arg-file', '--delimiter', '--max-args', '--max-procs', '--max-chars', '--process-slot-var']);
 const xargsReplace = (words) => {
   for (let i = 1; i < words.length; i++) {
     const a = words[i];
-    if (a === '-I') return words[i + 1] ?? null;
-    if (a.startsWith('-I')) return a.slice(2);
-    if (a === '-i' || a === '--replace') return '{}';
-    // -i takes its (deprecated, optional) replace string attached: `-iR` replaces R.
-    if (a.startsWith('-i')) return a.slice(2);
+    if (a === '--' || a === '-' || !a.startsWith('-')) return null;
+    if (a === '--replace') return '{}';
     if (a.startsWith('--replace=')) return a.slice(10);
-    if (!a.startsWith('-')) return null;
+    if (a.startsWith('--')) { if (XARGS_LONG_ARG.has(a)) i++; continue; }
+    for (let j = 1; j < a.length; j++) {
+      const ch = a[j];
+      if (ch === 'I') return a.slice(j + 1) || (words[i + 1] ?? null);
+      // -i takes its (deprecated, optional) replace string attached: `-iR` replaces R.
+      if (ch === 'i') return a.slice(j + 1) || '{}';
+      if (XARGS_ARG.has(ch)) { if (j === a.length - 1) i++; break; }
+      if (XARGS_OPT.has(ch)) break;
+    }
   }
   return null;
 };
