@@ -47,16 +47,25 @@
 # $HOOKS_DIR/<name> -> $DHX_REPO_ROOT/<name>, 48 of 48 since dhx/poll-guard.sh was renamed
 # dhx/dhx-poll-guard.sh. That is what lets a MISSING link name its source at all, and it is what
 # makes WRONG_TARGET exact: before, the check accepted a link resolving ANYWHERE under the repo
-# root, so a link pointing at a different dhx script read healthy.
+# root, so a link pointing at a different dhx script read healthy. The dispatchers that live
+# beside the plugin manifest follow the same contract one directory over: a name absent from
+# DHX_REPO_ROOT is looked up in <DHX_REPO_ROOT>/../dhx-plugin/plugins/dhx/hooks/.
+#
+# DHX_REPO_ROOT is the DELIVERED tree's dhx/ (scripts/lib/dhx-delivery.sh dd_live_root): the repo
+# before cutover, ~/.local/share/dhx-guards/current/dhx after. Comparisons use its canonical form;
+# the <source> a row prints keeps the form the caller passed, so a repair relinks through
+# `current` and never pins a link to one deployed sha (which the next deploy would leave behind).
 
 hw_classify() {
   local manifest="$1" plugin_root="$2" dhx_repo_root="$3" hooks_dir="$4"
   [[ -f "$manifest" ]] || return 0
-  local cmdline path real name link src src_real link_real cause
+  local cmdline path real name link src src_c src_real link_real cause raw_root="$dhx_repo_root" plug_raw plug_c
   # Canonicalise the root ONCE, so a source's real path is its plain path unless the source is
   # itself a symlink. A per-entry `readlink -f "$src"` was measured at +52ms across the 48 live
   # entries (every one of which is a symlink, so it cannot be skipped by branch) — 2026-09-25.
   dhx_repo_root=$(readlink -f "$dhx_repo_root" 2>/dev/null || printf '%s' "$dhx_repo_root")
+  plug_raw="$(dirname "$raw_root")/dhx-plugin/plugins/dhx/hooks"
+  plug_c="$(dirname "$dhx_repo_root")/dhx-plugin/plugins/dhx/hooks"
   # One node call both parses and extracts; exit 3 is the parse verdict. The parser is
   # JSON.parse — the plugin loader's own — over a FATAL UTF-8 decode that keeps a BOM, so the
   # accepted language is JSON itself. It was jq until 2026-09-26, and jq's is not: it exits 0 on
@@ -133,8 +142,13 @@ hw_classify() {
 
     name="${path##*/}"
     link="$hooks_dir/$name"
-    src="$dhx_repo_root/$name"
-    if [[ ! -f "$src" ]]; then
+    src="$raw_root/$name"
+    src_c="$dhx_repo_root/$name"
+    if [[ ! -f "$src_c" && -f "$plug_c/$name" ]]; then
+      src="$plug_raw/$name"
+      src_c="$plug_c/$name"
+    fi
+    if [[ ! -f "$src_c" ]]; then
       # No source to link to. A link that still resolves to SOME existing file keeps the hook
       # firing, but it is not the contract, so it is counted all the same.
       printf 'SCRIPT_MISSING\t%s\t-\t%s\n' "$link" "$cmdline"
@@ -143,8 +157,8 @@ hw_classify() {
     cause=""
     if [[ -L "$link" ]]; then
       link_real=$(readlink -f "$link" 2>/dev/null || true)
-      src_real="$src"
-      [[ -L "$src" ]] && src_real=$(readlink -f "$src" 2>/dev/null || true)
+      src_real="$src_c"
+      [[ -L "$src_c" ]] && src_real=$(readlink -f "$src_c" 2>/dev/null || true)
       if [[ ! -e "$link" || -z "$link_real" || "$link_real" != "$src_real" ]]; then
         cause=WRONG_TARGET
       fi

@@ -30,7 +30,14 @@ set -uo pipefail
 HERE="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
 manifest_default="/home/dhx/repos/hooks/dhx-plugin/plugins/dhx/hooks/hooks.json"
 manifest="${DHX_HOOKS_MANIFEST:-$manifest_default}"
-dhx_repo_root="${DHX_HOOKS_REPO_ROOT:-/home/dhx/repos/hooks/dhx}"
+# The DELIVERED tree's dhx/ — the root the health check counts against: the deployed copy once
+# delivery is cut over, else the repo (scripts/lib/dhx-delivery.sh dd_live_root). A repair relinks
+# to the <source> rows name, so this is what keeps it pointing through `current`.
+dd_root="/home/dhx/repos/hooks"
+if [[ -r "$HERE/lib/dhx-delivery.sh" ]] && source "$HERE/lib/dhx-delivery.sh" 2>/dev/null; then
+  dd_root=$(dd_live_root "$(dd_source_repo "$(dirname "$HERE")")")
+fi
+dhx_repo_root="${DHX_HOOKS_REPO_ROOT:-$dd_root/dhx}"
 hooks_dir="${DHX_HOOKS_INSTALL_DIR:-$HOME/.claude/hooks}"
 hw_lib="${DHX_HOOKS_WIRING_LIB:-$HERE/lib/hooks-wiring.sh}"
 

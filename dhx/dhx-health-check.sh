@@ -379,7 +379,22 @@ fi
 hooks_wiring="ok"
 manifest_default="/home/dhx/repos/hooks/dhx-plugin/plugins/dhx/hooks/hooks.json"
 manifest="${DHX_HOOKS_MANIFEST:-$manifest_default}"
-dhx_repo_root="${DHX_HOOKS_REPO_ROOT:-/home/dhx/repos/hooks/dhx}"
+# --- Hook delivery (2026-10-09) ---
+# The links must resolve into the DELIVERED tree: ~/.local/share/dhx-guards/current once delivery
+# is cut over, else the repo — scripts/lib/dhx-delivery.sh dd_live_root, the root verify-hooks.sh
+# and hooks-wiring-status.sh use too. hooks_delivery is that lib's dd_health: are the live hooks
+# the deployed copy of main (ok | MISSING | LINKS:<n> | FAILED | PINNED | DRIFT)? A lib that
+# cannot load reads LIB_MISSING, never ok — the hooks_wiring rule below — and the root falls back
+# to the repo. Machine-wide: it reads $HOME paths and the repo only.
+hooks_delivery="LIB_MISSING"
+_hc_root=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
+dd_lib="${DHX_DELIVERY_LIB:-$_hc_root/scripts/lib/dhx-delivery.sh}"
+dhx_live_root="/home/dhx/repos/hooks"
+if [[ -r "$dd_lib" ]] && source "$dd_lib" 2>/dev/null && declare -F dd_health >/dev/null; then
+  dhx_live_root=$(dd_live_root "$(dd_source_repo "$_hc_root")")
+  hooks_delivery=$(dd_health)
+fi
+dhx_repo_root="${DHX_HOOKS_REPO_ROOT:-$dhx_live_root/dhx}"
 hooks_dir="${DHX_HOOKS_INSTALL_DIR:-$HOME/.claude/hooks}"
 hw_lib="${DHX_HOOKS_WIRING_LIB:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../scripts/lib/hooks-wiring.sh}"
 
@@ -460,7 +475,7 @@ mod_policy_windows="absent"
 
 tmp="$CACHE_FILE.tmp.$$"
 cat > "$tmp" <<EOF
-{"worktree_patches":"$wt_state","read_guard":"$rg_state","claude_md":"$claude_md_state","settings_chain":"$settings_chain","hooks_wiring":"$hooks_wiring","gsd_integrity":"$gsd_integrity","mod_policy_windows":"$mod_policy_windows","checked":$(date +%s)}
+{"worktree_patches":"$wt_state","read_guard":"$rg_state","claude_md":"$claude_md_state","settings_chain":"$settings_chain","hooks_wiring":"$hooks_wiring","hooks_delivery":"$hooks_delivery","gsd_integrity":"$gsd_integrity","mod_policy_windows":"$mod_policy_windows","checked":$(date +%s)}
 EOF
 mv -f "$tmp" "$CACHE_FILE"
 

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # scripts/verify-hooks.sh — post-install sanity check for dhx hook wiring.
 #
-# Confirms each dhx/*.{sh,js} source file has at least one symlink in
-# ~/.claude/hooks/ pointing to it. Name-agnostic: resolves symlinks by
-# target, so a source symlinked under a different link name still matches (none does since the
-# 2026-09-25 naming contract — scripts/lib/hooks-wiring.sh; the check stays name-agnostic anyway).
+# Confirms each dhx/*.{sh,js} source file — and each dispatcher in dhx-plugin/plugins/dhx/hooks/ —
+# has at least one symlink in ~/.claude/hooks/ resolving to its copy in the DELIVERED tree: the
+# deployed copy (~/.local/share/dhx-guards/current) once delivery is cut over, else this repo
+# (scripts/lib/dhx-delivery.sh dd_live_root; scripts/deploy-dhx-hooks.sh). Name-agnostic: resolves
+# symlinks by target, so a source symlinked under a different link name still matches (none does
+# since the 2026-09-25 naming contract — scripts/lib/hooks-wiring.sh; the check stays name-agnostic
+# anyway).
 # Reports:
 #   - OK      source is wired (shows the link name)
-#   - MISS    source exists, no symlink points to it — suggests ln -s
-#   - ORPHAN  symlink in hooks/ points into dhx/ but target no longer exists
+#   - MISS    source exists, no symlink resolves to its delivered copy — prints the fix
+#   - ORPHAN  symlink in hooks/ points into dhx/ or the deployed tree but the target is gone
 #   - COUNT   settings.json dhx hook command references (jq-resolved)
 #
 # Does NOT verify runtime behavior. After wiring is green, dispatch an
@@ -36,7 +39,14 @@ else
   REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 fi
 DHX_DIR="$REPO/dhx"
+PLUGIN_HOOKS_DIR="$REPO/dhx-plugin/plugins/dhx/hooks"
 HOOKS_DIR="$HOME/.claude/hooks"
+LIVE="$REPO"
+DD_HOME_SHOWN=""
+if [[ -r "$REPO/scripts/lib/dhx-delivery.sh" ]] && source "$REPO/scripts/lib/dhx-delivery.sh" 2>/dev/null; then
+  LIVE=$(dd_live_root "$REPO")
+  DD_HOME_SHOWN="$DD_HOME"
+fi
 SETTINGS="$(readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null || true)"
 
 MISSING=0
@@ -53,12 +63,18 @@ if [[ -d "$HOOKS_DIR" ]]; then
   done
 fi
 
-echo "Checking dhx/*.{sh,js} wiring against ${HOOKS_DIR}..."
+echo "Checking dhx/*.{sh,js} wiring against ${HOOKS_DIR} (delivered tree: ${LIVE})..."
 
 shopt -s nullglob
-for src in "$DHX_DIR"/*.sh "$DHX_DIR"/*.js; do
-  canonical=$(readlink -f "$src")
+for src in "$DHX_DIR"/*.sh "$DHX_DIR"/*.js "$PLUGIN_HOOKS_DIR"/*.sh; do
+  rel=${src#"$REPO"/}
   name=$(basename "$src")
+  canonical=$(readlink -f "$LIVE/$rel" 2>/dev/null || true)
+  if [[ -z "$canonical" || ! -f "$canonical" ]]; then
+    echo "  MISS  $name (not in the delivered tree $LIVE — commit it to main; the trigger deploys it)"
+    MISSING=$((MISSING+1))
+    continue
+  fi
 
   if [[ -n "${WIRED[$canonical]:-}" ]]; then
     link_name=$(basename "${WIRED[$canonical]}")
@@ -70,7 +86,7 @@ for src in "$DHX_DIR"/*.sh "$DHX_DIR"/*.js; do
     OK=$((OK+1))
   else
     echo "  MISS  $name"
-    echo "        fix:  ln -s $src $HOOKS_DIR/$name"
+    echo "        fix:  bash $REPO/scripts/deploy-dhx-hooks.sh link $rel"
     MISSING=$((MISSING+1))
   fi
 done
@@ -82,7 +98,7 @@ if [[ -d "$HOOKS_DIR" ]]; then
     [[ -L "$link" ]] || continue
     raw_target=$(readlink "$link")
     case "$raw_target" in
-      */repos/hooks/dhx/*|*/hooks/dhx/*)
+      */repos/hooks/dhx/*|*/hooks/dhx/*|*/repos/hooks/dhx-plugin/*|${DD_HOME_SHOWN:-/nonexistent}/*)
         if [[ ! -e "$link" ]]; then
           echo "  ORPHAN $(basename "$link") -> $raw_target (target missing)"
           ORPHAN=$((ORPHAN+1))
