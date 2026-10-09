@@ -396,7 +396,9 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   for (const [how, action, pre = ''] of [
     ['a backslash', 'g\\it --version'], ['empty quotes', 'g""it --version'], ['single quotes', "'g'it --version"],
     ['ANSI-C', "$'g\\x69t' --version"], ['a nested -c body', 'bash -c "g\\it --version"'], ['a $( ) body', 'x=$(g"i"t --version)'],
-    ['an assignment the action expands', '$A', "A='git --version'; "]]) {
+    ['an assignment the action expands', '$A', "A='git --version'; "],
+    // Round 4: the walk into nested text has no depth cap (it stopped at 8).
+    ...[9, 25].map((n) => [`${n} nested $( ) bodies`, Array.from({ length: n }).reduce((b) => `x=$(${b})`, 'g"i"t --version')])]) {
     eq(run(`${pre}set -T; trap '${action}' DEBUG; eval "$(cat f)"`, [[['set', '-T']], [['trap', action, 'DEBUG']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
       ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
       `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval ': | { :; }'\n${N(102, 2)}:\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 3, { sub: 1 })}exit\n`),

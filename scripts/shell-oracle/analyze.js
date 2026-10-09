@@ -526,34 +526,39 @@ function runtimeContext(ex, c = '', tokenize = null) {
   // every text it nests — a quoted body, a `$( )` / `<( )` — or of the literal assignment an
   // action of just `$A` expands. A name built at runtime (`${x}t`) is runtime. Read too widely, a
   // runtime command the trap also names is judged: a false finding, never a hidden one.
-  const words = (text, out, depth = 0) => {
-    if (!tokenize || depth > 8) return out;
-    let toks;
-    try { toks = tokenize(String(text)).tokens || []; } catch { return out; }
-    for (const t of toks) {
-      if (t.kind !== 'word') continue;
-      if (t.text) out.add(baseName(t.text));
-      if (t.text && (t.quoted !== 'none' || ASSIGN.test(t.text))) words(t.text.replace(ASSIGN, ''), out, depth + 1);
-      for (const b of t.subs || []) words(b, out, depth + 1);
-      if (t.procsub) words(t.procsub, out, depth + 1);
+  // Every word token of a text and of every text it nests — a quoted word's content, a `$( )` /
+  // `<( )` body, an assignment's value — read by a worklist, never under a depth cap: each nested
+  // text is strictly shorter than the text holding it, so the walk ends, and a cap is a place a
+  // literal command could hide (close review round 4: nine nested `$( )` in a trap action).
+  const nestedWords = (text) => {
+    const out = [];
+    if (!tokenize) return out;
+    const todo = [String(text)];
+    const seen = new Set();
+    while (todo.length) {
+      const s = todo.pop();
+      if (seen.has(s)) continue;
+      seen.add(s);
+      let toks;
+      try { toks = tokenize(s).tokens || []; } catch { continue; }
+      for (const t of toks) {
+        if (t.kind !== 'word') continue;
+        out.push(t);
+        if (t.text && (t.quoted !== 'none' || ASSIGN.test(t.text))) todo.push(t.text.replace(ASSIGN, ''));
+        for (const b of t.subs || []) todo.push(b);
+        if (t.procsub) todo.push(t.procsub);
+      }
     }
     return out;
   };
+  const words = (text, out) => {
+    for (const t of nestedWords(text)) if (t.text) out.add(baseName(t.text));
+    return out;
+  };
   const assigned = new Map();
-  if (tokenize) {
-    const collect = (text, depth = 0) => {
-      if (depth > 8) return;
-      let toks;
-      try { toks = tokenize(String(text)).tokens || []; } catch { return; }
-      for (const t of toks) {
-        if (t.kind !== 'word' || !t.text) continue;
-        const m = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(t.text);
-        if (m) (assigned.get(m[1]) || assigned.set(m[1], []).get(m[1])).push(t.text.slice(m[0].length));
-        if (t.quoted !== 'none') collect(t.text, depth + 1);
-        for (const b of t.subs || []) collect(b, depth + 1);
-      }
-    };
-    collect(c);
+  for (const t of nestedWords(c)) {
+    const m = t.text && /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(t.text);
+    if (m) (assigned.get(m[1]) || assigned.set(m[1], []).get(m[1])).push(t.text.slice(m[0].length));
   }
   const trapNames = new Set();
   const trapText = cmds.map((k) => {
@@ -576,19 +581,15 @@ function runtimeContext(ex, c = '', tokenize = null) {
   // Functions the string defines: at top level, in every eval operand and -c body the
   // extractor read (`bash -c 'worker() { … }; worker'`, `eval 'worker() { … }'`) — quoted at
   // top level, so the tokenizer reads them as data there — and in every literal assignment
-  // value (`A='worker() { … }'; eval "$A"`: the extractor resolves that eval from it). Each
+  // value, however deeply nested (`A='worker() { … }'; eval "$A"`: the extractor resolves that
+  // eval from it). Each
   // text is read on its own. A name read too widely makes a runtime function judged: a false
   // finding, never a hidden one.
-  const assignDefs = (text, depth = 0) => {
+  const assignDefs = (text) => {
     const out = new Set();
-    if (!tokenize || depth > 3) return out;
-    let toks;
-    try { toks = tokenize(String(text)).tokens || []; } catch { return out; }
-    for (const t of toks) {
-      if (t.kind !== 'word' || !ASSIGN.test(t.text)) continue;
-      const v = t.text.replace(ASSIGN, '');
-      for (const f of functionDefs(v, tokenize)) out.add(f);
-      for (const f of assignDefs(v, depth + 1)) out.add(f);
+    for (const t of nestedWords(text)) {
+      if (!ASSIGN.test(t.text)) continue;
+      for (const f of functionDefs(t.text.replace(ASSIGN, ''), tokenize)) out.add(f);
     }
     return out;
   };
