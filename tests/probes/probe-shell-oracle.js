@@ -6,7 +6,7 @@
 //   selftest itself proves before any seed runs; the only host writes are a mkdtempSync root
 //   holding the seccomp filter, the hooked rc copies, stub libs, and `git show` exports of
 //   dhx/lib at the seeds' revisions)
-// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 14 runtime-scope cases + 39 seeds
+// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 18 runtime-scope cases + 39 seeds
 //   at HEAD + their pre-fix revisions; ~30 s idle, more under load)
 //
 // probe-shell-oracle.js
@@ -390,6 +390,18 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
     `${N(100)}trap 'git --version' ERR\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'false && :'\n${N(100, 2)}false\n${N(100, 2)}git --version\n`),
   ['miss-exec:git'], 'runtime: control — a literal ERR trap fired for a runtime eval itself traces at the eval body\'s depth: judged by the trap\'s own text');
+  // The trap's command is read the way bash reads it (close review round 3, Codex): every literal
+  // spelling of `git` — and one nested in a quoted body, a `$( )`, or the literal assignment an
+  // action of just "$A" expands — is judged.
+  for (const [how, action, pre = ''] of [
+    ['a backslash', 'g\\it --version'], ['empty quotes', 'g""it --version'], ['single quotes', "'g'it --version"],
+    ['ANSI-C', "$'g\\x69t' --version"], ['a nested -c body', 'bash -c "g\\it --version"'], ['a $( ) body', 'x=$(g"i"t --version)'],
+    ['an assignment the action expands', '$A', "A='git --version'; "]]) {
+    eq(run(`${pre}set -T; trap '${action}' DEBUG; eval "$(cat f)"`, [[['set', '-T']], [['trap', action, 'DEBUG']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+      ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
+      `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval ': | { :; }'\n${N(102, 2)}:\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 3, { sub: 1 })}exit\n`),
+    ['miss-exec:git'], `runtime: control — a literal trap action spelling git with ${how} is read with quote removal: judged`);
+  }
   // FUNCNAME stays a runtime function's name inside a trap action fired in its body (close
   // review round 1, Codex): the trap traces one level deeper than the body, in the defining
   // image and in a pipeline stage that calls the function.
@@ -549,6 +561,10 @@ async function sandboxSections() {
           [['file', 'g', 'worker | cat\n']]],
         ['trap-exits', "set -T; trap 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then git --version; exit; fi' DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a literal DEBUG trap that exits a `{ … }` stage of runtime eval text before its body runs'],
         ['err-on-eval', "trap 'git --version' ERR; eval \"$(cat f)\"", 'false && :\n', ['git'], true, 'a literal ERR trap fired for a runtime eval itself'],
+        ['trap-backslash', "set -T; trap 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then g\\it --version; exit; fi' DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a literal trap that exits, spelling git `g\\it`'],
+        ['trap-nested', "set -T; trap 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then bash -c \"g\\it --version\"; exit; fi' DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a literal trap that exits, running git in a nested `bash -c`'],
+        ['trap-subst', "set -T; trap 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then x=$(g\"i\"t --version); exit; fi' DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a literal trap that exits, running git in a `$( )`'],
+        ['trap-var', "A='if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then git --version; exit; fi'; set -T; trap \"$A\" DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a trap whose action is a literal assignment it expands'],
         ['fn-forked', 'eval "$(cat f)"; worker | cat; echo $(worker)', 'worker() { git --version; }\n', ['git'], false, 'a runtime-defined function called in a pipeline stage and a `$( )`'],
         ['stage-fn', '. ./lib.sh; eval "$(cat f)"', 'sfn | cat\n', ['git', 'sfn'], false, 'the call of a sourced function in a pipeline stage of runtime eval text',
           [['file', 'lib.sh', 'sfn() { git --version; }\n']], 'sfn'],

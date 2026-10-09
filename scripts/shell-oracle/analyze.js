@@ -517,12 +517,45 @@ function runtimeContext(ex, c = '', tokenize = null) {
   // A command whose name a runtime carrier's own literal text spells is judged after all
   // (`bash -c "cd $R && git push"`: the git is the string's). Literal carriers never count.
   const carrierText = [...evals, ...bodies].filter((x) => x.rt).map((x) => x.text).join('\n');
-  // So is one a LITERAL trap action spells (`trap '… git …' DEBUG`): a trap fires wherever the
+  // So is one a LITERAL trap action runs (`trap '… git …' DEBUG`): a trap fires wherever the
   // shell is — inside a runtime eval's window at its body's own depth (an ERR trap for the eval
   // itself), in a forked child whose body never ran (a trap that exits) — and FUNCNAME / depth
   // cannot tell its records from runtime text there. The action is the extractor's own view of
-  // the `trap` command, kept when it misses a command inside it. Read too widely, a runtime
-  // command the trap also names is judged: a false finding, never a hidden one.
+  // the `trap` command, kept when it misses a command inside it, read the way bash reads it: the
+  // tokenizer's words (quote removal: `g\it`, `g""it`, `$'g\x69t'` are `git`), and the words of
+  // every text it nests — a quoted body, a `$( )` / `<( )` — or of the literal assignment an
+  // action of just `$A` expands. A name built at runtime (`${x}t`) is runtime. Read too widely, a
+  // runtime command the trap also names is judged: a false finding, never a hidden one.
+  const words = (text, out, depth = 0) => {
+    if (!tokenize || depth > 8) return out;
+    let toks;
+    try { toks = tokenize(String(text)).tokens || []; } catch { return out; }
+    for (const t of toks) {
+      if (t.kind !== 'word') continue;
+      if (t.text) out.add(baseName(t.text));
+      if (t.text && (t.quoted !== 'none' || ASSIGN.test(t.text))) words(t.text.replace(ASSIGN, ''), out, depth + 1);
+      for (const b of t.subs || []) words(b, out, depth + 1);
+      if (t.procsub) words(t.procsub, out, depth + 1);
+    }
+    return out;
+  };
+  const assigned = new Map();
+  if (tokenize) {
+    const collect = (text, depth = 0) => {
+      if (depth > 8) return;
+      let toks;
+      try { toks = tokenize(String(text)).tokens || []; } catch { return; }
+      for (const t of toks) {
+        if (t.kind !== 'word' || !t.text) continue;
+        const m = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(t.text);
+        if (m) (assigned.get(m[1]) || assigned.set(m[1], []).get(m[1])).push(t.text.slice(m[0].length));
+        if (t.quoted !== 'none') collect(t.text, depth + 1);
+        for (const b of t.subs || []) collect(b, depth + 1);
+      }
+    };
+    collect(c);
+  }
+  const trapNames = new Set();
   const trapText = cmds.map((k) => {
     const w = k.words || [];
     const h = headOf(w);
@@ -530,7 +563,10 @@ function runtimeContext(ex, c = '', tokenize = null) {
     let i = h + 1;
     while (i < w.length && /^-[lp]+$/.test(w[i])) i++;
     if (w[i] === '--') i++;
-    return i + 1 < w.length && w[i] !== '-' ? w[i] : '';
+    if (!(i + 1 < w.length && w[i] !== '-')) return '';
+    const v = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))$/.exec(w[i]);
+    for (const a of v ? assigned.get(v[1] || v[2]) || [] : [w[i]]) words(a, trapNames);
+    return w[i];
   }).filter(Boolean).join('\n');
   const spelled = (text, name) => {
     if (!name || !text) return false;
@@ -618,7 +654,8 @@ function runtimeContext(ex, c = '', tokenize = null) {
       }
       return false;
     },
-    spells: (name) => spelled(carrierText, name) || spelled(trapText, name),
+    spells: (name) => spelled(carrierText, name) || trapNames.has(name) || spelled(trapText, name),
+    trapNames,
     definedFunctions: (text) => functionDefs(text, tokenize),
     attach: (s, l, xt) => {
       st = s;
@@ -794,8 +831,11 @@ function markRuntime(xt, st, rt, launch = new Map()) {
     else if (b && level(r) === b.lvl && minLvl.get(`${k}\0${r.fn}`) === b.lvl) runtime = fnOk(b);
     else if (top && top.rt && r.depth === top.d + 1) runtime = fnOk(top);
     else if (r.fn && rtFn(r.fn, k) && fnBody(r, k)) runtime = true;
-    r.runtime = runtime;
     const rc = recordCommand(r.words);
+    // A command a literal trap action runs is the string's (runtimeContext trapNames) — here, not
+    // only at the verdict, so a shell such a record launches is not runtime either.
+    if (runtime && rc && rt.trapNames && rt.trapNames.has(rc.name)) runtime = false;
+    r.runtime = runtime;
     if (rc) lastCall.set(`${k}\0${rc.name}`, r.depth);
     if (rc && rc.name === 'eval') {
       const text = rc.words.slice(1).join(' ');
