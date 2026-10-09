@@ -6,7 +6,7 @@
 //   selftest itself proves before any seed runs; the only host writes are a mkdtempSync root
 //   holding the seccomp filter, the hooked rc copies, a stub lib, and `git show` exports of
 //   dhx/lib at the seeds' revisions)
-// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 29 seeds at HEAD + their
+// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 32 seeds at HEAD + their
 //   pre-fix revisions; ~30 s idle, more under load)
 //
 // probe-shell-oracle.js
@@ -21,9 +21,9 @@
 //    piped to a shell, `bash -c "$(cat f)"`, a function such text defined) is origin `runtime`,
 //    while the same carriers with literal text stay judged; an interactive / login shell's
 //    startup files are traced, so their commands are `script` and its -c body is judged.
-//    POSITIVE CONTROL: every refutation of the dd and device-write close reviews (and two
-//    extractor unwraps) is reported against the lib revision before its fix, and its literal-form
-//    control is clean there; NEGATIVE: every seed is clean at HEAD.
+//    POSITIVE CONTROL: every seed's refutation (the dd and device-write close reviews, the
+//    extractor unwraps, the tokenizer closes) is reported against the lib revision before its
+//    fix, and each literal-form control is clean there; NEGATIVE: every seed is clean at HEAD.
 // 2. Backs: docs/decisions.md 2026-10-08 shell-oracle rows (the oracle; its runtime origin);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md.
