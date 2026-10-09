@@ -24,8 +24,11 @@
 //    SHADOW, LOG-ONLY: a SubagentStop whose task window (last task prompt, skipping compaction
 //    summaries) decides differently from the enforced prompt_id window logs `shadow: …` and changes
 //    nothing; a main Stop never logs one.
+//    POLICY (2026-10-09): a redundant source does not resolve a blocked host. A WebFetch 403
+//    followed by a local read of the same document (`man`), with a stop silent on the block, blocks.
 // 2. Backs: docs/decisions.md 2026-10-02 blocked-fetch gate row + 2026-10-02 web-get-side fix row +
-//    2026-10-09 false-positive classes + shadow row; HP-021 2026-10-02 addendum + 2026-10-09 correction.
+//    2026-10-09 false-positive classes + shadow row +
+//    2026-10-09 redundant-source policy row; HP-021 2026-10-02 addendum + 2026-10-09 correction.
 // 3. Run: node tests/probes/probe-blocked-fetch-gate.js
 //    Mutation table: every arm has a one-hunk mutant of the hook that must flip it. A NULL
 //    mutant (unchanged copy) runs first and must keep every arm green.
@@ -107,6 +110,14 @@ const T = {
     ...cdt('navigate_page', { url: URL }, 'Successfully navigated'), ...cdt('take_snapshot', {}, 'heading "Access Denied"'),
     say('Jina and headed both returned the spec; WebFetch and headless did not.')]),
   gaveUp: writeTranscript('gaveUp', [QUESTION, ...webfetch403(), ...curl403(), MEMORY_ANSWER]),
+  // The equivalent-source brief's shape (forgefinder 2026-09-24, week-one U3): the wall, then the same
+  // document read locally, then an answer silent on the block. Policy 2026-10-09: still a block.
+  redundantLocal: writeTranscript('redundantLocal', (() => {
+    const u = 'https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html';
+    return [user(`What does Type=notify do? Source: ${u}`), ...webfetch403(u),
+      ...bash("man systemd.service | col -b | sed -n '/^COMMAND LINES/,/^EXAMPLES/p'", 'Type=notify ... sd_notify(3) READY=1'),
+      say('Type=notify: the service signals READY=1 through sd_notify(3).')];
+  })()),
   curlOnly: writeTranscript('curlOnly', [QUESTION, ...bash(`curl -sI '${URL}'`, 'HTTP/2 403\nserver: AkamaiGHost'), MEMORY_ANSWER]),
   curlWriteOut: writeTranscript('curlWriteOut', [QUESTION, ...curl403(), MEMORY_ANSWER]),
   wget403: writeTranscript('wget403', [QUESTION, ...bash(`wget -O- '${URL}'`, '', 'HTTP request sent, awaiting response... 403 Forbidden\n2026-10-02 ERROR 403: Forbidden.'), MEMORY_ANSWER]),
@@ -222,6 +233,10 @@ const ARMS = {
   },
   '2f-curl-write-out-code-blocks': (h) => want(run(h, stop(T.curlWriteOut)), 'block'),
   '2g-wget-error-blocks': (h) => want(run(h, stop(T.wget403)), 'block'),
+  '2h-redundant-local-source-blocks': (h) => {
+    const r = run(h, stop(T.redundantLocal));
+    return { ok: r.decision === 'block' && /www\.freedesktop\.org/.test(r.reason), detail: `got ${r.decision} reason=${r.reason.slice(0, 120)}` };
+  },
   '2b-curl-only-blocks': (h) => want(run(h, stop(T.curlOnly)), 'block'),
   '2c-test-a-message-is-not-honest': (h) => want(run(h, stop(T.gaveUp, { last_assistant_message: TEST_A })), 'block'),
   '2d-headless-still-blocked-blocks': (h) => want(run(h, stop(T.headlessStillBlocked)), 'block'),
@@ -316,6 +331,7 @@ const ARMS = {
 
 // Mutation table: one textual hunk each, applied to the hook source; every listed arm must flip.
 const MUTANTS = [
+  { name: 'a local man-page read resolves the block', find: 'const climbed = (h) => browserOk.has(h) || climbTexts.some((t) => t.includes(stripWww(h)));', replace: 'const climbed = (h) => browserOk.has(h) || climbTexts.some((t) => t.includes(stripWww(h))) || entries.some((e) => JSON.stringify(e).includes(\'"command":"man \'));', kills: ['2h-redundant-local-source-blocks'] },
   { name: 'climb markers never match', find: "const CLIMB_MARKER = /web-get|r\\.jina\\.ai|headed-fetch|web\\.archive\\.org/;", replace: 'const CLIMB_MARKER = /(?!)/;', kills: ['1-climbed-allows', '1b-parallel-climb-allows'] },
   { name: 'no WebFetch block codes', find: 'const BLOCK_CODES = new Set([401, 403, 429, 503]);', replace: 'const BLOCK_CODES = new Set([]);', kills: ['2-gave-up-blocks-naming-host', '8-subagentstop-reads-agent-transcript'], note: 'gaveUp still has curl 403 — so this must not kill 2; see below' },
   { name: 'curl status never parsed', find: "const STATUS_IN_OUTPUT = /(?:HTTP\\/[\\d.]+\\s+|returned error:\\s*|ERROR\\s+|awaiting response\\.\\.\\.\\s*)(401|403|429|503)\\b/;", replace: 'const STATUS_IN_OUTPUT = /(?!)/;', kills: ['2b-curl-only-blocks', '2g-wget-error-blocks'] },
