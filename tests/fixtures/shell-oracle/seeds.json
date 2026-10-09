@@ -70,5 +70,19 @@
   {"id": "x-gnu-time-keyword-control", "src": "extractor: bash's `time -p` keyword (the control)",
    "c": "time -p git --version", "expect": {"cleanAt": "6ac36460"}},
   {"id": "x-bwrap-payload", "src": "extractor: bwrap's command was never unwrapped (shell oracle full pass: 13 real `bwrap … -- CMD` jails)",
-   "c": "bwrap --ro-bind / / --dev /dev --proc /proc -- git --version", "expect": {"missAt": "50b05ea5", "kind": "miss-exec"}}
+   "c": "bwrap --ro-bind / / --dev /dev --proc /proc -- git --version", "expect": {"missAt": "50b05ea5", "kind": "miss-exec"}},
+  {"id": "x-array-literal-case", "src": "extractor: `case` inside an array literal was read as the case keyword and hid every later command (brief 2026-10-08-extractor-reads-case-in-an-array-literal-as-the-keyword-and-hides-later-commands)",
+   "c": "a=(case x in y); git --version", "expect": {"missAt": "4ddd74ea", "kind": "miss-exec"}},
+  {"id": "x-array-literal-case-comsub", "src": "extractor: an array literal holding `case` inside $( ) hid the rest of the $( ) (the brief's miss-builtin:echo shape, with a program)",
+   "c": "x=$(a=(case x in y); git --version); id", "expect": {"missAt": "4ddd74ea", "kind": "miss-exec"}},
+  {"id": "x-test-case-word", "src": "extractor: `case` inside a [[ ]] test was read as the case keyword (sibling of the array-literal defect)",
+   "c": "[[ a && case ]]; git --version", "expect": {"missAt": "4ddd74ea", "kind": "miss-exec"}},
+  {"id": "x-case-fallthrough-keyword-pattern", "src": "extractor: `;&` did not end the arm, so a `[[)` pattern after it opened a [[ ]] test that swallowed the arm's commands",
+   "c": "case x in x) true;& [[) git --version;; esac", "expect": {"missAt": "4ddd74ea", "kind": "miss-exec"}},
+  {"id": "x-nested-esac-arm-end", "src": "extractor: a nested case's `esac;;` dropped the outer arm end, so a `[[)` pattern after it hid later commands",
+   "c": "case x in x) case y in y) true;; esac;; [[) id;; esac; git --version", "expect": {"missAt": "4ddd74ea", "kind": "miss-exec"}},
+  {"id": "x-array-literal-esac-control", "src": "extractor: an array literal leading with `esac` was already data before the fix (the control)",
+   "c": "a=(esac case); git --version", "expect": {"cleanAt": "4ddd74ea"}},
+  {"id": "x-case-fallthrough-control", "src": "extractor: `;;&` already ended the arm before the fix (the control)",
+   "c": "case x in x) true;;& *) git --version;; esac", "expect": {"cleanAt": "4ddd74ea"}}
 ]

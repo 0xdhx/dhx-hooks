@@ -6,7 +6,7 @@
 //   selftest itself proves before any seed runs; the only host writes are a mkdtempSync root
 //   holding the seccomp filter, the hooked rc copies, a stub lib, and `git show` exports of
 //   dhx/lib at the seeds' revisions)
-// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 32 seeds at HEAD + their
+// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 39 seeds at HEAD + their
 //   pre-fix revisions; ~30 s idle, more under load)
 //
 // probe-shell-oracle.js
