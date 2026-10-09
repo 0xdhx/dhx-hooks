@@ -19,8 +19,13 @@
 //    Since 2026-10-08 also: configured secret files (config secret_dirs / secret_files, e.g.
 //    file-mounted Compose secrets) and /run/secrets inside a container BLOCK by name or path;
 //    listing / stat / chmod, env values, mount targets and commit messages ALLOW.
+//    Since 2026-10-09 also (operand roles): an operand left unchecked is a pattern, message,
+//    pathspec name or key being USED — never a file the program reads. A flag's value is
+//    consumed (`grep -v -e -e <f>`, `scp -F -i <f>` BLOCK), a value attached inside a cluster
+//    is checked (`grep -vf<f>`), a configured secret is never an identity file, and git
+//    pickaxe / --grep / `git grep` pattern operands ALLOW.
 // 2. Backs: docs/decisions.md 2026-09-15 key-read-guard row + 2026-09-29 container row +
-//    2026-10-08 configured-secret-files row.
+//    2026-10-08 configured-secret-files row + 2026-10-09 operand-roles row.
 // 3. Run: node tests/probes/probe-dhx-key-read-guard.js
 'use strict';
 
@@ -253,6 +258,79 @@ expect('a code dir named secrets/ in no inventory', sbash('cat src/secrets/helpe
 expect('Read a code file under an unlisted secrets/ dir', read('/home/u/repos/x/src/secrets/config.ts'), 'allow');
 expect('.gitkeep in a secret dir is not protected everywhere', sbash('cat other/.gitkeep'), 'allow');
 expect('Grep tool glob secrets/ in a repo holding none', grep(path.join(repo, 'data'), '**/secrets/**'), 'allow');
+
+// ---------------------------------------------------------------------------
+// Operand roles (docs/decisions.md 2026-10-09 row). An operand the guard leaves unchecked must
+// be a pattern, a message, a pathspec name or a key being USED — never a file the program
+// reads. The "RED" cells are allowed by 4c9d49cb, and each one printed or copied a plain file
+// when the real tool ran it.
+// ---------------------------------------------------------------------------
+const P = 'docker/secrets/openai_api_key';
+const N = 'openai_api_key';
+console.log('--- operand roles: a flag value is consumed, never chained onto a file (RED) ---');
+expect('grep -v -e -e <P> (pattern "-e"; -v prints every line)', sbash(`grep -v -e -e ${P}`), 'block', S);
+expect('grep -ve -e <P> (getopt cluster)', sbash(`grep -ve -e ${P}`), 'block', S);
+expect('rg -v -e -e <P>', sbash(`rg -v -e -e ${P}`), 'block', S);
+expect('grep -v --regexp --regexp <P>', sbash(`grep -v --regexp --regexp ${P}`), 'block', S);
+expect('git commit -m -m <P> (a pathspec)', sbash(`git commit -m -m ${P}`), 'block', S);
+expect('git commit --message --message <P>', sbash(`git commit --message --message ${P}`), 'block', S);
+expect('git commit -F -m <P> (-F takes "-m")', sbash(`git commit -F -m ${P}`), 'block', S);
+expect('grep -v - <P> (GNU: "-" is the pattern, <P> a file)', sbash(`grep -v - ${P}`), 'block', S);
+expect('grep -v -- -zzz <P>', sbash(`grep -v -- -zzz ${P}`), 'block', S);
+expect('rg -v -- -zzz <P>', sbash(`rg -v -- -zzz ${P}`), 'block', S);
+expect('POSIXLY_CORRECT grep: -e after the pattern is a FILE', sbash(`POSIXLY_CORRECT=1 grep -v zzz -e ${P}`), 'block', S);
+expect('scp -i -i <P> host: (copies <P>)', sbash(`scp -i -i ${P} host:/tmp/`), 'block', S);
+expect('scp -F -i <P> host:', sbash(`scp -F -i ${P} host:/tmp/`), 'block', S);
+expect('scp -o -i <P> host:', sbash(`scp -o -i ${P} host:/tmp/`), 'block', S);
+expect('scp x -i <P> host: (scp options end at its first file)', sbash(`scp x -i ${P} host:/tmp/`), 'block', S);
+expect('git --namespace <v> hijacking the subcommand', sbash(`git --namespace check-ignore diff --no-index /dev/null ${P}`), 'block', S);
+expect('git --git-dir <v> hijacking the subcommand', sbash(`git --git-dir check-ignore diff --no-index /dev/null ${P}`), 'block', S);
+expect('docker run -e -v <P> (the -e value is consumed)', sbash(`docker run -e -v ${P} alpine true`), 'block', S);
+console.log('--- operand roles: a value attached inside a cluster is checked (RED) ---');
+expect('grep -vf<name> reads its pattern file', sbash(`grep -vf${N} README.md`), 'block', S);
+expect('rg -vf<name>', sbash(`rg -vf${N} README.md`), 'block', S);
+expect('git commit -aF<name> reads its message file', sbash(`git commit -aF${N}`), 'block', S);
+expect('tar -xzf<name>', sbash(`tar -xzf${N}`), 'block', S);
+console.log('--- operand roles: a configured secret is never a key being used (RED) ---');
+expect('ssh-copy-id -i <P> (cats <P>; -n prints it)', sbash(`ssh-copy-id -n -i ${P} host`), 'block', S);
+expect('scp -i <P>', sbash(`scp -i ${P} a host:`), 'block', S);
+expect('ssh -i<P> attached', sbash(`ssh -i${P} host true`), 'block', S);
+expect('ssh -o IdentityFile=<P>', sbash(`ssh -o IdentityFile=${P} host true`), 'block', S);
+expect('ssh-keygen -i -f <P> (converts and prints a PEM)', sbash(`ssh-keygen -i -m PEM -f ${P}`), 'block', S);
+console.log('--- operand roles: tools whose grammar cannot be checked here (RED) ---');
+expect('ack <name>: .ackrc / ACK_OPTIONS can make it a file', sbash(`ack ${N} docs/`), 'block', S);
+expect('ag -i <name>: options present, grammar unchecked', sbash(`ag -i ${N} docs/`), 'block', S);
+expect('rg with RIPGREP_CONFIG_PATH (config args are prepended)', sbash(`RIPGREP_CONFIG_PATH=/tmp/c rg ${P}`), 'block', S);
+console.log('--- operand roles: git pattern operands are not paths (RED: false denies at 4c9d49cb) ---');
+expect("git log -S'<name>' --format -- compose files (the live false deny)", sbash(`git log -S'${N}' --format='%h %ad' -- docker-compose.override.yml docker/docker-compose.yml`), 'allow');
+expect('git log -S <name>', sbash(`git log -S ${N}`), 'allow');
+expect('git log -G <name>', sbash(`git log -G ${N}`), 'allow');
+expect('git log --grep=<name>', sbash(`git log --grep=${N}`), 'allow');
+expect('git show -S <name>', sbash(`git show -S ${N}`), 'allow');
+expect('git diff -S <name> A B', sbash(`git diff -S ${N} A B`), 'allow');
+expect('git rev-list --grep <name> HEAD', sbash(`git rev-list --grep ${N} HEAD`), 'allow');
+expect('git grep <name> HEAD~1', sbash(`git grep ${N} HEAD~1`), 'allow');
+expect('git grep -e <name>', sbash(`git grep -e ${N}`), 'allow');
+expect('git log -pS <name> (diff-option cluster)', sbash(`git log --oneline -pS ${N}`), 'allow');
+expect('git -c k=v --no-pager log --author <name>', sbash(`git -c core.pager=cat --no-pager log --author ${N}`), 'allow');
+expect('git shortlog -sn --author <name> HEAD', sbash(`git shortlog -sn --author ${N} HEAD`), 'allow');
+expect('git commit -am "<name> …" (cluster ending in m)', sbash(`git commit -am "move ${N} to a file-mounted secret"`), 'allow');
+expect('ssh -vi <key> host (cluster ending in i)', bash('ssh -vi ~/.ssh/id_ed25519 host uptime'), 'allow');
+console.log('--- operand roles: must stay BLOCK (controls) ---');
+expect('grep -v x <P>', sbash(`grep -v x ${P}`), 'block', S);
+expect('grep -e x <P>', sbash(`grep -e x ${P}`), 'block', S);
+expect('grep -v -e -e -- <P> (-- breaks the chain)', sbash(`grep -v -e -e -- ${P}`), 'block', S);
+expect('git commit -S <P> (-S is GPG-sign there; <P> a pathspec)', sbash(`git commit -S ${P}`), 'block', S);
+expect('git log -S <name> -- <P> (log pathspecs stay checked)', sbash(`git log -S ${N} -- ${P}`), 'block', S);
+expect('git show HEAD:<P>', sbash(`git show HEAD:${P}`), 'block', S);
+expect('git grep -f <P> (a pattern file is read)', sbash(`git grep -f ${P}`), 'block', S);
+expect('git grep --no-index -e x <P>', sbash(`git grep --no-index -e x ${P}`), 'block', S);
+expect('git diff --no-index /dev/null <P>', sbash(`git diff --no-index /dev/null ${P}`), 'block', S);
+expect('git log -L 1,5:<P>', sbash(`git log -L 1,5:${P}`), 'block', S);
+expect('git --namespace <v> log commit -S <P> (no -S exemption rides a hijack)', sbash(`git --namespace log commit -S ${P}`), 'block', S);
+expect('git shortlog --committer <P> (no value there: <P> is a path)', sbash(`git shortlog --committer ${P}`), 'block', S);
+expect('git log --unknown-opt -S <name> (unknown option stops exemptions)', sbash(`git log --zz-unknown -S ${N}`), 'block', S);
+expect('ag <name> dir (flag-free: still a pattern)', sbash(`ag ${N} docs/`), 'allow');
 
 console.log('--- stated RESIDUAL (text matching cannot see it; pinned so a change is noticed) ---');
 expect('secret files: recursive read of a PARENT of the secret dir', sbash('grep -r x docker/'), 'allow');

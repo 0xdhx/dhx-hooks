@@ -135,26 +135,10 @@ const KEY_PREFILTER_RE = /id_|\.ssh|\.aws/i;
 // and docker.exe; podman covers podman-compose). KEY_PREFILTER_RE stays the per-token gate.
 const BASH_PREFILTER_RE = /id_|\.ssh|\.aws|docker|podman|nerdctl/i;
 
-// Commands that USE a key without printing it: all of their operands are exempt.
+// Commands that USE a key without printing it: their operands pass for the KEY class. A
+// configured secret is never a key being used, so it is still checked (2026-10-09:
+// `ssh-keygen -i -f <secret.pem>` prints a PEM secret converted).
 const KEY_USE_COMMANDS = new Set(['ssh-add', 'ssh-keygen']);
-
-// Commands that take a key only as the value of `-i` / `-o IdentityFile=`: that value is
-// exempt; every other operand (scp's files, ssh's remote command) is still checked, because
-// copying a key off the box is the exfiltration step this guard exists for.
-const IDENTITY_FLAG_COMMANDS = new Set(['ssh', 'scp', 'sftp', 'ssh-copy-id']);
-
-// Commands whose first positional operand (or every -e value) is a PATTERN, not a path:
-// the operator's own `git diff --name-only | grep -iE '…|id_rsa|…'` secret scans must pass.
-const PATTERN_FIRST_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack']);
-
-// Of those, the ones whose `-f` / `--file` names a PATTERN FILE: it is read (its lines are
-// the patterns), so the value is checked like any operand, and the first positional is then a
-// path, not the pattern. ag / ack use -f for other things.
-const PATTERN_FILE_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg']);
-
-// git subcommands whose -m / --message value is prose: a commit message that mentions a key
-// or secret name is not a read of it. (check-ignore / ls-files pathspecs: exemptOperandIndexes.)
-const GIT_MESSAGE_SUBCOMMANDS = new Set(['commit', 'tag', 'merge', 'stash', 'notes']);
 
 // Command-prefix wrappers to look through when locating the command word at
 // the head of a segment (same set as hooks/gsd-windsurf-pre-command.js).
@@ -280,62 +264,6 @@ function namesKey(tok) {
   return false;
 }
 
-// Operand positions that carry a PATTERN or a key being USED, not a file being read.
-function exemptOperandIndexes(base, operands) {
-  const skip = new Set();
-  if (IDENTITY_FLAG_COMMANDS.has(base)) {
-    for (let i = 0; i < operands.length; i++) {
-      const t = operands[i].text;
-      if (t === '-i') skip.add(i + 1);
-      else if (t === '-o' && operands[i + 1] && /^identityfile[=\s]/i.test(operands[i + 1].text)) skip.add(i + 1);
-      else if (/^-i./.test(t) || /^-oidentityfile[=\s]/i.test(t)) skip.add(i);
-    }
-  }
-  if (base === 'git') {
-    let sub = null;
-    for (let i = 0; i < operands.length; i++) {
-      const t = operands[i].text;
-      if (t === '-C' || t === '-c') { i++; continue; }
-      if (!t.startsWith('-')) { sub = t; break; }
-    }
-    // check-ignore / ls-files take pathspecs: names, never contents (GSD 1.16.0 #4856 made the
-    // same call). ls-files' -X / --exclude-from value IS read, so it stays checked.
-    if (sub === 'check-ignore' || sub === 'ls-files') {
-      let past = false;
-      for (let i = 0; i < operands.length; i++) {
-        const t = operands[i].text;
-        if (!past) { if (t === sub) past = true; continue; }
-        if (t === '-X' || t === '--exclude-from') { i++; continue; }
-        if (!t.startsWith('-')) skip.add(i);
-      }
-    }
-    if (GIT_MESSAGE_SUBCOMMANDS.has(sub)) {
-      for (let i = 0; i < operands.length; i++) {
-        const t = operands[i].text;
-        if (t === '-m' || t === '--message') skip.add(i + 1);
-        else if (/^(-m.|--message=)/.test(t)) skip.add(i);
-      }
-    }
-  }
-  if (PATTERN_FIRST_COMMANDS.has(base)) {
-    let sawPatternFlag = false;
-    const fileFlag = PATTERN_FILE_COMMANDS.has(base);
-    for (let i = 0; i < operands.length; i++) {
-      const t = operands[i].text;
-      if (t === '-e' || t === '--regexp') { skip.add(i + 1); sawPatternFlag = true; }
-      else if (/^(-e.|--regexp=)/.test(t)) { skip.add(i); sawPatternFlag = true; }
-      // -f / --file: the value is a pattern FILE, read like any operand (never skipped).
-      else if (fileFlag && (t === '-f' || t === '--file' || /^(-f.|--file=)/.test(t))) sawPatternFlag = true;
-    }
-    if (!sawPatternFlag) {
-      for (let i = 0; i < operands.length; i++) {
-        if (!operands[i].text.startsWith('-')) { skip.add(i); break; }
-      }
-    }
-  }
-  return skip;
-}
-
 // ---------------------------------------------------------------------------
 // Configured secret files (dhx addition, 2026-10-08 — see header)
 // ---------------------------------------------------------------------------
@@ -430,6 +358,385 @@ function grepGlobSelectsSecret(grepPath, glob) {
   const comps = glob.split(/[\\/]+/);
   return secretInventory().roots.some((r) =>
     (r === searchRoot || r.startsWith(searchRoot + '/')) && comps.includes(path.basename(r)));
+}
+
+// ---------------------------------------------------------------------------
+// Operand roles (dhx, 2026-10-09 — hooks docs/decisions.md row of that date)
+// ---------------------------------------------------------------------------
+// Which operands of a command are NOT files it reads: a grep-family PATTERN, a git message,
+// pickaxe or --grep value, a check-ignore / ls-files pathspec NAME, an ssh identity being USED.
+//
+// INVARIANT: a misparse may leave a pattern CHECKED (a false deny) but must never leave a path
+// SKIPPED. So each family reads its operands with the option grammar of the program that runs
+// (getoptScan over a table taken from that tool and checked entry by entry against its own
+// parser on 2026-10-09: git 2.54, GNU grep 3.11, the ugrep bundled in the claude binary,
+// ripgrep 14.1, OpenSSH 9.6); a value-taking flag CONSUMES its value, so `grep -v -e -e <f>`
+// gives the pattern `-e` and checks <f>; and an option a table does not know, a missing value,
+// or a cluster letter that cannot share a word STOPS every further exemption for that command.
+// A tool whose grammar cannot be checked here (ack, ag) gets at most the trivially safe shape.
+// The tables are the trust boundary: an entry with the wrong class (a value-taker marked
+// no-value, or the reverse) shifts which word is "the first positional" and can skip a file.
+// Probe: tests/probes/probe-dhx-key-read-guard.js; corpus diff: scripts/key-guard-corpus-diff.js.
+// No real-tool (strace) oracle backs the tables (operator ruling, hooks docs/decisions.md
+// 2026-10-09 operand-roles row).
+
+// The Bash command being judged — an rg config file named in it changes rg's argument list.
+let bashCommandText = '';
+
+// Classes: 0 takes no value; 1 takes a value (the rest of its cluster, else the next word);
+// 2 optional value, attached only (`-Sx`, `--x=v`) — the next word is never taken.
+function optSpec(shorts, longs, extra) {
+  const s = Object.create(null);
+  const l = Object.create(null);
+  shorts.forEach((letters, cls) => { for (const ch of letters) s[ch] = cls; });
+  longs.forEach((names, cls) => { for (const n of names.split(' ')) if (n) l[n] = cls; });
+  return Object.assign({ s, l }, extra || {});
+}
+
+const END_OPTS = new Set(['--end-of-options']);
+
+// One pass over operands[from..] the way the program's option parser reads them.
+//   sp.posix    the first positional ends option parsing (OpenSSH, POSIX getopts, GNU grep
+//               under POSIXLY_CORRECT, git grep)
+//   sp.cluster  when set, only these no-value letters may share a word with another letter
+//   sp.digits   a whole `-<n>` word is a no-value option (git's `-5`)
+//   sp.nodash   option words written without a dash (git grep's `(` and `)`)
+//   sp.endopts  words that end option parsing like `--`
+//   sp.stdinDash  a lone `-` is a FILE (stdin), never the pattern (ugrep)
+// Returns { opts: [{ name, at, val }], pos: [index…], stop } — `val` is { at, text } with
+// `at` the option's own index when the value is attached, or null; `stop` is the index where
+// the parse stopped being knowable, or -1. Nothing at or after `stop` is classified.
+function getoptScan(operands, from, sp) {
+  const opts = [];
+  const pos = [];
+  let optsOn = true;
+  for (let i = from; i < operands.length; i++) {
+    const t = operands[i].text;
+    if (optsOn && sp.nodash && sp.nodash.has(t)) { opts.push({ name: t, at: i, val: null }); continue; }
+    if (!optsOn || t === '-' || !t.startsWith('-')) {
+      if (!(t === '-' && sp.stdinDash)) pos.push(i);
+      if (sp.posix) optsOn = false;
+      continue;
+    }
+    if (t === '--' || (sp.endopts && sp.endopts.has(t))) { optsOn = false; continue; }
+    if (t.startsWith('--')) {
+      const eq = t.indexOf('=');
+      const name = eq === -1 ? t.slice(2) : t.slice(2, eq);
+      const cls = sp.l[name];
+      if (cls === undefined) return { opts, pos, stop: i };
+      if (eq !== -1) { opts.push({ name: '--' + name, at: i, val: { at: i, text: t.slice(eq + 1) } }); continue; }
+      if (cls === 1) {
+        if (i + 1 >= operands.length) return { opts, pos, stop: i };
+        opts.push({ name: '--' + name, at: i, val: { at: i + 1, text: operands[i + 1].text } });
+        i++;
+      } else opts.push({ name: '--' + name, at: i, val: null });
+      continue;
+    }
+    if (sp.digits && /^-\d+$/.test(t)) { opts.push({ name: t, at: i, val: null }); continue; }
+    let next = i;
+    for (let j = 1; j < t.length; j++) {
+      const ch = t[j];
+      const cls = sp.s[ch];
+      if (cls === undefined) return { opts, pos, stop: i };
+      if (cls === 0) {
+        if (sp.cluster && t.length > 2 && !sp.cluster.has(ch)) return { opts, pos, stop: i };
+        opts.push({ name: '-' + ch, at: i, val: null });
+        continue;
+      }
+      const rest = t.slice(j + 1);
+      if (rest !== '') opts.push({ name: '-' + ch, at: i, val: { at: i, text: rest } });
+      else if (cls === 2) opts.push({ name: '-' + ch, at: i, val: null });
+      else {
+        if (i + 1 >= operands.length) return { opts, pos, stop: i };
+        opts.push({ name: '-' + ch, at: i, val: { at: i + 1, text: operands[i + 1].text } });
+        next = i + 1;
+      }
+      break;
+    }
+    i = next;
+  }
+  return { opts, pos, stop: -1 };
+}
+
+// --- grep family -----------------------------------------------------------------------------
+// A bare `grep` in the Claude Code Bash tool is a shell function that runs the ugrep built
+// into the claude binary, unless an argument routes it to GNU grep (`-z`, `-Z`, `--null`,
+// `--config`, …); `command grep`, `/usr/bin/grep`, `egrep` and `fgrep` are GNU, which also
+// stops permuting under POSIXLY_CORRECT. The two disagree (ugrep reads a lone `-` as stdin,
+// GNU as the pattern; GNU `-X` takes a value, ugrep's does not), so an operand is exempt only
+// when EVERY model below reads it as a pattern. ugrep's table holds only names GNU also has:
+// a name GNU lacks stops the GNU model, so ugrep-only entries could never add an exemption.
+const GREP_GNU = optSpec(['0123456789EFGHILPRTUVZabchilnoqrsuvwxyz', 'ABCDXdefm', ''], [
+  'basic-regexp binary byte-offset count dereference-recursive extended-regexp files-with-matches ' +
+  'files-without-match fixed-strings help ignore-case initial-tab invert-match line-buffered line-number ' +
+  'line-regexp no-filename no-group-separator no-ignore-case no-messages null null-data only-matching ' +
+  'perl-regexp quiet recursive silent text version with-filename word-regexp',
+  'after-context before-context binary-files context devices directories exclude exclude-dir ' +
+  'exclude-from file group-separator include label max-count regexp',
+  'color colour']);
+const GREP_MODELS = [
+  GREP_GNU,
+  Object.assign({}, GREP_GNU, { posix: true }),
+  optSpec(['0123456789EFGHILPRTUVXabchilnoqrsuvwxyz', 'ABCDdefm', 'Z'], [
+    'basic-regexp binary byte-offset count dereference-recursive extended-regexp files-with-matches ' +
+    'files-without-match fixed-strings ignore-case initial-tab invert-match line-buffered line-number ' +
+    'line-regexp no-filename no-group-separator no-messages null null-data only-matching perl-regexp ' +
+    'quiet recursive silent text version with-filename word-regexp',
+    'after-context before-context binary-files context devices directories exclude exclude-dir ' +
+    'exclude-from file help include label max-count regexp',
+    'color colour group-separator'], { stdinDash: true }),
+];
+const GREP_FAMILY = new Set(['grep', 'egrep', 'fgrep']);
+const RG = optSpec(['.0FHILNPSUVabchilnopqsuvwxz', 'ABCEMTdefgjmrt', ''], [
+  'auto-hybrid-regex binary block-buffered byte-offset case-sensitive column count count-matches crlf ' +
+  'debug files files-with-matches files-without-match fixed-strings follow glob-case-insensitive heading ' +
+  'help hidden ignore-case ignore-file-case-insensitive include-zero invert-match json line-buffered ' +
+  'line-number line-regexp max-columns-preview mmap multiline multiline-dotall no-auto-hybrid-regex ' +
+  'no-binary no-block-buffered no-byte-offset no-column no-config no-context-separator no-crlf ' +
+  'no-encoding no-filename no-fixed-strings no-follow no-glob-case-insensitive no-heading no-hidden ' +
+  'no-ignore no-ignore-dot no-ignore-exclude no-ignore-file-case-insensitive no-ignore-files ' +
+  'no-ignore-global no-ignore-messages no-ignore-parent no-ignore-vcs no-include-zero no-invert-match ' +
+  'no-json no-line-buffered no-line-number no-max-columns-preview no-messages no-mmap no-multiline ' +
+  'no-multiline-dotall no-one-file-system no-pcre2 no-pcre2-unicode no-pre no-require-git ' +
+  'no-search-zip no-sort-files no-stats no-text no-trim no-unicode null null-data one-file-system ' +
+  'only-matching passthru pcre2 pcre2-version pretty quiet search-zip smart-case sort-files stats ' +
+  'stop-on-nonmatch text trace trim type-list unrestricted version vimgrep with-filename word-regexp',
+  'after-context before-context color colors context context-separator dfa-size-limit encoding engine ' +
+  'field-context-separator field-match-separator file generate glob hostname-bin hyperlink-format iglob ' +
+  'ignore-file max-columns max-count max-depth max-filesize path-separator pre pre-glob regex-size-limit ' +
+  'regexp replace sort sortr threads type type-add type-clear type-not',
+  '']);
+const PATTERN_FLAGS = new Set(['-e', '--regexp']);
+const PATTERN_FILE_FLAGS = new Set(['-f', '--file']);
+
+// Operands one grep model reads as patterns: every -e / --regexp value, and — only when no
+// -e / -f was given and the parse never stopped — the first positional.
+function patternSkips(operands, sp) {
+  const r = getoptScan(operands, 0, sp);
+  const skip = new Set();
+  let given = false;
+  for (const o of r.opts) {
+    if (PATTERN_FLAGS.has(o.name)) { given = true; if (o.val) skip.add(o.val.at); }
+    else if (PATTERN_FILE_FLAGS.has(o.name)) given = true;
+  }
+  if (!given && r.stop === -1 && r.pos.length) skip.add(r.pos[0]);
+  return skip;
+}
+
+function intersect(sets) {
+  return new Set([...sets[0]].filter((x) => sets.every((s) => s.has(x))));
+}
+
+// --- ssh family ------------------------------------------------------------------------------
+// OpenSSH getopt strings (ssh, scp, sftp) and ssh-copy-id's `getopts`; none permutes — scp's
+// options end at its first file, so `scp x -i <f> host:` copies <f>. ssh alone reads options
+// again after the destination, up to the remote command.
+const SSH_SPECS = {
+  ssh: optSpec(['1246ACGKMNTVXYafgknqstvxy', 'BDEFIJLOPQRSWbceilmopw', ''], ['', '', ''], { posix: true }),
+  scp: optSpec(['12346ABCORTdfpqrstv', 'DFJMPSXcilo', ''], ['', '', ''], { posix: true }),
+  sftp: optSpec(['1246ACNafhpqrv', 'BDFJPRSXbcilos', ''], ['', '', ''], { posix: true }),
+  'ssh-copy-id': optSpec(['?fhnsx', 'Fiopt', ''], ['', '', ''], { posix: true }),
+};
+
+// index → the strings an identity value must not name as a configured secret. The KEY class
+// passes (the key is being used); a configured secret is never an identity, and ssh-copy-id
+// cats `<value>.pub` (its -n prints it).
+function identityValues(base, operands) {
+  const out = new Map();
+  const sp = SSH_SPECS[base];
+  const scans = [getoptScan(operands, 0, sp)];
+  if (base === 'ssh' && scans[0].stop === -1 && scans[0].pos.length) {
+    scans.push(getoptScan(operands, scans[0].pos[0] + 1, sp));
+  }
+  for (const r of scans) {
+    for (const o of r.opts) {
+      if (!o.val) continue;
+      const v = o.val.text;
+      if (o.name !== '-i' && !(o.name === '-o' && /^identityfile(?:\s*=\s*|\s+)/i.test(v))) continue;
+      out.set(o.val.at, base === 'ssh-copy-id' && o.name === '-i' && !v.endsWith('.pub') ? [v, v + '.pub'] : [v]);
+    }
+  }
+  return out;
+}
+
+// --- git -------------------------------------------------------------------------------------
+// Options before the subcommand: a value option's word is consumed, so
+// `git --namespace check-ignore diff --no-index /dev/null <f>` runs `diff`, not check-ignore.
+// --version / --help / -v / -h print and exit, and any other option stops: no exemption.
+const GIT_GLOBAL = optSpec(['pP', 'Cc', ''], [
+  'bare glob-pathspecs icase-pathspecs literal-pathspecs no-advice no-lazy-fetch no-optional-locks ' +
+  'no-pager no-replace-objects noglob-pathspecs paginate',
+  'attr-source config-env git-dir namespace work-tree',
+  'exec-path'], { posix: true });
+
+// parse-options subcommands: generated from `git <sub> -h`, each of the 449 entries checked
+// with `git <sub> <opt> --zzbogus` (git reports the unknown option only when <opt> did not take
+// the next word). Two help-text misreads were corrected that way: commit --fixup takes a value,
+// and grep has no -N. commit's --allow-empty[-message] and tag's --with[out] are hidden.
+const GIT_SUB = {
+  'commit': optSpec(["aeinopqsvz", "CFUcmt", "Su"],
+    ["ahead-behind all allow-empty allow-empty-message amend branch dry-run edit include interactive long no-ahead-behind no-all no-allow-empty no-allow-empty-message no-amend no-author no-branch no-cleanup no-date no-dry-run no-edit no-file no-fixup no-gpg-sign no-include no-interactive no-long no-message no-null no-only no-patch no-pathspec-file-nul no-pathspec-from-file no-porcelain no-post-rewrite no-quiet no-reedit-message no-reset-author no-reuse-message no-short no-signoff no-squash no-status no-template no-trailer no-untracked-files no-verbose no-verify null only patch pathspec-file-nul porcelain post-rewrite quiet reset-author short signoff status verbose verify", "author cleanup date file fixup inter-hunk-context message pathspec-from-file reedit-message reuse-message squash template trailer unified", "gpg-sign untracked-files"],
+    { endopts: END_OPTS }),
+  'tag': optSpec(["adefilsv", "Fmu", "n"],
+    ["annotate create-reflog delete edit force ignore-case list no-annotate no-cleanup no-color no-column no-create-reflog no-edit no-file no-force no-format no-ignore-case no-local-user no-omit-empty no-points-at no-sign no-sort no-trailer omit-empty sign verify", "cleanup contains file format local-user merged message no-contains no-merged points-at sort trailer with without", "color column"],
+    { endopts: END_OPTS }),
+  'merge': optSpec(["enqv", "FXms", "S"],
+    ["abort allow-unrelated-histories autostash commit compact-summary continue edit ff ff-only no-abort no-allow-unrelated-histories no-autostash no-cleanup no-commit no-compact-summary no-continue no-edit no-ff no-gpg-sign no-into-name no-log no-message no-overwrite-ignore no-progress no-quiet no-quit no-rerere-autoupdate no-signoff no-squash no-stat no-strategy no-strategy-option no-summary no-verbose no-verify no-verify-signatures overwrite-ignore progress quiet quit rerere-autoupdate signoff squash stat summary verbose verify verify-signatures", "cleanup file into-name message strategy strategy-option", "gpg-sign log"],
+    { endopts: END_OPTS }),
+  'stash': optSpec(["Sakpqu", "Um", ""],
+    ["all auto-advance include-untracked keep-index no-all no-auto-advance no-include-untracked no-keep-index no-message no-patch no-pathspec-file-nul no-pathspec-from-file no-quiet no-staged patch pathspec-file-nul quiet staged", "inter-hunk-context message pathspec-from-file unified", ""],
+    { endopts: END_OPTS }),
+  'notes': optSpec(["ef", "CFcm", ""],
+    ["allow-empty edit force no-allow-empty no-edit no-force no-separator no-stripspace stripspace", "file message reedit-message reuse-message", "separator"],
+    { endopts: END_OPTS }),
+  'ls-files': optSpec(["cdfikmostuvz", "Xx", ""],
+    ["cached debug deduplicate deleted directory empty-directory eol error-unmatch exclude-standard full-name ignored killed modified no-abbrev no-cached no-debug no-deduplicate no-deleted no-directory no-empty-directory no-eol no-error-unmatch no-exclude-per-directory no-ignored no-killed no-modified no-others no-recurse-submodules no-resolve-undo no-sparse no-stage no-unmerged no-with-tree others recurse-submodules resolve-undo sparse stage unmerged", "exclude exclude-from exclude-per-directory format with-tree", "abbrev"],
+    { endopts: END_OPTS }),
+  'check-ignore': optSpec(["nqvz", "", ""],
+    ["index no-index no-non-matching no-quiet no-stdin no-verbose non-matching quiet stdin verbose", "", ""],
+    { endopts: END_OPTS }),
+  'grep': optSpec(["0123456789EFGHILPWachilnopqrvwz", "ABCefm", "O"],
+    ["all-match and basic-regexp break cached column count exclude-standard ext-grep extended-regexp files-with-matches files-without-match fixed-strings full-name function-context heading ignore-case index invert-match line-number name-only no-all-match no-basic-regexp no-break no-cached no-color no-column no-context no-count no-exclude-standard no-ext-grep no-extended-regexp no-files-with-matches no-files-without-match no-fixed-strings no-full-name no-function-context no-heading no-ignore-case no-index no-invert-match no-line-number no-max-count no-name-only no-null no-only-matching no-open-files-in-pager no-perl-regexp no-quiet no-recurse-submodules no-recursive no-show-function no-text no-textconv no-threads no-untracked no-word-regexp not null only-matching or perl-regexp quiet recurse-submodules recursive show-function text textconv untracked word-regexp", "after-context before-context context max-count max-depth threads", "color open-files-in-pager"],
+    { posix: true, nodash: new Set(['(', ')']), endopts: END_OPTS }),
+};
+
+// Revision / diff options (log, show, diff, rev-list, shortlog) have no table in git: each
+// entry was classified with `git <sub> <opt> -G zzqqxx` (exit 0 only when <opt> took nothing)
+// and `git <sub> <opt> <v> -G zzqqxx`, per subcommand, keeping entries every subcommand
+// agrees on. Only the diff letters below share a word (`-pS x`); a rev-only letter in a
+// cluster is refused by git and stops the scan here. -B -C -M -U -X take only an attached
+// value (`-M50%`).
+const REV_LONG = [
+  'abbrev abbrev-commit all all-match alternate-refs ancestry-path author-date-order basic-regexp binary ' +
+  'bisect boundary branches break-rewrites cc check cherry cherry-mark cherry-pick children ' +
+  'clear-decorations color color-moved color-words compact-summary count cumulative date-order dd ' +
+  'decorate default-prefix dense dirstat dirstat-by-file do-walk exclude-first-parent-only exit-code ' +
+  'expand-tabs ext-diff extended-regexp find-copies find-copies-harder find-renames first-parent ' +
+  'fixed-strings follow full-diff full-history full-index function-context graph histogram ' +
+  'i-still-use-this ignore-all-space ignore-blank-lines ignore-cr-at-eol ignore-missing ' +
+  'ignore-space-at-eol ignore-space-change ignore-submodules in-commit-order indent-heuristic ' +
+  'indexed-objects invert-grep irreversible-delete ita-invisible-in-index ita-visible-in-index left-only ' +
+  'left-right log-size mailmap merge-base merges minimal name-only name-status no-abbrev ' +
+  'no-abbrev-commit no-color no-color-moved no-color-moved-ws no-compact-summary no-decorate ' +
+  'no-decorate-refs no-decorate-refs-exclude no-diff-merges no-exit-code no-expand-tabs no-ext-diff ' +
+  'no-find-copies-harder no-follow no-full-index no-function-context no-i-still-use-this ' +
+  'no-indent-heuristic no-mailmap no-max-parents no-merges no-min-parents no-notes no-object-names ' +
+  'no-patch no-prefix no-quiet no-relative no-rename-empty no-renames no-source no-standard-notes ' +
+  'no-text no-textconv no-use-mailmap no-walk not notes numstat object-names objects objects-edge ' +
+  'oneline parents patch patch-with-raw patch-with-stat patience perl-regexp pickaxe-all pickaxe-regex ' +
+  'pretty quiet raw reflog regexp-ignore-case relative remerge-diff remotes rename-empty reverse ' +
+  'right-only root shortstat show-linear-break show-notes show-notes-by-default show-pulls ' +
+  'show-signature simplify-by-decoration simplify-merges single-worktree source sparse standard-notes ' +
+  'stat stdin submodule summary tags text textconv topo-order unified unpacked use-mailmap walk-reflogs ' +
+  'word-diff',
+  'after anchored author before committer date decorate-refs decorate-refs-exclude diff-filter ' +
+  'diff-merges dst-prefix encoding exclude glob grep ignore-matching-lines inter-hunk-context ' +
+  'line-prefix max-count max-depth output output-indicator-context output-indicator-new ' +
+  'output-indicator-old rotate-to since since-as-filter skip skip-to src-prefix stat-count ' +
+  'stat-graph-width stat-name-width stat-width until word-diff-regex',
+  'format'];
+const REV = optSpec(['DEFPRWabcgimpqrstuvwz', 'GILOSln', 'BCMUX'], REV_LONG,
+  { cluster: new Set('DRWabpsuwz'), digits: true, endopts: END_OPTS });
+// shortlog parses its own options first: -n is --numbered, -c / --committer group by
+// committer (no value — so --committer is NOT a pattern flag there), -w[<w>] wraps.
+const REV_SHORTLOG = optSpec(['DEFPRWabcegimnpqrstuvwz', 'GILOSl', 'BCMUXw'],
+  [REV_LONG[0] + ' committer email numbered summary no-committer no-email no-numbered no-summary',
+    REV_LONG[1].replace(/(^| )committer(?= |$)/, ' ') + ' group', REV_LONG[2]],
+  { cluster: new Set('DRWabcenpsuwz'), digits: true, endopts: END_OPTS });
+// The flags whose VALUE is a search string, per subcommand. rev-list rejects -S/-G; shortlog
+// has no --committer value.
+const REV_PATTERN_FLAGS = {
+  log: new Set(['-S', '-G', '--grep', '--author', '--committer']),
+  show: new Set(['-S', '-G', '--grep', '--author', '--committer']),
+  diff: new Set(['-S', '-G']),
+  'rev-list': new Set(['--grep', '--author', '--committer']),
+  shortlog: new Set(['--grep', '--author']),
+};
+const MESSAGE_FLAGS = new Set(['-m', '--message']);
+const LS_FILES_PATTERN_FLAGS = new Set(['-x', '--exclude']);
+
+function gitExempt(operands) {
+  const skip = new Set();
+  const g = getoptScan(operands, 0, GIT_GLOBAL);
+  if (g.stop !== -1 || !g.pos.length) return skip;
+  const at = g.pos[0];
+  const sub = operands[at].text;
+  const take = (r, names) => { for (const o of r.opts) if (o.val && names.has(o.name)) skip.add(o.val.at); };
+  if (sub === 'check-ignore' || sub === 'ls-files') {
+    // Pathspecs are names, never contents (GSD 1.16.0 #4856 made the same call); ls-files'
+    // -X / --exclude-from / --exclude-per-directory values ARE read, so they stay checked.
+    const r = getoptScan(operands, at + 1, GIT_SUB[sub]);
+    for (const i of r.pos) skip.add(i);
+    if (sub === 'ls-files') take(r, LS_FILES_PATTERN_FLAGS);
+  } else if (sub === 'commit' || sub === 'tag' || sub === 'merge') {
+    take(getoptScan(operands, at + 1, GIT_SUB[sub]), MESSAGE_FLAGS);
+  } else if (sub === 'stash') {
+    let k = at + 1;
+    const t = k < operands.length ? operands[k].text : '';
+    if (t === 'push' || t === 'save' || t === 'store') k++;
+    else if (t !== '' && !t.startsWith('-')) return skip;
+    take(getoptScan(operands, k, GIT_SUB.stash), MESSAGE_FLAGS);
+  } else if (sub === 'notes') {
+    let k = at + 1;
+    if (k < operands.length && operands[k].text === '--ref') k += 2;
+    else if (k < operands.length && operands[k].text.startsWith('--ref=')) k++;
+    const t = k < operands.length ? operands[k].text : '';
+    if (t === 'add' || t === 'append') take(getoptScan(operands, k + 1, GIT_SUB.notes), MESSAGE_FLAGS);
+  } else if (sub === 'grep') {
+    // The pattern is the first word after the options — git grep refuses any option after it
+    // — unless -e gave one; -f's file is read, like grep's.
+    const r = getoptScan(operands, at + 1, GIT_SUB.grep);
+    let given = false;
+    for (const o of r.opts) {
+      if (o.name === '-e') { given = true; if (o.val) skip.add(o.val.at); }
+      else if (o.name === '-f') given = true;
+    }
+    if (!given && r.stop === -1 && r.pos.length) skip.add(r.pos[0]);
+  } else if (REV_PATTERN_FLAGS[sub]) {
+    // Revisions and pathspecs stay checked: `git show HEAD:<f>`, `git log -p -- <f>` and
+    // `git log -L 1,5:<f>` print committed content.
+    take(getoptScan(operands, at + 1, sub === 'shortlog' ? REV_SHORTLOG : REV), REV_PATTERN_FLAGS[sub]);
+  }
+  return skip;
+}
+
+// `rg` prepends the arguments of the file RIPGREP_CONFIG_PATH names, which can supply the
+// pattern (making the first positional a FILE) or leave a value flag hanging: no exemption.
+function rgConfigInPlay(operands) {
+  if (operands.some((w) => w.text === '--no-config')) return false;
+  return /RIPGREP_CONFIG_PATH/.test(bashCommandText) || !!process.env.RIPGREP_CONFIG_PATH;
+}
+
+// { skip: Set<index> never checked, keyUse: Map<index, string[]> checked for the configured-
+// secret class only }. Any internal error exempts nothing.
+function operandRoles(base, operands) {
+  const none = () => ({ skip: new Set(), keyUse: new Map() });
+  const roles = none();
+  try {
+    if (GREP_FAMILY.has(base)) roles.skip = intersect(GREP_MODELS.map((sp) => patternSkips(operands, sp)));
+    else if (base === 'rg') { if (!rgConfigInPlay(operands)) roles.skip = patternSkips(operands, RG); }
+    // ag (not installed; grammar unchecked) reads its first argument as the query when no
+    // argument is an option. ack gets nothing: ~/.ackrc, a project .ackrc and ACK_OPTIONS can
+    // supply --match, which turns even a flag-free first argument into a file.
+    else if (base === 'ag') { if (operands.length && !operands.some((w) => w.text.startsWith('-'))) roles.skip.add(0); }
+    else if (SSH_SPECS[base]) roles.keyUse = identityValues(base, operands);
+    else if (base === 'git') roles.skip = gitExempt(operands);
+  } catch {
+    return none();
+  }
+  return roles;
+}
+
+// The configured-secret half of namesKey, for operands the key class may pass (key use).
+function namesConfiguredSecret(tok) {
+  if (typeof tok !== 'string' || tok === '' || !secretPrefilter(tok)) return false;
+  for (const frag of tok.split(/[\s"'`()=;,<>]+/)) {
+    if (frag === '') continue;
+    const colon = frag.lastIndexOf(':');
+    const tail = colon === -1 ? null : frag.slice(colon + 1);
+    if (fragmentNamesSecret(frag) || (tail !== null && fragmentNamesSecret(tail))) { secretHit = true; return true; }
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -749,11 +1056,13 @@ function isSecretSource(host) {
 // word itself when attached) or a -e / --env VALUE. A mount's host side is
 // scanContainerSegment's job; its container side (`…:/run/secrets/x`) is where the file lands,
 // and an env value (`-e K_FILE=/run/secrets/k`) is a string handed over — neither is a read.
+// A value is CONSUMED (2026-10-09): `-e -v <x>` hands `-v` to -e, so <x> is the next argument
+// (docker's flag parser takes the next word whatever it looks like) and stays checked.
 function containerMountIndexes(operands) {
   const skip = new Set();
   for (let i = 0; i < operands.length; i++) {
     const t = operands[i].text;
-    if (t === '--volume' || t === '--mount' || /^-[A-Za-z]*v$/.test(t) || t === '-e' || t === '--env') skip.add(i + 1);
+    if (t === '--volume' || t === '--mount' || /^-[A-Za-z]*v$/.test(t) || t === '-e' || t === '--env') { skip.add(i + 1); i++; }
     else if (t.startsWith('--volume=') || t.startsWith('--mount=') || /^-v[^A-Za-z-]/.test(t) ||
       t.startsWith('--env=')) skip.add(i);
   }
@@ -954,12 +1263,34 @@ function findKeyRead(command, depth) {
       }
     }
 
-    if (NON_READING_COMMANDS.has(base) || KEY_USE_COMMANDS.has(base)) continue;
+    if (NON_READING_COMMANDS.has(base)) continue;
+    // ssh-add / ssh-keygen USE a key: the key class passes, a configured secret does not.
+    if (KEY_USE_COMMANDS.has(base)) {
+      for (const w of operands) {
+        const t = w.text;
+        if (namesConfiguredSecret(normalizeOperand(t))) return t;
+        if (/^-[A-Za-z0-9]{2}/.test(t)) for (let k = 3; k < t.length; k++) if (namesConfiguredSecret(t.slice(k))) return t;
+      }
+      continue;
+    }
 
-    const skip = exemptOperandIndexes(base, operands);
+    // Operand roles (see the Operand roles section): a skipped operand is a pattern, a
+    // message or a pathspec name; a key-use operand is checked for configured secrets only.
+    const roles = operandRoles(base, operands);
+    const skip = roles.skip;
     if (containerSkip) for (const i of containerSkip) skip.add(i);
     for (let i = 0; i < operands.length; i++) {
       if (skip.has(i)) continue;
+      if (roles.keyUse.has(i)) {
+        if (roles.keyUse.get(i).some((v) => namesConfiguredSecret(v))) return operands[i].text;
+        continue;
+      }
+      // A value attached after ANY letter of a short-option cluster (`grep -vf<file>`,
+      // `tar -xzf<file>`): normalizeOperand strips only the first letter (2026-10-09).
+      const ct = operands[i].text;
+      if (/^-[A-Za-z0-9]{2}/.test(ct)) {
+        for (let k = 3; k < ct.length; k++) if (namesKey(ct.slice(k))) return ct;
+      }
       const w = operands[i];
       if (namesKey(normalizeOperand(w.text))) return w.text;
       const produced = producedKeyName(w.subs);
@@ -1249,6 +1580,7 @@ process.stdin.on('end', () => {
     }
     if (command === '' || !bashPrefilter(command)) allow(undefined);
     hookCwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : process.cwd();
+    bashCommandText = command;
     if (command.length > MAX_COMMAND_LENGTH) emitBlock('command-too-large', tool, '');
     const hit = findKeyRead(command, 0);
     if (hit !== null) emitBlock(containerHitCode || 'key-read', tool, hit);
