@@ -533,6 +533,10 @@ _run "$CWD" "bwrap --ro-bind / / --bind \"\$PWD\" \"\$PWD\" --dev /dev -- git pu
 _assert_block "T11f: a push inside a bwrap jail (shell oracle 2026-10-08)"
 _run "$CWD" "systemd-run --user --wait --pipe -q git push --force"
 _assert_block "T11g: a push handed to systemd-run (shell oracle 2026-10-08)"
+_run "$CWD" 'echo "$(case x in x) git push --force;; esac)"'
+_assert_block "T11h: a push in a case arm inside a quoted \$( ) (shell oracle 2026-10-08)"
+_run "$CWD" 'echo $(case x in x) git push --force;; esac)'
+_assert_block "T11i: a push in a case arm inside an unquoted \$( ) (shell oracle 2026-10-08)"
 _run "$CWD" "bash -c 'git push --force'"
 _assert_block "T12: bash -c body"
 _run "$CWD" "(git push origin +main)"
