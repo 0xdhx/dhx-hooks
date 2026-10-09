@@ -494,7 +494,30 @@ cell('positional $1 bound', "bash -c 'git push $1 x' _ --force", { want: ['git p
   ok('subst marks a <( ) word', JSON.stringify(sub('diff <(ls a) b', 'diff')) === '[1]');
   ok('subst is absent without a substitution', sub("bash -c 'X=/q; rm -rf $X'", 'rm') === undefined);
   ok('single-quoted $( ) text is no substitution', sub("rm -rf '$(x)'", 'rm') === undefined);
-  const cli = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--json'],
+  // 2026-10-09 (brief: extractor drops the subst marker on a word opening single-quoted): a word's
+  // `quoted` is its FIRST quote style, so a substitution after a single-quoted fragment was dropped.
+  const gitOf = (str) => sc.extractCommands(str).commands.find((c) => c.words[0] === 'git') || {};
+  {
+    const g = gitOf(`git push origin main '--'$(printf force)`);
+    ok("subst marks a $( ) after a single-quoted first fragment ('--'$(…))",
+      JSON.stringify(g.subst) === '[4]' && JSON.stringify(g.unknown) === '[4]', JSON.stringify(g));
+  }
+  ok("subst marks a $( ) word whose LAST fragment is single-quoted (--$(…)'')",
+    JSON.stringify(gitOf(`git push origin main --$(printf force)''`).subst) === '[4]');
+  {
+    const run = (flag) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), flag],
+      { input: `git push origin main '--'$(printf force)`, encoding: 'utf8' });
+    const scoped = run('--scoped');
+    const f = scoped.stdout.split('\0');
+    const gi = f.indexOf('git');
+    ok('CLI --scoped carries the unknown word list on the scope field (0@4)',
+      scoped.status === 0 && gi >= 2 && f[gi - 1] === '0@4' && f[gi - 2] === '5', JSON.stringify(f));
+    let js2 = null;
+    try { js2 = JSON.parse(run('--json').stdout); } catch { js2 = null; }
+    const jg = js2 && js2.commands.find((c) => c.words[0] === 'git');
+    ok('CLI --json carries unknown', jg && JSON.stringify(jg.unknown) === '[4]', JSON.stringify(jg));
+  }
+  const cli =require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--json'],
     { input: 'echo "$(git push origin main)"; eval "$X"', encoding: 'utf8' });
   let js = null;
   try { js = JSON.parse(cli.stdout); } catch { js = null; }
@@ -561,7 +584,9 @@ if (dr) {
   ev2('literal tail after a file read → rule', 'eval "$(cat f); git push --force x"', 'rule');
   ev2('echo-produced body → still opaque', 'eval "$(echo git push --force)"', 'body-undeterminable');
   // Fresh-context review of the rulings (2026-10-07): wrong-blocks and missed-blocks.
-  ev2('single-quoted $ is literal', `bash -c 'npx ast-grep -p '"'"'console.log($A)'"'"' src'`, null);
+  ev2('a $( ) after a single-quoted fragment in a body → refused',
+    `bash -c 'git push '"'"'--'"'"'$(printf force) x'`, 'arg-undeterminable');
+  ev2('single-quoted $ is literal',`bash -c 'npx ast-grep -p '"'"'console.log($A)'"'"' src'`, null);
   ev2('escaped $ inside a double-quoted body', `bash -c "npx jscodeshift --pattern '\\$x' src"`, null);
   ev2('"$@" with no arguments is zero words', `bash -c 'npx eslint . "$@"' _`, null);
   ev2('an empty positional is a known empty word', `bash -c 'git push "$1"'`, null);

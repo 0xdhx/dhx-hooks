@@ -627,6 +627,33 @@ _assert_block "T37: a relative cd through a same-string variable resolves once"
 _run_in "$_D/shared" "bash -c 'f=-b; git checkout \$f x'"
 _assert_block "T38: a flag routed through a same-string variable in a body"
 
+# UNKNOWN WORDS (2026-10-09) — a push option word completed at run time (a $( )
+# spliced into it, or an unresolved body variable) may be --force: it blocks. Each
+# block cell returned rc 0 on the pre-change guard. A dash-less or `--name=` unknown
+# word (a ref, a lease value, a message) stays silent.
+_run "$CWD" "git push origin main '--'\$(printf force)"
+_assert_block "T39: spliced flag, single-quoted first fragment ('--'\$( ))"
+_run "$CWD" 'git push origin main "--"$(printf force)'
+_assert_block "T40: spliced flag, double-quoted first fragment (\"--\"\$( ))"
+_run "$CWD" 'git push origin main --$(printf force)'
+_assert_block "T41: spliced flag, bare (--\$( ))"
+_run "$CWD" "git push origin main --\$(printf force)''"
+_assert_block "T42: spliced flag whose last fragment is single-quoted (--\$( )'')"
+_run "$CWD" 'git push origin main -$(printf f)'
+_assert_block "T43: spliced short flag (-\$( ))"
+_run "$CWD" "bash -c 'git push origin main -\$F'"
+_assert_block "T44: an unresolved variable completes a body's flag (-\$F)"
+_run "$CWD" "bash -c 'git push origin main --force'\$X"
+_assert_block "T45: a body flag with an unresolved variable appended (--force\$X)"
+_run "$CWD" 'git push origin "$(git branch --show-current)"'
+_assert_allow "T46: a ref built by \$( ) is not an option"
+_run "$CWD" 'git push --force-with-lease=main:$(git rev-parse origin/main) origin main'
+_assert_allow "T47: a --name= option with a substituted value"
+_run "$CWD" 'git push origin HEAD:$(git branch --show-current)'
+_assert_allow "T48: a refspec completed by \$( )"
+_run "$CWD" 'git commit -m "$(cat f)"'
+_assert_allow "T49: a commit message from \$( )"
+
 # AUTHZ-01 ARM COVERAGE (2026-10-07) — the clean / checkout / switch arms, on the
 # add arm's fixtures. clean and the two creates gate on is_primary() alone, so an
 # UNDECLARED primary blocks too (unlike add, which also needs the declaration).

@@ -132,6 +132,7 @@ _expect deny  "A inner: substitution target in \$( )" /tmp 'echo "$(rm -rf `cat 
 _expect deny  "A inner: substitution target in eval" /tmp "eval 'rm -rf \$(cat pathfile)'"
 _expect deny  "A inner: stdin-shell heredoc" /tmp $'bash <<\'EOF\'\nrm -rf $ZZ_PROBE_UNSET/q\nEOF'
 _expect deny  "A inner: substitution spliced into a bash -c body" /tmp 'bash -c "rm -rf $(cat pathfile)"'
+_expect deny  "A inner: substitution after a single-quoted fragment" /tmp ": \$(rm -rf '/tmp/x'\$(printf y))"
 _expect allow "A inner: guarded"           /tmp 'echo "$(rm -rf "${ZZ_PROBE_UNSET:?}"/x)"'
 _expect allow "A inner: literal"           /tmp 'echo "$(rm -rf /tmp/x)"'
 _expect allow "A inner: body-assigned literal" /tmp "bash -c 'X=/tmp/q; rm -rf \$X'"

@@ -9,10 +9,15 @@
 //     resolved `$NAME` head as not-fully-known. A NEW unwrap that appends arguments or turns one
 //     written command into several non-`alt` commands must be added to that hook's verdict too.
 //
-// extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, out?, dups? }], opaque, markers, redirects }
-// `subst`: the indices of the words that held a `$( )`, backtick or `<( )` substitution; the word's
-// text keeps only the literal parts around it (`$(pwd)/x` reads `/x`), so a consumer that judges a
-// word's value must treat these as unknown. Absent when none does.
+// extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, unknown?, out?, dups? }], opaque, markers, redirects }
+// `subst`: the indices of the words that held a `$( )`, backtick or `<( )` substitution in an
+// unquoted or double-quoted part (a single-quoted part never holds one; the word's first quote
+// style is irrelevant, so `'--'$(printf force)` is marked); the word's text keeps only the
+// literal parts around it (`$(pwd)/x` reads `/x`), so a consumer that judges a word's value must
+// treat these as unknown. Absent when none does.
+// `unknown` (2026-10-09): the sorted indices of every word whose value is not knowable at hook
+// time — every `subst` index and, in a body form, the `unresolvedAt` word. A consumer that judges
+// a word's value (a flag test, a path test) treats these as completed at run time. Absent when empty.
 // `out`: the targets of the command's output redirections (`>`, `>>`, `>|`, `&>`, `2>`, read-write
 // `<>`), dequoted, in order; absent when there are none. `>&N`
 // duplications are not targets; they are listed, as written (`>&3`, `2>&1`), in `dups`.
@@ -699,7 +704,9 @@ class Extractor {
   // here — a reference with no same-string value, a $( ) result, or a truncated alternative set.
   // Single-quoted text is literal and never unknown.
   expandWord(x) {
-    const sub = x.quoted !== 'single' && (x.subs || []).length > 0;
+    // `subs` is recorded only from unquoted / double-quoted fragments, so it holds whatever the
+    // word's first quote style: `'a'$(b)` held a substitution (see heldSubstitution).
+    const sub = (x.subs || []).length > 0;
     if (x.quoted === 'single' || !x.text.includes('$')) return [{ parts: [x.text], unknown: sub, changed: false }];
     if (x.quoted === 'none' && this.vars.has('IFS')) return [{ parts: [x.text], unknown: true, changed: false }];
     const re = new RegExp(REF_RE.source, 'g');
@@ -994,6 +1001,7 @@ class Extractor {
       const entry = { words: w.map((x) => x.text), via, scope: this.scope };
       const subst = w.flatMap((x, i) => (heldSubstitution(x) ? [i] : []));
       if (subst.length) entry.subst = subst;
+      if (subst.length) entry.unknown = subst.slice();
       if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
       if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
       this.commands.push(entry);
@@ -1005,6 +1013,8 @@ class Extractor {
         if (k > 0) entry.alt = true;
         if (f.unresolvedAt !== undefined) entry.unresolvedAt = f.unresolvedAt;
         if (f.subst.length) entry.subst = f.subst;
+        const unknown = indexUnion(f.subst, f.unresolvedAt === undefined ? [] : [f.unresolvedAt]);
+        if (unknown.length) entry.unknown = unknown;
         if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
         if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
         this.commands.push(entry);
@@ -1125,9 +1135,17 @@ class Extractor {
 }
 
 // A word whose text had a `$( )`, backtick or `<( )` spliced out of it (its `text` keeps only the
-// literal parts around the substitution). Single-quoted text holds no substitution.
+// literal parts around the substitution). The tokenizer records `subs` only from unquoted and
+// double-quoted fragments — single-quoted and ANSI-C text never adds one — so the word's `quoted`
+// (its FIRST quote style, one value per word) says nothing about whether it held a substitution:
+// `'--'$(printf force)` is single-quoted first and still runs the substitution (2026-10-09).
 function heldSubstitution(x) {
-  return x.quoted !== 'single' && ((x.subs || []).length > 0 || x.procsub !== undefined);
+  return (x.subs || []).length > 0 || x.procsub !== undefined;
+}
+
+// Sorted unique union of index lists.
+function indexUnion(...lists) {
+  return [...new Set(lists.flat())].sort((a, b) => a - b);
 }
 
 function emptyCtx() {
@@ -1143,11 +1161,14 @@ function extractCommands(str) {
 module.exports = { extractCommands, stripPrefixes };
 
 // CLI: the command on stdin → for each extracted command, `<argc>\0<word>\0…`; with
-// `--scoped`, `<argc>\0<scope>[+]\0<word>\0…` (`+` = an alternative form of the previous
-// command). Consumed by dhx/dhx-git-destructive-guard.sh with --scoped (NUL-delimited so a word
-// may hold spaces or newlines). With `--json`, one JSON object `{ commands: [{ words, via, scope,
-// alt?, unresolvedAt?, subst? }], opaque }` — consumed by dhx/dhx-bash-scope-guard.py.
-// Exit 0 on success; any throw exits 3 so the caller can fall back.
+// `--scoped`, `<argc>\0<scope>[+][@<i>[,<j>…]]\0<word>\0…` (`+` = an alternative form of the
+// previous command; `@i,j` = the command's `unknown` word indices, 2026-10-09). The list rides the
+// scope field so the field count never changes: a guard older than this CLI sees one odd scope
+// id, and a newer guard reading an older CLI sees no `@`. Consumed by
+// dhx/dhx-git-destructive-guard.sh with --scoped (NUL-delimited so a word may hold spaces or
+// newlines). With `--json`, one JSON object `{ commands: [{ words, via, scope, alt?,
+// unresolvedAt?, subst?, unknown? }], opaque }` — consumed by dhx/dhx-bash-scope-guard.py and
+// pre-tool-use-gh-issue-write.sh. Exit 0 on success; any throw exits 3 so the caller can fall back.
 if (require.main === module) {
   let input = '';
   process.stdin.setEncoding('utf8');
@@ -1156,7 +1177,7 @@ if (require.main === module) {
     try {
       const { commands, opaque } = extractCommands(input);
       if (process.argv.includes('--json')) {
-        const pick = ({ words, via, scope, alt, unresolvedAt, subst }) => ({ words, via, scope, alt, unresolvedAt, subst });
+        const pick = ({ words, via, scope, alt, unresolvedAt, subst, unknown }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown });
         process.stdout.write(JSON.stringify({ commands: commands.map(pick), opaque }));
         return;
       }
@@ -1164,7 +1185,7 @@ if (require.main === module) {
       const scoped = process.argv.includes('--scoped');
       for (const c of commands) {
         out += `${c.words.length}\0`;
-        if (scoped) out += `${c.scope || '0'}${c.alt ? '+' : ''}\0`;
+        if (scoped) out += `${c.scope || '0'}${c.alt ? '+' : ''}${c.unknown && c.unknown.length ? `@${c.unknown.join(',')}` : ''}\0`;
         out += c.words.map((x) => `${x}\0`).join('');
       }
       process.stdout.write(out);

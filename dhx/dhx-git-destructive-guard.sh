@@ -188,6 +188,19 @@
 # push-option VALUES are not parsed. Argument values a body fixes in the same string
 # (`bash -c 'f=-b; git checkout $f x'`, `bash -c '…' _ args`) arrive filled in.
 #
+# UNKNOWN WORDS — 2026-10-09. The extractor lists, per command, the words whose value
+# is completed at run time (its `unknown`: every word a `$( )` / backtick / `<( )` was
+# spliced into, whatever the word's first quote style, and a body word holding an
+# unresolved variable). An unknown word whose known text starts with `-` and holds no
+# `=` is an unknown OPTION: in the push arm it blocks as `--force` would, so
+# `'--'$(printf force)`, `"--"$(printf force)`, `--$(printf force)` and
+# `bash -c 'git push origin main -$F'` all block. BOUNDARY: an unknown word whose known
+# text is empty or does not start with `-` (a ref from `$(git branch --show-current)`,
+# `HEAD:$(…)`, a message) and an unknown `--name=…` word
+# (`--force-with-lease=main:$(git rev-parse origin/main)`) never block. RESIDUALS
+# (stated): a whole-word substitution whose OUTPUT is `--force` or `+main`; an unquoted
+# substitution whose output word-splits into a flag; a subcommand built at run time.
+#
 # HP-028 discipline: all command inspection uses here-strings (`<<<`),
 # never `cmd | grep -q`.
 
@@ -209,11 +222,12 @@ HOOK_CWD=$(jq -r '.cwd // ""' <<<"$INPUT" 2>/dev/null || echo "")
 [[ "$CMD" == *git* ]] || exit 0
 
 # ── Split the command into the simple commands that will execute ─────────
-# The shared extractor prints `<argc>\0<scope>[+]\0<word>\0…` per command
+# The shared extractor prints `<argc>\0<scope>[+][@i,j…]\0<word>\0…` per command
 # (--scoped): <scope> names the shell the command runs in ('0' = this Bash
-# call; '0.3' = a subshell, $( ), pipeline stage or child shell inside it) and
+# call; '0.3' = a subshell, $( ), pipeline stage or child shell inside it),
 # `+` marks an alternative form of the previous command (a body's variable with
-# several values). Its exit code is appended as one more NUL field so an
+# several values) and `@i,j…` lists the word indices completed at run time
+# (UNKNOWN WORDS; absent when none, and from a CLI older than 2026-10-09). Its exit code is appended as one more NUL field so an
 # extractor failure cannot pass for "no commands": anything but `__rc=0` drops
 # to the legacy splitter below.
 SELF_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
@@ -229,6 +243,9 @@ if command -v node >/dev/null 2>&1 && [[ -f "$SHELL_COMMANDS_CLI" ]]; then
 fi
 
 BLOCK_REASON=""
+# The current command's unknown word indices as ",i,j," (from the CLI's `@` list;
+# empty on the legacy splitter path). See UNKNOWN WORDS in the header.
+SEG_UNKNOWN=""
 # WARN channel (commit arm, v1): non-blocking advisory on exit 0 — HP-049:
 # systemMessage → user, hookSpecificOutput.additionalContext → model; plain
 # stdout on exit 0 is debug-log-only for PreToolUse:Bash, so these are the
@@ -359,6 +376,15 @@ is_redirected() {
   return 1
 }
 
+# _unknown_option <index> <word> — true when the extractor listed word <index> as
+# completed at run time (SEG_UNKNOWN) AND its known text is an option name: it
+# starts with `-` and holds no `=`. A `--name=$(…)` word keeps a literal option
+# name, and none of the gated flags takes a value. Parameter expansion only (HP-028).
+_unknown_option() {
+  [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",$1,"* ]] || return 1
+  [[ "$2" == -* && "$2" != *=* ]]
+}
+
 # Returns:
 #   0  segment allowed (no block)
 #   1  segment blocked; sets BLOCK_REASON
@@ -456,6 +482,11 @@ inspect_segment() {
       # ── Walk push arguments for force-flags and +refspec (UNCHANGED) ──────
       while [[ $i -lt ${#tokens[@]} ]]; do
         local t="${tokens[$i]}"
+        # An option word completed at run time may be --force (UNKNOWN WORDS).
+        if _unknown_option "$i" "$t"; then
+          BLOCK_REASON="option word '$t...' is completed at run time (a \$( ) / backtick substitution or an unresolved variable), so it may be --force; write the flag literally (force-push: --force-with-lease)"
+          return 1
+        fi
         case "$t" in
           # Explicit allow: GIT-SAFE-07 safe variants (matched FIRST so the
           # --force whole-token check below cannot trip on the prefix)
@@ -848,6 +879,8 @@ if [[ $EXTRACTED -eq 1 ]]; then
     n="${FIELDS[$idx]}"
     [[ "$n" =~ ^[0-9]+$ ]] || break
     sc="${FIELDS[$((idx + 1))]:-0}"
+    SEG_UNKNOWN=""
+    if [[ "$sc" == *@* ]]; then SEG_UNKNOWN=",${sc#*@},"; sc="${sc%%@*}"; fi
     alt=0
     if [[ "$sc" == *+ ]]; then alt=1; sc="${sc%+}"; fi
     seg=("${FIELDS[@]:$((idx + 2)):$n}")
