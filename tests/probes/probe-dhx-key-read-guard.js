@@ -70,6 +70,7 @@ expect('Read configured IdentityFile (work_key)', read('/home/u/.ssh/work_key'),
 expect('Bash cat ~/.ssh/id_rsa', bash('cat ~/.ssh/id_rsa'), 'block');
 expect("Bash ANSI-C escaped quote, then cat a key", bash("echo $'x\\'y'; cat ~/.ssh/id_ed25519"), 'block');
 expect("Bash ANSI-C hex escape in the key name", bash("cat $'/home/u/.ssh/id_\\x65d25519'"), 'block');
+expect('Bash key read in a case arm inside $( ) (shell oracle 2026-10-08)', bash('echo "$(case x in x) cat ~/.ssh/id_ed25519;; esac)"'), 'block');
 expect('Bash runtime-built dir + literal key name', bash('grep -c . "$(ls -d ~/.s?h)/id_ed25519"'), 'block');
 expect('Bash glob inside substitution', bash('cat "$(ls ~/.ssh/id_*)"'), 'block');
 expect('Bash find-built key list feeding cat', bash("cat \"$(find ~/.ssh -name 'id_*')\""), 'block');
@@ -85,6 +86,7 @@ expect('Grep glob id_* aimed at ~/.ssh', grep('/home/u/.ssh', 'id_*'), 'block');
 
 console.log('--- must ALLOW ---');
 expect('Read id_ed25519.pub', read('/home/u/.ssh/id_ed25519.pub'), 'allow');
+expect('Bash .pub read in a case arm inside $( ) (the control)', bash('echo "$(case x in x) cat ~/.ssh/id_ed25519.pub;; esac)"'), 'allow');
 expect('Read ~/.ssh/config', read('/home/u/.ssh/config'), 'allow');
 expect('Read code file id_generator.py', read('/home/u/repos/x/src/id_generator.py'), 'allow');
 expect('Read a credentials file not under .aws', read('/home/u/repos/x/credentials'), 'allow');

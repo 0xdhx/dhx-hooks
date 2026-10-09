@@ -11,7 +11,8 @@
 //    that will EXECUTE — wrappers / assignments (PATH= included) stripped; bash -c / sh -c /
 //    eval / env -S / xargs / find -exec / shell-stdin bodies unwrapped, and wsl.exe / stdin-fed
 //    root shells (sudo -i / -s, doas -s, pkexec, run0) with the files wrappers write and the
-//    directory they run in (2026-10-07); $( ) recursed — while
+//    directory they run in (2026-10-07); $( ) recursed, and a case pattern's `)` never closes
+//    a `$( )` (2026-10-08) — while
 //    quoted text, grep patterns, commit messages and non-shell heredoc bodies stay data; and a
 //    body whose command head is built at runtime is reported OPAQUE. The matcher
 //    (dhx/lib/deny-rules.js) reproduces Claude Code's Bash rule shapes (legacy `X:*` prefix,
@@ -146,6 +147,75 @@ cell('while/do keywords stripped', 'while true; do git push -f; done', { want: [
 cell('! negation stripped', '! git push -f', { only: ['git push -f'] });
 cell('elif/else stripped', 'if a; then b; elif git push -f; then c; else git reset --hard; fi', { want: ['git push -f', 'git reset --hard'] });
 cell('$VAR in operand is determinable', 'bash -c "cd $D && make"', { want: ['cd $D', 'make'], opaque: 0 });
+
+console.log('--- case arms inside $( ) (shell oracle 2026-10-08) ---');
+// A case pattern's `)` is pattern syntax, never the close of the `$( )` holding it (bash's
+// parse_comsub tracks `case … in … esac`). Before vendor transform K4 the first unbalanced `)`
+// closed the span: the quoted form hid the arm's commands, the unquoted and `<( )` forms made them
+// ARGUMENTS of the outer command, and the assignment form was right only by spill (plus a bogus
+// `esac` command). Shell-oracle corpus case 5b124d1de775495f.
+const caseCell = (label, str, want, extra = {}) =>
+  cell(label, str, { want, absent: ['esac', ...(extra.absent || [])] });
+const CORPUS_5B124D = "cd /home/dhx/repos/skills\necho \"=== every live upstream-addressed prompt + its verification co-edit ===\"\nfor f in docs/prompts/*.md; do\n  first=$(grep -m1 -vE '^[[:space:]]*$' \"$f\")\n  case \"$first\" in\n    \"/dhx:skills modify upstream\"*|\"/dhx:skills discuss upstream\"*) ;;\n    *) continue ;;\n  esac\n  v=$(grep -oE 'verification/upstream/[a-z]+\\.md|references/claim-audit\\.md' \"$f\" | sort -u | head -1)\n  printf '  %-60s %s\\n' \"$(basename \"$f\" .md)\" \"${v:-—}\"\ndone\necho\necho \"  total live: $(for f in docs/prompts/*.md; do first=$(grep -m1 -vE '^[[:space:]]*$' \"$f\"); case \"$first\" in \"/dhx:skills \"*\" upstream\"*) echo x;; esac; done | wc -l)\"\necho\nbash tests/probe-prompt-closeout.sh 2>&1 | tail -1";
+const CASE_REPRO = 'echo "$(case x in x) git push --force;; esac)"';
+{
+  const got = joined(CASE_REPRO);
+  ok('case arm in quoted $( ): the arm runs, no `;; esac` leaks into a word',
+    got.includes('git push --force') && !got.includes('esac') && !got.some((c) => c.includes(';; esac')),
+    JSON.stringify(got));
+}
+caseCell('corpus line: the loop inside "$( )" with a case arm', `echo "  total live: $(for f in docs/prompts/*.md; do first=$(grep -m1 -vE '^[[:space:]]*$' "$f"); case "$first" in "/dhx:skills "*" upstream"*) echo x;; esac; done | wc -l)"`,
+  ['grep -m1 -vE ^[[:space:]]*$ $f', 'echo x', 'wc -l']);
+{
+  let got = [];
+  try { got = joined(CORPUS_5B124D); } catch (e) { got = [`threw ${e.message}`]; }
+  const greps = got.filter((c) => c === 'grep -m1 -vE ^[[:space:]]*$ $f').length;
+  ok('corpus case 5b124d1de775495f: echo x, wc -l and both greps (one per loop)',
+    got.includes('echo x') && got.includes('wc -l') && greps === 2, `greps=${greps} ${JSON.stringify(got)}`);
+}
+caseCell('case arm in unquoted $( ): the arm is a command, not echo operands', 'echo $(case x in x) git push --force;; esac)',
+  ['git push --force'], { absent: ['echo  git push --force'] });
+caseCell('case arm in an assignment $( )', 'x=$(case a in a) rm -rf /tmp/zz;; esac); echo $x', ['rm -rf /tmp/zz', 'echo $x']);
+caseCell('case arm in nested quoted $( )', 'echo "$(echo "$(case x in x) git push --force;; esac)")"', ['git push --force']);
+caseCell('extglob pattern @(x|y)) (shopt on an earlier line)', 'shopt -s extglob\necho "$(case x in @(x|y)) git push --force;; esac)"',
+  ['git push --force']);
+caseCell('newline before esac', 'echo "$(case x in\n  x) git push --force\nesac)"', ['git push --force']);
+caseCell('`in` on its own line', 'echo "$(case x\nin x) git push --force;; esac)"', ['git push --force']);
+caseCell(';& and ;;& arms', 'echo "$(case x in x) true;& y) git push --force;;& *) git status;; esac)"',
+  ['true', 'git push --force', 'git status']);
+caseCell('several arms with | alternatives', 'echo "$(case x in a) true;; b|c) git push --force;; esac)"', ['true', 'git push --force']);
+caseCell('nested case in an arm body', 'echo "$(case a in a) case b in b) git push --force;; esac;; esac)"', ['git push --force']);
+caseCell('last arm without ;;', 'echo "$(case x in x) git push --force; esac)"', ['git push --force']);
+caseCell('quoted subject and pattern', 'echo "$(case "$v" in "x") git push --force;; esac)"', ['git push --force']);
+caseCell('case arm in <( )', 'cat <(case x in x) git push --force;; esac)', ['git push --force']);
+caseCell('case in a function body inside $( )', 'x=$(f() { case a in a) git push --force;; esac; }; f); echo $x',
+  ['git push --force', 'echo $x']);
+// bash reads `x)` and `(x)` alike, and the `(x)` spelling was already right before K4.
+function twin(label, s, t) {
+  const shape = (str) => JSON.stringify(sc.extractCommands(str).commands.map((c) => [c.words, c.via]));
+  let a; let b;
+  try { a = shape(s); b = shape(t); } catch (e) { ok(label, false, `threw ${e.message}`); return; }
+  ok(label, a === b, `x) ${a}  vs  (x) ${b}`);
+}
+twin('twin: quoted $( ) reads x) as (x)', CASE_REPRO, 'echo "$(case x in (x) git push --force;; esac)"');
+twin('twin: unquoted $( ) reads x) as (x)', 'echo $(case x in x) git push --force;; esac)', 'echo $(case x in (x) git push --force;; esac)');
+twin('twin: nested quoted reads x) as (x)', 'echo "$(echo "$(case x in x) git push --force;; esac)")"',
+  'echo "$(echo "$(case x in (x) git push --force;; esac)")"');
+twin('twin: ;& / ;;& arms read x) as (x)', 'echo "$(case x in x) true;& y) git push --force;;& *) git status;; esac)"',
+  'echo "$(case x in (x) true;& (y) git push --force;;& (*) git status;; esac)"');
+twin('twin: | alternatives read x) as (x)', 'echo "$(case x in a) true;; b|c) git push --force;; esac)"',
+  'echo "$(case x in (a) true;; (b|c) git push --force;; esac)"');
+// Controls: `case` that bash does not read as the keyword leaves the `$( )` closing at its first `)`.
+cell('control: top-level case', 'case a in a) rm -rf /tmp/zz;; esac', { only: ['rm -rf /tmp/zz'] });
+cell('control: (x) pattern in quoted $( )', 'echo "$(case x in (x) git push --force;; esac)"', { want: ['git push --force'] });
+cell('control: case as an argument', 'x=$(echo case); git push -f', { want: ['git push -f'] });
+cell('control: case x in x as arguments', 'x=$(echo case x in x); git push -f', { want: ['git push -f'] });
+cell('control: quoted "case" is not the keyword', 'x=$("case" x in x); git push -f', { want: ['git push -f'] });
+cell('control: for case in …', 'x=$(for case in a; do echo $case; done); git push -f', { want: ['git push -f'] });
+cell('control: case after a redirection is not the keyword', 'x=$(>/dev/null case x in x); git push -f', { want: ['git push -f'] });
+cell('control: an array literal holding case', 'x=$(a=(case x in y); echo ${a[0]}); git push -f', { want: ['git push -f'] });
+cell('control: a closed case $( ) then a command', 'echo "$(case x in x) true;; esac)"; git push --force', { want: ['git push --force'] });
+cell('control: arithmetic $(( )) then a command', 'echo $((1+2)); git push -f', { want: ['git push -f'] });
 
 console.log('--- data stays data ---');
 cell('rg pattern', "rg -n 'git push --force' docs/", { only: ['rg -n git push --force docs/'] });

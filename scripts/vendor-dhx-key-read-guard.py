@@ -817,6 +817,270 @@ out = once(out, r"""  let i = 0;
       hasWord = true;
 """, 'ansi-c-tokenize')
 
+# K4: case-aware findParenClose. A `case` pattern's `)` is pattern syntax, but upstream's scan
+# counts every unquoted `(` / `)`, so the first pattern terminator closed the `$( )` / `<( )`
+# holding the `case` (found by the shell oracle, corpus case 5b124d1de775495f; hooks
+# docs/decisions.md 2026-10-08 K4 row). The brief's premise was wrong in one direction: only the
+# quoted form looked broken, but the unquoted form `echo $(case x in x) git push --force;; esac)`
+# was a miss too — the spill made `git push --force` ARGUMENTS of echo — and the assignment form
+# was right only by that spill, with a bogus `esac` command. The model follows bash's parse_comsub:
+# a plain (unquoted, unescaped, unexpanded) `case` word in command position opens a frame
+# subj → in → pat → body; a pattern's `)` moves pat → body, `;;` / `;&` / `;;&` back to pat, and
+# `esac` (first word of a pattern list, or in command position in a body) closes the frame. A
+# nested unquoted `$(` recurses with its own case state, sharing the pending heredoc tags so a
+# heredoc opened inside it is consumed where the depth counter consumed it. An array literal
+# `a=(…)` and a redirection leave command position, so `case` there is a word, as in bash.
+# Not modelled (known sibling): a `)` inside a `#` comment within `$( )` still closes it.
+out = once(out, r"""// Index of the `)` closing a `$(` / `<(` / `>(` opened just before `i`, or
+// str.length when unterminated. Quote- and heredoc-aware so a `)` inside a
+// quoted string or a heredoc body never closes the span early.
+function findParenClose(str, i) {
+  let depth = 1;
+  let heredocTags = [];
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === '$' && str[i + 1] === '$') { i += 2; continue; }
+    if (ch === '$' && str[i + 1] === "'") { i = ansiCEnd(str, i + 1) + 1; continue; }
+    if (ch === "'") {
+      const j = str.indexOf("'", i + 1);
+      i = j === -1 ? str.length : j + 1;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < str.length && str[i] !== '"') {
+        if (str[i] === '\\') { i += 2; continue; }
+        if (str[i] === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
+        if (str[i] === '`') {
+          const j = str.indexOf('`', i + 1);
+          i = j === -1 ? str.length : j + 1;
+          continue;
+        }
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      const j = str.indexOf('`', i + 1);
+      i = j === -1 ? str.length : j + 1;
+      continue;
+    }
+    if (ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
+      const tag = readHeredocTag(str, i + 2);
+      heredocTags.push(tag);
+      i = tag.end;
+      continue;
+    }
+    if (ch === '\n' && heredocTags.length) {
+      i = consumeHeredocBodies(str, i + 1, heredocTags).end;
+      heredocTags = [];
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return str.length;
+}
+""", r"""// Reserved words after which the next word is still in command position.
+const CMD_POSITION_KEEP = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', 'time']);
+
+// Index of the `)` closing a `$(` / `<(` / `>(` opened just before `i`, or
+// str.length when unterminated. Quote- and heredoc-aware so a `)` inside a
+// quoted string or a heredoc body never closes the span early, and case-aware
+// the way bash's parse_comsub is: the `)` ending a `case` pattern never does.
+function findParenClose(str, i) {
+  return scanParenClose(str, i, []);
+}
+
+// findParenClose's scan. `heredocTags` is shared with the scan of an enclosing
+// unquoted `$( )`, so a heredoc opened in a nested one is consumed at the next
+// newline wherever it falls.
+function scanParenClose(str, i, heredocTags) {
+  let depth = 1;
+  // One frame per open `case`: st 'subj' (its word), 'in' (expects `in`), 'pat'
+  // (a pattern list; pd = extglob `(` depth, start = no token of the list yet)
+  // or 'body'. Only the top frame acts, and only at its own paren depth.
+  const frames = [];
+  let cmdPos = true;    // the next word is in command position
+  let braceOk = false;  // `{` is reserved off command position (`f() {`, `function f {`)
+  let fnName = false;   // the next word names a function (`function f`)
+  let word = null;      // the word being read: { raw, quoted, first }
+  const active = () => {
+    const f = frames[frames.length - 1];
+    return f && f.depth === depth ? f : null;
+  };
+  // A word part: `quoted` for a quoted, escaped or expanded part (never a keyword).
+  const wordPart = (quoted) => {
+    if (!word) {
+      const f = active();
+      word = { raw: '', quoted: false, first: !!(f && f.st === 'pat' && f.start) };
+      if (f && f.st === 'pat') f.start = false;
+    }
+    if (quoted) word.quoted = true;
+  };
+  const endWord = () => {
+    if (!word) return;
+    const kw = word.quoted ? '' : word.raw;
+    const first = word.first;
+    word = null;
+    let f = active();
+    if (f && f.st === 'subj') { f.st = 'in'; return; }
+    if (f && f.st === 'in') {
+      if (kw === 'in') { f.st = 'pat'; f.start = true; f.pd = 0; return; }
+      frames.pop();
+      f = active();
+    }
+    if (f && f.st === 'pat') {
+      if (first && kw === 'esac') { frames.pop(); cmdPos = false; }
+      return;
+    }
+    if (fnName) { fnName = false; braceOk = true; cmdPos = false; return; }
+    const brace = braceOk;
+    braceOk = false;
+    if (kw === '{' && brace) { cmdPos = true; return; }
+    if (!cmdPos) return;
+    if (kw === 'esac' && f && f.st === 'body') { frames.pop(); cmdPos = false; return; }
+    if (kw === 'case') { frames.push({ depth, st: 'subj', pd: 0, start: false }); cmdPos = false; return; }
+    if (kw === 'function') { fnName = true; cmdPos = false; return; }
+    if (!CMD_POSITION_KEEP.has(kw)) cmdPos = false;
+  };
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '\\') {
+      if (str[i + 1] !== '\n') wordPart(true); // a backslash-newline is a line continuation
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && str[i + 1] === '$') { wordPart(false); word.raw += '$$'; i += 2; continue; }
+    if (ch === '$' && str[i + 1] === "'") { wordPart(true); i = ansiCEnd(str, i + 1) + 1; continue; }
+    if (ch === "'") {
+      wordPart(true);
+      const j = str.indexOf("'", i + 1);
+      i = j === -1 ? str.length : j + 1;
+      continue;
+    }
+    if (ch === '"') {
+      wordPart(true);
+      i++;
+      while (i < str.length && str[i] !== '"') {
+        if (str[i] === '\\') { i += 2; continue; }
+        if (str[i] === '$' && str[i + 1] === '(') { i = findParenClose(str, i + 2) + 1; continue; }
+        if (str[i] === '`') {
+          const j = str.indexOf('`', i + 1);
+          i = j === -1 ? str.length : j + 1;
+          continue;
+        }
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      wordPart(true);
+      const j = str.indexOf('`', i + 1);
+      i = j === -1 ? str.length : j + 1;
+      continue;
+    }
+    if (ch === '$' && str[i + 1] === '(') {
+      wordPart(true);
+      i = scanParenClose(str, i + 2, heredocTags) + 1;
+      continue;
+    }
+    const blank = ch === ' ' || ch === '\t';
+    if (!blank && ch !== '\n' && !';&|()<>'.includes(ch)) {
+      wordPart(false);
+      word.raw += ch;
+      i++;
+      continue;
+    }
+    // A delimiter: end the word first, then read the delimiter under the resulting state.
+    const arrayOpen = ch === '(' && word !== null && !word.quoted && /^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(word.raw);
+    endWord();
+    if (blank) { i++; continue; }
+    let f = active();
+    if (f && (f.st === 'subj' || f.st === 'in')) {
+      if (ch === '\n' && f.st === 'in') { i++; continue; }
+      frames.pop(); // bash rejects this; fall back to plain counting
+    } else if (f && f.st === 'pat') {
+      if (ch === '\n' || ch === '|') { i++; continue; }
+      if (ch === '(') {
+        if (f.start) f.start = false; else f.pd++;
+        i++;
+        continue;
+      }
+      if (ch === ')') {
+        if (f.pd > 0) f.pd--;
+        else { f.st = 'body'; cmdPos = true; }
+        i++;
+        continue;
+      }
+      frames.pop();
+    } else if (f && f.st === 'body' && ch === ';') {
+      const n = str.startsWith(';;&', i) ? 3 : str.startsWith(';;', i) || str.startsWith(';&', i) ? 2 : 0;
+      if (n) {
+        f.st = 'pat'; f.start = true; f.pd = 0;
+        i += n;
+        continue;
+      }
+    }
+    if (ch === '<' && str[i + 1] === '<' && str[i + 2] !== '<') {
+      const tag = readHeredocTag(str, i + 2);
+      heredocTags.push(tag);
+      i = tag.end;
+      cmdPos = false;
+      continue;
+    }
+    if (ch === '\n') {
+      cmdPos = true;
+      if (heredocTags.length) {
+        i = consumeHeredocBodies(str, i + 1, heredocTags).end;
+        heredocTags.length = 0;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '<' || ch === '>' || (ch === '&' && str[i + 1] === '>')) {
+      // A redirection operator, whole. `<<<`'s first `<` alone: the `<<` after it is
+      // then read as above, as the depth counter always read it.
+      let n = 1;
+      if (ch === '&') n = str[i + 2] === '>' ? 3 : 2;
+      else if (ch === '<' && (str[i + 1] === '&' || str[i + 1] === '>')) n = 2;
+      else if (ch === '>' && (str[i + 1] === '>' || str[i + 1] === '&' || str[i + 1] === '|')) n = 2;
+      cmdPos = false;
+      i += n;
+      continue;
+    }
+    if (ch === ';' || ch === '&' || ch === '|') {
+      cmdPos = true;
+      i += ch !== ';' && (str[i + 1] === ch || (ch === '|' && str[i + 1] === '&')) ? 2 : 1;
+      continue;
+    }
+    if (ch === '(') {
+      depth++;
+      cmdPos = !arrayOpen;
+      braceOk = false;
+      i++;
+      continue;
+    }
+    // ch === ')'
+    depth--;
+    if (depth === 0) return i;
+    while (frames.length && frames[frames.length - 1].depth > depth) frames.pop();
+    cmdPos = false;
+    braceOk = true;
+    i++;
+  }
+  return str.length;
+}
+""", 'case-aware-paren-close')
+
 # L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
 # re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
 # transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.

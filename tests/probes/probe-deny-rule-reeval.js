@@ -124,6 +124,10 @@ expect('chrt with a runtime priority', 'chrt "$P" git push --force o', 'block', 
 expect('taskset with a runtime mask', 'taskset "$M" git push --force o', 'block', /git push --force \*/);
 expect('ANSI-C escaped quote before a push', "git commit -m $'it\\'s' && git push --force o", 'block', /git push --force \*/);
 expect('ANSI-C hex escape spells git', "$'\\x67it' push --force o", 'block', /git push --force \*/);
+// A case pattern's `)` closed the `$( )` before vendor transform K4 (shell oracle 2026-10-08).
+expect('a push in a case arm inside a quoted $( )', 'echo "$(case x in x) git push --force o;; esac)"', 'block', /git push --force \*/);
+expect('a push in a case arm inside an unquoted $( )', 'echo $(case x in x) git push --force o;; esac)', 'block', /git push --force \*/);
+expect('control: a harmless case arm inside $( )', 'echo "$(case x in x) git status;; esac)"', 'allow');
 expect('bash heredoc stdin', "bash <<'EOF'\nnpx gsd-core\nEOF", 'block', /npx \*gsd-core\*/);
 expect('$( ) in unquoted heredoc', 'cat > p.md <<EOF\nrun `npm install -g @opengsd/gsd-core@1`\nEOF', 'block', /npm ins\*gsd-core\*/);
 expect('quoted --force dequoted', 'git push "--force" origin', 'block', /git push --force \*/);
