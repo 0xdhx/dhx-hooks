@@ -4,15 +4,17 @@
 # Patterns: HP-022, HP-023, HP-067
 #
 # WHY. The 2026-09-25 compaction-fidelity study (cross-repo
-# docs/research/2026-09-25-compaction-fidelity-corpus-study.md) found the losses that cost
-# anything after a compaction are operational specifics — exact flags, a script path, a file
-# schema, a resolved config value — and a rare summary that cites the `<analysis>` block CC
-# deletes before the summary is used. A PreCompact hook's plain stdout is appended to the
-# summariser prompt as "Additional Instructions: <stdout>" (HP-067 — UNDOCUMENTED, observed on
-# 2.1.282), so one line here reaches the summariser on every compaction, manual and auto, at zero
-# per-turn context cost. Ordinary subagent compactions receive it too (3/3 observed 2026-09-25);
-# only delegated-observation subagents drop it (bundle `Uo`, HP-067). Decision: D1 of that study,
-# operator-ruled 2026-09-25 (docs/decisions.md 2026-09-25 rows).
+# docs/research/2026-09-25-compaction-fidelity-corpus-study.md) found a rare summary that cites the
+# `<analysis>` block CC deletes before the summary is used. Telling the summariser not to is
+# prevention by obedience. A PreCompact hook's plain stdout is appended to the summariser prompt as
+# "Additional Instructions: <stdout>" (HP-067 — UNDOCUMENTED, observed on 2.1.282), so the lines
+# here reach the summariser on every compaction, manual and auto, at zero per-turn context cost.
+# Ordinary subagent compactions receive them too (3/3 observed 2026-09-25); only delegated-
+# observation subagents drop them (bundle `Uo`, HP-067). Decision: D1 of that study, operator-ruled
+# 2026-09-25 (docs/decisions.md 2026-09-25 rows).
+# 2026-10-09: the "keep exact commands, flags, paths, schemas and config values verbatim" line was
+# removed (pre-registered retention rerun, Δ −0.0125 → remove band) and the sentinel bumped to v2 —
+# see study D1 and docs/decisions.md 2026-10-09.
 #
 # MODES (one file so the sentinel is spelled once — INVARIANT: `pre` asks for exactly the
 # SENTINEL that `post` looks for; probe-compact-summary-instructions.sh asserts both):
@@ -56,7 +58,7 @@
 
 set -uo pipefail
 
-SENTINEL='[dhx:precompact-v1]'
+SENTINEL='[dhx:precompact-v2]'  # v1 (2026-09-25..10-09) also asked for verbatim specifics
 CHECK_N=5
 STATE_DIR="${DHX_COMPACT_INSTR_STATE_DIR:-$HOME/.cache/dhx/compact-instructions}"
 LOG="$STATE_DIR/log.jsonl"
@@ -70,7 +72,6 @@ case "$mode" in
     [ "${QW_CELL:-}" = "1" ] && exit 0
     [ "${DHX_COMPACT_INSTR_OFF:-}" = "1" ] && exit 0
     printf '%s\n' \
-      "Keep the exact commands, flags, file paths, schemas and config values the current step depends on verbatim in the summary." \
       "Never refer to the analysis block: it is deleted before the summary is used, so copy anything you need from it into the summary." \
       "End the summary with the line ${SENTINEL} on its own."
     ;;
