@@ -200,16 +200,18 @@ else
   REASON="poll-guard: STOP polling ${BASENAME}. Blocked ${NEW_BLOCK_COUNT} times (cooldown: ${COOLDOWN}s, next read in ${REMAINING}s). Use TaskGet to check task status, or continue other work."
 fi
 
-# D-06: Output hookSpecificOutput JSON
+# D-06: Output hookSpecificOutput JSON — ONE object for both modes, only the decision varies.
+# CC validates hookSpecificOutput and REJECTS it without hookEventName (non-blocking error,
+# exit 0, the Read goes through): the deny branch lacked it from the first commit to
+# 2026-10-09, so the guard never denied (58 dropped in 30 days). One emission site keeps the
+# two branches from drifting apart again. Pinned: tests/probes/probe-poll-guard-decision-shape.sh
 if [ "$MODE" = "warn" ]; then
-  # Warn mode: allow + advisory
-  jq -cn --arg r "$REASON" \
-    '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":$r}}' || exit 0
+  DECISION=allow   # warn mode: allow + advisory
 else
-  # Deny mode (default): block the read
-  jq -cn --arg r "$REASON" \
-    '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":$r}}' || exit 0
+  DECISION=deny    # deny mode (default, and any other value): block the read
 fi
+jq -cn --arg d "$DECISION" --arg r "$REASON" \
+  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":$d,"permissionDecisionReason":$r}}' || exit 0
 
 # D-10: Stats logging — block event
 jq -cn --argjson ts "$NOW" --arg p "$FILE_PATH" --argjson c "$COOLDOWN" --argjson b "$NEW_BLOCK_COUNT" --arg s "$SESSION_HASH" \
