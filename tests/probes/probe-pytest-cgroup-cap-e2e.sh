@@ -17,11 +17,10 @@
 #     the CGROUP instead:
 #       - `memory.max` inside the scope equals the requested cap (67108864)
 #       - the scope path is a NAMED transient `dhx-cap-*.scope`, not the caller's cgroup
-#       - `memory.events` `oom_kill > 0`
+#       - `memory.events` `oom_kill` rose across the run
 #     The first two are published BY THE WORKLOAD ITSELF before it allocates, so
-#     they cannot race teardown. `oom_kill` is polled by an out-of-cgroup watcher
-#     and is therefore best-effort; see the watcher comment for why an uncaptured
-#     read is reported rather than failed.
+#     they cannot race teardown. `oom_kill` is read INSIDE the scope after the
+#     kill, by the shell that survives it; see the [A4] EVIDENCE comment.
 #
 #     Why this matters: a status-only assertion cannot tell "OOM-killed by the
 #     cap" from "killed for some other reason while running UNCAPPED." The
@@ -41,6 +40,16 @@
 #   - .planning/backlog/shipped/2026-06-30-test-gate-cgroup-cap-mid-session-pytest-oom-design.md (AC: "a probe that runs a memory-hungry pytest OUTSIDE the gate and observes the cap fire")
 #
 # Run: bash tests/probes/probe-pytest-cgroup-cap-e2e.sh
+#
+# Controls (2026-10-09). PROBE_E2E_SEAM=<comma list> runs a deliberately broken
+# variant under a SEAM banner; its result is a control, never a verdict.
+#   empty-prefix  strip the cap helper from scenario A's rewrite (the HP-051
+#                 un-capping regression): [A1]-[A4] must go red.
+#   no-inscope    skip scenario A's in-scope post-kill read, leaving only the
+#                 pre-kill baseline on disk (the stale-snapshot shape that failed
+#                 [A4] under load): [A4] must come from the journal.
+#   no-journal    skip the journal fallback. With no-inscope, [A4] must report
+#                 "not asserted", never FAIL.
 #
 # SAFE_FOR_LIVE: no   (executes real `systemd-run --user --scope` to enforce a
 #                       cgroup MemoryMax on real subprocesses; the transient scope
@@ -71,6 +80,16 @@ if [ ! -r "$CONTROLLERS" ] || ! grep -qw memory "$CONTROLLERS" 2>/dev/null; then
   exit 0
 fi
 
+SEAM="${PROBE_E2E_SEAM:-}"
+seam() { case ",$SEAM," in *",$1,"*) return 0 ;; esac; return 1; }
+if [ -n "$SEAM" ]; then
+  for s in ${SEAM//,/ }; do
+    case "$s" in empty-prefix|no-inscope|no-journal) ;;
+      *) echo "FAIL fixture: unknown PROBE_E2E_SEAM value '$s'"; exit 1 ;; esac
+  done
+  echo "SEAM PROBE_E2E_SEAM=$SEAM — a deliberately broken run; the result is a control, not a verdict"
+fi
+
 # Ask the hook to produce the rewrite for `pytest` with a given mem cap.
 # Returns the rewritten command string on stdout (empty on no-op).
 get_rewrite() {  # MEM
@@ -90,16 +109,15 @@ get_rewrite() {  # MEM
 FAKE_A="$TMP/bin-a"; mkdir -p "$FAKE_A"
 EV="$TMP/evidence"; mkdir -p "$EV"
 
-# The workload publishes its OWN cgroup identity and applied cap BEFORE it
-# allocates. Everything written here is immune to the teardown race — by the time
-# the kill happens these files are already on disk.
+# The workload publishes its OWN cgroup identity, applied cap and memory.events
+# baseline BEFORE it allocates. Everything written here is immune to the teardown
+# race — by the time the kill happens these files are already on disk.
 cat > "$FAKE_A/pytest" <<'EOF'
 #!/usr/bin/env bash
 CG=$(awk -F: '$1=="0"{print $3}' /proc/self/cgroup 2>/dev/null)
 cat "/sys/fs/cgroup$CG/memory.max"      > "$DHX_EV/memory.max"      2>/dev/null
 cat "/sys/fs/cgroup$CG/memory.swap.max" > "$DHX_EV/memory.swap.max" 2>/dev/null
-# cgpath is written LAST and is the watcher's start signal — publishing it before
-# the cap files would let the watcher read a half-written evidence dir.
+cat "/sys/fs/cgroup$CG/memory.events"   > "$DHX_EV/events.pre"      2>/dev/null
 printf '%s\n' "$CG" > "$DHX_EV/cgpath"
 exec /usr/bin/python3 -c '
 data = bytearray(256 * 1024 * 1024)
@@ -109,78 +127,88 @@ for i in range(0, len(data), 4096):
 EOF
 chmod +x "$FAKE_A/pytest"
 
-# Out-of-cgroup watcher for memory.events. It must live OUTSIDE the scope: the
-# scope's default OOMPolicy=stop takes down every process in the unit, so an
-# in-cgroup watcher dies with the workload and never reports.
+# [A4] EVIDENCE — read the kill counter INSIDE the scope, after the kill (2026-10-09).
 #
-# THE WATCHER'S OWN STARTUP COST IS THE RACE. A first cut spun its wait loop over
-# `$(seq 1 200000)`; building that word list delayed the loop by ~1s and the
-# watcher missed the entire ~200ms lifecycle — 5/5 runs captured nothing while the
-# same logic with a bounded `while` captured oom_kill in 6/6. Keep the pre-loop
-# work at zero; do not reintroduce a subshell, a `seq`, or a `sleep` before the
-# first read.
+# The kernel raises memory.events `oom_kill` BEFORE it sends the victim SIGKILL
+# (mm/oom_kill.c __oom_kill_process: "Raise event before sending signal: task
+# reaper must see this"), so a process that has reaped the victim reads a count
+# that already includes the kill, at any host load. Scenario A's own shell is that
+# reaper: the self-scope helper moved it into the scope, OOMPolicy=continue keeps it
+# alive after the kill ([C2] asserts that), and while it lives the scope cannot be
+# collected. This script runs as its child after the reap, so the read cannot race
+# teardown. [A4] takes the delta against the workload's pre-allocation baseline, so
+# a long-lived cgroup's old kills (the un-capping regression's cgroup) never count.
 #
-# TERMINATION IS NOT "the cgroup went away". Cgroup disappearance is the SUCCESS
-# path only. Under the very regression this probe exists to catch — an empty
-# CGROUP_PREFIX (HP-051) — the workload runs in the CALLER'S long-lived cgroup,
-# which never disappears and never OOMs, so a disappearance-only loop spins
-# forever and the probe HANGS instead of failing red. (Measured: the first cut of
-# this watcher did exactly that against a simulated un-capping, and had to be
-# killed by hand.) The caller's `done` sentinel is the authoritative stop signal;
-# the readability check is the fast path.
-watch_events() {  # writes last-good memory.events to $EV/events
-  local i=0 cg ev
-  while [ "$i" -lt 2000000 ]; do
-    [ -s "$EV/cgpath" ] && break
-    [ -e "$EV/done" ] && return 0   # workload finished before it ever published
-    i=$((i + 1))
+# 2026-10-09: the out-of-cgroup poller this replaced raced teardown. Its post-`done`
+# read seldom ran (the scope was usually collected first: 0/5 runs at idle, 1/5 at
+# load ~50), so [A4] rested on one poll landing between the kill and the removal.
+# Under load it kept a pre-kill snapshot and failed `oom_kill=0` on runs whose
+# journal records the kill (docs/decisions.md 2026-10-09). Keep this read in-scope.
+cat > "$TMP/read-events-post" <<'EOF'
+#!/usr/bin/env bash
+CG=$(awk -F: '$1=="0"{print $3}' /proc/self/cgroup 2>/dev/null)
+[ -n "$CG" ] || exit 0
+cat "/sys/fs/cgroup$CG/memory.events" > "$DHX_EV/events.post" 2>/dev/null || exit 0
+printf '%s\n' "$CG" > "$DHX_EV/cgpath.post"
+EOF
+chmod +x "$TMP/read-events-post"
+
+# [A4] FALLBACK, positive-only: with no usable in-scope read (the shell died with
+# the workload, or ran in another cgroup than the workload), the user journal's
+# per-kill record for the unit (HP-081) still proves the kill, because it outlives
+# the scope. Query by MESSAGE_ID, then match USER_UNIT exactly (HP-081: a `-u` glob
+# costs seconds). A missing record proves nothing, so it never fails [A4].
+J_KILL=fe6faa94e7774663a0da52717891d8ef   # "A process of this unit has been killed by the OOM killer."
+J_DEACT=7ad2d189f7e94e70a38c781354912448  # "Deactivated successfully." (OOMPolicy=continue)
+J_FAILED=d9b373ed55a64feb8242e02dbe79a49c # "Failed with result ..." (OOMPolicy=stop)
+journal_kill() {  # UNIT SINCE_EPOCH → 0 when the unit's per-kill record is journaled
+  local unit="$1" since="$2" rows _try
+  [ -n "$unit" ] || return 1
+  command -v journalctl >/dev/null 2>&1 || return 1
+  for _try in 1 2 3 4 5 6 7 8 9 10; do
+    rows=$(timeout 5 journalctl --user --since "@$since" "MESSAGE_ID=$J_KILL" \
+             "MESSAGE_ID=$J_DEACT" "MESSAGE_ID=$J_FAILED" -o json --no-pager 2>/dev/null \
+           | jq -r --arg u "$unit" 'select(.USER_UNIT == $u) | .MESSAGE_ID' 2>/dev/null)
+    grep -qx "$J_KILL" <<< "$rows" && return 0
+    [ -n "$rows" ] && return 1   # the unit ended and journaled no kill before it
+    sleep 0.2
   done
-  cg=$(cat "$EV/cgpath" 2>/dev/null)
-  # Empty cg would make the path resolve to the cgroup ROOT, whose memory.events
-  # is always readable — an unbounded spin on the wrong cgroup. Refuse.
-  [ -n "$cg" ] || return 0
-  ev="/sys/fs/cgroup$cg/memory.events"
-  while [ -r "$ev" ]; do
-    cat "$ev" > "$EV/events.tmp" 2>/dev/null && mv "$EV/events.tmp" "$EV/events"
-    # Read once MORE after the sentinel appears, then stop: the kill increments
-    # oom_kill just before the workload dies, and `done` is written just after
-    # the caller reaps it, so the final read is the one that matters.
-    if [ -e "$EV/done" ]; then
-      cat "$ev" > "$EV/events.tmp" 2>/dev/null && mv "$EV/events.tmp" "$EV/events"
-      break
-    fi
-  done
+  return 1
 }
 
 REW_A=$(get_rewrite "64M")
+if seam empty-prefix && [ -n "$REW_A" ]; then
+  # The HP-051 shape: an empty cap prefix, so the original runs in the CALLER's cgroup.
+  REW_STRIPPED="${REW_A#*; }"
+  [ "$REW_STRIPPED" != "$REW_A" ] || { echo "FAIL fixture: empty-prefix seam found no cap prefix in: $REW_A"; exit 1; }
+  REW_A="$REW_STRIPPED"
+fi
 if [ -z "$REW_A" ]; then
   echo "FAIL [A] hook did not rewrite a bare 'pytest' command (cgroup available?)"; FAIL=$((FAIL+1))
 else
-  watch_events & WATCHER=$!
   A_EXIT=0
-  # The trailing `; exit $?` is load-bearing, not decoration.
+  A_T0=$(date +%s)
+  # The commands after the rewrite are load-bearing, not decoration.
   #
-  # `systemd-run --scope` moves the CALLING process into the new cgroup before
-  # exec'ing, so every process in this chain — env, bash, systemd-run itself —
-  # ends up inside the capped scope and is SIGKILLed along with the workload. The
-  # probe's own shell then reaps a killed direct child and prints
-  # "Killed  <full command line>" to stderr, which reads as a probe failure in
-  # otherwise-green output. Redirecting stderr does not suppress it (the message
-  # comes from the REAPING shell) and neither does backgrounding + `wait` (both
-  # measured 2026-08-12).
-  #
-  # With a command following it, bash cannot apply its exec-the-last-command
-  # optimization: it FORKS systemd-run and stays outside the scope, survives,
-  # reaps 137, and exits 137 through the normal path. Same status, no report.
-  A_CMD="$REW_A; exit \$?"
+  # The self-scope helper moves THIS `bash -c` shell into the capped scope, and
+  # pytest runs as its child. With commands following pytest, bash cannot exec
+  # pytest in its own place, so bash itself reaps the killed pytest (its `Killed`
+  # line goes to the /dev/null below) and exits 137 through `exit $rc`. Were pytest
+  # exec'd, the probe's own shell would reap a killed direct child and print
+  # "Killed  <full command line>" into otherwise-green output; stderr redirection
+  # does not suppress that (measured 2026-08-12). Staying alive is also what lets
+  # the shell run the in-scope [A4] read after the kill.
+  A_CMD="$REW_A; rc=\$?"
+  seam no-inscope || A_CMD="$A_CMD; $(printf '%q' "$TMP/read-events-post")"
+  A_CMD="$A_CMD; exit \$rc"
   env "PATH=$FAKE_A:$PATH" "DHX_EV=$EV" bash -c "$A_CMD" >/dev/null 2>&1 || A_EXIT=$?
-  : > "$EV/done"          # authoritative watcher stop signal — see watch_events
-  wait "$WATCHER" 2>/dev/null
 
   A_CGPATH=$(cat "$EV/cgpath" 2>/dev/null)
   A_MEMMAX=$(cat "$EV/memory.max" 2>/dev/null)
   A_SWAPMAX=$(cat "$EV/memory.swap.max" 2>/dev/null)
-  A_OOMKILL=$(awk '$1 == "oom_kill" { print $2 }' "$EV/events" 2>/dev/null)
+  A_PRE=$(awk '$1 == "oom_kill" { print $2 }' "$EV/events.pre" 2>/dev/null)
+  A_POST=$(awk '$1 == "oom_kill" { print $2 }' "$EV/events.post" 2>/dev/null)
+  A_POSTCG=$(cat "$EV/cgpath.post" 2>/dev/null)
 
   # [A1] terminal status — 137 OR 143 (HP-045: the memory-kill status is not
   # categorical on this host). Anything else means the workload was not killed.
@@ -219,20 +247,37 @@ else
       echo "     cgroup: '${A_CGPATH:-<unpublished>}'" ;;
   esac
 
-  # [A4] the kill was the MEMORY controller's. Watcher-sourced, so a missed read
-  # is possible in principle (6/6 captured when this was written). An UNCAPTURED
-  # read is reported, not failed — [A2]+[A3] already prove the cap applied, and a
-  # flaky red here would train the suite to be ignored. A CAPTURED zero, however,
-  # is a real finding: killed while capped, but not by the memcg.
-  if [ -z "$A_OOMKILL" ]; then
-    echo "OK   [A4] memory.events oom_kill UNCAPTURED (watcher raced teardown) — not asserted"
-    PASS=$((PASS+1))
-  elif [ "$A_OOMKILL" -gt 0 ] 2>/dev/null; then
-    echo "OK   [A4] memory.events oom_kill=$A_OOMKILL → the memory controller killed it"
-    PASS=$((PASS+1))
+  # [A4] the kill was the MEMORY controller's: oom_kill rose in the workload's own
+  # cgroup, read inside it after the kill (see the [A4] EVIDENCE comment above). A
+  # zero there is a real finding (killed while capped, but not by the memcg) and
+  # fails. Without a usable in-scope read the journal may still prove the kill;
+  # without either, [A4] is reported as not asserted. [A2]+[A3] already prove the
+  # cap applied, and a red that comes and goes with host load trains people to
+  # ignore this assertion.
+  A_UNIT="${A_CGPATH##*/}"
+  if [ -n "$A_CGPATH" ] && [ "$A_POSTCG" = "$A_CGPATH" ] \
+     && [[ "$A_PRE" =~ ^[0-9]+$ ]] && [[ "$A_POST" =~ ^[0-9]+$ ]]; then
+    A_DELTA=$((A_POST - A_PRE))
+    if [ "$A_DELTA" -gt 0 ]; then
+      echo "OK   [A4] memory.events oom_kill +$A_DELTA in the workload's cgroup, read from inside it after the kill → the memory controller killed it"
+      PASS=$((PASS+1))
+    else
+      echo "FAIL [A4] oom_kill +0 in the workload's cgroup, read from inside it after the workload ended — the memory controller killed nothing there"; FAIL=$((FAIL+1))
+      echo "     before: $(tr '\n' ' ' < "$EV/events.pre" 2>/dev/null)"
+      echo "     after:  $(tr '\n' ' ' < "$EV/events.post" 2>/dev/null)"
+    fi
   else
-    echo "FAIL [A4] oom_kill=$A_OOMKILL — the memory controller killed nothing in this cgroup"; FAIL=$((FAIL+1))
-    echo "     events: $(tr '\n' ' ' < "$EV/events" 2>/dev/null)"
+    if [ -z "$A_POSTCG" ]; then A_WHY="no in-scope read after the kill"
+    elif [ -z "$A_CGPATH" ]; then A_WHY="the workload never published its cgroup"
+    else A_WHY="the in-scope read ran in '$A_POSTCG', not the workload's cgroup"; fi
+    if seam no-journal; then
+      echo "OK   [A4] oom_kill UNCAPTURED ($A_WHY; journal not consulted) — not asserted"
+    elif journal_kill "$A_UNIT" "$((A_T0 - 2))"; then
+      echo "OK   [A4] journal: $A_UNIT 'A process of this unit has been killed by the OOM killer.' ($A_WHY)"
+    else
+      echo "OK   [A4] oom_kill UNCAPTURED ($A_WHY; no journal kill record) — not asserted"
+    fi
+    PASS=$((PASS+1))
   fi
 fi
 
