@@ -781,6 +781,11 @@ _assert "[113] CTRL: comment write beside the graphql read -> deny" "deny" \
 NAMED=$(printf '%s' "$(_json s1 "$GH $API $F_COMMENTS -f body=x; $GQL_READ" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null \
         | jq -r '.hookSpecificOutput.permissionDecisionReason // ""' | grep -c '(open-gsd)')
 _assert "[113b] CTRL: that deny names the foreign owner open-gsd" "1" "$NAMED"
+# [113c] is the brief's AC-2 literally: the write joined to the SAME graphql read as [111]
+# (`query{viewer{login}}`), not the incident's read [113] uses.
+OUT113C=$(printf '%s' "$(_json s1 "$GH $API $F_COMMENTS -f body=x; $GH $API graphql -f query='query{viewer{login}}' -F owner=open-gsd" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null)
+_assert "[113c] CTRL: comment write beside the brief's own graphql read -> deny naming open-gsd" "deny:1" \
+  "$(printf '%s' "$OUT113C" | jq -r '.hookSpecificOutput.permissionDecision // "silent"' 2>/dev/null):$(printf '%s' "$OUT113C" | jq -r '.hookSpecificOutput.permissionDecisionReason // ""' 2>/dev/null | grep -c '(open-gsd)')"
 _assert "[114] BITE: implicit POST beside a sibling call's -X GET -> deny" "deny" \
   "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS -f body=x; $GH $API repos/$F_REPO/pulls/2 -X GET" "$OWN_REPO")")"
 _assert "[115] CTRL: a --template VALUE spelling -X=GET is not a GET -> deny" "deny" \
