@@ -251,12 +251,13 @@ CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || true)
 #   - ANY command or process substitution in the raw command (`$(`, a backtick, `<(`, `>(`), and an
 #     explicit method outside GET/POST/PATCH/PUT/DELETE/HEAD/OPTIONS. Both added at the close review
 #     (2026-10-09, round 1, reports/2026-10-09-close-review-2026-10-09-gh-issue-write-guard-credits-a-
-#     sibling-invocations-field-flag-as-implicit-post-evidence/): the extractor drops its `subst`
-#     marker on a word whose FIRST fragment is single-quoted, so `'-XP'$(printf OST)` parsed as method
-#     `P` and `'-XGET'$(printf ' -X POST')` as a GET, and both read clean while the pre-change test
-#     denied them. A splice needs a substitution, so refusing to judge any command holding one is sound
-#     whatever the marker says (extractor defect: .planning/backlog/2026-10-09-extractor-drops-subst-
-#     marker-on-a-word-opening-single-quoted.md);
+#     sibling-invocations-field-flag-as-implicit-post-evidence/): until 2026-10-09 the extractor
+#     dropped its `subst` marker on a word whose FIRST fragment is single-quoted, so
+#     `'-XP'$(printf OST)` parsed as method `P` and `'-XGET'$(printf ' -X POST')` as a GET, and both
+#     read clean while the pre-change test denied them (fixed: .planning/backlog/shipped/2026-10-09-
+#     extractor-drops-subst-marker-on-a-word-opening-single-quoted.md). The raw-substitution refusal
+#     stays: a substitution's OUTPUT is unknown whatever the marker says (`-X$(printf GET)` can print
+#     anything), so refusing to judge any command holding one is sound on its own;
 #   - a REST endpoint holding a glob character (`*`, `?`, `[`) that matches a path under the call's cwd
 #     (or no usable cwd). Found by the close review's round 2: `repos/o/r/issu[e]s/1/comments` reads as
 #     no issue path, but bash expands it when that directory exists. Tested the way bash expands it —

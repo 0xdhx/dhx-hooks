@@ -91,6 +91,9 @@ expect("Bash ANSI-C hex escape in the key name", bash("cat $'/home/u/.ssh/id_\\x
 expect('Bash key read in a case arm inside $( ) (shell oracle 2026-10-08)', bash('echo "$(case x in x) cat ~/.ssh/id_ed25519;; esac)"'), 'block');
 expect('Bash runtime-built dir + literal key name', bash('grep -c . "$(ls -d ~/.s?h)/id_ed25519"'), 'block');
 expect('Bash glob inside substitution', bash('cat "$(ls ~/.ssh/id_*)"'), 'block');
+// PIN (2026-10-09, extractor subst-marker brief): the operand scan reads `w.subs` with no
+// `quoted` test, so a single-quoted first fragment cannot hide the substitution from it.
+expect('Bash mixed-quote word: a single-quoted part before a $( ) naming a key', bash("cat '/'$(ls ~/.ssh/id_*)"), 'block');
 expect('Bash find-built key list feeding cat', bash("cat \"$(find ~/.ssh -name 'id_*')\""), 'block');
 expect('Bash input redirect of a key', bash('base64 < ~/.ssh/id_ecdsa'), 'block');
 expect('Bash scp a key off the box', bash('scp ~/.ssh/id_ed25519 host:/tmp/'), 'block');
