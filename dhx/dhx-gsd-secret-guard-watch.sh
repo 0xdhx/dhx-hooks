@@ -75,7 +75,8 @@ cat >/dev/null 2>&1   # drain stdin; nothing here is session-scoped
 command -v jq >/dev/null 2>&1 || exit 0
 
 GUARD="${DHX_GSD_GUARD_PATH:-$HOME/.claude/hooks/gsd-secret-read-guard.js}"
-BASELINE="${DHX_GSD_GUARD_BASELINE:-$HOME/repos/hooks/config/gsd-secret-guard-baseline.json}"
+# The baseline ships with the hooks: the copy beside this script in the delivered tree.
+BASELINE="${DHX_GSD_GUARD_BASELINE:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../config/gsd-secret-guard-baseline.json}"
 SETTINGS="${DHX_GSD_GUARD_SETTINGS:-$(readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null)}"
 CACHE_ROOT="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}"
 
@@ -151,7 +152,7 @@ mkdir "$SEEN_DIR/$STATE_KEY" 2>/dev/null || exit 0   # state already seen -> sil
   echo "  Consequence: secret-file reads issued through Bash (cat, grep, a heredoc, a subshell) are unguarded. dhx-key-read-guard.js still covers SSH keys and AWS credentials; it does NOT cover the secret-file class."
   echo "  The permissions deny list is not a fallback here: it names that class on the Read tool only, and since CC 2.1.273 a Read() deny is defeated by a runtime-constructed path."
   echo "  Do: bash ~/repos/hooks/tests/probes/probe-gsd-secret-guard-watch.sh   (fires the LIVE guard; a sha match proves bytes, not that it still refuses)"
-  echo "  Then re-record deliberately: ~/repos/hooks/config/gsd-secret-guard-baseline.json"
+  echo "  Then re-record deliberately: ~/repos/hooks/config/gsd-secret-guard-baseline.json, and commit it (the watch reads the deployed copy)"
   echo "  Silent from here until the state changes again."
 } >&2
 exit 0

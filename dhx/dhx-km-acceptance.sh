@@ -25,7 +25,10 @@ set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"
 
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
-probe="${DHX_KM_ACCEPTANCE_PROBE:-$here/../tests/probes/probe-known-marketplaces-natural-heal.sh}"
+# tests/ does not ship in a deployed copy (scripts/deploy-dhx-hooks.sh): the probe runs from the
+# repo the copy was cut from, which its stamp names. A working tree is its own source.
+src=$(sed -n 's/^repo=//p' "$here/../.dhx-deploy" 2>/dev/null | head -n1)
+probe="${DHX_KM_ACCEPTANCE_PROBE:-${src:-$here/..}/tests/probes/probe-known-marketplaces-natural-heal.sh}"
 if [[ -n "${DHX_HOOKS_CACHE_DIR:-}" ]]; then
   cache="$DHX_HOOKS_CACHE_DIR/km-acceptance"
 elif [[ -n "${HOME:-}" ]]; then

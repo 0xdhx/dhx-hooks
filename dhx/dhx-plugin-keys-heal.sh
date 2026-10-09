@@ -165,7 +165,12 @@ if ! need_source=$(jq -r '(.extraKnownMarketplaces["dhx-local"].source.path // "
 fi
 MP_DIR=""
 if [[ "$need_source" == "true" ]]; then
-  MP_DIR="${DHX_PLUGIN_KEYS_MARKETPLACE_DIR:-$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")/dhx-plugin}"
+  # The marketplace Claude Code reads lives in the REPO. A deployed copy of this script
+  # (~/.local/share/dhx-guards/<sha>, scripts/deploy-dhx-hooks.sh) names that repo in its stamp; a
+  # path derived from the copy itself would point settings at a tree the next prune deletes.
+  _root=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
+  _src=$(sed -n 's/^repo=//p' "$_root/.dhx-deploy" 2>/dev/null | head -n1)
+  MP_DIR="${DHX_PLUGIN_KEYS_MARKETPLACE_DIR:-${_src:-$_root}/dhx-plugin}"
   [[ "$MP_DIR" = /* && -d "$MP_DIR" ]] || refuse "marketplace directory missing or not absolute ($MP_DIR)"
   MP_DIR=$(readlink -f "$MP_DIR")
   manifest="$MP_DIR/.claude-plugin/marketplace.json"

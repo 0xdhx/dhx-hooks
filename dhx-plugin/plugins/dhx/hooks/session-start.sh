@@ -10,6 +10,10 @@
 set -uo pipefail
 
 INPUT=$(cat)
+# The tree this dispatcher was delivered in: the deployed copy (~/.local/share/dhx-guards/<sha>)
+# once cut over, else the repo. Children named by repo path run from it, never from the working
+# tree (scripts/deploy-dhx-hooks.sh).
+_DHX_ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../../.." 2>/dev/null && pwd -P)
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 SID=$(echo "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null || echo unknown)
 SRC=$(echo "$INPUT" | jq -r '.source // "unknown"' 2>/dev/null || echo unknown)
@@ -180,7 +184,7 @@ printf '%s' "$INPUT" | _dhx_child health-check bash /home/dhx/.claude/hooks/dhx-
 # the payload on stdin (session_id, cwd, source). When the log's registration episode is not on
 # disk yet (it races this hook), it leaves a detached --log-pass behind for up to 15s.
 # Scope, locations and states: scripts/lib/mods-scan.js header.
-printf '%s' "$INPUT" | _dhx_child mods-notice node /home/dhx/repos/hooks/scripts/lib/mods-scan.js --session
+printf '%s' "$INPUT" | _dhx_child mods-notice node "$_DHX_ROOT/scripts/lib/mods-scan.js" --session
 printf '%s' "$INPUT" | _dhx_child dirty-tree bash /home/dhx/.claude/hooks/dhx-dirty-tree.sh
 # Function-level grep address-space cap (successor to the retired PreToolUse:Bash
 # rewriter dhx-grep-vsz-cap.sh — DHX-8b, HP-057): appends a `grep` wrapper to
@@ -302,7 +306,7 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 # so repeat starts cost one stat per build. Silent on match; stderr advisory on drift or on
 # an EMPTY extraction (exit 2 — an anchor stopped matching is not a clean result). Fail-open
 # via the trailing || true. See docs/decisions.md 2026-09-04 row.
-[ -e /home/dhx/repos/hooks/scripts/verify-cc-circuit-breakers.sh ] && _dhx_child cc-circuit-breakers bash /home/dhx/repos/hooks/scripts/verify-cc-circuit-breakers.sh < /dev/null || true
+[ -e "$_DHX_ROOT/scripts/verify-cc-circuit-breakers.sh" ] && _dhx_child cc-circuit-breakers bash "$_DHX_ROOT/scripts/verify-cc-circuit-breakers.sh" < /dev/null || true
 # SSH key-coverage audit (2026-09-15). Sibling to the circuit-breaker monitor above —
 # same "is the security posture still what we think it is" tier. It exists because the
 # same-day narrowing replaced the `Read(~/.ssh/id_*)` deny glob with EXACT names (the

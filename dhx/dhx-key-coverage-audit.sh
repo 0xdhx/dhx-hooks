@@ -45,7 +45,8 @@
 # for a broken child, not for a finding.
 #
 # Config: reads config/key-read-guard.json (the guard's own config — single source of
-# truth for ssh_configs + extra_key_basenames). Overrides, used by the probe:
+# truth for ssh_configs + extra_key_basenames) from the tree this script was delivered in, the
+# same copy the deployed guard reads (scripts/deploy-dhx-hooks.sh). Overrides, used by the probe:
 #   DHX_KEY_GUARD_CONFIG=<path>       guard config
 #   DHX_KEY_COVERAGE_SETTINGS=<path>  settings.json to audit
 #   DHX_SECRET_AUDIT_ROOT=<dir>       tree searched for secret dirs / Compose files
@@ -55,7 +56,7 @@ set -uo pipefail
 
 command -v jq >/dev/null 2>&1 || exit 0
 
-GUARD_CONFIG="${DHX_KEY_GUARD_CONFIG:-/home/dhx/repos/hooks/config/key-read-guard.json}"
+GUARD_CONFIG="${DHX_KEY_GUARD_CONFIG:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../config/key-read-guard.json}"
 SETTINGS="${DHX_KEY_COVERAGE_SETTINGS:-}"
 if [[ -z "$SETTINGS" ]]; then
   SETTINGS=$(readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null) || exit 0

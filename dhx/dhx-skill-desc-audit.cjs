@@ -50,8 +50,10 @@ const COLLECTOR = process.env.DHX_SKILL_DESC_COLLECTOR ||
   path.join(HOME, '.claude', 'dhx-tools', 'health-collectors', 'collect-skill-descriptions.cjs');
 const STATE_FILE = process.env.DHX_SKILL_DESC_STATE ||
   path.join(HOME, '.claude', 'dhx-tools', 'state', 'skill-desc-audit.json');
+// The exemptions ship with the hooks: the copy in the tree this file was delivered in (edit the
+// repo's config/skill-desc-exemptions.json, then commit — scripts/deploy-dhx-hooks.sh).
 const EXEMPTIONS_FILE = process.env.DHX_SKILL_DESC_EXEMPTIONS ||
-  path.join(HOME, 'repos', 'hooks', 'config', 'skill-desc-exemptions.json');
+  path.join(__dirname, '..', 'config', 'skill-desc-exemptions.json');
 const LOG_FILE = STATE_FILE.replace(/\.json$/, '') + '.log';
 
 const SCHEMA_MAJOR = 1;          // accepted collector schema major (SPEC §4.6 handshake)
