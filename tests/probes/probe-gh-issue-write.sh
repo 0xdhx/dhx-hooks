@@ -828,6 +828,15 @@ _assert "[124] CTRL: extractor CRASHING (exit 3) -> whole-command test -> deny" 
   "$(_tree_verdict "$TMP/tree-crash" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"
 _assert "[125] CTRL: own-owner comment write beside a graphql read, own cwd -> silent" "silent" \
   "$(_verdict "$(_json s1 "$GH $API repos/$O_REPO/issues/1/comments -f body=x; $GH $API graphql -f query='query{viewer{login}}'" "$OWN_REPO")")"
+# [126]-[128]: found by the close review (round 1). The extractor drops its $( ) marker on a word
+# whose first fragment is single-quoted, so the 439f84f9 hook read these real writes as clean; the
+# pre-change hook denied them. REGRESSION arms: deny before 439f84f9, silent at 439f84f9, deny now.
+_assert "[126] REGRESSION: method spliced from a substitution ('-XP'\$(printf OST)) -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS '-XP'\$(printf OST) -f body=x" "$OWN_REPO")")"
+_assert "[127] REGRESSION: a GET whose spliced tail adds -X POST -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS '-XGET'\$(printf ' -X POST') -f body=x" "$OWN_REPO")")"
+_assert "[128] REGRESSION: an unrecognised explicit method with a field flag -> whole-command test -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS -X P -f body=x" "$OWN_REPO")")"
 
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]

@@ -247,7 +247,16 @@ CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || true)
 #     dollar cannot be told from a live one), a $( ) substitution, an unknown gh flag, a second
 #     positional, or arguments appended at runtime (xargs, find -exec);
 #   - a command that could BECOME a gh api call at runtime: a `gh` whose subcommand slot is dynamic
-#     (a function forwarding "$@") or any command head the extractor could not resolve.
+#     (a function forwarding "$@") or any command head the extractor could not resolve;
+#   - ANY command or process substitution in the raw command (`$(`, a backtick, `<(`, `>(`), and an
+#     explicit method outside GET/POST/PATCH/PUT/DELETE/HEAD/OPTIONS. Both added at the close review
+#     (2026-10-09, round 1, reports/2026-10-09-close-review-2026-10-09-gh-issue-write-guard-credits-a-
+#     sibling-invocations-field-flag-as-implicit-post-evidence/): the extractor drops its `subst`
+#     marker on a word whose FIRST fragment is single-quoted, so `'-XP'$(printf OST)` parsed as method
+#     `P` and `'-XGET'$(printf ' -X POST')` as a GET, and both read clean while the pre-change test
+#     denied them. A splice needs a substitution, so refusing to judge any command holding one is sound
+#     whatever the marker says (extractor defect: .planning/backlog/2026-10-09-extractor-drops-subst-
+#     marker-on-a-word-opening-single-quoted.md).
 # PRICE, stated: in every unsure case the old whole-command false positive survives — e.g. a REST
 #   read whose jq filter uses a `$variable`, beside a sibling call carrying a field flag. Precision
 #   there needs per-fragment quote tracking in the shared tokenizer, declined 2026-10-09 (a missed
@@ -309,6 +318,7 @@ API_VERDICT_JQ='
   [ .commands[] | select(ghapi) | .words[2:] as $a | parse($a) as $p
     | select($p.ep != "graphql" or $p.unk)
     | { unknown: ($p.unk or $p.npos != 1 or any($a[]; dyn) or resolved_head
+                  or any($p.methods[]; test("^(GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS)$"; "i") | not)
                   or ((.subst // []) | length) > 0 or .unresolvedAt != null
                   or any((.via // [])[]; . == "xargs" or startswith("find "))),
         write: ((($p.ep // "") | test($path))
@@ -323,6 +333,8 @@ API_VERDICT_JQ='
 api_scope() {
   local raw verdict
   if ! command -v node >/dev/null 2>&1 || [ ! -f "$SHELL_COMMANDS_CLI" ]; then echo unsure; return; fi
+  # A substitution anywhere may splice text into a gh api word the extractor reports as literal.
+  case "$CMD" in *'$('*|*'`'*|*'<('*|*'>('*) echo unsure; return ;; esac
   # Counted WITHOUT the trailing-space anchor the arm uses, so it can only over-count (-> unsure).
   raw=$(grep -oE '(^|[^[:alnum:]_])gh[[:space:]]+api' <<< "$CMD" | wc -l) || raw=999
   verdict=$(node "$SHELL_COMMANDS_CLI" --json <<< "$CMD" 2>/dev/null \
