@@ -2,7 +2,10 @@
 # probe-subagent-stop-sync.sh
 #
 # SAFE_FOR_LIVE: yes  (arming-mode writes only to per-process scratch dir;
-#                      see SAFE_FOR_LIVE.md row alongside probe-effort-level-stdin-absent.sh)
+#                      fixtures-only mode writes its unpublished baseline to the
+#                      one fixed ${TMPDIR:-/tmp}/dhx-probe-results/, overwritten
+#                      each run; see SAFE_FOR_LIVE.md row alongside
+#                      probe-effort-level-stdin-absent.sh)
 # RUNTIME: ~5s fixtures-only; up to 300s per arm in live-capture mode
 #
 # Sync+bg SubagentStop verification probe (BG-AGENT-2, Phase 9). Verifies that
@@ -86,7 +89,12 @@ write_outcome() {
   local publishing=1
   if [[ "$arm" == "fixtures-only" && "$run_id" == "baseline" && "${DHX_PROBE_PUBLISH:-0}" != "1" ]]; then
     publishing=0
-    out_dir_base="${TMPDIR:-/tmp}/dhx-probe-results-$$/v1.3-phase-9"
+    # ONE fixed scratch dir per $TMPDIR, overwritten each run (2026-10-09). It was
+    # dhx-probe-results-$$/, a new directory per run that nothing removed: 533
+    # across seven lane TMPDIRs on 2026-10-09, one per hermetic-tier run. The path
+    # stays stable so the NOTE below still names a file to read after the run.
+    # Concurrent tier runs in one lane share it, hence the temp-name + mv below.
+    out_dir_base="${TMPDIR:-/tmp}/dhx-probe-results/v1.3-phase-9"
   fi
   local out_dir="$out_dir_base/$cc_version"
   # IN-03: probe declares set -uo pipefail (no -e); critical-path file ops
@@ -99,7 +107,11 @@ write_outcome() {
   if [[ "$arm" == "fixtures-only" && "$run_id" == "baseline" ]]; then
     # Deterministic baseline (G-02): no ts field, has built_against_cc_version
     out_file="$out_dir/fixtures-only-baseline.json"
-    jq -n \
+    # Temp name + mv, so a reader of the shared scratch path sees the old baseline
+    # or the new one, never a torn one. The *.json suffix keeps a temp stranded by
+    # a kill inside .gitignore's v1.3-phase-9/**/*.json on the published path.
+    local tmp_file="$out_dir/.fixtures-only-baseline.$$.json"
+    if ! jq -n \
       --arg id "probe-subagent-stop-sync" \
       --argjson code "$exit_code_arg" \
       --arg built_cc "$cc_version" \
@@ -108,7 +120,10 @@ write_outcome() {
       --argjson obs "$observations" \
       --arg conc "$conclusion" \
       '{probe_id:$id, exit_code:$code, exit_code_convention:"exit_0_means_subagent_stop_fires_for_arm", built_against_cc_version:$built_cc, arm:$arm, run_id:$run, observations:$obs, conclusion:$conc}' \
-      > "$out_file"
+      > "$tmp_file" || ! mv -f "$tmp_file" "$out_file"; then
+      rm -f "$tmp_file"
+      echo "FAIL outcome-write-failed: $out_file"; exit 2
+    fi
   else
     # Live (or non-baseline fixtures) outcome: includes ts; gitignored per D-08
     out_file="$out_dir/${arm}-${run_id}.json"

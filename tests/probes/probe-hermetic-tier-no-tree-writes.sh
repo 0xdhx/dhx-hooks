@@ -311,6 +311,40 @@ PUB=$(find "$GR/tests/probes/.results" -name 'fixtures-only-baseline.json' 2>/de
 chk "[4b] DHX_PROBE_PUBLISH=1 DOES write it (the gate is a gate, not a deletion)" \
     "$([ "$PUB" -eq 1 ] && echo yes || echo no)"
 
+# 4c-4e — the declined baseline's scratch is BOUNDED (2026-10-09). It used to go to
+# ${TMPDIR}/dhx-probe-results-$$/, a new directory per run that nothing removed:
+# 533 of them across seven lane TMPDIRs on 2026-10-09, one per hermetic-tier run.
+# It now goes to one fixed dhx-probe-results/ per TMPDIR, overwritten each run. A
+# PRIVATE TMPDIR makes the count this probe's own rather than a lane's accumulated
+# litter. Exactly one, not "at most one": zero would also mean the NOTE points at
+# nothing, which 4d asserts directly. Measured on the pre-fix probe: 4c reds with 3.
+PT="$TMPROOT/private-tmpdir"
+mkdir -p "$PT"
+for _ in 1 2 3; do
+  OUT_4=$( cd "$GR" && XDG_RUNTIME_DIR="$TMPROOT/empty" TMPDIR="$PT" timeout 20 \
+             bash tests/probes/probe-subagent-stop-sync.sh 2>&1 )
+done
+SCRATCH_N=$(find "$PT" -mindepth 1 -maxdepth 1 -name 'dhx-probe-results*' | wc -l)
+chk "[4c] three unpublished runs in one TMPDIR leave ONE dhx-probe-results* entry" \
+    "$([ "$SCRATCH_N" -eq 1 ] && echo yes || echo no)"
+[ "$SCRATCH_N" -eq 1 ] || echo "     got $SCRATCH_N: $(find "$PT" -mindepth 1 -maxdepth 1 -name 'dhx-probe-results*' -printf '%f ')"
+
+# The NOTE's contract is "the baseline is at the path above": the printed path
+# must name a parseable baseline inside the TMPDIR the run was given.
+BASE_4=$(sed -n 's/^OK   outcome-json-written: //p' <<<"$OUT_4" | tail -1)
+chk "[4d] the last run's printed path names a readable baseline in that TMPDIR" \
+    "$([[ "$BASE_4" == "$PT/"* ]] && grep -q '^NOTE baseline NOT published' <<<"$OUT_4" \
+        && jq -e '.probe_id == "probe-subagent-stop-sync"' "$BASE_4" >/dev/null 2>&1 \
+        && echo yes || echo no)"
+
+# Concurrent tier runs in one lane now share that file, so it is written to a temp
+# name and mv'd into place. The temp name must not survive the run, on either the
+# scratch path or the published one 4b wrote.
+STRAY=$(find "$PT"/dhx-probe-results* "$GR/tests/probes/.results" -type f \
+          ! -name 'fixtures-only-baseline.json' 2>/dev/null | wc -l)
+chk "[4e] no temp file is left beside the baseline (scratch or published)" \
+    "$([ "$STRAY" -eq 0 ] && echo yes || echo no)"
+
 echo "---"
 echo "PASS: $PASS  FAIL: $FAIL"
 [ "$FAIL" -eq 0 ]
