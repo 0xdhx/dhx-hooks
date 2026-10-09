@@ -17,8 +17,15 @@
 //    The block reason carries the web-get caller advice (foreground, timeout 600000, no `| head`).
 //    LOG-ONLY: an `allow climbed` line carries bg=N when N climbs came back as the harness's
 //    background handle, and no bg= when every climb ran in the foreground.
-// 2. Backs: docs/decisions.md 2026-10-02 blocked-fetch gate row + 2026-10-02 web-get-side fix row;
-//    HP-021 2026-10-02 addendum.
+//    2026-10-09: /robots.txt (exact path, WebFetch and curl) is never a block, but a blocked page on
+//    the same host still is; a browser result's block marker counts only from its own tab (a
+//    `## Pages` list's non-[selected] lines are dropped, and an unmarked list is kept whole); a
+//    result flagged is_error is neither a block nor a climb and does not move the remembered URL.
+//    SHADOW, LOG-ONLY: a SubagentStop whose task window (last task prompt, skipping compaction
+//    summaries) decides differently from the enforced prompt_id window logs `shadow: …` and changes
+//    nothing; a main Stop never logs one.
+// 2. Backs: docs/decisions.md 2026-10-02 blocked-fetch gate row + 2026-10-02 web-get-side fix row +
+//    2026-10-09 false-positive classes + shadow row; HP-021 2026-10-02 addendum + 2026-10-09 correction.
 // 3. Run: node tests/probes/probe-blocked-fetch-gate.js
 //    Mutation table: every arm has a one-hunk mutant of the hook that must flip it. A NULL
 //    mutant (unchanged copy) runs first and must keep every arm green.
@@ -139,6 +146,52 @@ const T = {
     say('About 192 GB per search snippets; web-get had not finished.')]),
   big: writeTranscript('big', [QUESTION, ...webfetch403(), ...Array.from({ length: 40 }, () => bash('ls', 'x'.repeat(200))), say('answer')]),
 };
+// 2026-10-09 fixtures (week-one live false positives, cut to their shapes).
+const ROBOTS = 'https://www.msi.com/robots.txt';
+const OTHER = 'https://shop.example.net/z790';
+function cdtErr(tool, input, text, promptId = P) {
+  const id = `toolu_${++seq}`;
+  return [
+    { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: `mcp__plugin_chrome-devtools-mcp_chrome-devtools__${tool}`, input }] } },
+    { type: 'user', promptId, message: { content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }], is_error: true }] } },
+  ];
+}
+const SPAWN = 'prompt-spawn';
+const atSpawn = (entries) => entries.map((e) => (e.promptId ? { ...e, promptId: SPAWN } : e));
+const COMPACTED = 'This session is being continued from a previous conversation that ran out of context. Summary: answer the board question.';
+Object.assign(T, {
+  robotsOnly: writeTranscript('robotsOnly', [QUESTION, ...webfetch403(ROBOTS), ...curl403(ROBOTS), MEMORY_ANSWER]),
+  robotsPlusPage: writeTranscript('robotsPlusPage', [QUESTION, ...webfetch403(ROBOTS), ...webfetch403(URL), MEMORY_ANSWER]),
+  robotsLookalike: writeTranscript('robotsLookalike', [QUESTION, ...webfetch403('https://www.msi.com/robots.txt.bak'),
+    ...webfetch403('https://www.msi.com/search?u=/robots.txt'), MEMORY_ANSWER]),
+  otherTab: writeTranscript('otherTab', [QUESTION, ...webfetch403(),
+    ...cdt('new_page', { url: URL }, `## Pages\n1: about:blank\n5: Just a moment... (https://other.example/sales/)\n6: MEG Z790 ACE Specification | MSI (${URL}) [selected]`),
+    say('256 GB.')]),
+  selectedTab: writeTranscript('selectedTab', [QUESTION, ...webfetch403(),
+    ...cdt('new_page', { url: URL }, `## Pages\n1: about:blank\n3: Access Denied (${URL}) [selected]`), MEMORY_ANSWER]),
+  unmarkedTabs: writeTranscript('unmarkedTabs', [QUESTION, ...webfetch403(),
+    ...cdt('new_page', { url: URL }, `## Pages\n1: about:blank\n5: Just a moment... (https://other.example/sales/)\n6: MEG Z790 ACE Specification | MSI (${URL})`),
+    MEMORY_ANSWER]),
+  errSnapshot: writeTranscript('errSnapshot', [QUESTION, ...cdt('navigate_page', { url: URL }, 'Successfully navigated'),
+    ...cdtErr('take_snapshot', { filePath: '/x/y.txt' }, 'Error: Access denied: path /x/y.txt is not within any of the configured workspace roots.'),
+    say('256 GB.')]),
+  errNavigate: writeTranscript('errNavigate', [QUESTION, ...webfetch403(),
+    ...cdtErr('navigate_page', { url: URL }, 'Error: net::ERR_TIMED_OUT'), MEMORY_ANSWER]),
+  errNavKeepsUrl: writeTranscript('errNavKeepsUrl', [QUESTION, ...cdt('navigate_page', { url: URL }, 'Successfully navigated'),
+    ...cdtErr('navigate_page', { url: OTHER }, 'Error: net::ERR_NAME_NOT_RESOLVED'),
+    ...cdt('take_snapshot', {}, 'RootWebArea "Access Denied" heading "Access Denied"'), MEMORY_ANSWER]),
+  // A main Stop whose prompt_id is absent and whose last human-shaped entry is a compaction summary:
+  // the enforced window falls back to that entry; a shadow scan (subagents only) would reach the block.
+  mainCompacted: writeTranscript('mainCompacted', [QUESTION, ...webfetch403(), user(COMPACTED), ...bash('ls', 'x'), MEMORY_ANSWER]),
+});
+// A subagent that outlived its spawning turn: its blocks carry the spawn turn's promptId, later
+// entries the parent's current one (the 14 unlogged stops of week one, HP-021 2026-10-09).
+const subLong = writeTranscript('subLong', [user(`Answer from ${URL}`, SPAWN), ...atSpawn(webfetch403()), ...atSpawn(curl403()),
+  ...bash('ls', 'x'), MEMORY_ANSWER]);
+const subCompacted = writeTranscript('subCompacted', [user(`Answer from ${URL}`, SPAWN), ...atSpawn(webfetch403()),
+  user(COMPACTED), ...bash('ls', 'x'), MEMORY_ANSWER]);
+const SHADOW_BLOCK = /^\S+ shadow: block hosts=www\.msi\.com SubagentStop session=sess-1 agent=agent-a1 enforced=none$/m;
+
 const subClean = writeTranscript('subParentClean', [user('dispatch'), say('dispatching')]);
 const subBlocked = writeTranscript('subAgentBlocked', [user(`Answer from ${URL}`), ...webfetch403(), ...curl403(), MEMORY_ANSWER]);
 
@@ -223,6 +276,42 @@ const ARMS = {
     return { ok: a.decision === 'block' && b.decision === 'block' && a2.decision === 'allow', detail: `a=${a.decision} b=${b.decision} a-again=${a2.decision}` };
   },
   '9-kill-switch-allows': (h) => want(run(h, stop(T.gaveUp), { env: { DHX_BLOCKED_FETCH_GATE: '0' } }), 'allow'),
+  '10-robots-only-is-silent': (h) => {
+    const r = run(h, stop(T.robotsOnly));
+    return { ok: r.decision === 'allow' && r.log === '', detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 100))}` };
+  },
+  '10b-robots-plus-blocked-page-blocks': (h) => {
+    const r = run(h, stop(T.robotsPlusPage));
+    return { ok: r.decision === 'block' && r.reason.includes(URL), detail: `got ${r.decision} reason=${r.reason.slice(0, 100)}` };
+  },
+  '10c-robots-lookalike-blocks': (h) => want(run(h, stop(T.robotsLookalike)), 'block'),
+  '11-other-tab-challenge-allows': (h) => {
+    const r = run(h, stop(T.otherTab));
+    return { ok: r.decision === 'allow' && /allow climbed: .* blocks=1$/m.test(r.log), detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 100))}` };
+  },
+  '11b-selected-tab-challenge-blocks': (h) => want(run(h, stop(T.selectedTab)), 'block'),
+  '11c-unmarked-tab-list-kept-whole': (h) => want(run(h, stop(T.unmarkedTabs)), 'block'),
+  '12-error-result-is-not-a-block': (h) => {
+    const r = run(h, stop(T.errSnapshot));
+    return { ok: r.decision === 'allow' && r.log === '', detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 100))}` };
+  },
+  '12b-error-navigate-is-not-a-climb': (h) => want(run(h, stop(T.errNavigate)), 'block'),
+  '12c-error-navigate-keeps-remembered-url': (h) => {
+    const r = run(h, stop(T.errNavKeepsUrl));
+    return { ok: r.decision === 'block' && /www\.msi\.com/.test(r.reason) && !/shop\.example\.net/.test(r.reason), detail: `got ${r.decision} reason=${r.reason.slice(0, 100)}` };
+  },
+  '13-subagent-shadow-logs-task-window': (h) => {
+    const r = run(h, subStop(subClean, subLong));
+    return { ok: r.decision === 'allow' && SHADOW_BLOCK.test(r.log), detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 160))}` };
+  },
+  '13b-shadow-task-start-skips-compaction': (h) => {
+    const r = run(h, subStop(subClean, subCompacted));
+    return { ok: r.decision === 'allow' && SHADOW_BLOCK.test(r.log), detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 160))}` };
+  },
+  '13c-main-stop-has-no-shadow': (h) => {
+    const r = run(h, stop(T.mainCompacted, { prompt_id: 'prompt-absent' }));
+    return { ok: r.decision === 'allow' && r.log === '', detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 120))}` };
+  },
 };
 
 // Mutation table: one textual hunk each, applied to the hook source; every listed arm must flip.
@@ -258,6 +347,19 @@ const MUTANTS = [
   { name: 'reason drops the foreground advice', find: "    + 'in the foreground with Bash timeout 600000 and no \"| head\" (its headed rung takes minutes), '\n", replace: '', kills: ['2-gave-up-blocks-naming-host'] },
   { name: 'reason invites a description for --expect', find: "--expect '<exact text the page must contain, e.g. GHz>' `", replace: "--expect '<what you need>' `", kills: ['2-gave-up-blocks-naming-host'] },
   { name: 'reason drops the URL', find: "Run ${WEB_GET} '${first.url}' --expect", replace: "Run ${WEB_GET} '<url>' --expect", kills: ['2-gave-up-blocks-naming-host'] },
+  { name: 'robots not excluded from WebFetch', find: '    if (host && !API_URL.test(url) && !isRobots(url) && BLOCK_CODES.has(code))', replace: '    if (host && !API_URL.test(url) && BLOCK_CODES.has(code))', kills: ['10-robots-only-is-silent'] },
+  { name: 'robots not excluded from curl', find: '    if (!url || API_URL.test(url) || isRobots(url)) return out;', replace: '    if (!url || API_URL.test(url)) return out;', kills: ['10-robots-only-is-silent'] },
+  { name: 'robots matched as a substring', find: "function isRobots(url) { try { return new URL(url).pathname.toLowerCase() === '/robots.txt'; } catch { return false; } }", replace: 'function isRobots(url) { return /robots\\.txt/i.test(url); }', kills: ['10c-robots-lookalike-blocks'] },
+  { name: 'every URL treated as robots', find: "function isRobots(url) { try { return new URL(url).pathname.toLowerCase() === '/robots.txt'; } catch { return false; } }", replace: 'function isRobots(url) { return true; }', kills: ['10b-robots-plus-blocked-page-blocks'] },
+  { name: 'other tabs not filtered', find: '    const mk = ownTab(text).match(BLOCK_MARKER);', replace: '    const mk = text.match(BLOCK_MARKER);', kills: ['11-other-tab-challenge-allows'] },
+  { name: 'selected tab dropped too', find: "  return lines.filter((l, i) => !pageLine[i] || /\\[selected\\]/.test(l)).join('\\n');", replace: "  return lines.filter((l, i) => !pageLine[i]).join('\\n');", kills: ['11b-selected-tab-challenge-blocks'] },
+  { name: 'unmarked tab list filtered anyway', find: '  if (!lines.some((l, i) => pageLine[i] && /\\[selected\\]/.test(l))) return text;\n', replace: '', kills: ['11c-unmarked-tab-list-kept-whole'] },
+  { name: 'error results read as pages', find: '    if (resBlock && resBlock.is_error) return out; // a tool error is no page: not a block, not a climb\n', replace: '', kills: ['12-error-result-is-not-a-block', '12b-error-navigate-is-not-a-climb'] },
+  { name: 'error skipped after the URL is remembered', find: "    if (resBlock && resBlock.is_error) return out; // a tool error is no page: not a block, not a climb\n    const family = /playwright/.test(name) ? 'pw' : 'cdt';\n    let url = String(input.url || '');\n    if (url) state.browserUrl[family] = url; else url = state.browserUrl[family] || '';\n", replace: "    const family = /playwright/.test(name) ? 'pw' : 'cdt';\n    let url = String(input.url || '');\n    if (url) state.browserUrl[family] = url; else url = state.browserUrl[family] || '';\n    if (resBlock && resBlock.is_error) return out;\n", kills: ['12c-error-navigate-keeps-remembered-url'] },
+  { name: 'shadow never runs', find: '  if (isSub) { try { shadow(p, entries, start, tag); } catch (e) { log(`note: shadow failed ${e && e.message}`); } }\n', replace: '', kills: ['13-subagent-shadow-logs-task-window', '13b-shadow-task-start-skips-compaction'] },
+  { name: 'shadow enforced as the window', find: '  const start = windowStart(entries, p.prompt_id);', replace: '  const start = isSub ? taskStart(entries) : windowStart(entries, p.prompt_id);', kills: ['13-subagent-shadow-logs-task-window'] },
+  { name: 'compaction summary taken as the task prompt', find: 'const NOT_A_TASK = /^(This session is being continued from a previous conversation|\\[Request interrupted by user)/;', replace: 'const NOT_A_TASK = /(?!)/;', kills: ['13b-shadow-task-start-skips-compaction'] },
+  { name: 'shadow on main Stop too', find: '  if (isSub) { try { shadow(', replace: '  if (true) { try { shadow(', kills: ['13c-main-stop-has-no-shadow'] },
   { name: 'kill switch removed', find: "  if (process.env.DHX_BLOCKED_FETCH_GATE === '0') return;", replace: '', kills: ['9-kill-switch-allows'] },
 ];
 

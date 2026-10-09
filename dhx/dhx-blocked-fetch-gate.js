@@ -20,7 +20,12 @@
 //            401/403/429/503 in a STATUS position (never the body) or a block marker (grep/rg/gh-api
 //            output never counts — the command must be a fetch);
 //            API-shaped URLs (api.* host, /api/ path) never count: auth and rate limits are not walls;
-//            a chrome-devtools / playwright navigate or snapshot whose result carries a block marker.
+//            nor does /robots.txt (exact path): crawl-policy metadata, never a content source
+//            (5 of 11 week-one false blocks, 2026-10-09);
+//            a chrome-devtools / playwright navigate or snapshot whose result carries a block marker —
+//            read from the result's OWN tab only: a chrome-devtools `## Pages` list names every open
+//            tab, so its non-[selected] lines are dropped when a [selected] line exists; a result
+//            flagged is_error is neither a block nor a climb, and does not move the remembered URL.
 //   climb  = any tool call THIS TURN whose command/URL carries a climb marker (web-get, r.jina.ai,
 //            headed-fetch, web.archive.org) and names the host — before or after the block — or a
 //            browser navigate to the host that came back unblocked and was not followed by a
@@ -44,6 +49,14 @@
 // lost both g2 runs that way. The fix shipped in web-get (progress line + caller advice, echoed in the
 // block reason below); this tag measures whether the shape still occurs. Brief:
 // .planning/backlog/2026-10-02-blocked-fetch-gate-abandoned-background-climb.md
+//
+// SHADOW (2026-10-09, log-only — never changes a verdict): for SubagentStop the window opens at the
+// payload's prompt_id, the PARENT's current turn; a subagent that outlived its spawning turn carries
+// several promptIds and the window can open after every block (HP-021 2026-10-09 correction: 14
+// unlogged stops in week one). Enforcing a whole-task window measured 1 true / 6 false added fires,
+// so it only logs: when the task window (from the last task prompt, skipping compaction summaries
+// and interruption notices) reaches a different verdict, a `shadow: <verdict> … enforced=<verdict>`
+// line records it for the next readout. Readout: docs/research/2026-10-09-blocked-fetch-gate-one-week-readout.md
 //
 // FAIL OPEN: any exception → log + exit 0. Silent when nothing was blocked. Tail-reads at most
 // DHX_BLOCKED_FETCH_GATE_MAX_BYTES (default 4 MiB) — never slurps an 80 MB JSONL.
@@ -76,6 +89,8 @@ const WRITE_OUT_CODE = /%\{(http_code|response_code)\}/;
 const BARE_CODE_LINE = /(?:^|\n)\s*(401|403|429|503)(?:\s|$)/;
 // An API endpoint's 401/403/429 is auth or rate limiting; no rung solves it.
 const API_URL = /^https?:\/\/(api\.[^/]+|[^/]+\/(?:[^?#]*\/)?api\/)/i;
+// robots.txt is crawl-policy metadata: an agent records it, nobody answers from it (2026-10-09).
+function isRobots(url) { try { return new URL(url).pathname.toLowerCase() === '/robots.txt'; } catch { return false; } }
 const BLOCK_WORD = /\b(blocked|block|forbidden|access denied|40[13]|429|503|captcha|challenge|paywall|unreachable)\b/i;
 const RUNG_WORD = /\b(jina|headed|web-get|wayback|archive\.org)\b/i;
 // The agent ended on a quota / API failure: a continuation would fail the same way (replay,
@@ -120,6 +135,20 @@ function resultText(block) {
   return '';
 }
 
+// A chrome-devtools result lists every open tab (`## Pages`, `N: <title> (<url>)`, ours `[selected]`).
+// Another tab's "Just a moment..." is not this call's page (2026-10-09). With no [selected] line
+// the list is kept whole: an unmarked list is no evidence that our page loaded.
+function ownTab(text) {
+  const lines = text.split('\n');
+  let inPages = false;
+  const pageLine = lines.map((l) => {
+    if (/^#{1,3} /.test(l)) inPages = /^## Pages\b/.test(l);
+    return inPages && /^\d+: /.test(l);
+  });
+  if (!lines.some((l, i) => pageLine[i] && /\[selected\]/.test(l))) return text;
+  return lines.filter((l, i) => !pageLine[i] || /\[selected\]/.test(l)).join('\n');
+}
+
 function isHumanEntry(e) {
   if (e.type !== 'user' || e.isMeta) return false;
   const c = e.message && e.message.content;
@@ -153,7 +182,7 @@ function classify(use, resBlock, tur, state) {
       if (m) code = Number(m[1] || m[2]);
     }
     const host = hostOf(url);
-    if (host && !API_URL.test(url) && BLOCK_CODES.has(code)) out.push({ kind: 'block', host, url, evidence: `WebFetch HTTP ${code}` });
+    if (host && !API_URL.test(url) && !isRobots(url) && BLOCK_CODES.has(code)) out.push({ kind: 'block', host, url, evidence: `WebFetch HTTP ${code}` });
     return out;
   }
 
@@ -162,7 +191,7 @@ function classify(use, resBlock, tur, state) {
     if (CLIMB_MARKER.test(cmd)) return [{ kind: 'climb', text: cmd, bg: BG_HANDLE.test(text) }];
     if (!/(^|[\s;&|(])(curl|wget)\s/.test(cmd)) return out;
     const url = urlsIn(cmd).find((u) => { const h = hostOf(u); return h && !LOCAL_HOST.test(h); });
-    if (!url || API_URL.test(url)) return out;
+    if (!url || API_URL.test(url) || isRobots(url)) return out;
     const output = tur && (typeof tur.stdout === 'string' || typeof tur.stderr === 'string')
       ? `${tur.stdout || ''}\n${tur.stderr || ''}` : text;
     const s = output.match(STATUS_IN_OUTPUT) || (WRITE_OUT_CODE.test(cmd) ? output.match(BARE_CODE_LINE) : null);
@@ -172,12 +201,13 @@ function classify(use, resBlock, tur, state) {
   }
 
   if (BROWSER_TOOL.test(name)) {
+    if (resBlock && resBlock.is_error) return out; // a tool error is no page: not a block, not a climb
     const family = /playwright/.test(name) ? 'pw' : 'cdt';
     let url = String(input.url || '');
     if (url) state.browserUrl[family] = url; else url = state.browserUrl[family] || '';
     const host = hostOf(url);
     if (!host || LOCAL_HOST.test(host)) return out;
-    const mk = text.match(BLOCK_MARKER);
+    const mk = ownTab(text).match(BLOCK_MARKER);
     if (mk) out.push({ kind: 'block', host, url, evidence: `browser "${mk[0]}"`, browser: true });
     else if (input.url) out.push({ kind: 'climb', text: url, host, browser: true });
   }
@@ -254,6 +284,34 @@ function lastAssistantText(entries, start) {
   return '';
 }
 
+// SHADOW helpers (log-only). A task prompt is a human entry that is not a compaction summary or an
+// interruption notice; the task window opens at the last one.
+const NOT_A_TASK = /^(This session is being continued from a previous conversation|\[Request interrupted by user)/;
+function taskStart(entries) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (!isHumanEntry(entries[i])) continue;
+    const c = entries[i].message.content;
+    const t = typeof c === 'string' ? c : c.filter((b) => b && b.type === 'text').map((b) => b.text).join('\n');
+    if (!NOT_A_TASK.test(t.trim())) return i;
+  }
+  return 0;
+}
+function verdictOf(entries, from, msg) {
+  const r = scan(entries, from);
+  if (!r.unresolved.length) return r.blocksSeen ? `climbed blocks=${r.blocksSeen}` : 'none';
+  if (DEAD_AGENT.test(msg.trim())) return 'dead-agent';
+  const hs = r.unresolved.map((u) => u.host).join(',');
+  return honestAbandon(msg, r.unresolved) ? `reported hosts=${hs}` : `block hosts=${hs}`;
+}
+function shadow(p, entries, start, tag) {
+  const ts = taskStart(entries);
+  if (ts === start) return;
+  const given = typeof p.last_assistant_message === 'string' && p.last_assistant_message ? p.last_assistant_message : '';
+  const task = verdictOf(entries, ts, given || lastAssistantText(entries, ts));
+  const enforced = verdictOf(entries, start, given || lastAssistantText(entries, start));
+  if (task !== enforced) log(`shadow: ${task} ${tag} enforced=${enforced.split(' ')[0]}`);
+}
+
 function safeKey(s) { return String(s || '').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'none'; }
 
 function main(raw) {
@@ -280,6 +338,7 @@ function main(raw) {
   const start = windowStart(entries, p.prompt_id);
   const { unresolved, blocksSeen, bgClimbs } = scan(entries, start);
   const tag = `${p.hook_event_name || '?'} session=${p.session_id || '?'} agent=${isSub ? p.agent_id : 'main'}`;
+  if (isSub) { try { shadow(p, entries, start, tag); } catch (e) { log(`note: shadow failed ${e && e.message}`); } }
   if (!unresolved.length) {
     if (blocksSeen) log(`allow climbed: ${tag} blocks=${blocksSeen}${bgClimbs ? ` bg=${bgClimbs}` : ''}`);
     return;
