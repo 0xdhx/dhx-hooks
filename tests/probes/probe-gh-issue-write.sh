@@ -48,20 +48,22 @@
 # 2026-07-21 while smoke-testing this very change).
 #
 # Backs: docs/decisions.md 2026-07-21 D-12 hard-deny row (supersedes the 2026-07-10
-# soft-warn row, whose 18 assertions this file replaces).
+# soft-warn row, whose 18 assertions this file replaces). [111]-[125] back the 2026-10-09 row
+# "gh-write api arm judged per invocation".
 #
 # Run: bash tests/probes/probe-gh-issue-write.sh
 #
 # SAFE_FOR_LIVE: yes   (hook subshell with synthetic stdin; CLAUDE_CONFIG_DIR is
 #                       redirected to a mktemp dir so marker reads/writes hit a fixture,
 #                       never live ~/.claude/dhx-tools; own-owner cwd cases use mktemp
-#                       git repos with fake remotes; no repo/config/network writes. The
+#                       git repos with fake remotes; [123]/[124] copy the hook into mktemp
+#                       scratch trees; no repo/config/network writes. The
 #                       hooks.json + bypass-script checks are read-only.)
 
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-HOOK="$REPO/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh"
+HOOK="${DHX_PROBE_HOOK:-$REPO/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh}"
 MANIFEST="$REPO/dhx-plugin/plugins/dhx/hooks/hooks.json"
 BYPASS="$REPO/scripts/dhx-upstream-bypass.sh"
 
@@ -752,6 +754,75 @@ _assert "[109] own attached -R from own cwd -> silent" "silent" \
   "$(_verdict "$(_json s1 "$GH $ISSUE $COMMENT 1 -R$O_REPO --body y" "$OWN_REPO")")"
 _assert "[110] own GH_REPO= assignment from own cwd -> silent" "silent" \
   "$(_verdict "$(_json s1 "GH_REPO=$O_REPO $GH $ISSUE $COMMENT 1 --body y" "$OWN_REPO")")"
+
+# --- [111]-[125]: the api arm judged PER gh api INVOCATION (2026-10-09) -------------------
+# Source: .planning/backlog/2026-10-09-gh-issue-write-guard-credits-a-sibling-invocations-field-
+# flag-as-implicit-post.md; counterexamples from the GPT pre-steer pass in
+# reports/2026-10-09-presteer-gh-api-per-invocation-evidence/. Labels as above: BITE = wrong
+# against the pre-change hook, CTRL = green before and after, ACCEPTED = a deny the ruling priced.
+# Every arm was run against BOTH hooks before landing (the pre-change copy via the scratch-tree
+# layout this probe resolves REPO from).
+GQL_READ="$GH $API graphql -f query='query(\$owner:String!,\$name:String!,\$number:Int!){repository(owner:\$owner,name:\$name){pullRequest(number:\$number){number}}}' -F owner=open-gsd -F name=gsd-core -F number=999999"
+REST_READ="$GH $API repos/$F_REPO/pulls/999999 --jq '.head.sha'"
+F_COMMENTS="repos/$F_REPO/issues/1/comments"
+_assert "[111] BITE: REST read beside a graphql read (the brief's compound) -> silent" "silent" \
+  "$(_verdict "$(_json s1 "$GH $API repos/$F_REPO/pulls/999999 --jq '.head.sha'; $GH $API graphql -f query='query{viewer{login}}' -F owner=open-gsd" "$OWN_REPO")")"
+# [112] is the command the hook really denied (ci-verdict lane, 2026-10-09), byte for byte except
+# the gh/api tokens, which are assembled here so this file never spells them.
+INCIDENT=$(cat <<'EOF'
+cd ~/repos/cross-repo/.claude/worktrees/ci-verdict-404 && bash scripts/upstream/tests/probe-ci-verdict.sh 2>&1 | tail -3; echo ---; bash scripts/upstream/ci-verdict.sh --repo open-gsd/gsd-core --pr 999999; echo "rc=$?"; echo --- REST; @GH@ @API@ repos/open-gsd/gsd-core/pulls/999999 --jq '.head.sha'; echo "rc=$?"; echo --- GQL; @GH@ @API@ graphql -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number}}}' -F owner=open-gsd -F name=gsd-core -F number=999999; echo "rc=$?"; echo --- runs bad sha; @GH@ @API@ 'repos/open-gsd/gsd-core/actions/runs?head_sha={"message"&per_page=100' --jq '[.workflow_runs[]? | select(.conclusion == "action_required")] | length'; echo "rc=$?"; echo --- runs bad repo; @GH@ @API@ 'repos/open-gsd/nonexistent-zz/actions/runs?head_sha=abc&per_page=100' --jq '[.workflow_runs[]? | select(.conclusion == "action_required")] | length'; echo "rc=$?"; @GH@ --version | head -1
+EOF
+)
+INCIDENT=${INCIDENT//@GH@/$GH}; INCIDENT=${INCIDENT//@API@/$API}
+_assert "[112] BITE: the live incident command, own cwd -> silent" "silent" \
+  "$(_verdict "$(_json s1 "$INCIDENT" "$OWN_REPO")")"
+_assert "[113] CTRL: comment write beside the graphql read -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS -f body=x; $GQL_READ" "$OWN_REPO")")"
+NAMED=$(printf '%s' "$(_json s1 "$GH $API $F_COMMENTS -f body=x; $GQL_READ" "$OWN_REPO")" | bash "$HOOK" 2>/dev/null \
+        | jq -r '.hookSpecificOutput.permissionDecisionReason // ""' | grep -c '(open-gsd)')
+_assert "[113b] CTRL: that deny names the foreign owner open-gsd" "1" "$NAMED"
+_assert "[114] BITE: implicit POST beside a sibling call's -X GET -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS -f body=x; $GH $API repos/$F_REPO/pulls/2 -X GET" "$OWN_REPO")")"
+_assert "[115] CTRL: a --template VALUE spelling -X=GET is not a GET -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS -f body=x --template '-X=GET'" "$OWN_REPO")")"
+_assert "[116] CTRL: short cluster -ifbody=x is -i -f body=x, beside a graphql read -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS -ifbody=x; $GQL_READ" "$OWN_REPO")")"
+# Fallback arms: each shape below hides a write from the extractor, so the verdict is unsure and the
+# pre-change whole-command test decides. All deny before and after.
+HIDDEN=$(printf "bash -c 'for C in %s /usr/bin/%s; do \$C %s graphql -f query=\"{viewer{login}}\"; done'\ncat <<'X' >/tmp/f\n%s %s %s -f body=x\nX\nbash /tmp/f" "$GH" "$GH" "$API" "$GH" "$API" "$F_COMMENTS")
+_assert "[117] CTRL: heredoc write run from a file, count padded by a variable-head loop -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$HIDDEN" "$OWN_REPO")")"
+_assert "[118] CTRL: endpoint from a top-level variable -> deny" "deny" \
+  "$(_verdict "$(_json s1 "R=$F_COMMENTS; $GH $API \$R -f body=x" "$OWN_REPO")")"
+_assert "[119] CTRL: endpoint appended by xargs -> deny" "deny" \
+  "$(_verdict "$(_json s1 "echo $F_COMMENTS | xargs $GH $API -f body=x" "$OWN_REPO")")"
+_assert "[120] CTRL: a function forwarding \"\$@\" to gh, beside a graphql read -> deny" "deny" \
+  "$(_verdict "$(_json s1 "post(){ command $GH \"\$@\"; }; post $API $F_COMMENTS -f body=x; $GQL_READ" "$OWN_REPO")")"
+_assert "[121] CTRL: an opaque eval beside the brief's compound -> whole-command test -> deny" "deny" \
+  "$(_verdict "$(_json s1 "eval \"\$X\"; $REST_READ; $GQL_READ" "$OWN_REPO")")"
+_assert "[122] ACCEPTED: REST read with a jq \$variable beside a graphql read -> deny (stated price)" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API $F_COMMENTS --jq '.[\$i]'; $GQL_READ" "$OWN_REPO")")"
+# Extractor unavailable: the hook resolves dhx/lib/shell-commands.js from the tree it sits in, with
+# no override, so these copy it into scratch trees. Missing and crashing must both fall back to the
+# whole-command test (here: the brief's compound, denied as before the change).
+_tree_verdict() { # $1 tree root (hook copied in), $2 json
+  local h="$1/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh" out
+  cp "$HOOK" "$h" || { echo "copy-failed"; return; }
+  out=$(printf '%s' "$2" | bash "$h" 2>/dev/null)
+  [[ -z "$out" ]] && { echo silent; return; }
+  printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 && echo deny || echo malformed
+}
+# Both trees are allocated here, gated, never inside the $( ) the verdict runs in.
+mkdir -p "$TMP/tree-missing/dhx-plugin/plugins/dhx/hooks" "$TMP/tree-crash/dhx-plugin/plugins/dhx/hooks" "$TMP/tree-crash/dhx/lib" \
+  || { echo "FAIL fixture setup: scratch hook trees under $TMP"; exit 1; }
+echo 'process.exit(3);' > "$TMP/tree-crash/dhx/lib/shell-commands.js" \
+  || { echo "FAIL fixture setup: crashing extractor stub"; exit 1; }
+_assert "[123] CTRL: extractor MISSING -> whole-command test -> deny" "deny" \
+  "$(_tree_verdict "$TMP/tree-missing" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"
+_assert "[124] CTRL: extractor CRASHING (exit 3) -> whole-command test -> deny" "deny" \
+  "$(_tree_verdict "$TMP/tree-crash" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"
+_assert "[125] CTRL: own-owner comment write beside a graphql read, own cwd -> silent" "silent" \
+  "$(_verdict "$(_json s1 "$GH $API repos/$O_REPO/issues/1/comments -f body=x; $GH $API graphql -f query='query{viewer{login}}'" "$OWN_REPO")")"
 
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]

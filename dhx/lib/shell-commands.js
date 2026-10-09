@@ -4,6 +4,10 @@
 //   - ./deny-rules.js — the deny re-evaluator hosted in dhx/dhx-key-read-guard.js;
 //   - dhx/dhx-git-destructive-guard.sh — through the CLI at the bottom of this file.
 //   - dhx/dhx-bash-scope-guard.py — through the same CLI, `--json`.
+//   - dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh — through the same CLI, `--json`;
+//     it treats `via` 'xargs' / 'find …' (arguments appended at runtime) and a `via` naming a
+//     resolved `$NAME` head as not-fully-known. A NEW unwrap that appends arguments or turns one
+//     written command into several non-`alt` commands must be added to that hook's verdict too.
 //
 // extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, out?, dups? }], opaque, markers, redirects }
 // `subst`: the indices of the words that held a `$( )`, backtick or `<( )` substitution; the word's

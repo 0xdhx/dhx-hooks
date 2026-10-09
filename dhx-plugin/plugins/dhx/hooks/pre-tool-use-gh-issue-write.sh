@@ -167,8 +167,9 @@
 #   `cat <<'X' >/tmp/f; bash /tmp/f`  and  `tee >(bash) <<'X'`
 # both execute the body in the same command, so an allowlist keyed on the heredoc's opener
 # cannot prove the compound command inert, and a strip would hide an invocation that really
-# runs. A sound version needs shell tokenization, which HP-037 scoped out and which
-# docs/backlog.md `command-substitution-blind-spot` already records as refused.
+# runs. The shared extractor that now backs the api arm (dhx/lib/shell-commands.js) does not
+# change that: it reads such a heredoc as DATA and cannot read the file `bash /tmp/f` runs, which
+# is exactly why the api arm counts unseen `gh api` text as unsure rather than as inert.
 # THE MITIGATION IS NOW IN THE DENY REASON, not just in the sibling skill: an author who is
 # writing a document rather than making a call is told to assemble the verb tokens from shell
 # variables (as tests/probes/probe-gh-issue-write.sh does) or to use the Write/Edit tool.
@@ -216,23 +217,135 @@ CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || true)
 #   - api IMPLICIT POST: gh api sends POST whenever a field flag (-f/-F/--field/--raw-field/
 #     --input) is present without an explicit GET — no method token at all;
 #   - an api endpoint ENDING at `issues`/`pulls` (the issue-create endpoint), not only `…/`.
-# STATED RESIDUAL: the GET exemption reads the whole command, so a `-X GET` anywhere (another
-#   invocation, body prose) suppresses implicit-POST detection. Scoping it per invocation needs
-#   the shell tokenizer this repo refused (docs/backlog.md `command-substitution-blind-spot`).
 # NOT widened: `gh issue delete|lock|unlock|transfer`, `gh pr lock` — each needs maintainer
 #   rights on the target, so a foreign one fails at GitHub; an own one is silent anyway.
+#
+# --- The api arm is judged PER `gh api` INVOCATION (2026-10-09) ---
+# Until then its three tests — issue/PR path, explicit write method, field flag without GET — read
+# the WHOLE command, so they could be satisfied by DIFFERENT calls. Measured both ways: a REST GET
+# on `repos/open-gsd/gsd-core/pulls/999999` beside a read-only `gh api graphql … -F owner=…` DENIED
+# (the graphql call's -F was credited to the REST call; the live incident, ci-verdict lane), and a
+# `-X GET` on a sibling call EXEMPTED a real implicit POST (the residual this header used to state).
+# Now `api_scope` hands the command to the shared extractor (dhx/lib/shell-commands.js, `--json`:
+# the simple commands the string will run, quotes / heredocs / bash -c / eval / $( ) honoured) and
+# parses each `gh api` call's own words with gh's flag grammar — a value flag consumes its value
+# (`--template '-X=GET'` is not a GET), a short cluster ends at its first value flag (`-ifbody=x`
+# is `-i -f body=x`), `--` ends flags, the endpoint is the first positional. A call whose endpoint
+# is `graphql` is skipped: gh takes exactly one endpoint, so it can never be a REST issue/PR write
+# (graphql MUTATIONS stay with the separate whole-command graphql arm below).
+# FAIL-CLOSED, three ways. The verdict is `match` (some single call writes -> the arm matches),
+# `clean` (no call writes -> the arm does not), or `unsure` -> the PRE-2026-10-09 WHOLE-COMMAND
+# test, verbatim (`api_write_whole`), never an allow. Unsure is:
+#   - the extractor missing, crashing, or reporting the string opaque (`eval "$X"`);
+#   - a `gh api` the extractor did not see as a command — counted, not assumed: fewer parsed calls
+#     than written `gh api` occurrences (a heredoc later run by `bash /tmp/f`, an echoed string, a
+#     comment). Calls whose head the extractor RESOLVED from a variable (`for C in gh …; do $C api`)
+#     are not counted: they are alternatives, not text, and once inflated the count past a hidden
+#     heredoc write (GPT pre-steer pass, W1);
+#   - a call the words cannot fully describe: any `$` or backtick in a non-graphql call (the
+#     extractor leaves top-level `$R` as written and dequotes `'$x'` to the same text, so a literal
+#     dollar cannot be told from a live one), a $( ) substitution, an unknown gh flag, a second
+#     positional, or arguments appended at runtime (xargs, find -exec);
+#   - a command that could BECOME a gh api call at runtime: a `gh` whose subcommand slot is dynamic
+#     (a function forwarding "$@") or any command head the extractor could not resolve.
+# PRICE, stated: in every unsure case the old whole-command false positive survives — e.g. a REST
+#   read whose jq filter uses a `$variable`, beside a sibling call carrying a field flag. Precision
+#   there needs per-fragment quote tracking in the shared tokenizer, declined 2026-10-09 (a missed
+#   expansion class there fails open for every consumer).
+# The extractor path is fixed to the tree this hook was DELIVERED in (repo or deployed copy) with
+#   NO environment override — unlike dhx/dhx-git-destructive-guard.sh's DHX_SHELL_COMMANDS_CLI: an
+#   inherited variable could point it at a parser that always says `clean`, the soft-mode door the
+#   OWN_OWNERS note below refuses. Probes copy the hook into a scratch tree instead.
+# OWNER resolution below still reads the whole command (census item 1 of
+#   reports/2026-09-25-guard-false-positive-census.md, deliberately out of scope here).
 MATCHED=0
 MATCH_ARM=""
 Q="[\"']"
 REPOFLAG='([[:space:]]+(-R[[:space:]]*|--repo([[:space:]]+|=))[^[:space:]]+)*'
 FIELDFLAG='(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]]|=|$)|(^|[[:space:]])-[fF][A-Za-z0-9_]+='
+ISSUE_PATH_RE="(^|[^[:alnum:]_])repos/[^[:space:]/]+/[^[:space:]/]+/(issues|pulls)([/?[:space:]\"']|\$)"
+SHELL_COMMANDS_CLI="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../../../dhx/lib/shell-commands.js"
+# shellcheck disable=SC2016  # a jq program: its `$` are jq's, not the shell's
+API_VERDICT_JQ='
+  def dyn: test("[$`]");
+  def isgh: ((.words[0] // "") | split("/") | last) == "gh";
+  def ghapi: isgh and (.words[1] // "") == "api";
+  def resolved_head: any((.via // [])[]; test("^\\$[A-Za-z_{]"));
+  def long_val: ["method", "field", "raw-field", "header", "jq", "template", "preview", "input", "hostname", "cache"];
+  def long_bool: ["include", "paginate", "slurp", "silent", "verbose", "help"];
+  def short_val: ["X", "f", "F", "H", "q", "t", "p"];
+  def short_bool: ["i", "h"];
+  def note($flag; $v):
+    if $flag == "method" or $flag == "X" then .methods += [$v]
+    elif ($flag | IN("field", "raw-field", "input", "f", "F")) then .field = true
+    else . end;
+  def parse($a):
+    def short($w; $k; $i; $s):
+      if $k >= ($w | length) then {s: $s, next: ($i + 1)}
+      else $w[$k:$k + 1] as $c
+      | if (short_bool | index([$c])) then short($w; $k + 1; $i; $s)
+        elif (short_val | index([$c])) then
+          ($w[$k + 1:] | sub("^="; "")) as $rest
+          | if $rest != "" then {s: ($s | note($c; $rest)), next: ($i + 1)}
+            elif $i + 1 < ($a | length) then {s: ($s | note($c; $a[$i + 1])), next: ($i + 2)}
+            else {s: ($s | .unk = true), next: ($i + 1)} end
+        else {s: ($s | .unk = true), next: ($i + 1)} end end;
+    def go($i; $s):
+      if $i >= ($a | length) then $s
+      else $a[$i] as $w
+      | if $s.dd or ($w | startswith("-") | not) or $w == "-" then
+          go($i + 1; $s | (if .npos == 0 then .ep = $w else . end) | .npos += 1)
+        elif $w == "--" then go($i + 1; $s | .dd = true)
+        elif ($w | startswith("--")) then
+          ($w[2:] | split("=")) as $kv
+          | if (long_val | index([$kv[0]])) then
+              if ($kv | length) > 1 then go($i + 1; $s | note($kv[0]; $kv[1:] | join("=")))
+              elif $i + 1 < ($a | length) then go($i + 2; $s | note($kv[0]; $a[$i + 1]))
+              else go($i + 1; $s | .unk = true) end
+            elif (long_bool | index([$kv[0]])) then go($i + 1; $s)
+            else go($i + 1; $s | .unk = true) end
+        else short($w; 1; $i; $s) as $r | go($r.next; $r.s) end end;
+    go(0; {ep: null, npos: 0, methods: [], field: false, unk: false, dd: false});
+  [ .commands[] | select(ghapi) | .words[2:] as $a | parse($a) as $p
+    | select($p.ep != "graphql" or $p.unk)
+    | { unknown: ($p.unk or $p.npos != 1 or any($a[]; dyn) or resolved_head
+                  or ((.subst // []) | length) > 0 or .unresolvedAt != null
+                  or any((.via // [])[]; . == "xargs" or startswith("find "))),
+        write: ((($p.ep // "") | test($path))
+                and (any($p.methods[]; test("^(POST|PATCH|PUT|DELETE)$"; "i"))
+                     or (($p.methods | length) == 0 and $p.field))) } ] as $calls
+  | any(.commands[]; (isgh and (.words[1] // "$" | dyn)) or ((.words[0] // "") | dyn)) as $latent
+  | ([.commands[] | select(ghapi and ((.alt // false) | not) and (resolved_head | not))] | length) as $seen
+  | if any($calls[]; .write) then "match"
+    elif ((.opaque // []) | length) > 0 or any($calls[]; .unknown) or $latent or $seen < $raw then "unsure"
+    else "clean" end'
+# api_scope -> prints match | clean | unsure (see the block above). Every failure prints unsure.
+api_scope() {
+  local raw verdict
+  if ! command -v node >/dev/null 2>&1 || [ ! -f "$SHELL_COMMANDS_CLI" ]; then echo unsure; return; fi
+  # Counted WITHOUT the trailing-space anchor the arm uses, so it can only over-count (-> unsure).
+  raw=$(grep -oE '(^|[^[:alnum:]_])gh[[:space:]]+api' <<< "$CMD" | wc -l) || raw=999
+  verdict=$(node "$SHELL_COMMANDS_CLI" --json <<< "$CMD" 2>/dev/null \
+            | jq -r --arg path "$ISSUE_PATH_RE" --argjson raw "$raw" "$API_VERDICT_JQ" 2>/dev/null) || verdict=unsure
+  case "$verdict" in match|clean) echo "$verdict" ;; *) echo unsure ;; esac
+}
+# The pre-2026-10-09 whole-command test, unchanged: the fallback for every unsure verdict.
+api_write_whole() {
+  grep -qE "$ISSUE_PATH_RE" <<< "$CMD" \
+    && { grep -qiE "(-X[[:space:]]*|--method([[:space:]]+|=))${Q}?(POST|PATCH|PUT|DELETE)([^[:alnum:]]|\$)" <<< "$CMD" \
+         || { grep -qE "$FIELDFLAG" <<< "$CMD" \
+              && ! grep -qiE "(-X[[:space:]]*|--method([[:space:]]+|=))${Q}?GET([^[:alnum:]]|\$)" <<< "$CMD"; }; }
+}
+api_write() {
+  case "$(api_scope)" in
+    match) return 0 ;;
+    clean) return 1 ;;
+    *) api_write_whole ;;
+  esac
+}
 if grep -qE "(^|[^[:alnum:]_])gh${REPOFLAG}[[:space:]]+(issue[[:space:]]+(create|comment|edit|close|reopen)|pr[[:space:]]+(comment|edit|review|close|reopen|merge|ready))([[:space:]]|\$)" <<< "$CMD"; then
   MATCHED=1; MATCH_ARM=verb
-elif grep -qE '(^|[^[:alnum:]_])gh[[:space:]]+api([[:space:]]|$)' <<< "$CMD" \
-     && grep -qE "(^|[^[:alnum:]_])repos/[^[:space:]/]+/[^[:space:]/]+/(issues|pulls)([/?[:space:]\"']|\$)" <<< "$CMD" \
-     && { grep -qiE "(-X[[:space:]]*|--method([[:space:]]+|=))${Q}?(POST|PATCH|PUT|DELETE)([^[:alnum:]]|\$)" <<< "$CMD" \
-          || { grep -qE "$FIELDFLAG" <<< "$CMD" \
-               && ! grep -qiE "(-X[[:space:]]*|--method([[:space:]]+|=))${Q}?GET([^[:alnum:]]|\$)" <<< "$CMD"; }; }; then
+elif grep -qE '(^|[^[:alnum:]_])gh[[:space:]]+api([[:space:]]|$)' <<< "$CMD" && api_write; then
   MATCHED=1; MATCH_ARM=api
 elif grep -qE '(^|[^[:alnum:]_])gh[[:space:]]+api[[:space:]]+graphql([[:space:]]|$)' <<< "$CMD" \
      && grep -qE '(^|[^[:alnum:]_])mutation([^[:alnum:]_]|$)' <<< "$CMD"; then
@@ -286,8 +399,9 @@ if [ -n "${GH_REPO:-}" ]; then OWNERS+=$'\n'"${GH_REPO%%/*}"; fi
 #    STATED RESIDUAL: a foreign target supplied DYNAMICALLY (e.g. a `$(cat …)` whose
 #    file happens to live under a `repos/` directory) denied here by accident before
 #    and now falls to the cwd-origin rung. That coverage was incidental — the same
-#    call with the file anywhere outside `repos/` already allowed — and this guard is
-#    documented blind to `$(…)` anyway (docs/backlog.md `command-substitution-blind-spot`).
+#    call with the file anywhere outside `repos/` already allowed — and owner resolution reads
+#    the raw command, so it is blind to a target a `$(…)` supplies at runtime (docs/backlog.md
+#    `gh-write-dynamic-target-ownership`).
 if [ "$MATCH_ARM" = "api" ]; then
   OWNERS+=$'\n'$(grep -oE '(^|[^[:alnum:]_])repos/[A-Za-z0-9_.-]+/' <<< "$CMD" 2>/dev/null \
             | sed -E 's|.*repos/||; s|/$||' || true)
