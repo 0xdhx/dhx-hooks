@@ -71,8 +71,10 @@
 //
 // The tokenizer splits `&&` `||` `|` `(` `)` everywhere, so `[[ a && b ]]` tests, `name=( … )`
 // array literals and `case` arm patterns arrive as several segments; their tails are skipped as
-// data here. Reserved words that lead a command (if then elif else do while until !) are
-// stripped; for / select / case / function clauses run nothing themselves.
+// data here. Inside an array literal or a `[[ ]]` test every word is data, so `case` / `esac`
+// there are not keywords; `;;`, `;;&` and the `;&` fall-through all end a case arm, and a nested
+// `esac;;` ends its outer arm too. Reserved words that lead a command (if then elif else do
+// while until !) are stripped; for / select / case / function clauses run nothing themselves.
 
 'use strict';
 
@@ -831,7 +833,9 @@ class Extractor {
     // The tokenizer splits on `&&` `||` `|` `(` `)` everywhere, so a `[[ a && b ]]` test or a
     // `name=( … )` array literal arrives as several segments. Their tail segments are data, not
     // commands (substitutions inside them still run and are still walked above).
-    // `case w in p1|p2) body ;; … esac`: pattern segments (split on `|` and `)`) are data.
+    // `case w in p1|p2) body ;; … esac`: pattern segments (split on `|` and `)`) are data, and
+    // the next arm's patterns follow `;;`, `;;&` or `;&`. The array / test states are checked
+    // first: a `case` / `esac` word inside them is data, not a reserved word.
     const state = { inTest: false, inArray: false, caseDepth: 0, expectPattern: false, armEnded: false };
     // `( … )` subshells: a scope stack, with the kind of every open paren so an array literal,
     // a `f()` definition or a case pattern closes without popping a subshell.
@@ -905,11 +909,28 @@ class Extractor {
     }
     const sepHere = sepAfter.get(s);
     if (state.armEnded) { state.expectPattern = true; state.armEnded = false; }
-    if (state.caseDepth > 0 && sepHere !== undefined && sepHere.startsWith(';;')) state.armEnded = true;
+    // An arm ends at `;;`, `;;&` and the `;&` fall-through. The tokenizer splits `;&` into `;`
+    // plus an EMPTY segment whose separator is `&` (and `;;&` into `;;` plus one); a `;` before
+    // an `&>` redirect leaves the op in that next segment, so it is not a fall-through. The
+    // spaced `; &` tokenizes like `;&`, but bash rejects it inside a case body (syntax error).
+    const fallThrough = sepHere === ';' && !bySeg.has(s + 1) && sepAfter.get(s + 1) === '&';
+    if (state.caseDepth > 0 && sepHere !== undefined && (sepHere.startsWith(';;') || fallThrough)) state.armEnded = true;
     const leadIdx = words.findIndex((x) => !LEADING_KEYWORDS.has(x.text));
     const leadText = leadIdx === -1 ? null : words[leadIdx].text;
+    // Inside an array literal or a `[[ ]]` test every word is data: bash recognises reserved
+    // words only in command position, so a `case` / `esac` there neither opens nor closes a case.
+    if (state.inTest) {
+      if (words.some((x) => x.text === ']]')) state.inTest = false;
+      return false;
+    }
+    if (state.inArray) {
+      if (sepHere === ')') state.inArray = false;
+      return false;
+    }
     if (state.caseDepth > 0 && leadText === 'esac') {
-      state.caseDepth--; state.expectPattern = false; state.armEnded = false;
+      state.caseDepth--; state.expectPattern = false;
+      // A nested `esac;;` / `esac;&` / `esac;;&` still ends the OUTER arm.
+      if (state.caseDepth === 0) state.armEnded = false;
       return false;
     }
     if (state.caseDepth > 0 && state.expectPattern) {
@@ -920,14 +941,6 @@ class Extractor {
       state.caseDepth++;
       state.expectPattern = sepHere !== ')';
       return true;
-    }
-    if (state.inTest) {
-      if (words.some((x) => x.text === ']]')) state.inTest = false;
-      return false;
-    }
-    if (state.inArray) {
-      if (sepHere === ')') state.inArray = false;
-      return false;
     }
     if (words.length && ARRAY_OPEN_RE.test(words[words.length - 1].text) && sepHere === '(') state.inArray = true;
     if (leadText === '[[' && !words.some((x) => x.text === ']]')) state.inTest = true;
