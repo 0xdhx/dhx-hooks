@@ -17,7 +17,8 @@
 // WATCHDOG (2026-10-08). Calls are judged in --jobs worker threads (default: CPUs - 2, at most 16),
 // each call under a --timeout second watchdog (default 20; the live hook gets 5). A call that
 // overruns is killed with its worker, listed under `watchdog:` with its 1-based stream number and the
-// side that hung, and the pass goes on. `slowest:` names each side's slowest call. Exit 3 when the
+// side that hung, and the pass goes on; a call that hung on side A is then judged on side B alone, so
+// the entry says what the candidate made of it (`other`). `slowest:` names each side's slowest call. Exit 3 when the
 // watchdog fired: a hang in evaluate() is a fail-open in the live hook (CC kills it at its timeout
 // and the call runs unjudged), so a pass with one is never a clean `{}`. Before 2026-10-08 the pass
 // ran in-process with no watchdog, and the K4 measurement stalled on two calls for hours.
@@ -36,8 +37,8 @@ if (!isMainThread) {
   const { base, cand, env } = workerData;
   const A = require(path.resolve(base, 'deny-rules.js'));
   const B = require(path.resolve(cand, 'deny-rules.js'));
-  parentPort.on('message', ({ i, c, cwd }) => {
-    for (const [side, lib] of [['A', A], ['B', B]]) {
+  parentPort.on('message', ({ i, c, cwd, only }) => {
+    for (const [side, lib] of [['A', A], ['B', B]].filter(([s]) => !only || s === only)) {
       const t = process.hrtime.bigint();
       const k = key(lib.evaluate(c, env, cwd));
       parentPort.postMessage({ i, side, k, ms: Number(process.hrtime.bigint() - t) / 1e6 });
@@ -64,6 +65,7 @@ delete env.CLAUDE_PROJECT_DIR;
 
 const moved = {};
 const hung = [];
+const tasks = new Map();   // the full call behind each hung entry (the entry keeps 160 chars)
 const slowest = { A: { ms: 0 }, B: { ms: 0 } };
 const show = (c) => c.replace(/\s+/g, ' ').slice(0, 160);
 let n = 0;
@@ -94,7 +96,7 @@ function spawn() {
   });
   w.on('error', (err) => {
     const task = w.task;
-    if (task) { hung.push({ i: task.i, side: task.ka === undefined ? 'A' : 'B', error: String(err && err.message || err), cwd: task.cwd, c: show(task.c) }); done++; }
+    if (task) { hung.push({ i: task.i, side: task.ka === undefined ? 'A' : 'B', error: String(err && err.message || err), cwd: task.cwd, c: show(task.c) }); tasks.set(task.i, task); done++; }
     w.task = null;
     workers.delete(w);
     const fresh = spawn();
@@ -119,6 +121,7 @@ const dog = setInterval(() => {
     const task = w.task;
     if (!task || now - task.started <= timeoutMs) continue;
     hung.push({ i: task.i, side: task.ka === undefined ? 'A' : 'B', cwd: task.cwd, c: show(task.c) });
+    tasks.set(task.i, task);
     done++;
     w.task = null;
     w.removeAllListeners('error');
@@ -147,6 +150,18 @@ const progress = setInterval(() => process.stderr.write(`deny-reeval-corpus-diff
     w.postMessage({ i: task.i, c, cwd });
   }
   while (done < n) await new Promise((r) => setTimeout(r, 100));
+  // A call killed on side A never reached side B: judge B alone, so every hung call still pairs (or
+  // says that B hung too) and "nothing moved" covers the corpus (2026-10-09 close review, round 1).
+  for (const h of hung.filter((x) => x.side === 'A')) {
+    const task = tasks.get(h.i);
+    h.other = await new Promise((resolve) => {
+      const w = new Worker(__filename, { workerData: { base: args.base, cand: args.cand, env } });
+      const t = setTimeout(() => { w.terminate(); resolve({ side: 'B', hung: true }); }, timeoutMs);
+      w.on('message', (m) => { clearTimeout(t); w.terminate(); resolve({ side: 'B', k: m.k, ms: Math.round(m.ms) }); });
+      w.on('error', (err) => { clearTimeout(t); resolve({ side: 'B', error: String(err && err.message || err) }); });
+      w.postMessage({ i: task.i, c: task.c, cwd: task.cwd, only: 'B' });
+    });
+  }
   clearInterval(dog);
   clearInterval(progress);
   for (const w of workers) w.terminate();
