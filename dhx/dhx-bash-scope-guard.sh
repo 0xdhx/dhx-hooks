@@ -20,7 +20,10 @@
 # Decision: `permissionDecision:"deny"` JSON on stdout, exit 0 (HP-061 — a hook
 # deny short-circuits ahead of rules and safety checks). Silent otherwise.
 # The analysis lives in the sibling dhx-bash-scope-guard.py; this wrapper only
-# pre-filters so python3 starts on the few commands that can match.
+# pre-filters so python3 starts on the few commands that can match. The analyzer
+# hands those to the shared extractor (dhx/lib/shell-commands.js, one node spawn)
+# so a command inside `$( )`, `bash -c` or `eval` is judged too. The pre-filter
+# scans the whole string, so it already passes those.
 set -uo pipefail
 
 INPUT=$(cat)

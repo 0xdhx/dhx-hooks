@@ -486,6 +486,21 @@ cell('positional $1 bound', "bash -c 'git push $1 x' _ --force", { want: ['git p
   const t = sc.extractCommands(`bash -c 'git push origin "$(git branch --show-current)"'`);
   ok('a $( ) argument is marked unknown at its index', t.commands.some((c) => c.words[0] === 'git' && c.unresolvedAt === 3),
     JSON.stringify(t.commands));
+  // `subst` (2026-10-09, read by dhx-bash-scope-guard.py): the words a substitution was spliced out of.
+  const sub = (str, head) => (sc.extractCommands(str).commands.find((c) => c.words[0] === head) || {}).subst;
+  ok('subst marks a $( ) word at top level', JSON.stringify(sub('rm -rf "$(cat f)"/x y', 'rm')) === '[2]');
+  ok('subst marks a backtick word inside $( )', JSON.stringify(sub('echo "$(rm -rf a`ls`b c)"', 'rm')) === '[2]');
+  ok('subst marks a $( ) word in a body form', JSON.stringify(sub("bash -c 'rm -rf $(pwd)/build c'", 'rm')) === '[2]');
+  ok('subst marks a <( ) word', JSON.stringify(sub('diff <(ls a) b', 'diff')) === '[1]');
+  ok('subst is absent without a substitution', sub("bash -c 'X=/q; rm -rf $X'", 'rm') === undefined);
+  ok('single-quoted $( ) text is no substitution', sub("rm -rf '$(x)'", 'rm') === undefined);
+  const cli = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--json'],
+    { input: 'echo "$(git push origin main)"; eval "$X"', encoding: 'utf8' });
+  let js = null;
+  try { js = JSON.parse(cli.stdout); } catch { js = null; }
+  ok('CLI --json lists inner commands with via and the opaque bodies', cli.status === 0 && js &&
+    js.commands.some((c) => c.words.join(' ') === 'git push origin main' && c.via[0] === '$()') && js.opaque.length === 1,
+    `${cli.status} ${cli.stdout.slice(0, 200)}`);
 }
 cell('reader with a file: eval "$(sed -n … f)"', `eval "$(sed -n '/a/,/b/p' f.md)"`, { opaque: 0 });
 cell('reader with a file: BLOCK=$(awk … f); eval', `BLOCK="$(awk '/a/,/b/' f.md)"; eval "$BLOCK"`, { opaque: 0 });

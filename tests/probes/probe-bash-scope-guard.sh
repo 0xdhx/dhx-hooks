@@ -12,17 +12,22 @@
 #      named artifact inside the repo, or does not resolve;  [opt-in config]
 #   C  a `git push` lands a path outside `allow_paths` on the protected branch,
 #      counting commits the same command creates before the push;  [opt-in]
-# and is silent (exit 0, no stdout) otherwise.
+# and is silent (exit 0, no stdout) otherwise. The rules hold for a command bash
+# runs INSIDE `$( )`, backticks, `bash -c` / `sh -c`, `eval`, a stdin-shell
+# heredoc or a case arm in `$( )` exactly as for the bare command (2026-10-09,
+# the `inner:` cells); with the extractor missing, the top level is still judged.
 #
 # Tooth: assertions are on the emitted DECISION. A liveness canary must deny
 # before any allow-arm counts, so a dead harness cannot pass the silent arms.
 #
-# Backs: docs/decisions.md 2026-10-01 dhx-bash-scope-guard row; HP-069.
+# Backs: docs/decisions.md 2026-10-01 dhx-bash-scope-guard row and the 2026-10-09
+#        Post-Audit Refinements row (inner commands); HP-069.
 # Run:   bash tests/probes/probe-bash-scope-guard.sh
 #
 # Negative controls (measured 2026-10-01, via PROBE_HOOK_OVERRIDE=<mutant>): see
 # the decisions row — dead harness, rule-A guard-skip removed, rule-C allow-list
-# check inverted.
+# check inverted. 2026-10-09: the pre-fix guard (e135f132) fails every `inner:`
+# deny cell (21 red) and passes every allow cell.
 #
 # SAFE_FOR_LIVE: yes   (mktemp fixture repos + a mktemp bare remote; the hook
 #                       never executes the command it inspects; fixture git
@@ -109,6 +114,37 @@ _expect allow "A rm text in a string"      /tmp 'echo "rm -rf $X"'
 _expect deny  "A flag after target"        /tmp 'rm /tmp/$ZZ_PROBE_UNSET -r'
 _expect deny  "A --recursive spelling"     /tmp 'rm --recursive --force $ZZ_PROBE_UNSET/y'
 
+# inner commands (2026-10-09): the same verdict inside $( ), backticks, bash -c, eval, stdin shells
+_expect deny  "A inner: quoted \$( )"      /tmp 'echo "$(rm -rf $ZZ_PROBE_UNSET/x)"'
+_expect deny  "A inner: unquoted \$( )"    /tmp 'echo $(rm -rf $ZZ_PROBE_UNSET/x)'
+_expect deny  "A inner: assignment \$( )"  /tmp 'y=$(rm -rf $ZZ_PROBE_UNSET/x)'
+_expect deny  "A inner: backticks"         /tmp 'echo `rm -rf $ZZ_PROBE_UNSET/x`'
+_expect deny  "A inner: bash -c"           /tmp 'bash -c "rm -rf \$ZZ_PROBE_UNSET/x"'
+_expect deny  "A inner: sh -c"             /tmp "sh -c 'rm -rf \$ZZ_PROBE_UNSET/x'"
+_expect deny  "A inner: eval"              /tmp 'eval "rm -rf \$ZZ_PROBE_UNSET/x"'
+_expect deny  "A inner: case arm in \$( )" /tmp 'echo "$(case x in (x) rm -rf $ZZ_PROBE_UNSET/x;; esac)"'
+_expect deny  "A inner: loop var in \$( )" /tmp 'echo "$(for d in $(ls); do rm -rf /tmp/$d; done)"'
+_expect deny  "A inner: substitution target in bash -c" /tmp "bash -c 'rm -rf \$(cat pathfile)/x'"
+_expect deny  "A inner: substitution target in \$( )" /tmp 'echo "$(rm -rf `cat pathfile`)"'
+_expect deny  "A inner: substitution target in eval" /tmp "eval 'rm -rf \$(cat pathfile)'"
+_expect deny  "A inner: stdin-shell heredoc" /tmp $'bash <<\'EOF\'\nrm -rf $ZZ_PROBE_UNSET/q\nEOF'
+_expect deny  "A inner: substitution spliced into a bash -c body" /tmp 'bash -c "rm -rf $(cat pathfile)"'
+_expect allow "A inner: guarded"           /tmp 'echo "$(rm -rf "${ZZ_PROBE_UNSET:?}"/x)"'
+_expect allow "A inner: literal"           /tmp 'echo "$(rm -rf /tmp/x)"'
+_expect allow "A inner: body-assigned literal" /tmp "bash -c 'X=/tmp/q; rm -rf \$X'"
+_expect allow "A inner: rm text in a commit-message heredoc" /tmp $'git commit -m "$(cat <<\'EOF\'\nrm -rf $X\nEOF\n)"'
+_expect allow "A inner: find -exec, no config" /tmp 'find . -name nm -exec rm -rf {} +'
+_expect allow "A inner: runtime-built head fails open" /tmp 'eval "$PRE rm -rf $ZZ_PROBE_UNSET/q"'
+_expect deny  "A inner: a name reassigned from a positional" /tmp "X=/tmp/q; bash -c 'X=\$1; rm -rf \$X/y' _ a"
+# the extractor is additive: missing, it leaves the top-level verdicts (stated fallback)
+OUT_FB=$(jq -cn --arg x 'echo "$(rm -rf $ZZ_PROBE_UNSET/x)"' '{tool_name:"Bash",cwd:"/tmp",tool_input:{command:$x}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>/dev/null)
+OUT_FB2=$(jq -cn --arg x 'rm -rf $ZZ_PROBE_UNSET/y' '{tool_name:"Bash",cwd:"/tmp",tool_input:{command:$x}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>/dev/null)
+if [[ -z "$OUT_FB" ]] && jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<<"$OUT_FB2" >/dev/null 2>&1; then
+  echo "OK   allow A no extractor: inner rm unseen, top-level rm still denied"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL A no extractor fallback — inner=${OUT_FB:0:80} top=${OUT_FB2:0:80}"; FAILED=$((FAILED + 1))
+fi
+
 # ── B: scratch-only recursive rm (configured repo) ───────────────────────────
 _expect allow "B /tmp literal + glob"      "$R" 'rm -rf /tmp/rv-cca /tmp/rv-*'
 _expect allow "B job dir"                  "$R" 'rm -rf "$CLAUDE_JOB_DIR/tmp/x"'
@@ -151,6 +187,19 @@ _expect deny  "C predicted: add -A"        "$R" 'git add -A && git commit -m all
 _expect deny  "C predicted: pathspec from a variable" "$R" $'FILES=$(git diff --name-only); dhx-commit -- $FILES <<\'EOF\'\nm\nEOF\ngit push origin main'
 _expect deny  "C predicted: merge local"   "$R" 'git merge feat && git push origin main'
 _expect allow "C predicted: rebase upstream (docs)" "$R" 'git fetch -q origin && git rebase origin/main && git commit -m d -- docs/d.md && git push origin main'
+
+# inner pushes (2026-10-09): the bare-push deny above is the control
+reset_repo; echo w >> "$R/src/a.py"; echo n >> "$R/docs/d.md"
+_expect deny  "C inner: quoted \$( )"      "$R" 'git add src/a.py && git commit -m x && echo "$(git push origin main)"'
+_expect deny  "C inner: assignment \$( )"  "$R" 'git add src/a.py && git commit -m x && y=$(git push origin main 2>&1)'
+_expect deny  "C inner: bash -c"           "$R" 'git add src/a.py && git commit -m x && bash -c "git push origin main"'
+_expect deny  "C inner: eval"              "$R" 'git add src/a.py && git commit -m x && eval "git push origin main"'
+_expect deny  "C inner: runtime-built body" "$R" 'bash -c "cd $(git rev-parse --show-toplevel) && git push origin main"'
+_expect allow "C inner: docs pathspec, code dirt left alone" "$R" 'git commit -m d -- docs/d.md && echo "$(git push origin main)"'
+_expect allow "C inner: feature branch"    "$R" 'git commit -am x && echo "$(git push -u origin HEAD:feat)"'
+reset_repo; echo more >> "$R/src/a.py"; G -C "$R" commit -am code
+_expect deny  "C inner: committed code, cd from elsewhere" /tmp "echo \"\$(cd $R && git push origin main)\""
+_expect allow "C inner: no config"         "$T/bare-repo" 'bash -c "git push origin main"'
 
 # linked worktree whose checkout lacks the config: falls back to the main worktree's
 reset_repo

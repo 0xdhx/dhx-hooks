@@ -26,24 +26,40 @@ Three rules:
      before the push are predicted from its `git add` / `git commit` /
      `dhx-commit` pathspecs, because the hook runs before any of them.
 
+Which commands are judged: the top-level simple commands come from this file's
+own walk (dhx_shlex), which tracks assignments, loop variables and `cd` in
+order. Every command bash runs INSIDE something (a `$( )` / backtick / `<( )`
+substitution; a `bash -c` / `sh -c` / `eval` / `trap` / `env -S` / stdin-shell
+body; an `xargs` or `find -exec` sub-command) comes from the shared extractor,
+dhx/lib/shell-commands.js `--json` (one node spawn, after the wrapper's
+pre-filter), and meets rules A and C. Inner commands replay `cd` per shell scope and
+see the command's assignments without their order (class Inner). A body built at
+run time (`eval "$X"`) is not walked: under rule C a `git push` in its text is
+denied; rule A lets a recursive rm there through.
+
 Config discovery: the repo of the command's effective directory (after literal
 `cd` / `git -C`, falling back to stdin `.cwd`); for a linked worktree that lacks
 the file, the main worktree's copy.
 
 Rules B and C fail CLOSED (an analyzer error is a deny). Rule A fails OPEN.
+The extractor is additive: node missing, a non-zero exit, a 2 s timeout or bad
+output leave the top-level verdicts alone, as before it was wired in.
 Known residuals: an opaque script that commits and is followed by a push in the
 same command is not predicted; `find -delete`, `git clean`, `rsync --delete` are
-not `rm` and are not checked.
+not `rm` and are not checked; a script read from a FILE (`bash x.sh`) is not
+read; rule B judges top-level commands only.
 """
 import fnmatch
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 CONFIG_REL = os.path.join(".claude", "bash-scope-guard.json")
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
 from dhx_shlex import (  # noqa: E402 — the module sits beside this file's real path
     ASSIGN_RE, KEYWORDS, SCRATCH, SEPARATORS, UNKNOWN, VAR_RE, Env,
     split_segments, strip_heredocs, strip_prefix_words, words)
@@ -99,6 +115,17 @@ def rm_targets(ws):
             continue
         targets.append(w)
     return recursive, targets
+
+
+def rm_target_words(ws):
+    """[(index, word)] for the targets of an `rm` word list (options skipped)."""
+    out, opts = [], True
+    for i, w in enumerate(ws[1:], 1):
+        if opts and w == "--":
+            opts = False
+        elif not (opts and w.startswith("-") and len(w) > 1):
+            out.append((i, w))
+    return out
 
 
 def rule_a(raw, env):
@@ -354,16 +381,20 @@ def rule_c(args, gcwd, cfg, top, pend):
 
 # ── driver ──────────────────────────────────────────────────────────────────
 
-def analyze(cmd, cwd):
+class Configs:
+    def __init__(self):
+        self.cache = {}
+
+    def __call__(self, d):
+        if d not in self.cache:
+            self.cache[d] = load_config(d)
+        return self.cache[d]
+
+
+def walk(cmd, cwd, cfg_for, pend_by_top):
+    """Rules A/B/C over the top-level simple commands, in order. → (reasons, env)."""
     env = Env(cwd if cwd else UNKNOWN)
     reasons = []
-    cfg_cache = {}
-    pend_by_top = {}
-
-    def cfg_for(d):
-        if d not in cfg_cache:
-            cfg_cache[d] = load_config(d)
-        return cfg_cache[d]
 
     segs = split_segments(strip_heredocs(cmd))
     for kind, text in segs:
@@ -443,7 +474,170 @@ def analyze(cmd, cwd):
                 reasons.append(why)
         else:
             note_commit_verbs(ws, cwd_here, top, pend, branch)
+    return reasons, env
+
+
+# ── inner commands: $( ), bash -c, eval, xargs, find -exec … ────────────────
+#
+# The walk above sees only the top-level simple commands. Everything bash runs
+# INSIDE something comes from the shared extractor and meets the same rules.
+
+PUSH_TEXT = re.compile(r"(^|[^A-Za-z0-9_.-])git([ \t]+[^;&|\s]+)*[ \t]+push(\s|$)", re.M)
+NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+ASSIGN_LEAD = r"(?:^|[\s;&|(`'\"{])(?:(?:export|local|declare|readonly|typeset)(?:\s+-\w+)*\s+)?"
+ASSIGNED_RE = re.compile(ASSIGN_LEAD + rf"({NAME})\+?=")
+# An assignment whose whole value is a plain literal or a `$(mktemp …)`.
+ASSIGNED_VALUE_RE = re.compile(
+    ASSIGN_LEAD + rf"({NAME})="
+    r"(\"\$\(\s*mktemp\b[^)]*\)\"|\$\(\s*mktemp\b[^)]*\)|\"[^\"$`\\]*\"|'[^']*'|[^\s;&|()<>\"'$`\\]*)(?=[\s;&|)'\"]|$)")
+LOOP_RE = re.compile(rf"\b(?:for|select)\s+({NAME})\s+(?:in\b|;|do\b)")
+READ_RE = re.compile(r"\bread\b((?:[ \t]+[^\s;&|)]+)+)")
+# Sub-commands whose operands arrive at run time (`{}`, stdin lines).
+RUNTIME_OPERANDS = ("xargs", "find -exec", "find -execdir", "find -ok", "find -okdir")
+
+
+def extract(cmd):
+    """{commands, opaque} from the shared extractor, or None.
+
+    None — node or the CLI missing, a non-zero exit, a timeout, unreadable
+    output — leaves the guard judging the top level only, as it did before the
+    extractor was wired in: the inner pass only ever adds verdicts.
+    """
+    cli = os.environ.get("DHX_SHELL_COMMANDS_CLI") or os.path.join(HERE, "lib", "shell-commands.js")
+    node = shutil.which("node")
+    if not node or not os.path.isfile(cli):
+        return None
+    try:
+        r = subprocess.run([node, cli, "--json"], input=cmd, capture_output=True, text=True, timeout=2)
+        ex = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return ex if isinstance(ex, dict) and isinstance(ex.get("commands"), list) else None
+
+
+def via_label(via):
+    shown = [v for v in via if v != "expanded"]
+    return " in ".join("`$( )`" if v == "$()" else f"`{v}`" for v in reversed(shown)) or "a wrapper"
+
+
+class Inner:
+    """Shell state for the inner commands: a cwd per shell scope, and variables.
+
+    Variables: a name assigned once in the whole command keeps the walk's value
+    (a literal, a mktemp, or UNKNOWN); a name assigned more than once, or only
+    inside a body or substitution, is known only when every assignment is the
+    same plain literal. Loop and `read` variables are loop variables wherever
+    they occur. Order is not modelled: an inner command sees every assignment.
+    """
+    def __init__(self, cmd, env):
+        self.env = env
+        self.cwd_of = {}
+        count = {}
+        for name in ASSIGNED_RE.findall(cmd):
+            count[name] = count.get(name, 0) + 1
+        plain = {}
+        for name, val in ASSIGNED_VALUE_RE.findall(cmd):
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+                val = val[1:-1]
+            plain.setdefault(name, []).append(val)
+        self.vars = {n: v for n, v in env.vars.items() if count.get(n, 0) <= 1}
+        for name, n in count.items():
+            if name in self.vars:
+                continue
+            vals = plain.get(name, [])
+            self.vars[name] = env.expand(vals[0]) if len(vals) == n and len(set(vals)) == 1 else UNKNOWN
+        self.loop_vars = set(env.loop_vars) | set(LOOP_RE.findall(cmd))
+        for m in READ_RE.finditer(cmd):
+            self.loop_vars |= {w for w in m.group(1).split() if re.fullmatch(NAME, w)}
+
+    def cwd(self, scope):
+        """A scope's cwd: its own `cd`s, else its parent's as it stood when the scope began."""
+        if scope not in self.cwd_of:
+            parent = scope.rsplit(".", 1)[0] if "." in scope else None
+            self.cwd_of[scope] = self.cwd(parent) if parent else self.env.base_cwd
+        return self.cwd_of[scope]
+
+    def step(self, c):
+        """Replay a `cd`; → (Env, words) for any other command, or None."""
+        ws, scope = c.get("words") or [], c.get("scope") or "0"
+        e = Env(self.cwd(scope))
+        e.base_cwd, e.vars, e.loop_vars = self.env.base_cwd, self.vars, self.loop_vars
+        if ws and ws[0] in ("cd", "pushd"):
+            tgt = ws[1] if len(ws) > 1 else "~"
+            spliced = 1 in (c.get("subst") or []) or c.get("unresolvedAt") == 1
+            self.cwd_of[scope] = UNKNOWN if tgt == "-" or spliced else e.abspath(e.expand(tgt))
+            return None
+        return e, ws
+
+
+def inner_rm(c, e, ws):
+    """Rule A for one inner recursive `rm`."""
+    reasons, where = [], f" (inside {via_label(c['via'])})"
+    subst, unresolved = set(c.get("subst") or []), c.get("unresolvedAt")
+    runtime = c["via"][-1] in RUNTIME_OPERANDS
+    targets = rm_target_words(ws)
+    if not runtime and ((unresolved is not None and unresolved >= len(ws)) or not targets):
+        # An operand was spliced out whole: a substitution's output (or a file's).
+        targets.append((len(ws), ""))
+    for i, raw in targets:
+        spliced = i in subst or i >= len(ws) or (i == unresolved and "$" not in raw)
+        why = rule_a("$(…)" if spliced else raw, e)
+        if why:
+            reasons.append(why + where)
     return reasons
+
+
+def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
+    reasons = []
+    inner = Inner(cmd, env)
+    for c in ex["commands"]:
+        st = inner.step(c)
+        if not st or not c.get("via"):
+            continue
+        e, ws = st
+        rmt = rm_targets(ws)
+        if rmt and rmt[0]:
+            reasons += inner_rm(c, e, ws)
+            continue
+        gw = git_words(ws, e)
+        if not (gw and gw[1] and gw[1][0] == "push"):
+            continue
+        where = f" (inside {via_label(c['via'])})"
+        if gw[0] is UNKNOWN:
+            reasons.append("`git push` runs in a directory the hook cannot resolve; cannot check where it lands." + where)
+            continue
+        try:
+            cfg, top = cfg_for(gw[0])
+        except RuntimeError as err:
+            reasons.append(str(err))
+            continue
+        if cfg and "push_main" in cfg:
+            why = rule_c(gw[1][1:], gw[0], cfg, top, pend_by_top.setdefault(top, Pending()))
+            if why:
+                reasons.append(why + where)
+    # A body built at run time (`eval "$X"`, a head from a substitution) is never walked.
+    # Rule C fails closed on what it cannot see; rule A fails open.
+    for o in ex.get("opaque") or []:
+        text, label = o.get("text") or "", via_label(o.get("via") or [])
+        try:
+            cfg, _ = cfg_for(env.base_cwd)
+        except RuntimeError as err:
+            reasons.append(str(err))
+            continue
+        if cfg and "push_main" in cfg and PUSH_TEXT.search(text):
+            reasons.append(f"a `git push` sits in a body built at run time ({label}), so the hook cannot see where it "
+                           "lands. Run the push as its own command.")
+    return reasons
+
+
+def analyze(cmd, cwd):
+    cfg_for = Configs()
+    pend_by_top = {}
+    reasons, env = walk(cmd, cwd, cfg_for, pend_by_top)
+    ex = extract(cmd)
+    if ex is None:
+        return reasons
+    return reasons + inner_reasons(ex, cmd, env, cfg_for, pend_by_top)
 
 
 def main():

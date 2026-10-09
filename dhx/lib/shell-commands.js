@@ -3,8 +3,12 @@
 // Built on the shared tokenizer (./shell-tokenize.js, vendored from GSD). Consumers:
 //   - ./deny-rules.js — the deny re-evaluator hosted in dhx/dhx-key-read-guard.js;
 //   - dhx/dhx-git-destructive-guard.sh — through the CLI at the bottom of this file.
+//   - dhx/dhx-bash-scope-guard.py — through the same CLI, `--json`.
 //
-// extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt?, out?, dups? }], opaque, markers, redirects }
+// extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, out?, dups? }], opaque, markers, redirects }
+// `subst`: the indices of the words that held a `$( )`, backtick or `<( )` substitution; the word's
+// text keeps only the literal parts around it (`$(pwd)/x` reads `/x`), so a consumer that judges a
+// word's value must treat these as unknown. Absent when none does.
 // `out`: the targets of the command's output redirections (`>`, `>>`, `>|`, `&>`, `2>`, read-write
 // `<>`), dequoted, in order; absent when there are none. `>&N`
 // duplications are not targets; they are listed, as written (`>&3`, `2>&1`), in `dups`.
@@ -727,22 +731,26 @@ class Extractor {
   // The words of a body command with its argument references filled in:
   // [{ words, unresolvedAt, changed }]; unresolvedAt indexes the first word not knowable here.
   argForms(w) {
-    let forms = [{ words: [w[0].text], at: undefined }];
+    let forms = [{ words: [w[0].text], at: undefined, subst: [] }];
     let changed = false;
     for (let i = 1; i < w.length; i++) {
       const alts = this.expandWord(w[i]);
       if (alts.some((a) => a.changed)) changed = true;
+      const sub = heldSubstitution(w[i]);
       const next = [];
       for (const f of forms) {
         for (const a of alts) {
-          next.push({ words: f.words.concat(a.parts), at: f.at === undefined && a.unknown ? f.words.length : f.at, start: f.words.length });
+          next.push({
+            words: f.words.concat(a.parts), at: f.at === undefined && a.unknown ? f.words.length : f.at, start: f.words.length,
+            subst: sub ? f.subst.concat(a.parts.map((_, k) => f.words.length + k)) : f.subst,
+          });
         }
       }
       // Forms past the cap are dropped, so the word they came from is unknown.
       if (next.length > MAX_VARIANTS) for (const n of next) if (n.at === undefined) n.at = n.start;
       forms = next.slice(0, MAX_VARIANTS);
     }
-    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed }));
+    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst }));
   }
 
   // A body head that is one variable: walk each same-string literal value in its place.
@@ -980,6 +988,8 @@ class Extractor {
     }
     if (!inBody) {
       const entry = { words: w.map((x) => x.text), via, scope: this.scope };
+      const subst = w.flatMap((x, i) => (heldSubstitution(x) ? [i] : []));
+      if (subst.length) entry.subst = subst;
       if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
       if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
       this.commands.push(entry);
@@ -990,6 +1000,7 @@ class Extractor {
         const entry = { words: f.words, via: f.changed ? via.concat('expanded') : via, scope: this.scope };
         if (k > 0) entry.alt = true;
         if (f.unresolvedAt !== undefined) entry.unresolvedAt = f.unresolvedAt;
+        if (f.subst.length) entry.subst = f.subst;
         if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
         if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
         this.commands.push(entry);
@@ -1109,6 +1120,12 @@ class Extractor {
   }
 }
 
+// A word whose text had a `$( )`, backtick or `<( )` spliced out of it (its `text` keeps only the
+// literal parts around the substitution). Single-quoted text holds no substitution.
+function heldSubstitution(x) {
+  return x.quoted !== 'single' && ((x.subs || []).length > 0 || x.procsub !== undefined);
+}
+
 function emptyCtx() {
   return { heredocs: [], hereStrings: [], s: 0, bySeg: new Map(), sepAfter: new Map(), segWords: () => [] };
 }
@@ -1124,7 +1141,8 @@ module.exports = { extractCommands, stripPrefixes };
 // CLI: the command on stdin → for each extracted command, `<argc>\0<word>\0…`; with
 // `--scoped`, `<argc>\0<scope>[+]\0<word>\0…` (`+` = an alternative form of the previous
 // command). Consumed by dhx/dhx-git-destructive-guard.sh with --scoped (NUL-delimited so a word
-// may hold spaces or newlines).
+// may hold spaces or newlines). With `--json`, one JSON object `{ commands: [{ words, via, scope,
+// alt?, unresolvedAt?, subst? }], opaque }` — consumed by dhx/dhx-bash-scope-guard.py.
 // Exit 0 on success; any throw exits 3 so the caller can fall back.
 if (require.main === module) {
   let input = '';
@@ -1132,7 +1150,12 @@ if (require.main === module) {
   process.stdin.on('data', (c) => { input += c; });
   process.stdin.on('end', () => {
     try {
-      const { commands } = extractCommands(input);
+      const { commands, opaque } = extractCommands(input);
+      if (process.argv.includes('--json')) {
+        const pick = ({ words, via, scope, alt, unresolvedAt, subst }) => ({ words, via, scope, alt, unresolvedAt, subst });
+        process.stdout.write(JSON.stringify({ commands: commands.map(pick), opaque }));
+        return;
+      }
       let out = '';
       const scoped = process.argv.includes('--scoped');
       for (const c of commands) {
