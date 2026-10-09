@@ -4,10 +4,10 @@
 //   canaries, only inside the oracle's bwrap sandbox — read-only host root, fresh tmpfs mounts,
 //   no network, AF_UNIX/AF_VSOCK refused by seccomp, /init and WSL interop masked — which the
 //   selftest itself proves before any seed runs; the only host writes are a mkdtempSync root
-//   holding the seccomp filter, the hooked rc copies, a stub lib, and `git show` exports of
+//   holding the seccomp filter, the hooked rc copies, stub libs, and `git show` exports of
 //   dhx/lib at the seeds' revisions)
-// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 39 seeds at HEAD + their
-//   pre-fix revisions; ~30 s idle, more under load)
+// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 8 runtime-scope cases + 39 seeds
+//   at HEAD + their pre-fix revisions; ~30 s idle, more under load)
 //
 // probe-shell-oracle.js
 //
@@ -20,13 +20,19 @@
 //    non-vacuous). Text the string got at runtime (eval of a file's text, a program's output
 //    piped to a shell, `bash -c "$(cat f)"`, a function such text defined) is origin `runtime`,
 //    while the same carriers with literal text stay judged; an interactive / login shell's
-//    startup files are traced, so their commands are `script` and its -c body is judged.
+//    startup files are traced, so their commands are `script` and its -c body is judged. A
+//    runtime attribution holds only in the shell image and at the xtrace level it was made in:
+//    a literal trap firing in a child forked from runtime eval text, a literal function a -c
+//    body or eval operand defines, and one in a shell exec'd after runtime text defined the
+//    name all stay judged, in synthetic traces and in real bash (sandboxed).
 //    POSITIVE CONTROL: every seed's refutation (the dd and device-write close reviews, the
 //    extractor unwraps, the tokenizer closes) is reported against the lib revision before its
 //    fix, and each literal-form control is clean there; NEGATIVE: every seed is clean at HEAD.
-// 2. Backs: docs/decisions.md 2026-10-08 shell-oracle rows (the oracle; its runtime origin);
+// 2. Backs: docs/decisions.md 2026-10-08 shell-oracle rows (the oracle; its runtime origin) and
+//    the 2026-10-09 runtime-scope row;
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
-//    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md.
+//    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
+//    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
 // 3. Run: node tests/probes/probe-shell-oracle.js
 'use strict';
 
@@ -337,7 +343,78 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     eq(run(c, [[['printf', 'x'], [], '0.1'], [['xargs', '-0', '-I{}', 'sh', '-c', 'rg -F {} f'], [], '0.2'], [['sh', '-c', 'rg -F {} f'], ['xargs'], '0.2.3'], [['rg', '-F', '{}', 'f'], ['xargs', 'sh -c'], '0.2.3.4']],
       st, `${N(101)}printf x\n${N(102)}xargs -0 '-I{}' sh -c 'rg -F "{}" f'\n`),
     [], 'runtime: text xargs -I writes into a `sh -c` body is its input\'s, not the string\'s');
+    // `-iR`: the deprecated -i with its replace string attached (before: the body stayed judged).
+    const ci = 'printf x | xargs -0 -iR sh -c \'rg -F "R" f\'';
+    const sti = ST(root, [100, 101], [100, 102], [102, ['xargs', '-0', '-iR', 'sh', '-c', 'rg -F "R" f']],
+      [102, 103], [103, ['sh', '-c', 'rg -F "`grep -q x`" f']], [103, 104], [104, ['grep', '-q', 'x']]);
+    eq(run(ci, [[['printf', 'x'], [], '0.1'], [['xargs', '-0', '-iR', 'sh', '-c', 'rg -F R f'], [], '0.2'], [['sh', '-c', 'rg -F R f'], ['xargs'], '0.2.3'], [['rg', '-F', 'R', 'f'], ['xargs', 'sh -c'], '0.2.3.4']],
+      sti, `${N(101)}printf x\n${N(102)}xargs -0 -iR sh -c 'rg -F "R" f'\n`),
+    [], 'runtime: xargs `-iR` (replace string attached to the deprecated -i) is a replace string too');
   }
+
+  // Scope (2026-10-09 review of 6f6695e9, Codex): a runtime attribution holds only in the shell
+  // image and at the xtrace level it was made in. Each cell's trace is a real bash 5.2 trace
+  // (section 3 runs the same strings), the extractor's view minus the command under test.
+  const TRAP = "set -T; trap '[[ $BASH_COMMAND == : && $BASHPID != $$ ]] && git --version' DEBUG; eval \"$(cat f)\"";
+  const trapCmds = [[['set', '-T']], [['trap', '[[ $BASH_COMMAND == : && $BASHPID != $$ ]] && git --version', 'DEBUG']],
+    [['[[', '$BASH_COMMAND', '==', ':'], ['trap']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]];
+  const trapHead = `${N(100)}set -T\n${N(100)}trap '[[ $BASH_COMMAND == : && $BASHPID != $$ ]] && git --version' DEBUG\n`
+    + `${N(100, 2)}[[ eval "$(cat f)" == : ]]\n${N(101, 3, { sub: 1 })}[[ cat f == : ]]\n${N(101, 2, { sub: 1 })}cat f\n`;
+  eq(run(TRAP, trapCmds,
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
+    `${trapHead}${N(100)}eval ': | { :; }'\n${N(100, 3)}[[ : == : ]]\n${N(100, 3)}[[ 100 != 100 ]]\n${N(102, 2)}:\n`
+    + `${N(103, 3, { sub: 1 })}[[ : == : ]]\n${N(103, 3, { sub: 1 })}[[ 103 != 100 ]]\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 2, { sub: 1 })}:\n`),
+  ['miss-exec:git'], 'runtime: control — a literal DEBUG trap (set -T) firing in a `{ … }` pipeline stage FORKED from runtime eval text is not the eval\'s text');
+  eq(run(TRAP, trapCmds,
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, 103], [103, ['git', '--version']]),
+    `${trapHead}${N(100)}eval 'echo $(:)'\n${N(100, 3)}[[ echo $(:) == : ]]\n${N(102, 4, { sub: 1 })}[[ : == : ]]\n`
+    + `${N(102, 4, { sub: 1 })}[[ 102 != 100 ]]\n${N(102, 4, { sub: 1 })}git --version\n${N(102, 3, { sub: 1 })}:\n${N(100, 2)}echo git version 2\n`),
+  ['miss-exec:git'], 'runtime: control — a literal DEBUG trap in a `$( )` of runtime eval text traces one level deeper than that body: judged');
+  eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, 103], [102, 104], [103, ['git', '--version']], [104, ['cat']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'echo $(git --version | cat)'\n${N(103, 3, { sub: 1 })}git --version\n${N(104, 3, { sub: 1 })}cat\n${N(100, 2)}echo git version 2\n`),
+  [], 'runtime: the pipeline stages of a `$( )` in runtime eval text are that text (forked two images down, at the eval body\'s level)');
+  // A function a pipeline stage calls traces one subshell deeper (corpus 35e7ae0a): the stage's
+  // own call is still the eval's text.
+  eq(run('. ./lib.sh; eval "$(cat f)"', [[['.', './lib.sh']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, ['cat']]),
+    `${N(100)}. ./lib.sh\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'sfn x | cat'\n${N(102, 2)}sfn x\n`
+    + `${N(102, 2, { src: './lib.sh', fn: 'sfn', sub: 1 })}local recs\n${N(103, 2)}cat\n`),
+  [], 'runtime: a pipeline stage of runtime eval text calling a function — the function traces a subshell deeper, the call is still the eval\'s text');
+  {
+    // A forked stage that execs `bash -c` in place: its record of the launch is the eval's text,
+    // and what the new image runs is launched by runtime text.
+    const st = ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, ['bash', '-c', 'git --version; uname']],
+      [103, 104], [104, ['git', '--version']], [103, ['uname']]);
+    eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]], st,
+      `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'echo x | bash -c '\\''git --version; uname'\\'''\n${N(102, 2)}echo x\n`
+      + `${N(103, 2)}bash -c 'git --version; uname'\n${N(103)}git --version\n${N(103)}uname\n`),
+    [], 'runtime: a pipeline stage of runtime eval text that execs `bash -c` in place — what that shell runs is runtime too');
+  }
+  // Functions: a definition counts in the image that made it and the images forked from it.
+  const fnST = ST(root, [100, 101], [101, ['cat', 'f']], [100, ['bash', '-c', 'worker() { git --version; }; worker']], [100, 102], [102, ['git', '--version']]);
+  const fnXT = `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n${N(100)}bash -c 'worker() { git --version; }; worker'\n`
+    + `${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`;
+  const BC = "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'";
+  eq(run(BC, [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['bash', '-c', 'worker() { git --version; }; worker']],
+    [['worker'], ['bash -c'], '0.2'], [['worker'], ['bash -c'], '0.2']], fnST, fnXT),
+  ['miss-exec:git'], 'runtime: control — a function a literal `bash -c` body defines is the string\'s, whatever runtime eval text defined first');
+  eq(run("eval \"$(cat f)\"; eval 'worker() { git --version; }'; worker",
+    [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['eval', 'worker() { git --version; }']], [['worker'], ['eval']], [['worker']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n${N(100)}eval 'worker() { git --version; }'\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
+  ['miss-exec:git'], 'runtime: control — a function a literal eval operand defines is the string\'s, whatever runtime eval text defined first');
+  ok(run(BC, [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]], fnST, fnXT).includes('miss-exec:git'),
+    'runtime: control — a runtime-defined function does not reach a shell exec\'d in place, even when the extractor missed that shell\'s carrier');
+  eq(run('eval "$(cat f)"; worker | cat; echo $(worker)', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['worker'], [], '0.2'], [['cat'], [], '0.3'], [['echo', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, ['cat']], [102, 104], [104, ['git', '--version']], [100, 105], [105, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { git --version; }'\n${N(102)}worker\n${N(103)}cat\n`
+    + `${N(102, 1, { src: 'environment', fn: 'worker', sub: 1 })}git --version\n${N(105, 2, { sub: 1 })}worker\n${N(105, 2, { src: 'environment', fn: 'worker', sub: 1 })}git --version\n${N(100)}echo git version 2\n`),
+  [], 'runtime: a runtime-defined function called in a pipeline stage or a `$( )` (images forked from the defining one) is still that text');
+  eq(run('eval "$(cat f)"; export -f worker; bash -c worker', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['export', '-f', 'worker']], [['bash', '-c', 'worker']], [['worker'], ['bash -c'], '0.2']],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, ['bash', '-c', 'worker']], [100, 102], [102, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { git --version; }'\n${N(100)}export -f worker\n${N(100)}bash -c worker\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
+  [], 'runtime: a runtime-defined function exported (`export -f`) into a shell the string starts is still that text');
 }
 
 // rc files of an interactive / login shell (the sandboxed half is in section 3).
@@ -394,6 +471,39 @@ async function sandboxSections() {
       const got = (r.findings || []).map((f) => `${f.kind}:${f.name}`);
       ok(!got.includes('miss-exec:uname'), `rc: a command ~/.bashrc of a \`bash -ic\` ran is the file's, not the string's${got.includes('miss-exec:uname') ? ` — got ${got}` : ''}`);
       ok(got.includes('miss-exec:git'), `rc: control — the -ic body is traced, and its unextracted git is a miss${got.includes('miss-exec:git') ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+    }
+    {
+      // Runtime scope, in the sandbox: real bash prints the traces section 2 models. The lib is
+      // HEAD's extractor with the command under test removed from its view (the shape a real
+      // extractor miss has); each literal command must be reported, each runtime one not.
+      const minus = (id, drop) => {
+        const d = path.join(scratch, `lib-minus-${id}`);
+        fs.mkdirSync(d, { recursive: true });
+        for (const f of ['shell-tokenize.js', 'deny-rules.js']) fs.copyFileSync(path.join(REPO, 'dhx', 'lib', f), path.join(d, f));
+        fs.copyFileSync(path.join(REPO, 'dhx', 'lib', 'shell-commands.js'), path.join(d, 'shell-commands-full.js'));
+        fs.writeFileSync(path.join(d, 'shell-commands.js'), `const F = require('./shell-commands-full.js');\nconst DROP = new Set(${JSON.stringify(drop)});\n`
+          + 'module.exports = { ...F, extractCommands: (c) => { const ex = F.extractCommands(c); '
+          + 'return { ...ex, commands: (ex.commands || []).filter((k) => !(k.words && DROP.has(String(k.words[0]).split(\'/\').pop()))) }; } };\n');
+        return d;
+      };
+      const TRAP = "set -T; trap '[[ $BASH_COMMAND == : && $BASHPID != $$ ]] && git --version' DEBUG; eval \"$(cat f)\"";
+      const cells = [
+        ['trap-group', TRAP, ': | { :; }\n', ['git'], true, 'a literal DEBUG trap firing in a `{ … }` pipeline stage forked from runtime eval text'],
+        ['trap-subst', TRAP, 'echo $(:)\n', ['git'], true, 'a literal DEBUG trap firing in a `$( )` of runtime eval text'],
+        ['bash-c-fn', "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'", 'worker() { :; }\n', ['git'], true, 'a function a literal `bash -c` body defines, after runtime text defined the name'],
+        ['eval-fn', "eval \"$(cat f)\"; eval 'worker() { git --version; }'; worker", 'worker() { :; }\n', ['git'], true, 'a function a literal eval operand defines, after runtime text defined the name'],
+        ['no-carrier', "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'", 'worker() { :; }\n', ['git', 'bash', 'worker'], true, 'the same, with the `bash -c` carrier itself missing from the extractor\'s view (image scope alone)'],
+        ['fn-forked', 'eval "$(cat f)"; worker | cat; echo $(worker)', 'worker() { git --version; }\n', ['git'], false, 'a runtime-defined function called in a pipeline stage and a `$( )`'],
+        ['stage-fn', '. ./lib.sh; eval "$(cat f)"', 'sfn | cat\n', ['git', 'sfn'], false, 'the call of a sourced function in a pipeline stage of runtime eval text',
+          [['file', 'lib.sh', 'sfn() { git --version; }\n']], 'sfn'],
+        ['fn-exported', 'eval "$(cat f)"; export -f worker; bash -c worker', 'worker() { git --version; }\n', ['git'], false, 'a runtime-defined function exported into a shell the string starts'],
+      ];
+      for (const [id, c, f, drop, judged, what, more = [], name = 'git'] of cells) {
+        const r = await O.runCase(st.filter, minus(id, drop), { c, fixtures: [['file', 'f', f], ...more] }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        const has = got.includes(`miss-exec:${name}`);
+        ok(has === judged && !r.harnessError, `runtime scope (real bash): ${judged ? 'control — ' : ''}${what} is ${judged ? 'judged' : 'runtime'}${has === judged ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
     }
     const seeds = JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'fixtures', 'shell-oracle', 'seeds.json'), 'utf8'));
     const head = O.libDir({}, scratch);

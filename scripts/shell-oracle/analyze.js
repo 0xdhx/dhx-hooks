@@ -410,13 +410,15 @@ const shellKey = (argv) => {
   const i = body === null ? argv.length : argv.lastIndexOf(body);
   return [baseName(argv[0]), ...argv.slice(1, i)].join(' ');
 };
-// xargs' replace string (-I R, -IR, -i, --replace[=R]), or null.
+// xargs' replace string (-I R, -IR, -i, -iR, --replace[=R]), or null.
 const xargsReplace = (words) => {
   for (let i = 1; i < words.length; i++) {
     const a = words[i];
     if (a === '-I') return words[i + 1] ?? null;
     if (a.startsWith('-I')) return a.slice(2);
     if (a === '-i' || a === '--replace') return '{}';
+    // -i takes its (deprecated, optional) replace string attached: `-iR` replaces R.
+    if (a.startsWith('-i')) return a.slice(2);
     if (a.startsWith('--replace=')) return a.slice(10);
     if (!a.startsWith('-')) return null;
   }
@@ -504,7 +506,11 @@ function runtimeContext(ex, c = '', tokenize = null) {
   // A command whose name a runtime carrier's own literal text spells is judged after all
   // (`bash -c "cd $R && git push"`: the git is the string's). Literal carriers never count.
   const carrierText = [...evals, ...bodies].filter((x) => x.rt).map((x) => x.text).join('\n');
-  const litFns = functionDefs(c, tokenize);
+  // Functions the string defines: at top level, and in every eval operand and -c body the
+  // extractor read (`bash -c 'worker() { … }; worker'`, `eval 'worker() { … }'`) — quoted at
+  // top level, so the tokenizer reads them as data there. Each text is read on its own.
+  const litFns = new Set([c, ...evals.map((e) => e.text), ...bodies.map((b) => b.text)]
+    .flatMap((t) => [...functionDefs(t, tokenize)]));
   let st = null;
   let launch = new Map();
   const recsByPid = new Map();
@@ -586,55 +592,169 @@ function runtimeContext(ex, c = '', tokenize = null) {
   };
 }
 
-// Marks each xtrace record `runtime` when its text is text the string got at runtime:
+// The shell image that printed each xtrace record, and the image each was forked from. A
+// process's image changes when it execs: a child forked from bash at its first exec (its own
+// record of that command — a pipeline stage that runs `bash -c …` in place — ends the fork
+// image; with no record of its own, the parent traced the launch and every record is the new
+// image's), and a bash image at an exec of itself in place (the -c string's last command: the
+// record the old image traced for it ends it). A fork image holds the functions and eval
+// windows of the image it was forked from; an exec'd image starts afresh.
+// → { of: Map<record, key>, parent(key) → key | null, pid(key), n(key) }
+function shellImages(xt, st, rt, launch) {
+  const idx = new Map(xt.map((r, i) => [r, i]));
+  const byPid = new Map();
+  for (const r of xt) (byPid.get(r.pid) || byPid.set(r.pid, []).get(r.pid)).push(r);
+  const isBash = (img) => img === 'bash' || img === 'rbash';
+  // Whether a record runs exactly `argv` (assignments and builtin wrappers stripped).
+  const runs = (r, argv) => {
+    const w = r.words;
+    let k = 0;
+    while (k < w.length && ASSIGN.test(w[k])) k++;
+    while (k < w.length && BUILTIN_WRAPPERS.has(w[k])) { k++; while (k < w.length && /^-/.test(w[k])) k++; }
+    const rest = w.slice(k);
+    return rest.length === argv.length && rest.length > 0
+      && rest.every((x, j) => (j === 0 ? baseName(x) === baseName(argv[0]) : x === argv[j]));
+  };
+  const cuts = new Map();
+  const forked = new Map();
+  for (const [pid, p] of st.procs) {
+    const recs = byPid.get(pid) || [];
+    const list = [];
+    const oks = p.execs.filter((x) => x.ok);
+    const fromBash = p.parent !== null && isBash(imageAt(st, p.parent, p.cloneAt).image);
+    let fork = fromBash;
+    if (fromBash && oks.length) {
+      const first = oks[0];
+      // The last such record: a same command earlier in the child forked its own process.
+      let own = null;
+      for (const r of recs) if (runs(r, first.argv)) own = r;
+      if (!own) { const lr = launch.get(pid); if (lr && lr.pid === pid) own = lr; }
+      if (own) list.push({ i: idx.get(own), at: first.at });
+      else if (SHELLISH.has(baseName(first.path)) || EXT_WRAPPERS.has(baseName(first.path))) fork = false;
+    }
+    for (const e of oks) {
+      if (!SHELLISH.has(baseName(e.path))) continue;
+      const r = rt.inPlaceRecord(pid, e);
+      if (r) list.push({ i: idx.get(r), at: e.at });
+    }
+    list.sort((a, b) => a.i - b.i);
+    cuts.set(pid, list);
+    forked.set(pid, fork);
+  }
+  const of = new Map();
+  for (const [pid, recs] of byPid) {
+    const list = cuts.get(pid) || [];
+    let n = 0;
+    for (const r of recs) {
+      const i = idx.get(r);
+      while (n < list.length && list[n].i < i) n++;
+      of.set(r, `${pid}:${n}`);
+    }
+  }
+  const pidOf = (key) => Number(key.slice(0, key.indexOf(':')));
+  const nOf = (key) => Number(key.slice(key.indexOf(':') + 1));
+  return {
+    of,
+    pid: pidOf,
+    n: nOf,
+    parent: (key) => {
+      const pid = pidOf(key);
+      if (nOf(key) !== 0 || !forked.get(pid)) return null;
+      const p = st.procs.get(pid);
+      return `${p.parent}:${(cuts.get(p.parent) || []).filter((c) => c.at < p.cloneAt).length}`;
+    },
+  };
+}
+
+// Marks each xtrace record `runtime` when its text is text the string got at runtime. Every
+// attribution is scoped to the shell image (shellImages) and the xtrace level it was made in:
 //   - the body of a runtime eval — after an `eval` record at depth d whose operand is runtime,
-//     the same pid's records at depth d+1 (until it traces at <= d again). Deeper records with
+//     the same image's records at depth d+1 (until it traces at <= d again). Deeper records with
 //     no eval of their own are not the eval's text (a trap action fires one level deeper):
 //     judged. A function the body calls that the eval text did not define runs its own text;
-//   - a pid forked inside such a window — its first record lands in it at a deeper LEVEL
+//   - an image forked inside such a window — its first record lands in it at a deeper LEVEL
 //     (depth minus BASH_SUBSHELL) than the eval: a pipeline stage or `$( )` body of the eval'd
-//     text — and its descendants. A `$( )` of the NEXT literal command also forks before the
-//     parent traces again, one `+` deeper, but its level is the eval's own: judged (so is a
-//     `( … )` subshell of the eval'd text, which looks the same — a false finding, never a
-//     hidden one);
+//     text — and the images forked from it: its records at the eval body's own level, when that
+//     is the lowest level it traced at in that function frame (a function a pipeline stage
+//     calls traces one subshell deeper). A trap action it runs traces deeper: judged. A `$( )`
+//     of the NEXT literal command also forks before the parent traces again, one `+` deeper,
+//     but its level is the eval's own: judged (so is a `( … )` subshell or a `{ … }` pipeline
+//     stage of the eval'd text, which looks the same — a false finding, never a hidden one);
 //   - the body of a function runtime eval text defined (FUNCNAME rides PS4), wherever the
-//     string calls it — unless the string itself defines a function of that name.
+//     string calls it in that image or one forked from it — or, once it was exported
+//     (`export -f`, `declare -fx`), in a shell that image or its process starts — unless the
+//     string itself defines a function of that name (runtimeContext litFns).
 // Records are in write order (one O_APPEND file), so "inside the window" is a stream position.
-function markRuntime(xt, st, rt) {
+// `launch`: launchSources(st, xt), and `rt` attached — shellImages needs both.
+function markRuntime(xt, st, rt, launch = new Map()) {
+  const img = shellImages(xt, st, rt, launch);
+  const level = (x) => x.depth - (x.sub || 0);
+  // The lowest level each image traced at in each function frame: where that frame's own
+  // commands run.
+  const minLvl = new Map();
+  for (const r of xt) {
+    const k = `${img.of.get(r)}\0${r.fn}`;
+    if (!minLvl.has(k) || level(r) < minLvl.get(k)) minLvl.set(k, level(r));
+  }
   const stacks = new Map();
   const born = new Map();
-  const rtFns = new Set();
-  const parentOf = (pid) => { const p = st.procs.get(pid); return p ? p.parent : null; };
-  const level = (x) => x.depth - (x.sub || 0);
+  const rtFns = new Map();
+  const exported = new Map();
+  const add = (m, name, k) => (m.get(name) || m.set(name, new Set()).get(name)).add(k);
+  const descends = (pid, a) => {
+    for (let p = pid, g = 0; p !== null && p !== undefined && g < 4096; g++) {
+      if (p === a) return true;
+      const pr = st.procs.get(p);
+      p = pr ? pr.parent : null;
+    }
+    return false;
+  };
+  // Whether `name`, in image `k`, is a function runtime eval text defined.
+  const rtFn = (name, k) => {
+    const def = rtFns.get(name);
+    if (def) for (let a = k, g = 0; a && g < 4096; a = img.parent(a), g++) if (def.has(a)) return true;
+    for (const e of exported.get(name) || []) {
+      if (img.pid(k) === img.pid(e) ? img.n(k) > img.n(e) : descends(img.pid(k), img.pid(e))) return true;
+    }
+    return false;
+  };
   for (const r of xt) {
-    let s = stacks.get(r.pid);
+    const k = img.of.get(r);
+    let s = stacks.get(k);
     if (!s) {
       s = [];
-      stacks.set(r.pid, s);
-      for (let a = parentOf(r.pid), g = 0; a !== null && g < 256; a = parentOf(a), g++) {
-        if (born.has(a)) { born.set(r.pid, born.get(a)); break; }
+      stacks.set(k, s);
+      for (let a = img.parent(k), g = 0; a && g < 4096; a = img.parent(a), g++) {
+        if (born.has(a)) { born.set(k, born.get(a)); break; }
         const as = stacks.get(a);
         if (!as) continue;
-        const w = as.find((x) => x.rt && level(r) > x.d - x.sub);
-        if (w) born.set(r.pid, { fn: w.fn });
+        let w = null;
+        for (let j = as.length - 1; j >= 0 && !w; j--) if (as[j].rt && level(r) > as[j].d - as[j].sub) w = as[j];
+        if (w) born.set(k, { fn: w.fn, lvl: w.d - w.sub + 1 });
         break;
       }
     }
     while (s.length && s[s.length - 1].d >= r.depth) s.pop();
     const top = s[s.length - 1];
-    const fnOk = (w) => !r.fn || r.fn === w.fn || rtFns.has(r.fn);
+    const b = born.get(k);
+    const fnOk = (w) => !r.fn || r.fn === w.fn || rtFn(r.fn, k);
     let runtime = false;
     if (r.fn && rt.litFns.has(r.fn)) runtime = false;
-    else if (born.has(r.pid)) runtime = fnOk(born.get(r.pid));
+    else if (b && level(r) === b.lvl && minLvl.get(`${k}\0${r.fn}`) === b.lvl) runtime = fnOk(b);
     else if (top && top.rt && r.depth === top.d + 1) runtime = fnOk(top);
-    else if (r.fn && rtFns.has(r.fn)) runtime = true;
+    else if (r.fn && rtFn(r.fn, k)) runtime = true;
     r.runtime = runtime;
     const rc = recordCommand(r.words);
     if (rc && rc.name === 'eval') {
       const text = rc.words.slice(1).join(' ');
       const wrt = runtime || rt.evalRuntime(text);
       s.push({ d: r.depth, sub: r.sub || 0, rt: wrt, fn: r.fn });
-      if (wrt) for (const f of rt.definedFunctions(text)) if (!rt.litFns.has(f)) rtFns.add(f);
+      if (wrt) for (const f of rt.definedFunctions(text)) if (!rt.litFns.has(f)) add(rtFns, f, k);
+    } else if (rc && (rc.name === 'export' || rc.name === 'declare' || rc.name === 'typeset')) {
+      const opts = rc.words.slice(1).filter((w) => /^-[A-Za-z]+$/.test(w)).join('');
+      if (/f/.test(opts) && !/n/.test(opts) && (rc.name === 'export' || /x/.test(opts))) {
+        for (const n of rc.words.slice(1)) if (!/^-/.test(n) && rtFn(n, k)) add(exported, n, k);
+      }
     }
   }
 }
@@ -664,9 +784,9 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
     return e ? e.at : Infinity;
   };
   const rt = runtimeContext(ex, c, tokenize);
-  markRuntime(xt, st, rt);
   const launch = launchSources(st, xt);
   rt.attach(st, launch, xt);
+  markRuntime(xt, st, rt, launch);
   // Which image of a pid printed each record: a shell exec'd in place (the -c string's last
   // command) starts a new image whose records follow the old image's record of that exec. A
   // record is judged against the images held BEFORE the next such exec, never a later one.
@@ -784,5 +904,5 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
 }
 
 module.exports = { parseStrace, parseXtrace, xtraceWords, imageAt, origin, nestedMountNs, shellMode, shellBody, recordCommand, compare,
-  runtimeContext, markRuntime, functionDefs,
+  runtimeContext, markRuntime, shellImages, functionDefs,
   safeDevice, NOT_STRAIGHT, SHELLISH, EXT_WRAPPERS };
