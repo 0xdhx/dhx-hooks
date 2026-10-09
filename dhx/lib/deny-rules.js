@@ -95,7 +95,10 @@
 // the kernel's component walk, real symlinks followed where they stand (so `..` after them is
 // physical), with the links and nodes THIS STRING makes (`ln` / `link`, `mv`, `cp -a/-R/-r/-d/-P/
 // -s/-l`, `rsync -a/-D`, `mknod b|c|u` with its device number) laid over it: each forks the walk to
-// every path it is given, chains to their end (order is not modelled). A word is expanded first as
+// every path it is given, chains to their end (order is not modelled). A walk applies each path the
+// string moves or copies onto at most once, and follows at most 40 of the string's own symlinks in a
+// row (the kernel's limit); one evaluation walks at most ALIAS_STEPS components in all. A bound that
+// runs out refuses (2026-10-08: a `mv` round trip grew a walk without end). A word is expanded first as
 // bash would — brace lists and sequences, also deciding which word is the command and which an
 // operand; `~`, `~+`, `~user` (a missing user stays literal); `$HOME` / `$PWD`; pathname globs by a
 // matcher that may over-match bash but never under-match (extglob, case folded; the string's own
@@ -408,6 +411,29 @@ function nodeVerdict(mark, opts) {
 const devNum = (x) => (x === undefined ? '?' : /^0x[0-9a-f]+$/i.test(x) ? String(parseInt(x, 16))
   : /^0[0-7]*$/.test(x) ? String(parseInt(x, 8) || 0) : /^\d+$/.test(x) ? String(Number(x)) : '?');
 const ALIAS_HOPS = 4096;   // a backstop: real strings never reach it; running out refuses
+// A path the string MOVES, COPIES or HARD-LINKS into place (mv, cp -a / -l, link, ln without -s,
+// rsync -a): its content came from the source once, at one point in time, so one resolution walk
+// applies each such path at most once — a walk that met it again would need the copy to run
+// before itself. Without that, a round trip (`mv T/a D/ && mv D/a T/`: D came from T/a, T from
+// D/a) grows the path a component per lap, which no visited set catches, and the backstop was
+// reached only after cubic work: the 2026-10-08 hang, minutes per call. A symlink the string
+// makes is followed as the kernel follows it, again and again; past the kernel's 40 links on one
+// walk the backstop refuses (the kernel's ELOOP would fail the open, but a refusal is the safe
+// reading of a model that does not order commands).
+const COPY_MARK = '\u0000copy:';
+const LINK_FOLLOWS = 40;
+// The resolver's work for ONE evaluation, in path components walked, shared by every call (link
+// keys, globs, targets): each walk is bounded by ALIAS_HOPS, but a string with many links and
+// copies makes many walks, and the hook has 5 s. Past it every judgement through the string's own
+// links refuses ('budget'). Spending all 2^20 took at most ~0.35 s on every pathological shape tried
+// (2026-10-08: 1,000 `mv` round trips, a 60-move ring, 50 growing symlink pairs).
+const ALIAS_STEPS = 1 << 20;
+let aliasSteps = 0;
+// One evaluation resolves the same path against the same link map many times (every entry a glob
+// copy lands in one directory re-resolves that directory: N^2 for `cp -r dir/* dest/`, a corpus
+// call), so each answer is kept for the evaluation, like linkCache.
+let resolveCache = new WeakMap();
+const NO_LINKS = new Map();
 // Never readlink'd: they name the HOOK's descriptors here, and are judged by spelling.
 // What a path links to (null: not a link, absent or unreadable), cached for ONE evaluation: the
 // resolver walks the same prefixes for every key and target (1,070 lstat calls on 29 paths for one
@@ -429,37 +455,67 @@ const NO_FOLLOW_RE = /^\/(?:dev\/(?:fd|std(?:in|out|err))|proc\/(?:self|thread-s
 // after round 3: names keyed by spelling missed `lnk/x`, `j/../sda`, `nl/../sda`, `cd dl; ../sda`).
 // `all`: also return the paths reached through real links alone (to key a link at its real place).
 // Returns { paths (absolute, physical), nodes (marks reached as the last component), over }.
-function vresolve(raw, created, all = false) {
+// `linksOnly`: follow the string's symlinks but not its copies — where a path the string CREATES
+// physically lands (a file made in a copied directory lands in the copy, never in its source).
+function vresolve(raw, created, all = false, linksOnly = false) {
+  const memo = resolveCache.get(created || NO_LINKS) || new Map();
+  resolveCache.set(created || NO_LINKS, memo);
+  const mkey = `${all ? 1 : 0}${linksOnly ? 1 : 0}${raw}`;
+  if (!memo.has(mkey)) memo.set(mkey, walk(raw, created, all, linksOnly));
+  return memo.get(mkey);
+}
+function walk(raw, created, all, linksOnly) {
   const paths = [];
   const nodes = [];
+  if (aliasSteps > ALIAS_STEPS) return { paths, nodes, over: 'budget' };
   const split = (x) => x.split('/').filter((c) => c !== '' && c !== '.');
-  const work = [{ dir: '/', rest: split(raw), via: false, real: 0 }];
+  // `used`: the moved / copied-onto paths this walk has applied (each once, see COPY_MARK);
+  // `links`: the string's own symlinks it has followed. `over` names the bound that ran out:
+  // 'hops' (this walk), 'links' (LINK_FOLLOWS on one branch) or 'budget' (ALIAS_STEPS, shared).
+  const work = [{ dir: '/', rest: split(raw), via: false, real: 0, links: 0, used: [] }];
   const seen = new Set();
   let hops = 0;
   while (work.length) {
     const st = work.pop();
-    const key = `${st.dir}\u0000${st.rest.join('/')}\u0000${st.via}`;
+    const key = `${st.dir}\u0000${st.rest.join('/')}\u0000${st.via}\u0000${st.used.join('\u0000')}`;
     if (seen.has(key)) continue;   // a cycle of string-made links: nothing new down this branch
     seen.add(key);
-    if (++hops > ALIAS_HOPS) return { paths, nodes, over: true };
+    if (++hops > ALIAS_HOPS) return { paths, nodes, over: 'hops' };
+    aliasSteps += 1 + st.rest.length + st.used.length;   // the visited key is built from both
+    if (aliasSteps > ALIAS_STEPS) return { paths, nodes, over: 'budget' };
     let dir = st.dir;
     let done = true;
     for (let i = 0; i < st.rest.length; i++) {
       const c = st.rest[i];
       if (c === '..') { dir = path.dirname(dir); continue; }
       const cand = dir === '/' ? `/${c}` : `${dir}/${c}`;
-      const tail = st.rest.slice(i + 1);
-      for (const to of (created && created.get(cand)) || []) {
-        if (isNode(to)) { if (!tail.length) nodes.push(to); continue; }
-        // A link to itself or into its own subtree resolves nowhere (the kernel's ELOOP).
-        if (to === cand || to.startsWith(`${cand}/`)) continue;
-        work.push({ dir: '/', rest: [...split(to), ...tail], via: true, real: st.real });
+      // Built only where a branch needs it: copying the tail at every component made each step
+      // quadratic in the path's length (the 2026-10-08 hang's other half).
+      const tail = () => st.rest.slice(i + 1);
+      const made = created && created.get(cand);
+      if (made) {
+        aliasSteps += made.size;   // every mark is looked at, applied or not
+        const once = st.used.includes(cand);
+        for (const mark of made) {
+          if (isNode(mark)) { if (i === st.rest.length - 1) nodes.push(mark); continue; }
+          const copy = mark.startsWith(COPY_MARK);
+          const to = copy ? mark.slice(COPY_MARK.length) : mark;
+          // A link to itself or into its own subtree resolves nowhere (the kernel's ELOOP).
+          if (to === cand || to.startsWith(`${cand}/`)) continue;
+          if (copy && (once || linksOnly)) continue;
+          if (!copy && st.links >= LINK_FOLLOWS) return { paths, nodes, over: 'links' };
+          const rest = [...split(to), ...tail()];
+          aliasSteps += rest.length + st.used.length;   // a fork is paid for when it is made, not only when walked
+          if (aliasSteps > ALIAS_STEPS) return { paths, nodes, over: 'budget' };
+          work.push({ dir: '/', rest, via: true, real: st.real,
+            links: st.links + (copy ? 0 : 1), used: copy ? [...st.used, cand].sort() : st.used });
+        }
       }
-      if (NO_FOLLOW_RE.test(cand)) { dir = [cand, ...tail].join('/'); break; }
+      if (NO_FOLLOW_RE.test(cand)) { dir = [cand, ...tail()].join('/'); break; }
       const target = linkOf(cand);
       if (target !== null) {
         // Past the kernel's 40 links the open fails ELOOP; the path's own stat reports that.
-        if (st.real < 40) work.push({ dir: target.startsWith('/') ? '/' : dir, rest: [...split(target), ...tail], via: st.via, real: st.real + 1 });
+        if (st.real < 40) work.push({ dir: target.startsWith('/') ? '/' : dir, rest: [...split(target), ...tail()], via: st.via, real: st.real + 1, links: st.links, used: st.used });
         done = false;
         break;
       }
@@ -474,6 +530,13 @@ function vresolve(raw, created, all = false) {
 // `pty` allows a pseudo-terminal (non-dd commands); `created` is the set of paths this string
 // makes into device aliases before they exist (`ln -s /dev/sda x`); `foreign` means the target is
 // in another WSL distro, whose files this host cannot stat — a /dev path is judged by name only.
+const OVER_WHY = {
+  hops: `is reached through more than ${ALIAS_HOPS} links this command makes, more than the hook follows`,
+  links: `is reached through more than ${LINK_FOLLOWS} links this command makes in a row (the kernel's own limit), more than the hook follows`,
+  budget: 'runs through more links and copies this command makes than the hook resolves in one check',
+  get expand() { return `is judged against links this command makes whose names expand to more than ${EXPAND_LIMIT} paths, more than the hook checks`; },
+};
+const overVerdict = (over) => verdict('unchecked', OVER_WHY[over] || OVER_WHY.hops);
 function ddTargetVerdict(v, unknown, cwd, home, opts = {}) {
   // Empty = a top-level `$( )` the extractor resolved to nothing (a literal `of=` only fails).
   // A brace list (`/dev/{null,sda}`) is several words to bash, and dd writes the LAST `of=`.
@@ -493,11 +556,15 @@ function ddTargetVerdict(v, unknown, cwd, home, opts = {}) {
   if (cwd === null && !path.isAbsolute(exp)) return verdict('runtime', 'is relative to a directory known only at runtime');
   const raw = path.isAbsolute(exp) ? exp : `${cwd || process.cwd()}/${exp}`;
   if (throughPerProcess(raw)) return verdict('unchecked', 'runs through a per-process path (/dev/fd, /dev/stdout, /proc/self) the hook cannot see');
+  // A link map built past a bound is incomplete: nothing judged through it is known. Nor is anything
+  // once the shared budget is spent (a glob that ran out mid-map may have dropped a name).
+  if (opts.created && opts.created.over && !opts.resolved) return overVerdict(opts.created.over);
+  if (aliasSteps > ALIAS_STEPS && !opts.resolved) return overVerdict('budget');
   if (opts.created && opts.created.size && !opts.resolved) {
     // A path the string links ADDS refusals: the path itself is still judged below (`cp -at /dev
     // sda` lands on /dev/sda, whatever it copies there).
     const r = vresolve(raw, opts.created);
-    if (r.over) return verdict('unchecked', `is reached through more than ${ALIAS_HOPS} links this command makes, more than the hook follows`);
+    if (r.over) return overVerdict(r.over);
     for (const n of r.nodes) {
       const why = nodeVerdict(n, opts);
       if (why) return why;
@@ -700,13 +767,17 @@ const joinBase = (dir, src) => `${dir.replace(/\/+$/, '')}/${path.basename(src)}
 // that path ENOTDIR, which the policy allows). `dir` marks a DIR/name landing: its name comes from
 // the source AFTER bash expands it, so a caller pairs each expansion with its own DIR/name
 // (post-close review: `ln -s -t D /dev/ptm?` lands at D/ptmx, never at D/ptm?).
-function landings(ops, opts, g) {
+function landings(ops, opts, g, aliasing = false) {
   const dir = g.tdir ? optVal(opts, '-t', '--target-directory') : undefined;
   if (dir !== undefined) return ops.map((o) => ({ v: joinBase(dir, o.v), i: o.i, src: o.v, dir })).concat([{ v: dir }]);
   if (ops.length < 2) return [];
   const dest = ops[ops.length - 1];
   if (hasOpt(opts, '-T', '--no-target-directory')) return ops.slice(0, -1).map((o) => ({ ...dest, src: o.v }));
-  return ops.slice(0, -1).flatMap((o) => [{ ...dest, src: o.v }, { v: joinBase(dest.v, o.v), i: o.i, src: o.v, dir: dest.v }]);
+  // Two or more sources: GNU cp / mv / ln / rsync require DEST to be a directory (else they write
+  // nothing), so an ALIAS lands only at DIR/name. A write is still judged at DEST itself (`cp a b
+  // /dev/sda` refuses: the device clause errs closed).
+  const itself = (o) => (aliasing && ops.length > 2 ? [] : [{ ...dest, src: o.v }]);
+  return ops.slice(0, -1).flatMap((o) => [...itself(o), { v: joinBase(dest.v, o.v), i: o.i, src: o.v, dir: dest.v }]);
 }
 const WRITER_HEADS = new Set(['tee', 'sponge', 'shred', 'cp', 'rsync', 'ddrescue']);
 // toybox / `coreutils --coreutils-prog=X` / a launcher the extractor does not strip (chroot DIR,
@@ -748,7 +819,9 @@ function writeTargets(words) {
 // each created path, keyed where the kernel puts it, to every path it points at (a node mark for
 // a device node). Order is not modelled — a link made anywhere in the string counts.
 function deviceAliases(commands, cwds, home, prior) {
-  const made = [];   // { full, to }: `to` a path as spelled, a node mark, or { rel } (a relative symlink)
+  let lost = false;
+  const made = [];   // { full, to, copy }: `to` a path as spelled, a node mark, or { rel } (a relative
+  // symlink); `copy` when the path is moved / copied / hard-linked there (see COPY_MARK)
   commands.forEach((c, k) => {
     const { words: w } = appletWords(c.words);
     const h = path.basename(w[0] || '');
@@ -756,7 +829,9 @@ function deviceAliases(commands, cwds, home, prior) {
     const g = GRAMMAR[h];
     if (!g || (WRITER_HEADS.has(h) && h !== 'cp' && h !== 'rsync')) return;
     const { ops, opts } = getopt(w.slice(1), g);
-    const names = (v, d) => expandTarget(v, d, home, prior).filter((n) => n !== TOO_MANY && !/[$`]/.test(n))
+    // A name past a bound (EXPAND_LIMIT, or the resolver's) is never dropped: the map is marked
+    // incomplete and every judgement through it refuses.
+    const names = (v, d) => expandTarget(v, d, home, prior).filter((n) => (n === TOO_MANY ? ((lost = lost || 'expand'), false) : !/[$`]/.test(n)))
       .map((n) => (path.isAbsolute(n) ? n : `${d}/${n}`));
     if (h === 'mknod') {
       // b / c / u make a device node (p a FIFO); a runtime type may be any of them.
@@ -774,7 +849,7 @@ function deviceAliases(commands, cwds, home, prior) {
     const fromLink = symbolic && !(h === 'ln' && hasOpt(opts, '-r', '--relative'));
     const lands = h === 'link' ? (ops.length === 2 ? [{ ...ops[1], src: ops[0].v }] : [])
       : h === 'ln' && ops.length === 1 && optVal(opts, '-t', '--target-directory') === undefined ? [{ v: path.basename(ops[0].v), src: ops[0].v, dir: '.' }]
-        : landings(ops, opts, g);
+        : landings(ops, opts, g, true);
     for (const l of lands) {
       if (l.src === undefined) continue;
       for (const d of ds) {
@@ -783,34 +858,49 @@ function deviceAliases(commands, cwds, home, prior) {
           if (/^[^/]*:\/dev\//.test(l.src)) for (const full of names(l.v, d)) made.push({ full, to: UNKNOWN_NODE });
           continue;
         }
-        for (const x of expandTarget(l.src, d, home, prior).filter((y) => !/[$`]/.test(y))) {
+        const xs = expandTarget(l.src, d, home, prior).filter((y) => !/[$`]/.test(y));
+        // One source word that expands to two or more is two or more sources: as above, DEST is then a
+        // directory, so it IS a source only as the word is spelled (a quoted glob is literal).
+        const multi = xs.slice(1).filter((y) => y !== TOO_MANY).length > 1;
+        for (const x of xs) {
+          if (l.dir === undefined && multi && x !== xs[0]) continue;
           const to = x === TOO_MANY ? UNKNOWN_NODE : path.isAbsolute(x) ? x : fromLink ? { rel: x } : `${d}/${x}`;
           // A DIR/name landing takes its name from THIS expansion of the source; the spelled one is
-          // kept too (a quoted glob is literal).
-          const at = l.dir === undefined || x === TOO_MANY ? [l.v] : [...new Set([l.v, joinBase(l.dir, x)])];
-          for (const v of at) for (const full of names(v, d)) made.push({ full, to });
+          // kept too, paired with the spelled source (a quoted glob is literal on both sides). Never
+          // the spelled landing with every expansion: `cp -r src/* D/` then mapped every D/* entry to
+          // every source, a million entries for 1,000 files (2026-10-08).
+          const at = l.dir === undefined || x === TOO_MANY ? [l.v]
+            : x === xs[0] ? [...new Set([l.v, joinBase(l.dir, x)])] : [joinBase(l.dir, x)];
+          for (const v of at) for (const full of names(v, d)) made.push({ full, to, copy: !symbolic && typeof to === 'string' && !isNode(to) });
         }
       }
     }
   });
-  if (!made.length) return new Map();
+  if (!made.length) return Object.assign(new Map(), lost ? { over: lost } : {});
   // Keyed at the link's parent as the kernel resolves it — through real links, then through the
-  // string's own links — so a link made under a linked directory is found at its real path.
+  // string's own SYMLINKS — so a link made under a linked directory is found at its real path. Never
+  // through its copies: a directory the string copies or moves is a real directory of its own, and
+  // keying through one placed every `cp -r dir/* dest/` entry under every other source (N^2 keys,
+  // 13.6 s for 80 entries: the 2026-10-08 hang's second shape).
   const build = (over) => {
     const out = new Map();
-    for (const m of made) {
+    made.forEach((m) => {
       const trimmed = m.full.replace(/\/+$/, '');
       const cut = trimmed.lastIndexOf('/');
       const base = trimmed.slice(cut + 1);
-      if (!base || base === '.' || base === '..') continue;
+      if (!base || base === '.' || base === '..') return;
       const parent = trimmed.slice(0, cut) || '/';
-      for (const dir of new Set([path.resolve(parent), ...vresolve(parent, over, true).paths])) {
+      const r = vresolve(parent, over, true, true);
+      if (r.over) out.over = r.over;
+      for (const dir of new Set([path.resolve(parent), ...r.paths])) {
         const key = dir === '/' ? `/${base}` : `${dir}/${base}`;
         const to = typeof m.to === 'object' ? `${dir === '/' ? '' : dir}/${m.to.rel}` : m.to;
         if (!out.has(key)) out.set(key, new Set());
-        out.get(key).add(to);
+        out.get(key).add(m.copy ? COPY_MARK + to : to);
       }
-    }
+    });
+    if (over.over && !out.over) out.over = over.over;
+    if (lost && !out.over) out.over = lost;
     return out;
   };
   return build(build(new Map()));
@@ -922,7 +1012,15 @@ const GLOB_RE = /[*?[]|[@+!]\(/;
 // null past EXPAND_LIMIT.
 // `created`: the links and nodes this string makes, which a glob matches as bash would once they
 // exist (close review round 4: `ln -s /dev/sda D/target; tee D/targ*` read only today's disk).
+let globCache = new WeakMap();
 function bashGlob(word, cwd, created) {
+  const memo = globCache.get(created || NO_LINKS) || new Map();
+  globCache.set(created || NO_LINKS, memo);
+  const mkey = `${cwd}\u0000${word}`;
+  if (!memo.has(mkey)) memo.set(mkey, globWalk(word, cwd, created));
+  return memo.get(mkey);
+}
+function globWalk(word, cwd, created) {
   const overlay = created && created.size;
   const parts = word.split('/');
   let bases = [word.startsWith('/') ? '' : cwd || process.cwd()];
@@ -934,11 +1032,15 @@ function bashGlob(word, cwd, created) {
     const next = [];
     for (const b of bases) {
       // The directory itself, and every place the string's links make it reach.
-      const dirs = overlay ? [...new Set([b || '/', ...vresolve(b || '/', created, true).paths])] : [b || '/'];
+      const r = overlay ? vresolve(b || '/', created, true) : null;
+      if (r && r.over) return null;   // past a bound: refused as too many, never matched short
+      const dirs = r ? [...new Set([b || '/', ...r.paths])] : [b || '/'];
       const names = new Set();
       for (const dir of dirs) {
         try { for (const e of fs.readdirSync(dir)) names.add(e); } catch { /* unreadable or absent: no real entries, as in bash */ }
         if (overlay) {
+          aliasSteps += created.size;   // the scan below is the resolver's work too
+          if (aliasSteps > ALIAS_STEPS) return null;
           for (const k of created.keys()) if (path.dirname(k) === path.resolve(dir)) names.add(path.basename(k));
         }
       }
@@ -1269,6 +1371,9 @@ function internalReason(err) {
 // PreToolUse payload's cwd (it can name a lane whose settings CC is reading; see header).
 function evaluate(command, env = process.env, cwd = undefined) {
   linkCache = new Map();
+  resolveCache = new WeakMap();
+  globCache = new WeakMap();
+  aliasSteps = 0;
   try {
     const ex = extractCommands(command);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));

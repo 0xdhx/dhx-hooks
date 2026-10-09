@@ -7,9 +7,10 @@
 //   CLAUDE_PROJECT_DIR unless it names a fixture, and DHX_NODE_COMPILE_CACHE to the mkdtemp dir
 //   (the host's compile cache never lands in ~/.cache); the settings-source section builds throwaway
 //   git repos / a linked worktree / a bare clone inside the same mkdtemp dir)
-// SUITE_TIMEOUT: 120  (~430 cells x 2 permission modes, each spawning the real hook: 20.5 s alone at
+// SUITE_TIMEOUT: 150  (~550 cells x 2 permission modes, each spawning the real hook: 20.5 s alone at
 //   859 results on 2026-10-07; at 503 it took 11 s alone and 30 s under the commit tier's parallel
-//   load, which scales to ~51 s at 859 — 90 left 1.8x, 120 leaves 2.3x)
+//   load. 2026-10-09 at 1,103 results: 51 s at load average 46 (HEAD's 1,067: 46 s), 95 s at load 68
+//   — 120 left 1.26x there, 150 leaves 1.6x)
 //
 // probe-deny-rule-reeval.js
 //
@@ -30,11 +31,15 @@
 //    ddrescue / rsync --write-devices and the dd family, every operand of a disk tool, through
 //    wsl.exe and stdin-fed root shells, and through links the string itself creates; runtime-only
 //    targets on a redirect or general writer, inherited fds and ptys run.
+//    TERMINATION (2026-10-08): evaluate() returns well inside the hook's 5 s on the two corpus calls
+//    that hung it (a `mv` round trip) and on the class's other shapes (glob copies, rings, growing
+//    symlink pairs, 1,000 round trips), each under a 4 s child timeout; a bound that runs out refuses.
 //    INVENTORY: every Bash rule in the live settings file (read-only) is driven wrapped in
 //    bash -c / sh -c / eval under both modes, so the backstop covers each live rule by name.
 //    Seed cells: the five CC 2.1.287 cells and the two CC 2.1.292 PATH= cells recorded in
 //    .planning/backlog/shipped/2026-10-01-cc-deny-rules-never-unwrap-bash-c-sh-c-eval.md.
-// 2. Backs: docs/decisions.md 2026-10-07 deny re-evaluator row and device-write clause row; HP-060
+// 2. Backs: docs/decisions.md 2026-10-07 deny re-evaluator row and device-write clause row, and the
+//    2026-10-08 resolver-termination row; HP-060
 //    (matcher model); HP-083 (the shell starts with fds 0-2 only).
 // 3. Run: node tests/probes/probe-deny-rule-reeval.js
 //    (DHX_KEY_GUARD_HOOK=<path> drives a candidate build.)
@@ -75,7 +80,7 @@ function run(command, mode, settingsFile, opts = {}) {
     input: JSON.stringify({ tool_name: 'Bash', permission_mode: mode, cwd: opts.cwd || tmp, tool_input: { command } }),
     env,
     encoding: 'utf8',
-    timeout: 10000,
+    timeout: opts.timeout || 10000,
   });
 }
 // want: 'block' | 'allow'; re: the reason must match (pins WHICH arm fired).
@@ -799,6 +804,70 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   fs.writeFileSync(wslRules, JSON.stringify({ permissions: { deny: ['Bash(wsl:*)', 'Bash(wsl.exe:*)'] } }));
   expect('a rule naming wsl still matches inside bash -c (the outer wsl command is kept)', "bash -c 'wsl -u root ls'", 'block', /wsl:\*/, wslRules);
   expect('a rule naming wsl.exe still matches a bare wsl.exe in bash -c', "bash -c 'wsl.exe'", 'block', /wsl\.exe:\*/, wslRules);
+}
+
+
+console.log('--- termination (2026-10-08): evaluate() returns well inside the hook timeout ---');
+// Two real corpus calls (60-day corpus, #399,746 and #399,747) never returned: a `mv` round trip
+// (`mv T/a D/ && mv D/a T/`) made D an alias of T/a and T an alias of D/a, so vresolve grew the path
+// a component per lap, beyond the visited set, and each walk reached its 4,096-hop backstop only
+// after cubic work. CC kills the hook at 5 s and the call runs unjudged (a fail-open). Each cell
+// here runs the real host under a 4 s child timeout and must finish inside it: red at 3b7fbd69.
+// INVARIANT: a walk applies each moved / copied-onto path once; one evaluation walks at most
+// ALIAS_STEPS components (dhx/lib/deny-rules.js vresolve); a bound that runs out refuses.
+function bounded(label, command, want, re, settingsFile = settings, opts = {}) {
+  for (const mode of ['default', 'bypassPermissions']) {
+    const t0 = Date.now();
+    const r = run(command, mode, settingsFile, { ...opts, timeout: 4000 });
+    const ms = Date.now() - t0;
+    const got = r.error && r.error.code === 'ETIMEDOUT' ? 'timeout' : r.status === 2 ? 'block' : r.status === 0 ? 'allow' : `status-${r.status}`;
+    const good = got === want && (want !== 'block' || (re || /Deny-rule guard:/).test(r.stderr)) && (want !== 'allow' || r.stderr === '');
+    if (good) { pass++; console.log(`OK   [${mode}] ${label} → ${got} (${ms} ms)`); }
+    else { fail++; console.log(`FAIL [${mode}] ${label} → ${got} in ${ms} ms (want ${want}) stderr=${(r.stderr || '').slice(0, 200)}`); }
+  }
+}
+{
+  // The two corpus calls run in their recorded cwd against the LIVE Bash deny rules (the inventory
+  // section's read-only copy), as the brief's criterion names; the fixture list stands in only when
+  // the live settings are unreadable.
+  const ff = { cwd: path.join(os.homedir(), 'repos', 'forgefinder') };
+  const liveList = fs.existsSync(path.join(tmp, 'live.json')) ? path.join(tmp, 'live.json') : settings;
+  bounded('corpus call #399,746: mv out, npm test | tail, mv back', `cd ~/repos/forgefinder && git log -1 --format='%h %s' && echo "--- staged? ---" && git diff --cached --name-only && echo "--- baseline full suite WITHOUT my new file ---" && mv tests/guard-fail-closed-contract.test.js /home/dhx/.ccs/instances/c/jobs/7cf7f506/tmp/ && npm test 2>&1 | tail -8; mv /home/dhx/.ccs/instances/c/jobs/7cf7f506/tmp/guard-fail-closed-contract.test.js tests/`, 'allow', null, liveList, ff);
+  bounded('corpus call #399,747: mv out, npm test | grep, mv back', `cd ~/repos/forgefinder && git reset -q -- scripts/lib/validation/guard-exit.js tests/guard-fail-closed-contract.test.js tests/helpers/guard-registry.js && echo "staged now:" && git diff --cached --name-only | head && echo "--- baseline counts ---" && mv tests/guard-fail-closed-contract.test.js /home/dhx/.ccs/instances/c/jobs/7cf7f506/tmp/ && npm test 2>&1 | grep -E "^# (tests|pass|fail|suites) " ; mv /home/dhx/.ccs/instances/c/jobs/7cf7f506/tmp/guard-fail-closed-contract.test.js tests/`, 'allow', null, liveList, ff);
+  const dev = (label, cmd, want, re) => bounded(`device: ${label}`, cmd, want, want === 'block' ? re || /No command may write a device/ : null, noBashRules);
+  dev('a mv round trip alone', 'mv tests/a.js /tmp/dhx-rt/ && mv /tmp/dhx-rt/a.js tests/', 'allow');
+  dev('a mv round trip, then a write under the moved path (exact, not refused)', 'mv tests/a.js /tmp/dhx-rt/ && echo x > tests/out.txt && mv /tmp/dhx-rt/a.js tests/', 'allow');
+  dev('a three-way mv rotation', 'mv /tmp/dhx-ra/x /tmp/dhx-rb/ && mv /tmp/dhx-rb/x /tmp/dhx-rc/ && mv /tmp/dhx-rc/x /tmp/dhx-ra/ && echo hi > /tmp/dhx-ra/x/out', 'allow');
+  dev('a cp -a round trip, then a write under it', 'cp -a src/ /tmp/dhx-rw/ && cp -a /tmp/dhx-rw/src src/ && tee src/src/f < /dev/null', 'allow');
+  dev('a moved device node is still found beside a round trip', 'mv /dev/sda /tmp/dhx-rk1 && mv tests/a.js /tmp/ && mv /tmp/a.js tests/ && echo x > /tmp/dhx-rk1', 'block');
+  dev('two symlinks into each other\'s subtree: refused, bounded', 'ln -s /tmp/dhx-gq/x /tmp/dhx-gp; ln -s /tmp/dhx-gp/y /tmp/dhx-gq; echo x > /tmp/dhx-gp/z', 'block', /in\s+a\s+row\s+\(the\s+kernel's\s+own\s+limit\)/);
+  const chain = ['ln -s /dev/sda /tmp/dhx-L0'];
+  for (let i = 1; i < 45; i++) chain.push(`ln -s /tmp/dhx-L${i - 1} /tmp/dhx-L${i}`);
+  dev('a 45-link chain (past the kernel\'s 40) is refused, never allowed', `${chain.join('; ')}; echo x > /tmp/dhx-L44`, 'block', /in\s+a\s+row\s+\(the\s+kernel's\s+own\s+limit\)/);
+  const trips = [];
+  for (let i = 0; i < 1000; i++) trips.push(`mv tests/f${i}.js /tmp/dhx-d${i}/ && mv /tmp/dhx-d${i}/f${i}.js tests/`);
+  dev('1,000 mv round trips: the shared budget refuses, bounded', `${trips.join(' && ')} && echo x > tests/f3.js/o`, 'block', /resolves\s+in\s+one\s+check/);
+  // The same class's second real shape: a glob copy into a directory made N^2-N^3 aliases (the
+  // corpus's `cp -r validation/* /tmp/rv565/vroot/` took 0.3 s at 20 entries; 80 took 13.6 s).
+  const g300 = path.join(tmp, 'glob300');
+  for (let i = 0; i < 300; i++) fs.mkdirSync(path.join(g300, 'src', `d${i}`), { recursive: true });
+  bounded('device: cp -r of a 300-entry glob into a directory', 'cp -r src/* /tmp/dhx-gd/ 2>/dev/null; echo done', 'allow', null, noBashRules, { cwd: g300 });
+  bounded('device: a 300-entry glob moved out and back, then a write under it', 'mv src/* /tmp/dhx-gd/ && mv /tmp/dhx-gd/* src/ && echo x > src/d3/out', 'allow', null, noBashRules, { cwd: g300 });
+  dev('two sources onto a device still refuse (aliases skip DEST itself; writes do not)', 'cp a b /dev/sda', 'block');
+  // A link made inside a COPY lands in the copy, never in its source (keying through copies was wrong).
+  dev('a link made in a copy does not appear in its source', 'cp -a /tmp/dhx-kA /tmp/dhx-kB; ln -s /dev/sda /tmp/dhx-kB/l; echo x > /tmp/dhx-kA/l', 'allow');
+  dev('a link made in the source does reach the copy', 'ln -s /dev/sda /tmp/dhx-kA/l; cp -a /tmp/dhx-kA /tmp/dhx-kB; echo x > /tmp/dhx-kB/l', 'block');
+  // A link name past EXPAND_LIMIT was dropped from the map, so a write through it ran (found 2026-10-08).
+  const n70 = Array.from({ length: 70 }, (_, i) => i).join(',');
+  dev('a link whose name expands past 4,096 paths, then a write through one', `ln -s /dev/sda /tmp/dhx-x{${n70}}{${n70}}; tee /tmp/dhx-x0`, 'block', /expand\s+to\s+more\s+than\s+4096\s+paths/);
+  // Many walks, each bounded alone: only the shared budget keeps their sum inside the hook timeout.
+  const rg = [];
+  for (let i = 0; i < 12; i++) rg.push(`mv /tmp/dhx-q${i}/x /tmp/dhx-q${(i + 1) % 12}/`);
+  for (let i = 0; i < 300; i++) rg.push(`ln -s /tmp/dhx-t${i} /tmp/dhx-q0/x/k${i}/a*`);
+  dev('a 12-move ring under 300 globbed link names, then a write: the shared budget refuses', `${rg.join(' && ')} && echo x > /tmp/dhx-o`, 'block', /resolves\s+in\s+one\s+check/);
+  const ring = [];
+  for (let i = 0; i < 60; i++) ring.push(`mv /tmp/dhx-w${i}/x /tmp/dhx-w${(i + 1) % 60}/`);
+  dev('a 60-move ring: refused, bounded', `${ring.join(' && ')} && echo x > /tmp/dhx-w0/x/o`, 'block', /Deny-rule guard:/);
 }
 
 console.log('--- node compile cache (2026-10-07): best effort, never fatal ---');
