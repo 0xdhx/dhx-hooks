@@ -305,7 +305,9 @@ hasnt "$(reg PostToolUseFailure)" 'dhx-pkg-install-filter.sh'; ck $? "wiring: NO
 producers=()
 while IFS= read -r entry; do
   script=$(printf '%s' "$entry" | sed -E 's/.*hooks\/([^"]+)".*/\1/')
+  # $HOME/.claude/hooks/<x> is dhx/<x>, or the plugin dir's dispatcher of that name.
   case "$entry" in *CLAUDE_PLUGIN_ROOT*) path="$ROOT/dhx-plugin/plugins/dhx/hooks/$script" ;; *) path="$ROOT/dhx/$script" ;; esac
+  [ -f "$path" ] || path="$ROOT/dhx-plugin/plugins/dhx/hooks/$script"
   [ -f "$path" ] && awk '/updatedToolOutput/ && $0 !~ /^[[:space:]]*#/ {f=1} END{exit !f}' "$path" && producers+=("$script")
 done < <(reg PostToolUse)
 [ "${#producers[@]}" -eq 1 ] && [ "${producers[0]}" = "dhx-pkg-install-filter.sh" ]; \

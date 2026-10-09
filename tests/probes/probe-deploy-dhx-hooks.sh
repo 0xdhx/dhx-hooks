@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# probe-deploy-dhx-hooks.sh — commit-bound hook delivery: scripts/deploy-dhx-hooks.sh, its
+# reference-transaction trigger, and the readers that judge it (scripts/lib/dhx-delivery.sh
+# dd_health, the health check's hooks_delivery and hooks_wiring root, the statusline token).
+#
+# Backs: docs/decisions.md 2026-10-09 "dhx hooks delivered from a commit-bound deployed copy" row.
+#
+# A fixture repo carries the code under test (copied from this tree) plus three tiny hooks whose
+# output names their version, and is wired through the REAL fleet dispatcher (core.hooksPath) when
+# this host has it, so the trigger fires the way it does on the live repo. Cells:
+#   [A] deploy: current names main, stamp + content key, read-only tree, probe log 9/9
+#   [B] install-trigger links .git/hooks/reference-transaction to the deployed trigger
+#   [C] a normal `git commit` deploys, and the live copy carries the change
+#   [D] a docs-only commit is a no-op (same content key)
+#   [E] a private-index landing (commit-tree + `update-ref HEAD NEW OLD`, GIT_INDEX_FILE exported)
+#       deploys — post-commit never fires for it, which is why the trigger is reference-transaction
+#   [F] a lane-branch commit in a linked worktree deploys nothing
+#   [G] an uncommitted (truncated) edit in the working tree leaves the live copy unchanged
+#   [H] a commit carrying a truncated guard fails the pre-swap probe: current stays, last-failure
+#       names it, check exits 1, the trigger does not re-probe it, and the fix deploys
+#   [I] rollback pins an earlier sha; the trigger skips while pinned; `deploy` clears the pin
+#   [J] cutover repoints only links into the repo, atomically, and records them; the live link
+#       follows commits and ignores worktree edits; the health check writes hooks_wiring ok +
+#       hooks_delivery ok, then DRIFT / LINKS:1 when made so; uncutover restores the exact targets
+#   [K] cutover refuses (changes nothing) when a link's target is not in the deployed tree
+#   [L] two concurrent deploys serialise on the lock and leave one whole current
+#   [M] the trigger exits 0 on every state and on garbage stdin (a non-zero `prepared` is a veto)
+#   [N] the statusline token: every state's text, and width within the 76-char ceiling
+#   [O] `probe` on a tree with a truncated bash guard fails statically (bash -n)
+#
+# Run: bash tests/probes/probe-deploy-dhx-hooks.sh
+# SAFE_FOR_LIVE: yes   (fixture repo, HOME, CLAUDE_CONFIG_DIR and DHX_GUARDS_HOME all under one mktemp
+#                       root, removed on exit; every GIT_* variable is unset first, so a run inside a
+#                       pre-commit tier cannot reach the real index; the pre-swap probe's sandbox binds
+#                       / read-only)
+# LIVE_RUNTIME: no
+# HERMETIC_TIER: yes  (~12 deploys of a 3-hook fixture, ~40 s idle)
+# SUITE_TIMEOUT: 360
+# CC-STDERR-EXEMPT: spawns no Claude Code child.
+set -uo pipefail
+
+for v in $(compgen -e); do case "$v" in GIT_*) unset "$v" ;; esac; done
+
+REAL="$(cd "$(dirname "$0")/../.." && pwd -P)"
+PASS=0
+FAIL=0
+ok()   { echo "OK   $1"; PASS=$((PASS + 1)); }
+bad()  { echo "FAIL $1"; [ -n "${2:-}" ] && printf '      %s\n' "$2"; FAIL=$((FAIL + 1)); }
+ck()   { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3" "expected [$1] got [$2]"; fi; }
+finish() { echo; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; exit $?; }
+
+T=$(mktemp -d "${TMPDIR:-/tmp}/dhx-deploy-probe.XXXXXX")
+[[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d under ${TMPDIR:-/tmp}"; exit 1; }
+trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+
+for tool in bwrap node jq flock setsid; do
+  command -v "$tool" >/dev/null 2>&1 || { bad "capability: $tool on PATH" "the deploy cannot run without it, so this is a FAIL, not a SKIP"; finish; }
+done
+
+R="$T/repo" H="$T/home" S="$T/state" ORIG_HOME="$HOME"
+mkdir -p "$R/dhx" "$R/config" "$R/scripts/lib" "$R/scripts/hooks" "$R/dhx-plugin/plugins/dhx/hooks" \
+         "$H/.claude/hooks" "$T/elsewhere" || { echo "FAIL fixture setup: mkdir"; exit 1; }
+echo '{}' > "$H/.claude/settings.json" || { echo "FAIL fixture setup: settings"; exit 1; }
+export HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" DHX_GUARDS_HOME="$S" DHX_DEPLOY_PROBE_JOBS=9
+export GIT_AUTHOR_NAME=probe GIT_AUTHOR_EMAIL=probe@invalid GIT_COMMITTER_NAME=probe GIT_COMMITTER_EMAIL=probe@invalid
+
+cp -p "$REAL/scripts/deploy-dhx-hooks.sh" "$R/scripts/" && cp -p "$REAL/scripts/lib/dhx-delivery.sh" "$R/scripts/lib/" \
+  && cp -p "$REAL/scripts/hooks/dhx-deploy-trigger.sh" "$R/scripts/hooks/" || { echo "FAIL fixture setup: copying the code under test"; exit 1; }
+
+# The guard ends in an if-block, so cutting its last 12 bytes ("fi\nexit 0\n") leaves it unparseable.
+guard_sh() { printf '#!/usr/bin/env bash\n# fixture guard\ncat >/dev/null 2>&1\nif true; then\n  echo "guard-sh %s"\nfi\nexit 0\n' "$1" > "$R/dhx/dhx-guard.sh"; }
+guard_js() { printf '#!/usr/bin/env node\n// fixture guard\nlet s = "";\nprocess.stdin.on("data", (d) => { s += d; });\nprocess.stdin.on("end", () => { console.log("guard-js %s"); });\n' "$1" > "$R/dhx/dhx-guard.js"; }
+guard_sh v1; guard_js v1
+printf '#!/usr/bin/env bash\ncat >/dev/null 2>&1\necho child\n' > "$R/dhx/dhx-child.sh"
+printf '#!/usr/bin/env bash\ncat >/dev/null 2>&1\nbash "$HOME/.claude/hooks/dhx-child.sh" </dev/null\n' > "$R/dhx-plugin/plugins/dhx/hooks/session-start.sh"
+echo '{"k": 1}' > "$R/config/fixture.json"
+cat > "$R/dhx-plugin/plugins/dhx/hooks/hooks.json" <<'EOF'
+{"hooks": {
+  "PreToolUse": [
+    {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"$HOME/.claude/hooks/dhx-guard.sh\"", "timeout": 5}]},
+    {"matcher": "Read", "hooks": [{"type": "command", "command": "node \"$HOME/.claude/hooks/dhx-guard.js\"", "timeout": 5}]}],
+  "SessionStart": [
+    {"matcher": "startup|resume|clear|compact", "hooks": [{"type": "command", "command": "bash \"$HOME/.claude/hooks/session-start.sh\""}]}]
+}}
+EOF
+chmod +x "$R"/dhx/*.sh "$R"/dhx-plugin/plugins/dhx/hooks/*.sh
+
+g() { git -C "$R" "$@"; }
+g init -q -b main 2>/dev/null || { echo "FAIL fixture setup: git init"; exit 1; }
+[[ "$(git -C "$R" rev-parse --show-toplevel 2>/dev/null)" == "$R" ]] || { echo "FAIL fixture setup: $R is not its own repo"; exit 1; }
+DISPATCHER=/usr/local/libexec/fleet-machinery/dispatcher
+if [[ -x "$DISPATCHER/reference-transaction" ]]; then g config core.hooksPath "$DISPATCHER"; VIA="the fleet dispatcher's chain"
+else g config core.hooksPath "$R/.git/hooks"; VIA="git's own .git/hooks"; fi
+g add -A && g commit -q -m v1 || { echo "FAIL fixture setup: first commit"; exit 1; }
+
+D() { bash "$R/scripts/deploy-dhx-hooks.sh" "$@"; }
+stamp() { sed -n "s/^$2=//p" "$1/.dhx-deploy" 2>/dev/null; }
+cur_sha() { stamp "$S/current" sha; }
+main_sha() { g rev-parse refs/heads/main; }
+live_sh() { printf '{}' | bash "$S/current/dhx/dhx-guard.sh" 2>&1; }
+# wait_for <seconds> <command...> — poll until the command succeeds
+wait_for() { local t=$(( $1 * 5 )); shift; while (( t-- > 0 )); do "$@" && return 0; sleep 0.2; done; "$@"; }
+deployed() { [[ "$(cur_sha)" == "$1" ]]; }
+logged() { grep -q -- "$1" "$S/deploy.log" 2>/dev/null; }
+idle() { flock -n "$S/.lock" true 2>/dev/null; }
+
+# [A] -----------------------------------------------------------------------------------------
+echo "=== [A] deploy ==="
+D deploy >"$T/a.out" 2>&1; rc=$?
+ck 0 "$rc" "[A1] deploy exits 0$( [ $rc -ne 0 ] && printf ' — %s' "$(head -c 300 "$T/a.out")")"
+ck "$(main_sha)" "$(cur_sha)" "[A2] current's stamp names main"
+ck "$(main_sha)" "$(readlink "$S/current")" "[A3] current is a link to the <sha> dir"
+ck "$R" "$(stamp "$S/current" repo)" "[A4] stamp names the source repo"
+k_main=$( . "$R/scripts/lib/dhx-delivery.sh"; dd_content_key "$R" HEAD )  # mkdir-gate: a sha1, never a path; the lib's functions create nothing
+[[ -n "$k_main" && "$k_main" == "$(stamp "$S/current" content_key)" ]] \
+  && ok "[A5] stamp content_key == dd_content_key(main)" || bad "[A5] stamp content_key == dd_content_key(main)" "main=$k_main stamp=$(stamp "$S/current" content_key)"
+[[ "$(stamp "$S/current" content_key)" != da39a3ee5e6b4b0d3255bfef95601890afd80709 ]] \
+  && ok "[A6] content key is not the sha1 of empty input" || bad "[A6] content key is not the sha1 of empty input"
+[[ ! -w "$S/current/dhx/dhx-guard.sh" && ! -w "$S/current/dhx" ]] && ok "[A7] deployed tree is read-only" || bad "[A7] deployed tree is read-only"
+ck "guard-sh v1" "$(live_sh)" "[A8] live copy runs"
+grep -q '^runtime: 9 run(s), 9 ok' "$S/probe-logs/$(main_sha).log" 2>/dev/null \
+  && ok "[A9] pre-swap probe ran 3 commands x 3 payloads, all ok" || bad "[A9] pre-swap probe 9/9" "$(sed -n 1,4p "$S/probe-logs/$(main_sha).log" 2>/dev/null)"
+[[ -L "$S/current/dhx-plugin/plugins/dhx/hooks/hooks.json" || -f "$S/current/dhx-plugin/plugins/dhx/hooks/hooks.json" ]] \
+  && [[ -f "$S/current/scripts/deploy-dhx-hooks.sh" && -f "$S/current/config/fixture.json" ]] \
+  && ok "[A10] every delivered tree is present (dhx, scripts, config, dhx-plugin)" || bad "[A10] delivered trees present"
+
+# [B] -----------------------------------------------------------------------------------------
+echo "=== [B] trigger install ==="
+D install-trigger --repo "$R" >/dev/null 2>&1; rc=$?
+ck 0 "$rc" "[B1] install-trigger exits 0"
+ck "$S/current/scripts/hooks/dhx-deploy-trigger.sh" "$(readlink "$R/.git/hooks/reference-transaction")" "[B2] .git/hooks/reference-transaction -> the DEPLOYED trigger"
+D check --repo "$R" >"$T/b.out" 2>&1; ck 0 "$?" "[B3] check is clean in staged mode with the trigger installed"
+
+# [C] -----------------------------------------------------------------------------------------
+echo "=== [C] normal commit deploys (via $VIA) ==="
+guard_sh v2; g commit -q -am v2 || bad "[C0] fixture commit v2"
+C_SHA=$(main_sha)
+wait_for 150 deployed "$C_SHA" && ok "[C1] git commit moved main → the trigger deployed it" || bad "[C1] commit deployed" "current=$(cur_sha) want=$C_SHA log: $(tail -3 "$S/deploy.log")"
+ck "guard-sh v2" "$(live_sh)" "[C2] the live copy carries the committed change"
+
+# [D] -----------------------------------------------------------------------------------------
+echo "=== [D] docs-only commit ==="
+echo docs > "$R/README.md"; g add README.md; g commit -q -m docs
+D_SHA=$(main_sha)
+wait_for 60 logged "noop sha=$D_SHA" && ok "[D1] docs-only commit logged as a no-op" || bad "[D1] docs-only no-op" "$(tail -3 "$S/deploy.log")"
+ck "$C_SHA" "$(cur_sha)" "[D2] current still names the last hook-changing commit"
+D check --repo "$R" >"$T/d.out" 2>&1; ck 0 "$?" "[D3] check reads that as in sync"
+
+# [E] -----------------------------------------------------------------------------------------
+echo "=== [E] private-index CAS landing ==="
+OLD=$(main_sha)
+guard_sh v3
+PRIV="$T/priv.index"
+GIT_INDEX_FILE="$PRIV" g read-tree "$OLD" && GIT_INDEX_FILE="$PRIV" g update-index --add dhx/dhx-guard.sh \
+  && TREE=$(GIT_INDEX_FILE="$PRIV" g write-tree) && NEW=$(g commit-tree "$TREE" -p "$OLD" -m v3) \
+  && GIT_INDEX_FILE="$PRIV" g update-ref HEAD "$NEW" "$OLD" || bad "[E0] private-index landing"
+g read-tree HEAD   # resync the fixture's own index to the landed HEAD
+ck "$NEW" "$(main_sha)" "[E1] update-ref HEAD NEW OLD moved main"
+wait_for 150 deployed "$NEW" && ok "[E2] the landing (no post-commit) was deployed by reference-transaction" || bad "[E2] CAS landing deployed" "current=$(cur_sha) log: $(tail -3 "$S/deploy.log")"
+ck "guard-sh v3" "$(live_sh)" "[E3] the live copy carries it"
+E_SHA=$NEW
+
+# [F] -----------------------------------------------------------------------------------------
+echo "=== [F] lane commit ==="
+g worktree add -q -b lane "$T/lane" 2>/dev/null || bad "[F0] worktree add"
+printf '#!/usr/bin/env bash\necho lane\n' > "$T/lane/dhx/dhx-guard.sh"
+git -C "$T/lane" commit -q -am lane || bad "[F0] lane commit"
+LANE_SHA=$(git -C "$T/lane" rev-parse HEAD)
+sleep 3; wait_for 60 idle
+ck "$E_SHA" "$(cur_sha)" "[F1] a lane-branch commit deploys nothing"
+grep -q "$LANE_SHA" "$S/deploy.log" && bad "[F2] lane sha absent from deploy.log" || ok "[F2] lane sha absent from deploy.log"
+
+# [G] -----------------------------------------------------------------------------------------
+echo "=== [G] uncommitted edit ==="
+cp -p "$R/dhx/dhx-guard.sh" "$T/guard.bak"
+head -c $(( $(stat -c %s "$T/guard.bak") - 12 )) "$T/guard.bak" > "$R/dhx/dhx-guard.sh"
+bash -n "$R/dhx/dhx-guard.sh" 2>/dev/null && bad "[G0] the worktree edit really is truncated" || ok "[G0] the worktree guard is truncated (bash -n fails)"
+ck "guard-sh v3" "$(live_sh)" "[G1] the live copy is unchanged by an uncommitted, truncated edit"
+cp -p "$T/guard.bak" "$R/dhx/dhx-guard.sh"
+
+# [H] -----------------------------------------------------------------------------------------
+echo "=== [H] a commit that fails the pre-swap probe ==="
+JS_FULL=$(cat "$R/dhx/dhx-guard.js")
+head -c $(( ${#JS_FULL} / 2 )) <<<"$JS_FULL" > "$R/dhx/dhx-guard.js"
+g commit -q -am broken-js
+H_SHA=$(main_sha)
+wait_for 150 logged "FAIL probe sha=$H_SHA" && ok "[H1] the deploy of the broken commit failed its probe" || bad "[H1] probe failure logged" "$(tail -3 "$S/deploy.log")"
+ck "$E_SHA" "$(cur_sha)" "[H2] current stays on the last good tree"
+[[ "$(sed -n 's/^sha=//p' "$S/last-failure" 2>/dev/null)" == "$H_SHA" ]] && ok "[H3] last-failure names the failed commit" || bad "[H3] last-failure"
+D check --repo "$R" >"$T/h.out" 2>&1; rc=$?
+[[ $rc -eq 1 ]] && grep -q 'failure' "$T/h.out" && ok "[H4] check exits 1 and names the failure" || bad "[H4] check names the failure" "rc=$rc $(head -c 400 "$T/h.out")"
+[ -d "$S/$H_SHA" ] && bad "[H5] the failed tree is removed" || ok "[H5] the failed tree is removed"
+echo more > "$R/README.md"; g commit -q -am docs2
+wait_for 60 logged "already failed" && ok "[H6] the trigger does not re-probe content that already failed" || bad "[H6] skip already-failed" "$(tail -3 "$S/deploy.log")"
+printf '%s\n' "$JS_FULL" > "$R/dhx/dhx-guard.js"; guard_sh v5; g commit -q -am fixed
+FIX_SHA=$(main_sha)
+wait_for 150 deployed "$FIX_SHA" && ok "[H7] the fix deploys" || bad "[H7] fix deployed" "$(tail -3 "$S/deploy.log")"
+[ -f "$S/last-failure" ] && bad "[H8] a success clears last-failure" || ok "[H8] a success clears last-failure"
+
+# [I] -----------------------------------------------------------------------------------------
+echo "=== [I] rollback ==="
+D rollback "$C_SHA" --repo "$R" >"$T/i.out" 2>&1; rc=$?
+ck 0 "$rc" "[I1] rollback exits 0"
+ck "$C_SHA" "$(cur_sha)" "[I2] current names the rollback target"
+ck "guard-sh v2" "$(live_sh)" "[I3] rollback restores the earlier behaviour"
+[ -f "$S/pin" ] && ok "[I4] rollback pins" || bad "[I4] rollback pins"
+guard_sh v6; g commit -q -am v6
+I_SHA=$(main_sha)
+wait_for 60 logged "skip pinned=$C_SHA main=$(g rev-parse --short "$I_SHA")" && ok "[I5] the trigger skips while pinned" || bad "[I5] skip while pinned" "$(tail -3 "$S/deploy.log")"
+ck "$C_SHA" "$(cur_sha)" "[I6] current stays pinned"
+D deploy --repo "$R" >/dev/null 2>&1; ck 0 "$?" "[I7] an explicit deploy exits 0"
+ck "$I_SHA" "$(cur_sha)" "[I8] an explicit deploy brings main back"
+[ -f "$S/pin" ] && bad "[I9] and clears the pin" || ok "[I9] and clears the pin"
+
+# [J] -----------------------------------------------------------------------------------------
+echo "=== [J] cutover ==="
+HD="$H/.claude/hooks"
+for n in dhx-guard.sh dhx-guard.js dhx-child.sh; do ln -s "$R/dhx/$n" "$HD/$n"; done
+ln -s "$R/dhx-plugin/plugins/dhx/hooks/session-start.sh" "$HD/session-start.sh"
+echo 'x' > "$T/elsewhere/gsd-x.js"; ln -s "$T/elsewhere/gsd-x.js" "$HD/gsd-x.js"; echo 'y' > "$HD/regular.js"
+D cutover --repo "$R" >"$T/j.out" 2>&1; rc=$?
+ck 0 "$rc" "[J1] cutover exits 0$( [ $rc -ne 0 ] && printf ' — %s' "$(head -c 300 "$T/j.out")")"
+allok=1
+for rel in dhx/dhx-guard.sh dhx/dhx-guard.js dhx/dhx-child.sh dhx-plugin/plugins/dhx/hooks/session-start.sh; do
+  n=${rel##*/}
+  [[ "$(readlink "$HD/$n")" == "$S/current/$rel" && -f "$HD/$n" ]] || { allok=0; bad "[J2] $n -> $S/current/$rel" "got $(readlink "$HD/$n")"; }
+done
+(( allok )) && ok "[J2] every repo link now reads \$DHX_GUARDS_HOME/current/<rel> and resolves"
+ck "$T/elsewhere/gsd-x.js" "$(readlink "$HD/gsd-x.js")" "[J3] a link outside the repo is untouched"
+[[ -f "$HD/regular.js" && ! -L "$HD/regular.js" ]] && ok "[J4] a regular file is untouched" || bad "[J4] regular file untouched"
+ck 4 "$(grep -c . "$S/cutover.tsv" 2>/dev/null)" "[J5] cutover.tsv records the 4 repointed links"
+grep -qF "dhx-guard.sh"$'\t'"$R/dhx/dhx-guard.sh"$'\t'"$S/current/dhx/dhx-guard.sh" "$S/cutover.tsv" \
+  && ok "[J6] a row carries <name> <pre-cutover target> <new target>" || bad "[J6] cutover row shape"
+D check --repo "$R" >"$T/j7.out" 2>&1; ck 0 "$?" "[J7] check is clean once delivered"
+dh() { ( . "$REAL/scripts/lib/dhx-delivery.sh"; dd_health ); }  # mkdir-gate: dd_health prints a health token, creates nothing
+ck ok "$(dh)" "[J8] dd_health ok"  # mkdir-gate: dh prints a health token, never a path
+guard_sh v7; g commit -q -am v7
+wait_for 150 deployed "$(main_sha)" || true
+ck "guard-sh v7" "$(printf '{}' | bash "$HD/dhx-guard.sh" 2>&1)" "[J9] after a commit, the LIVE LINK carries the change"
+printf '#!/usr/bin/env bash\necho worktree-only\n' > "$R/dhx/dhx-guard.sh"
+ck "guard-sh v7" "$(printf '{}' | bash "$HD/dhx-guard.sh" 2>&1)" "[J10] an uncommitted worktree edit does not reach the live link"
+g checkout -q -- dhx/dhx-guard.sh
+# The real health check, pointed at the fixture (its own repo root is this tree, its delivery state
+# the fixture's): hooks_wiring through current, hooks_delivery from dd_health.
+hc() { DHX_HOOKS_MANIFEST="$R/dhx-plugin/plugins/dhx/hooks/hooks.json" bash "$REAL/dhx/dhx-health-check.sh" <<<'{"session_id":"probe"}' >/dev/null 2>&1; jq -r "[.hooks_wiring, .hooks_delivery] | join(\" \")" "$H/.cache/dhx/health.json" 2>/dev/null; }
+ck "ok ok" "$(hc)" "[J11] health check: hooks_wiring ok against current, hooks_delivery ok"
+D uninstall-trigger --repo "$R" >/dev/null 2>&1
+echo '{"k": 2}' > "$R/config/fixture.json"; g commit -q -am drift
+sleep 2
+ck DRIFT "$(dh)" "[J12] main's hook trees ahead of current, no deploy running → DRIFT"  # mkdir-gate: dh prints a health token, never a path
+ck "ok DRIFT" "$(hc)" "[J13] the health check writes it"
+D deploy --repo "$R" >/dev/null 2>&1 && D install-trigger --repo "$R" >/dev/null 2>&1
+ck ok "$(dh)" "[J14] deploy + reinstall → ok"  # mkdir-gate: dh prints a health token, never a path
+ln -sfn "$R/dhx/dhx-guard.sh" "$HD/dhx-guard.sh"
+ck LINKS:1 "$(dh)" "[J15] a link pointed back into the repo → LINKS:1 (one link, counted once)"  # mkdir-gate: dh prints a health token, never a path
+D check --repo "$R" >"$T/j16.out" 2>&1; ck 1 "$?" "[J16] check exits 1 on it"
+ln -sfn "$S/current/dhx/dhx-guard.sh" "$HD/dhx-guard.sh"
+D uncutover --repo "$R" >"$T/j17.out" 2>&1; ck 0 "$?" "[J17] uncutover exits 0"
+allok=1
+for rel in dhx/dhx-guard.sh dhx/dhx-guard.js dhx/dhx-child.sh dhx-plugin/plugins/dhx/hooks/session-start.sh; do
+  n=${rel##*/}; [[ "$(readlink "$HD/$n")" == "$R/$rel" ]] || { allok=0; bad "[J18] $n restored" "got $(readlink "$HD/$n")"; }
+done
+(( allok )) && ok "[J18] uncutover restores every pre-cutover target exactly"
+[ -f "$S/cutover.tsv" ] && bad "[J19] the record is retired" || ok "[J19] the record is retired (staged again)"
+ck "$T/elsewhere/gsd-x.js" "$(readlink "$HD/gsd-x.js")" "[J20] uncutover leaves the foreign link alone"
+
+# [K] -----------------------------------------------------------------------------------------
+echo "=== [K] cutover refuses an undeployed target ==="
+printf '#!/usr/bin/env bash\necho new\n' > "$R/dhx/dhx-new.sh"; ln -s "$R/dhx/dhx-new.sh" "$HD/dhx-new.sh"
+D cutover --repo "$R" >"$T/k.out" 2>&1; rc=$?
+ck 2 "$rc" "[K1] cutover refuses (rc 2) when a link's target is not deployed"
+grep -q 'dhx-new.sh' "$T/k.out" && ok "[K2] and names it" || bad "[K2] names the offender" "$(head -c 300 "$T/k.out")"
+ck "$R/dhx/dhx-guard.sh" "$(readlink "$HD/dhx-guard.sh")" "[K3] nothing was repointed"
+[ -f "$S/cutover.tsv" ] && bad "[K4] no record written" || ok "[K4] no record written"
+rm -f "$HD/dhx-new.sh" "$R/dhx/dhx-new.sh"
+
+# [L] -----------------------------------------------------------------------------------------
+echo "=== [L] concurrent deploys ==="
+D deploy "$C_SHA" --repo "$R" >"$T/l1.out" 2>&1 & p1=$!
+D deploy "$FIX_SHA" --repo "$R" >"$T/l2.out" 2>&1 & p2=$!
+wait $p1; r1=$?; wait $p2; r2=$?
+ck "0 0" "$r1 $r2" "[L1] both concurrent deploys exit 0"
+c=$(cur_sha); [[ "$c" == "$C_SHA" || "$c" == "$FIX_SHA" ]] && ok "[L2] current names one of them" || bad "[L2] current is one of the two" "$c"
+D check --repo "$R" >"$T/l3.out" 2>&1; grep -q '^tree      intact' "$T/l3.out" && ok "[L3] and is intact" || bad "[L3] current intact" "$(grep -E '^(tree|current)' "$T/l3.out")"
+left=$(ls -d "$S"/.staging.* "$S"/.rebuild.* "$S"/.current.* 2>/dev/null)
+[ -z "$left" ] && ok "[L4] no staging leftovers" || bad "[L4] no staging leftovers" "$left"
+D deploy --repo "$R" >/dev/null 2>&1
+
+# [M] -----------------------------------------------------------------------------------------
+echo "=== [M] trigger contract ==="
+TRG="$S/current/scripts/hooks/dhx-deploy-trigger.sh"
+allz=1
+for st in preparing prepared committed aborted ''; do
+  for input in "garbage" "" "0000 1111 refs/heads/other"; do
+    (cd "$R" && printf '%s\n' "$input" | bash "$TRG" $st >/dev/null 2>&1) || { allz=0; bad "[M1] state=${st:-none} input=${input:-empty} exits 0"; }
+  done
+done
+(( allz )) && ok "[M1] exit 0 for every state x {garbage, empty, other ref}"
+
+# [N] -----------------------------------------------------------------------------------------
+echo "=== [N] statusline token ==="
+# The wrapper resolves its renderer through ~/.claude/hooks at require time: the real HOME.
+HOME="$ORIG_HOME" node -e '
+const t = require(process.argv[1]).hooksDeliveryToken;
+const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+const want = {
+  ok: "", MISSING: "⚠ delivery:missing — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+  "LINKS:3": "⚠ delivery:links:3 — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+  FAILED: "⚠ delivery:failed — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+  PINNED: "⚠ delivery:pinned — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+  DRIFT: "⚠ delivery:behind-main — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+  LIB_MISSING: "⚠ delivery:? — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+  "LINKS:99999": "⚠ delivery:? — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+};
+let bad = 0;
+for (const [s, w] of Object.entries(want)) { const g = strip(t(s)); if (g !== w) { bad++; console.log(`  ${s}: ${JSON.stringify(g)}`); } }
+if (strip(t(undefined)) !== "") { bad++; console.log("  undefined renders"); }
+const widest = Math.max(...["MISSING", "LINKS:9999", "FAILED", "PINNED", "DRIFT", "x"].map((s) => [...strip(t(s))].length));
+console.log(`widest=${widest}`);
+process.exit(bad === 0 && widest <= 76 ? 0 : 1);' "$REAL/dhx/statusline-wrapper.js" > "$T/n.out" 2>&1 </dev/null
+ck 0 "$?" "[N1] every state's text, ok/absent silent, widest $(sed -n 's/^widest=//p' "$T/n.out") <= 76$( grep -v '^widest' "$T/n.out" | head -c 300)"
+
+# [O] -----------------------------------------------------------------------------------------
+echo "=== [O] probe on a truncated bash guard ==="
+M="$T/mutant"; cp -a "$S/current/" "$M" && chmod -R u+w "$M"
+f="$M/dhx/dhx-guard.sh"; printf '#!/usr/bin/env bash\nif true; then\n  echo half\n' > "$f"
+D probe "$M" >"$T/o.out" 2>&1; rc=$?
+ck 1 "$rc" "[O1] probe exits 1 on a tree with an unterminated bash guard"
+grep -q 'bash -n dhx/dhx-guard.sh' "$T/o.out" && ok "[O2] and names the static failure" || bad "[O2] names bash -n failure" "$(head -c 400 "$T/o.out")"
+
+finish

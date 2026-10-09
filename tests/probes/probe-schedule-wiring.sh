@@ -891,12 +891,17 @@ fi
 # largest=178844`, the list riding inside the dispatcher's own attachment.
 if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1 \
    && [ -e "$HOME/.claude/hooks/dhx-schedule-context.sh" ]; then
-  FH19="$SB/home19"; mkdir -p "$FH19/.claude"
+  FH19="$SB/home19"; mkdir -p "$FH19/.claude/hooks"
+  # The manifest runs the plugin dir's dispatchers through $HOME/.claude/hooks links (delivery,
+  # 2026-10-09): the fake home carries the same links, into this tree.
+  for s19 in session-start.sh session-start-schedule.sh; do
+    ln -s "$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/$s19" "$FH19/.claude/hooks/$s19"
+  done
   mkdir -p "$SB/fakebin19"
   cat > "$SB/fakebin19/bash" <<'FB19EOF'
 #!/bin/sh
 case "$*" in
-  */plugins/dhx/hooks/session-start*.sh*|*dhx-schedule-context.sh*) exec /bin/bash "$@" ;;
+  */plugins/dhx/hooks/session-start*.sh*|*/.claude/hooks/session-start*.sh*|*dhx-schedule-context.sh*) exec /bin/bash "$@" ;;
   *) cat >/dev/null 2>&1; head -c 11000 /dev/zero | tr '\0' 'a'; echo; exit 0 ;;
 esac
 FB19EOF

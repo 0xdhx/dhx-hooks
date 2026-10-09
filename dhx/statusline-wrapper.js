@@ -1022,6 +1022,26 @@ function gsdIntegrityToken(state) {
   return red('gsd-files:?');
 }
 
+// Hook delivery token (2026-10-09). Producer: dhx-health-check.sh via scripts/lib/dhx-delivery.sh
+// dd_health, health.json `hooks_delivery` (machine-wide): ok | MISSING | LINKS:<n> | FAILED |
+// PINNED | DRIFT | LIB_MISSING. Are the hooks every session runs the deployed copy of main
+// (scripts/deploy-dhx-hooks.sh)? A failed or skipped deploy otherwise leaves an older guard live
+// in silence. Its OWN token for the gsd_integrity reason: the tier tail's `— /dhx:sym repair`
+// deploys nothing. Every fault names `check`, which prints the detail and the fix for that state
+// (deploy, cutover, a link to restore). ok / no field → ''. Unrecognised → `delivery:?`.
+const HOOKS_DELIVERY_CMD = '~/repos/hooks/scripts/deploy-dhx-hooks.sh check';
+function hooksDeliveryToken(state) {
+  if (state === undefined || state === null || state === 'ok') return '';
+  const red = (s) => `\x1b[31m⚠ delivery:${s} — ${HOOKS_DELIVERY_CMD}\x1b[0m`;
+  if (typeof state === 'string') {
+    const m = /^LINKS:(\d{1,4})$/.exec(state);
+    if (m) return red(`links:${m[1]}`);
+    const WORD = { MISSING: 'missing', FAILED: 'failed', PINNED: 'pinned', DRIFT: 'behind-main' };
+    if (WORD[state]) return red(WORD[state]);
+  }
+  return red('?');
+}
+
 // Managed mod policy token (2026-10-02). State from scripts/lib/mod-policy.js, read LIVE every
 // render (about 7 us, no subprocess) rather than from a session-start cache: the lapse it exists
 // to catch is a `sudo mv …{,.off}` for a mods pilot that is never undone, and a cache written at
@@ -1168,10 +1188,17 @@ function ccProcessStartMs() {
   }
 }
 
-// The manifest dhx-health-check.sh measures; same env override it honours.
+// The manifest dhx-health-check.sh measures; same env override it honours. That is the REPO's
+// manifest, the one Claude Code loads: a deployed copy of this file (scripts/deploy-dhx-hooks.sh)
+// names the repo in its .dhx-deploy stamp, and its own hooks.json is not what CC registered.
 function hooksManifestPath() {
-  return process.env.DHX_HOOKS_MANIFEST
-    || path.join(__dirname, '..', 'dhx-plugin', 'plugins', 'dhx', 'hooks', 'hooks.json');
+  if (process.env.DHX_HOOKS_MANIFEST) return process.env.DHX_HOOKS_MANIFEST;
+  let root = path.join(__dirname, '..');
+  try {
+    const m = /^repo=(.+)$/m.exec(fs.readFileSync(path.join(root, '.dhx-deploy'), 'utf8'));
+    if (m) root = m[1];
+  } catch { /* a working tree has no stamp: it is its own source */ }
+  return path.join(root, 'dhx-plugin', 'plugins', 'dhx', 'hooks', 'hooks.json');
 }
 
 // Is a reading stamped `checked` (epoch seconds) too old to vouch for? `ctx` carries
@@ -1436,7 +1463,7 @@ function readHealthCache(sessionId) {
         procStartMs: staleCtx.procStartMs,
       });
       const modsState = mergeModsState(laneReading.mods, readSessionMods(sessionId));
-      const tail = [advisoryTail, gsdIntegrityToken(h.gsd_integrity), modsToken(modsState), modPolicyToken(modPolicy)].filter(Boolean).join(' ');
+      const tail = [advisoryTail, gsdIntegrityToken(h.gsd_integrity), hooksDeliveryToken(h.hooks_delivery), modsToken(modsState), modPolicyToken(modPolicy)].filter(Boolean).join(' ');
       resolve({ front, tail });
     });
   });
@@ -4389,6 +4416,8 @@ function getGitInfo(cwd) {
 module.exports = {
   // gsd-shipped file integrity token (2026-10-06) — probe-gsd-integrity-check.sh pins the render.
   gsdIntegrityToken,
+  // Hook delivery token (2026-10-09) — probe-deploy-dhx-hooks.sh pins every state's text and width.
+  hooksDeliveryToken,
   // Mod inventory token (2026-10-01) — exported so probe-health-mods.js pins the render.
   modsToken,
   // Per-session mod reading (2026-10-03) — probe-health-mods.js section G.

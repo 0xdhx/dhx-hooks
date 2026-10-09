@@ -6,11 +6,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\""
+            "command": "bash \"$HOME/.claude/hooks/session-start.sh\""
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start-schedule.sh\""
+            "command": "bash \"$HOME/.claude/hooks/session-start-schedule.sh\""
           },
           {
             "type": "command",
@@ -163,7 +163,7 @@
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use-gh-issue-write.sh\"",
+            "command": "bash \"$HOME/.claude/hooks/pre-tool-use-gh-issue-write.sh\"",
             "timeout": 5
           },
           {

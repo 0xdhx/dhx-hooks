@@ -122,7 +122,8 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 
 # --- Enumerate producers from the manifest -----------------------------------
 # Registered command strings look like:
-#   bash "$HOME/.claude/hooks/<script>"          -> $ROOT/dhx/<script>
+#   bash "$HOME/.claude/hooks/<script>"          -> $ROOT/dhx/<script>, else the plugin dir's
+#                                                  dispatcher $ROOT/dhx-plugin/plugins/dhx/hooks/<script>
 #   bash "${CLAUDE_PLUGIN_ROOT}/hooks/<script>"  -> $ROOT/dhx-plugin/plugins/dhx/hooks/<script>
 # Resolving to the IN-REPO source (not the ~/.claude symlink) keeps the probe
 # hermetic and makes it test what is committed, not what happens to be installed.
@@ -235,7 +236,8 @@ for entry in "${RAW[@]}"; do
   script=$(printf '%s' "$entry" | sed -E 's/.*hooks\/([^"]+)".*/\1/')
   case "$entry" in
     *'CLAUDE_PLUGIN_ROOT'*) path="$ROOT/dhx-plugin/plugins/dhx/hooks/$script" ;;
-    *)                      path="$ROOT/dhx/$script" ;;
+    *)                      path="$ROOT/dhx/$script"
+                            [ -f "$path" ] || path="$ROOT/dhx-plugin/plugins/dhx/hooks/$script" ;;
   esac
   # A manifest entry whose script is missing from the repo is drift, not a skip:
   # the probe would otherwise silently stop covering a live producer.
