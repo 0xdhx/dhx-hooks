@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# dhx-read-dedup.sh — PreToolUse:Read hook (content-dedup measurement + Guard-2 short-TTL strict deny)
-# Patterns: HP-003, HP-007, HP-036
+# dhx-read-dedup.sh — PreToolUse:Read + PostToolUse:Read hook (content-dedup measurement + Guard-2 short-TTL strict deny)
+# Patterns: HP-003, HP-007, HP-036, HP-086
 #
 # WHAT: the read-once restoration (brief 2026-05-24-read-once-content-dedup-restoration,
 # option 2). The read-once content-dedup guard was retired 2026-04-26 (bc45a2e) bundled
@@ -36,6 +36,23 @@
 # tolerated). Stats events carry an "agent" field ("main" or the agent_id) so post-ship
 # telemetry sizes the real per-agent deny rate (the pre-ship 79/wk figure was
 # agent-merged — an upper bound; no silent control arm, operator call 2026-07-22).
+#
+# RECORD ON SUCCESS (2026-10-10, operator option B): the PreToolUse fire measures and decides
+# the deny; the PostToolUse fire RECORDS. A read is recorded only once CC reports what it
+# delivered (HP-086: tool_response.file.{startLine,numLines,totalLines,truncatedByTokenCap}),
+# so the deny's "its full content is already in your context" is true by construction:
+#   - a refused read (byte cap, any tool error) fires PostToolUseFailure, never PostToolUse →
+#     never recorded → its retry is never denied as a duplicate;
+#   - a token-cap partial view (CC 2.1.296: lines 1-270 of 1084, truncatedByTokenCap:true) is
+#     recorded as the range that ARRIVED, [1,271), not the requested [1,2001) → the
+#     `allow_large: true` retry CC recommends is a broad re-read, not strict;
+#   - a non-text result (pdf / image / notebook / parts, or CC's own `file_unchanged` stub) is
+#     not recorded at all → `pages` reads of one PDF can never pair up as full->full.
+# Before this, the hook recorded at PreToolUse and all three were denied (Part 1, 2026-10-10:
+# both 2.1.296 `allow_large` retries denied live). Mode is chosen by the envelope's
+# hook_event_name; anything but "PostToolUse" runs the PreToolUse path (probe envelopes carry
+# no event name). The Pre fire hands its re-read line count to the Post fire through a
+# per-tool_use_id pending file, so the line-count cache below survives the split.
 #
 # BORROWED (Boucle tools/read-once + community): hit/changed event model, mtime+TTL
 # compaction-awareness (READ_ONCE_TTL=1200 -> DHX_READ_DEDUP_TTL), offset/limit range
@@ -92,8 +109,9 @@
 #                                 changed-band diff sizing (default 256 KiB — captures the edit-verify
 #                                 target population; excludes the gold.md/plan-phase thrash class).
 #
-# Fires: PreToolUse on the Read tool. Action: state-write + stats-log only; no stdout,
-# no blocking, never fails the tool call (set -uo, not -e — dhx convention).
+# Fires: PreToolUse AND PostToolUse on the Read tool (two manifest entries, one script).
+# Pre: stats-log + the Guard-2 deny (its only stdout). Post: state-write only, always silent.
+# Never fails the tool call (set -uo, not -e — dhx convention).
 #
 # COST NOTE — "log-only" means zero CONTEXT cost, NOT free. Each Read forks ~6 procs
 # (jq×2, realpath, stat×2, grep); a re-read adds a python3 proc. The full-file line count
@@ -121,14 +139,23 @@ INPUT=$(cat)
 # every field, so an empty one keeps its delimiter. Exactly ONE envelope. NUL policy: a NUL
 # in ANY field REJECTS the parse (exit 0: pass the Read, record nothing) — this hook's
 # fail-toward-not-denying direction and the 2026-09-25 non-guard policy.
+# The PostToolUse fields (event name, tool_use_id, tool_response's delivered range) ride the
+# same single pass; on a PreToolUse envelope they are simply empty.
 { IFS= read -r -d '' FILE_PATH; IFS= read -r -d '' TOOL_NAME; IFS= read -r -d '' OFFSET
-  IFS= read -r -d '' LIMIT; IFS= read -r -d '' SESSION_ID; IFS= read -r -d '' AGENT_ID; } < <(
+  IFS= read -r -d '' LIMIT; IFS= read -r -d '' SESSION_ID; IFS= read -r -d '' AGENT_ID
+  IFS= read -r -d '' HOOK_EVENT; IFS= read -r -d '' TOOL_USE_ID; IFS= read -r -d '' TR_TYPE
+  IFS= read -r -d '' TR_START; IFS= read -r -d '' TR_NUM; IFS= read -r -d '' TR_TOTAL
+  IFS= read -r -d '' TR_TRUNC; } < <(
   printf '%s' "$INPUT" | jq -n -j '
     def f: (. // "") | tostring | if test("\u0000") then error("NUL in a field") else . end;
     [inputs] | if length != 1 then error("not one envelope") else .[0] end |
     (.tool_input.file_path | f), "\u0000", (.tool_name | f), "\u0000",
     (.tool_input.offset | f), "\u0000", (.tool_input.limit | f), "\u0000",
-    (.session_id | f), "\u0000", (.agent_id | f), "\u0000"' 2>/dev/null) || exit 0
+    (.session_id | f), "\u0000", (.agent_id | f), "\u0000",
+    (.hook_event_name | f), "\u0000", (.tool_use_id | f), "\u0000",
+    (.tool_response.type? | f), "\u0000", (.tool_response.file.startLine? | f), "\u0000",
+    (.tool_response.file.numLines? | f), "\u0000", (.tool_response.file.totalLines? | f), "\u0000",
+    (.tool_response.file.truncatedByTokenCap? | f), "\u0000"' 2>/dev/null) || exit 0
 [ -z "$FILE_PATH" ] && exit 0
 
 # Matcher should scope to Read, but be defensive — only act on Read.
@@ -159,6 +186,14 @@ else
   AGENT_SUFFIX=""
   AGENT_LABEL="main"
 fi
+
+# tool_use_id names the Pre->Post pending file, so it is a filename component too. An unsafe
+# one is DROPPED (not the hook): no pending file is written, and Post records without the
+# cached line count — the cost is one recount, never a wrong deny.
+TOOL_USE_ID="${TOOL_USE_ID:-}"
+case "$TOOL_USE_ID" in *[!A-Za-z0-9_-]*) TOOL_USE_ID="" ;; esac
+MODE=pre
+[ "${HOOK_EVENT:-}" = "PostToolUse" ] && MODE=post
 
 # IN-02: realpath so overlap keys on the canonical inode path. Read NUL-terminated
 # (`realpath -z`), never `$( )`, which strips a trailing newline.
@@ -239,6 +274,9 @@ if [ $(( NOW - LAST_CLEAN )) -gt 3600 ]; then
   # dirs. Compaction markers ARE *.jsonl under STATE_DIR → already reaped by the find above.
   find "$STATE_DIR/content" -type f -mtime +1 -delete 2>/dev/null || true
   find "$STATE_DIR/content" -type d -empty -delete 2>/dev/null || true
+  # Pre->Post pending files: one per Read that re-read a path. A Read that failed fires no
+  # PostToolUse, so its pending file is never consumed — reap those here.
+  find "$STATE_DIR/pending" -type f -mtime +1 -delete 2>/dev/null || true
   # Size-cap the durable, append-only stats log. STATE is pruned by the find above, but STATS
   # lives under XDG_DATA_HOME (durable by design) so it can't be TTL-reaped — bound it here.
   # Single-backup rotation: over the cap, the current log becomes the .1 backup (overwriting
@@ -258,6 +296,76 @@ SEQ=0
 SEQ=${SEQ:-0}
 case "$SEQ" in *[!0-9]*) SEQ=0 ;; esac
 SEQ=$(( SEQ + 1 ))
+
+record_read() {
+  # --- record a read so future reads can detect overlap against it (PostToolUse only) ---
+  # WR-01: jq escapes the path (quotes/backslashes) so the JSONL never corrupts; the
+  # prefilter grep above keys on the same `"path":"<realpath>"` shape jq emits.
+  # REQ READ-06: bash `>>` is one atomic open(O_APPEND)+write() (< PIPE_BUF); no lock needed
+  # (single logical writer per session; concurrent subagent appends stay line-atomic).
+  # Carry the cached line count (LINES_HINT, set on a re-read) into the record so the next
+  # same-version re-read reuses it instead of re-counting the whole file. First reads have no
+  # hint → no `lines` field (the first re-read computes + caches it).
+  if [ -n "${LINES_HINT:-}" ]; then
+    jq -cn --arg path "$RESOLVED" --argjson start "$START" --argjson end "$END" \
+           --arg mtime "$CUR_MTIME" --arg size "$CUR_SIZE" --argjson ts "$NOW" \
+           --argjson seq "$SEQ" --argjson lines "$LINES_HINT" \
+           '{path:$path,start:$start,end:$end,mtime:$mtime,size:$size,ts:$ts,seq:$seq,lines:$lines}' \
+           >> "$STATE_FILE" 2>/dev/null || true
+  else
+    jq -cn --arg path "$RESOLVED" --argjson start "$START" --argjson end "$END" \
+           --arg mtime "$CUR_MTIME" --arg size "$CUR_SIZE" --argjson ts "$NOW" \
+           --argjson seq "$SEQ" \
+           '{path:$path,start:$start,end:$end,mtime:$mtime,size:$size,ts:$ts,seq:$seq}' \
+           >> "$STATE_FILE" 2>/dev/null || true
+  fi
+
+  # Phase-2a: snapshot current content for changed-band diff sizing. One file per (session,path),
+  # overwritten each read so a later `changed` re-read diffs against THIS (the now-prior) version. Size-
+  # capped (the edit-verify target is small; the thrash-class large files are skipped, logged downstream as
+  # prior_snapshot_available:false). INVARIANT: SNAP_FILE keys on the same RESOLVED realpath as the records.
+  if [ -n "${SNAP_FILE:-}" ] && [ "${CUR_SIZE:-0}" -le "$SNAP_MAX_BYTES" ]; then
+    mkdir -p "$CONTENT_DIR" 2>/dev/null && cp -f "$RESOLVED" "$SNAP_FILE" 2>/dev/null || true
+  fi
+}
+
+PENDING_FILE=""
+[ -n "$TOOL_USE_ID" ] && PENDING_FILE="${STATE_DIR}/pending/${SESSION_ID}${AGENT_SUFFIX}.${TOOL_USE_ID}"
+
+# ============================ PostToolUse: record what arrived ============================
+# HP-086. Only a text result is a line range in the model's context. The requested range
+# [START,END) is recorded when CC delivered all of it (to EOF counts); a short delivery
+# (truncatedByTokenCap, or startLine+numLines short of min(END, totalLines+1)) records the
+# DELIVERED range instead; a truncated result with no usable range records nothing. Silent.
+if [ "$MODE" = "post" ]; then
+  LINES_HINT=""
+  if [ -n "$PENDING_FILE" ] && [ -f "$PENDING_FILE" ]; then
+    # The Pre fire's line count is valid only for the version it counted.
+    IFS=' ' read -r P_LINES P_MTIME P_SIZE < "$PENDING_FILE" 2>/dev/null || true
+    rm -f "$PENDING_FILE" 2>/dev/null || true
+    [ "${P_MTIME:-}" = "$CUR_MTIME" ] && [ "${P_SIZE:-}" = "$CUR_SIZE" ] && LINES_HINT="${P_LINES:-}"
+    case "$LINES_HINT" in ''|*[!0-9]*) LINES_HINT="" ;; esac
+  fi
+  [ "${TR_TYPE:-}" = "text" ] || exit 0
+  NUMERIC=1
+  case "${TR_START:-x}${TR_NUM:-x}" in *[!0-9]*) NUMERIC=0 ;; esac
+  if [ "$NUMERIC" = "1" ]; then
+    DEL_END=$(( TR_START + TR_NUM ))
+    EXP_END="$END"
+    case "${TR_TOTAL:-x}" in
+      *[!0-9]*) ;;
+      *) [ $(( TR_TOTAL + 1 )) -lt "$EXP_END" ] && EXP_END=$(( TR_TOTAL + 1 )) ;;
+    esac
+    if [ "${TR_TRUNC:-}" = "true" ] || [ "$DEL_END" -lt "$EXP_END" ]; then
+      [ "$TR_NUM" -gt 0 ] || exit 0
+      START="$TR_START"; END="$DEL_END"
+    fi
+  elif [ "${TR_TRUNC:-}" = "true" ]; then
+    exit 0
+  fi
+  record_read
+  exit 0
+fi
 
 # --- detect re-read: prior records for THIS path in THIS session ---
 # Fast path: no prior record for the path -> first read -> just record it, no stats event.
@@ -513,11 +621,11 @@ PY
 
   # --- Guard-2 deny emission (2026-07-22) ---
   # python only emits event:"deny" when the full gate held (strict + <window + no
-  # compaction + enabled). Emit the structured deny and exit WITHOUT recording this read:
-  # the content was NOT re-injected, and recording the denied attempt would refresh the
-  # prior-read timestamp — extending the deny window past actual context residency.
+  # compaction + enabled). Emit the structured deny and exit: a denied Read fires no
+  # PostToolUse, so it is never recorded — the content was NOT re-injected, and recording
+  # it would refresh the prior-read timestamp past actual context residency.
   # INVARIANT: fail toward ALLOW — if the jq emit fails for any reason, fall through to
-  # normal recording and the Read proceeds (a broken deny must never block work).
+  # the pending hand-off and the Read proceeds (a broken deny must never block work).
   if [ -n "${EVENT_JSON:-}" ] && printf '%s' "$EVENT_JSON" | jq -e '.event == "deny"' >/dev/null 2>&1; then
     DENY_GAP_S=$(printf '%s' "$EVENT_JSON" | jq -r '.gap_s // "?"' 2>/dev/null)
     BASE_NAME="${RESOLVED##*/}"
@@ -531,34 +639,12 @@ PY
   fi
 fi
 
-# --- always record this read so future reads can detect overlap against it ---
-# WR-01: jq escapes the path (quotes/backslashes) so the JSONL never corrupts; the
-# prefilter grep above keys on the same `"path":"<realpath>"` shape jq emits.
-# REQ READ-06: bash `>>` is one atomic open(O_APPEND)+write() (< PIPE_BUF); no lock needed
-# (single logical writer per session; concurrent subagent appends stay line-atomic).
-# Carry the cached line count (LINES_HINT, set on a re-read) into the record so the next
-# same-version re-read reuses it instead of re-counting the whole file. First reads have no
-# hint → no `lines` field (the first re-read computes + caches it).
-if [ -n "${LINES_HINT:-}" ]; then
-  jq -cn --arg path "$RESOLVED" --argjson start "$START" --argjson end "$END" \
-         --arg mtime "$CUR_MTIME" --arg size "$CUR_SIZE" --argjson ts "$NOW" \
-         --argjson seq "$SEQ" --argjson lines "$LINES_HINT" \
-         '{path:$path,start:$start,end:$end,mtime:$mtime,size:$size,ts:$ts,seq:$seq,lines:$lines}' \
-         >> "$STATE_FILE" 2>/dev/null || true
-else
-  jq -cn --arg path "$RESOLVED" --argjson start "$START" --argjson end "$END" \
-         --arg mtime "$CUR_MTIME" --arg size "$CUR_SIZE" --argjson ts "$NOW" \
-         --argjson seq "$SEQ" \
-         '{path:$path,start:$start,end:$end,mtime:$mtime,size:$size,ts:$ts,seq:$seq}' \
-         >> "$STATE_FILE" 2>/dev/null || true
-fi
-
-# Phase-2a: snapshot current content for changed-band diff sizing. One file per (session,path),
-# overwritten each read so a later `changed` re-read diffs against THIS (the now-prior) version. Size-
-# capped (the edit-verify target is small; the thrash-class large files are skipped, logged downstream as
-# prior_snapshot_available:false). INVARIANT: SNAP_FILE keys on the same RESOLVED realpath as the records.
-if [ -n "${SNAP_FILE:-}" ] && [ "${CUR_SIZE:-0}" -le "$SNAP_MAX_BYTES" ]; then
-  mkdir -p "$CONTENT_DIR" 2>/dev/null && cp -f "$RESOLVED" "$SNAP_FILE" 2>/dev/null || true
+# --- PreToolUse never records (2026-10-10): the PostToolUse fire records what arrived. ---
+# Hand this re-read's resolved line count to that fire (one space-separated line: lines mtime
+# size), so the cached count still lands in the record. First reads have no count to hand on.
+if [ -n "$PENDING_FILE" ] && [ -n "${LINES_HINT:-}" ]; then
+  mkdir -p "${STATE_DIR}/pending" 2>/dev/null \
+    && printf '%s %s %s\n' "$LINES_HINT" "$CUR_MTIME" "$CUR_SIZE" > "$PENDING_FILE" 2>/dev/null || true
 fi
 
 exit 0

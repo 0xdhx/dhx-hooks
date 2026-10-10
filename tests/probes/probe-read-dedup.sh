@@ -2,9 +2,10 @@
 # probe-read-dedup.sh — verify dhx-read-dedup.sh content-dedup re-read MEASUREMENT (Phase 1, log-only).
 #
 # Backs the 2026-05-25 decisions.md BUILD row (read-once restoration, brief option 2).
-# dhx-read-dedup.sh is a PreToolUse:Read hook that records every Read's line-range per
-# session, detects overlapping re-reads of UNCHANGED files, classifies them into the
-# cross-repo spike's bands, and logs one event per re-read to a durable stats file.
+# dhx-read-dedup.sh is a PreToolUse:Read + PostToolUse:Read hook: the Post fire records each
+# Read's DELIVERED line-range per session (record on success, 2026-10-10); the Pre fire
+# detects overlapping re-reads of UNCHANGED files, classifies them into the cross-repo
+# spike's bands, logs one event per re-read to a durable stats file, and runs the Guard-2 deny.
 # It is LOG-ONLY: emits nothing to Claude (zero context cost + no observer effect on the
 # very re-read behavior it measures). See the hook header + the measurement doc.
 #
@@ -71,6 +72,25 @@
 #   V-QUOTE-REREAD   a `"`-named file's in-window re-read IS denied (jq-escaped prefilter key)
 #   V-NEWLINE-BADID  a control char in session_id → reject-and-disable (the compaction marker
 #                    keys on the id's first line, so a split key must never deny)
+#   --- record on success (2026-10-10, CC 2.1.296 `allow_large`; HP-086) ---
+#   V-FAILED-RETRY   a whole read with no PostToolUse (refused: byte cap → PostToolUseFailure),
+#                    then its `allow_large` retry and a plain whole retry → neither denied, no record
+#                    (reds against the record-at-PreToolUse hook: both retries denied, as live)
+#   V-PARTIAL-RETRY  a token-cap partial view (1-270 of 1084, truncatedByTokenCap) then the
+#                    `allow_large` retry → not denied, logged broad:270 (reds pre-fix: denied)
+#   V-PARTIAL-RECORD the record is the DELIVERED range ([1,271); an unflagged short delivery too)
+#   V-WHOLE-STILL-DENIES a whole read that arrived, then an in-window `allow_large` re-read → denied
+#   V-PDF-PAGES      two `pages` reads of one PDF (type pdf) → not recorded, not denied
+#   V-UNCHANGED-STUB CC's `file_unchanged` result → not recorded (no window refresh)
+#   V-PENDING        the Pre fire's re-read line count reaches the record via a per-tool_use_id
+#                    pending file, which the Post fire consumes
+#   V-POST-SILENT / V-POST-NOTUID / V-POST-BADTUID  Post is silent; records without a
+#                    tool_use_id; an unsafe tool_use_id is dropped, never a path
+#   HARNESS: every legacy cell drives a read through read_cycle (the Pre fire, then — unless
+#   denied — the Post fire reporting the range delivered whole), the success path CC runs.
+#   Against a pre-2026-10-10 hook the legacy cells go red on the harness itself (that hook
+#   treats the Post envelope as a second read); judge such a run by the record-on-success
+#   cells, whose reds are the deny.
 #   DHX_PROBE_HOOK overrides the hook under test (drive a pre-fix copy to see the reds).
 #   NOTE: legacy measurement sections above run with DHX_READ_DEDUP_DENY_DISABLED=1 (they assert
 #   Phase-1 log-only semantics, which the kill-switch preserves exactly).
@@ -113,13 +133,54 @@ mk()   { printf '{"tool_name":"Read","session_id":"%s","tool_input":{"file_path"
 last() { tail -1 "$STATS" 2>/dev/null; }
 field(){ last | jq -r "$1" 2>/dev/null; }
 
+# read_cycle: ONE Read as CC delivers it (2026-10-10 record-on-success split). Feeds the
+# PreToolUse envelope on stdin to the hook; unless that fire denied, feeds the matching
+# PostToolUse envelope (same tool_use_id, hook_event_name, a text tool_response reporting the
+# requested range delivered whole) — the success path. Prints both fires' stdout, returns the
+# Pre fire's rc. Cells that need a FAILED or PARTIAL read drive pre_fire / post_fire directly.
+# Env prefix assignments (VAR=x read_cycle) reach both fires: bash exports them to the
+# function's children.
+RC_SEQ=0
+read_cycle() {
+  local env tuid out rc post_out
+  env=$(cat)
+  RC_SEQ=$((RC_SEQ+1))
+  tuid="toolu_probe_${BASHPID}_${RC_SEQ}_${RANDOM}"
+  env=$(printf '%s' "$env" | jq -c --arg t "$tuid" '. + {tool_use_id:$t}' 2>/dev/null) || {
+    printf '%s' "$env" | bash "$HOOK"; return $?; }
+  out=$(printf '%s' "$env" | bash "$HOOK"); rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  case "$out" in *'"permissionDecision":"deny"'*) return $rc ;; esac
+  post_out=$(printf '%s' "$env" | post_env_whole | bash "$HOOK")
+  [ -n "$post_out" ] && printf '%s\n' "$post_out"
+  return $rc
+}
+# post_env_whole: stdin = a PreToolUse envelope → its PostToolUse twin, tool_response reporting
+# the requested [offset, offset+limit) delivered whole (clamped to the file's lines, as CC does).
+# Prints nothing if the file does not exist (CC would have errored: PostToolUseFailure).
+post_env_whole() {
+  local env p off lim tot n
+  env=$(cat)
+  p=$(printf '%s' "$env" | jq -j '.tool_input.file_path // ""' 2>/dev/null; printf x); p=${p%x}
+  [ -f "$p" ] || return 0
+  off=$(printf '%s' "$env" | jq -r '.tool_input.offset // 1'); lim=$(printf '%s' "$env" | jq -r '.tool_input.limit // 2000')
+  tot=$(wc -l < "$p"); n=$(( tot - off + 1 )); [ "$n" -gt "$lim" ] && n=$lim; [ "$n" -lt 0 ] && n=0
+  post_env "$env" text "$off" "$n" "$tot" false
+}
+# post_env <pre-envelope> <type> <startLine> <numLines> <totalLines> <truncatedByTokenCap>
+post_env() {
+  printf '%s' "$1" | jq -c --arg ty "$2" --argjson s "$3" --argjson n "$4" --argjson t "$5" --argjson tr "$6" \
+    '. + {hook_event_name:"PostToolUse", tool_response:{type:$ty, file:({filePath:.tool_input.file_path,
+      content:"", numLines:$n, startLine:$s, totalLines:$t} + (if $tr then {truncatedByTokenCap:true} else {} end))}}'
+}
+
 # Fixture file: 300 lines.
 TF="$SBX/sample.md"; printf 'line%s\n' $(seq 1 300) > "$TF"
 SIZE=$(stat -c %s "$TF"); LINES=$(wc -l < "$TF")
 EXP_TOK=$(python3 -c "print(int(round($LINES*($SIZE/$LINES)/4)))")
 
 # --- V-LOG-ONLY + V-FIRST-NOOP: first full read ---
-OUT=$(mk "$TF" | bash "$HOOK"); RC=$?
+OUT=$(mk "$TF" | read_cycle); RC=$?
 chk "V-LOG-ONLY stdout-empty (1st read)" "${OUT:-<empty>}" "<empty>"
 chk "V-LOG-ONLY exit-0 (1st read)" "$RC" "0"
 N1=$(wc -l < "$STATS" 2>/dev/null || echo 0)
@@ -127,7 +188,7 @@ chk "V-FIRST-NOOP no stats event on first read" "${N1:-0}" "0"
 chk "V-STATE-RECORDED state file has 1 record" "$(wc -l < "$SBX/cache/read-dedup/$SID.jsonl" 2>/dev/null || echo 0)" "1"
 
 # --- V-STRICT: second full read, unchanged ---
-OUT=$(mk "$TF" | bash "$HOOK")
+OUT=$(mk "$TF" | read_cycle)
 chk "V-LOG-ONLY stdout-empty (re-read)" "${OUT:-<empty>}" "<empty>"
 chk "V-STRICT event"   "$(field '.event')" "strict"
 chk "V-STRICT band"    "$(field '.band')"  "strict"
@@ -136,18 +197,18 @@ chk "V-STRICT overlap_lines clamped to file" "$(field '.overlap_lines')" "$LINES
 chk "V-STRICT overlap_tokens ≈ size/4 (spike basis)" "$(field '.overlap_tokens')" "$EXP_TOK"
 
 # --- V-BROAD: overlapping partial re-read [10,30) ⊂ prior full (same session) ---
-mk "$TF" "$SID" ',"offset":10,"limit":20' | bash "$HOOK"
+mk "$TF" "$SID" ',"offset":10,"limit":20' | read_cycle
 chk "V-BROAD event" "$(field '.event')" "broad"
 chk "V-BROAD overlap_lines" "$(field '.overlap_lines')" "20"
 
 # --- V-NEW: re-read of a region never seen [3000,3050) (no overlap with [1,2001)) ---
-mk "$TF" "$SID" ',"offset":3000,"limit":50' | bash "$HOOK"
+mk "$TF" "$SID" ',"offset":3000,"limit":50' | read_cycle
 chk "V-NEW event" "$(field '.event')" "new"
 chk "V-NEW overlap" "$(field '.overlap_lines')" "0"
 
 # --- V-CHANGED: mutate the file, then full read ---
 sleep 1; printf 'CHANGED%s\n' $(seq 1 400) > "$TF"
-mk "$TF" | bash "$HOOK"
+mk "$TF" | read_cycle
 chk "V-CHANGED event" "$(field '.event')" "changed"
 
 # --- V-TTL-WINDOW: prior read older than TTL → not waste ---
@@ -156,14 +217,14 @@ TF2="$SBX/aged.md"; printf 'x%s\n' $(seq 1 100) > "$TF2"
 MT=$(stat -c %Y "$TF2"); SZ=$(stat -c %s "$TF2"); OLD=$(( $(date +%s) - 5000 ))
 printf '{"path":"%s","start":1,"end":2001,"mtime":"%s","size":"%s","ts":%s}\n' "$TF2" "$MT" "$SZ" "$OLD" \
   > "$SBX_T/cache/read-dedup/sidttl.jsonl"
-DHX_READ_DEDUP_STATE_DIR="$SBX_T/cache" mk "$TF2" "sidttl" | DHX_READ_DEDUP_STATE_DIR="$SBX_T/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_T/data" bash "$HOOK"
+DHX_READ_DEDUP_STATE_DIR="$SBX_T/cache" mk "$TF2" "sidttl" | DHX_READ_DEDUP_STATE_DIR="$SBX_T/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_T/data" read_cycle
 chk "V-TTL-WINDOW aged-out prior → no event" "$(wc -l < "$SBX_T/data/read-dedup-stats.jsonl" 2>/dev/null || echo 0)" "0"
 
 # --- V-SANITIZE: unsafe session_ids write nothing, exit 0 ---
 SBX_S="$SBX/san"; export_save="$DHX_READ_DEDUP_STATE_DIR"
 for bad_sid in "" "a/b" ".." "x/../y"; do
   rm -rf "$SBX_S"; mkdir -p "$SBX_S/cache"
-  OUT=$(DHX_READ_DEDUP_STATE_DIR="$SBX_S/cache" mk "$TF" "$bad_sid" | DHX_READ_DEDUP_STATE_DIR="$SBX_S/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_S/data" bash "$HOOK"); RC=$?
+  OUT=$(DHX_READ_DEDUP_STATE_DIR="$SBX_S/cache" mk "$TF" "$bad_sid" | DHX_READ_DEDUP_STATE_DIR="$SBX_S/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_S/data" read_cycle); RC=$?
   WROTE=$(find "$SBX_S/cache/read-dedup" -type f 2>/dev/null | wc -l)
   if [ "$RC" = "0" ] && [ "${OUT:-}" = "" ] && [ "$WROTE" = "0" ]; then
     ok "V-SANITIZE rejected unsafe session_id [${bad_sid:-<empty>}]"
@@ -176,7 +237,7 @@ export DHX_READ_DEDUP_STATE_DIR="$export_save"
 # --- V-REALPATH: symlinked read path recorded resolved ---
 SBX_R="$SBX/rp"; mkdir -p "$SBX_R/cache"
 LN="$SBX/link.md"; ln -sf "$TF" "$LN"; RP=$(realpath "$LN")
-DHX_READ_DEDUP_STATE_DIR="$SBX_R/cache" mk "$LN" "siderp" | DHX_READ_DEDUP_STATE_DIR="$SBX_R/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_R/data" bash "$HOOK"
+DHX_READ_DEDUP_STATE_DIR="$SBX_R/cache" mk "$LN" "siderp" | DHX_READ_DEDUP_STATE_DIR="$SBX_R/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_R/data" read_cycle
 REC_PATH=$(tail -1 "$SBX_R/cache/read-dedup/siderp.jsonl" 2>/dev/null | jq -r '.path' 2>/dev/null)
 chk "V-REALPATH path symlink-resolved" "$REC_PATH" "$RP"
 
@@ -185,7 +246,7 @@ chk "V-REALPATH path symlink-resolved" "$REC_PATH" "$RP"
 # NOT the raw interval 200. Guards the pre-fix overcount that inflated the BROAD band.
 SBX_E="$SBX/eof"; mkdir -p "$SBX_E/cache"
 TFE="$SBX/eof.md"; printf 'e%s\n' $(seq 1 300) > "$TFE"
-runE(){ DHX_READ_DEDUP_STATE_DIR="$SBX_E/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_E/data" bash "$HOOK"; }
+runE(){ DHX_READ_DEDUP_STATE_DIR="$SBX_E/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_E/data" read_cycle; }
 printf '{"tool_name":"Read","session_id":"sideof","tool_input":{"file_path":"%s"}}' "$TFE" | runE
 printf '{"tool_name":"Read","session_id":"sideof","tool_input":{"file_path":"%s","offset":250,"limit":200}}' "$TFE" | runE
 EOF_EV=$(tail -1 "$SBX_E/data/read-dedup-stats.jsonl" 2>/dev/null)
@@ -198,7 +259,7 @@ chk "V-EOF-CLAMP overlap clamped to real lines (51, not raw 200)" "$(echo "$EOF_
 # take the durable measurement dataset with it.
 SBX_D="$SBX/durable"
 TFD="$SBX/durable.md"; printf 'd%s\n' $(seq 1 120) > "$TFD"
-runD(){ DHX_READ_DEDUP_STATE_DIR="$SBX_D/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_D/data" bash "$HOOK"; }
+runD(){ DHX_READ_DEDUP_STATE_DIR="$SBX_D/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_D/data" read_cycle; }
 mkD()  { printf '{"tool_name":"Read","session_id":"sidd","tool_input":{"file_path":"%s"}}' "$TFD"; }
 mkD | runD                         # 1st read → STATE only, no event
 mkD | runD                         # full re-read of unchanged file → STATS event in the DATA root
@@ -212,7 +273,7 @@ chk "V-DURABLE-SPLIT STATS survives a cache-dir wipe" \
 SBX_LC="$SBX/linecache"; mkdir -p "$SBX_LC/cache"
 TFL="$SBX/lc.md"; printf 'l%s\n' $(seq 1 250) > "$TFL"
 LC_LINES=$(wc -l < "$TFL")
-runLC(){ DHX_READ_DEDUP_STATE_DIR="$SBX_LC/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_LC/data" bash "$HOOK"; }
+runLC(){ DHX_READ_DEDUP_STATE_DIR="$SBX_LC/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_LC/data" read_cycle; }
 mkLC(){ printf '{"tool_name":"Read","session_id":"sidlc","tool_input":{"file_path":"%s"}}' "$TFL"; }
 mkLC | runLC                       # 1st read → state record, NO lines field
 mkLC | runLC                       # re-read → computes + caches lines
@@ -232,7 +293,7 @@ HMT=$(stat -c %Y "$TFH"); HSZ=$(stat -c %s "$TFH"); HNOW=$(date +%s)
 printf '{"path":"%s","start":1,"end":2001,"mtime":"%s","size":"%s","ts":%s,"lines":999}\n' \
     "$TFH" "$HMT" "$HSZ" "$HNOW" > "$SBX_HIT/cache/read-dedup/sidhit.jsonl"
 printf '{"tool_name":"Read","session_id":"sidhit","tool_input":{"file_path":"%s"}}' "$TFH" \
-  | DHX_READ_DEDUP_STATE_DIR="$SBX_HIT/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_HIT/data" bash "$HOOK"
+  | DHX_READ_DEDUP_STATE_DIR="$SBX_HIT/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_HIT/data" read_cycle
 HIT_EV=$(tail -1 "$SBX_HIT/data/read-dedup-stats.jsonl" 2>/dev/null)
 chk "V-LINECACHE-HIT overlap uses cached 999, not recounted 300" \
     "$(echo "$HIT_EV" | jq -r '.overlap_lines')" "999"
@@ -241,7 +302,7 @@ chk "V-LINECACHE-HIT overlap uses cached 999, not recounted 300" \
 SBX_RO="$SBX/rotate"; mkdir -p "$SBX_RO/cache/read-dedup"
 TFRO="$SBX/ro.md"; printf 'r%s\n' $(seq 1 100) > "$TFRO"
 runRO(){ DHX_READ_DEDUP_STATE_DIR="$SBX_RO/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_RO/data" \
-         DHX_READ_DEDUP_STATS_MAX_BYTES=50 bash "$HOOK"; }
+         DHX_READ_DEDUP_STATS_MAX_BYTES=50 read_cycle; }
 mkRO(){ printf '{"tool_name":"Read","session_id":"sidro","tool_input":{"file_path":"%s"}}' "$TFRO"; }
 mkRO | runRO                       # 1st read (state only; housekeeping writes the marker)
 mkRO | runRO                       # re-read → strict event (~130 B > the 50-B cap)
@@ -257,7 +318,7 @@ chk "V-STATS-ROTATE current log reset to a fresh post-rotation event" \
 # --- V-SEQ-RECORD + V-GAP-S/READS: state records carry seq; re-read events carry the gap fields ---
 SBX_SQ="$SBX/seq"; mkdir -p "$SBX_SQ/cache"
 TFS="$SBX/seq.md"; printf 's%s\n' $(seq 1 150) > "$TFS"
-runSQ(){ DHX_READ_DEDUP_STATE_DIR="$SBX_SQ/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_SQ/data" bash "$HOOK"; }
+runSQ(){ DHX_READ_DEDUP_STATE_DIR="$SBX_SQ/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_SQ/data" read_cycle; }
 mkSQ(){ printf '{"tool_name":"Read","session_id":"sidsq","tool_input":{"file_path":"%s"}}' "$TFS"; }
 mkSQ | runSQ; sleep 1; mkSQ | runSQ      # read 1 (seq 1, no event) → read 2 (seq 2, strict event)
 SQ_STATE="$SBX_SQ/cache/read-dedup/sidsq.jsonl"
@@ -272,7 +333,7 @@ chk "V-GAP compaction_since_prior false (no marker)" "$(echo "$SQ_EV" | jq -r '.
 # --- V-CHANGED-SIZING: changed re-read with a cached prior snapshot → full + real diff sized ---
 SBX_CS="$SBX/chsize"; mkdir -p "$SBX_CS/cache"
 TFC="$SBX/chsize.md"; printf 'orig%s\n' $(seq 1 200) > "$TFC"
-runCS(){ DHX_READ_DEDUP_STATE_DIR="$SBX_CS/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_CS/data" bash "$HOOK"; }
+runCS(){ DHX_READ_DEDUP_STATE_DIR="$SBX_CS/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_CS/data" read_cycle; }
 mkCS(){ printf '{"tool_name":"Read","session_id":"sidcs","tool_input":{"file_path":"%s"}}' "$TFC"; }
 mkCS | runCS                              # full read v1 → snapshot cached
 sleep 1; printf 'orig%s\n' $(seq 1 205) > "$TFC"   # +5 lines → small diff vs full
@@ -291,7 +352,7 @@ chk "V-CHANGED-SIZING overlap_tokens stays 0 (additive: zero UNCHANGED overlap)"
 SBX_NS="$SBX/nosnap"; mkdir -p "$SBX_NS/cache"
 TFN="$SBX/nosnap.md"; printf 'big%s\n' $(seq 1 200) > "$TFN"
 runNS(){ DHX_READ_DEDUP_STATE_DIR="$SBX_NS/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_NS/data" \
-         DHX_READ_DEDUP_SNAPSHOT_MAX_BYTES=10 bash "$HOOK"; }   # 10 B cap → every file skipped
+         DHX_READ_DEDUP_SNAPSHOT_MAX_BYTES=10 read_cycle; }   # 10 B cap → every file skipped
 mkNS(){ printf '{"tool_name":"Read","session_id":"sidns","tool_input":{"file_path":"%s"}}' "$TFN"; }
 mkNS | runNS                              # full read v1 → snapshot SKIPPED (over cap)
 sleep 1; printf 'big%s\n' $(seq 1 210) > "$TFN"
@@ -324,7 +385,7 @@ done
 # --- V-COMPACT-SINCE: the cross-process INVARIANT — marker in (prior_ts, now] flips the flag ---
 SBX_CSN="$SBX/csince"; mkdir -p "$SBX_CSN/cache/read-dedup/compaction"
 TFCS="$SBX/csince.md"; printf 'c%s\n' $(seq 1 120) > "$TFCS"
-runCSN(){ DHX_READ_DEDUP_STATE_DIR="$SBX_CSN/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_CSN/data" bash "$HOOK"; }
+runCSN(){ DHX_READ_DEDUP_STATE_DIR="$SBX_CSN/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_CSN/data" read_cycle; }
 mkCSN(){ printf '{"tool_name":"Read","session_id":"sidcsn","tool_input":{"file_path":"%s"}}' "$TFCS"; }
 mkCSN | runCSN                            # 1st read at T1
 sleep 1; printf '{"ts":%s,"trigger":"auto"}\n' "$(date +%s)" > "$SBX_CSN/cache/read-dedup/compaction/sidcsn.jsonl"  # marker T2
@@ -335,7 +396,7 @@ chk "V-COMPACT-SINCE marker between prior read and now → true" "$(echo "$CSN_E
 SBX_CN2="$SBX/csince2"; mkdir -p "$SBX_CN2/cache/read-dedup/compaction"
 TFC2="$SBX/csince2.md"; printf 'c%s\n' $(seq 1 120) > "$TFC2"
 printf '{"ts":%s,"trigger":"manual"}\n' "$(( $(date +%s) - 100 ))" > "$SBX_CN2/cache/read-dedup/compaction/sidcn2.jsonl"
-runCN2(){ DHX_READ_DEDUP_STATE_DIR="$SBX_CN2/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_CN2/data" bash "$HOOK"; }
+runCN2(){ DHX_READ_DEDUP_STATE_DIR="$SBX_CN2/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_CN2/data" read_cycle; }
 mkCN2(){ printf '{"tool_name":"Read","session_id":"sidcn2","tool_input":{"file_path":"%s"}}' "$TFC2"; }
 mkCN2 | runCN2                            # 1st read AFTER the stale marker
 sleep 1; mkCN2 | runCN2                   # re-read → stale marker predates prior read → false
@@ -349,7 +410,7 @@ chk "V-COMPACT-SINCE marker predating prior read → false" "$(echo "$CN2_EV" | 
 # recorded (recording would refresh the window past actual context residency).
 
 runDN(){ DHX_READ_DEDUP_STATE_DIR="$SBX_DN/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_DN/data" \
-         DHX_READ_DEDUP_DENY_DISABLED=0 bash "$HOOK"; }
+         DHX_READ_DEDUP_DENY_DISABLED=0 read_cycle; }
 mkDN(){ printf '{"tool_name":"Read","session_id":"siddn","tool_input":{"file_path":"%s"%s}%s}' "$TFDN" "${1:-}" "${2:-}"; }
 DN_STATS(){ tail -1 "$SBX_DN/data/read-dedup-stats.jsonl" 2>/dev/null; }
 
@@ -408,7 +469,7 @@ chk "V-DENY-CHANGED-ALLOWS logs changed" "$(DN_STATS | jq -r '.event')" "changed
 SBX_DN="$SBX/denykill"; mkdir -p "$SBX_DN/cache"
 TFDN="$SBX/denykill.md"; printf 'k%s\n' $(seq 1 150) > "$TFDN"
 runKILL(){ DHX_READ_DEDUP_STATE_DIR="$SBX_DN/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_DN/data" \
-           DHX_READ_DEDUP_DENY_DISABLED=1 bash "$HOOK"; }
+           DHX_READ_DEDUP_DENY_DISABLED=1 read_cycle; }
 mkDN | runKILL
 OUT=$(mkDN | runKILL)
 chk "V-DENY-KILLSWITCH stdout empty" "${OUT:-<empty>}" "<empty>"
@@ -424,7 +485,7 @@ chk "V-DENY-KILLSWITCH logs strict (observed)" "$(DN_STATS | jq -r '.event')" "s
 SBX_AG="$SBX/agent"; mkdir -p "$SBX_AG/cache"
 TFAG="$SBX/agent.md"; printf 'a%s\n' $(seq 1 150) > "$TFAG"
 runAG(){ DHX_READ_DEDUP_STATE_DIR="$SBX_AG/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_AG/data" \
-         DHX_READ_DEDUP_DENY_DISABLED=0 bash "$HOOK"; }
+         DHX_READ_DEDUP_DENY_DISABLED=0 read_cycle; }
 mkAG(){ printf '{"tool_name":"Read","session_id":"sidag","tool_input":{"file_path":"%s"}%s}' "$TFAG" "${1:-}"; }
 mkAG | runAG                                 # parent full read
 OUT=$(mkAG ',"agent_id":"agentA"' | runAG)   # subagent's FIRST read, in-window
@@ -443,7 +504,7 @@ chk "V-AGENT-WITHIN stats agent=agentA" "$(tail -1 "$SBX_AG/data/read-dedup-stat
 SBX_AB="$SBX/agentbad"; mkdir -p "$SBX_AB/cache"
 for bad_aid in "a/b" ".." 'x\y'; do
   OUT=$(printf '{"tool_name":"Read","session_id":"sidab","tool_input":{"file_path":"%s"},"agent_id":"%s"}' "$TFAG" "$bad_aid" \
-    | DHX_READ_DEDUP_STATE_DIR="$SBX_AB/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_AB/data" DHX_READ_DEDUP_DENY_DISABLED=0 bash "$HOOK"); RC=$?
+    | DHX_READ_DEDUP_STATE_DIR="$SBX_AB/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_AB/data" DHX_READ_DEDUP_DENY_DISABLED=0 read_cycle); RC=$?
   WROTE=$(find "$SBX_AB/cache/read-dedup" -type f 2>/dev/null | wc -l)
   if [ "$RC" = "0" ] && [ "${OUT:-}" = "" ] && [ "$WROTE" = "0" ]; then
     ok "V-AGENT-BADID rejected unsafe agent_id [$bad_aid]"
@@ -455,7 +516,7 @@ done
 # --- V-NEWLINE-*: file_path is read byte-exact (2026-10-07 file_path newline row) ---
 SBX_NL="$SBX/newline"; mkdir -p "$SBX_NL/cache" "$SBX_NL/w"
 runNL(){ DHX_READ_DEDUP_STATE_DIR="$SBX_NL/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_NL/data" \
-         DHX_READ_DEDUP_DENY_DISABLED=0 bash "$HOOK"; }
+         DHX_READ_DEDUP_DENY_DISABLED=0 read_cycle; }
 mkNL(){ printf '{"tool_name":"Read","session_id":"%s","tool_input":{"file_path":%s}}' "${2:-sidnl}" \
           "$(jq -cn --arg p "$1" '$p')"; }   # JSON-encoded, so a trailing LF survives as \n
 NLW=$(realpath "$SBX_NL/w")
@@ -481,6 +542,99 @@ chk "V-QUOTE-REREAD a quote-named file's in-window re-read denied" \
 OUT=$(mkNL "$NLW/a" "sid"'\n'"x" | runNL); RC=$?
 WROTE=$(find "$SBX_NL/cache/read-dedup" -maxdepth 1 -name 'sid*x*' 2>/dev/null | wc -l)
 chk "V-NEWLINE-BADID control char in session_id → silent, nothing written" "$RC:${OUT:-<empty>}:$WROTE" "0:<empty>:0"
+
+# ============================ Record on success (2026-10-10, CC 2.1.296 `allow_large`) ============================
+# The PostToolUse fire records what ARRIVED (HP-086); PreToolUse never records. These cells drive
+# the two fires by hand to model the paths read_cycle cannot: a read that FAILED (no PostToolUse —
+# CC fires PostToolUseFailure), a token-cap PARTIAL view, and non-text results. The first two
+# were denied live on 2026-10-10 under the record-at-PreToolUse hook (reports/2026-10-09-cc-2.1.296-
+# version-triggers/README.md § "Read-dedup and Read's new `allow_large`"); against that hook
+# (DHX_PROBE_HOOK=<pre-fix copy>) V-FAILED-RETRY and V-PARTIAL-RETRY go red on the deny itself.
+SBX_RS="$SBX/recsuccess"; mkdir -p "$SBX_RS/cache"
+runRS(){ DHX_READ_DEDUP_STATE_DIR="$SBX_RS/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_RS/data" \
+         DHX_READ_DEDUP_DENY_DISABLED=0 bash "$HOOK"; }
+# mkRS <file> <session> <tool_use_id> <extra tool_input JSON>
+mkRS(){ jq -cn --arg f "$1" --arg s "$2" --arg t "$3" --argjson x "$4" \
+          '{tool_name:"Read",session_id:$s,tool_use_id:$t,tool_input:({file_path:$f}+$x)}'; }
+RS_REC(){ wc -l < "$SBX_RS/cache/read-dedup/$1.jsonl" 2>/dev/null || echo 0; }
+RS_EV(){ tail -1 "$SBX_RS/data/read-dedup-stats.jsonl" 2>/dev/null; }
+RS_DENY(){ [ -n "$1" ] || { echo allow; return; }
+           printf '%s' "$1" | jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null || echo unparsed; }
+TFRS="$SBX/oversized.md"; printf 'o%s\n' $(seq 1 1084) > "$TFRS"
+
+# --- V-FAILED-RETRY: whole read refused (byte cap → PostToolUseFailure, no PostToolUse), then the
+# `allow_large: true` retry CC recommends, then a plain whole retry → neither denied, nothing recorded.
+OUT=$(mkRS "$TFRS" sidfail t1 '{}' | runRS)
+chk "V-FAILED-RETRY first (failing) read not denied" "$(RS_DENY "$OUT")" "allow"
+OUT=$(mkRS "$TFRS" sidfail t2 '{"allow_large":true}' | runRS)
+chk "V-FAILED-RETRY allow_large retry of a failed read NOT denied" "$(RS_DENY "$OUT")" "allow"
+OUT=$(mkRS "$TFRS" sidfail t3 '{}' | runRS)
+chk "V-FAILED-RETRY plain whole retry of a failed read NOT denied" "$(RS_DENY "$OUT")" "allow"
+chk "V-FAILED-RETRY no state record for reads that never arrived" "$(RS_REC sidfail)" "0"
+
+# --- V-PARTIAL-RETRY: token-cap partial view (lines 1-270 of 1084, truncatedByTokenCap) recorded as
+# what arrived; the allow_large retry is a broad re-read, not strict → not denied.
+E1=$(mkRS "$TFRS" sidpart t1 '{}')
+OUT=$(printf '%s' "$E1" | runRS)
+chk "V-PARTIAL-RETRY first read not denied" "$(RS_DENY "$OUT")" "allow"
+OUT=$(post_env "$E1" text 1 270 1084 true | runRS); RC=$?
+chk "V-POST-SILENT PostToolUse fire: empty stdout, exit 0" "$RC:${OUT:-<empty>}" "0:<empty>"
+chk "V-PARTIAL-RECORD records the delivered range [1,271), not [1,2001)" \
+    "$(tail -1 "$SBX_RS/cache/read-dedup/sidpart.jsonl" 2>/dev/null | jq -r '[.start,.end]|@csv')" "1,271"
+OUT=$(mkRS "$TFRS" sidpart t2 '{"allow_large":true}' | runRS)
+chk "V-PARTIAL-RETRY allow_large retry of a partial view NOT denied" "$(RS_DENY "$OUT")" "allow"
+chk "V-PARTIAL-RETRY retry logged broad (overlap = the 270 delivered lines)" \
+    "$(RS_EV | jq -r '"\(.event):\(.overlap_lines)"')" "broad:270"
+# a short delivery with no truncation flag (startLine+numLines short of min(end, totalLines+1)) is partial too
+E2=$(mkRS "$TFRS" sidshort t1 '{}')
+printf '%s' "$E2" | runRS >/dev/null; post_env "$E2" text 1 500 1084 false | runRS >/dev/null
+chk "V-PARTIAL-RECORD unflagged short delivery records [1,501)" \
+    "$(tail -1 "$SBX_RS/cache/read-dedup/sidshort.jsonl" 2>/dev/null | jq -r '[.start,.end]|@csv')" "1,501"
+
+# --- V-WHOLE-STILL-DENIES: a whole read that ARRIVED, then an allow_large re-read in-window → denied
+# (allow_large is not an exemption: the content really is in context).
+E3=$(mkRS "$TFRS" sidwhole t1 '{}')
+printf '%s' "$E3" | runRS >/dev/null; post_env "$E3" text 1 1084 1084 false | runRS >/dev/null
+chk "V-WHOLE-STILL-DENIES whole delivery recorded [1,2001)" \
+    "$(tail -1 "$SBX_RS/cache/read-dedup/sidwhole.jsonl" 2>/dev/null | jq -r '[.start,.end]|@csv')" "1,2001"
+OUT=$(mkRS "$TFRS" sidwhole t2 '{"allow_large":true}' | runRS)
+chk "V-WHOLE-STILL-DENIES allow_large re-read of an arrived whole read denied" "$(RS_DENY "$OUT")" "deny"
+
+# --- V-PDF-PAGES: two `pages` reads of one PDF (type pdf, not a line range) → never recorded, never denied ---
+TFPDF="$SBX/doc.pdf"; printf '%%PDF-1.4\n%%fixture\n' > "$TFPDF"
+E4=$(mkRS "$TFPDF" sidpdf t1 '{"pages":"1-5"}')
+printf '%s' "$E4" | runRS >/dev/null; post_env "$E4" pdf 1 0 0 false | runRS >/dev/null
+OUT=$(mkRS "$TFPDF" sidpdf t2 '{"pages":"6-10"}' | runRS)
+chk "V-PDF-PAGES second pages range NOT denied as a full re-read" "$(RS_DENY "$OUT")" "allow"
+chk "V-PDF-PAGES pdf result not recorded" "$(RS_REC sidpdf)" "0"
+
+# --- V-UNCHANGED-STUB: CC's own `file_unchanged` result delivers nothing new → no record (no window refresh) ---
+E5=$(mkRS "$TFRS" sidstub t1 '{}')
+post_env "$E5" file_unchanged 1 0 0 false | runRS >/dev/null
+chk "V-UNCHANGED-STUB file_unchanged result not recorded" "$(RS_REC sidstub)" "0"
+
+# --- V-PENDING: the Pre fire's re-read line count reaches the record via the pending file, which is consumed ---
+E6=$(mkRS "$TFRS" sidpend t1 '{}')
+printf '%s' "$E6" | runRS >/dev/null; post_env "$E6" text 1 270 1084 true | runRS >/dev/null
+E7=$(mkRS "$TFRS" sidpend t2 '{"allow_large":true}')
+printf '%s' "$E7" | runRS >/dev/null
+chk "V-PENDING Pre fire left a pending line count for its tool_use_id" \
+    "$([ -f "$SBX_RS/cache/read-dedup/pending/sidpend.t2" ] && echo yes || echo no)" "yes"
+post_env "$E7" text 1 1084 1084 false | runRS >/dev/null
+chk "V-PENDING record carries the cached line count" \
+    "$(tail -1 "$SBX_RS/cache/read-dedup/sidpend.jsonl" 2>/dev/null | jq -r '.lines')" "1084"
+chk "V-PENDING pending file consumed" \
+    "$([ -e "$SBX_RS/cache/read-dedup/pending/sidpend.t2" ] && echo left || echo consumed)" "consumed"
+
+# --- V-POST-NOTUID / V-POST-BADTUID: Post with no tool_use_id still records (no line cache); an unsafe
+# tool_use_id is dropped, never used as a filename ---
+E8=$(jq -cn --arg f "$TFRS" '{tool_name:"Read",session_id:"sidnotuid",tool_input:{file_path:$f}}')
+post_env "$E8" text 1 1084 1084 false | runRS >/dev/null
+chk "V-POST-NOTUID recorded without a tool_use_id" "$(RS_REC sidnotuid)" "1"
+E9=$(mkRS "$TFRS" sidbadtuid '../../escape' '{}')
+printf '%s' "$E9" | runRS >/dev/null; post_env "$E9" text 1 1084 1084 false | runRS >/dev/null
+chk "V-POST-BADTUID recorded, unsafe tool_use_id never a path" \
+    "$(RS_REC sidbadtuid):$(find "$SBX_RS/cache" "$SBX" -maxdepth 2 -name 'escape*' 2>/dev/null | wc -l)" "1:0"
 
 echo
 echo "$PASS passed, $FAIL failed"
