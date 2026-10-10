@@ -108,7 +108,7 @@ test_04_backtick_collision() {
 
   # Verify the extraction starts at the actual <deferred> tag line
   local first_content_line
-  first_content_line=$(echo "$out" | head -1)
+  first_content_line=${out%%$'\n'*}
   if grep -qE '^[[:space:]]*<deferred>[[:space:]]*$' <<<"$first_content_line"; then
     PASS=$((PASS + 1))
     echo "  PASS: 4d: extraction starts at actual <deferred> tag line"
@@ -321,7 +321,7 @@ test_13_comment_tag() {
 
   # Verify extraction starts at the actual <deferred> tag, not the comment
   local first_line
-  first_line=$(echo "$out" | head -1)
+  first_line=${out%%$'\n'*}
   if grep -qE '^[[:space:]]*<deferred>[[:space:]]*$' <<<"$first_line"; then
     PASS=$((PASS + 1))
     echo "  PASS: 13c: extraction starts at actual <deferred> tag line"
