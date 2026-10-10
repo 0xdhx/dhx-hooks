@@ -2,8 +2,8 @@
 //
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
-// gsd-hook-version 1.14.0, sha256 486ca81ea2e44050…, plus the dhx per-word `subs` record
-// and the per-word `expBare` / `expDouble` expansion flags).
+// gsd-hook-version 1.14.0, sha256 486ca81ea2e44050…, plus the dhx per-word `subs` record,
+// its `subPos` splice positions and the per-word `expBare` / `expDouble` expansion flags).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny
@@ -379,6 +379,7 @@ function tokenize(str) {
   const nested = [];
   let buf = '';
   let wordSubs = [];
+  let wordSubPos = [];
   let expBare = false;
   let expDouble = false;
   let quoted = 'none';
@@ -395,10 +396,11 @@ function tokenize(str) {
       heredocs.push({ tag: buf, quoted: quoted !== 'none', stripTabs: expectTag.stripTabs, seg });
       expectTag = null;
     } else {
-      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, expBare, expDouble });
+      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble });
     }
     buf = '';
     wordSubs = [];
+    wordSubPos = [];
     expBare = false;
     expDouble = false;
     quoted = 'none';
@@ -461,14 +463,14 @@ function tokenize(str) {
         }
         if (c === '$' && str[i + 1] === '(') {
           const e = findParenClose(str, i + 2);
-          { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); }
+          { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: true }); }
           i = e + 1;
           continue;
         }
         if (c === '`') {
           const j = str.indexOf('`', i + 1);
           const e = j === -1 ? str.length : j;
-          { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); }
+          { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: true }); }
           i = e + 1;
           continue;
         }
@@ -491,7 +493,7 @@ function tokenize(str) {
     if (ch === '$' && str[i + 1] === '(') {
       hasWord = true;
       const e = findParenClose(str, i + 2);
-      { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); }
+      { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: false }); }
       i = e + 1;
       continue;
     }
@@ -503,7 +505,7 @@ function tokenize(str) {
       const inner = str.slice(i + 2, e);
       const innerSubs = [];
       collectSubstitutions(inner, innerSubs);
-      for (const sub of innerSubs) { nested.push(sub); wordSubs.push(sub); }
+      for (const sub of innerSubs) { nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: -1, dq: false }); }
       buf += str.slice(i, e + 1);
       i = e + 1;
       continue;
@@ -513,7 +515,7 @@ function tokenize(str) {
       hasWord = true;
       const j = str.indexOf('`', i + 1);
       const e = j === -1 ? str.length : j;
-      { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); }
+      { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: false }); }
       i = e + 1;
       continue;
     }

@@ -15,6 +15,7 @@ its #4639 `--env-file` exemption is exactly the door the container scan below cl
 Most replacements must match EXACTLY once (asserted), so the delta against the vendored
 source stays small and auditable; the section swaps (D, E, F, I) slice between two anchors.
 K5 adds per-word `expBare` / `expDouble` flags to the tokenizer (a mixed-quote word's expansions).
+K6 adds per-word `subPos` splice positions (`{ at, dq }`, parallel to `subs`) to the tokenizer.
 
   --src FILE   build from FILE instead of the tag (the sha is still asserted)
   --out FILE   write to FILE instead of dhx/ — build a candidate, probe it, then mv it in
@@ -1679,6 +1680,33 @@ out = once(out, "        buf += c;\n        i++;\n      }\n      i++;\n      con
            "        if (c === '$') expDouble = true;\n        buf += c;\n        i++;\n      }\n      i++;\n      continue;\n",
            'k5-double')
 
+# K6: per-word substitution splice positions (subPos) (2026-10-10; hooks docs/decisions.md, the
+# "A cd to a rev-parse substitution is resolved" section). `subs` records each substitution's
+# raw text but not WHERE its output lands in the word: `"$(git rev-parse --show-toplevel)"/sub`
+# and `/sub"$(…)"` both arrive as text `/sub` with one sub, so the git guard could not tell a
+# suffix from a prefix (operator ruling R1(i) evaluates the substitution and applies the
+# suffix). Each word token now carries `subPos`, parallel to `subs`: `{ at, dq }`, where `at` is
+# the length of the word's dequoted text when that substitution was spliced (its output lands
+# there; -1 for a substitution nested inside `${…}`, whose text stays in the word) and `dq` is
+# true when it sat inside double quotes (its output is not word-split or globbed). Consumers
+# must treat a missing or short `subPos` as "position unknown".
+out = once(out, "  let wordSubs = [];\n  let expBare = false;\n",
+           "  let wordSubs = [];\n  let wordSubPos = [];\n  let expBare = false;\n", 'k6-decl')
+out = once(out, "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, expBare, expDouble });\n    }\n"
+                "    buf = '';\n    wordSubs = [];\n",
+           "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble });\n"
+           "    }\n    buf = '';\n    wordSubs = [];\n    wordSubPos = [];\n", 'k6-flush')
+for frag, dq, label in (
+        ("\n          { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); }\n", 'true', 'k6-double-dollar-paren'),
+        ("\n          { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); }\n", 'true', 'k6-double-backtick'),
+        ("\n      { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); }\n", 'false', 'k6-bare-dollar-paren'),
+        ("\n      { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); }\n", 'false', 'k6-bare-backtick')):
+    out = once(out, frag, frag.replace("wordSubs.push(sub); }", "wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: " + dq + " }); }"),
+               label)
+out = once(out, "      for (const sub of innerSubs) { nested.push(sub); wordSubs.push(sub); }\n",
+           "      for (const sub of innerSubs) { nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: -1, dq: false }); }\n",
+           'k6-brace-inner')
+
 # L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
 # re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
 # transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.
@@ -1691,8 +1719,8 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 //
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
-// gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…, plus the dhx per-word `subs` record
-// and the per-word `expBare` / `expDouble` expansion flags).
+// gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…, plus the dhx per-word `subs` record,
+// its `subPos` splice positions and the per-word `expBare` / `expDouble` expansion flags).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny

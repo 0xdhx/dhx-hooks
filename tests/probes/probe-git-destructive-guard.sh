@@ -331,6 +331,16 @@ _run_in() {
   RC=$?
 }
 
+# _run_in_home <home> <cwd> <cmd> — as _run_in, with HOME="<home>" in the hook's env
+# (exported on the hook process itself, never through a function-call prefix).
+_run_in_home() {
+  local home="$1" cwd="$2" cmd="$3"
+  local input
+  input=$(jq -cn --arg c "$cwd" --arg x "$cmd" '{cwd:$c,tool_input:{command:$x}}')
+  OUT=$(cd "$cwd" && echo "$input" | HOME="$home" bash "$HOOK" 2>&1)
+  RC=$?
+}
+
 # ── MOTIVATING: the sweep must be refused on a declared shared primary ───────
 _run_in "$_D/shared" "git add -A"
 _assert_block "55: bare 'add -A' in a declared shared primary"
@@ -685,6 +695,35 @@ _assert_allow "T62: an unknown word after -- is a pathspec"
 # a top-level whole-word \$NAME flag is read as the literal \$F, which is not an option.
 _run "$CWD" 'F=--force; git push origin main $F'
 _assert_allow "T63: RESIDUAL — top-level whole-word \$F flag stays allowed (filed)"
+
+# CD TARGET COMPLETED AT RUN TIME — R1(i), operator ruling 2026-10-10 ("Resolve, else
+# unjudged"). A cd / pushd target that is a `git [path globals] rev-parse <toplevel |
+# git-dir | git-common-dir | absolute-git-dir>` substitution (plus a literal suffix) is
+# EVALUATED per candidate dir. Each block cell and T67 returned the wrong verdict on the
+# pre-change guard, which read the empty target as a bare cd to $HOME (or `/sub` as
+# `/sub`). HOME-dependent cells pin HOME to the fixture's non-repo dir, so the BASE
+# verdict does not depend on the operator's home.
+_run_in "$_D/shared" 'cd "$(git rev-parse --show-toplevel)" && git checkout -b zz-probe'
+_assert_block "T64: cd to the primary's own --show-toplevel, then checkout -b (AC1 headline)"
+mkdir -p "$_D/shared/sub"
+_run_in "$_D/shared" 'cd "$(git rev-parse --show-toplevel)"/sub && git checkout -b x'
+_assert_block "T65: a literal suffix after the substitution (/sub) is applied"
+_run_in "$_D/lane" 'cd "$(git rev-parse --git-common-dir)/.." && git checkout -b x'
+_assert_block "T66: --git-common-dir/.. from a lane lands on the primary"
+_run_in_home "$_D/shared" "$_D/lane" 'cd "$(git rev-parse --show-toplevel)" && git checkout -b x'
+_assert_allow "T67: --show-toplevel from a lane stays the lane (HOME is the primary)"
+_run_in_home "$_D/norepo" "$CWD" "cd \"\$(git -C $_D/shared rev-parse --show-toplevel)\" && git switch -c x"
+_assert_block "T68: the substitution's own -C <primary> is replayed"
+_run_in_home "$_D/norepo" "$_D/shared" "bash -c 'cd \"\$(git rev-parse --show-toplevel)\" && git clean -fd'"
+_assert_block "T69: the same shape inside a bash -c body"
+_run_in_home "$_D/norepo" "$_D/shared" 'cd $(git rev-parse --show-toplevel) && git add -A'
+_assert_block "T70: a bare (unquoted) substitution target, add arm"
+_run_in "$_D/shared" 'pushd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && git checkout -b x'
+_assert_block "T71: pushd to --path-format=absolute --git-common-dir/.."
+_run_in_home "$_D/norepo" "$_D/norepo" 'cd "$(git rev-parse --show-toplevel)" && git checkout -b x'
+_assert_allow "T72: PIN — rev-parse fails outside a repo, the target is not judged as a primary"
+_run_in_home "$_D/norepo" "$_D/shared" 'cd "$(git -c core.x=y rev-parse --show-toplevel)" && git checkout -b x'
+_assert_allow "T87: PIN — a -c inside the substitution is never replayed"
 
 # AUTHZ-01 ARM COVERAGE (2026-10-07) — the clean / checkout / switch arms, on the
 # add arm's fixtures. clean and the two creates gate on is_primary() alone, so an

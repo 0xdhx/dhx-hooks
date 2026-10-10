@@ -574,6 +574,79 @@ cell('a pipeline whose first stage reads stdin is not', `eval "$(grep -v x | cat
   ok('a filled-in form replaces the words as written', raw.includes('git push --force x') && !raw.includes('git push $c x'),
     JSON.stringify(raw));
 }
+// CD TARGET COMPLETED AT RUN TIME (2026-10-10, operator ruling R1(i)). K6: every word token
+// carries `subPos`, parallel to `subs` — where each substitution's output lands in the word's
+// dequoted text (`at`, -1 inside `${…}`) and whether it was double-quoted (`dq`). With
+// `{ revParse: true }` a cd / pushd target holding exactly one `git … rev-parse <path flag>`
+// substitution carries a structural descriptor; without options nothing changes.
+{
+  let tk = null;
+  try { tk = require(path.join(LIB, 'shell-tokenize.js')).tokenize; } catch { tk = null; }
+  const sp = (s) => {
+    const w = tk ? tk(s).tokens.find((t) => t.kind === 'word') : null;
+    return JSON.stringify(w ? w.subPos : null);
+  };
+  ok('K6: "$(a)"/x splices at 0, double-quoted', sp('"$(a)"/x') === '[{"at":0,"dq":true}]', sp('"$(a)"/x'));
+  ok('K6: /x$(b) splices at 2, bare', sp('/x$(b)') === '[{"at":2,"dq":false}]', sp('/x$(b)'));
+  ok('K6: a $( ) inside ${…} has at -1', sp('x${c:-$(d)}') === '[{"at":-1,"dq":false}]', sp('x${c:-$(d)}'));
+  const R = { revParse: true };
+  const rpOf = (str, opts) => {
+    const c = sc.extractCommands(str, opts).commands.find((x) => x.words[0] === 'cd');
+    return c ? c.revParse : 'no-cd';
+  };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  {
+    const d = rpOf('cd "$(git rev-parse --show-toplevel)"/sub', R);
+    ok('revParse: cd "$(git rev-parse --show-toplevel)"/sub → suffix /sub',
+      same(d, [{ i: 1, argv: ['rev-parse', '--show-toplevel'], pre: '', suf: '/sub', dq: true }]), JSON.stringify(d));
+  }
+  {
+    const d = rpOf('cd "$(git -C /p rev-parse --path-format=absolute --git-common-dir)/.."', R);
+    ok('revParse: -C /p and --path-format=absolute are kept, suffix /..',
+      same(d, [{ i: 1, argv: ['-C', '/p', 'rev-parse', '--path-format=absolute', '--git-common-dir'], pre: '', suf: '/..', dq: true }]),
+      JSON.stringify(d));
+  }
+  {
+    const d = rpOf('cd /x"$(git rev-parse --git-dir)"', R);
+    ok('revParse: a literal prefix is pre, not suf',
+      same(d, [{ i: 1, argv: ['rev-parse', '--git-dir'], pre: '/x', suf: '', dq: true }]), JSON.stringify(d));
+  }
+  {
+    const d = rpOf(`bash -c 'cd "$(git rev-parse --show-toplevel)" && git checkout -b x'`, R);
+    ok('revParse: a body cd carries the descriptor',
+      same(d, [{ i: 1, argv: ['rev-parse', '--show-toplevel'], pre: '', suf: '', dq: true }]), JSON.stringify(d));
+  }
+  for (const [label, str] of [
+    ['-c is never replayed', 'cd "$(git -c k=v rev-parse --show-toplevel)"'],
+    ['a second command in the substitution', 'cd "$(git rev-parse --show-toplevel; echo)"'],
+    ['rev-parse of a revision', 'cd "$(git rev-parse HEAD)"'],
+    ['two path flags', 'cd "$(git rev-parse --show-toplevel --git-dir)"'],
+    ['two substitutions in one word', 'cd "$(git rev-parse --show-toplevel)$(git rev-parse --git-dir)"'],
+    ['the substitution plus $X in one word', 'cd "$(git rev-parse --show-toplevel)/$X"'],
+    ['a -C value that is itself unknown', 'cd "$(git -C "$D" rev-parse --show-toplevel)"'],
+  ]) {
+    const d = rpOf(str, R);
+    ok(`revParse boundary: ${label} → no descriptor`, d === undefined, JSON.stringify(d));
+  }
+  ok('pin: extractCommands(str) without options never carries revParse',
+    sc.extractCommands('cd "$(git rev-parse --show-toplevel)" && git checkout -b x').commands.every((c) => !('revParse' in c)));
+  {
+    const input = 'cd "$(git rev-parse --show-toplevel)"/sub && git checkout -b x';
+    const run = (flag) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), flag],
+      { input, encoding: 'utf8' });
+    const f = run('--scoped').stdout.split('\0');
+    const ci = f.indexOf('cd');
+    const m = ci >= 1 ? /^0@1,#([A-Za-z0-9+/=]+)$/.exec(f[ci - 1]) : null;
+    let dec = null;
+    try { dec = m ? JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')) : null; } catch { dec = null; }
+    ok('CLI --scoped carries the descriptor as ,#<base64> on the cd scope field (0@1,#…)',
+      m && same(dec, [{ i: 1, argv: ['rev-parse', '--show-toplevel'], pre: '', suf: '/sub', dq: true }]),
+      JSON.stringify(ci >= 1 ? f[ci - 1] : f));
+    let js3 = null;
+    try { js3 = JSON.parse(run('--json').stdout); } catch { js3 = null; }
+    ok('pin: CLI --json carries no revParse key', js3 && js3.commands.every((c) => !('revParse' in c)), JSON.stringify(js3));
+  }
+}
 
 if (dr) {
   const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-shell-commands-'));
