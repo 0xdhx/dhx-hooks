@@ -7,9 +7,10 @@
 # LIVE_RUNTIME: yes  (a CC install that changes the matcher routing cluster flips section C with the repo unchanged)
 # LIVE_SUBJECT: tests/probes/probe-updatedinput-producer-disjointness.sh tests/probes/lib/cc-matcher-routing-fingerprint.py config/cc-matcher-routing.tsv
 #
-# 1. Invariant: the routine Claude Code routes a hook matcher through — the five-function
-#    cluster that tests/probes/probe-updatedinput-producer-disjointness.sh mirrors as
-#    BASH_MATCHER_FILTER — is byte-identical, after identifier normalization, to the one last
+# 1. Invariant: the routine Claude Code routes a hook matcher through — the cluster that
+#    tests/probes/probe-updatedinput-producer-disjointness.sh mirrors as BASH_MATCHER_FILTER:
+#    five functions, plus (fingerprint v3) the regex-compile function CC 2.1.296 split out of
+#    the router, whose diskless gate is pinned rather than hashed — is byte-identical, after identifier normalization, to the one last
 #    ACCEPTED in config/cc-matcher-routing.tsv. A CC release that changes it reds here, which is
 #    the cue to re-derive the mirror; a release that leaves it alone passes with no source read.
 #    This replaces the by-hand symbol hunt the 2026-09-19 (2.1.278) and 2026-09-23 (2.1.281)
@@ -21,14 +22,19 @@
 #    Normalizer v2 (docs/decisions.md 2026-10-09 row): every comparison runs under the lib's
 #    CURRENT normalizer version against ledger rows of that version (column 5); v1 rows are
 #    history, still reproduced by `--nv 1` (A2/A2c) but never compared against a live build.
+#    Fingerprint v3 (docs/decisions.md 2026-10-10 row): the sixth role X compile + its pinned
+#    gate G; section E runs them on the committed 2.1.296 fixture, and E2/E3 show `--nv 2`
+#    blind to a compile-branch change that v3 reds. v2 rows stay reproducible (E1b).
 # 3. Run:    bash tests/probes/probe-cc-matcher-routing-fingerprint.sh
 #    Record: bash tests/probes/probe-cc-matcher-routing-fingerprint.sh --record
 #            (appends the newest installed build's row — do this for a CHANGED sha only after
 #            re-deriving BASH_MATCHER_FILTER against `lib/... --norm <build>`)
 #
 # WHAT IT DOES NOT CLAIM: it resolves the cluster from literal anchors (see the lib's header).
-# A routing change made OUTSIDE these five functions — a new caller that bypasses them, a
-# widening applied before the caller — is invisible here. Differential verification of
+# A routing change made OUTSIDE the cluster — a new caller that bypasses it, a widening applied
+# before the caller — is invisible here. So is the body of CC's regex subset engine (the
+# function X calls only on its diskless branch; a local session never reaches it) and anything
+# behind the gate's pinned `host.launchOptions.diskless()` read (what sets that option). Differential verification of
 # BASH_MATCHER_FILTER itself is the brief's criterion 1 and is NOT this probe.
 set -uo pipefail
 
@@ -36,6 +42,10 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIB="$REPO/tests/probes/lib/cc-matcher-routing-fingerprint.py"
 LEDGER="${CC_MRF_LEDGER:-$REPO/config/cc-matcher-routing.tsv}"
 FIX="$REPO/tests/probes/fixtures/cc-matcher-routing/2.1.281.raw.js"
+# 2.1.296: real bytes — the gate's module (its two functions + its real export list), the compile
+# function's module (its real gate import + the function), the five-function cluster; each section
+# headed by bun's `// @bun @bytecode` module marker, which the lib's gate resolution walks.
+FIX296="$REPO/tests/probes/fixtures/cc-matcher-routing/2.1.296.modules.js"
 VERSIONS_DIR="${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"
 # Seams for section D, which re-runs this file's section C against SYNTHETIC version dirs:
 # CC_MRF_ONLY_LIVE=1 runs section C alone; CC_MRF_LEDGER points --record at a scratch copy.
@@ -94,6 +104,7 @@ echo "--- 0. harness ---"
 command -v python3 >/dev/null 2>&1; r=$?; [ $r -eq 0 ] && ok "python3 available" || bad "PROBE ERROR python3 missing — nothing below can run"
 [ -r "$LIB" ] && ok "lib present" || bad "PROBE ERROR lib missing: $LIB"
 [ -r "$FIX" ] && ok "fixture present (2.1.281 raw cluster)" || bad "PROBE ERROR fixture missing: $FIX"
+[ -r "$FIX296" ] && ok "fixture present (2.1.296 modules: gate, compile, cluster)" || bad "PROBE ERROR fixture missing: $FIX296"
 [ -r "$LEDGER" ] && ok "ledger present" || bad "PROBE ERROR ledger missing: $LEDGER"
 [[ "$NV" =~ ^[0-9]+$ ]] && ok "lib reports its normalizer version (v$NV)" || bad "PROBE ERROR lib --print-nv gave '$NV'"
 
@@ -108,13 +119,15 @@ fp "$TMP/base.js"
 [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S281" ] \
   && ok "A1 NULL: fixture resolves (rc=0) to the ledger's 2.1.281 sha ${S281:0:12}… ($FP_SYM)" \
   || bad "A1 NULL: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S281:0:12}' — $FP_ERR"
-[ "$FP_SYM" = "S=_ho R=sAe C=deo N=eAe A=xOt" ] \
-  && ok "A1b resolution names the five 2.1.281 functions by offset (S=_ho R=sAe C=deo N=eAe A=xOt)" \
+[ "$FP_SYM" = "S=_ho R=sAe C=deo N=eAe A=xOt X=- G=-" ] \
+  && ok "A1b resolution names the five 2.1.281 functions by offset, and no compile function (its router runs new RegExp inline): $FP_SYM" \
   || bad "A1b resolved '$FP_SYM'"
 
-# transform <name> <python-expr-on-s>: writes $TMP/<name>.js from base; rc!=0 if unchanged.
+# transform <name> <python-expr-on-s>: writes $TMP/<name>.js from $TBASE (default the 2.1.281
+# base); rc!=0 if unchanged.
+TBASE="$TMP/base.js"
 transform() {
-  python3 - "$TMP/base.js" "$TMP/$1.js" "$2" <<'PY'
+  python3 - "$TBASE" "$TMP/$1.js" "$2" <<'PY'
 import sys
 s = open(sys.argv[1], encoding='latin-1').read()
 before = s
@@ -127,7 +140,7 @@ PY
 mutant() {
   transform "$1" "$2" || { bad "PROBE ERROR mutant $1 changed nothing"; return 1; }
   local hunks
-  hunks=$(diff "$TMP/base.js" "$TMP/$1.js" | grep -cE '^[0-9]')
+  hunks=$(diff "$TBASE" "$TMP/$1.js" | grep -cE '^[0-9]')
   [ "$hunks" = 1 ] || { bad "PROBE ERROR mutant $1 differs from base by $hunks hunk(s), not 1"; return 1; }
 }
 
@@ -165,7 +178,7 @@ transform renamed 'import re
 for a,b in [("_ho","QQa"),("sAe","QQb"),("deo","QQc"),("eAe","QQd"),("xOt","QQe")]:
     s = re.sub(r"(?<![\w$.])"+re.escape(a)+r"(?![\w$])", b, s)' || bad "PROBE ERROR rename transform changed nothing"
 fp "$TMP/renamed.js"
-[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S281" ] && [ "$FP_SYM" = "S=QQa R=QQb C=QQc N=QQd A=QQe" ] \
+[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S281" ] && [ "$FP_SYM" = "S=QQa R=QQb C=QQc N=QQd A=QQe X=- G=-" ] \
   && ok "A4 all five functions renamed: same sha, resolved under the new names ($FP_SYM)" \
   || bad "A4 rename: rc=$FP_RC sha='${FP_SHA:0:12}' sym='$FP_SYM'"
 
@@ -226,6 +239,93 @@ fp "$TMP/double.js"
 fp "$TMP/empty.js"
 [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && ok "A10 empty input: exit 2, no sha" || bad "A10 empty: rc=$FP_RC"
 
+if mutant inlinector 's = s.replace("let M=new RegExp(n)", "let M=new RegExpX(n)")'; then
+  fp "$TMP/inlinector.js"
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED compile: router sAe constructs `new RegExpX(`' <<<"$FP_ERR" \
+    && ok "A13 router builds neither \`new RegExp(<matcher>)\` nor a compile call: exit 2 UNRESOLVED compile" \
+    || bad "A13 inline ctor: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
+
+echo "--- E. compile role X + its pinned gate G, on the committed 2.1.296 fixture ---"
+S296=$(ledger_sha 2.1.296); S296V2=$(ledger_sha 2.1.296 2)
+cp "$FIX296" "$TMP/b296.js"
+TBASE="$TMP/b296.js"
+fp "$TMP/b296.js"
+[ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj" ] \
+  && ok "E1 NULL: 2.1.296 fixture resolves to the ledger's v$NV 2.1.296 sha ${S296:0:12}… ($FP_SYM)" \
+  || bad "E1 NULL: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S296:0:12}' sym='$FP_SYM' — $FP_ERR"
+fp "$TMP/b296.js" 2
+[ "$FP_RC" = 0 ] && [ -n "$S296V2" ] && [ "$FP_SHA" = "$S296V2" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn" ] \
+  && ok "E1b --nv 2 still reproduces the v2 2.1.296 row ${S296V2:0:12}… without resolving X or G" \
+  || bad "E1b v2 reproduction: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S296V2:0:12}' sym='$FP_SYM'"
+
+# The brief's positive control: ONE token of X's gate flipped (`!Ce()` -> `Ce()`, every local
+# session would take the subset engine). v3 must move; v2, which never hashed X, must not — the
+# gap v3 closes, measured rather than asserted.
+if mutant gateflip 's = s.replace("if(!Ce())return new RegExp(t)", "if(Ce())return new RegExp(t)")'; then
+  fp "$TMP/gateflip.js" 2; v2sha=$FP_SHA
+  fp "$TMP/gateflip.js"
+  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" != "$S296" ] && [ "$v2sha" = "$S296V2" ] \
+    && ok "E2 one-token compile mutant (!Ce() -> Ce()): v$NV resolves AND changes the sha (v2 blind: same sha)" \
+    || bad "E2 gate flip: v$NV rc=$FP_RC sha='${FP_SHA:0:12}' (must differ from ${S296:0:12}); v2 sha='${v2sha:0:12}'"
+fi
+# The brief's own scenario: the local branch dropped, so every session uses the subset engine.
+# X no longer contains `new RegExp(` — its gate — so it is UNRESOLVED, loudly; v2 again blind.
+if mutant nolocal 's = s.replace("if(!Ce())return new RegExp(t);", "")'; then
+  fp "$TMP/nolocal.js" 2; v2sha=$FP_SHA
+  fp "$TMP/nolocal.js"
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED compile: none of 1 `function ZIn(` definition(s) contains new RegExp(' <<<"$FP_ERR" && [ "$v2sha" = "$S296V2" ] \
+    && ok "E3 local new RegExp branch dropped from X: exit 2 UNRESOLVED compile, no sha (v2 blind: same sha)" \
+    || bad "E3 no local branch: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR' v2='${v2sha:0:12}'"
+fi
+{ printf 'function ZIn(t){return t}\n'; cat "$TMP/b296.js"; } > "$TMP/xdecoy.js"
+fp "$TMP/xdecoy.js"
+[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S296" ] && grep -q 'X=ZIn' <<<"$FP_SYM" \
+  && ok "E4 same-named compile decoy without new RegExp ahead of X: not picked, same sha" \
+  || bad "E4 decoy: rc=$FP_RC sha='${FP_SHA:0:12}' — $FP_ERR"
+if mutant xarg 's = s.replace("let H=ZIn(n)", "let H=ZIn(r)")'; then
+  fp "$TMP/xarg.js"
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED compile: router hX has no' <<<"$FP_ERR" \
+    && ok "E5 router's compile call no longer takes its matcher parameter: exit 2 UNRESOLVED compile" \
+    || bad "E5 arg: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
+if mutant delegate 's = s.replace(".host.launchOptions.diskless()", ".host.launchOptions.remote()")'; then
+  fp "$TMP/delegate.js"
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED compile gate: Ce is not' <<<"$FP_ERR" \
+    && ok "E6 gate's delegate reads another launch option (diskless -> remote): exit 2 UNRESOLVED compile gate" \
+    || bad "E6 delegate: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
+if mutant wrapper 's = s.replace("function Ce(){return oj()}", "function Ce(){return!0}")'; then
+  fp "$TMP/wrapper.js"
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED compile gate: Ce is not' <<<"$FP_ERR" \
+    && ok "E7 gate made constant (return oj() -> return!0): exit 2 UNRESOLVED compile gate" \
+    || bad "E7 wrapper: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
+{ cat "$TMP/b296.js"; printf '// @bun @bytecode\nfunction Ce(){return!0}\nexport{Ce};\n'; } > "$TMP/twoexp.js"
+fp "$TMP/twoexp.js"
+[ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED compile gate: 2 distinct modules define and export Ce' <<<"$FP_ERR" \
+  && ok "E8 a second module exporting a DIFFERENT Ce: exit 2 UNRESOLVED (the import is not mapped by guess)" \
+  || bad "E8 ambiguous exporter: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+cat "$TMP/b296.js" "$TMP/b296.js" > "$TMP/d296.js"
+fp "$TMP/d296.js"
+[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj" ] \
+  && ok "E8b bundle embedded twice: the byte-identical exporter copies collapse to one, same sha" \
+  || bad "E8b doubled: rc=$FP_RC sha='${FP_SHA:0:12}' — $FP_ERR"
+if mutant noimport 's = s.replace("import{Ce,$N,", "import{Cx,$N,")'; then
+  fp "$TMP/noimport.js"
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED compile gate: Ce is neither defined in nor imported by' <<<"$FP_ERR" \
+    && ok "E9 compile module no longer imports its gate: exit 2 UNRESOLVED compile gate" \
+    || bad "E9 import: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
+transform r296 'import re
+for a,b in [("ZIn","QQx"),("Ce","QQy"),("oj","QQz")]:
+    s = re.sub(r"(?<![\w$.])"+re.escape(a)+r"(?![\w$])", b, s)' || bad "PROBE ERROR E10 rename transform changed nothing"
+fp "$TMP/r296.js"
+[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=QQx G=QQy>QQz" ] \
+  && ok "E10 compile function, gate and delegate renamed: same sha, resolved under the new names ($FP_SYM)" \
+  || bad "E10 rename: rc=$FP_RC sha='${FP_SHA:0:12}' sym='$FP_SYM' — $FP_ERR"
+TBASE="$TMP/base.js"
+
 echo "--- B. ledger ---"
 rows=$(awk -F'\t' '!/^#/ && $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/' "$LEDGER")
 bad_rows=$(awk -F'\t' '!/^#/ && $1!="version" && NF>0 && ($1 !~ /^[0-9]+\.[0-9]+\.[0-9]+$/ || $2 !~ /^[0-9a-f]{64}$/ || $5 !~ /^[0-9]+$/ || NF!=5)' "$LEDGER")
@@ -238,6 +338,9 @@ dups=$(cut -f1,5 <<<"$rows" | sort | uniq -d)
 [ -n "$S281" ] \
   && ok "a v$NV baseline row exists for the fixture's build 2.1.281 (latest v$NV row: $(ledger_latest | cut -d' ' -f1))" \
   || bad "no v$NV 2.1.281 row: A1 and every section-D verdict compare against an empty basis"
+[ -n "$S296" ] && [ -n "$S296V2" ] && [ "$S296" != "$S296V2" ] \
+  && ok "v$NV and v2 rows exist for the 2.1.296 fixture's build, and differ (the compile role is hashed)" \
+  || bad "2.1.296 rows: v$NV='${S296:0:12}' v2='${S296V2:0:12}' (both needed, and must differ)"
 
 echo "--- D. section C's own verdicts, against SYNTHETIC version dirs ---"
 # The live cell is the one that reds in anger, and on a quiet release cycle it only ever runs

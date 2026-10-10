@@ -130,9 +130,10 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 # MATCHER SELECTION — mirrors CC's OWN routing routine, not the manifest's syntax.
 # ------------------------------------------------------------------------------
 # The routine is a five-function cluster (read from CC 2.1.281, 2026-09-23; first
-# derived from 2.1.241, restructured by 2.1.273). Minified names change every build,
-# so they are given as ROLES — tests/probes/lib/cc-matcher-routing-fingerprint.py
-# resolves each by literal anchor and `--raw <build>` prints the current text:
+# derived from 2.1.241, restructured by 2.1.273), plus from 2.1.296 the compile
+# function. Minified names change every build, so they are given as ROLES —
+# tests/probes/lib/cc-matcher-routing-fingerprint.py resolves each by literal anchor
+# and `--raw <build>` prints the current text:
 #   caller      keeps a hook when `tool_name === void 0 || !matcher ||
 #               router(tool_name, normalizer(event, matcher), PERMISSIVE.has(event),
 #                      aliases, void 0, tool_input)` — and PERMISSIVE CONTAINS
@@ -159,9 +160,11 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 #               that error; what its callers do with it was not read. Not mirrored, and
 #               nothing to mirror: this probe models a local session, which takes the
 #               `new RegExp` branch, and every PreToolUse matcher in the manifest takes
-#               the splitter path, which never compiles a regex. compile's body is
-#               OUTSIDE the fingerprinted cluster, so a change to it does not red
-#               probe-cc-matcher-routing-fingerprint.sh.
+#               the splitter path, which never compiles a regex. Since fingerprint v3
+#               (2026-10-10) compile's body is IN the fingerprinted cluster and its gate is
+#               pinned to diskless(), so a change to either reds
+#               probe-cc-matcher-routing-fingerprint.sh. The regex subset engine itself,
+#               reached only on the diskless branch, is not fingerprinted.
 #
 #   splitter    if (!(permissive ? /^[a-zA-Z0-9_|, -]+$/ : /^[a-zA-Z0-9_|]+$/).test(m)) return;
 #               return m.split(permissive ? /[|,]/ : "|").map(s => s.trim())

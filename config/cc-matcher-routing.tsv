@@ -5,14 +5,19 @@
 # (tests/probes/probe-updatedinput-producer-disjointness.sh), so record a CHANGED sha only after
 # re-deriving that mirror against the new cluster. 2.1.273/2.1.276 were measured by the H4 seed
 # (reports/2026-09-19-h4-matcher-routing-fingerprint-cc-2.1.278/) and those binaries are gone.
-# Column `norm` is the lib's normalizer version (`--nv`). A sha is comparable only to one made by
-# the same version, and the probe compares live builds against rows of the CURRENT version only.
+# Column `norm` is the lib's fingerprint version (`--nv`: normalizer + cluster roles, see the lib's
+# header). A sha is comparable only to one made by the same version, and the probe compares live builds against rows of the CURRENT version only.
 # 2026-10-09 re-baseline to v2 (docs/decisions.md row of that date): v1 read the minifier's choice
 # of spread receiver in `...h.hookMatcherFamilyNames` as a routing change (2.1.295) and was blind to
 # string-literal words. v1 rows keep their sha/date/source unedited (only `norm`=1 was added) and stay
 # reproducible by `--nv 1`; v2
 # rows exist only where the bytes still exist — 2.1.281 from the committed fixture (its raw
 # cluster), 2.1.292/2.1.293 from the binaries then installed. 2.1.273 has no v2 row and never will.
+# 2026-10-10 v3 (docs/decisions.md row of that date): `norm` now names the fingerprint version —
+# normalizer AND cluster. v3 adds a sixth role, the regex-compile function 2.1.296 split out of the
+# router, with its diskless gate pinned. A build without that function hashes v2's text byte for byte,
+# so its v3 sha equals its v2 sha. v3 rows: 2.1.281 from the committed raw fixture; 2.1.293, 2.1.295
+# and 2.1.296 from the installed binaries (2.1.296 also reproduced by fixtures/.../2.1.296.modules.js).
 version	sha256	recorded	source	norm
 2.1.273	ae702b15b72584cf14a63c7d4120dec11d376f8386aef4539fc32560cc7c460e	2026-09-19	H4 seed norm.py (caller `!s||!n`)	1
 2.1.276	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-19	H4 seed norm.py	1
@@ -33,3 +38,7 @@ version	sha256	recorded	source	norm
 2.1.293	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-09	v2 re-baseline: installed binary	2
 2.1.295	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-09	probe --record	2
 2.1.296	b4f52174d60a29998e4d52810b1eb97004302e815ab2af0f743a59a3cf8e04aa	2026-10-09	probe --record — CHANGED vs 2.1.295, mirror re-derived	2
+2.1.281	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-10	v3 re-baseline: committed raw fixture tests/probes/fixtures/cc-matcher-routing/2.1.281.raw.js (no compile function)	3
+2.1.293	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-10	v3 re-baseline: installed binary (no compile function)	3
+2.1.295	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-10	v3 re-baseline: installed binary (no compile function)	3
+2.1.296	9403d470b51c887b2dac93b382df9a34ae37540315857c25ad6cbbeb01ad991a	2026-10-10	v3 re-baseline: installed binary; = fixture 2.1.296.modules.js	3

@@ -1,21 +1,35 @@
 #!/usr/bin/env python3
 """Fingerprint Claude Code's hook-matcher routing cluster in a bun-embedded bundle.
 
-Usage: cc-matcher-routing-fingerprint.py [--nv 1|2] [--raw|--norm] <bundle-or-executable>
+Usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3] [--raw|--norm] <bundle-or-executable>
        cc-matcher-routing-fingerprint.py --print-nv   (the default normalizer version)
 
 Prints `sha256 <hex>`, a `symbols ...` line and `norm v<N>` (exit 0), the raw or normalized
 cluster text (--raw / --norm), or `UNRESOLVED <what>` on stderr (exit 2) —
 never a sha for a cluster it could not fully resolve.
 
-WHAT IS FINGERPRINTED — the five functions CC routes a hook matcher through
-(the routine the disjointness probe's BASH_MATCHER_FILTER mirrors):
+WHAT IS FINGERPRINTED — the functions CC routes a hook matcher through (the routine the
+disjointness probe's BASH_MATCHER_FILTER mirrors): five under v1/v2, six under v3:
   S splitter    the simple-path member splitter (its two regex literals)
   R router      matcher -> bool: simple path via S, else unanchored RegExp,
                 widened by A's alias/family names
   C caller      per-hook entry: normalizes the matcher via N, calls R
   N normalizer  strips the [1m]/[2m] suffix for Pre/PostModelSwitch matchers
   A alias       tool-name family/alias helper (hookMatcherFamilyNames)
+  X compile     (v3) matcher -> regex-like. CC 2.1.296 split it out of R (minified `ZIn`):
+                `if(!G())return new RegExp(m)`, else CC's own regex subset, or throw. Through
+                2.1.295 R ran `new RegExp(m)` inline: X is then ABSENT (`X=-`), never a
+                fragment of R promoted to a role — those bytes are already hashed as R.
+  G gate        (v3) the predicate X tests before `new RegExp` (2.1.296: `Ce` -> `oj` ->
+                `host.launchOptions.diskless()`). PINNED, not hashed: G must be a nullary
+                `return <x>().host.launchOptions.diskless()`, directly or through ONE nullary
+                `return H()` delegate, or resolution stops (exit 2). Not hashed because the
+                name `Ce` has seven unrelated definitions per bundle copy and X's module
+                imports it from another module, so the right one is found only by import ->
+                export resolution, and its body is a one-call wrapper into host plumbing: a
+                hash would either stop at `return oj()` or churn with host internals that do
+                not route matchers. The pin checks the one fact the mirror relies on — a
+                local session (diskless false) takes `new RegExp`.
 
 HOW, AND WHY NOT BY NAME. Minified names change every build and COLLIDE across
 modules inside one bundle (measured: 2.1.278 has two unrelated `function H2e(`),
@@ -28,10 +42,20 @@ literal or from a resolved neighbour, by OFFSET:
      same-named definitions as the one whose body calls BOTH S and A
   A  enclosing function of the `...<id>.hookMatcherFamilyNames?.(` spread
      (the other occurrences are a method definition and string tables)
+  X  the function R calls as `try{let <id>=X(<R's matcher parameter>)` — picked among its
+     same-named definitions as the one containing `new RegExp(`; `try{let <id>=new
+     RegExp(<matcher>)` instead means X is absent; neither shape is UNRESOLVED
+  G  the `<G>` of X's `if(!<G>())return new RegExp(` guard (no such guard: `G=-`, and X's
+     changed text already moves the sha). G is X's module's own definition, else the import
+     `import{..,G,..}from"..."` in X's module resolved to the module (`// @bun @bytecode`
+     section) that defines `function G(` and lists G in its `export{`. More than one such
+     exporter with differing text is UNRESOLVED: the import path cannot be mapped to a
+     module without bun's module table, so ambiguity stops rather than guesses.
 The R-calls-S-and-A check is the coherence gate: an anchor that drifts onto the
 wrong function fails it and resolution stops (exit 2) instead of hashing a
-neighbour. Anchors are taken from the FIRST bundle copy (2.1.270+ embeds the
-bundle more than once; copies are byte-identical).
+neighbour. X's `new RegExp(` check is its gate, and G's pin is G's. Anchors are
+taken from the FIRST bundle copy (2.1.270+ embeds the bundle more than once;
+copies are byte-identical).
 
 NORMALIZATION — versioned, because a normalizer change moves every sha and the ledger
 (config/cc-matcher-routing.tsv) records which version produced each row:
@@ -54,7 +78,12 @@ NORMALIZATION — versioned, because a normalizer change moves every sha and the
       re-picks local names consistently across the cluster (2.1.295 moved g->h, h->y in all
       three functions that had them), which this absorbs; a rename confined to one function
       that collides with another function's names would still read CHANGED — loud, never silent.
-The concatenation order S,R,C,N,A is fixed (under v1 it reproduces the seed's output
+  v3  (default, 2026-10-10) the v2 lexer over a SIX-role cluster: S,R,C,N,A then X when present.
+      A version, not a flag, because a new role moves every sha that has an X. Where X is absent
+      (through 2.1.295) the hashed text is v2's byte for byte, so a pre-2.1.296 build has the
+      same sha under v2 and v3. v2 stays reproducible by `--nv 2`, which never resolves X or G.
+      `norm` in the ledger therefore names the fingerprint version (normalizer + cluster).
+The concatenation order S,R,C,N,A[,X] is fixed (under v1 it reproduces the seed's output
 byte-for-byte).
 """
 import hashlib
@@ -67,6 +96,11 @@ SPLIT_ANCHOR = b'?/^[a-zA-Z0-9_|, -]+$/:/^[a-zA-Z0-9_|]+$/'
 NORM_ANCHOR = b'!=="PreModelSwitch"&&'
 ALIAS_RE = re.compile(rb'\.\.\.[\w$]+\.hookMatcherFamilyNames\?\.\(')
 FUNC_HEAD = re.compile(rb'function ([\w$]+)\(')
+PARAMS = re.compile(rb'function [\w$]+\(([^)]*)\)')
+COMPILE_SITE = re.compile(rb'try\{let [\w$]+=(new )?([\w$]+)\(([\w$]+)\)')
+MODULE_MARK = b'// @bun @bytecode'
+IMPORT_RE = re.compile(rb'import\{([^}]*)\}from"[^"]*"')
+DISKLESS = rb'return (?:[\w$]+\(\)|[\w$]+)\.host\.launchOptions\.diskless\(\)\}'
 
 
 class Unresolved(Exception):
@@ -152,6 +186,111 @@ def resolve(data):
     rs, re_ = definition_calling(data, r_name, [S[0], A[0]], 'router')
     R = (r_name, rs, re_)
     return S, R, C, N, A
+
+
+def definition_containing(data, name, needle, what):
+    """The first `function name(` definition whose body contains needle."""
+    head = b'function ' + name.encode('latin-1') + b'('
+    i = 0
+    seen = 0
+    while True:
+        i = data.find(head, i)
+        if i < 0:
+            break
+        seen += 1
+        e = body_end(data, i)
+        if e > 0 and needle in data[i:e]:
+            return i, e
+        i += 1
+    raise Unresolved(f'{what}: none of {seen} `function {name}(` definition(s) contains {needle.decode()}')
+
+
+def module_of(data, off):
+    """(start, end) of the bun module section (`// @bun @bytecode` .. next one) holding off."""
+    s = data.rfind(MODULE_MARK, 0, off)
+    e = data.find(MODULE_MARK, off)
+    return (0 if s < 0 else s), (len(data) if e < 0 else e)
+
+
+def resolve_compile(data, R):
+    """(name, start, end) of X, or None when R builds the regex inline (pre-2.1.296)."""
+    m = PARAMS.match(data, R[1])
+    params = m.group(1).split(b',') if m else []
+    if len(params) < 2:
+        raise Unresolved(f'compile: router {R[0]} has no matcher parameter')
+    m = COMPILE_SITE.search(data, R[1], R[2])
+    if not m or m.group(3) != params[1]:
+        raise Unresolved(f'compile: router {R[0]} has no `try{{let <id>=<X>({params[1].decode()})` site')
+    if m.group(1):
+        if m.group(2) != b'RegExp':
+            raise Unresolved(f'compile: router {R[0]} constructs `new {m.group(2).decode()}(`, not RegExp')
+        return None
+    x = m.group(2).decode('latin-1')
+    xs, xe = definition_containing(data, x, b'new RegExp(', 'compile')
+    return x, xs, xe
+
+
+def nullary_body(data, name, lo, hi):
+    """Offsets of the `function name(){` definitions inside [lo, hi)."""
+    head = b'function ' + name + b'(){'
+    out, i = [], data.find(head, lo, hi)
+    while i >= 0:
+        out.append(i)
+        i = data.find(head, i + 1, hi)
+    return out
+
+
+def gate_text(data, gs, name):
+    """G's definition, plus its delegate's when G is a nullary `return H()` with one H in G's
+    module — the bytes the pin reads, and the identity two exporting modules are compared by."""
+    body = data[gs:body_end(data, gs)]
+    m = re.fullmatch(rb'function ' + re.escape(name) + rb'\(\)\{return ([\w$]+)\(\)\}', body)
+    if m:
+        lo, hi = module_of(data, gs)
+        hs = nullary_body(data, m.group(1), lo, hi)
+        if len(hs) == 1:
+            return body, m.group(1), data[hs[0]:body_end(data, hs[0])]
+    return body, None, None
+
+
+def pin_gate(data, gs, name):
+    """'G' or 'G>H' if G is a diskless predicate (directly or via one nullary delegate H)."""
+    body, h, hbody = gate_text(data, gs, name)
+    if re.fullmatch(rb'function ' + re.escape(name) + rb'\(\)\{' + DISKLESS, body):
+        return name.decode('latin-1')
+    if h and re.fullmatch(rb'function ' + re.escape(h) + rb'\(\)\{' + DISKLESS, hbody):
+        return f'{name.decode("latin-1")}>{h.decode("latin-1")}'
+    raise Unresolved(f'compile gate: {name.decode()} is not `return <x>().host.launchOptions.diskless()`'
+                     f' (directly or via one nullary delegate): {body[:120].decode("latin-1")}')
+
+
+def resolve_gate(data, X):
+    """The pinned gate X tests before `new RegExp`, as 'G' / 'G>H', or '-' when X has no guard."""
+    m = PARAMS.match(data, X[1])
+    param = m.group(1) if m else b''
+    m = re.search(rb'if\(!([\w$]+)\(\)\)return new RegExp\(' + re.escape(param) + rb'\)', data[X[1]:X[2]])
+    if not m:
+        return '-'
+    g = m.group(1)
+    lo, hi = module_of(data, X[1])
+    local = nullary_body(data, g, lo, hi)
+    if local:
+        if len(local) > 1:
+            raise Unresolved(f'compile gate: {len(local)} `function {g.decode()}(` in the compile module')
+        return pin_gate(data, local[0], g)
+    imported = any(n.strip() == g for im in IMPORT_RE.finditer(data, lo, hi) for n in im.group(1).split(b','))
+    if not imported:
+        raise Unresolved(f'compile gate: {g.decode()} is neither defined in nor imported by the compile module')
+    found = {}  # gate text -> offset; byte-identical bundle copies collapse to one
+    for gs in nullary_body(data, g, 0, len(data)):
+        _, mhi = module_of(data, gs)
+        ex = data.rfind(b'export{', gs, mhi)
+        if ex >= 0 and g in (n.strip() for n in data[ex + 7:data.find(b'}', ex)].split(b',')):
+            found.setdefault(gate_text(data, gs, g), gs)
+    if len(found) != 1:
+        raise Unresolved(f'compile gate: {len(found)} distinct modules define and export {g.decode()}'
+                         ' (the import cannot be mapped to one)')
+    return pin_gate(data, next(iter(found.values())), g)
 
 
 def normalize_v1(s):
@@ -309,8 +448,8 @@ def normalize_v2(s):
     return ''.join(out)
 
 
-NORMALIZERS = {1: normalize_v1, 2: normalize_v2}
-NORM_VERSION = 2
+NORMALIZERS = {1: normalize_v1, 2: normalize_v2, 3: normalize_v2}
+NORM_VERSION = 3
 
 
 def main(argv):
@@ -321,15 +460,15 @@ def main(argv):
         print(NORM_VERSION)
         return 0
     if len(args) >= 2 and args[0] == '--nv':
-        if args[1] not in ('1', '2'):
-            print(f'unknown normalizer version {args[1]!r} (known: 1, 2)', file=sys.stderr)
+        if args[1] not in ('1', '2', '3'):
+            print(f'unknown normalizer version {args[1]!r} (known: 1, 2, 3)', file=sys.stderr)
             return 64
         nv = int(args[1])
         args = args[2:]
     if args and args[0] in ('--raw', '--norm'):
         mode = args.pop(0)[2:]
     if len(args) != 1:
-        print('usage: cc-matcher-routing-fingerprint.py [--nv 1|2] [--raw|--norm] <bundle>', file=sys.stderr)
+        print('usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3] [--raw|--norm] <bundle>', file=sys.stderr)
         return 64
     try:
         data = open(args[0], 'rb').read()
@@ -338,6 +477,12 @@ def main(argv):
         return 2
     try:
         parts = resolve(data)
+        syms = [f'{k}={p[0]}' for k, p in zip('SRCNA', parts)]
+        if nv >= 3:
+            X = resolve_compile(data, parts[1])
+            syms += [f'X={X[0] if X else "-"}', f'G={resolve_gate(data, X) if X else "-"}']
+            if X:
+                parts = parts + (X,)
         raw = '\n'.join(data[s:e].decode('latin-1') for _, s, e in parts)
         norm = NORMALIZERS[nv](raw)
     except Unresolved as e:
@@ -350,7 +495,7 @@ def main(argv):
         sys.stdout.write(norm)
         return 0
     print('sha256 ' + hashlib.sha256(norm.encode('latin-1')).hexdigest())
-    print('symbols ' + ' '.join(f'{k}={p[0]}' for k, p in zip('SRCNA', parts)))
+    print('symbols ' + ' '.join(syms))
     print(f'norm v{nv}')
     return 0
 
