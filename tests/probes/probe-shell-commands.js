@@ -647,6 +647,57 @@ cell('a pipeline whose first stage reads stdin is not', `eval "$(grep -v x | cat
     ok('pin: CLI --json carries no revParse key', js3 && js3.commands.every((c) => !('revParse' in c)), JSON.stringify(js3));
   }
 }
+// R2 (operator ruling 2026-10-10, "Fill literals at top level") and the `homeKnown` option:
+// both opt-in; the library default and `--json` keep "top level is left to CC".
+{
+  const git = (str, opts) => sc.extractCommands(str, opts).commands.filter((c) => c.words[0] === 'git');
+  const cdOf = (str, opts) => sc.extractCommands(str, opts).commands.find((c) => c.words[0] === 'cd') || {};
+  const F = { fillTopLevel: true };
+  {
+    const g = git('F=--force; git push origin main $F', F)[0] || {};
+    ok('fillTopLevel: top-level $F is filled from a same-string literal', g.words && g.words[4] === '--force' && g.unknown === undefined,
+      JSON.stringify(g));
+  }
+  {
+    const g = git('F=--force; git push origin main $F')[0] || {};
+    ok('pin: without options top-level $F stays as written, unknown [4]', g.words && g.words[4] === '$F' &&
+      JSON.stringify(g.unknown) === '[4]', JSON.stringify(g));
+  }
+  {
+    const g = git('git push origin $1', F)[0] || {};
+    ok('fillTopLevel: a top-level positional stays unknown and unfilled', g.words && g.words[3] === '$1' &&
+      JSON.stringify(g.unknown) === '[3]', JSON.stringify(g));
+  }
+  {
+    const g = git('for b in main +main; do git push origin $b; done', F);
+    ok('fillTopLevel: a top-level loop variable gives one form per value, the second alt',
+      g.length === 2 && g[0].words[3] === 'main' && !g[0].alt && g[1].words[3] === '+main' && g[1].alt === true, JSON.stringify(g));
+  }
+  {
+    const c = cdOf('cd "$HOME/x"', { homeKnown: true });
+    ok('homeKnown: a leading $HOME is left as written and not unknown', c.words && c.words[1] === '$HOME/x' && c.unknown === undefined,
+      JSON.stringify(c));
+    const d = cdOf('cd "$HOME/$X"', { homeKnown: true });
+    ok('homeKnown: the rest of the word is still judged ($HOME/$X unknown)', JSON.stringify(d.unknown) === '[1]', JSON.stringify(d));
+    const e = git('git push origin -$HOME', { fillTopLevel: true, homeKnown: true })[0] || {};
+    ok('homeKnown: a non-leading -$HOME stays unknown (dash rule)', JSON.stringify(e.unknown) === '[3]', JSON.stringify(e));
+    const p = cdOf('cd "$HOME/x"');
+    ok('pin: without options cd "$HOME/x" is unknown [1]', JSON.stringify(p.unknown) === '[1]', JSON.stringify(p));
+  }
+  {
+    const input = 'F=--force; git push origin main $F';
+    const run = (flag) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), flag],
+      { input, encoding: 'utf8' });
+    const f = run('--scoped').stdout.split('\0');
+    const gi = f.indexOf('git');
+    ok('CLI --scoped fills the top-level $F (the git record holds --force)', gi >= 0 && f.slice(gi, gi + 5).includes('--force'),
+      JSON.stringify(f));
+    let js4 = null;
+    try { js4 = JSON.parse(run('--json').stdout); } catch { js4 = null; }
+    const jg = js4 && js4.commands.find((c) => c.words[0] === 'git');
+    ok('pin: CLI --json keeps $F with unknown [4]', jg && jg.words[4] === '$F' && JSON.stringify(jg.unknown) === '[4]', JSON.stringify(jg));
+  }
+}
 
 if (dr) {
   const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-shell-commands-'));

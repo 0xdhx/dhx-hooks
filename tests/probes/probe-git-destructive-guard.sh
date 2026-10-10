@@ -691,10 +691,10 @@ _run_in "$_D/scratch" 'git reset --soft "$(git merge-base HEAD main)"'
 _assert_allow "T61: reset --soft to a substituted commit"
 _run_in "$_D/shared" "git add -- '-'\$(printf A)"
 _assert_allow "T62: an unknown word after -- is a pathspec"
-# RESIDUAL PIN (filed: .planning/backlog/2026-10-09-git-guard-cd-substitution-target-and-top-level-variable-flag.md):
-# a top-level whole-word \$NAME flag is read as the literal \$F, which is not an option.
+# R2 (operator ruling 2026-10-10, "Fill literals at top level"): under --scoped a top-level
+# word naming a same-string literal is filled (.planning/backlog/shipped/2026-10-09-git-guard-cd-substitution-target-and-top-level-variable-flag.md).
 _run "$CWD" 'F=--force; git push origin main $F'
-_assert_allow "T63: RESIDUAL — top-level whole-word \$F flag stays allowed (filed)"
+_assert_block "T63: top-level whole-word \$F flag filled from a same-string literal blocks (R2)"
 
 # CD TARGET COMPLETED AT RUN TIME — R1(i), operator ruling 2026-10-10 ("Resolve, else
 # unjudged"). A cd / pushd target that is a `git [path globals] rev-parse <toplevel |
@@ -724,6 +724,43 @@ _run_in_home "$_D/norepo" "$_D/norepo" 'cd "$(git rev-parse --show-toplevel)" &&
 _assert_allow "T72: PIN — rev-parse fails outside a repo, the target is not judged as a primary"
 _run_in_home "$_D/norepo" "$_D/shared" 'cd "$(git -c core.x=y rev-parse --show-toplevel)" && git checkout -b x'
 _assert_allow "T87: PIN — a -c inside the substitution is never replayed"
+
+# R2 + R1(ii): top-level same-string literals are filled for this guard (a flag, a refspec,
+# a cd target). R1(iii): any other unknown cd target makes the scope's directory UNKNOWN —
+# the primary-gated arms (clean / checkout / switch / add / commit-warn) do not judge it as
+# a primary; reset is unchanged; an absolute cd or an absolute git -C makes it known again,
+# a relative cd from it stays unknown, `cd -` restores the previous dir. Rejected for R1:
+# keep the prior dir (292 false blocks / 60 days) and unknown = primary (432).
+_run "$CWD" 'R=+main; git push origin $R'
+_assert_block "T75: a top-level refspec routed through a same-string literal (+main)"
+_run "$CWD" "P=$_D/shared; cd \"\$P\" && git checkout -b x"
+_assert_block "T76: a top-level cd target filled from a same-string literal (R1(ii))"
+_run "$CWD" 'for b in main +main; do git push origin $b; done'
+_assert_block "T88: every alternative form of a top-level loop variable is checked"
+_run "$CWD" 'B=main; git push origin $B'
+_assert_allow "T73: a filled ref that is not a force refspec"
+_run "$CWD" 'F=--force-with-lease; git push origin main $F'
+_assert_allow "T74: a filled --force-with-lease"
+_run_in_home "$_D/shared" "$_D/shared" 'cd "$(mktemp -d)" && git checkout -b x'
+_assert_allow "T78: cd to a mktemp dir is unjudged, not \$HOME (HOME is the primary)"
+_run_in "$_D/shared" 'S="$CLAUDE_JOB_DIR/tmp/x"; cd "$S" && git init -q && git checkout -b x'
+_assert_allow "T77: PIN, ruled residual — an env-sourced scratch dir is unjudged"
+_run_in "$_D/shared" 'cd "$X" && cd .. && git checkout -b x'
+_assert_allow "T82: PIN — a relative cd from an unknown dir stays unknown"
+_run_in "$_D/shared" 'cd "$X" && git commit -m m -- pkg'
+_assert_allow "T86: PIN — no commit warn in an unknown dir"
+_run "$CWD" "cd \"\$(mktemp -d)\" && git -C $_D/shared checkout -b x"
+_assert_block "T79: PIN — an absolute git -C re-anchors an unknown dir"
+_run_in_home "$_D/shared" "$_D/lane" 'cd "$HOME" && git checkout -b x'
+_assert_block "T80: PIN — cd \"\$HOME\" is HOME, not unknown"
+_run_in_home "$_D/shared" "$_D/lane" "bash -c 'cd \"\$HOME\" && git checkout -b x'"
+_assert_block "T81: PIN — cd \"\$HOME\" in a body is HOME, not unknown"
+_run_in "$_D/lane" "cd \"\$X\" && cd $_D/shared && git checkout -b x"
+_assert_block "T83: PIN — an absolute cd after an unknown one is known again"
+_run_in "$_D/shared" 'cd "$X"; cd -; git checkout -b x'
+_assert_block "T84: PIN — cd - after an unknown cd restores the primary"
+_run_in "$_D/shared" 'cd "$X" && git reset --hard'
+_assert_block "T85: PIN — reset --hard still blocks in an unknown dir"
 
 # AUTHZ-01 ARM COVERAGE (2026-10-07) — the clean / checkout / switch arms, on the
 # add arm's fixtures. clean and the two creates gate on is_primary() alone, so an

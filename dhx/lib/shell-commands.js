@@ -17,8 +17,8 @@
 // treat these as unknown. Absent when none does.
 // `unknown` (2026-10-09): the sorted indices of every word whose value is not knowable at hook
 // time — every `subst` index; in a body form, every word expandWord reports unknown (the first of
-// them is `unresolvedAt`); at top level, where nothing is filled in, every word holding an
-// expanding `$`. A consumer that judges a word's value (a flag test, a path test) treats these as
+// them is `unresolvedAt`); at top level, where nothing is filled in (without fillTopLevel), every
+// word holding an expanding `$`; with fillTopLevel, top-level words are judged as body words are. A consumer that judges a word's value (a flag test, a path test) treats these as
 // completed at run time. Absent when empty.
 // EXTRACTOR OPTIONS (2026-10-10), all off by default; only the CLI under `--scoped` (the git
 // guard) sets them, so deny-rules.js, the scope guard, gh-issue-write, the shell oracle and the
@@ -29,6 +29,15 @@
 //             EMITTED words), read from the tokenizer's K6 `subPos` splice position, so a suffix
 //             (`"$(…)"/sub`) is told from a prefix (`/x"$(…)"`). Grammar and the `-c` exclusion:
 //             revParseDescriptor below. The git guard runs that rev-parse (operator ruling R1(i)).
+//   fillTopLevel  top-level commands are filled exactly as body commands are (ARGUMENT slots
+//             below: argForms / expandWord, alternative forms as `alt`), so `F=--force; git push
+//             origin main $F` reads `--force` (operator ruling R2). The head word is never filled
+//             (a top-level `$NAME` head stays as written); positionals stay unknown (no `bash
+//             -c` argument list at top level); a filled word still unknown keeps its index.
+//   homeKnown a word-LEADING `$HOME` / `${HOME}` with no operator that this string never
+//             assigns is left as written and is not unknown by itself, in top-level and body
+//             words alike; the rest of the word is still judged, and a non-leading `-$HOME`
+//             stays unknown. The git guard expands it (_expand_home).
 // `out`: the targets of the command's output redirections (`>`, `>>`, `>|`, `&>`, `2>`, read-write
 // `<>`), dequoted, in order; absent when there are none. `>&N`
 // duplications are not targets; they are listed, as written (`>&3`, `2>&1`), in `dups`.
@@ -95,6 +104,7 @@
 // A value still unknown — or one past the 16-form cap — is marked `unresolvedAt`, the index of
 // its word, and deny-rules.js refuses it only when a wildcard / prefix rule could still match
 // at that position. Residual (stated): xargs `-I {}` / find `{}` placeholders are literal.
+// The `fillTopLevel` option (EXTRACTOR OPTIONS) applies the same fill to top-level commands.
 //
 // The tokenizer splits `&&` `||` `|` `(` `)` everywhere, so `[[ a && b ]]` tests, `name=( … )`
 // array literals and `case` arm patterns arrive as several segments; their tails are skipped as
@@ -715,6 +725,14 @@ class Extractor {
     return vals.map((v) => (v.text === '' && op && op[0] === ':' ? dflt : v.text));
   }
 
+  // homeKnown, unfilled top level: the word's only expansion is a leading `$HOME` / `${HOME}`
+  // this string never assigns (expandWord applies the same rule to filled words).
+  homeOnly(x) {
+    if (!this.opts.homeKnown || x.quoted === 'single' || mixedExpansion(x) || heldSubstitution(x) || this.vars.has('HOME')) return false;
+    const m = /^\$(?:HOME\b|\{HOME\})/.exec(x.text);
+    return !!m && !LEFT_EXPANSION_RE.test(x.text.slice(m[0].length));
+  }
+
   // One word with its references filled in: alternatives { parts, unknown, changed }. `parts` is
   // the words it becomes (an unquoted value splits on whitespace and an empty one vanishes; "$@"
   // is one word per argument, none without arguments). `unknown`: some part is not knowable
@@ -737,9 +755,16 @@ class Extractor {
     let capped = false;
     let last = 0;
     let m;
+    let homeRef = '';
     while ((m = re.exec(x.text))) {
-      const vals = this.refValues(m[1] || m[4], m[2], m[3]);
+      let vals = this.refValues(m[1] || m[4], m[2], m[3]);
       if (vals !== null) changed = true;
+      // homeKnown: a word-LEADING `$HOME` / `${HOME}` with no operator that this string never
+      // assigns stays as written and is not unknown by itself (the git guard expands it).
+      if (vals === null && this.opts.homeKnown && m.index === 0 && (m[1] || m[4]) === 'HOME' && !m[2]) {
+        vals = [m[0]];
+        homeRef = m[0];
+      }
       const lit = x.text.slice(last, m.index);
       const next = [];
       for (const a of alts) {
@@ -756,7 +781,7 @@ class Extractor {
       let parts = text.split(ARG_SEP);
       if (x.quoted === 'none') parts = parts.flatMap((p) => p.split(/\s+/)).filter((p) => p !== '');
       parts = parts.filter((p) => p !== NO_WORDS).map((p) => p.split(NO_WORDS).join(''));
-      const unknown = a.unknown || sub || capped || mixed || LEFT_EXPANSION_RE.test(text);
+      const unknown = a.unknown || sub || capped || mixed || LEFT_EXPANSION_RE.test(homeRef ? text.slice(homeRef.length) : text);
       return { parts, unknown, changed };
     });
   }
@@ -1031,12 +1056,14 @@ class Extractor {
       this.opaque.push({ via, text: w.map((x) => x.text).join(' ') });
       return;
     }
-    if (!inBody) {
+    if (!inBody && !this.opts.fillTopLevel) {
       const entry = { words: w.map((x) => x.text), via, scope: this.scope };
       const subst = w.flatMap((x, i) => (heldSubstitution(x) ? [i] : []));
       if (subst.length) entry.subst = subst;
-      // At top level nothing is filled in: a word holding an expanding `$` (K5 flags) is unknown too.
-      const unknown = indexUnion(subst, w.flatMap((x, i) => (x.expBare || x.expDouble ? [i] : [])));
+      // At top level without fillTopLevel nothing is filled in: a word holding an expanding `$`
+      // (K5 flags) is unknown too — except, under homeKnown, a word whose only expansion is a
+      // leading `$HOME` / `${HOME}` this string never assigns.
+      const unknown = indexUnion(subst, w.flatMap((x, i) => ((x.expBare || x.expDouble) && !this.homeOnly(x) ? [i] : [])));
       if (unknown.length) entry.unknown = unknown;
       if (this.opts.revParse) {
         const rp = w.flatMap((x, i) => { const d = revParseDescriptor(x); return d ? [{ i, ...d }] : []; });
@@ -1047,7 +1074,9 @@ class Extractor {
       this.commands.push(entry);
     } else {
       // Each filled-in form replaces the words as written; forms after the first are
-      // alternatives of one command (`alt`), not commands run one after another.
+      // alternatives of one command (`alt`), not commands run one after another. With
+      // fillTopLevel (R2, 2026-10-10) top-level commands take this path too; the head word is
+      // never filled (argForms keeps w[0] as written).
       this.argForms(w).forEach((f, k) => {
         const entry = { words: f.words, via: f.changed ? via.concat('expanded') : via, scope: this.scope };
         if (k > 0) entry.alt = true;
