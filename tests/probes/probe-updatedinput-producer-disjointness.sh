@@ -143,9 +143,25 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 #     if (!matcher || matcher === "*") return true;
 #     let members = splitter(matcher, permissive, aliases), fam = alias(tool, _, tool_input);
 #     if (members !== void 0) return members.includes(tool) || fam.some(f => members.includes(f));
-#     try { let re = new RegExp(matcher); if (re.test(tool)) return true;
+#     try { let re = compile(matcher); if (re.test(tool)) return true;
 #           /* + family names, name variants, tool_input-derived names */ return false }
-#     catch { return false }
+#     catch (e) { if (e instanceof CloudMatcherError) throw e; return false }
+#
+#   compile     (2.1.296+; through 2.1.295 the router called `new RegExp(matcher)` inline
+#               and had a bare catch). Read from its 2.1.296 definition, 2026-10-09:
+#               `if (!diskless()) return new RegExp(matcher)`, where diskless() is
+#               `host.launchOptions.diskless()`, a launch-option boolean that defaults to
+#               false. Only in a diskless session does it use CC's own linear-time regex
+#               subset (literals, `.`, classes, groups, `|`, `* + ?`, `^ $ \b \B`, an
+#               optional leading `^(?!…)`), searched unanchored like RegExp.test. There
+#               it throws CloudMatcherError for a matcher outside that subset or over
+#               2048 chars, and for a tested name over 512 chars. The router rethrows
+#               that error; what its callers do with it was not read. Not mirrored, and
+#               nothing to mirror: this probe models a local session, which takes the
+#               `new RegExp` branch, and every PreToolUse matcher in the manifest takes
+#               the splitter path, which never compiles a regex. compile's body is
+#               OUTSIDE the fingerprinted cluster, so a change to it does not red
+#               probe-cc-matcher-routing-fingerprint.sh.
 #
 #   splitter    if (!(permissive ? /^[a-zA-Z0-9_|, -]+$/ : /^[a-zA-Z0-9_|]+$/).test(m)) return;
 #               return m.split(permissive ? /[|,]/ : "|").map(s => s.trim())

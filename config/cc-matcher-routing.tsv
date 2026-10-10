@@ -32,3 +32,4 @@ version	sha256	recorded	source	norm
 2.1.292	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-09	v2 re-baseline: installed binary	2
 2.1.293	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-09	v2 re-baseline: installed binary	2
 2.1.295	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-09	probe --record	2
+2.1.296	b4f52174d60a29998e4d52810b1eb97004302e815ab2af0f743a59a3cf8e04aa	2026-10-09	probe --record — CHANGED vs 2.1.295, mirror re-derived	2
