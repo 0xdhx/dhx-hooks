@@ -18,8 +18,9 @@
 // `unknown` (2026-10-09): the sorted indices of every word whose value is not knowable at hook
 // time — every `subst` index; in a body form, every word expandWord reports unknown (the first of
 // them is `unresolvedAt`); at top level, where nothing is filled in (without fillTopLevel), every
-// word holding an expanding `$`; with fillTopLevel, top-level words are judged as body words are. A consumer that judges a word's value (a flag test, a path test) treats these as
-// completed at run time. Absent when empty.
+// word holding an expanding `$`; with fillTopLevel, top-level words are judged as body words are.
+// A consumer that judges a word's value (a flag test, a path test) treats these as completed at
+// run time. Absent when empty.
 // EXTRACTOR OPTIONS (2026-10-10), all off by default; only the CLI under `--scoped` (the git
 // guard) sets them, so deny-rules.js, the scope guard, gh-issue-write, the shell oracle and the
 // inner `extractCommands(sub)` of a file-read check see exactly what they saw before.
