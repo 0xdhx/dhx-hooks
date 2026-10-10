@@ -88,6 +88,16 @@ banner "1. Sandbox"
 SANDBOX=$(mktemp -d -t dhx-cache-probe-XXXXXX)
 [[ -n "$SANDBOX" && -d "$SANDBOX" ]] || { echo "FAIL fixture setup: mktemp -d failed for SANDBOX (TMPDIR='${TMPDIR-}')"; exit 1; }
 mkdir -p "$SANDBOX/home" "$SANDBOX/config"
+# The plugin dir's two SessionStart dispatchers are registered as bash "$HOME/.claude/hooks/<name>"
+# (54feba99, 2026-10-09; they were ${CLAUDE_PLUGIN_ROOT}/hooks/<name>). A real home carries those two
+# links into this tree, so the sandbox home gets the same two. Without them the control's beat writer,
+# session-start-schedule.sh, exits 127 and every run is INCONCLUSIVE (2.1.296 run, 2026-10-09). Only
+# these two: every other $HOME/.claude/hooks/<x> stays absent, as it always was in the sandbox. 8c
+# counts those hooks' Stop records, and the plugin is the arm's subject, not the hooks it delivers.
+mkdir -p "$SANDBOX/home/.claude/hooks"
+for dispatcher in session-start.sh session-start-schedule.sh; do
+  ln -s "$PLUGIN_DIR/plugins/dhx/hooks/$dispatcher" "$SANDBOX/home/.claude/hooks/$dispatcher"
+done
 export HOME="$SANDBOX/home" CLAUDE_CONFIG_DIR="$SANDBOX/config"
 # The dhx hooks' cache root, honoured by session-start-schedule.sh (`_SCH_HB_DIR`). Its
 # session-start/ beat record is the CONTROL (8b, D4 2026-09-19): written by that plugin

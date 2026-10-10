@@ -53,6 +53,11 @@
 #      NEGATIVE CONTROL: the pre-fix `[DEBUG]`-anchored regex, reproduced inline,
 #      counts 0 on the same log and classifies INCONCLUSIVE. `[ERROR]`-level
 #      distractors (SubagentStop, rule echo, unquoted, embedded, `[WARN]`) count 0
+#  13. SANDBOX DISPATCHERS (2026-10-09) — in the sandbox § 8 provisions, the manifest's
+#      own SessionStart commands for session-start.sh and session-start-schedule.sh
+#      (bash "$HOME/.claude/hooks/<name>" since 54feba99) resolve to the repo's
+#      dispatchers, and nothing else is linked. NEGATIVE CONTROL: the pre-fix arm
+#      leaves the sandbox home bare, and every resolve cell reds
 #
 # Backs docs/decisions.md 2026-09-19 "prompt-type Stop hooks block for real on
 # 2.1.278; the D-01 arm needs credentials" row, the 2026-09-24 re-stamp-
@@ -383,6 +388,30 @@ chk "[ERROR]-level SubagentStop + rule-echo + unquoted + embedded + [WARN] distr
     "$(arm_stop_dispatched "$DISTRACT285")" 0
 cat "$AUTH" "$AUTH285" > "$ROOT/debug-mixed.log"
 chk "both levels in one file (2.1.278 [DEBUG] 6 + 2.1.285 [ERROR] 5) → 11" "$(arm_stop_dispatched "$ROOT/debug-mixed.log")" 11
+
+# ---------------------------------------------------------------------------
+echo "### 13. SANDBOX DISPATCHERS (2026-10-09) — the manifest's SessionStart dispatchers resolve in the sandbox home"
+# ---------------------------------------------------------------------------
+# 54feba99 re-registered the plugin dir's two dispatchers as bash "$HOME/.claude/hooks/<name>". The
+# arm swaps HOME for a bare sandbox home, so the control's beat writer exited 127 and the 2.1.296 run
+# was INCONCLUSIVE by construction. Judged on the sandbox § 8's dummy-credential run provisioned and
+# left under the probe's TMPDIR, against the manifest's OWN SessionStart command strings, so a future
+# re-wiring is followed rather than restated.
+MANIFEST13="$REPO/dhx-plugin/plugins/dhx/hooks/hooks.json"
+SB13=$(find "$ROOT/tmp" -maxdepth 1 -name 'dhx-cache-probe-*' 2>/dev/null | head -1)
+chk "§ 8 left one arm sandbox home to inspect" "$( [ -n "$SB13" ] && [ -d "$SB13/home" ] && echo yes || echo no)" yes
+for d13 in session-start.sh session-start-schedule.sh; do
+  cmd13=$(jq -r --arg d "$d13" '.hooks.SessionStart[].hooks[].command | select(endswith("/hooks/" + $d + "\""))' "$MANIFEST13")
+  chk "manifest registers $d13 exactly once" "$(printf '%s\n' "$cmd13" | grep -c .)" 1
+  p13=$(printf '%s' "$cmd13" | sed -E 's/^bash "(.*)"$/\1/')
+  p13=${p13//'$HOME'/$SB13/home}
+  p13=${p13//'${CLAUDE_PLUGIN_ROOT}'/$REPO/dhx-plugin/plugins/dhx}
+  chk "$d13: the manifest's command resolves inside the sandbox home" "$( [ -f "$p13" ] && echo yes || echo no)" yes
+  chk "$d13: …to the repo's dispatcher (what a real home's link names)" \
+      "$(readlink -f "$p13")" "$(readlink -f "$REPO/dhx-plugin/plugins/dhx/hooks/$d13")"
+done
+chk "the sandbox home links nothing else (8c counts the absent hooks' Stop records)" \
+    "$(find "$SB13/home/.claude/hooks" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')" 2
 
 echo "---"
 echo "$PASS passed, $FAIL failed"
