@@ -101,6 +101,14 @@
 #
 # Run: bash tests/probes/probe-updatedinput-producer-disjointness.sh
 
+# SUITE_TIMEOUT: 180   (a STALL bound, not a speed target. 104 corpus rows x 8
+#   hooks = 832 serial `bash` spawns. Measured 2026-10-10: idle median 5.1 s (10
+#   quiet-gated runs, 5.07-5.44); under synthetic busy loops 29.7 s at 32 loops
+#   (load1 19.9), 34.9 s at 64 (load1 37.2), 42.8 / 47.3 s at 128 (load1 89.2 /
+#   86.7). The worst figure seen is 142.7 s at a PEER load of 147-162 (2026-10-10
+#   04:05Z), which fork-heavy peers produce and busy loops do not. 180 s covers
+#   that 1.26x and the 128-loop max by 3.8x, and is 35x the idle median: what it
+#   exempts is oversubscription, never a hang — a hung run still dies at 180 s)
 # SAFE_FOR_LIVE: yes   (read-only: drives the in-repo hooks as subshells with
 #   synthetic stdin and cwd=/tmp; the two producers only PRINT a rewritten command
 #   string and never execute it; no fixtures, no repo/config/cache writes)
@@ -373,19 +381,22 @@ pytest"
 
 # --- Drive every command through every hook ----------------------------------
 # Process-count discipline: this loop is |CORPUS| x |HOOKS| hook invocations, and
-# the suite runner caps each probe at 30s (D-16). A `jq` spawn per payload plus
-# one per result put an early version at 26s standalone — inside the cap alone,
+# `scripts/run-probes.sh` caps every probe (30 s default; this one declares its
+# own `SUITE_TIMEOUT` above). A `jq` spawn per payload plus one per result put
+# an early version at 26s standalone — inside the cap alone,
 # over it under load, which surfaces as exit 124 and reads as a FAILED probe.
 # So: all payloads are built in ONE jq call up front, and the result test is a
 # shell pattern match rather than a jq parse. The hooks emit compact JSON, so a
 # literal `"updatedInput"` substring is exactly as decisive as a jq lookup and
 # costs no process.
 #
-# Measured on this box (32 cores): 3.8s idle, 5.9s under 8-core load, and 22.7s
-# under FULL 32-core saturation — inside the cap in every case, but only ~24%
-# headroom in the pathological one. `run-probes.sh` is serial, so the saturated
-# case needs an unrelated concurrent build to arrive. If this probe ever reports
-# exit 124, suspect host load before suspecting the corpus.
+# Measured on this box (32 cores), 2026-10-10: 5.1 s idle median (10 quiet-gated
+# runs, 5.07-5.44 s); under N synthetic busy loops 29.7 s at 32 (load1 19.9),
+# 34.9 s at 64 (load1 37.2), and 42.8 / 47.3 s at 128 (load1 89.2 / 86.7).
+# Under real peer load it is worse than under busy loops: 142.7 s standalone at a
+# 1-min load of 147-162, which is what the 30 s default could not absorb. If this
+# probe ever reports exit 124, suspect host load before suspecting the corpus —
+# and check its `[BUDGET]` line, which the runner prints on every run.
 mapfile -t PAYLOADS < <(printf '%s\0' "${CORPUS[@]}" | jq -Rc --slurp '
   split("\u0000")[:-1][] |
   {tool_name:"Bash",cwd:"/tmp",tool_input:{command:.,timeout:600000,description:"disjointness probe"}}')
