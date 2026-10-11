@@ -185,10 +185,21 @@ const NOVEL_ENTRY = {
 // runtime, which run-probes.sh's [BUDGET] line and timeout now guard directly
 // (docs/prompts/done/2026-10-10-probe-speed-check-under-load-operator-relay.md,
 // operator answer (a)). The child-exit check stays unconditional: it is functional.
+//
+// load1 is a 1-minute average and lags a spike: 20s into 64 busy loops it read
+// 20.39 on 32 cores while a render took 179.18ms. So the skip also fires when
+// the instantaneous running count (/proc/loadavg field 4, sampled either side
+// of the render, max taken) exceeds the cores — operator follow-up, 2026-10-11.
+// Off Linux there is no field 4 and the load1 test stands alone.
 
+const runningNow = () => {
+  try { return parseInt(fs.readFileSync('/proc/loadavg', 'utf8').split(' ')[3], 10) || 0; } catch { return 0; }
+};
+const benchRunning0 = runningNow();
 const benchStart = process.hrtime.bigint();
 const benchRun = renderOnce(baseFixture);
 const benchMs = Number(process.hrtime.bigint() - benchStart) / 1_000_000;
+const benchRunning = Math.max(benchRunning0, runningNow());
 const benchLoad1 = os.loadavg()[0];
 const benchCores = os.cpus().length;
 console.log(`bench: single-render wall-time = ${benchMs.toFixed(2)}ms (D-12 due-diligence; budget 100ms)`);
@@ -196,8 +207,8 @@ if (benchRun.status !== 0) {
   console.log(`FAIL bench: single-render child exited ${benchRun.status} (expected 0)`);
   console.log(`  stderr (first 200): ${benchRun.stderr.slice(0, 200)}`);
   fail++;
-} else if (benchLoad1 > benchCores) {
-  console.log(`SKIP bench: single-render (load1 ${benchLoad1.toFixed(2)} > ${benchCores} cores) — run-probes.sh [BUDGET] covers the probe's runtime`);
+} else if (benchLoad1 > benchCores || benchRunning > benchCores) {
+  console.log(`SKIP bench: single-render (load1 ${benchLoad1.toFixed(2)}, running ${benchRunning} > ${benchCores} cores) — run-probes.sh [BUDGET] covers the probe's runtime`);
 } else if (benchMs > 100) {
   console.log(`FAIL bench: single-render wall-time ${benchMs.toFixed(2)}ms exceeds 100ms budget`);
   console.log(`  100 renders would take ~${(benchMs * 100 / 1000).toFixed(1)}s — risks run-probes.sh's 30s BUDGET_DEFAULT`);
