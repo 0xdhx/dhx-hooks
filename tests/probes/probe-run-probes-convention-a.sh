@@ -42,9 +42,20 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REAL_RUN_PROBES="$SCRIPT_DIR/../../scripts/run-probes.sh"
+REAL_RUN_PROBES="${DHX_PROBE_RUN_PROBES:-$SCRIPT_DIR/../../scripts/run-probes.sh}"
 PASS=0
 FAIL=0
+
+# Since 2026-10-11 run-probes.sh extends a budget while the box is oversubscribed. The budget
+# cells below assert the kill at the DECLARED budget, so pin every runner this probe starts to
+# an idle load; on a busy box the real /proc/loadavg would let `budget-tiny` sleep past its
+# 1s and turn this probe into a load-dependent red. The load path is
+# probe-run-probes-load-budget.sh's to assert.
+IDLE_LOADAVG=$(mktemp)
+[[ -n "$IDLE_LOADAVG" && -f "$IDLE_LOADAVG" ]] || { echo "FAIL fixture setup: mktemp failed for the idle load pin (TMPDIR='${TMPDIR-}')"; exit 1; }
+trap 'rm -f "$IDLE_LOADAVG"' EXIT
+printf '0.00 0.00 0.00 1/100 1\n' > "$IDLE_LOADAVG"
+export RUN_PROBES_LOADAVG_FILE="$IDLE_LOADAVG" RUN_PROBES_NPROC=32
 
 assert() {
   local name="$1" cond="$2"

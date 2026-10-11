@@ -4,7 +4,8 @@
 # Wraps the inline `for p in tests/probes/probe-*.{js,sh}; do ...` loop
 # documented in tests/probes/README.md:49-57 with exit-code aggregation
 # AND a per-probe time budget (POSIX coreutils `timeout`): `SUITE_TIMEOUT: <seconds>`
-#   in the probe header, default 30s. NOT D-16 — that citation stood here until
+#   in the probe header, default 30s, extended up to 4x while the box is oversubscribed
+#   (load-aware deadline, 2026-10-11 — see BUDGET_CAP below). NOT D-16 — that citation stood here until
 #   2026-09-18 and was dangling: D-16 in docs/decisions.md is the rejected prompt-type
 #   Stop hook, and D-16/D-17 in tests/probes/README.md is the arming-gesture convention.
 #   Neither ruled on a probe timeout; the cap's original rationale is unrecorded. The
@@ -300,6 +301,48 @@ fi
 BUDGET_DEFAULT=30
 BUDGET_REPORT_PCT=50   # untagged probes report only above this; tagged ones ALWAYS report
 
+# ----- Load-aware deadline extension (2026-10-11) -----
+# A declared budget is sized on a quiet box. Under oversubscription every probe slows with
+# no functional change: the 2026-10-10 load census (reports/2026-10-10-probe-tier-load-census/)
+# went from 2 timeout reds at 32 busy loops to 12 at 128, two of them in probes ALREADY
+# budgeted from observed load, and peer load reached 150-162 on 32 cores that day. Per-probe
+# budgets fix one probe per measured load level; this fixes the class.
+#
+# The rule: a probe still running at its declared deadline D is NOT killed while the box is
+# oversubscribed. At D the runner reads /proc/loadavg once, takes L = max(load1, running
+# count), and extends to E = ceil(D * f), f = clamp(L / nproc, 1, BUDGET_CAP). On reaching E
+# it re-reads and may extend again (monotone). It samples AT THE DEADLINE, not at the probe's
+# start: load1 lags a step change by about a minute (the census's 128-loop run started at
+# load1 35 on a saturated box), and load that arrives mid-probe is invisible to a start sample.
+# The running count covers the lag; max() errs generous, and the cap bounds what that costs.
+#
+# This is not the rejected ratchet coming back. Nothing is committed from a measurement and no
+# allowance is silent: an extended probe always prints its declared budget, the effective one
+# and the load that produced it, and its percentage stays against the DECLARED budget.
+# f = 1 whenever L <= nproc, so an idle box behaves and prints exactly as before.
+#
+# A HUNG PROBE STILL DIES within BUDGET_CAP x its declared budget (3600s for a 900s tag). The
+# outer coreutils `timeout` enforces that cap on its own, whatever the extension logic does.
+# Design + steelmanned alternatives (defer, wait-then-scale): runner-design.md in the census dir.
+BUDGET_CAP=4
+# Test seams, set only by tests/probes/probe-run-probes-load-budget.sh: a file read in place of
+# /proc/loadavg, and a core count in place of `nproc`.
+LOAD_CORES="${RUN_PROBES_NPROC:-$(nproc 2>/dev/null)}"
+case "$LOAD_CORES" in ''|*[!0-9]*|0) LOAD_CORES=1 ;; esac
+
+# Print "L load1 running f" from one read of the load source. An unreadable source yields
+# f = 1.00: fail toward the declared budget, i.e. toward today's behaviour.
+load_sample() {
+  local l1="" rq=""
+  read -r l1 _ _ rq _ 2>/dev/null < "${RUN_PROBES_LOADAVG_FILE:-/proc/loadavg}" || true
+  rq="${rq%%/*}"
+  awk -v l1="$l1" -v rq="$rq" -v c="$LOAD_CORES" -v cap="$BUDGET_CAP" 'BEGIN {
+    if (l1 !~ /^[0-9.]+$/ || rq !~ /^[0-9]+$/) { printf "0 0 0 1.00\n"; exit }
+    L = (l1 + 0 > rq + 0) ? l1 + 0 : rq + 0
+    f = L / c; if (f < 1) f = 1; if (f > cap) f = cap
+    printf "%.2f %s %s %.2f\n", L, l1, rq, f }'
+}
+
 # Read a probe's declared budget. A MALFORMED tag is a hard failure, never a fallback:
 # a `SUITE_TIMEOUT: banana` silently reading as 30 is the shape where someone's intended
 # 300 quietly does not apply, which is indistinguishable from not having written it.
@@ -381,11 +424,44 @@ for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
     continue
   fi
   _t0=$(date +%s)
+  # The probe runs as a job under the hard cap; the loop below is its deadline watchdog.
+  # `<&0` keeps the runner's stdin (an async job's default is /dev/null). A watchdog kill is
+  # SIGALRM to `timeout`, which it treats as its own expiry: rc 124, the probe's whole
+  # process group signalled, exactly as at the declared budget before 2026-10-11.
   case "$p" in
-    *.js) timeout "$BUDGET" node "$p" ;;
-    *.sh) timeout "$BUDGET" bash "$p" ;;
+    *.js) timeout "$(( BUDGET * BUDGET_CAP ))" node "$p" <&0 & ;;
+    *.sh) timeout "$(( BUDGET * BUDGET_CAP ))" bash "$p" <&0 & ;;
   esac
-  RC=$?
+  _ppid=$! _spid="" _eff=$BUDGET _ext=""
+  trap 'kill -ALRM "$_ppid" 2>/dev/null; [ -n "$_spid" ] && kill "$_spid" 2>/dev/null; exit 130' INT
+  trap 'kill -ALRM "$_ppid" 2>/dev/null; [ -n "$_spid" ] && kill "$_spid" 2>/dev/null; exit 143' TERM HUP
+  while :; do
+    _left=$(( _t0 + _eff - $(date +%s) ))
+    if [ "$_left" -gt 0 ]; then
+      sleep "$_left" & _spid=$!
+      _who=""
+      wait -n -p _who "$_ppid" "$_spid"; RC=$?
+      if [ "$_who" != "$_spid" ]; then
+        kill "$_spid" 2>/dev/null; wait "$_spid" 2>/dev/null
+        # _who empty = wait itself failed; collect the probe's own status.
+        [ "$_who" = "$_ppid" ] || { wait "$_ppid"; RC=$?; }
+        break
+      fi
+      _spid=""
+    fi
+    # Still running at its effective deadline: extend while the box is oversubscribed.
+    read -r _L _l1 _rq _f <<< "$(load_sample)"
+    _new=$(awk -v d="$BUDGET" -v f="$_f" 'BEGIN { e = d * f; printf "%d\n", (e == int(e)) ? e : int(e) + 1 }')
+    if [ "$_new" -gt "$_eff" ]; then
+      _eff=$_new
+      _ext="f=${_f} from load1 ${_l1}, running ${_rq}, ${LOAD_CORES} cores"
+      continue
+    fi
+    kill -ALRM "$_ppid" 2>/dev/null
+    wait "$_ppid"; RC=$?
+    break
+  done
+  trap - INT TERM HUP
   _elapsed=$(( $(date +%s) - _t0 ))
   # The ongoing signal that keeps a granted budget from becoming an unmeasured one.
   # An EXPLICITLY BUDGETED probe always reports, whatever fraction it used. A generous
@@ -395,10 +471,19 @@ for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
   # ordinary 150-probe run stays quiet.
   _pct=0
   [ "$BUDGET" -gt 0 ] && _pct=$(( _elapsed * 100 / BUDGET ))
-  if [ "$BUDGET" -ne "$BUDGET_DEFAULT" ] || [ "$_pct" -ge "$BUDGET_REPORT_PCT" ]; then
+  # An extended probe ran past its declared budget, so it is always >= 100% and always prints.
+  # Without an extension both lines are byte-identical to the pre-2026-10-11 runner.
+  if [ -n "$_ext" ]; then
+    echo "[BUDGET] $(basename "$p") — ${_elapsed}s of ${BUDGET}s declared, ${_eff}s effective (${_ext}; cap ${BUDGET_CAP}x) (${_pct}%)"
+  elif [ "$BUDGET" -ne "$BUDGET_DEFAULT" ] || [ "$_pct" -ge "$BUDGET_REPORT_PCT" ]; then
     echo "[BUDGET] $(basename "$p") — ${_elapsed}s of ${BUDGET}s (${_pct}%)"
   fi
-  if [ "$RC" -eq 124 ]; then
+  if [ "$RC" -eq 124 ] && [ -n "$_ext" ]; then
+    echo "[TIMED OUT] $(basename "$p") — exceeded ${_eff}s effective (${BUDGET}s declared, load-extended: ${_ext}; cap ${BUDGET_CAP}x)"
+    TIMEOUT=$((TIMEOUT+1))
+    FAIL=$((FAIL+1))
+    FAILED_NAMES+=("$(basename "$p")")
+  elif [ "$RC" -eq 124 ]; then
     echo "[TIMED OUT] $(basename "$p") — exceeded ${BUDGET}s (per-probe SUITE_TIMEOUT budget; default ${BUDGET_DEFAULT}s)"
     TIMEOUT=$((TIMEOUT+1))
     FAIL=$((FAIL+1))

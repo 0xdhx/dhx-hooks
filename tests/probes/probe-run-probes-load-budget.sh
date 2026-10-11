@@ -1,0 +1,160 @@
+#!/bin/bash
+# probe-run-probes-load-budget.sh
+#
+# SAFE_FOR_LIVE: yes  (fully mktemp-isolated; copies run-probes.sh into tmp
+#                      REPO-shaped trees; the load source is an injected fixture
+#                      file, never the box's /proc/loadavg; never touches the live
+#                      repo, ~/.claude, or ~/.cache/dhx)
+# RUNTIME: ~10s idle (seven cases run in parallel; the longest sleeps 8s)
+#
+# INVARIANT: scripts/run-probes.sh extends a probe's budget past its declared
+# deadline D only while the box is oversubscribed, and never past BUDGET_CAP x D:
+#   - idle (L <= cores): f = 1, the probe dies at D, and the [BUDGET] / [TIMED OUT]
+#     lines are byte-for-byte the pre-2026-10-11 shapes (no "effective" anywhere);
+#   - L = max(load1, running count), sampled AT THE DEADLINE: f = L / cores, and
+#     the effective budget E = ceil(D * f), so a probe slower than D but faster
+#     than E passes;
+#   - it re-samples at E and extends again if load rose meanwhile (monotone);
+#   - f is capped at 4: a still-running probe dies at 4 x D whatever the load;
+#   - every extension prints declared, effective and the load figures that
+#     produced it, as a percentage of the DECLARED budget;
+#   - a probe that finishes before D never samples and prints nothing new;
+#   - an unreadable load source reads as idle (fails toward the declared budget).
+#
+# Backs: docs/decisions.md 2026-10-11 "run-probes.sh load-aware deadline extension"
+#        reports/2026-10-10-probe-tier-load-census/runner-design.md
+#
+# Method (black-box, the REAL loop): each case is a mktemp REPO-shaped sandbox
+# holding a copy of scripts/run-probes.sh and one fixture probe that sleeps.
+# RUN_PROBES_LOADAVG_FILE / RUN_PROBES_NPROC are the runner's test seams; this
+# probe (and the idle pin in probe-run-probes-convention-a.sh) are their only
+# setters. Cases A and B are a mutation pair: identical body and budget, only
+# the injected load differs, opposite outcome.
+# DHX_PROBE_RUN_PROBES=<path> runs the cases against a candidate runner instead
+# of the live one (the live-script rule in AGENTS.md: probe the scratch copy
+# before the mv).
+#
+# Run: bash tests/probes/probe-run-probes-load-budget.sh
+#
+# CC-STDERR-EXEMPT: spawns no Claude Code child. Every capture is
+#   `bash scripts/run-probes.sh` over mktemp fixture probes that only sleep.
+#   Measured 2026-10-11: no `claude -p` in this file.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUNNER="${DHX_PROBE_RUN_PROBES:-$SCRIPT_DIR/../../scripts/run-probes.sh}"
+PASS=0
+FAIL=0
+
+assert() {
+  local name="$1" cond="$2"
+  if [[ "$cond" == "true" ]]; then
+    echo "OK   $name"; PASS=$((PASS+1))
+  else
+    echo "FAIL $name"; FAIL=$((FAIL+1))
+  fi
+}
+
+ROOT=$(mktemp -d)
+[[ -n "$ROOT" && -d "$ROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — the cases would run run-probes.sh from the real repo"; exit 1; }
+trap 'rm -rf "$ROOT"' EXIT
+
+# start_case <name> <loadavg-line|ABSENT> <tagline> <body>
+# Builds $ROOT/<name>/ as a REPO-shaped tree and starts the runner on it in the
+# background with 4 injected cores. Writes out, rc and elapsed beside it.
+start_case() {
+  local name="$1" load="$2" tagline="$3" body="$4" t="$ROOT/$1"
+  mkdir -p "$t/scripts" "$t/tests/probes"
+  cp "$RUNNER" "$t/scripts/run-probes.sh" || { echo "FAIL fixture setup: cannot copy $RUNNER (case $name)"; exit 1; }
+  if [[ "$load" == ABSENT ]]; then
+    : # the seam points at a file that does not exist
+  else
+    printf '%s\n' "$load" > "$t/loadavg"
+  fi
+  { echo '#!/usr/bin/env bash'
+    echo '# SAFE_FOR_LIVE: yes'
+    [[ -n "$tagline" ]] && echo "$tagline"
+    printf '%s\n' "$body"
+  } > "$t/tests/probes/probe-fixture-$name.sh"
+  (
+    s=$(date +%s)
+    RUN_PROBES_LOADAVG_FILE="$t/loadavg" RUN_PROBES_NPROC=4 \
+      bash "$t/scripts/run-probes.sh" > "$t/out" 2>&1
+    echo $? > "$t/rc"
+    echo $(( $(date +%s) - s )) > "$t/elapsed"
+  ) &
+}
+
+# A — idle: load 1 on 4 cores. D=4, body sleeps 6 -> killed at D, legacy lines.
+start_case idle   '1.00 1.00 1.00 1/500 9'   '# SUITE_TIMEOUT: 4' 'sleep 6'
+# B — the mutation twin of A: load1 10 on 4 cores, f=2.50, E=10 -> the same body passes.
+start_case scale  '10.00 1.00 1.00 2/500 9'  '# SUITE_TIMEOUT: 4' 'sleep 6'
+# C — the running count dominates load1 (lag cover): running 12 -> f=3.00, E=6.
+start_case running '1.00 1.00 1.00 12/500 9' '# SUITE_TIMEOUT: 2' 'sleep 3'
+# D — cap: load1 400 -> f=100 capped to 4.00, E=8; the body would sleep 30.
+start_case cap    '400.00 1.00 1.00 3/500 9' '# SUITE_TIMEOUT: 2' 'sleep 30'
+# E — re-sample: f=1.50 at D=4 (E=6); the probe raises load to f=3.00 at 5s, so
+#     the re-read at 6s extends to E=12 and the 8s body passes. Without the
+#     re-read it would die at 6.
+start_case resample '6.00 1.00 1.00 1/500 9' '# SUITE_TIMEOUT: 4' \
+  "sleep 5; printf '12.00 1.00 1.00 1/500 9\n' > \"$ROOT/resample/loadavg\"; sleep 3"
+# F — fast probe under heavy load: finishes before D, so no sample and no line.
+start_case fast   '400.00 1.00 1.00 3/500 9' '' 'exit 0'
+# G — unreadable load source: reads as idle, D=2, killed at D with legacy lines.
+start_case absent ABSENT                     '# SUITE_TIMEOUT: 2' 'sleep 6'
+wait
+
+out()  { cat "$ROOT/$1/out" 2>/dev/null; }
+rc()   { cat "$ROOT/$1/rc" 2>/dev/null; }
+secs() { cat "$ROOT/$1/elapsed" 2>/dev/null || echo 999; }
+has()  { grep -qE -- "$2" <<<"$(out "$1")" && echo true || echo false; }
+hasnt(){ grep -qE -- "$2" <<<"$(out "$1")" && echo false || echo true; }
+
+# A — idle is today's behaviour, byte for byte.
+assert "A idle: killed at D (4-5s) and [BUDGET] is the legacy shape" \
+  "$(has idle '^\[BUDGET\] probe-fixture-idle\.sh — [45]s of 4s \(1[0-2][0-9]%\)$')"
+assert "A idle: [TIMED OUT] is the legacy line, byte for byte" \
+  "$(has idle '^\[TIMED OUT\] probe-fixture-idle\.sh — exceeded 4s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
+assert "A idle: no 'effective' anywhere (f = 1 extends nothing)" "$(hasnt idle 'effective')"
+assert "A idle: runner exits non-zero" "$([[ "$(rc idle)" != 0 ]] && echo true || echo false)"
+
+# B — scale-up; the pair with A proves the load figure is causal.
+assert "B scale: same body as A now passes (1 passed, 0 failed)" "$(has scale 'Probes: 1 passed, 0 failed')"
+assert "B scale: no [TIMED OUT]" "$(hasnt scale 'TIMED OUT')"
+assert "B scale: [BUDGET] shows declared 4s, effective 10s, f=2.50 from load1 10.00, cores 4" \
+  "$(has scale '^\[BUDGET\] probe-fixture-scale\.sh — [67]s of 4s declared, 10s effective \(f=2\.50 from load1 10\.00, running 2, 4 cores; cap 4x\) \(1[5-7][0-9]%\)$')"
+
+# C — the running count stands in for a lagging load1.
+assert "C running: f taken from the running count (f=3.00, effective 6s) and the probe passes" \
+  "$(has running '^\[BUDGET\] probe-fixture-running\.sh — [34]s of 2s declared, 6s effective \(f=3\.00 from load1 1\.00, running 12, 4 cores; cap 4x\)')"
+assert "C running: 1 passed, 0 failed" "$(has running 'Probes: 1 passed, 0 failed')"
+
+# D — the cap.
+assert "D cap: f clamps to 4.00 and the probe dies at 4 x D = 8s" \
+  "$(has cap '^\[TIMED OUT\] probe-fixture-cap\.sh — exceeded 8s effective \(2s declared, load-extended: f=4\.00 from load1 400\.00, running 3, 4 cores; cap 4x\)$')"
+assert "D cap: died within the cap (8-12s, body wanted 30s); % is of the DECLARED budget" \
+  "$(has cap '^\[BUDGET\] probe-fixture-cap\.sh — ([89]|1[0-2])s of 2s declared, 8s effective .* \(([4-6][0-9]{2})%\)$')"
+
+# E — re-sample at the effective deadline.
+assert "E resample: the re-read extended to 12s and the 8s body passed" \
+  "$(has resample '^\[BUDGET\] probe-fixture-resample\.sh — ([89]|10)s of 4s declared, 12s effective \(f=3\.00 from load1 12\.00')"
+assert "E resample: 1 passed, 0 failed" "$(has resample 'Probes: 1 passed, 0 failed')"
+
+# F — a fast probe never samples.
+assert "F fast: untagged fast probe stays quiet under heavy load (no [BUDGET])" "$(hasnt fast '\[BUDGET\]')"
+assert "F fast: 1 passed, 0 failed" "$(has fast 'Probes: 1 passed, 0 failed')"
+
+# G — unreadable source fails toward the declared budget.
+assert "G absent: unreadable load source = idle: legacy [TIMED OUT] at 2s" \
+  "$(has absent '^\[TIMED OUT\] probe-fixture-absent\.sh — exceeded 2s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
+assert "G absent: no 'effective' anywhere" "$(hasnt absent 'effective')"
+
+if [[ "$FAIL" -ne 0 ]]; then
+  for c in idle scale running cap resample fast absent; do
+    echo "--- case $c (rc=$(rc "$c"), run $(secs "$c")s):"
+    grep -E '^\[(BUDGET|TIMED OUT)\]|^Probes:' <<<"$(out "$c")" | sed 's/^/     /'
+  done
+fi
+echo "$PASS passed, $FAIL failed"
+[[ "$FAIL" -eq 0 ]]
