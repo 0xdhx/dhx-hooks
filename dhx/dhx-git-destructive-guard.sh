@@ -314,6 +314,15 @@
 #   - ENVIRONMENT: `--config-env alias.<n>=<VAR>` for the invoked name blocks (VAR's value is
 #     not visible); so does a non-builtin when the command line passes an `alias.` key through
 #     GIT_CONFIG_COUNT / KEY_n / VALUE_n or GIT_CONFIG_PARAMETERS.
+#   - GIT_DIR / GIT_COMMON_DIR (addendum, same day): a value this command line gives either
+#     (`GIT_DIR=<v> git rh`, `env GIT_DIR=<v> …`, `export GIT_DIR=<v>; git rh`) is read from the
+#     text (_env_sets: literal, quoted, or a leading ~ / $HOME) and the lookup runs once more
+#     under it (`env GIT_DIR=<v> git -C <cwd> config …`, so a relative value resolves as git
+#     resolves it); every assignment counts, whichever git it precedes, beside the plain
+#     lookup. A value the guard cannot know (`$X`, `$( )`, empty) fails CLOSED for a
+#     non-builtin subcommand, except under a command word completed at run time (word 1 is
+#     only read as git's subcommand speculatively there: the census's two false blocks were
+#     `"$@" git clone …` and `$X bash …`). GIT_WORK_TREE does not change which config is read.
 #   - VALUE-TAKING GLOBALS: --config-env, --attr-source and --shallow-file consume their value
 #     (`git --attr-source HEAD reset --hard` read `HEAD` as the subcommand before).
 # The block reason names the alias chain and body and says to run the expanded command.
@@ -325,7 +334,10 @@
 # (judged when the alias runs); GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM naming a planted file;
 # an alias in Git for Windows' own config behind `git.exe` (the lookup runs Linux git); a `!`
 # body inheriting GIT_DIR from --git-dir (judged at the top level only) or reading its
-# arguments through a function's "$@"; `help.autocorrect` running a misspelled subcommand; on
+# arguments through a function's positional parameters (`"$@"`, `$1`, `$*`: `!f() { git reset
+# $1; }; f` invoked with --hard); an expansion judged through a GIT_DIR value is judged against
+# the shell's cwd, as a literal `GIT_DIR=… git clean -f` is; `help.autocorrect` running a
+# misspelled subcommand; on
 # the legacy splitter, a quoted inline or planted body (whitespace-split); a subcommand
 # completed at run time.
 #
@@ -514,7 +526,10 @@ _alias_matches() {
 # (`-C /`): a repo-local alias there is not seen (stated residual). A failing lookup reads as
 # "no alias", the guard's fail-open convention for its git calls (is_primary): git's own
 # resolution reads the same config and fails the same way (a bad -C dir, a malformed file).
-ALIAS_BODY=""
+ALIAS_BODY="" ALIAS_FROM=""
+# ALIAS_ENV: `NAME=value` words the lookup runs under (`env …`): a GIT_DIR / GIT_COMMON_DIR
+# this command line sets (_env_sets), so the lookup reads the repo the command will.
+ALIAS_ENV=()
 _alias_lookup() {
   local name="$1" run_cwd="$2"; shift 2
   local -a gp=("$@") rp=() recs=()
@@ -533,7 +548,8 @@ _alias_lookup() {
     _alias_key "${kv%%=*}" && _alias_matches "$name" || continue
     found=1 body="${kv#*=}"
   done
-  if [[ $found -eq 1 ]]; then ALIAS_BODY="$body"; return 0; fi
+  if [[ $found -eq 1 ]]; then ALIAS_BODY="$body" ALIAS_FROM=inline; return 0; fi
+  ALIAS_FROM=config
   if _replay_args "$run_cwd" "${gp[@]}"; then
     rp=("${REPLAY[@]}")
   else
@@ -549,7 +565,7 @@ _alias_lookup() {
     done
   fi
   # -z: `<key>\n<value>\0` per entry (a value-less entry has no \n).
-  mapfile -d '' -t recs < <(git "${rp[@]}" config --get-regexp -z '^alias\.' 2>/dev/null)
+  mapfile -d '' -t recs < <(env "${ALIAS_ENV[@]}" git "${rp[@]}" config --get-regexp -z '^alias\.' 2>/dev/null)
   for r in "${recs[@]}"; do
     [[ "$r" == *$'\n'* ]] || continue
     _alias_key "${r%%$'\n'*}" && _alias_matches "$name" || continue
@@ -557,6 +573,70 @@ _alias_lookup() {
   done
   [[ $found -eq 1 ]] || return 1
   ALIAS_BODY="$body"
+}
+
+# _shell_word <text> — read the shell word <text> starts with into SV when its value is fixed in
+# the text: unquoted or quoted literal characters, a leading `~` / `$HOME` / `${HOME}`. Returns 1
+# for any other expansion (`$X`, `$( )`, a backtick) or a backslash: the value is not known.
+SV=""
+_shell_word() {
+  local t="$1" c q="" k=0 n
+  SV=""
+  case "$t" in
+    '~/'*|'$HOME/'*|'${HOME}/'*) SV="$HOME"; t="/${t#*/}" ;;
+    '~'|'$HOME'|'${HOME}') SV="$HOME"; t="" ;;
+    '~'[[:space:]\;\&\|\)]*|'$HOME'[[:space:]\;\&\|\)]*|'${HOME}'[[:space:]\;\&\|\)]*)
+      SV="$HOME"; t="${t#\~}"; t="${t#\$HOME}"; t="${t#\$\{HOME\}}" ;;
+  esac
+  n=${#t}
+  while [[ $k -lt $n ]]; do
+    c="${t:k:1}"
+    if [[ -z "$q" ]]; then
+      case "$c" in
+        [[:space:]]|';'|'&'|'|'|'('|')'|'<'|'>') break ;;
+        "'"|'"') q="$c" ;;
+        '$'|'`'|'\') return 1 ;;
+        *) SV+="$c" ;;
+      esac
+    elif [[ "$c" == "$q" ]]; then
+      q=""
+    elif [[ "$q" == '"' && ( "$c" == '$' || "$c" == '`' || "$c" == '\' ) ]]; then
+      return 1
+    else
+      SV+="$c"
+    fi
+    k=$((k + 1))
+  done
+  [[ -z "$q" ]]
+}
+
+# _env_sets — the values this command line gives GIT_DIR / GIT_COMMON_DIR (`NAME=v git …`,
+# `export NAME=v`, `NAME=v; …`), which decide which repo's config git reads, as ENV_SETS: one
+# `\x1f`-joined set of NAME=value words per lookup. Every assignment counts, whichever git it
+# precedes (the text does not say which command a prefix reaches). Returns 1 when one of them
+# has a value this guard cannot know (an empty one included).
+ENV_SETS=()
+_env_sets() {
+  local name rest pre d c
+  local -a dirs=() commons=()
+  ENV_SETS=()
+  for name in GIT_DIR GIT_COMMON_DIR; do
+    rest="$CMD"
+    while [[ "$rest" == *"$name="* ]]; do
+      pre="${rest%%"$name="*}"
+      rest="${rest#*"$name="}"
+      # A longer name (MY_GIT_DIR=) is another variable.
+      [[ -n "$pre" && "${pre: -1}" == [[:alnum:]_] ]] && continue
+      _shell_word "$rest" && [[ -n "$SV" ]] || return 1
+      if [[ "$name" == GIT_DIR ]]; then dirs+=("$SV"); else commons+=("$SV"); fi
+    done
+  done
+  for d in "${dirs[@]}"; do ENV_SETS+=("GIT_DIR=$d"); done
+  for c in "${commons[@]}"; do
+    ENV_SETS+=("GIT_COMMON_DIR=$c")
+    for d in "${dirs[@]}"; do ENV_SETS+=("GIT_DIR=$d"$'\x1f'"GIT_COMMON_DIR=$c"); done
+  done
+  return 0
 }
 
 # _unknown_remap <index> <delta> <keep-tail> — SEG_UNKNOWN for an argv whose word <index> (the
@@ -589,6 +669,8 @@ _alias_shell() {
   local run_cwd="$1" body="$2"; shift 2
   local cmd="$body" a dir="" unk="" input out k=0
   for a in "$@"; do cmd+=" $a"; done
+  # A GIT_DIR / GIT_COMMON_DIR the lookup ran under reaches the body's own git calls too.
+  for a in "${ALIAS_ENV[@]}"; do printf -v a '%q' "$a"; cmd="export $a; $cmd"; done
   if _replay_args "$run_cwd" "${ALIAS_GP[@]}"; then
     dir=$(git "${REPLAY[@]}" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || dir=""
     if [[ -z "$dir" ]]; then
@@ -1054,10 +1136,34 @@ inspect_segment() {
     fi
     # Looked up from the shell's cwd even when the command word is completed at run time:
     # finding more aliases only judges more expansions, each still under gate_cwd.
-    _alias_lookup "$subcommand" "$RUNNING_CWD" "${global_prefix[@]}" || return 0
-    ALIAS_TRAIL+=("'$subcommand' = '$ALIAS_BODY'")
-    _judge_body "$ALIAS_BODY" 1
-    return
+    # GIT_DIR / GIT_COMMON_DIR set in this command line choose the repo whose config git
+    # reads: each visible value is looked up too, after the plain lookup; a value this guard
+    # cannot know fails closed (GIT ALIASES).
+    # Not under a command word completed at run time: there word 1 is read as the subcommand
+    # speculatively (`"$@" git clone …` reads `git`), and the census found only such reads.
+    if [[ "$CMD" == *GIT_DIR=* || "$CMD" == *GIT_COMMON_DIR=* ]] && ! _env_sets \
+       && [[ "$HEAD_KIND" != "unknown" ]]; then
+      BLOCK_REASON="'$subcommand' is not a git builtin, and this command sets GIT_DIR / GIT_COMMON_DIR to a value this guard cannot read, so it cannot tell which repo's alias runs$ALIAS_REMEDY"
+      return 1
+    fi
+    local -a env_sets=("" "${ENV_SETS[@]}")
+    local es rc
+    for es in "${env_sets[@]}"; do
+      ALIAS_ENV=()
+      [[ -n "$es" ]] && IFS=$'\x1f' read -ra ALIAS_ENV <<<"$es"
+      if _alias_lookup "$subcommand" "$RUNNING_CWD" "${global_prefix[@]}"; then
+        ALIAS_TRAIL+=("'$subcommand' = '$ALIAS_BODY'")
+        _judge_body "$ALIAS_BODY" 1
+        rc=$?
+        ALIAS_ENV=()
+        [[ $rc -eq 0 ]] || return 1
+        unset 'ALIAS_TRAIL[-1]'
+        # An inline definition wins whatever repo is read: no further lookup changes it.
+        [[ "$ALIAS_FROM" == inline ]] && break
+      fi
+    done
+    ALIAS_ENV=()
+    return 0
   fi
 
   case "$subcommand" in

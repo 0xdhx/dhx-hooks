@@ -2,7 +2,7 @@
 # probe-git-destructive-guard.sh
 #
 # Regression probe for dhx/dhx-git-destructive-guard.sh (PreToolUse:Bash).
-# SUITE_TIMEOUT: 90  (360 cells, 52 added 2026-10-11 for git aliases (13.6 s standalone at load 8); 39 before that at ~0.07 s each; each spawning the real hook plus git/rev-parse: 17.8 s alone at
+# SUITE_TIMEOUT: 90  (372 cells, 64 added 2026-10-11 for git aliases (13.6 s standalone at load 8); 39 before that at ~0.07 s each; each spawning the real hook plus git/rev-parse: 17.8 s alone at
 #   load average 33 on 2026-10-10 (BASE 7bcf703a, 242 cells: 15.3 s); it passed one commit-tier run
 #   and hit the 30 s default in the next at load 43 — 90 leaves ~3x the loaded standalone time)
 #
@@ -1164,6 +1164,34 @@ _run_al "$_D/norepo" "bash -c \"git -c alias.x='reset --hard' x\""
 _assert_block "AL37: an inline alias inside a bash -c body"
 _run_al "$_D/alias" '$(echo git) rh'
 _assert_block "AL38: a run-time command word with a persisted alias"
+
+# GIT_DIR / GIT_COMMON_DIR in the command line (2026-10-11 addendum): they choose the repo whose
+# config git reads, so the lookup reads it too; a value the guard cannot know fails closed for a
+# non-builtin. Negative control against 2eecf5b3's guard: AL39–AL44 and AL44r FAIL there
+# (AL39–AL43 are bypasses that really hard-reset, found by a blind refuter); AL46–AL50 pass on both.
+_run_al "$_D/norepo" "GIT_DIR=$_D/alias/.git git rh"
+_assert_block "AL39: GIT_DIR=<alias repo>/.git git rh from another cwd"
+_run_al "$_D/norepo" "GIT_DIR=$_D/alias/.git GIT_WORK_TREE=$_D/alias git rh"
+_assert_block "AL40: GIT_DIR + GIT_WORK_TREE prefix"
+_run_al "$_D/norepo" "export GIT_DIR='$_D/alias/.git'; git rh"
+_assert_block "AL41: an earlier export GIT_DIR"
+_run_al "$_D" "GIT_DIR=alias/.git git rh"
+_assert_block "AL42: a relative GIT_DIR resolves against the shell's cwd"
+_run_al "$_D/norepo" "env GIT_DIR=$_D/alias/.git git rh"
+_assert_block "AL43: env GIT_DIR=… git rh"
+_run_al "$_D/norepo" 'GIT_DIR=$X git rh'
+_assert_block "AL44: a GIT_DIR value the guard cannot know fails closed for a non-builtin"
+_reason "AL44r: …and says why" "*sets GIT_DIR / GIT_COMMON_DIR to a value this guard cannot read*"
+_run_al "$_D/norepo" "GIT_DIR=$_D/alias/.git git st"
+_assert_allow "AL46: GIT_DIR to a repo whose alias is harmless"
+_run_al "$_D/norepo" 'GIT_DIR=$X git status'
+_assert_allow "AL47: an unknown GIT_DIR before a builtin (no lookup, nothing to fail closed)"
+_run_al "$_D/norepo" "GIT_DIR=$_D/solo/.git git rh"
+_assert_allow "AL48: GIT_DIR to a repo without the alias"
+_run_al "$_D/alias" "GIT_DIR=$_D/solo/.git git rh"
+_assert_block "AL49: PIN — the cwd's alias still counts beside a GIT_DIR (the text cannot say which git a prefix reaches)"
+_run_al "$_D/norepo" 'export GIT_DIR="$X"; $W git clone a b'
+_assert_allow "AL50: PIN (census) — an unknown GIT_DIR does not fail closed on a run-time command word's speculative subcommand"
 
 # ── Non-vacuity: the two new classes must FAIL against the pre-fix arm ───────
 # A probe case that passes against the code it is meant to guard is testing
