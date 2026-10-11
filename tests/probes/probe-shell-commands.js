@@ -574,6 +574,202 @@ cell('a pipeline whose first stage reads stdin is not', `eval "$(grep -v x | cat
   ok('a filled-in form replaces the words as written', raw.includes('git push --force x') && !raw.includes('git push $c x'),
     JSON.stringify(raw));
 }
+// CD TARGET COMPLETED AT RUN TIME (2026-10-10, operator ruling R1(i)). K6: every word token
+// carries `subPos`, parallel to `subs` — where each substitution's output lands in the word's
+// dequoted text (`at`, -1 inside `${…}`) and whether it was double-quoted (`dq`). With
+// `{ revParse: true }` a cd / pushd target holding exactly one `git … rev-parse <path flag>`
+// substitution carries a structural descriptor; without options nothing changes.
+{
+  let tk = null;
+  try { tk = require(path.join(LIB, 'shell-tokenize.js')).tokenize; } catch { tk = null; }
+  const sp = (s) => {
+    const w = tk ? tk(s).tokens.find((t) => t.kind === 'word') : null;
+    return JSON.stringify(w ? w.subPos : null);
+  };
+  ok('K6: "$(a)"/x splices at 0, double-quoted', sp('"$(a)"/x') === '[{"at":0,"dq":true}]', sp('"$(a)"/x'));
+  ok('K6: /x$(b) splices at 2, bare', sp('/x$(b)') === '[{"at":2,"dq":false}]', sp('/x$(b)'));
+  ok('K6: a $( ) inside ${…} has at -1', sp('x${c:-$(d)}') === '[{"at":-1,"dq":false}]', sp('x${c:-$(d)}'));
+  const R = { revParse: true };
+  const rpOf = (str, opts) => {
+    const c = sc.extractCommands(str, opts).commands.find((x) => x.words[0] === 'cd');
+    return c ? c.revParse : 'no-cd';
+  };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  {
+    const d = rpOf('cd "$(git rev-parse --show-toplevel)"/sub', R);
+    ok('revParse: cd "$(git rev-parse --show-toplevel)"/sub → suffix /sub',
+      same(d, [{ i: 1, argv: ['rev-parse', '--show-toplevel'], pre: '', suf: '/sub', dq: true }]), JSON.stringify(d));
+  }
+  {
+    const d = rpOf('cd "$(git -C /p rev-parse --path-format=absolute --git-common-dir)/.."', R);
+    ok('revParse: -C /p and --path-format=absolute are kept, suffix /..',
+      same(d, [{ i: 1, argv: ['-C', '/p', 'rev-parse', '--path-format=absolute', '--git-common-dir'], pre: '', suf: '/..', dq: true }]),
+      JSON.stringify(d));
+  }
+  {
+    const d = rpOf('cd /x"$(git rev-parse --git-dir)"', R);
+    ok('revParse: a literal prefix is pre, not suf',
+      same(d, [{ i: 1, argv: ['rev-parse', '--git-dir'], pre: '/x', suf: '', dq: true }]), JSON.stringify(d));
+  }
+  {
+    const d = rpOf(`bash -c 'cd "$(git rev-parse --show-toplevel)" && git checkout -b x'`, R);
+    ok('revParse: a body cd carries the descriptor',
+      same(d, [{ i: 1, argv: ['rev-parse', '--show-toplevel'], pre: '', suf: '', dq: true }]), JSON.stringify(d));
+  }
+  for (const [label, str] of [
+    ['-c is never replayed', 'cd "$(git -c k=v rev-parse --show-toplevel)"'],
+    ['a second command in the substitution', 'cd "$(git rev-parse --show-toplevel; echo)"'],
+    ['rev-parse of a revision', 'cd "$(git rev-parse HEAD)"'],
+    ['two path flags', 'cd "$(git rev-parse --show-toplevel --git-dir)"'],
+    ['two substitutions in one word', 'cd "$(git rev-parse --show-toplevel)$(git rev-parse --git-dir)"'],
+    ['the substitution plus $X in one word', 'cd "$(git rev-parse --show-toplevel)/$X"'],
+    ['a -C value that is itself unknown', 'cd "$(git -C "$D" rev-parse --show-toplevel)"'],
+  ]) {
+    const d = rpOf(str, R);
+    ok(`revParse boundary: ${label} → no descriptor`, d === undefined, JSON.stringify(d));
+  }
+  ok('pin: extractCommands(str) without options never carries revParse',
+    sc.extractCommands('cd "$(git rev-parse --show-toplevel)" && git checkout -b x').commands.every((c) => !('revParse' in c)));
+  {
+    const input = 'cd "$(git rev-parse --show-toplevel)"/sub && git checkout -b x';
+    const run = (flag) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), flag],
+      { input, encoding: 'utf8' });
+    const f = run('--scoped').stdout.split('\0');
+    const ci = f.indexOf('cd');
+    const m = ci >= 1 ? /^0@1,#([A-Za-z0-9+/=]+)$/.exec(f[ci - 1]) : null;
+    let dec = null;
+    try { dec = m ? JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')) : null; } catch { dec = null; }
+    ok('CLI --scoped carries the descriptor as ,#<base64> on the cd scope field (0@1,#…)',
+      m && same(dec, [{ i: 1, argv: ['rev-parse', '--show-toplevel'], pre: '', suf: '/sub', dq: true }]),
+      JSON.stringify(ci >= 1 ? f[ci - 1] : f));
+    let js3 = null;
+    try { js3 = JSON.parse(run('--json').stdout); } catch { js3 = null; }
+    ok('pin: CLI --json carries no revParse key', js3 && js3.commands.every((c) => !('revParse' in c)), JSON.stringify(js3));
+  }
+}
+// R2 (operator ruling 2026-10-10, "Fill literals at top level") and the `homeKnown` option:
+// both opt-in; the library default and `--json` keep "top level is left to CC".
+{
+  const git = (str, opts) => sc.extractCommands(str, opts).commands.filter((c) => c.words[0] === 'git');
+  const cdOf = (str, opts) => sc.extractCommands(str, opts).commands.find((c) => c.words[0] === 'cd') || {};
+  const F = { fillTopLevel: true };
+  {
+    const g = git('F=--force; git push origin main $F', F)[0] || {};
+    ok('fillTopLevel: top-level $F is filled from a same-string literal', g.words && g.words[4] === '--force' && g.unknown === undefined,
+      JSON.stringify(g));
+  }
+  {
+    const g = git('F=--force; git push origin main $F')[0] || {};
+    ok('pin: without options top-level $F stays as written, unknown [4]', g.words && g.words[4] === '$F' &&
+      JSON.stringify(g.unknown) === '[4]', JSON.stringify(g));
+  }
+  {
+    const g = git('git push origin $1', F)[0] || {};
+    ok('fillTopLevel: a top-level positional stays unknown and unfilled', g.words && g.words[3] === '$1' &&
+      JSON.stringify(g.unknown) === '[3]', JSON.stringify(g));
+  }
+  {
+    const g = git('for b in main +main; do git push origin $b; done', F);
+    ok('fillTopLevel: a top-level loop variable gives one form per value, the second alt',
+      g.length === 2 && g[0].words[3] === 'main' && !g[0].alt && g[1].words[3] === '+main' && g[1].alt === true, JSON.stringify(g));
+  }
+  {
+    const c = cdOf('cd "$HOME/x"', { homeKnown: true });
+    ok('homeKnown: a leading $HOME is left as written and not unknown', c.words && c.words[1] === '$HOME/x' && c.unknown === undefined,
+      JSON.stringify(c));
+    const d = cdOf('cd "$HOME/$X"', { homeKnown: true });
+    ok('homeKnown: the rest of the word is still judged ($HOME/$X unknown)', JSON.stringify(d.unknown) === '[1]', JSON.stringify(d));
+    const e = git('git push origin -$HOME', { fillTopLevel: true, homeKnown: true })[0] || {};
+    ok('homeKnown: a non-leading -$HOME stays unknown (dash rule)', JSON.stringify(e.unknown) === '[3]', JSON.stringify(e));
+    const p = cdOf('cd "$HOME/x"');
+    ok('pin: without options cd "$HOME/x" is unknown [1]', JSON.stringify(p.unknown) === '[1]', JSON.stringify(p));
+  }
+  {
+    const input = 'F=--force; git push origin main $F';
+    const run = (flag) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), flag],
+      { input, encoding: 'utf8' });
+    const f = run('--scoped').stdout.split('\0');
+    const gi = f.indexOf('git');
+    ok('CLI --scoped fills the top-level $F (the git record holds --force)', gi >= 0 && f.slice(gi, gi + 5).includes('--force'),
+      JSON.stringify(f));
+    let js4 = null;
+    try { js4 = JSON.parse(run('--json').stdout); } catch { js4 = null; }
+    const jg = js4 && js4.commands.find((c) => c.words[0] === 'git');
+    ok('pin: CLI --json keeps $F with unknown [4]', jg && jg.words[4] === '$F' && JSON.stringify(jg.unknown) === '[4]', JSON.stringify(jg));
+  }
+}
+
+// judgeHead (2026-10-11, the git guard's COMMAND WORD; operator rulings F3 / F4): the command
+// word is judged as argument words are. Opt-in; `--scoped` sets it, the library default does not.
+{
+  const S = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true };
+  const cmds = (str, opts) => sc.extractCommands(str, opts).commands;
+  const withArg = (str, opts, a) => cmds(str, opts).find((c) => c.words.includes(a)) || {};
+  const u = (c) => JSON.stringify(c.unknown);
+  {
+    const c = withArg('$(echo git) reset --hard', S, 'reset');
+    ok('judgeHead: a $( ) command word is unknown [0] and subst [0]', c.words && c.words[0] === '' && u(c) === '[0]' &&
+      JSON.stringify(c.subst) === '[0]' && c.unresolvedAt === undefined, JSON.stringify(c));
+    const b = withArg('`echo git` reset --hard', S, 'reset');
+    ok('judgeHead: a backtick command word is unknown [0]', u(b) === '[0]', JSON.stringify(b));
+    const x = withArg('x$(echo git) reset', S, 'reset');
+    ok('judgeHead: a partial x$( ) command word is unknown [0]', x.words && x.words[0] === 'x' && u(x) === '[0]', JSON.stringify(x));
+    const v = withArg('$G reset --hard', S, 'reset');
+    ok('judgeHead: an unresolved $G command word is unknown [0], left as written', v.words && v.words[0] === '$G' && u(v) === '[0]',
+      JSON.stringify(v));
+    const g = withArg('git reset --hard', S, 'reset');
+    ok('judgeHead: a literal git command word is not unknown', g.words && g.words[0] === 'git' && g.unknown === undefined, JSON.stringify(g));
+  }
+  {
+    const f = withArg('G=git; $G reset --hard', S, 'reset');
+    ok('judgeHead: a $G head naming a same-string literal is filled (via $G)', f.words && f.words[0] === 'git' &&
+      f.unknown === undefined && (f.via || []).includes('$G'), JSON.stringify(f));
+    const q = cmds('G=git; $G commit -m "x; git reset --hard"', S);
+    ok('judgeHead: the filled head keeps a quoted message as one word', q.length === 1 && q[0].words[3] === 'x; git reset --hard',
+      JSON.stringify(q));
+    const m = withArg('G=echo; if false; then G=cd; fi; $G /tmp', S, '/tmp');
+    ok('judgeHead: values naming different commands are not filled (head unknown)', m.words && m.words[0] === '$G' && u(m) === '[0]',
+      JSON.stringify(m));
+    const s = withArg("G='git; echo'; $G reset --hard", S, 'reset');
+    ok('judgeHead: a filled value is split, never re-parsed (no ; separator)', s.words && s.words[0] === 'git;' && s.words[1] === 'echo',
+      JSON.stringify(s));
+    const a = withArg('G=A=1; $G reset --hard', S, 'reset');
+    ok('judgeHead: a value reading as an assignment is not filled', a.words && a.words[0] === '$G' && u(a) === '[0]', JSON.stringify(a));
+  }
+  {
+    const d = withArg('"$(dirname "$0")/deploy.sh" push --force', S, 'push');
+    ok('judgeHead: a quoted head with a fixed last path component is not unknown', d.words && d.words[0] === '/deploy.sh' &&
+      d.unknown === undefined, JSON.stringify(d));
+    const n = withArg('$(dirname $0)/deploy.sh push --force', S, 'push');
+    ok('judgeHead: an UNQUOTED $( )/x head stays unknown (it may word-split)', u(n) === '[0]', JSON.stringify(n));
+    const t = withArg('"$D/$X" push', S, 'push');
+    ok('judgeHead: an expansion after the last slash stays unknown', u(t) === '[0]', JSON.stringify(t));
+  }
+  {
+    const b = withArg("bash -c '$(echo git) reset --hard'", S, 'reset');
+    ok('judgeHead: a body head built at run time is still listed, unknown [0]', b.words && u(b) === '[0]', JSON.stringify(b));
+    const r = cmds("bash -c 'G=git; $G commit -m \"x; git reset --hard\"'", S);
+    ok('judgeHead: a body $G head is filled token-preserving (no invented reset)', !r.some((c) => c.words[1] === 'reset') &&
+      r.some((c) => c.words[0] === 'git' && c.words[3] === 'x; git reset --hard'), JSON.stringify(r));
+  }
+  {
+    const p = withArg('$(echo git) reset --hard', { fillTopLevel: true, homeKnown: true, revParse: true }, 'reset');
+    ok('pin: without judgeHead the --scoped-style fill leaves word 0 unlisted', p.words && p.unknown === undefined, JSON.stringify(p));
+    const j = withArg('$(echo git) reset --hard', undefined, 'reset');
+    ok('pin: the library default (--json) still lists word 0 as before', u(j) === '[0]' && JSON.stringify(j.subst) === '[0]',
+      JSON.stringify(j));
+    const o = sc.extractCommands("bash -c '$(echo git) reset --hard'");
+    ok('pin: the library default keeps that body head opaque and unlisted', o.opaque.length === 1 && !o.commands.some((c) => c.words.includes('reset')),
+      JSON.stringify(o.commands));
+  }
+  {
+    const run = (input) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'],
+      { input, encoding: 'utf8' }).stdout.split('\0');
+    const f = run('$(echo git) reset --hard');
+    const ri = f.indexOf('reset');
+    ok('CLI --scoped carries word 0 on the @ list (0@0)', ri >= 3 && f[ri - 2] === '0@0' && f[ri - 1] === '', JSON.stringify(f));
+  }
+}
 
 if (dr) {
   const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-shell-commands-'));

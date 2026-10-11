@@ -156,7 +156,7 @@
 #      heredoc bodies and quoted text kept as data, `NAME=` / env / command / timeout /
 #      sudo / nice wrappers and if / then / do / ! stripped, and bash -c / sh -c /
 #      eval / xargs / find -exec bodies, ( … ) subshells, `&`, $( … ) and backticks
-#      unwrapped. Only invoked when the command mentions `git`. If node or the CLI is
+#      unwrapped. Only invoked when the command passes the PREFILTER (COMMAND WORD). If node or the CLI is
 #      unavailable, the legacy whitespace / sed splitter runs instead. It is
 #      DEGRADED in both directions — quote- and wrapper-blind, so it misses
 #      `env A=1 git push --force` and blocks a quoted pattern like
@@ -167,8 +167,11 @@
 #      shell and inherits the enclosing one's cwd); subsequent `git` commands in that
 #      shell resolve their effective dir against it (catches `cd /common && git
 #      checkout -b x`, not `(cd /common); git checkout -b x`). A body `cd` with several
-#      filled-in values leaves several candidates and git is checked against each.
-#   3. If first token != `git`, segment is non-git — ALLOW.
+#      filled-in values leaves several candidates and git is checked against each. A
+#      target that is a `git … rev-parse <path flag>` substitution is EVALUATED per
+#      candidate dir (CD TARGET COMPLETED AT RUN TIME below).
+#   3. If the command word does not name git (COMMAND WORD: `git`, a path to git or
+#      git.exe, or a word completed at run time read as git), segment is non-git — ALLOW.
 #   4. Skip git global options to find the subcommand, RETAINING the ordered
 #      prefix (-C path, --git-dir[=], --work-tree[=], -c k=v / -c<k=v>, ...).
 #      Arg-takers consume the next token.
@@ -200,13 +203,86 @@
 # predicate. The word is consumed by the test, so it never counts as the `--` /
 # `--end-of-options` separator, as `-n` / `--dry-run`, or as a negator. The commit
 # arm (warn only) is unchanged. Since the tokenizer's K5 flags, a MIXED-quote word
-# (`'-'$F` in a body; `-$F` at top level, where nothing is filled in) is unknown too.
+# (`'-'$F` in a body or at top level) is unknown too, and so is `-$F` when F is not a
+# same-string literal; since 2026-10-10 (R2) top-level words are filled from same-string
+# literals before any arm reads them (TOP-LEVEL FILL below).
 # BOUNDARY: an unknown word whose known
 # text is empty or does not start with `-` (a ref from `$(git branch --show-current)`,
 # `HEAD:$(…)`, a message) and an unknown `--name=…` word
 # (`--force-with-lease=main:$(git rev-parse origin/main)`) never block. RESIDUALS
 # (stated): a whole-word substitution whose OUTPUT is `--force` or `+main`; an unquoted
 # substitution whose output word-splits into a flag; a subcommand built at run time.
+# Word 0 is listed too since 2026-10-11 (the extractor's judgeHead option): see COMMAND WORD.
+#
+# COMMAND WORD — 2026-10-11 (hooks docs/decisions.md 2026-10-11; operator rulings F1/F3/F4).
+# Until then only a literal `git` word 0 reached an arm, so `/usr/bin/git reset --hard`,
+# `$(echo git) reset --hard` and `G=git; $G reset --hard` all passed. Now:
+#   - PATH-QUALIFIED: word 0 names git when its basename (after the last `/`, or the whole
+#     word) is `git`, or `git.exe` in ANY case — drvfs runs `GIT.EXE` and `Git.Exe` as Git for
+#     Windows (measured 2026-10-11), while on a Linux filesystem `GIT` names another file, so
+#     plain `git` stays case-sensitive. The block reason names the path.
+#   - FILLED: a `$NAME` head naming same-string literals is filled by the extractor (top level
+#     and bodies), keeping the other words as tokenized; values naming different commands
+#     (`G=echo` or `G=cd`) are not filled, since an `alt` cd would drop the unchanged cwd.
+#   - COMPLETED AT RUN TIME: word 0 in the `@` list (a `$( )` / backtick, whole or partial, or
+#     an unresolved `$VAR`; not a head whose last path component is fixed, such as
+#     `"$(dirname "$0")/deploy.sh"`) is read AS git: words 1.. are judged as git's arguments
+#     and the reason says to write `git` literally. It may also be a WRAPPER (`$W git reset
+#     --hard` with W=command), so when that reading allows, the first later git word is judged
+#     as the command word (HEAD_KIND=wrapped). Either way the command word can hide its own
+#     globals (`G="git -C $R"`) or a chdir (`env -C`), so the primary-gated arms (clean,
+#     checkout, switch, add) judge UNKNOWN_DIR, as for an unknown cd target (R1(iii)): not
+#     judged unless an absolute -C in the visible words re-anchors it; reset and push block
+#     anywhere; the commit warn is skipped. `$EDITOR f`, `$(which python3) x.py` stay allowed.
+#   - PREFILTER: a call is extracted when, quotes and backslashes dropped, it holds `git` in
+#     any case, or a `$` / backtick plus a push / reset / clean / checkout / switch / add word
+#     (60-day corpus: 7,815 more calls, ~23 ms each).
+# Census (60 days, 475,462 calls; 10,519 replayed through both versions): 1 allow→block, a
+# declared shared primary where a literal `git add -A` blocks the same way; 0 block→allow.
+# RESIDUALS (stated): a substitution printing the WHOLE command (`$(echo git reset --hard)`);
+# `$(echo git) checkout -b x` in a primary (unknown dir, ruled F4); a renamed or symlinked git
+# (`g reset --hard`); on the legacy splitter, a quoted path holding a space.
+#
+# CD TARGET COMPLETED AT RUN TIME (2026-10-10, operator ruling R1(i), "Resolve, else
+# unjudged"). A cd / pushd target that is ONE command substitution whose body is exactly
+# `git [globals] rev-parse <--show-toplevel | --git-dir | --git-common-dir |
+# --absolute-git-dir>` (optionally `--path-format=absolute`), plus literal text around
+# it (`"$(git rev-parse --show-toplevel)"/sub`, `"$(git rev-parse --git-common-dir)/.."`),
+# is EVALUATED: for each candidate dir of the scope the guard runs that rev-parse
+# (read-only) as `git -C <dir> <the substitution's argv>`, then applies the prefix and
+# suffix. The globals admitted are `-C <p>`, `--git-dir[=]<p>`, `--work-tree[=]<p>`,
+# `--no-pager`, `-P` and `--no-optional-locks`; `-c` and every other global are never
+# replayed (they would run model-chosen git config in this process), so such a target is
+# not evaluated. The extractor recognises the shape structurally (revParseDescriptor, the
+# tokenizer's K6 splice position) and ships it on the `--scoped` scope field as
+# `,#<base64 JSON>`; this hook re-validates the argv grammar before running anything. A
+# rev-parse that fails or prints nothing leaves the directory UNKNOWN (UNKNOWN_DIR: the
+# primary-gated arms do not judge it as a primary). An UNQUOTED substitution whose
+# output holds whitespace or a glob character (`* ? [`) is unknown too: bash would split
+# or glob it. A relative result resolves against the shell's cwd, as the shell does.
+# R1(ii): a target `$NAME` / `${NAME}` naming a same-string literal is FILLED (top level
+# included, below). R1(iii): ANY other unknown target (`cd "$(mktemp -d)"`, `cd "$S"` with
+# S from the environment) makes the scope's directory UNKNOWN_DIR, never `$HOME` and never
+# a literal remainder: is_primary and declares_shared_primary return 1 for it, so clean,
+# checkout, switch, add and the commit warn do not judge it; the reset arm is unchanged
+# (every --hard blocks). A later absolute cd makes the scope known again, a relative cd
+# from it stays unknown, `cd -` restores the previous dir; an ABSOLUTE global `-C` on the
+# git command overrides the cwd, so `cd "$(mktemp -d)" && git -C <primary> checkout -b x`
+# is still judged (the replay starts at the last absolute -C). Rejected for R1, with the
+# measured 60-day cost: keep the prior dir (292 false blocks) and unknown = primary (432,
+# all scratch fixtures such as `S="$CLAUDE_JOB_DIR/tmp/mut"; cd "$S"; git init; git add -A`).
+# TOP-LEVEL FILL (R2, 2026-10-10): the CLI runs with --scoped only for this hook, and
+# --scoped fills same-string literal assignments into TOP-LEVEL words exactly as bodies
+# are, alternative values riding the `+` marker: `F=--force; git push origin main $F`
+# reads `--force` and blocks. Positionals and names this string never assigns stay
+# unknown; a word-leading `$HOME` stays as written (the extractor's homeKnown option) and
+# _expand_home resolves it.
+# RESIDUALS (stated): an env- or mktemp-sourced path that happens to be the primary is
+# unjudged (the operator's ruled residual); a WRAPPED rev-parse (`dirname "$(git rev-parse
+# --git-common-dir)"`, `2>/dev/null` inside the substitution) and a `-c` inside it are not
+# evaluated; an absolute --git-dir after an unknown cd (no absolute -C) is unjudged; an
+# unquoted substitution whose output holds whitespace or a glob character is unknown. (A
+# `$NAME` head is filled since 2026-10-11: COMMAND WORD.)
 #
 # HP-028 discipline: all command inspection uses here-strings (`<<<`),
 # never `cmd | grep -q`.
@@ -225,8 +301,13 @@ CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || echo "")
 # the parent's cwd). Absent, or not a directory → the process cwd.
 HOOK_CWD=$(jq -r '.cwd // ""' <<<"$INPUT" 2>/dev/null || echo "")
 [[ -n "$HOOK_CWD" && -d "$HOOK_CWD" ]] || HOOK_CWD="$PWD"
-# Every arm needs a `git` word; a command that never says git cannot trip one.
-[[ "$CMD" == *git* ]] || exit 0
+# Every arm needs a git command word: `git` in any case (`GIT.EXE`), or one completed at run
+# time (COMMAND WORD below) followed by a gated subcommand. Anything else cannot trip an arm.
+# Quotes and backslashes are dropped before matching: `g""it` and `re''set` run as git / reset.
+CMD_BARE="${CMD//[\"\'\\]/}"
+if [[ "${CMD_BARE,,}" != *git* ]]; then
+  [[ "$CMD" == *[\$\`]* && "$CMD_BARE" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]] || exit 0
+fi
 
 # ── Split the command into the simple commands that will execute ─────────
 # The shared extractor prints `<argc>\0<scope>[+][@i,j…]\0<word>\0…` per command
@@ -234,7 +315,10 @@ HOOK_CWD=$(jq -r '.cwd // ""' <<<"$INPUT" 2>/dev/null || echo "")
 # call; '0.3' = a subshell, $( ), pipeline stage or child shell inside it),
 # `+` marks an alternative form of the previous command (a body's variable with
 # several values) and `@i,j…` lists the word indices completed at run time
-# (UNKNOWN WORDS; absent when none, and from a CLI older than 2026-10-09). Its exit code is appended as one more NUL field so an
+# (UNKNOWN WORDS; absent when none, and from a CLI older than 2026-10-09). Inside the
+# `@` list a trailing `,#<base64>` carries the cd-target rev-parse descriptors (CD TARGET
+# COMPLETED AT RUN TIME; base64 of a JSON array, read into SEG_RP; absent from a CLI
+# older than 2026-10-10). Its exit code is appended as one more NUL field so an
 # extractor failure cannot pass for "no commands": anything but `__rc=0` drops
 # to the legacy splitter below.
 SELF_DIR=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
@@ -250,9 +334,16 @@ if command -v node >/dev/null 2>&1 && [[ -f "$SHELL_COMMANDS_CLI" ]]; then
 fi
 
 BLOCK_REASON=""
+# The current command word's kind (COMMAND WORD): "" = literal `git`, `path` = a path to
+# git, `unknown` = completed at run time, `wrapped` = a git word after an unknown one (the
+# index run_segment sets in HEAD_AT); HEAD_WORD is the word as extracted.
+HEAD_KIND="" HEAD_WORD="" HEAD_AT=""
 # The current command's unknown word indices as ",i,j," (from the CLI's `@` list;
 # empty on the legacy splitter path). See UNKNOWN WORDS in the header.
 SEG_UNKNOWN=""
+# The current command's rev-parse cd-target descriptors: the base64 payload after `,#` in
+# the CLI's `@` list (empty when none). See CD TARGET COMPLETED AT RUN TIME.
+SEG_RP=""
 # WARN channel (commit arm, v1): non-blocking advisory on exit 0 — HP-049:
 # systemMessage → user, hookSpecificOutput.additionalContext → model; plain
 # stdout on exit 0 is debug-log-only for PreToolUse:Bash, so these are the
@@ -263,6 +354,12 @@ WARN_REASON=""
 # redirects subsequent `git` segments (shell-state redirection). Empty = the
 # session cwd ($HOOK_CWD) — no redirection.
 RUNNING_CWD=""
+
+# A directory this hook cannot know (CD TARGET COMPLETED AT RUN TIME): a cd whose target
+# rev-parse failed. Every KNOWN entry of a scope's cwd list is "" (the session cwd) or an
+# absolute path, so a value that is non-empty and does not start with `/` can never be one;
+# the leading \x1f also keeps it out of any real relative path. Compare it quoted.
+UNKNOWN_DIR=$'\x1funknown-dir'
 
 # _expand_home <path> — the shell's own expansion of a leading `~`, `~/`, `$HOME` or
 # `${HOME}` (the extractor keeps them literal); anything else is printed unchanged.
@@ -278,6 +375,46 @@ _expand_home() {
   printf '%s' "$p"
 }
 
+# _replay_args <running-cwd> <global-prefix-token...> — sets REPLAY to the git argument
+# prefix that reaches the EFFECTIVE dir, shared by is_primary and declares_shared_primary.
+# A known running cwd: `-C <cwd>` (or the session cwd) then the retained prefix, as before.
+# UNKNOWN_DIR (CD TARGET COMPLETED AT RUN TIME): an absolute `-C` in the prefix overrides
+# the cwd, so the prefix from the LAST absolute -C on is replayed (earlier -C pairs dropped,
+# every other option kept in order); with none, return 1 — the dir is not judged. An
+# absolute --git-dir with no absolute -C stays unjudged (stated residual).
+REPLAY=()
+_replay_args() {
+  local run_cwd="$1"; shift
+  local -a gp=("$@")
+  local k=0 last=-1
+  REPLAY=()
+  if [[ "$run_cwd" != "$UNKNOWN_DIR" ]]; then
+    REPLAY=(-C "${run_cwd:-$HOOK_CWD}" "${gp[@]}")
+    return 0
+  fi
+  while [[ $k -lt ${#gp[@]} ]]; do
+    case "${gp[$k]}" in
+      -C) [[ "${gp[$((k + 1))]:-}" == /* ]] && last=$k; k=$((k + 2)); continue ;;
+      --git-dir|--work-tree|--namespace|--super-prefix|-c) k=$((k + 2)); continue ;;
+    esac
+    k=$((k + 1))
+  done
+  [[ $last -ge 0 ]] || return 1
+  k=0
+  while [[ $k -lt ${#gp[@]} ]]; do
+    case "${gp[$k]}" in
+      -C)
+        [[ $k -ge $last ]] && REPLAY+=(-C "${gp[$((k + 1))]:-}")
+        k=$((k + 2)); continue ;;
+      --git-dir|--work-tree|--namespace|--super-prefix|-c)
+        REPLAY+=("${gp[$k]}" "${gp[$((k + 1))]:-}"); k=$((k + 2)); continue ;;
+    esac
+    REPLAY+=("${gp[$k]}")
+    k=$((k + 1))
+  done
+  return 0
+}
+
 # is_primary <running-cwd> <global-prefix-token...> — true (return 0) when the
 # EFFECTIVE post-redirection gitdir is the common gitdir (the primary). Resolve
 # the effective dir by REPLAYING the retained ordered global prefix AND the
@@ -287,9 +424,10 @@ _expand_home() {
 # EFFECTIVE dir, NOT the hook cwd — a redirected command from a lane that
 # resolves to the common dir must report primary=true and BLOCK.
 is_primary() {
-  local run_cwd="$1"; shift
-  local -a gp=("$@")
-  local -a cdopt=(-C "${run_cwd:-$HOOK_CWD}")
+  # An unknown directory is not judged as a primary (R1(iii)) unless an absolute -C
+  # re-anchors it (_replay_args).
+  _replay_args "$@" || return 1
+  local -a rp=("${REPLAY[@]}")
   local absdir commondir
   # Replay the running-cwd redirection (cdopt) FIRST, then the retained git
   # global prefix (gp) — git applies -C/--git-dir in order; an empty effective
@@ -301,8 +439,8 @@ is_primary() {
   # entirely, regardless of how many -C are composed in the prefix. (Resolution
   # shape is the install-hooks.sh:76–82 --absolute-git-dir == --git-common-dir
   # test, hardened to absolute path-format.)
-  absdir=$(git "${cdopt[@]}" "${gp[@]}" rev-parse --path-format=absolute --absolute-git-dir 2>/dev/null) || return 1
-  commondir=$(git "${cdopt[@]}" "${gp[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  absdir=$(git "${rp[@]}" rev-parse --path-format=absolute --absolute-git-dir 2>/dev/null) || return 1
+  commondir=$(git "${rp[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
   [[ -n "$absdir" && -n "$commondir" ]] || return 1
   local abs_real common_real
   abs_real=$(readlink -f "$absdir" 2>/dev/null || echo "$absdir")
@@ -329,11 +467,10 @@ is_primary() {
 # ALLOW. A repo that has not declared writer-concurrency is not this arm's concern,
 # and `git add -A` cannot corrupt a tree nobody else is writing.
 declares_shared_primary() {
-  local run_cwd="$1"; shift
-  local -a gp=("$@")
-  local -a cdopt=(-C "${run_cwd:-$HOOK_CWD}")
+  _replay_args "$@" || return 1
+  local -a rp=("${REPLAY[@]}")
   local toplevel
-  toplevel=$(git "${cdopt[@]}" "${gp[@]}" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || return 1
+  toplevel=$(git "${rp[@]}" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || return 1
   [[ -n "$toplevel" ]] || return 1
   local cfg="$toplevel/.planning/config.json"
   [[ -f "$cfg" ]] || return 1
@@ -383,6 +520,17 @@ is_redirected() {
   return 1
 }
 
+# _is_git_word <word> — true when the word names git: its basename (after the last `/`, or the
+# whole word) is `git`, or `git.exe` in any case (drvfs resolves case-insensitively: GIT.EXE
+# runs Git for Windows; measured 2026-10-11). Plain `git` stays case-sensitive: on a Linux
+# filesystem `GIT` names a different file. See COMMAND WORD in the header.
+_is_git_word() {
+  # Quote characters only survive on the legacy splitter's raw tokens (`"/usr/bin/git"`).
+  local b="${1//[\"\']/}"
+  b="${b##*/}"
+  [[ "$b" == "git" || "${b,,}" == "git.exe" ]]
+}
+
 # _unknown_option <index> <word> — true when the extractor listed word <index> as
 # completed at run time (SEG_UNKNOWN) AND its known text is an option name: it
 # starts with `-` and holds no `=`. A `--name=$(…)` word keeps a literal option
@@ -390,6 +538,75 @@ is_redirected() {
 _unknown_option() {
   [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",$1,"* ]] || return 1
   [[ "$2" == -* && "$2" != *=* ]]
+}
+
+# _rp_valid_argv <argv…> — the cd-target rev-parse grammar (CD TARGET COMPLETED AT RUN
+# TIME), re-checked here before anything runs: path / no-arg globals, `rev-parse`, then
+# exactly one path flag plus at most one `--path-format=absolute`, nothing else.
+_rp_valid_argv() {
+  local -a a=("$@")
+  local n=${#a[@]} k=0 flags=0 pf=0
+  while [[ $k -lt $n && "${a[$k]}" != "rev-parse" ]]; do
+    case "${a[$k]}" in
+      -C|--git-dir|--work-tree) [[ $((k + 1)) -lt $n ]] || return 1; k=$((k + 2)) ;;
+      --git-dir=*|--work-tree=*|--no-pager|-P|--no-optional-locks) k=$((k + 1)) ;;
+      *) return 1 ;;
+    esac
+  done
+  [[ "${a[$k]:-}" == "rev-parse" ]] || return 1
+  k=$((k + 1))
+  while [[ $k -lt $n ]]; do
+    case "${a[$k]}" in
+      --show-toplevel|--git-dir|--git-common-dir|--absolute-git-dir) flags=$((flags + 1)) ;;
+      --path-format=absolute) pf=$((pf + 1)) ;;
+      *) return 1 ;;
+    esac
+    k=$((k + 1))
+  done
+  [[ $flags -eq 1 && $pf -le 1 ]]
+}
+
+# _rp_decode <word-index> — read word <index>'s descriptor from SEG_RP into RP_DQ,
+# RP_PRE, RP_SUF and RP_ARGV. Returns 1 when there is none or its argv fails the grammar.
+RP_DQ="" RP_PRE="" RP_SUF=""
+RP_ARGV=()
+_rp_decode() {
+  local -a f=()
+  mapfile -d '' -t f < <(jq -Rj --argjson i "$1" \
+    '@base64d | fromjson | map(select(.i == $i)) | first // empty | ((.dq|tostring), .pre, .suf, .argv[]) | (. + "\u0000")' \
+    <<<"$SEG_RP" 2>/dev/null)
+  [[ ${#f[@]} -ge 4 ]] || return 1
+  RP_DQ="${f[0]}"; RP_PRE="${f[1]}"; RP_SUF="${f[2]}"
+  RP_ARGV=("${f[@]:3}")
+  _rp_valid_argv "${RP_ARGV[@]}"
+}
+
+# _rp_eval <dir> — the directory the decoded target names when the shell is in <dir>:
+# `git -C <dir> <argv>` (path values through _expand_home, as the global prefix is), then
+# prefix + output + suffix, a relative result resolved against <dir> (the shell's cwd).
+# Prints it, or returns 1: rev-parse failed or printed nothing, or an unquoted output
+# would be word-split or globbed.
+_rp_eval() {
+  local dir="$1" out v t k=0
+  local -a a=()
+  while [[ $k -lt ${#RP_ARGV[@]} ]]; do
+    t="${RP_ARGV[$k]}"
+    case "$t" in
+      -C|--git-dir|--work-tree)
+        a+=("$t" "$(_expand_home "${RP_ARGV[$((k + 1))]:-}")"); k=$((k + 2)); continue ;;
+      --git-dir=*|--work-tree=*) a+=("${t%%=*}=$(_expand_home "${t#*=}")") ;;
+      *) a+=("$t") ;;
+    esac
+    k=$((k + 1))
+  done
+  out=$(git -C "$dir" "${a[@]}" 2>/dev/null) || return 1
+  [[ -n "$out" ]] || return 1
+  if [[ "$RP_DQ" != "true" ]] && [[ "$out" == *[[:space:]]* || "$out" == *[*?[]* ]]; then
+    return 1
+  fi
+  v=$(_expand_home "$RP_PRE$out$RP_SUF")
+  [[ "$v" == /* ]] || v="$dir/$v"
+  printf '%s' "$v"
 }
 
 # Returns:
@@ -402,9 +619,23 @@ inspect_segment() {
   local -a tokens=("$@")
   [[ ${#tokens[@]} -gt 0 ]] || return 0
 
-  # Strip leading shell-noise (a trimmed segment can start with empty token)
   local i=0
-  while [[ $i -lt ${#tokens[@]} && -z "${tokens[$i]}" ]]; do
+  HEAD_KIND="" HEAD_WORD="${tokens[0]}"
+  # A command word completed at run time may BE git (COMMAND WORD in the header): judge the
+  # rest as git's arguments; run_segment says so in the reason. Never a `cd` (a cd target is
+  # word 1), and the empty text it may carry is not shell noise to skip.
+  if [[ -n "$HEAD_AT" ]]; then
+    # The wrapper reading (run_segment): an unknown word 0 may be a wrapper (`command`, `env`,
+    # `sudo`), so the first later word naming git is the command word.
+    HEAD_KIND=wrapped
+    i=$HEAD_AT
+  elif [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",0,"* ]]; then
+    HEAD_KIND=unknown
+    i=1
+  fi
+
+  # Strip leading shell-noise (a trimmed segment can start with empty token)
+  while [[ -z "$HEAD_KIND" && $i -lt ${#tokens[@]} && -z "${tokens[$i]}" ]]; do
     i=$((i + 1))
   done
 
@@ -413,7 +644,7 @@ inspect_segment() {
   # `cd <path>` segment updates the running effective-cwd so subsequent `git`
   # segments resolve against it. Resolve relative paths against the prior
   # running cwd.
-  if [[ "${tokens[$i]:-}" == "cd" ]]; then
+  if [[ -z "$HEAD_KIND" && "${tokens[$i]:-}" == "cd" ]]; then
     local target
     target="$(_expand_home "${tokens[$((i + 1))]:-}")"
     if [[ -n "$target" ]]; then
@@ -427,9 +658,14 @@ inspect_segment() {
     return 0
   fi
 
-  # First token must be `git` (assignments and wrappers were stripped upstream)
-  [[ "${tokens[$i]:-}" == "git" ]] || return 0
-  i=$((i + 1))
+  # The command word must name git (assignments and wrappers were stripped upstream):
+  # `git`, or a path to it — `/usr/bin/git`, `./git`, `.../cmd/git.exe` (_is_git_word).
+  if [[ -z "$HEAD_KIND" || "$HEAD_KIND" == "wrapped" ]]; then
+    _is_git_word "${tokens[$i]:-}" || return 0
+    HEAD_WORD="${tokens[$i]}"
+    [[ "$HEAD_KIND" == "wrapped" || "$HEAD_WORD" == "git" ]] || HEAD_KIND=path
+    i=$((i + 1))
+  fi
 
   # ── Skip git global options to find the subcommand, RETAINING the ordered
   # prefix (codex HIGH — "skips but does not retain"). Every -C/--git-dir/
@@ -483,6 +719,14 @@ inspect_segment() {
 
   local subcommand="${tokens[$i]:-}"
   i=$((i + 1))
+
+  # The directory the primary-gated arms (clean, checkout, switch, add) judge. A command word
+  # completed at run time can hide its own globals (`G="git -C $R"; $G add -A`), so its
+  # directory is UNKNOWN_DIR, exactly as an unknown cd target's is (R1(iii)): not judged unless
+  # an absolute -C in the visible words re-anchors it. So can an unknown wrapper (`env -C`).
+  # reset and push do not read it.
+  local gate_cwd="$RUNNING_CWD"
+  [[ "$HEAD_KIND" == "unknown" || "$HEAD_KIND" == "wrapped" ]] && gate_cwd="$UNKNOWN_DIR"
 
   case "$subcommand" in
     push)
@@ -608,7 +852,7 @@ inspect_segment() {
       # ALLOW-FIRST: an explicit dry-run is non-destructive regardless.
       [[ $has_dryrun -eq 1 ]] && return 0
       [[ $has_force -eq 1 ]] || return 0
-      if is_primary "$RUNNING_CWD" "${global_prefix[@]}"; then
+      if is_primary "$gate_cwd" "${global_prefix[@]}"; then
         BLOCK_REASON="'clean $force_tok' force-cleans the common/primary gitdir (deletes untracked files tree-wide on the shared checkout)"
         return 1
       fi
@@ -643,7 +887,7 @@ inspect_segment() {
         j=$((j + 1))
       done
       [[ $is_create -eq 1 ]] || return 0
-      if is_primary "$RUNNING_CWD" "${global_prefix[@]}"; then
+      if is_primary "$gate_cwd" "${global_prefix[@]}"; then
         BLOCK_REASON="off-base branch-create 'checkout $create_tok' in the primary (retargets the shared HEAD symref; use 'worktree add -b' for isolated lanes)"
         return 1
       fi
@@ -682,7 +926,7 @@ inspect_segment() {
         j=$((j + 1))
       done
       [[ $is_create -eq 1 ]] || return 0
-      if is_primary "$RUNNING_CWD" "${global_prefix[@]}"; then
+      if is_primary "$gate_cwd" "${global_prefix[@]}"; then
         BLOCK_REASON="off-base branch-create 'switch $create_tok' in the primary (retargets the shared HEAD symref; use 'worktree add -b' for isolated lanes)"
         return 1
       fi
@@ -738,8 +982,8 @@ inspect_segment() {
       # BOTH predicates, in this order: primary-ness is cheap and rules out lanes
       # (where `add -A` is safe and common); the declaration is what separates a
       # SHARED primary from the 16 solo primaries where `add -A` is routine.
-      if is_primary "$RUNNING_CWD" "${global_prefix[@]}" \
-         && declares_shared_primary "$RUNNING_CWD" "${global_prefix[@]}"; then
+      if is_primary "$gate_cwd" "${global_prefix[@]}" \
+         && declares_shared_primary "$gate_cwd" "${global_prefix[@]}"; then
         BLOCK_REASON="'add $all_tok' stages the WHOLE index on a declared shared primary (sweeps a concurrent session's staged-but-uncommitted work into your next commit)"
         return 1
       fi
@@ -775,6 +1019,8 @@ inspect_segment() {
       # other arm STOPS there), so it is the first exposed to that class.
       # _skip_arg follows an opening quote to its closing token; unquoted args
       # consume exactly one token.
+      # A command word completed at run time is only judged where it would block (COMMAND WORD).
+      [[ "$HEAD_KIND" == "unknown" || "$HEAD_KIND" == "wrapped" ]] && return 0
       local seen_ddash=0
       local -a specs=()
       local j=$i
@@ -821,6 +1067,9 @@ inspect_segment() {
         fi
         k=$((k + 1))
       done
+      # Still derived from an unknown directory (no absolute -C re-anchored it): not judged
+      # (CD TARGET COMPLETED AT RUN TIME) — no warn.
+      [[ "$eff" == "$UNKNOWN_DIR"* ]] && return 0
       local s resolved
       for s in "${specs[@]}"; do
         case "$s" in
@@ -853,7 +1102,22 @@ inspect_segment() {
 # Inspect one command's words; on a block, print the refusal and exit 2.
 run_segment() {
   SEGMENT="$*"
-  inspect_segment "$@" && return 0
+  HEAD_AT=""
+  if inspect_segment "$@"; then
+    # A command word completed at run time may also be a WRAPPER (`$W git reset --hard` with
+    # W=command): judge again from the first later word naming git (COMMAND WORD).
+    [[ "$HEAD_KIND" == "unknown" ]] || return 0
+    local k=1 a=("$@")
+    while [[ $k -lt ${#a[@]} ]] && ! _is_git_word "${a[$k]}"; do k=$((k + 1)); done
+    [[ $k -lt ${#a[@]} ]] || return 0
+    HEAD_AT=$k
+    inspect_segment "$@" && return 0
+  fi
+  case "$HEAD_KIND" in
+    unknown) BLOCK_REASON="a command word completed at run time (a \$( ) / backtick substitution or an unresolved variable), read as git: $BLOCK_REASON — if git is meant, write \`git\` literally" ;;
+    wrapped) BLOCK_REASON="'$HEAD_WORD' after a command word completed at run time (it may be a wrapper such as command / env / sudo): $BLOCK_REASON" ;;
+    path) BLOCK_REASON="path-qualified git '$HEAD_WORD': $BLOCK_REASON" ;;
+  esac
   cat >&2 <<EOF
 BLOCKED: git destructive-op guard tripped on $BLOCK_REASON
 
@@ -916,6 +1180,9 @@ if [[ $EXTRACTED -eq 1 ]]; then
     [[ "$n" =~ ^[0-9]+$ ]] || break
     sc="${FIELDS[$((idx + 1))]:-0}"
     SEG_UNKNOWN=""
+    SEG_RP=""
+    # `,#<base64>` closes the `@` list (CD TARGET COMPLETED AT RUN TIME): cut it first.
+    if [[ "$sc" == *#* ]]; then SEG_RP="${sc#*#}"; sc="${sc%%#*}"; sc="${sc%,}"; fi
     if [[ "$sc" == *@* ]]; then SEG_UNKNOWN=",${sc#*@},"; sc="${sc%%@*}"; fi
     alt=0
     if [[ "$sc" == *+ ]]; then alt=1; sc="${sc%+}"; fi
@@ -930,17 +1197,26 @@ if [[ $EXTRACTED -eq 1 ]]; then
       while [[ $ci -lt $n && "${seg[$ci]}" =~ ^-[LPe@]+$ ]]; do ci=$((ci + 1)); done
       [[ "${seg[$ci]:-}" == "--" ]] && ci=$((ci + 1))
       target="${seg[$ci]:-}"
-      [[ "${seg[0]}" == "popd" || ( "${seg[0]}" == "pushd" && -z "$target" ) ]] && target="-"
-      [[ -n "$target" ]] || target="$HOME"
-      if [[ "$target" == "-" ]]; then
-        if [[ $alt -eq 0 ]]; then
-          cur="$(scope_cwds "$sc")"
-          SCOPE_CWDS[$sc]="${PREV_CWDS[$sc]-$cur}"
-          PREV_CWDS[$sc]="$cur"
+      # A target word completed at run time (CD TARGET COMPLETED AT RUN TIME): with a
+      # rev-parse descriptor it is evaluated per candidate dir below; without one every
+      # candidate becomes UNKNOWN_DIR — never the empty-target `$HOME` branch.
+      tunk=0
+      [[ "${seg[0]}" != "popd" && $ci -lt $n && -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",$ci,"* ]] && tunk=1
+      rp=0
+      if [[ $tunk -eq 1 && -n "$SEG_RP" ]] && _rp_decode "$ci"; then rp=1; fi
+      if [[ $tunk -eq 0 ]]; then
+        [[ "${seg[0]}" == "popd" || ( "${seg[0]}" == "pushd" && -z "$target" ) ]] && target="-"
+        [[ -n "$target" ]] || target="$HOME"
+        if [[ "$target" == "-" ]]; then
+          if [[ $alt -eq 0 ]]; then
+            cur="$(scope_cwds "$sc")"
+            SCOPE_CWDS[$sc]="${PREV_CWDS[$sc]-$cur}"
+            PREV_CWDS[$sc]="$cur"
+          fi
+          continue
         fi
-        continue
+        target="$(_expand_home "$target")"
       fi
-      target="$(_expand_home "$target")"
       if [[ $alt -eq 0 ]]; then
         CD_BASE[$sc]="$(scope_cwds "$sc")"
         PREV_CWDS[$sc]="${CD_BASE[$sc]}"
@@ -951,9 +1227,25 @@ if [[ $EXTRACTED -eq 1 ]]; then
       mapfile -d "$RS" -t bases <<<"${CD_BASE[$sc]:-$RS}"
       for b in "${bases[@]}"; do
         [[ "$b" == $'\n' ]] && continue
+        if [[ $tunk -eq 1 && $rp -eq 0 ]]; then
+          out+="$UNKNOWN_DIR$RS"
+          continue
+        fi
+        if [[ $rp -eq 1 ]]; then
+          if [[ "$b" == "$UNKNOWN_DIR" ]]; then
+            out+="$UNKNOWN_DIR$RS"
+          elif rpdir="$(_rp_eval "${b:-$HOOK_CWD}")"; then
+            out+="$rpdir$RS"
+          else
+            out+="$UNKNOWN_DIR$RS"
+          fi
+          continue
+        fi
         case "$target" in
           /*) out+="$target$RS" ;;
-          *) out+="${b:-$HOOK_CWD}/$target$RS" ;;
+          *)
+            # A relative cd from an unknown directory stays unknown.
+            if [[ "$b" == "$UNKNOWN_DIR" ]]; then out+="$UNKNOWN_DIR$RS"; else out+="${b:-$HOOK_CWD}/$target$RS"; fi ;;
         esac
       done
       SCOPE_CWDS[$sc]="$out"
@@ -973,6 +1265,10 @@ else
     [[ -n "$LINE" ]] || continue
     read -ra LEGACY_TOKENS <<<"$LINE" || continue
     [[ ${#LEGACY_TOKENS[@]} -gt 0 ]] || continue
+    # No unknown list here: a first token holding `$` or a backtick is the command word
+    # completed at run time (COMMAND WORD), as far as a quote-blind split can tell.
+    SEG_UNKNOWN=""
+    [[ "${LEGACY_TOKENS[0]}" == *[\$\`]* ]] && SEG_UNKNOWN=",0,"
     run_segment "${LEGACY_TOKENS[@]}"
   done <<<"$SPLIT"
 fi

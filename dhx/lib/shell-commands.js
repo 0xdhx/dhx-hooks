@@ -9,7 +9,7 @@
 //     resolved `$NAME` head as not-fully-known. A NEW unwrap that appends arguments or turns one
 //     written command into several non-`alt` commands must be added to that hook's verdict too.
 //
-// extractCommands(str) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, unknown?, out?, dups? }], opaque, markers, redirects }
+// extractCommands(str, opts?) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, unknown?, revParse?, out?, dups? }], opaque, markers, redirects }
 // `subst`: the indices of the words that held a `$( )`, backtick or `<( )` substitution in an
 // unquoted or double-quoted part (a single-quoted part never holds one; the word's first quote
 // style is irrelevant, so `'--'$(printf force)` is marked); the word's text keeps only the
@@ -17,9 +17,39 @@
 // treat these as unknown. Absent when none does.
 // `unknown` (2026-10-09): the sorted indices of every word whose value is not knowable at hook
 // time — every `subst` index; in a body form, every word expandWord reports unknown (the first of
-// them is `unresolvedAt`); at top level, where nothing is filled in, every word holding an
-// expanding `$`. A consumer that judges a word's value (a flag test, a path test) treats these as
-// completed at run time. Absent when empty.
+// them is `unresolvedAt`); at top level, where nothing is filled in (without fillTopLevel), every
+// word holding an expanding `$`; with fillTopLevel, top-level words are judged as body words are.
+// A consumer that judges a word's value (a flag test, a path test) treats these as completed at
+// run time. Absent when empty.
+// EXTRACTOR OPTIONS (2026-10-10), all off by default; only the CLI under `--scoped` (the git
+// guard) sets them, so deny-rules.js, the scope guard, gh-issue-write, the shell oracle and the
+// inner `extractCommands(sub)` of a file-read check see exactly what they saw before.
+//   revParse  a word holding exactly one `git [path globals] rev-parse <path flag>`
+//             substitution plus literal text (the git guard reads it on cd / pushd targets) gets
+//             a descriptor in `revParse: [{ i, argv, pre, suf, dq }]` (`i` = its index in the
+//             EMITTED words), read from the tokenizer's K6 `subPos` splice position, so a suffix
+//             (`"$(…)"/sub`) is told from a prefix (`/x"$(…)"`). Grammar and the `-c` exclusion:
+//             revParseDescriptor below. The git guard runs that rev-parse (operator ruling R1(i)).
+//   fillTopLevel  top-level commands are filled exactly as body commands are (ARGUMENT slots
+//             below: argForms / expandWord, alternative forms as `alt`), so `F=--force; git push
+//             origin main $F` reads `--force` (operator ruling R2). argForms never fills the
+//             head word (a `$NAME` head is judgeHead's, below); positionals stay unknown (no
+//             `bash -c` argument list at top level); a filled word still unknown keeps its index.
+//   homeKnown a word-LEADING `$HOME` / `${HOME}` with no operator that this string never
+//             assigns is left as written and is not unknown by itself, in top-level and body
+//             words alike; the rest of the word is still judged, and a non-leading `-$HOME`
+//             stays unknown. The git guard expands it (_expand_home).
+//   judgeHead (2026-10-11) the COMMAND word is judged as argument words are. On the argForms
+//             path word 0 is listed in `subst` / `unknown` when it held a substitution (whole or
+//             partial: `$(…)`, a backtick, `x$(…)`) or an expansion left unfilled — unless its
+//             last path component is fixed (fixedBasename: `"$(dirname "$0")/deploy.sh"`);
+//             `unresolvedAt` never points at it. A `$NAME` / `${NAME}` head (literal suffix
+//             allowed) naming same-string literal values is FILLED (fillHead): each value's words
+//             replace it, the rest stay as tokenized, and the command is walked again, so
+//             wrappers, `bash -c` and `eval` heads unwrap (`G=git; $G reset --hard` reads `git
+//             reset --hard`, via `$G`). In a body this replaces resolveHead, which re-parses
+//             joined text, and a body head that stays runtime-built is still listed (head
+//             unknown) besides being opaque. The `--json` top-level path already listed word 0.
 // `out`: the targets of the command's output redirections (`>`, `>>`, `>|`, `&>`, `2>`, read-write
 // `<>`), dequoted, in order; absent when there are none. `>&N`
 // duplications are not targets; they are listed, as written (`>&3`, `2>&1`), in `dups`.
@@ -86,6 +116,7 @@
 // A value still unknown — or one past the 16-form cap — is marked `unresolvedAt`, the index of
 // its word, and deny-rules.js refuses it only when a wildcard / prefix rule could still match
 // at that position. Residual (stated): xargs `-I {}` / find `{}` placeholders are literal.
+// The `fillTopLevel` option (EXTRACTOR OPTIONS) applies the same fill to top-level commands.
 //
 // The tokenizer splits `&&` `||` `|` `(` `)` everywhere, so `[[ a && b ]]` tests, `name=( … )`
 // array literals and `case` arm patterns arrive as several segments; their tails are skipped as
@@ -628,7 +659,10 @@ function mutatesPositionals(script) {
 }
 
 class Extractor {
-  constructor() {
+  // `opts`: { fillTopLevel, homeKnown, revParse }, all off by default (see the header's
+  // EXTRACTOR OPTIONS paragraph). Only the CLI under `--scoped` sets them.
+  constructor(opts) {
+    this.opts = opts || {};
     this.commands = [];
     this.opaque = [];
     this.markers = new Set();
@@ -703,6 +737,14 @@ class Extractor {
     return vals.map((v) => (v.text === '' && op && op[0] === ':' ? dflt : v.text));
   }
 
+  // homeKnown, unfilled top level: the word's only expansion is a leading `$HOME` / `${HOME}`
+  // this string never assigns (expandWord applies the same rule to filled words).
+  homeOnly(x) {
+    if (!this.opts.homeKnown || x.quoted === 'single' || mixedExpansion(x) || heldSubstitution(x) || this.vars.has('HOME')) return false;
+    const m = /^\$(?:HOME\b|\{HOME\})/.exec(x.text);
+    return !!m && !LEFT_EXPANSION_RE.test(x.text.slice(m[0].length));
+  }
+
   // One word with its references filled in: alternatives { parts, unknown, changed }. `parts` is
   // the words it becomes (an unquoted value splits on whitespace and an empty one vanishes; "$@"
   // is one word per argument, none without arguments). `unknown`: some part is not knowable
@@ -725,9 +767,16 @@ class Extractor {
     let capped = false;
     let last = 0;
     let m;
+    let homeRef = '';
     while ((m = re.exec(x.text))) {
-      const vals = this.refValues(m[1] || m[4], m[2], m[3]);
+      let vals = this.refValues(m[1] || m[4], m[2], m[3]);
       if (vals !== null) changed = true;
+      // homeKnown: a word-LEADING `$HOME` / `${HOME}` with no operator that this string never
+      // assigns stays as written and is not unknown by itself (the git guard expands it).
+      if (vals === null && this.opts.homeKnown && m.index === 0 && (m[1] || m[4]) === 'HOME' && !m[2]) {
+        vals = [m[0]];
+        homeRef = m[0];
+      }
       const lit = x.text.slice(last, m.index);
       const next = [];
       for (const a of alts) {
@@ -744,7 +793,7 @@ class Extractor {
       let parts = text.split(ARG_SEP);
       if (x.quoted === 'none') parts = parts.flatMap((p) => p.split(/\s+/)).filter((p) => p !== '');
       parts = parts.filter((p) => p !== NO_WORDS).map((p) => p.split(NO_WORDS).join(''));
-      const unknown = a.unknown || sub || capped || mixed || LEFT_EXPANSION_RE.test(text);
+      const unknown = a.unknown || sub || capped || mixed || LEFT_EXPANSION_RE.test(homeRef ? text.slice(homeRef.length) : text);
       return { parts, unknown, changed };
     });
   }
@@ -754,12 +803,20 @@ class Extractor {
   // knowable here (deny-rules.js reads it), `unk` every such word (each part of an unknown
   // alternative; a form cut by the 16-form cap gets the index where the cut word starts).
   argForms(w) {
-    let forms = [{ words: [w[0].text], at: undefined, subst: [], unk: [] }];
+    // judgeHead: the command word is listed like any other word completed at run time.
+    // A head whose last path component is fixed (fixedBasename) names a known command whatever
+    // its directory prints, so it is not listed: `"$(dirname "$0")/deploy.sh"` is deploy.sh.
+    const h = this.opts.judgeHead ? w[0] : null;
+    const hSub = !!h && heldSubstitution(h) && !fixedBasename(h);
+    const hUnk = hSub || (!!h && (h.expBare || h.expDouble || mixedExpansion(h)) && !this.homeOnly(h) && !fixedBasename(h));
+    let forms = [{ words: [w[0].text], at: undefined, subst: hSub ? [0] : [], unk: hUnk ? [0] : [], rp: [] }];
     let changed = false;
     for (let i = 1; i < w.length; i++) {
       const alts = this.expandWord(w[i]);
       if (alts.some((a) => a.changed)) changed = true;
       const sub = heldSubstitution(w[i]);
+      // A descriptor word holds no `$`, so it expands to exactly one part at f.words.length.
+      const rpd = this.opts.revParse ? revParseDescriptor(w[i]) : null;
       const next = [];
       for (const f of forms) {
         for (const a of alts) {
@@ -768,6 +825,7 @@ class Extractor {
             words: f.words.concat(a.parts), at: f.at === undefined && a.unknown ? f.words.length : f.at, start: f.words.length,
             subst: sub ? f.subst.concat(idx) : f.subst,
             unk: a.unknown ? f.unk.concat(idx.length ? idx : [f.words.length]) : f.unk,
+            rp: rpd && a.parts.length === 1 ? f.rp.concat([{ i: f.words.length, ...rpd }]) : f.rp,
           });
         }
       }
@@ -780,7 +838,44 @@ class Extractor {
       }
       forms = next.slice(0, MAX_VARIANTS);
     }
-    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk }));
+    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk, rp: f.rp }));
+  }
+
+  // judgeHead, top level and bodies alike: a head that is `$NAME` / `${NAME}`, optionally with a
+  // literal suffix (`$T/x.sh`), naming same-string literal values. Each value's words (split as
+  // the shell splits an unquoted expansion) replace it, the other words stay as tokenized —
+  // never re-joined and re-parsed, so a quoted `-m "a; b"` stays one word — and the command is
+  // walked again (wrappers, `bash -c`, `eval` unwrap); a second or later value's first command
+  // is an `alt`. Returns false, leaving the head to argForms (which lists it unknown), when a
+  // value is not knowable or would not run as written: empty, an assignment or a reserved word
+  // (bash recognises neither after expansion), or still expanding; or when the values name
+  // different commands.
+  fillHead(w, ctx, via, depth, inBody) {
+    const x = w[0];
+    if (x.quoted === 'single' || heldSubstitution(x) || mixedExpansion(x) || this.vars.has('IFS')) return false;
+    // `$NAME`, `${NAME}`, or either with a literal suffix (`$T/x.sh`) holding no whitespace.
+    const m = HEAD_REF_RE.exec(x.text);
+    if (!m || /\s/.test(m[3])) return false;
+    const name = m[1] || m[2];
+    const vals = this.vars.get(name);
+    if (!vals || !vals.length || vals.length > MAX_VARIANTS || vals.some((v) => v.subs.length)) return false;
+    const forms = vals.map((v) => {
+      const t = v.text + m[3];
+      return x.quoted === 'none' ? t.split(/\s+/).filter((p) => p !== '') : [t];
+    });
+    if (forms.some((f) => !f.length || ASSIGNMENT_SPLIT_RE.test(f[0]) || LEADING_KEYWORDS.has(f[0]) ||
+        f.some((p) => /[$`]/.test(p)))) return false;
+    // Values naming DIFFERENT commands (`G=echo` or `G=cd`) are not alternative forms of one
+    // command: a consumer reading `alt` as "same command, other value" would drop the cwd the
+    // non-cd value leaves in place. Such a head stays unknown.
+    if (new Set(forms.map((f) => f[0])).size > 1) return false;
+    forms.forEach((f, k) => {
+      const start = this.commands.length;
+      const head = f.map((text) => ({ kind: 'word', text, quoted: 'single', seg: x.seg }));
+      this.command(head.concat(w.slice(1)), ctx, via.concat(`$${name}`), depth + 1, inBody);
+      if (k > 0 && this.commands.length > start) this.commands[start].alt = true;
+    });
+    return true;
   }
 
   // A body head that is one variable: walk each same-string literal value in its place.
@@ -1009,26 +1104,40 @@ class Extractor {
     if (st.lookup || !st.words.length) return;
     const w = st.words;
     const headText = w[0].text;
+    // judgeHead: a `$NAME` head naming same-string literals is filled, at any depth (fillHead).
+    if (this.opts.judgeHead && depth < MAX_DEPTH && this.fillHead(w, ctx, via, depth, inBody)) return;
     // A runtime-built head inside a body: the command that will run is not knowable.
     if (inBody && (headText.includes('$') || headText.includes('`') || (headText === '' && (w[0].subs || []).length))) {
-      if (this.resolveHead(w, via, depth)) return;
+      // judgeHead never re-walks a joined value (resolveHead re-parses dequoted text, so a
+      // quoted `-m "x; y"` would become two commands); fillHead already took what it can.
+      if (!this.opts.judgeHead && this.resolveHead(w, via, depth)) return;
       this.markers.add('opaque');
       this.opaque.push({ via, text: w.map((x) => x.text).join(' ') });
-      return;
+      // judgeHead: the command is still listed, its head unknown (argForms), so its arguments
+      // can be judged; the `--scoped` stream carries no opaque list.
+      if (!this.opts.judgeHead) return;
     }
-    if (!inBody) {
+    if (!inBody && !this.opts.fillTopLevel) {
       const entry = { words: w.map((x) => x.text), via, scope: this.scope };
       const subst = w.flatMap((x, i) => (heldSubstitution(x) ? [i] : []));
       if (subst.length) entry.subst = subst;
-      // At top level nothing is filled in: a word holding an expanding `$` (K5 flags) is unknown too.
-      const unknown = indexUnion(subst, w.flatMap((x, i) => (x.expBare || x.expDouble ? [i] : [])));
+      // At top level without fillTopLevel nothing is filled in: a word holding an expanding `$`
+      // (K5 flags) is unknown too — except, under homeKnown, a word whose only expansion is a
+      // leading `$HOME` / `${HOME}` this string never assigns.
+      const unknown = indexUnion(subst, w.flatMap((x, i) => ((x.expBare || x.expDouble) && !this.homeOnly(x) ? [i] : [])));
       if (unknown.length) entry.unknown = unknown;
+      if (this.opts.revParse) {
+        const rp = w.flatMap((x, i) => { const d = revParseDescriptor(x); return d ? [{ i, ...d }] : []; });
+        if (rp.length) entry.revParse = rp;
+      }
       if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
       if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
       this.commands.push(entry);
     } else {
       // Each filled-in form replaces the words as written; forms after the first are
-      // alternatives of one command (`alt`), not commands run one after another.
+      // alternatives of one command (`alt`), not commands run one after another. With
+      // fillTopLevel (R2, 2026-10-10) top-level commands take this path too; argForms keeps
+      // w[0] as written (a `$NAME` head was already taken by fillHead under judgeHead).
       this.argForms(w).forEach((f, k) => {
         const entry = { words: f.words, via: f.changed ? via.concat('expanded') : via, scope: this.scope };
         if (k > 0) entry.alt = true;
@@ -1036,6 +1145,7 @@ class Extractor {
         if (f.subst.length) entry.subst = f.subst;
         const unknown = indexUnion(f.subst, f.unk, f.unresolvedAt === undefined ? [] : [f.unresolvedAt]);
         if (unknown.length) entry.unknown = unknown;
+        if (f.rp.length) entry.revParse = f.rp;
         if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
         if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
         this.commands.push(entry);
@@ -1174,6 +1284,66 @@ function mixedExpansion(x) {
   return (x.quoted === 'single' && !!(x.expBare || x.expDouble)) || (x.quoted === 'double' && !!x.expBare);
 }
 
+// R1(i) (operator ruling 2026-10-10): the git guard EVALUATES a cd / pushd target that is one
+// `git [path globals] rev-parse <path flag>` substitution plus literal text. Structural, never a
+// regex on raw text: { argv, pre, suf, dq } or null.
+//   outer word  exactly one `subs` entry, no `procsub`, no `expBare` / `expDouble`, no `$` left in
+//               its text, and a K6 `subPos` entry with `at >= 0`; `pre` / `suf` are its dequoted
+//               text before / after that position, `dq` whether the output is word-split.
+//   body        tokenize(sub) yields only word tokens (no op, sep or heredoc), none holding a
+//               substitution or an expansion; read as literal.
+//   grammar     git, then globals from -C <v> / --git-dir <v> / --git-dir=<v> / --work-tree <v> /
+//               --work-tree=<v> / --no-pager / -P / --no-optional-locks, then rev-parse, then
+//               exactly one of --show-toplevel / --git-dir / --git-common-dir / --absolute-git-dir
+//               plus at most one --path-format=absolute, in either order, and nothing else.
+// `-c` and every other global are excluded: the guard would otherwise run model-chosen git
+// config (core.fsmonitor …) in the hook process. `argv` is the body's words after `git`.
+const RP_GLOBALS_ARG = new Set(['-C', '--git-dir', '--work-tree']);
+const RP_GLOBALS_FLAG = new Set(['--no-pager', '-P', '--no-optional-locks']);
+const RP_PATH_FLAGS = new Set(['--show-toplevel', '--git-dir', '--git-common-dir', '--absolute-git-dir']);
+function revParseDescriptor(x) {
+  if (!x || !Array.isArray(x.subs) || x.subs.length !== 1 || x.procsub !== undefined || x.expBare || x.expDouble) return null;
+  if (!Array.isArray(x.subPos) || x.subPos.length !== 1 || typeof x.text !== 'string' || x.text.includes('$')) return null;
+  const { at, dq } = x.subPos[0] || {};
+  if (!Number.isInteger(at) || at < 0 || at > x.text.length) return null;
+  const sub = x.subs[0];
+  if (typeof sub !== 'string' || !sub.includes('rev-parse')) return null;
+  let toks;
+  try { toks = tokenize(sub).tokens; } catch { return null; }
+  if (!toks.length || !toks.every((t) => t.kind === 'word' && !(t.subs || []).length && t.procsub === undefined &&
+      !t.expBare && !t.expDouble)) return null;
+  const w = toks.map((t) => t.text);
+  if (w[0] !== 'git') return null;
+  let k = 1;
+  while (k < w.length && w[k] !== 'rev-parse') {
+    if (RP_GLOBALS_ARG.has(w[k])) { if (k + 1 >= w.length) return null; k += 2; continue; }
+    if (RP_GLOBALS_FLAG.has(w[k]) || /^--(?:git-dir|work-tree)=/.test(w[k])) { k++; continue; }
+    return null;
+  }
+  if (w[k] !== 'rev-parse') return null;
+  let flags = 0;
+  let pf = 0;
+  for (const a of w.slice(k + 1)) {
+    if (RP_PATH_FLAGS.has(a)) flags++;
+    else if (a === '--path-format=absolute') pf++;
+    else return null;
+  }
+  if (flags !== 1 || pf > 1) return null;
+  return { argv: w.slice(1), pre: x.text.slice(0, at), suf: x.text.slice(at), dq: dq === true };
+}
+
+// judgeHead: true when a command word's LAST PATH COMPONENT is literal whatever its expansions
+// print — every expansion sits in double quotes (no word splitting, no globbing) and before the
+// word's last literal `/`. `"$(dirname "$0")/deploy.sh"` and `"$D/x.sh"` qualify; an unquoted
+// `$(…)/x` does not (its output may split into a `git` word), nor does `"$D/$X"`.
+function fixedBasename(x) {
+  if (!x || x.quoted === 'single' || x.expBare || x.procsub !== undefined || mixedExpansion(x)) return false;
+  const text = x.text || '';
+  const slash = text.lastIndexOf('/');
+  if (slash < 0 || /[$`]/.test(text.slice(slash + 1)) || text.slice(slash + 1) === '') return false;
+  return (x.subPos || []).every((p) => p && p.dq === true && Number.isInteger(p.at) && p.at >= 0 && p.at <= slash);
+}
+
 // Sorted unique union of index lists.
 function indexUnion(...lists) {
   return [...new Set(lists.flat())].sort((a, b) => a - b);
@@ -1183,21 +1353,43 @@ function emptyCtx() {
   return { heredocs: [], hereStrings: [], s: 0, bySeg: new Map(), sepAfter: new Map(), segWords: () => [] };
 }
 
-function extractCommands(str) {
-  const ex = new Extractor();
+function extractCommands(str, opts) {
+  const ex = new Extractor(opts || {});
   ex.walk(String(str), [], 0, false);
   return { commands: ex.commands, opaque: ex.opaque, markers: ex.markers, redirects: ex.redirects };
 }
 
-module.exports = { extractCommands, stripPrefixes };
+// The `--scoped` stream: per command `<argc>\0<scope>[+][@i,j…[,#<b64>]]\0<word>\0…`. `+` marks
+// an alternative form of the previous command; `@i,j…` lists its `unknown` word indices
+// (2026-10-09); `,#<b64>` (2026-10-10) is standard base64 of JSON.stringify(c.revParse), only
+// inside an `@` list (a descriptor word always held a substitution, so it is always unknown).
+function encodeScoped(commands) {
+  let out = '';
+  for (const c of commands) {
+    out += `${c.words.length}\0`;
+    let field = `${c.scope || '0'}${c.alt ? '+' : ''}`;
+    if (c.unknown && c.unknown.length) {
+      field += `@${c.unknown.join(',')}`;
+      if (c.revParse && c.revParse.length) field += `,#${Buffer.from(JSON.stringify(c.revParse), 'utf8').toString('base64')}`;
+    }
+    out += `${field}\0`;
+    out += c.words.map((x) => `${x}\0`).join('');
+  }
+  return out;
+}
+
+module.exports = { extractCommands, stripPrefixes, encodeScoped };
 
 // CLI: the command on stdin → for each extracted command, `<argc>\0<word>\0…`; with
-// `--scoped`, `<argc>\0<scope>[+][@<i>[,<j>…]]\0<word>\0…` (`+` = an alternative form of the
-// previous command; `@i,j` = the command's `unknown` word indices, 2026-10-09). The list rides the
-// scope field so the field count never changes: a guard older than this CLI sees one odd scope
-// id, and a newer guard reading an older CLI sees no `@`. Consumed by
-// dhx/dhx-git-destructive-guard.sh with --scoped (NUL-delimited so a word may hold spaces or
-// newlines). With `--json`, one JSON object `{ commands: [{ words, via, scope, alt?,
+// `--scoped`, `<argc>\0<scope>[+][@<i>[,<j>…][,#<b64>]]\0<word>\0…` (encodeScoped: `+` = an
+// alternative form of the previous command; `@i,j` = the command's `unknown` word indices,
+// 2026-10-09; `,#<b64>` = base64 of the JSON `revParse` descriptors, 2026-10-10, only inside an
+// `@` list). `--scoped` extracts with { fillTopLevel, homeKnown, revParse, judgeHead } (EXTRACTOR OPTIONS).
+// Everything rides the scope field so the field count never changes: a guard older than this CLI
+// sees one odd scope id and still matches every `,i,` exactly (the payload follows a comma, and
+// base64 holds no `,`, `@` or `#`; its `+` sits after the `@`, which every guard cuts off before
+// reading the alternative marker), and a newer guard reading an older CLI sees no `@` / `#`. Consumed by dhx/dhx-git-destructive-guard.sh with --scoped (NUL-delimited so a word
+// may hold spaces or newlines; JSON + base64 keep any `-C <path>` byte-transparent). With `--json`, one JSON object `{ commands: [{ words, via, scope, alt?,
 // unresolvedAt?, subst?, unknown? }], opaque }` — consumed by dhx/dhx-bash-scope-guard.py and
 // pre-tool-use-gh-issue-write.sh. Exit 0 on success; any throw exits 3 so the caller can fall back.
 if (require.main === module) {
@@ -1206,6 +1398,11 @@ if (require.main === module) {
   process.stdin.on('data', (c) => { input += c; });
   process.stdin.on('end', () => {
     try {
+      const scoped = process.argv.includes('--scoped');
+      if (scoped) {
+        process.stdout.write(encodeScoped(extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true }).commands));
+        return;
+      }
       const { commands, opaque } = extractCommands(input);
       if (process.argv.includes('--json')) {
         const pick = ({ words, via, scope, alt, unresolvedAt, subst, unknown }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown });
@@ -1213,10 +1410,8 @@ if (require.main === module) {
         return;
       }
       let out = '';
-      const scoped = process.argv.includes('--scoped');
       for (const c of commands) {
         out += `${c.words.length}\0`;
-        if (scoped) out += `${c.scope || '0'}${c.alt ? '+' : ''}${c.unknown && c.unknown.length ? `@${c.unknown.join(',')}` : ''}\0`;
         out += c.words.map((x) => `${x}\0`).join('');
       }
       process.stdout.write(out);

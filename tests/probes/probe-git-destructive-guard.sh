@@ -2,7 +2,7 @@
 # probe-git-destructive-guard.sh
 #
 # Regression probe for dhx/dhx-git-destructive-guard.sh (PreToolUse:Bash).
-# SUITE_TIMEOUT: 90  (269 cells, each spawning the real hook plus git/rev-parse: 17.8 s alone at
+# SUITE_TIMEOUT: 90  (308 cells, 39 added 2026-10-11 at ~0.07 s each; each spawning the real hook plus git/rev-parse: 17.8 s alone at
 #   load average 33 on 2026-10-10 (BASE 7bcf703a, 242 cells: 15.3 s); it passed one commit-tier run
 #   and hit the 30 s default in the next at load 43 — 90 leaves ~3x the loaded standalone time)
 #
@@ -764,6 +764,93 @@ _run_in "$_D/shared" 'cd "$X"; cd -; git checkout -b x'
 _assert_block "T84: PIN — cd - after an unknown cd restores the primary"
 _run_in "$_D/shared" 'cd "$X" && git reset --hard'
 _assert_block "T85: PIN — reset --hard still blocks in an unknown dir"
+
+# COMMAND WORD (2026-10-11; operator rulings F1 / F3 / F4) — git spelled as a path, as
+# git.exe, or as a command word completed at run time. Negative control, measured 2026-10-11
+# against the pre-fix guard (blob of 9e7ac71e): W1–W8, W12–W16, W19, W21, W23–W26, W30 and
+# W34–W37 FAIL there (W16 as a false block, the rest as bypasses); W9–W11, W17, W18, W20, W22,
+# W27–W29 and W31–W33 pass on both — controls and pins (W18 and W20 guard against regressions
+# a draft of this change had: a `G=echo`-or-`cd` head dropping the cwd, and a run-time
+# wrapper before git turning an existing block into an allow).
+_run "$CWD" '/usr/bin/git reset --hard'
+_assert_block "W1: path-qualified /usr/bin/git reset --hard"
+[[ "$OUT" == *"path-qualified git '/usr/bin/git'"* ]] && { echo "OK   W1r: the reason names the path"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL W1r: reason does not name the path: $OUT"; FAILED=$((FAILED + 1)); }
+_run "$CWD" '/usr/bin/git push --force origin main'
+_assert_block "W2: path-qualified push --force"
+_run "$CWD" './git reset --hard'
+_assert_block "W3: relative ./git"
+_run "$CWD" '"/mnt/c/Program Files/Git/cmd/git.exe" reset --hard'
+_assert_block "W4: Windows git.exe by path"
+_run "$CWD" '"/mnt/c/Program Files/Git/cmd/GIT.EXE" reset --hard'
+_assert_block "W5: GIT.EXE in capitals (drvfs is case-insensitive; prefilter lower-cases)"
+_run "$CWD" '$(echo git) reset --hard'
+_assert_block "W6: a \$( ) command word, read as git"
+[[ "$OUT" == *"completed at run time"*"write \`git\` literally"* ]] && { echo "OK   W6r: the reason says to write git literally"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL W6r: reason does not name the run-time command word: $OUT"; FAILED=$((FAILED + 1)); }
+_run "$CWD" '`echo git` reset --hard'
+_assert_block "W7: a backtick command word"
+_run "$CWD" 'G=git; $G reset --hard'
+_assert_block "W8: a \$G head filled from a same-string literal"
+_run "$CWD" '/usr/bin/git status'
+_assert_allow "W9: path-qualified git status stays allowed"
+_run "$CWD" '$(which python3) -c 1'
+_assert_allow "W10: a run-time command word with no destructive remainder"
+_run "$CWD" 'G=echo; $G reset --hard'
+_assert_allow "W11: positive control — \$G filled as echo is not git"
+_run "$CWD" '$G re""set --hard'
+_assert_block "W12: prefilter drops quotes before matching the subcommand (F1)"
+_run "$CWD" 'g""it reset --hard'
+_assert_block "W13: prefilter drops quotes before matching git"
+_run "$CWD" "bash -c '\$(echo git) reset --hard'"
+_assert_block "W14: a run-time command word inside a body (F3)"
+_run "$CWD" "bash -c '\$G reset --hard'"
+_assert_block "W15: an unresolved \$G head inside a body (F3)"
+_run "$CWD" "bash -c 'G=git; \$G commit -m \"x; git reset --hard\"'"
+_assert_allow "W16: a body \$G head keeps a quoted message whole (F3; was a false block)"
+_run "$CWD" 'G=git; $G commit -m "x; git reset --hard"'
+_assert_allow "W17: a top-level \$G head keeps a quoted message whole"
+_run_in "$_D/shared" 'G=echo; if false; then G=cd; fi; $G /tmp; git clean -f'
+_assert_block "W18: \$G that may be echo or cd keeps the primary as a candidate dir"
+_run_in "$_D/shared" "bash -c 'G=echo; if false; then G=cd; fi; \$G /tmp; git clean -f'"
+_assert_block "W19: the same inside a body (F3)"
+_run "$CWD" '$(echo command) git reset --hard'
+_assert_block "W20: PIN — a run-time word before git is read as a wrapper"
+_run "$CWD" '$WRAP git reset --hard'
+_assert_block "W21: an unresolved \$WRAP before git"
+_run "$CWD" '"$(dirname "$0")/deploy.sh" push --force'
+_assert_allow "W22: a quoted head with a fixed last path component is not git"
+_run "$CWD" '$(dirname $0)/deploy.sh push --force'
+_assert_block "W23: an UNQUOTED \$( ) head may word-split into git"
+_run "$CWD" '"$(dirname "$0")/git" reset --hard'
+_assert_block "W24: a fixed last path component that IS git"
+_run "$CWD" 'x$(echo git) reset --hard'
+_assert_block "W25: a partial run-time command word"
+_run "$CWD" '$G push origin +main'
+_assert_block "W26: an unresolved head with a +refspec"
+_run "$CWD" '$EDITOR file.txt'
+_assert_allow "W27: \$EDITOR file stays allowed"
+_run_in "$_D/shared" '$G add -A'
+_assert_allow "W28: PIN, ruled F4 — a run-time command word's dir is unknown to the add arm"
+_run_in "$_D/shared" '$G checkout -b x'
+_assert_allow "W29: PIN, ruled F4 residual — checkout -b after a run-time command word is unjudged"
+_run_in "$_D/lane" "\$G -C $_D/shared checkout -b x"
+_assert_block "W30: an absolute -C after a run-time command word re-anchors to the primary"
+_run_in "$_D/shared" "R=$_D/lane; G=\"git -C \$R\"; \$G add -A"
+_assert_allow "W31: census shape — the head hides its own -C (was a false block)"
+_run "$CWD" "'\$G' reset --hard"
+_assert_allow "W32: a single-quoted '\$G' is a literal command name"
+_run "$CWD" "G='git --no-pager'; \"\$G\" reset --hard"
+_assert_allow "W33: a quoted \"\$G\" holding a space is one command name, not git"
+_run "$CWD" '$G reset --hard'
+_assert_block "W34: an unresolved \$G head with reset --hard (no git anywhere in the string)"
+# The legacy splitter (no extractor): the basename rule, quotes stripped; a \$ head is run-time.
+OUT=$(jq -cn '{cwd:"/tmp",tool_input:{command:"/usr/bin/git reset --hard"}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>&1); RC=$?
+_assert_block "W35: legacy splitter, /usr/bin/git"
+OUT=$(jq -cn '{cwd:"/tmp",tool_input:{command:"\"/usr/bin/git\" reset --hard"}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>&1); RC=$?
+_assert_block "W36: legacy splitter, a quoted path"
+OUT=$(jq -cn '{cwd:"/tmp",tool_input:{command:"$G reset --hard"}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>&1); RC=$?
+_assert_block "W37: legacy splitter, a \$G head"
 
 # AUTHZ-01 ARM COVERAGE (2026-10-07) — the clean / checkout / switch arms, on the
 # add arm's fixtures. clean and the two creates gate on is_primary() alone, so an
