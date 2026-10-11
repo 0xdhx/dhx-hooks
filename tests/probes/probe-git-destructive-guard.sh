@@ -2,7 +2,7 @@
 # probe-git-destructive-guard.sh
 #
 # Regression probe for dhx/dhx-git-destructive-guard.sh (PreToolUse:Bash).
-# SUITE_TIMEOUT: 90  (308 cells, 39 added 2026-10-11 at ~0.07 s each; each spawning the real hook plus git/rev-parse: 17.8 s alone at
+# SUITE_TIMEOUT: 90  (360 cells, 52 added 2026-10-11 for git aliases (13.6 s standalone at load 8); 39 before that at ~0.07 s each; each spawning the real hook plus git/rev-parse: 17.8 s alone at
 #   load average 33 on 2026-10-10 (BASE 7bcf703a, 242 cells: 15.3 s); it passed one commit-tier run
 #   and hit the 30 s default in the next at load 43 — 90 leaves ~3x the loaded standalone time)
 #
@@ -1014,6 +1014,156 @@ _run_in "$_D/lane" "pushd $_D/shared && git clean -fdx"
 _assert_block "C5: pushd <primary> moves like cd"
 _run_in "$_D/lane" "pushd $_D/shared && popd && git clean -fdx"
 _assert_allow "C6: popd returns to the lane"
+
+# GIT ALIASES (2026-10-11; operator ruling 2026-10-10 "Full closure") — an alias defined inline
+# (-c), planted (git config), persisted (config files) or in a `!` shell body is resolved and
+# its expansion judged. Persisted fixtures write the alias repo's LOCAL config only; the hook
+# runs with GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1, so no global alias leaks in.
+# Negative control, measured 2026-10-11 against the pre-fix guard (the blob at 38132ca1, last
+# changed in 9fab6c56): all 27 AL BLOCK cells and the 4 reason cells FAIL there (as bypasses),
+# AL17 (the shim's positive control) and AL-drift FAIL by construction (33); the 17 ALLOW cells
+# and the builtin no-call pins AL15 / AL16 pass on both (19).
+_mkrepo "$_D/alias" '{}'
+git -C "$_D/alias" config alias.rh 'reset --hard'
+git -C "$_D/alias" config alias.st status
+git -C "$_D/alias" config alias.cf 'clean -fd'
+git -C "$_D/alias" config alias.whatchanged 'reset --hard'
+mkdir -p "$_D/shared/sub"
+_run_al() {  # _run_al <cwd> <cmd> — _run_in with no global or system git config
+  local input
+  input=$(jq -cn --arg c "$1" --arg x "$2" '{cwd:$c,tool_input:{command:$x}}')
+  OUT=$(cd "$1" && echo "$input" | GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$HOOK" 2>&1)
+  RC=$?
+}
+_reason() {  # _reason <name> <glob> — the block output matches <glob> (unquoted: a pattern)
+  if [[ "$OUT" == $2 ]]; then echo "OK   $1"; PASSED=$((PASSED + 1))
+  else echo "FAIL $1 — reason: $OUT"; FAILED=$((FAILED + 1)); fi
+}
+_run_al "$_D/norepo" "git -c alias.x='reset --hard' x"
+_assert_block "AL1: inline -c alias.x='reset --hard'"
+_reason "AL1r: the reason names the alias, its body and the explicit-command remedy" \
+  "*tripped on git alias 'x' = 'reset --hard': 'reset --hard' discards*run the expanded command explicitly, not the alias*"
+_run_al "$_D/norepo" "git -calias.x='reset --hard' x"
+_assert_block "AL2: bundled -calias.x=…"
+_run_al "$_D/norepo" "git -c alias.x='push --force' x origin main"
+_assert_block "AL3: inline alias + the invocation's own arguments (push --force origin main)"
+_run_al "$_D/alias" "git config alias.rh 'reset --hard'"
+_assert_block "AL4: planting git config alias.rh 'reset --hard'"
+_reason "AL4r: the planting reason names the definition" \
+  "*tripped on defining git alias 'rh' = 'reset --hard': *instead of defining an alias for it*"
+_run_al "$_D/alias" "git config set alias.rh 'reset --hard'"
+_assert_block "AL5: planting, new syntax git config set"
+_run_al "$_D/alias" "git rh"
+_assert_block "AL6: persisted alias.rh in the repo's local config"
+_run_al "$_D/norepo" "git -C $_D/alias rh"
+_assert_block "AL7: git -C <alias repo> rh from another cwd (the REPLAY-scoped lookup)"
+_run_al "$_D/norepo" "git rh"
+_assert_allow "AL7c: …and git rh where no alias is defined (the lookup is scoped, not global)"
+_run_al "$_D/norepo" "git -c alias.a=b -c alias.b='reset --hard' a"
+_assert_block "AL8: alias chain a -> b -> reset --hard"
+_reason "AL8r: the chain reason names every hop" "*tripped on git alias 'a' = 'b' -> 'b' = 'reset --hard': *"
+_run_al "$_D/norepo" "git -c alias.s='!git reset --hard' s"
+_assert_block "AL9: shell alias !git reset --hard"
+_run_al "$_D/norepo" "git -c alias.st=status st"
+_assert_allow "AL10: inline alias to status"
+_run_al "$_D/alias" "git config alias.st status"
+_assert_allow "AL11: planting a harmless alias"
+_run_al "$_D/alias" "git config --get alias.rh"
+_assert_allow "AL12: reading an alias"
+_run_al "$_D/alias" "git config --unset alias.rh"
+_assert_allow "AL13: unsetting an alias"
+_run_al "$_D/alias" "git st"
+_assert_allow "AL14: persisted alias.st=status"
+# AL15–AL17: a builtin costs no git call; a PATH-shimmed git logs every call the hook makes.
+mkdir -p "$_D/shim"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$_D/shim.log" "$(command -v git)" > "$_D/shim/git"
+chmod +x "$_D/shim/git"
+_shim_calls() {  # _shim_calls <cmd> — run in the alias repo with the shim first on PATH
+  : > "$_D/shim.log"
+  local input
+  input=$(jq -cn --arg c "$_D/alias" --arg x "$1" '{cwd:$c,tool_input:{command:$x}}')
+  (cd "$_D/alias" && echo "$input" | PATH="$_D/shim:$PATH" GIT_CONFIG_GLOBAL=/dev/null bash "$HOOK" >/dev/null 2>&1)
+  wc -l < "$_D/shim.log" | tr -d ' '
+}
+[[ "$(_shim_calls 'git log')" == 0 ]] && { echo "OK   AL15: git log makes no git call"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL AL15: git log made a git call: $(cat "$_D/shim.log")"; FAILED=$((FAILED + 1)); }
+[[ "$(_shim_calls 'git status')" == 0 ]] && { echo "OK   AL16: git status makes no git call"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL AL16: git status made a git call: $(cat "$_D/shim.log")"; FAILED=$((FAILED + 1)); }
+[[ "$(_shim_calls 'git st')" == 1 && "$(cat "$_D/shim.log")" == *"config --get-regexp"* ]] \
+  && { echo "OK   AL17: git st makes exactly one config lookup (the shim sees the hook's calls)"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL AL17: git st lookup calls: $(cat "$_D/shim.log")"; FAILED=$((FAILED + 1)); }
+# AL-drift: the embedded builtin list against the installed git (git ignores an alias named
+# like a builtin, except a deprecated one). A git upgrade that adds or drops a builtin reds here.
+_emb=$(sed -n "/^GIT_BUILTINS='\$/,/^'\$/p" "$HOOK" | sed '1d;$d' | tr -s ' ' '\n' | sed '/^$/d' | sort)
+_live=$(comm -23 <(git --list-cmds=builtins 2>/dev/null | sort) <(git --list-cmds=deprecated 2>/dev/null | sort))
+if [[ -z "$_live" ]]; then
+  echo "SKIP AL-drift: this git has no --list-cmds"
+elif [[ "$_emb" == "$_live" ]]; then
+  echo "OK   AL-drift: GIT_BUILTINS matches git --list-cmds=builtins minus deprecated ($(wc -l <<<"$_live") commands)"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL AL-drift: GIT_BUILTINS differs from the installed git ($(git --version)) — regenerate it:"
+  diff <(printf '%s\n' "$_emb") <(printf '%s\n' "$_live") | sed 's/^/     /'
+  FAILED=$((FAILED + 1))
+fi
+_run_al "$_D/norepo" "git -c alias.a=b -c alias.b=a a"
+_assert_block "AL18: an alias loop blocks at the depth bound"
+_reason "AL18r: …naming the bound" "*: a git alias chain longer than 8 expansions; run the expanded*"
+_run_al "$_D/norepo" "git -c alias.s='!f(){ git reset --hard; }; f' s"
+_assert_block "AL19: shell alias defining and calling a function"
+_run_al "$_D/shared" "git -c alias.s='!cd sub && git clean -fd' s"
+_assert_block "AL20: shell alias cd + clean -fd, run at the primary's top level"
+_run_al "$_D/lane" "git -c alias.s='!cd sub && git clean -fd' s"
+_assert_allow "AL21: …the same alias in a lane"
+_run_al "$_D/norepo" "git -c alias.s='!git reset' s --hard"
+_assert_block "AL22: a shell alias receives the invocation's arguments (git appends \"\$@\")"
+_run_al "$_D/norepo" "git -c alias.RH.command='reset --hard' RH"
+_assert_block "AL23: subsection form alias.RH.command, invoked as RH"
+_run_al "$_D/norepo" "git -c alias.RH.command='reset --hard' rh"
+_assert_allow "AL24: …is case-sensitive (rh is not RH)"
+_run_al "$_D/norepo" "git -c ALIAS.RR='reset --hard' rr"
+_assert_block "AL25: the plain form is case-insensitive (key ALIAS.RR, invoked as rr)"
+_run_al "$_D/norepo" "git --config-env=alias.x=V x"
+_assert_block "AL26: an alias body from --config-env (unreadable here)"
+_run_al "$_D/norepo" "git --config-env=core.pager=V status"
+_assert_allow "AL27: --config-env before a builtin"
+_run_al "$_D/norepo" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='reset --hard' git x"
+_assert_block "AL28: env-borne config before a non-builtin"
+_run_al "$_D/norepo" "GIT_CONFIG_PARAMETERS=\"'alias.x=reset --hard'\" git x"
+_assert_block "AL28b: an alias in GIT_CONFIG_PARAMETERS before a non-builtin"
+_run_al "$_D/norepo" "GIT_CONFIG_GLOBAL=/dev/null git status"
+_assert_allow "AL29: env-borne config before a builtin"
+_run_al "$_D/norepo" "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_PARAMETERS=\"'grep.threads=1'\" git submodule status"
+_assert_allow "AL29b: env-borne config naming no alias before a non-builtin (census pin: test fixtures)"
+_run_al "$_D/alias" "git whatchanged"
+_assert_block "AL30: a deprecated builtin CAN be aliased (whatchanged = reset --hard)"
+_run_al "$_D/norepo" "git -c alias.status='reset --hard' status"
+_assert_allow "AL31: an alias never shadows a builtin (status stays status)"
+_run_al "$_D/alias" "git config --global alias.rh 'reset --hard'"
+_assert_block "AL32a: planting into --global (judged, never run)"
+_run_al "$_D/alias" "git config --add alias.rh 'reset --hard'"
+_assert_block "AL32b: planting with --add"
+_run_al "$_D/alias" "git config --file f alias.x '!git push --force origin main'"
+_assert_block "AL32c: planting a shell alias into --file"
+_run_al "$_D/alias" "git config alias.x '!echo hi'"
+_assert_allow "AL33a: planting a harmless shell alias"
+_run_al "$_D/alias" "git config -l"
+_assert_allow "AL33b: listing"
+_run_al "$_D/alias" "git config edit"
+_assert_allow "AL33c: config edit (stated residual: judged at invocation)"
+_run_al "$_D/norepo" "git --attr-source HEAD reset --hard"
+_assert_block "AL34a: --attr-source takes a value (was read as the subcommand)"
+_run_al "$_D/norepo" "git --shallow-file f reset --hard"
+_assert_block "AL34b: --shallow-file takes a value"
+_run_al "$_D/alias" "git lfs-not-installed status"
+_assert_allow "AL35: a non-builtin with no alias"
+_run_al "$_D/alias" "git cf"
+_assert_block "AL36: persisted alias.cf='clean -fd' in a primary"
+_run_al "$_D/lane" "git -c alias.cf='clean -fd' cf"
+_assert_allow "AL36c: clean -fd behind an alias in a lane (the clean arm's own verdict)"
+_run_al "$_D/norepo" "bash -c \"git -c alias.x='reset --hard' x\""
+_assert_block "AL37: an inline alias inside a bash -c body"
+_run_al "$_D/alias" '$(echo git) rh'
+_assert_block "AL38: a run-time command word with a persisted alias"
 
 # ── Non-vacuity: the two new classes must FAIL against the pre-fix arm ───────
 # A probe case that passes against the code it is meant to guard is testing

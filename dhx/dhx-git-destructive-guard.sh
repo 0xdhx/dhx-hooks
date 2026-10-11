@@ -175,7 +175,10 @@
 #   4. Skip git global options to find the subcommand, RETAINING the ordered
 #      prefix (-C path, --git-dir[=], --work-tree[=], -c k=v / -c<k=v>, ...).
 #      Arg-takers consume the next token.
-#   5. Dispatch on the subcommand: push / reset / clean / checkout / switch / add.
+#   5. A subcommand that is not a git builtin may be an alias: resolve it and judge the
+#      expansion instead (GIT ALIASES below).
+#   6. Dispatch on the subcommand: push / reset / clean / checkout / switch / add, and
+#      config (planting an alias).
 #
 # A quoted `"+tag"` refspec IS a force refspec once unquoted — git receives `+tag` —
 # so blocking it is correct, not a false positive.
@@ -284,6 +287,48 @@
 # unquoted substitution whose output holds whitespace or a glob character is unknown. (A
 # `$NAME` head is filled since 2026-10-11: COMMAND WORD.)
 #
+# GIT ALIASES — 2026-10-11 (hooks docs/decisions.md 2026-10-11; operator ruling 2026-10-10,
+# "Full closure"). An alias hides the real subcommand, so `git -c alias.x='reset --hard' x`,
+# `git config alias.rh 'reset --hard' && git rh` and a persisted `git rh` all passed. Now:
+#   - DISPATCH (git.c run_argv, git 2.54): a builtin runs before any alias, and git ignores an
+#     alias named like one, except a DEPRECATED builtin (pack-redundant, whatchanged), which an
+#     alias overrides; then a dashed external `git-<name>`; then the alias, re-dispatched, with
+#     loop detection and no depth limit. So only a subcommand outside GIT_BUILTINS (an embedded
+#     list: zero git calls on the builtin path) is looked up. An alias whose name is also an
+#     installed `git-<name>` is judged anyway (git runs the external): a conservative block.
+#   - LOOKUP (_alias_lookup): inline `-c alias.<n>=<body>` / `-calias.…` first, no git call;
+#     else ONE `git <REPLAY prefix> config --get-regexp -z '^alias\.'`, the REPLAY prefix
+#     (-C / --git-dir / cd) choosing which repo's config, matched as git's config_alias_cb
+#     does: `alias.<n>` and `alias..<n>` case-insensitively, `alias.<n>.command` (any
+#     characters) case-sensitively, the last match winning. A failing lookup is "no alias"
+#     (fail-open, as is_primary): git's own resolution fails the same way and runs nothing.
+#   - EXPANSION: the body is split as git's split_cmdline does (quotes, backslashes, nothing
+#     expanded) and judged in place of the subcommand, the invocation's arguments after it,
+#     the visible globals before it, recursively (a chain, or a body holding its own `-c
+#     alias.…`). Past ALIAS_MAX (8) expansions it blocks. A `!` body is a shell command line:
+#     a child run of this hook judges it (the body plus the arguments git appends) through
+#     the full extractor, at the repo's top level, where git runs it.
+#   - PLANTING (config arm): `git config [<file-option>] [--add|--replace-all] alias.<n>
+#     <body>` and `git config set [<options>] alias.<n> <body>` block when <body> would block
+#     as an invocation here. Reads, --list, unsets and edit stay allowed.
+#   - ENVIRONMENT: `--config-env alias.<n>=<VAR>` for the invoked name blocks (VAR's value is
+#     not visible); so does a non-builtin when the command line passes an `alias.` key through
+#     GIT_CONFIG_COUNT / KEY_n / VALUE_n or GIT_CONFIG_PARAMETERS.
+#   - VALUE-TAKING GLOBALS: --config-env, --attr-source and --shallow-file consume their value
+#     (`git --attr-source HEAD reset --hard` read `HEAD` as the subcommand before).
+# The block reason names the alias chain and body and says to run the expanded command.
+# Census (60 days, 476,448 calls; 3,304 with a non-builtin or config subcommand, or alias /
+# GIT_CONFIG_ text, replayed through both versions): 0 allow→block, 0 block→allow.
+# RESIDUALS (stated): a repo-local alias in a directory this hook cannot know (an unknown cd
+# with no absolute -C: system and global config only); a planted body completed at run time
+# (judged when the alias runs); `git config edit`, a direct file write and `include.path`
+# (judged when the alias runs); GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM naming a planted file;
+# an alias in Git for Windows' own config behind `git.exe` (the lookup runs Linux git); a `!`
+# body inheriting GIT_DIR from --git-dir (judged at the top level only) or reading its
+# arguments through a function's "$@"; `help.autocorrect` running a misspelled subcommand; on
+# the legacy splitter, a quoted inline or planted body (whitespace-split); a subcommand
+# completed at run time.
+#
 # HP-028 discipline: all command inspection uses here-strings (`<<<`),
 # never `cmd | grep -q`.
 
@@ -360,6 +405,253 @@ RUNNING_CWD=""
 # absolute path, so a value that is non-empty and does not start with `/` can never be one;
 # the leading \x1f also keeps it out of any real relative path. Compare it quoted.
 UNKNOWN_DIR=$'\x1funknown-dir'
+
+# ── GIT ALIASES (see the header) ─────────────────────────────────────────────
+# GIT_BUILTINS: `git --list-cmds=builtins` minus `git --list-cmds=deprecated` on git 2.54.0.
+# git never expands an alias named like a builtin, except a DEPRECATED one (`pack-redundant`,
+# `whatchanged`: left out), so a subcommand in this list costs no lookup. The probe diffs it
+# against the installed git (cell AL-drift): regenerate it when git gains or loses a builtin.
+GIT_BUILTINS='
+add am annotate apply archive backfill bisect blame branch bugreport bundle cat-file
+check-attr check-ignore check-mailmap check-ref-format checkout checkout--worker
+checkout-index cherry cherry-pick clean clone column commit commit-graph commit-tree config
+count-objects credential credential-cache credential-cache--daemon credential-store
+describe diagnose diff diff-files diff-index diff-pairs diff-tree difftool fast-export
+fast-import fetch fetch-pack fmt-merge-msg for-each-ref for-each-repo format-patch fsck
+fsck-objects fsmonitor--daemon gc get-tar-commit-id grep hash-object help history hook
+index-pack init init-db interpret-trailers last-modified log ls-files ls-remote ls-tree
+mailinfo mailsplit maintenance merge merge-base merge-file merge-index merge-ours
+merge-recursive merge-recursive-ours merge-recursive-theirs merge-subtree merge-tree mktag
+mktree multi-pack-index mv name-rev notes pack-objects pack-refs patch-id pickaxe prune
+prune-packed pull push range-diff read-tree rebase receive-pack reflog refs remote
+remote-ext remote-fd repack replace replay repo rerere reset restore rev-list rev-parse
+revert rm send-pack shortlog show show-branch show-index show-ref sparse-checkout stage
+stash status stripspace submodule--helper switch symbolic-ref tag unpack-file
+unpack-objects update-index update-ref update-server-info upload-archive
+upload-archive--writer upload-pack var verify-commit verify-pack verify-tag version
+worktree write-tree
+'
+GIT_BUILTINS=" ${GIT_BUILTINS//$'\n'/ } "
+# The most alias expansions one command may take before the guard blocks. git has no depth
+# limit, only loop detection ("alias loop detected"); no real chain comes near 8.
+ALIAS_MAX=8
+# A `!` alias body is judged by a child run of this hook, which inherits the depth here.
+ALIAS_DEPTH_BASE="${DHX_GIT_GUARD_ALIAS_DEPTH:-0}"
+[[ "$ALIAS_DEPTH_BASE" =~ ^[0-9]+$ ]] || ALIAS_DEPTH_BASE=0
+ALIAS_DEPTH=$ALIAS_DEPTH_BASE
+# The aliases the current command expanded, as "'name' = 'body'" (the block reason names
+# them), and ALIAS_PLANT, the alias a `git config` call defines. run_segment resets both.
+ALIAS_TRAIL=()
+ALIAS_PLANT=""
+ALIAS_REMEDY="; run the expanded command explicitly, not the alias"
+SELF_PATH=$(readlink -f "${BASH_SOURCE[0]}")
+# The child run judging a `!` body for a parent whose directory is unknown starts unknown too.
+[[ "${DHX_GIT_GUARD_UNKNOWN_CWD:-}" == "1" ]] && RUNNING_CWD="$UNKNOWN_DIR"
+
+# _split_cmdline <body> — split an alias body into SPLIT exactly as git's split_cmdline (alias.c)
+# does: whitespace separates outside quotes, '…' and "…" quote, a backslash escapes the next
+# character outside single quotes, nothing is expanded. Returns 1 where git refuses the body
+# (an unclosed quote, a trailing backslash: "bad alias string") — git then runs nothing.
+SPLIT=()
+_split_cmdline() {
+  local s="$1" q="" c cur="" k=0 n=${#1}
+  SPLIT=()
+  while [[ $k -lt $n ]]; do
+    c="${s:k:1}"
+    if [[ -z "$q" && "$c" == [[:space:]] ]]; then
+      SPLIT+=("$cur"); cur=""
+      while [[ $((k + 1)) -lt $n && "${s:k+1:1}" == [[:space:]] ]]; do k=$((k + 1)); done
+    elif [[ -z "$q" && ( "$c" == "'" || "$c" == '"' ) ]]; then
+      q="$c"
+    elif [[ -n "$q" && "$c" == "$q" ]]; then
+      q=""
+    else
+      if [[ "$c" == '\' && "$q" != "'" ]]; then
+        k=$((k + 1))
+        [[ $k -lt $n ]] || return 1
+        c="${s:k:1}"
+      fi
+      cur+="$c"
+    fi
+    k=$((k + 1))
+  done
+  [[ -z "$q" ]] || return 1
+  SPLIT+=("$cur")
+}
+
+# _alias_key <config-key> — true when the key holds an alias body, as git's config_alias_cb
+# (alias.c) reads it: `alias.<name>` and `alias..<name>` match <name> case-insensitively,
+# `alias.<name>.command` (the subsection form, any characters) case-sensitively; any other
+# `alias.<sub>.<var>` is not an alias. Sets ALIAS_KEY (the name) and ALIAS_KEY_CS (1 = exact).
+ALIAS_KEY="" ALIAS_KEY_CS=0
+_alias_key() {
+  local k="$1" rest sub var
+  [[ "${k:0:6}" == [aA][lL][iI][aA][sS]. ]] || return 1
+  rest="${k:6}"
+  if [[ "$rest" == *.* ]]; then
+    sub="${rest%.*}" var="${rest##*.}"
+    if [[ -n "$sub" ]]; then
+      [[ "${var,,}" == "command" ]] || return 1
+      ALIAS_KEY="$sub" ALIAS_KEY_CS=1
+      return 0
+    fi
+    rest="$var"
+  fi
+  [[ -n "$rest" ]] || return 1
+  ALIAS_KEY="$rest" ALIAS_KEY_CS=0
+}
+_alias_matches() {
+  if [[ $ALIAS_KEY_CS -eq 1 ]]; then [[ "$ALIAS_KEY" == "$1" ]]; else [[ "${ALIAS_KEY,,}" == "${1,,}" ]]; fi
+}
+
+# _alias_lookup <name> <run-cwd> <global-prefix…> — the body git would expand <name> to, in
+# ALIAS_BODY; returns 1 when there is none. Inline `-c` definitions are read first, with no
+# git call: git reads command-line config last, so the last inline match beats every file.
+# Otherwise ONE `git <REPLAY> config --get-regexp -z '^alias\.'`, where the REPLAY prefix
+# (_replay_args, as is_primary uses it) decides which repo's config is read: the same files
+# git's own lookup reads, in the same order, the last match winning. A directory this hook
+# cannot know, with no absolute -C to re-anchor it, reads system and global config only
+# (`-C /`): a repo-local alias there is not seen (stated residual). A failing lookup reads as
+# "no alias", the guard's fail-open convention for its git calls (is_primary): git's own
+# resolution reads the same config and fails the same way (a bad -C dir, a malformed file).
+ALIAS_BODY=""
+_alias_lookup() {
+  local name="$1" run_cwd="$2"; shift 2
+  local -a gp=("$@") rp=() recs=()
+  local k=0 kv found=0 body="" r
+  ALIAS_BODY=""
+  while [[ $k -lt ${#gp[@]} ]]; do
+    kv=""
+    case "${gp[$k]}" in
+      -c) kv="${gp[$((k + 1))]:-}"; k=$((k + 2)) ;;
+      -C|--git-dir|--work-tree|--namespace|--super-prefix) k=$((k + 2)); continue ;;
+      -c?*) kv="${gp[$k]#-c}"; k=$((k + 1)) ;;
+      *) k=$((k + 1)); continue ;;
+    esac
+    # A value-less `-c alias.x` is refused by git itself (an alias needs a value).
+    [[ "$kv" == *=* ]] || continue
+    _alias_key "${kv%%=*}" && _alias_matches "$name" || continue
+    found=1 body="${kv#*=}"
+  done
+  if [[ $found -eq 1 ]]; then ALIAS_BODY="$body"; return 0; fi
+  if _replay_args "$run_cwd" "${gp[@]}"; then
+    rp=("${REPLAY[@]}")
+  else
+    rp=(-C /)
+    k=0
+    while [[ $k -lt ${#gp[@]} ]]; do
+      case "${gp[$k]}" in
+        -c) rp+=(-c "${gp[$((k + 1))]:-}"); k=$((k + 2)); continue ;;
+        -C|--git-dir|--work-tree|--namespace|--super-prefix) k=$((k + 2)); continue ;;
+        -c?*) rp+=("${gp[$k]}") ;;
+      esac
+      k=$((k + 1))
+    done
+  fi
+  # -z: `<key>\n<value>\0` per entry (a value-less entry has no \n).
+  mapfile -d '' -t recs < <(git "${rp[@]}" config --get-regexp -z '^alias\.' 2>/dev/null)
+  for r in "${recs[@]}"; do
+    [[ "$r" == *$'\n'* ]] || continue
+    _alias_key "${r%%$'\n'*}" && _alias_matches "$name" || continue
+    found=1 body="${r#*$'\n'}"
+  done
+  [[ $found -eq 1 ]] || return 1
+  ALIAS_BODY="$body"
+}
+
+# _unknown_remap <index> <delta> <keep-tail> — SEG_UNKNOWN for an argv whose word <index> (the
+# alias) became <delta>+1 words: indices below it kept, it dropped, later ones moved by
+# <delta> (keep-tail 1) or dropped (0).
+_unknown_remap() {
+  local cut="$1" delta="$2" tail="$3" x out=""
+  local -a xs=()
+  local s="${SEG_UNKNOWN#,}"
+  s="${s%,}"
+  [[ -n "$s" ]] || { printf ''; return 0; }
+  IFS=, read -ra xs <<<"$s"
+  for x in "${xs[@]}"; do
+    if [[ $x -lt $cut ]]; then out+=",$x"
+    elif [[ $x -gt $cut && $tail -eq 1 ]]; then out+=",$((x + delta))"
+    fi
+  done
+  [[ -n "$out" ]] && out+=","
+  printf '%s' "$out"
+}
+
+# _alias_shell <run-cwd> <body> <shell-word…> — judge a `!` alias body (without the `!`) by a
+# child run of this hook, through the same extractor path a `bash -c` body takes. The command
+# is the body plus the arguments git appends (it runs `sh -c '<body> "$@"'`), already
+# shell-quoted by the caller; it runs where git runs it: the repo's top level, else the
+# effective dir. A parent directory this hook cannot know stays unknown in the child. The
+# global prefix is ALIAS_GP. Returns 1 with BLOCK_REASON set when the child blocks.
+ALIAS_GP=()
+_alias_shell() {
+  local run_cwd="$1" body="$2"; shift 2
+  local cmd="$body" a dir="" unk="" input out k=0
+  for a in "$@"; do cmd+=" $a"; done
+  if _replay_args "$run_cwd" "${ALIAS_GP[@]}"; then
+    dir=$(git "${REPLAY[@]}" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || dir=""
+    if [[ -z "$dir" ]]; then
+      # Not in a work tree: the shell runs in the directory git's -C sequence reached.
+      while [[ $k -lt ${#REPLAY[@]} ]]; do
+        if [[ "${REPLAY[$k]}" == "-C" ]]; then
+          a="${REPLAY[$((k + 1))]:-}"
+          case "$a" in /*) dir="$a" ;; ?*) dir="$dir/$a" ;; esac
+          k=$((k + 2)); continue
+        fi
+        k=$((k + 1))
+      done
+    fi
+  else
+    unk=1
+  fi
+  [[ -n "$dir" && -d "$dir" ]] || dir="$HOOK_CWD"
+  input=$(jq -cn --arg c "$cmd" --arg d "$dir" '{tool_input:{command:$c},cwd:$d}')
+  out=$(DHX_GIT_GUARD_ALIAS_DEPTH=$ALIAS_DEPTH DHX_GIT_GUARD_UNKNOWN_CWD="$unk" \
+    bash "$SELF_PATH" <<<"$input" 2>/dev/null)
+  [[ $? -eq 2 ]] || return 0
+  out="${out%%$'\n'*}"
+  out="${out#BLOCKED: git destructive-op guard tripped on }"
+  BLOCK_REASON="${out%"$ALIAS_REMEDY"}"
+  return 1
+}
+
+# _judge_body <body> <tail 0|1> — judge an alias body in place of word sub_i of the CALLER's
+# argv (inspect_segment's locals tokens / sub_i / global_prefix / gate_cwd: bash scope is
+# dynamic). tail 1 keeps the words after sub_i as the body's arguments (an invocation); tail 0
+# drops them (a definition). Returns 1 with BLOCK_REASON set when the expansion blocks.
+_judge_body() {
+  local body="$1" tail="$2" k q rc saved
+  local -a args=() argv=()
+  if [[ $ALIAS_DEPTH -ge $ALIAS_MAX ]]; then
+    BLOCK_REASON="a git alias chain longer than $ALIAS_MAX expansions"
+    return 1
+  fi
+  ALIAS_DEPTH=$((ALIAS_DEPTH + 1))
+  if [[ "$body" == '!'* ]]; then
+    if [[ $tail -eq 1 ]]; then
+      for ((k = sub_i + 1; k < ${#tokens[@]}; k++)); do
+        printf -v q '%q' "${tokens[$k]}"
+        # A word completed at run time stays one in the child (an unassigned variable).
+        [[ "$SEG_UNKNOWN" == *",$k,"* ]] && q+='"$__dhx_alias_arg"'
+        args+=("$q")
+      done
+    fi
+    ALIAS_GP=("${global_prefix[@]}")
+    _alias_shell "$gate_cwd" "${body:1}" "${args[@]}"
+    return
+  fi
+  # A body git refuses to split runs nothing.
+  _split_cmdline "$body" || return 0
+  argv=("${tokens[@]:0:sub_i}" "${SPLIT[@]}")
+  [[ $tail -eq 1 ]] && argv+=("${tokens[@]:sub_i+1}")
+  saved="$SEG_UNKNOWN"
+  SEG_UNKNOWN=$(_unknown_remap "$sub_i" $((${#SPLIT[@]} - 1)) "$tail")
+  inspect_segment "${argv[@]}"
+  rc=$?
+  SEG_UNKNOWN="$saved"
+  return $rc
+}
 
 # _expand_home <path> — the shell's own expansion of a leading `~`, `~/`, `$HOME` or
 # `${HOME}` (the extractor keeps them literal); anything else is printed unchanged.
@@ -671,7 +963,7 @@ inspect_segment() {
   # prefix (codex HIGH — "skips but does not retain"). Every -C/--git-dir/
   # --work-tree/-c (incl. multiple -C) is appended in order to global_prefix so
   # the rev-parse effective-dir resolution sees exactly what git would.
-  local -a global_prefix=()
+  local -a global_prefix=() cfg_env=()
   while [[ $i -lt ${#tokens[@]} ]]; do
     local t="${tokens[$i]}"
     case "$t" in
@@ -705,6 +997,18 @@ inspect_segment() {
       --exec-path|--html-path|--man-path|--info-path|--version|--help)
         global_prefix+=("$t")
         i=$((i + 1)); continue ;;
+      # Value-taking globals that move no gitdir: consumed, not retained (git.c
+      # handle_options, 2.54). Until 2026-10-11 they were skipped as one word, so
+      # `git --attr-source HEAD reset --hard` read `HEAD` as the subcommand. --config-env
+      # <key>=<env-var> is kept aside for the alias step (GIT ALIASES).
+      --config-env)
+        cfg_env+=("${tokens[$((i + 1))]:-}")
+        i=$((i + 2)); continue ;;
+      --config-env=*)
+        cfg_env+=("${t#--config-env=}")
+        i=$((i + 1)); continue ;;
+      --attr-source|--shallow-file)
+        i=$((i + 2)); continue ;;
       # Any other option is a global git accepts or rejects — never the subcommand
       # (2026-10-07 review: `git --no-advice reset --hard` used to read
       # `--no-advice` as the subcommand and pass every arm). Not retained: none of
@@ -717,6 +1021,7 @@ inspect_segment() {
     esac
   done
 
+  local sub_i=$i
   local subcommand="${tokens[$i]:-}"
   i=$((i + 1))
 
@@ -727,6 +1032,33 @@ inspect_segment() {
   # reset and push do not read it.
   local gate_cwd="$RUNNING_CWD"
   [[ "$HEAD_KIND" == "unknown" || "$HEAD_KIND" == "wrapped" ]] && gate_cwd="$UNKNOWN_DIR"
+
+  # ── GIT ALIASES: a subcommand that is not a builtin may be an alias; judge what it expands
+  # to. No gated arm below names a non-builtin, so the literal word needs no dispatch. A
+  # subcommand completed at run time stays a stated residual (UNKNOWN WORDS).
+  if [[ -n "$subcommand" && "$GIT_BUILTINS" != *" $subcommand "* && "$SEG_UNKNOWN" != *",$sub_i,"* ]]; then
+    local e
+    # --config-env <alias key>=<VAR>: the body is VAR in git's environment, unseen here.
+    for e in "${cfg_env[@]}"; do
+      _alias_key "${e%%=*}" && _alias_matches "$subcommand" || continue
+      BLOCK_REASON="git alias '$subcommand' takes its body from environment variable '${e#*=}' (--config-env), which this guard cannot read$ALIAS_REMEDY"
+      return 1
+    done
+    # An alias key passed through the environment in this command line (GIT_CONFIG_COUNT /
+    # KEY_n / VALUE_n, GIT_CONFIG_PARAMETERS) is invisible to the lookup below, which runs in
+    # this hook's environment. Keyed on `alias.` in the text: the 60-day census found these
+    # variables only in test fixtures (GIT_CONFIG_GLOBAL=/dev/null, grep.threads=1).
+    if [[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)= && "${CMD,,}" == *alias.* ]]; then
+      BLOCK_REASON="'$subcommand' is not a git builtin, and this command passes an alias through the environment (GIT_CONFIG_*), which this guard cannot read$ALIAS_REMEDY"
+      return 1
+    fi
+    # Looked up from the shell's cwd even when the command word is completed at run time:
+    # finding more aliases only judges more expansions, each still under gate_cwd.
+    _alias_lookup "$subcommand" "$RUNNING_CWD" "${global_prefix[@]}" || return 0
+    ALIAS_TRAIL+=("'$subcommand' = '$ALIAS_BODY'")
+    _judge_body "$ALIAS_BODY" 1
+    return
+  fi
 
   case "$subcommand" in
     push)
@@ -990,6 +1322,42 @@ inspect_segment() {
       return 0
       ;;
 
+    config)
+      # ── CONFIG arm — planting an alias (GIT ALIASES in the header) ──────────────
+      # `git config [<file-option>] [--add|--replace-all] alias.<n> <body>` and `git config
+      # set [<options>] alias.<n> <body>` block when <body> would block as the subcommand
+      # line it becomes. Reading, listing, unsetting and --edit stay allowed. The new-syntax
+      # subcommand is only ever the first word (`git config --local set …` sets a key "set").
+      local j=$i ddash=0
+      local -a pos=() pos_at=()
+      case "${tokens[$j]:-}" in
+        set) j=$((j + 1)) ;;
+        get|list|unset|rename-section|remove-section|edit) return 0 ;;
+      esac
+      while [[ $j -lt ${#tokens[@]} ]]; do
+        local t="${tokens[$j]}"
+        if [[ $ddash -eq 1 || "$t" != -?* ]]; then
+          pos+=("$t"); pos_at+=("$j"); j=$((j + 1)); continue
+        fi
+        case "$t" in
+          --) ddash=1 ;;
+          -f|--file|--blob|-t|--type|--default|--comment|--value|--url) j=$((j + 1)) ;;
+          --get|--get-all|--get-regexp|--get-urlmatch|--get-color|--get-colorbool) return 0 ;;
+          --unset|--unset-all|--rename-section|--remove-section|--list|--edit) return 0 ;;
+          --*|-[ft]?*) ;;
+          # A short cluster holding -l (list) or -e (edit) reads.
+          *) [[ "$t" == *[le]* ]] && return 0 ;;
+        esac
+        j=$((j + 1))
+      done
+      [[ ${#pos[@]} -ge 2 ]] && _alias_key "${pos[0]}" || return 0
+      # A body completed at run time is judged when the alias runs (stated residual).
+      [[ "$SEG_UNKNOWN" == *",${pos_at[1]},"* ]] && return 0
+      ALIAS_PLANT="'$ALIAS_KEY' = '${pos[1]}'"
+      _judge_body "${pos[1]}" 0
+      return
+      ;;
+
     commit)
       # ── COMMIT arm (WARN, not deny — v1) — the dir-pathspec sweep shape ──────
       # `git commit -- <dir>` records the WORKING-TREE content of EVERY changed
@@ -1103,6 +1471,7 @@ inspect_segment() {
 run_segment() {
   SEGMENT="$*"
   HEAD_AT=""
+  ALIAS_TRAIL=() ALIAS_PLANT="" ALIAS_DEPTH=$ALIAS_DEPTH_BASE
   if inspect_segment "$@"; then
     # A command word completed at run time may also be a WRAPPER (`$W git reset --hard` with
     # W=command): judge again from the first later word naming git (COMMAND WORD).
@@ -1111,7 +1480,22 @@ run_segment() {
     while [[ $k -lt ${#a[@]} ]] && ! _is_git_word "${a[$k]}"; do k=$((k + 1)); done
     [[ $k -lt ${#a[@]} ]] || return 0
     HEAD_AT=$k
+    ALIAS_TRAIL=() ALIAS_PLANT="" ALIAS_DEPTH=$ALIAS_DEPTH_BASE
     inspect_segment "$@" && return 0
+  fi
+  # A block reached through an alias names the alias and its body (GIT ALIASES), once.
+  if [[ ${#ALIAS_TRAIL[@]} -gt 0 || -n "$ALIAS_PLANT" ]]; then
+    BLOCK_REASON="${BLOCK_REASON%"$ALIAS_REMEDY"}"
+    if [[ ${#ALIAS_TRAIL[@]} -gt 0 ]]; then
+      local trail="${ALIAS_TRAIL[0]}" x
+      for x in "${ALIAS_TRAIL[@]:1}"; do trail+=" -> $x"; done
+      BLOCK_REASON="git alias $trail: $BLOCK_REASON"
+    fi
+    if [[ -n "$ALIAS_PLANT" ]]; then
+      BLOCK_REASON="defining git alias $ALIAS_PLANT: $BLOCK_REASON; run the expanded command explicitly instead of defining an alias for it"
+    else
+      BLOCK_REASON+="$ALIAS_REMEDY"
+    fi
   fi
   case "$HEAD_KIND" in
     unknown) BLOCK_REASON="a command word completed at run time (a \$( ) / backtick substitution or an unresolved variable), read as git: $BLOCK_REASON — if git is meant, write \`git\` literally" ;;
@@ -1164,6 +1548,8 @@ RS=$'\x1e'
 declare -A SCOPE_CWDS=()
 declare -A CD_BASE=()
 declare -A PREV_CWDS=()
+# The child run judging a `!` alias body for a parent whose directory is unknown (GIT ALIASES).
+[[ "${DHX_GIT_GUARD_UNKNOWN_CWD:-}" == "1" ]] && SCOPE_CWDS[0]="$UNKNOWN_DIR$RS"
 scope_cwds() {
   local s="$1"
   while :; do
