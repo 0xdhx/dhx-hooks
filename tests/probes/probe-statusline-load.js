@@ -176,19 +176,31 @@ const NOVEL_ENTRY = {
 // --- D-12 single-render benchmark (due-diligence; added 2026-05-02 review) ---
 // One child render before the 100× loop; fail fast if wall-time >100ms.
 // Empirical backstop against per-machine spawnSync variance — surfaces
-// regressions before run-probes.sh hits the D-16 30s per-probe budget.
+// regressions before run-probes.sh hits its 30s per-probe budget
+// (BUDGET_DEFAULT in scripts/run-probes.sh).
+//
+// The wall-time bound is skipped when load1 exceeds the core count: one sample
+// read 103.98ms at 32 busy loops on a 32-core box and 131.50ms at 128, with the
+// whole probe still at 20s of 30. The bound only proxies the probe's own
+// runtime, which run-probes.sh's [BUDGET] line and timeout now guard directly
+// (docs/prompts/done/2026-10-10-probe-speed-check-under-load-operator-relay.md,
+// operator answer (a)). The child-exit check stays unconditional: it is functional.
 
 const benchStart = process.hrtime.bigint();
 const benchRun = renderOnce(baseFixture);
 const benchMs = Number(process.hrtime.bigint() - benchStart) / 1_000_000;
+const benchLoad1 = os.loadavg()[0];
+const benchCores = os.cpus().length;
 console.log(`bench: single-render wall-time = ${benchMs.toFixed(2)}ms (D-12 due-diligence; budget 100ms)`);
 if (benchRun.status !== 0) {
   console.log(`FAIL bench: single-render child exited ${benchRun.status} (expected 0)`);
   console.log(`  stderr (first 200): ${benchRun.stderr.slice(0, 200)}`);
   fail++;
+} else if (benchLoad1 > benchCores) {
+  console.log(`SKIP bench: single-render (load1 ${benchLoad1.toFixed(2)} > ${benchCores} cores) — run-probes.sh [BUDGET] covers the probe's runtime`);
 } else if (benchMs > 100) {
   console.log(`FAIL bench: single-render wall-time ${benchMs.toFixed(2)}ms exceeds 100ms budget`);
-  console.log(`  100 renders would take ~${(benchMs * 100 / 1000).toFixed(1)}s — risks D-16 30s probe budget`);
+  console.log(`  100 renders would take ~${(benchMs * 100 / 1000).toFixed(1)}s — risks run-probes.sh's 30s BUDGET_DEFAULT`);
   console.log(`  remediation: parallelize children with a bounded pool, OR reduce iteration count, OR investigate why clearTimeout(stdinTimeout) is not firing`);
   fail++;
 } else {
