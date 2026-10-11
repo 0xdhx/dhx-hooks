@@ -12,7 +12,8 @@
 #
 # Sections (each behavioural cell carries a positive control — the same fixture, one field moved):
 #   A. wiring        — file, # Patterns:, hooks.json registration (timeout 5), reads .prompt
-#   B. guards        — no-path prompt is silent and fast (best-of-10 ≤ 10 ms, measured); bad JSON,
+#   B. guards        — no-path prompt is silent and fast (best-of-10 ≤ max(10 ms, 6 × best-of-10
+#                      `bash -c :` interleaved in the same loop), measured); bad JSON,
 #                      agent_id, kill switch, helper absent, helper exit 3, vet-shaped prompt
 #   C. bg jobs       — dup fires naming lane/job + 91m; same-minute fan-out silent; stopped job,
 #                      vet-intent job, self-by-sessionId, self-by-CLAUDE_JOB_DIR all silent;
@@ -182,8 +183,24 @@ grep -qE "jq -r '\.prompt // \"\"'" "$REPO_ROOT/dhx/dhx-duplicate-launch.sh" && 
 echo "=== B. Guards ==="
 reset_fixtures
 fire "please summarise the last commit"; silent "B1 [pre-state: guard] prompt without a docs/prompts path is silent"
-best=999999; for i in 1 2 3 4 5 6 7 8 9 10; do s=$(date +%s%N); printf '%s' '{"prompt":"hello","session_id":"x"}' | bash "$HOOK" >/dev/null 2>&1; e=$(date +%s%N); d=$(( (e-s)/1000 )); [ "$d" -lt "$best" ] && best=$d; done
-[ "$best" -le 10000 ] && ok "B2 no-path exit best-of-10 = ${best}us (≤ 10 ms budget; routing hook's shape)" || bad "B2 no-path exit too slow" "best-of-10 ${best}us"
+# B2 backs the 2026-09-19 ruling (§ Decision item 4) that the no-match path stays about one bash
+# start. A fixed 10 ms bound FAILed at 32/64/128 busy loops on a 32-core box (best 15 112 /
+# 12 031 / 13 248 us) with nothing wrong in the hook, so the bound scales with `bash -c :`
+# best-of-10 measured interleaved in the same loop: hook ≤ max(10 000, 6 × calib) us. Calibration
+# (docs/prompts/done/2026-10-10-probe-speed-check-under-load-operator-relay.md, census
+# reports/2026-10-10-probe-tier-load-census/): hook/bash ratio 1.7–1.8× idle, 2.8–5.0× at 128
+# loops, so K = 6 clears load and the 10 ms floor governs at idle (6 × ~1.4 ms). Same move as
+# probe-plugin-registry-heal.sh § "8. happy path", which measured that hook against `bash -c :`.
+best=999999; calib=999999
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  s=$(date +%s%N); printf '%s' '{"prompt":"hello","session_id":"x"}' | bash "$HOOK" >/dev/null 2>&1; e=$(date +%s%N)
+  d=$(( (e-s)/1000 )); [ "$d" -lt "$best" ] && best=$d
+  s=$(date +%s%N); bash -c : >/dev/null 2>&1; e=$(date +%s%N)
+  d=$(( (e-s)/1000 )); [ "$d" -lt "$calib" ] && calib=$d
+done
+bound=$(( 6 * calib )); [ "$bound" -lt 10000 ] && bound=10000
+[ "$best" -le "$bound" ] && ok "B2 no-path exit best-of-10 = ${best}us, bash -c : best-of-10 = ${calib}us, bound max(10000, 6x) = ${bound}us" \
+  || bad "B2 no-path exit too slow" "best-of-10 ${best}us > bound ${bound}us (bash -c : best-of-10 ${calib}us)"
 OUT=$(printf '%s' '{not json' | bash "$HOOK" 2>/dev/null); RC=$?; silent "B3 unparseable stdin is silent, exit 0"
 OUT=$(printf '%s' 'docs/prompts/x.md {not json' | bash "$HOOK" 2>/dev/null); RC=$?; silent "B3b unparseable stdin that passes the prefix gate is silent, exit 0"
 # a live duplicate fixture, used by the remaining guard cells as their positive control
