@@ -111,6 +111,12 @@ esac
 # --- fixture: trusted project + the scratch mod -------------------------------------------
 PROJ="$ROOT/proj"; CFG="$ROOT/cfg"; MOD="$PROJ/.claude/skills/modprobe"
 mkdir -p "$MOD/.claude-plugin" "$MOD/hooks" "$CFG"
+# $PROJ is its own git root on purpose. CC anchors the project at the nearest `.git` ENTRY walking
+# up — measured 2026-10-11 on 2.1.296, an empty dir git itself rejects counts — and checks trust
+# there. The leaked empty /tmp/.git a killed codex sandbox exec leaves behind (cross-repo gotchas
+# §35) re-anchored every mktemp project under /tmp at /tmp, untrusted, so CC suppressed the
+# skills dir and modprobe never registered: [2]-[4] red with the repo unchanged.
+git init -q "$PROJ" || { bad "[1] git init of the fixture project failed — CC would anchor it at an ancestor"; finish; }
 cat > "$MOD/.claude-plugin/plugin.json" <<'EOF'
 {"name":"modprobe","version":"0.1.0","description":"probe: denies Bash with a marker"}
 EOF
@@ -157,6 +163,7 @@ diag() {
   echo "     --- diagnosis ($1) ---"
   echo "     built-for lines: $(grep -c 'built for' "$CELL_LOG" 2>/dev/null || echo 0) · register lines: $(grep -c 'plugin.register:' "$CELL_LOG" 2>/dev/null || echo 0) · log bytes: $(wc -c < "$CELL_LOG" 2>/dev/null || echo 0)"
   grep -m3 -E 'built for|plugin.register: modprobe' "$CELL_LOG" 2>/dev/null | cut -c1-200 | sed 's/^/     log: /'
+  grep -m2 -E 'Loaded [0-9]+ unique skills|project-scope' "$CELL_LOG" 2>/dev/null | cut -c1-200 | sed 's/^/     log: /'
   head -c 300 "$ROOT/$1.out" 2>/dev/null | sed 's/^/     out: /'
   head -c 300 "$ROOT/$1.err" 2>/dev/null | sed 's/^/     err: /'
 }
