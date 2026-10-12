@@ -1226,6 +1226,63 @@ else
   echo "SKIP 91-92: non-vacuity baseline 066fd2a unreachable"
 fi
 
+# HEAD READINGS (2026-10-12) — a body `$NAME` head read as bash reads it: parsed as code where the
+# outer shell spliced the value in (`eval "$S"`, `bash -c "$S"`), word-split where it did not, and
+# whenever a reading changes directory the guard keeps the directory it computed before (the
+# readings run in their own scopes and only add commands) and the variables it saw before.
+# Every shape was checked against bash with `git` shadowed (reports/2026-10-12-presteer-
+# extractor-resolvehead-evidence/). Negative control 2026-10-12 against the 9c5f7cb6 lib (the
+# guard script itself is unchanged): SP1–SP10 FAIL there; SP11–SP24 pass on both (pins: the cwd,
+# variable and marker shapes that earlier drafts of this change broke, and false-block removals).
+_run "$CWD" 'S="git status; git reset --hard"; eval "$S"'
+_assert_block "SP1: eval \"\$S\" parses the value as code"
+_run "$CWD" 'S="git status; git reset --hard"; eval $S'
+_assert_block "SP2: eval \$S parses the value as code"
+_run "$CWD" 'S="git status; git reset --hard"; bash -c "$S"'
+_assert_block "SP3: bash -c \"\$S\" parses the value as code"
+_run "$CWD" "bash -c 'S=\"git status; git reset --hard\"; eval \"\$S\"'"
+_assert_block "SP4: a nested eval \"\$S\" in a body"
+_run "$CWD" "S=':; git push origin'; eval \"\$S '#' --force\""
+_assert_block "SP5: the words after a spliced head land on the value's last command"
+_run "$CWD" "S=': __dhx_rest_1__; git push origin'; eval \"\$S --force\""
+_assert_block "SP6: a value holding the tail marker text cannot capture the tail"
+_run "$CWD" "S=': \$(echo __dhx_rest_1__); git push origin'; eval \"\$S --force\""
+_assert_block "SP7: … nor through a substitution"
+_run "$CWD" "S=\"bash -c \\\"bash -c '\"; eval \"\$S git reset --hard'\\\"\""
+_assert_block "SP8: a marker swallowed into a nested body falls back, never corrupts the flag"
+_run "$CWD" 'S="case x in x) :;; esac; git push origin"; eval "$S --force"'
+_assert_block "SP9: the tail lands after a case statement"
+_run_in "$_D/shared" "S=':; (git clean -fd)'; eval \"\$S\""
+_assert_block "SP10: a subshell inside a spliced value runs in the primary"
+_run "$CWD" "G='git push origin # --force'; export G; X=x; bash -c \"\\\$G; echo \$X\""
+_assert_block "SP11: PIN — an escaped \\\$G beside an expanding \$X keeps the word-split reading"
+_run "$CWD" "G='git push origin # --force'; export G; echo '\$G' | bash"
+_assert_block "SP12: PIN — a reconstructed echo|bash body keeps the word-split reading"
+_run_in "$_D/shared" "S='cd /tmp; :'; S=': #'; eval \"\$S\"; git add -A"
+_assert_block "SP13: PIN — a value that may cd elsewhere keeps the primary"
+_run_in "$_D/norepo" "S='cd $_D/shared || cd /tmp; :'; eval \"\$S\"; git add -A"
+_assert_block "SP14: PIN — cd a || cd b reaches the primary"
+_run_in "$_D/norepo" "cd $_D/shared; cd /tmp; S='cd /tmp; :'; S=': #'; eval \"\$S\"; cd -; git add -A"
+_assert_block "SP15: PIN — cd - after the readings keeps its old target"
+_run_in "$_D/norepo" "S='pushd $_D/shared ; :'; eval \"\$S\"; git add -A"
+_assert_block "SP16: PIN — pushd into the primary"
+_run_in "$_D/norepo" "S='cd $_D/shared ; popd; :'; eval \"\$S\"; git add -A"
+_assert_block "SP17: PIN — a failing popd stays in the primary"
+_run_in "$_D/norepo" "S='cd -P $_D/shared ; :'; eval \"\$S\"; git add -A"
+_assert_block "SP18: PIN — cd -P into the primary"
+_run_in "$_D/shared" "S='G=echo; :'; eval \"\$S\"; G=git; \$G clean -fd"
+_assert_block "SP19: PIN — an assignment inside a spliced value never makes a later \$G head unknown"
+_run_in "$_D/shared" "G=git; S='G=echo; :'; eval \"\$S\"; G=git; \$G checkout -b review-test"
+_assert_block "SP20: PIN — … checkout -b"
+_run_in "$_D/shared" "G=git; S='G=echo; bash -c \"'; eval \"\$S true\\\"\"; G=git; \$G clean -fd"
+_assert_block "SP21: PIN — … through a marker fallback"
+_run "$CWD" 'G=git; eval "$G commit -m \"x; git reset --hard\""'
+_assert_allow "SP22: PIN — eval of a double-quoted message keeps it one word"
+_run "$CWD" "S='git status; git reset --hard'; eval '\$S'"
+_assert_allow "SP23: PIN — eval '\$S' word-splits, never parses"
+_run "$CWD" "S='echo ok; git'; eval \"\$S commit -m \\\"x; git reset --hard\\\"\""
+_assert_allow "SP24: PIN — the tail is attached to the value's last command, not re-parsed"
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"

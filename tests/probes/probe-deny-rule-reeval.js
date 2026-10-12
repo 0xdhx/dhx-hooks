@@ -807,6 +807,43 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
 }
 
 
+console.log('--- a body $NAME head: the readings bash takes (2026-10-12) ---');
+// The extractor reads a `bash -c` / `eval` body's `$NAME` command head as bash does: word-split where
+// the body reached its shell unexpanded (a single-quoted script), also parsed as code where the outer
+// shell spliced the value in first (`eval "$S"`), the other words kept as tokenized (never re-joined),
+// and a value's first word written as an assignment judged both literally and as written. Every cell
+// was checked against bash with `git` shadowed (evidence: reports/2026-10-12-presteer-extractor-
+// resolvehead-evidence/). Negative control 2026-10-12, the `9c5f7cb6` lib: the cells marked FIX fail
+// there; PIN cells pass on both.
+{
+  const fx = path.join(tmp, 'heads');
+  fs.mkdirSync(fx, { recursive: true });
+  const literal = path.join(fx, 'literal-rule.json');
+  fs.writeFileSync(literal, JSON.stringify({ permissions: { deny: ['Bash(A=1 *)'] } }));
+  const head = (label, cmd, want, settingsFile = settings, opts = {}) =>
+    expect(`head: ${label}`, cmd, want, want === 'block' ? /Deny-rule guard:/ : null, settingsFile, opts);
+  head('FIX a quoted message holding `; git reset --hard` is one word (the handoff\'s row 1)',
+    `bash -c 'G=git; $G commit -m "x; git reset --hard"'`, 'allow');
+  head('PIN a message naming reset --hard stays one word (row 2)',
+    `bash -c 'G=git; $G commit -m "fix: drop the reset --hard advice"'`, 'allow');
+  head('PIN $G filled as git still meets the rule (row 3)', `bash -c 'G=git; $G reset --hard'`, 'block');
+  head('PIN every value is walked: echo or git (row 4)', `bash -c 'G=echo; if false; then G=git; fi; $G reset --hard'`, 'block');
+  head('PIN a file-read value is the residual, the literal one still walked (row 5)', `bash -c 'G=$(cat f); G=git; $G reset --hard'`, 'block');
+  head('PIN a literal suffix after the variable (row 6)', `bash -c 'T=/tmp/w; $T/run.sh --force'`, 'allow');
+  head('PIN eval "$S" parses the value as code', `S='git status; git reset --hard'; eval "$S"`, 'block');
+  head('PIN bash -c "$S" parses the value as code', `S='git status; git reset --hard'; bash -c "$S"`, 'block');
+  head('FIX eval of a double-quoted message keeps it one word', `G=git; eval "$G commit -m \\"x; git reset --hard\\""`, 'allow');
+  head("FIX eval '$S' word-splits, never parses", `S='git status; git reset --hard'; eval '$S'`, 'allow');
+  head('FIX a spliced shell head keeps its quoted -c script whole', `G=bash; eval "$G -c 'git reset --hard'"`, 'block');
+  head('FIX a body shell head keeps its quoted -c script whole', `bash -c 'G=bash; $G -c "git reset --hard"'`, 'block');
+  head('FIX a body shell head reads its heredoc', "bash -c 'G=bash; $G <<EOF\ngit reset --hard\nEOF'", 'block');
+  head('FIX a loop over a single-quoted value keeps its `$` as text', `bash -c 'F=--hard; for G in '\\''git reset $F'\\''; do $G; done'`, 'allow');
+  head('FIX a value written as an assignment is also the command name', `bash -c 'G="A=1"; $G hello'`, 'block', literal);
+  head('PIN a value holding the tail marker text cannot capture the tail', `S=': __dhx_rest_1__; git reset'; eval "$S --hard"`, 'block');
+  head('PIN … nor through a substitution', `S=': $(echo __dhx_rest_1__); git reset'; eval "$S --hard"`, 'block');
+  head('PIN a directory change in the value keeps the device write under /dev', `S='cd /dev; :'; eval "$S"; tee sda`, 'block', noBashRules, { cwd: tmp });
+}
+
 console.log('--- termination (2026-10-08): evaluate() returns well inside the hook timeout ---');
 // Two real corpus calls (60-day corpus, #399,746 and #399,747) never returned: a `mv` round trip
 // (`mv T/a D/ && mv D/a T/`) made D an alias of T/a and T an alias of D/a, so vresolve grew the path

@@ -47,9 +47,12 @@
 //             allowed) naming same-string literal values is FILLED (fillHead): each value's words
 //             replace it, the rest stay as tokenized, and the command is walked again, so
 //             wrappers, `bash -c` and `eval` heads unwrap (`G=git; $G reset --hard` reads `git
-//             reset --hard`, via `$G`). In a body this replaces resolveHead, which re-parses
-//             joined text, and a body head that stays runtime-built is still listed (head
-//             unknown) besides being opaque. The `--json` top-level path already listed word 0.
+//             reset --hard`, via `$G`). In a body this replaces resolveHead; where the value may
+//             have been spliced in as text (`eval "$S"`) and is not plain words, fillHead takes
+//             resolveHead's readings instead (HEAD READINGS below), with the guard's own fill as
+//             the in-place reading whenever a reading changes directory and every assignment
+//             a reading records rolled back. A body head that stays runtime-built is still listed
+//             (head unknown) besides being opaque. The `--json` top-level path already listed word 0.
 // `out`: the targets of the command's output redirections (`>`, `>>`, `>|`, `&>`, `2>`, read-write
 // `<>`), dequoted, in order; absent when there are none. `>&N`
 // duplications are not targets; they are listed, as written (`>&3`, `2>&1`), in `dups`.
@@ -101,6 +104,27 @@
 // cmd's environment and is not an assignment here. A value from `$( )`, a positional (`$1`,
 // `$@`), or a name this string never sets stays opaque.
 //
+// HEAD READINGS (operator ruling 2026-10-12): bash reads a value in a head's place two ways.
+// The shell running the command splits an expansion into words and never parses it (`bash -c
+// '$S'`, `eval '$S'`, top level): `G="git; echo"` runs a command named `git;`. A value the OUTER
+// shell spliced in before the inner shell parsed the body (`eval "$S"`, `bash -c "$S"`, an
+// unquoted heredoc) is parsed as code: `S='git status; git reset --hard'; eval "$S"` resets. The
+// extractor knows only whether the body's operand WORD held an expanding `$` (`unexpanded`), so:
+// a provably unexpanded body takes the word-split reading (headTokens) alone; elsewhere a value
+// that is not plain words (plainValue) also takes the code reading (spliceHead: the value parsed,
+// the words after the head kept as tokenized on its last command). The other words are never
+// re-joined and re-parsed, so a quoted `-m "x; y"` stays one word. A first word written as an
+// assignment or a reserved word is the command's name after expansion (`generated`), judged
+// beside the written, stripped reading. When readings are several (or a name has several
+// values), each is walked in its own scope; when none changes directory they move back in place.
+// When one does, they stay isolated and the reading every consumer saw before runs in place —
+// the joined re-walk here, fillHead's own fill under judgeHead — so each consumer's directory
+// model is what it was and the readings only add commands. Residuals (briefs): an escaped `\$S`
+// beside an expanding `$X` in one operand takes both readings (a false refusal is possible); a
+// value that cds INTO a directory is judged where it was before; argument values spliced as code
+// (`bash -c "echo $X"`), and writes the assignment table does not model (`read G`, `declare -n`,
+// `${G:=x}`, a function body, `source`), are not read.
+//
 // ARGUMENT slots of a body (operator ruling 2026-10-07): a `$NAME` / `${NAME}` /
 // `${NAME:-lit}` naming a same-string literal, and a `bash -c 'body' $0 $1 …` positional, are
 // filled in, and each resulting form REPLACES the words as written (via `expanded`), so a flag
@@ -127,6 +151,7 @@
 
 'use strict';
 
+const crypto = require('crypto');
 const { tokenize, collectSubstitutions } = require('./shell-tokenize.js');
 
 const MAX_DEPTH = 8;
@@ -351,13 +376,15 @@ function stripPrefixes(words, acc = {}) {
   let w = words.slice();
   let pathAssign = false;
   for (;;) {
-    while (w.length && ASSIGNMENT_RE.test(w[0].text)) {
+    // A `generated` word came out of an expansion (readings): bash never reads it as an
+    // assignment or a reserved word, so it is the command name.
+    while (w.length && ASSIGNMENT_RE.test(w[0].text) && !w[0].generated) {
       if (PATH_ASSIGNMENT_RE.test(w[0].text)) pathAssign = true;
       w = w.slice(1);
     }
     if (!w.length) return { words: w, pathAssign };
-    if (LEADING_KEYWORDS.has(w[0].text)) { w = w.slice(1); continue; }
-    if (CLAUSE_KEYWORDS.has(w[0].text)) return { words: [], pathAssign };
+    if (LEADING_KEYWORDS.has(w[0].text) && !w[0].generated) { w = w.slice(1); continue; }
+    if (CLAUSE_KEYWORDS.has(w[0].text) && !w[0].generated) return { words: [], pathAssign };
     const t = w.map((x) => x.text);
     const head = baseName(t[0]);
     if (head === 'nohup') {
@@ -672,6 +699,19 @@ class Extractor {
     this.vars = new Map();
     // `bash -c 'body' $0 $1 …` argument lists, innermost last; `null` = unknown.
     this.positionals = [];
+    // `$NAME` heads being resolved (resolveHead), innermost last: a value naming one of them
+    // again (`G='$G x'`) would recurse without end.
+    this.resolving = [];
+    // False while walking a body whose text the OUTER shell expanded before the inner one parsed
+    // it (`eval "$S"`, `bash -c "$S x"`, an unquoted heredoc): a `$NAME` there was spliced in as
+    // text, so its value is parsed as code (spliceHead). True at top level and in a body handed
+    // over unexpanded (a single-quoted script or operand, a quoted heredoc): the shell running
+    // the command expands the reference itself and only word-splits the value.
+    this.inner = true;
+    // spliceHead's pending tail: the words after a spliced head, attached to the last command of
+    // the value's parse where its marker word lands (command()).
+    this.pendingRest = null;
+    this.restSeq = 0;
     // Shell-state scope of the command being walked: '0' is the Bash call's own shell; a
     // subshell / $( ) / pipeline stage / child shell gets a child id ('0.3'). The git guard keys
     // its running `cd` on it.
@@ -685,12 +725,28 @@ class Extractor {
     return `${this.scope}.${this.scopeSeq}`;
   }
 
-  assign(name, text, subs) {
+  // A mark of every name's value count, and the rollback to it: values are only ever appended, so
+  // truncating each list (and dropping names born after the mark) restores the table in place —
+  // callers holding a name's list (fillHead's `vals`) see the restored one.
+  varsMark() {
+    return new Map([...this.vars].map(([k, v]) => [k, v.length]));
+  }
+
+  varsRestore(mark) {
+    for (const [k, v] of [...this.vars]) {
+      if (!mark.has(k)) this.vars.delete(k);
+      else v.length = mark.get(k);
+    }
+  }
+
+  // `lit`: the assignment word held no expanding `$` (`G='x $Y'`), so a `$` in the value is text.
+  assign(name, text, subs, lit) {
     if (!this.vars.has(name)) this.vars.set(name, []);
-    this.vars.get(name).push({ text, subs: subs || [] });
+    this.vars.get(name).push({ text, subs: subs || [], lit: !!lit });
   }
 
   recordAssignments(words) {
+    if (words.length && words[0].generated) return;
     let i = 0;
     while (i < words.length && LEADING_KEYWORDS.has(words[i].text)) i++;
     const w0 = words[i];
@@ -700,7 +756,7 @@ class Extractor {
       for (const v of words.slice(i + 3)) {
         for (const a of this.expandWord(v)) {
           if (a.unknown) this.assign(words[i + 1].text, v.text, ['?']);
-          else for (const part of a.parts) this.assign(words[i + 1].text, part, v.subs);
+          else for (const part of a.parts) this.assign(words[i + 1].text, part, v.subs, !v.expBare && !v.expDouble);
         }
       }
       return;
@@ -711,13 +767,13 @@ class Extractor {
     if (i === words.length) {
       for (let k = first; k < i; k++) {
         const m = ASSIGNMENT_SPLIT_RE.exec(words[k].text);
-        this.assign(m[1], m[2], words[k].subs);
+        this.assign(m[1], m[2], words[k].subs, !words[k].expBare && !words[k].expDouble);
       }
     }
     if (i < words.length && DECLARE_COMMANDS.has(words[i].text)) {
       for (const v of words.slice(i + 1)) {
         const m = ASSIGNMENT_SPLIT_RE.exec(v.text);
-        if (m) this.assign(m[1], m[2], v.subs);
+        if (m) this.assign(m[1], m[2], v.subs, !v.expBare && !v.expDouble);
       }
     }
   }
@@ -859,66 +915,187 @@ class Extractor {
     const name = m[1] || m[2];
     const vals = this.vars.get(name);
     if (!vals || !vals.length || vals.length > MAX_VARIANTS || vals.some((v) => v.subs.length)) return false;
-    const forms = vals.map((v) => {
-      const t = v.text + m[3];
-      return x.quoted === 'none' ? t.split(/\s+/).filter((p) => p !== '') : [t];
-    });
-    if (forms.some((f) => !f.length || ASSIGNMENT_SPLIT_RE.test(f[0]) || LEADING_KEYWORDS.has(f[0]) ||
-        f.some((p) => /[$`]/.test(p)))) return false;
+    // Possibly spliced in as text by the outer shell (`eval "$S"`) and not plain words: every
+    // reading of every value, as alternatives (readings, alternatives).
+    if (!this.inner && vals.some((v) => !plainValue(v.text + m[3]))) {
+      if (this.resolving.includes(name)) return false;
+      this.resolving.push(name);
+      // The guard never parsed a value's inside before (its fill was token-only): assignments the
+      // readings record there (`S='G=echo'; eval "$S"`) are rolled back, so a later `$G` head is
+      // filled from what the guard always saw, never declined as naming different commands.
+      const mark = this.varsMark();
+      let moved;
+      try { moved = this.alternatives(vals.flatMap((v) => this.readings(x, v.text + m[3], v.lit)), w.slice(1), ctx, via.concat(`$${name}`), depth, inBody); } finally { this.resolving.pop(); this.varsRestore(mark); }
+      if (!moved) return true;
+      // A reading changed directory: the token fill below (or its decline) is the in-place reading
+      // the guard saw before this change.
+    }
+    const forms = vals.map((v) => headTokens(x, v.text + m[3]));
+    if (forms.some((f) => !f.length || ASSIGNMENT_SPLIT_RE.test(f[0].text) || LEADING_KEYWORDS.has(f[0].text) ||
+        f.some((p) => /[$`]/.test(p.text)))) return false;
     // Values naming DIFFERENT commands (`G=echo` or `G=cd`) are not alternative forms of one
     // command: a consumer reading `alt` as "same command, other value" would drop the cwd the
     // non-cd value leaves in place. Such a head stays unknown.
-    if (new Set(forms.map((f) => f[0])).size > 1) return false;
-    forms.forEach((f, k) => {
+    if (new Set(forms.map((f) => f[0].text)).size > 1) return false;
+    forms.forEach((head, k) => {
       const start = this.commands.length;
-      const head = f.map((text) => ({ kind: 'word', text, quoted: 'single', seg: x.seg }));
       this.command(head.concat(w.slice(1)), ctx, via.concat(`$${name}`), depth + 1, inBody);
       if (k > 0 && this.commands.length > start) this.commands[start].alt = true;
     });
     return true;
   }
 
-  // A body head that is one variable: walk each same-string literal value in its place.
-  // Returns false when any value is unknown (the caller reports the body opaque).
-  resolveHead(w, via, depth) {
-    const m = HEAD_REF_RE.exec(w[0].text);
-    if (!m || (w[0].subs || []).length) return false;
+  // A body head that is one variable: each same-string literal value is walked in its place,
+  // values naming different commands each as its own command (no `alt`). The value's words
+  // (headTokens) replace the head and the other words stay as tokenized, so a quoted `-m "x; y"`
+  // stays one word and a `bash -c "…"` script stays one script. A value's words are never
+  // re-parsed: `G="git; echo"` runs a command named `git;`. One exception keeps the old reading:
+  // a leading assignment-shaped or reserved word (`G="A=1 git"`) is stripped as if written,
+  // which bash would not do (it runs `A=1`); the stripped reading only adds refusals.
+  // Returns false when any value is unknown or names the head again (`G='$G x'`), and the
+  // caller reports the body opaque.
+  resolveHead(w, ctx, via, depth, inBody) {
+    const x = w[0];
+    const m = HEAD_REF_RE.exec(x.text);
+    if (!m || (x.subs || []).length) return false;
     const name = m[1] || m[2];
-    const suffix = m[3];
     // A same-string IFS assignment changes how the value splits; do not guess.
     if (this.vars.has('IFS')) return false;
     const values = this.vars.get(name);
-    if (!values || !values.length) return false;
+    if (!values || !values.length || this.resolving.includes(name)) return false;
     // A value read from files is the file residual; the literal values are still walked.
     if (values.some((v) => v.subs.length && !this.fileReadOnly(v.subs))) return false;
     if (values.some((v) => v.subs.length)) this.markers.add('file-residual');
-    const rest = w.slice(1).map((x) => x.text).join(' ');
-    for (const v of values) {
-      if (v.subs.length) continue;
-      const head = `${v.text}${suffix}`;
-      this.walk(rest ? `${head} ${rest}` : head, via.concat(`$${name}`), depth + 1, true);
+    if (depth + 1 > MAX_DEPTH) {
+      this.markers.add('opaque');
+      this.opaque.push({ via, text: w.map((t) => t.text).join(' '), reason: 'nesting too deep' });
+      return true;
     }
+    const alts = values.filter((v) => !v.subs.length).flatMap((v) => this.readings(x, v.text + m[3], v.lit));
+    const sub = via.concat(`$${name}`);
+    this.resolving.push(name);
+    try {
+      // A reading changed directory: the reading before this change runs in place (alternatives).
+      // It re-walks each value with the other words joined, quoting lost — kept only here, where
+      // a directory is at stake, so its directory effects reach every consumer unchanged.
+      if (this.alternatives(alts, w.slice(1), ctx, sub, depth, inBody)) {
+        const rest = w.slice(1).map((t) => t.text).join(' ');
+        for (const v of values) {
+          if (v.subs.length) continue;
+          const head = v.text + m[3];
+          this.walk(rest ? `${head} ${rest}` : head, sub, depth + 1, true);
+        }
+      }
+    } finally { this.resolving.pop(); }
     return true;
+  }
+
+  // The readings of one value in a `$NAME` head's place. Word-split, as the shell that runs the
+  // command splits an expansion. When the value is not plain words and the body may have reached
+  // its shell already expanded (`eval "$S"`, `bash -c "$S"`: this.inner false), also parsed as
+  // code, as that shell parses spliced text. Which reading bash takes is decided per reference;
+  // the extractor knows only the operand word, so where it cannot tell it keeps both. A first
+  // word written as an assignment or a reserved word is a command name after expansion
+  // (`generated`); the written reading (stripped) stays beside it.
+  readings(x, text, lit) {
+    const r = [];
+    const toks = headTokens(x, text, lit);
+    if (toks.length && (ASSIGNMENT_RE.test(toks[0].text) || LEADING_KEYWORDS.has(toks[0].text) || CLAUSE_KEYWORDS.has(toks[0].text))) {
+      r.push({ head: headTokens(x, text, lit).map((t, i) => (i === 0 ? { ...t, generated: true } : t)) });
+    }
+    r.push({ head: toks });
+    if (!this.inner && !plainValue(text)) r.push({ code: text });
+    return r;
+  }
+
+  // Run the readings of a `$NAME` head (one or several: alternatives, of which one runs). Each is
+  // walked in its own scope; when none of them changes its directory (no cd / pushd / popd at its
+  // own level) they are moved back into the enclosing scope, where they run in place. A single
+  // reading is no exception: its directory may differ from the one each consumer computed before
+  // (`G=cd; $G "/a b"` is one target now, two words before). Returns true when one DID change directory:
+  // the readings then stay in their own scopes (a cd in one never moves another or what follows),
+  // and the caller runs, in place, the reading each consumer saw before this change, so every
+  // consumer's directory model — the git guard's candidate set, the deny re-evaluator's command
+  // cwds, the scope guard's per-scope cwd — is exactly what it was, and the readings only add
+  // commands.
+  alternatives(alts, rest, ctx, via, depth, inBody) {
+    const one = (a) => {
+      if (a.code !== undefined) this.spliceHead(a.code, rest, ctx, via, depth, inBody);
+      else this.command(a.head.concat(rest), ctx, via, depth + 1, inBody);
+    };
+    const parent = this.scope;
+    const ranges = [];
+    let moved = false;
+    for (const a of alts) {
+      const scope = this.newScope();
+      const start = this.commands.length;
+      this.scope = scope;
+      try { one(a); } finally { this.scope = parent; }
+      ranges.push([start, this.commands.length, scope]);
+      if (this.commands.slice(start).some((c) => c.scope === scope && CD_WORDS.has(c.words[0]))) moved = true;
+    }
+    if (!moved) {
+      for (const [start, end, scope] of ranges) {
+        for (let k = start; k < end; k++) if (this.commands[k].scope === scope) this.commands[k].scope = parent;
+      }
+    }
+    return moved;
+  }
+
+  // A `$NAME` head the outer shell spliced into a body as TEXT (`eval "$S"`, `bash -c "$S x"`),
+  // whose value is not plain words: the value is parsed as code, as the inner shell parses it,
+  // and the words after the head stay as tokenized: a marker word stands in for them and
+  // command() swaps them in on the value's last command (`S=':; git push o'; eval "$S '#' -f"`
+  // runs `git push o '#' -f`). A marker that lands in a quote or a heredoc falls back to the
+  // joined reading.
+  // The value's own references are expanded by the shell parsing it: word-split only (inner).
+  spliceHead(text, rest, ctx, via, depth, inBody) {
+    const saved = this.inner;
+    this.inner = true;
+    try {
+      if (!rest.length) { this.walk(text, via, depth + 1, true); return; }
+      const prev = this.pendingRest;
+      // A per-call random marker the value's text does not hold, so no word of the value (quoted,
+      // escaped or inside a substitution) can spell it.
+      let mark;
+      do { mark = `__dhx_rest_${crypto.randomBytes(8).toString('hex')}__`; } while (text.includes(mark));
+      const pr = { mark, rest, ctx, used: false, depth: depth + 1 };
+      const n = { c: this.commands.length, o: this.opaque.length, r: this.redirects.length, m: new Set(this.markers), v: this.varsMark() };
+      this.pendingRest = pr;
+      try { this.walk(`${text} ${pr.mark}`, via, depth + 1, true); } finally { this.pendingRest = prev; }
+      if (!pr.used) {
+        // The marker landed inside a quote, a heredoc or a pattern: drop what that walk listed (the
+        // marker is in it) and take the old joined reading.
+        this.commands.length = n.c; this.opaque.length = n.o; this.redirects.length = n.r; this.markers = n.m;
+        this.varsRestore(n.v);
+        this.walk(`${text} ${rest.map((t) => t.text).join(' ')}`, via, depth + 1, true);
+      }
+    } finally { this.inner = saved; }
   }
 
   // A body: run it unless its text is not knowable. `subs` are the substitutions the outer
   // shell splices into the body before the inner shell parses it.
   // `child`: the body runs in another shell (bash -c, env -S, …), not this one (eval, trap).
-  body(text, subs, via, depth, child) {
+  // `inner`: the body's text reached its shell unexpanded (see this.inner); omitted = expanded.
+  body(text, subs, via, depth, child, inner) {
     this.markers.add('body');
     const scope = child ? this.newScope() : this.scope;
-    if (subs && subs.length && this.fileReadOnly(subs)) {
-      // The spliced output is the file residual; the literal text around it still runs.
-      this.markers.add('file-residual');
+    const saved = this.inner;
+    this.inner = !!inner;
+    try {
+      if (subs && subs.length && this.fileReadOnly(subs)) {
+        // The spliced output is the file residual; the literal text around it still runs.
+        this.markers.add('file-residual');
+        this.walk(text, via, depth + 1, true, scope);
+        return;
+      }
+      if (subs && subs.length) {
+        this.markers.add('opaque');
+        this.opaque.push({ via, text });
+        return;
+      }
       this.walk(text, via, depth + 1, true, scope);
-      return;
-    }
-    if (subs && subs.length) {
-      this.markers.add('opaque');
-      this.opaque.push({ via, text });
-      return;
-    }
-    this.walk(text, via, depth + 1, true, scope);
+    } finally { this.inner = saved; }
   }
 
   // True when every substitution only reads files (see the header's residual).
@@ -1089,6 +1266,17 @@ class Extractor {
   }
 
   command(words, ctx, via, depth, inBody) {
+    const pr = this.pendingRest;
+    // Only at the value's own parse level: a marker swallowed into a nested body (`bash -c "…`)
+    // never matches there, so the walk falls back instead of attaching the tail inside it.
+    if (pr && !pr.used && depth === pr.depth && words.length) {
+      const last = words[words.length - 1];
+      if (last.text === pr.mark && last.quoted === 'none') {
+        words = words.slice(0, -1).concat(pr.rest);
+        pr.used = true;
+        ctx = mergeCtx(ctx, pr.ctx);
+      }
+    }
     this.recordAssignments(words);
     const acc = {};
     const st = stripPrefixes(words, acc);
@@ -1097,7 +1285,7 @@ class Extractor {
     if (st.viaTag) via = via.concat(st.viaTag);
     if (st.pathAssign) this.markers.add('path-assign');
     if (st.body !== undefined) {
-      this.body(st.body, st.bodyWord && st.bodyWord.subs, via.concat(st.bodyVia), depth, true);
+      this.body(st.body, st.bodyWord && st.bodyWord.subs, via.concat(st.bodyVia), depth, true, unexpanded([st.bodyWord]));
       if (st.stdinShell) this.shell(st.stdinShell.head, st.stdinShell.ops, ctx, via.concat(st.bodyVia), depth, st.stdinShell.chdir);
       return;
     }
@@ -1106,11 +1294,12 @@ class Extractor {
     const headText = w[0].text;
     // judgeHead: a `$NAME` head naming same-string literals is filled, at any depth (fillHead).
     if (this.opts.judgeHead && depth < MAX_DEPTH && this.fillHead(w, ctx, via, depth, inBody)) return;
-    // A runtime-built head inside a body: the command that will run is not knowable.
-    if (inBody && (headText.includes('$') || headText.includes('`') || (headText === '' && (w[0].subs || []).length))) {
-      // judgeHead never re-walks a joined value (resolveHead re-parses dequoted text, so a
-      // quoted `-m "x; y"` would become two commands); fillHead already took what it can.
-      if (!this.opts.judgeHead && this.resolveHead(w, via, depth)) return;
+    // A runtime-built head inside a body: the command that will run is not knowable. A head
+    // word taken literally from a value (headTokens) is the command's name, `$` and all.
+    if (inBody && !w[0].literal && (headText.includes('$') || headText.includes('`') || (headText === '' && (w[0].subs || []).length))) {
+      // judgeHead: fillHead already took what it can; resolveHead's policy (each value walked,
+      // file-read values skipped) is the library default's.
+      if (!this.opts.judgeHead && this.resolveHead(w, ctx, via, depth, inBody)) return;
       this.markers.add('opaque');
       this.opaque.push({ via, text: w.map((x) => x.text).join(' ') });
       // judgeHead: the command is still listed, its head unknown (argForms), so its arguments
@@ -1155,13 +1344,13 @@ class Extractor {
     const ops = w.slice(1);
 
     if (head === 'eval') {
-      if (ops.length) this.body(ops.map((x) => x.text).join(' '), ops.flatMap((x) => x.subs || []), via.concat('eval'), depth, false);
+      if (ops.length) this.body(ops.map((x) => x.text).join(' '), ops.flatMap((x) => x.subs || []), via.concat('eval'), depth, false, unexpanded(ops));
       return;
     }
     if (SHELLS.has(head)) { this.shell(head, ops, ctx, via, depth, st.chdir); return; }
     // `trap '<command>' SIG…` runs its first operand as a command string later.
     if (head === 'trap') {
-      if (ops.length >= 2 && !ops[0].text.startsWith('-')) this.body(ops[0].text, ops[0].subs, via.concat('trap'), depth, false);
+      if (ops.length >= 2 && !ops[0].text.startsWith('-')) this.body(ops[0].text, ops[0].subs, via.concat('trap'), depth, false, unexpanded([ops[0]]));
       return;
     }
     if (head === 'xargs') { this.xargs(ops, via, depth); return; }
@@ -1191,7 +1380,7 @@ class Extractor {
           ops.slice(m + 1).every((x) => !(x.subs || []).length &&
             ((x.quoted === 'single' && !mixedExpansion(x)) || !x.text.includes('$')));
         this.positionals.push(known ? ops.slice(m + 1).map((x) => x.text) : null);
-        try { this.body(script.text, script.subs, via.concat(`${head} -c`), depth, true); } finally { this.positionals.pop(); }
+        try { this.body(script.text, script.subs, via.concat(`${head} -c`), depth, true, unexpanded([script])); } finally { this.positionals.pop(); }
       }
       return;
     }
@@ -1211,8 +1400,8 @@ class Extractor {
       const src = reconstructedScript(firstSegmentWords(ctx.stdinProc));
       if (src) this.body(pre + src.text, src.subs, via.concat(`${head} < <()`), depth, true);
     }
-    for (const h of ctx.heredocs) this.body(pre + h.text, [], via.concat(`${head} <<`), depth, true);
-    for (const hs of ctx.hereStrings) this.body(pre + hs.text, hs.subs, via.concat(`${head} <<<`), depth, true);
+    for (const h of ctx.heredocs) this.body(pre + h.text, [], via.concat(`${head} <<`), depth, true, !!h.quoted);
+    for (const hs of ctx.hereStrings) this.body(pre + hs.text, hs.subs, via.concat(`${head} <<<`), depth, true, unexpanded([hs]));
     // stdin piped from the preceding segment, when that segment is an echo / printf.
     let p = ctx.s - 1;
     while (p >= 0 && !ctx.segWords(p).length) p--;
@@ -1228,7 +1417,7 @@ class Extractor {
     // `cat <<EOF | sh`: a cat with no file operand passes its heredoc on.
     const pw = ctx.segWords(p).map((x) => x.text);
     if (!src && pw.length && baseName(pw[0]) === 'cat' && pw.slice(1).every((x) => x === '-' || x.startsWith('-')) && ctx.heredocsOf) {
-      for (const h of ctx.heredocsOf(p)) this.body(pre + h.text, [], via.concat(`cat << | ${head}`), depth, true);
+      for (const h of ctx.heredocsOf(p)) this.body(pre + h.text, [], via.concat(`cat << | ${head}`), depth, true, !!h.quoted);
     }
   }
 
@@ -1274,6 +1463,50 @@ class Extractor {
 // `'--'$(printf force)` is single-quoted first and still runs the substitution (2026-10-09).
 function heldSubstitution(x) {
   return (x.subs || []).length > 0 || x.procsub !== undefined;
+}
+
+const CD_WORDS = new Set(['cd', 'pushd', 'popd']);
+
+// Where a run of cds leaves the directory, as one cd target: an absolute target restarts the
+// path, a relative one is appended (`cd /tmp; cd a` → /tmp/a; `cd a; cd b` → a/b, from the
+// directory before them). undefined when any step is not a plain literal `cd <dir>` (`cd -`,
+// `cd` / `~` home, an option, pushd / popd, a target completed at run time).
+// A command's context with the redirections and heredocs of the segment its tail came from.
+function mergeCtx(a, b) {
+  if (!b) return a;
+  const cat = (k) => (a[k] || []).concat(b[k] || []);
+  return { ...a, heredocs: cat('heredocs'), hereStrings: cat('hereStrings'), outs: cat('outs'), dups: cat('dups'),
+    stdinProc: a.stdinProc !== undefined ? a.stdinProc : b.stdinProc };
+}
+
+// True when a value parses as the words whitespace splits it into: no quote, escape, expansion,
+// substitution, separator, redirection or other syntax. Parsing such a value as code and
+// word-splitting it give the same words.
+function plainValue(text) {
+  const { tokens } = tokenize(text);
+  return tokens.every((t) => t.kind === 'word' && t.quoted === 'none' && !(t.subs || []).length &&
+    t.procsub === undefined && !t.expBare && !t.expDouble) &&
+    tokens.map((t) => t.text).join(' ') === text.split(/\s+/).filter((p) => p !== '').join(' ');
+}
+
+// True when every word reached its shell unexpanded: a real token (not a synthetic body word)
+// holding no expanding `$` outside single quotes.
+function unexpanded(words) {
+  return words.every((x) => x && typeof x.quoted === 'string' && !x.expBare && !x.expDouble);
+}
+
+// The words a `$NAME` head's value (suffix appended) becomes in its place, as tokens: split on
+// whitespace when the head is unquoted, one word when it is double-quoted; never re-parsed, so
+// `;`, quotes and parens in the value are literal characters. A word still holding `$` keeps
+// expanding (the value may have been assigned double-quoted: `G="git $X"`) unless `lit` says the
+// assignment held no expansion (`G='git $X'`: bash never re-expands an expanded value); the rest
+// are literal (`literal`: text from a value, so a `$` or backtick in it is never an expansion).
+function headTokens(x, text, lit) {
+  const bare = x.quoted === 'none';
+  const parts = bare ? text.split(/\s+/).filter((p) => p !== '') : [text];
+  return parts.map((t) => (!lit && t.includes('$')
+    ? { kind: 'word', text: t, quoted: bare ? 'none' : 'double', [bare ? 'expBare' : 'expDouble']: true, seg: x.seg }
+    : { kind: 'word', text: t, quoted: 'single', seg: x.seg, literal: true }));
 }
 
 // A word whose ONE `quoted` value (its first quote style) misdescribes an expanding part — the

@@ -826,5 +826,54 @@ if (dr) {
   fs.rmSync(tmp2, { recursive: true, force: true });
 }
 
+// A body `$NAME` head (2026-10-12): read as bash reads it — word-split where the body reached its
+// shell unexpanded, also parsed as code where the outer shell spliced the value in, the other words
+// kept as tokenized (never re-joined and re-parsed). Each shape was checked against bash with `git`
+// shadowed (reports/2026-10-12-presteer-extractor-resolvehead-evidence/). Negative control 2026-10-12
+// against the 9c5f7cb6 lib: the cells marked FIX fail there; PIN cells pass on both.
+console.log('--- a body $NAME head: the readings bash takes (2026-10-12) ---');
+{
+  const after = (str, opts) => sc.extractCommands(str, opts).commands.filter((c) => c.via.length).map((c) => c.words.join(' '));
+  const has = (str, w, opts) => after(str, opts).includes(w);
+  let r = after(`bash -c 'G=git; $G commit -m "x; git reset --hard"'`);
+  ok('FIX a quoted message stays one word, no invented reset (row 1)',
+    r.includes('git commit -m x; git reset --hard') && !r.includes('git reset --hard'), JSON.stringify(r));
+  const m = sc.extractCommands(`bash -c 'G=git; $G commit -m "fix: drop the reset --hard advice"'`).commands.find((c) => c.words[1] === 'commit');
+  ok('FIX a message naming reset --hard is ONE word (row 2)', m && m.words.length === 4 && m.words[3] === 'fix: drop the reset --hard advice', JSON.stringify(m));
+  ok('PIN $G filled as git (row 3)', has(`bash -c 'G=git; $G reset --hard'`, 'git reset --hard'));
+  r = after(`bash -c 'G=echo; if false; then G=git; fi; $G reset --hard'`);
+  ok('PIN every value is walked (row 4)', r.includes('echo reset --hard') && r.includes('git reset --hard'), JSON.stringify(r));
+  const f = sc.extractCommands(`bash -c 'G=$(cat f); G=git; $G reset --hard'`);
+  ok('PIN a file-read value: residual marker, literal value walked (row 5)',
+    f.markers.has('file-residual') && f.commands.some((c) => c.words.join(' ') === 'git reset --hard'), JSON.stringify([...f.markers]));
+  ok('PIN a literal suffix (row 6)', has(`bash -c 'T=/tmp/w; $T/run.sh --force'`, '/tmp/w/run.sh --force'));
+  ok('PIN eval "$S" parses the value as code', has(`S='git status; git reset --hard'; eval "$S"`, 'git reset --hard'));
+  r = after(`S='git status; git reset --hard'; eval '$S'`);
+  ok("FIX eval '$S' word-splits: one git command, no separate reset", r.includes('git status; git reset --hard') && !r.includes('git reset --hard'), JSON.stringify(r));
+  ok('FIX a spliced bash head keeps its quoted -c script whole', has(`G=bash; eval "$G -c 'git reset --hard'"`, 'git reset --hard'));
+  ok('FIX a value with a separator is one word in a single-quoted body', has(`bash -c 'G="git; echo"; $G reset --hard'`, 'git; echo reset --hard'));
+  ok("FIX the words after a spliced head land on the value's last command", has(`S=':; git push origin'; eval "$S '#' --force"`, 'git push origin # --force'));
+  r = after(`bash -c 'G="A=1"; $G hello'`);
+  ok('FIX a value written as an assignment: literal and written readings', r.includes('A=1 hello') && r.includes('hello'), JSON.stringify(r));
+  r = after(`bash -c 'F=--force; for G in '\\''git push origin $F'\\''; do $G; done'`);
+  ok('FIX a loop over a single-quoted value keeps its `$` as text', r.includes('git push origin $F') && !r.includes('git push origin --force'), JSON.stringify(r));
+  const nest = `S="bash -c \\"bash -c '"; eval "$S git reset --hard'\\""`;
+  const n1 = JSON.stringify(sc.extractCommands(nest)), n2 = JSON.stringify(sc.extractCommands(nest));
+  ok('PIN the tail marker never reaches the output, and output is deterministic', n1 === n2 && !/__dhx_rest_/.test(n1) && has(nest, 'git reset --hard'), n1.slice(0, 200));
+  ok('PIN a value holding the marker text cannot capture the tail', has(`S=': __dhx_rest_1__; git push origin'; eval "$S --force"`, 'git push origin --force'));
+  const cyc = sc.extractCommands(`bash -c 'G=a; G="$G x"; $G reset'`);
+  ok('PIN a value naming its own variable ends (opaque), never recurses', cyc.opaque.length >= 1, JSON.stringify(cyc.opaque));
+  // judgeHead (the git guard's --scoped options): readings in place when none changes directory;
+  // the guard's own directory reading and variables untouched when one does.
+  const S = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true };
+  const sr = sc.extractCommands(`S="git status; git reset --hard"; eval "$S"`, S).commands.find((c) => c.words.join(' ') === 'git reset --hard');
+  ok('FIX judgeHead: eval "$S" reset found, in the enclosing scope', sr && sr.scope === '0', JSON.stringify(sr));
+  const cd = sc.extractCommands(`S='cd /tmp; :'; S=': #'; eval "$S"; git add -A`, S).commands;
+  ok("FIX judgeHead: a reading's cd stays in its own scope (the primary is kept)",
+    !cd.some((c) => c.words[0] === 'cd' && c.scope === '0') && cd.some((c) => c.words[0] === 'cd' && c.scope !== '0'), JSON.stringify(cd));
+  const vg = sc.extractCommands(`S='G=echo; :'; eval "$S"; G=git; $G clean -fd`, S).commands.find((c) => c.words[1] === 'clean');
+  ok('PIN judgeHead: an assignment inside a value never makes a later $G head unknown', vg && vg.words[0] === 'git' && !vg.unknown, JSON.stringify(vg));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

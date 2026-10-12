@@ -168,6 +168,13 @@ _expect allow "B inner: scratch in bash -c" "$R" 'bash -c "rm -rf /tmp/rv-x"'
 _expect allow "B inner: cd into scratch in \$( )" "$R" 'echo "$(cd /tmp/x && rm -rf sub)"'
 _expect allow "B inner: mktemp var in a bash -c trap" "$R" "bash -c 'd=\$(mktemp -d); trap \"rm -rf \\\$d\" EXIT; true'"
 _expect deny  "B inner: unresolvable var in bash -c" "$R" "bash -c 'd=\$(pwd); rm -rf \$d'"
+# A body `$G` cd head (2026-10-12, dhx/lib/shell-commands.js HEAD READINGS): a reading that changes
+# directory keeps the directory this guard computed before, so a quoted target that does not exist
+# (bash's cd fails and the rm runs in the repo) never moves the guard to it. Negative control
+# 2026-10-12: both cells allowed under a draft that ran a single reading in place.
+_expect deny  "B inner: a \$G cd to a missing quoted dir stays in the repo" "$R" "bash -c 'G=cd; \$G \"$R missing\"; rm -rf src'"
+_expect deny  "B inner: a \$G pushd to a missing quoted dir stays in the repo" "$R" "bash -c 'G=pushd; \$G \"$R missing\"; rm -rf src'"
+_expect deny  "B inner: control — a \$G cd into the repo is judged there" /tmp "bash -c 'G=cd; \$G \"$R\"; rm -rf src'"
 _expect allow "B inner: find -exec {} (stated residual)" "$R" 'find . -name build -exec rm -rf {} +'
 _expect allow "B inner: xargs (stated residual)" "$R" 'ls | xargs rm -rf'
 _expect deny  "B inner: xargs with a literal source dir" "$R" 'echo | xargs rm -rf src'
