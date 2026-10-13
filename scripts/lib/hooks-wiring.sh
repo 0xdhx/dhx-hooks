@@ -119,55 +119,72 @@ hw_classify() {
     else
       path="${path%% *}"
     fi
-    # sed for ${CLAUDE_PLUGIN_ROOT}: bash `//` substitution misreads the literal `${...}`.
-    path="${path//\$HOME/$HOME}"
-    path=$(printf '%s' "$path" | sed "s|\${CLAUDE_PLUGIN_ROOT}|$plugin_root|g")
-
-    if [[ "$path" != /* ]]; then
-      printf 'UNPARSED\t-\t-\t%s\n' "$cmdline"
-      continue
-    fi
-
-    real=""
-    [[ -e "$path" ]] && real=$(readlink -f "$path" 2>/dev/null || true)
-
-    # The symlink contract applies when the manifest declares the script under the install dir,
-    # OR the declared path resolves into the dhx repo (a manifest that names a dhx script
-    # directly). Anything else (the dispatcher under dhx-plugin/, gsd scripts) gets a presence
-    # check only.
-    if [[ "$path" != "$hooks_dir/"* && "$real" != "$dhx_repo_root/"* ]]; then
-      [[ -n "$real" ]] || printf 'SCRIPT_MISSING\t%s\t-\t%s\n' "$path" "$cmdline"
-      continue
-    fi
-
-    name="${path##*/}"
-    link="$hooks_dir/$name"
-    src="$raw_root/$name"
-    src_c="$dhx_repo_root/$name"
-    if [[ ! -f "$src_c" && -f "$plug_c/$name" ]]; then
-      src="$plug_raw/$name"
-      src_c="$plug_c/$name"
-    fi
-    if [[ ! -f "$src_c" ]]; then
-      # No source to link to. A link that still resolves to SOME existing file keeps the hook
-      # firing, but it is not the contract, so it is counted all the same.
-      printf 'SCRIPT_MISSING\t%s\t-\t%s\n' "$link" "$cmdline"
-      continue
-    fi
-    cause=""
-    if [[ -L "$link" ]]; then
-      link_real=$(readlink -f "$link" 2>/dev/null || true)
-      src_real="$src_c"
-      [[ -L "$src_c" ]] && src_real=$(readlink -f "$src_c" 2>/dev/null || true)
-      if [[ ! -e "$link" || -z "$link_real" || "$link_real" != "$src_real" ]]; then
-        cause=WRONG_TARGET
+    # A launcher (dhx/dhx-node-run.sh, 2026-10-13) takes the hook script as its first argument, so
+    # both are judged: the launcher, and the script it runs — else a missing guard link reads ok.
+    hw_paths=("$path")
+    if [[ "${path##*/}" == dhx-node-run.sh ]]; then
+      hw_arg="${cmdline#*dhx-node-run.sh}"
+      hw_arg="${hw_arg#\"}"
+      hw_arg="${hw_arg# }"
+      if [[ "$hw_arg" == \"* ]]; then
+        hw_arg="${hw_arg#\"}"
+        hw_arg="${hw_arg%%\"*}"
+      else
+        hw_arg="${hw_arg%% *}"
       fi
-    elif [[ -e "$link" ]]; then
-      cause=REAL_FILE
-    else
-      cause=MISSING_LINK
+      [[ -n "$hw_arg" ]] && hw_paths+=("$hw_arg")
     fi
-    [[ -n "$cause" ]] && printf '%s\t%s\t%s\t%s\n' "$cause" "$link" "$src" "$cmdline"
+    for path in "${hw_paths[@]}"; do
+      # sed for ${CLAUDE_PLUGIN_ROOT}: bash `//` substitution misreads the literal `${...}`.
+      path="${path//\$HOME/$HOME}"
+      path=$(printf '%s' "$path" | sed "s|\${CLAUDE_PLUGIN_ROOT}|$plugin_root|g")
+
+      if [[ "$path" != /* ]]; then
+        printf 'UNPARSED\t-\t-\t%s\n' "$cmdline"
+        continue
+      fi
+
+      real=""
+      [[ -e "$path" ]] && real=$(readlink -f "$path" 2>/dev/null || true)
+
+      # The symlink contract applies when the manifest declares the script under the install dir,
+      # OR the declared path resolves into the dhx repo (a manifest that names a dhx script
+      # directly). Anything else (the dispatcher under dhx-plugin/, gsd scripts) gets a presence
+      # check only.
+      if [[ "$path" != "$hooks_dir/"* && "$real" != "$dhx_repo_root/"* ]]; then
+        [[ -n "$real" ]] || printf 'SCRIPT_MISSING\t%s\t-\t%s\n' "$path" "$cmdline"
+        continue
+      fi
+
+      name="${path##*/}"
+      link="$hooks_dir/$name"
+      src="$raw_root/$name"
+      src_c="$dhx_repo_root/$name"
+      if [[ ! -f "$src_c" && -f "$plug_c/$name" ]]; then
+        src="$plug_raw/$name"
+        src_c="$plug_c/$name"
+      fi
+      if [[ ! -f "$src_c" ]]; then
+        # No source to link to. A link that still resolves to SOME existing file keeps the hook
+        # firing, but it is not the contract, so it is counted all the same.
+        printf 'SCRIPT_MISSING\t%s\t-\t%s\n' "$link" "$cmdline"
+        continue
+      fi
+      cause=""
+      if [[ -L "$link" ]]; then
+        link_real=$(readlink -f "$link" 2>/dev/null || true)
+        src_real="$src_c"
+        [[ -L "$src_c" ]] && src_real=$(readlink -f "$src_c" 2>/dev/null || true)
+        if [[ ! -e "$link" || -z "$link_real" || "$link_real" != "$src_real" ]]; then
+          cause=WRONG_TARGET
+        fi
+      elif [[ -e "$link" ]]; then
+        cause=REAL_FILE
+      else
+        cause=MISSING_LINK
+      fi
+      [[ -n "$cause" ]] && printf '%s\t%s\t%s\t%s\n' "$cause" "$link" "$src" "$cmdline"
+    done
   done <<<"$cmds"
   return 0
 }

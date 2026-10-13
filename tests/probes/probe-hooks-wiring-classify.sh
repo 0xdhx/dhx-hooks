@@ -28,6 +28,9 @@
 #   [9] The classifier cannot run without `node` (it parses with JSON.parse): hw_classify returns
 #       2 and prints nothing, the lister exits 2, and a classifier returning 2 makes the health
 #       check write LIB_MISSING — never ok, never UNPARSEABLE.
+#  [10] A launcher command (`bash "$H/dhx-node-run.sh" "$H/<guard>"`, 2026-10-13) is judged for BOTH
+#       scripts: the guard's missing link is a MISSING_LINK row, not silence; the pre-launcher lib
+#       (pinned 31e6dfd4) reads the same tree as healthy (negative control).
 #
 # Fixture isolation: fake $HOME under mktemp plus the env overrides both consumers honour
 # (DHX_HOOKS_MANIFEST, DHX_HOOKS_REPO_ROOT, DHX_HOOKS_INSTALL_DIR, DHX_HOOKS_WIRING_LIB). Resolves
@@ -171,6 +174,26 @@ out=$(fx_env PATH="$T/nonode-bin" bash "$LISTER" 2>/dev/null); rc=$?  # mkdir-ga
 printf 'hw_classify() { return 2; }\n' > "$T/rc2-lib.sh"
 LIBOVR="$T/rc2-lib.sh"
 [[ "$(health)" == "LIB_MISSING" ]] && ok "classifier rc=2 → health LIB_MISSING" || bad "health=$(health), expected LIB_MISSING"  # mkdir-gate: prints the health.json verdict, never a path
+LIBOVR=""
+
+echo "[10] a launcher command is judged for the launcher AND the script it runs"
+fixture launcher "$(manifest "bash \"$H/dhx-node-run.sh\" \"$H/a.sh\"")"
+printf '#!/bin/bash\nexec "$@"\n' > "$F/repo/dhx/dhx-node-run.sh"
+link dhx-node-run.sh dhx-node-run.sh                        # launcher linked, a.sh not
+out=$(LIBOVR="${HWC_LIB:-$LIB}" lister); rc=$?               # mkdir-gate: prints the lister rows, never a path
+[[ $rc -eq 1 ]] && grep -qF "MISSING_LINK	$F/home/.claude/hooks/a.sh	$F/repo/dhx/a.sh" <<<"$out" \
+  && ok "[10a] the launched script's missing link is a MISSING_LINK row (rc=1)" || bad "[10a] rc=$rc out=[$out]"
+git -C "$ROOT" show 31e6dfd4:scripts/lib/hooks-wiring.sh > "$T/pre-launcher-lib.sh" 2>/dev/null
+if [[ -s "$T/pre-launcher-lib.sh" ]] && ! grep -q 'hw_paths' "$T/pre-launcher-lib.sh"; then
+  out=$(LIBOVR="$T/pre-launcher-lib.sh" lister); rc=$?       # mkdir-gate: prints the lister rows, never a path
+  [[ $rc -eq 0 && -z "$out" ]] && ok "[10c] negative control: the pre-launcher lib reads the same tree as healthy" \
+    || bad "[10c] pre-launcher lib rc=$rc out=[$out]"
+else
+  bad "[10c] fixture setup: pre-launcher lib at 31e6dfd4 unavailable"
+fi
+link a.sh a.sh
+out=$(LIBOVR="${HWC_LIB:-$LIB}" lister); rc=$?               # mkdir-gate: prints the lister rows, never a path
+[[ $rc -eq 0 && -z "$out" ]] && ok "[10b] both linked: no rows, rc=0" || bad "[10b] rc=$rc out=[$out]"
 LIBOVR=""
 
 echo

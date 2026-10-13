@@ -130,8 +130,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$HOME/.claude/hooks/dhx-key-read-guard.js\"",
-            "timeout": 5
+            "command": "bash \"$HOME/.claude/hooks/dhx-node-run.sh\" \"$HOME/.claude/hooks/dhx-key-read-guard.js\"",
+            "timeout": 5,
+            "onFailure": "block"
           }
         ]
       },
