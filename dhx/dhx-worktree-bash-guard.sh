@@ -57,11 +57,20 @@
 #     main). An existing PEER lane's hold stays denied: finish merges into its `target`.
 #   - <main>/dhx/nicegui/references/nicegui-CAPTURE.md, APPENDS ONLY (`>>`, `N>>`, `&>>`,
 #     tee -a) — the skills /dhx:test CAPTURE drain. `>`, sed -i, dd, install there still deny.
+#   - GSD's two lane-state files in THIS lane's own git admin folder (2026-10-13, later; docs/decisions.md
+#     "The worktree Bash guard admits GSD's two lane-state files (2026-10-13)"): gsd-spawn-toplevel,
+#     any write; gsd-plan-head-before-<one segment>, CREATE-ONLY (GSD keeps the first base it
+#     records; a deny on an existing one says so). Every other file there (HEAD, index, gitdir, …)
+#     and every other lane's folder still deny.
+# Lane identity (own_gitdir, both the hold and the GSD entries): the admin folder must be a real
+# folder directly under <main>/.git/worktrees/, named by the lane's .git (a plain file) and naming
+# the lane back in its gitdir file. The lane's .git alone is the lane's to rewrite.
 # Both rules honour it. The target check skips an admitted landing. The text rule is re-run with
 # the characters of every admitted top-level redirect target blanked out (byte spans from the
 # analyser, which proves each span re-tokenizes to its target): a main path spelled anywhere else
 # in the command — a cp destination, an interpreter string, a nested bash -c body, a tee operand
-# — still denies. So a literal hold path next to the `mv` that names it again still denies.
+# — still denies. So a literal hold path next to the `mv` that names it again still denies. A text
+# deny naming this lane's own GSD file says how to write it (literal redirect target, named once).
 # The env -C branch below does not consult it (no caller uses env -C; operator ruling).
 #
 # VARIABLE TARGETS stay unjudged: `hold` still writes through $HOLD_FILE, so it passes by the
@@ -152,6 +161,47 @@ WT_ESC=$(printf '%s' "$WT_ROOT" | sed 's|[.[\*^$/]|\\&|g')
 text_hits() {
   { grep -oE "${MAIN_ESC}/[^[:space:]\"']*" <<< "$1" || true; } | { grep -vE "\.claude/worktrees/" || true; }
 }
+# Canonical lane root, main root and the main checkout's own git admin folder (.git/worktrees/),
+# computed once. Shared by the target check and the deny wording at the end.
+canon_roots() {
+  [[ -n "${MAIN_C+x}" ]] && return 0
+  local -a canon=()
+  mapfile -d '' -t canon < <(realpath -m -z -- "$WT_ROOT" "$MAIN_ROOT" 2>/dev/null)
+  WT_C="${canon[0]:-}" MAIN_C="${canon[1]:-}"
+  ADMIN_C="$MAIN_C/.git/worktrees/"
+  return 0
+}
+# This lane's git admin folder, proven without a git process: a real folder directly under the main
+# checkout's own .git/worktrees/ (a lane cannot create one there), named by the lane's .git — a plain
+# file, not a link — and naming this lane's .git back in its own gitdir file (git's back-link; a
+# relative one is relative to the admin folder, `git worktree repair --relative-paths`). A lane's
+# .git is its own to rewrite, so the pointer alone proves nothing: pointed at a peer's folder, the
+# back-link disagrees; pointed at a folder the lane made, the folder is not under .git/worktrees/.
+# Prints nothing when any part fails, so nothing is admitted on it. 2026-10-13 (Codex pre-steer
+# pass: the hold rule shipped that morning trusted the pointer alone).
+own_gitdir() {
+  local g="" b="" gd=""
+  [[ -n "$WT_C" && -f "$WT_C/.git" && ! -L "$WT_C/.git" ]] || return 0
+  { IFS= read -r g < "$WT_C/.git"; } 2>/dev/null || [[ -n "$g" ]] || return 0
+  [[ "$g" == "gitdir: "?* ]] || return 0
+  g="${g#gitdir: }"
+  [[ "$g" == /* ]] || g="$WT_C/$g"
+  gd=$(realpath -e -- "$g" 2>/dev/null) || return 0
+  [[ "$gd" == "$ADMIN_C"?* && "${gd#"$ADMIN_C"}" != */* && -d "$gd" ]] || return 0
+  { IFS= read -r b < "$gd/gitdir"; } 2>/dev/null || [[ -n "$b" ]] || return 0
+  [[ "$b" == /* ]] || b="$gd/$b"
+  b=$(realpath -m -- "$b" 2>/dev/null) || return 0
+  [[ "$b" == "$WT_C/.git" ]] && printf '%s' "$gd"
+  return 0
+}
+# Sets OWN_GD once in this shell; true when this lane's admin folder is proven.
+gitdir_ready() {
+  [[ -n "${OWN_GD+x}" ]] || OWN_GD=$(own_gitdir)
+  [[ -n "$OWN_GD" ]]
+}
+# GSD's two lane-state names in the admin folder (gsd-executor.md: the #3097 drift sentinel and
+# the #3968 plan commit ledger). Git reads neither.
+GSD_LEDGER_RE='^gsd-plan-head-before-[A-Za-z0-9._-]+$'
 TEXT_HITS=""
 if [[ "$HAS_WRITE_VERB" == "1" ]]; then
   # --- D-05: env -C <main-root-exact> escape (bare/quoted cwd, relative target) ---
@@ -169,9 +219,13 @@ if [[ "$HAS_WRITE_VERB" == "1" ]]; then
   elif grep -qF "$MAIN_ROOT/" <<< "$CMD"; then
     TEXT_HITS=$(text_hits "$CMD")
     # A hit that cannot name an allowlisted file denies now, as before (no parser run); the rest
-    # wait for the target check below.
+    # wait for the target check below. A token runs on through a `;`, `&`, `|` or `)` written
+    # straight after the path (`> f; next`), so those are dropped from the end before matching —
+    # this only decides whether to wait; the verdict is the masked re-run below, which blanks the
+    # analyser's exact target bytes and nothing more (2026-10-13: `> <ledger>; next` denied here).
     if [[ -n "$TEXT_HITS" ]] \
-       && grep -qvE "/\.planning/worktree-holds/[^/]+\.json(\.tmp)?\$|/dhx/nicegui/references/nicegui-CAPTURE\.md\$" <<< "$TEXT_HITS"; then
+       && grep -qvE "/\.planning/worktree-holds/[^/]+\.json(\.tmp)?\$|/dhx/nicegui/references/nicegui-CAPTURE\.md\$|/\.git/worktrees/[^/]+/gsd-(spawn-toplevel|plan-head-before-[A-Za-z0-9._-]+)\$" \
+            <<< "$(sed -E 's/[;&|)]+$//' <<< "$TEXT_HITS")"; then
       REASON="text"
     fi
   fi
@@ -188,8 +242,7 @@ fi
 #    containment guard does not go quiet when its analysis is down).
 # ════════════════════════════════════════════════════════════════════════════
 if [[ -z "$REASON" ]]; then
-  mapfile -d '' -t CANON < <(realpath -m -z -- "$WT_ROOT" "$MAIN_ROOT" 2>/dev/null)
-  WT_C="${CANON[0]:-}" MAIN_C="${CANON[1]:-}"
+  canon_roots
   INSIDE_OK=0
   if [[ -n "$WT_C" && -n "$MAIN_C" ]]; then
     LANE="${WT_C#"$MAIN_C"/.claude/worktrees/}"
@@ -214,28 +267,42 @@ if [[ -z "$REASON" ]]; then
   # --- ALLOWLIST (header). $1 resolved landing, $2 kind (append|write), $3 flag.
   CAPTURE_C="$MAIN_C/dhx/nicegui/references/nicegui-CAPTURE.md"
   HOLDS_C="$MAIN_C/.planning/worktree-holds/"
-  # This lane's branch, from its own .git file and HEAD (no git process); empty when unknown.
+  # This lane's branch, from the HEAD of its PROVEN admin folder (own_gitdir; no git process);
+  # empty when unknown.
   own_branch() {
-    local g="" h=""
-    [[ -f "$WT_C/.git" ]] || return 0
-    { IFS= read -r g < "$WT_C/.git"; } 2>/dev/null || [[ -n "$g" ]] || return 0
-    g="${g#gitdir: }"
-    [[ "$g" == /* ]] || g="$WT_C/$g"
-    { IFS= read -r h < "$g/HEAD"; } 2>/dev/null || [[ -n "$h" ]] || return 0
+    local h=""
+    [[ -n "$OWN_GD" ]] || return 0
+    { IFS= read -r h < "$OWN_GD/HEAD"; } 2>/dev/null || [[ -n "$h" ]] || return 0
     [[ "$h" == "ref: refs/heads/"* ]] && printf '%s' "${h#ref: refs/heads/}"
     return 0
   }
   allowed() {
     [[ "$INSIDE_OK" == "1" && "$3" != "multilink" ]] || return 1
     if [[ "$1" == "$CAPTURE_C" ]]; then [[ "$2" == "append" ]]; return; fi
+    if [[ "$1" == "$ADMIN_C"* ]]; then
+      # GSD's lane-state files, in this lane's own admin folder only: the sentinel takes any
+      # write; the ledger only a first one (GSD keeps the base it recorded first).
+      gitdir_ready && [[ "$1" == "$OWN_GD"/* ]] || return 1
+      local f="${1#"$OWN_GD"/}"
+      [[ "$f" == "gsd-spawn-toplevel" ]] && return 0
+      [[ "$f" =~ $GSD_LEDGER_RE ]] || return 1
+      [[ ! -e "$1" && ! -L "$1" ]]
+      return
+    fi
     [[ "$1" == "$HOLDS_C"* ]] || return 1
     local n="${1#"$HOLDS_C"}"
     [[ "$n" != */* ]] || return 1
     n="${n%.tmp}"
     [[ "$n" == ?*.json ]] || return 1
     [[ ! -e "$1" && ! -L "$1" ]] && return 0
+    gitdir_ready || true
     [[ -n "${OWN_BRANCH+x}" ]] || OWN_BRANCH=$(own_branch)
     [[ -n "$OWN_BRANCH" && "${n%.json}" == "$OWN_BRANCH" ]]
+  }
+  # An existing ledger in this lane's own admin folder (create-only: say so in the deny).
+  own_ledger_exists() {
+    [[ "$1" == "$ADMIN_C"* ]] && gitdir_ready && [[ "$1" == "$OWN_GD"/* && "${1#"$OWN_GD"/}" =~ $GSD_LEDGER_RE ]] \
+      && [[ -e "$1" || -L "$1" ]]
   }
 
   # A span (one target word in the command) is admitted when EVERY landing it produced is admitted
@@ -288,6 +355,7 @@ if [[ -z "$REASON" ]]; then
       elif [[ "$L" == "$MAIN_C" || "$L" == "$MAIN_C"/* ]]; then
         WHERE="inside the main checkout $MAIN_C"
         [[ "$L" == "$CAPTURE_C" ]] && WHERE+=" (that file takes appends only from a lane: \`>>\` or \`tee -a\`)"
+        own_ledger_exists "$L" && WHERE+=" (this lane's GSD commit ledger already exists, and GSD keeps the first base it recorded: read it, do not rewrite it)"
       fi
       if [[ -n "$WHERE" ]]; then
         # Operator ruling F2 (re-asked 2026-10-13): every cwd counts, so a relative target after a
@@ -304,7 +372,29 @@ if [[ -z "$REASON" ]]; then
 fi
 
 [[ -n "$REASON" ]] || exit 0
-[[ "$REASON" == "text" ]] && REASON="Worktree-leak guard: Bash write-verb targets a main-repo path from a worktree cwd (issue #36182 shell variant). cwd=$CWD worktree=$WT_ROOT main-root=$MAIN_ROOT command=$CMD — use a path inside this worktree, or make the change from a session whose cwd is the main checkout."
+# A text-rule deny that names one of THIS lane's GSD state files says how to write it so it passes
+# (operator ruling 2026-10-13: 35 of 70 recorded GSD ledger denies held the path in a variable or
+# named it twice, and 67 of 70 agents never retried). Never for HEAD, other admin files, or a peer.
+GSD_NOTE=""
+if [[ "$REASON" == "text" && "$CMD" == *"/.git/worktrees/"* ]]; then
+  canon_roots
+  if [[ -n "$MAIN_C" ]] && gitdir_ready; then
+    while IFS= read -r H; do
+      H="${H%%[;)&|]*}"
+      C=$(realpath -m -- "$H" 2>/dev/null) || continue
+      N="${C#"$OWN_GD"/}"
+      if [[ "$C" == "$OWN_GD"/* && "$N" =~ $GSD_LEDGER_RE ]] && [[ -e "$C" || -L "$C" ]]; then
+        GSD_NOTE=" This lane's GSD commit ledger $C already exists, and GSD keeps the first base it recorded: read it in a separate call, do not rewrite it."
+        break
+      fi
+      if { [[ "$C" == "$OWN_GD"/* ]] && [[ "$N" == "gsd-spawn-toplevel" || "$N" =~ $GSD_LEDGER_RE ]]; } \
+         || { [[ "$C" == "$OWN_GD" ]] && [[ "$CMD" =~ /gsd-(spawn-toplevel|plan-head-before-) ]]; }; then
+        GSD_NOTE=" This lane's GSD state files in $OWN_GD (gsd-spawn-toplevel, and a new gsd-plan-head-before-<phase>-<plan>) may be written from here: give the literal path as the redirect target (\`git rev-parse HEAD > <path>\`), name it nowhere else in that command, and read it back in a separate call."
+      fi
+    done < <(if [[ -n "$TEXT_HITS" ]]; then printf '%s\n' "$TEXT_HITS"; else text_hits "$CMD"; fi)
+  fi
+fi
+[[ "$REASON" == "text" ]] && REASON="Worktree-leak guard: Bash write-verb targets a main-repo path from a worktree cwd (issue #36182 shell variant). cwd=$CWD worktree=$WT_ROOT main-root=$MAIN_ROOT command=$CMD — use a path inside this worktree, or make the change from a session whose cwd is the main checkout.$GSD_NOTE"
 
 # --- D-03: structured fail-closed deny (PreToolUse permissionDecision) ---
 # CC processes JSON only on exit 0; a non-zero exit AFTER emitting deny-JSON would

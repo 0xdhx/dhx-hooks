@@ -363,13 +363,18 @@ else echo "FAIL 73: a lanes-folder landing is named as such — got: $OUT"; FAIL
 CAP_REL="dhx/nicegui/references/nicegui-CAPTURE.md"
 CAP="$FMAIN/$CAP_REL"
 HOLDS="$FMAIN/.planning/worktree-holds"
-mkdir -p "$FMAIN/dhx/nicegui/references" "$HOLDS" "$FX/gitdir-w1"
+GD="$FMAIN/.git/worktrees/w1"                    # this lane's git admin folder, as git lays it out
+mkdir -p "$FMAIN/dhx/nicegui/references" "$HOLDS" "$GD" "$FMAIN/.git/worktrees/w2" "$FMAIN/.git/hooks"
 echo c > "$CAP"
 echo '{}' > "$HOLDS/w1.json"                      # this lane's own hold (branch w1)
 echo '{}' > "$HOLDS/peer.json"                    # another lane's hold
 ln -s "$FMAIN/main.txt" "$HOLDS/lnk.json"         # a hold name that is a link onto a main file
-printf 'ref: refs/heads/w1\n' > "$FX/gitdir-w1/HEAD"
-printf 'gitdir: %s\n' "$FX/gitdir-w1" > "$FWT/.git"
+printf 'ref: refs/heads/w1\n' > "$GD/HEAD"
+printf '%s\n' "$FWT/.git" > "$GD/gitdir"          # git's back-link from the admin folder to the lane
+printf 'gitdir: %s\n' "$GD" > "$FWT/.git"
+printf 'ref: refs/heads/peer\n' > "$FMAIN/.git/worktrees/w2/HEAD"   # lane w2 is on branch peer
+printf '%s\n' "$FMAIN/.claude/worktrees/w2/.git" > "$FMAIN/.git/worktrees/w2/gitdir"
+printf 'gitdir: %s\n' "$FMAIN/.git/worktrees/w2" > "$FMAIN/.claude/worktrees/w2/.git"
 
 # The CAPTURE file: appends only.
 _runf "$FWT" 'cat "$tmp" >> "$CAPTURE_ABS"; rm -f "$tmp"'
@@ -455,6 +460,110 @@ FMAIN2="$FX/repo2"; mkdir -p "$FMAIN2/.claude/worktrees/w1" "$FMAIN2/.planning" 
 ln -s "$FX/outside" "$FMAIN2/.planning/worktree-holds"
 _runf "$FMAIN2/.claude/worktrees/w1" "echo '{}' > $FMAIN2/.planning/worktree-holds/a.json"
 _assert_block "108: a hold-shaped literal whose landing leaves main is not blanked → block"
+
+# ── GSD lane-state files (2026-10-13, later): the commit ledger and the drift sentinel ─────────
+# .planning/backlog/shipped/2026-09-25-worktree-bash-guard-denies-gsd-executor-drift-sentinel.md
+# and reports/2026-10-13-presteer-worktree-bash-guard-gsd-lane-state-evidence/. The lane's own
+# git admin folder counts only when it is a real folder directly under <main>/.git/worktrees/, the
+# lane's .git file names it, and its gitdir file names the lane back. The ledger is create-only.
+_hint() {   # name, want (yes|no) — the deny carries the "how to write it" sentence
+  local has=no
+  [[ "$OUT" == *"give the literal path as the redirect target"* ]] && has=yes
+  if [[ "$OUT" == *'"permissionDecision":"deny"'* && "$has" == "$2" ]]; then
+    echo "OK   $1"; PASSED=$((PASSED + 1))
+  else echo "FAIL $1 — want hint=$2, got: $OUT"; FAILED=$((FAILED + 1)); fi
+}
+echo base > "$GD/gsd-plan-head-before-9-9"        # a ledger this lane already wrote
+echo "$FWT" > "$GD/gsd-spawn-toplevel"            # and its sentinel
+for f in HEAD commondir index config.worktree; do [[ -e "$GD/$f" ]] || echo x > "$GD/$f"; done
+_runf "$FWT" "git rev-parse HEAD > $GD/gsd-plan-head-before-1-2"
+_assert_allow "109: a new commit ledger, literal path (the agents' retry shape) → allow"
+_runf "$FWT" "echo abc > $GD/gsd-plan-head-before-1-3; git rev-parse --show-toplevel > $GD/gsd-spawn-toplevel"
+_assert_allow "110: ledger + sentinel in one command (40 of the 70 recorded denies) → allow"
+_runf "$FWT" "echo abc > ~/repo/.git/worktrees/w1/gsd-plan-head-before-1-4"
+_assert_allow "111: a new ledger spelled with ~ (the target check) → allow"
+_runf "$FWT" "echo $FWT > $GD/gsd-spawn-toplevel"
+_assert_allow "112: the existing sentinel, rewritten → allow (any write)"
+_runf "$FWT" "echo abc > $GD/gsd-plan-head-before-9-9"
+_assert_block "113: an existing ledger, rewritten → block (create-only: GSD keeps the first base)"
+if [[ "$OUT" == *"already exists"* ]]; then echo "OK   114: …and the deny says the ledger already exists"; PASSED=$((PASSED + 1))
+else echo "FAIL 114: …and the deny says the ledger already exists — got: $OUT"; FAILED=$((FAILED + 1)); fi
+_runf "$FWT" "echo abc >> ~/repo/.git/worktrees/w1/gsd-plan-head-before-9-9"
+_assert_block "115: an append to the existing ledger, spelled with ~ → block"
+for f in HEAD commondir gitdir config.worktree index; do
+  _runf "$FWT" "echo x > $GD/$f"
+  _assert_block "116: the lane's own git admin file $f → block"
+done
+_runf "$FWT" "echo x > $GD/../../hooks/pre-commit"
+_assert_block "117: <id>/../../hooks/pre-commit → block"
+_runf "$FWT" "echo x > $GD/gsd-other"
+_assert_block "118: any other gsd-* name → block"
+_runf "$FWT" "echo x > ~/repo/.git/worktrees/w1/gsd-other"
+_assert_block "118b: any other gsd-* name, spelled with ~ (the target check) → block"
+_runf "$FWT" "echo x > $GD/gsd-plan-head-before-a/b"
+_assert_block "119: a nested ledger path → block"
+# An admin folder must sit DIRECTLY under .git/worktrees/: a folder below one does not count, even
+# with a matching back-link (fixture-made; a lane cannot create one there).
+W8="$FMAIN/.claude/worktrees/w8"; mkdir -p "$W8" "$FMAIN/.git/worktrees/w2/x"
+printf 'gitdir: %s\n' "$FMAIN/.git/worktrees/w2/x" > "$W8/.git"
+printf '%s\n' "$W8/.git" > "$FMAIN/.git/worktrees/w2/x/gitdir"
+_runf "$W8" "echo x > ~/repo/.git/worktrees/w2/x/gsd-spawn-toplevel"
+_assert_block "119b: an admin folder nested below another lane's → block"
+_runf "$FWT" "echo x > $FMAIN/.git/worktrees/w2/gsd-spawn-toplevel"
+_assert_block "120: another lane's sentinel → block"
+_runf "$FWT" "echo x > $GD/gsd-spawn-toplevel; echo y > $FMAIN/main.txt"
+_assert_block "121: an admitted sentinel beside a main write → block"
+_runf "$FWT" "echo x > $GD/gsd-spawn-toplevel; cat $FMAIN/main.txt"
+_assert_block "122: an admitted sentinel does not excuse naming another main path → block"
+# Lane identity. Each lane below claims a peer's identity a different way; none may write the
+# peer's hold (branch peer) or its git admin files. 123 and 125 ALLOWED on the hold rule shipped
+# earlier on 2026-10-13, which trusted the lane's own .git file.
+W4="$FMAIN/.claude/worktrees/w4"; mkdir -p "$W4/fake"
+printf 'gitdir: %s\n' "$W4/fake" > "$W4/.git"; printf '%s\n' "$W4/.git" > "$W4/fake/gitdir"
+printf 'ref: refs/heads/peer\n' > "$W4/fake/HEAD"
+_runf "$W4" "echo '{}' > $HOLDS/peer.json"
+_assert_block "123: an admin folder the lane made inside itself, naming the peer's branch → block"
+W5="$FMAIN/.claude/worktrees/w5"; mkdir -p "$W5"; ln -s "$FMAIN/.claude/worktrees/w2/.git" "$W5/.git"
+_runf "$W5" "echo x > $FMAIN/.git/worktrees/w2/gsd-spawn-toplevel"
+_assert_block "124: a lane whose .git is a link onto the peer's .git → block (git admin file)"
+_runf "$W5" "echo '{}' > $HOLDS/peer.json"
+_assert_block "125: …and the peer's hold → block"
+W6="$FMAIN/.claude/worktrees/w6"; mkdir -p "$W6"; printf 'gitdir: %s\n' "$FMAIN/.git/worktrees/w2" > "$W6/.git"
+_runf "$W6" "echo x > $FMAIN/.git/worktrees/w2/gsd-spawn-toplevel"
+_assert_block "126: a lane whose .git names the peer's admin folder (back-link disagrees) → block"
+_runf "$W6" "echo '{}' > $HOLDS/peer.json"
+_assert_block "127: …and the peer's hold → block"
+# git worktree repair --relative-paths: the lane's pointer is relative to the lane, the back-link
+# relative to the admin folder (Codex reproduction, pre-steer pass).
+W7="$FMAIN/.claude/worktrees/w7"; mkdir -p "$W7" "$FMAIN/.git/worktrees/w7"
+printf 'gitdir: ../../../.git/worktrees/w7\n' > "$W7/.git"
+printf '../../../.claude/worktrees/w7/.git\n' > "$FMAIN/.git/worktrees/w7/gitdir"
+_runf "$W7" "echo x > $FMAIN/.git/worktrees/w7/gsd-spawn-toplevel"
+_assert_allow "128: relative pointer and back-link, resolved from their own folders → allow"
+# The scoped hint: only for this lane's own GSD files.
+_runf "$FWT" "L=$GD/gsd-plan-head-before-5-5; [ -f \"\$L\" ] || git rev-parse HEAD > \"\$L\""
+_hint "129: a ledger path held in a variable → deny says how to write it" yes
+_runf "$FWT" "echo abc > $GD/gsd-plan-head-before-5-6 && cat $GD/gsd-plan-head-before-5-6"
+_hint "130: a ledger written and read back in one command → deny says how to write it" yes
+_runf "$FWT" "echo x > $GD/HEAD"
+_hint "131: the lane's own HEAD → no hint" no
+_runf "$FWT" "echo x > $FMAIN/.git/worktrees/w2/gsd-plan-head-before-1-1"
+_hint "132: a peer's ledger → no hint" no
+# A `;` written straight after an admitted target ran on into the text rule's token, which then
+# matched no allowlist entry and denied before the analyser ran (110 and this one were RED).
+_runf "$FWT" "echo '{}' > $HOLDS/w1.json; echo done"
+_assert_allow "135: an admitted target followed directly by ; → allow"
+_runf "$FWT" "cp /tmp/src $HOLDS/w1.json; echo '{}' > $HOLDS/w1.json"
+_assert_block "136: …but a cp naming the same path is still a main mention → block"
+_runf "$FWT" "echo x > $FMAIN/main.txt; echo done"
+_assert_block "137: a non-allowlisted target followed by ; → block"
+rm -f "$GD/gsd-spawn-toplevel"; ln -s "$FMAIN/main.txt" "$GD/gsd-spawn-toplevel"
+_runf "$FWT" "echo x > $GD/gsd-spawn-toplevel"
+_assert_block "133: a sentinel that is a link onto a main file → block"
+ln -s "$FMAIN/main.txt" "$GD/gsd-plan-head-before-7-7"
+_runf "$FWT" "echo x > ~/repo/.git/worktrees/w1/gsd-plan-head-before-7-7"
+_assert_block "134: a ledger name that is a link onto a main file → block"
+
 ln "$CAP" "$FMAIN/sub/caplink"                    # last: the CAPTURE file gains a second hard link
 _runf "$FWT" "cat x >> ~/repo/$CAP_REL"
 _assert_block "104: an append to a CAPTURE file with a second hard link → block"
