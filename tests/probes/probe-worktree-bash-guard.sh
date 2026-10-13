@@ -523,6 +523,8 @@ printf 'gitdir: %s\n' "$W4/fake" > "$W4/.git"; printf '%s\n' "$W4/.git" > "$W4/f
 printf 'ref: refs/heads/peer\n' > "$W4/fake/HEAD"
 _runf "$W4" "echo '{}' > $HOLDS/peer.json"
 _assert_block "123: an admin folder the lane made inside itself, naming the peer's branch → block"
+_runf "$W4" "echo x > $FMAIN/.git/worktrees/w2/gsd-spawn-toplevel"
+_assert_block "123b: …and a GSD file in any real admin folder → block"
 W5="$FMAIN/.claude/worktrees/w5"; mkdir -p "$W5"; ln -s "$FMAIN/.claude/worktrees/w2/.git" "$W5/.git"
 _runf "$W5" "echo x > $FMAIN/.git/worktrees/w2/gsd-spawn-toplevel"
 _assert_block "124: a lane whose .git is a link onto the peer's .git → block (git admin file)"
