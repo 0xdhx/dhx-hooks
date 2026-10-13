@@ -243,6 +243,25 @@ write_baseline "$cfg"
 out=$(run_wrapper "$cfg")
 assert_not_contains "clean-state-no-registry-segment" "registry:" "$out"
 
+# ---- 9b. Delivered marketplace (2026-10-12): every path through a `current` symlink ----
+# The keys heal declares ~/.local/share/dhx-guards/current/dhx-plugin and CC records it verbatim
+# (HP-087). Through the link is clean; a record naming the RESOLVED <sha> tree is the registry
+# heal's STALE to repair, not a PATH alarm here (realpaths agree, the manifest loads).
+cfg=$(make_case_dir "delivered")
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case_dir did not create a directory for cfg"; exit 1; }
+mkdir -p "$cfg/guards/sha1/dhx-plugin"
+ln -s sha1 "$cfg/guards/current"
+DELIV="$cfg/guards/current/dhx-plugin"
+LIVE_MK_PATH_SAVE=$LIVE_MK_PATH; LIVE_MK_PATH=$DELIV
+write_baseline "$cfg"
+LIVE_MK_PATH=$LIVE_MK_PATH_SAVE
+out=$(run_wrapper "$cfg")
+assert_not_contains "delivered-through-current-no-registry-segment" "registry:" "$out"
+jq --arg p "$cfg/guards/sha1/dhx-plugin" '."dhx-local".installLocation = $p | ."dhx-local".source.path = $p' \
+  "$cfg/plugins/known_marketplaces.json" > "$cfg/km.tmp" && mv "$cfg/km.tmp" "$cfg/plugins/known_marketplaces.json"
+out=$(run_wrapper "$cfg")
+assert_not_contains "delivered-resolved-sha-record-no-PATH-alarm" "registry:PATH" "$out"
+
 # ---- 10. Startup suppression: fresh snapshot + MISSING → no registry segment ----
 # REGISTRY_STARTUP_SUPPRESS_MS defaults to 30s. With no DHX_REGISTRY_SUPPRESS_MS
 # override and no pre-aged snapshot, every refresh should fall in the

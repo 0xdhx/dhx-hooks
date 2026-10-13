@@ -458,7 +458,7 @@
     "dhx-local": {
       "source": {
         "source": "directory",
-        "path": "/home/dhx/repos/hooks/dhx-plugin"
+        "path": "/home/dhx/.local/share/dhx-guards/current/dhx-plugin"
       }
     },
     "llm-wiki": {
