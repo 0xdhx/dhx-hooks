@@ -700,9 +700,13 @@ _assert_block "167: a destination past the walk budget → block"
   || { echo "FAIL 167: unverified deny wording — $OUT"; FAILED=$((FAILED + 1)); }
 # ── Source links the copy follows, and path-keeping copy modes (2026-10-13, docs/decisions.md "The
 # recursive-copy walk enters source links the copy follows; path-keeping copies are refused").
-# Cells marked RED-deref allowed on the guard at 851633e5. Every verdict matches what GNU cp 9.4 /
-# rsync 3.2.7 did to the main file on the same fixture (measured 2026-10-13, evidence dir
-# reports/2026-10-13-presteer-worktree-bash-guard-deref-walk-evidence/).
+# Cells marked RED-deref allowed on the guard at 851633e5. Every cp verdict matches what GNU cp 9.4
+# did to the main file on the same fixture (measured 2026-10-13, evidence dir
+# reports/2026-10-13-presteer-worktree-bash-guard-deref-walk-evidence/). The rsync `hdst/` cells deny
+# the class, not this fixture: rsync 3.2.7 replaces a differing file (x here is not main's bytes, so
+# main is unchanged) and changes a hard-linked main in place only when its quick-check matches
+# (`rsync -rLpt`, mode 644 -> 600, same inode) — reports/2026-10-13-close-review-2026-10-13-worktree-
+# bash-guard-recursive-copy-walk-skips-followed-source-symlinks-evidence/ac1-fixture-measure.out.
 mkdir -p "$FX/out"; echo o > "$FX/out/x"
 mkdir -p "$FX/lsrc"; ln -s "$FX/out" "$FX/lsrc/sub"                              # a source folder that is a link
 mkdir -p "$FWT/ldst/lsrc/sub"; ln -s "$FMAIN/main.txt" "$FWT/ldst/lsrc/sub/x"     # a main link under the followed path
