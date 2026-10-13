@@ -551,6 +551,25 @@ _runf "$FWT" "echo x > $GD/HEAD"
 _hint "131: the lane's own HEAD → no hint" no
 _runf "$FWT" "echo x > $FMAIN/.git/worktrees/w2/gsd-plan-head-before-1-1"
 _hint "132: a peer's ledger → no hint" no
+# The admitted shape is a top-level output redirection whose target is spelled absolute (quoted or
+# not) or with ~; the same file written any other way still denies, as for the other entries
+# (close review round 1, reports/2026-10-13-close-review-2026-09-25-worktree-bash-guard-denies-gsd-executor-drift-sentinel-evidence/).
+for shape in ">|" "1>" "&>"; do
+  _runf "$FWT" "echo x $shape $GD/gsd-spawn-toplevel"
+  _assert_allow "138: sentinel via $shape → allow"
+done
+_runf "$FWT" "{ echo x; } > $GD/gsd-spawn-toplevel && (echo y) > $GD/gsd-plan-head-before-2-2"
+_assert_allow "139: a group and a subshell redirect → allow"
+_runf "$FWT" "echo x > \"$GD/gsd-spawn-toplevel\"; echo y > '$GD/gsd-plan-head-before-2-3'"
+_assert_allow "140: quoted targets → allow"
+_runf "$FWT" "exec > $GD/gsd-spawn-toplevel"
+_assert_allow "141: exec redirect → allow"
+_runf "$FWT" "echo x | tee $GD/gsd-spawn-toplevel"
+_assert_block "142: residual — a tee operand earns no text credit → block"
+_runf "$FWT" "cd $GD && echo x > gsd-spawn-toplevel"
+_assert_block "143: residual — a relative target after cd into the admin folder → block"
+_runf "$FWT" "bash -c 'echo x > $GD/gsd-spawn-toplevel'"
+_assert_block "144: residual — a nested bash -c body → block"
 # A `;` written straight after an admitted target ran on into the text rule's token, which then
 # matched no allowlist entry and denied before the analyser ran (110 and this one were RED).
 _runf "$FWT" "echo '{}' > $HOLDS/w1.json; echo done"
