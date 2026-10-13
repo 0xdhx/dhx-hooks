@@ -25,9 +25,13 @@
 # the digest alone; THIS probe guards every child at once, including ones added later.
 #
 # WHAT IT RUNS. `dhx-plugin/plugins/dhx/hooks/session-start.sh` from THIS tree. The dispatcher calls
-# its children by the hardcoded paths /home/dhx/.claude/hooks/<x>, which are symlinks into
-# /home/dhx/repos/hooks/dhx/ (checked below, fixture FAIL otherwise); this tree's dhx/ and scripts/
-# are bind-mounted over those two dirs inside the sandbox, so a worktree lane tests its own children.
+# its children by the hardcoded paths /home/dhx/.claude/hooks/<x>, which are links into the
+# DELIVERED tree's dhx/ (scripts/lib/dhx-delivery.sh dd_live_root: the deployed copy
+# ~/.local/share/dhx-guards/current once delivery is cut over, else /home/dhx/repos/hooks; checked
+# below, fixture FAIL otherwise). This tree's dhx/ and scripts/ are bind-mounted over that tree's two
+# dirs inside the sandbox — its real <sha>/ dirs, since readlink -f lands there — so the primary and a
+# worktree lane both test their own children. A deploy that swaps `current` mid-run would point the
+# children past the bind; the window is the ~3 s of the four runs.
 #
 # STATE. Each run gets the same fresh state (a new tmpfs): HOME=/tmp/probe-home (fixed path, because
 # cc-circuit-breakers' failure line names it), DHX_HOOKS_CACHE_DIR under the tmpfs (so the
@@ -59,8 +63,12 @@ set -uo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 DISPATCHER="$REPO/dhx-plugin/plugins/dhx/hooks/session-start.sh"
 LIVE_HOOKS=/home/dhx/.claude/hooks
-LIVE_DHX=/home/dhx/repos/hooks/dhx
-LIVE_SCRIPTS=/home/dhx/repos/hooks/scripts
+LIVE_ROOT=/home/dhx/repos/hooks
+if source "$REPO/scripts/lib/dhx-delivery.sh" 2>/dev/null; then
+  LIVE_ROOT=$(readlink -f "$(dd_live_root /home/dhx/repos/hooks)") || LIVE_ROOT=/home/dhx/repos/hooks
+fi
+LIVE_DHX=$LIVE_ROOT/dhx
+LIVE_SCRIPTS=$LIVE_ROOT/scripts
 PASS=0
 FAIL=0
 ok()   { echo "OK   $1"; PASS=$((PASS + 1)); }

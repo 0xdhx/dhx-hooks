@@ -85,9 +85,10 @@ nothing here has ever promised that. Two things a hermetic probe may legitimatel
   (`DHX_PROBE_VERIFY_HOOKS_RC` and friends) — the seams exist for callers that need
   determinism, and are deliberately **not** defaulted, because a probe that stubs out
   every live read asserts nothing about the machine while still reporting green.
-- **Assert on this repo's absolute path.** `scripts/verify-hooks.sh` checks that
-  `~/.claude/hooks/*` resolve into `/home/dhx/repos/hooks/dhx/`. That is a fact about
-  the installation, and no copy of the tree at any other path can satisfy it.
+- **Assert on an absolute path.** `scripts/verify-hooks.sh` checks that `~/.claude/hooks/*`
+  resolve into the delivered tree's `dhx/` at its absolute path: the deployed copy
+  `/home/dhx/.local/share/dhx-guards/current/dhx/` (`scripts/lib/dhx-delivery.sh` `dd_live_root`).
+  That is a fact about the installation, and no reconstructed copy of the tree satisfies it.
 
 ### The consequence: you cannot run this tier against a reconstructed tree
 
