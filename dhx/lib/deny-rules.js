@@ -1455,4 +1455,7 @@ function evaluate(command, env = process.env, cwd = undefined) {
 }
 
 // commandCwds is also the worktree Bash guard's cd model (dhx/lib/worktree-write-targets.js).
-module.exports = { parseRule, matchRule, wildcardRegex, literalHead, couldMatch, loadBashDenyRules, resolveSettingsPath, resolveSettingsSources, evaluate, commandCwds };
+// getopt / GRAMMAR / landings / optVal / hasOpt are also read by worktree-write-targets.js (the cp,
+// ln, mv, link and rsync argv grammars), so the two judges parse those commands the same way.
+module.exports = { parseRule, matchRule, wildcardRegex, literalHead, couldMatch, loadBashDenyRules, resolveSettingsPath, resolveSettingsSources, evaluate, commandCwds,
+  getopt, GRAMMAR, landings, optVal, hasOpt };

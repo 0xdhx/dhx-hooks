@@ -31,23 +31,30 @@
 # write targets (2026-10-13)"):
 #   1. TEXT RULE (2026-04-19): a write verb anywhere (sed -i | tee | dd | install | > | >> |
 #      python3? -c) plus the literal main root anywhere, not continuing into .claude/worktrees/.
-#      Kept whole: it is the only cover for python3 -c. An unmodelled writer with no write verb in
-#      the command (a bare cp) is not seen at all — see Known gaps. It also denies text that only
-#      NAMES a main path (239 of 365 recorded denials, 2026-10-13).
+#      Kept whole: it is the only cover for python3 -c. It also denies text that only NAMES a main
+#      path (239 of 365 recorded denials, 2026-10-13). cp, mv, rm and the other verbs below are NOT
+#      write verbs here: `cp <main>/x /tmp/x` reads main, so they are judged by where they land.
 #   2. TARGET CHECK (2026-10-13): dhx/lib/worktree-write-targets.js lists where each write lands
-#      (redirects at any depth, tee / sed -i / dd of= / install operands), resolved through
+#      (redirects at any depth; tee / sed -i / dd of= / install operands; and since the bare-cp
+#      change, cp / mv / ln / link / rsync / rm / rmdir / unlink / mkdir / touch / truncate / chmod /
+#      perl -i — its MODELLED list, an enumerated set, not a complete one), resolved through
 #      symlinks, `~`, `..` and every directory a `cd` may leave the shell in. A landing outside
 #      THIS worktree's canonical root and inside the main checkout (sibling worktrees included)
-#      denies; so does an in-place write to a worktree file with a second hard link. If that
-#      analysis cannot run, a write-shaped call is denied with the reason.
+#      denies — a moved-away or deleted entry too (kind `remove`, operator ruling F2); so does an
+#      in-place write to a worktree file with a second hard link. A recursive cp / rsync also
+#      checks the existing destination entries on the copy's own path (F4); past its entry budget
+#      it reports `unverified` and denies. If the analysis cannot run, a write-shaped call is
+#      denied with the reason. docs/decisions.md "The worktree Bash guard judges cp, mv, rsync and
+#      the other file-changing commands (2026-10-13)".
 # Known gaps (stated, measured 2026-10-13):
-#   - cp / mv / rsync are not write verbs: a command whose only writer is one of them exits before
-#     either rule (measured 2026-10-13, literal and ~ paths alike). node|ruby|perl -e and a ~-spelled
-#     python3 -c are not judged either. .planning/backlog/2026-10-13-worktree-bash-guard-misses-bare-cp-mv-rsync-into-main.md
-#   - a target completed at run time ($VAR, $(…), ~user) is not judged — see below
+#   - node|ruby|perl -e and a ~-spelled python3 -c are not judged (operator ruling F3: matching ~
+#     inside interpreter programs fired on 5 recorded lane calls, all perl substitution data)
+#   - a verb outside the MODELLED list (tar -C, unzip -d, patch, …) is not judged
+#   - a target completed at run time ($VAR, $(…), ~user, an xargs -I placeholder other than {}) is
+#     not judged — see below
 #   - a link this same command creates before writing through it (`ln -s … l; echo > l/x`)
 #   - a link swapped in between this hook and the write (no PreToolUse hook closes that)
-#   - a hard link to a main file written by a tool that is not redirect / tee / dd
+#   - a hard link inside a tree that chmod -R or touch changes (touch changes times only)
 # The resolver-level fix upstream is the proper solution; this is a band-aid.
 #
 # ALLOWLIST (2026-10-13, docs/decisions.md "The worktree Bash guard admits three deliberate
@@ -142,6 +149,17 @@ WRITE_SHAPED=$HAS_WRITE_VERB
 if [[ "$WRITE_SHAPED" != "1" ]]; then
   STRIPPED=$(sed -E 's#[0-9&]?>>?[[:space:]]*(&[0-9-]|/dev/(null|stdout|stderr|tty)([^[:alnum:]_/]|$))##g' <<< "$CMD")
   [[ "$STRIPPED" == *">"* ]] && WRITE_SHAPED=1
+fi
+# Every head the analyser models (worktree-write-targets.js MODELLED) also wakes it, matched on a
+# copy with quotes and backslashes removed: the shell runs `'cp'`, `c""p` and `\cp` as cp (2026-10-13,
+# pre-steer pass: a quoted head slipped the old gate). The text rule above does not see these verbs —
+# `cp <main>/x /tmp/x` is a read from main and is judged by where it lands.
+if [[ "$WRITE_SHAPED" != "1" ]]; then
+  DEQUOTED=$(tr -d "\"'\\\\" <<< "$CMD")
+  if grep -qE '(^|[^[:alnum:]_-])(cp|mv|ln|link|rsync|rm|rmdir|unlink|mkdir|touch|truncate|chmod|perl|tee|dd|install)([[:space:]]|$)' <<< "$DEQUOTED" \
+     || grep -qE '(^|[^[:alnum:]_])sed[[:space:]]+(-[[:alnum:]]*i|[^-][^[:space:]]*[[:space:]]+-[[:alnum:]]*i)' <<< "$DEQUOTED"; then
+    WRITE_SHAPED=1
+  fi
 fi
 [[ "$WRITE_SHAPED" == "1" ]] || exit 0
 
@@ -279,12 +297,15 @@ if [[ -z "$REASON" ]]; then
     [[ "$h" == "ref: refs/heads/"* ]] && printf '%s' "${h#ref: refs/heads/}"
     return 0
   }
+  # $2 is 'remove' for a moved-away or deleted entry (operator ruling F2, 2026-10-13): only a lane's
+  # own hold file may be removed; CAPTURE, the sentinel and the ledger may not.
   allowed() {
-    [[ "$INSIDE_OK" == "1" && "$3" != "multilink" ]] || return 1
+    [[ "$INSIDE_OK" == "1" && -z "$3" ]] || return 1
     if [[ "$1" == "$CAPTURE_C" ]]; then [[ "$2" == "append" ]]; return; fi
     if [[ "$1" == "$ADMIN_C"* ]]; then
       # GSD's lane-state files, in this lane's own admin folder only: the sentinel takes any
       # write; the ledger only a first one (GSD keeps the base it recorded first).
+      [[ "$2" != "remove" ]] || return 1
       gitdir_ready && [[ "$1" == "$OWN_GD"/* ]] || return 1
       local f="${1#"$OWN_GD"/}"
       [[ "$f" == "gsd-spawn-toplevel" ]] && return 0
@@ -317,7 +338,7 @@ if [[ -z "$REASON" ]]; then
       [[ "$SPAN" =~ ^[0-9]+:[0-9]+$ ]] || continue
       OK=0
       if allowed "$L" "$KIND" "$FLAG"; then OK=1
-      elif [[ "$INSIDE_OK" == "1" && "$FLAG" != "multilink" && ( "$L" == "$WT_C" || "$L" == "$WT_C"/* ) ]]; then OK=1
+      elif [[ "$INSIDE_OK" == "1" && -z "$FLAG" && ( "$L" == "$WT_C" || "$L" == "$WT_C"/* ) ]]; then OK=1
       fi
       [[ "${SPAN_OK[$SPAN]:-1}" == "1" ]] && SPAN_OK[$SPAN]=$OK
     done
@@ -351,6 +372,7 @@ if [[ -z "$REASON" ]]; then
       WHERE=""
       if [[ "$INSIDE_OK" == "1" && ( "$L" == "$WT_C" || "$L" == "$WT_C"/* ) ]]; then
         [[ "$FLAG" == "multilink" ]] && WHERE="a file in this worktree with a second hard link, whose other name can sit in the main checkout"
+        [[ "$FLAG" == "unverified" ]] && WHERE="a recursive copy into this worktree whose existing destination tree could not be checked in full (too many entries, or a folder it could not read) for links or hard links into the main checkout; copy into a fresh folder, or name the files"
       elif allowed "$L" "$KIND" "$FLAG"; then
         :
       elif [[ "$L" == "$MAIN_C"/.claude/worktrees/* ]]; then
@@ -367,7 +389,9 @@ if [[ -z "$REASON" ]]; then
         if [[ "$W" != /* && "$W" != "~"* ]] && grep -qE '(^|[^[:alnum:]_])(cd|pushd)([[:space:]]|$)' <<< "$CMD"; then
           CD_NOTE=" The directory the shell was in before the cd is judged too (a cd may fail), so a relative target counts from both; use an absolute path, or one without \`..\`."
         fi
-        REASON="Worktree-leak guard: this Bash command writes \`$W\`, which resolves to $L — $WHERE, outside this session's worktree $WT_C (issue #36182 shell variant). The decision is made on the resolved path, so every spelling of it (absolute, through a symlink, ~, .., or after a cd) gets the same answer.$CD_NOTE Write inside this worktree, or make the change from a session whose cwd is the main checkout. cwd=$CWD command=$CMD"
+        VERB="writes"
+        [[ "$KIND" == "remove" ]] && VERB="moves or deletes"
+        REASON="Worktree-leak guard: this Bash command $VERB \`$W\`, which resolves to $L — $WHERE, outside this session's worktree $WT_C (issue #36182 shell variant). The decision is made on the resolved path, so every spelling of it (absolute, through a symlink, ~, .., or after a cd) gets the same answer.$CD_NOTE Write inside this worktree, or make the change from a session whose cwd is the main checkout. cwd=$CWD command=$CMD"
         break
       fi
     done

@@ -582,7 +582,7 @@ for f in HEAD commondir gitdir config.worktree index; do
   _assert_block "147: tee to the lane's own $f spelled with ~ → block"
 done
 # Every writer the guard models, onto the lane's own HEAD, both spellings (close review round 3).
-# A bare cp / mv / rsync is not modelled at all: .planning/backlog/2026-10-13-worktree-bash-guard-misses-bare-cp-mv-rsync-into-main.md
+# cp / mv / rsync onto it: cells 150-155 below.
 for sp in "$GD" "~/repo/.git/worktrees/w1"; do
   for w in "sed -i s/a/b/ $sp/HEAD" "dd if=/dev/null of=$sp/HEAD" "install -m 644 /etc/hostname $sp/HEAD" "echo x 2>> $sp/HEAD"; do
     _runf "$FWT" "$w"
@@ -597,6 +597,107 @@ _runf "$FWT" "cp /tmp/src $HOLDS/w1.json; echo '{}' > $HOLDS/w1.json"
 _assert_block "136: …but a cp naming the same path is still a main mention → block"
 _runf "$FWT" "echo x > $FMAIN/main.txt; echo done"
 _assert_block "137: a non-allowlisted target followed by ; → block"
+# ── Copy / move / link / remove / create (2026-10-13, docs/decisions.md "The worktree Bash guard
+# judges cp, mv, rsync and the other file-changing commands (2026-10-13)"). Every cell marked
+# RED-bare allowed on the guard before this change: a command whose only writer was one of these
+# verbs exited before either rule. The tree-copy and hard-link cells are the pre-steer pass's
+# executed escapes (reports/2026-10-13-presteer-worktree-bash-guard-bare-cp-evidence/).
+echo p > "$FX/payload"
+mkdir -p "$FX/src/sub"; echo s > "$FX/src/sub/x"
+mkdir -p "$FWT/dst/src/sub"; ln -s "$FMAIN/main.txt" "$FWT/dst/src/sub/x"     # a link on the copy's path
+mkdir -p "$FWT/dst2/src/sub"; ln -s "$FMAIN" "$FWT/dst2/unrelated"             # a link off the copy's path
+mkdir -p "$FWT/dst3/src/sub"; ln "$FMAIN/main.txt" "$FWT/dst3/src/sub/x"       # a hard link on the path
+mkdir -p "$FWT/dst4/sub"; ln "$FMAIN/main.txt" "$FWT/dst4/sub/x"
+mkdir -p "$FWT/dst5"; ln -s "$FMAIN/sub" "$FWT/dst5/sub"                       # a folder link on rsync's path
+echo x > "$GD/gsd-spawn-toplevel"
+for sp in "$FMAIN" "~/repo"; do
+  s=$([[ "$sp" == \~* ]] && echo '~' || echo absolute)
+  for v in cp mv rsync; do
+    _runf "$FWT" "$v $FX/payload $sp/main.txt"
+    _assert_block "150: RED-bare $v onto a main file ($s) → block"
+  done
+  _runf "$FWT" "rm $sp/main.txt";               _assert_block "151: RED-bare rm of a main file ($s) → block"
+  _runf "$FWT" "mkdir $sp/newdir";              _assert_block "152: RED-bare mkdir in main ($s) → block"
+  _runf "$FWT" "touch $sp/new.txt";             _assert_block "153: RED-bare touch in main ($s) → block"
+  _runf "$FWT" "ln -sf $FX/payload $sp/main.txt"; _assert_block "154: RED-bare ln -sf over a main file ($s) → block"
+done
+_runf "$FWT" "cp $FX/payload $GD/HEAD";          _assert_block "155: RED-bare cp onto the lane's own admin HEAD → block"
+_runf "$FWT" "cp $FX/payload ~/repo/.git/worktrees/w1/HEAD"; _assert_block "155: …spelled with ~ → block"
+_runf "$FWT" "cp $FMAIN/main.txt /tmp/dhx-probe-x"; _assert_allow "156: cp FROM main (a read) → allow"
+_runf "$FWT" "cp $FX/payload ./local";           _assert_allow "156: cp into the worktree → allow"
+_runf "$FWT" "git mv a b";                       _assert_allow "156: git mv is not modelled → allow"
+# Removals (operator ruling F2).
+_runf "$FWT" "mv $FMAIN/main.txt $FWT/moved"
+_assert_block "157: RED-bare mv of a main file INTO the worktree (the source is removed) → block"
+[[ "$OUT" == *"moves or deletes"* ]] && { echo "OK   157: …and the deny says it moves or deletes"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL 157: removal deny wording — $OUT"; FAILED=$((FAILED + 1)); }
+_runf "$FWT" "rm -rf link/";                     _assert_block "157: rm -rf link/ empties the main folder the link names → block"
+_runf "$FWT" "rm link";                          _assert_allow "157: rm link removes the worktree's own link → allow"
+_runf "$FWT" "rmdir $FMAIN/sub";                 _assert_block "157: rmdir of a main folder → block"
+_runf "$FWT" "unlink ~/repo/main.txt";           _assert_block "157: unlink of a main file → block"
+_runf "$FWT" "rm -rf a/b ./local";               _assert_allow "157: rm inside the worktree → allow"
+_runf "$FWT" "rm $HOLDS/w1.json";                _assert_allow "158: removing this lane's own hold file → allow"
+_runf "$FWT" "rm $HOLDS/peer.json";              _assert_block "158: removing a peer lane's hold file → block"
+_runf "$FWT" "rm ~/repo/$CAP_REL";               _assert_block "158: removing the CAPTURE file (append-only) → block"
+_runf "$FWT" "rm $GD/gsd-spawn-toplevel";        _assert_block "158: removing GSD's drift sentinel → block"
+_runf "$FWT" "mv $FX/payload $HOLDS/w1.json";    _assert_allow "158: mv onto this lane's own hold file → allow"
+_runf "$FWT" "mv $FX/payload deep";             _assert_block "158: mv into a worktree link onto a main folder → block"
+# mkdir -p onto a folder that stands changes nothing.
+_runf "$FWT" "mkdir -p $FMAIN/sub";              _assert_allow "159: mkdir -p of an existing main folder → allow"
+_runf "$FWT" "mkdir -p link/sub";                _assert_allow "159: …reached through a link → allow"
+_runf "$FWT" "mkdir -p link/newdir";             _assert_block "159: mkdir -p of a new folder through a link into main → block"
+_runf "$FWT" "mkdir -p ./new/deeper";            _assert_allow "159: mkdir -p inside the worktree → allow"
+# ln: the link NAME is the write; the link target is only text.
+_runf "$FWT" "ln -s $FMAIN/main.txt ./l";        _assert_allow "160: ln -s naming a main file as its target → allow"
+_runf "$FWT" "ln -sfn $FX/payload ./deep";       _assert_allow "160: ln -sfn replaces the worktree's own link → allow"
+_runf "$FWT" "ln -sf $FX/payload ./deep";        _assert_block "160: ln -sf without -n enters the link's main folder → block"
+# chmod / truncate change the inode: a second hard link carries it into main.
+_runf "$FWT" "chmod +x ~/repo/main.txt";         _assert_block "161: chmod of a main file → block"
+_runf "$FWT" "chmod +x hl";                      _assert_block "161: chmod of a worktree file hard-linked to main → block"
+_runf "$FWT" "chmod -x ./a";                     _assert_allow "161: chmod -x (a mode that looks like an option) inside → allow"
+_runf "$FWT" "truncate -s 0 hl";                 _assert_block "161: truncate of a hard-linked file → block"
+_runf "$FWT" "perl -pi -e s/m/n/ $FMAIN/main.txt"; _assert_block "162: perl -i on a main file → block"
+_runf "$FWT" "perl -pi -e 's|~/repo/x|y|' ./out"; _assert_allow "162: perl -i inside, a ~ main path only as data → allow"
+_runf "$FWT" "perl -e 'print 1'";                _assert_allow "162: perl without -i → allow"
+# A quoted or escaped head is the same command to the shell.
+_runf "$FWT" "'cp' $FX/payload $FMAIN/main.txt"; _assert_block "163: 'cp' (quoted head) → block"
+_runf "$FWT" "c\"\"p $FX/payload $FMAIN/main.txt"; _assert_block "163: c\"\"p (split head) → block"
+_runf "$FWT" "\\cp $FX/payload $FMAIN/main.txt"; _assert_block "163: \\cp → block"
+# Through a final link / a second hard link (cp follows and writes in place; rsync replaces).
+_runf "$FWT" "cp $FX/payload hl";                _assert_block "164: cp onto a hard link to a main file → block"
+_runf "$FWT" "cp --remove-destination $FX/payload hl"; _assert_allow "164: cp --remove-destination replaces it → allow"
+_runf "$FWT" "cp $FX/payload flink";             _assert_block "164: cp through a final link onto a main file → block"
+_runf "$FWT" "rsync $FX/payload flink";          _assert_allow "164: rsync replaces a final link → allow"
+_runf "$FWT" "rsync --inplace $FX/payload hl";   _assert_block "164: rsync --inplace onto a hard link → block"
+# rsync's own options: -t is --times; --temp-dir / --log-file / --remove-source-files write.
+_runf "$FWT" "rsync -t $FX/payload ./r";         _assert_allow "165: rsync -t (preserve times) → allow"
+_runf "$FWT" "rsync --temp-dir=$FMAIN/t $FX/payload ./r"; _assert_block "165: rsync --temp-dir in main → block"
+_runf "$FWT" "rsync --log-file=~/repo/log $FX/payload ./r"; _assert_block "165: rsync --log-file in main → block"
+_runf "$FWT" "rsync --remove-source-files $FMAIN/main.txt host:/x"; _assert_block "165: rsync --remove-source-files of a main file, remote destination → block"
+_runf "$FWT" "rsync -a $FX/payload host:/x";     _assert_allow "165: rsync to another host → allow"
+# xargs / find -exec place arguments at run time.
+_runf "$FWT" "ls | xargs cp -t $FMAIN/";         _assert_block "166: xargs cp -t <main> → block"
+_runf "$FWT" "ls | xargs cp $FMAIN/main.txt";    _assert_allow "166: xargs cp with main only as a source → allow"
+_runf "$FWT" "ls | xargs mv $FMAIN/main.txt";    _assert_block "166: xargs mv moving a main file away → block"
+_runf "$FWT" "find . -name z -exec cp {} $FMAIN/ \;"; _assert_block "166: find -exec cp {} <main>/ → block"
+_runf "$FWT" "ls | xargs -I{} cp {} ./d";        _assert_allow "166: xargs -I{} cp into the worktree → allow"
+_runf "$FWT" "cp $FX/payload \"\$D\"";           _assert_allow "166: a destination known only at run time is not judged → allow"
+# Recursive copies (operator ruling F4): only entries on the copy's own path count.
+_runf "$FWT" "cp -r $FX/src dst";                _assert_block "167: cp -r through a link standing on the copy's path → block"
+_runf "$FWT" "cp -r --remove-destination $FX/src dst"; _assert_allow "167: …with --remove-destination the link is replaced → allow"
+_runf "$FWT" "cp -r $FX/src dst2";               _assert_allow "167: cp -r with a main link elsewhere in the destination → allow"
+_runf "$FWT" "cp -a $FX/src dst3";               _assert_block "167: cp -a onto a hard link on the copy's path → block"
+_runf "$FWT" "rsync -a $FX/src/ dst4/";          _assert_block "167: rsync -a onto a hard link (permissions carry) → block"
+_runf "$FWT" "rsync -a $FX/src/ dst5/";          _assert_allow "167: rsync -a replaces a folder link → allow"
+_runf "$FWT" "rsync -aK $FX/src/ dst5/";         _assert_block "167: rsync -aK enters a folder link into main → block"
+_runf "$FWT" "rsync -a --delete $FX/src/ dst2/"; _assert_allow "167: rsync --delete walks the whole destination; a link it would replace → allow"
+_runf "$FWT" "cp -r \"\$S\" dst2";               _assert_block "167: cp -r of a run-time source walks the whole destination → block"
+_runf "$FWT" "cp -r $FX/src link/newdir";        _assert_block "167: a fresh destination behind a link into main → block"
+_runf "$FWT" "cp -r $FX/src ./fresh";            _assert_allow "167: cp -r into a fresh folder → allow"
+DHX_WT_WALK_BUDGET=1 _runf "$FWT" "cp -r $FX/src dst2"
+_assert_block "167: a destination past the walk budget → block"
+[[ "$OUT" == *"could not be checked in full"* ]] && { echo "OK   167: …and the deny says the tree could not be checked"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL 167: unverified deny wording — $OUT"; FAILED=$((FAILED + 1)); }
 rm -f "$GD/gsd-spawn-toplevel"; ln -s "$FMAIN/main.txt" "$GD/gsd-spawn-toplevel"
 _runf "$FWT" "echo x > $GD/gsd-spawn-toplevel"
 _assert_block "133: a sentinel that is a link onto a main file → block"

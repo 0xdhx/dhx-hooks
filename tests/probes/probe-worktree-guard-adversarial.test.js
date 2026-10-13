@@ -8,8 +8,8 @@
 // contract on stdout with exit 0 (D-03) for a real main-repo leak from a worktree
 // cwd, and stay silent (exit 0, empty stdout) for legitimate / documented-gap calls.
 // Demonstrates the SC1 detection scope (pipe / redirect / python3 -c / env -C BLOCK;
-// own-worktree + sibling-repo + cp/mv/rsync/node-e/perl-e + interpreter-heredoc
-// documented-gap PASS) and the SC4 deny shape. Mirrors the bash probe's
+// cp/mv/rsync BLOCK since 2026-10-13; own-worktree + sibling-repo + node-e/perl-e +
+// interpreter-heredoc documented-gap PASS) and the SC4 deny shape. Mirrors the bash probe's
 // _assert_block/_assert_allow shape over the same guard binaries (stdlib only — D-02).
 //
 // Backs: docs/decisions.md Phase 43 ownership/hardening row; companion to the
@@ -111,13 +111,20 @@ test('sibling-repo /repos/forge vs /repos/forgefinder is NOT false-blocked (D-06
 //    unwinnable; backstop is dhx-worktree-write-guard.sh (Edit/Write) +
 //    dhx-agent-leak-{snapshot,check}.sh (PostToolUse:Agent diff) (D-06/D-10). ──
 
-test('documented gap: cp/mv/rsync/node -e/perl -e to main path PASSES — backstop is agent-leak diff (D-10)', () => {
+// cp / mv / rsync left this gap on 2026-10-13: the target check models their landings
+// (docs/decisions.md "The worktree Bash guard judges cp, mv, rsync and the other file-changing
+// commands (2026-10-13)", ruling F1). Interpreters stayed in it (ruling F3).
+test('cp/mv/rsync to main path is BLOCKED — judged by landing since 2026-10-13 (F1)', () => {
+  assertDeny(fire(WT_CWD, `cp /tmp/x ${MAIN}`));
+  assertDeny(fire(WT_CWD, `mv /tmp/x ${MAIN}`));
+  assertDeny(fire(WT_CWD, `rsync /tmp/x ${MAIN}`));
+});
+
+test('documented gap: node -e/perl -e to main path PASSES — backstop is agent-leak diff (D-10, F3)', () => {
   // documented gap — a complete shell matcher is structurally unwinnable; backstop is
   // dhx-worktree-write-guard.sh (Edit/Write) + dhx-agent-leak-{snapshot,check}.sh
-  // (PostToolUse:Agent diff). None of these carry a detected write-verb token.
-  assertAllow(fire(WT_CWD, `cp /tmp/x ${MAIN}`));
-  assertAllow(fire(WT_CWD, `mv /tmp/x ${MAIN}`));
-  assertAllow(fire(WT_CWD, `rsync /tmp/x ${MAIN}`));
+  // (PostToolUse:Agent diff). Neither carries a detected write-verb token, and the target
+  // check does not model interpreters.
   assertAllow(fire(WT_CWD, `node -e "require('fs').writeFileSync('${MAIN}','y')"`));
   assertAllow(fire(WT_CWD, `perl -e "open(F,'>','${MAIN}');print F 'y'"`));
 });
