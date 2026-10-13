@@ -842,6 +842,11 @@ console.log('--- a body $NAME head: the readings bash takes (2026-10-12) ---');
   head('PIN a value holding the tail marker text cannot capture the tail', `S=': __dhx_rest_1__; git reset'; eval "$S --hard"`, 'block');
   head('PIN … nor through a substitution', `S=': $(echo __dhx_rest_1__); git reset'; eval "$S --hard"`, 'block');
   head('PIN a directory change in the value keeps the device write under /dev', `S='cd /dev; :'; eval "$S"; tee sda`, 'block', noBashRules, { cwd: tmp });
+  // Closing review 2026-10-12: the first landing (eaa9d1eb) read `""$G` as one command name.
+  expect('head: FIX a mixed-quote ""$G head still meets the device-write rule',
+    `bash -c 'G="dd if=/dev/zero of=/dev/sda"; ""$G'`, 'block', /writes to `of=\/dev\/sda`/, noBashRules);
+  expect("head: FIX … and ''$G",
+    `bash -c 'G="dd if=/dev/zero of=/dev/sda"; '\\'''\\''$G'`, 'block', /writes to `of=\/dev\/sda`/, noBashRules);
 }
 
 console.log('--- termination (2026-10-08): evaluate() returns well inside the hook timeout ---');

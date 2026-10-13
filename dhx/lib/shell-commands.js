@@ -905,10 +905,12 @@ class Extractor {
   // is an `alt`. Returns false, leaving the head to argForms (which lists it unknown), when a
   // value is not knowable or would not run as written: empty, an assignment or a reserved word
   // (bash recognises neither after expansion), or still expanding; or when the values name
-  // different commands.
+  // different commands. The reference's own quoting comes from the K5 flags (headTokens): a
+  // mixed-quote head (`""$G`, `''$G`) is filled like `$G`; a single-quoted `'$G'` (neither flag)
+  // is a command literally named `$G` and is never filled.
   fillHead(w, ctx, via, depth, inBody) {
     const x = w[0];
-    if (x.quoted === 'single' || heldSubstitution(x) || mixedExpansion(x) || this.vars.has('IFS')) return false;
+    if (!(x.expBare || x.expDouble) || (x.expBare && x.expDouble) || heldSubstitution(x) || this.vars.has('IFS')) return false;
     // `$NAME`, `${NAME}`, or either with a literal suffix (`$T/x.sh`) holding no whitespace.
     const m = HEAD_REF_RE.exec(x.text);
     if (!m || /\s/.test(m[3])) return false;
@@ -1496,13 +1498,19 @@ function unexpanded(words) {
 }
 
 // The words a `$NAME` head's value (suffix appended) becomes in its place, as tokens: split on
-// whitespace when the head is unquoted, one word when it is double-quoted; never re-parsed, so
+// whitespace when the reference is unquoted, one word when it is double-quoted; never re-parsed, so
 // `;`, quotes and parens in the value are literal characters. A word still holding `$` keeps
 // expanding (the value may have been assigned double-quoted: `G="git $X"`) unless `lit` says the
 // assignment held no expansion (`G='git $X'`: bash never re-expands an expanded value); the rest
 // are literal (`literal`: text from a value, so a `$` or backtick in it is never an expansion).
+//
+// Unquoted is read from the tokenizer's K5 flags, never from `quoted` alone: `quoted` is the word's
+// FIRST quote style, so `""$G` reads double and `''$G` single although bash splits their `$G`.
+// HEAD_REF_RE admits no `$` in the suffix, so the head reference is the word's only expansion:
+// `expBare` says it is unquoted, `expDouble` that it is double-quoted (closing review, 2026-10-12:
+// `G="dd if=/dev/zero of=/dev/sda"; ""$G` ran dd and was read as one command name).
 function headTokens(x, text, lit) {
-  const bare = x.quoted === 'none';
+  const bare = !!x.expBare || (!x.expDouble && x.quoted === 'none');
   const parts = bare ? text.split(/\s+/).filter((p) => p !== '') : [text];
   return parts.map((t) => (!lit && t.includes('$')
     ? { kind: 'word', text: t, quoted: bare ? 'none' : 'double', [bare ? 'expBare' : 'expDouble']: true, seg: x.seg }

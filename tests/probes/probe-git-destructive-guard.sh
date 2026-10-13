@@ -1282,6 +1282,21 @@ _run "$CWD" "S='git status; git reset --hard'; eval '\$S'"
 _assert_allow "SP23: PIN — eval '\$S' word-splits, never parses"
 _run "$CWD" "S='echo ok; git'; eval \"\$S commit -m \\\"x; git reset --hard\\\"\""
 _assert_allow "SP24: PIN — the tail is attached to the value's last command, not re-parsed"
+# A mixed-quote `$G` head (closing review, 2026-10-12): bash splits `""$G`, `$G""` and `''$G` like
+# `$G`; `"$G"` is one command name and `'$G'` a command literally named `$G`. The guard before
+# 2026-10-11 blocked SP25–SP27; the 9c5f7cb6 and eaa9d1eb libs did not (fillHead declined any word
+# whose first quote style was not the reference's).
+_q="'"
+_run "$CWD" "bash -c ${_q}G=\"git reset --hard\"; \"\"\$G${_q}"
+_assert_block "SP25: a \"\"\$G head is filled like \$G"
+_run "$CWD" "bash -c ${_q}G=\"git push origin --force\"; \$G\"\"${_q}"
+_assert_block "SP26: … \$G\"\""
+_run "$CWD" "bash -c ${_q}G=\"git reset --hard\"; ${_q}\\${_q}${_q}${_q}\\${_q}${_q}\$G${_q}"
+_assert_block "SP27: … ''\$G"
+_run "$CWD" "bash -c ${_q}G=\"git reset --hard\"; \"\$G\"${_q}"
+_assert_allow "SP28: PIN — a double-quoted \"\$G\" is one command name (not git)"
+_run "$CWD" "bash -c ${_q}G=\"git reset --hard\"; ${_q}\\${_q}\$G${_q}\\${_q}${_q}"
+_assert_allow "SP29: PIN — a single-quoted '\$G' is a command literally named \$G"
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""

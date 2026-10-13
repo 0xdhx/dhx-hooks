@@ -861,6 +861,17 @@ console.log('--- a body $NAME head: the readings bash takes (2026-10-12) ---');
   const n1 = JSON.stringify(sc.extractCommands(nest)), n2 = JSON.stringify(sc.extractCommands(nest));
   ok('PIN the tail marker never reaches the output, and output is deterministic', n1 === n2 && !/__dhx_rest_/.test(n1) && has(nest, 'git reset --hard'), n1.slice(0, 200));
   ok('PIN a value holding the marker text cannot capture the tail', has(`S=': __dhx_rest_1__; git push origin'; eval "$S --force"`, 'git push origin --force'));
+  // A head whose FIRST quote style is not the reference's (`""$G`, `$G""`, `''$G`): bash splits the
+  // unquoted `$G`; a fully double-quoted `"$G"` is one command name. Closing review 2026-10-12:
+  // these three FAIL against the first landing (eaa9d1eb), which read the word's first quote style.
+  const dd = (h) => after(`bash -c 'G="dd if=/dev/zero of=/dev/sda"; ${h}'`);
+  for (const h of ['""$G', '$G""', "'\\'''\\''$G"]) {
+    r = dd(h);
+    ok(`FIX a mixed-quote head ${h} is word-split (dd with its device operand)`, r.includes('dd if=/dev/zero of=/dev/sda') && after(`bash -c 'G="dd if=/dev/zero of=/dev/sda"; ${h}'`).length === 1 &&
+      sc.extractCommands(`bash -c 'G="dd if=/dev/zero of=/dev/sda"; ${h}'`).commands.some((c) => c.words[0] === 'dd' && c.words.length === 3), JSON.stringify(r));
+  }
+  const dq = sc.extractCommands(`bash -c 'G="dd if=/dev/zero of=/dev/sda"; "$G"'`).commands.find((c) => c.via.length);
+  ok('PIN a fully double-quoted "$G" head is one command name', dq && dq.words.length === 1, JSON.stringify(dq));
   const cyc = sc.extractCommands(`bash -c 'G=a; G="$G x"; $G reset'`);
   ok('PIN a value naming its own variable ends (opaque), never recurses', cyc.opaque.length >= 1, JSON.stringify(cyc.opaque));
   // judgeHead (the git guard's --scoped options): readings in place when none changes directory;
@@ -871,6 +882,13 @@ console.log('--- a body $NAME head: the readings bash takes (2026-10-12) ---');
   const cd = sc.extractCommands(`S='cd /tmp; :'; S=': #'; eval "$S"; git add -A`, S).commands;
   ok("FIX judgeHead: a reading's cd stays in its own scope (the primary is kept)",
     !cd.some((c) => c.words[0] === 'cd' && c.scope === '0') && cd.some((c) => c.words[0] === 'cd' && c.scope !== '0'), JSON.stringify(cd));
+  // A mixed-quote head under judgeHead (closing review 2026-10-12): filled as bash splits it.
+  for (const h of ['""$G', '$G""', "'\\'''\\''$G"]) {
+    const mq = sc.extractCommands(`bash -c 'G="git reset --hard"; ${h}'`, S).commands.filter((c) => c.via.length).map((c) => c.words.join(' '));
+    ok(`FIX judgeHead: a mixed-quote ${h} head is filled like $G`, mq.includes('git reset --hard'), JSON.stringify(mq));
+  }
+  const sq = sc.extractCommands(`bash -c 'G="git reset --hard"; '\\''$G'\\'''`, S).commands.filter((c) => c.via.length).map((c) => c.words.join(' '));
+  ok("PIN judgeHead: a single-quoted '$G' head is never filled", sq.length > 0 && !sq.includes('git reset --hard'), JSON.stringify(sq));
   const vg = sc.extractCommands(`S='G=echo; :'; eval "$S"; G=git; $G clean -fd`, S).commands.find((c) => c.words[1] === 'clean');
   ok('PIN judgeHead: an assignment inside a value never makes a later $G head unknown', vg && vg.words[0] === 'git' && !vg.unknown, JSON.stringify(vg));
 }
