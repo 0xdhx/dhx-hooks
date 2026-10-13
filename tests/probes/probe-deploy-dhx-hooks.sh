@@ -27,6 +27,9 @@
 #   [M] the trigger exits 0 on every state and on garbage stdin (a non-zero `prepared` is a veto)
 #   [N] the statusline token: every state's text, and width within the 76-char ceiling
 #   [O] `probe` on a tree with a truncated bash guard fails statically (bash -n)
+#   [P] a hook registered onFailure:"block" is held to CC's block rules (HP-088): a harmless call
+#       per matcher tool must allow, empty/garbage must exit 0 or 2, no malformed decision JSON,
+#       inside the DECLARED timeout; the same exit-1 hook without the field still passes
 #
 # Run: bash tests/probes/probe-deploy-dhx-hooks.sh
 # SAFE_FOR_LIVE: yes   (fixture repo, HOME, CLAUDE_CONFIG_DIR and DHX_GUARDS_HOME all under one mktemp
@@ -34,7 +37,7 @@
 #                       pre-commit tier cannot reach the real index; the pre-swap probe's sandbox binds
 #                       / read-only)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes  (~12 deploys of a 3-hook fixture, ~40 s idle)
+# HERMETIC_TIER: yes  (~12 deploys of a 3-hook fixture + 7 probes, ~60 s idle)
 # SUITE_TIMEOUT: 360
 # CC-STDERR-EXEMPT: spawns no Claude Code child.
 set -uo pipefail
@@ -343,5 +346,33 @@ f="$M/dhx/dhx-guard.sh"; printf '#!/usr/bin/env bash\nif true; then\n  echo half
 D probe "$M" >"$T/o.out" 2>&1; rc=$?
 ck 1 "$rc" "[O1] probe exits 1 on a tree with an unterminated bash guard"
 grep -q 'bash -n dhx/dhx-guard.sh' "$T/o.out" && ok "[O2] and names the static failure" || bad "[O2] names bash -n failure" "$(head -c 400 "$T/o.out")"
+
+# [P] -----------------------------------------------------------------------------------------
+echo "=== [P] lockout gate for fail-closed hooks ==="
+# fc_tree <name> <onFailure|-> <timeout> <js body run on stdin end, `s` = stdin text>
+fc_tree() {
+  FC="$T/fc-$1"; rm -rf "$FC"; cp -a "$S/current/" "$FC" && chmod -R u+w "$FC" || { FC=""; return 1; }
+  printf 'let s = "";\nprocess.stdin.on("data", (d) => { s += d; });\nprocess.stdin.on("end", () => { %s });\n' "$4" > "$FC/dhx/dhx-fc.js"
+  jq --arg of "$2" --argjson to "$3" '.hooks.PreToolUse += [{matcher: "Read|Grep|Bash", hooks: [({type: "command",
+      command: "node \"$HOME/.claude/hooks/dhx-fc.js\"", timeout: $to} + (if $of == "-" then {} else {onFailure: $of} end))]}]' \
+    "$FC/dhx-plugin/plugins/dhx/hooks/hooks.json" > "$FC/h.tmp" && mv "$FC/h.tmp" "$FC/dhx-plugin/plugins/dhx/hooks/hooks.json"
+}
+fc_run() {  # fc_run <cell> <name> <onFailure|-> <timeout> <want rc> <want text or -> <js body>
+  fc_tree "$2" "$3" "$4" "$7" || { bad "$1 fixture setup: copy of current"; return; }
+  D probe "$FC" > "$T/p-$2.out" 2>&1; local rc=$?
+  if [ "$rc" = "$5" ] && { [ "$6" = - ] || grep -qF -- "$6" "$T/p-$2.out"; }; then ok "$1"
+  else bad "$1" "rc=$rc (want $5); $(grep -m3 -E 'FAIL|fail-closed' "$T/p-$2.out" | head -c 400)"; fi
+}
+fc_run "[P1] a well-behaved fail-closed guard passes" good block 5 0 - 'process.exit(0);'
+fc_run "[P2] a fail-closed guard exiting 1 fails the probe" exit1 block 5 1 'fail-closed hook denied a harmless' 'process.exit(1);'
+fc_run "[P3] negative control: the same exit-1 guard WITHOUT onFailure passes (old bar)" exit1-open - 5 0 - 'process.exit(1);'
+fc_run "[P4] a fail-closed guard denying only Bash fails (one harmless fixture per matcher tool)" bashonly block 5 1 'harmless Bash call' \
+  'let t = ""; try { t = JSON.parse(s).tool_name; } catch {} if (t === "Bash") { process.stderr.write("no"); process.exit(2); } process.exit(0);'
+fc_run "[P5] a fail-closed guard over its declared timeout fails (5 s cap, 6 s run)" slow block 5 1 'over its declared 5 s timeout' \
+  'setTimeout(() => process.exit(0), 6000);'
+fc_run "[P6] hookSpecificOutput without hookEventName fails (CC rejects it)" badjson block 5 1 'without hookEventName' \
+  'console.log(JSON.stringify({ hookSpecificOutput: { permissionDecision: "allow" } })); process.exit(0);'
+fc_run "[P7] a fail-closed guard exiting 3 on empty input fails" empty3 block 5 1 'exited 3 on empty input' \
+  'process.exit(s === "" ? 3 : 0);'
 
 finish

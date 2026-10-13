@@ -179,6 +179,11 @@ prune() {
 # output (a parse error, an uncaught JS/Python error, a missing module). Exit 1 and 2 are a hook's
 # own verdicts and pass: "at least starts" is the bar, not "allows". Static checks first: bash -n,
 # node --check and a JSON parse over every delivered hook, library and config.
+# A hook registered `onFailure: "block"` (HP-088) is held to CC's block rules instead, because
+# there any failure denies the tool in every session: one harmless fixture per matcher tool
+# (`real:<Tool>`) must exit 0 with no deny decision, empty / garbage input must exit 0 or 2, a
+# `hookSpecificOutput` without `hookEventName` fails, and every run must finish inside the hook's
+# DECLARED timeout (2026-10-13 lockout gate; docs/decisions.md § dhx-key-read-guard fails closed).
 CRASH_RX='syntax error|unexpected end of file|unexpected EOF while|SyntaxError|ReferenceError|TypeError|RangeError|Cannot find module|MODULE_NOT_FOUND|Traceback \(most recent call last\)|: command not found|bad interpreter'
 
 probe_payload() {  # probe_payload <event> <matcher> <kind> <fixture> <run#>
@@ -188,6 +193,7 @@ probe_payload() {  # probe_payload <event> <matcher> <kind> <fixture> <run#>
     garbage) printf '{"session_id": "dhx-deploy-probe", "tool_input": {"comm'; return 0 ;;
   esac
   local tool="${m%%|*}"
+  [[ "$kind" == real:* ]] && tool=${kind#real:}
   [[ "$tool" =~ ^[A-Za-z_]+$ ]] || tool=""
   jq -nc --arg ev "$ev" --arg m "$m" --arg tool "$tool" --arg w "$F/w$n" \
          --arg tp "$F/h$n/.claude/projects/dhx-deploy-probe/dhx-deploy-probe.jsonl" '
@@ -225,10 +231,10 @@ probe_payload() {  # probe_payload <event> <matcher> <kind> <fixture> <run#>
 
 # _probe-one <fixture> <job#> — one sandboxed run; writes <fixture>/results/<job#>[.out].
 probe_one() {
-  local F="$1" n="$2" line ev m t kind cmd payload rc start ms verdict why=""
+  local F="$1" n="$2" line ev m t kind cmd of payload rc start ms verdict why=""
   line=$(sed -n "${n}p" "$F/jobs.tsv")
   dd_split_tab "$line"
-  ev=${DD_F[0]} m=${DD_F[1]:-} t=${DD_F[2]:-30} kind=${DD_F[3]:-} cmd=${DD_F[4]:-}
+  ev=${DD_F[0]} m=${DD_F[1]:-} t=${DD_F[2]:-30} kind=${DD_F[3]:-} cmd=${DD_F[4]:-} of=${DD_F[5]:--}
   [[ "$m" == "-" ]] && m=""
   payload=$(probe_payload "$ev" "$m" "$kind" "$F" "$n")
   local real_hooks cand
@@ -257,6 +263,24 @@ probe_one() {
   elif (( rc >= 128 )); then verdict=FAIL; why="killed by signal $((rc - 128))"
   elif grep -qE "$CRASH_RX" "$F/results/r$n.out" 2>/dev/null; then
     verdict=FAIL; why="crash signature: $(grep -m1 -oE ".{0,60}($CRASH_RX).{0,60}" "$F/results/r$n.out" | head -c 160)"
+  fi
+  # Fail-closed hooks (onFailure: "block"): any failure is a denial in every session (HP-088).
+  if [[ "$verdict" == OK && "$of" == block:* ]]; then
+    local lim=${of#block:}
+    case "$lim" in ''|*[!0-9]*) lim=60 ;; esac
+    if (( ms > lim * 1000 )); then
+      verdict=FAIL; why="fail-closed hook took ${ms} ms, over its declared ${lim} s timeout (a denial under onFailure:block)"
+    elif grep -q '"hookSpecificOutput"' "$F/results/r$n.out" && ! grep -q '"hookEventName"' "$F/results/r$n.out"; then
+      verdict=FAIL; why="fail-closed hook printed hookSpecificOutput without hookEventName (CC rejects it: a denial under onFailure:block)"
+    elif [[ "$kind" == real* ]]; then
+      if (( rc != 0 )); then
+        verdict=FAIL; why="fail-closed hook denied a harmless ${kind#real:} call (rc $rc)"
+      elif grep -qE '"permissionDecision"[[:space:]]*:[[:space:]]*"deny"|"decision"[[:space:]]*:[[:space:]]*"block"' "$F/results/r$n.out"; then
+        verdict=FAIL; why="fail-closed hook emitted a deny decision for a harmless ${kind#real:} call"
+      fi
+    elif (( rc != 0 && rc != 2 )); then
+      verdict=FAIL; why="fail-closed hook exited $rc on $kind input (a denial under onFailure:block)"
+    fi
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$verdict" "$ms" "$rc" "$ev" "${m:--}" "$kind" "$cmd" "$why" > "$F/results/r$n.tsv"
 }
@@ -311,11 +335,11 @@ probe_tree() {  # probe_tree <candidate dir> [log file]  → 0 pass, 1 fail (sum
   settings=$(readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null || true)
   {
     jq -r '.hooks // {} | to_entries[] | .key as $e | .value[] | (.matcher // "-" | if . == "" then "-" else . end) as $m
-           | .hooks[]? | select(.type == "command") | [$e, $m, (.timeout // 60 | tostring), .command] | @tsv' "$manifest" 2>/dev/null
+           | .hooks[]? | select(.type == "command") | [$e, $m, (.timeout // 60 | tostring), .command, (.onFailure // "-")] | @tsv' "$manifest" 2>/dev/null
     if [[ -n "$settings" && -f "$settings" ]]; then
       jq -r '(.hooks // {} | to_entries[] | .key as $e | .value[] | (.matcher // "-" | if . == "" then "-" else . end) as $m
-              | .hooks[]? | select(.type == "command") | [$e, $m, (.timeout // 60 | tostring), .command] | @tsv),
-             (.statusLine // {} | select(.type == "command") | ["StatusLine", "-", "30", .command] | @tsv)' "$settings" 2>/dev/null \
+              | .hooks[]? | select(.type == "command") | [$e, $m, (.timeout // 60 | tostring), .command, (.onFailure // "-")] | @tsv),
+             (.statusLine // {} | select(.type == "command") | ["StatusLine", "-", "30", .command, "-"] | @tsv)' "$settings" 2>/dev/null \
         | while IFS= read -r row; do
             dd_split_tab "$row"; cmd=${DD_F[3]:-}
             # Only commands that run a delivered script; GSD's own hooks are not ours to probe.
@@ -323,13 +347,24 @@ probe_tree() {  # probe_tree <candidate dir> [log file]  → 0 pass, 1 fail (sum
             [[ -n "$name" && -L "$F/home/.claude/hooks/$name" ]] && printf '%s\n' "$row"
           done
     fi
-    [[ -f "$CAND/dhx/dhx-prelaunch.sh" ]] && printf 'Prelaunch\t-\t30\tbash "$HOME/.claude/hooks/dhx-prelaunch.sh" </dev/null\n'
+    [[ -f "$CAND/dhx/dhx-prelaunch.sh" ]] && printf 'Prelaunch\t-\t30\tbash "$HOME/.claude/hooks/dhx-prelaunch.sh" </dev/null\t-\n'
   } | sort -u | while IFS= read -r row; do
-        dd_split_tab "$row"; ev=${DD_F[0]} m=${DD_F[1]:-} t=${DD_F[2]:-} cmd=${DD_F[3]:-}
+        dd_split_tab "$row"; ev=${DD_F[0]} m=${DD_F[1]:-} t=${DD_F[2]:-} cmd=${DD_F[3]:-} of=${DD_F[4]:--}
         [[ -n "$cmd" ]] || continue
         case "$t" in ''|*[!0-9]*) t=60 ;; esac
+        kinds=(real empty garbage)
+        if [[ "$of" == block ]]; then
+          # Fail-closed: the declared timeout is the bar (judged in probe_one); a harmless call per
+          # matcher tool, since a Read|Grep|Bash guard denying only Bash would lock out Bash.
+          of="block:$t"; kinds=(empty garbage)
+          IFS='|' read -r -a alts <<<"$m"
+          for a in "${alts[@]}"; do [[ "$a" =~ ^[A-Za-z_]+$ ]] && kinds+=("real:$a"); done
+          (( ${#kinds[@]} == 2 )) && kinds+=(real)
+        else
+          of=-
+        fi
         t=$(( t * 2 )); (( t < 30 )) && t=30; (( t > 120 )) && t=120
-        for kind in real empty garbage; do printf '%s\t%s\t%s\t%s\t%s\n' "$ev" "$m" "$t" "$kind" "$cmd"; done
+        for kind in "${kinds[@]}"; do printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$ev" "$m" "$t" "$kind" "$cmd" "$of"; done
       done > "$F/jobs.tsv"
   n=$(wc -l < "$F/jobs.tsv")
   if (( n == 0 )); then
