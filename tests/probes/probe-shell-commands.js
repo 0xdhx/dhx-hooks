@@ -893,5 +893,33 @@ console.log('--- a body $NAME head: the readings bash takes (2026-10-12) ---');
   ok('PIN judgeHead: an assignment inside a value never makes a later $G head unknown', vg && vg.words[0] === 'git' && !vg.unknown, JSON.stringify(vg));
 }
 
+// writeInfo `append` / `span` and tokenize spans (2026-10-13, the worktree Bash guard's allowlist:
+// docs/decisions.md "The worktree Bash guard admits three deliberate cross-tree writes").
+{
+  const { tokenize } = require('../../dhx/lib/shell-tokenize.js');
+  const W = { writeInfo: true };
+  const rec = (c) => sc.extractCommands(c, W).redirects.filter((r) => r.target !== undefined);
+  for (const [c, want] of [['echo x >> f', true], ['echo x 2>> f', true], ['echo x &>> f', true], ['exec >> f', true],
+    ['cat <<EOF >> f\nhi\nEOF', true], ['echo x > f', false], ['echo x >| f', false], ['echo x 1<> f', false], ['strace -o f ls', false]]) {
+    const r = rec(c);
+    ok(`FIX writeInfo append: ${JSON.stringify(c)} → ${want}`, r.length === 1 && r[0].append === want, JSON.stringify(r));
+  }
+  const q = 'cat x >> "/m/a b"; echo';
+  const r1 = rec(q)[0];
+  ok('FIX writeInfo span: a top-level target word maps to its own characters, quotes included',
+    r1 && r1.span && q.slice(r1.span[0], r1.span[1]) === '"/m/a b"', JSON.stringify(r1));
+  const qs = 'echo "/tmp/ma""in/x"';
+  const t = tokenize(qs, { spans: true }).tokens.filter((x) => x.kind === 'word')[1];
+  ok('FIX tokenize spans: a quote-split word spans all of its parts', t && qs.slice(t.start, t.end) === '"/tmp/ma""in/x"', JSON.stringify(t));
+  const tc = 'a;b';
+  const tw = tokenize(tc, { spans: true }).tokens.filter((x) => x.kind === 'word');
+  ok('FIX tokenize spans: a word ends before a separator that advances first', tw.length === 2 && tc.slice(tw[0].start, tw[0].end) === 'a', JSON.stringify(tw));
+  ok('PIN tokenize spans: off by default', tokenize('a b').tokens.every((x) => x.start === undefined));
+  const rb = rec('bash -c "echo x >> f"');
+  ok('PIN writeInfo span: a redirect inside a bash -c body has no span (its indexes are not positions in the command)',
+    rb.length === 1 && rb[0].span === undefined, JSON.stringify(rb));
+  ok('PIN writeInfo off: a plain extraction carries neither field', sc.extractCommands('echo x >> f').redirects.every((r) => r.append === undefined && r.span === undefined));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

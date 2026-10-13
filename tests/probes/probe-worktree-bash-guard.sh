@@ -356,6 +356,109 @@ if [[ "$OUT" == *"under $FMAIN/.claude/worktrees/ (another lane, or the lanes fo
   echo "OK   73: a lanes-folder landing is named as such"; PASSED=$((PASSED + 1))
 else echo "FAIL 73: a lanes-folder landing is named as such — got: $OUT"; FAILED=$((FAILED + 1)); fi
 
+# ── ALLOWLIST (2026-10-13): three deliberate cross-tree writers ────────────────
+# docs/decisions.md "The worktree Bash guard admits three deliberate cross-tree writes
+# (2026-10-13)". Each entry: a motivating allow and a counter-case; Codex's reproduced overwrites
+# (reports/2026-10-13-presteer-worktree-bash-guard-cross-tree-allowlist-evidence/) all deny.
+CAP_REL="dhx/nicegui/references/nicegui-CAPTURE.md"
+CAP="$FMAIN/$CAP_REL"
+HOLDS="$FMAIN/.planning/worktree-holds"
+mkdir -p "$FMAIN/dhx/nicegui/references" "$HOLDS" "$FX/gitdir-w1"
+echo c > "$CAP"
+echo '{}' > "$HOLDS/w1.json"                      # this lane's own hold (branch w1)
+echo '{}' > "$HOLDS/peer.json"                    # another lane's hold
+ln -s "$FMAIN/main.txt" "$HOLDS/lnk.json"         # a hold name that is a link onto a main file
+printf 'ref: refs/heads/w1\n' > "$FX/gitdir-w1/HEAD"
+printf 'gitdir: %s\n' "$FX/gitdir-w1" > "$FWT/.git"
+
+# The CAPTURE file: appends only.
+_runf "$FWT" 'cat "$tmp" >> "$CAPTURE_ABS"; rm -f "$tmp"'
+_assert_allow "74: the drain's variable shape → allow (run-time target, unjudged)"
+_runf "$FWT" "cat x >> ~/repo/$CAP_REL; rm -f x"
+_assert_allow "75: the drain's ~ spelling, append → allow (judged, admitted)"
+_runf "$FWT" "cat x >> $CAP"
+_assert_allow "76: literal absolute append → allow (its own characters are masked for the text rule)"
+_runf "$FWT" "echo x | tee -a ~/repo/$CAP_REL"
+_assert_allow "77: tee -a via ~ → allow"
+_runf "$FWT" "echo x > ~/repo/$CAP_REL"
+_assert_block "78: overwrite of the CAPTURE file → block"
+if [[ "$OUT" == *"takes appends only from a lane"* ]]; then echo "OK   79: the overwrite deny says the file takes appends only"; PASSED=$((PASSED + 1))
+else echo "FAIL 79: the overwrite deny says the file takes appends only — got: $OUT"; FAILED=$((FAILED + 1)); fi
+_runf "$FWT" "sed -i s/c/d/ ~/repo/$CAP_REL"
+_assert_block "80: sed -i on the CAPTURE file → block"
+_runf "$FWT" "strace -o ~/repo/$CAP_REL ls > out.txt"
+_assert_block "81: a file a wrapper writes is not an append (write-shaped call) → block"
+_runf "$FWT" "echo x | tee -- ~/repo/$CAP_REL -a"
+_assert_block "82: tee -- f -a overwrites f → block"
+_runf "$FWT" "cat x >> $FMAIN/main.txt"
+_assert_block "83: counter-case — the same append to a non-allowlisted main file → block"
+_runf "$FWT" "echo x | tee -a $CAP"
+_assert_block "84: residual — a literal tee operand earns no text credit → block"
+
+# Codex's reproduced overwrites against the drafts (string matching, not source positions).
+_runf "$FWT" "cp /tmp/src \"$CAP\"; cat /dev/null >> ../../../$CAP_REL"
+_assert_block "85: literal cp overwrite beside a relative append → block"
+HALF="${FMAIN:0:$(( ${#FMAIN} - 2 ))}" TAIL="${FMAIN: -2}"
+_runf "$FWT" "cp /tmp/src $CAP; cat /dev/null >> \"$HALF\"\"$TAIL/$CAP_REL\""
+_assert_block "86: literal cp overwrite beside a quote-split append → block"
+_runf "$FWT" "tee /dev/null </dev/null; cp /tmp/src $FMAIN/sub/x;#/../../.planning/worktree-holds/a.json"
+_assert_block "87: cp into main hidden behind a comment that resolves to a hold path → block"
+_runf "$FWT" "cp /tmp/src $CAP ; bash -c \$'cat /dev/null >> ${FMAIN%/repo}/r\\x65po/$CAP_REL'"
+_assert_block "88: literal cp overwrite beside a decoded bash -c append → block"
+_runf "$FWT" "cp /tmp/src $CAP.bak; cat x >> $CAP"
+_assert_block "89: a longer main token sharing the admitted target's prefix → block"
+_runf "$FWT" "cp /tmp/src $HOLDS/w1.json.tmp ; echo '{}' > $HOLDS/w1.json"
+_assert_block "89b: an allowlist-shaped cp destination sharing the admitted target's prefix → block"
+_runf "$FWT" "cat x >> $CAP; cat $FMAIN/main.txt"
+_assert_block "90: an admitted append does not excuse naming another main path → block"
+
+# Hold files: own name or not yet existing.
+_runf "$FWT" "echo '{}' > $HOLDS/w1.json"
+_assert_allow "91: this lane's own hold → allow"
+_runf "$FWT" "echo '{}' > $HOLDS/newlane.json"
+_assert_allow "92: a new hold name (hand-run start) → allow"
+_runf "$FWT" "echo '{}' > $HOLDS/w1.json.tmp"
+_assert_allow "93: own hold .tmp → allow"
+_runf "$FWT" "cd $FMAIN && echo '{}' > .planning/worktree-holds/newlane2.json"
+_assert_allow "94: the 2026-10-13 replay case — cd <main> then a relative new hold → allow"
+_runf "$FWT" "echo '{}' > $HOLDS/peer.json"
+_assert_block "95: an existing peer lane's hold → block"
+_runf "$FWT" "echo '{}' > $HOLDS/a/b.json"
+_assert_block "96: a nested hold path → block"
+_runf "$FWT" "echo x > $HOLDS/x.sh"
+_assert_block "97: a non-.json name in the holds folder → block"
+_runf "$FWT" "echo x > $HOLDS/lnk.json"
+_assert_block "98: a hold name that is a link onto a main file → block"
+_runf "$FWT" "jq . x > $HOLDS/newlane.json.tmp && mv $HOLDS/newlane.json.tmp $HOLDS/newlane.json"
+_assert_block "99: residual — a literal hold path the mv names again → block"
+_runf "$FMAIN/.claude/worktrees/w3" "cat x >> $CAP"
+_assert_block "100: a lane root that is a link onto main admits nothing → block"
+_runf "$FWT" "env -C $FMAIN sh -c 'cat x >> $CAP_REL'"
+_assert_block "101: env -C <main> does not consult the allowlist → block"
+OUT=$(jq -cn --arg c "$FWT" --arg x "cat x >> $CAP" '{cwd:$c,tool_input:{command:$x}}' \
+  | HOME="$FX" DHX_WORKTREE_TARGETS_CLI=/nonexistent/worktree-write-targets.js bash "$HOOK" 2>&1); RC=$?
+_assert_block "102: analysis down + allowlisted literal → block"
+if [[ "$OUT" == *"Bash write-verb targets a main-repo path"* ]]; then echo "OK   103: …with the text rule's reason"; PASSED=$((PASSED + 1))
+else echo "FAIL 103: …with the text rule's reason — got: $OUT"; FAILED=$((FAILED + 1)); fi
+_runf "$FWT" "echo '{}' > ~/repo/.planning/worktree-holds/a/b.json"
+_assert_block "105: a nested hold path spelled with ~ (the target check, not the text shape) → block"
+_runf "$FWT" "echo x > ~/repo/.planning/worktree-holds/x.sh"
+_assert_block "106: a non-.json hold name spelled with ~ → block"
+# A word only gets text credit when EVERY place it can land is admitted or inside this lane: after
+# `cd /tmp/q && cd /` the target below lands in /tmp/q (neither), so its literal main path still counts.
+mkdir -p "$FX/q"
+_runf "$FWT" "cd $FX/q && cd / && echo '{}' > .$HOLDS/new3.json"
+_assert_block "107: a word with one landing outside both main and the lane earns no text credit → block"
+# Only admitted words are blanked: a holds folder that is a link out of main makes the landing
+# outside main (the target check is silent), so the literal main path must still deny.
+FMAIN2="$FX/repo2"; mkdir -p "$FMAIN2/.claude/worktrees/w1" "$FMAIN2/.planning" "$FX/outside"
+ln -s "$FX/outside" "$FMAIN2/.planning/worktree-holds"
+_runf "$FMAIN2/.claude/worktrees/w1" "echo '{}' > $FMAIN2/.planning/worktree-holds/a.json"
+_assert_block "108: a hold-shaped literal whose landing leaves main is not blanked → block"
+ln "$CAP" "$FMAIN/sub/caplink"                    # last: the CAPTURE file gains a second hard link
+_runf "$FWT" "cat x >> ~/repo/$CAP_REL"
+_assert_block "104: an append to a CAPTURE file with a second hard link → block"
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"

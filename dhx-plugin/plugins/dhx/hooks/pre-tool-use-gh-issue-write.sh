@@ -129,7 +129,7 @@
 #   - raw `curl` POSTs to api.github.com — unbounded shape; not worth the false-positive
 #     surface for a detour nothing in the toolchain takes.
 #   Precedent for pinning a known gap at the widening site rather than closing it:
-#   reports/2026-07-08-worktree-bash-guard-gap-is-loadbearing-for-deliberate-cross-tree-writes.md
+#   reports/done/2026-07-08-worktree-bash-guard-gap-is-loadbearing-for-deliberate-cross-tree-writes.md
 #
 # LIVE CONSUMERS OF THE 2026-08-03 VERBS THAT SURVIVE ON OWNERSHIP SCOPING, NOT ON THE VERB SET.
 # Measured before the widening, not assumed — these are why the scoping must never be narrowed:

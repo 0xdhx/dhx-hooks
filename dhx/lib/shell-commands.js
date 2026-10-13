@@ -41,7 +41,10 @@
 //             stays unknown. The git guard expands it (_expand_home).
 //   writeInfo (2026-10-13) each `redirects` target record also carries `scope`, `at` and `unknown`
 //             (Extractor.redirectRecord below), so dhx/lib/worktree-write-targets.js can resolve
-//             it in the directory its shell is in. Only that CLI sets it.
+//             it in the directory its shell is in, plus `append` (its operator is `>>`, `N>>` or
+//             `&>>`) and, for a redirect in the top-level string only, `span`: [start, end] of its
+//             target word in that string (the guard's allowlist masks exactly those characters).
+//             Only that CLI sets it.
 //   judgeHead (2026-10-11) the COMMAND word is judged as argument words are. On the argForms
 //             path word 0 is listed in `subst` / `unknown` when it held a substitution (whole or
 //             partial: `$(…)`, a backtick, `x$(…)`) or an expansion left unfilled — unless its
@@ -728,9 +731,13 @@ class Extractor {
   // extracted command gets, so a consumer replaying `cd` knows which ones came first), and
   // `unknown` (true when any part of the target is completed at run time: a substitution or a
   // `$` expansion — the dequoted text of `"$(pwd)/x"` reads `/x`, which is not the target).
-  redirectRecord(target, unknown) {
+  // `op` is the redirection operator, `word` its target token (both absent for a file a wrapper
+  // writes itself, which is neither an append nor at a known place in the string).
+  redirectRecord(target, unknown, op, word) {
     if (!this.opts.writeInfo) return { target };
-    return { target, scope: this.scope, at: this.commands.length, unknown };
+    const rec = { target, scope: this.scope, at: this.commands.length, unknown, append: /^[0-9&]*>>$/.test(op || '') };
+    if (word && word.start !== undefined) rec.span = [word.start, word.end];
+    return rec;
   }
 
   newScope() {
@@ -1138,7 +1145,9 @@ class Extractor {
   }
 
   walkSegments(str, via, depth, inBody) {
-    const { tokens } = tokenize(str);
+    // Spans only for the string the caller passed in: every body below it is re-tokenized from
+    // decoded text, whose indexes are not positions in that string.
+    const { tokens } = tokenize(str, { spans: Boolean(this.opts.writeInfo) && depth === 0 });
     const bySeg = new Map();
     const heredocsBySeg = new Map();
     const sepAfter = new Map();
@@ -1214,7 +1223,7 @@ class Extractor {
           k++;
           this.subs(target, via, depth);
           if (t.text.endsWith('<<<')) hereStrings.push(target);
-          else if (!t.read || t.text.endsWith('<>')) { outs.push(target.text); this.redirects.push(this.redirectRecord(target.text, Boolean((target.subs && target.subs.length) || target.expBare || target.expDouble))); }
+          else if (!t.read || t.text.endsWith('<>')) { outs.push(target.text); this.redirects.push(this.redirectRecord(target.text, Boolean((target.subs && target.subs.length) || target.expBare || target.expDouble), t.text, target)); }
           else if (/^0?<$/.test(t.text) && target.procsub !== undefined) stdinProc = target.procsub;
         }
         continue;

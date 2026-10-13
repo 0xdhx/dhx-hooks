@@ -47,18 +47,29 @@
 #   - a hard link to a main file written by a tool that is not redirect / tee / dd
 # The resolver-level fix upstream is the proper solution; this is a band-aid.
 #
-# ⚠ LOAD-BEARING GAP — the target check skips any target completed at run time, and the
-# text rule needs the literal main root. Do NOT start judging variables without an
-# exemption path. A variable-held absolute path
-# ($VAR) currently passes because the literal $MAIN_ROOT/ string is absent from the
-# command text — the same escape shape as the D-05 env-C branch already closed. But
-# the skills-repo `/dhx:test` CAPTURE-drain (REMED-07) DEPENDS on this gap: it does a
-# DELIBERATE, correct worktree→main-repo append via `cat "$tmp" >> "$CAPTURE_ABS"`.
-# Closing the variable gap would block that legitimate write (a false-positive on an
-# intended cross-tree write). Before widening: allowlist the intended target, or give
-# the drain a guard-approved cross-tree affordance. Scope note: `git` is NOT a write-
-# verb here, so git-safe / `git -C "$ROOT"` are unaffected either way.
-# Full analysis: reports/2026-07-08-worktree-bash-guard-gap-is-loadbearing-for-deliberate-cross-tree-writes.md
+# ALLOWLIST (2026-10-13, docs/decisions.md "The worktree Bash guard admits three deliberate
+# cross-tree writes (2026-10-13)"). Exactly these main-checkout files may be written from a lane,
+# judged on the RESOLVED landing, never from a lane whose root is a link, never a file with a
+# second hard link:
+#   - <main>/.planning/worktree-holds/<name>.json and <name>.json.tmp (one path segment), any
+#     write, when <name> is this lane's own branch or the file does not exist yet — the
+#     /dhx:worktree hold-state files (`hold` from inside a lane; a hand-run `start` that cd's to
+#     main). An existing PEER lane's hold stays denied: finish merges into its `target`.
+#   - <main>/dhx/nicegui/references/nicegui-CAPTURE.md, APPENDS ONLY (`>>`, `N>>`, `&>>`,
+#     tee -a) — the skills /dhx:test CAPTURE drain. `>`, sed -i, dd, install there still deny.
+# Both rules honour it. The target check skips an admitted landing. The text rule is re-run with
+# the characters of every admitted top-level redirect target blanked out (byte spans from the
+# analyser, which proves each span re-tokenizes to its target): a main path spelled anywhere else
+# in the command — a cp destination, an interpreter string, a nested bash -c body, a tee operand
+# — still denies. So a literal hold path next to the `mv` that names it again still denies.
+# The env -C branch below does not consult it (no caller uses env -C; operator ruling).
+#
+# VARIABLE TARGETS stay unjudged: `hold` still writes through $HOLD_FILE, so it passes by the
+# run-time gap, not by the allowlist. The CAPTURE drain spells its target `~/repos/skills/…`
+# (unquoted, so judged) since 2026-10-13. Closing the variable gap is now safe for the allowlisted
+# files — they would land on the allowlist — but it is its own change and needs its own replay.
+# Scope note: `git` is NOT a write-verb here, so git-safe / `git -C "$ROOT"` are unaffected.
+# History: reports/done/2026-07-08-worktree-bash-guard-gap-is-loadbearing-for-deliberate-cross-tree-writes.md
 
 set -euo pipefail
 
@@ -125,11 +136,23 @@ fi
 REASON=""
 
 # ════════════════════════════════════════════════════════════════════════════
-# 1. TEXT RULE (unchanged since 2026-04-19; operator ruling 2026-10-13: the target check below
-#    only ADDS denials). A write verb anywhere plus the literal main root anywhere. It is the only
-#    cover for python3 -c and the writers the parser does not model, and it also denies text that
-#    merely names a main path (239 of 365 recorded denials) — narrowing that is its own change.
+# 1. TEXT RULE (2026-04-19). A write verb anywhere plus the literal main root anywhere. It is the
+#    only cover for python3 -c and the writers the parser does not model, and it also denies text
+#    that merely names a main path (239 of 365 recorded denials) — narrowing that is its own
+#    change. The one exception is the ALLOWLIST (header): a hit naming an allowlisted file waits
+#    for the target check, which blanks admitted targets and runs this rule again.
 # ════════════════════════════════════════════════════════════════════════════
+MAIN_ESC=$(printf '%s' "$MAIN_ROOT" | sed 's|[.[\*^$/]|\\&|g')
+WT_ESC=$(printf '%s' "$WT_ROOT" | sed 's|[.[\*^$/]|\\&|g')
+# The literal main-root hits in $1 that do not continue into .claude/worktrees/ (a lexical test;
+# the target check judges real worktree membership on resolved paths), one per line. A token ends
+# at whitespace or a quote; until 2026-10-13 this class was spelled `\x27`, which a bracket
+# expression reads as the four characters \ x 2 7, so every hit stopped at the first x, 2 or 7
+# (the `x` of `dhx`) — harmless for the old count, fatal for matching the allowlist.
+text_hits() {
+  { grep -oE "${MAIN_ESC}/[^[:space:]\"']*" <<< "$1" || true; } | { grep -vE "\.claude/worktrees/" || true; }
+}
+TEXT_HITS=""
 if [[ "$HAS_WRITE_VERB" == "1" ]]; then
   # --- D-05: env -C <main-root-exact> escape (bare/quoted cwd, relative target) ---
   # The main-root-hit grep below needs "$MAIN_ROOT/"; `env -C <root>` is followed by
@@ -140,18 +163,17 @@ if [[ "$HAS_WRITE_VERB" == "1" ]]; then
   # boundary keeps a sibling repo (/repos/forge vs /repos/forgefinder) from
   # false-matching, and an `env -C <root>/subpath` absolute form stays on the
   # existing path (already caught via the literal "$MAIN_ROOT/").
-  MAIN_ESC=$(printf '%s' "$MAIN_ROOT" | sed 's|[.[\*^$/]|\\&|g')
-  WT_ESC=$(printf '%s' "$WT_ROOT" | sed 's|[.[\*^$/]|\\&|g')
   if grep -qE "(^|[[:space:]])env([[:space:]]+-[^[:space:]]*)*[[:space:]]+-C[[:space:]]+[\"']?${MAIN_ESC}[\"']?([[:space:]]|\$)" <<< "$CMD" \
      && ! grep -qE "(^|[[:space:]])env([[:space:]]+-[^[:space:]]*)*[[:space:]]+-C[[:space:]]+[\"']?${WT_ESC}" <<< "$CMD"; then
     REASON="text"
   elif grep -qF "$MAIN_ROOT/" <<< "$CMD"; then
-    # A hit counts unless it continues into .claude/worktrees/ (a lexical test; the target check
-    # below judges real worktree membership on resolved paths).
-    NON_WT_HITS=$(echo "$CMD" \
-      | grep -oE "${MAIN_ESC}/[^[:space:]\"\x27]*" \
-      | grep -vcE "\.claude/worktrees/" || true)
-    [[ "$NON_WT_HITS" -gt 0 ]] && REASON="text"
+    TEXT_HITS=$(text_hits "$CMD")
+    # A hit that cannot name an allowlisted file denies now, as before (no parser run); the rest
+    # wait for the target check below.
+    if [[ -n "$TEXT_HITS" ]] \
+       && grep -qvE "/\.planning/worktree-holds/[^/]+\.json(\.tmp)?\$|/dhx/nicegui/references/nicegui-CAPTURE\.md\$" <<< "$TEXT_HITS"; then
+      REASON="text"
+    fi
   fi
 fi
 
@@ -185,21 +207,87 @@ if [[ -z "$REASON" ]]; then
     mapfile -d '' -t REC < <(timeout 3 bash "$NODE_RUN" "$TARGETS_CLI" --cwd "$CWD" --home "${HOME:-/nonexistent}" <<< "$CMD" 2>/dev/null; printf '__rc=%s\0' "$?")
     if [[ ${#REC[@]} -gt 0 && "${REC[-1]}" == "__rc=0" ]]; then
       unset 'REC[-1]'
-      (( ${#REC[@]} % 3 == 0 )) && ANALYSED=1
+      (( ${#REC[@]} % 5 == 0 )) && ANALYSED=1
     fi
   fi
+
+  # --- ALLOWLIST (header). $1 resolved landing, $2 kind (append|write), $3 flag.
+  CAPTURE_C="$MAIN_C/dhx/nicegui/references/nicegui-CAPTURE.md"
+  HOLDS_C="$MAIN_C/.planning/worktree-holds/"
+  # This lane's branch, from its own .git file and HEAD (no git process); empty when unknown.
+  own_branch() {
+    local g="" h=""
+    [[ -f "$WT_C/.git" ]] || return 0
+    { IFS= read -r g < "$WT_C/.git"; } 2>/dev/null || [[ -n "$g" ]] || return 0
+    g="${g#gitdir: }"
+    [[ "$g" == /* ]] || g="$WT_C/$g"
+    { IFS= read -r h < "$g/HEAD"; } 2>/dev/null || [[ -n "$h" ]] || return 0
+    [[ "$h" == "ref: refs/heads/"* ]] && printf '%s' "${h#ref: refs/heads/}"
+    return 0
+  }
+  allowed() {
+    [[ "$INSIDE_OK" == "1" && "$3" != "multilink" ]] || return 1
+    if [[ "$1" == "$CAPTURE_C" ]]; then [[ "$2" == "append" ]]; return; fi
+    [[ "$1" == "$HOLDS_C"* ]] || return 1
+    local n="${1#"$HOLDS_C"}"
+    [[ "$n" != */* ]] || return 1
+    n="${n%.tmp}"
+    [[ "$n" == ?*.json ]] || return 1
+    [[ ! -e "$1" && ! -L "$1" ]] && return 0
+    [[ -n "${OWN_BRANCH+x}" ]] || OWN_BRANCH=$(own_branch)
+    [[ -n "$OWN_BRANCH" && "${n%.json}" == "$OWN_BRANCH" ]]
+  }
+
+  # A span (one target word in the command) is admitted when EVERY landing it produced is admitted
+  # or inside this worktree — after a cd one word lands in several directories.
+  declare -A SPAN_OK=()
+  if [[ "$ANALYSED" == "1" ]]; then
+    for (( i = 0; i < ${#REC[@]}; i += 5 )); do
+      L="${REC[i]}" FLAG="${REC[i+2]}" KIND="${REC[i+3]}" SPAN="${REC[i+4]}"
+      [[ "$SPAN" =~ ^[0-9]+:[0-9]+$ ]] || continue
+      OK=0
+      if allowed "$L" "$KIND" "$FLAG"; then OK=1
+      elif [[ "$INSIDE_OK" == "1" && "$FLAG" != "multilink" && ( "$L" == "$WT_C" || "$L" == "$WT_C"/* ) ]]; then OK=1
+      fi
+      [[ "${SPAN_OK[$SPAN]:-1}" == "1" ]] && SPAN_OK[$SPAN]=$OK
+    done
+  fi
+  # The command with every admitted span blanked, byte for byte (the analyser counts bytes).
+  mask_spans() {
+    local LC_ALL=C out="$1" k s e pad
+    for k in "${!SPAN_OK[@]}"; do
+      [[ "${SPAN_OK[$k]}" == "1" ]] || continue
+      s=${k%%:*} e=${k#*:}
+      (( e > s && e <= ${#out} )) || continue
+      printf -v pad '%*s' $((e - s)) ''
+      out="${out:0:s}${pad}${out:e}"
+    done
+    printf '%s' "$out"
+  }
+  if [[ -n "$TEXT_HITS" ]]; then
+    # Analysis down: the text rule's own reason stands, as before the allowlist.
+    if [[ "$ANALYSED" != "1" ]] || [[ -n "$(text_hits "$(mask_spans "$CMD")")" ]]; then
+      REASON="text"
+    fi
+  fi
+fi
+
+if [[ -z "$REASON" ]]; then
   if [[ "$ANALYSED" != "1" ]]; then
     REASON="Worktree-leak guard could not analyse this Bash command's write targets ($TARGETS_CLI failed, timed out or is missing), so a write from a worktree cwd is refused rather than left unchecked. Check that node runs and that file exists, then retry. cwd=$CWD command=$CMD"
   else
-    for (( i = 0; i < ${#REC[@]}; i += 3 )); do
-      L="${REC[i]}" W="${REC[i+1]}" FLAG="${REC[i+2]}"
+    for (( i = 0; i < ${#REC[@]}; i += 5 )); do
+      L="${REC[i]}" W="${REC[i+1]}" FLAG="${REC[i+2]}" KIND="${REC[i+3]}"
       WHERE=""
       if [[ "$INSIDE_OK" == "1" && ( "$L" == "$WT_C" || "$L" == "$WT_C"/* ) ]]; then
         [[ "$FLAG" == "multilink" ]] && WHERE="a file in this worktree with a second hard link, whose other name can sit in the main checkout"
+      elif allowed "$L" "$KIND" "$FLAG"; then
+        :
       elif [[ "$L" == "$MAIN_C"/.claude/worktrees/* ]]; then
         WHERE="under $MAIN_C/.claude/worktrees/ (another lane, or the lanes folder itself)"
       elif [[ "$L" == "$MAIN_C" || "$L" == "$MAIN_C"/* ]]; then
         WHERE="inside the main checkout $MAIN_C"
+        [[ "$L" == "$CAPTURE_C" ]] && WHERE+=" (that file takes appends only from a lane: \`>>\` or \`tee -a\`)"
       fi
       if [[ -n "$WHERE" ]]; then
         # Operator ruling F2 (re-asked 2026-10-13): every cwd counts, so a relative target after a

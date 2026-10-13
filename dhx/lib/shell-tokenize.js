@@ -2,8 +2,8 @@
 //
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
-// gsd-hook-version 1.14.0, sha256 486ca81ea2e44050…, plus the dhx per-word `subs` record
-// and the per-word `expBare` / `expDouble` expansion flags).
+// gsd-hook-version 1.14.0, sha256 486ca81ea2e44050…, plus the dhx per-word `subs` record,
+// its `subPos` splice positions and the per-word `expBare` / `expDouble` expansion flags).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny
@@ -369,16 +369,23 @@ function collectSubstitutions(body, nested) {
 }
 
 // Tokens: { kind: 'word'|'op'|'sep', text, quoted: 'none'|'single'|'double', seg }.
+// opts.spans (2026-10-13, the worktree Bash guard's text-rule allowlist): each word token also
+// carries `start` / `end`, the indexes of its first character and of the character after its
+// last in `str`, quotes included. Only that guard's top-level tokenization asks for it.
 // `op` tokens carry `read` (an input redirect) and `dup` (`>&N`, consumes no
 // target). `>&word` / `<&word` with a non-digit word is an op `>&` / `<&` that
 // takes the word as its target (`>& file` = `&> file`; `>&$FD` names an fd at
 // runtime) — never a `>` followed by the `&` separator. Nested command strings
 // are collected separately.
-function tokenize(str) {
+function tokenize(str, opts = {}) {
+  const spans = Boolean(opts.spans);
+  let wstart = 0;
+  let wend = 0;
   const tokens = [];
   const nested = [];
   let buf = '';
   let wordSubs = [];
+  let wordSubPos = [];
   let expBare = false;
   let expDouble = false;
   let quoted = 'none';
@@ -395,10 +402,13 @@ function tokenize(str) {
       heredocs.push({ tag: buf, quoted: quoted !== 'none', stripTabs: expectTag.stripTabs, seg });
       expectTag = null;
     } else {
-      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, expBare, expDouble });
+      const tok = { kind: 'word', text: buf, quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble };
+      if (spans) { tok.start = wstart; tok.end = wend; }
+      tokens.push(tok);
     }
     buf = '';
     wordSubs = [];
+    wordSubPos = [];
     expBare = false;
     expDouble = false;
     quoted = 'none';
@@ -418,6 +428,9 @@ function tokenize(str) {
   let i = 0;
   while (i < str.length) {
     const ch = str[i];
+    // A word opens on the first iteration that sets hasWord and closes on the first that sees it
+    // set and ends it (a separator can advance i before flushing, so the end is taken here).
+    if (hasWord) wend = i; else wstart = i;
 
     if (ch === '$' && str[i + 1] === '$') {
       hasWord = true;
@@ -461,14 +474,14 @@ function tokenize(str) {
         }
         if (c === '$' && str[i + 1] === '(') {
           const e = findParenClose(str, i + 2);
-          { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); }
+          { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: true }); }
           i = e + 1;
           continue;
         }
         if (c === '`') {
           const j = str.indexOf('`', i + 1);
           const e = j === -1 ? str.length : j;
-          { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); }
+          { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: true }); }
           i = e + 1;
           continue;
         }
@@ -491,7 +504,7 @@ function tokenize(str) {
     if (ch === '$' && str[i + 1] === '(') {
       hasWord = true;
       const e = findParenClose(str, i + 2);
-      { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); }
+      { const sub = str.slice(i + 2, e); nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: false }); }
       i = e + 1;
       continue;
     }
@@ -503,7 +516,7 @@ function tokenize(str) {
       const inner = str.slice(i + 2, e);
       const innerSubs = [];
       collectSubstitutions(inner, innerSubs);
-      for (const sub of innerSubs) { nested.push(sub); wordSubs.push(sub); }
+      for (const sub of innerSubs) { nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: -1, dq: false }); }
       buf += str.slice(i, e + 1);
       i = e + 1;
       continue;
@@ -513,7 +526,7 @@ function tokenize(str) {
       hasWord = true;
       const j = str.indexOf('`', i + 1);
       const e = j === -1 ? str.length : j;
-      { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); }
+      { const sub = str.slice(i + 1, e); nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: buf.length, dq: false }); }
       i = e + 1;
       continue;
     }
@@ -640,6 +653,7 @@ function tokenize(str) {
     buf += ch;
     i++;
   }
+  if (hasWord) wend = str.length;
   flush();
   return { tokens, nested };
 }
