@@ -39,6 +39,9 @@
 //             assigns is left as written and is not unknown by itself, in top-level and body
 //             words alike; the rest of the word is still judged, and a non-leading `-$HOME`
 //             stays unknown. The git guard expands it (_expand_home).
+//   writeInfo (2026-10-13) each `redirects` target record also carries `scope`, `at` and `unknown`
+//             (Extractor.redirectRecord below), so dhx/lib/worktree-write-targets.js can resolve
+//             it in the directory its shell is in. Only that CLI sets it.
 //   judgeHead (2026-10-11) the COMMAND word is judged as argument words are. On the argForms
 //             path word 0 is listed in `subst` / `unknown` when it held a substitution (whole or
 //             partial: `$(…)`, a backtick, `x$(…)`) or an expansion left unfilled — unless its
@@ -720,6 +723,16 @@ class Extractor {
     this.redirects = [];
   }
 
+  // An output redirection's record. Under the writeInfo option (worktree Bash guard) it also says
+  // where the shell opens it: `scope` (the shell, as on commands) and `at` (the index the NEXT
+  // extracted command gets, so a consumer replaying `cd` knows which ones came first), and
+  // `unknown` (true when any part of the target is completed at run time: a substitution or a
+  // `$` expansion — the dequoted text of `"$(pwd)/x"` reads `/x`, which is not the target).
+  redirectRecord(target, unknown) {
+    if (!this.opts.writeInfo) return { target };
+    return { target, scope: this.scope, at: this.commands.length, unknown };
+  }
+
   newScope() {
     this.scopeSeq += 1;
     return `${this.scope}.${this.scopeSeq}`;
@@ -1201,7 +1214,7 @@ class Extractor {
           k++;
           this.subs(target, via, depth);
           if (t.text.endsWith('<<<')) hereStrings.push(target);
-          else if (!t.read || t.text.endsWith('<>')) { outs.push(target.text); this.redirects.push({ target: target.text }); }
+          else if (!t.read || t.text.endsWith('<>')) { outs.push(target.text); this.redirects.push(this.redirectRecord(target.text, Boolean((target.subs && target.subs.length) || target.expBare || target.expDouble))); }
           else if (/^0?<$/.test(t.text) && target.procsub !== undefined) stdinProc = target.procsub;
         }
         continue;
@@ -1282,7 +1295,7 @@ class Extractor {
     this.recordAssignments(words);
     const acc = {};
     const st = stripPrefixes(words, acc);
-    for (const v of acc.outs || []) this.redirects.push({ target: v, head: words.length ? words[0].text : '', via });
+    for (const v of acc.outs || []) this.redirects.push({ ...this.redirectRecord(v, /[$`]/.test(v)), head: words.length ? words[0].text : '', via });
     if (st.outer) this.commands.push({ words: st.outer.map((x) => x.text), via, scope: this.scope });
     if (st.viaTag) via = via.concat(st.viaTag);
     if (st.pathAssign) this.markers.add('path-assign');

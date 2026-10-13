@@ -1454,4 +1454,5 @@ function evaluate(command, env = process.env, cwd = undefined) {
   }
 }
 
-module.exports = { parseRule, matchRule, wildcardRegex, literalHead, couldMatch, loadBashDenyRules, resolveSettingsPath, resolveSettingsSources, evaluate };
+// commandCwds is also the worktree Bash guard's cd model (dhx/lib/worktree-write-targets.js).
+module.exports = { parseRule, matchRule, wildcardRegex, literalHead, couldMatch, loadBashDenyRules, resolveSettingsPath, resolveSettingsSources, evaluate, commandCwds };
