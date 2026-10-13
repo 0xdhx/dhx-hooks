@@ -305,7 +305,7 @@ echo "   checked $DET_N calls; unstable $DET_U; marker leaks $DET_L"
 # ── summary ────────────────────────────────────────────────────────────────────────────────────────────
 echo "== summary (base ${BASE_SHA:0:8} · cand $CAND)"
 echo "   shapes       $N_SHAPES · guard less strict $G_WORSE, newly blocks $G_FIX · deny laxer $D_LAX, stricter $D_STRICT"
-echo "   corpus       $(command grep -E -m1 '^[0-9]+ calls$' "$S/corpus-diff.txt") · moves: $(node -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");const m=t.match(/^\{[\s\S]*?^\}/m);if(!m){console.log("?");process.exit()}const o=JSON.parse(m[0]);const k=Object.keys(o);console.log(k.length?k.map(x=>x+" ×"+o[x].n).join("; "):"none")' "$S/corpus-diff.txt" 2>/dev/null || echo '?')"
+echo "   corpus       $(command grep -E -m1 '^[0-9]+ calls$' "$S/corpus-diff.txt") · moves: $(node -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");const m=t.match(/^\{\}$|^\{[\s\S]*?^\}/m);if(!m){console.log("?");process.exit()}const o=JSON.parse(m[0]);const k=Object.keys(o);console.log(k.length?k.map(x=>x+" ×"+o[x].n).join("; "):"none")' "$S/corpus-diff.txt" 2>/dev/null || echo '?')"
 echo "   cost         $COST"
 echo "   replays      guard ${RPM[guard]}/${RPN[guard]} (plant ${PLANT[guard]}) · scope ${RPM[scope]}/${RPN[scope]} (plant ${PLANT[scope]}) · gh ${RPM[gh]}/${RPN[gh]} (plant ${PLANT[gh]})"
 echo "   determinism  $DET_N calls · unstable $DET_U · leaks $DET_L"
