@@ -1,23 +1,33 @@
 #!/usr/bin/env bash
 # probe-audit-mkdir-pass.sh — scripts/audit-probe-fixtures.sh reds each (b) mkdir-helper shape
-# and passes the (a) one, run for real over planted probes.
+# and passes the (a) one, and sorts a pass-R exit 0 into ok / skip / RED, run for real over
+# planted probes.
 #
 # The staged lint blocks an ungated `X=$(mkdir-helper)` at commit; the daily audit is the
 # behavioural half. Its pass M makes mkdir fail in the probe's own shell and reds a probe that
 # then exits 0 without a SKIP (a swallowed setup) or changes its clone in a way the normal run
 # did not (a failed mkdir that sent a later cd or git into the repo); its traced pass reds a
-# mkdir, run inside $( ), whose target is outside every mktemp root. This probe commits six
-# small probes into a throwaway repo beside a copy of the LIVE audit script and runs the audit
-# over them, so the verdict under test is the one the daily run applies — never a transcription.
+# mkdir, run inside $( ), whose target is outside every mktemp root. Its pass R (every mktemp
+# fails) accepts an exit 0 only with no mktemp traced AND an assertion (ok) or a line starting
+# SKIP (skip, named on the verdict line). This probe commits ten small probes into a throwaway
+# repo beside a copy of the LIVE audit script and runs the audit over them, then a second time
+# over a skip and an ok alone, so the verdict under test is the one the daily run applies —
+# never a transcription.
 #   b3  prints its path unchecked; the caller cd's without a guard and writes     → RED (M)
 #   b2  prints only when mkdir succeeded; the caller runs git -C "$X"             → RED (M)
 #   sw  an unchecked top-level mkdir, then PASS and exit 0                         → RED (M)
 #   b1  a $( ) helper that builds under $PWD, outside every mktemp root            → RED (T)
 #   a   the b3 helper, gated in the probe's own shell                              → ok
 #   sk  a denied mkdir followed by an explicit SKIP                                → ok
+#   hs  no fixture, a declared SKIP, exit 0                                        → skip (R)
+#   ho  prints `0 passed, 0 failed`, exit 0                                        → RED (R)
+#   hx  `SKIP` only mid-line, exit 0                                               → RED (R)
+#   sm  an unchecked mktemp, then SKIP and exit 0                                  → RED (R)
+#   run 2 over hs + a: GREEN, and the GREEN line names probe-hs.sh as skipped
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.
 #
-# Backs docs/decisions.md "Probe fixture builders blocked on every path" row (2026-09-26).
+# Backs docs/decisions.md "Probe fixture builders blocked on every path" row (2026-09-26) and the
+# 2026-10-13 Post-Audit Refinements row (pass R's declared-skip class).
 # SAFE_FOR_LIVE: yes   (everything runs in a mktemp repo; the audit clones THAT repo under bwrap)
 # HERMETIC_TIER: yes   (~10 s wall, measured 2026-09-26)
 set -uo pipefail
@@ -69,18 +79,30 @@ cd "$X" && echo inside > f
 echo "PASS: 1"'
 planted sk 'mkdir -p "$T/needs" 2>/dev/null || { echo "SKIP probe-sk: cannot create a scratch dir"; exit 0; }
 echo "PASS: 1"'
+# bare <name> <body> — a probe WITHOUT the prelude: pass R's exit-0 rule is the subject.
+bare() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$R/tests/probes/probe-$1.sh"; }
+bare hs 'echo "SKIP probe-hs: the tool it measures is not on PATH"
+exit 0'
+bare ho 'echo "0 passed, 0 failed"
+exit 0'
+bare hx 'echo "nothing to SKIP here"
+exit 0'
+bare sm 'mktemp -d >/dev/null 2>&1
+echo "SKIP probe-sm: no scratch dir"
+exit 0'
 
 ( cd "$R" && git init -q && git config user.email probe@example.invalid && git config user.name probe \
   && git add -A && git commit -q -m planted ) || { echo "FAIL fixture setup: could not commit the planted repo"; exit 1; }
 
 OUT="$W/out"
 ( cd "$R" && bash scripts/audit-probe-fixtures.sh -j 6 --out "$OUT" \
-    probe-b3.sh probe-b2.sh probe-sw.sh probe-b1.sh probe-a.sh probe-sk.sh ) > "$W/audit.log" 2>&1
+    probe-b3.sh probe-b2.sh probe-sw.sh probe-b1.sh probe-a.sh probe-sk.sh \
+    probe-hs.sh probe-ho.sh probe-hx.sh probe-sm.sh ) > "$W/audit.log" 2>&1
 rc=$?
 [[ -s "$OUT/summary.txt" ]] || { echo "FAIL fixture setup: the audit wrote no summary (rc $rc)"; sed 's/^/     /' "$W/audit.log"; exit 1; }
 
-verdict() { grep -E "^(ok|RED|UNVERIFIED) probe-$1\.sh:" "$OUT/summary.txt" || true; }
-expect() { # expect <name> <RED|ok> <substring of the reason> <label>
+verdict() { grep -E "^(ok|skip|RED|UNVERIFIED) probe-$1\.sh:" "$OUT/summary.txt" || true; }
+expect() { # expect <name> <RED|ok|skip> <substring of the reason> <label>
   local v; v=$(verdict "$1")
   if [[ "$v" == "$2 "* && "$v" == *"$3"* ]]; then ok "[$1] $4"
   else bad "[$1] $4" "want: $2 … $3" "got:  ${v:-<no verdict line>}"; fi
@@ -92,6 +114,22 @@ expect sw RED "swallowed"                              "unchecked setup mkdir th
 expect b1 RED "mkdir-outside-root="                    "a \$( ) helper building under \$PWD: the traced pass reds it"
 expect a  ok  "clone untouched"                        "(a) the same helper gated in the probe's shell passes"
 expect sk ok  "clone untouched"                        "a denied mkdir that SKIPs out is not a swallowed setup"
+expect hs skip "SKIP probe-hs: the tool"               "exit 0, no mktemp, a declared SKIP: a skip, quoting its line"
+expect ho RED "a probe that checks nothing"            "exit 0 printing only 0 passed, 0 failed: still a probe that checks nothing"
+expect hx RED "a probe that checks nothing"            "SKIP in mid-line is not a declared skip"
+expect sm RED "runs 1 mktemp call(s)"                  "SKIP after a failed mktemp: the mktemp rule reds it, never skip"
+last=$(tail -n1 "$W/audit.log")
+[[ "$last" == "audit-probe-fixtures: RED — "*"(1 skipped in this environment, not measured: probe-hs.sh)"* ]] \
+  && ok "the RED verdict line names the skipped probe" || bad "the RED verdict line names the skipped probe" "got: $last"
+
+# Run 2: a skip beside an ok and no defect — GREEN, and the GREEN line names the skip.
+OUT2="$W/out2"
+( cd "$R" && bash scripts/audit-probe-fixtures.sh -j 2 --out "$OUT2" probe-hs.sh probe-a.sh ) > "$W/audit2.log" 2>&1
+rc2=$?
+last2=$(tail -n1 "$W/audit2.log")
+if [[ "$rc2" -eq 0 && "$last2" == "audit-probe-fixtures: GREEN — 2 probes (1 skipped in this environment, not measured: probe-hs.sh), "* ]]; then
+  ok "a skip and an ok: GREEN (exit 0), the GREEN line names probe-hs.sh as skipped"
+else bad "a skip and an ok: GREEN naming the skip" "want rc 0 + GREEN … (1 skipped … probe-hs.sh)" "got:  rc $rc2, $last2"; fi
 
 echo ""
 echo "$PASS passed, $FAIL failed"

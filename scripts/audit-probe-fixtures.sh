@@ -9,8 +9,10 @@
 #     - the clone changed (HEAD, refs, local config, index, worktree, untracked) → RED:
 #       the probe wrote into the repo it runs from;
 #     - exit 0 → legitimate only if pass T shows the probe executed NO mktemp of its own
-#       AND this run printed at least one assertion; otherwise RED (a swallowed setup
-#       failure, or a hollow probe that asserts nothing). ALLOW below is the fallback.
+#       AND this run printed at least one assertion (ok) or a line starting SKIP (skip: a
+#       declared skip, not measured in this environment); otherwise RED (a swallowed setup
+#       failure, or a hollow probe that asserts nothing). Every verdict line names the
+#       skipped probes. ALLOW below is the fallback.
 #   Pass T (trace): a private writable /tmp; a BASH_ENV bootstrap turns on xtrace in the
 #     probe's OWN shell only (never a child bash) with PS4 carrying BASH_SOURCE, LINENO,
 #     BASH_SUBSHELL and FUNCNAME. A mktemp in probe or tests/probes/lib source is RED when
@@ -39,7 +41,8 @@
 #          3 UNVERIFIED (no defect found, but bwrap was unusable or a probe timed out —
 #          never reported as green) · 2 usage.
 # Runs daily from ~/repos/cross-repo/scripts/selftest/dhx-selftest-run.sh; ~6 min at -j 8.
-# Backs docs/decisions.md "Probe mktemp residual gated" row. Reference: docs/scripts-reference.md.
+# Backs docs/decisions.md "Probe mktemp residual gated" row and its 2026-10-13 amendment (pass R's
+# declared-skip class, Post-Audit Refinements). Reference: docs/scripts-reference.md.
 #
 # Usage: bash scripts/audit-probe-fixtures.sh [-j N] [--out DIR] [probe-basename ...]
 #        bash scripts/audit-probe-fixtures.sh --trace-verdict TRACE [SRC-NAME ...]
@@ -62,7 +65,7 @@ done
 [[ "$PAR" =~ ^[1-9][0-9]*$ ]] || { echo "audit-probe-fixtures: -j needs a positive integer" >&2; exit 2; }
 
 # Exit-0-under-rotmp exemptions, probe -> reason. Empty on purpose: the default is
-# behavioural (no mktemp executed + at least one assertion printed).
+# behavioural (no mktemp executed + at least one assertion or a SKIP line printed).
 declare -A ALLOW=()
 
 PER_PROBE_TIMEOUT=240
@@ -306,9 +309,11 @@ for p in "${PROBES[@]}"; do
       if [ -n "${ALLOW[$p]:-}" ]; then line="ok $p: exit 0 under rotmp, allowlisted — ${ALLOW[$p]}"
       elif [ "${count:-0}" -gt 0 ]; then
         line="RED $p: exit 0 under rotmp although it runs $count mktemp call(s) — a failed setup was swallowed"; red=1
-      elif ! grep -qE "$ASSERT_RE" "$o/R.log"; then
-        line="RED $p: exit 0 with no assertion printed — a probe that checks nothing"; red=1
-      else line="ok $p: no temp-dir dependency (0 mktemp traced), asserts"
+      elif grep -qE "$ASSERT_RE" "$o/R.log"; then
+        line="ok $p: no temp-dir dependency (0 mktemp traced), asserts"
+      elif skipl=$(grep -m1 -E '^[[:space:]]*SKIP' "$o/R.log"); then
+        line="skip $p: exit 0 under rotmp with no temp-dir dependency (0 mktemp traced), a declared skip — not measured in this environment: ${skipl:0:160}"
+      else line="RED $p: exit 0 with no assertion or SKIP printed — a probe that checks nothing"; red=1
       fi
     else line="ok $p: exits $rrc under rotmp, clone untouched"
     fi
@@ -318,11 +323,18 @@ done
 grep -E '^(RED|UNVERIFIED)' "$OUT/summary.txt" || true
 total=${#PROBES[@]}
 nred=$(grep -c '^RED' "$OUT/summary.txt"); nun=$(grep -c '^UNVERIFIED' "$OUT/summary.txt")
+# A skip is never silent: every verdict line names the probes this environment did not measure.
+skipped=()
+while IFS= read -r l; do
+  case "$l" in "skip "*) l=${l#skip }; skipped+=("${l%%:*}") ;; esac
+done < "$OUT/summary.txt"
+skipnote=""
+[ "${#skipped[@]}" -eq 0 ] || skipnote=" (${#skipped[@]} skipped in this environment, not measured: ${skipped[*]})"
 if [ "$red" -eq 1 ]; then
-  echo "audit-probe-fixtures: RED — $nred of $total probes defective, $nun unverified (details: $OUT)"; exit 1
+  echo "audit-probe-fixtures: RED — $nred of $total probes defective, $nun unverified$skipnote (details: $OUT)"; exit 1
 elif [ "$unver" -eq 1 ]; then
-  echo "audit-probe-fixtures: UNVERIFIED — 0 defects, $nun of $total probes not verified (details: $OUT)"; exit 3
+  echo "audit-probe-fixtures: UNVERIFIED — 0 defects, $nun of $total probes not verified$skipnote (details: $OUT)"; exit 3
 fi
-echo "audit-probe-fixtures: GREEN — $total probes, no repo write, no swallowed setup, no unstoppable mktemp, no mkdir outside a probe root"
+echo "audit-probe-fixtures: GREEN — $total probes$skipnote, no repo write, no swallowed setup, no unstoppable mktemp, no mkdir outside a probe root"
 [ "$AUTO_OUT" -eq 1 ] && rm -rf "$OUT"
 exit 0

@@ -128,9 +128,14 @@ setup is gated".
   audit's traced pass reds a `$( )` helper whose mkdir lands anywhere else, and its pass M makes
   every probe-shell mkdir fail and reds a probe that then exits 0 without a SKIP or writes into its
   clone. An unchecked `mkdir` at top level is the same defect as an ungated mktemp: gate it.
-- **A probe asserts something.** One that prints `0 passed, 0 failed` and exits 0 is counted as a
-  pass while checking nothing; the audit reds any probe that exits 0 with no assertion line (two
-  scaffold probes that had done so since 2026-04-19 were deleted 2026-09-25).
+- **A probe asserts something, or says it skipped.** One that prints `0 passed, 0 failed` and exits 0
+  is counted as a pass while checking nothing; the audit reds any probe that exits 0 under its
+  failed-mktemp pass with neither an assertion line nor a line starting `SKIP` (two scaffold probes
+  that had done so since 2026-04-19 were deleted 2026-09-25). A probe that cannot measure in the
+  environment it runs in — no `claude` on `PATH`, no `CLAUDE_CODE_SESSION_ID`, as under the daily
+  systemd unit — prints `SKIP <why>` before any fixture and exits 0; the audit counts it as a
+  `skip` and names it on its verdict line every run, so an unmeasured probe is never read as green.
+  A SKIP printed after a mktemp the audit traced is still a swallowed setup, and still RED.
 - **Prove the fixture has the shape the arm names**, not just that its directory exists: the link
   resolves where the arm says, the tool is absent from the PATH that claims to lack it, the file the
   control needs is really there. A fixture that cannot be made is a `FAIL fixture setup` naming it —
