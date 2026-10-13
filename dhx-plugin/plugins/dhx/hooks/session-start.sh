@@ -321,8 +321,10 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 _dhx_child key-coverage bash /home/dhx/.claude/hooks/dhx-key-coverage-audit.sh < /dev/null
 # Global-instructions guard coverage (2026-10-13). Same posture tier as key-coverage above.
 # dhx-global-claude-md-write-ask derives what it protects from the @-import closure of
-# ~/repos/dotfiles/claude/CLAUDE.md, but its Bash pre-filter and the settings Edit ask rules
-# are static; --audit prints one line per closure file (or link to one) either misses. Runs
+# ~/repos/dotfiles/claude/CLAUDE.md. --audit derives the extra basenames its Bash pre-filter
+# admits (closure files, and links into the closure under ~/.*/ such as ~/.gemini/GEMINI.md)
+# into ~/.cache/dhx/hooks/global-instructions-names, and prints one line per closure file or
+# link the static settings Edit ask rules miss, or per name it could not write. Runs
 # here, not only in the probe, because the canon is edited in dotfiles, where no hooks probe
 # runs — this is where a new @-import first becomes visible. Silent when covered; exits 0 on
 # a finding (a crash exits 1 and surfaces once). Filesystem-only (< /dev/null).

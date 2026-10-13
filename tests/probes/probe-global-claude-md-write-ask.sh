@@ -10,8 +10,9 @@
 # symlinks, or a relative form under a cd — gets `permissionDecision:"ask"` on
 # stdout at exit 0. A READ of the same paths, and any write to a PROJECT
 # CLAUDE.md or AGENTS.md, produces exit 0 with NO stdout. The protected set is
-# derived from the @-import closure (fixture-HOME arms) over a hardcoded floor,
-# and `--audit` names a closure file the static pre-filter or Edit rules miss.
+# derived from the @-import closure (fixture-HOME arms) over a hardcoded floor;
+# `--audit` derives the pre-filter's extra names (links like ~/.gemini/GEMINI.md)
+# and names a closure file or link the static Edit rules miss.
 #
 # Tooth: the assertion is on the emitted DECISION, not on the hook's
 # vocabulary — an inverted predicate (ask-on-read) reds the silent arms and
@@ -42,17 +43,18 @@
 #   never global    resolved write targets never count          6 red / 61
 #   unknown silent  unresolved targets never ask                1 red / 61
 #   no shell-out    shell-outs not re-analyzed                  2 red / 61
-# Re-measured 2026-10-13 after the AGENTS.md / derived-set change (96 arms):
-#   dead analyzer   .py removed                                54 red / 96
-#   inverted        `if command_writes` → `if not`             88 red / 96
-#   pre-filter old  .sh grep back to `CLAUDE\.md` only         19 red / 96
-#                   (every AGENTS.md-basename ask arm)
-#   no closure      CLOSURE = set() (floor only)                6 red / 96
-#   no floor        FLOOR = (CANON,)                            1 red / 96
-#   spans read      code spans not stripped before @-matching   2 red / 96
-#   fences read     fenced blocks not skipped                   2 red / 96
-#   audit blind     --audit checks no closure file              2 red / 96
-#   audit no rules  --audit parses no ~/ Edit rule              1 red / 96
+# Re-measured 2026-10-13 after the AGENTS.md / derived-set / derived-names change (100 arms):
+#   dead analyzer   .py removed                                57 red / 100
+#   inverted        `if command_writes` → `if not`             91 red / 100
+#   pre-filter old  static -e list back to CLAUDE.md only      19 red / 100
+#   names unread    .sh ignores the derived names file          2 red / 100
+#   links unscanned closure_links() finds nothing               2 red / 100
+#   no closure      CLOSURE = set() (floor only)                8 red / 100
+#   no floor        FLOOR = (CANON,)                            1 red / 100
+#   spans read      code spans not stripped before @-matching   3 red / 100
+#   fences read     fenced blocks not skipped                   3 red / 100
+#   audit blind     --audit checks no closure file              2 red / 100
+#   audit no rules  --audit parses no ~/ Edit rule              2 red / 100
 #
 # SAFE_FOR_LIVE: yes   (hook subshell with synthetic stdin; the hook never
 #                       executes the command it inspects.)
@@ -255,13 +257,14 @@ FIXROOT=$(mktemp -d "${TMPDIR:-/tmp}/probe-gcmwa.XXXXXX") || { echo "FAIL fixtur
 trap 'rm -rf "$FIXROOT"' EXIT
 _fix_home() {  # <home>: canon → agents → ~/team (2 hops) → ./sub (3 hops, cycles back)
   local h="$1"
-  mkdir -p "$h/repos/dotfiles/claude" "$h/repos/dotfiles/agents" "$h/team/sub" "$h/decoy" "$h/fence" "$h/.codex" || return 1
+  mkdir -p "$h/repos/dotfiles/claude" "$h/repos/dotfiles/agents" "$h/team/sub" "$h/decoy" "$h/fence" "$h/.codex" "$h/.gemini" || return 1
   printf '@~/repos/dotfiles/agents/AGENTS.md\n\n## Claude Code\n' > "$h/repos/dotfiles/claude/CLAUDE.md" || return 1
   printf '# Rules\nSee `cat @~/decoy/AGENTS.md` for nothing.\n```\n@~/fence/AGENTS.md\n```\n@~/team/AGENTS.md\n' > "$h/repos/dotfiles/agents/AGENTS.md" || return 1
   printf 'team rules\n@./sub/CLAUDE.md\n' > "$h/team/AGENTS.md" || return 1
   printf 'sub rules, cycle: @~/team/AGENTS.md\n' > "$h/team/sub/CLAUDE.md" || return 1
   : > "$h/decoy/AGENTS.md" && : > "$h/fence/AGENTS.md" || return 1
   ln -s ../repos/dotfiles/agents/AGENTS.md "$h/.codex/AGENTS.md" || return 1
+  ln -s ../repos/dotfiles/agents/AGENTS.md "$h/.gemini/GEMINI.md" || return 1   # a link under another name
 }
 FIX="$FIXROOT/home"
 _fix_home "$FIX" || { echo "FAIL fixture setup: $FIX"; exit 1; }
@@ -282,10 +285,12 @@ mkdir -p "$FIX2" || { echo "FAIL fixture setup: $FIX2"; exit 1; }
 _run_h "$FIX2" "sed -i 's/a/b/' ~/repos/dotfiles/agents/AGENTS.md";                     _assert_ask "floor: canon unreadable, global AGENTS.md still asks"
 _run_h "$FIX2" 'echo x >> ~/.codex/AGENTS.md';                                          _assert_ask "floor: canon unreadable, ~/.codex/AGENTS.md still asks"
 
-# ── 2026-10-13: --audit — what the derived set needs from the two STATIC surfaces ──
-# The settings Edit ask rules and the .sh pre-filter cannot be derived; --audit names a
-# closure file (or a known link to one) without an Edit rule, or whose basename the
-# pre-filter would drop. Silent when covered. The session-start child runs it live.
+# ── 2026-10-13: --audit — derives the pre-filter's extra names, checks the Edit rules ──
+# --audit writes <HOME>/.cache/dhx/hooks/global-instructions-names (basenames of closure
+# files and of links into the closure under ~/.*/ and ~/.ccs/instances/*/ that the static
+# CLAUDE.md|AGENTS.md pre-filter would drop), and names a closure file or found link with
+# no Edit ask rule, or a name it could not write. Silent when covered. The session-start
+# child runs it live.
 _settings() {  # <file> <rule>... → permissions.ask
   jq -n '{permissions:{ask:$ARGS.positional}}' --args "${@:2}" > "$1"
 }
@@ -305,10 +310,11 @@ _assert_names() {  # <name> <needle>
 FULL=(
   'Edit(~/repos/dotfiles/claude/CLAUDE.md)' 'Edit(~/.claude/CLAUDE.md)' 'Edit(~/.ccs/instances/*/CLAUDE.md)'
   'Edit(~/repos/dotfiles/agents/AGENTS.md)' 'Edit(~/.codex/AGENTS.md)' 'Edit(~/team/AGENTS.md)' 'Edit(~/team/sub/CLAUDE.md)'
+  'Edit(~/.gemini/GEMINI.md)'
 )
 _settings "$FIXROOT/full.json" "${FULL[@]}"
 _audit "$FIX" "$FIXROOT/full.json";                                                     _assert_silent "audit: every closure file and link covered"
-_settings "$FIXROOT/minus-sub.json" "${FULL[@]:0:6}"
+_settings "$FIXROOT/minus-sub.json" "${FULL[@]:0:6}" "${FULL[@]:7}"
 _audit "$FIX" "$FIXROOT/minus-sub.json";                                                _assert_names "audit: imported file without an Edit rule" "team/sub/CLAUDE.md"
 _settings "$FIXROOT/minus-codex.json" "${FULL[@]:0:4}" "${FULL[@]:5}"
 _audit "$FIX" "$FIXROOT/minus-codex.json";                                              _assert_names "audit: link to a closure file without an Edit rule" ".codex/AGENTS.md"
@@ -316,7 +322,15 @@ FIX3="$FIXROOT/prefilter"
 _fix_home "$FIX3" && printf 'team rules\n@./STYLE.md\n' > "$FIX3/team/AGENTS.md" && : > "$FIX3/team/STYLE.md" \
   || { echo "FAIL fixture setup: $FIX3"; exit 1; }
 _settings "$FIXROOT/full-style.json" "${FULL[@]}" 'Edit(~/team/STYLE.md)'
-_audit "$FIX3" "$FIXROOT/full-style.json";                                              _assert_names "audit: imported file the Bash pre-filter would drop" "pre-filter"
+_audit "$FIX3" "$FIXROOT/full-style.json";                                              _assert_silent "audit: STYLE.md import covered once its name is derived"
+_run_h "$FIX3" "sed -i 's/a/b/' ~/team/STYLE.md";                                       _assert_ask "derived name: write to an imported STYLE.md asks after --audit"
+_audit "$FIX" "$FIXROOT/full.json"
+_run_h "$FIX" 'echo x >> ~/.gemini/GEMINI.md';                                          _assert_ask "derived name: link ~/.gemini/GEMINI.md into the set asks after --audit"
+_run_h "$FIX" 'cat ~/.gemini/GEMINI.md';                                                _assert_silent "derived name: a read through the link stays silent"
+FIX5="$FIXROOT/nocache"
+_fix_home "$FIX5" && printf 'team rules\n@./STYLE.md\n' > "$FIX5/team/AGENTS.md" && : > "$FIX5/team/STYLE.md" && : > "$FIX5/.cache" \
+  || { echo "FAIL fixture setup: $FIX5"; exit 1; }
+_audit "$FIX5" "$FIXROOT/full-style.json";                                              _assert_names "audit: a derived name it cannot write is named" "pre-filter drops STYLE.md"
 
 # ── stdin robustness → SILENT exit 0 ──────────────────────────────────────
 OUT=$(printf '' | bash "$HOOK" 2>&1); RC=$?;                                            _assert_silent "empty stdin"

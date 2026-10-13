@@ -19,10 +19,13 @@ $CLAUDE_CONFIG_DIR/CLAUDE.md and ~/.codex/AGENTS.md count — with a lexical fal
 spellings that do not resolve here. `cd`, same-command variables and `$(…)` that name a
 global spelling are followed.
 
-Two surfaces cannot be derived: the .sh pre-filter (a fixed basename grep) and the
-settings `permissions.ask` Edit(path) rules. `--audit [--settings PATH]` prints one line
-per closure file, or known link to one, that either surface misses; the session-start
-dispatcher runs it every session, so a canon split made in dotfiles surfaces at the next
+The .sh pre-filter passes a command only when its text names CLAUDE.md, AGENTS.md or a
+name listed in NAMES_FILE. `--audit [--settings PATH]`, run by the session-start
+dispatcher, writes that file: the basenames of every closure file and of every link into
+the closure found under ~/.*/ and ~/.ccs/instances/*/ (so `~/.gemini/GEMINI.md -> AGENTS.md`
+asks from the next session start). The settings `permissions.ask` Edit(path) rules cannot be
+derived; the audit prints one line per closure file or found link without one, and one
+per name it could not write. A canon split made in dotfiles therefore surfaces at the next
 session start rather than at the next hooks commit.
 
 A write is:
@@ -68,9 +71,11 @@ HOME = os.path.expanduser("~")
 DOTFILES = os.path.join(HOME, "repos", "dotfiles")
 CANON = os.path.join(DOTFILES, "claude", "CLAUDE.md")
 FLOOR = (CANON, os.path.join(DOTFILES, "agents", "AGENTS.md"))
-# The basenames the .sh pre-filter lets through. Keep in step with its grep; --audit
-# names any closure file outside them.
+# The basenames the .sh pre-filter always lets through (its static -e list). Every other
+# name the set needs is derived by --audit into NAMES_FILE, which the .sh reads per call.
 PREFILTER_NAMES = ("CLAUDE.md", "AGENTS.md")
+NAMES_FILE = os.path.join(HOME, ".cache", "dhx", "hooks", "global-instructions-names")
+NAME_OK = re.compile(r"[A-Za-z0-9._+-]+")
 IMPORT_DEPTH = 5
 IMPORT_RE = re.compile(r"(?:^|(?<=\s))@([^\s`'\"<>()\[\]]+)")
 HOME_RE = r"(?:~|\$HOME|\$\{HOME\}|/home/[A-Za-z0-9_.-]+)"
@@ -116,6 +121,28 @@ def import_closure(root=CANON, depth=IMPORT_DEPTH):
     return seen
 
 
+def cached_names():
+    try:
+        with open(NAMES_FILE, encoding="utf-8") as fh:
+            return {n for n in fh.read(1 << 16).split() if NAME_OK.fullmatch(n)}
+    except OSError:
+        return set()
+
+
+def closure_links(closure):
+    """Links into `closure` one level under ~/.*/ and ~/.ccs/instances/*/ (sorted)."""
+    import glob
+    out = set()
+    for d in glob.glob(os.path.join(HOME, ".*")) + glob.glob(os.path.join(HOME, ".ccs", "instances", "*")):
+        try:
+            for e in os.scandir(d):
+                if e.is_symlink() and os.path.realpath(e.path) in closure:
+                    out.add(e.path)
+        except OSError:
+            continue
+    return sorted(out)
+
+
 def _tilde_spelling(path):
     if path.startswith(HOME + "/"):
         return HOME_RE + re.escape(path[len(HOME):])
@@ -129,7 +156,7 @@ except Exception:  # noqa: BLE001 — the floor below still protects
 FLOOR_REALS = {os.path.realpath(p) for p in FLOOR}
 PROTECTED_REALS = CLOSURE | FLOOR_REALS
 PROTECTED = PROTECTED_REALS | set(FLOOR)
-NAMES = sorted({os.path.basename(p) for p in PROTECTED})
+NAMES = sorted({os.path.basename(p) for p in PROTECTED} | set(PREFILTER_NAMES) | cached_names())
 # Relative spellings that count under an unknown cwd: `claude/CLAUDE.md`, `agents/AGENTS.md`.
 TAILS = tuple("/".join(p.split("/")[-2:]) for p in FLOOR)
 GLOBAL_TEXT = re.compile("(?:" + "|".join(
@@ -380,15 +407,30 @@ def _tilde(path):
     return "~" + path[len(HOME):] if path.startswith(HOME + "/") else path
 
 
-def audit(settings_path):
-    """Lines naming what the derived set needs from the two static surfaces; [] when covered.
+def write_names(names):
+    """Atomically replace NAMES_FILE with `names`; False when it cannot be written."""
+    try:
+        os.makedirs(os.path.dirname(NAMES_FILE), exist_ok=True)
+        tmp = f"{NAMES_FILE}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("".join(n + "\n" for n in names))
+        os.replace(tmp, NAMES_FILE)
+        return True
+    except OSError:
+        return False
 
-    Every closure file, and every link in ~/.claude, ~/.codex or ~/.ccs/instances/* that
-    resolves to one, needs a `permissions.ask` Edit(path) rule; every closure file's
-    basename must pass the .sh pre-filter."""
-    import glob
+
+def audit(settings_path):
+    """Derive NAMES_FILE, then name what the static surfaces miss; [] when covered.
+
+    Every closure file and every link into the closure (closure_links) needs a
+    `permissions.ask` Edit(path) rule; a basename outside PREFILTER_NAMES reaches the
+    .sh pre-filter only through NAMES_FILE, so a failed write is named too."""
     import json
     tag = "⚠ global-instructions guard:"
+    links = closure_links(CLOSURE)
+    needed = sorted({os.path.basename(p) for p in list(CLOSURE) + links} - set(PREFILTER_NAMES))
+    names_written = write_names([n for n in needed if NAME_OK.fullmatch(n)])
     with open(settings_path, encoding="utf-8") as fh:
         asks = (json.load(fh).get("permissions") or {}).get("ask") or []
     rules = []
@@ -401,23 +443,17 @@ def audit(settings_path):
     lines = []
     if not os.path.isfile(CANON):
         lines.append(f"{tag} cannot read {_tilde(CANON)}; only the hardcoded floor is protected")
-    links = []
-    for d in [os.path.join(HOME, ".claude"), os.path.join(HOME, ".codex")] + sorted(
-            glob.glob(os.path.join(HOME, ".ccs", "instances", "*"))):
-        for f in sorted(glob.glob(os.path.join(d, "*.md"))):
-            if os.path.islink(f) and os.path.realpath(f) in CLOSURE:
-                links.append(f)
     for path in sorted(CLOSURE) + links:
         if not any(fnmatch.fnmatchcase(path, pat) for pat in rules):
             role = "links into" if path in links else "is in"
             lines.append(f"{tag} {_tilde(path)} {role} the global instructions but has no Edit ask rule"
                          f" — add \"Edit({_tilde(path)})\" to permissions.ask in {_tilde(settings_path)}"
                          " and ~/repos/hooks/config/settings.json")
-    for path in sorted(CLOSURE):
-        if os.path.basename(path) not in PREFILTER_NAMES:
-            lines.append(f"{tag} {_tilde(path)} is in the global instructions but the Bash pre-filter"
-                         f" ({'|'.join(PREFILTER_NAMES)}) drops its name — widen the grep in"
-                         " dhx-global-claude-md-write-ask.sh and PREFILTER_NAMES in its .py")
+    for name in needed:
+        if not names_written or not NAME_OK.fullmatch(name):
+            why = f"could not write {_tilde(NAMES_FILE)}" if names_written is False else "its name has characters the list refuses"
+            lines.append(f"{tag} the Bash pre-filter drops {name} ({why}) — a write through that name"
+                         " is not ask-gated")
     return lines
 
 

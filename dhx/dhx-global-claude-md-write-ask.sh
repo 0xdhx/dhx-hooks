@@ -14,8 +14,9 @@
 #   Edit(~/repos/dotfiles/agents/AGENTS.md)   ← @-imported by canonical
 #   Edit(~/.codex/AGENTS.md)                  ← symlink to it (dotfiles install.sh)
 #
-# Neither this file's pre-filter nor those rules can be derived; the .py's --audit,
-# run by the session-start dispatcher, names a closure file either one misses.
+# The .py's --audit, run by the session-start dispatcher, derives the extra names this
+# file's pre-filter admits (a link like ~/.gemini/GEMINI.md into the set) and names a
+# closure file or link those Edit rules miss, which cannot be derived.
 #
 # WHY A HOOK ON TOP OF THE RULES. `Edit(path)` rules are consulted for the
 # Edit/Write tools and for `>` redirect targets only (code.claude.com/docs/
@@ -35,7 +36,7 @@
 # headless `-p` run `canUseTool` hardens the ask into a deny.
 #
 # NET (what decides which commands the tooth applies to) — reworked 2026-10-01:
-#   This wrapper only pre-filters on the text `CLAUDE.md|AGENTS.md`; the decision is made
+#   This wrapper only pre-filters on the text `CLAUDE.md|AGENTS.md|<derived names>`; the decision is made
 #   per simple command by the sibling dhx-global-claude-md-write-ask.py (shared
 #   lexer dhx_shlex.py): a write verb counts only when the global file is ITS
 #   operand (or the write-redirect target), not when verb and path merely share
@@ -66,8 +67,16 @@ CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || echo "")
 [[ -z "$CMD" ]] && exit 0
 
 # Cheap pre-filter: nothing to gate unless a global-instructions basename is even
-# mentioned. Keep in step with PREFILTER_NAMES in the .py (--audit checks the closure).
-grep -qE 'CLAUDE\.md|AGENTS\.md' <<<"$CMD" || exit 0
+# mentioned — the static two (PREFILTER_NAMES in the .py) plus the names --audit derived
+# into the list below at session start. A name failing the charset is skipped.
+PF=(-e CLAUDE.md -e AGENTS.md)
+NAMES_FILE="$HOME/.cache/dhx/hooks/global-instructions-names"
+if [[ -f "$NAMES_FILE" && -r "$NAMES_FILE" ]]; then
+  while IFS= read -r n; do
+    [[ "$n" =~ ^[A-Za-z0-9._+-]+$ ]] && PF+=(-e "$n")
+  done < "$NAMES_FILE"
+fi
+grep -qF "${PF[@]}" <<<"$CMD" || exit 0
 
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
 ANALYZER="${SELF%.sh}.py"
