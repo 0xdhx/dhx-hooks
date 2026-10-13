@@ -8,7 +8,7 @@
   },
   "lspServers": {
     "roslyn": {
-      "command": "/home/dhx/repos/hooks/dhx-plugin/plugins/roslyn-lsp/bin/roslyn-lsp.sh",
+      "command": "/home/dhx/.local/share/dhx-guards/current/dhx-plugin/plugins/roslyn-lsp/bin/roslyn-lsp.sh",
       "extensionToLanguage": {
         ".cs": "csharp"
       }

@@ -21,6 +21,10 @@
 #   P14 a healthy run re-arms the refusal marker
 #   P15 fresh lock held → exit 0 unchanged, CONTENTION logged;  P16 stale lock → taken over
 #   P17 default marketplace dir = dhx-plugin/ beside the script's dhx/ directory
+#   P18-P23 routing (2026-10-12): cut over + repo path → current (unresolved); current path healthy;
+#       staged + current path → repo (uncutover rollback); another checkout untouched; missing
+#       current/dhx-plugin keeps the repo path; an absent source is written through current; P24 a
+#       resolved <sha>/dhx-plugin path is routed to current
 # Run: bash tests/probes/probe-plugin-keys-heal.sh
 set -u
 
@@ -61,7 +65,7 @@ strip() { jq -cS 'del(.enabledPlugins["dhx@dhx-local"], .extraKnownMarketplaces[
 SRC='{"source":"directory","path":"/elsewhere/dhx-plugin"}'
 OTHER='"permissions":{"deny":["Bash(git reset --hard*)"]},"enabledPlugins":{"other@m":true},"extraKnownMarketplaces":{"m":{"source":{"source":"directory","path":"/m"}}},"model":"x"'
 
-echo "=== dhx-plugin-keys-heal — P1-P17 ==="
+echo "=== dhx-plugin-keys-heal — P1-P24 ==="
 
 # ---- P1 healthy ----
 r=$(mkcell p1 "{$OTHER,\"x\":1}")
@@ -222,6 +226,80 @@ ERR=$(env -i PATH=/usr/bin:/bin HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cfg" DHX_HO
   bash "$HEAL" </dev/null 2>&1 >/dev/null); RC=$?
 [[ $RC == 0 ]] && jq -e --arg p "$(readlink -f "$REPO/dhx-plugin")" '.extraKnownMarketplaces["dhx-local"].source.path == $p' "$r/cfg/settings.json" >/dev/null
 check "P17 default marketplace dir resolves to this checkout's dhx-plugin/" $?
+
+# ---- P18-P23 routing between the two dhx-owned locations (2026-10-12) ----
+# mkguards ROOT [cut] → a fixture delivery root: current -> sha1 carrying a valid dhx-local
+# marketplace; "cut" adds cutover.tsv (delivery cut over).
+mkguards() {
+  mkdir -p "$1/guards/sha1/dhx-plugin/.claude-plugin"
+  cp "$1/mp/.claude-plugin/marketplace.json" "$1/guards/sha1/dhx-plugin/.claude-plugin/"
+  ln -sfn sha1 "$1/guards/current"
+  [[ "${2:-}" == cut ]] && : > "$1/guards/cutover.tsv"
+  return 0
+}
+# rrun ROOT → the heal with the fixture delivery root and NO marketplace seam (the wanted dir is derived)
+rrun() {
+  ERR=$(env -i PATH=/usr/bin:/bin HOME="$1/home" CLAUDE_CONFIG_DIR="$1/cfg" DHX_HOOKS_CACHE_DIR="$1/cache" \
+    DHX_GUARDS_HOME="$1/guards" bash "$HEAL" </dev/null 2>&1 >/dev/null)
+  RC=$?
+}
+withsrc() {  # ROOT PATH — healthy keys, source at PATH, plus unrelated keys
+  jq -n --arg p "$2" "{$OTHER} | .enabledPlugins[\"dhx@dhx-local\"] = true | .extraKnownMarketplaces[\"dhx-local\"].source = {source:\"directory\",path:\$p}" > "$1/cfg/settings.json"
+}
+srcof() { jq -r '.extraKnownMarketplaces["dhx-local"].source.path' "$1/cfg/settings.json"; }
+
+r=$(mkcell p18 '{}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
+mkguards "$r" cut; withsrc "$r" "$REPO/dhx-plugin"; orig=$(strip "$r/cfg/settings.json")
+rrun "$r"
+[[ $RC == 0 && "$(srcof "$r")" == "$r/guards/current/dhx-plugin" && "$(strip "$r/cfg/settings.json")" == "$orig" ]] \
+  && [[ "$ERR" == *"(marketplace-route)"* ]] && grep -q $'\tREPAIRED\tmissing=marketplace-route' "$r/cache/plugin-keys-heal.log"
+check "P18 cut over + repo path → routed to current/dhx-plugin (unresolved), other keys kept, logged" $?
+
+r=$(mkcell p19 '{}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
+mkguards "$r" cut; withsrc "$r" "$r/guards/current/dhx-plugin"
+before=$(fp "$r/cfg/settings.json"); sleep 1.1
+rrun "$r"
+[[ $RC == 0 && -z "$ERR" && "$(fp "$r/cfg/settings.json")" == "$before" && ! -e "$r/cache/plugin-keys-heal.log" ]]
+check "P19 cut over + current path → healthy: silent, not rewritten" $?
+
+r=$(mkcell p20 '{}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
+mkguards "$r"; withsrc "$r" "$r/guards/current/dhx-plugin"
+rrun "$r"
+[[ $RC == 0 && "$(srcof "$r")" == "$REPO/dhx-plugin" ]]
+check "P20 staged (uncutover) + current path → routed back to the repo's dhx-plugin/" $?
+
+r=$(mkcell p21 '{}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
+mkguards "$r" cut; withsrc "$r" "/elsewhere/dhx-plugin"
+before=$(fp "$r/cfg/settings.json"); sleep 1.1
+rrun "$r"
+[[ $RC == 0 && -z "$ERR" && "$(fp "$r/cfg/settings.json")" == "$before" ]]
+check "P21 cut over + another checkout's path → left alone" $?
+
+r=$(mkcell p22 '{}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
+mkguards "$r" cut; rm -rf "$r/guards/sha1/dhx-plugin"; withsrc "$r" "$REPO/dhx-plugin"
+before=$(fp "$r/cfg/settings.json"); sleep 1.1
+rrun "$r"
+[[ $RC == 0 && -z "$ERR" && "$(fp "$r/cfg/settings.json")" == "$before" ]]
+check "P22 cut over but current/dhx-plugin missing → the repo path stays (manifest still loads)" $?
+
+r=$(mkcell p23 '{"enabledPlugins":{"dhx@dhx-local":true}}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
+mkguards "$r" cut
+rrun "$r"
+[[ $RC == 0 && "$(srcof "$r")" == "$r/guards/current/dhx-plugin" ]]
+check "P23 cut over + no source → written through current, never the resolved <sha> path" $?
+
+r=$(mkcell p24 '{}')
+[[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkcell did not create a directory for r"; exit 1; }
+mkguards "$r" cut; withsrc "$r" "$r/guards/sha1/dhx-plugin"
+rrun "$r"
+[[ $RC == 0 && "$(srcof "$r")" == "$r/guards/current/dhx-plugin" ]]
+check "P24 a resolved <sha>/dhx-plugin path (strands on prune) → routed to current" $?
 
 echo "---"
 echo "PASS: $PASS  FAIL: $FAIL"

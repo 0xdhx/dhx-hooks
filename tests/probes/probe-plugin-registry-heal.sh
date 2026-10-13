@@ -1126,6 +1126,42 @@ grep -qF "WARN: BADJSON recovery" <<< "$junk_stderr"; check "non-object: treated
 jq -e 'has("junk") | not' "$km_path" >/dev/null 2>&1; check "non-object: junk entry gone" $?
 assert_all_entries_timestamped "non-object" "$km_path"
 
+# ---- route: settings' path moved (2026-10-12 manifest delivery) ----
+# dhx-plugin-keys-heal.sh routes settings to ~/.local/share/dhx-guards/current/dhx-plugin. CC loads
+# hooks.json from the RECORDED installLocation and reconciles the entry only for the session after
+# next (measured, CC 2.1.296), so a recorded path differing from settings' — as a STRING, never
+# resolved — is STALE: both installLocation and source.path take settings' value verbatim.
+echo "EXPECT: HEAL-route-mismatch"
+cfg=$(make_case "km-route" "NONE" 1 0.1.0 NONE)
+[[ -n "$cfg" && -d "$cfg" ]] || { echo "FAIL fixture setup: make_case did not create a directory for cfg"; exit 1; }
+h=$(dirname "$cfg")
+mkdir -p "$h/repo/dhx-plugin" "$h/guards/sha1/dhx-plugin"
+seed_marketplace_manifest "$h/repo/dhx-plugin" dhx-local
+seed_marketplace_manifest "$h/guards/sha1/dhx-plugin" dhx-local
+ln -s sha1 "$h/guards/current"
+want="$h/guards/current/dhx-plugin"
+printf '{"extraKnownMarketplaces":{"dhx-local":{"source":{"source":"directory","path":"%s"}}}}\n' "$want" > "$cfg/settings.json"
+km_path="$cfg/plugins/known_marketplaces.json"
+printf '{"dhx-local":{"source":{"source":"directory","path":"%s"},"installLocation":"%s","lastUpdated":"2026-01-01T00:00:00.000Z"},"claude-plugins-official":{"source":{"source":"github","repo":"anthropics/claude-plugins"},"installLocation":"/fake/cpo","lastUpdated":"2026-01-01T00:00:00.000Z"}}' \
+  "$h/repo/dhx-plugin" "$h/repo/dhx-plugin" > "$km_path"
+cpo_before=$(jq -c '."claude-plugins-official"' "$km_path")
+run_hook "$cfg" >/dev/null
+jq -e --arg w "$want" '."dhx-local".installLocation == $w and ."dhx-local".source.path == $w' "$km_path" >/dev/null 2>&1
+check "route: recorded repo path → installLocation + source.path = settings' current path, verbatim" $?
+[[ "$(jq -c '."claude-plugins-official"' "$km_path")" == "$cpo_before" ]]; check "route: other entries byte-preserved" $?
+
+echo "EXPECT: HEAL-route-resolved-sha-is-stale"
+printf '{"dhx-local":{"source":{"source":"directory","path":"%s"},"installLocation":"%s","lastUpdated":"2026-01-01T00:00:00.000Z"}}' \
+  "$h/guards/sha1/dhx-plugin" "$h/guards/sha1/dhx-plugin" > "$km_path"
+run_hook "$cfg" >/dev/null
+jq -e --arg w "$want" '."dhx-local".installLocation == $w and ."dhx-local".source.path == $w' "$km_path" >/dev/null 2>&1
+check "route: a RESOLVED <sha> path is stale against current (string compare — a prune would strand it)" $?
+
+echo "EXPECT: HEALTHY-route-verbatim"
+before=$(stat -c '%i %Y %s' "$km_path"); sleep 1.1
+run_hook "$cfg" >/dev/null
+[[ "$(stat -c '%i %Y %s' "$km_path")" == "$before" ]]; check "route: recorded == settings' path → healthy, not rewritten" $?
+
 echo "---"
 echo "PASS: $PASS  FAIL: $FAIL"
 (( SKIPPED > 0 )) && echo "SKIPPED: $SKIPPED  (assertions that could not run — see the ⚠ lines above)"

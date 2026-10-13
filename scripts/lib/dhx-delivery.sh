@@ -52,6 +52,23 @@ dd_live_root() {
   if dd_active; then printf '%s\n' "$DD_HOME/current"; else printf '%s\n' "$1"; fi
 }
 
+# dd_marketplace_dir REPO — the dhx-local marketplace directory Claude Code must load: the plugin
+# tree of dd_live_root. Never resolved: settings and known_marketplaces.json name it through
+# `current`, so a deploy reaches the next session and a prune never strands it (measured
+# 2026-10-12, CC 2.1.296: CC records and reads the declared path verbatim). dhx-plugin-keys-heal.sh
+# writes it into settings; dhx-plugin-registry-heal.sh copies it into known_marketplaces.json.
+dd_marketplace_dir() { printf '%s\n' "$(dd_live_root "$1")/dhx-plugin"; }
+
+# dd_manifest REPO — the dhx plugin manifest Claude Code loads (the readers that judge wiring).
+dd_manifest() { printf '%s\n' "$(dd_marketplace_dir "$1")/plugins/dhx/hooks/hooks.json"; }
+
+# dd_settings_source — the declared dhx-local marketplace path in the live settings file, or
+# nothing (settings unreadable, or dhx-local not declared). DHX_DELIVERY_SETTINGS overrides the file.
+dd_settings_source() {
+  local f="${DHX_DELIVERY_SETTINGS:-${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}/settings.json}"
+  jq -r '.extraKnownMarketplaces["dhx-local"].source.path // empty' "$f" 2>/dev/null | head -n1
+}
+
 # dd_stamp ROOT KEY — the value of KEY in ROOT/.dhx-deploy, or nothing.
 dd_stamp() {
   [[ -f "$1/.dhx-deploy" ]] || return 1
@@ -82,6 +99,9 @@ dd_content_key() {
 #   MISSING   current is absent or dangling — every delivered link dangles
 #   LINKS:<n> n links (distinct names) are not where delivery puts them: a recorded link no longer reads
 #             $DD_HOME/current/<rel>, or a link resolves into the repo working tree again
+#   SOURCE    settings declares the dhx-local marketplace at a path other than $DD_HOME/current/dhx-plugin,
+#             so the next load or /reload-plugins reads another manifest (a settings clobber, or an
+#             unwrapped launch the keys heal never ran for). Silent when dhx-local is not declared.
 #   FAILED    the newest deploy of main's hook trees failed its probe; current is older than main
 #   PINNED    a rollback holds current; main is not deployed until a `deploy` clears it
 #   DRIFT     main's hook trees differ from current's and no deploy is running
@@ -108,6 +128,9 @@ dd_health() {
     done
   fi
   (( ${#bad[@]} > 0 )) && { echo "LINKS:${#bad[@]}"; return 0; }
+  local src
+  src=$(dd_settings_source)
+  [[ -n "$src" && "${src%/}" != "$DD_HOME/current/dhx-plugin" ]] && { echo SOURCE; return 0; }
   [[ -n "$repo" ]] || { echo ok; return 0; }
   local want have
   want=$(dd_content_key "$repo" refs/heads/main)

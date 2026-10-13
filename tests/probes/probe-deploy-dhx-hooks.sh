@@ -238,6 +238,17 @@ grep -qF "delivered (cut over $(date -u -r "$S/cutover.tsv" +%Y-%m-%dT%H:%M:%SZ)
   && ok "[J7b] the cutover time prints in UTC (ISO-8601 Z), the deploy.log zone" || bad "[J7b] cutover time not UTC: $(grep -m1 '^mode' "$T/j7.out")"
 dh() { ( . "$REAL/scripts/lib/dhx-delivery.sh"; dd_health ); }  # mkdir-gate: dd_health prints a health token, creates nothing
 ck ok "$(dh)" "[J8] dd_health ok"  # mkdir-gate: dh prints a health token, never a path
+# SOURCE (2026-10-12): settings declaring the dhx-local marketplace anywhere but current/dhx-plugin.
+printf '{"extraKnownMarketplaces":{"dhx-local":{"source":{"source":"directory","path":"%s"}}}}' "$R/dhx-plugin" > "$T/set-repo.json"
+printf '{"extraKnownMarketplaces":{"dhx-local":{"source":{"source":"directory","path":"%s/"}}}}' "$S/current/dhx-plugin" > "$T/set-cur.json"
+printf '{"model":"x"}' > "$T/set-none.json"
+ck SOURCE "$(DHX_DELIVERY_SETTINGS="$T/set-repo.json" dh)" "[J8b] settings loading the manifest from the repo → SOURCE"  # mkdir-gate: dh prints a health token, never a path
+ck ok "$(DHX_DELIVERY_SETTINGS="$T/set-cur.json" dh)" "[J8c] settings through current (trailing slash too) → ok"  # mkdir-gate: dh prints a health token, never a path
+ck ok "$(DHX_DELIVERY_SETTINGS="$T/set-none.json" dh)" "[J8d] dhx-local not declared → ok (the keys heal's job, not delivery's)"  # mkdir-gate: dh prints a health token, never a path
+DHX_DELIVERY_SETTINGS="$T/set-repo.json" D check --repo "$R" >"$T/j8e.out" 2>&1; rc=$?
+ck 1 "$rc" "[J8e] check exits 1 on it"
+grep -qF "plugin    settings loads the manifest from $R/dhx-plugin" "$T/j8e.out" && ok "[J8f] and names the path and the keys heal" || bad "[J8f] check plugin line: $(grep '^.*plugin' "$T/j8e.out" | head -c 200)"
+DHX_DELIVERY_SETTINGS="$T/set-cur.json" D check --repo "$R" >"$T/j8g.out" 2>&1; ck 0 "$?" "[J8g] check is clean with the manifest through current"
 guard_sh v7; g commit -q -am v7
 wait_for 150 deployed "$(main_sha)" || true
 ck "guard-sh v7" "$(printf '{}' | bash "$HD/dhx-guard.sh" 2>&1)" "[J9] after a commit, the LIVE LINK carries the change"
@@ -310,6 +321,7 @@ const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
 const want = {
   ok: "", MISSING: "⚠ delivery:missing — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
   "LINKS:3": "⚠ delivery:links:3 — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+  SOURCE: "⚠ delivery:source — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
   FAILED: "⚠ delivery:failed — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
   PINNED: "⚠ delivery:pinned — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
   DRIFT: "⚠ delivery:behind-main — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
@@ -319,7 +331,7 @@ const want = {
 let bad = 0;
 for (const [s, w] of Object.entries(want)) { const g = strip(t(s)); if (g !== w) { bad++; console.log(`  ${s}: ${JSON.stringify(g)}`); } }
 if (strip(t(undefined)) !== "") { bad++; console.log("  undefined renders"); }
-const widest = Math.max(...["MISSING", "LINKS:9999", "FAILED", "PINNED", "DRIFT", "x"].map((s) => [...strip(t(s))].length));
+const widest = Math.max(...["MISSING", "LINKS:9999", "SOURCE", "FAILED", "PINNED", "DRIFT", "x"].map((s) => [...strip(t(s))].length));
 console.log(`widest=${widest}`);
 process.exit(bad === 0 && widest <= 76 ? 0 : 1);' "$REAL/dhx/statusline-wrapper.js" > "$T/n.out" 2>&1 </dev/null
 ck 0 "$?" "[N1] every state's text, ok/absent silent, widest $(sed -n 's/^widest=//p' "$T/n.out") <= 76$( grep -v '^widest' "$T/n.out" | head -c 300)"

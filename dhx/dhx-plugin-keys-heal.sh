@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Patterns: HP-017
+# Patterns: HP-017, HP-087
 # dhx-plugin-keys-heal.sh — restores the two load-gating dhx plugin keys in the settings file
 # Claude Code is about to read:
 #   enabledPlugins["dhx@dhx-local"] = true
@@ -26,8 +26,16 @@
 # deny-gate. The merge writes what those commands write to settings. The known_marketplaces.json
 # entry `marketplace add` also writes is the registry heal's job, run next.
 #   - enabledPlugins["dhx@dhx-local"] is set to true.
-#   - extraKnownMarketplaces["dhx-local"].source is written only when its path is empty or
-#     absent; a declared non-empty path (another checkout) is left alone.
+#   - extraKnownMarketplaces["dhx-local"].source is written when its path is empty or absent,
+#     and ROUTED when it names one of the two dhx-owned locations but not the one delivery wants
+#     (2026-10-12, operator ruling: this heal owns the value). Wanted: the deployed copy
+#     ~/.local/share/dhx-guards/current/dhx-plugin while delivery is cut over, else the source
+#     repo's dhx-plugin/ (scripts/lib/dhx-delivery.sh dd_marketplace_dir) — never resolved, since
+#     Claude Code records and reads the declared path verbatim and a <sha> path would strand on
+#     prune. So `deploy-dhx-hooks.sh uncutover` rolls the manifest back at the next launch, and a
+#     stale session's settings rewrite that puts the repo path back is undone before the next
+#     load. A wanted deployed copy that is missing falls back to the repo (the manifest still
+#     loads). Any other non-empty path (another checkout) is left alone.
 #
 # Write path, in order: settings parses as a JSON object (else REFUSE — never rewrite a settings
 # file this script cannot read) → marketplace identity guard, only when source is written (the
@@ -47,8 +55,8 @@
 # per distinct outcome per settings file (mkdir marker); a healthy check re-arms it.
 #
 # Exit: 0 healthy / repaired / contention / no settings file; 1 refusal or failed write.
-# Test seams: DHX_HOOKS_CACHE_DIR; DHX_PLUGIN_KEYS_MARKETPLACE_DIR (default: dhx-plugin/ beside
-# this script's real dhx/ directory).
+# Test seams: DHX_HOOKS_CACHE_DIR; DHX_GUARDS_HOME (the delivery state root, via the lib);
+# DHX_PLUGIN_KEYS_MARKETPLACE_DIR (overrides the wanted directory outright).
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"
 
@@ -84,8 +92,36 @@ clear_marks() {
   return 0
 }
 
+# ---- where the marketplace must point -----------------------------------------------------
+# The source repo: a deployed copy of this script names it in its stamp; a copy run from the repo
+# is its own source.
+_root=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
+_src=$(sed -n 's/^repo=//p' "$_root/.dhx-deploy" 2>/dev/null | head -n1)
+_src=${_src:-$_root}
+REPO_MP="$_src/dhx-plugin"
+DELIV_MP=""
+WANT_MP="$REPO_MP"
+if [[ -r "$_root/scripts/lib/dhx-delivery.sh" ]] && source "$_root/scripts/lib/dhx-delivery.sh" 2>/dev/null \
+   && declare -F dd_marketplace_dir >/dev/null; then
+  DELIV_MP="$DD_HOME/current/dhx-plugin"
+  WANT_MP=$(dd_marketplace_dir "$_src")
+  [[ -d "$WANT_MP" ]] || WANT_MP="$REPO_MP"
+fi
+WANT_MP="${DHX_PLUGIN_KEYS_MARKETPLACE_DIR:-$WANT_MP}"
+
+# misrouted PATH — 0 when PATH names a dhx-owned marketplace location other than the wanted one.
+misrouted() {
+  local p="${1%/}"
+  [[ -n "$p" && "$p" != "${WANT_MP%/}" ]] || return 1
+  [[ "$p" == "${REPO_MP%/}" || ( -n "$DELIV_MP" && "$p" == "$DELIV_MP" ) ]] && return 0
+  # A RESOLVED deployed tree (<DD_HOME>/<sha>/dhx-plugin) is dhx-owned too, and strands on prune.
+  [[ -n "$DELIV_MP" && "$p" == "${DELIV_MP%/current/dhx-plugin}"/*/dhx-plugin ]]
+}
+
 # ---- detect (the healthy path ends here) ---------------------------------------------------
-if jq -e "$PRED" "$SETTINGS" >/dev/null 2>&1; then
+# One jq: the canonical predicate, and the declared path when it passes.
+SRC_NOW=$(jq -r "if ($PRED) then .extraKnownMarketplaces[\"dhx-local\"].source.path else empty end" "$SETTINGS" 2>/dev/null | head -n1)
+if [[ -n "$SRC_NOW" ]] && ! misrouted "$SRC_NOW"; then
   clear_marks
   exit 0
 fi
@@ -159,21 +195,18 @@ REAL=$(readlink -f "$SETTINGS" 2>/dev/null)
 [[ -n "$REAL" && -f "$REAL" && ! -L "$REAL" ]] || refuse "settings does not resolve to a regular file ($SETTINGS)"
 jq -e 'type == "object"' "$REAL" >/dev/null 2>&1 || refuse "settings is not a parseable JSON object ($REAL)"
 
-# What is missing decides whether the marketplace source is written (and so guarded).
-if ! need_source=$(jq -r '(.extraKnownMarketplaces["dhx-local"].source.path // "") == ""' "$REAL" 2>/dev/null); then
+# What is missing or misrouted decides whether the marketplace source is written (and so guarded).
+if ! cur_src=$(jq -r '.extraKnownMarketplaces["dhx-local"].source.path // ""' "$REAL" 2>/dev/null); then
   refuse "extraKnownMarketplaces has an unexpected shape ($REAL)"
 fi
+need_source=false
+{ [[ -z "$cur_src" ]] || misrouted "$cur_src"; } && need_source=true
 MP_DIR=""
 if [[ "$need_source" == "true" ]]; then
-  # The marketplace Claude Code reads lives in the REPO. A deployed copy of this script
-  # (~/.local/share/dhx-guards/<sha>, scripts/deploy-dhx-hooks.sh) names that repo in its stamp; a
-  # path derived from the copy itself would point settings at a tree the next prune deletes.
-  _root=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
-  _src=$(sed -n 's/^repo=//p' "$_root/.dhx-deploy" 2>/dev/null | head -n1)
-  MP_DIR="${DHX_PLUGIN_KEYS_MARKETPLACE_DIR:-${_src:-$_root}/dhx-plugin}"
+  # Written verbatim, never resolved: a <sha> path would strand on the next prune.
+  MP_DIR="$WANT_MP"
   [[ "$MP_DIR" = /* && -d "$MP_DIR" ]] || refuse "marketplace directory missing or not absolute ($MP_DIR)"
-  MP_DIR=$(readlink -f "$MP_DIR")
-  manifest="$MP_DIR/.claude-plugin/marketplace.json"
+  manifest="$MP_DIR/.claude-plugin/marketplace.json"  # read through `current`, written unresolved
   jq -e '.name == "dhx-local" and ([.plugins[]? | select(.name == "dhx")] | length) > 0' "$manifest" >/dev/null 2>&1 \
     || refuse "no dhx-local marketplace manifest listing plugin dhx at $manifest"
 fi
@@ -186,18 +219,23 @@ if ! acquire_lock; then
 fi
 
 # Another writer may have repaired it while we waited: decide again under the lock.
-if jq -e "$PRED" "$REAL" >/dev/null 2>&1; then
+SRC_NOW=$(jq -r "if ($PRED) then .extraKnownMarketplaces[\"dhx-local\"].source.path else empty end" "$REAL" 2>/dev/null | head -n1)
+if [[ -n "$SRC_NOW" ]] && ! misrouted "$SRC_NOW"; then
   clear_marks
   exit 0
 fi
+cur_src=$(jq -r '.extraKnownMarketplaces["dhx-local"].source.path // ""' "$REAL" 2>/dev/null)
+route=false
+misrouted "$cur_src" && route=true
 
-missing=$(jq -r '[ (if .enabledPlugins["dhx@dhx-local"] == true then empty else "enabledPlugins" end),
-                   (if (.extraKnownMarketplaces["dhx-local"].source.path // "") == "" then "extraKnownMarketplaces" else empty end) ]
+missing=$(jq -r --argjson route "$route" '[ (if .enabledPlugins["dhx@dhx-local"] == true then empty else "enabledPlugins" end),
+                   (if (.extraKnownMarketplaces["dhx-local"].source.path // "") == "" then "extraKnownMarketplaces"
+                    elif $route then "marketplace-route" else empty end) ]
                  | join("+")' "$REAL" 2>/dev/null)
 
 TMP=$(mktemp "$(dirname "$REAL")/.settings.dhx-keys-heal.XXXXXX") || refuse "mktemp failed beside $REAL"
-if ! jq --arg p "$MP_DIR" '
-      (if (.extraKnownMarketplaces["dhx-local"].source.path // "") == ""
+if ! jq --arg p "$MP_DIR" --argjson route "$route" '
+      (if (.extraKnownMarketplaces["dhx-local"].source.path // "") == "" or $route
          then .extraKnownMarketplaces["dhx-local"].source = {source: "directory", path: $p}
          else . end)
       | .enabledPlugins["dhx@dhx-local"] = true
@@ -229,7 +267,8 @@ if (( mv_rc != 0 )); then
 fi
 TMP=""
 
-if ! jq -e "$PRED" "$SETTINGS" >/dev/null 2>&1; then
+if ! jq -e "$PRED" "$SETTINGS" >/dev/null 2>&1 \
+   || misrouted "$(jq -r '.extraKnownMarketplaces["dhx-local"].source.path // ""' "$SETTINGS" 2>/dev/null)"; then
   log_event POST_WRITE_INVALID "missing=$missing"
   say_once "post-write" "dhx-plugin-keys-heal: keys still missing after write to $REAL"
   exit 1

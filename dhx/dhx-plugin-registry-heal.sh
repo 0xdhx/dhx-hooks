@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Patterns: HP-017, HP-025
+# Patterns: HP-017, HP-025, HP-087
 # dhx-plugin-registry-heal.sh — repairs $CLAUDE_CONFIG_DIR/plugins/known_marketplaces.json
 # ("km") so Claude Code's plugin loader accepts it and the dhx-local marketplace resolves.
 #
@@ -27,7 +27,13 @@
 #   UNREADABLE    km absent or unreadable
 #   BADJSON       km unparseable, not a JSON object, or holding a non-object entry
 #   MISSING       no dhx-local entry
-#   STALE         dhx-local installLocation empty, not a string, or not an existing directory
+#   STALE         dhx-local installLocation empty, not a string, or not an existing directory; or
+#                 installLocation / source.path differing from settings' source.path as STRINGS
+#                 (never resolved: `current/dhx-plugin` and its <sha> target are different values).
+#                 Measured 2026-10-12 (CC 2.1.296, sandbox): after settings' path changes, the next
+#                 session still loads hooks.json from the recorded installLocation, and CC's
+#                 reconcile rewrites the entry only for the session after that. Repairing it here
+#                 makes a routed path (dhx-plugin-keys-heal.sh) take effect on the very next load.
 #   NO_TIMESTAMP  some entry lacks a string lastUpdated
 # No state = HEALTHY: exit 0 before anything else runs (and re-arm the first-sight markers).
 #
@@ -211,7 +217,10 @@ detect() {
   if ! has_state MISSING && ! has_state STALE; then
     local il
     il=$(jq -r --arg n "$MARKETPLACE_NAME" '.[$n].installLocation' <<< "$KM_PARSED" 2>/dev/null)
-    if [[ ! -d "$il" ]]; then
+    local want ksrc
+    want=$(jq -r '.path // empty' <<< "$DHX_SOURCE_JSON" 2>/dev/null)
+    ksrc=$(jq -r --arg n "$MARKETPLACE_NAME" '.[$n].source.path // empty' <<< "$KM_PARSED" 2>/dev/null)
+    if [[ ! -d "$il" ]] || [[ -n "$want" && ( "${il%/}" != "${want%/}" || "${ksrc%/}" != "${want%/}" ) ]]; then
       # Keep canonical order: STALE precedes NO_TIMESTAMP.
       if has_state NO_TIMESTAMP; then STATES="STALE NO_TIMESTAMP"; else STATES="STALE"; fi
     fi
@@ -378,7 +387,7 @@ TMP=$(mktemp "$KM_PATH.tmp.XXXXXX") || reject "mktemp failed for $KM_PATH"
 if ! jq -c --arg n "$MARKETPLACE_NAME" --arg il "$NEW_IL" --arg now "$NOW" \
       --argjson src "$DHX_SOURCE_JSON" --argjson add "$ADD" --argjson fixil "$FIXIL" '
       (if $add then . + {($n): {source: $src, installLocation: $il, lastUpdated: $now}} else . end)
-      | (if $fixil then .[$n].installLocation = $il else . end)
+      | (if $fixil then .[$n].installLocation = $il | .[$n].source = $src else . end)
       | with_entries(if (.value.lastUpdated | type) == "string" then . else .value.lastUpdated = $now end)
     ' <<< "$BASE" > "$TMP" 2>/dev/null; then
   rm -f "$TMP"

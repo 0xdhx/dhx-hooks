@@ -36,6 +36,9 @@ manifest="${DHX_HOOKS_MANIFEST:-$manifest_default}"
 dd_root="/home/dhx/repos/hooks"
 if [[ -r "$HERE/lib/dhx-delivery.sh" ]] && source "$HERE/lib/dhx-delivery.sh" 2>/dev/null; then
   dd_root=$(dd_live_root "$(dd_source_repo "$(dirname "$HERE")")")
+  # The manifest Claude Code loads is the delivered tree's too (2026-10-12).
+  declare -F dd_manifest >/dev/null && manifest_default=$(dd_manifest "$(dd_source_repo "$(dirname "$HERE")")")
+  manifest="${DHX_HOOKS_MANIFEST:-$manifest_default}"
 fi
 dhx_repo_root="${DHX_HOOKS_REPO_ROOT:-$dd_root/dhx}"
 hooks_dir="${DHX_HOOKS_INSTALL_DIR:-$HOME/.claude/hooks}"

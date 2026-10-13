@@ -33,7 +33,9 @@
 # PREFIX_MODE and CC_VERSION baked at install time via Plan 2 sed-rewrite (D-02/D-21 `|` delimiter).
 set -uo pipefail
 
-LIVE_MANIFEST="${DHX_CACHE_STALENESS_LIVE_MANIFEST:-$HOME/repos/hooks/dhx-plugin/plugins/dhx/hooks/hooks.json}"
+# The live manifest is the one settings declares (the deployed copy while delivery is cut over).
+_mp=$(jq -r '.extraKnownMarketplaces["dhx-local"].source.path // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null)
+LIVE_MANIFEST="${DHX_CACHE_STALENESS_LIVE_MANIFEST:-${_mp:-$HOME/repos/hooks/dhx-plugin}/plugins/dhx/hooks/hooks.json}"
 CACHE_ROOT="${DHX_CACHE_STALENESS_CACHE_ROOT:-$HOME/.claude/plugins/cache/dhx-local}"
 
 # D-13 / Z3 cache-dir-missing branch: fresh-install state — no glob expansion,

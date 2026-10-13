@@ -546,6 +546,18 @@ cmd_check() {
     say "links     ${#into_repo[@]} into the repo, $through through current"
     (( ${#wrong[@]} )) && { fault "links     dangling:"; for t in "${wrong[@]}"; do out+=("            $t"); done; }
   fi
+  # Plugin manifest: the dhx-local marketplace settings declares (the keys heal routes it).
+  local src want_mp
+  src=$(dd_settings_source); want_mp=$(dd_marketplace_dir "$REPO")
+  if [[ -z "$src" ]]; then
+    say "plugin    dhx-local not declared in settings (the keys heal restores it at the next wrapped launch)"
+  elif [[ "${src%/}" == "$want_mp" ]]; then
+    say "plugin    manifest from $want_mp"
+  elif dd_active && [[ "${src%/}" != "$DD_HOME/current/dhx-plugin" ]]; then
+    fault "plugin    settings loads the manifest from $src, not $want_mp — run: bash ~/.claude/hooks/dhx-plugin-keys-heal.sh (it routes the path), then /reload-plugins"
+  else
+    say "plugin    manifest from $src"
+  fi
   # Trigger.
   local hookdir trig
   hookdir="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/hooks"

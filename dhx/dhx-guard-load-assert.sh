@@ -273,7 +273,10 @@ mkdir "$NOTICE_DIR/$MARK" 2>/dev/null || exit 0
 # Name the guards that are actually absent. "The plugin did not load" is a registry state;
 # "dhx-key-read-guard.js and dhx-git-destructive-guard.sh are not running" is a consequence
 # the operator can act on, and the brief this closes required the consequence.
-MANIFEST="${DHX_PLUGIN_MANIFEST:-$HOME/repos/hooks/dhx-plugin/plugins/dhx/hooks/hooks.json}"
+# The manifest the plugin channel would have loaded: the one settings declares (the keys heal routes
+# it to the deployed copy, ~/.local/share/dhx-guards/current/dhx-plugin, while delivery is cut over).
+_mp=$(jq -r '.extraKnownMarketplaces["dhx-local"].source.path // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null)
+MANIFEST="${DHX_PLUGIN_MANIFEST:-${_mp:-$HOME/repos/hooks/dhx-plugin}/plugins/dhx/hooks/hooks.json}"
 GUARDS=""
 if [ -r "$MANIFEST" ]; then
   GUARDS=$(jq -r '

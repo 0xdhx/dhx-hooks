@@ -1023,8 +1023,9 @@ function gsdIntegrityToken(state) {
 }
 
 // Hook delivery token (2026-10-09). Producer: dhx-health-check.sh via scripts/lib/dhx-delivery.sh
-// dd_health, health.json `hooks_delivery` (machine-wide): ok | MISSING | LINKS:<n> | FAILED |
-// PINNED | DRIFT | LIB_MISSING. Are the hooks every session runs the deployed copy of main
+// dd_health, health.json `hooks_delivery` (machine-wide): ok | MISSING | LINKS:<n> | SOURCE | FAILED |
+// PINNED | DRIFT | LIB_MISSING (SOURCE: settings loads the plugin manifest from somewhere other than
+// the deployed copy, 2026-10-12). Are the hooks every session runs the deployed copy of main
 // (scripts/deploy-dhx-hooks.sh)? A failed or skipped deploy otherwise leaves an older guard live
 // in silence. Its OWN token for the gsd_integrity reason: the tier tail's `— /dhx:sym repair`
 // deploys nothing. Every fault names `check`, which prints the detail and the fix for that state
@@ -1036,7 +1037,7 @@ function hooksDeliveryToken(state) {
   if (typeof state === 'string') {
     const m = /^LINKS:(\d{1,4})$/.exec(state);
     if (m) return red(`links:${m[1]}`);
-    const WORD = { MISSING: 'missing', FAILED: 'failed', PINNED: 'pinned', DRIFT: 'behind-main' };
+    const WORD = { MISSING: 'missing', SOURCE: 'source', FAILED: 'failed', PINNED: 'pinned', DRIFT: 'behind-main' };
     if (WORD[state]) return red(WORD[state]);
   }
   return red('?');
