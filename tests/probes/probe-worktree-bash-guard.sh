@@ -570,6 +570,17 @@ _runf "$FWT" "cd $GD && echo x > gsd-spawn-toplevel"
 _assert_block "143: residual — a relative target after cd into the admin folder → block"
 _runf "$FWT" "bash -c 'echo x > $GD/gsd-spawn-toplevel'"
 _assert_block "144: residual — a nested bash -c body → block"
+# 142-144 deny only because the literal main path is in the text. Spelled with ~ there is no text
+# hit, and the target check admits the landing — an admitted file, so a pass, not a leak (close
+# review round 2). The rest of the admin folder denies in either spelling.
+_runf "$FWT" "echo x | tee ~/repo/.git/worktrees/w1/gsd-spawn-toplevel"
+_assert_allow "145: a tee operand spelled with ~ → allow (admitted landing)"
+_runf "$FWT" "bash -c 'echo x > ~/repo/.git/worktrees/w1/gsd-spawn-toplevel'"
+_assert_allow "146: a nested bash -c body spelled with ~ → allow (admitted landing)"
+for f in HEAD commondir gitdir config.worktree index; do
+  _runf "$FWT" "echo x | tee ~/repo/.git/worktrees/w1/$f"
+  _assert_block "147: tee to the lane's own $f spelled with ~ → block"
+done
 # A `;` written straight after an admitted target ran on into the text rule's token, which then
 # matched no allowlist entry and denied before the analyser ran (110 and this one were RED).
 _runf "$FWT" "echo '{}' > $HOLDS/w1.json; echo done"
