@@ -31,8 +31,9 @@
 # write targets (2026-10-13)"):
 #   1. TEXT RULE (2026-04-19): a write verb anywhere (sed -i | tee | dd | install | > | >> |
 #      python3? -c) plus the literal main root anywhere, not continuing into .claude/worktrees/.
-#      Kept whole: it is the only cover for python3 -c and unmodelled writers. It also denies
-#      text that only NAMES a main path (239 of 365 recorded denials, 2026-10-13).
+#      Kept whole: it is the only cover for python3 -c. An unmodelled writer with no write verb in
+#      the command (a bare cp) is not seen at all — see Known gaps. It also denies text that only
+#      NAMES a main path (239 of 365 recorded denials, 2026-10-13).
 #   2. TARGET CHECK (2026-10-13): dhx/lib/worktree-write-targets.js lists where each write lands
 #      (redirects at any depth, tee / sed -i / dd of= / install operands), resolved through
 #      symlinks, `~`, `..` and every directory a `cd` may leave the shell in. A landing outside
@@ -40,7 +41,9 @@
 #      denies; so does an in-place write to a worktree file with a second hard link. If that
 #      analysis cannot run, a write-shaped call is denied with the reason.
 # Known gaps (stated, measured 2026-10-13):
-#   - cp / mv / rsync / node|ruby|perl -e writes are seen only by the text rule
+#   - cp / mv / rsync are not write verbs: a command whose only writer is one of them exits before
+#     either rule (measured 2026-10-13, literal and ~ paths alike). node|ruby|perl -e and a ~-spelled
+#     python3 -c are not judged either. .planning/backlog/2026-10-13-worktree-bash-guard-misses-bare-cp-mv-rsync-into-main.md
 #   - a target completed at run time ($VAR, $(…), ~user) is not judged — see below
 #   - a link this same command creates before writing through it (`ln -s … l; echo > l/x`)
 #   - a link swapped in between this hook and the write (no PreToolUse hook closes that)

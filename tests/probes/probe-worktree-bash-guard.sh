@@ -581,6 +581,14 @@ for f in HEAD commondir gitdir config.worktree index; do
   _runf "$FWT" "echo x | tee ~/repo/.git/worktrees/w1/$f"
   _assert_block "147: tee to the lane's own $f spelled with ~ → block"
 done
+# Every writer the guard models, onto the lane's own HEAD, both spellings (close review round 3).
+# A bare cp / mv / rsync is not modelled at all: .planning/backlog/2026-10-13-worktree-bash-guard-misses-bare-cp-mv-rsync-into-main.md
+for sp in "$GD" "~/repo/.git/worktrees/w1"; do
+  for w in "sed -i s/a/b/ $sp/HEAD" "dd if=/dev/null of=$sp/HEAD" "install -m 644 /etc/hostname $sp/HEAD" "echo x 2>> $sp/HEAD"; do
+    _runf "$FWT" "$w"
+    _assert_block "148: ${w%% *} onto the lane's own HEAD ($([[ "$sp" == \~* ]] && echo '~' || echo absolute)) → block"
+  done
+done
 # A `;` written straight after an admitted target ran on into the text rule's token, which then
 # matched no allowlist entry and denied before the analyser ran (110 and this one were RED).
 _runf "$FWT" "echo '{}' > $HOLDS/w1.json; echo done"
