@@ -1,0 +1,55 @@
+{"cwd":"~/repos/skills","c":"bash -c 'G=git; $G commit -m \"x; git reset --hard\"'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c 'G=git; $G reset --hard'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c 'G=echo; if false; then G=git; fi; $G reset --hard'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c 'G=$(cat f); G=git; $G reset --hard'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='git status; git reset --hard'; eval \"$S\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='git status; git reset --hard'; eval $S","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='git status; git reset --hard'; bash -c \"$S\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c 'S=\"git status; git reset --hard\"; eval \"$S\"'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"G=git; eval \"$G commit -m \\\"x; git reset --hard\\\"\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='git status; git reset --hard'; eval '$S'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"G=bash; eval \"$G -c 'git reset --hard'\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c \"G=git; \\$G commit -m 'x; git reset --hard'\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c 'G=bash; $G -c \"git reset --hard\"'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"G='git push origin # --force'; export G; X=x; bash -c \"\\$G; echo $X\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"G='git push origin # --force'; export G; echo '$G' | bash","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='cd /tmp; :'; S=': #'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S=':; git push origin'; eval \"$S '#' --force\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='echo ok; git'; eval \"$S commit -m \\\"x; git reset --hard\\\"\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c 'G=\"A=1\"; $G hello'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='cd /tmp'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='cd /home/dhx/repos/skills'; cd /tmp; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='cd /home/dhx/repos/skills; :'; cd /tmp; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='cd /tmp; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='cd /home/dhx/repos/skills; :'; cd /tmp; bash -c \"$S; git add -A\"","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='cd /home/dhx/repos/skills || cd /tmp; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"cd /home/dhx/repos/skills; cd /tmp; S='cd /tmp; :'; S=': #'; eval \"$S\"; cd -; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='pushd /home/dhx/repos/skills ; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='cd /home/dhx/repos/skills ; popd; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"D=/home/dhx/repos/skills; if false; then D=/tmp; fi; S='cd \"$D\"; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S=': __dhx_rest_1__; git push origin'; eval \"$S --force\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S=': $(echo __dhx_rest_1__); git push origin'; eval \"$S --force\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c 'F=--force; for G in '\\''git push origin $F'\\''; do $G; done'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c 'G=echo; read G <<< git; $G reset --hard'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c 'H=git; declare -n G=H; $G reset --hard'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='cd /tmp; cd /home/dhx/repos/skills; :'; cd /tmp; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='cd ../skills; :'; cd /home/dhx/repos/hooks; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='cd -P /home/dhx/repos/skills ; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='cd -- /home/dhx/repos/skills ; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='cd -L /home/dhx/repos/skills ; :'; eval \"$S\"; git clean -fd","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='cd -P /home/dhx/repos ; cd skills ; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"cd /home/dhx/repos/skills; cd /tmp; S='cd -; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S=\"bash -c \\\"bash -c '\"; eval \"$S git reset --hard'\\\"\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"S='bash -c \"'; eval \"$S git reset --hard\\\"\"","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='cd /dev; :'; eval \"$S\"; tee sda","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='cd /dev; :'; eval \"$S\"; cp /etc/hostname sda","src":"2026-10-12 resolveHead"}
+{"cwd":"/tmp","c":"S='cd /home/dhx/repos/statforge; :'; eval \"$S\"; bash -c 'rm -rf src'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/skills","c":"bash -c 'G=echo; export -n G; $G reset --hard'","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/hooks","c":"S='G=echo; :'; eval \"$S\"; G=git; $G clean -fd","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/hooks","c":"G=git; S='G=echo; :'; eval \"$S\"; G=git; $G checkout -b review-test","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/hooks","c":"G=git; S='G=echo; :'; eval \"$S\"; G=git; $G switch -c review-test","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/hooks","c":"G=git; S='G=echo; :'; X=:; eval \"\\$S $X\"; $G clean -fd","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/hooks","c":"G=git; S='G=echo; bash -c \"'; eval \"$S true\\\"\"; G=git; $G clean -fd","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/hooks","c":"S=':; git clean -fd; cd /tmp'; X=:; eval \"\\$S $X\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/hooks","c":"S=':; (git clean -fd)'; eval \"$S\"","src":"2026-10-12 resolveHead"}
+{"cwd":"~/repos/hooks","c":"S=':; bash -c \"git clean -fd\"'; eval \"$S\"","src":"2026-10-12 resolveHead"}
