@@ -189,7 +189,9 @@
     "ask": [
       "Edit(~/.ccs/instances/*/CLAUDE.md)",
       "Edit(~/.claude/CLAUDE.md)",
-      "Edit(~/repos/dotfiles/claude/CLAUDE.md)"
+      "Edit(~/repos/dotfiles/claude/CLAUDE.md)",
+      "Edit(~/repos/dotfiles/agents/AGENTS.md)",
+      "Edit(~/.codex/AGENTS.md)"
     ],
     "defaultMode": "bypassPermissions"
   },

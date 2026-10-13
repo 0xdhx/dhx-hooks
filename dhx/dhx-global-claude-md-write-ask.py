@@ -3,16 +3,27 @@
 Patterns: HP-003, HP-009, HP-049, HP-061
 
 Reads the PreToolUse:Bash payload on stdin; prints `ask` when the command WRITES
-the global CLAUDE.md, nothing otherwise. Per simple command (dhx_shlex), not per
+the global instructions, nothing otherwise. Per simple command (dhx_shlex), not per
 command text: a write verb counts only when the global file is its own operand
 (2026-10-01 rework — 8 of 9 asks over seven days were a verb and a path that
 merely co-occurred in the text).
 
-The global file is whatever resolves (realpath) to the canonical
-~/repos/dotfiles/claude/CLAUDE.md — so ~/.claude/CLAUDE.md, every
-~/.ccs/instances/*/CLAUDE.md and $CLAUDE_CONFIG_DIR/CLAUDE.md are the same file —
-with a lexical fallback for spellings that do not resolve here. `cd`, same-command
-variables and `$(…)` that name a global spelling are followed.
+The global instructions are a SET, derived at run time (2026-10-13, after dotfiles
+92abf1c moved the rules into agents/AGENTS.md and left this guard watching a shell): the
+canonical ~/repos/dotfiles/claude/CLAUDE.md plus every file its `@`-imports reach,
+recursively — the files Claude Code loads into every session. A hardcoded floor (that
+file and ~/repos/dotfiles/agents/AGENTS.md) stays protected when the closure cannot be
+read, so a garbled import fails toward ask. A path is global when it resolves (realpath)
+into the set — so ~/.claude/CLAUDE.md, every ~/.ccs/instances/*/CLAUDE.md,
+$CLAUDE_CONFIG_DIR/CLAUDE.md and ~/.codex/AGENTS.md count — with a lexical fallback for
+spellings that do not resolve here. `cd`, same-command variables and `$(…)` that name a
+global spelling are followed.
+
+Two surfaces cannot be derived: the .sh pre-filter (a fixed basename grep) and the
+settings `permissions.ask` Edit(path) rules. `--audit [--settings PATH]` prints one line
+per closure file, or known link to one, that either surface misses; the session-start
+dispatcher runs it every session, so a canon split made in dotfiles surfaces at the next
+session start rather than at the next hooks commit.
 
 A write is:
   a write redirect (`>`, `>>`, `&>`, `>|`, `N>`) onto it;
@@ -32,9 +43,18 @@ A write is:
   bash/sh -c '…' — analyzed recursively.
 Heredoc bodies of non-interpreters are data (a commit message is not a write).
 
-KNOWN HOLE (structural): a path bound in an EARLIER Bash call and written through a
-variable later carries no literal here. Errors fail open (exit 0, no output).
+Import parsing follows Claude Code's documented rules loosely: `@path` at line start or
+after whitespace, outside code spans and fenced blocks; `~/`, absolute and relative
+targets, relative to the importing file as named; at most IMPORT_DEPTH hops; a target
+counts only when it is a regular file. Over-reading prose costs a possible extra ask,
+never a miss.
+
+KNOWN HOLES (structural): a path bound in an EARLIER Bash call and written through a
+variable later carries no literal here. A target-less git or patch write counts only in
+the dotfiles repo, not in a repo holding some other imported file. Errors fail open
+(exit 0, no output); --audit errors exit 1, which the dispatcher surfaces once.
 """
+import fnmatch
 import os
 import re
 import sys
@@ -45,12 +65,75 @@ from dhx_shlex import (  # noqa: E402
 from dhx_pywrites import write_targets  # noqa: E402
 
 HOME = os.path.expanduser("~")
-CANON = os.path.join(HOME, "repos", "dotfiles", "claude", "CLAUDE.md")
 DOTFILES = os.path.join(HOME, "repos", "dotfiles")
+CANON = os.path.join(DOTFILES, "claude", "CLAUDE.md")
+FLOOR = (CANON, os.path.join(DOTFILES, "agents", "AGENTS.md"))
+# The basenames the .sh pre-filter lets through. Keep in step with its grep; --audit
+# names any closure file outside them.
+PREFILTER_NAMES = ("CLAUDE.md", "AGENTS.md")
+IMPORT_DEPTH = 5
+IMPORT_RE = re.compile(r"(?:^|(?<=\s))@([^\s`'\"<>()\[\]]+)")
 HOME_RE = r"(?:~|\$HOME|\$\{HOME\}|/home/[A-Za-z0-9_.-]+)"
-GLOBAL_TEXT = re.compile(
-    rf"(?:dotfiles/claude/CLAUDE\.md|{HOME_RE}/\.claude/CLAUDE\.md|{HOME_RE}/\.ccs/instances/[^/\s\"']+/CLAUDE\.md"
-    r"|\$\{?CLAUDE_CONFIG_DIR\}?/CLAUDE\.md)")
+STATIC_SPELLINGS = (
+    r"dotfiles/claude/CLAUDE\.md", r"dotfiles/agents/AGENTS\.md",
+    rf"{HOME_RE}/\.claude/CLAUDE\.md", rf"{HOME_RE}/\.ccs/instances/[^/\s\"']+/CLAUDE\.md",
+    r"\$\{?CLAUDE_CONFIG_DIR\}?/CLAUDE\.md", rf"{HOME_RE}/\.codex/AGENTS\.md")
+
+
+def imports_in(text):
+    """The `@` import targets in a markdown file, outside fenced blocks and code spans."""
+    out, fenced = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        for m in IMPORT_RE.finditer(re.sub(r"`[^`]*`", " ", line)):
+            out.append(m.group(1).rstrip(".,;:!?"))
+    return out
+
+
+def import_closure(root=CANON, depth=IMPORT_DEPTH):
+    """Realpaths of `root` and every regular file its @-imports reach (cycle-safe)."""
+    seen, frontier = set(), [(root, 0)]
+    while frontier:
+        path, hops = frontier.pop()
+        real = os.path.realpath(path)
+        if real in seen or not os.path.isfile(real):
+            continue
+        seen.add(real)
+        if hops >= depth:
+            continue
+        try:
+            with open(real, encoding="utf-8", errors="replace") as fh:
+                text = fh.read(1 << 18)
+        except OSError:
+            continue
+        for target in imports_in(text):
+            target = os.path.expanduser(target) if target.startswith("~") else target
+            frontier.append((os.path.normpath(os.path.join(os.path.dirname(path), target)), hops + 1))
+    return seen
+
+
+def _tilde_spelling(path):
+    if path.startswith(HOME + "/"):
+        return HOME_RE + re.escape(path[len(HOME):])
+    return re.escape(path)
+
+
+try:
+    CLOSURE = import_closure()
+except Exception:  # noqa: BLE001 — the floor below still protects
+    CLOSURE = set()
+FLOOR_REALS = {os.path.realpath(p) for p in FLOOR}
+PROTECTED_REALS = CLOSURE | FLOOR_REALS
+PROTECTED = PROTECTED_REALS | set(FLOOR)
+NAMES = sorted({os.path.basename(p) for p in PROTECTED})
+# Relative spellings that count under an unknown cwd: `claude/CLAUDE.md`, `agents/AGENTS.md`.
+TAILS = tuple("/".join(p.split("/")[-2:]) for p in FLOOR)
+GLOBAL_TEXT = re.compile("(?:" + "|".join(
+    STATIC_SPELLINGS + tuple(_tilde_spelling(p) for p in sorted(CLOSURE - FLOOR_REALS))) + ")")
 WRITE_CALL = re.compile(
     r"open\s*\([^)]*['\"][wax+][a-z+]*['\"]|mode\s*=\s*['\"][wax+]|\.open\s*\(\s*['\"][wax+]"
     r"|write_text|write_bytes|writeFile|appendFile|createWriteStream|copyFile|rename(?:Sync)?\s*\("
@@ -60,32 +143,30 @@ INTERPRETERS = {"python", "python3", "node", "ruby", "perl"}
 SHELLS = {"bash", "sh", "zsh", "dash"}
 WRITE_REDIRS = (">", ">>", ">|", "&>", "&>>")
 
-CANON_REAL = os.path.realpath(CANON) if os.path.exists(CANON) else CANON
-
 
 def is_global(raw, env):
-    """True when a word names the global CLAUDE.md."""
+    """True when a word names a file of the global instructions."""
     if not raw:
         return False
     bare = raw.strip("\"'")
     m = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", bare)
-    if m and env.vars.get(m.group(1)) == CANON:
+    if m and env.vars.get(m.group(1)) in PROTECTED:
         return True
     if GLOBAL_TEXT.fullmatch(bare):
         return True  # a global spelling, whether or not it resolves on this machine
     val = env.expand(raw)
     if not isinstance(val, str):
-        # Unresolvable: only a relative claude/CLAUDE.md under an unknown cwd counts.
-        return bare.endswith("claude/CLAUDE.md") and env.cwd is UNKNOWN
-    if "CLAUDE.md" not in val:
+        # Unresolvable: only a relative claude/CLAUDE.md or agents/AGENTS.md under an unknown cwd counts.
+        return bare.endswith(TAILS) and env.cwd is UNKNOWN
+    if not any(n in val for n in NAMES):
         return False
     path = env.abspath(val)
     if not isinstance(path, str):
-        return val.endswith("claude/CLAUDE.md")
-    if path == CANON or GLOBAL_TEXT.fullmatch(path):
+        return val.endswith(TAILS)
+    if path in PROTECTED or GLOBAL_TEXT.fullmatch(path):
         return True  # resolved to a global spelling (portable: no symlink needed)
     try:
-        return os.path.realpath(path) == CANON_REAL
+        return os.path.realpath(path) in PROTECTED_REALS
     except OSError:
         return False
 
@@ -127,7 +208,7 @@ def note_assignments(ws, env):
             env.vars[name] = val
             if isinstance(val, str):
                 p = env.abspath(val)
-                if isinstance(p, str) and os.path.exists(p) and os.path.realpath(p) == CANON_REAL:
+                if isinstance(p, str) and os.path.exists(p) and os.path.realpath(p) in PROTECTED_REALS:
                     env.vars[name] = CANON
         i += 1
     return ws[i:]
@@ -203,8 +284,8 @@ def segment_writes(ws, redirs, env, bodies):
         tdir = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-t", "--target-directory")), None)
         if tdir is not None:
             d = env.abspath(env.expand(tdir)) if isinstance(env.expand(tdir), str) else UNKNOWN
-            return isinstance(d, str) and os.path.realpath(os.path.join(d, "CLAUDE.md")) == CANON_REAL and any(
-                os.path.basename(o) == "CLAUDE.md" for o in ops)
+            return isinstance(d, str) and any(
+                os.path.realpath(os.path.join(d, os.path.basename(o))) in PROTECTED_REALS for o in ops)
         return bool(ops) and is_global(ops[-1], env)
     if verb == "mv":
         return bool(glob_ops)
@@ -295,8 +376,60 @@ def command_writes(cmd, env):
     return False
 
 
+def _tilde(path):
+    return "~" + path[len(HOME):] if path.startswith(HOME + "/") else path
+
+
+def audit(settings_path):
+    """Lines naming what the derived set needs from the two static surfaces; [] when covered.
+
+    Every closure file, and every link in ~/.claude, ~/.codex or ~/.ccs/instances/* that
+    resolves to one, needs a `permissions.ask` Edit(path) rule; every closure file's
+    basename must pass the .sh pre-filter."""
+    import glob
+    import json
+    tag = "⚠ global-instructions guard:"
+    with open(settings_path, encoding="utf-8") as fh:
+        asks = (json.load(fh).get("permissions") or {}).get("ask") or []
+    rules = []
+    for r in asks:
+        m = re.fullmatch(r"Edit\((.+)\)", r) if isinstance(r, str) else None
+        if m and m.group(1).startswith("~/"):
+            rules.append(HOME + m.group(1)[1:])
+        elif m and m.group(1).startswith("//"):
+            rules.append(m.group(1)[1:])
+    lines = []
+    if not os.path.isfile(CANON):
+        lines.append(f"{tag} cannot read {_tilde(CANON)}; only the hardcoded floor is protected")
+    links = []
+    for d in [os.path.join(HOME, ".claude"), os.path.join(HOME, ".codex")] + sorted(
+            glob.glob(os.path.join(HOME, ".ccs", "instances", "*"))):
+        for f in sorted(glob.glob(os.path.join(d, "*.md"))):
+            if os.path.islink(f) and os.path.realpath(f) in CLOSURE:
+                links.append(f)
+    for path in sorted(CLOSURE) + links:
+        if not any(fnmatch.fnmatchcase(path, pat) for pat in rules):
+            role = "links into" if path in links else "is in"
+            lines.append(f"{tag} {_tilde(path)} {role} the global instructions but has no Edit ask rule"
+                         f" — add \"Edit({_tilde(path)})\" to permissions.ask in {_tilde(settings_path)}"
+                         " and ~/repos/hooks/config/settings.json")
+    for path in sorted(CLOSURE):
+        if os.path.basename(path) not in PREFILTER_NAMES:
+            lines.append(f"{tag} {_tilde(path)} is in the global instructions but the Bash pre-filter"
+                         f" ({'|'.join(PREFILTER_NAMES)}) drops its name — widen the grep in"
+                         " dhx-global-claude-md-write-ask.sh and PREFILTER_NAMES in its .py")
+    return lines
+
+
 def main():
     import json
+    if "--audit" in sys.argv:
+        i = sys.argv.index("--settings") + 1 if "--settings" in sys.argv else 0
+        cfg = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+        settings = sys.argv[i] if i else os.path.realpath(os.path.join(cfg, "settings.json"))
+        for line in audit(settings):
+            print(line)
+        return 0  # a finding is not a broken child (HP-009); a crash exits 1 and surfaces once
     try:
         payload = json.load(sys.stdin)
     except ValueError:

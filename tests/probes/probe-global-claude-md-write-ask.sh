@@ -3,12 +3,15 @@
 #
 # Regression probe for dhx/dhx-global-claude-md-write-ask.sh (PreToolUse:Bash).
 #
-# Invariant: a Bash command that WRITES to the global CLAUDE.md through any
-# of its three spellings — canonical ~/repos/dotfiles/claude/CLAUDE.md, the
-# ~/.claude/CLAUDE.md symlink, a ~/.ccs/instances/*/CLAUDE.md symlink — or the
-# relative `claude/CLAUDE.md` form paired with a `dotfiles` mention, gets
-# `permissionDecision:"ask"` on stdout at exit 0. A READ of the same paths,
-# and any write to a PROJECT CLAUDE.md, produces exit 0 with NO stdout.
+# Invariant: a Bash command that WRITES to the global instructions — the
+# canonical ~/repos/dotfiles/claude/CLAUDE.md and every file its @-imports reach
+# (today ~/repos/dotfiles/agents/AGENTS.md), through any spelling: the
+# ~/.claude/CLAUDE.md, ~/.ccs/instances/*/CLAUDE.md and ~/.codex/AGENTS.md
+# symlinks, or a relative form under a cd — gets `permissionDecision:"ask"` on
+# stdout at exit 0. A READ of the same paths, and any write to a PROJECT
+# CLAUDE.md or AGENTS.md, produces exit 0 with NO stdout. The protected set is
+# derived from the @-import closure (fixture-HOME arms) over a hardcoded floor,
+# and `--audit` names a closure file the static pre-filter or Edit rules miss.
 #
 # Tooth: the assertion is on the emitted DECISION, not on the hook's
 # vocabulary — an inverted predicate (ask-on-read) reds the silent arms and
@@ -39,6 +42,17 @@
 #   never global    resolved write targets never count          6 red / 61
 #   unknown silent  unresolved targets never ask                1 red / 61
 #   no shell-out    shell-outs not re-analyzed                  2 red / 61
+# Re-measured 2026-10-13 after the AGENTS.md / derived-set change (96 arms):
+#   dead analyzer   .py removed                                54 red / 96
+#   inverted        `if command_writes` → `if not`             88 red / 96
+#   pre-filter old  .sh grep back to `CLAUDE\.md` only         19 red / 96
+#                   (every AGENTS.md-basename ask arm)
+#   no closure      CLOSURE = set() (floor only)                6 red / 96
+#   no floor        FLOOR = (CANON,)                            1 red / 96
+#   spans read      code spans not stripped before @-matching   2 red / 96
+#   fences read     fenced blocks not skipped                   2 red / 96
+#   audit blind     --audit checks no closure file              2 red / 96
+#   audit no rules  --audit parses no ~/ Edit rule              1 red / 96
 #
 # SAFE_FOR_LIVE: yes   (hook subshell with synthetic stdin; the hook never
 #                       executes the command it inspects.)
@@ -206,6 +220,103 @@ shutil.copy('/tmp/g.md', '/home/dhx/.claude/CLAUDE.md')
 X
 )"; _assert_ask "py: shutil.copy TO the global file"
 _run "python3 -c \"open('/home/dhx/.claude/CLAUDE.md', 'w').write(x\""; _assert_ask "py -c that does not parse falls back to text co-occurrence"
+
+# ── 2026-10-13: the global AGENTS.md (dotfiles 92abf1c moved the rules there) ──
+# Every spelling resolving to ~/repos/dotfiles/agents/AGENTS.md asks; reads of it and
+# writes to a PROJECT AGENTS.md stay silent (the widened pre-filter lets every project
+# AGENTS.md command reach the analyzer — the 2026-10-01 false-ask class, guarded here).
+for T in '~/repos/dotfiles/agents/AGENTS.md' '~/.codex/AGENTS.md'; do
+  _run "sed -i 's/a/b/' $T";                                                            _assert_ask "AGENTS: sed -i on $T"
+  _run "echo x >> $T";                                                                  _assert_ask "AGENTS: >> redirect onto $T"
+  _run "echo x | tee $T";                                                               _assert_ask "AGENTS: tee onto $T"
+  _run "python3 -c \"open('${T/#\~/$HOME}','w').write('x')\"";                          _assert_ask "AGENTS: python3 -c open(w) on $T"
+  _run "cp /tmp/x $T";                                                                  _assert_ask "AGENTS: cp over $T (dest)"
+done
+_run "cd ~/repos/dotfiles && sed -i 's/a/b/' agents/AGENTS.md";                         _assert_ask "AGENTS: cd dotfiles + relative agents/AGENTS.md"
+_run "cd ~/repos/dotfiles/agents && echo x >> AGENTS.md";                               _assert_ask "AGENTS: cd dotfiles/agents + relative AGENTS.md"
+_run "cd ~/.codex && sed -i 's/a/b/' AGENTS.md";                                        _assert_ask "AGENTS: cd ~/.codex + relative AGENTS.md"
+_run 'cd ~/repos/dotfiles && git checkout -- agents/AGENTS.md';                         _assert_ask "AGENTS: git checkout -- in dotfiles"
+_run 'git -C ~/repos/dotfiles restore agents/AGENTS.md';                                _assert_ask "AGENTS: git -C dotfiles restore"
+_run 'cat ~/repos/dotfiles/agents/AGENTS.md';                                           _assert_silent "AGENTS: cat global"
+_run 'grep -n Security ~/.codex/AGENTS.md';                                             _assert_silent "AGENTS: grep global via ~/.codex"
+_run 'sed -n "1,40p" ~/repos/dotfiles/agents/AGENTS.md';                                _assert_silent "AGENTS: sed -n (read) global"
+_run 'cp ~/repos/dotfiles/agents/AGENTS.md /tmp/agents.bak';                            _assert_silent "AGENTS: cp FROM global (source)"
+_run "sed -i 's/a/b/' ~/repos/hooks/AGENTS.md";                                         _assert_silent "AGENTS: sed -i on PROJECT ~/repos/hooks/AGENTS.md"
+_run "cd ~/repos/hooks && echo x >> AGENTS.md";                                         _assert_silent "AGENTS: cd project + >> onto relative AGENTS.md"
+_run $'cat > AGENTS.md <<EOF\nproject\nEOF';                                            _assert_silent "AGENTS: heredoc onto PROJECT AGENTS.md (cwd /tmp)"
+_run 'git -C ~/repos/hooks checkout -- AGENTS.md';                                      _assert_silent "AGENTS: git checkout -- of a PROJECT AGENTS.md"
+
+# ── 2026-10-13: the protected set is DERIVED from the @-import closure ───────
+# Fixture HOMEs only — never the real dotfiles. The analyzer follows @-imports from
+# <HOME>/repos/dotfiles/claude/CLAUDE.md (recursively, relative to the importing file,
+# skipping code spans and fenced blocks), unioned with a hardcoded floor.
+PY="${HOOK%.sh}.py"
+FIXROOT=$(mktemp -d "${TMPDIR:-/tmp}/probe-gcmwa.XXXXXX") || { echo "FAIL fixture setup: mktemp"; exit 1; }
+trap 'rm -rf "$FIXROOT"' EXIT
+_fix_home() {  # <home>: canon → agents → ~/team (2 hops) → ./sub (3 hops, cycles back)
+  local h="$1"
+  mkdir -p "$h/repos/dotfiles/claude" "$h/repos/dotfiles/agents" "$h/team/sub" "$h/decoy" "$h/fence" "$h/.codex" || return 1
+  printf '@~/repos/dotfiles/agents/AGENTS.md\n\n## Claude Code\n' > "$h/repos/dotfiles/claude/CLAUDE.md" || return 1
+  printf '# Rules\nSee `cat @~/decoy/AGENTS.md` for nothing.\n```\n@~/fence/AGENTS.md\n```\n@~/team/AGENTS.md\n' > "$h/repos/dotfiles/agents/AGENTS.md" || return 1
+  printf 'team rules\n@./sub/CLAUDE.md\n' > "$h/team/AGENTS.md" || return 1
+  printf 'sub rules, cycle: @~/team/AGENTS.md\n' > "$h/team/sub/CLAUDE.md" || return 1
+  : > "$h/decoy/AGENTS.md" && : > "$h/fence/AGENTS.md" || return 1
+  ln -s ../repos/dotfiles/agents/AGENTS.md "$h/.codex/AGENTS.md" || return 1
+}
+FIX="$FIXROOT/home"
+_fix_home "$FIX" || { echo "FAIL fixture setup: $FIX"; exit 1; }
+_run_h() {  # <home> <cmd>
+  local input
+  input=$(jq -cn --arg x "$2" '{tool_name:"Bash",cwd:"/tmp",tool_input:{command:$x}}')
+  OUT=$(echo "$input" | HOME="$1" bash "$HOOK" 2>&1)
+  RC=$?
+}
+_run_h "$FIX" "sed -i 's/a/b/' ~/team/AGENTS.md";                                       _assert_ask "derive: 2-hop import (~/team/AGENTS.md)"
+_run_h "$FIX" 'echo x >> ~/team/sub/CLAUDE.md';                                         _assert_ask "derive: 3-hop relative import (./sub/CLAUDE.md), cycle terminates"
+_run_h "$FIX" "cd ~/team && sed -i 's/a/b/' AGENTS.md";                                 _assert_ask "derive: cd + relative onto an imported file"
+_run_h "$FIX" "sed -i 's/a/b/' ~/decoy/AGENTS.md";                                      _assert_silent "derive: @path inside a code span is not an import"
+_run_h "$FIX" "sed -i 's/a/b/' ~/fence/AGENTS.md";                                      _assert_silent "derive: @path inside a fenced block is not an import"
+_run_h "$FIX" 'echo x >> ~/elsewhere/AGENTS.md';                                        _assert_silent "derive: an AGENTS.md nothing imports"
+FIX2="$FIXROOT/nocanon"
+mkdir -p "$FIX2" || { echo "FAIL fixture setup: $FIX2"; exit 1; }
+_run_h "$FIX2" "sed -i 's/a/b/' ~/repos/dotfiles/agents/AGENTS.md";                     _assert_ask "floor: canon unreadable, global AGENTS.md still asks"
+_run_h "$FIX2" 'echo x >> ~/.codex/AGENTS.md';                                          _assert_ask "floor: canon unreadable, ~/.codex/AGENTS.md still asks"
+
+# ── 2026-10-13: --audit — what the derived set needs from the two STATIC surfaces ──
+# The settings Edit ask rules and the .sh pre-filter cannot be derived; --audit names a
+# closure file (or a known link to one) without an Edit rule, or whose basename the
+# pre-filter would drop. Silent when covered. The session-start child runs it live.
+_settings() {  # <file> <rule>... → permissions.ask
+  jq -n '{permissions:{ask:$ARGS.positional}}' --args "${@:2}" > "$1"
+}
+_audit() {  # <home> <settings>
+  OUT=$(HOME="$1" python3 -B "$PY" --audit --settings "$2" < /dev/null 2>&1)
+  RC=$?
+}
+_assert_names() {  # <name> <needle>
+  if [[ "$RC" == "0" ]] && grep -qF -- "$2" <<<"$OUT"; then
+    echo "OK   names  $1"; PASSED=$((PASSED + 1))
+  else
+    echo "FAIL names  $1 — expected rc 0 + output naming '$2', got rc=$RC"
+    echo "     output: $OUT"
+    FAILED=$((FAILED + 1))
+  fi
+}
+FULL=(
+  'Edit(~/repos/dotfiles/claude/CLAUDE.md)' 'Edit(~/.claude/CLAUDE.md)' 'Edit(~/.ccs/instances/*/CLAUDE.md)'
+  'Edit(~/repos/dotfiles/agents/AGENTS.md)' 'Edit(~/.codex/AGENTS.md)' 'Edit(~/team/AGENTS.md)' 'Edit(~/team/sub/CLAUDE.md)'
+)
+_settings "$FIXROOT/full.json" "${FULL[@]}"
+_audit "$FIX" "$FIXROOT/full.json";                                                     _assert_silent "audit: every closure file and link covered"
+_settings "$FIXROOT/minus-sub.json" "${FULL[@]:0:6}"
+_audit "$FIX" "$FIXROOT/minus-sub.json";                                                _assert_names "audit: imported file without an Edit rule" "team/sub/CLAUDE.md"
+_settings "$FIXROOT/minus-codex.json" "${FULL[@]:0:4}" "${FULL[@]:5}"
+_audit "$FIX" "$FIXROOT/minus-codex.json";                                              _assert_names "audit: link to a closure file without an Edit rule" ".codex/AGENTS.md"
+FIX3="$FIXROOT/prefilter"
+_fix_home "$FIX3" && printf 'team rules\n@./STYLE.md\n' > "$FIX3/team/AGENTS.md" && : > "$FIX3/team/STYLE.md" \
+  || { echo "FAIL fixture setup: $FIX3"; exit 1; }
+_settings "$FIXROOT/full-style.json" "${FULL[@]}" 'Edit(~/team/STYLE.md)'
+_audit "$FIX3" "$FIXROOT/full-style.json";                                              _assert_names "audit: imported file the Bash pre-filter would drop" "pre-filter"
 
 # ── stdin robustness → SILENT exit 0 ──────────────────────────────────────
 OUT=$(printf '' | bash "$HOOK" 2>&1); RC=$?;                                            _assert_silent "empty stdin"

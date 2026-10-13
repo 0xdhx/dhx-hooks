@@ -319,6 +319,15 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 # No stdin needed (filesystem-only). See docs/decisions.md 2026-09-15 rows;
 # tests/probes/probe-dhx-key-coverage-audit.sh.
 _dhx_child key-coverage bash /home/dhx/.claude/hooks/dhx-key-coverage-audit.sh < /dev/null
+# Global-instructions guard coverage (2026-10-13). Same posture tier as key-coverage above.
+# dhx-global-claude-md-write-ask derives what it protects from the @-import closure of
+# ~/repos/dotfiles/claude/CLAUDE.md, but its Bash pre-filter and the settings Edit ask rules
+# are static; --audit prints one line per closure file (or link to one) either misses. Runs
+# here, not only in the probe, because the canon is edited in dotfiles, where no hooks probe
+# runs — this is where a new @-import first becomes visible. Silent when covered; exits 0 on
+# a finding (a crash exits 1 and surfaces once). Filesystem-only (< /dev/null).
+# Probe: tests/probes/probe-global-claude-md-write-ask.sh (audit arms).
+_dhx_child global-canon-coverage python3 -B "$_DHX_ROOT/dhx/dhx-global-claude-md-write-ask.py" --audit < /dev/null
 # Phase 14 (DETECT-01): warn when cross-repo PRIMARY is off main.
 printf '%s' "$INPUT" | _dhx_child off-main-detector bash /home/dhx/.claude/hooks/dhx-off-main-detector.sh
 # Compaction-instruction sentinel check (2026-09-25, HP-067). The PreCompact half of
