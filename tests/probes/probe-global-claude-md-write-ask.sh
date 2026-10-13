@@ -43,18 +43,19 @@
 #   never global    resolved write targets never count          6 red / 61
 #   unknown silent  unresolved targets never ask                1 red / 61
 #   no shell-out    shell-outs not re-analyzed                  2 red / 61
-# Re-measured 2026-10-13 after the AGENTS.md / derived-set / derived-names change (100 arms):
-#   dead analyzer   .py removed                                57 red / 100
-#   inverted        `if command_writes` → `if not`             91 red / 100
-#   pre-filter old  static -e list back to CLAUDE.md only      19 red / 100
-#   names unread    .sh ignores the derived names file          2 red / 100
-#   links unscanned closure_links() finds nothing               2 red / 100
-#   no closure      CLOSURE = set() (floor only)                8 red / 100
-#   no floor        FLOOR = (CANON,)                            1 red / 100
-#   spans read      code spans not stripped before @-matching   3 red / 100
-#   fences read     fenced blocks not skipped                   3 red / 100
-#   audit blind     --audit checks no closure file              2 red / 100
-#   audit no rules  --audit parses no ~/ Edit rule              2 red / 100
+# Re-measured 2026-10-13 after the AGENTS.md / derived-set / derived-names change (102 arms):
+#   dead analyzer   .py removed                                59 red / 102
+#   inverted        `if command_writes` → `if not`             93 red / 102
+#   pre-filter old  static -e list back to CLAUDE.md only      20 red / 102
+#   names unread    .sh ignores the derived names file          2 red / 102
+#   links unscanned closure_links() finds nothing               2 red / 102
+#   no realpath     is_global() never resolves a link           3 red / 102
+#   no closure      CLOSURE = set() (floor only)                8 red / 102
+#   no floor        FLOOR = (CANON,)                            1 red / 102
+#   spans read      code spans not stripped before @-matching   3 red / 102
+#   fences read     fenced blocks not skipped                   3 red / 102
+#   audit blind     --audit checks no closure file              2 red / 102
+#   audit no rules  --audit parses no ~/ Edit rule              2 red / 102
 #
 # SAFE_FOR_LIVE: yes   (hook subshell with synthetic stdin; the hook never
 #                       executes the command it inspects.)
@@ -280,6 +281,10 @@ _run_h "$FIX" "cd ~/team && sed -i 's/a/b/' AGENTS.md";                         
 _run_h "$FIX" "sed -i 's/a/b/' ~/decoy/AGENTS.md";                                      _assert_silent "derive: @path inside a code span is not an import"
 _run_h "$FIX" "sed -i 's/a/b/' ~/fence/AGENTS.md";                                      _assert_silent "derive: @path inside a fenced block is not an import"
 _run_h "$FIX" 'echo x >> ~/elsewhere/AGENTS.md';                                        _assert_silent "derive: an AGENTS.md nothing imports"
+mkdir -p "$FIXROOT/elsewhere" && ln -s "$FIX/repos/dotfiles/agents/AGENTS.md" "$FIXROOT/elsewhere/AGENTS.md" \
+  && ln -s "$FIX/repos/dotfiles/agents/AGENTS.md" "$FIXROOT/elsewhere/CLAUDE.md" || { echo "FAIL fixture setup: elsewhere"; exit 1; }
+_run_h "$FIX" "sed -i 's/a/b/' $FIXROOT/elsewhere/AGENTS.md";                          _assert_ask "derive: a link named AGENTS.md outside HOME into the set"
+_run_h "$FIX" "echo x >> $FIXROOT/elsewhere/CLAUDE.md";                                 _assert_ask "derive: a link named CLAUDE.md outside HOME into the set"
 FIX2="$FIXROOT/nocanon"
 mkdir -p "$FIX2" || { echo "FAIL fixture setup: $FIX2"; exit 1; }
 _run_h "$FIX2" "sed -i 's/a/b/' ~/repos/dotfiles/agents/AGENTS.md";                     _assert_ask "floor: canon unreadable, global AGENTS.md still asks"
