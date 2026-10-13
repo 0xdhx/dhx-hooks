@@ -126,6 +126,10 @@ echo ""
 if [[ $MISSING -eq 0 && $ORPHAN -eq 0 ]]; then
   echo "All ${OK} dhx hook sources wired."
   echo ""
+  if [[ "$LIVE" != "$REPO" ]]; then
+    echo "A saved hook edit is not live: it reaches sessions once committed to"
+    echo "main and deployed to $LIVE."
+  fi
   echo "If you just installed new hooks, run /reload-plugins or restart the"
   echo "session — the plugin manifest does not hot-reload (HP-020). Then"
   echo "dispatch an Agent or Write to confirm the hook fires:"
