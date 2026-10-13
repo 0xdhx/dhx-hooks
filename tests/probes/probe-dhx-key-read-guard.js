@@ -129,7 +129,7 @@ expect('Bash unrelated command (prefilter)', bash('echo done && git status'), 'a
 expect('Bash code file named id_*', bash('cat ~/repos/x/id_generator.py'), 'allow');
 expect('Grep glob id_* in a code repo', grep('/home/u/repos/x', 'id_*'), 'allow');
 expect('Write tool ignored', { tool_name: 'Write', tool_input: { file_path: '/home/u/.ssh/id_rsa' } }, 'allow');
-expect('malformed JSON fails open', '{not json', 'allow');
+expect('malformed JSON denies: an internal error fails closed (K7)', '{not json', 'block', /internal error/);
 
 // ---------------------------------------------------------------------------
 // Container runtimes (docs/decisions.md 2026-09-29 row). cwd-dependent rules run against a
@@ -344,6 +344,45 @@ expect('container: named subdir that holds a dotenv', cbash('docker run -v ./doc
 expect('container: compose.yaml env_file: (no name in the text)', cbash('docker compose up'), 'allow');
 expect('container: docker inspect renders Config.Env', cbash('docker inspect web'), 'allow');
 expect('container: exec env in a running container', cbash('docker exec web env'), 'allow');
+
+console.log('--- K7: a hook-internal error fails CLOSED (2026-10-13; HP-088) ---');
+expect('empty stdin denies (internal error)', '', 'block', /internal error/);
+{
+  // stdin held open past the guard's 3 s timer: it used to allow(); now it denies.
+  const r = spawnSync('bash', ['-c', `sleep 6 | "${process.execPath}" "${HOOK}"`], { env: hermeticEnv, encoding: 'utf8', timeout: 20000 });
+  if (r.status === 2 && /no tool input within 3 s/.test(r.stderr)) { pass++; console.log('OK   stdin still open after 3 s → block'); }
+  else { fail++; console.log(`FAIL stdin still open after 3 s → status ${r.status} (want 2) stderr=${(r.stderr || '').slice(0, 160)}`); }
+}
+// Planted throws: mutants of the hook beside a link to its real ./lib. A mutation whose anchor is
+// missing is a FAIL, never a skip — the cell would otherwise pass by measuring nothing.
+const HOOK_SRC = fs.readFileSync(HOOK, 'utf8');
+function mutant(name, edits) {
+  let src = HOOK_SRC;
+  for (const [from, to] of edits) {
+    if (src.split(from).length !== 2) return null;
+    src = src.replace(from, to);
+  }
+  const d = path.join(tmp, `mut-${name}`);
+  fs.mkdirSync(d);
+  fs.symlinkSync(path.join(path.dirname(HOOK), 'lib'), path.join(d, 'lib'));
+  fs.writeFileSync(path.join(d, 'hook.js'), src);
+  return path.join(d, 'hook.js');
+}
+function expectMutant(label, file, payload, want, re) {
+  if (!file) { fail++; console.log(`FAIL ${label} → mutation anchor not found`); return; }
+  const r = spawnSync(process.execPath, [file], { input: JSON.stringify(payload), env: hermeticEnv, encoding: 'utf8', timeout: 10000 });
+  const got = r.status === 2 ? 'block' : r.status === 0 ? 'allow' : `status-${r.status}`;
+  if (got === want && (!re || re.test(r.stderr))) { pass++; console.log(`OK   ${label} → ${got}`); }
+  else { fail++; console.log(`FAIL ${label} → ${got} (want ${want}) stderr=${(r.stderr || '').slice(0, 160)}`); }
+}
+const THROW_SCAN = ['    const hit = findKeyRead(command, 0);', '    const hit = (() => { throw new Error("planted"); })();'];
+const THROW_CONTAINER = ['    const texts = operands.map((w) => w.text);', '    throw new Error("planted");'];
+const OLD_CRASH = ['const ON_CRASH = HOOK_ON_CRASH.DENY;', 'const ON_CRASH = HOOK_ON_CRASH.ALLOW;'];
+const OLD_CONTAINER_CATCH = ['  } catch (e) {\n    containerHitCode = null;\n    throw e;\n  }', '  } catch {\n    containerHitCode = null;\n  }'];
+expectMutant('a throw in the key scan denies', mutant('scan', [THROW_SCAN]), bash('cat ~/.ssh/known_hosts'), 'block', /internal error/);
+expectMutant('a throw in the container scan denies', mutant('container', [THROW_CONTAINER]), cbash('docker run alpine true'), 'block', /internal error/);
+expectMutant('negative control: the same scan throw under the old ALLOW policy passes', mutant('scan-old', [THROW_SCAN, OLD_CRASH]), bash('cat ~/.ssh/known_hosts'), 'allow');
+expectMutant('negative control: the old swallowing container catch passes', mutant('container-old', [THROW_CONTAINER, OLD_CONTAINER_CATCH]), cbash('docker run alpine true'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);

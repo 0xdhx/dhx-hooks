@@ -3,7 +3,7 @@
 // AWS credentials and configured secret files (file-mounted Compose secrets) into the
 // conversation, and container-runtime commands that hand a secret file to a container under a
 // name no read guard sees.
-// Patterns: HP-003, HP-009, HP-037, HP-060, HP-061, HP-076, HP-082, HP-083
+// Patterns: HP-003, HP-009, HP-037, HP-060, HP-061, HP-076, HP-082, HP-083, HP-088
 //
 // DENY RE-EVALUATION (dhx, 2026-10-07 — hooks docs/decisions.md row of that date). Every Bash
 // payload is first handed to dhx/lib/deny-rules.js, which re-matches each command the call
@@ -63,11 +63,17 @@
 // value of git commit / tag / merge / stash / notes is prose, never a read; git check-ignore /
 // ls-files pathspecs are names.
 //
+// FAILS CLOSED (dhx, 2026-10-13 — hooks docs/decisions.md § dhx-key-read-guard fails closed).
+// A hook-internal error DENIES (exit 2, "Key read guard: internal error"), unlike the GSD
+// original: the crash policy, a throw in the container scan, and stdin still open after 3 s
+// (vendor transform K7). The manifest entry carries onFailure: "block" and launches through
+// dhx-node-run.sh, so a timeout or a node that cannot start denies too (HP-088).
+//
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
 // custom IdentityFile name is protected only on a path that also shows `.ssh` (the
-// prefilter). Fail-open on a hook-internal error, like the GSD original. Containers: a
+// prefilter). Containers: a
 // named subdirectory holding a dotenv, compose.yaml `env_file:` / `volumes:`, image-defined
 // commands, `docker inspect` / `exec … env`, and a flag-shaped word in a container's own
 // argv (denied — scan-everything's price) are not distinguished by text; a -e / --env value
@@ -109,9 +115,9 @@ function lastSegment(tok) {
   return i === -1 ? s : s.slice(i + 1);
 }
 
-// Fail open on a hook-internal error (see header). Declared ONCE so the
+// Fail CLOSED on a hook-internal error (see header; dhx K7). Declared ONCE so the
 // outer catch states its policy explicitly (#3911).
-const ON_CRASH = HOOK_ON_CRASH.ALLOW;
+const ON_CRASH = HOOK_ON_CRASH.DENY;
 
 // Commands longer than this are denied rather than scanned (see header).
 const MAX_COMMAND_LENGTH = 1024 * 1024;
@@ -1098,9 +1104,9 @@ function containerExecBody(operands) {
 
 function shQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
-// Returns the offending operand text (setting containerHitCode) or null. Runs in its own
-// try/catch: a throw here fails open for the container checks ONLY; the caller goes on to the
-// ordinary key checks for the same segment.
+// Returns the offending operand text (setting containerHitCode) or null. A throw here is
+// re-raised to the outer catch, which denies (K7, 2026-10-13; it used to skip the container
+// checks and go on to the ordinary key checks — a silent fail-open).
 function scanContainerSegment(base, operands) {
   containerHitCode = null;
   try {
@@ -1134,8 +1140,9 @@ function scanContainerSegment(base, operands) {
     if (compose && texts.includes('config') && !texts.some((t) => COMPOSE_CONFIG_SAFE.has(t))) {
       return hit('container-readback', 'compose config');
     }
-  } catch {
+  } catch (e) {
     containerHitCode = null;
+    throw e;
   }
   return null;
 }
@@ -1527,7 +1534,7 @@ function normalizeKimiPayload(data) {
 }
 
 let input = '';
-const stdinTimeout = setTimeout(() => allow(undefined), 3000);
+const stdinTimeout = setTimeout(() => deny('Key read guard: no tool input within 3 s'), 3000);
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', chunk => input += chunk);
 process.stdin.on('end', () => {
@@ -1586,8 +1593,7 @@ process.stdin.on('end', () => {
     if (hit !== null) emitBlock(containerHitCode || 'key-read', tool, hit);
     allow(undefined);
   } catch {
-    // Fail open — never block valid tool calls due to hook errors.
-    // ON_CRASH is declared ALLOW at module top (#3911).
+    // Fail closed (dhx K7): ON_CRASH is declared DENY at module top (#3911).
     crash(ON_CRASH, undefined);
   }
 });
