@@ -982,6 +982,94 @@ else
   echo "SKIP [B21a] hook-origin marker — jq/node absent"
 fi
 
+# [B22] THE TRANSCRIPT PATH AND OFFSET REACH THE RENDERER (2026-10-13, HP-089). The renderer's
+# prompt-marker delivery check needs the payload's transcript_path and the shim's own measurement
+# of the transcript's size (cross-repo render.cjs step 6a and EARLY_TRANSCRIPT_SIZE). A stub
+# renderer records its argv as JSON; a checker asserts the exact flags per scenario, and requires
+# the stub to have RUN (the shim swallows its child's failures, so a missing record is a fail,
+# never a pass). STANDING MUTANTS: three scratch copies of the shim — forwarding dropped, the flag
+# passed on an empty path, the path unquoted — must each FAIL the same checks; each mutation
+# asserts its anchor matched exactly once, so a renamed line cannot turn a mutant into a no-op.
+if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+  printf '%s\n' "require('fs').writeFileSync(process.env.OUT22, JSON.stringify(process.argv.slice(2)));" > "$SB/render22.cjs"
+  cat > "$SB/check22.cjs" <<'C22EOF'
+// argv: <scenario> <out-file> <expected path> <expected size>; exit 0 = holds, else prints why.
+const fs = require('fs');
+const [scen, out, p, size] = process.argv.slice(2);
+let a;
+try { a = JSON.parse(fs.readFileSync(out, 'utf8')); } catch (_) { console.log('renderer-not-run'); process.exit(1); }
+const count = (f) => a.filter((x) => x === f).length;
+const after = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : '<absent>');
+const why = [];
+if (a[0] !== 'prompt' || a[1] !== '--session-id' || a[2] !== 's22' || a[3] !== '--event-hash') why.push('base argv ' + JSON.stringify(a.slice(0, 4)));
+if (scen === 'full') {
+  if (count('--transcript-path') !== 1 || after('--transcript-path') !== p) why.push('path ' + JSON.stringify(after('--transcript-path')));
+  if (count('--transcript-offset') !== 1 || after('--transcript-offset') !== size) why.push('offset ' + JSON.stringify(after('--transcript-offset')));
+  if (a.length !== 9) why.push('argc ' + a.length);
+} else if (scen === 'missing') {
+  if (count('--transcript-path') !== 1 || after('--transcript-path') !== p) why.push('path ' + JSON.stringify(after('--transcript-path')));
+  if (count('--transcript-offset') !== 0) why.push('offset passed for a missing file');
+  if (a.length !== 7) why.push('argc ' + a.length);
+} else {
+  if (count('--transcript-path') !== 0 || count('--transcript-offset') !== 0) why.push('flag passed with no path');
+  if (a.length !== 5) why.push('argc ' + a.length);
+}
+if (why.length) { console.log(why.join('; ')); process.exit(1); }
+C22EOF
+  mkdir -p "$SB/tx dir22" "$SB/home22/.claude"
+  TX22="$SB/tx dir22/it's a
+path.jsonl"
+  printf '%s\n' '{"type":"user"}' '{"type":"assistant"}' > "$TX22"
+  SZ22=$(wc -c < "$TX22" | tr -d ' ')
+  b22payload() {
+    case "$1" in
+      full)    jq -cn --arg p "$TX22" '{session_id:"s22",transcript_path:$p,cwd:"/p",prompt:"x"}' ;;
+      missing) jq -cn --arg p "$SB/tx dir22/absent.jsonl" '{session_id:"s22",transcript_path:$p,cwd:"/p",prompt:"x"}' ;;
+      empty)   printf '%s' '{"session_id":"s22","transcript_path":"","cwd":"/p","prompt":"x"}' ;;
+      omitted) printf '%s' '{"session_id":"s22","cwd":"/p","prompt":"x"}' ;;
+    esac
+  }
+  # b22 <shim> <scenario> → stdout: checker's reason on failure; rc 0 when the scenario holds.
+  b22() {
+    local out="$SB/b22-$2.out" expect="$TX22"
+    [ "$2" = missing ] && expect="$SB/tx dir22/absent.jsonl"
+    rm -f "$out"
+    b22payload "$2" | env -u DHX_SCHEDULE_HOOK_ORIGIN HOME="$SB/home22" OUT22="$out" DHX_SCHEDULE_CACHE_DIR="$SB/sc22" \
+      DHX_SCHEDULE_RENDERER="$SB/render22.cjs" bash "$1" >/dev/null 2>&1
+    node "$SB/check22.cjs" "$2" "$out" "$expect" "$SZ22"
+  }
+  for scen22 in full missing empty omitted; do
+    why22=$(b22 "$PROMPT_SHIM" "$scen22") && check "[B22:$scen22] renderer argv carries exactly the transcript flags (case: $scen22)" ok \
+      || check "[B22:$scen22] renderer argv carries exactly the transcript flags (case: $scen22)" fail "$why22"
+  done
+  # The standing mutants. mutate22 <name> <from> <to>: a copy of the shim with ONE exact edit.
+  mutate22() {
+    node -e '
+      const fs = require("fs"); const [src, dst, from, to] = process.argv.slice(1);
+      const s = fs.readFileSync(src, "utf8"); const n = s.split(from).length - 1;
+      if (n !== 1) { console.log("anchor matched " + n + " times"); process.exit(1); }
+      fs.writeFileSync(dst, s.replace(from, to));' "$PROMPT_SHIM" "$SB/mut22-$1.sh" "$2" "$3"
+  }
+  mut22() { # <name> <scenario that must fail> <from> <to>
+    local why
+    if ! why=$(mutate22 "$1" "$3" "$4"); then
+      check "[B22m:$1] mutant fails the $2 check" fail "mutation not applied: $why"
+    elif b22 "$SB/mut22-$1.sh" "$2" >/dev/null; then
+      check "[B22m:$1] mutant fails the $2 check" fail "the broken shim PASSED — the check cannot fail"
+    else
+      check "[B22m:$1] mutant fails the $2 check" ok
+    fi
+  }
+  mut22 no-forward full '  RENDER_ARGS+=(--transcript-path "$TRANSCRIPT")
+' ''
+  mut22 empty-flag empty 'if [ -n "${TRANSCRIPT:-}" ]; then
+  RENDER_ARGS+=' 'if true; then
+  RENDER_ARGS+='
+  mut22 unquoted full 'RENDER_ARGS+=(--transcript-path "$TRANSCRIPT")' 'RENDER_ARGS+=(--transcript-path $TRANSCRIPT)'
+else
+  echo "SKIP [B22] transcript flags — jq/node absent"
+fi
+
 echo "---"
 echo "$PASS passed, $FAIL failed"
 exit $((FAIL > 0 ? 1 : 0))

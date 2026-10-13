@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # dhx-schedule-prompt.sh — UserPromptSubmit delivery leg for /dhx:schedule.
 # Patterns: HP-009 (advisory, exit 0), HP-046 (hookSpecificOutput.additionalContext),
-#           HP-055 (systemMessage RENDERS to the operator on UserPromptSubmit)
+#           HP-055 (systemMessage RENDERS to the operator on UserPromptSubmit),
+#           HP-089 (a send's delivery outcome is readable from the transcript after the hook began)
 #
 # OUTPUT CONTRACT: EXACTLY ONE JSON object on stdout, or NOTHING. Every error path exits 0
 # with no output. This shim holds NONE of that contract itself — the whole of it (the object
@@ -48,6 +49,21 @@ INPUT=$(cat)
 [ -n "${AGENT_ID:-}" ] && exit 0
 [ -n "${SESSION_ID:-}" ] || exit 0
 
+# Where the transcript ENDS right now — measured here, as early as the path is known, and
+# handed to the renderer with the path (2026-10-13, HP-089). The renderer's seen-marker records
+# it, and the first time that marker would suppress the list it reads the transcript forward
+# from here to learn whether this send reached the model: a sibling hook's block, CC's cancel
+# of this hook, or a queued prompt pulled back means it did not, and the list renders again.
+# CC records a timed-out hook's cancel 0.3-9.5 s after the 5 s timeout, so a renderer slow
+# enough to time out could measure AFTER that record and hide it; this shell, still alive, cannot.
+# GNU stat, then BSD stat; anything that is not a plain integer passes no offset, and the
+# renderer measures for itself. Parity: probe-schedule-wiring.sh [B22].
+TRANSCRIPT_OFFSET=""
+if [ -n "${TRANSCRIPT:-}" ]; then
+  TRANSCRIPT_OFFSET=$(stat -c %s -- "$TRANSCRIPT" 2>/dev/null || stat -f %z -- "$TRANSCRIPT" 2>/dev/null) || TRANSCRIPT_OFFSET=""
+  [[ "$TRANSCRIPT_OFFSET" =~ ^[0-9]+$ ]] || TRANSCRIPT_OFFSET=""
+fi
+
 # The cache-root override is what lets the probe drive this from a fixture instead of the
 # live cache. Same shape as dhx-cold-return-gate.sh's DHX_COLD_RETURN_CACHE_DIR — plus the
 # middle case (2026-09-25), the one cache-root rule shared with cross-repo store.resolveCacheDir:
@@ -87,5 +103,12 @@ command -v node >/dev/null 2>&1 || exit 0
 # health record only when it is set, so a hand run with a valid --event-hash can no longer
 # score a healthy session MISSING-REFERENCE (cross-repo render.cjs "HOOK ORIGIN, OR NO RECORD").
 # Set for this one invocation, never exported. Parity: probe-schedule-wiring.sh [B21].
-DHX_SCHEDULE_HOOK_ORIGIN=1 node "$RENDERER" prompt --session-id "$SESSION_ID" --event-hash "$EVENT_HASH" 2>/dev/null </dev/null || true
+# The argv is an ARRAY: a transcript path with spaces, quotes or a newline stays one element,
+# and an empty path passes no flag at all (an empty --transcript-path would be an empty path).
+RENDER_ARGS=(prompt --session-id "$SESSION_ID" --event-hash "$EVENT_HASH")
+if [ -n "${TRANSCRIPT:-}" ]; then
+  RENDER_ARGS+=(--transcript-path "$TRANSCRIPT")
+  [ -n "$TRANSCRIPT_OFFSET" ] && RENDER_ARGS+=(--transcript-offset "$TRANSCRIPT_OFFSET")
+fi
+DHX_SCHEDULE_HOOK_ORIGIN=1 node "$RENDERER" "${RENDER_ARGS[@]}" 2>/dev/null </dev/null || true
 exit 0
