@@ -10,8 +10,10 @@
 // Prints one record per landing, NUL-terminated fields: <landing>\0<written>\0<flag>\0<kind>\0<span>\0
 //   landing  the resolved path (realpath -m: symlinks followed where they stand, `..` physical)
 //   written  the target as the command spells it
-//   flag     '', 'multilink' (an in-place write to an existing file with a second hard link) or
-//            'unverified' (a recursive copy's existing destination could not be checked in full)
+//   flag     '', 'multilink' (an in-place write to an existing file with a second hard link),
+//            'unverified' (a recursive copy's existing destination could not be checked in full) or
+//            'unplaced' (a copy mode that keeps source path prefixes or changes depth: cp --parents,
+//            rsync -R / -d / --old-dirs / --files-from; landing is the destination, refused whole)
 //   kind     'append' (a `>>` / `N>>` / `&>>` redirect, or tee -a), 'remove' (an entry mv /
 //            rm / rmdir / unlink / rsync --remove-source-files takes away) or 'write' (everything
 //            else) — 2026-10-13, so the guard can admit appends only to an append-only allowlist
@@ -186,6 +188,11 @@ function perlTargets(w) {
   return (prog ? ops : ops.slice(1)).map((v) => ({ v, follow: false }));
 }
 
+// rsync options that follow a source link (operator ruling F2, 2026-10-13: --copy-unsafe-links is
+// treated as following every link), and the modes refused whole (F3). rsync 3.2.7 takes no
+// abbreviated long option and has no --no-copy-links (both measured: "unknown option").
+const RSYNC_DEREF = ['-L', '--copy-links', '-k', '--copy-dirlinks', '--copy-unsafe-links'];
+const RSYNC_UNPLACED = ['-R', '--relative', '-d', '--dirs', '--old-dirs', '--old-d', '--files-from'];
 // rsync: its own short options (-t is --times, -T DIR the temp dir). The destination is replaced
 // (follow false) but any matching file with a second hard link is changed in place; --temp-dir,
 // --backup-dir and --partial-dir (relative ones under the destination) and --log-file /
@@ -212,14 +219,19 @@ function rsyncTargets(w) {
   }
   if (remoteDest || ops.length < 2) return out;
   for (const l of copyLandings(ops, opts, g)) out.push({ v: l.v, follow: false, inplace: true, under: l.dir });
-  if (hasOpt(opts, '-r', '-a', '--recursive', '--archive')) {
+  // Path-keeping and depth-changing modes land where DEST/<name> does not say (operator ruling F3,
+  // 2026-10-13: refused whole, not modelled).
+  if (hasOpt(opts, ...RSYNC_UNPLACED)) out.push({ walk: { verb: 'rsync', root: dest, srcs: [], refuse: true } });
+  else if (hasOpt(opts, '-r', '-a', '--recursive', '--archive')) {
     const full = hasOpt(opts, '-K', '--keep-dirlinks', '-f', '-F', '-C', '--filter', '--exclude', '--include', '--exclude-from',
-      '--include-from', '--files-from', '--cvs-exclude') || opts.some(([n]) => n.startsWith('--delete') || n === '--del');
-    out.push({ walk: { verb: 'rsync', root: dest, srcs: srcs.filter((s) => !REMOTE.test(s)), full, dirlinks: hasOpt(opts, '-K', '--keep-dirlinks') } });
+      '--include-from', '--cvs-exclude') || opts.some(([n]) => n.startsWith('--delete') || n === '--del');
+    out.push({ walk: { verb: 'rsync', root: dest, srcs: srcs.filter((s) => !REMOTE.test(s)), full, dirlinks: hasOpt(opts, '-K', '--keep-dirlinks'),
+      deref: hasOpt(opts, ...RSYNC_DEREF) } });
   }
   return out;
 }
 
+const CP_NODEREF = new Set(['-P', '-H', '-d', '-a', '--no-dereference', '--archive']);
 // cp / mv / ln / link.
 function copyTargets(h, w) {
   const g = GRAMMAR[h];
@@ -243,10 +255,20 @@ function copyTargets(h, w) {
   // cp: writes through a final link and into an existing inode, unless it replaces the entry.
   const replace = hasOpt(opts, '--remove-destination', '-l', '--link', '-s', '--symbolic-link');
   for (const l of copyLandings(ops, opts, g)) out.push({ v: l.v, follow: !replace, inplace: !replace, under: l.dir });
-  if (hasOpt(opts, '-r', '-R', '-a', '--recursive', '--archive') && (tdir !== undefined || ops.length >= 2)) {
-    const noT = hasOpt(opts, '-T', '--no-target-directory');
-    out.push({ walk: { verb: 'cp', root: tdir !== undefined ? tdir : ops[ops.length - 1].v, srcs: (tdir !== undefined ? ops : ops.slice(0, -1)).map((o) => o.v),
-      into: tdir !== undefined, noT, replace } });
+  if (tdir === undefined && ops.length < 2) return out;
+  const root = tdir !== undefined ? tdir : ops[ops.length - 1].v;
+  // --parents lands at DEST/<the source's whole path>, not DEST/<name>: refused whole (operator ruling F3, 2026-10-13).
+  if (hasOpt(opts, '--parents')) { out.push({ walk: { verb: 'cp', root, srcs: [], refuse: true } }); return out; }
+  if (hasOpt(opts, '-r', '-R', '-a', '--recursive', '--archive')) {
+    // Links inside a source tree: the last of -L vs -P / -H / -d / -a wins (operator ruling F1;
+    // GNU cp 9.4, 19 spellings measured 2026-10-13). -H follows command-line operands only.
+    let deref = false;
+    for (const [n] of opts) {
+      if (n === '-L' || n === '--dereference') deref = true;
+      else if (CP_NODEREF.has(n)) deref = false;
+    }
+    out.push({ walk: { verb: 'cp', root, srcs: (tdir !== undefined ? ops : ops.slice(0, -1)).map((o) => o.v),
+      into: tdir !== undefined, noT: hasOpt(opts, '-T', '--no-target-directory'), replace, deref } });
   }
   return out;
 }
@@ -373,7 +395,8 @@ function byteSpan(cmd, span, target, utf8ok) {
 // and into a file with a second hard link; rsync changes a hard-linked file's permissions and,
 // with --keep-dirlinks, enters a link to a folder. Only the entries the copy can touch are checked
 // — each source name mapped onto the destination — so an unrelated link elsewhere in it (a lane's
-// node_modules pointing at main) is no veto. A source not known here, an rsync filter, --delete or
+// node_modules pointing at main) is no veto. A source link the copy follows is walked as the folder
+// it names (2026-10-13). A source not known here, an rsync filter, --delete or
 // --keep-dirlinks walks the whole existing destination instead. Past the entry budget, or on a
 // folder that cannot be read, the destination is reported 'unverified' and the guard denies.
 const WALK_BUDGET = Number(process.env.DHX_WT_WALK_BUDGET) > 0 ? Number(process.env.DHX_WT_WALK_BUDGET) : 5000;
@@ -392,6 +415,7 @@ function walkLandings(walks, home) {
       const rootRaw = res(wk.root, d);
       if (rootRaw === null) continue;
       const root = realpaths([rootRaw])[0];
+      if (wk.refuse) { out.push({ landing: root, written: wk.root, flag: 'unplaced', kind: 'write', span: '' }); continue; }
       try {
         walkOne(wk, root, wk.srcs.map((s) => (marked(s) ? null : res(s, d))), state, out);
       } catch (e) {
@@ -423,10 +447,16 @@ function walkOne(wk, root, srcs, state, out) {
     for (const name of fs.readdirSync(dir)) { tick(); const next = visit(`${dir}/${name}`, true); if (next) full(next); }
   };
   if (wk.full || srcs.some((s) => s === null || /[*?[]/.test(s))) { full(root); return; }
+  // A source link the copy follows (cp -L, rsync -L / -k / --copy-unsafe-links) is walked as what it
+  // names: a Dirent of a link is never a directory. One that names nothing or loops is skipped by
+  // the copy itself (cp and rsync both, measured 2026-10-13); any other error is 'unverified'.
+  const namesDir = (p) => {
+    try { return fs.statSync(p).isDirectory(); } catch (e) { if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(e.code)) return false; throw e; }
+  };
   const pair = (src, dst) => {
     for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
       tick();
-      const isDir = ent.isDirectory();
+      const isDir = ent.isDirectory() || (wk.deref === true && ent.isSymbolicLink() && namesDir(`${src}/${ent.name}`));
       const next = visit(`${dst}/${ent.name}`, isDir);
       if (isDir && next) pair(`${src}/${ent.name}`, next);
     }

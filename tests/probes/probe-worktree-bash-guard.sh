@@ -698,6 +698,53 @@ DHX_WT_WALK_BUDGET=1 _runf "$FWT" "cp -r $FX/src dst2"
 _assert_block "167: a destination past the walk budget → block"
 [[ "$OUT" == *"could not be checked in full"* ]] && { echo "OK   167: …and the deny says the tree could not be checked"; PASSED=$((PASSED + 1)); } \
   || { echo "FAIL 167: unverified deny wording — $OUT"; FAILED=$((FAILED + 1)); }
+# ── Source links the copy follows, and path-keeping copy modes (2026-10-13, docs/decisions.md "The
+# recursive-copy walk enters source links the copy follows; path-keeping copies are refused").
+# Cells marked RED-deref allowed on the guard at 851633e5. Every verdict matches what GNU cp 9.4 /
+# rsync 3.2.7 did to the main file on the same fixture (measured 2026-10-13, evidence dir
+# reports/2026-10-13-presteer-worktree-bash-guard-deref-walk-evidence/).
+mkdir -p "$FX/out"; echo o > "$FX/out/x"
+mkdir -p "$FX/lsrc"; ln -s "$FX/out" "$FX/lsrc/sub"                              # a source folder that is a link
+mkdir -p "$FWT/ldst/lsrc/sub"; ln -s "$FMAIN/main.txt" "$FWT/ldst/lsrc/sub/x"     # a main link under the followed path
+mkdir -p "$FX/rsrc/sub"; echo r > "$FX/rsrc/sub/x"                                # the same tree with a real folder
+mkdir -p "$FWT/rdst/rsrc/sub"; ln -s "$FMAIN/main.txt" "$FWT/rdst/rsrc/sub/x"
+mkdir -p "$FWT/hdst/sub"; ln "$FMAIN/main.txt" "$FWT/hdst/sub/x"                 # a hard link under rsync's followed path
+mkdir -p "$FX/dsrc"; ln -s "$FX/nothing-here" "$FX/dsrc/sub"                     # a source link that names nothing
+mkdir -p "$FWT/ddst/dsrc/sub"; ln -s "$FMAIN/main.txt" "$FWT/ddst/dsrc/sub/x"
+mkdir -p "$FWT/pa/b"; echo p > "$FWT/pa/b/x"; echo b/x > "$FWT/plist"
+_runf "$FWT" "cp -RL $FX/lsrc ldst";             _assert_block "168: RED-deref — cp -RL follows a source folder link onto a main link → block"
+_runf "$FWT" "cp -R $FX/rsrc rdst";              _assert_block "168: …the same tree with a real source folder → block"
+_runf "$FWT" "cp -R $FX/lsrc ldst";              _assert_allow "168: cp -R copies the source link itself (cp: cannot overwrite directory) → allow"
+_runf "$FWT" "cp -RH $FX/lsrc ldst";             _assert_allow "168: cp -RH follows command-line operands only → allow"
+_runf "$FWT" "cp -La $FX/lsrc ldst";             _assert_allow "168: cp -La — the later -a turns following off → allow"
+_runf "$FWT" "cp -RLP $FX/lsrc ldst";            _assert_allow "168: cp -RLP — the later -P wins → allow"
+_runf "$FWT" "cp -RLH $FX/lsrc ldst";            _assert_allow "168: cp -RLH — the later -H wins → allow"
+_runf "$FWT" "cp -RL --no-deref $FX/lsrc ldst";  _assert_allow "168: cp -RL --no-deref (abbreviated, later) → allow"
+_runf "$FWT" "cp -aL $FX/lsrc ldst";             _assert_block "168: RED-deref — cp -aL, the later -L wins → block"
+_runf "$FWT" "cp -RPL $FX/lsrc ldst";            _assert_block "168: RED-deref — cp -RPL → block"
+_runf "$FWT" "cp -RdL $FX/lsrc ldst";            _assert_block "168: RED-deref — cp -RdL → block"
+_runf "$FWT" "cp -R --deref $FX/lsrc ldst";      _assert_block "168: RED-deref — cp -R --deref (abbreviated) → block"
+_runf "$FWT" "cp -RL --preserve=links $FX/lsrc ldst"; _assert_block "168: RED-deref — --preserve=links leaves following on → block"
+_runf "$FWT" "cp -RL --remove-destination $FX/lsrc ldst"; _assert_allow "168: cp -RL --remove-destination replaces the link → allow"
+_runf "$FWT" "cp -RL $FX/dsrc ddst";             _assert_allow "168: a source link that names nothing is skipped by cp → allow"
+_runf "$FWT" "rsync -rL $FX/lsrc/ hdst/";        _assert_block "168: RED-deref — rsync -rL onto a hard link under the followed folder → block"
+_runf "$FWT" "rsync -ak $FX/lsrc/ hdst/";        _assert_block "168: RED-deref — rsync -ak (--copy-dirlinks) → block"
+_runf "$FWT" "rsync -a --copy-links $FX/lsrc/ hdst/"; _assert_block "168: RED-deref — rsync --copy-links → block"
+_runf "$FWT" "rsync -a --copy-unsafe-links $FX/lsrc/ hdst/"; _assert_block "168: RED-deref — rsync --copy-unsafe-links (every link followed) → block"
+_runf "$FWT" "rsync -a $FX/lsrc/ hdst/";         _assert_allow "168: rsync -a copies the source link itself → allow"
+_runf "$FWT" "cp -R --parents pa/b ./pdst";      _assert_block "168: RED-deref — cp -R --parents → block"
+[[ "$OUT" == *"keeps the source's path or changes the copy's depth"* ]] && { echo "OK   168: …and the deny names the copy mode"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL 168: unplaced deny wording — $OUT"; FAILED=$((FAILED + 1)); }
+_runf "$FWT" "cp --parents pa/b/x ./pdst";       _assert_block "168: RED-deref — single-file cp --parents → block"
+_runf "$FWT" "cp --parents -t ./pdst pa/b/x";    _assert_block "168: RED-deref — cp --parents -t DIR → block"
+_runf "$FWT" "rsync -aR pa/b/ ./pdst/";          _assert_block "168: RED-deref — rsync -R → block"
+_runf "$FWT" "rsync -a --relative pa/b/ ./pdst/"; _assert_block "168: RED-deref — rsync --relative → block"
+_runf "$FWT" "rsync -dp pa/ ./pdst/";            _assert_block "168: RED-deref — rsync -d → block"
+_runf "$FWT" "rsync -p --dirs pa/ ./pdst/";      _assert_block "168: RED-deref — rsync --dirs → block"
+_runf "$FWT" "rsync -p --old-dirs pa/ ./pdst/";  _assert_block "168: RED-deref — rsync --old-dirs → block"
+_runf "$FWT" "rsync -p --old-d pa/ ./pdst/";     _assert_block "168: RED-deref — rsync --old-d → block"
+_runf "$FWT" "rsync -p --files-from=plist pa/ ./pdst/"; _assert_block "168: RED-deref — rsync --files-from → block"
+_runf "$FWT" "rsync -aR pa/b/ host:/x/";         _assert_allow "168: rsync -R to another host → allow"
 rm -f "$GD/gsd-spawn-toplevel"; ln -s "$FMAIN/main.txt" "$GD/gsd-spawn-toplevel"
 _runf "$FWT" "echo x > $GD/gsd-spawn-toplevel"
 _assert_block "133: a sentinel that is a link onto a main file → block"

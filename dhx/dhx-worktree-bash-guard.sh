@@ -42,8 +42,11 @@
 #      THIS worktree's canonical root and inside the main checkout (sibling worktrees included)
 #      denies — a moved-away or deleted entry too (kind `remove`, operator ruling F2); so does an
 #      in-place write to a worktree file with a second hard link. A recursive cp / rsync also
-#      checks the existing destination entries on the copy's own path (F4); past its entry budget
-#      it reports `unverified` and denies. If the analysis cannot run, a write-shaped call is
+#      checks the existing destination entries on the copy's own path (F4), entering source links
+#      the copy follows (cp -L by last-wins, rsync -L / -k / --copy-unsafe-links); past its entry
+#      budget it reports `unverified` and denies. cp --parents and rsync -R / -d / --old-dirs /
+#      --files-from to a local destination are refused whole (`unplaced`, ruling F3 of the
+#      2026-10-13 source-link change). If the analysis cannot run, a write-shaped call is
 #      denied with the reason. docs/decisions.md "The worktree Bash guard judges cp, mv, rsync and
 #      the other file-changing commands (2026-10-13)".
 # Known gaps (stated, measured 2026-10-13):
@@ -370,6 +373,12 @@ if [[ -z "$REASON" ]]; then
     for (( i = 0; i < ${#REC[@]}; i += 5 )); do
       L="${REC[i]}" W="${REC[i+1]}" FLAG="${REC[i+2]}" KIND="${REC[i+3]}"
       WHERE=""
+      # A copy mode that keeps source path prefixes or changes depth (operator ruling F3,
+      # 2026-10-13): where it lands is not modelled, so it is refused wherever the destination is.
+      if [[ "$FLAG" == "unplaced" ]]; then
+        REASON="Worktree-leak guard: this Bash command copies into \`$W\` (resolves to $L) with an option that keeps the source's path or changes the copy's depth (cp --parents; rsync -R/--relative, -d/--dirs, --old-dirs, --files-from), so the guard cannot check where it lands for links or hard links into the main checkout $MAIN_C. Copy without that option into an explicit destination folder (mkdir -p it first), or make the change from a session whose cwd is the main checkout. cwd=$CWD command=$CMD"
+        break
+      fi
       if [[ "$INSIDE_OK" == "1" && ( "$L" == "$WT_C" || "$L" == "$WT_C"/* ) ]]; then
         [[ "$FLAG" == "multilink" ]] && WHERE="a file in this worktree with a second hard link, whose other name can sit in the main checkout"
         [[ "$FLAG" == "unverified" ]] && WHERE="a recursive copy into this worktree whose existing destination tree could not be checked in full (too many entries, or a folder it could not read) for links or hard links into the main checkout; copy into a fresh folder, or name the files"
