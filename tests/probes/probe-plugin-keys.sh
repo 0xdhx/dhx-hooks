@@ -21,6 +21,7 @@ CHECK='.enabledPlugins["dhx@dhx-local"] == true and (.extraKnownMarketplaces["dh
 # ---- A. Direct jq-check fixtures (no sym-health present) ----
 declare -a JQ_FIXTURES=(
   "healthy|ok|{\"enabledPlugins\":{\"dhx@dhx-local\":true,\"other\":true},\"extraKnownMarketplaces\":{\"dhx-local\":{\"source\":{\"source\":\"directory\",\"path\":\"/home/dhx/repos/hooks/dhx-plugin\"}}}}"
+  "delivered-through-current|ok|{\"enabledPlugins\":{\"dhx@dhx-local\":true},\"extraKnownMarketplaces\":{\"dhx-local\":{\"source\":{\"source\":\"directory\",\"path\":\"/home/dhx/.local/share/dhx-guards/current/dhx-plugin\"}}}}"
   "enabledPlugins-absent|MISSING|{\"enabledPlugins\":{\"other\":true},\"extraKnownMarketplaces\":{\"dhx-local\":{\"source\":{\"source\":\"directory\",\"path\":\"/home/dhx/repos/hooks/dhx-plugin\"}}}}"
   "enabledPlugins-false|MISSING|{\"enabledPlugins\":{\"dhx@dhx-local\":false},\"extraKnownMarketplaces\":{\"dhx-local\":{\"source\":{\"source\":\"directory\",\"path\":\"/home/dhx/repos/hooks/dhx-plugin\"}}}}"
   "marketplace-absent|MISSING|{\"enabledPlugins\":{\"dhx@dhx-local\":true},\"extraKnownMarketplaces\":{}}"
