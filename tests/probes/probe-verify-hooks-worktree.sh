@@ -127,6 +127,38 @@ check "[3a] git-common-dir resolver lands on main-repo path from worktree" \
 # --- Cleanup worktree before tmp removal -------------------------------------
 git -C "$FAKE_REPO" worktree remove -f "$WT" >/dev/null 2>&1 || true
 
+# --- Test 4: a new source not on main yet is PEND, never a failure (2026-10-13) -------
+# Since the 2026-10-12 cutover nothing deploys a hook before its first commit, so a MISS
+# here red-lined the probe tier for every new hook on its way in.
+cat > "$FAKE_REPO/dhx/sample-c.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "sample-c"
+EOF
+HOME="$FAKE_HOME" bash "$FAKE_REPO/scripts/verify-hooks.sh" >"$TMPROOT/pend.out" 2>&1
+check "[4a] uncommitted new source: exits 0" "0" "$?"
+check "[4b] uncommitted new source: one PEND line naming it" \
+      "1" "$(grep -c '^  PEND  sample-c\.sh' "$TMPROOT/pend.out")"
+check "[4c] uncommitted new source: no MISS line" \
+      "0" "$(grep -c '^  MISS' "$TMPROOT/pend.out")"
+# Pre-fix script: the last commit before PEND existed (pinned; a sha, never a moving ref).
+git -C "$REPO" show 53424ffa:scripts/verify-hooks.sh > "$TMPROOT/seed-vh.sh" 2>/dev/null
+if [[ ! -s "$TMPROOT/seed-vh.sh" ]] || grep -q 'PENDING' "$TMPROOT/seed-vh.sh"; then
+  check "[4d] negative control needs the pre-fix script at 53424ffa" "pre-fix" "unavailable"
+else
+  cp "$TMPROOT/seed-vh.sh" "$FAKE_REPO/scripts/.seed-vh.sh"
+  HOME="$FAKE_HOME" bash "$FAKE_REPO/scripts/.seed-vh.sh" >/dev/null 2>&1
+  check "[4d] negative control: the pre-fix script reds the same tree" "1" "$?"
+  rm -f "$FAKE_REPO/scripts/.seed-vh.sh"
+fi
+
+# --- Test 5: once on main, an unlinked source is MISS again -------------------
+git -C "$FAKE_REPO" -c user.email=probe@local -c user.name=probe add dhx/sample-c.sh >/dev/null 2>&1
+git -C "$FAKE_REPO" -c user.email=probe@local -c user.name=probe commit -q -m "add c" >/dev/null 2>&1
+HOME="$FAKE_HOME" bash "$FAKE_REPO/scripts/verify-hooks.sh" >"$TMPROOT/miss.out" 2>&1
+check "[5a] committed but unlinked: exits 1" "1" "$?"
+check "[5b] committed but unlinked: MISS names it" \
+      "1" "$(grep -c '^  MISS  sample-c\.sh' "$TMPROOT/miss.out")"
+
 echo ""
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]] || exit 1

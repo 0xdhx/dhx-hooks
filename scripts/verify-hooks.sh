@@ -10,7 +10,9 @@
 # anyway).
 # Reports:
 #   - OK      source is wired (shows the link name)
-#   - MISS    source exists, no symlink resolves to its delivered copy — prints the fix
+#   - PEND    source is not on main yet (a new hook before its first commit) — informational,
+#             never a failure: nothing can deploy it until it is committed (2026-10-13)
+#   - MISS    source is on main, no symlink resolves to its delivered copy — prints the fix
 #   - ORPHAN  symlink in hooks/ points into dhx/ or the deployed tree but the target is gone
 #   - COUNT   settings.json dhx hook command references (jq-resolved)
 #
@@ -52,6 +54,11 @@ SETTINGS="$(readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/d
 MISSING=0
 ORPHAN=0
 OK=0
+PENDING=0
+
+# Paths on main (the primary's HEAD), read once: a source absent from it is PEND, not MISS.
+declare -A ON_MAIN
+while IFS= read -r p; do ON_MAIN["$p"]=1; done < <(git -C "$REPO" ls-tree -r --name-only HEAD -- dhx dhx-plugin/plugins/dhx/hooks 2>/dev/null)
 
 # Build reverse index: canonical target -> link path, for every symlink in hooks/.
 declare -A WIRED
@@ -69,6 +76,11 @@ shopt -s nullglob
 for src in "$DHX_DIR"/*.sh "$DHX_DIR"/*.js "$PLUGIN_HOOKS_DIR"/*.sh; do
   rel=${src#"$REPO"/}
   name=$(basename "$src")
+  if [[ -z "${ON_MAIN[$rel]:-}" ]]; then
+    echo "  PEND  $name (not on main yet — commit it; the trigger deploys it; then: bash $REPO/scripts/deploy-dhx-hooks.sh link $rel)"
+    PENDING=$((PENDING+1))
+    continue
+  fi
   canonical=$(readlink -f "$LIVE/$rel" 2>/dev/null || true)
   if [[ -z "$canonical" || ! -f "$canonical" ]]; then
     echo "  MISS  $name (not in the delivered tree $LIVE — commit it to main; the trigger deploys it)"
@@ -125,6 +137,7 @@ fi
 echo ""
 if [[ $MISSING -eq 0 && $ORPHAN -eq 0 ]]; then
   echo "All ${OK} dhx hook sources wired."
+  (( PENDING > 0 )) && echo "${PENDING} new source(s) not on main yet (PEND above) — not a failure."
   echo ""
   if [[ "$LIVE" != "$REPO" ]]; then
     echo "A saved hook edit is not live: it reaches sessions once committed to"
@@ -136,7 +149,7 @@ if [[ $MISSING -eq 0 && $ORPHAN -eq 0 ]]; then
   echo "  ls ~/.cache/dhx/"
   exit 0
 else
-  echo "Issues: ${OK} ok, ${MISSING} missing, ${ORPHAN} orphan."
+  echo "Issues: ${OK} ok, ${MISSING} missing, ${ORPHAN} orphan, ${PENDING} pending."
   echo ""
   echo "After fixing, run /reload-plugins or restart the session — the"
   echo "plugin manifest does not hot-reload (HP-020)."
