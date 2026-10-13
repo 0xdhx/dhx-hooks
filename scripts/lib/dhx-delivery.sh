@@ -10,8 +10,11 @@
 #   - scripts/verify-hooks.sh, scripts/hooks-wiring-status.sh, dhx/dhx-health-check.sh — which root
 #     a ~/.claude/hooks link must resolve into (dd_live_root);
 #   - dhx/dhx-health-check.sh — the `hooks_delivery` health token (dd_health);
-#   - hooks that need the repo a deployed tree came from rather than the tree itself — the live
-#     plugin manifest and marketplace dir, which Claude Code reads from the repo (dd_source_repo).
+#   - the plugin manifest and marketplace dir Claude Code loads — the delivered tree's dhx-plugin/,
+#     through `current` once cut over (dd_marketplace_dir, dd_manifest; the keys heal writes it into
+#     settings, HP-087);
+#   - readers that need the repo a deployed tree came from rather than the tree itself, e.g. to
+#     derive the two above from a deployed copy of themselves (dd_source_repo).
 #
 # State under $DD_HOME (written only by scripts/deploy-dhx-hooks.sh):
 #   <sha>/                 an extracted, read-only tree; <sha>/.dhx-deploy is its stamp
