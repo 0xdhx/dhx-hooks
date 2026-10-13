@@ -492,7 +492,7 @@ cmd_check() {
   local faults=0 out=() cur="$DD_HOME/current" cur_sha main_sha want have mode
   say()   { out+=("$1"); }
   fault() { out+=("FAULT $1"); faults=$((faults + 1)); }
-  if dd_active; then mode="delivered (cut over $(stat -c %y "$DD_HOME/cutover.tsv" 2>/dev/null | cut -d. -f1))"
+  if dd_active; then mode="delivered (cut over $(date -u -r "$DD_HOME/cutover.tsv" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null))"
   else mode="staged (links still resolve into $REPO; run cutover to deliver)"; fi
   say "mode      $mode"
   main_sha=$(git -C "$REPO" rev-parse refs/heads/main)

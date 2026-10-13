@@ -232,6 +232,10 @@ ck 4 "$(grep -c . "$S/cutover.tsv" 2>/dev/null)" "[J5] cutover.tsv records the 4
 grep -qF "dhx-guard.sh"$'\t'"$R/dhx/dhx-guard.sh"$'\t'"$S/current/dhx/dhx-guard.sh" "$S/cutover.tsv" \
   && ok "[J6] a row carries <name> <pre-cutover target> <new target>" || bad "[J6] cutover row shape"
 D check --repo "$R" >"$T/j7.out" 2>&1; ck 0 "$?" "[J7] check is clean once delivered"
+# deploy.log stamps UTC; the mode line's cutover time must share the zone. TZ east of UTC so a
+# local-time render cannot pass by coincidence.
+grep -qF "delivered (cut over $(date -u -r "$S/cutover.tsv" +%Y-%m-%dT%H:%M:%SZ))" < <(TZ=Pacific/Kiritimati D check --repo "$R" 2>/dev/null) \
+  && ok "[J7b] the cutover time prints in UTC (ISO-8601 Z), the deploy.log zone" || bad "[J7b] cutover time not UTC: $(grep -m1 '^mode' "$T/j7.out")"
 dh() { ( . "$REAL/scripts/lib/dhx-delivery.sh"; dd_health ); }  # mkdir-gate: dd_health prints a health token, creates nothing
 ck ok "$(dh)" "[J8] dd_health ok"  # mkdir-gate: dh prints a health token, never a path
 guard_sh v7; g commit -q -am v7
