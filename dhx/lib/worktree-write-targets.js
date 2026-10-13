@@ -150,7 +150,9 @@ function candidates(list, home) {
   const res = [];
   for (const t of list) {
     let v = t.v;
-    if (!v || /[$`]/.test(v)) continue;
+    // Run-time targets were dropped in writes() on the parser's own flags. A `$` or backtick
+    // left here is a literal character ('link/$x', link/\$x), and that file is written.
+    if (!v) continue;
     if (v === '~' || v.startsWith('~/')) v = home + v.slice(1);
     else if (v.startsWith('~')) continue;                       // ~user: known only at run time
     if (path.isAbsolute(v)) { res.push({ ...t, raw: v }); continue; }

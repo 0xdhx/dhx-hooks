@@ -304,6 +304,16 @@ _runf "$FWT" "cat \"\$tmp\" >> \"\$CAPTURE_ABS\""
 _assert_allow "62: RESIDUAL (load-bearing) — a \$VAR target is not judged → allow"
 _runf "$FWT" "echo x > \"\$(true)link/main.txt\""
 _assert_allow "63: RESIDUAL — a target built by \$( ) is not judged, even when it leaks → allow"
+# A literal `$` or backtick in a quoted or escaped name is a file name, not an expansion
+# (close-review finding, 2026-10-13: these wrote into main past the target check).
+_runf "$FWT" "echo x > 'link/\$lit.txt'"
+_assert_block "63b: quoted literal \$ in a redirect target via link → block"
+_runf "$FWT" "echo x | tee 'link/\`b\`.txt'"
+_assert_block "63c: quoted literal backtick in a tee target via link → block"
+_runf "$FWT" "echo x > link/\\\$esc.txt"
+_assert_block "63d: escaped \\\$ in a redirect target via link → block"
+_runf "$FWT" "echo x > link/\$X"
+_assert_allow "63e: RESIDUAL — an unquoted \$X in the target is still not judged → allow"
 _runf "$FWT" "ls link/ 2>/dev/null; cat link/main.txt"
 _assert_allow "64: reads through the link, no write → allow"
 
