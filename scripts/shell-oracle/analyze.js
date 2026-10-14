@@ -644,6 +644,42 @@ const headOf = (words) => {
 };
 // Producers whose output is their own literal words (a heredoc reaches `cat` with no operand).
 const ECHOES = new Set(['echo', 'printf']);
+// Whether a tokenizer word expands when the shell holding it runs it: a `$( )` / backtick, a
+// parameter (`$X`, `${X}`) outside or inside double quotes. Quote removal is already done, so a
+// single-quoted `'… $(x) …'`, an escaped `\$X` or an ANSI-C `$'\x24X'` is literal.
+const tokenExpands = (t) => (t.subs && t.subs.length > 0) || t.expBare || t.expDouble;
+// Every pipeline stage a `|` / `|&` ends, in the string and in every text it nests (a quoted
+// word's content, a `$( )` / `<( )` body, a heredoc), as its word tokens less redirect targets,
+// with `taint` set when a shell expands the text holding it before reading it (`bash -c "… $X …"`).
+function pipeStages(c, tokenize) {
+  const out = [];
+  if (!tokenize) return out;
+  const todo = [[String(c), false]];
+  const seen = new Set();
+  while (todo.length) {
+    const [s, taint] = todo.pop();
+    if (seen.has(`${taint}\0${s}`)) continue;
+    seen.add(`${taint}\0${s}`);
+    let toks;
+    try { toks = tokenize(s).tokens || []; } catch { continue; }
+    let stage = [];
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i];
+      if (t.kind === 'word') {
+        if (!(i > 0 && toks[i - 1].kind === 'op' && !toks[i - 1].dup)) stage.push(t);
+        if (t.text && t.quoted !== 'none') todo.push([t.text, taint || tokenExpands(t)]);
+        for (const b of t.subs || []) todo.push([b, taint]);
+        if (t.procsub) todo.push([t.procsub, taint]);
+      } else if (t.kind === 'heredoc') {
+        todo.push([t.text, taint || !t.quoted]);
+      } else if (t.kind === 'sep') {
+        if (t.text === '|' || t.text === '|&') out.push({ words: stage, taint });
+        stage = [];
+      }
+    }
+  }
+  return out;
+}
 // A -c shell's identity for matching a traced shell to the extractor's: its name and options.
 const shellKey = (argv) => {
   const body = shellBody(argv);
@@ -702,7 +738,9 @@ function functionDefs(text, tokenize) {
 //           same-option shell the extractor saw, and such a shell's body is runtime (a word the
 //           extractor did not resolve, or an xargs replace string);
 //   stdin   every stdin-fed shell of that name the extractor saw is fed by a program (sed, jq,
-//           grep, a function — data, not its own words) or by a heredoc it flagged opaque.
+//           grep, a function — data, not its own words), by an echo / printf a word of which
+//           expands as it runs (`echo "$X"`, never a single-quoted `'… $(x) …'`), or by a heredoc
+//           it flagged opaque.
 // No carrier of the kind in the extractor's view (it missed the eval itself) → judged.
 function runtimeContext(ex, c = '', tokenize = null) {
   const cmds = (ex && ex.commands) || [];
@@ -710,6 +748,7 @@ function runtimeContext(ex, c = '', tokenize = null) {
   const evals = [];
   const bodies = [];
   const stdins = [];
+  let stages = null;
   const via = (k) => k.via || [];
   const expandedEval = cmds.some((k) => via(k)[0] === 'eval' && via(k)[1] === 'expanded');
   const xargsCmds = cmds.filter((k) => { const w = k.words || []; const h = headOf(w); return h >= 0 && baseName(w[h]) === 'xargs'; });
@@ -737,16 +776,34 @@ function runtimeContext(ex, c = '', tokenize = null) {
         const xr = via(k).includes('xargs') && xargsCmds.some((x) => { const r = xargsReplace(x.words || []); return r && body.includes(r); });
         bodies.push({ key: shellKey(rest), text: body, rt: (runtimeWord(body) && !resolved) || xr });
       } else if (mode === 'stdin' || (mode === 'script' && rest.slice(1).filter((a) => !/^-/.test(a)).every(mayVanish))) {
+        // The producer is the stage before this one: the nearest sibling scope below it. The
+        // extractor's scope counter is one sequence, so a `$( )` in that stage takes a number
+        // between the two (`echo $(cat f) | bash`: echo 0.1, cat 0.1.2, bash 0.3).
         const sc = String(k.scope || '');
         const m = /^(.*)\.(\d+)$/.exec(sc);
-        const prodScope = m && Number(m[2]) > 1 ? `${m[1]}.${Number(m[2]) - 1}` : null;
-        const prods = prodScope ? cmds.filter((x) => String(x.scope || '') === prodScope) : [];
+        let prodSeq = 0;
+        for (const x of m ? cmds : []) {
+          const n = /^(.*)\.(\d+)$/.exec(String(x.scope || ''));
+          if (n && n[1] === m[1] && Number(n[2]) < Number(m[2]) && Number(n[2]) > prodSeq) prodSeq = Number(n[2]);
+        }
+        const prods = prodSeq ? cmds.filter((x) => String(x.scope || '') === `${m[1]}.${prodSeq}`) : [];
+        // An echo's operands are runtime when a word expands as the producer runs it, read from
+        // the tokenizer's words for that stage — never from `$` in the dequoted text, which a
+        // single-quoted literal holds too (`echo 'git x; true "$(cat f)"' | bash` is literal).
+        // Every stage in the text whose words are these words must be literal; none found → the
+        // dequoted text's `$` / backtick decides, as it did before the tokenizer was read.
+        const echoRt = (pw, ph) => {
+          const at = (stages || (stages = pipeStages(c, tokenize)))
+            .filter((g) => g.words.length >= pw.length && g.words.slice(-pw.length).every((t, j) => t.text === pw[j]));
+          if (!at.length) return pw.slice(ph + 1).some(runtimeWord);
+          return at.some((g) => g.taint || g.words.slice(g.words.length - pw.length + ph + 1).some(tokenExpands));
+        };
         const lit = prods.length > 0 && prods.every((p) => {
           const pw = p.words || [];
           const ph = headOf(pw);
           if (ph < 0) return false;
           const pn = baseName(pw[ph]);
-          if (ECHOES.has(pn)) return !pw.slice(ph + 1).some(runtimeWord);
+          if (ECHOES.has(pn)) return !echoRt(pw, ph);
           return pn === 'cat' && pw.length === ph + 1;
         });
         const heredocRt = opaque.some((o) => / <<$/.test(via(o)[0] || '') || via(o)[0] === `${name} <<`);

@@ -27,12 +27,14 @@
 //    body or eval operand defines, and one in a shell exec'd after runtime text defined the
 //    name all stay judged, in synthetic traces and in real bash (sandboxed). A function defined
 //    in text a stdin shell read (BASH_SOURCE `main`) is judged as that shell's top level is,
-//    while a script file named `main` stays `script`.
+//    while a script file named `main` stays `script`. An echo / printf feeding a stdin shell
+//    gives it runtime text only when a word of it expands as it runs, read from the tokenizer's
+//    words: a single-quoted `'… "$(cat f)" …'` is literal, so the shell's commands are judged.
 //    POSITIVE CONTROL: every seed's refutation (the dd and device-write close reviews, the
 //    extractor unwraps, the tokenizer closes) is reported against the lib revision before its
 //    fix, and each literal-form control is clean there; NEGATIVE: every seed is clean at HEAD.
 // 2. Backs: docs/decisions.md 2026-10-08 shell-oracle rows (the oracle; its runtime origin) and
-//    the 2026-10-09 runtime-scope row; the 2026-10-14 stdin-shell-functions row;
+//    the 2026-10-09 runtime-scope row; the 2026-10-14 stdin-shell-functions and quoted-producer rows;
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -308,6 +310,56 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     ST(root, [100, 101], [100, 102], [102, ['bash']], [102, 103], [103, ['git', '--version']]),
     `${N(101)}echo 'git --version'\n${N(102)}bash\n${N(102)}git --version\n`),
   ['miss-exec:git'], 'runtime: control — a stdin shell fed literal text by echo is still judged');
+  // An echo producer is runtime only when a word of it expands as it runs, read from the
+  // tokenizer's words for that stage, never from a `$` in the dequoted text (2026-10-14
+  // quoted-dollar row): a single-quoted `'… "$(cat f)"'` is literal, so the shell's git is judged.
+  // Each cell is the same trace (the stdin shell 102 runs git) under a different string and view.
+  const stdin = (c, cmds) => run(c, cmds,
+    ST(root, [100, 101], [100, 102], [102, ['bash']], [102, 103], [103, ['git', '--version']]),
+    `${N(101)}echo x\n${N(102)}bash\n${N(102)}git --version\n`);
+  const BQ = 'git --version; true "$(cat f)"';
+  eq(stdin(`echo '${BQ}' | bash`, [[['echo', BQ], [], '0.1'], [['bash'], [], '0.2'], [['true', ''], ['| bash'], '0.2.3']]),
+    ['miss-exec:git'], 'quoted $: a single-quoted `$( )` in `echo \'…\' | bash` is literal text — git is judged');
+  eq(stdin(`printf '%s\\n' '${BQ}' | bash`, [[['printf', '%s\\n', BQ], [], '0.1'], [['bash'], [], '0.2']]),
+    ['miss-exec:git'], 'quoted $: the same through `printf \'%s\\n\' \'…\'`');
+  eq(stdin(`echo '${BQ}' 2>/dev/null | bash`, [[['echo', BQ], [], '0.1'], [['bash'], [], '0.2']]),
+    ['miss-exec:git'], 'quoted $: a producer with a redirect (its target is no word of the echo)');
+  // The heredoc feeds `sh`: a `bash` it fed would be a second, literal stdin `bash`, judged anyway.
+  eq(stdin(`sh <<'E'\necho '${BQ}' | bash\nE`, [[['sh']], [['echo', BQ], ['sh <<'], '0.1.2'], [['bash'], ['sh <<'], '0.1.3']]),
+    ['miss-exec:git'], 'quoted $: a producer inside a quoted heredoc');
+  eq(stdin(`bash -c 'echo '\\''${BQ}'\\'' | bash'`, [[['bash', '-c', `echo '${BQ}' | bash`]], [['echo', BQ], ['bash -c'], '0.1.2'], [['bash'], ['bash -c'], '0.1.3']]),
+    ['miss-exec:git'], 'quoted $: a producer inside a single-quoted `bash -c` body');
+  // The body above is itself runtime-looking, and a runtime body's text spelling `git` judges it
+  // anyway; a name the stdin text reaches through its own variable is judged only by this rule.
+  const BV = 'X=git; $X --version; true "$(cat f)"';
+  eq(stdin(`bash -c 'echo '\\''${BV}'\\'' | bash'`, [[['bash', '-c', `echo '${BV}' | bash`]], [['echo', BV], ['bash -c'], '0.1.2'], [['bash'], ['bash -c'], '0.1.3']]),
+    ['miss-exec:git'], 'quoted $: a producer inside a single-quoted `bash -c` body, its name not spelled there');
+  eq(stdin(`X=$(echo '${BQ}' | bash)`, [[['echo', BQ], ['$()'], '0.1.2'], [['bash'], ['$()'], '0.1.3']]),
+    ['miss-exec:git'], 'quoted $: a producer inside a `$( )`');
+  eq(stdin(`cat <(echo '${BQ}' | bash)`, [[['cat', '<(echo ...)']], [['echo', BQ], ['<()'], '0.1.2'], [['bash'], ['<()'], '0.1.3']]),
+    ['miss-exec:git'], 'quoted $: a producer inside a `<( )`');
+  eq(stdin(`echo '${BQ}' |& bash`, [[['echo', BQ], [], '0.1'], [['bash'], [], '0.2']]),
+    ['miss-exec:git'], 'quoted $: a producer piped by `|&`');
+  // Controls: a producer word that expands as it runs is runtime text.
+  eq(stdin('echo "$X" | bash', [[['echo', '$X'], [], '0.1'], [['bash'], [], '0.2']]),
+    [], 'quoted $: control — `echo "$X" | bash` is runtime');
+  eq(stdin('echo $X | bash', [[['echo', '$X'], [], '0.1'], [['bash'], [], '0.2']]),
+    [], 'quoted $: control — `echo $X | bash` is runtime');
+  // The extractor's scope counter is one sequence: the `$( )` takes 0.1.2, so the stage is 0.3.
+  eq(stdin('echo $(cat f) | bash', [[['cat', 'f'], ['$()'], '0.1.2'], [['echo', ''], [], '0.1'], [['bash'], [], '0.3']]),
+    [], 'quoted $: control — `echo $(cat f) | bash` is runtime (its producer is the nearest stage below, not seq − 1)');
+  eq(stdin(`echo '${BQ}'"$X" | bash`, [[['echo', `${BQ}$X`], [], '0.1'], [['bash'], [], '0.2']]),
+    [], 'quoted $: control — a word opening single-quoted but expanding later (`\'…\'"$X"`) is runtime');
+  eq(stdin(`bash -c "echo '$Y --version' | bash"`, [[['bash', '-c', "echo '$Y --version' | bash"]], [['echo', '$Y --version'], ['bash -c'], '0.1.2'], [['bash'], ['bash -c'], '0.1.3']]),
+    [], 'quoted $: control — a single-quoted word in a body its shell expands first (`bash -c "echo \'$Y\' | bash"`) is runtime');
+  eq(stdin(`sh <<E\necho '$Y --version' | bash\nE`, [[['sh']], [['echo', '$Y --version'], ['sh <<'], '0.1.2'], [['bash'], ['sh <<'], '0.1.3']]),
+    [], 'quoted $: control — a single-quoted word in an unquoted heredoc (bash expands it first) is runtime');
+  eq(stdin(`bash -c "X=\\$(echo '$Y --version' | bash)"`, [[['bash', '-c', "X=$(echo '$Y --version' | bash)"]], [['echo', '$Y --version'], ['bash -c', '$()'], '0.1.2.3'], [['bash'], ['bash -c', '$()'], '0.1.2.4']]),
+    [], 'quoted $: control — the same in a `$( )` of such a body (the expansion reaches every text it nests)');
+  eq(stdin(`echo "$Y --version" | bash; echo '$Y --version' | bash`, [[['echo', '$Y --version'], [], '0.1'], [['bash'], [], '0.2'], [['echo', '$Y --version'], [], '0.3'], [['bash'], [], '0.4']]),
+    [], 'quoted $: control — two producers with the same words, one expanding: the extractor\'s words cannot tell them apart, so runtime');
+  eq(stdin('x', [[['echo', '$X'], [], '0.1'], [['bash'], [], '0.2']]),
+    [], 'quoted $: control — a producer whose words no stage of the string holds falls back to the dequoted text\'s `$`');
   eq(run("bash -c 'git --version'", [[['bash', '-c', 'git --version']]],
     ST(root, [100, 102], [102, ['bash', '-c', 'git --version']], [102, 103], [103, ['git', '--version']]),
     `${N(100)}bash -c 'git --version'\n${N(102)}git --version\n`),
@@ -1001,6 +1053,11 @@ async function sandboxSections() {
         ['lr-gap-builtin', `trap 'if [[ $BASH_COMMAND == ". ./lib.sh" ]]; then builtin set +x; fi' DEBUG\nbash < <(printf '%s\\n' 'git --version')\n. ./lib.sh\n:`, RV, true, 'a literal `bash` before a DEBUG trap\'s `builtin set +x`'],
         ['lr-gap-exec', `trap 'if [[ $BASH_COMMAND == ". ./lib.sh" ]]; then exec 247>/dev/null; fi' DEBUG\nbash < <(printf '%s\\n' 'git --version')\n. ./lib.sh\n:`, 'bash(){ exec 247>>"$ORACLE_XT"; :; }\nbash\nunset -f bash\nbash < /dev/null\n', true, 'a literal `bash` before a trap moves the trace fd (`exec 247>/dev/null`)'],
         ['lr-gap-xtracefd', `trap 'if [[ $BASH_COMMAND == ". ./lib.sh" ]]; then BASH_XTRACEFD=2; fi' DEBUG\nbash < <(printf '%s\\n' 'git --version')\n. ./lib.sh\n:`, 'bash(){ BASH_XTRACEFD=247; :; }\nbash\nunset -f bash\nbash < /dev/null\n', true, 'a literal `bash` before a trap points BASH_XTRACEFD elsewhere'],
+        // A single-quoted `$( )` in an echo producer is literal text (2026-10-14 quoted-dollar row).
+        ['qd-echo', 'echo \'git --version; true "$(cat lib.sh)"\' | bash', 'true\n', true, 'a stdin shell fed `echo \'…"$(…)"\'` (a quoted `$`)'],
+        ['qd-printf', 'printf \'%s\\n\' \'git --version; true "$(cat lib.sh)"\' | bash', 'true\n', true, 'the same through `printf \'%s\\n\' \'…\'`'],
+        ['qd-ctl-var', 'X=\'git --version\'; echo "$X" | bash', 'true\n', 'runtime', 'control — `echo "$X" | bash`'],
+        ['qd-ctl-comsub', 'echo $(cat lib.sh) | bash', 'git --version\n', 'runtime', 'control — `echo $(cat f) | bash`'],
         ['lr-script', '. ./lib.sh', "bash -c 'git --version' | cat\n", 'script', 'control — a sourced stage\'s own in-place `bash -c`'],
         ['lr-script-fork', "( bash -c 'true a'; . ./lib.sh )", "bash -c 'git --version'\n", 'script', 'control — a `bash -c` the sourced file forks'],
       ]) {
