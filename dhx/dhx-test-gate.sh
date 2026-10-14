@@ -56,7 +56,9 @@
 #
 # Test runner detection: cascade. Config files → project type indicators →
 # subdir/monorepo config discovery → ambient tools → generic fallbacks. Fails
-# open if no runner found. The JS step runs the repo's declared package manager
+# open if no runner found. The ambient pytest run (no pytest config anywhere)
+# skips the paths git ignores, and subdir discovery skips gitignored configs —
+# see the `# --- Ambient pytest` block. The JS step runs the repo's declared package manager
 # (resolve_js_package_manager; fails open with a systemMessage if it is not on
 # PATH). Produces a TEST_RUNNER_ARGV array (no `eval`) that
 # run_runner() composes with the cgroup prefix + optional target + extra args,
@@ -542,14 +544,34 @@ walk_up_for_pytest_config() {
 # unambiguous config dir (relative, no leading ./) + return 0; on zero or
 # multiple matches echo nothing + return 1 (logging the ambiguous case). Only
 # reached when no root config/runner matched, so the find cost is bounded to
-# the already-misfiring layouts.
+# the already-misfiring layouts. Gitignored, untracked candidates are skipped.
 discover_subdir_pytest_rootdir() {
-  local f dir
+  local f dir _ci_rc _IN_WORK_TREE
   local -a dirs=()
+  _IN_WORK_TREE=$(git rev-parse --is-inside-work-tree 2>/dev/null)
   while IFS= read -r f; do
     [ -z "$f" ] && continue
     dir=$(dirname "$f"); dir="${dir#./}"
     [ "$dir" = "." ] && continue
+    # A gitignored, untracked config is scratch (a fixture repo under tmp/), not
+    # the project's: never anchor on it (2026-10-14). check-ignore exits 0 for an
+    # ignored path and 1 for one it does not ignore (a tracked file counts as not
+    # ignored). The project's repository answers first — it also reads a plain
+    # nested repo's .gitignore and ignores a nested repo under an ignored dir. A
+    # gitlink (submodule) makes it fail ("is in submodule"), so the repository
+    # owning the candidate's directory answers next. Any other exit keeps the
+    # candidate, logged when the project is a work tree (outside one every
+    # candidate errors).
+    _ci_rc=0; git check-ignore -q -- "$f" 2>/dev/null || _ci_rc=$?
+    if [ "$_ci_rc" -gt 1 ]; then
+      _ci_rc=0; git -C "${f%/*}" check-ignore -q -- "${f##*/}" 2>/dev/null || _ci_rc=$?
+    fi
+    if [ "$_ci_rc" -eq 0 ]; then
+      log "Subdir pytest config skipped (gitignored): ${f#./}"
+      continue
+    elif [ "$_ci_rc" -ne 1 ] && [ "$_IN_WORK_TREE" = "true" ]; then
+      log "Subdir pytest config ${f#./}: git check-ignore failed (rc $_ci_rc), kept"
+    fi
     case "$(basename "$f")" in
       pytest.ini)     dirs+=("$dir") ;;
       pyproject.toml) grep -qE '^\[tool\.pytest' "$f" 2>/dev/null && dirs+=("$dir") ;;
@@ -602,6 +624,7 @@ resolve_js_package_manager() {
 }
 
 IS_PYTEST=0
+AMBIENT_PYTEST=0
 DISCOVERED_ROOTDIR=""
 TEST_RUNNER_ARGV=()
 if [ -f "pytest.ini" ] || [ -f "pytest.toml" ] || [ -f ".pytest.toml" ]; then
@@ -644,6 +667,7 @@ elif DISCOVERED_ROOTDIR=$(discover_subdir_pytest_rootdir) && [ -n "$DISCOVERED_R
 elif "$PYTHON" -m pytest --version &>/dev/null 2>&1; then
   TEST_RUNNER_ARGV=("$PYTHON" -m pytest --tb=short -q)
   IS_PYTEST=1
+  AMBIENT_PYTEST=1
 elif ls tests/test_*.py &>/dev/null 2>&1 || ls test_*.py &>/dev/null 2>&1; then
   TEST_RUNNER_ARGV=("$PYTHON" -m unittest discover -v)
 elif [ -f "Makefile" ] && grep -q '^test:' Makefile 2>/dev/null; then
@@ -678,6 +702,38 @@ elif [ -n "$TEST_TARGET" ]; then
   RUN_TARGET="$TEST_TARGET"
 elif [ -n "$DISCOVERED_ROOTDIR" ]; then
   RUN_CWD="$PROJECT_DIR/$DISCOVERED_ROOTDIR"
+fi
+
+# --- Ambient pytest: skip what git ignores (2026-10-14) ---
+# With no pytest config, pytest walks every directory its default norecursedirs
+# does not name — gitignored scratch, fixture and plugin-cache trees included —
+# and one unparseable file there interrupts collection and blocks the stop (a
+# cross-repo worktree, 2026-10-14: 18 collection errors, all under gitignored
+# tmp/). The run loads lib/pytest-plugin/dhx_test_gate_ignore.py, which asks git
+# once for the ignored entries and answers pytest_ignore_collect from a set — see
+# its docstring for why not `--ignore` flags (per-path cost x list length, the
+# exec limit, symlinks, non-.py collectors). Eligible only when no `target` is
+# set (any target is an explicit scope, even a directory one), no root config
+# exists (incl. tox.ini [pytest], which the cascade's root checks skip), and
+# RUN_CWD is in a git work tree; the plugin itself goes inert if pytest still
+# resolves a config (an ancestor's). Not for a Windows interpreter: this dir's
+# path would not import there. Rides TEST_RUNNER_ARGV and the exported
+# PYTHONPATH, so the --last-failed run carries it. See the decisions.md row.
+_TG_PLUGIN_DIR="$_SELF_DIR/lib/pytest-plugin"
+if [ "$AMBIENT_PYTEST" = "1" ] && [ -z "$TEST_TARGET" ] && ! _has_pytest_cfg . && \
+   [ "$(git -C "$RUN_CWD" rev-parse --is-inside-work-tree 2>/dev/null)" = "true" ]; then
+  if [ ! -f "$_TG_PLUGIN_DIR/dhx_test_gate_ignore.py" ]; then
+    log "WARNING: ambient pytest plugin not found at '$_TG_PLUGIN_DIR' → gitignored paths NOT excluded"
+  else
+    case "$PYTHON" in
+      *.exe) log "Ambient pytest: Windows interpreter → gitignored paths not excluded" ;;
+      *)
+        export PYTHONPATH="$_TG_PLUGIN_DIR${PYTHONPATH:+:$PYTHONPATH}"
+        TEST_RUNNER_ARGV+=(-p dhx_test_gate_ignore)
+        log "Ambient pytest: excluding gitignored paths (-p dhx_test_gate_ignore)"
+        ;;
+    esac
+  fi
 fi
 
 # --- Cgroup wrap factory (single-sourced via dhx-cgroup-cap.sh) ---
