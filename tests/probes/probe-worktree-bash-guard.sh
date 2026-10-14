@@ -781,6 +781,50 @@ DHX_WT_WALK_BUDGET=1 _runf "$FWT" "cp -rT $FX/src2 ./in-empty"
 _assert_allow "169: RED-flagged — cp -rT into an existing EMPTY folder, budget 1 (source entries not counted) → allow"
 DHX_WT_WALK_BUDGET=1 _runf "$FWT" "rsync -a $FX/src2/ $FX/ext-empty/"
 _assert_allow "169: rsync into an existing empty outside folder, budget 1 → allow"
+# A flagged deny closes with its own fix, once, and nothing else (operator rulings of the deny-tail
+# change, 2026-10-13, evidence dir reports/2026-10-13-presteer-worktree-bash-guard-flagged-deny-tail-
+# evidence/). Before it, all four ended "Write inside this worktree, or make the change from a session
+# whose cwd is the main checkout.", and the in-lane two called the lane file outside the lane.
+# Location denies keep that ending (the two controls).
+FIX_ML='Write a new file instead: `cp --remove-destination`, or `mv` a fresh file over it (an `rm` earlier in the same command does not count).'
+FIX_UV='Copy into a fresh folder, or name the files.'
+_closing() {   # label, the exact closing sentence, 1 = also refuse "outside this session's worktree"
+  local r rest n=0 bad=""
+  r=$(jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<< "$OUT" 2>/dev/null)
+  r="${r% cwd=*}"
+  rest="$r"; while [[ "$rest" == *"$2"* ]]; do rest="${rest#*"$2"}"; n=$((n + 1)); done
+  [[ "$r" == *" $2" ]] || bad+=" does-not-end-with-the-fix"
+  [[ "$n" == "1" ]] || bad+=" fix-appears-${n}-times"
+  [[ "$r" == *"Write inside this worktree"* ]] && bad+=" generic-first-half"
+  [[ "$r" == *"session whose cwd is the main checkout"* ]] && bad+=" generic-second-half"
+  [[ "$3" == "1" && "$r" == *"outside this session's worktree"* ]] && bad+=" in-lane-called-outside"
+  if [[ -z "$bad" ]]; then echo "OK   $1"; PASSED=$((PASSED + 1))
+  else echo "FAIL $1 —$bad — $r"; FAILED=$((FAILED + 1)); fi
+}
+_runf "$FWT" "cp $FX/payload hl"
+_closing "170: in-lane hard link → closes with the write-a-new-file fix only" "$FIX_ML" 1
+DHX_WT_WALK_BUDGET=1 _runf "$FWT" "cp -r $FX/src dst2"
+_closing "170: in-lane unchecked copy → closes with the fresh-folder fix only" "$FIX_UV" 1
+_runf "$FWT" "cp $FX/payload $FX/ext/hl"
+_closing "170: outside hard link → closes with the write-a-new-file fix only" "$FIX_ML" 0
+DHX_WT_WALK_BUDGET=1 _runf "$FWT" "cp -r $FX/src $FX/ext"
+_closing "170: outside unchecked copy → closes with the fresh-folder fix only" "$FIX_UV" 0
+_ends() {   # label, the exact closing sentence a control keeps
+  local r
+  r=$(jq -r '.hookSpecificOutput.permissionDecisionReason // empty' <<< "$OUT" 2>/dev/null)
+  r="${r% cwd=*}"
+  [[ "$r" == *" $2" ]] && { echo "OK   $1"; PASSED=$((PASSED + 1)); } \
+    || { echo "FAIL $1 — $r"; FAILED=$((FAILED + 1)); }
+}
+_runf "$FWT" "cp $FX/payload $FMAIN/x.txt"
+_ends "170: control — a main-checkout location deny keeps its ending" \
+  "Write inside this worktree, or make the change from a session whose cwd is the main checkout."
+_runf "$FWT" "chmod +x ~/repo/main.txt"   # main.txt has hard links: a flag, but the location decides
+_ends "170: control — a multi-link file inside main keeps the location ending (replacing it is refused too)" \
+  "Write inside this worktree, or make the change from a session whose cwd is the main checkout."
+_runf "$FWT" "cp -R --parents pa/b ./pdst"
+_ends "170: control — a path-keeping copy deny keeps its ending" \
+  "Copy without that option into an explicit destination folder (mkdir -p it first), or make the change from a session whose cwd is the main checkout."
 rm -f "$GD/gsd-spawn-toplevel"; ln -s "$FMAIN/main.txt" "$GD/gsd-spawn-toplevel"
 _runf "$FWT" "echo x > $GD/gsd-spawn-toplevel"
 _assert_block "133: a sentinel that is a link onto a main file → block"

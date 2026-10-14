@@ -372,9 +372,11 @@ if [[ -z "$REASON" ]]; then
   if [[ "$ANALYSED" != "1" ]]; then
     REASON="Worktree-leak guard could not analyse this Bash command's write targets ($TARGETS_CLI failed, timed out or is missing), so a write from a worktree cwd is refused rather than left unchecked. Check that node runs and that file exists, then retry. cwd=$CWD command=$CMD"
   else
+    FIX_ML="Write a new file instead: \`cp --remove-destination\`, or \`mv\` a fresh file over it (an \`rm\` earlier in the same command does not count)."
+    FIX_UV="Copy into a fresh folder, or name the files."
     for (( i = 0; i < ${#REC[@]}; i += 5 )); do
       L="${REC[i]}" W="${REC[i+1]}" FLAG="${REC[i+2]}" KIND="${REC[i+3]}"
-      WHERE=""
+      WHERE="" FIX="" OUTSIDE=", outside this session's worktree $WT_C"
       # A copy mode that keeps source path prefixes or changes depth (operator ruling F3,
       # 2026-10-13): where it lands is not modelled, so it is refused wherever the destination is.
       if [[ "$FLAG" == "unplaced" ]]; then
@@ -382,8 +384,8 @@ if [[ -z "$REASON" ]]; then
         break
       fi
       if [[ "$INSIDE_OK" == "1" && ( "$L" == "$WT_C" || "$L" == "$WT_C"/* ) ]]; then
-        [[ "$FLAG" == "multilink" ]] && WHERE="a file in this worktree with a second hard link, whose other name can sit in the main checkout"
-        [[ "$FLAG" == "unverified" ]] && WHERE="a recursive copy into this worktree whose existing destination tree could not be checked in full (too many entries, or a folder it could not read) for links or hard links into the main checkout; copy into a fresh folder, or name the files"
+        [[ "$FLAG" == "multilink" ]] && WHERE="a file in this worktree with a second hard link, whose other name can sit in the main checkout" FIX="$FIX_ML" OUTSIDE=""
+        [[ "$FLAG" == "unverified" ]] && WHERE="a recursive copy into this worktree whose existing destination tree could not be checked in full (too many entries, or a folder it could not read) for links or hard links into the main checkout" FIX="$FIX_UV" OUTSIDE=""
       elif allowed "$L" "$KIND" "$FLAG"; then
         :
       elif [[ "$L" == "$MAIN_C"/.claude/worktrees/* ]]; then
@@ -396,9 +398,9 @@ if [[ -z "$REASON" ]]; then
       # the flagged-landings change, 2026-10-13): a hard link's other name, or a link deep in the
       # tree, can carry the write into main from anywhere.
       elif [[ "$FLAG" == "multilink" ]]; then
-        WHERE="a file with a second hard link (a second name for the same file) that this command changes in place; the guard cannot see where the other name is, and in the main checkout $MAIN_C it would change too. Write a new file instead: \`cp --remove-destination\`, or \`mv\` a fresh file over it (an \`rm\` earlier in the same command does not count)"
+        WHERE="a file with a second hard link (a second name for the same file) that this command changes in place; the guard cannot see where the other name is, and in the main checkout $MAIN_C it would change too" FIX="$FIX_ML"
       elif [[ "$FLAG" == "unverified" ]]; then
-        WHERE="a recursive copy into a folder whose existing tree could not be checked in full (too many entries, or a folder it could not read) for links or hard links into the main checkout $MAIN_C; copy into a fresh folder, or name the files"
+        WHERE="a recursive copy into a folder whose existing tree could not be checked in full (too many entries, or a folder it could not read) for links or hard links into the main checkout $MAIN_C" FIX="$FIX_UV"
       fi
       if [[ -n "$WHERE" ]]; then
         # Operator ruling F2 (re-asked 2026-10-13): every cwd counts, so a relative target after a
@@ -409,7 +411,9 @@ if [[ -z "$REASON" ]]; then
         fi
         VERB="writes"
         [[ "$KIND" == "remove" ]] && VERB="moves or deletes"
-        REASON="Worktree-leak guard: this Bash command $VERB \`$W\`, which resolves to $L — $WHERE, outside this session's worktree $WT_C (issue #36182 shell variant). The decision is made on the resolved path, so every spelling of it (absolute, through a symlink, ~, .., or after a cd) gets the same answer.$CD_NOTE Write inside this worktree, or make the change from a session whose cwd is the main checkout. cwd=$CWD command=$CMD"
+        # A flagged landing closes with its own fix only (operator rulings of the deny-tail change,
+        # 2026-10-13): the location remedy below would name a second fix, and inside the lane a wrong one.
+        REASON="Worktree-leak guard: this Bash command $VERB \`$W\`, which resolves to $L — $WHERE$OUTSIDE (issue #36182 shell variant). The decision is made on the resolved path, so every spelling of it (absolute, through a symlink, ~, .., or after a cd) gets the same answer.$CD_NOTE ${FIX:-Write inside this worktree, or make the change from a session whose cwd is the main checkout.} cwd=$CWD command=$CMD"
         break
       fi
     done
