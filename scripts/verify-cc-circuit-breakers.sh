@@ -59,8 +59,10 @@
 #      `.isBypassPermissionsModeAvailable` / `.forRemoteExecution` / `.excludedFromModeBypassAllow`
 #      run. One identifier-free line wherever the predicate lives, so inline and helper read the
 #      same; anchored on its own negated term `.excludedFromModeBypassAllow?.()!==!0` (the
-#      resolver's is `===!0`) and cut from the `(` opening the `"bypassPermissions"` test to the
-#      end of the expression. A new term, a dropped term or a second predicate site is a drift.
+#      resolver's is `===!0`) and cut from the start of the WHOLE expression that term ends (the
+#      `return` / `=` / `(` / `,` that opens it, found by a paren-depth walk back) to its end, so
+#      a conjunct ANDed in front of the `"bypassPermissions"` group is inside the cut. A new term
+#      — leading or trailing — a dropped term or a second predicate site is a drift.
 #
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
 # byte-identical, so every literal anchor hits twice; the registry reads the first hit, the
@@ -108,7 +110,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
-    -h|--help) sed -n '2,96p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,98p' "$0"; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
   shift
@@ -301,16 +303,23 @@ extract_resolver() {
 
 # --- 6. bypass predicate ---------------------------------------------------------------------
 # Anchor: the predicate's own negated term `.excludedFromModeBypassAllow?.()!==!0`, once per
-# bundle copy (the resolver's term is `===!0`, so it never matches here). Back up to the last
-# `"bypassPermissions"` literal before it and then to the `(` that opens that test; walk forward to
-# the end of the expression (a `,` `;` `}` at depth 0, or a `)` closing an outer group). The cut
-# must contain the anchor, or the window is not this predicate. Inline (<= 2.1.296) and helper
-# (2.1.300 `function <h>(e,n,r,s){return( … )}`) shapes print the same line. Copies collapse.
+# bundle copy (the resolver's term is `===!0`, so it never matches here). Walk BACK from the anchor
+# to the start of the whole expression it ends — paren depth tracked, string literals skipped —
+# stopping at the first depth-0 boundary: an unmatched `(`/`[`, a `,` `;` `{` `}` `:`, a ternary
+# `?`, a lone assignment `=`, an arrow `=>`, or the keyword `return`/`case`/`throw`/`yield`/
+# `else`/`do`. The cut starts there, NOT at the paren nearest `"bypassPermissions"`: a conjunct
+# ANDed in front of that group (`!e.newBypassExclusion&&( … )`) is exactly where CC would add a
+# bypass exclusion, and a cut starting at the paren dropped it while the snapshot stayed equal.
+# The last `"bypassPermissions"` before the anchor must lie inside the cut; walk forward to the
+# end of the expression (a `,` `;` `}` at depth 0, or a `)` closing an outer group), which must
+# lie past the anchor. A walk that reaches the lead-in's first byte without a boundary is a
+# failed extraction, never a shorter cut. Inline (<= 2.1.296) and helper (2.1.300
+# `function <h>(e,n,r,s){return( … )}`) shapes print the same line. Copies collapse.
 extract_bypass() {
-  local exe=$1 off chunk out seen="" found=0
+  local exe=$1 off chunk out seen="" found=0 lead=1000
   for off in $(command grep -aobF -- '.excludedFromModeBypassAllow?.()!==!0' "$exe" 2>/dev/null | cut -d: -f1); do
-    chunk=$(seek "$exe" $((off - 300)) 500)
-    out=$(printf '%s' "$chunk" | awk '
+    chunk=$(seek "$exe" $((off - lead)) $((lead + 200)))
+    out=$(printf '%s' "$chunk" | awk -v lead="$lead" '
       function norm(s,   o) {
         o = ""
         while (length(s) > 0) {
@@ -325,21 +334,51 @@ extract_bypass() {
       { buf = buf $0 }
       END {
         anchor = ".excludedFromModeBypassAllow?.()!==!0"
-        # This hit is the LAST occurrence starting inside the 300-byte lead-in (+1): an earlier
-        # site within reach must not stand in for it.
+        # This hit is the LAST occurrence starting inside the lead-in (+1): an earlier site
+        # within reach must not stand in for it.
         a = 0; h = buf; o = 0
-        while ((p = index(h, anchor)) > 0 && o + p <= 301) { a = o + p; o += p; h = substr(h, p + 1) }
+        while ((p = index(h, anchor)) > 0 && o + p <= lead + 1) { a = o + p; o += p; h = substr(h, p + 1) }
         if (!a) exit 1
         head = substr(buf, 1, a - 1)
         b = 0; h = head
         while ((p = index(h, "\"bypassPermissions\"")) > 0) { b += p; h = substr(h, p + 1) }
         if (!b) exit 1
-        s = 0; h = substr(head, 1, b - 1)
-        while ((p = index(h, "(")) > 0) { s += p; h = substr(h, p + 1) }
+        # Walk back to the start of the whole expression the anchor ends (see the comment above).
+        s = 0; depth = 0; i = a - 1
+        while (i >= 1) {
+          c = substr(buf, i, 1)
+          if (c == "\"" || c == "\047" || c == "`") {
+            i--; while (i >= 1 && substr(buf, i, 1) != c) i--
+            if (i < 1) break
+            i--; continue
+          }
+          if (c == ")" || c == "]") { depth++; i--; continue }
+          if (c == "(" || c == "[") { if (depth == 0) { s = i + 1; break }; depth--; i--; continue }
+          if (depth == 0) {
+            if (c == "," || c == ";" || c == "{" || c == "}" || c == ":") { s = i + 1; break }
+            if (c == "?") {
+              # `?.` optional chaining and `??` are operators inside the expression; a ternary is not.
+              if (substr(buf, i + 1, 1) == "." || substr(buf, i + 1, 1) == "?" || substr(buf, i - 1, 1) == "?") { i--; continue }
+              s = i + 1; break
+            }
+            if (c == ">" && substr(buf, i - 1, 1) == "=") { s = i + 1; break }
+            if (c == "=" && substr(buf, i - 1, 1) !~ /[=!<>]/ && substr(buf, i + 1, 1) !~ /[=>]/) { s = i + 1; break }
+            if (c ~ /[A-Za-z0-9_$]/) {
+              j = i; while (j > 1 && substr(buf, j - 1, 1) ~ /[A-Za-z0-9_$]/) j--
+              w = substr(buf, j, i - j + 1)
+              if (substr(buf, j - 1, 1) != "." && w ~ /^(return|case|throw|yield|else|do)$/) { s = i + 1; break }
+              i = j - 1; continue
+            }
+          }
+          i--
+        }
         if (!s) exit 1
+        while (substr(buf, s, 1) ~ /[ \t]/) s++
+        if (b < s) exit 1
         depth = 0; e = 0
         for (i = s; i <= length(buf); i++) {
           c = substr(buf, i, 1)
+          if (c == "\"" || c == "\047" || c == "`") { i++; while (i <= length(buf) && substr(buf, i, 1) != c) i++; continue }
           if (c == "(") depth++
           else if (c == ")") { depth--; if (depth < 0) { e = i - 1; break } }
           else if (depth == 0 && (c == "," || c == ";" || c == "}")) { e = i - 1; break }

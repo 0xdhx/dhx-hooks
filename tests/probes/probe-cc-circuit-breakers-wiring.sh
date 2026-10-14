@@ -26,7 +26,10 @@
 #    a read of the property with no bypass test before the `if(` is not the resolver (exit 2 when
 #    it is the only one), and the bypass predicate the reducer now calls as a helper is its own
 #    snapshot line: inline and helper print the same line, a new term is a DRIFT, and a build
-#    without the predicate's anchor is an EMPTY EXTRACTION.
+#    without the predicate's anchor is an EMPTY EXTRACTION. A conjunct ANDed in FRONT of the
+#    `"bypassPermissions"` group — helper or inline — is a DRIFT too (the cut starts at the whole
+#    expression, not at that group's paren), and a predicate whose start lies past the lead-in is
+#    an EMPTY EXTRACTION, never a shorter cut.
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
 #    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
 #    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06) and the
@@ -271,6 +274,52 @@ mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"
 sed -i 's/&&e.excludedFromModeBypassAllow?.()!==!0//' "$TMP/v/9.0.1"
 rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err"
 ck $? "T25 bypass predicate anchor gone: exit 2 EMPTY EXTRACTION, never a pass (rc=$rc)"
+rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
+
+# A conjunct ANDed in front of the "bypassPermissions" group sits where CC would add a bypass
+# exclusion. The cut used to start at the paren opening that group, so such a conjunct changed
+# behaviour while the snapshot — and the monitor's exit — stayed the same (close review of the
+# 2.1.300 re-keying, round 1: reports/2026-10-14-close-review-2026-10-14-cc-circuit-breakers-
+# 2-1-300-anchors-lost-evidence/round-1-soundness.sh, monitor rc=0 on this exact helper).
+mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
+python3 - "$TMP/v/9.0.0" "$INLINE_PRED" <<'PYCELL'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1]); pred = sys.argv[2]; s = p.read_text()
+assert s.count('U=' + pred + ';') == 1
+s = s.replace('U=' + pred + ';', 'U=helper(e,r,F,B);')
+s = s.replace('var Pse=', 'function helper(e,r,F,B){return ' + pred + '}\nvar Pse=')
+p.write_text(s)
+PYCELL
+HBASE="$TMP/helper-baseline.txt"
+bash "$MON" --print "$TMP/v/9.0.0" > "$HBASE" 2>/dev/null; hrc=$?
+cp "$TMP/v/9.0.0" "$TMP/v/9.0.1"
+sed -i 's/function helper(e,r,F,B){return (/function helper(e,r,F,B){return !e.newBypassExclusion\&\&(/' "$TMP/v/9.0.1"
+grep -qF 'function helper(e,r,F,B){return !e.newBypassExclusion&&(B==="bypassPermissions"||' "$TMP/v/9.0.1"
+ck $? "T26 fixture: the round-1 reproducer's prefixed helper is in the build"
+rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$HBASE" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
+[ "$hrc" = 0 ] && [ "$rc" = 1 ] && grep -q '> bypass !_.newBypassExclusion&&(_==="bypassPermissions"' "$TMP/err"
+ck $? "T26 a conjunct ANDed in FRONT of the bypassPermissions group in the helper: exit 1, diff names it (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+# Outside the reducer window, so only check 6 can see it: a leading run longer than the lead-in.
+cp "$TMP/v/9.0.0" "$TMP/v/9.0.1"
+LONG=$(for k in $(seq 1 140); do printf '!e.x%03d&&' "$k"; done)
+sed -i "s/function helper(e,r,F,B){return (/function helper(e,r,F,B){return ${LONG//&/\\&}(/" "$TMP/v/9.0.1"
+grep -qF "function helper(e,r,F,B){return ${LONG}(B===\"bypassPermissions\"||" "$TMP/v/9.0.1"
+ck $? "T27 fixture: the helper carries a ${#LONG}-byte leading run, longer than the 1000-byte lead-in"
+out=$(bash "$MON" --print "$TMP/v/9.0.1" 2>/dev/null); prc=$?
+rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$HBASE" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
+[ "$prc" = 2 ] && grep -q '^resolver answers ' <<<"$out" && ! grep -q '^bypass ' <<<"$out" \
+  && [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err"
+ck $? "T27 a helper predicate whose start lies past the lead-in: the bypass line, and only it, fails — exit 2 EMPTY EXTRACTION, never a shorter cut (rc=$rc)"
+rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
+
+mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"
+sed -i 's/,U=(B==="bypassPermissions"/,U=!e.newBypassExclusion\&\&(B==="bypassPermissions"/' "$TMP/v/9.0.1"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> bypass !_.newBypassExclusion&&(_==="bypassPermissions"' "$TMP/err"
+ck $? "T28 the same leading conjunct on the inline predicate (<= 2.1.296 shape): exit 1, diff names it (rc=$rc)"
 rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
 
 echo "--- C. the LIVE baseline still matches the newest installed build (informational if none) ---"
