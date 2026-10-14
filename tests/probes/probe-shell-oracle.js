@@ -781,6 +781,25 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     gap ? ['miss-exec:git'] : [], gap ? 'launch record: after a shell turns xtrace off, none of its records launches its children'
       : 'launch record: residual — a sourced not-found fork leaves its record first in line (it never execs)');
   }
+  // The trace stops other ways too: `set` / `shopt` behind `builtin` or `command [-p]`, a
+  // redirection-only `exec` (it can move fd 247; xtrace prints no redirections), BASH_XTRACEFD
+  // named at all (close review round 1, 2026-10-14: a DEBUG trap's `builtin set +x` hid git).
+  // Control: `command -v set +x` only looks `set` and `+x` up — no gap, so the residual stays hidden.
+  // words: the xtrace record; ex: the extractor's view (it unwraps `builtin` / `command`).
+  for (const [text, words, gap, ex = words] of [
+    ['builtin set +x', ['builtin', 'set', '+x'], true, ['set', '+x']],
+    ['command -p set +x', ['command', '-p', 'set', '+x'], true, ['set', '+x']],
+    ['command builtin shopt -uo xtrace', ['command', 'builtin', 'shopt', '-uo', 'xtrace'], true, ['shopt', '-uo', 'xtrace']],
+    ['exec 247>/dev/null', ['exec'], true],
+    ['unset BASH_XTRACEFD', ['unset', 'BASH_XTRACEFD'], true],
+    ['command -v set +x', ['command', '-v', 'set', '+x'], false],
+  ]) {
+    eq(run(`. ./lib.sh; ${text}; bash -c 'git --version'; :`, [[['.', './lib.sh']], [ex], [['bash', '-c', 'git --version']], [[':']]],
+      ST(root, [100, 101], [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]),
+      `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}PATH=/nonexistent bash -c 'git --version'\n${N(100, 1, { top: 100 })}${words.join(' ')}\n`
+        + `${N(100, 1, { top: 100 })}bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+    gap ? ['miss-exec:git'] : [], `launch record: \`${text}\` ${gap ? 'can stop the trace — its shell\'s records launch none of its children' : 'is a lookup that runs nothing — no gap'}`);
+  }
   // Inside function F, a record running F calls F again (bash finds the function first).
   eq(run(". ./lib.sh; unset -f bash; bash <<< 'git --version'; :", [[['.', './lib.sh']], [['unset', '-f', 'bash']], [['bash'], [], '0'], [[':']]],
     ST(root, [100, 101], [101, ['bash']], [101, 102], [102, ['git', '--version']]),
@@ -957,6 +976,38 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `stdin main (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // The record that launched a process, in real bash (2026-10-14; synthetic cells in section 2):
+      // each literal `git` must be reported (extractor minus git), each sourced one stays `script`.
+      // One shape per family the launch-record rewrite and its eight adversarial passes found.
+      const BG = 'bash(){ if [[ ${1-} == go ]]; then bash; else :; fi; }\nbash go\n';
+      const RV = 'bash(){ set -x; :; }\nbash\nunset -f bash\nbash < /dev/null\n';
+      for (const [id, c, lib, judged, what, file = 'lib.sh'] of [
+        ['lr-hide', "( . ./lib.sh; bash -c 'git --version' )", 'bash -c true\n', true, 'a subshell\'s in-place literal `bash -c` after a sourced `bash -c true`'],
+        ['lr-hide-true', "( . ./lib.sh; bash -c 'git --version' )", 'true\n', true, 'control — the same with a sourced `true`'],
+        ['lr-hide-fork', "( . ./lib.sh; bash -c 'git --version'; : )", 'bash -c true\n', true, 'control — the same literal `bash -c` forked'],
+        ['lr-s1', 'echo \'worker() { bash -c "git --version"; }; worker\' | bash', 'true\n', true, 'a `bash -c` a stdin stage\'s function forks (S1)'],
+        ['lr-same-argv', "( . ./lib.sh; bash -c 'git --version' )", "bash -c 'git --version'\n", true, 'a subshell\'s in-place `bash -c` after a sourced fork of the same argv'],
+        ['lr-fn-env', ". ./lib.sh; env bash -c 'git --version'; :", 'env() { :; }; env; unset -f env\n', true, 'a literal `env bash -c` after a sourced call of a function named `env`'],
+        ['lr-herestring', "bash <<< 'git --version; eval \"$(cat f)\"'", 'bash <<< true\n', true, 'a forked herestring shell whose runtime eval body runs `bash`', 'f'],
+        ['lr-postexec', "echo 'git --version; . ./lib.sh' | bash", 'bash\n', true, 'a stdin stage whose input later sources a `bash`'],
+        ['lr-retro', "( bash -c true; git --version; . ./lib.sh )", 'exec bash -c true\n', true, 'a literal command before a sourced `exec bash -c` replaced the subshell'],
+        ['lr-execa', ". ./lib.sh; unset -f bash; ( bash -c true; git --version; exec -a bash /bin/bash -c 'true b' )", "bash(){ :; }\nbash -c 'true b'\n", true, '`exec -a` after a sourced same-argv function call'],
+        ['lr-forward', ". ./lib.sh; unset -f bash; bash -c true; bash -c 'git --version'; :", "bash(){ :; }\nbash -c 'git --version'\n", true, 'a literal fork after an older sourced same-argv function call'],
+        ['lr-lookup', ". ./lib.sh; bash <<< 'git --version'; :", 'command -v bash\n', true, 'a literal `bash <<<` after a sourced `command -v bash`'],
+        ['lr-fn-command', ". ./lib.sh; unset -f command; bash <<< 'git --version'; :", 'command(){ :; }\ncommand -p bash\n', true, 'a literal `bash <<<` after a sourced call of a function named `command`'],
+        ['lr-recursion', ". ./lib.sh; unset -f bash; bash < <(printf '%s\\n' 'git --version'); :", BG, true, 'a literal `bash` after a sourced recursive function named `bash`'],
+        ['lr-gap', ". ./lib.sh\nunset -f bash\nset +x\nbash -c true\nbash -c true\nset -x\nbash < <(printf '%s\\n' 'git --version')\n:", BG, true, 'a literal `bash` after an untraced stretch (`set +x`)'],
+        ['lr-gap-builtin', `trap 'if [[ $BASH_COMMAND == ". ./lib.sh" ]]; then builtin set +x; fi' DEBUG\nbash < <(printf '%s\\n' 'git --version')\n. ./lib.sh\n:`, RV, true, 'a literal `bash` before a DEBUG trap\'s `builtin set +x`'],
+        ['lr-gap-exec', `trap 'if [[ $BASH_COMMAND == ". ./lib.sh" ]]; then exec 247>/dev/null; fi' DEBUG\nbash < <(printf '%s\\n' 'git --version')\n. ./lib.sh\n:`, 'bash(){ exec 247>>"$ORACLE_XT"; :; }\nbash\nunset -f bash\nbash < /dev/null\n', true, 'a literal `bash` before a trap moves the trace fd (`exec 247>/dev/null`)'],
+        ['lr-gap-xtracefd', `trap 'if [[ $BASH_COMMAND == ". ./lib.sh" ]]; then BASH_XTRACEFD=2; fi' DEBUG\nbash < <(printf '%s\\n' 'git --version')\n. ./lib.sh\n:`, 'bash(){ BASH_XTRACEFD=247; :; }\nbash\nunset -f bash\nbash < /dev/null\n', true, 'a literal `bash` before a trap points BASH_XTRACEFD elsewhere'],
+        ['lr-script', '. ./lib.sh', "bash -c 'git --version' | cat\n", 'script', 'control — a sourced stage\'s own in-place `bash -c`'],
+        ['lr-script-fork', "( bash -c 'true a'; . ./lib.sh )", "bash -c 'git --version'\n", 'script', 'control — a `bash -c` the sourced file forks'],
+      ]) {
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', file, lib]] }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        const has = got.includes('miss-exec:git');
+        ok(has === (judged === true) && !r.harnessError, `launch record (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
     }
     const seeds = JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'fixtures', 'shell-oracle', 'seeds.json'), 'utf8'));

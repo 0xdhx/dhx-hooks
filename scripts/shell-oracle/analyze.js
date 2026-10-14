@@ -468,15 +468,44 @@ function runKey(words) {
   return JSON.stringify([baseName(argv0), ...words.slice(k + 1)]);
 }
 
-// Whether a record turns xtrace off (`set +x`, `set +o xtrace`, `shopt -uo xtrace`): what the
-// shell runs next is untraced until it turns it back on, so its records no longer line up with
-// its forks — nothing after it can be matched by position (Codex pre-steer pass 8, 2026-10-14).
+// Whether a record can stop the trace reaching the oracle — `set +x`, `set +o xtrace`, `shopt -uo
+// xtrace` (bare, or behind `builtin` / `command [-p]`), a redirection-only `exec`, or BASH_XTRACEFD
+// named at all: what the shell runs next may be untraced until it is restored, so its records no
+// longer line up with its forks — nothing after it can be matched by position (Codex pre-steer pass
+// 8, 2026-10-14; the wrapped and fd forms, close review round 1). Read wide on purpose: a gap costs
+// launches (a false finding at worst), a missed one lets a later record launch a literal command.
 function xtraceOff(r) {
   const w = r.words;
-  if (w[0] === 'set') return w.slice(1).some((x, i, a) => /^\+[A-Za-z]*x/.test(x) || (x === '+o' && a[i + 1] === 'xtrace'));
-  if (w[0] === 'shopt') {
-    const o = w.slice(1).filter((x) => /^-[a-z]+$/.test(x)).join('');
-    return w.includes('xtrace') && o.includes('u') && o.includes('o');
+  // The trace leaves fd 247 (prelude.bash): any word naming BASH_XTRACEFD — an assignment, `declare`, `unset`.
+  if (w.some((x) => x.includes('BASH_XTRACEFD'))) return true;
+  let k = 0;
+  while (k < w.length && ASSIGN.test(w[k])) k++;
+  // `builtin` and `command [-p]` run the builtin all the same; `command -v`/`-V` only looks it up.
+  for (;;) {
+    if (w[k] === 'builtin') { k++; if (w[k] === '--') k++; continue; }
+    if (w[k] === 'command') {
+      for (k++; k < w.length && /^-./.test(w[k]); k++) {
+        if (w[k] === '--') { k++; break; }
+        if (/[^p]/.test(w[k].slice(1))) return false;
+      }
+      continue;
+    }
+    break;
+  }
+  const a = w.slice(k + 1);
+  if (w[k] === 'set') return a.some((x, i) => /^\+[A-Za-z]*x/.test(x) || (x === '+o' && a[i + 1] === 'xtrace'));
+  if (w[k] === 'shopt') {
+    const o = a.filter((x) => /^-[a-z]+$/.test(x)).join('');
+    return a.includes('xtrace') && o.includes('u') && o.includes('o');
+  }
+  // A redirection-only `exec` (xtrace prints no redirections) can move or close fd 247.
+  if (w[k] === 'exec') {
+    let j = 0;
+    for (; j < a.length && /^-./.test(a[j]); j++) {
+      if (a[j] === '--') { j++; break; }
+      if (a[j].endsWith('a')) j++;
+    }
+    return j >= a.length;
   }
   return false;
 }
