@@ -24,11 +24,12 @@ Policy:
                wording is checked afresh. A turn (the payload's `prompt_id`, else
                the session) is refused at most MAX_TURN_REFUSALS times, so a model
                that keeps rewording without repairing cannot loop.
-  unenrolled   allowed and logged. When REFUSE_UNREGISTERED is on, an unenrolled
+  unenrolled   allowed and logged, except (REFUSE_UNREGISTERED) an unenrolled
                widget with a question opening `F<n>` (the mini fork-id pin) is
-               refused once the same way, to prompt the missing registration.
-               Off by default until the skills-side registration step ships;
-               DHX_MINI_ORPHAN_REFUSE_UNREGISTERED=1/0 overrides.
+               refused once the same way (verdict `unregistered`), to prompt the
+               missing registration: a rejected register call does not stop the
+               widget called in the same message. On since skills 4447c0972 made
+               mini register; DHX_MINI_ORPHAN_REFUSE_UNREGISTERED=0/1 overrides.
 
 Every widget is logged, one JSON object per line, to $DHX_MINI_ORPHAN_LOG
 (default ~/.cache/dhx/mini-orphan-guard.jsonl), beside the helper's `register`
@@ -47,7 +48,7 @@ import dhx_orphan_scan as scan  # noqa: E402 — the module sits beside this fil
 
 LOG = scan.LOG
 MAX_TURN_REFUSALS = 2
-REFUSE_UNREGISTERED = False
+REFUSE_UNREGISTERED = True
 UNREGISTERED = "unregistered"
 REGISTER_CMD = "python3 -B ~/.local/share/dhx-guards/current/dhx/dhx_orphan_scan.py --register"
 
