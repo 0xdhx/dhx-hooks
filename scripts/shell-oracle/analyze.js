@@ -251,7 +251,7 @@ function origin(st, pid, at, rt = null) {
   return 'program';
 }
 
-// --- bash xtrace (PS4 = '+\x01$BASHPID\x03$BASH_SOURCE\x04$FUNCNAME\x05$BASH_SUBSHELL\x02 ') ---
+// --- bash xtrace (PS4 = '+\x01$BASHPID\x03$BASH_SOURCE\x04$FUNCNAME\x05$BASH_SUBSHELL\x06<head of $BASH_COMMAND>\x02 ') ---
 // xtrace repeats PS4's first character once per indirection level: an `eval` body, a sourced
 // file, a `$( )` / `<( )` body each trace one `+` deeper than the command that opened them.
 // BASH_SUBSHELL counts `$( )` / `<( )` / `( )` subshells but not pipeline stages, so depth minus
@@ -293,20 +293,46 @@ function xtraceWords(s) {
 function parseXtrace(text) {
   const recs = [];
   // Markers are found ANYWHERE: a record can land between two chunks of another's line.
-  const re = /(\+*)\x01(\d+)\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+))?)?\x02 /g;
+  const re = /(\+*)\x01(\d+)\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+)(?:\x06([^\x02\n]*))?)?)?\x02 /g;
   const marks = [...text.matchAll(re)];
   for (let k = 0; k < marks.length; k++) {
     const m = marks[k];
     const start = m.index + m[0].length;
     const end = k + 1 < marks.length ? marks[k + 1].index : text.length;
     recs.push({ pid: Number(m[2]), depth: m[1].length || 1, source: m[3], fn: m[4] || '', sub: Number(m[5] || 0),
-      words: xtraceWords(text.slice(start, end)) });
+      bc: m[6] === undefined ? null : m[6], words: xtraceWords(text.slice(start, end)) });
   }
   return recs;
 }
 
 const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/;
 const ARRAY_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*\+?=\(/;
+
+// A record's head word, as its runtime text would name it: past assignments and builtin
+// wrappers, but not external ones (`timeout 5 git` → `timeout`); null for an assignment alone
+// or an array literal, which run nothing.
+function headWord(words) {
+  if (words.length && ARRAY_ASSIGN.test(words[0])) return null;
+  let i = 0;
+  while (i < words.length && ASSIGN.test(words[i])) i++;
+  while (i < words.length && BUILTIN_WRAPPERS.has(words[i])) { i++; while (i < words.length && /^-/.test(words[i])) i++; }
+  return i < words.length ? baseName(words[i]) : null;
+}
+
+// Whether a record ran inside a trap action. While bash runs one — and everything it calls, a
+// `$( )` it forks included — $BASH_COMMAND keeps the command the trap interrupted (bash(1),
+// BASH_COMMAND), so PS4's first word of it (`bc`) cannot have produced the record's own first
+// word. A `bc` that could have — the same word, or one holding quoting or an expansion, or an
+// assignment (`FOO=1 env true` traces two records, both `FOO=1`) — is not a trap's; neither is a
+// clause header (`for`, `case`: bash leaves $BASH_COMMAND stale there), nor a trace without the
+// field. Misread, a runtime record is judged: a false finding, never a hidden one.
+function inTrap(r) {
+  const bc = r.bc;
+  const w = r.words[0];
+  if (!bc || w === undefined || CLAUSE_HEADS.has(w) || w === 'while' || w === 'until' || w === 'if') return false;
+  if (bc === w || baseName(bc) === baseName(w) || ASSIGN.test(bc) || /[$`\\'"{}*?[\]~]/.test(bc)) return false;
+  return true;
+}
 
 // The command an xtrace record runs, or null (assignment only, clause header, a wrapper whose
 // payload is its own record / execve, `command -v`).
@@ -560,6 +586,7 @@ function runtimeContext(ex, c = '', tokenize = null) {
     const m = t.text && /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(t.text);
     if (m) (assigned.get(m[1]) || assigned.set(m[1], []).get(m[1])).push(t.text.slice(m[0].length));
   }
+  const runNames = new Map();
   const trapNames = new Set();
   const trapText = cmds.map((k) => {
     const w = k.words || [];
@@ -656,6 +683,15 @@ function runtimeContext(ex, c = '', tokenize = null) {
       return false;
     },
     spells: (name) => spelled(carrierText, name) || trapNames.has(name) || spelled(trapText, name),
+    // Whether runtime text bash actually ran (an `eval` record's operand, as xtrace printed it)
+    // names `name`: spelled in it, or one of its words (nested texts too) is that name.
+    names: (text, name) => {
+      if (!text || !name) return false;
+      if (spelled(text, name)) return true;
+      let w = runNames.get(text);
+      if (!w) runNames.set(text, (w = words(text, new Set())));
+      return w.has(name);
+    },
     trapNames,
     definedFunctions: (text) => functionDefs(text, tokenize),
     attach: (s, l, xt) => {
@@ -766,6 +802,11 @@ function shellImages(xt, st, rt, launch) {
 //     that image or one forked from it — or, once it was exported
 //     (`export -f`, `declare -fx`), in a shell that image or its process starts — unless the
 //     string itself defines a function of that name (runtimeContext litFns).
+// Each excuse also needs the runtime text it rests on — the eval operand as xtrace printed it, or
+// the eval text that defined the function — to name the record's head word (runtimeContext
+// names): placed there by FUNCNAME and depth alone, a record is not that text. A record inside a
+// trap action ($BASH_COMMAND, inTrap) is never excused, nor one whose command a literal trap
+// action spells (trapNames).
 // Records are in write order (one O_APPEND file), so "inside the window" is a stream position.
 // `launch`: launchSources(st, xt), and `rt` attached — shellImages needs both.
 function markRuntime(xt, st, rt, launch = new Map()) {
@@ -789,7 +830,8 @@ function markRuntime(xt, st, rt, launch = new Map()) {
   const born = new Map();
   const rtFns = new Map();
   const exported = new Map();
-  const add = (m, name, k) => (m.get(name) || m.set(name, new Set()).get(name)).add(k);
+  // name → (image → the runtime text that defined it there): the latest definition wins.
+  const add = (m, name, k, text) => (m.get(name) || m.set(name, new Map()).get(name)).set(k, text);
   const descends = (pid, a) => {
     for (let p = pid, g = 0; p !== null && p !== undefined && g < 4096; g++) {
       if (p === a) return true;
@@ -798,15 +840,17 @@ function markRuntime(xt, st, rt, launch = new Map()) {
     }
     return false;
   };
-  // Whether `name`, in image `k`, is a function runtime eval text defined.
-  const rtFn = (name, k) => {
+  // The runtime eval text that defined function `name` as image `k` sees it, or null.
+  const rtFnText = (name, k) => {
     const def = rtFns.get(name);
-    if (def) for (let a = k, g = 0; a && g < 4096; a = img.parent(a), g++) if (def.has(a)) return true;
-    for (const e of exported.get(name) || []) {
-      if (img.pid(k) === img.pid(e) ? img.n(k) > img.n(e) : descends(img.pid(k), img.pid(e))) return true;
+    if (def) for (let a = k, g = 0; a && g < 4096; a = img.parent(a), g++) if (def.has(a)) return def.get(a);
+    for (const [e, text] of exported.get(name) || []) {
+      if (img.pid(k) === img.pid(e) ? img.n(k) > img.n(e) : descends(img.pid(k), img.pid(e))) return text;
     }
-    return false;
+    return null;
   };
+  // Whether `name`, in image `k`, is a function runtime eval text defined.
+  const rtFn = (name, k) => rtFnText(name, k) !== null;
   for (const r of xt) {
     const k = img.of.get(r);
     let s = stacks.get(k);
@@ -819,7 +863,7 @@ function markRuntime(xt, st, rt, launch = new Map()) {
         if (!as) continue;
         let w = null;
         for (let j = as.length - 1; j >= 0 && !w; j--) if (as[j].rt && level(r) > as[j].d - as[j].sub) w = as[j];
-        if (w) born.set(k, { fn: w.fn, lvl: w.d - w.sub + 1 });
+        if (w) born.set(k, { fn: w.fn, lvl: w.d - w.sub + 1, text: w.text });
         break;
       }
     }
@@ -827,26 +871,38 @@ function markRuntime(xt, st, rt, launch = new Map()) {
     const top = s[s.length - 1];
     const b = born.get(k);
     const fnOk = (w) => !r.fn || r.fn === w.fn || rtFn(r.fn, k);
+    const rc = recordCommand(r.words);
+    // Every excuse below also needs the runtime text it rests on — the eval operand bash ran, or
+    // the eval text that defined the function the record runs in — to name the record's command
+    // (its head word, wrappers included, so `timeout 5 git` needs `timeout`). A record the text
+    // does not name is not that text, however FUNCNAME and depth place it: a literal trap action
+    // in any spelling the trap reader misses (`{git,--version}`), a name a runtime word built
+    // (`$C`, a false finding). A record with no head word (an assignment) runs nothing.
+    const head = headWord(r.words);
+    const fnText = r.fn ? rtFnText(r.fn, k) : null;
+    const names = (text) => head === null || rt.names(text, head);
+    const textOf = (w) => (r.fn && r.fn !== w.fn && fnText !== null ? fnText : w.text);
     let runtime = false;
     if (r.fn && rt.litFns.has(r.fn)) runtime = false;
-    else if (b && level(r) === b.lvl && minLvl.get(`${k}\0${r.fn}`) === b.lvl) runtime = fnOk(b);
-    else if (top && top.rt && r.depth === top.d + 1) runtime = fnOk(top);
-    else if (r.fn && rtFn(r.fn, k) && fnBody(r, k)) runtime = true;
-    const rc = recordCommand(r.words);
+    else if (b && level(r) === b.lvl && minLvl.get(`${k}\0${r.fn}`) === b.lvl) runtime = fnOk(b) && names(textOf(b));
+    else if (top && top.rt && r.depth === top.d + 1) runtime = fnOk(top) && names(textOf(top));
+    else if (fnText !== null && fnBody(r, k)) runtime = names(fnText);
     // A command a literal trap action runs is the string's (runtimeContext trapNames) — here, not
-    // only at the verdict, so a shell such a record launches is not runtime either.
+    // only at the verdict, so a shell such a record launches is not runtime either. So is any
+    // record $BASH_COMMAND places inside a trap action (inTrap), however the action spells it.
     if (runtime && rc && rt.trapNames && rt.trapNames.has(rc.name)) runtime = false;
+    if (runtime && inTrap(r)) runtime = false;
     r.runtime = runtime;
     if (rc) lastCall.set(`${k}\0${rc.name}`, r.depth);
     if (rc && rc.name === 'eval') {
       const text = rc.words.slice(1).join(' ');
       const wrt = runtime || rt.evalRuntime(text);
-      s.push({ d: r.depth, sub: r.sub || 0, rt: wrt, fn: r.fn });
-      if (wrt) for (const f of rt.definedFunctions(text)) if (!rt.litFns.has(f)) add(rtFns, f, k);
+      s.push({ d: r.depth, sub: r.sub || 0, rt: wrt, fn: r.fn, text });
+      if (wrt) for (const f of rt.definedFunctions(text)) if (!rt.litFns.has(f)) add(rtFns, f, k, text);
     } else if (rc && (rc.name === 'export' || rc.name === 'declare' || rc.name === 'typeset')) {
       const opts = rc.words.slice(1).filter((w) => /^-[A-Za-z]+$/.test(w)).join('');
       if (/f/.test(opts) && !/n/.test(opts) && (rc.name === 'export' || /x/.test(opts))) {
-        for (const n of rc.words.slice(1)) if (!/^-/.test(n) && rtFn(n, k)) add(exported, n, k);
+        for (const n of rc.words.slice(1)) if (!/^-/.test(n) && rtFn(n, k)) add(exported, n, k, rtFnText(n, k));
       }
     }
   }

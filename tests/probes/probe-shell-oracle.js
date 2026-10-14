@@ -258,8 +258,9 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
 // `runtime`, never a finding. Every positive below has a control whose text IS literal in the
 // string, run through the same carrier with the body left unextracted: it must stay a miss.
 {
-  // N(pid, depth, src, fn, sub): the PS4 marker at an xtrace depth, with BASH_SOURCE, FUNCNAME, BASH_SUBSHELL.
-  const N = (pid, depth = 1, { src = '', fn = '', sub = 0 } = {}) => `${'+'.repeat(depth)}\x01${pid}\x03${src}\x04${fn}\x05${sub}\x02 `;
+  // N(pid, depth, src, fn, sub, bc): the PS4 marker at an xtrace depth, with BASH_SOURCE, FUNCNAME,
+  // BASH_SUBSHELL and the first word of BASH_COMMAND (omitted: a trace from before that field).
+  const N = (pid, depth = 1, { src = '', fn = '', sub = 0, bc = null } = {}) => `${'+'.repeat(depth)}\x01${pid}\x03${src}\x04${fn}\x05${sub}${bc === null ? '' : `\x06${bc}`}\x02 `;
   // strace text from [pid, child] clones and [pid, argv] execs, in order.
   const ST = (...ev) => A.parseStrace(ev.map(([pid, x]) => (Array.isArray(x)
     ? `${pid}    execve("/usr/bin/${x[0]}", ${JSON.stringify(x)}, 0x1 /* 3 vars */) = 0`
@@ -390,20 +391,47 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
     `${N(100)}trap 'git --version' ERR\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'false && :'\n${N(100, 2)}false\n${N(100, 2)}git --version\n`),
   ['miss-exec:git'], 'runtime: control — a literal ERR trap fired for a runtime eval itself traces at the eval body\'s depth: judged by the trap\'s own text');
-  // The trap's command is read the way bash reads it (close review round 3, Codex): every literal
-  // spelling of `git` — and one nested in a quoted body, a `$( )`, or the literal assignment an
-  // action of just "$A" expands — is judged.
-  for (const [how, action, pre = ''] of [
-    ['a backslash', 'g\\it --version'], ['empty quotes', 'g""it --version'], ['single quotes', "'g'it --version"],
-    ['ANSI-C', "$'g\\x69t' --version"], ['a nested -c body', 'bash -c "g\\it --version"'], ['a $( ) body', 'x=$(g"i"t --version)'],
-    ['an assignment the action expands', '$A', "A='git --version'; "],
+  // A literal trap that exits a `{ … }` stage of runtime eval text runs git in whatever spelling
+  // (close review rounds 3-4, Codex): judged. The eval text bash ran, `: | { :; }`, does not name
+  // git, so the record is not that text — whether or not the trap reader can spell the action
+  // (brace expansion it cannot; 2026-10-13, D: excuse only what the observed runtime text names).
+  for (const [how, action, pre = '', set = null] of [
+    ['a backslash', 'g\\it --version; exit'], ['empty quotes', 'g""it --version; exit'], ['single quotes', "'g'it --version; exit"],
+    ['ANSI-C', "$'g\\x69t' --version; exit"], ['a nested -c body', 'bash -c "g\\it --version"; exit'], ['a $( ) body', 'x=$(g"i"t --version); exit'],
+    ['an assignment the action expands', '$A', "A='git --version; exit'; ", '"$A"'],
     // Round 4: the walk into nested text has no depth cap (it stopped at 8).
-    ...[9, 25].map((n) => [`${n} nested $( ) bodies`, Array.from({ length: n }).reduce((b) => `x=$(${b})`, 'g"i"t --version')])]) {
-    eq(run(`${pre}set -T; trap '${action}' DEBUG; eval "$(cat f)"`, [[['set', '-T']], [['trap', action, 'DEBUG']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+    ...[9, 25].map((n) => [`${n} nested $( ) bodies`, `${Array.from({ length: n }).reduce((b) => `x=$(${b})`, 'g"i"t --version')}; exit`]),
+    ['brace expansion', '{git,--version}; exit'], ['a brace inside the name', 'g{i,}t --version; exit']]) {
+    eq(run(`${pre}set -T; trap ${set || `'${action}'`} DEBUG; eval "$(cat f)"`, [[['set', '-T']], [['trap', action, 'DEBUG']], [['exit'], ['trap']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
       ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
       `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval ': | { :; }'\n${N(102, 2)}:\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 3, { sub: 1 })}exit\n`),
-    ['miss-exec:git'], `runtime: control — a literal trap action spelling git with ${how} is read with quote removal: judged`);
+    ['miss-exec:git'], `runtime: control — a literal trap action spelling git with ${how}: judged`);
   }
+  // Where the runtime text DOES name git, the trap reader is what keeps the trap's git judged.
+  eq(run("set -T; trap 'git --version; exit' DEBUG; eval \"$(cat f)\"", [[['set', '-T']], [['trap', 'git --version; exit', 'DEBUG']], [['exit'], ['trap']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval ': | { :; } || git --version'\n${N(102, 2)}:\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 3, { sub: 1 })}exit\n`),
+  ['miss-exec:git'], 'runtime: control — a literal trap\'s git in a stage of runtime text that also names git: judged by the trap\'s own text');
+  // …and where the trap reader cannot spell it either, $BASH_COMMAND can: inside a trap action it
+  // keeps the command the trap interrupted (`:`), which cannot have produced `git` (inTrap).
+  const BX = '{git,--version}; exit';
+  eq(run(`set -T; trap '${BX}' DEBUG; eval "$(cat f)"`, [[['set', '-T']], [['trap', BX, 'DEBUG']], [['exit'], ['trap']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
+    `${N(101, 2, { sub: 1, bc: 'cat' })}cat f\n${N(100, 1, { bc: 'eval' })}eval ': | { :; } || git --version'\n${N(102, 2, { bc: ':' })}:\n`
+    + `${N(103, 3, { sub: 1, bc: ':' })}git --version\n${N(103, 3, { sub: 1, bc: ':' })}exit\n`),
+  ['miss-exec:git'], 'runtime: control — a brace-spelled literal trap\'s git in a stage of runtime text that also names git: judged by $BASH_COMMAND (the interrupted `:`)');
+  // The field never judges runtime text's own records: each carries its own command's first word,
+  // or an assignment's (`FOO=1 git log` traces `FOO=1` and `git log`, both with `FOO=1`).
+  eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', 'log']], [100, 103], [103, ['git', 'status']]),
+    `${N(101, 2, { sub: 1, bc: 'cat' })}cat f\n${N(100, 1, { bc: 'eval' })}eval 'git log; FOO=1 git status'\n${N(100, 2, { bc: 'git' })}git log\n`
+    + `${N(100, 2, { bc: 'FOO=1' })}FOO=1\n${N(100, 2, { bc: 'FOO=1' })}git status\n`),
+  [], 'runtime: runtime eval text\'s own records, $BASH_COMMAND their own (an assignment prefix\'s for `FOO=1 git status`), stay runtime');
+  // Residual, the false-finding direction: a name runtime text builds is not a name it names.
+  eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'C=gi; \${C}t --version'\n${N(100, 2)}C=gi\n${N(100, 2)}git --version\n`),
+  ['miss-exec:git'], 'runtime: residual — a command name runtime eval text builds (`${C}t`) is judged: a false finding, never a hidden one');
   // FUNCNAME stays a runtime function's name inside a trap action fired in its body (close
   // review round 1, Codex): the trap traces one level deeper than the body, in the defining
   // image and in a pipeline stage that calls the function.
@@ -567,6 +595,8 @@ async function sandboxSections() {
         ['trap-nested', "set -T; trap 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then bash -c \"g\\it --version\"; exit; fi' DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a literal trap that exits, running git in a nested `bash -c`'],
         ['trap-subst', "set -T; trap 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then x=$(g\"i\"t --version); exit; fi' DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a literal trap that exits, running git in a `$( )`'],
         ['trap-var', "A='if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then git --version; exit; fi'; set -T; trap \"$A\" DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a trap whose action is a literal assignment it expands'],
+        ['trap-brace-named', "set -T; trap 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then {git,--version}; exit; fi' DEBUG; eval \"$(cat f)\"", ': | { :; } || git --version\n', ['git'], true, 'a literal trap that exits, spelling git by brace expansion, in runtime text that ALSO names git ($BASH_COMMAND)'],
+        ['trap-brace', "set -T; trap 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then {git,--version}; exit; fi' DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a literal trap that exits, spelling git by brace expansion (`{git,--version}`), in runtime text that does not name git'],
         ['fn-forked', 'eval "$(cat f)"; worker | cat; echo $(worker)', 'worker() { git --version; }\n', ['git'], false, 'a runtime-defined function called in a pipeline stage and a `$( )`'],
         ['stage-fn', '. ./lib.sh; eval "$(cat f)"', 'sfn | cat\n', ['git', 'sfn'], false, 'the call of a sourced function in a pipeline stage of runtime eval text',
           [['file', 'lib.sh', 'sfn() { git --version; }\n']], 'sfn'],

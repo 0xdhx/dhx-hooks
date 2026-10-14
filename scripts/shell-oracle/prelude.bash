@@ -19,6 +19,7 @@ fi
 # for a sourced file or a script — the extractor's stated residual (analyze.js `origin`).
 # FUNCNAME[0]: the function the record runs in — a function runtime eval text defined is that
 # text, wherever the string calls it. BASH_SUBSHELL: tells a `$( )` child from a pipeline stage
-# at the same xtrace depth (analyze.js `markRuntime`).
-PS4=$'+\x01${BASHPID}\x03${BASH_SOURCE[0]-}\x04${FUNCNAME[0]-}\x05${BASH_SUBSHELL}\x02 '
+# at the same xtrace depth (analyze.js `markRuntime`). The first word of BASH_COMMAND: inside a
+# trap action it stays the command the trap interrupted (analyze.js `inTrap`).
+PS4=$'+\x01${BASHPID}\x03${BASH_SOURCE[0]-}\x04${FUNCNAME[0]-}\x05${BASH_SUBSHELL}\x06${BASH_COMMAND%%[[:space:]]*}\x02 '
 set -x
