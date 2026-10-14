@@ -35,6 +35,8 @@
 //    fix, and each literal-form control is clean there; NEGATIVE: every seed is clean at HEAD.
 // 2. Backs: docs/decisions.md 2026-10-08 shell-oracle rows (the oracle; its runtime origin) and
 //    the 2026-10-09 runtime-scope row; the 2026-10-14 stdin-shell-functions and quoted-producer rows;
+//    the 2026-10-14 attribution-table row (one decoder, one table, `unresolved` diagnostics:
+//    .planning/backlog/2026-10-14-shell-oracle-one-attribution-table.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -75,6 +77,35 @@ eq(A.recordCommand(['command', '-v', 'git']), null, 'record: `command -v git` ru
 eq(A.recordCommand(['exec', '-a', 'foo', 'git', 'status']).name, 'git', 'record: `exec -a NAME cmd` runs cmd');
 eq(A.recordCommand(['x=1', 'sudo', 'git']), null, 'record: an external wrapper\'s payload is its own execve, not this record');
 eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is not a command');
+// One decoder (attribution-table row, 2026-10-14): recordCommand and runKey are decode's two faces,
+// read by bash's grammar, so they cannot disagree about whether a record runs anything (runKey once
+// keyed a `command -v` lookup recordCommand read as running nothing). Before, recordCommand's own
+// lenient scan read each of these as running the word after the options.
+eq(A.recordCommand(['command', '-x', 'git']), null, 'decode: a wrapper given an option bash rejects runs nothing (`command -x git`)');
+eq(A.recordCommand(['builtin', '-x', 'bash']), null, 'decode: `builtin` takes no option — `builtin -x bash` runs nothing');
+eq(A.recordCommand(['exec', '-z', 'git']), null, 'decode: `exec -z git` runs nothing');
+eq(A.recordCommand(['exec', 'command', 'git']), { name: 'command', words: ['command', 'git'] }, 'decode: exec\'s payload is a program, never another wrapper — `exec command git` runs `command`');
+eq(A.recordCommand(['command', '-', 'x']), { name: '-', words: ['-', 'x'] }, 'decode: a lone `-` is an operand — `command - x` runs `-`');
+eq(A.recordCommand(['command', '--', '-v', 'git']), { name: '-v', words: ['-v', 'git'] }, 'decode: `--` ends a wrapper\'s options — `command -- -v git` runs `-v`, it looks nothing up');
+eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'] }, 'decode: `exec -la NAME git` runs git (NAME is its argv[0])');
+{
+  // The two faces over every 1-4 word sequence of wrapper words, options and commands: a record that
+  // runs nothing keys as no exec, except one an external wrapper heads (it execs itself; its payload
+  // is its own execve); one that execs nothing runs nothing, except a builtin `builtin` runs.
+  const V = ['exec', 'command', 'builtin', '-', '--', '-v', '-p', '-x', '-a', '-la', '-c', 'X=1', 'git', 'env', 'for', 'echo'];
+  let bad = null;
+  let n = 0;
+  const walk = (w) => {
+    n++;
+    const d = A.decode(w);
+    const ext = d.cmd !== null && A.EXT_WRAPPERS.has(d.cmd.split('/').pop());
+    if ((d.run === null && d.key !== null && !ext) || (d.key === null && d.run !== null && !w.includes('builtin'))) bad = bad || w;
+    if (JSON.stringify(A.recordCommand(w)) !== JSON.stringify(d.run)) bad = bad || w;
+    if (w.length < 4) for (const v of V) walk([...w, v]);
+  };
+  walk([]);
+  eq(bad, null, `decode: over ${n} word sequences, a record runs nothing exactly when it execs nothing (external wrappers and \`builtin\` aside), and recordCommand is decode's run`);
+}
 
 // --- 2. strace parsing, origin, launch matching ---
 {
@@ -1012,6 +1043,138 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}bash go\n${N(100, 2, { src: './lib.sh', fn: 'bash', top: 100 })}bash\n${N(100, 2, { src: './lib.sh', fn: 'bash', top: 100 })}:\n`
       + `${N(100, 1, { top: 100 })}unset -f bash\n${N(100, 1, { top: 100 })}bash\n${N(101, 1, { top: 101 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
   ['miss-exec:git'], 'launch record: a recursive call of a sourced function named `bash` launches nothing');
+
+  // --- the attribution table (attribution-table row, 2026-10-14) ---
+  // One table per case: launch records, in-place records, shell images, record times, unresolved ties.
+  const TB = (st, xt, stderr = null) => { const x = A.parseXtrace(xt); return { x, t: A.attribution(st, x, stderr) }; };
+  // Two questions, two rules: who launched a fork (a function-call record launches nothing) and where
+  // its fork image ended (after its last fork-image record of its exec's argv, a call record too).
+  // A function that unset itself execs for real while functionCalls reads its record as a recursive
+  // call: the cut there keeps the exec'd shell from inheriting the fork image's runtime functions
+  // (Codex pre-steer pass 1, 2026-10-14: cutting only at the launch record excused a literal git).
+  {
+    const { x, t } = TB(ST(root, [100, 101], [101, ['bash', '-c', 'x']]),
+      `${N(101, 1, { sub: 1, top: 100 })}bash -c x\n${N(101, 1, { sub: 1, top: 100, fn: 'bash' })}:\n${N(101, 1, { top: 101 })}true\n`);
+    eq([x.map((r) => t.images.of.get(r)), t.images.parent('101:0'), t.launch.has(101), t.unresolved.get(101)], [['101:0', '101:1', '101:1'], '100:0', false, { why: 'own-unmatched' }],
+      'attribution: a fork\'s own call record of its exec\'s argv launches nothing (unresolved) but still ends its fork image');
+  }
+  // An in-place exec's record is the one whose command spells its argv word for word: `exec -a NAME
+  // bash -c …` in place has none (cut nowhere), so the shell it starts is not read as launched by the
+  // string — shellRuntime reads a shell's name from argv[0], and keyed by NAME, `dash -c "$(cat f)";
+  // exec -a dash bash -c 'git --version'` read the literal bash as the runtime dash carrier (pass 1).
+  {
+    const st = A.parseStrace([
+      '100    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+      '100    clone(child_stack=NULL, flags=SIGCHLD) = 101',
+      '101    execve("/usr/bin/bash", ["bash", "-c", "y"], 0x1 /* 3 vars */) = 0',
+      '101    execve("/usr/bin/bash", ["foo", "-c", "true y"], 0x1 /* 3 vars */) = 0',
+    ].join('\n'));
+    const { x, t } = TB(st, `${N(101, 1, { sub: 1, top: 100 })}bash -c y\n${N(101, 1, { top: 101 })}true x\n`
+      + `${N(101, 1, { top: 101 })}exec -a foo bash -c 'true y'\n${N(101, 1, { top: 101 })}true y\n`);
+    eq([x.map((r) => t.images.of.get(r)), t.inPlaceRecord(101, st.procs.get(101).execs[1])], [['101:0', '101:1', '101:1', '101:1'], null],
+      'attribution: an in-place `exec -a NAME bash -c …` has no in-place record — its argv[0] is not the command its record runs');
+  }
+  // …and a record that runs the same program with other words is not it (`bash -c y` is no record of an
+  // in-place `bash -c x`).
+  {
+    const st = ST(root, [100, 101], [101, ['bash', '-c', 'a']], [101, ['bash', '-c', 'x']]);
+    const { t } = TB(st, `${N(101, 1, { sub: 1, top: 100 })}bash -c a\n${N(101, 1, { top: 101 })}bash -c y\n`);
+    eq(t.inPlaceRecord(101, st.procs.get(101).execs[1]), null, 'attribution: an in-place exec\'s record spells its whole argv, not only its head');
+  }
+  // Nor has an external wrapper the string's shell exec'd in place (`timeout 5 bash -c …`): the -c
+  // shell it forks is not read as launched by the string's record.
+  {
+    const { t } = TB(ST(root, [100, ['timeout', '5', 'bash', '-c', 'true']], [100, 101], [101, ['bash', '-c', 'true']]),
+      `${N(100, 1, { top: 100 })}timeout 5 bash -c true\n${N(101, 1, { top: 101 })}true\n`);
+    eq(t.launchRecordOf(101), null, 'attribution: a -c shell an in-place `timeout` forked has no launch record (the wrapper\'s record spells no exec of it)');
+  }
+  // Record time: the exec that ended the image that printed the record; in a pid's last image, the
+  // pid's first exec of a program that is no shell (none: Infinity).
+  {
+    const st = ST(root, [100, 101], [101, ['bash', '-c', 'true; git --version']], [101, ['git', '--version']]);
+    const x = A.parseXtrace(`${N(100, 1, { top: 100 })}bash -c 'true; git --version'\n${N(101, 1, { top: 101 })}true\n${N(101, 1, { top: 101 })}git --version\n`);
+    const t = A.attribution(st, x);
+    eq([t.recordTime(x[1]) === st.procs.get(101).execs[1].at, t.recordTime(x[0]) === Infinity], [true, true],
+      'attribution: a record in its pid\'s last image is judged at that pid\'s first exec of a program; the root shell\'s, with none, at Infinity');
+  }
+  // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
+  const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
+    verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[']), timedOut: false, tokenize, stderr })
+    .findings.filter((f) => f.kind === 'miss-exec').map((f) => [`${f.kind}:${f.name}`, f.unresolved || null]);
+  // A shell whose trace may have stopped (a `builtin set +x`): its child is `gap`.
+  eq(runF(". ./lib.sh; builtin set +x; bash -c 'git --version'; :", [[['.', './lib.sh']], [['set', '+x']], [['bash', '-c', 'git --version']], [[':']]],
+    ST(root, [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]),
+    `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 1, { top: 100 })}builtin set +x\n${N(100, 1, { top: 100 })}bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+  [['miss-exec:git', [{ pid: 102, why: 'gap' }]]], 'attribution: a finding under a shell whose trace may have stopped names the tie `gap`');
+  // After a record-less, exec-less fork that exited 1 (a failed redirection): `lost`, by that fork.
+  eq(runF(". ./lib.sh; env bash -c 'git --version'; :", [[['.', './lib.sh']], [['env', 'bash', '-c', 'git --version']], [[':']]],
+    ST(root, [100, 101], [101, { exit: 1 }], [100, 102], [102, ['env', 'bash', '-c', 'git --version']], [102, ['bash', '-c', 'git --version']]),
+    `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}env bash -c 'git --version'\n${N(100, 1, { top: 100 })}env bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+  [['miss-exec:git', [{ pid: 102, why: 'lost', by: { pid: 101, why: 'exit', exit: 1 } }]]], 'attribution: a finding after a failed fork names the tie `lost`, by that fork and its exit status');
+  // No record of its argv left anywhere (the parent printed none): `none`.
+  eq(runF('x', [[['x']]], ST(root, [100, 101], [101, ['bash', '-c', 'git --version']]), `${N(101, 1, { top: 101 })}git --version\n`),
+    [['miss-exec:git', [{ pid: 101, why: 'none' }]]], 'attribution: a finding under a child no record launched names the tie `none`');
+  // An in-place shell exec with no record of its own: `in-place`.
+  eq(runF('x', [[['x']]], ST(root, [100, ['bash', '-c', 'git --version']]), `${N(100, 1, { top: 100 })}git --version\n`),
+    [['miss-exec:git', [{ pid: 100, why: 'in-place', argv: ['bash', '-c', 'git --version'] }]]], 'attribution: a finding in an image exec\'d in place with no record names the tie `in-place`');
+  // A pid whose launch record is its own speaks only after its exec: a record judged before it names
+  // `own-before-exec` (a coproc whose `env` execs `bash -c true` in place — the record time is env's
+  // exec, before the bash that printed `true`; the false `miss-builtin:true` is briefed).
+  eq(A.compare({ c: '. ./lib.sh; :', ex: { commands: [{ words: ['.', './lib.sh'], via: [], scope: '0' }, { words: [':'], via: [], scope: '0' }], opaque: [] }, verdict: null,
+    st: ST(root, [100, 101], [101, ['env', 'bash', '-c', 'true']], [101, ['bash', '-c', 'true']]),
+    xt: A.parseXtrace(`${N(100, 1, { top: 100 })}. ./lib.sh\n${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}env bash -c true\n${N(101, 1, { top: 101 })}true\n${N(100, 1, { top: 100 })}:\n`),
+    builtins: new Set(['true', ':', '.']), timedOut: false, tokenize, stderr: '' }).findings.map((f) => [`${f.kind}:${f.name}`, f.unresolved || null]),
+  [['miss-builtin:true', [{ pid: 101, why: 'own-before-exec' }]]], 'attribution: a finding judged before its pid\'s own launch record speaks names the tie `own-before-exec`');
+  // An in-place exec of an external wrapper with no record of its own (`timeout 5 bash -c …` as the
+  // string's last command): `in-place`, on the walk from the shell it forked.
+  eq(runF("timeout 5 bash -c 'git --version'", [[['timeout', '5', 'bash', '-c', 'git --version']]],
+    ST(root, [100, ['timeout', '5', 'bash', '-c', 'git --version']], [100, 101], [101, ['bash', '-c', 'git --version']]),
+    `${N(100, 1, { top: 100 })}timeout 5 bash -c 'git --version'\n${N(101, 1, { top: 101 })}git --version\n`),
+  [['miss-exec:git', [{ pid: 100, why: 'in-place', argv: ['timeout', '5', 'bash', '-c'] }]]], 'attribution: an in-place wrapper exec with no record is named on the walk from the shell it forked');
+  // More than eight ties: the first eight, then a count of the rest.
+  {
+    const u = A.attribution(ST(root), A.parseXtrace('')).unresolvedOn(Array.from({ length: 10 }, (_, i) => ({ pid: i, why: 'in-place' })));
+    eq([u.length, u[8]], [9, { why: 'truncated', more: 2 }], 'attribution: past eight unresolved ties, one `truncated` entry counts the rest');
+  }
+  // A launch map the table did not build is refused, never silently rebuilt (it would drop the
+  // caller's map and compare's stderr).
+  {
+    let msg = null;
+    try { A.runtimeContext({ commands: [], opaque: [] }, 'x', tokenize).attach(ST(root), new Map(), []); } catch (e) { msg = e.message; }
+    ok(/attribution table/.test(msg || ''), 'attribution: rt.attach refuses a map launchSources did not return');
+  }
+  // Only the in-place ties a lookup consulted: `exec env bash -c 'exec env true'` execs env in place
+  // twice with no record of either, but the finding's lookups read the two bash images, never the env
+  // execs — no tie is named (Codex pre-steer pass 3: an earlier walk named every unmatched in-place exec).
+  eq(runF("exec env bash -c 'exec env true'", [[['x']]],
+    ST(root, [100, ['env', 'bash', '-c', 'exec env true']], [100, ['bash', '-c', 'exec env true']], [100, ['env', 'true']], [100, ['true']]),
+    `${N(100, 1, { top: 100 })}exec env bash -c 'exec env true'\n${N(100, 1, { top: 100 })}exec env true\n`),
+  [['miss-exec:true', null]], 'attribution: control — a finding names no in-place tie its lookups never consulted');
+  // A table is one case's: another case's trace is refused.
+  {
+    const st = ST(root, [100, 101], [101, ['bash', '-c', 'x']]);
+    const x = A.parseXtrace(`${N(100, 1, { top: 100 })}bash -c x\n`);
+    const launch = A.launchSources(st, x);
+    let msg = null;
+    try { A.runtimeContext({ commands: [], opaque: [] }, 'x', tokenize).attach(st, launch, A.parseXtrace(`${N(100, 1, { top: 100 })}bash -c x\n`)); } catch (e) { msg = e.message; }
+    ok(/another case/.test(msg || ''), 'attribution: rt.attach refuses a table built from another case\'s trace');
+  }
+  // `enable` may have run whenever any reading names it: `command -x enable` (bash rejects the option)
+  // still ends the not-found claims, so a failed lookup does not take a missed function call's record
+  // and lend the file's next record to the string's literal (Codex pre-steer pass 2, 2026-10-14).
+  {
+    const L = { src: './lib.sh', top: 100 };
+    eq(run(". ./lib.sh; env bash -c 'git --version'; :", [[['.', './lib.sh']], [['env', 'bash', '-c', 'git --version']], [[':']]],
+      ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, ['env', 'bash', '-c', 'git --version']], [102, ['bash', '-c', 'git --version']]),
+      `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, L)}command -x enable\n${N(100, 2, L)}env bash -c 'git --version'\n${N(100, 2, L)}unset -f env\n`
+        + `${N(100, 2, L)}PATH=/nonexistent env bash -c 'git --version'\n${N(100, 1, { top: 100 })}env bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`,
+      './lib.sh: line 1: command: -x: invalid option\n./lib.sh: line 5: env: command not found\n'),
+    ['miss-exec:git'], 'attribution: a rejected `command -x enable` still ends the not-found claims — the literal stays judged');
+  }
+  // Control: the string's own literal launch is a tie made — no diagnostics.
+  eq(runF("bash -c 'git --version'", [[['bash', '-c', 'git --version']]], ST(root, [100, 101], [101, ['bash', '-c', 'git --version']]),
+    `${N(100, 1, { top: 100 })}bash -c 'git --version'\n${N(101, 1, { top: 101 })}git --version\n`),
+  [['miss-exec:git', null]], 'attribution: control — a finding whose every tie is made carries no `unresolved`');
 }
 
 // rc files of an interactive / login shell (the sandboxed half is in section 3).
