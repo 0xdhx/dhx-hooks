@@ -1099,6 +1099,30 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     eq([t.recordTime(x[1]) === st.procs.get(101).execs[1].at, t.recordTime(x[0]) === Infinity], [true, true],
       'attribution: a record in its pid\'s last image is judged at that pid\'s first exec of a program; the root shell\'s, with none, at Infinity');
   }
+  // In a pid's last image, never at an exec from before that image opened (coproc-true row,
+  // 2026-10-14): a coproc's `env` execs `bash -c true` in place, and the `true` that bash prints is
+  // judged after env — at the next program the pid execs, else Infinity — not at env's exec, where
+  // the pid's own record had not spoken yet and the `true` read as the string's.
+  {
+    const st = ST(root, [100, 101], [101, ['env', 'bash', '-c', 'true']], [101, ['bash', '-c', 'true']]);
+    const x = A.parseXtrace(`${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}env bash -c true\n${N(101, 1, { top: 101 })}true\n`);
+    const t = A.attribution(st, x);
+    eq([t.images.of.get(x[1]), t.recordTime(x[0]) === st.procs.get(101).execs[0].at, t.recordTime(x[1]) === Infinity], ['101:1', true, true],
+      'attribution: a record in its pid\'s last image is never judged at an exec from before that image opened (the coproc\'s `env`): Infinity');
+    const st2 = ST(root, [100, 101], [101, ['env', 'bash', '-c', 'true; x']], [101, ['bash', '-c', 'true; x']], [101, ['git', '--version']]);
+    const x2 = A.parseXtrace(`${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}env bash -c 'true; x'\n${N(101, 1, { top: 101 })}true\n`);
+    const t2 = A.attribution(st2, x2);
+    eq(t2.recordTime(x2[1]) === st2.procs.get(101).execs[2].at, true,
+      'attribution: the same image is still bounded by the first program the pid execs after it opened (here an unrecorded in-place git)');
+    // The image that opened LAST, not the pid's first: env, bash, env, bash, then a `bash -c true` that
+    // bash runs in place (its own record: a cut) opens a third image — judged after it, never at the
+    // second env, which ran inside the image before.
+    const st3 = ST(root, [100, 101], [101, ['env', 'bash', '-c', 'a']], [101, ['bash', '-c', 'a']], [101, ['env', 'bash', '-c', 'b']], [101, ['bash', '-c', 'b']], [101, ['bash', '-c', 'true']]);
+    const x3 = A.parseXtrace(`${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}env bash -c a\n${N(101, 1, { top: 101 })}env bash -c b\n${N(101, 1, { top: 101 })}bash -c true\n${N(101, 1, { top: 101 })}true\n`);
+    const t3 = A.attribution(st3, x3);
+    eq([t3.images.of.get(x3[3]), t3.recordTime(x3[2]) === st3.procs.get(101).execs[4].at, t3.recordTime(x3[3]) === Infinity], ['101:2', true, true],
+      'attribution: a pid\'s last image is judged from the exec that opened IT, not the pid\'s first image\'s');
+  }
   // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
   const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
     verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[']), timedOut: false, tokenize, stderr })
@@ -1119,14 +1143,22 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   // An in-place shell exec with no record of its own: `in-place`.
   eq(runF('x', [[['x']]], ST(root, [100, ['bash', '-c', 'git --version']]), `${N(100, 1, { top: 100 })}git --version\n`),
     [['miss-exec:git', [{ pid: 100, why: 'in-place', argv: ['bash', '-c', 'git --version'] }]]], 'attribution: a finding in an image exec\'d in place with no record names the tie `in-place`');
-  // A pid whose launch record is its own speaks only after its exec: a record judged before it names
-  // `own-before-exec` (a coproc whose `env` execs `bash -c true` in place — the record time is env's
-  // exec, before the bash that printed `true`; the false `miss-builtin:true` is briefed).
+  // A pid whose launch record is its own speaks only after its exec: a child it forked before that
+  // exec names `own-before-exec` (a subshell's literal `bash -c`, before the sourced `exec bash -c
+  // true` that is the subshell's own launch record).
+  eq(runF("( bash -c 'git --version'; . ./lib.sh )", [[['bash', '-c', 'git --version'], [], '0.1'], [['.', './lib.sh'], [], '0.1']],
+    ST(root, [100, 101], [101, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']], [101, ['bash', '-c', 'true']]),
+    `${N(101, 1, { sub: 1, top: 100 })}bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(101, 1, { sub: 1, top: 100 })}. ./lib.sh\n`
+      + `${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}exec bash -c true\n${N(101, 1, { top: 101 })}true\n`),
+  [['miss-exec:git', [{ pid: 101, why: 'own-before-exec' }]]], 'attribution: a finding under a fork made before its parent\'s own launch record speaks names the tie `own-before-exec`');
+  // A sourced coproc's child (coproc-true row, 2026-10-14): its `env` execs `bash -c true` in place;
+  // that bash's `true` is judged after env (recordTime), where the pid's own record from lib.sh speaks
+  // — the file's, not the string's. Was a false `miss-builtin:true`, `own-before-exec`.
   eq(A.compare({ c: '. ./lib.sh; :', ex: { commands: [{ words: ['.', './lib.sh'], via: [], scope: '0' }, { words: [':'], via: [], scope: '0' }], opaque: [] }, verdict: null,
     st: ST(root, [100, 101], [101, ['env', 'bash', '-c', 'true']], [101, ['bash', '-c', 'true']]),
     xt: A.parseXtrace(`${N(100, 1, { top: 100 })}. ./lib.sh\n${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}env bash -c true\n${N(101, 1, { top: 101 })}true\n${N(100, 1, { top: 100 })}:\n`),
     builtins: new Set(['true', ':', '.']), timedOut: false, tokenize, stderr: '' }).findings.map((f) => [`${f.kind}:${f.name}`, f.unresolved || null]),
-  [['miss-builtin:true', [{ pid: 101, why: 'own-before-exec' }]]], 'attribution: a finding judged before its pid\'s own launch record speaks names the tie `own-before-exec`');
+  [], 'attribution: a sourced `coproc env bash -c true` reports nothing — its bash\'s `true` is judged after the `env` it replaced');
   // An in-place exec of an external wrapper with no record of its own (`timeout 5 bash -c …` as the
   // string's last command): `in-place`, on the walk from the shell it forked.
   eq(runF("timeout 5 bash -c 'git --version'", [[['timeout', '5', 'bash', '-c', 'git --version']]],
@@ -1453,6 +1485,16 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `untraced bash (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // A sourced coproc's child shell is the file's (coproc-true row, 2026-10-14): its `env` execs
+      // `bash -c true` in place, and that bash's `true` read as the string's (`miss-builtin:true`).
+      for (const [id, c, lib, want, what] of [
+        ['cp-script', '. ./lib.sh; :', 'coproc env bash -c true; wait\n', (g) => g.length === 0, 'a sourced `coproc env bash -c true; wait` reports nothing'],
+        ['cp-literal', "coproc env bash -c 'git --version'; wait", 'true\n', (g) => g.includes('miss-exec:git') && !g.includes('miss-builtin:true'), 'control — a literal `coproc env bash -c \'git --version\'` reports `miss-exec:git`'],
+      ]) {
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'lib.sh', lib]] }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        ok(want(got) && !r.harnessError, `coproc (real bash): ${what}${want(got) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
       {
         const r = await O.runCase(st.filter, minus('ut-over', []), { c: "bash --posix -c ':'", fixtures: [] }, 5);

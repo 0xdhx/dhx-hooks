@@ -905,13 +905,19 @@ function attribution(st, xt, stderr = null, traceLog = null) {
 
   // The time a record is judged at: the exec that ended the image which printed it — a fork image's
   // first exec too (a subshell whose only exec is a sourced `exec bash …`) — or, in its pid's last
-  // image, the pid's first exec of a program that is no shell (Infinity: none). A record is judged
-  // against the images held BEFORE that, never a later one.
+  // image, the first exec of a program that is no shell AFTER the exec that opened that image
+  // (Infinity: none). A record is judged against the images held BEFORE that, never a later one.
+  // Never an exec before the image opened: a coproc's `env` execs `bash -c true` in place, and that
+  // bash's `true`, judged at env's exec, read as said before the pid's own record spoke — the
+  // string's (`miss-builtin:true` for a sourced `coproc env bash -c true`).
   const recordTime = (r) => {
-    const e = end(of.get(r));
+    const key = of.get(r);
+    const e = end(key);
     if (e !== null) return e;
+    const n = nOf(key);
+    const start = n > 0 ? cuts.get(r.pid)[n - 1].at : -Infinity;
     const p = st.procs.get(r.pid);
-    const x = p && p.execs.find((y) => y.ok && !SHELLISH.has(baseName(y.path)));
+    const x = p && p.execs.find((y) => y.ok && y.at > start && !SHELLISH.has(baseName(y.path)));
     return x ? x.at : Infinity;
   };
 
