@@ -195,6 +195,16 @@ function shellMode(argv) {
   return 'stdin';
 }
 
+// Whether an xtrace record's text was read from a file (a script, a sourced library): its
+// BASH_SOURCE is neither '' (the top level of a -c body or a stdin shell) nor `environment` (a
+// function a -c body or an eval in one defined, or one imported by `export -f`). Bash also
+// names `main` for the body of a function defined in text a shell read from STDIN — the
+// string's own text when that stdin is literal (`echo '…' | bash`, a quoted heredoc) — so a
+// `main` record printed by a stdin-mode shell image (compare marks it `stdinMain`) is judged
+// exactly as that shell's top-level records are. A script FILE named `main` (`bash main`)
+// traces `main` at its top level too, from a script-mode argv: still a file.
+const fromFile = (r) => r.source !== '' && r.source !== 'environment' && !(r.source === 'main' && r.stdinMain);
+
 // The body word of a `-c` shell (bash's first non-option argument after the c flag), or null.
 function shellBody(argv) {
   let c = false;
@@ -242,7 +252,7 @@ function origin(st, pid, at, rt = null) {
     // from a sourced file or a script is the residual (a `bash -c "$x"` a sourced function
     // runs), one from runtime text is runtime (a `bash -c '…'` inside eval'd file text).
     const lr = rt && rt.launchedBy(cur);
-    if (lr && lr.source !== '' && lr.source !== 'environment') return 'script';
+    if (lr && fromFile(lr)) return 'script';
     if (lr && lr.runtime) return 'runtime';
     if (!p || p.parent === null) return 'string';
     t = p.cloneAt;
@@ -408,7 +418,7 @@ function launchSource(st, launch, pid, at) {
     if (parentImage === 'bash' || parentImage === 'rbash') {
       if (!launch.has(cur)) return null;
       const r = launch.get(cur);
-      if (r.source !== '' && r.source !== 'environment') return 'script';
+      if (fromFile(r)) return 'script';
       return r.runtime ? 'runtime' : 'string';
     }
     t = p.cloneAt;
@@ -668,7 +678,7 @@ function runtimeContext(ex, c = '', tokenize = null) {
     evalRuntime: (text) => !evals.some((e) => !e.rt && e.text === text) && evals.some((e) => e.rt),
     shellRuntime: (argv, pid, at = null) => {
       const lr = launchRecordOf(pid, at);
-      if (!lr || (lr.source !== '' && lr.source !== 'environment')) return false;
+      if (!lr || fromFile(lr)) return false;
       const mode = shellMode(argv);
       if (mode === 'body') {
         const key = shellKey(argv);
@@ -770,15 +780,31 @@ function shellImages(xt, st, rt, launch) {
   }
   const pidOf = (key) => Number(key.slice(0, key.indexOf(':')));
   const nOf = (key) => Number(key.slice(key.indexOf(':') + 1));
+  const parent = (key) => {
+    const pid = pidOf(key);
+    if (nOf(key) !== 0 || !forked.get(pid)) return null;
+    const p = st.procs.get(pid);
+    return `${p.parent}:${(cuts.get(p.parent) || []).filter((c) => c.at < p.cloneAt).length}`;
+  };
+  const execOf = (e) => (e ? { image: baseName(e.path), argv: e.argv } : { image: '?', argv: [] });
   return {
     of,
     pid: pidOf,
     n: nOf,
-    parent: (key) => {
-      const pid = pidOf(key);
-      if (nOf(key) !== 0 || !forked.get(pid)) return null;
-      const p = st.procs.get(pid);
-      return `${p.parent}:${(cuts.get(p.parent) || []).filter((c) => c.at < p.cloneAt).length}`;
+    parent,
+    // The exec'd image (basename, argv) an image key runs: the exec that opened it, or for a
+    // fork image the image it was forked from.
+    image: (key) => {
+      for (let k = key, g = 0; k && g < 4096; g++) {
+        const pid = pidOf(k);
+        const p = st.procs.get(pid);
+        if (!p) return execOf(null);
+        const n = nOf(k);
+        if (n > 0) return execOf(p.execs.find((x) => x.ok && x.at === cuts.get(pid)[n - 1].at));
+        if (!forked.get(pid)) return execOf(p.execs.find((x) => x.ok));
+        k = parent(k);
+      }
+      return execOf(null);
     },
   };
 }
@@ -906,6 +932,7 @@ function markRuntime(xt, st, rt, launch = new Map()) {
       }
     }
   }
+  return img;
 }
 
 // Bash reported a failed redirection or a parse error: commands were skipped for reasons of the
@@ -935,7 +962,7 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
   const rt = runtimeContext(ex, c, tokenize);
   const launch = launchSources(st, xt);
   rt.attach(st, launch, xt);
-  markRuntime(xt, st, rt, launch);
+  const img = markRuntime(xt, st, rt, launch);
   // Which image of a pid printed each record: a shell exec'd in place (the -c string's last
   // command) starts a new image whose records follow the old image's record of that exec. A
   // record is judged against the images held BEFORE the next such exec, never a later one.
@@ -955,6 +982,16 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
       if (c) imageBound.set(r, c.at);
     });
   }
+  // A `main` record printed by a stdin-mode shell image is a function body of that shell's own
+  // input (fromFile): marked before any origin is read, since launch records carry it to the
+  // processes they started. The image is the one that PRINTED the record (shellImages): a
+  // pipeline stage's own record of the `bash -c` it then execs in place is still the stdin
+  // shell's.
+  for (const r of xt) {
+    if (r.source !== 'main') continue;
+    const { image, argv } = img.image(img.of.get(r));
+    if (SHELLISH.has(image) && argv.length && shellMode(argv) === 'stdin') r.stdinMain = true;
+  }
   // A runtime command is judged after all when a runtime carrier or a literal trap action spells
   // its name (runtimeContext spells), or it runs
   // in a function the string itself defines (its text is the string's, wherever it runs).
@@ -964,7 +1001,7 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
     if (!rc) continue;
     // A record read from a file (a script, a sourced library) is the stated residual, whatever
     // process ran it.
-    if (r.source !== '' && r.source !== 'environment') {
+    if (fromFile(r)) {
       observed.push({ ...rc, src: 'xtrace', origin: 'script' });
       continue;
     }

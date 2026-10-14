@@ -6,7 +6,8 @@
 //   selftest itself proves before any seed runs; the only host writes are a mkdtempSync root
 //   holding the seccomp filter, the hooked rc copies, stub libs, and `git show` exports of
 //   dhx/lib at the seeds' revisions)
-// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 18 runtime-scope cases + 39 seeds
+// SUITE_TIMEOUT: 180  (10 sandboxed canaries + 1 rc-file case + 18 runtime-scope cases + 12 stdin-
+//   main cases + 39 seeds
 //   at HEAD + their pre-fix revisions; ~30 s idle, more under load)
 //
 // probe-shell-oracle.js
@@ -24,12 +25,14 @@
 //    runtime attribution holds only in the shell image and at the xtrace level it was made in:
 //    a literal trap firing in a child forked from runtime eval text, a literal function a -c
 //    body or eval operand defines, and one in a shell exec'd after runtime text defined the
-//    name all stay judged, in synthetic traces and in real bash (sandboxed).
+//    name all stay judged, in synthetic traces and in real bash (sandboxed). A function defined
+//    in text a stdin shell read (BASH_SOURCE `main`) is judged as that shell's top level is,
+//    while a script file named `main` stays `script`.
 //    POSITIVE CONTROL: every seed's refutation (the dd and device-write close reviews, the
 //    extractor unwraps, the tokenizer closes) is reported against the lib revision before its
 //    fix, and each literal-form control is clean there; NEGATIVE: every seed is clean at HEAD.
 // 2. Backs: docs/decisions.md 2026-10-08 shell-oracle rows (the oracle; its runtime origin) and
-//    the 2026-10-09 runtime-scope row;
+//    the 2026-10-09 runtime-scope row; the 2026-10-14 stdin-shell-functions row;
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -506,6 +509,55 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     ST(root, [100, 101], [101, ['cat', 'f']], [100, ['bash', '-c', 'worker']], [100, 102], [102, ['git', '--version']]),
     `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { git --version; }'\n${N(100)}export -f worker\n${N(100)}bash -c worker\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
   [], 'runtime: a runtime-defined function exported (`export -f`) into a shell the string starts is still that text');
+
+  // A function defined in text a shell read from STDIN traces BASH_SOURCE `main` (bash 5.2.21:
+  // `echo 'w() { true x; }; w' | bash -x` → `w` at '', `true x` at `main`). In a stdin-mode
+  // image that is the shell's own input, judged as its top level is (it used to read as a script
+  // file, hiding the body's commands); a script FILE named `main` traces `main` at its top level
+  // too, from a script-mode argv, and stays a file.
+  const MF = { src: 'main', fn: 'worker' };
+  // The extractor's view: it reads the literal stdin text, so it reports `worker` (and `sh`), not git.
+  const echoFn = (body, more = []) => [`echo 'worker() { ${body}; }; worker' | bash`, [[['echo', `worker() { ${body}; }; worker`], [], '0.1'], [['bash'], [], '0.2'], [['worker']], ...more]];
+  const echoHead = (body) => `${N(101)}echo 'worker() { ${body}; }; worker'\n${N(102)}bash\n${N(102)}worker\n`;
+  eq(run(...echoFn('git --version'), ST(root, [100, 101], [100, 102], [102, ['bash']], [102, 103], [103, ['git', '--version']]),
+    `${echoHead('git --version')}${N(102, 1, MF)}git --version\n`),
+  ['miss-exec:git'], 'stdin main: a function `echo \'…\' | bash` defines runs the string\'s text (BASH_SOURCE `main`)');
+  eq(run("bash <<'X'\nworker() { git --version; }\nworker\nX", [[['bash'], [], '0'], [['worker']]],
+    ST(root, [100, ['bash']], [100, 103], [103, ['git', '--version']]),
+    `${N(100)}bash\n${N(100)}worker\n${N(100, 1, MF)}git --version\n`),
+  ['miss-exec:git'], 'stdin main: a function a quoted heredoc fed to `bash` defines (the shell exec\'d in place) runs the string\'s text');
+  eq(run(...echoFn('sh -c "git --version"', [[['sh', '-c', 'git --version']]]), ST(root, [100, 101], [100, 102], [102, ['bash']], [102, 103], [103, ['sh', '-c', 'git --version']], [103, 104], [104, ['git', '--version']]),
+    `${echoHead('sh -c "git --version"')}${N(102, 1, MF)}sh -c 'git --version'\n`),
+  ['miss-exec:git'], 'stdin main: a `sh -c` such a function launches is the string\'s, not launched by a sourced file');
+  eq(run(...echoFn('timeout 5 git --version'), ST(root, [100, 101], [100, 102], [102, ['bash']], [102, 103], [103, ['timeout', '5', 'git', '--version']], [103, 104], [104, ['git', '--version']]),
+    `${echoHead('timeout 5 git --version')}${N(102, 1, MF)}timeout 5 git --version\n`),
+  ['miss-exec:git'], 'stdin main: a command such a function runs through a wrapper is the string\'s');
+  eq(run('bash main', [[['bash', 'main']]],
+    ST(root, [100, ['bash', 'main']], [100, 103], [103, ['git', '--version']]),
+    `${N(100)}bash main\n${N(100, 1, { src: 'main' })}worker\n${N(100, 1, MF)}git --version\n`),
+  [], 'stdin main: control — a script FILE named `main` (`bash main`) defining and calling a function stays `script`');
+  // …and so does a file SOURCED as `main` by a -c shell (`. main` traces BASH_SOURCE `main`):
+  // only a stdin-mode image reads `main` as its own text.
+  eq(run('. main', [[['.', 'main']]], ST(root, [100, 103], [103, ['git', '--version']]),
+    `${N(100)}. main\n${N(100, 2, { src: 'main' })}worker\n${N(100, 2, MF)}git --version\n`),
+  [], 'stdin main: control — a file sourced as `main` by a `-c` shell stays `script`');
+  // Parity: each stdin shell's function bodies are classed exactly as its top level is.
+  eq(run('sed -n p f | bash', [[['sed', '-n', 'p', 'f'], [], '0.1'], [['bash'], [], '0.2']],
+    ST(root, [100, 101], [101, ['sed', '-n', 'p', 'f']], [100, 102], [102, ['bash']], [102, 103], [103, ['git', '--version']]),
+    `${N(101)}sed -n p f\n${N(102)}bash\n${N(102)}worker\n${N(102, 1, MF)}git --version\n`),
+  [], 'stdin main: parity — a function a program-fed stdin shell (`sed … | bash`) defines is runtime, as its top level is');
+  for (const [what, body] of [['its top level', ''], ['a function its input defines', `${N(100)}worker\n`]]) {
+    eq(run('bash < f', [[['bash'], [], '0']], ST(root, [100, ['bash']], [100, 103], [103, ['git', '--version']]),
+      `${N(100)}bash\n${body}${N(100, 1, body ? MF : {})}git --version\n`),
+    // The extractor never sees the file's text, so the call of `worker` is a miss too (real bash agrees).
+    body ? ['miss-exec:worker', 'miss-exec:git'] : ['miss-exec:git'], `stdin main: parity — \`bash < f\`: ${what} is judged`);
+  }
+  // A program-fed stdin shell a stdin shell's function launches is runtime: shellRuntime reads
+  // the launching `main` record as the string's too (without it, a false finding).
+  eq(run("bash <<'X'\nworker() { sed -n p f | sh; }\nworker\nX", [[['bash'], [], '0'], [['sed', '-n', 'p', 'f'], [], '0.1'], [['sh'], [], '0.2'], [['worker']]],
+    ST(root, [100, ['bash']], [100, 101], [101, ['sed', '-n', 'p', 'f']], [100, 102], [102, ['sh']], [102, 103], [103, ['git', '--version']]),
+    `${N(100)}bash\n${N(100)}worker\n${N(101, 1, MF)}sed -n p f\n${N(102, 1, MF)}sh\n`),
+  [], 'stdin main: a program-fed `sh` a stdin shell\'s function launches is runtime');
 }
 
 // rc files of an interactive / login shell (the sandboxed half is in section 3).
@@ -607,6 +659,28 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes(`miss-exec:${name}`);
         ok(has === judged && !r.harnessError, `runtime scope (real bash): ${judged ? 'control — ' : ''}${what} is ${judged ? 'judged' : 'runtime'}${has === judged ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // A function defined in text a stdin shell read traces BASH_SOURCE `main`: judged exactly
+      // as that shell's top level is (before, read as a script file: every body command hidden).
+      const FN = 'worker() { git --version; }; worker';
+      for (const [id, c, judged, what, fixtures = []] of [
+        ['stdin-pipe-fn', `echo '${FN}' | bash`, true, 'a function `echo \'…\' | bash` defines'],
+        ['stdin-heredoc-fn', "bash <<'X'\nworker() { git --version; }\nworker\nX", true, 'a function a quoted heredoc fed to `bash` defines'],
+        ['stdin-fn-sh-c', 'echo \'worker() { sh -c "git --version"; }; worker\' | bash', true, 'a `sh -c` such a function launches'],
+        ['stdin-fn-stage-bash-c', 'echo \'worker() { bash -c "git --version" | cat; }; worker\' | bash', true, 'a `bash -c` a pipeline stage of such a function execs in place'],
+        ['stdin-fn-wrapper', 'echo \'worker() { timeout 5 git --version; }; worker\' | bash', true, 'a command such a function runs through a wrapper'],
+        ['script-main', 'bash main', 'script', 'control — a script FILE named `main` defining and calling a function', [['file', 'main', `${FN}\n`]]],
+        ['sourced-main', '. ./main', 'script', 'control — a file sourced as `./main` by the -c shell', [['file', 'main', `${FN}\n`]]],
+        ['sourced-main-bare', '. main', 'script', 'control — a file sourced as `main` by the -c shell', [['file', 'main', `${FN}\n`]]],
+        ['stdin-file-top', 'bash < f', true, 'parity — `bash < f`, its top level', [['file', 'f', 'git --version\n']]],
+        ['stdin-file-fn', 'bash < f', true, 'parity — `bash < f`, a function its input defines', [['file', 'f', `${FN}\n`]]],
+        ['stdin-sed-top', 'sed -n p f | bash', 'runtime', 'parity — `sed … | bash`, its top level', [['file', 'f', 'git --version\n']]],
+        ['stdin-sed-fn', 'sed -n p f | bash', 'runtime', 'parity — `sed … | bash`, a function its input defines', [['file', 'f', `${FN}\n`]]],
+      ]) {
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        const has = got.includes('miss-exec:git');
+        ok(has === (judged === true) && !r.harnessError, `stdin main (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
     }
     const seeds = JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'fixtures', 'shell-oracle', 'seeds.json'), 'utf8'));
