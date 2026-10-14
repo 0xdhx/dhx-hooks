@@ -649,6 +649,27 @@ async function sandboxSections() {
         ['trap-var', "A='if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then git --version; exit; fi'; set -T; trap \"$A\" DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a trap whose action is a literal assignment it expands'],
         ['trap-brace-named', "set -T; trap 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then {git,--version}; exit; fi' DEBUG; eval \"$(cat f)\"", ': | { :; } || git --version\n', ['git'], true, 'a literal trap that exits, spelling git by brace expansion, in runtime text that ALSO names git ($BASH_COMMAND)'],
         ['trap-brace', "set -T; trap 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then {git,--version}; exit; fi' DEBUG; eval \"$(cat f)\"", ': | { :; }\n', ['git'], true, 'a literal trap that exits, spelling git by brace expansion (`{git,--version}`), in runtime text that does not name git'],
+        // The trap marker (prelude.bash's `trap` shim): runtime text that names git, a stage whose
+        // interrupted command's first word is git (or holds an expansion), and a trap spelling git
+        // where the trap reader cannot (brace or pathname expansion). Hidden before the marker
+        // (inTrap and trapNames both slip). `/usr/bin/gi[t]`, not `/usr/bin/gi?`: on this host
+        // `gi?` also matches /usr/bin/gio, which would run gio. `$C status` inside the `{ … }`
+        // stage, not as the pipeline's first stage: bash fires DEBUG for a first stage in the
+        // parent, before it forks.
+        ...[
+          ['brace', '{git,--version}', ': | { git status; }\n'],
+          ['glob', '/usr/bin/gi[t] --version', ': | { git status; }\n'],
+          ['expansion', '{git,--version}', 'C=git; : | { $C status; }\n'],
+        ].map(([k, run, f]) => [`trap-marker-${k}`, `set -T; trap 'if [[ $BASHPID != $$ && $BASH_COMMAND == *status ]]; then ${run}; exit; fi' DEBUG; eval "$(cat f)"`,
+          f, ['git'], true, `a literal trap (${run}) firing on a stage's \`… status\` in runtime text that names git`]),
+        // A trap set past the shim carries no marker: the rest of that shell image is judged.
+        ...[['builtin', 'builtin trap'], ['command', 'command trap'], ['unset', 'unset -f trap; trap'], ['posix', 'set -o posix; trap']]
+          .map(([k, set]) => [`trap-bypass-${k}`, `set -T; ${set} 'if [[ $BASHPID != $$ && $BASH_COMMAND == *status ]]; then {git,--version}; exit; fi' DEBUG; eval "$(cat f)"`,
+            ': | { git status; }\n', ['git'], true, `the same trap set by \`${set}\`, past the shim`]),
+        // The shim is transparent to what the action reads: $? (the action runs git only on 3) and
+        // `trap -p` (prints the action as given, or git never runs).
+        ['trap-status', "trap '[[ $? == 3 ]] && git --version' EXIT; (exit 3)", '', ['git'], true, 'a trap action that reads $? (the shim keeps it)'],
+        ['trap-print', "trap ': x' EXIT; [[ $(trap -p EXIT) == \"trap -- ': x' EXIT\" && $(trap) == \"trap -- ': x' EXIT\" ]] && git --version", '', ['git'], true, '`trap -p` and a bare `trap` printing an action as it was given'],
         ['fn-forked', 'eval "$(cat f)"; worker | cat; echo $(worker)', 'worker() { git --version; }\n', ['git'], false, 'a runtime-defined function called in a pipeline stage and a `$( )`'],
         ['stage-fn', '. ./lib.sh; eval "$(cat f)"', 'sfn | cat\n', ['git', 'sfn'], false, 'the call of a sourced function in a pipeline stage of runtime eval text',
           [['file', 'lib.sh', 'sfn() { git --version; }\n']], 'sfn'],
@@ -659,6 +680,32 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes(`miss-exec:${name}`);
         ok(has === judged && !r.harnessError, `runtime scope (real bash): ${judged ? 'control — ' : ''}${what} is ${judged ? 'judged' : 'runtime'}${has === judged ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // Mutant: each marker cell's real traces analysed again as they would be without the shim.
+      // The shim judges a trap action twice over: the marker, and its eval tracing the action one
+      // level deeper than bash would (off every level a runtime window excuses). So the mutant
+      // drops the shim's records and the marker's assignments, lifts each marked record back by
+      // its marker count, and clears the marker. git must go hidden, or the cell tests neither.
+      // A second mutant keeps the marker on the lifted records: judged by the marker alone.
+      const unshim = (xt, keep = false) => {
+        const shim = A.shimRecords(xt);
+        return xt.filter((x) => !shim.has(x) && !(x.words.length === 1 && /^__oracle_trap(?:_r)?=\d*$/.test(x.words[0])))
+          .map((x) => ({ ...x, depth: x.depth - (Number(x.ot) || 0), ot: keep ? x.ot : null }));
+      };
+      for (const [id, c, f, drop] of cells.filter(([k]) => k.startsWith('trap-marker-'))) {
+        const lib = minus(`${id}-mutant`, drop);
+        const r = await O.runCase(st.filter, lib, { c, fixtures: [['file', 'f', f]], debug: true }, 5);
+        const ex = require(path.join(lib, 'shell-commands.js')).extractCommands(c);
+        const { tokenize } = require(path.join(lib, 'shell-tokenize.js'));
+        const judged = (xt) => A.compare({ c, ex, verdict: null, st: A.parseStrace(r.straceRaw || ''), xt,
+          builtins: new Set(), timedOut: false, tokenize }).findings.some((x) => x.kind === 'miss-exec' && x.name === 'git');
+        const raw = r.xtraceRaw || '';
+        const marked = A.parseXtrace(raw).some((x) => x.ot === '1' && x.words[0] !== '__oracle_trap=1');
+        const live = judged(A.parseXtrace(raw));
+        const mutant = judged(unshim(A.parseXtrace(raw)));
+        const markerOnly = judged(unshim(A.parseXtrace(raw), true));
+        const good = marked && live && !mutant && markerOnly;
+        ok(good && !r.harnessError, `trap marker mutant: ${id} is judged from its trace and by the marker alone, and hidden from the same trace without the shim${good ? '' : ` — marked ${marked}, judged ${live}, marker alone ${markerOnly}, mutant judged ${mutant}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
       // A function defined in text a stdin shell read traces BASH_SOURCE `main`: judged exactly
       // as that shell's top level is (before, read as a script file: every body command hidden).

@@ -261,7 +261,7 @@ function origin(st, pid, at, rt = null) {
   return 'program';
 }
 
-// --- bash xtrace (PS4 = '+\x01$BASHPID\x03$BASH_SOURCE\x04$FUNCNAME\x05$BASH_SUBSHELL\x06<head of $BASH_COMMAND>\x02 ') ---
+// --- bash xtrace (PS4 = '+\x01$BASHPID\x03$BASH_SOURCE\x04$FUNCNAME\x05$BASH_SUBSHELL\x07<trap marker>\x06<head of $BASH_COMMAND>\x02 ') ---
 // xtrace repeats PS4's first character once per indirection level: an `eval` body, a sourced
 // file, a `$( )` / `<( )` body each trace one `+` deeper than the command that opened them.
 // BASH_SUBSHELL counts `$( )` / `<( )` / `( )` subshells but not pipeline stages, so depth minus
@@ -303,14 +303,14 @@ function xtraceWords(s) {
 function parseXtrace(text) {
   const recs = [];
   // Markers are found ANYWHERE: a record can land between two chunks of another's line.
-  const re = /(\+*)\x01(\d+)\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+)(?:\x06([^\x02\n]*))?)?)?\x02 /g;
+  const re = /(\+*)\x01(\d+)\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+)(?:\x07(\d*))?(?:\x06([^\x02\n]*))?)?)?\x02 /g;
   const marks = [...text.matchAll(re)];
   for (let k = 0; k < marks.length; k++) {
     const m = marks[k];
     const start = m.index + m[0].length;
     const end = k + 1 < marks.length ? marks[k + 1].index : text.length;
     recs.push({ pid: Number(m[2]), depth: m[1].length || 1, source: m[3], fn: m[4] || '', sub: Number(m[5] || 0),
-      bc: m[6] === undefined ? null : m[6], words: xtraceWords(text.slice(start, end)) });
+      ot: m[6] === undefined ? null : m[6], bc: m[7] === undefined ? null : m[7], words: xtraceWords(text.slice(start, end)) });
   }
   return recs;
 }
@@ -329,19 +329,70 @@ function headWord(words) {
   return i < words.length ? baseName(words[i]) : null;
 }
 
-// Whether a record ran inside a trap action. While bash runs one — and everything it calls, a
-// `$( )` it forks included — $BASH_COMMAND keeps the command the trap interrupted (bash(1),
+// Whether a record ran inside a trap action. Exact for every action installed through the
+// prelude's `trap` shim, whatever it spells: PS4's trap marker (`ot`) is set while one runs, in
+// everything it calls and every process it forks or starts. For an action the shim did not
+// install (a bypass: shimBypass, which markRuntime answers for the whole image), the older layer:
+// while bash runs a trap action $BASH_COMMAND keeps the command the trap interrupted (bash(1),
 // BASH_COMMAND), so PS4's first word of it (`bc`) cannot have produced the record's own first
 // word. A `bc` that could have — the same word, or one holding quoting or an expansion, or an
 // assignment (`FOO=1 env true` traces two records, both `FOO=1`) — is not a trap's; neither is a
 // clause header (`for`, `case`: bash leaves $BASH_COMMAND stale there), nor a trace without the
 // field. Misread, a runtime record is judged: a false finding, never a hidden one.
 function inTrap(r) {
+  if (r.ot && r.ot !== '0') return true;
   const bc = r.bc;
   const w = r.words[0];
   if (!bc || w === undefined || CLAUSE_HEADS.has(w) || w === 'while' || w === 'until' || w === 'if') return false;
   if (bc === w || baseName(bc) === baseName(w) || ASSIGN.test(bc) || /[$`\\'"{}*?[\]~]/.test(bc)) return false;
   return true;
+}
+
+// The trap shim's own records (prelude.bash), none of them a command of the string: its body and
+// its helper's (traced from prelude.bash, in `trap` / `__oracle_trap_rc`), and, per action run,
+// the `eval` that runs the action — right after its `__oracle_trap=N` assignment, which traces
+// with marker N — and a DEBUG action's `__oracle_trap_rc`, right after the status assignment
+// that ends the eval body. Matched on that shape, not on the name alone.
+const SHIM_FN = new Set(['trap', '__oracle_trap_rc']);
+const SHIM_EVAL_TAIL = '\n__oracle_trap_r=$?';
+function shimRecords(xt) {
+  const out = new Set();
+  const prev = new Map();
+  for (const r of xt) {
+    const p = prev.get(r.pid);
+    prev.set(r.pid, r);
+    const w = r.words;
+    if (SHIM_FN.has(r.fn) && /(?:^|\/)prelude\.bash$/.test(r.source)) out.add(r);
+    else if (w.length === 2 && w[0] === 'eval' && (w[1].endsWith(SHIM_EVAL_TAIL) || w[1] === '__oracle_trap_r=0')
+      && p && p.words.length === 1 && /^__oracle_trap=\d+$/.test(p.words[0]) && p.ot === p.words[0].slice(14)) out.add(r);
+    else if (w.length === 1 && w[0] === '__oracle_trap_rc' && p && p.words.length === 1 && /^__oracle_trap_r=\d*$/.test(p.words[0])) out.add(r);
+  }
+  return out;
+}
+
+// A record after which a trap can be set without the shim, so its records carry no marker:
+// `builtin trap` / `command trap` (the shim's own `builtin trap` excepted), `unset` of the
+// function, or posix mode (special builtins are found before functions; bash then never reads
+// BASH_ENV either). markRuntime judges the rest of that shell image and every image forked from
+// it: never runtime.
+function shimBypass(r, shim) {
+  if (shim.has(r)) return false;
+  const w = r.words;
+  let i = 0;
+  while (i < w.length && ASSIGN.test(w[i])) {
+    if (/^POSIXLY_CORRECT=/.test(w[i])) return true;
+    i++;
+  }
+  const h = w[i];
+  if (h === 'builtin' || h === 'command') {
+    let j = i + 1;
+    while (j < w.length && /^-/.test(w[j])) { if (h === 'command' && /[vV]/.test(w[j])) return false; j++; }
+    return w[j] === 'trap';
+  }
+  if (h === 'unset') return w.slice(i + 1).some((x) => x === 'trap') && !w.slice(i + 1).some((x) => /^-[a-z]*v/.test(x));
+  if (h === 'set' || h === 'shopt') return w.slice(i + 1).includes('posix');
+  if (h === 'export' || h === 'declare' || h === 'typeset' || h === 'readonly' || h === 'local') return w.slice(i + 1).some((x) => /^POSIXLY_CORRECT(?:=|$)/.test(x));
+  return false;
 }
 
 // The command an xtrace record runs, or null (assignment only, clause header, a wrapper whose
@@ -831,12 +882,21 @@ function shellImages(xt, st, rt, launch) {
 // Each excuse also needs the runtime text it rests on — the eval operand as xtrace printed it, or
 // the eval text that defined the function — to name the record's head word (runtimeContext
 // names): placed there by FUNCNAME and depth alone, a record is not that text. A record inside a
-// trap action ($BASH_COMMAND, inTrap) is never excused, nor one whose command a literal trap
-// action spells (trapNames).
+// trap action (the trap marker, else $BASH_COMMAND: inTrap) is never excused, nor one whose
+// command a literal trap action spells (trapNames), nor any record of a shell image after a trap
+// could be set without the shim (shimBypass) or of one forked from it. The shim's own records
+// (shimRecords, marked `shim`) are never runtime, and the eval that runs an action opens no
+// runtime window: a function the action defines is not one runtime text defined.
 // Records are in write order (one O_APPEND file), so "inside the window" is a stream position.
 // `launch`: launchSources(st, xt), and `rt` attached — shellImages needs both.
 function markRuntime(xt, st, rt, launch = new Map()) {
   const img = shellImages(xt, st, rt, launch);
+  const shim = shimRecords(xt);
+  const bypassed = new Set();
+  const underBypass = (k) => {
+    for (let a = k, g = 0; a && g < 4096; a = img.parent(a), g++) if (bypassed.has(a)) return true;
+    return false;
+  };
   const level = (x) => x.depth - (x.sub || 0);
   // The lowest level, and the lowest depth, each image traced at in each function frame: where
   // that frame's own commands run.
@@ -918,11 +978,14 @@ function markRuntime(xt, st, rt, launch = new Map()) {
     // record $BASH_COMMAND places inside a trap action (inTrap), however the action spells it.
     if (runtime && rc && rt.trapNames && rt.trapNames.has(rc.name)) runtime = false;
     if (runtime && inTrap(r)) runtime = false;
+    if (shim.has(r)) { r.shim = true; runtime = false; }
+    if (runtime && underBypass(k)) runtime = false;
+    if (shimBypass(r, shim)) bypassed.add(k);
     r.runtime = runtime;
     if (rc) lastCall.set(`${k}\0${rc.name}`, r.depth);
     if (rc && rc.name === 'eval') {
       const text = rc.words.slice(1).join(' ');
-      const wrt = runtime || rt.evalRuntime(text);
+      const wrt = !r.shim && (runtime || rt.evalRuntime(text));
       s.push({ d: r.depth, sub: r.sub || 0, rt: wrt, fn: r.fn, text });
       if (wrt) for (const f of rt.definedFunctions(text)) if (!rt.litFns.has(f)) add(rtFns, f, k, text);
     } else if (rc && (rc.name === 'export' || rc.name === 'declare' || rc.name === 'typeset')) {
@@ -998,7 +1061,8 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
   const judged = (o, name, fn) => (o === 'runtime' && (rt.spells(name) || (fn && rt.litFns.has(fn))) ? 'string' : o);
   for (const r of xt) {
     const rc = recordCommand(r.words);
-    if (!rc) continue;
+    // The trap shim's own records (markRuntime marks them): the oracle's, not the string's.
+    if (!rc || r.shim) continue;
     // A record read from a file (a script, a sourced library) is the stated residual, whatever
     // process ran it.
     if (fromFile(r)) {
@@ -1091,5 +1155,5 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
 }
 
 module.exports = { parseStrace, parseXtrace, xtraceWords, imageAt, origin, nestedMountNs, shellMode, shellBody, recordCommand, compare,
-  runtimeContext, markRuntime, shellImages, functionDefs,
+  runtimeContext, markRuntime, shellImages, functionDefs, inTrap, shimRecords, shimBypass,
   safeDevice, NOT_STRAIGHT, SHELLISH, EXT_WRAPPERS };
