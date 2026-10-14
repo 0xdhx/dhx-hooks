@@ -19,15 +19,19 @@ opened and closed per write so a SIGKILL loses nothing already written:
     start                    plugin configured
     collected <n>            items left after deselection
     deselected <n>           items deselected (config -m/-k, --lf, …)
+    begin <nodeid>           a test's setup phase reported (any outcome)
     ran                      a test's call phase executed (pass or fail)
     skip                     a test was skipped (incl. xfail)
     fail <nodeid>            a failed setup/call/teardown, or a collection error
     file <abs path>          a test file at least one of whose tests ran (once)
+    done <nodeid>            a test's teardown phase reported (any outcome)
     end <exitstatus>         session finished
 
 The gate treats a record with no `start` as "not verified", never as a pass,
-reads `collected` against ran + skip to tell a run that stopped early with exit
-0, and reads the `file` lines to name a test file this turn wrote that never ran.
+reads `collected` against ran + skip, and every `begin` against a `done`, to
+tell a run that stopped early with exit 0 — a `pytest.exit(returncode=0)` in a
+fixture teardown leaves a test whose call passed but which never finished
+(2026-10-14 close review) — and reads the `file` lines to name a test file this turn wrote that never ran.
 
 Inert inside a pytest-xdist worker (its config carries `workerinput`): the
 controller receives every worker's reports through the same hooks, so a worker
@@ -90,6 +94,8 @@ def _ran_file(nodeid):
 
 
 def pytest_runtest_logreport(report):
+    if report.when == "setup":
+        _write("begin %s" % report.nodeid)
     if report.when == "call":
         if report.skipped:
             _write("skip")
@@ -98,10 +104,13 @@ def pytest_runtest_logreport(report):
         _ran_file(report.nodeid)
         if report.failed:
             _write("fail %s" % report.nodeid)
-    elif report.skipped and report.when == "setup":
+        return
+    if report.skipped and report.when == "setup":
         _write("skip")
     elif report.failed:
         _write("fail %s" % report.nodeid)
+    if report.when == "teardown":
+        _write("done %s" % report.nodeid)
 
 
 def pytest_sessionfinish(session, exitstatus):

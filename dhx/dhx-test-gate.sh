@@ -1185,11 +1185,17 @@ _names() {
 #              they neither block nor pass — the stop is allowed with a notice
 #   wrapfail   the timeout wrapper itself failed (exit 125), not the tests
 # and RUN_FAILS (recorded failing node ids), RUN_RAN / RUN_SKIPPED / RUN_DESEL /
-# RUN_COLLECTED / RUN_SESSIONS, and adds each recorded test file to RAN_FILES.
+# RUN_COLLECTED / RUN_SESSIONS, RUN_BEGUN / RUN_DONE / RUN_OPEN (distinct tests whose
+# setup reported / whose teardown reported / that began and never finished) and
+# RUN_FINISHED, and adds each recorded test file to RAN_FILES. A test that began
+# and never finished is `incomplete` even when collected is unknown (an xdist
+# controller) or matched by ran + skip — a pytest.exit(returncode=0) in a fixture
+# teardown is that case (2026-10-14 close review, round 2).
 declare -A RAN_FILES=()
 _judge() {
   local rc="$1" ended=0 f
   RUN_FAILS=""; RUN_RAN=0; RUN_SKIPPED=0; RUN_DESEL=0; RUN_COLLECTED=""; RUN_SESSIONS=0
+  RUN_BEGUN=0; RUN_DONE=0; RUN_OPEN=0; RUN_FINISHED=0
   if [ "$OBS_ARMED" = 1 ] && [ -f "$OBS_FILE" ]; then
     RUN_SESSIONS=$(grep -c '^start$' "$OBS_FILE" 2>/dev/null) || RUN_SESSIONS=0
     ended=$(grep -c '^end ' "$OBS_FILE" 2>/dev/null) || ended=0
@@ -1199,6 +1205,10 @@ _judge() {
     RUN_COLLECTED=$(sed -n 's/^collected //p' "$OBS_FILE" 2>/dev/null | tail -n 1)
     RUN_FAILS=$(sed -n 's/^fail //p' "$OBS_FILE" 2>/dev/null | head -n 20)
     while IFS= read -r f; do [ -n "$f" ] && RAN_FILES[$f]=1; done < <(sed -n 's/^file //p' "$OBS_FILE" 2>/dev/null)
+    RUN_BEGUN=$(sed -n 's/^begin //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort -u | grep -c .) || RUN_BEGUN=0
+    RUN_DONE=$(sed -n 's/^done //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort -u | grep -c .) || RUN_DONE=0
+    RUN_OPEN=$(LC_ALL=C comm -23 <(sed -n 's/^begin //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort -u) \
+                             <(sed -n 's/^done //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort -u) 2>/dev/null | grep -c .) || RUN_OPEN=0
   fi
   if [ "$rc" = 125 ] && [ "$TIME_WRAP" = 1 ]; then RUN_VERDICT=wrapfail; return 0; fi
   if [ "$RUN_SESSIONS" -gt 1 ]; then
@@ -1218,6 +1228,7 @@ _judge() {
       elif [ "$OBS_ARMED" != 1 ]; then RUN_VERDICT=unverified
       elif [ "$RUN_SESSIONS" = 0 ] || [ "$ended" = 0 ]; then RUN_VERDICT=norecord
       elif [ "$RUN_RAN" = 0 ]; then RUN_VERDICT=empty
+      elif [ "$RUN_OPEN" -gt 0 ]; then RUN_VERDICT=incomplete
       elif [[ "$RUN_COLLECTED" =~ ^[0-9]+$ ]] && [ "$RUN_COLLECTED" -gt 0 ] && \
            [ $((RUN_RAN + RUN_SKIPPED)) -lt "$RUN_COLLECTED" ]; then RUN_VERDICT=incomplete
       else RUN_VERDICT=pass; fi ;;
@@ -1421,8 +1432,13 @@ if [ "$IS_PYTEST" = "1" ]; then
         log "Tests exit 0 but no complete run record → allowing stop, notice"
         _notice "pytest exited 0 but the gate's run record is missing or incomplete, so this is not proof the tests ran" ;;
       incomplete)
-        log "Tests exit 0 after $((RUN_RAN + RUN_SKIPPED)) of $RUN_COLLECTED collected → allowing stop, notice"
-        _notice "pytest exited 0 after only $((RUN_RAN + RUN_SKIPPED)) of the $RUN_COLLECTED tests it collected in $_SCOPE_NAME finished, so the run stopped early" ;;
+        # finished = tests that reached teardown when the record carries begin/done,
+        # else ran + skip; of = collected, or the tests begun when that is larger
+        # or collected is unknown.
+        _FIN=$((RUN_RAN + RUN_SKIPPED)); [ "$RUN_BEGUN" -gt 0 ] && _FIN=$RUN_DONE
+        _OF="$RUN_COLLECTED"; { [[ "$_OF" =~ ^[0-9]+$ ]] && [ "$_OF" -ge "$RUN_BEGUN" ]; } || _OF=$RUN_BEGUN
+        log "Tests exit 0 after $_FIN of $_OF tests finished (ran+skip $((RUN_RAN + RUN_SKIPPED)), begun $RUN_BEGUN, torn down $RUN_DONE, collected ${RUN_COLLECTED:-?}) → allowing stop, notice"
+        _notice "pytest exited 0 after only $_FIN of the $_OF tests it collected in $_SCOPE_NAME finished, so the run stopped early" ;;
       ambiguous)
         log "Run record holds $RUN_SESSIONS pytest sessions (exit $TEST_EXIT) → allowing stop, notice"
         _notice "the gate's run record holds $RUN_SESSIONS pytest sessions (a test that starts pytest with the gate's plugin loaded?), so it cannot tell this run's results apart; pytest exited $TEST_EXIT" ;;

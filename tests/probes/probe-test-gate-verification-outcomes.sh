@@ -482,6 +482,19 @@ git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19
 run_gate "$P" r19
 assert_notice "tests it collected in the suite finished, so the run stopped early" "[19] exit 0 with tests left unfinished → incomplete notice"
 
+# [19b] pytest.exit(returncode=0) in a fixture's TEARDOWN: the call phase ran and
+# passed, the session ends at exit 0, but the test never finished — not a pass
+# (2026-10-14 close review, round 2). Control: the same fixture tearing down → silent.
+new_repo P r19b
+printf 'import pytest\n@pytest.fixture\ndef fx():\n    yield\n    pytest.exit("r19b", returncode=0)\ndef test_a(fx):\n    pass\n' > "$P/tests/test_r19b.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19b
+run_gate "$P" r19b
+assert_notice "tests it collected in the suite finished, so the run stopped early" "[19b] exit 0 in a fixture teardown → incomplete notice"
+printf 'import pytest\n@pytest.fixture\ndef fx():\n    yield\ndef test_a(fx):\n    pass\n' > "$P/tests/test_r19b.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19b-control
+run_gate "$P" r19c
+assert_silent_allow "[19b] control: the teardown finishes → silent"
+
 # ----------------------------------------------------------------------------
 # [20] a written failing test the scope never collects (testpaths = tests; a
 # root conftest write skips the selection) is named, not passed silently.
