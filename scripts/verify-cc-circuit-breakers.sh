@@ -59,10 +59,13 @@
 #      `.isBypassPermissionsModeAvailable` / `.forRemoteExecution` / `.excludedFromModeBypassAllow`
 #      run. One identifier-free line wherever the predicate lives, so inline and helper read the
 #      same; anchored on its own negated term `.excludedFromModeBypassAllow?.()!==!0` (the
-#      resolver's is `===!0`) and cut from the start of the WHOLE expression that term ends (the
-#      `return` / `=` / `(` / `,` that opens it, found by a paren-depth walk back) to its end, so
-#      a conjunct ANDed in front of the `"bypassPermissions"` group is inside the cut. A new term
-#      — leading or trailing — a dropped term or a second predicate site is a drift.
+#      resolver's is `===!0`). The cut is the WHOLE expression that term belongs to, bounded on
+#      a token stream lexed FORWARD from the start of the source module (scripts/lib/
+#      js-expr-bound.js), never by walking characters back: a conjunct ANDed in front, an outer
+#      group around the whole predicate, a ternary or call wrapped around it, and a string,
+#      template or regex literal holding a bracket are all inside the cut. A new term — leading
+#      or trailing — a dropped term or a second predicate site is a drift. Statement-level
+#      changes beside the expression (an early `return` added to the helper) are NOT in it.
 #
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
 # byte-identical, so every literal anchor hits twice; the registry reads the first hit, the
@@ -110,7 +113,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
-    -h|--help) sed -n '2,98p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,101p' "$0"; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
   shift
@@ -303,94 +306,38 @@ extract_resolver() {
 
 # --- 6. bypass predicate ---------------------------------------------------------------------
 # Anchor: the predicate's own negated term `.excludedFromModeBypassAllow?.()!==!0`, once per
-# bundle copy (the resolver's term is `===!0`, so it never matches here). Walk BACK from the anchor
-# to the start of the whole expression it ends — paren depth tracked, string literals skipped —
-# stopping at the first depth-0 boundary: an unmatched `(`/`[`, a `,` `;` `{` `}` `:`, a ternary
-# `?`, a lone assignment `=`, an arrow `=>`, or the keyword `return`/`case`/`throw`/`yield`/
-# `else`/`do`. The cut starts there, NOT at the paren nearest `"bypassPermissions"`: a conjunct
-# ANDed in front of that group (`!e.newBypassExclusion&&( … )`) is exactly where CC would add a
-# bypass exclusion, and a cut starting at the paren dropped it while the snapshot stayed equal.
-# The last `"bypassPermissions"` before the anchor must lie inside the cut; walk forward to the
-# end of the expression (a `,` `;` `}` at depth 0, or a `)` closing an outer group), which must
-# lie past the anchor. A walk that reaches the lead-in's first byte without a boundary is a
-# failed extraction, never a shorter cut. Inline (<= 2.1.296) and helper (2.1.300
-# `function <h>(e,n,r,s){return( … )}`) shapes print the same line. Copies collapse.
+# bundle copy (the resolver's term is `===!0`, so it never matches here). Each hit is bounded by
+# scripts/lib/js-expr-bound.js, which lexes the hit's whole module forward from its first byte (the
+# byte after the NUL that ends the previous module) — strings, templates, comments and regex
+# literals by the previous significant token, as JS itself does — and climbs from the anchor out
+# of every group, call or index bracket the anchor's operand fills, then cuts between the nearest
+# expression boundaries (`,` `;` `=>`, an assignment, a colon closing no `?`, a statement keyword,
+# a statement paren or a block brace). A character walk back, the method this replaced, could not
+# tell a regex `/` from a division or a quote that opens from one that closes, and three silent
+# passes in one day came from that (decisions.md 2026-10-14). A hit fails — and with no other hit,
+# the build is EMPTY EXTRACTION — when its module does not lex end to end with every bracket
+# closed, when the anchor is not at a token boundary (it sits in a string or comment), or when the
+# cut holds no `"bypassPermissions"`. Inline (<= 2.1.296) and helper (2.1.300) shapes print the
+# same line. Copies collapse. Needs node; without it the line is EMPTY, never a pass.
 extract_bypass() {
-  local exe=$1 off chunk out seen="" found=0 lead=1000
-  for off in $(command grep -aobF -- '.excludedFromModeBypassAllow?.()!==!0' "$exe" 2>/dev/null | cut -d: -f1); do
-    chunk=$(seek "$exe" $((off - lead)) $((lead + 200)))
-    out=$(printf '%s' "$chunk" | awk -v lead="$lead" '
-      function norm(s,   o) {
-        o = ""
-        while (length(s) > 0) {
-          if (match(s, /^"[^"]*"/) || match(s, /^\.[A-Za-z_$][A-Za-z0-9_$]*/) || match(s, /^[0-9]+/)) {
-            o = o substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
-          } else if (match(s, /^[A-Za-z_$][A-Za-z0-9_$]*/)) {
-            o = o "_"; s = substr(s, RLENGTH + 1)
-          } else { o = o substr(s, 1, 1); s = substr(s, 2) }
-        }
-        return o
-      }
-      { buf = buf $0 }
-      END {
-        anchor = ".excludedFromModeBypassAllow?.()!==!0"
-        # This hit is the LAST occurrence starting inside the lead-in (+1): an earlier site
-        # within reach must not stand in for it.
-        a = 0; h = buf; o = 0
-        while ((p = index(h, anchor)) > 0 && o + p <= lead + 1) { a = o + p; o += p; h = substr(h, p + 1) }
-        if (!a) exit 1
-        head = substr(buf, 1, a - 1)
-        b = 0; h = head
-        while ((p = index(h, "\"bypassPermissions\"")) > 0) { b += p; h = substr(h, p + 1) }
-        if (!b) exit 1
-        # Walk back to the start of the whole expression the anchor ends (see the comment above).
-        s = 0; depth = 0; i = a - 1
-        while (i >= 1) {
-          c = substr(buf, i, 1)
-          if (c == "\"" || c == "\047" || c == "`") {
-            i--; while (i >= 1 && substr(buf, i, 1) != c) i--
-            if (i < 1) break
-            i--; continue
-          }
-          if (c == ")" || c == "]") { depth++; i--; continue }
-          if (c == "(" || c == "[") { if (depth == 0) { s = i + 1; break }; depth--; i--; continue }
-          if (depth == 0) {
-            if (c == "," || c == ";" || c == "{" || c == "}" || c == ":") { s = i + 1; break }
-            if (c == "?") {
-              # `?.` optional chaining and `??` are operators inside the expression; a ternary is not.
-              if (substr(buf, i + 1, 1) == "." || substr(buf, i + 1, 1) == "?" || substr(buf, i - 1, 1) == "?") { i--; continue }
-              s = i + 1; break
-            }
-            if (c == ">" && substr(buf, i - 1, 1) == "=") { s = i + 1; break }
-            if (c == "=" && substr(buf, i - 1, 1) !~ /[=!<>]/ && substr(buf, i + 1, 1) !~ /[=>]/) { s = i + 1; break }
-            if (c ~ /[A-Za-z0-9_$]/) {
-              j = i; while (j > 1 && substr(buf, j - 1, 1) ~ /[A-Za-z0-9_$]/) j--
-              w = substr(buf, j, i - j + 1)
-              if (substr(buf, j - 1, 1) != "." && w ~ /^(return|case|throw|yield|else|do)$/) { s = i + 1; break }
-              i = j - 1; continue
-            }
-          }
-          i--
-        }
-        if (!s) exit 1
-        while (substr(buf, s, 1) ~ /[ \t]/) s++
-        if (b < s) exit 1
-        depth = 0; e = 0
-        for (i = s; i <= length(buf); i++) {
-          c = substr(buf, i, 1)
-          if (c == "\"" || c == "\047" || c == "`") { i++; while (i <= length(buf) && substr(buf, i, 1) != c) i++; continue }
-          if (c == "(") depth++
-          else if (c == ")") { depth--; if (depth < 0) { e = i - 1; break } }
-          else if (depth == 0 && (c == "," || c == ";" || c == "}")) { e = i - 1; break }
-        }
-        if (!e || e < a + length(anchor) - 1) exit 1
-        printf "bypass %s\n", norm(substr(buf, s, e - s + 1))
-      }') || continue
-    [ -n "$out" ] || continue
+  local exe=$1 offs line out seen="" found=0 why=""
+  local anchor='.excludedFromModeBypassAllow?.()!==!0'
+  command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the bypass predicate cannot be bounded" >&2; return 1; }
+  offs=$(command grep -aobF -- "$anchor" "$exe" 2>/dev/null | cut -d: -f1)
+  [ -n "$offs" ] || return 1
+  # shellcheck disable=SC2086  # offsets are digits; one argument each
+  while IFS= read -r line; do
+    case "$line" in
+      "expr "*) out="bypass ${line#expr }" ;;
+      *) [ -n "$why" ] || why=${line#fail }; continue ;;
+    esac
+    case "$out" in *'"bypassPermissions"'*) ;; *) [ -n "$why" ] || why='the cut holds no "bypassPermissions"'; continue ;; esac
     case "$seen" in *"|$out|"*) continue ;; esac
     seen="$seen|$out|"; printf '%s\n' "$out"; found=1
-  done
-  [ "$found" -eq 1 ]
+  done < <(node "$REPO/scripts/lib/js-expr-bound.js" "$exe" "${#anchor}" $offs 2>&1)
+  [ "$found" -eq 1 ] && return 0
+  echo "$TAG bypass predicate not bounded in $(basename "$exe"): ${why:-no output from js-expr-bound.js}" >&2
+  return 1
 }
 
 # --- 3. generic branch -----------------------------------------------------------------------
