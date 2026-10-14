@@ -749,6 +749,38 @@ _runf "$FWT" "rsync -p --old-dirs pa/ ./pdst/";  _assert_block "168: RED-deref �
 _runf "$FWT" "rsync -p --old-d pa/ ./pdst/";     _assert_block "168: RED-deref — rsync --old-d → block"
 _runf "$FWT" "rsync -p --files-from=plist pa/ ./pdst/"; _assert_block "168: RED-deref — rsync --files-from → block"
 _runf "$FWT" "rsync -aR pa/b/ host:/x/";         _assert_allow "168: rsync -R to another host → allow"
+# A flagged landing OUTSIDE both the lane and main (operator rulings F1 + F2, flagged-landings change,
+# 2026-10-13): a hard link's other name, or a link deep in the tree, carries the write into main
+# from anywhere. RED-flagged cells allowed on the guard before this change.
+mkdir -p "$FX/ext/src/sub" "$FX/ext2/src/sub" "$FX/ext-empty" "$FWT/in-empty"
+ln "$FMAIN/main.txt" "$FX/ext/hl"                # an outside hard link to a main file
+ln "$FMAIN/main.txt" "$FX/ext2/src/sub/x"        # …on a recursive copy's path
+ln -s "$FMAIN/main.txt" "$FX/ext/src/sub/x"      # an outside symlink onto main, on the copy's path
+echo o > "$FX/ext/plain"
+mkdir -p "$FX/src2"; echo a > "$FX/src2/a"; echo b > "$FX/src2/b"   # two source entries: past budget 1 if counted
+_runf "$FWT" "cp $FX/payload $FX/ext/hl";        _assert_block "169: RED-flagged — cp onto an outside hard link to main → block"
+[[ "$OUT" == *"second hard link"* && "$OUT" == *"cp --remove-destination"* ]] && { echo "OK   169: …and the deny names the hard link and the remedy"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL 169: outside multilink deny wording — $OUT"; FAILED=$((FAILED + 1)); }
+_runf "$FWT" "truncate -s0 $FX/ext/hl";          _assert_block "169: RED-flagged — truncate of an outside hard link → block"
+_runf "$FWT" "chmod 600 $FX/ext/hl";             _assert_block "169: RED-flagged — chmod of an outside hard link → block"
+_runf "$FWT" "echo x >> $FX/ext/hl";             _assert_block "169: RED-flagged — a redirect onto an outside hard link → block"
+_runf "$FWT" "rsync -a $FX/payload $FX/ext/hl";  _assert_block "169: RED-flagged — rsync onto an outside hard link (permissions carry) → block"
+_runf "$FWT" "cp -r $FX/src $FX/ext2";           _assert_block "169: RED-flagged — cp -r onto an outside hard link on the copy's path → block"
+DHX_WT_WALK_BUDGET=1 _runf "$FWT" "cp -r $FX/src $FX/ext"
+_assert_block "169: RED-flagged — an outside destination past the walk budget → block"
+[[ "$OUT" == *"could not be checked in full"* ]] && { echo "OK   169: …and the deny says the tree could not be checked"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL 169: outside unverified deny wording — $OUT"; FAILED=$((FAILED + 1)); }
+_runf "$FWT" "cp -r $FX/src $FX/ext";            _assert_block "169: an outside symlink onto main on the copy's path (within budget) → block"
+_runf "$FWT" "cp --remove-destination $FX/payload $FX/ext/hl"; _assert_allow "169: cp --remove-destination onto the outside hard link → allow"
+_runf "$FWT" "mv $FX/payload2 $FX/ext/hl";       _assert_allow "169: mv a fresh file over the outside hard link → allow"
+_runf "$FWT" "cp $FX/payload $FX/ext/plain";     _assert_allow "169: cp onto an outside file with one link → allow"
+DHX_WT_WALK_BUDGET=1 _runf "$FWT" "cp -r $FX/src $FX/ext-fresh"
+_assert_allow "169: an outside recursive copy into a fresh folder, budget 1 → allow"
+# The budget is spent only on destination entries that already stand (ruling F1).
+DHX_WT_WALK_BUDGET=1 _runf "$FWT" "cp -rT $FX/src2 ./in-empty"
+_assert_allow "169: RED-flagged — cp -rT into an existing EMPTY folder, budget 1 (source entries not counted) → allow"
+DHX_WT_WALK_BUDGET=1 _runf "$FWT" "rsync -a $FX/src2/ $FX/ext-empty/"
+_assert_allow "169: rsync into an existing empty outside folder, budget 1 → allow"
 rm -f "$GD/gsd-spawn-toplevel"; ln -s "$FMAIN/main.txt" "$GD/gsd-spawn-toplevel"
 _runf "$FWT" "echo x > $GD/gsd-spawn-toplevel"
 _assert_block "133: a sentinel that is a link onto a main file → block"

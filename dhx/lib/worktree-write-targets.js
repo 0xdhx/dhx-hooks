@@ -397,8 +397,12 @@ function byteSpan(cmd, span, target, utf8ok) {
 // — each source name mapped onto the destination — so an unrelated link elsewhere in it (a lane's
 // node_modules pointing at main) is no veto. A source link the copy follows is walked as the folder
 // it names (2026-10-13). A source not known here, an rsync filter, --delete or
-// --keep-dirlinks walks the whole existing destination instead. Past the entry budget, or on a
-// folder that cannot be read, the destination is reported 'unverified' and the guard denies.
+// --keep-dirlinks walks the whole existing destination instead. The entry budget is spent only on
+// destination entries that already stand (operator ruling F1, 2026-10-13: an entry the copy creates
+// fresh cannot be a link, and counting source entries refused 5,001 files into an empty folder; a
+// source too large to list ends in the analyser's own timeout, which the guard denies). Past the
+// budget, or on a folder that cannot be read, the destination is reported 'unverified' and the guard
+// denies wherever it lands (ruling F1 of the flagged-landings change).
 const WALK_BUDGET = Number(process.env.DHX_WT_WALK_BUDGET) > 0 ? Number(process.env.DHX_WT_WALK_BUDGET) : 5000;
 function lst(p) { try { return fs.lstatSync(p); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null; throw e; } }
 function walkLandings(walks, home) {
@@ -433,6 +437,7 @@ function walkOne(wk, root, srcs, state, out) {
   const visit = (dst, srcIsDir) => {
     const st = lst(dst);
     if (!st) return null;
+    tick();
     if (st.isSymbolicLink()) {
       const enter = wk.verb === 'cp' ? !(wk.replace && !srcIsDir) : wk.dirlinks && srcIsDir;
       if (!enter) return null;
@@ -444,7 +449,7 @@ function walkOne(wk, root, srcs, state, out) {
     return st.isDirectory() ? dst : null;
   };
   const full = (dir) => {
-    for (const name of fs.readdirSync(dir)) { tick(); const next = visit(`${dir}/${name}`, true); if (next) full(next); }
+    for (const name of fs.readdirSync(dir)) { const next = visit(`${dir}/${name}`, true); if (next) full(next); }
   };
   if (wk.full || srcs.some((s) => s === null || /[*?[]/.test(s))) { full(root); return; }
   // A source link the copy follows (cp -L, rsync -L / -k / --copy-unsafe-links) is walked as what it
@@ -455,7 +460,6 @@ function walkOne(wk, root, srcs, state, out) {
   };
   const pair = (src, dst) => {
     for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
-      tick();
       const isDir = ent.isDirectory() || (wk.deref === true && ent.isSymbolicLink() && namesDir(`${src}/${ent.name}`));
       const next = visit(`${dst}/${ent.name}`, isDir);
       if (isDir && next) pair(`${src}/${ent.name}`, next);

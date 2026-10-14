@@ -41,10 +41,12 @@
 #      symlinks, `~`, `..` and every directory a `cd` may leave the shell in. A landing outside
 #      THIS worktree's canonical root and inside the main checkout (sibling worktrees included)
 #      denies — a moved-away or deleted entry too (kind `remove`, operator ruling F2); so does an
-#      in-place write to a worktree file with a second hard link. A recursive cp / rsync also
-#      checks the existing destination entries on the copy's own path (F4), entering source links
-#      the copy follows (cp -L by last-wins, rsync -L / -k / --copy-unsafe-links); past its entry
-#      budget it reports `unverified` and denies. cp --parents and rsync -R / -d / --old-dirs /
+#      in-place write to a file with a second hard link, wherever it lands (`multilink`: its other
+#      name can sit in main). A recursive cp / rsync also checks the existing destination entries
+#      on the copy's own path (F4), entering source links the copy follows (cp -L by last-wins,
+#      rsync -L / -k / --copy-unsafe-links); past its entry budget (spent only on entries that
+#      already stand) it reports `unverified` and denies wherever the destination is (rulings F1 +
+#      F2 of the 2026-10-13 flagged-landings change). cp --parents and rsync -R / -d / --old-dirs /
 #      --files-from to a local destination are refused whole (`unplaced`, ruling F3 of the
 #      2026-10-13 source-link change). If the analysis cannot run, a write-shaped call is
 #      denied with the reason. docs/decisions.md "The worktree Bash guard judges cp, mv, rsync and
@@ -390,6 +392,13 @@ if [[ -z "$REASON" ]]; then
         WHERE="inside the main checkout $MAIN_C"
         [[ "$L" == "$CAPTURE_C" ]] && WHERE+=" (that file takes appends only from a lane: \`>>\` or \`tee -a\`)"
         own_ledger_exists "$L" && WHERE+=" (this lane's GSD commit ledger already exists, and GSD keeps the first base it recorded: read it, do not rewrite it)"
+      # A flag on a landing outside both this lane and main denies too (operator rulings F1 + F2 of
+      # the flagged-landings change, 2026-10-13): a hard link's other name, or a link deep in the
+      # tree, can carry the write into main from anywhere.
+      elif [[ "$FLAG" == "multilink" ]]; then
+        WHERE="a file with a second hard link (a second name for the same file) that this command changes in place; the guard cannot see where the other name is, and in the main checkout $MAIN_C it would change too. Write a new file instead: \`cp --remove-destination\`, or \`mv\` a fresh file over it (an \`rm\` earlier in the same command does not count)"
+      elif [[ "$FLAG" == "unverified" ]]; then
+        WHERE="a recursive copy into a folder whose existing tree could not be checked in full (too many entries, or a folder it could not read) for links or hard links into the main checkout $MAIN_C; copy into a fresh folder, or name the files"
       fi
       if [[ -n "$WHERE" ]]; then
         # Operator ruling F2 (re-asked 2026-10-13): every cwd counts, so a relative target after a
