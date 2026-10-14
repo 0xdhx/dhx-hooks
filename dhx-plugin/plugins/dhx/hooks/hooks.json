@@ -202,6 +202,16 @@
             "command": "bash \"$HOME/.claude/hooks/dhx-milestone-close-blocker-pretooluse.sh\""
           }
         ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-mini-orphan-guard.sh\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [
