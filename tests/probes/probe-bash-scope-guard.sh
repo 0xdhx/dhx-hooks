@@ -161,6 +161,14 @@ _expect deny  "B worktree dir"             "$R" 'rm -rf .claude/worktrees/x'
 _expect allow "B cd into scratch, relative" "$R" 'cd /tmp/x && rm -rf sub'
 _expect deny  "B cd unresolvable"          "$R" 'cd "$(git rev-parse --show-toplevel)" && rm -rf src'
 _expect allow "B mktemp -d var"            "$R" 'D=$(mktemp -d); rm -rf "$D"'
+# The mktemp dir operand is dequoted by a GNU option walk (2026-10-13, dhx/dhx_shlex.py
+# Env.mktemp_dir). RED before it: a quoted -p kept its quotes and resolved relative to the repo,
+# a clustered -dp fell back to $TMPDIR, a quoted operand with a space was cut at the space.
+_expect allow "B mktemp -p quoted job dir" "$R" 'D=$(mktemp -d -p "$CLAUDE_JOB_DIR/tmp"); rm -rf "$D"'
+_expect allow "B mktemp --tmpdir= quoted, operand with a space" "$R" 'D=$(mktemp -d --tmpdir="$CLAUDE_JOB_DIR/tmp/a b"); rm -rf "$D"'
+_expect deny  "B mktemp -dp clustered into the repo" "$R" 'D=$(mktemp -dp src); rm -rf "$D"'
+_expect deny  "B mktemp -p quoted repo dir (control)" "$R" 'D=$(mktemp -d -p "src"); rm -rf "$D"'
+_expect allow "B mktemp --tmpdir takes no operand" "$R" 'D=$(mktemp -d --tmpdir src.XXXX); rm -rf "$D"'
 _expect allow "B no config, source dir"    "$T/bare-repo" 'rm -rf src'
 _expect deny  "B inner: source dir in \$( )" "$R" 'echo "$(rm -rf src)"'
 _expect deny  "B inner: source dir in bash -c" "$R" 'bash -c "rm -rf src"'

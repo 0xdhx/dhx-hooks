@@ -232,8 +232,7 @@ class Env:
             return UNKNOWN
         m = re.fullmatch(r"\$\(\s*mktemp\b([^)]*)\)", raw.strip())
         if m:
-            p = re.search(r"(?:-p\s*|--tmpdir=)(\S+)", m.group(1))
-            base = self.expand(p.group(1)) if p else os.environ.get("TMPDIR", "/tmp")
+            base = self.mktemp_dir(m.group(1))
             if not isinstance(base, str):
                 return UNKNOWN
             return base.rstrip("/") + "/" + SCRATCH
@@ -256,6 +255,51 @@ class Env:
         if s == "~" or s.startswith("~/"):
             s = os.path.expanduser("~") + s[1:]
         return s
+
+    def mktemp_dir(self, body):
+        """The directory `mktemp <body>` creates in: str or UNKNOWN.
+
+        GNU's option walk over the shlex-split body, so a quoted operand loses
+        its quotes and keeps its spaces: `-p DIR`, `-pDIR`, a cluster ending in
+        p (`-dp DIR`), `--tmpdir=DIR` and its unambiguous prefixes (`--tmp=DIR`).
+        `--tmpdir` without `=` takes no operand (its argument is optional), and
+        `--suffix SUFF` does. An empty or absent DIR means $TMPDIR, else /tmp;
+        with -t a set $TMPDIR wins over -p. A template without -p/-t/--tmpdir is
+        created relative to the cwd, which this does not model (it answers
+        $TMPDIR, as before).
+        """
+        ws = words(body)
+        if ws is None:
+            return UNKNOWN
+        tmpdir = os.environ.get("TMPDIR", "")
+        d, dash_t, i = "", False, 0
+        while i < len(ws):
+            w = ws[i]
+            i += 1
+            if w == "--":
+                break
+            if w.startswith("--"):
+                name, eq, val = w[2:].partition("=")
+                if name and "tmpdir".startswith(name):
+                    d = val
+                elif name and "suffix".startswith(name) and not eq:
+                    i += 1
+                continue
+            if not w.startswith("-") or w == "-":
+                continue  # the template; GNU permutes, so options may follow it
+            for k, c in enumerate(w[1:], 2):
+                if c == "t":
+                    dash_t = True
+                elif c == "p":
+                    if w[k:]:
+                        d = w[k:]
+                    elif i < len(ws):
+                        d, i = ws[i], i + 1
+                    break
+        if dash_t and tmpdir:
+            return tmpdir
+        base = self.expand(d) if d else ""
+        return base if base is UNKNOWN or base else (tmpdir or "/tmp")
 
     def abspath(self, path):
         if path is UNKNOWN:
