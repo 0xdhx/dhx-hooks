@@ -60,7 +60,13 @@ def split_segments(cmd):
     """Quote- and substitution-aware split into simple-command segments.
 
     Returns a list of (kind, text): kind is "cmd" or a separator token. `$(…)`
-    and backtick spans stay inside the word they belong to.
+    and backtick spans stay inside the word they belong to. A backslash-newline
+    outside single quotes is removed, as bash removes it before splitting words
+    (inside double quotes and `$(…)` too); inside a comment it is text, as in
+    bash. Not modelled: one inside a backtick span (kept; a backtick word
+    expands to UNKNOWN anyway), one that splits an operator such as `&&` or
+    `$(` (none in the 2026-10-08 corpus), and one after a heredoc opener, whose
+    body strip_heredocs starts on the next physical line.
     """
     segs, buf, i, n = [], [], 0, len(cmd)
     quote = None
@@ -79,6 +85,9 @@ def split_segments(cmd):
             if c == "'":
                 quote = None
             i += 1
+            continue
+        if cmd.startswith("\\\n", i):
+            i += 2  # line continuation: bash removes it outside single quotes, "…" included
             continue
         if c == "\\" and i + 1 < n:
             buf.append(cmd[i:i + 2])

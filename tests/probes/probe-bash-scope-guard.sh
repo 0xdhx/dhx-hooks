@@ -20,6 +20,8 @@
 # runs INSIDE `$( )`, backticks, `bash -c` / `sh -c`, `eval`, a stdin-shell
 # heredoc or a case arm in `$( )` exactly as for the bare command (2026-10-09,
 # the `inner:` cells); with the extractor missing, the top level is still judged.
+# A backslash-newline outside single quotes joins its lines before any rule reads
+# the words, as in bash (2026-10-14, the `cont:` cells).
 #
 # Tooth: assertions are on the emitted DECISION; a cell may also pin the deny
 # REASON (extra `_expect` args, each an ERE; `!ERE` must not match), used where
@@ -30,7 +32,7 @@
 # Backs: docs/decisions.md 2026-10-01 dhx-bash-scope-guard row, the 2026-10-09
 #        Post-Audit Refinements row (inner commands) and the 2026-10-14 rows
 #        (rule A names a sourced file; a fresh mktemp dir is scratch wherever it
-#        sits); HP-069.
+#        sits; a backslash-newline continuation is removed); HP-069.
 # Run:   bash tests/probes/probe-bash-scope-guard.sh
 #
 # Negative controls (measured 2026-10-01, via PROBE_HOOK_OVERRIDE=<mutant>): see
@@ -41,6 +43,9 @@
 # cells whose reason must name a sourced file and passes the other 106.
 # 2026-10-14 (mktemp dir): see the decisions row for which `mktemp` cells the
 # pre-change guard fails and the mutants that red them.
+# 2026-10-14 (continuation): the pre-change lexer (e04de092) fails 6 of the 7
+# `cont:` cells and passes the single-quote control; a mutant that removes the
+# continuation inside single quotes too reds only that control.
 #
 # SAFE_FOR_LIVE: yes   (mktemp fixture repos + a mktemp bare remote; the hook
 #                       never executes the command it inspects; fixture git
@@ -286,6 +291,19 @@ _expect allow "C inner: feature branch"    "$R" 'git commit -am x && echo "$(git
 reset_repo; echo more >> "$R/src/a.py"; G -C "$R" commit -am code
 _expect deny  "C inner: committed code, cd from elsewhere" /tmp "echo \"\$(cd $R && git push origin main)\""
 _expect allow "C inner: no config"         "$T/bare-repo" 'bash -c "git push origin main"'
+
+# ── backslash-newline continuation (2026-10-14, dhx/dhx_shlex.py split_segments) ──
+# Bash removes `\⏎` outside single quotes, double quotes included, before it splits words.
+# RED before it: the lexer kept `\⏎` as text, so the word after it read `\nX=…`, `\nrm`,
+# `\ngit`, and an assignment, a cd, an rm or a push on a continued line went unseen.
+_expect allow "cont: assignment on a continued line (rule A)" /tmp $'true && \\\nX=/tmp/q\nrm -rf "$X"'
+_expect deny  "cont: continued cd moves rule B's cwd" "$R" $'cd \\\nsrc && rm -rf sub' '/src/sub'
+_expect deny  "cont: rm on a continued line is judged" "$R" $'true && \\\nrm -rf src' 'inside the repo'
+_expect allow "cont: removed inside double quotes" "$R" $'rm -rf "bui\\\nld"'
+_expect allow "cont: removed mid-word, unquoted" "$R" $'rm -rf bui\\\nld'
+_expect deny  "cont: kept inside single quotes (control)" "$R" $'rm -rf \'bui\\\nld\''
+reset_repo; echo w >> "$R/src/a.py"
+_expect deny  "cont: commit and push on continued lines (rule C)" "$R" $'git commit -am x && \\\n  git push origin main'
 
 # linked worktree whose checkout lacks the config: falls back to the main worktree's
 reset_repo

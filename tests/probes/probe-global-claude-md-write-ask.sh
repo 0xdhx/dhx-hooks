@@ -18,9 +18,11 @@
 # vocabulary — an inverted predicate (ask-on-read) reds the silent arms and
 # a deleted one reds the ask arms (README § "A guard has two layers").
 #
-# Backs: docs/decisions.md 2026-09-19 dhx-global-claude-md-write-ask row, and the
-#        2026-10-01 "per-segment rework" section
-#        (companion to the `permissions.ask` Edit(path) rules, hooks 29aacddb).
+# Backs: docs/decisions.md 2026-09-19 dhx-global-claude-md-write-ask row, the
+#        2026-10-01 "per-segment rework" section (companion to the
+#        `permissions.ask` Edit(path) rules, hooks 29aacddb), and the 2026-10-14
+#        dhx_shlex backslash-newline row: the pre-change lexer fails the two
+#        continued-line ask cells and passes the control.
 # Companion: probe-git-destructive-guard.sh (same harness shape; orthogonal
 #        surface).
 #
@@ -135,6 +137,13 @@ _run 'cp ~/.claude/CLAUDE.md /tmp/bak';                                         
 _run 'cp ~/repos/dotfiles/claude/CLAUDE.md ~/repos/dotfiles/claude/CLAUDE.md.bak';      _assert_silent "cp to a .bak sibling (dest is not CLAUDE.md)"
 _run 'wc -l ~/repos/dotfiles/claude/CLAUDE.md';                                         _assert_silent "wc -l"
 _run 'ls';                                                                              _assert_silent "unrelated command"
+
+# ── 2026-10-14 backslash-newline continuation (dhx_shlex split_segments) ─────
+# RED before it: the word after `\⏎` read `\nsed` / `\n~/repos/…`, so a write on a continued
+# line, or a cd continued onto its operand, was silent.
+_run $'true && \\\nsed -i "2d" ~/.claude/CLAUDE.md';                                   _assert_ask "write on a continued line"
+_run $'cd \\\n~/repos/dotfiles && sed -i "s/a/b/" claude/CLAUDE.md';                    _assert_ask "cd continued onto its operand"
+_run $'sed -n \'1p\' ~/.claude/CLAUDE.md && \\\n  wc -l ~/.claude/CLAUDE.md';            _assert_silent "reads on continued lines (control)"
 
 # ── 2026-10-01 per-segment rework: census false positives (silent) ──────────
 _run $'python3 - <<\'PY\'\nprint(open("/home/dhx/.ccs/instances/d/CLAUDE.md").read()[:10])\nPY'; _assert_silent "interpreter heredoc that only READS the global file"
