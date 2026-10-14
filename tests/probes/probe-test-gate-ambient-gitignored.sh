@@ -265,20 +265,32 @@ new_project P r6 git
 incident_tree "$P"
 real_python "$P"
 mkdir -p "$P/cases" "$P/scratch" || { echo "FAIL fixture setup: mkdir r6"; exit 1; }
+# Version-agnostic collector: pytest >= 7 passes `file_path` (pathlib), < 7
+# only the legacy py.path `path` — a hook naming an argument the running spec
+# lacks fails conftest load, and even `pytest --version` then fails.
 cat > "$P/conftest.py" <<'PY'
+import pathlib
 import pytest
 
-def pytest_collect_file(parent, file_path):
-    if file_path.suffix == ".case":
-        return CaseFile.from_parent(parent, path=file_path)
+def _file(node):
+    return pathlib.Path(str(getattr(node, "path", None) or node.fspath))
+
+if int(pytest.__version__.split(".")[0]) >= 7:
+    def pytest_collect_file(parent, file_path):
+        if file_path.suffix == ".case":
+            return CaseFile.from_parent(parent, path=file_path)
+else:
+    def pytest_collect_file(parent, path):
+        if path.ext == ".case":
+            return CaseFile.from_parent(parent, fspath=path)
 
 class CaseFile(pytest.File):
     def collect(self):
-        yield CaseItem.from_parent(self, name=self.path.stem)
+        yield CaseItem.from_parent(self, name=_file(self).stem)
 
 class CaseItem(pytest.Item):
     def runtest(self):
-        assert self.path.read_text().strip() == "ok", "case " + self.name + " is not ok"
+        assert _file(self).read_text().strip() == "ok", "case " + self.name + " is not ok"
 PY
 printf 'ok\n' > "$P/cases/good.case"
 printf 'broken\n' > "$P/scratch/junk.case"

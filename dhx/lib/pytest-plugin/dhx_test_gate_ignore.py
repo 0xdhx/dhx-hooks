@@ -28,8 +28,8 @@ pytest_ignore_collect from a set:
   and one line goes to stderr, where a blocking run's tail will show it.
 - pytest < 7 lacks the `collection_path` hook argument; there the hook takes the
   legacy py.path `path` argument instead (an argument the spec does not name
-  would fail registration, and a load error would block). Only pytest 8.4.2 was
-  available when this was written: the < 7 form is unexercised.
+  would fail registration, and a load error would block). Probed under pytest
+  6.0.2, 6.2.5, 7.0.1 and 8.4.2 (2026-10-14).
 
 Residual: an ignored conftest.py inside a directory pytest does collect may still
 load, because pytest loads initial conftests before it asks this hook.
@@ -77,7 +77,13 @@ def _scan(repo_dir):
 
 def pytest_configure(config):
     global _active
-    if getattr(config, "inipath", None) is not None:
+    # config.inipath arrived in pytest 6.1; 6.0 names it config.inifile. Read the
+    # old name only when the new one is absent: pytest 7 deprecates `inifile`.
+    if hasattr(config, "inipath"):
+        inifile = config.inipath
+    else:
+        inifile = getattr(config, "inifile", None)
+    if inifile is not None:
         return
     _active = True
     _scan(str(config.invocation_params.dir))
