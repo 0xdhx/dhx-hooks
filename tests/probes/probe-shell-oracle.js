@@ -860,6 +860,15 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
       `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}echo hi\n${N(100, 2, L2)}cd .\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${lit}`,
       'hi\n./lib.sh: line 3: env: command not found\n'),
     { 101: 3, 102: 4 }, 'launch record: a not-found fork takes the parent\'s next record of a looked-up command, past `.`, `echo` and `cd`');
+    // The brief's own shape through compare, with bash's stderr line: the string's literal is judged,
+    // and so is the control whose sourced not-found fork runs `bash -c true`.
+    for (const [what, body] of [['the same argv', "'git --version'"], ['operand `true` (control)', 'true']]) {
+      eq(run(". ./lib.sh; env bash -c 'git --version'; :", [[['.', './lib.sh']], [ENV], [[':']]],
+        ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, ENV], [102, 103], [103, ['bash', '-c', 'git --version']], [103, ['git', '--version']]),
+        `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}PATH=/nonexistent env bash -c ${body}\n${N(100, 1, P)}env bash -c 'git --version'\n${N(103, 1, { top: 103 })}git --version\n${N(100, 1, P)}:\n`,
+        './lib.sh: line 1: env: command not found\n'),
+      ['miss-exec:git'], `launch record: the string's literal \`env bash -c\` after a sourced not-found \`env bash -c\` of ${what} is judged`);
+    }
     // Unwrapped by `command` / `builtin command` (they look the command up all the same).
     for (const w of ['command', 'builtin command']) {
       eq(LS(ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, ENV]),
