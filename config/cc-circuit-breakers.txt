@@ -1,4 +1,4 @@
-# baseline-build: 2.1.295
+# baseline-build: 2.1.300
 registry dangerousRemoval bypassImmune=1 classifierRouted=1 autoModeDeny=1 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
 registry backgroundOperator bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
 registry suspiciousWindowsPath bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
@@ -7,6 +7,7 @@ registry restrictedMode bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPer
 registry outsideReadsBlocked bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
 registry claudeSettingsFile bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=1 localProjectionOnly=0 servedUnplaceable=0
 registry internalHardDeny bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=1
+registry unfinishedCheck bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=1 localProjectionOnly=0 servedUnplaceable=0
 reducer .behavior
 reducer "deny"
 reducer .behavior
@@ -16,16 +17,15 @@ reducer .name
 reducer .name
 reducer .behavior
 reducer "passthrough"
-reducer "ask"
-reducer .name
-reducer "mode"
-reducer "plan"
 reducer .crashIsObjection
 reducer "other"
 reducer "ask"
 reducer .name
 reducer "passthrough"
 reducer .name
+reducer .behavior
+reducer "passthrough"
+reducer .checkIncomplete
 reducer .behavior
 reducer "deny"
 reducer "ask"
@@ -58,11 +58,6 @@ reducer "ask"
 reducer "other"
 reducer "ask"
 reducer .name
-reducer "bypassPermissions"
-reducer .isBypassPermissionsModeAvailable
-reducer .forRemoteExecution
-reducer .excludedFromModeBypassAllow
-reducer .name
 reducer .behavior
 reducer "ask"
 reducer .decisionReason
@@ -76,10 +71,11 @@ reducer .decisionReason
 reducer .type
 reducer "sandboxOverride"
 reducer .decisionReason
-callers crashIsObjection set=8 read=3
+callers crashIsObjection set=10 read=3
 resolver exclude _(_?.mcpInfo)
 resolver exclude _(_?.mcpInfo)
 resolver exclude _?.excludedFromModeBypassAllow?.()===!0
 resolver exclude _(_?.mcpInfo)&&_.chromeClassifierFloorEnabled===!0
 resolver answers _.canAutoClassifierRun===!0?"auto":"default"
+bypass (_==="bypassPermissions"||_(_,_.isBypassPermissionsModeAvailable)&&_.forRemoteExecution!==!0)&&_.excludedFromModeBypassAllow?.()!==!0&&!_(_.name)
 generic other

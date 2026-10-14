@@ -21,10 +21,16 @@
 #    rename of every function involved is NOT, and an armed copy beside an unarmed one is.
 #    Resolver side (2.1.292): the effective-mode resolver's bypass-exclusion terms are in the
 #    snapshot — a NEW term is a DRIFT, a minifier rename of every identifier is NOT, and a build
-#    whose resolver anchor is gone is an EMPTY EXTRACTION.
+#    whose resolver anchor is gone is an EMPTY EXTRACTION. 2.1.300 re-keying: the resolver reads
+#    the same through the 2.1.300 override shape (`!==void 0?<f>(n.mcpPermissionModeOverrides,r)`),
+#    a read of the property with no bypass test before the `if(` is not the resolver (exit 2 when
+#    it is the only one), and the bypass predicate the reducer now calls as a helper is its own
+#    snapshot line: inline and helper print the same line, a new term is a DRIFT, and a build
+#    without the predicate's anchor is an EMPTY EXTRACTION.
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
-#    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02) and the
-#    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06).
+#    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
+#    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06) and the
+#    "cc-circuit-breakers monitor — 2.1.300 …" row (2026-10-14).
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
 set -uo pipefail
 
@@ -55,7 +61,9 @@ ck $? "monitor is NOT wired into the CI workflow (the hosted runner has no CC bi
 grep -q '^# baseline-build: ' "$BASELINE"; ck $? "baseline records the build it was taken from"
 grep -q '^registry dangerousRemoval bypassImmune=1' "$BASELINE"; ck $? "baseline carries the registry (dangerousRemoval present)"
 ! grep -q '^registry deniedPathInsideDirectory' "$BASELINE"; ck $? "baseline does NOT carry deniedPathInsideDirectory (the 2.1.259-only key)"
-grep -q '^reducer "bypassPermissions"' "$BASELINE"; ck $? "baseline carries the reducer fingerprint (bypassPermissions literal)"
+grep -q '^reducer "requiresUserInteraction"' "$BASELINE"; ck $? "baseline carries the reducer fingerprint (requiresUserInteraction literal)"
+grep -q '^bypass (_==="bypassPermissions"||.*_.excludedFromModeBypassAllow?.()!==!0' "$BASELINE"
+ck $? "baseline carries the bypass predicate (the reducer calls it as a helper since 2.1.300)"
 grep -q '^generic other$' "$BASELINE"; ck $? "baseline pins the generic cd-compound-read ask as type:\"other\""
 grep -qE '^callers crashIsObjection set=[0-9]+ read=[0-9]+$' "$BASELINE"; ck $? "baseline carries the per-copy crashIsObjection caller counts"
 grep -q '^resolver exclude _?.excludedFromModeBypassAllow?.()===!0$' "$BASELINE" && grep -q '^resolver answers ' "$BASELINE"
@@ -70,7 +78,7 @@ mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-b
     printf 'PADDING%.0s' $(seq 1 40); printf '\n'
     printf 'var Pse=`x`,Lur={%s,...{}};function EUe(e){return e.circuitBreaker!==void 0&&Lur[e.circuitBreaker]?.bypassImmune===!0}\n' "$reg"
     printf 'function inner(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let F=e.inputSchema.parse(n);v=await e.checkPermissions(F,r)}catch(F){}if(v?.behavior==="deny")return v;if(!Hzt(e)&&e.requiresUserInteraction?.())return{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};return null}\n'
-    printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=B==="bypassPermissions"||B==="plan"&&F.isBypassPermissionsModeAvailable&&r.forRemoteExecution!==!0;if(v?.behavior==="ask"&&(cS(v.decisionReason)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra"
+    printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=(B==="bypassPermissions"||XV(B,F.isBypassPermissionsModeAvailable)&&r.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!gre(e.name);if(v?.behavior==="ask"&&(cS(v.decisionReason)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra"
     printf 'function grepBranch(e){return{behavior:"ask",message:`${e} reads a file`,decisionReason:{%s}}}\n' "$gen"
     printf '%s\n' "$callers"
     printf '%s\n' "$resolver"
@@ -225,6 +233,44 @@ rm -f "$TMP/v/9.0.1"
 mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' 'function T0(e,n){return n.mode}'
 rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err"
 ck $? "T20 resolver anchor gone: exit 2 EMPTY EXTRACTION, never a pass (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+# 2.1.300 re-keying. The resolver's override read changed shape (the old `?.[` anchor matched
+# nothing and the monitor went EMPTY), and the reducer's bypass test moved into a helper (check 2
+# lost it). The resolver is now anchored on `.mcpPermissionModeOverrides` with the bypass test as
+# its discriminator, and the bypass predicate is its own line wherever it lives.
+RESOLVER_300='function $g(e,n){let r=e?.mcpInfo?.serverName,s=r!==void 0&&n.mcpPermissionModeOverrides!==void 0?ao(n.mcpPermissionModeOverrides,r):void 0,i=n.mode==="bypassPermissions"||n.mode==="auto"||CL(n.mode,n.isBypassPermissionsModeAvailable);if(typeof s==="string"&&i)return s;if(i&&(fu(e?.mcpInfo)||e?.excludedFromModeBypassAllow?.()===!0||hu(e?.mcpInfo)&&n.chromeClassifierFloorEnabled===!0))return n.canAutoClassifierRun===!0?"auto":"default";return n.mode}'
+STRAY_READ='function Mt(S){let C=S.toolPermissionContext.mcpPermissionModeOverrides,M=S.toolPermissionContext.mcpAskForTools??{};if(h&&(C||M))return S}'
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "$STRAY_READ$RESOLVER_300"
+rc=$(run --no-cache); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "T21 the 2.1.300 override-read shape, beside a stray read of the property: same terms, exit 0, silent (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "$STRAY_READ${RESOLVER_300/n.mode===\"bypassPermissions\"||/}"
+rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err"
+ck $? "T22 property read with no bypass test before the exclusion if(: not the resolver, exit 2 EMPTY EXTRACTION (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+INLINE_PRED='(B==="bypassPermissions"||XV(B,F.isBypassPermissionsModeAvailable)&&r.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!gre(e.name)'
+HELPER_FN='function het(e,n,r,s){return(s==="bypassPermissions"||CL(s,r.isBypassPermissionsModeAvailable)&&n.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!Qse(e.name)}function mKr(e,n){if(e.mcpInfo)return!0}'
+grep -qF "U=$INLINE_PRED;" "$TMP/v/9.0.0"; ck $? "T23 fixture: the synthetic reducer carries the predicate inline (the <= 2.1.296 shape)"
+mk "$TMP/v/9.0.2" "$REG6" "$GEN_OTHER"
+awk -v pred="U=$INLINE_PRED;" -v helper="$HELPER_FN" '{ i = index($0, pred); if (i) $0 = substr($0, 1, i - 1) "U=het(e,r,F,B);" substr($0, i + length(pred)) } { print } /^PADDING/ { print helper }' "$TMP/v/9.0.2" > "$TMP/helper" && mv "$TMP/helper" "$TMP/v/9.0.2"
+inl=$(bash "$MON" --print "$TMP/v/9.0.0" 2>/dev/null | grep '^bypass '); hlp=$(bash "$MON" --print "$TMP/v/9.0.2" 2>/dev/null | grep '^bypass ')
+! grep -qF "$INLINE_PRED" "$TMP/v/9.0.2" && [ -n "$inl" ] && [ "$inl" = "$hlp" ]
+ck $? "T23 bypass predicate moved into a helper (2.1.300 shape): the same bypass line as inline"
+rm -f "$TMP/v/9.0.2"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"
+sed -i 's/&&!gre(e.name);/\&\&!gre(e.name)\&\&!W7(e.mcpInfo);/' "$TMP/v/9.0.1"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> bypass .*&&!_(_.mcpInfo)' "$TMP/err"
+ck $? "T24 a NEW term in the bypass predicate: exit 1, diff names it (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"
+sed -i 's/&&e.excludedFromModeBypassAllow?.()!==!0//' "$TMP/v/9.0.1"
+rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err"
+ck $? "T25 bypass predicate anchor gone: exit 2 EMPTY EXTRACTION, never a pass (rc=$rc)"
 rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
 
 echo "--- C. the LIVE baseline still matches the newest installed build (informational if none) ---"

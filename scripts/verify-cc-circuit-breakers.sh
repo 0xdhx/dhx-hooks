@@ -48,8 +48,19 @@
 #      reducer: 2.1.285 added `excludedFromModeBypassAllow` (Claude in Chrome) and 2.1.292 added
 #      a hosted-desktop MCP term; the 2.1.292 one surfaced only because its ask also landed in
 #      the reducer window. One identifier-free line per term (`resolver exclude _(_?.mcpInfo)`),
-#      plus the answer expression, anchored on the property literal
-#      `.mcpPermissionModeOverrides?.[`.
+#      plus the answer expression, anchored on the property access `.mcpPermissionModeOverrides`
+#      and accepted only where the session's `"bypassPermissions"` test sits between that anchor
+#      and the exclusion `if(`. 2.1.300 rewrote the override read from `?.[s]` to
+#      `!==void 0?<f>(n.mcpPermissionModeOverrides,r)`, which the old `?.[` anchor never matched.
+#   6. BYPASS PREDICATE — the expression that decides "this call is under bypass", whose truth
+#      takes the reducer to its bypass-mode allow return. Through 2.1.296 it sat inline in the
+#      reducer, so check 2 fingerprinted it; 2.1.300 moved it into a helper the reducer calls
+#      (`xe=<helper>(e,r,be,Te)`), and check 2 lost the `"bypassPermissions"` /
+#      `.isBypassPermissionsModeAvailable` / `.forRemoteExecution` / `.excludedFromModeBypassAllow`
+#      run. One identifier-free line wherever the predicate lives, so inline and helper read the
+#      same; anchored on its own negated term `.excludedFromModeBypassAllow?.()!==!0` (the
+#      resolver's is `===!0`) and cut from the `(` opening the `"bypassPermissions"` test to the
+#      end of the expression. A new term, a dropped term or a second predicate site is a drift.
 #
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
 # byte-identical, so every literal anchor hits twice; the registry reads the first hit, the
@@ -97,7 +108,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
-    -h|--help) sed -n '2,85p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,96p' "$0"; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
   shift
@@ -228,16 +239,21 @@ extract_callers() {
 }
 
 # --- 5. effective-mode resolver --------------------------------------------------------------
-# Anchor: the property literal `.mcpPermissionModeOverrides?.[`, once per bundle copy, inside the
-# function that turns the session's mode into a tool's effective mode. Its `if(<i>&&( … ))return`
-# disjunction lists the tools taken OUT of bypass (answered "auto"/"default" instead), so the
-# reducer's `bypassPermissions` test never sees bypass for them. One line per disjunct, every
-# bare identifier replaced by `_`, property names and literals kept — a new exclusion term is a
-# new line. Copies collapse to their first sighting, as in check 2.
+# Anchor: the property access `.mcpPermissionModeOverrides`, read inside the function that turns
+# the session's mode into a tool's effective mode. Its `if(<i>&&( … ))return` disjunction lists
+# the tools taken OUT of bypass (answered "auto"/"default" instead), so the reducer's bypass test
+# never sees bypass for them. One line per disjunct, every bare identifier replaced by `_`,
+# property names and literals kept — a new exclusion term is a new line. Copies collapse to their
+# first sighting, as in check 2. The property is read elsewhere too (state updates, context
+# builders), so an anchor counts only when the session's `"bypassPermissions"` test sits between
+# it and the exclusion `if(`, within 400 bytes. Through 2.1.296 the read was `?.[s]`; 2.1.300 made
+# it `!==void 0?<f>(n.mcpPermissionModeOverrides,r)` (two reads per copy, the same text after).
 extract_resolver() {
   local exe=$1 off chunk out seen="" found=0
-  for off in $(command grep -aobF -- 'mcpPermissionModeOverrides?.[' "$exe" 2>/dev/null | cut -d: -f1); do
-    chunk=$(seek "$exe" $((off - 200)) 1400)
+  for off in $(command grep -aobF -- '.mcpPermissionModeOverrides' "$exe" 2>/dev/null | cut -d: -f1); do
+    # The window starts AT this hit: the extraction reads only forward of the anchor, and a
+    # lead-in would let an earlier read of the property (within reach) stand in for this one.
+    chunk=$(seek "$exe" "$off" 1200)
     out=$(printf '%s' "$chunk" | awk '
       function norm(s,   o, t) {
         o = ""
@@ -252,10 +268,12 @@ extract_resolver() {
       }
       { buf = buf $0 }
       END {
-        a = index(buf, "mcpPermissionModeOverrides?.["); if (!a) exit 1
+        a = index(buf, ".mcpPermissionModeOverrides"); if (!a) exit 1
         rest = substr(buf, a)
-        # The exclusion test: the first `if(<ident>&&(` after the anchor.
+        # The exclusion test: the first `if(<ident>&&(` after the anchor, near it, with the
+        # session bypass test between the two (a read of the property anywhere else has neither).
         if (!match(rest, /if\([A-Za-z_$][A-Za-z0-9_$]*&&\(/)) exit 1
+        if (RSTART > 400 || index(substr(rest, 1, RSTART), "\"bypassPermissions\"") == 0) exit 1
         body = substr(rest, RSTART + RLENGTH)
         depth = 1; cur = ""; n = 0
         for (i = 1; i <= length(body); i++) {
@@ -273,6 +291,61 @@ extract_resolver() {
         r = tail; sub(/^\)return /, "", r); sub(/;.*/, "", r); sub(/}.*/, "", r)
         printf "resolver answers %s\n", norm(r)
         if (n < 2) exit 1
+      }') || continue
+    [ -n "$out" ] || continue
+    case "$seen" in *"|$out|"*) continue ;; esac
+    seen="$seen|$out|"; printf '%s\n' "$out"; found=1
+  done
+  [ "$found" -eq 1 ]
+}
+
+# --- 6. bypass predicate ---------------------------------------------------------------------
+# Anchor: the predicate's own negated term `.excludedFromModeBypassAllow?.()!==!0`, once per
+# bundle copy (the resolver's term is `===!0`, so it never matches here). Back up to the last
+# `"bypassPermissions"` literal before it and then to the `(` that opens that test; walk forward to
+# the end of the expression (a `,` `;` `}` at depth 0, or a `)` closing an outer group). The cut
+# must contain the anchor, or the window is not this predicate. Inline (<= 2.1.296) and helper
+# (2.1.300 `function <h>(e,n,r,s){return( … )}`) shapes print the same line. Copies collapse.
+extract_bypass() {
+  local exe=$1 off chunk out seen="" found=0
+  for off in $(command grep -aobF -- '.excludedFromModeBypassAllow?.()!==!0' "$exe" 2>/dev/null | cut -d: -f1); do
+    chunk=$(seek "$exe" $((off - 300)) 500)
+    out=$(printf '%s' "$chunk" | awk '
+      function norm(s,   o) {
+        o = ""
+        while (length(s) > 0) {
+          if (match(s, /^"[^"]*"/) || match(s, /^\.[A-Za-z_$][A-Za-z0-9_$]*/) || match(s, /^[0-9]+/)) {
+            o = o substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+          } else if (match(s, /^[A-Za-z_$][A-Za-z0-9_$]*/)) {
+            o = o "_"; s = substr(s, RLENGTH + 1)
+          } else { o = o substr(s, 1, 1); s = substr(s, 2) }
+        }
+        return o
+      }
+      { buf = buf $0 }
+      END {
+        anchor = ".excludedFromModeBypassAllow?.()!==!0"
+        # This hit is the LAST occurrence starting inside the 300-byte lead-in (+1): an earlier
+        # site within reach must not stand in for it.
+        a = 0; h = buf; o = 0
+        while ((p = index(h, anchor)) > 0 && o + p <= 301) { a = o + p; o += p; h = substr(h, p + 1) }
+        if (!a) exit 1
+        head = substr(buf, 1, a - 1)
+        b = 0; h = head
+        while ((p = index(h, "\"bypassPermissions\"")) > 0) { b += p; h = substr(h, p + 1) }
+        if (!b) exit 1
+        s = 0; h = substr(head, 1, b - 1)
+        while ((p = index(h, "(")) > 0) { s += p; h = substr(h, p + 1) }
+        if (!s) exit 1
+        depth = 0; e = 0
+        for (i = s; i <= length(buf); i++) {
+          c = substr(buf, i, 1)
+          if (c == "(") depth++
+          else if (c == ")") { depth--; if (depth < 0) { e = i - 1; break } }
+          else if (depth == 0 && (c == "," || c == ";" || c == "}")) { e = i - 1; break }
+        }
+        if (!e || e < a + length(anchor) - 1) exit 1
+        printf "bypass %s\n", norm(substr(buf, s, e - s + 1))
       }') || continue
     [ -n "$out" ] || continue
     case "$seen" in *"|$out|"*) continue ;; esac
@@ -314,6 +387,8 @@ snapshot() {
   printf '%s\n' "$r"
   extract_callers "$exe" "$copies"
   r=$(extract_resolver "$exe") || return 2
+  printf '%s\n' "$r"
+  r=$(extract_bypass "$exe") || return 2
   printf '%s\n' "$r"
   g=$(extract_generic "$exe")
   printf '%s\n' "$g"
