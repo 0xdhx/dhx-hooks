@@ -267,12 +267,14 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   // BASH_SUBSHELL and the first word of BASH_COMMAND (omitted: a trace from before that field), and
   // $$ (`top`, omitted: a trace from before that field).
   const N = (pid, depth = 1, { src = '', fn = '', sub = 0, bc = null, top = null } = {}) => `${'+'.repeat(depth)}\x01${pid}${top === null ? '' : `\x0e${top}`}\x03${src}\x04${fn}\x05${sub}${bc === null ? '' : `\x06${bc}`}\x02 `;
-  // strace text from [pid, child] clones and [pid, argv] execs, in order.
+  // strace text from [pid, child] clones, [pid, argv] execs and [pid, { exit }] exit statuses, in order.
   const ST = (...ev) => A.parseStrace(ev.map(([pid, x]) => (Array.isArray(x)
     ? `${pid}    execve("/usr/bin/${x[0]}", ${JSON.stringify(x)}, 0x1 /* 3 vars */) = 0`
-    : `${pid}    clone(child_stack=NULL, flags=SIGCHLD) = ${x}`)).join('\n'));
-  const run = (c, cmds, st, xt) => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
-    verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[']), timedOut: false, tokenize })
+    : typeof x === 'object' ? `${pid}    +++ exited with ${x.exit} +++`
+      : `${pid}    clone(child_stack=NULL, flags=SIGCHLD) = ${x}`)).join('\n'));
+  // stderr: what bash wrote (launchSources reads its `command not found` lines).
+  const run = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
+    verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[']), timedOut: false, tokenize, stderr })
     .findings.filter((f) => f.kind === 'miss-exec').map((f) => `${f.kind}:${f.name}`);
   const root = [100, ['bash', '-c', 'x']];
 
@@ -618,7 +620,7 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   // that record stayed in the parent's queue, and the queue matched head words — so a sourced file's
   // record of an earlier command, or its call of a FUNCTION of that name, launched the string's literal
   // `bash -c`, and everything it ran read as the file's.
-  const LS = (st, xt) => { const x = A.parseXtrace(xt); const m = A.launchSources(st, x); return Object.fromEntries([...m].map(([pid, r]) => [pid, x.indexOf(r)])); };
+  const LS = (st, xt, stderr = null) => { const x = A.parseXtrace(xt); const m = A.launchSources(st, x, stderr); return Object.fromEntries([...m].map(([pid, r]) => [pid, x.indexOf(r)])); };
   const lib = { src: './lib.sh', sub: 1 };
   const sub = { sub: 1 };
   // S1: a stdin stage (102) execs `bash` in place, then a function its input defined forks `bash -c`.
@@ -823,20 +825,151 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
   ['miss-exec:git'], 'launch record: a sourced in-place exec that failed launches no child cloned after a later record');
   // A shell that turned xtrace off forked children with no record, so record order no longer
   // lines up with fork order: its children are matched to none of its records — judged, never
-  // excused (Codex pre-steer pass 8, 2026-10-14). Control, no gap: the sourced not-found fork's
-  // unconsumed record is first in line — the not-found residual, still hidden.
-  for (const gap of [true, false]) {
+  // excused (Codex pre-steer pass 8, 2026-10-14). No gap: the sourced not-found fork (101: no exec,
+  // no record, exit 127) used up its record, so the string's literal `bash -c` gets its own (the
+  // not-found row, 2026-10-14; before it, this cell pinned the residual — hidden). A log without
+  // the fork's exit status (strace -qq) cannot tie it to a record: its parent's later children are
+  // matched to none (judged).
+  for (const [gap, exit] of [[true, true], [false, true], [false, false]]) {
     eq(run(`. ./lib.sh; ${gap ? 'set +x; set -x; ' : ''}bash -c 'git --version'; :`, [[['.', './lib.sh']], ...(gap ? [[['set', '+x']], [['set', '-x']]] : []), [['bash', '-c', 'git --version']], [[':']]],
-      ST(root, [100, 101], [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]),
+      ST(root, [100, 101], ...(exit ? [[101, { exit: 127 }]] : []), [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]),
       `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}PATH=/nonexistent bash -c 'git --version'\n${gap ? `${N(100, 1, { top: 100 })}set +x\n` : ''}`
         + `${N(100, 1, { top: 100 })}bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
-    gap ? ['miss-exec:git'] : [], gap ? 'launch record: after a shell turns xtrace off, none of its records launches its children'
-      : 'launch record: residual — a sourced not-found fork leaves its record first in line (it never execs)');
+    ['miss-exec:git'], gap ? 'launch record: after a shell turns xtrace off, none of its records launches its children'
+      : exit ? 'launch record: a sourced not-found fork (no exec, exit 127) uses up its record — the string\'s literal `bash -c` is judged'
+        : 'launch record: a fork with no exec, no record and no exit status in the log leaves its parent\'s later children judged');
+  }
+  // A fork whose PATH lookup failed (not-found row, 2026-10-14): bash's child never execs and exits
+  // 127 with no record, or runs command_not_found_handle (its first record in that frame). It takes
+  // its parent's next unclaimed record of a command bash looks up — never a builtin, a reserved
+  // word, a path, an `exec` or a function call. LS: pid → record index.
+  {
+    const P = { top: 100 };
+    const L2 = { src: './lib.sh', top: 100 };
+    const H = { src: './lib.sh', fn: 'command_not_found_handle', top: 100 };
+    const ENV = ['env', 'bash', '-c', 'git --version'];
+    const lit = `${N(100, 1, P)}env bash -c 'git --version'\n${N(100, 1, P)}:\n`;
+    // parseStrace reads each process's exit status; a killed process, or one with no line, has none.
+    const st = A.parseStrace(['100    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+      '100    clone(child_stack=NULL, flags=SIGCHLD) = 101', '101    +++ exited with 127 +++',
+      '100    clone(child_stack=NULL, flags=SIGCHLD) = 102', '102    +++ killed by SIGKILL +++',
+      '100    clone(child_stack=NULL, flags=SIGCHLD) = 103', '100    +++ exited with 0 +++'].join('\n'));
+    eq([st.root, ...[100, 101, 102, 103].map((p) => st.procs.get(p).exit)], [100, 0, 127, null, null],
+      'strace: `+++ exited with N +++` is the process\'s exit status; a killed process and one with no line have none');
+    eq(LS(ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, ENV]),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}echo hi\n${N(100, 2, L2)}cd .\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${lit}`,
+      'hi\n./lib.sh: line 3: env: command not found\n'),
+    { 101: 3, 102: 4 }, 'launch record: a not-found fork takes the parent\'s next record of a looked-up command, past `.`, `echo` and `cd`');
+    // Unwrapped by `command` / `builtin command` (they look the command up all the same).
+    for (const w of ['command', 'builtin command']) {
+      eq(LS(ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, ENV]),
+        `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}PATH=/nonexistent ${w} env bash -c 'git --version'\n${lit}`),
+      { 101: 1, 102: 2 }, `launch record: a not-found fork's record can be \`${w} env …\``);
+    }
+    // Never an `exec` (execfail: no fork, the shell stays) or a path (exec'd as given: a failed execve).
+    for (const [what, rec] of [['an `exec` the shell survived (execfail)', 'exec nosuch-x'], ['a path', './nosuch-x']]) {
+      eq(LS(ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, ENV]),
+        `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}${rec}\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${lit}`),
+      { 101: 2, 102: 3 }, `launch record: a not-found fork never takes ${what}`);
+    }
+    // A fork that never exec'd, printed nothing and exited 1 is a failed redirection — of a command
+    // (`env … < /nonexistent`, its record used up) or of a `( < /nonexistent )` subshell (none):
+    // the parent's later children take none of its records. One that exited 0 (`( > f )`) used up
+    // nothing, so the string's literal keeps its record; one that printed a record of its own (a
+    // `( nosuch )` subshell) launched itself.
+    eq(LS(ST(root, [100, 101], [101, { exit: 1 }], [100, 102], [102, ENV]),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env bash -c 'git --version'\n${lit}`),
+    {}, 'launch record: after a fork that exited 1 without exec or record (a failed redirection), the parent\'s later children take none of its records');
+    for (const [what, rec] of [['exited 0 (`( > f )`)', ''], ['printed a record of its own', `${N(101, 1, { sub: 1, top: 100 })}nosuch-x\n`]]) {
+      eq(LS(ST(root, [100, 101], [101, { exit: rec ? 127 : 0 }], [100, 102], [102, ENV], [100, 103], [103, ENV]),
+        `${rec}${N(100, 1, P)}x=y\n${N(100, 1, P)}env bash -c 'git --version'\n${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env bash -c 'git --version'\n`),
+      { 102: rec ? 2 : 1, 103: rec ? 4 : 3 }, `launch record: a fork with no exec that ${what} takes no record of its parent's`);
+    }
+    // stderr corroborates, never picks: a not-found fork is tied to the parent's first candidate only
+    // when bash's `<name>: command not found` names it. A function whose body forks and traces
+    // nothing (`nullfn(){ > f; }`) prints a call record functionCalls cannot see; stderr names `env`,
+    // not `nullfn`, so the parent's later children take none (judged).
+    for (const [err, want, what] of [
+      ['./lib.sh: line 1: env: command not found\n', {}, 'stderr names another command'],
+      ['./lib.sh: line 1: anullfn: command not found\n', {}, 'stderr names a longer name ending in it'],
+      ['', {}, 'stderr is empty (`2>/dev/null`)'],
+      [null, { 101: 1, 102: 2 }, 'control — stderr not read: taken, and the literal gets the file\'s record (the hide)'],
+      ['./lib.sh: line 1: nullfn: command not found\n', { 101: 1, 102: 2 }, 'control — stderr names it (a printed line can mislead, never more than no veto)'],
+    ]) {
+      eq(LS(ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, ENV]),
+        `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}nullfn\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${lit}`, err),
+      want, `launch record: a not-found fork's first candidate record, when ${what}`);
+    }
+    // Forward only: a not-found fork never takes a record older than one a sibling already took (here
+    // a record no fork took at all).
+    eq(LS(ST(root, [100, 102], [102, ['cat', 'f']], [100, 103], [103, { exit: 127 }], [100, 104], [104, ENV]),
+      `${N(100, 1, P)}env bash -c true\n${N(100, 1, P)}cat f\n${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${lit}`),
+    { 102: 1, 103: 3, 104: 4 }, 'launch record: a not-found fork takes no record older than the last one its parent\'s children took');
+    // A parent that turned xtrace off: its not-found fork takes nothing (nor does any child).
+    eq(LS(ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, ENV]),
+      `${N(100, 1, P)}set +x\n${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${lit}`),
+    {}, 'launch record: a not-found fork of a shell whose trace may have stopped takes no record');
+    // Its parent must be a bash image: a subshell (101) that exec'd `make` printed `nosuch-x` before.
+    eq(LS(ST(root, [100, 101], [101, ['make']], [101, 102], [102, { exit: 127 }]), `${N(101, 1, { sub: 1, top: 100 })}nosuch-x\n`),
+      {}, 'launch record: a no-exec 127 child of a program (not bash) takes none of the records its pid printed as bash');
+    // command_not_found_handle: the child's first record is in that frame, whatever it exits.
+    eq(LS(ST(root, [100, 101], [101, { exit: 0 }], [100, 102], [102, ENV]),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${N(101, 2, H)}:\n${N(100, 2, L2)}unset -f command_not_found_handle\n${lit}`),
+    { 101: 1, 102: 4 }, 'launch record: a fork that ran command_not_found_handle takes its parent\'s record of the command');
+    // A hook that execs runs in place: its own record launched that exec, and the parent's record is
+    // used up all the same.
+    eq(LS(ST(root, [100, 101], [101, ['true']], [100, 102], [102, ENV]),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${N(101, 2, H)}exec /bin/true\n${N(100, 2, L2)}unset -f command_not_found_handle\n${lit}`),
+    { 101: 2, 102: 4 }, 'launch record: a command_not_found_handle that execs is launched by its own record, and uses up its parent\'s');
+    // Which record it was is unknown — the parent's later children take none (judged):
+    // its own call of command_not_found_handle forked a subshell (a frame of that name in the parent);
+    eq(LS(ST(root, [100, 101], [101, { exit: 0 }], [100, 102], [102, ENV], [100, 103], [103, ENV]),
+      `${N(100, 1, P)}command_not_found_handle\n${N(101, 1, { fn: 'command_not_found_handle', sub: 1, top: 100 })}:\n${N(100, 1, { fn: 'command_not_found_handle', top: 100 })}:\n`
+        + `${N(100, 1, P)}env bash -c 'git --version'\n${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env bash -c 'git --version'\n`),
+    {}, 'launch record: a subshell forked inside the parent\'s own command_not_found_handle call takes no record, and the parent\'s later children none');
+    // a shell ran `enable` (a builtin may be a program now: `PATH=/nonexistent echo` forks);
+    eq(LS(ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, { exit: 127 }], [100, 103], [103, ENV]),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}enable -n echo\n${N(100, 2, L2)}PATH=/nonexistent echo hi\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${N(100, 1, P)}enable echo\n${lit}`),
+    {}, 'launch record: after an `enable`, a not-found fork\'s record is unknown — the parent\'s later children take none');
+    // its first candidate names a function some record ran in (a call functionCalls missed: the
+    // body only forks a subshell), even with stderr naming it. Through compare: the string's
+    // literal `env bash -c` is judged.
+    const FX = `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}nosuchfn\n${N(101, 2, { src: './lib.sh', fn: 'nosuchfn', sub: 1, top: 100 })}:\n`
+      + `${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${N(100, 2, L2)}unset -f nosuchfn\n${N(100, 1, P)}env bash -c 'git --version'\n${N(104, 1, { top: 104 })}git --version\n${N(100, 1, P)}:\n`;
+    eq(run(". ./lib.sh; env bash -c 'git --version'; :", [[['.', './lib.sh']], [ENV], [[':']]],
+      ST(root, [100, 101], [101, { exit: 0 }], [100, 102], [102, { exit: 127 }], [100, 103], [103, ENV], [103, 104], [104, ['bash', '-c', 'git --version']], [104, ['git', '--version']]), FX,
+      './lib.sh: line 1: nosuchfn: command not found\n'),
+    ['miss-exec:git'], 'launch record: a not-found fork whose first candidate record names a function (a missed call) leaves the parent\'s later children judged');
+    // A function call it skips; the file's own later fork stays the file's (control, `script`).
+    eq(run('. ./lib.sh; :', [[['.', './lib.sh']], [[':']]],
+      ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, ENV], [102, 103], [103, ['bash', '-c', 'git --version']], [103, ['git', '--version']]),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}f\n${N(100, 2, { src: './lib.sh', fn: 'f', top: 100 })}:\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n`
+        + `${N(100, 2, L2)}env bash -c 'git --version'\n${N(103, 1, { top: 103 })}git --version\n${N(100, 1, P)}:\n`, './lib.sh: line 2: env: command not found\n'),
+    [], 'launch record: control — a not-found fork skips a function call, and the file\'s later same-argv fork stays `script`');
+    // Forward order: once the not-found fork took its record, an older unclaimed one (an `exec` the
+    // shell survived) launches nothing after it.
+    eq(run(". ./lib.sh; env bash -c 'git --version'; :", [[['.', './lib.sh']], [ENV], [[':']]],
+      A.parseStrace([
+        '100    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+        '100    execve("/nonexistent/env", ["/nonexistent/env", "bash", "-c", "git --version"], 0x1 /* 3 vars */) = -1 ENOENT (No such file or directory)',
+        '100    clone(child_stack=NULL, flags=SIGCHLD) = 101',
+        '101    +++ exited with 127 +++',
+        '100    clone(child_stack=NULL, flags=SIGCHLD) = 102',
+        '102    execve("/usr/bin/env", ["env", "bash", "-c", "git --version"], 0x1 /* 3 vars */) = 0',
+        '102    clone(child_stack=NULL, flags=SIGCHLD) = 103',
+        '103    execve("/usr/bin/bash", ["bash", "-c", "git --version"], 0x1 /* 3 vars */) = 0',
+        '103    execve("/usr/bin/git", ["git", "--version"], 0x1 /* 3 vars */) = 0',
+      ].join('\n')),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}shopt -s execfail\n${N(100, 2, L2)}exec /nonexistent/env bash -c 'git --version'\n${N(100, 2, L2)}nosuch-x\n`
+        + `${N(100, 1, P)}env bash -c 'git --version'\n${N(103, 1, { top: 103 })}git --version\n${N(100, 1, P)}:\n`,
+      './lib.sh: line 2: exec: /nonexistent/env: cannot execute: No such file or directory\n./lib.sh: line 3: nosuch-x: command not found\n'),
+    ['miss-exec:git'], 'launch record: a not-found fork moves its parent\'s records forward — an older unclaimed same-argv record launches nothing after it');
   }
   // The trace stops other ways too: `set` / `shopt` behind `builtin` or `command [-p]`, a
   // redirection-only `exec` (it can move fd 247; xtrace prints no redirections), BASH_XTRACEFD
   // named at all (close review round 1, 2026-10-14: a DEBUG trap's `builtin set +x` hid git).
-  // Control: `command -v set +x` only looks `set` and `+x` up — no gap, so the residual stays hidden.
+  // Control: `command -v set +x` only looks `set` and `+x` up — no gap, so a sourced record no fork
+  // took (synthetic: the file's `bash -c` forks nothing here) is still first in line and hides git.
   // words: the xtrace record; ex: the extractor's view (it unwraps `builtin` / `command`).
   for (const [text, words, gap, ex = words] of [
     ['builtin set +x', ['builtin', 'set', '+x'], true, ['set', '+x']],
@@ -847,7 +980,7 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     ['command -v set +x', ['command', '-v', 'set', '+x'], false],
   ]) {
     eq(run(`. ./lib.sh; ${text}; bash -c 'git --version'; :`, [[['.', './lib.sh']], [ex], [['bash', '-c', 'git --version']], [[':']]],
-      ST(root, [100, 101], [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]),
+      ST(root, [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]),
       `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}PATH=/nonexistent bash -c 'git --version'\n${N(100, 1, { top: 100 })}${words.join(' ')}\n`
         + `${N(100, 1, { top: 100 })}bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
     gap ? ['miss-exec:git'] : [], `launch record: \`${text}\` ${gap ? 'can stop the trace — its shell\'s records launch none of its children' : 'is a lookup that runs nothing — no gap'}`);
@@ -1058,6 +1191,17 @@ async function sandboxSections() {
         ['qd-printf', 'printf \'%s\\n\' \'git --version; true "$(cat lib.sh)"\' | bash', 'true\n', true, 'the same through `printf \'%s\\n\' \'…\'`'],
         ['qd-ctl-var', 'X=\'git --version\'; echo "$X" | bash', 'true\n', 'runtime', 'control — `echo "$X" | bash`'],
         ['qd-ctl-comsub', 'echo $(cat lib.sh) | bash', 'git --version\n', 'runtime', 'control — `echo $(cat f) | bash`'],
+        // A sourced fork whose PATH lookup failed used up its record (2026-10-14 not-found row).
+        ['nf-hide', ". ./lib.sh; env bash -c 'git --version'; :", "PATH=/nonexistent env bash -c 'git --version'\n", true, 'a literal `env bash -c` after a sourced not-found fork of the same argv'],
+        ['nf-true', ". ./lib.sh; env bash -c 'git --version'; :", 'PATH=/nonexistent env bash -c true\n', true, 'control — the same with a sourced not-found `env bash -c true`'],
+        ['nf-hook', ". ./lib.sh; env bash -c 'git --version'; :", "command_not_found_handle(){ :; }; PATH=/nonexistent env bash -c 'git --version'; unset -f command_not_found_handle\n", true, 'the same through a sourced command_not_found_handle'],
+        ['nf-hook-exec', ". ./lib.sh; env bash -c 'git --version'; :", "command_not_found_handle(){ exec /bin/true; }; PATH=/nonexistent env bash -c 'git --version'; unset -f command_not_found_handle\n", true, 'the same through a sourced command_not_found_handle that execs'],
+        ['nf-fn-fork', ". ./lib.sh; env bash -c 'git --version'; :", "nosuchfn(){ ( : ); }; nosuchfn; PATH=/nonexistent env bash -c 'git --version'; unset -f nosuchfn\n", true, 'the same after a sourced call of a function whose body only forks'],
+        ['nf-redirect', ". ./lib.sh; env bash -c 'git --version'; :", "env bash -c 'git --version' < /nonexistent\n", true, 'the same after a sourced fork of the same argv whose redirection failed'],
+        ['nf-nullsub', '. ./lib.sh; :', "( > nullsub.out ); env bash -c 'git --version'\n", 'script', 'control — a sourced fork after a sourced `( > f )` (no exec, no record, exit 0)'],
+        ['nf-nullfn', ". ./lib.sh; env bash -c 'git --version'; :", "nullfn(){ > nullfn.out; }; nullfn; PATH=/nonexistent env bash -c 'git --version'; unset -f nullfn\n", true, 'the same after a sourced call of a function whose body forks and traces nothing'],
+        ['nf-script', '. ./lib.sh; :', "PATH=/nonexistent env bash -c 'git --version'; env bash -c 'git --version'\n", 'script', 'control — a sourced fork after a sourced not-found one of the same argv'],
+        ['nf-hook-script', '. ./lib.sh; :', "command_not_found_handle(){ :; }; PATH=/nonexistent env true; env bash -c 'git --version'; unset -f command_not_found_handle\n", 'script', 'control — a sourced fork after a sourced not-found one handled by command_not_found_handle'],
         ['lr-script', '. ./lib.sh', "bash -c 'git --version' | cat\n", 'script', 'control — a sourced stage\'s own in-place `bash -c`'],
         ['lr-script-fork', "( bash -c 'true a'; . ./lib.sh )", "bash -c 'git --version'\n", 'script', 'control — a `bash -c` the sourced file forks'],
       ]) {

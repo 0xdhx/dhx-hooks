@@ -62,9 +62,11 @@ function unC(s) {
 }
 const STR = /"((?:[^"\\]|\\.)*)"/g;
 
-// strace -f -yy -o output → { lines, root, procs: Map<pid, {parent, cloneAt, execs, nsAt}>, opens }
+// strace -f -q -yy -o output → { lines, root, procs: Map<pid, {parent, cloneAt, execs, nsAt, exit}>, opens }
 // nsAt: the call position where the process entered a mount namespace the string created (-1 =
 // born in one, by clone with CLONE_NEWNS; a successful unshare or setns otherwise); null = never.
+// exit: the status strace's `+++ exited with N +++` line gave the process (`-q`, not `-qq`, prints
+// it), or null — killed by a signal, still running when the trace ended, or a log without the line.
 function parseStrace(text) {
   const raw = text.split('\n');
   const pending = new Map();
@@ -91,7 +93,7 @@ function parseStrace(text) {
   }
   const procs = new Map();
   const proc = (pid) => {
-    if (!procs.has(pid)) procs.set(pid, { parent: null, cloneAt: -1, execs: [], nsAt: null });
+    if (!procs.has(pid)) procs.set(pid, { parent: null, cloneAt: -1, execs: [], nsAt: null, exit: null });
     return procs.get(pid);
   };
   const opens = [];
@@ -101,6 +103,9 @@ function parseStrace(text) {
     const { pid, at, body } = c;
     proc(pid);
     if (root === null) root = pid;
+    // `+++ exited with N +++` / `+++ killed by SIG… +++`: no syscall, the process's end.
+    const ex = /^\+\+\+ exited with (\d+) \+\+\+$/.exec(body);
+    if (ex) { proc(pid).exit = Number(ex[1]); continue; }
     const sc = /^(\w+)\(/.exec(body);
     if (!sc) continue;
     const name = sc[1];
@@ -536,6 +541,37 @@ function functionCalls(xt) {
   }
   return calls;
 }
+// Bash's builtins and reserved words (bash 5.2 `compgen -b; compgen -k`): a record naming one runs
+// no program, so it forks no child that could fail a PATH lookup.
+const SHELL_WORDS = new Set(['.', ':', '[', 'alias', 'bg', 'bind', 'break', 'builtin', 'caller', 'cd', 'command',
+  'compgen', 'complete', 'compopt', 'continue', 'declare', 'dirs', 'disown', 'echo', 'enable', 'eval', 'exec', 'exit',
+  'export', 'false', 'fc', 'fg', 'getopts', 'hash', 'help', 'history', 'jobs', 'kill', 'let', 'local', 'logout',
+  'mapfile', 'popd', 'printf', 'pushd', 'pwd', 'read', 'readarray', 'readonly', 'return', 'set', 'shift', 'shopt',
+  'source', 'suspend', 'test', 'times', 'trap', 'true', 'type', 'typeset', 'ulimit', 'umask', 'unalias', 'unset',
+  'wait', 'if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'for', 'select', 'while', 'until', 'do', 'done', 'in',
+  'function', 'time', '{', '}', '!', '[[', ']]', 'coproc']);
+// The command a record makes bash look up in PATH and fork for, or null: a name with no `/` (bash
+// execs a path as given, so its failure is a failed execve), past `builtin` / `command [-p]`, that
+// is no builtin or reserved word — `exec` among them (it replaces the shell; it never forks). Words
+// as runKey reads them.
+function lookupName(words) {
+  if (runKey(words) === null) return null;
+  let k = 0;
+  while (k < words.length && ASSIGN.test(words[k])) k++;
+  for (;;) {
+    if (words[k] === 'builtin') { k++; if (words[k] === '--') k++; continue; }
+    if (words[k] === 'command') {
+      for (k++; k < words.length && /^-./.test(words[k]); k++) if (words[k] === '--') { k++; break; }
+      continue;
+    }
+    break;
+  }
+  const name = words[k];
+  return typeof name === 'string' && name !== '' && !name.includes('/') && !SHELL_WORDS.has(name) ? name : null;
+}
+// The function bash runs, in the forked child, in place of a command its PATH lookup did not find.
+const NOT_FOUND_HOOK = 'command_not_found_handle';
+const isBashImage = (img) => img === 'bash' || img === 'rbash';
 const argvKey = (argv) => (argv.length ? JSON.stringify([baseName(argv[0]), ...argv.slice(1)]) : null);
 // Whether a record was printed by the image its pid was FORKED as (a subshell, a pipeline stage,
 // before any exec): $$ there is an ancestor's pid. One the exec'd image printed ($$ = its own pid)
@@ -553,7 +589,7 @@ const execImage = (r) => r.top === null || r.top === undefined || r.top === r.pi
 // never a record already matched, and never one that merely shares the head word (a function
 // call or a builtin of that name forks nothing). A chain launched from a function in a sourced
 // file is the residual even though no file name rides the execve.
-function launchSources(st, xt) {
+function launchSources(st, xt, stderr = null) {
   const queues = new Map();
   const byPid = new Map();
   const calls = functionCalls(xt);
@@ -571,10 +607,54 @@ function launchSources(st, xt) {
   const idx = new Map(xt.map((r, i) => [r, i]));
   const last = new Map();
   const gaps = new Set(xt.filter(xtraceOff).map((r) => r.pid));
+  // Parents with a fork that never exec'd and could not be tied to one record: later children take none.
+  const lost = new Set();
+  const fnNames = new Set(xt.map((r) => r.fn).filter(Boolean));
+  const saysNotFound = (name) => stderr === null
+    || new RegExp(`(?:^|: )${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: command not found$`, 'm').test(stderr);
+  // The first `enable` any shell ran (it can make a builtin a program, or a program a builtin).
+  const firstEnable = xt.findIndex((r) => (recordCommand(r.words) || {}).name === 'enable');
+  const enableAt = firstEnable < 0 ? Infinity : firstEnable;
   const kids = [...st.procs.entries()].filter(([, p]) => p.parent !== null).sort((a, b) => a[1].cloneAt - b[1].cloneAt);
   for (const [pid, p] of kids) {
     // A child whose exec never succeeded (every PATH lookup failed) still used up its record.
     const first = p.execs.find((x) => x.ok) || p.execs[0];
+    // A fork whose PATH lookup failed never execs: bash's child prints `command not found` and
+    // exits 127 with no record of its own — or, with a command_not_found_handle defined, runs that
+    // function, so its first record is already in that frame (bash traces no call). It still used
+    // up the record its parent traced for it, or that record stays first in line and launches a
+    // later child of the same argv (a sourced `PATH=/nonexistent env bash -c …` lending its record
+    // to the string's literal `env bash -c …`). Its record is the parent's next unclaimed one of a
+    // command bash looks up (lookupName; a function call forks nothing). The 127 is strace's and
+    // the frame bash's own, so no text the string prints fakes either. bash's `<name>: command not
+    // found` line on stderr only corroborates: absent for that record's name, the fork is not tied
+    // to it (a string can print the line, so it never picks a record; `stderr` null: not read).
+    // Which record a fork used is unknown — so, like a trace gap, the parent's later children are
+    // matched to none of its records (judged) — when that record's command could be a function
+    // call functionCalls missed (a frame of that name exists, or stderr does not name it: a body
+    // that forks nothing and traces nothing, `f(){ > x; }`), a shell ran `enable` before it, or
+    // the parent itself ran the hook; and for any other fork that never exec'd, printed nothing
+    // and did not exit 0 or 127: a failed redirection (`cmd < /nonexistent` forks, then exits 1)
+    // used up a command's record, a `( < /nonexistent )` subshell none, and nothing tells them apart.
+    // A hook that execs (`exec /bin/true` in command_not_found_handle) runs in place: the child's own
+    // record launched that exec, and the parent's record of the command is used up all the same.
+    const own = byPid.get(pid);
+    const hook = !!own && own[0].fn === NOT_FOUND_HOOK;
+    if ((hook || (!first && !own)) && !gaps.has(p.parent) && isBashImage(imageAt(st, p.parent, p.cloneAt).image)) {
+      if (hook || p.exit === 127) {
+        const after = last.get(p.parent) ?? -1;
+        const recs = byPid.get(p.parent) || [];
+        const r = recs.find((x) => idx.get(x) > after && !claimed.has(x) && !calls.has(x) && lookupName(x.words) !== null);
+        const name = r && lookupName(r.words);
+        if (r && (fnNames.has(name) || enableAt <= idx.get(r) || (hook ? recs.some((x) => x.fn === NOT_FOUND_HOOK) : !saysNotFound(name)))) {
+          lost.add(p.parent);
+        } else if (r) {
+          claimed.add(r);
+          last.set(p.parent, idx.get(r));
+          if (!first) launch.set(pid, r);
+        }
+      } else if (p.exit !== 0) lost.add(p.parent);
+    }
     const k = first && argvKey(first.argv);
     if (!k) continue;
     const mine = queues.get(pid) && queues.get(pid).get(k);
@@ -587,7 +667,7 @@ function launchSources(st, xt) {
     const traced = (byPid.get(pid) || []).some((x) => x.top !== null && x.top !== undefined && x.top !== x.pid);
     // A parent that turned xtrace off forked some children with no record: which record launched
     // which child is unknowable, so its children are matched to none (judged, never excused).
-    if (!r && !traced && !gaps.has(p.parent)) {
+    if (!r && !traced && !gaps.has(p.parent) && !lost.has(p.parent)) {
       // A shell prints a record and then forks for it, one command at a time: the records that
       // launch its children, taken in clone order, only move forward. One older than the parent's
       // last such record never launched a later child (a sourced call of a function of that name).
@@ -1233,7 +1313,7 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
     return e ? e.at : Infinity;
   };
   const rt = runtimeContext(ex, c, tokenize);
-  const launch = launchSources(st, xt);
+  const launch = launchSources(st, xt, stderr);
   rt.attach(st, launch, xt);
   const img = markRuntime(xt, st, rt, launch);
   // Which image of a pid printed each record: a shell exec'd in place (the -c string's last
