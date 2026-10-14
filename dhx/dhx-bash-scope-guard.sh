@@ -32,8 +32,10 @@ INPUT=$(cat)
 CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || echo "")
 [[ -z "$CMD" ]] && exit 0
 
-# Pre-filter: a recursive rm (any flag spelling) or a git push, anywhere.
-grep -Eq '(^|[^[:alnum:]_.-])rm([[:space:]]+[^;&|[:space:]]+)*[[:space:]]+(-[A-Za-z]*[rR][A-Za-z]*|--recursive)([[:space:]]|$)|(^|[^[:alnum:]_.-])git([[:space:]]+[^;&|[:space:]]+)*[[:space:]]+push([[:space:]]|$)' <<<"$CMD" || exit 0
+# Pre-filter: a recursive rm (any flag spelling) or a git push, anywhere. grep reads
+# lines, so join backslash-newline continuations first (`rm \<newline> -rf`); joining
+# one inside single quotes too only lets the analyzer see more, never less.
+grep -Eq '(^|[^[:alnum:]_.-])rm([[:space:]]+[^;&|[:space:]]+)*[[:space:]]+(-[A-Za-z]*[rR][A-Za-z]*|--recursive)([[:space:]]|$)|(^|[^[:alnum:]_.-])git([[:space:]]+[^;&|[:space:]]+)*[[:space:]]+push([[:space:]]|$)' <<<"${CMD//$'\\\n'/}" || exit 0
 
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
 ANALYZER="${SELF%.sh}.py"

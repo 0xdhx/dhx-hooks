@@ -304,6 +304,11 @@ _expect allow "cont: removed mid-word, unquoted" "$R" $'rm -rf bui\\\nld'
 _expect deny  "cont: kept inside single quotes (control)" "$R" $'rm -rf \'bui\\\nld\''
 reset_repo; echo w >> "$R/src/a.py"
 _expect deny  "cont: commit and push on continued lines (rule C)" "$R" $'git commit -am x && \\\n  git push origin main'
+# The wrapper's grep pre-filter reads lines; RED before it joined continuations: a flag or a
+# `push` continued off its command's line never reached the analyzer.
+_expect deny  "cont: rm flag on a continued line reaches the analyzer" "$R" $'rm \\\n  -rf src'
+G -C "$R" commit -am code
+_expect deny  "cont: push on a continued line reaches the analyzer" "$R" $'git \\\n  push origin main'
 
 # linked worktree whose checkout lacks the config: falls back to the main worktree's
 reset_repo
