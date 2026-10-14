@@ -1297,6 +1297,990 @@ _run "$CWD" "bash -c ${_q}G=\"git reset --hard\"; \"\$G\"${_q}"
 _assert_allow "SP28: PIN — a double-quoted \"\$G\" is one command name (not git)"
 _run "$CWD" "bash -c ${_q}G=\"git reset --hard\"; ${_q}\\${_q}\$G${_q}\\${_q}${_q}"
 _assert_allow "SP29: PIN — a single-quoted '\$G' is a command literally named \$G"
+# RUNTIME WRITES (2026-10-13) — a name some write the extractor's table does not model reaches
+# (read, mapfile, printf -v, getopts, a nameref, `${G:=…}`) keeps its literal readings AND is read as
+# unknown, so `G=echo; read G <<< git; $G reset --hard` (a reset in bash) is judged. Shapes checked
+# against bash with `git` shadowed (reports/2026-10-13-presteer-extractor-runtime-writes-evidence/).
+# Negative control 2026-10-13 against the f7ecd54d lib: RW1–RW10 FAIL there; RW11–RW13 pass on both.
+_run "$CWD" 'G=echo; read G <<< git; $G reset --hard'
+_assert_block "RW1: read G"
+_run "$CWD" 'G=echo; IFS=, read G <<< git; $G reset --hard'
+_assert_block "RW2: IFS=, read G (a prefix assignment, then the read)"
+_run "$CWD" 'G=echo; builtin read G <<< git; $G reset --hard'
+_assert_block "RW3: builtin read G"
+_run "$CWD" 'G=echo; read -a G <<< git; $G push --force origin main'
+_assert_block "RW4: read -a G"
+_run "$CWD" 'G=echo; printf -v G git; $G reset --hard'
+_assert_block "RW5: printf -v G"
+_run "$CWD" 'G=echo; readarray -t G <<< git; $G reset --hard'
+_assert_block "RW6: readarray -t G"
+_run "$CWD" 'G=echo; declare -n H=G; H=git; $G reset --hard'
+_assert_block "RW7: a write through a nameref"
+_run "$CWD" 'G=echo; unset G; : ${G:=git}; $G reset --hard'
+_assert_block "RW8: unset then \${G:=git}"
+_run "$CWD" "bash -c 'G=echo; read G <<< git; \$G reset --hard'"
+_assert_block "RW9: … in a body"
+_run "$CWD" 'OPTARG=echo; getopts x: o; $OPTARG reset --hard'
+_assert_block "RW10: OPTARG after getopts"
+_run_in "$_D/shared" 'G=git; f() { read G; }; $G clean -fd'
+_assert_block "RW11: PIN — the literal git is still judged beside the unknown reading (clean in the primary)"
+_run "$CWD" 'G=echo; export -n G; $G reset --hard'
+_assert_allow "RW12: PIN — export -n removes an attribute, never a value"
+_run "$CWD" 'G=echo; $G reset --hard'
+_assert_allow "RW13: PIN — a literal echo head with no write stays echo"
+# The fresh-context review of the first draft (2026-10-13) found three ways it was LESS strict than
+# the live guard; RW14–RW18 pin them (they pass on f7ecd54d). RW19–RW25 are writes it still missed.
+_run_in "$_D/shared" "bash -c 'A=1; A=2; A=3; A=4; A=--force; B=x; B=y; B=origin; source /dev/null; git push \$A \$B main'"
+_assert_block "RW14: PIN — an unknown reading never pushes a literal form past the 16-form cap"
+_run_in "$_D/shared" 'A=1; A=2; A=3; A=4; A=--hard; B=x; B=y; B=HEAD; : ${A:=1} ${B:=x}; git reset $A $B'
+_assert_block "RW15: PIN — … at top level"
+_run_in "$_D/shared" 'G=git; unset IFS; $G clean -fd'
+_assert_block "RW16: PIN — a written IFS keeps the literal head filled"
+_run_in "$_D/shared" 'F=-fd; unset IFS; git clean $F'
+_assert_block "RW17: PIN — … and the literal argument"
+_run_in "$_D/norepo" "D=$_D/shared; unset IFS; cd \$D; git clean -fd"
+_assert_block "RW18: PIN — … and the literal cd target"
+_run "$CWD" 'G=echo; time -p read G <<< git; $G reset --hard'
+_assert_block "RW19: a time prefix does not hide the read"
+_run "$CWD" 'G=echo; declare -n R; R=G; R=git; $G reset --hard'
+_assert_block "RW20: a nameref declared with no target"
+_run "$CWD" 'N=G; G=echo; declare -n R=$N; R=git; $G reset --hard'
+_assert_block "RW21: a nameref whose target is expanded"
+_run "$CWD" 'G=echo; declare -n R=G[0]; R=git; $G reset --hard'
+_assert_block "RW22: a nameref to an array element"
+_run "$CWD" 'declare -l G; G=GIT; $G reset --hard'
+_assert_block "RW23: declare -l lowercases a later assignment"
+_run "$CWD" 'N=G; G=echo; : ${!N:=git}; $G reset --hard'
+_assert_block "RW24: an indirect \${!N:=…}"
+_run "$CWD" 'G=echo; unset IFS; $G reset --hard'
+_assert_block "RW25: a written IFS also reads the head as unknown"
+_run "$CWD" "G=echo; echo '\${G:=x}'; \$G reset --hard"
+_assert_allow "RW26: PIN — \${G:=x} in single quotes is text, not a write"
+_run "$CWD" 'G=echo; source ./f; $G reset --hard'
+_assert_block "RW27: after source every name is also unknown here (operator ruling F3, git guard only)"
+_run "$CWD" 'G=echo; . /dev/stdin <<< "G=git"; $G reset --hard'
+_assert_block "RW28: … and . of stdin"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset $F'
+_assert_block "RW29: an argument a read reached is written, so reset judges it (ruling F2; open question 1)"
+_run "$CWD" "bash -c 'F=--soft; printf -v F -- --force; git push \$F origin main'"
+_assert_block "RW30: … in a body, printf -v (push)"
+# WRITTEN WORDS (2026-10-13, open question 1, operator ruling "narrow, no source"): an argument a
+# recognised runtime write reached is listed `~i`, and the push / reset arms judge it a possible
+# --force / --hard whatever its text. Each shape run in bash with git shadowed. Negative control
+# 2026-10-13: RW29, RW30 and WW1–WW3 FAIL, and WW3b fails with the remap left unshifted, with the HEAD guard over the candidate lib (no `~i`
+# reader); WW4–WW8 pass on both.
+_run "$CWD" 'F=--soft; printf -v F %s --hard; git reset $F'
+_assert_block "WW1: printf -v reached the reset argument (bash: reset --hard)"
+_run "$CWD" 'B=main; read B <<< +main; git push origin $B'
+_assert_block "WW2: a read reached a push refspec (bash: push origin +main)"
+_run "$CWD" "read F <<< --hard; git -c alias.r='reset -q' r \$F"
+_assert_block "WW3: the written mark moves with its word through an inline alias"
+_run "$CWD" "read F <<< x; git -c alias.r='reset -q' r -- \$F"
+_assert_allow "WW3b: PIN — … and lands on its own word (a mark left in place would take -- for the argument)"
+_run "$CWD" 'source ./p; git push $R origin main'
+_assert_allow "WW4: RESIDUAL (ruled) — a name only a source reached is not written (bash runs what ./p sets)"
+_run "$CWD" 'R=origin; source ./p; git push $R main'
+_assert_allow "WW5: RESIDUAL (ruled) — … a literal then a source"
+_run "$CWD" 'read F <<< x; git reset -- $F'
+_assert_allow "WW6: PIN — a written word after -- is a path"
+_run "$CWD" 'for x in $(cat f); do git push $x; done'
+_assert_allow "WW7: PIN — a substitution's output is not a write (the wide reading was ruled out)"
+_run "$CWD" 'git reset $SHA'
+_assert_allow "WW8: PIN — a name this string never writes stays an ordinary unknown"
+# Codex pass 3 (reports/2026-10-13-presteer-extractor-runtime-writes-evidence/discuss-codex-3-response.md),
+# each reproduced in bash with git shadowed: WW9–WW13 FAIL and WW14–WW16 FAIL (false refusals) on P4.
+_run "$CWD" 'F=--soft; command -- read F <<< --hard; git reset $F'
+_assert_block "WW9: command -- read F (the wrapper's -- is skipped)"
+_run "$CWD" 'F=--soft; builtin -- read F <<< --hard; git reset $F'
+_assert_block "WW10: builtin -- read F"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset "${F#x}"'
+_assert_block "WW11: an operator expansion passes the written value through"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset "${F:?missing}"'
+_assert_block "WW12: … \${F:?m}"
+_run "$CWD" $'mapfile -t F <<\'X\'\n--hard\nX\ngit reset "${F[0]}"'
+_assert_block "WW13: an array element mapfile wrote"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset "prefix$F"'
+_assert_allow "WW14: PIN — a written value behind a QUOTED literal prefix cannot begin an option (unquoted: WW26)"
+_run "$CWD" 'R=origin; read R <<< elsewhere; git push --repo="$R" main'
+_assert_allow "WW15: PIN — … nor inside an attached --repo= value"
+_run "$CWD" 'F=--soft; read IFS <<< x; git reset "$F"'
+_assert_allow "WW16: PIN — a written IFS does not reach a double-quoted expansion"
+_run "$CWD" "F=--soft; read F <<< --hard; G=--soft; git reset '\$F'\$G"
+_assert_block "WW17: RESIDUAL (false refusal; brief 2026-10-12-extractor-per-reference-expansion-provenance) — a literal '\$F' beside a live \$G"
+# Landing fresh-context pass 2 on P4 (reports/2026-10-13-presteer-extractor-runtime-writes-evidence/landing-fresh-context-2-findings.md),
+# each reproduced in bash with git shadowed. WW18–WW21 FAIL on P5.
+_run "$CWD" "read F <<< --hard; git -c alias.r='!git reset' r \$F"
+_assert_block "WW18: a written argument of a ! alias stays written in the child run"
+_run "$CWD" "read F <<< --hard; git -c alias.p='!git push' p \$F origin main"
+_assert_block "WW19: … push"
+_run "$CWD" 'F=--soft; for i in 1 2; do git reset $F; read F <<< --hard; done'
+_assert_block "WW20: a write on a loop's back edge reaches the earlier reference (flow-blind, ruling F4)"
+_run "$CWD" 'B=main; while :; do git push origin $B; read B; done'
+_assert_block "WW21: … while"
+_run "$CWD" 'F=--soft; git reset $F; read F <<< --hard'
+_assert_block "WW22: ACCEPTED over-block (ruling F4: flow-blind) — bash runs --soft here"
+_run "$CWD" "read F <<< x; git -c alias.r='!git reset' r -- \$F"
+_assert_allow "WW23: PIN — a ! alias's written argument after -- is a path"
+_run "$CWD" "read F <<< 'ok --hard'; git -c alias.r='!git reset' r \"pre\$F\""
+_assert_allow "WW24: PIN — … and behind a QUOTED literal prefix cannot begin an option (unquoted: WW45)"
+_run "$CWD" 'read F <<< --hard; git -c "alias.r=reset $F" r'
+_assert_allow "WW25: RESIDUAL (brief 2026-10-13-git-guard-inline-alias-value-unknown-words) — an inline alias value's unknown word is not judged"
+# Codex pass 4 (discuss-codex-4-response.md), each reproduced in bash with git shadowed. WW26–WW32 FAIL
+# and WW33–WW40 FAIL (false refusals) on P6; WW41–WW42 pass on both.
+_run "$CWD" "F=ok; read F <<< 'ok --hard'; git reset prefix\$F"
+_assert_block "WW26: an UNQUOTED written value behind a prefix can split into a later field"
+_run "$CWD" "F=ok; read F <<< 'ok --force'; git push origin prefix\$F"
+_assert_block "WW27: … push"
+_run "$CWD" "F=main; read F <<< 'main --force'; git push --repo=\$F HEAD:main"
+_assert_block "WW28: … inside an unquoted --repo= value"
+_run "$CWD" "F=main; read F <<< 'x +main'; git push origin src:prefix\$F"
+_assert_block "WW29: … a refspec destination"
+_run "$CWD" 'F=--soft; read F <<< --hard; G=$F; git reset $G'
+_assert_block "WW30: a name assigned from a written one is written"
+_run "$CWD" 'F=--soft; read F <<< --hard; export G=$F; git reset $G'
+_assert_block "WW31: … through export"
+_run "$CWD" 'F=--soft; read F <<< --hard; declare G=$F; git reset $G'
+_assert_block "WW32: … through declare"
+_run "$CWD" 'F=--soft; command -v read F; git reset $F'
+_assert_allow "WW33: PIN — command -v looks read up; nothing is written"
+_run "$CWD" 'REPLY=--soft; read F <<< x; git reset $REPLY'
+_assert_allow "WW34: PIN — read F writes F, not REPLY"
+_run "$CWD" 'MAPFILE=--soft; mapfile -t A <<< x; git reset $MAPFILE'
+_assert_allow "WW35: PIN — mapfile A writes A, not MAPFILE"
+_run "$CWD" 'F=--soft; declare -pn F; git reset $F'
+_assert_allow "WW36: PIN — declare -p displays"
+_run "$CWD" 'F=--soft; declare -pi F; git reset $F'
+_assert_allow "WW37: PIN — … -pi too"
+_run "$CWD" 'F=--soft; read F <<< --soft; git push --repo "$F" HEAD:main'
+_assert_block "WW38: RESIDUAL (false refusal) — a push option's written value is judged too: the exemption buys 0 corpus calls and an unquoted value can split into a flag (WW47, WW48)"
+_run "$CWD" 'F=x; read F <<< --force; git push -o "$F" origin main'
+_assert_block "WW39: RESIDUAL (false refusal) — … -o"
+_run "$CWD" 'F=--soft; read F <<< --soft; git reset "${F:+--soft}"'
+_assert_allow "WW40: PIN — \${F:+w} yields w, never F"
+_run "$CWD" 'REPLY=--soft; read <<< --hard; git reset $REPLY'
+_assert_block "WW41: a bare read writes REPLY"
+_run "$CWD" 'F=-fx; read F; git push "${F:0:2}"'
+_assert_block "WW42: a substring of a written value can be an option (bash: push -f for F=-fx)"
+# Codex pass 5 (discuss-codex-5-response.md), each reproduced in bash with git shadowed. WW43–WW49 FAIL
+# and WW50 FAILS (false refusal) on P7; WW51–WW52 are stated false-refusal residuals.
+_run "$CWD" 'F=--soft; G=--soft; for i in 1 2 3; do git reset $G; G=$F; read F <<< --hard; done'
+_assert_block "WW43: writes reach a fixed point (a chain the second walk alone missed)"
+_run "$CWD" 'F=--soft; G=--soft; H=--soft; for i in 1 2 3 4; do git reset $H; H=$G; G=$F; read F <<< --hard; done'
+_assert_block "WW44: … a longer chain"
+_run "$CWD" "read F <<< 'ok --hard'; git -c alias.r='!git reset' r prefix\$F"
+_assert_block "WW45: a ! alias keeps an unquoted written word's splitting (bash passes prefixok --hard)"
+_run "$CWD" "read F <<< 'ok --force'; git -c alias.p='!git push' p origin prefix\$F"
+_assert_block "WW46: … push"
+_run "$CWD" "read F <<< 'x --force'; git push -o \$F origin main"
+_assert_block "WW47: an unquoted push option value can split into a flag"
+_run "$CWD" "read F <<< 'x +main'; git push --repo \$F HEAD:main"
+_assert_block "WW48: … or a force refspec"
+_run "$CWD" 'read F <<< --force; git push --repo --repo "$F" main'
+_assert_block "WW49: a consumed value is not another option"
+_run "$CWD" 'F=--soft; read F <<< --soft; git reset "${F@Q}"'
+_assert_allow "WW50: PIN — \${F@Q} yields quoted text"
+_run "$CWD" 'F=--soft; read F <<< --soft; git reset "src:$F"'
+_assert_block "WW51: RESIDUAL (false refusal) — the :\$ refspec eligibility does not know the subcommand"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset "${F:+prefix$F}"'
+_assert_block "WW52: RESIDUAL (false refusal) — an operator's fixed prefix is not modelled"
+# Codex pass 6 (discuss-codex-6-response.md), each reproduced in bash with git shadowed. WW53–WW57 FAIL
+# on P8; WW58 passes on both; WW59 is a rejected false-refusal claim (the value is unknown: +main is possible).
+_run "$CWD" "F=main; read F <<< 'x --force y'; git push origin \${F@Q}"
+_assert_block "WW53: an unquoted \${F@Q} still splits (bash: 'x --force y')"
+_run "$CWD" "F=main; read F <<< 'x --force y'; git push origin \${F@K}"
+_assert_block "WW54: … \${F@K}"
+_run "$CWD" "F=--soft; read F <<< 'x --hard y'; G=\${F@Q}; git reset \$G"
+_assert_block "WW55: an assignment taints through a transform (G=\${F@Q}, then an unquoted \$G)"
+_run "$CWD" 'F=; read X <<< "${F:=--hard}"; git reset "$F"'
+_assert_block "WW56: \${F:=…} in a here-string assigns F"
+_run "$CWD" 'F=; echo x 2>"${F:=--hard}x"; git reset "$F"'
+_assert_block "WW57: … in a redirect target"
+_run "$CWD" "F=main; read F <<< 'x --force y'; git push origin \"\${F@Q}\""
+_assert_allow "WW58: PIN — a QUOTED \${F@Q} is one quoted word"
+_run "$CWD" 'F=main; read F <<< main; git push -- origin "$F"'
+_assert_block "WW59: after push -- a written refspec may still be +main (Codex pass 6's false-refusal claim rejected)"
+# Codex pass 7 (discuss-codex-7-response.md), each reproduced in bash with git shadowed. WW60–WW62 FAIL
+# and WW63–WW64 FAIL (false refusals) on P9; WW65 passes on both.
+_run "$CWD" "F=--soft; read F <<< --hard; git reset ''\"\$F\""
+_assert_block "WW60: a single-first word whose live expansion leads it (''\"\$F\")"
+_run "$CWD" "F=main; read F <<< +main; git push origin ''\"\$F\""
+_assert_block "WW61: … push refspec"
+_run "$CWD" "F=main; read F <<< +main; git -c alias.p='push origin' p ''\"\$F\""
+_assert_block "WW62: … through an alias"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset ${F@a}'
+_assert_allow "WW63: PIN — \${F@a} yields attribute letters, quoted or not"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset ${!F@}'
+_assert_allow "WW64: PIN — \${!F@} lists variable names"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset ${!F}'
+_assert_block "WW65: an indirect \${!F} reads a name a write may reach"
+# Codex pass 8 (discuss-codex-8-response.md), reproduced in bash with git shadowed. WW66–WW68 FAIL on P10.
+_run "$CWD" 'F=--soft; time X=1 read F <<< --hard; git reset $F'
+_assert_block "WW66: an assignment prefix after time does not hide the write"
+_run "$CWD" 'F=--soft; time -p X=1 read F <<< --hard; git reset $F'
+_assert_block "WW67: … time -p"
+_run "$CWD" 'F=--soft; time X=1 printf -v F %s --hard; git reset $F'
+_assert_block "WW68: … printf -v"
+_run "$CWD" 'H=--soft; A0=$A1; A1=$A2; A2=$A3; A3=$A4; A4=$A5; A5=$A6; A6=$A7; A7=$A8; A8=$A9; A9=$A10; A10=$A11; A11=$A12; for i in 1; do echo $A0; read A12; done; git reset $H'
+_assert_allow "WW69: PIN — a 12-link backward chain closes in memory, so an unrelated name is never failed closed (P10 re-walked per link and hit the cap)"
+# Codex pass 9 (discuss-codex-9-response.md), reproduced in bash with git shadowed. WW70–WW74 FAIL on
+# P11 (a `!` after time hid the write); WW75–WW76 FAIL (false refusals: `read -a` ignores its name
+# operands); WW77–WW79 pass on both; WW80–WW81 are stated false-refusal residuals.
+_run "$CWD" 'F=--soft; time ! read F <<< --hard; git reset $F'
+_assert_block "WW70: a ! after time does not hide the write"
+_run "$CWD" 'F=--soft; time -p ! read F <<< --hard; git reset $F'
+_assert_block "WW71: … time -p !"
+_run "$CWD" 'F=--soft; time ! printf -v F %s --hard; git reset $F'
+_assert_block "WW72: … printf -v"
+_run "$CWD" 'F=--soft; time -- ! ! read F <<< --hard; git reset $F'
+_assert_block "WW73: … time -- ! !"
+_run "$CWD" "bash -c 'F=--soft; time ! read F <<< --hard; git reset \$F'"
+_assert_block "WW74: … in a bash -c body"
+_run "$CWD" 'F=--soft; read -a A F <<< --hard; git reset $F'
+_assert_allow "WW75: read -a A F writes A only (bash ignores the name operands after -a)"
+_run "$CWD" 'F=--soft; read -ra A F <<< --hard; git reset $F'
+_assert_allow "WW76: … -a in an option cluster"
+_run "$CWD" 'F=--soft; read -a A -a F <<< --hard; git reset $F'
+_assert_block "WW77: PIN — with two -a the last one (F) is written"
+_run "$CWD" 'F=--soft; read F -a A <<< --hard; git reset $F'
+_assert_block "WW78: PIN — -a after a name operand is an operand, so F is written"
+_run "$CWD" 'G=--soft; read -a G <<< --hard; git reset $G'
+_assert_block "WW79: PIN — read -a G writes G"
+_run "$CWD" 'F=--soft; read F <<< --hard; G=; git reset "${G}prefix$F"'
+_assert_block "WW80: RESIDUAL (false refusal; brief 2026-10-12-extractor-per-reference-expansion-provenance) — fixed text between a leading reference and the written one"
+_run "$CWD" 'F=--soft; read F <<< --hard; G=; git reset "${G:-prefix}$F"'
+_assert_block "WW81: RESIDUAL (false refusal; same brief) — a leading default that is never empty"
+# Codex pass 10 (discuss-codex-10-response.md), reproduced in bash with git shadowed. WW82–WW93 FAIL on
+# P12 (an assignment behind time / command / builtin, getopts --, declare options after an operand);
+# WW94–WW95 FAIL (false refusals: read -t 0 assigns nothing); WW96–WW99 pass on both.
+_run "$CWD" 'F=--soft; read F <<< --hard; time export G=$F; git reset $G'
+_assert_block "WW82: an export behind time carries the written value"
+_run "$CWD" 'F=--soft; read F <<< --hard; builtin export G=$F; git reset $G'
+_assert_block "WW83: … behind builtin"
+_run "$CWD" 'F=--soft; read F <<< --hard; command export G=$F; git reset $G'
+_assert_block "WW84: … behind command"
+_run "$CWD" 'F=--soft; read F <<< --hard; command declare G=$F; git reset $G'
+_assert_block "WW85: … command declare"
+_run "$CWD" 'F=--soft; read F <<< --hard; time G=$F; git reset $G'
+_assert_block "WW86: … a bare assignment behind time"
+_run "$CWD" 'F=--soft; read F <<< --hard; time for G in "$F"; do git reset $G; done'
+_assert_block "WW87: … a for loop behind time"
+_run "$CWD" 'f() { local G; read F <<< --hard; time local G=$F; git reset $G; }; F=--soft; f'
+_assert_block "WW88: … time local in a function"
+_run "$CWD" 'F=main; read F <<< +main; time export G=$F; git push origin $G'
+_assert_block "WW89: … push refspec"
+_run "$CWD" 'F=--soft; getopts -- x F -x; git reset "${F/x/--hard}"'
+_assert_block "WW90: getopts -- optstring NAME writes NAME"
+_run "$CWD" 'F=--soft; declare -n -- R=F -p; read R <<< --hard; git reset $F'
+_assert_block "WW91: declare options end at --, so a later -p is an operand and R is still a nameref"
+_run "$CWD" 'G=echo; time export G=git; $G reset --hard'
+_assert_block "WW92: a head assigned behind time is read (HEAD allowed it)"
+_run "$CWD" 'G=echo; command declare G=git; $G reset --hard'
+_assert_block "WW93: … behind command declare"
+_run "$CWD" 'F=--soft; read -t 0 F <<< --hard; git reset $F'
+_assert_allow "WW94: read -t 0 tests for input and assigns nothing"
+_run "$CWD" 'F=--soft; read -t0 F <<< --hard; git reset $F'
+_assert_allow "WW95: … -t0 attached"
+_run "$CWD" 'F=--soft; read -t 1 F <<< --hard; git reset $F'
+_assert_block "WW96: PIN — a non-zero timeout still reads"
+_run "$CWD" 'F=--soft; read -t "$T" F <<< --hard; git reset $F'
+_assert_block "WW97: PIN — a timeout known only at run time still reads"
+_run "$CWD" 'F=--soft; command -v export G=$F; read F <<< --hard; git reset $G'
+_assert_allow "WW98: PIN — command -v looks export up and assigns nothing"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset "${F%%*}"'
+_assert_block "WW99: RESIDUAL (false refusal) — \${F%%*} is always empty; pattern-result exemptions are not modelled"
+# Codex pass 11 (discuss-codex-11-response.md), reproduced in bash with git shadowed. WW100–WW102 FAIL on
+# P13 (it taught the table a wrapped IFS, which dropped known readings; HEAD blocks all three);
+# WW103–WW107 FAIL on P13 (array writes carried no flow); WW108–WW111 FAIL (false refusals);
+# WW112–WW113 are stated false refusals of the fail-closed wrapped / element model.
+_run "$CWD" 'F=--hard; time declare -p IFS=x; git reset $F'
+_assert_block "WW100: a display-mode declare behind time writes nothing and keeps --hard (HEAD blocks)"
+_run "$CWD" 'F=--force; command declare -p IFS=x; git push origin $F'
+_assert_block "WW101: … command declare -p, push"
+_run "$CWD" "F=--hard; time export IFS=' '; git reset \$F"
+_assert_block "WW102: a wrapped IFS write is unmodelled, never a table literal (HEAD blocks)"
+_run "$CWD" 'F=--soft; read F <<< --hard; G[0]=$F; git reset $G'
+_assert_block "WW103: an element assignment is a write"
+_run "$CWD" 'F=--soft; read F <<< --hard; G=("$F"); git reset $G'
+_assert_block "WW104: a compound array value flows into its name"
+_run "$CWD" 'F=main; read F <<< --force; G=("$F"); git push origin $G'
+_assert_block "WW105: … push"
+_run "$CWD" 'F=main; read F <<< +dst; G[0]=$F; git push origin src:$G'
+_assert_block "WW106: … element, push refspec (src:+dst: the guard's own <src>:+<dst> rule, a false refusal HEAD has — brief 2026-10-13-git-guard-refuses-plus-inside-refspec-destination)"
+_run "$CWD" 'G=echo; G[0]=git; $G reset --hard'
+_assert_block "WW107: an element assignment makes a head unknown (HEAD allowed it)"
+_run "$CWD" 'F=--soft; read -t0 -a F <<< --hard; git reset $F'
+_assert_allow "WW108: read -t0 -a assigns nothing (the timeout is read before any target)"
+_run "$CWD" 'F=--soft; builtin -p read F <<< --hard; git reset $F'
+_assert_allow "WW109: builtin takes no option but --, so builtin -p runs nothing"
+_run "$CWD" 'F=--soft; command -- time read F <<< --hard; git reset $F'
+_assert_allow "WW110: after command, time is the binary, which cannot run read"
+_run "$CWD" 'F=--soft; X=1 time read F <<< --hard; git reset $F'
+_assert_allow "WW111: after an assignment prefix, time is the binary"
+_run "$CWD" 'G=--soft; G[0]=--soft; git reset $G'
+_assert_block "WW112: RESIDUAL (false refusal) — an element assignment is not modelled, so G is also unknown"
+_run "$CWD" 'time export G=--soft; git reset $G'
+_assert_block "WW113: RESIDUAL (false refusal) — a wrapped assignment is not read as a literal"
+# Codex pass 12 (discuss-codex-13-response.md; the first dispatch, call 12, was stopped by the
+# reviewer's content classifier), reproduced in bash with git shadowed. WW114–WW119 FAIL on P14 (nested
+# subscripts, a mapfile -C callback); WW120–WW122 FAIL (false refusals); WW123–WW125 are stated.
+_run "$CWD" 'F=--soft; A=(0); F[A[0]]=--hard; git reset $F'
+_assert_block "WW114: an element assignment with a nested subscript is a write"
+_run "$CWD" 'F=--soft; A=(0); F[0+A[0]]=--hard; git reset $F'
+_assert_block "WW115: … an arithmetic subscript"
+_run "$CWD" 'F=--soft; A=(0); declare F[A[0]]=--hard; git reset $F'
+_assert_block "WW116: … as a declare operand"
+_run "$CWD" 'F=main; A=(0); F[A[0]]=--force; git push origin $F'
+_assert_block "WW117: … push"
+_run "$CWD" "F=--soft; mapfile -t -C 'printf -v F %s --hard #' -c 1 X <<< x; git reset \$F"
+_assert_block "WW118: a mapfile -C callback may write any name"
+_run "$CWD" "F=main; readarray -C 'printf -v F %s --force #' -c 1 X <<< x; git push origin \$F"
+_assert_block "WW119: … readarray, push"
+_run "$CWD" 'F=--soft; command X=1 read F <<< --hard; git reset $F'
+_assert_allow "WW120: after command a NAME=x word is the command name; read never runs"
+_run "$CWD" 'F=--soft; builtin X=1 read F <<< --hard; git reset $F'
+_assert_allow "WW121: … builtin"
+_run "$CWD" 'F=--soft; "time" read F <<< --hard; git reset $F'
+_assert_allow "WW122: a quoted time is the binary, which cannot run read"
+_run "$CWD" 'F=--soft; \time read F <<< --hard; git reset $F'
+_assert_block "WW123: RESIDUAL (false refusal) — an escaped \\time is not visible to the tokenizer"
+_run "$CWD" "F=--soft; env -S 'read F' <<< --hard; git reset \$F"
+_assert_block "WW124: ACCEPTED over-block (ruling F4: a write in a child counts) — env -S runs an external read"
+_run "$CWD" 'F=--soft; mapfile -t X <<< x; git reset $F'
+_assert_allow "WW125: PIN — a mapfile with no -C writes only its array"
+# Codex pass 13 (discuss-codex-14-response.md), reproduced in bash with git shadowed. WW126–WW129 FAIL on
+# P15 (the re-walk gate missed a written IFS and an indirect ${!N}); WW130–WW133 FAIL (false refusals:
+# an invalid option is an error before any assignment); WW134–WW136 pass on both.
+_run "$CWD" 'F=HEADx--hard; while :; do git reset $F; read IFS <<< x; done'
+_assert_block "WW126: a written IFS later in a loop splits an earlier \$F"
+_run "$CWD" 'F=originx--force; while :; do git push $F; read IFS <<< x; done'
+_assert_block "WW127: … push"
+_run "$CWD" 'N=F; F=--soft; while :; do git reset "${!N}"; read F <<< --hard; done'
+_assert_block "WW128: an indirect \${!N} reads a name written later in a loop"
+_run "$CWD" 'N=F; F=main; while :; do git push origin "${!N}"; read F <<< +main; done'
+_assert_block "WW129: … push"
+_run "$CWD" 'F=--soft; read -z F <<< --hard; git reset $F'
+_assert_allow "WW130: read with an invalid option assigns nothing"
+_run "$CWD" 'F=--soft; printf -x -v F %s --hard; git reset $F'
+_assert_allow "WW131: printf with an invalid option assigns nothing"
+_run "$CWD" 'F=--soft; printf -v F -x %s --hard; git reset $F'
+_assert_allow "WW132: … an invalid option after -v"
+_run "$CWD" 'F=--soft; mapfile -z F <<< --hard; git reset $F'
+_assert_allow "WW133: mapfile with an invalid option assigns nothing"
+_run "$CWD" 'F=--soft; read -E F <<< --hard; git reset $F'
+_assert_block "WW134: PIN — read -E is an option in bash 5.3, so it counts (a false refusal on 5.2)"
+_run "$CWD" 'F=--soft; for i in 1; do git reset $F; read X <<< y; done'
+_assert_allow "WW135: PIN — an unrelated write later in a loop marks nothing"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset "${F}x"'
+_assert_block "WW136: RESIDUAL (false refusal) — a fixed quoted suffix is not modelled (per-reference positions)"
+# Codex pass 14 (discuss-codex-15-response.md), reproduced in bash with git shadowed. WW137–WW141 FAIL on
+# P16 (a dynamic printf first word may be -v; unset's options end at its first operand); WW142–WW146 are
+# stated false refusals (bash rejects the option value and assigns nothing, but a value check is not
+# modelled: P17's was withdrawn in P19 after pass 16 showed bash's converter laxer than any rule written
+# for it); WW147–WW150 pass on both; WW151 is this change's accepted new refusal (it allows on P16).
+_run "$CWD" 'O=-v; F=--soft; printf "$O" F %s --hard; git reset $F'
+_assert_block "WW137: a printf first word starting with an expansion may be -v"
+_run "$CWD" 'O=-v; F=--soft; printf ${O}F %s --hard; git reset $F'
+_assert_block "WW138: … or -vNAME"
+_run "$CWD" 'O=-v; F=--soft; builtin printf "$O" F %s --hard; git reset $F'
+_assert_block "WW139: … behind builtin"
+_run "$CWD" 'F=--soft; unset F -f; git reset ${F:---hard}'
+_assert_block "WW140: unset's options end at its first operand, so F is unset"
+_run "$CWD" 'F=--soft; time unset -v F -f; git reset ${F:---hard}'
+_assert_block "WW141: … unset -v behind time"
+_run "$CWD" 'F=--soft; read -n invalid F <<< --hard; git reset $F'
+_assert_block "WW142: RESIDUAL (false refusal; option values are not checked) — read -n with a non-number assigns nothing in bash"
+_run "$CWD" 'F=--soft; read -t abc F <<< --hard; git reset $F'
+_assert_block "WW143: RESIDUAL (false refusal; option values are not checked) — read -t with a non-number assigns nothing in bash"
+_run "$CWD" 'F=--soft; read -u x F <<< --hard; git reset $F'
+_assert_block "WW144: RESIDUAL (false refusal; option values are not checked) — read -u with a non-integer assigns nothing in bash"
+_run "$CWD" 'F=--soft; mapfile -C : -c0 F <<< --hard; git reset $F'
+_assert_block "WW145: RESIDUAL (false refusal; option values are not checked) — mapfile -c0 is an invalid quantum: nothing runs or is assigned in bash"
+_run "$CWD" 'F=--soft; mapfile -n x F <<< --hard; git reset $F'
+_assert_block "WW146: RESIDUAL (false refusal; option values are not checked) — mapfile -n with a non-number assigns nothing in bash"
+_run "$CWD" 'F=--soft; unset -f F; git reset ${F:---hard}'
+_assert_allow "WW147: PIN — unset -f removes a function, not F"
+_run "$CWD" 'F=--soft; read -n 3 F <<< --hard; git reset $F'
+_assert_block "WW148: PIN — a valid read -n still writes"
+_run "$CWD" 'F=--soft; X=y; printf "Deploying $X\n"; git reset $F'
+_assert_allow "WW149: PIN — a printf format starting with literal text is never an option"
+_run "$CWD" 'F=--soft; readonly F; read F <<< --hard; git reset $F'
+_assert_block "WW150: RESIDUAL (false refusal) — readonly attributes are not modelled"
+_run "$CWD" 'F=--soft; printf "$X" a; git reset $F'
+_assert_block "WW151: ACCEPTED (fail closed) — a printf first word known only at run time may be -vNAME"
+# Codex pass 15 (discuss-codex-16-response.md), reproduced in bash with git shadowed. WW152–WW158 FAIL on
+# P17 (an option word known only at run time; a count spelled -0, which P17 rejected); WW159–WW160 FAIL
+# (false refusals: an option letter the builtin does not take assigns nothing); WW161–WW163 are stated
+# false refusals (out-of-range values; option values are not checked); WW164–WW166 pass on both.
+_run "$CWD" 'O=p; F=--soft; command -"$O" read F <<< --hard; git reset $F'
+_assert_block "WW152: a command option known only at run time may be -p"
+_run "$CWD" 'O=n; F=--soft; declare -"$O" R=F; read R <<< --hard; git reset $F'
+_assert_block "WW153: a declare option known only at run time may be -n"
+_run "$CWD" 'O=l; F=--soft; declare -"$O" F=--HARD; git reset $F'
+_assert_block "WW154: … or -l"
+_run "$CWD" 'F=--soft; mapfile -t -n -0 F <<< --hard; git reset $F'
+_assert_block "WW155: mapfile -n -0 is a count of zero (all lines)"
+_run "$CWD" 'F=--soft; mapfile -t -O -0 F <<< --hard; git reset $F'
+_assert_block "WW156: … -O -0"
+_run "$CWD" 'F=--soft; readarray -s -0 F <<< --hard; git reset $F'
+_assert_block "WW157: … readarray -s -0"
+_run "$CWD" 'F=--soft; read -n -0 F <<< --hard; git reset $F'
+_assert_block "WW158: read -n -0 assigns the empty string"
+_run "$CWD" 'F=--soft; unset -z F; git reset $F'
+_assert_allow "WW159: unset with an invalid option unsets nothing"
+_run "$CWD" 'F=--soft; wait -z -p F; git reset $F'
+_assert_allow "WW160: wait with an invalid option assigns nothing"
+_run "$CWD" 'F=--soft; read -u -1 F <<< --hard; git reset $F'
+_assert_block "WW161: RESIDUAL (false refusal; option values are not checked) — read -u -1 is an invalid fd in bash"
+_run "$CWD" 'F=--soft; read -t -1 F <<< --hard; git reset $F'
+_assert_block "WW162: RESIDUAL (false refusal; option values are not checked) — read -t -1 is an invalid timeout in bash"
+_run "$CWD" 'F=--soft; read -n 2147483648 F <<< --hard; git reset $F'
+_assert_block "WW163: RESIDUAL (false refusal; option values are not checked) — read -n past the 32-bit count is invalid in bash"
+_run "$CWD" 'F=--soft; read -n 2147483647 F <<< --hard; git reset $F'
+_assert_block "WW164: PIN — the largest valid count still writes"
+_run "$CWD" 'F=--soft; unset -v F; git reset ${F:---hard}'
+_assert_block "WW165: PIN — unset -v unsets F"
+_run "$CWD" 'F=--soft; wait -p F; git reset $F'
+_assert_block "WW166: PIN — wait -p writes F"
+# Codex pass 16 (discuss-codex-17-response.md), reproduced in bash with git shadowed. WW167–WW171 FAIL on
+# P18 (wrapper options in any order; three values P18 wrongly judged invalid, so the option value check
+# was withdrawn); WW172–WW173 FAIL (false refusals: printf with no format assigns nothing); WW174 is stated.
+_run "$CWD" 'O=p; F=--soft; command -p -"$O" read F <<< --hard; git reset $F'
+_assert_block "WW167: a command option known only at run time after a literal one"
+_run "$CWD" 'O=-p; F=--soft; command "$O" read F <<< --hard; git reset $F'
+_assert_block "WW168: … a whole word known only at run time"
+_run "$CWD" "F=--soft; mapfile -O 2147483648 -C 'printf -v F %s --hard #' -c 1 A <<< x; git reset \$F"
+_assert_block "WW169: bash takes an unsigned array origin, so the callback runs"
+_run "$CWD" 'F=--soft; read -t -0.1 F <<< --hard; git reset $F'
+_assert_block "WW170: bash takes read -t -0.1 and assigns F"
+_run "$CWD" 'F=--soft; read -t 1.000000x F <<< --hard; git reset $F'
+_assert_block "WW171: … and read -t 1.000000x"
+_run "$CWD" 'F=--soft; printf -v F; git reset $F'
+_assert_allow "WW172: printf -v with no format is a usage error"
+_run "$CWD" 'F=--soft; printf -v F --; git reset $F'
+_assert_allow "WW173: … after --"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset "${F:0:1}"'
+_assert_block "WW174: RESIDUAL (false refusal) — substring results are not bounded"
+# Codex pass 17 (discuss-codex-18-response.md), reproduced in bash with git shadowed. WW175–WW177 FAIL on
+# P19 (a let target with a subscript); WW178 FAILS (false refusal: only printf's last -v binds); WW179–WW181
+# pass on both; WW182 is stated.
+_run "$CWD" "F=--soft; let 'F[0]=0'; git reset \"\${F/0/--hard}\""
+_assert_block "WW175: a let target with a subscript writes its base name"
+_run "$CWD" "F=main; let 'F[0]=0'; git push origin \"\${F/0/+main}\""
+_assert_block "WW176: … push"
+_run "$CWD" "F=--soft; let 'F[0]++'; git reset \"\${F/1/--hard}\""
+_assert_block "WW177: … an increment"
+_run "$CWD" 'F=--soft; printf -v F -v G %s --hard; git reset $F'
+_assert_allow "WW178: only printf's last -v binds, so F is untouched"
+_run "$CWD" 'F=--soft; printf -v G -v F %s --hard; git reset $F'
+_assert_block "WW179: PIN — the last -v is F"
+_run "$CWD" "F=--soft; let 'A[F]=0'; git reset \"\${F/0/--hard}\""
+_assert_allow "WW180: PIN — a name inside a subscript is read, not written"
+_run "$CWD" "F=--soft; let 'F=0'; git reset \"\${F/0/--hard}\""
+_assert_block "WW181: PIN — a plain let target"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset "\$$F"'
+_assert_block "WW182: RESIDUAL (false refusal; brief 2026-10-12-extractor-per-reference-expansion-provenance) — an escaped \\\$ before a live \$F"
+# Codex pass 18 (discuss-codex-20-response.md; call 19 was stopped by the reviewer's content classifier),
+# reproduced in bash with git shadowed. WW183–WW184 FAIL on P20 (a let subscript holding `=`); WW185 FAILS
+# (false refusal: only wait's last -p binds); WW186–WW188 pass on both.
+_run "$CWD" "F=--soft; let 'F[0==1]=0'; git reset \"\${F/0/--hard}\""
+_assert_block "WW183: a let subscript holding = still names its base"
+_run "$CWD" "F=main; let 'F[0==1]=0'; git push origin \"\${F/0/+main}\""
+_assert_block "WW184: … push"
+_run "$CWD" 'F=--soft; wait -p F -p G; git reset $F'
+_assert_allow "WW185: only wait's last -p binds, so F is untouched"
+_run "$CWD" 'F=--soft; wait -p G -p F; git reset $F'
+_assert_block "WW186: PIN — the last -p is F"
+_run "$CWD" "F=--soft; let 'A[F==1]=0'; git reset \"\${F/0/--hard}\""
+_assert_allow "WW187: PIN — a name compared inside a subscript is read, not written"
+_run "$CWD" "F=--soft; let 'F==0'; git reset \"\${F/0/--hard}\""
+_assert_allow "WW188: PIN — a let comparison writes nothing"
+# Codex pass 19 (discuss-codex-21-response.md), reproduced in bash with git shadowed. WW189–WW190 FAIL on
+# P21 (a let subscript nested past one level); WW191–WW194 FAIL (false refusals: a value flag with
+# nothing after it is a usage error); WW195–WW196 pass on both.
+_run "$CWD" "A=0; B=0; F=--soft; let 'F[A[B[0]]]=0'; git reset \"\${F/0/--hard}\""
+_assert_block "WW189: a let subscript nested at any depth still names its base"
+_run "$CWD" "A=0; B=0; F=main; let 'F[A[B[0]]]=0'; git push origin \"\${F/0/+main}\""
+_assert_block "WW190: … push"
+_run "$CWD" 'F=--soft; read -a F -n; git reset $F'
+_assert_allow "WW191: read with a value flag missing its value assigns nothing"
+_run "$CWD" 'REPLY=--soft; read -n; git reset $REPLY'
+_assert_allow "WW192: … REPLY untouched"
+_run "$CWD" 'F=--soft; mapfile -C; git reset $F'
+_assert_allow "WW193: mapfile -C with no callback runs nothing"
+_run "$CWD" 'MAPFILE=--soft; mapfile -u; git reset $MAPFILE'
+_assert_allow "WW194: … MAPFILE untouched"
+_run "$CWD" "F=--soft; let 'A[B[F==1]]=0'; git reset \"\${F/0/--hard}\""
+_assert_allow "WW195: PIN — a name compared inside nested subscripts is read, not written"
+_run "$CWD" 'F=--soft; read -n 1 F <<< --hard; git reset $F'
+_assert_block "WW196: PIN — a supplied read -n value still writes"
+# Codex pass 20 (discuss-codex-23-response.md; call 22 was stopped by the reviewer's content classifier),
+# reproduced in bash with git shadowed. WW197–WW198 FAIL on P22 (false refusals: read stops at its first
+# invalid name); WW199–WW201 pass on both. P22's cost regression is a scope-probe cell.
+_run "$CWD" 'F=--soft; read 1bad F <<< --hard; git reset $F'
+_assert_allow "WW197: read stops at an invalid name before assigning anything"
+_run "$CWD" "F=--soft; read A 1bad F <<< 'x y --hard'; git reset \$F"
+_assert_allow "WW198: … after assigning the names before it"
+_run "$CWD" "F=--soft; read F 1bad <<< '--hard y'; git reset \$F"
+_assert_block "WW199: PIN — a name before the invalid one is assigned"
+_run "$CWD" 'F=--soft; read "F[0]" <<< --hard; git reset $F'
+_assert_block "WW200: PIN — an array reference is a valid name"
+_run "$CWD" 'REPLY=--soft; read <<< --hard; git reset $REPLY'
+_assert_block "WW201: PIN — read with no name writes REPLY"
+# Codex pass 21 (discuss-codex-24-response.md), reproduced in bash with git shadowed. WW202–WW204 FAIL on
+# P23 (false refusals: bash checks read's first name early, and an array name must be a plain
+# identifier); WW205–WW206 pass on both. P23's cost regression is a scope-probe cell.
+_run "$CWD" 'F=--soft; read -a F 1bad <<< --hard; git reset $F'
+_assert_allow "WW202: read checks its first name operand before reading: nothing assigned"
+_run "$CWD" 'F=--soft; read -a F[0] <<< --hard; git reset $F'
+_assert_allow "WW203: read -a takes a plain identifier only"
+_run "$CWD" 'F=--soft; mapfile F[0] <<< --hard; git reset $F'
+_assert_allow "WW204: mapfile takes a plain identifier only"
+_run "$CWD" 'F=--soft; mapfile F <<< --hard; git reset $F'
+_assert_block "WW205: PIN — mapfile F writes F"
+_run "$CWD" 'F=--soft; read -a F <<< --hard; git reset $F'
+_assert_block "WW206: PIN — read -a F writes F"
+# Codex pass 22 (discuss-codex-25-response.md), reproduced in bash with git shadowed. WW207–WW208 FAIL on
+# P24 (misses, HEAD allows too: only the LAST read -a is checked and written); WW209–WW214 FAIL on P24
+# (false refusals: an empty subscript is invalid; printf checks every -v as it reads it; getopts and
+# wait take the same names); WW215–WW217 pass on both.
+_run "$CWD" 'F=--soft; read -a BAD[0] -a F <<< --hard; git reset $F'
+_assert_block "WW207: only the last read -a counts, and it is F (an earlier invalid one is never checked)"
+_run "$CWD" 'F=HEAD; read -a BAD[0] -a F <<< --force; git push origin $F'
+_assert_block "WW208: … push"
+_run "$CWD" "F=--soft; read 'F[]' <<< --hard; git reset \$F"
+_assert_allow "WW209: an empty subscript is not a name: nothing assigned"
+_run "$CWD" "F=--soft; read 'A[]' F <<< 'x --hard'; git reset \$F"
+_assert_allow "WW210: … as read's first name, checked before reading"
+_run "$CWD" "F=--soft; printf -v 'F[]' %s --hard; git reset \$F"
+_assert_allow "WW211: … printf -v"
+_run "$CWD" 'F=--soft; printf -v 1bad -v F %s --hard; git reset $F'
+_assert_allow "WW212: printf checks every -v as it reads it: an invalid one assigns nothing"
+_run "$CWD" "F=--soft; OPTIND=1; getopts h 'F[]' -h; git reset \$F"
+_assert_allow "WW213: … getopts' name"
+_run "$CWD" "F=--soft; wait -p 'F[]'; git reset \$F"
+_assert_allow "WW214: … wait -p"
+_run "$CWD" "F=--soft; read 'F[ ]' <<< --hard; git reset \$F"
+_assert_block "WW215: PIN — a blank subscript is a name (bash writes F[0])"
+_run "$CWD" 'F=--soft; read -a F -a 1bad <<< --hard; git reset $F'
+_assert_allow "WW216: PIN — the last read -a is invalid: nothing assigned"
+_run "$CWD" 'F=--soft; wait -p 1bad -p F; git reset $F'
+_assert_block "WW217: PIN — only wait's last -p is checked"
+# Codex pass 23 (discuss-codex-26-response.md), reproduced in bash with git shadowed. WW218–WW220 FAIL on
+# P25 (misses, HEAD allows too: a head whose known values name different commands still runs a
+# builtin write); WW221–WW226 FAIL on P25 (false refusals: getopts takes a plain identifier, the `]`
+# matching the first `[` must end a name, and a declare letter bash does not take refuses the whole
+# command); WW227–WW230 pass on both.
+_run "$CWD" 'F=--soft; R=echo; R=read; $R F <<< --hard; git reset $F'
+_assert_block "WW218: a head naming different commands still runs read's write"
+_run "$CWD" 'F=HEAD; R=echo; R=read; $R F <<< --force; git push origin $F'
+_assert_block "WW219: … push"
+_run "$CWD" 'F=--soft; R=echo; R=printf; $R -v F %s --hard; git reset $F'
+_assert_block "WW220: … printf -v"
+_run "$CWD" "F=--soft; getopts h 'F[0]' -h; git reset \$F"
+_assert_allow "WW221: getopts takes a plain identifier only"
+_run "$CWD" "F=--soft; read 'F[0][0]' <<< --hard; git reset \$F"
+_assert_allow "WW222: a second subscript is not a name"
+_run "$CWD" "F=--soft; printf -v 'F[0][0]' %s --hard; git reset \$F"
+_assert_allow "WW223: … printf -v"
+_run "$CWD" 'F=--soft; declare -z -n R=F; git reset $F'
+_assert_allow "WW224: an option letter declare does not take refuses the whole command"
+_run "$CWD" 'F=--soft; declare -n -z R=F; R=--hard; git reset $F'
+_assert_allow "WW225: … in any position"
+_run "$CWD" 'F=--soft; typeset +z -u F; git reset $F'
+_assert_allow "WW226: … with + too"
+_run "$CWD" "F=--soft; read 'F[A[0]]' <<< --hard; git reset \$F"
+_assert_block "WW227: PIN — a nested subscript is still a name"
+_run "$CWD" "F=--soft; read 'F[\"]\"]' <<< --hard; git reset \$F"
+_assert_block "WW228: PIN — a quoted ] inside the subscript does not close it"
+_run "$CWD" 'F=--soft; declare -n R=F; R=--hard; git reset $F'
+_assert_block "WW229: PIN — declare -n alone still writes through the nameref"
+_run "$CWD" 'F=--soft; R=echo; R=cd; $R /tmp; git reset $F'
+_assert_allow "WW230: PIN — a head naming different commands with no write stays as it was"
+# Codex pass 24 (discuss-codex-28-response.md; call 27 was stopped by the reviewer's content
+# classifier), reproduced in bash with git shadowed. WW231–WW236 FAIL on P26 (misses, HEAD allows too:
+# a head the fill declines for any reason still runs a builtin write, and an expansion inside a
+# subscript hides its brackets from bash); WW237–WW241 FAIL on P26 (false refusals: + turns an
+# attribute off, readonly -n is no nameref, and a builtin behind env never runs); WW242–WW244 pass on both.
+_run "$CWD" 'F=--soft; R=""; R=read; $R F <<< --hard; git reset $F'
+_assert_block "WW231: an empty value beside read still runs read's write"
+_run "$CWD" 'F=--soft; R="A=1"; R=read; $R F <<< --hard; git reset $F'
+_assert_block "WW232: … an assignment-shaped value"
+_run "$CWD" 'F=--soft; IFS=" "; R=read; "$R" F <<< --hard; git reset "$F"'
+_assert_block "WW233: … a literal IFS"
+_run "$CWD" 'F=--soft; R=$(echo echo); R=read; $R F <<< --hard; git reset $F'
+_assert_block "WW234: … a value from a substitution"
+_run "$CWD" "N=0; F=--soft; read 'F[\${N//]/}]' <<< --hard; git reset \$F"
+_assert_block "WW235: an expansion inside a subscript hides its brackets"
+_run "$CWD" "F=--soft; printf -v 'F[\$(printf 0; : [)]' %s --hard; git reset \$F"
+_assert_block "WW236: … printf -v"
+_run "$CWD" 'F=--soft; declare -u +u F; git reset $F'
+_assert_allow "WW237: +u turns -u off"
+_run "$CWD" 'F=--soft; declare +n -n R=F; R=--hard; git reset $F'
+_assert_allow "WW238: +n turns -n off in any order"
+_run "$CWD" 'F=--soft; readonly -n R=F; git reset $F'
+_assert_allow "WW239: readonly -n is no nameref"
+_run "$CWD" 'F=--soft; R=echo; R=read; env $R F <<< --hard; git reset $F'
+_assert_allow "WW240: env never runs the read builtin"
+_run "$CWD" 'F=--soft; R=read; env $R F <<< --hard; git reset $F'
+_assert_allow "WW241: … one known value"
+_run "$CWD" 'F=--soft; R=echo; R=read; command $R F <<< --hard; git reset $F'
+_assert_block "WW242: PIN — command runs the read builtin"
+_run "$CWD" 'F=--soft; R=read; X=1 $R F <<< --hard; git reset $F'
+_assert_block "WW243: PIN — an assignment prefix still runs it"
+_run "$CWD" 'F=--soft; R=time; R=echo; $R read F <<< --hard; git reset $F'
+_assert_allow "WW244: PIN — time from a value is the binary"
+# Pass 25 (fresh-context-3-response.md: Codex calls 29 and 30 were stopped by the reviewer's content
+# classifier; a same-model fresh-context review stood in), reproduced in bash with git shadowed.
+# WW245–WW255 FAIL on P27 (misses, HEAD allows too: a head a write reached may be any builtin; a
+# reference spelled only after dequoting in a loop body; `$_` / BASH_REMATCH; an unquoted heredoc's
+# `\$F`); WW256–WW257 pass on both; WW258 is a stated false refusal HEAD has too. P27's cost
+# regression is a shell-commands cost cell.
+_run "$CWD" 'F=--soft; read R <<< read; $R F <<< --hard; git reset $F'
+_assert_block "WW245: a head a write reached may be read: every name is written"
+_run "$CWD" 'F=--soft; read R <<< printf; $R -v F %s --hard; git reset $F'
+_assert_block "WW246: … printf -v"
+_run "$CWD" "F=--soft; for i in 1 2; do eval 'git reset \$'\"F\"; read F <<< --hard; done"
+_assert_block "WW247: a reference spelled only in an eval body's dequoted text is walked again"
+_run "$CWD" "B=main; for i in 1 2; do eval 'git push origin \$'B; read B <<< +main; done"
+_assert_block "WW248: … push"
+_run "$CWD" "export F=--soft; for i in 1 2; do bash -c 'git reset \$'F; read F <<< --hard; done"
+_assert_block "WW249: … a bash -c body"
+_run "$CWD" 'echo --hard; git reset $_'
+_assert_block "WW250: \$_ is written by every command"
+_run "$CWD" ': +main; git push origin $_'
+_assert_block "WW251: … push"
+_run "$CWD" '[[ --hard =~ .* ]]; git reset $BASH_REMATCH'
+_assert_block "WW252: BASH_REMATCH is written by =~"
+_run "$CWD" $'F=--soft\nbash <<EOF\nread F <<< --hard\ngit reset \\$F\nEOF'
+_assert_block "WW253: an unquoted heredoc hands \\\$F on as \$F"
+_run "$CWD" $'B=main\nbash <<EOF\nread B <<< +main\ngit push origin \\$B\nEOF'
+_assert_block "WW254: … push"
+_run "$CWD" $'F=--soft\ncat <<EOF | bash\nread F <<< --hard\ngit reset \\$F\nEOF'
+_assert_block "WW255: … cat <<EOF | bash"
+_run "$CWD" 'mkdir -p x && cd $_ && git status'
+_assert_allow "WW256: PIN — cd \$_ keeps its directory, and nothing destructive runs"
+_run "$CWD" 'F=--soft; R=read; $R F <<< --soft; git status'
+_assert_allow "WW257: PIN — a written name with no destructive use"
+_run "$CWD" $'F=--hard\nbash <<\'EOF\'\ngit reset \\$F\nEOF'
+_assert_block "WW258: RESIDUAL (false refusal, HEAD blocks) — a quoted heredoc keeps \\\$F literal (bash runs reset with the path \$F); the literal fill reads it as a reference"
+# Codex pass 26 (discuss-codex-32-response.md; call 31 was stopped by the reviewer's content
+# classifier), reproduced in bash with git shadowed. WW259–WW260 FAIL on P28 (misses: P28's memo was
+# shared across head quoting and its use key dropped token flags); WW261–WW264 FAIL on P28 (false
+# refusals: the same sharing, and saturation before the wrapper / for source and cd forms); WW265
+# is a stated false refusal HEAD has too (P31 walks the raw heredoc reading beside the unescaped one);
+# WW266–WW267 pass on both. P28's suffix cost regression is a shell-commands cost cell.
+_run "$CWD" "F=--soft; R=echo; R='read -r'; \"\$R\" F; \$R F <<< --hard; git reset \$F"
+_assert_block "WW259: a quoted head's forms are not a bare head's"
+_run "$CWD" "T=F; F=--soft; R=echo; R=read; \$R '\$T'; \$R ''\$T <<< --hard; git reset \$F"
+_assert_block "WW260: a use's words keep their quoting in the scan key"
+_run "$CWD" "G=--soft; R=echo; R='read -r'; \$R F <<< x; \"\$R\" G; git reset \$G"
+_assert_allow "WW261: a quoted head \"read -r\" runs no builtin"
+_run "$CWD" 'F=--soft; R=read; R=printf; R=getopts; R=wait; R=mapfile; env $R F; git reset $F'
+_assert_allow "WW262: behind env no value writes, however many"
+_run "$CWD" "F=--soft; R=echo; R='source x'; R='source y'; R='source z'; R='source w'; R='source v'; \$R F; git reset \$F"
+_assert_allow "WW263: source forms never saturate (ruling: no source)"
+_run "$CWD" "F=--soft; R=echo; R='cd a'; R='cd b'; R='cd c'; R='cd d'; R='cd e'; \$R; git reset \$F"
+_assert_allow "WW264: … nor cd forms"
+_run "$CWD" $'bash <<EOF\necho \\\\; git reset --hard\nEOF'
+_assert_block "WW265: RESIDUAL (false refusal, HEAD blocks) — an unquoted heredoc hands \\\\; on as \\; (bash runs only echo); the raw reading is walked too (P31)"
+_run "$CWD" 'F=--soft; R=rea; R=echo; ${R}d F <<< --hard; git reset $F'
+_assert_block "WW266: PIN — a suffix can complete a writer name"
+_run "$CWD" "F=--soft; R=echo; R='read A'; R='read B'; R='read C'; R='read D'; R='read E'; \$R; git reset \$F"
+_assert_block "WW267: PIN — past four writer forms every name is written (none of them names F)"
+_run "$CWD" "F=--soft; R=echo; R='read A'; R='read B'; R='read C'; R='read D'; \$R; git reset \$F"
+_assert_allow "WW267b: PIN — four writer forms are each scanned (none names F)"
+# Pass 26, fresh-context review beside Codex (fresh-context-4-response.md), reproduced in bash with git
+# shadowed. WW268–WW270 FAIL on P29 (P28 / P29 joined a heredoc's backslash-newline before unescaping
+# `\\`, so a line ending in four backslashes swallowed the next: HEAD blocks these); WW271 FAILS on P29
+# (a miss: a rolled-back value list regrew past the decline memo); WW272–WW274 FAIL on P29 (false
+# refusals: `_` seeded as written made every `${!N}` written); WW275–WW276 pass on both.
+_run "$CWD" $'bash <<EOF\necho \\\\\\\\\ngit reset --hard\nEOF'
+_assert_block "WW268: a heredoc line ending in an escaped backslash does not join the next"
+_run "$CWD" $'cat <<EOF | bash\necho \\\\\\\\\ngit push --force origin main\nEOF'
+_assert_block "WW269: … cat <<EOF | bash"
+_run "$CWD" $'bash <<EOF\n: \\\\\\\\\ngit reset --hard\nEOF'
+_assert_block "WW270: … after the : builtin"
+_run "$CWD" "F=--soft; R=echo; S='R=ls; \$R x'; eval \"\$S\"; R=read; \$R F <<< --hard; git reset \$F"
+_assert_block "WW271: a value list cut back and regrown is scanned again"
+_run "$CWD" 'N=F; F=--soft; git reset ${!N}'
+_assert_allow "WW272: an indirect reference with nothing written is not written"
+_run "$CWD" 'N=F; F=--soft; G=${!N}; git reset $G'
+_assert_allow "WW273: … through an assignment"
+_run "$CWD" 'git reset $BASH_REMATCH'
+_assert_allow "WW274: BASH_REMATCH is written only where the string holds =~"
+_run "$CWD" 'echo --hard; G=$_; git reset $G'
+_assert_block "WW275: PIN — a name assigned from \$_ is written"
+_run "$CWD" $'F=--hard\nbash <<EOF\ngit reset \\\\$F\nEOF'
+_assert_block "WW276: PIN — \\\\\$F in an unquoted heredoc reaches bash as \\--hard (HEAD allows)"
+# Pass 27 (fresh-context-5-response.md: Codex calls 33 and 34 were stopped by the reviewer's content
+# classifier), reproduced in bash with git shadowed. WW277–WW281 FAIL on P30 (LESS strict than HEAD:
+# the tokenizer reads `<<\\EOF` / `<<E\\OF` as unquoted and P30 walked only the unescaped body);
+# WW282–WW292 FAIL on P30 (misses, HEAD allows too: `${!N}` naming an implicit writer, `=~` in a walked
+# body, the indirect / IFS re-walk triggers from walked text, eval / trap values in a declined head, a
+# literal IFS's split); WW293 FAILS on P30 (false refusal: a value split on whitespace under IFS=:);
+# WW294 passes on both. P30's rollback cost is a shell-commands cost cell.
+_run "$CWD" $'bash <<\\EOF\necho \\\\\ngit reset --hard\nEOF'
+_assert_block "WW277: a backslash-quoted heredoc tag keeps the body raw"
+_run "$CWD" $'bash <<E\\OF\necho \\\\\ngit reset --hard\nEOF'
+_assert_block "WW278: … a backslash inside the tag"
+_run "$CWD" $'bash <<\\EOF\necho \\\\; git reset --hard\nEOF'
+_assert_block "WW279: … an escaped backslash before ;"
+_run "$CWD" $'cat <<\\EOF | bash\necho \\\\\ngit push --force origin main\nEOF'
+_assert_block "WW280: … cat <<\\EOF | bash"
+_run "$CWD" $'bash -s <<\\EOF\necho \\\\\ngit reset --hard\nEOF'
+_assert_block "WW281: … bash -s"
+_run "$CWD" 'N=_; echo --hard; git reset ${!N}'
+_assert_block "WW282: \${!N} naming \$_ reads an implicit write"
+_run "$CWD" 'N=_; echo --hard; G=${!N}; git reset $G'
+_assert_block "WW283: … through an assignment"
+_run "$CWD" 'N=BASH_REMATCH; [[ --hard =~ .* ]]; git reset ${!N}'
+_assert_block "WW284: … BASH_REMATCH"
+_run "$CWD" "eval '[[ --hard ='\"~ .* ]]\"; git reset \$BASH_REMATCH"
+_assert_block "WW285: =~ in a walked body writes BASH_REMATCH"
+_run "$CWD" "N=F; F=--soft; for i in 1 2; do eval 'git reset \${'\"!N}\"; read F <<< --hard; done"
+_assert_block "WW286: an indirect reference in a walked body triggers the second walk"
+_run "$CWD" "F=HEADx--hard; for i in 1 2; do eval 'git reset \$'F; read IFS <<< x; done"
+_assert_block "WW287: … a written IFS with references only in walked text"
+_run "$CWD" "F=--soft; R=echo; R=eval; \$R 'read F' <<< --hard; git reset \$F"
+_assert_block "WW288: a declined head with an eval value runs code: every name"
+_run "$CWD" "F=--soft; R=echo; R='command eval'; \$R 'read F' <<< --hard; git reset \$F"
+_assert_block "WW289: … behind command"
+_run "$CWD" "F=--soft; R=echo; R=trap; \$R 'read F <<< --hard' DEBUG; git reset \$F"
+_assert_block "WW290: … trap"
+_run "$CWD" 'F=--soft; R=echo; R=command; $R eval "read F" <<< --hard; git reset $F'
+_assert_block "WW291: … eval as the command's argument"
+_run "$CWD" 'F=--soft; IFS=:; R=echo; R=read:F; $R <<< --hard; git reset "$F"'
+_assert_block "WW292: a literal IFS splits a value into read and its name"
+_run "$CWD" "F=--soft; IFS=:; R='read F'; \$R <<< --hard; git reset \"\$F\""
+_assert_allow "WW293: under IFS=: 'read F' is one command name (not found)"
+_run "$CWD" 'N=F; F=--soft; git reset ${!N}'
+_assert_allow "WW294: PIN — an indirect reference with nothing written stays allowed"
+# Pass 28 (fresh-context-6-response.md, beside Codex call 35, stopped by the reviewer's content
+# classifier), reproduced in bash with git shimmed by PATH. WW295–WW305 FAIL on P31 (misses, HEAD
+# allows too: `${!N}` whose N is not plain names; a word known only at run time after command / builtin
+# that may be eval; an appended or expanded IFS); WW306–WW307 pass on both.
+_run "$CWD" "N='_[0]'; echo --hard; git reset \${!N}"
+_assert_block "WW295: \${!N} with N holding a subscript can name anything"
+_run "$CWD" 'M=_; N=$M; echo --hard; git reset ${!N}'
+_assert_block "WW296: … N holding an expansion"
+_run "$CWD" 'N=(_); echo --hard; git reset ${!N[0]}'
+_assert_block "WW297: … N an array"
+_run "$CWD" "N='BASH_REMATCH[0]'; [[ --hard =~ .* ]]; git reset \${!N}"
+_assert_block "WW298: … BASH_REMATCH's element"
+_run "$CWD" "N=BASH_REMATCH; for i in 1 2; do git reset \${!N}; eval '[[ --hard ='\"~ .* ]]\"; done"
+_assert_block "WW299: an indirect reference triggers the re-walk for a walked =~"
+_run "$CWD" "F=--soft; read O <<< -p; command \"\$O\" eval 'read F' <<< --hard; git reset \$F"
+_assert_block "WW300: a word known only at run time after command may precede eval"
+_run "$CWD" "F=--soft; O=-p; R=command; \$R \$O eval 'read F' <<< --hard; git reset \$F"
+_assert_block "WW301: … through a filled head"
+_run "$CWD" "F=--soft; E=eval; R=echo; R=builtin; \$R \$E 'read F' <<< --hard; git reset \$F"
+_assert_block "WW302: … the word itself may be eval"
+_run "$CWD" "F=--soft; O=-p; R=echo; R=command; \$R \$O eval 'read F' <<< --hard; git reset \$F"
+_assert_block "WW303: … a declined head"
+_run "$CWD" "F=--soft; IFS+=:; R=echo; R='read F'; \$R <<< --hard; git reset \"\$F\""
+_assert_block "WW304: an appended IFS is not its operand"
+_run "$CWD" "F=--soft; IFS=\"\$IFS:\"; R=echo; R='read F'; \$R <<< --hard; git reset \"\$F\""
+_assert_block "WW305: … an expanded IFS"
+_run "$CWD" 'for v in A B; do git push origin "${!v}"; done'
+_assert_allow "WW306: PIN — a loop over plain names, none written"
+_run "$CWD" 'F=--soft; command -p echo x; git reset $F'
+_assert_allow "WW307: PIN — command -p with literal words writes nothing"
+# Pass 30 (fresh-context-8-response.md, cut short by a classifier; Codex call 39 stopped), reproduced
+# in bash with git shimmed by PATH. WW308–WW314 FAIL on P33 (misses, HEAD allows too: every word after
+# command / builtin known only at run time; `NAME+=`, which the table records as its operand; `${!N}`
+# with N assigned after it or on a loop back edge); WW315 FAILS on P33 too, a fail-closed refusal
+# (`$_` after an assignment is empty in bash); WW316–WW317 pass on both.
+_run "$CWD" "F=--soft; read E <<< eval; A='read F'; command \$E \$A <<< --hard; git reset \$F"
+_assert_block "WW308: every word after command known only at run time: it may be eval"
+_run "$CWD" 'F=--soft; command -- "$O" "$P" <<< --hard; git reset $F'
+_assert_block "WW309: … after --"
+_run "$CWD" 'F=--soft; builtin "$B" <<< --hard; git reset $F'
+_assert_block "WW310: … builtin"
+_run "$CWD" 'F=--; F+=hard; git reset $F'
+_assert_block "WW311: an append is a write the table does not record (it keeps the operand)"
+_run "$CWD" 'N=BASH; N+=_REMATCH; F=--soft; [[ --hard =~ .* ]]; git reset "${!N}"'
+_assert_block "WW312: … an appended N"
+_run "$CWD" 'N=F; F=--soft; git reset "${!N}"; [[ --hard =~ .* ]]; N=BASH_REMATCH'
+_assert_block "WW313: \${!N} reads N's later values too"
+_run "$CWD" 'N=F; F=--soft; for x in 1 2; do git reset "${!N}"; [[ --hard =~ .* ]]; N=BASH_REMATCH; done'
+_assert_block "WW314: … on a loop back edge"
+_run "$CWD" 'N=F; F=--soft; for x in 1 2; do git push origin "${!N}"; : --force; N=_; done'
+_assert_block "WW315: FIX (fail closed) — \$_ is judged written wherever read, here through a loop-back N (bash: empty after N=_)"
+_run "$CWD" 'F=--soft; while :; do git reset $F; F=--hard; done'
+_assert_allow "WW316: RESIDUAL — a literal loop back edge with no write (the table's order; brief 2026-10-14-extractor-literal-table-misses-loop-back-edge-values)"
+_run "$CWD" 'F=--soft; command -p echo x; git reset $F'
+_assert_allow "WW317: PIN — command with literal words only"
+# Codex pass 31 (discuss-codex-40-response.md), reproduced in bash with git shimmed by PATH. WW318–WW320
+# FAIL on P34 (misses, HEAD allows too: a written head through an operator or `${!N}`); WW321 FAILS on P34
+# (false refusal: a written IFS made a quoted head mark every name); WW322 passes on both. P34's
+# indirect cost regression is a shell-commands cost cell and a scope-guard cell.
+_run "$CWD" 'F=--soft; R=read; read R <<< xread; ${R#x} F <<< --hard; git reset $F'
+_assert_block "WW318: a written head through an operator may be read"
+_run "$CWD" 'F=--soft; N=R; R=read; read R <<< read; "${!N}" F <<< --hard; git reset $F'
+_assert_block "WW319: … through \${!N}"
+_run "$CWD" 'F=--soft; R=read; read R <<< read; time ${R#x} F <<< --hard; git reset $F'
+_assert_block "WW320: … behind time"
+_run "$CWD" 'F=--soft; R=echo; read IFS <<< x; "$R" ok; git reset "$F"'
+_assert_allow "WW321: a written IFS never splits a quoted head"
+_run "$CWD" 'F=--soft; R=echo; read IFS <<< x; $R ok; git reset "$F"'
+_assert_block "WW322: PIN — … an unquoted one may split into anything"
+# Fresh-context review 9 (pass 31 on P34, its findings standing for P35), reproduced in bash with git
+# shimmed by PATH. WW323–WW326 FAIL on P35 (misses, HEAD allows too): after command / builtin a word
+# known only at run time may be the command itself, so a literal option, `time` or NAME=x behind it
+# no longer means nothing runs. WW327 passes on both; WW328 FAILS on P35 by design, P36's stated over-refusal (the word may
+# be printf, whose -v writes the next word). WW329 / WW331 FAIL on P35 (false refusals P33 brought in:
+# a tag escaped by a backslash quotes the body, so its unescaped reading is not bash's); WW330 / WW332
+# pass on both.
+_run "$CWD" 'read O <<< read; F=--soft; command "$O" -r F <<< --hard; git reset $F'
+_assert_block "WW323: command \"\$O\" -r F — a literal option after a run-time word is that word's option"
+_run "$CWD" 'read O <<< eval; F=--soft; command "$O" X=1 read F <<< --hard; git reset $F'
+_assert_block "WW324: … an assignment word after it (O=eval runs X=1 read F)"
+_run "$CWD" 'read O <<< eval; F=--soft; command "$O" time read F <<< --hard; git reset $F'
+_assert_block "WW325: … time after it (eval time read F)"
+_run "$CWD" 'read O <<< read; F=--soft; builtin "$O" -r F <<< --hard; git reset $F'
+_assert_block "WW326: … behind builtin too"
+_run "$CWD" 'F=--soft; command -v read F; git reset $F'
+_assert_allow "WW327: PIN — command -v looks read up and runs nothing"
+_run "$CWD" 'read O <<< -p; F=--soft; command "$O" -v read F; git reset $F'
+_assert_block "WW328: stated over-refusal — a run-time word before -v fails closed (it may be printf)"
+_run "$CWD" $'bash <<\\EOF\necho \\\\\\; git reset --hard\nEOF'
+_assert_allow "WW329: a backslash-escaped tag hands its body on raw (bash runs echo only)"
+_run "$CWD" $'bash <<EOF\necho \\\\\\; git reset --hard\nEOF'
+_assert_block "WW330: PIN — the same body under an unquoted tag is unescaped (bash resets)"
+_run "$CWD" $'bash <<E\\OF\necho \\\\\\; git reset --hard\nEOF'
+_assert_allow "WW331: a backslash anywhere in the tag quotes the body"
+_run "$CWD" $'bash <<E1\nbash <<\\E2\necho \\\\\\; git reset --hard\nE2\nE1'
+_assert_block "WW332: PIN — an escaped tag inside an unescaped body is read raw there (bash resets)"
+# Fresh-context review 10 (pass 32 on P36), reproduced in bash with git shimmed by PATH. WW333–WW336 FAIL
+# on P36 (LESS strict than HEAD: the unescaped reading's assignments reached the table — `\\IFS=x` is
+# `IFS=x` there, a word raw — so a literal IFS or a 17th value left `$F` unknown and unjudged); P37 rolls
+# bash's chain back out of the table. WW337 passes on both. WW338 is HEAD's own leak (the raw reading
+# assigns; a residual of brief 2026-10-13-extractor-literal-ifs-makes-arguments-unknown-git-guard-allows).
+# WW339 / WW340 are stated over-refusals (an escaped `\$F` read as a reference, WW258's mechanism; a
+# discarded first heredoc walked too).
+_run "$CWD" $'F=--hard\nbash <<EOF\n\\\\IFS=x\nEOF\ngit reset $F'
+_assert_block "WW333: an unescaped heredoc reading never teaches the table an IFS"
+_run "$CWD" $'F=--force\nbash <<EOF\n\\\\IFS=x\nEOF\ngit push origin $F'
+_assert_block "WW334: … nor for push"
+_w335=$'bash <<EOF'; for _i in $(seq 1 17); do _w335+=$'\n'"\\\\F=a$_i"; done; _w335+=$'\nEOF\nF=--hard; git reset $F'
+_run "$CWD" "$_w335"
+_assert_block "WW335: … nor pushes a literal past the value cap"
+_run "$CWD" $'bash <<EOF\n\\\\IFS=x\nEOF\nbash -c \'F=--hard; git reset $F\''
+_assert_block "WW336: … nor reaches a later child shell's body"
+_run "$CWD" $'bash <<EOF\n\\\\IFS=x\nEOF\nF=--soft; git reset $F'
+_assert_allow "WW337: PIN — a later literal still judged as itself"
+_run "$CWD" $'F=--hard\nbash <<EOF\nIFS=x\nEOF\ngit reset $F'
+_assert_allow "WW338: stated residual — HEAD's raw reading assigns the IFS too (literal-IFS brief)"
+_run "$CWD" $'sh -s <<T\nF=--hard; git reset \\\\\\$F\nT'
+_assert_block "WW339: stated over-refusal — an escaped \\\$F in a walked body is read as a reference (WW258)"
+_run "$CWD" $'bash <<A <<\\B\necho \\\\\\; git reset --hard\nA\necho ok\nB'
+_assert_block "WW340: stated over-refusal — a heredoc bash discards (not the last) is walked too"
+# Fresh-context review 11 (pass 33 on P37), reproduced in bash with git shimmed by PATH. WW341–WW343 FAIL
+# on P37 (misses P36 blocked, HEAD allows too): P37's rollback cut bash's-chain values out of the table,
+# so `N=_` assigned only in bash's reading (`: \\' ; N=_ ; # '` is one quoted word raw) no longer
+# reached `${!N}` through the re-walk's later values or the closure. P38 keeps them in chainVars,
+# read only by the indirect analysis. WW344 passes on both. P37's rollback cost (names x heredocs) is a
+# shell-commands cell and a scope-guard cell; the gh-issue-write count is in that hook's probe.
+_run "$CWD" $'bash <<EOF\nN=G\nfor i in 1 2; do git reset "\\${!N}"; : \\\\\' ; N=_ ; : --hard ; # \'\ndone\nEOF'
+_assert_block "WW341: a value only bash's heredoc reading assigns still reaches \${!N} on a loop back edge"
+_run "$CWD" $'cat <<EOF | bash\nN=G\nf() { git reset "\\${!N}"; }\n: \\\\\' ; N=_ ; # \'\n: --hard; f\nEOF'
+_assert_block "WW342: … after a function definition"
+_run "$CWD" $'bash <<EOF\nN=G\nfor i in 1 2; do H=\\${!N}; git reset \\$H; : \\\\\' ; N=_ ; : --hard ; # \'\ndone\nEOF'
+_assert_block "WW343: … through a flow (the closure)"
+_run "$CWD" $'bash <<EOF\nN=G\nfor i in 1 2; do git reset "\\${!N}"; : \\\\ ; N=_ ; : --hard ; #\ndone\nEOF'
+_assert_block "WW344: PIN — the raw reading assigns N too"
+# Fresh-context review 12 (pass 34 on P38): bash's chain read 50 escaped `\$S` heads over a 64-command S
+# as spliced code, 3,302 records, so this guard ran ~5.7 s on 494 bytes — past its 5 s hook timeout, a
+# fail-open for a push the deny list does not cover (HEAD 75 ms). WW345 runs the hook under a 4 s timeout:
+# FAILS on P38 (rc 124), blocks on P39 (~0.1 s).
+_S345=$(printf 'c%s;' $(seq 0 63)); _S345=${_S345%;}
+_c345="S='$_S345'"$'\nbash <<EOF'; for _i in $(seq 1 50); do _c345+=$'\n\\$S'; done; _c345+=$'\n# \\\\\nEOF\ngit push origin --force'
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c345" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+_assert_block "WW345: an escaped \$S head in a heredoc is word-split there, judged inside the hook timeout"
+# Fresh-context review 13 (pass 35 on P39), reproduced in bash with git shimmed by PATH. WW346–WW348 run
+# the hook under a 4 s timeout and FAIL on P39 (rc 124): bash's reading of a quote-fenced body is 3,255
+# true records (HEAD reads 3), one `cd` line turned the twin drop off, and HEAD itself fails open on
+# 3,300 `:` lines — the guard sliced every record out of one array (quadratic) before seeing that its
+# head is not git. P40 skips such records first. WW349–WW351 FAIL on P39 (in-ruling misses: a spliced
+# `$W` / `$X` bash's reading runs as code, in a body that also escapes a `$`, wrote F); P40 scans those
+# heads' values for writes. WW352 is the stated HEAD-equal residual: such a value's commands are not
+# listed.
+_S346=$(printf 'c%s;' $(seq 0 63)); _S346=${_S346%;}
+_c346="S='$_S346'"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 1 50); do _c346+=$'\n$S'; done; _c346+=$'\n: \\\\\'\nEOF\ngit push origin --force'
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c346" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+_assert_block "WW346: 3,255 records of bash's true reading never take the hook past its timeout"
+_c347="S='$_S346'"$'\nbash <<EOF\ncd /tmp'; for _i in $(seq 1 25); do _c347+=$'\n$S'; done; _c347+=$'\n# \\\\\nEOF\ngit push origin --force'
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c347" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+_assert_block "WW347: … nor a chain that changes directory (no twin drop)"
+_c348=""; for _i in $(seq 1 3300); do _c348+=$':\n'; done; _c348+='git push origin --force'
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c348" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+_assert_block "WW348: … nor 3,300 records that are not git (HEAD fails open here too)"
+_run "$CWD" $'W=\'true; read F <<< --hard\'\nbash <<EOF\n: \\\\\'\n$W\n: \\\\\'\ngit reset \\$F\nEOF'
+_assert_block "WW349: a spliced head bash's reading runs as code still writes, in a body escaping a \$"
+_run "$CWD" $'W=\'true; read F <<< --force\'\nbash <<EOF\n: \\\\\'\n$W\n: \\\\\'\ngit push origin \\$F\nEOF'
+_assert_block "WW350: … for push"
+_run "$CWD" $'X=\'true; read F <<< --hard\'\nbash <<EOF\necho \\`$X; git reset \\$F\\`\nEOF'
+_assert_block "WW351: … inside an escaped backquote"
+_run "$CWD" $'X=\'true; git reset --hard\'\nbash <<EOF\necho \\$HOME\necho \\`$X\\`\nEOF'
+_assert_allow "WW352: stated residual (HEAD-equal) — such a value's own commands are not listed"
+
+# Fresh-context review 14 (pass 36 on P40), reproduced in bash with git shimmed by PATH. WW353–WW356 run
+# the hook under a 4 s timeout and FAIL on P40 (rc 124; HEAD blocks each in ~50 ms, its raw reading
+# never seeing the fenced lines): P40's write scan ran once per suffix (650 `${W}N` uses of one
+# 9,000-command value, WW353), each run-time-headed git record forked git for its alias lookup and
+# matched the whole command text for GIT_DIR= / GIT_CONFIG_ (WW354), a word of kilobytes cost
+# `${b##*/}` (quadratic) per record (WW355), and a run-time head per record (WW356). P41 caps the
+# scan at 4 suffixes per value (then every name is written), reads the alias config once per
+# directory, matches whole-text facts once, tests the git word by suffix, declines a spliced head in
+# an escaping body (left as written, not filled with the value's text) and skips a lone run-time word.
+# WW357–WW360 FAIL on P40 (in-ruling misses, HEAD-equal: the write scan sat behind the fill's gates
+# — more than 16 values, a literal IFS, a substitution in a value — and a `${!N}` head was never
+# scanned); P41 scans first and marks every name written for a `${...}` head the fill left (WW360)
+# or a value a substitution made (WW362: unknown code, as an opaque eval body is). WW361
+# pins that the alias config read, now kept per run, is keyed by directory.
+_v353=$(printf ':;%.0s' $(seq 1 9000)); _v353=${_v353%;}
+_c353="W='$_v353'"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 0 649); do _c353+=$'\n${W}'"$_i"; done; _c353+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c353" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+_assert_block "WW353: 650 suffixes on one spliced value never take the hook past its timeout"
+_c354=$'bash <<EOF\n: \\\\\''; for _i in $(seq 1 2000); do _c354+=$'\n$Z git status'; done; _c354+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c354" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+_assert_block "WW354: … nor 2,000 run-time-headed git records"
+_v355=$(printf ':;%.0s' $(seq 1 3000)); _v355=${_v355%;}
+_c355="W='$_v355'"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 1 3000); do _c355+=$'\n$W'; done; _c355+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c355" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+_assert_block "WW355: … nor 3,000 uses of a 6 KB spliced value"
+_c356=$'bash <<EOF\n: \\\\\''; for _i in $(seq 1 6000); do _c356+=$'\n$Z'; done; _c356+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c356" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+_assert_block "WW356: … nor 6,000 lone run-time words"
+_c357=""; for _i in $(seq 1 17); do _c357+="[ -n \"\$x$_i\" ] && W='true; : $_i'"$'\n'; done
+_c357+=$'W=\'true; read F <<< --force\'\nbash <<EOF\n: \\\\\'\n$W\n: \\\\\'\ngit push origin \\$F\nEOF'
+_run "$CWD" "$_c357"
+_assert_block "WW357: a spliced head with more than 16 values still has its writes scanned"
+_run "$CWD" $'IFS=:; W=\'true; read F <<< --force\'\nbash <<EOF\n: \\\\\'\n$W\n: \\\\\'\ngit push origin \\$F\nEOF'
+_assert_block "WW358: … under a literal IFS"
+_run "$CWD" $'W="true; read F <<< --force$(:)"\nbash <<EOF\n: \\\\\'\n$W\n: \\\\\'\ngit push origin \\$F\nEOF'
+_assert_block "WW359: … with a substitution in its value"
+_run "$CWD" $'W=\'true; read F <<< --force\'; N=W\nbash <<EOF\n: \\\\\'\n${!N}\n: \\\\\'\ngit push origin \\$F\nEOF'
+_assert_block "WW360: a \${!N} head there marks every name written"
+_run "$CWD" $'W="$(cat f)"\nbash <<EOF\n: \\\\\'\n$W\n: \\\\\'\ngit push origin \\$F\nEOF'
+_assert_block "WW362: … and so does a value a substitution made"
+# Fresh-context review 15 (pass 37 on P41): a value that assigns its own name is cut back and
+# re-generated by each write scan's rollback, so P41's per-generation memo rescanned W (and the V it
+# uses) at every use: 200 x 200 x 200, 2 KB, 6.8 s (HEAD 40 ms). WW363 runs the hook under a 4 s
+# timeout and FAILS on P41 (rc 124); P42 caps the scans of one value list per extraction at 16, then
+# marks every name written.
+_v363="V='V=1"; for _i in $(seq 1 200); do _v363+='; :'; done; _v363+="'"
+_w363="W='W=1"; for _i in $(seq 1 200); do _w363+='; $V'; done; _w363+="'"
+_c363="$_v363"$'\n'"$_w363"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 1 200); do _c363+=$'\n$W'; done; _c363+=$'\n: \\\\\'\necho \\$X\nEOF\ngit reset --hard'
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c363" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+_assert_block "WW363: a self-assigning value used 200 times over another is judged inside the hook timeout"
+# WW364 PIN (fresh-context-17, stated fail-closed): past the scan budget every name is written, so a later
+# variable reset argument is judged a possible --hard even when it was assigned --soft literally.
+_c364="W='W=1; :; :'"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 1 20); do _c364+=$'\n$W'; done; _c364+=$'\n: \\\\\'\necho \\$X\nEOF\nD=--soft; git reset $D'
+_run "$CWD" "$_c364"
+_assert_block "WW364: PIN — past the scan budget a later variable reset argument is judged (fail closed)"
+_run_al "$_D/norepo" "git rh; cd $_D/alias && git rh"
+_assert_block "WW361: PIN — the alias config read is per directory (norepo's empty answer is not reused in alias)"
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""

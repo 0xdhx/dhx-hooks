@@ -921,5 +921,398 @@ console.log('--- a body $NAME head: the readings bash takes (2026-10-12) ---');
   ok('PIN writeInfo off: a plain extraction carries neither field', sc.extractCommands('echo x >> f').redirects.every((r) => r.append === undefined && r.span === undefined));
 }
 
+// A name some write the table does not model reaches (2026-10-13, brief
+// 2026-10-12-extractor-assignment-table-misses-runtime-writes): its literal values are still read AND
+// it is read as unknown. `G=echo; read G <<< git; $G reset --hard` runs the reset in bash (git shadowed,
+// reports/2026-10-13-presteer-extractor-runtime-writes-evidence/truth-writes.sh). Negative control
+// 2026-10-13 against the f7ecd54d lib: the cells marked FIX fail there; PIN cells pass on both.
+console.log('--- a name an unmodelled write reaches: literal and unknown (2026-10-13) ---');
+{
+  const S = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true };
+  const unkHead = (str) => sc.extractCommands(str, S).commands.some((c) => c.words[1] === 'reset' && (c.unknown || []).includes(0));
+  const writes = [
+    'read G <<< git', 'IFS=, read G <<< git', 'command read G <<< git', 'builtin read G <<< git', 'read "G[0]" <<< git',
+    'read -a G <<< git', 'read -r X G <<< "x git"', 'read -u 3 G', 'read -p x G <<< git', 'mapfile -t G <<< git',
+    'readarray -t G <<< git', 'printf -v G git', 'printf -vG git', 'printf -v "G[0]" git', 'getopts t G',
+    'declare -n H=G; read H <<< git', 'declare -n H=G; H=git', 'typeset -n H=G; H=git', 'f() { local -n H=G; H=git; }; f',
+    'unset G; : ${G:=git}', ': ${G=git}', 'while read G; do break; done <<< git', 'wait -p G', 'let G=1',
+  ];
+  for (const w of writes) ok(`FIX judgeHead: after \`${w}\` the stale $G head is also unknown`, unkHead(`G=echo; ${w}; $G reset --hard`));
+  ok('FIX judgeHead: REPLY after a bare read', sc.extractCommands('REPLY=echo; read <<< git; $REPLY reset --hard', S).commands.some((c) => c.words[1] === 'reset' && (c.unknown || []).includes(0)));
+  ok('FIX judgeHead: MAPFILE after a bare mapfile', sc.extractCommands('MAPFILE=echo; mapfile -t <<< git; $MAPFILE reset --hard', S).commands.some((c) => c.words[1] === 'reset' && (c.unknown || []).includes(0)));
+  ok('FIX judgeHead: OPTARG after getopts', sc.extractCommands('OPTARG=echo; getopts x: o; $OPTARG reset --hard', S).commands.some((c) => c.words[1] === 'reset' && (c.unknown || []).includes(0)));
+  ok('FIX judgeHead: a nameref declared ON the name', unkHead('H=git; G=echo; declare -n G=H; $G reset --hard'));
+  const kept = sc.extractCommands('G=git; f() { read G; }; $G clean -fd', S).commands;
+  ok('PIN judgeHead: the literal value is still filled after an unmodelled write', kept.some((c) => c.words.join(' ') === 'git clean -fd'), JSON.stringify(kept));
+  ok('FIX judgeHead: … and the head is also read as unknown', kept.some((c) => c.words[1] === 'clean' && (c.unknown || []).includes(0)), JSON.stringify(kept));
+  ok('PIN judgeHead: export -n removes an attribute, never a value', !unkHead('G=echo; export -n G; $G reset --hard'));
+  ok('PIN judgeHead: a plain literal head is not unknown', !unkHead('G=echo; $G reset --hard'));
+  ok('FIX judgeHead: after source every name is also unknown (ruling F3)', unkHead('G=echo; source ./f; $G reset --hard'));
+  const src = sc.extractCommands(`bash -c 'G=echo; source ./f; $G reset --hard'`);
+  ok('PIN library default: a sourced file stays the file residual (ruling F3)', src.opaque.length === 0, JSON.stringify(src.opaque));
+  const arg = sc.extractCommands(`bash -c 'F=--soft; read F <<< --hard; git reset $F'`).commands.filter((c) => c.words[1] === 'reset');
+  ok('FIX an argument a read reached: literal form, then one unknown form (ruling F2)',
+    arg.some((c) => c.words.join(' ') === 'git reset --soft' && !c.alt) && arg.some((c) => c.alt && (c.unknown || []).includes(2)), JSON.stringify(arg));
+  const cap = sc.extractCommands(`bash -c 'A=1; A=2; A=3; A=4; A=--force; B=x; B=y; B=origin; read B < f; git push $A $B main'`).commands.filter((c) => c.words[1] === 'push');
+  ok('PIN the unknown form never pushes a literal form past the 16-form cap', cap.some((c) => c.words.join(' ') === 'git push --force origin main'), JSON.stringify(cap.length));
+  const cdk = sc.extractCommands(`D=/tmp/a; read D < f; cd $D`, S).commands.filter((c) => c.words[0] === 'cd');
+  ok('PIN a cd target an unmodelled write reached keeps its literal directory only', cdk.length === 1 && cdk[0].words[1] === '/tmp/a', JSON.stringify(cdk));
+  const lib = sc.extractCommands(`bash -c 'G=echo; read G <<< git; $G reset --hard'`);
+  ok('FIX library default: the body head is opaque AND the literal reading still runs',
+    lib.opaque.length >= 1 && lib.commands.some((c) => c.words.join(' ') === 'echo reset --hard'), JSON.stringify(lib.opaque));
+  const pin = sc.extractCommands(`bash -c 'G=echo; export -n G; $G reset --hard'`);
+  ok('PIN library default: export -n leaves the body determinable', pin.opaque.length === 0, JSON.stringify(pin.opaque));
+  // Corpus call #334083 (60-day corpus, 2026-10-13): a single-quoted value's `"$@"` is text in the
+  // value's word-split reading, so `export` there names no variable.
+  const lw = sc.extractCommands(`R='export X="$1"; exec node "$@"'; bash -c "$R" _ a b`);
+  ok('PIN library default: a value word holding "$@" as text names no variable (corpus #334083 shape)', lw.opaque.length === 0, JSON.stringify(lw.opaque));
+  // WRITTEN words (2026-10-13, open question 1, operator ruling "narrow, no source"): an argument a
+  // recognised write reached is listed in `written` and rides the --scoped `@` list as `~i`; a name
+  // only a `source` reached is unknown but never written. Negative control: FIX fails on the P3 lib.
+  const enc = (str) => sc.encodeScoped(sc.extractCommands(str, S).commands).split('\0');
+  ok('FIX --scoped: a read-reached argument is written (~2) in its unknown form', enc('F=--soft; read F <<< --hard; git reset $F').includes('0+@2,~2'), JSON.stringify(enc('F=--soft; read F <<< --hard; git reset $F')));
+  ok('FIX --scoped: printf -v, in a body', enc(`bash -c 'F=x; printf -v F -- --force; git push $F origin main'`).some((x) => /@2,~2$/.test(x)));
+  ok('PIN --scoped: a name only a source reached is unknown, never written', !enc('source ./p; git push $R origin main').some((x) => x.includes('~')) && enc('source ./p; git push $R origin main').some((x) => /@2$/.test(x)));
+  ok('FIX --scoped: a source after a read keeps the read\'s mark', enc('source ./p; read R; git push $R origin main').some((x) => /@2,~2$/.test(x)));
+  ok('PIN --scoped: a loop over a substitution writes nothing', !enc('for x in $(cat f); do git push $x; done').some((x) => x.includes('~')));
+  ok('FIX --scoped: a loop over a read-reached list is written', enc('read L; for x in $L; do git push $x; done').some((x) => /@2,~2$/.test(x)));
+  ok('PIN --scoped: a sourced-only loop list does not write its variable', !enc('source ./p; for x in $L; do git push $x; done').some((x) => x.includes('~')));
+  const wr = sc.extractCommands('F=--soft; read F <<< --hard; git reset $F', S).commands.filter((c) => c.written);
+  ok('FIX extractCommands: the record carries written [2] and it is a subset of unknown', wr.length === 1 && JSON.stringify(wr[0].written) === '[2]' && wr[0].unknown.includes(2), JSON.stringify(wr));
+  // Flow-blind (ruling F4): a write after the reference — a loop's back edge — reaches it too.
+  ok('FIX a write on a loop back edge marks the earlier reference written', enc('F=--soft; for i in 1 2; do git reset $F; read F <<< --hard; done').some((x) => /@2,~2$/.test(x)));
+  ok('PIN no write in the string: one walk, no written mark', !enc('F=--soft; for i in 1 2; do git reset $F; done').some((x) => x.includes('~')));
+  ok('PIN a cd alone (PWD written) never marks a word that does not read PWD', !enc('F=--soft; cd /tmp; git reset $F').some((x) => x.includes('~')));
+  // Pass 8: a backward chain closes over the walk's assignment flows (one re-walk, not one per link).
+  const chain = 'H=--soft; A0=$A1; A1=$A2; A2=$A3; A3=$A4; A4=$A5; A5=$A6; A6=$A7; A7=$A8; A8=$A9; A9=$A10; A10=$A11; A11=$A12; for i in 1; do git reset $A0; read A12; done; git reset $H';
+  ok('FIX a 12-link chain reaches A0 written', enc(chain).some((x) => /@2,~2$/.test(x)));
+  ok('PIN … without failing closed: $H stays unwritten', enc(chain).filter((x) => /@2/.test(x)).length >= 1 && sc.extractCommands(chain, S).commands.filter((c) => c.words[2] === '$H').every((c) => !c.written));
+  // Pass 9: the closure follows reverse flow edges from a queue and the string is scanned once for
+  // referenced names. P11 rescanned every edge per added name and ran one regex per written name over
+  // the whole string: a 9,100-link backward chain took ~2 s (the rm scope guard's extractor budget);
+  // linear, it takes well under 0.1 s. The bound is loose on purpose (a loaded host).
+  const links = Array.from({ length: 9100 }, (_, i) => `A${i}=$A${i + 1};`).join(' ');
+  const long = `bash -c '${links} read A9100 <<< x; git reset $A0'`;
+  const t0 = Date.now();
+  const lw9 = enc(long);
+  const ms9 = Date.now() - t0;
+  ok(`FIX a 9,100-link backward chain closes in linear time (${ms9} ms, bound 1000)`, ms9 < 1000 && lw9.some((x) => /@2,~2$/.test(x)), `${ms9} ms`);
+  // Pass 9: `time [-p] [--] !` before a write (the negation changes the status, not the write).
+  ok('FIX a ! after time does not hide the write', enc('F=--soft; time ! read F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX … time -p -- ! !', enc('F=--soft; time -p -- ! ! read F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  // Pass 9: `read -a A` assigns the array A and ignores every name operand; the last -a wins.
+  ok('FIX read -a A F does not write F', !enc('F=--soft; read -a A F <<< --hard; git reset $F').some((x) => x.includes('~')));
+  ok('PIN read -a A -a F writes F', enc('F=--soft; read -a A -a F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('PIN read F -a A writes F (-a after an operand is an operand)', enc('F=--soft; read F -a A <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  // Pass 10: recordAssignments reads past `time` / `command` / `builtin` as recordWrites does, so
+  // a wrapped assignment records its flow and its literal value (both FIX on P12).
+  ok('FIX time export G=$F carries the written value', enc('F=--soft; read F <<< --hard; time export G=$F; git reset $G').some((x) => /@2,~2$/.test(x)));
+  // A write behind command is unmodelled: the head keeps its literal echo and gains an unknown
+  // form (P12 filled echo alone).
+  ok('FIX command declare G=git makes the head also unknown', enc('G=echo; command declare G=git; $G reset --hard').some((x) => /^0\+?@0$/.test(x)));
+  ok('FIX getopts -- x F writes F', enc('F=--soft; getopts -- x F -x; git reset "${F/x/--hard}"').some((x) => /@2,~2$/.test(x)));
+  ok('FIX declare -n -- R=F -p: -p is an operand, R a nameref', enc('F=--soft; declare -n -- R=F -p; read R <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  // Pass 10: a literal zero timeout only tests for input (FIX on P12, which marked F written).
+  ok('FIX read -t 0 F writes nothing', !enc('F=--soft; read -t 0 F <<< --hard; git reset $F').some((x) => x.includes('~')));
+  ok('PIN read -t "$T" F still writes F', enc('F=--soft; read -t "$T" F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('PIN command export G=x: after command a NAME=x word is a command name, not an assignment', !sc.extractCommands('G=echo; command G=git; $G reset --hard', S).commands.some((c) => c.words.join(' ') === 'git reset --hard'));
+  // Pass 11: a wrapped assignment is an unmodelled write (marked), never a table literal — a
+  // literal IFS there dropped known readings in P13 (FIX on P13: --hard was lost).
+  ok('FIX time export IFS=" " keeps the literal --hard', ((e) => e.includes('--hard'))(enc(`F=--hard; time export IFS=' '; git reset $F`)));
+  ok('PIN time declare -p IFS=x writes nothing (display mode)', !enc('F=--hard; time declare -p IFS=x; git reset $F').some((x) => x.includes('~')));
+  ok('FIX G=("$F") after read F: G written', enc('F=--soft; read F <<< --hard; G=("$F"); git reset $G').some((x) => /@2,~2$/.test(x)));
+  ok('FIX G[0]=$F: G written', enc('F=--soft; read F <<< --hard; G[0]=$F; git reset $G').some((x) => /@2,~2$/.test(x)));
+  ok('FIX read -t0 -a F writes nothing', !enc('F=--soft; read -t0 -a F <<< --hard; git reset $F').some((x) => x.includes('~')));
+  ok('PIN an array value is data, never a command', !sc.extractCommands('G=(git reset --hard)', S).commands.some((c) => c.words[0] === 'git'));
+  // Pass 12: a nested subscript keeps its base name; a mapfile -C callback may write any name
+  // (both FIX on P14); after command a NAME=x word is a command name (FIX: P14 marked F).
+  ok('FIX F[A[0]]=x writes F', enc('F=--soft; A=(0); F[A[0]]=--hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok("FIX mapfile -C writes any name", enc("F=--soft; mapfile -C 'printf -v F %s --hard #' -c 1 X <<< x; git reset $F").some((x) => /@2,~2$/.test(x)));
+  ok('FIX command X=1 read F writes nothing', !enc('F=--soft; command X=1 read F <<< --hard; git reset $F').some((x) => x.includes('~')));
+  // Pass 13: the re-walk gate counts a written IFS (it splits every unquoted reference) and an
+  // indirect ${!N} (it may name anything written); an invalid option assigns nothing (FIX on P15).
+  ok('FIX a written IFS later in a loop reaches an earlier $F', enc('F=HEADx--hard; while :; do git reset $F; read IFS <<< x; done').some((x) => /@2,~2$/.test(x)));
+  ok('FIX an indirect ${!N} reads a name written later in a loop', enc('N=F; F=--soft; while :; do git reset "${!N}"; read F <<< --hard; done').some((x) => /@2,~2$/.test(x)));
+  ok('FIX read -z F writes nothing', !enc('F=--soft; read -z F <<< --hard; git reset $F').some((x) => x.includes('~')));
+  ok('FIX printf -v F -x writes nothing', !enc('F=--soft; printf -v F -x %s --hard; git reset $F').some((x) => x.includes('~')));
+  // Pass 14: a printf first word starting with an expansion may be -v; unset's options end at its
+  // first operand (FIX on P16).
+  ok('FIX printf "$O" F may write F', enc('O=-v; F=--soft; printf "$O" F %s --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX unset F -f unsets F', enc('F=--soft; unset F -f; git reset ${F:---hard}').some((x) => /@2,~2$/.test(x)));
+  // Option VALUES are not checked (withdrawn in P19): `read -n invalid` still counts (a stated false refusal).
+  ok('RESIDUAL read -n invalid F still counts (option values are not checked)', enc('F=--soft; read -n invalid F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('PIN a printf format starting with literal text writes nothing', !enc('F=--soft; printf "Deploying $X\\n"; git reset $F').some((x) => x.includes('~')));
+  // Pass 15: an option word known only at run time; -0 counts; an invalid option letter (FIX on P17).
+  ok('FIX command -"$O" read F may write F', enc('O=p; F=--soft; command -"$O" read F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX declare -"$O" R=F may make R a nameref to F', enc('O=n; F=--soft; declare -"$O" R=F; read R <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX mapfile -n -0 F writes F', enc('F=--soft; mapfile -t -n -0 F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX unset -z F unsets nothing', !enc('F=--soft; unset -z F; git reset $F').some((x) => x.includes('~')));
+  ok('RESIDUAL read -t -1 F still counts (option values are not checked)', enc('F=--soft; read -t -1 F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  // Pass 16: wrapper options in any order (FIX on P18); bash's converter takes values P18 refused (FIX);
+  // printf with no format assigns nothing (FIX).
+  ok('FIX command -p -"$O" read F may write F', enc('O=p; F=--soft; command -p -"$O" read F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX read -t -0.1 F writes F', enc('F=--soft; read -t -0.1 F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX printf -v F with no format writes nothing', !enc('F=--soft; printf -v F; git reset $F').some((x) => x.includes('~')));
+  // Pass 17: a let target with a subscript keeps its base name; only printf's last -v binds (FIX on P19).
+  ok("FIX let 'F[0]=0' writes F", enc("F=--soft; let 'F[0]=0'; git reset \"${F/0/--hard}\"").some((x) => /@2,~2$/.test(x)));
+  ok('FIX printf -v F -v G writes only G', !enc('F=--soft; printf -v F -v G %s --hard; git reset $F').some((x) => x.includes('~')));
+  // Pass 18: a let subscript holding = still names its base; only wait's last -p binds (FIX on P20).
+  ok("FIX let 'F[0==1]=0' writes F", enc("F=--soft; let 'F[0==1]=0'; git reset \"${F/0/--hard}\"").some((x) => /@2,~2$/.test(x)));
+  ok('FIX wait -p F -p G writes only G', !enc('F=--soft; wait -p F -p G; git reset $F').some((x) => x.includes('~')));
+  // Pass 19: subscripts nested at any depth; a value flag missing its value (FIX on P21).
+  ok("FIX let 'F[A[B[0]]]=0' writes F", enc("A=0; B=0; F=--soft; let 'F[A[B[0]]]=0'; git reset \"${F/0/--hard}\"").some((x) => /@2,~2$/.test(x)));
+  ok('FIX read -a F -n writes nothing', !enc('F=--soft; read -a F -n; git reset $F').some((x) => x.includes('~')));
+  // Pass 20: one linear subscript scan (P22 was quadratic, FIX: a 42,000-level let in 1 s, loose bound);
+  // read stops at its first invalid name (FIX on P22).
+  {
+    const nest = 'A['.repeat(42000) + '0' + ']'.repeat(42000);
+    const t0 = Date.now();
+    const lw = enc(`if false; then let '${nest}=0'; fi; F=--soft; read F <<< --hard; git reset $F`);
+    const ms = Date.now() - t0;
+    ok(`FIX a let with 42,000 nested subscripts extracts in linear time (${ms} ms, bound 1000)`, ms < 1000 && lw.some((x) => /@2,~2$/.test(x)), `${ms} ms`);
+  }
+  ok('FIX read 1bad F writes nothing', !enc('F=--soft; read 1bad F <<< --hard; git reset $F').some((x) => x.includes('~')));
+  // Pass 21: fileReadOnly is memoised per substitution text for one top-level extraction (FIX: 20
+  // nested eval readers in 1 s, loose bound; HEAD took 8 s); read -a and mapfile take a plain identifier.
+  {
+    let nr = 'cat /dev/null';
+    for (let i = 0; i < 20; i++) nr = `if false; then read F; fi; eval "$(${nr})"`;
+    // In a child under a timeout: an exponential lib must FAIL this cell, never hang the probe.
+    const t0 = Date.now();
+    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--json'],
+      { input: `${nr}; git reset --hard`, encoding: 'utf8', timeout: 5000 });
+    const ms = Date.now() - t0;
+    ok(`FIX 20 nested eval readers extract in linear time (${ms} ms, bound 1000)`, r.status === 0 && ms < 1000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+  }
+  ok('FIX read -a F[0] writes nothing', !enc('F=--soft; read -a F[0] <<< --hard; git reset $F').some((x) => x.includes('~')));
+  // Pass 22: only the last read -a is checked and written (FIX: a miss HEAD has too); an empty
+  // subscript is no name and printf checks every -v (FIX on P24: false refusals).
+  ok('FIX read -a BAD[0] -a F writes F', enc('F=--soft; read -a BAD[0] -a F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok("FIX read 'F[]' writes nothing", !enc("F=--soft; read 'F[]' <<< --hard; git reset $F").some((x) => x.includes('~')));
+  ok('FIX printf -v 1bad -v F writes nothing', !enc('F=--soft; printf -v 1bad -v F %s --hard; git reset $F').some((x) => x.includes('~')));
+  ok("PIN read 'F[ ]' writes F", enc("F=--soft; read 'F[ ]' <<< --hard; git reset $F").some((x) => /@2,~2$/.test(x)));
+  // Pass 23: a head naming different commands still runs a builtin write (FIX: a miss HEAD has too);
+  // getopts' plain name, a name's closing bracket, declare's option letters (FIX on P25).
+  ok('FIX R=echo; R=read; $R F writes F', enc('F=--soft; R=echo; R=read; $R F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok("FIX read 'F[0][0]' writes nothing", !enc("F=--soft; read 'F[0][0]' <<< --hard; git reset $F").some((x) => x.includes('~')));
+  ok('FIX declare -z -n R=F writes nothing', !enc('F=--soft; declare -z -n R=F; git reset $F').some((x) => x.includes('~')));
+  ok("PIN read 'F[A[0]]' writes F", enc("F=--soft; read 'F[A[0]]' <<< --hard; git reset $F").some((x) => /@2,~2$/.test(x)));
+  // Pass 24: a head the fill declines for any reason still runs a builtin write, and an expansion in a
+  // subscript (FIX: misses HEAD has too); + turns an attribute off and env runs no builtin (FIX on P26).
+  ok('FIX R=""; R=read; $R F writes F', enc('F=--soft; R=""; R=read; $R F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok("FIX read 'F[${N//]/}]' writes F", enc("N=0; F=--soft; read 'F[${N//]/}]' <<< --hard; git reset $F").some((x) => /@2,~2$/.test(x)));
+  ok('FIX declare +n -n R=F writes nothing', !enc('F=--soft; declare +n -n R=F; R=--hard; git reset $F').some((x) => x.includes('~')));
+  ok('FIX R=read; env $R F writes nothing', !enc('F=--soft; R=read; env $R F <<< --hard; git reset $F').some((x) => x.includes('~')));
+  ok('PIN R=read; command $R F writes F', enc('F=--soft; R=read; command $R F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  // Pass 25: fillHead's decline scan was values x uses (P27: 16,000 values x 300 uses ~4 s under
+  // --scoped, the git guard's 5 s hook timeout dropping the call; FIX: memoised per value list, 1 s
+  // loose bound, in a child under a timeout); a written head, dequoted loop references, $_ and an
+  // unquoted heredoc (FIX: misses HEAD has too).
+  {
+    const vals = Array.from({ length: 16000 }, (_, i) => `R=c${i}`).join('; ');
+    const uses = Array.from({ length: 300 }, () => '$R x').join('; ');
+    const t0 = Date.now();
+    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'],
+      { input: `read Q <<< x; : $Q; ${vals}; ${uses}; echo done`, encoding: 'utf8', timeout: 10000 });
+    const ms = Date.now() - t0;
+    ok(`FIX a head with 16,000 values used 300 times extracts in linear time (${ms} ms, bound 2000)`, r.status === 0 && ms < 2000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+  }
+  ok('FIX read R <<< read; $R F writes F', enc('F=--soft; read R <<< read; $R F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok("FIX a dequoted loop reference is walked again", enc("F=--soft; for i in 1 2; do eval 'git reset $'\"F\"; read F <<< --hard; done").some((x) => /~2/.test(x)));
+  ok('FIX $_ is written', enc('echo --hard; git reset $_').some((x) => /@2,~2$/.test(x)));
+  ok('FIX an unquoted heredoc hands \\$F on as $F', enc('F=--soft\nbash <<EOF\nread F <<< --hard\ngit reset \\$F\nEOF').some((x) => /~2/.test(x)));
+  // Pass 26: P28 keyed the decline memo by suffix (FIX: 60,000 values used with 250 suffixes, 1 s
+  // loose bound, in a child under a timeout), shared it across quoting and dropped token flags.
+  {
+    const vals = Array.from({ length: 60000 }, (_, i) => `R=c${i}`).join('; ');
+    const uses = Array.from({ length: 250 }, (_, i) => `$R/s${i} x`).join('; ');
+    const t0 = Date.now();
+    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'],
+      { input: `read Q <<< x; : $Q; ${vals}; ${uses}; echo done`, encoding: 'utf8', timeout: 10000 });
+    const ms = Date.now() - t0;
+    ok(`FIX a head with 60,000 values and 250 suffixes extracts in linear time (${ms} ms, bound 2000)`, r.status === 0 && ms < 2000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+  }
+  ok('FIX a quoted head does not prime a bare head', enc(`F=--soft; R=echo; R='read -r'; "$R" F; $R F <<< --hard; git reset $F`).some((x) => /@2,~2$/.test(x)));
+  ok("FIX a use key keeps token flags", enc("T=F; F=--soft; R=echo; R=read; $R '$T'; $R ''$T <<< --hard; git reset $F").some((x) => /@2,~2$/.test(x)));
+  // Pass 26 (fresh-context): heredoc unescape in one pass; a regrown value list; implicit writers judged
+  // where read, never seeded (FIX on P29).
+  ok('FIX a heredoc line ending in \\\\ keeps the next line', sc.extractCommands('bash <<EOF\necho \\\\\\\\\ngit reset --hard\nEOF', S).commands.some((c) => c.words[0] === 'git' && c.words.includes('--hard')));
+  ok('FIX a regrown value list is scanned again', enc(`F=--soft; R=echo; S='R=ls; $R x'; eval "$S"; R=read; $R F <<< --hard; git reset $F`).some((x) => /@2,~2$/.test(x)));
+  ok('FIX ${!N} with nothing written is not written', !enc('N=F; F=--soft; git reset ${!N}').some((x) => x.includes('~')));
+  // Pass 27: P30 rebuilt the decline memo after every rollback (FIX: 23,000 values x 300 rolled-back
+  // readings, 1 s loose bound, in a child under a timeout); implicit writers through ${!N} (FIX).
+  {
+    const vals = Array.from({ length: 23000 }, () => 'R=a').join('; ');
+    const uses = Array.from({ length: 300 }, () => 'eval "$S"').join('; ');
+    const t0 = Date.now();
+    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'],
+      { input: `read Q <<< x; : $Q; R=$(date); ${vals}; S='R=ls; $R x'; ${uses}; echo done`, encoding: 'utf8', timeout: 10000 });
+    const ms = Date.now() - t0;
+    ok(`FIX 300 rolled-back readings over 23,000 values extract in linear time (${ms} ms, bound 2000)`, r.status === 0 && ms < 2000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+  }
+  ok('FIX ${!N} naming $_ is written', enc('N=_; echo --hard; git reset ${!N}').some((x) => /@2,~2$/.test(x)));
+  ok('FIX a backslash-quoted heredoc keeps its raw reading', sc.extractCommands('bash <<\\EOF\necho \\\\\ngit reset --hard\nEOF', S).commands.some((c) => c.words[0] === 'git' && c.words.includes('--hard')));
+  // Pass 28: ${!N} written unless N's values are plain names neither written nor implicit; a word known
+  // only at run time after command / builtin; an appended IFS (FIX: misses HEAD has too).
+  ok("FIX ${!N} with N='_[0]' is written", enc("N='_[0]'; echo --hard; git reset ${!N}").some((x) => /@2,~2$/.test(x)));
+  ok('FIX command "$O" eval writes every name', enc(`F=--soft; read O <<< -p; command "$O" eval 'read F' <<< --hard; git reset $F`).some((x) => /@2,~2$/.test(x)));
+  ok('PIN ${!v} over plain names is not written', !enc('for v in A B; do git push origin "${!v}"; done').some((x) => x.includes('~')));
+  // Pass 29: P31 / P32 walked both heredoc readings at every nesting level, 2^depth walks (FIX: eight
+  // nested unquoted heredocs fed to bash with 256 backslashes and 3,000 padding lines, ~50 KB, 1 s loose
+  // bound, in a child under a timeout; P32 took ~1.8 s, the scope guard dropped the extraction).
+  {
+    const lines = [];
+    for (let k = 2; k <= 8; k++) lines.push(`bash <<E${k}`);
+    lines.push('echo ' + '\\'.repeat(256) + 'x');
+    for (let i = 0; i < 3000; i++) lines.push(`: line${i} a b c`);
+    for (let k = 8; k >= 1; k--) lines.push(`E${k}`);
+    const input = `bash <<E1\nrm -rf "$UNSETVAR/"\n${lines.join('\n')}\n`;
+    const t0 = Date.now();
+    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--json'],
+      { input, encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 28 });
+    const ms = Date.now() - t0;
+    ok(`FIX eight nested heredocs with a backslash run extract in polynomial time (${ms} ms, bound 1000)`, r.status === 0 && ms < 1000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+  }
+  // Pass 30: every word after command / builtin known only at run time; NAME+=; ${!N} with later
+  // values (FIX: misses HEAD has too).
+  ok('FIX command $E $A writes every name', enc(`F=--soft; read E <<< eval; A='read F'; command $E $A <<< --hard; git reset $F`).some((x) => /@2,~2$/.test(x)));
+  ok('FIX F+=hard is a write', enc('F=--; F+=hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX ${!N} reads a later N', enc('N=F; F=--soft; git reset "${!N}"; [[ --hard =~ .* ]]; N=BASH_REMATCH').some((x) => /@2,~2$/.test(x)));
+  // Codex pass 31: indirectPlain rescanned N's whole value history at every use (FIX: 12,000
+  // assignments x 3,000 indirect uses, 1 s loose bound, in a child under a timeout; P34 3.4 s).
+  {
+    const input = "bash -c '" + 'N=A;'.repeat(12000) + ': "${!N}";'.repeat(3000) + 'rm -rf "$UNSETVAR/"' + "'";
+    const t0 = Date.now();
+    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--json'],
+      { input, encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 28 });
+    const ms = Date.now() - t0;
+    ok(`FIX 3,000 indirect uses over 12,000 values extract in linear time (${ms} ms, bound 1000)`, r.status === 0 && ms < 1000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+  }
+  ok('FIX a written head through an operator', enc('F=--soft; R=read; read R <<< xread; ${R#x} F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX a quoted head after read IFS writes nothing', !enc('F=--soft; R=echo; read IFS <<< x; "$R" ok; git reset "$F"').some((x) => x.includes('~')));
+  // Fresh-context review 9 (pass 31): after command / builtin a word known only at run time may be the
+  // command, so a literal option, time or NAME=x behind it still writes (FIX: misses HEAD has too).
+  ok('FIX command "$O" -r F writes every name', enc('read O <<< read; F=--soft; command "$O" -r F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX command "$O" X=1 read F writes every name', enc('read O <<< eval; F=--soft; command "$O" X=1 read F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('FIX command "$O" time read F writes every name', enc('read O <<< eval; F=--soft; command "$O" time read F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
+  ok('PIN command -v read F writes nothing', !enc('F=--soft; command -v read F; git reset $F').some((x) => x.includes('~')));
+  // The tokenizer's heredoc `tagEscaped` (K9): a backslash anywhere in the tag; `quoted` unchanged.
+  {
+    const { tokenize } = require(path.join(LIB, 'shell-tokenize.js'));
+    const tag = (t) => tokenize(`bash <<${t}\necho \\$x\nEOF\n`).tokens.filter((x) => x.kind === 'heredoc').map((x) => `${x.quoted}/${!!x.tagEscaped}`).join();
+    const want = { EOF: 'false/false', '\\EOF': 'false/true', 'E\\OF': 'false/true', 'EO\\F': 'false/true', '-\\EOF': 'false/true',
+      "'EOF'": 'true/false', '"EOF"': 'true/false', "$'EOF'": 'true/false', 'E\\\nOF': 'false/false' };
+    for (const [t, w] of Object.entries(want)) ok(`FIX heredoc tag ${JSON.stringify(t)} is ${w} (quoted/tagEscaped)`, tag(t) === w, tag(t));
+  }
+  // A body under an escaped tag reaches its shell raw: its unescaped reading is not bash's (FIX: a false
+  // refusal P33–P35 had; bash runs echo only). Under an unquoted tag the same body resets (PIN).
+  const gitHard = (s) => sc.extractCommands(s, S).commands.some((c) => c.words[0] === 'git' && c.words.includes('--hard'));
+  ok('FIX an escaped tag reads its body raw only', !gitHard('bash <<\\EOF\necho \\\\\\; git reset --hard\nEOF'));
+  ok('PIN an unquoted tag also reads the body unescaped', gitHard('bash <<EOF\necho \\\\\\; git reset --hard\nEOF'));
+  ok('PIN an escaped tag inside an unescaped body is read raw there', gitHard('bash <<E1\nbash <<\\E2\necho \\\\\\; git reset --hard\nE2\nE1'));
+  // Fresh-context review 10: bash's (unescaped) chain left its assignments in the table, so `\\IFS=x`
+  // (a word raw, `IFS=x` unescaped) made a later `$F` unknown with its literal dropped (FIX: P33–P36
+  // were less strict than HEAD there); HEAD's raw chain keeps its table effects (PIN).
+  ok('FIX an unescaped heredoc reading leaves the table as the raw reading does', gitHard('F=--hard\nbash <<EOF\n\\\\IFS=x\nEOF\ngit reset $F'));
+  ok('PIN the reading still resolves its own body', gitHard('bash <<EOF\nF=--hard\ngit reset \\$F\nEOF'));
+  // Fresh-context review 11: P37 marked and restored the whole table per heredoc (names x heredocs:
+  // 5,000 names and 2,500 heredocs, 48 KB, took 6.1 s). FIX: the chain journals what it assigns (1 s
+  // loose bound, in a child under a timeout; P38 ~60 ms, HEAD ~16 ms). bash's-chain values still reach
+  // `${!N}` (FIX: an in-ruling miss P37 brought in).
+  {
+    const A = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    const nm = (i) => { let s = ''; do { s += A[i % 52]; i = Math.floor(i / 52); } while (i > 0); return s; };
+    const parts = ['A=$B; G=$F; $G x; read F <<< y'];
+    for (let i = 0; i < 5000; i += 400) parts.push(Array.from({ length: Math.min(400, 5000 - i) }, (_, k) => `${nm(i + k)}=`).join(';'));
+    for (let g = 0; g < 2500; g += 16) { const k = Math.min(16, 2500 - g); parts.push('sh' + ' <<E'.repeat(k)); for (let i = 0; i < k; i++) parts.push('#\\\\\nE'); }
+    parts.push('rm -rf "$UNSETVAR/"');
+    const input = parts.join('\n');
+    const t0 = Date.now();
+    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'],
+      { input, encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 28 });
+    const ms = Date.now() - t0;
+    ok(`FIX 2,500 heredocs over 5,000 names roll bash's chain back in its own assignments (${ms} ms, bound 1000)`, r.status === 0 && ms < 1000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+  }
+  // Fresh-context review 12: bash's chain read an escaped `\$S` head as spliced code (50 lines over a
+  // 64-command S: 3,302 records, HEAD 52; the git guard's per-record loop ran past 5 s on 494 bytes),
+  // and a body both readings parse alike was recorded twice. FIX: a body escaping a `$` is walked as the
+  // inner shell's own text (word-split heads), and bash's-chain records the raw chain already holds are
+  // dropped where neither changes directory.
+  {
+    const VAL = Array.from({ length: 64 }, (_, i) => `c${i}`).join(';');
+    const n = sc.extractCommands(`S='${VAL}'\nbash <<EOF\n${'\\$S\n'.repeat(50)}# \\\\\nEOF\ngit push origin --force`, S).commands.length;
+    ok(`FIX an escaped \\$S head in an unquoted heredoc takes no code reading in bash's chain (${n} records, bound 200; P38 3,302)`, n < 200, `${n}`);
+    const twin = sc.extractCommands("S='x;y'\nbash <<EOF\n$S\n# \\\\\nEOF", S).commands;
+    ok('FIX a body both readings parse alike is recorded once', twin.length === 4 && !twin.some((c) => c.unescaped), twin.map((c) => c.words.join(' ')).join(' | '));
+    const cdTwin = sc.extractCommands("bash <<EOF\ncd /x\n# \\\\\nEOF", S).commands;
+    ok('PIN a chain that changes directory keeps its records', cdTwin.some((c) => c.unescaped), cdTwin.map((c) => c.words.join(' ')).join(' | '));
+  }
+  // Fresh-context review 13: in a body that escapes a `$`, bash's chain is walked word-split, so a
+  // spliced `$W` head bash's reading runs as code lost its write (FIX: scanWrites marks it; its commands
+  // are not listed — PIN, the stated HEAD-equal residual).
+  ok('FIX a spliced head bash runs as code still writes in a body escaping a $', enc("W='true; read F <<< --hard'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\ngit reset \\$F\nEOF").some((x) => /~2/.test(x)));
+  ok('PIN its commands are not listed', !sc.extractCommands("X='true; git reset --hard'\nbash <<EOF\necho \\$HOME\necho \\`$X\\`\nEOF", S).commands.some((c) => c.words[0] === 'git'));
+  ok("FIX a value only bash's heredoc reading assigns still reaches ${!N}", enc('bash <<EOF\nN=G\nfor i in 1 2; do git reset "\\${!N}"; : \\\\\' ; N=_ ; : --hard ; # \'\ndone\nEOF').some((x) => /~2/.test(x)));
+  // Fresh-context review 14: the write scan sat behind the fill's gates (more than 16 values, a literal
+  // IFS, a substitution in a value) and never ran for a `${!N}` head; and a spliced head was filled with
+  // its value's whole text, once per use (lines x value length). FIX: the scan runs first, a `${...}`
+  // head the fill left marks every name written, and the head is declined (left as written, completed
+  // at run time). The scan rescans a value per new suffix up to 4, then marks every name (FIX / PIN).
+  {
+    const body = (head) => `bash <<EOF\n: \\\\'\n${head}\n: \\\\'\ngit push origin \\$F\nEOF`;
+    const many = Array.from({ length: 17 }, (_, i) => `[ -n "$x${i}" ] && W='true; : ${i}'`).join('\n');
+    ok('FIX a spliced head with more than 16 values still has its writes scanned', enc(`${many}\nW='true; read F <<< --force'\n${body('$W')}`).some((x) => /~3/.test(x)));
+    ok('FIX … under a literal IFS', enc(`IFS=:; W='true; read F <<< --force'\n${body('$W')}`).some((x) => /~3/.test(x)));
+    ok('FIX … with a substitution in its value', enc(`W="true; read F <<< --force$(:)"\n${body('$W')}`).some((x) => /~3/.test(x)));
+    ok('FIX a value a substitution made marks every name written there', enc(`W="$(cat f)"\n${body('$W')}`).some((x) => /~3/.test(x)));
+    ok('FIX a ${!N} head there marks every name written', enc(`W='true; read F <<< --force'; N=W\n${body('${!N}')}`).some((x) => /~3/.test(x)));
+    const cs = sc.extractCommands(`W=':;:;:'\n${body('$W')}`, S).commands;
+    ok("FIX the spliced head is left as written, not filled with the value's text", !cs.some((c) => c.words[0] === ':;:;:') && cs.some((c) => c.words[0] === '$W'), cs.map((c) => c.words.join(' ')).join(' | '));
+    const sfx = (n) => `W=':;:'\nbash <<EOF\n: \\\\'\n${Array.from({ length: n }, (_, i) => '${W}' + i).join('\n')}\n: \\\\'\ngit push origin \\$F\nEOF`;
+    ok('FIX a fifth distinct suffix on one value marks every name written', enc(sfx(5)).some((x) => /~3/.test(x)));
+    ok('PIN four do not', !enc(sfx(4)).some((x) => /~3/.test(x)));
+  }
+  // Fresh-context review 15: a value that assigns its own name is cut back and re-generated by each
+  // write scan's rollback, so P41's per-generation memo rescanned it at every use (200 uses of W over V,
+  // 2 KB: --scoped 6.8 s); and the library default (no judgeHead) walked each spliced value as code per
+  // use in an escaping body (150 x 150 self-assigning values, 2 KB: 6.3 s). FIX: a scan budget per value
+  // list per extraction (then every name written), and resolveHead there scans the writes and takes the
+  // head as read (not listed, not opaque: the deny check refuses an opaque body), in a child under a
+  // timeout (bound 1500 ms; P42 ~150 ms).
+  {
+    const fence = (lines) => `bash <<EOF\n: \\\\'\n${lines}: \\\\'\necho \\$X\nEOF\ngit reset --hard`;
+    const cube = (n) => `V='${['V=1'].concat(Array(n).fill(':')).join('; ')}'\nW='${['W=1'].concat(Array(n).fill('$V')).join('; ')}'\n${fence('$W\n'.repeat(n))}`;
+    const m1 = (n) => `${"W='W=1;:'\n".repeat(n)}${fence('$W\n'.repeat(n))}`;
+    const time = (flag, input) => {
+      const t0 = Date.now();
+      const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), flag],
+        { input, encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 28 });
+      return { ms: Date.now() - t0, r };
+    };
+    const a = time('--scoped', cube(200));
+    ok(`FIX a self-assigning value scanned at every use stays bounded under --scoped (${a.ms} ms, bound 1500)`, a.r.status === 0 && a.ms < 1500, `${a.ms} ms, status ${a.r.status}, signal ${a.r.signal}`);
+    const b = time('--json', m1(200));
+    ok(`FIX … and the library default takes a spliced head in an escaping body as read (${b.ms} ms, bound 1500)`, b.r.status === 0 && b.ms < 1500, `${b.ms} ms, status ${b.r.status}, signal ${b.r.signal}`);
+    const cs = sc.extractCommands("W='true; read F <<< --hard'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\ngit reset \\$F\nEOF").commands;
+    ok('PIN the library default lists no command from that head', !cs.some((c) => c.words[0] === 'true'), cs.map((c) => c.words.join(' ')).join(' | '));
+  }
+  // Fresh-context review 9: P33–P35 walked an unescaped reading off every raw nesting level (depth
+  // squared). FIX: the time for eight nested unquoted heredocs (256 backslashes, a runtime write that
+  // re-walks the string) over the same input with every tag quoted (one reading per level), in one
+  // child, so machine load cancels: HEAD ~1.5, P35 ~10, P36 ~2.5; bound 5.
+  {
+    const prog = `const sc = require(${JSON.stringify(path.join(LIB, 'shell-commands.js'))});
+const mk = (q) => { const l = []; for (let k = 2; k <= 8; k++) l.push(q ? "bash <<'E" + k + "'" : 'bash <<E' + k);
+  l.push('echo ' + '\\\\'.repeat(256) + 'x'); for (let i = 0; i < 6000; i++) l.push(': line' + i + ' a b c');
+  for (let k = 8; k >= 1; k--) l.push('E' + k);
+  return 'A=$B; G=$F; $G x; read F <<< y\\nbash <<' + (q ? "'E1'" : 'E1') + '\\nrm -rf "$UNSETVAR/"\\n' + l.join('\\n') + '\\n'; };
+const best = (s) => { let b = 1e9; for (let k = 0; k < 3; k++) { const t = process.hrtime.bigint(); sc.extractCommands(s); b = Math.min(b, Number(process.hrtime.bigint() - t) / 1e6); } return b; };
+console.log((best(mk(false)) / best(mk(true))).toFixed(2));`;
+    const r = require('child_process').spawnSync(process.execPath, ['-e', prog], { encoding: 'utf8', timeout: 60000 });
+    const ratio = Number(r.stdout.trim());
+    ok(`FIX nested unquoted heredocs cost two readings per level, never depth squared (ratio ${ratio}, bound 5)`, r.status === 0 && ratio < 5, `ratio ${ratio}, status ${r.status}, signal ${r.signal}, ${r.stderr.slice(0, 200)}`);
+  }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

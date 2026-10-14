@@ -91,9 +91,9 @@ rm -f "$T/bare-repo/.claude/bash-scope-guard.json"
 echo x >> "$T/bare-repo/src/a.py"; G -C "$T/bare-repo" commit -am code
 
 PASSED=0; FAILED=0
-_run() {  # cwd cmd
+_run() {  # cwd cmd — the command reaches jq on stdin: an --arg is one argv string, capped at 128 KB
   local input
-  input=$(jq -cn --arg x "$2" --arg d "$1" '{tool_name:"Bash",cwd:$d,tool_input:{command:$x}}')
+  input=$(printf '%s' "$2" | jq -cRs --arg d "$1" '{tool_name:"Bash",cwd:$d,tool_input:{command:.}}')
   OUT=$(printf '%s' "$input" | bash "$HOOK" 2>/dev/null); RC=$?
 }
 _expect() {  # deny|allow label cwd cmd [ERE…] — each ERE must match the deny reason; `!ERE` must not
@@ -248,6 +248,69 @@ _expect deny  "B inner: unresolvable var in bash -c" "$R" "bash -c 'd=\$(pwd); r
 _expect deny  "B inner: a \$G cd to a missing quoted dir stays in the repo" "$R" "bash -c 'G=cd; \$G \"$R missing\"; rm -rf src'"
 _expect deny  "B inner: a \$G pushd to a missing quoted dir stays in the repo" "$R" "bash -c 'G=pushd; \$G \"$R missing\"; rm -rf src'"
 _expect deny  "B inner: control — a \$G cd into the repo is judged there" /tmp "bash -c 'G=cd; \$G \"$R\"; rm -rf src'"
+# Runtime writes (2026-10-13, dhx/lib/shell-commands.js RUNTIME WRITES): a cd target whose variable
+# some unmodelled write reached keeps its literal directory — a first draft added an unknown cd
+# reading, which this guard took as its directory, losing rules B and C (fresh-context review,
+# finding 1). Both cells pass on the f7ecd54d lib; they pin the regression.
+_expect deny  "B inner: a cd target a \${D:=…} reached stays the repo" /tmp "bash -c 'D=$R; : \${D:=/x}; cd \$D; rm -rf src'"
+_expect deny  "B inner: … and a nameref" /tmp "bash -c 'D=$R; declare -n Q=D; cd \$D; rm -rf src'"
+_expect deny  "B inner: an rm target a read reached is unknown" /tmp "bash -c 'D=/tmp/zz-scratch; read D < f; rm -rf \$D'"
+# Codex pass 9: a 9,100-link backward chain before the write took P11's closure ~2 s, past this
+# guard's 2 s extractor budget, so the inner rm went unjudged (allow). Linear closure: well inside.
+_chain=""; for ((_i = 0; _i < 9100; _i++)); do _chain+="A$_i=\$A$((_i + 1)); "; done
+_expect deny  "inner rm after a 9,100-link backward chain stays judged (extraction inside the budget)" /tmp "bash -c '${_chain}read A9100 <<< x; rm -rf \"\$UNSET_P12\"/sentinel'"
+# Codex pass 11: P13 taught the table a wrapped (display-mode) IFS, which dropped the \$R head's
+# known reading, so the inner rm went unjudged. A wrapped write is never a table literal.
+_expect deny  "inner rm through a \$R head after a wrapped declare -p IFS=x stays judged" /tmp "bash -c 'R=\"rm -rf \"; time declare -p IFS=x; \$R \"\$UNSET/foo\"'"
+# Codex pass 20: P22 removed a let target's nested subscripts once per level (quadratic), so 42,000
+# levels in an unreachable branch took ~2.2 s and the later rm went unjudged. One linear scan now.
+_nest=""; _close=""; for ((_i = 0; _i < 42000; _i++)); do _nest+="A["; _close+="]"; done
+_expect deny  "inner rm after a let with 42,000 nested subscripts stays judged (linear subscript scan)" /tmp "if false; then let '${_nest}0${_close}=0'; fi; bash -c 'rm -rf \"\$UNSET_P23\"'"
+# Codex pass 21: nested readers `eval "$(… eval "$(cat /dev/null)" …)"` — fileReadOnly re-extracted every
+# level once per walk of every level above it, exponential in depth (HEAD itself took 8 s at 20 levels;
+# brief 1's second walk brought the edge to 12). Its answer is kept per substitution text for the
+# top-level extraction: linear.
+_nr="cat /dev/null"; for ((_i = 0; _i < 20; _i++)); do _nr="if false; then read F; fi; eval \"\$($_nr)\""; done
+_expect deny  "inner rm after 20 nested eval readers stays judged (memoised file-read check)" /tmp "$_nr; bash -c 'rm -rf \"\$UNSET_P24\"'"
+# Pass 29: P31 / P32 walked both readings of an unquoted heredoc at every nesting level (2^depth):
+# eight nested heredocs with a backslash run took the extractor past the 2 s budget at ~50 KB and the
+# inner rm went unjudged. Inside an unescaped reading a nested heredoc is walked unescaped only.
+_hd="bash <<E1"$'\n''rm -rf "$UNSET_P29/"'
+for ((_i = 2; _i <= 8; _i++)); do _hd+=$'\n'"bash <<E$_i"; done
+_hd+=$'\n'"echo $(printf '%.0s\\' {1..256})x"
+for ((_i = 0; _i < 3000; _i++)); do _hd+=$'\n'": line$_i a b c"; done
+for ((_i = 8; _i >= 1; _i--)); do _hd+=$'\n'"E$_i"; done
+_expect deny  "inner rm in eight nested heredocs with a backslash run stays judged (polynomial walks)" /tmp "$_hd"
+# Codex pass 31: P34's indirectPlain rescanned N's whole value history at every `${!N}` (12,000 x 3,000
+# took 3.4 s, past the 2 s budget, and the inner rm went unjudged). Summaries per value list: linear.
+_ind="bash -c '"; for ((_i = 0; _i < 12000; _i++)); do _ind+='N=A;'; done
+for ((_i = 0; _i < 3000; _i++)); do _ind+=': "${!N}";'; done
+_ind+="rm -rf \"\$UNSET_P35/\"'"
+_expect deny  "inner rm after 3,000 indirect uses over 12,000 values stays judged (summarised value lists)" /tmp "$_ind"
+# Fresh-context review 9: P33–P35 walked an unescaped reading off every raw nesting level, depth squared
+# walks, and a runtime write re-walks the string: eight nested heredocs at 349 KB took 2.1 s, past the
+# 2 s budget, so the inner rm went unjudged (HEAD ~0.4 s, P36 ~1 s). Two chains, raw and bash's, never mixed.
+_hd='A=$B; G=$F; $G x; read F <<< y'$'\n''bash <<E1'$'\n''rm -rf "$UNSETVAR/"'
+for ((_i = 2; _i <= 8; _i++)); do _hd+=$'\n'"bash <<E$_i"; done
+_hd+=$'\n'"echo $(printf '%.0s\\' {1..256})x"
+for ((_i = 0; _i < 20000; _i++)); do _hd+=$'\n'": line$_i a b c"; done
+for ((_i = 8; _i >= 1; _i--)); do _hd+=$'\n'"E$_i"; done
+_expect deny  "inner rm in eight nested heredocs at 349 KB after a runtime write stays judged (linear chains)" /tmp "$_hd"
+# Fresh-context review 11: P37 rolled bash's heredoc chain back by marking the whole table, per
+# heredoc: 6,000 names and 3,000 heredocs (58 KB) took 2.1 s and the inner rm went unjudged (HEAD and
+# P38 ~0.2 s: the chain journals its own assignments).
+_mk=""; for ((_i = 0; _i < 6000; _i++)); do _mk+="v$_i=;"; done
+for ((_g = 0; _g < 3000; _g += 16)); do _mk+=$'\n''sh'; for ((_i = 0; _i < 16; _i++)); do _mk+=' <<E'; done; for ((_i = 0; _i < 16; _i++)); do _mk+=$'\n''#\\'$'\n''E'; done; done
+_mk+=$'\n'"bash -c 'rm -rf \"\$UNSET_P38/\"'"
+_expect deny  "inner rm after 3,000 heredocs over 6,000 names stays judged (journalled rollback)" /tmp "$_mk"
+# Fresh-context review 15: the library default walked each spliced value as code per use in bash's
+# reading of a quote-fenced body escaping a `$`; 150 values that assign W, used 150 times (2 KB), grew
+# the table at every use, the extractor passed the 2 s budget and the eval'd rm went unjudged (HEAD
+# ~60 ms: its raw reading never sees the lines). P42 declines the head there, its writes scanned.
+_m1=""; for ((_i = 0; _i < 150; _i++)); do _m1+="W='W=1;:'"$'\n'; done
+_m1+='bash <<EOF'$'\n'": \\\\'"; for ((_i = 0; _i < 150; _i++)); do _m1+=$'\n''$W'; done
+_m1+=$'\n'": \\\\'"$'\n''echo \$X'$'\n''EOF'$'\n'"eval 'rm -rf \"\$UNSET_P42\"/build'"
+_expect deny  "an eval'd rm after 150 uses of 150 self-assigning spliced values stays judged (declined head)" /tmp "$_m1"
 _expect allow "B inner: find -exec {} (stated residual)" "$R" 'find . -name build -exec rm -rf {} +'
 _expect allow "B inner: xargs (stated residual)" "$R" 'ls | xargs rm -rf'
 _expect deny  "B inner: xargs with a literal source dir" "$R" 'echo | xargs rm -rf src'

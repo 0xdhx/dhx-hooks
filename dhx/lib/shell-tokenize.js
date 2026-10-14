@@ -3,7 +3,8 @@
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
 // gsd-hook-version 1.14.0, sha256 486ca81ea2e44050…, plus the dhx per-word `subs` record,
-// its `subPos` splice positions and the per-word `expBare` / `expDouble` expansion flags).
+// its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, opt-in word
+// spans and the heredoc token's `tagEscaped`).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny
@@ -341,7 +342,7 @@ function consumeHeredocBodies(str, i, tags) {
       if (probe === t.tag) { terminated = true; break; }
       body += line + '\n';
     }
-    bodies.push({ body, quoted: t.quoted, seg: t.seg });
+    bodies.push({ body, quoted: t.quoted, tagEscaped: !!t.tagEscaped, seg: t.seg });
     if (!terminated) break;
   }
   return { bodies, end: i };
@@ -399,7 +400,7 @@ function tokenize(str, opts = {}) {
     if (expectTag) {
       // Record the current seg (still the `<<` segment — flush runs before the
       // newline sep increments it) so pass 2 can attach the body to the shell.
-      heredocs.push({ tag: buf, quoted: quoted !== 'none', stripTabs: expectTag.stripTabs, seg });
+      heredocs.push({ tag: buf, quoted: quoted !== 'none', tagEscaped: !!expectTag.escaped, stripTabs: expectTag.stripTabs, seg });
       expectTag = null;
     } else {
       const tok = { kind: 'word', text: buf, quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble };
@@ -496,6 +497,7 @@ function tokenize(str, opts = {}) {
     if (ch === '\\') {
       if (str[i + 1] === '\n') { i += 2; continue; } // line continuation
       hasWord = true;
+      if (expectTag) expectTag.escaped = true;
       if (i + 1 < str.length) buf += str[i + 1];
       i += 2;
       continue;
@@ -552,7 +554,7 @@ function tokenize(str, opts = {}) {
         for (const b of r.bodies) {
           // Emit a heredoc token per body (quoted included) — the body is the
           // stdin script only a shell interpreter runs. Kept out of `words`.
-          tokens.push({ kind: 'heredoc', text: b.body, quoted: b.quoted, seg: b.seg });
+          tokens.push({ kind: 'heredoc', text: b.body, quoted: b.quoted, tagEscaped: b.tagEscaped, seg: b.seg });
           if (!b.quoted) collectSubstitutions(b.body, nested); // bash expands $( ) here
         }
         heredocs = [];

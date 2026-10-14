@@ -850,6 +850,29 @@ _assert "[129] REGRESSION: an endpoint glob matching a cwd path, beside a REST r
   "$(_verdict "$(_json s1 "$GH $API $GLOB_EP -f body=x; $REST_READ" "$GLOB_CWD")")"
 _assert "[129b] BITE: the same glob matching nothing stays literal (no issue path; the pre-change hook denied it via the sibling read) -> silent" "silent" \
   "$(_verdict "$(_json s1 "$GH $API $GLOB_EP -f body=x; $REST_READ" "$OWN_REPO")")"
+# fresh-context-11 (brief 1's candidate P37): an unquoted heredoc whose unescaped text differs is
+# walked twice, so one written `gh api` in it parsed as two calls and hid a write the extractor never
+# sees (a file later run by bash): the count said nothing was unseen. The second reading's records
+# carry `unescaped` and are not counted, as `alt` forms are not. [130] denies at HEAD, allowed P35-P37.
+TWICE=$(printf "bash <<EOF\n%s %s repos/%s/issues/1\n# \\\\\\\\\nEOF\ncat > ./x.sh <<'EOF'\n%s %s repos/%s/issues -f title=x\nEOF\nbash ./x.sh" "$GH" "$API" "$F_REPO" "$GH" "$API" "$F_REPO")
+_assert "[130] REGRESSION: a heredoc read twice never pads the count past a write run from a file -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$TWICE" "$OWN_REPO")")"
+_assert "[130b] CTRL: the same with one reading (no backslash) -> deny" "deny" \
+  "$(_verdict "$(_json s1 "${TWICE/\# \\\\/# x}" "$OWN_REPO")")"
+# brief 1 pass 35 (fresh-context-13): an unquoted heredoc's `\\` + newline joins lines only in bash's
+# reading, so there xargs supplies the call's field; that record was dropped as a twin of the raw one
+# because the twin key left out `via`. [131] denies (P38 did; HEAD and P39 allowed).
+JOIN=$(printf 'bash <<EOF\necho -f body=x | xargs \\\\\n%s %s repos/%s/issues/1/comments\nEOF' "$GH" "$API" "$F_REPO")
+_assert "[131] REGRESSION: a call xargs feeds only in bash's reading of a heredoc stays unsure -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$JOIN" "$OWN_REPO")")"
+# brief 1 pass 37 (fresh-context-15): the library default walked each spliced value as code per use in
+# bash's reading of a quote-fenced escaping body; 150 self-assigning values used 150 times (2 KB) took
+# the hook past its 5 s timeout (an allow; HEAD denies in ~50 ms). [132] denies inside 4 s (P41 did not).
+M1=""; for ((_i = 0; _i < 150; _i++)); do M1+="W='W=1;:'"$'\n'; done
+M1+='bash <<EOF'$'\n'": \\\\'"; for ((_i = 0; _i < 150; _i++)); do M1+=$'\n''$W'; done
+M1+=$'\n'": \\\\'"$'\n''echo \$X'$'\n''EOF'$'\n'"$GH $API repos/$F_REPO/issues -f title=x"
+_assert "[132] REGRESSION: an issue write after 150 uses of 150 self-assigning spliced values is judged in time -> deny" "deny" \
+  "$(timeout 4 bash -c 'printf %s "$1" | bash "$2" 2>/dev/null' _ "$(_json s1 "$M1" "$OWN_REPO")" "$HOOK" | jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null || echo allow)"
 
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]

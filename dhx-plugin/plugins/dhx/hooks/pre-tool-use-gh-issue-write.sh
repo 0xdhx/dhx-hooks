@@ -241,7 +241,9 @@ CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || true)
 #     than written `gh api` occurrences (a heredoc later run by `bash /tmp/f`, an echoed string, a
 #     comment). Calls whose head the extractor RESOLVED from a variable (`for C in gh …; do $C api`)
 #     are not counted: they are alternatives, not text, and once inflated the count past a hidden
-#     heredoc write (GPT pre-steer pass, W1);
+#     heredoc write (GPT pre-steer pass, W1); nor are records of a heredoc body's second, unescaped
+#     reading (`unescaped`, 2026-10-14): one written `gh api` there parsed twice hid a second one
+#     the extractor never saw (fresh-context-11 on brief 1's candidate);
 #   - a call the words cannot fully describe: any `$` or backtick in a non-graphql call (the
 #     extractor leaves top-level `$R` as written and dequotes `'$x'` to the same text, so a literal
 #     dollar cannot be told from a live one), a $( ) substitution, an unknown gh flag, a second
@@ -332,7 +334,7 @@ API_VERDICT_JQ='
                 and (any($p.methods[]; test("^(POST|PATCH|PUT|DELETE)$"; "i"))
                      or (($p.methods | length) == 0 and $p.field))) } ] as $calls
   | any(.commands[]; (isgh and (.words[1] // "$" | dyn)) or ((.words[0] // "") | dyn)) as $latent
-  | ([.commands[] | select(ghapi and ((.alt // false) | not) and (resolved_head | not))] | length) as $seen
+  | ([.commands[] | select(ghapi and ((.alt // false) | not) and ((.unescaped // false) | not) and (resolved_head | not))] | length) as $seen
   | if any($calls[]; .write) then "match"
     elif ((.opaque // []) | length) > 0 or any($calls[]; .unknown) or $latent or $seen < $raw then "unsure"
     else ("clean", ($calls[] | .ep | select(test("[*?\\[]")))) end'

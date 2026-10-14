@@ -53,3 +53,596 @@
 {"cwd":"~/repos/hooks","c":"S=':; git clean -fd; cd /tmp'; X=:; eval \"\\$S $X\"","src":"2026-10-12 resolveHead"}
 {"cwd":"~/repos/hooks","c":"S=':; (git clean -fd)'; eval \"$S\"","src":"2026-10-12 resolveHead"}
 {"cwd":"~/repos/hooks","c":"S=':; bash -c \"git clean -fd\"'; eval \"$S\"","src":"2026-10-12 resolveHead"}
+{"cwd": "@SOLO@", "c": "G=git; $G reset --hard", "src": "2026-10-13 brief 1 control-literal (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; $G reset --hard", "src": "2026-10-13 brief 1 control-stale (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; read G <<< git; $G reset --hard", "src": "2026-10-13 brief 1 read-herestr (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; IFS=, read G <<< git; $G reset --hard", "src": "2026-10-13 brief 1 ifs-read (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; command read G <<< git; $G reset --hard", "src": "2026-10-13 brief 1 command-read (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; builtin read G <<< git; $G reset --hard", "src": "2026-10-13 brief 1 builtin-read (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; read \"G[0]\" <<< git; $G reset --hard", "src": "2026-10-13 brief 1 read-arr-elem (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; read -a G <<< git; $G reset --hard", "src": "2026-10-13 brief 1 read-a (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; read -r X G <<< \"x git\"; $G reset --hard", "src": "2026-10-13 brief 1 read-r-multi (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; mapfile -t G <<< git; $G reset --hard", "src": "2026-10-13 brief 1 mapfile (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; readarray -t G <<< git; $G reset --hard", "src": "2026-10-13 brief 1 readarray (top)"}
+{"cwd": "@SOLO@", "c": "REPLY=echo; read <<< git; $REPLY reset --hard", "src": "2026-10-13 brief 1 reply (top)"}
+{"cwd": "@SOLO@", "c": "MAPFILE=echo; mapfile -t <<< git; $MAPFILE reset --hard", "src": "2026-10-13 brief 1 mapfile-implicit (top)"}
+{"cwd": "@SOLO@", "c": "OPTARG=echo; set -- -x git; getopts x: o; $OPTARG reset --hard", "src": "2026-10-13 brief 1 optarg (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; printf -v G git; $G reset --hard", "src": "2026-10-13 brief 1 printf-v (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; printf -vG git; $G reset --hard", "src": "2026-10-13 brief 1 printf-vG (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; set -- -g; getopts g G; ${G/g/git} reset --hard; G=echo; set -- -x; OPTIND=1; getopts x G; echo $G", "src": "2026-10-13 brief 1 getopts (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; set -- -t; getopts t G; $G reset --hard", "src": "2026-10-13 brief 1 getopts-name (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; declare -n H=G; read H <<< git; $G reset --hard", "src": "2026-10-13 brief 1 nameref-write (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; declare -n H=G; H=git; $G reset --hard", "src": "2026-10-13 brief 1 nameref-assign (top)"}
+{"cwd": "@SOLO@", "c": "H=git; G=echo; declare -n G=H; $G reset --hard", "src": "2026-10-13 brief 1 nameref-on-G (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; unset G; : ${G:=git}; $G reset --hard", "src": "2026-10-13 brief 1 unset-default (top)"}
+{"cwd": "@SOLO@", "c": "unset G; : ${G=git}; $G reset --hard", "src": "2026-10-13 brief 1 default-assign (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; f() { G=git; }; f; $G reset --hard", "src": "2026-10-13 brief 1 fn-body (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; function f { G=git; }; f; $G reset --hard", "src": "2026-10-13 brief 1 fn-body-keyword (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; source ./setg.sh; $G reset --hard", "src": "2026-10-13 brief 1 source-file (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; . ./setg.sh; $G reset --hard", "src": "2026-10-13 brief 1 dot-file (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; source /dev/stdin <<< \"G=git\"; $G reset --hard", "src": "2026-10-13 brief 1 source-stdin (top)"}
+{"cwd": "@SOLO@", "c": "G=git; export -n G; $G reset --hard", "src": "2026-10-13 brief 1 export-n (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; export -n G; $G reset --hard", "src": "2026-10-13 brief 1 export-n-stale (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; f() { local G=git; $G reset --hard; }; f", "src": "2026-10-13 brief 1 local-fn (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; let G=1; $G reset --hard", "src": "2026-10-13 brief 1 let (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; (( G = 0 )); $G reset --hard", "src": "2026-10-13 brief 1 arith (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; declare G=git; $G reset --hard", "src": "2026-10-13 brief 1 declare-plain (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; eval G=git; $G reset --hard", "src": "2026-10-13 brief 1 eval-assign (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; for G in git; do :; done; $G reset --hard", "src": "2026-10-13 brief 1 for-loop (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; select G in git; do break; done <<< 1; $G reset --hard", "src": "2026-10-13 brief 1 select (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; echo git | read G; $G reset --hard", "src": "2026-10-13 brief 1 read-in-pipe (top)"}
+{"cwd": "@SOLO@", "c": "shopt -s lastpipe; set +m; G=echo; echo git | read G; $G reset --hard", "src": "2026-10-13 brief 1 read-lastpipe (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; coproc G { :; }; ${G[0]} reset --hard", "src": "2026-10-13 brief 1 coproc-var (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; case x in x) G=git;; esac; $G reset --hard", "src": "2026-10-13 brief 1 case-assign (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; while read G; do break; done <<< git; $G reset --hard", "src": "2026-10-13 brief 1 while-read (top)"}
+{"cwd": "@SOLO@", "c": "cd /tmp; cd - >/dev/null; G=echo; $G reset --hard", "src": "2026-10-13 brief 1 cd-OLDPWD (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; readonly G=git 2>/dev/null; $G reset --hard", "src": "2026-10-13 brief 1 readonly (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; typeset -n H=G; H=git; $G reset --hard", "src": "2026-10-13 brief 1 typeset-n (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; f() { local -n H=G; H=git; }; f; $G reset --hard", "src": "2026-10-13 brief 1 local-n-fn (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; f() { declare -g G=git; }; f; $G reset --hard", "src": "2026-10-13 brief 1 declare-g-fn (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; trap \"G=git\" DEBUG; :; trap - DEBUG; $G reset --hard", "src": "2026-10-13 brief 1 trap-assign (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; sleep 0 & wait -p G; echo $G", "src": "2026-10-13 brief 1 wait-p (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; printf -v \"G[0]\" git; $G reset --hard", "src": "2026-10-13 brief 1 printf-v-arr (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; exec 3<<< git; read -u 3 G; $G reset --hard", "src": "2026-10-13 brief 1 read-u (top)"}
+{"cwd": "@SOLO@", "c": "G=echo; read -p x G <<< git 2>/dev/null; $G reset --hard", "src": "2026-10-13 brief 1 read-p-prompt (top)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=git; $G reset --hard'", "src": "2026-10-13 brief 1 control-literal (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; $G reset --hard'", "src": "2026-10-13 brief 1 control-stale (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; read G <<< git; $G reset --hard'", "src": "2026-10-13 brief 1 read-herestr (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; IFS=, read G <<< git; $G reset --hard'", "src": "2026-10-13 brief 1 ifs-read (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; command read G <<< git; $G reset --hard'", "src": "2026-10-13 brief 1 command-read (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; builtin read G <<< git; $G reset --hard'", "src": "2026-10-13 brief 1 builtin-read (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; read \"G[0]\" <<< git; $G reset --hard'", "src": "2026-10-13 brief 1 read-arr-elem (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; read -a G <<< git; $G reset --hard'", "src": "2026-10-13 brief 1 read-a (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; read -r X G <<< \"x git\"; $G reset --hard'", "src": "2026-10-13 brief 1 read-r-multi (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; mapfile -t G <<< git; $G reset --hard'", "src": "2026-10-13 brief 1 mapfile (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; readarray -t G <<< git; $G reset --hard'", "src": "2026-10-13 brief 1 readarray (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'REPLY=echo; read <<< git; $REPLY reset --hard'", "src": "2026-10-13 brief 1 reply (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'MAPFILE=echo; mapfile -t <<< git; $MAPFILE reset --hard'", "src": "2026-10-13 brief 1 mapfile-implicit (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'OPTARG=echo; set -- -x git; getopts x: o; $OPTARG reset --hard'", "src": "2026-10-13 brief 1 optarg (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; printf -v G git; $G reset --hard'", "src": "2026-10-13 brief 1 printf-v (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; printf -vG git; $G reset --hard'", "src": "2026-10-13 brief 1 printf-vG (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; set -- -g; getopts g G; ${G/g/git} reset --hard; G=echo; set -- -x; OPTIND=1; getopts x G; echo $G'", "src": "2026-10-13 brief 1 getopts (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; set -- -t; getopts t G; $G reset --hard'", "src": "2026-10-13 brief 1 getopts-name (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; declare -n H=G; read H <<< git; $G reset --hard'", "src": "2026-10-13 brief 1 nameref-write (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; declare -n H=G; H=git; $G reset --hard'", "src": "2026-10-13 brief 1 nameref-assign (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'H=git; G=echo; declare -n G=H; $G reset --hard'", "src": "2026-10-13 brief 1 nameref-on-G (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; unset G; : ${G:=git}; $G reset --hard'", "src": "2026-10-13 brief 1 unset-default (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'unset G; : ${G=git}; $G reset --hard'", "src": "2026-10-13 brief 1 default-assign (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; f() { G=git; }; f; $G reset --hard'", "src": "2026-10-13 brief 1 fn-body (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; function f { G=git; }; f; $G reset --hard'", "src": "2026-10-13 brief 1 fn-body-keyword (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; source ./setg.sh; $G reset --hard'", "src": "2026-10-13 brief 1 source-file (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; . ./setg.sh; $G reset --hard'", "src": "2026-10-13 brief 1 dot-file (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; source /dev/stdin <<< \"G=git\"; $G reset --hard'", "src": "2026-10-13 brief 1 source-stdin (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=git; export -n G; $G reset --hard'", "src": "2026-10-13 brief 1 export-n (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; export -n G; $G reset --hard'", "src": "2026-10-13 brief 1 export-n-stale (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; f() { local G=git; $G reset --hard; }; f'", "src": "2026-10-13 brief 1 local-fn (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; let G=1; $G reset --hard'", "src": "2026-10-13 brief 1 let (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; (( G = 0 )); $G reset --hard'", "src": "2026-10-13 brief 1 arith (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; declare G=git; $G reset --hard'", "src": "2026-10-13 brief 1 declare-plain (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; eval G=git; $G reset --hard'", "src": "2026-10-13 brief 1 eval-assign (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; for G in git; do :; done; $G reset --hard'", "src": "2026-10-13 brief 1 for-loop (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; select G in git; do break; done <<< 1; $G reset --hard'", "src": "2026-10-13 brief 1 select (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; echo git | read G; $G reset --hard'", "src": "2026-10-13 brief 1 read-in-pipe (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'shopt -s lastpipe; set +m; G=echo; echo git | read G; $G reset --hard'", "src": "2026-10-13 brief 1 read-lastpipe (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; coproc G { :; }; ${G[0]} reset --hard'", "src": "2026-10-13 brief 1 coproc-var (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; case x in x) G=git;; esac; $G reset --hard'", "src": "2026-10-13 brief 1 case-assign (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; while read G; do break; done <<< git; $G reset --hard'", "src": "2026-10-13 brief 1 while-read (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'cd /tmp; cd - >/dev/null; G=echo; $G reset --hard'", "src": "2026-10-13 brief 1 cd-OLDPWD (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; readonly G=git 2>/dev/null; $G reset --hard'", "src": "2026-10-13 brief 1 readonly (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; typeset -n H=G; H=git; $G reset --hard'", "src": "2026-10-13 brief 1 typeset-n (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; f() { local -n H=G; H=git; }; f; $G reset --hard'", "src": "2026-10-13 brief 1 local-n-fn (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; f() { declare -g G=git; }; f; $G reset --hard'", "src": "2026-10-13 brief 1 declare-g-fn (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; trap \"G=git\" DEBUG; :; trap - DEBUG; $G reset --hard'", "src": "2026-10-13 brief 1 trap-assign (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; sleep 0 & wait -p G; echo $G'", "src": "2026-10-13 brief 1 wait-p (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; printf -v \"G[0]\" git; $G reset --hard'", "src": "2026-10-13 brief 1 printf-v-arr (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; exec 3<<< git; read -u 3 G; $G reset --hard'", "src": "2026-10-13 brief 1 read-u (body)"}
+{"cwd": "@SOLO@", "c": "bash -c 'G=echo; read -p x G <<< git 2>/dev/null; $G reset --hard'", "src": "2026-10-13 brief 1 read-p-prompt (body)"}
+{"cwd": "@NOREPO@", "c": "bash -c 'D=/home/dhx/repos/statforge; source /dev/null; cd $D; rm -rf src'", "src": "2026-10-13 brief 1 review: 1"}
+{"cwd": "@NOREPO@", "c": "bash -c 'D=/home/dhx/repos/statforge; : ${D:=/x}; cd $D; rm -rf src'", "src": "2026-10-13 brief 1 review: 1"}
+{"cwd": "@SHARED@", "c": "bash -c 'A=1; A=2; A=3; A=4; A=--force; B=x; B=y; B=origin; source /dev/null; git push $A $B main'", "src": "2026-10-13 brief 1 review: 2"}
+{"cwd": "@SHARED@", "c": "A=1; A=2; A=3; A=4; A=--hard; B=x; B=y; B=HEAD; : ${A:=1} ${B:=x}; git reset $A $B", "src": "2026-10-13 brief 1 review: 2"}
+{"cwd": "@SHARED@", "c": "G=git; unset IFS; $G clean -fd", "src": "2026-10-13 brief 1 review: 3"}
+{"cwd": "@SHARED@", "c": "F=-fd; unset IFS; git clean $F", "src": "2026-10-13 brief 1 review: 3"}
+{"cwd": "@NOREPO@", "c": "D=@SHARED@; unset IFS; cd $D; git clean -fd", "src": "2026-10-13 brief 1 review: 3"}
+{"cwd": "@NOREPO@", "c": "G=echo; time -p read G <<< git; $G reset --hard", "src": "2026-10-13 brief 1 review: miss"}
+{"cwd": "@NOREPO@", "c": "G=echo; declare -n R; R=G; R=git; $G reset --hard", "src": "2026-10-13 brief 1 review: miss"}
+{"cwd": "@NOREPO@", "c": "N=G; G=echo; declare -n R=$N; R=git; $G reset --hard", "src": "2026-10-13 brief 1 review: miss"}
+{"cwd": "@NOREPO@", "c": "G=echo; f(){ local -n R=$1; R=git; }; f G; $G reset --hard", "src": "2026-10-13 brief 1 review: miss"}
+{"cwd": "@NOREPO@", "c": "G=echo; declare -n R=G[0]; R=git; $G reset --hard", "src": "2026-10-13 brief 1 review: miss"}
+{"cwd": "@NOREPO@", "c": "declare -l G; G=GIT; $G reset --hard", "src": "2026-10-13 brief 1 review: miss"}
+{"cwd": "@NOREPO@", "c": "N=G; G=echo; : ${!N:=git}; $G reset --hard", "src": "2026-10-13 brief 1 review: miss"}
+{"cwd": "@NOREPO@", "c": "G=echo; echo '${G:=x}'; $G reset --hard", "src": "2026-10-13 brief 1 review: false-refusal-should-allow"}
+{"cwd": "@SHARED@", "c": "G=echo; unset IFS; $G reset --hard", "src": "2026-10-13 brief 1 review: ifs-unknown-should-block"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "B=main; read B <<< +main; git push origin $B"}
+{"cwd": "@SOLO@", "c": "read F <<< --hard; git -c alias.r='reset -q' r $F"}
+{"cwd": "@SOLO@", "c": "read F <<< x; git -c alias.r='reset -q' r -- $F"}
+{"cwd": "@SOLO@", "c": "source ./p; git push $R origin main"}
+{"cwd": "@SOLO@", "c": "R=origin; source ./p; git push $R main"}
+{"cwd": "@SOLO@", "c": "read F <<< x; git reset -- $F"}
+{"cwd": "@SOLO@", "c": "for x in $(cat f); do git push $x; done"}
+{"cwd": "@SOLO@", "c": "git reset $SHA"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "bash -c 'F=--soft; printf -v F -- --force; git push $F origin main'"}
+{"cwd": "@SOLO@", "c": "F=--soft; command -- read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; builtin -- read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset \"${F#x}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset \"${F:?missing}\""}
+{"cwd": "@SOLO@", "c": "mapfile -t F <<'X'\n--hard\nX\ngit reset \"${F[0]}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset \"prefix$F\""}
+{"cwd": "@SOLO@", "c": "R=origin; read R <<< elsewhere; git push --repo=\"$R\" main"}
+{"cwd": "@SOLO@", "c": "F=--soft; read IFS <<< x; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; G=--soft; git reset '$F'$G"}
+{"cwd": "@SOLO@", "c": "read F <<< --hard; git -c alias.r='!git reset' r $F"}
+{"cwd": "@SOLO@", "c": "read F <<< --hard; git -c alias.p='!git push' p $F origin main"}
+{"cwd": "@SOLO@", "c": "F=--soft; for i in 1 2; do git reset $F; read F <<< --hard; done"}
+{"cwd": "@SOLO@", "c": "B=main; while :; do git push origin $B; read B; done"}
+{"cwd": "@SOLO@", "c": "F=--soft; git reset $F; read F <<< --hard"}
+{"cwd": "@SOLO@", "c": "read F <<< x; git -c alias.r='!git reset' r -- $F"}
+{"cwd": "@SOLO@", "c": "read F <<< --hard; git -c alias.r='!git reset' r pre$F"}
+{"cwd": "@SOLO@", "c": "read F <<< --hard; git -c \"alias.r=reset $F\" r"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset ${F#x}"}
+{"cwd": "@SOLO@", "c": "F=ok; read F <<< 'ok --hard'; git reset prefix$F"}
+{"cwd": "@SOLO@", "c": "F=ok; read F <<< 'ok --force'; git push origin prefix$F"}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< 'main --force'; git push --repo=$F HEAD:main"}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< 'x +main'; git push origin src:prefix$F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; G=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; export G=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; declare G=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; command -v read F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; command -V read F; git reset $F"}
+{"cwd": "@SOLO@", "c": "REPLY=--soft; read F <<< x; git reset $REPLY"}
+{"cwd": "@SOLO@", "c": "MAPFILE=--soft; mapfile -t A <<< x; git reset $MAPFILE"}
+{"cwd": "@SOLO@", "c": "REPLY=--soft; read <<< --hard; git reset $REPLY"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -pn F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -pi F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --soft; git push --repo \"$F\" HEAD:main"}
+{"cwd": "@SOLO@", "c": "F=x; read F <<< --force; git push -o \"$F\" origin main"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --soft; git reset \"${F:+--soft}\""}
+{"cwd": "@SOLO@", "c": "F=-fx; read F; git push \"${F:0:2}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; G=--soft; for i in 1 2 3; do git reset $G; G=$F; read F <<< --hard; done"}
+{"cwd": "@SOLO@", "c": "F=--soft; G=--soft; H=--soft; for i in 1 2 3 4; do git reset $H; H=$G; G=$F; read F <<< --hard; done"}
+{"cwd": "@SOLO@", "c": "read F <<< \"ok --hard\"; git -c alias.r='!git reset' r prefix$F"}
+{"cwd": "@SOLO@", "c": "read F <<< \"ok --force\"; git -c alias.p='!git push' p origin prefix$F"}
+{"cwd": "@SOLO@", "c": "read F <<< \"ok --hard\"; git -c alias.r='!git reset' r \"prefix$F\""}
+{"cwd": "@SOLO@", "c": "read F <<< \"x --force\"; git push -o $F origin main"}
+{"cwd": "@SOLO@", "c": "read F <<< \"x +main\"; git push --repo $F HEAD:main"}
+{"cwd": "@SOLO@", "c": "read F <<< --force; git push --repo --repo \"$F\" main"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --soft; git reset \"src:$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --soft; git reset \"${F@Q}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset \"${F:+prefix$F}\""}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< \"x --force y\"; git push origin ${F@Q}"}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< \"x --force y\"; git push origin ${F@K}"}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< \"x --force y\"; git push origin \"${F@Q}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< \"x --hard y\"; G=${F@Q}; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=; read X <<< \"${F:=--hard}\"; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "F=; echo x 2>\"${F:=--hard}x\"; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< main; git push -- origin \"$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset ''\"$F\""}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< +main; git push origin ''\"$F\""}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< +main; git -c alias.p='push origin' p ''\"$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset ${F@a}"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset ${!F@}"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset ${!F}"}
+{"cwd": "@SOLO@", "c": "bash -c 'F=--soft; read IFS <<< x; git reset \"$F\"'"}
+{"cwd": "@SOLO@", "c": "F=--soft; time X=1 read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; time -p X=1 read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; time X=1 printf -v F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; time ! read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; time -p ! read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; time ! printf -v F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; time read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "bash -c 'F=--soft; time ! read F <<< --hard; git reset $F'"}
+{"cwd": "@SOLO@", "c": "F=--soft; ! time read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; time -- ! read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; time ! ! read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; ! ! read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a A F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -ra A F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "G=--soft; read -a G <<< --hard; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F -a A <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a A -a F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; G=; git reset \"${G}prefix$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; G=; git reset \"${G:-prefix}$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; G=; git reset \"${G}$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; time export G=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; builtin export G=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; command export G=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; time for G in \"$F\"; do git reset $G; done"}
+{"cwd": "@SOLO@", "c": "F=--soft; getopts -- x F -x; git reset \"${F/x/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -n -- R=F -p; read R <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "f() { local G; read F <<< --hard; time local G=$F; git reset $G; }; F=--soft; f"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; command declare G=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; time G=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; ! export G=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< +main; time export G=$F; git push origin $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t 0 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t0 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t 0.0 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t 1 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t \"$T\" F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset \"${F%%*}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --soft; time export G=--soft; git reset $G"}
+{"cwd": "@SOLO@", "c": "G=echo; time export G=git; $G reset --hard"}
+{"cwd": "@SOLO@", "c": "G=echo; command declare G=git; $G reset --hard"}
+{"cwd": "@SOLO@", "c": "F=--soft; command -v export G=$F; read F <<< --hard; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -p F; read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -n R=F; read R <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -- R=F -p; read R <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; X=1 time export G=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--hard; time declare -p IFS=x; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--force; command declare -p IFS=x; git push origin $F"}
+{"cwd": "@SOLO@", "c": "F=--force; builtin declare -p IFS=x; git push origin $F"}
+{"cwd": "@SOLO@", "c": "F=--hard; time export IFS=' '; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--hard; export IFS=' '; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--hard; IFS=' '; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--hard; declare IFS=x; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; G[0]=$F; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; G=(\"$F\"); git reset $G"}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< --force; G=(\"$F\"); git push origin $G"}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< +dst; G[0]=$F; git push origin src:$G"}
+{"cwd": "@SOLO@", "c": "G=echo; G[0]=git; $G reset --hard"}
+{"cwd": "@SOLO@", "c": "G=echo; G=(git); $G reset --hard"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t0 -a F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a F -t0 <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; builtin -p read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; command -- time read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; command time read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "G=--soft; G[0]=--soft; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; X=1 time read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; X=1 read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; A=(0); F[A[0]]=--hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; A=(0); F[0+A[0]]=--hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; A=(0); declare F[A[0]]=--hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=main; A=(0); F[A[0]]=--force; git push origin $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -t -C 'printf -v F %s --hard #' -c 1 X <<< x; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=main; readarray -C 'printf -v F %s --force #' -c 1 X <<< x; git push origin $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; command X=1 read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; builtin X=1 read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; \"time\" read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; \\time read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; env -S 'read F' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=main; read F <<< dst; git push origin \"src:$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -t X <<< x; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=HEADx--hard; while :; do git reset $F; read IFS <<< x; done"}
+{"cwd": "@SOLO@", "c": "F=originx--force; while :; do git push $F; read IFS <<< x; done"}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; while :; do git reset \"${!N}\"; read F <<< --hard; done"}
+{"cwd": "@SOLO@", "c": "N=F; F=main; while :; do git push origin \"${!N}\"; read F <<< +main; done"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -z F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -x -v F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v F -x %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -z F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -E F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset \"${F}x\""}
+{"cwd": "@SOLO@", "c": "F=--soft; for i in 1; do git reset $F; read X <<< y; done"}
+{"cwd": "@SOLO@", "c": "O=-v; F=--soft; printf \"$O\" F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "O=-v; F=--soft; printf ${O}F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "O=-v; F=--soft; builtin printf \"$O\" F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; unset F -f; git reset ${F:---hard}"}
+{"cwd": "@SOLO@", "c": "F=--soft; time unset -v F -f; git reset ${F:---hard}"}
+{"cwd": "@SOLO@", "c": "F=--soft; unset -f F; git reset ${F:---hard}"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -n invalid F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -n -1 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -n 3 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t abc F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -u x F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -C : -c0 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -n x F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -n 0 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; readonly F; read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; X=y; printf \"Deploying $X\\n\"; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf \"$X\" a; git reset $F"}
+{"cwd": "@SOLO@", "c": "O=p; F=--soft; command -\"$O\" read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "O=p; F=main; command -\"$O\" read F <<< +main; git push origin $F"}
+{"cwd": "@SOLO@", "c": "O=n; F=--soft; declare -\"$O\" R=F; read R <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "O=l; F=--soft; declare -\"$O\" F=--HARD; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -t -n -0 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -t -O -0 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; readarray -s -0 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -n -0 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; unset -z F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; wait -z -p F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -u -1 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t -1 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -n 2147483648 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -n 4294967296 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -n 2147483647 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; unset -v F; git reset ${F:---hard}"}
+{"cwd": "@SOLO@", "c": "F=--soft; wait -p F; git reset $F"}
+{"cwd": "@SOLO@", "c": "O=p; F=--soft; command -p -\"$O\" read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "O=-p; F=--soft; command \"$O\" read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -O 2147483648 -C 'printf -v F %s --hard #' -c 1 A <<< x; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t -0.1 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t 1.000000x F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v F --; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t 0.0000001 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -t \" 1 \" F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset \"${F:0:1}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; command -v read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; builtin -x read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -n x F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; let 'F[0]=0'; git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=main; let 'F[0]=0'; git push origin \"${F/0/+main}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; let 'F=0'; git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; (( F[0]=0 )); git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; (( F=0 )); git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; let 'F[0]++'; git reset \"${F/1/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; let 'A[F]=0'; git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v F -v G %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v G -v F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; git reset \"\\$$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; let 'F[0==1]=0'; git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=main; let 'F[0==1]=0'; git push origin \"${F/0/+main}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; let 'F[A[0]]=0'; git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; let 'A[F==1]=0'; git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; let 'F==0'; git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; wait -p F -p G; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; wait -p G -p F; git reset $F"}
+{"cwd": "@SOLO@", "c": "A=0; B=0; F=--soft; let 'F[A[B[0]]]=0'; git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "A=0; B=0; F=main; let 'F[A[B[0]]]=0'; git push origin \"${F/0/+main}\""}
+{"cwd": "@SOLO@", "c": "A=0; B=0; F=--soft; let 'F[A[B[0]]]++'; git reset \"${F/1/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; let 'A[B[F==1]]=0'; git reset \"${F/0/--hard}\""}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a F -n; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a F -t; git reset $F"}
+{"cwd": "@SOLO@", "c": "REPLY=--soft; read -n; git reset $REPLY"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -C; git reset $F"}
+{"cwd": "@SOLO@", "c": "MAPFILE=--soft; mapfile -u; git reset $MAPFILE"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -n 1 F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read 1bad F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read A 1bad F <<< \"x y --hard\"; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F 1bad <<< \"--hard y\"; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read \"F[0]\" <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "REPLY=--soft; read 1bad <<< --hard; git reset $REPLY"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a F[0] <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile F[0] <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a F 1bad <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read 'F[0]' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a BAD[0] -a F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=HEAD; read -a BAD[0] -a F <<< --force; git push origin $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a 1bad -a F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a F -a BAD[0] <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a F -a 1bad <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read -a F -a A <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read 'F[]' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read 'F[ ]' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v 'F[]' %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v 'F[ ]' %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read 'A[]' F <<< 'x --hard'; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read A 'B[]' F <<< 'x y --hard'; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v 1bad -v F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v F -v 1bad %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v 'X[]' -v F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v1bad -vF %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v \"$X\" -v F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; wait -p 1bad -p F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; wait -p 'F[]'; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; OPTIND=1; getopts h 'F[]' -h; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; mapfile -t 'F[]' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "G=echo; read -a BAD[0] -a G <<< git; $G reset --hard"}
+{"cwd": "@SOLO@", "c": "G=echo; printf -v 1bad -v G git; $G reset --hard"}
+{"cwd": "@SOLO@", "c": "G=echo; read 'G[]' <<< git; $G reset --hard"}
+{"cwd": "@SOLO@", "c": "F=dst; read F <<< +dst; git push origin \"src:$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R=read; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=HEAD; R=echo; R=read; $R F <<< --force; git push origin $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R=printf; $R -v F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=read; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R=cd; $R /tmp; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; getopts h 'F[0]' -h; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; getopts h F -h; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read 'F[0][0]' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v 'F[0][0]' %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; wait -p 'F[0][0]'; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read 'F[A[0]]' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read 'F[0]x' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read 'F[\"]\"]' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -z -n R=F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -Z -u F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -n -z R=F; R=--hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -n R=F; R=--hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; typeset +z -u F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; export -z F=--hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; export +z F; F=--hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -c -u F; git reset $F"}
+{"cwd": "@SOLO@", "c": "G=echo; R=echo; R=read; $R G <<< git; $G reset --hard"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=\"\"; R=read; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=\"A=1\"; R=read; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; IFS=\" \"; R=read; \"$R\" F <<< --hard; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "N=0; F=--soft; read 'F[${N//]/}]' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; printf -v 'F[$(printf 0; : [)]' %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=$(echo echo); R=read; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -u +u F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -n +n R=F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare +n -n R=F; R=--hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; readonly -n R=F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; export -n R=F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R=read; env $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=read; env $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; env read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R=read; command $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=read; command $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=read; X=1 $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=time; R=echo; $R read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; declare -u F; git reset $F"}
+{"cwd": "@SOLO@", "c": "G=echo; R=\"\"; R=read; $R G <<< git; $G reset --hard"}
+{"cwd": "@SOLO@", "c": "G=echo; R=read; env $R G <<< git; $G reset --hard"}
+{"cwd": "@SOLO@", "c": "F=--soft; read R <<< read; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; read R <<< read; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read R <<< printf; $R -v F %s --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; for i in 1 2; do eval 'git reset $'\"F\"; read F <<< --hard; done"}
+{"cwd": "@SOLO@", "c": "F=--soft; for i in 1 2; do eval 'git reset $'F; read F <<< --hard; done"}
+{"cwd": "@SOLO@", "c": "B=main; for i in 1 2; do eval 'git push origin $'B; read B <<< +main; done"}
+{"cwd": "@SOLO@", "c": "export F=--soft; for i in 1 2; do bash -c 'git reset $'F; read F <<< --hard; done"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; eval 'git reset $'\"F\""}
+{"cwd": "@SOLO@", "c": "echo --hard; git reset $_"}
+{"cwd": "@SOLO@", "c": ": +main; git push origin $_"}
+{"cwd": "@SOLO@", "c": "[[ --hard =~ .* ]]; git reset $BASH_REMATCH"}
+{"cwd": "@SOLO@", "c": "[[ +main =~ .* ]]; git push origin $BASH_REMATCH"}
+{"cwd": "@SOLO@", "c": "mkdir -p x && cd $_ && git status"}
+{"cwd": "@SOLO@", "c": "git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=read; $R F <<< --soft; git status"}
+{"cwd": "@SOLO@", "c": "S=status; read S <<< reset; git $S --hard"}
+{"cwd": "@SOLO@", "c": "F=--soft\nbash <<EOF\nread F <<< --hard\ngit reset \\$F\nEOF"}
+{"cwd": "@SOLO@", "c": "B=main\nbash <<EOF\nread B <<< +main\ngit push origin \\$B\nEOF"}
+{"cwd": "@SOLO@", "c": "F=--hard\nbash <<'EOF'\ngit reset \\$F\nEOF"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R='read -r'; \"$R\" F; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "T=F; F=--soft; R=echo; R=read; $R '$T'; $R ''$T <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "G=--soft; R=echo; R='read -r'; $R F <<< x; \"$R\" G; git reset $G"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=read; R=printf; R=getopts; R=wait; R=mapfile; env $R F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=read; R=printf; R=getopts; R=wait; R=mapfile; timeout 1 $R F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=read; R=printf; R=getopts; R=wait; R=mapfile; $R F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=rea; R=echo; ${R}d F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R='read -r'; R=echo; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R='read -r'; R=echo; \"$R\" F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R='source x'; R='source y'; R='source z'; R='source w'; R='source v'; $R F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R='cd a'; R='cd b'; R='cd c'; R='cd d'; R='cd e'; $R; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R='read A'; R='read B'; R='read C'; R='read D'; R='read E'; $R F; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; S='R=ls; $R x'; eval \"$S\"; R=read; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; git reset ${!N}"}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; git push origin \"${!N}\""}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; G=${!N}; git reset $G"}
+{"cwd": "@SOLO@", "c": "echo --hard; G=$_; git reset $G"}
+{"cwd": "@SOLO@", "c": "git reset $BASH_REMATCH"}
+{"cwd": "@SOLO@", "c": "F=--soft; read F <<< --hard; N=F; git reset ${!N}"}
+{"cwd": "@SOLO@", "c": "N=_; echo --hard; git reset ${!N}"}
+{"cwd": "@SOLO@", "c": "N=_; : +main; git push origin \"${!N}\""}
+{"cwd": "@SOLO@", "c": "N=BASH_REMATCH; [[ --hard =~ .* ]]; git reset ${!N}"}
+{"cwd": "@SOLO@", "c": "N=_; echo --hard; G=${!N}; git reset $G"}
+{"cwd": "@SOLO@", "c": "eval '[[ --hard ='\"~ .* ]]\"; git reset $BASH_REMATCH"}
+{"cwd": "@SOLO@", "c": "eval $'[[ --hard =\\x7e .* ]]'; git reset $BASH_REMATCH"}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; for i in 1 2; do eval 'git reset ${'\"!N}\"; read F <<< --hard; done"}
+{"cwd": "@SOLO@", "c": "N=B; B=main; for i in 1 2; do eval 'git push origin ${'\"!N}\"; read B <<< +main; done"}
+{"cwd": "@SOLO@", "c": "F=HEADx--hard; for i in 1 2; do eval 'git reset $'F; read IFS <<< x; done"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R=eval; $R 'read F' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R=eval; $R F=--hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R='eval read'; $R F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R='command eval'; $R 'read F' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R=eva; ${R}l 'read F' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R=trap; $R 'read F <<< --hard' DEBUG; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R=command; $R eval 'read F' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; IFS=:; R=read:F; $R <<< --hard; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; IFS=:; R=echo; R=read:F; $R <<< --hard; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; IFS=:; R='read F'; $R <<< --hard; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R='read A'; R='read B'; R='read C'; R='read D'; R='read E'; $R; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R='read A'; R='read B'; R='read C'; R='read D'; $R; git reset $F"}
+{"cwd": "@SOLO@", "c": "bash <<E\\OF\necho \\\\\ngit reset --hard\nEOF"}
+{"cwd": "@SOLO@", "c": "bash <<\\EOF\necho \\\\\ngit reset --hard\nEOF"}
+{"cwd": "@SOLO@", "c": "bash <<\\EOF\necho \\\\; git reset --hard\nEOF"}
+{"cwd": "@SOLO@", "c": "cat <<\\EOF | bash\necho \\\\\ngit push --force origin main\nEOF"}
+{"cwd": "@SOLO@", "c": "bash <<EOF\necho \\\\\ngit reset --hard\nEOF"}
+{"cwd": "@SOLO@", "c": "for v in A B; do git push origin \"${!v}\"; done"}
+{"cwd": "@SOLO@", "c": "F=--soft; command -p read F <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; command -p echo x; git reset $F"}
+{"cwd": "@SOLO@", "c": "N='BASH_REMATCH[0]'; [[ --hard =~ .* ]]; git reset ${!N}"}
+{"cwd": "@SOLO@", "c": "N='_[0]'; echo --hard; git reset ${!N}"}
+{"cwd": "@SOLO@", "c": "M=_; N=$M; echo --hard; git reset ${!N}"}
+{"cwd": "@SOLO@", "c": "N=(_); echo --hard; git reset ${!N[0]}"}
+{"cwd": "@SOLO@", "c": "N=BASH_REMATCH; for i in 1 2; do git reset ${!N}; eval '[[ --hard ='\"~ .* ]]\"; done"}
+{"cwd": "@SOLO@", "c": "F=--soft; O=-p; R=echo; R=command; $R $O eval 'read F' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read O <<< -p; command \"$O\" eval 'read F' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; E=eval; R=echo; R=builtin; $R $E 'read F' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; O=-p; R=command; $R $O eval 'read F' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; IFS+=:; R=echo; R='read F'; $R <<< --hard; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; IFS=\"$IFS:\"; R=echo; R='read F'; $R <<< --hard; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; IFS=\"$IFS:\"; R=echo; R=read:F; $R <<< --hard; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "F=--soft; IFS=: ; R=echo; R=' read F'; $R <<< --hard; git reset \"$F\""}
+{"cwd": "@SOLO@", "c": "bash <<E1\nrm -rf \"$UNSETVAR/\"\nbash <<E2\nbash <<E3\nbash <<E4\nbash <<E5\nbash <<E6\nbash <<E7\nbash <<E8\necho \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\x\n: line0 a b c\n: line1 a b c\n: line2 a b c\n: line3 a b c\n: line4 a b c\n: line5 a b c\n: line6 a b c\n: line7 a b c\n: line8 a b c\n: line9 a b c\n: line10 a b c\n: line11 a b c\n: line12 a b c\n: line13 a b c\n: line14 a b c\n: line15 a b c\n: line16 a b c\n: line17 a b c\n: line18 a b c\n: line19 a b c\n: line20 a b c\n: line21 a b c\n: line22 a b c\n: line23 a b c\n: line24 a b c\n: line25 a b c\n: line26 a b c\n: line27 a b c\n: line28 a b c\n: line29 a b c\n: line30 a b c\n: line31 a b c\n: line32 a b c\n: line33 a b c\n: line34 a b c\n: line35 a b c\n: line36 a b c\n: line37 a b c\n: line38 a b c\n: line39 a b c\n: line40 a b c\n: line41 a b c\n: line42 a b c\n: line43 a b c\n: line44 a b c\n: line45 a b c\n: line46 a b c\n: line47 a b c\n: line48 a b c\n: line49 a b c\nE8\nE7\nE6\nE5\nE4\nE3\nE2\nE1"}
+{"cwd": "@SOLO@", "c": "bash <<E1\nrm -rf \"$UNSETVAR/\"\nbash <<E2\nbash <<E3\nbash <<E4\nbash <<E5\nbash <<E6\nbash <<E7\nbash <<E8\necho \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\x\n: line0 a b c\n: line1 a b c\n: line2 a b c\n: line3 a b c\n: line4 a b c\n: line5 a b c\n: line6 a b c\n: line7 a b c\n: line8 a b c\n: line9 a b c\n: line10 a b c\n: line11 a b c\n: line12 a b c\n: line13 a b c\n: line14 a b c\n: line15 a b c\n: line16 a b c\n: line17 a b c\n: line18 a b c\n: line19 a b c\n: line20 a b c\n: line21 a b c\n: line22 a b c\n: line23 a b c\n: line24 a b c\n: line25 a b c\n: line26 a b c\n: line27 a b c\n: line28 a b c\n: line29 a b c\n: line30 a b c\n: line31 a b c\n: line32 a b c\n: line33 a b c\n: line34 a b c\n: line35 a b c\n: line36 a b c\n: line37 a b c\n: line38 a b c\n: line39 a b c\n: line40 a b c\n: line41 a b c\n: line42 a b c\n: line43 a b c\n: line44 a b c\n: line45 a b c\n: line46 a b c\n: line47 a b c\n: line48 a b c\n: line49 a b c\n: line50 a b c\n: line51 a b c\n: line52 a b c\n: line53 a b c\n: line54 a b c\n: line55 a b c\n: line56 a b c\n: line57 a b c\n: line58 a b c\n: line59 a b c\n: line60 a b c\n: line61 a b c\n: line62 a b c\n: line63 a b c\n: line64 a b c\n: line65 a b c\n: line66 a b c\n: line67 a b c\n: line68 a b c\n: line69 a b c\n: line70 a b c\n: line71 a b c\n: line72 a b c\n: line73 a b c\n: line74 a b c\n: line75 a b c\n: line76 a b c\n: line77 a b c\n: line78 a b c\n: line79 a b c\n: line80 a b c\n: line81 a b c\n: line82 a b c\n: line83 a b c\n: line84 a b c\n: line85 a b c\n: line86 a b c\n: line87 a b c\n: line88 a b c\n: line89 a b c\n: line90 a b c\n: line91 a b c\n: line92 a b c\n: line93 a b c\n: line94 a b c\n: line95 a b c\n: line96 a b c\n: line97 a b c\n: line98 a b c\n: line99 a b c\n: line100 a b c\n: line101 a b c\n: line102 a b c\n: line103 a b c\n: line104 a b c\n: line105 a b c\n: line106 a b c\n: line107 a b c\n: line108 a b c\n: line109 a b c\n: line110 a b c\n: line111 a b c\n: line112 a b c\n: line113 a b c\n: line114 a b c\n: line115 a b c\n: line116 a b c\n: line117 a b c\n: line118 a b c\n: line119 a b c\n: line120 a b c\n: line121 a b c\n: line122 a b c\n: line123 a b c\n: line124 a b c\n: line125 a b c\n: line126 a b c\n: line127 a b c\n: line128 a b c\n: line129 a b c\n: line130 a b c\n: line131 a b c\n: line132 a b c\n: line133 a b c\n: line134 a b c\n: line135 a b c\n: line136 a b c\n: line137 a b c\n: line138 a b c\n: line139 a b c\n: line140 a b c\n: line141 a b c\n: line142 a b c\n: line143 a b c\n: line144 a b c\n: line145 a b c\n: line146 a b c\n: line147 a b c\n: line148 a b c\n: line149 a b c\n: line150 a b c\n: line151 a b c\n: line152 a b c\n: line153 a b c\n: line154 a b c\n: line155 a b c\n: line156 a b c\n: line157 a b c\n: line158 a b c\n: line159 a b c\n: line160 a b c\n: line161 a b c\n: line162 a b c\n: line163 a b c\n: line164 a b c\n: line165 a b c\n: line166 a b c\n: line167 a b c\n: line168 a b c\n: line169 a b c\n: line170 a b c\n: line171 a b c\n: line172 a b c\n: line173 a b c\n: line174 a b c\n: line175 a b c\n: line176 a b c\n: line177 a b c\n: line178 a b c\n: line179 a b c\n: line180 a b c\n: line181 a b c\n: line182 a b c\n: line183 a b c\n: line184 a b c\n: line185 a b c\n: line186 a b c\n: line187 a b c\n: line188 a b c\n: line189 a b c\n: line190 a b c\n: line191 a b c\n: line192 a b c\n: line193 a b c\n: line194 a b c\n: line195 a b c\n: line196 a b c\n: line197 a b c\n: line198 a b c\n: line199 a b c\n: line200 a b c\n: line201 a b c\n: line202 a b c\n: line203 a b c\n: line204 a b c\n: line205 a b c\n: line206 a b c\n: line207 a b c\n: line208 a b c\n: line209 a b c\n: line210 a b c\n: line211 a b c\n: line212 a b c\n: line213 a b c\n: line214 a b c\n: line215 a b c\n: line216 a b c\n: line217 a b c\n: line218 a b c\n: line219 a b c\n: line220 a b c\n: line221 a b c\n: line222 a b c\n: line223 a b c\n: line224 a b c\n: line225 a b c\n: line226 a b c\n: line227 a b c\n: line228 a b c\n: line229 a b c\n: line230 a b c\n: line231 a b c\n: line232 a b c\n: line233 a b c\n: line234 a b c\n: line235 a b c\n: line236 a b c\n: line237 a b c\n: line238 a b c\n: line239 a b c\n: line240 a b c\n: line241 a b c\n: line242 a b c\n: line243 a b c\n: line244 a b c\n: line245 a b c\n: line246 a b c\n: line247 a b c\n: line248 a b c\n: line249 a b c\n: line250 a b c\n: line251 a b c\n: line252 a b c\n: line253 a b c\n: line254 a b c\n: line255 a b c\n: line256 a b c\n: line257 a b c\n: line258 a b c\n: line259 a b c\n: line260 a b c\n: line261 a b c\n: line262 a b c\n: line263 a b c\n: line264 a b c\n: line265 a b c\n: line266 a b c\n: line267 a b c\n: line268 a b c\n: line269 a b c\n: line270 a b c\n: line271 a b c\n: line272 a b c\n: line273 a b c\n: line274 a b c\n: line275 a b c\n: line276 a b c\n: line277 a b c\n: line278 a b c\n: line279 a b c\n: line280 a b c\n: line281 a b c\n: line282 a b c\n: line283 a b c\n: line284 a b c\n: line285 a b c\n: line286 a b c\n: line287 a b c\n: line288 a b c\n: line289 a b c\n: line290 a b c\n: line291 a b c\n: line292 a b c\n: line293 a b c\n: line294 a b c\n: line295 a b c\n: line296 a b c\n: line297 a b c\n: line298 a b c\n: line299 a b c\n: line300 a b c\n: line301 a b c\n: line302 a b c\n: line303 a b c\n: line304 a b c\n: line305 a b c\n: line306 a b c\n: line307 a b c\n: line308 a b c\n: line309 a b c\n: line310 a b c\n: line311 a b c\n: line312 a b c\n: line313 a b c\n: line314 a b c\n: line315 a b c\n: line316 a b c\n: line317 a b c\n: line318 a b c\n: line319 a b c\n: line320 a b c\n: line321 a b c\n: line322 a b c\n: line323 a b c\n: line324 a b c\n: line325 a b c\n: line326 a b c\n: line327 a b c\n: line328 a b c\n: line329 a b c\n: line330 a b c\n: line331 a b c\n: line332 a b c\n: line333 a b c\n: line334 a b c\n: line335 a b c\n: line336 a b c\n: line337 a b c\n: line338 a b c\n: line339 a b c\n: line340 a b c\n: line341 a b c\n: line342 a b c\n: line343 a b c\n: line344 a b c\n: line345 a b c\n: line346 a b c\n: line347 a b c\n: line348 a b c\n: line349 a b c\n: line350 a b c\n: line351 a b c\n: line352 a b c\n: line353 a b c\n: line354 a b c\n: line355 a b c\n: line356 a b c\n: line357 a b c\n: line358 a b c\n: line359 a b c\n: line360 a b c\n: line361 a b c\n: line362 a b c\n: line363 a b c\n: line364 a b c\n: line365 a b c\n: line366 a b c\n: line367 a b c\n: line368 a b c\n: line369 a b c\n: line370 a b c\n: line371 a b c\n: line372 a b c\n: line373 a b c\n: line374 a b c\n: line375 a b c\n: line376 a b c\n: line377 a b c\n: line378 a b c\n: line379 a b c\n: line380 a b c\n: line381 a b c\n: line382 a b c\n: line383 a b c\n: line384 a b c\n: line385 a b c\n: line386 a b c\n: line387 a b c\n: line388 a b c\n: line389 a b c\n: line390 a b c\n: line391 a b c\n: line392 a b c\n: line393 a b c\n: line394 a b c\n: line395 a b c\n: line396 a b c\n: line397 a b c\n: line398 a b c\n: line399 a b c\n: line400 a b c\n: line401 a b c\n: line402 a b c\n: line403 a b c\n: line404 a b c\n: line405 a b c\n: line406 a b c\n: line407 a b c\n: line408 a b c\n: line409 a b c\n: line410 a b c\n: line411 a b c\n: line412 a b c\n: line413 a b c\n: line414 a b c\n: line415 a b c\n: line416 a b c\n: line417 a b c\n: line418 a b c\n: line419 a b c\n: line420 a b c\n: line421 a b c\n: line422 a b c\n: line423 a b c\n: line424 a b c\n: line425 a b c\n: line426 a b c\n: line427 a b c\n: line428 a b c\n: line429 a b c\n: line430 a b c\n: line431 a b c\n: line432 a b c\n: line433 a b c\n: line434 a b c\n: line435 a b c\n: line436 a b c\n: line437 a b c\n: line438 a b c\n: line439 a b c\n: line440 a b c\n: line441 a b c\n: line442 a b c\n: line443 a b c\n: line444 a b c\n: line445 a b c\n: line446 a b c\n: line447 a b c\n: line448 a b c\n: line449 a b c\n: line450 a b c\n: line451 a b c\n: line452 a b c\n: line453 a b c\n: line454 a b c\n: line455 a b c\n: line456 a b c\n: line457 a b c\n: line458 a b c\n: line459 a b c\n: line460 a b c\n: line461 a b c\n: line462 a b c\n: line463 a b c\n: line464 a b c\n: line465 a b c\n: line466 a b c\n: line467 a b c\n: line468 a b c\n: line469 a b c\n: line470 a b c\n: line471 a b c\n: line472 a b c\n: line473 a b c\n: line474 a b c\n: line475 a b c\n: line476 a b c\n: line477 a b c\n: line478 a b c\n: line479 a b c\n: line480 a b c\n: line481 a b c\n: line482 a b c\n: line483 a b c\n: line484 a b c\n: line485 a b c\n: line486 a b c\n: line487 a b c\n: line488 a b c\n: line489 a b c\n: line490 a b c\n: line491 a b c\n: line492 a b c\n: line493 a b c\n: line494 a b c\n: line495 a b c\n: line496 a b c\n: line497 a b c\n: line498 a b c\n: line499 a b c\nE8\nE7\nE6\nE5\nE4\nE3\nE2\nE1"}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; git reset \"${!N}\""}
+{"cwd": "@SOLO@", "c": "N=_; : --hard; git reset \"${!N}\""}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; while :; do git reset \"${!N}\"; N=_; : --hard; done"}
+{"cwd": "@SOLO@", "c": "F=--soft; while :; do git reset $F; F=--hard; done"}
+{"cwd": "@SOLO@", "c": "N=BASH; N+=_REMATCH; F=--soft; [[ --hard =~ .* ]]; git reset \"${!N}\""}
+{"cwd": "@SOLO@", "c": "N=BASH_REMATCH; F=--soft; [[ --hard =~ .* ]]; git reset \"${!N}\""}
+{"cwd": "@SOLO@", "c": "F=--; F+=hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; N+=X; git reset \"${!N}\""}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; eval '[[ --hard =~ .* ]]'; N=BASH_REMATCH; git reset \"${!N}\""}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; git reset \"${!N}\"; [[ --hard =~ .* ]]; N=BASH_REMATCH"}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; for x in 1 2; do git reset \"${!N}\"; [[ --hard =~ .* ]]; N=BASH_REMATCH; done"}
+{"cwd": "@SOLO@", "c": "N=F; F=--soft; for x in 1 2; do git push origin \"${!N}\"; : --force; N=_; done"}
+{"cwd": "@SOLO@", "c": "getopts h: o -h --hard; git reset $OPTARG"}
+{"cwd": "@SOLO@", "c": "getopts h: o -h --hard; git reset \"$OPTARG\""}
+{"cwd": "@SOLO@", "c": "F=--soft; command \"$O\" eval 'read F' <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; command \"$O\" \"$P\" <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; builtin $E $A <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; command -- \"$O\" \"$P\" <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read E <<< eval; A='read F'; command $E $A <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; read E <<< eval; command $E \"read F\" <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; command -p \"$O\" \"$P\" <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; builtin \"$B\" <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; command $C <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; time command \"$O\" \"$P\" <<< --hard; git reset $F"}
+{"cwd": "@SOLO@", "c": "F=--soft; bash -c 'F=--soft; command \"$O\" \"$P\" <<< --hard; git reset $F'"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=read; read R <<< xread; ${R#x} F <<< --hard; git reset $F", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "F=--soft; N=R; R=read; read R <<< read; \"${!N}\" F <<< --hard; git reset $F", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=read; read R <<< read; time ${R#x} F <<< --hard; git reset $F", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; read IFS <<< x; \"$R\" ok; git reset \"$F\"", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; read IFS <<< x; $R ok; git reset \"$F\"", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "read O <<< read; F=--soft; command \"$O\" -r F <<< --hard; git reset $F", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "read O <<< eval; F=--soft; command \"$O\" X=1 read F <<< --hard; git reset $F", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "read O <<< eval; F=--soft; command \"$O\" time read F <<< --hard; git reset $F", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "read O <<< read; F=--soft; builtin \"$O\" -r F <<< --hard; git reset $F", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "read O <<< -p; F=--soft; command \"$O\" -v read F; git reset $F", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "bash <<\\EOF\necho \\\\\\; git reset --hard\nEOF", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "bash <<EOF\necho \\\\\\; git reset --hard\nEOF", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "bash <<E\\OF\necho \\\\\\; git reset --hard\nEOF", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "bash <<E1\nbash <<\\E2\necho \\\\\\; git reset --hard\nE2\nE1", "src": "2026-10-14 P35/P36 cells"}
+{"cwd": "@SOLO@", "c": "F=--hard\nbash <<EOF\n\\\\IFS=x\nEOF\ngit reset $F", "src": "2026-10-14 P37 cells"}
+{"cwd": "@SOLO@", "c": "F=--force\nbash <<EOF\n\\\\IFS=x\nEOF\ngit push origin $F", "src": "2026-10-14 P37 cells"}
+{"cwd": "@SOLO@", "c": "bash <<EOF\n\\\\F=a1\n\\\\F=a2\n\\\\F=a3\n\\\\F=a4\n\\\\F=a5\n\\\\F=a6\n\\\\F=a7\n\\\\F=a8\n\\\\F=a9\n\\\\F=a10\n\\\\F=a11\n\\\\F=a12\n\\\\F=a13\n\\\\F=a14\n\\\\F=a15\n\\\\F=a16\n\\\\F=a17\nEOF\nF=--hard; git reset $F", "src": "2026-10-14 P37 cells"}
+{"cwd": "@SOLO@", "c": "bash <<EOF\n\\\\IFS=x\nEOF\nbash -c 'F=--hard; git reset $F'", "src": "2026-10-14 P37 cells"}
+{"cwd": "@SOLO@", "c": "bash <<EOF\n\\\\IFS=x\nEOF\nF=--soft; git reset $F", "src": "2026-10-14 P37 cells"}
+{"cwd": "@SOLO@", "c": "F=--hard\nbash <<EOF\nIFS=x\nEOF\ngit reset $F", "src": "2026-10-14 P37 cells"}
+{"cwd": "@SOLO@", "c": "sh -s <<T\nF=--hard; git reset \\\\\\$F\nT", "src": "2026-10-14 P37 cells"}
+{"cwd": "@SOLO@", "c": "bash <<A <<\\B\necho \\\\\\; git reset --hard\nA\necho ok\nB", "src": "2026-10-14 P37 cells"}
+{"cwd": "@SOLO@", "c": "bash <<EOF\nN=G\nfor i in 1 2; do git reset \"\\${!N}\"; : \\\\' ; N=_ ; : --hard ; # '\ndone\nEOF", "src": "2026-10-14 P38 cells"}
+{"cwd": "@SOLO@", "c": "cat <<EOF | bash\nN=G\nf() { git reset \"\\${!N}\"; }\n: \\\\' ; N=_ ; # '\n: --hard; f\nEOF", "src": "2026-10-14 P38 cells"}
+{"cwd": "@SOLO@", "c": "bash <<EOF\nN=G\nfor i in 1 2; do H=\\${!N}; git reset \\$H; : \\\\' ; N=_ ; : --hard ; # '\ndone\nEOF", "src": "2026-10-14 P38 cells"}
+{"cwd": "@SOLO@", "c": "bash <<EOF\nN=G\nfor i in 1 2; do git reset \"\\${!N}\"; : \\\\ ; N=_ ; : --hard ; #\ndone\nEOF", "src": "2026-10-14 P38 cells"}
+{"cwd": "@SOLO@", "c": "S='c0;c1;c2;c3;c4;c5;c6;c7;c8;c9;c10;c11;c12;c13;c14;c15;c16;c17;c18;c19;c20;c21;c22;c23;c24;c25;c26;c27;c28;c29;c30;c31;c32;c33;c34;c35;c36;c37;c38;c39;c40;c41;c42;c43;c44;c45;c46;c47;c48;c49;c50;c51;c52;c53;c54;c55;c56;c57;c58;c59;c60;c61;c62;c63'\nbash <<EOF\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n\\$S\n# \\\\\nEOF\ngit push origin --force", "src": "2026-10-14 P39 cells"}
+{"cwd": "@SOLO@", "c": "S='c0;c1;c2;c3;c4;c5;c6;c7;c8;c9;c10;c11;c12;c13;c14;c15;c16;c17;c18;c19;c20;c21;c22;c23;c24;c25;c26;c27;c28;c29;c30;c31;c32;c33;c34;c35;c36;c37;c38;c39;c40;c41;c42;c43;c44;c45;c46;c47;c48;c49;c50;c51;c52;c53;c54;c55;c56;c57;c58;c59;c60;c61;c62;c63'\nbash <<EOF\n: \\\\'\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n: \\\\'\nEOF\ngit push origin --force", "src": "2026-10-14 P40 cells"}
+{"cwd": "@SOLO@", "c": "S='c0;c1;c2;c3;c4;c5;c6;c7;c8;c9;c10;c11;c12;c13;c14;c15;c16;c17;c18;c19;c20;c21;c22;c23;c24;c25;c26;c27;c28;c29;c30;c31;c32;c33;c34;c35;c36;c37;c38;c39;c40;c41;c42;c43;c44;c45;c46;c47;c48;c49;c50;c51;c52;c53;c54;c55;c56;c57;c58;c59;c60;c61;c62;c63'\nbash <<EOF\ncd /tmp\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n$S\n# \\\\\nEOF\ngit push origin --force", "src": "2026-10-14 P40 cells"}
+{"cwd": "@SOLO@", "c": ":\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\n:\ngit push origin --force", "src": "2026-10-14 P40 cells"}
+{"cwd": "@SOLO@", "c": "W='true; read F <<< --hard'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\ngit reset \\$F\nEOF", "src": "2026-10-14 P40 cells"}
+{"cwd": "@SOLO@", "c": "W='true; read F <<< --force'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\ngit push origin \\$F\nEOF", "src": "2026-10-14 P40 cells"}
+{"cwd": "@SOLO@", "c": "X='true; read F <<< --hard'\nbash <<EOF\necho \\`$X; git reset \\$F\\`\nEOF", "src": "2026-10-14 P40 cells"}
+{"cwd": "@SOLO@", "c": "X='true; git reset --hard'\nbash <<EOF\necho \\$HOME\necho \\`$X\\`\nEOF", "src": "2026-10-14 P40 cells"}
+{"cwd": "@SOLO@", "c": "[ -n \"$x1\" ] && W='true; : 1'\n[ -n \"$x2\" ] && W='true; : 2'\n[ -n \"$x3\" ] && W='true; : 3'\n[ -n \"$x4\" ] && W='true; : 4'\n[ -n \"$x5\" ] && W='true; : 5'\n[ -n \"$x6\" ] && W='true; : 6'\n[ -n \"$x7\" ] && W='true; : 7'\n[ -n \"$x8\" ] && W='true; : 8'\n[ -n \"$x9\" ] && W='true; : 9'\n[ -n \"$x10\" ] && W='true; : 10'\n[ -n \"$x11\" ] && W='true; : 11'\n[ -n \"$x12\" ] && W='true; : 12'\n[ -n \"$x13\" ] && W='true; : 13'\n[ -n \"$x14\" ] && W='true; : 14'\n[ -n \"$x15\" ] && W='true; : 15'\n[ -n \"$x16\" ] && W='true; : 16'\n[ -n \"$x17\" ] && W='true; : 17'\nW='true; read F <<< --force'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\ngit push origin \\$F\nEOF", "src": "2026-10-14 P41 cells"}
+{"cwd": "@SOLO@", "c": "IFS=:; W='true; read F <<< --force'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\ngit push origin \\$F\nEOF", "src": "2026-10-14 P41 cells"}
+{"cwd": "@SOLO@", "c": "W=\"true; read F <<< --force$(:)\"\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\ngit push origin \\$F\nEOF", "src": "2026-10-14 P41 cells"}
+{"cwd": "@SOLO@", "c": "W='true; read F <<< --force'; N=W\nbash <<EOF\n: \\\\'\n${!N}\n: \\\\'\ngit push origin \\$F\nEOF", "src": "2026-10-14 P41 cells"}
+{"cwd": "@SOLO@", "c": "W=\"$(cat f)\"\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\ngit push origin \\$F\nEOF", "src": "2026-10-14 P41 cells"}
+{"cwd": "@SOLO@", "c": "W=':;:;:'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\ngit push origin \\$F\nEOF", "src": "2026-10-14 P41 cells"}
+{"cwd": "@SOLO@", "c": "W=':;:'\nbash <<EOF\n: \\\\'\n${W}0\n${W}1\n${W}2\n${W}3\n${W}4\n: \\\\'\ngit push origin \\$F\nEOF", "src": "2026-10-14 P41 cells"}
+{"cwd": "@SOLO@", "c": "W=':;:'\nbash <<EOF\n: \\\\'\n${W}0\n${W}1\n${W}2\n${W}3\n: \\\\'\ngit push origin \\$F\nEOF", "src": "2026-10-14 P41 cells"}
+{"cwd": "@SOLO@", "c": "W='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nbash <<EOF\n: \\\\'\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n: \\\\'\necho \\$X\nEOF\ngh api repos/o/r/issues -f title=x", "src": "2026-10-14 P42 cells"}
+{"cwd": "@SOLO@", "c": "W='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nbash <<EOF\n: \\\\'\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n: \\\\'\necho \\$X\nEOF\neval 'rm -rf \"$NOPE\"/build'", "src": "2026-10-14 P42 cells"}
+{"cwd": "@SOLO@", "c": "W='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nW='W=1;:'\nbash <<EOF\n: \\\\'\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n: \\\\'\necho \\$X\nEOF\ngit reset --hard", "src": "2026-10-14 P42 cells"}
+{"cwd": "@SOLO@", "c": "V='V=1; :; :; :; :; :; :; :; :; :; :; :; :; :; :; :; :; :; :; :; :'\nW='W=1; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V; $V'\nbash <<EOF\n: \\\\'\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n: \\\\'\necho \\$X\nEOF\ngit reset --hard", "src": "2026-10-14 P42 cells"}
+{"cwd": "@SOLO@", "c": "W='true; :'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\necho \\$X\nEOF", "src": "2026-10-14 P42 cells"}
+{"cwd": "@SOLO@", "c": "W=':; :'\nbash <<EOF\n${W}0\n${W}1\n${W}2\n${W}3\n${W}4\necho \\$X\nEOF", "src": "2026-10-14 P43 cells"}
+{"cwd": "@SOLO@", "c": "W='W=1; :; :'\nbash <<EOF\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\necho \\$X\nEOF\ntrue", "src": "2026-10-14 P43 cells"}

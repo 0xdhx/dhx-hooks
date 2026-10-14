@@ -17,6 +17,8 @@ source stays small and auditable; the section swaps (D, E, F, I) slice between t
 K5 adds per-word `expBare` / `expDouble` flags to the tokenizer (a mixed-quote word's expansions).
 K6 adds per-word `subPos` splice positions (`{ at, dq }`, parallel to `subs`) to the tokenizer.
 K7 makes a hook-internal error deny: ON_CRASH = DENY and the 3 s stdin timer denies.
+K8 adds opt-in word spans (`tokenize(str, { spans: true })`: per-word `start` / `end`).
+K9 adds the heredoc token's `tagEscaped` (a backslash in the tag; `quoted` unchanged).
 
   --src FILE   build from FILE instead of the tag (the sha is still asserted)
   --out FILE   write to FILE instead of dhx/ — build a candidate, probe it, then mv it in
@@ -1715,6 +1717,47 @@ out = once(out, "      for (const sub of innerSubs) { nested.push(sub); wordSubs
            "      for (const sub of innerSubs) { nested.push(sub); wordSubs.push(sub); wordSubPos.push({ at: -1, dq: false }); }\n",
            'k6-brace-inner')
 
+# K8: opt-in word spans (2026-10-13, commit 1b8c9c47, the worktree Bash guard's text-rule
+# allowlist). That commit edited dhx/lib/shell-tokenize.js by hand; this transform records it so a
+# rebuild reproduces the committed bytes. `tokenize(str, { spans: true })` gives each word token
+# `start` / `end`; without the option the tokens are unchanged.
+out = once(out, "// Tokens: { kind: 'word'|'op'|'sep', text, quoted: 'none'|'single'|'double', seg }.\n",
+           "// Tokens: { kind: 'word'|'op'|'sep', text, quoted: 'none'|'single'|'double', seg }.\n"
+           "// opts.spans (2026-10-13, the worktree Bash guard's text-rule allowlist): each word token also\n"
+           "// carries `start` / `end`, the indexes of its first character and of the character after its\n"
+           "// last in `str`, quotes included. Only that guard's top-level tokenization asks for it.\n", 'k8-doc')
+out = once(out, "function tokenize(str) {\n",
+           "function tokenize(str, opts = {}) {\n  const spans = Boolean(opts.spans);\n  let wstart = 0;\n  let wend = 0;\n",
+           'k8-decl')
+out = once(out, "      tokens.push({ kind: 'word', text: buf, quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble });\n",
+           "      const tok = { kind: 'word', text: buf, quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble };\n"
+           "      if (spans) { tok.start = wstart; tok.end = wend; }\n"
+           "      tokens.push(tok);\n", 'k8-flush')
+out = once(out, "  let i = 0;\n  while (i < str.length) {\n    const ch = str[i];\n",
+           "  let i = 0;\n  while (i < str.length) {\n    const ch = str[i];\n"
+           "    // A word opens on the first iteration that sets hasWord and closes on the first that sees it\n"
+           "    // set and ends it (a separator can advance i before flushing, so the end is taken here).\n"
+           "    if (hasWord) wend = i; else wstart = i;\n", 'k8-loop')
+out = once(out, "  flush();\n  return { tokens, nested };\n",
+           "  if (hasWord) wend = str.length;\n  flush();\n  return { tokens, nested };\n", 'k8-end')
+
+# K9: a heredoc tag escaped by a backslash (2026-10-14; hooks docs/decisions.md, the runtime-writes
+# section). Bash quotes a body whose tag word holds a backslash anywhere (`<<\EOF`, `<<E\OF`), but
+# the word scan drops the backslash and records the tag unquoted, so the body reads as expanding.
+# Each heredoc token now also carries `tagEscaped`; `quoted` is unchanged, so every consumer that
+# reads `quoted` sees the same tokens as before. shell-commands.js reads `tagEscaped` to know which
+# reading bash takes of a nested body.
+out = once(out, "      if (i + 1 < str.length) buf += str[i + 1];\n",
+           "      if (expectTag) expectTag.escaped = true;\n      if (i + 1 < str.length) buf += str[i + 1];\n", 'k9-escape')
+out = once(out, "      heredocs.push({ tag: buf, quoted: quoted !== 'none', stripTabs: expectTag.stripTabs, seg });\n",
+           "      heredocs.push({ tag: buf, quoted: quoted !== 'none', tagEscaped: !!expectTag.escaped, stripTabs: expectTag.stripTabs, seg });\n",
+           'k9-tag')
+out = once(out, "    bodies.push({ body, quoted: t.quoted, seg: t.seg });\n",
+           "    bodies.push({ body, quoted: t.quoted, tagEscaped: !!t.tagEscaped, seg: t.seg });\n", 'k9-body')
+out = once(out, "          tokens.push({ kind: 'heredoc', text: b.body, quoted: b.quoted, seg: b.seg });\n",
+           "          tokens.push({ kind: 'heredoc', text: b.body, quoted: b.quoted, tagEscaped: b.tagEscaped, seg: b.seg });\n",
+           'k9-token')
+
 # L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
 # re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
 # transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.
@@ -1728,7 +1771,8 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
 // gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…, plus the dhx per-word `subs` record,
-// its `subPos` splice positions and the per-word `expBare` / `expDouble` expansion flags).
+// its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, opt-in word
+// spans and the heredoc token's `tagEscaped`).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny

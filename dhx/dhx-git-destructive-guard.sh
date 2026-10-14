@@ -216,6 +216,16 @@
 # (stated): a whole-word substitution whose OUTPUT is `--force` or `+main`; an unquoted
 # substitution whose output word-splits into a flag; a subcommand built at run time.
 # Word 0 is listed too since 2026-10-11 (the extractor's judgeHead option): see COMMAND WORD.
+# WRITTEN WORDS — 2026-10-13 (hooks docs/decisions.md 2026-10-13, brief 1's open question 1,
+# operator ruling "narrow, no source"). An argument reading a name that a write the extractor
+# does not record as a literal may reach (`read F`, `printf -v F`, `mapfile`, `declare -n`,
+# `${F:=…}`, an opaque eval body, …; not a name only a `source` reached) is listed `~i` beside
+# `i` (its `written`), in a form where it stays as written. The push and reset arms judge such a
+# word a possible `--force` / `--hard` when the value can begin a field or follow a `:` (the
+# extractor decides: `$F`, unquoted `prefix$F`, `main:$F`; never `"prefix$F"`), a push option's
+# own value included (`--repo $F` can split into a value and a flag). `_written_word`; so
+# `F=--soft; read F <<< --hard; git reset $F` blocks. The other arms do not (a stated residual):
+# clean / checkout / switch / add still read only the unknown OPTION test above.
 #
 # COMMAND WORD — 2026-10-11 (hooks docs/decisions.md 2026-10-11; operator rulings F1/F3/F4).
 # Until then only a literal `git` word 0 reached an arm, so `/usr/bin/git reset --hard`,
@@ -362,6 +372,13 @@ HOOK_CWD=$(jq -r '.cwd // ""' <<<"$INPUT" 2>/dev/null || echo "")
 # time (COMMAND WORD below) followed by a gated subcommand. Anything else cannot trip an arm.
 # Quotes and backslashes are dropped before matching: `g""it` and `re''set` run as git / reset.
 CMD_BARE="${CMD//[\"\'\\]/}"
+# Facts about the whole text that inspect_segment reads per record, matched once here: per
+# record they cost the length of the command each time (brief 1 pass 36: 2,000 records of a
+# 28 KB command took the guard past its hook timeout).
+CMD_ENV_ALIAS=0
+[[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)= && "${CMD,,}" == *alias.* ]] && CMD_ENV_ALIAS=1
+CMD_SETS_GIT_DIR=0
+[[ "$CMD" == *GIT_DIR=* || "$CMD" == *GIT_COMMON_DIR=* ]] && CMD_SETS_GIT_DIR=1
 if [[ "${CMD_BARE,,}" != *git* ]]; then
   [[ "$CMD" == *[\$\`]* && "$CMD_BARE" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]] || exit 0
 fi
@@ -372,7 +389,8 @@ fi
 # call; '0.3' = a subshell, $( ), pipeline stage or child shell inside it),
 # `+` marks an alternative form of the previous command (a body's variable with
 # several values) and `@i,j…` lists the word indices completed at run time
-# (UNKNOWN WORDS; absent when none, and from a CLI older than 2026-10-09). Inside the
+# (UNKNOWN WORDS; absent when none, and from a CLI older than 2026-10-09); an entry `~i`
+# marks word i WRITTEN too (WRITTEN WORDS; from a CLI older than 2026-10-13, none). Inside the
 # `@` list a trailing `,#<base64>` carries the cd-target rev-parse descriptors (CD TARGET
 # COMPLETED AT RUN TIME; base64 of a JSON array, read into SEG_RP; absent from a CLI
 # older than 2026-10-10). Its exit code is appended as one more NUL field so an
@@ -530,6 +548,12 @@ ALIAS_BODY="" ALIAS_FROM=""
 # ALIAS_ENV: `NAME=value` words the lookup runs under (`env …`): a GIT_DIR / GIT_COMMON_DIR
 # this command line sets (_env_sets), so the lookup reads the repo the command will.
 ALIAS_ENV=()
+# The config read per (environment, replay arguments), kept for the run: nothing this guard judges
+# runs before it answers, so the config is the same at every record. One read per distinct
+# directory, not per record (brief 1 pass 36: 2,000 run-time-headed git records each forked git,
+# ~2.7 ms apiece, past the hook timeout). ALIAS_CFG: key -> `<start>:<count>` in ALIAS_CFG_RECS.
+declare -A ALIAS_CFG=()
+ALIAS_CFG_RECS=()
 _alias_lookup() {
   local name="$1" run_cwd="$2"; shift 2
   local -a gp=("$@") rp=() recs=()
@@ -565,7 +589,15 @@ _alias_lookup() {
     done
   fi
   # -z: `<key>\n<value>\0` per entry (a value-less entry has no \n).
-  mapfile -d '' -t recs < <(env "${ALIAS_ENV[@]}" git "${rp[@]}" config --get-regexp -z '^alias\.' 2>/dev/null)
+  local ck
+  printf -v ck '%q ' "${ALIAS_ENV[@]}" -- "${rp[@]}"
+  if [[ -n "${ALIAS_CFG[$ck]+x}" ]]; then
+    recs=("${ALIAS_CFG_RECS[@]:${ALIAS_CFG[$ck]%:*}:${ALIAS_CFG[$ck]#*:}}")
+  else
+    mapfile -d '' -t recs < <(env "${ALIAS_ENV[@]}" git "${rp[@]}" config --get-regexp -z '^alias\.' 2>/dev/null)
+    ALIAS_CFG[$ck]="${#ALIAS_CFG_RECS[@]}:${#recs[@]}"
+    ALIAS_CFG_RECS+=("${recs[@]}")
+  fi
   for r in "${recs[@]}"; do
     [[ "$r" == *$'\n'* ]] || continue
     _alias_key "${r%%$'\n'*}" && _alias_matches "$name" || continue
@@ -616,7 +648,13 @@ _shell_word() {
 # precedes (the text does not say which command a prefix reaches). Returns 1 when one of them
 # has a value this guard cannot know (an empty one included).
 ENV_SETS=()
+# Read once: the answer depends on $CMD alone, and inspect_segment asks per record (pass 36).
+ENV_SETS_RC=""
 _env_sets() {
+  [[ -n "$ENV_SETS_RC" ]] || { _env_sets_scan; ENV_SETS_RC=$?; }
+  return "$ENV_SETS_RC"
+}
+_env_sets_scan() {
   local name rest pre d c
   local -a dirs=() commons=()
   ENV_SETS=()
@@ -649,9 +687,14 @@ _unknown_remap() {
   s="${s%,}"
   [[ -n "$s" ]] || { printf ''; return 0; }
   IFS=, read -ra xs <<<"$s"
+  local m n
   for x in "${xs[@]}"; do
-    if [[ $x -lt $cut ]]; then out+=",$x"
-    elif [[ $x -gt $cut && $tail -eq 1 ]]; then out+=",$((x + delta))"
+    # `~i` (WRITTEN WORDS) moves with word i.
+    m=""; n="$x"
+    [[ "$x" == "~"* ]] && { m="~"; n="${x#\~}"; }
+    [[ "$n" =~ ^[0-9]+$ ]] || continue
+    if [[ $n -lt $cut ]]; then out+=",$m$n"
+    elif [[ $n -gt $cut && $tail -eq 1 ]]; then out+=",$m$((n + delta))"
     fi
   done
   [[ -n "$out" ]] && out+=","
@@ -669,6 +712,8 @@ _alias_shell() {
   local run_cwd="$1" body="$2"; shift 2
   local cmd="$body" a dir="" unk="" input out k=0
   for a in "$@"; do cmd+=" $a"; done
+  # A WRITTEN argument (_judge_body): the child reads its variable as written too.
+  [[ -n "${ALIAS_WRITTEN:-}" ]] && cmd="read -r __dhx_alias_w; $cmd"
   # A GIT_DIR / GIT_COMMON_DIR the lookup ran under reaches the body's own git calls too.
   for a in "${ALIAS_ENV[@]}"; do printf -v a '%q' "$a"; cmd="export $a; $cmd"; done
   if _replay_args "$run_cwd" "${ALIAS_GP[@]}"; then
@@ -703,7 +748,7 @@ _alias_shell() {
 # dynamic). tail 1 keeps the words after sub_i as the body's arguments (an invocation); tail 0
 # drops them (a definition). Returns 1 with BLOCK_REASON set when the expansion blocks.
 _judge_body() {
-  local body="$1" tail="$2" k q rc saved
+  local body="$1" tail="$2" k q rc saved ALIAS_WRITTEN=""
   local -a args=() argv=()
   if [[ $ALIAS_DEPTH -ge $ALIAS_MAX ]]; then
     BLOCK_REASON="a git alias chain longer than $ALIAS_MAX expansions"
@@ -714,8 +759,16 @@ _judge_body() {
     if [[ $tail -eq 1 ]]; then
       for ((k = sub_i + 1; k < ${#tokens[@]}; k++)); do
         printf -v q '%q' "${tokens[$k]}"
-        # A word completed at run time stays one in the child (an unassigned variable).
-        [[ "$SEG_UNKNOWN" == *",$k,"* ]] && q+='"$__dhx_alias_arg"'
+        # A word completed at run time stays one in the child (an unassigned variable). A WRITTEN
+        # word (its value can begin a field: the extractor's writtenLeads) stays written AND
+        # leading: a variable the child reads, nothing before it (ALIAS_WRITTEN puts a
+        # `read __dhx_alias_w;` in front of the child's command).
+        if [[ "$SEG_UNKNOWN" == *",~$k,"* ]]; then
+          q='"$__dhx_alias_w"'
+          ALIAS_WRITTEN=1
+        else
+          [[ "$SEG_UNKNOWN" == *",$k,"* ]] && q+='"$__dhx_alias_arg"'
+        fi
         args+=("$q")
       done
     fi
@@ -900,9 +953,14 @@ is_redirected() {
 # filesystem `GIT` names a different file. See COMMAND WORD in the header.
 _is_git_word() {
   # Quote characters only survive on the legacy splitter's raw tokens (`"/usr/bin/git"`).
-  local b="${1//[\"\']/}"
-  b="${b##*/}"
-  [[ "$b" == "git" || "${b,,}" == "git.exe" ]]
+  local b="$1"
+  [[ "$b" == *[\"\']* ]] && b="${b//[\"\']/}"
+  # Suffix tests, not `${b##*/}`: that is quadratic in the word, and a spliced value can make a
+  # word of kilobytes once per record (brief 1 pass 36: 1,500 of 3 KB took 2.3 s).
+  [[ "$b" == "git" || "$b" == */git ]] && return 0
+  [[ ${#b} -gt 8 ]] && b="${b: -8}"
+  b="${b,,}"
+  [[ "$b" == "git.exe" || "$b" == "/git.exe" ]]
 }
 
 # _unknown_option <index> <word> — true when the extractor listed word <index> as
@@ -912,6 +970,14 @@ _is_git_word() {
 _unknown_option() {
   [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",$1,"* ]] || return 1
   [[ "$2" == -* && "$2" != *=* ]]
+}
+
+# _written_word <index> — true when the extractor listed word <index> as WRITTEN (`~i`): it
+# reads a name an unmodelled write may have set to anything, where that value can begin a field
+# or follow a `:` (the extractor's writtenLeads: `$F`, unquoted `prefix$F`, `main:$F`; never
+# `"prefix$F"`). WRITTEN WORDS. The push and reset arms only.
+_written_word() {
+  [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",~$1,"* ]]
 }
 
 # _rp_valid_argv <argv…> — the cd-target rev-parse grammar (CD TARGET COMPLETED AT RUN
@@ -1130,7 +1196,7 @@ inspect_segment() {
     # KEY_n / VALUE_n, GIT_CONFIG_PARAMETERS) is invisible to the lookup below, which runs in
     # this hook's environment. Keyed on `alias.` in the text: the 60-day census found these
     # variables only in test fixtures (GIT_CONFIG_GLOBAL=/dev/null, grep.threads=1).
-    if [[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)= && "${CMD,,}" == *alias.* ]]; then
+    if [[ $CMD_ENV_ALIAS -eq 1 ]]; then
       BLOCK_REASON="'$subcommand' is not a git builtin, and this command passes an alias through the environment (GIT_CONFIG_*), which this guard cannot read$ALIAS_REMEDY"
       return 1
     fi
@@ -1141,7 +1207,7 @@ inspect_segment() {
     # cannot know fails closed (GIT ALIASES).
     # Not under a command word completed at run time: there word 1 is read as the subcommand
     # speculatively (`"$@" git clone …` reads `git`), and the census found only such reads.
-    if [[ "$CMD" == *GIT_DIR=* || "$CMD" == *GIT_COMMON_DIR=* ]] && ! _env_sets \
+    if [[ $CMD_SETS_GIT_DIR -eq 1 ]] && ! _env_sets \
        && [[ "$HEAD_KIND" != "unknown" ]]; then
       BLOCK_REASON="'$subcommand' is not a git builtin, and this command sets GIT_DIR / GIT_COMMON_DIR to a value this guard cannot read, so it cannot tell which repo's alias runs$ALIAS_REMEDY"
       return 1
@@ -1174,6 +1240,10 @@ inspect_segment() {
         # An option word completed at run time may be --force (UNKNOWN WORDS).
         if _unknown_option "$i" "$t"; then
           BLOCK_REASON="option word '$t...' is completed at run time (a \$( ) / backtick substitution or an unresolved variable), so it may be --force; write the flag literally (force-push: --force-with-lease)"
+          return 1
+        fi
+        if _written_word "$i"; then
+          BLOCK_REASON="argument '$t' reads a variable a read / printf -v / other runtime write may have set, so it may be --force; write the flag literally (force-push: --force-with-lease)"
           return 1
         fi
         case "$t" in
@@ -1221,7 +1291,7 @@ inspect_segment() {
     reset)
       # ── RESET one-truth-table arm (D-06 fail-closed, block-ALL-redirected) ─
       # Walk args (stop flag-interpretation at `--`) for a whole-token --hard.
-      local has_hard=0 seen_ddash=0 unknown_tok=""
+      local has_hard=0 seen_ddash=0 unknown_tok="" written_tok=""
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
@@ -1229,6 +1299,11 @@ inspect_segment() {
         # consumed here, so it never counts as the `--` separator.
         if [[ $seen_ddash -eq 0 ]] && _unknown_option "$j" "$t"; then
           [[ -n "$unknown_tok" ]] || unknown_tok="$t"
+          j=$((j + 1)); continue
+        fi
+        # A WRITTEN word may be --hard whatever its text; consumed the same way.
+        if [[ $seen_ddash -eq 0 ]] && _written_word "$j"; then
+          [[ -n "$written_tok" ]] || written_tok="$t"
           j=$((j + 1)); continue
         fi
         if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
@@ -1243,6 +1318,10 @@ inspect_segment() {
       # A literal --hard keeps its own reason; an unknown option word alone gets this one.
       if [[ $has_hard -eq 0 && -n "$unknown_tok" ]]; then
         BLOCK_REASON="reset option word '$unknown_tok...' is completed at run time, so it may be --hard; write the flag literally"
+        return 1
+      fi
+      if [[ $has_hard -eq 0 && -n "$written_tok" ]]; then
+        BLOCK_REASON="reset argument '$written_tok' reads a variable a read / printf -v / other runtime write may have set, so it may be --hard; write the flag literally"
         return 1
       fi
       [[ $has_hard -eq 1 ]] || return 0
@@ -1656,6 +1735,15 @@ declare -A CD_BASE=()
 declare -A PREV_CWDS=()
 # The child run judging a `!` alias body for a parent whose directory is unknown (GIT ALIASES).
 [[ "${DHX_GIT_GUARD_UNKNOWN_CWD:-}" == "1" ]] && SCOPE_CWDS[0]="$UNKNOWN_DIR$RS"
+# scope_cwds without a subshell (the per-record path of the main loop): the same answer in SCOPE_OUT.
+scope_cwds_var() {
+  local s="$1"
+  while :; do
+    if [[ -n "${SCOPE_CWDS[$s]+x}" ]]; then SCOPE_OUT="${SCOPE_CWDS[$s]}"; return 0; fi
+    [[ "$s" == *.* ]] || { SCOPE_OUT="$RS"; return 0; }
+    s="${s%.*}"
+  done
+}
 scope_cwds() {
   local s="$1"
   while :; do
@@ -1678,9 +1766,26 @@ if [[ $EXTRACTED -eq 1 ]]; then
     if [[ "$sc" == *@* ]]; then SEG_UNKNOWN=",${sc#*@},"; sc="${sc%%@*}"; fi
     alt=0
     if [[ "$sc" == *+ ]]; then alt=1; sc="${sc%+}"; fi
-    seg=("${FIELDS[@]:$((idx + 2)):$n}")
+    f0=$((idx + 2))
     idx=$((idx + n + 2))
     [[ $n -gt 0 ]] || continue
+    # Only a cd-family record, a record whose first non-empty word names git, or one whose word 0 is
+    # completed at run time can change state or be judged (inspect_segment returns at once for any
+    # other, in every directory). The rest are skipped before any per-record slice or directory
+    # lookup: a bash array slice walks from the array's head, so slicing every record of a
+    # record-dense string was quadratic and took the hook past its timeout (brief 1 pass 35; brief
+    # 2026-10-14-git-guard-per-record-loop-fails-open-on-record-dense-input). Indexed reads in order
+    # are cheap.
+    w0="${FIELDS[$f0]}"
+    # A lone word completed at run time names no subcommand: inspect_segment returns at once too.
+    [[ $n -eq 1 && "$w0" != "cd" && "$w0" != "pushd" && "$w0" != "popd" && "$SEG_UNKNOWN" == *",0,"* ]] && continue
+    if [[ "$w0" != "cd" && "$w0" != "pushd" && "$w0" != "popd" && "$SEG_UNKNOWN" != *",0,"* ]]; then
+      k=0
+      while [[ $k -lt $n && -z "${FIELDS[$((f0 + k))]}" ]]; do k=$((k + 1)); done
+      [[ $k -lt $n ]] && _is_git_word "${FIELDS[$((f0 + k))]}" || continue
+    fi
+    seg=()
+    for ((k = 0; k < n; k++)); do seg+=("${FIELDS[$((f0 + k))]}"); done
     if [[ "${seg[0]}" == "cd" || "${seg[0]}" == "pushd" || "${seg[0]}" == "popd" ]]; then
       # cd [-L|-P|-e|-@]… [--] [dir]: no dir = $HOME; `cd -`, `popd` and a bare
       # `pushd` go back to the scope's previous directory (OLDPWD, tracked from the
@@ -1743,7 +1848,12 @@ if [[ $EXTRACTED -eq 1 ]]; then
       SCOPE_CWDS[$sc]="$out"
       continue
     fi
-    mapfile -d "$RS" -t cwds <<<"$(scope_cwds "$sc")"
+    # Split on RS by parameter expansion: no command substitution or here-string per record (brief 1
+    # pass 36: ~0.85 ms a record, so thousands of run-time-headed records crossed the hook timeout).
+    scope_cwds_var "$sc"
+    cwds=()
+    rest="$SCOPE_OUT"
+    while [[ -n "$rest" ]]; do cwds+=("${rest%%"$RS"*}"); [[ "$rest" == *"$RS"* ]] && rest="${rest#*"$RS"}" || rest=""; done
     for RUNNING_CWD in "${cwds[@]}"; do
       [[ "$RUNNING_CWD" == $'\n' ]] && continue
       run_segment "${seg[@]}"

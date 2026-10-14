@@ -674,6 +674,9 @@ console.log('--- device writes by any command (2026-10-07 ruling: the device-wri
   dev('env -C /dev', 'env -C /dev tee sda', 'block');
   dev('wsl --cd /dev -e sh -s reading a heredoc', "wsl.exe -u root --cd /dev -e sh -s <<'EOF'\ntee sda\nEOF", 'block');
   dev('a disk tool fed by xargs', 'echo /dev/sda | xargs wipefs -a', 'block');
+  // brief 1 pass 35 (fresh-context-13): an unquoted heredoc's `\\` + newline joins lines only in bash's reading,
+  // so there xargs feeds the disk tool; that record was dropped as a twin of the raw one (no `via` in the key).
+  dev('a disk tool fed by xargs across a line join only bash reads', 'bash <<EOF\necho /dev/sdz | xargs \\\\\nwipefs\nEOF', 'block');
   dev('a disk tool fed by parallel', 'ls /dev/sd* | parallel wipefs -a', 'block');
   dev('strace -o', 'strace -o /dev/sda true', 'block');
   dev('strace -fo cluster', 'strace -fo /dev/sda true', 'block');
@@ -849,6 +852,83 @@ console.log('--- a body $NAME head: the readings bash takes (2026-10-12) ---');
     `bash -c 'G="dd if=/dev/zero of=/dev/sda"; '\\'''\\''$G'`, 'block', /writes to `of=\/dev\/sda`/, noBashRules);
 }
 
+console.log('--- a name an unmodelled write reaches (2026-10-13) ---');
+// A body `$NAME` head whose name some write the table does not model reaches (read, mapfile, printf -v,
+// getopts, a nameref, `${G:=…}`) is undeterminable: the body is refused. Every cell was checked
+// against bash with `git` shadowed (reports/2026-10-13-presteer-extractor-runtime-writes-evidence/).
+// Negative control 2026-10-13, the f7ecd54d lib: the cells marked FIX fail there; PIN cells pass on both.
+{
+  const w = (label, body, want) => expect(`write: ${label}`, `bash -c '${body}'`, want, want === 'block' ? /Deny-rule guard:/ : null);
+  w('FIX read G <<< git', 'G=echo; read G <<< git; $G reset --hard', 'block');
+  w('FIX command read', 'G=echo; command read G <<< git; $G reset --hard', 'block');
+  w('FIX read "G[0]"', 'G=echo; read "G[0]" <<< git; $G reset --hard', 'block');
+  w('FIX mapfile -t G', 'G=echo; mapfile -t G <<< git; $G reset --hard', 'block');
+  w('FIX printf -vG', 'G=echo; printf -vG git; $G reset --hard', 'block');
+  w('FIX a nameref write', 'G=echo; declare -n H=G; read H <<< git; $G reset --hard', 'block');
+  w('FIX ${G:=git} after unset', 'G=echo; unset G; : ${G:=git}; $G reset --hard', 'block');
+  w('FIX REPLY', 'REPLY=echo; read <<< git; $REPLY reset --hard', 'block');
+  w('PIN export -n is not a write', 'G=echo; export -n G; $G reset --hard', 'allow');
+  w('PIN a plain stale-free literal', 'G=echo; $G reset --hard', 'allow');
+  w('FIX an argument a read reached (ruling F2)', 'F=--soft; read F <<< --hard; git reset $F', 'block');
+  w('PIN a sourced file stays the 2026-10-07 file residual here (ruling F3: git guard only)', 'G=echo; source ./f; $G reset --hard', 'allow');
+  // Codex pass 7: a written IFS reaches only an unquoted expansion (FIX on P9, which refused it).
+  w('PIN a written IFS leaves a quoted "$F" its literal value', 'F=--soft; read IFS <<< x; git reset "$F"', 'allow');
+  w('FIX … but an unquoted $F may split', 'F=--soft; read IFS <<< x; git reset $F', 'block');
+  // Codex pass 9: a `!` after `time` hid the write; `read -a A F` writes A only (P11 refused it).
+  // Both FIX on P11.
+  w('FIX time ! read', 'F=--soft; time ! read F <<< --hard; git reset $F', 'block');
+  w('FIX read -a A F leaves F its literal value', 'F=--soft; read -a A F <<< --hard; git reset $F', 'allow');
+  // Codex pass 10: a write behind a wrapper reaches the head (FIX on P12); read -t 0 assigns nothing.
+  w('FIX time export G=git is a value of the head', 'G=echo; time export G=git; $G reset --hard', 'block');
+  w('FIX read -t 0 G leaves G its literal value', 'G=echo; read -t 0 G <<< git; $G reset --hard', 'allow');
+  // Codex pass 11: array writes (FIX on P13; both deny evaluators allowed the compound form).
+  w('FIX a compound array value reaches the argument', 'F=--soft; read F <<< --hard; G=("$F"); git reset $G', 'block');
+  w('FIX an element assignment makes the head unknown', 'G=echo; G[0]=git; $G reset --hard', 'block');
+  // Codex pass 12: a nested subscript (FIX on P14).
+  w('FIX a nested-subscript element assignment makes the head unknown', 'G=echo; A=(0); G[A[0]]=git; $G reset --hard', 'block');
+  // Codex pass 13: an indirect head written later in a loop (PIN: already opaque on P15); an invalid option (FIX).
+  w('PIN an indirect head reads a name written later in a loop', 'N=G; G=echo; for i in 1 2; do ${!N} reset --hard; read G <<< git; done', 'block');
+  w('FIX read with an invalid option leaves G its literal value', 'G=echo; read -z G <<< git; $G reset --hard', 'allow');
+  // Codex pass 14: a dynamic printf first word may be -v (FIX on P16). Option values are not checked
+  // (P17's check was withdrawn in P19), so an invalid count still counts.
+  w('FIX a printf first word starting with an expansion may write the head', 'O=-v; G=echo; printf "$O" G git; $G reset --hard', 'block');
+  w('RESIDUAL read -n with a non-number still counts (option values are not checked)', 'G=echo; read -n x G <<< git; $G reset --hard', 'block');
+  // Codex pass 15: a dynamic declare option may be -n (FIX on P17); an out-of-range count still counts.
+  w('FIX a declare option known only at run time may make a nameref to the head', 'O=n; G=echo; declare -"$O" R=G; read R <<< git; $G reset --hard', 'block');
+  w('RESIDUAL read -n past the 32-bit count still counts (option values are not checked)', 'G=echo; read -n 2147483648 G <<< git; $G reset --hard', 'block');
+  // Codex pass 16: a value bash takes that P18 refused (FIX on P18).
+  w('FIX read -t -0.1 G writes the head', 'G=echo; read -t -0.1 G <<< git; $G reset --hard', 'block');
+  // Codex pass 17: only printf's last -v binds (FIX on P19).
+  w('FIX printf -v G -v X leaves G its literal value', 'G=echo; printf -v G -v X git; $G reset --hard', 'allow');
+  // Codex pass 19: a value flag missing its value is a usage error (FIX on P21).
+  w('FIX read -a G -n leaves G its literal value', 'G=echo; read -a G -n; $G reset --hard', 'allow');
+  // Codex pass 22: only the last read -a counts (FIX: HEAD misses it too); printf checks every -v and
+  // an empty subscript names nothing (FIX on P24).
+  w('FIX read -a BAD[0] -a G writes the head', 'G=echo; read -a BAD[0] -a G <<< git; $G reset --hard', 'block');
+  w('FIX printf -v 1bad -v G leaves G its literal value', 'G=echo; printf -v 1bad -v G git; $G reset --hard', 'allow');
+  w('FIX read "G[]" leaves G its literal value', 'G=echo; read "G[]" <<< git; $G reset --hard', 'allow');
+  // Codex pass 23: a head naming different commands still runs read's write (the deny check walks
+  // each value of a body head: PIN); declare's option letters (FIX on P25).
+  w('PIN R=echo; R=read; $R G writes the head', 'G=echo; R=echo; R=read; $R G <<< git; $G reset --hard', 'block');
+  w('FIX declare -z -n H=G leaves G its literal value', 'G=echo; declare -z -n H=G; H=git; $G reset --hard', 'allow');
+  // Codex pass 24: + turns an attribute off; readonly -n is no nameref; a body head behind env runs
+  // no builtin (FIX on P26); behind command it does, and a child shell's write counts (F4) (PIN).
+  w('FIX env $R G runs no read', 'G=echo; R=read; env $R G <<< git; $G reset --hard', 'allow');
+  w('PIN command $R G runs read', 'G=echo; R=read; command $R G <<< git; $G reset --hard', 'block');
+  w('FIX declare +n -n H=G leaves G its literal value', 'G=echo; declare +n -n H=G; H=git; $G reset --hard', 'allow');
+  w('FIX readonly -n H=G leaves G its literal value', 'G=echo; readonly -n H=G; $G reset --hard', 'allow');
+  // Pass 25: a head a write reached may be any builtin; a dequoted loop reference (FIX: misses HEAD
+  // has too).
+  w('FIX read R <<< read; $R G writes the head', 'G=echo; read R <<< read; $R G <<< git; $G reset --hard', 'block');
+  w("FIX a dequoted loop reference", 'G=echo; for i in 1 2; do eval "\\$\"G\" reset --hard"; read G <<< git; done', 'block');
+  // Codex pass 26: a quoted head does not prime a bare one (PIN: the deny check walks body heads per
+  // value in resolveHead, never fillHead's memo).
+  w('PIN a quoted head does not prime a bare head', `G=echo; R=echo; R="read -r"; "$R" G; $R G <<< git; $G reset --hard`, 'block');
+  // Pass 27: a declined head with an eval value runs code (FIX: HEAD misses it too; the deny check
+  // walks body heads per value, so PIN there).
+  w('PIN R=echo; R=eval; $R "read G" writes the head', 'G=echo; R=echo; R=eval; $R "read G" <<< git; $G reset --hard', 'block');
+}
+
 console.log('--- termination (2026-10-08): evaluate() returns well inside the hook timeout ---');
 // Two real corpus calls (60-day corpus, #399,746 and #399,747) never returned: a `mv` round trip
 // (`mv T/a D/ && mv D/a T/`) made D an alias of T/a and T an alias of D/a, so vresolve grew the path
@@ -876,6 +956,24 @@ function bounded(label, command, want, re, settingsFile = settings, opts = {}) {
   const liveList = fs.existsSync(path.join(tmp, 'live.json')) ? path.join(tmp, 'live.json') : settings;
   bounded('corpus call #399,746: mv out, npm test | tail, mv back', `cd ~/repos/forgefinder && git log -1 --format='%h %s' && echo "--- staged? ---" && git diff --cached --name-only && echo "--- baseline full suite WITHOUT my new file ---" && mv tests/guard-fail-closed-contract.test.js /home/dhx/.ccs/instances/c/jobs/7cf7f506/tmp/ && npm test 2>&1 | tail -8; mv /home/dhx/.ccs/instances/c/jobs/7cf7f506/tmp/guard-fail-closed-contract.test.js tests/`, 'allow', null, liveList, ff);
   bounded('corpus call #399,747: mv out, npm test | grep, mv back', `cd ~/repos/forgefinder && git reset -q -- scripts/lib/validation/guard-exit.js tests/guard-fail-closed-contract.test.js tests/helpers/guard-registry.js && echo "staged now:" && git diff --cached --name-only | head && echo "--- baseline counts ---" && mv tests/guard-fail-closed-contract.test.js /home/dhx/.ccs/instances/c/jobs/7cf7f506/tmp/ && npm test 2>&1 | grep -E "^# (tests|pass|fail|suites) " ; mv /home/dhx/.ccs/instances/c/jobs/7cf7f506/tmp/guard-fail-closed-contract.test.js tests/`, 'allow', null, liveList, ff);
+  // Fresh-context review 15: the deny check's extraction (no judgeHead) walked each spliced value as
+  // code per use in bash's reading of a quote-fenced body escaping a `$`: 150 values that assign W,
+  // used 150 times (2 KB), took 6.3 s (HEAD 30 ms) — past the hook timeout, an allow. FIX: declined.
+  {
+    const m1 = `${"W='W=1;:'\n".repeat(150)}bash <<EOF\n: \\\\'\n${'$W\n'.repeat(150)}: \\\\'\necho \\$X\nEOF\ngit reset --hard`;
+    bounded('fresh-context 15: a reset after 150 uses of 150 self-assigning spliced values is judged in time', m1, 'block', /git reset --hard\*/);
+    // PIN: the declined head is taken as read, not opaque (an opaque body is a refusal here; HEAD allows).
+    expect('fresh-context 15: a declined spliced head in an escaping body is not refused as opaque', "W='true; :'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\necho \\$X\nEOF", 'allow');
+    // Fresh-context review 17: P42's write scan, reached by the library default, tripped its caps (a fifth
+    // suffix, a 17th scan of one value list) and marked every name, so the raw reading made the body
+    // opaque and the deny check refused it (HEAD allows). FIX: a trip marks names under judgeHead only.
+    expect('fresh-context 17: a fifth suffix on a spliced value is not refused', "W=':; :'\nbash <<EOF\n${W}0\n${W}1\n${W}2\n${W}3\n${W}4\necho \\$X\nEOF", 'allow');
+    expect('fresh-context 17: a 17th scan of one value list is not refused', `W='W=1; :; :'\nbash <<EOF\n${'$W\n'.repeat(17)}echo \\$X\nEOF\ntrue`, 'allow');
+    // PIN, stated over-refusal (fresh-context 18): an escaped `\$F` in a walked body is read as a reference
+    // (HEAD too, WW258 / WW339); after a write to F its unknown reading makes the deny check refuse (bash
+    // runs `git reset $F` literally).
+    expect('fresh-context 18: PIN — an escaped \\$F after a write in a quoted body is refused (stated)', "bash <<'EOF'\nF=--soft; read F <<< --hard; git reset \\$F\nEOF", 'block');
+  }
   const dev = (label, cmd, want, re) => bounded(`device: ${label}`, cmd, want, want === 'block' ? re || /No command may write a device/ : null, noBashRules);
   dev('a mv round trip alone', 'mv tests/a.js /tmp/dhx-rt/ && mv /tmp/dhx-rt/a.js tests/', 'allow');
   dev('a mv round trip, then a write under the moved path (exact, not refused)', 'mv tests/a.js /tmp/dhx-rt/ && echo x > tests/out.txt && mv /tmp/dhx-rt/a.js tests/', 'allow');

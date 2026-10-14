@@ -89,7 +89,8 @@
 // backtick and `<( )` substitution, including those in redirect targets and unquoted heredocs.
 // Data stays data: quoted words, grep patterns, commit messages, non-shell heredoc bodies,
 // comments. RESIDUAL (stated): a script from a FILE (`bash x.sh`, `cat x | bash`, `source x`)
-// is not read — no text guard can see a file's content. The same residual covers a body
+// is not read — no text guard can see a file's content (under judgeHead a `source` makes every
+// name also unknown: RUNTIME WRITES below). The same residual covers a body
 // spliced from a substitution that only READS files (`eval "$(sed -n … f)"`,
 // `B=$(awk … f); eval "$B"`; operator ruling 2026-10-07): every command in it is cat / head /
 // tail / sed / awk / grep / rg with a real file operand — a reader fed by stdin, a heredoc,
@@ -110,6 +111,113 @@
 // cmd's environment and is not an assignment here. A value from `$( )`, a positional (`$1`,
 // `$@`), or a name this string never sets stays opaque.
 //
+// RUNTIME WRITES (operator rulings F1–F5 and open question 1, 2026-10-13): a name some write the
+// table above does not record as a literal may reach (`recordWrites`) keeps its literal values AND is
+// read as unknown — a head is filled (judgeHead) and also listed unknown (`alt`); a body head's values
+// are walked and the body is also opaque (resolveHead); an argument gets its literal forms and then
+// ONE more form with that word unknown (argForms; after the cap, so no literal form is ever cut).
+// Never for a cd / pushd / popd target: every consumer keeps the directory its literal forms give.
+// The writes: read (any spelling; REPLY only with no name; with `-a` only the LAST `-a`, which must be
+// a plain identifier), mapfile / readarray (one plain identifier, else MAPFILE), printf -v and wait -p
+// (the last one binds), getopts (OPTARG, OPTIND; after `--` too), coproc NAME, unset, let (an element
+// target `F[…]` writes F: subscripts are skipped in ONE linear depth scan, never evaluated, so a
+// write hidden in a subscript is not seen), `${N:=…}` / `${N=…}` (in a word, a redirect or a
+// here-string), declare / typeset / local -n (both names) and -l / -u / -i, an array element
+// `N[k]=v` (alone or a declare operand), cd / pushd / popd (PWD, OLDPWD, DIRSTACK), each behind env
+// prefixes and command / builtin / `time [-p] [--] [!…]`. An assignment, declare or `for` BEHIND such
+// a wrapper is one too (`time export G=x`, `command declare G=x`, `time G=x`, `time for G in …`):
+// recordAssignments never reads past a wrapper, so a wrapped literal — an IFS above all — never
+// reaches the table. Declare's options end at `--` or its first operand; -p / -f / -F write nothing.
+// Nothing is written where bash refuses before assigning: an option LETTER the builtin does not take,
+// a value flag with no value, a literal zero `read -t`, printf with no format operand or with any
+// invalid literal `-v` name, an invalid first read name (later names stop at the first invalid one),
+// a name bash's array-reference check refuses (the `]` matching the first `[` must end it, over a
+// nonempty subscript: not `F[]` or `F[0][0]`; `F[A[0]]`, a blank `F[ ]` and a subscript holding an
+// expansion, whose brackets bash skips, are names), a getopts name
+// that is not a plain identifier, a declare-family option letter bash does not take. Option VALUES
+// are never checked (bash's converters are laxer than any check, so a check would turn writes into
+// misses). Where the head fill declines a `$NAME` head (values naming different commands, an empty
+// or assignment-shaped value, a value from a substitution, a literal IFS, the variant cap), it stays
+// unknown and emits no command, but each value's words are still scanned for writes
+// (`R=echo; R=read; $R F` writes F). Behind the words written before a head, runsBuiltin applies
+// the wrapper rules above: `env $R F` runs no builtin (the value's head is marked `noWrite`),
+// `command $R F` does. The decline scan is linear: per value list, head quoting and literal IFS
+// (values split on it; an appended or expanded IFS: every name), each value looked at once and a cut-back list cut back in the memo too; one-word
+// values are checked per use against the writer names, longer ones counted up to 4 writer forms (past
+// that every name is written; never behind a wrapper that runs no builtin, never for source / . / cd
+// forms); an eval / trap value runs code: every name; a use already scanned with the same words is skipped.
+// A head that
+// reads a written name may be any builtin (read, eval): every name — through readsWritten, so an
+// operator (`${R#x} F`) and `"${!N}" F` count, and a written IFS only where the head is unquoted
+// (`"$R" ok` after `read IFS` names one command). In declare / typeset / local a
+// `+X` turns X off; readonly -n is no nameref.
+// A word known only at run time after command / builtin (or as its command word after `--`) may be
+// eval or any builtin: every name; once such a word was skipped, what would otherwise run nothing
+// (an option command does not take, `time`, a NAME=x word: `command "$O" -r F`) is that word's own
+// words — every name, and the wrapper probe answers that a builtin may run. Stated over-refusal:
+// `command "$O" -v read F` (the word may be printf). An append `NAME+=…` is a write (the table keeps
+// only the operand).
+// Not writes: `command -v`, `builtin -x` (an error), `time` after command / builtin or after an
+// assignment prefix (the binary, which cannot run a builtin). EVERY name: a write whose target is
+// expanded (`read $N`, `declare "$N=x"`, a nameref with no or an expanded target), `${!N:=…}`,
+// `enable -f`, an opaque eval / trap body, a head reading a written name, and — under judgeHead
+// only — `source` / `.`. `$_` (and BASH_REMATCH, where the string holds `=~`) is written where it is
+// READ — bash writes it unseen — never put in the written set, so it forces no second walk. An
+// indirect `${!N}` is written when any write is recorded, and otherwise unless N has literal values
+// that are all plain names neither written nor implicit (`N='_[0]'`, `N=$M` can name anything); N's
+// values include the previous walk's whole table (a later or loop-back `N=_`), so a string holding an
+// indirect reference is walked once more. Each `${!N}` value list keeps a summary (nameSummary: its
+// first value that is not a plain name, its distinct plain names), built once per value and cut back
+// with its list, and the written answer is cached until the written set grows: a use costs O(1).
+// `=~` and the re-walk triggers are also read from every walked text. A written IFS
+// makes every UNQUOTED expansion also unknown. A name assigned from a written one is written too
+// (`G=$F`, declare / export / local, a `for` list, a value of `G=( … )`). Flow- and scope-blind like
+// the table: a write anywhere, even in a subshell or after the reference, counts (F4):
+// extractCommands closes the written set over the walk's assignment flows (reverse edges and a work
+// queue, so linear) and, while a written name is referenced (in the string or in any text the walk
+// parses: a body's dequoted `$F`), re-walks seeded with it until nothing
+// grows — capped at WRITE_PASSES, past which every name is written (fail closed). Marks are never
+// rolled back with a reading's assignments (F5).
+// A heredoc fed to a shell is walked raw (as before) and, when its tag is unquoted, also as the
+// outer shell hands it on (`\$F` becomes $F); both readings count. The tokenizer's `tagEscaped`
+// (vendor transform K9) tells a tag escaped by a backslash (`<<\EOF`, `<<E\OF`: bash quotes the
+// body) from an unquoted one, so the readings follow two chains through every nesting level, never
+// mixed: HEAD's raw chain (a nested unquoted body raw only) and bash's (a nested unquoted body
+// unescaped only, an escaped or quoted one raw): walks grow with depth, never depth squared. Bash's
+// chain leaves the variable table as HEAD's raw chain leaves it: while it is walked `assign` journals
+// each name it touches, and when its outermost walk ends only those names are cut back (linear in its
+// own assignments); its marks are kept (F5). So a body line that is an assignment only unescaped
+// (`\\IFS=x`) never teaches the fill an IFS or a value, while the values cut (`chainVars`) still
+// reach the indirect analysis — `${!N}`'s summaries, the closure, the re-walk's later values — where
+// they can only make a `${!N}` written. Records bash's chain adds carry `unescaped` (a second reading
+// of text the raw chain read; gh-issue-write leaves them out of its parsed-call count).
+// A body that escapes a `$` (`\$F`: the inner shell's own reference) is walked in bash's chain as
+// the inner shell's own text — word-split heads, no code readings — and a spliced `$NAME` head there
+// whose values are not plain words has them walked as code for their writes only (scanWrites: its
+// listings rolled back, its marks kept, before the fill's value cap, IFS and substitution gates, up to
+// 4 suffixes and 16 scans per value list in one extraction, then — under judgeHead — every name),
+// and the head is declined, left as written; the library default (no judgeHead) takes it as read —
+// its commands not listed, the body not opaque — where it walked each value per use before. Every
+// name is also written for a `${...}` head there the fill does not read (`${!N}`) and for a value a
+// substitution made (code no walk can see, as an opaque eval body is). A record of bash's chain the
+// raw chain of the same heredoc already holds (words, flags and `via`) is dropped where neither chain
+// changes directory, so a body both readings parse alike is judged once.
+// Cost: a `$( )` body's file-only answer is kept per body text for one top-level extraction, so nested
+// readers (`eval "$(… eval "$(cat F)" …)"`) are analysed once per level, never once per walk above it.
+// WRITTEN words (open question 1, "narrow, no source"): an argument a RECOGNISED write reached — not
+// a name only a `source` reached — is listed in `written` when its value can begin a field or follow
+// a `:` (writtenLeads), and rides the --scoped `@` list as `~i`; the git guard's push and reset arms
+// judge it a possible --force / --hard.
+// Residuals (stated): `read HOME` then a bare `cd` (the guard expands HOME itself); a wrapped or
+// element assignment is never read as a literal (`time export G=--soft; git reset $G` is refused);
+// a written reference after fixed text in a quoted word (`"${G}prefix$F"`) and a literal `'$F'`
+// beside a live `$G` (brief 2026-10-12-extractor-per-reference-expansion-provenance); a heredoc
+// body's raw reading writes the table as HEAD's did (`IFS=x` there leaves a later `$F` unknown, brief
+// 2026-10-13-extractor-literal-ifs-makes-arguments-unknown-git-guard-allows). Over-refusals (stated):
+// an escaped `\$F` in a walked body is read as a reference, and a heredoc bash discards (all but a
+// command's last stdin heredoc) is walked too. Not listed (stated, HEAD-equal): the commands of a
+// spliced head bash's reading runs as code in a body that also escapes a `$`.
+//
 // HEAD READINGS (operator ruling 2026-10-12): bash reads a value in a head's place two ways.
 // The shell running the command splits an expansion into words and never parses it (`bash -c
 // '$S'`, `eval '$S'`, top level): `G="git; echo"` runs a command named `git;`. A value the OUTER
@@ -128,8 +236,7 @@
 // model is what it was and the readings only add commands. Residuals (briefs): an escaped `\$S`
 // beside an expanding `$X` in one operand takes both readings (a false refusal is possible); a
 // value that cds INTO a directory is judged where it was before; argument values spliced as code
-// (`bash -c "echo $X"`), and writes the assignment table does not model (`read G`, `declare -n`,
-// `${G:=x}`, a function body, `source`), are not read.
+// (`bash -c "echo $X"`) are not read.
 //
 // ARGUMENT slots of a body (operator ruling 2026-10-07): a `$NAME` / `${NAME}` /
 // `${NAME:-lit}` naming a same-string literal, and a `bash -c 'body' $0 $1 …` positional, are
@@ -176,6 +283,9 @@ const LEADING_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', '
 const CLAUSE_KEYWORDS = new Set(['for', 'select', 'case', 'function']);
 const ARRAY_OPEN_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=$/;
 const ASSIGNMENT_SPLIT_RE = /^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$/s;
+// An array element assignment `NAME[sub]=value` / `NAME[sub]+=value` (RUNTIME WRITES: not modelled).
+// The subscript may nest (`F[A[0]]=x`): only the base name matters.
+const ELEMENT_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)\[.*\]\+?=/s;
 // A word that is exactly one variable reference: `$NAME`, `${NAME}` (quotes already removed).
 const DECLARE_COMMANDS = new Set(['local', 'export', 'declare', 'readonly', 'typeset']);
 // A variable / positional reference inside a word: `${NAME}`, `${NAME:-lit}` / `${NAME-lit}`,
@@ -184,12 +294,104 @@ const REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9@*])(?:(:?[-=])([^}]*))?\}|\$([A
 // Any expansion still left in a word after REF_RE substitution.
 const LEFT_EXPANSION_RE = /\$[{A-Za-z_0-9@*#?!$-]/;
 const MAX_VARIANTS = 16;
+// Seeded re-walks before RUNTIME WRITES fail closed (extractCommands).
+const WRITE_PASSES = 8;
 // Splits a "$@" / "$*" value into separate words.
 const ARG_SEP = '\u0001';
 // "$@" with no arguments: zero words, not one empty word.
 const NO_WORDS = '\u0002';
 // A head that starts with one variable and continues literally: `$T/x.sh`, `${c}t`.
 const HEAD_REF_RE = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))([^$`]*)$/;
+
+// Names bash writes with no assignment in sight: `$_` (every command's last argument) and
+// BASH_REMATCH (`[[ =~ ]]`). Judged written where they are READ (implicit), never put in the written
+// set: P28 seeded them there, so every `$_` forced the second walk (a crafted 28 KB input crossed the
+// scope guard's 2 s budget) and every `${!N}` counted as written (false refusals).
+const IMPLICIT_WRITES = ['_', 'BASH_REMATCH'];
+
+// A reference's name, for the re-walk gate.
+const REF_SCAN_RE = /\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)/g;
+
+// Heads recordWrites acts on (a value's head, or one behind command / builtin): fillHead's decline
+// scan skips every other value without tokenizing its words again.
+const WRITER_HEADS = new Set(['read', 'mapfile', 'readarray', 'printf', 'getopts', 'wait', 'unset', 'let',
+  'declare', 'typeset', 'local', 'export', 'readonly', 'source', '.', 'enable', 'cd', 'pushd', 'popd',
+  'command', 'builtin']);
+
+// fillHead's decline scan, per value list and head suffix: the distinct writer forms among the
+// values seen so far. A value list only grows in place (assign) or is cut back (varsRestore), so
+// each value is looked at once; a cut-back list is rescanned.
+const writerMemo = new WeakMap();
+const DECLINE_WRITERS = 4;
+// Writer heads whose writes do not depend on their words (source / . under judgeHead, cd's PWD).
+const ONCE_HEADS = new Set(['source', '.', 'cd', 'pushd', 'popd']);
+// Builtins that run their operands as code in this shell: a declined head naming one writes anything.
+const CODE_HEADS = new Set(['eval', 'trap']);
+const DECLINE_NAMES = [...WRITER_HEADS, ...CODE_HEADS];
+// An indirect reference `${!N}` (not the name lists `${!N@}` / `${!N*}`).
+const INDIRECT_RE = /\$\{!(?![A-Za-z_][A-Za-z0-9_]*[@*]\})/;
+
+// `${!N}`'s value list, summarised once per value (indirectPlain, recordFlow, close): the first
+// index of a value that is not a plain name (`bad`) and the distinct plain names with their first
+// index. Cut back with its list on a rollback (the list's cut log), as writerMemo is.
+const nameMemo = new WeakMap();
+// scanWrites: value list -> (extraction, generation, length) -> the suffixes already scanned.
+const scanMemo = new WeakMap();
+const SCAN_SUFFIXES = 4;
+const SCAN_BUDGET = 16;
+
+function nameSummary(vals) {
+  if (!vals) return null;
+  const gen = vals.gen || 0;
+  let m = nameMemo.get(vals);
+  if (!m) nameMemo.set(vals, (m = { gen, n: 0, bad: Infinity, names: new Map(), list: [], key: null, keyNames: -1, res: false }));
+  else if (m.gen !== gen) {
+    let cut = m.n;
+    const cuts = vals.cuts || [];
+    for (let k = cuts.length - 1; k >= 0 && cuts[k].gen > m.gen; k--) cut = Math.min(cut, cuts[k].len);
+    while (m.list.length && m.list[m.list.length - 1].i >= cut) m.names.delete(m.list.pop().t);
+    if (m.bad >= cut) m.bad = Infinity;
+    m.n = cut;
+    m.gen = gen;
+    m.key = null;
+  }
+  for (; m.n < vals.length; m.n++) {
+    const v = vals[m.n];
+    if (v.subs.length || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.text)) { if (m.bad === Infinity) m.bad = m.n; continue; }
+    if (!m.names.has(v.text)) { m.names.set(v.text, m.n); m.list.push({ t: v.text, i: m.n }); }
+  }
+  return m;
+}
+let extractorIds = 0;
+
+// runsBuiltin's stand-in head.
+const PROBE_WORD = Object.freeze({ kind: 'word', text: '\u0000', quoted: 'single', literal: true, subs: [] });
+
+// A name a builtin takes as a target, as bash 5.2's valid_array_reference reads it: NAME, or
+// NAME[sub] where the `]` matching the first `[` ends the word and sub is not empty (a blank one is
+// fine): `F[A[0]]` and `F["]"]` are names, `F[]`, `F[0][0]`, `F[0]x` and `F[[]` are not. Quotes in
+// the subscript are skipped as bash skips them; one left open counts as a name (fail closed).
+function validName(t) {
+  const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(t);
+  if (!m) return false;
+  const n = m[0].length;
+  if (n === t.length) return true;
+  if (t[n] !== '[') return false;
+  let depth = 0;
+  let q = '';
+  for (let i = n; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c === q) q = ''; else if (c === '\\' && q === '"') i++; continue; }
+    if (c === '\\') { i++; continue; }
+    if (c === "'" || c === '"') { q = c; continue; }
+    // An expansion in the subscript (`F[${N//]/}]`, `F[$(…)]`) is skipped by bash's scanner, its
+    // brackets uncounted: it counts as a name (fail closed).
+    if (c === '$' || c === '`') return true;
+    if (c === '[') depth++;
+    else if (c === ']' && --depth === 0) return i === t.length - 1 && i > n + 1;
+  }
+  return !!q;
+}
 // Commands that only read: a substitution made of them, with real file operands, is the file residual.
 const READERS = new Set(['cat', 'head', 'tail', 'sed', 'awk', 'grep', 'rg']);
 // Reader flags that take the NEXT word as their value (so it is not a file operand).
@@ -703,6 +905,37 @@ class Extractor {
     // Bash call in a fresh shell, so a variable a body reads was set in this same string or
     // comes from the environment; same-string literals are resolved, anything else is opaque.
     this.vars = new Map();
+    // Names some write recordAssignments does not record as a literal may reach (recordWrites):
+    // `poison` by name, `poisonAll` when the write's target is not knowable here. Such a name keeps
+    // its literal values AND is also read as unknown (command(), argForms). Never rolled back.
+    // `sourced` (judgeHead only): a `source` / `.` ran, so every name is also unknown — but no
+    // argument is flagged `written` for it (operator ruling 2026-10-13, open question 1).
+    this.poison = new Set();
+    // The string holds `=~`, so BASH_REMATCH may be written (implicit).
+    this.rematch = false;
+    this.poisonAll = false;
+    this.refs = new Set();
+    this.indirectSeen = false;
+    this.ifsAppend = false;
+    // Walking an unescaped heredoc reading, bash's (heredocUnescaped), or the raw reading of an
+    // unquoted body, HEAD's only (heredocRawOnly): heredocBody.
+    this.heredocUnescaped = false;
+    this.heredocRawOnly = false;
+    // While bash's heredoc chain is walked: each name it assigns, with its value count before the
+    // chain (-1: born in it), so the chain is rolled back out of the table in O(its assignments).
+    this.journal = null;
+    // Walking bash's reading of a body that escapes a `$` as the inner shell's own text (heredocBody).
+    this.escInner = false;
+    // Values bash's chain assigned, rolled back out of the table: read only where they can make a
+    // `${!N}` written (indirectPlain, the closure, the re-walk's laterVars), never by the fill.
+    this.chainVars = new Map();
+    // The previous walk's final table (extractCommands' re-walk): `${!N}` reads N's later values too.
+    this.laterVars = null;
+    this.id = ++extractorIds;
+    this.sourced = false;
+    // Assignment flows: target name -> the names its value reads (`*` an indirect `${!N}`, `IFS` an
+    // unquoted expansion). extractCommands closes the written set over them between walks.
+    this.flows = new Map();
     // `bash -c 'body' $0 $1 …` argument lists, innermost last; `null` = unknown.
     this.positionals = [];
     // `$NAME` heads being resolved (resolveHead), innermost last: a value naming one of them
@@ -755,18 +988,462 @@ class Extractor {
   varsRestore(mark) {
     for (const [k, v] of [...this.vars]) {
       if (!mark.has(k)) this.vars.delete(k);
-      else v.length = mark.get(k);
+      // A cut-back list gets a new generation: a memo of its values (writerMemo) is rebuilt, since
+      // the list may grow back to the same length with other values.
+      else if (v.length > mark.get(k)) {
+        v.length = mark.get(k);
+        v.gen = (v.gen || 0) + 1;
+        (v.cuts || (v.cuts = [])).push({ gen: v.gen, len: v.length });
+      }
     }
   }
 
   // `lit`: the assignment word held no expanding `$` (`G='x $Y'`), so a `$` in the value is text.
   assign(name, text, subs, lit) {
+    if (this.journal && !this.journal.has(name)) this.journal.set(name, this.vars.has(name) ? this.vars.get(name).length : -1);
     if (!this.vars.has(name)) this.vars.set(name, []);
     this.vars.get(name).push({ text, subs: subs || [], lit: !!lit });
   }
 
+  // Roll bash's heredoc chain back out of the table (heredocBody): each journalled name is cut back
+  // to its count before the chain — as varsRestore does, a cut list gets a new generation — and the
+  // values cut keep reaching the indirect analysis through chainVars.
+  journalRestore(journal) {
+    for (const [k, len] of journal) {
+      const v = this.vars.get(k);
+      if (!v || v.length <= Math.max(len, 0)) { if (v && len < 0 && !v.length) this.vars.delete(k); continue; }
+      const cut = v.slice(Math.max(len, 0));
+      if (!this.chainVars.has(k)) this.chainVars.set(k, []);
+      this.chainVars.get(k).push(...cut);
+      if (len < 0) { this.vars.delete(k); continue; }
+      v.length = len;
+      v.gen = (v.gen || 0) + 1;
+      (v.cuts || (v.cuts = [])).push({ gen: v.gen, len });
+    }
+  }
+
+  // A name an unmodelled write may reach. A poisoned IFS changes how every unquoted value splits.
+  poisoned(name) { return this.sourced || this.written(name); }
+
+  // A name a recognised unmodelled write may reach — everything poisoned() covers except a
+  // `source`: the git guard judges an argument reading one as a possible option (`written`).
+  written(name) { return this.poisonAll || this.poison.has(name) || this.poison.has('IFS') || this.implicit(name); }
+
+  implicit(name) { return name === '_' || (name === 'BASH_REMATCH' && this.rematch); }
+
+  // `${!N}` names only plain names that are neither written nor implicit.
+  indirectPlain(n) {
+    // N's values here and, on a re-walk, everywhere the previous walk saw (a later or loop-back
+    // `N=_` reaches an earlier `${!N}`). Linear: each value list keeps a summary (nameSummary) and its
+    // answer is cached until the written set grows; P34 rescanned both lists at every use (12,000
+    // values x 3,000 uses took 3.4 s and the scope guard dropped the extraction).
+    if (this.poisonAll || this.poison.has('IFS')) return false;
+    const sums = [nameSummary(this.vars.get(n)), nameSummary(this.chainVars.get(n)), this.laterVars && nameSummary(this.laterVars.get(n))].filter((x) => x && x.n);
+    if (!sums.length || sums.some((x) => x.bad !== Infinity)) return false;
+    const key = `${this.id}:${this.poison.size}:${this.rematch ? 1 : 0}`;
+    for (const x of sums) {
+      if (x.key !== key || x.keyNames !== x.names.size) {
+        x.key = key;
+        x.keyNames = x.names.size;
+        x.res = this.implicit('_') && x.names.has('_') || (this.rematch && x.names.has('BASH_REMATCH')) ||
+          (x.names.size < this.poison.size ? [...x.names.keys()].some((t) => this.poison.has(t)) : [...this.poison].some((t) => x.names.has(t)));
+      }
+      if (x.res) return false;
+    }
+    return true;
+  }
+
+  // argForms' unknown form: a word reading a poisoned name, or one only readsWritten's wider scan
+  // finds (`${F#x}` after `read F`).
+  readsAny(x) { return this.readsPoisoned(x) || this.readsWritten(x); }
+
+  // Every write recordAssignments does not record as a literal value, in this command's words.
+  // Whether the words written before a head (`env`, `command -p`, `X=1`, `time`) still let a
+  // builtin run in this shell: recordWrites' own wrapper rules, on a stand-in head.
+  runsBuiltin(prefix) { return !prefix.length || this.recordWrites(prefix.concat(PROBE_WORD), true) === true; }
+
+  // probe: return whether the words reach a command a builtin could be (the last word), writing
+  // nothing new (runsBuiltin).
+  recordWrites(words, probe = false) {
+    // A word holding no live expansion (or text taken from a value: `literal`) names nothing dynamic.
+    const literal = (x) => !!x.literal || (!(x.subs || []).length && !x.expBare && !x.expDouble);
+    for (const x of words) this.recordDefaults(x);
+    let i = 0;
+    while (i < words.length && LEADING_KEYWORDS.has(words[i].text) && words[i].text !== 'coproc') i++;
+    if (words[i] && words[i].text === 'coproc') {
+      const n = words[i + 1];
+      if (n && /^[A-Za-z_][A-Za-z0-9_]*$/.test(n.text) && words.length > i + 2) { this.poison.add(n.text); this.poison.add(`${n.text}_PID`); }
+      else this.poison.add('COPROC');
+      return;
+    }
+    // An array element assignment (`G[0]=x`) is a write the table does not model.
+    const isAssign = (x) => {
+      // `F+=x` appends: the table records only the operand, never the joined value (`F=--; F+=hard`).
+      const ap = /^([A-Za-z_][A-Za-z0-9_]*)\+=/.exec(x.text);
+      if (ap) this.poison.add(ap[1]);
+      if (ASSIGNMENT_SPLIT_RE.test(x.text)) return true;
+      const m = ELEMENT_ASSIGN_RE.exec(x.text);
+      if (m) this.poison.add(m[1]);
+      return !!m;
+    };
+    // `wrapped`: a time / command / builtin prefix. recordAssignments reads no assignment behind
+    // one (a literal there could teach the table an IFS), so every name written behind it is
+    // marked here instead — `time export G=$F`, `command declare G=x`, `time G=x`, `time for G in`.
+    let wrapped = false;
+    // A word known only at run time skipped after command / builtin: it may be the command itself.
+    let dyn = false;
+    let timed = false;
+    let tail = i;
+    for (;;) {
+      // Assignment prefixes after a wrapper (`time X=1 read F`) are skipped as before it.
+      tail = i;
+      while (i < words.length && isAssign(words[i])) i++;
+      const t = words[i] && words[i].text;
+      // After an assignment prefix, or quoted (`"time"`), `time` is the binary, which cannot run a
+      // builtin (`X=1 time read F`). An escaped `\time` is not visible here: it counts (stated).
+      if (t === 'time' && (i > tail || words[i].quoted !== 'none')) return;
+      if (t === 'command' || t === 'builtin') {
+        i++;
+        // A word skipped below as known only at run time may be the command itself (eval, read), so
+        // once one is, what would otherwise run nothing is that command's words: every name, and a
+        // probe answers that a builtin may run (`command "$O" -r F`, `command "$O" X=1 read F` and
+        // `command "$O" time read F` write F when O is read or eval; P35 returned on the literal).
+        const none = () => { if (!dyn) return undefined; if (probe) return true; this.poisonAll = true; return undefined; };
+        // Options in any order up to the command word. A word known only at run time that may be an
+        // option (`command -p -"$O"`, `command "$O"` with O=-p) is skipped, so the write still counts
+        // (fail closed; it may also be -v, which runs nothing).
+        for (; i < words.length; i++) {
+          const o = words[i];
+          if (o.text === '--') { i++; break; }
+          if (!literal(o)) { if (/^[-$`]/.test(o.text)) { dyn = true; continue; } break; }
+          if (!/^-./.test(o.text)) break;
+          // builtin takes no option but `--`; command only -p / -v / -V (`command -v read F` looks
+          // read up). Anything else runs nothing.
+          if (t === 'builtin' || !/^-[pvV]+$/.test(o.text) || /[vV]/.test(o.text)) return none();
+        }
+        // After command / builtin, `time` is the binary, which cannot run a builtin, and a NAME=x
+        // word is the command's name (`command X=1 read F` runs nothing of the shell's).
+        if (words[i] && words[i].text === 'time') return none();
+        if (words[i] && (ASSIGNMENT_SPLIT_RE.test(words[i].text) || ELEMENT_ASSIGN_RE.test(words[i].text))) return none();
+        // The command word itself known only at run time (`command -- "$O"`): it may be eval.
+        if (words[i] && !literal(words[i])) dyn = true;
+        wrapped = true; timed = false;
+        continue;
+      }
+      // `time [-p] [--] ! cmd`: the negation changes the status, never the write.
+      if (t === 'time') {
+        i++;
+        while (i < words.length && /^-[p]+$|^--$/.test(words[i].text)) i++;
+        while (i < words.length && words[i].text === '!') i++;
+        wrapped = true; timed = true;
+        continue;
+      }
+      break;
+    }
+    const w = words.slice(i);
+    // Every word after command / builtin known only at run time (`command $E $A`): the same rule.
+    if (dyn && !probe && !w.length) { this.poisonAll = true; return; }
+    if (!w.length) {
+      // `time G=x`: assignments alone behind time are made in this shell.
+      if (timed) for (const x of words.slice(tail)) { const m = ASSIGNMENT_SPLIT_RE.exec(x.text); if (m) this.poison.add(m[1]); }
+      return;
+    }
+    const head = w[0].text;
+    if (probe) return w[0] === PROBE_WORD;
+    // `command "$O" eval 'read F'`, `command $E 'read F'` (E=eval): the skipped word may name eval or
+    // any builtin, and the walk cannot see past it: every name.
+    if (dyn) { this.poisonAll = true; return; }
+    // Bash's reading of a body that escapes a `$`: a `${...}` head the fill does not read (`${!N}`,
+    // `${W%x}`; a plain `${W}` it scans) is text the outer shell splices in and bash runs, which
+    // scanWrites cannot walk: every name (fail closed, fresh-context-14).
+    if (this.inner && this.escInner && !literal(w[0]) && w[0].text.startsWith('${') && !HEAD_REF_RE.test(w[0].text)) { this.poisonAll = true; return; }
+    // A head a write reached may be any builtin (`read R <<< read; $R F`; eval too): every name.
+    // readsWritten: operators and `${!N}` too (`${R#x} F`, `"${!N}" F`), and a written IFS only where
+    // the head is unquoted (`"$R" ok` after `read IFS` names one command).
+    if (!literal(w[0]) && this.readsWritten(w[0])) { this.poisonAll = true; return; }
+    const args = w.slice(1);
+    // The base of a name validName accepts.
+    const NAME_RE = /^([A-Za-z_][A-Za-z0-9_]*)(\[.+\])?$/s;
+    let named = false;
+    const target = (x) => {
+      if (!x) return;
+      named = true;
+      if (!literal(x)) { this.poisonAll = true; return; }
+      if (validName(x.text)) this.poison.add(NAME_RE.exec(x.text)[1]);
+    };
+    // Option words, then operands; a value flag takes the rest of its cluster or the next word
+    // (kept in `vals`, the last one per flag, and in `every`, all of them).
+    // `known`: every option letter the builtin takes (bash 5.2 plus 5.3's read -E). Any other
+    // literal letter is an error before anything is assigned (`read -z F`): `invalid`.
+    const vals = {};
+    const every = {};
+    let invalid = false;
+    const operands = (valueFlags, nameFlags, known) => {
+      let k = 0;
+      for (; k < args.length; k++) {
+        const t = args[k].text;
+        if (t === '--') { k++; break; }
+        if (!/^-./.test(t)) break;
+        if (!literal(args[k])) { this.poisonAll = true; return []; }
+        for (let c = 1; c < t.length; c++) {
+          const f = t[c];
+          if (known !== undefined && !known.includes(f)) { invalid = true; return []; }
+          if (valueFlags.includes(f) || nameFlags.includes(f)) {
+            const val = c + 1 < t.length ? { text: t.slice(c + 1) } : args[++k];
+            // A value flag with nothing after it is a usage error (`read -a F -n`): nothing assigned.
+            if (val === undefined) { invalid = true; return []; }
+            vals[f] = val;
+            (every[f] = every[f] || []).push(val);
+            if (nameFlags.includes(f)) target(val);
+            break;
+          }
+        }
+      }
+      return args.slice(k);
+    };
+    switch (head) {
+      // REPLY / MAPFILE are written only when no name is given. With `-a` (only the last one is
+      // written) the name operands are ignored: `read -a A F` leaves F alone.
+      // A literal zero timeout (`-t 0`, `-t0`, `-t 0.0`) only tests for input: nothing is assigned.
+      // The whole option list is read before any target is marked (`read -t0 -a F`).
+      case 'read': {
+        const ops = operands('dinNptua', '', 'adeEinNprstu');
+        if (invalid) return;
+        if (vals.t && literal(vals.t) && /^[+-]?(?:0+\.?0*|\.0+)$/.test(vals.t.text)) return;
+        // Names are assigned in order and the first invalid literal name stops the rest
+        // (`read A 1bad F` writes A only); a name known only at run time counts (fail closed).
+        // bash checks the FIRST name operand before reading (`read -a F 1bad` assigns nothing), and an
+        // `-a` array must be a plain identifier (`read -a F[0]` assigns nothing); an earlier `-a` is
+        // never checked (`read -a BAD[0] -a F` writes F).
+        const ok = (x) => !literal(x) || validName(x.text);
+        const plain = (x) => !literal(x) || /^[A-Za-z_][A-Za-z0-9_]*$/.test(x.text);
+        if (ops[0] && !ok(ops[0])) return;
+        if (vals.a) { if (plain(vals.a)) target(vals.a); return; }
+        for (const x of ops) { if (!ok(x)) break; target(x); }
+        if (!ops.length) this.poison.add('REPLY');
+        return;
+      }
+      // `time for G in …` / `time select G in …`: the loop variable, behind a wrapper.
+      case 'for': case 'select':
+        if (wrapped && args[0] && /^[A-Za-z_][A-Za-z0-9_]*$/.test(args[0].text)) this.poison.add(args[0].text);
+        return;
+      // A `-C` callback is code bash runs in this shell and the walk does not read (brief
+      // 2026-10-13-extractor-data-slots-bash-runs-as-code): like an opaque eval body, it may write
+      // any name.
+      case 'mapfile': case 'readarray': {
+        const ops = operands('dnOsuCc', '', 'dnOstuCc');
+        if (invalid) return;
+        // The array must be a plain identifier (`mapfile F[0]` assigns nothing).
+        if (ops[0] && literal(ops[0]) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ops[0].text)) return;
+        target(ops[0]);
+        if (!named) this.poison.add('MAPFILE');
+        if (every.C) this.poisonAll = true;
+        return;
+      }
+      // The whole option list is read before `-v` is credited (`printf -v F -x` assigns nothing).
+      // A first word that STARTS with an expansion may be `-v` or `-vNAME` (`printf "$O" F …`,
+      // `${O}F`): it may write any name. One starting with literal text is a format, never an option.
+      case 'printf':
+        if (args[0] && !literal(args[0]) && /^[$`]/.test(args[0].text)) { this.poisonAll = true; return; }
+        // No format operand is a usage error (`printf -v F`): nothing is assigned.
+        {
+          const ops = operands('v', '', 'v');
+          // Only the LAST -v binds (`printf -v F -v G` writes G alone), but every -v is checked as it
+          // is read: one invalid literal name assigns nothing (`printf -v 1bad -v F`, `-v F -v 'X[]'`).
+          const bad = (every.v || []).some((x) => literal(x) && !validName(x.text));
+          if (!invalid && !bad && ops.length && vals.v) target(vals.v);
+        }
+        return;
+      case 'getopts': {
+        // `getopts -- optstring name`: a leading `--` ends getopts' own options.
+        const g = args[0] && args[0].text === '--' ? args.slice(1) : args;
+        this.poison.add('OPTARG'); this.poison.add('OPTIND');
+        // getopts takes a plain identifier only (`getopts h 'F[0]'` assigns nothing to F).
+        if (!(g[1] && literal(g[1]) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g[1].text))) target(g[1]);
+        return;
+      }
+      // The whole option list is read before `-p` is credited (`wait -z -p F` assigns nothing), and
+      // only the last -p binds (`wait -p F -p G` writes G alone).
+      case 'wait':
+        operands('p', '', 'fnp');
+        if (!invalid && vals.p) target(vals.p);
+        return;
+      // Options end at `--` or the first operand (`unset F -f` unsets F; `-f` is an operand).
+      case 'unset': {
+        let k = 0;
+        for (; k < args.length; k++) {
+          const t = args[k].text;
+          if (t === '--') { k++; break; }
+          if (!/^-./.test(t)) break;
+          if (!literal(args[k])) { this.poisonAll = true; return; }
+          // -f names functions; a letter unset does not take is an error (`unset -z F`).
+          if (t.includes('f') || /[^fvn]/.test(t.slice(1))) return;
+        }
+        for (const x of args.slice(k)) if (!/^-/.test(x.text)) target(x);
+        return;
+      }
+      case 'let':
+        for (const x of args) {
+          if (!literal(x)) { this.poisonAll = true; continue; }
+          // An array element target keeps its base name (`let 'F[0]=0'`, `F[0==1]=0`, `F[A[B[0]]]++`):
+          // subscripts are removed in ONE linear scan with a depth count, at any depth, never
+          // evaluated (a name inside one is only read), then the targets are matched. (P22 removed
+          // the innermost brackets once per level: quadratic, past the scope guard's 2 s budget.)
+          let e = '';
+          let depth = 0;
+          for (const ch of x.text) {
+            if (ch === '[') depth++;
+            else if (ch === ']' && depth > 0) depth--;
+            else if (depth === 0) e += ch;
+          }
+          for (const m of e.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*\/%&|^]|<<|>>)?=(?!=)|(?:\+\+|--)\s*([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)/g)) this.poison.add(m[1] || m[2] || m[3]);
+        }
+        return;
+      case 'declare': case 'typeset': case 'local': case 'export': case 'readonly': {
+        // Options end at `--` or the first operand (`declare -n -- R=F -p`: `-p` is an operand,
+        // an invalid name, and R is still a nameref).
+        let e = 0;
+        while (e < args.length && /^[-+]./.test(args[e].text) && args[e].text !== '--') e++;
+        // An option word known only at run time may be -n (a nameref to any name) or -l / -u.
+        if (args.slice(0, e).some((x) => !literal(x))) { this.poisonAll = true; return; }
+        // A letter the builtin does not take refuses the whole command before any operand
+        // (`declare -z -n R=F`, bash 5.2: declare / typeset / local take acfgilnprtuxAFGI with - or
+        // +, export / readonly take afnpA, and a `+` word is their operand, an invalid name).
+        const exp = head === 'export' || head === 'readonly';
+        const letters = exp ? 'afnpA' : 'acfgilnprtuxAFGI';
+        if (args.slice(0, e).some((x) => (exp ? /^-/ : /^[-+]/).test(x.text) && [...x.text.slice(1)].some((c) => !letters.includes(c)))) return;
+        const opts = args.slice(0, e).filter((x) => /^-/.test(x.text)).map((x) => x.text.slice(1)).join('');
+        // A `+X` turns X off whatever the order (`declare -n +n R=F`, `declare +n -n R=F`: no nameref).
+        const off = exp ? '' : args.slice(0, e).filter((x) => /^\+/.test(x.text)).map((x) => x.text.slice(1)).join('');
+        const on = (c) => opts.includes(c) && !off.includes(c);
+        const ops = args.slice(args[e] && args[e].text === '--' ? e + 1 : e);
+        // -p displays and -f / -F name functions: no variable is written.
+        if (/[pfF]/.test(opts)) return;
+        // readonly's -n, like export's, removes the attribute: never a nameref (`readonly -n R=F`).
+        const nameref = !exp && on('n');
+        // -l / -u / -i transform every later assignment's value.
+        const transform = ['l', 'u', 'i'].some(on);
+        for (const x of ops) {
+          // An operand spelled like an option is an invalid name: bash writes nothing for it.
+          if (/^[-+]/.test(x.text)) continue;
+          const e = ELEMENT_ASSIGN_RE.exec(x.text);
+          if (e) { this.poison.add(e[1]); continue; }
+          const m = ASSIGNMENT_SPLIT_RE.exec(x.text);
+          if (m && /^[A-Za-z_][A-Za-z0-9_]*\+=/.test(x.text)) this.poison.add(m[1]);
+          if (!m && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(x.text)) { if (!literal(x)) this.poisonAll = true; continue; }
+          const name = m ? m[1] : x.text;
+          if (transform || (wrapped && m)) this.poison.add(name);
+          if (!nameref) continue;
+          this.poison.add(name);
+          // The target: a literal name (or element) is poisoned; none yet, or one known only at
+          // run time, can be any name.
+          const tm = m && literal(x) ? NAME_RE.exec(m[2]) : null;
+          if (tm) this.poison.add(tm[1]); else this.poisonAll = true;
+        }
+        return;
+      }
+      // A sourced file can set any name. The git guard (judgeHead) reads every name as also unknown
+      // after one; the library default keeps the 2026-10-07 file residual (operator ruling F3,
+      // 2026-10-13: 75 deny refusals in 60 days on skill scripts that source a helper, 0 guard moves).
+      case 'source': case '.': if (this.opts.judgeHead) this.sourced = true; return;
+      case 'enable': if (args.some((x) => /^-[A-Za-z]*f/.test(x.text))) this.poisonAll = true; return;
+      case 'cd': case 'pushd': case 'popd': for (const n of ['PWD', 'OLDPWD', 'DIRSTACK']) this.poison.add(n); return;
+      default:
+    }
+  }
+
+  // Every name word x's value reads, as a flow into target (extractCommands' closure).
+  recordFlow(target, x) {
+    if (!x || x.literal || !(x.expBare || x.expDouble)) return;
+    if (x.quoted === 'single' && !mixedExpansion(x)) return;
+    const re = /\$\{(#?)(!?)([A-Za-z_][A-Za-z0-9_]*)|\$([A-Za-z_][A-Za-z0-9_]*)/g;
+    const src = this.flows.get(target) || new Set();
+    let m;
+    while ((m = re.exec(x.text))) {
+      if (m[1]) continue;
+      if (!m[2]) { src.add(m[3] || m[4]); continue; }
+      // `${!N}`: any name once anything is written ('*'), and each name N's literal values give
+      // (`N=_; G=${!N}` reads `$_`).
+      // One `!N` source, resolved through N's summary in close() (never N's names copied per use).
+      src.add('*');
+      src.add(`!${m[3]}`);
+      // An N that is not plain names can name anything: the target is written.
+      const sums = [nameSummary(this.vars.get(m[3])), nameSummary(this.chainVars.get(m[3])), this.laterVars && nameSummary(this.laterVars.get(m[3]))].filter((x) => x && x.n);
+      if (!sums.length || sums.some((x) => x.bad !== Infinity)) this.poison.add(target);
+    }
+    if (x.expBare) src.add('IFS');
+    if (src.size) this.flows.set(target, src);
+  }
+
+  // `${N:=…}` / `${N=…}` in a word assign N in this shell — an argument, and also a redirect or
+  // here-string target (`read X <<< "${F:=--hard}"`, walkSegments).
+  recordDefaults(x) {
+    if (!x || x.literal || (!(x.subs || []).length && !x.expBare && !x.expDouble)) return;
+    for (const m of x.text.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*):?=/g)) this.poison.add(m[1]);
+    if (/\$\{![A-Za-z_][A-Za-z0-9_]*:?=/.test(x.text)) this.poisonAll = true;
+  }
+
+  // Whether a word reads a name an unmodelled write may reach (argForms' unknown reading);
+  // readsWritten: one a recognised write (not only a `source`) may reach.
+  // A written IFS changes how an UNQUOTED expansion splits, never a quoted one (`"$F"` after
+  // `read IFS` is still F's literal value).
+  readsPoisoned(x) {
+    const ifs = !!x.expBare && this.poison.has('IFS');
+    return this.readsName(x, (n) => this.sourced || this.poisonAll || this.poison.has(n) || ifs || this.implicit(n));
+  }
+
+  // Every live reference counts here, operators and elements included (`${F#x}`, `${F:?m}`,
+  // `${F[0]}`, which can all pass the written value through); a length `${#F}` cannot. An
+  // indirect `${!N}` reads a name known only at run time: written when any write was recorded;
+  // `${F:+w}` yields w and `${F@Q}` quoted text, never F's value. A
+  // written IFS reaches only an unquoted expansion. A word with no live expansion (`\$F`) reads
+  // nothing. Residual (brief 2026-10-12-extractor-per-reference-expansion-provenance): a mixed-quote
+  // word's literal `'$F'` beside a live `$G` is still read as a reference to F.
+  // `taint` (an assignment's or loop list's value): every live reference counts, the exemptions
+  // below included — `G=${F@Q}` keeps one value that a later unquoted `$G` splits.
+  readsWritten(x, taint) {
+    if (x.literal || !(x.expBare || x.expDouble)) return false;
+    if (x.quoted === 'single' && !mixedExpansion(x)) return false;
+    const ifs = !!x.expBare && this.poison.has('IFS');
+    const re = /\$\{(#?)(!?)([A-Za-z_][A-Za-z0-9_]*)|\$([A-Za-z_][A-Za-z0-9_]*)/g;
+    let m;
+    while ((m = re.exec(x.text))) {
+      if (m[1]) continue;
+      // `${!F@}` / `${!F*}` list variable NAMES (never starting with `-`); `${!N}` reads one.
+      if (m[2]) {
+        if (/^[@*]\}/.test(x.text.slice(re.lastIndex))) continue;
+        if (this.poisonAll || ifs || this.poison.size) return true;
+        // Written unless every literal value of N is a plain name neither written nor implicit: an N
+        // with no literal value, or one holding a subscript, an expansion or a substitution
+        // (`N='_[0]'`, `N=$M`), can name anything (`N=_; git reset ${!N}` reads `$_`).
+        if (!this.indirectPlain(m[3])) return true;
+        continue;
+      }
+      const n = m[3] || m[4];
+      // `${F:+w}` / `${F+w}` yield w (scanned on its own), never F's value; `${F@a}` yields
+      // attribute letters. In a word with no unquoted expansion, `${F@Q}`, `@K`, `@A` yield quoted
+      // text or a declare command, never an option; unquoted, their fields split (`'x --force y'`).
+      const rest = x.text.slice(re.lastIndex);
+      if (!taint && m[3] && (/^(?::?\+|@a\})/.test(rest) || (!x.expBare && /^@[QKA]\}/.test(rest)))) continue;
+      if (this.poisonAll || ifs || this.poison.has(n) || this.implicit(n)) return true;
+    }
+    return false;
+  }
+
+  readsName(x, test) {
+    if (x.literal || x.quoted === 'single' && !mixedExpansion(x)) return false;
+    if (!x.text.includes('$')) return false;
+    const re = new RegExp(REF_RE.source, 'g');
+    let m;
+    while ((m = re.exec(x.text))) if (test(m[1] || m[4])) return true;
+    return false;
+  }
+
   recordAssignments(words) {
     if (words.length && words[0].generated) return;
+    // A head taken from a value behind a wrapper that runs no builtin (`env $R F`): fillHead /
+    // resolveHead marked it, and its writes are not this shell's.
+    if (!(words.length && words[0].noWrite)) this.recordWrites(words);
     let i = 0;
     while (i < words.length && LEADING_KEYWORDS.has(words[i].text)) i++;
     const w0 = words[i];
@@ -774,6 +1451,8 @@ class Extractor {
         /^[A-Za-z_][A-Za-z0-9_]*$/.test(words[i + 1].text)) {
       // Each list word as the loop sees it: `for f in "$@"` takes the positionals.
       for (const v of words.slice(i + 3)) {
+        if (this.readsWritten(v, true)) this.poison.add(words[i + 1].text);
+        this.recordFlow(words[i + 1].text, v);
         for (const a of this.expandWord(v)) {
           if (a.unknown) this.assign(words[i + 1].text, v.text, ['?']);
           else for (const part of a.parts) this.assign(words[i + 1].text, part, v.subs, !v.expBare && !v.expDouble);
@@ -788,12 +1467,17 @@ class Extractor {
       for (let k = first; k < i; k++) {
         const m = ASSIGNMENT_SPLIT_RE.exec(words[k].text);
         this.assign(m[1], m[2], words[k].subs, !words[k].expBare && !words[k].expDouble);
+        // A name assigned from a written one is written too (`G=$F` after `read F`).
+        if (this.readsWritten(words[k], true)) this.poison.add(m[1]);
+        this.recordFlow(m[1], words[k]);
       }
     }
     if (i < words.length && DECLARE_COMMANDS.has(words[i].text)) {
       for (const v of words.slice(i + 1)) {
         const m = ASSIGNMENT_SPLIT_RE.exec(v.text);
         if (m) this.assign(m[1], m[2], v.subs, !v.expBare && !v.expDouble);
+        if (m && this.readsWritten(v, true)) this.poison.add(m[1]);
+        if (m) this.recordFlow(m[1], v);
       }
     }
   }
@@ -914,7 +1598,31 @@ class Extractor {
       }
       forms = next.slice(0, MAX_VARIANTS);
     }
-    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk, rp: f.rp }));
+    // A word reading a name an unmodelled write may reach: one more form, after every literal one
+    // (so the cap never cuts a literal form), with each such word left as written and unknown. Not
+    // for a directory change: every consumer keeps the directory its literal forms give.
+    if (!CD_WORDS.has(baseName(w[0].text)) && w.slice(1).some((x) => this.readsAny(x))) {
+      const f = { words: [w[0].text], at: undefined, subst: forms[0].subst.filter((i) => i === 0), unk: forms[0].unk.filter((i) => i === 0), rp: [], wr: [] };
+      for (let i = 1; i < w.length; i++) {
+        const at = f.words.length;
+        if (this.readsAny(w[i])) {
+          f.words.push(w[i].text);
+          f.unk.push(at);
+          if (this.readsWritten(w[i]) && writtenLeads(w[i])) f.wr.push(at);
+          if (f.at === undefined) f.at = at;
+          if (heldSubstitution(w[i])) f.subst.push(at);
+          continue;
+        }
+        const a = this.expandWord(w[i])[0];
+        const idx = a.parts.map((_, k) => at + k);
+        if (a.unknown) { f.unk.push(...(idx.length ? idx : [at])); if (f.at === undefined) f.at = at; }
+        if (heldSubstitution(w[i])) f.subst.push(...idx);
+        f.words.push(...a.parts);
+      }
+      forms.push(f);
+      changed = true;
+    }
+    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk, rp: f.rp, wr: f.wr || [] }));
   }
 
   // judgeHead, top level and bodies alike: a head that is `$NAME` / `${NAME}`, optionally with a
@@ -928,15 +1636,135 @@ class Extractor {
   // different commands. The reference's own quoting comes from the K5 flags (headTokens): a
   // mixed-quote head (`""$G`, `''$G`) is filled like `$G`; a single-quoted `'$G'` (neither flag)
   // is a command literally named `$G` and is never filled.
-  fillHead(w, ctx, via, depth, inBody) {
+  fillHead(w, ctx, via, depth, inBody, prefix = []) {
     const x = w[0];
-    if (!(x.expBare || x.expDouble) || (x.expBare && x.expDouble) || heldSubstitution(x) || this.vars.has('IFS')) return false;
+    if (!(x.expBare || x.expDouble) || (x.expBare && x.expDouble) || heldSubstitution(x)) return false;
     // `$NAME`, `${NAME}`, or either with a literal suffix (`$T/x.sh`) holding no whitespace.
     const m = HEAD_REF_RE.exec(x.text);
     if (!m || /\s/.test(m[3])) return false;
     const name = m[1] || m[2];
     const vals = this.vars.get(name);
-    if (!vals || !vals.length || vals.length > MAX_VARIANTS || vals.some((v) => v.subs.length)) return false;
+    if (!vals || !vals.length) return false;
+    // A head the fill declines stays unknown, but a builtin write any known value runs still
+    // counts (`R=echo; R=read; $R F`, `R=""; R=read`, a literal IFS, a value from a substitution
+    // beside it). Each value's words are scanned for writes only, behind the words written before
+    // the head (`prefix`): `env $R F` runs no builtin, `command $R F` does. A value naming an
+    // assignment or a reserved word is a command of that name (none of them a writer).
+    // Linear: per value list, head quoting and literal IFS (writerMemo), each value is looked at
+    // once. A head's words are the value's split words (bare, on the literal IFS when one is set) or
+    // the whole value (quoted `"$R"`); a suffix joins the LAST word, so a one-word value's head is
+    // checked per use against the writer names, and a longer value's head never changes. Past
+    // DECLINE_WRITERS distinct writer forms every name is written (fail closed), never behind a
+    // wrapper that runs no builtin and never for source / . / cd forms (each writes the same names
+    // whatever its words: one kept). A value whose head (past command / builtin) is eval or trap runs
+    // code the scan cannot see: every name. A list cut back by varsRestore is cut back in the memo
+    // too (each entry keeps its first index), never rescanned from the start. A use already scanned
+    // with the same words is skipped. P27 rescanned every value at every use; P28 keyed the memo by
+    // suffix; P30 rebuilt it after every rollback — each values x uses.
+    const bare = !!x.expBare || (!x.expDouble && x.quoted === 'none');
+    const sfx = m[3];
+    const decline = () => {
+      if (!this.runsBuiltin(prefix)) return false;
+      let ifs = ' \t\n';
+      if (bare && this.vars.has('IFS')) {
+        const iv = this.vars.get('IFS');
+        // One literal value only: an append (`IFS+=:`, recorded as its operand) or an expanded value
+        // (`IFS="$IFS:"`) is not the IFS bash splits with.
+        if (iv.length !== 1 || iv[0].subs.length || !iv[0].lit || this.ifsAppend) { this.poisonAll = true; return false; }
+        ifs = iv[0].text;
+      }
+      // A suffix holding an IFS character can split a one-word value into a command and arguments.
+      if (bare && [...sfx].some((c) => ifs.includes(c))) { this.poisonAll = true; return false; }
+      const split = (t) => (bare && ifs !== '' ? t.split(new RegExp(`[${ifs.replace(/[\\\]^-]/g, '\\$&')}]+`)).filter((p) => p !== '') : [t]);
+      const form = (t) => split(t + sfx).map((p) => (p.includes('$')
+        ? { kind: 'word', text: p, quoted: bare ? 'none' : 'double', [bare ? 'expBare' : 'expDouble']: true, seg: x.seg }
+        : { kind: 'word', text: p, quoted: 'single', seg: x.seg, literal: true }));
+      let byKey = writerMemo.get(vals);
+      if (!byKey) writerMemo.set(vals, (byKey = new Map()));
+      const key = bare ? `b${ifs}` : 'q';
+      const gen = vals.gen || 0;
+      let memo = byKey.get(key);
+      if (!memo) {
+        byKey.set(key, (memo = { gen, n: 0, one: new Map(), oneList: [], multi: [], once: new Map(), onceList: [], seen: new Set(), seenList: [], uses: new Set() }));
+      } else if (memo.gen !== gen) {
+        let cut = memo.n;
+        const cuts = vals.cuts || [];
+        for (let k = cuts.length - 1; k >= 0 && cuts[k].gen > memo.gen; k--) cut = Math.min(cut, cuts[k].len);
+        const drop = (list, del) => { while (list.length && list[list.length - 1].i >= cut) del(list.pop()); };
+        drop(memo.oneList, (e) => memo.one.delete(e.t));
+        drop(memo.multi, () => {});
+        drop(memo.onceList, (e) => memo.once.delete(e.h));
+        drop(memo.seenList, (e) => memo.seen.delete(e.t));
+        memo.n = cut;
+        memo.gen = gen;
+        memo.uses = new Set();
+      }
+      for (; memo.n < vals.length; memo.n++) {
+        const v = vals[memo.n];
+        const i = memo.n;
+        if (v.subs.length) continue;
+        const words = split(v.text);
+        if (words.length === 1) {
+          if (!memo.one.has(words[0])) { memo.one.set(words[0], i); memo.oneList.push({ t: words[0], i }); }
+          continue;
+        }
+        if (!words.length || memo.seen.has(v.text)) continue;
+        const h = words[0];
+        if (!WRITER_HEADS.has(h) && !CODE_HEADS.has(h)) continue;
+        memo.seen.add(v.text);
+        memo.seenList.push({ t: v.text, i });
+        if (ONCE_HEADS.has(h)) {
+          if (!memo.once.has(h)) { memo.once.set(h, v.text); memo.onceList.push({ h, i }); }
+          continue;
+        }
+        memo.multi.push({ t: v.text, i });
+      }
+      const texts = [];
+      let counted = 0;
+      for (const name of DECLINE_NAMES) {
+        const base = sfx === '' ? name : name.length > sfx.length && name.endsWith(sfx) ? name.slice(0, -sfx.length) : null;
+        if (base === null || !memo.one.has(base)) continue;
+        texts.push(base);
+        if (!ONCE_HEADS.has(name)) counted++;
+      }
+      if (counted + memo.multi.length > DECLINE_WRITERS) { this.poisonAll = true; return false; }
+      for (const e of memo.multi) texts.push(e.t);
+      for (const t of memo.once.values()) texts.push(t);
+      const rest = w.slice(1);
+      for (const t of texts) {
+        const ws = split(t + sfx).concat(rest.map((r) => r.text));
+        let j = 0;
+        let wrap = false;
+        for (; j < ws.length; j++) {
+          if (ws[j] === 'command' || ws[j] === 'builtin') { wrap = true; continue; }
+          if (wrap && /^-[pvV]*$|^--$/.test(ws[j])) continue;
+          // A word known only at run time after command / builtin may be an option or eval itself.
+          if (wrap && /[$`]/.test(ws[j])) { this.poisonAll = true; return false; }
+          break;
+        }
+        if (CODE_HEADS.has(ws[j])) { this.poisonAll = true; return false; }
+      }
+      const tok = (t) => `${t.quoted}|${+!!t.expBare}${+!!t.expDouble}${+!!t.literal}|${(t.subs || []).length}|${t.text}`;
+      const use = `${sfx}\0${texts.length}\0${prefix.concat(rest).map(tok).join('\0')}`;
+      if (memo.uses.has(use)) return false;
+      memo.uses.add(use);
+      for (const t of texts) this.recordWrites(prefix.concat(form(t), rest));
+      return false;
+    };
+    // Bash's reading of a body that escapes a `$` is walked as the inner shell's own text (`escInner`,
+    // heredocBody), but a `$NAME` head there that the outer shell spliced in is code bash runs: its
+    // writes still count (scanWrites), and its commands are not listed (fresh-context-13). Before the
+    // fill's own gates: the outer shell splices the text whatever the value count, a literal IFS or a
+    // substitution in a value (fresh-context-14). The head is then declined, left as written and
+    // completed at run time: filled, every use carried the value's whole text as one word, lines x
+    // value length (7,500 bytes became 4.5 MB of records; pass 36).
+    if (this.inner && this.escInner && vals.some((v) => v.subs.length || !plainValue(v.text + m[3]))) {
+      // A value a substitution made is code no walk can see, as an opaque eval body is: every name.
+      if (vals.some((v) => v.subs.length)) this.poisonAll = true;
+      this.scanWrites(name, vals, m[3], via, depth);
+      return decline();
+    }
+    if (vals.length > MAX_VARIANTS || this.vars.has('IFS') || vals.some((v) => v.subs.length)) return decline();
     // Possibly spliced in as text by the outer shell (`eval "$S"`) and not plain words: every
     // reading of every value, as alternatives (readings, alternatives).
     if (!this.inner && vals.some((v) => !plainValue(v.text + m[3]))) {
@@ -954,13 +1782,21 @@ class Extractor {
     }
     const forms = vals.map((v) => headTokens(x, v.text + m[3]));
     if (forms.some((f) => !f.length || ASSIGNMENT_SPLIT_RE.test(f[0].text) || LEADING_KEYWORDS.has(f[0].text) ||
-        f.some((p) => /[$`]/.test(p.text)))) return false;
+        f.some((p) => /[$`]/.test(p.text)))) return decline();
     // Values naming DIFFERENT commands (`G=echo` or `G=cd`) are not alternative forms of one
     // command: a consumer reading `alt` as "same command, other value" would drop the cwd the
-    // non-cd value leaves in place. Such a head stays unknown.
-    if (new Set(forms.map((f) => f[0].text)).size > 1) return false;
+    // non-cd value leaves in place. Such a head stays unknown, but a builtin write any value runs
+    // still counts (`R=echo; R=read; $R F`): each value's words are scanned for writes only.
+    if (new Set(forms.map((f) => f[0].text)).size > 1) return decline();
     forms.forEach((head, k) => {
       const start = this.commands.length;
+      // Behind a wrapper the words as written decide whether a builtin runs (`env $R F` with
+      // R=read writes nothing): the walk below sees only the value's words, so its write scan is
+      // skipped (noWrite) and this one, with the prefix, stands in.
+      if (prefix.length) {
+        this.recordWrites(prefix.concat(head, w.slice(1)));
+        head = [{ ...head[0], noWrite: true }].concat(head.slice(1));
+      }
       this.command(head.concat(w.slice(1)), ctx, via.concat(`$${name}`), depth + 1, inBody);
       if (k > 0 && this.commands.length > start) this.commands[start].alt = true;
     });
@@ -976,7 +1812,7 @@ class Extractor {
   // which bash would not do (it runs `A=1`); the stripped reading only adds refusals.
   // Returns false when any value is unknown or names the head again (`G='$G x'`), and the
   // caller reports the body opaque.
-  resolveHead(w, ctx, via, depth, inBody) {
+  resolveHead(w, ctx, via, depth, inBody, prefix = []) {
     const x = w[0];
     const m = HEAD_REF_RE.exec(x.text);
     if (!m || (x.subs || []).length) return false;
@@ -985,6 +1821,18 @@ class Extractor {
     if (this.vars.has('IFS')) return false;
     const values = this.vars.get(name);
     if (!values || !values.length || this.resolving.includes(name)) return false;
+    // Bash's reading of a body that escapes a `$` (escInner): a spliced head whose values are not
+    // plain words is code the outer shell splices in; its writes are scanned (scanWrites) and the
+    // head is taken as read: its commands are not listed, as under judgeHead (stated, HEAD-equal: the
+    // raw reading HEAD walks still lists them where it sees the line), and it is not opaque either,
+    // which the deny check would refuse. Walked per use instead, a value that assigns its own name grew
+    // the table at every use (pass 37: 150 such values used 150 times, 2 KB, took the deny check past
+    // 5 s; HEAD never reads these lines).
+    if (this.inner && this.escInner && values.some((v) => v.subs.length || !plainValue(v.text + m[3]))) {
+      if (values.some((v) => v.subs.length)) this.poisonAll = true;
+      this.scanWrites(name, values, m[3], via, depth);
+      return true;
+    }
     // A value read from files is the file residual; the literal values are still walked.
     if (values.some((v) => v.subs.length && !this.fileReadOnly(v.subs))) return false;
     if (values.some((v) => v.subs.length)) this.markers.add('file-residual');
@@ -993,7 +1841,11 @@ class Extractor {
       this.opaque.push({ via, text: w.map((t) => t.text).join(' '), reason: 'nesting too deep' });
       return true;
     }
-    const alts = values.filter((v) => !v.subs.length).flatMap((v) => this.readings(x, v.text + m[3], v.lit));
+    // Behind a wrapper that runs no builtin (`env $R F`) a value's head runs no write here. A value
+    // parsed as code there still counts its writes (stated, fail closed).
+    const ext = !this.runsBuiltin(prefix);
+    const alts = values.filter((v) => !v.subs.length).flatMap((v) => this.readings(x, v.text + m[3], v.lit))
+      .map((a) => (ext && a.head && a.head.length ? { head: [{ ...a.head[0], noWrite: true }].concat(a.head.slice(1)) } : a));
     const sub = via.concat(`$${name}`);
     this.resolving.push(name);
     try {
@@ -1009,6 +1861,11 @@ class Extractor {
         }
       }
     } finally { this.resolving.pop(); }
+    // An unmodelled write may have replaced every value walked above: the head is also unknown.
+    if (this.poisoned(name)) {
+      this.markers.add('opaque');
+      this.opaque.push({ via, text: w.map((t) => t.text).join(' '), reason: 'unmodelled write' });
+    }
     return true;
   }
 
@@ -1067,6 +1924,53 @@ class Extractor {
   // A `$NAME` head the outer shell spliced into a body as TEXT (`eval "$S"`, `bash -c "$S x"`),
   // whose value is not plain words: the value is parsed as code, as the inner shell parses it,
   // and the words after the head stay as tokenized: a marker word stands in for them and
+  // A `$NAME` head's values walked as code for their writes only: what the walk lists (commands,
+  // opaque bodies, redirects, markers, assignments) is rolled back, its marks are kept (F5). Once per
+  // value list, generation, length and suffix, so repeated uses scan once; the assignments roll back
+  // through a journal of their own, never a whole-table mark.
+  // A scan cut short by its cap. Under judgeHead (the git guard) every name is written: fail closed, its
+  // push and reset arms judge the words. The library default reads only bash's heredoc reading here, a
+  // reading HEAD never had: marking every name there made the deny check refuse bodies HEAD allows
+  // (pass 38: 17 uses of a self-assigning value, 94 bytes), so it marks nothing more — never below HEAD,
+  // whose raw reading it keeps.
+  scanTrip() { if (this.opts.judgeHead) this.poisonAll = true; }
+
+  scanWrites(name, vals, sfx, via, depth) {
+    if (this.resolving.includes(name)) return;
+    let seen = scanMemo.get(vals);
+    if (!seen) scanMemo.set(vals, (seen = new Map()));
+    const base = `${this.id}:${vals.gen || 0}:${vals.length}`;
+    let sfxs = seen.get(base);
+    if (!sfxs) seen.set(base, (sfxs = new Set()));
+    if (sfxs.has(sfx)) return;
+    // A new suffix rescans the value; past SCAN_SUFFIXES of them every name is written instead (fail
+    // closed): 650 distinct suffixes on one 9,000-command value took the git guard past 5 s (pass 36).
+    if (sfxs.size >= SCAN_SUFFIXES) { this.scanTrip(); return; }
+    // Past SCAN_BUDGET scans of one value list in one extraction, whatever its generation, every name
+    // is written instead: a value that assigns its own name is cut back and re-generated by each
+    // scan's rollback, so a per-generation memo rescanned it at every use (pass 37: 200 uses of a
+    // self-assigning value over another, 2 KB, took the git guard past 5 s).
+    const total = `${this.id}#`;
+    const count = seen.get(total) || 0;
+    if (count >= SCAN_BUDGET) { this.scanTrip(); return; }
+    seen.set(total, count + 1);
+    sfxs.add(sfx);
+    const n = { c: this.commands.length, o: this.opaque.length, r: this.redirects.length, m: new Set(this.markers) };
+    const outer = this.journal;
+    const j = new Map();
+    this.journal = j;
+    this.resolving.push(name);
+    const saved = this.inner;
+    this.inner = true;
+    try { for (const v of vals.slice()) this.walk(v.text + sfx, via.concat(`$${name}`), depth + 1, true); } finally {
+      this.inner = saved;
+      this.resolving.pop();
+      this.journal = outer;
+      this.journalRestore(j);
+      this.commands.length = n.c; this.opaque.length = n.o; this.redirects.length = n.r; this.markers = n.m;
+    }
+  }
+
   // command() swaps them in on the value's last command (`S=':; git push o'; eval "$S '#' -f"`
   // runs `git push o '#' -f`). A marker that lands in a quote or a heredoc falls back to the
   // joined reading.
@@ -1114,23 +2018,36 @@ class Extractor {
       if (subs && subs.length) {
         this.markers.add('opaque');
         this.opaque.push({ via, text });
+        // An opaque eval / trap body runs in this shell and can write any name.
+        if (!child) this.poisonAll = true;
         return;
       }
       this.walk(text, via, depth + 1, true, scope);
     } finally { this.inner = saved; }
   }
 
-  // True when every substitution only reads files (see the header's residual).
+  // True when every substitution only reads files (see the header's residual). The answer depends
+  // only on the substitution's text (a default-options extraction), so it is kept for the rest of
+  // the top-level extraction: nested readers (`eval "$(… eval "$(…)" …)"`) re-asked by each walk of
+  // each level are analysed once each, not once per walk per level (exponential with RUNTIME WRITES'
+  // second walk: twelve levels took 4.6 s, past the scope guard's 2 s budget).
   fileReadOnly(subs) {
     return subs.every((sub) => {
-      if (/<<|<\(|\/dev\/(?:stdin|fd\/)|\/proc\/self\/fd/.test(sub)) return false;
-      let e;
-      try { e = extractCommands(sub); } catch { return false; }
-      if (e.opaque.length || !e.commands.length || ['body', 'xargs', 'find-exec', 'path-assign'].some((k) => e.markers.has(k))) return false;
-      // One pipeline (`sed -n … f | grep -v x`): its first stage reads a file, the rest the pipe.
-      const pipeline = tokenize(sub).tokens.every((t) => t.kind !== 'sep' || t.text === '|');
-      return e.commands.every((c, k) => readsOnlyFiles(c.words, !pipeline || k === 0));
+      if (fileReadMemo && fileReadMemo.has(sub)) return fileReadMemo.get(sub);
+      const r = this.fileReadOnlyOne(sub);
+      if (fileReadMemo) fileReadMemo.set(sub, r);
+      return r;
     });
+  }
+
+  fileReadOnlyOne(sub) {
+    if (/<<|<\(|\/dev\/(?:stdin|fd\/)|\/proc\/self\/fd/.test(sub)) return false;
+    let e;
+    try { e = extractCommands(sub); } catch { return false; }
+    if (e.opaque.length || !e.commands.length || ['body', 'xargs', 'find-exec', 'path-assign'].some((k) => e.markers.has(k))) return false;
+    // One pipeline (`sed -n … f | grep -v x`): its first stage reads a file, the rest the pipe.
+    const pipeline = tokenize(sub).tokens.every((t) => t.kind !== 'sep' || t.text === '|');
+    return e.commands.every((c, k) => readsOnlyFiles(c.words, !pipeline || k === 0));
   }
 
   walk(str, via, depth, inBody, scope) {
@@ -1139,6 +2056,12 @@ class Extractor {
       this.opaque.push({ via, text: str, reason: 'nesting too deep' });
       return;
     }
+    // The re-walk gate's references, from every text the walk parses (a body's dequoted text
+    // spells `$F` where the string's own text does not: `eval 'x $'"F"`).
+    for (const r of str.matchAll(REF_SCAN_RE)) this.refs.add(r[1]);
+    if (!this.rematch && str.includes('=~')) this.rematch = true;
+    if (!this.indirectSeen && INDIRECT_RE.test(str)) this.indirectSeen = true;
+    if (!this.ifsAppend && /(?:^|[^A-Za-z0-9_])IFS\+=/.test(str)) this.ifsAppend = true;
     const saved = this.scope;
     if (scope !== undefined) this.scope = scope;
     try { this.walkSegments(str, via, depth, inBody); } finally { this.scope = saved; }
@@ -1222,6 +2145,7 @@ class Extractor {
         if (target && target.kind === 'word') {
           k++;
           this.subs(target, via, depth);
+          this.recordDefaults(target);
           if (t.text.endsWith('<<<')) hereStrings.push(target);
           else if (!t.read || t.text.endsWith('<>')) { outs.push(target.text); this.redirects.push(this.redirectRecord(target.text, Boolean((target.subs && target.subs.length) || target.expBare || target.expDouble), t.text, target)); }
           else if (/^0?<$/.test(t.text) && target.procsub !== undefined) stdinProc = target.procsub;
@@ -1258,6 +2182,13 @@ class Extractor {
       return false;
     }
     if (state.inArray) {
+      // The values of `G=( … )` are data, never commands, but each one is a flow into G: a value
+      // reading a written name makes G written (RUNTIME WRITES; `G=("$F")` after `read F`).
+      for (const x of words) {
+        this.recordDefaults(x);
+        if (this.readsWritten(x, true)) this.poison.add(state.arrayName);
+        this.recordFlow(state.arrayName, x);
+      }
       if (sepHere === ')') state.inArray = false;
       return false;
     }
@@ -1276,7 +2207,10 @@ class Extractor {
       state.expectPattern = sepHere !== ')';
       return true;
     }
-    if (words.length && ARRAY_OPEN_RE.test(words[words.length - 1].text) && sepHere === '(') state.inArray = true;
+    if (words.length && ARRAY_OPEN_RE.test(words[words.length - 1].text) && sepHere === '(') {
+      state.inArray = true;
+      state.arrayName = words[words.length - 1].text.replace(/\+?=$/, '');
+    }
     if (leadText === '[[' && !words.some((x) => x.text === ']]')) state.inTest = true;
     if (!words.length) return false;
     const ctx = { heredocs, hereStrings, outs, dups, s, bySeg, sepAfter, segWords, stdinProc, heredocsOf: (q) => heredocsBySeg.get(q) || [] };
@@ -1317,15 +2251,22 @@ class Extractor {
     const w = st.words;
     const headText = w[0].text;
     // judgeHead: a `$NAME` head naming same-string literals is filled, at any depth (fillHead).
-    if (this.opts.judgeHead && depth < MAX_DEPTH && this.fillHead(w, ctx, via, depth, inBody)) return;
+    let poisonAlt = false;
+    if (this.opts.judgeHead && depth < MAX_DEPTH && this.fillHead(w, ctx, via, depth, inBody, words.slice(0, Math.max(0, words.indexOf(w[0]))))) {
+      // An unmodelled write may have replaced the values filled above: the head is also listed unknown.
+      const hm = HEAD_REF_RE.exec(headText);
+      if (!hm || !this.poisoned(hm[1] || hm[2])) return;
+      poisonAlt = true;
+    }
     // A runtime-built head inside a body: the command that will run is not knowable. A head
     // word taken literally from a value (headTokens) is the command's name, `$` and all.
     if (inBody && !w[0].literal && (headText.includes('$') || headText.includes('`') || (headText === '' && (w[0].subs || []).length))) {
       // judgeHead: fillHead already took what it can; resolveHead's policy (each value walked,
       // file-read values skipped) is the library default's.
-      if (!this.opts.judgeHead && this.resolveHead(w, ctx, via, depth, inBody)) return;
+      if (!this.opts.judgeHead && this.resolveHead(w, ctx, via, depth, inBody, words.slice(0, Math.max(0, words.indexOf(w[0]))))) return;
       this.markers.add('opaque');
       this.opaque.push({ via, text: w.map((x) => x.text).join(' ') });
+      if (via[via.length - 1] === 'eval') this.poisonAll = true;
       // judgeHead: the command is still listed, its head unknown (argForms), so its arguments
       // can be judged; the `--scoped` stream carries no opaque list.
       if (!this.opts.judgeHead) return;
@@ -1353,11 +2294,12 @@ class Extractor {
       // w[0] as written (a `$NAME` head was already taken by fillHead under judgeHead).
       this.argForms(w).forEach((f, k) => {
         const entry = { words: f.words, via: f.changed ? via.concat('expanded') : via, scope: this.scope };
-        if (k > 0) entry.alt = true;
+        if (k > 0 || poisonAlt) entry.alt = true;
         if (f.unresolvedAt !== undefined) entry.unresolvedAt = f.unresolvedAt;
         if (f.subst.length) entry.subst = f.subst;
         const unknown = indexUnion(f.subst, f.unk, f.unresolvedAt === undefined ? [] : [f.unresolvedAt]);
         if (unknown.length) entry.unknown = unknown;
+        if (f.wr.length) entry.written = f.wr;
         if (f.rp.length) entry.revParse = f.rp;
         if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
         if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
@@ -1424,7 +2366,7 @@ class Extractor {
       const src = reconstructedScript(firstSegmentWords(ctx.stdinProc));
       if (src) this.body(pre + src.text, src.subs, via.concat(`${head} < <()`), depth, true);
     }
-    for (const h of ctx.heredocs) this.body(pre + h.text, [], via.concat(`${head} <<`), depth, true, !!h.quoted);
+    for (const h of ctx.heredocs) this.heredocBody(pre, h, via.concat(`${head} <<`), depth);
     for (const hs of ctx.hereStrings) this.body(pre + hs.text, hs.subs, via.concat(`${head} <<<`), depth, true, unexpanded([hs]));
     // stdin piped from the preceding segment, when that segment is an echo / printf.
     let p = ctx.s - 1;
@@ -1441,8 +2383,88 @@ class Extractor {
     // `cat <<EOF | sh`: a cat with no file operand passes its heredoc on.
     const pw = ctx.segWords(p).map((x) => x.text);
     if (!src && pw.length && baseName(pw[0]) === 'cat' && pw.slice(1).every((x) => x === '-' || x.startsWith('-')) && ctx.heredocsOf) {
-      for (const h of ctx.heredocsOf(p)) this.body(pre + h.text, [], via.concat(`cat << | ${head}`), depth, true, !!h.quoted);
+      for (const h of ctx.heredocsOf(p)) this.heredocBody(pre, h, via.concat(`cat << | ${head}`), depth);
     }
+  }
+
+  // A heredoc fed to a shell. The raw text is walked (as before), and the text bash's own reading
+  // gives: a quoted tag, or one escaped by a backslash anywhere (`<<\EOF`, `<<E\OF`: the
+  // tokenizer's `tagEscaped`, its `quoted` is false), hands the body on as it is, so the raw walk
+  // is bash's reading too; an unquoted one hands it on unescaped (heredocText), walked beside the
+  // raw text, both readings counting. Stated: an unquoted body's `\;` (bash runs only echo) stays
+  // refused, as at HEAD. Two chains, each followed through every nesting level and never mixed:
+  // HEAD's raw chain (`heredocRawOnly`, a nested unquoted body walked raw only) and bash's chain
+  // (`heredocUnescaped`, a nested unquoted body walked unescaped only), so the walks grow with depth
+  // and never with depth squared (P33 to P35 walked an unescaped reading off every raw level, for
+  // an escaped tag the tokenizer could not see: eight nested heredocs at 277 KB took the git guard
+  // past its 5 s hook timeout and the rm scope guard past its 2 s budget). An escaped tag inside
+  // bash's chain is read raw, as bash reads it (P35 unescaped it). Bash's chain leaves the variable
+  // table as HEAD's raw chain leaves it: its assignments are rolled back when its outermost walk ends
+  // (its marks are kept, F5). The unescaped text can hold an assignment the raw text does not
+  // (`\\IFS=x` is the word `\IFS=x` raw, `IFS=x` unescaped; bash's inner shell runs a command of that
+  // name): P33–P36 kept it, so a literal IFS or a 17th value made a later top-level `git reset $F`
+  // unknown and unjudged where HEAD blocks (fresh-context-10).
+  heredocBody(pre, h, via, depth) {
+    const u = h.quoted || h.tagEscaped ? h.text : heredocText(h);
+    if (u === h.text) { this.body(pre + h.text, [], via, depth, true, !!h.quoted); return; }
+    const raw = this.heredocRawOnly;
+    const unescaped = this.heredocUnescaped;
+    const rawStart = this.commands.length;
+    if (!unescaped) {
+      this.heredocRawOnly = true;
+      try { this.body(pre + h.text, [], via, depth, true, false); } finally { this.heredocRawOnly = raw; }
+    }
+    if (raw) return;
+    // The outermost walk of bash's chain journals what it assigns (P37 marked the whole table per
+    // heredoc: names x heredocs, 58 KB past the scope guard's budget, fresh-context-11) and flags the
+    // records it adds `unescaped`: a second reading of text the raw chain already read, which
+    // gh-issue-write leaves out of its count of parsed `gh api` calls, as it does `alt` forms.
+    const outer = !unescaped;
+    const saved = this.journal;
+    const start = this.commands.length;
+    if (outer) this.journal = new Map();
+    this.heredocUnescaped = true;
+    // A body holding an escaped `\$` hands that `$` to the inner shell as its own reference, which the
+    // inner shell only word-splits (it was never spliced in as text): bash's reading of such a body is
+    // walked as the inner shell's own text (`inner`: no code readings). P36–P38 read every `$NAME`
+    // head there as spliced code, so 50 `\$S` lines over a 64-command S became 3,300 records and the
+    // git guard ran past its 5 s timeout on 494 bytes (fresh-context-12; HEAD 75 ms). A spliced `$X`
+    // in the same body keeps its code reading in the raw chain.
+    const esc = escapesDollar(h);
+    const savedEsc = this.escInner;
+    if (esc) this.escInner = true;
+    try { this.body(pre + u, [], via, depth, true, esc); } finally {
+      this.escInner = savedEsc;
+      this.heredocUnescaped = unescaped;
+      if (outer) {
+        const j = this.journal;
+        this.journal = saved;
+        this.journalRestore(j);
+        for (let k = start; k < this.commands.length; k++) this.commands[k].unescaped = true;
+        this.dropChainTwins(rawStart, start);
+      }
+    }
+  }
+
+  // A record of bash's chain the raw chain of the same heredoc already holds, word for word and flag
+  // for flag, tells no consumer anything new: where neither chain changes directory both are judged
+  // from the same one. Dropped, so a body the two readings parse alike is not judged twice — a
+  // spliced `$S` over a 64-command value, 50 times, took the git guard to 17 s (HEAD 5.4 s, its own
+  // record count; fresh-context-12). Records are compared after the scope id only: `via` is read by
+  // gh-issue-write and the deny check (`xargs` before a call; a backslash-newline joins lines only in
+  // bash's reading, fresh-context-13).
+  dropChainTwins(rawStart, start) {
+    const cds = (c) => CD_WORDS.has(c.words[0]);
+    for (let k = rawStart; k < this.commands.length; k++) if (cds(this.commands[k])) return;
+    // NUL never occurs in a word; the structured fields are rare and serialised only when present.
+    const j = (x) => (x === undefined ? '' : JSON.stringify(x));
+    const key = (c) => `${c.words.join('\0')}\u0001${c.alt ? 1 : 0}\u0001${(c.unknown || []).join(',')}\u0001${(c.written || []).join(',')}` +
+      `\u0001${(c.subst || []).join(',')}\u0001${c.unresolvedAt}\u0001${j(c.revParse)}\u0001${j(c.out)}\u0001${j(c.dups)}\u0001${(c.via || []).join('\0')}`;
+    const seen = new Set();
+    for (let k = rawStart; k < start; k++) seen.add(key(this.commands[k]));
+    let w = start;
+    for (let k = start; k < this.commands.length; k++) if (!seen.has(key(this.commands[k]))) this.commands[w++] = this.commands[k];
+    this.commands.length = w;
   }
 
   xargs(ops, via, depth) {
@@ -1506,6 +2528,23 @@ function mergeCtx(a, b) {
 // True when a value parses as the words whitespace splits it into: no quote, escape, expansion,
 // substitution, separator, redirection or other syntax. Parsing such a value as code and
 // word-splitting it give the same words.
+// An unquoted heredoc's text as the outer shell hands it on: a backslash before `$`, a backquote or
+// a backslash is removed, and a backslash-newline joins lines (`\$F` reaches the inner shell as $F).
+// The body escapes a `$` (`\$F`), read in the same one pass as heredocText (`\\$F` escapes the
+// backslash, and its `$` is the outer shell's).
+function escapesDollar(h) {
+  if (h.quoted) return false;
+  let found = false;
+  h.text.replace(/\\([$`\\\n])/g, (_, c) => { if (c === '$') found = true; return ''; });
+  return found;
+}
+
+function heredocText(h) {
+  // One pass, left to right, as bash reads it: `\\` then a newline is an escaped backslash and a
+  // line break, never a joined line (P28 joined first: `echo \\\\` swallowed the next line).
+  return h.quoted ? h.text : h.text.replace(/\\([$`\\\n])/g, (_, c) => (c === '\n' ? '' : c));
+}
+
 function plainValue(text) {
   const { tokens } = tokenize(text);
   return tokens.every((t) => t.kind === 'word' && t.quoted === 'none' && !(t.subs || []).length &&
@@ -1543,6 +2582,16 @@ function headTokens(x, text, lit) {
 // tokenizer's K5 flags: `expBare`, a `$` from an unquoted fragment; `expDouble`, from a
 // double-quoted one. `'-'$F` (single-first, bare `$F`) and `""$X` (double-first, bare `$X`) are
 // mixed; a purely single-quoted `'$A'` is not. Fail-closed: it only ever makes a word unknown.
+// Whether a written value in word x can begin a field the command sees, or follow a `:` (a
+// refspec's destination): the word starts with the reference, or an expansion in it is unquoted
+// (word splitting can start a new field anywhere: `prefix$F` with F='ok --hard'), or a `:$`.
+// `"prefix$F"` and `--repo="$R"` cannot.
+// A single-first word (`''"$F"`) counts too: its live expansion can lead it. (`'$F'"$G"`, a literal
+// `$F` before a live `$G`, reads the same — the per-reference-provenance brief's residual.)
+function writtenLeads(x) {
+  return !!x.expBare || x.text.startsWith('$') || x.text.includes(':$');
+}
+
 function mixedExpansion(x) {
   return (x.quoted === 'single' && !!(x.expBare || x.expDouble)) || (x.quoted === 'double' && !!x.expBare);
 }
@@ -1616,9 +2665,82 @@ function emptyCtx() {
   return { heredocs: [], hereStrings: [], s: 0, bySeg: new Map(), sepAfter: new Map(), segWords: () => [] };
 }
 
+// fileReadOnly's answers for one top-level extraction (null outside one).
+let fileReadMemo = null;
+
 function extractCommands(str, opts) {
-  const ex = new Extractor(opts || {});
-  ex.walk(String(str), [], 0, false);
+  const top = fileReadMemo === null;
+  if (top) fileReadMemo = new Map();
+  try { return extractOnce(str, opts); } finally { if (top) fileReadMemo = null; }
+}
+
+function extractOnce(str, opts) {
+  const s = String(str);
+  let ex = new Extractor(opts || {});
+  const rematch = s.includes('=~');
+  ex.rematch = rematch;
+  ex.walk(s, [], 0, false);
+  // RUNTIME WRITES are flow-blind (ruling F4): a write later in the string — a loop's back edge,
+  // `for …; do git reset $F; read F; done` — reaches an earlier reference too, and a name it makes
+  // written makes written every name assigned from it (`G=$F` before `read F`). After each walk the
+  // written set is closed over the walk's assignment flows in memory; while a written name is
+  // referenced somewhere in the string, walk again with that closed set seeded, until a walk adds
+  // nothing (typically one re-walk, whatever a chain's length). Past the cap every name is written.
+  // Both steps are linear: the closure follows reverse flow edges from a work queue (a name is
+  // queued once), and the string is scanned once for the names it references.
+  const close = (e) => {
+    if (e.poisonAll) return;
+    const readers = new Map();
+    const indirect = [];
+    for (const [t, src] of e.flows) {
+      for (const n of src) {
+        if (n === '*') { indirect.push(t); continue; }
+        if (!readers.has(n)) readers.set(n, []);
+        readers.get(n).push(t);
+      }
+    }
+    const queue = [...e.poison];
+    const add = (t) => { if (!e.poison.has(t)) { e.poison.add(t); queue.push(t); } };
+    // A name assigned from an implicit write (`G=$_`, or `G=${!N}` with N naming `_`) is written too.
+    for (const t of IMPLICIT_WRITES) if (e.implicit(t)) for (const r of readers.get(t) || []) add(r);
+    for (const [k, rs] of readers) {
+      if (k[0] !== '!') continue;
+      const sums = [nameSummary(e.vars.get(k.slice(1))), nameSummary(e.chainVars.get(k.slice(1))), e.laterVars && nameSummary(e.laterVars.get(k.slice(1)))];
+      if (sums.some((x) => x && IMPLICIT_WRITES.some((t) => e.implicit(t) && x.names.has(t)))) for (const r of rs) add(r);
+    }
+    // `${!N}` reads a name known only at run time: written once anything is.
+    if (e.poison.size) for (const t of indirect) add(t);
+    while (queue.length) for (const t of readers.get(queue.pop()) || []) add(t);
+  };
+  const refNames = new Set();
+  for (const m of s.matchAll(REF_SCAN_RE)) refNames.add(m[1]);
+  // A written name is READ by a reference to it, and also by references that never spell it: a
+  // written IFS splits every unquoted expansion, and an indirect `${!N}` may name anything written.
+  const indirectRef = INDIRECT_RE.test(s);
+  const refd = (e) => e.poisonAll || e.sourced ||
+    (e.poison.size > 0 && (indirectRef || e.indirectSeen)) ||
+    // An indirect reference: one walk more with the whole table, for an N assigned after it.
+    ((indirectRef || e.indirectSeen) && !e.laterVars) || (e.poison.has('IFS') && (refNames.size > 0 || e.refs.size > 0)) ||
+    // `=~` seen only in a walked body (`eval '[[ … =~ … ]]'`) after a BASH_REMATCH reference: once more.
+    (e.rematch && !rematch && !e.rematchSeeded && (refNames.has('BASH_REMATCH') || e.refs.has('BASH_REMATCH') || indirectRef || e.indirectSeen)) ||
+    [...e.poison].some((n) => refNames.has(n) || e.refs.has(n));
+  const size = (e) => e.poison.size + (e.poisonAll ? 1 : 0) + (e.sourced ? 1 : 0);
+  close(ex);
+  for (let pass = 0; refd(ex); pass++) {
+    const seeded = new Extractor(opts || {});
+    seeded.rematch = ex.rematch;
+    // bash's heredoc chain's values too (chainVars): rolled out of the table, still N's values.
+    seeded.laterVars = ex.chainVars.size ? new Map([...ex.vars, ...[...ex.chainVars].map(([k, v]) => [k, (ex.vars.get(k) || []).concat(v)])]) : ex.vars;
+    seeded.rematchSeeded = ex.rematch;
+    seeded.poison = new Set(ex.poison);
+    seeded.poisonAll = ex.poisonAll || pass >= WRITE_PASSES;
+    seeded.sourced = ex.sourced;
+    seeded.walk(s, [], 0, false);
+    close(seeded);
+    const grew = size(seeded) > size(ex);
+    ex = seeded;
+    if (!grew || pass >= WRITE_PASSES) break;
+  }
   return { commands: ex.commands, opaque: ex.opaque, markers: ex.markers, redirects: ex.redirects };
 }
 
@@ -1633,6 +2755,7 @@ function encodeScoped(commands) {
     let field = `${c.scope || '0'}${c.alt ? '+' : ''}`;
     if (c.unknown && c.unknown.length) {
       field += `@${c.unknown.join(',')}`;
+      if (c.written && c.written.length) field += c.written.map((i) => `,~${i}`).join('');
       if (c.revParse && c.revParse.length) field += `,#${Buffer.from(JSON.stringify(c.revParse), 'utf8').toString('base64')}`;
     }
     out += `${field}\0`;
@@ -1668,7 +2791,8 @@ if (require.main === module) {
       }
       const { commands, opaque } = extractCommands(input);
       if (process.argv.includes('--json')) {
-        const pick = ({ words, via, scope, alt, unresolvedAt, subst, unknown }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown });
+        // `unescaped` (2026-10-14): a record of bash's heredoc chain, a second reading (gh-issue-write).
+        const pick = ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped });
         process.stdout.write(JSON.stringify({ commands: commands.map(pick), opaque }));
         return;
       }
