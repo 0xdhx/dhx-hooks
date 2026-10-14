@@ -12,10 +12,22 @@ Kept: entry type, isMeta/isSidechain, timestamp, message.id, assistant text
 blocks, tool_use name/id, and the widget's full input. Dropped or replaced: the
 operator's prompt (a placeholder), thinking blocks, every other tool's input
 (`{}`) and every tool_result body (`[elided]`) — the parser reads none of them,
-and they are where file contents and secrets would sit.
+and they are where file contents and secrets would sit. Private report paths in
+kept text are rewritten to `private report <slug>` (see REPORT_REF).
 """
 import json
+import re
 import sys
+
+# The public mirror (scripts/sync-public-mirror.sh) publishes tests/probes/ but not reports/,
+# and refuses a code line under tests/probes/ that names a private report. Kept text gets the
+# same rewrite the mirror's Class G applies to comment lines. No sweep row in the corpus names
+# a report, so no verdict moves (checked when the rule was added, 2026-10-13).
+REPORT_REF = re.compile(r"(~/repos/[^/\s]+/|cross-repo/)?\breports/(done/)?([0-9-]+-[a-z0-9-]+)\.md\b")
+
+
+def redact(text):
+    return REPORT_REF.sub(r"private report \3", text)
 
 
 def trim(entry, widget=False):
@@ -37,7 +49,7 @@ def trim(entry, widget=False):
         if not isinstance(b, dict):
             continue
         if b.get("type") == "text":
-            blocks.append({"type": "text", "text": b.get("text", "")})
+            blocks.append({"type": "text", "text": redact(b.get("text", ""))})
         elif b.get("type") == "tool_use":
             ask = b.get("name") == "AskUserQuestion"
             blocks.append({"type": "tool_use", "id": b.get("id"), "name": b.get("name"),
