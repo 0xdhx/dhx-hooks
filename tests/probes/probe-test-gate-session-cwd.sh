@@ -69,7 +69,12 @@ cat > "$BAREBIN/python" <<EOF
 case "\$*" in *"--version"*) echo "pytest 0.0.0 (probe stub)"; exit 0 ;; esac
 [ "\${1-}" = "-c" ] && exit 0
 pwd -P >> "$RECORD"
-if [ -e .red ]; then echo "FAILED tests/test_wt.py::test_new - AssertionError"; exit 1; fi
+# The run record the gate's observer plugin writes under real pytest (2026-10-14).
+if [ -e .red ]; then
+  [ -n "\${DHX_TEST_GATE_OBS:-}" ] && printf 'start\\nran\\nfail tests/test_wt.py::test_new\\nend 1\\n' >> "\$DHX_TEST_GATE_OBS"
+  echo "FAILED tests/test_wt.py::test_new - AssertionError"; exit 1
+fi
+[ -n "\${DHX_TEST_GATE_OBS:-}" ] && printf 'start\\ncollected 1\\nran\\nend 0\\n' >> "\$DHX_TEST_GATE_OBS"
 echo "1 passed"
 exit 0
 EOF

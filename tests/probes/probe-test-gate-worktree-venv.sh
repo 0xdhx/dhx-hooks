@@ -49,6 +49,10 @@
 set -u
 
 HOOK="${DHX_TEST_GATE_HOOK_UNDER_TEST:-/home/dhx/repos/hooks/dhx/dhx-test-gate.sh}"
+# Every pytest run carries the gate's run-record plugin (2026-10-14), whose dir
+# the gate puts at the FRONT of PYTHONPATH; the [9] cells pin what the remap adds
+# behind it.
+TG_PLUGIN="$(dirname "$(readlink -f "$HOOK")")/lib/pytest-plugin"
 TMP=$(mktemp -d /tmp/probe-test-gate-wtvenv.XXXXXX)
 [[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
 trap 'rm -rf "$TMP"' EXIT
@@ -242,17 +246,17 @@ printf '%s\n' \
 chmod +x "$P/.venv/bin/python"
 run_hook "$W" s9a "/inherited"
 assert_eq "$(last_interp)" "$P/.venv/bin/python" "[9a] primary tier selected for the remap fixture"
-assert_eq "$(last_pypath)" "$W/src:$W/lib2:/inherited" "[9a] .pth + finder roots remapped to the worktree ahead of the inherited PYTHONPATH (primary-only root and the venv dropped)"
+assert_eq "$(last_pypath)" "$TG_PLUGIN:$W/src:$W/lib2:/inherited" "[9a] .pth + finder roots remapped to the worktree ahead of the inherited PYTHONPATH (primary-only root and the venv dropped)"
 assert_log "$W" "PYTHONPATH prepend (primary editable roots → worktree): $W/src:$W/lib2" "[9a] log records the prepend"
 run_hook "$W" s9b
-assert_eq "$(last_pypath)" "$W/src:$W/lib2" "[9b] no inherited PYTHONPATH → exactly the remapped roots"
+assert_eq "$(last_pypath)" "$TG_PLUGIN:$W/src:$W/lib2" "[9b] no inherited PYTHONPATH → exactly the remapped roots (behind the plugin dir)"
 stub "$W/.venv/bin/python"
 run_hook "$W" s9c "/inherited"
-assert_eq "$(last_pypath)" "/inherited" "[9c] own tier → no remap, PYTHONPATH untouched"
+assert_eq "$(last_pypath)" "$TG_PLUGIN:/inherited" "[9c] own tier → no remap, the inherited PYTHONPATH kept behind the plugin dir"
 new_pair P W s9d
 stub "$P/.venv/bin/python"
 run_hook "$W" s9d
-assert_eq "$(last_pypath)" "<unset>" "[9d] primary tier, nothing to remap → PYTHONPATH stays unset"
+assert_eq "$(last_pypath)" "$TG_PLUGIN" "[9d] primary tier, nothing to remap → only the plugin dir (no remap entry, no empty entry)"
 
 # ----------------------------------------------------------------------------
 # [11] subproject session: the offset inside the worktree carries to the primary

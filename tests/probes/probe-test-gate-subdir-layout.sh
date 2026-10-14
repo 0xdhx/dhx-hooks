@@ -15,8 +15,9 @@
 #     config rootdir (walking up from target) and passes the remainder as a
 #     RELATIVE arg — reproducing `cd <config-dir> && pytest <rel>`.
 #   - target-is-file/nodeid: unchanged append-as-arg, cwd = repo root.
-#   - #5 cache alignment: the --last-failed branch keys on the EFFECTIVE
-#     rootdir's .pytest_cache, not the repo-root cache.
+#   - #5 cache alignment: the cache probe (`--failed-first` on the sweep since
+#     2026-10-14) keys on the EFFECTIVE rootdir's .pytest_cache, not the
+#     repo-root cache.
 #   - regression: a normal root-layout pytest repo is unaffected (cwd = root,
 #     no discovery, no cd).
 #
@@ -213,10 +214,11 @@ assert_cwd "$PROJ" "$PROJ" "[6] ran from repo root for a file/node-id target"
 assert_argv_has "$PROJ" "tests/test_x.py::test_foo" "[6] appended the node-id as an arg"
 
 # ----------------------------------------------------------------------------
-# S7 — #5 cache alignment. Auto-discovered subdir; the --last-failed branch must
+# S7 — #5 cache alignment. Auto-discovered subdir; the cache probe (which adds
+#      `--failed-first` to the sweep, 2026-10-14; `--last-failed` before) must
 #      key on the SUBDIR's .pytest_cache, not the repo-root one.
-#   7a: subdir has .pytest_cache, root does NOT → --last-failed taken.
-#   7b: stale root .pytest_cache, subdir has none → full suite (no --last-failed).
+#   7a: subdir has .pytest_cache, root does NOT → --failed-first taken.
+#   7b: stale root .pytest_cache, subdir has none → no --failed-first.
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(new_project s7a)
@@ -227,7 +229,7 @@ stub_python "$PROJ" 0 "no tests ran"
 set_source_flag s7a
 run_hook "$PROJ" s7a
 assert_exit 0 "[7a] subdir cache present → exit 0"
-assert_argv_has "$PROJ" "--last-failed" "[7a] cache probe keyed on the subdir rootdir cache"
+assert_argv_has "$PROJ" "--failed-first" "[7a] cache probe keyed on the subdir rootdir cache"
 
 clear_state
 PROJ=$(new_project s7b)
@@ -239,7 +241,7 @@ stub_python "$PROJ" 0 ""
 set_source_flag s7b
 run_hook "$PROJ" s7b
 assert_exit 0 "[7b] stale root cache, subdir none → exit 0"
-assert_argv_lacks "$PROJ" "--last-failed" "[7b] stale root cache did NOT trigger --last-failed (probe on rootdir)"
+assert_argv_lacks "$PROJ" "--failed-first" "[7b] stale root cache did NOT trigger --failed-first (probe on rootdir)"
 
 # ----------------------------------------------------------------------------
 # S8 — regression: root-layout pytest repo is unaffected (cwd = root, no cd).

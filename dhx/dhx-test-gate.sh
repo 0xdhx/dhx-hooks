@@ -32,10 +32,21 @@
 #   { "enabled": true,
 #     "target": "tests/test_unit",
 #     "memory_max": "4G",
-#     "runtime_max_sec": 60 }
+#     "runtime_max_sec": 60,
+#     "sweep": true }
 #   `target` semantics (2026-05-29): a directory → the gate runs from that
 #   dir's pytest rootdir (cd <rootdir> && pytest <rel-target>); a file /
 #   node-id / glob → appended as a path arg with cwd = repo root.
+#   `sweep` (2026-10-14, pytest only): false = the project accepts sampling — a
+#   stop whose writes map to tests runs just those, and says so.
+#
+# pytest verdicts (2026-10-14): the tests named after this turn's writes run
+# first, then the whole scope in the budget left (ONE deadline per stop, kept
+# under the hook's own 300 s timeout); a failure the run record saw blocks even
+# after a budget kill or an exit 0, and every stop that did not fully verify
+# (killed, nothing ran, stopped early, sampled, observer off, an ambiguous
+# record, writes the run cannot cover or never ran) carries one systemMessage
+# notice. See `# --- pytest: selected tests, then the sweep`.
 #
 # Opt-out cascade (highest precedence first):
 #   1. DHX_SKIP_TEST_GATE=1 env
@@ -173,6 +184,9 @@ SOURCE_FLAG="$_TMPDIR/claude-source-dirty-${SESSION_ID}.flag"
 TARGET_OUTCOME="launch"   # launch | retarget | foreign | unresolved
 TARGET_NOTE=""
 TARGET_MSG=""
+# This turn's written paths (absolute) and the checkout each landed in; WRITTEN
+# keeps those in the verified checkout — the pytest branch selects from them.
+_W_PATHS=(); _W_TOPS=(); WRITTEN=()
 
 # _checkout_of PATH — print the checkout toplevel holding PATH (its nearest
 # existing ancestor: a written file's dir can be gone by Stop) when that
@@ -218,6 +232,7 @@ if [ -n "$_L_COMMON" ]; then
       _SAW_PATH=1
       case "$_p" in /*) ;; *) _p="${_CWD:-$LAUNCH_DIR}/$_p" ;; esac
       _t=$(_checkout_of "${_p%/*}") || continue
+      _W_PATHS+=("$_p"); _W_TOPS+=("$_t")
       _keep=()
       for _k in "${_TOPS[@]}"; do [ "$_k" = "$_t" ] || _keep+=("$_k"); done
       _TOPS=("${_keep[@]}" "$_t")
@@ -248,19 +263,46 @@ if [ -n "$_L_COMMON" ]; then
       TARGET_MSG="[stop-hook] Skipping test-gate: this turn wrote to $_TARGET, but the session's project dir (${_L_PFX%/}) has no counterpart inside that checkout (missing, or a symlink out of it). Run its tests there by hand."
     fi
   fi
+  _i=0
+  while [ "$_i" -lt "${#_W_PATHS[@]}" ]; do
+    [ "${_W_TOPS[$_i]}" = "${_TARGET:-$_L_TOP}" ] && WRITTEN+=("${_W_PATHS[$_i]}")
+    _i=$((_i + 1))
+  done
   log "Target: outcome=$TARGET_OUTCOME project_dir=$PROJECT_DIR cwd=${_CWD:-<none>} written_checkouts=${#_TOPS[@]}${TARGET_NOTE:+ unverified=$TARGET_NOTE}"
 fi
 
-# Advisory for sibling checkouts this turn also wrote to. Armed just before the
-# runner fires; emitted on exit unless a JSON object already went to stdout
-# (two objects on one stdout would not parse). block_stop folds it into its
-# reason instead.
+# The exit advisory — ONE systemMessage object (two objects on one stdout would
+# not parse), emitted on exit unless a JSON object already went to stdout.
+# Two parts, either may be empty:
+#   - GATE_NOTICE: what this run did not verify (2026-10-14) — a run the budget
+#     stopped with no failure recorded, a run that executed no test, a sampled
+#     stop, written files the run cannot cover. Reasons join with "; ".
+#   - the sibling checkouts this turn also wrote to (armed just before the runner
+#     fires). block_stop folds that one into its reason instead.
 JSON_EMITTED=0
 TARGET_NOTE_ARMED=0
+GATE_NOTICE=""
+GATE_HINT=""
+FLAG_TAKEN=0
+VERIFYING=0   # 1 from the first runner of a stop until its verdict
+_notice() { GATE_NOTICE="${GATE_NOTICE:+$GATE_NOTICE; }$1"; }
 _emit_target_note() {
-  if [ "$TARGET_NOTE_ARMED" = 1 ] && [ "$JSON_EMITTED" = 0 ] && [ -n "$TARGET_NOTE" ]; then
-    jq -nc --arg msg "[stop-hook] test-gate verified $PROJECT_DIR only; this turn also wrote to: $TARGET_NOTE (not verified)." \
-      '{systemMessage:$msg}'
+  local msg=""
+  rm -f "$_TMPDIR/dhx-test-gate-obs.$$".* 2>/dev/null
+  if [ "$FLAG_TAKEN" = 1 ] && [ "$VERIFYING" = 0 ]; then rm -f "$SOURCE_FLAG"; fi
+  [ "$JSON_EMITTED" = 0 ] || return 0
+  if [ -n "$GATE_NOTICE" ]; then
+    msg="[stop-hook] test-gate did not fully verify this turn: $GATE_NOTICE. Allowing stop.${GATE_HINT:+ $GATE_HINT}"
+  fi
+  if [ "$TARGET_NOTE_ARMED" = 1 ] && [ -n "$TARGET_NOTE" ]; then
+    if [ -n "$GATE_NOTICE" ]; then
+      msg="${msg:+$msg }[stop-hook] test-gate ran only in $PROJECT_DIR; this turn also wrote to: $TARGET_NOTE (not verified)."
+    else
+      msg="${msg:+$msg }[stop-hook] test-gate verified $PROJECT_DIR only; this turn also wrote to: $TARGET_NOTE (not verified)."
+    fi
+  fi
+  if [ -n "$msg" ]; then
+    jq -nc --arg msg "$msg" '{systemMessage:$msg}'
   fi
 }
 trap '_emit_target_note' EXIT
@@ -286,6 +328,7 @@ TEST_TARGET=""
 MEM_FROM_CFG=0
 TEST_BUDGET_MEM="${DHX_TEST_GATE_MEM:-4G}"
 TEST_BUDGET_TIME="${DHX_TEST_GATE_RUNTIME:-60}"
+SWEEP=1
 CFG="$PROJECT_DIR/.claude/test-gate.json"
 if [ -f "$CFG" ]; then
   # NOTE: read `.enabled` directly — `jq '.enabled // true'` is wrong because
@@ -310,6 +353,10 @@ if [ -f "$CFG" ]; then
   # all. Type-check matches the interceptor's `if type == "string"` reader.
   CFG_MEM_PRESENT=$(jq -r 'if (.memory_max | type) == "string" then "1" else "0" end' \
                       "$CFG" 2>/dev/null)
+  # `"sweep": false` — the project accepts sampling: a pytest stop whose writes
+  # map to tests runs only those (announced as sampled). Read `.sweep` directly
+  # for the same `//`-eats-false reason as `.enabled` above.
+  [ "$(jq -r '.sweep' "$CFG" 2>/dev/null)" = "false" ] && SWEEP=0
   [ -n "$CFG_TARGET" ] && TEST_TARGET="$CFG_TARGET"
   [ -n "$CFG_MEM" ]    && { TEST_BUDGET_MEM="$CFG_MEM"
                             [ "$CFG_MEM_PRESENT" = "1" ] && MEM_FROM_CFG=1; }
@@ -324,12 +371,14 @@ if [ "$STOP_ACTIVE" = "true" ]; then
 fi
 
 # --- Guard 2: file-based counter ---
+# The file exists only between a block and the next firing: block_stop writes
+# it, every allow path removes it. It used to be written HERE, before the run —
+# so a gate the hook's own 300 s timeout killed mid-run left it behind, and the
+# next stop allowed silently on "Counter=2" with a fresh failing test in the
+# tree (2026-10-14 review, reproduced). Same loop guard, written only on a block.
 COUNT=$(cat "$COUNTER_FILE" 2>/dev/null || echo "0")
-COUNT=$((COUNT + 1))
-echo "$COUNT" > "$COUNTER_FILE"
-
-if [ "$COUNT" -ge 2 ]; then
-  log "Counter=$COUNT ≥ 2 → allowing stop (secondary guard)"
+if [ "$COUNT" -ge 1 ] 2>/dev/null; then
+  log "Counter=$COUNT: this session's last firing blocked → allowing stop (secondary guard)"
   rm -f "$COUNTER_FILE"
   exit 0
 fi
@@ -341,8 +390,12 @@ if [ ! -f "$SOURCE_FLAG" ]; then
   exit 0
 fi
 
-# Flag exists → source was written. Consume it.
-rm -f "$SOURCE_FLAG"
+# Flag exists → source was written. It is consumed when the gate exits with a
+# verdict (the EXIT trap, _emit_target_note), never mid-verification: a gate
+# killed between its first runner and its verdict keeps it, so the next stop
+# still runs the tests this turn's writes owe (SIGTERM runs the trap with
+# VERIFYING=1 — between the selection and the sweep too; SIGKILL runs nothing).
+FLAG_TAKEN=1
 log "Source files written this turn → running tests"
 
 # --- Verification-target outcomes (resolved at # --- Verification target) ---
@@ -718,7 +771,7 @@ fi
 # RUN_CWD is in a git work tree; the plugin itself goes inert if pytest still
 # resolves a config (an ancestor's). Not for a Windows interpreter: this dir's
 # path would not import there. Rides TEST_RUNNER_ARGV and the exported
-# PYTHONPATH, so the --last-failed run carries it. See the decisions.md row.
+# PYTHONPATH, so every pytest run of this stop carries it. See the decisions.md row.
 _TG_PLUGIN_DIR="$_SELF_DIR/lib/pytest-plugin"
 if [ "$AMBIENT_PYTEST" = "1" ] && [ -z "$TEST_TARGET" ] && ! _has_pytest_cfg . && \
    [ "$(git -C "$RUN_CWD" rev-parse --is-inside-work-tree 2>/dev/null)" = "true" ]; then
@@ -736,6 +789,66 @@ if [ "$AMBIENT_PYTEST" = "1" ] && [ -z "$TEST_TARGET" ] && ! _has_pytest_cfg . &
   fi
 fi
 
+# --- Run record: every pytest run carries the observer (2026-10-14) ---
+# lib/pytest-plugin/dhx_test_gate_observer.py appends each failure, each test
+# that ran or skipped, and a start/end mark to $DHX_TEST_GATE_OBS as they
+# happen, so the verdict below can see a failure the budget kill hid, and a run
+# that executed nothing. Added only when the file is present: a `-p` naming a
+# missing module exits 4, and the gate would then block every stop on its own
+# argv. Same Windows-interpreter limit as the ambient plugin. Without the
+# observer (OBS_ARMED=0, OBS_OFF says why) the verdict reads exit codes alone,
+# and an exit 0 is `unverified`, never `pass`: the stop is allowed with a notice
+# naming the reason (a broken observer must not manufacture a pass).
+OBS_ARMED=0
+OBS_OFF=""
+if [ "$IS_PYTEST" = "1" ]; then
+  if [ ! -f "$_TG_PLUGIN_DIR/dhx_test_gate_observer.py" ]; then
+    OBS_OFF="its run-record plugin is missing"
+    log "WARNING: run-record plugin not found at '$_TG_PLUGIN_DIR' → verdicts read exit codes only"
+  else
+    case "$PYTHON" in
+      *.exe) OBS_OFF="the interpreter is a Windows one, which the run-record plugin cannot load into"
+             log "Run record: Windows interpreter → verdicts read exit codes only" ;;
+      *)
+        case ":${PYTHONPATH:-}:" in
+          *":$_TG_PLUGIN_DIR:"*) ;;
+          *) export PYTHONPATH="$_TG_PLUGIN_DIR${PYTHONPATH:+:$PYTHONPATH}" ;;
+        esac
+        TEST_RUNNER_ARGV+=(-p dhx_test_gate_observer)
+        OBS_ARMED=1
+        ;;
+    esac
+  fi
+fi
+
+# --- Runtime budget: whole seconds, under the hook's own timeout (2026-10-14) ---
+# Every run of this stop draws on ONE deadline (the pytest branch hands the sweep
+# what the selection left), so the budget must be an integer the arithmetic can
+# use and a value the cap honours. Unvalidated, `"runtime_max_sec": 60.0` came
+# back from jq as `60.0` and skipped the shared deadline, `"2m"` reached systemd
+# as RuntimeMaxSec=2ms and `"1h"` as an invalid unit (exit 1 → a false block).
+# A positive number is floored (minimum 1: `timeout 0` disables its timer);
+# anything else falls back to the default. The ceiling sits under the plugin
+# manifest's `timeout: 300` with room for the kill grace and the gate's own
+# overhead: a run the hook timeout kills leaves no notice at all. Applies to the
+# trusted env too — the hook timeout binds whatever set the value.
+TEST_GATE_TIME_DEFAULT=60
+TEST_GATE_TIME_CEILING=270
+if [[ "$TEST_BUDGET_TIME" =~ ^[0-9]{1,6}([.][0-9]*)?$ ]]; then
+  _bt="${TEST_BUDGET_TIME%%.*}"; _bt=$((10#$_bt))
+  [ "$_bt" -lt 1 ] && _bt=1
+  if [ "$_bt" -gt "$TEST_GATE_TIME_CEILING" ]; then
+    log "Runtime budget ${TEST_BUDGET_TIME}s exceeds ${TEST_GATE_TIME_CEILING}s (the hook's 300 s timeout) → clamped"
+    _bt="$TEST_GATE_TIME_CEILING"
+  fi
+  TEST_BUDGET_TIME="$_bt"
+else
+  [[ "$TEST_BUDGET_TIME" =~ ^[0-9]{7,}$ ]] && _bt="$TEST_GATE_TIME_CEILING" || _bt="$TEST_GATE_TIME_DEFAULT"
+  log "Runtime budget '$TEST_BUDGET_TIME' is not a number of seconds → using ${_bt}s"
+  TEST_BUDGET_TIME="$_bt"
+fi
+RUN_SECS="$TEST_BUDGET_TIME"   # this run's cap; the sweep lowers it to what is left
+
 # --- Cgroup wrap factory (single-sourced via dhx-cgroup-cap.sh) ---
 # MemoryMax + MemorySwapMax=0 → cgroup OOM kill on overrun. The status is 137
 # when the scope's MAIN process is the kernel's victim and 143 when it is not
@@ -749,11 +862,13 @@ fi
 # SIGTERM→SIGKILL grace period after stop is requested) — fires at the cap
 # with SIGTERM/exit 143. Both 137 and 143 fail open via the exit-code cascade
 # below. Empty array on hosts without systemd-run + active user@.service —
-# graceful fallback to bare invocation. Outer `timeout` deliberately not
-# layered on top: RuntimeMaxSec is the systemd-native bound; double-killing
-# would obscure which surface fired. Plugin manifest's `timeout: 300` is the
-# defense-in-depth layer for hosts where neither cgroup nor RuntimeMaxSec
-# applies.
+# graceful fallback to an invocation bounded by GNU `timeout -k 5 <secs>`
+# (2026-10-14; before that it ran with NO runtime bound, and only the plugin
+# manifest's `timeout: 300` stopped it, silently — see # --- Guard 2), or bare
+# when no GNU `timeout` exists (Windows' System32 timeout.exe exits 1, which
+# would read as a failing suite). Outer `timeout` deliberately not layered on
+# top of a cgroup prefix: RuntimeMaxSec is the systemd-native bound;
+# double-killing would obscure which surface fired.
 #
 # The cap construction lives in dhx-cgroup-cap.sh (sourced from this hook's own
 # dir — the symlink dir in live, the repo dir under the probe) so the gate and
@@ -846,12 +961,33 @@ elif [ ! -f "$_CAP_LIB" ]; then
   log "WARNING: cgroup cap lib not found at '${_CAP_LIB}' → runner will be UNCAPPED"
 fi
 
-# --- Helper: compose argv with cgroup prefix + runner + optional target +
-# extra args; invoke directly via "${argv[@]}" — no eval, no string fragility.
+# No cgroup prefix → bound each run with GNU `timeout` instead (see the factory
+# comment above). `-k 5`: a suite that traps SIGTERM is KILLed 5 s later (exit
+# 137) rather than running on until the hook itself is killed. timeout signals
+# its own process group, so xdist workers go with it; 124/137 read as a budget
+# kill below, and its own failure (125) as a wrapper failure, never a test one.
+TIME_WRAP=0
+if [ "${#CGROUP_PREFIX[@]}" -eq 0 ]; then
+  if [[ "$(timeout --version 2>/dev/null)" == *"GNU coreutils"* ]]; then
+    TIME_WRAP=1
+  else
+    log "WARNING: no cgroup cap and no GNU timeout → runner will be UNCAPPED"
+  fi
+fi
+
+# --- Helper: compose argv with cgroup prefix (or the timeout wrap) + runner +
+# optional target + extra args; invoke directly via "${argv[@]}" — no eval, no
+# string fragility. RUN_SECS is this run's runtime cap.
 run_runner() {
   local extra=("$@")
-  local argv=("${CGROUP_PREFIX[@]}" "${TEST_RUNNER_ARGV[@]}")
-  if [ -n "$RUN_TARGET" ]; then
+  local argv=()
+  if [ "${#CGROUP_PREFIX[@]}" -gt 0 ]; then argv=("${CGROUP_PREFIX[@]}")
+  elif [ "$TIME_WRAP" = 1 ]; then argv=(timeout -k 5 "$RUN_SECS")
+  fi
+  argv+=("${TEST_RUNNER_ARGV[@]}")
+  if [ "$RUN_PATHS_SET" = 1 ]; then
+    argv+=("${RUN_PATHS[@]}")           # the selection replaces the target, never overlaps it
+  elif [ -n "$RUN_TARGET" ]; then
     argv+=("$RUN_TARGET")
   fi
   if [ "${#extra[@]}" -gt 0 ]; then
@@ -863,8 +999,13 @@ run_runner() {
   # (addopts/markers, sys.path via `python -m`, .pytest_cache). RUN_CWD is
   # always a validated existing dir (PROJECT_DIR, a discovered config dir, or a
   # `-d`-checked target), so the cd does not fail in practice.
-  ( cd "$RUN_CWD" && "${argv[@]}" 2>&1 )
+  # DHX_TEST_GATE_OBS names this run's record (empty → the observer is inert).
+  # The redirect sits on the subshell so its own "Terminated" report, printed
+  # when the budget SIGTERMs the runner, joins the captured output instead of
+  # the hook's stderr.
+  ( cd "$RUN_CWD" && DHX_TEST_GATE_OBS="$OBS_FILE" "${argv[@]}" ) 2>&1
 }
+RUN_PATHS=(); RUN_PATHS_SET=0; OBS_FILE=""
 
 # --- Helper: block Stop with the runner's tail (HP-009 JSON form) ---
 # JSON `decision:block` on stdout at exit 0, NOT stderr + exit 2: CC 2.1.288
@@ -875,11 +1016,12 @@ run_runner() {
 # check reads only exit 2; this path never reaches it. The reason is streamed
 # into jq on stdin (a single output line over 128 KiB overflows a `--arg`) and
 # byte-bounded. If serialization still fails, fall back to the old stderr +
-# exit 2 rather than lose the block. The Guard 2 counter is deliberately left
-# alone: the old exit-2 path kept it, so the second fire allows stop.
+# exit 2 rather than lose the block. Either way it writes the Guard 2 counter,
+# so the second fire allows stop (the only writer since 2026-10-14).
 BLOCK_REASON_MAX_BYTES=16000
 block_stop() {
   local out="$1" json
+  VERIFYING=0   # a verdict: the EXIT trap may consume the source flag
   json=$(
     {
       printf 'Test suite failed. Fix these failures before completing:\n'
@@ -891,6 +1033,7 @@ block_stop() {
       fi
     } | jq -Rsc '{decision:"block", reason:.}' 2>/dev/null
   ) || json=""
+  echo 1 > "$COUNTER_FILE"   # Guard 2: the next firing allows (see # --- Guard 2)
   if [ -n "$json" ]; then
     JSON_EMITTED=1
     printf '%s\n' "$json"
@@ -902,44 +1045,418 @@ block_stop() {
   exit 2
 }
 
+# --- pytest: selected tests, then the sweep (2026-10-14) ---
+# Replaces the 2026-05-03 `--last-failed` primary, which ran nothing once a run
+# had passed (an empty `lastfailed` → pytest exit 5 → allow): alembic's gate log
+# shows that on every one of 169 stops, 2026-06-15 → 10-12. Now, under ONE
+# runtime budget:
+#   1. SELECTED — the tests named after this turn's written files (see
+#      _select_tests) plus the files holding remembered failures. A failure
+#      blocks at once.
+#   2. SWEEP — the whole effective scope (the whole suite, or the whole
+#      configured target), remembered failures first (`--failed-first`, only when
+#      a cache exists: the flag belongs to the cache plugin and is an unknown
+#      argument where that plugin is disabled), in whatever budget is left.
+# File names are a proxy: a change to foo.py can break test_bar.py, so the
+# selection never stands in for the sweep. A project that accepts sampling sets
+# `"sweep": false`: a stop whose writes map runs the selection only and says so;
+# one whose writes map to nothing still runs the sweep. Every stop that did not
+# fully verify carries a notice (GATE_NOTICE). Decisions row 2026-10-14
+# (verification outcomes).
+
+# _select_tests — fills SEL (RUN_CWD-relative files/dirs), SEL_MAPPED (writes
+# that picked a test), UNMAPPED (.py writes that picked none) and UNCOVERED
+# (writes this runner cannot test: not .py, or outside RUN_CWD). Sets
+# SEL_SKIP=1 when the selection must not run: a file/node-id/glob target (runs
+# as given), no git work tree, a written conftest.py at or above the scope root
+# (it governs every test: the sweep covers it), or an outsize selection.
+# Candidates come from `git ls-files --cached --others --exclude-standard` under
+# the scope, so a gitignored file is never selected (an explicit path bypasses
+# the ambient plugin's ignore hook) and the target bounds the candidate TESTS,
+# never the writes. A tracked file deleted on disk is dropped (pytest exits 4 on
+# a missing path). No file is passed beside a directory that holds it (pytest
+# 6.x/7.x run both and duplicate the file).
+SEL_MAX=300
+_select_tests() {
+  SEL=(); SEL_MAPPED=0; UNMAPPED=(); UNCOVERED=(); SEL_SKIP=0
+  local scope="" rcwd p rel b d stem n f hit k shown
+  local -A have=() byname=() picked=()
+  if [ -n "$RUN_TARGET" ]; then
+    if [ -d "$RUN_CWD/$RUN_TARGET" ]; then scope="${RUN_TARGET%/}"; else SEL_SKIP=1; fi
+  fi
+  rcwd=$(cd "$RUN_CWD" 2>/dev/null && pwd -P) || rcwd="$RUN_CWD"
+  if [ "$(git -C "$RUN_CWD" rev-parse --is-inside-work-tree 2>/dev/null)" = "true" ]; then
+    while IFS= read -r -d '' f; do
+      have[$f]=1
+      b="${f##*/}"
+      case "$b" in test_*.py|*_test.py) byname[$b]+="$f"$'\x1f' ;; esac
+    done < <(git -C "$RUN_CWD" ls-files -z --cached --others --exclude-standard -- ${scope:+"$scope"} 2>/dev/null)
+  else
+    SEL_SKIP=1
+  fi
+  _pick() { [ -n "${picked[$1]:-}" ] || { picked[$1]=1; SEL+=("$1"); }; }
+  for p in "${WRITTEN[@]}"; do
+    rel=""
+    case "$p" in
+      "$RUN_CWD"/*) rel="${p#"$RUN_CWD"/}" ;;
+      "$rcwd"/*)    rel="${p#"$rcwd"/}" ;;
+      *) f=$(realpath -m -- "$p" 2>/dev/null); case "$f" in "$rcwd"/*) rel="${f#"$rcwd"/}" ;; esac ;;
+    esac
+    b="${p##*/}"
+    shown="${p#"$PROJECT_DIR"/}"
+    case "$b" in *.py) ;; *) UNCOVERED+=("$shown"); continue ;; esac
+    [ -n "$rel" ] || { UNCOVERED+=("$shown"); continue; }
+    hit=0
+    case "$b" in
+      conftest.py)
+        d="${rel%/*}"; [ "$d" = "$rel" ] && d="."
+        if [ "$d" = "." ] || [ "$d" = "$scope" ] || { [ -n "$scope" ] && [[ "$scope/" == "$d/"* ]]; }; then
+          SEL_SKIP=1; hit=1
+        elif [ -n "${have[$rel]:-}" ] && [ -d "$RUN_CWD/$d" ]; then
+          _pick "$d"; hit=1
+        fi
+        ;;
+      test_*.py|*_test.py)
+        if [ -n "${have[$rel]:-}" ] && [ -f "$RUN_CWD/$rel" ]; then _pick "$rel"; hit=1; fi
+        ;;
+      *)
+        stem="${b%.py}"
+        for n in "test_$stem.py" "${stem}_test.py"; do
+          while IFS= read -r -d $'\x1f' f; do
+            [ -f "$RUN_CWD/$f" ] && { _pick "$f"; hit=1; }
+          done <<< "${byname[$n]:-}"
+        done
+        ;;
+    esac
+    if [ "$hit" = 1 ]; then SEL_MAPPED=$((SEL_MAPPED + 1)); else UNMAPPED+=("$rel"); fi
+  done
+  # Remembered failures: the file part of each `lastfailed` node id, kept only
+  # when it is a live, in-scope, non-ignored file (a stale or renamed entry
+  # names nothing and is dropped).
+  if [ "$SEL_SKIP" = 0 ] && [ -f "$RUN_CWD/.pytest_cache/v/cache/lastfailed" ]; then
+    while IFS= read -r k; do
+      f="${k%%::*}"
+      [ -n "${have[$f]:-}" ] && [ -f "$RUN_CWD/$f" ] && _pick "$f"
+    done < <(jq -r 'keys[]' "$RUN_CWD/.pytest_cache/v/cache/lastfailed" 2>/dev/null)
+  fi
+  # Drop any path under a selected directory.
+  local out=() q under
+  for p in "${SEL[@]}"; do
+    under=0
+    for q in "${SEL[@]}"; do
+      [ "$q" != "$p" ] && [ -d "$RUN_CWD/$q" ] && [[ "$p" == "$q/"* ]] && { under=1; break; }
+    done
+    [ "$under" = 1 ] || out+=("$p")
+  done
+  SEL=("${out[@]}")
+  if [ "${#SEL[@]}" -gt "$SEL_MAX" ]; then
+    log "Selection of ${#SEL[@]} paths exceeds $SEL_MAX → sweep only"
+    SEL_SKIP=1
+  fi
+  [ "$SEL_SKIP" = 1 ] && SEL=()
+  return 0
+}
+
+# _names ARR… — up to three entries, then "+N more".
+_names() {
+  local out="" i=0
+  for f in "$@"; do
+    i=$((i + 1)); [ "$i" -le 3 ] && out="${out:+$out, }$f"
+  done
+  [ "$i" -gt 3 ] && out="$out (+$((i - 3)) more)"
+  printf '%s' "$out"
+}
+
+# _judge RC — read the exit code and this run's record. Sets RUN_VERDICT to
+#   block      a failure: a nonzero test exit, or a failure the record holds —
+#              which outranks a later budget kill AND an exit 0/5 (a plugin can
+#              rewrite pytest's exit status; the record saw the failure)
+#   pass       exit 0, one complete record, a test ran, every collected test
+#              finished
+#   killed     the budget stopped the run (124/137/143) with no failure recorded
+#   empty      nothing ran (exit 5, or a record with no `ran`)
+#   norecord   exit 0, the record has no start or no end
+#   incomplete exit 0, but fewer tests finished than were collected (a
+#              `pytest.exit(returncode=0)` mid-run, 2026-10-14 review)
+#   unverified exit 0 with the observer off (OBS_OFF): the exit code alone
+#   ambiguous  the record holds more than one pytest session (a test started
+#              pytest WITH the gate's plugin, or a worker the observer failed to
+#              recognise): its failures and counts cannot be told apart, so
+#              they neither block nor pass — the stop is allowed with a notice
+#   wrapfail   the timeout wrapper itself failed (exit 125), not the tests
+# and RUN_FAILS (recorded failing node ids), RUN_RAN / RUN_SKIPPED / RUN_DESEL /
+# RUN_COLLECTED / RUN_SESSIONS, and adds each recorded test file to RAN_FILES.
+declare -A RAN_FILES=()
+_judge() {
+  local rc="$1" ended=0 f
+  RUN_FAILS=""; RUN_RAN=0; RUN_SKIPPED=0; RUN_DESEL=0; RUN_COLLECTED=""; RUN_SESSIONS=0
+  if [ "$OBS_ARMED" = 1 ] && [ -f "$OBS_FILE" ]; then
+    RUN_SESSIONS=$(grep -c '^start$' "$OBS_FILE" 2>/dev/null) || RUN_SESSIONS=0
+    ended=$(grep -c '^end ' "$OBS_FILE" 2>/dev/null) || ended=0
+    RUN_RAN=$(grep -c '^ran$' "$OBS_FILE" 2>/dev/null) || RUN_RAN=0
+    RUN_SKIPPED=$(grep -c '^skip$' "$OBS_FILE" 2>/dev/null) || RUN_SKIPPED=0
+    RUN_DESEL=$(awk '/^deselected /{s+=$2} END{print s+0}' "$OBS_FILE" 2>/dev/null) || RUN_DESEL=0
+    RUN_COLLECTED=$(sed -n 's/^collected //p' "$OBS_FILE" 2>/dev/null | tail -n 1)
+    RUN_FAILS=$(sed -n 's/^fail //p' "$OBS_FILE" 2>/dev/null | head -n 20)
+    while IFS= read -r f; do [ -n "$f" ] && RAN_FILES[$f]=1; done < <(sed -n 's/^file //p' "$OBS_FILE" 2>/dev/null)
+  fi
+  if [ "$rc" = 125 ] && [ "$TIME_WRAP" = 1 ]; then RUN_VERDICT=wrapfail; return 0; fi
+  if [ "$RUN_SESSIONS" -gt 1 ]; then
+    case "$rc" in
+      0|5)         RUN_VERDICT=ambiguous ;;
+      137|143|124) RUN_VERDICT=killed ;;
+      *)           RUN_VERDICT=block ;;
+    esac
+    return 0
+  fi
+  case "$rc" in
+    137|143|124)
+      if [ -n "$RUN_FAILS" ]; then RUN_VERDICT=block; else RUN_VERDICT=killed; fi ;;
+    0|5)
+      if [ -n "$RUN_FAILS" ]; then RUN_VERDICT=block
+      elif [ "$rc" = 5 ]; then RUN_VERDICT=empty
+      elif [ "$OBS_ARMED" != 1 ]; then RUN_VERDICT=unverified
+      elif [ "$RUN_SESSIONS" = 0 ] || [ "$ended" = 0 ]; then RUN_VERDICT=norecord
+      elif [ "$RUN_RAN" = 0 ]; then RUN_VERDICT=empty
+      elif [[ "$RUN_COLLECTED" =~ ^[0-9]+$ ]] && [ "$RUN_COLLECTED" -gt 0 ] && \
+           [ $((RUN_RAN + RUN_SKIPPED)) -lt "$RUN_COLLECTED" ]; then RUN_VERDICT=incomplete
+      else RUN_VERDICT=pass; fi ;;
+    *)
+      RUN_VERDICT=block ;;
+  esac
+}
+
+# _block_with OUTPUT RC — block, naming the recorded failures when the exit code
+# does not show them: a budget kill cut the run short (the captured tail may not
+# show them), or pytest exited 0/5 regardless.
+_block_with() {
+  local out="$1" rc="$2"
+  case "$rc" in
+    137|143|124)
+      out="${out}"$'\n'"The run was then stopped at its resource budget (exit $rc). Failures recorded before it stopped:"$'\n'"$RUN_FAILS" ;;
+    0|5)
+      out="${out}"$'\n'"pytest exited $rc, but the gate's run record shows failures:"$'\n'"$RUN_FAILS" ;;
+  esac
+  block_stop "$out"
+}
+
+# _budget RC — the cap THIS run had: memory only under a cgroup prefix.
+_budget() {
+  if [ "${#CGROUP_PREFIX[@]}" -gt 0 ]; then printf 'exit %s; %s / %ss' "$1" "$TEST_BUDGET_MEM" "$RUN_SECS"
+  else printf 'exit %s; %ss' "$1" "$RUN_SECS"; fi
+}
+# _kill_tail — how much a killed run's record can say.
+_kill_tail() {
+  if [ "$OBS_ARMED" = 1 ]; then printf 'with no failure recorded'
+  else printf 'and any failure before that went unobserved (%s)' "$OBS_OFF"; fi
+}
+_BUDGET_HINT='Narrow it with target, raise runtime_max_sec, or set "sweep": false in .claude/test-gate.json.'
+
+# _how VERDICT — what a selected run did, for the notices that follow it.
+_how() {
+  case "$1" in
+    pass)       printf 'passed' ;;
+    unverified) printf 'exited 0' ;;
+    empty)      printf 'ran no test' ;;
+    norecord)   printf 'left no complete run record' ;;
+    incomplete) printf 'stopped before all of them finished, with exit 0' ;;
+    ambiguous)  printf 'left a run record holding several pytest sessions' ;;
+    *)          printf 'did not finish' ;;
+  esac
+}
+
+# _unrun_writes — fills NOT_RUN: the test files this turn wrote (test_*.py,
+# *_test.py) that no test in the run record came from, and each written
+# conftest.py whose directory no recorded test file sits under. A written test
+# file the scope never collects otherwise passes silently — a target, testpaths,
+# an ignore, a deselection, or a conftest write that skipped the selection
+# (2026-10-14 review: `tools/test_x.py` failing under `testpaths = tests`).
+# The record is the oracle, not a path-prefix guess. Skipped: gitignored files
+# (as _select_tests), files gone from disk, and writes outside RUN_CWD (already
+# named as UNCOVERED). Call only after a run that finished.
+_unrun_writes() {
+  NOT_RUN=()
+  local p b rel real d k hit rcwd
+  rcwd=$(cd "$RUN_CWD" 2>/dev/null && pwd -P) || rcwd="$RUN_CWD"
+  for p in "${WRITTEN[@]}"; do
+    b="${p##*/}"
+    case "$b" in test_*.py|*_test.py|conftest.py) ;; *) continue ;; esac
+    [ -f "$p" ] || continue
+    real=$(realpath -m -- "$p" 2>/dev/null) || real="$p"
+    case "$p" in
+      "$RUN_CWD"/*) rel="${p#"$RUN_CWD"/}" ;;
+      *) case "$real" in "$rcwd"/*) rel="${real#"$rcwd"/}" ;; *) continue ;; esac ;;
+    esac
+    git -C "$RUN_CWD" check-ignore -q -- "$rel" 2>/dev/null && continue
+    hit=0
+    if [ "$b" = conftest.py ]; then
+      d="${p%/*}"
+      for k in "${!RAN_FILES[@]}"; do
+        case "$k" in "$d"/*|"${real%/*}"/*) hit=1; break ;; esac
+      done
+    else
+      { [ -n "${RAN_FILES[$p]:-}" ] || [ -n "${RAN_FILES[$real]:-}" ]; } && hit=1
+    fi
+    [ "$hit" = 1 ] && continue
+    if [ "$SAMPLED" = 1 ]; then
+      for k in "${UNMAPPED[@]}"; do [ "$k" = "$rel" ] && { hit=1; break; }; done
+      [ "$hit" = 1 ] && continue   # the sampled notice already names it
+    fi
+    NOT_RUN+=("${p#"$PROJECT_DIR"/}")
+  done
+  return 0
+}
+
 # Runner is about to fire: from here, any exit reports unverified siblings.
 TARGET_NOTE_ARMED=1
 
-# --- pytest --last-failed branch (primary; no dead -x full-suite fallback) ---
-if [ "$IS_PYTEST" = "1" ] && [ -d "$RUN_CWD/.pytest_cache" ]; then
-  LF_EXIT=0
-  LF_OUTPUT=$(run_runner --last-failed --last-failed-no-failures none) || LF_EXIT=$?
+if [ "$IS_PYTEST" = "1" ]; then
+  VERIFYING=1
+  _T0=$SECONDS
+  _select_tests
+  _SCOPE_NAME="${RUN_TARGET:-the suite}"
+  RUN_SWEEP=1; SAMPLED=0
+  if [ "$SWEEP" = 0 ] && [ "$SEL_MAPPED" -gt 0 ] && [ "${#SEL[@]}" -gt 0 ]; then
+    RUN_SWEEP=0; SAMPLED=1
+  fi
+  S1_PASSED=0; S1_VERDICT=""; UNOBSERVED=0; FINISHED=0
+  log "Selection: ${#SEL[@]} path(s), ${SEL_MAPPED} write(s) mapped, ${#UNMAPPED[@]} unmapped, ${#UNCOVERED[@]} not coverable, skip=$SEL_SKIP, sweep=$RUN_SWEEP"
 
-  case "$LF_EXIT" in
-    0)
-      if grep -q "no tests ran" <<< "$LF_OUTPUT"; then
-        log "No previously-failed tests (suite was clean) → allowing stop"
+  if [ "${#SEL[@]}" -gt 0 ]; then
+    RUN_PATHS=("${SEL[@]}"); RUN_PATHS_SET=1
+    OBS_FILE="$_TMPDIR/dhx-test-gate-obs.$$.selected"; rm -f "$OBS_FILE"
+    S1_EXIT=0
+    S1_OUTPUT=$(run_runner) || S1_EXIT=$?
+    RUN_PATHS_SET=0
+    _judge "$S1_EXIT"
+    S1_VERDICT="$RUN_VERDICT"
+    case "$RUN_VERDICT" in
+      block)
+        log "Selected tests FAILED (exit $S1_EXIT) → blocking stop"
+        _block_with "$S1_OUTPUT" "$S1_EXIT" ;;
+      killed)
+        log "Selected tests exceeded resource budget (exit $S1_EXIT, mem=$TEST_BUDGET_MEM, runtime=${RUN_SECS}s) → no sweep, allowing stop"
+        _notice "the tests picked for this turn's edits were stopped at the resource budget ($(_budget "$S1_EXIT")) before finishing, $(_kill_tail), and the full suite did not run"
+        GATE_HINT="$_BUDGET_HINT"; RUN_SWEEP=0; SAMPLED=0 ;;
+      wrapfail)
+        log "Selected tests: the timeout wrapper failed (exit 125) → no test ran, allowing stop"
+        _notice "test-gate's timeout wrapper failed to start pytest (exit 125), so no test ran"
+        RUN_SWEEP=0; SAMPLED=0 ;;
+      pass)
+        S1_PASSED=1
+        log "Selected tests passed (${RUN_RAN:-?} ran)" ;;
+      unverified)
+        UNOBSERVED=1
+        log "Selected tests exited 0 with the run record off ($OBS_OFF) → exit code only" ;;
+      *)
+        log "Selected tests: $RUN_VERDICT (exit $S1_EXIT, ${RUN_RAN} ran, ${RUN_SKIPPED} skipped, ${RUN_DESEL} deselected, collected ${RUN_COLLECTED:-?}, sessions $RUN_SESSIONS) → not counted as a pass"
+        [ "$SAMPLED" = 1 ] && { RUN_SWEEP=1; SAMPLED=0; } ;;   # a sample that verified nothing is no sample
+    esac
+
+    # Shared deadline: the sweep gets what the selection left — under the cgroup
+    # cap (rebuilt) or the timeout wrap (RUN_SECS). A cap that cannot be rebuilt
+    # skips the sweep rather than hand it the full budget again.
+    if [ "$RUN_SWEEP" = 1 ]; then
+      _LEFT=$((TEST_BUDGET_TIME - (SECONDS - _T0)))
+      if [ "$_LEFT" -lt 2 ]; then
+        log "Selected tests used the budget (${_LEFT}s left) → no sweep"
+        _notice "the tests picked for this turn's edits $(_how "$S1_VERDICT"), and too little of the ${TEST_BUDGET_TIME}s budget was left to run the full suite"
+        GATE_HINT="$_BUDGET_HINT"; RUN_SWEEP=0
       else
-        log "Previously-failed tests now pass → allowing stop"
+        RUN_SECS="$_LEFT"
+        if [ "${#CGROUP_PREFIX[@]}" -gt 0 ]; then
+          mapfile -t _P2 < <(dhx_cgroup_prefix_tokens "$TEST_BUDGET_MEM" "$_LEFT" "$_TG_CAP_LABEL" 2>/dev/null)
+          if [ "${#_P2[@]}" -gt 0 ]; then CGROUP_PREFIX=("${_P2[@]}")
+          else
+            log "Sweep: cap rebuild for ${_LEFT}s failed → no sweep"
+            _notice "the tests picked for this turn's edits $(_how "$S1_VERDICT"), but the full run of $_SCOPE_NAME was skipped: its cap for the ${_LEFT}s left could not be built"
+            RUN_SWEEP=0
+          fi
+        fi
       fi
-      rm -f "$COUNTER_FILE"
-      exit 0
-      ;;
-    5)
-      log "No tests collected (pytest exit 5) → allowing stop"
-      rm -f "$COUNTER_FILE"
-      exit 0
-      ;;
-    137|143|124)
-      log "Test runner exceeded resource budget (exit $LF_EXIT, mem=$TEST_BUDGET_MEM, runtime=${TEST_BUDGET_TIME}s) → fail open. Tune via .claude/test-gate.json."
-      rm -f "$COUNTER_FILE"
-      exit 0
-      ;;
-    *)
-      log "Last-failed tests still failing (exit $LF_EXIT) → blocking stop"
-      block_stop "$LF_OUTPUT"
-      ;;
-  esac
+    fi
+  fi
+
+  if [ "$RUN_SWEEP" = 1 ]; then
+    _SW_ARGS=()
+    [ -d "$RUN_CWD/.pytest_cache" ] && _SW_ARGS=(--failed-first)
+    OBS_FILE="$_TMPDIR/dhx-test-gate-obs.$$.sweep"; rm -f "$OBS_FILE"
+    TEST_EXIT=0
+    TEST_OUTPUT=$(run_runner "${_SW_ARGS[@]}") || TEST_EXIT=$?
+    _judge "$TEST_EXIT"
+    # (an `if`, not "${S1_VERDICT:+…}": an apostrophe inside that expansion
+    # opens a quote in bash, even within double quotes)
+    _S1=""
+    if [ -n "$S1_VERDICT" ]; then _S1="the tests picked for this turn's edits $(_how "$S1_VERDICT"), then "; fi
+    case "$RUN_VERDICT" in
+      block)
+        case "$TEST_EXIT" in
+          137|143|124) log "Failure recorded before the budget stopped the run (exit $TEST_EXIT) → blocking stop" ;;
+          0|5) log "pytest exited $TEST_EXIT but the run record holds failures → blocking stop" ;;
+          *) log "Tests FAILED (exit $TEST_EXIT) → blocking stop" ;;
+        esac
+        _block_with "$TEST_OUTPUT" "$TEST_EXIT" ;;
+      pass)
+        FINISHED=1
+        log "Tests passed → allowing stop" ;;
+      unverified)
+        UNOBSERVED=1
+        log "Tests exited 0 with the run record off ($OBS_OFF) → exit code only, notice" ;;
+      killed)
+        log "Test runner exceeded resource budget (exit $TEST_EXIT, mem=$TEST_BUDGET_MEM, runtime=${RUN_SECS}s) → fail open, notice. Tune via .claude/test-gate.json."
+        _notice "${_S1}the ${_S1:+full }test run of $_SCOPE_NAME was stopped at its resource budget ($(_budget "$TEST_EXIT")) before finishing, $(_kill_tail)"
+        GATE_HINT="$_BUDGET_HINT" ;;
+      wrapfail)
+        log "Sweep: the timeout wrapper failed (exit 125) → allowing stop, notice"
+        _notice "${_S1}test-gate's timeout wrapper failed to start the ${_S1:+full }run of $_SCOPE_NAME (exit 125), so it did not run" ;;
+      empty)
+        if [ "$TEST_EXIT" = 5 ]; then
+          log "No tests collected (pytest exit 5) → allowing stop, notice"
+          _notice "pytest collected no tests in $_SCOPE_NAME (exit 5)"
+        else
+          log "No test ran (${RUN_SKIPPED} skipped, ${RUN_DESEL} deselected) → allowing stop, notice"
+          _notice "no test in $_SCOPE_NAME ran (${RUN_SKIPPED} skipped, ${RUN_DESEL} deselected)"
+        fi ;;
+      norecord)
+        log "Tests exit 0 but no complete run record → allowing stop, notice"
+        _notice "pytest exited 0 but the gate's run record is missing or incomplete, so this is not proof the tests ran" ;;
+      incomplete)
+        log "Tests exit 0 after $((RUN_RAN + RUN_SKIPPED)) of $RUN_COLLECTED collected → allowing stop, notice"
+        _notice "pytest exited 0 after only $((RUN_RAN + RUN_SKIPPED)) of the $RUN_COLLECTED tests it collected in $_SCOPE_NAME finished, so the run stopped early" ;;
+      ambiguous)
+        log "Run record holds $RUN_SESSIONS pytest sessions (exit $TEST_EXIT) → allowing stop, notice"
+        _notice "the gate's run record holds $RUN_SESSIONS pytest sessions (a test that starts pytest with the gate's plugin loaded?), so it cannot tell this run's results apart; pytest exited $TEST_EXIT" ;;
+    esac
+  elif [ "$SAMPLED" = 1 ] && { [ "$S1_PASSED" = 1 ] || [ "$S1_VERDICT" = unverified ]; }; then
+    [ "$S1_PASSED" = 1 ] && FINISHED=1
+    log "Sweep off (.claude/test-gate.json) → sampled stop, notice"
+    _notice "\"sweep\" is false in .claude/test-gate.json, so only the ${#SEL[@]} test path(s) picked for this turn's edits ran ($(_how "$S1_VERDICT")): $(_names "${SEL[@]}"); the rest of $_SCOPE_NAME did not run${UNMAPPED[0]:+; no test was picked for $(_names "${UNMAPPED[@]}")}"
+  fi
+
+  if [ "$UNOBSERVED" = 1 ]; then
+    _notice "pytest exited 0, but the gate's run record was off because $OBS_OFF, so only the exit code was read and nothing confirms that tests ran"
+  fi
+  if [ "$FINISHED" = 1 ]; then
+    _unrun_writes
+    if [ "${#NOT_RUN[@]}" -gt 0 ]; then
+      log "Written test files with no test in the run record: ${NOT_RUN[*]}"
+      _notice "no test ran from $(_names "${NOT_RUN[@]}"), which this turn wrote"
+    fi
+  fi
+  if [ "${#UNCOVERED[@]}" -gt 0 ]; then
+    _notice "this runner does not cover $(_names "${UNCOVERED[@]}")"
+  fi
+  VERIFYING=0
+  rm -f "$COUNTER_FILE"
+  exit 0
 fi
 
-# --- Non-pytest fallback OR pytest with no .pytest_cache: bounded full suite ---
+# --- Non-pytest runners: bounded full suite ---
 TEST_EXIT=0
+VERIFYING=1
 TEST_OUTPUT=$(run_runner) || TEST_EXIT=$?
+VERIFYING=0
+[ "$TEST_EXIT" = 125 ] && [ "$TIME_WRAP" = 1 ] && TEST_EXIT=wrapfail
 
 case "$TEST_EXIT" in
   0)
@@ -947,17 +1464,16 @@ case "$TEST_EXIT" in
     rm -f "$COUNTER_FILE"
     exit 0
     ;;
-  5)
-    if [ "$IS_PYTEST" = "1" ]; then
-      log "No tests collected (pytest exit 5) → allowing stop"
-      rm -f "$COUNTER_FILE"
-      exit 0
-    fi
-    log "Tests FAILED (exit 5) → blocking stop"
-    block_stop "$TEST_OUTPUT"
+  wrapfail)
+    log "The timeout wrapper failed (exit 125) → allowing stop, notice"
+    _notice "test-gate's timeout wrapper failed to start the test run (exit 125), so it did not run"
+    rm -f "$COUNTER_FILE"
+    exit 0
     ;;
   137|143|124)
-    log "Test runner exceeded resource budget (exit $TEST_EXIT, mem=$TEST_BUDGET_MEM, runtime=${TEST_BUDGET_TIME}s) → fail open. Tune via .claude/test-gate.json."
+    log "Test runner exceeded resource budget (exit $TEST_EXIT, mem=$TEST_BUDGET_MEM, runtime=${RUN_SECS}s) → fail open, notice. Tune via .claude/test-gate.json."
+    _notice "the test run was stopped at its resource budget ($(_budget "$TEST_EXIT")) before finishing"
+    GATE_HINT='Narrow it with target or raise runtime_max_sec in .claude/test-gate.json.'
     rm -f "$COUNTER_FILE"
     exit 0
     ;;

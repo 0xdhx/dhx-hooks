@@ -8,7 +8,12 @@
 #   - per-project config (Q4) — .claude/test-gate.json target/memory_max/runtime_max_sec
 #   - opt-out cascade — env / sentinel / JSON disabled
 #   - graceful host fallback — no systemd-run / no active user-systemd → bare invocation
-#   - HP-028 SIGPIPE regression — here-string preserves "no tests ran" detection on >64 KiB output
+#   - HP-028 SIGPIPE regression — >64 KiB of passing output still allows cleanly
+#   - verification outcomes (2026-10-14) — no `--last-failed`: a cache adds
+#     `--failed-first` to the whole-suite sweep [3]; a run that executed no test,
+#     or left no run record, allows with a systemMessage notice [2] [3] [1b]; a
+#     failure the run record holds blocks even after the budget kill [6b]; a
+#     budget kill with none recorded carries the notice [6]
 #   - dual-guard — primary (stop_hook_active) + secondary (counter ≥ 2)
 #   - dropped dead `pytest -x` full-suite fallback
 #   - block channel (2026-10-03) — a failing suite blocks via stdout JSON
@@ -20,7 +25,8 @@
 #     loads the cap lib and runs the suite in a dhx-cap-*.scope (it ran uncapped)
 #
 # Backs:
-#   - docs/decisions.md — 2026-05-03 cgroup-bound test-gate row
+#   - docs/decisions.md — 2026-05-03 cgroup-bound test-gate row; 2026-10-14
+#     verification-outcomes row
 #   - reports/2026-05-03-test-gate-collection-cost.md (design memo)
 #   - docs/hook-patterns.md — HP-001, HP-002, HP-009, HP-020, HP-028
 #
@@ -65,16 +71,20 @@ EOF
   echo "$proj"
 }
 
-# stub_pytest PROJ EXIT_CODE OUTPUT_BODY — installs $PROJ/.venv/bin/python as
-# a bash stub that responds to `python -m pytest …` invocations:
+# stub_pytest PROJ EXIT_CODE OUTPUT_BODY [RECORD] — installs $PROJ/.venv/bin/python
+# as a bash stub that responds to `python -m pytest …` invocations:
 #   --version          → echoes "pytest <stub>" and exits 0 (cascade probe)
-#   --last-failed …    → echoes OUTPUT_BODY and exits EXIT_CODE
-#   anything else      → echoes OUTPUT_BODY and exits EXIT_CODE
+#   anything else      → appends RECORD to $DHX_TEST_GATE_OBS (the run record
+#                        the gate's observer plugin writes under real pytest),
+#                        echoes OUTPUT_BODY and exits EXIT_CODE
+# RECORD defaults to one test that ran; "none" writes no record at all.
 # Records the full argv to $PROJ/.runner-argv.log on every call so probes
 # can assert what the gate actually invoked.
 stub_pytest() {
   local proj="$1" exit_code="$2"
-  local body="${3:-}"
+  local body="${3:-}" record="${4-}"
+  [ -n "$record" ] || record=$'start\ncollected 1\nran\nend '"$exit_code"
+  [ "$record" = none ] && record=""
   cat > "$proj/.venv/bin/python" <<EOF
 #!/usr/bin/env bash
 printf '%q ' "\$0" "\$@" >> "$proj/.runner-argv.log"
@@ -85,6 +95,11 @@ case "\$*" in
     exit 0
     ;;
 esac
+if [ -n "\${DHX_TEST_GATE_OBS:-}" ]; then
+cat >> "\$DHX_TEST_GATE_OBS" <<'RECORD'
+$record
+RECORD
+fi
 cat <<'BODY'
 $body
 BODY
@@ -277,17 +292,32 @@ stub_pytest "$PROJ" 0 ""
 set_source_flag "s1"
 run_hook "$PROJ" "s1"
 assert_exit 0 "[1] cold-cache pytest → bounded full suite, exit 0"
-# Falls through to non-pytest branch (since no cache) — runner is still pytest,
-# so argv should contain `pytest` but NOT `--last-failed`.
+# No cache → the sweep runs without `--failed-first` (that flag belongs to the
+# cache plugin), and never `--last-failed` (gone since 2026-10-14).
 assert_argv_contains "$PROJ" " -m pytest " "[1] runner argv invokes pytest"
-if grep -qF -- "--last-failed" "$PROJ/.runner-argv.log" 2>/dev/null; then
-  echo "FAIL [1] cold-cache should not use --last-failed"
+if grep -qF -e "--last-failed" -e "--failed-first" "$PROJ/.runner-argv.log" 2>/dev/null; then
+  echo "FAIL [1] cold-cache argv carries --last-failed or --failed-first"
   FAIL=$((FAIL + 1))
 else
-  echo "OK   [1] cold-cache skipped --last-failed branch"
+  echo "OK   [1] cold-cache argv has neither --last-failed nor --failed-first"
   PASS=$((PASS + 1))
 fi
 assert_log_contains "$PROJ" "Tests passed" "[1] log records pass"
+if [ -z "$HOOK_STDOUT" ]; then echo "OK   [1] a verified pass is silent"; PASS=$((PASS + 1))
+else echo "FAIL [1] a verified pass printed: $HOOK_STDOUT"; FAIL=$((FAIL + 1)); fi
+
+# [1b] exit 0 with NO run record (the observer never wrote) is not a pass: the
+# stop is allowed, with a notice. A missing record must never read as verified.
+clear_state
+PROJ=$(setup_project s1b)
+[[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
+stub_pytest "$PROJ" 0 "1 passed" none
+set_source_flag "s1b"
+run_hook "$PROJ" "s1b"
+assert_exit 0 "[1b] exit 0, no run record → allow"
+if jq -e '.systemMessage | contains("run record is missing")' <<< "$HOOK_STDOUT" >/dev/null 2>&1; then
+  echo "OK   [1b] notice: the run record is missing"; PASS=$((PASS + 1))
+else echo "FAIL [1b] no missing-record notice (stdout: $HOOK_STDOUT)"; FAIL=$((FAIL + 1)); fi
 
 # ----------------------------------------------------------------------------
 # Scenario 2 — pytest exit 5 (no tests collected) → fail open.
@@ -300,23 +330,32 @@ set_source_flag "s2"
 run_hook "$PROJ" "s2"
 assert_exit 0 "[2] pytest exit 5 (no tests) → fail open"
 assert_log_contains "$PROJ" "No tests collected (pytest exit 5)" "[2] log records exit-5 path"
+if jq -e '.systemMessage | contains("collected no tests")' <<< "$HOOK_STDOUT" >/dev/null 2>&1; then
+  echo "OK   [2] exit 5 carries a 'collected no tests' notice"; PASS=$((PASS + 1))
+else echo "FAIL [2] exit 5 without a notice (stdout: $HOOK_STDOUT)"; FAIL=$((FAIL + 1)); fi
 
 # ----------------------------------------------------------------------------
-# Scenario 3 — --last-failed clean (suite was clean) → "no tests ran" detected,
-# allow stop.
+# Scenario 3 — a cache exists (the suite ran before): the sweep runs the whole
+# suite with remembered failures first (`--failed-first`), never the old
+# `--last-failed` that ran nothing once the suite was clean. A run whose record
+# shows no test body executed (all deselected) allows with a notice.
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s3)
 [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
-stub_pytest "$PROJ" 0 "============== no tests ran in 0.01s =============="
+stub_pytest "$PROJ" 0 "3 deselected" $'start\ndeselected 3\ncollected 0\nend 0'
 set_source_flag "s3"
 run_hook "$PROJ" "s3"
-assert_exit 0 "[3] --last-failed clean (no tests ran) → exit 0"
-assert_log_contains "$PROJ" "No previously-failed tests" "[3] log records 'no tests ran' branch"
-assert_argv_contains "$PROJ" "--last-failed" "[3] runner argv carries --last-failed"
+assert_exit 0 "[3] cached suite, nothing executed → exit 0"
+assert_argv_contains "$PROJ" "--failed-first" "[3] runner argv carries --failed-first"
+assert_log_not_contains "$PROJ" "--last-failed" "[3] --last-failed is gone"
+assert_log_contains "$PROJ" "No test ran (0 skipped, 3 deselected)" "[3] log records the empty run"
+if jq -e '.systemMessage | contains("no test in the suite ran (0 skipped, 3 deselected)")' <<< "$HOOK_STDOUT" >/dev/null 2>&1; then
+  echo "OK   [3] notice names the empty run"; PASS=$((PASS + 1))
+else echo "FAIL [3] no empty-run notice (stdout: $HOOK_STDOUT)"; FAIL=$((FAIL + 1)); fi
 
 # ----------------------------------------------------------------------------
-# Scenario 4 — --last-failed failing → block via stdout JSON at exit 0, the
+# Scenario 4 — a failing suite → block via stdout JSON at exit 0, the
 # reason carrying the runner's tail. 4b-4d pin the channel's failure modes.
 # ----------------------------------------------------------------------------
 clear_state
@@ -325,9 +364,9 @@ PROJ=$(setup_project s4)
 stub_pytest "$PROJ" 1 "FAILED tests/test_x.py::test_foo - AssertionError"
 set_source_flag "s4"
 run_hook "$PROJ" "s4"
-assert_block_json "[4] --last-failed failing → JSON decision:block, exit 0, stderr empty" \
+assert_block_json "[4] failing suite → JSON decision:block, exit 0, stderr empty" \
   "FAILED tests/test_x.py::test_foo - AssertionError"
-assert_log_contains "$PROJ" "Last-failed tests still failing (exit 1)" "[4] log records block branch"
+assert_log_contains "$PROJ" "Tests FAILED (exit 1)" "[4] log records block branch"
 
 # [4b] The barca shape: the failure text carries both phrases CC 2.1.288 reads as
 # "script missing". On the exit-2 channel this block was silently dropped.
@@ -443,6 +482,33 @@ EOF
   assert_exit 0 "[6] RuntimeMaxSec (exit 143) → fail open"
   assert_log_contains "$PROJ" "exceeded resource budget" "[6] log records resource-budget fail-open"
   assert_log_contains "$PROJ" "runtime=2s" "[6] log cites the active runtime cap"
+  # The brief's first acceptance: the budget fail-open is operator-visible.
+  if [ "$(grep -c . <<< "$HOOK_STDOUT")" = 1 ] && \
+     jq -e '.systemMessage | contains("stopped at its resource budget") and contains("Allowing stop")' \
+       <<< "$HOOK_STDOUT" >/dev/null 2>&1; then
+    echo "OK   [6] one stdout object carries the budget notice"; PASS=$((PASS + 1))
+  else echo "FAIL [6] budget kill without a single notice object (stdout: $HOOK_STDOUT)"; FAIL=$((FAIL + 1)); fi
+
+  # [6b] A failure the run record already holds outranks the later budget kill:
+  # block, naming it. (Before 2026-10-14 this allowed with empty stdout.)
+  clear_state
+  PROJ=$(setup_project s6b)
+  [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
+  cat > "$PROJ/.venv/bin/python" <<EOF
+#!/usr/bin/env bash
+printf '%q ' "\$0" "\$@" >> "$PROJ/.runner-argv.log"
+printf '\n' >> "$PROJ/.runner-argv.log"
+case "\$*" in
+  *"--version"*) echo "pytest 0.0.0 (probe stub)"; exit 0 ;;
+esac
+printf 'start\ncollected 2\nran\nfail tests/test_x.py::test_early\n' >> "\$DHX_TEST_GATE_OBS"
+exec /usr/bin/python3 -c 'import time; time.sleep(30)'
+EOF
+  chmod +x "$PROJ/.venv/bin/python"
+  set_source_flag "s6b"
+  run_hook "$PROJ" "s6b" false "DHX_TEST_GATE_RUNTIME=2"
+  assert_block_json "[6b] failure recorded, then budget kill → block naming it" "tests/test_x.py::test_early"
+  assert_log_contains "$PROJ" "Failure recorded before the budget stopped the run" "[6b] log records the outranking"
 else
   echo "SKIP [6] RuntimeMaxSec (host lacks systemd-run + active user-systemd)"
 fi
@@ -567,10 +633,11 @@ else
 fi
 
 # ----------------------------------------------------------------------------
-# Scenario 13 — HP-028 SIGPIPE regression: stub emits >64 KiB of LF_OUTPUT
-# ending with "no tests ran". The here-string `<<<` form preserves detection
-# of the marker even when the variable exceeds the pipe buffer. Asserts the
-# gate logged the "no tests ran" branch (not a false-block).
+# Scenario 13 — HP-028 SIGPIPE regression: stub emits >64 KiB of output on a
+# passing run. Output past the pipe buffer must not turn into a false block
+# (the original bug: `echo "$X" | grep -q` died of SIGPIPE). Since 2026-10-14
+# the verdict reads the run record, not the output; the cell pins that a large
+# passing run still allows silently.
 # ----------------------------------------------------------------------------
 clear_state
 PROJ=$(setup_project s13)
@@ -585,8 +652,10 @@ print("============== no tests ran in 0.01s ==============")
 stub_pytest "$PROJ" 0 "$LONG_BODY"
 set_source_flag "s13"
 run_hook "$PROJ" "s13"
-assert_exit 0 "[13] >64 KiB LF_OUTPUT + 'no tests ran' (HP-028 here-string regression)"
-assert_log_contains "$PROJ" "No previously-failed tests" "[13] here-string detected marker past pipe-buffer threshold"
+assert_exit 0 "[13] >64 KiB passing output (HP-028 regression)"
+assert_log_contains "$PROJ" "Tests passed" "[13] large passing output still reads as a pass"
+if [ -z "$HOOK_STDOUT" ]; then echo "OK   [13] no block, no notice"; PASS=$((PASS + 1))
+else echo "FAIL [13] stdout not empty: $(head -c 200 <<< "$HOOK_STDOUT")"; FAIL=$((FAIL + 1)); fi
 
 # ----------------------------------------------------------------------------
 # Scenario 14 — Dual-guard:
@@ -609,18 +678,20 @@ PROJ=$(setup_project s14b)
 [[ -n "$PROJ" && -d "$PROJ" ]] || { echo "FAIL fixture setup: setup_project did not create a directory for PROJ"; exit 1; }
 stub_pytest "$PROJ" 1 "FAILED"
 set_source_flag "s14b"
-# First fire: counter increments to 1, source flag triggers runner, runner
-# exits 1 → block. Re-set source flag because the gate consumes it.
+# First fire: source flag triggers runner, runner exits 1 → block, and the
+# block writes the counter (since 2026-10-14 only block_stop writes it — a gate
+# killed mid-run no longer leaves one behind). Re-set source flag because the
+# gate consumes it.
 run_hook "$PROJ" "s14b" false
 jq -e '.decision == "block"' <<< "$HOOK_STDOUT" >/dev/null 2>&1 \
   || { echo "FAIL [14b] precondition: first fire should block (JSON decision:block)"; FAIL=$((FAIL + 1)); }
-# Counter is now at 1. Second fire: counter becomes 2 → secondary guard fires.
+# Counter is now at 1. Second fire: the pending block → secondary guard fires.
 set_source_flag "s14b"
 rm -f "$PROJ/.runner-argv.log"   # Clear so we can assert no further invocation.
 run_hook "$PROJ" "s14b" false
-assert_exit 0 "[14b] counter ≥ 2 → secondary guard exit 0"
+assert_exit 0 "[14b] counter ≥ 1 → secondary guard exit 0"
 assert_no_argv_log "$PROJ" "[14b] secondary guard skipped runner invocation"
-assert_log_contains "$PROJ" "Counter=2 ≥ 2" "[14b] log records secondary-guard branch"
+assert_log_contains "$PROJ" "last firing blocked → allowing stop (secondary guard)" "[14b] log records secondary-guard branch"
 
 # ----------------------------------------------------------------------------
 # Scenarios 15-20 — DHX-7c memory-budget ceiling on the REPO-CONTROLLED config,

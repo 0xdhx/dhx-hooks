@@ -28,17 +28,17 @@
 #       residual, pinned so a change to it is seen.
 #  [18] an ignored entry whose name holds a newline and non-ASCII is skipped.
 #  [19] a test re-included by a negated ignore rule (`!out/keep/`) still blocks.
-#  [20] a stale lastfailed naming only now-ignored paths: a new tracked failure
-#       still blocks.
+#  [20] a stale lastfailed naming only now-ignored paths: the sweep still runs
+#       the whole suite and a new tracked failure blocks.
 #  [21] the plugin alone, git failing: nothing excluded, one stderr line.
 #  [5b] a failing test reached through a TRACKED symlink still blocks.
 #  [7c] a gitlink (submodule-style) repo: its ignored scratch is skipped;
 #  [7d] its failing test still blocks.
 #  [17c] beside the ignored conftest, a tracked failure still blocks.
-#  [20b] residual pinned: a mixed cache (a remembered failure now fixed + a new
-#        failure) makes the --last-failed branch run only the remembered test —
-#        pre-existing, brief 2026-10-03-test-gate-cold-worktree-verification-
-#        reads-as-pass; this cell flips when that is fixed.
+#  [20b] a mixed cache (a remembered failure now fixed + a new failure) blocks
+#        on the new failure. Before 2026-10-14 the --last-failed branch ran only
+#        the remembered test and allowed; this cell pinned that and flipped with
+#        the verification-outcomes fix.
 #  [22] the plugin run from a subdirectory: ignored paths below it skipped, a
 #       force-added failing descendant still collected.
 #  [16b] discovery: a gitlink repo's own ignored config is skipped (the parent
@@ -51,7 +51,7 @@
 #  [12] root pytest.ini / root tox.ini [pytest]: no plugin.
 #  [13] a file target and a directory target: no plugin (explicit scope).
 #  [14] ambiguous subdir configs, then a directory target: no plugin.
-#  [15] the --last-failed run carries the plugin.
+#  [15] a cached run (the sweep, --failed-first) carries both gate plugins.
 #  [16] a config force-added (tracked) under an ignored dir is still discovered.
 #
 # INVARIANT: the ambient run never collects what the repository's own ignore
@@ -302,8 +302,9 @@ assert_allows "[6] an ignored non-.py file a tracked collector would read is ski
 clear_state
 printf 'bad\n' > "$P/cases/tracked_bad.case"
 git -C "$P" add cases/tracked_bad.case || { echo "FAIL fixture setup: git add r6 bad"; exit 1; }
-# The first run left a clean .pytest_cache; with it the gate takes its
-# --last-failed branch, which runs nothing when nothing failed before.
+# The first run left a .pytest_cache. Cleared so the cell keeps testing the
+# ignore plugin alone, independent of the cache (which only reorders the sweep
+# with --failed-first since 2026-10-14).
 rm -rf "$P/.pytest_cache"
 run_hook "$P" r6b
 assert_blocks_on "tracked_bad" "[6] a tracked failing non-.py case still blocks"
@@ -327,8 +328,9 @@ assert_allows "[7] a nested repo's ignored scratch is not collected"
 clear_state
 printf 'def test_nested_fail():\n    assert 0\n' > "$P/nested/tests/test_nested_fail.py"
 git -C "$P/nested" add tests/test_nested_fail.py || { echo "FAIL fixture setup: git add r7 fail"; exit 1; }
-# The first run left a clean .pytest_cache; with it the gate takes its
-# --last-failed branch, which runs nothing when nothing failed before.
+# The first run left a .pytest_cache. Cleared so the cell keeps testing the
+# ignore plugin alone, independent of the cache (which only reorders the sweep
+# with --failed-first since 2026-10-14).
 rm -rf "$P/.pytest_cache"
 run_hook "$P" r7b
 assert_blocks_on "test_nested_fail" "[7] a nested repo's tracked failing test still blocks"
@@ -469,8 +471,11 @@ printf 'def test_r20_new_fail():\n    assert 0\n' > "$P/tests/test_r20.py"
 git -C "$P" add tests/test_r20.py || { echo "FAIL fixture setup: git add r20"; exit 1; }
 run_hook "$P" r20
 _r20_runs=$(grep -F 'Running:' "$P/.claude/hooks/logs/test-gate.log" 2>/dev/null)
-if grep -qF -- '--last-failed' <<< "$_r20_runs"; then ok "[20] the --last-failed branch ran"
-else bad "[20] the --last-failed branch did not run"; fi
+if grep -qF -- '--failed-first' <<< "$_r20_runs" && ! grep -qF -- '--last-failed' <<< "$_r20_runs"; then
+  ok "[20] the cached sweep ran (--failed-first, no --last-failed)"
+else bad "[20] the cached sweep did not run as expected (runs: $_r20_runs)"; fi
+if grep -qF 'tmp/fixture' <<< "$_r20_runs"; then bad "[20] the stale ignored lastfailed entry was passed as a path"
+else ok "[20] the stale ignored lastfailed entry was not selected"; fi
 assert_blocks_on "test_r20_new_fail" "[20] stale ignored-only lastfailed: a new tracked failure still blocks"
 clear_state
 new_project P r20b git
@@ -482,7 +487,7 @@ printf '{"tests/test_old.py::test_old": true}\n' > "$P/.pytest_cache/v/cache/las
 printf 'def test_r20b_new_fail():\n    assert 0\n' > "$P/tests/test_r20b.py"
 git -C "$P" add tests/test_old.py tests/test_r20b.py || { echo "FAIL fixture setup: git add r20b"; exit 1; }
 run_hook "$P" r20b
-assert_allows "[20b] residual pinned: a mixed cache runs only the remembered test and allows"
+assert_blocks_on "test_r20b_new_fail" "[20b] mixed cache: the remembered test passes, the new failure still blocks"
 
 # ----------------------------------------------------------------------------
 # [21] the plugin alone with git failing: nothing excluded, stderr line.
@@ -596,7 +601,7 @@ assert_argv_has   "$P" "-m pytest" "[14] ambiguous + dir target: pytest ran"
 assert_argv_lacks "$P" "dhx_test_gate_ignore" "[14] ambiguous + dir target: configured run keeps its scope"
 
 # ----------------------------------------------------------------------------
-# [15] --last-failed run carries the plugin.
+# [15] a cached run (the sweep, --failed-first) carries both gate plugins.
 # ----------------------------------------------------------------------------
 clear_state
 new_project P s15 git
@@ -604,10 +609,11 @@ incident_tree "$P"
 mkdir -p "$P/.pytest_cache" || { echo "FAIL fixture setup: mkdir s15 cache"; exit 1; }
 stub_python "$P"
 run_hook "$P" s15
-assert_argv_has "$P" "--last-failed" "[15] last-failed branch ran"
-_s15_lf=$(grep -F -- "--last-failed" "$P/.runner-argv.log" 2>/dev/null)
-if grep -qF -- "-p dhx_test_gate_ignore" <<< "$_s15_lf"; then ok "[15] last-failed run carries the plugin"
-else bad "[15] last-failed run lacks the plugin (argv: $(argv_of "$P" | tr '\n' '|'))"; fi
+assert_argv_has "$P" "--failed-first" "[15] the cached sweep ran"
+_s15_lf=$(grep -F -- "--failed-first" "$P/.runner-argv.log" 2>/dev/null)
+if grep -qF -- "-p dhx_test_gate_ignore" <<< "$_s15_lf" && grep -qF -- "-p dhx_test_gate_observer" <<< "$_s15_lf"; then
+  ok "[15] the cached sweep carries the ignore and run-record plugins"
+else bad "[15] the cached sweep lacks a plugin (argv: $(argv_of "$P" | tr '\n' '|'))"; fi
 
 # ----------------------------------------------------------------------------
 # [16] tracked config under an ignored dir → still discovered.
