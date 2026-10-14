@@ -384,9 +384,13 @@ function shimBypass(r, shim) {
     i++;
   }
   const h = w[i];
+  // Wrappers chain (`command builtin trap`, close review round 1): peel every one.
   if (h === 'builtin' || h === 'command') {
-    let j = i + 1;
-    while (j < w.length && /^-/.test(w[j])) { if (h === 'command' && /[vV]/.test(w[j])) return false; j++; }
+    let j = i;
+    while (w[j] === 'builtin' || w[j] === 'command') {
+      const k = w[j++];
+      while (j < w.length && /^-/.test(w[j])) { if (k === 'command' && /[vV]/.test(w[j])) return false; j++; }
+    }
     return w[j] === 'trap';
   }
   if (h === 'unset') return w.slice(i + 1).some((x) => x === 'trap') && !w.slice(i + 1).some((x) => /^-[a-z]*v/.test(x));

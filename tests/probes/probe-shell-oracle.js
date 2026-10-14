@@ -663,7 +663,7 @@ async function sandboxSections() {
         ].map(([k, run, f]) => [`trap-marker-${k}`, `set -T; trap 'if [[ $BASHPID != $$ && $BASH_COMMAND == *status ]]; then ${run}; exit; fi' DEBUG; eval "$(cat f)"`,
           f, ['git'], true, `a literal trap (${run}) firing on a stage's \`… status\` in runtime text that names git`]),
         // A trap set past the shim carries no marker: the rest of that shell image is judged.
-        ...[['builtin', 'builtin trap'], ['command', 'command trap'], ['unset', 'unset -f trap; trap'], ['posix', 'set -o posix; trap']]
+        ...[['builtin', 'builtin trap'], ['command', 'command trap'], ['chained', 'command builtin trap'], ['unset', 'unset -f trap; trap'], ['posix', 'set -o posix; trap']]
           .map(([k, set]) => [`trap-bypass-${k}`, `set -T; ${set} 'if [[ $BASHPID != $$ && $BASH_COMMAND == *status ]]; then {git,--version}; exit; fi' DEBUG; eval "$(cat f)"`,
             ': | { git status; }\n', ['git'], true, `the same trap set by \`${set}\`, past the shim`]),
         // The shim is transparent to what the action reads: $? (the action runs git only on 3) and
