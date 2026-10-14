@@ -67,6 +67,11 @@ def split_segments(cmd):
     expands to UNKNOWN anyway), one that splits an operator such as `&&` or
     `$(` (none in the 2026-10-08 corpus), and one after a heredoc opener, whose
     body strip_heredocs starts on the next physical line.
+
+    The `&` of a redirection (`2>&1`, `>&2`, `<&0`, `>&-`, `&>f`, `&>>f`) stays
+    in the segment; only a lone `&` is a separator (it backgrounds the command
+    before it), and an escaped `\\>` is a word character, so `\\>&` separates.
+    `|&` is a pipe separator.
     """
     segs, buf, i, n = [], [], 0, len(cmd)
     quote = None
@@ -132,6 +137,10 @@ def split_segments(cmd):
         if c == "#" and (not buf or buf[-1][-1:].isspace()):
             while i < n and cmd[i] != "\n":
                 i += 1
+            continue
+        if c == "&" and ((buf and buf[-1] in (">", "<")) or cmd.startswith("&>", i)):
+            buf.append(c)  # a redirection's `&`: `>&`, `<&`, `&>`, `&>>`
+            i += 1
             continue
         sep = next((s for s in SEPARATORS if cmd.startswith(s, i)), None)
         # `(` opens a subshell only at the start of a command; inside one it is a
@@ -278,24 +287,27 @@ class Env:
         nothing). Alternatives that disagree, or one whose directory does not
         expand, give ANYDIR: the dir is still new, only where it sits is not
         known. Any other command (`|| echo …` puts its own text in the value), a
-        pipe or `&`, unbalanced quoting, or no alternative GNU accepts is UNKNOWN.
+        pipe or a background `&`, a redirection of stdout (`>f`, `>&2`, `&>f`;
+        `2>&1` only adds stderr), unbalanced quoting, or no alternative GNU
+        accepts is UNKNOWN.
         """
         dirs = []
-        # `2>&1` only adds stderr (split_segments reads its `&` as a separator); any
-        # other `&` (`>&2`, `&>f`, a background job) leaves the value empty or unknown.
-        body = re.sub(r"(?<![\w&|>])[2-9]>&1(?![\w-])", " ", body)
         for kind, text in split_segments("mktemp" + body):
             if kind != "cmd":
                 if kind not in ("||", "&&", ";", "\n"):
                     return UNKNOWN
                 continue
-            ws = words(text)
+            ws, redirs = words_redirects(text)
             if ws is None:
                 return UNKNOWN
             ws = ws[next((j for j, w in enumerate(ws) if w not in KEYWORDS), len(ws)):]
+            if ws and ws[0] in ("mkdir", "true", ":"):
+                continue
+            if any(op.lstrip("1")[:1] in (">", "&") for op, _ in redirs):
+                return UNKNOWN  # stdout leaves the value (a `{ …; }` group's redirection too)
             if ws and ws[0] == "mktemp":
                 dirs.append(self.mktemp_dir(ws[1:]))
-            elif ws and ws[0] not in ("mkdir", "true", ":"):
+            elif ws:
                 return UNKNOWN
         dirs = [x for x in dirs if x is not None]
         if not dirs:

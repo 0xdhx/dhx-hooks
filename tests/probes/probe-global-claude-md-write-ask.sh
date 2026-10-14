@@ -22,7 +22,9 @@
 #        2026-10-01 "per-segment rework" section (companion to the
 #        `permissions.ask` Edit(path) rules, hooks 29aacddb), and the 2026-10-14
 #        dhx_shlex backslash-newline row: the pre-change lexer fails the two
-#        continued-line ask cells and passes the control.
+#        continued-line ask cells and passes the control; and the 2026-10-14
+#        redirection-`&` row: the pre-change lexer fails the two ask cells whose
+#        write target follows `>&2` / `2>&1` and passes both controls.
 # Companion: probe-git-destructive-guard.sh (same harness shape; orthogonal
 #        surface).
 #
@@ -144,6 +146,14 @@ _run 'ls';                                                                      
 _run $'true && \\\nsed -i "2d" ~/.claude/CLAUDE.md';                                   _assert_ask "write on a continued line"
 _run $'cd \\\n~/repos/dotfiles && sed -i "s/a/b/" claude/CLAUDE.md';                    _assert_ask "cd continued onto its operand"
 _run $'sed -n \'1p\' ~/.claude/CLAUDE.md && \\\n  wc -l ~/.claude/CLAUDE.md';            _assert_silent "reads on continued lines (control)"
+
+# ── 2026-10-14 a redirection's `&` (dhx_shlex split_segments) ─────────────
+# RED before it: the lexer split at the `&` of `>&2` / `2>&1`, so a write target after one
+# became a phantom command of its own and the write was silent.
+_run 'echo x | tee >&2 ~/.claude/CLAUDE.md';                                           _assert_ask "tee target after >&2"
+_run 'sed -i "1d" 2>&1 ~/.claude/CLAUDE.md';                                           _assert_ask "sed -i target after 2>&1"
+_run 'echo x &>> ~/.claude/CLAUDE.md';                                                 _assert_ask "&>> append (control)"
+_run 'cat ~/.claude/CLAUDE.md 2>&1 >&2';                                               _assert_silent "read with 2>&1 >&2 (control)"
 
 # ── 2026-10-01 per-segment rework: census false positives (silent) ──────────
 _run $'python3 - <<\'PY\'\nprint(open("/home/dhx/.ccs/instances/d/CLAUDE.md").read()[:10])\nPY'; _assert_silent "interpreter heredoc that only READS the global file"

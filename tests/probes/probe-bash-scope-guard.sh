@@ -21,7 +21,9 @@
 # heredoc or a case arm in `$( )` exactly as for the bare command (2026-10-09,
 # the `inner:` cells); with the extractor missing, the top level is still judged.
 # A backslash-newline outside single quotes joins its lines before any rule reads
-# the words, as in bash (2026-10-14, the `cont:` cells).
+# the words, as in bash (2026-10-14, the `cont:` cells). The `&` of a redirection
+# (`2>&1`, `>&2`, `&>f`) belongs to its simple command and only a lone `&` separates;
+# a `$(mktemp …)` whose stdout is redirected away gives no dir (2026-10-14, `fd:` cells).
 #
 # Tooth: assertions are on the emitted DECISION; a cell may also pin the deny
 # REASON (extra `_expect` args, each an ERE; `!ERE` must not match), used where
@@ -32,7 +34,8 @@
 # Backs: docs/decisions.md 2026-10-01 dhx-bash-scope-guard row, the 2026-10-09
 #        Post-Audit Refinements row (inner commands) and the 2026-10-14 rows
 #        (rule A names a sourced file; a fresh mktemp dir is scratch wherever it
-#        sits; a backslash-newline continuation is removed); HP-069.
+#        sits; a backslash-newline continuation is removed; a redirection's `&`
+#        does not split a command); HP-069.
 # Run:   bash tests/probes/probe-bash-scope-guard.sh
 #
 # Negative controls (measured 2026-10-01, via PROBE_HOOK_OVERRIDE=<mutant>): see
@@ -46,6 +49,8 @@
 # 2026-10-14 (continuation): the pre-change lexer (e04de092) fails 6 of the 7
 # `cont:` cells and passes the single-quote control; a mutant that removes the
 # continuation inside single quotes too reds only that control.
+# 2026-10-14 (redirection `&`): the pre-change lexer (63f71ba7) fails the 5 `fd:` cells that
+# are not controls and passes the 5 controls; per-arm mutants are named in the decisions row.
 #
 # SAFE_FOR_LIVE: yes   (mktemp fixture repos + a mktemp bare remote; the hook
 #                       never executes the command it inspects; fixture git
@@ -309,6 +314,22 @@ _expect deny  "cont: commit and push on continued lines (rule C)" "$R" $'git com
 _expect deny  "cont: rm flag on a continued line reaches the analyzer" "$R" $'rm \\\n  -rf src'
 G -C "$R" commit -am code
 _expect deny  "cont: push on a continued line reaches the analyzer" "$R" $'git \\\n  push origin main'
+
+# ── a redirection's `&` (2026-10-14, dhx/dhx_shlex.py split_segments, Env.mktemp_body_dir) ──
+# `>&`, `<&`, `&>` and `&>>` redirect the same simple command; only a lone `&` backgrounds it.
+# RED before it: the lexer split at the redirection's `&`, so a word after `2>&1`, `>&2` or
+# `&>f` became a phantom command and an rm target there went unjudged; and a `$(mktemp …)`
+# body read no redirection, so one sending stdout away still gave a dir.
+_expect deny  "fd: rm target after 2>&1 is judged" "$R" 'rm -rf /tmp/fdx 2>&1 src' 'inside the repo'
+_expect deny  "fd: rm target after >&2 is judged" "$R" 'rm -rf /tmp/fdx >&2 src' 'inside the repo'
+_expect deny  "fd: rm target after &>/dev/null is judged" "$R" 'rm -rf /tmp/fdx &>/dev/null src' 'inside the repo'
+_expect deny  "fd: rm target after an fd swap is judged" "$R" 'rm -rf /tmp/fdx 3>&1 1>&2 2>&3 src' 'inside the repo'
+_expect allow "fd: cd with >&2 still moves rule B's cwd (control)" "$R" 'cd /tmp/x >&2 && rm -rf sub'
+_expect deny  "fd: a lone & still separates (control)" "$R" 'sleep 1 & rm -rf src' 'inside the repo'
+_expect deny  "fd: push with &>/dev/null (control)" "$R" 'git push origin main &>/dev/null'
+_expect deny  "fd: mktemp stdout to /dev/null leaves the value empty" "$R" 'D=$(mktemp -d >/dev/null); rm -rf "$D/x"' 'does not resolve'
+_expect deny  "fd: mktemp stdout to stderr (control)" "$R" 'D=$(mktemp -d >&2); rm -rf "$D/x"' 'does not resolve'
+_expect allow "fd: mktemp 2>&1 keeps the dir (control)" "$R" 'D=$(mktemp -d 2>&1); rm -rf "$D"'
 
 # linked worktree whose checkout lacks the config: falls back to the main worktree's
 reset_repo
