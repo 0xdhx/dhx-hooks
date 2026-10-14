@@ -4,7 +4,10 @@
 # the oracle's log on a private descriptor, so each simple command bash runs — builtins and
 # not-found commands included, AFTER expansion — is recorded with the $BASHPID that ran it and
 # the file it came from.
-# dash (`sh -c`) ignores BASH_ENV; its external commands are seen through execve instead.
+# dash (`sh -c`) ignores BASH_ENV; its external commands are seen through execve instead. So are a
+# bash's that never loads this file (argv[0] `sh`, posix or privileged mode, BASH_ENV gone): the
+# open of the log just below, in the image itself, is how analyze.js `traces` tells a bash that
+# traces from one that does not — keep it the first thing this file does to the log.
 [[ -n ${ORACLE_XT-} ]] || return 0
 exec 247>>"$ORACLE_XT"
 BASH_XTRACEFD=247

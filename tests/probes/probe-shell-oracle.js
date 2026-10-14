@@ -36,7 +36,9 @@
 // 2. Backs: docs/decisions.md 2026-10-08 shell-oracle rows (the oracle; its runtime origin) and
 //    the 2026-10-09 runtime-scope row; the 2026-10-14 stdin-shell-functions and quoted-producer rows;
 //    the 2026-10-14 attribution-table row (one decoder, one table, `unresolved` diagnostics:
-//    .planning/backlog/2026-10-14-shell-oracle-one-attribution-table.md);
+//    .planning/backlog/shipped/2026-10-14-shell-oracle-one-attribution-table.md); the 2026-10-14
+//    bash-run-as-sh row (a bash that never opened the trace log is observed through execve:
+//    .planning/backlog/2026-10-14-shell-oracle-bash-run-as-sh-is-untraced.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -1175,6 +1177,38 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   eq(runF("bash -c 'git --version'", [[['bash', '-c', 'git --version']]], ST(root, [100, 101], [101, ['bash', '-c', 'git --version']]),
     `${N(100, 1, { top: 100 })}bash -c 'git --version'\n${N(101, 1, { top: 101 })}git --version\n`),
   [['miss-exec:git', null]], 'attribution: control — a finding whose every tie is made carries no `unresolved`');
+  // A bash image traces only when it loaded the prelude, which opens the trace log for writing in that
+  // image (`exec 247>>"$ORACLE_XT"`): one exec'd as `sh` (posix mode reads no BASH_ENV) prints no record,
+  // so its execs are observed, as dash's are, and its forks name the tie `untraced-shell` (bash-run-as-sh row,
+  // 2026-10-14). Before, every bash image's execs were skipped as xtrace's: `exec -a sh bash -c
+  // 'git --version; :'` hid git.
+  {
+    const LOG = '/tmp/oracle/xtrace';
+    const open = (pid, file = LOG) => `${pid}    openat(AT_FDCWD</tmp/oracle/w>, "${file}", O_WRONLY|O_CREAT|O_APPEND, 0666) = 3<${file}>`;
+    const ex = (pid, argv) => `${pid}    execve("/usr/bin/${argv[0] === 'sh' ? 'bash' : argv[0]}", ${JSON.stringify(argv)}, 0x1 /* 3 vars */) = 0`;
+    const SH = ['sh', '-c', 'git --version; :'];
+    const st = (...lines) => A.parseStrace(lines.join('\n'));
+    const asSh = (secondOpen, file = LOG) => st(ex(100, ['bash', '-c', 'x']), open(100), ex(100, SH), ...(secondOpen ? [open(100, file)] : []),
+      `100    clone(child_stack=NULL, flags=SIGCHLD) = 101`, ex(101, ['git', '--version']));
+    const xt = A.parseXtrace(`${N(100, 1, { top: 100 })}exec -a sh bash -c 'git --version; :'\n`);
+    const cmds = { commands: [{ words: ['bash', '-c', 'git --version; :'], via: [], scope: '0' }, { words: [':'], via: ['bash -c'], scope: '0' }], opaque: [] };
+    const F = (s, traceLog) => A.compare({ c: "exec -a sh bash -c 'git --version; :'", ex: cmds, verdict: null, st: s, xt, builtins: new Set([':']), timedOut: false, tokenize, stderr: '', traceLog })
+      .findings.map((f) => [`${f.kind}:${f.name}`, f.unresolved || null]);
+    eq(F(asSh(false), LOG), [['miss-exec:git', [{ pid: 101, why: 'untraced-shell' }, { pid: 100, why: 'in-place', argv: SH }]]],
+      'untraced bash: an image exec\'d as `sh` that never opened the trace log is observed through execve — its git is a miss, its fork\'s tie `untraced-shell`');
+    eq(F(asSh(true), LOG), [], 'untraced bash: control — the same image after it opened the trace log is a tracing bash (its execs are xtrace\'s)');
+    eq(F(asSh(true, '/tmp/elsewhere'), LOG), F(asSh(false), LOG), 'untraced bash: an image whose trace goes to another file (ORACLE_XT moved) traces nothing the oracle reads');
+    eq(F(asSh(false), null), [], 'untraced bash: control — with no trace log named (a hand-built trace), every bash image traces, as before');
+    const t = A.attribution(asSh(false), xt, null, LOG);
+    eq([t.traces(100, asSh(false).procs.get(100).execs[1].at), t.traces(101, Infinity), t.untracedShells], [true, false, 1],
+      'untraced bash: the table answers per image — the first traces, the `sh` image and its fork do not');
+    // Like dash's, an untraced bash's builtins are invisible: no over-extraction is judged where one ran.
+    const posix = st(ex(100, ['bash', '-c', 'x']), open(100), `100    clone(child_stack=NULL, flags=SIGCHLD) = 101`, ex(101, ['bash', '--posix', '-c', ':']));
+    const over = (traceLog) => A.compare({ c: "bash --posix -c ':'", ex: { commands: [{ words: ['bash', '--posix', '-c', ':'], via: [], scope: '0' }, { words: [':'], via: ['bash -c'], scope: '0' }], opaque: [] },
+      verdict: null, st: posix, xt: A.parseXtrace(`${N(100, 1, { top: 100 })}bash --posix -c :\n`), builtins: new Set([':']), timedOut: false, tokenize, stderr: '', traceLog })
+      .findings.map((f) => `${f.kind}:${f.name}`);
+    eq([over(LOG), over(null)], [[], ['over::']], 'untraced bash: no `over` where a bash traced nothing (its `:` is unseen); control — the same trace with every bash tracing reports it');
+  }
 }
 
 // rc files of an interactive / login shell (the sandboxed half is in section 3).
@@ -1396,6 +1430,34 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `launch record (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // A bash that traces nothing (bash-run-as-sh row, 2026-10-14): argv[0] `sh`, posix or privileged
+      // mode, or no BASH_ENV reaches it — its literal git is observed through execve, as dash's is.
+      // Hidden before. The `dash`, `rbash` and `label` aliases (traced) are the controls.
+      const SHF = [['file', 'f', 'true\n'], ['file', 'g', 'git --version\n']];
+      for (const [id, c, judged, what] of [
+        ['ut-sh', "sh -c \"$(cat f)\"; exec -a sh bash -c 'git --version'", true, 'a literal `exec -a sh bash -c` after a runtime `sh -c`'],
+        ['ut-sh-subst', 'sh -c "$(cat f)"; exec -a sh bash -c "$(cat g)"', true, 'the same with a `"$(cat g)"` body (judged, as every alias is: its argv[0] is no carrier the extractor saw)'],
+        ...['dash', 'rbash', 'label'].map((n) => [`ut-ctl-${n}`, `${n} -c "$(cat f)"; exec -a ${n} bash -c 'git --version'`, true, `control — the \`${n}\` alias (it traces)`]),
+        ['ut-sh-fork', "exec -a sh bash -c 'git --version; :'", true, 'a git the `sh` image forks'],
+        ['ut-sh-stdin', "echo 'git --version' | exec -a sh bash", true, 'a literal-fed stdin bash exec\'d as `sh`'],
+        ['ut-posix', "bash --posix -c 'git --version; :'", true, 'a `bash --posix -c`'],
+        ['ut-o-posix', "bash -o posix -c 'git --version; :'", true, 'a `bash -o posix -c`'],
+        ['ut-priv', "bash -p -c 'git --version; :'", true, 'a privileged `bash -p -c`'],
+        ['ut-posixly', "POSIXLY_CORRECT=1 bash -c 'git --version; :'", true, 'a `bash -c` with POSIXLY_CORRECT in its environment'],
+        ['ut-bashenv', "BASH_ENV= bash -c 'git --version; :'", true, 'a `bash -c` with BASH_ENV emptied'],
+        ['ut-xt', "ORACLE_XT=/tmp/elsewhere bash -c 'git --version; :'", true, 'a `bash -c` whose trace goes to another file'],
+        ['ut-sh-script', 'exec -a sh bash g', 'script', 'control — a script FILE run by bash as `sh`'],
+      ]) {
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: SHF }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        const has = got.includes('miss-exec:git');
+        ok(has === (judged === true) && !r.harnessError, `untraced bash (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      {
+        const r = await O.runCase(st.filter, minus('ut-over', []), { c: "bash --posix -c ':'", fixtures: [] }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        ok(!got.includes('over::') && !r.harnessError, `untraced bash (real bash): a \`bash --posix -c :\` reports no \`over\` for the \`:\` it ran unseen${got.includes('over::') ? ` — got ${got}` : ''}`);
       }
     }
     const seeds = JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'fixtures', 'shell-oracle', 'seeds.json'), 'utf8'));

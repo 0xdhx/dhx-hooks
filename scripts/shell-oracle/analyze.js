@@ -153,17 +153,18 @@ function parseStrace(text) {
   return { root, procs, opens };
 }
 
-// The image (basename) and argv of `pid` at call position `at`.
+// The image (basename) and argv of `pid` at call position `at`, and where that image was exec'd:
+// `pid` the process that exec'd it, `exec` that exec (null for the root), `at` the position there.
 // A loop: a fork-without-exec chain can be tens of thousands deep (two corpus cases overflowed
 // the stack recursing).
 function imageAt(st, pid, at) {
   for (;;) {
     const p = st.procs.get(pid);
-    if (!p) return { image: '?', argv: [] };
+    if (!p) return { image: '?', argv: [], pid, exec: null, at };
     let e = null;
     for (const x of p.execs) if (x.ok && x.at < at) e = x;
-    if (e) return { image: baseName(e.path), argv: e.argv };
-    if (p.parent === null) return { image: 'bash', argv: [] };
+    if (e) return { image: baseName(e.path), argv: e.argv, pid, exec: e, at };
+    if (p.parent === null) return { image: 'bash', argv: [], pid, exec: null, at };
     at = p.cloneAt;
     pid = p.parent;
   }
@@ -610,8 +611,9 @@ const execImage = (r) => r.top === null || r.top === undefined || r.top === r.pi
 // exec'd and no record launched: `own-unmatched` (it traced its own commands, none runs its exec),
 // `gap` (its parent's trace may have stopped), `lost` (an earlier fork of that parent left its tie
 // unknown — `by`: that fork's pid and cause: a function frame of the record's name, an `enable`, the
-// parent's own not-found hook, the stderr veto, or an exit status), `none` (no record of its argv left).
-function launchPass(st, xt, stderr, idx, byPid, calls, decoded) {
+// parent's own not-found hook, the stderr veto, or an exit status), `none` (no record of its argv left),
+// `untraced-shell` (its parent is a bash image that traces nothing: `traces`).
+function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces) {
   const looked = (r) => lookupName(r.words);
   const queues = new Map();
   for (const r of xt) {
@@ -711,7 +713,7 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded) {
       if (r) last.set(p.parent, idx.get(r));
     }
     if (r) { claimed.add(r); launch.set(pid, r); } else if (fromBash) {
-      unresolved.set(pid, traced ? { why: 'own-unmatched' } : gaps.has(p.parent) ? { why: 'gap' }
+      unresolved.set(pid, !traces(p.parent, p.cloneAt) ? { why: 'untraced-shell' } : traced ? { why: 'own-unmatched' } : gaps.has(p.parent) ? { why: 'gap' }
         : lost.has(p.parent) ? { why: 'lost', by: lost.get(p.parent) } : { why: 'none' });
     }
   }
@@ -740,15 +742,52 @@ const tableFor = (launch, st, xt) => {
   return t;
 };
 
-function attribution(st, xt, stderr = null) {
+// `traceLog`: the path the prelude's xtrace goes to (inner.js), or null — every bash image traces (the
+// probe's hand-built traces, which hold no opens).
+function attribution(st, xt, stderr = null, traceLog = null) {
   const idx = new Map(xt.map((r, i) => [r, i]));
   const byPid = new Map();
   for (const r of xt) (byPid.get(r.pid) || byPid.set(r.pid, []).get(r.pid)).push(r);
   const dec = new Map();
   const decoded = (r) => { let d = dec.get(r); if (!d) dec.set(r, (d = decode(r.words))); return d; };
   const calls = functionCalls(xt);
-  const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded);
   const isBash = (img) => img === 'bash' || img === 'rbash';
+
+  // Whether the image `pid` holds at `at` is a bash that traces its commands. Only one that loaded the
+  // prelude does, and loading it opens the trace log for writing (`exec 247>>"$ORACLE_XT"`) in that
+  // image, before it runs anything: so the test is that open, seen in the trace, never a model of when
+  // bash reads BASH_ENV. A bash whose argv[0] is `sh` (`exec -a sh bash`, a `sh` link to bash) or that
+  // starts in posix or privileged mode (`--posix`, `-o posix`, POSIXLY_CORRECT in its environment, `-p`)
+  // reads no BASH_ENV; a string can also unset BASH_ENV or point ORACLE_XT elsewhere. Such a shell
+  // prints no record, so — like dash — what it runs is observed through execve (compare), and its
+  // forks have no launch record to find (launchPass: `untraced-shell`). A fork image is its exec'd ancestor's
+  // (imageAt). Residual: a string that opens the trace log itself, in a shell that does not trace,
+  // reads as traced.
+  const logOpens = new Map();
+  if (traceLog !== null) {
+    for (const o of st.opens) {
+      if (o.ok && o.write && o.fdpath === traceLog) (logOpens.get(o.pid) || logOpens.set(o.pid, []).get(o.pid)).push(o.at);
+    }
+  }
+  const opened = (pid, e, before) => {
+    const p = st.procs.get(pid);
+    const next = p.execs.find((x) => x.ok && x.at > e.at);
+    const until = Math.min(next ? next.at : Infinity, before);
+    return (logOpens.get(pid) || []).some((a) => a > e.at && a < until);
+  };
+  const traces = (pid, at) => {
+    const o = imageAt(st, pid, at);
+    if (!isBash(o.image)) return false;
+    return traceLog === null || !o.exec || opened(o.pid, o.exec, o.at);
+  };
+  // How many bash images traced nothing (compare: like dash's, their builtins are invisible).
+  let untracedShells = 0;
+  if (traceLog !== null) {
+    for (const [pid, p] of st.procs) {
+      for (const e of p.execs) if (e.ok && isBash(baseName(e.path)) && !opened(pid, e, Infinity)) untracedShells++;
+    }
+  }
+  const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces);
 
   // An exec a bash image made of itself (the last command of a -c string runs in place, no fork): the
   // record that image traced for it — the same pid's record whose command (decode's run) spells the
@@ -935,7 +974,7 @@ function attribution(st, xt, stderr = null) {
     }
     return out.length > 8 ? [...out.slice(0, 8), { why: 'truncated', more: out.length - 8 }] : out;
   };
-  const table = { st, xt, decoded, calls, launch, unresolved, inPlaceRecord, images, recordTime, launchedBy, launchRecordOf, unresolvedOn, collect, receiptsOf };
+  const table = { st, xt, decoded, calls, launch, unresolved, inPlaceRecord, images, recordTime, launchedBy, launchRecordOf, unresolvedOn, collect, receiptsOf, traces, untracedShells };
   TABLES.set(launch, table);
   return table;
 }
@@ -1404,7 +1443,8 @@ const SKIPPED_RE = /^bash: (?:-c: )?(?:line \d+: )?(?:[^:\n]+: (?:No such file o
 // `exists(path)`: whether the path is on the host (inner.js passes an lstat of the sandbox's view
 // of the read-only host root); without it, no write is excused.
 // `tokenize`: the lib's shell-tokenize tokenize(), for function definitions (optional).
-function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exists = null, tokenize = null }) {
+// `traceLog`: the prelude's xtrace path (attribution); null — every bash image traces.
+function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exists = null, tokenize = null, traceLog = null }) {
   const findings = [];
   const cmds = (ex && ex.commands) || [];
   const heads = new Set(cmds.filter((k) => k.words && k.words.length).map((k) => baseName(k.words[0])));
@@ -1415,7 +1455,7 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
   // Observed commands with their origin.
   const observed = [];
   const rt = runtimeContext(ex, c, tokenize);
-  const table = attribution(st, xt, stderr);
+  const table = attribution(st, xt, stderr, traceLog);
   rt.attach(st, table, xt);
   const img = markRuntime(xt, st, rt, table);
   // A `main` record printed by a stdin-mode shell image is a function body of that shell's own
@@ -1454,8 +1494,9 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
   for (const [pid, p] of st.procs) {
     for (const e of p.execs) {
       if (!e.ok) continue;
+      // A tracing bash's own commands are xtrace records; one that traces nothing is observed here (table.traces).
+      if (table.traces(pid, e.at)) continue;
       const caller = imageAt(st, pid, e.at).image;
-      if (caller === 'bash' || caller === 'rbash') continue; // bash's own commands are xtrace records
       if (!SHELLISH.has(caller) && !EXT_WRAPPERS.has(caller)) continue;
       const name = baseName(e.argv[0] || e.path);
       // A wrapper or shell started by a wrapper: what IT runs is observed on its own (xtrace for
@@ -1483,7 +1524,8 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
   }
 
   // Over-extraction: an extracted command bash never ran, in a string with no control flow.
-  if (!timedOut && !opaque && !NOT_STRAIGHT.test(c) && !SKIPPED_RE.test(stderr)) {
+  // Not where a bash image traced nothing: its builtins are invisible, as dash's are (NOT_STRAIGHT).
+  if (!timedOut && !opaque && !NOT_STRAIGHT.test(c) && !SKIPPED_RE.test(stderr) && !table.untracedShells) {
     const ran = new Set(observed.map((o) => o.name));
     for (const k of cmds) {
       if (!k.words || !k.words.length || k.alt) continue;

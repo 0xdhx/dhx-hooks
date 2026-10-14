@@ -94,7 +94,8 @@ const out = { rc: r.status, timedOut, ms, cwd, cwdFallback, staticError, verdict
 if (verdict !== undefined) {
   // The sandbox's view of the host root IS the host (read-only bind): a path absent here is not on it.
   const exists = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
-  const cmp = A.compare({ c, ex, verdict, st, xt, builtins: new Set(kase.builtins || []), timedOut, stderr: err, exists, tokenize });
+  // traceLog: a bash image that never opened XT for writing loaded no prelude and traced nothing.
+  const cmp = A.compare({ c, ex, verdict, st, xt, builtins: new Set(kase.builtins || []), timedOut, stderr: err, exists, tokenize, traceLog: XT });
   Object.assign(out, cmp);
   out.extracted = (ex.commands || []).length;
   out.opaque = (ex.opaque || []).length;
