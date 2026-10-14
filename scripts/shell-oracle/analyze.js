@@ -251,7 +251,7 @@ function origin(st, pid, at, rt = null) {
     // A process a record launched carries that record's origin down the whole subtree: one
     // from a sourced file or a script is the residual (a `bash -c "$x"` a sourced function
     // runs), one from runtime text is runtime (a `bash -c '…'` inside eval'd file text).
-    const lr = rt && rt.launchedBy(cur);
+    const lr = rt && rt.launchedBy(cur, t);
     if (lr && fromFile(lr)) return 'script';
     if (lr && lr.runtime) return 'runtime';
     if (!p || p.parent === null) return 'string';
@@ -261,7 +261,7 @@ function origin(st, pid, at, rt = null) {
   return 'program';
 }
 
-// --- bash xtrace (PS4 = '+\x01$BASHPID\x03$BASH_SOURCE\x04$FUNCNAME\x05$BASH_SUBSHELL\x07<trap marker>\x06<head of $BASH_COMMAND>\x02 ') ---
+// --- bash xtrace (PS4 = '+\x01$BASHPID\x0e$$\x03$BASH_SOURCE\x04$FUNCNAME\x05$BASH_SUBSHELL\x07<trap marker>\x06<head of $BASH_COMMAND>\x02 ') ---
 // xtrace repeats PS4's first character once per indirection level: an `eval` body, a sourced
 // file, a `$( )` / `<( )` body each trace one `+` deeper than the command that opened them.
 // BASH_SUBSHELL counts `$( )` / `<( )` / `( )` subshells but not pipeline stages, so depth minus
@@ -303,14 +303,16 @@ function xtraceWords(s) {
 function parseXtrace(text) {
   const recs = [];
   // Markers are found ANYWHERE: a record can land between two chunks of another's line.
-  const re = /(\+*)\x01(\d+)\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+)(?:\x07(\d*))?(?:\x06([^\x02\n]*))?)?)?\x02 /g;
+  const re = /(\+*)\x01(\d+)(?:\x0e(\d+))?\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+)(?:\x07(\d*))?(?:\x06([^\x02\n]*))?)?)?\x02 /g;
   const marks = [...text.matchAll(re)];
   for (let k = 0; k < marks.length; k++) {
     const m = marks[k];
     const start = m.index + m[0].length;
     const end = k + 1 < marks.length ? marks[k + 1].index : text.length;
-    recs.push({ pid: Number(m[2]), depth: m[1].length || 1, source: m[3], fn: m[4] || '', sub: Number(m[5] || 0),
-      ot: m[6] === undefined ? null : m[6], bc: m[7] === undefined ? null : m[7], words: xtraceWords(text.slice(start, end)) });
+    // top: $$, the shell that was exec'd — a forked subshell or pipeline stage keeps its ancestor's,
+    // so a record whose top is not its own pid was printed BEFORE that pid exec'd anything.
+    recs.push({ pid: Number(m[2]), top: m[3] === undefined ? null : Number(m[3]), depth: m[1].length || 1, source: m[4], fn: m[5] || '', sub: Number(m[6] || 0),
+      ot: m[7] === undefined ? null : m[7], bc: m[8] === undefined ? null : m[8], words: xtraceWords(text.slice(start, end)) });
   }
   return recs;
 }
@@ -428,39 +430,157 @@ const TRACED_VIA = new Set(['$()', '``', '`', '<()', '>()', 'eval', 'bash -c']);
 
 // The comparison. `ex`: extractCommands() result (or { error }); `verdict`: evaluate() result
 // (null = allow); `st`: parseStrace; `xt`: parseXtrace; `builtins`: bash builtin names.
-// Where the shell that started an execve chain got the command from: the xtrace record that
-// launched the chain's top process — printed by the process itself before its exec (a pipeline
-// stage), else by its parent shell before the fork. A shell's records and its forks are both in
-// execution order, so the k-th child that exec'd N is matched to the parent's k-th record of N.
-// A chain launched from a function in a sourced file is the residual even though no file name
-// rides the execve.
-function launchSources(st, xt) {
-  const own = new Map();
-  const queues = new Map();
+// The command a record runs, as the exec it leads to would spell its argv: past assignments and
+// builtin wrappers (and their options), the head by base name; null when it runs nothing. Two
+// records run the same exec only when their keys are equal (runKey(r.words) === argvKey(argv)).
+// The exec a record leads to, keyed as its argv: past assignments and builtin wrappers, read by
+// their bash grammar — `exec [-cl] [-a name] cmd …` execs cmd with argv[0] NAME (a dash before it
+// under -l), and its payload is an external program, never another wrapper; `command [-p] cmd`
+// runs cmd (-v / -V only look it up); `builtin NAME` runs a builtin. A record that can exec
+// nothing keys as null, as recordCommand reads it: an array literal, a clause header, a lookup, a
+// builtin, a wrapper given an option it rejects. A lone `-` is an operand, not an option.
+function runKey(words) {
+  let k = 0;
+  let name = null;
+  let login = false;
+  if (words.length && ARRAY_ASSIGN.test(words[0])) return null;
+  while (k < words.length && ASSIGN.test(words[k])) k++;
+  while (k < words.length && BUILTIN_WRAPPERS.has(words[k])) {
+    const b = words[k++];
+    for (; k < words.length && /^-./.test(words[k]); k++) {
+      if (words[k] === '--') { k++; break; }
+      if (b === 'builtin') return null;
+      const o = words[k].slice(1);
+      if (b === 'command') { if (/[^p]/.test(o)) return null; continue; }
+      // exec, left to right: `a` takes the rest of its word (or the next word) as NAME.
+      for (let c = 0; c < o.length; c++) {
+        if (o[c] === 'l') login = true;
+        else if (o[c] === 'a') { name = c < o.length - 1 ? o.slice(c + 1) : words[++k]; break; }
+        else if (o[c] !== 'c') return null;
+      }
+      if (name === undefined) return null;
+    }
+    if (b === 'builtin' && !BUILTIN_WRAPPERS.has(words[k])) return null;
+    if (b === 'exec') break;
+  }
+  if (k >= words.length || CLAUSE_HEADS.has(words[k])) return null;
+  const argv0 = `${login ? '-' : ''}${name ?? words[k]}`;
+  return JSON.stringify([baseName(argv0), ...words.slice(k + 1)]);
+}
+
+// Whether a record turns xtrace off (`set +x`, `set +o xtrace`, `shopt -uo xtrace`): what the
+// shell runs next is untraced until it turns it back on, so its records no longer line up with
+// its forks — nothing after it can be matched by position (Codex pre-steer pass 8, 2026-10-14).
+function xtraceOff(r) {
+  const w = r.words;
+  if (w[0] === 'set') return w.slice(1).some((x, i, a) => /^\+[A-Za-z]*x/.test(x) || (x === '+o' && a[i + 1] === 'xtrace'));
+  if (w[0] === 'shopt') {
+    const o = w.slice(1).filter((x) => /^-[a-z]+$/.test(x)).join('');
+    return w.includes('xtrace') && o.includes('u') && o.includes('o');
+  }
+  return false;
+}
+
+// The records that call a shell function: the next record that pid traced (the trap shim's own
+// and a trap action's aside) runs in a frame of that name the call was not already in — or the
+// call is made from inside a function of that very name (bash finds the function before any
+// program: a recursive call). A function call forks nothing, whatever command its words spell
+// (`bash(){ :; }; bash -c '…'`, a function named `command` or `exec`), so it launches no process.
+// (Across a trap action's `set +x` the next traced record can be far later; the shell's children
+// are then matched to none of its records anyway — launchSources' xtrace gap.)
+function functionCalls(xt) {
+  const shim = shimRecords(xt);
+  const calls = new Set();
+  const prev = new Map();
   for (const r of xt) {
-    let k = 0;
-    while (k < r.words.length && ASSIGN.test(r.words[k])) k++;
-    while (k < r.words.length && BUILTIN_WRAPPERS.has(r.words[k])) k++;
-    if (k >= r.words.length) continue;
-    const n = baseName(r.words[k]);
-    if (!own.has(r.pid)) own.set(r.pid, new Map());
-    if (!own.get(r.pid).has(n)) own.get(r.pid).set(n, r);
+    if (shim.has(r) || (r.ot && r.ot !== '0')) continue;
+    let i = 0;
+    while (i < r.words.length && ASSIGN.test(r.words[i])) i++;
+    if (r.fn && r.words[i] === r.fn) calls.add(r);
+    const p = prev.get(r.pid);
+    prev.set(r.pid, r);
+    if (!p) continue;
+    i = 0;
+    while (i < p.words.length && ASSIGN.test(p.words[i])) i++;
+    const name = p.words[i];
+    if (name && r.fn === name && p.fn !== name) calls.add(p);
+  }
+  return calls;
+}
+const argvKey = (argv) => (argv.length ? JSON.stringify([baseName(argv[0]), ...argv.slice(1)]) : null);
+// Whether a record was printed by the image its pid was FORKED as (a subshell, a pipeline stage,
+// before any exec): $$ there is an ancestor's pid. One the exec'd image printed ($$ = its own pid)
+// can never be what launched that exec. A trace without the field (top null) is taken as a fork's.
+const forkImage = (r) => r.top === null || r.top === undefined || r.top !== r.pid;
+// Whether an exec'd image printed it ($$ = its pid); a trace without the field: either.
+const execImage = (r) => r.top === null || r.top === undefined || r.top === r.pid;
+
+// Where the shell that started an execve chain got the command from: the xtrace record that
+// launched the chain's top process. A process that printed a record of its own first exec ran it
+// in place (a pipeline stage, a `( … )` subshell's last command): its LAST such record — an
+// earlier one with the same words forked a process of its own. Otherwise its parent shell printed
+// it before the fork: a shell's records and its forks are both in execution order, so the k-th
+// child that exec'd an argv is matched to the parent's k-th record that runs exactly that argv —
+// never a record already matched, and never one that merely shares the head word (a function
+// call or a builtin of that name forks nothing). A chain launched from a function in a sourced
+// file is the residual even though no file name rides the execve.
+function launchSources(st, xt) {
+  const queues = new Map();
+  const byPid = new Map();
+  const calls = functionCalls(xt);
+  for (const r of xt) {
+    (byPid.get(r.pid) || byPid.set(r.pid, []).get(r.pid)).push(r);
+    const k = calls.has(r) ? null : runKey(r.words);
+    if (k === null) continue;
     if (!queues.has(r.pid)) queues.set(r.pid, new Map());
     const q = queues.get(r.pid);
-    if (!q.has(n)) q.set(n, []);
-    q.get(n).push(r);
+    if (!q.has(k)) q.set(k, []);
+    q.get(k).push(r);
   }
+  const claimed = new Set();
   const launch = new Map();
+  const idx = new Map(xt.map((r, i) => [r, i]));
+  const last = new Map();
+  const gaps = new Set(xt.filter(xtraceOff).map((r) => r.pid));
   const kids = [...st.procs.entries()].filter(([, p]) => p.parent !== null).sort((a, b) => a[1].cloneAt - b[1].cloneAt);
   for (const [pid, p] of kids) {
-    const first = p.execs.find((x) => x.ok);
-    if (!first) continue;
-    const n = baseName(first.argv[0] || first.path);
-    if (own.has(pid) && own.get(pid).has(n)) { launch.set(pid, own.get(pid).get(n)); continue; }
-    const q = queues.get(p.parent) && queues.get(p.parent).get(n);
-    if (q && q.length) launch.set(pid, q.shift());
+    // A child whose exec never succeeded (every PATH lookup failed) still used up its record.
+    const first = p.execs.find((x) => x.ok) || p.execs[0];
+    const k = first && argvKey(first.argv);
+    if (!k) continue;
+    const mine = queues.get(pid) && queues.get(pid).get(k);
+    let r = null;
+    if (mine) for (const x of mine) if (forkImage(x)) r = x;
+    // A fork that traced its own commands (a subshell, a pipeline stage, an async command) ran its
+    // exec from one of them: its parent printed no record for it. No match among them leaves the
+    // launch unresolved — no record, so nothing excuses what the process runs — never a parent's
+    // record that merely spells the same argv (a sourced call of a function of that name).
+    const traced = (byPid.get(pid) || []).some((x) => x.top !== null && x.top !== undefined && x.top !== x.pid);
+    // A parent that turned xtrace off forked some children with no record: which record launched
+    // which child is unknowable, so its children are matched to none (judged, never excused).
+    if (!r && !traced && !gaps.has(p.parent)) {
+      // A shell prints a record and then forks for it, one command at a time: the records that
+      // launch its children, taken in clone order, only move forward. One older than the parent's
+      // last such record never launched a later child (a sourced call of a function of that name).
+      const q = queues.get(p.parent) && queues.get(p.parent).get(k);
+      const after = last.get(p.parent) ?? -1;
+      while (q && q.length && (claimed.has(q[0]) || idx.get(q[0]) < after)) q.shift();
+      r = q && q.length ? q.shift() : null;
+      if (r) last.set(p.parent, idx.get(r));
+    }
+    if (r) { claimed.add(r); launch.set(pid, r); }
   }
   return launch;
+}
+
+// Whether `pid`'s launch record speaks for it at strace position `at`. A record its parent printed
+// started the whole process. One the pid printed itself launched its first exec, in place: before
+// that exec the pid was still the fork of its parent's shell, and what it forked then (a subshell's
+// earlier commands, before a sourced `exec bash …`) is not that record's (`at` null: any time).
+function launchHolds(st, pid, r, at) {
+  if (r.pid !== pid || at === null || at === undefined) return true;
+  const p = st.procs.get(pid);
+  return !!p && p.execs.some((x) => x.ok && x.at < at);
 }
 
 function launchSource(st, launch, pid, at) {
@@ -471,7 +591,7 @@ function launchSource(st, launch, pid, at) {
     if (!p || p.parent === null) return null;
     const parentImage = imageAt(st, p.parent, p.cloneAt).image;
     if (parentImage === 'bash' || parentImage === 'rbash') {
-      if (!launch.has(cur)) return null;
+      if (!launch.has(cur) || !launchHolds(st, cur, launch.get(cur), t)) return null;
       const r = launch.get(cur);
       if (fromFile(r)) return 'script';
       return r.runtime ? 'runtime' : 'string';
@@ -690,6 +810,7 @@ function runtimeContext(ex, c = '', tokenize = null) {
   let st = null;
   let launch = new Map();
   const recsByPid = new Map();
+  let fnCalls = new Set();
   const isBash = (img) => img === 'bash' || img === 'rbash';
   // An exec a bash image made of itself (the last command of a -c string runs in place, no
   // fork): the record that image traced for it — the same pid's record whose words are the
@@ -700,7 +821,11 @@ function runtimeContext(ex, c = '', tokenize = null) {
     if (!prior.length || !isBash(baseName(prior[prior.length - 1].path))) return undefined;
     const same = (rc) => rc && rc.words.length === e.argv.length
       && rc.words.every((w, i) => (i === 0 ? baseName(w) === baseName(e.argv[0]) : w === e.argv[i]));
-    return (recsByPid.get(pid) || []).find((r) => same(recordCommand(r.words))) || null;
+    // Only a record an exec'd image printed ($$ = its pid): what the pid's fork printed launched
+    // its FIRST exec (launchSources), never a later in-place one. The k-th in-place exec of an argv
+    // in this pid is the k-th such record of it: images run one after another.
+    const k = prior.filter((x, i) => i > 0 && isBash(baseName(prior[i - 1].path)) && argvKey(x.argv) === argvKey(e.argv)).length;
+    return (recsByPid.get(pid) || []).filter((r) => execImage(r) && !fnCalls.has(r) && same(recordCommand(r.words)))[k] || null;
   };
   // The record that launched the image `pid` exec'd at `at` (default: its first): through
   // wrapper processes up to a bash parent, or to the bash image it replaced. null when no
@@ -760,6 +885,7 @@ function runtimeContext(ex, c = '', tokenize = null) {
     trapNames,
     definedFunctions: (text) => functionDefs(text, tokenize),
     attach: (s, l, xt) => {
+      fnCalls = functionCalls(xt);
       st = s;
       launch = l;
       for (const r of xt) { if (!recsByPid.has(r.pid)) recsByPid.set(r.pid, []); recsByPid.get(r.pid).push(r); }
@@ -767,9 +893,10 @@ function runtimeContext(ex, c = '', tokenize = null) {
     launchRecordOf,
     inPlaceRecord: (pid, e) => (st ? inPlaceRecord(pid, e) : undefined),
     // The record a bash parent traced for the fork that became `pid`, or null.
-    launchedBy: (pid) => {
+    launchedBy: (pid, at = null) => {
       const p = st && st.procs.get(pid);
-      return p && p.parent !== null && isBash(imageAt(st, p.parent, p.cloneAt).image) ? launch.get(pid) || null : null;
+      const r = p && p.parent !== null && isBash(imageAt(st, p.parent, p.cloneAt).image) ? launch.get(pid) || null : null;
+      return r && launchHolds(st, pid, r, at) ? r : null;
     },
   };
 }
@@ -787,16 +914,6 @@ function shellImages(xt, st, rt, launch) {
   const byPid = new Map();
   for (const r of xt) (byPid.get(r.pid) || byPid.set(r.pid, []).get(r.pid)).push(r);
   const isBash = (img) => img === 'bash' || img === 'rbash';
-  // Whether a record runs exactly `argv` (assignments and builtin wrappers stripped).
-  const runs = (r, argv) => {
-    const w = r.words;
-    let k = 0;
-    while (k < w.length && ASSIGN.test(w[k])) k++;
-    while (k < w.length && BUILTIN_WRAPPERS.has(w[k])) { k++; while (k < w.length && /^-/.test(w[k])) k++; }
-    const rest = w.slice(k);
-    return rest.length === argv.length && rest.length > 0
-      && rest.every((x, j) => (j === 0 ? baseName(x) === baseName(argv[0]) : x === argv[j]));
-  };
   const cuts = new Map();
   const forked = new Map();
   for (const [pid, p] of st.procs) {
@@ -807,10 +924,11 @@ function shellImages(xt, st, rt, launch) {
     let fork = fromBash;
     if (fromBash && oks.length) {
       const first = oks[0];
-      // The last such record: a same command earlier in the child forked its own process.
+      // The record its fork printed for that exec (launchSources' rule: the last, $$ not its pid) —
+      // a same command earlier in the child forked its own process.
+      const key = argvKey(first.argv);
       let own = null;
-      for (const r of recs) if (runs(r, first.argv)) own = r;
-      if (!own) { const lr = launch.get(pid); if (lr && lr.pid === pid) own = lr; }
+      for (const r of recs) if (key && forkImage(r) && runKey(r.words) === key) own = r;
       if (own) list.push({ i: idx.get(own), at: first.at });
       else if (SHELLISH.has(baseName(first.path)) || EXT_WRAPPERS.has(baseName(first.path))) fork = false;
     }
@@ -847,6 +965,8 @@ function shellImages(xt, st, rt, launch) {
     pid: pidOf,
     n: nOf,
     parent,
+    // The strace position of the exec that ended image `key` (its pid's next cut), or null.
+    end: (key) => { const c = cuts.get(pidOf(key)) || []; return nOf(key) < c.length ? c[nOf(key)].at : null; },
     // The exec'd image (basename, argv) an image key runs: the exec that opened it, or for a
     // fork image the image it was forked from.
     image: (key) => {
@@ -1075,7 +1195,10 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
     }
     // A pid strace never saw ran after its tracer was killed (a command that outlived the case's
     // timeout in its own process group): its lineage, and so its origin, is unknown.
-    const at = imageBound.has(r) ? imageBound.get(r) : firstForeignExec(r.pid);
+    // The exec that ended the image which printed the record: a fork image's first exec too, which
+    // the in-place cuts above never see (a subshell whose only exec is a sourced `exec bash …`).
+    const end = img.end(img.of.get(r));
+    const at = end !== null ? end : imageBound.has(r) ? imageBound.get(r) : firstForeignExec(r.pid);
     let o = st.procs.has(r.pid) ? origin(st, r.pid, at, rt) : 'untraced';
     if (o === 'string' && r.runtime) o = 'runtime';
     observed.push({ ...rc, src: 'xtrace', origin: judged(o, rc.name, r.fn) });
@@ -1158,6 +1281,6 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
     runtimeCount: observed.filter((o) => o.origin === 'runtime').length || undefined };
 }
 
-module.exports = { parseStrace, parseXtrace, xtraceWords, imageAt, origin, nestedMountNs, shellMode, shellBody, recordCommand, compare,
+module.exports = { launchSources, parseStrace, parseXtrace, xtraceWords, imageAt, origin, nestedMountNs, shellMode, shellBody, recordCommand, compare,
   runtimeContext, markRuntime, shellImages, functionDefs, inTrap, shimRecords, shimBypass,
   safeDevice, NOT_STRAIGHT, SHELLISH, EXT_WRAPPERS };

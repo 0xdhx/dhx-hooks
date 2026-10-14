@@ -261,9 +261,10 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
 // `runtime`, never a finding. Every positive below has a control whose text IS literal in the
 // string, run through the same carrier with the body left unextracted: it must stay a miss.
 {
-  // N(pid, depth, src, fn, sub, bc): the PS4 marker at an xtrace depth, with BASH_SOURCE, FUNCNAME,
-  // BASH_SUBSHELL and the first word of BASH_COMMAND (omitted: a trace from before that field).
-  const N = (pid, depth = 1, { src = '', fn = '', sub = 0, bc = null } = {}) => `${'+'.repeat(depth)}\x01${pid}\x03${src}\x04${fn}\x05${sub}${bc === null ? '' : `\x06${bc}`}\x02 `;
+  // N(pid, depth, src, fn, sub, bc, top): the PS4 marker at an xtrace depth, with BASH_SOURCE, FUNCNAME,
+  // BASH_SUBSHELL and the first word of BASH_COMMAND (omitted: a trace from before that field), and
+  // $$ (`top`, omitted: a trace from before that field).
+  const N = (pid, depth = 1, { src = '', fn = '', sub = 0, bc = null, top = null } = {}) => `${'+'.repeat(depth)}\x01${pid}${top === null ? '' : `\x0e${top}`}\x03${src}\x04${fn}\x05${sub}${bc === null ? '' : `\x06${bc}`}\x02 `;
   // strace text from [pid, child] clones and [pid, argv] execs, in order.
   const ST = (...ev) => A.parseStrace(ev.map(([pid, x]) => (Array.isArray(x)
     ? `${pid}    execve("/usr/bin/${x[0]}", ${JSON.stringify(x)}, 0x1 /* 3 vars */) = 0`
@@ -558,6 +559,234 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
     ST(root, [100, ['bash']], [100, 101], [101, ['sed', '-n', 'p', 'f']], [100, 102], [102, ['sh']], [102, 103], [103, ['git', '--version']]),
     `${N(100)}bash\n${N(100)}worker\n${N(101, 1, MF)}sed -n p f\n${N(102, 1, MF)}sh\n`),
   [], 'stdin main: a program-fed `sh` a stdin shell\'s function launches is runtime');
+  // The record that launched a process (launchSources): the one that runs the process's first exec
+  // — in its own pid when it printed one (a pipeline stage, a `( … )` subshell's last command, exec'd
+  // in place: the LAST such record), else the parent's k-th record that runs exactly that argv, never
+  // one already claimed. Before (bash 5.2.21): a pid took its FIRST record with the exec's head word,
+  // that record stayed in the parent's queue, and the queue matched head words — so a sourced file's
+  // record of an earlier command, or its call of a FUNCTION of that name, launched the string's literal
+  // `bash -c`, and everything it ran read as the file's.
+  const LS = (st, xt) => { const x = A.parseXtrace(xt); const m = A.launchSources(st, x); return Object.fromEntries([...m].map(([pid, r]) => [pid, x.indexOf(r)])); };
+  const lib = { src: './lib.sh', sub: 1 };
+  const sub = { sub: 1 };
+  // S1: a stdin stage (102) execs `bash` in place, then a function its input defined forks `bash -c`.
+  eq(LS(ST(root, [100, 101], [100, 102], [102, ['bash']], [102, 103], [103, ['bash', '-c', 'git --version']], [103, ['git', '--version']]),
+    `${N(101)}echo 'worker() { bash -c "git --version"; }; worker'\n${N(102)}bash\n${N(102)}worker\n${N(102, 1, MF)}bash -c 'git --version'\n${N(103)}git --version\n`),
+  { 102: 1, 103: 3 }, 'launch record: a stdin stage\'s own `bash` record is its own, and its later `bash -c` child gets the `bash -c` record');
+  // S2: a subshell (101) forks 102 for its first command and execs its last in place.
+  eq(LS(ST(root, [100, 101], [101, 102], [102, ['bash', '-c', 'true a']], [101, ['bash', '-c', 'true b']]),
+    `${N(101, 1, sub)}bash -c 'true a'\n${N(102)}true a\n${N(101, 1, sub)}bash -c 'true b'\n${N(101)}true b\n`),
+  { 101: 2, 102: 0 }, 'launch record: a subshell\'s in-place exec of its last command is that command\'s record; its forked first command keeps its own');
+  // The claim: a stage (102) execs `bash`, and the stdin shell forks a child exec'ing that same argv.
+  eq(LS(ST(root, [100, 101], [100, 102], [102, ['bash']], [102, 103], [103, ['bash']], [103, ['git', '--version']]),
+    `${N(101, 1, { top: 100 })}echo 'bash <<< "git --version"'\n${N(102, 1, { top: 100 })}bash\n${N(102, 1, { top: 102 })}bash\n${N(103, 1, { top: 103 })}git --version\n`),
+  { 102: 1, 103: 2 }, 'launch record: a stage\'s own record is the one its FORK printed ($$ ≠ BASHPID), and a claimed record is never handed to a later same-argv child');
+  // A record the exec'd image printed ($$ = its own pid) never launched that exec: a stdin stage
+  // whose input sources a file running `bash` (Codex pre-steer, 2026-10-14: before, that sourced
+  // record became the stage's own, and the stage's literal `git` read as the file's).
+  eq(run("echo 'git --version; . ./lib.sh' | bash", [[['echo', 'git --version; . ./lib.sh'], [], '0.1'], [['bash'], [], '0.2'], [['.', './lib.sh']]],
+    ST(root, [100, 101], [100, 102], [102, ['bash']], [102, 103], [103, ['git', '--version']], [102, 104], [104, ['bash']]),
+    `${N(101, 1, { top: 100 })}echo 'git --version; . ./lib.sh'\n${N(102, 1, { top: 100 })}bash\n${N(102, 1, { top: 102 })}git --version\n${N(102, 1, { top: 102 })}. ./lib.sh\n${N(102, 2, { src: './lib.sh', top: 102 })}bash\n`),
+  ['miss-exec:git'], 'launch record: a sourced `bash` the exec\'d stdin shell runs later is not the stage\'s own record');
+  // The forked herestring shell's eval body (runtime) traces `bash` in the shell's own exec'd image.
+  eq(run("bash <<< 'git --version; eval \"$(cat f)\"'", [[['bash'], [], '0'], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
+    ST(root, [100, 102], [102, ['bash']], [102, 103], [103, ['git', '--version']], [102, 104], [104, ['cat', 'f']], [102, 105], [105, ['bash']]),
+    `${N(100, 1, { top: 100 })}bash\n${N(102, 1, { top: 102 })}git --version\n${N(104, 2, { sub: 1, top: 102 })}cat f\n${N(102, 1, { top: 102 })}eval 'bash <<< true'\n${N(102, 2, { top: 102 })}bash\n`),
+  ['miss-exec:git'], 'launch record: a forked herestring shell is launched by its parent\'s record, not by a `bash` its runtime eval body traces');
+  // A child whose exec never succeeded used up its record: a sourced `PATH=/nonexistent env bash -c …`
+  // does not lend its record to the string's later literal `env bash -c …`.
+  eq(run(". ./lib.sh; env bash -c 'git --version'; :", [[['.', './lib.sh']], [['env', 'bash', '-c', 'git --version']], [[':']]],
+    A.parseStrace([
+      '100    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+      '100    clone(child_stack=NULL, flags=SIGCHLD) = 101',
+      '101    execve("/nonexistent/env", ["env", "bash", "-c", "git --version"], 0x1 /* 3 vars */) = -1 ENOENT (No such file or directory)',
+      '100    clone(child_stack=NULL, flags=SIGCHLD) = 102',
+      '102    execve("/usr/bin/env", ["env", "bash", "-c", "git --version"], 0x1 /* 3 vars */) = 0',
+      '102    clone(child_stack=NULL, flags=SIGCHLD) = 103',
+      '103    execve("/usr/bin/bash", ["bash", "-c", "git --version"], 0x1 /* 3 vars */) = 0',
+      '103    execve("/usr/bin/git", ["git", "--version"], 0x1 /* 3 vars */) = 0',
+    ].join('\n')),
+    `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}PATH=/nonexistent env bash -c 'git --version'\n${N(100, 1, { top: 100 })}env bash -c 'git --version'\n${N(103, 1, { top: 103 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+  ['miss-exec:git'], 'launch record: a sourced command whose exec failed keeps its record; the string\'s later literal `env bash -c` gets its own');
+  // The hiding shape and its twins, through compare (the extractor's view without git).
+  const hide = (c, cmds, libRec, fork) => run(c, cmds,
+    fork ? ST(root, [100, 101], [101, 102], [102, libRec[1]], [101, 103], [103, ['bash', '-c', 'git --version']], [103, ['git', '--version']])
+      : ST(root, [100, 101], ...(libRec[1] ? [[101, 102], [102, libRec[1]]] : []), [101, ['bash', '-c', 'git --version']], [101, ['git', '--version']]),
+    `${N(101, 1, sub)}. ./lib.sh\n${N(101, 2, lib)}${libRec[0]}\n${libRec[1] ? `${N(102)}true\n` : ''}${N(101, 1, sub)}bash -c 'git --version'\n${N(fork ? 103 : 101)}git --version\n${fork ? `${N(101, 1, sub)}:\n` : ''}`);
+  const SUBC = [[['.', './lib.sh'], [], '0.1'], [['bash', '-c', 'git --version'], [], '0.1']];
+  eq(hide("( . ./lib.sh; bash -c 'git --version' )", SUBC, ['bash -c true', ['bash', '-c', 'true']]),
+    ['miss-exec:git'], 'launch record: a subshell\'s in-place literal `bash -c` is not launched by a sourced file\'s earlier `bash -c` record');
+  eq(hide("( . ./lib.sh; bash -c 'git --version' )", SUBC, ['true', null]),
+    ['miss-exec:git'], 'launch record: control — the same with a sourced `true` (no record to take)');
+  eq(hide("( . ./lib.sh; bash -c 'git --version'; : )", [...SUBC, [[':'], [], '0.1']], ['bash -c true', ['bash', '-c', 'true']], true),
+    ['miss-exec:git'], 'launch record: control — the same literal `bash -c` forked, not exec\'d in place');
+  eq(hide("( . ./lib.sh; bash -c 'git --version' )", SUBC, ["bash -c 'git --version'", ['bash', '-c', 'git --version']]),
+    ['miss-exec:git'], 'launch record: a sourced file that runs the SAME `bash -c` first does not launch the string\'s in-place one (the last such record does)');
+  // A record from the file that really did launch the process stays the file's: a pipeline stage
+  // in lib.sh execs its `bash -c` in place (its own record, BASH_SOURCE ./lib.sh).
+  eq(run('. ./lib.sh', [[['.', './lib.sh']]],
+    ST(root, [100, 101], [101, ['bash', '-c', 'git --version']], [101, ['git', '--version']], [100, 102], [102, ['cat']]),
+    `${N(100)}. ./lib.sh\n${N(101, 2, { src: './lib.sh' })}bash -c 'git --version'\n${N(102, 2, { src: './lib.sh' })}cat\n${N(101)}git --version\n`),
+  [], 'launch record: control — a sourced file\'s pipeline stage that execs its own `bash -c` in place stays `script`');
+  // A sourced file's call of a function named like a wrapper or shell prints a record that forks
+  // nothing: it does not launch the string's later literal `env bash -c` / `bash -c`.
+  for (const [fn, words] of [['env', ['env', 'bash', '-c', 'git --version']], ['bash', ['bash', '-c', 'git --version']]]) {
+    const pre = fn === 'env' ? [[103, ['bash', '-c', 'git --version']], [103, ['git', '--version']]] : [[102, ['git', '--version']]];
+    eq(run(`. ./lib.sh; ${fn === 'env' ? 'env ' : ''}bash -c 'git --version'; :`, [[['.', './lib.sh']], [fn === 'env' ? ['env', 'bash', '-c', 'git --version'] : ['bash', '-c', 'git --version']], [[':']]],
+      ST(root, [100, 102], [102, words], ...(fn === 'env' ? [[102, 103]] : []), ...pre),
+      `${N(100)}. ./lib.sh\n${N(100, 2, { src: './lib.sh' })}${fn}\n${N(100, 2, { src: './lib.sh', fn })}:\n${N(100, 2, { src: './lib.sh' })}unset -f ${fn}\n${N(100)}${fn === 'env' ? 'env ' : ''}bash -c 'git --version'\n${N(fn === 'env' ? 103 : 102)}git --version\n${N(100)}:\n`),
+    ['miss-exec:git'], `launch record: a sourced file's call of a FUNCTION named \`${fn}\` does not launch the string's literal \`${fn === 'env' ? 'env bash -c' : 'bash -c'}\``);
+  }
+  // A record the pid printed itself speaks for it only once its exec succeeded: before a sourced
+  // `exec bash …` replaced the subshell, its earlier literal commands were the string's (Codex
+  // pre-steer passes 2 and 3, 2026-10-14). Their records end at that exec, the fork image's.
+  for (const [what, mid] of [['a forked literal `bash -c`', null], ['a literal command after a forked `bash -c true`', 'git']]) {
+    const lit = mid ? [[101, 102], [102, ['bash', '-c', 'true']], [101, 103], [103, ['git', '--version']]] : [[101, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]];
+    eq(run(mid ? "( bash -c true; git --version; . ./lib.sh )" : "( bash -c 'git --version'; . ./lib.sh )",
+      mid ? [[['bash', '-c', 'true'], [], '0.1'], [['.', './lib.sh'], [], '0.1']] : [[['bash', '-c', 'git --version'], [], '0.1'], [['.', './lib.sh'], [], '0.1']],
+      ST(root, [100, 101], ...lit, [101, ['bash', '-c', 'true']]),
+      `${N(101, 1, { sub: 1, top: 100 })}bash -c ${mid ? 'true' : "'git --version'"}\n${mid ? `${N(102, 1, { top: 102 })}true\n${N(101, 1, { sub: 1, top: 100 })}git --version\n` : `${N(102, 1, { top: 102 })}git --version\n`}`
+        + `${N(101, 1, { sub: 1, top: 100 })}. ./lib.sh\n${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}exec bash -c true\n${N(101, 1, { top: 101 })}true\n`),
+    ['miss-exec:git'], `launch record: a sourced \`exec bash -c\` that later replaced the subshell does not launch ${what} before it`);
+  }
+  // An in-place exec after the first is launched by a record an EXEC'D image printed ($$ = its pid):
+  // a subshell that forked the same `bash -c 'true x'` before its own exec does not lend that record
+  // to the exec'd image's later in-place one (it would cut the shell images at the wrong record).
+  {
+    const xt = A.parseXtrace(`${N(101, 1, { sub: 1, top: 100 })}bash -c 'true x'\n${N(102, 1, { top: 102 })}true x\n`
+      + `${N(101, 1, { sub: 1, top: 100 })}bash -c 'true y; bash -c "true x"'\n${N(101, 1, { top: 101 })}true y\n${N(101, 1, { top: 101 })}bash -c 'true x'\n${N(101, 1, { top: 101 })}true x\n`);
+    const st = ST(root, [100, 101], [101, 102], [102, ['bash', '-c', 'true x']], [101, ['bash', '-c', 'true y; bash -c "true x"']], [101, ['bash', '-c', 'true x']]);
+    const rt = A.runtimeContext({ commands: [], opaque: [] }, 'x', tokenize);
+    const launch = A.launchSources(st, xt);
+    rt.attach(st, launch, xt);
+    const img = A.shellImages(xt, st, rt, launch);
+    eq(xt.filter((r) => r.pid === 101).map((r) => img.of.get(r)), ['101:0', '101:0', '101:1', '101:1', '101:2'],
+      'launch record: a later in-place exec is cut at the record its exec\'d image printed, not at an earlier fork-image record of the same command');
+  }
+  // `exec -a NAME cmd …` runs cmd with argv[0] NAME: its record keys as the exec it leads to.
+  eq(LS(ST(root, [100, 101], [101, ['bash', '-c', 'true b']]), `${N(101, 1, { sub: 1, top: 100 })}exec -a bash /bin/bash -c 'true b'\n${N(101, 1, { top: 101 })}true b\n`),
+    { 101: 0 }, 'launch record: `exec -a NAME cmd` is the record of an exec whose argv[0] is NAME');
+  // A fork that traced its own commands is never launched by a parent's record: with its own exec
+  // record unmatched (here cut short, as an interleaved write leaves a long one), the launch stays
+  // unresolved — a sourced call of a function of the same name in the parent does not take over
+  // (Codex pre-steer pass 4, 2026-10-14, via `exec -a` before its key was fixed).
+  eq(run(". ./lib.sh; unset -f bash; ( bash -c true; git --version; exec -a bash /bin/bash -c 'true b' )",
+    [[['.', './lib.sh']], [['unset', '-f', 'bash']], [['bash', '-c', 'true'], [], '0.1'], [['exec', '-a', 'bash', '/bin/bash', '-c', 'true b'], [], '0.1']],
+    ST(root, [100, 101], [101, 102], [102, ['bash', '-c', 'true']], [101, 103], [103, ['git', '--version']], [101, ['bash', '-c', 'true b']]),
+    `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}bash -c 'true b'\n${N(100, 2, { src: './lib.sh', fn: 'bash', top: 100 })}:\n${N(100, 1, { top: 100 })}unset -f bash\n`
+      + `${N(101, 1, { sub: 1, top: 100 })}bash -c true\n${N(102, 1, { top: 102 })}true\n${N(101, 1, { sub: 1, top: 100 })}git --version\n${N(101, 1, { sub: 1, top: 100 })}exec -a bash\n${N(101, 1, { top: 101 })}true b\n`),
+  ['miss-exec:git'], 'launch record: a subshell whose own exec record is unmatched is not launched by its parent\'s same-argv function call');
+  eq(LS(ST(root, [100, 101], [101, ['bash', '-c', 'true b']]), `${N(101, 1, { sub: 1, top: 100 })}exec -alabel /bin/bash -c 'true b'\n${N(101, 1, { top: 101 })}true b\n`),
+    {}, 'launch record: `exec -alabel` names argv[0] `label` (the `l` is NAME\'s, not the login flag): it is no record of `bash -c`');
+  // A shell's records and its forks run in one order: the parent records that launch its children,
+  // in clone order, only move forward. A sourced call of a function spelling the same command as a
+  // later literal one is older than the record that launched the child before it, so it launches
+  // nothing after (Codex pre-steer pass 5, 2026-10-14). With no earlier child the stale record is
+  // first in line: the trace shows it is a function CALL (the next record runs in frame `bash`),
+  // which forks nothing (pass 7).
+  for (const early of [true, false]) {
+    const c = `. ./lib.sh; unset -f bash; ${early ? 'bash -c true; ' : ''}bash -c 'git --version'; :`;
+    eq(run(c, [[['.', './lib.sh']], [['unset', '-f', 'bash']], ...(early ? [[['bash', '-c', 'true']]] : []), [['bash', '-c', 'git --version']], [[':']]],
+      ST(root, ...(early ? [[100, 101], [101, ['bash', '-c', 'true']]] : []), [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]),
+      `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}bash -c 'git --version'\n${N(100, 2, { src: './lib.sh', fn: 'bash', top: 100 })}:\n${N(100, 1, { top: 100 })}unset -f bash\n`
+        + `${early ? `${N(100, 1, { top: 100 })}bash -c true\n${N(101, 1, { top: 101 })}true\n` : ''}${N(100, 1, { top: 100 })}bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+    ['miss-exec:git'], early ? 'launch record: a parent record older than the one that launched an earlier child launches no later child'
+      : 'launch record: a sourced call of a function spelling the same command, first in line, launches nothing (the trace enters its frame)');
+  }
+  // A record that can exec nothing launches nothing: a lookup (`command -v` / `-V`) or a `builtin`
+  // (Codex pre-steer pass 6, 2026-10-14: `command -v bash` in a sourced file became the launch
+  // record of the string's later literal `bash <<< …`).
+  for (const look of ['command -v bash', 'command -V bash', 'builtin -- bash', 'command command -v bash', 'builtin command -v bash']) {
+    eq(run(". ./lib.sh; bash <<< 'git --version'; :", [[['.', './lib.sh']], [['bash'], [], '0'], [[':']]],
+      ST(root, [100, 101], [101, ['bash']], [101, 102], [102, ['git', '--version']]),
+      `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}${look}\n${N(100, 1, { top: 100 })}bash\n${N(101, 1, { top: 101 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+    ['miss-exec:git'], `launch record: a sourced \`${look}\` (it execs nothing) does not launch the string's literal \`bash <<<\``);
+  }
+  // The k-th in-place exec of an argv in one pid is cut at that argv's k-th exec'd-image record.
+  {
+    const X = 'bash -c x';
+    const xt = A.parseXtrace(`${N(101, 1, { sub: 1, top: 100 })}${X}\n${N(101, 1, { top: 101 })}true one\n${N(101, 1, { top: 101 })}${X}\n`
+      + `${N(101, 1, { top: 101 })}true two\n${N(101, 1, { top: 101 })}${X}\n${N(101, 1, { top: 101 })}true three\n`);
+    const st = ST(root, [100, 101], [101, ['bash', '-c', 'x']], [101, ['bash', '-c', 'x']], [101, ['bash', '-c', 'x']]);
+    const rt = A.runtimeContext({ commands: [], opaque: [] }, 'x', tokenize);
+    const launch = A.launchSources(st, xt);
+    rt.attach(st, launch, xt);
+    const img = A.shellImages(xt, st, rt, launch);
+    eq(xt.map((r) => img.of.get(r)), ['101:0', '101:1', '101:1', '101:2', '101:2', '101:3'],
+      'launch record: three in-place execs of the same argv in one pid cut three images, each at its own record');
+  }
+  // A wrapper given an option bash rejects runs nothing (Codex pre-steer pass 7, 2026-10-14).
+  for (const look of ['command -x bash', 'command -px bash', 'exec -z bash', 'command builtin command -x bash', 'builtin -x bash']) {
+    eq(run(". ./lib.sh; bash <<< 'git --version'; :", [[['.', './lib.sh']], [['bash'], [], '0'], [[':']]],
+      ST(root, [100, 101], [101, ['bash']], [101, 102], [102, ['git', '--version']]),
+      `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}${look}\n${N(100, 1, { top: 100 })}bash\n${N(101, 1, { top: 101 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+    ['miss-exec:git'], `launch record: a sourced \`${look}\` (an option bash rejects) does not launch the string's literal \`bash <<<\``);
+  }
+  // A lone `-` is an operand (`command - x` runs a program named `-`); exec's payload is an external
+  // program, never another wrapper (`exec -- command bash` execs a program named `command`).
+  eq(LS(ST(root, [100, 101], [101, ['-', 'x']]), `${N(100, 1, { top: 100 })}command - x\n`), { 101: 0 }, 'launch record: `command - x` is the record of an exec of `-`');
+  eq(LS(ST(root, [100, 101], [101, ['command', 'bash']]), `${N(101, 1, { sub: 1, top: 100 })}exec -- command bash\n`), { 101: 0 }, 'launch record: `exec -- command bash` is the record of an exec of `command`, not of `bash`');
+  // A function named like a wrapper: its call forks nothing (the next record runs in its frame).
+  for (const w of ['command', 'exec', 'builtin']) {
+    const call = w === 'builtin' ? 'builtin exec bash' : `${w} bash`;
+    eq(run(`. ./lib.sh; unset -f ${w}; bash <<< 'git --version'; :`, [[['.', './lib.sh']], [['unset', '-f', w]], [['bash'], [], '0'], [[':']]],
+      ST(root, [100, 101], [101, ['bash']], [101, 102], [102, ['git', '--version']]),
+      `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}${call}\n${N(100, 2, { src: './lib.sh', fn: w, top: 100 })}:\n${N(100, 1, { top: 100 })}unset -f ${w}\n`
+        + `${N(100, 1, { top: 100 })}bash\n${N(101, 1, { top: 101 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+    ['miss-exec:git'], `launch record: a sourced call of a function named \`${w}\` does not launch the string's literal \`bash <<<\``);
+  }
+  // An intervening function call spelling the same command is not counted among a pid's in-place execs.
+  {
+    const X = 'bash -c x';
+    const xt = A.parseXtrace(`${N(101, 1, { sub: 1, top: 100 })}${X}\n${N(101, 1, { top: 101 })}${X}\n${N(101, 1, { top: 101, fn: 'bash' })}:\n`
+      + `${N(101, 1, { top: 101 })}true one\n${N(101, 1, { top: 101 })}${X}\n${N(101, 1, { top: 101 })}true two\n`);
+    const st = ST(root, [100, 101], [101, ['bash', '-c', 'x']], [101, ['bash', '-c', 'x']]);
+    const rt = A.runtimeContext({ commands: [], opaque: [] }, 'x', tokenize);
+    const launch = A.launchSources(st, xt);
+    rt.attach(st, launch, xt);
+    const img = A.shellImages(xt, st, rt, launch);
+    eq(xt.map((r) => img.of.get(r)), ['101:0', '101:1', '101:1', '101:1', '101:1', '101:2'],
+      'launch record: a function call spelling the same `bash -c` is not an in-place exec of it');
+  }
+  // A fork that traced its own commands never takes its parent's record — here one meant for a
+  // later sibling — when its own exec record is unmatched (cut short).
+  eq(LS(ST(root, [100, 101], [101, ['bash', '-c', 'true b']], [100, 104], [104, ['bash', '-c', 'true b']]),
+    `${N(101, 1, { sub: 1, top: 100 })}exec -a bash\n${N(100, 1, { top: 100 })}bash -c 'true b'\n`),
+  { 104: 1 }, 'launch record: a traced fork with no matching record of its own takes none of its parent\'s (the later sibling keeps it)');
+  // Forward order without a function call: a sourced in-place exec that failed (execfail) leaves its
+  // record unclaimed; it is older than the record that launched the next child, so it launches
+  // nothing after that.
+  eq(run(". ./lib.sh; bash -c true; bash -c 'git --version'; :", [[['.', './lib.sh']], [['bash', '-c', 'true']], [['bash', '-c', 'git --version']], [[':']]],
+    A.parseStrace([
+      '100    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+      '100    execve("/nonexistent/bash", ["/nonexistent/bash", "-c", "git --version"], 0x1 /* 3 vars */) = -1 ENOENT (No such file or directory)',
+      '100    clone(child_stack=NULL, flags=SIGCHLD) = 101',
+      '101    execve("/usr/bin/bash", ["bash", "-c", "true"], 0x1 /* 3 vars */) = 0',
+      '100    clone(child_stack=NULL, flags=SIGCHLD) = 102',
+      '102    execve("/usr/bin/bash", ["bash", "-c", "git --version"], 0x1 /* 3 vars */) = 0',
+      '102    execve("/usr/bin/git", ["git", "--version"], 0x1 /* 3 vars */) = 0',
+    ].join('\n')),
+    `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}shopt -s execfail\n${N(100, 2, { src: './lib.sh', top: 100 })}exec /nonexistent/bash -c 'git --version'\n`
+      + `${N(100, 1, { top: 100 })}bash -c true\n${N(101, 1, { top: 101 })}true\n${N(100, 1, { top: 100 })}bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+  ['miss-exec:git'], 'launch record: a sourced in-place exec that failed launches no child cloned after a later record');
+  // A shell that turned xtrace off forked children with no record, so record order no longer
+  // lines up with fork order: its children are matched to none of its records — judged, never
+  // excused (Codex pre-steer pass 8, 2026-10-14). Control, no gap: the sourced not-found fork's
+  // unconsumed record is first in line — the not-found residual, still hidden.
+  for (const gap of [true, false]) {
+    eq(run(`. ./lib.sh; ${gap ? 'set +x; set -x; ' : ''}bash -c 'git --version'; :`, [[['.', './lib.sh']], ...(gap ? [[['set', '+x']], [['set', '-x']]] : []), [['bash', '-c', 'git --version']], [[':']]],
+      ST(root, [100, 101], [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]),
+      `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}PATH=/nonexistent bash -c 'git --version'\n${gap ? `${N(100, 1, { top: 100 })}set +x\n` : ''}`
+        + `${N(100, 1, { top: 100 })}bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+    gap ? ['miss-exec:git'] : [], gap ? 'launch record: after a shell turns xtrace off, none of its records launches its children'
+      : 'launch record: residual — a sourced not-found fork leaves its record first in line (it never execs)');
+  }
+  // Inside function F, a record running F calls F again (bash finds the function first).
+  eq(run(". ./lib.sh; unset -f bash; bash <<< 'git --version'; :", [[['.', './lib.sh']], [['unset', '-f', 'bash']], [['bash'], [], '0'], [[':']]],
+    ST(root, [100, 101], [101, ['bash']], [101, 102], [102, ['git', '--version']]),
+    `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}bash go\n${N(100, 2, { src: './lib.sh', fn: 'bash', top: 100 })}bash\n${N(100, 2, { src: './lib.sh', fn: 'bash', top: 100 })}:\n`
+      + `${N(100, 1, { top: 100 })}unset -f bash\n${N(100, 1, { top: 100 })}bash\n${N(101, 1, { top: 101 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+  ['miss-exec:git'], 'launch record: a recursive call of a sourced function named `bash` launches nothing');
 }
 
 // rc files of an interactive / login shell (the sandboxed half is in section 3).

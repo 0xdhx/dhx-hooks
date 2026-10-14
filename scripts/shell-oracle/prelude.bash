@@ -110,5 +110,5 @@ declare -ft trap
 # actions installed through the shim above are running, empty outside them. The first word of
 # BASH_COMMAND: inside a trap action it stays the command the trap interrupted (analyze.js
 # `inTrap`, the layer for an action the shim did not install).
-PS4=$'+\x01${BASHPID}\x03${BASH_SOURCE[0]-}\x04${FUNCNAME[0]-}\x05${BASH_SUBSHELL}\x07${__oracle_trap-}\x06${BASH_COMMAND%%[[:space:]]*}\x02 '
+PS4=$'+\x01${BASHPID}\x0e$$\x03${BASH_SOURCE[0]-}\x04${FUNCNAME[0]-}\x05${BASH_SUBSHELL}\x07${__oracle_trap-}\x06${BASH_COMMAND%%[[:space:]]*}\x02 '
 set -x
