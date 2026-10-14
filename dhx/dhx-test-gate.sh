@@ -1185,9 +1185,11 @@ _names() {
 #              they neither block nor pass — the stop is allowed with a notice
 #   wrapfail   the timeout wrapper itself failed (exit 125), not the tests
 # and RUN_FAILS (recorded failing node ids), RUN_RAN / RUN_SKIPPED / RUN_DESEL /
-# RUN_COLLECTED / RUN_SESSIONS, RUN_BEGUN / RUN_DONE / RUN_OPEN (distinct tests whose
-# setup reported / whose teardown reported / that began and never finished) and
-# RUN_FINISHED, and adds each recorded test file to RAN_FILES. A test that began
+# RUN_COLLECTED / RUN_SESSIONS, RUN_BEGUN / RUN_DONE / RUN_OPEN (setup reports /
+# teardown reports / setups with no matching teardown — counted as multisets, so a
+# nodeid that runs twice needs two teardowns: one run's `done` never stands in for
+# another's, 2026-10-14 close review round 3), and adds each recorded test file
+# to RAN_FILES. A test that began
 # and never finished is `incomplete` even when collected is unknown (an xdist
 # controller) or matched by ran + skip — a pytest.exit(returncode=0) in a fixture
 # teardown is that case (2026-10-14 close review, round 2).
@@ -1195,7 +1197,7 @@ declare -A RAN_FILES=()
 _judge() {
   local rc="$1" ended=0 f
   RUN_FAILS=""; RUN_RAN=0; RUN_SKIPPED=0; RUN_DESEL=0; RUN_COLLECTED=""; RUN_SESSIONS=0
-  RUN_BEGUN=0; RUN_DONE=0; RUN_OPEN=0; RUN_FINISHED=0
+  RUN_BEGUN=0; RUN_DONE=0; RUN_OPEN=0
   if [ "$OBS_ARMED" = 1 ] && [ -f "$OBS_FILE" ]; then
     RUN_SESSIONS=$(grep -c '^start$' "$OBS_FILE" 2>/dev/null) || RUN_SESSIONS=0
     ended=$(grep -c '^end ' "$OBS_FILE" 2>/dev/null) || ended=0
@@ -1205,10 +1207,12 @@ _judge() {
     RUN_COLLECTED=$(sed -n 's/^collected //p' "$OBS_FILE" 2>/dev/null | tail -n 1)
     RUN_FAILS=$(sed -n 's/^fail //p' "$OBS_FILE" 2>/dev/null | head -n 20)
     while IFS= read -r f; do [ -n "$f" ] && RAN_FILES[$f]=1; done < <(sed -n 's/^file //p' "$OBS_FILE" 2>/dev/null)
-    RUN_BEGUN=$(sed -n 's/^begin //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort -u | grep -c .) || RUN_BEGUN=0
-    RUN_DONE=$(sed -n 's/^done //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort -u | grep -c .) || RUN_DONE=0
-    RUN_OPEN=$(LC_ALL=C comm -23 <(sed -n 's/^begin //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort -u) \
-                             <(sed -n 's/^done //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort -u) 2>/dev/null | grep -c .) || RUN_OPEN=0
+    RUN_BEGUN=$(grep -c '^begin ' "$OBS_FILE" 2>/dev/null) || RUN_BEGUN=0
+    RUN_DONE=$(grep -c '^done ' "$OBS_FILE" 2>/dev/null) || RUN_DONE=0
+    # comm pairs equal lines one for one, so on sorted input WITH duplicates it is
+    # a multiset difference: two `begin X` and one `done X` leave one `begin X`.
+    RUN_OPEN=$(LC_ALL=C comm -23 <(sed -n 's/^begin //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort) \
+                             <(sed -n 's/^done //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort) 2>/dev/null | grep -c .) || RUN_OPEN=0
   fi
   if [ "$rc" = 125 ] && [ "$TIME_WRAP" = 1 ]; then RUN_VERDICT=wrapfail; return 0; fi
   if [ "$RUN_SESSIONS" -gt 1 ]; then

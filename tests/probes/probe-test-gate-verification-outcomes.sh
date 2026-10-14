@@ -495,6 +495,20 @@ git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19b-control
 run_gate "$P" r19c
 assert_silent_allow "[19b] control: the teardown finishes → silent"
 
+# [19c] the same nodeid run twice (a file named twice in addopts); the SECOND
+# run's teardown calls pytest.exit(returncode=0). The first run's `done` must not
+# stand in for the second's (2026-10-14 close review, round 3). Control: both finish.
+new_repo P r19c
+printf '[pytest]\naddopts = tests/test_r19c.py tests/test_r19c.py\n' > "$P/pytest.ini"
+printf 'import pytest\nN = [0]\n@pytest.fixture\ndef fx():\n    yield\n    N[0] += 1\n    if N[0] == 2:\n        pytest.exit("r19c", returncode=0)\ndef test_a(fx):\n    pass\n' > "$P/tests/test_r19c.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19c
+run_gate "$P" r19c
+assert_notice "tests it collected in the suite finished, so the run stopped early" "[19c] a repeated nodeid whose second teardown exits 0 → incomplete notice"
+printf 'import pytest\n@pytest.fixture\ndef fx():\n    yield\ndef test_a(fx):\n    pass\n' > "$P/tests/test_r19c.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19c-control
+run_gate "$P" r19d
+assert_silent_allow "[19c] control: a repeated nodeid that finishes both times → silent"
+
 # ----------------------------------------------------------------------------
 # [20] a written failing test the scope never collects (testpaths = tests; a
 # root conftest write skips the selection) is named, not passed silently.
