@@ -909,6 +909,18 @@ eq(A.recordCommand(['for', 'i', 'in', '1']), null, 'record: a clause header is n
         `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}nullfn\n${N(100, 2, L2)}PATH=/nonexistent env bash -c 'git --version'\n${lit}`, err),
       want, `launch record: a not-found fork's first candidate record, when ${what}`);
     }
+    // A record-less fork that exits 127 having forked a child is no failed lookup (close review round 1,
+    // 2026-10-14): `( $(PATH=/nonexistent env) )` — the subshell (101) runs an empty command and keeps
+    // its substitution's (102) 127. Before, it took the string's literal record; now its shell's later
+    // children take none.
+    eq(LS(ST(root, [100, 101], [101, 102], [102, { exit: 127 }], [101, { exit: 127 }], [100, 103], [103, ENV]),
+      `${N(100, 1, P)}. ./lib.sh\n${N(102, 3, { src: './lib.sh', sub: 2, top: 100 })}PATH=/nonexistent env\n${lit}`, './lib.sh: line 1: env: command not found\n'),
+    {}, 'launch record: a record-less fork that exited 127 after forking a child of its own takes no record, and its shell\'s later children none');
+    // An empty command name is looked up and fails like any other: its fork takes the `''` record.
+    eq(LS(ST(root, [100, 101], [101, { exit: 127 }], [100, 102], [102, { exit: 127 }], [100, 103], [103, ENV]),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}''\n${N(100, 2, L2)}PATH=/nonexistent env true\n${lit}`,
+      './lib.sh: line 1: : command not found\n./lib.sh: line 1: env: command not found\n'),
+    { 101: 1, 102: 2, 103: 3 }, 'launch record: a not-found fork of an empty command name takes the `\'\'` record, not the next one');
     // Forward only: a not-found fork never takes a record older than one a sibling already took (here
     // a record no fork took at all).
     eq(LS(ST(root, [100, 102], [102, ['cat', 'f']], [100, 103], [103, { exit: 127 }], [100, 104], [104, ENV]),
@@ -1209,6 +1221,9 @@ async function sandboxSections() {
         ['nf-redirect', ". ./lib.sh; env bash -c 'git --version'; :", "env bash -c 'git --version' < /nonexistent\n", true, 'the same after a sourced fork of the same argv whose redirection failed'],
         ['nf-nullsub', '. ./lib.sh; :', "( > nullsub.out ); env bash -c 'git --version'\n", 'script', 'control — a sourced fork after a sourced `( > f )` (no exec, no record, exit 0)'],
         ['nf-nullfn', ". ./lib.sh; env bash -c 'git --version'; :", "nullfn(){ > nullfn.out; }; nullfn; PATH=/nonexistent env bash -c 'git --version'; unset -f nullfn\n", true, 'the same after a sourced call of a function whose body forks and traces nothing'],
+        // Close review round 1 (2026-10-14): a subshell keeping its substitution's 127, and an empty name.
+        ['nf-comsub-subshell', ". ./lib.sh a; env bash -c 'git --version'; . ./lib.sh b; :", 'if [ "$1" = a ]; then ( $(PATH=/nonexistent env) ); else env(){ > nf.out; }; env bash -c \'git --version\'; unset -f env; fi\n', true, 'a literal `env bash -c` after a sourced `( $(PATH=/nonexistent env) )`, before a sourced null-body `env` call'],
+        ['nf-empty-name', ". ./lib.sh a; env bash -c 'git --version'; . ./lib.sh b; :", 'if [ "$1" = a ]; then \'\'; PATH=/nonexistent env true; else env(){ > nf.out; }; env bash -c \'git --version\'; unset -f env; fi\n', true, 'the same after a sourced empty command name and a not-found `env true`'],
         ['nf-script', '. ./lib.sh; :', "PATH=/nonexistent env bash -c 'git --version'; env bash -c 'git --version'\n", 'script', 'control — a sourced fork after a sourced not-found one of the same argv'],
         ['nf-hook-script', '. ./lib.sh; :', "command_not_found_handle(){ :; }; PATH=/nonexistent env true; env bash -c 'git --version'; unset -f command_not_found_handle\n", 'script', 'control — a sourced fork after a sourced not-found one handled by command_not_found_handle'],
         ['lr-script', '. ./lib.sh', "bash -c 'git --version' | cat\n", 'script', 'control — a sourced stage\'s own in-place `bash -c`'],

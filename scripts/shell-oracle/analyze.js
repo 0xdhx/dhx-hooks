@@ -551,9 +551,9 @@ const SHELL_WORDS = new Set(['.', ':', '[', 'alias', 'bg', 'bind', 'break', 'bui
   'wait', 'if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'for', 'select', 'while', 'until', 'do', 'done', 'in',
   'function', 'time', '{', '}', '!', '[[', ']]', 'coproc']);
 // The command a record makes bash look up in PATH and fork for, or null: a name with no `/` (bash
-// execs a path as given, so its failure is a failed execve), past `builtin` / `command [-p]`, that
-// is no builtin or reserved word — `exec` among them (it replaces the shell; it never forks). Words
-// as runKey reads them.
+// execs a path as given, so its failure is a failed execve; an empty name, `''`, is looked up and
+// fails like any other), past `builtin` / `command [-p]`, that is no builtin or reserved word —
+// `exec` among them (it replaces the shell; it never forks). Words as runKey reads them.
 function lookupName(words) {
   if (runKey(words) === null) return null;
   let k = 0;
@@ -567,7 +567,7 @@ function lookupName(words) {
     break;
   }
   const name = words[k];
-  return typeof name === 'string' && name !== '' && !name.includes('/') && !SHELL_WORDS.has(name) ? name : null;
+  return typeof name === 'string' && !name.includes('/') && !SHELL_WORDS.has(name) ? name : null;
 }
 // The function bash runs, in the forked child, in place of a command its PATH lookup did not find.
 const NOT_FOUND_HOOK = 'command_not_found_handle';
@@ -616,6 +616,8 @@ function launchSources(st, xt, stderr = null) {
   const firstEnable = xt.findIndex((r) => (recordCommand(r.words) || {}).name === 'enable');
   const enableAt = firstEnable < 0 ? Infinity : firstEnable;
   const kids = [...st.procs.entries()].filter(([, p]) => p.parent !== null).sort((a, b) => a[1].cloneAt - b[1].cloneAt);
+  // Pids that forked a child: a failed lookup's child prints its error and exits, forking nothing.
+  const forked = new Set(kids.map(([, p]) => p.parent));
   for (const [pid, p] of kids) {
     // A child whose exec never succeeded (every PATH lookup failed) still used up its record.
     const first = p.execs.find((x) => x.ok) || p.execs[0];
@@ -626,7 +628,10 @@ function launchSources(st, xt, stderr = null) {
     // later child of the same argv (a sourced `PATH=/nonexistent env bash -c …` lending its record
     // to the string's literal `env bash -c …`). Its record is the parent's next unclaimed one of a
     // command bash looks up (lookupName; a function call forks nothing). The 127 is strace's and
-    // the frame bash's own, so no text the string prints fakes either. bash's `<name>: command not
+    // the frame bash's own, so no text the string prints fakes either. A record-less fork that exits
+    // 127 having forked a child of its own is no failed lookup: `( $(PATH=/nonexistent env) )`'s
+    // subshell runs an empty command and keeps its substitution's 127 (close review round 1,
+    // 2026-10-14) — like any other failed fork, which record it used is unknown. bash's `<name>: command not
     // found` line on stderr only corroborates: absent for that record's name, the fork is not tied
     // to it (a string can print the line, so it never picks a record; `stderr` null: not read).
     // Which record a fork used is unknown — so, like a trace gap, the parent's later children are
@@ -641,7 +646,7 @@ function launchSources(st, xt, stderr = null) {
     const own = byPid.get(pid);
     const hook = !!own && own[0].fn === NOT_FOUND_HOOK;
     if ((hook || (!first && !own)) && !gaps.has(p.parent) && isBashImage(imageAt(st, p.parent, p.cloneAt).image)) {
-      if (hook || p.exit === 127) {
+      if (hook || (p.exit === 127 && !forked.has(pid))) {
         const after = last.get(p.parent) ?? -1;
         const recs = byPid.get(p.parent) || [];
         const r = recs.find((x) => idx.get(x) > after && !claimed.has(x) && !calls.has(x) && lookupName(x.words) !== null);
