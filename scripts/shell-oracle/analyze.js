@@ -832,11 +832,13 @@ function attribution(st, xt, stderr = null, traceLog = null) {
   // the functions and eval windows of the image it was forked from; an exec'd image starts afresh.
   const cuts = new Map();
   const forked = new Map();
+  const launching = new Set(launch.values());
   for (const [pid, p] of st.procs) {
     const list = [];
     const oks = p.execs.filter((x) => x.ok);
     const fromBash = p.parent !== null && isBash(imageAt(st, p.parent, p.cloneAt).image);
     let fork = fromBash;
+    let own = null;
     if (fromBash && oks.length) {
       const first = oks[0];
       // Where its fork image ended: after its last fork-image record of that exec's argv (the launch
@@ -846,15 +848,44 @@ function attribution(st, xt, stderr = null, traceLog = null) {
       // its record as a recursive call, and without this cut the exec'd shell inherits the fork
       // image's runtime function definitions — a literal `git` was excused (Codex pre-steer pass 1).
       const key = argvKey(first.argv);
-      let own = null;
       for (const r of byPid.get(pid) || []) if (key && forkImage(r) && decoded(r).key === key) own = r;
       if (own) list.push({ i: idx.get(own), at: first.at });
       else if (SHELLISH.has(baseName(first.path)) || EXT_WRAPPERS.has(baseName(first.path))) fork = false;
     }
-    for (const e of oks) {
-      if (!SHELLISH.has(baseName(e.path))) continue;
-      const r = inPlaceRecord(pid, e);
-      if (r) list.push({ i: idx.get(r), at: e.at });
+    // A shell a wrapper exec'd in place (`… | env bash`, `exec nice bash <<…`) opens an image of its
+    // own, after the record that launched the wrapper run: the fork's own record of its first exec, or
+    // — when a bash image exec'd the run's first wrapper in place, which ends that image (a cut too) —
+    // the image's first record, after its start, whose argv KEY spells that exec — an exec'd image's,
+    // never a call nor one that launched a fork; or, for a fork whose first exec is the run and that
+    // has no record of it, every record of the pid (-1: its parent — a bash, or a wrapper that forked
+    // it — launched the run). Keyed, like the fork cut: it answers where an image ended, not who launched it — a
+    // wrapper-headed record runs nothing decode names, so the in-place finder has none. The wrapper
+    // prints nothing, so every record after that one is the shell's. Without the cut the image read as
+    // the wrapper's, not the shell's: a stdin bash behind `env` read its own function bodies (`main`)
+    // as a file and hid a literal git. A run whose launching record is unknown (no such record, a dash
+    // before it) gets no cut.
+    let run = null;
+    let from = own ? idx.get(own) : -1;
+    for (let j = 0; j < oks.length; j++) {
+      const e = oks[j];
+      const b = baseName(e.path);
+      const prev = j > 0 ? baseName(oks[j - 1].path) : null;
+      if (SHELLISH.has(b)) {
+        const r = inPlaceRecord(pid, e);
+        if (r) list.push({ i: (from = idx.get(r)), at: e.at });
+        else if (run) {
+          if (run.start) list.push({ i: run.i, at: run.start.at });
+          list.push({ i: (from = run.i), at: e.at });
+        }
+      }
+      if (!EXT_WRAPPERS.has(b)) run = null;
+      else if (j === 0) run = { i: own ? idx.get(own) : -1, start: null };
+      else if (!EXT_WRAPPERS.has(prev)) {
+        const key = argvKey(e.argv);
+        const r = isBash(prev) && key ? (byPid.get(pid) || []).find((x) => idx.get(x) > from && execImage(x)
+          && !calls.has(x) && !launching.has(x) && decoded(x).key === key) : null;
+        run = r ? { i: idx.get(r), start: e } : null;
+      }
     }
     list.sort((x, y) => x.i - y.i);
     cuts.set(pid, list);
@@ -1468,7 +1499,7 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
   // input (fromFile): marked before any origin is read, since launch records carry it to the
   // processes they started. The image is the one that PRINTED the record (shellImages): a
   // pipeline stage's own record of the `bash -c` it then execs in place is still the stdin
-  // shell's.
+  // shell's, and a bash a wrapper exec'd in place (`… | env bash`) is its own image, not `env`'s.
   for (const r of xt) {
     if (r.source !== 'main') continue;
     const { image, argv } = img.image(img.of.get(r));

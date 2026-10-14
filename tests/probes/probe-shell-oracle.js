@@ -38,7 +38,9 @@
 //    the 2026-10-14 attribution-table row (one decoder, one table, `unresolved` diagnostics:
 //    .planning/backlog/shipped/2026-10-14-shell-oracle-one-attribution-table.md); the 2026-10-14
 //    bash-run-as-sh row (a bash that never opened the trace log is observed through execve:
-//    .planning/backlog/2026-10-14-shell-oracle-bash-run-as-sh-is-untraced.md);
+//    .planning/backlog/2026-10-14-shell-oracle-bash-run-as-sh-is-untraced.md); the 2026-10-14
+//    wrapper-stdin row (a shell a wrapper exec'd in place is an image of its own:
+//    .planning/backlog/2026-10-14-shell-oracle-wrapper-fed-stdin-shell-function-body-hidden.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -1102,12 +1104,13 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   // In a pid's last image, never at an exec from before that image opened (coproc-true row,
   // 2026-10-14): a coproc's `env` execs `bash -c true` in place, and the `true` that bash prints is
   // judged after env — at the next program the pid execs, else Infinity — not at env's exec, where
-  // the pid's own record had not spoken yet and the `true` read as the string's.
+  // the pid's own record had not spoken yet and the `true` read as the string's. The bash env exec'd
+  // is an image of its own (wrapper-stdin row, 2026-10-14): `101:1` is env's, empty; `101:2` the bash's.
   {
     const st = ST(root, [100, 101], [101, ['env', 'bash', '-c', 'true']], [101, ['bash', '-c', 'true']]);
     const x = A.parseXtrace(`${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}env bash -c true\n${N(101, 1, { top: 101 })}true\n`);
     const t = A.attribution(st, x);
-    eq([t.images.of.get(x[1]), t.recordTime(x[0]) === st.procs.get(101).execs[0].at, t.recordTime(x[1]) === Infinity], ['101:1', true, true],
+    eq([t.images.of.get(x[1]), t.recordTime(x[0]) === st.procs.get(101).execs[0].at, t.recordTime(x[1]) === Infinity], ['101:2', true, true],
       'attribution: a record in its pid\'s last image is never judged at an exec from before that image opened (the coproc\'s `env`): Infinity');
     const st2 = ST(root, [100, 101], [101, ['env', 'bash', '-c', 'true; x']], [101, ['bash', '-c', 'true; x']], [101, ['git', '--version']]);
     const x2 = A.parseXtrace(`${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}env bash -c 'true; x'\n${N(101, 1, { top: 101 })}true\n`);
@@ -1115,13 +1118,80 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     eq(t2.recordTime(x2[1]) === st2.procs.get(101).execs[2].at, true,
       'attribution: the same image is still bounded by the first program the pid execs after it opened (here an unrecorded in-place git)');
     // The image that opened LAST, not the pid's first: env, bash, env, bash, then a `bash -c true` that
-    // bash runs in place (its own record: a cut) opens a third image — judged after it, never at the
-    // second env, which ran inside the image before.
+    // bash runs in place (its own record: a cut) opens a fifth image (each env and each bash it exec'd
+    // opens one) — judged after it, never at the second env, which ran inside the image before.
     const st3 = ST(root, [100, 101], [101, ['env', 'bash', '-c', 'a']], [101, ['bash', '-c', 'a']], [101, ['env', 'bash', '-c', 'b']], [101, ['bash', '-c', 'b']], [101, ['bash', '-c', 'true']]);
     const x3 = A.parseXtrace(`${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}env bash -c a\n${N(101, 1, { top: 101 })}env bash -c b\n${N(101, 1, { top: 101 })}bash -c true\n${N(101, 1, { top: 101 })}true\n`);
     const t3 = A.attribution(st3, x3);
-    eq([t3.images.of.get(x3[3]), t3.recordTime(x3[2]) === st3.procs.get(101).execs[4].at, t3.recordTime(x3[3]) === Infinity], ['101:2', true, true],
+    eq([t3.images.of.get(x3[3]), t3.recordTime(x3[2]) === st3.procs.get(101).execs[4].at, t3.recordTime(x3[3]) === Infinity], ['101:5', true, true],
       'attribution: a pid\'s last image is judged from the exec that opened IT, not the pid\'s first image\'s');
+  }
+  // A shell a wrapper exec'd in place opens an image of its own (wrapper-stdin row, 2026-10-14): `env`
+  // prints nothing, so every record after the one that launched the wrapper run is the shell's. Before,
+  // the image read as `env`'s, compare never marked a stdin bash's function bodies (`main`) as its own
+  // input, and `echo 'f(){ git --version; }; f' | env bash` hid the git (bash 5.2.21).
+  {
+    const MS = { src: 'main', fn: 'f', top: 101 };
+    // A pipeline stage: its own `env bash` record (a fork image's) launched the run.
+    const st = ST(root, [100, 101], [101, ['env', 'bash']], [101, ['bash']], [101, 102], [102, ['git', '--version']]);
+    const xt = `${N(101, 1, { top: 100 })}env bash\n${N(101, 1, { top: 101 })}f\n${N(101, 1, MS)}git --version\n`;
+    const { x, t } = TB(st, xt);
+    eq([x.map((r) => t.images.of.get(r)), t.images.image(t.images.of.get(x[1])), t.images.image('101:1').image, t.images.end('101:1') === st.procs.get(101).execs[1].at],
+      [['101:0', '101:2', '101:2'], { image: 'bash', argv: ['bash'] }, 'env', true],
+      'attribution: a bash a pipeline stage\'s `env` exec\'d in place is an image of its own, after the stage\'s record of the run');
+    eq(run("echo 'f(){ git --version; }; f' | env bash", [[['echo', 'f(){ git --version; }; f'], [], '0.1'], [['env', 'bash'], [], '0.2'], [['f']]], st,
+      `${N(100, 1, { top: 100 })}echo 'f(){ git --version; }; f'\n${xt}`),
+    ['miss-exec:git'], 'attribution: a function `echo \'…\' | env bash` defines runs the string\'s text (its bash is a stdin image, not env\'s)');
+    // A fork no bash made (`timeout 5 env bash`'s child): no record of the run, so every record is the shell's.
+    const st2 = ST(root, [100, 101], [101, ['timeout', '5', 'env', 'bash']], [101, 102], [102, ['env', 'bash']], [102, ['bash']]);
+    const { x: x2, t: t2 } = TB(st2, `${N(100, 1, { top: 100 })}timeout 5 env bash\n${N(102, 1, { top: 102 })}f\n${N(102, 1, { ...MS, top: 102 })}git --version\n`);
+    eq([x2.slice(1).map((r) => t2.images.of.get(r)), t2.images.image(t2.images.of.get(x2[1]))], [['102:1', '102:1'], { image: 'bash', argv: ['bash'] }],
+      'attribution: a fork whose first exec is a wrapper run with no record of it — every record is the shell the run ends in');
+    // In place from a bash image: the record whose argv KEY spells the wrapper exec (`exec env bash`
+    // runs nothing decode names) ends that image at env, and the bash env execs opens the next.
+    const st3 = ST(root, [100, ['env', 'bash']], [100, ['bash']], [100, 102], [102, ['git', '--version']]);
+    const xt3 = `${N(100, 1, { top: 100 })}exec env bash\n${N(100, 1, { top: 100 })}f\n${N(100, 1, { ...MS, top: 100 })}git --version\n`;
+    const { x: x3, t: t3 } = TB(st3, xt3);
+    eq([x3.map((r) => t3.images.of.get(r)), t3.images.image(t3.images.of.get(x3[1])), t3.images.end('100:0') === st3.procs.get(100).execs[1].at],
+      [['100:0', '100:2', '100:2'], { image: 'bash', argv: ['bash'] }, true],
+      'attribution: `exec env bash` in place ends its bash image at env, and the bash env execs is an image of its own');
+    eq(run("exec env bash <<'X'\nf(){ git --version; }; f\nX", [[['env', 'bash'], [], '0'], [['f']]], st3, xt3),
+      ['miss-exec:git'], 'attribution: a function a heredoc fed to `exec env bash` defines runs the string\'s text');
+    // The keyed record is never one that launched a fork (an earlier `env bash` with the same key),
+    // never a function call, and always after the image's start (the second of two runs takes its own).
+    const st4 = ST(root, [100, 101], [101, ['env', 'bash']], [101, ['bash']], [100, ['env', 'bash']], [100, ['bash']]);
+    const { x: x4, t: t4 } = TB(st4, `${N(100, 1, { top: 100 })}env bash\n${N(100, 1, { top: 100 })}exec env bash\n${N(100, 1, { top: 100 })}f\n`);
+    eq(x4.map((r) => t4.images.of.get(r)), ['100:0', '100:0', '100:2'], 'attribution: a record that launched a fork is not the in-place wrapper\'s, though its argv key spells it');
+    const st5 = ST(root, [100, ['env', 'bash']], [100, ['bash']]);
+    const { x: x5, t: t5 } = TB(st5, `${N(100, 1, { top: 100 })}env bash\n${N(100, 1, { top: 100, fn: 'env' })}:\n${N(100, 1, { top: 100 })}exec env bash\n${N(100, 1, { top: 100 })}f\n`);
+    eq(x5.map((r) => t5.images.of.get(r)), ['100:0', '100:0', '100:0', '100:2'], 'attribution: a call of a function named `env` is not the in-place wrapper\'s record');
+    const st6 = ST(root, [100, ['env', 'bash']], [100, ['bash']], [100, ['env', 'bash']], [100, ['bash']]);
+    const { x: x6, t: t6 } = TB(st6, `${N(100, 1, { top: 100 })}exec env bash\n${N(100, 1, { top: 100 })}f\n${N(100, 1, { top: 100 })}exec env bash\n${N(100, 1, { top: 100 })}g\n`);
+    eq(x6.map((r) => t6.images.of.get(r)), ['100:0', '100:2', '100:2', '100:4'], 'attribution: a second in-place `exec env bash` is cut at its own record, after the first run\'s');
+    // No record of the run, no cut: a fork image's record is not an exec'd image's, and a run whose
+    // launching record is unknown (here the exec'd `bash -c y` traced none) leaves the image whole.
+    const st7 = ST(root, [100, 101], [101, ['bash', '-c', 'y']], [101, ['env', 'bash']], [101, ['bash']]);
+    const { x: x7, t: t7 } = TB(st7, `${N(101, 1, { sub: 1, top: 100 })}env bash\n${N(101, 1, { top: 101 })}f\n`);
+    eq(x7.map((r) => t7.images.of.get(r)), ['101:0', '101:0'], 'attribution: a fork image\'s record never launches an in-place wrapper run');
+    // A shell exec'd after the run's shell, not by a wrapper (an `exec -a foo bash` in place, which has
+    // no in-place record), opens no image of its own: the run ended at the bash.
+    const st8 = A.parseStrace([
+      '100    execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+      '100    clone(child_stack=NULL, flags=SIGCHLD) = 101',
+      '101    execve("/usr/bin/env", ["env", "bash"], 0x1 /* 3 vars */) = 0',
+      '101    execve("/usr/bin/bash", ["bash"], 0x1 /* 3 vars */) = 0',
+      '101    execve("/usr/bin/bash", ["foo", "-c", "true y"], 0x1 /* 3 vars */) = 0',
+    ].join('\n'));
+    const { x: x8, t: t8 } = TB(st8, `${N(101, 1, { top: 100 })}env bash\n${N(101, 1, { top: 101 })}exec -a foo bash -c 'true y'\n${N(101, 1, { top: 101 })}true y\n`);
+    eq(x8.map((r) => t8.images.of.get(r)), ['101:0', '101:2', '101:2'], 'attribution: a shell the run\'s shell execs in place with no record opens no image (the run ended)');
+    // Only a BASH image's record launches a run: one a dash exec'd prints none, so a later record that
+    // spells the run's key is the next shell's, never the launch (no cut).
+    const { x: x10, t: t10 } = TB(ST(root, [100, ['dash', '-c', 'y']], [100, ['env', 'bash']], [100, ['bash']]),
+      `${N(100, 1, { top: 100 })}exec dash -c y\n${N(100, 1, { top: 100 })}f\n${N(100, 1, { top: 100 })}env bash\n${N(100, 1, { top: 100 })}g\n`);
+    eq(x10.map((r) => t10.images.of.get(r)), ['100:0', '100:1', '100:1', '100:1'], 'attribution: a wrapper a dash exec\'d in place has no launching record (no cut)');
+    // A run that ends in a program cuts nothing (`exec env git`: no shell prints after it).
+    const { t: t9 } = TB(ST(root, [100, ['env', 'git', '--version']], [100, ['git', '--version']]), `${N(100, 1, { top: 100 })}exec env git --version\n`);
+    eq(t9.images.end('100:0'), null, 'attribution: a wrapper run ending in a program opens no image');
   }
   // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
   const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
@@ -1495,6 +1565,25 @@ async function sandboxSections() {
         const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'lib.sh', lib]] }, 5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         ok(want(got) && !r.harnessError, `coproc (real bash): ${what}${want(got) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // A stdin shell a wrapper exec'd in place is its own image (wrapper-stdin row, 2026-10-14): a
+      // function its input defines runs the string's text, as `| bash` and `| timeout 5 bash` (which
+      // forks its bash) already did. Before, `| env bash` read the body as a file and hid the git.
+      const WF = 'f(){ git --version; }; f';
+      for (const [id, c, lib, judged, what] of [
+        ['ws-env', `echo '${WF}' | env bash`, null, true, 'a function `echo \'…\' | env bash` defines'],
+        ['ws-bare', `echo '${WF}' | bash`, null, true, 'control — the same through `| bash`'],
+        ['ws-timeout', `echo '${WF}' | timeout 5 bash`, null, true, 'control — the same through `| timeout 5 bash`'],
+        ['ws-top', "echo 'git --version' | env bash", null, true, 'control — `echo \'git --version\' | env bash`, its top level'],
+        ['ws-nice-env', `echo '${WF}' | nice env bash`, null, true, 'a function `echo \'…\' | nice env bash` defines (a run of two wrappers)'],
+        ['ws-exec-heredoc', `exec env bash <<'X'\n${WF}\nX`, null, true, 'a function a heredoc fed to `exec env bash` defines (in place from the -c shell)'],
+        ['ws-sourced', '. ./lib.sh; :', `echo '${WF}' | env bash\n`, 'script', 'control — a sourced `echo \'…\' | env bash`'],
+        ['ws-script', 'bash lib.sh', `exec env bash <<'X'\n${WF}\nX\n`, 'script', 'control — a script file\'s `exec env bash <<…`'],
+      ]) {
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: lib === null ? [] : [['file', 'lib.sh', lib]] }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        const has = got.includes('miss-exec:git');
+        ok(has === (judged === true) && !r.harnessError, `wrapper stdin (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
       {
         const r = await O.runCase(st.filter, minus('ut-over', []), { c: "bash --posix -c ':'", fixtures: [] }, 5);
