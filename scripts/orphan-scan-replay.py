@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """orphan-scan-replay.py — replay the mini-widget orphan parser over transcripts.
 
-Runs dhx/dhx_orphan_scan.check() — the same function the PreToolUse hook
-dhx-mini-orphan-guard.py calls — on every main-thread AskUserQuestion call in
-the given transcripts, with the window rebuilt exactly as the hook sees it:
-assistant text from the last human message up to the widget. A widget whose
+Runs dhx/dhx_orphan_scan.check() — the transcript-era verdict, on the same
+route grammar the `--register` helper validates with — on every main-thread
+AskUserQuestion call in the given transcripts, over the window from the last
+human message up to the widget. Since 2026-10-14 the hook itself reads only
+registered records (HP-090), so this sees only briefs whose text a transcript
+kept; it is a corpus audit, not the hook's view. A widget whose
 `tool_use` id was already seen (a copied history repeats its parent's lines) is
 counted once.
 
