@@ -10,7 +10,9 @@
 #      such variable is written `${VAR:?}`;            [always on]
 #   B  a recursive rm's target resolves outside the scratch roots and is not a
 #      named artifact inside the repo, or does not resolve — `xargs` / `find -exec`
-#      run-time operands excepted (stated residual);  [opt-in config]
+#      run-time operands excepted (stated residual), and a target at or below the
+#      dir a `$(mktemp …)` in the same command made counts as scratch wherever that
+#      dir sits (a `..` out of it is judged on its real base, 2026-10-14);  [opt-in config]
 #   C  a `git push` lands a path outside `allow_paths` on the protected branch,
 #      counting commits the same command creates before the push, inside a
 #      wrapper or not;  [opt-in]
@@ -26,8 +28,9 @@
 # pass the silent arms.
 #
 # Backs: docs/decisions.md 2026-10-01 dhx-bash-scope-guard row, the 2026-10-09
-#        Post-Audit Refinements row (inner commands) and the 2026-10-14 row
-#        (rule A names a sourced file); HP-069.
+#        Post-Audit Refinements row (inner commands) and the 2026-10-14 rows
+#        (rule A names a sourced file; a fresh mktemp dir is scratch wherever it
+#        sits); HP-069.
 # Run:   bash tests/probes/probe-bash-scope-guard.sh
 #
 # Negative controls (measured 2026-10-01, via PROBE_HOOK_OVERRIDE=<mutant>): see
@@ -36,6 +39,8 @@
 # deny cell (28 red, rule B's and the inner-commit cells included) and passes
 # every allow cell. 2026-10-14: the pre-change guard (a07b33f8) fails the three
 # cells whose reason must name a sourced file and passes the other 106.
+# 2026-10-14 (mktemp dir): see the decisions row for which `mktemp` cells the
+# pre-change guard fails and the mutants that red them.
 #
 # SAFE_FOR_LIVE: yes   (mktemp fixture repos + a mktemp bare remote; the hook
 #                       never executes the command it inspects; fixture git
@@ -192,11 +197,33 @@ _expect allow "B mktemp -d var"            "$R" 'D=$(mktemp -d); rm -rf "$D"'
 # The mktemp dir operand is dequoted by a GNU option walk (2026-10-13, dhx/dhx_shlex.py
 # Env.mktemp_dir). RED before it: a quoted -p kept its quotes and resolved relative to the repo,
 # a clustered -dp fell back to $TMPDIR, a quoted operand with a space was cut at the space.
-_expect allow "B mktemp -p quoted job dir" "$R" 'D=$(mktemp -d -p "$CLAUDE_JOB_DIR/tmp"); rm -rf "$D"'
-_expect allow "B mktemp --tmpdir= quoted, operand with a space" "$R" 'D=$(mktemp -d --tmpdir="$CLAUDE_JOB_DIR/tmp/a b"); rm -rf "$D"'
-_expect deny  "B mktemp -dp clustered into the repo" "$R" 'D=$(mktemp -dp src); rm -rf "$D"'
-_expect deny  "B mktemp -p quoted repo dir (control)" "$R" 'D=$(mktemp -d -p "src"); rm -rf "$D"'
-_expect allow "B mktemp --tmpdir takes no operand" "$R" 'D=$(mktemp -d --tmpdir src.XXXX); rm -rf "$D"'
+# Since 2026-10-14 the mktemp dir itself is scratch wherever it sits, so these cells step out of it
+# (`$D/../x`) to keep asserting where the walk put it.
+_expect allow "B mktemp -p quoted job dir" "$R" 'D=$(mktemp -d -p "$CLAUDE_JOB_DIR/tmp"); rm -rf "$D/../x"'
+_expect allow "B mktemp --tmpdir= quoted, operand with a space" "$R" 'D=$(mktemp -d --tmpdir="$CLAUDE_JOB_DIR/tmp/a b"); rm -rf "$D/../x"'
+_expect deny  "B mktemp -dp clustered into the repo" "$R" 'D=$(mktemp -dp src); rm -rf "$D/../x"'
+_expect deny  "B mktemp -p quoted repo dir (control)" "$R" 'D=$(mktemp -d -p "src"); rm -rf "$D/../x"'
+_expect allow "B mktemp --tmpdir takes no operand" "$R" 'D=$(mktemp -d --tmpdir src.XXXX); rm -rf "$D/../x"'
+# The mktemp dir is where GNU makes it, and is scratch wherever that is (2026-10-14, dhx/dhx_shlex.py
+# Env.mktemp_dir / mktemp_body_dir, rule B's marker check). RED before it: a template without
+# -p/-t/--tmpdir resolved to $TMPDIR, so a `..` out of a dir made in the repo read as scratch; a fresh
+# dir under /dev/shm was denied; an exported TMPDIR earlier in the command was ignored.
+_expect deny  "B mktemp bare template in the repo, .. escape" "$R" 'D=$(mktemp -d x.XXXX); rm -rf "$D/../src"' 'inside the repo'
+_expect allow "B mktemp bare template in the repo, the dir itself" "$R" 'D=$(mktemp -d x.XXXX); rm -rf "$D"'
+_expect allow "B mktemp bare template, below the dir"  "$R" 'D=$(mktemp -d x.XXXX); rm -rf "$D/sub/.."'
+_expect deny  "B mktemp absolute template in the repo, .. escape" "$R" "D=\$(mktemp -d $R/x.XXXX); rm -rf \"\$D/../src\"" 'inside the repo'
+_expect deny  "B mktemp absolute template, .. .. escape" "$R" 'D=$(mktemp -d /dev/shm/x.XXXX); rm -rf "$D/../../etc"'
+_expect allow "B mktemp -p /dev/shm, the dir itself" "$R" 'T=$(mktemp -d -p /dev/shm); rm -rf "$T"'
+_expect allow "B mktemp /dev/shm template, the dir itself" "$R" 'T=$(mktemp -d /dev/shm/x.XXXX); rm -rf "$T"'
+_expect deny  "B mktemp exported TMPDIR, .. escape" "$R" 'export TMPDIR=/home/someone/t; D=$(mktemp -d); rm -rf "$D/../x"' '/home/someone/t/x'  # mktemp-gate: inspected command text, never run
+_expect allow "B mktemp || fallback, the dir itself" "$R" 'D=$(mktemp -d "$CLAUDE_JOB_DIR/tmp/x.XXXX" 2>/dev/null || mktemp -d); rm -rf "$D"'
+_expect deny  "B mktemp || fallbacks disagree, .. escape" "$R" 'D=$(mktemp -d /dev/shm/x.XXXX 2>/dev/null || mktemp -d); rm -rf "$D/../x"' 'does not resolve here'
+_expect allow "B mktemp || fallbacks agree, .. into a scratch root" "$R" 'D=$(mktemp -d -p "$CLAUDE_JOB_DIR/tmp" 2>/dev/null || { mkdir -p "$CLAUDE_JOB_DIR/tmp"; mktemp -d -p "$CLAUDE_JOB_DIR/tmp"; }); rm -rf "$D/../x"'
+_expect allow "B mktemp with no arguments (a file), the file itself" "$R" 'F=$(mktemp); rm -rf "$F"'
+_expect allow "B mktemp || true, the dir itself" "$R" 'T=$(mktemp -d /dev/shm/x.XXXX || true); rm -rf "$T"'
+_expect deny  "B mktemp || with a non-mktemp fallback" "$R" 'D=$(mktemp -d || echo src); rm -rf "$D"' 'does not resolve'
+_expect allow "B inner: mktemp bare template in bash -c" "$R" "bash -c 'd=\$(mktemp -d x.XXXX); rm -rf \"\$d\"'"
+_expect deny  "B inner: mktemp bare template .. escape in bash -c" "$R" "bash -c 'd=\$(mktemp -d x.XXXX); rm -rf \"\$d/../src\"'"
 _expect allow "B no config, source dir"    "$T/bare-repo" 'rm -rf src'
 _expect deny  "B inner: source dir in \$( )" "$R" 'echo "$(rm -rf src)"'
 _expect deny  "B inner: source dir in bash -c" "$R" 'bash -c "rm -rf src"'

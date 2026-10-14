@@ -18,7 +18,8 @@ import re
 import shlex
 
 UNKNOWN = object()
-SCRATCH = "\x00scratch"  # value of a `$(mktemp …)` substitution
+SCRATCH = "\x00scratch"  # last component of a `$(mktemp …)` substitution's value
+ANYDIR = "/\x00mktemp-base"  # its directory when that is not known (fallbacks disagree, no expansion)
 
 SEPARATORS = ("&&", "||", ";;", ";", "|&", "|", "&", "\n", "(", ")")
 KEYWORDS = {"do", "then", "else", "elif", "!", "{", "}", "time", "done", "fi", "esac"}
@@ -233,7 +234,7 @@ class Env:
             return UNKNOWN
         m = re.fullmatch(r"\$\(\s*mktemp\b([^)]*)\)", raw.strip())
         if m:
-            base = self.mktemp_dir(m.group(1))
+            base = self.mktemp_body_dir(m.group(1))
             if not isinstance(base, str):
                 return UNKNOWN
             return base.rstrip("/") + "/" + SCRATCH
@@ -257,50 +258,108 @@ class Env:
             s = os.path.expanduser("~") + s[1:]
         return s
 
-    def mktemp_dir(self, body):
-        """The directory `mktemp <body>` creates in: str or UNKNOWN.
+    def mktemp_body_dir(self, body):
+        """The directory a `$(mktemp <body>)` makes its file or dir in: str (maybe
+        relative), ANYDIR, or UNKNOWN.
 
-        GNU's option walk over the shlex-split body, so a quoted operand loses
-        its quotes and keeps its spaces: `-p DIR`, `-pDIR`, a cluster ending in
-        p (`-dp DIR`), `--tmpdir=DIR` and its unambiguous prefixes (`--tmp=DIR`).
-        `--tmpdir` without `=` takes no operand (its argument is optional), and
-        `--suffix SUFF` does. An empty or absent DIR means $TMPDIR, else /tmp;
-        with -t a set $TMPDIR wins over -p. A template without -p/-t/--tmpdir is
-        created relative to the cwd, which this does not model (it answers
-        $TMPDIR, as before).
+        The body may chain fallbacks (`mktemp -d A 2>/dev/null || mktemp -d`,
+        `… || { mkdir -p D; mktemp -d D/t.XXXX; }`): each `mktemp` in it is an
+        alternative and a `mkdir` prints nothing. One directory across the
+        alternatives GNU accepts is that directory (`mkdir`, `true` and `:` print
+        nothing). Alternatives that disagree, or one whose directory does not
+        expand, give ANYDIR: the dir is still new, only where it sits is not
+        known. Any other command (`|| echo …` puts its own text in the value), a
+        pipe or `&`, unbalanced quoting, or no alternative GNU accepts is UNKNOWN.
         """
-        ws = words(body)
-        if ws is None:
+        dirs = []
+        # `2>&1` only adds stderr (split_segments reads its `&` as a separator); any
+        # other `&` (`>&2`, `&>f`, a background job) leaves the value empty or unknown.
+        body = re.sub(r"(?<![\w&|>])[2-9]>&1(?![\w-])", " ", body)
+        for kind, text in split_segments("mktemp" + body):
+            if kind != "cmd":
+                if kind not in ("||", "&&", ";", "\n"):
+                    return UNKNOWN
+                continue
+            ws = words(text)
+            if ws is None:
+                return UNKNOWN
+            ws = ws[next((j for j, w in enumerate(ws) if w not in KEYWORDS), len(ws)):]
+            if ws and ws[0] == "mktemp":
+                dirs.append(self.mktemp_dir(ws[1:]))
+            elif ws and ws[0] not in ("mkdir", "true", ":"):
+                return UNKNOWN
+        dirs = [x for x in dirs if x is not None]
+        if not dirs:
             return UNKNOWN
-        tmpdir = os.environ.get("TMPDIR", "")
-        d, dash_t, i = "", False, 0
+        if any(x is UNKNOWN for x in dirs) or len(set(dirs)) > 1:
+            return ANYDIR
+        return dirs[0]
+
+    def mktemp_dir(self, ws):
+        """The directory `mktemp <ws…>` creates in: str (maybe relative), UNKNOWN
+        when it does not expand, or None when GNU refuses the arguments.
+
+        GNU's option walk over the shlex-split words, so a quoted operand has lost
+        its quotes and kept its spaces: `-p DIR`, `-pDIR`, a cluster ending in p
+        (`-dp DIR`), `--tmpdir=DIR` and its unambiguous prefixes (`--tmp=DIR`).
+        `--tmpdir` without `=` takes no operand (its argument is optional), and
+        `--suffix SUFF` does. Then GNU's `use_dest_dir`: with -p/-t/--tmpdir, or
+        no template at all, the name is DIR/TEMPLATE, where an empty or absent
+        DIR means $TMPDIR, else /tmp, and with -t a set $TMPDIR wins over -p. A
+        TEMPLATE given without any of them is the name as written: relative to
+        the cwd, or absolute. The answer is that name's directory, relative when
+        the name is (mktemp prints it so, and bash resolves it where it is
+        used). $TMPDIR is this command's (`export TMPDIR=…` earlier in it), else
+        the hook's environment. GNU refuses two templates, an absolute template
+        under -p/--tmpdir, and a `/` in one under -t.
+        """
+        d, dest, dash_t, templates, i = "", False, False, [], 0
         while i < len(ws):
             w = ws[i]
             i += 1
             if w == "--":
+                templates += ws[i:]
                 break
             if w.startswith("--"):
                 name, eq, val = w[2:].partition("=")
                 if name and "tmpdir".startswith(name):
-                    d = val
+                    d, dest = val, True
                 elif name and "suffix".startswith(name) and not eq:
                     i += 1
                 continue
             if not w.startswith("-") or w == "-":
-                continue  # the template; GNU permutes, so options may follow it
+                templates.append(w)  # GNU permutes, so options may follow it
+                continue
             for k, c in enumerate(w[1:], 2):
                 if c == "t":
-                    dash_t = True
+                    dash_t = dest = True
                 elif c == "p":
                     if w[k:]:
                         d = w[k:]
                     elif i < len(ws):
                         d, i = ws[i], i + 1
+                    dest = True
                     break
+        if len(templates) > 1:
+            return None
+        template = self.expand(templates[0]) if templates else "tmp.XXXXXXXXXX"
+        if template is UNKNOWN:
+            return UNKNOWN
+        if templates and not dest:
+            return os.path.dirname(template) or "."
+        if template.startswith("/") or (dash_t and "/" in template):
+            return None
+        tmpdir = self.lookup("TMPDIR")
+        if tmpdir is UNKNOWN:
+            return UNKNOWN
         if dash_t and tmpdir:
-            return tmpdir
-        base = self.expand(d) if d else ""
-        return base if base is UNKNOWN or base else (tmpdir or "/tmp")
+            base = tmpdir
+        else:
+            base = (self.expand(d) if d else "") or tmpdir or "/tmp"
+        if base is UNKNOWN:
+            return UNKNOWN
+        sub = os.path.dirname(template)
+        return base.rstrip("/") + "/" + sub if sub else base
 
     def abspath(self, path):
         if path is UNKNOWN:

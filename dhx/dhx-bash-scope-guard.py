@@ -23,6 +23,9 @@ Three rules:
   B  (opt-in: `recursive_rm` in the repo's `.claude/bash-scope-guard.json`)
      A recursive `rm` whose target resolves outside the scratch roots and is not
      a named build artifact inside the repo. Unresolvable targets are denied.
+     A target at or below the dir a `$(mktemp …)` in this command made counts as
+     scratch wherever that dir sits (it is new); a `..` out of it is judged on
+     its real base, and denied when that base does not resolve.
 
   C  (opt-in: `push_main`) A `git push` that lands on the protected branch and
      carries any path outside `allow_paths`. Commits the same command creates
@@ -65,7 +68,7 @@ CONFIG_REL = os.path.join(".claude", "bash-scope-guard.json")
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 from dhx_shlex import (  # noqa: E402 — the module sits beside this file's real path
-    ASSIGN_RE, KEYWORDS, SCRATCH, SEPARATORS, UNKNOWN, VAR_RE, Env,
+    ANYDIR, ASSIGN_RE, KEYWORDS, SCRATCH, SEPARATORS, UNKNOWN, VAR_RE, Env,
     split_segments, strip_heredocs, strip_prefix_words, words)
 
 
@@ -177,6 +180,14 @@ def rule_b(raw, env, cfg, top):
     if path is UNKNOWN:
         return (f"`rm -r {raw}`: the target does not resolve to a literal path here, so it cannot be checked "
                 "against the scratch roots. Use a literal path (or a variable assigned a literal in this command).")
+    if SCRATCH in path.split("/"):
+        # At or below the dir this command's `$(mktemp …)` made, wherever that sits: it is new.
+        # A `..` that steps out of it normalised the marker away and is judged on its real base.
+        return None
+    if path == ANYDIR or path.startswith(ANYDIR + "/"):
+        return (f"`rm -r {raw}` steps out of the directory a `$(mktemp …)` made, and where that directory "
+                "sits does not resolve here (its fallbacks disagree, or a variable in it is not set), so the "
+                "target cannot be checked against the scratch roots. Remove the mktemp dir itself, or use a literal path.")
     path = path.replace(SCRATCH, "mktemp")
     names = cfg.get("artifact_names", [])
     if top and (path + "/").startswith(top.rstrip("/") + "/"):
