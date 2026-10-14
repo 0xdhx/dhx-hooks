@@ -16,6 +16,9 @@ Three rules:
      environment. Denied with the rewrite that clears it. Under
      `bypassPermissions` CC's version of this is an operator prompt that no rule
      can allow (HP-069), so an unattended run blocks on it; a deny costs one turn.
+     A file the command sources (`source F` / `. F`, before the rm) may set the
+     name; the hook does not read it, so the deny stands and its reason names the
+     file: `${VAR:?}` is right whether or not the file sets it.
 
   B  (opt-in: `recursive_rm` in the repo's `.claude/bash-scope-guard.json`)
      A recursive `rm` whose target resolves outside the scratch roots and is not
@@ -145,6 +148,11 @@ def rule_a(raw, env):
             return (f"`rm -r {raw}`: ${name} is a loop variable (or is set from one, or from a positional); empty, this removes `/…`. "
                     f"Write each variable in the target as {guard} (e.g. \"${{DIR:?}}\"/{guard}), or use a literal path.")
         if name not in env.vars and name not in os.environ:
+            if env.sourced:
+                files = ", ".join(f"`{f}`" for f in dict.fromkeys(env.sourced))
+                return (f"`rm -r {raw}`: ${name} is not assigned in this command or set in the environment, but the "
+                        f"command sources {files}, which may set it; the hook does not read sourced files. If it is "
+                        f"unset, this removes `/…`. Write it as {guard}: right whether or not the file sets it.")
             return (f"`rm -r {raw}`: ${name} is not set in this command or the environment (each Bash call is a "
                     f"fresh shell), so this removes `/…`. Assign it in the same command, or write {guard}.")
     return None
@@ -386,6 +394,8 @@ def rule_c(args, gcwd, cfg, top, pend):
 
 # ── driver ──────────────────────────────────────────────────────────────────
 
+SOURCE_VERBS = ("source", ".")
+
 class Configs:
     def __init__(self):
         self.cache = {}
@@ -434,6 +444,9 @@ def walk(cmd, cwd, cfg_for, pend_by_top):
         if ws[0] in ("cd", "pushd"):
             tgt = ws[1] if len(ws) > 1 else "~"
             env.cwd = env.abspath(env.expand(tgt)) if tgt != "-" else UNKNOWN
+            continue
+        if ws[0] in SOURCE_VERBS and len(ws) > 1:
+            env.sourced.append(ws[1])
             continue
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\(\)", ws[0]):
             ws = strip_prefix_words(ws[1:], env)
@@ -533,9 +546,11 @@ class Inner:
     (a literal, a mktemp, or UNKNOWN); a name assigned more than once, or only
     inside a body or substitution, is known only when every assignment is the
     same plain literal. Loop and `read` variables are loop variables wherever
-    they occur. Order is not modelled: an inner command sees every assignment.
+    they occur. Order is not modelled: an inner command sees every assignment,
+    and every file a `source` / `.` reads anywhere in the command (`commands`,
+    the extractor's list, top level included).
     """
-    def __init__(self, cmd, env):
+    def __init__(self, cmd, env, commands=()):
         self.env = env
         self.cwd_of = {}
         count = {}
@@ -553,6 +568,8 @@ class Inner:
             vals = plain.get(name, [])
             self.vars[name] = env.expand(vals[0]) if len(vals) == n and len(set(vals)) == 1 else UNKNOWN
         self.loop_vars = set(env.loop_vars) | set(LOOP_RE.findall(cmd))
+        self.sourced = list(env.sourced) + [
+            ws[1] for ws in (c.get("words") or [] for c in commands) if len(ws) > 1 and ws[0] in SOURCE_VERBS]
         for m in READ_RE.finditer(cmd):
             self.loop_vars |= {w for w in m.group(1).split() if re.fullmatch(NAME, w)}
 
@@ -567,7 +584,7 @@ class Inner:
         """Replay a `cd`; → (Env, words) for any other command, or None."""
         ws, scope = c.get("words") or [], c.get("scope") or "0"
         e = Env(self.cwd(scope))
-        e.base_cwd, e.vars, e.loop_vars = self.env.base_cwd, self.vars, self.loop_vars
+        e.base_cwd, e.vars, e.loop_vars, e.sourced = self.env.base_cwd, self.vars, self.loop_vars, self.sourced
         if ws and ws[0] in ("cd", "pushd"):
             tgt = ws[1] if len(ws) > 1 else "~"
             spliced = 1 in (c.get("subst") or []) or c.get("unresolvedAt") == 1
@@ -628,7 +645,7 @@ def inner_rm(c, e, ws, cfg, top):
 
 def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
     reasons = []
-    inner = Inner(cmd, env)
+    inner = Inner(cmd, env, ex["commands"])
     for c in ex["commands"]:
         st = inner.step(c)
         if not st or not c.get("via"):

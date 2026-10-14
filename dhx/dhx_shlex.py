@@ -218,6 +218,7 @@ class Env:
         self.cwd = cwd        # str | UNKNOWN
         self.base_cwd = cwd   # stdin .cwd — config fallback when cwd is lost
         self.stack = []
+        self.sourced = []     # files a `source` / `.` reads, as written (rule A's reason text)
 
     def lookup(self, name):
         if name in self.vars:

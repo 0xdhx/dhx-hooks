@@ -19,18 +19,23 @@
 # heredoc or a case arm in `$( )` exactly as for the bare command (2026-10-09,
 # the `inner:` cells); with the extractor missing, the top level is still judged.
 #
-# Tooth: assertions are on the emitted DECISION. A liveness canary must deny
-# before any allow-arm counts, so a dead harness cannot pass the silent arms.
+# Tooth: assertions are on the emitted DECISION; a cell may also pin the deny
+# REASON (extra `_expect` args, each an ERE; `!ERE` must not match), used where
+# the reason is the contract — rule A naming a sourced file (2026-10-14). A
+# liveness canary must deny before any allow-arm counts, so a dead harness cannot
+# pass the silent arms.
 #
-# Backs: docs/decisions.md 2026-10-01 dhx-bash-scope-guard row and the 2026-10-09
-#        Post-Audit Refinements row (inner commands); HP-069.
+# Backs: docs/decisions.md 2026-10-01 dhx-bash-scope-guard row, the 2026-10-09
+#        Post-Audit Refinements row (inner commands) and the 2026-10-14 row
+#        (rule A names a sourced file); HP-069.
 # Run:   bash tests/probes/probe-bash-scope-guard.sh
 #
 # Negative controls (measured 2026-10-01, via PROBE_HOOK_OVERRIDE=<mutant>): see
 # the decisions row — dead harness, rule-A guard-skip removed, rule-C allow-list
 # check inverted. 2026-10-09: the pre-fix guard (e135f132) fails every `inner:`
 # deny cell (28 red, rule B's and the inner-commit cells included) and passes
-# every allow cell.
+# every allow cell. 2026-10-14: the pre-change guard (a07b33f8) fails the three
+# cells whose reason must name a sourced file and passes the other 106.
 #
 # SAFE_FOR_LIVE: yes   (mktemp fixture repos + a mktemp bare remote; the hook
 #                       never executes the command it inspects; fixture git
@@ -76,16 +81,24 @@ _run() {  # cwd cmd
   input=$(jq -cn --arg x "$2" --arg d "$1" '{tool_name:"Bash",cwd:$d,tool_input:{command:$x}}')
   OUT=$(printf '%s' "$input" | bash "$HOOK" 2>/dev/null); RC=$?
 }
-_expect() {  # deny|allow label cwd cmd
+_expect() {  # deny|allow label cwd cmd [ERE…] — each ERE must match the deny reason; `!ERE` must not
   _run "$3" "$4"
-  local got=allow
+  local got=allow miss="" reason pat
   if [[ -n "$OUT" ]]; then
     jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<<"$OUT" >/dev/null 2>&1 && got=deny || got=garbage
   fi
-  if [[ "$RC" == 0 && "$got" == "$1" ]]; then
+  reason=$(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<<"$OUT" 2>/dev/null)
+  for pat in "${@:5}"; do
+    if [[ "$pat" == '!'* ]]; then
+      [[ "$reason" =~ ${pat:1} ]] && miss+=" reason matches /${pat:1}/;"
+    else
+      [[ "$reason" =~ $pat ]] || miss+=" reason lacks /$pat/;"
+    fi
+  done
+  if [[ "$RC" == 0 && "$got" == "$1" && -z "$miss" ]]; then
     echo "OK   $1  $2"; PASSED=$((PASSED + 1))
   else
-    echo "FAIL $1  $2 — got $got rc=$RC ${OUT:0:200}"; FAILED=$((FAILED + 1))
+    echo "FAIL $1  $2 — got $got rc=$RC${miss} ${OUT:0:300}"; FAILED=$((FAILED + 1))
   fi
 }
 reset_repo() {
@@ -116,6 +129,19 @@ _expect allow "A non-recursive rm"         /tmp 'for f in a b; do rm -f /tmp/q/$
 _expect allow "A rm text in a string"      /tmp 'echo "rm -rf $X"'
 _expect deny  "A flag after target"        /tmp 'rm /tmp/$ZZ_PROBE_UNSET -r'
 _expect deny  "A --recursive spelling"     /tmp 'rm --recursive --force $ZZ_PROBE_UNSET/y'
+# A file the command sources may set the name (2026-10-14, operator fork (c)): still a deny, but the
+# reason names the file instead of claiming the name is unset. RED before it: the reason said
+# "not set in this command or the environment (each Bash call is a fresh shell)".
+SRC_SAYS='sources `/tmp/zz-probe-env\.sh`, which may set it'
+_expect deny  "A unset var after \`.\`: reason names the file" /tmp '. /tmp/zz-probe-env.sh; rm -rf "$ZZ_PROBE_UNSET/node_modules"' \
+  "$SRC_SAYS" '\$\{ZZ_PROBE_UNSET:\?\}' '!fresh shell'
+_expect deny  "A unset var after \`source\`: reason names the file" /tmp 'source /tmp/zz-probe-env.sh && rm -rf $ZZ_PROBE_UNSET/x' \
+  "$SRC_SAYS" '!fresh shell'
+_expect deny  "A unset var, nothing sourced: reason unchanged" /tmp 'rm -rf $ZZ_PROBE_UNSET/foo' \
+  'is not set in this command or the environment \(each Bash call is a fresh shell\)' '!sources'
+_expect deny  "A source AFTER the rm: reason unchanged" /tmp 'rm -rf $ZZ_PROBE_UNSET/x; . /tmp/zz-probe-env.sh' \
+  'fresh shell' '!sources'
+_expect allow "A sourced + guarded"        /tmp '. /tmp/zz-probe-env.sh; rm -rf "${ZZ_PROBE_UNSET:?}/x"'
 
 # inner commands (2026-10-09): the same verdict inside $( ), backticks, bash -c, eval, stdin shells
 _expect deny  "A inner: quoted \$( )"      /tmp 'echo "$(rm -rf $ZZ_PROBE_UNSET/x)"'
@@ -140,6 +166,8 @@ _expect allow "A inner: rm text in a commit-message heredoc" /tmp $'git commit -
 _expect allow "A inner: find -exec, no config" /tmp 'find . -name nm -exec rm -rf {} +'
 _expect allow "A inner: runtime-built head fails open" /tmp 'eval "$PRE rm -rf $ZZ_PROBE_UNSET/q"'
 _expect deny  "A inner: a name reassigned from a positional" /tmp "X=/tmp/q; bash -c 'X=\$1; rm -rf \$X/y' _ a"
+_expect deny  "A inner: unset var after a source in bash -c" /tmp "bash -c '. /tmp/zz-probe-env.sh; rm -rf \$ZZ_PROBE_UNSET/x'" \
+  "$SRC_SAYS" 'inside `bash -c`' '!fresh shell'
 # the extractor is additive: missing, it leaves the top-level verdicts (stated fallback)
 OUT_FB=$(jq -cn --arg x 'echo "$(rm -rf $ZZ_PROBE_UNSET/x)"' '{tool_name:"Bash",cwd:"/tmp",tool_input:{command:$x}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>/dev/null)
 OUT_FB2=$(jq -cn --arg x 'rm -rf $ZZ_PROBE_UNSET/y' '{tool_name:"Bash",cwd:"/tmp",tool_input:{command:$x}}' | DHX_SHELL_COMMANDS_CLI=/nonexistent/shell-commands.js bash "$HOOK" 2>/dev/null)
