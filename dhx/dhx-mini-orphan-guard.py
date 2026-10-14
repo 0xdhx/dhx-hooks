@@ -24,6 +24,12 @@ Policy:
                transcript stores no text). Unseen → allowed as unparseable.
   skip, ok, unparseable, no transcript, widget entry never on disk   allow.
 
+Diagnostics (HP-090): every checked widget's record carries `waited_ms`, the time its own entry
+took to reach the transcript. On a timeout the record also carries `diag` (path, and the file's
+size, mtime and last entry at hook entry and at give-up), and a detached watcher (`--watch`,
+same file, new session, stdio closed) appends an `action: watch` line with `landed_ms` once the
+entry lands, or `null` after WATCH_S. Neither changes a verdict.
+
 Every checked widget (any F-question) is logged, one JSON object per line, to
 $DHX_MINI_ORPHAN_LOG (default ~/.cache/dhx/mini-orphan-guard.jsonl) — the file
 the orphan-scan verify step reads. Actions: refuse, allow, allow-after-refusal,
@@ -42,6 +48,9 @@ import dhx_orphan_scan as scan  # noqa: E402 — the module sits beside this fil
 LOG = os.environ.get("DHX_MINI_ORPHAN_LOG") or os.path.expanduser("~/.cache/dhx/mini-orphan-guard.jsonl")
 MAX_TURN_REFUSALS = 2
 WAIT_S = float(os.environ.get("DHX_MINI_ORPHAN_WAIT_S") or 2.0)
+# After a timeout, a detached watcher records when the widget entry does land (HP-090: a bridged
+# background session's entry was still absent after 2 s, 2026-10-14). Diagnostics only.
+WATCH_S = float(os.environ.get("DHX_MINI_ORPHAN_WATCH_S") or 120.0)
 REFUSE_ON = (scan.ORPHANS, scan.NOSWEEP)
 
 
@@ -81,6 +90,47 @@ def log(rec):
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError:
         pass
+
+
+def file_state(path):
+    """Size, mtime and the last JSON entry's shape — what the hook could see, for the log."""
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        return {"error": type(exc).__name__}
+    last = None
+    for raw in scan._reverse_lines(path):
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            last = {"type": e.get("type"), "timestamp": e.get("timestamp"), "uuid": e.get("uuid")}
+            break
+    return {"size": st.st_size, "mtime": round(st.st_mtime, 3), "last": last}
+
+
+def spawn_watcher(path, tid, session, t0):
+    """Detached: poll for the widget entry up to WATCH_S, then log when (or that it never) landed.
+    stdio closed and a new session, so neither the hook's pipe nor its process group holds it."""
+    import subprocess
+    try:
+        subprocess.Popen(
+            [sys.executable, "-B", os.path.realpath(__file__), "--watch", path, tid, session, repr(t0)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, close_fds=True)
+    except OSError:
+        pass
+
+
+def watch(path, tid, session, t0):
+    t0 = float(t0)
+    landed = scan.wait_for_entry(path, tid, max(0.0, WATCH_S - (time.time() - t0)), step=0.1)
+    log({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "session_id": session,
+         "tool_use_id": tid, "action": "watch",
+         "landed_ms": int((time.time() - t0) * 1000) if landed else None,
+         "watched_s": WATCH_S, "file": file_state(path)})
+    return 0
 
 
 def ids(ns):
@@ -135,7 +185,10 @@ def main():
         r = scan.Result(scan.UNPARSEABLE, r.fids, detail=detail)
     else:
         tid = payload.get("tool_use_id") or ""
+        t0 = time.time()
+        at_entry = file_state(path)
         on_disk = scan.wait_for_entry(path, tid, WAIT_S) if tid else False
+        waited_ms = int((time.time() - t0) * 1000)
         texts, turn = scan.window_texts(path)
         r = scan.check(texts, tool_input)
         if r.verdict == scan.SKIP:
@@ -146,6 +199,9 @@ def main():
             # against the one it repairs). Never refuse on a sweep we cannot see (HP-090).
             r = scan.Result(scan.UNPARSEABLE, r.fids, r.routed, r.orphans, r.scan_says_zero,
                             detail="widget entry not on disk after %.1fs (would be %s)" % (WAIT_S, r.verdict))
+            diag = {"path": path, "at_entry": at_entry, "at_giveup": file_state(path)}
+            if tid:
+                spawn_watcher(path, tid, session, t0)
     key = widget_key(session, tool_input)
     rec = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -154,6 +210,10 @@ def main():
         "orphans": r.orphans, "scan_says_zero": r.scan_says_zero, "detail": r.detail,
         "cwd": payload.get("cwd"),
     }
+    if path and os.path.isfile(path):
+        rec["waited_ms"] = waited_ms
+        if not on_disk:
+            rec["diag"] = diag
     action = "allow"
     if r.verdict in REFUSE_ON:
         seen, spent = prior(key, session, turn)
@@ -175,6 +235,11 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 6 and sys.argv[1] == "--watch":
+        try:
+            sys.exit(watch(*sys.argv[2:6]))
+        except Exception:
+            sys.exit(0)
     try:
         sys.exit(main())
     except Exception:  # fail open: a crash here must never block a widget

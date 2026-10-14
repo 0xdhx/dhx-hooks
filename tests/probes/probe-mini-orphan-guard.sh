@@ -45,7 +45,8 @@ T=$(mktemp -d)
 [[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp"; exit 1; }
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" || { echo "FAIL fixture setup: mkdir home"; exit 1; }
-export HOME="$T/home" DHX_MINI_ORPHAN_LOG="$T/guard-log.jsonl" DHX_MINI_ORPHAN_WAIT_S=0.3
+# WATCH_S=1: a timeout spawns a detached watcher; keep it from outliving the probe.
+export HOME="$T/home" DHX_MINI_ORPHAN_LOG="$T/guard-log.jsonl" DHX_MINI_ORPHAN_WAIT_S=0.3 DHX_MINI_ORPHAN_WATCH_S=1
 
 PASS=0; FAIL=0
 ok()   { echo "OK   $1"; PASS=$((PASS+1)); }
@@ -129,6 +130,26 @@ run "$(payload "$NS" s-ns-gone "." toolu_not_on_disk)"
   || bad "nosweep with entry absent: out=${OUT:0:160}"
 run "$(payload "$T/pos-11d2b593-L1983.jsonl" s-gone "." toolu_not_on_disk)"
 [[ -z "$OUT" ]] && ok "orphan, widget entry never on disk: allowed (never judge an unseen sweep)" || bad "orphan with entry absent was denied"
+
+# ── 4b. timeout diagnostics: the record says what was on disk; a detached watcher logs the landing ─
+LATE="$T/late.jsonl"; head -n -1 "$T/pos-ec2b212b-L2431.jsonl" > "$LATE"
+P=$(payload "$T/pos-ec2b212b-L2431.jsonl" s-late | jq -c --arg p "$LATE" '.transcript_path=$p')
+OUT=$(DHX_MINI_ORPHAN_WATCH_S=3 bash "$HOOK" <<<"$P" 2>/dev/null)
+tail -n 1 "$T/pos-ec2b212b-L2431.jsonl" >> "$LATE"
+REC=$(grep '"session_id": "s-late"' "$DHX_MINI_ORPHAN_LOG" | grep -v '"watch"' | tail -n 1)
+[[ -z "$OUT" ]] && jq -e '.diag.at_entry.size > 0 and .diag.at_giveup.last.type == "assistant" and .waited_ms >= 250' >/dev/null 2>&1 <<<"$REC" \
+  && ok "timeout: allowed, record carries diag (size, last entry) and waited_ms" || bad "timeout diag: out=${OUT:0:80} rec=${REC:0:200}"
+P=$(payload "$T/pos-ec2b212b-L2431.jsonl" s-never "." toolu_never_lands)
+DHX_MINI_ORPHAN_WATCH_S=1 bash "$HOOK" <<<"$P" >/dev/null 2>&1
+for _ in $(seq 1 40); do [[ $(grep '"action": "watch"' "$DHX_MINI_ORPHAN_LOG" | grep -c '"s-never"') -ge 1 ]] && break; sleep 0.1; done
+W1=$(grep '"action": "watch"' "$DHX_MINI_ORPHAN_LOG" | grep '"s-late"' | tail -n 1)
+W2=$(grep '"action": "watch"' "$DHX_MINI_ORPHAN_LOG" | grep '"s-never"' | tail -n 1)
+jq -e '.landed_ms != null and .landed_ms < 3000' >/dev/null 2>&1 <<<"$W1" && ok "watcher logs landed_ms for an entry that lands after the hook" || bad "watcher landed: ${W1:0:200}"
+jq -e '.landed_ms == null' >/dev/null 2>&1 <<<"$W2" && ok "watcher logs landed_ms null for an entry that never lands" || bad "watcher never: ${W2:0:200}"
+P=$(payload "$T/pos-11d2b593-L1983.jsonl" s-ontime)
+bash "$HOOK" <<<"$P" >/dev/null 2>&1
+jq -e '.waited_ms != null and (has("diag") | not)' >/dev/null 2>&1 <<<"$(tail -n 1 "$DHX_MINI_ORPHAN_LOG")" \
+  && ok "an entry already on disk: waited_ms logged, no diag" || bad "on-time record: $(tail -n 1 "$DHX_MINI_ORPHAN_LOG" | cut -c1-160)"
 
 # ── 5. parser rules the corpus depends on, on synthetic sweeps ───────────────
 synth() { # $1 file  $2 sweep text  → transcript ending in an F1+F2+F3 widget
