@@ -206,7 +206,16 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 # mirroring the core without alias expansion under-enrolls at worst — and this
 # probe's failure direction for under-enrollment is a missed sweep, so if a live
 # alias-routed rewriter ever appears, widen this to match.
-BASH_MATCHER_FILTER='
+#
+# HOOKS WITH NO `command` (2026-10-14, XR-43 plan 43-17). A `type: "http"` hook has a
+# `url`, not a `command`, and this probe can only DRIVE a hook it can spawn. But CC
+# parses an http hook's 2xx JSON body exactly like a command hook's stdout, so an
+# http hook CAN return `updatedInput` and race a command producer. Dropping it from
+# the sweep silently would be THE LESSON's false green by another route. So the
+# routing selection is split, never narrowed: command hooks are driven below, and
+# every NON-command hook that routes Bash must be NAMED in NON_PRODUCERS with the
+# contract that keeps it out of the race. One that is not named FAILs.
+ROUTES_BASH_DEF='
 def routes_bash($m):
   if $m == "" or $m == "*" then true
   elif ($m | test("^[a-zA-Z0-9_|, -]+$")) then
@@ -215,13 +224,39 @@ def routes_bash($m):
        | map(select(length > 0))
        | index("Bash")) != null
   else (try ("Bash" | test($m)) catch false)
-  end;
+  end;'
+BASH_MATCHER_FILTER="$ROUTES_BASH_DEF"'
 .hooks.PreToolUse[]
   | select(routes_bash(.matcher // ""))
-  | .hooks[].command'
+  | .hooks[] | select(.command != null) | .command'
+# The complement over the SAME routing selection: every Bash-routing hook object that
+# carries no `command`, keyed by its url (or its type when it has no url).
+BASH_NONCOMMAND_FILTER="$ROUTES_BASH_DEF"'
+.hooks.PreToolUse[]
+  | select(routes_bash(.matcher // ""))
+  | .hooks[] | select(.command == null)
+  | (.url // ("type:" + (.type // "unknown")))'
+
+# Declared non-producers: url -> the contract that excludes `updatedInput`. Add a row
+# only with a contract you can cite; never to make a red go away.
+declare -A NON_PRODUCERS=(
+  ["http://127.0.0.1:8936/pretooluse"]="cross-repo triggers daemon: body is exactly {} or one hookSpecificOutput.additionalContext object (XR-43 plan 43-08); never updatedInput"
+)
 
 mapfile -t RAW < <(jq -r "$BASH_MATCHER_FILTER" "$MANIFEST")
 [ "${#RAW[@]}" -gt 0 ]; ck $? "manifest: PreToolUse:Bash matcher registers at least one hook"
+
+mapfile -t NONCMD < <(jq -r "$BASH_NONCOMMAND_FILTER" "$MANIFEST")
+ALLOWED_NONCMD=()
+for key in "${NONCMD[@]}"; do
+  if [ -n "${NON_PRODUCERS[$key]+set}" ]; then
+    ck 0 "non-command Bash-routing hook is a declared non-producer: $key (${NON_PRODUCERS[$key]})"
+    ALLOWED_NONCMD+=("$key")
+  else
+    ck 1 "non-command hook routes Bash with no declared non-producer contract: $key"
+  fi
+done
+echo "     (non-command Bash-routing hooks: ${#NONCMD[@]}; allowed non-producers: ${ALLOWED_NONCMD[*]:-none})"
 
 # Pin the selector against a synthetic manifest covering EVERY routing form found
 # in CC's router, so the round-3/round-4 regressions cannot come back silently. Fed on
@@ -232,8 +267,14 @@ mapfile -t RAW < <(jq -r "$BASH_MATCHER_FILTER" "$MANIFEST")
 # green against a selector that was broken for ten other forms. Every row below is
 # a form CC's router was verified to route (or refuse), so a narrowing edit to the filter
 # reds here instead of silently shrinking the sweep.
-SEL_GOT=$(jq -r "$BASH_MATCHER_FILTER" <<'FIXTURE_JSON' | tr '\n' ' '
+#
+# The two http rows (no `command`) pin the split: neither may appear in SEL_WANT (the
+# command roster), and the second pin below must admit the declared 8936 url and
+# reject the undeclared one.
+FIXTURE_JSON=$(cat <<'FIXTURE_JSON'
 {"hooks":{"PreToolUse":[
+  {"matcher":"Read|Bash",       "hooks":[{"type":"http","url":"http://127.0.0.1:8936/pretooluse"}]},
+  {"matcher":"Bash",            "hooks":[{"type":"http","url":"http://127.0.0.1:9/unlisted"}]},
   {"matcher":"Bash",            "hooks":[{"command":"exact.sh"}]},
   {"matcher":"Bash|BashOutput", "hooks":[{"command":"alt-head.sh"}]},
   {"matcher":"Edit|Bash",       "hooks":[{"command":"alt-tail.sh"}]},
@@ -254,9 +295,22 @@ SEL_GOT=$(jq -r "$BASH_MATCHER_FILTER" <<'FIXTURE_JSON' | tr '\n' ' '
 ]}}
 FIXTURE_JSON
 )
+SEL_GOT=$(jq -r "$BASH_MATCHER_FILTER" <<<"$FIXTURE_JSON" | tr '\n' ' ')
 SEL_WANT="exact.sh alt-head.sh alt-tail.sh alt-empty.sh comma.sh comma-space.sh pipe-space.sh nomatcher.sh wildcard.sh regex-any.sh regex-prefix.sh regex-anchored.sh regex-group.sh regex-dot.sh "
 [ "$SEL_GOT" = "$SEL_WANT" ]; ck $? "matcher selector mirrors CC's matcher router: pipe/comma/space alternation + matcher-less + wildcard + regex enroll; BashOutput/Edit|Write/bash do not"
 [ "$SEL_GOT" = "$SEL_WANT" ] || printf '       want: %s\n       got:  %s\n' "$SEL_WANT" "$SEL_GOT"
+
+# Second pin, same fixture: the non-producer gate must REJECT as well as admit, or a
+# table lookup that always succeeds would read green.
+FX_ALLOWED=""; FX_REJECTED=""
+while IFS= read -r key; do
+  [ -n "$key" ] || continue
+  if [ -n "${NON_PRODUCERS[$key]+set}" ]; then FX_ALLOWED+="$key "; else FX_REJECTED+="$key "; fi
+done <<<"$(jq -r "$BASH_NONCOMMAND_FILTER" <<<"$FIXTURE_JSON")"
+[ "$FX_ALLOWED" = "http://127.0.0.1:8936/pretooluse " ] && [ "$FX_REJECTED" = "http://127.0.0.1:9/unlisted " ]
+ck $? "non-producer gate over the fixture: the declared 8936 row is allowed and the undeclared 'unlisted' row is rejected"
+[ "$FX_ALLOWED" = "http://127.0.0.1:8936/pretooluse " ] && [ "$FX_REJECTED" = "http://127.0.0.1:9/unlisted " ] \
+  || printf '       allowed: %s\n       rejected: %s\n' "${FX_ALLOWED:-none}" "${FX_REJECTED:-none}"
 
 HOOKS=(); NAMES=()
 for entry in "${RAW[@]}"; do

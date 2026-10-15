@@ -279,8 +279,10 @@ _mp=$(jq -r '.extraKnownMarketplaces["dhx-local"].source.path // empty' "${CLAUD
 MANIFEST="${DHX_PLUGIN_MANIFEST:-${_mp:-$HOME/repos/hooks/dhx-plugin}/plugins/dhx/hooks/hooks.json}"
 GUARDS=""
 if [ -r "$MANIFEST" ]; then
+  # `.command // empty`: a `type: "http"` hook (the XR-43 trigger notice) has no command, and
+  # `sub` on null throws in jq 1.7 — that emptied GUARDS and fell through to "manifest unreadable".
   GUARDS=$(jq -r '
-      [ .hooks.PreToolUse // [] | .[] | .hooks[]? | .command ]
+      [ .hooks.PreToolUse // [] | .[] | .hooks[]? | .command // empty ]
       | map(sub("^.*/";"") | sub("\"$";""))
       | unique | join(", ")' "$MANIFEST" 2>/dev/null || true)
 fi
