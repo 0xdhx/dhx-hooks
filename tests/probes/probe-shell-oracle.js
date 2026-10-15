@@ -1428,6 +1428,57 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       eq(order(TW(WO([...ev.slice(0, 3), w(100, 'unset -f env', { ...L2, depth: 2 }, LOG, true), ...ev.slice(4)])).t), null,
         'write order: a record in the log whose write the trace lacks leaves the pid\'s order unknown');
     }
+    // [case header] bash 5.2.21 leaves a `case` header unflushed: a child forked inside the clause before
+    // its parent's next write (a `( … )`, a pattern's `$( )`, an async command) writes the inherited
+    // header with its parent's marker, at the head of its own first write, and the parent writes the
+    // header again with its next record. That copy is no record of the parent's: dropped from its order,
+    // the order is known again (case-header row, 2026-10-15).
+    {
+      const H = `${N(100, 1, P)}case x in\n`;
+      const CH = (pre = H, body = `${N(101, 1, { sub: 1, top: 100 })}:\n`) => [['c', 100, 101], ['w', 101, `${pre}${body}`], ['e', 101, 0]];
+      const head = [BASH, w(100, '. ./lib.sh'), w(100, 'env git --version', { ...L2, depth: 2 }), w(100, 'unset -f env', { ...L2, depth: 2 })];
+      const lit = ['w', 100, `${H}${N(100, 1, P)}env git --version\n`];
+      const evK = [...head, ...CH(), lit, ...GIT(102), w(100, ':')];
+      const { x, t } = TW(WO(evK));
+      eq((order(t) || []).map((o) => (o.r ? x.indexOf(o.r) : null)), [0, 1, 2, 5, 6, 7],
+        'case header: a header a child inherited and wrote is dropped from its parent\'s order — the order is known, the parent\'s own copy in place');
+      eq(x.indexOf(t.launch.get(102)), 6, 'case header: the literal\'s launch record is the parent\'s last record written before the clone');
+      const cmds = [[['.', './lib.sh']], [[':']]];
+      const AC = '. ./lib.sh; case x in x) ( : ); env git --version;; esac; :';
+      eq(runW(AC, cmds, WO(evK)), ['miss-exec:git'], 'case header: a sourced null-body call lends no record to the literal after a `( : )` in a `case` clause (the brief\'s string)');
+      eq(runW(AC, cmds, WO(evK, { writes: false })), [], 'case header: control — without the writes the sourced call still lends its record');
+      const HS = `${N(100, 2, L2)}case x in\n`;
+      eq(runW('. ./lib.sh; :', cmds, WO([...head, ...CH(HS, `${N(101, 2, { ...L2, sub: 1 })}:\n`), ['w', 100, `${HS}${N(100, 2, L2)}env git --version\n`], ...GIT(102), w(100, ':')])), [],
+        'case header: control — the file\'s own later `env git` inside such a clause stays `script`');
+      // Two children inherit the same header; a grandchild inherits it through its parent.
+      const ev2 = [...head, ...CH(), ['c', 100, 103], ['w', 103, `${H}${N(103, 1, { sub: 1, top: 100 })}:\n`], ['e', 103, 0], lit, ...GIT(102), w(100, ':')];
+      eq(order(TW(WO(ev2)).t) !== null, true, 'case header: two children that each wrote the inherited header — both copies dropped, the order known');
+      const evG = [...head, ['c', 100, 101], ['c', 101, 103], ['w', 103, `${H}${N(103, 1, { sub: 2, top: 100 })}:\n`], ['e', 103, 0], ['w', 101, `${H}${N(101, 1, { sub: 1, top: 100 })}:\n`], ['e', 101, 0], lit, ...GIT(102), w(100, ':')];
+      eq(order(TW(WO(evG)).t) !== null, true, 'case header: a grandchild that wrote the header through its parent — the copies dropped, the order known');
+      // A subshell's own `case` inside the clause: its child writes both headers, the subshell writes the
+      // parent's copy before its own header — each shell's order known, whichever write the trace shows first.
+      const HY = `${N(101, 1, { sub: 1, top: 100 })}case y in\n`;
+      const w103 = ['w', 103, `${H}${HY}${N(103, 1, { sub: 2, top: 100 })}:\n`];
+      const w101 = ['w', 101, `${H}${HY}${N(101, 1, { sub: 1, top: 100 })}env git --version\n`];
+      const G101 = [['c', 101, 102], ['x', 102, '/usr/bin/env', ['env', 'git', '--version']], ['x', 102, '/usr/bin/git', ['git', '--version']]];
+      for (const [what, mid] of [['the child\'s write first', [w103, ['e', 103, 0], w101, ...G101]], ['the subshell\'s write first', [w101, w103, ['e', 103, 0], ...G101]]]) {
+        const { t: tY } = TW(WO([...head, ['c', 100, 101], ['c', 101, 103], ...mid, ['e', 101, 0], ['w', 100, `${H}${N(100, 1, P)}:\n`]]));
+        eq([100, 101, 103].map((p) => tY.written.has(p)), [true, true, true], `case header: a subshell's own \`case\` inside the clause, ${what} — every shell's order known`);
+      }
+      // Not a copy — the order stays unknown, the record-order rules answer.
+      const unknown = (ev, what) => eq(order(TW(WO(ev)).t), null, `case header: ${what} — the order stays unknown`);
+      unknown([...head, ...CH(), w(100, 'env git --version'), ...GIT(102)], 'a header the parent never writes again');
+      unknown([...head, ['w', 100, `${H}${N(100, 1, P)}:\n`], ...CH(), w(100, 'env git --version'), ...GIT(102)], 'a header the parent wrote only before it cloned the writer');
+      unknown([...head, ...CH(`${N(100, 1, P)}case y in\n`), lit, ...GIT(102)], 'a header other than the one the parent writes');
+      unknown([...head, ...CH(`${N(100, 1, P)}env git --version\n`), lit, ...GIT(102)], 'a copied record that is no `case` header');
+      unknown([...head, ['w', 101, `${H}${N(101, 1, { sub: 1, top: 100 })}:\n`], lit, ...GIT(102)], 'a writer the parent never cloned');
+      unknown([...head, ...CH(H, ''), lit, ...GIT(102)], 'a write of the header alone (no record of the writer to place it by)');
+      unknown([...head, ...CH(H, `${N(101, 1, { sub: 1, top: 100 })}:\n${N(100, 1, P)}:\n`), lit, ...GIT(102)], 'a write holding the parent\'s marker after the writer\'s own');
+      // Two records of the writer each right after a header of the parent's (the parent's own copy, alone in
+      // its last write, lands right before the writer's second record): which one the copy sits before is
+      // not known, so nothing is dropped.
+      unknown([...head, ...CH(H, `${N(101, 1, { sub: 1, top: 100 })}:\n`).slice(0, 2), ['w', 100, H], w(101, ':', { sub: 1, top: 100 })], 'a copy two records of the writer could follow');
+    }
     // [launch] The missed-call brief: a sourced call no caller record shows (its body forks nothing and traces
     // nothing, or forks a subshell that traces in another pid, or is a function named `command`) before
     // the string's literal `env git --version`, whose process prints no record of its own. The literal's
@@ -1911,6 +1962,12 @@ async function sandboxSections() {
         ['wo-ps4-past-ambiguous', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$PS4"; . ./lib.sh; :', 'env(){ unset -f env; env(){ > f; }; env git --version; }\nenv\nenv(){ > ready; }\nenv git --version\n', true, 'a PS4 `$( )` fork after an ambiguous recursive record and a sourced null-body call (close review round 3)'],
         ['wo-ps4-nameref', 'read r < ptr; declare -n r; r=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$r"; . ./lib.sh; :', 'env(){ unset -f env; env(){ > f; }; env git --version; }\nenv\nenv(){ > ready; }\nenv git --version\n', true, 'the same with PS4 set through a nameref read from a file (close review round 4: compare reports either reading\'s findings)', 'lib.sh', [['file', 'ptr', 'PS4\n']]],
         ['wo-ps4-comsub-ctl', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null)\'"$PS4"; . ./lib.sh; :', 'env git --version; > ready\n', true, 'control — the same after a sourced command that ran'],
+        // A `case` clause that forks before its first record (case-header row, 2026-10-15): the child writes the
+        // inherited header with its parent's marker; that copy is dropped from the parent's order.
+        ['wo-case-subshell', '. ./lib.sh; case x in x) ( : ); env git --version;; esac; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` after a `( : )` in a `case` clause, after a sourced null-body `env` call (the case-header brief\'s string)'],
+        ['wo-case-comsub-pattern', '. ./lib.sh; case x in $(echo x)) env git --version;; esac; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'the same where a pattern\'s `$( )` forks'],
+        ['wo-case-async', '. ./lib.sh; case x in x) : & env git --version; wait;; esac; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'the same where an async command forks'],
+        ['wo-case-subshell-script', '. ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; unset -f env; case x in x) ( : ); env git --version;; esac\n', 'script', 'control — the file\'s own later `env git` after its null-body `env` call, inside such a clause'],
         ['rec-unset-hide', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; env(){ unset -f env; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'a literal `env bash -c` after a sourced function `env` that unset itself and ran the program'],
         ['rec-unset-nested', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; g(){ unset -f env; }; env(){ g; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'the same, unset by a function the body called'],
         ['rec-unset-trap', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; env(){ trap 'unset -f env' USR1; kill -USR1 $BASHPID; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'the same, unset by a trap action'],

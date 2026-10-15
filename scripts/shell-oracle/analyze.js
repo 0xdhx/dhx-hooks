@@ -72,7 +72,7 @@ const MARK = /(\+*)\x01(\d+)(?:\x0e(\d+))?\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05
 // it), or null — killed by a signal, still running when the trace ended, or a log without the line.
 // writes: each write(2) whose bytes hold an xtrace record marker (MARK), wherever it went — { pid, at,
 // fdpath (the file it reached, or null: a closed descriptor, a failed write), marks: [the marker's pid],
-// ps4: whether its bytes name PS4 } — the write-order channel's raw facts (attribution `written`).
+// texts: [each marker's record as written, marker included], ps4: whether its bytes name PS4 } — the write-order channel's raw facts (attribution `written`).
 function parseStrace(text) {
   const raw = text.split('\n');
   const pending = new Map();
@@ -162,11 +162,14 @@ function parseStrace(text) {
       const w = /^write\((\d+)(?:<(.*?)>)?, "((?:[^"\\]|\\.)*)"/s.exec(body);
       if (!w || !/\\(?:001|1(?![0-7]))/.test(w[3])) continue;
       const data = unC(w[3]);
-      const marks = [...data.matchAll(MARK)].map((x) => Number(x[2]));
-      if (!marks.length) continue;
+      const ms = [...data.matchAll(MARK)];
+      if (!ms.length) continue;
+      const marks = ms.map((x) => Number(x[2]));
+      // texts: each marker's record as written, marker included (attribution's inherited `case` headers).
+      const texts = ms.map((x, i) => data.slice(x.index, i + 1 < ms.length ? ms[i + 1].index : data.length));
       const okw = /^\d+\b/.test(retText);
       // ps4: the write names PS4 (attribution's `ps4Forks`, read from records that never reached the log too).
-      writes.push({ pid, at, fdpath: okw && w[2] !== undefined ? w[2].replace(/<.*$/s, '') : null, marks, ps4: data.includes('PS4') });
+      writes.push({ pid, at, fdpath: okw && w[2] !== undefined ? w[2].replace(/<.*$/s, '') : null, marks, texts, ps4: data.includes('PS4') });
     }
   }
   return { root, procs, opens, writes };
@@ -900,6 +903,72 @@ const tableFor = (launch, st, xt) => {
   return t;
 };
 
+// The `case` headers a child inherited unflushed and wrote at the head of its own first write
+// (attribution `written`, case-header row, 2026-10-15). bash 5.2.21 flushes every xtrace record at its
+// end but a `case WORD in` header, which rides the shell's next write; a child forked inside the clause
+// before that write (a `( … )`, a pattern's `$( )`, an async command) inherits the buffer and writes
+// the header too, with its parent's marker. → { writes: Set<'writeIndex:markIndex'>, recs: Set<xt
+// record> }: each copy's place in its write and its record in the log. A write to the log qualifies
+// only when each marker before the writer's first own one is a proper ancestor's, whose record the
+// ancestor itself writes byte for byte after it cloned the writer's line, and the log holds exactly
+// one record of the writer right after records of those ancestors, in order, each a `case` header —
+// those are the copies (a write is contiguous in the log). Any other marker of the ancestor the
+// writer wrote stays foreign: the ancestor's order is then unknown (attribution `written`).
+function inheritedHeaders(st, xt, idx, byPid, traceLog) {
+  const out = { writes: new Set(), recs: new Set() };
+  if (!st.writes) return out;
+  // The child of `a` on `c`'s line of descent (c itself when a is its parent), or null when a is no
+  // proper ancestor of c.
+  const lineOf = (c, a) => {
+    const seen = new Set();
+    for (let x = c; x !== null && x !== undefined && !seen.has(x); x = (st.procs.get(x) || {}).parent) {
+      seen.add(x);
+      const p = st.procs.get(x);
+      if (p && p.parent === a) return x;
+    }
+    return null;
+  };
+  // A copy is never a record of its writer's own, so once claimed it is no candidate for another
+  // write's place either: a subshell's own header copied into its child's write sits right after its
+  // parent's copy too. Claims are made until none is left to make, so the order the writes are read
+  // in does not matter.
+  const free = (r) => !out.recs.has(r);
+  const todo = new Set(st.writes.keys());
+  for (let more = true; more;) {
+    more = false;
+    for (const wi of todo) {
+      const w = st.writes[wi];
+      const k = w.fdpath === traceLog && w.texts ? w.marks.indexOf(w.pid) : -1;
+      if (k <= 0) { todo.delete(wi); continue; }
+      let ok = true;
+      for (let i = 0; i < k && ok; i++) {
+        const a = w.marks[i];
+        const line = lineOf(w.pid, a);
+        const cloneAt = line === null ? null : st.procs.get(line).cloneAt;
+        ok = line !== null && st.writes.some((v) => v.pid === a && v.at > cloneAt && v.texts && v.texts.includes(w.texts[i]));
+      }
+      if (!ok) { todo.delete(wi); continue; }
+      // The writer's record this write starts: the one unclaimed log record of the writer right after
+      // unclaimed records of the copied headers' owners, in order, each a `case` header.
+      const at = (byPid.get(w.pid) || []).filter((r) => {
+        const j = idx.get(r);
+        if (j < k || !free(r)) return false;
+        for (let i = 0; i < k; i++) {
+          const q = xt[j - k + i];
+          if (q.pid !== w.marks[i] || q.words[0] !== 'case' || !free(q)) return false;
+        }
+        return true;
+      });
+      if (at.length !== 1) continue;
+      const j = idx.get(at[0]);
+      for (let i = 0; i < k; i++) { out.writes.add(`${wi}:${i}`); out.recs.add(xt[j - k + i]); }
+      todo.delete(wi);
+      more = true;
+    }
+  }
+  return out;
+}
+
 // `traceLog`: the path the prelude's xtrace goes to (inner.js), or null — every bash image traces (the
 // probe's hand-built traces, which hold no opens).
 // `launchOrder`: whether launchPass reads the write order (compare runs both readings: see there).
@@ -951,7 +1020,8 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
   // is several) and a write holds one record, except that bash 5.2.21 leaves a `case` header unflushed:
   // it rides the next record's write, in order, and a child forked before that write inherits it and
   // writes its parent's marker (checked in real bash, evidence
-  // reports/2026-10-15-shell-oracle-fd247-write-order-evidence/premise) — and strace sees each write in
+  // reports/2026-10-15-shell-oracle-fd247-write-order-evidence/premise) — such a copy is no record of
+  // the parent's and is left out of its order (inheritedHeaders) — and strace sees each write in
   // the writer's own syscall order, beside its clones and execs. So a record is placed against them:
   // what a shell had written before it forked or exec'd. A pid's order is known only when it holds
   // up: every write carrying one of its markers came from the pid itself, and the writes that reached
@@ -961,15 +1031,30 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
   // every rule falls back to record order alone. A marker a bash image of the pid wrote anywhere
   // else (`{ …; } 247>/dev/null`, a closed fd 247, a trace bash moved to stderr) is a record that
   // never reached the log: it holds its place in the order, as no record (null).
+  // An inherited `case` header is no record of the writer's ancestor (case-header row, 2026-10-15): a
+  // child forked inside a `case` clause before its parent's next write inherits the unflushed header
+  // and writes it, with the parent's marker, at the head of its own first write; the parent writes
+  // the header again with its next record. Such a copy — a log write whose leading markers are each
+  // a `case` header of a proper ancestor of the writer, byte for byte one that ancestor itself writes
+  // after it cloned the writer's line, followed only by the writer's own records — is dropped from
+  // that ancestor's order and from the records aligned to it, so the ancestor's order is known
+  // again. Placed in the log only by its own write: the copied headers are the records right before
+  // the writer's record that write starts, and exactly one record of the writer may sit there, or
+  // nothing is dropped (the order stays unknown). Only the alignment drops them: the log keeps every
+  // record, so the record-order rules read what they read before.
   // written: pid → [{ at, r }] in write order, r the record or null.
   const written = new Map();
   if (traceLog !== null && st.writes) {
     const marks = new Map();
-    for (const w of st.writes) {
-      for (const m of w.marks) (marks.get(m) || marks.set(m, []).get(m)).push({ at: w.at, writer: w.pid, log: w.fdpath === traceLog });
-    }
+    const copies = inheritedHeaders(st, xt, idx, byPid, traceLog);
+    st.writes.forEach((w, wi) => {
+      w.marks.forEach((m, mi) => {
+        if (copies.writes.has(`${wi}:${mi}`)) return;
+        (marks.get(m) || marks.set(m, []).get(m)).push({ at: w.at, writer: w.pid, log: w.fdpath === traceLog });
+      });
+    });
     for (const [pid, list] of marks) {
-      const recs = byPid.get(pid) || [];
+      const recs = (byPid.get(pid) || []).filter((r) => !copies.recs.has(r));
       if (list.some((x) => x.log && x.writer !== pid) || list.filter((x) => x.log).length !== recs.length) continue;
       let k = 0;
       const o = [];
