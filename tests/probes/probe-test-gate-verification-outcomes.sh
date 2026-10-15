@@ -509,6 +509,30 @@ git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19c-control
 run_gate "$P" r19d
 assert_silent_allow "[19c] control: a repeated nodeid that finishes both times → silent"
 
+# [19d] an extra call report (what pytest-subtests emits per subtest, via the same
+# item.ihook.pytest_runtest_logreport call) inflates `ran`; the next test exits 0 in
+# fixture SETUP, before its setup report, so it never begins. ran + skip met
+# collected and every begin had a done — read as a pass (2026-10-14 close review,
+# round 4). Every collected test must reach its teardown. Control: test_b runs.
+new_repo P r19d
+printf 'import pytest\nfrom _pytest.reports import TestReport\n@pytest.fixture\ndef bye():\n    pytest.exit("r19d", returncode=0)\ndef test_a(request):\n    n = request.node\n    n.ihook.pytest_runtest_logreport(report=TestReport(n.nodeid, n.location, {}, "passed", None, "call", []))\ndef test_b(bye):\n    pass\n' > "$P/tests/test_r19d.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19d
+run_gate "$P" r19d
+assert_notice "tests it collected in the suite finished, so the run stopped early" "[19d] an extra call report masks a test that never began → incomplete notice"
+printf 'import pytest\nfrom _pytest.reports import TestReport\ndef test_a(request):\n    n = request.node\n    n.ihook.pytest_runtest_logreport(report=TestReport(n.nodeid, n.location, {}, "passed", None, "call", []))\ndef test_b():\n    pass\n' > "$P/tests/test_r19d.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19d-control
+run_gate "$P" r19e
+assert_silent_allow "[19d] control: extra call report, every test finishes → silent"
+if "$REAL_PY" -c 'import pytest_subtests' >/dev/null 2>&1; then
+  new_repo P r19f
+  printf 'import pytest, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        with self.subTest(i=1):\n            pass\n@pytest.fixture\ndef bye():\n    pytest.exit("r19f", returncode=0)\ndef test_b(bye):\n    pass\n' > "$P/tests/test_r19f.py"
+  git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19f
+  run_gate "$P" r19f
+  assert_notice "tests it collected in the suite finished, so the run stopped early" "[19d] real pytest-subtests: the same shape → incomplete notice"
+else
+  echo "SKIP [19d] real pytest-subtests not installed (the synthetic cell above covers the record shape)"
+fi
+
 # ----------------------------------------------------------------------------
 # [20] a written failing test the scope never collects (testpaths = tests; a
 # root conftest write skips the selection) is named, not passed silently.
