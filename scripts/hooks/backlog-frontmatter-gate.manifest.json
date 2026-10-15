@@ -1,0 +1,73 @@
+{
+  "format_version": 2,
+  "generator": "cross-repo:conventions/scaffolds/backlog-frontmatter-gate/generate-payload.sh",
+  "outputs": [
+    {
+      "path": "hooks/pre-commit",
+      "sha256": "e1dd56f2b9bbf04069af1dde12814d535a82a4008ae06bacc3bf35c52e1c12f6"
+    },
+    {
+      "path": "hooks/pre-commit.d/10-backlog-frontmatter.sh",
+      "sha256": "b36ce5528eec0c90e3c4d53797ba9a5c817ec0c93689a3ae35d1209941da26c4"
+    },
+    {
+      "path": "hooks/pre-commit.d/20-backlog-freshness.sh",
+      "sha256": "fbc1b5da033e2cbab7c74ccbf480467a88ff6c53a3dbc707076e48eebce51889"
+    },
+    {
+      "path": "install-hooks.sh",
+      "sha256": "ae499b4c3171346ad4a188ab7843eecf0136bca13d3b9bbe7df0b6ff535c29c9"
+    },
+    {
+      "path": "lib/backlog-frontmatter-validator.cjs",
+      "sha256": "1aee13da2f5337f95b55534152f23b44825d99d3d58a7402787c5afc347aa082"
+    }
+  ],
+  "sources": [
+    {
+      "blob": "095554d3de3f50f1e2cf0bd0b3f9819ec77ae6f8",
+      "path": "scripts/hooks/lib/materialize-staged-tree.sh",
+      "sha256": "6d6ee2e7f4db6e091824bcc6b8b92fea5f3c52acac6fef4d4bb895404c3008b1"
+    },
+    {
+      "blob": "a1e8eae00ebf0c85a7933758183b250b590ca56a",
+      "path": "scripts/hooks/pre-commit",
+      "sha256": "e1dd56f2b9bbf04069af1dde12814d535a82a4008ae06bacc3bf35c52e1c12f6"
+    },
+    {
+      "blob": "c37ec2e634ce6f47a07efe8a10f2873a219eb2fb",
+      "path": "scripts/hooks/pre-commit.d/10-backlog-frontmatter.sh",
+      "sha256": "0a3bbc3145511a37d491717f024192b19f36a994f4153d5fce2cd94851820771"
+    },
+    {
+      "blob": "e18f831b7d2ae04ece12079962ce7cf6fbc5da0d",
+      "path": "scripts/hooks/pre-commit.d/20-backlog-freshness.sh",
+      "sha256": "fbc1b5da033e2cbab7c74ccbf480467a88ff6c53a3dbc707076e48eebce51889"
+    },
+    {
+      "blob": "562f7cdd1fee02719f554d16e9a2fba35c75c067",
+      "path": "scripts/install-hooks.sh",
+      "sha256": "ae499b4c3171346ad4a188ab7843eecf0136bca13d3b9bbe7df0b6ff535c29c9"
+    },
+    {
+      "blob": "bffd9be2a4c682aa0dfacd93f87fcd65675220e0",
+      "path": "scripts/lib/backlog-frontmatter-validator.cjs",
+      "sha256": "b28bfcfebbee5eb018f58d3e47187af903f93230b6c3155c7571a2ef5c0f7549"
+    },
+    {
+      "blob": "a66de87b631d27079830eae80be6b25e54fa917e",
+      "path": "scripts/lib/git-ref-read.cjs",
+      "sha256": "0b2fb1ee50840aba5534f7e04ab5473b9136f7132d161fa854bda213bef0b274"
+    },
+    {
+      "blob": "09d55b9bca5602547390791c7d8f27a7c076893d",
+      "path": "scripts/lib/parse-frontmatter.cjs",
+      "sha256": "fd6f42e9af5a791f60f825eeff5d3b4913273fad5143db5cfb84d642b62b61bf"
+    },
+    {
+      "blob": "85bee0b6096a538a8e8a813a11a299f6880a8bcf",
+      "path": "scripts/lib/trigger-paths.cjs",
+      "sha256": "5d9c7f0d4e754b9e26ab95691deb826c420994d585a28bb969bb991394dd3f14"
+    }
+  ]
+}

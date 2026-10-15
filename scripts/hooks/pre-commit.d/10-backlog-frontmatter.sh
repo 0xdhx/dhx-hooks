@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# payload-format: 2 | sources-sha256: 226c535e14d1dd3e6ee9b581f62812052694572a57c99765c2baafde70a064a0 | GENERATED from cross-repo — do not hand-edit
 # scripts/hooks/pre-commit.d/10-backlog-frontmatter.sh
 #
 # Pre-commit check — backlog brief frontmatter canonicality gate (Phase 06).
@@ -141,7 +142,47 @@ for p in "${staged[@]}"; do
   fi
 done
 
+# Inputs for the validator's WARNINGS pass (Phase 43, CAN-10 — visibility only;
+# it never changes the exit code). Passed by env so the positional argv contract
+# above is unchanged:
+#   BACKLOG_GATE_ADDED       the briefs ADDED in this commit (--diff-filter=A,
+#                            --no-renames as above), NUL-separated, in a file in
+#                            the staged tree; only added briefs draw warnings.
+#   BACKLOG_GATE_REPO_ROOT   this checkout's toplevel.
+#   BACKLOG_GATE_INDEX_FILE  the index the commit is built from, ABSOLUTE:
+#                            GIT_INDEX_FILE when set (git may export it relative
+#                            to the toplevel, which is our cwd), else this
+#                            checkout's index. EMPTY when that file is not
+#                            readable — a missing index makes `ls-files` succeed
+#                            with an empty set, and every path would read
+#                            "untracked" (brief 2026-08-08), so the validator
+#                            skips its dead-key report instead.
+ADDED_LIST="$STAGED_TREE/.backlog-gate-added"
+: > "$ADDED_LIST"
+mapfile -d '' -t all_added < <(git diff -z --cached --name-only --diff-filter=A --no-renames -- .planning/backlog/)
+for p in "${all_added[@]}"; do
+  case "$p" in
+    .planning/backlog/*.md) printf '%s\0' "$p" >> "$ADDED_LIST" ;;
+  esac
+done
+INDEX_FILE="${GIT_INDEX_FILE:-}"
+if [ -n "$INDEX_FILE" ]; then
+  case "$INDEX_FILE" in
+    /*) ;;
+    *) INDEX_FILE="$REPO_ROOT/$INDEX_FILE" ;;
+  esac
+else
+  INDEX_FILE="$(git rev-parse --path-format=absolute --git-path index 2>/dev/null)" || INDEX_FILE=""
+fi
+if [ -z "$INDEX_FILE" ] || [ ! -f "$INDEX_FILE" ] || [ ! -r "$INDEX_FILE" ]; then
+  INDEX_FILE=""
+fi
+
 # The validator names each offending brief + reason on stderr (repo-relative
 # paths, because we run it from the staged tree); exit code propagates
 # (0 pass, 1 block — fail-CLOSED on violation, D-06).
-( cd "$STAGED_TREE" && node "$VALIDATOR" "${staged[@]}" )
+( cd "$STAGED_TREE" && \
+  BACKLOG_GATE_ADDED="$ADDED_LIST" \
+  BACKLOG_GATE_REPO_ROOT="$REPO_ROOT" \
+  BACKLOG_GATE_INDEX_FILE="$INDEX_FILE" \
+  node "$VALIDATOR" "${staged[@]}" )
