@@ -25,6 +25,10 @@
 #    Fingerprint v3 (docs/decisions.md 2026-10-10 row): the sixth role X compile + its pinned
 #    gate G; section E runs them on the committed 2.1.296 fixture, and E2/E3 show `--nv 2`
 #    blind to a compile-branch change that v3 reds. v2 rows stay reproducible (E1b).
+#    Fingerprint v4 (docs/decisions.md 2026-10-14 row): names bound inside the compile function
+#    are numbered within it (the function lives in another bun module, so its locals are re-picked
+#    independently — 2.1.300 did exactly that and v3 read CHANGED). E11 is that rename alone,
+#    NOT changed under v4; E12 rebinds one local reference and moves; v3 stays reproducible (E1c).
 # 3. Run:    bash tests/probes/probe-cc-matcher-routing-fingerprint.sh
 #    Record: bash tests/probes/probe-cc-matcher-routing-fingerprint.sh --record
 #            (appends the newest installed build's row — do this for a CHANGED sha only after
@@ -250,7 +254,7 @@ echo "--- E. compile role X + its pinned gate G, on the committed 2.1.296 fixtur
 S296=$(ledger_sha 2.1.296); S296V2=$(ledger_sha 2.1.296 2)
 cp "$FIX296" "$TMP/b296.js"
 TBASE="$TMP/b296.js"
-fp "$TMP/b296.js"
+fp "$TMP/b296.js"; F296=$FP_SHA   # this run's own sha of the unmutated fixture
 [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj" ] \
   && ok "E1 NULL: 2.1.296 fixture resolves to the ledger's v$NV 2.1.296 sha ${S296:0:12}… ($FP_SYM)" \
   || bad "E1 NULL: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S296:0:12}' sym='$FP_SYM' — $FP_ERR"
@@ -324,6 +328,41 @@ fp "$TMP/r296.js"
 [ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=QQx G=QQy>QQz" ] \
   && ok "E10 compile function, gate and delegate renamed: same sha, resolved under the new names ($FP_SYM)" \
   || bad "E10 rename: rc=$FP_RC sha='${FP_SHA:0:12}' sym='$FP_SYM' — $FP_ERR"
+# E11 — NEGATIVE, the real 2.1.300 shape: bun re-picked X's parameter and locals (t->e, e->t,
+# n->o) and nothing else moved. X lives in another module than the five-function cluster, so its
+# local names are chosen independently, and the param `e` now collides with the cluster's `e`.
+# v3 numbered X's names cluster-globally and read that as CHANGED (the 2026-10-14 false positive:
+# this transform reproduces the installed 2.1.300 build's v3 sha exactly). v4 numbers names BOUND
+# in X by position within X, so a rename-only X must hash identical.
+S300V3=fba32b745605817c67d47403b813587f0bb279725d97a4c3f7378fa2127c2298  # 2.1.300 under --nv 3 (reports/2026-10-14-cc-2.1.300-version-triggers/)
+S296V3=$(ledger_sha 2.1.296 3)
+if mutant xlocals 'import re
+i = s.index("function ZIn(t){"); end = "return e.test(n)}}}"; j = s.index(end, i) + len(end)
+x = s[i:j]
+assert not re.search(r"(?<![\w$])o(?![\w$])", x)
+s = s[:i] + re.sub(r"(?<![\w$.])(t|e|n)(?![\w$])", lambda m: {"t": "e", "e": "t", "n": "o"}[m.group(1)], x) + s[j:]'; then
+  fp "$TMP/xlocals.js" 3; v3sha=$FP_SHA
+  fp "$TMP/xlocals.js"
+  grep -qF 'function ZIn(e){if(!Ce())return new RegExp(e);let t=z(e)' "$TMP/xlocals.js" && grep -qF 'test(o){if(o.length>D)' "$TMP/xlocals.js" \
+    && [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj" ] \
+    && [ "$v3sha" = "$S300V3" ] && [ "$v3sha" != "$S296V3" ] \
+    && ok "E11 compile-role locals renamed alone (t->e, e->t, n->o; the 2.1.300 shape): v$NV NOT changed (v3 read it CHANGED: the 2.1.300 sha ${S300V3:0:12}…)" \
+    || bad "E11 X-local rename: v$NV rc=$FP_RC sha='${FP_SHA:0:12}' want '${S296:0:12}' sym='$FP_SYM'; v3 sha='${v3sha:0:12}' (want ${S300V3:0:12}, the 2.1.300 false positive) — $FP_ERR"
+fi
+# E12 — the localization must not merge distinct locals: ONE reference rebound to another local
+# (the length check reads the compiled regex `e` instead of the tested name `n`) moves the sha.
+# Compared against this run's own fixture sha too, not only the ledger row: a lib that merged
+# every local into one name moves the base AND the mutant together, and only F296 sees that.
+if mutant xrebind 's = s.replace("if(n.length>D)", "if(e.length>D)")'; then
+  fp "$TMP/xrebind.js"
+  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ -n "$F296" ] && [ "$FP_SHA" != "$F296" ] && [ "$FP_SHA" != "$S296" ] \
+    && ok "E12 one X-local reference rebound (n.length -> e.length): v$NV resolves AND changes the sha" \
+    || bad "E12 rebind: rc=$FP_RC sha='${FP_SHA:0:12}' (must resolve and differ from ${S296:0:12})"
+fi
+fp "$TMP/b296.js" 3
+[ "$FP_RC" = 0 ] && [ -n "$S296V3" ] && [ "$FP_SHA" = "$S296V3" ] \
+  && ok "E1c --nv 3 still reproduces the v3 2.1.296 row ${S296V3:0:12}…" \
+  || bad "E1c v3 reproduction: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S296V3:0:12}'"
 TBASE="$TMP/base.js"
 
 echo "--- B. ledger ---"
@@ -383,8 +422,9 @@ live "$TMP/v1" --record
 # every function that has them), so the receiver of `...h.hookMatcherFamilyNames` became `...y.`.
 # Routing did not move; v1 read that spread receiver as a `.property` and reported CHANGED. The
 # rename is simultaneous and cluster-wide, as bun's minifier emits it (`y` is unused in the base),
-# so it is binding-preserving. NOT covered: a rename confined to ONE function that collides with
-# another function's names — first-appearance numbering is cluster-global (see the lib header).
+# so it is binding-preserving. NOT covered: a rename confined to ONE of the five functions that
+# collides with another's names — their numbering is cluster-global (see the lib header). The
+# compile function X, the one role in another module, numbers its bound names locally (E11).
 transform recv 'import re
 assert not re.search(r"(?<![\w$])y(?![\w$])", s)
 s = re.sub(r"(?<![\w$])(g|h)(?![\w$])", lambda m: {"g": "h", "h": "y"}[m.group(1)], s)' \
