@@ -371,7 +371,10 @@ HOOK_CWD=$(jq -r '.cwd // ""' <<<"$INPUT" 2>/dev/null || echo "")
 # Every arm needs a git command word: `git` in any case (`GIT.EXE`), or one completed at run
 # time (COMMAND WORD below) followed by a gated subcommand. Anything else cannot trip an arm.
 # Quotes and backslashes are dropped before matching: `g""it` and `re''set` run as git / reset.
-CMD_BARE="${CMD//[\"\'\\]/}"
+# `tr`, not `${CMD//[\"\'\\]/}`: bash's bracket-class substitution costs 2.7 s on a 71 KB command
+# (measured 2026-10-15; the one input-caused deadline cut in 60 days of calls was a benign 71 KB heredoc),
+# `tr` 8 ms with the same output but a trailing newline, which neither test below can see.
+CMD_BARE=$(tr -d "\"'\\\\" <<<"$CMD")
 # Facts about the whole text that inspect_segment reads per record, matched once here: per
 # record they cost the length of the command each time (brief 1 pass 36: 2,000 records of a
 # 28 KB command took the guard past its hook timeout).

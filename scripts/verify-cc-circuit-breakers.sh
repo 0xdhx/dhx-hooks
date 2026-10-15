@@ -59,10 +59,17 @@
 #      `.isBypassPermissionsModeAvailable` / `.forRemoteExecution` / `.excludedFromModeBypassAllow`
 #      run. One identifier-free line wherever the predicate lives, so inline and helper read the
 #      same; anchored on its own negated term `.excludedFromModeBypassAllow?.()!==!0` (the
-#      resolver's is `===!0`) and cut from the start of the WHOLE expression that term ends (the
-#      `return` / `=` / `(` / `,` that opens it, found by a paren-depth walk back) to its end, so
-#      a conjunct ANDed in front of the `"bypassPermissions"` group is inside the cut. A new term
-#      — leading or trailing — a dropped term or a second predicate site is a drift.
+#      resolver's is `===!0`). The cut is the WHOLE expression that term belongs to, bounded on
+#      a token stream lexed FORWARD from the start of the source module (scripts/lib/
+#      js-expr-bound.js), never by walking characters back: a conjunct ANDed in front, an outer
+#      group around the whole predicate, a ternary or call wrapped around it, and a string,
+#      template or regex literal holding a bracket are all inside the cut. A new term — leading
+#      or trailing — a dropped term or a second predicate site is a drift. Every occurrence of the
+#      anchor must bound to an expression holding `"bypassPermissions"`: one the lexer places in a
+#      string or comment, one it cannot bound, or one without the literal makes the build EMPTY,
+#      even beside a good site — a mis-lexed real predicate reads as "inside a regex", so the
+#      lexer is never trusted to call an occurrence harmless (NEVER SKIP, 2026-10-14). Statement-level
+#      changes beside the expression (an early `return` added to the helper) are NOT in it.
 #
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
 # byte-identical, so every literal anchor hits twice; the registry reads the first hit, the
@@ -74,13 +81,23 @@
 # loop prints nothing and reads green. The anchors are stable literals (real flag names, real
 # property names, the `bypassImmune:` token), never minified identifiers.
 #
+# EVERY CHECK REPORTS ON ITS OWN. All six checks run whichever failed first; a failed check is
+# EMPTY (exit 2, the check named) while the checks that completed are still compared against
+# their own baseline lines, so a drift elsewhere is shown, not hidden behind EMPTY. That matters
+# because recovering from EMPTY means regenerating the baseline, which would otherwise swallow
+# the hidden drift unseen. For the same reason `--print` is all or nothing: with any check
+# failing it prints nothing and exits 2, so a partial snapshot can never be redirected over the
+# baseline (2026-10-14).
+#
 # WHERE IT RUNS. The local SessionStart path (dhx-plugin/plugins/dhx/hooks/session-start.sh),
 # NOT CI: the GitHub-hosted runner has no ~/.local/share/claude/versions/ and would pass
 # vacuously forever. Silent on the happy path; a drift or an extraction failure is a stderr
 # advisory. Fail-open at the call site (the dispatcher appends `|| true`).
 #
 # CACHE. A clean verdict is cached per executable identity (name + size + mtime, with the
-# sha256 recorded inside the cache file) so repeat session starts cost one `stat` per build.
+# sha256 recorded inside the cache file) AND per extractor revision (a hash of this script and
+# scripts/lib/js-expr-bound.js), so a fixed extractor re-judges builds an older one passed, and
+# repeat session starts cost one `stat` per build. An EMPTY build is never cached.
 # A drift is never cached — it re-reports every session until the baseline is updated.
 #
 # USAGE
@@ -104,13 +121,16 @@ VERSIONS_DIR="${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"
 BASELINE="${CC_CB_BASELINE:-$REPO/config/cc-circuit-breakers.txt}"
 CACHE_DIR="${CC_CB_CACHE_DIR:-$HOME/.cache/dhx/cc-circuit-breakers}"
 TAG="[cc-circuit-breakers]"
+# A clean verdict is cached per build AND per extractor revision: a fix to this script or its lexer
+# must re-judge builds an older extractor passed, so the revision is part of the cache name.
+EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" 2>/dev/null | sha256sum | cut -c1-12)
 
 MODE=check; NO_CACHE=0; PRINT_TARGET=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
-    -h|--help) sed -n '2,98p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,115p' "$0"; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
   shift
@@ -303,94 +323,59 @@ extract_resolver() {
 
 # --- 6. bypass predicate ---------------------------------------------------------------------
 # Anchor: the predicate's own negated term `.excludedFromModeBypassAllow?.()!==!0`, once per
-# bundle copy (the resolver's term is `===!0`, so it never matches here). Walk BACK from the anchor
-# to the start of the whole expression it ends — paren depth tracked, string literals skipped —
-# stopping at the first depth-0 boundary: an unmatched `(`/`[`, a `,` `;` `{` `}` `:`, a ternary
-# `?`, a lone assignment `=`, an arrow `=>`, or the keyword `return`/`case`/`throw`/`yield`/
-# `else`/`do`. The cut starts there, NOT at the paren nearest `"bypassPermissions"`: a conjunct
-# ANDed in front of that group (`!e.newBypassExclusion&&( … )`) is exactly where CC would add a
-# bypass exclusion, and a cut starting at the paren dropped it while the snapshot stayed equal.
-# The last `"bypassPermissions"` before the anchor must lie inside the cut; walk forward to the
-# end of the expression (a `,` `;` `}` at depth 0, or a `)` closing an outer group), which must
-# lie past the anchor. A walk that reaches the lead-in's first byte without a boundary is a
-# failed extraction, never a shorter cut. Inline (<= 2.1.296) and helper (2.1.300
-# `function <h>(e,n,r,s){return( … )}`) shapes print the same line. Copies collapse.
+# bundle copy (the resolver's term is `===!0`, so it never matches here). Each hit is bounded by
+# scripts/lib/js-expr-bound.js, which lexes the hit's whole module forward from its first byte (the
+# byte after the NUL that ends the previous module) — strings, templates, comments and regex
+# literals by the previous significant token, as JS itself does — and climbs from the anchor out
+# of every group, call or index bracket the anchor's operand fills, then cuts between the nearest
+# expression boundaries (`,` `;` `=>`, an assignment, a colon closing no `?`, a statement keyword,
+# a statement paren or a block brace). A character walk back, the method this replaced, could not
+# tell a regex `/` from a division or a quote that opens from one that closes, and three silent
+# passes in one day came from that (decisions.md 2026-10-14). NEVER SKIP: every occurrence must
+# come back as an expression holding `"bypassPermissions"`, or the whole check fails and names the
+# build, the offset and the reason — a module that does not lex end to end with every bracket
+# closed, an anchor not at a token boundary (in a string or comment, OR a real predicate the
+# lexer mis-read: `function(){}/1` before it lexes as a regex), a cut without the literal, a
+# helper that exits non-zero or answers a different number of lines than there are offsets. A
+# good site never outweighs a failed one. Copies collapse by exact line equality. Inline
+# (<= 2.1.296) and helper (2.1.300) shapes print the same line. Needs node; without it the check
+# is EMPTY, never a pass.
 extract_bypass() {
-  local exe=$1 off chunk out seen="" found=0 lead=1000
-  for off in $(command grep -aobF -- '.excludedFromModeBypassAllow?.()!==!0' "$exe" 2>/dev/null | cut -d: -f1); do
-    chunk=$(seek "$exe" $((off - lead)) $((lead + 200)))
-    out=$(printf '%s' "$chunk" | awk -v lead="$lead" '
-      function norm(s,   o) {
-        o = ""
-        while (length(s) > 0) {
-          if (match(s, /^"[^"]*"/) || match(s, /^\.[A-Za-z_$][A-Za-z0-9_$]*/) || match(s, /^[0-9]+/)) {
-            o = o substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
-          } else if (match(s, /^[A-Za-z_$][A-Za-z0-9_$]*/)) {
-            o = o "_"; s = substr(s, RLENGTH + 1)
-          } else { o = o substr(s, 1, 1); s = substr(s, 2) }
-        }
-        return o
-      }
-      { buf = buf $0 }
-      END {
-        anchor = ".excludedFromModeBypassAllow?.()!==!0"
-        # This hit is the LAST occurrence starting inside the lead-in (+1): an earlier site
-        # within reach must not stand in for it.
-        a = 0; h = buf; o = 0
-        while ((p = index(h, anchor)) > 0 && o + p <= lead + 1) { a = o + p; o += p; h = substr(h, p + 1) }
-        if (!a) exit 1
-        head = substr(buf, 1, a - 1)
-        b = 0; h = head
-        while ((p = index(h, "\"bypassPermissions\"")) > 0) { b += p; h = substr(h, p + 1) }
-        if (!b) exit 1
-        # Walk back to the start of the whole expression the anchor ends (see the comment above).
-        s = 0; depth = 0; i = a - 1
-        while (i >= 1) {
-          c = substr(buf, i, 1)
-          if (c == "\"" || c == "\047" || c == "`") {
-            i--; while (i >= 1 && substr(buf, i, 1) != c) i--
-            if (i < 1) break
-            i--; continue
-          }
-          if (c == ")" || c == "]") { depth++; i--; continue }
-          if (c == "(" || c == "[") { if (depth == 0) { s = i + 1; break }; depth--; i--; continue }
-          if (depth == 0) {
-            if (c == "," || c == ";" || c == "{" || c == "}" || c == ":") { s = i + 1; break }
-            if (c == "?") {
-              # `?.` optional chaining and `??` are operators inside the expression; a ternary is not.
-              if (substr(buf, i + 1, 1) == "." || substr(buf, i + 1, 1) == "?" || substr(buf, i - 1, 1) == "?") { i--; continue }
-              s = i + 1; break
-            }
-            if (c == ">" && substr(buf, i - 1, 1) == "=") { s = i + 1; break }
-            if (c == "=" && substr(buf, i - 1, 1) !~ /[=!<>]/ && substr(buf, i + 1, 1) !~ /[=>]/) { s = i + 1; break }
-            if (c ~ /[A-Za-z0-9_$]/) {
-              j = i; while (j > 1 && substr(buf, j - 1, 1) ~ /[A-Za-z0-9_$]/) j--
-              w = substr(buf, j, i - j + 1)
-              if (substr(buf, j - 1, 1) != "." && w ~ /^(return|case|throw|yield|else|do)$/) { s = i + 1; break }
-              i = j - 1; continue
-            }
-          }
-          i--
-        }
-        if (!s) exit 1
-        while (substr(buf, s, 1) ~ /[ \t]/) s++
-        if (b < s) exit 1
-        depth = 0; e = 0
-        for (i = s; i <= length(buf); i++) {
-          c = substr(buf, i, 1)
-          if (c == "\"" || c == "\047" || c == "`") { i++; while (i <= length(buf) && substr(buf, i, 1) != c) i++; continue }
-          if (c == "(") depth++
-          else if (c == ")") { depth--; if (depth < 0) { e = i - 1; break } }
-          else if (depth == 0 && (c == "," || c == ";" || c == "}")) { e = i - 1; break }
-        }
-        if (!e || e < a + length(anchor) - 1) exit 1
-        printf "bypass %s\n", norm(substr(buf, s, e - s + 1))
-      }') || continue
-    [ -n "$out" ] || continue
-    case "$seen" in *"|$out|"*) continue ;; esac
-    seen="$seen|$out|"; printf '%s\n' "$out"; found=1
+  local exe=$1 offs lines rc i out s dup bad="" ver
+  local anchor='.excludedFromModeBypassAllow?.()!==!0'
+  local -a O L seen=()
+  ver=$(basename "$exe")
+  command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the bypass predicate cannot be bounded" >&2; return 1; }
+  offs=$(command grep -aobF -- "$anchor" "$exe" 2>/dev/null | cut -d: -f1)
+  [ -n "$offs" ] || return 1
+  # shellcheck disable=SC2086  # offsets are digits; one argument each
+  lines=$(node "$REPO/scripts/lib/js-expr-bound.js" "$exe" "${#anchor}" $offs); rc=$?
+  if [ $rc -ne 0 ]; then
+    echo "$TAG bypass predicate not bounded in $ver: js-expr-bound.js exited $rc" >&2; return 1
+  fi
+  mapfile -t O <<< "$offs"; mapfile -t L <<< "$lines"
+  if [ "${#L[@]}" -ne "${#O[@]}" ]; then
+    echo "$TAG bypass predicate not bounded in $ver: js-expr-bound.js gave ${#L[@]} results for ${#O[@]} anchor occurrences" >&2
+    return 1
+  fi
+  for i in "${!O[@]}"; do
+    case "${L[$i]}" in
+      "expr "*) out="bypass ${L[$i]#expr }"
+        case "$out" in *'"bypassPermissions"'*) ;; *) bad+="offset ${O[$i]}: the cut holds no \"bypassPermissions\""$'\n'; continue ;; esac ;;
+      "fail "*) bad+="offset ${O[$i]}: ${L[$i]#fail }"$'\n'; continue ;;
+      *) bad+="offset ${O[$i]}: unrecognized js-expr-bound.js output"$'\n'; continue ;;
+    esac
+    dup=0
+    for s in "${seen[@]}"; do [ "$s" = "$out" ] && { dup=1; break; }; done
+    [ "$dup" -eq 1 ] || seen+=("$out")
   done
-  [ "$found" -eq 1 ]
+  if [ -n "$bad" ]; then
+    while IFS= read -r s; do
+      [ -n "$s" ] && echo "$TAG bypass predicate not bounded in $ver at $s" >&2
+    done <<< "$bad"
+    return 1
+  fi
+  printf '%s\n' "${seen[@]}"
 }
 
 # --- 3. generic branch -----------------------------------------------------------------------
@@ -415,30 +400,38 @@ extract_generic() {
 }
 
 snapshot() {
-  local exe=$1 r g copies
-  r=$(extract_registry "$exe") || return 2
-  [ -n "$r" ] || return 2
-  printf '%s\n' "$r"
-  r=$(extract_reducer "$exe") || return 2
+  # Every check runs, whichever failed before it. A check that cannot extract prints
+  # `!failed <check>` in place of its lines, and the return is 2 when any did: the caller still
+  # compares the checks that completed, so a drift elsewhere is shown, never hidden behind EMPTY.
+  local exe=$1 r rc copies="" failed=0
+  r=$(extract_registry "$exe"); rc=$?
+  if [ $rc -eq 0 ] && [ -n "$r" ]; then printf '%s\n' "$r"; else echo '!failed registry'; failed=1; fi
+  r=$(extract_reducer "$exe"); rc=$?
   copies=$(printf '%s\n' "$r" | sed -n 's/^copies //p')
   r=$(printf '%s\n' "$r" | command grep -v '^copies ')
-  [ -n "$r" ] || return 2
-  printf '%s\n' "$r"
-  extract_callers "$exe" "$copies"
-  r=$(extract_resolver "$exe") || return 2
-  printf '%s\n' "$r"
-  r=$(extract_bypass "$exe") || return 2
-  printf '%s\n' "$r"
-  g=$(extract_generic "$exe")
-  printf '%s\n' "$g"
+  if [ $rc -eq 0 ] && [ -n "$r" ]; then
+    printf '%s\n' "$r"
+    extract_callers "$exe" "$copies"
+  else
+    printf '%s\n' '!failed reducer' '!failed callers'; failed=1   # callers are counted per reducer copy
+  fi
+  if r=$(extract_resolver "$exe"); then printf '%s\n' "$r"; else echo '!failed resolver'; failed=1; fi
+  if r=$(extract_bypass "$exe"); then printf '%s\n' "$r"; else echo '!failed bypass'; failed=1; fi
+  extract_generic "$exe"
+  [ "$failed" -eq 0 ] || return 2
 }
 
 if [ "$MODE" = print ]; then
   [ -f "$PRINT_TARGET" ] || { echo "$TAG --print needs an executable path" >&2; exit 3; }
-  printf '# baseline-build: %s\n' "$(basename "$PRINT_TARGET")"
-  snapshot "$PRINT_TARGET"; rc=$?
-  [ $rc -eq 0 ] || echo "$TAG EMPTY EXTRACTION from $PRINT_TARGET — anchors need re-deriving" >&2
-  exit $rc
+  # Buffered: a failed extraction prints NOTHING to stdout, so `--print … > config/…` can never
+  # write a partial baseline (unbuffered, a run without node wrote 79 lines and no bypass line).
+  snap=$(snapshot "$PRINT_TARGET"); rc=$?
+  if [ $rc -ne 0 ]; then
+    echo "$TAG EMPTY EXTRACTION from $PRINT_TARGET ($(printf '%s\n' "$snap" | sed -n 's/^!failed //p' | paste -sd, -)) — anchors need re-deriving; nothing printed" >&2
+    exit 2
+  fi
+  printf '# baseline-build: %s\n%s\n' "$(basename "$PRINT_TARGET")" "$snap"
+  exit 0
 fi
 
 [ -r "$BASELINE" ] || { echo "$TAG baseline missing: $BASELINE" >&2; exit 3; }
@@ -465,23 +458,25 @@ for exe in "$VERSIONS_DIR"/*; do
      [ "$(printf '%s\n%s\n' "$ver" "$baseline_build" | sort -V | head -1)" = "$ver" ]; then
     continue   # older than the baseline build
   fi
-  ident="$ver.$(stat -c '%s.%Y' "$exe" 2>/dev/null || echo 0)"
+  ident="$ver.$(stat -c '%s.%Y' "$exe" 2>/dev/null || echo 0).$EXTRACTOR_REV"
   cache="$CACHE_DIR/$ident.ok"
   if [ "$NO_CACHE" -eq 0 ] && [ -f "$cache" ] && [ "$cache" -nt "$BASELINE" ]; then continue; fi
 
   snap=$(snapshot "$exe"); rc=$?
-  if [ $rc -ne 0 ]; then
-    echo "$TAG EMPTY EXTRACTION on $ver — an anchor stopped matching; this is NOT a clean result" >&2
-    EMPTY=1; continue
-  fi
+  failed=$(printf '%s\n' "$snap" | sed -n 's/^!failed //p' | paste -sd' ' -)
+  [ $rc -eq 0 ] || [ -n "$failed" ] || failed=unknown
+  snap=$(printf '%s\n' "$snap" | command grep -v '^!failed ')
   core=$(printf '%s\n' "$snap" | command grep -v '^generic ')
   generic=$(printf '%s\n' "$snap" | command grep '^generic ' | head -1)
+  # Compare only the checks that completed: a failed check's baseline lines leave the comparison,
+  # so its absence is reported as EMPTY below, not as a drift, and every other check still diffs.
+  base_cmp=$(printf '%s\n' "$baseline_core" | awk -v f=" $failed " 'index(f, " " $1 " ") == 0')
 
   ok=1
-  if [ "$core" != "$baseline_core" ]; then
+  if [ "$core" != "$base_cmp" ]; then
     ok=0
     echo "$TAG DRIFT on $ver — registry/reducer differs from $BASELINE:" >&2
-    diff <(printf '%s\n' "$baseline_core") <(printf '%s\n' "$core") | sed 's/^/    /' >&2
+    diff <(printf '%s\n' "$base_cmp") <(printf '%s\n' "$core") | sed 's/^/    /' >&2
   fi
   if [ "$generic" != "$baseline_generic" ]; then
     case "$generic" in
@@ -490,7 +485,11 @@ for exe in "$VERSIONS_DIR"/*; do
     esac
   fi
 
-  if [ $ok -eq 1 ]; then
+  if [ -n "$failed" ]; then
+    echo "$TAG EMPTY EXTRACTION on $ver — an anchor stopped matching (check: $failed); this is NOT a clean result" >&2
+    [ $ok -eq 1 ] || echo "$TAG    the drift above is in the checks that completed; --print refuses until '$failed' extracts again" >&2
+    EMPTY=1; [ $ok -eq 1 ] || DRIFT=1
+  elif [ $ok -eq 1 ]; then
     mkdir -p "$CACHE_DIR" 2>/dev/null && printf 'sha256=%s\nchecked=%s\n' \
       "$(sha256sum "$exe" 2>/dev/null | cut -c1-64)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$cache" 2>/dev/null
   else

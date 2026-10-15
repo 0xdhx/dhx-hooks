@@ -509,6 +509,45 @@ git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19c-control
 run_gate "$P" r19d
 assert_silent_allow "[19c] control: a repeated nodeid that finishes both times → silent"
 
+# [19d] an extra call report (what pytest-subtests emits per subtest, via the same
+# item.ihook.pytest_runtest_logreport call) inflates `ran`; the next test exits 0 in
+# fixture SETUP, before its setup report, so it never begins. ran + skip met
+# collected and every begin had a done — read as a pass (2026-10-14 close review,
+# round 4). Every collected test must reach its teardown. Control: test_b runs.
+new_repo P r19d
+printf 'import pytest\nfrom _pytest.reports import TestReport\n@pytest.fixture\ndef bye():\n    pytest.exit("r19d", returncode=0)\ndef test_a(request):\n    n = request.node\n    n.ihook.pytest_runtest_logreport(report=TestReport(n.nodeid, n.location, {}, "passed", None, "call", []))\ndef test_b(bye):\n    pass\n' > "$P/tests/test_r19d.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19d
+run_gate "$P" r19d
+assert_notice "tests it collected in the suite finished, so the run stopped early" "[19d] an extra call report masks a test that never began → incomplete notice"
+printf 'import pytest\nfrom _pytest.reports import TestReport\ndef test_a(request):\n    n = request.node\n    n.ihook.pytest_runtest_logreport(report=TestReport(n.nodeid, n.location, {}, "passed", None, "call", []))\ndef test_b():\n    pass\n' > "$P/tests/test_r19d.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19d-control
+run_gate "$P" r19e
+assert_silent_allow "[19d] control: extra call report, every test finishes → silent"
+if "$REAL_PY" -c 'import pytest_subtests' >/dev/null 2>&1; then
+  new_repo P r19f
+  printf 'import pytest, unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        with self.subTest(i=1):\n            pass\n@pytest.fixture\ndef bye():\n    pytest.exit("r19f", returncode=0)\ndef test_b(bye):\n    pass\n' > "$P/tests/test_r19f.py"
+  git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19f
+  run_gate "$P" r19f
+  assert_notice "tests it collected in the suite finished, so the run stopped early" "[19d] real pytest-subtests: the same shape → incomplete notice"
+else
+  echo "SKIP [19d] real pytest-subtests not installed (the synthetic cell above covers the record shape)"
+fi
+
+# [19e] a conftest wrapper adds a test to session.items AFTER pytest_collection_finish's
+# implementations ran (the observer's snapshot point until round 5); that test exits 0
+# in fixture setup, before its setup report. The items are now snapshotted when the
+# run loop starts (2026-10-14 close review, round 5). Control: the late test passes → silent.
+new_repo P r19e
+printf 'import pytest\n_held = []\ndef pytest_collection_modifyitems(items):\n    for it in list(items):\n        if it.name == "test_late":\n            items.remove(it)\n            _held.append(it)\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_collection_finish(session):\n    yield\n    session.items.extend(_held)\n' > "$P/tests/conftest.py"
+printf 'import pytest\n@pytest.fixture\ndef bye():\n    pytest.exit("r19e", returncode=0)\ndef test_first():\n    pass\ndef test_late(bye):\n    pass\n' > "$P/tests/test_r19e.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19e
+run_gate "$P" r19e
+assert_notice "tests it collected in the suite finished, so the run stopped early" "[19e] a test added after collection_finish that never began → incomplete notice"
+printf 'def test_first():\n    pass\ndef test_late():\n    pass\n' > "$P/tests/test_r19e.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19e-control
+run_gate "$P" r19f
+assert_silent_allow "[19e] control: the late-added test runs and passes → silent"
+
 # ----------------------------------------------------------------------------
 # [20] a written failing test the scope never collects (testpaths = tests; a
 # root conftest write skips the selection) is named, not passed silently.
@@ -574,6 +613,19 @@ if "$REAL_PY" -c 'import xdist' >/dev/null 2>&1; then
   printf 'def test_r22_fails():\n    assert 0\n' > "$P/tests/test_r22.py"
   run_gate "$P" r22b "$P/tests/test_r22.py"
   assert_blocks_on "test_r22_fails" "[22b] xdist -n 2, a failing test → blocks"
+  # [22c] under xdist the controller collects nothing itself, so its record has no
+  # `item` lines and completion falls back to counting. The rounds-2-4 mechanism
+  # (pytest.exit(returncode=0) where a test never finishes) cannot reach exit 0
+  # here: xdist turns a worker's pytest.exit into an INTERNALERROR, exit 3, which
+  # blocks (measured 2026-10-14, xdist 3.8.0). This pins that: two passing tests
+  # beside one that exits 0 in fixture setup are not a silent pass.
+  new_repo P r22c
+  printf '[pytest]\naddopts = -n 2\n' > "$P/pytest.ini"
+  printf 'import pytest\n@pytest.fixture\ndef bye():\n    pytest.exit("r22c", returncode=0)\ndef test_x():\n    pass\ndef test_y():\n    pass\ndef test_z(bye):\n    pass\n' > "$P/tests/test_r22c.py"
+  git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r22c
+  run_gate "$P" r22c
+  if [ -n "$HOOK_STDOUT" ]; then ok "[22c] xdist -n 2, a test that exits 0 in setup beside passing ones → not a silent pass"
+  else bad "[22c] xdist -n 2, a test that exits 0 in setup → silent allow"; fi
 else
   echo "SKIP [22] pytest-xdist not installed"
 fi

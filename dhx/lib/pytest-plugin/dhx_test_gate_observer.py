@@ -18,6 +18,7 @@ opened and closed per write so a SIGKILL loses nothing already written:
 
     start                    plugin configured
     collected <n>            items left after deselection
+    item <nodeid>            one per item the run loop starts with, in one batch
     deselected <n>           items deselected (config -m/-k, --lf, …)
     begin <nodeid>           a test's setup phase reported (any outcome)
     ran                      a test's call phase executed (pass or fail)
@@ -28,10 +29,12 @@ opened and closed per write so a SIGKILL loses nothing already written:
     end <exitstatus>         session finished
 
 The gate treats a record with no `start` as "not verified", never as a pass,
-reads `collected` against ran + skip, and every `begin` against a `done`, to
-tell a run that stopped early with exit 0 — a `pytest.exit(returncode=0)` in a
-fixture teardown leaves a test whose call passed but which never finished
-(2026-10-14 close review) — and reads the `file` lines to name a test file this turn wrote that never ran.
+reads every `item` against a `done` (and, where no `item` was recorded, every
+`begin` against a `done` and `collected` against ran + skip) to tell a run that
+stopped early with exit 0 — completion is by identity, never by counting: an
+extra call report (pytest-subtests) inflates `ran`, a repeated nodeid shares a
+name, and a `pytest.exit(returncode=0)` in a fixture's setup or teardown leaves
+a test that never finished (2026-10-14 close review, rounds 2-4) — and reads the `file` lines to name a test file this turn wrote that never ran.
 
 Inert inside a pytest-xdist worker (its config carries `workerinput`): the
 controller receives every worker's reports through the same hooks, so a worker
@@ -39,11 +42,21 @@ writing too would record each test twice and add a `start` per worker, which
 the gate reads as a nested session (measured 2026-10-14, xdist 3.8: `-n 2` →
 3 starts, 12 `ran` for 6 tests).
 Only stable hook names are used (pytest_runtest_logreport, pytest_collectreport,
-pytest_deselected, pytest_collection_finish, pytest_sessionfinish), all present
-with these argument names from pytest 6.0 through 8.x.
+pytest_deselected, pytest_collection_finish, pytest_runtestloop,
+pytest_sessionfinish), all present with these argument names from pytest 6.0
+through 8.x.
+
+The `item` lines are written when the run loop starts, not at collection
+finish: a conftest wrapper around pytest_collection_finish can still change
+session.items after every implementation of that hook ran (2026-10-14 close
+review, round 5). Code inside the pytest process can also write this record
+directly, so it is trusted, not defended against: the record is a witness of
+what pytest did, not a seal against the suite's own plugins.
 """
 
 import os
+
+import pytest
 
 _path = os.environ.get("DHX_TEST_GATE_OBS") or None
 _root = None
@@ -63,6 +76,19 @@ def _write(line):
         _path = None
 
 
+def _write_many(lines):
+    # One open for the whole batch: a 10k-item suite must not cost 10k opens.
+    global _path
+    if not _path:
+        return
+    try:
+        with open(_path, "a", encoding="utf-8", errors="replace") as fh:
+            for line in lines:
+                fh.write(line.replace("\n", " ") + "\n")
+    except OSError:
+        _path = None
+
+
 def pytest_configure(config):
     global _path, _root
     if hasattr(config, "workerinput"):
@@ -78,6 +104,15 @@ def pytest_deselected(items):
 
 def pytest_collection_finish(session):
     _write("collected %d" % len(session.items))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtestloop(session):
+    # The items the loop will run, after every collection hook (wrappers
+    # included). An xdist controller's list is empty: nothing is written and
+    # the gate falls back to counting there.
+    if session.items:
+        _write_many("item %s" % it.nodeid for it in session.items)
 
 
 def pytest_collectreport(report):

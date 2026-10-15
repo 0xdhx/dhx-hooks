@@ -1185,11 +1185,15 @@ _names() {
 #              they neither block nor pass — the stop is allowed with a notice
 #   wrapfail   the timeout wrapper itself failed (exit 125), not the tests
 # and RUN_FAILS (recorded failing node ids), RUN_RAN / RUN_SKIPPED / RUN_DESEL /
-# RUN_COLLECTED / RUN_SESSIONS, RUN_BEGUN / RUN_DONE / RUN_OPEN (setup reports /
-# teardown reports / setups with no matching teardown — counted as multisets, so a
-# nodeid that runs twice needs two teardowns: one run's `done` never stands in for
-# another's, 2026-10-14 close review round 3), and adds each recorded test file
-# to RAN_FILES. A test that began
+# RUN_COLLECTED / RUN_SESSIONS, RUN_ITEMS / RUN_MISSING (collected items / items
+# with no matching teardown), RUN_BEGUN / RUN_DONE / RUN_OPEN (setup reports /
+# teardown reports / setups with no matching teardown), and adds each recorded
+# test file to RAN_FILES. Completion is by IDENTITY, as multisets (equal lines
+# pair one for one, so a nodeid run twice needs two teardowns): every collected
+# item must reach its teardown. Counting `ran` against `collected` was fooled
+# twice — an extra call report (pytest-subtests) inflates `ran` — so it is only
+# the fallback for a record with no `item` lines (an xdist controller, a stub).
+# 2026-10-14 close review, rounds 2-4. A test that began
 # and never finished is `incomplete` even when collected is unknown (an xdist
 # controller) or matched by ran + skip — a pytest.exit(returncode=0) in a fixture
 # teardown is that case (2026-10-14 close review, round 2).
@@ -1197,7 +1201,7 @@ declare -A RAN_FILES=()
 _judge() {
   local rc="$1" ended=0 f
   RUN_FAILS=""; RUN_RAN=0; RUN_SKIPPED=0; RUN_DESEL=0; RUN_COLLECTED=""; RUN_SESSIONS=0
-  RUN_BEGUN=0; RUN_DONE=0; RUN_OPEN=0
+  RUN_BEGUN=0; RUN_DONE=0; RUN_OPEN=0; RUN_ITEMS=0; RUN_MISSING=0
   if [ "$OBS_ARMED" = 1 ] && [ -f "$OBS_FILE" ]; then
     RUN_SESSIONS=$(grep -c '^start$' "$OBS_FILE" 2>/dev/null) || RUN_SESSIONS=0
     ended=$(grep -c '^end ' "$OBS_FILE" 2>/dev/null) || ended=0
@@ -1213,6 +1217,9 @@ _judge() {
     # a multiset difference: two `begin X` and one `done X` leave one `begin X`.
     RUN_OPEN=$(LC_ALL=C comm -23 <(sed -n 's/^begin //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort) \
                              <(sed -n 's/^done //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort) 2>/dev/null | grep -c .) || RUN_OPEN=0
+    RUN_ITEMS=$(grep -c '^item ' "$OBS_FILE" 2>/dev/null) || RUN_ITEMS=0
+    RUN_MISSING=$(LC_ALL=C comm -23 <(sed -n 's/^item //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort) \
+                                <(sed -n 's/^done //p' "$OBS_FILE" 2>/dev/null | LC_ALL=C sort) 2>/dev/null | grep -c .) || RUN_MISSING=0
   fi
   if [ "$rc" = 125 ] && [ "$TIME_WRAP" = 1 ]; then RUN_VERDICT=wrapfail; return 0; fi
   if [ "$RUN_SESSIONS" -gt 1 ]; then
@@ -1232,7 +1239,7 @@ _judge() {
       elif [ "$OBS_ARMED" != 1 ]; then RUN_VERDICT=unverified
       elif [ "$RUN_SESSIONS" = 0 ] || [ "$ended" = 0 ]; then RUN_VERDICT=norecord
       elif [ "$RUN_RAN" = 0 ]; then RUN_VERDICT=empty
-      elif [ "$RUN_OPEN" -gt 0 ]; then RUN_VERDICT=incomplete
+      elif [ "$RUN_MISSING" -gt 0 ] || [ "$RUN_OPEN" -gt 0 ]; then RUN_VERDICT=incomplete
       elif [[ "$RUN_COLLECTED" =~ ^[0-9]+$ ]] && [ "$RUN_COLLECTED" -gt 0 ] && \
            [ $((RUN_RAN + RUN_SKIPPED)) -lt "$RUN_COLLECTED" ]; then RUN_VERDICT=incomplete
       else RUN_VERDICT=pass; fi ;;
@@ -1436,12 +1443,15 @@ if [ "$IS_PYTEST" = "1" ]; then
         log "Tests exit 0 but no complete run record → allowing stop, notice"
         _notice "pytest exited 0 but the gate's run record is missing or incomplete, so this is not proof the tests ran" ;;
       incomplete)
-        # finished = tests that reached teardown when the record carries begin/done,
-        # else ran + skip; of = collected, or the tests begun when that is larger
-        # or collected is unknown.
-        _FIN=$((RUN_RAN + RUN_SKIPPED)); [ "$RUN_BEGUN" -gt 0 ] && _FIN=$RUN_DONE
-        _OF="$RUN_COLLECTED"; { [[ "$_OF" =~ ^[0-9]+$ ]] && [ "$_OF" -ge "$RUN_BEGUN" ]; } || _OF=$RUN_BEGUN
-        log "Tests exit 0 after $_FIN of $_OF tests finished (ran+skip $((RUN_RAN + RUN_SKIPPED)), begun $RUN_BEGUN, torn down $RUN_DONE, collected ${RUN_COLLECTED:-?}) → allowing stop, notice"
+        # finished/of: collected items that reached teardown / the items, when the
+        # record names them; else teardowns / begun (begin/done record), else
+        # ran + skip / collected.
+        _FIN=$((RUN_RAN + RUN_SKIPPED)); _OF="$RUN_COLLECTED"
+        if [ "$RUN_ITEMS" -gt 0 ]; then _FIN=$((RUN_ITEMS - RUN_MISSING)); _OF=$RUN_ITEMS
+        elif [ "$RUN_BEGUN" -gt 0 ]; then
+          _FIN=$RUN_DONE; { [[ "$_OF" =~ ^[0-9]+$ ]] && [ "$_OF" -ge "$RUN_BEGUN" ]; } || _OF=$RUN_BEGUN
+        fi
+        log "Tests exit 0 after $_FIN of $_OF tests finished (ran+skip $((RUN_RAN + RUN_SKIPPED)), items $RUN_ITEMS, never torn down $RUN_MISSING, begun $RUN_BEGUN, torn down $RUN_DONE, collected ${RUN_COLLECTED:-?}) → allowing stop, notice"
         _notice "pytest exited 0 after only $_FIN of the $_OF tests it collected in $_SCOPE_NAME finished, so the run stopped early" ;;
       ambiguous)
         log "Run record holds $RUN_SESSIONS pytest sessions (exit $TEST_EXIT) → allowing stop, notice"

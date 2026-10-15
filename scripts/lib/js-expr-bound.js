@@ -1,0 +1,335 @@
+#!/usr/bin/env node
+'use strict';
+// scripts/lib/js-expr-bound.js — bound the whole expression that holds an anchor in minified JS,
+// by LEXING FORWARD from the start of the source module, never by walking characters backward.
+//
+// WHY A LEXER. scripts/verify-cc-circuit-breakers.sh check 6 used to find the start of the bypass
+// predicate by walking back from its anchor with paren depth and string skipping. Three shapes
+// beat that walk in one day (2026-10-14): the nearest-paren cut, an outer group around the whole
+// predicate, and a regex literal holding `(`. The last one is not a missing case but a limit: read
+// BACKWARD, `/` cannot be told apart as division or the end of a regex literal, and a quote cannot
+// be told apart as opening or closing a string. Read FORWARD from a point known to be code, both
+// are decidable by the previous significant token, which is how JS tools lex. So this lexes the
+// module from its first byte, then bounds the expression on the token stream.
+//
+// WHERE THE LEX STARTS. A Bun standalone executable stores each module's source as NUL-delimited
+// ASCII (2.1.295-2.1.300: the predicate's module starts 3.3-3.7 MB before the anchor, right after a
+// NUL, with `// @bun`). The lex starts after the last NUL before the anchor, or at byte 0 when there
+// is none (synthetic probe fixtures). Not finding one within MAX_BACK is a failure, not a guess.
+//
+// THE BOUND. Climb from the anchor through the brackets that are parts of an expression — a group
+// `( )`, a call's argument list, `[ ]` — while the anchor's run inside the bracket reaches the
+// bracket's edges with nothing between but `,` separators: then the bracket is itself one operand
+// of the enclosing expression (`!e.x&&( … )`, `h(e, … )`). The climb stops at a brace, a statement
+// paren (`if(` `while(` `for(` `switch(` `catch(` `with(`), a parameter list, a template `${`, or a
+// run delimited by anything stronger than `,`. At that level the cut runs between the nearest
+// boundaries around the anchor's operand: `,` `;` `=>`, an assignment operator, a colon that closes
+// no ternary `?`, a statement keyword (`return` `let` `case` …), a statement paren or a block brace.
+// Ternaries and `??` stay inside the cut, so `c?P:!1` cannot hide `c`.
+//
+// NOT MODELLED. Automatic semicolon insertion (a minifier never emits a line break where ASI would
+// fire inside an expression); `{` after a colon is taken as an object literal unless the colon
+// sits directly in a block. Either can make a cut longer, not shorter.
+//
+// OUTPUT, one line per offset, in argument order:
+//   expr <normalized expression>   identifiers -> `_`; property names, keywords, literals verbatim
+//   fail <reason>                  this hit did not bound (anchor inside a string, lex error, …)
+// Exit 0 when every line was printed (each may still be `fail`), 2 on usage / IO error.
+//
+// Usage: node js-expr-bound.js <file> <anchor-length> <offset>...
+
+const fs = require('fs');
+
+const MAX_BACK = 32 * 1024 * 1024;   // a module start further back than this is a failure
+const MAX_FWD = 16 * 1024 * 1024;    // the module must end (NUL or EOF) within this past the anchor
+
+const KEYWORDS = new Set(('break case catch class const continue debugger default delete do else ' +
+  'export extends finally for function if import in instanceof new return super switch this throw ' +
+  'try typeof var void while with yield let await null true false').split(' '));
+const REGEX_AFTER_KW = new Set('return typeof instanceof in new delete void throw case do else yield await extends'.split(' '));
+const OBJECT_AFTER_KW = new Set('return typeof instanceof in new delete void throw case yield await extends let const var'.split(' '));
+const STMT_PAREN_KW = new Set('if while for with switch catch'.split(' '));
+const BOUNDARY_KW = new Set(('return throw case default yield else do let const var if while for switch ' +
+  'with try catch finally break continue import export debugger').split(' '));
+const ASSIGN = new Set('= += -= *= /= %= **= <<= >>= >>>= &= |= ^= &&= ||= ??='.split(' '));
+
+// token types
+const T_IDENT = 1, T_KW = 2, T_PROP = 3, T_PUNCT = 4, T_STR = 5, T_TMPL = 6, T_REGEX = 7, T_NUM = 8, T_PRIV = 9;
+// bracket kinds (on the opener)
+const K_GROUP = 1, K_CALL = 2, K_STMT = 3, K_PARAMS = 4, K_INDEX = 5, K_BLOCK = 6, K_OBJECT = 7, K_SUBST = 8;
+const CLIMBABLE = new Set([K_GROUP, K_CALL, K_INDEX]);
+
+const RE_WS = /(?:\s+|\/\/[^\n\r]*|\/\*[\s\S]*?\*\/)+/y;
+const RE_IDENT = /(?:[A-Za-z_$\x80-\uffff]|\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]+\})(?:[\w$\x80-\uffff]|\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]+\})*/y;
+const RE_PRIV = /#[A-Za-z_$][\w$]*/y;
+const RE_NUM = /(?:0[xX][\da-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+)n?|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?n?/y;
+const RE_STR_D = /"(?:[^"\\\n\r]|\\[\s\S])*"/y;
+const RE_STR_S = /'(?:[^'\\\n\r]|\\[\s\S])*'/y;
+const RE_TMPL = /(?:[^`\\$]|\\[\s\S]|\$(?!\{))*(`|\$\{)/y;    // after the opening ` or a closing }
+const RE_REGEX = /\/(?:[^\/\\\[\n\r]|\\[^\n\r]|\[(?:[^\]\\\n\r]|\\[^\n\r])*\])+\/[A-Za-z]*/y;
+const RE_PUNCT = />>>=|\.\.\.|===|!==|\*\*=|<<=|>>=|>>>|&&=|\|\|=|\?\?=|=>|==|!=|<=|>=|&&|\|\||\?\?|\?\.(?!\d)|\+\+|--|\+=|-=|\*=|%=|&=|\|=|\^=|\*\*|<<|>>|[{}()[\];,<>+\-*%&|^!~?:=.@]/y;
+
+function readRegion(fd, size, off, anchorLen) {
+  // Back from the anchor to the last NUL (module start), in 1 MB steps.
+  let start = -1;
+  const step = 1 << 20;
+  for (let hi = off; hi > 0 && off - hi < MAX_BACK;) {
+    const lo = Math.max(0, hi - step);
+    const b = Buffer.alloc(hi - lo);
+    fs.readSync(fd, b, 0, b.length, lo);
+    const k = b.lastIndexOf(0);
+    if (k >= 0) { start = lo + k + 1; break; }
+    hi = lo;
+    if (lo === 0) { start = 0; break; }
+  }
+  if (off === 0) start = 0;
+  if (start < 0) return null;
+  const end = Math.min(size, off + anchorLen + MAX_FWD);
+  const b = Buffer.alloc(end - start);
+  fs.readSync(fd, b, 0, b.length, start);
+  const z = b.indexOf(0, off - start + anchorLen);   // the module ends at the next NUL
+  return { start, complete: z >= 0 || end === size, text: b.toString('latin1', 0, z >= 0 ? z : b.length) };
+}
+
+function lex(src) {
+  // Arrays grow by doubling; the predicate's module is ~1M tokens.
+  let cap = 1 << 16, n = 0;
+  let ts = new Int32Array(cap), te = new Int32Array(cap), tt = new Uint8Array(cap);
+  let par = new Int32Array(cap), mat = new Int32Array(cap), kind = new Uint8Array(cap);
+  const grow = () => {
+    cap *= 2;
+    const g = (A, C) => { const x = new C(cap); x.set(A); return x; };
+    ts = g(ts, Int32Array); te = g(te, Int32Array); tt = g(tt, Uint8Array);
+    par = g(par, Int32Array); mat = g(mat, Int32Array); kind = g(kind, Uint8Array);
+  };
+  const stack = [];          // opener token indices
+  const val = (i) => src.slice(ts[i], te[i]);
+  let prev = -1;             // previous significant token
+  const push = (s, e, t) => {
+    if (n === cap) grow();
+    ts[n] = s; te[n] = e; tt[n] = t; par[n] = stack.length ? stack[stack.length - 1] : -1; mat[n] = -1; kind[n] = 0;
+    prev = n; return n++;
+  };
+  const prevIs = (t, v) => prev >= 0 && tt[prev] === t && (v === undefined || val(prev) === v);
+  const regexAllowed = () => {
+    if (prev < 0) return true;
+    const t = tt[prev];
+    if (t === T_TMPL) return kind[prev] === K_SUBST;   // `${` opens an expression
+    if (t === T_KW) return REGEX_AFTER_KW.has(val(prev));
+    if (t !== T_PUNCT) return false;
+    const v = val(prev);
+    if (v === ')') return mat[prev] >= 0 && kind[mat[prev]] === K_STMT;
+    if (v === '}') return mat[prev] >= 0 && kind[mat[prev]] === K_BLOCK;
+    if (v === ']' || v === '++' || v === '--') return false;
+    return true;
+  };
+  const parenKind = () => {
+    if (prev < 0) return K_GROUP;
+    const t = tt[prev], v = val(prev);
+    if (t === T_TMPL && kind[prev] === K_SUBST) return K_GROUP;
+    if (t === T_KW && STMT_PAREN_KW.has(v)) return K_STMT;
+    if (t === T_KW && v === 'function') return K_PARAMS;
+    if (t === T_PUNCT && v === '*' && prev >= 1 && tt[prev - 1] === T_KW && val(prev - 1) === 'function') return K_PARAMS;
+    if (t === T_IDENT && prev >= 1) {
+      const p = prev - 1;
+      if (tt[p] === T_KW && val(p) === 'function') return K_PARAMS;
+      if (tt[p] === T_PUNCT && val(p) === '*' && p >= 1 && tt[p - 1] === T_KW && val(p - 1) === 'function') return K_PARAMS;
+    }
+    if (t === T_IDENT || t === T_PROP || t === T_PRIV || t === T_STR || t === T_TMPL) return K_CALL;
+    if (t === T_KW && (v === 'super' || v === 'import' || v === 'this')) return K_CALL;
+    if (t === T_PUNCT && v === '?.') return K_CALL;
+    if (t === T_PUNCT && (v === ')' || v === ']')) return K_CALL;
+    return K_GROUP;
+  };
+  const braceKind = () => {
+    if (prev < 0) return K_BLOCK;
+    const t = tt[prev], v = val(prev);
+    if (t === T_TMPL && kind[prev] === K_SUBST) return K_OBJECT;
+    if (t === T_KW) return OBJECT_AFTER_KW.has(v) ? K_OBJECT : K_BLOCK;
+    if (t !== T_PUNCT) return K_BLOCK;
+    if (v === ')' || v === ']' || v === '}' || v === '=>' || v === ';') return K_BLOCK;
+    if (v === ':') {
+      const o = stack.length ? stack[stack.length - 1] : -1;
+      return (o < 0 || kind[o] === K_BLOCK) ? K_BLOCK : K_OBJECT;
+    }
+    return K_OBJECT;
+  };
+  const close = (i) => {
+    const o = stack.pop(); mat[o] = i; mat[i] = o; par[i] = par[o];
+  };
+
+  let pos = 0;
+  const L = src.length;
+  const fin = (err) => ({ n, ts, te, tt, par, mat, kind, val, err, open: stack.length });
+  while (pos < L) {
+    RE_WS.lastIndex = pos;
+    if (RE_WS.exec(src)) { pos = RE_WS.lastIndex; if (pos >= L) break; }
+    const c = src.charCodeAt(pos);
+    let m;
+    if (c === 0x22 || c === 0x27) {                       // " '
+      const re = c === 0x22 ? RE_STR_D : RE_STR_S;
+      re.lastIndex = pos; if (!re.exec(src)) return fin(`unterminated string at ${pos}`);
+      push(pos, re.lastIndex, T_STR); pos = re.lastIndex; continue;
+    }
+    if (c === 0x60) {                                     // `
+      RE_TMPL.lastIndex = pos + 1; m = RE_TMPL.exec(src);
+      if (!m) return fin(`unterminated template at ${pos}`);
+      const i = push(pos, RE_TMPL.lastIndex, T_TMPL); pos = RE_TMPL.lastIndex;
+      if (m[1] === '${') { kind[i] = K_SUBST; stack.push(i); }
+      continue;
+    }
+    if (c === 0x7d && stack.length && kind[stack[stack.length - 1]] === K_SUBST) {   // } ending ${
+      RE_TMPL.lastIndex = pos + 1; m = RE_TMPL.exec(src);
+      if (!m) return fin(`unterminated template at ${pos}`);
+      const i = push(pos, RE_TMPL.lastIndex, T_TMPL); close(i); pos = RE_TMPL.lastIndex;
+      if (m[1] === '${') { kind[i] = K_SUBST; mat[i] = -1; stack.push(i); }
+      continue;
+    }
+    if (c === 0x2f && regexAllowed()) {                   // /
+      RE_REGEX.lastIndex = pos; if (!RE_REGEX.exec(src)) return fin(`bad regex literal at ${pos}`);
+      push(pos, RE_REGEX.lastIndex, T_REGEX); pos = RE_REGEX.lastIndex; continue;
+    }
+    if (c === 0x2f) {
+      const e = src.charCodeAt(pos + 1) === 0x3d ? pos + 2 : pos + 1;
+      push(pos, e, T_PUNCT); pos = e; continue;
+    }
+    if ((c >= 0x30 && c <= 0x39) || (c === 0x2e && src.charCodeAt(pos + 1) >= 0x30 && src.charCodeAt(pos + 1) <= 0x39)) {
+      RE_NUM.lastIndex = pos; if (!RE_NUM.exec(src)) return fin(`bad number at ${pos}`);
+      push(pos, RE_NUM.lastIndex, T_NUM); pos = RE_NUM.lastIndex; continue;
+    }
+    if (c === 0x23) {
+      RE_PRIV.lastIndex = pos; if (!RE_PRIV.exec(src)) return fin(`bad character # at ${pos}`);
+      push(pos, RE_PRIV.lastIndex, T_PRIV); pos = RE_PRIV.lastIndex; continue;
+    }
+    RE_IDENT.lastIndex = pos;
+    if (RE_IDENT.exec(src)) {
+      const e = RE_IDENT.lastIndex, w = src.slice(pos, e);
+      const afterDot = prev >= 0 && tt[prev] === T_PUNCT && (val(prev) === '.' || val(prev) === '?.');
+      push(pos, e, afterDot ? T_PROP : (KEYWORDS.has(w) ? T_KW : T_IDENT)); pos = e; continue;
+    }
+    RE_PUNCT.lastIndex = pos;
+    if (!RE_PUNCT.exec(src)) return fin(`unexpected character ${JSON.stringify(src[pos])} at ${pos}`);
+    const e = RE_PUNCT.lastIndex, v = src.slice(pos, e);
+    if (v === '(' || v === '[' || v === '{') {
+      const k = v === '(' ? parenKind() : v === '[' ? K_INDEX : braceKind();
+      const i = push(pos, e, T_PUNCT); kind[i] = k; stack.push(i);
+    } else if (v === ')' || v === ']' || v === '}') {
+      if (!stack.length) return fin(`unbalanced ${v} at ${pos}`);
+      const o = stack[stack.length - 1], ov = val(o);
+      if ((v === ')') !== (ov === '(') || (v === ']') !== (ov === '[') || (v === '}') !== (ov === '{'))
+        return fin(`mismatched ${v} at ${pos} (opened ${ov} at ${ts[o]})`);
+      close(push(pos, e, T_PUNCT));
+    } else push(pos, e, T_PUNCT);
+    pos = e;
+  }
+  return fin(null);
+}
+
+// The tokens directly inside opener o (o = -1: the module's top level), in order, between its
+// edges. A nested bracket contributes its opener and its closer, both with parent o.
+function children(T, o) {
+  const out = [];
+  const from = o < 0 ? 0 : o + 1, to = o < 0 ? T.n : T.mat[o];
+  if (to < 0) return null;                       // the opener never closed inside the read region
+  for (let i = from; i < to; i++) if (T.par[i] === o) out.push(i);
+  return out;
+}
+
+function isBoundary(T, i) {
+  const t = T.tt[i];
+  if (t === T_KW) return BOUNDARY_KW.has(T.val(i));
+  if (t !== T_PUNCT) return false;
+  const v = T.val(i);
+  if (v === ',' || v === ';' || v === '=>' || ASSIGN.has(v)) return true;
+  // A statement paren or a block brace delimits; its interior is a different level.
+  const o = T.mat[i] >= 0 && (v === ')' || v === '}') ? T.mat[i] : i;
+  return (v === '(' || v === ')' || v === '{' || v === '}') && (T.kind[o] === K_STMT || T.kind[o] === K_BLOCK);
+}
+
+// Segment of level o around its direct child `atom`: [first, last] child indices (token
+// indices) plus what delimits each side ('edge', ',' or 'other').
+function segment(T, o, atom) {
+  const kids = children(T, o);
+  if (!kids) return null;
+  let segStart = 0, startBy = 'edge', q = 0, at = -1;
+  for (let k = 0; k < kids.length; k++) {
+    const i = kids[k];
+    if (i === atom) { at = k; break; }
+    const v = T.tt[i] === T_PUNCT ? T.val(i) : '';
+    if (v === '?') { q++; continue; }
+    if (v === ':' && q > 0) { q--; continue; }
+    if (v === ':' || isBoundary(T, i)) { segStart = k + 1; startBy = v === ',' ? ',' : 'other'; q = 0; }
+  }
+  if (at < 0) return null;
+  let segEnd = kids.length - 1, endBy = 'edge';
+  for (let k = at + 1; k < kids.length; k++) {
+    const i = kids[k];
+    const v = T.tt[i] === T_PUNCT ? T.val(i) : '';
+    if (v === '?') { q++; continue; }
+    if (v === ':' && q > 0) { q--; continue; }
+    if (v === ':' || isBoundary(T, i)) { segEnd = k - 1; endBy = v === ',' ? ',' : 'other'; break; }
+  }
+  if (segStart > at || segEnd < at) return null;
+  // A nested bracket's closer is a child too: the cut ends at the last child's own last token.
+  return { first: kids[segStart], last: kids[segEnd], startBy, endBy };
+}
+
+function bound(src, aStart, aEnd, complete) {
+  // The whole module must lex, end to end, with every bracket closed. A mis-lexed string or
+  // regex literal anywhere flips what follows and almost always leaves a bracket open or
+  // mismatched; demanding a clean module turns that into a failed hit instead of a wrong cut.
+  if (!complete) return { fail: 'the module does not end within the read region' };
+  const T = lex(src);
+  if (T.err) return { fail: `lex: ${T.err}` };
+  if (T.open) return { fail: `lex: ${T.open} bracket(s) still open at the module end` };
+  let a = -1;
+  for (let lo = 0, hi = T.n - 1; lo <= hi;) {       // the token that starts exactly at the anchor
+    const mid = (lo + hi) >> 1;
+    if (T.ts[mid] < aStart) lo = mid + 1; else if (T.ts[mid] > aStart) hi = mid - 1; else { a = mid; break; }
+  }
+  if (a < 0) return { fail: 'anchor is not at a token start (inside a string, comment, regex or template)' };
+  let z = a; while (z < T.n && T.te[z] < aEnd) z++;
+  if (z >= T.n || T.te[z] !== aEnd) return { fail: 'anchor does not end at a token end' };
+  for (let i = a; i <= z; i++) if (T.par[i] !== T.par[a]) return { fail: 'anchor spans a bracket edge' };
+  let o = T.par[a], atom = a, seg;
+  for (;;) {
+    seg = segment(T, o, atom);
+    if (!seg) return { fail: 'the anchor level did not close inside the read region' };
+    if (o >= 0 && CLIMBABLE.has(T.kind[o]) && seg.startBy !== 'other' && seg.endBy !== 'other') {
+      atom = o; o = T.par[o]; continue;
+    }
+    break;
+  }
+  const first = seg.first, last = T.mat[seg.last] >= 0 && T.mat[seg.last] > seg.last ? T.mat[seg.last] : seg.last;
+  let out = '';
+  for (let i = first; i <= last; i++) {
+    if (i > first) out += src.slice(T.te[i - 1], T.ts[i]).replace(/[\r\n]/g, '');
+    out += T.tt[i] === T_IDENT ? '_' : T.val(i);
+  }
+  return { expr: out };
+}
+
+function main() {
+  const [file, alen, ...offs] = process.argv.slice(2);
+  const anchorLen = Number(alen);
+  if (!file || !Number.isInteger(anchorLen) || anchorLen < 1 || !offs.length) {
+    process.stderr.write('usage: js-expr-bound.js <file> <anchor-length> <offset>...\n'); process.exit(2);
+  }
+  let fd, size;
+  try { fd = fs.openSync(file, 'r'); size = fs.fstatSync(fd).size; } catch (e) {
+    process.stderr.write(`js-expr-bound: ${e.message}\n`); process.exit(2);
+  }
+  const lines = [];
+  for (const s of offs) {
+    const off = Number(s);
+    if (!Number.isInteger(off) || off < 0 || off + anchorLen > size) { lines.push(`fail bad offset ${s}`); continue; }
+    const r = readRegion(fd, size, off, anchorLen);
+    if (!r) { lines.push('fail no module start (NUL) within reach'); continue; }
+    const b = bound(r.text, off - r.start, off - r.start + anchorLen, r.complete);
+    lines.push(b.expr !== undefined ? `expr ${b.expr}` : `fail ${b.fail}`);
+  }
+  process.stdout.write(lines.join('\n') + '\n');
+}
+
+if (require.main === module) main();
+else module.exports = { lex, bound };

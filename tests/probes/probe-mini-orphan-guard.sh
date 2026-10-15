@@ -16,9 +16,9 @@
 #             a registered question also carries a question whose text differs
 #             from its record or that no record holds — the FIRST time for a given
 #             session + question set, at most twice per turn (`prompt_id`).
-#   UNENROLLED a widget no record enrols is allowed and logged `unenrolled`; with
-#             DHX_MINI_ORPHAN_REFUSE_UNREGISTERED=1 an unenrolled `F<n>` widget is
-#             refused once. Default OFF (Phase 1 of the 2026-10-14 rebuild).
+#   UNENROLLED a widget no record enrols is allowed and logged `unenrolled`, except that
+#             (REFUSE_UNREGISTERED) an unenrolled `F<n>` widget is
+#             refused once. ON by default since skills 4447c0972 registers (=0 turns it off).
 #   NO TRANSCRIPT the hook reads only the records: a transcript holding a routing
 #             sweep enrols nothing, and the hook never waits.
 #
@@ -172,9 +172,14 @@ denied && grep -q 'F2 differs from the text registered for it' <<<"$(reason)" &&
 run "$(ask s-reg "$Q1" "Q9 · Not in the brief? Basis: x.")"
 denied && grep -q 'Q9 is not in the registered brief' <<<"$(reason)" && ok "refuse: a co-asked question no record holds (any id style)" || bad "refuse loose: ${OUT:0:200}"
 
-# ── 3. unenrolled widgets are allowed and logged ─────────────────────────────
+# ── 3. unenrolled widgets: allowed and logged, except an F-widget with no record ─
 run "$(ask s-none "$Q1" "$Q2")"
-[[ -z "$OUT" && "$(last verdict)" == unenrolled && "$(last action)" == allow ]] && ok "unenrolled: an F-widget with no record is allowed (refuse-unregistered OFF by default)" || bad "unenrolled F: ${OUT:0:120} $(last verdict)"
+denied && grep -q 'no sweep was registered for it' <<<"$(reason)" && [[ "$(last verdict)" == unregistered && "$(last action)" == refuse ]] \
+  && ok "unregistered: an F-widget with no record is refused once (REFUSE_UNREGISTERED on by default)" || bad "unregistered default: ${OUT:0:160} $(last verdict)"
+run "$(ask s-none "$Q1" "$Q2")"
+[[ -z "$OUT" && "$(last action)" == allow-after-refusal ]] && ok "unregistered: an identical re-ask goes through" || bad "unregistered re-ask: $(last action)"
+OUT=$(DHX_MINI_ORPHAN_REFUSE_UNREGISTERED=0 bash "$HOOK" <<<"$(ask s-off "$Q1" "$Q2")" 2>/dev/null)
+[[ -z "$OUT" && "$(last verdict)" == unenrolled && "$(last action)" == allow ]] && ok "unregistered: DHX_MINI_ORPHAN_REFUSE_UNREGISTERED=0 switches the refusal off" || bad "refuse off: ${OUT:0:120} $(last verdict)"
 run "$(ask s-reg "G1 · Another skill's ask?")"
 [[ -z "$OUT" && "$(last verdict)" == unenrolled ]] && ok "unenrolled: another skill's widget in a registered session is left alone" || bad "unenrolled G1: ${OUT:0:120}"
 run "$(ask s-none "Proceed with the plan?")"
@@ -182,16 +187,10 @@ run "$(ask s-none "Proceed with the plan?")"
 # no transcript read: a transcript that routes everything enrols nothing
 P=$(ask s-tr "$Q1" | jq -c --arg p "$FIX/neg-01c3c8ac-L574.jsonl" '.transcript_path=$p')
 t0=$(date +%s%N); run "$P"; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-[[ -z "$OUT" && "$(last verdict)" == unenrolled ]] && ok "no transcript read: a sweep on disk enrols nothing" || bad "transcript read? ${OUT:0:120}"
+[[ "$(last verdict)" == unregistered ]] && ok "no transcript read: a routing sweep on disk enrols nothing (judged unregistered)" || bad "transcript read? $(last verdict) ${OUT:0:120}"
 (( ms < 1500 )) && ok "no wait: hook returned in ${ms} ms" || bad "hook took ${ms} ms"
-# refuse-unregistered ON (the Phase-2 setting)
-P=$(ask s-unreg "$Q1" "$Q2")
-OUT=$(DHX_MINI_ORPHAN_REFUSE_UNREGISTERED=1 bash "$HOOK" <<<"$P" 2>/dev/null)
-denied && grep -q 'no sweep was registered for it' <<<"$(reason)" && [[ "$(last verdict)" == unregistered ]] && ok "refuse-unregistered ON: an F-widget with no record is refused" || bad "unregistered on: ${OUT:0:160}"
-OUT=$(DHX_MINI_ORPHAN_REFUSE_UNREGISTERED=1 bash "$HOOK" <<<"$P" 2>/dev/null)
-[[ -z "$OUT" && "$(last action)" == allow-after-refusal ]] && ok "refuse-unregistered ON: an identical re-ask goes through" || bad "unregistered re-ask: $(last action)"
-OUT=$(DHX_MINI_ORPHAN_REFUSE_UNREGISTERED=1 bash "$HOOK" <<<"$(ask s-unreg2 "Proceed?")" 2>/dev/null)
-[[ -z "$OUT" ]] && ok "refuse-unregistered ON: a non-F widget is still allowed" || bad "unregistered non-F denied"
+run "$(ask s-unreg2 "Proceed?" "Q5 · Upstream? Basis: x.")"
+[[ -z "$OUT" && "$(last verdict)" == unenrolled ]] && ok "unregistered: a widget with no F<n> question is never refused for lacking a record" || bad "unregistered non-F denied: ${OUT:0:120}"
 
 # ── 4. refuse once per widget; reworded widgets checked afresh; cap per turn ──
 reg s-once "$(rj "$SW" "$Q1" "$Q2")"
@@ -222,8 +221,8 @@ reg s-prune "$(rj "$SW" "$Q1")"
 # ── 6. fail open on bad input ────────────────────────────────────────────────
 run 'not json'; [[ $RC -eq 0 && -z "$OUT" ]] && ok "bad stdin: silent exit 0" || bad "bad stdin: rc=$RC"
 mkdir -p "$DHX_MINI_ORPHAN_RECORDS/s-corrupt" && echo '{not json' > "$DHX_MINI_ORPHAN_RECORDS/s-corrupt/x.json"
-run "$(ask s-corrupt "$Q1")"; [[ $RC -eq 0 && -z "$OUT" ]] && ok "corrupt record: ignored, silent exit 0" || bad "corrupt record: ${OUT:0:120}"
-run "$(ask '../../etc' "$Q1")"; [[ $RC -eq 0 && -z "$OUT" ]] && ok "a path-shaped session id reads no records" || bad "path session: ${OUT:0:120}"
+run "$(ask s-corrupt "$Q1")"; [[ $RC -eq 0 && "$(last records)" == 0 && "$(last verdict)" == unregistered ]] && ok "corrupt record: ignored (0 records read), exit 0" || bad "corrupt record: rc=$RC $(tail -n 1 "$DHX_MINI_ORPHAN_LOG" | cut -c1-160)"
+run "$(ask '../../etc' "$Q1")"; [[ $RC -eq 0 && "$(last records)" == 0 ]] && ok "a path-shaped session id reads no records" || bad "path session: ${OUT:0:120}"
 
 # ── 7. check() (the corpus replay's verdict) shares the route grammar ────────
 cat > "$T/chk.py" <<'PY'

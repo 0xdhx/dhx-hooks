@@ -40,7 +40,12 @@
 //    bash-run-as-sh row (a bash that never opened the trace log is observed through execve:
 //    .planning/backlog/2026-10-14-shell-oracle-bash-run-as-sh-is-untraced.md); the 2026-10-14
 //    wrapper-stdin row (a shell a wrapper exec'd in place is an image of its own:
-//    .planning/backlog/2026-10-14-shell-oracle-wrapper-fed-stdin-shell-function-body-hidden.md);
+//    .planning/backlog/2026-10-14-shell-oracle-wrapper-fed-stdin-shell-function-body-hidden.md); the
+//    2026-10-14 failed-exec row (an `exec` the shell survived used up its own record:
+//    .planning/backlog/2026-10-14-shell-oracle-failed-exec-cuts-in-place-image-early.md); the
+//    2026-10-15 fd-247 write-order rows (each record placed by its own write(2): a missed call's record
+//    launches no later literal:
+//    .planning/backlog/2026-10-14-shell-oracle-missed-call-before-an-untraced-literal-lends-its-record.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -1024,8 +1029,11 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   // The trace stops other ways too: `set` / `shopt` behind `builtin` or `command [-p]`, a
   // redirection-only `exec` (it can move fd 247; xtrace prints no redirections), BASH_XTRACEFD
   // named at all (close review round 1, 2026-10-14: a DEBUG trap's `builtin set +x` hid git).
-  // Control: `command -v set +x` only looks `set` and `+x` up — no gap, so a sourced record no fork
-  // took (synthetic: the file's `bash -c` forks nothing here) is still first in line and hides git.
+  // Control: `command -v set +x` only looks `set` and `+x` up — no gap, so the sourced file's own
+  // fork after it is still launched by the file's record (`script`). (Before the descendant bound,
+  // function-call row 2026-10-14, the control was a sourced record no fork took, first in line and
+  // hiding the string's literal: a child that prints a record now places its launch record exactly,
+  // so that literal is judged with or without a gap.)
   // words: the xtrace record; ex: the extractor's view (it unwraps `builtin` / `command`).
   for (const [text, words, gap, ex = words] of [
     ['builtin set +x', ['builtin', 'set', '+x'], true, ['set', '+x']],
@@ -1035,10 +1043,10 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     ['unset BASH_XTRACEFD', ['unset', 'BASH_XTRACEFD'], true],
     ['command -v set +x', ['command', '-v', 'set', '+x'], false],
   ]) {
-    eq(run(`. ./lib.sh; ${text}; bash -c 'git --version'; :`, [[['.', './lib.sh']], [ex], [['bash', '-c', 'git --version']], [[':']]],
+    eq(run(`${text}; . ./lib.sh; :`, [[ex], [['.', './lib.sh']], [[':']]],
       ST(root, [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]),
-      `${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}PATH=/nonexistent bash -c 'git --version'\n${N(100, 1, { top: 100 })}${words.join(' ')}\n`
-        + `${N(100, 1, { top: 100 })}bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
+      `${N(100, 1, { top: 100 })}${words.join(' ')}\n${N(100, 1, { top: 100 })}. ./lib.sh\n${N(100, 2, { src: './lib.sh', top: 100 })}bash -c 'git --version'\n`
+        + `${N(102, 1, { top: 102 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
     gap ? ['miss-exec:git'] : [], `launch record: \`${text}\` ${gap ? 'can stop the trace — its shell\'s records launch none of its children' : 'is a lookup that runs nothing — no gap'}`);
   }
   // Inside function F, a record running F calls F again (bash finds the function first).
@@ -1048,6 +1056,91 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       + `${N(100, 1, { top: 100 })}unset -f bash\n${N(100, 1, { top: 100 })}bash\n${N(101, 1, { top: 101 })}git --version\n${N(100, 1, { top: 100 })}:\n`),
   ['miss-exec:git'], 'launch record: a recursive call of a sourced function named `bash` launches nothing');
 
+  // --- a function call no caller record shows (function-call row, 2026-10-14) ---
+  {
+    const P = { top: 100 };
+    const L2 = { src: './lib.sh', top: 100 };
+    const F2 = (fn) => ({ src: './lib.sh', fn, top: 100 });
+    const ENV = ['env', 'bash', '-c', 'git --version'];
+    const kid = [[100, 102], [102, ENV], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]];
+    const ex = [[['.', './lib.sh']], [ENV], [[':']]];
+    const TB2 = (st, xt, stderr = null) => { const x = A.parseXtrace(xt); return { x, t: A.attribution(st, x, stderr) }; };
+    // [indices functionCalls reads as calls, those of them it reads as ambiguous recursive records]
+    const callIdx = (st, xt) => { const { x, t } = TB2(st, xt); const at = (s = new Set()) => x.map((r, i) => (s.has(r) ? i : -1)).filter((i) => i >= 0); return [at(t.calls), at(t.calls.ambiguous)]; };
+    // The descendant bound: a body that forks nothing and traces nothing (`env(){ > f; }`) leaves its
+    // call record in the queue; the literal's child printed a record, so its launch record is the
+    // parent's last one before that — the literal — and git is judged.
+    const NULLFN = `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env bash -c 'git --version'\n${N(100, 2, L2)}unset -f env\n${N(100, 1, P)}env bash -c 'git --version'\n`;
+    eq(run(". ./lib.sh; env bash -c 'git --version'; :", ex, ST(root, ...kid), `${NULLFN}${N(102, 1, { top: 102 })}git --version\n${N(100, 1, P)}:\n`),
+      ['miss-exec:git'], 'function call: a sourced call whose body forks and traces nothing lends no record to the literal whose child printed one (descendant bound)');
+    eq(LS(ST(root, ...kid), `${NULLFN}${N(102, 1, { top: 102 })}git --version\n${N(100, 1, P)}:\n`), { 102: 3 },
+      'function call: the descendant bound takes the parent\'s last record before the child\'s first one');
+    // A body that only forks (`env(){ ( : ); }`): its subshell's record sits between the call and the
+    // literal, and the bound still reads the parent's last record before the child's own.
+    eq(LS(ST(root, [100, 101], [101, { exit: 0 }], ...kid),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env bash -c 'git --version'\n${N(101, 2, { src: './lib.sh', fn: 'env', sub: 1, top: 100 })}:\n${N(100, 2, L2)}unset -f env\n${N(100, 1, P)}env bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n`),
+    { 102: 4 }, 'function call: the descendant bound passes over a fork-only call\'s record');
+    // Only the child's OWN records bound it: a process it started can outlive it (a `( … ) &` in its
+    // shell, a process substitution) and print after the parent moved on (second adversarial pass).
+    eq(LS(ST(root, [100, 102], [102, ENV], [102, 103], [103, ['bash', '-c', 'git --version']], [103, ['git', '--version']]), `${NULLFN}${N(103, 1, { top: 103 })}git --version\n${N(100, 1, P)}:\n`),
+      { 102: 1 }, 'function call: a record only a process the child started printed does not bound it (the queue answers)');
+    // Residual: a child that prints nothing still takes the queue's first record.
+    eq(LS(ST(root, [100, 102], [102, ['env', 'git', '--version']], [102, ['git', '--version']]),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env git --version\n${N(100, 2, L2)}unset -f env\n${N(100, 1, P)}env git --version\n${N(100, 1, P)}:\n`), { 102: 1 },
+      'function call: residual — with no record of the child\'s own, a null-body call record is still first in line');
+    // The bound's last record not in the queue (another argv, a call, already taken): no record launched it.
+    {
+      const { t } = TB2(ST(root, ...kid), `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env bash -c 'git --version'\n${N(100, 1, P)}x=y\n${N(102, 1, { top: 102 })}git --version\n`);
+      eq([t.launch.has(102), t.unresolved.get(102)], [false, { why: 'none' }], 'function call: the parent\'s last record before the child\'s first is another argv — the child takes no record (judged)');
+    }
+    // Control: the file's own later fork after a null-body call stays the file's (`script`).
+    eq(run('. ./lib.sh; :', [[['.', './lib.sh']], [[':']]], ST(root, ...kid),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env bash -c 'git --version'\n${N(100, 2, L2)}unset -f env\n${N(100, 2, L2)}env bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, P)}:\n`),
+      [], 'function call: control — after a sourced null-body call, the file\'s own later same-argv fork stays `script`');
+    // The recursion reading after an `unset` of the name since its last traced call is AMBIGUOUS: the
+    // function may be gone (`rec-unset-hide`, Codex pre-steer pass 1 of the attribution-table run) or
+    // not (a bare `unset` that removed a variable, a failed `unset`, a re-definition — the second
+    // adversarial pass: reading it as the program hid git nine ways).
+    // REC(u, g): lib.sh calls `env`, whose body runs `u` (inside a function `g` it calls, when given)
+    // and then `PATH=/x env bash -c …` — the recursive-looking record, index 3 (4 through `g`).
+    const REC = (u, g = null) => `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env\n`
+      + `${g ? `${N(100, 2, F2('env'))}${g}\n${N(100, 2, F2(g))}` : N(100, 2, F2('env'))}${u}\n${N(100, 2, F2('env'))}PATH=/x env bash -c 'git --version'\n`;
+    for (const [u, want, what] of [
+      ['unset -f env', [[1, 3], [3]], '`unset -f env` makes it ambiguous'],
+      ['unset env', [[1, 3], [3]], 'a bare `unset env` makes it ambiguous (it may have removed a variable)'],
+      ['builtin unset -f env', [[1, 3], [3]], '`builtin unset -f env` makes it ambiguous'],
+      ['unset -fv env', [[1, 3], [3]], 'an `unset` bash rejects (`-fv`) makes it ambiguous too'],
+      ['unset -v env', [[1, 3], []], 'control — `unset -v env` (a variable only) keeps it a call'],
+      ['unset -f other', [[1, 3], []], 'control — an `unset` of another name keeps it a call'],
+    ]) eq(callIdx(ST(root), REC(u)), want, `function call: recursion reading — ${what}`);
+    eq(callIdx(ST(root), REC('unset -f env', 'g')), [[1, 2, 4], [4]], 'function call: recursion reading — an `unset -f env` in a function the body called makes it ambiguous');
+    eq(callIdx(ST(root), `${REC('unset -f env')}${N(100, 2, F2('env'))}env\n`), [[1, 3, 4], [3, 4]],
+      'function call: recursion reading — it stays ambiguous after the unset (a re-definition traces nothing)');
+    eq(callIdx(ST(root), `${REC('unset -f env')}${N(100, 2, L2)}env\n${N(100, 2, F2('env'))}env bash -c 'git --version'\n`), [[1, 3, 4, 5], [3]],
+      'function call: recursion reading — a later traced call of the name makes it a call again');
+    // A fork inherits its parent's functions: the parent's unset before the fork's first record.
+    eq(callIdx(ST(root, [100, 101]), `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env\n${N(100, 2, F2('env'))}unset -f env\n${N(101, 2, { src: './lib.sh', fn: 'env', sub: 1, top: 100 })}env bash -c 'git --version'\n`),
+      [[1, 3], [3]], 'function call: recursion reading — a subshell forked after its parent\'s `unset -f env` reads it ambiguous');
+    eq(callIdx(ST(root, [100, 101]), `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env\n${N(100, 2, F2('env'))}:\n${N(101, 2, { src: './lib.sh', fn: 'env', sub: 1, top: 100 })}env bash -c 'git --version'\n`),
+      [[1, 3], []], 'function call: recursion reading — control: a subshell of a function never unset calls it');
+    // launchPass: an ambiguous record next in a child's queue with no record order to place it — the
+    // tie is unknown and the parent's later children take none: the string's literal is judged
+    // (`rec-unset-hide`: the self-unsetting function's no-op `d/env` fork prints nothing).
+    {
+      const xt = `${REC('unset -f env')}${N(100, 1, P)}env bash -c 'git --version'\n${N(103, 1, { top: 103 })}git --version\n${N(100, 1, P)}:\n`;
+      const st = ST(root, [100, 102], [102, ['env', 'bash', '-c', 'git --version']], [100, 103], [103, ENV], [103, ['bash', '-c', 'git --version']], [103, ['git', '--version']]);
+      eq(run(". ./lib.sh; env bash -c 'git --version'; :", ex, st, xt), ['miss-exec:git'], 'function call: an ambiguous recursive record next in line leaves its parent\'s later children judged');
+      const { t } = TB2(st, xt);
+      eq([t.launch.has(102), t.unresolved.get(102), t.launch.has(103)], [false, { why: 'lost', by: { pid: 102, why: 'recursion' } }, false],
+        'function call: the child next in line for an ambiguous record takes none, cause `recursion`');
+    }
+    // ... and one the child's own record places (the bound) is its launch record: a self-unsetting
+    // function's own fork is the file's (HEAD: read as a call, its child had no record and was judged
+    // — a false `miss-exec:git`).
+    eq(run('. ./lib.sh; :', [[['.', './lib.sh']], [[':']]], ST(root, ...kid),
+      `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}env\n${N(100, 2, F2('env'))}unset -f env\n${N(100, 2, F2('env'))}env bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n${N(100, 1, P)}:\n`),
+      [], 'function call: a sourced function that unset itself launches its own `env bash -c` (`script`)');
+  }
   // --- the attribution table (attribution-table row, 2026-10-14) ---
   // One table per case: launch records, in-place records, shell images, record times, unresolved ties.
   const TB = (st, xt, stderr = null) => { const x = A.parseXtrace(xt); return { x, t: A.attribution(st, x, stderr) }; };
@@ -1192,6 +1285,187 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     // A run that ends in a program cuts nothing (`exec env git`: no shell prints after it).
     const { t: t9 } = TB(ST(root, [100, ['env', 'git', '--version']], [100, ['git', '--version']]), `${N(100, 1, { top: 100 })}exec env git --version\n`);
     eq(t9.images.end('100:0'), null, 'attribution: a wrapper run ending in a program opens no image');
+  }
+  // An `exec` a bash image survived (execfail) used up its own record (failed-exec row, 2026-10-14):
+  // `exec /missing/env bash`'s record spells the later `exec /usr/bin/env bash` by argv key, and taken
+  // as that run's launch it cut the image early — the runtime function `f` and its git landed in the
+  // stdin bash's image and read as the string's (`miss-exec:git`; base ccbdf48c: none, bash 5.2.21).
+  {
+    const SL = (lines) => A.parseStrace(lines.map(([pid, path, argv, rc = '0']) => (Array.isArray(argv)
+      ? `${pid}    execve("${path}", ${JSON.stringify(argv)}, 0x1 /* 3 vars */) = ${rc === '0' ? '0' : '-1 ENOENT (No such file or directory)'}`
+      : `${pid}    clone(child_stack=NULL, flags=SIGCHLD) = ${path}`)).join('\n'));
+    const E = '-1';
+    const P = { top: 100 };
+    const FN = { top: 100, src: 'environment', fn: 'f' };
+    const c = "shopt -s execfail; eval \"$(cat body)\"; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'";
+    // env's own PATH search (its failed `bash` execs) is env's, never the bash image's.
+    const st = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, 101], [101, '/usr/bin/cat', ['cat', 'body']],
+      [100, '/missing/env', ['/missing/env', 'bash'], E], [100, 102], [102, '/usr/bin/git', ['git', '--version']],
+      [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/local/bin/bash', ['bash'], E], [100, '/usr/bin/bash', ['bash']]]);
+    const xt = `${N(100, 1, P)}shopt -s execfail\n${N(101, 2, { sub: 1, top: 100 })}cat body\n${N(100, 1, P)}eval 'f(){ git --version; }'\n`
+      + `${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n${N(100, 1, FN)}git --version\n${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}:\n`;
+    const { x, t } = TB(st, xt);
+    eq(x.filter((r) => r.pid === 100).map((r) => t.images.of.get(r)), ['100:0', '100:0', '100:0', '100:0', '100:0', '100:0', '100:2'],
+      'attribution: a failed `exec /missing/env bash` (execfail) is not the record of the later `exec /usr/bin/env bash` run');
+    // cmds: the extractor's view (minus git).
+    const cmds = [[['shopt', '-s', 'execfail']], [['cat', 'body'], ['$()'], '0.1'], [['eval', '']], [['bash']], [['f']], [['bash']], [[':'], ['bash <<<'], '0.2']];
+    eq(run(c, cmds, st, xt), [], 'attribution: a runtime function called after a failed in-place wrapper exec runs the file\'s text');
+    // Controls: the same string without the failed exec; a literal `f(){ git --version; }` (judged).
+    const st2 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, 101], [101, '/usr/bin/cat', ['cat', 'body']], [100, 102], [102, '/usr/bin/git', ['git', '--version']],
+      [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    eq(run(c.replace(' exec /missing/env bash;', ''), cmds.filter((w, i) => i !== 3), st2,
+      xt.replace(`${N(100, 1, P)}exec /missing/env bash\n`, '')), [], 'attribution: control — no failed exec, the runtime function still runs the file\'s text');
+    const st3 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, '/missing/env', ['/missing/env', 'bash'], E], [100, 102], [102, '/usr/bin/git', ['git', '--version']],
+      [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    eq(run("shopt -s execfail; f(){ git --version; }; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'",
+      [[['shopt', '-s', 'execfail']], [['f']], [['bash']], [['f']], [['bash']], [[':'], ['bash <<<'], '0.1']], st3,
+      `${N(100, 1, P)}shopt -s execfail\n${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n${N(100, 1, { top: 100, fn: 'f' })}git --version\n${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}:\n`),
+    ['miss-exec:git'], 'attribution: control — a literal `f(){ git --version; }` before the failed exec is judged');
+    // A failed exec is tied to an `exec` record only (never the earlier `env bash` that forked), and
+    // only after the records earlier execs used: here the first `exec env bash` succeeded, so the
+    // failed one in the next image is its own record, and the second run is cut at ITS record.
+    const st4 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, 101], [101, '/usr/bin/env', ['env', 'bash']], [101, '/usr/bin/bash', ['bash']],
+      [100, '/missing/env', ['/missing/env', 'bash'], E], [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    const { x: x4, t: t4 } = TB(st4, `${N(100, 1, P)}env bash\n${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}g\n`);
+    eq(x4.map((r) => t4.images.of.get(r)), ['100:0', '100:0', '100:0', '100:0', '100:2'], 'attribution: a failed exec is tied to an `exec` record, never one that forked');
+    const st5 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, '/usr/bin/env', ['env', 'bash']], [100, '/usr/bin/bash', ['bash']],
+      [100, '/missing/env', ['/missing/env', 'bash'], E], [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    const { x: x5, t: t5 } = TB(st5, `${N(100, 1, P)}exec env bash\n${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}g\n`);
+    eq(x5.map((r) => t5.images.of.get(r)), ['100:0', '100:2', '100:2', '100:2', '100:4'], 'attribution: a failed exec is tied after the records earlier execs used (the first run\'s own record stays its)');
+    // A failed execve a WRAPPER made (env's own PATH search for `nice`) is env's, and ties no record:
+    // the later image's `exec nice bash` stays that run's launch.
+    const st6 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, '/usr/bin/env', ['env', 'nice', 'bash']], [100, '/usr/local/bin/nice', ['nice', 'bash'], E],
+      [100, '/usr/bin/nice', ['nice', 'bash']], [100, '/usr/bin/bash', ['bash']], [100, '/usr/bin/nice', ['nice', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    const { x: x6, t: t6 } = TB(st6, `${N(100, 1, P)}exec env nice bash\n${N(100, 1, P)}f\n${N(100, 1, P)}exec nice bash\n${N(100, 1, P)}g\n`);
+    eq(x6.map((r) => t6.images.of.get(r)), ['100:0', '100:2', '100:2', '100:4'], 'attribution: a failed execve a wrapper made (its PATH search) ties no record of the bash image');
+    // The floor moves past an in-place shell's record too: `exec env bash` that found no `env` (no
+    // execve at all) leaves its record unused, and the failed exec in the image `exec bash` opened
+    // is tied to its own record, never that older one — or the run after it is cut at the failed one.
+    const st8 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, '/usr/bin/bash', ['bash']],
+      [100, '/missing/env', ['/missing/env', 'bash'], E], [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    const { x: x8, t: t8 } = TB(st8, `${N(100, 1, P)}exec env bash\n${N(100, 1, P)}exec bash\n${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n`
+      + `${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}g\n`);
+    eq(x8.map((r) => t8.images.of.get(r)), ['100:0', '100:0', '100:1', '100:1', '100:1', '100:3'], 'attribution: a failed exec is tied after the in-place record of the shell it runs in');
+    // The same for a shell exec'd in place with no wrapper: a failed `exec /missing/bash` (or `exec -a
+    // foo /missing/bash`, argv[0] foo) is not the in-place record of the later `exec /usr/bin/bash`,
+    // whose record it spells (base ccbdf48c already cut there: `miss-exec:git`).
+    for (const [what, rec, argv] of [['`exec /missing/bash`', 'exec /missing/bash', ['/missing/bash']], ['`exec -a foo /missing/bash`', 'exec -a foo /missing/bash', ['foo']]]) {
+      const st7 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, 101], [101, '/usr/bin/cat', ['cat', 'body']], [100, '/missing/bash', argv, E],
+        [100, 102], [102, '/usr/bin/git', ['git', '--version']], [100, '/usr/bin/bash', ['/usr/bin/bash']]]);
+      const xt7 = `${N(100, 1, P)}shopt -s execfail\n${N(101, 2, { sub: 1, top: 100 })}cat body\n${N(100, 1, P)}eval 'f(){ git --version; }'\n`
+        + `${N(100, 1, P)}${rec}\n${N(100, 1, P)}f\n${N(100, 1, FN)}git --version\n${N(100, 1, P)}exec /usr/bin/bash\n${N(100, 1, P)}:\n`;
+      const { x: x7, t: t7 } = TB(st7, xt7);
+      eq(x7.filter((r) => r.pid === 100).map((r) => t7.images.of.get(r)), ['100:0', '100:0', '100:0', '100:0', '100:0', '100:0', '100:1'],
+        `attribution: a failed ${what} (execfail) is not the in-place record of the later \`exec /usr/bin/bash\``);
+      eq(run(`shopt -s execfail; eval "$(cat body)"; ${rec}; f; exec /usr/bin/bash <<< ':'`,
+        [[['shopt', '-s', 'execfail']], [['cat', 'body'], ['$()'], '0.1'], [['eval', '']], [['/missing/bash']], [['f']], [['/usr/bin/bash']], [[':'], ['bash <<<'], '0.2']], st7, xt7),
+      [], `attribution: a runtime function called after a failed ${what} runs the file's text`);
+    }
+  }
+  // --- the write-order channel (fd-247 write-order row, 2026-10-15) ---
+  // strace sees each xtrace record's own write(2) beside the clones and execs around it, so a record is
+  // placed by what its shell had written before it forked or exec'd. WO builds one hand-built trace in
+  // event order: ['x', pid, path, argv, failed?] an execve (a bash one opens the log, as the prelude
+  // does), ['c', parent, child] a clone, ['w', pid, record, to?, unseen?] a record written to the log
+  // (or to `to`: it never reaches the log; `unseen`: in the log, its write not in the trace). `writes:
+  // false` drops every write line — the order unknown, so the record-order rules answer (the
+  // pre-channel reading).
+  {
+    const LOG = '/tmp/oracle/xtrace';
+    const esc = (t) => [...t].map((ch) => (ch === '\n' ? '\\n' : ch === '"' ? '\\"' : ch === '\\' ? '\\\\'
+      : ch.charCodeAt(0) < 32 ? `\\${ch.charCodeAt(0).toString(8).padStart(3, '0')}` : ch)).join('');
+    const WO = (ev, { writes = true } = {}) => {
+      const lines = [];
+      let xt = '';
+      for (const e of ev) {
+        if (e[0] === 'x') {
+          const [, pid, path, argv, failed = false] = e;
+          lines.push(`${pid}    execve("${path}", ${JSON.stringify(argv)}, 0x1 /* 3 vars */) = ${failed ? '-1 ENOENT (No such file or directory)' : '0'}`);
+          if (!failed && /(?:^|\/)bash$/.test(path)) lines.push(`${pid}    openat(AT_FDCWD, "${LOG}", O_WRONLY|O_CREAT|O_APPEND, 0666) = 247<${LOG}>`);
+        } else if (e[0] === 'c') lines.push(`${e[1]}    clone(child_stack=NULL, flags=SIGCHLD) = ${e[2]}`);
+        else if (e[0] === 'w') {
+          const [, pid, rec, to = LOG, unseen = false] = e;
+          if (to === LOG) xt += rec;
+          if (writes && !unseen) lines.push(`${pid}    write(247<${to}>, "${esc(rec)}", ${Buffer.byteLength(rec)}) = ${Buffer.byteLength(rec)}`);
+        }
+      }
+      return { st: A.parseStrace(lines.join('\n')), xt };
+    };
+    const runW = (c, cmds, { st, xt }) => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
+      verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[', 'shopt', 'unset']), timedOut: false, tokenize, stderr: '', traceLog: LOG })
+      .findings.filter((f) => f.kind === 'miss-exec').map((f) => `${f.kind}:${f.name}`);
+    const TW = ({ st, xt }) => { const x = A.parseXtrace(xt); return { x, t: A.attribution(st, x, '', LOG) }; };
+    const P = { top: 100 };
+    const L2 = { src: './lib.sh', top: 100 };
+    const w = (pid, rec, o = P, to, unseen) => ['w', pid, `${N(pid, o.depth || 1, o)}${rec}\n`, to, unseen];
+    const BASH = ['x', 100, '/usr/bin/bash', ['bash', '-c', 'x']];
+    const GIT = (pid) => [['c', 100, pid], ['x', pid, '/usr/bin/env', ['env', 'git', '--version']], ['x', pid, '/usr/bin/git', ['git', '--version']]];
+    // ev: a sourced null-body `env` call, its unset, the string's literal `env git --version` and its fork.
+    const ev = [BASH, w(100, '. ./lib.sh'), w(100, 'env git --version', { ...L2, depth: 2 }), w(100, 'unset -f env', { ...L2, depth: 2 }), w(100, 'env git --version'), ...GIT(102)];
+    const evN = [...ev.slice(0, 4), w(100, 'env git --version', P, '/dev/null'), ...GIT(102)];
+    const order = (t) => ((t.written && t.written.get(100)) || null);
+
+    // [channel] The raw facts and the per-pid order.
+    {
+      const st = A.parseStrace([
+        '100    write(247</tmp/oracle/xtrace>, "+\\001100\\016100\\3\\4\\0050\\7\\6env\\2 env true\\n", 37) = 37',
+        '100    write(247</dev/null<char 1:3>>, "+\\001100\\016100\\3\\4\\0050\\7\\6env\\2 env true\\n", 37) = 37',
+        '100    write(247, "+\\001100\\016100\\3\\4\\0050\\7\\6env\\2 env true\\n", 37) = -1 EBADF (Bad file descriptor)',
+        '100    write(1</dev/null<char 1:3>>, "hello\\n", 6) = 6',
+      ].join('\n'));
+      eq((st.writes || []).map((x) => [x.pid, x.at, x.fdpath, x.marks]), [[100, 0, LOG, [100]], [100, 1, '/dev/null', [100]], [100, 2, null, [100]]],
+        'write order: parseStrace keeps each write holding a record marker — where it went (null: a failed write), never plain output');
+      const { x, t } = TW(WO(evN));
+      eq((order(t) || []).map((o) => (o.r ? x.indexOf(o.r) : null)), [0, 1, 2, null], 'write order: a pid\'s order is its records in write order, a record written outside the log holding its place as none');
+      eq((TW(WO(ev, { writes: false })).t.written || new Map()).size, 0, 'write order: without the writes no pid\'s order is known');
+      // Known only when it holds up: a marker of the pid another process wrote (a child that inherited
+      // unflushed trace bytes: bash 5.2.21 does not flush a `case` header), or a record in the log whose
+      // write the trace lacks.
+      eq(order(TW(WO([...ev.slice(0, 4), ['w', 101, `${N(100, 1, P)}case x in\n`], ...ev.slice(4)])).t), null,
+        'write order: a marker of the pid another process wrote leaves its order unknown');
+      eq(order(TW(WO([...ev.slice(0, 3), w(100, 'unset -f env', { ...L2, depth: 2 }, LOG, true), ...ev.slice(4)])).t), null,
+        'write order: a record in the log whose write the trace lacks leaves the pid\'s order unknown');
+    }
+    // [launch] The missed-call brief: a sourced call no caller record shows (its body forks nothing and traces
+    // nothing, or forks a subshell that traces in another pid, or is a function named `command`) before
+    // the string's literal `env git --version`, whose process prints no record of its own. The literal's
+    // launch record is the parent's last record written before the clone.
+    {
+      const SUB = (fn) => [['c', 100, 101], w(101, ':', { src: './lib.sh', fn, sub: 1, top: 100, depth: 2 })];
+      for (const [what, call, body, unset] of [
+        ['a null-body call (`env(){ > f; }`)', 'env git --version', [], 'unset -f env'],
+        ['a fork-only call (`env(){ ( : ); }`)', 'env git --version', SUB('env'), 'unset -f env'],
+        ['a call of a function named `command` (`command(){ ( : ); }`)', 'command env git --version', SUB('command'), 'unset -f command'],
+      ]) {
+        const evC = [BASH, w(100, '. ./lib.sh'), w(100, call, { ...L2, depth: 2 }), ...body, w(100, unset, { ...L2, depth: 2 }), w(100, 'env git --version'), ...GIT(102), w(100, ':')];
+        const cmds = [[['.', './lib.sh']], [[':']]];
+        eq(runW('. ./lib.sh; env git --version; :', cmds, WO(evC)), ['miss-exec:git'],
+          `write order: ${what} lends no record to the literal \`env git --version\` whose process prints none`);
+        eq(runW('. ./lib.sh; env git --version; :', cmds, WO(evC, { writes: false })), [],
+          `write order: control — without the writes, ${what} still lends its record (the residual the channel closes)`);
+        // The file's own later literal after such a call stays the file's.
+        const evS = [BASH, w(100, '. ./lib.sh'), w(100, call, { ...L2, depth: 2 }), ...body, w(100, unset, { ...L2, depth: 2 }), w(100, 'env git --version', { ...L2, depth: 2 }), ...GIT(102), w(100, ':')];
+        eq(runW('. ./lib.sh; :', cmds, WO(evS)), [], `write order: control — after ${what}, the file's own later \`env git --version\` stays \`script\``);
+      }
+      const { x, t } = TW(WO(ev));
+      eq(x.indexOf(t.launch.get(102)), 3, 'write order: the launch record is the parent\'s last record written before the clone');
+      // One that never reached the log (`{ env git --version; } 247>/dev/null`) leaves the child with none:
+      // judged, cause `order` — also right after a sourced call of its argv, still first in the queue.
+      const { t: tN } = TW(WO(evN));
+      eq([tN.launch.has(102), tN.unresolved.get(102)], [false, { why: 'order' }], 'write order: a record written outside the log holds its place — the child takes none (cause `order`)');
+      eq(runW('. ./lib.sh; { env git --version; } 247>/dev/null', [[['.', './lib.sh']]], WO(evN)), ['miss-exec:git'],
+        'write order: a literal whose record went to /dev/null is judged, never the sourced call\'s');
+      const { t: tH } = TW(WO([...ev.slice(0, 3), w(100, 'env git --version', P, '/dev/null'), ...GIT(102)]));
+      eq([tH.launch.has(102), tH.unresolved.get(102)], [false, { why: 'order' }], 'write order: a record outside the log right after a sourced call of its argv still leaves the child none');
+      // Never past a trace gap: a function's `local -` turns xtrace back off on return with no record,
+      // so after `set +x` the call `f` made last (traced inside f) is not the untraced literal's launch.
+      const evG = [BASH, w(100, '. ./lib.sh'), w(100, 'set +x'), w(100, 'env git --version', { src: './lib.sh', fn: 'f', top: 100, depth: 2 }), ...GIT(102)];
+      eq(runW('. ./lib.sh; set +x; f; unset -f env; env git --version', [[['.', './lib.sh']], [['set', '+x']], [['f']], [['unset', '-f', 'env']]], WO(evG)),
+        ['miss-exec:git'], 'write order: never past a trace gap — a `local -` restore turns xtrace off unrecorded, so the gap rule judges the literal');
+      // An unknown order: the record-order rules answer (here the queue's first record — the residual).
+      const { x: xF, t: tF } = TW(WO([...ev.slice(0, 4), ['w', 101, `${N(100, 1, P)}case x in\n`], ...ev.slice(4)]));
+      eq(xF.indexOf(tF.launch.get(102)), 1, 'write order: where the parent\'s order is unknown the record-order rules answer (the queue\'s first record)');
+    }
   }
   // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
   const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
@@ -1487,6 +1761,8 @@ async function sandboxSections() {
       // One shape per family the launch-record rewrite and its eight adversarial passes found.
       const BG = 'bash(){ if [[ ${1-} == go ]]; then bash; else :; fi; }\nbash go\n';
       const RV = 'bash(){ set -x; :; }\nbash\nunset -f bash\nbash < /dev/null\n';
+      // A no-op `d/env` script the rec-unset shapes put first in PATH.
+      const RD = "mkdir -p d; printf '#!/bin/sh\\n' > d/env; chmod +x d/env\n";
       for (const [id, c, lib, judged, what, file = 'lib.sh'] of [
         ['lr-hide', "( . ./lib.sh; bash -c 'git --version' )", 'bash -c true\n', true, 'a subshell\'s in-place literal `bash -c` after a sourced `bash -c true`'],
         ['lr-hide-true', "( . ./lib.sh; bash -c 'git --version' )", 'true\n', true, 'control — the same with a sourced `true`'],
@@ -1525,6 +1801,32 @@ async function sandboxSections() {
         ['nf-empty-name', ". ./lib.sh a; env bash -c 'git --version'; . ./lib.sh b; :", 'if [ "$1" = a ]; then \'\'; PATH=/nonexistent env true; else env(){ > nf.out; }; env bash -c \'git --version\'; unset -f env; fi\n', true, 'the same after a sourced empty command name and a not-found `env true`'],
         ['nf-script', '. ./lib.sh; :', "PATH=/nonexistent env bash -c 'git --version'; env bash -c 'git --version'\n", 'script', 'control — a sourced fork after a sourced not-found one of the same argv'],
         ['nf-hook-script', '. ./lib.sh; :', "command_not_found_handle(){ :; }; PATH=/nonexistent env true; env bash -c 'git --version'; unset -f command_not_found_handle\n", 'script', 'control — a sourced fork after a sourced not-found one handled by command_not_found_handle'],
+        // A function call no caller record shows, and where the recursion reading ends (2026-10-14 function-call row).
+        ['fc-subshell-env', ". ./lib.sh; env bash -c 'git --version'; :", "env(){ ( : ); }; env bash -c 'git --version'; unset -f env\n", true, 'a literal `env bash -c` after a sourced call of a function `env` whose body only forks'],
+        ['fc-nullfn-env', ". ./lib.sh; env bash -c 'git --version'; :", "env(){ > nullfn.out; }; env bash -c 'git --version'; unset -f env\n", true, 'the same whose body forks nothing and traces nothing'],
+        ['fc-traced-env', ". ./lib.sh; env bash -c 'git --version'; :", "env(){ :; }; env bash -c 'git --version'; unset -f env\n", true, 'control — the same whose body traces in the caller\'s pid'],
+        ['fc-subshell-script', '. ./lib.sh; :', "env(){ ( : ); }; env bash -c 'git --version'; unset -f env; env bash -c 'git --version'\n", 'script', 'control — the file\'s own later `env bash -c` after its fork-only `env` call'],
+        ['fc-nullfn-script', '. ./lib.sh; :', "env(){ > nullfn.out; }; env bash -c 'git --version'; unset -f env; env bash -c 'git --version'\n", 'script', 'control — the file\'s own later `env bash -c` after its null-body `env` call'],
+        // The write-order channel (fd-247 write-order row, 2026-10-15): the literal's process prints no record of
+        // its own, and its launch record is the parent's last record written before the clone.
+        ['wo-nullfn-env-git', '. ./lib.sh; env git --version; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` after a sourced null-body `env` call (its process prints no record)'],
+        ['wo-subshell-env-git', '. ./lib.sh; env git --version; :', 'env(){ ( : ); }; env git --version; unset -f env\n', true, 'a literal `env git` after a sourced fork-only `env` call'],
+        ['wo-commandfn-env-git', '. ./lib.sh; env git --version; :', 'command(){ ( : ); }; command env git --version; unset -f command\n', true, 'a literal `env git` after a sourced call of a fork-only function named `command`'],
+        ['wo-nullfn-script', '. ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; unset -f env; env git --version\n', 'script', 'control — the file\'s own later `env git` after its null-body `env` call'],
+        ['wo-subshell-script', '. ./lib.sh; :', 'env(){ ( : ); }; env git --version; unset -f env; env git --version\n', 'script', 'control — the file\'s own later `env git` after its fork-only `env` call'],
+        ['wo-commandfn-script', '. ./lib.sh; :', 'command(){ ( : ); }; command env git --version; unset -f command; env git --version\n', 'script', 'control — the file\'s own later `env git` after its `command` call'],
+        ['wo-silenced', '. ./lib.sh; { env git --version; } 247>/dev/null; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` whose record went to /dev/null, after a sourced null-body call'],
+        ['rec-unset-hide', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; env(){ unset -f env; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'a literal `env bash -c` after a sourced function `env` that unset itself and ran the program'],
+        ['rec-unset-nested', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; g(){ unset -f env; }; env(){ g; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'the same, unset by a function the body called'],
+        ['rec-unset-trap', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; env(){ trap 'unset -f env' USR1; kill -USR1 $BASHPID; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'the same, unset by a trap action'],
+        // The second adversarial pass: an `unset` that need not remove the function, a re-definition, a
+        // grandchild printing after its parent moved on — each hid git or reported a sourced one when
+        // the recursion reading flipped or the bound read a descendant's record.
+        ['rec-var-unset', '. ./lib.sh; env git --version; :', 'env(){ env=1; unset env; if [ -z "$R" ]; then R=1; env git --version; fi; }; env; unset -f env\n', true, 'a literal `env git` after a sourced recursive `env` whose bare `unset env` removed a variable'],
+        ['rec-redefine', '. ./lib.sh; env git --version; :', 'env(){ unset -f env; env(){ :; }; env git --version; }; env; unset -f env\n', true, 'a literal `env git` after a sourced `env` that unset and re-defined itself, then called the new one'],
+        ['bound-procsub-hide', 'mkfifo p q; env git --version 2> >({ :; : > q; } < p); . ./lib.sh', 'env(){ > p; < q; }; env git --version; unset -f env\n', true, 'a literal `env git` whose process substitution prints while the parent sits in a sourced null-body call'],
+        ['bound-late-grandchild', '. ./lib.sh; :', 'env sh -c \'(sleep .2; bash -c "git --version") &\'; sleep .6\n', 'script', 'control — a sourced `env sh -c` whose backgrounded grandchild prints after the file moved on'],
+        ['rec-unset-script', '. ./lib.sh; :', "env(){ unset -f env; env bash -c 'git --version'; }; env\n", 'script', 'control — a sourced function `env` that unset itself runs the file\'s own `env bash -c`'],
         ['lr-script', '. ./lib.sh', "bash -c 'git --version' | cat\n", 'script', 'control — a sourced stage\'s own in-place `bash -c`'],
         ['lr-script-fork', "( bash -c 'true a'; . ./lib.sh )", "bash -c 'git --version'\n", 'script', 'control — a `bash -c` the sourced file forks'],
       ]) {
@@ -1584,6 +1886,21 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `wrapper stdin (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // An `exec` the shell survived (execfail) used up its own record (failed-exec row, 2026-10-14):
+      // never the launch of a later in-place run whose argv key it spells. Before, the image was cut
+      // at the failed record and a runtime function's git (`body` holds its definition) read as the
+      // string's. Each case reports nothing (extractor minus git), or the literal control's git.
+      for (const [id, c, want, what] of [
+        ['fx-wrapper', "shopt -s execfail; eval \"$(cat body)\"; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'", [], 'a runtime function called after a failed `exec /missing/env bash`'],
+        ['fx-none', "shopt -s execfail; eval \"$(cat body)\"; f; exec /usr/bin/env bash <<< ':'", [], 'control — the same with no failed exec'],
+        ['fx-literal', "shopt -s execfail; f(){ git --version; }; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'", ['miss-exec:git'], 'control — a literal `f(){ git --version; }`'],
+        ['fx-bash', "shopt -s execfail; eval \"$(cat body)\"; exec /missing/bash; f; exec /usr/bin/bash <<< ':'", [], 'a runtime function called after a failed `exec /missing/bash` (no wrapper)'],
+      ]) {
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'body', 'f(){ git --version; }\n']] }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        const fine = JSON.stringify(got) === JSON.stringify(want);
+        ok(fine && !r.harnessError, `failed exec (real bash): ${what} reports ${want.join(',') || 'nothing'}${fine ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
       {
         const r = await O.runCase(st.filter, minus('ut-over', []), { c: "bash --posix -c ':'", fixtures: [] }, 5);
