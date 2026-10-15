@@ -20,6 +20,9 @@
 #   ${DHX_READ_DEDUP_STATE_DIR:-~/.cache/dhx}/read-dedup/compaction/<session_id>.jsonl
 # and both honor DHX_READ_DEDUP_STATE_DIR for fixture injection. probe-read-dedup.sh V-COMPACT-* asserts
 # the writer here lands a marker the reader there consumes for `compaction_since_prior`.
+# SECOND CONSUMER (XR-43 D-17): cross-repo scripts/triggers/triggers-daemon.cjs (via triggers-dedupe.cjs)
+# reads this marker to reset first-touch dedupe and per-session caps on compaction — do not remove this
+# writer with read-dedup (docs/decisions.md 2026-10-14 row).
 #
 # LOG-ONLY: no stdout, and it MUST stay that way — a PreCompact hook's plain stdout is appended to the
 # compaction summariser prompt as instructions (HP-067; a `hookSpecificOutput` payload has no channel here).
