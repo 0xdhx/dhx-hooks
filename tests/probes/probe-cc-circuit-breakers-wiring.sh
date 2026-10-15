@@ -32,13 +32,21 @@
 #    a token stream lexed forward from the module start (scripts/lib/js-expr-bound.js), so an
 #    outer group around the whole predicate, a regex literal holding `(` (AC cells T29, T30), a
 #    ternary or call wrapped around it, and a string, template or comment holding a bracket are all
-#    DRIFTs; an anchor inside a string literal is not a site; a module that does not lex end to end,
-#    or a host without node, is an EMPTY EXTRACTION, never a pass.
+#    DRIFTs; a module that does not lex end to end, or a host without node, is an EMPTY
+#    EXTRACTION, never a pass. NEVER SKIP (2026-10-14): every anchor occurrence must bound to an
+#    expression holding the literal — one in a string, one in a module that does not lex, one
+#    without the literal, and a real predicate the lexer mis-reads as a regex are each EMPTY even
+#    beside a good site (T32, T35-T37), a distinct second site is a DRIFT (T38), a helper that
+#    exits non-zero or answers the wrong number of lines is EMPTY (T42). Every check reports on
+#    its own: a failed check does not hide another's drift and nothing is cached (T39); --print
+#    prints nothing unless every check extracts (T40); a revised extractor re-judges a build an
+#    older one cached clean (T41).
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
 #    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
 #    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06), the
 #    "cc-circuit-breakers monitor — 2.1.300 …" row (2026-10-14) and the 2026-10-14 forward-lexer
-#    row (check 6 bounded on tokens, scripts/lib/js-expr-bound.js).
+#    row (check 6 bounded on tokens, scripts/lib/js-expr-bound.js) and the 2026-10-14
+#    never-skip / per-check row.
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
 set -uo pipefail
 
@@ -363,15 +371,17 @@ lexed_cell "T31d a leading conjunct comparing a template literal that holds (" '
 lexed_cell "T31e a leading conjunct followed by a comment that holds (" '@P@' '!e.x/*(*/&&@P@' '> bypass !_.x/*(*/&&('
 lexed_cell "T31f a leading conjunct with a division, not a regex" '@P@' 'e.a/e.b>1&&@P@' '> bypass _.a/_.b>1&&('
 
-# An anchor inside a string literal is text, not a site: beside the real one it changes nothing,
-# and as the only one the line is EMPTY.
+# NEVER SKIP (operator ruling 2026-10-14): an anchor the lexer places inside a string, comment,
+# regex or template is NOT trusted to be harmless — a mis-lexed real predicate reads exactly so
+# (T37). Beside the real site it makes the build EMPTY, naming the offset; as the only one, too.
 helper_build "$TMP/v/9.0.0" '@P@'
 bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/lex-base.txt" 2>/dev/null
 helper_build "$TMP/v/9.0.1" '@P@'
 printf 'function decoy(e){return"(e.excludedFromModeBypassAllow?.()!==!0&&\\"bypassPermissions\\")"}\n' >> "$TMP/v/9.0.1"
 rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
-[ "$(grep -c 'excludedFromModeBypassAllow?.()!==!0' "$TMP/v/9.0.1")" = 2 ] && [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
-ck $? "T32 a copy of the anchor inside a string literal, beside the real site: not a site, exit 0, silent (rc=$rc)"
+[ "$(grep -c 'excludedFromModeBypassAllow?.()!==!0' "$TMP/v/9.0.1")" = 2 ] && [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err" \
+  && grep -qE 'not bounded in 9\.0\.1 at offset [0-9]+: anchor is not at a token start' "$TMP/err"
+ck $? "T32 a copy of the anchor inside a string literal, beside the real site: never skipped — exit 2 EMPTY, the offset named (rc=$rc)"
 sed -i 's/function helper(e,r,F,B){return .*}$/function helper(e,r,F,B){return 0}/' "$TMP/v/9.0.1"
 rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
 [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err" && grep -q 'not at a token start' "$TMP/err"
@@ -404,6 +414,79 @@ sed -i 's/,U=(B==="bypassPermissions"/,U=!e.newBypassExclusion\&\&(B==="bypassPe
 rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> bypass !_.newBypassExclusion&&(_==="bypassPermissions"' "$TMP/err"
 ck $? "T28 the same leading conjunct on the inline predicate (<= 2.1.296 shape): exit 1, diff names it (rc=$rc)"
 rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
+
+# --- A failed site is never outweighed by a good one (2026-10-14, the fail-open 3fd4b394 left).
+# Each second site sits in its own NUL-delimited module, as a Bun bundle stores modules, beside
+# the real helper site that still bounds. Before the fix every one of these exited 0, silent.
+helper_build "$TMP/v/9.0.0" '@P@'
+bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/lex-base.txt" 2>/dev/null
+second_site() {  # second_site <label> <module text> <rc> <stderr pattern>
+  local rc
+  helper_build "$TMP/v/9.0.1" '@P@'
+  printf '\000%s\n' "$2" >> "$TMP/v/9.0.1"
+  rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
+  [ "$rc" = "$3" ] && grep -qE -- "$4" "$TMP/err"
+  ck $? "$1 (rc=$rc)"
+  rm -f "$TMP/v/9.0.1"
+}
+second_site "T35 a second site whose module does not lex: exit 2 EMPTY, offset and reason named" \
+  'function second(B,e){return(B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0' 2 \
+  'not bounded in 9\.0\.1 at offset [0-9]+: lex: .*still open'
+second_site "T36 a second site comparing bypass through a variable (no literal): exit 2 EMPTY, named" \
+  'function second(e,b){return b===e.mode&&e.excludedFromModeBypassAllow?.()!==!0}' 2 \
+  'at offset [0-9]+: the cut holds no "bypassPermissions"'
+second_site "T37 a real second predicate after a function expression divided (lexes as a regex): exit 2 EMPTY, never skipped" \
+  'function second(B,e){let x=function(){}/1;return (B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0)/2}' 2 \
+  'at offset [0-9]+: anchor is not at a token start'
+second_site "T38 a distinct second site that bounds: a drift, exit 1, the diff names the new line" \
+  'function second(B,e){return B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0}' 1 \
+  '> bypass _==="bypassPermissions"&&_\.excludedFromModeBypassAllow\?\.\(\)!==!0$'
+
+# --- Every check reports on its own: a failed check never hides another check's drift. Recovery
+# from EMPTY regenerates the baseline, which would swallow a drift EMPTY had hidden.
+helper_build "$TMP/v/9.0.1" '@P@'
+sed -i 's/dangerousRemoval:{bypassImmune:!0/dangerousRemoval:{bypassImmune:!1/' "$TMP/v/9.0.1"
+printf '\000%s\n' 'function second(B,e){return(B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0' >> "$TMP/v/9.0.1"
+rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache39" bash "$MON" 2>"$TMP/err"; echo $?)
+[ "$rc" = 2 ] && grep -q 'DRIFT on 9.0.1' "$TMP/err" && grep -q '> registry dangerousRemoval bypassImmune=0' "$TMP/err" \
+  && grep -q 'EMPTY EXTRACTION on 9.0.1 .*(check: bypass)' "$TMP/err" && ! grep -q '^< bypass\|    < bypass' "$TMP/err" \
+  && ! compgen -G "$TMP/cache39/9.0.1.*" >/dev/null
+ck $? "T39 a registry drift beside a failed bypass check: exit 2, the registry diff still shown, the failed check not diffed, nothing cached (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+# --- --print publishes a WHOLE snapshot or nothing: a partial one redirected over the baseline
+# would drop the failed check's lines for good.
+if PATH=/usr/bin:/bin command -v node >/dev/null 2>&1; then
+  echo "NOTE node is in /usr/bin or /bin — T40 cannot hide it; skipped"
+else
+  PATH=/usr/bin:/bin /bin/bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/partial.txt" 2>"$TMP/err"; rc=$?
+  [ "$rc" = 2 ] && [ ! -s "$TMP/partial.txt" ] && grep -q 'nothing printed' "$TMP/err"
+  ck $? "T40 --print with a check failing (no node): exit 2 and NOTHING on stdout (rc=$rc, $(wc -l < "$TMP/partial.txt") lines)"
+fi
+
+# --- The extractor's own revision is part of the clean-verdict cache name, and the helper's
+# answer is checked whole. Both need a private copy of the monitor and its lib.
+mkdir -p "$TMP/tree/scripts/lib" "$TMP/rv" "$TMP/rcache"
+cp "$MON" "$TMP/tree/scripts/"; cp "$REPO/scripts/lib/js-expr-bound.js" "$TMP/tree/scripts/lib/"
+TMON="$TMP/tree/scripts/verify-cc-circuit-breakers.sh"
+cp "$TMP/v/9.0.0" "$TMP/rv/9.0.0"
+CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" 2>/dev/null; r1=$?
+printf '// extractor revised\n' >> "$TMP/tree/scripts/lib/js-expr-bound.js"
+CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" 2>/dev/null; r2=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$(ls "$TMP/rcache" | wc -l)" = 2 ]
+ck $? "T41 a revised extractor re-judges a build an older one cached clean: a second cache entry (rc=$r1/$r2, $(ls "$TMP/rcache" | wc -l) entries)"
+helper_build "$TMP/rv/9.0.1" '@P@'
+printf '\000%s\n' 'function second(B,e){return B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0}' >> "$TMP/rv/9.0.1"
+rm -f "$TMP/rv/9.0.0"
+printf '%s\n' "process.stdout.write(process.argv[4] ? 'expr (_===\"bypassPermissions\")\n' : '')" > "$TMP/tree/scripts/lib/js-expr-bound.js"
+rc=$(CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" --no-cache 2>"$TMP/err"; echo $?)
+[ "$rc" = 2 ] && grep -q 'gave 1 results for 2 anchor occurrences' "$TMP/err"
+ck $? "T42a the helper answers fewer lines than there are occurrences: exit 2 EMPTY, never a pass (rc=$rc)"
+printf '%s\n' "process.stdout.write('expr (_===\"bypassPermissions\")\nexpr (_===\"bypassPermissions\")\n'); process.exit(2)" > "$TMP/tree/scripts/lib/js-expr-bound.js"
+rc=$(CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" --no-cache 2>"$TMP/err"; echo $?)
+[ "$rc" = 2 ] && grep -q 'js-expr-bound.js exited 2' "$TMP/err"
+ck $? "T42b the helper exits non-zero after printing: exit 2 EMPTY, its output not used (rc=$rc)"
+rm -rf "$TMP/rv" "$TMP/tree" "$TMP/v"/*
 
 echo "--- C. the LIVE baseline still matches the newest installed build (informational if none) ---"
 if ls "${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"/* >/dev/null 2>&1; then
