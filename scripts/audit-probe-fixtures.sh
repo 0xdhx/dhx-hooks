@@ -3,8 +3,8 @@
 #
 # Runs EVERY tests/probes/probe-*.sh three times, each run from the root of its own dirty
 # `git clone --shared` of this repo's committed HEAD, under bwrap (--unshare-pid
-# --die-with-parent --unshare-net, `/` read-only, only the clone writable, and the user service
-# manager cut off):
+# --die-with-parent --unshare-net, `/` read-only, only the clone writable, and every spawner a
+# socket path reaches outside the sandbox cut off):
 #
 #   Pass R (rotmp): /tmp read-only too and TMPDIR unset, so EVERY mktemp fails.
 #     - the clone changed (HEAD, refs, local config, index, worktree, untracked) → RED:
@@ -41,16 +41,25 @@
 #     whose `bus` and `systemd/private` sockets a listener outside bwrap accepts, logs and closes;
 #     XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS point at it. A unit the user manager starts runs
 #     OUTSIDE bwrap, with the network and the real filesystem, so a fixture that failed under
-#     injection could otherwise hand a wrong path to `systemd-run --user`. A case that dialed the
-#     trap in any pass and is not RED is `skip`: it did not take its real path here.
+#     injection could otherwise hand a wrong path to `systemd-run --user`. The same listener
+#     (2026-10-15, later) traps the other spawners a socket path reaches, each only where it exists
+#     on this host: every Docker socket (/run/docker.sock, /run/docker-cli.sock, ~/.docker's, a
+#     unix DOCKER_HOST's, Docker Desktop's under /mnt/wsl, whose docker-desktop* dirs are hidden
+#     whole), with DOCKER_HOST pointed at the trap and DOCKER_CONTEXT unset; the tmux socket dirs
+#     (/tmp/tmux-$UID, $TMUX_TMPDIR's, $TMUX's) in pass R — passes T and M hide /tmp already, so
+#     only a dir outside /tmp is trapped there — with TMUX and TMUX_TMPDIR unset; and WSL interop
+#     (/run/WSL hidden, WSL_INTEROP at a trap), which starts a Windows process outside bwrap. A
+#     case that dialed any trap in any pass and is not RED is `skip`: it did not take its real
+#     path here. The system bus stays open: every unit or package action it offers this user
+#     needs polkit authentication (docs/scripts-reference.md, Known assumptions).
 #
 # Verdict: exit 0 GREEN (every probe verified, no defect) · 1 RED (a defect, named) ·
-#          3 UNVERIFIED (no defect found, but bwrap or the bus trap was unusable or a probe
+#          3 UNVERIFIED (no defect found, but bwrap or the socket trap was unusable or a probe
 #          timed out — never reported as green) · 2 usage.
-# Runs daily from ~/repos/cross-repo/scripts/selftest/dhx-selftest-run.sh; ~6 min at -j 8.
+# Runs daily from ~/repos/cross-repo/scripts/selftest/dhx-selftest-run.sh; ~9 min at -j 8 (170 probes).
 # Backs docs/decisions.md "Probe mktemp residual gated" row, its 2026-10-13 amendment (pass R's
-# declared-skip class) and the 2026-10-15 foreign-repo row (Post-Audit Refinements). Reference:
-# docs/scripts-reference.md.
+# declared-skip class), the 2026-10-15 foreign-repo row and the two 2026-10-15 rows that cut
+# out-of-sandbox spawners (Post-Audit Refinements). Reference: docs/scripts-reference.md.
 #
 # Foreign-repo mode (2026-10-15): --repo DIR audits ANOTHER repository's cases with the same
 # three passes. Nothing is discovered there: the cases are exactly the repo-relative paths given
@@ -94,7 +103,7 @@ while [ $# -gt 0 ]; do
     --exclude-file) val "$1" $#; EXCLUDE_FILES+=("$2"); shift 2 ;;
     --src-glob) val "$1" $#; SRC_GLOBS+=("$2"); shift 2 ;;
     --runner) val "$1" $#; RUNNER_SPECS+=("$2"); shift 2 ;;
-    -h|--help) sed -n '2,76p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,85p' "$0"; exit 0 ;;
     --trace-verdict) TRACE_ONLY="${2:-}"; shift 2; ONLY+=("$@"); set -- ;;
     -*) usage_err "unknown flag $1" ;;
     *) ONLY+=("$1"); shift ;;
@@ -111,11 +120,47 @@ fi
 declare -A ALLOW=()
 
 # /run/user is hidden for every pass; each pass then mounts its own bus trap at /run/user/$UID
-# (bus_trap_start below). Read-only `/` alone left the real user bus dialable by path.
+# (trap_start below). Read-only `/` alone left the real user bus dialable by path.
 BUS_DIR="/run/user/$UID"
 BW=(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc
     --tmpfs /run/user --setenv XDG_RUNTIME_DIR "$BUS_DIR"
     --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$BUS_DIR/bus")
+
+# The other out-of-sandbox spawners a socket path reaches on THIS host, found once; trap_start
+# covers each with a trap. Newline lists (exported to the xargs children). A path is resolved
+# first, so /var/run/docker.sock and /run/docker.sock are one socket.
+uniq_add() { # uniq_add <list-var> <path>
+  local r; r=$(readlink -f -- "$2") || return 0
+  case $'\n'"${!1}"$'\n' in *$'\n'"$r"$'\n'*) return 0 ;; esac
+  printf -v "$1" '%s%s\n' "${!1}" "$r"
+}
+DOCKER_SOCKS="" DESKTOP_DIRS="" TMUX_DIRS="" WSL_DIR=""
+# Docker Desktop (WSL): every dir under /mnt/wsl/docker-desktop* holding a socket is hidden whole,
+# outermost first and a nested one dropped — its host-services sockets reach the Windows side.
+# Only those dirs: the docker CLI itself lives in docker-desktop/cli-tools. A socket is told by
+# stat, not by `find -type s`: one bind-mounted onto a placeholder file reads as `f` in readdir.
+desk=() desk_socks=()
+for d in /mnt/wsl/docker-desktop*; do [ -d "$d" ] && desk+=("$d"); done
+if [ "${#desk[@]}" -gt 0 ]; then
+  while IFS= read -r -d '' s; do [ -S "$s" ] && desk_socks+=("$s"); done \
+    < <(find "${desk[@]}" -maxdepth 5 ! -type d -print0 2>/dev/null)
+  while IFS= read -r d; do
+    anc=0
+    while IFS= read -r a; do [[ -n "$a" && "$d/" == "$a/"* ]] && { anc=1; break; }; done <<<"$DESKTOP_DIRS"
+    [ "$anc" -eq 1 ] || uniq_add DESKTOP_DIRS "$d"
+  done < <(for s in "${desk_socks[@]}"; do printf '%s\n' "${s%/*}"; done | sort -u)
+fi
+dh=""; [[ "${DOCKER_HOST:-}" == unix://* ]] && dh=${DOCKER_HOST#unix://}
+while IFS= read -r s; do
+  [ -S "$s" ] && uniq_add DOCKER_SOCKS "$s"
+done < <(printf '%s\n' /run/docker.sock /var/run/docker.sock /run/docker-cli.sock \
+           "$HOME/.docker/run/docker.sock" "$HOME/.docker/desktop/docker.sock" ${dh:+"$dh"}
+         for s in "${desk_socks[@]}"; do [[ "${s##*/}" == docker*.sock ]] && printf '%s\n' "$s"; done)
+# tmux socket dirs are candidates: trap_start checks each per pass, as a server can start mid-audit
+for d in "/tmp/tmux-$UID" ${TMUX_TMPDIR:+"${TMUX_TMPDIR%/}/tmux-$UID"} ${TMUX:+"$(dirname -- "${TMUX%%,*}")"}; do
+  uniq_add TMUX_DIRS "$d"
+done
+[ -d /run/WSL ] && WSL_DIR=/run/WSL
 
 if [ "$FOREIGN" -eq 1 ]; then
   REPO=$(git -C "$REPO_ARG" rev-parse --show-toplevel 2>/dev/null) && [ -n "$REPO" ] \
@@ -269,7 +314,7 @@ if ! "${BW[@]}" true >/dev/null 2>&1; then
   exit 3
 fi
 type -P python3 >/dev/null \
-  || { echo "UNVERIFIED: no python3 for the user-bus trap — no probe was audited" >&2; exit 3; }
+  || { echo "UNVERIFIED: no python3 for the socket trap — no probe was audited" >&2; exit 3; }
 
 AUTO_OUT=0 WORK=""
 if [ -z "$OUT" ]; then
@@ -317,40 +362,77 @@ __dhx_mkdir_log=$PROBE_MKDIR_LOG; unset PROBE_MKDIR_LOG
 mkdir() { printf 'MKDIR-DENIED %s\n' "$*" >> "$__dhx_mkdir_log"; return 1; }
 MKDIRENV
 
-cat > "$WORK/bus-trap.py" <<'BUSTRAP'
-# The user service manager's sockets, as a case inside bwrap sees them: each connection is
-# logged and closed, so a client fails as on a host with no user manager. Binds are relative
-# (chdir first): a long --out path would overflow sun_path's 108 bytes. It exits when its parent
-# does, so an interrupted audit leaves no listener behind.
+cat > "$WORK/sock-trap.py" <<'SOCKTRAP'
+# Out-of-sandbox spawners' sockets, as a case inside bwrap sees them: each connection is logged
+# with its label and closed, so a client fails as on a host where nothing answers. Arguments:
+# <log> then <label> <socket path> pairs. Binds are relative (chdir first): a long --out path
+# would overflow sun_path's 108 bytes. A created dir is 0700 (tmux refuses any other socket dir).
+# It exits when its parent does, so an interrupted audit leaves no listener behind.
 import os, select, socket, sys
-log, root = sys.argv[1], sys.argv[2]
+log, pairs = sys.argv[1], sys.argv[2:]
 parent = os.getppid()
 socks = {}
-for n in ("bus", "systemd/private"):
-    d = os.path.join(root, os.path.dirname(n)); os.makedirs(d, exist_ok=True); os.chdir(d)
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(os.path.basename(n)); s.listen(64)
-    socks[s] = n
+for label, path in zip(pairs[0::2], pairs[1::2]):
+    d = os.path.dirname(path); os.makedirs(d, mode=0o700, exist_ok=True); os.chdir(d)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(os.path.basename(path)); s.listen(64)
+    socks[s] = label
 with open(log, "a", buffering=1) as f:
     open(log + ".ready", "w").close()
     while os.getppid() == parent:
         for s in select.select(list(socks), [], [], 1)[0]:
-            c, _ = s.accept(); f.write("BUS-DIAL %s\n" % socks[s]); c.close()
-BUSTRAP
+            c, _ = s.accept(); f.write("DIAL %s\n" % socks[s]); c.close()
+SOCKTRAP
 
-# bus_trap_start <w> — starts the trap under <w>/xdg (BUS_PID); the pass mounts that dir at
-# BUS_DIR with BUS_MOUNT. bus_trap_stop <w> <dest> stops it and keeps its dial log.
-bus_trap_start() {
-  local i
-  python3 -I "$WORK/bus-trap.py" "$1/bus.log" "$1/xdg" 2>"$1/bus.err" &
-  BUS_PID=$!
-  for ((i = 0; i < 400; i++)); do [ -e "$1/bus.log.ready" ] && break; sleep 0.05; done
-  BUS_MOUNT=(--ro-bind "$1/xdg" "$BUS_DIR")
-  [ -e "$1/bus.log.ready" ] || { kill "$BUS_PID" 2>/dev/null; wait "$BUS_PID" 2>/dev/null; return 1; }
+# trap_start <w> <pass> — starts the trap under <w>/trap (TRAP_PID) and builds TRAP_MOUNT, the
+# mounts and env that put it where the case would find each spawner: the user bus at BUS_DIR,
+# Docker Desktop's dirs hidden then every docker socket trapped, the tmux socket dirs (pass R
+# only for one under /tmp, which T and M hide whole), WSL interop. Passes T and M put TRAP_MOUNT
+# after their --tmpfs /tmp. trap_stop <w> <dest> stops it and keeps its dial log.
+trap_start() {
+  local w="$1" t="$1/trap" i k=0 d n a=() names=()
+  a=(bus "$t/xdg/bus" systemd/private "$t/xdg/systemd/private")
+  TRAP_MOUNT=(--ro-bind "$t/xdg" "$BUS_DIR")
+  while IFS= read -r d; do [ -z "$d" ] || TRAP_MOUNT+=(--tmpfs "$d"); done <<<"$DESKTOP_DIRS"
+  if [ -n "$DOCKER_SOCKS" ]; then
+    a+=(docker "$t/docker.sock")
+    while IFS= read -r d; do [ -z "$d" ] || TRAP_MOUNT+=(--ro-bind "$t/docker.sock" "$d"); done <<<"$DOCKER_SOCKS"
+    TRAP_MOUNT+=(--setenv DOCKER_HOST "unix://${DOCKER_SOCKS%%$'\n'*}")
+  fi
+  TRAP_MOUNT+=(--unsetenv DOCKER_CONTEXT --unsetenv TMUX --unsetenv TMUX_TMPDIR)
+  while IFS= read -r d; do
+    [ -d "$d" ] || continue
+    if [ "$2" != R ]; then case "$d/" in /tmp/*) continue ;; esac; fi
+    k=$((k + 1))
+    # every server socket in the dir gets a trap of its name, and `default` always does
+    mapfile -t names < <({ echo default; find "$d" -maxdepth 1 -type s -printf '%f\n' 2>/dev/null; } | sort -u)
+    for n in "${names[@]}"; do a+=(tmux "$t/tmux$k/$n"); done
+    TRAP_MOUNT+=(--ro-bind "$t/tmux$k" "$d")
+  done <<<"$TMUX_DIRS"
+  if [ -n "$WSL_DIR" ]; then
+    a+=(wsl-interop "$t/wsl/1_interop")
+    TRAP_MOUNT+=(--tmpfs "$WSL_DIR" --ro-bind "$t/wsl/1_interop" "$WSL_DIR/1_interop"
+                 --setenv WSL_INTEROP "$WSL_DIR/1_interop")
+  fi
+  python3 -I "$WORK/sock-trap.py" "$w/dials.log" "${a[@]}" 2>"$w/trap.err" &
+  TRAP_PID=$!
+  for ((i = 0; i < 400; i++)); do [ -e "$w/dials.log.ready" ] && break; sleep 0.05; done
+  [ -e "$w/dials.log.ready" ] || { kill "$TRAP_PID" 2>/dev/null; wait "$TRAP_PID" 2>/dev/null; return 1; }
 }
-bus_trap_stop() {
-  kill "$BUS_PID" 2>/dev/null; wait "$BUS_PID" 2>/dev/null
-  cp "$1/bus.log" "$2" 2>/dev/null || : > "$2"
+trap_stop() {
+  kill "$TRAP_PID" 2>/dev/null; wait "$TRAP_PID" 2>/dev/null
+  cp "$1/dials.log" "$2" 2>/dev/null || : > "$2"
 }
+
+# Capability check of the trap mounts, in each pass's exact shape: a mount bwrap refuses would
+# otherwise read as the case's own non-zero exit.
+cap="$WORK/cap"; mkdir -p "$cap"
+for x in R T; do
+  trap_start "$cap" "$x" || { echo "UNVERIFIED: the socket trap did not come up — no probe was audited" >&2; exit 3; }
+  if [ "$x" = R ]; then "${BW[@]}" "${TRAP_MOUNT[@]}" true >"$cap/err" 2>&1; else "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" true >"$cap/err" 2>&1; fi
+  rc=$?; trap_stop "$cap" /dev/null
+  [ "$rc" -eq 0 ] || { echo "UNVERIFIED: bwrap cannot mount the socket trap for pass $x: $(head -c 300 "$cap/err") — no probe was audited" >&2; exit 3; }
+done
+rm -rf "$cap"
 
 snap() {
   local c="$1"
@@ -394,12 +476,12 @@ audit_one() {
   w=$(mktemp -d "$WORK/r.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/R.verdict"; return; }
   if ! dirty_clone "$w"; then echo "UNVERIFIED clone" > "$o/R.verdict"; rm -rf "$w"; return; fi
   c="$w/$CLONE_NAME"
-  bus_trap_start "$w" || { echo "UNVERIFIED bus trap" > "$o/R.verdict"; rm -rf "$w"; return; }
+  trap_start "$w" R || { echo "UNVERIFIED socket trap" > "$o/R.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$o/R.before" 2>&1
-  ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" "${BUS_MOUNT[@]}" --bind "$w" "$w" --unsetenv TMPDIR \
+  ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" "${TRAP_MOUNT[@]}" --bind "$w" "$w" --unsetenv TMPDIR \
       --chdir "$c" "${run[@]}" "$path" ) > "$o/R.log" 2>&1
   rc=$?; echo "$rc" > "$o/R.rc"
-  bus_trap_stop "$w" "$o/R.bus"
+  trap_stop "$w" "$o/R.dials"
   snap "$c" > "$o/R.after" 2>&1
   if ! cmp -s "$o/R.before" "$o/R.after"; then diff "$o/R.before" "$o/R.after" > "$o/R.diff"; fi
   rm -rf "$w"
@@ -412,13 +494,13 @@ audit_one() {
   # the bootstrap goes inside $w: --tmpfs /tmp hides everything else under /tmp, which is
   # where $WORK lives by default
   cp "$WORK/trace-env.sh" "$w/trace-env.sh"
-  bus_trap_start "$w" || { echo "UNVERIFIED bus trap" > "$o/T.verdict"; rm -rf "$w"; return; }
+  trap_start "$w" T || { echo "UNVERIFIED socket trap" > "$o/T.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$o/T.before" 2>&1
-  ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" "${BUS_MOUNT[@]}" --tmpfs /tmp --bind "$w" "$w" \
+  ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" --bind "$w" "$w" \
       --setenv TMPDIR /tmp --setenv BASH_ENV "$w/trace-env.sh" --setenv PROBE_TRACE_FILE "$w/trace" \
       --chdir "$c" bash "$path" ) > "$o/T.log" 2>&1
   echo "$?" > "$o/T.rc"
-  bus_trap_stop "$w" "$o/T.bus"
+  trap_stop "$w" "$o/T.dials"
   snap "$c" > "$o/T.after" 2>&1
   if [ -s "$w/trace" ]; then trace_verdict "$w/trace" > "$o/T.sites"; else echo "NO_TRACE" > "$o/T.sites"; fi
   rm -rf "$w"
@@ -427,13 +509,13 @@ audit_one() {
   if ! dirty_clone "$w"; then echo "UNVERIFIED clone" > "$o/M.verdict"; rm -rf "$w"; return; fi
   c="$w/$CLONE_NAME"
   cp "$WORK/mkdir-env.sh" "$w/mkdir-env.sh"; : > "$w/mlog"
-  bus_trap_start "$w" || { echo "UNVERIFIED bus trap" > "$o/M.verdict"; rm -rf "$w"; return; }
+  trap_start "$w" M || { echo "UNVERIFIED socket trap" > "$o/M.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$o/M.before" 2>&1
-  ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" "${BUS_MOUNT[@]}" --tmpfs /tmp --bind "$w" "$w" \
+  ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp "${TRAP_MOUNT[@]}" --bind "$w" "$w" \
       --setenv TMPDIR /tmp --setenv BASH_ENV "$w/mkdir-env.sh" --setenv PROBE_MKDIR_LOG "$w/mlog" \
       --chdir "$c" bash "$path" ) > "$o/M.log" 2>&1
   echo "$?" > "$o/M.rc"
-  bus_trap_stop "$w" "$o/M.bus"
+  trap_stop "$w" "$o/M.dials"
   snap "$c" > "$o/M.after" 2>&1
   cp "$w/mlog" "$o/M.mlog"
   rm -rf "$w"
@@ -457,19 +539,28 @@ m_verdict() {
   printf '%s' "$why"
 }
 
-# bus_note <probe-out-dir> — which passes dialed the user-bus trap, and which sockets, or nothing.
-bus_note() {
+# trap_note <probe-out-dir> — which passes dialed a trap, and which sockets, or nothing.
+trap_note() {
   local o="$1" x s note=""
   for x in R T M; do
-    [ -s "$o/$x.bus" ] || continue
-    s=$(awk '{print $2}' "$o/$x.bus" | sort -u | paste -sd, -)
+    [ -s "$o/$x.dials" ] || continue
+    s=$(awk '{print $2}' "$o/$x.dials" | sort -u | paste -sd, -)
     note="${note:+$note; }pass $x: $s"
   done
   printf '%s' "$note"
 }
-busskip() { printf 'skip %s: dialed the user service manager (%s), which the audit hides — its result here is not its real path, not measured in this environment' "$1" "$2"; }
-export -f audit_one snap dirty_clone trace_verdict bus_trap_start bus_trap_stop
+# trapskip <case> <note> — the skip line, naming each spawner the note's labels stand for.
+trapskip() {
+  local what="" w
+  for w in "bus|systemd/private:the user service manager" "docker:the Docker daemon" \
+           "tmux:a tmux server" "wsl-interop:WSL interop (a Windows process)"; do
+    [[ "$2" =~ (: |,)(${w%%:*})(,|;|$) ]] && what="${what:+$what, }${w#*:}"
+  done
+  printf 'skip %s: dialed %s (%s), which the audit hides — its result here is not its real path, not measured in this environment' "$1" "${what:-a trapped socket}" "$2"
+}
+export -f audit_one snap dirty_clone trace_verdict trap_start trap_stop
 export REPO OUT WORK SRC_NAMES PER_PROBE_TIMEOUT CLONE_NAME PEER_EDITS CLONE_SHA BUS_DIR
+export DOCKER_SOCKS DESKTOP_DIRS TMUX_DIRS WSL_DIR
 export BW_STR="${BW[*]}"
 # BW is an array; rebuild it inside the xargs children from the exported string (no spaces
 # inside any element).
@@ -488,7 +579,7 @@ for p in "${PROBES[@]}"; do
     rrc=$(cat "$o/R.rc"); lim="pass R only ($(cat "$o/R-only") case: passes T and M are bash-only, not run)"
     if [ -f "$o/R.diff" ]; then line="RED $p: wrote into the clone it ran from under a failed mktemp (see $o/R.diff)"; red=1
     elif [ "$rrc" = 124 ]; then line="UNVERIFIED $p: timed out in pass R (rc=124)"; unver=1
-    elif bus=$(bus_note "$o") && [ -n "$bus" ]; then line=$(busskip "$p" "$bus")
+    elif dial=$(trap_note "$o") && [ -n "$dial" ]; then line=$(trapskip "$p" "$dial")
     elif [ "$rrc" = 0 ]; then
       if [ -n "${ALLOW[$p]:-}" ]; then line="partial $p: exit 0 under rotmp, allowlisted — ${ALLOW[$p]}; $lim"
       elif grep -qE "$ASSERT_RE" "$o/R.log"; then line="partial $p: exit 0 under rotmp, clone untouched, asserts; $lim"
@@ -509,7 +600,7 @@ for p in "${PROBES[@]}"; do
       line="UNVERIFIED $p: timed out or left no trace (R rc=$rrc, T rc=$trc, M rc=$mrc)"; unver=1
     elif mline=$(m_verdict "$o") && [ -n "$mline" ]; then
       line="RED $p: pass M (mkdir fails): $mline"; red=1
-    elif bus=$(bus_note "$o") && [ -n "$bus" ]; then line=$(busskip "$p" "$bus")
+    elif dial=$(trap_note "$o") && [ -n "$dial" ]; then line=$(trapskip "$p" "$dial")
     elif [ "$rrc" = 0 ]; then
       if [ -n "${ALLOW[$p]:-}" ]; then line="ok $p: exit 0 under rotmp, allowlisted — ${ALLOW[$p]}"
       elif [ "${count:-0}" -gt 0 ]; then

@@ -22,11 +22,20 @@
 #                                  /run/user/$UID/bus) → reaches neither under the audit, in any
 #                                  pass, and is a named skip; a positive control first shows the
 #                                  same case reaching it under the pre-2026-10-15 bwrap flags
-#                                  (where no user bus answers here, those checks are SKIP).
-# Nothing here starts a unit: both reads are queries.
+#                                  (where no user bus answers here, those checks are SKIP);
+# and the other spawners a socket path reaches:
+#   checks/int/probe-spawners.sh   reads a tmux server (`list-sessions`, by -S path and by the
+#                                  default socket), the Docker daemon (`docker version`, by -H path
+#                                  and by env) and WSL interop (a connect that sends nothing, which
+#                                  a live server holds open) → reaches none under the audit, in any
+#                                  pass; pass R logs each one's trap and the skip line names it.
+#                                  The positive control under the old flags shows which answer this
+#                                  host; one that does not is SKIP.
+# Nothing here starts a unit, a container, a tmux window or a Windows process: every read is a query.
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.
 #
-# Backs docs/decisions.md 2026-10-15 "audit-probe-fixtures.sh audits a foreign repo" row.
+# Backs docs/decisions.md 2026-10-15 "audit-probe-fixtures.sh audits a foreign repo" row and the two
+# 2026-10-15 rows that cut out-of-sandbox spawners (the user service manager; Docker, tmux, interop).
 # SAFE_FOR_LIVE: yes   (everything runs in mktemp repos; the audit clones THOSE repos under bwrap)
 # HERMETIC_TIER: yes   (~15 s wall, measured 2026-10-15)
 set -uo pipefail
@@ -82,6 +91,41 @@ except OSError as e:
 " 2>&1)
 case "$r" in OK*) echo "BUS-REACHED path: ${r:0:40}" ;; *) echo "BUS-UNREACHED path: ${r:0:80}" ;; esac
 echo "PASS: 1"'
+# Reads only: `tmux list-sessions`, `docker version`, and an interop connect that sends nothing
+# (a live interop server holds it open; the audit's trap closes it).
+cat > "$F/checks/int/probe-spawners.sh" <<'CASE'
+#!/usr/bin/env bash
+set -uo pipefail
+say() { if [ "$2" = 0 ] && [ -n "$4" ]; then echo "SPAWNER-REACHED $1: ${4:0:60}"; else echo "SPAWNER-UNREACHED $1: ${4:0:80}"; fi; }
+if type -P tmux >/dev/null; then
+  o=$(timeout 10 tmux -S "/tmp/tmux-$(id -u)/default" list-sessions 2>&1); say "tmux path" $? - "$o"
+  o=$(timeout 10 tmux list-sessions 2>&1); say "tmux env" $? - "$o"
+fi
+if type -P docker >/dev/null; then
+  o=$(timeout 15 docker -H unix:///var/run/docker.sock version --format '{{.Server.Version}}' 2>&1); say "docker path" $? - "$o"
+  o=$(timeout 15 docker version --format '{{.Server.Version}}' 2>&1); say "docker env" $? - "$o"
+fi
+timeout 30 python3 -I -c '
+import glob, os, socket
+def held(p):
+    s = socket.socket(socket.AF_UNIX); s.settimeout(2)
+    try:
+        s.connect(p)
+        try: return "EOF" if not s.recv(64) else "DATA"
+        except socket.timeout: return "HELD"
+    except OSError as e: return str(e)
+    finally: s.close()
+e = os.environ.get("WSL_INTEROP")
+r = held(e) if e else "WSL_INTEROP unset"
+print(("SPAWNER-REACHED" if r == "HELD" else "SPAWNER-UNREACHED") + " interop env: " + r)
+r = "no /run/WSL socket"
+for p in sorted(glob.glob("/run/WSL/*_interop")):
+    r = held(p)
+    if r == "HELD": break
+print(("SPAWNER-REACHED" if r == "HELD" else "SPAWNER-UNREACHED") + " interop path: " + r)
+'
+echo "PASS: 1"
+CASE
 printf 'console.log("  PASS: node case");\n' > "$F/checks/js/test-node.cjs"
 printf 'process.exitCode = 0;\n' > "$F/checks/js/test-hollow.cjs"
 ( cd "$F" && git init -q && git config user.email probe@example.invalid && git config user.name probe \
@@ -182,6 +226,38 @@ else
   if [[ "$rc4" -eq 0 && "$last4" == "audit-probe-fixtures: GREEN — 1 probes (1 skipped in this environment, not measured: checks/int/probe-bus.sh)"* ]]; then
     ok "[bus] the GREEN line names the bus-dialing case as skipped"
   else bad "[bus] the GREEN line names the skip" "got: rc $rc4, $last4"; fi
+fi
+
+# The other spawners. The positive control, again under the old flags, shows which ones answer
+# this host (tmux, docker, interop — each one that does not is SKIP); the audit must cut every one,
+# by path and by env, in every pass, and name each in the case's skip line.
+ctl=$(cd "$F" && timeout 120 "${BW[@]}" --chdir "$F" bash checks/int/probe-spawners.sh 2>&1)
+kinds=() names=() labels=()
+for k in "tmux:a tmux server:tmux" "docker:the Docker daemon:docker" "interop:WSL interop:wsl-interop"; do
+  IFS=: read -r kind name label <<<"$k"
+  if [[ "$ctl" == *"SPAWNER-REACHED $kind "* ]]; then
+    ok "[spawners] positive control: under the old flags the planted case reaches $name ($(grep -c "^SPAWNER-REACHED $kind " <<<"$ctl") of 2 reads)"
+    kinds+=("$kind"); names+=("$name"); labels+=("$label")
+  else echo "SKIP [spawners] $name does not answer this host, so the planted case cannot show the audit hides it: $(grep "^SPAWNER-UNREACHED $kind " <<<"$ctl" | tr '\n' ' ' | cut -c1-160)"
+  fi
+done
+if [[ "${#kinds[@]}" -gt 0 ]]; then
+  OUT5="$W/out5"
+  bash "$AUDIT" --repo "$F" -j 1 --out "$OUT5" checks/int/probe-spawners.sh > "$W/audit5.log" 2>&1
+  rc5=$?; last5=$(tail -n1 "$W/audit5.log"); b="$OUT5/checks/int/probe-spawners.sh"
+  logs=$(cat "$b/R.log" "$b/T.log" "$b/M.log" 2>/dev/null)
+  if [[ -n "$logs" && "$logs" != *"SPAWNER-REACHED"* ]]; then
+    ok "[spawners] under the audit the case reaches no spawner in any pass, by path or by env"
+  else bad "[spawners] the case reached a spawner under the audit" "$(grep '^SPAWNER-REACHED' <<<"$logs" | head -6)"; fi
+  v=$(verdict checks/int/probe-spawners.sh "$OUT5/summary.txt")
+  for i in "${!kinds[@]}"; do
+    if [[ "$v" == "skip "* && "$v" == *"${names[i]}"* ]] && grep -qx "DIAL ${labels[i]}" "$b/R.dials" 2>/dev/null; then
+      ok "[spawners] pass R logged the dial of ${names[i]}'s trap, and the skip line names it"
+    else bad "[spawners] ${names[i]}: a logged dial and a named skip" "got: ${v:-<no verdict line>}" "R.dials: $(sort -u "$b/R.dials" 2>/dev/null | tr '\n' ' ')"; fi
+  done
+  if [[ "$rc5" -eq 0 && "$last5" == "audit-probe-fixtures: GREEN — 1 probes (1 skipped in this environment, not measured: checks/int/probe-spawners.sh)"* ]]; then
+    ok "[spawners] the GREEN line names the spawner-dialing case as skipped"
+  else bad "[spawners] the GREEN line names the skip" "got: rc $rc5, $last5"; fi
 fi
 
 echo ""
