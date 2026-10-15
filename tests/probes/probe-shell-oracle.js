@@ -44,8 +44,9 @@
 //    2026-10-14 failed-exec row (an `exec` the shell survived used up its own record:
 //    .planning/backlog/2026-10-14-shell-oracle-failed-exec-cuts-in-place-image-early.md); the
 //    2026-10-15 fd-247 write-order rows (each record placed by its own write(2): a missed call's record
-//    launches no later literal:
-//    .planning/backlog/2026-10-14-shell-oracle-missed-call-before-an-untraced-literal-lends-its-record.md);
+//    launches no later literal, a not-found `exec` cuts no image:
+//    .planning/backlog/2026-10-14-shell-oracle-missed-call-before-an-untraced-literal-lends-its-record.md,
+//    .planning/backlog/2026-10-14-shell-oracle-not-found-exec-record-taken-by-later-exec.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -1466,6 +1467,40 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       const { x: xF, t: tF } = TW(WO([...ev.slice(0, 4), ['w', 101, `${N(100, 1, P)}case x in\n`], ...ev.slice(4)]));
       eq(xF.indexOf(tF.launch.get(102)), 1, 'write order: where the parent\'s order is unknown the record-order rules answer (the queue\'s first record)');
     }
+    // [exec] The not-found-exec brief: under execfail an `exec` whose PATH lookup found nothing makes no
+    // execve; its record spells the later successful run, which before the channel took it as its own
+    // and cut the image there — the runtime function `f` and its git read as the string's.
+    {
+      // An image that wrote no record before its exec has no in-place record from an older image: the
+      // last record written belongs to the image the previous exec replaced.
+      {
+        const { x, t } = TW(WO([BASH, w(100, 'exec bash'), ['x', 100, '/usr/bin/bash', ['bash']], ['x', 100, '/usr/bin/bash', ['bash']]]));
+        const ex = t.st.procs.get(100).execs.filter((e) => e.ok);
+        eq([x.indexOf(t.inPlaceRecord(100, ex[1])), t.inPlaceRecord(100, ex[2])], [0, null],
+          'write order: a shell exec\'d by an image that wrote nothing takes no record of the image before it');
+      }
+      const FN = { top: 100, src: 'environment', fn: 'f' };
+      const head = (lit) => [BASH, w(100, 'shopt -s execfail'),
+        ...(lit ? [] : [['c', 100, 101], w(101, 'cat body', { sub: 1, top: 100, depth: 2 }), ['x', 101, '/usr/bin/cat', ['cat', 'body']], w(100, "eval 'f(){ git --version; }'")]),
+        w(100, 'P=/usr/bin'), w(100, 'PATH=/nonexistent')];
+      const tail = (lit) => [w(100, 'PATH=/usr/bin'), w(100, 'f'), w(100, 'git --version', lit ? { top: 100, fn: 'f' } : FN), ['c', 100, 102], ['x', 102, '/usr/bin/git', ['git', '--version']]];
+      for (const [what, rec, execs] of [
+        ['`exec env bash`', 'exec env bash', [['x', 100, '/usr/bin/env', ['env', 'bash']], ['x', 100, '/usr/local/bin/bash', ['bash'], true], ['x', 100, '/usr/bin/bash', ['bash']]]],
+        ['`exec bash`', 'exec bash', [['x', 100, '/usr/bin/bash', ['bash']]]],
+      ]) {
+        const c = `shopt -s execfail; eval "$(cat body)"; P=$PATH; PATH=/nonexistent; ${rec}; PATH=$P; f; ${rec} <<< ':'`;
+        const cmds = [[['shopt', '-s', 'execfail']], [['cat', 'body'], ['$()'], '0.1'], [['eval', '']], [['bash']], [['f']], [['bash']], [[':'], ['bash <<<'], '0.2']];
+        const evX = [...head(false), w(100, rec), ...tail(false), w(100, rec), ...execs, w(100, ':')];
+        eq(runW(c, cmds, WO(evX)), [], `write order: a runtime function called after a not-found ${what} (execfail, no execve) runs the file's text`);
+        eq(runW(c, cmds, WO(evX, { writes: false })), ['miss-exec:git'], `write order: control — without the writes, the not-found ${what}'s record still cuts the image early`);
+        const { x, t } = TW(WO(evX));
+        eq(x.filter((r) => r.pid === 100).map((r) => t.images.of.get(r)).slice(-2), ['100:0', `100:${execs.length === 1 ? 1 : 2}`],
+          `write order: the image a not-found ${what} precedes is cut at the successful exec's own record`);
+        const lit = [...head(true), w(100, rec), ...tail(true), w(100, rec), ...execs, w(100, ':')];
+        eq(runW(c.replace('eval "$(cat body)"', 'f(){ git --version; }'), [[['shopt', '-s', 'execfail']], [['bash']], [['f']], [['bash']], [[':'], ['bash <<<'], '0.1']], WO(lit)), ['miss-exec:git'],
+          `write order: control — a literal \`f(){ git --version; }\` before a not-found ${what} is judged`);
+      }
+    }
   }
   // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
   const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
@@ -1896,6 +1931,12 @@ async function sandboxSections() {
         ['fx-none', "shopt -s execfail; eval \"$(cat body)\"; f; exec /usr/bin/env bash <<< ':'", [], 'control — the same with no failed exec'],
         ['fx-literal', "shopt -s execfail; f(){ git --version; }; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'", ['miss-exec:git'], 'control — a literal `f(){ git --version; }`'],
         ['fx-bash', "shopt -s execfail; eval \"$(cat body)\"; exec /missing/bash; f; exec /usr/bin/bash <<< ':'", [], 'a runtime function called after a failed `exec /missing/bash` (no wrapper)'],
+        // An `exec` whose PATH lookup found nothing makes no execve (fd-247 write-order row, 2026-10-15): the
+        // successful run's record is the image's last record written before its execve.
+        ['nx-env', "shopt -s execfail; eval \"$(cat body)\"; P=$PATH; PATH=/nonexistent; exec env bash; PATH=$P; f; exec env bash <<< ':'", [], 'a runtime function called after a not-found `exec env bash`'],
+        ['nx-bash', "shopt -s execfail; eval \"$(cat body)\"; P=$PATH; PATH=/nonexistent; exec bash; PATH=$P; f; exec bash <<< ':'", [], 'a runtime function called after a not-found `exec bash`'],
+        ['nx-env-literal', "shopt -s execfail; f(){ git --version; }; P=$PATH; PATH=/nonexistent; exec env bash; PATH=$P; f; exec env bash <<< ':'", ['miss-exec:git'], 'control — a literal `f(){ git --version; }` before a not-found `exec env bash`'],
+        ['nx-bash-literal', "shopt -s execfail; f(){ git --version; }; P=$PATH; PATH=/nonexistent; exec bash; PATH=$P; f; exec bash <<< ':'", ['miss-exec:git'], 'control — a literal `f(){ git --version; }` before a not-found `exec bash`'],
       ]) {
         const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'body', 'f(){ git --version; }\n']] }, 5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
