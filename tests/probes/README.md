@@ -147,6 +147,20 @@ setup is gated".
 literal `/tmp` template. That covers the tier as a whole; the per-probe gates cover a probe run by hand
 and a root that fails after the preflight.
 
+## A width assertion measures the wording, not the fixture root
+
+A reason that names a fixture path inherits the caller's `$TMPDIR` length. Measured raw, a
+76-column cell measures the session that ran it: a lane `TMPDIR` (`/tmp/claude-lane-<pid>`) redded
+`probe-cold-return-gate.sh` `[2]` on 2026-10-14, and `probe-shell-commands.js` reds its two width
+cells from a `TMPDIR` of about 40 characters. A red from that blocks every probe-touching commit from
+the affected session, and check #8d refuses `DHX_RED_COMMIT` for it as an inherited red. Before
+measuring, replace each fixture root with a short placeholder (`/T`), as given and realpath'd. The
+replacement only shortens lines, so a line that is long for its own wording still reds. If the
+production path is itself wider than the ceiling, the emitter should put it alone on its own line,
+and the probe should assert that layout (`[2] stage path sits alone on its own line`) instead of
+exempting the path silently. To check a probe, run it under `TMPDIR=/tmp` and under an 80-character
+`TMPDIR`. Results that differ mean the cell depends on `TMPDIR`.
+
 ## A guard has two layers, and either can be a spelling
 
 The section above says run a negative control. This one is the gap *past* it: on **2026-09-17 three

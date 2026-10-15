@@ -126,10 +126,19 @@ case "$REASON" in *"/clear"*"/compact"*) ok '[2] reason states both fork options
 case "$REASON" in *"observed write bucket"*) ok '[2] TTL labelled observed' ;; *) bad '[2] TTL labelled observed' ;; esac
 case "$REASON" in *"↑ restores your prompt"*) ok '[2] reason gives the ↑ resend path' ;; *) bad '[2] reason gives the ↑ resend path' ;; esac
 case "$REASON" in *erased*) bad '[2] reason no longer claims the prompt was erased' ;; *) ok '[2] reason no longer claims the prompt was erased' ;; esac
-# Renderer ceiling: <=76 cols, no emoji/PUA (terminal-constraints.md).
+# Renderer ceiling: <=76 cols, no emoji/PUA (terminal-constraints.md). Width is
+# measured with the fixture root shortened to /T: the stage path's length is the
+# caller's $TMPDIR, not the hook's wording (a lane TMPDIR redded this cell,
+# 2026-10-14). Shortening never lengthens a line, so over-long wording still reds.
+# The path itself is exempt by design: production's
+# ~/.cache/dhx/cold-return-stage-<uuid>.txt runs ~80 cols, so the hook puts it
+# alone on its own line, copyable — pinned by the cell before the width check.
 printf '%s\n' "$REASON" > "$TMPROOT/cold/reason"
-WIDE=$(awk 'length($0) > 76 {c++} END {print c+0}' "$TMPROOT/cold/reason")
-check '[2] every reason line <= 76 cols' "$WIDE" 0
+check '[2] stage path sits alone on its own line' "$(grep -cxF -- "$STAGE" "$TMPROOT/cold/reason")" 1
+WIDE=$(R="$TMPROOT" awk 'BEGIN { r = ENVIRON["R"] }
+  { while ((i = index($0, r)) > 0) $0 = substr($0, 1, i - 1) "/T" substr($0, i + length(r)) }
+  length($0) > 76 { c++ } END { print c + 0 }' "$TMPROOT/cold/reason")
+check '[2] every reason line <= 76 cols (fixture root as /T)' "$WIDE" 0
 check '[2] no emoji / PUA in reason' \
   "$(LC_ALL=C grep -cP '[\x{1F300}-\x{1FAFF}\x{E000}-\x{F8FF}]' "$TMPROOT/cold/reason" 2>/dev/null || echo 0)" 0
 

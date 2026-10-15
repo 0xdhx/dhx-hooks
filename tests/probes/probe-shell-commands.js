@@ -37,6 +37,16 @@ try { sc = require(path.join(LIB, 'shell-commands.js')); } catch (e) {
   process.exit(1);
 }
 try { dr = require(path.join(LIB, 'deny-rules.js')); } catch { dr = null; }
+// Widest reason line with each fixture root (as given and realpath'd) shortened to /T. The
+// deny reasons name the fixture settings path, so raw widths measured the caller's $TMPDIR
+// (a 40-char TMPDIR redded both 76-column cells, 2026-10-14). Shortening never lengthens a
+// line, so a line long for its own wording still reds.
+const widest = (reason, ...roots) => {
+  let s = reason;
+  const all = [...new Set(roots.flatMap((d) => [d, fs.realpathSync(d)]))].sort((a, b) => b.length - a.length);
+  for (const r of all) s = s.split(r).join('/T');
+  return Math.max(...s.split('\n').map((l) => l.length));
+};
 
 let pass = 0;
 let fail = 0;
@@ -460,8 +470,8 @@ if (dr) {
   const v = dr.evaluate("bash -c 'git push --force x'", env(settings));
   ok('reason names the rule and the via chain', v && /Bash\(git push --force \*\)/.test(v.reason) && /bash -c/.test(v.reason),
     v && v.reason.split('\n')[0]);
-  ok('reason lines fit 76 columns', v && v.reason.split('\n').every((l) => l.length <= 76),
-    v && String(Math.max(...v.reason.split('\n').map((l) => l.length))));
+  ok('reason lines fit 76 columns (fixture root as /T)', v && widest(v.reason, tmp) <= 76,
+    v && String(widest(v.reason, tmp)));
   fs.rmSync(tmp, { recursive: true, force: true });
 } else {
   fail++;
@@ -821,8 +831,8 @@ if (dr) {
   ev2('a head that starts with a literal variable resolves', `c=gi; bash -c 'c=gi; \${c}t push --force x'`, 'rule');
   ev2('"$T/x.sh" head with T literal: a script file (residual)', `T=/tmp/w; eval '"$T/run.sh" --force'`, null);
   const v2 = dr.evaluate("bash -c 'git push $F x'", { DHX_DENY_SETTINGS: st, HOME: os.homedir(), DHX_DENY_MANAGED_DIR: NO_MANAGED });
-  ok('unknown-argument reason names the rule and fits 76 columns',
-    v2 && /git push --force \*/.test(v2.reason) && v2.reason.split('\n').every((l) => l.length <= 76), v2 && v2.reason);
+  ok('unknown-argument reason names the rule and fits 76 columns (fixture root as /T)',
+    v2 && /git push --force \*/.test(v2.reason) && widest(v2.reason, tmp2) <= 76, v2 && v2.reason);
   fs.rmSync(tmp2, { recursive: true, force: true });
 }
 
