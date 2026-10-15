@@ -1,0 +1,1 @@
+Sentinel target for the cross-repo executable-triggers canary (XR-43 D-09/D-25): the daily sentinel stages an appended line here and always aborts the commit, so this file never changes in history. Do not edit or delete.

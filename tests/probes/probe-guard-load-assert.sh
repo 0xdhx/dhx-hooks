@@ -61,10 +61,14 @@ _assert() { if [[ "$2" == "$3" ]]; then echo "OK   $1"; PASSED=$((PASSED+1));
             else echo "FAIL $1 (expected [$2], got [$3])"; FAILED=$((FAILED+1)); fi; }
 
 # Fixture manifest — two recognisable guard basenames, one of them nested in a second entry
-# so the flattening over .hooks[] is exercised rather than assumed.
+# so the flattening over .hooks[] is exercised rather than assumed. The `Read|Bash` http
+# group (no `command`, the XR-43 trigger notice's shape) must be skipped, not crash the
+# enumeration: before 2026-10-14 `sub` on its null command emptied GUARDS and the warning
+# fell back to "manifest unreadable" ([5b], [16e]).
 MANIFEST="$TMP/hooks.json"
 cat > "$MANIFEST" <<'JSON'
 {"hooks":{"PreToolUse":[
+  {"matcher":"Read|Bash","hooks":[{"type":"http","url":"http://127.0.0.1:8936/pretooluse","timeout":0.1}]},
   {"matcher":"Read|Grep|Bash","hooks":[{"type":"command","command":"node \"$HOME/.claude/hooks/fixture-key-guard.js\""}]},
   {"matcher":"Bash","hooks":[
      {"type":"command","command":"bash \"$HOME/.claude/hooks/fixture-destructive-guard.sh\""},
@@ -120,6 +124,8 @@ CTX=$(jq -r '.hookSpecificOutput.additionalContext // ""' <<<"$OUT" 2>/dev/null)
 _assert "[5] warning NAMES the absent guards, not just a registry state" "yes" \
   "$(grep -q 'fixture-key-guard.js' <<<"$CTX" && grep -q 'fixture-destructive-guard.sh' <<<"$CTX" \
      && grep -q 'fixture-worktree-guard.sh' <<<"$CTX" && echo yes || echo no)"
+_assert "[5b] ... a command-less (http) hook in the manifest does not degrade it to 'manifest unreadable'" "no" \
+  "$(grep -q 'manifest unreadable' <<<"$CTX" && echo yes || echo no)"
 _assert "[6] enumeration is PreToolUse-scoped (no SessionStart entry leaks in)" "no" \
   "$(grep -q 'session-start.sh' <<<"$CTX" && echo yes || echo no)"
 
@@ -188,6 +194,8 @@ OUT=$(_fire "$DEAD")
 CTX4=$(jq -r '.hookSpecificOutput.additionalContext // ""' <<<"$OUT" 2>/dev/null)
 _assert "[16c] ... prompt 2 WARNS and names the absent guards (no later than prompt 2)" "yes" \
   "$(grep -q 'fixture-key-guard.js' <<<"$CTX4" && grep -q 'fixture-destructive-guard.sh' <<<"$CTX4" && echo yes || echo no)"
+_assert "[16e] ... names the third guard too and never says 'manifest unreadable'" "yes" \
+  "$(grep -q 'fixture-worktree-guard.sh' <<<"$CTX4" && ! grep -q 'manifest unreadable' <<<"$CTX4" && echo yes || echo no)"
 _assert "[16d] ... prompt 3 silent (first-sight)" "" "$(_fire "$DEAD")"
 
 # --- [17] the concurrency premise: the prompt's own record lands only AFTER the hook ran ---
