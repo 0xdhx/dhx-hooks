@@ -18,7 +18,7 @@ opened and closed per write so a SIGKILL loses nothing already written:
 
     start                    plugin configured
     collected <n>            items left after deselection
-    item <nodeid>            one per collected item, written in one batch
+    item <nodeid>            one per item the run loop starts with, in one batch
     deselected <n>           items deselected (config -m/-k, --lf, …)
     begin <nodeid>           a test's setup phase reported (any outcome)
     ran                      a test's call phase executed (pass or fail)
@@ -42,11 +42,21 @@ writing too would record each test twice and add a `start` per worker, which
 the gate reads as a nested session (measured 2026-10-14, xdist 3.8: `-n 2` →
 3 starts, 12 `ran` for 6 tests).
 Only stable hook names are used (pytest_runtest_logreport, pytest_collectreport,
-pytest_deselected, pytest_collection_finish, pytest_sessionfinish), all present
-with these argument names from pytest 6.0 through 8.x.
+pytest_deselected, pytest_collection_finish, pytest_runtestloop,
+pytest_sessionfinish), all present with these argument names from pytest 6.0
+through 8.x.
+
+The `item` lines are written when the run loop starts, not at collection
+finish: a conftest wrapper around pytest_collection_finish can still change
+session.items after every implementation of that hook ran (2026-10-14 close
+review, round 5). Code inside the pytest process can also write this record
+directly, so it is trusted, not defended against: the record is a witness of
+what pytest did, not a seal against the suite's own plugins.
 """
 
 import os
+
+import pytest
 
 _path = os.environ.get("DHX_TEST_GATE_OBS") or None
 _root = None
@@ -94,7 +104,15 @@ def pytest_deselected(items):
 
 def pytest_collection_finish(session):
     _write("collected %d" % len(session.items))
-    _write_many("item %s" % it.nodeid for it in session.items)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtestloop(session):
+    # The items the loop will run, after every collection hook (wrappers
+    # included). An xdist controller's list is empty: nothing is written and
+    # the gate falls back to counting there.
+    if session.items:
+        _write_many("item %s" % it.nodeid for it in session.items)
 
 
 def pytest_collectreport(report):

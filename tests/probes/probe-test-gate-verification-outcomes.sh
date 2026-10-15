@@ -533,6 +533,21 @@ else
   echo "SKIP [19d] real pytest-subtests not installed (the synthetic cell above covers the record shape)"
 fi
 
+# [19e] a conftest wrapper adds a test to session.items AFTER pytest_collection_finish's
+# implementations ran (the observer's snapshot point until round 5); that test exits 0
+# in fixture setup, before its setup report. The items are now snapshotted when the
+# run loop starts (2026-10-14 close review, round 5). Control: the late test passes → silent.
+new_repo P r19e
+printf 'import pytest\n_held = []\ndef pytest_collection_modifyitems(items):\n    for it in list(items):\n        if it.name == "test_late":\n            items.remove(it)\n            _held.append(it)\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_collection_finish(session):\n    yield\n    session.items.extend(_held)\n' > "$P/tests/conftest.py"
+printf 'import pytest\n@pytest.fixture\ndef bye():\n    pytest.exit("r19e", returncode=0)\ndef test_first():\n    pass\ndef test_late(bye):\n    pass\n' > "$P/tests/test_r19e.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19e
+run_gate "$P" r19e
+assert_notice "tests it collected in the suite finished, so the run stopped early" "[19e] a test added after collection_finish that never began → incomplete notice"
+printf 'def test_first():\n    pass\ndef test_late():\n    pass\n' > "$P/tests/test_r19e.py"
+git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r19e-control
+run_gate "$P" r19f
+assert_silent_allow "[19e] control: the late-added test runs and passes → silent"
+
 # ----------------------------------------------------------------------------
 # [20] a written failing test the scope never collects (testpaths = tests; a
 # root conftest write skips the selection) is named, not passed silently.
