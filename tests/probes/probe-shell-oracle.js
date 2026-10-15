@@ -1491,6 +1491,19 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       const evR = [BASH, w(100, '. ./lib.sh'), w(100, 'env', { ...L2, depth: 2 }), w(100, 'unset -f env', { src: './lib.sh', fn: 'env', top: 100, depth: 2 }),
         w(100, 'env git --version', { src: './lib.sh', fn: 'env', top: 100, depth: 2 }), ...GIT(102)];
       eq(TW(WO(evR)).t.unresolved.get(102), { why: 'lost', by: { pid: 102, why: 'recursion' } }, 'write order: an ambiguous recursive record last before a record-less child is the poison, never its launch');
+      // A record naming PS4 turns the launch channel off for the case: a `$( )` in PS4 forks with no record
+      // anywhere, right after the previous record (close review round 3, 2026-10-15: past an earlier
+      // ambiguous recursive record, such a fork took a sourced null-body call's record and git hid).
+      const F3 = { src: './lib.sh', fn: 'env', top: 100, depth: 2 };
+      const ev3 = [BASH, w(100, "PS4='$([[ -f ready ]] && exec env git --version >/dev/null; :)'"), w(100, '. ./lib.sh'), w(100, 'env', { ...L2, depth: 2 }),
+        w(100, 'unset -f env', F3), w(100, 'env git --version', F3), w(100, 'env git --version', { ...L2, depth: 2 }), ...GIT(102), w(100, ':')];
+      eq(runW(". ./lib.sh; :", [[['.', './lib.sh']], [[':']]], WO(ev3)), ['miss-exec:git'], 'write order: once a record names PS4, no launch is read from the order (an untraced PS4 fork stays judged)');
+      eq(runW(". ./lib.sh; :", [[['.', './lib.sh']], [[':']]], WO(ev3.filter((e, i) => i !== 1))), [],
+        'write order: control — the same trace with no record naming PS4 reads the order (the sourced call launches it: `script`)');
+      // The record must be the parent's current image's: a fork of a bash exec'd in place with no record of
+      // its own since (`exec -a sh bash -c …`, untraced) takes none of the replaced image's records.
+      const evI = [BASH, w(100, '. ./lib.sh'), w(100, 'env git --version', { ...L2, depth: 2 }), ['x', 100, '/usr/bin/bash', ['sh', '-c', 'env git --version']], ...GIT(102)];
+      eq(TW(WO(evI)).t.launch.has(102), false, 'write order: a fork of a freshly exec\'d image takes no record of the image it replaced');
       // An unknown order: the record-order rules answer (here the queue's first record — the residual).
       const { x: xF, t: tF } = TW(WO([...ev.slice(0, 4), ['w', 101, `${N(100, 1, P)}case x in\n`], ...ev.slice(4)]));
       eq(xF.indexOf(tF.launch.get(102)), 1, 'write order: where the parent\'s order is unknown the record-order rules answer (the queue\'s first record)');
@@ -1883,6 +1896,7 @@ async function sandboxSections() {
         ['wo-async-visible', '. ./lib.sh; { exec env git --version; } & wait', 'env git --version < ./missing\n', true, 'control — the same with its record in the log'],
         ['wo-ps4-comsub', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null)\'"$PS4"; . ./lib.sh; :', 'env git --version < ./missing; > ready\n', true, 'a PS4 `$( )` that execs `env git` after a sourced command whose redirection failed (close review round 2)'],
         ['wo-ps4-after-call', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null)\'"$PS4"; . ./lib.sh; :', 'env git --version < ./missing; env(){ > nullfn.out; }; env git --version; > ready\n', true, 'a PS4 `$( )` that execs `env git` right after a sourced null-body call, after a failed fork (the channel never answers past `lost`)'],
+        ['wo-ps4-past-ambiguous', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$PS4"; . ./lib.sh; :', 'env(){ unset -f env; env(){ > f; }; env git --version; }\nenv\nenv(){ > ready; }\nenv git --version\n', true, 'a PS4 `$( )` fork after an ambiguous recursive record and a sourced null-body call (close review round 3)'],
         ['wo-ps4-comsub-ctl', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null)\'"$PS4"; . ./lib.sh; :', 'env git --version; > ready\n', true, 'control — the same after a sourced command that ran'],
         ['rec-unset-hide', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; env(){ unset -f env; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'a literal `env bash -c` after a sourced function `env` that unset itself and ran the program'],
         ['rec-unset-nested', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; g(){ unset -f env; }; env(){ g; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'the same, unset by a function the body called'],

@@ -71,8 +71,8 @@ const MARK = /(\+*)\x01(\d+)(?:\x0e(\d+))?\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05
 // exit: the status strace's `+++ exited with N +++` line gave the process (`-q`, not `-qq`, prints
 // it), or null — killed by a signal, still running when the trace ended, or a log without the line.
 // writes: each write(2) whose bytes hold an xtrace record marker (MARK), wherever it went — { pid, at,
-// fdpath (the file it reached, or null: a closed descriptor, a failed write), marks: [the marker's pid]
-// } — the write-order channel's raw facts (attribution `written`).
+// fdpath (the file it reached, or null: a closed descriptor, a failed write), marks: [the marker's pid],
+// ps4: whether its bytes name PS4 } — the write-order channel's raw facts (attribution `written`).
 function parseStrace(text) {
   const raw = text.split('\n');
   const pending = new Map();
@@ -161,10 +161,12 @@ function parseStrace(text) {
       // order is then unknown (attribution `written`), never wrong.
       const w = /^write\((\d+)(?:<(.*?)>)?, "((?:[^"\\]|\\.)*)"/s.exec(body);
       if (!w || !/\\(?:001|1(?![0-7]))/.test(w[3])) continue;
-      const marks = [...unC(w[3]).matchAll(MARK)].map((x) => Number(x[2]));
+      const data = unC(w[3]);
+      const marks = [...data.matchAll(MARK)].map((x) => Number(x[2]));
       if (!marks.length) continue;
       const okw = /^\d+\b/.test(retText);
-      writes.push({ pid, at, fdpath: okw && w[2] !== undefined ? w[2].replace(/<.*$/s, '') : null, marks });
+      // ps4: the write names PS4 (attribution's `ps4Forks`, read from records that never reached the log too).
+      writes.push({ pid, at, fdpath: okw && w[2] !== undefined ? w[2].replace(/<.*$/s, '') : null, marks, ps4: data.includes('PS4') });
     }
   }
   return { root, procs, opens, writes };
@@ -823,7 +825,11 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
       // at all — a `$( )` in PS4, which bash expands with xtrace off (close review round 2, 2026-10-15:
       // after a sourced `env git --version < ./missing`, whose fork failed its redirection and left its
       // record unclaimed, the PS4 substitution's `exec env git` took that record and git hid).
-      const lp = wb && !(clonesOf.get(p.parent) || []).some((c) => c > wb.at && c < p.cloneAt) ? wb.r : null;
+      // And the record is the parent's CURRENT image's: one written before the parent's own exec of that
+      // image belongs to the image the exec replaced (an untraced `exec -a sh bash -c …` prints nothing).
+      const img = imageAt(st, p.parent, p.cloneAt);
+      const opened = img.exec && img.pid === p.parent ? img.exec.at : -1;
+      const lp = wb && wb.at > opened && !(clonesOf.get(p.parent) || []).some((c) => c > wb.at && c < p.cloneAt) ? wb.r : null;
       const at = lp && q ? q.indexOf(lp) : -1;
       if (at >= 0 && !claimed.has(lp) && calls.ambiguous.has(lp) && firstOwn.get(pid) === undefined) {
         claimed.add(lp);
@@ -982,7 +988,16 @@ function attribution(st, xt, stderr = null, traceLog = null) {
     for (const x of o) { if (x.at < at) last = x; else break; }
     return last;
   };
-  const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenBefore);
+  // A fork with no record anywhere breaks the channel's premise for launches (every fork follows its
+  // record): bash expands PS4 with xtrace off, so a `$( )` in it forks untraced, right after the
+  // previous record — and forked subshells inherit that PS4 with no record of their own naming it.
+  // So once any record names PS4 (in the log or not; xtrace prints words after expansion, so an
+  // indirect assignment shows it too), no launch is read from the write order in this case: the
+  // record-order rules answer, as on HEAD (close review round 3, 2026-10-15: a PS4 fork took a sourced
+  // null-body call's record past an earlier ambiguous one, and git hid). The exec walk keeps the
+  // channel: an exec's record is written after any PS4 expansion it causes.
+  const ps4Forks = xt.some((r) => r.words.some((x) => x.includes('PS4'))) || (st.writes || []).some((w) => w.ps4);
+  const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, ps4Forks ? () => undefined : writtenBefore);
 
   // An exec a bash image made of itself (the last command of a -c string runs in place, no fork): the
   // record that image traced for it — the same pid's record whose command (decode's run) spells the
