@@ -234,6 +234,21 @@
     },
     {
       "serverName": "claude.ai Superhuman Mail"
+    },
+    {
+      "serverName": "claude.ai Claude Docs"
+    },
+    {
+      "serverName": "claude.ai Claude Code Remote"
+    },
+    {
+      "serverName": "claude.ai Figma"
+    },
+    {
+      "serverName": "claude.ai Memory"
+    },
+    {
+      "serverName": "claude.ai Remote Desktop Commander"
     }
   ],
   "hooks": {
@@ -454,7 +469,8 @@
     "llm-wiki@llm-wiki": false,
     "chrome-devtools-mcp@chrome-devtools-plugins": true,
     "csharp-lsp@claude-plugins-official": false,
-    "roslyn-lsp@dhx-local": true
+    "roslyn-lsp@dhx-local": true,
+    "desktop-commander@synced": false
   },
   "extraKnownMarketplaces": {
     "dhx-local": {
@@ -503,6 +519,13 @@
   "autoCompactWindow": 650000,
   "awaySummaryEnabled": true,
   "askUserQuestionTimeout": "never",
+  "pluginConfigs": {
+    "cc-plugin-agents-md@builtin": {
+      "options": {
+        "instructionFiles": "claude-md-and-agents-md"
+      }
+    }
+  },
   "tui": "fullscreen",
   "voice": {
     "enabled": true,
@@ -516,12 +539,5 @@
   "remoteControlAtStartup": true,
   "crossSessionInbound": "accept",
   "agentPushNotifEnabled": false,
-  "voiceEnabled": true,
-  "pluginConfigs": {
-    "cc-plugin-agents-md@builtin": {
-      "options": {
-        "instructionFiles": "claude-md-and-agents-md"
-      }
-    }
-  }
+  "voiceEnabled": true
 }
