@@ -695,9 +695,10 @@ const execImage = (r) => r.top === null || r.top === undefined || r.top === r.pi
 // `gap` (its parent's trace may have stopped), `lost` (this or an earlier fork of that parent left its tie
 // unknown — `by`: that fork's pid and cause: a function frame of the record's name, an `enable`, the
 // parent's own not-found hook, the stderr veto, an exit status, or an ambiguous recursive record next in
-// line: `recursion`), `none` (no record of its argv left),
+// line: `recursion`), `none` (no record of its argv left), `order` (the parent's last record written
+// before the clone is no unclaimed record of its argv: the write-order channel),
 // `untraced-shell` (its parent is a bash image that traces nothing: `traces`).
-function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces) {
+function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenBefore = () => undefined) {
   const looked = (r) => lookupName(r.words);
   const queues = new Map();
   for (const r of xt) {
@@ -788,9 +789,31 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces) {
     // launch unresolved — no record, so nothing excuses what the process runs — never a parent's
     // record that merely spells the same argv (a sourced call of a function of that name).
     const traced = (byPid.get(pid) || []).some((x) => x.top !== null && x.top !== undefined && x.top !== x.pid);
+    // The write-order channel (fd-247 write-order row, 2026-10-15; attribution `written`): bash prints
+    // a foreground command's record and then forks for it — a DEBUG action's records come before that
+    // record, and an async command, a coproc or a pipeline stage prints its own (`traced`) — so the
+    // record that launched a child its parent printed the record of is the parent's LAST record
+    // written before the clone. Earlier queue records launched nothing (a function call no caller
+    // record shows, whatever its body forks; an `exec` whose lookup failed). That record not an
+    // unclaimed queue record of the child's argv — another argv, a call, already taken, or one that
+    // never reached the log — leaves the child with none (judged). A written order is exact, so it
+    // answers past an unknown not-found tie and an ambiguous recursive record alike. Never past a trace
+    // gap: a function's `local -` turns xtrace back off on return with no record (`set +x; f; unset -f
+    // env; env git` with `f(){ local -; set -x; env git; }` sourced writes the call last, then forks the
+    // literal untraced), so a parent with a gap keeps the gap rule (judged). Where the parent's order is
+    // unknown the record-order rules below answer.
+    const wb = !r && !traced && fromBash && !gaps.has(p.parent) ? writtenBefore(p.parent, p.cloneAt) : undefined;
+    let byOrder = false;
+    if (wb !== undefined) {
+      byOrder = true;
+      const q = queues.get(p.parent) && queues.get(p.parent).get(k);
+      const lp = wb && wb.r;
+      const at = lp && q ? q.indexOf(lp) : -1;
+      r = at >= 0 && !claimed.has(lp) ? q.splice(0, at + 1).pop() : null;
+      if (r) last.set(p.parent, idx.get(r));
     // A parent that turned xtrace off forked some children with no record: which record launched
     // which child is unknowable, so its children are matched to none (judged, never excused).
-    if (!r && !traced && !gaps.has(p.parent) && !lost.has(p.parent)) {
+    } else if (!r && !traced && !gaps.has(p.parent) && !lost.has(p.parent)) {
       // A shell prints a record and then forks for it, one command at a time: the records that
       // launch its children, taken in clone order, only move forward. One older than the parent's
       // last such record never launched a later child (a sourced call of a function of that name).
@@ -822,7 +845,7 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces) {
       if (r) last.set(p.parent, idx.get(r));
     }
     if (r) { claimed.add(r); launch.set(pid, r); } else if (fromBash) {
-      unresolved.set(pid, !traces(p.parent, p.cloneAt) ? { why: 'untraced-shell' } : traced ? { why: 'own-unmatched' } : gaps.has(p.parent) ? { why: 'gap' }
+      unresolved.set(pid, !traces(p.parent, p.cloneAt) ? { why: 'untraced-shell' } : traced ? { why: 'own-unmatched' } : byOrder ? { why: 'order' } : gaps.has(p.parent) ? { why: 'gap' }
         : lost.has(p.parent) ? { why: 'lost', by: lost.get(p.parent) } : { why: 'none' });
     }
   }
@@ -930,7 +953,16 @@ function attribution(st, xt, stderr = null, traceLog = null) {
       written.set(pid, o);
     }
   }
-  const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces);
+  // The last record `pid` wrote before strace position `at`: { at, r } (r null: one that never reached
+  // the log), null when it wrote none before then, undefined when its order is unknown.
+  const writtenBefore = (pid, at) => {
+    const o = written.get(pid);
+    if (!o) return undefined;
+    let last = null;
+    for (const x of o) { if (x.at < at) last = x; else break; }
+    return last;
+  };
+  const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenBefore);
 
   // An exec a bash image made of itself (the last command of a -c string runs in place, no fork): the
   // record that image traced for it — the same pid's record whose command (decode's run) spells the

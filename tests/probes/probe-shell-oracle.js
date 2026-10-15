@@ -43,7 +43,9 @@
 //    .planning/backlog/2026-10-14-shell-oracle-wrapper-fed-stdin-shell-function-body-hidden.md); the
 //    2026-10-14 failed-exec row (an `exec` the shell survived used up its own record:
 //    .planning/backlog/2026-10-14-shell-oracle-failed-exec-cuts-in-place-image-early.md); the
-//    2026-10-15 fd-247 write-order row (each record placed by its own write(2));
+//    2026-10-15 fd-247 write-order rows (each record placed by its own write(2): a missed call's record
+//    launches no later literal:
+//    .planning/backlog/2026-10-14-shell-oracle-missed-call-before-an-untraced-literal-lends-its-record.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -1424,6 +1426,46 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       eq(order(TW(WO([...ev.slice(0, 3), w(100, 'unset -f env', { ...L2, depth: 2 }, LOG, true), ...ev.slice(4)])).t), null,
         'write order: a record in the log whose write the trace lacks leaves the pid\'s order unknown');
     }
+    // [launch] The missed-call brief: a sourced call no caller record shows (its body forks nothing and traces
+    // nothing, or forks a subshell that traces in another pid, or is a function named `command`) before
+    // the string's literal `env git --version`, whose process prints no record of its own. The literal's
+    // launch record is the parent's last record written before the clone.
+    {
+      const SUB = (fn) => [['c', 100, 101], w(101, ':', { src: './lib.sh', fn, sub: 1, top: 100, depth: 2 })];
+      for (const [what, call, body, unset] of [
+        ['a null-body call (`env(){ > f; }`)', 'env git --version', [], 'unset -f env'],
+        ['a fork-only call (`env(){ ( : ); }`)', 'env git --version', SUB('env'), 'unset -f env'],
+        ['a call of a function named `command` (`command(){ ( : ); }`)', 'command env git --version', SUB('command'), 'unset -f command'],
+      ]) {
+        const evC = [BASH, w(100, '. ./lib.sh'), w(100, call, { ...L2, depth: 2 }), ...body, w(100, unset, { ...L2, depth: 2 }), w(100, 'env git --version'), ...GIT(102), w(100, ':')];
+        const cmds = [[['.', './lib.sh']], [[':']]];
+        eq(runW('. ./lib.sh; env git --version; :', cmds, WO(evC)), ['miss-exec:git'],
+          `write order: ${what} lends no record to the literal \`env git --version\` whose process prints none`);
+        eq(runW('. ./lib.sh; env git --version; :', cmds, WO(evC, { writes: false })), [],
+          `write order: control — without the writes, ${what} still lends its record (the residual the channel closes)`);
+        // The file's own later literal after such a call stays the file's.
+        const evS = [BASH, w(100, '. ./lib.sh'), w(100, call, { ...L2, depth: 2 }), ...body, w(100, unset, { ...L2, depth: 2 }), w(100, 'env git --version', { ...L2, depth: 2 }), ...GIT(102), w(100, ':')];
+        eq(runW('. ./lib.sh; :', cmds, WO(evS)), [], `write order: control — after ${what}, the file's own later \`env git --version\` stays \`script\``);
+      }
+      const { x, t } = TW(WO(ev));
+      eq(x.indexOf(t.launch.get(102)), 3, 'write order: the launch record is the parent\'s last record written before the clone');
+      // One that never reached the log (`{ env git --version; } 247>/dev/null`) leaves the child with none:
+      // judged, cause `order` — also right after a sourced call of its argv, still first in the queue.
+      const { t: tN } = TW(WO(evN));
+      eq([tN.launch.has(102), tN.unresolved.get(102)], [false, { why: 'order' }], 'write order: a record written outside the log holds its place — the child takes none (cause `order`)');
+      eq(runW('. ./lib.sh; { env git --version; } 247>/dev/null', [[['.', './lib.sh']]], WO(evN)), ['miss-exec:git'],
+        'write order: a literal whose record went to /dev/null is judged, never the sourced call\'s');
+      const { t: tH } = TW(WO([...ev.slice(0, 3), w(100, 'env git --version', P, '/dev/null'), ...GIT(102)]));
+      eq([tH.launch.has(102), tH.unresolved.get(102)], [false, { why: 'order' }], 'write order: a record outside the log right after a sourced call of its argv still leaves the child none');
+      // Never past a trace gap: a function's `local -` turns xtrace back off on return with no record,
+      // so after `set +x` the call `f` made last (traced inside f) is not the untraced literal's launch.
+      const evG = [BASH, w(100, '. ./lib.sh'), w(100, 'set +x'), w(100, 'env git --version', { src: './lib.sh', fn: 'f', top: 100, depth: 2 }), ...GIT(102)];
+      eq(runW('. ./lib.sh; set +x; f; unset -f env; env git --version', [[['.', './lib.sh']], [['set', '+x']], [['f']], [['unset', '-f', 'env']]], WO(evG)),
+        ['miss-exec:git'], 'write order: never past a trace gap — a `local -` restore turns xtrace off unrecorded, so the gap rule judges the literal');
+      // An unknown order: the record-order rules answer (here the queue's first record — the residual).
+      const { x: xF, t: tF } = TW(WO([...ev.slice(0, 4), ['w', 101, `${N(100, 1, P)}case x in\n`], ...ev.slice(4)]));
+      eq(xF.indexOf(tF.launch.get(102)), 1, 'write order: where the parent\'s order is unknown the record-order rules answer (the queue\'s first record)');
+    }
   }
   // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
   const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
@@ -1765,6 +1807,15 @@ async function sandboxSections() {
         ['fc-traced-env', ". ./lib.sh; env bash -c 'git --version'; :", "env(){ :; }; env bash -c 'git --version'; unset -f env\n", true, 'control — the same whose body traces in the caller\'s pid'],
         ['fc-subshell-script', '. ./lib.sh; :', "env(){ ( : ); }; env bash -c 'git --version'; unset -f env; env bash -c 'git --version'\n", 'script', 'control — the file\'s own later `env bash -c` after its fork-only `env` call'],
         ['fc-nullfn-script', '. ./lib.sh; :', "env(){ > nullfn.out; }; env bash -c 'git --version'; unset -f env; env bash -c 'git --version'\n", 'script', 'control — the file\'s own later `env bash -c` after its null-body `env` call'],
+        // The write-order channel (fd-247 write-order row, 2026-10-15): the literal's process prints no record of
+        // its own, and its launch record is the parent's last record written before the clone.
+        ['wo-nullfn-env-git', '. ./lib.sh; env git --version; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` after a sourced null-body `env` call (its process prints no record)'],
+        ['wo-subshell-env-git', '. ./lib.sh; env git --version; :', 'env(){ ( : ); }; env git --version; unset -f env\n', true, 'a literal `env git` after a sourced fork-only `env` call'],
+        ['wo-commandfn-env-git', '. ./lib.sh; env git --version; :', 'command(){ ( : ); }; command env git --version; unset -f command\n', true, 'a literal `env git` after a sourced call of a fork-only function named `command`'],
+        ['wo-nullfn-script', '. ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; unset -f env; env git --version\n', 'script', 'control — the file\'s own later `env git` after its null-body `env` call'],
+        ['wo-subshell-script', '. ./lib.sh; :', 'env(){ ( : ); }; env git --version; unset -f env; env git --version\n', 'script', 'control — the file\'s own later `env git` after its fork-only `env` call'],
+        ['wo-commandfn-script', '. ./lib.sh; :', 'command(){ ( : ); }; command env git --version; unset -f command; env git --version\n', 'script', 'control — the file\'s own later `env git` after its `command` call'],
+        ['wo-silenced', '. ./lib.sh; { env git --version; } 247>/dev/null; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` whose record went to /dev/null, after a sourced null-body call'],
         ['rec-unset-hide', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; env(){ unset -f env; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'a literal `env bash -c` after a sourced function `env` that unset itself and ran the program'],
         ['rec-unset-nested', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; g(){ unset -f env; }; env(){ g; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'the same, unset by a function the body called'],
         ['rec-unset-trap', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; env(){ trap 'unset -f env' USR1; kill -USR1 $BASHPID; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'the same, unset by a trap action'],
