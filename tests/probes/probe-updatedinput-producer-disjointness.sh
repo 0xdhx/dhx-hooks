@@ -246,7 +246,18 @@ declare -A NON_PRODUCERS=(
 mapfile -t RAW < <(jq -r "$BASH_MATCHER_FILTER" "$MANIFEST")
 [ "${#RAW[@]}" -gt 0 ]; ck $? "manifest: PreToolUse:Bash matcher registers at least one hook"
 
-mapfile -t NONCMD < <(jq -r "$BASH_NONCOMMAND_FILTER" "$MANIFEST")
+# Could-not-answer is a FAIL, never "zero non-command hooks": a jq error here would otherwise skip
+# the non-producer gate silently.
+NONCMD=()
+NONCMD_OUT=$(jq -r "$BASH_NONCOMMAND_FILTER" "$MANIFEST" 2>&1); NONCMD_RC=$?
+if [ "$NONCMD_RC" -eq 0 ]; then
+  ck 0 "manifest: the non-command Bash-routing roster evaluated"
+else
+  ck 1 "manifest: the non-command Bash-routing roster could not be evaluated (jq rc=$NONCMD_RC: ${NONCMD_OUT:0:160})"
+fi
+if [ "$NONCMD_RC" -eq 0 ] && [ -n "$NONCMD_OUT" ]; then
+  mapfile -t NONCMD <<<"$NONCMD_OUT"
+fi
 ALLOWED_NONCMD=()
 for key in "${NONCMD[@]}"; do
   if [ -n "${NON_PRODUCERS[$key]+set}" ]; then

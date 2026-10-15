@@ -14,7 +14,8 @@
 # never propagate a failure. The `90-` prefix runs it LAST, so a commit an earlier leaf blocks
 # prints nothing from here.
 #
-# FAIL MODE: open, on every path. Canary state file absent -> exit 0 before any node spawn (the
+# FAIL MODE: open on every path of a WHOLE copy (a truncated copy is the D-65 case below: it runs
+# nothing, but a cut inside `main` is a parse error the dispatcher reports as a block). Canary state file absent -> exit 0 before any node spawn (the
 # trial ships dark, D-03; DHX_TRIGGERS_SENTINEL=1 is the only bypass). No leaf, no node, or no
 # `timeout` binary -> exit 0. The leaf runs under `timeout -k 0.5 1` (the 1 s deadline covers node
 # startup; the dispatcher has no per-leaf timeout, so the leaf owns its deadline), its exit status
@@ -34,7 +35,9 @@
 # WHY THE WHOLE BODY IS ONE FUNCTION (D-65): bash reads a function definition whole before it runs
 # any of it. A copy of this file truncated anywhere inside `main() { … }` is a parse error, and one
 # truncated after the closing brace defines `main` without calling it — either way it runs nothing,
-# never a prefix of the body. The last line is the only call. Plan 43-18 cuts these bytes at several
+# never a prefix of the body. The parse error exits 2, so the dispatcher BLOCKS that commit, naming
+# this leaf, until the file is whole again (a save in progress on the live primary); the cut after
+# the brace exits 0. The last line is the only call. Plan 43-18 cuts these bytes at several
 # offsets and plans 43-17/43-18 copy them byte for byte.
 #
 # LEAF RESOLUTION, in order: $DHX_TRIGGERS_LEAF; this shim's own repo
@@ -59,7 +62,7 @@ main() {
 
   # shim_kill_line <data dir>: append the D-60 timeout line. Never fails the shim.
   shim_kill_line() {
-    local data="$1" dir file ts line="" trial="null" epoch=0 route=normal common base repo sess n sha
+    local data="$1" dir file ts line="" trial="null" epoch=0 route=normal common base repo sess n sha lst
     dir="$data/telemetry"
     file="$dir/$(date +%Y-%m-%d).jsonl"
     ts="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" || return 0
@@ -78,8 +81,17 @@ main() {
     sess="$(safe_id "${CLAUDE_CODE_SESSION_ID:-}")"
 
     # staged_sha: the plan 43-05 definition — paths sorted BYTEWISE (LC_ALL=C), each followed by NUL.
-    n="$(git diff --cached -z --name-only --no-renames 2>/dev/null | tr -cd '\0' | wc -c | tr -d ' ')" || n=0
-    sha="$(git diff --cached -z --name-only --no-renames 2>/dev/null | LC_ALL=C sort -z | sha256sum | cut -d' ' -f1)" || sha=""
+    # ONE git call, bounded: a killed leaf most likely means slow git, so this path must not stack
+    # two more unbounded diffs on top of it. Failure or timeout writes staged_n 0 and staged_sha null.
+    n=0; sha=""
+    lst="$(mktemp 2>/dev/null)" || lst=""
+    if [ -n "$lst" ]; then
+      if timeout -k 0.2 0.5 git diff --cached -z --name-only --no-renames > "$lst" 2>/dev/null; then
+        n="$(tr -cd '\0' < "$lst" | wc -c | tr -d ' ')" || n=0
+        sha="$(LC_ALL=C sort -z < "$lst" | sha256sum | cut -d' ' -f1)" || sha=""
+      fi
+      rm -f "$lst"
+    fi
     [[ "$n" =~ ^[0-9]+$ ]] || n=0
     [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || sha=""
 

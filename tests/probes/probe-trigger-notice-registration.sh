@@ -10,12 +10,15 @@
 # key-read guard group); `type` is `http`; `timeout` is 0.1 (a safety ceiling, D-84 — the retired
 # 0.02 measured CC's own dispatch and cancelled 11 of 36 calls); `headers` is exactly the
 # `Bearer ${DHX_TRIGGERS_TOKEN}` interpolation template (no token at rest); `allowedEnvVars` is
-# exactly ["DHX_TRIGGERS_TOKEN"]; and no `command` anywhere names `dhx-trigger-notice` (D-73: one
-# transport, no command-hook fallback).
+# exactly ["DHX_TRIGGERS_TOKEN"]; the hook carries exactly those keys plus `url` and the group exactly
+# `matcher` and `hooks` (so `onFailure: "block"`, which turns any daemon timeout or refused connection
+# into a denied Read/Bash host-wide, cannot ride in); and no `command` anywhere names
+# `dhx-trigger-notice` (D-73: one transport, no command-hook fallback).
 #
-# IT DISCRIMINATES. The same checker runs over six mutants built FROM the repo's own manifest with
+# IT DISCRIMINATES. The same checker runs over seven mutants built FROM the repo's own manifest with
 # jq — timeout 0.02, type command, the hook moved into the guard group, allowedEnvVars dropped, a
-# literal 64-hex token in the header, a second hook for the same url — and each must FAIL. Each
+# literal 64-hex token in the header, a second hook for the same url, `onFailure: "block"` added — and
+# each must FAIL. A checker that errors on a mutant FAILs that case; it never counts as a rejection. Each
 # mutant is also checked to differ from the manifest it came from, so a mutation that silently did
 # not apply cannot read as a rejection.
 #
@@ -75,34 +78,41 @@ violations() {
              (if $x.h.type != "http" then "type is \($x.h.type | tojson), want \"http\"" else empty end),
              (if $x.h.timeout != 0.1 then "timeout is \($x.h.timeout | tojson), want 0.1" else empty end),
              (if $x.h.headers != {"Authorization": "Bearer ${DHX_TRIGGERS_TOKEN}"} then "headers are \($x.h.headers | tojson), want the Bearer ${DHX_TRIGGERS_TOKEN} template" else empty end),
-             (if $x.h.allowedEnvVars != ["DHX_TRIGGERS_TOKEN"] then "allowedEnvVars is \($x.h.allowedEnvVars | tojson), want [\"DHX_TRIGGERS_TOKEN\"]" else empty end)
+             (if $x.h.allowedEnvVars != ["DHX_TRIGGERS_TOKEN"] then "allowedEnvVars is \($x.h.allowedEnvVars | tojson), want [\"DHX_TRIGGERS_TOKEN\"]" else empty end),
+             (if ($x.h | keys) != ["allowedEnvVars","headers","timeout","type","url"] then "hook keys are \($x.h | keys | tojson), want exactly allowedEnvVars/headers/timeout/type/url" else empty end),
+             (if ($x.g | keys) != ["hooks","matcher"] then "group keys are \($x.g | keys | tojson), want exactly hooks/matcher" else empty end)
          else empty end),
         (if ([ .. | objects | select((.command? // "") | type == "string" and test("dhx-trigger-notice")) ] | length) != 0
          then "a command hook names dhx-trigger-notice (D-73: no command-hook fallback)" else empty end)
-      ] | .[]' "$1" 2>&1
+      ] | .[]' "$1" 2>"$TMP/violations.err"
 }
+# A jq failure is "could not evaluate", never a rejection: callers check the rc separately.
 
 # --- 1. the repo's own manifest conforms ----------------------------------------
-V=$(violations "$MANIFEST")
-if [ -z "$V" ]; then
+V=$(violations "$MANIFEST"); VRC=$?
+if [ "$VRC" -ne 0 ]; then
+  fail "lane manifest: the checker could not evaluate it (jq rc=$VRC: $(head -c 200 "$TMP/violations.err"))"
+elif [ -z "$V" ]; then
   pass "lane manifest: one $URL hook, own $MATCHER group, http, timeout 0.1, token template, allowedEnvVars"
 else
   fail "lane manifest violates the registration contract:"
   printf '       %s\n' "$V"
 fi
 
-# --- 2. six mutants built from it must each be rejected --------------------------
+# --- 2. seven mutants built from it must each be rejected ------------------------
 HIT='(.hooks.PreToolUse[] | .hooks[] | select(.url? == $url))'
 mutant() {  # mutant <name> <jq program>
-  local name="$1" prog="$2" out="$TMP/mutant-$1.json" v
+  local name="$1" prog="$2" out="$TMP/mutant-$1.json" v vrc
   if ! jq --arg url "$URL" --arg gm "$GUARD_MATCHER" --arg m "$MATCHER" "$prog" "$MANIFEST" > "$out" 2>"$out.err"; then
     fail "mutant $name: could not be built ($(head -c 200 "$out.err"))"; return
   fi
   if [ "$(jq -S . "$out")" = "$(jq -S . "$MANIFEST")" ]; then
     fail "mutant $name: the mutation did not apply (identical to the manifest) — a rejection would be vacuous"; return
   fi
-  v=$(violations "$out")
-  if [ -n "$v" ]; then
+  v=$(violations "$out"); vrc=$?
+  if [ "$vrc" -ne 0 ]; then
+    fail "mutant $name: the checker could not evaluate it (jq rc=$vrc: $(head -c 200 "$TMP/violations.err")) — not a rejection"
+  elif [ -n "$v" ]; then
     pass "mutant $name rejected: $(head -n 1 <<<"$v")"
   else
     fail "mutant $name ACCEPTED — the checker does not discriminate this shape"
@@ -119,6 +129,7 @@ mutant "second-hook-same-url" '
   ([.hooks.PreToolUse[] | .hooks[] | select(.url? == $url)][0]) as $h
   | if $h == null then error("no registered hook to duplicate")
     else .hooks.PreToolUse |= map(if .matcher == "Bash" then .hooks += [$h] else . end) end'
+mutant "onfailure-block" "$HIT += {onFailure: \"block\"}"
 
 # --- 3. the hooks_wiring canary ignores the http entry -----------------------------
 # run_wiring <name> <keep-symlink:yes|no> -> sets WIRING to the hooks_wiring verdict. Called plainly,
