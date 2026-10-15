@@ -537,23 +537,90 @@ function xtraceOff(r) {
 // (`bash(){ :; }; bash -c '…'`, a function named `command` or `exec`), so it launches no process.
 // (Across a trap action's `set +x` the next traced record can be far later; the shell's children
 // are then matched to none of its records anyway — launchSources' xtrace gap.)
-function functionCalls(xt) {
+// The recursion reading is unknown after an `unset` of the name (function-call row, 2026-10-14). A
+// record inside NAME's frame that runs NAME is a call (above) — unless a record of this image unset
+// NAME (`unset -f NAME`, a bare `unset NAME`) after the last call of NAME it traced, or a fork-image
+// ancestor did before the fork's first record: then the function may be gone (`env(){ unset -f env;
+// env bash -c …; }` runs the program — read as a call, its record left the queue, its fork took the
+// string's literal record and the literal's fork took a sourced one: git hidden) or may not (a bare
+// `unset` that removed a variable of the name, an `unset` that failed, a re-definition, which traces
+// nothing). Neither reading is safe, so the record is AMBIGUOUS (`calls.ambiguous`): still a call to
+// every other consumer, and in launchPass a launch record only where the order of records proves it.
+// Any `-f`, or no `-v` / `-n`, counts — read wide on purpose: an ambiguity costs a false finding at
+// worst, a missed one hides.
+function unsetFunctions(r) {
+  const d = decode(r.words);
+  if (!d.run || d.run.name !== 'unset' || d.cmd !== 'unset') return [];
+  const w = d.run.words;
+  let fn = false;
+  let varOnly = false;
+  let k = 1;
+  for (; k < w.length && /^-./.test(w[k]); k++) {
+    if (w[k] === '--') { k++; break; }
+    if (w[k].includes('f')) fn = true;
+    if (/[vn]/.test(w[k])) varOnly = true;
+  }
+  return fn || !varOnly ? w.slice(k) : [];
+}
+function functionCalls(xt, st = null) {
   const shim = shimRecords(xt);
   const calls = new Set();
+  const ambiguous = new Set();
   const prev = new Map();
+  const idx = new Map(xt.map((r, i) => [r, i]));
+  const byPid = new Map();
+  for (const r of xt) (byPid.get(r.pid) || byPid.set(r.pid, []).get(r.pid)).push(r);
+  // pid → name → [{ at, call }] in record order: a traced call of the name, or an `unset` of it.
+  const events = new Map();
+  const note = (pid, name, at, call) => {
+    if (!events.has(pid)) events.set(pid, new Map());
+    const m = events.get(pid);
+    if (!m.has(name)) m.set(name, []);
+    m.get(name).push({ at, call });
+  };
+  // Whether the image that printed `r` unset NAME after its last traced call of NAME (the latest
+  // event before `r`); a fork image with no event of its own reads its parent's before its first record.
+  const unsetSince = (r, name) => {
+    let pid = r.pid;
+    let before = idx.get(r);
+    let fork = r.top !== null && r.top !== undefined && r.top !== r.pid;
+    for (let g = 0; g < 64; g++) {
+      let last = null;
+      for (const e of (events.get(pid) || new Map()).get(name) || []) if (e.at < before && (!last || e.at > last.at)) last = e;
+      if (last) return !last.call;
+      const p = st && fork ? st.procs.get(pid) : null;
+      if (!p || p.parent === null) return false;
+      const first = (byPid.get(pid) || [])[0];
+      if (first) before = idx.get(first);
+      pid = p.parent;
+      let lp = null;
+      for (const x of byPid.get(pid) || []) { if (idx.get(x) < before) lp = x; else break; }
+      fork = !!lp && lp.top !== null && lp.top !== undefined && lp.top !== lp.pid;
+    }
+    return false;
+  };
   for (const r of xt) {
-    if (shim.has(r) || (r.ot && r.ot !== '0')) continue;
-    let i = 0;
-    while (i < r.words.length && ASSIGN.test(r.words[i])) i++;
-    if (r.fn && r.words[i] === r.fn) calls.add(r);
+    if (shim.has(r)) continue;
+    for (const n of unsetFunctions(r)) note(r.pid, n, idx.get(r), false);
+    if (r.ot && r.ot !== '0') continue;
+    // The previous record's call first: it is the evidence the recursion reading below reads.
     const p = prev.get(r.pid);
     prev.set(r.pid, r);
-    if (!p) continue;
-    i = 0;
-    while (i < p.words.length && ASSIGN.test(p.words[i])) i++;
-    const name = p.words[i];
-    if (name && r.fn === name && p.fn !== name) calls.add(p);
+    if (p) {
+      let j = 0;
+      while (j < p.words.length && ASSIGN.test(p.words[j])) j++;
+      const name = p.words[j];
+      if (name && r.fn === name && p.fn !== name) { calls.add(p); ambiguous.delete(p); note(p.pid, name, idx.get(p), true); }
+    }
+    let i = 0;
+    while (i < r.words.length && ASSIGN.test(r.words[i])) i++;
+    if (r.fn && r.words[i] === r.fn) {
+      calls.add(r);
+      if (unsetSince(r, r.fn)) ambiguous.add(r);
+      else note(r.pid, r.fn, idx.get(r), true);
+    }
   }
+  calls.ambiguous = ambiguous;
   return calls;
 }
 // Bash's builtins and reserved words (bash 5.2 `compgen -b; compgen -k`): a record naming one runs
@@ -609,15 +676,17 @@ const execImage = (r) => r.top === null || r.top === undefined || r.top === r.pi
 // file is the residual even though no file name rides the execve.
 // → { launch: Map<pid, record>, unresolved: Map<pid, {why, by?}> } — `why` for a bash-forked child that
 // exec'd and no record launched: `own-unmatched` (it traced its own commands, none runs its exec),
-// `gap` (its parent's trace may have stopped), `lost` (an earlier fork of that parent left its tie
+// `gap` (its parent's trace may have stopped), `lost` (this or an earlier fork of that parent left its tie
 // unknown — `by`: that fork's pid and cause: a function frame of the record's name, an `enable`, the
-// parent's own not-found hook, the stderr veto, or an exit status), `none` (no record of its argv left),
+// parent's own not-found hook, the stderr veto, an exit status, or an ambiguous recursive record next in
+// line: `recursion`), `none` (no record of its argv left),
 // `untraced-shell` (its parent is a bash image that traces nothing: `traces`).
 function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces) {
   const looked = (r) => lookupName(r.words);
   const queues = new Map();
   for (const r of xt) {
-    const k = calls.has(r) ? null : decoded(r).key;
+    // An ambiguous recursive record (functionCalls) is queued: whether it launched anything is open.
+    const k = calls.has(r) && !calls.ambiguous.has(r) ? null : decoded(r).key;
     if (k === null) continue;
     if (!queues.has(r.pid)) queues.set(r.pid, new Map());
     const q = queues.get(r.pid);
@@ -645,6 +714,9 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces) {
   const firstEnable = xt.findIndex((r) => (decoded(r).run || {}).name === 'enable' || mayName(r.words) === 'enable');
   const enableAt = firstEnable < 0 ? Infinity : firstEnable;
   const kids = [...st.procs.entries()].filter(([, p]) => p.parent !== null).sort((a, b) => a[1].cloneAt - b[1].cloneAt);
+  // pid → the first record it printed itself, in any image (the descendant bound, below).
+  const firstOwn = new Map();
+  for (const r of xt) if (!firstOwn.has(r.pid)) firstOwn.set(r.pid, idx.get(r));
   // Pids that forked a child: a failed lookup's child prints its error and exits, forking nothing.
   const forked = new Set(kids.map(([, p]) => p.parent));
   for (const [pid, p] of kids) {
@@ -709,7 +781,28 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces) {
       const q = queues.get(p.parent) && queues.get(p.parent).get(k);
       const after = last.get(p.parent) ?? -1;
       while (q && q.length && (claimed.has(q[0]) || idx.get(q[0]) < after)) q.shift();
-      r = q && q.length ? q.shift() : null;
+      // The descendant bound (function-call row, 2026-10-14): a child its parent printed the record
+      // of runs in the foreground — an async command, a coproc, a pipeline stage print their own —
+      // so the parent prints nothing from the fork until the child exits. Once the child itself
+      // printed a record (a bash it exec'd), the record that launched it is the parent's LAST one
+      // before that: one earlier in the queue launched nothing (a function call functionCalls cannot
+      // see — `env(){ > f; }` forks and traces nothing, `env(){ ( : ); }` traces in another pid — lent
+      // its record to the string's literal of the same argv, which read as `script`), and no later
+      // one can. That last record not in the queue (another argv, a call, already taken): no record
+      // launched the child (judged). Only the child's OWN records bound it: a process it started can
+      // outlive it (`sh -c '( … ) &'`, a process substitution) and print after the parent moved on.
+      const below = firstOwn.get(pid);
+      if (below !== undefined && q) {
+        let lp = null;
+        for (const x of byPid.get(p.parent) || []) { if (idx.get(x) < below) lp = x; else break; }
+        const at = lp ? q.indexOf(lp) : -1;
+        r = at >= 0 && !claimed.has(lp) ? q.splice(0, at + 1).pop() : null;
+      } else if (q && q.length && calls.ambiguous.has(q[0])) {
+        // Next in line is an ambiguous recursive record and no record order says whether it launched
+        // this child: the tie is unknown, and the parent's later children take none (judged).
+        claimed.add(q.shift());
+        lose(p.parent, { pid, why: 'recursion' });
+      } else r = q && q.length ? q.shift() : null;
       if (r) last.set(p.parent, idx.get(r));
     }
     if (r) { claimed.add(r); launch.set(pid, r); } else if (fromBash) {
@@ -750,7 +843,7 @@ function attribution(st, xt, stderr = null, traceLog = null) {
   for (const r of xt) (byPid.get(r.pid) || byPid.set(r.pid, []).get(r.pid)).push(r);
   const dec = new Map();
   const decoded = (r) => { let d = dec.get(r); if (!d) dec.set(r, (d = decode(r.words))); return d; };
-  const calls = functionCalls(xt);
+  const calls = functionCalls(xt, st);
   const isBash = (img) => img === 'bash' || img === 'rbash';
 
   // Whether the image `pid` holds at `at` is a bash that traces its commands. Only one that loaded the
