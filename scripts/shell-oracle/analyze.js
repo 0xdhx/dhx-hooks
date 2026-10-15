@@ -902,7 +902,8 @@ const tableFor = (launch, st, xt) => {
 
 // `traceLog`: the path the prelude's xtrace goes to (inner.js), or null — every bash image traces (the
 // probe's hand-built traces, which hold no opens).
-function attribution(st, xt, stderr = null, traceLog = null) {
+// `launchOrder`: whether launchPass reads the write order (compare runs both readings: see there).
+function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = true } = {}) {
   const idx = new Map(xt.map((r, i) => [r, i]));
   const byPid = new Map();
   for (const r of xt) (byPid.get(r.pid) || byPid.set(r.pid, []).get(r.pid)).push(r);
@@ -997,7 +998,7 @@ function attribution(st, xt, stderr = null, traceLog = null) {
   // null-body call's record past an earlier ambiguous one, and git hid). The exec walk keeps the
   // channel: an exec's record is written after any PS4 expansion it causes.
   const ps4Forks = xt.some((r) => r.words.some((x) => x.includes('PS4'))) || (st.writes || []).some((w) => w.ps4);
-  const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, ps4Forks ? () => undefined : writtenBefore);
+  const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, ps4Forks || !launchOrder ? () => undefined : writtenBefore);
 
   // An exec a bash image made of itself (the last command of a -c string runs in place, no fork): the
   // record that image traced for it — the same pid's record whose command (decode's run) spells the
@@ -1731,7 +1732,25 @@ const SKIPPED_RE = /^bash: (?:-c: )?(?:line \d+: )?(?:[^:\n]+: (?:No such file o
 // of the read-only host root); without it, no write is excused.
 // `tokenize`: the lib's shell-tokenize tokenize(), for function definitions (optional).
 // `traceLog`: the prelude's xtrace path (attribution); null — every bash image traces.
-function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exists = null, tokenize = null, traceLog = null }) {
+// The comparison runs twice, over fresh copies of the records: with the write order's launch ties and
+// without them (the record-order rules alone), and reports a finding either reading found (fd-247
+// write-order launch row, close review round 4, 2026-10-15). The order is exact only for a fork that
+// HAS a record, and a string can fork with none anywhere — a `$( )` in PS4, which bash expands with
+// xtrace off, set even through a nameref whose target no record names — so a launch tie the order made
+// can hand such a fork a record the record-order rules never offered and hide git. Four review rounds
+// each found another way in; the union closes the class by construction: the launch channel can add a
+// finding (a missed call's record no longer lends itself to a later literal) and never remove one.
+// The exec walk's ties keep the order in both readings (an exec's record is written after any PS4
+// expansion it causes). Cost: a false finding the launch channel alone would drop stays.
+function compare(args) {
+  const copy = (xt) => xt.map((r) => ({ ...r }));
+  const a = compareOnce({ ...args, xt: copy(args.xt) }, true);
+  const b = compareOnce({ ...args, xt: copy(args.xt) }, false);
+  const seen = new Set(a.findings.map((f) => `${f.kind}:${f.name}`));
+  for (const f of b.findings) if (!seen.has(`${f.kind}:${f.name}`)) { seen.add(`${f.kind}:${f.name}`); a.findings.push(f); }
+  return a;
+}
+function compareOnce({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exists = null, tokenize = null, traceLog = null }, launchOrder = true) {
   const findings = [];
   const cmds = (ex && ex.commands) || [];
   const heads = new Set(cmds.filter((k) => k.words && k.words.length).map((k) => baseName(k.words[0])));
@@ -1742,7 +1761,7 @@ function compare({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', exis
   // Observed commands with their origin.
   const observed = [];
   const rt = runtimeContext(ex, c, tokenize);
-  const table = attribution(st, xt, stderr, traceLog);
+  const table = attribution(st, xt, stderr, traceLog, { launchOrder });
   rt.attach(st, table, xt);
   const img = markRuntime(xt, st, rt, table);
   // A `main` record printed by a stdin-mode shell image is a function body of that shell's own
