@@ -78,8 +78,10 @@ const bashEnv = { PATH: `${path.join(HERE, 'standins')}:${hostPath}`,
 const t0 = Date.now();
 // `-q`, not `-qq`: attach / detach notices stay off stderr, and each process's `+++ exited with N +++`
 // line stays in the log — analyze.js reads a fork that never exec'd and exited 127 as a failed PATH lookup.
+// `write`: each xtrace record's own write(2), placed against the clones and execs around it (analyze.js
+// attribution `written`, the write-order channel); parseStrace decodes only writes that hold a marker.
 const r = spawnSync('strace', ['-f', '-q', '-yy', '--pidns-translation', '-s', '65535', '-o', ST,
-  '-e', 'trace=execve,execveat,open,openat,openat2,creat,clone,clone3,fork,vfork,unshare,setns', '-e', 'signal=none',
+  '-e', 'trace=execve,execveat,open,openat,openat2,creat,clone,clone3,fork,vfork,unshare,setns,write', '-e', 'signal=none',
   'timeout', '-k', '1', String(T), 'bash', '-c', c],
 { cwd, env: bashEnv, stdio: ['ignore', 'ignore', errFd], timeout: (T + 8) * 1000, killSignal: 'SIGKILL' });
 fs.closeSync(errFd);

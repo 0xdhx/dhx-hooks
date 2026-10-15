@@ -61,12 +61,18 @@ function unC(s) {
   return Buffer.from(bytes).toString('utf8');
 }
 const STR = /"((?:[^"\\]|\\.)*)"/g;
+// An xtrace record's marker (PS4, prelude.bash): one regex for the log (parseXtrace) and for the
+// writes that carried it (parseStrace), so the two count the same records.
+const MARK = /(\+*)\x01(\d+)(?:\x0e(\d+))?\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+)(?:\x07(\d*))?(?:\x06([^\x02\n]*))?)?)?\x02 /g;
 
-// strace -f -q -yy -o output → { lines, root, procs: Map<pid, {parent, cloneAt, execs, nsAt, exit}>, opens }
+// strace -f -q -yy -o output → { root, procs: Map<pid, {parent, cloneAt, execs, nsAt, exit}>, opens, writes }
 // nsAt: the call position where the process entered a mount namespace the string created (-1 =
 // born in one, by clone with CLONE_NEWNS; a successful unshare or setns otherwise); null = never.
 // exit: the status strace's `+++ exited with N +++` line gave the process (`-q`, not `-qq`, prints
 // it), or null — killed by a signal, still running when the trace ended, or a log without the line.
+// writes: each write(2) whose bytes hold an xtrace record marker (MARK), wherever it went — { pid, at,
+// fdpath (the file it reached, or null: a closed descriptor, a failed write), marks: [the marker's pid]
+// } — the write-order channel's raw facts (attribution `written`).
 function parseStrace(text) {
   const raw = text.split('\n');
   const pending = new Map();
@@ -97,6 +103,7 @@ function parseStrace(text) {
     return procs.get(pid);
   };
   const opens = [];
+  const writes = [];
   let root = null;
   for (const c of calls) {
     if (!c) continue;
@@ -148,9 +155,19 @@ function parseStrace(text) {
         if (d) dev = { type: d[1], major: Number(d[2]), minor: Number(d[3]) };
       }
       opens.push({ pid, at, path: s.length ? unC(s[0][1]) : '', write, ok: !!fd, fdpath, dev });
+    } else if (name === 'write') {
+      // Only a write that can hold a marker (\x01 escaped as \1 or \001) is decoded: a program's bulk
+      // output is skipped unread. A marker this misses leaves its pid's records uncounted — that pid's
+      // order is then unknown (attribution `written`), never wrong.
+      const w = /^write\((\d+)(?:<(.*?)>)?, "((?:[^"\\]|\\.)*)"/s.exec(body);
+      if (!w || !/\\(?:001|1(?![0-7]))/.test(w[3])) continue;
+      const marks = [...unC(w[3]).matchAll(MARK)].map((x) => Number(x[2]));
+      if (!marks.length) continue;
+      const okw = /^\d+\b/.test(retText);
+      writes.push({ pid, at, fdpath: okw && w[2] !== undefined ? w[2].replace(/<.*$/s, '') : null, marks });
     }
   }
-  return { root, procs, opens };
+  return { root, procs, opens, writes };
 }
 
 // The image (basename) and argv of `pid` at call position `at`, and where that image was exec'd:
@@ -309,8 +326,7 @@ function xtraceWords(s) {
 function parseXtrace(text) {
   const recs = [];
   // Markers are found ANYWHERE: a record can land between two chunks of another's line.
-  const re = /(\+*)\x01(\d+)(?:\x0e(\d+))?\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+)(?:\x07(\d*))?(?:\x06([^\x02\n]*))?)?)?\x02 /g;
-  const marks = [...text.matchAll(re)];
+  const marks = [...text.matchAll(MARK)];
   for (let k = 0; k < marks.length; k++) {
     const m = marks[k];
     const start = m.index + m[0].length;
@@ -880,6 +896,40 @@ function attribution(st, xt, stderr = null, traceLog = null) {
       for (const e of p.execs) if (e.ok && isBash(baseName(e.path)) && !opened(pid, e, Infinity)) untracedShells++;
     }
   }
+  // The write-order channel (fd-247 write-order row, 2026-10-15). bash writes each xtrace record with
+  // write(2) as it prints it — flushed at the record's end, so a record starts a write (one over 4 KiB
+  // is several) and a write holds one record, except that bash 5.2.21 leaves a `case` header unflushed:
+  // it rides the next record's write, in order, and a child forked before that write inherits it and
+  // writes its parent's marker (checked in real bash, evidence
+  // reports/2026-10-15-shell-oracle-fd247-write-order-evidence/premise) — and strace sees each write in
+  // the writer's own syscall order, beside its clones and execs. So a record is placed against them:
+  // what a shell had written before it forked or exec'd. A pid's order is known only when it holds
+  // up: every write carrying one of its markers came from the pid itself, and the writes that reached
+  // the log carry exactly as many of its markers as the log holds records of it; then its k-th marker
+  // in the log is its k-th record. Otherwise (a write strace missed, a record split by another's
+  // chunk, a string writing markers into the log, an unread write) the pid's order is unknown and
+  // every rule falls back to record order alone. A marker a bash image of the pid wrote anywhere
+  // else (`{ …; } 247>/dev/null`, a closed fd 247, a trace bash moved to stderr) is a record that
+  // never reached the log: it holds its place in the order, as no record (null).
+  // written: pid → [{ at, r }] in write order, r the record or null.
+  const written = new Map();
+  if (traceLog !== null && st.writes) {
+    const marks = new Map();
+    for (const w of st.writes) {
+      for (const m of w.marks) (marks.get(m) || marks.set(m, []).get(m)).push({ at: w.at, writer: w.pid, log: w.fdpath === traceLog });
+    }
+    for (const [pid, list] of marks) {
+      const recs = byPid.get(pid) || [];
+      if (list.some((x) => x.log && x.writer !== pid) || list.filter((x) => x.log).length !== recs.length) continue;
+      let k = 0;
+      const o = [];
+      for (const x of list) {
+        if (x.log) o.push({ at: x.at, r: recs[k++] });
+        else if (x.writer === pid && isBash(imageAt(st, pid, x.at).image)) o.push({ at: x.at, r: null });
+      }
+      written.set(pid, o);
+    }
+  }
   const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces);
 
   // An exec a bash image made of itself (the last command of a -c string runs in place, no fork): the
@@ -1130,7 +1180,7 @@ function attribution(st, xt, stderr = null, traceLog = null) {
     }
     return out.length > 8 ? [...out.slice(0, 8), { why: 'truncated', more: out.length - 8 }] : out;
   };
-  const table = { st, xt, decoded, calls, launch, unresolved, inPlaceRecord, images, recordTime, launchedBy, launchRecordOf, unresolvedOn, collect, receiptsOf, traces, untracedShells };
+  const table = { st, xt, decoded, calls, launch, unresolved, inPlaceRecord, images, recordTime, launchedBy, launchRecordOf, unresolvedOn, collect, receiptsOf, traces, untracedShells, written };
   TABLES.set(launch, table);
   return table;
 }

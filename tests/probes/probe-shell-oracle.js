@@ -42,7 +42,8 @@
 //    wrapper-stdin row (a shell a wrapper exec'd in place is an image of its own:
 //    .planning/backlog/2026-10-14-shell-oracle-wrapper-fed-stdin-shell-function-body-hidden.md); the
 //    2026-10-14 failed-exec row (an `exec` the shell survived used up its own record:
-//    .planning/backlog/2026-10-14-shell-oracle-failed-exec-cuts-in-place-image-early.md);
+//    .planning/backlog/2026-10-14-shell-oracle-failed-exec-cuts-in-place-image-early.md); the
+//    2026-10-15 fd-247 write-order row (each record placed by its own write(2));
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -1357,6 +1358,71 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       eq(run(`shopt -s execfail; eval "$(cat body)"; ${rec}; f; exec /usr/bin/bash <<< ':'`,
         [[['shopt', '-s', 'execfail']], [['cat', 'body'], ['$()'], '0.1'], [['eval', '']], [['/missing/bash']], [['f']], [['/usr/bin/bash']], [[':'], ['bash <<<'], '0.2']], st7, xt7),
       [], `attribution: a runtime function called after a failed ${what} runs the file's text`);
+    }
+  }
+  // --- the write-order channel (fd-247 write-order row, 2026-10-15) ---
+  // strace sees each xtrace record's own write(2) beside the clones and execs around it, so a record is
+  // placed by what its shell had written before it forked or exec'd. WO builds one hand-built trace in
+  // event order: ['x', pid, path, argv, failed?] an execve (a bash one opens the log, as the prelude
+  // does), ['c', parent, child] a clone, ['w', pid, record, to?, unseen?] a record written to the log
+  // (or to `to`: it never reaches the log; `unseen`: in the log, its write not in the trace). `writes:
+  // false` drops every write line — the order unknown, so the record-order rules answer (the
+  // pre-channel reading).
+  {
+    const LOG = '/tmp/oracle/xtrace';
+    const esc = (t) => [...t].map((ch) => (ch === '\n' ? '\\n' : ch === '"' ? '\\"' : ch === '\\' ? '\\\\'
+      : ch.charCodeAt(0) < 32 ? `\\${ch.charCodeAt(0).toString(8).padStart(3, '0')}` : ch)).join('');
+    const WO = (ev, { writes = true } = {}) => {
+      const lines = [];
+      let xt = '';
+      for (const e of ev) {
+        if (e[0] === 'x') {
+          const [, pid, path, argv, failed = false] = e;
+          lines.push(`${pid}    execve("${path}", ${JSON.stringify(argv)}, 0x1 /* 3 vars */) = ${failed ? '-1 ENOENT (No such file or directory)' : '0'}`);
+          if (!failed && /(?:^|\/)bash$/.test(path)) lines.push(`${pid}    openat(AT_FDCWD, "${LOG}", O_WRONLY|O_CREAT|O_APPEND, 0666) = 247<${LOG}>`);
+        } else if (e[0] === 'c') lines.push(`${e[1]}    clone(child_stack=NULL, flags=SIGCHLD) = ${e[2]}`);
+        else if (e[0] === 'w') {
+          const [, pid, rec, to = LOG, unseen = false] = e;
+          if (to === LOG) xt += rec;
+          if (writes && !unseen) lines.push(`${pid}    write(247<${to}>, "${esc(rec)}", ${Buffer.byteLength(rec)}) = ${Buffer.byteLength(rec)}`);
+        }
+      }
+      return { st: A.parseStrace(lines.join('\n')), xt };
+    };
+    const runW = (c, cmds, { st, xt }) => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
+      verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[', 'shopt', 'unset']), timedOut: false, tokenize, stderr: '', traceLog: LOG })
+      .findings.filter((f) => f.kind === 'miss-exec').map((f) => `${f.kind}:${f.name}`);
+    const TW = ({ st, xt }) => { const x = A.parseXtrace(xt); return { x, t: A.attribution(st, x, '', LOG) }; };
+    const P = { top: 100 };
+    const L2 = { src: './lib.sh', top: 100 };
+    const w = (pid, rec, o = P, to, unseen) => ['w', pid, `${N(pid, o.depth || 1, o)}${rec}\n`, to, unseen];
+    const BASH = ['x', 100, '/usr/bin/bash', ['bash', '-c', 'x']];
+    const GIT = (pid) => [['c', 100, pid], ['x', pid, '/usr/bin/env', ['env', 'git', '--version']], ['x', pid, '/usr/bin/git', ['git', '--version']]];
+    // ev: a sourced null-body `env` call, its unset, the string's literal `env git --version` and its fork.
+    const ev = [BASH, w(100, '. ./lib.sh'), w(100, 'env git --version', { ...L2, depth: 2 }), w(100, 'unset -f env', { ...L2, depth: 2 }), w(100, 'env git --version'), ...GIT(102)];
+    const evN = [...ev.slice(0, 4), w(100, 'env git --version', P, '/dev/null'), ...GIT(102)];
+    const order = (t) => ((t.written && t.written.get(100)) || null);
+
+    // [channel] The raw facts and the per-pid order.
+    {
+      const st = A.parseStrace([
+        '100    write(247</tmp/oracle/xtrace>, "+\\001100\\016100\\3\\4\\0050\\7\\6env\\2 env true\\n", 37) = 37',
+        '100    write(247</dev/null<char 1:3>>, "+\\001100\\016100\\3\\4\\0050\\7\\6env\\2 env true\\n", 37) = 37',
+        '100    write(247, "+\\001100\\016100\\3\\4\\0050\\7\\6env\\2 env true\\n", 37) = -1 EBADF (Bad file descriptor)',
+        '100    write(1</dev/null<char 1:3>>, "hello\\n", 6) = 6',
+      ].join('\n'));
+      eq((st.writes || []).map((x) => [x.pid, x.at, x.fdpath, x.marks]), [[100, 0, LOG, [100]], [100, 1, '/dev/null', [100]], [100, 2, null, [100]]],
+        'write order: parseStrace keeps each write holding a record marker — where it went (null: a failed write), never plain output');
+      const { x, t } = TW(WO(evN));
+      eq((order(t) || []).map((o) => (o.r ? x.indexOf(o.r) : null)), [0, 1, 2, null], 'write order: a pid\'s order is its records in write order, a record written outside the log holding its place as none');
+      eq((TW(WO(ev, { writes: false })).t.written || new Map()).size, 0, 'write order: without the writes no pid\'s order is known');
+      // Known only when it holds up: a marker of the pid another process wrote (a child that inherited
+      // unflushed trace bytes: bash 5.2.21 does not flush a `case` header), or a record in the log whose
+      // write the trace lacks.
+      eq(order(TW(WO([...ev.slice(0, 4), ['w', 101, `${N(100, 1, P)}case x in\n`], ...ev.slice(4)])).t), null,
+        'write order: a marker of the pid another process wrote leaves its order unknown');
+      eq(order(TW(WO([...ev.slice(0, 3), w(100, 'unset -f env', { ...L2, depth: 2 }, LOG, true), ...ev.slice(4)])).t), null,
+        'write order: a record in the log whose write the trace lacks leaves the pid\'s order unknown');
     }
   }
   // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
