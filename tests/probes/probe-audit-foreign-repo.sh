@@ -16,7 +16,14 @@
 #   checks/int/probe-excluded.sh   writes into its clone and fails if it ever runs      → never run
 # then a second run that is GREEN and names the partial case, the usage refusals (an untracked
 # case, a case with no runner, a remapped .sh, a path escaping the repo, an all-excluded list,
-# --cases-file without --repo), and --exclude in the default hooks-layout mode.
+# --cases-file without --repo), --exclude in the default hooks-layout mode, and the user bus:
+#   checks/int/probe-bus.sh        reads the user service manager twice, by env (`systemctl --user
+#                                  is-system-running`) and by path (an AUTH dial of
+#                                  /run/user/$UID/bus) → reaches neither under the audit, in any
+#                                  pass, and is a named skip; a positive control first shows the
+#                                  same case reaching it under the pre-2026-10-15 bwrap flags
+#                                  (where no user bus answers here, those checks are SKIP).
+# Nothing here starts a unit: both reads are queries.
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.
 #
 # Backs docs/decisions.md 2026-10-15 "audit-probe-fixtures.sh audits a foreign repo" row.
@@ -60,6 +67,21 @@ X=$(mkfx)
 echo "PASS: 1"'
 sh_case int/probe-excluded.sh 'echo ran > excluded-case-ran.txt
 echo "FAIL: an excluded case ran"; exit 1'
+sh_case int/probe-bus.sh 'st=$(timeout 10 systemctl --user is-system-running 2>&1)
+case "$st" in initializing|starting|running|degraded|maintenance|stopping) echo "BUS-REACHED env: $st" ;;
+  *) echo "BUS-UNREACHED env: ${st:0:80}" ;; esac
+r=$(timeout 10 python3 -I -c "
+import os, socket
+s = socket.socket(socket.AF_UNIX); s.settimeout(5)
+try:
+    s.connect(\"/run/user/%d/bus\" % os.getuid())
+    s.sendall(b\"\\0AUTH EXTERNAL \" + str(os.getuid()).encode().hex().encode() + b\"\\r\\n\")
+    print(s.recv(256).decode(errors=\"replace\").strip() or \"EMPTY\")
+except OSError as e:
+    print(e)
+" 2>&1)
+case "$r" in OK*) echo "BUS-REACHED path: ${r:0:40}" ;; *) echo "BUS-UNREACHED path: ${r:0:80}" ;; esac
+echo "PASS: 1"'
 printf 'console.log("  PASS: node case");\n' > "$F/checks/js/test-node.cjs"
 printf 'process.exitCode = 0;\n' > "$F/checks/js/test-hollow.cjs"
 ( cd "$F" && git init -q && git config user.email probe@example.invalid && git config user.name probe \
@@ -141,6 +163,26 @@ rc3=$?; last3=$(tail -n1 "$W/audit3.log")
 if [[ "$rc3" -eq 0 && "$last3" == "audit-probe-fixtures: GREEN — 1 probes (1 excluded, not run: probe-x.sh), "* && ! -e "$W/out3/probe-x.sh" ]]; then
   ok "[default mode] --exclude drops a discovered probe unrun, and the GREEN line names it"
 else bad "[default mode] --exclude" "got: rc $rc3, $last3"; fi
+
+# The user bus. The positive control runs the planted case under the bwrap flags the audit used
+# before 2026-10-15 (BW above: `/` read-only, nothing hidden); the audit itself must cut both reads.
+ctl=$(cd "$F" && "${BW[@]}" --chdir "$F" bash checks/int/probe-bus.sh 2>&1)
+if [[ "$ctl" != *"BUS-REACHED path"* ]]; then
+  echo "SKIP [bus] no user bus answers on this host, so the planted case cannot show the audit hides it: $(tr '\n' ' ' <<<"$ctl" | cut -c1-160)"
+else
+  ok "[bus] positive control: under the old flags the planted case reaches the user bus by path"
+  OUT4="$W/out4"
+  bash "$AUDIT" --repo "$F" -j 1 --out "$OUT4" checks/int/probe-bus.sh > "$W/audit4.log" 2>&1
+  rc4=$?; last4=$(tail -n1 "$W/audit4.log"); b="$OUT4/checks/int/probe-bus.sh"
+  logs=$(cat "$b/R.log" "$b/T.log" "$b/M.log" 2>/dev/null)
+  if [[ "$logs" != *"BUS-REACHED"* && $(grep -c '^BUS-UNREACHED path' <<<"$logs") -eq 3 && $(grep -c '^BUS-UNREACHED env' <<<"$logs") -eq 3 ]]; then
+    ok "[bus] under the audit the case reaches the user manager in no pass, by env or by path"
+  else bad "[bus] the case reached the user manager under the audit" "$(grep '^BUS-' <<<"$logs" | head -6)"; fi
+  expect checks/int/probe-bus.sh skip "dialed the user service manager (pass R: " "a case that dialed the user manager is a named skip, not ok" "$OUT4/summary.txt"
+  if [[ "$rc4" -eq 0 && "$last4" == "audit-probe-fixtures: GREEN — 1 probes (1 skipped in this environment, not measured: checks/int/probe-bus.sh)"* ]]; then
+    ok "[bus] the GREEN line names the bus-dialing case as skipped"
+  else bad "[bus] the GREEN line names the skip" "got: rc $rc4, $last4"; fi
+fi
 
 echo ""
 echo "$PASS passed, $FAIL failed"
