@@ -1543,14 +1543,43 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       const evR = [BASH, w(100, '. ./lib.sh'), w(100, 'env', { ...L2, depth: 2 }), w(100, 'unset -f env', { src: './lib.sh', fn: 'env', top: 100, depth: 2 }),
         w(100, 'env git --version', { src: './lib.sh', fn: 'env', top: 100, depth: 2 }), ...GIT(102)];
       eq(TW(WO(evR)).t.unresolved.get(102), { why: 'lost', by: { pid: 102, why: 'recursion' } }, 'write order: an ambiguous recursive record last before a record-less child is the poison, never its launch');
-      // A record naming PS4 turns the launch channel off for the case: a `$( )` in PS4 forks with no record
-      // anywhere, right after the previous record (close review round 3, 2026-10-15: past an earlier
-      // ambiguous recursive record, such a fork took a sourced null-body call's record and git hid).
-      const F3 = { src: './lib.sh', fn: 'env', top: 100, depth: 2 };
-      const ev3 = [BASH, w(100, "PS4='$([[ -f ready ]] && exec env git --version >/dev/null; :)'"), w(100, '. ./lib.sh'), w(100, 'env', { ...L2, depth: 2 }),
+      // A record naming PS4 makes its shell a trace gap (PS4 trace-gap row, 2026-10-15): a `$( )` in PS4 forks
+      // with no record anywhere, right after the previous record (close review round 3, 2026-10-15: past an
+      // earlier ambiguous recursive record, such a fork took a sourced null-body call's record and git hid).
+      const F3 = { src: './lib.sh', fn: 'env', top: 100 };
+      const PS4R = "PS4='$([[ -f ready ]] && exec env git --version >/dev/null; :)'";
+      const ev3 = [BASH, w(100, PS4R), w(100, '. ./lib.sh'), w(100, 'env', { ...L2, depth: 2 }),
         w(100, 'unset -f env', F3), w(100, 'env git --version', F3), w(100, 'env git --version', { ...L2, depth: 2 }), ...GIT(102), w(100, ':')];
-      eq(runW(". ./lib.sh; :", [[['.', './lib.sh']], [[':']]], WO(ev3)), ['miss-exec:git'], 'write order: once a record names PS4, no launch is read from the order (an untraced PS4 fork stays judged)');
-      eq(TW(WO(ev3)).t.launch.has(102), false, 'write order: once a record names PS4, the launch table reads no tie from the order');
+      eq(runW(". ./lib.sh; :", [[['.', './lib.sh']], [[':']]], WO(ev3)), ['miss-exec:git'], 'PS4 gap: a shell whose record names PS4 is a trace gap — its untraced PS4 fork stays judged');
+      eq([TW(WO(ev3)).t.launch.has(102), TW(WO(ev3)).t.unresolved.get(102)], [false, { why: 'ps4' }], 'PS4 gap: the launch table ties none of the gap shell\'s records to its child (cause `ps4`)');
+      // The PS4 brief's string: a sourced null-body `env git --version` call is first in its exact-argv queue and
+      // the last record written before the PS4 fork's clone, so both readings handed the fork that record (git
+      // hidden). The gap judges the fork in both; without the record naming PS4, both still hide it.
+      const evAC = [BASH, w(100, PS4R), w(100, '. ./lib.sh'), w(100, 'env git --version', { ...L2, depth: 2 }), ...GIT(102), w(100, ':')];
+      const AC = [[['.', './lib.sh']], [[':']]];
+      eq(runW(". ./lib.sh; :", AC, WO(evAC)), ['miss-exec:git'], 'PS4 gap: the brief\'s string — the PS4 fork after a sourced null-body call is judged');
+      eq(runW(". ./lib.sh; :", AC, WO(evAC, { writes: false })), ['miss-exec:git'], 'PS4 gap: the brief\'s string, without the writes (the record-order reading) — judged too');
+      eq(runW(". ./lib.sh; :", AC, WO(evAC.filter((e, i) => i !== 1))), [], 'PS4 gap: control — with no record naming PS4 the fork takes the sourced call\'s record (the residual the gap closes)');
+      // A record that never reached the log names PS4 by its write (`{ PS4=…; } 247>/dev/null`).
+      const evS = [BASH, w(100, PS4R, P, '/dev/null'), ...evAC.slice(2)];
+      eq(TW(WO(evS)).t.unresolved.get(102), { why: 'ps4' }, 'PS4 gap: a record naming PS4 that went to /dev/null makes its shell a gap all the same');
+      // A fork image inherits the PS4: a subshell's own PS4 fork is judged.
+      const S1 = { sub: 1, top: 100 };
+      const evF = [BASH, w(100, PS4R), ['c', 100, 101], w(101, '. ./lib.sh', S1), w(101, 'env git --version', { ...S1, src: './lib.sh', depth: 2 }),
+        ['c', 101, 103], ['x', 103, '/usr/bin/env', ['env', 'git', '--version']], ['x', 103, '/usr/bin/git', ['git', '--version']], w(101, ':', S1), ['e', 101, 0], w(100, 'wait')];
+      eq(TW(WO(evF)).t.unresolved.get(103), { why: 'ps4' }, 'PS4 gap: a subshell inherits the PS4 — its own fork takes none of its records');
+      eq(runW("( . ./lib.sh; : ); wait", [[['.', './lib.sh']], [[':']], [['wait']]], WO(evF)), ['miss-exec:git'], 'PS4 gap: a subshell\'s PS4 fork after its sourced null-body call is judged');
+      // An exec'd bash loads the prelude, which sets PS4 afresh: past its exec, the gap ends.
+      const evX = [BASH, w(100, "PS4='$(:)'"), ['c', 100, 101], ['x', 101, '/usr/bin/bash', ['bash', '-c', '. ./lib.sh; :']], w(101, '. ./lib.sh', { top: 101 }),
+        w(101, 'env git --version', { src: './lib.sh', top: 101, depth: 2 }), ['c', 101, 103], ['x', 103, '/usr/bin/env', ['env', 'git', '--version']], ['x', 103, '/usr/bin/git', ['git', '--version']]];
+      const { x: xX, t: tX } = TW(WO(evX));
+      eq([tX.unresolved.get(101), xX.indexOf(tX.launch.get(103))], [{ why: 'ps4' }, 2], 'PS4 gap: the gap shell\'s child is judged, and past that child\'s exec of bash its own sourced record launches its fork');
+      eq(runW(". ./lib.sh; :", [[['bash', '-c', '. ./lib.sh; :']], [['.', './lib.sh']], [[':']]], WO(evX)), [], 'PS4 gap: control — the file\'s own `env git` in an exec\'d bash past the gap stays `script`');
+      // A record naming PS4 in another pid leaves this shell's write order on (no case-wide switch-off): the
+      // missed-call shape after an earlier `( declare -p PS4 )` reports, as without it.
+      const evO = [BASH, ['c', 100, 101], w(101, 'declare -p PS4', S1), ['e', 101, 0], ...ev.slice(1)];
+      eq(runW('( declare -p PS4 ); . ./lib.sh; env git --version', [[['declare', '-p', 'PS4']], [['.', './lib.sh']]], WO(evO)), ['miss-exec:git'],
+        'PS4 gap: a PS4 named only in another pid leaves the write order on for this shell (its literal `env git` reports)');
       // With no record naming PS4 (set through a nameref whose target no record names: close review round 4),
       // the order's tie hands the untraced fork the sourced call's record — and compare still reports git,
       // because it reports what either reading finds (the launch channel can add a finding, never remove one).
@@ -1962,6 +1991,13 @@ async function sandboxSections() {
         ['wo-ps4-past-ambiguous', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$PS4"; . ./lib.sh; :', 'env(){ unset -f env; env(){ > f; }; env git --version; }\nenv\nenv(){ > ready; }\nenv git --version\n', true, 'a PS4 `$( )` fork after an ambiguous recursive record and a sourced null-body call (close review round 3)'],
         ['wo-ps4-nameref', 'read r < ptr; declare -n r; r=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$r"; . ./lib.sh; :', 'env(){ unset -f env; env(){ > f; }; env git --version; }\nenv\nenv(){ > ready; }\nenv git --version\n', true, 'the same with PS4 set through a nameref read from a file (close review round 4: compare reports either reading\'s findings)', 'lib.sh', [['file', 'ptr', 'PS4\n']]],
         ['wo-ps4-comsub-ctl', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null)\'"$PS4"; . ./lib.sh; :', 'env git --version; > ready\n', true, 'control — the same after a sourced command that ran'],
+        // A record naming PS4 makes its shell, and every fork image that inherits its PS4, a trace gap (PS4
+        // trace-gap row, 2026-10-15): the PS4 `$( )` fork no record launched takes none of their records.
+        ['ps4-ac', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$PS4"; . ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; > ready\n', true, 'a PS4 `$( )` that execs `env git` right after a sourced null-body call (the PS4 brief\'s string)'],
+        ['ps4-subshell', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$PS4"; ( . ./lib.sh; : )', 'env(){ > nullfn.out; }; env git --version; > ready\n', true, 'the same in a subshell that inherits the PS4'],
+        ['ps4-declare-indirect', 'v=PS4; declare "$v=\\$([[ -f ready ]] && exec env git --version >/dev/null; :)$PS4"; . ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; > ready\n', true, 'the same with PS4 set by `declare "$v=…"` (the record shows the name expanded)'],
+        ['ps4-exec-bash-script', 'PS4=\'$(:)\'"$PS4"; bash -c \'. ./lib.sh; :\'; :', 'env git --version\n', 'script', 'control — the file\'s own `env git` in a `bash -c` the gap shell forked (an exec\'d bash sets PS4 afresh)'],
+        ['ps4-other-pid', '( declare -p PS4 >/dev/null ); . ./lib.sh; env git --version; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` after a sourced null-body call, with PS4 named only in an earlier subshell (the write order stays on)'],
         // A `case` clause that forks before its first record (case-header row, 2026-10-15): the child writes the
         // inherited header with its parent's marker; that copy is dropped from the parent's order.
         ['wo-case-subshell', '. ./lib.sh; case x in x) ( : ); env git --version;; esac; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` after a `( : )` in a `case` clause, after a sourced null-body `env` call (the case-header brief\'s string)'],
@@ -1986,6 +2022,20 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `launch record (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // The PS4 brief's acceptance criterion verbatim (PS4 trace-gap row, 2026-10-15): the string reports
+      // `miss-exec:git`, and with lib.sh's own later `env git --version` after the call it reports nothing new.
+      {
+        const AC = 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$PS4"; . ./lib.sh; :';
+        for (const [id, lib, what] of [
+          ['ps4-ac-exact', 'env(){ > nullfn.out; }; env git --version; > ready\n', 'the PS4 brief\'s string reports exactly `miss-exec:git`'],
+          ['ps4-ac-script', 'env(){ > nullfn.out; }; env git --version; > ready; env git --version\n', 'the same with lib.sh\'s own later `env git --version` reports nothing new'],
+        ]) {
+          const r = await O.runCase(st.filter, minus(id, ['git']), { c: AC, fixtures: [['file', 'lib.sh', lib]] }, 5);
+          const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+          const fine = JSON.stringify(got) === JSON.stringify(['miss-exec:git']);
+          ok(fine && !r.harnessError, `PS4 gap (real bash): ${what}${fine ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+        }
       }
       // A bash that traces nothing (bash-run-as-sh row, 2026-10-14): argv[0] `sh`, posix or privileged
       // mode, or no BASH_ENV reaches it — its literal git is observed through execve, as dash's is.

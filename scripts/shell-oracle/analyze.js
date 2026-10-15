@@ -168,7 +168,7 @@ function parseStrace(text) {
       // texts: each marker's record as written, marker included (attribution's inherited `case` headers).
       const texts = ms.map((x, i) => data.slice(x.index, i + 1 < ms.length ? ms[i + 1].index : data.length));
       const okw = /^\d+\b/.test(retText);
-      // ps4: the write names PS4 (attribution's `ps4Forks`, read from records that never reached the log too).
+      // ps4: the write names PS4 (launchPass's PS4 trace gap, read from records that never reached the log too).
       writes.push({ pid, at, fdpath: okw && w[2] !== undefined ? w[2].replace(/<.*$/s, '') : null, marks, texts, ps4: data.includes('PS4') });
     }
   }
@@ -697,7 +697,7 @@ const execImage = (r) => r.top === null || r.top === undefined || r.top === r.pi
 // file is the residual even though no file name rides the execve.
 // → { launch: Map<pid, record>, unresolved: Map<pid, {why, by?}> } — `why` for a bash-forked child that
 // exec'd and no record launched: `own-unmatched` (it traced its own commands, none runs its exec),
-// `gap` (its parent's trace may have stopped), `lost` (this or an earlier fork of that parent left its tie
+// `gap` (its parent's trace may have stopped), `ps4` (its parent may have set PS4, or inherited one that may: `ps4Kids`), `lost` (this or an earlier fork of that parent left its tie
 // unknown — `by`: that fork's pid and cause: a function frame of the record's name, an `enable`, the
 // parent's own not-found hook, the stderr veto, an exit status, or an ambiguous recursive record next in
 // line: `recursion`), `none` (no record of its argv left), `order` (the parent's last record written
@@ -719,6 +719,28 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
   const launch = new Map();
   const last = new Map();
   const gaps = new Set(xt.filter(xtraceOff).map((r) => r.pid));
+  // The PS4 trace gap (PS4 trace-gap row, 2026-10-15). bash expands PS4 with xtrace off, so a `$( )`
+  // in it forks a child no record anywhere launched, right after the previous record (the record
+  // whose PS4 forked it is written only after the child exits) — and that child, an `exec env git`,
+  // took the record before it: a sourced call record that launched nothing (`env(){ > f; }; env git
+  // --version`), first in its exact-argv queue and last written before the clone. Read as `script`,
+  // git hid — by the record order and by the write order alike. So a shell that may have set PS4 is
+  // read as a trace gap: every pid that printed a record naming PS4 (xtrace prints words after
+  // expansion, so `declare "$v=…"`, `printf -v`, `read`, an `eval` body and a `local` show it too;
+  // in the log or not, by its write) — at any time, as an `xtraceOff` gap is — and every fork image
+  // that inherits that PS4: a child of such a pid, and recursively a child such a fork image cloned
+  // before its own first exec (an exec'd bash loads the prelude, which sets PS4 afresh). A child
+  // either cloned (`ps4Kids`) takes none of its parent's records: judged, cause `ps4`. Read wide on
+  // purpose — any record naming PS4, harmless or not (`declare -p PS4`, `PS4='+ ' bash -x f`): a gap
+  // costs a false finding at worst, a missed one hides git. Residual: PS4 set where no record names
+  // it (a nameref whose target no record shows: `read r < ptr; declare -n r; r='$(…)'`).
+  const ps4Setters = new Set(xt.filter((r) => r.words.some((x) => x.includes('PS4'))).map((r) => r.pid));
+  for (const w of st.writes || []) if (w.ps4) for (const m of [w.pid, ...w.marks]) ps4Setters.add(m);
+  const ps4Kids = new Set();
+  for (const [pid, p] of [...st.procs.entries()].filter(([, q]) => q.parent !== null).sort((a, b) => a[1].cloneAt - b[1].cloneAt)) {
+    const pp = st.procs.get(p.parent);
+    if (ps4Setters.has(p.parent) || (ps4Kids.has(p.parent) && !(pp && pp.execs.some((x) => x.ok && x.at < p.cloneAt)))) ps4Kids.add(pid);
+  }
   // Parents with a fork that never exec'd and could not be tied to one record: later children take none.
   // parent → the first such fork and why (diagnostics: unresolved).
   const lost = new Map();
@@ -769,10 +791,12 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
     // used up a command's record, a `( < /nonexistent )` subshell none, and nothing tells them apart.
     // A hook that execs (`exec /bin/true` in command_not_found_handle) runs in place: the child's own
     // record launched that exec, and the parent's record of the command is used up all the same.
+    // A trace gap at this clone: the parent's xtrace may have stopped, or its PS4 may fork (`ps4Kids`).
+    const gap = gaps.has(p.parent) || ps4Kids.has(pid);
     const own = byPid.get(pid);
     const hook = !!own && own[0].fn === NOT_FOUND_HOOK;
     const fromBash = isBashImage(imageAt(st, p.parent, p.cloneAt).image);
-    if ((hook || (!first && !own)) && !gaps.has(p.parent) && fromBash) {
+    if ((hook || (!first && !own)) && !gap && fromBash) {
       if (hook || (p.exit === 127 && !forked.has(pid))) {
         const after = last.get(p.parent) ?? -1;
         const recs = byPid.get(p.parent) || [];
@@ -818,7 +842,7 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
     // not-found ambiguity) — and an ambiguous recursive record it would take is, as below, the poison
     // unless the child's own record places it. Where the parent's order is unknown the record-order rules
     // below answer.
-    const wb = !r && !traced && fromBash && !gaps.has(p.parent) && !lost.has(p.parent) ? writtenBefore(p.parent, p.cloneAt) : undefined;
+    const wb = !r && !traced && fromBash && !gap && !lost.has(p.parent) ? writtenBefore(p.parent, p.cloneAt) : undefined;
     let byOrder = false;
     if (wb !== undefined) {
       byOrder = true;
@@ -842,7 +866,7 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
       if (r) last.set(p.parent, idx.get(r));
     // A parent that turned xtrace off forked some children with no record: which record launched
     // which child is unknowable, so its children are matched to none (judged, never excused).
-    } else if (!r && !traced && !gaps.has(p.parent) && !lost.has(p.parent)) {
+    } else if (!r && !traced && !gap && !lost.has(p.parent)) {
       // A shell prints a record and then forks for it, one command at a time: the records that
       // launch its children, taken in clone order, only move forward. One older than the parent's
       // last such record never launched a later child (a sourced call of a function of that name).
@@ -874,7 +898,7 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
       if (r) last.set(p.parent, idx.get(r));
     }
     if (r) { claimed.add(r); launch.set(pid, r); } else if (fromBash) {
-      unresolved.set(pid, !traces(p.parent, p.cloneAt) ? { why: 'untraced-shell' } : traced ? { why: 'own-unmatched' } : byOrder ? { why: 'order' } : gaps.has(p.parent) ? { why: 'gap' }
+      unresolved.set(pid, !traces(p.parent, p.cloneAt) ? { why: 'untraced-shell' } : traced ? { why: 'own-unmatched' } : byOrder ? { why: 'order' } : gaps.has(p.parent) ? { why: 'gap' } : ps4Kids.has(pid) ? { why: 'ps4' }
         : lost.has(p.parent) ? { why: 'lost', by: lost.get(p.parent) } : { why: 'none' });
     }
   }
@@ -1074,16 +1098,10 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
     for (const x of o) { if (x.at < at) last = x; else break; }
     return last;
   };
-  // A fork with no record anywhere breaks the channel's premise for launches (every fork follows its
-  // record): bash expands PS4 with xtrace off, so a `$( )` in it forks untraced, right after the
-  // previous record — and forked subshells inherit that PS4 with no record of their own naming it.
-  // So once any record names PS4 (in the log or not; xtrace prints words after expansion, so an
-  // indirect assignment shows it too), no launch is read from the write order in this case: the
-  // record-order rules answer, as on HEAD (close review round 3, 2026-10-15: a PS4 fork took a sourced
-  // null-body call's record past an earlier ambiguous one, and git hid). The exec walk keeps the
-  // channel: an exec's record is written after any PS4 expansion it causes.
-  const ps4Forks = xt.some((r) => r.words.some((x) => x.includes('PS4'))) || (st.writes || []).some((w) => w.ps4);
-  const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, ps4Forks || !launchOrder ? () => undefined : writtenBefore);
+  // A shell that may have set PS4 is a trace gap (launchPass `ps4Kids`, PS4 trace-gap row, 2026-10-15),
+  // in both readings: its children, and its fork images' children, take none of its records. The
+  // exec walk keeps the channel: an exec's record is written after any PS4 expansion it causes.
+  const { launch, unresolved } = launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, launchOrder ? writtenBefore : () => undefined);
 
   // An exec a bash image made of itself (the last command of a -c string runs in place, no fork): the
   // record that image traced for it — the same pid's record whose command (decode's run) spells the
