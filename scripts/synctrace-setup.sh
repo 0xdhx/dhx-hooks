@@ -142,6 +142,12 @@ BT
   # pipefail makes a bpftrace failure the unit's failure, so Restart= still fires.
   # Whether bpftrace exits on EPIPE if the sink dies is unmeasured — verify's
   # "sink process" check is what catches a dead sink.
+  # TemporaryFileSystem masks /lib/modules/<uname -r> (%v) with an empty tmpfs in the
+  # unit's own mount namespace. The 6.18 WSL kernel ships a `build` symlink to a
+  # uapi-only header tree (no include/linux/kconfig.h); bpftrace 0.20 takes headers
+  # over BTF whenever build/ or source/ exists, so every start died "kconfig.h not
+  # found" — 35,680 restarts, dark from the 2026-10-12 boot until re-install. With
+  # neither present it uses BTF, which this kernel ships. %v keeps it kernel-agnostic.
   cat > "$UNIT" <<UNIT
 [Unit]
 Description=Trace launcher of /usr/bin/sync (forensic: 2026-05-25 D-state sync wedge)
@@ -150,6 +156,7 @@ After=multi-user.target
 [Service]
 Type=simple
 ExecStart=/bin/bash -c 'set -o pipefail; ${BPFTRACE} -B none ${PROBE} | ${RUNUSER} -u ${TUSER} -- ${SINK} ${LOG}'
+TemporaryFileSystem=/lib/modules/%v:ro
 Restart=on-failure
 RestartSec=5
 Nice=10
@@ -213,6 +220,11 @@ verify() {
     echo "  ✓ ExecStart invokes bpftrace, piped to the sink"
   else
     echo "  ✗ ExecStart does not invoke '<path>/bpftrace -B none ${PROBE} |' (empty-variable bug, or pre-sink unit — re-install)"; ok=0
+  fi
+  if grep -qxF 'TemporaryFileSystem=/lib/modules/%v:ro' "$UNIT" 2>/dev/null; then
+    echo "  ✓ /lib/modules/\$(uname -r) masked (bpftrace uses BTF, not a stub header tree)"
+  else
+    echo "  ✗ unit lacks TemporaryFileSystem=/lib/modules/%v:ro — a uapi-only build/ symlink makes bpftrace die 'kconfig.h not found' (re-install)"; ok=0
   fi
 
   say "durable sink (journal rotates; this file is the record)"
