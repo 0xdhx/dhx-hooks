@@ -41,38 +41,83 @@
 #          3 UNVERIFIED (no defect found, but bwrap was unusable or a probe timed out —
 #          never reported as green) · 2 usage.
 # Runs daily from ~/repos/cross-repo/scripts/selftest/dhx-selftest-run.sh; ~6 min at -j 8.
-# Backs docs/decisions.md "Probe mktemp residual gated" row and its 2026-10-13 amendment (pass R's
-# declared-skip class, Post-Audit Refinements). Reference: docs/scripts-reference.md.
+# Backs docs/decisions.md "Probe mktemp residual gated" row, its 2026-10-13 amendment (pass R's
+# declared-skip class) and the 2026-10-15 foreign-repo row (Post-Audit Refinements). Reference:
+# docs/scripts-reference.md.
 #
-# Usage: bash scripts/audit-probe-fixtures.sh [-j N] [--out DIR] [probe-basename ...]
+# Foreign-repo mode (2026-10-15): --repo DIR audits ANOTHER repository's cases with the same
+# three passes. Nothing is discovered there: the cases are exactly the repo-relative paths given
+# (positional, or one per line in --cases-file; blank lines and #-comments ignored), each tracked
+# at that repo's HEAD, minus every --exclude / --exclude-file entry (matched on the full path OR
+# the basename, so a caller's basename-keyed exclude list carries over). An excluded case is never
+# run, and the last line names it. Each case runs from its clone's root as `<runner> <path>`:
+# `.sh` is always `bash` (passes R, T and M); any other extension needs --runner EXT=CMD and gets
+# pass R only — the xtrace and mkdir bootstraps are bash-only — so its verdict is `partial`, never
+# `ok`, and the last line names it. Pass T's probe-owned source is every bash case's basename
+# plus the basenames of the tracked files matching each --src-glob (a git pathspec, where `*`
+# also crosses `/`). The clone is named after the repo, and its peer edits go to the first two
+# tracked *.md files. --exclude, --exclude-file, --timeout and --assert-re also work without
+# --repo; a bare run (none of them) audits exactly what it always did.
+#
+# Usage: bash scripts/audit-probe-fixtures.sh [-j N] [--out DIR] [--timeout S] [--assert-re RE]
+#          [--exclude NAME ...] [--exclude-file F] [probe-basename ...]
+#        bash scripts/audit-probe-fixtures.sh --repo DIR [--cases-file F] [--src-glob PATHSPEC ...]
+#          [--runner EXT=CMD ...] [--exclude NAME ...] [--exclude-file F] [-j N] [--out DIR]
+#          [--timeout S] [--assert-re RE] [repo-relative-case ...]
 #        bash scripts/audit-probe-fixtures.sh --trace-verdict TRACE [SRC-NAME ...]
 #          (applies the pass-T rule to one trace file; SRC-NAMEs default to the tracked probes'
 #           basenames — tests/probes/probe-audit-trace-verdict.sh drives this)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-PAR=8 OUT="" ONLY=() TRACE_ONLY=""
+PAR=8 OUT="" ONLY=() TRACE_ONLY="" PER_PROBE_TIMEOUT=240 ASSERT_ARG=""
+FOREIGN=0 REPO_ARG="" CASES_FILES=() EXCLUDES=() EXCLUDE_FILES=() SRC_GLOBS=() RUNNER_SPECS=()
+usage_err() { echo "audit-probe-fixtures: $*" >&2; exit 2; }
+# A value flag with nothing after it is a usage error (a bare `shift 2` there would loop forever).
+val() { [ "$2" -ge 2 ] || usage_err "$1 needs a value"; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    -j) PAR="${2:-}"; shift 2 ;;
-    --out) OUT="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
+    -j) val "$1" $#; PAR="$2"; shift 2 ;;
+    --out) val "$1" $#; OUT="$2"; shift 2 ;;
+    --timeout) val "$1" $#; PER_PROBE_TIMEOUT="$2"; shift 2 ;;
+    --assert-re) val "$1" $#; ASSERT_ARG="$2"; shift 2 ;;
+    --repo) val "$1" $#; FOREIGN=1; REPO_ARG="$2"; shift 2 ;;
+    --cases-file) val "$1" $#; CASES_FILES+=("$2"); shift 2 ;;
+    --exclude) val "$1" $#; EXCLUDES+=("$2"); shift 2 ;;
+    --exclude-file) val "$1" $#; EXCLUDE_FILES+=("$2"); shift 2 ;;
+    --src-glob) val "$1" $#; SRC_GLOBS+=("$2"); shift 2 ;;
+    --runner) val "$1" $#; RUNNER_SPECS+=("$2"); shift 2 ;;
+    -h|--help) sed -n '2,69p' "$0"; exit 0 ;;
     --trace-verdict) TRACE_ONLY="${2:-}"; shift 2; ONLY+=("$@"); set -- ;;
-    -*) echo "audit-probe-fixtures: unknown flag $1" >&2; exit 2 ;;
+    -*) usage_err "unknown flag $1" ;;
     *) ONLY+=("$1"); shift ;;
   esac
 done
-[[ "$PAR" =~ ^[1-9][0-9]*$ ]] || { echo "audit-probe-fixtures: -j needs a positive integer" >&2; exit 2; }
+[[ "$PAR" =~ ^[1-9][0-9]*$ ]] || usage_err "-j needs a positive integer"
+[[ "$PER_PROBE_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || usage_err "--timeout needs a positive integer (seconds)"
+if [ "$FOREIGN" -eq 0 ] && [ $(( ${#CASES_FILES[@]} + ${#SRC_GLOBS[@]} + ${#RUNNER_SPECS[@]} )) -gt 0 ]; then
+  usage_err "--cases-file, --src-glob and --runner need --repo"
+fi
 
 # Exit-0-under-rotmp exemptions, probe -> reason. Empty on purpose: the default is
 # behavioural (no mktemp executed + at least one assertion or a SKIP line printed).
 declare -A ALLOW=()
 
-PER_PROBE_TIMEOUT=240
 BW=(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc)
 
-# Source files whose mktemp calls are the probe's own (probes + shared probe libs).
-SRC_NAMES=$(git -C "$REPO" ls-files -- 'tests/probes/*.sh' | xargs -r -n1 basename | tr '\n' ' ')
+if [ "$FOREIGN" -eq 1 ]; then
+  REPO=$(git -C "$REPO_ARG" rev-parse --show-toplevel 2>/dev/null) && [ -n "$REPO" ] \
+    || usage_err "--repo $REPO_ARG is not inside a git work tree"
+fi
+
+# Source files whose mktemp calls are the probe's own (probes + shared probe libs). Foreign mode
+# adds every bash case's basename once the case list is known (below).
+if [ "$FOREIGN" -eq 0 ]; then
+  SRC_NAMES=$(git -C "$REPO" ls-files -- 'tests/probes/*.sh' | xargs -r -n1 basename | tr '\n' ' ')
+elif [ "${#SRC_GLOBS[@]}" -gt 0 ]; then
+  SRC_NAMES=$(git -C "$REPO" ls-files -- "${SRC_GLOBS[@]}" | xargs -r -n1 basename | tr '\n' ' ')
+else SRC_NAMES=""
+fi
 
 # trace_verdict <trace> — prints one line per unstoppable probe-source mktemp and per
 # probe-source mkdir in such a frame that builds outside every traced mktemp root, then a final
@@ -148,6 +193,63 @@ if [ -n "$TRACE_ONLY" ]; then
   trace_verdict "$TRACE_ONLY"; exit 0
 fi
 
+trim() { local l="$1"; l="${l#"${l%%[![:space:]]*}"}"; printf '%s' "${l%"${l##*[![:space:]]}"}"; }
+# list_lines <file> — its entries: one per line, a # starts a comment, blank lines skipped.
+list_lines() {
+  local l
+  while IFS= read -r l || [ -n "$l" ]; do l=$(trim "${l%%#*}"); [ -z "$l" ] || printf '%s\n' "$l"; done < "$1"
+}
+
+# Exclusions, both modes: a case is never run when its path or its basename is listed.
+declare -A EXCL=()
+for e in "${EXCLUDES[@]}"; do e=$(trim "$e"); [ -z "$e" ] || EXCL[$e]=1; done
+for f in "${EXCLUDE_FILES[@]}"; do
+  [ -r "$f" ] || usage_err "cannot read --exclude-file $f"
+  while IFS= read -r e; do EXCL[$e]=1; done < <(list_lines "$f")
+done
+is_excluded() { [ -n "${EXCL[$1]:-}" ] || [ -n "${EXCL[${1##*/}]:-}" ]; }
+
+if [ -n "$ASSERT_ARG" ]; then
+  grep -qE -- "$ASSERT_ARG" </dev/null; [ $? -le 1 ] || usage_err "--assert-re is not a valid extended regex: $ASSERT_ARG"
+fi
+
+# Foreign mode: the case list, validated before anything is cloned or run. A case is a path
+# relative to the repo root, tracked at HEAD (the clone is of HEAD), with a runner for its
+# extension; anything else is a usage error rather than a guess.
+CASES=() EXCLUDED=() CLONE_NAME=hooks PEER_EDITS="docs/backlog.md docs/troubleshooting.md" CLONE_SHA=""
+if [ "$FOREIGN" -eq 1 ]; then
+  declare -A RUNNER=([sh]=bash) SEEN=()
+  for r in "${RUNNER_SPECS[@]}"; do
+    [[ "$r" =~ ^([A-Za-z0-9]+)=(.+)$ ]] || usage_err "--runner wants EXT=CMD, got: $r"
+    [ "${BASH_REMATCH[1]}" != sh ] || usage_err "--runner cannot remap .sh: a .sh case always runs under bash, which passes T and M trace"
+    RUNNER[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+  done
+  CLONE_SHA=$(git -C "$REPO" rev-parse --verify -q HEAD) || usage_err "--repo $REPO has no HEAD commit"
+  CLONE_NAME=$(basename "$REPO")
+  PEER_EDITS=$(git -C "$REPO" ls-tree -r --name-only "$CLONE_SHA" | grep '\.md$' | head -2 | tr '\n' ' ')
+  raw=("${ONLY[@]}")
+  for f in "${CASES_FILES[@]}"; do
+    [ -r "$f" ] || usage_err "cannot read --cases-file $f"
+    mapfile -t -O "${#raw[@]}" raw < <(list_lines "$f")
+  done
+  for c in "${raw[@]}"; do
+    c=${c#./}
+    case "/$c/" in //*|*/../*|*/./*) usage_err "case $c must be a normalized path relative to $REPO" ;; esac
+    [ -z "${SEEN[$c]:-}" ] || continue; SEEN[$c]=1
+    if is_excluded "$c"; then EXCLUDED+=("$c"); continue; fi
+    git -C "$REPO" cat-file -e "$CLONE_SHA:$c" 2>/dev/null \
+      || usage_err "case $c is not tracked at $REPO's HEAD (the audit runs a clone of HEAD; commit it first)"
+    ext=""; [[ "${c##*/}" == *.* ]] && ext=${c##*.}
+    [ -n "$ext" ] && [ -n "${RUNNER[$ext]:-}" ] || usage_err "no runner for case $c: pass --runner ${ext:-EXT}=CMD"
+    CASES+=("$c"$'\t'"$c"$'\t'"${RUNNER[$ext]}")
+    [ "${RUNNER[$ext]}" != bash ] || SRC_NAMES+=" ${c##*/}"
+  done
+  # Nothing to audit is never a clean audit.
+  if [ "${#CASES[@]}" -eq 0 ]; then
+    echo "UNVERIFIED: no case to audit in $REPO (${#raw[@]} given, ${#EXCLUDED[@]} excluded${EXCLUDED[*]:+: ${EXCLUDED[*]}})" >&2; exit 3
+  fi
+fi
+
 # Capability check with the EXACT flag array the runs use — a check without --unshare-net
 # once passed where the real run died (2026-09-25 close review, round 1).
 if ! "${BW[@]}" true >/dev/null 2>&1; then
@@ -167,12 +269,21 @@ trap 'rm -rf "$WORK"; [ "$AUTO_OUT" -eq 0 ] || rmdir "$OUT" 2>/dev/null' EXIT
 mkdir -p "$OUT" || { echo "UNVERIFIED: cannot create $OUT" >&2; exit 3; }
 WORK=$(mktemp -d "$OUT/work.XXXXXX") || { echo "UNVERIFIED: cannot create a work dir under $OUT" >&2; exit 3; }
 
-if [ "${#ONLY[@]}" -gt 0 ]; then PROBES=("${ONLY[@]}")
-else mapfile -t PROBES < <(git -C "$REPO" ls-files -- 'tests/probes/probe-*.sh' | xargs -r -n1 basename)
+if [ "$FOREIGN" -eq 0 ]; then
+  if [ "${#ONLY[@]}" -gt 0 ]; then PROBES=("${ONLY[@]}")
+  else mapfile -t PROBES < <(git -C "$REPO" ls-files -- 'tests/probes/probe-*.sh' | xargs -r -n1 basename)
+  fi
+  # An empty set must not read as a clean audit (and printf on an empty array still emits
+  # one blank line, which xargs would run as a probe named "").
+  [ "${#PROBES[@]}" -gt 0 ] || { echo "UNVERIFIED: no probes found under $REPO/tests/probes" >&2; exit 3; }
+  for p in "${PROBES[@]}"; do
+    if is_excluded "$p"; then EXCLUDED+=("$p"); else CASES+=("$p"$'\t'"tests/probes/$p"$'\t'bash); fi
+  done
+  [ "${#CASES[@]}" -gt 0 ] || { echo "UNVERIFIED: every probe was excluded: ${EXCLUDED[*]}" >&2; exit 3; }
 fi
-# An empty set must not read as a clean audit (and printf on an empty array still emits
-# one blank line, which xargs would run as a probe named "").
-[ "${#PROBES[@]}" -gt 0 ] || { echo "UNVERIFIED: no probes found under $REPO/tests/probes" >&2; exit 3; }
+# Case records are <id> TAB <repo-relative path> TAB <runner>; ids name verdicts and output dirs.
+PROBES=()
+for rec in "${CASES[@]}"; do PROBES+=("${rec%%$'\t'*}"); done
 
 cat > "$WORK/trace-env.sh" <<'TRACEENV'
 # BASH_ENV bootstrap: traces ONLY the probe's own shell and its subshells; unsets itself so
@@ -203,47 +314,57 @@ snap() {
   echo "== UNTRACKED"; ( cd "$c" && git ls-files -o --exclude-standard -z | xargs -0 -r sha256sum )
 }
 
-# dirty_clone <dir> — a --shared clone of HEAD carrying all four kinds of peer work.
+# dirty_clone <dir> — a --shared clone of HEAD carrying all four kinds of peer work. Foreign mode
+# pins the clone to the audited repo's HEAD (a linked worktree's HEAD is not the clone default).
 dirty_clone() {
-  git clone -q --shared "$REPO" "$1/hooks" || return 1
-  local c="$1/hooks"
-  echo "peer unstaged edit" >> "$c/docs/backlog.md"
-  echo "peer staged edit" >> "$c/docs/troubleshooting.md"; git -C "$c" add docs/troubleshooting.md
+  local c="$1/$CLONE_NAME" e1 e2
+  git clone -q --shared "$REPO" "$c" || return 1
+  if [ -n "$CLONE_SHA" ] && [ "$(git -C "$c" rev-parse HEAD 2>/dev/null)" != "$CLONE_SHA" ]; then
+    git -C "$c" checkout -q --detach "$CLONE_SHA" || return 1
+  fi
+  read -r e1 e2 <<<"$PEER_EDITS"
+  [ -z "$e1" ] || echo "peer unstaged edit" >> "$c/$e1"
+  [ -z "$e2" ] || { echo "peer staged edit" >> "$c/$e2"; git -C "$c" add -- "$e2"; }
   echo "peer staged new" > "$c/peer-staged.txt"; git -C "$c" add peer-staged.txt
   echo "peer untracked" > "$c/peer-untracked.txt"
 }
 
-ASSERT_RE='^[[:space:]]*(OK|PASS|ok|✓|✔)([^[:alnum:]]|$)|^\[?PASS\]?|[1-9][0-9]* passed|PASS: [1-9]'
+ASSERT_RE=${ASSERT_ARG:-'^[[:space:]]*(OK|PASS|ok|✓|✔)([^[:alnum:]]|$)|^\[?PASS\]?|[1-9][0-9]* passed|PASS: [1-9]'}
 
 audit_one() {
   # Separate statements: in `local p="$1" o="$OUT/$p"` every word is expanded BEFORE local
   # assigns anything, so $p would still be empty when o is built.
-  local p="$1" o w c rc
-  o="$OUT/$p"
+  local rec="$1" p path cmd o w c rc run
+  # first-TAB parameter splits: a TAB-valued IFS would collapse empty fields (scripts/lib/tab-ifs-scan.sh)
+  p=${rec%%$'\t'*}; path=${rec#*$'\t'}; cmd=${path#*$'\t'}; path=${path%%$'\t'*}
   [ -n "$p" ] || return 0
+  read -ra run <<<"$cmd"
+  o="$OUT/$p"
   mkdir -p "$o"
   # --- pass R ---
   w=$(mktemp -d "$WORK/r.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/R.verdict"; return; }
   if ! dirty_clone "$w"; then echo "UNVERIFIED clone" > "$o/R.verdict"; rm -rf "$w"; return; fi
-  c="$w/hooks"
+  c="$w/$CLONE_NAME"
   snap "$c" > "$o/R.before" 2>&1
   ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --bind "$w" "$w" --unsetenv TMPDIR \
-      --chdir "$c" bash "tests/probes/$p" ) > "$o/R.log" 2>&1
+      --chdir "$c" "${run[@]}" "$path" ) > "$o/R.log" 2>&1
   rc=$?; echo "$rc" > "$o/R.rc"
   snap "$c" > "$o/R.after" 2>&1
   if ! cmp -s "$o/R.before" "$o/R.after"; then diff "$o/R.before" "$o/R.after" > "$o/R.diff"; fi
   rm -rf "$w"
+  # passes T and M are bash bootstraps: any other runner gets pass R alone, recorded as such
+  if [ "$cmd" != bash ]; then echo "$cmd" > "$o/R-only"; return; fi
   # --- pass T ---
   w=$(mktemp -d "$WORK/t.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/T.verdict"; return; }
   if ! dirty_clone "$w"; then echo "UNVERIFIED clone" > "$o/T.verdict"; rm -rf "$w"; return; fi
-  c="$w/hooks"
+  c="$w/$CLONE_NAME"
   # the bootstrap goes inside $w: --tmpfs /tmp hides everything else under /tmp, which is
   # where $WORK lives by default
   cp "$WORK/trace-env.sh" "$w/trace-env.sh"
   snap "$c" > "$o/T.before" 2>&1
   ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp --bind "$w" "$w" \
       --setenv TMPDIR /tmp --setenv BASH_ENV "$w/trace-env.sh" --setenv PROBE_TRACE_FILE "$w/trace" \
-      --chdir "$c" bash "tests/probes/$p" ) > "$o/T.log" 2>&1
+      --chdir "$c" bash "$path" ) > "$o/T.log" 2>&1
   echo "$?" > "$o/T.rc"
   snap "$c" > "$o/T.after" 2>&1
   if [ -s "$w/trace" ]; then trace_verdict "$w/trace" > "$o/T.sites"; else echo "NO_TRACE" > "$o/T.sites"; fi
@@ -251,12 +372,12 @@ audit_one() {
   # --- pass M ---
   w=$(mktemp -d "$WORK/m.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/M.verdict"; return; }
   if ! dirty_clone "$w"; then echo "UNVERIFIED clone" > "$o/M.verdict"; rm -rf "$w"; return; fi
-  c="$w/hooks"
+  c="$w/$CLONE_NAME"
   cp "$WORK/mkdir-env.sh" "$w/mkdir-env.sh"; : > "$w/mlog"
   snap "$c" > "$o/M.before" 2>&1
   ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" --tmpfs /tmp --bind "$w" "$w" \
       --setenv TMPDIR /tmp --setenv BASH_ENV "$w/mkdir-env.sh" --setenv PROBE_MKDIR_LOG "$w/mlog" \
-      --chdir "$c" bash "tests/probes/$p" ) > "$o/M.log" 2>&1
+      --chdir "$c" bash "$path" ) > "$o/M.log" 2>&1
   echo "$?" > "$o/M.rc"
   snap "$c" > "$o/M.after" 2>&1
   cp "$w/mlog" "$o/M.mlog"
@@ -281,11 +402,11 @@ m_verdict() {
   printf '%s' "$why"
 }
 export -f audit_one snap dirty_clone trace_verdict
-export REPO OUT WORK SRC_NAMES PER_PROBE_TIMEOUT
+export REPO OUT WORK SRC_NAMES PER_PROBE_TIMEOUT CLONE_NAME PEER_EDITS CLONE_SHA
 export BW_STR="${BW[*]}"
 # BW is an array; rebuild it inside the xargs children from the exported string (no spaces
 # inside any element).
-printf '%s\n' "${PROBES[@]}" | xargs -P "$PAR" -I{} bash -c 'read -ra BW <<<"$BW_STR"; audit_one "$1"' _ {}
+printf '%s\n' "${CASES[@]}" | xargs -P "$PAR" -I{} bash -c 'read -ra BW <<<"$BW_STR"; audit_one "$1"' _ {}
 
 # --- verdict ---------------------------------------------------------------------------
 red=0 unver=0
@@ -294,6 +415,21 @@ for p in "${PROBES[@]}"; do
   o="$OUT/$p"; line=""
   if [ -f "$o/R.verdict" ] || [ -f "$o/T.verdict" ] || [ -f "$o/M.verdict" ]; then
     line="UNVERIFIED $p: $(cat "$o/R.verdict" "$o/T.verdict" "$o/M.verdict" 2>/dev/null | tr '\n' ' ')"; unver=1
+  elif [ -f "$o/R-only" ]; then
+    # A non-bash case: pass R's clone check and exit-0 rule only. Nothing traced its mktemp
+    # calls or failed its mkdirs, so a pass is `partial`, never `ok`.
+    rrc=$(cat "$o/R.rc"); lim="pass R only ($(cat "$o/R-only") case: passes T and M are bash-only, not run)"
+    if [ -f "$o/R.diff" ]; then line="RED $p: wrote into the clone it ran from under a failed mktemp (see $o/R.diff)"; red=1
+    elif [ "$rrc" = 124 ]; then line="UNVERIFIED $p: timed out in pass R (rc=124)"; unver=1
+    elif [ "$rrc" = 0 ]; then
+      if [ -n "${ALLOW[$p]:-}" ]; then line="partial $p: exit 0 under rotmp, allowlisted — ${ALLOW[$p]}; $lim"
+      elif grep -qE "$ASSERT_RE" "$o/R.log"; then line="partial $p: exit 0 under rotmp, clone untouched, asserts; $lim"
+      elif skipl=$(grep -m1 -E '^[[:space:]]*SKIP' "$o/R.log"); then
+        line="skip $p: exit 0 under rotmp, a declared skip — not measured in this environment: ${skipl:0:160}"
+      else line="RED $p: exit 0 with no assertion or SKIP printed — a probe that checks nothing"; red=1
+      fi
+    else line="partial $p: exits $rrc under rotmp, clone untouched; $lim"
+    fi
   else
     rrc=$(cat "$o/R.rc"); trc=$(cat "$o/T.rc"); mrc=$(cat "$o/M.rc")
     count=$(awk '/^MKTEMP_COUNT/ {print $2}' "$o/T.sites")
@@ -330,6 +466,13 @@ while IFS= read -r l; do
 done < "$OUT/summary.txt"
 skipnote=""
 [ "${#skipped[@]}" -eq 0 ] || skipnote=" (${#skipped[@]} skipped in this environment, not measured: ${skipped[*]})"
+# Partial (pass R only) and excluded cases are named too: neither may read as fully verified.
+partial=()
+while IFS= read -r l; do
+  case "$l" in "partial "*) l=${l#partial }; partial+=("${l%%:*}") ;; esac
+done < "$OUT/summary.txt"
+[ "${#partial[@]}" -eq 0 ] || skipnote+=" (${#partial[@]} pass R only, passes T and M not run: ${partial[*]})"
+[ "${#EXCLUDED[@]}" -eq 0 ] || skipnote+=" (${#EXCLUDED[@]} excluded, not run: ${EXCLUDED[*]})"
 if [ "$red" -eq 1 ]; then
   echo "audit-probe-fixtures: RED — $nred of $total probes defective, $nun unverified$skipnote (details: $OUT)"; exit 1
 elif [ "$unver" -eq 1 ]; then
