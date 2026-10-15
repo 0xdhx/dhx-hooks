@@ -804,13 +804,16 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
     // written before the clone. Earlier queue records launched nothing (a function call no caller
     // record shows, whatever its body forks; an `exec` whose lookup failed). That record not an
     // unclaimed queue record of the child's argv — another argv, a call, already taken, or one that
-    // never reached the log — leaves the child with none (judged). A written order is exact, so it
-    // answers past an unknown not-found tie and an ambiguous recursive record alike. Never past a trace
-    // gap: a function's `local -` turns xtrace back off on return with no record (`set +x; f; unset -f
-    // env; env git` with `f(){ local -; set -x; env git; }` sourced writes the call last, then forks the
-    // literal untraced), so a parent with a gap keeps the gap rule (judged). Where the parent's order is
-    // unknown the record-order rules below answer.
-    const wb = !r && !traced && fromBash && !gaps.has(p.parent) ? writtenBefore(p.parent, p.cloneAt) : undefined;
+    // never reached the log — leaves the child with none (judged). The order is exact only for forks
+    // that HAVE a record, and some have none anywhere: a `$( )` in PS4 is expanded with xtrace off
+    // (close review round 2), and a function's `local -` turns xtrace off again on return unrecorded
+    // (`set +x; f; unset -f env; env git` with `f(){ local -; set -x; env git; }` sourced writes the call
+    // last, then forks the literal untraced). So the channel never answers where the record-order rules
+    // already gave up — a trace gap, or a parent whose earlier tie is unknown (`lost`: a failed fork, a
+    // not-found ambiguity) — and an ambiguous recursive record it would take is, as below, the poison
+    // unless the child's own record places it. Where the parent's order is unknown the record-order rules
+    // below answer.
+    const wb = !r && !traced && fromBash && !gaps.has(p.parent) && !lost.has(p.parent) ? writtenBefore(p.parent, p.cloneAt) : undefined;
     let byOrder = false;
     if (wb !== undefined) {
       byOrder = true;
@@ -822,7 +825,11 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
       // record unclaimed, the PS4 substitution's `exec env git` took that record and git hid).
       const lp = wb && !(clonesOf.get(p.parent) || []).some((c) => c > wb.at && c < p.cloneAt) ? wb.r : null;
       const at = lp && q ? q.indexOf(lp) : -1;
-      r = at >= 0 && !claimed.has(lp) ? q.splice(0, at + 1).pop() : null;
+      if (at >= 0 && !claimed.has(lp) && calls.ambiguous.has(lp) && firstOwn.get(pid) === undefined) {
+        claimed.add(lp);
+        lose(p.parent, { pid, why: 'recursion' });
+        byOrder = false;
+      } else r = at >= 0 && !claimed.has(lp) ? q.splice(0, at + 1).pop() : null;
       if (r) last.set(p.parent, idx.get(r));
     // A parent that turned xtrace off forked some children with no record: which record launched
     // which child is unknowable, so its children are matched to none (judged, never excused).
