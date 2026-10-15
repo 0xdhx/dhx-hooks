@@ -788,7 +788,12 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
     // exec from one of them: its parent printed no record for it. No match among them leaves the
     // launch unresolved — no record, so nothing excuses what the process runs — never a parent's
     // record that merely spells the same argv (a sourced call of a function of that name).
-    const traced = (byPid.get(pid) || []).some((x) => x.top !== null && x.top !== undefined && x.top !== x.pid);
+    // A record the fork wrote of its own before its first exec counts too, wherever it went: a
+    // `{ exec env git; } 247>/dev/null &` child prints its own record to /dev/null, so none reaches the
+    // log — read as untraced, the write order handed it its parent's last record (a sourced command's
+    // whose fork failed its redirection) and git hid (close review round 1, 2026-10-15).
+    const traced = (byPid.get(pid) || []).some((x) => x.top !== null && x.top !== undefined && x.top !== x.pid)
+      || (st.writes || []).some((w) => w.pid === pid && w.marks.includes(pid) && (!first || !first.ok || w.at < first.at));
     // The write-order channel (fd-247 write-order row, 2026-10-15; attribution `written`): bash prints
     // a foreground command's record and then forks for it — a DEBUG action's records come before that
     // record, and an async command, a coproc or a pipeline stage prints its own (`traced`) — so the
