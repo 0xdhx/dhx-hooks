@@ -1255,6 +1255,21 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const { x: x8, t: t8 } = TB(st8, `${N(100, 1, P)}exec env bash\n${N(100, 1, P)}exec bash\n${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n`
       + `${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}g\n`);
     eq(x8.map((r) => t8.images.of.get(r)), ['100:0', '100:0', '100:1', '100:1', '100:1', '100:3'], 'attribution: a failed exec is tied after the in-place record of the shell it runs in');
+    // The same for a shell exec'd in place with no wrapper: a failed `exec /missing/bash` (or `exec -a
+    // foo /missing/bash`, argv[0] foo) is not the in-place record of the later `exec /usr/bin/bash`,
+    // whose record it spells (base ccbdf48c already cut there: `miss-exec:git`).
+    for (const [what, rec, argv] of [['`exec /missing/bash`', 'exec /missing/bash', ['/missing/bash']], ['`exec -a foo /missing/bash`', 'exec -a foo /missing/bash', ['foo']]]) {
+      const st7 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, 101], [101, '/usr/bin/cat', ['cat', 'body']], [100, '/missing/bash', argv, E],
+        [100, 102], [102, '/usr/bin/git', ['git', '--version']], [100, '/usr/bin/bash', ['/usr/bin/bash']]]);
+      const xt7 = `${N(100, 1, P)}shopt -s execfail\n${N(101, 2, { sub: 1, top: 100 })}cat body\n${N(100, 1, P)}eval 'f(){ git --version; }'\n`
+        + `${N(100, 1, P)}${rec}\n${N(100, 1, P)}f\n${N(100, 1, FN)}git --version\n${N(100, 1, P)}exec /usr/bin/bash\n${N(100, 1, P)}:\n`;
+      const { x: x7, t: t7 } = TB(st7, xt7);
+      eq(x7.filter((r) => r.pid === 100).map((r) => t7.images.of.get(r)), ['100:0', '100:0', '100:0', '100:0', '100:0', '100:0', '100:1'],
+        `attribution: a failed ${what} (execfail) is not the in-place record of the later \`exec /usr/bin/bash\``);
+      eq(run(`shopt -s execfail; eval "$(cat body)"; ${rec}; f; exec /usr/bin/bash <<< ':'`,
+        [[['shopt', '-s', 'execfail']], [['cat', 'body'], ['$()'], '0.1'], [['eval', '']], [['/missing/bash']], [['f']], [['/usr/bin/bash']], [[':'], ['bash <<<'], '0.2']], st7, xt7),
+      [], `attribution: a runtime function called after a failed ${what} runs the file's text`);
+    }
   }
   // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
   const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
@@ -1656,6 +1671,7 @@ async function sandboxSections() {
         ['fx-wrapper', "shopt -s execfail; eval \"$(cat body)\"; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'", [], 'a runtime function called after a failed `exec /missing/env bash`'],
         ['fx-none', "shopt -s execfail; eval \"$(cat body)\"; f; exec /usr/bin/env bash <<< ':'", [], 'control — the same with no failed exec'],
         ['fx-literal', "shopt -s execfail; f(){ git --version; }; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'", ['miss-exec:git'], 'control — a literal `f(){ git --version; }`'],
+        ['fx-bash', "shopt -s execfail; eval \"$(cat body)\"; exec /missing/bash; f; exec /usr/bin/bash <<< ':'", [], 'a runtime function called after a failed `exec /missing/bash` (no wrapper)'],
       ]) {
         const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'body', 'f(){ git --version; }\n']] }, 5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);

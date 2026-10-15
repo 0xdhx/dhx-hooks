@@ -812,7 +812,10 @@ function attribution(st, xt, stderr = null, traceLog = null) {
   // by the next record whose argv KEY spells the exec (a wrapper-headed record runs nothing decode
   // names, so the in-place finder has none): an exec'd image's, never a call or one that launched a
   // fork. The image cut reads it (wrapperRecord).
+  // A failed exec's record is never an in-place record either (failedExec): `exec /missing/bash; f;
+  // exec /usr/bin/bash <<<…` spells the later exec by what it runs, and cut the image early alike.
   const launching = new Set(launch.values());
+  const failedExec = new Set();
   const inPlace = new Map();
   const wrapperRecord = new Map();
   for (const [pid, p] of st.procs) {
@@ -825,7 +828,7 @@ function attribution(st, xt, stderr = null, traceLog = null) {
         const key = prev && isBash(baseName(prev.path)) ? argvKey(e.argv) : null;
         const r = key && recs.find((x) => idx.get(x) > after && execImage(x) && !calls.has(x)
           && decoded(x).exec && decoded(x).key === key);
-        if (r) after = idx.get(r);
+        if (r) { failedExec.add(r); after = idx.get(r); }
         continue;
       }
       const j = prev;
@@ -839,7 +842,7 @@ function attribution(st, xt, stderr = null, traceLog = null) {
       }
       const k = seen.get(key) || 0;
       seen.set(key, k + 1);
-      const r = recs.filter((x) => execImage(x) && !calls.has(x) && spells(decoded(x).run, e.argv))[k] || null;
+      const r = recs.filter((x) => execImage(x) && !calls.has(x) && !failedExec.has(x) && spells(decoded(x).run, e.argv))[k] || null;
       if (r) after = Math.max(after, idx.get(r));
       inPlace.set(e, r);
     }
