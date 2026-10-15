@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fingerprint Claude Code's hook-matcher routing cluster in a bun-embedded bundle.
 
-Usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3] [--raw|--norm] <bundle-or-executable>
+Usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3|4] [--raw|--norm] <bundle-or-executable>
        cc-matcher-routing-fingerprint.py --print-nv   (the default normalizer version)
 
 Prints `sha256 <hex>`, a `symbols ...` line and `norm v<N>` (exit 0), the raw or normalized
@@ -9,18 +9,18 @@ cluster text (--raw / --norm), or `UNRESOLVED <what>` on stderr (exit 2) —
 never a sha for a cluster it could not fully resolve.
 
 WHAT IS FINGERPRINTED — the functions CC routes a hook matcher through (the routine the
-disjointness probe's BASH_MATCHER_FILTER mirrors): five under v1/v2, six under v3:
+disjointness probe's BASH_MATCHER_FILTER mirrors): five under v1/v2, six under v3/v4:
   S splitter    the simple-path member splitter (its two regex literals)
   R router      matcher -> bool: simple path via S, else unanchored RegExp,
                 widened by A's alias/family names
   C caller      per-hook entry: normalizes the matcher via N, calls R
   N normalizer  strips the [1m]/[2m] suffix for Pre/PostModelSwitch matchers
   A alias       tool-name family/alias helper (hookMatcherFamilyNames)
-  X compile     (v3) matcher -> regex-like. CC 2.1.296 split it out of R (minified `ZIn`):
+  X compile     (v3+) matcher -> regex-like. CC 2.1.296 split it out of R (minified `ZIn`):
                 `if(!G())return new RegExp(m)`, else CC's own regex subset, or throw. Through
                 2.1.295 R ran `new RegExp(m)` inline: X is then ABSENT (`X=-`), never a
                 fragment of R promoted to a role — those bytes are already hashed as R.
-  G gate        (v3) the predicate X tests before `new RegExp` (2.1.296: `Ce` -> `oj` ->
+  G gate        (v3+) the predicate X tests before `new RegExp` (2.1.296: `Ce` -> `oj` ->
                 `host.launchOptions.diskless()`). PINNED, not hashed: G must be a nullary
                 `return <x>().host.launchOptions.diskless()`, directly or through ONE nullary
                 `return H()` delegate, or resolution stops (exit 2). Not hashed because the
@@ -69,7 +69,7 @@ NORMALIZATION — versioned, because a normalizer change moves every sha and the
       literals are renamed, so `"PostModelSwitch"` -> `"PostModelSwap"` is INVISIBLE.
       Kept only so the rows measured under it — 2.1.273/2.1.276, whose binaries are gone —
       stay reproducible (`--nv 1`); never the default.
-  v2  (default, 2026-10-09) a small JS lexer. Identifiers are renamed by first appearance
+  v2  (2026-10-09) a small JS lexer. Identifiers are renamed by first appearance
       wherever they are bindings or references, including after `...`; a word after a single
       `.` (incl. `?.`) is a property name and stays literal; keywords stay literal; string,
       template-text and regex-literal bodies stay literal byte for byte, while identifiers
@@ -77,12 +77,27 @@ NORMALIZATION — versioned, because a normalizer change moves every sha and the
       UNRESOLVED (exit 2), never a sha. Numbering stays cluster-GLOBAL (not per scope): bun
       re-picks local names consistently across the cluster (2.1.295 moved g->h, h->y in all
       three functions that had them), which this absorbs; a rename confined to one function
-      that collides with another function's names would still read CHANGED — loud, never silent.
-  v3  (default, 2026-10-10) the v2 lexer over a SIX-role cluster: S,R,C,N,A then X when present.
+      that collides with another function's names would still read CHANGED — loud, never silent
+      (v4 closes that for X, the one role in another module; the five share one module).
+  v3  (2026-10-10) the v2 lexer over a SIX-role cluster: S,R,C,N,A then X when present.
       A version, not a flag, because a new role moves every sha that has an X. Where X is absent
       (through 2.1.295) the hashed text is v2's byte for byte, so a pre-2.1.296 build has the
       same sha under v2 and v3. v2 stays reproducible by `--nv 2`, which never resolves X or G.
       `norm` in the ledger therefore names the fingerprint version (normalizer + cluster).
+      Defect: X sits in ANOTHER bun module than the five, so bun picks its local names
+      independently, yet v3 numbered them in the cluster-global sequence. 2.1.300 re-picked X's
+      parameter and locals (t->e, e->t, n->o; `e` now also a cluster name) and nothing else:
+      v3 read CHANGED. Kept reproducible by `--nv 3`.
+  v4  (default, 2026-10-14) v3's cluster and lexer, with the names BOUND inside X — its
+      parameters and every nested parameter / let / const / var / catch / function binding
+      (`bound_names`) — numbered by first appearance within X as `L0, L1, ...`, a namespace of
+      their own. Everything else in X (X's own name, which the router's call refers to; free
+      names: the gate, the subset engine, the error class, module constants, globals) keeps the
+      cluster-global `ID<n>`. A rename of X's locals therefore cannot move the sha, while a
+      changed binding structure still does (two different locals stay two names; a reference
+      rebound to another local moves the sha). Where X is absent the text is v3's byte for byte,
+      so a pre-2.1.296 build has the same sha under v2, v3 and v4. A binding shape `bound_names`
+      does not recognize leaves its name global: the v3 reading, loud, never a merge.
 The concatenation order S,R,C,N,A[,X] is fixed (under v1 it reproduces the seed's output
 byte-for-byte).
 """
@@ -312,12 +327,20 @@ REGEX_AFTER_KW = {'return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete',
                   'throw', 'case', 'do', 'else', 'await'}
 
 
-def normalize_v2(s):
+def normalize_v2(s, local=None, tokens=None):
     """Rename identifiers by first appearance; keep keywords, `.property` names and the bodies
-    of string / template / regex literals literal. See the module docstring (v2)."""
+    of string / template / regex literals literal. See the module docstring (v2).
+    local=(offset, names) (v4): an identifier in `names` at or past `offset` takes its number from
+    a second, positional namespace (`L<n>`) instead of the cluster-global one (`ID<n>`).
+    tokens=list: also record each code token as (kind, text); kind is id|prop|kw|num|lit|punct|dot."""
     ids = {}
+    lids = {}
     out = []
     n = len(s)
+
+    def rec(kind, text):
+        if tokens is not None:
+            tokens.append((kind, text))
 
     def quoted(i, q):  # s[i] == q; returns index just past the closing quote
         j = i + 1
@@ -367,10 +390,10 @@ def normalize_v2(s):
                 continue
             if c in '"\'':
                 j = quoted(i, c)
-                out.append(s[i:j]); prev = ('lit', ''); i = j
+                out.append(s[i:j]); prev = ('lit', ''); rec('lit', ''); i = j
                 continue
             if c == '`':
-                i = template(i); prev = ('lit', '')
+                rec('lit', ''); i = template(i); prev = ('lit', '')
                 continue
             if s.startswith('//', i):
                 j = s.find('\n', i)
@@ -389,28 +412,30 @@ def normalize_v2(s):
                     or (prev[0] == 'kw' and prev[1] not in REGEX_AFTER_KW))
                 if not divides:
                     j = regex(i)
-                    out.append(s[i:j]); prev = ('lit', ''); i = j
+                    out.append(s[i:j]); prev = ('lit', ''); rec('lit', ''); i = j
                     continue
             m = NUMBER.match(s, i)
             if m and (c.isdigit() or prev is None or prev[0] != 'id'):
-                out.append(m.group(0)); prev = ('num', ''); i = m.end()
+                out.append(m.group(0)); prev = ('num', ''); rec('num', ''); i = m.end()
                 continue
             m = IDENT.match(s, i)
             if m:
                 w = m.group(0)
                 if prev is not None and prev[0] == 'dot':
-                    out.append(w); prev = ('id', w)          # .property / ?.property
+                    out.append(w); prev = ('id', w); rec('prop', w)          # .property / ?.property
                 elif w in KW:
-                    out.append(w); prev = ('kw', w)
+                    out.append(w); prev = ('kw', w); rec('kw', w)
+                elif local is not None and i >= local[0] and w in local[1]:
+                    out.append(lids.setdefault(w, f"L{len(lids)}")); prev = ('id', w); rec('id', w)
                 else:
-                    out.append(ids.setdefault(w, f"ID{len(ids)}")); prev = ('id', w)
+                    out.append(ids.setdefault(w, f"ID{len(ids)}")); prev = ('id', w); rec('id', w)
                 i = m.end()
                 continue
             if s.startswith('...', i):
-                out.append('...'); prev = ('punct', '...'); i += 3   # spread/rest: NOT a property dot
+                out.append('...'); prev = ('punct', '...'); rec('punct', '...'); i += 3   # spread/rest: NOT a property dot
                 continue
             if c == '.':
-                out.append(c); prev = ('dot', '.'); i += 1
+                out.append(c); prev = ('dot', '.'); rec('dot', '.'); i += 1
                 continue
             if in_template:
                 if c == '{':
@@ -419,7 +444,7 @@ def normalize_v2(s):
                     if depth == 0:
                         return i
                     depth -= 1
-            out.append(c); prev = ('punct', c); i += 1
+            out.append(c); prev = ('punct', c); rec('punct', c); i += 1
         if in_template:
             raise Unresolved('normalizer: unterminated template ${...} expression')
         return i
@@ -448,8 +473,140 @@ def normalize_v2(s):
     return ''.join(out)
 
 
+CLOSE = {'(': ')', '[': ']', '{': '}'}
+
+
+def bound_names(text):
+    """(v4) The names BOUND inside one function's text: parameters of the function and of every
+    nested function, method shorthand, arrow and `catch`; `let`/`const`/`var` declarators,
+    destructuring included; nested `function` names. The function's own name is not bound here
+    (the router's call refers to it), and neither is any name only referenced. A binding shape
+    this does not recognize leaves its name in the cluster-global namespace — the v3 reading,
+    over-sensitive (loud), never a merge of two names."""
+    toks = []
+    normalize_v2(text, tokens=toks)
+    n = len(toks)
+    names = set()
+
+    def match(j):  # index of the bracket closing toks[j]
+        o, c, d = toks[j][1], CLOSE[toks[j][1]], 0
+        for k in range(j, n):
+            if toks[k] == ('punct', o):
+                d += 1
+            elif toks[k] == ('punct', c):
+                d -= 1
+                if d == 0:
+                    return k
+        return n
+
+    def opening(k):  # index of the `(` matching the `)` at toks[k]
+        d = 0
+        for m in range(k, -1, -1):
+            if toks[m] == ('punct', ')'):
+                d += 1
+            elif toks[m] == ('punct', '('):
+                d -= 1
+                if d == 0:
+                    return m
+        return k
+
+    def skip_expr(k, limit):  # past an initializer / default value: to `,` `;` or a closer at depth 0
+        d = 0
+        while k < limit:
+            t = toks[k]
+            if t[0] == 'punct' and t[1] in '([{':
+                d += 1
+            elif t[0] == 'punct' and t[1] in ')]}':
+                if d == 0:
+                    return k
+                d -= 1
+            elif d == 0 and (t in (('punct', ','), ('punct', ';'), ('kw', 'in'), ('kw', 'of'))):
+                return k
+            k += 1
+        return k
+
+    def pattern(j):  # one binding pattern at toks[j]; returns the index past it
+        if j >= n:
+            return j
+        t = toks[j]
+        if t == ('punct', '...'):
+            return pattern(j + 1)
+        if t[0] == 'id':
+            names.add(t[1])
+            return j + 1
+        if t in (('punct', '['), ('punct', '{')):
+            close, k, obj = match(j), j + 1, t[1] == '{'
+            while k < close:
+                if toks[k] == ('punct', ','):
+                    k += 1
+                    continue
+                if obj and toks[k] == ('punct', '['):            # [computed]: pattern
+                    k = match(k) + 1
+                    k = pattern(k + 1) if k < close and toks[k] == ('punct', ':') else k
+                elif obj and k + 1 < close and toks[k + 1] == ('punct', ':'):
+                    k = pattern(k + 2)                               # key: pattern
+                else:
+                    k = pattern(k)
+                if k < close and toks[k] == ('punct', '='):
+                    k = skip_expr(k + 1, close)
+            return close + 1
+        return j + 1
+
+    def params(j):  # toks[j] == '('
+        close, k = match(j), j + 1
+        while k < close:
+            if toks[k] == ('punct', ','):
+                k += 1
+                continue
+            k = pattern(k)
+            if k < close and toks[k] == ('punct', '='):
+                k = skip_expr(k + 1, close)
+
+    for j, t in enumerate(toks):
+        nxt = toks[j + 1] if j + 1 < n else None
+        if t == ('kw', 'function'):
+            k = j + 1
+            if nxt is not None and nxt[0] == 'id':
+                if j > 0:
+                    names.add(nxt[1])
+                k += 1
+            if k < n and toks[k] == ('punct', '('):
+                params(k)
+        elif t in (('kw', 'let'), ('kw', 'const'), ('kw', 'var')):
+            k = j + 1
+            while True:
+                k = pattern(k)
+                if k < n and toks[k] == ('punct', '='):
+                    k = skip_expr(k + 1, n)
+                if k < n and toks[k] == ('punct', ','):
+                    k += 1
+                    continue
+                break
+        elif t == ('kw', 'catch') and nxt == ('punct', '('):
+            params(j + 1)
+        elif t == ('punct', '=') and nxt == ('punct', '>') and j > 0:   # arrow
+            p = toks[j - 1]
+            if p[0] == 'id':
+                names.add(p[1])
+            elif p == ('punct', ')'):
+                params(opening(j - 1))
+        elif t[0] == 'id' and nxt == ('punct', '(') and (j == 0 or toks[j - 1] != ('kw', 'function')):
+            close = match(j + 1)
+            if close + 1 < n and toks[close + 1] == ('punct', '{'):    # method shorthand
+                params(j + 1)
+    return names
+
+
+def normalize_v4(raw, x_text):
+    """v2's lexer, with the names bound inside the compile role X (the last part of raw) numbered
+    by position within X. See the module docstring (v4)."""
+    if not x_text:
+        return normalize_v2(raw)
+    return normalize_v2(raw, local=(len(raw) - len(x_text), bound_names(x_text)))
+
+
 NORMALIZERS = {1: normalize_v1, 2: normalize_v2, 3: normalize_v2}
-NORM_VERSION = 3
+NORM_VERSION = 4
 
 
 def main(argv):
@@ -460,15 +617,15 @@ def main(argv):
         print(NORM_VERSION)
         return 0
     if len(args) >= 2 and args[0] == '--nv':
-        if args[1] not in ('1', '2', '3'):
-            print(f'unknown normalizer version {args[1]!r} (known: 1, 2, 3)', file=sys.stderr)
+        if args[1] not in ('1', '2', '3', '4'):
+            print(f'unknown normalizer version {args[1]!r} (known: 1, 2, 3, 4)', file=sys.stderr)
             return 64
         nv = int(args[1])
         args = args[2:]
     if args and args[0] in ('--raw', '--norm'):
         mode = args.pop(0)[2:]
     if len(args) != 1:
-        print('usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3] [--raw|--norm] <bundle>', file=sys.stderr)
+        print('usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3|4] [--raw|--norm] <bundle>', file=sys.stderr)
         return 64
     try:
         data = open(args[0], 'rb').read()
@@ -484,7 +641,10 @@ def main(argv):
             if X:
                 parts = parts + (X,)
         raw = '\n'.join(data[s:e].decode('latin-1') for _, s, e in parts)
-        norm = NORMALIZERS[nv](raw)
+        if nv >= 4:
+            norm = normalize_v4(raw, data[X[1]:X[2]].decode('latin-1') if X else '')
+        else:
+            norm = NORMALIZERS[nv](raw)
     except Unresolved as e:
         print(f'UNRESOLVED {e}', file=sys.stderr)
         return 2
