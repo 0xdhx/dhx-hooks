@@ -40,7 +40,9 @@
 //    bash-run-as-sh row (a bash that never opened the trace log is observed through execve:
 //    .planning/backlog/2026-10-14-shell-oracle-bash-run-as-sh-is-untraced.md); the 2026-10-14
 //    wrapper-stdin row (a shell a wrapper exec'd in place is an image of its own:
-//    .planning/backlog/2026-10-14-shell-oracle-wrapper-fed-stdin-shell-function-body-hidden.md);
+//    .planning/backlog/2026-10-14-shell-oracle-wrapper-fed-stdin-shell-function-body-hidden.md); the
+//    2026-10-14 failed-exec row (an `exec` the shell survived used up its own record:
+//    .planning/backlog/2026-10-14-shell-oracle-failed-exec-cuts-in-place-image-early.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -1193,6 +1195,67 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const { t: t9 } = TB(ST(root, [100, ['env', 'git', '--version']], [100, ['git', '--version']]), `${N(100, 1, { top: 100 })}exec env git --version\n`);
     eq(t9.images.end('100:0'), null, 'attribution: a wrapper run ending in a program opens no image');
   }
+  // An `exec` a bash image survived (execfail) used up its own record (failed-exec row, 2026-10-14):
+  // `exec /missing/env bash`'s record spells the later `exec /usr/bin/env bash` by argv key, and taken
+  // as that run's launch it cut the image early — the runtime function `f` and its git landed in the
+  // stdin bash's image and read as the string's (`miss-exec:git`; base ccbdf48c: none, bash 5.2.21).
+  {
+    const SL = (lines) => A.parseStrace(lines.map(([pid, path, argv, rc = '0']) => (Array.isArray(argv)
+      ? `${pid}    execve("${path}", ${JSON.stringify(argv)}, 0x1 /* 3 vars */) = ${rc === '0' ? '0' : '-1 ENOENT (No such file or directory)'}`
+      : `${pid}    clone(child_stack=NULL, flags=SIGCHLD) = ${path}`)).join('\n'));
+    const E = '-1';
+    const P = { top: 100 };
+    const FN = { top: 100, src: 'environment', fn: 'f' };
+    const c = "shopt -s execfail; eval \"$(cat body)\"; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'";
+    // env's own PATH search (its failed `bash` execs) is env's, never the bash image's.
+    const st = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, 101], [101, '/usr/bin/cat', ['cat', 'body']],
+      [100, '/missing/env', ['/missing/env', 'bash'], E], [100, 102], [102, '/usr/bin/git', ['git', '--version']],
+      [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/local/bin/bash', ['bash'], E], [100, '/usr/bin/bash', ['bash']]]);
+    const xt = `${N(100, 1, P)}shopt -s execfail\n${N(101, 2, { sub: 1, top: 100 })}cat body\n${N(100, 1, P)}eval 'f(){ git --version; }'\n`
+      + `${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n${N(100, 1, FN)}git --version\n${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}:\n`;
+    const { x, t } = TB(st, xt);
+    eq(x.filter((r) => r.pid === 100).map((r) => t.images.of.get(r)), ['100:0', '100:0', '100:0', '100:0', '100:0', '100:0', '100:2'],
+      'attribution: a failed `exec /missing/env bash` (execfail) is not the record of the later `exec /usr/bin/env bash` run');
+    // cmds: the extractor's view (minus git).
+    const cmds = [[['shopt', '-s', 'execfail']], [['cat', 'body'], ['$()'], '0.1'], [['eval', '']], [['bash']], [['f']], [['bash']], [[':'], ['bash <<<'], '0.2']];
+    eq(run(c, cmds, st, xt), [], 'attribution: a runtime function called after a failed in-place wrapper exec runs the file\'s text');
+    // Controls: the same string without the failed exec; a literal `f(){ git --version; }` (judged).
+    const st2 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, 101], [101, '/usr/bin/cat', ['cat', 'body']], [100, 102], [102, '/usr/bin/git', ['git', '--version']],
+      [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    eq(run(c.replace(' exec /missing/env bash;', ''), cmds.filter((w, i) => i !== 3), st2,
+      xt.replace(`${N(100, 1, P)}exec /missing/env bash\n`, '')), [], 'attribution: control — no failed exec, the runtime function still runs the file\'s text');
+    const st3 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, '/missing/env', ['/missing/env', 'bash'], E], [100, 102], [102, '/usr/bin/git', ['git', '--version']],
+      [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    eq(run("shopt -s execfail; f(){ git --version; }; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'",
+      [[['shopt', '-s', 'execfail']], [['f']], [['bash']], [['f']], [['bash']], [[':'], ['bash <<<'], '0.1']], st3,
+      `${N(100, 1, P)}shopt -s execfail\n${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n${N(100, 1, { top: 100, fn: 'f' })}git --version\n${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}:\n`),
+    ['miss-exec:git'], 'attribution: control — a literal `f(){ git --version; }` before the failed exec is judged');
+    // A failed exec is tied to an `exec` record only (never the earlier `env bash` that forked), and
+    // only after the records earlier execs used: here the first `exec env bash` succeeded, so the
+    // failed one in the next image is its own record, and the second run is cut at ITS record.
+    const st4 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, 101], [101, '/usr/bin/env', ['env', 'bash']], [101, '/usr/bin/bash', ['bash']],
+      [100, '/missing/env', ['/missing/env', 'bash'], E], [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    const { x: x4, t: t4 } = TB(st4, `${N(100, 1, P)}env bash\n${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}g\n`);
+    eq(x4.map((r) => t4.images.of.get(r)), ['100:0', '100:0', '100:0', '100:0', '100:2'], 'attribution: a failed exec is tied to an `exec` record, never one that forked');
+    const st5 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, '/usr/bin/env', ['env', 'bash']], [100, '/usr/bin/bash', ['bash']],
+      [100, '/missing/env', ['/missing/env', 'bash'], E], [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    const { x: x5, t: t5 } = TB(st5, `${N(100, 1, P)}exec env bash\n${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}g\n`);
+    eq(x5.map((r) => t5.images.of.get(r)), ['100:0', '100:2', '100:2', '100:2', '100:4'], 'attribution: a failed exec is tied after the records earlier execs used (the first run\'s own record stays its)');
+    // A failed execve a WRAPPER made (env's own PATH search for `nice`) is env's, and ties no record:
+    // the later image's `exec nice bash` stays that run's launch.
+    const st6 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, '/usr/bin/env', ['env', 'nice', 'bash']], [100, '/usr/local/bin/nice', ['nice', 'bash'], E],
+      [100, '/usr/bin/nice', ['nice', 'bash']], [100, '/usr/bin/bash', ['bash']], [100, '/usr/bin/nice', ['nice', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    const { x: x6, t: t6 } = TB(st6, `${N(100, 1, P)}exec env nice bash\n${N(100, 1, P)}f\n${N(100, 1, P)}exec nice bash\n${N(100, 1, P)}g\n`);
+    eq(x6.map((r) => t6.images.of.get(r)), ['100:0', '100:2', '100:2', '100:4'], 'attribution: a failed execve a wrapper made (its PATH search) ties no record of the bash image');
+    // The floor moves past an in-place shell's record too: `exec env bash` that found no `env` (no
+    // execve at all) leaves its record unused, and the failed exec in the image `exec bash` opened
+    // is tied to its own record, never that older one — or the run after it is cut at the failed one.
+    const st8 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, '/usr/bin/bash', ['bash']],
+      [100, '/missing/env', ['/missing/env', 'bash'], E], [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/bin/bash', ['bash']]]);
+    const { x: x8, t: t8 } = TB(st8, `${N(100, 1, P)}exec env bash\n${N(100, 1, P)}exec bash\n${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n`
+      + `${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}g\n`);
+    eq(x8.map((r) => t8.images.of.get(r)), ['100:0', '100:0', '100:1', '100:1', '100:1', '100:3'], 'attribution: a failed exec is tied after the in-place record of the shell it runs in');
+  }
   // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
   const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
     verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[']), timedOut: false, tokenize, stderr })
@@ -1584,6 +1647,20 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `wrapper stdin (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // An `exec` the shell survived (execfail) used up its own record (failed-exec row, 2026-10-14):
+      // never the launch of a later in-place run whose argv key it spells. Before, the image was cut
+      // at the failed record and a runtime function's git (`body` holds its definition) read as the
+      // string's. Each case reports nothing (extractor minus git), or the literal control's git.
+      for (const [id, c, want, what] of [
+        ['fx-wrapper', "shopt -s execfail; eval \"$(cat body)\"; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'", [], 'a runtime function called after a failed `exec /missing/env bash`'],
+        ['fx-none', "shopt -s execfail; eval \"$(cat body)\"; f; exec /usr/bin/env bash <<< ':'", [], 'control — the same with no failed exec'],
+        ['fx-literal', "shopt -s execfail; f(){ git --version; }; exec /missing/env bash; f; exec /usr/bin/env bash <<< ':'", ['miss-exec:git'], 'control — a literal `f(){ git --version; }`'],
+      ]) {
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'body', 'f(){ git --version; }\n']] }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        const fine = JSON.stringify(got) === JSON.stringify(want);
+        ok(fine && !r.harnessError, `failed exec (real bash): ${what} reports ${want.join(',') || 'nothing'}${fine ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
       {
         const r = await O.runCase(st.filter, minus('ut-over', []), { c: "bash --posix -c ':'", fixtures: [] }, 5);

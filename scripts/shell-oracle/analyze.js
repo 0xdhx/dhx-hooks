@@ -802,17 +802,45 @@ function attribution(st, xt, stderr = null, traceLog = null) {
   // bash as the runtime dash carrier and hid git (Codex pre-steer pass 1, 2026-10-14).
   const spells = (rc, argv) => !!rc && rc.words.length === argv.length
     && rc.words.every((w, i) => (i === 0 ? baseName(w) === baseName(argv[0]) : w === argv[i]));
+  // The pid's execs, walked in order, each tied to a record after the last record an earlier exec of
+  // the pid was tied to (failed-exec row, 2026-10-14). An `exec` a bash image survived (execfail: the
+  // execve failed, the shell runs on) used up its own record — its next `exec` record whose argv key
+  // spells the execve's argv (`exec -a NAME` included) — so that record launched nothing. Before,
+  // `exec /missing/env bash; f; exec /usr/bin/env bash <<<…` took the failed record, whose key spells
+  // the later exec too, as that run's launch: the image was cut there, and a runtime function's git
+  // read as the string's. A wrapper a bash image exec'd in place (`exec env bash <<…`) was launched
+  // by the next record whose argv KEY spells the exec (a wrapper-headed record runs nothing decode
+  // names, so the in-place finder has none): an exec'd image's, never a call or one that launched a
+  // fork. The image cut reads it (wrapperRecord).
+  const launching = new Set(launch.values());
   const inPlace = new Map();
+  const wrapperRecord = new Map();
   for (const [pid, p] of st.procs) {
-    const oks = p.execs.filter((x) => x.ok);
+    const recs = byPid.get(pid) || [];
     let seen = new Map();
-    for (let j = 0; j < oks.length; j++) {
-      const e = oks[j];
-      if (j === 0 || !isBash(baseName(oks[j - 1].path))) { inPlace.set(e, undefined); continue; }
+    let prev = null;
+    let after = -1;
+    for (const e of p.execs) {
+      if (!e.ok) {
+        const key = prev && isBash(baseName(prev.path)) ? argvKey(e.argv) : null;
+        const r = key && recs.find((x) => idx.get(x) > after && execImage(x) && !calls.has(x)
+          && decoded(x).exec && decoded(x).key === key);
+        if (r) after = idx.get(r);
+        continue;
+      }
+      const j = prev;
+      prev = e;
+      if (!j || !isBash(baseName(j.path))) { inPlace.set(e, undefined); continue; }
       const key = argvKey(e.argv);
+      if (EXT_WRAPPERS.has(baseName(e.path))) {
+        const w = key && recs.find((x) => idx.get(x) > after && execImage(x) && !calls.has(x) && !launching.has(x)
+          && decoded(x).key === key);
+        if (w) { wrapperRecord.set(e, w); after = idx.get(w); }
+      }
       const k = seen.get(key) || 0;
       seen.set(key, k + 1);
-      const r = (byPid.get(pid) || []).filter((x) => execImage(x) && !calls.has(x) && spells(decoded(x).run, e.argv))[k] || null;
+      const r = recs.filter((x) => execImage(x) && !calls.has(x) && spells(decoded(x).run, e.argv))[k] || null;
+      if (r) after = Math.max(after, idx.get(r));
       inPlace.set(e, r);
     }
   }
@@ -832,7 +860,6 @@ function attribution(st, xt, stderr = null, traceLog = null) {
   // the functions and eval windows of the image it was forked from; an exec'd image starts afresh.
   const cuts = new Map();
   const forked = new Map();
-  const launching = new Set(launch.values());
   for (const [pid, p] of st.procs) {
     const list = [];
     const oks = p.execs.filter((x) => x.ok);
@@ -855,35 +882,31 @@ function attribution(st, xt, stderr = null, traceLog = null) {
     // A shell a wrapper exec'd in place (`… | env bash`, `exec nice bash <<…`) opens an image of its
     // own, after the record that launched the wrapper run: the fork's own record of its first exec, or
     // — when a bash image exec'd the run's first wrapper in place, which ends that image (a cut too) —
-    // the image's first record, after its start, whose argv KEY spells that exec — an exec'd image's,
-    // never a call nor one that launched a fork; or, for a fork whose first exec is the run and that
-    // has no record of it, every record of the pid (-1: its parent — a bash, or a wrapper that forked
-    // it — launched the run). Keyed, like the fork cut: it answers where an image ended, not who launched it — a
-    // wrapper-headed record runs nothing decode names, so the in-place finder has none. The wrapper
+    // the record whose argv KEY spells that exec (wrapperRecord: never a call, a failed exec's, or one
+    // that launched a fork); or, for a fork whose first exec is the run and that has no record of it,
+    // every record of the pid (-1: its parent — a bash, or a wrapper that forked it — launched the
+    // run). Keyed, like the fork cut: it answers where an image ended, not who launched it. The wrapper
     // prints nothing, so every record after that one is the shell's. Without the cut the image read as
     // the wrapper's, not the shell's: a stdin bash behind `env` read its own function bodies (`main`)
     // as a file and hid a literal git. A run whose launching record is unknown (no such record, a dash
     // before it) gets no cut.
     let run = null;
-    let from = own ? idx.get(own) : -1;
     for (let j = 0; j < oks.length; j++) {
       const e = oks[j];
       const b = baseName(e.path);
       const prev = j > 0 ? baseName(oks[j - 1].path) : null;
       if (SHELLISH.has(b)) {
         const r = inPlaceRecord(pid, e);
-        if (r) list.push({ i: (from = idx.get(r)), at: e.at });
+        if (r) list.push({ i: idx.get(r), at: e.at });
         else if (run) {
           if (run.start) list.push({ i: run.i, at: run.start.at });
-          list.push({ i: (from = run.i), at: e.at });
+          list.push({ i: run.i, at: e.at });
         }
       }
       if (!EXT_WRAPPERS.has(b)) run = null;
       else if (j === 0) run = { i: own ? idx.get(own) : -1, start: null };
       else if (!EXT_WRAPPERS.has(prev)) {
-        const key = argvKey(e.argv);
-        const r = isBash(prev) && key ? (byPid.get(pid) || []).find((x) => idx.get(x) > from && execImage(x)
-          && !calls.has(x) && !launching.has(x) && decoded(x).key === key) : null;
+        const r = isBash(prev) ? wrapperRecord.get(e) : null;
         run = r ? { i: idx.get(r), start: e } : null;
       }
     }
