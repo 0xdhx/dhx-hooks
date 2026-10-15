@@ -8,6 +8,12 @@
 # concatenating session-start.sh dispatcher until 2026-10-06; it moved so the due list rides an
 # attachment of its own, HP-080.)
 #
+# This shim holds NONE of that contract itself. The plain-text rule, the suppression semantics
+# (this leg has no per-session window, withholds on startup and clear, and drops the reminder
+# leg's seen-marker on resume and compact), the RENDER_MAX_CHARS length bound and every section
+# it renders live in the cross-repo renderer it delegates to, dhx-schedule-render.cjs `context`
+# mode. Change them there, where they are tested.
+#
 # Thin parent-called shim: drains the stdin envelope (HP-015 — stdin must be drained to
 # avoid SIGPIPE upstream), then delegates. Clean path = EMPTY stdout (zero context tokens).
 # NEVER blocks session start.
