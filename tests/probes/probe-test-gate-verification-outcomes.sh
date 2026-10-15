@@ -598,6 +598,19 @@ if "$REAL_PY" -c 'import xdist' >/dev/null 2>&1; then
   printf 'def test_r22_fails():\n    assert 0\n' > "$P/tests/test_r22.py"
   run_gate "$P" r22b "$P/tests/test_r22.py"
   assert_blocks_on "test_r22_fails" "[22b] xdist -n 2, a failing test → blocks"
+  # [22c] under xdist the controller collects nothing itself, so its record has no
+  # `item` lines and completion falls back to counting. The rounds-2-4 mechanism
+  # (pytest.exit(returncode=0) where a test never finishes) cannot reach exit 0
+  # here: xdist turns a worker's pytest.exit into an INTERNALERROR, exit 3, which
+  # blocks (measured 2026-10-14, xdist 3.8.0). This pins that: two passing tests
+  # beside one that exits 0 in fixture setup are not a silent pass.
+  new_repo P r22c
+  printf '[pytest]\naddopts = -n 2\n' > "$P/pytest.ini"
+  printf 'import pytest\n@pytest.fixture\ndef bye():\n    pytest.exit("r22c", returncode=0)\ndef test_x():\n    pass\ndef test_y():\n    pass\ndef test_z(bye):\n    pass\n' > "$P/tests/test_r22c.py"
+  git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r22c
+  run_gate "$P" r22c
+  if [ -n "$HOOK_STDOUT" ]; then ok "[22c] xdist -n 2, a test that exits 0 in setup beside passing ones → not a silent pass"
+  else bad "[22c] xdist -n 2, a test that exits 0 in setup → silent allow"; fi
 else
   echo "SKIP [22] pytest-xdist not installed"
 fi
