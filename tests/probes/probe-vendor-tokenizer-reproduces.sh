@@ -32,7 +32,7 @@ else
   S=$(mktemp -d)
   [[ -n "$S" && -d "$S" ]] || { echo "FAIL fixture setup: mktemp -d gave no directory"; exit 1; }
   trap 'rm -rf "$S"' EXIT
-  mkdir -p "$S/dhx"
+  mkdir -p "$S/dhx" || { echo "FAIL fixture setup: could not create $S/dhx"; exit 1; }
   if python3 -I "$REPO/scripts/vendor-dhx-key-read-guard.py" --out "$S/dhx/dhx-key-read-guard.js" >"$S/log" 2>&1; then
     ok "the vendor script builds from $TAG"
   else

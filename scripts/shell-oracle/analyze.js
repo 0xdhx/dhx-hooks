@@ -788,7 +788,12 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
     // exec from one of them: its parent printed no record for it. No match among them leaves the
     // launch unresolved — no record, so nothing excuses what the process runs — never a parent's
     // record that merely spells the same argv (a sourced call of a function of that name).
-    const traced = (byPid.get(pid) || []).some((x) => x.top !== null && x.top !== undefined && x.top !== x.pid);
+    // A record the fork wrote of its own before its first exec counts too, wherever it went: a
+    // `{ exec env git; } 247>/dev/null &` child prints its own record to /dev/null, so none reaches the
+    // log — read as untraced, the write order handed it its parent's last record (a sourced command's
+    // whose fork failed its redirection) and git hid (close review round 1, 2026-10-15).
+    const traced = (byPid.get(pid) || []).some((x) => x.top !== null && x.top !== undefined && x.top !== x.pid)
+      || (st.writes || []).some((w) => w.pid === pid && w.marks.includes(pid) && (!first || !first.ok || w.at < first.at));
     // The write-order channel (fd-247 write-order row, 2026-10-15; attribution `written`): bash prints
     // a foreground command's record and then forks for it — a DEBUG action's records come before that
     // record, and an async command, a coproc or a pipeline stage prints its own (`traced`) — so the
@@ -989,6 +994,15 @@ function attribution(st, xt, stderr = null, traceLog = null) {
   // fork. The image cut reads it (wrapperRecord).
   // A failed exec's record is never an in-place record either (failedExec): `exec /missing/bash; f;
   // exec /usr/bin/bash <<<…` spells the later exec by what it runs, and cut the image early alike.
+  // Where the pid's write order is known (`written`), each of these three ties first asks the channel:
+  // bash writes an `exec`'s record and then execs, so the exec's record is the image's LAST record
+  // written before the execve (fd-247 write-order row, 2026-10-15). When that record fits the tie's
+  // rule it is the tie; an earlier one that fits by argv never is — an `exec` whose PATH lookup found
+  // nothing (`exec env bash` under execfail, `exec bash`) makes no execve, so before the channel its
+  // record spelled the later successful run and was taken as that run's (the image cut early: a
+  // runtime function's git read as the string's). When the last record does not fit (none since the
+  // image opened, one that never reached the log, another argv), or the order is unknown, the
+  // record-order rule below answers as before.
   const launching = new Set(launch.values());
   const failedExec = new Set();
   const inPlace = new Map();
@@ -999,10 +1013,14 @@ function attribution(st, xt, stderr = null, traceLog = null) {
     let prev = null;
     let after = -1;
     for (const e of p.execs) {
+      // The record this image wrote last before the exec, when the order is known (else null).
+      const wb = prev ? writtenBefore(pid, e.at) : undefined;
+      const lastRec = wb && wb.r && wb.at > prev.at ? wb.r : null;
+      const pick = (fits, fallback) => (lastRec && fits(lastRec) ? lastRec : fallback());
       if (!e.ok) {
         const key = prev && isBash(baseName(prev.path)) ? argvKey(e.argv) : null;
-        const r = key && recs.find((x) => idx.get(x) > after && execImage(x) && !calls.has(x)
-          && decoded(x).exec && decoded(x).key === key);
+        const fits = (x) => idx.get(x) > after && execImage(x) && !calls.has(x) && decoded(x).exec && decoded(x).key === key;
+        const r = key && pick(fits, () => recs.find(fits));
         if (r) { failedExec.add(r); after = idx.get(r); }
         continue;
       }
@@ -1011,13 +1029,14 @@ function attribution(st, xt, stderr = null, traceLog = null) {
       if (!j || !isBash(baseName(j.path))) { inPlace.set(e, undefined); continue; }
       const key = argvKey(e.argv);
       if (EXT_WRAPPERS.has(baseName(e.path))) {
-        const w = key && recs.find((x) => idx.get(x) > after && execImage(x) && !calls.has(x) && !launching.has(x)
-          && decoded(x).key === key);
+        const fits = (x) => idx.get(x) > after && execImage(x) && !calls.has(x) && !launching.has(x) && decoded(x).key === key;
+        const w = key && pick(fits, () => recs.find(fits));
         if (w) { wrapperRecord.set(e, w); after = idx.get(w); }
       }
       const k = seen.get(key) || 0;
       seen.set(key, k + 1);
-      const r = recs.filter((x) => execImage(x) && !calls.has(x) && !failedExec.has(x) && spells(decoded(x).run, e.argv))[k] || null;
+      const fits = (x) => execImage(x) && !calls.has(x) && !failedExec.has(x) && spells(decoded(x).run, e.argv);
+      const r = pick(fits, () => recs.filter(fits)[k] || null);
       if (r) after = Math.max(after, idx.get(r));
       inPlace.set(e, r);
     }
