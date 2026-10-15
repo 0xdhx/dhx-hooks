@@ -1473,6 +1473,13 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       eq([tA.launch.has(102), tA.unresolved.get(102)], [false, { why: 'own-unmatched' }], 'write order: a fork whose own record went to /dev/null takes none of its parent\'s records');
       eq(runW('. ./lib.sh; { exec env git --version; } 247>/dev/null & wait', [[['.', './lib.sh']], [['wait']]], WO(evA)), ['miss-exec:git'],
         'write order: an async `exec env git` whose own record went to /dev/null is judged, never the sourced failed command\'s');
+      // A record forks one child, right after it is written: a later clone with no record of its own between
+      // (a `$( )` in PS4, expanded untraced) is no child of that record (close review round 2, 2026-10-15).
+      const evP = [BASH, w(100, '. ./lib.sh'), w(100, 'env git --version', { ...L2, depth: 2 }), ['c', 100, 101], ['e', 101, 1],
+        ['c', 100, 102], ['x', 102, '/usr/bin/env', ['env', 'git', '--version']], ['x', 102, '/usr/bin/git', ['git', '--version']], w(100, ':')];
+      const { t: tP } = TW(WO(evP));
+      eq([tP.launch.has(102), tP.unresolved.get(102)], [false, { why: 'order' }], 'write order: a clone after the last record\'s own fork takes no record (one record, one fork)');
+      eq(runW('. ./lib.sh; :', [[['.', './lib.sh']], [[':']]], WO(evP)), ['miss-exec:git'], 'write order: an untraced fork after a sourced failed fork is judged, never the sourced record\'s');
       // An unknown order: the record-order rules answer (here the queue's first record — the residual).
       const { x: xF, t: tF } = TW(WO([...ev.slice(0, 4), ['w', 101, `${N(100, 1, P)}case x in\n`], ...ev.slice(4)]));
       eq(xF.indexOf(tF.launch.get(102)), 1, 'write order: where the parent\'s order is unknown the record-order rules answer (the queue\'s first record)');
@@ -1863,6 +1870,8 @@ async function sandboxSections() {
         ['wo-silenced', '. ./lib.sh; { env git --version; } 247>/dev/null; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` whose record went to /dev/null, after a sourced null-body call'],
         ['wo-async-silenced', '. ./lib.sh; { exec env git --version; } 247>/dev/null & wait', 'env git --version < ./missing\n', true, 'an async `exec env git` whose own record went to /dev/null, after a sourced command whose redirection failed (close review round 1)'],
         ['wo-async-visible', '. ./lib.sh; { exec env git --version; } & wait', 'env git --version < ./missing\n', true, 'control — the same with its record in the log'],
+        ['wo-ps4-comsub', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null)\'"$PS4"; . ./lib.sh; :', 'env git --version < ./missing; > ready\n', true, 'a PS4 `$( )` that execs `env git` after a sourced command whose redirection failed (close review round 2)'],
+        ['wo-ps4-comsub-ctl', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null)\'"$PS4"; . ./lib.sh; :', 'env git --version; > ready\n', true, 'control — the same after a sourced command that ran'],
         ['rec-unset-hide', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; env(){ unset -f env; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'a literal `env bash -c` after a sourced function `env` that unset itself and ran the program'],
         ['rec-unset-nested', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; g(){ unset -f env; }; env(){ g; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'the same, unset by a function the body called'],
         ['rec-unset-trap', ". ./lib.sh; env bash -c 'git --version'; . ./lib.sh; :", `${RD}if [ -z "$S" ]; then S=1; env(){ trap 'unset -f env' USR1; kill -USR1 $BASHPID; PATH=$PWD/d:$PATH env bash -c 'git --version'; }; env; else PATH=$PWD/d:$PATH env bash -c 'git --version'; fi\n`, true, 'the same, unset by a trap action'],

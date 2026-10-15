@@ -736,6 +736,9 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
   for (const r of xt) if (!firstOwn.has(r.pid)) firstOwn.set(r.pid, idx.get(r));
   // Pids that forked a child: a failed lookup's child prints its error and exits, forking nothing.
   const forked = new Set(kids.map(([, p]) => p.parent));
+  // parent → its clone positions, in order (the write-order launch rule: one record, one fork).
+  const clonesOf = new Map();
+  for (const [, p] of kids) (clonesOf.get(p.parent) || clonesOf.set(p.parent, []).get(p.parent)).push(p.cloneAt);
   for (const [pid, p] of kids) {
     // A child whose exec never succeeded (every PATH lookup failed) still used up its record.
     const first = p.execs.find((x) => x.ok) || p.execs[0];
@@ -812,7 +815,12 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
     if (wb !== undefined) {
       byOrder = true;
       const q = queues.get(p.parent) && queues.get(p.parent).get(k);
-      const lp = wb && wb.r;
+      // A record forks at most one child, right after it is written: a clone of the parent's between that
+      // write and this one means the record's own fork came first, and this child forked from no record
+      // at all — a `$( )` in PS4, which bash expands with xtrace off (close review round 2, 2026-10-15:
+      // after a sourced `env git --version < ./missing`, whose fork failed its redirection and left its
+      // record unclaimed, the PS4 substitution's `exec env git` took that record and git hid).
+      const lp = wb && !(clonesOf.get(p.parent) || []).some((c) => c > wb.at && c < p.cloneAt) ? wb.r : null;
       const at = lp && q ? q.indexOf(lp) : -1;
       r = at >= 0 && !claimed.has(lp) ? q.splice(0, at + 1).pop() : null;
       if (r) last.set(p.parent, idx.get(r));
