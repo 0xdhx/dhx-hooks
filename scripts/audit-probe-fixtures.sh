@@ -52,10 +52,15 @@
 #     case that dialed any trap in any pass and is not RED is `skip`: it did not take its real
 #     path here. The system bus stays open: every unit or package action it offers this user
 #     needs polkit authentication (docs/scripts-reference.md, Known assumptions).
+#   Every pass (2026-10-15, later): a clone that fails is retried once, into a fresh clone dir,
+#     before the pass is UNVERIFIED — one bad pack read under memory pressure failed one clone of
+#     233 and held the daily selftest red. The last line names every retried clone (case and
+#     pass), whatever the verdict, so a flake that recurs stays visible. A case's run is never
+#     retried.
 #
 # Verdict: exit 0 GREEN (every probe verified, no defect) · 1 RED (a defect, named) ·
-#          3 UNVERIFIED (no defect found, but bwrap or the socket trap was unusable or a probe
-#          timed out — never reported as green) · 2 usage.
+#          3 UNVERIFIED (no defect found, but bwrap or the socket trap was unusable, a clone
+#          failed on its retry too, or a probe timed out — never reported as green) · 2 usage.
 # Runs daily from ~/repos/cross-repo/scripts/selftest/dhx-selftest-run.sh; ~9 min at -j 8 (170 probes).
 # Backs docs/decisions.md "Probe mktemp residual gated" row, its 2026-10-13 amendment (pass R's
 # declared-skip class), the 2026-10-15 foreign-repo row and the two 2026-10-15 rows that cut
@@ -460,6 +465,15 @@ dirty_clone() {
   echo "peer untracked" > "$c/peer-untracked.txt"
 }
 
+# clone_or_retry <dir> <probe-out-dir> <pass> — dirty_clone, and once more into a fresh clone dir
+# when it fails; the retry is recorded in <probe-out-dir>/clone-retried for the last line.
+clone_or_retry() {
+  dirty_clone "$1" && return 0
+  echo "$3" >> "$2/clone-retried"
+  rm -rf "${1:?}/$CLONE_NAME"
+  dirty_clone "$1"
+}
+
 ASSERT_RE=${ASSERT_ARG:-'^[[:space:]]*(OK|PASS|ok|✓|✔)([^[:alnum:]]|$)|^\[?PASS\]?|[1-9][0-9]* passed|PASS: [1-9]'}
 
 audit_one() {
@@ -474,7 +488,7 @@ audit_one() {
   mkdir -p "$o"
   # --- pass R ---
   w=$(mktemp -d "$WORK/r.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/R.verdict"; return; }
-  if ! dirty_clone "$w"; then echo "UNVERIFIED clone" > "$o/R.verdict"; rm -rf "$w"; return; fi
+  if ! clone_or_retry "$w" "$o" R; then echo "UNVERIFIED clone, failed on its retry too" > "$o/R.verdict"; rm -rf "$w"; return; fi
   c="$w/$CLONE_NAME"
   trap_start "$w" R || { echo "UNVERIFIED socket trap" > "$o/R.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$o/R.before" 2>&1
@@ -489,7 +503,7 @@ audit_one() {
   if [ "$cmd" != bash ]; then echo "$cmd" > "$o/R-only"; return; fi
   # --- pass T ---
   w=$(mktemp -d "$WORK/t.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/T.verdict"; return; }
-  if ! dirty_clone "$w"; then echo "UNVERIFIED clone" > "$o/T.verdict"; rm -rf "$w"; return; fi
+  if ! clone_or_retry "$w" "$o" T; then echo "UNVERIFIED clone, failed on its retry too" > "$o/T.verdict"; rm -rf "$w"; return; fi
   c="$w/$CLONE_NAME"
   # the bootstrap goes inside $w: --tmpfs /tmp hides everything else under /tmp, which is
   # where $WORK lives by default
@@ -506,7 +520,7 @@ audit_one() {
   rm -rf "$w"
   # --- pass M ---
   w=$(mktemp -d "$WORK/m.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/M.verdict"; return; }
-  if ! dirty_clone "$w"; then echo "UNVERIFIED clone" > "$o/M.verdict"; rm -rf "$w"; return; fi
+  if ! clone_or_retry "$w" "$o" M; then echo "UNVERIFIED clone, failed on its retry too" > "$o/M.verdict"; rm -rf "$w"; return; fi
   c="$w/$CLONE_NAME"
   cp "$WORK/mkdir-env.sh" "$w/mkdir-env.sh"; : > "$w/mlog"
   trap_start "$w" M || { echo "UNVERIFIED socket trap" > "$o/M.verdict"; rm -rf "$w"; return; }
@@ -558,7 +572,7 @@ trapskip() {
   done
   printf 'skip %s: dialed %s (%s), which the audit hides — its result here is not its real path, not measured in this environment' "$1" "${what:-a trapped socket}" "$2"
 }
-export -f audit_one snap dirty_clone trace_verdict trap_start trap_stop
+export -f audit_one snap dirty_clone clone_or_retry trace_verdict trap_start trap_stop
 export REPO OUT WORK SRC_NAMES PER_PROBE_TIMEOUT CLONE_NAME PEER_EDITS CLONE_SHA BUS_DIR
 export DOCKER_SOCKS DESKTOP_DIRS TMUX_DIRS WSL_DIR
 export BW_STR="${BW[*]}"
@@ -633,6 +647,12 @@ while IFS= read -r l; do
 done < "$OUT/summary.txt"
 [ "${#partial[@]}" -eq 0 ] || skipnote+=" (${#partial[@]} pass R only, passes T and M not run: ${partial[*]})"
 [ "${#EXCLUDED[@]}" -eq 0 ] || skipnote+=" (${#EXCLUDED[@]} excluded, not run: ${EXCLUDED[*]})"
+# A retried clone is named whatever the verdict: a flake that recurs must not hide behind a GREEN.
+retried=""
+for p in "${PROBES[@]}"; do
+  [ -f "$OUT/$p/clone-retried" ] && retried+="${retried:+; }$p pass $(paste -sd, "$OUT/$p/clone-retried")"
+done
+[ -z "$retried" ] || skipnote+=" (clone retried: $retried)"
 if [ "$red" -eq 1 ]; then
   echo "audit-probe-fixtures: RED — $nred of $total probes defective, $nun unverified$skipnote (details: $OUT)"; exit 1
 elif [ "$unver" -eq 1 ]; then
