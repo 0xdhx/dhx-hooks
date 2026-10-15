@@ -1575,6 +1575,18 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       const { x: xX, t: tX } = TW(WO(evX));
       eq([tX.unresolved.get(101), xX.indexOf(tX.launch.get(103))], [{ why: 'ps4' }, 2], 'PS4 gap: the gap shell\'s child is judged, and past that child\'s exec of bash its own sourced record launches its fork');
       eq(runW(". ./lib.sh; :", [[['bash', '-c', '. ./lib.sh; :']], [['.', './lib.sh']], [[':']]], WO(evX)), [], 'PS4 gap: control — the file\'s own `env git` in an exec\'d bash past the gap stays `script`');
+      // The setter's own gap runs from its PS4 record's write to its next exec (close review round 1, 2026-10-15:
+      // `PS4='$(:)'"$PS4"; exec bash -c '. ./lib.sh; :'` read the fresh bash's sourced `env git` as the string's).
+      const evE = [BASH, w(100, "PS4='$(:)'"), ['x', 100, '/usr/bin/bash', ['bash', '-c', '. ./lib.sh; :']], w(100, '. ./lib.sh'),
+        w(100, 'env git --version', { ...L2, depth: 2 }), ...GIT(102)];
+      const { x: xE, t: tE } = TW(WO(evE));
+      eq([tE.unresolved.get(102), xE.indexOf(tE.launch.get(102))], [undefined, 2], 'PS4 gap: past the setter\'s own exec of bash, its fresh image\'s sourced record launches its fork');
+      eq(runW(". ./lib.sh; :", [[['bash', '-c', '. ./lib.sh; :']], [['.', './lib.sh']], [[':']]], WO(evE)), [], 'PS4 gap: control — the file\'s own `env git` after the setter exec\'d bash in place stays `script`');
+      // …and starts at that write: a child cloned before the record naming PS4 is no gap child.
+      const evB = [BASH, w(100, '. ./lib.sh'), w(100, 'env git --version', { ...L2, depth: 2 }), ...GIT(102), w(100, 'declare -p PS4')];
+      eq(runW(". ./lib.sh; declare -p PS4", [[['.', './lib.sh']], [['declare', '-p', 'PS4']]], WO(evB)), [], 'PS4 gap: a fork cloned before the record naming PS4 keeps its launch record (the file\'s own `env git` stays `script`)');
+      // Without the writes the record's place is unknown: the setter is a gap at any time.
+      eq(TW(WO(evB, { writes: false })).t.unresolved.get(102), { why: 'ps4' }, 'PS4 gap: a record naming PS4 whose write strace did not see makes its shell a gap at any time');
       // A record naming PS4 in another pid leaves this shell's write order on (no case-wide switch-off): the
       // missed-call shape after an earlier `( declare -p PS4 )` reports, as without it.
       const evO = [BASH, ['c', 100, 101], w(101, 'declare -p PS4', S1), ['e', 101, 0], ...ev.slice(1)];
@@ -1997,6 +2009,7 @@ async function sandboxSections() {
         ['ps4-subshell', 'PS4=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$PS4"; ( . ./lib.sh; : )', 'env(){ > nullfn.out; }; env git --version; > ready\n', true, 'the same in a subshell that inherits the PS4'],
         ['ps4-declare-indirect', 'v=PS4; declare "$v=\\$([[ -f ready ]] && exec env git --version >/dev/null; :)$PS4"; . ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; > ready\n', true, 'the same with PS4 set by `declare "$v=…"` (the record shows the name expanded)'],
         ['ps4-exec-bash-script', 'PS4=\'$(:)\'"$PS4"; bash -c \'. ./lib.sh; :\'; :', 'env git --version\n', 'script', 'control — the file\'s own `env git` in a `bash -c` the gap shell forked (an exec\'d bash sets PS4 afresh)'],
+        ['ps4-exec-in-place-script', 'PS4=\'$(:)\'"$PS4"; exec bash -c \'. ./lib.sh; :\'', 'env git --version\n', 'script', 'control — the file\'s own `env git` after the setter exec\'d `bash -c` in place (close review round 1)'],
         ['ps4-other-pid', '( declare -p PS4 >/dev/null ); . ./lib.sh; env git --version; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` after a sourced null-body call, with PS4 named only in an earlier subshell (the write order stays on)'],
         // A `case` clause that forks before its first record (case-header row, 2026-10-15): the child writes the
         // inherited header with its parent's marker; that copy is dropped from the parent's order.

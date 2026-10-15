@@ -725,21 +725,35 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
   // took the record before it: a sourced call record that launched nothing (`env(){ > f; }; env git
   // --version`), first in its exact-argv queue and last written before the clone. Read as `script`,
   // git hid — by the record order and by the write order alike. So a shell that may have set PS4 is
-  // read as a trace gap: every pid that printed a record naming PS4 (xtrace prints words after
-  // expansion, so `declare "$v=…"`, `printf -v`, `read`, an `eval` body and a `local` show it too;
-  // in the log or not, by its write) — at any time, as an `xtraceOff` gap is — and every fork image
-  // that inherits that PS4: a child of such a pid, and recursively a child such a fork image cloned
-  // before its own first exec (an exec'd bash loads the prelude, which sets PS4 afresh). A child
-  // either cloned (`ps4Kids`) takes none of its parent's records: judged, cause `ps4`. Read wide on
-  // purpose — any record naming PS4, harmless or not (`declare -p PS4`, `PS4='+ ' bash -x f`): a gap
-  // costs a false finding at worst, a missed one hides git. Residual: PS4 set where no record names
-  // it (a nameref whose target no record shows: `read r < ptr; declare -n r; r='$(…)'`).
-  const ps4Setters = new Set(xt.filter((r) => r.words.some((x) => x.includes('PS4'))).map((r) => r.pid));
-  for (const w of st.writes || []) if (w.ps4) for (const m of [w.pid, ...w.marks]) ps4Setters.add(m);
+  // read as a trace gap: a pid that printed a record naming PS4 (xtrace prints words after expansion,
+  // so `declare "$v=…"`, `printf -v`, `read`, an `eval` body and a `local` show it too; in the log or
+  // not, by its write) is in the gap from that record's write until its next exec (an exec'd bash
+  // loads the prelude, which sets PS4 afresh), and every fork image that inherits that PS4 is too: a
+  // child cloned in the gap, and recursively a child such a fork image cloned before its own first
+  // exec. Where a record naming PS4 has no write strace saw (its place unknown), the pid is in the
+  // gap at any time, as an `xtraceOff` gap is. A child cloned in the gap (`ps4Kids`) takes none of
+  // its parent's records: judged, cause `ps4`. Read wide on purpose — any record naming PS4, harmless
+  // or not (`declare -p PS4`, `PS4='+ ' bash -x f`): a gap costs a false finding at worst, a missed
+  // one hides git. Residual: PS4 set where no record names it (a nameref whose target no record
+  // shows: `read r < ptr; declare -n r; r='$(…)'`).
+  const ps4Named = new Map();
+  for (const r of xt) if (r.words.some((x) => x.includes('PS4'))) ps4Named.set(r.pid, (ps4Named.get(r.pid) || 0) + 1);
+  // pid → the strace positions of the writes naming PS4 that carry its marker (or that it wrote).
+  const ps4At = new Map();
+  for (const w of st.writes || []) {
+    if (!w.ps4) continue;
+    for (const m of new Set([w.pid, ...w.marks])) (ps4At.get(m) || ps4At.set(m, []).get(m)).push(w.at);
+  }
+  const execBetween = (pid, from, to) => { const q = st.procs.get(pid); return !!q && q.execs.some((x) => x.ok && x.at > from && x.at < to); };
+  const ps4Gap = (pid, at) => {
+    const ats = ps4At.get(pid) || [];
+    if ((ps4Named.get(pid) || 0) > ats.length) return true;
+    const a = ats.filter((x) => x < at);
+    return a.length > 0 && !execBetween(pid, Math.max(...a), at);
+  };
   const ps4Kids = new Set();
   for (const [pid, p] of [...st.procs.entries()].filter(([, q]) => q.parent !== null).sort((a, b) => a[1].cloneAt - b[1].cloneAt)) {
-    const pp = st.procs.get(p.parent);
-    if (ps4Setters.has(p.parent) || (ps4Kids.has(p.parent) && !(pp && pp.execs.some((x) => x.ok && x.at < p.cloneAt)))) ps4Kids.add(pid);
+    if (ps4Gap(p.parent, p.cloneAt) || (ps4Kids.has(p.parent) && !execBetween(p.parent, -Infinity, p.cloneAt))) ps4Kids.add(pid);
   }
   // Parents with a fork that never exec'd and could not be tied to one record: later children take none.
   // parent → the first such fork and why (diagnostics: unresolved).
