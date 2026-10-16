@@ -307,6 +307,64 @@ else
   fail "real-history cell: no older committed version of $P resolvable (shallow clone?)"
 fi
 
+echo "--- refused-move leftovers: the fleet reftxn sub-hook's record (dhx-refused-move)"
+# refuse_move REV — what a refused `git checkout REV` leaves: index AND files at REV, HEAD unmoved
+# (git writes both before the ref update the guard refuses), plus the record the sub-hook writes.
+refuse_move() {
+  local h; T=$(git -C "$R" rev-parse "$1"); h=$(git -C "$R" rev-parse HEAD)
+  git -C "$R" read-tree -m -u HEAD "$T"
+  { echo "# probe-planted"; echo "version 1"; echo "target $T"; echo "head $h"; echo "ref HEAD"
+    echo "command git checkout $1"; echo "worktree $R"; echo "written 2026-10-16T00:00:00Z"
+    echo "restore git read-tree -m -u $T HEAD"
+    git -C "$R" diff-tree -r --no-renames --name-only "$h" "$T" | sed 's/^/path /'; } > "$R/.git/dhx-refused-move"
+}
+REC_GONE() { [ ! -e "$R/.git/dhx-refused-move" ]; }
+mk mv1; refuse_move HEAD~1; peer_add
+commit_run
+check 1 "$COMMIT_RC" "bare commit carrying a refused checkout's leftover (a.txt at HEAD~1, staged == disk) is refused"
+check_has "$ERR" "REFUSED-MOVE LEFTOVERS" "...attributed to the refused-move record, not clause (a)"
+check_has "$ERR" "  a.txt" "...naming the leftover path"
+check_lacks "$ERR" "q.txt" "...and not the peer's new file"
+check_has "$ERR" "git read-tree -m -u $T HEAD && rm -f" "...printing the restore + record-clear line"
+check_has "$ERR" "ONLY if that was your own command" "...gated on the command being your own"
+commit_run -a
+check 1 "$COMMIT_RC" "-a commit with the leftover is refused"
+commit_run -- q.txt
+check 0 "$COMMIT_RC" "git commit -- <other path> passes (the --only index holds HEAD's a.txt)"
+REC_GONE && fail "the record was removed while its leftover still stands" || pass "the record stands while a.txt is still the leftover"
+DHX_STALE_INDEX_OK='a.txt' commit_run
+check 0 "$COMMIT_RC" "the exact-path override lets the leftover through"
+# pre-commit runs before HEAD moves, so that commit's own check still saw a live leftover; the
+# record is lapsed now (HEAD holds the target's a.txt) and the NEXT check removes it.
+commit_run --allow-empty
+check 0 "$COMMIT_RC" "the next commit passes"
+REC_GONE && pass "...and removes the record, lapsed once HEAD took the target's a.txt" \
+  || fail "lapsed record still present after the next commit"
+
+mk mv2; git -C "$R" read-tree -m -u HEAD "$(git -C "$R" rev-parse HEAD~1)"; peer_add
+commit_run
+check 0 "$COMMIT_RC" "CONTROL: the same leftover with NO record passes (staged == disk is a revert shape) — the refusal above is the record's"
+
+mk mv3; refuse_move HEAD~1; git -C "$R" read-tree -m -u "$T" HEAD; peer_add
+commit_run
+check 0 "$COMMIT_RC" "after the restore alone (no rm), a commit passes"
+REC_GONE && pass "...and the lapsed record was removed by the leaf" || fail "lapsed record not removed"
+
+mk mv4; printf 'n\n' > "$R/n.txt"; git -C "$R" add n.txt; git -C "$R" commit -qm addn --no-verify
+refuse_move HEAD~1; peer_add
+commit_run
+check 1 "$COMMIT_RC" "a leftover DELETION (n.txt absent at the target, gone from disk) is refused"
+check_has "$ERR" "n.txt — staged as DELETED" "...named as a staged deletion"
+
+mk mv5; refuse_move HEAD~1; printf 'peer edit\n' > "$R/a.txt"; git -C "$R" add a.txt
+commit_run
+check 0 "$COMMIT_RC" "a recorded path a peer re-staged with OTHER content is not the leftover — passes"
+
+mk mv6; refuse_move HEAD~1; sed -i "s/^target .*/target not-a-commit/" "$R/.git/dhx-refused-move"; peer_add
+commit_run -- q.txt
+check 0 "$COMMIT_RC" "an unreadable record (target not a commit): fail-open on the record"
+check_has "$ERR" "unreadable refused-move record" "...and says so on stderr"
+
 echo "--- mutation controls: each clause decides its cells"
 mutant() { # mutant NAME SED-EXPR — a leaf copy with one clause removed; fails loud if the plant missed
   local m="$BASE/leaf-$1"; sed "$2" "$REPO_ROOT/$LEAF" > "$m"
@@ -325,6 +383,11 @@ fi
 if mutant noD 's/{ \[ -f "\$sg_p" \] || \[ -L "\$sg_p" \]; } || continue/continue/'; then
   mk mu3 "$MUT"; printf 'n1\n' > "$R/new.txt"; land new.txt; peer_add; commit_run
   check 0 "$COMMIT_RC" "MUTANT without clause (b) passes D residue — so (b) is what refuses it"
+fi
+
+if mutant norecord 's/^if \[ -n "\$SG_REC" \] \&\& \[ -f "\$SG_REC" \]; then/if false; then/'; then
+  mk mu4 "$MUT"; refuse_move HEAD~1; peer_add; commit_run
+  check 0 "$COMMIT_RC" "MUTANT that skips the record passes the refused-move leftover — so the record check is what refuses it"
 fi
 
 echo "$((N - FAILED)) passed, $FAILED failed"

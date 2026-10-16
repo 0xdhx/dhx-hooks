@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ── THIS IS A PORT (2026-10-15), NOT A SHARED FILE ─────────────────────────────────
 # Copied from ~/repos/skills/scripts/hooks/pre-commit.d/01-stale-index-guard.sh (canonical, skills
-# 86d21dfd9). Each repo owns its pre-commit chain, so this is a COPY: no symlink, no vendor-sync.
+# 562f1ba34). Each repo owns its pre-commit chain, so this is a COPY: no symlink, no vendor-sync.
 # Below the `set -uo pipefail` line the BODY IS BYTE-IDENTICAL to the skills leaf, and
 # tests/probes/probe-pre-commit-stale-index-guard.sh reds on any difference. A body change lands in
 # the skills canonical first and is then re-ported here; never edit the body in this copy.
@@ -32,6 +32,20 @@
 #       entry: mode-only residue (a landed chmod) is caught.
 #   (b) a staged D whose path is on disk as a file or symlink — ANY content, so a landed add edited
 #       afterwards is still caught.
+#
+# REFUSED-MOVE LEFTOVERS (checked first, its own refusal). A checkout/switch/reset that the fleet
+# reference-transaction guard refuses has ALREADY rewritten the index (and usually the files) to its
+# target; only the ref update is undone. That leaves the shared index reading as a staged revert of
+# HEAD with staged == disk, the very shape (a)'s worktree clause spares and (b) never sees. The
+# guard's sub-hook writes <per-worktree git dir>/dhx-refused-move (`target <oid>`, `restore <cmd>`,
+# one `path <p>` per leftover) when leftovers exist. While it stands, a commit is refused if its
+# candidate index holds, for a recorded path, the target's entry (mode + blob, or absence) AND that
+# entry differs from HEAD's — the exact leftover. Each path is cleared by the same exact-path
+# override. The record LAPSES once no recorded path is still that leftover in the REAL index
+# (GIT_INDEX_FILE unset): it is then inert and this leaf removes it. A record it cannot read (no
+# target, target not a commit) is warned about and skipped, never refused on. Ruling: cross-repo
+# reports/2026-10-15-presteer-vetoed-detach-residue-evidence/resolution.md F2/F3; recovery: cross-repo
+# docs/git/reference-transaction-head-guard.md §8.9.
 #
 # KNOWN LIMITS, stated:
 #   - WINDOW: the history scan is ONE `git log -n 500` over the staged paths — the 500 most recent
@@ -84,6 +98,89 @@ if ! SG_UNMERGED=$(git ls-files --unmerged 2>/dev/null); then sg_open "git ls-fi
 
 SG_TMP=$(mktemp -d 2>/dev/null) || sg_open "mktemp failed"
 trap 'rm -rf "$SG_TMP"' EXIT
+
+sg_ok() {   # sg_ok <path> — exact match against the colon-separated DHX_STALE_INDEX_OK
+  local want=$1 e
+  local -a list=()
+  IFS=: read -r -a list <<< "${DHX_STALE_INDEX_OK:-}"
+  for e in ${list[@]+"${list[@]}"}; do [ "$e" = "$want" ] && return 0; done
+  return 1
+}
+
+# --- 0. refused-move leftovers: the record the fleet reftxn sub-hook writes ------------------------
+# sg_rm_entries <index|real-index|tree-ish> <path>... — "<path>\t<mode> <blob>" per entry, on stdout
+sg_rm_entries() {
+  local src=$1 e m r; shift
+  case $src in
+    index)      git --literal-pathspecs ls-files -s -z -- "$@" ;;
+    real-index) env -u GIT_INDEX_FILE git --literal-pathspecs ls-files -s -z -- "$@" ;;
+    *)          git --literal-pathspecs ls-tree -r -z --full-tree "$src" -- "$@" ;;
+  esac 2>/dev/null | while IFS= read -r -d '' e; do
+    m=${e%% *}; r=${e#* }
+    case $src in index|real-index) ;; *) r=${r#* } ;; esac          # ls-tree: "<mode> <type> <oid>\t<path>"
+    printf '%s\t%s %s\n' "${e#*$'\t'}" "$m" "${r%%[ $'\t']*}"
+  done
+}
+SG_GD=$(git rev-parse --absolute-git-dir 2>/dev/null) || SG_GD=""
+SG_REC="${SG_GD:+$SG_GD/dhx-refused-move}"
+if [ -n "$SG_REC" ] && [ -f "$SG_REC" ]; then
+  sg_rm_target=""; sg_rm_restore=""; sg_rm_cmd=""; sg_rm_when=""
+  : > "$SG_TMP/rm-paths"
+  while IFS= read -r sg_line || [ -n "$sg_line" ]; do
+    case $sg_line in
+      "target "*)  sg_rm_target=${sg_line#target } ;;
+      "restore "*) sg_rm_restore=${sg_line#restore } ;;
+      "command "*) sg_rm_cmd=${sg_line#command } ;;
+      "written "*) sg_rm_when=${sg_line#written } ;;
+      "path "*)    printf '%s\0' "${sg_line#path }" >> "$SG_TMP/rm-paths" ;;
+    esac
+  done < "$SG_REC"
+  if [ -z "$sg_rm_target" ] || ! git rev-parse --verify -q "$sg_rm_target^{commit}" >/dev/null 2>&1; then
+    echo "$SG_ME: unreadable refused-move record $SG_REC (no valid target) — not checked against it" >&2
+  elif [ -s "$SG_TMP/rm-paths" ]; then
+    declare -A SG_RM_T=() SG_RM_H=() SG_RM_C=() SG_RM_R=()
+    mapfile -d '' -t SG_RM_PATHS < "$SG_TMP/rm-paths"
+    # LAST-TAB parameter split, never IFS=<tab> (tab is IFS whitespace: an empty field would vanish).
+    # The value ("<mode> <blob>") holds no tab, so a tab inside the path stays in the key.
+    sg_rm_load() { local -n into=$1; local l; shift; while IFS= read -r l; do into[${l%$'\t'*}]=${l##*$'\t'}; done < <(sg_rm_entries "$@"); }
+    sg_rm_load SG_RM_T "$sg_rm_target" "${SG_RM_PATHS[@]}"
+    sg_rm_load SG_RM_H HEAD            "${SG_RM_PATHS[@]}"
+    sg_rm_load SG_RM_C index           "${SG_RM_PATHS[@]}"
+    sg_rm_load SG_RM_R real-index      "${SG_RM_PATHS[@]}"
+    declare -a SG_RM_HITS=()
+    sg_rm_live=0
+    for sg_p in "${SG_RM_PATHS[@]}"; do
+      sg_t=${SG_RM_T[$sg_p]:-}; sg_h=${SG_RM_H[$sg_p]:-}
+      [ "$sg_t" != "$sg_h" ] || continue                             # HEAD already holds the target's entry
+      [ "${SG_RM_R[$sg_p]:-}" = "$sg_t" ] && sg_rm_live=1
+      [ "${SG_RM_C[$sg_p]:-}" = "$sg_t" ] || continue                 # the commit does not carry the leftover
+      sg_ok "$sg_p" && continue
+      if [ -n "$sg_t" ]; then SG_RM_HITS+=("$(printf '%q' "$sg_p")")
+      else SG_RM_HITS+=("$(printf '%q — staged as DELETED' "$sg_p")"); fi
+    done
+    if [ "${#SG_RM_HITS[@]}" -gt 0 ]; then
+      {
+        echo
+        echo "pre-commit: REFUSED-MOVE LEFTOVERS — this commit stages what a refused ref move left in the index:"
+        printf '  %s\n' "${SG_RM_HITS[@]}"
+        echo
+        echo "A move to ${sg_rm_target:0:12} (${sg_rm_cmd:-unknown command}, ${sg_rm_when:-unknown time}) was refused by the"
+        echo "shared-tree reference-transaction guard AFTER git had rewritten the index to it. These entries are"
+        echo "that target's content, so committing them reverts HEAD on those paths."
+        echo
+        echo "ONLY if that was your own command, restore and clear the record:"
+        echo "  ${sg_rm_restore:-git read-tree -m -u $sg_rm_target HEAD} && rm -f $(printf '%q' "$SG_REC")"
+        echo "If a peer staged these on purpose, name each path:"
+        echo "  DHX_STALE_INDEX_OK='<path>[:<path>...]' <the same commit>"
+        echo "Or commit only your own paths: git commit -- <your paths>."
+      } >&2
+      exit 1
+    fi
+    [ "$sg_rm_live" = 1 ] || rm -f "$SG_REC" 2>/dev/null           # lapsed: nothing recorded is left
+  else
+    rm -f "$SG_REC" 2>/dev/null                                      # a record naming no path is inert
+  fi
+fi
 
 # --- 1. the candidate vs HEAD: ":<hmode> <smode> <hsha> <ssha> <st>\0<path>\0" per entry -----------
 git diff-index --cached --no-renames --no-abbrev -z HEAD > "$SG_TMP/cand" 2>/dev/null \
@@ -161,13 +258,6 @@ if [ "${#SG_HASHP[@]}" -gt 0 ]; then
 fi
 
 # --- 4. the verdict ---------------------------------------------------------------------------------
-sg_ok() {   # sg_ok <path> — exact match against the colon-separated DHX_STALE_INDEX_OK
-  local want=$1 e
-  local -a list=()
-  IFS=: read -r -a list <<< "${DHX_STALE_INDEX_OK:-}"
-  for e in ${list[@]+"${list[@]}"}; do [ "$e" = "$want" ] && return 0; done
-  return 1
-}
 declare -a SG_HITS=()
 for sg_i in "${!SG_P[@]}"; do
   sg_p=${SG_P[$sg_i]}
