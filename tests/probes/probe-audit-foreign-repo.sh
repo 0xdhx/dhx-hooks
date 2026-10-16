@@ -82,6 +82,12 @@ echo "FAIL: wrote an ignored file"; exit 1'
 printf 'ignored/\n' > "$F/.gitignore"
 # A tally that counts zero is not an assertion marker (same review: `PASS: 0 assertions` read as one).
 sh_case unit/probe-zero-tally.sh 'echo "PASS: 0 assertions"'
+# Round 2 of the same review: other zero-tally shapes, a bare nonzero count, and an index-flag write.
+sh_case unit/probe-zero-tally-00.sh 'echo "PASS: 00 assertions"'
+sh_case unit/probe-zero-tally-ok.sh 'echo "OK: 0 tests"'
+sh_case unit/probe-count-only.sh 'echo "3 assertions"'
+sh_case unit/probe-index-flag.sh 'git update-index --assume-unchanged notes/guide.md
+echo "FAIL: flagged an index entry"; exit 1'
 sh_case int/probe-clean.sh 'T=$(mktemp -d) || { echo "FAIL fixture setup: mktemp"; exit 1; }
 trap '"'"'rm -rf "$T"'"'"' EXIT
 echo x > "$T/f" && echo "PASS: 1"'
@@ -149,7 +155,8 @@ printf 'process.exitCode = 0;\n' > "$F/checks/js/test-hollow.cjs"
 F_HEAD=$(git -C "$F" rev-parse HEAD)
 
 printf '%s\n' '# cases, as a caller would discover them' checks/unit/probe-leaky.sh checks/unit/probe-hollow.sh \
-  checks/unit/probe-pwd-mktemp.sh checks/unit/probe-abs-mktemp.sh checks/unit/probe-ignored-write.sh checks/unit/probe-zero-tally.sh \
+  checks/unit/probe-pwd-mktemp.sh checks/unit/probe-abs-mktemp.sh checks/unit/probe-ignored-write.sh checks/unit/probe-zero-tally.sh checks/unit/probe-zero-tally-00.sh checks/unit/probe-zero-tally-ok.sh \
+  checks/unit/probe-count-only.sh checks/unit/probe-index-flag.sh \
   '' checks/int/probe-clean.sh checks/int/probe-libbuilt.sh checks/int/probe-excluded.sh \
   checks/js/test-node.cjs checks/js/test-hollow.cjs > "$W/cases.txt"
 printf '%s\n' 'probe-excluded.sh   # basename-keyed, like run-gate.sh EXCLUDE' > "$W/exclude.txt"
@@ -179,6 +186,10 @@ for mk in probe-pwd-mktemp.sh probe-abs-mktemp.sh; do
 done
 expect checks/unit/probe-ignored-write.sh RED "wrote into the clone"   "a write to a git-ignored path in the clone: RED"
 expect checks/unit/probe-zero-tally.sh RED  "a probe that checks nothing" "a zero tally ('PASS: 0 assertions') is not an assertion: RED"
+expect checks/unit/probe-zero-tally-00.sh RED "a probe that checks nothing" "a zero tally with a padded zero ('PASS: 00 assertions'): RED"
+expect checks/unit/probe-zero-tally-ok.sh RED "a probe that checks nothing" "a zero tally under OK ('OK: 0 tests'): RED"
+expect checks/unit/probe-count-only.sh ok   "asserts"                   "a bare nonzero assertion count ('3 assertions') is a marker: ok"
+expect checks/unit/probe-index-flag.sh RED  "wrote into the clone"      "an index-flag change (assume-unchanged) is a clone change: RED"
 expect checks/int/probe-clean.sh    ok      "clone untouched"           "a gated mktemp: ok"
 expect checks/int/probe-libbuilt.sh RED     "fx.sh:1"                   "--src-glob makes a lib's \$( ) builder probe-owned: pass T reds it"
 expect checks/js/test-node.cjs      partial "pass R only (node case"    "a node case: pass R only, its limitation stated, never ok"
@@ -188,8 +199,8 @@ if [[ -z "$(verdict checks/int/probe-excluded.sh "$OUT/summary.txt")" && ! -e "$
   ok "[probe-excluded.sh] the excluded case never ran: no verdict, no output dir, no trace of its run"
 else bad "[probe-excluded.sh] the excluded case ran" "$(verdict checks/int/probe-excluded.sh "$OUT/summary.txt")"; fi
 last=$(tail -n1 "$W/audit.log")
-[[ "$last" == "audit-probe-fixtures: RED — 6 of 10 probes defective"*"(1 pass R only, passes T and M not run: checks/js/test-node.cjs)"*"(1 excluded, not run: checks/int/probe-excluded.sh)"* ]] \
-  && ok "the RED line counts ten cases and names the partial and the excluded one" || bad "the RED line names partial + excluded" "got: $last"
+[[ "$last" == "audit-probe-fixtures: RED — 9 of 14 probes defective"*"(1 pass R only, passes T and M not run: checks/js/test-node.cjs)"*"(1 excluded, not run: checks/int/probe-excluded.sh)"* ]] \
+  && ok "the RED line counts fourteen cases and names the partial and the excluded one" || bad "the RED line names partial + excluded" "got: $last"
 if [[ "$(git -C "$F" rev-parse HEAD)" == "$F_HEAD" && -z "$(git -C "$F" status --porcelain)" ]]; then
   ok "the audited repo itself is untouched (same HEAD, clean status)"
 else bad "the audited repo changed" "$(git -C "$F" status --porcelain | head -3)"; fi
