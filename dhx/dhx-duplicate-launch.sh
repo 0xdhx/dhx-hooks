@@ -470,8 +470,11 @@ fi
 # would otherwise reach it naming a different session, or a different time, depending on which
 # reads finished (HP-068; pass-1 reproduced the session swap). The expiring marker stays, so a later
 # turn naming the path re-checks and can give the full two-channel line.
+# Its activity is always `activity unverified` here, even when the primary's own read was exact: the
+# run as a whole did not finish, and the ruled option marks the activity unverified — a time printed
+# beside "check incomplete" reads as established (close review, 2026-10-16).
 if [ "$COMPLETE" != 1 ]; then
-  LINE="⚠ $KEY is already running: $P_LABEL started $(_fmt_age "$GAP") ago, $ACTIVE$COMMIT_CLAUSE — check incomplete, an earlier session may exist; continue anyway, or stop and check /dhx:history alive"
+  LINE="⚠ $KEY is already running: $P_LABEL started $(_fmt_age "$GAP") ago, activity unverified$COMMIT_CLAUSE — check incomplete, an earlier session may exist; continue anyway, or stop and check /dhx:history alive"
   jq -nc --arg m "$LINE" '{systemMessage: $m}' 2>/dev/null
   exit 0
 fi

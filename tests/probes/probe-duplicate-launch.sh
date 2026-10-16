@@ -109,6 +109,8 @@
 #   Re-run with L8d (the job path's exhausted budget, added at the brief's close): 90 passed, 19 failed —
 #   K1 K1b K2 K3 L2 L3 L4 L5 L6 L7 L7b L8 L8b L8d L9 L9b L10 L11 L12; L8d reds because that hook never
 #   routes the primary job's read through the reader, so no deadline can cut it.
+#   `oponly` also refuses a definitive activity time (close review 2026-10-16): the b858aeb2 hook, which
+#   printed `active 2m ago` beside "check incomplete" when the primary's own read was exact, reds L7 L11.
 #
 # Run: bash tests/probes/probe-duplicate-launch.sh
 
@@ -607,6 +609,9 @@ lfire(){ FIRE_ENV="DHX_DUP_LAUNCH_ACTIVE=$LA_STUB DHX_PROBE_LA_SPEC=$SPEC ${1:-}
 oponly(){ local l="$1"; shift; local m c; m=$(msg); c=$(ctx)
   if [ "$RC" -ne 0 ] || [ -z "$m" ] || [ -n "$c" ]; then bad "$l" "rc=$RC msg=${m:0:80} ctx=${c:0:60}"; return; fi
   case "$(mark)" in "incomplete $NOW"*) ;; *) bad "$l" "marker='$(mark)' (want incomplete)"; return ;; esac
+  # An incomplete run shows NO activity time as established, whichever read failed (close review 2026-10-16).
+  case "$m" in *", activity unverified"*) ;; *) bad "$l" "activity not marked unverified: $m"; return ;; esac
+  case "$m" in *"active now"*|*" ago, active "*|*"still active"*) bad "$l" "a definitive activity time on an incomplete run: $m"; return ;; esac
   for s in "$@"; do case "$m" in *"$s"*) ;; *) bad "$l" "missing '$s' in: $m"; return ;; esac; done; ok "$l"; }
 # quiet_incomplete <label>: silent, marker INCOMPLETE.
 quiet_incomplete(){ case "$RC:$OUT:$(mark)" in "0::incomplete $NOW"*) ok "$1" ;; *) bad "$1" "rc=$RC marker='$(mark)' out=${OUT:0:80}" ;; esac; }
