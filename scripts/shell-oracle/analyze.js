@@ -336,7 +336,10 @@ function xtraceWords(s) {
 // PS4: `+=` on a nameref declaration appends to the target's NAME — close review round 1,
 // 2026-10-16), or one whose name a `for` header in the case loops over (`forNames`): bash points a
 // nameref that is a `for` variable at each word in turn, and xtrace prints the header unexpanded
-// (`declare -n r=q; for r in $(< ptr)`). A nameref's target is otherwise fixed: assignment, `+=`,
+// (`declare -n r=q; for r in $(< ptr)`). With `u` among the same declaration's options bash
+// uppercases the stored name, so `declare -nu r=ps4` points r at PS4 while xtrace prints `ps4`
+// (close review round 2, 2026-10-16; a `declare -u r` in another record leaves the name alone, and
+// `-c` capitalizes only its first letter). A nameref's target is otherwise fixed: assignment, `+=`,
 // `read`, `select`, `export` / `readonly` / `declare` without `-n` write the target (bash 5.2.21),
 // and a target naming PS4 is in the words. `${!x:=…}` assigns only an unset PS4, and unsetting it takes
 // a record naming PS4 or a nameref. Wide where cheap: a later `+n` is ignored, and the command word
@@ -348,12 +351,17 @@ function maySetPs4(words, forNames = new Set()) {
     if (!NAMEREF_DECL.has(words[i])) continue;
     let j = i + 1;
     let ref = false;
-    for (; j < words.length && /^[-+]./.test(words[j]) && words[j] !== '--'; j++) if (/^-[A-Za-z]*n/.test(words[j])) ref = true;
+    let upper = false;
+    for (; j < words.length && /^[-+]./.test(words[j]) && words[j] !== '--'; j++) {
+      if (/^-[A-Za-z]*n/.test(words[j])) ref = true;
+      if (/^-[A-Za-z]*u/.test(words[j])) upper = true;
+    }
     if (!ref) continue;
     if (words[j] === '--') j++;
     for (; j < words.length; j++) {
       const eq = words[j].indexOf('=');
       if (eq < 0 || eq === words[j].length - 1 || words[j][eq - 1] === '+' || forNames.has(words[j].slice(0, eq))) return true;
+      if (upper && words[j].slice(eq + 1).toUpperCase().includes('PS4')) return true;
     }
   }
   return false;

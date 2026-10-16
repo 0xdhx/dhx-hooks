@@ -1610,6 +1610,10 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       const evNA = [BASH, w(100, 'declare -n r=PS'), w(100, 'declare -n r+=4'), w(100, NRV), ...evAC.slice(2)];
       eq(TW(WO(evNA)).t.unresolved.get(102), { why: 'ps4' }, 'PS4 nameref: `declare -n r+=4` appends to the target name — a gap');
       eq(runW(". ./lib.sh; :", NRC, WO(evNA)), ['miss-exec:git'], 'PS4 nameref: the appended-target shape\'s untraced PS4 fork is judged');
+      // `u` in the same nameref declaration uppercases the stored name (close review round 2, 2026-10-16):
+      // `declare -nu r=ps4` points r at PS4 while xtrace prints `ps4`.
+      const evNU = [BASH, w(100, 'declare -nu r=ps4'), w(100, NRV), ...evAC.slice(2)];
+      eq(TW(WO(evNU)).t.unresolved.get(102), { why: 'ps4' }, 'PS4 nameref: `declare -nu r=ps4` uppercases its target to PS4 — a gap');
       const evNW = [BASH, w(100, 'declare -n r=q'), w(100, 'for r in $(< ptr)', P, '/dev/null'), w(100, NRV), ...evAC.slice(2)];
       eq(TW(WO(evNW)).t.unresolved.get(102), { why: 'ps4' }, 'PS4 nameref: the same with the `for` header sent to /dev/null (read by its write)');
       eq(runW(". ./lib.sh; :", NRC, WO([BASH, w(100, 'declare -n r=q'), w(100, NRV), ...evAC.slice(2)])), [],
@@ -1623,8 +1627,9 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
         'PS4 nameref: a fork cloned before the nameref declaration keeps its launch record');
       eq([['declare', '-n', 'r'], ['local', '-n', 'l'], ['typeset', '-gn', 't'], ['builtin', 'declare', '-nr', 'z'], ['declare', '-i', '-n', '--', 'r'], ['declare', '-n', 'r='],
         ['local', '-n', 'a=b', 'c'], ['declare', '-p', 'PS4'], ['declare', '-n', 'r=q'], ['declare', '-n'], ['declare', '-a', 'n'], ['declare', '--', '-n'], ['readonly', '-n', 'r'],
-        ['declare', '-i', 'x'], ['declare', '-n', 'r+=4'], ['typeset', '-n', '--', 'r+=4'], ['declare', 'r+=4']].map((x) => A.maySetPs4(x)),
-      [true, true, true, true, true, true, true, true, false, false, false, false, false, false, true, true, false],
+        ['declare', '-i', 'x'], ['declare', '-n', 'r+=4'], ['typeset', '-n', '--', 'r+=4'], ['declare', 'r+=4'],
+        ['declare', '-nu', 'r=ps4'], ['declare', '-n', '-u', 'r=ps4'], ['declare', '-n', 'r=ps4'], ['declare', '-nl', 'r=ps4'], ['declare', '-u', 'r=ps4']].map((x) => A.maySetPs4(x)),
+      [true, true, true, true, true, true, true, true, false, false, false, false, false, false, true, true, false, true, true, false, false, false],
       'PS4 nameref: maySetPs4 reads a nameref operand with no, an empty or an appended (`+=`) target (`-n` in any option word of declare / typeset / local), never a fixed target, an operand `-n` or `readonly -n`');
       eq([A.maySetPs4(['declare', '-n', 'r=q'], new Set(['r'])), A.maySetPs4(['declare', '-n', 'r=q'], new Set(['s']))], [true, false],
         'PS4 nameref: maySetPs4 reads a fixed-target nameref a `for` header loops over (`forNames`) as a setter');
@@ -2050,6 +2055,8 @@ async function sandboxSections() {
         // A nameref declaration may set PS4 with no record naming it (PS4 nameref row, 2026-10-16).
         ['ps4-nameref-for', 'declare -n r=q; for r in $(< ptr); do r=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$r"; done; . ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; > ready\n', true, 'a PS4 `$( )` set through a nameref a `for` header retargeted from a file', 'lib.sh', [['file', 'ptr', 'PS4\n']]],
         ['ps4-nameref-append', 'declare -n r=PS; declare -n r+=4; r=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$r"; . ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; > ready\n', true, 'a PS4 `$( )` set through a nameref whose target `declare -n r+=4` appended to PS4 (close review round 1)'],
+        ['ps4-nameref-upper', 'declare -nu r=ps4; r=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$r"; . ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; > ready\n', true, 'a PS4 `$( )` set through `declare -nu r=ps4`, uppercased to PS4 (close review round 2)'],
+        ['ps4-nameref-lower-ctl', 'declare -n r=ps4; r=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$r"; . ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; > ready\n', 'none', 'control — `declare -n r=ps4` without `-u` sets the variable ps4, never PS4: no git runs'],
         ['ps4-nameref-ctl', 'read r < ptr; declare -a r; . ./lib.sh; :', 'env git --version\n', 'script', 'control — a `declare -a` (no nameref) leaves the file\'s own `env git` `script`', 'lib.sh', [['file', 'ptr', 'PS4\n']]],
         ['ps4-nameref-target-ctl', '. ./lib.sh; :', 'f(){ local -n out=$1; out=1; }; f x; env git --version\n', 'script', 'control — a sourced helper\'s fixed-target `local -n out=$1` leaves the file\'s own `env git` `script`'],
         // A `case` clause that forks before its first record (case-header row, 2026-10-15): the child writes the
