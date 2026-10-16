@@ -28,9 +28,9 @@
 #   1. Background jobs — `~/repos/skills/scripts/dhx-history/enumerate-bg-jobs.sh` (working jobs from
 #      ~/.ccs/instances/<lane>/jobs/<id>/state.json; column 11 = the prompt/command the job is on).
 #      CALLED, never copied (distribution-copy drift class). Absent, exit 3, or timeout → no rows.
-#   2. Interactive sessions — not in that list. Covered by the transcripts beside this session's
-#      own (`dirname .transcript_path` = the cwd slug dir) whose newest TIMESTAMPED row is inside
-#      the last $DHX_DUP_LAUNCH_WINDOW_MIN minutes (120), each read through
+#   2. Interactive sessions — not in that list. Covered by the sessions beside this one's own
+#      transcript (`dirname .transcript_path` = the cwd slug dir) whose last ACTIVITY is inside the
+#      last $DHX_DUP_LAUNCH_WINDOW_MIN minutes (120), each live one read through
 #      `extract-recent-signal.sh --file` — the FIRST USER-TYPED turn, which skips hook-injected
 #      rows. A worktree session on the same handoff lives under a different slug and is NOT seen
 #      here (bg jobs are, across every cwd). Stated residual, not a bug.
@@ -39,10 +39,17 @@
 #      transcript long after its last turn, so the file's mtime said "active 1 min ago" of a
 #      session idle for 19 h (10 of the 60 newest hooks-repo transcripts ran 1-73 h past their
 #      last timestamped row). `find -mmin` stays as a cheap PREFILTER only — a row is written
-#      no later than the file's mtime, so it never drops a live transcript — over the newest 48;
-#      each one's last event is read from the file's END (its last 64 lines; the whole file only
-#      if those carry no .timestamp), the window is applied to that, and the cap of 12 counts
-#      LIVE transcripts only, so metadata-touched idle files cannot crowd a live one out.
+#      no later than the file's mtime, so it never drops a live session — over the newest 48;
+#      the window is applied to the read activity, and the cap of 12 counts LIVE sessions only,
+#      so metadata-touched idle files cannot crowd a live one out.
+#      A SESSION'S ACTIVITY INCLUDES ITS SUBAGENTS (2026-10-16). Subagents write
+#      <uuid>/subagents/agent-*.jsonl, never <uuid>.jsonl, so a parent waiting on a busy subagent
+#      read idle, and one quiet past the window was never listed (2 of 10 subagent-bearing sessions
+#      on 2026-10-15). The prefilter lists subagent files too and collapses each to its parent
+#      before the cap; activity is ONE call to the skills `last-active.sh` (main + subagents, each
+#      file by its own last timestamped row), CALLED like the helper, never copied. Its partial and
+#      unknown results, a failed listing, and a failed signal or start read all leave the run
+#      INCOMPLETE — none of them is "idle" or "on another prompt".
 #
 # WHY NOT `grep -c <path> <transcript>`: the scheduled-work hook injects prompt paths as `source:`
 # lines (transcript `attachment` rows) before the user types, so every session in the repo
@@ -76,14 +83,21 @@
 # absent either, the clause is dropped. It rides the operator line only: its lookup is budget-bounded,
 # so its presence depends on invocation timing. The operator decides whether to stop; the model is
 # told not to re-merge.
+# An INCOMPLETE run (any read above did not finish) emits the operator line ALONE, naming what is
+# uncertain — `…started 91m ago, activity unverified — check incomplete, an earlier session may
+# exist; continue anyway, or stop and check /dhx:history alive` — and NO model line: the reads that
+# did finish would otherwise reach the model naming a different session or time on the same disk
+# state (HP-068). Nothing at all when no read established another session (operator ruling 2026-10-16).
 #
-# OUTPUT CONTRACT: exactly one JSON object on stdout, or nothing. Every error path exits 0 silently.
+# OUTPUT CONTRACT: exactly one JSON object on stdout, or nothing — both channels on a complete run,
+# `systemMessage` alone on an incomplete one. Every error path exits 0 silently.
 # A probe asserts what this EMITS; that CC RENDERS it is HP-055's observation, not this file's.
 #
 # TEST SEAMS (hermetic; production sets none):
 #   DHX_SKIP_DUPLICATE_LAUNCH=1   kill switch
 #   DHX_DUP_LAUNCH_HELPER=<path>  row-source helper (default ~/repos/skills/scripts/dhx-history/enumerate-bg-jobs.sh;
-#                                 extract-recent-signal.sh is resolved beside it)
+#                                 extract-recent-signal.sh and last-active.sh are resolved beside it)
+#   DHX_DUP_LAUNCH_ACTIVE=<path>  session-activity reader (default last-active.sh beside the helper)
 #   DHX_BG_JOBS_ROOT / DHX_BG_JOBS_NOW   pass through to the helper (fixture jobs root / clock)
 #   DHX_DUP_LAUNCH_NOW=<epoch>    this hook's clock for the gap (default DHX_BG_JOBS_NOW, then date)
 #   DHX_DUP_LAUNCH_TX_DIR=<dir>   interactive transcript dir (default dirname of .transcript_path)
@@ -171,10 +185,13 @@ MIN_GAP="${DHX_DUP_LAUNCH_MIN_GAP:-600}"
 [[ "$MIN_GAP" =~ ^[0-9]+$ ]] || MIN_GAP=600
 HELPER="${DHX_DUP_LAUNCH_HELPER:-$HOME/repos/skills/scripts/dhx-history/enumerate-bg-jobs.sh}"
 SIGNAL="$(dirname "$HELPER")/extract-recent-signal.sh"
+LAST_ACTIVE="${DHX_DUP_LAUNCH_ACTIVE:-$(dirname "$HELPER")/last-active.sh}"
 JOBS_ROOT="${DHX_BG_JOBS_ROOT:-$HOME/.ccs/instances}"
 SELF_JOB_DIR="${CLAUDE_JOB_DIR:-}"; SELF_JOB_DIR="${SELF_JOB_DIR%/}"
 
 # Candidates: start_epoch <TAB> label <TAB> uuid <TAB> transcript <TAB> last_active_epoch (or empty)
+#   <TAB> act — `exact` when last_active is an established time (or a job's recorded .updatedAt),
+#   `partial` when the reader could only give the newest COMPLETED stamp (shown as unverified)
 # last_active is READ from the primary record — the transcript's newest timestamped row, else the
 # job's .updatedAt — never the transcript's mtime (untimestamped metadata appends move it; see ROW
 # SOURCES 2) and never `NOW - age`: the helper's age column is `helper_now − <its last-activity
@@ -185,51 +202,49 @@ CANDS=()
 SEEN_TX=()
 
 _iso_epoch() { date -d "$1" +%s 2>/dev/null; }
-# _last_event <file> <budget_ms> → the epoch of the LAST row (in file order) carrying a .timestamp,
-# searched from the END of the file: `tail -n 64` seeks there, so the usual cost is a few trailing
-# rows, not the file; only when those 64 lines hold no timestamp is the whole file read (same
-# deadline). Last in file order, as the brief specifies ("reading the file tail backwards until one
-# is found") — NOT the max: CC writes a few rows seconds out of order (3 of 60 real transcripts,
-# 2-4 s, 2026-10-02), and the close review refuted a max reader on exactly that (probe J7).
-# NUL runs are squeezed to a newline before the parse (`tr -s '\0' '\n'`): a crash-time torn write
-# leaves <half-event><NUL run><intact event> on ONE physical line, which fails `fromjson?` whole, so
-# without the squeeze the intact event is lost and an EARLIER stamp is returned (probe J9). Never
-# delete the NULs instead — that glues the half-event onto the intact one. Lines are then read raw
-# (`-R` + `fromjson?`), so one malformed line — a torn half-event, a crash-truncated row with later
-# rows after it, or a live session's last line caught mid-write — is skipped instead of ending the
-# parse (probe J2, J2c). The 64 span counts PHYSICAL lines (tail splits on newlines only), so a
-# squeezed line can carry several events into it; that costs nothing: either span is a file suffix
-# starting at a line boundary, and squeezing a suffix yields exactly the whole file's events from
-# that point. Twin: skills scripts/dhx-history/lib/last-stamp.sh `_last_stamp`. Returns 0 with the
-# epoch; 2 when a read did not finish — its deadline (`timeout` rc 124) or any other reader, squeeze
-# or parse-stage failure; the caller marks the run incomplete (probe J8); 1 when the file holds no
-# timestamped row.
-_last_event() {
-  local r ts rc span b
-  local -a rd
-  for span in 64 all; do
-    b=$(( $(_remaining_ms) - 400 )); [ "$b" -gt "$2" ] && b=$2
-    [ "$b" -lt 100 ] && return 2
-    if [ "$span" = all ]; then rd=(cat --); else rd=(tail -n "$span" --); fi
-    r=$(timeout "$(_ms_to_s "$b")" "${rd[@]}" "$1" 2>/dev/null | tr -s '\0' '\n' \
-          | jq -Rr 'fromjson? | .timestamp? // empty | strings' 2>/dev/null | tail -n 1
-        printf '\037%s %s %s' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}" "${PIPESTATUS[2]}")
-    rc=${r##*$'\037'}; ts=${r%$'\037'*}; ts=${ts%$'\n'}
-    # The reader's status FIRST (PIPESTATUS[0], the `timeout` stage; [1] is the squeeze, [2] jq): a
-    # read cut short (deadline, rc 124, or any reader failure) saw only a prefix of the span, so the
-    # last timestamp it did see is an EARLIER event, not the last one (close review round 2: a
-    # timed-out whole-file read returned the opener's stamp as success).
-    [ "$rc" = "0 0 0" ] || return 2
-    if [ -n "$ts" ]; then _iso_epoch "$ts" && return 0; return 1; fi
-  done
-  return 1
-}
 # Split one TAB-framed row into _F, keeping EMPTY fields in place. `mapfile -d` splits on the
 # delimiter byte itself; `IFS=$'\t' read` does not — TAB is IFS whitespace, so read collapses an
 # empty leading/middle field and shifts the rest left. The row is never re-framed onto another
 # byte (a field carrying that byte would then split). The here-string's newline rides the last
 # element and is stripped.
 _split_tab() { mapfile -t -d $'\t' _F <<<"$1"; _F[-1]=${_F[-1]%$'\n'}; }
+# _read_active <budget_ms> <main transcript>... → ONE call to the skills `last-active.sh` (a
+# session's last activity: the max over the main transcript and its <uuid>/subagents/agent-*.jsonl,
+# each file by its own last timestamped row in file order — never an mtime, HP-072). Called, never
+# copied: the rule (tail span, NUL squeeze, torn-line tolerance, the stage-status discipline) is
+# that script's, ruled in skills DEC-2026-10-15-history-session-activity-includes-subagents and
+# DEC-2026-10-16-last-stamp-batch-failed-stage-credits-nothing-and-last-active-entry. Fills
+# LA_RC[i] / LA_EP[i] for input index i: rc 0 exact · 1 no timestamped row anywhere · 2 unknown ·
+# 3 partial (the newest COMPLETED stamp while some read did not finish — it can only overstate
+# idleness); LA_EP is the epoch for rc 0 and 3. Returns 0 only when the call finished inside the
+# budget (`timeout`, so a cut call prints nothing) AND every index got exactly one valid line; an
+# index with a missing, duplicated or malformed line stays unset — NOT READ, never idle — and the
+# caller marks the run incomplete.
+_read_active() {
+  local b=$1; shift
+  local n=$# out rc row i r e bad=0
+  local -A seen=()
+  LA_RC=(); LA_EP=()
+  [ "$b" -ge 100 ] && [ -f "$LAST_ACTIVE" ] || return 1
+  out=$(printf '%s\0' "$@" | timeout "$(_ms_to_s "$b")" bash "$LAST_ACTIVE" 2>/dev/null
+        printf '\037%s' "${PIPESTATUS[1]}")
+  rc=${out##*$'\037'}; out=${out%$'\037'*}
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    _split_tab "$row"
+    i=${_F[0]-}; r=${_F[1]-}; e=${_F[2]-}
+    if ! [[ "$i" =~ ^[0-9]+$ ]] || [ "$i" -ge "$n" ]; then bad=1; continue; fi
+    if [ -n "${seen[$i]+x}" ]; then unset 'LA_RC[i]' 'LA_EP[i]'; bad=1; continue; fi
+    seen[$i]=1
+    case "$r" in
+      0|3) [[ "$e" =~ ^[0-9]+$ ]] || { bad=1; continue; } ;;
+      1|2) e="" ;;
+      *) bad=1; continue ;;
+    esac
+    LA_RC[$i]=$r; LA_EP[$i]=$e
+  done <<<"$out"
+  [ "$rc" = 0 ] && [ "$bad" = 0 ] && [ "${#seen[@]}" -eq "$n" ]
+}
 
 # --- source 1: background jobs, STARTED NOW and read after source 2 ------------------------
 # Process substitution, not a temp file: nothing to clean if CC SIGKILLs the hook. `timeout` is
@@ -253,34 +268,87 @@ WINDOW="${DHX_DUP_LAUNCH_WINDOW_MIN:-120}"
 [[ "$WINDOW" =~ ^[0-9]+$ ]] || WINDOW=120
 ICANDS=()
 LIVE_N=0
-if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ] && [ -f "$SIGNAL" ]; then
-  while IFS= read -r tx; do
-    [ -n "$tx" ] || continue
-    [ -n "$TRANSCRIPT" ] && [ "$tx" = "$TRANSCRIPT" ] && continue
-    uuid=$(basename "$tx" .jsonl)
-    [ "$uuid" = "$SESSION_ID" ] && continue
-    # Budget per read: min(2s, remaining less a 400ms reserve for the helper read + tail).
-    _tb=$(( $(_remaining_ms) - 400 ))
-    [ "$_tb" -gt 2000 ] && _tb=2000
-    if [ "$_tb" -lt 100 ]; then COMPLETE=0; break; fi
-    # Liveness first (the cheap read): the last EVENT inside the window, not the mtime.
-    last=$(_last_event "$tx" "$_tb"); _lr=$?
-    if [ "$_lr" -eq 2 ]; then COMPLETE=0; continue; fi
-    [ "$_lr" -eq 0 ] || continue
-    [ $(( NOW - last )) -lt $(( WINDOW * 60 )) ] || continue
-    LIVE_N=$(( LIVE_N + 1 )); [ "$LIVE_N" -gt 12 ] && break
-    _tb=$(( $(_remaining_ms) - 400 ))
-    [ "$_tb" -gt 2000 ] && _tb=2000
-    if [ "$_tb" -lt 100 ]; then COMPLETE=0; break; fi
-    sig=$(timeout "$(_ms_to_s "$_tb")" bash "$SIGNAL" --file "$tx" --max-chars 200 2>/dev/null | sed -n 's/^SIGNAL: //p' | head -1)
-    case "$sig" in /dhx:vet*) continue ;; esac
-    case "$sig" in *"$KEY"*) ;; *) continue ;; esac
-    # Start = the first timestamped row (the leading last-prompt/mode rows carry none).
-    start=$(head -n 80 "$tx" 2>/dev/null | jq -r 'select(.timestamp != null) | .timestamp' 2>/dev/null | head -1)
-    [ -n "$start" ] || continue
-    sepoch=$(_iso_epoch "$start") || continue
-    ICANDS+=("$sepoch"$'\t'"session ${uuid:0:8}"$'\t'"$uuid"$'\t'"$tx"$'\t'"$last")
-  done < <(command find "$TX_DIR" -maxdepth 1 -name '*.jsonl' -mmin "-$WINDOW" -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -48 | cut -d' ' -f2-)
+if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ]; then
+  if [ ! -f "$SIGNAL" ] || [ ! -f "$LAST_ACTIVE" ]; then COMPLETE=0
+  else
+    # DISCOVERY counts subagent writes (2026-10-16). A session's subagents write
+    # <uuid>/subagents/agent-*.jsonl, never <uuid>.jsonl, so a parent waiting on a busy subagent has
+    # a quiet main file; keyed on the main's mtime alone, a parent quiet for over the window was
+    # never listed at all (backlog 2026-10-15-duplicate-launch-reads-a-session-waiting-on-a-subagent-as-idle).
+    # One `find` lists both, each subagent hit collapses to its PARENT main BEFORE the cap, and a
+    # session ranks once by its newest qualifying mtime — so one prolific session cannot take many of
+    # the 48 slots. The mtime is still a PREFILTER only: a row is written no later than its file's
+    # mtime, so it never drops a live session; liveness is read below. The listing's status is
+    # taken from the complete output, never through `| head` (pass-2: a healthy `sort | head -48`
+    # exits 0 141 0 — SIGPIPE — so a status check there would mark every turn incomplete). A failed
+    # or cut-short listing marks the run incomplete: a partial listing is not an empty directory.
+    _fb=$(( $(_remaining_ms) - 800 )); [ "$_fb" -gt 1500 ] && _fb=1500
+    CAND_TX=()
+    if [ "$_fb" -lt 100 ]; then COMPLETE=0
+    else
+      _ls=$(timeout "$(_ms_to_s "$_fb")" find "$TX_DIR" -mindepth 1 -maxdepth 3 -name '*.jsonl' -mmin "-$WINDOW" \
+              -printf '%T@\t%P\n' 2>/dev/null; printf '\037%s' "$?")
+      _lst=${_ls##*$'\037'}; _ls=${_ls%$'\037'*}
+      [ "$_lst" = 0 ] || COMPLETE=0
+      while IFS= read -r tx; do
+        [ -n "$tx" ] && [ -f "$tx" ] || continue
+        [ -n "$TRANSCRIPT" ] && [ "$tx" = "$TRANSCRIPT" ] && continue
+        [ "$(basename "$tx" .jsonl)" = "$SESSION_ID" ] && continue
+        CAND_TX+=("$tx")
+      done < <(LC_ALL=C awk -F'\t' -v d="$TX_DIR" '
+                 { k = "" }
+                 $2 ~ /^[^\/]+\.jsonl$/ { k = $2 }
+                 $2 ~ /^[^\/]+\/subagents\/agent-[^\/]*\.jsonl$/ { k = $2; sub(/\/.*$/, "", k); k = k ".jsonl" }
+                 k != "" && (!(k in t) || $1 + 0 > t[k] + 0) { t[k] = $1 }
+                 END { for (k in t) printf "%s\t%s/%s\n", t[k], d, k }' <<<"$_ls" \
+               | LC_ALL=C sort -t$'\t' -k1,1rn | head -48 | cut -f2-)
+    fi
+    # LIVENESS from ONE read of every candidate (the skills reader, budgeted; it costs less than the
+    # old main-only per-file loop: 64-73 ms for 20 sessions at load 11, 807-1,628 ms at load 108).
+    # A reserve stays for the signal reads that follow. Results are walked in rank order and the
+    # walk stops at the 13th live session, as before, so a result past that point settles nothing.
+    # rc 0 inside the window → live; rc 3 (partial) inside the window → live, but the run is
+    # incomplete (a partial value can only overstate idleness, so "live" is sound; its time is not
+    # exact); rc 3 outside the window, rc 2 or no valid line → unknown, incomplete; rc 1 → not live.
+    if [ "${#CAND_TX[@]}" -gt 0 ]; then
+      _read_active $(( $(_remaining_ms) - 900 )) "${CAND_TX[@]}" || COMPLETE=0
+      for i in "${!CAND_TX[@]}"; do
+        tx=${CAND_TX[$i]}; uuid=$(basename "$tx" .jsonl)
+        r=${LA_RC[$i]-}; last=${LA_EP[$i]-}; act=exact
+        case "$r" in
+          0) [ $(( NOW - last )) -lt $(( WINDOW * 60 )) ] || continue ;;
+          3) COMPLETE=0; act=partial
+             [ $(( NOW - last )) -lt $(( WINDOW * 60 )) ] || continue ;;
+          1) continue ;;
+          *) COMPLETE=0; continue ;;
+        esac
+        LIVE_N=$(( LIVE_N + 1 )); [ "$LIVE_N" -gt 12 ] && break
+        _tb=$(( $(_remaining_ms) - 400 ))
+        [ "$_tb" -gt 2000 ] && _tb=2000
+        if [ "$_tb" -lt 100 ]; then COMPLETE=0; break; fi
+        # A failed or cut signal read is UNKNOWN, never "on a different prompt": until 2026-10-16 its
+        # status was unread, so a timed-out read settled the permanent marker (pass-1 reproduced it).
+        _sg=$(timeout "$(_ms_to_s "$_tb")" bash "$SIGNAL" --file "$tx" --max-chars 200 2>/dev/null; printf '\037%s' "$?")
+        if [ "${_sg##*$'\037'}" != 0 ]; then COMPLETE=0; continue; fi
+        sig=$(sed -n 's/^SIGNAL: //p' <<<"${_sg%$'\037'*}" | head -1)
+        case "$sig" in /dhx:vet*) continue ;; esac
+        case "$sig" in *"$KEY"*) ;; *) continue ;; esac
+        # Start = the first timestamped row of the MAIN transcript (the leading last-prompt/mode rows
+        # carry none; subagent activity is never the session's start). Read tolerantly — a torn line
+        # is skipped, not fatal — and a read or parse failure is unknown, never "no start".
+        _st=$(head -n 80 -- "$tx" 2>/dev/null | tr -s '\0' '\n' \
+                | jq -nRr 'first(inputs | fromjson? | .timestamp? // empty | strings)' 2>/dev/null
+              printf '\037%s %s %s' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}" "${PIPESTATUS[2]}")
+        start=${_st%$'\037'*}; start=${start%$'\n'}
+        # jq's status decides: `first(…)` exits on the first stamp, which can SIGPIPE (141) the head
+        # and tr still writing a large row — a healthy read, not a failure.
+        case "${_st##*$'\037'}" in "0 0 0"|"141 0 0"|"0 141 0"|"141 141 0") ;; *) COMPLETE=0; continue ;; esac
+        [ -n "$start" ] || continue
+        if ! sepoch=$(_iso_epoch "$start"); then COMPLETE=0; continue; fi
+        ICANDS+=("$sepoch"$'\t'"session ${uuid:0:8}"$'\t'"$uuid"$'\t'"$tx"$'\t'"$last"$'\t'"$act")
+      done
+    fi
+  fi
 fi
 
 # --- source 1, read: rows from the helper started above ------------------------------------
@@ -310,7 +378,7 @@ if [ -n "$HELPER_FD" ]; then
       # below. A job's liveness is its state (`working`, the helper's set), not this time.
       last=""
       [ -n "$updated" ] && { last=$(_iso_epoch "$updated") || last=""; }
-      CANDS+=("$cepoch"$'\t'"job $lane/$job"$'\t'"$uuid"$'\t'"$tx"$'\t'"$last")
+      CANDS+=("$cepoch"$'\t'"job $lane/$job"$'\t'"$uuid"$'\t'"$tx"$'\t'"$last"$'\t'"exact")
       [ "$tx" != "-" ] && SEEN_TX+=("$tx")
     done <<<"$ROWS"
   fi
@@ -328,24 +396,29 @@ done
 # The primary is the earliest start. Fan-out (primary younger than MIN_GAP) → no line.
 PRIMARY=$(printf '%s\n' "${CANDS[@]}" | LC_ALL=C sort -t$'\t' -k1,1n | head -1)
 _split_tab "$PRIMARY"
-P_START=${_F[0]-} P_LABEL=${_F[1]-} P_UUID=${_F[2]-} P_TX=${_F[3]-} P_LAST=${_F[4]-}
+P_START=${_F[0]-} P_LABEL=${_F[1]-} P_UUID=${_F[2]-} P_TX=${_F[3]-} P_LAST=${_F[4]-} P_ACT=${_F[5]-}
 [[ "$P_START" =~ ^[0-9]+$ ]] || exit 0
 GAP=$(( NOW - P_START ))
 # A once-per-state-change clock comparison (HP-068 allows it): the line appears when the gap first
 # reaches MIN_GAP and stays; it never re-renders text as the clock moves.
 [ "$GAP" -ge "$MIN_GAP" ] || exit 0
-# A primary JOB with a transcript: last activity is that transcript's newest timestamped row (the
-# interactive read, once); .updatedAt only when the transcript holds none. A read that runs out of
-# budget emits NOTHING and leaves the expiring marker: printing the .updatedAt fallback instead would
-# make the model line depend on invocation timing (HP-068), the reason the commit clause left it.
+# A primary JOB with a transcript: last activity is the SESSION's (main + subagents, one read through
+# the skills reader); .updatedAt only when no file holds a timestamped row. A partial, unknown or
+# cut-short read leaves the activity UNVERIFIED and the run incomplete — never the .updatedAt
+# fallback, which would show a time the read did not establish.
 case "$P_LABEL" in job\ *)
   if [ "$P_TX" != "-" ] && [ -f "$P_TX" ]; then
     _tb=$(( $(_remaining_ms) - 200 )); [ "$_tb" -gt 1000 ] && _tb=1000
-    if [ "$_tb" -lt 100 ]; then COMPLETE=0; exit 0; fi
-    _l=$(_last_event "$P_TX" "$_tb"); _lr=$?
-    case "$_lr" in 0) P_LAST=$_l ;; 2) COMPLETE=0; exit 0 ;; esac
+    if _read_active "$_tb" "$P_TX"; then
+      case "${LA_RC[0]}" in
+        0) P_LAST=${LA_EP[0]} ;;
+        1) ;;
+        *) COMPLETE=0; P_ACT=unverified ;;
+      esac
+    else COMPLETE=0; P_ACT=unverified; fi
   fi ;;
 esac
+[ "$P_ACT" = exact ] || P_LAST=""
 [[ "$P_LAST" =~ ^[0-9]+$ ]] || P_LAST=""
 
 # Minutes below two hours (the incident reads "91m"), hours+minutes above.
@@ -361,6 +434,7 @@ _stamp() { TZ=America/Chicago date -d "@$1" "+$2" 2>/dev/null; }
 # (measured 2026-09-26, CC 2.1.282 + 2.1.283, docs/hook-patterns.md HP-055), so its clock text
 # costs no prompt bytes.
 ACTIVE="still active"
+[ "$P_ACT" = exact ] || ACTIVE="activity unverified"
 if [ -n "$P_LAST" ]; then
   _a=$(( NOW - P_LAST )); [ "$_a" -lt 0 ] && _a=0
   if [ "$_a" -lt 60 ]; then ACTIVE="active now"; else ACTIVE="active $(_fmt_age "$_a") ago"; fi
@@ -388,6 +462,19 @@ if [ -n "$CWD" ] && [ -f "$P_TX" ] && [ -d "$CWD" ]; then
   fi
 fi
 
+# INCOMPLETE RUN → OPERATOR LINE ONLY (operator ruling 2026-10-16). Some read did not finish — the
+# helper, a listing, a liveness, signal or start read, or the primary's own activity — so another
+# session may have started earlier, or this one's activity may be newer than shown. The reads that
+# did finish still establish that the named session is running this path, so the operator is told,
+# with the uncertainty named; the MODEL is told nothing this turn, because the same files on disk
+# would otherwise reach it naming a different session, or a different time, depending on which
+# reads finished (HP-068; pass-1 reproduced the session swap). The expiring marker stays, so a later
+# turn naming the path re-checks and can give the full two-channel line.
+if [ "$COMPLETE" != 1 ]; then
+  LINE="⚠ $KEY is already running: $P_LABEL started $(_fmt_age "$GAP") ago, $ACTIVE$COMMIT_CLAUSE — check incomplete, an earlier session may exist; continue anyway, or stop and check /dhx:history alive"
+  jq -nc --arg m "$LINE" '{systemMessage: $m}' 2>/dev/null
+  exit 0
+fi
 LINE="⚠ $KEY is already running: $P_LABEL started $(_fmt_age "$GAP") ago, $ACTIVE$COMMIT_CLAUSE — continue anyway, or stop and check /dhx:history alive"
 # No commit clause here: its lookup is skipped when the budget runs short, so on identical state a
 # loaded invocation would drop it and an idle one print it — invocation-timed text (HP-068).

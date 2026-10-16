@@ -74,6 +74,21 @@
 #                      it only after accepting a stamp, reds the same two). Survivor:
 #                      whole-file-only (no 64-line tail pass) — equivalent output, cost only.
 #                      Backs docs/decisions.md 2026-10-02 duplicate-launch last-event row.
+#   K. subagents     — (2026-10-16) a session's activity includes <uuid>/subagents/agent-*.jsonl, through the
+#                      REAL skills last-active.sh: K1 a parent quiet 3h20m (past the window, so the old
+#                      main-mtime discovery never listed it) whose subagent wrote 2 min ago fires with the
+#                      subagent's time on both channels, K1+ its control without the subagent is silent; K2 a
+#                      parent inside the window, K3 the job path; K4 one session with 60 fresh subagent files
+#                      takes ONE of the 48 slots (collapsed to its parent before the cap).
+#   L. reader codes  — (2026-10-16) a stub reader (DHX_DUP_LAUNCH_ACTIVE) produces each result exactly while
+#                      the REAL files say live+exact: exact (L1, control) → full line + done; none (L2) → silent
+#                      done; unknown (L3), partial-old (L5), a stall past the deadline that first records its call
+#                      (L6), a duplicated or missing result line (L9, L9b) → silent + INCOMPLETE; partial-recent
+#                      (L4), an unknown earlier session beside an exact later one (L7) and an unknown primary-job
+#                      read (L8) → the OPERATOR line only, no model line, INCOMPLETE; a primary job with no
+#                      stamped row (L8b) → its .updatedAt, full line. L10-L12 plant a failed signal read, a failed
+#                      listing and a failed start read on the real reader → each INCOMPLETE.
+#                      Backs docs/decisions.md 2026-10-16 duplicate-launch subagent-activity row.
 #
 # NEGATIVE CONTROLS RUN 2026-09-19 (mutant copies of the hook via DHX_PROBE_HOOK; section A reads
 # the real file so it stays green under every mutant; each mutant reds exactly the cells named):
@@ -86,6 +101,11 @@
 #                                             and the cell was hollow (README § two layers)
 # The attachment-row filter is the helper's own; D2+ is D2's positive control (same pre-rows,
 # path moved into the prose opener → fires), which is what makes D2's silence an assertion.
+# NEGATIVE CONTROLS RUN 2026-10-16 (sections K, L): the 51338046 hook (HEAD before this change) reds 19 —
+#   K1 K1b K2 K3, L2-L12 and L8b (it ignores the stub and reads the files itself); K1+ K4 L1 L1b L8c stay
+#   green. A mutant that keys a subagent hit on its own path instead of its parent (no collapse) reds K1 K1b
+#   K4. (One old-hook run also red B5 at rc 141 — the kill switch exits before reading stdin, so the
+#   fixture's printf can take SIGPIPE under load; B5 is unchanged and green on every new-hook run.)
 #
 # Run: bash tests/probes/probe-duplicate-launch.sh
 
@@ -317,6 +337,8 @@ echo "=== H. One deadline, expiring marker for incomplete runs ==="
 # resolves the signal extractor next to whatever helper it is handed.
 SLOW="$TMP/slowhelper"; mkdir -p "$SLOW"
 ln -s "$(dirname "$HELPER")/extract-recent-signal.sh" "$SLOW/extract-recent-signal.sh"
+# The session reader resolves beside the helper too (2026-10-16); absent, every run is incomplete.
+ln -s "$(dirname "$HELPER")/last-active.sh" "$SLOW/last-active.sh"
 cat > "$SLOW/enumerate-bg-jobs.sh" <<STUB
 #!/usr/bin/env bash
 : > "\${DHX_PROBE_HELPER_CALLED:-/dev/null}"
@@ -481,7 +503,7 @@ reset_fixtures; mkdir -p "$TMP/jobtx"; rm -f "$TMP/jobtx/"*; mk_slow "$TMP/jobtx
 mk_job a j1 "$((NOW-5460))" "run $KEY" "" working "$TMP/jobtx/slow-j1.jsonl"
 fire "run $KEY"; fires "J8+ [pre-state: control] the slow-read fixture WITHOUT the shim → fires with the real last event" "job a/j1" "active 2m ago"
 rm -rf "$CACHE"/*; FIRE_PATH="$SHIM" fire "run $KEY"; FIRE_PATH=""
-case "$RC:$OUT:$(mark)" in "0::incomplete $NOW"*) ok "J8 primary job: a whole-file read cut off at its deadline → silent + INCOMPLETE marker, not the prefix's stamp" ;;
+case "$RC:$OUT:$(mark)" in "0::incomplete $NOW"*) ok "J8 slow disk under a working job: the reads it cuts (the helper's own first) → silent + INCOMPLETE marker, never the prefix's stamp (the primary-job read alone is L8)" ;;
   *) bad "J8 truncated read → incomplete" "rc=$RC marker='$(mark)' out=${OUT:0:100}" ;; esac
 reset_fixtures; mk_slow "$TXD/slow-$O.jsonl"
 FIRE_PATH="$SHIM" fire "run $KEY"; FIRE_PATH=""
@@ -526,6 +548,108 @@ fire "run $KEY"
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | jq -e 'has("systemMessage") and (has("decision")|not) and (has("continue")|not) and ((.hookSpecificOutput|has("permissionDecision"))|not)' >/dev/null 2>&1; then
   ok "J4 a firing line exits 0 and carries no decision / continue / permissionDecision field (advisory only)"
 else bad "J4 advisory only" "rc=$RC out=${OUT:0:120}"; fi
+
+echo "=== K. Session activity counts subagents (2026-10-16, real reader) ==="
+# A session's subagents write <uuid>/subagents/agent-*.jsonl, never the main file. K1 is the brief's
+# case: a parent whose main has been quiet past the 120-min window while its subagent writes — the
+# old discovery never listed it (main-mtime prefilter); K2 a parent inside the window whose subagent
+# is fresher than its main; K3 the job path; K4 discovery collapses a prolific session to ONE slot.
+mk_sub(){ mkdir -p "${1%.jsonl}/subagents"; jq -nc --arg ts "$(iso "$3")" '{type:"assistant",timestamp:$ts,message:{role:"assistant",content:[{type:"text",text:"sub"}]}}' > "${1%.jsonl}/subagents/agent-$2.jsonl"; touch -d "@$3" "${1%.jsonl}/subagents/agent-$2.jsonl"; }
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-12000))" "run $KEY"; touch -d "@$((NOW-11995))" "$TXD/$O.jsonl"
+fire "run $KEY"; silent "K1+ [pre-state: control] main quiet 3h20m, no subagent → not live, silent"
+rm -rf "$CACHE"/*; mk_sub "$TXD/$O.jsonl" a1 "$((NOW-120))"
+fire "run $KEY"; fires "K1 the same main with a subagent written 2 min ago → found and live, active from the subagent" "session 22222222" "started 3h20m ago" "active 2m ago"
+case "$(ctx)" in *"last active $(stamp $((NOW-120)) '%Y-%m-%d') $(stamp $((NOW-120)) '%H:%M %Z')"*) ok "K1b …and the model line stamps the subagent's time" ;;
+  *) bad "K1b model line stamps the subagent time" "ctx=$(ctx)" ;; esac
+case "$(mark)" in done*) ok "K1c …and a complete evaluation settles the permanent marker" ;; *) bad "K1c done marker" "marker='$(mark)'" ;; esac
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-6010))" "run $KEY"; touch -d "@$((NOW-6005))" "$TXD/$O.jsonl"; mk_sub "$TXD/$O.jsonl" a1 "$((NOW-120))"
+fire "run $KEY"; fires "K2 a main 100 min quiet inside the window, its subagent 2 min ago → active 2m ago, not 100m" "session 22222222" "active 2m ago"
+reset_fixtures; mkdir -p "$TMP/jobtx"; rm -rf "$TMP/jobtx/"*; mk_tx "$TMP/jobtx/k3.jsonl" "$((NOW-5460))" "run $KEY"; touch -d "@$((NOW-5455))" "$TMP/jobtx/k3.jsonl"
+mk_sub "$TMP/jobtx/k3.jsonl" exec "$((NOW-60))"; mk_job a j1 "$((NOW-5460))" "run $KEY" "" working "$TMP/jobtx/k3.jsonl"
+fire "run $KEY"; fires "K3 a working job whose executor subagent wrote 1 min ago → active 1m ago, not its main's 90m" "job a/j1" "active 1m ago"
+# K4 — one session with 60 fresh subagent files, on another prompt, ranks above the live session on
+# the path; collapsed to its parent it takes one of the 48 slots, so the live one is still read.
+reset_fixtures; A="33333333-3333-4333-8333-333333333333"; mk_tx "$TXD/$A.jsonl" "$((NOW-3000))" "run $KEY2"; touch -d "@$((NOW-2990))" "$TXD/$A.jsonl"
+for _i in $(seq 1 60); do mk_sub "$TXD/$A.jsonl" "p$_i" "$((NOW-30))"; done
+mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-600))"; touch -d "@$((NOW-600))" "$TXD/$O.jsonl"
+fire "run $KEY"; fires "K4 60 fresh subagent files of one other session do not crowd the live session out of the 48 slots" "session 22222222" "active 10m ago"
+
+echo "=== L. Controlled reader results (2026-10-16) ==="
+# A stub stands in for the skills last-active.sh (DHX_DUP_LAUNCH_ACTIVE) and answers each path from
+# a spec, so every result code the hook must handle is produced exactly. The REAL files say "live,
+# exact" (O's last row 2 min ago, on the path), so the pre-change hook — which ignores the stub and
+# reads the files itself — prints the full two-channel line in every cell below except the controls.
+LA_STUB="$TMP/la-stub.sh"; SPEC="$TMP/la-spec"; LA_CALLED="$TMP/la-called"
+cat > "$LA_STUB" <<'STUB'
+#!/usr/bin/env bash
+# Records the call, optionally stalls, then answers each NUL path from $DHX_PROBE_LA_SPEC lines
+# "<basename>\t<rc>\t<epoch>"; an unlisted path answers rc 2. MODE dup repeats a line, drop omits it.
+[ -n "${DHX_PROBE_LA_CALLED:-}" ] && : > "$DHX_PROBE_LA_CALLED"
+sleep "${DHX_PROBE_LA_SLEEP:-0}"
+i=0
+while IFS= read -r -d '' p; do
+  b=$(basename "$p"); line=$(awk -F'\t' -v b="$b" '$1 == b { print; exit }' "${DHX_PROBE_LA_SPEC:-/dev/null}")
+  if [ -n "$line" ]; then rc=$(cut -f2 <<<"$line"); ep=$(cut -f3 <<<"$line"); else rc=2; ep=""; fi
+  case "${DHX_PROBE_LA_MODE:-}" in
+    drop) i=$((i+1)); continue ;;
+    dup)  printf '%s\t%s\t%s\t\t%s\n' "$i" "$rc" "$ep" "$p" ;;
+  esac
+  printf '%s\t%s\t%s\t\t%s\n' "$i" "$rc" "$ep" "$p"; i=$((i+1))
+done
+STUB
+chmod +x "$LA_STUB"
+spec(){ : > "$SPEC"; while [ $# -ge 3 ]; do printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$SPEC"; shift 3; done; }
+lfire(){ FIRE_ENV="DHX_DUP_LAUNCH_ACTIVE=$LA_STUB DHX_PROBE_LA_SPEC=$SPEC ${1:-}" fire "run $KEY"; FIRE_ENV=""; }
+# oponly <label> <must-contain>… : operator line present, NO model line, marker INCOMPLETE.
+oponly(){ local l="$1"; shift; local m c; m=$(msg); c=$(ctx)
+  if [ "$RC" -ne 0 ] || [ -z "$m" ] || [ -n "$c" ]; then bad "$l" "rc=$RC msg=${m:0:80} ctx=${c:0:60}"; return; fi
+  case "$(mark)" in "incomplete $NOW"*) ;; *) bad "$l" "marker='$(mark)' (want incomplete)"; return ;; esac
+  for s in "$@"; do case "$m" in *"$s"*) ;; *) bad "$l" "missing '$s' in: $m"; return ;; esac; done; ok "$l"; }
+# quiet_incomplete <label>: silent, marker INCOMPLETE.
+quiet_incomplete(){ case "$RC:$OUT:$(mark)" in "0::incomplete $NOW"*) ok "$1" ;; *) bad "$1" "rc=$RC marker='$(mark)' out=${OUT:0:80}" ;; esac; }
+lreset(){ reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TXD/$O.jsonl" "$((NOW-120))"; }
+lreset; spec "$O.jsonl" 0 "$((NOW-120))"; lfire
+fires "L1 [control] exact → the full line" "session 22222222" "active 2m ago"
+[ -n "$(ctx)" ] && case "$(mark)" in done*) true ;; *) false ;; esac && ok "L1b [control] …with its model line, and the marker settles done" || bad "L1b exact two-channel + done" "ctx=$(ctx) marker='$(mark)'"
+lreset; spec "$O.jsonl" 1 ""; lfire
+case "$RC:$OUT:$(mark)" in "0::done"*) ok "L2 none (no timestamped row anywhere) → not live, silent, done" ;; *) bad "L2 none → silent done" "marker='$(mark)' out=${OUT:0:80}" ;; esac
+lreset; spec "$O.jsonl" 2 ""; lfire; quiet_incomplete "L3 unknown → not counted live, silent, INCOMPLETE (never read as idle)"
+lreset; spec "$O.jsonl" 3 "$((NOW-120))"; lfire
+oponly "L4 partial with a recent stamp → live, operator line only, activity unverified, INCOMPLETE" "session 22222222" "activity unverified" "check incomplete"
+lreset; spec "$O.jsonl" 3 "$((NOW-10000))"; lfire; quiet_incomplete "L5 partial with an old stamp → unknown, silent, INCOMPLETE"
+lreset; spec "$O.jsonl" 0 "$((NOW-120))"; rm -f "$LA_CALLED"
+lfire "DHX_PROBE_LA_SLEEP=3 DHX_PROBE_LA_CALLED=$LA_CALLED DHX_DUP_LAUNCH_BUDGET_MS=1500"
+if [ -e "$LA_CALLED" ]; then quiet_incomplete "L6 a reader call stalled past the deadline → silent, INCOMPLETE"; else bad "L6 stalled reader" "the stub was never called — the deadline was not what silenced it"; fi
+# L7 — the earlier-started session A is unknown, the later O exact: the model must not be told about
+# O as if it were the earliest (the swap pass-1 reproduced); the operator is told, with the doubt.
+lreset; mk_tx "$TXD/$A.jsonl" "$((NOW-7000))" "run $KEY"; add_row "$TXD/$A.jsonl" "$((NOW-90))"
+spec "$A.jsonl" 2 "" "$O.jsonl" 0 "$((NOW-120))"; lfire
+oponly "L7 earlier session unknown, later exact → operator line names the later one, no model line" "session 22222222" "an earlier session may exist"
+case "$(msg)" in *"session 33333333"*) bad "L7b the unknown earlier session is not named" "msg=$(msg)" ;; *) ok "L7b …and the unknown earlier session is not named" ;; esac
+# L8 — the primary JOB's own activity read: unknown → operator only, unverified; none → .updatedAt.
+reset_fixtures; mkdir -p "$TMP/jobtx"; rm -rf "$TMP/jobtx/"*; mk_tx "$TMP/jobtx/l8.jsonl" "$((NOW-5460))" "run $KEY"; add_row "$TMP/jobtx/l8.jsonl" "$((NOW-120))"
+mk_job a j1 "$((NOW-5460))" "run $KEY" "" working "$TMP/jobtx/l8.jsonl"
+spec "l8.jsonl" 2 ""; lfire
+oponly "L8 primary job's activity unknown → operator line only, activity unverified, INCOMPLETE" "job a/j1" "activity unverified"
+rm -rf "$CACHE"/*; spec "l8.jsonl" 1 ""; lfire
+fires "L8b primary job with no timestamped row anywhere → its .updatedAt, the full line" "job a/j1" "active now"
+[ -n "$(ctx)" ] && ok "L8c …with its model line" || bad "L8c none → two-channel" "ctx empty"
+lreset; spec "$O.jsonl" 0 "$((NOW-120))"; lfire "DHX_PROBE_LA_MODE=dup"; quiet_incomplete "L9 a duplicated result line → that path NOT read: silent, INCOMPLETE"
+lreset; spec "$O.jsonl" 0 "$((NOW-120))"; lfire "DHX_PROBE_LA_MODE=drop"; quiet_incomplete "L9b a missing result line → that path NOT read: silent, INCOMPLETE"
+# L10-L12 — reads that used to be taken as complete (pass-1): a failed signal read, a failed
+# listing, a failed start read. Real reader; each failure is planted at one stage.
+SIGF="$TMP/sigfail"; mkdir -p "$SIGF"; ln -sf "$HELPER" "$SIGF/enumerate-bg-jobs.sh"; ln -sf "$(dirname "$HELPER")/last-active.sh" "$SIGF/last-active.sh"
+printf '#!/usr/bin/env bash\necho "SIGNAL: run %s"\nexit 1\n' "$KEY" > "$SIGF/extract-recent-signal.sh"; chmod +x "$SIGF/extract-recent-signal.sh"
+lreset; FIRE_ENV="DHX_DUP_LAUNCH_HELPER=$SIGF/enumerate-bg-jobs.sh" fire "run $KEY"; FIRE_ENV=""
+quiet_incomplete "L10 a signal read that fails → unknown, silent, INCOMPLETE — never 'on another prompt' with a permanent marker"
+FSH="$TMP/findfail"; mkdir -p "$FSH"; REALFIND=$(command -v find)
+printf '#!/usr/bin/env bash\ncase " $* " in *" -mindepth 1 -maxdepth 3 "*) "%s" "$@"; exit 1 ;; esac\nexec "%s" "$@"\n' "$REALFIND" "$REALFIND" > "$FSH/find"; chmod +x "$FSH/find"
+lreset; FIRE_PATH="$FSH" fire "run $KEY"; FIRE_PATH=""
+oponly "L11 a transcript listing that fails after printing → its sessions still warn the operator, INCOMPLETE" "session 22222222"
+JSH="$TMP/jqfail"; mkdir -p "$JSH"; REALJQ=$(command -v jq)
+printf '#!/usr/bin/env bash\ncase "$*" in *"first(inputs"*) "%s" "$@" >/dev/null; exit 5 ;; esac\nexec "%s" "$@"\n' "$REALJQ" "$REALJQ" > "$JSH/jq"; chmod +x "$JSH/jq"
+lreset; FIRE_PATH="$JSH" fire "run $KEY"; FIRE_PATH=""
+quiet_incomplete "L12 a start-time read that fails → unknown, silent, INCOMPLETE"
 
 echo
 echo "$PASS passed, $FAIL failed"
