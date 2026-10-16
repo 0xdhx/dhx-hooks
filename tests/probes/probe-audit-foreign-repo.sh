@@ -12,6 +12,7 @@
 #   checks/unit/probe-abs-mktemp.sh  the same by /usr/bin/mktemp                         → fails in R
 #   checks/unit/probe-ignored-write.sh  writes under a git-ignored dir of the clone      → RED (R)
 #   checks/unit/probe-zero-tally.sh  exit 0, prints only `PASS: 0 assertions`           → RED (R)
+#   checks/unit/probe-swallow-dial.sh  swallows a failed mktemp AND dials the bus trap → RED (swallowed)
 #   checks/int/probe-clean.sh      a gated top-level mktemp                             → ok
 #   checks/int/probe-libbuilt.sh   X=$(mkfx), mkfx in checks/lib/fx.sh runs mktemp     → RED (T) with
 #                                  --src-glob 'checks/lib/*.sh'; ok without it (the seam governs)
@@ -88,6 +89,14 @@ sh_case unit/probe-zero-tally-ok.sh 'echo "OK: 0 tests"'
 sh_case unit/probe-count-only.sh 'echo "3 assertions"'
 sh_case unit/probe-index-flag.sh 'git update-index --assume-unchanged notes/guide.md
 echo "FAIL: flagged an index entry"; exit 1'
+# Round 3 of the same review: a swallowed setup that ALSO dials a trapped spawner socket (the per-pass
+# bus trap at /run/user/$UID/bus, mounted on every host) is still RED, never a named skip.
+sh_case unit/probe-swallow-dial.sh 'D=$(mktemp -d 2>/dev/null)
+python3 -I -c "import os, socket
+s = socket.socket(socket.AF_UNIX); s.settimeout(3)
+try: s.connect(\"/run/user/%d/bus\" % os.getuid())
+except OSError: pass"
+echo "PASS: 1"'
 sh_case int/probe-clean.sh 'T=$(mktemp -d) || { echo "FAIL fixture setup: mktemp"; exit 1; }
 trap '"'"'rm -rf "$T"'"'"' EXIT
 echo x > "$T/f" && echo "PASS: 1"'
@@ -156,7 +165,7 @@ F_HEAD=$(git -C "$F" rev-parse HEAD)
 
 printf '%s\n' '# cases, as a caller would discover them' checks/unit/probe-leaky.sh checks/unit/probe-hollow.sh \
   checks/unit/probe-pwd-mktemp.sh checks/unit/probe-abs-mktemp.sh checks/unit/probe-ignored-write.sh checks/unit/probe-zero-tally.sh checks/unit/probe-zero-tally-00.sh checks/unit/probe-zero-tally-ok.sh \
-  checks/unit/probe-count-only.sh checks/unit/probe-index-flag.sh \
+  checks/unit/probe-count-only.sh checks/unit/probe-index-flag.sh checks/unit/probe-swallow-dial.sh \
   '' checks/int/probe-clean.sh checks/int/probe-libbuilt.sh checks/int/probe-excluded.sh \
   checks/js/test-node.cjs checks/js/test-hollow.cjs > "$W/cases.txt"
 printf '%s\n' 'probe-excluded.sh   # basename-keyed, like run-gate.sh EXCLUDE' > "$W/exclude.txt"
@@ -190,6 +199,7 @@ expect checks/unit/probe-zero-tally-00.sh RED "a probe that checks nothing" "a z
 expect checks/unit/probe-zero-tally-ok.sh RED "a probe that checks nothing" "a zero tally under OK ('OK: 0 tests'): RED"
 expect checks/unit/probe-count-only.sh ok   "asserts"                   "a bare nonzero assertion count ('3 assertions') is a marker: ok"
 expect checks/unit/probe-index-flag.sh RED  "wrote into the clone"      "an index-flag change (assume-unchanged) is a clone change: RED"
+expect checks/unit/probe-swallow-dial.sh RED "a failed setup was swallowed" "a swallowed setup that also dialed a trapped spawner is RED, not a skip"
 expect checks/int/probe-clean.sh    ok      "clone untouched"           "a gated mktemp: ok"
 expect checks/int/probe-libbuilt.sh RED     "fx.sh:1"                   "--src-glob makes a lib's \$( ) builder probe-owned: pass T reds it"
 expect checks/js/test-node.cjs      partial "pass R only (node case"    "a node case: pass R only, its limitation stated, never ok"
@@ -199,8 +209,8 @@ if [[ -z "$(verdict checks/int/probe-excluded.sh "$OUT/summary.txt")" && ! -e "$
   ok "[probe-excluded.sh] the excluded case never ran: no verdict, no output dir, no trace of its run"
 else bad "[probe-excluded.sh] the excluded case ran" "$(verdict checks/int/probe-excluded.sh "$OUT/summary.txt")"; fi
 last=$(tail -n1 "$W/audit.log")
-[[ "$last" == "audit-probe-fixtures: RED — 9 of 14 probes defective"*"(1 pass R only, passes T and M not run: checks/js/test-node.cjs)"*"(1 excluded, not run: checks/int/probe-excluded.sh)"* ]] \
-  && ok "the RED line counts fourteen cases and names the partial and the excluded one" || bad "the RED line names partial + excluded" "got: $last"
+[[ "$last" == "audit-probe-fixtures: RED — 10 of 15 probes defective"*"(1 pass R only, passes T and M not run: checks/js/test-node.cjs)"*"(1 excluded, not run: checks/int/probe-excluded.sh)"* ]] \
+  && ok "the RED line counts fifteen cases and names the partial and the excluded one" || bad "the RED line names partial + excluded" "got: $last"
 if [[ "$(git -C "$F" rev-parse HEAD)" == "$F_HEAD" && -z "$(git -C "$F" status --porcelain)" ]]; then
   ok "the audited repo itself is untouched (same HEAD, clean status)"
 else bad "the audited repo changed" "$(git -C "$F" status --porcelain | head -3)"; fi
