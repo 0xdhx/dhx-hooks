@@ -1,10 +1,13 @@
 // Probe: per-segment self-diagnosis sigil + JSONL log + rotation.
 //
-// Backs: docs/decisions.md 2026-04-26 statusline self-diag row.
+// Backs: docs/decisions.md 2026-04-26 statusline self-diag row; 2026-10-16 child-process write
+// barrier row (§§ 2-4 no longer sleep a fixed 50 ms before counting lines).
 //
 // Invariants exercised:
 //   1. withSegmentDiag(name, promise) returns {value, error, segmentName} for both success and rejection.
 //   2. appendStatuslineError appends one JSON line per call to ~/.cache/dhx/statusline-errors.jsonl.
+//      §§ 2-4 run the calls in a child process and count lines only once it has exited, because
+//      the append is fire-and-forget (see appendInChild).
 //   3. Log rotates to .prev when size + new line > 1MB (size-based rotation pattern).
 //   4. Log writer failure (mocked fs.appendFile throw) MUST NOT throw out of appendStatuslineError —
 //      the outer try/catch swallows everything so the render path never blocks.
@@ -19,6 +22,7 @@
 //   node tests/probes/probe-statusline-self-diag.js
 
 // SAFE_FOR_LIVE: yes   (mktemp HOME + `process.env.HOME` override per subtest; appendFile lands under temp HOME only)
+const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -69,6 +73,36 @@ function readLines(file) {
   return txt.split('\n').filter(Boolean);
 }
 
+// appendStatuslineError's append is fire-and-forget (fs.appendFile with an empty callback,
+// nothing returned to await), so a fixed sleep before counting lines lost that race under
+// load (2026-10-16: 6 of 60 runs red at 256 busy loops on 32 cores). Instead the calls run
+// in a child node that requires the same wrapper under the section's fake HOME and returns
+// without process.exit: node exits only once every pending write has finished, so the count
+// is read after ALL of the child's writes, a late duplicate included (a poll that stops at
+// the expected count would miss one). The limit only bounds a child that never exits; a
+// non-clean exit is a FAIL of its own, and a write that never happens reds the counts.
+const CHILD_LIMIT_MS = 10000;
+const CHILD_SRC = `const w = require(process.env.SELFDIAG_WRAPPER);
+for (const e of JSON.parse(process.env.SELFDIAG_ENTRIES)) w.appendStatuslineError(e);`;
+function appendInChild(home, entries) {
+  return new Promise(resolve => {
+    try {
+      execFile(process.execPath, ['-e', CHILD_SRC], {
+        env: { ...process.env, HOME: home, SELFDIAG_WRAPPER: WRAPPER_PATH, SELFDIAG_ENTRIES: JSON.stringify(entries) },
+        timeout: CHILD_LIMIT_MS, killSignal: 'SIGKILL',
+      }, (err, _out, stderr) => {
+        if (!err) return resolve('clean exit');
+        const why = err.killed ? `killed at the ${CHILD_LIMIT_MS} ms limit` : `exit ${err.code}`;
+        resolve(`${why}: ${String(stderr).trim().split('\n').pop() || err.message}`);
+      });
+    } catch (e) { resolve(`spawn failed: ${e.message}`); }
+  });
+}
+
+function childOk(label, status) {
+  if (status !== 'clean exit') ok(`${label}: child exited cleanly`, status, 'clean exit');
+}
+
 // --- § 1 withSegmentDiag shape ---------------------------------------------
 
 (async () => {
@@ -89,16 +123,13 @@ function readLines(file) {
 
   // --- § 2 appendStatuslineError happy path ---------------------------------
   const home2 = makeHome('append');
-  const w2 = freshWrapper(home2);
-  w2.appendStatuslineError({
+  childOk('append', await appendInChild(home2, [{
     ts: '2026-04-26T00:00:00Z',
     segment: 'health',
     error_message: 'simulated parse failure',
     error_stack_first_line: 'Error: simulated parse failure',
     cwd: '/tmp/probe',
-  });
-  // appendFile is async fire-and-forget; give it a tick to flush.
-  await new Promise(r => setTimeout(r, 50));
+  }]));
   const lines = readLines(logPath(home2));
   ok('appendStatuslineError: one line written', lines.length, 1);
   let parsed = null;
@@ -110,15 +141,15 @@ function readLines(file) {
   }
 
   // --- § 3 multiple appends append (not overwrite) -------------------------
-  w2.appendStatuslineError({ ts: 't1', segment: 'git', error_message: 'a', error_stack_first_line: 'a', cwd: '/' });
-  w2.appendStatuslineError({ ts: 't2', segment: 'ccburn', error_message: 'b', error_stack_first_line: 'b', cwd: '/' });
-  await new Promise(r => setTimeout(r, 50));
+  childOk('multi-append', await appendInChild(home2, [
+    { ts: 't1', segment: 'git', error_message: 'a', error_stack_first_line: 'a', cwd: '/' },
+    { ts: 't2', segment: 'ccburn', error_message: 'b', error_stack_first_line: 'b', cwd: '/' },
+  ]));
   const lines2 = readLines(logPath(home2));
   ok('appendStatuslineError: 3 lines after 3 calls', lines2.length, 3);
 
   // --- § 4 rotation at 1MB ---------------------------------------------------
   const home3 = makeHome('rotate');
-  const w3 = freshWrapper(home3);
   // Pre-fill the file to >1MB so the next append triggers a rename.
   const filler = 'x'.repeat(1_100_000);
   fs.writeFileSync(logPath(home3), filler);
@@ -126,8 +157,9 @@ function readLines(file) {
   const preSize = fs.statSync(logPath(home3)).size;
   okTruthy('rotate: pre-fill exceeds 1MB threshold', preSize > 1_000_000);
   // Now append — this should rotate filler to .prev and write a fresh main file.
-  w3.appendStatuslineError({ ts: 'r1', segment: 'drift', error_message: 'rotation test', error_stack_first_line: 'X', cwd: '/' });
-  await new Promise(r => setTimeout(r, 50));
+  childOk('rotate', await appendInChild(home3, [
+    { ts: 'r1', segment: 'drift', error_message: 'rotation test', error_stack_first_line: 'X', cwd: '/' },
+  ]));
   const prevExists = fs.existsSync(logPath(home3) + '.prev');
   okTruthy('rotate: .prev file created', prevExists);
   const prevSize = prevExists ? fs.statSync(logPath(home3) + '.prev').size : 0;
