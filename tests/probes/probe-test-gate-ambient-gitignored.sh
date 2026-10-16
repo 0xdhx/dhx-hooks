@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # probe-test-gate-ambient-gitignored.sh
+# SUITE_TIMEOUT: 120  (55-59 s standalone at load ~51 and 87 s at load ~114, 2026-10-16 — past the 30 s default; it timed out the hermetic pre-commit tier twice that night, at 30 s and at its 120 s load-extended cap)
 #
 # Regression probe for dhx/dhx-test-gate.sh's AMBIENT pytest branch (no pytest
 # config): inside a git work tree the run loads
