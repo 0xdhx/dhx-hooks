@@ -8,6 +8,10 @@
 # EXCLUDE list:
 #   checks/unit/probe-leaky.sh     cd "$(mktemp -d)" unguarded, then writes            → RED (R)
 #   checks/unit/probe-hollow.sh    exit 0, prints nothing                               → RED (R)
+#   checks/unit/probe-pwd-mktemp.sh  gated mktemp with a template inside the clone      → fails in R
+#   checks/unit/probe-abs-mktemp.sh  the same by /usr/bin/mktemp                         → fails in R
+#   checks/unit/probe-ignored-write.sh  writes under a git-ignored dir of the clone      → RED (R)
+#   checks/unit/probe-zero-tally.sh  exit 0, prints only `PASS: 0 assertions`           → RED (R)
 #   checks/int/probe-clean.sh      a gated top-level mktemp                             → ok
 #   checks/int/probe-libbuilt.sh   X=$(mkfx), mkfx in checks/lib/fx.sh runs mktemp     → RED (T) with
 #                                  --src-glob 'checks/lib/*.sh'; ok without it (the seam governs)
@@ -66,6 +70,18 @@ sh_case unit/probe-leaky.sh 'D=$(mktemp -d 2>/dev/null)
 cd "$D"; echo leak > leaked-into-clone.txt
 echo "PASS: 1"'
 sh_case unit/probe-hollow.sh 'true'
+# An explicit template inside the writable clone escapes a read-only /tmp; pass R must fail it too,
+# by PATH and by absolute path (close-review round 1 of the cross-repo audit brief, 2026-10-15).
+sh_case unit/probe-pwd-mktemp.sh 'D=$(mktemp -d "$PWD/.alloc.XXXXXX" 2>/dev/null) || { echo "FAIL fixture setup: mktemp failed"; exit 1; }
+echo "MKTEMP_SUCCEEDED $D"; rmdir "$D"; exit 3'
+sh_case unit/probe-abs-mktemp.sh 'D=$(/usr/bin/mktemp -d "$PWD/.alloc.XXXXXX" 2>/dev/null) || { echo "FAIL fixture setup: mktemp failed"; exit 1; }
+echo "MKTEMP_SUCCEEDED $D"; rmdir "$D"; exit 3'
+# A write to a git-ignored path is still a write into the checkout (same review).
+sh_case unit/probe-ignored-write.sh 'mkdir -p ignored && echo leak > ignored/leaked.txt
+echo "FAIL: wrote an ignored file"; exit 1'
+printf 'ignored/\n' > "$F/.gitignore"
+# A tally that counts zero is not an assertion marker (same review: `PASS: 0 assertions` read as one).
+sh_case unit/probe-zero-tally.sh 'echo "PASS: 0 assertions"'
 sh_case int/probe-clean.sh 'T=$(mktemp -d) || { echo "FAIL fixture setup: mktemp"; exit 1; }
 trap '"'"'rm -rf "$T"'"'"' EXIT
 echo x > "$T/f" && echo "PASS: 1"'
@@ -133,6 +149,7 @@ printf 'process.exitCode = 0;\n' > "$F/checks/js/test-hollow.cjs"
 F_HEAD=$(git -C "$F" rev-parse HEAD)
 
 printf '%s\n' '# cases, as a caller would discover them' checks/unit/probe-leaky.sh checks/unit/probe-hollow.sh \
+  checks/unit/probe-pwd-mktemp.sh checks/unit/probe-abs-mktemp.sh checks/unit/probe-ignored-write.sh checks/unit/probe-zero-tally.sh \
   '' checks/int/probe-clean.sh checks/int/probe-libbuilt.sh checks/int/probe-excluded.sh \
   checks/js/test-node.cjs checks/js/test-hollow.cjs > "$W/cases.txt"
 printf '%s\n' 'probe-excluded.sh   # basename-keyed, like run-gate.sh EXCLUDE' > "$W/exclude.txt"
@@ -152,6 +169,16 @@ expect() { # expect <case> <class> <substring> <label> [summary]
 [[ "$rc" -eq 1 ]] && ok "the audit exits 1 (RED) over the planted foreign repo" || bad "the audit exit code" "want 1, got $rc" "$(tail -n3 "$W/audit.log")"
 expect checks/unit/probe-leaky.sh   RED     "wrote into the clone"      "an unguarded cd into a failed mktemp writes into the clone: RED"
 expect checks/unit/probe-hollow.sh  RED     "a probe that checks nothing" "exit 0 asserting nothing: reported, not a pass"
+for mk in probe-pwd-mktemp.sh probe-abs-mktemp.sh; do
+  expect "checks/unit/$mk" ok "exits 1 under rotmp" "an explicit-template mktemp inside the clone fails under pass R"
+  if grep -q MKTEMP_SUCCEEDED "$OUT/checks/unit/$mk/R.log" 2>/dev/null; then
+    bad "[$mk] pass R let a mktemp succeed" "$(grep MKTEMP_SUCCEEDED "$OUT/checks/unit/$mk/R.log")"
+  elif grep -q 'FAIL fixture setup: mktemp failed' "$OUT/checks/unit/$mk/R.log" 2>/dev/null; then
+    ok "[$mk] pass R failed the mktemp (PATH and /usr/bin forms are one case each)"
+  else bad "[$mk] pass R log shows neither outcome" "$(head -c 300 "$OUT/checks/unit/$mk/R.log" 2>/dev/null)"; fi
+done
+expect checks/unit/probe-ignored-write.sh RED "wrote into the clone"   "a write to a git-ignored path in the clone: RED"
+expect checks/unit/probe-zero-tally.sh RED  "a probe that checks nothing" "a zero tally ('PASS: 0 assertions') is not an assertion: RED"
 expect checks/int/probe-clean.sh    ok      "clone untouched"           "a gated mktemp: ok"
 expect checks/int/probe-libbuilt.sh RED     "fx.sh:1"                   "--src-glob makes a lib's \$( ) builder probe-owned: pass T reds it"
 expect checks/js/test-node.cjs      partial "pass R only (node case"    "a node case: pass R only, its limitation stated, never ok"
@@ -161,8 +188,8 @@ if [[ -z "$(verdict checks/int/probe-excluded.sh "$OUT/summary.txt")" && ! -e "$
   ok "[probe-excluded.sh] the excluded case never ran: no verdict, no output dir, no trace of its run"
 else bad "[probe-excluded.sh] the excluded case ran" "$(verdict checks/int/probe-excluded.sh "$OUT/summary.txt")"; fi
 last=$(tail -n1 "$W/audit.log")
-[[ "$last" == "audit-probe-fixtures: RED — 4 of 6 probes defective"*"(1 pass R only, passes T and M not run: checks/js/test-node.cjs)"*"(1 excluded, not run: checks/int/probe-excluded.sh)"* ]] \
-  && ok "the RED line counts six cases and names the partial and the excluded one" || bad "the RED line names partial + excluded" "got: $last"
+[[ "$last" == "audit-probe-fixtures: RED — 6 of 10 probes defective"*"(1 pass R only, passes T and M not run: checks/js/test-node.cjs)"*"(1 excluded, not run: checks/int/probe-excluded.sh)"* ]] \
+  && ok "the RED line counts ten cases and names the partial and the excluded one" || bad "the RED line names partial + excluded" "got: $last"
 if [[ "$(git -C "$F" rev-parse HEAD)" == "$F_HEAD" && -z "$(git -C "$F" status --porcelain)" ]]; then
   ok "the audited repo itself is untouched (same HEAD, clean status)"
 else bad "the audited repo changed" "$(git -C "$F" status --porcelain | head -3)"; fi

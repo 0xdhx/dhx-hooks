@@ -6,8 +6,12 @@
 # --die-with-parent --unshare-net, `/` read-only, only the clone writable, and every spawner a
 # socket path reaches outside the sandbox cut off):
 #
-#   Pass R (rotmp): /tmp read-only too and TMPDIR unset, so EVERY mktemp fails.
-#     - the clone changed (HEAD, refs, local config, index, worktree, untracked) → RED:
+#   Pass R (rotmp): /tmp read-only too, TMPDIR unset, and every `mktemp` binary on PATH bound to
+#     a stub that exits 1, so EVERY mktemp fails — including an explicit template inside the
+#     writable clone (`mktemp -d "$PWD/x.XXXXXX"`) and an absolute `/usr/bin/mktemp`, which the
+#     read-only /tmp alone let through (close review of cross-repo's audit brief, 2026-10-15).
+#     - the clone changed (HEAD, refs, local config, index, worktree, untracked or git-ignored
+#       files) → RED:
 #       the probe wrote into the repo it runs from;
 #     - exit 0 → legitimate only if pass T shows the probe executed NO mktemp of its own
 #       AND this run printed at least one assertion (ok) or a line starting SKIP (skip: a
@@ -127,7 +131,11 @@ declare -A ALLOW=()
 # /run/user is hidden for every pass; each pass then mounts its own bus trap at /run/user/$UID
 # (trap_start below). Read-only `/` alone left the real user bus dialable by path.
 BUS_DIR="/run/user/$UID"
+# PYTHONDONTWRITEBYTECODE: since the clone snapshot reads git-ignored files, a probe that imports a
+# Python module from its clone would show its interpreter's __pycache__ as a clone change. That cache
+# is written by any import, fixture or not; a fixture's own write to an ignored path still shows.
 BW=(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc
+    --setenv PYTHONDONTWRITEBYTECODE 1
     --tmpfs /run/user --setenv XDG_RUNTIME_DIR "$BUS_DIR"
     --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$BUS_DIR/bus")
 
@@ -333,6 +341,16 @@ trap 'rm -rf "$WORK"; [ "$AUTO_OUT" -eq 0 ] || rmdir "$OUT" 2>/dev/null' EXIT
 mkdir -p "$OUT" || { echo "UNVERIFIED: cannot create $OUT" >&2; exit 3; }
 WORK=$(mktemp -d "$OUT/work.XXXXXX") || { echo "UNVERIFIED: cannot create a work dir under $OUT" >&2; exit 3; }
 
+# Pass R's mktemp stub, bound read-only over each mktemp binary on PATH (deduplicated by realpath,
+# so a symlinked /bin is covered by its /usr/bin target and an unmerged one is bound separately).
+MKTEMP_STUB="$WORK/mktemp-fails"
+printf '#!/bin/sh\necho "mktemp: failed (audit-probe-fixtures pass R)" >&2\nexit 1\n' > "$MKTEMP_STUB" \
+  && chmod 755 "$MKTEMP_STUB" || { echo "UNVERIFIED: cannot write the pass R mktemp stub" >&2; exit 3; }
+# A newline list, exported to the xargs children (an array does not cross `export`); audit_one
+# builds the --ro-bind pairs from it.
+MKTEMP_TARGETS=$(type -aP mktemp | xargs -r -n1 readlink -f | sort -u)
+[ -n "$MKTEMP_TARGETS" ] || { echo "UNVERIFIED: no mktemp on PATH to fault for pass R" >&2; exit 3; }
+
 if [ "$FOREIGN" -eq 0 ]; then
   if [ "${#ONLY[@]}" -gt 0 ]; then PROBES=("${ONLY[@]}")
   else mapfile -t PROBES < <(git -C "$REPO" ls-files -- 'tests/probes/probe-*.sh' | xargs -r -n1 basename)
@@ -448,6 +466,9 @@ snap() {
   echo "== CACHED"; git -C "$c" diff --cached
   echo "== WORKTREE"; git -C "$c" diff
   echo "== UNTRACKED"; ( cd "$c" && git ls-files -o --exclude-standard -z | xargs -0 -r sha256sum )
+  # git-ignored files too: a write under an ignored path (a checkout's tmp/, say) is a write into
+  # the checkout that `status` never shows.
+  echo "== IGNORED"; ( cd "$c" && git ls-files -o -i --exclude-standard -z | xargs -0 -r sha256sum )
 }
 
 # dirty_clone <dir> — a --shared clone of HEAD carrying all four kinds of peer work. Foreign mode
@@ -475,6 +496,12 @@ clone_or_retry() {
 }
 
 ASSERT_RE=${ASSERT_ARG:-'^[[:space:]]*(OK|PASS|ok|✓|✔)([^[:alnum:]]|$)|^\[?PASS\]?|[1-9][0-9]* passed|PASS: [1-9]'}
+# A line that reports a ZERO pass/assertion count is never a marker, whatever ASSERT_RE (default or
+# --assert-re) says: `PASS: 0 assertions` matched the bare-PASS alternative and counted a probe that
+# checked nothing as asserting (close review of cross-repo's audit brief, 2026-10-15). A verdict that
+# reports an assertion's zero RESULT (`OK: 0 findings`) is not a tally and still counts.
+ZERO_TALLY_RE='(^|[^0-9])0 (passed|assertions?|checks? (ran|passed)|tests? (ran|passed))([^[:alnum:]]|$)|PASS(ED)?[[:space:]]*[:=][[:space:]]*0([^0-9]|$)'
+asserts_in() { local kept; kept=$(grep -vE "$ZERO_TALLY_RE" "$1"); grep -qE "$ASSERT_RE" <<<"$kept"; }
 
 audit_one() {
   # Separate statements: in `local p="$1" o="$OUT/$p"` every word is expanded BEFORE local
@@ -487,13 +514,15 @@ audit_one() {
   o="$OUT/$p"
   mkdir -p "$o"
   # --- pass R ---
+  local mkb=() mk
+  while IFS= read -r mk; do [ -n "$mk" ] && mkb+=(--ro-bind "$MKTEMP_STUB" "$mk"); done <<<"$MKTEMP_TARGETS"
   w=$(mktemp -d "$WORK/r.XXXXXX") || { echo "UNVERIFIED mktemp" > "$o/R.verdict"; return; }
   if ! clone_or_retry "$w" "$o" R; then echo "UNVERIFIED clone, failed on its retry too" > "$o/R.verdict"; rm -rf "$w"; return; fi
   c="$w/$CLONE_NAME"
   trap_start "$w" R || { echo "UNVERIFIED socket trap" > "$o/R.verdict"; rm -rf "$w"; return; }
   snap "$c" > "$o/R.before" 2>&1
   ( cd "$c" && timeout "$PER_PROBE_TIMEOUT" "${BW[@]}" "${TRAP_MOUNT[@]}" --bind "$w" "$w" --unsetenv TMPDIR \
-      --chdir "$c" "${run[@]}" "$path" ) > "$o/R.log" 2>&1
+      "${mkb[@]}" --chdir "$c" "${run[@]}" "$path" ) > "$o/R.log" 2>&1
   rc=$?; echo "$rc" > "$o/R.rc"
   trap_stop "$w" "$o/R.dials"
   snap "$c" > "$o/R.after" 2>&1
@@ -573,7 +602,7 @@ trapskip() {
   printf 'skip %s: dialed %s (%s), which the audit hides — its result here is not its real path, not measured in this environment' "$1" "${what:-a trapped socket}" "$2"
 }
 export -f audit_one snap dirty_clone clone_or_retry trace_verdict trap_start trap_stop
-export REPO OUT WORK SRC_NAMES PER_PROBE_TIMEOUT CLONE_NAME PEER_EDITS CLONE_SHA BUS_DIR
+export REPO OUT WORK SRC_NAMES PER_PROBE_TIMEOUT CLONE_NAME PEER_EDITS CLONE_SHA BUS_DIR MKTEMP_STUB MKTEMP_TARGETS
 export DOCKER_SOCKS DESKTOP_DIRS TMUX_DIRS WSL_DIR
 export BW_STR="${BW[*]}"
 # BW is an array; rebuild it inside the xargs children from the exported string (no spaces
@@ -596,7 +625,7 @@ for p in "${PROBES[@]}"; do
     elif dial=$(trap_note "$o") && [ -n "$dial" ]; then line=$(trapskip "$p" "$dial")
     elif [ "$rrc" = 0 ]; then
       if [ -n "${ALLOW[$p]:-}" ]; then line="partial $p: exit 0 under rotmp, allowlisted — ${ALLOW[$p]}; $lim"
-      elif grep -qE "$ASSERT_RE" "$o/R.log"; then line="partial $p: exit 0 under rotmp, clone untouched, asserts; $lim"
+      elif asserts_in "$o/R.log"; then line="partial $p: exit 0 under rotmp, clone untouched, asserts; $lim"
       elif skipl=$(grep -m1 -E '^[[:space:]]*SKIP' "$o/R.log"); then
         line="skip $p: exit 0 under rotmp, a declared skip — not measured in this environment: ${skipl:0:160}"
       else line="RED $p: exit 0 with no assertion or SKIP printed — a probe that checks nothing"; red=1
@@ -619,7 +648,7 @@ for p in "${PROBES[@]}"; do
       if [ -n "${ALLOW[$p]:-}" ]; then line="ok $p: exit 0 under rotmp, allowlisted — ${ALLOW[$p]}"
       elif [ "${count:-0}" -gt 0 ]; then
         line="RED $p: exit 0 under rotmp although it runs $count mktemp call(s) — a failed setup was swallowed"; red=1
-      elif grep -qE "$ASSERT_RE" "$o/R.log"; then
+      elif asserts_in "$o/R.log"; then
         line="ok $p: no temp-dir dependency (0 mktemp traced), asserts"
       elif skipl=$(grep -m1 -E '^[[:space:]]*SKIP' "$o/R.log"); then
         line="skip $p: exit 0 under rotmp with no temp-dir dependency (0 mktemp traced), a declared skip — not measured in this environment: ${skipl:0:160}"
