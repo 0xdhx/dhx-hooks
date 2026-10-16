@@ -332,11 +332,13 @@ function xtraceWords(s) {
 // PS4, or it declares a nameref whose target no record need show — `declare` / `typeset` / `local`
 // with an option word holding `n` (`-n`, `-gn`, `-nr`; `readonly -n` makes none) and an operand with
 // no target (`declare -n r`: the target is r's value, read from a file in `read r < ptr; declare -n
-// r; r='$(…)'"$r"`), an empty one, or one whose name a `for` header in the case loops over
-// (`forNames`): bash points a nameref that is a `for` variable at each word in turn, and xtrace
-// prints the header unexpanded (`declare -n r=q; for r in $(< ptr)`). A nameref's target is
-// otherwise fixed: assignment, `read`, `select` and `declare r=…` write the target (bash 5.2.21), and
-// a target naming PS4 is in the words. `${!x:=…}` assigns only an unset PS4, and unsetting it takes
+// r; r='$(…)'"$r"`), an empty one, an appended one (`declare -n r=PS; declare -n r+=4` points r at
+// PS4: `+=` on a nameref declaration appends to the target's NAME — close review round 1,
+// 2026-10-16), or one whose name a `for` header in the case loops over (`forNames`): bash points a
+// nameref that is a `for` variable at each word in turn, and xtrace prints the header unexpanded
+// (`declare -n r=q; for r in $(< ptr)`). A nameref's target is otherwise fixed: assignment, `+=`,
+// `read`, `select`, `export` / `readonly` / `declare` without `-n` write the target (bash 5.2.21),
+// and a target naming PS4 is in the words. `${!x:=…}` assigns only an unset PS4, and unsetting it takes
 // a record naming PS4 or a nameref. Wide where cheap: a later `+n` is ignored, and the command word
 // may sit anywhere in the record (`builtin declare -n r`).
 const NAMEREF_DECL = new Set(['declare', 'typeset', 'local']);
@@ -351,7 +353,7 @@ function maySetPs4(words, forNames = new Set()) {
     if (words[j] === '--') j++;
     for (; j < words.length; j++) {
       const eq = words[j].indexOf('=');
-      if (eq < 0 || eq === words[j].length - 1 || forNames.has(words[j].slice(0, eq))) return true;
+      if (eq < 0 || eq === words[j].length - 1 || words[j][eq - 1] === '+' || forNames.has(words[j].slice(0, eq))) return true;
     }
   }
   return false;
