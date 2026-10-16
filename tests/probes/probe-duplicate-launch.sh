@@ -106,6 +106,9 @@
 #   green. A mutant that keys a subagent hit on its own path instead of its parent (no collapse) reds K1 K1b
 #   K4. (One old-hook run also red B5 at rc 141 — the kill switch exits before reading stdin, so the
 #   fixture's printf can take SIGPIPE under load; B5 is unchanged and green on every new-hook run.)
+#   Re-run with L8d (the job path's exhausted budget, added at the brief's close): 90 passed, 19 failed —
+#   K1 K1b K2 K3 L2 L3 L4 L5 L6 L7 L7b L8 L8b L8d L9 L9b L10 L11 L12; L8d reds because that hook never
+#   routes the primary job's read through the reader, so no deadline can cut it.
 #
 # Run: bash tests/probes/probe-duplicate-launch.sh
 
@@ -634,6 +637,12 @@ oponly "L8 primary job's activity unknown → operator line only, activity unver
 rm -rf "$CACHE"/*; spec "l8.jsonl" 1 ""; lfire
 fires "L8b primary job with no timestamped row anywhere → its .updatedAt, the full line" "job a/j1" "active now"
 [ -n "$(ctx)" ] && ok "L8c …with its model line" || bad "L8c none → two-channel" "ctx empty"
+# L8d — the job path's exhausted budget: the primary job's activity read stalls past its ≤1 s slice
+# (the stub would answer "exact, 2 min ago" if it finished), so the time is NOT shown as established.
+rm -rf "$CACHE"/*; spec "l8.jsonl" 0 "$((NOW-120))"; rm -f "$LA_CALLED"
+lfire "DHX_PROBE_LA_SLEEP=3 DHX_PROBE_LA_CALLED=$LA_CALLED"
+if [ -e "$LA_CALLED" ]; then oponly "L8d primary job's activity read stalled past the deadline → operator line only, activity unverified, INCOMPLETE" "job a/j1" "activity unverified"
+else bad "L8d stalled primary-job read" "the stub was never called — the deadline was not what cut it"; fi
 lreset; spec "$O.jsonl" 0 "$((NOW-120))"; lfire "DHX_PROBE_LA_MODE=dup"; quiet_incomplete "L9 a duplicated result line → that path NOT read: silent, INCOMPLETE"
 lreset; spec "$O.jsonl" 0 "$((NOW-120))"; lfire "DHX_PROBE_LA_MODE=drop"; quiet_incomplete "L9b a missing result line → that path NOT read: silent, INCOMPLETE"
 # L10-L12 — reads that used to be taken as complete (pass-1): a failed signal read, a failed
