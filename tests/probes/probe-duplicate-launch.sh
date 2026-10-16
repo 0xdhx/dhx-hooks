@@ -111,6 +111,9 @@
 #   routes the primary job's read through the reader, so no deadline can cut it.
 #   `oponly` also refuses a definitive activity time (close review 2026-10-16): the b858aeb2 hook, which
 #   printed `active 2m ago` beside "check incomplete" when the primary's own read was exact, reds L7 L11.
+#   L13-L16 (close review round 2: discovery's collapse/rank, the start read and a job's state.json read
+#   are budgeted, and a failed collapse or state read is incomplete): the 9ac1064b hook reds all four —
+#   L13 held 3,050 ms, L15 3,126 ms, L14 and L16 settled the permanent marker; L14+ L15+ L16+ stay green.
 #
 # Run: bash tests/probes/probe-duplicate-launch.sh
 
@@ -664,6 +667,38 @@ JSH="$TMP/jqfail"; mkdir -p "$JSH"; REALJQ=$(command -v jq)
 printf '#!/usr/bin/env bash\ncase "$*" in *"first(inputs"*) "%s" "$@" >/dev/null; exit 5 ;; esac\nexec "%s" "$@"\n' "$REALJQ" "$REALJQ" > "$JSH/jq"; chmod +x "$JSH/jq"
 lreset; FIRE_PATH="$JSH" fire "run $KEY"; FIRE_PATH=""
 quiet_incomplete "L12 a start-time read that fails → unknown, silent, INCOMPLETE"
+# L13-L14 — discovery's collapse stage (close review 2026-10-16): a shim matches ONLY the collapse
+# program (its `k = k ".jsonl"`), so every other awk — the helper's, the reader's — runs untouched.
+ASH="$TMP/awkshim"; mkdir -p "$ASH"; REALAWK=$(command -v awk)
+printf '#!/usr/bin/env bash\ncase "$*" in *%s*) [ -n "${DHX_PROBE_AWK_FAIL:-}" ] && { cat >/dev/null; exit 1; }; sleep "${DHX_PROBE_AWK_SLEEP:-0}" ;; esac\nexec "%s" "$@"\n' \
+  "'k = k \".jsonl\"'" "$REALAWK" > "$ASH/awk"; chmod +x "$ASH/awk"
+lreset; T0=$(date +%s%N)
+FIRE_PATH="$ASH" FIRE_ENV="DHX_PROBE_AWK_SLEEP=3 DHX_DUP_LAUNCH_BUDGET_MS=1500" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
+EL=$(( ($(date +%s%N) - T0) / 1000000 ))
+if [ "$EL" -lt 2300 ]; then quiet_incomplete "L13 a collapse stage stalled past a 1500ms budget cannot hold the hook past it (${EL}ms) → silent, INCOMPLETE"
+else bad "L13 stalled collapse bounded by the budget" "el=${EL}ms rc=$RC marker='$(mark)'"; fi
+lreset; FIRE_PATH="$ASH" FIRE_ENV="DHX_PROBE_AWK_FAIL=1" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
+quiet_incomplete "L14 a collapse stage that fails → not an empty directory: silent, INCOMPLETE, never the permanent marker"
+lreset; FIRE_PATH="$ASH" fire "run $KEY"; FIRE_PATH=""
+fires "L14+ [control] the same shim passing through → the full line" "session 22222222" "active 2m ago"
+# L15 — the start read is budgeted too: a `head -n 80 --` that stalls 3 s is cut at its ≤1 s slice.
+HSH="$TMP/headshim"; mkdir -p "$HSH"; REALHEAD=$(command -v head)
+printf '#!/usr/bin/env bash\n[ "$1 $2 $3" = "-n 80 --" ] && sleep "${DHX_PROBE_HEAD_SLEEP:-0}"\nexec "%s" "$@"\n' "$REALHEAD" > "$HSH/head"; chmod +x "$HSH/head"
+lreset; T0=$(date +%s%N)
+FIRE_PATH="$HSH" FIRE_ENV="DHX_PROBE_HEAD_SLEEP=3" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
+EL=$(( ($(date +%s%N) - T0) / 1000000 ))
+if [ "$EL" -lt 2500 ]; then quiet_incomplete "L15 a start read stalled past its slice is cut (${EL}ms) → unknown, silent, INCOMPLETE"
+else bad "L15 stalled start read bounded" "el=${EL}ms rc=$RC marker='$(mark)'"; fi
+lreset; FIRE_PATH="$HSH" fire "run $KEY"; FIRE_PATH=""
+fires "L15+ [control] the same shim passing through → the full line" "session 22222222" "active 2m ago"
+# L16 — a job ON THE PATH whose state.json read fails is unknown, not skipped as complete.
+JQS="$TMP/jqstate"; mkdir -p "$JQS"
+printf '#!/usr/bin/env bash\ncase "$*" in *".createdAt | f"*) [ -n "${DHX_PROBE_JQ_FAIL:-}" ] && exit 1 ;; esac\nexec "%s" "$@"\n' "$REALJQ" > "$JQS/jq"; chmod +x "$JQS/jq"
+reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
+FIRE_PATH="$JQS" FIRE_ENV="DHX_PROBE_JQ_FAIL=1" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
+quiet_incomplete "L16 a job on the path whose state.json read fails → unknown, silent, INCOMPLETE, never the permanent marker"
+rm -rf "$CACHE"/*; FIRE_PATH="$JQS" fire "run $KEY"; FIRE_PATH=""
+fires "L16+ [control] the same shim passing through → the job's line" "job a/j1"
 
 echo
 echo "$PASS passed, $FAIL failed"

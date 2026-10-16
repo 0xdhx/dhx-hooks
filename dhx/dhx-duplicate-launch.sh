@@ -290,18 +290,36 @@ if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ]; then
               -printf '%T@\t%P\n' 2>/dev/null; printf '\037%s' "$?")
       _lst=${_ls##*$'\037'}; _ls=${_ls%$'\037'*}
       [ "$_lst" = 0 ] || COMPLETE=0
-      while IFS= read -r tx; do
-        [ -n "$tx" ] && [ -f "$tx" ] || continue
-        [ -n "$TRANSCRIPT" ] && [ "$tx" = "$TRANSCRIPT" ] && continue
-        [ "$(basename "$tx" .jsonl)" = "$SESSION_ID" ] && continue
-        CAND_TX+=("$tx")
-      done < <(LC_ALL=C awk -F'\t' -v d="$TX_DIR" '
+      # COLLAPSE then RANK, each its own budgeted stage with its own status (close review 2026-10-16:
+      # the pipeline after `find` ran unbounded, and inside `< <(…)` a failed awk read as an empty
+      # candidate set that settled the permanent marker). No `| head`: the top 48 are taken in bash, so
+      # no stage exits 141 on a healthy run.
+      _cl=""; _rk=""
+      _cb=$(( $(_remaining_ms) - 800 ))
+      if [ "$_cb" -lt 100 ]; then COMPLETE=0
+      else
+        _cl=$(timeout "$(_ms_to_s "$_cb")" env LC_ALL=C awk -F'\t' -v d="$TX_DIR" '
                  { k = "" }
                  $2 ~ /^[^\/]+\.jsonl$/ { k = $2 }
                  $2 ~ /^[^\/]+\/subagents\/agent-[^\/]*\.jsonl$/ { k = $2; sub(/\/.*$/, "", k); k = k ".jsonl" }
                  k != "" && (!(k in t) || $1 + 0 > t[k] + 0) { t[k] = $1 }
-                 END { for (k in t) printf "%s\t%s/%s\n", t[k], d, k }' <<<"$_ls" \
-               | LC_ALL=C sort -t$'\t' -k1,1rn | head -48 | cut -f2-)
+                 END { for (k in t) printf "%s\t%s/%s\n", t[k], d, k }' <<<"$_ls" 2>/dev/null; printf '\037%s' "$?")
+        [ "${_cl##*$'\037'}" = 0 ] || COMPLETE=0; _cl=${_cl%$'\037'*}
+        _cb=$(( $(_remaining_ms) - 800 ))
+        if [ "$_cb" -lt 100 ]; then COMPLETE=0
+        else
+          _rk=$(timeout "$(_ms_to_s "$_cb")" env LC_ALL=C sort -t$'\t' -k1,1rn <<<"$_cl" 2>/dev/null; printf '\037%s' "$?")
+          [ "${_rk##*$'\037'}" = 0 ] || COMPLETE=0; _rk=${_rk%$'\037'*}
+        fi
+      fi
+      mapfile -t -n 48 _top <<<"$_rk"
+      for tx in "${_top[@]}"; do
+        tx=${tx#*$'\t'}
+        [ -n "$tx" ] && [ -f "$tx" ] || continue
+        [ -n "$TRANSCRIPT" ] && [ "$tx" = "$TRANSCRIPT" ] && continue
+        [ "$(basename "$tx" .jsonl)" = "$SESSION_ID" ] && continue
+        CAND_TX+=("$tx")
+      done
     fi
     # LIVENESS from ONE read of every candidate (the skills reader, budgeted; it costs less than the
     # old main-only per-file loop: 64-73 ms for 20 sessions at load 11, 807-1,628 ms at load 108).
@@ -336,12 +354,17 @@ if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ]; then
         # Start = the first timestamped row of the MAIN transcript (the leading last-prompt/mode rows
         # carry none; subagent activity is never the session's start). Read tolerantly — a torn line
         # is skipped, not fatal — and a read or parse failure is unknown, never "no start".
-        _st=$(head -n 80 -- "$tx" 2>/dev/null | tr -s '\0' '\n' \
-                | jq -nRr 'first(inputs | fromjson? | .timestamp? // empty | strings)' 2>/dev/null
+        # Each stage runs under the budget's slice; a cut one exits 124, which no accepted status
+        # below contains, so the read is unknown (close review 2026-10-16: it ran unbounded).
+        _tb=$(( $(_remaining_ms) - 400 )); [ "$_tb" -gt 1000 ] && _tb=1000
+        if [ "$_tb" -lt 100 ]; then COMPLETE=0; break; fi
+        _tt=$(_ms_to_s "$_tb")
+        _st=$(timeout "$_tt" head -n 80 -- "$tx" 2>/dev/null | timeout "$_tt" tr -s '\0' '\n' \
+                | timeout "$_tt" jq -nRr 'first(inputs | fromjson? | .timestamp? // empty | strings)' 2>/dev/null
               printf '\037%s %s %s' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}" "${PIPESTATUS[2]}")
         start=${_st%$'\037'*}; start=${start%$'\n'}
         # jq's status decides: `first(…)` exits on the first stamp, which can SIGPIPE (141) the head
-        # and tr still writing a large row — a healthy read, not a failure.
+        # and tr still writing a large row — a healthy read, not a failure (`timeout` passes the 141 on).
         case "${_st##*$'\037'}" in "0 0 0"|"141 0 0"|"0 141 0"|"141 141 0") ;; *) COMPLETE=0; continue ;; esac
         [ -n "$start" ] || continue
         if ! sepoch=$(_iso_epoch "$start"); then COMPLETE=0; continue; fi
@@ -368,9 +391,13 @@ if [ -n "$HELPER_FD" ]; then
       case "$sig" in *"$KEY"*) ;; *) continue ;; esac
       JOB_DIR="$JOBS_ROOT/$lane/jobs/$job"
       [ -n "$SELF_JOB_DIR" ] && [ "$JOB_DIR" = "$SELF_JOB_DIR" ] && continue
-      { IFS= read -r -d '' created; IFS= read -r -d '' sid; IFS= read -r -d '' updated; } < <(jq -j '
+      # A job ON THE PATH whose state cannot be read (failed, or cut by the budget) is unknown, never
+      # "no such job" (close review 2026-10-16: it was skipped and the run settled complete).
+      _jb=$(( $(_remaining_ms) - 300 )); [ "$_jb" -gt 1000 ] && _jb=1000
+      if [ "$_jb" -lt 100 ]; then COMPLETE=0; break; fi
+      { IFS= read -r -d '' created; IFS= read -r -d '' sid; IFS= read -r -d '' updated; } < <(timeout "$(_ms_to_s "$_jb")" jq -j '
         def f: (. // "") | tostring | if (explode | index(0)) != null then error("NUL in field") else . end;
-        (.createdAt | f), "\u0000", (.sessionId | f), "\u0000", (.updatedAt | f), "\u0000"' "$JOB_DIR/state.json" 2>/dev/null) || continue
+        (.createdAt | f), "\u0000", (.sessionId | f), "\u0000", (.updatedAt | f), "\u0000"' "$JOB_DIR/state.json" 2>/dev/null) || { COMPLETE=0; continue; }
       [ -n "$created" ] || continue
       [ -n "$SESSION_ID" ] && [ "$sid" = "$SESSION_ID" ] && continue
       cepoch=$(_iso_epoch "$created") || continue
@@ -452,7 +479,10 @@ fi
 # Last commit carrying that session's Claude-Session trailer (skip the clause if none).
 COMMIT_CLAUSE=""
 if [ -n "$CWD" ] && [ -f "$P_TX" ] && [ -d "$CWD" ]; then
-  SURL=$(head -c 400000 "$P_TX" 2>/dev/null | command grep -oE 'claude\.ai/code/session_[A-Za-z0-9]+' 2>/dev/null | head -1)
+  # Display only (the clause is dropped when short of budget, never a liveness answer); both reads bounded.
+  SURL=""; _sb=$(( $(_remaining_ms) - 200 )); [ "$_sb" -gt 500 ] && _sb=500
+  [ "$_sb" -gt 100 ] && SURL=$(timeout "$(_ms_to_s "$_sb")" head -c 400000 "$P_TX" 2>/dev/null \
+    | command grep -oE 'claude\.ai/code/session_[A-Za-z0-9]+' 2>/dev/null | head -1)
   _gb=$(( $(_remaining_ms) - 100 ))
   [ "$_gb" -gt 2000 ] && _gb=2000
   if [ -n "$SURL" ] && [ "$_gb" -gt 100 ]; then
