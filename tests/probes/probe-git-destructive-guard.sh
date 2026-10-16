@@ -989,7 +989,7 @@ _assert_block "R7: abbreviated --har"
 _run_in "$_D/scratch" "git reset --end-of-options --hard"
 _assert_allow "R8: --hard after --end-of-options is a revision"
 _run_in "$_D/shared" "git checkout --end-of-options -b"
-_assert_allow "R9: -b after --end-of-options is a ref name"
+_assert_block "R9: -b after --end-of-options is a ref name, not a create — declined (since 2026-10-16) by the whole-tree move rule as a checkout to a name that is no branch, commit or path in a shared main checkout"
 _run_home "$_D" "$_D/lane" "cd ~/shared && git clean -fdx"
 _assert_block "H1: cd ~/<primary> resolves through HOME"
 _run_home "$_D" "$_D/lane" 'cd $HOME/shared && git checkout -b x'

@@ -85,8 +85,11 @@
 #             (`-bfoo`/`-Bfoo`/`-cfoo`/`-Cfoo`), `=value` alias
 #             (`--create=foo`/`--force-create=foo`), and `--orphan[=foo]`.
 #             `worktree add -b` does NOT route through these subcommands and is
-#             UNAFFECTED (the sanctioned creation path). Plain
-#             `checkout <path>`/`checkout <branch>` is left alone.
+#             UNAFFECTED (the sanctioned creation path).
+#   - checkout/switch/reset whole-tree moves (2026-10-16, WHOLE-TREE MOVES): in a SHARED main
+#             checkout (enrolled in the fleet ref hook, or declaring a shared tree) a move to a
+#             commit, another branch, --detach, a forced whole-tree checkout, or a reset to
+#             anything but HEAD is declined; path forms, the current branch and `main` stay.
 #   switch's `-C` is its `--force-create` (the global `-C <path>` was already
 #   consumed/retained by the skipper before landing on the subcommand) — a
 #   future editor must not mis-handle the collision.
@@ -1011,6 +1014,156 @@ _written_word() {
   [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",~$1,"* ]]
 }
 
+# ── WHOLE-TREE MOVES (2026-10-16) ──────────────────────────────────────────────────────────
+# In a SHARED main checkout, checkout/switch/reset that would move the whole tree are declined
+# before they run: git writes the index (and, for checkout/switch/reset --keep|--merge|--hard, the
+# files) BEFORE its ref update, so where the fleet reference-transaction hook then refuses the
+# move, the shared index is left reading as a staged revert of HEAD (cross-repo
+# docs/git/reference-transaction-head-guard.md §8.9). Ruling: cross-repo
+# reports/2026-10-15-presteer-vetoed-detach-residue-evidence/resolution.md F4; scope and
+# unreadable-target forks: reports/2026-10-16-presteer-whole-tree-move-guard-scope-evidence/
+# (this repo). Declined: checkout/switch to a commit, --detach, any branch but the current one or
+# `main`, a forced (-f/--force/--discard-changes) whole-tree checkout or switch, reset to anything
+# but HEAD (every mode; reset --hard keeps its own, global, refusal). Allowed: path forms
+# (`checkout [<rev>] -- <path>`, `checkout <rev> <path>`, `reset [<rev>] -- <path>`, -p,
+# --pathspec-from-file), staying on the current branch, and a plain `checkout main`/`switch main`.
+# A target word completed at run time is declined unless the operation is provably a path form
+# (F2 "operation-aware"); the hook never runs a substitution.
+#
+# _shared_tree_primary <running-cwd> <global-prefix-token...> — the scope (F1 "enrolled or
+# declared"): the effective checkout is a primary AND its repo declares a shared tree
+# (declares_shared_primary, legacy alias included) OR carries `reftxn.enrolled true` in its own
+# <common-dir>/config. Read with `git config --file`, never the command's `-c` options: a
+# `git -c reftxn.enrolled=false checkout X` cannot switch the scope off.
+_shared_tree_primary() {
+  is_primary "$@" || return 1
+  declares_shared_primary "$@" && return 0
+  _replay_args "$@" || return 1
+  local common
+  common=$(git "${REPLAY[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  [[ -n "$common" && -f "$common/config" ]] || return 1
+  [[ "$(git config --file "$common/config" --bool --get reftxn.enrolled 2>/dev/null)" == true ]]
+}
+
+# _unreadable_word <index> — word <index> is completed at run time (the extractor's SEG_UNKNOWN,
+# plain or WRITTEN), or on the legacy splitter carries a `$` / backtick.
+_unreadable_word() {
+  [[ -n "$SEG_UNKNOWN" && ( "$SEG_UNKNOWN" == *",$1,"* || "$SEG_UNKNOWN" == *",~$1,"* ) ]] && return 0
+  [[ "${tokens[$1]:-}" == *[\$\`]* ]]
+}
+
+# _tm_word_kind <word> — what a bare checkout/switch/reset operand names in the effective repo
+# (REPLAY must be set): TM_KIND = branch (TM_NAME = the local branch) | head | commit | path |
+# unknown. Order follows git: a local branch wins over a commit-ish, a commit-ish over a path.
+# `-` and `@{-N}` resolve through checkout history. A name that is only a remote-tracking branch
+# is `unknown` (git would create a local branch and switch to it), as is a word naming nothing
+# yet (a branch an earlier command in the same line may create).
+TM_KIND=""; TM_NAME=""
+_tm_word_kind() {
+  local x="$1" sym
+  TM_KIND=unknown; TM_NAME=""
+  case "$x" in
+    HEAD|@) TM_KIND=head; return 0 ;;
+    -|@\{-*\})
+      [[ "$x" == - ]] && x='@{-1}'
+      sym=$(git "${REPLAY[@]}" rev-parse --symbolic-full-name "$x" 2>/dev/null) || sym=""
+      if [[ "$sym" == refs/heads/* ]]; then TM_KIND=branch; TM_NAME="${sym#refs/heads/}"; return 0; fi
+      git "${REPLAY[@]}" rev-parse --verify -q "$x^{commit}" >/dev/null 2>&1 && TM_KIND=commit
+      return 0 ;;
+  esac
+  if [[ "$x" != refs/* ]] && git "${REPLAY[@]}" show-ref --verify -q "refs/heads/$x" 2>/dev/null; then
+    TM_KIND=branch; TM_NAME="$x"; return 0
+  fi
+  if git "${REPLAY[@]}" rev-parse --verify -q "$x^{commit}" >/dev/null 2>&1; then TM_KIND=commit; return 0; fi
+  git "${REPLAY[@]}" ls-files --error-unmatch -- "$x" >/dev/null 2>&1 && TM_KIND=path
+  return 0
+}
+
+TM_HINT="look with 'git show <rev>:<path>' / 'git log'; restore one path with 'git checkout <rev> -- <path>'; work on another commit in a lane: 'git worktree add -b <branch> <dir> <rev>'"
+
+# _tm_judge <sub> <first-arg-index> — return 1 (BLOCK_REASON set) when this checkout/switch/reset
+# moves the whole tree off the current branch's commit in a shared main checkout. Called by the
+# three arms after their own create / --hard checks have passed.
+_tm_judge() {
+  local sub="$1" j="$2" t
+  local opts_end=0 ddash=0 detach=0 force=0 pathmode=0
+  local -a pos=() posi=() paths=() pathi=()
+  while [[ $j -lt ${#tokens[@]} ]]; do
+    t="${tokens[$j]}"
+    if [[ $ddash -eq 1 ]]; then paths+=("$t"); pathi+=("$j"); j=$((j + 1)); continue; fi
+    if [[ $opts_end -eq 0 ]]; then
+      case "$t" in
+        --) ddash=1; j=$((j + 1)); continue ;;
+        --end-of-options) opts_end=1; j=$((j + 1)); continue ;;   # ends options; NOT a path separator
+        --detach) detach=1 ;;
+        --force|--discard-changes) force=1 ;;
+        --patch|--pathspec-from-file=*) pathmode=1 ;;
+        --pathspec-from-file) pathmode=1; j=$((j + 1)) ;;
+        --*) ;;
+        -[!-]*)
+          [[ "$t" == *f* ]] && force=1
+          [[ "$t" == *p* ]] && pathmode=1
+          [[ "$sub" == switch && "$t" == *d* ]] && detach=1 ;;
+        *) pos+=("$t"); posi+=("$j") ;;
+      esac
+    else
+      pos+=("$t"); posi+=("$j")
+    fi
+    j=$((j + 1))
+  done
+  # switch has no path form: every operand, before or after `--`, is a branch.
+  if [[ "$sub" == switch ]]; then pos+=("${paths[@]}"); posi+=("${pathi[@]}"); paths=(); ddash=0; fi
+
+  # Path forms never move HEAD or the rest of the tree.
+  [[ $pathmode -eq 1 || ${#paths[@]} -gt 0 ]] && return 0
+  [[ "$sub" != switch && $ddash -eq 0 && ${#pos[@]} -ge 2 ]] && return 0   # `<rev> <path>…`
+
+  _shared_tree_primary "$gate_cwd" "${global_prefix[@]}" || return 0
+  _replay_args "$gate_cwd" "${global_prefix[@]}" || return 0
+
+  local what="$sub" cur
+  if [[ $detach -eq 1 ]]; then
+    BLOCK_REASON="whole-tree move '$sub --detach' in a shared main checkout (git rewrites the index and files before the ref update; a refused move leaves them as a staged revert of HEAD) — $TM_HINT"
+    return 1
+  fi
+  if [[ ${#pos[@]} -eq 0 ]]; then
+    [[ $force -eq 1 && "$sub" != reset ]] || return 0              # bare reset / checkout: HEAD
+    BLOCK_REASON="forced whole-tree '$sub' in a shared main checkout (it discards every staged and unstaged change, a peer's included) — $TM_HINT"
+    return 1
+  fi
+  local x="${pos[0]}"
+  if _unreadable_word "${posi[0]}"; then
+    BLOCK_REASON="'$sub' target '$x' is completed at run time, so this hook cannot tell a path from a commit or branch in a shared main checkout — write the commit or branch literally, or put paths after '--'"
+    return 1
+  fi
+  _tm_word_kind "$x"
+  cur=$(git "${REPLAY[@]}" symbolic-ref -q --short HEAD 2>/dev/null) || cur=""
+  case "$sub:$TM_KIND" in
+    reset:head) return 0 ;;
+    reset:branch|reset:commit)
+      local tc hc
+      tc=$(git "${REPLAY[@]}" rev-parse --verify -q "$x^{commit}" 2>/dev/null) || tc=""
+      hc=$(git "${REPLAY[@]}" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) || hc=""
+      [[ -n "$tc" && "$tc" == "$hc" ]] && return 0
+      what="reset to '$x'" ;;
+    reset:path) [[ $ddash -eq 0 ]] && return 0; what="reset to '$x'" ;;
+    checkout:head|switch:head)
+      [[ $force -eq 0 ]] && return 0; what="forced $sub of the current branch" ;;
+    checkout:branch|switch:branch)
+      if [[ "$TM_NAME" == "$cur" || "$TM_NAME" == main ]]; then
+        [[ $force -eq 0 ]] && return 0
+        what="forced $sub of '$TM_NAME'"
+      else
+        what="$sub to branch '$TM_NAME' (the current branch is '${cur:-detached}')"
+      fi ;;
+    checkout:path) [[ $ddash -eq 0 ]] && return 0; what="checkout of '$x'" ;;
+    *:commit) what="$sub to commit '$x' (a detached HEAD)" ;;
+    *) what="$sub to '$x', which names no local branch, commit or tracked path here (git may create a branch from a remote, or one made earlier in this command)" ;;
+  esac
+  BLOCK_REASON="whole-tree move: $what in a shared main checkout (git rewrites the index and files before the ref update; a refused move leaves them as a staged revert of HEAD) — $TM_HINT"
+  return 1
+}
+
 # _rp_valid_argv <argv…> — the cd-target rev-parse grammar (CD TARGET COMPLETED AT RUN
 # TIME), re-checked here before anything runs: path / no-arg globals, `rev-parse`, then
 # exactly one path flag plus at most one `--path-format=absolute`, nothing else.
@@ -1355,7 +1508,8 @@ inspect_segment() {
         BLOCK_REASON="reset argument '$written_tok' reads a variable a read / printf -v / other runtime write may have set, so it may be --hard; write the flag literally"
         return 1
       fi
-      [[ $has_hard -eq 1 ]] || return 0
+      # Not --hard: a reset to anything but HEAD in a shared main checkout (WHOLE-TREE MOVES).
+      [[ $has_hard -eq 1 ]] || { _tm_judge reset "$i"; return $?; }
       # Every reset --hard blocks, bare or redirected (see THE RESET RULE).
       if is_redirected "${global_prefix[@]}" || [[ -n "$RUNNING_CWD" ]]; then
         BLOCK_REASON="redirected 'reset --hard' (-C/--git-dir/cd redirection — blocked fail-closed)"
@@ -1410,8 +1564,8 @@ inspect_segment() {
     checkout)
       # ── CHECKOUT arm — block the off-base branch-CREATE in ALL git-2.54 forms
       # when GITDIR==COMMON. Separated -b/-B, ATTACHED -bfoo/-Bfoo, and
-      # --orphan[=foo]. Plain `checkout <path>`/`checkout <branch>` is left
-      # alone. Stop flag-interpretation at `--` (a `checkout -- -b` is a
+      # --orphan[=foo]. A non-create checkout goes to _tm_judge (WHOLE-TREE
+      # MOVES). Stop flag-interpretation at `--` (a `checkout -- -b` is a
       # pathspec, not a create).
       local is_create=0 create_tok="" seen_ddash=0
       local j=$i
@@ -1434,7 +1588,8 @@ inspect_segment() {
         fi
         j=$((j + 1))
       done
-      [[ $is_create -eq 1 ]] || return 0
+      # Not a create: a whole-tree move in a shared main checkout (WHOLE-TREE MOVES).
+      [[ $is_create -eq 1 ]] || { _tm_judge checkout "$i"; return $?; }
       if is_primary "$gate_cwd" "${global_prefix[@]}"; then
         BLOCK_REASON="off-base branch-create 'checkout $create_tok' in the primary (retargets the shared HEAD symref; use 'worktree add -b' for isolated lanes)"
         return 1
@@ -1473,7 +1628,8 @@ inspect_segment() {
         fi
         j=$((j + 1))
       done
-      [[ $is_create -eq 1 ]] || return 0
+      # Not a create: a whole-tree move in a shared main checkout (WHOLE-TREE MOVES).
+      [[ $is_create -eq 1 ]] || { _tm_judge switch "$i"; return $?; }
       if is_primary "$gate_cwd" "${global_prefix[@]}"; then
         BLOCK_REASON="off-base branch-create 'switch $create_tok' in the primary (retargets the shared HEAD symref; use 'worktree add -b' for isolated lanes)"
         return 1
@@ -1729,7 +1885,9 @@ structurally cannot see — force-push via +refspec / -f, 'reset --hard' in
 any flag order (bare or redirected), and (AUTHZ-01) 'clean -f' aimed at the
 shared common gitdir plus
 off-base 'checkout -b'/'switch -c' in the primary that retarget the shared
-HEAD symref, plus a whole-index 'add -A' on a declared shared primary.
+HEAD symref, a whole-index 'add -A' on a declared shared primary, and a
+whole-tree checkout/switch/reset in a shared main checkout (a refused move
+there leaves the index and files rewritten as a staged revert of HEAD).
 
 Safe alternatives:
   - force-push:        --force-with-lease (or --force-if-includes)
