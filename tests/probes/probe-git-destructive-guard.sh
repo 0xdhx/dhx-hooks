@@ -2285,7 +2285,7 @@ _assert_block "WW361: PIN — the alias config read is per directory (norepo's e
 # ── WHOLE-GUARD DEADLINE (2026-10-15) ────────────────────────────────────
 # decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2: past the prefilter the guard runs
 # as a watched child of lib/guard_deadline.py, cut 3.5 s after its first line (here 2.0 s,
-# DHX_GUARD_DEADLINE_S's floor). A cut the INPUT caused (a four-thread busy-looping stub extractor:
+# DHX_GUARD_DEADLINE_S's floor). A cut the INPUT caused (an eight-thread busy-looping stub extractor:
 # one process >= 1.5 s on a CPU) blocks, unjudged; a cut the HOST caused (sleeping stub) allows. Before the change the guard ran the extractor with no
 # timeout at all, so both stubs held it until the outer `timeout 6` (rc 124: red).
 _DL="$REPO/tests/fixtures/guard-deadline"
@@ -2322,9 +2322,10 @@ rm -f "$_TR"
 #  Shape 1, short window: the host stalls the work before the supervisor starts (here: stdin arrives
 #  after the cut), so the child is cut almost at once. Demand over a near-zero window read 5-11.
 #  Shape 2, run-queue wait: the extractor waits runnable for its whole window while barely running.
-#  The real extractor, pinned (stub-pinned.js: `taskset` + `nice -n 19`) to one core beside 4 busy
+#  The real extractor, pinned (stub-pinned.js: `taskset` + `chrt --idle 0`) to one core beside 8 busy
 #  loops; only it is pinned, so the work before the supervisor keeps its speed and the window its
-#  length. Demand read 1.03 at 0.07 s of CPU.
+#  length. Demand read 1.03 at 0.07 s of CPU. (SCHED_IDLE since 2026-10-16: at nice 19 beside 4 loops
+#  the extractor got ~20 ms of a 2 s window and finished on a quiet host, so the cell read `done`.)
 _TR=$(mktemp "${TMPDIR:-/tmp}/gd-trace.XXXXXX") || { echo "FAIL fixture setup: trace file"; exit 1; }
 _payload=$(jq -cn '{cwd:"/tmp",tool_input:{command:"git rev-parse HEAD"}}')
 _cut_stall() {  # label — reads RC, OUT, $_TR
@@ -2345,9 +2346,9 @@ wait
 rm -f "$_FIFO"
 _cut_stall "deadline: a cheap command whose window the host shortened (stdin after the cut) is a stall, allowed"
 _core=$(python3 -c 'import os; print(max(os.sched_getaffinity(0)))' 2>/dev/null)
-if command -v taskset >/dev/null 2>&1 && [[ -n "$_core" ]]; then
+if command -v taskset >/dev/null 2>&1 && command -v chrt >/dev/null 2>&1 && [[ -n "$_core" ]]; then
   _hogs=()
-  for ((_i = 0; _i < 4; _i++)); do taskset -c "$_core" bash -c 'while :; do :; done' & _hogs+=($!); done
+  for ((_i = 0; _i < 8; _i++)); do taskset -c "$_core" bash -c 'while :; do :; done' & _hogs+=($!); done
   sleep 0.3
   : > "$_TR"
   OUT=$(printf '%s' "$_payload" | env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S=2.0,2.6 \
@@ -2356,7 +2357,7 @@ if command -v taskset >/dev/null 2>&1 && [[ -n "$_core" ]]; then
   kill "${_hogs[@]}" 2>/dev/null; wait "${_hogs[@]}" 2>/dev/null
   _cut_stall "deadline: a cheap command queued behind busy loops on its core for the whole window is a stall, allowed"
 else
-  echo "SKIP deadline: run-queue shape (no taskset)"
+  echo "SKIP deadline: run-queue shape (no taskset or chrt)"
 fi
 rm -f "$_TR"
 

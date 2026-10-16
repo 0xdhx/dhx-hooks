@@ -2,7 +2,7 @@
 # pre-tool-use-gh-issue-write.sh — PreToolUse:Bash matcher (Phase 7 — REQ-UPSTR-01)
 # Patterns: HP-049 (structured PreToolUse surface / exit-0 JSON), HP-009 (exit 2
 #           blocks / exit 1 does not), HP-043 ($CLAUDE_CODE_SESSION_ID in tool subprocs), HP-088
-#           (no onFailure: a timed-out hook lets the call run — the deadline returns `unsure` first),
+#           (no onFailure: a timed-out hook lets the call run — the deadline answers first),
 #           HP-091 (the deadline helper tells an input-caused cut from a host stall)
 #
 # HARD-DENY (D-12 landed 2026-07-21; was soft-warn 2026-07-10..2026-07-21): blocks a
@@ -346,22 +346,26 @@ API_VERDICT_JQ='
 # api_scope -> prints match | clean | unsure (see the block above). Every failure prints unsure.
 # The jq stage prints `clean` followed by any REST endpoint holding a glob character, one per line.
 api_scope() {
-  local raw verdict
+  local raw verdict rc
   if ! command -v node >/dev/null 2>&1 || [ ! -f "$SHELL_COMMANDS_CLI" ]; then echo unsure; return; fi
   # A substitution anywhere may splice text into a gh api word the extractor reports as literal.
   case "$CMD" in *'$('*|*'`'*|*'<('*|*'>('*) echo unsure; return ;; esac
   # Counted WITHOUT the trailing-space anchor the arm uses, so it can only over-count (-> unsure).
   raw=$(grep -oE '(^|[^[:alnum:]_])gh[[:space:]]+api' <<< "$CMD" | wc -l) || raw=999
   # The extractor and the jq verdict run under the whole-guard deadline (2026-10-15; decisions.md
-  # § "Brief 1's follow-ups ruled … (2026-10-14)" item 2): cut 3.5 s after the first line, and any
-  # cut — input or host — is `unsure`, the whole-command fallback, never a deny of its own. Without
-  # python3 or the helper the pipeline runs unbounded, as before.
+  # § "Brief 1's follow-ups ruled … (2026-10-14)" item 2): cut 3.5 s after the first line. A cut the
+  # INPUT caused (helper exit 97) is `unsure`, the whole-command fallback, never a deny of its own; a
+  # cut the HOST caused (exit 98) reads `clean` — the api arm stays open on a host stall, as the other
+  # two guards do and as CC's own 5 s timeout did (operator, 2026-10-16: "Stall allows"; before, any
+  # cut was `unsure` and the fallback denied read-only calls under host load). Without python3 or the
+  # helper the pipeline runs unbounded, as before.
   # shellcheck disable=SC2016  # $1-$4 belong to the inner bash
   local pipe='node "$1" --json 2>/dev/null | jq -r --arg path "$2" --argjson raw "$3" "$4" 2>/dev/null'
   if command -v python3 >/dev/null 2>&1 && [ -f "$GUARD_DEADLINE" ]; then
     verdict=$(DHX_GUARD_LABEL=gh-issue-write python3 -B "$GUARD_DEADLINE" run -- \
                 bash -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
-                <<< "$CMD" 2>/dev/null) || verdict=unsure
+                <<< "$CMD" 2>/dev/null); rc=$?
+    case $rc in 0) ;; 98) verdict=clean ;; *) verdict=unsure ;; esac
   else
     verdict=$(bash -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
                 <<< "$CMD") || verdict=unsure
@@ -472,8 +476,22 @@ OWNERS+=$'\n'$(grep -oE 'github\.com/[A-Za-z0-9_.-]+/' <<< "$CMD" 2>/dev/null \
 # 4. the cwd's origin remote — ALWAYS joins (2026-09-25; was a fallback). A bare issue number
 #    targets this repo, and a flag or URL that only APPEARS in body prose cannot be told from a
 #    real one without tokenizing, so the cwd is evidence even when other rungs resolved.
+#    The read is host I/O, not input-scaled, so it is bounded by the whole-guard verdict cutoff
+#    (4.5 s after the first line, less 0.3 s to emit): a read the host stalls past it is a host
+#    stall (2026-10-16 close review: a blocked git config read held the hook past 6 s). The stall
+#    allows only when no other rung named a foreign owner (below) — a foreign owner the command's
+#    own text resolves still denies, on that text alone.
+ORIGIN_STALLED=0
 if [ -n "$CWD" ] && [ -d "$CWD" ]; then
-  ORIGIN=$(git -C "$CWD" remote get-url origin 2>/dev/null || true)
+  if command -v timeout >/dev/null 2>&1; then
+    _gd_left=$(awk -v t0="${DHX_GUARD_T0:-}" -v now="$EPOCHREALTIME" \
+      'BEGIN { r = (t0 == "" ? 2 : t0 + 4.2 - now); if (r < 0.05) r = 0.05; printf "%.2f", r }')
+    _gd_rc=0  # captured through `||`: the hook runs under `set -e`, and a bare failing assignment exits it
+    ORIGIN=$(timeout -k 0.1 "$_gd_left" git -C "$CWD" remote get-url origin 2>/dev/null) || _gd_rc=$?
+    case $_gd_rc in 124|137) ORIGIN=""; ORIGIN_STALLED=1 ;; esac
+  else
+    ORIGIN=$(git -C "$CWD" remote get-url origin 2>/dev/null || true)
+  fi
   # git@github.com:owner/repo.git | https://github.com/owner/repo(.git)
   OWNERS+=$'\n'$(sed -E 's|^[^:]+://[^/]+/||; s|^[^@]+@[^:]+:||; s|/.*$||' <<< "$ORIGIN" 2>/dev/null || true)
 fi
@@ -492,6 +510,8 @@ while IFS= read -r o; do
   if [ "$is_own" = 0 ] && [ -z "$OWNER" ]; then OWNER="$o"; fi
 done <<< "$OWNERS"
 if [ "$RESOLVED" = 1 ] && [ -z "$OWNER" ]; then exit 0; fi
+# The origin read stalled and nothing else named a foreign owner: a host stall, fail-open.
+if [ "$ORIGIN_STALLED" = 1 ] && [ -z "$OWNER" ]; then exit 0; fi
 
 # --- Gated-path check: fresh /dhx:upstream marker OR AUDITED deliberate-bypass window ---
 # The bypass branch requires POSITIVE EVIDENCE that the audited script ran for THIS session

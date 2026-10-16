@@ -454,7 +454,7 @@ _expect deny  "C worktree falls back to main config" "$T/wt" 'git push origin ol
 # ── deadline: the whole-guard deadline (2026-10-15) ─────────────────────────
 # decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2: the analysis is cut 3.5 s
 # after the hook's first line (here 2.0 s, DHX_GUARD_DEADLINE_S's floor); a cut the INPUT caused (a
-# watched process ran >= 1.5 s on a CPU: a four-thread busy-looping stub extractor) denies a recursive rm in a
+# watched process ran >= 1.5 s on a CPU: an eight-thread busy-looping stub extractor) denies a recursive rm in a
 # wrapper in every repo and a wrapped push only where push_main is configured; a cut the HOST
 # caused (a sleeping stub) keeps only the denies already found. Stubs, not input size: a size cell
 # moves with host load.

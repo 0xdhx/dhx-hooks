@@ -842,13 +842,16 @@ _assert "[128] REGRESSION: an unrecognised explicit method with a field flag -> 
 # repo holding the directory the glob matches; OWN_REPO holds none, so the same glob stays literal.
 # Whole-guard deadline (2026-10-15; decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2):
 # the extractor pipeline runs under dhx/lib/guard_deadline.py, cut 3.5 s after the hook's first line
-# (here 2.0 s, the seam's floor), and ANY cut — the input's (busy stub) or the host's (sleeping stub) — is `unsure`, the
-# whole-command test, never a verdict of its own. Before the change the pipeline had no timeout: both
-# stubs held the hook until the outer `timeout 6` (red).
+# (here 2.0 s, the seam's floor). A cut the INPUT caused (busy stub) is `unsure`, the whole-command
+# test, never a verdict of its own; a cut the HOST caused (sleeping stub) reads `clean`, so the api arm
+# stays open (operator, 2026-10-16: "Stall allows" — before, any cut was `unsure` and the fallback
+# denied a read-only REST + graphql pair under host load, close review round 1). Before the change the
+# pipeline had no timeout: both stubs held the hook until the outer `timeout 6`, reported `timeout`.
 _tree_verdict_dl() { # $1 tree root, $2 json
   local h="$1/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh" out
   cp "$HOOK" "$h" || { echo "copy-failed"; return; }
   out=$(printf '%s' "$2" | DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 6 bash "$h" 2>/dev/null)
+  [[ $? == 124 ]] && { echo timeout; return; }
   [[ -z "$out" ]] && { echo silent; return; }
   printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 && echo deny || echo malformed
 }
@@ -861,10 +864,39 @@ for _st in busy sleep; do
 done
 _assert "[D1] deadline: input-caused cut -> unsure -> whole-command test -> deny" "deny" \
   "$(_tree_verdict_dl "$TMP/tree-busy" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"
-_assert "[D2] deadline: host-stall cut -> unsure -> whole-command test -> deny" "deny" \
+_assert "[D2] deadline: host-stall cut -> api arm clean -> silent (fail-open)" "silent" \
   "$(_tree_verdict_dl "$TMP/tree-sleep" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"
 _assert "[D3] deadline: a cut is never a deny of its own (a lone REST read stays silent)" "silent" \
   "$(_tree_verdict_dl "$TMP/tree-sleep" "$(_json s1 "$REST_READ" "$OWN_REPO")")"
+# [O0]-[O2]: the cwd-origin owner read is host I/O, bounded by the whole-guard verdict cutoff (close
+# review round 1, 2026-10-16: a git config read blocked on a FIFO held the hook past 6 s, rc 124). A
+# stalled read allows only when no other rung named a foreign owner; a foreign owner the command's
+# own text resolves still denies, on that text. Each must answer inside 4.8 s.
+_GCFG="$TMP/gcfg.fifo"
+mkfifo "$_GCFG" || { echo "FAIL fixture setup: fifo $_GCFG"; exit 1; }
+_owner_stall() {  # $1 label, $2 expected, $3 blocked(1|0), $4 json
+  local out rc s e
+  s=$EPOCHREALTIME
+  if [[ $3 == 1 ]]; then
+    out=$(printf '%s' "$4" | GIT_CONFIG_GLOBAL="$_GCFG" timeout 6 bash "$HOOK" 2>/dev/null); rc=$?
+  else
+    out=$(printf '%s' "$4" | timeout 6 bash "$HOOK" 2>/dev/null); rc=$?
+  fi
+  e=$EPOCHREALTIME
+  local got
+  if [[ $rc == 124 ]]; then got=timeout
+  elif [[ -z "$out" ]]; then got=silent
+  elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
+  else got=malformed; fi
+  if awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }'; then :; else got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"; fi
+  _assert "$1" "$2" "$got"
+}
+_owner_stall "[O0] control: a bare-number comment in a foreign-origin checkout, config readable -> deny" "deny" 0 \
+  "$(_json s1 "$GH $ISSUE $COMMENT 5 --body x" "$FOREIGN_REPO")"
+_owner_stall "[O1] deadline: the same call with the origin read stalled -> silent (host stall, fail-open)" "silent" 1 \
+  "$(_json s1 "$GH $ISSUE $COMMENT 5 --body x" "$FOREIGN_REPO")"
+_owner_stall "[O2] deadline: a foreign write the text names, origin read stalled -> still deny" "deny" 1 \
+  "$(_json s1 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")"
 GLOB_CWD="$TMP/glob-cwd"
 mkdir -p "$GLOB_CWD/repos/open-gsd/gsd-core/issues/1/comments" \
   || { echo "FAIL fixture setup: glob cwd $GLOB_CWD"; exit 1; }

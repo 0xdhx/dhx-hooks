@@ -12,7 +12,7 @@
 #
 # Sections: R — the rule as a pure function (`classify`), host-independent; C — the probe seam's floor
 #   (a planted cut shorter than the rule can reach is clamped to 2.0 s); T — real processes under the
-#   CLI: a four-thread busy stub is input, a sleeper and a reaped busy helper are stalls, and the trace
+#   CLI: an eight-thread busy stub is input, a sleeper and a reaped busy helper are stalls, and the trace
 #   carries the ruled fields; K — a supervisor killed before its verdict (SIGTERM or SIGKILL, CLI or
 #   supervise_fork) takes its whole watched group down.
 #
@@ -93,9 +93,9 @@ else
   _cli node "$STUB"
   if [[ "$RC" == 97 && "$(jq -r '.outcome' <<<"$LINE")" == input ]] \
      && jq -e '.x.run >= 1.5' <<<"$LINE" >/dev/null 2>&1; then
-    ok "T1 cli: a four-thread busy stub is input-caused (rc 97, X >= 1.5 s)"
+    ok "T1 cli: an eight-thread busy stub is input-caused (rc 97, X >= 1.5 s)"
   else
-    fail "T1 cli: a four-thread busy stub is input-caused (rc 97, X >= 1.5 s) — rc $RC, trace $LINE"
+    fail "T1 cli: an eight-thread busy stub is input-caused (rc 97, X >= 1.5 s) — rc $RC, trace $LINE"
   fi
   if jq -e '(.x | has("comm") and has("life") and has("run") and has("wait") and has("utime") and has("stime"))
             and has("cpu") and has("wall") and has("late_p95") and has("late_max") and (.psi | type == "object")' \
