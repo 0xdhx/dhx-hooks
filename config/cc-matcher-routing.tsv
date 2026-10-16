@@ -23,6 +23,12 @@
 # routing unchanged) no longer reads as a change. Builds without the compile function keep their
 # v2/v3 sha. v4 rows: 2.1.281 from the committed raw fixture; 2.1.295 and 2.1.296 from the
 # installed binaries (2.1.296 = fixtures/.../2.1.296.modules.js); 2.1.300 by --record.
+# 2026-10-16 v5 (docs/decisions.md row of that date): every name in the compile function is numbered
+# within it (2.1.301 spelled its private helper like the router's loop variable: v4 read fd1b1dbc vs
+# b9ac356e, routing unchanged), and the rethrown error class is a checked link. Builds without the
+# compile function keep their v2-v4 sha. v5 rows: 2.1.281 from the committed raw fixture; 2.1.296 from
+# the installed binary, reproduced by the extended fixture; 2.1.300 migrated from its v4 acceptance;
+# 2.1.301 a NEW acceptance (rename-only diff vs 2.1.300; disjointness probe 17/0, filter unchanged).
 version	sha256	recorded	source	norm
 2.1.273	ae702b15b72584cf14a63c7d4120dec11d376f8386aef4539fc32560cc7c460e	2026-09-19	H4 seed norm.py (caller `!s||!n`)	1
 2.1.276	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-19	H4 seed norm.py	1
@@ -51,3 +57,7 @@ version	sha256	recorded	source	norm
 2.1.295	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-14	v4 re-baseline: installed binary (no compile function)	4
 2.1.296	b9ac356eeefcdfd867e74007ae5773bd6859d1960bb882c1b92f49dade7d8bbf	2026-10-14	v4 re-baseline: installed binary; = fixture 2.1.296.modules.js	4
 2.1.300	b9ac356eeefcdfd867e74007ae5773bd6859d1960bb882c1b92f49dade7d8bbf	2026-10-14	probe --record	4
+2.1.281	2da87ae3a39185eba0502622fe322460b469b5c0c2c7007fefb7f8e82d7f3c4f	2026-10-16	v5 re-baseline: committed raw fixture tests/probes/fixtures/cc-matcher-routing/2.1.281.raw.js (no compile function)	5
+2.1.296	f50d14ab66122886786d26e50a71cac76e300e3e37e613f375d7e5eda41bcaab	2026-10-16	v5 re-baseline: installed binary; = extended fixture 2.1.296.modules.js	5
+2.1.300	f50d14ab66122886786d26e50a71cac76e300e3e37e613f375d7e5eda41bcaab	2026-10-16	v5 re-baseline: installed binary (migrates the v4 acceptance)	5
+2.1.301	f50d14ab66122886786d26e50a71cac76e300e3e37e613f375d7e5eda41bcaab	2026-10-16	v5 acceptance: installed binary; v4 CHANGED was the K collision, mirror unchanged	5

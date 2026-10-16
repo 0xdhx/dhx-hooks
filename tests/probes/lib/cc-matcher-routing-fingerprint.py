@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fingerprint Claude Code's hook-matcher routing cluster in a bun-embedded bundle.
 
-Usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3|4] [--raw|--norm] <bundle-or-executable>
+Usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3|4|5] [--raw|--norm] <bundle-or-executable>
        cc-matcher-routing-fingerprint.py --print-nv   (the default normalizer version)
 
 Prints `sha256 <hex>`, a `symbols ...` line and `norm v<N>` (exit 0), the raw or normalized
@@ -9,7 +9,7 @@ cluster text (--raw / --norm), or `UNRESOLVED <what>` on stderr (exit 2) —
 never a sha for a cluster it could not fully resolve.
 
 WHAT IS FINGERPRINTED — the functions CC routes a hook matcher through (the routine the
-disjointness probe's BASH_MATCHER_FILTER mirrors): five under v1/v2, six under v3/v4:
+disjointness probe's BASH_MATCHER_FILTER mirrors): five under v1/v2, six under v3-v5:
   S splitter    the simple-path member splitter (its two regex literals)
   R router      matcher -> bool: simple path via S, else unanchored RegExp,
                 widened by A's alias/family names
@@ -30,6 +30,10 @@ disjointness probe's BASH_MATCHER_FILTER mirrors): five under v1/v2, six under v
                 hash would either stop at `return oj()` or churn with host internals that do
                 not route matchers. The pin checks the one fact the mirror relies on — a
                 local session (diskless false) takes `new RegExp`.
+  E error link  (v5) R's `catch(e){if(e instanceof E)throw e` must rethrow the class X throws
+                (`throw new E(`): the one tie between X and R that v4's shared numbering
+                carried by spelling, and v5 no longer numbers in common. CHECKED, not hashed;
+                printed `E=<name>`, or `E=-` when R rethrows nothing.
 
 HOW, AND WHY NOT BY NAME. Minified names change every build and COLLIDE across
 modules inside one bundle (measured: 2.1.278 has two unrelated `function H2e(`),
@@ -45,6 +49,12 @@ literal or from a resolved neighbour, by OFFSET:
   X  the function R calls as `try{let <id>=X(<R's matcher parameter>)` — picked among its
      same-named definitions as the one containing `new RegExp(`; `try{let <id>=new
      RegExp(<matcher>)` instead means X is absent; neither shape is UNRESOLVED
+  E  each of the two names is traced to the module that defines it as `class <name>` and lists
+     it in an `export{`: through its own module's definition, else through that module's
+     `import{..}` item (`a as b` maps b back to a), then to the one exporting module. The two
+     traces must land on the same module bytes and name. A trace with no exporter or with two
+     distinct exporting modules, an input without bun module markers, or two different classes
+     is UNRESOLVED: the import path is not mapped to a module, so ambiguity stops.
   G  the `<G>` of X's `if(!<G>())return new RegExp(` guard (no such guard: `G=-`, and X's
      changed text already moves the sha). G is X's module's own definition, else the import
      `import{..,G,..}from"..."` in X's module resolved to the module (`// @bun @bytecode`
@@ -88,7 +98,7 @@ NORMALIZATION — versioned, because a normalizer change moves every sha and the
       independently, yet v3 numbered them in the cluster-global sequence. 2.1.300 re-picked X's
       parameter and locals (t->e, e->t, n->o; `e` now also a cluster name) and nothing else:
       v3 read CHANGED. Kept reproducible by `--nv 3`.
-  v4  (default, 2026-10-14) v3's cluster and lexer, with the names BOUND inside X — its
+  v4  (2026-10-14) v3's cluster and lexer, with the names BOUND inside X — its
       parameters and every nested parameter / let / const / var / catch / function binding
       (`bound_names`) — numbered by first appearance within X as `L0, L1, ...`, a namespace of
       their own. Everything else in X (X's own name, which the router's call refers to; free
@@ -98,6 +108,18 @@ NORMALIZATION — versioned, because a normalizer change moves every sha and the
       rebound to another local moves the sha). Where X is absent the text is v3's byte for byte,
       so a pre-2.1.296 build has the same sha under v2, v3 and v4. A binding shape `bound_names`
       does not recognize leaves its name global: the v3 reading, loud, never a merge.
+      Defect: X's FREE names still shared the cluster's numbering, yet X's module picks them
+      independently. 2.1.301 spelled X's private helper `K` like R's loop variable `K` (2.1.300:
+      `G`), one placeholder for two bindings: v4 read CHANGED with routing unchanged. Kept
+      reproducible by `--nv 4`.
+  v5  (default, 2026-10-16) v4's six-role cluster, with X normalized APART: every identifier in X
+      (its own name, locals, free names, globals) is numbered by first appearance within X as
+      `X0, X1, ...`; the five cluster functions are numbered exactly as before. A spelling shared
+      between X and the cluster therefore never merges two names. X's three real ties to the
+      cluster are checked instead of numbered: R's call site is how X is found, G is pinned, and E
+      proves the rethrown class is the thrown one. Where X is absent the text is v4's (= v2's)
+      byte for byte. Carried over from every version: a rename of a name used once is invisible
+      under first-appearance numbering.
 The concatenation order S,R,C,N,A[,X] is fixed (under v1 it reproduces the seed's output
 byte-for-byte).
 """
@@ -327,12 +349,13 @@ REGEX_AFTER_KW = {'return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete',
                   'throw', 'case', 'do', 'else', 'await'}
 
 
-def normalize_v2(s, local=None, tokens=None):
+def normalize_v2(s, local=None, tokens=None, prefix='ID'):
     """Rename identifiers by first appearance; keep keywords, `.property` names and the bodies
     of string / template / regex literals literal. See the module docstring (v2).
     local=(offset, names) (v4): an identifier in `names` at or past `offset` takes its number from
     a second, positional namespace (`L<n>`) instead of the cluster-global one (`ID<n>`).
-    tokens=list: also record each code token as (kind, text); kind is id|prop|kw|num|lit|punct|dot."""
+    tokens=list: also record each code token as (kind, text); kind is id|prop|kw|num|lit|punct|dot.
+    prefix (v5): the placeholder stem of the global namespace (`ID` for the cluster, `X` for X)."""
     ids = {}
     lids = {}
     out = []
@@ -428,7 +451,7 @@ def normalize_v2(s, local=None, tokens=None):
                 elif local is not None and i >= local[0] and w in local[1]:
                     out.append(lids.setdefault(w, f"L{len(lids)}")); prev = ('id', w); rec('id', w)
                 else:
-                    out.append(ids.setdefault(w, f"ID{len(ids)}")); prev = ('id', w); rec('id', w)
+                    out.append(ids.setdefault(w, f"{prefix}{len(ids)}")); prev = ('id', w); rec('id', w)
                 i = m.end()
                 continue
             if s.startswith('...', i):
@@ -605,8 +628,74 @@ def normalize_v4(raw, x_text):
     return normalize_v2(raw, local=(len(raw) - len(x_text), bound_names(x_text)))
 
 
+def normalize_v5(cluster_raw, x_raw):
+    """v2's lexer over the five cluster functions, then over X alone with its own `X<n>`
+    numbering. See the module docstring (v5)."""
+    out = normalize_v2(cluster_raw)
+    return out + '\n' + normalize_v2(x_raw, prefix='X') if x_raw else out
+
+
+ITEM = re.compile(rb'([\w$]+)(?:\s+as\s+([\w$]+))?')
+
+
+def _items(body, target, what):
+    """(source name, local name) for each `a` / `a as b` item of an import/export list. An item
+    this cannot read is skipped, unless it mentions target: then it might be the binding sought."""
+    for it in body.split(b','):
+        it = it.strip()
+        m = ITEM.fullmatch(it)
+        if m:
+            yield m.group(1), m.group(2) or m.group(1)
+        elif re.search(rb'(?<![\w$])' + re.escape(target) + rb'(?![\w$])', it):
+            raise Unresolved(f'error link: unreadable {what} item {it[:60].decode("latin-1")!r}')
+
+
+def class_origin(data, lo, hi, name, what):
+    """(module bytes, local name) of the `class` the binding `name` in module [lo, hi) refers to:
+    its own module's `class name`, else the one module that defines and exports what it imports."""
+    mod = data[lo:hi]
+    if re.search(rb'(?<![\w$.])class ' + re.escape(name) + rb'(?![\w$])', mod):
+        return mod, name
+    src = [a for im in IMPORT_RE.finditer(mod) for a, b in _items(im.group(1), name, 'import') if b == name]
+    if len(src) != 1:
+        raise Unresolved(f'error link: the {what} {name.decode("latin-1")} is '
+                         + ('imported more than once' if src else 'neither a class of nor imported by its module'))
+    found = {}  # module bytes -> local name; byte-identical bundle copies collapse to one
+    pat = re.compile(rb'export\{([^}]*(?<![\w$])' + re.escape(src[0]) + rb'(?![\w$])[^}]*)\}')
+    for m in pat.finditer(data):
+        local = [a for a, b in _items(m.group(1), src[0], 'export') if b == src[0]]
+        mlo, mhi = module_of(data, m.start())
+        emod = data[mlo:mhi]
+        if len(local) == 1 and re.search(rb'(?<![\w$.])class ' + re.escape(local[0]) + rb'(?![\w$])', emod):
+            found.setdefault(emod, local[0])
+    if len(found) != 1:
+        raise Unresolved(f'error link: {len(found)} distinct modules define and export class '
+                         f'{src[0].decode("latin-1")} (the import cannot be mapped to one)')
+    return next(iter(found.items()))
+
+
+def resolve_class_link(data, R, X):
+    """(v5) 'E' when the class R rethrows is the one X throws; '-' when R rethrows none."""
+    caught = set(re.findall(rb'instanceof ([\w$]+)\)throw ', data[R[1]:R[2]]))
+    if not caught:
+        return '-'
+    if data.find(MODULE_MARK) < 0:
+        raise Unresolved('error link: no bun module markers, so neither class can be traced to a module')
+    thrown = set(re.findall(rb'throw new ([\w$]+)\(', data[X[1]:X[2]]))
+    if len(caught) != 1 or len(thrown) != 1:
+        raise Unresolved(f'error link: router {R[0]} rethrows {len(caught)} class(es) and compile function '
+                         f'{X[0]} throws {len(thrown)} with `throw new` (one each expected)')
+    (c,), (t,) = caught, thrown
+    a = class_origin(data, *module_of(data, R[1]), c, 'rethrown class')
+    b = class_origin(data, *module_of(data, X[1]), t, 'thrown class')
+    if a != b:
+        raise Unresolved(f'error link: router {R[0]} rethrows {c.decode("latin-1")}, which is not the class '
+                         f'{t.decode("latin-1")} compile function {X[0]} throws')
+    return c.decode('latin-1')
+
+
 NORMALIZERS = {1: normalize_v1, 2: normalize_v2, 3: normalize_v2}
-NORM_VERSION = 4
+NORM_VERSION = 5
 
 
 def main(argv):
@@ -617,15 +706,15 @@ def main(argv):
         print(NORM_VERSION)
         return 0
     if len(args) >= 2 and args[0] == '--nv':
-        if args[1] not in ('1', '2', '3', '4'):
-            print(f'unknown normalizer version {args[1]!r} (known: 1, 2, 3, 4)', file=sys.stderr)
+        if args[1] not in ('1', '2', '3', '4', '5'):
+            print(f'unknown normalizer version {args[1]!r} (known: 1, 2, 3, 4, 5)', file=sys.stderr)
             return 64
         nv = int(args[1])
         args = args[2:]
     if args and args[0] in ('--raw', '--norm'):
         mode = args.pop(0)[2:]
     if len(args) != 1:
-        print('usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3|4] [--raw|--norm] <bundle>', file=sys.stderr)
+        print('usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3|4|5] [--raw|--norm] <bundle>', file=sys.stderr)
         return 64
     try:
         data = open(args[0], 'rb').read()
@@ -638,10 +727,15 @@ def main(argv):
         if nv >= 3:
             X = resolve_compile(data, parts[1])
             syms += [f'X={X[0] if X else "-"}', f'G={resolve_gate(data, X) if X else "-"}']
+            if nv >= 5:
+                syms.append(f'E={resolve_class_link(data, parts[1], X) if X else "-"}')
             if X:
                 parts = parts + (X,)
         raw = '\n'.join(data[s:e].decode('latin-1') for _, s, e in parts)
-        if nv >= 4:
+        if nv >= 5:
+            norm = normalize_v5('\n'.join(data[s:e].decode('latin-1') for _, s, e in parts[:5]),
+                                data[X[1]:X[2]].decode('latin-1') if X else '')
+        elif nv >= 4:
             norm = normalize_v4(raw, data[X[1]:X[2]].decode('latin-1') if X else '')
         else:
             norm = NORMALIZERS[nv](raw)

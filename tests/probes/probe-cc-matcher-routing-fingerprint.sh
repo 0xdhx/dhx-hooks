@@ -29,6 +29,11 @@
 #    are numbered within it (the function lives in another bun module, so its locals are re-picked
 #    independently — 2.1.300 did exactly that and v3 read CHANGED). E11 is that rename alone,
 #    NOT changed under v4; E12 rebinds one local reference and moves; v3 stays reproducible (E1c).
+#    Fingerprint v5 (docs/decisions.md 2026-10-16 row): EVERY name in the compile function is numbered
+#    within it, because its free names are module-private too — 2.1.301 spelled its helper `K` like
+#    the router's loop variable `K` and v4 read CHANGED. The one tie the shared numbering carried by
+#    spelling, the error class the router rethrows, is now a checked link (E): E13 is the 2.1.301
+#    collision (red under v4, NOT changed under v5); E14-E18 refuse an unproven link; E1d keeps v4.
 # 3. Run:    bash tests/probes/probe-cc-matcher-routing-fingerprint.sh
 #    Record: bash tests/probes/probe-cc-matcher-routing-fingerprint.sh --record
 #            (appends the newest installed build's row — do this for a CHANGED sha only after
@@ -47,8 +52,9 @@ LIB="$REPO/tests/probes/lib/cc-matcher-routing-fingerprint.py"
 LEDGER="${CC_MRF_LEDGER:-$REPO/config/cc-matcher-routing.tsv}"
 FIX="$REPO/tests/probes/fixtures/cc-matcher-routing/2.1.281.raw.js"
 # 2.1.296: real bytes — the gate's module (its two functions + its real export list), the compile
-# function's module (its real gate import + the function), the five-function cluster; each section
-# headed by bun's `// @bun @bytecode` module marker, which the lib's gate resolution walks.
+# function's module (its real gate import, its error class, the function, its real export list),
+# the five-function cluster (its real import of that list); each section headed by bun's
+# `// @bun @bytecode` module marker, which the lib's gate and error-link resolution walk.
 FIX296="$REPO/tests/probes/fixtures/cc-matcher-routing/2.1.296.modules.js"
 VERSIONS_DIR="${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"
 # Seams for section D, which re-runs this file's section C against SYNTHETIC version dirs:
@@ -108,7 +114,7 @@ echo "--- 0. harness ---"
 command -v python3 >/dev/null 2>&1; r=$?; [ $r -eq 0 ] && ok "python3 available" || bad "PROBE ERROR python3 missing — nothing below can run"
 [ -r "$LIB" ] && ok "lib present" || bad "PROBE ERROR lib missing: $LIB"
 [ -r "$FIX" ] && ok "fixture present (2.1.281 raw cluster)" || bad "PROBE ERROR fixture missing: $FIX"
-[ -r "$FIX296" ] && ok "fixture present (2.1.296 modules: gate, compile, cluster)" || bad "PROBE ERROR fixture missing: $FIX296"
+[ -r "$FIX296" ] && ok "fixture present (2.1.296 modules: gate, compile + error class, cluster)" || bad "PROBE ERROR fixture missing: $FIX296"
 [ -r "$LEDGER" ] && ok "ledger present" || bad "PROBE ERROR ledger missing: $LEDGER"
 [[ "$NV" =~ ^[0-9]+$ ]] && ok "lib reports its normalizer version (v$NV)" || bad "PROBE ERROR lib --print-nv gave '$NV'"
 
@@ -123,7 +129,7 @@ fp "$TMP/base.js"
 [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S281" ] \
   && ok "A1 NULL: fixture resolves (rc=0) to the ledger's 2.1.281 sha ${S281:0:12}… ($FP_SYM)" \
   || bad "A1 NULL: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S281:0:12}' — $FP_ERR"
-[ "$FP_SYM" = "S=_ho R=sAe C=deo N=eAe A=xOt X=- G=-" ] \
+[ "$FP_SYM" = "S=_ho R=sAe C=deo N=eAe A=xOt X=- G=- E=-" ] \
   && ok "A1b resolution names the five 2.1.281 functions by offset, and no compile function (its router runs new RegExp inline): $FP_SYM" \
   || bad "A1b resolved '$FP_SYM'"
 
@@ -182,7 +188,7 @@ transform renamed 'import re
 for a,b in [("_ho","QQa"),("sAe","QQb"),("deo","QQc"),("eAe","QQd"),("xOt","QQe")]:
     s = re.sub(r"(?<![\w$.])"+re.escape(a)+r"(?![\w$])", b, s)' || bad "PROBE ERROR rename transform changed nothing"
 fp "$TMP/renamed.js"
-[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S281" ] && [ "$FP_SYM" = "S=QQa R=QQb C=QQc N=QQd A=QQe X=- G=-" ] \
+[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S281" ] && [ "$FP_SYM" = "S=QQa R=QQb C=QQc N=QQd A=QQe X=- G=- E=-" ] \
   && ok "A4 all five functions renamed: same sha, resolved under the new names ($FP_SYM)" \
   || bad "A4 rename: rc=$FP_RC sha='${FP_SHA:0:12}' sym='$FP_SYM'"
 
@@ -250,12 +256,12 @@ if mutant inlinector 's = s.replace("let M=new RegExp(n)", "let M=new RegExpX(n)
     || bad "A13 inline ctor: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
 fi
 
-echo "--- E. compile role X + its pinned gate G, on the committed 2.1.296 fixture ---"
+echo "--- E. compile role X + its pinned gate G + its error link E, on the committed 2.1.296 fixture ---"
 S296=$(ledger_sha 2.1.296); S296V2=$(ledger_sha 2.1.296 2)
 cp "$FIX296" "$TMP/b296.js"
 TBASE="$TMP/b296.js"
 fp "$TMP/b296.js"; F296=$FP_SHA   # this run's own sha of the unmutated fixture
-[ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj" ] \
+[ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj E=QTt" ] \
   && ok "E1 NULL: 2.1.296 fixture resolves to the ledger's v$NV 2.1.296 sha ${S296:0:12}… ($FP_SYM)" \
   || bad "E1 NULL: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S296:0:12}' sym='$FP_SYM' — $FP_ERR"
 fp "$TMP/b296.js" 2
@@ -312,7 +318,7 @@ fp "$TMP/twoexp.js"
   || bad "E8 ambiguous exporter: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
 cat "$TMP/b296.js" "$TMP/b296.js" > "$TMP/d296.js"
 fp "$TMP/d296.js"
-[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj" ] \
+[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj E=QTt" ] \
   && ok "E8b bundle embedded twice: the byte-identical exporter copies collapse to one, same sha" \
   || bad "E8b doubled: rc=$FP_RC sha='${FP_SHA:0:12}' — $FP_ERR"
 if mutant noimport 's = s.replace("import{Ce,$N,", "import{Cx,$N,")'; then
@@ -325,7 +331,7 @@ transform r296 'import re
 for a,b in [("ZIn","QQx"),("Ce","QQy"),("oj","QQz")]:
     s = re.sub(r"(?<![\w$.])"+re.escape(a)+r"(?![\w$])", b, s)' || bad "PROBE ERROR E10 rename transform changed nothing"
 fp "$TMP/r296.js"
-[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=QQx G=QQy>QQz" ] \
+[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=QQx G=QQy>QQz E=QTt" ] \
   && ok "E10 compile function, gate and delegate renamed: same sha, resolved under the new names ($FP_SYM)" \
   || bad "E10 rename: rc=$FP_RC sha='${FP_SHA:0:12}' sym='$FP_SYM' — $FP_ERR"
 # E11 — NEGATIVE, the real 2.1.300 shape: bun re-picked X's parameter and locals (t->e, e->t,
@@ -333,7 +339,7 @@ fp "$TMP/r296.js"
 # local names are chosen independently, and the param `e` now collides with the cluster's `e`.
 # v3 numbered X's names cluster-globally and read that as CHANGED (the 2026-10-14 false positive:
 # this transform reproduces the installed 2.1.300 build's v3 sha exactly). v4 numbers names BOUND
-# in X by position within X, so a rename-only X must hash identical.
+# in X by position within X, and v5 every name in X, so a rename-only X must hash identical.
 S300V3=fba32b745605817c67d47403b813587f0bb279725d97a4c3f7378fa2127c2298  # 2.1.300 under --nv 3 (reports/2026-10-14-cc-2.1.300-version-triggers/)
 S296V3=$(ledger_sha 2.1.296 3)
 if mutant xlocals 'import re
@@ -344,7 +350,7 @@ s = s[:i] + re.sub(r"(?<![\w$.])(t|e|n)(?![\w$])", lambda m: {"t": "e", "e": "t"
   fp "$TMP/xlocals.js" 3; v3sha=$FP_SHA
   fp "$TMP/xlocals.js"
   grep -qF 'function ZIn(e){if(!Ce())return new RegExp(e);let t=z(e)' "$TMP/xlocals.js" && grep -qF 'test(o){if(o.length>D)' "$TMP/xlocals.js" \
-    && [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj" ] \
+    && [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj E=QTt" ] \
     && [ "$v3sha" = "$S300V3" ] && [ "$v3sha" != "$S296V3" ] \
     && ok "E11 compile-role locals renamed alone (t->e, e->t, n->o; the 2.1.300 shape): v$NV NOT changed (v3 read it CHANGED: the 2.1.300 sha ${S300V3:0:12}…)" \
     || bad "E11 X-local rename: v$NV rc=$FP_RC sha='${FP_SHA:0:12}' want '${S296:0:12}' sym='$FP_SYM'; v3 sha='${v3sha:0:12}' (want ${S300V3:0:12}, the 2.1.300 false positive) — $FP_ERR"
@@ -363,6 +369,62 @@ fp "$TMP/b296.js" 3
 [ "$FP_RC" = 0 ] && [ -n "$S296V3" ] && [ "$FP_SHA" = "$S296V3" ] \
   && ok "E1c --nv 3 still reproduces the v3 2.1.296 row ${S296V3:0:12}…" \
   || bad "E1c v3 reproduction: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S296V3:0:12}'"
+S296V4=$(ledger_sha 2.1.296 4)
+fp "$TMP/b296.js" 4
+[ "$FP_RC" = 0 ] && [ -n "$S296V4" ] && [ "$FP_SHA" = "$S296V4" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj" ] \
+  && ok "E1d --nv 4 still reproduces the v4 2.1.296 row ${S296V4:0:12}…, with no error link resolved" \
+  || bad "E1d v4 reproduction: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S296V4:0:12}' sym='$FP_SYM' — $FP_ERR"
+# E13 — NEGATIVE, the real 2.1.301 shape: X's module-private helper (`z` here) respelled like the
+# router's loop variable (`for(let G of`), nothing else moved. v4 shared X's free names with the
+# cluster's numbering, so the two bindings got one placeholder and v4 read CHANGED (the 2026-10-16
+# false positive). v5 numbers every name in X within X: same sha.
+if mutant xfree 'assert "for(let G of" in s
+s = s.replace("let e=z(t)", "let e=G(t)")'; then
+  fp "$TMP/xfree.js" 4; v4sha=$FP_SHA
+  fp "$TMP/xfree.js"
+  grep -qF 'let e=G(t)' "$TMP/xfree.js" && [ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj E=QTt" ] \
+    && [ -n "$v4sha" ] && [ "$v4sha" != "$S296V4" ] \
+    && ok "E13 compile function's private helper respelled like the router's loop variable (the 2.1.301 shape): v$NV NOT changed (v4 read it CHANGED: ${v4sha:0:12}…)" \
+    || bad "E13 free-name collision: v$NV rc=$FP_RC sha='${FP_SHA:0:12}' want '${S296:0:12}' sym='$FP_SYM'; v4 sha='${v4sha:0:12}' (must differ from ${S296V4:0:12}) — $FP_ERR"
+fi
+# E14-E18 — the error link. v5 numbers X apart from the cluster, so the class the router rethrows
+# and the class X throws are tied only by this check; each cell breaks the tie one way.
+if mutant rethrowx 's = s.replace("instanceof QTt)throw", "instanceof QTx)throw")'; then
+  fp "$TMP/rethrowx.js"
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED error link: the rethrown class QTx is neither a class of nor imported by its module' <<<"$FP_ERR" \
+    && ok "E14 router rethrows a class its module neither defines nor imports: exit 2 UNRESOLVED error link" \
+    || bad "E14 rethrow retargeted: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
+# E15 — the sensitivity v5 would lose without the link: X now throws ANOTHER class of its own
+# module. Numbered apart, X's text hashes the same (QTy takes QTt's place); only the link sees it.
+if mutant throwy 's = s.replace("class QTt extends Error{}", "class QTt extends Error{}class QTy extends Error{}").replace("throw new QTt(", "throw new QTy(")'; then
+  fp "$TMP/throwy.js" 4; v4sha=$FP_SHA
+  fp "$TMP/throwy.js"
+  [ "$(grep -c 'throw new QTy(' "$TMP/throwy.js")" = 1 ] && grep -qF 'throw new QTy(`' "$TMP/throwy.js" \
+    && [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED error link: router hX rethrows QTt, which is not the class QTy compile function ZIn throws' <<<"$FP_ERR" \
+    && [ -n "$v4sha" ] && [ "$v4sha" != "$S296V4" ] \
+    && ok "E15 compile function throws a different class than the router rethrows: exit 2 UNRESOLVED error link (v4 saw it by spelling: ${v4sha:0:12}…)" \
+    || bad "E15 thrown class swapped: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR' v4='${v4sha:0:12}'"
+fi
+# E16 — POSITIVE, the alias path: the router module imports the class under another local name
+# (`QTt as Q9`, the `a as b` shape 524 of 2.1.301's 874 router-module imports take). Traced back
+# through the alias it is the same class: resolves, same sha.
+if mutant alias 's = s.replace("bpr,QTt,ZIn,L3t,ZTt}from", "bpr,QTt as Q9,ZIn,L3t,ZTt}from").replace("instanceof QTt)throw", "instanceof Q9)throw")'; then
+  fp "$TMP/alias.js"
+  grep -qF 'QTt as Q9,' "$TMP/alias.js" && [ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S296" ] && [ "$FP_SYM" = "S=xdn R=hX C=N2e N=q5e A=Adn X=ZIn G=Ce>oj E=Q9" ] \
+    && ok "E16 router imports the class through an alias (QTt as Q9): link traced, same sha ($FP_SYM)" \
+    || bad "E16 aliased import: rc=$FP_RC sha='${FP_SHA:0:12}' sym='$FP_SYM' — $FP_ERR"
+fi
+{ cat "$TMP/b296.js"; printf '// @bun @bytecode\nclass QTt extends TypeError{}\nexport{QTt};\n'; } > "$TMP/twoclass.js"
+fp "$TMP/twoclass.js"
+[ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED error link: 2 distinct modules define and export class QTt' <<<"$FP_ERR" \
+  && ok "E17 a second module exporting a DIFFERENT class QTt: exit 2 UNRESOLVED (the import is not mapped by guess)" \
+  || bad "E17 ambiguous class exporter: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+grep -vxF '// @bun @bytecode' "$TMP/b296.js" > "$TMP/nomark.js"
+fp "$TMP/nomark.js"
+[ "$(grep -c '@bun @bytecode' "$TMP/nomark.js")" = 0 ] && [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED error link: no bun module markers' <<<"$FP_ERR" \
+  && ok "E18 module markers stripped: exit 2 UNRESOLVED error link, never a whole-file guess" \
+  || bad "E18 no markers: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
 TBASE="$TMP/base.js"
 
 echo "--- B. ledger ---"
