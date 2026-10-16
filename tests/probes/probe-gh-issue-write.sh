@@ -840,6 +840,31 @@ _assert "[128] REGRESSION: an unrecognised explicit method with a field flag -> 
 # [129]/[129b]: found by the close review (round 2). A glob in the endpoint is expanded by bash when
 # a path under the cwd matches it; the verdict read the unexpanded text. GLOB_CWD is an own-origin
 # repo holding the directory the glob matches; OWN_REPO holds none, so the same glob stays literal.
+# Whole-guard deadline (2026-10-15; decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2):
+# the extractor pipeline runs under dhx/lib/guard_deadline.py, cut 3.5 s after the hook's first line
+# (here 2.0 s, the seam's floor), and ANY cut — the input's (busy stub) or the host's (sleeping stub) — is `unsure`, the
+# whole-command test, never a verdict of its own. Before the change the pipeline had no timeout: both
+# stubs held the hook until the outer `timeout 6` (red).
+_tree_verdict_dl() { # $1 tree root, $2 json
+  local h="$1/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh" out
+  cp "$HOOK" "$h" || { echo "copy-failed"; return; }
+  out=$(printf '%s' "$2" | DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 6 bash "$h" 2>/dev/null)
+  [[ -z "$out" ]] && { echo silent; return; }
+  printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 && echo deny || echo malformed
+}
+_DL="$REPO/tests/fixtures/guard-deadline"
+for _st in busy sleep; do
+  mkdir -p "$TMP/tree-$_st/dhx-plugin/plugins/dhx/hooks" "$TMP/tree-$_st/dhx/lib" \
+    && cp "$_DL/stub-$_st.js" "$TMP/tree-$_st/dhx/lib/shell-commands.js" \
+    && { [[ ! -f "$REPO/dhx/lib/guard_deadline.py" ]] || cp "$REPO/dhx/lib/guard_deadline.py" "$TMP/tree-$_st/dhx/lib/"; } \
+    || { echo "FAIL fixture setup: deadline tree $_st"; exit 1; }
+done
+_assert "[D1] deadline: input-caused cut -> unsure -> whole-command test -> deny" "deny" \
+  "$(_tree_verdict_dl "$TMP/tree-busy" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"
+_assert "[D2] deadline: host-stall cut -> unsure -> whole-command test -> deny" "deny" \
+  "$(_tree_verdict_dl "$TMP/tree-sleep" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"
+_assert "[D3] deadline: a cut is never a deny of its own (a lone REST read stays silent)" "silent" \
+  "$(_tree_verdict_dl "$TMP/tree-sleep" "$(_json s1 "$REST_READ" "$OWN_REPO")")"
 GLOB_CWD="$TMP/glob-cwd"
 mkdir -p "$GLOB_CWD/repos/open-gsd/gsd-core/issues/1/comments" \
   || { echo "FAIL fixture setup: glob cwd $GLOB_CWD"; exit 1; }

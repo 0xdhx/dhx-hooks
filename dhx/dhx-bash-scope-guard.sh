@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-bash-scope-guard.sh — PreToolUse hook (Bash matcher)
-# Patterns: HP-003, HP-009, HP-061, HP-069
+# Patterns: HP-003, HP-009, HP-061, HP-069, HP-088, HP-091
 #
 # Turns two classes of unattended-run permission PROMPTS into one-turn DENIES with
 # the rewrite that clears them. A prompt in a bg orchestrator run blocks until a
@@ -24,6 +24,8 @@
 # hands those to the shared extractor (dhx/lib/shell-commands.js, one node spawn)
 # so a command inside `$( )`, `bash -c` or `eval` is judged too. The pre-filter
 # scans the whole string, so it already passes those.
+# The whole-guard deadline counts from here (lib/guard_deadline.py; DEADLINE in the .py header).
+[[ -n "${DHX_GUARD_SUPERVISED:-}" ]] || export DHX_GUARD_T0="$EPOCHREALTIME"
 set -uo pipefail
 
 INPUT=$(cat)

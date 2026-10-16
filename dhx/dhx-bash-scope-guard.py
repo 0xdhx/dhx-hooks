@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dhx-bash-scope-guard.py — analyzer behind dhx-bash-scope-guard.sh (PreToolUse:Bash).
-Patterns: HP-003, HP-009, HP-061, HP-069
+Patterns: HP-003, HP-009, HP-061, HP-069, HP-088, HP-091
 
 Reads the PreToolUse payload on stdin. Prints a `permissionDecision:"deny"` JSON
 object when the command breaks a rule, prints nothing otherwise. Exit 0 always —
@@ -49,8 +49,21 @@ Config discovery: the repo of the command's effective directory (after literal
 the file, the main worktree's copy.
 
 Rules B and C fail CLOSED (an analyzer error is a deny). Rule A fails OPEN.
-The extractor is additive: node missing, a non-zero exit, a 2 s timeout or bad
-output leave the top-level verdicts alone, as before it was wired in.
+A missing node or CLI, a non-zero exit or bad output leave the top-level verdicts
+alone, as before the extractor was wired in.
+
+DEADLINE (2026-10-15, decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)"
+item 2). The whole analysis runs as a watched child of lib/guard_deadline.py,
+cut at 3.5 s after the wrapper's first line. Every deny reason is relayed to
+the parent the moment the analysis finds it, so a cut never loses one. On a cut
+the INPUT caused (one watched process ran at least 1.5 s on a CPU, mostly in
+user mode: guard_deadline.classify), the guard also denies, unjudged, a recursive
+`rm` in a command holding a wrapper (`$( )`, backticks, `bash -c`, `eval`,
+`xargs`, `find -exec`, `trap`, a stdin shell …; or any recursive `rm` when the
+top-level walk itself was cut) in every repo, and such a `git push` only where
+`push_main` is configured. A cut the HOST caused (the processes sat blocked,
+asleep or waiting for a CPU the host gave elsewhere) keeps only the denies
+already found: fail-open, as a CC timeout is.
 Known residuals: an opaque script that commits and is followed by a push in the
 same command is not predicted; `find -delete`, `git clean`, `rsync --delete` are
 not `rm` and are not checked, nor are the run-time operands `xargs` and
@@ -63,10 +76,33 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 CONFIG_REL = os.path.join(".claude", "bash-scope-guard.json")
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(1, os.path.join(HERE, "lib"))
+try:
+    import guard_deadline  # noqa: E402 — lib/guard_deadline.py beside this file
+except ImportError:
+    guard_deadline = None
+GIT_TIMEOUT = 4
+# The deadline child's relay (guard_deadline.supervise_fork's latch); None outside it.
+LATCH = None
+
+
+class Reasons(list):
+    """A reason list that relays each deny reason to the deadline parent as it is found."""
+
+    def append(self, r):
+        super().append(r)
+        if LATCH:
+            LATCH("R " + r)
+
+    def __iadd__(self, more):
+        for r in more:
+            self.append(r)
+        return self
 from dhx_shlex import (  # noqa: E402 — the module sits beside this file's real path
     ANYDIR, ASSIGN_RE, KEYWORDS, SCRATCH, SEPARATORS, UNKNOWN, VAR_RE, Env,
     split_segments, strip_heredocs, strip_prefix_words, words)
@@ -76,7 +112,7 @@ from dhx_shlex import (  # noqa: E402 — the module sits beside this file's rea
 
 def git(cwd, *args):
     try:
-        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=4)
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.strip() if r.returncode == 0 else None
@@ -420,7 +456,7 @@ class Configs:
 def walk(cmd, cwd, cfg_for, pend_by_top):
     """Rules A/B/C over the top-level simple commands, in order. → (reasons, env)."""
     env = Env(cwd if cwd else UNKNOWN)
-    reasons = []
+    reasons = Reasons()
 
     segs = split_segments(strip_heredocs(cmd))
     for kind, text in segs:
@@ -529,16 +565,19 @@ RUNTIME_OPERANDS = ("xargs", "find -exec", "find -execdir", "find -ok", "find -o
 def extract(cmd):
     """{commands, opaque} from the shared extractor, or None.
 
-    None — node or the CLI missing, a non-zero exit, a timeout, unreadable
-    output — leaves the guard judging the top level only, as it did before the
-    extractor was wired in: the inner pass only ever adds verdicts.
+    None — node or the CLI missing, a non-zero exit, unreadable output — leaves
+    the guard judging the top level only, as it did before the extractor was wired
+    in. Under the deadline parent the run is not timed here: the parent cuts the
+    whole analysis and judges the cut (DEADLINE in the header). Without the
+    parent (lib/guard_deadline.py missing) the old 2 s timeout stands.
     """
     cli = os.environ.get("DHX_SHELL_COMMANDS_CLI") or os.path.join(HERE, "lib", "shell-commands.js")
     node = shutil.which("node")
     if not node or not os.path.isfile(cli):
         return None
     try:
-        r = subprocess.run([node, cli, "--json"], input=cmd, capture_output=True, text=True, timeout=2)
+        r = subprocess.run([node, cli, "--json"], input=cmd, capture_output=True, text=True,
+                           timeout=None if LATCH else 2)
         ex = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -655,7 +694,7 @@ def inner_rm(c, e, ws, cfg, top):
 
 
 def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
-    reasons = []
+    reasons = Reasons()
     inner = Inner(cmd, env, ex["commands"])
     for c in ex["commands"]:
         st = inner.step(c)
@@ -709,6 +748,8 @@ def analyze(cmd, cwd):
     cfg_for = Configs()
     pend_by_top = {}
     reasons, env = walk(cmd, cwd, cfg_for, pend_by_top)
+    if LATCH:
+        LATCH(WALKED)
     ex = extract(cmd)
     if ex is None:
         return reasons
@@ -721,6 +762,89 @@ def analyze(cmd, cwd):
     return reasons + inner_reasons(ex, cmd, env, cfg_for, pend_by_top)
 
 
+WALKED = "W"
+# A wrapper the extractor reads inside (or any word that may start one): over-approximated, read
+# only on an input-caused cut.
+WRAPPER_TEXT = re.compile(
+    r"\$\(|`|[<>]\(|\$\{?(SHELL|BASH)\b|(^|[^A-Za-z0-9_.-])"
+    r"(bash|sh|dash|zsh|ksh|mksh|busybox|eval|xargs|find|trap|env|exec|source|sudo|su|timeout|nohup|parallel)"
+    r"($|[^A-Za-z0-9_.-])")
+
+
+def judge(cmd, cwd):
+    """analyze(), with an analyzer error classified: a deny when rule B or C could apply."""
+    try:
+        return analyze(cmd, cwd)
+    except Exception as e:  # noqa: BLE001 — classify below
+        if re.search(r"\bgit\b[^\n;&|]*\bpush\b", cmd) or re.search(r"\brm\s+-\S*[rR]", cmd):
+            return [f"dhx-bash-scope-guard could not analyze this command ({type(e).__name__}: {e}); split it into simpler calls."]
+        return []
+
+
+def _child(cmd, cwd, latch):
+    global LATCH
+    LATCH = latch
+    for r in judge(cmd, cwd):
+        latch("F " + r)
+    latch("F")
+
+
+def push_main_configured(cwd):
+    """rule C is opt-in: the payload directory's repo (or its main worktree) configures push_main."""
+    global GIT_TIMEOUT
+    _, verdict_at = guard_deadline.cutoffs()
+    GIT_TIMEOUT = max(0.05, verdict_at - time.time() - 0.2)
+    try:
+        cfg, _ = load_config(cwd)
+    except RuntimeError:
+        return True  # an unreadable config fails closed, as rules B and C do
+    return bool(cfg and "push_main" in cfg)
+
+
+def overrun_reasons(cmd, cwd, walked, oc):
+    """The deny an input-caused cut adds (DEADLINE in the header)."""
+    spent = f"{oc.x:.1f} s of CPU in {oc.wall:.1f} s"
+    unjudged = (lambda: not walked or WRAPPER_TEXT.search(cmd))
+    out = []
+    if RECURSIVE_RM_TEXT.search(cmd) and unjudged():
+        out.append(f"its analysis ran out of time on this input ({spent}), so a recursive `rm` that may run "
+                   "inside a wrapper was not checked. Run the rm as its own command, or split the call.")
+    if PUSH_TEXT.search(cmd) and unjudged() and push_main_configured(cwd):
+        out.append(f"its analysis ran out of time on this input ({spent}), so a `git push` that may run inside "
+                   "a wrapper was not checked against push_main. Run the push as its own command.")
+    return out
+
+
+def supervised(cmd, cwd):
+    """judge() under the whole-guard deadline (DEADLINE in the header)."""
+    oc = guard_deadline.supervise_fork(lambda latch: _child(cmd, cwd, latch), label="scope")
+    found, final, walked, done = [], [], False, False
+    for rec in oc.records:
+        if rec == WALKED:
+            walked = True
+        elif rec.startswith("R "):
+            found.append(rec[2:])
+        elif rec == "F":
+            done = True
+        elif rec.startswith("F "):
+            final.append(rec[2:])
+    if oc.kind == "done":
+        if done:
+            return final
+        # The child died without a verdict: an analyzer error, classified as judge() does.
+        return found or judge_error(cmd)
+    if oc.kind == "input":
+        return found + overrun_reasons(cmd, cwd, walked, oc)
+    return found
+
+
+def judge_error(cmd):
+    if re.search(r"\bgit\b[^\n;&|]*\bpush\b", cmd) or re.search(r"\brm\s+-\S*[rR]", cmd):
+        return ["dhx-bash-scope-guard could not analyze this command (the analysis ended without a verdict); "
+                "split it into simpler calls."]
+    return []
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -731,13 +855,11 @@ def main():
     cmd = (payload.get("tool_input") or {}).get("command") or ""
     if not cmd:
         return 0
-    try:
-        reasons = analyze(cmd, payload.get("cwd") or os.getcwd())
-    except Exception as e:  # noqa: BLE001 — classify below
-        if re.search(r"\bgit\b[^\n;&|]*\bpush\b", cmd) or re.search(r"\brm\s+-\S*[rR]", cmd):
-            reasons = [f"dhx-bash-scope-guard could not analyze this command ({type(e).__name__}: {e}); split it into simpler calls."]
-        else:
-            return 0
+    cwd = payload.get("cwd") or os.getcwd()
+    if guard_deadline is None or os.environ.get("DHX_GUARD_SUPERVISED"):
+        reasons = judge(cmd, cwd)
+    else:
+        reasons = supervised(cmd, cwd)
     if not reasons:
         return 0
     seen = []

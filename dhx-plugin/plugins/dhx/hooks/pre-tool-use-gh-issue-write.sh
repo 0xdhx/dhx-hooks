@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # pre-tool-use-gh-issue-write.sh — PreToolUse:Bash matcher (Phase 7 — REQ-UPSTR-01)
 # Patterns: HP-049 (structured PreToolUse surface / exit-0 JSON), HP-009 (exit 2
-#           blocks / exit 1 does not), HP-043 ($CLAUDE_CODE_SESSION_ID in tool subprocs)
+#           blocks / exit 1 does not), HP-043 ($CLAUDE_CODE_SESSION_ID in tool subprocs), HP-088
+#           (no onFailure: a timed-out hook lets the call run — the deadline returns `unsure` first),
+#           HP-091 (the deadline helper tells an input-caused cut from a host stall)
 #
 # HARD-DENY (D-12 landed 2026-07-21; was soft-warn 2026-07-10..2026-07-21): blocks a
 # FOREIGN-repo MUTATION of an issue or PR thread — create, comment, edit, close, reopen,
@@ -182,6 +184,8 @@ set -euo pipefail
 # soft mode with extra steps. Widening this list is a reviewable commit.
 OWN_OWNERS="0xdhx"
 
+# The whole-guard deadline counts from here (api_scope below; dhx/lib/guard_deadline.py).
+[[ -n "${DHX_GUARD_SUPERVISED:-}" ]] || export DHX_GUARD_T0="$EPOCHREALTIME"
 INPUT=$(cat)
 
 # jq absent -> defensive no-op (cannot parse stdin)
@@ -282,6 +286,7 @@ REPOFLAG='([[:space:]]+(-R[[:space:]]*|--repo([[:space:]]+|=))[^[:space:]]+)*'
 FIELDFLAG='(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]]|=|$)|(^|[[:space:]])-[fF][A-Za-z0-9_]+='
 ISSUE_PATH_RE="(^|[^[:alnum:]_])repos/[^[:space:]/]+/[^[:space:]/]+/(issues|pulls)([/?[:space:]\"']|\$)"
 SHELL_COMMANDS_CLI="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../../../dhx/lib/shell-commands.js"
+GUARD_DEADLINE="${SHELL_COMMANDS_CLI%/*}/guard_deadline.py"
 # shellcheck disable=SC2016  # a jq program: its `$` are jq's, not the shell's
 API_VERDICT_JQ='
   def dyn: test("[$`]");
@@ -347,8 +352,20 @@ api_scope() {
   case "$CMD" in *'$('*|*'`'*|*'<('*|*'>('*) echo unsure; return ;; esac
   # Counted WITHOUT the trailing-space anchor the arm uses, so it can only over-count (-> unsure).
   raw=$(grep -oE '(^|[^[:alnum:]_])gh[[:space:]]+api' <<< "$CMD" | wc -l) || raw=999
-  verdict=$(node "$SHELL_COMMANDS_CLI" --json <<< "$CMD" 2>/dev/null \
-            | jq -r --arg path "$ISSUE_PATH_RE" --argjson raw "$raw" "$API_VERDICT_JQ" 2>/dev/null) || verdict=unsure
+  # The extractor and the jq verdict run under the whole-guard deadline (2026-10-15; decisions.md
+  # § "Brief 1's follow-ups ruled … (2026-10-14)" item 2): cut 3.5 s after the first line, and any
+  # cut — input or host — is `unsure`, the whole-command fallback, never a deny of its own. Without
+  # python3 or the helper the pipeline runs unbounded, as before.
+  # shellcheck disable=SC2016  # $1-$4 belong to the inner bash
+  local pipe='node "$1" --json 2>/dev/null | jq -r --arg path "$2" --argjson raw "$3" "$4" 2>/dev/null'
+  if command -v python3 >/dev/null 2>&1 && [ -f "$GUARD_DEADLINE" ]; then
+    verdict=$(DHX_GUARD_LABEL=gh-issue-write python3 -B "$GUARD_DEADLINE" run -- \
+                bash -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
+                <<< "$CMD" 2>/dev/null) || verdict=unsure
+  else
+    verdict=$(bash -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
+                <<< "$CMD") || verdict=unsure
+  fi
   case "${verdict%%$'\n'*}" in
     match) echo match ;;
     clean)

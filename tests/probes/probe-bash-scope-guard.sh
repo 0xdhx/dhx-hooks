@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # probe-bash-scope-guard.sh
+# SUITE_TIMEOUT: 90  (173 cells; the seven deadline cells each wait out a 2.0 s cut, the guard-deadline seam's floor, and the cost cells re-run pathological extractions: 42.6 s standalone at load ~81, 2026-10-15, past the 30 s default)
 #
 # Regression probe for dhx/dhx-bash-scope-guard.sh (+ its .py analyzer),
 # PreToolUse:Bash.
@@ -98,6 +99,9 @@ _run() {  # cwd cmd — the command reaches jq on stdin: an --arg is one argv st
 }
 _expect() {  # deny|allow label cwd cmd [ERE…] — each ERE must match the deny reason; `!ERE` must not
   _run "$3" "$4"
+  _check "$@"
+}
+_check() {  # judge OUT / RC from the last _run: deny|allow label cwd cmd [ERE…]
   local got=allow miss="" reason pat
   if [[ -n "$OUT" ]]; then
     jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<<"$OUT" >/dev/null 2>&1 && got=deny || got=garbage
@@ -118,6 +122,52 @@ _expect() {  # deny|allow label cwd cmd [ERE…] — each ERE must match the den
 }
 reset_repo() {
   G -C "$R" reset --hard origin/main; G -C "$R" clean -fdq
+}
+# A cost cell (2026-10-15, the whole-guard deadline): the verdict, and the CPU the input cost. Once
+# an input-caused overrun is refused, a slower extractor still denies, so the verdict alone stops
+# catching a cost regression. The guard's deadline helper writes what it measured to DHX_GUARD_TRACE:
+# a run that finished reports the whole guard's CPU; a run the 3.5 s wall cut ended (a loaded host)
+# reports only a partial count, so the extraction is then measured again by CPU time, unbounded.
+# CPU does not grow with run-queue wait, so load does not redden the cell. Bounds: twice the CPU measured
+# 2026-10-15 on HEAD f4fde610 + brief 2's C18 at load ~12 (floor 0.5 s); the 349 KB cell is 1.59 s, and
+# HEAD's own lib takes the same 1.4-1.5 s to extract it (its comment's ~0.4 s predates brief 1).
+# A cut the deadline helper ruled a host stall allows by rule (fail-open, as CC's own timeout does),
+# so a cell judging a real input under load passes on that allow — printed with the trace — and
+# fails on any other allow: one after a finished run or an input-caused cut is the defect.
+_run_traced() {  # cwd cmd — _run with the deadline helper's trace in $T/trace.jsonl
+  export DHX_GUARD_TRACE="$T/trace.jsonl"; : > "$DHX_GUARD_TRACE"
+  _run "$1" "$2"
+  unset DHX_GUARD_TRACE
+}
+_stall_allowed() {  # label — true (and counted) when the last traced run allowed on a host-stall cut
+  local line
+  line=$(tail -n 1 "$T/trace.jsonl" 2>/dev/null)
+  [[ "$RC" == 0 && -z "$OUT" && "$(jq -r '.outcome // ""' <<<"$line" 2>/dev/null)" == stall ]] || return 1
+  echo "OK   deny  $1 (host-stall cut, allowed by rule: $line)"; PASSED=$((PASSED + 1))
+}
+_expect_judged() {  # label cwd cmd [ERE…] — deny, or allow only on a host-stall cut
+  _run_traced "$2" "$3"
+  _stall_allowed "$1" || _check deny "$@"
+}
+_expect_cost() {  # max-cpu-seconds deny|allow label cwd cmd [ERE…]
+  local max="$1"; shift
+  _run_traced "$3" "$4"
+  _stall_allowed "$2" || _check "$@"
+  local line out cpu how
+  line=$(tail -n 1 "$T/trace.jsonl" 2>/dev/null)
+  out=$(jq -r '.outcome // ""' <<<"$line" 2>/dev/null)
+  if [[ "$out" == done ]]; then
+    cpu=$(jq -r '.cpu' <<<"$line"); how="guard run"
+  else
+    local TIMEFORMAT='%U %S' t
+    t=$( { time node "$REPO/dhx/lib/shell-commands.js" --json <<<"$4" >/dev/null 2>&1; } 2>&1 | tail -n 1)
+    cpu=$(awk '{printf "%.3f", $1 + $2}' <<<"$t"); how="extraction re-run after a ${out:-missing} trace"
+  fi
+  if [[ -n "$cpu" ]] && awk -v c="$cpu" -v m="$max" 'BEGIN { exit !(c <= m) }'; then
+    echo "OK   cost  $2 (${cpu} s CPU <= ${max}, $how)"; PASSED=$((PASSED + 1))
+  else
+    echo "FAIL cost  $2 — ${cpu:-no measure} s CPU > ${max} ($how)"; FAILED=$((FAILED + 1))
+  fi
 }
 
 # ── liveness canary ──────────────────────────────────────────────────────────
@@ -258,20 +308,20 @@ _expect deny  "B inner: an rm target a read reached is unknown" /tmp "bash -c 'D
 # Codex pass 9: a 9,100-link backward chain before the write took P11's closure ~2 s, past this
 # guard's 2 s extractor budget, so the inner rm went unjudged (allow). Linear closure: well inside.
 _chain=""; for ((_i = 0; _i < 9100; _i++)); do _chain+="A$_i=\$A$((_i + 1)); "; done
-_expect deny  "inner rm after a 9,100-link backward chain stays judged (extraction inside the budget)" /tmp "bash -c '${_chain}read A9100 <<< x; rm -rf \"\$UNSET_P12\"/sentinel'"
+_expect_cost 1.0 deny "inner rm after a 9,100-link backward chain stays judged (extraction inside the budget)" /tmp "bash -c '${_chain}read A9100 <<< x; rm -rf \"\$UNSET_P12\"/sentinel'"
 # Codex pass 11: P13 taught the table a wrapped (display-mode) IFS, which dropped the \$R head's
 # known reading, so the inner rm went unjudged. A wrapped write is never a table literal.
-_expect deny  "inner rm through a \$R head after a wrapped declare -p IFS=x stays judged" /tmp "bash -c 'R=\"rm -rf \"; time declare -p IFS=x; \$R \"\$UNSET/foo\"'"
+_expect_cost 0.5 deny "inner rm through a \$R head after a wrapped declare -p IFS=x stays judged" /tmp "bash -c 'R=\"rm -rf \"; time declare -p IFS=x; \$R \"\$UNSET/foo\"'"
 # Codex pass 20: P22 removed a let target's nested subscripts once per level (quadratic), so 42,000
 # levels in an unreachable branch took ~2.2 s and the later rm went unjudged. One linear scan now.
 _nest=""; _close=""; for ((_i = 0; _i < 42000; _i++)); do _nest+="A["; _close+="]"; done
-_expect deny  "inner rm after a let with 42,000 nested subscripts stays judged (linear subscript scan)" /tmp "if false; then let '${_nest}0${_close}=0'; fi; bash -c 'rm -rf \"\$UNSET_P23\"'"
+_expect_cost 0.5 deny "inner rm after a let with 42,000 nested subscripts stays judged (linear subscript scan)" /tmp "if false; then let '${_nest}0${_close}=0'; fi; bash -c 'rm -rf \"\$UNSET_P23\"'"
 # Codex pass 21: nested readers `eval "$(… eval "$(cat /dev/null)" …)"` — fileReadOnly re-extracted every
 # level once per walk of every level above it, exponential in depth (HEAD itself took 8 s at 20 levels;
 # brief 1's second walk brought the edge to 12). Its answer is kept per substitution text for the
 # top-level extraction: linear.
 _nr="cat /dev/null"; for ((_i = 0; _i < 20; _i++)); do _nr="if false; then read F; fi; eval \"\$($_nr)\""; done
-_expect deny  "inner rm after 20 nested eval readers stays judged (memoised file-read check)" /tmp "$_nr; bash -c 'rm -rf \"\$UNSET_P24\"'"
+_expect_cost 0.5 deny "inner rm after 20 nested eval readers stays judged (memoised file-read check)" /tmp "$_nr; bash -c 'rm -rf \"\$UNSET_P24\"'"
 # Pass 29: P31 / P32 walked both readings of an unquoted heredoc at every nesting level (2^depth):
 # eight nested heredocs with a backslash run took the extractor past the 2 s budget at ~50 KB and the
 # inner rm went unjudged. Inside an unescaped reading a nested heredoc is walked unescaped only.
@@ -280,13 +330,13 @@ for ((_i = 2; _i <= 8; _i++)); do _hd+=$'\n'"bash <<E$_i"; done
 _hd+=$'\n'"echo $(printf '%.0s\\' {1..256})x"
 for ((_i = 0; _i < 3000; _i++)); do _hd+=$'\n'": line$_i a b c"; done
 for ((_i = 8; _i >= 1; _i--)); do _hd+=$'\n'"E$_i"; done
-_expect deny  "inner rm in eight nested heredocs with a backslash run stays judged (polynomial walks)" /tmp "$_hd"
+_expect_cost 0.6 deny "inner rm in eight nested heredocs with a backslash run stays judged (polynomial walks)" /tmp "$_hd"
 # Codex pass 31: P34's indirectPlain rescanned N's whole value history at every `${!N}` (12,000 x 3,000
 # took 3.4 s, past the 2 s budget, and the inner rm went unjudged). Summaries per value list: linear.
 _ind="bash -c '"; for ((_i = 0; _i < 12000; _i++)); do _ind+='N=A;'; done
 for ((_i = 0; _i < 3000; _i++)); do _ind+=': "${!N}";'; done
 _ind+="rm -rf \"\$UNSET_P35/\"'"
-_expect deny  "inner rm after 3,000 indirect uses over 12,000 values stays judged (summarised value lists)" /tmp "$_ind"
+_expect_cost 0.9 deny "inner rm after 3,000 indirect uses over 12,000 values stays judged (summarised value lists)" /tmp "$_ind"
 # Fresh-context review 9: P33–P35 walked an unescaped reading off every raw nesting level, depth squared
 # walks, and a runtime write re-walks the string: eight nested heredocs at 349 KB took 2.1 s, past the
 # 2 s budget, so the inner rm went unjudged (HEAD ~0.4 s, P36 ~1 s). Two chains, raw and bash's, never mixed.
@@ -295,14 +345,14 @@ for ((_i = 2; _i <= 8; _i++)); do _hd+=$'\n'"bash <<E$_i"; done
 _hd+=$'\n'"echo $(printf '%.0s\\' {1..256})x"
 for ((_i = 0; _i < 20000; _i++)); do _hd+=$'\n'": line$_i a b c"; done
 for ((_i = 8; _i >= 1; _i--)); do _hd+=$'\n'"E$_i"; done
-_expect deny  "inner rm in eight nested heredocs at 349 KB after a runtime write stays judged (linear chains)" /tmp "$_hd"
+_expect_cost 3.2 deny "inner rm in eight nested heredocs at 349 KB after a runtime write stays judged (linear chains)" /tmp "$_hd"
 # Fresh-context review 11: P37 rolled bash's heredoc chain back by marking the whole table, per
 # heredoc: 6,000 names and 3,000 heredocs (58 KB) took 2.1 s and the inner rm went unjudged (HEAD and
 # P38 ~0.2 s: the chain journals its own assignments).
 _mk=""; for ((_i = 0; _i < 6000; _i++)); do _mk+="v$_i=;"; done
 for ((_g = 0; _g < 3000; _g += 16)); do _mk+=$'\n''sh'; for ((_i = 0; _i < 16; _i++)); do _mk+=' <<E'; done; for ((_i = 0; _i < 16; _i++)); do _mk+=$'\n''#\\'$'\n''E'; done; done
 _mk+=$'\n'"bash -c 'rm -rf \"\$UNSET_P38/\"'"
-_expect deny  "inner rm after 3,000 heredocs over 6,000 names stays judged (journalled rollback)" /tmp "$_mk"
+_expect_cost 0.6 deny "inner rm after 3,000 heredocs over 6,000 names stays judged (journalled rollback)" /tmp "$_mk"
 # Fresh-context review 15: the library default walked each spliced value as code per use in bash's
 # reading of a quote-fenced body escaping a `$`; 150 values that assign W, used 150 times (2 KB), grew
 # the table at every use, the extractor passed the 2 s budget and the eval'd rm went unjudged (HEAD
@@ -310,7 +360,7 @@ _expect deny  "inner rm after 3,000 heredocs over 6,000 names stays judged (jour
 _m1=""; for ((_i = 0; _i < 150; _i++)); do _m1+="W='W=1;:'"$'\n'; done
 _m1+='bash <<EOF'$'\n'": \\\\'"; for ((_i = 0; _i < 150; _i++)); do _m1+=$'\n''$W'; done
 _m1+=$'\n'": \\\\'"$'\n''echo \$X'$'\n''EOF'$'\n'"eval 'rm -rf \"\$UNSET_P42\"/build'"
-_expect deny  "an eval'd rm after 150 uses of 150 self-assigning spliced values stays judged (declined head)" /tmp "$_m1"
+_expect_cost 0.5 deny "an eval'd rm after 150 uses of 150 self-assigning spliced values stays judged (declined head)" /tmp "$_m1"
 _expect allow "B inner: find -exec {} (stated residual)" "$R" 'find . -name build -exec rm -rf {} +'
 _expect allow "B inner: xargs (stated residual)" "$R" 'ls | xargs rm -rf'
 _expect deny  "B inner: xargs with a literal source dir" "$R" 'echo | xargs rm -rf src'
@@ -400,6 +450,32 @@ G -C "$R" worktree add -b old "$T/wt" HEAD~0
 rm -f "$T/wt/.claude/bash-scope-guard.json"
 echo z >> "$T/wt/src/a.py"; G -C "$T/wt" commit -am wtcode
 _expect deny  "C worktree falls back to main config" "$T/wt" 'git push origin old:main'
+
+# ── deadline: the whole-guard deadline (2026-10-15) ─────────────────────────
+# decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2: the analysis is cut 3.5 s
+# after the hook's first line (here 2.0 s, DHX_GUARD_DEADLINE_S's floor); a cut the INPUT caused (a
+# watched process ran >= 1.5 s on a CPU: a four-thread busy-looping stub extractor) denies a recursive rm in a
+# wrapper in every repo and a wrapped push only where push_main is configured; a cut the HOST
+# caused (a sleeping stub) keeps only the denies already found. Stubs, not input size: a size cell
+# moves with host load.
+_DL="$REPO/tests/fixtures/guard-deadline"
+_dl() {  # busy|sleep deny|allow label cwd cmd [ERE…]
+  local st="$1"; shift
+  DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_SHELL_COMMANDS_CLI="$_DL/stub-$st.js" _expect "$@"
+}
+_dl busy  deny  "deadline: input-caused cut denies a recursive rm inside bash -c (no config)" "$T/bare-repo" "bash -c 'rm -rf /tmp/dl-x'" 'ran out of time' 'recursive `rm`'
+_dl busy  deny  "deadline: input-caused cut denies a recursive rm inside \$( )" /tmp 'echo "$(rm -rf /tmp/dl-y)"' 'ran out of time'
+_dl busy  allow "deadline: input-caused cut leaves a top-level literal rm alone (no wrapper, walk finished)" /tmp 'rm -rf /tmp/dl-z'
+_dl busy  deny  "deadline: input-caused cut denies a wrapped push where push_main is configured" "$R" "bash -c 'git push origin main'" 'ran out of time' 'push_main'
+_dl busy  allow "deadline: input-caused cut leaves a wrapped push alone where push_main is not configured" "$T/bare-repo" "bash -c 'git push origin main'"
+_dl sleep allow "deadline: host-stall cut allows a recursive rm inside bash -c (fail-open)" /tmp "bash -c 'rm -rf /tmp/dl-x'"
+_dl sleep deny  "deadline: host-stall cut keeps a top-level deny found before it" /tmp 'rm -rf $ZZ_PROBE_UNSET_DL/x; bash -c ":"' 'ZZ_PROBE_UNSET_DL' '!ran out of time'
+# The real input (no stub): a self-assigning value spliced by 400 evals took the extractor past the old
+# 2 s cut and the inner rm went unjudged (4.4 KB, 2.56 s at f3057f30). Denied whether the analysis
+# finishes or the input overruns it; allowed only when the host stalled it (_stall_allowed): at load ~66
+# with swap nearly full it was, once, on 2026-10-15.
+_ev="W='W=1;:'"; for ((_i = 0; _i < 400; _i++)); do _ev+="; eval \"\$W\""; done
+_expect_judged "deadline: an inner rm after 400 self-assigning evals is judged or refused, allowed only on a host stall" /tmp "$_ev; bash -c 'rm -rf \"\$ZZ_PROBE_UNSET_EV\"/x'"
 
 echo
 echo "$PASSED passed, $FAILED failed"

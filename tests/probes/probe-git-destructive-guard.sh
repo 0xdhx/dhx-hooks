@@ -2,7 +2,7 @@
 # probe-git-destructive-guard.sh
 #
 # Regression probe for dhx/dhx-git-destructive-guard.sh (PreToolUse:Bash).
-# SUITE_TIMEOUT: 90  (372 cells, 64 added 2026-10-11 for git aliases (13.6 s standalone at load 8); 39 before that at ~0.07 s each; each spawning the real hook plus git/rev-parse: 17.8 s alone at
+# SUITE_TIMEOUT: 150  (804 cells at 2026-10-15: the whole-guard deadline's seven cells each wait out a 2.0 s cut or a held stdin, ~20 s, and the whole probe took 84.9 s standalone at load 17, past 90 in the tier; before that: 372 cells, 64 added 2026-10-11 for git aliases (13.6 s standalone at load 8); 39 before that at ~0.07 s each; each spawning the real hook plus git/rev-parse: 17.8 s alone at
 #   load average 33 on 2026-10-10 (BASE 7bcf703a, 242 cells: 15.3 s); it passed one commit-tier run
 #   and hit the 30 s default in the next at load 43 — 90 leaves ~3x the loaded standalone time)
 #
@@ -2281,6 +2281,84 @@ _run "$CWD" "$_c364"
 _assert_block "WW364: PIN — past the scan budget a later variable reset argument is judged (fail closed)"
 _run_al "$_D/norepo" "git rh; cd $_D/alias && git rh"
 _assert_block "WW361: PIN — the alias config read is per directory (norepo's empty answer is not reused in alias)"
+
+# ── WHOLE-GUARD DEADLINE (2026-10-15) ────────────────────────────────────
+# decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2: past the prefilter the guard runs
+# as a watched child of lib/guard_deadline.py, cut 3.5 s after its first line (here 2.0 s,
+# DHX_GUARD_DEADLINE_S's floor). A cut the INPUT caused (a four-thread busy-looping stub extractor:
+# one process >= 1.5 s on a CPU) blocks, unjudged; a cut the HOST caused (sleeping stub) allows. Before the change the guard ran the extractor with no
+# timeout at all, so both stubs held it until the outer `timeout 6` (rc 124: red).
+_DL="$REPO/tests/fixtures/guard-deadline"
+_run_dl() {  # busy|sleep cwd cmd
+  local input
+  input=$(jq -cn --arg c "$2" --arg x "$3" '{cwd:$c,tool_input:{command:$x}}')
+  OUT=$(echo "$input" | DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_SHELL_COMMANDS_CLI="$_DL/stub-$1.js" timeout 6 bash "$HOOK" 2>&1)
+  RC=$?
+}
+_run_dl busy /tmp 'bash -c "git status"'
+_assert_block "deadline: input-caused cut blocks a command past the prefilter, unjudged"
+[[ "$OUT" == *"could not finish"* ]] && { echo "OK   deadline: the block names the unfinished analysis"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL deadline: the block names the unfinished analysis — $OUT"; FAILED=$((FAILED + 1)); }
+_run_dl sleep /tmp 'bash -c "git push --force origin main"'
+_assert_allow "deadline: host-stall cut allows (fail-open, as CC's own timeout does)"
+_run_dl busy /tmp 'ls -la'
+_assert_allow "deadline: a command the prefilter drops never reaches the supervisor"
+# The real input (no stub): a self-assigning value spliced by 400 evals, then a wrapped force push.
+# Blocked whether the analysis finishes or the input overruns it.
+_ev="W='W=1;:'"; for ((_i = 0; _i < 400; _i++)); do _ev+="; eval \"\$W\""; done
+_TR=$(mktemp "${TMPDIR:-/tmp}/gd-trace.XXXXXX") || { echo "FAIL fixture setup: trace file"; exit 1; }
+OUT=$(jq -cn --arg x "$_ev; bash -c 'git push --force origin main'" '{cwd:"/tmp",tool_input:{command:$x}}' | DHX_GUARD_TRACE="$_TR" timeout 6 bash "$HOOK" 2>&1); RC=$?
+# Allowed only on a cut the helper ruled a host stall (fail-open by rule), printed with its trace.
+if [[ "$RC" == 0 && -z "$OUT" && "$(tail -n 1 "$_TR" | jq -r '.outcome // ""' 2>/dev/null)" == stall ]]; then
+  echo "OK   deadline: a wrapped force push after 400 self-assigning evals (host-stall cut, allowed by rule: $(tail -n 1 "$_TR"))"; PASSED=$((PASSED + 1))
+else
+  _assert_block "deadline: a wrapped force push after 400 self-assigning evals is judged or refused, allowed only on a host stall"
+fi
+rm -f "$_TR"
+# The two host shapes that refused benign calls in the 2026-10-15 corpus replay under the demand
+# classifier (run + run-queue wait over the window >= 0.75), each with the real extractor and a cheap
+# command. Allowed only on a cut ruled a stall: a run that finished never met the classifier and
+# proves nothing, so it fails the cell.
+#  Shape 1, short window: the host stalls the work before the supervisor starts (here: stdin arrives
+#  after the cut), so the child is cut almost at once. Demand over a near-zero window read 5-11.
+#  Shape 2, run-queue wait: the extractor waits runnable for its whole window while barely running.
+#  The real extractor, pinned (stub-pinned.js: `taskset` + `nice -n 19`) to one core beside 4 busy
+#  loops; only it is pinned, so the work before the supervisor keeps its speed and the window its
+#  length. Demand read 1.03 at 0.07 s of CPU.
+_TR=$(mktemp "${TMPDIR:-/tmp}/gd-trace.XXXXXX") || { echo "FAIL fixture setup: trace file"; exit 1; }
+_payload=$(jq -cn '{cwd:"/tmp",tool_input:{command:"git rev-parse HEAD"}}')
+_cut_stall() {  # label — reads RC, OUT, $_TR
+  local o; o=$(tail -n 1 "$_TR" | jq -r '.outcome // ""' 2>/dev/null)
+  if [[ "$RC" == 0 && -z "$OUT" && "$o" == stall ]]; then
+    echo "OK   $1 ($(tail -n 1 "$_TR" | jq -c '{wall,cpu,x:.x.run}'))"; PASSED=$((PASSED + 1))
+  else
+    echo "FAIL $1 — rc $RC, outcome '${o}', out: $OUT"; FAILED=$((FAILED + 1))
+  fi
+}
+_FIFO="$(dirname "$_TR")/gd-fifo.$$"
+mkfifo "$_FIFO" || { echo "FAIL fixture setup: fifo"; exit 1; }
+: > "$_TR"
+( exec 7>"$_FIFO"; sleep 2.2; printf '%s' "$_payload" >&7 ) &
+OUT=$(env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_GUARD_TRACE="$_TR" \
+  GIT_DIR=/nonexistent timeout 8 bash "$HOOK" < "$_FIFO" 2>&1); RC=$?
+wait
+rm -f "$_FIFO"
+_cut_stall "deadline: a cheap command whose window the host shortened (stdin after the cut) is a stall, allowed"
+_core=$(python3 -c 'import os; print(max(os.sched_getaffinity(0)))' 2>/dev/null)
+if command -v taskset >/dev/null 2>&1 && [[ -n "$_core" ]]; then
+  _hogs=()
+  for ((_i = 0; _i < 4; _i++)); do taskset -c "$_core" bash -c 'while :; do :; done' & _hogs+=($!); done
+  sleep 0.3
+  : > "$_TR"
+  OUT=$(printf '%s' "$_payload" | env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S=2.0,2.6 \
+    DHX_SHELL_COMMANDS_CLI="$_DL/stub-pinned.js" DHX_PROBE_CORE="$_core" DHX_GUARD_TRACE="$_TR" \
+    GIT_DIR=/nonexistent timeout 8 bash "$HOOK" 2>&1); RC=$?
+  kill "${_hogs[@]}" 2>/dev/null; wait "${_hogs[@]}" 2>/dev/null
+  _cut_stall "deadline: a cheap command queued behind busy loops on its core for the whole window is a stall, allowed"
+else
+  echo "SKIP deadline: run-queue shape (no taskset)"
+fi
+rm -f "$_TR"
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""

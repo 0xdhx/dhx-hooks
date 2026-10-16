@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-git-destructive-guard.sh — PreToolUse hook (Bash matcher)
-# Patterns: HP-003, HP-009, HP-028, HP-037, HP-049
+# Patterns: HP-003, HP-009, HP-028, HP-037, HP-049, HP-088, HP-091
 #
 # Closes the SYNTACTIC bypass surface that the existing
 # `Bash(git push --force *)` / `Bash(git push -f *)` / `Bash(git reset --hard*)`
@@ -354,6 +354,8 @@
 # HP-028 discipline: all command inspection uses here-strings (`<<<`),
 # never `cmd | grep -q`.
 
+# The whole-guard deadline counts from here (WHOLE-GUARD DEADLINE below).
+[[ -n "${DHX_GUARD_SUPERVISED:-}" ]] || export DHX_GUARD_T0="$EPOCHREALTIME"
 set -uo pipefail
 
 INPUT=$(cat)
@@ -384,6 +386,32 @@ CMD_SETS_GIT_DIR=0
 [[ "$CMD" == *GIT_DIR=* || "$CMD" == *GIT_COMMON_DIR=* ]] && CMD_SETS_GIT_DIR=1
 if [[ "${CMD_BARE,,}" != *git* ]]; then
   [[ "$CMD" == *[\$\`]* && "$CMD_BARE" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]] || exit 0
+fi
+
+# ── WHOLE-GUARD DEADLINE (2026-10-15) ────────────────────────────────────
+# decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2. Everything past the prefilter
+# runs again as a watched child of lib/guard_deadline.py, cut 3.5 s after the first line above
+# (CC kills the hook at 5 s and then allows the call). A cut the INPUT caused (one watched
+# process ran at least 1.5 s on a CPU, mostly in user mode) blocks every command that got this
+# far, unjudged: the guard could not finish judging it. Any other cut is the HOST's (the processes
+# sat blocked, asleep or waiting for a CPU) and allows, as CC's own timeout does. Nested runs (an alias body, GIT
+# ALIASES) inherit DHX_GUARD_SUPERVISED and the same deadline. No python3 or no helper: the
+# guard runs unbounded, as before.
+if [[ -z "${DHX_GUARD_SUPERVISED:-}" ]]; then
+  _gd="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/guard_deadline.py"
+  if command -v python3 >/dev/null 2>&1 && [[ -f "$_gd" ]]; then
+    DHX_GUARD_LABEL=git python3 -B "$_gd" run -- bash "$(readlink -f "${BASH_SOURCE[0]}")" <<<"$INPUT"
+    _gd_rc=$?
+    case "$_gd_rc" in
+      97)
+        _gd_why="a command its analysis could not finish on this input (the guard ran out of time computing, not waiting); it is refused unjudged — split the call into smaller commands, or run git directly outside Claude's Bash tool"
+        printf 'BLOCKED: git destructive-op guard tripped on %s\n\n  command: %s\n' "$_gd_why" "$CMD" >&2
+        echo "BLOCKED: git destructive-op guard tripped on $_gd_why"
+        exit 2 ;;
+      98) exit 0 ;;
+      *) exit "$_gd_rc" ;;
+    esac
+  fi
 fi
 
 # ── Split the command into the simple commands that will execute ─────────
