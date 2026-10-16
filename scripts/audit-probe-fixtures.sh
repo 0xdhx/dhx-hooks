@@ -657,6 +657,11 @@ for p in "${PROBES[@]}"; do
       line="UNVERIFIED $p: timed out or left no trace (R rc=$rrc, T rc=$trc, M rc=$mrc)"; unver=1
     elif mline=$(m_verdict "$o") && [ -n "$mline" ]; then
       line="RED $p: pass M (mkdir fails): $mline"; red=1
+    # A swallowed setup is RED before any spawner skip: the failed mktemp and the exit 0 are both
+    # observed whatever else the case reached, as the decision table orders it (round 3 of cross-repo's
+    # close review of its audit brief, 2026-10-16: a dialing case read `skip`).
+    elif [ "$rrc" = 0 ] && [ -z "${ALLOW[$p]:-}" ] && [ "${count:-0}" -gt 0 ]; then
+      line="RED $p: exit 0 under rotmp although it runs $count mktemp call(s) — a failed setup was swallowed"; red=1
     elif dial=$(trap_note "$o") && [ -n "$dial" ]; then line=$(trapskip "$p" "$dial")
     elif [ "$rrc" = 0 ]; then
       if [ -n "${ALLOW[$p]:-}" ]; then line="ok $p: exit 0 under rotmp, allowlisted — ${ALLOW[$p]}"
