@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # probe-gh-issue-write.sh
+# SUITE_TIMEOUT: 90  (171 cells; the deadline cells wait out a cut or a stalled read on purpose — D1–D3 a 2.0 s seam cut, O1/O2 and B1 a 4.2 s timed read, B2 the 4.6 s backstop: 33.9 s standalone at load ~19, 2026-10-16, past the 30 s default; the hermetic tier killed it there)
 #
 # Regression probe for dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh
 # (PreToolUse:Bash HARD DENY for foreign-repo upstream writes — D-12, 2026-07-21).
@@ -897,6 +898,37 @@ _owner_stall "[O1] deadline: the same call with the origin read stalled -> silen
   "$(_json s1 "$GH $ISSUE $COMMENT 5 --body x" "$FOREIGN_REPO")"
 _owner_stall "[O2] deadline: a foreign write the text names, origin read stalled -> still deny" "deny" 1 \
   "$(_json s1 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")"
+# [B0]-[B2]: the bypass branch past the timed reads (close review round 2, 2026-10-16: a FIFO audit log
+# held the hook past 6 s, rc 124). The audit read is timed to 4.2 s and a cut read is empty -> deny; any
+# step no timer covers is cut by the whole-hook backstop at 4.6 s -> allow. B2 stalls `date` (the
+# window-age read) with a PATH shim. Each cell has its own CLAUDE_CONFIG_DIR: the shared log above
+# carries [16]-[35d]'s state. Each must answer inside 4.8 s; 77bf25ae's hook times out on B1 and B2.
+_BCFG="$TMP/bcfg"; _BSHIM="$TMP/bshim"
+mkdir -p "$_BCFG/dhx-tools" "$_BSHIM" && printf '#!/bin/sh\nexec sleep 30\n' > "$_BSHIM/date" && chmod +x "$_BSHIM/date" \
+  || { echo "FAIL fixture setup: bypass-stall dirs"; exit 1; }
+_bypass_stall() {  # $1 label, $2 expected, $3 audit (fifo|open), $4 date (real|stalled)
+  local out rc s e got log="$_BCFG/dhx-tools/upstream-bypass.log" path="$PATH"
+  rm -f "$log"
+  if [[ $3 == fifo ]]; then mkfifo "$log"
+  else printf '%s\tsession=b1\tcwd=/tmp/probe\treason=probe window\n' "$(date -Is)" > "$log"; fi
+  touch "$_BCFG/dhx-tools/.upstream-bypass-b1"
+  [[ $4 == stalled ]] && path="$_BSHIM:$PATH"
+  s=$EPOCHREALTIME
+  out=$(printf '%s' "$(_json b1 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" \
+        | CLAUDE_CONFIG_DIR="$_BCFG" PATH="$path" timeout 6 bash "$HOOK" 2>/dev/null); rc=$?
+  e=$EPOCHREALTIME
+  if [[ $rc == 124 ]]; then got=timeout
+  elif [[ -z "$out" ]]; then got=silent
+  elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
+  else got=malformed; fi
+  awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }' \
+    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"
+  rm -f "$log"
+  _assert "$1" "$2" "$got"
+}
+_bypass_stall "[B0] control: an open audited window, date real -> silent (window consumed)" "silent" open real
+_bypass_stall "[B1] deadline: the audit log a FIFO nobody writes -> the timed read is empty -> deny" "deny" fifo real
+_bypass_stall "[B2] deadline: a step no timer covers stalls (date) -> the whole-hook backstop allows" "silent" open stalled
 GLOB_CWD="$TMP/glob-cwd"
 mkdir -p "$GLOB_CWD/repos/open-gsd/gsd-core/issues/1/comments" \
   || { echo "FAIL fixture setup: glob cwd $GLOB_CWD"; exit 1; }

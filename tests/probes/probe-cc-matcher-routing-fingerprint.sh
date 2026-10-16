@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # probe-cc-matcher-routing-fingerprint.sh
+# SUITE_TIMEOUT: 90  (59 cells: 15.8 s standalone at load ~23, 2026-10-16; red in the hermetic tier at load 50-60 under the 30 s default)
 #
 # SAFE_FOR_LIVE: yes   (reads ~/.local/share/claude/versions/* as bytes, never executes them;
 #   hermetic cells run on the committed fixture and mktemp copies; --record appends one row to

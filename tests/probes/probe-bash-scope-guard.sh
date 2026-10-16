@@ -128,9 +128,13 @@ reset_repo() {
 # catching a cost regression. The guard's deadline helper writes what it measured to DHX_GUARD_TRACE:
 # a run that finished reports the whole guard's CPU; a run the 3.5 s wall cut ended (a loaded host)
 # reports only a partial count, so the extraction is then measured again by CPU time, unbounded.
-# CPU does not grow with run-queue wait, so load does not redden the cell. Bounds: twice the CPU measured
-# 2026-10-15 on HEAD f4fde610 + brief 2's C18 at load ~12 (floor 0.5 s); the 349 KB cell is 1.59 s, and
-# HEAD's own lib takes the same 1.4-1.5 s to extract it (its comment's ~0.4 s predates brief 1).
+# Run-queue wait does not add CPU, but a saturated host still inflates it (shared caches and SMT
+# siblings): the 9,100-link cell read 1.009 s against its 1.0 bound at load 128 and reddened the
+# hermetic tier for every hooks commit. Each call site's figure is twice the CPU measured 2026-10-15 on
+# HEAD f4fde610 + brief 2's C18 at load ~12 (floor 0.5 s), and _expect_cost applies COST_SLACK on top,
+# so the bound is three times the calm figure — still a tooth for a 3x cost regression (2026-10-16).
+# The 349 KB cell is 1.59 s calm, and HEAD's own lib takes the same 1.4-1.5 s to extract it.
+COST_SLACK=1.5
 # A cut the deadline helper ruled a host stall allows by rule (fail-open, as CC's own timeout does),
 # so a cell judging a real input under load passes on that allow — printed with the trace — and
 # fails on any other allow: one after a finished run or an input-caused cut is the defect.
@@ -150,7 +154,7 @@ _expect_judged() {  # label cwd cmd [ERE…] — deny, or allow only on a host-s
   _stall_allowed "$1" || _check deny "$@"
 }
 _expect_cost() {  # max-cpu-seconds deny|allow label cwd cmd [ERE…]
-  local max="$1"; shift
+  local max; max=$(awk -v m="$1" -v k="$COST_SLACK" 'BEGIN { printf "%.2f", m * k }'); shift
   _run_traced "$3" "$4"
   _stall_allowed "$2" || _check "$@"
   local line out cpu how

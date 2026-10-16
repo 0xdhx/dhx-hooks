@@ -184,8 +184,14 @@ set -euo pipefail
 # soft mode with extra steps. Widening this list is a reviewable commit.
 OWN_OWNERS="0xdhx"
 
-# The whole-guard deadline counts from here (api_scope below; dhx/lib/guard_deadline.py).
-[[ -n "${DHX_GUARD_SUPERVISED:-}" ]] || export DHX_GUARD_T0="$EPOCHREALTIME"
+# The whole-guard deadline counts from here (api_scope below; dhx/lib/guard_deadline.py). The
+# backstop's body run (DHX_GH_BODY, below) keeps its parent's clock.
+[[ -n "${DHX_GUARD_SUPERVISED:-}${DHX_GH_BODY:-}" ]] || export DHX_GUARD_T0="$EPOCHREALTIME"
+# Seconds left until $1 s after T0, floor 0.05: every timer below reads this one clock.
+_gd_until() {
+  awk -v t0="${DHX_GUARD_T0:-}" -v now="$EPOCHREALTIME" -v at="$1" \
+    'BEGIN { r = (t0 == "" ? 2 : t0 + at - now); if (r < 0.05) r = 0.05; printf "%.2f", r }'
+}
 INPUT=$(cat)
 
 # jq absent -> defensive no-op (cannot parse stdin)
@@ -210,6 +216,25 @@ if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 # Sibling with the identical defect, fixed in the same commit: dhx/dhx-worktree-bash-guard.sh.
 CWD=$(jq -r '.cwd // ""'                <<<"$INPUT" 2>/dev/null || true)
 CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || true)
+
+# Every arm below needs `gh` then whitespace after a non-word character (the verb arm's repo flag
+# starts with whitespace too), so a command without one can match nothing: allow before any cost.
+_gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
+[[ $CMD =~ $_gh_re ]] || exit 0
+# --- The whole-hook deadline backstop (2026-10-16, close review round 2) ---
+# The hook runs its own body as a child under `timeout` to 4.6 s after its first line — after the
+# helper's 4.5 s verdict limit and the timed reads below, before CC's 5 s hook kill. Close review
+# round 2 found a step past the timed ones (the bypass audit read, a FIFO) holding the hook to 6 s;
+# timing each step proves only the steps someone thought of, so the bound is on the whole body. A
+# body cut there is a host stall: allow (operator, 2026-10-16: "Stall allows" — the same allow CC's
+# own timeout gives, now inside the deadline). Without `timeout` the body runs in-process, as before.
+if [[ -z "${DHX_GH_BODY:-}" ]] && command -v timeout >/dev/null 2>&1; then
+  _bs_rc=0  # captured through `||`: a bare failing assignment exits under `set -e`
+  _bs_out=$(DHX_GH_BODY=1 timeout -k 0.1 "$(_gd_until 4.6)" bash "${BASH_SOURCE[0]}" <<< "$INPUT") || _bs_rc=$?
+  case $_bs_rc in 124|137) exit 0 ;; esac
+  [[ -z "$_bs_out" ]] || printf '%s\n' "$_bs_out"
+  exit "$_bs_rc"
+fi
 
 # --- Match: gh issue|pr MUTATION verb (token-anchored) OR gh api write-method to an
 #     issue/PR thread OR a gh api graphql MUTATION (widened 2026-08-03 — see header) ---
@@ -484,10 +509,8 @@ OWNERS+=$'\n'$(grep -oE 'github\.com/[A-Za-z0-9_.-]+/' <<< "$CMD" 2>/dev/null \
 ORIGIN_STALLED=0
 if [ -n "$CWD" ] && [ -d "$CWD" ]; then
   if command -v timeout >/dev/null 2>&1; then
-    _gd_left=$(awk -v t0="${DHX_GUARD_T0:-}" -v now="$EPOCHREALTIME" \
-      'BEGIN { r = (t0 == "" ? 2 : t0 + 4.2 - now); if (r < 0.05) r = 0.05; printf "%.2f", r }')
     _gd_rc=0  # captured through `||`: the hook runs under `set -e`, and a bare failing assignment exits it
-    ORIGIN=$(timeout -k 0.1 "$_gd_left" git -C "$CWD" remote get-url origin 2>/dev/null) || _gd_rc=$?
+    ORIGIN=$(timeout -k 0.1 "$(_gd_until 4.2)" git -C "$CWD" remote get-url origin 2>/dev/null) || _gd_rc=$?
     case $_gd_rc in 124|137) ORIGIN=""; ORIGIN_STALLED=1 ;; esac
   else
     ORIGIN=$(git -C "$CWD" remote get-url origin 2>/dev/null || true)
@@ -560,8 +583,12 @@ if [ -n "$SESSION_ID" ]; then
     # awk compares WHOLE TAB-SEPARATED FIELDS, so a session id that is a strict prefix of
     # another cannot match it, and no part of the id is ever treated as a regex -- which a
     # `grep -E` alternation over an interpolated id would have done.
-    # awk absent, or no event for this session -> empty -> deny (fail-closed).
-    LAST_EVENT=$(awk -F'\t' -v s="$SESSION_ID" '
+    # awk absent, or no event for this session -> empty -> deny (fail-closed). The read is host
+    # I/O, timed to 4.2 s after the first line (close review round 2: a FIFO audit log held the
+    # hook past 6 s); a read cut there is empty too -> deny, before the backstop's allow.
+    _au_to=()
+    command -v timeout >/dev/null 2>&1 && _au_to=(timeout -k 0.1 "$(_gd_until 4.2)")
+    LAST_EVENT=$("${_au_to[@]}" awk -F'\t' -v s="$SESSION_ID" '
       { hit = 0
         for (i = 1; i <= NF; i++) {
           if      ($i == "session="     s) { hit = 1; kind = "open" }

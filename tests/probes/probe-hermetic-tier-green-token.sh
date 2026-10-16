@@ -1,5 +1,6 @@
 #!/bin/bash
 # probe-hermetic-tier-green-token.sh
+# SUITE_TIMEOUT: 90  (36 cells: 13.3 s standalone at load 46-55, 2026-10-16; timed out at the 30 s default inside the hermetic tier that night)
 #
 # SAFE_FOR_LIVE: yes  (every case runs inside a throwaway `git init` repo under
 #                      mktemp carrying COPIES of the gate + the REAL run-probes.sh
