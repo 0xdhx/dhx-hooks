@@ -464,6 +464,9 @@ snap() {
   echo "== CONFIG"; git -C "$c" config --local --list
   echo "== STATUS"; git -C "$c" status --porcelain=v1 --untracked-files=all
   echo "== CACHED"; git -C "$c" diff --cached
+  # every index entry with its flag tag, mode, object and stage: `diff --cached` and `status` never
+  # show an assume-unchanged or skip-worktree flip, which is still a write into the index.
+  echo "== INDEX"; git -C "$c" ls-files -s -v
   echo "== WORKTREE"; git -C "$c" diff
   echo "== UNTRACKED"; ( cd "$c" && git ls-files -o --exclude-standard -z | xargs -0 -r sha256sum )
   # git-ignored files too: a write under an ignored path (a checkout's tmp/, say) is a write into
@@ -500,8 +503,19 @@ ASSERT_RE=${ASSERT_ARG:-'^[[:space:]]*(OK|PASS|ok|✓|✔)([^[:alnum:]]|$)|^\[?P
 # --assert-re) says: `PASS: 0 assertions` matched the bare-PASS alternative and counted a probe that
 # checked nothing as asserting (close review of cross-repo's audit brief, 2026-10-15). A verdict that
 # reports an assertion's zero RESULT (`OK: 0 findings`) is not a tally and still counts.
-ZERO_TALLY_RE='(^|[^0-9])0 (passed|assertions?|checks? (ran|passed)|tests? (ran|passed))([^[:alnum:]]|$)|PASS(ED)?[[:space:]]*[:=][[:space:]]*0([^0-9]|$)'
-asserts_in() { local kept; kept=$(grep -vE "$ZERO_TALLY_RE" "$1"); grep -qE "$ASSERT_RE" <<<"$kept"; }
+# Tally nouns: what a count of checks is a count OF. A zero (any run of 0s) before one, or a bare
+# `PASS: 0` / `OK: 0`, is a ZERO tally; a line carrying one is dropped unless it also carries a nonzero
+# tally (`PASS: 5 tests, 0 cases skipped` stays). `N passed` and `N assertions` (N > 0) are markers
+# under any ASSERT_RE, so a bare count line counts (round 2 of the same review, 2026-10-16).
+TALLY_NOUNS='passed|pass(es)?|assertions?|asserts?|checks?|tests?|cases?|probes?'
+ZERO_TALLY_RE="(^|[^0-9])0+[[:space:]]*(${TALLY_NOUNS})([^[:alnum:]]|\$)|(PASS(ED)?|OK|ok)[[:space:]]*[:=][[:space:]]*0+[[:space:]]*\$"
+ANY_NONZERO_TALLY_RE="(^|[^0-9])0*[1-9][0-9]*[[:space:]]*(${TALLY_NOUNS})([^[:alnum:]]|\$)"
+NONZERO_COUNT_RE='(^|[^0-9])0*[1-9][0-9]*[[:space:]]*(passed|assertions?)([^[:alnum:]]|$)'
+asserts_in() {
+  local kept
+  kept=$(grep -vE "$ZERO_TALLY_RE" "$1"; grep -E "$ZERO_TALLY_RE" "$1" | grep -E "$ANY_NONZERO_TALLY_RE")
+  grep -qE "$ASSERT_RE|$NONZERO_COUNT_RE" <<<"$kept"
+}
 
 audit_one() {
   # Separate statements: in `local p="$1" o="$OUT/$p"` every word is expanded BEFORE local
