@@ -1592,7 +1592,37 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       const evO = [BASH, ['c', 100, 101], w(101, 'declare -p PS4', S1), ['e', 101, 0], ...ev.slice(1)];
       eq(runW('( declare -p PS4 ); . ./lib.sh; env git --version', [[['declare', '-p', 'PS4']], [['.', './lib.sh']]], WO(evO)), ['miss-exec:git'],
         'PS4 gap: a PS4 named only in another pid leaves the write order on for this shell (its literal `env git` reports)');
-      // With no record naming PS4 (set through a nameref whose target no record names: close review round 4),
+      // A nameref declaration may set PS4 too (PS4 nameref row, 2026-10-16): xtrace prints the nameref's own name,
+      // never its target, so `read r < ptr; declare -n r; r='$(…)'"$r"` sets PS4 with no record naming it — and the
+      // fork took the sourced null-body call's record (git hidden). Any nameref declaration makes its shell a gap.
+      const NRV = "r='$([[ -f ready ]] && exec env git --version >/dev/null; :)+'";
+      const NRC = [[['read', 'r']], [['declare', '-n', 'r']], [['.', './lib.sh']], [[':']]];
+      const evNR = [BASH, w(100, 'read r'), w(100, 'declare -n r'), w(100, NRV), ...evAC.slice(2)];
+      eq(runW(". ./lib.sh; :", NRC, WO(evNR)), ['miss-exec:git'], 'PS4 nameref: a shell that declared a nameref is a trace gap — its untraced PS4 fork is judged');
+      eq(TW(WO(evNR)).t.unresolved.get(102), { why: 'ps4' }, 'PS4 nameref: the launch table ties none of the nameref shell\'s records to its child (cause `ps4`)');
+      eq(runW(". ./lib.sh; :", NRC, WO(evNR, { writes: false })), ['miss-exec:git'], 'PS4 nameref: without the writes (the record-order reading) — judged too');
+      // A target exempts it unless a `for` header loops over its name: bash points a nameref `for` variable at each
+      // word, and the header prints unexpanded (`for r in $(< ptr)` retargets `r` to PS4) — in the log or by its write.
+      const evNF = [BASH, w(100, 'declare -n r=q'), w(100, 'for r in $(< ptr)'), w(100, NRV), ...evAC.slice(2)];
+      eq(TW(WO(evNF)).t.unresolved.get(102), { why: 'ps4' }, 'PS4 nameref: a nameref with a target that a `for` header loops over is a gap');
+      const evNW = [BASH, w(100, 'declare -n r=q'), w(100, 'for r in $(< ptr)', P, '/dev/null'), w(100, NRV), ...evAC.slice(2)];
+      eq(TW(WO(evNW)).t.unresolved.get(102), { why: 'ps4' }, 'PS4 nameref: the same with the `for` header sent to /dev/null (read by its write)');
+      eq(runW(". ./lib.sh; :", NRC, WO([BASH, w(100, 'declare -n r=q'), w(100, NRV), ...evAC.slice(2)])), [],
+        'PS4 nameref: control — a nameref with a fixed target (no `for` over it) is no gap: the fork takes the sourced call\'s record');
+      // A nameref declaration that never reached the log counts by its write.
+      const evNS = [BASH, w(100, 'declare -n r', P, '/dev/null'), w(100, NRV), ...evAC.slice(2)];
+      eq(TW(WO(evNS)).t.unresolved.get(102), { why: 'ps4' }, 'PS4 nameref: a nameref declaration that went to /dev/null makes its shell a gap all the same');
+      eq(runW(". ./lib.sh; :", NRC, WO([BASH, w(100, 'read r'), w(100, 'declare -i r'), w(100, NRV), ...evAC.slice(2)])), [],
+        'PS4 nameref: control — a `declare -i` (no nameref) leaves the fork the sourced call\'s record');
+      eq(runW(". ./lib.sh; declare -n r", [[['.', './lib.sh']], [['declare', '-n', 'r']]], WO([...evB.slice(0, -1), w(100, 'declare -n r')])), [],
+        'PS4 nameref: a fork cloned before the nameref declaration keeps its launch record');
+      eq([['declare', '-n', 'r'], ['local', '-n', 'l'], ['typeset', '-gn', 't'], ['builtin', 'declare', '-nr', 'z'], ['declare', '-i', '-n', '--', 'r'], ['declare', '-n', 'r='],
+        ['local', '-n', 'a=b', 'c'], ['declare', '-p', 'PS4'], ['declare', '-n', 'r=q'], ['declare', '-n'], ['declare', '-a', 'n'], ['declare', '--', '-n'], ['readonly', '-n', 'r'],
+        ['declare', '-i', 'x']].map((x) => A.maySetPs4(x)), [true, true, true, true, true, true, true, true, false, false, false, false, false, false],
+      'PS4 nameref: maySetPs4 reads a nameref operand with no or an empty target (`-n` in any option word of declare / typeset / local), never a fixed target, an operand `-n` or `readonly -n`');
+      eq([A.maySetPs4(['declare', '-n', 'r=q'], new Set(['r'])), A.maySetPs4(['declare', '-n', 'r=q'], new Set(['s']))], [true, false],
+        'PS4 nameref: maySetPs4 reads a fixed-target nameref a `for` header loops over (`forNames`) as a setter');
+      // With no record that may set PS4 (none at all: close review round 4's nameref shape before the 2026-10-16 row),
       // the order's tie hands the untraced fork the sourced call's record — and compare still reports git,
       // because it reports what either reading finds (the launch channel can add a finding, never remove one).
       const ev4 = ev3.filter((e, i) => i !== 1);
@@ -2011,6 +2041,10 @@ async function sandboxSections() {
         ['ps4-exec-bash-script', 'PS4=\'$(:)\'"$PS4"; bash -c \'. ./lib.sh; :\'; :', 'env git --version\n', 'script', 'control — the file\'s own `env git` in a `bash -c` the gap shell forked (an exec\'d bash sets PS4 afresh)'],
         ['ps4-exec-in-place-script', 'PS4=\'$(:)\'"$PS4"; exec bash -c \'. ./lib.sh; :\'', 'env git --version\n', 'script', 'control — the file\'s own `env git` after the setter exec\'d `bash -c` in place (close review round 1)'],
         ['ps4-other-pid', '( declare -p PS4 >/dev/null ); . ./lib.sh; env git --version; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` after a sourced null-body call, with PS4 named only in an earlier subshell (the write order stays on)'],
+        // A nameref declaration may set PS4 with no record naming it (PS4 nameref row, 2026-10-16).
+        ['ps4-nameref-for', 'declare -n r=q; for r in $(< ptr); do r=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$r"; done; . ./lib.sh; :', 'env(){ > nullfn.out; }; env git --version; > ready\n', true, 'a PS4 `$( )` set through a nameref a `for` header retargeted from a file', 'lib.sh', [['file', 'ptr', 'PS4\n']]],
+        ['ps4-nameref-ctl', 'read r < ptr; declare -a r; . ./lib.sh; :', 'env git --version\n', 'script', 'control — a `declare -a` (no nameref) leaves the file\'s own `env git` `script`', 'lib.sh', [['file', 'ptr', 'PS4\n']]],
+        ['ps4-nameref-target-ctl', '. ./lib.sh; :', 'f(){ local -n out=$1; out=1; }; f x; env git --version\n', 'script', 'control — a sourced helper\'s fixed-target `local -n out=$1` leaves the file\'s own `env git` `script`'],
         // A `case` clause that forks before its first record (case-header row, 2026-10-15): the child writes the
         // inherited header with its parent's marker; that copy is dropped from the parent's order.
         ['wo-case-subshell', '. ./lib.sh; case x in x) ( : ); env git --version;; esac; :', 'env(){ > nullfn.out; }; env git --version; unset -f env\n', true, 'a literal `env git` after a `( : )` in a `case` clause, after a sourced null-body `env` call (the case-header brief\'s string)'],
@@ -2048,6 +2082,20 @@ async function sandboxSections() {
           const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
           const fine = JSON.stringify(got) === JSON.stringify(['miss-exec:git']);
           ok(fine && !r.harnessError, `PS4 gap (real bash): ${what}${fine ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+        }
+      }
+      // The nameref brief's acceptance criterion verbatim (PS4 nameref row, 2026-10-16): PS4 set through a
+      // nameref whose target came from a file reports exactly `miss-exec:git` (hidden before: no record names PS4).
+      {
+        const NR = 'read r < ptr; declare -n r; r=\'$([[ -f ready ]] && exec env git --version >/dev/null; :)\'"$r"; . ./lib.sh; :';
+        for (const [id, lib, what] of [
+          ['ps4-nameref-exact', 'env(){ > nullfn.out; }; env git --version; > ready\n', 'the nameref brief\'s string reports exactly `miss-exec:git`'],
+          ['ps4-nameref-script', 'env(){ > nullfn.out; }; env git --version; > ready; env git --version\n', 'the same with lib.sh\'s own later `env git --version` reports nothing new'],
+        ]) {
+          const r = await O.runCase(st.filter, minus(id, ['git']), { c: NR, fixtures: [['file', 'lib.sh', lib], ['file', 'ptr', 'PS4\n']] }, 5);
+          const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+          const fine = JSON.stringify(got) === JSON.stringify(['miss-exec:git']);
+          ok(fine && !r.harnessError, `PS4 nameref (real bash): ${what}${fine ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
         }
       }
       // A bash that traces nothing (bash-run-as-sh row, 2026-10-14): argv[0] `sh`, posix or privileged

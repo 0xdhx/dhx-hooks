@@ -328,6 +328,35 @@ function xtraceWords(s) {
   return words;
 }
 
+// A record that may set PS4 (launchPass's PS4 trace gap, PS4 nameref row, 2026-10-16): its words name
+// PS4, or it declares a nameref whose target no record need show — `declare` / `typeset` / `local`
+// with an option word holding `n` (`-n`, `-gn`, `-nr`; `readonly -n` makes none) and an operand with
+// no target (`declare -n r`: the target is r's value, read from a file in `read r < ptr; declare -n
+// r; r='$(…)'"$r"`), an empty one, or one whose name a `for` header in the case loops over
+// (`forNames`): bash points a nameref that is a `for` variable at each word in turn, and xtrace
+// prints the header unexpanded (`declare -n r=q; for r in $(< ptr)`). A nameref's target is
+// otherwise fixed: assignment, `read`, `select` and `declare r=…` write the target (bash 5.2.21), and
+// a target naming PS4 is in the words. `${!x:=…}` assigns only an unset PS4, and unsetting it takes
+// a record naming PS4 or a nameref. Wide where cheap: a later `+n` is ignored, and the command word
+// may sit anywhere in the record (`builtin declare -n r`).
+const NAMEREF_DECL = new Set(['declare', 'typeset', 'local']);
+function maySetPs4(words, forNames = new Set()) {
+  if (words.some((x) => x.includes('PS4'))) return true;
+  for (let i = 0; i < words.length; i++) {
+    if (!NAMEREF_DECL.has(words[i])) continue;
+    let j = i + 1;
+    let ref = false;
+    for (; j < words.length && /^[-+]./.test(words[j]) && words[j] !== '--'; j++) if (/^-[A-Za-z]*n/.test(words[j])) ref = true;
+    if (!ref) continue;
+    if (words[j] === '--') j++;
+    for (; j < words.length; j++) {
+      const eq = words[j].indexOf('=');
+      if (eq < 0 || eq === words[j].length - 1 || forNames.has(words[j].slice(0, eq))) return true;
+    }
+  }
+  return false;
+}
+
 function parseXtrace(text) {
   const recs = [];
   // Markers are found ANYWHERE: a record can land between two chunks of another's line.
@@ -725,25 +754,32 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
   // took the record before it: a sourced call record that launched nothing (`env(){ > f; }; env git
   // --version`), first in its exact-argv queue and last written before the clone. Read as `script`,
   // git hid — by the record order and by the write order alike. So a shell that may have set PS4 is
-  // read as a trace gap: a pid that printed a record naming PS4 (xtrace prints words after expansion,
-  // so `declare "$v=…"`, `printf -v`, `read`, an `eval` body and a `local` show it too; in the log or
-  // not, by its write) is in the gap from that record's write until its next exec (an exec'd bash
+  // read as a trace gap: a pid that printed a record that may set PS4 (`maySetPs4`: one naming PS4 —
+  // xtrace prints words after expansion, so `declare "$v=…"`, `printf -v`, `read`, an `eval` body and
+  // a `local` show it too — or one declaring a nameref whose target no record need show: none, or a
+  // `for` loop's variable; in the log or not, by its write) is in the gap from that record's write
+  // until its next exec (an exec'd bash
   // loads the prelude, which sets PS4 afresh), and every fork image that inherits that PS4 is too: a
   // child cloned in the gap, and recursively a child such a fork image cloned before its own first
-  // exec. Where a record naming PS4 has no write strace saw (its place unknown), the pid is in the
+  // exec. Where such a record has no write strace saw (its place unknown), the pid is in the
   // gap at any time, as an `xtraceOff` gap is. A child cloned in the gap (`ps4Kids`) takes none of
   // its parent's records: judged, cause `ps4`. Read wide on purpose — any record naming PS4, harmless
   // or not (`declare -p PS4`, `PS4='+ ' bash -x f`): a gap costs a false finding at worst, a missed
-  // one hides git. Residual: PS4 set where no record names it (a nameref whose target no record
-  // shows: `read r < ptr; declare -n r; r='$(…)'`).
+  // one hides git. A nameref with a fixed target is no gap (`local -n out=$1` in a sourced helper).
+  // Each write's records as words (marker dropped), for the nameref reading: only a record that can
+  // declare a nameref or open a `for` loop is split.
+  const MARK1 = new RegExp(`^(?:${MARK.source})`);
+  const writtenWords = (st.writes || []).map((w) => w.texts.filter((t) => /\b(?:declare|typeset|local|for)\b/.test(t))
+    .map((t) => xtraceWords(t.replace(MARK1, ''))));
+  const forNames = new Set([...xt.map((r) => r.words), ...writtenWords.flat()].filter((x) => x[0] === 'for' && x.length > 1).map((x) => x[1]));
   const ps4Named = new Map();
-  for (const r of xt) if (r.words.some((x) => x.includes('PS4'))) ps4Named.set(r.pid, (ps4Named.get(r.pid) || 0) + 1);
-  // pid → the strace positions of the writes naming PS4 that carry its marker (or that it wrote).
+  for (const r of xt) if (maySetPs4(r.words, forNames)) ps4Named.set(r.pid, (ps4Named.get(r.pid) || 0) + 1);
+  // pid → the strace positions of the writes holding a record that may set PS4 that carry its marker (or that it wrote).
   const ps4At = new Map();
-  for (const w of st.writes || []) {
-    if (!w.ps4) continue;
+  (st.writes || []).forEach((w, k) => {
+    if (!w.ps4 && !writtenWords[k].some((x) => maySetPs4(x, forNames))) return;
     for (const m of new Set([w.pid, ...w.marks])) (ps4At.get(m) || ps4At.set(m, []).get(m)).push(w.at);
-  }
+  });
   const execBetween = (pid, from, to) => { const q = st.procs.get(pid); return !!q && q.execs.some((x) => x.ok && x.at > from && x.at < to); };
   const ps4Gap = (pid, at) => {
     const ats = ps4At.get(pid) || [];
@@ -1853,7 +1889,7 @@ const SKIPPED_RE = /^bash: (?:-c: )?(?:line \d+: )?(?:[^:\n]+: (?:No such file o
 // without them (the record-order rules alone), and reports a finding either reading found (fd-247
 // write-order launch row, close review round 4, 2026-10-15). The order is exact only for a fork that
 // HAS a record, and a string can fork with none anywhere — a `$( )` in PS4, which bash expands with
-// xtrace off, set even through a nameref whose target no record names — so a launch tie the order made
+// xtrace off — so a launch tie the order made
 // can hand such a fork a record the record-order rules never offered and hide git. Four review rounds
 // each found another way in; the union closes the class by construction: the launch channel can add a
 // finding (a missed call's record no longer lends itself to a later literal) and never remove one.
@@ -1996,6 +2032,6 @@ function compareOnce({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', 
     runtimeCount: observed.filter((o) => o.origin === 'runtime').length || undefined };
 }
 
-module.exports = { launchSources, attribution, decode, parseStrace, parseXtrace, xtraceWords, imageAt, origin, nestedMountNs, shellMode, shellBody, recordCommand, compare,
+module.exports = { launchSources, attribution, decode, parseStrace, parseXtrace, xtraceWords, maySetPs4, imageAt, origin, nestedMountNs, shellMode, shellBody, recordCommand, compare,
   runtimeContext, markRuntime, shellImages, functionDefs, inTrap, shimRecords, shimBypass,
   safeDevice, NOT_STRAIGHT, SHELLISH, EXT_WRAPPERS };
