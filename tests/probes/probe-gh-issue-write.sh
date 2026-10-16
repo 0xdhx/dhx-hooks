@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-gh-issue-write.sh
-# SUITE_TIMEOUT: 90  (171 cells; the deadline cells wait out a cut or a stalled read on purpose — D1–D3 a 2.0 s seam cut, O1/O2 and B1 a 4.2 s timed read, B2 the 4.6 s backstop: 33.9 s standalone at load ~19, 2026-10-16, past the 30 s default; the hermetic tier killed it there)
+# SUITE_TIMEOUT: 90  (176 cells; the deadline cells wait out a cut or a stalled read on purpose — D1–D3 a 2.0 s seam cut, O1/O2 and B1 a 4.2 s timed read, B2/B4 the 4.6 s backstop, B6 the 4.7 s read deadline: 33.9 s standalone at 171 cells, load ~19, 2026-10-16, past the 30 s default — the hermetic tier killed it there; B3–B6 add ~10 s)
 #
 # Regression probe for dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh
 # (PreToolUse:Bash HARD DENY for foreign-repo upstream writes — D-12, 2026-07-21).
@@ -929,6 +929,62 @@ _bypass_stall() {  # $1 label, $2 expected, $3 audit (fifo|open), $4 date (real|
 _bypass_stall "[B0] control: an open audited window, date real -> silent (window consumed)" "silent" open real
 _bypass_stall "[B1] deadline: the audit log a FIFO nobody writes -> the timed read is empty -> deny" "deny" fifo real
 _bypass_stall "[B2] deadline: a step no timer covers stalls (date) -> the whole-hook backstop allows" "silent" open stalled
+# [B3]/[B4] (close review round 3, 2026-10-16): the backstop's budget came from `awk`, run before `timeout`
+# started, so a stalled `awk` held ca8011bc's hook to 6 s. Before the bound only builtins run now, and the
+# bound is started by absolute path. B3: `awk` alone stalls (no longer called at all -> the deny, fast).
+# B4: every binary the hook could reach on PATH stalls, `bash` and `timeout` included -> the backstop
+# allows inside 4.8 s. The harness's own timeout and bash are absolute paths, out of the shim's reach.
+_SHIM_ALL="$TMP/shim-all"; _SHIM_AWK="$TMP/shim-awk"
+mkdir -p "$_SHIM_ALL" "$_SHIM_AWK" || { echo "FAIL fixture setup: shim dirs"; exit 1; }
+for _b in awk jq cat timeout git date python3 node grep sed find bash sleep tail head tr cut; do
+  printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$_SHIM_ALL/$_b" && chmod +x "$_SHIM_ALL/$_b" \
+    || { echo "FAIL fixture setup: shim $_b"; exit 1; }
+done
+cp "$_SHIM_ALL/awk" "$_SHIM_AWK/awk" || { echo "FAIL fixture setup: shim awk"; exit 1; }
+_SHIM_BASH="$TMP/shim-bash"
+mkdir -p "$_SHIM_BASH" && cp "$_SHIM_ALL/bash" "$_SHIM_BASH/bash" || { echo "FAIL fixture setup: shim bash"; exit 1; }
+_path_stall() {  # $1 label, $2 expected, $3 shim dir
+  local out rc s e got
+  s=$EPOCHREALTIME
+  out=$(printf '%s' "$(_json b3 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" \
+        | PATH="$3:$PATH" /usr/bin/timeout 6 "$BASH" "$HOOK" 2>/dev/null); rc=$?
+  e=$EPOCHREALTIME
+  if [[ $rc == 124 ]]; then got=timeout
+  elif [[ -z "$out" ]]; then got=silent
+  elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
+  else got=malformed; fi
+  awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }' \
+    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"
+  _assert "$1" "$2" "$got"
+}
+_path_stall "[B3] deadline: a stalled awk on PATH -> the hook never calls it before the bound -> deny" "deny" "$_SHIM_AWK"
+_path_stall "[B4] deadline: every binary on PATH stalls (bash, timeout too) -> the backstop allows" "silent" "$_SHIM_ALL"
+# [B5]: the body is `$BASH` re-run, never a PATH `bash`: with only `bash` stalled the body still runs and
+# judges (a PATH lookup would sit out the bound and allow at 4.6 s instead).
+_path_stall "[B5] deadline: a stalled bash on PATH -> the body runs as \$BASH and still judges -> deny" "deny" "$_SHIM_BASH"
+# [B6]: the verdict deadline is kept by the hook's own shell (`read -t` on the body's pipe), not by the
+# `timeout` binary, so a `timeout` that never starts (a hung disk) cannot hold the hook either. An absolute
+# path cannot be shimmed without root and the hook takes no override for it (the soft-mode door), so this
+# cell runs a scratch copy whose timeout path names a binary that hangs. [B6a] pins that the copy changed.
+_B6="$TMP/b6-hook.sh"
+sed "s|for _c in /usr/bin/timeout /bin/timeout; do|for _c in $_SHIM_ALL/timeout; do|" "$HOOK" > "$_B6" \
+  || { echo "FAIL fixture setup: B6 copy"; exit 1; }
+_assert "[B6a] fixture: the B6 copy's timeout path is the hanging shim" "yes" \
+  "$(grep -qF "for _c in $_SHIM_ALL/timeout; do" "$_B6" && echo yes || echo no)"
+_b6() {
+  local out rc s e got
+  s=$EPOCHREALTIME
+  out=$(printf '%s' "$(_json b6 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" | /usr/bin/timeout 6 "$BASH" "$_B6" 2>/dev/null); rc=$?
+  e=$EPOCHREALTIME
+  if [[ $rc == 124 ]]; then got=timeout
+  elif [[ -z "$out" ]]; then got=silent
+  elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
+  else got=malformed; fi
+  awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }' \
+    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"
+  echo "$got"
+}
+_assert "[B6] deadline: the timeout binary never starts -> the shell's own read deadline allows" "silent" "$(_b6)"
 GLOB_CWD="$TMP/glob-cwd"
 mkdir -p "$GLOB_CWD/repos/open-gsd/gsd-core/issues/1/comments" \
   || { echo "FAIL fixture setup: glob cwd $GLOB_CWD"; exit 1; }

@@ -187,15 +187,71 @@ OWN_OWNERS="0xdhx"
 # The whole-guard deadline counts from here (api_scope below; dhx/lib/guard_deadline.py). The
 # backstop's body run (DHX_GH_BODY, below) keeps its parent's clock.
 [[ -n "${DHX_GUARD_SUPERVISED:-}${DHX_GH_BODY:-}" ]] || export DHX_GUARD_T0="$EPOCHREALTIME"
+# Everything from here to the backstop below is bash builtins only (close review round 3, 2026-10-16:
+# the backstop's budget came from `awk`, run before `timeout` started, and an `awk` that stalled held the
+# hook to 6 s). A stalled binary can only stall a process, so no process runs before the bound.
+# _gd_us <decimal seconds> <var> — sets var to integer microseconds; false when malformed.
+_gd_us() {
+  local v=${1/,/.} f
+  [[ $v =~ ^([0-9]+)(\.([0-9]*))?$ ]] || return 1
+  f=${BASH_REMATCH[3]}000000
+  printf -v "$2" '%d' $(( 10#${BASH_REMATCH[1]} * 1000000 + 10#${f:0:6} ))
+}
 # Seconds left until $1 s after T0, floor 0.05: every timer below reads this one clock.
 _gd_until() {
-  awk -v t0="${DHX_GUARD_T0:-}" -v now="$EPOCHREALTIME" -v at="$1" \
-    'BEGIN { r = (t0 == "" ? 2 : t0 + at - now); if (r < 0.05) r = 0.05; printf "%.2f", r }'
+  local now at t0 r
+  _gd_us "$EPOCHREALTIME" now && _gd_us "$1" at || { printf '2.0'; return; }
+  if _gd_us "${DHX_GUARD_T0:-}" t0; then r=$(( t0 + at - now )); else r=2000000; fi
+  (( r >= 50000 )) || r=50000
+  printf '%d.%06d' $(( r / 1000000 )) $(( r % 1000000 ))
 }
-INPUT=$(cat)
+# `timeout` by absolute path: a PATH lookup could resolve to a stalled one.
+_gd_to=""
+for _c in /usr/bin/timeout /bin/timeout; do [[ -x $_c ]] && { _gd_to=$_c; break; }; done
+IFS= read -r -d '' INPUT || true
 
 # jq absent -> defensive no-op (cannot parse stdin)
 if ! command -v jq >/dev/null 2>&1; then exit 0; fi
+# Every arm below needs the letters `gh`; JSON spells ASCII letters as themselves, so input without them
+# can match nothing: allow before any cost (the exact token test follows the parse, below).
+[[ $INPUT == *gh* ]] || exit 0
+# --- The whole-hook deadline backstop (2026-10-16, close review rounds 2 and 3) ---
+# The hook runs its own body as a child under `timeout` to 4.6 s after its first line — after the
+# helper's 4.5 s verdict limit and the timed reads below, before CC's 5 s hook kill. Close review
+# round 2 found a step past the timed ones (the bypass audit read, a FIFO) holding the hook to 6 s;
+# timing each step proves only the steps someone thought of, so the bound is on the whole body, and
+# (round 3) nothing but builtins runs before it: the parse included. The child is `$BASH` itself and
+# `timeout` an absolute path, so no PATH lookup starts it. A body cut there is a host stall: allow
+# (operator, 2026-10-16: "Stall allows" — the same allow CC's own timeout gives, now inside the
+# deadline). The verdict deadline itself is kept by this shell, not by a binary: the body's output and
+# then its exit status arrive on a pipe this shell reads with `read -t` to 4.7 s, so a `timeout` that
+# never even starts (a hung disk) still cannot hold the hook. `timeout` remains inside, cutting the
+# body's process group at 4.6 s so a blocked grandchild does not outlive the call.
+if [[ -z "${DHX_GH_BODY:-}" ]]; then
+  _bs_to=()
+  [[ -z $_gd_to ]] || _bs_to=("$_gd_to" -k 0.1 "$(_gd_until 4.6)")
+  # `set +e` in the substitution: the status line must follow whatever the body exits with.
+  exec {_bs_fd}< <(set +e; DHX_GH_BODY=1 "${_bs_to[@]}" "$BASH" "${BASH_SOURCE[0]}" <<< "$INPUT"; printf '\n\037rc=%d\n' "$?")
+  _bs_pid=$!
+  _bs_lines=()
+  while :; do
+    _bs_rs=0
+    IFS= read -r -t "$(_gd_until 4.7)" -u "$_bs_fd" _bs_l || _bs_rs=$?
+    if (( _bs_rs == 0 )); then _bs_lines+=("$_bs_l"); else break; fi
+  done
+  # read past its deadline (status > 128): a stall the bound itself could not reach — allow now.
+  if (( _bs_rs > 128 )); then kill -KILL "$_bs_pid" 2>/dev/null || true; exit 0; fi
+  [[ -z $_bs_l ]] || _bs_lines+=("$_bs_l")
+  (( ${#_bs_lines[@]} > 0 )) || exit 0  # the stream closed with nothing on it: no verdict to relay
+  _bs_rc=${_bs_lines[-1]#$'\037'rc=}
+  [[ $_bs_rc =~ ^[0-9]+$ ]] || exit 0  # no status line: the body never reported — treat as a stall
+  case $_bs_rc in 124|137) exit 0 ;; esac
+  unset '_bs_lines[-1]'
+  _bs_out=""
+  (( ${#_bs_lines[@]} == 0 )) || printf -v _bs_out '%s\n' "${_bs_lines[@]}"
+  printf '%s' "${_bs_out%$'\n'}"
+  exit "$_bs_rc"
+fi
 
 # Parse cwd + command from PreToolUse stdin JSON.
 # TWO INDEPENDENT READS — do NOT "simplify" this back to `jq … | @tsv` + `read`. That was
@@ -218,23 +274,9 @@ CWD=$(jq -r '.cwd // ""'                <<<"$INPUT" 2>/dev/null || true)
 CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || true)
 
 # Every arm below needs `gh` then whitespace after a non-word character (the verb arm's repo flag
-# starts with whitespace too), so a command without one can match nothing: allow before any cost.
+# starts with whitespace too), so a command without one can match nothing: allow.
 _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 [[ $CMD =~ $_gh_re ]] || exit 0
-# --- The whole-hook deadline backstop (2026-10-16, close review round 2) ---
-# The hook runs its own body as a child under `timeout` to 4.6 s after its first line — after the
-# helper's 4.5 s verdict limit and the timed reads below, before CC's 5 s hook kill. Close review
-# round 2 found a step past the timed ones (the bypass audit read, a FIFO) holding the hook to 6 s;
-# timing each step proves only the steps someone thought of, so the bound is on the whole body. A
-# body cut there is a host stall: allow (operator, 2026-10-16: "Stall allows" — the same allow CC's
-# own timeout gives, now inside the deadline). Without `timeout` the body runs in-process, as before.
-if [[ -z "${DHX_GH_BODY:-}" ]] && command -v timeout >/dev/null 2>&1; then
-  _bs_rc=0  # captured through `||`: a bare failing assignment exits under `set -e`
-  _bs_out=$(DHX_GH_BODY=1 timeout -k 0.1 "$(_gd_until 4.6)" bash "${BASH_SOURCE[0]}" <<< "$INPUT") || _bs_rc=$?
-  case $_bs_rc in 124|137) exit 0 ;; esac
-  [[ -z "$_bs_out" ]] || printf '%s\n' "$_bs_out"
-  exit "$_bs_rc"
-fi
 
 # --- Match: gh issue|pr MUTATION verb (token-anchored) OR gh api write-method to an
 #     issue/PR thread OR a gh api graphql MUTATION (widened 2026-08-03 — see header) ---
@@ -388,11 +430,11 @@ api_scope() {
   local pipe='node "$1" --json 2>/dev/null | jq -r --arg path "$2" --argjson raw "$3" "$4" 2>/dev/null'
   if command -v python3 >/dev/null 2>&1 && [ -f "$GUARD_DEADLINE" ]; then
     verdict=$(DHX_GUARD_LABEL=gh-issue-write python3 -B "$GUARD_DEADLINE" run -- \
-                bash -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
+                "$BASH" -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
                 <<< "$CMD" 2>/dev/null); rc=$?
     case $rc in 0) ;; 98) verdict=clean ;; *) verdict=unsure ;; esac
   else
-    verdict=$(bash -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
+    verdict=$("$BASH" -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
                 <<< "$CMD") || verdict=unsure
   fi
   case "${verdict%%$'\n'*}" in
@@ -508,9 +550,9 @@ OWNERS+=$'\n'$(grep -oE 'github\.com/[A-Za-z0-9_.-]+/' <<< "$CMD" 2>/dev/null \
 #    own text resolves still denies, on that text alone.
 ORIGIN_STALLED=0
 if [ -n "$CWD" ] && [ -d "$CWD" ]; then
-  if command -v timeout >/dev/null 2>&1; then
+  if [[ -n $_gd_to ]]; then
     _gd_rc=0  # captured through `||`: the hook runs under `set -e`, and a bare failing assignment exits it
-    ORIGIN=$(timeout -k 0.1 "$(_gd_until 4.2)" git -C "$CWD" remote get-url origin 2>/dev/null) || _gd_rc=$?
+    ORIGIN=$("$_gd_to" -k 0.1 "$(_gd_until 4.2)" git -C "$CWD" remote get-url origin 2>/dev/null) || _gd_rc=$?
     case $_gd_rc in 124|137) ORIGIN=""; ORIGIN_STALLED=1 ;; esac
   else
     ORIGIN=$(git -C "$CWD" remote get-url origin 2>/dev/null || true)
@@ -587,7 +629,7 @@ if [ -n "$SESSION_ID" ]; then
     # I/O, timed to 4.2 s after the first line (close review round 2: a FIFO audit log held the
     # hook past 6 s); a read cut there is empty too -> deny, before the backstop's allow.
     _au_to=()
-    command -v timeout >/dev/null 2>&1 && _au_to=(timeout -k 0.1 "$(_gd_until 4.2)")
+    [[ -z $_gd_to ]] || _au_to=("$_gd_to" -k 0.1 "$(_gd_until 4.2)")
     LAST_EVENT=$("${_au_to[@]}" awk -F'\t' -v s="$SESSION_ID" '
       { hit = 0
         for (i = 1; i <= NF; i++) {
