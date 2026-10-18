@@ -531,5 +531,81 @@ consume_case cnoclaim noclaim
 consume_case cvictim victim
 check '[31] victim: the file the marker named is untouched' "$(cat "$TMPROOT/cvictim/victim" 2>/dev/null)" 'keep me'
 
+
+# --- [32] cross-session, agent and other machine openings: warn, never hold ----------------
+# 2026-10-16: the gate held a `[Cross-session idle notice]` and a `<cross-session-message>`
+# in two sessions and nobody resent either (docs/decisions.md 2026-10-17 row). Every opening
+# added then is checked twice: fresh (warning lane, nothing staged) and arriving between a
+# hold and the operator's resend ([28]'s sequence — the classifier runs before the marker
+# consume, so a miss here spends the human's override).
+NEW_OPENINGS=(
+  'idle|[Cross-session idle notice] "Lane X", which you asked to be notified about, is idle now.'
+  'delivery|[Cross-session delivery notice] Your message to another session was held by that session.'
+  'xsmsg|<cross-session-message from="uds:/run/x.sock" from-name="Lane X">\nHandover: hi\n</cross-session-message>'
+  'agentmsg|<agent-message from="a3c6">\nDone.\n</agent-message>'
+  'leadxs|Another Claude session sent a message:\n<cross-session-message from="uds:/x">\nhi\n</cross-session-message>'
+  'leadwork|Another Claude session sent a message while you were working:\n<agent-message from="a1">\nhi\n</agent-message>'
+  'leadpeer|A peer session sent a message while you were working:\n<cross-session-message from="u">hi</cross-session-message>'
+  'ups|<user-prompt-submit-hook>note</user-prompt-submit-hook>'
+  'bashout|<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr>'
+  'basherr|<bash-stderr>boom</bash-stderr>'
+  'wake|<wake reason="loop">tick</wake>'
+  'activity|Activity was observed in the bound conversation:\nan edit'
+)
+# jstr <text with literal \n> -> a JSON string carrying real newlines
+jstr() { printf '%b' "$1" | jq -Rs .; }
+for entry in "${NEW_OPENINGS[@]}"; do
+  nm=${entry%%|*}; body=${entry#*|}
+  synth_case "o32$nm" "$(jstr "$body")"
+  check "[32] $nm: fresh -> advisory, never a block" "$SV" advisory
+  check "[32] $nm: fresh -> no stage file" "$(find "$SDIR/cache" -name 'cold-return-stage-*' | wc -l)" 0
+  check "[32] $nm: fresh -> no marker" "$(find "$SDIR/cache" -name 'cold-return-marker-*' | wc -l)" 0
+
+  T="$TMPROOT/r32$nm.jsonl"; RD="$TMPROOT/r32$nm"
+  assistant_entry $((NOW - 7200)) 200000 600 600 0 > "$T"
+  run_case "r32$nm" "$T"
+  check "[32] $nm: human prompt first -> BLOCK" "$V" block
+  run_raw "$RD" "$(jq -nc --arg s "r32$nm" --arg t "$T" --argjson p "$(jstr "$body")" \
+    '{session_id:$s,transcript_path:$t,cwd:"/tmp",prompt:$p}')" DHX_COLD_RETURN_NOW=$((NOW + 30))
+  check "[32] $nm: between hold and resend -> allow, not taken as the resend" "$V" allow
+  check "[32] $nm: ...marker still armed" \
+    "$([ -f "$RD/cache/cold-return-marker-r32$nm.json" ] && echo armed || echo consumed)" armed
+  check "[32] $nm: ...held copy still on disk" \
+    "$([ -f "$RD/cache/cold-return-stage-r32$nm.txt" ] && echo present || echo deleted)" present
+  ( export DHX_COLD_RETURN_CACHE_DIR="$RD/cache" DHX_COLD_RETURN_NOW=$((NOW + 60))
+    bash "$HOOK" < "$RD/in.json" > "$RD/out2" 2>/dev/null )
+  check "[32] $nm: human resend -> allow" "$(verdict "$?" "$RD/out2")" allow
+  check "[32] $nm: ...consumes the marker" \
+    "$([ -f "$RD/cache/cold-return-marker-r32$nm.json" ] && echo armed || echo consumed)" consumed
+  check "[32] $nm: ...and the held copy" \
+    "$([ -f "$RD/cache/cold-return-stage-r32$nm.txt" ] && echo present || echo deleted)" deleted
+done
+
+# Human prompts that must still be HELD.
+synth_case n32cite "$(jstr 'what does this mean: [Cross-session idle notice] "x" is idle now')"
+check '[32] human prompt citing a notice mid-sentence still BLOCKS' "$SV" block
+synth_case n32lead "$(jstr 'Another Claude session sent a message:\nplease review my plan')"
+check '[32] a lead-in with no peer tag after it still BLOCKS' "$SV" block
+synth_case n32cmdmsg "$(jstr '<command-message>dhx:hooks</command-message>\n<command-name>/dhx:hooks</command-name>')"
+check '[32] <command-message> (an operator-typed slash command) still BLOCKS' "$SV" block
+
+# Accepted behaviour, pinned so a change to it is a decision rather than a drift.
+synth_case a32board "$(jstr '<cross-session-messageboard>x</cross-session-messageboard>')"
+check '[32] accepted: a family look-alike takes the warning lane' "$SV" advisory
+synth_case a32paste "$(jstr '[Cross-session idle notice] "x" is idle now -- what is this?')"
+check '[32] accepted: a human prompt opening with a pasted notice is warned, not held' "$SV" advisory
+run_raw "$SDIR" "$(jq -nc --arg t "$COLD_T" '{session_id:"a32paste",transcript_path:$t,cwd:"/tmp",prompt:"a real follow-up"}')" \
+  DHX_COLD_RETURN_NOW=$((NOW + 60))
+check '[32] accepted: ...and its quiet period lets the next human prompt through unheld' "$V" allow
+
+# Non-vacuity for the 96-char read: a copy reading 32 chars must MISS the 61-char lead-in.
+H32="$TMPROOT/gate-read32.sh"
+sed 's/| \.\[0:96\]'"'"'/| .[0:32]'"'"'/' "$HOOK" > "$H32"
+check '[32] width mutant: exactly one read site rewritten' "$(grep -c '\.\[0:32\]' "$H32")" 1
+synth_hook_save=$HOOK; HOOK=$H32
+synth_case m32width "$(jstr 'Another Claude session sent a message while you were working:\n<agent-message from="a1">\nhi\n</agent-message>')"
+HOOK=$synth_hook_save
+check '[32] width mutant: the 61-char lead-in is held at a 32-char read' "$SV" block
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

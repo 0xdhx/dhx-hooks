@@ -145,11 +145,34 @@ NOW="${DHX_COLD_RETURN_NOW:-$(printf '%(%s)T' -1)}"
 # consume the marker and delete the staged copy (Codex pre-steer, 2026-10-03).
 # Skipping the consume costs nothing: a live marker implies a block within 600 s,
 # whose state record holds the synthetic turn in the 900 s cooldown below.
-PROMPT_HEAD=$(printf '%s' "$INPUT" | jq -j '(.prompt // "") | .[0:32]' 2>/dev/null) || PROMPT_HEAD=""
+#
+# Cross-session traffic (2026-10-17): on 2026-10-16 the gate held a
+# `[Cross-session idle notice]` and a `<cross-session-message>`, and nobody
+# resent either. Those two families and `<agent-message>` match by FAMILY
+# prefix, not exact string: a missed machine opening strands a message, a false
+# match only warns instead of holding, and CC keeps adding notice kinds
+# (docs/decisions.md 2026-10-17 row). CC prepends a lead-in line to a STORED
+# peer message; the hook saw the bare tag on 2026-10-16, but a lead-in followed
+# by a family opening counts too, so the read is 96 chars (longest lead-in +
+# newline + tag = 85). `<bash-stdout>`, `<bash-stderr>`, `<wake` and the
+# bound-conversation activity line are listed without being observed here: no
+# human types them. `<command-message>` is deliberately absent — it opens slash
+# commands the operator typed.
+PROMPT_HEAD=$(printf '%s' "$INPUT" | jq -j '(.prompt // "") | .[0:96]' 2>/dev/null) || PROMPT_HEAD=""
+PEER_HEAD=$PROMPT_HEAD
+for LEAD in 'Another Claude session sent a message while you were working:' \
+            'Another Claude session sent a message:' \
+            'A peer session sent a message while you were working:'; do
+  case "$PEER_HEAD" in "$LEAD"$'\n'*) PEER_HEAD=${PEER_HEAD#"$LEAD"$'\n'}; break ;; esac
+done
 SYNTHETIC=0
 case "$PROMPT_HEAD" in
   '<task-notification>'*|'<local-command-caveat>'*|'<local-command-stdout>'*|\
-  '<command-name>'*|'<system-reminder>'*|'<user-prompt-submit-hook>'*) SYNTHETIC=1 ;;
+  '<command-name>'*|'<system-reminder>'*|'<user-prompt-submit-hook>'*|\
+  '<bash-stdout>'*|'<bash-stderr>'*|'<wake'*|'Activity was observed in the bound conversation'*) SYNTHETIC=1 ;;
+esac
+case "$PEER_HEAD" in
+  '[Cross-session '*|'<cross-session-'*|'<agent-message'*) SYNTHETIC=1 ;;
 esac
 
 # --- Step 1: marker consume (the one-shot override) -------------------------
