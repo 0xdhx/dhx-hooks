@@ -89,12 +89,20 @@ const baseFixture = {
 //
 // opts.env  — extra env vars merged into the child env (e.g. HOME override
 //             for D-18 fixture injection, DISABLE_AUTOUPDATER for RAT-06).
-function renderOnce(fixture, opts = {}) {
-  const env = { ...process.env, DHX_DISABLE_HOOKS: '1', ...(opts.env || {}) }; // defensive
+//
+// A child the timeout killed (status null, ETIMEDOUT) is retried ONCE at RETRY_TIMEOUT_MS
+// (2026-10-18). The kill says the host was slow, not that the renderer misbehaved: a subprocess
+// attempt exits 2 at the call. Before, one render past 5 s at load 159 read as a subprocess regression
+// (`first bad child status: null`) and refused a commit; alone at load 69 the same probe passed. A
+// render that hangs still fails: it times out twice.
+const FIRST_TIMEOUT_MS = 5000;
+const RETRY_TIMEOUT_MS = 30000;
+let timeoutRetries = 0;
+function spawnRender(fixture, env, timeout) {
   const result = spawnSync(process.execPath, ['--require', SHIM, SCRIPT], {
     input: JSON.stringify(fixture),
     encoding: 'utf8',
-    timeout: opts.timeout || 5000,
+    timeout,
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -104,6 +112,14 @@ function renderOnce(fixture, opts = {}) {
     stderr: result.stderr || '',
     error: result.error,
   };
+}
+const timedOut = (r) => r.status === null && !!r.error && r.error.code === 'ETIMEDOUT';
+function renderOnce(fixture, opts = {}) {
+  const env = { ...process.env, DHX_DISABLE_HOOKS: '1', ...(opts.env || {}) }; // defensive
+  const r = spawnRender(fixture, env, opts.timeout || FIRST_TIMEOUT_MS);
+  if (!timedOut(r)) return r;
+  timeoutRetries++;
+  return spawnRender(fixture, env, RETRY_TIMEOUT_MS);
 }
 
 // --- D-18 HOME-override fixture harness -------------------------------------
@@ -230,7 +246,7 @@ for (let i = 0; i < 100; i++) {
   const r = renderOnce(baseFixture);
   if (r.status !== 0) {
     badRenders++;
-    if (!firstBadStderr) { firstBadStderr = r.stderr.slice(0, 200); firstBadStatus = r.status; }
+    if (!firstBadStderr) { firstBadStderr = r.stderr.slice(0, 200); firstBadStatus = timedOut(r) ? `null (killed: timed out twice, ${RETRY_TIMEOUT_MS} ms on the retry)` : r.status; }
   }
 }
 const totalMs = Number(process.hrtime.bigint() - start) / 1_000_000;
@@ -496,6 +512,7 @@ for (const c of malformedCases) {
 console.log();
 console.log(`info: median wall-time per render = ${medianMs.toFixed(2)}ms (informational; no gate)`);
 console.log(`info: total wall-time for 100 renders = ${totalMs.toFixed(2)}ms`);
+console.log(`info: ${timeoutRetries} render(s) timed out at ${FIRST_TIMEOUT_MS} ms and were retried at ${RETRY_TIMEOUT_MS} ms (a host-load signal; every check above judged the retried render)`);
 console.log();
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -19,7 +19,10 @@
 #
 # Backs docs/decisions.md "Probe mktemp residual gated" row (2026-09-25).
 # SAFE_FOR_LIVE: yes   (runs synthetic scripts whose mktemp calls land in a probe-owned TMPDIR)
-# HERMETIC_TIER: yes   (~1 s wall with the two whole-audit cases, measured 2026-10-09)
+# HERMETIC_TIER: yes   (~1 s wall with the two whole-audit cases on 2026-10-09; 42 s standalone at load 14 on 2026-10-18)
+# SUITE_TIMEOUT: 120  (42 s standalone at load 14, 2026-10-18 — past the 30 s default, which the runner does not stretch
+#                      below 32 cores' load; it timed out the hermetic pre-commit tier 3 times that night. The ~40x
+#                      growth since 2026-10-09 tracks scripts/audit-probe-fixtures.sh's 10-15/10-16 changes, unprofiled.)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"

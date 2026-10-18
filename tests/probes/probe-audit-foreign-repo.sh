@@ -42,7 +42,9 @@
 # Backs docs/decisions.md 2026-10-15 "audit-probe-fixtures.sh audits a foreign repo" row and the two
 # 2026-10-15 rows that cut out-of-sandbox spawners (the user service manager; Docker, tmux, interop).
 # SAFE_FOR_LIVE: yes   (everything runs in mktemp repos; the audit clones THOSE repos under bwrap)
-# HERMETIC_TIER: yes   (~15 s wall, measured 2026-10-15)
+# HERMETIC_TIER: yes   (~15 s wall on 2026-10-15; 36 s standalone at load 14 on 2026-10-18)
+# SUITE_TIMEOUT: 120  (36 s standalone at load 14, 2026-10-18 — past the 30 s default, which the runner does not stretch
+#                      below 32 cores' load; it timed out the hermetic pre-commit tier once that night.)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
