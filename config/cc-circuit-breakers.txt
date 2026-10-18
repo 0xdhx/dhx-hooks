@@ -77,5 +77,5 @@ resolver exclude _(_?.mcpInfo)
 resolver exclude _?.excludedFromModeBypassAllow?.()===!0
 resolver exclude _(_?.mcpInfo)&&_.chromeClassifierFloorEnabled===!0
 resolver answers _.canAutoClassifierRun===!0?"auto":"default"
-bypass (_==="bypassPermissions"||_(_,_.isBypassPermissionsModeAvailable)&&_.forRemoteExecution!==!0)&&_.excludedFromModeBypassAllow?.()!==!0&&!_(_.name)
+bypass function _0(_1,_2,_3,_4){return(_4==="bypassPermissions"||_5(_4,_3.isBypassPermissionsModeAvailable)&&_2.forRemoteExecution!==!0)&&_1.excludedFromModeBypassAllow?.()!==!0&&!_6(_1.name)}
 generic other

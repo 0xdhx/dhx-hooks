@@ -42,17 +42,31 @@
 // fire inside an expression). A class whose `extends` clause holds a brace at the class keyword's
 // own bracket level (`class extends a?{}:b{}`) takes that brace for its body.
 //
+// UNIT MODE (--unit <literal>, check 6 since 2026-10-18). The expression bound above must hold the
+// literal, and what is printed is the whole function DECLARATION that holds the anchor (`async`
+// included), its identifiers numbered by first appearance (`_0`, `_1`, …; a repeat reuses its
+// number, so a consistent minifier rename reads the same and a changed binding does not; an object
+// literal's keys are property names and stay verbatim). Arrows,
+// methods and function expressions in between are part of it, never the unit. It fails when no
+// declaration holds the anchor, when the declaration calls `.checkPermissions` (the predicate
+// inline in the permission reducer, the <= 2.1.296 shape, which check 2 already fingerprints), or
+// when it spans more than MAX_UNIT tokens.
+//
 // OUTPUT, one line per offset, in argument order:
 //   expr <normalized expression>   identifiers -> `_`; property names, keywords, literals verbatim
+//   unit <normalized declaration>  (--unit) identifiers numbered; the rest verbatim
 //   fail <reason>                  this hit did not bound (anchor inside a string, lex error, …)
 // Exit 0 when every line was printed (each may still be `fail`), 2 on usage / IO error.
 //
-// Usage: node js-expr-bound.js <file> <anchor-length> <offset>...
+// Usage: node js-expr-bound.js [--unit <required literal>] <file> <anchor-length> <offset>...
+//        node js-expr-bound.js --deps     every file it loads, one absolute path per line
 
 const fs = require('fs');
+const { createNumbering } = require('./ident-numbering.js');
 
 const MAX_BACK = 32 * 1024 * 1024;   // a module start further back than this is a failure
 const MAX_FWD = 16 * 1024 * 1024;    // the module must end (NUL or EOF) within this past the anchor
+const MAX_UNIT = 500;                // tokens: a function declaration longer than this is no bypass helper
 
 const KEYWORDS = new Set(('break case catch class const continue debugger default delete do else ' +
   'export extends finally for function if import in instanceof new return super switch this throw ' +
@@ -215,7 +229,7 @@ function lex(src) {
 
   let pos = 0;
   const L = src.length;
-  const fin = (err) => ({ n, ts, te, tt, par, mat, kind, fx, own, val, err, open: stack.length });
+  const fin = (err) => ({ n, ts, te, tt, par, mat, kind, fx, own, tq, val, err, open: stack.length });
   while (pos < L) {
     RE_WS.lastIndex = pos;
     if (RE_WS.exec(src)) { pos = RE_WS.lastIndex; if (pos >= L) break; }
@@ -278,6 +292,14 @@ function lex(src) {
       if (v === '(') {
         k = parenKind();
         if (k === K_PARAMS) ow = fnKwBefore();
+        // `function(` in statement position with no name is no declaration (only `export default
+        // function(` may omit it): it is a member NAMED `function` — a class method, `get` /
+        // `static` / `async` included. Take it as a property name and the paren as a call's.
+        if (ow >= 0 && ow === prev && !fx[ow]) {
+          let q = ow - 1;
+          if (q >= 0 && tt[q] === T_IDENT && val(q) === 'async') q--;
+          if (!(q >= 0 && tt[q] === T_KW && val(q) === 'default')) { tt[ow] = T_PROP; k = K_CALL; ow = -1; }
+        }
       } else if (v === '[') k = K_INDEX;
       else if (prev >= 0 && tt[prev] === T_PUNCT && val(prev) === ')' && mat[prev] >= 0 && kind[mat[prev]] === K_PARAMS) {
         k = K_BLOCK; ow = own[mat[prev]];                         // a function body
@@ -352,7 +374,7 @@ function segment(T, o, atom) {
   return { first: kids[segStart], last: kids[segEnd], startBy, endBy };
 }
 
-function bound(src, aStart, aEnd, complete) {
+function bound(src, aStart, aEnd, complete, unit) {
   // The whole module must lex, end to end, with every bracket closed. A mis-lexed string or
   // regex literal anywhere flips what follows and almost always leaves a bracket open or
   // mismatched; demanding a clean module turns that into a failed hit instead of a wrong cut.
@@ -379,19 +401,56 @@ function bound(src, aStart, aEnd, complete) {
     break;
   }
   const first = seg.first, last = T.mat[seg.last] >= 0 && T.mat[seg.last] > seg.last ? T.mat[seg.last] : seg.last;
+  const expr = text(T, src, first, last, () => '_');
+  if (!unit) return { expr };
+  // UNIT MODE: the expression must hold the required literal, and the fingerprint is the whole
+  // function DECLARATION that holds the anchor — the nearest enclosing `function` keyword in
+  // statement position, through any arrow, method or function expression in between — so a
+  // statement beside the expression, a callback or IIFE around it, and every operator the climb
+  // stops at (`,` `=` `${` an object literal) are inside it. Identifiers are numbered by first
+  // appearance within the unit (scripts/lib/ident-numbering.js), not erased.
+  if (!expr.includes(unit.require)) return { fail: `the cut holds no ${unit.require}` };
+  let f = T.par[a];
+  while (f >= 0 && !(T.own[f] >= 0 && T.val(f) === '{' && T.val(T.own[f]) === 'function' && !T.fx[T.own[f]])) f = T.par[f];
+  if (f < 0) return { fail: 'the predicate sits in no function declaration' };
+  const kw = T.own[f], end = T.mat[f];
+  const start = kw > 0 && T.tt[kw - 1] === T_IDENT && T.val(kw - 1) === 'async' ? kw - 1 : kw;
+  for (let i = start; i <= end; i++) {
+    if (T.tt[i] === T_PROP && T.val(i) === 'checkPermissions')
+      return { fail: 'the predicate sits inline in the permission reducer (its function declaration calls .checkPermissions); the whole-body cut needs the helper shape (2.1.300+), re-derive the unit' };
+  }
+  if (end - start + 1 > MAX_UNIT)
+    return { fail: `the predicate's function declaration spans ${end - start + 1} tokens, over the ${MAX_UNIT} a bypass helper may take; re-derive the unit` };
+  const num = createNumbering();
+  // An object literal's key (`{a:` / `,a:`) is a property name, which the minifier keeps: verbatim,
+  // as a `.name` is, never numbered.
+  const isKey = (i) => T.par[i] >= 0 && T.kind[T.par[i]] === K_OBJECT && i + 1 < T.n && T.val(i + 1) === ':' && !T.tq[i + 1]
+    && (T.val(i - 1) === '{' || T.val(i - 1) === ',');
+  return { unit: text(T, src, start, end, (name, i) => (isKey(i) ? name : num(name))) };
+}
+
+// Tokens first..last as text: the source between tokens kept but for line breaks, identifiers
+// replaced by ident(name, token index), everything else verbatim.
+function text(T, src, first, last, ident) {
   let out = '';
   for (let i = first; i <= last; i++) {
     if (i > first) out += src.slice(T.te[i - 1], T.ts[i]).replace(/[\r\n]/g, '');
-    out += T.tt[i] === T_IDENT ? '_' : T.val(i);
+    out += T.tt[i] === T_IDENT ? ident(T.val(i), i) : T.val(i);
   }
-  return { expr: out };
+  return out;
 }
 
 function main() {
-  const [file, alen, ...offs] = process.argv.slice(2);
+  let args = process.argv.slice(2), unit = null;
+  if (args[0] === '--deps') {   // every file this extractor loads, for the caller's cache key
+    process.stdout.write(Object.keys(require.cache).filter((f) => f.startsWith('/')).sort().join('\n') + '\n');
+    process.exit(0);
+  }
+  if (args[0] === '--unit') { unit = { require: args[1] || '' }; args = args.slice(2); }
+  const [file, alen, ...offs] = args;
   const anchorLen = Number(alen);
-  if (!file || !Number.isInteger(anchorLen) || anchorLen < 1 || !offs.length) {
-    process.stderr.write('usage: js-expr-bound.js <file> <anchor-length> <offset>...\n'); process.exit(2);
+  if (!file || !Number.isInteger(anchorLen) || anchorLen < 1 || !offs.length || (unit && !unit.require)) {
+    process.stderr.write('usage: js-expr-bound.js [--unit <required literal>] <file> <anchor-length> <offset>... | --deps\n'); process.exit(2);
   }
   let fd, size;
   try { fd = fs.openSync(file, 'r'); size = fs.fstatSync(fd).size; } catch (e) {
@@ -403,8 +462,8 @@ function main() {
     if (!Number.isInteger(off) || off < 0 || off + anchorLen > size) { lines.push(`fail bad offset ${s}`); continue; }
     const r = readRegion(fd, size, off, anchorLen);
     if (!r) { lines.push('fail no module start (NUL) within reach'); continue; }
-    const b = bound(r.text, off - r.start, off - r.start + anchorLen, r.complete);
-    lines.push(b.expr !== undefined ? `expr ${b.expr}` : `fail ${b.fail}`);
+    const b = bound(r.text, off - r.start, off - r.start + anchorLen, r.complete, unit);
+    lines.push(b.fail !== undefined ? `fail ${b.fail}` : unit ? `unit ${b.unit}` : `expr ${b.expr}`);
   }
   process.stdout.write(lines.join('\n') + '\n');
 }

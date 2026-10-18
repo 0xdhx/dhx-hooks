@@ -79,8 +79,8 @@ grep -q '^# baseline-build: ' "$BASELINE"; ck $? "baseline records the build it 
 grep -q '^registry dangerousRemoval bypassImmune=1' "$BASELINE"; ck $? "baseline carries the registry (dangerousRemoval present)"
 ! grep -q '^registry deniedPathInsideDirectory' "$BASELINE"; ck $? "baseline does NOT carry deniedPathInsideDirectory (the 2.1.259-only key)"
 grep -q '^reducer "requiresUserInteraction"' "$BASELINE"; ck $? "baseline carries the reducer fingerprint (requiresUserInteraction literal)"
-grep -q '^bypass (_==="bypassPermissions"||.*_.excludedFromModeBypassAllow?.()!==!0' "$BASELINE"
-ck $? "baseline carries the bypass predicate (the reducer calls it as a helper since 2.1.300)"
+grep -qF 'bypass function _0(_1,_2,_3,_4){return(_4==="bypassPermissions"||' "$BASELINE" && grep -qF '&&_1.excludedFromModeBypassAllow?.()!==!0&&' "$BASELINE"
+ck $? "baseline carries the bypass helper's whole numbered declaration (the reducer calls it since 2.1.300)"
 grep -q '^generic other$' "$BASELINE"; ck $? "baseline pins the generic cd-compound-read ask as type:\"other\""
 grep -qE '^callers crashIsObjection set=[0-9]+ read=[0-9]+$' "$BASELINE"; ck $? "baseline carries the per-copy crashIsObjection caller counts"
 grep -q '^resolver exclude _?.excludedFromModeBypassAllow?.()===!0$' "$BASELINE" && grep -q '^resolver answers ' "$BASELINE"
@@ -89,13 +89,18 @@ ck $? "baseline carries the effective-mode resolver's bypass-exclusion terms"
 echo "--- B. behavioural cells against SYNTHETIC executables ---"
 # A synthetic "binary": the three anchored regions in a plausible minified shape. The reducer
 # text is a faithful abridgement of the real one (same literal/property sequence order).
-mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-before-allow] [callers] [resolver]
-  local p=$1 reg=$2 gen=$3 extra=${4:-} callers=${5:-$CALLERS_NOW} resolver=${6:-$RESOLVER_NOW}
+# Since 2.1.300 the reducer calls the bypass predicate as a one-statement helper; mk builds that
+# shape (helper = the 2.1.300 `het`, verbatim) unless its 7th argument is INLINE (the <= 2.1.296
+# shape, the predicate inline in the reducer) or another helper declaration.
+mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-before-allow] [callers] [resolver] [helper|INLINE]
+  local p=$1 reg=$2 gen=$3 extra=${4:-} callers=${5:-$CALLERS_NOW} resolver=${6:-$RESOLVER_NOW} helper=${7:-$HELPER_NOW} site
+  if [ "$helper" = INLINE ]; then site=$INLINE_PRED; helper=''; else site='het(e,r,F,B)'; fi
   {
     printf 'PADDING%.0s' $(seq 1 40); printf '\n'
+    [ -z "$helper" ] || printf '%s\n' "$helper"
     printf 'var Pse=`x`,Lur={%s,...{}};function EUe(e){return e.circuitBreaker!==void 0&&Lur[e.circuitBreaker]?.bypassImmune===!0}\n' "$reg"
     printf 'function inner(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let F=e.inputSchema.parse(n);v=await e.checkPermissions(F,r)}catch(F){}if(v?.behavior==="deny")return v;if(!Hzt(e)&&e.requiresUserInteraction?.())return{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};return null}\n'
-    printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=(B==="bypassPermissions"||XV(B,F.isBypassPermissionsModeAvailable)&&r.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!gre(e.name);if(v?.behavior==="ask"&&(cS(v.decisionReason)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra"
+    printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=%s;if(v?.behavior==="ask"&&(cS(v.decisionReason)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra" "$site"
     printf 'function grepBranch(e){return{behavior:"ask",message:`${e} reads a file`,decisionReason:{%s}}}\n' "$gen"
     printf '%s\n' "$callers"
     printf '%s\n' "$resolver"
@@ -112,6 +117,11 @@ CALLERS_NOW='async function OP(e,n,r,s){try{}catch(S){if(w===void 0&&s?.crashIsO
 RESOLVER_NOW='function T0(e,n){let s=e?.mcpInfo?.serverName,r=s!==void 0?n.mcpPermissionModeOverrides?.[s]:void 0,i=n.mode==="bypassPermissions"||n.mode==="auto"||Tz(n.mode,n.isBypassPermissionsModeAvailable);if(r!==void 0&&i)return r;if(i&&(fu(e?.mcpInfo)||e?.excludedFromModeBypassAllow?.()===!0||hu(e?.mcpInfo)&&n.chromeClassifierFloorEnabled===!0))return n.canAutoClassifierRun===!0?"auto":"default";return n.mode}'
 REG6='dangerousRemoval:{bypassImmune:!0,classifierRouted:!0},backgroundOperator:{bypassImmune:!1,classifierRouted:!0},suspiciousWindowsPath:{bypassImmune:!1,classifierRouted:!0},isolatePeerMachines:{bypassImmune:!0,classifierRouted:!1},restrictedMode:{bypassImmune:!0,classifierRouted:!1},outsideReadsBlocked:{bypassImmune:!0,classifierRouted:!1}'
 GEN_OTHER='type:"other",reason:"Compound command contains cd",bashMissKind:"cd-compound-read"'
+# The bypass predicate. INLINE_PRED is the <= 2.1.296 shape as the synthetic reducer abridges it;
+# HELPER_P is the 2.1.300 predicate verbatim and HELPER_NOW its helper, `het`, verbatim.
+INLINE_PRED='(B==="bypassPermissions"||XV(B,F.isBypassPermissionsModeAvailable)&&r.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!gre(e.name)'
+HELPER_P='(s==="bypassPermissions"||CL(s,r.isBypassPermissionsModeAvailable)&&n.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!Qse(e.name)'
+HELPER_NOW="function het(e,n,r,s){return${HELPER_P}}"
 
 mkdir -p "$TMP/v" "$TMP/cache"
 mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
@@ -268,20 +278,38 @@ rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP
 ck $? "T22 property read with no bypass test before the exclusion if(: not the resolver, exit 2 EMPTY EXTRACTION (rc=$rc)"
 rm -f "$TMP/v/9.0.1"
 
-INLINE_PRED='(B==="bypassPermissions"||XV(B,F.isBypassPermissionsModeAvailable)&&r.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!gre(e.name)'
-HELPER_FN='function het(e,n,r,s){return(s==="bypassPermissions"||CL(s,r.isBypassPermissionsModeAvailable)&&n.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!Qse(e.name)}function mKr(e,n){if(e.mcpInfo)return!0}'
-grep -qF "U=$INLINE_PRED;" "$TMP/v/9.0.0"; ck $? "T23 fixture: the synthetic reducer carries the predicate inline (the <= 2.1.296 shape)"
-mk "$TMP/v/9.0.2" "$REG6" "$GEN_OTHER"
-awk -v pred="U=$INLINE_PRED;" -v helper="$HELPER_FN" '{ i = index($0, pred); if (i) $0 = substr($0, 1, i - 1) "U=het(e,r,F,B);" substr($0, i + length(pred)) } { print } /^PADDING/ { print helper }' "$TMP/v/9.0.2" > "$TMP/helper" && mv "$TMP/helper" "$TMP/v/9.0.2"
-inl=$(bash "$MON" --print "$TMP/v/9.0.0" 2>/dev/null | grep '^bypass '); hlp=$(bash "$MON" --print "$TMP/v/9.0.2" 2>/dev/null | grep '^bypass ')
-! grep -qF "$INLINE_PRED" "$TMP/v/9.0.2" && [ -n "$inl" ] && [ "$inl" = "$hlp" ]
-ck $? "T23 bypass predicate moved into a helper (2.1.300 shape): the same bypass line as inline"
+# helper_build <path> <helper body with @P@ for the 2.1.300 predicate> — a build whose helper `het`
+# has that body; everything else as mk. python, not ${x//}, so `&` in the predicate stays literal.
+helper_build() {
+  local h
+  h=$(python3 -c 'import sys; print("function het(e,n,r,s){" + sys.argv[1].replace("@P@", sys.argv[2]) + "}")' "$2" "$HELPER_P")
+  mk "$1" "$REG6" "$GEN_OTHER" '' '' '' "$h"
+}
+# S1 (operator, 2026-10-18): the predicate inline in the reducer (the <= 2.1.296 shape) is EMPTY,
+# never a fingerprint of the whole reducer — check 2 already reads the reducer, and a re-inlined
+# build must fail loud.
+mk "$TMP/v/9.0.2" "$REG6" "$GEN_OTHER" '' '' '' INLINE
+grep -qF "U=$INLINE_PRED;" "$TMP/v/9.0.2" && ! grep -qF 'function het(' "$TMP/v/9.0.2"
+ck $? "T23 fixture: the INLINE build carries the predicate inside the reducer and no helper (the <= 2.1.296 shape)"
+bash "$MON" --print "$TMP/v/9.0.2" > "$TMP/inl.txt" 2>"$TMP/err"; prc=$?
+rc=$(run --no-cache)
+[ "$prc" = 2 ] && [ ! -s "$TMP/inl.txt" ] && [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.2 .*(check: bypass)' "$TMP/err" \
+  && grep -q 'not bounded in 9\.0\.2 at offset [0-9]*: the predicate sits inline in the permission reducer' "$TMP/err"
+ck $? "T23 the predicate inline in the reducer (S1): --print refuses and the check is EMPTY, exit 2, naming the inline shape (print rc=$prc, rc=$rc)"
+rm -f "$TMP/v/9.0.2"
+# The same helper renamed by the minifier, as 2.1.300 het -> 2.1.301 Ctt -> 2.1.302 Dnt did: the
+# numbered unit reads the same.
+mk "$TMP/v/9.0.2" "$REG6" "$GEN_OTHER" '' '' '' 'function Dnt(a,b,c,d){return(d==="bypassPermissions"||eN(d,c.isBypassPermissionsModeAvailable)&&b.forRemoteExecution!==!0)&&a.excludedFromModeBypassAllow?.()!==!0&&!tae(a.name)}'
+sed -i 's/U=het(e,r,F,B);/U=Dnt(e,r,F,B);/' "$TMP/v/9.0.2"
+grep -qF 'U=Dnt(e,r,F,B);' "$TMP/v/9.0.2"; ck $? "T23b fixture: the reducer calls the renamed helper"
+rc=$(run --no-cache); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "T23b the helper and every name in it minifier-renamed (het -> Dnt, CL -> eN, Qse -> tae, e,n,r,s -> a,b,c,d): exit 0, silent (rc=$rc)"
 rm -f "$TMP/v/9.0.2"
 
 mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"
-sed -i 's/&&!gre(e.name);/\&\&!gre(e.name)\&\&!W7(e.mcpInfo);/' "$TMP/v/9.0.1"
-rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> bypass .*&&!_(_.mcpInfo)' "$TMP/err"
-ck $? "T24 a NEW term in the bypass predicate: exit 1, diff names it (rc=$rc)"
+sed -i 's/&&!Qse(e.name)}/\&\&!Qse(e.name)\&\&!W7(e.mcpInfo)}/' "$TMP/v/9.0.1"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -qF '> bypass function _0(_1,_2,_3,_4){' "$TMP/err" && grep -qF '&&!_6(_1.name)&&!_7(_1.mcpInfo)}' "$TMP/err"
+ck $? "T24 a NEW term in the bypass helper: exit 1, diff names it (rc=$rc)"
 rm -f "$TMP/v/9.0.1"
 
 mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"
@@ -290,100 +318,94 @@ rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP
 ck $? "T25 bypass predicate anchor gone: exit 2 EMPTY EXTRACTION, never a pass (rc=$rc)"
 rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
 
-# A conjunct ANDed in front of the "bypassPermissions" group sits where CC would add a bypass
-# exclusion. The cut used to start at the paren opening that group, so such a conjunct changed
-# behaviour while the snapshot — and the monitor's exit — stayed the same (close review of the
-# 2.1.300 re-keying, round 1: reports/2026-10-14-close-review-2026-10-14-cc-circuit-breakers-
-# 2-1-300-anchors-lost-evidence/round-1-soundness.sh, monitor rc=0 on this exact helper).
-mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
-python3 - "$TMP/v/9.0.0" "$INLINE_PRED" <<'PYCELL'
-import sys
-from pathlib import Path
-p = Path(sys.argv[1]); pred = sys.argv[2]; s = p.read_text()
-assert s.count('U=' + pred + ';') == 1
-s = s.replace('U=' + pred + ';', 'U=helper(e,r,F,B);')
-s = s.replace('var Pse=', 'function helper(e,r,F,B){return ' + pred + '}\nvar Pse=')
-p.write_text(s)
-PYCELL
-HBASE="$TMP/helper-baseline.txt"
-bash "$MON" --print "$TMP/v/9.0.0" > "$HBASE" 2>/dev/null; hrc=$?
-cp "$TMP/v/9.0.0" "$TMP/v/9.0.1"
-sed -i 's/function helper(e,r,F,B){return (/function helper(e,r,F,B){return !e.newBypassExclusion\&\&(/' "$TMP/v/9.0.1"
-grep -qF 'function helper(e,r,F,B){return !e.newBypassExclusion&&(B==="bypassPermissions"||' "$TMP/v/9.0.1"
-ck $? "T26 fixture: the round-1 reproducer's prefixed helper is in the build"
-rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$HBASE" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
-[ "$hrc" = 0 ] && [ "$rc" = 1 ] && grep -q '> bypass !_.newBypassExclusion&&(_==="bypassPermissions"' "$TMP/err"
-ck $? "T26 a conjunct ANDed in FRONT of the bypassPermissions group in the helper: exit 1, diff names it (rc=$rc)"
-rm -f "$TMP/v/9.0.1"
-
-# Outside the reducer window, so only check 6 can see it: a leading run longer than the 1000-byte
-# lead-in the character walk had. The lexed cut has no lead-in, so the run is inside it.
-cp "$TMP/v/9.0.0" "$TMP/v/9.0.1"
-LONG=$(for k in $(seq 1 140); do printf '!e.x%03d&&' "$k"; done)
-sed -i "s/function helper(e,r,F,B){return (/function helper(e,r,F,B){return ${LONG//&/\\&}(/" "$TMP/v/9.0.1"
-grep -qF "function helper(e,r,F,B){return ${LONG}(B===\"bypassPermissions\"||" "$TMP/v/9.0.1"
-ck $? "T27 fixture: the helper carries a ${#LONG}-byte leading run, longer than the old 1000-byte lead-in"
-out=$(bash "$MON" --print "$TMP/v/9.0.1" 2>/dev/null); prc=$?
-rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$HBASE" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
-[ "$prc" = 0 ] && grep -qF 'bypass !_.x001&&!_.x002&&' <<<"$out" && [ "$rc" = 1 ] \
-  && grep -qF '> bypass !_.x001&&' "$TMP/err" && grep -qF '!_.x140&&(_==="bypassPermissions"' "$TMP/err"
-ck $? "T27 a leading run of any length is inside the cut: exit 1, the diff holds its first and last conjunct (rc=$rc)"
-rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
-
-# check 6 lexes, it does not walk. Each cell below edits ONLY the helper's return expression of a
-# build whose baseline is taken from the helper before the edit; Node confirms the edited helpers
-# return a different result (close review of the walk-back cut, round 1:
-# reports/2026-10-14-close-review-2026-10-14-cc-circuit-breakers-bypass-extractor-drops-prefixed-
-# condition-evidence/round-1-truth-check.log). A monitor that exits 0 on any of them is the silent
-# pass this section exists to catch.
-# helper_build <path> <return-expression with @P@ for the predicate>
-helper_build() {
-  mk "$1" "$REG6" "$GEN_OTHER"
-  python3 - "$1" "$INLINE_PRED" "$2" <<'PYCELL'
-import sys
-from pathlib import Path
-p = Path(sys.argv[1]); pred = sys.argv[2]; expr = sys.argv[3].replace('@P@', pred); s = p.read_text()
-assert s.count('U=' + pred + ';') == 1
-s = s.replace('U=' + pred + ';', 'U=helper(e,r,F,B);')
-s = s.replace('var Pse=', 'function helper(e,r,F,B){return ' + expr + '}\nvar Pse=')
-p.write_text(s)
-PYCELL
-}
-# lexed_cell <label> <baseline return-expr> <changed return-expr> <text the diff must hold>
-lexed_cell() {
-  local base="$TMP/lex-base.txt" rc
+# helper_cell <label> <baseline helper body> <changed helper body> <text the diff must hold>...
+# Each changed body changes what the helper returns for some input (Node-checked where the brief
+# or a close review supplied the shape); a monitor that exits 0 on one is a silent pass.
+helper_cell() {
+  local label=$1 base="$TMP/hc-base.txt" rc k
   rm -f "$TMP/v"/*
   helper_build "$TMP/v/9.0.0" "$2"
-  bash "$MON" --print "$TMP/v/9.0.0" > "$base" 2>/dev/null || { bad "$1 (baseline --print failed)"; return; }
+  bash "$MON" --print "$TMP/v/9.0.0" > "$base" 2>/dev/null || { bad "$label (baseline --print failed)"; return; }
   helper_build "$TMP/v/9.0.1" "$3"
   rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$base" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
-  [ "$rc" = 1 ] && grep -qF -- "$4" "$TMP/err"
-  ck $? "$1: exit 1, the diff names it (rc=$rc)"
+  shift 3; k=0
+  [ "$rc" = 1 ] && grep -qF -- '> bypass function _0(_1,_2,_3,_4){' "$TMP/err" || k=1
+  for t in "$@"; do grep -qF -- "$t" "$TMP/err" || k=1; done
+  ck $k "$label: exit 1, the diff names it (rc=$rc)"
   rm -f "$TMP/v"/*
 }
-lexed_cell "T29 an OUTER group around the whole predicate, a conjunct ANDed in front of it (AC-1)" \
-  '@P@' '!e.newBypassExclusion&&(@P@)' '> bypass !_.newBypassExclusion&&((_==="bypassPermissions"'
-lexed_cell "T30 a conjunct ANDed in front of a regex literal holding \`(\` (AC-1)" \
-  '/\(/.test(e.name)&&@P@' '!e.newBypassExclusion&&/\(/.test(e.name)&&@P@' '> bypass !_.newBypassExclusion&&/\(/.test(_.name)&&(_==="bypassPermissions"'
-lexed_cell "T31a a ternary whose test takes the predicate out" '@P@' 'e.newX?!1:@P@' '> bypass _.newX?!1:('
-lexed_cell "T31b the predicate wrapped in a negating call" '@P@' '!h(@P@)' '> bypass !_((_==="bypassPermissions"'
-lexed_cell "T31c a leading conjunct comparing a string literal that holds ( and a quote" '@P@' '"a(\"b"!==e.name&&@P@' '> bypass "a(\"b"!==_.name&&('
-lexed_cell "T31d a leading conjunct comparing a template literal that holds (" '@P@' '`${e.name}(`!==e.x&&@P@' '> bypass `${_.name}(`!==_.x&&('
-lexed_cell "T31e a leading conjunct followed by a comment that holds (" '@P@' '!e.x/*(*/&&@P@' '> bypass !_.x/*(*/&&('
-lexed_cell "T31f a leading conjunct with a division, not a regex" '@P@' 'e.a/e.b>1&&@P@' '> bypass _.a/_.b>1&&('
+
+# A conjunct ANDed in front of the predicate sits where CC would add a bypass exclusion (close
+# review of the 2.1.300 re-keying, round 1: reports/2026-10-14-close-review-2026-10-14-cc-circuit-
+# breakers-2-1-300-anchors-lost-evidence/round-1-soundness.sh, monitor rc=0 on this helper then).
+helper_cell "T26 a conjunct ANDed in FRONT of the bypassPermissions group in the helper" \
+  'return @P@' 'return !e.newBypassExclusion&&@P@' '{return !_1.newBypassExclusion&&(_4==="bypassPermissions"'
+# A leading run longer than the 1000-byte lead-in the character walk once had is inside the unit.
+LONG=$(for k in $(seq 1 40); do printf '!e.leadingConjunctOfTheHelper%03d&&' "$k"; done)
+helper_cell "T27 a ${#LONG}-byte leading run, longer than the old 1000-byte lead-in" \
+  'return @P@' "return ${LONG}@P@" '{return !_1.leadingConjunctOfTheHelper001&&' '!_1.leadingConjunctOfTheHelper040&&(_4==="bypassPermissions"'
+
+# check 6 lexes, it does not walk (close review of the walk-back cut, round 1: reports/2026-10-14-
+# close-review-2026-10-14-cc-circuit-breakers-bypass-extractor-drops-prefixed-condition-evidence/
+# round-1-truth-check.log).
+helper_cell "T29 an OUTER group around the whole predicate, a conjunct ANDed in front of it (AC-1)" \
+  'return @P@' 'return !e.newBypassExclusion&&(@P@)' '{return !_1.newBypassExclusion&&((_4==="bypassPermissions"'
+helper_cell "T30 a conjunct ANDed in front of a regex literal holding \`(\` (AC-1)" \
+  'return /\(/.test(e.name)&&@P@' 'return !e.newBypassExclusion&&/\(/.test(e.name)&&@P@' '{return !_1.newBypassExclusion&&/\(/.test(_1.name)&&(_4==="bypassPermissions"'
+helper_cell "T31a a ternary whose test takes the predicate out" 'return @P@' 'return e.newX?!1:@P@' '{return _1.newX?!1:('
+helper_cell "T31b the predicate wrapped in a negating call" 'return @P@' 'return !h(@P@)' '{return !_5((_4==="bypassPermissions"'
+helper_cell "T31c a leading conjunct comparing a string literal that holds ( and a quote" 'return @P@' 'return "a(\"b"!==e.name&&@P@' '{return "a(\"b"!==_1.name&&('
+helper_cell "T31d a leading conjunct comparing a template literal that holds (" 'return @P@' 'return `${e.name}(`!==e.x&&@P@' '{return `${_1.name}(`!==_1.x&&('
+helper_cell "T31e a leading conjunct followed by a comment that holds (" 'return @P@' 'return !e.x/*(*/&&@P@' '{return !_1.x/*(*/&&('
+helper_cell "T31f a leading conjunct with a division, not a regex" 'return @P@' 'return e.a/e.b>1&&@P@' '{return _1.a/_1.b>1&&('
+
+# The WHOLE helper declaration is the unit (brief 2026-10-14-cc-circuit-breakers-bypass-check-
+# fingerprints-the-whole-helper-body, criterion 1): against a baseline from the unmodified helper
+# `return P`, each edit below changes what the helper returns while the one expression around the
+# anchor stays the same, so the expression cut the monitor had through 2026-10-17 exited 0 on every
+# one (negative control: reports/2026-10-18-cc-circuit-breakers-whole-body-evidence/).
+helper_cell "W1 an early return statement added before the predicate" \
+  'return @P@' 'if(e.newBypassExclusion)return!1;return @P@' '{if(_1.newBypassExclusion)return!1;return (_4==="bypassPermissions"'
+helper_cell "W2 the predicate moved into an arrow called at once, ANDed with false" \
+  'return @P@' 'return(()=>@P@)()&&!1' '{return(()=>(_4==="bypassPermissions"' '!_6(_1.name))()&&!1}'
+helper_cell "W3 the comma operator: the predicate's value discarded" \
+  'return @P@' 'return @P@,!1' '!_6(_1.name),!1}'
+helper_cell "W4 the predicate assigned inside a group, ANDed with false" \
+  'return @P@' 'return(e.t=@P@)&&!1' '{return(_1.t=(_4==="bypassPermissions"' '!_6(_1.name))&&!1}'
+helper_cell "W5 the predicate interpolated into a template compared with a string" \
+  'return @P@' 'return`${@P@}`==="false"' '{return`${(_4==="bypassPermissions"' '!_6(_1.name)}`==="false"}'
+helper_cell "W6 the predicate as one property of an object literal, another property returned" \
+  'return @P@' 'return{a:@P@,b:!1}.b' '{return{a:(_4==="bypassPermissions"' '!_6(_1.name),b:!1}.b}'
+helper_cell "W7 the predicate moved into a callback" \
+  'return @P@' 'return[e].some(x=>@P@)' '{return[_1].some(_5=>(_4==="bypassPermissions"'
+helper_cell "W8 the predicate in a function expression called at once (the unit is the declaration, not the expression)" \
+  'return @P@' 'return(function(){return @P@})()&&!1' '{return(function(){return (_4==="bypassPermissions"' '!_6(_1.name)})()&&!1}'
+# Codex pre-steer pass 2026-10-18, Q3: a class method NAMED `function` read as a declaration made the
+# method the unit, so `&&!1` after its call fell outside the line (monitor rc=0, Node: true -> false).
+helper_cell "W9 the predicate in a class method named \`function\`, ANDed with false outside it" \
+  'return new class{function(){return @P@}}().function()' 'return new class{function(){return @P@}}().function()&&!1' \
+  '{return new class{function(){return (_4==="bypassPermissions"' '}}().function()&&!1}'
+# Numbered, not erased (S3, operator 2026-10-18): with every name erased to `_`, a swapped argument
+# or a changed binding read the same — the blind spot the managed-settings monitor dropped
+# 2026-10-17. Each edit below leaves the erased expression byte-identical.
+helper_cell "N1 an argument swapped: CL(s, …) -> CL(r, …) (erased, both read _(_,_.…))" \
+  'return @P@' "return ${HELPER_P/CL(s,/CL(r,}" '_5(_3,_3.isBypassPermissionsModeAvailable)'
+helper_cell "N2 a different binding read: Qse(e.name) -> Qse(n.name) (erased, both read _(_.name))" \
+  'return @P@' "return ${HELPER_P/Qse(e.name)/Qse(n.name)}" '&&!_6(_2.name)}'
 
 # NEVER SKIP (operator ruling 2026-10-14): an anchor the lexer places inside a string, comment,
 # regex or template is NOT trusted to be harmless — a mis-lexed real predicate reads exactly so
 # (T37). Beside the real site it makes the build EMPTY, naming the offset; as the only one, too.
-helper_build "$TMP/v/9.0.0" '@P@'
+helper_build "$TMP/v/9.0.0" 'return @P@'
 bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/lex-base.txt" 2>/dev/null
-helper_build "$TMP/v/9.0.1" '@P@'
+helper_build "$TMP/v/9.0.1" 'return @P@'
 printf 'function decoy(e){return"(e.excludedFromModeBypassAllow?.()!==!0&&\\"bypassPermissions\\")"}\n' >> "$TMP/v/9.0.1"
 rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
 [ "$(grep -c 'excludedFromModeBypassAllow?.()!==!0' "$TMP/v/9.0.1")" = 2 ] && [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err" \
   && grep -qE 'not bounded in 9\.0\.1 at offset [0-9]+: anchor is not at a token start' "$TMP/err"
 ck $? "T32 a copy of the anchor inside a string literal, beside the real site: never skipped — exit 2 EMPTY, the offset named (rc=$rc)"
-sed -i 's/function helper(e,r,F,B){return .*}$/function helper(e,r,F,B){return 0}/' "$TMP/v/9.0.1"
+sed -i 's/^function het(e,n,r,s){return.*}$/function het(e,n,r,s){return 0}/' "$TMP/v/9.0.1"
+grep -qx 'function het(e,n,r,s){return 0}' "$TMP/v/9.0.1" || bad "T32 fixture: the helper's predicate was not removed"
 rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
 [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err" && grep -q 'not at a token start' "$TMP/err"
 ck $? "T32 the anchor only inside a string literal: exit 2 EMPTY EXTRACTION, the reason names it (rc=$rc)"
@@ -391,7 +413,7 @@ rm -f "$TMP/v/9.0.1"
 
 # A module that does not lex end to end (here: a bracket left open) cannot be trusted to bound
 # anything in it.
-helper_build "$TMP/v/9.0.1" '@P@'
+helper_build "$TMP/v/9.0.1" 'return @P@'
 printf 'function broken(e){return(e\n' >> "$TMP/v/9.0.1"
 rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
 [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err" && grep -q 'still open at the module end' "$TMP/err"
@@ -399,7 +421,7 @@ ck $? "T33 a module that does not lex end to end: exit 2 EMPTY EXTRACTION, never
 rm -f "$TMP/v/9.0.1"
 
 # No node, no bound: the line is EMPTY, not skipped.
-helper_build "$TMP/v/9.0.1" '@P@'
+helper_build "$TMP/v/9.0.1" 'return @P@'
 rc=$(PATH=/usr/bin:/bin CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache" /bin/bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
 if PATH=/usr/bin:/bin command -v node >/dev/null 2>&1; then
   echo "NOTE node is in /usr/bin or /bin — T34 cannot hide it; skipped"
@@ -410,20 +432,20 @@ fi
 rm -f "$TMP/v"/*
 
 mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
-mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' '' INLINE
 sed -i 's/,U=(B==="bypassPermissions"/,U=!e.newBypassExclusion\&\&(B==="bypassPermissions"/' "$TMP/v/9.0.1"
-rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> bypass !_.newBypassExclusion&&(_==="bypassPermissions"' "$TMP/err"
-ck $? "T28 the same leading conjunct on the inline predicate (<= 2.1.296 shape): exit 1, diff names it (rc=$rc)"
+rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1 .*(check: bypass)' "$TMP/err" && grep -q 'sits inline in the permission reducer' "$TMP/err"
+ck $? "T28 a leading conjunct on a re-inlined predicate (<= 2.1.296 shape): EMPTY, exit 2, never a pass (rc=$rc)"
 rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
 
 # --- A failed site is never outweighed by a good one (2026-10-14, the fail-open 3fd4b394 left).
 # Each second site sits in its own NUL-delimited module, as a Bun bundle stores modules, beside
 # the real helper site that still bounds. Before the fix every one of these exited 0, silent.
-helper_build "$TMP/v/9.0.0" '@P@'
+helper_build "$TMP/v/9.0.0" 'return @P@'
 bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/lex-base.txt" 2>/dev/null
 second_site() {  # second_site <label> <module text> <rc> <stderr pattern>
   local rc
-  helper_build "$TMP/v/9.0.1" '@P@'
+  helper_build "$TMP/v/9.0.1" 'return @P@'
   printf '\000%s\n' "$2" >> "$TMP/v/9.0.1"
   rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?)
   [ "$rc" = "$3" ] && grep -qE -- "$4" "$TMP/err"
@@ -438,10 +460,16 @@ second_site "T36 a second site comparing bypass through a variable (no literal):
   'at offset [0-9]+: the cut holds no "bypassPermissions"'
 second_site "T37 a real second predicate after a function expression divided: the \`/\` divides, the site bounds — a drift, exit 1" \
   'function second(B,e){let x=function(){}/1;return (B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0)/2}' 1 \
-  '> bypass \(_==="bypassPermissions"&&_\.excludedFromModeBypassAllow\?\.\(\)!==!0\)/2$'
+  '> bypass function _0\(_1,_2\)\{let _3=function\(\)\{\}/1;return \(_1==="bypassPermissions"&&_2\.excludedFromModeBypassAllow\?\.\(\)!==!0\)/2\}$'
 second_site "T38 a distinct second site that bounds: a drift, exit 1, the diff names the new line" \
   'function second(B,e){return B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0}' 1 \
-  '> bypass _==="bypassPermissions"&&_\.excludedFromModeBypassAllow\?\.\(\)!==!0$'
+  '> bypass function _0\(_1,_2\)\{return _1==="bypassPermissions"&&_2\.excludedFromModeBypassAllow\?\.\(\)!==!0\}$'
+second_site "T44 a second site in a declaration over 500 tokens: exit 2 EMPTY, named" \
+  "function second(B,e){$(for k in $(seq 1 120); do printf 'e.a%d();' "$k"; done)return B===\"bypassPermissions\"&&e.excludedFromModeBypassAllow?.()!==!0}" 2 \
+  'at offset [0-9]+: the predicate.s function declaration spans [0-9]+ tokens, over the 500'
+second_site "T45 a second site in no function declaration (an arrow bound by var): exit 2 EMPTY, named" \
+  'var second=(B,e)=>B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0;' 2 \
+  'at offset [0-9]+: the predicate sits in no function declaration'
 
 # --- Brace kinds (2026-10-18): a `}` that ends an expression is followed by division, one that ends
 # a block or a declaration by a regex. Each module below holds one real predicate after such a `}`;
@@ -471,7 +499,7 @@ lexer_cell "T43f \`class\` as a property key is not a class: the next function e
 
 # --- Every check reports on its own: a failed check never hides another check's drift. Recovery
 # from EMPTY regenerates the baseline, which would swallow a drift EMPTY had hidden.
-helper_build "$TMP/v/9.0.1" '@P@'
+helper_build "$TMP/v/9.0.1" 'return @P@'
 sed -i 's/dangerousRemoval:{bypassImmune:!0/dangerousRemoval:{bypassImmune:!1/' "$TMP/v/9.0.1"
 printf '\000%s\n' 'function second(B,e){return(B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0' >> "$TMP/v/9.0.1"
 rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache39" bash "$MON" 2>"$TMP/err"; echo $?)
@@ -494,7 +522,7 @@ fi
 # --- The extractor's own revision is part of the clean-verdict cache name, and the helper's
 # answer is checked whole. Both need a private copy of the monitor and its lib.
 mkdir -p "$TMP/tree/scripts/lib" "$TMP/rv" "$TMP/rcache"
-cp "$MON" "$TMP/tree/scripts/"; cp "$REPO/scripts/lib/js-expr-bound.js" "$TMP/tree/scripts/lib/"
+cp "$MON" "$TMP/tree/scripts/"; cp "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$TMP/tree/scripts/lib/"
 TMON="$TMP/tree/scripts/verify-cc-circuit-breakers.sh"
 cp "$TMP/v/9.0.0" "$TMP/rv/9.0.0"
 CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" 2>/dev/null; r1=$?
@@ -502,14 +530,25 @@ printf '// extractor revised\n' >> "$TMP/tree/scripts/lib/js-expr-bound.js"
 CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" 2>/dev/null; r2=$?
 [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$(ls "$TMP/rcache" | wc -l)" = 2 ]
 ck $? "T41 a revised extractor re-judges a build an older one cached clean: a second cache entry (rc=$r1/$r2, $(ls "$TMP/rcache" | wc -l) entries)"
-helper_build "$TMP/rv/9.0.1" '@P@'
+printf '// numbering revised\n' >> "$TMP/tree/scripts/lib/ident-numbering.js"
+CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" 2>/dev/null; r3=$?
+[ "$r3" = 0 ] && [ "$(ls "$TMP/rcache" | wc -l)" = 3 ]
+ck $? "T41b a revised numbering helper alone re-judges the build too: a third cache entry (rc=$r3, $(ls "$TMP/rcache" | wc -l) entries)"
+REVLINE=$(grep '^EXTRACTOR_REV=' "$MON"); k=0; n=0
+while IFS= read -r dep; do
+  n=$((n + 1)); rel=${dep#"$REPO"/}
+  case "$REVLINE" in *"\$REPO/$rel\""*) ;; *) k=1; echo "     not in EXTRACTOR_REV: $rel" ;; esac
+done < <(node "$REPO/scripts/lib/js-expr-bound.js" --deps)
+[ "$n" -ge 2 ]; [ $? -eq 0 ] && [ $k -eq 0 ]
+ck $? "T41c every file js-expr-bound.js loads (--deps: $n) is in the monitor's EXTRACTOR_REV hash"
+helper_build "$TMP/rv/9.0.1" 'return @P@'
 printf '\000%s\n' 'function second(B,e){return B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0}' >> "$TMP/rv/9.0.1"
 rm -f "$TMP/rv/9.0.0"
-printf '%s\n' "process.stdout.write(process.argv[4] ? 'expr (_===\"bypassPermissions\")\n' : '')" > "$TMP/tree/scripts/lib/js-expr-bound.js"
+printf '%s\n' "process.stdout.write(process.argv[6] ? 'unit function _0(){return\"bypassPermissions\"}\n' : '')" > "$TMP/tree/scripts/lib/js-expr-bound.js"
 rc=$(CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" --no-cache 2>"$TMP/err"; echo $?)
 [ "$rc" = 2 ] && grep -q 'gave 1 results for 2 anchor occurrences' "$TMP/err"
 ck $? "T42a the helper answers fewer lines than there are occurrences: exit 2 EMPTY, never a pass (rc=$rc)"
-printf '%s\n' "process.stdout.write('expr (_===\"bypassPermissions\")\nexpr (_===\"bypassPermissions\")\n'); process.exit(2)" > "$TMP/tree/scripts/lib/js-expr-bound.js"
+printf '%s\n' "process.stdout.write('unit function _0(){return\"bypassPermissions\"}\nunit function _0(){return\"bypassPermissions\"}\n'); process.exit(2)" > "$TMP/tree/scripts/lib/js-expr-bound.js"
 rc=$(CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" --no-cache 2>"$TMP/err"; echo $?)
 [ "$rc" = 2 ] && grep -q 'js-expr-bound.js exited 2' "$TMP/err"
 ck $? "T42b the helper exits non-zero after printing: exit 2 EMPTY, its output not used (rc=$rc)"

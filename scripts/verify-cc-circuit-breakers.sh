@@ -52,24 +52,30 @@
 #      and accepted only where the session's `"bypassPermissions"` test sits between that anchor
 #      and the exclusion `if(`. 2.1.300 rewrote the override read from `?.[s]` to
 #      `!==void 0?<f>(n.mcpPermissionModeOverrides,r)`, which the old `?.[` anchor never matched.
-#   6. BYPASS PREDICATE — the expression that decides "this call is under bypass", whose truth
-#      takes the reducer to its bypass-mode allow return. Through 2.1.296 it sat inline in the
-#      reducer, so check 2 fingerprinted it; 2.1.300 moved it into a helper the reducer calls
-#      (`xe=<helper>(e,r,be,Te)`), and check 2 lost the `"bypassPermissions"` /
-#      `.isBypassPermissionsModeAvailable` / `.forRemoteExecution` / `.excludedFromModeBypassAllow`
-#      run. One identifier-free line wherever the predicate lives, so inline and helper read the
-#      same; anchored on its own negated term `.excludedFromModeBypassAllow?.()!==!0` (the
-#      resolver's is `===!0`). The cut is the WHOLE expression that term belongs to, bounded on
-#      a token stream lexed FORWARD from the start of the source module (scripts/lib/
-#      js-expr-bound.js), never by walking characters back: a conjunct ANDed in front, an outer
-#      group around the whole predicate, a ternary or call wrapped around it, and a string,
-#      template or regex literal holding a bracket are all inside the cut. A new term — leading
-#      or trailing — a dropped term or a second predicate site is a drift. Every occurrence of the
-#      anchor must bound to an expression holding `"bypassPermissions"`: one the lexer places in a
-#      string or comment, one it cannot bound, or one without the literal makes the build EMPTY,
-#      even beside a good site — a mis-lexed real predicate reads as "inside a regex", so the
-#      lexer is never trusted to call an occurrence harmless (NEVER SKIP, 2026-10-14). Statement-level
-#      changes beside the expression (an early `return` added to the helper) are NOT in it.
+#   6. BYPASS HELPER — the function that decides "this call is under bypass", whose truth takes
+#      the reducer to its bypass-mode allow return. Through 2.1.296 the predicate sat inline in the
+#      reducer, so check 2 fingerprinted it; 2.1.300 moved it into a one-statement helper the
+#      reducer calls (`xe=<helper>(e,r,be,Te)`; `het` on 2.1.300, `Ctt` on 2.1.301, `Dnt` on
+#      2.1.302), and check 2 lost the `"bypassPermissions"` / `.isBypassPermissionsModeAvailable` /
+#      `.forRemoteExecution` / `.excludedFromModeBypassAllow` run. Anchored on the predicate's own
+#      negated term `.excludedFromModeBypassAllow?.()!==!0` (the resolver's is `===!0`), on a token
+#      stream lexed FORWARD from the start of the source module (scripts/lib/js-expr-bound.js),
+#      never by walking characters back. The line is the WHOLE function declaration that holds the
+#      anchor, its identifiers NUMBERED by first appearance (`_0`, `_1`, …; scripts/lib/
+#      ident-numbering.js), since 2026-10-18: before, it was the one expression around the anchor
+#      with every identifier erased to `_`, and an early `return`, a callback or IIFE around the
+#      predicate, `P,!1`, `(e.t=P)&&!1`, a template `${P}` or an object literal `{a:P,b:!1}.b`
+#      changed the helper's answer with the line unchanged, as did a swapped argument (`P===up` →
+#      `P===P` erased the same). A consistent minifier rename still reads the same, so the line
+#      did not move across 2.1.300 → 2.1.301 → 2.1.302. A changed statement, term, operator or
+#      binding, or a second distinct site, is a drift. The expression around the anchor must still
+#      hold `"bypassPermissions"`, and every occurrence must come back a unit: one the lexer places
+#      in a string or comment, one it cannot bound, one without the literal, one in no function
+#      declaration, one inline in the reducer (a declaration that calls `.checkPermissions`, the
+#      <= 2.1.296 shape — check 2 already reads the reducer, so a re-inlined build fails loud rather
+#      than fingerprinting the reducer twice) or one in a declaration over 500 tokens makes the
+#      build EMPTY, even beside a good site. The lexer is never trusted to call an occurrence
+#      harmless (NEVER SKIP, 2026-10-14).
 #
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
 # byte-identical, so every literal anchor hits twice; the registry reads the first hit, the
@@ -95,8 +101,9 @@
 # advisory. Fail-open at the call site (the dispatcher appends `|| true`).
 #
 # CACHE. A clean verdict is cached per executable identity (name + size + mtime, with the
-# sha256 recorded inside the cache file) AND per extractor revision (a hash of this script and
-# scripts/lib/js-expr-bound.js), so a fixed extractor re-judges builds an older one passed, and
+# sha256 recorded inside the cache file) AND per extractor revision (a hash of this script,
+# scripts/lib/js-expr-bound.js and scripts/lib/ident-numbering.js — every file the lib loads, which
+# the probe checks against `js-expr-bound.js --deps`), so a fixed extractor re-judges builds an older one passed, and
 # repeat session starts cost one `stat` per build. An EMPTY build is never cached.
 # A drift is never cached — it re-reports every session until the baseline is updated.
 #
@@ -121,16 +128,18 @@ VERSIONS_DIR="${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"
 BASELINE="${CC_CB_BASELINE:-$REPO/config/cc-circuit-breakers.txt}"
 CACHE_DIR="${CC_CB_CACHE_DIR:-$HOME/.cache/dhx/cc-circuit-breakers}"
 TAG="[cc-circuit-breakers]"
-# A clean verdict is cached per build AND per extractor revision: a fix to this script or its lexer
-# must re-judge builds an older extractor passed, so the revision is part of the cache name.
-EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" 2>/dev/null | sha256sum | cut -c1-12)
+# A clean verdict is cached per build AND per extractor revision: a fix to this script, its lexer or
+# the numbering helper the lexer loads must re-judge builds an older extractor passed, so the
+# revision is part of the cache name. The files are named here, not read from `--deps`, so a cached
+# session start spawns no node; the probe fails if `--deps` ever names a file this list lacks.
+EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" 2>/dev/null | sha256sum | cut -c1-12)
 
 MODE=check; NO_CACHE=0; PRINT_TARGET=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
-    -h|--help) sed -n '2,115p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,122p' "$0"; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
   shift
@@ -321,25 +330,24 @@ extract_resolver() {
   [ "$found" -eq 1 ]
 }
 
-# --- 6. bypass predicate ---------------------------------------------------------------------
+# --- 6. bypass helper ------------------------------------------------------------------------
 # Anchor: the predicate's own negated term `.excludedFromModeBypassAllow?.()!==!0`, once per
-# bundle copy (the resolver's term is `===!0`, so it never matches here). Each hit is bounded by
-# scripts/lib/js-expr-bound.js, which lexes the hit's whole module forward from its first byte (the
-# byte after the NUL that ends the previous module) — strings, templates, comments and regex
-# literals by the previous significant token, as JS itself does — and climbs from the anchor out
-# of every group, call or index bracket the anchor's operand fills, then cuts between the nearest
-# expression boundaries (`,` `;` `=>`, an assignment, a colon closing no `?`, a statement keyword,
-# a statement paren or a block brace). A character walk back, the method this replaced, could not
-# tell a regex `/` from a division or a quote that opens from one that closes, and three silent
-# passes in one day came from that (decisions.md 2026-10-14). NEVER SKIP: every occurrence must
-# come back as an expression holding `"bypassPermissions"`, or the whole check fails and names the
-# build, the offset and the reason — a module that does not lex end to end with every bracket
-# closed, an anchor not at a token boundary (in a string or comment, OR a real predicate a lexer
-# defect mis-read — `function(){}/1` lexed as a regex did until 2026-10-18), a cut without the literal, a
-# helper that exits non-zero or answers a different number of lines than there are offsets. A
-# good site never outweighs a failed one. Copies collapse by exact line equality. Inline
-# (<= 2.1.296) and helper (2.1.300) shapes print the same line. Needs node; without it the check
-# is EMPTY, never a pass.
+# bundle copy (the resolver's term is `===!0`, so it never matches here). Each hit goes to
+# `js-expr-bound.js --unit '"bypassPermissions"'`, which lexes the hit's whole module forward from
+# its first byte (the byte after the NUL that ends the previous module) — strings, templates,
+# comments and regex literals by the previous significant token, as JS itself does — bounds the
+# expression around the anchor (it must hold the literal), and prints the whole function
+# declaration that holds it, identifiers numbered. A character walk back, the method the lexer
+# replaced, could not tell a regex `/` from a division or a quote that opens from one that closes;
+# a one-expression cut, the method the declaration replaced, missed statements and operators
+# beside the expression (decisions.md 2026-10-14, 2026-10-18). NEVER SKIP: every occurrence must
+# come back a unit, or the whole check fails and names the build, the offset and the reason — a
+# module that does not lex end to end with every bracket closed, an anchor not at a token boundary
+# (in a string or comment, OR a real predicate a lexer defect mis-read — `function(){}/1` lexed as
+# a regex did until 2026-10-18), a cut without the literal, no enclosing declaration, the inline
+# reducer shape, an oversized declaration, a helper that exits non-zero or answers a different
+# number of lines than there are offsets. A good site never outweighs a failed one. Copies collapse
+# by exact line equality. Needs node; without it the check is EMPTY, never a pass.
 extract_bypass() {
   local exe=$1 offs lines rc i out s dup bad="" ver
   local anchor='.excludedFromModeBypassAllow?.()!==!0'
@@ -349,7 +357,7 @@ extract_bypass() {
   offs=$(command grep -aobF -- "$anchor" "$exe" 2>/dev/null | cut -d: -f1)
   [ -n "$offs" ] || return 1
   # shellcheck disable=SC2086  # offsets are digits; one argument each
-  lines=$(node "$REPO/scripts/lib/js-expr-bound.js" "$exe" "${#anchor}" $offs); rc=$?
+  lines=$(node "$REPO/scripts/lib/js-expr-bound.js" --unit '"bypassPermissions"' "$exe" "${#anchor}" $offs); rc=$?
   if [ $rc -ne 0 ]; then
     echo "$TAG bypass predicate not bounded in $ver: js-expr-bound.js exited $rc" >&2; return 1
   fi
@@ -360,8 +368,8 @@ extract_bypass() {
   fi
   for i in "${!O[@]}"; do
     case "${L[$i]}" in
-      "expr "*) out="bypass ${L[$i]#expr }"
-        case "$out" in *'"bypassPermissions"'*) ;; *) bad+="offset ${O[$i]}: the cut holds no \"bypassPermissions\""$'\n'; continue ;; esac ;;
+      "unit "*) out="bypass ${L[$i]#unit }"
+        case "$out" in *'"bypassPermissions"'*) ;; *) bad+="offset ${O[$i]}: the unit holds no \"bypassPermissions\""$'\n'; continue ;; esac ;;
       "fail "*) bad+="offset ${O[$i]}: ${L[$i]#fail }"$'\n'; continue ;;
       *) bad+="offset ${O[$i]}: unrecognized js-expr-bound.js output"$'\n'; continue ;;
     esac
