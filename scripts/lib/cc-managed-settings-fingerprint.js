@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// cc-managed-settings-fingerprint.js — identifier-free fingerprint of how one Claude Code build
+// cc-managed-settings-fingerprint.js — rename-proof fingerprint of how one Claude Code build
 // reads MANAGED settings: the facts HP-070 records and scripts/lib/mod-policy.js mirrors.
 //
 // WHY. mod-policy.js re-implements CC's managed-settings read (root, drop-in filter and order,
@@ -12,34 +12,75 @@
 // HOW. Each SECTION starts from a stable literal anchor (a real string or property name, never a
 // minified identifier), takes the enclosing `function`, and follows minified calls by name where
 // the fact lives in a helper (the override stub, the drop-in filter, the merge customizer). The
-// code is then NORMALIZED: every identifier becomes `_` except keywords, property accesses
-// (`.name`, `?.name`) and object keys (`{key:` / `,key:`), so minifier renames cannot fake a
-// drift while an operator change (`!==!1` → `===!0`) or a new literal cannot hide. Output is one
-// line per statement, `<section> <normalized statement>`, so a drift diff reads as code.
+// code is then NORMALIZED: keywords, property accesses (`.name`, `?.name`) and object keys
+// (`{key:` / `,key:`) stay as written, and every other identifier is NUMBERED by first appearance
+// within the one emitted function (`_0`, `_1`, …; template interpolations share the function's
+// numbering; allocator: scripts/lib/ident-numbering.js). A consistent minifier rename therefore
+// reads identical, while a changed binding (`P===up` → `P===P`, `r(B)` → `r(up)`) or a changed
+// operator or literal does not. Output is one line per statement, `<section> <normalized
+// statement>`, so a drift diff reads as code. User-facing message text stays in on purpose.
 //
-// SECTIONS (CC 2.1.287 names in brackets, for orientation only — they change every build):
-//   root        the managed-root resolver; Linux falls through to "/etc/claude-code"      [Vy]
-//   override    the env-override helper that resolver calls first; stubbed in 2.1.287     [b9r]
-//   loader      the file tier: base file, then the sorted, filtered managed-settings.d    [E9r]
-//   filter      the drop-in dirent filter, and the name filter it calls                   [uns, B8]
-//   merge       one document merged into the accumulator                                  [Vd]
-//   customizer  the deep-merge customizer (arrays concat-unique, named exceptions)        [uV]
-//   predicate   the option path literal + the allowManagedModsOnly test                   [w, V]
-//   wsl         WSL inheritance: the Windows root replaces /etc when it has content       [iZe]
-//   filetier    the file tier's entry point, reached as `<ctx>.file?.()??NAME(<ctx>)`: the
-//               diskless guard, and (2.1.302+) the org-only restrict-only transform plus the
-//               held-document merge it wraps around the wsl function                      [mTe]
-//   tiers       the tier-order expression and the resolver (first wins unless "merge")    [ge=, H_]
+// LINKS. A swapped callee is invisible to numbering when the old name was used once. So every
+// reference from one watched function to another emits a name-free line, `link <a> calls <b>`
+// (or `reads` for a non-call reference), and only after resolving the reference to the very
+// definition the other section fingerprints. `filetier` calling a different transform drops
+// `link filetier calls transform` and reads as DRIFT. Calls to functions no section watches are
+// covered by numbering only.
+//
+// RESOLUTION, FAIL CLOSED. A name is looked up in its RESOLUTION WINDOW: the module it is used in
+// (CC ships ES-module chunks, each opening with a `// @bun` header) within its bundle copy (one
+// COPY_ANCHOR hit per copy; copies split at the module header ending the widest gap between two
+// hits, which in a real build is the bytecode blob between the two source regions). A name the
+// module imports is followed to the one module of that copy that exports it. A second
+// definition of the name in
+// the window (`function NAME(`, `var|let|const NAME=`, `,NAME=`), no definition, or an export
+// found in more or fewer than one module is an EMPTY result (exit 2), never a guess. Residual:
+// one wrong definition (the call names a parameter that shadows a module-level function) still
+// resolves; only a real parser settles that.
+//
+// SECTIONS (CC 2.1.302 names in brackets, for orientation only — they change every build):
+//   root        the managed-root resolver; Linux falls through to "/etc/claude-code"      [jE]
+//   override    the env-override helper that resolver calls first; stubbed                [HUo]
+//   loader      the file tier: base file, then the sorted, filtered managed-settings.d    [r9n]
+//   filter      the drop-in dirent filter, and the name filter it calls                   [R7s, bne]
+//   merge       one document merged into the accumulator                                  [Ss]
+//   customizer  the deep-merge customizer (arrays concat-unique, named exceptions)        [S3]
+//   predicate   the option path literal + the allowManagedModsOnly test                   [xe]
+//   wsl         WSL inheritance: the Windows root replaces /etc when it has content       [Xu]
+//   filetier    the file tier's entry point: the diskless guard, the org-only restrict-only
+//               transform and the held-document merge around the wsl function             [mTe]
+//               Reached three ways — the fallback `<ctx>.file?.()??NAME(<ctx>)`, and the
+//               context factory's `file=()=>NAME(` / `file:()=>NAME(` — and EVERY such site in
+//               a copy must resolve to the same function. A `filetier site` line counts each
+//               site shape, so an inline binding that bypasses the function reads as DRIFT.
+//   tiers       the tier-order expression and the resolver (first wins unless "merge")   [Sp]
+//   transform   the org-session restrict-only transform of one document                   [Uw]
+//   transformdiff  which keys the transform changed; none means the document is kept      [zw]
+//   optcollect  the policy-option collector the transform calls                           [bqs]
+//   optplugins  the plugin identities whose options it collects, `[...id,vt]`   [id, vt, cHe]
+//   optfilter   the loop over the option-name table that keeps accepted values            [br]
+//   optaccept   the acceptance test (`false` is dropped), as the option rules hold it     [ld]
+//   optnames    the option-name table (`policyModOptions` holds allowManagedModsOnly)     [Zn]
+//   orgask      the organization-session answer the context exposes as asksOrganization   [hun]
+//   orgflag     the feature-flagged ask installed into that answer, and its installer    [Cq, A]
+//   orgsource   the entrypoint test behind the answer                          [dm, cS, uN, H3]
+//   entrylist   the entrypoint list that test reads, and the set built from it        [i, HXn]
+//   heldselect  the held-document selection that checks the answer                   [rne, I3n]
+//   link        the name-free call / read edges between the sections above
 //   literal     presence of the Windows root, the remote cache name, the parse-drop message
 //
-// ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE (2.1.270 onward; 2.1.287 twice). Every
-// occurrence of an anchor is fingerprinted and identical results collapse; a DIFFERENT later
-// copy is emitted too, so it surfaces as a drift rather than being silently dropped.
+// ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE (2.1.270 onward; 2.1.302 twice). Every
+// occurrence of an anchor is fingerprinted and identical results collapse; a DIFFERENT copy is
+// emitted too, so it surfaces as a drift rather than being silently dropped. Distinct results
+// are emitted in sorted order, so two copies swapping places is not a drift.
 //
 // Usage: node cc-managed-settings-fingerprint.js <exe>
-// Exit 0 with the snapshot on stdout; exit 2 when any anchor stops matching (stderr names it) —
-// an empty or partial extraction is never a clean result.
+//        node cc-managed-settings-fingerprint.js --deps   (every file this extractor loads, one
+//        per line — the verifier hashes them into its cached-verdict key)
+// Exit 0 with the snapshot on stdout; exit 2 when any anchor stops matching or a name does not
+// resolve to exactly one definition (stderr names it) — never a clean result.
 const fs = require('fs');
+const { createNumbering } = require('./ident-numbering');
 
 const KW = new Set(('function let const var return if else for of in while do switch case default '
   + 'break continue try catch finally throw new typeof instanceof void delete async await yield '
@@ -56,27 +97,35 @@ function tokenize(src) {
   return out;
 }
 
-// Identifiers inside a template literal's `${…}` are minified names too (2.1.286 → 2.1.287
-// renamed one and read as a drift until this was added), so interpolations normalize as well.
-function normalizeTemplate(tok) {
-  return tok.replace(/\$\{([^{}]*)\}/g, (_m, inner) => '${' + normalizeTokens(tokenize(inner)).join(' ') + '}');
+const isIdent = (tok) => /^[A-Za-z_$][\w$]*$/.test(tok) && !KW.has(tok);
+
+// An identifier in a NAME position: not a property access and not an object key.
+function isNameAt(t, i) {
+  if (!isIdent(t[i])) return false;
+  const prev = t[i - 1];
+  if (prev === '.' || prev === '?.') return false;
+  if ((prev === '{' || prev === ',') && t[i + 1] === ':') return false;
+  return true;
 }
 
-function normalizeTokens(t) {
+// Identifiers inside a template literal's `${…}` are minified names too (2.1.286 → 2.1.287
+// renamed one and read as a drift until this was added), so interpolations normalize as well,
+// with the enclosing function's numbering.
+function normalizeTemplate(tok, num) {
+  return tok.replace(/\$\{([^{}]*)\}/g, (_m, inner) => '${' + normalizeTokens(tokenize(inner), num).join(' ') + '}');
+}
+
+function normalizeTokens(t, num) {
   return t.map((tok, i) => {
-    if (tok[0] === '`') return normalizeTemplate(tok);
-    if (!/^[A-Za-z_$][\w$]*$/.test(tok) || KW.has(tok)) return tok;
-    const prev = t[i - 1];
-    const next = t[i + 1];
-    if (prev === '.' || prev === '?.') return tok;
-    if ((prev === '{' || prev === ',') && next === ':') return tok;
-    return '_';
+    if (tok[0] === '`') return normalizeTemplate(tok, num);
+    return isNameAt(t, i) ? num(tok) : tok;
   });
 }
 
-// One line per statement: break after a `;`, `{` or `}` TOKEN (never inside a string).
+// One line per statement: break after a `;`, `{` or `}` TOKEN (never inside a string). One
+// numbering scope per call — callers pass one function (or one declaration) at a time.
 function normalize(src) {
-  const out = normalizeTokens(tokenize(src));
+  const out = normalizeTokens(tokenize(src), createNumbering());
   const lines = [];
   let cur = '';
   for (let i = 0; i < out.length; i++) {
@@ -90,16 +139,19 @@ function normalize(src) {
   return lines.filter(Boolean);
 }
 
-// Every offset of `needle` in `buf`.
-function offsets(buf, needle) {
+// Every offset of `needle` in `buf`, optionally within [lo, hi).
+function offsets(buf, needle, lo = 0, hi = buf.length) {
   const out = [];
   const n = Buffer.from(needle, 'latin1');
-  for (let i = buf.indexOf(n); i !== -1; i = buf.indexOf(n, i + 1)) out.push(i);
+  for (let i = buf.indexOf(n, lo); i !== -1 && i < hi; i = buf.indexOf(n, i + 1)) out.push(i);
   return out;
 }
 
 const WINDOW = 96 * 1024;
 const text = (buf, a, b) => buf.toString('latin1', Math.max(0, a), Math.min(buf.length, b));
+// One hit per bundle copy (the loader's accumulator literal); see copyOf for the split.
+const COPY_ANCHOR = '{merged:{},found:!1';
+const MODULE_HEADER = '// @bun';
 
 // Brace-walk one function from `start` (the `f` of `function`); returns its source or null.
 function functionAt(buf, start) {
@@ -115,103 +167,336 @@ function functionAt(buf, start) {
   return null;
 }
 
-// The innermost `function` that encloses offset `at`.
+// One declarator from `start` (the first character of NAME in `NAME=`): up to the `,` or `;` at
+// depth 0, or the bracket that closes its enclosing list. Returns `NAME=<initializer>` or null.
+function declaratorAt(buf, start) {
+  const src = text(buf, start, start + WINDOW);
+  let depth = 0;
+  TOKEN.lastIndex = 0;
+  let m;
+  let end = -1;
+  while (TOKEN.lastIndex < src.length && (m = TOKEN.exec(src))) {
+    const tok = m[0];
+    if (tok === '(' || tok === '[' || tok === '{') depth++;
+    else if (tok === ')' || tok === ']' || tok === '}') { if (--depth < 0) { end = m.index; break; } }
+    else if (depth === 0 && (tok === ',' || tok === ';')) { end = m.index; break; }
+  }
+  return end > 0 ? src.slice(0, end) : null;
+}
+
+const fnName = (src) => (/^function ([\w$]+)\(/.exec(src) || [])[1] || null;
+
+// The innermost `function` that encloses offset `at`, as a definition record.
 function enclosingFunction(buf, at) {
   const head = text(buf, at - WINDOW, at);
   const base = Math.max(0, at - WINDOW);
   for (let i = head.lastIndexOf('function '); i !== -1; i = head.lastIndexOf('function ', i - 1)) {
     const fn = functionAt(buf, base + i);
-    if (fn && base + i + fn.length > at) return fn;
+    if (fn && base + i + fn.length > at) return { off: base + i, src: fn, name: fnName(fn) };
     if (i === 0) break;
   }
   return null;
 }
 
-// `function NAME(` within WINDOW of `near`.
-function namedFunction(buf, name, near) {
-  const lo = Math.max(0, near - WINDOW);
-  const hay = text(buf, lo, near + WINDOW);
-  const i = hay.indexOf(`function ${name}(`);
-  return i === -1 ? null : functionAt(buf, lo + i);
+const reEsc = (s) => s.replace(/[$]/g, '\\$');
+
+// Per-buffer lookup state: module bounds, copy bounds, cached module text, import and export tables.
+function context(buf) {
+  const headers = offsets(buf, MODULE_HEADER);
+  const copies = offsets(buf, COPY_ANCHOR);
+  const textCache = new Map();
+  const importCache = new Map();
+  const exportCache = new Map();
+
+  function moduleOf(at) {
+    let lo = 0;
+    let hi = buf.length;
+    let a = 0;
+    let b = headers.length - 1;
+    while (a <= b) {
+      const mid = (a + b) >> 1;
+      if (headers[mid] <= at) { lo = headers[mid]; a = mid + 1; } else { hi = headers[mid]; b = mid - 1; }
+    }
+    return [lo, hi];
+  }
+  // Where copy k ends and copy k+1 begins: the module header that ends the widest gap between
+  // copy k's anchor and the headers before copy k+1's anchor (in a real build, the bytecode blob
+  // between the two source regions; in a fixture, the rest of the first copy). With no header
+  // between them, the midpoint.
+  const bounds = [0];
+  for (let k = 0; k + 1 < copies.length; k++) {
+    const a = copies[k];
+    const b = copies[k + 1];
+    let best = -1;
+    let bestGap = -1;
+    let prev = a;
+    for (const h of headers) {
+      if (h <= a) continue;
+      if (h >= b) break;
+      if (h - prev > bestGap) { bestGap = h - prev; best = h; }
+      prev = h;
+    }
+    bounds.push(best === -1 ? (a + b) >> 1 : best);
+  }
+  bounds.push(buf.length);
+  function copyOf(at) {
+    for (let k = 0; k + 1 < bounds.length; k++) if (at < bounds[k + 1]) return [bounds[k], bounds[k + 1]];
+    return [bounds[bounds.length - 2], buf.length];
+  }
+  function windowOf(at) {
+    const [a, b] = moduleOf(at);
+    const [c, d] = copyOf(at);
+    return [Math.max(a, c), Math.min(b, d)];
+  }
+  function textOf(lo, hi) {
+    const k = `${lo}:${hi}`;
+    if (!textCache.has(k)) textCache.set(k, text(buf, lo, hi));
+    return textCache.get(k);
+  }
+  // Every definition of `name` in [lo, hi): `function NAME(`, `var|let|const NAME=`, `,NAME=`.
+  function defsIn(lo, hi, name) {
+    const t = textOf(lo, hi);
+    const e = reEsc(name);
+    const re = new RegExp(`(?:^|[^\\w$.])(function )${e}\\(|(?:^|[^\\w$.])(?:var|let|const) (${e})=(?![=>])|,(${e})=(?![=>])`, 'g');
+    const out = [];
+    let m;
+    while ((m = re.exec(t))) {
+      if (m[1]) out.push({ kind: 'function', off: lo + m.index + m[0].indexOf('function ') });
+      else out.push({ kind: 'var', off: lo + m.index + m[0].lastIndexOf(name + '=') });
+      re.lastIndex = m.index + 1;
+    }
+    return out;
+  }
+  function materialize(d, name) {
+    const src = d.kind === 'function' ? functionAt(buf, d.off) : declaratorAt(buf, d.off);
+    return src ? { name, kind: d.kind, off: d.off, src } : null;
+  }
+  function importsOf(lo, hi) {
+    const k = `${lo}:${hi}`;
+    if (!importCache.has(k)) {
+      const map = new Map();
+      for (const m of textOf(lo, hi).matchAll(/import\{([^}]*)\}from"/g)) {
+        for (const spec of m[1].split(',')) {
+          const [exp, local] = spec.trim().split(/\s+as\s+/);
+          if (exp) map.set((local || exp).trim(), exp.trim());
+        }
+      }
+      importCache.set(k, map);
+    }
+    return importCache.get(k);
+  }
+  function exportsOf(lo, hi) {
+    const k = `${lo}:${hi}`;
+    if (!exportCache.has(k)) {
+      const map = new Map();
+      for (const at of offsets(buf, 'export{', lo, hi)) {
+        const close = buf.indexOf('}', at);
+        if (close === -1 || close - at > 65536) continue;
+        for (const spec of text(buf, at + 7, close).split(',')) {
+          const [local, exp] = spec.trim().split(/\s+as\s+/);
+          if (!local) continue;
+          const key = (exp || local).trim();
+          if (!map.has(key)) map.set(key, []);
+          map.get(key).push({ at, local: local.trim() });
+        }
+      }
+      exportCache.set(k, map);
+    }
+    return exportCache.get(k);
+  }
+  const resolved = new Map();
+  // The one definition `name` refers to when used at `at`: { def } or { err }.
+  function resolve(name, at) {
+    const [lo, hi] = windowOf(at);
+    const key = `${name}@${lo}:${hi}`;
+    if (resolved.has(key)) return resolved.get(key);
+    let r;
+    const local = defsIn(lo, hi, name);
+    if (local.length > 1) r = { err: `${name} is defined ${local.length} times in its window` };
+    else if (local.length === 1) {
+      const def = materialize(local[0], name);
+      r = def ? { def } : { err: `${name}: its definition does not bound` };
+    } else {
+      const exp = importsOf(lo, hi).get(name);
+      if (!exp) r = { err: `${name} has no definition in its window and is not imported` };
+      else {
+        const [clo, chi] = copyOf(at);
+        const from = (exportsOf(clo, chi).get(exp) || []);
+        if (from.length !== 1) r = { err: `${name} is imported, and ${from.length} modules of this copy export ${exp}` };
+        else {
+          const [mlo, mhi] = windowOf(from[0].at);
+          const defs = defsIn(mlo, mhi, from[0].local);
+          const def = defs.length === 1 && materialize(defs[0], from[0].local);
+          r = def ? { def } : { err: `${name} is imported, and its exporting module defines ${from[0].local} ${defs.length} times` };
+        }
+      }
+    }
+    resolved.set(key, r);
+    return r;
+  }
+  return { resolve, copyOf };
 }
 
 const MISSING = [];
 function need(v, what) { if (!v) MISSING.push(what); return v; }
 
 function sectionsAt(buf) {
+  MISSING.length = 0;
+  const ctx = context(buf);
   const lines = [];
+  const watched = [];
   const emit = (section, src) => { for (const l of normalize(src)) lines.push(`${section} ${l}`); };
+  // Emit one definition and remember it, so links can be checked against it. A definition is
+  // emitted once per anchor occurrence even when two paths reach it.
+  let emittedHere = new Set();
+  let hereDefs = [];
+  const emitDef = (section, def) => {
+    if (!def || emittedHere.has(`${section}@${def.off}`)) return def;
+    emittedHere.add(`${section}@${def.off}`);
+    emit(section, def.src);
+    const w = { section, ...def };
+    watched.push(w);
+    hereDefs.push(w);
+    return def;
+  };
+  const resolveNeed = (name, at, what) => {
+    const r = ctx.resolve(name, at);
+    return need(r.def, `${what}: ${r.err}`) || null;
+  };
   const each = (anchor, what, fn) => {
     const offs = offsets(buf, anchor);
     if (!need(offs.length, `${what}: anchor ${JSON.stringify(anchor)}`)) return;
-    const seen = new Set();
+    const blocks = new Set();
     for (const off of offs) {
       const before = lines.length;
+      emittedHere = new Set();
+      hereDefs = [];
       fn(off);
       const got = lines.splice(before).join('\n');
-      if (got && !seen.has(got)) { seen.add(got); lines.push(...got.split('\n')); }
+      if (got) blocks.add(got);
+    }
+    for (const b of [...blocks].sort()) lines.push(...b.split('\n'));
+  };
+  // Calls named in a function body, in order of first appearance.
+  const callees = (src) => {
+    const t = tokenize(src);
+    const out = [];
+    for (let i = 1; i < t.length; i++) if (t[i + 1] === '(' && isNameAt(t, i) && !out.includes(t[i])) out.push(t[i]);
+    return out;
+  };
+  // The declarations a declaration's initializer names (one level), resolved where it sits.
+  // Unresolvable names (globals such as Set) are skipped; a lost one reads as a missing line.
+  const followDecl = (section, def) => {
+    if (!def || def.kind !== 'var') return;
+    const t = tokenize(def.src.slice(def.name.length + 1));
+    const names = [];
+    for (let i = 0; i < t.length; i++) {
+      if (t[i][0] === '`') for (const m of t[i].matchAll(/\$\{([\w$]+)\}/g)) names.push(m[1]);
+      else if (isNameAt(t, i)) names.push(t[i]);
+    }
+    for (const n of names) {
+      const r = ctx.resolve(n, def.off);
+      if (r.def && r.def.kind === 'var') emitDef(section, r.def);
     }
   };
 
   each('return"/etc/claude-code"', 'root', (off) => {
     const root = need(enclosingFunction(buf, off), 'root: enclosing function');
     if (!root) return;
-    emit('root', root);
-    const callee = need((/\{let [\w$]+=([\w$]+)\(\);if\(/.exec(root) || [])[1], 'override: callee name in root');
-    const ov = callee && need(namedFunction(buf, callee, off), `override: function ${callee}`);
-    if (ov) emit('override', ov);
+    emitDef('root', root);
+    const callee = need((/\{let [\w$]+=([\w$]+)\(\);if\(/.exec(root.src) || [])[1], 'override: callee name in root');
+    if (callee) emitDef('override', resolveNeed(callee, root.off, 'override'));
   });
 
   each('{merged:{},found:!1', 'loader', (off) => {
     const loader = need(enclosingFunction(buf, off), 'loader: enclosing function');
     if (!loader) return;
-    emit('loader', loader);
+    emitDef('loader', loader);
     // Keyed on the readdirSync call, not on a trailing `.map(`: 2.1.292 binds the filtered
     // listing to a local (`let S=…readdirSync(p).filter(F);h=S.map(…)`) to also collect the
     // non-regular names for its link check, and `.filter(F).map(` stopped matching.
-    const f1 = need((/\.readdirSync\([\w$]+\)\.filter\(([\w$]+)\)/.exec(loader) || [])[1], 'filter: dirent filter name in loader');
-    const dirent = f1 && need(namedFunction(buf, f1, off), `filter: function ${f1}`);
+    const f1 = need((/\.readdirSync\([\w$]+\)\.filter\(([\w$]+)\)/.exec(loader.src) || [])[1], 'filter: dirent filter name in loader');
+    const dirent = f1 && emitDef('filter', resolveNeed(f1, loader.off, 'filter'));
     if (!dirent) return;
-    emit('filter', dirent);
-    const f2 = need((/&&([\w$]+)\([\w$]+\.name\)/.exec(dirent) || [])[1], 'filter: name filter in dirent filter');
-    const nameFilter = f2 && need(namedFunction(buf, f2, off), `filter: function ${f2}`);
-    if (nameFilter) emit('filter', nameFilter);
+    const f2 = need((/&&([\w$]+)\([\w$]+\.name\)/.exec(dirent.src) || [])[1], 'filter: name filter in dirent filter');
+    if (f2) emitDef('filter', resolveNeed(f2, dirent.off, 'filter'));
   });
 
   each('.floors.has(', 'merge', (off) => {
     const merge = need(enclosingFunction(buf, off), 'merge: enclosing function');
-    if (!merge || !merge.includes('.merged=')) return;
-    emit('merge', merge);
-    const c = need((/\.merged=[\w$]+\([\w$]+\.merged,[\w$]+,([\w$]+)\)/.exec(merge) || [])[1], 'customizer: name in merge');
-    const cust = c && need(namedFunction(buf, c, off), `customizer: function ${c}`);
-    if (cust) emit('customizer', cust);
+    if (!merge || !merge.src.includes('.merged=')) return;
+    emitDef('merge', merge);
+    const c = need((/\.merged=[\w$]+\([\w$]+\.merged,[\w$]+,([\w$]+)\)/.exec(merge.src) || [])[1], 'customizer: name in merge');
+    if (c) emitDef('customizer', resolveNeed(c, merge.off, 'customizer'));
   });
 
   each('"allowManagedModsOnly");return', 'predicate', (off) => {
     const near = text(buf, off - 2048, off);
     const path = need((/=(\["pluginConfigs",[^\]]*\])/.exec(near) || [])[1], 'predicate: option path literal');
     if (path) emit('predicate', `${path};`);
-    const pred = need(enclosingFunction(buf, off), 'predicate: enclosing function');
-    if (pred) emit('predicate', pred);
+    emitDef('predicate', need(enclosingFunction(buf, off), 'predicate: enclosing function'));
   });
 
   each('wslInherits?.()){', 'wsl', (off) => {
-    const w = need(enclosingFunction(buf, off), 'wsl: enclosing function');
-    if (w) emit('wsl', w);
+    emitDef('wsl', need(enclosingFunction(buf, off), 'wsl: enclosing function'));
   });
 
-  // Every caller reaches the file tier as `<ctx>.file?.()??NAME(<ctx>)` — the context's own
-  // `file` override, else the real read. Anchored on that call shape, not on the wrapper's body,
-  // so a move inside the body (2.1.302 moved the diskless guard here out of the wsl function and
-  // added the org-only restrict-only transform `(B)=>B===up||org&&B()`) reads as a DRIFT diff
-  // rather than an EMPTY. An occurrence not followed by a call is skipped; none resolving at all
-  // is EMPTY. Builds before 2.1.302 resolve too (the call names the wsl function itself there).
-  each('.file?.()??', 'filetier', (off) => {
-    const name = (/^\.file\?\.\(\)\?\?([\w$]+)\(/.exec(text(buf, off, off + 64)) || [])[1];
-    const fn = name && namedFunction(buf, name, off);
-    if (fn) emit('filetier', fn);
-  });
-  if (offsets(buf, '.file?.()??').length && !lines.some((l) => l.startsWith('filetier '))) need(false, 'filetier: no `.file?.()??NAME(` resolved to a function');
+  // The file tier's entry point, reached as the fallback `<ctx>.file?.()??NAME(<ctx>)` and through
+  // the context factory's `file=()=>NAME(` / `file:()=>NAME(` binding (in 2.1.302 a normal session
+  // reads the factory's binding; the fallback runs only for contexts built elsewhere). Every such
+  // site in a copy must name one function: a fallback that calls no named function, a name that
+  // does not resolve, or two sites resolving to different functions is EMPTY. A binding that is an
+  // inline arrow is legitimate (sub-contexts override the read) and is counted, not followed, so
+  // the factory binding turning inline reads as DRIFT in the `filetier site` lines.
+  {
+    const FALLBACK = '.file?.()??';
+    const fallbacks = offsets(buf, FALLBACK);
+    if (need(fallbacks.length, `filetier: anchor ${JSON.stringify(FALLBACK)}`)) {
+      const sites = fallbacks.map((o) => ({ o, shape: FALLBACK, skip: FALLBACK.length }));
+      for (const b of ['file=()=>', 'file:()=>']) {
+        for (const o of offsets(buf, b)) {
+          const p = text(buf, o - 1, o);
+          if (p === '.' || p === ',' || p === '{') sites.push({ o, shape: p + b, skip: b.length, binding: true });
+        }
+      }
+      const byCopy = new Map();
+      for (const s of sites) {
+        const k = ctx.copyOf(s.o)[0];
+        if (!byCopy.has(k)) byCopy.set(k, []);
+        byCopy.get(k).push(s);
+      }
+      const blocks = new Set();
+      for (const group of byCopy.values()) {
+        if (!group.some((s) => !s.binding)) continue;
+        let def = null;
+        let bad = false;
+        const shapes = new Map();
+        for (const s of group) {
+          const name = (/^([\w$]+)\(/.exec(text(buf, s.o + s.skip, s.o + s.skip + 64)) || [])[1];
+          let shape;
+          if (!name) {
+            if (!s.binding) { bad = true; need(false, `filetier: no named function after a ${JSON.stringify(FALLBACK)} call site (${JSON.stringify(text(buf, s.o, s.o + 40))})`); continue; }
+            shape = `${s.shape}<inline>`;
+          } else {
+            const r = ctx.resolve(name, s.o);
+            if (!r.def) { bad = true; need(false, `filetier: ${r.err}`); continue; }
+            if (def && def.off !== r.def.off) { bad = true; need(false, 'filetier: its call sites and factory binding resolve to different functions'); continue; }
+            def = r.def;
+            shape = `${s.shape}<filetier>(`;
+          }
+          shapes.set(shape, (shapes.get(shape) || 0) + 1);
+        }
+        if (bad || !def) continue;
+        const before = lines.length;
+        emittedHere = new Set();
+        hereDefs = [];
+        emitDef('filetier', def);
+        for (const [shape, n] of [...shapes].sort()) lines.push(`filetier site ${shape} x${n}`);
+        blocks.add(lines.splice(before).join('\n'));
+      }
+      for (const b of [...blocks].sort()) lines.push(...b.split('\n'));
+    }
+  }
 
   each('?["remote"]:[],', 'tiers', (off) => {
     // The tier-order array: `=[...<remote>?["remote"]:[],...<mdm>?[…]:[],...<file>?["file"]:[],…]`.
@@ -226,9 +511,138 @@ function sectionsAt(buf) {
   });
 
   each('let{managedSourcesBehavior:', 'tiers', (off) => {
-    const r = need(enclosingFunction(buf, off), 'tiers: resolver function');
-    if (r) emit('tiers', r);
+    emitDef('tiers', need(enclosingFunction(buf, off), 'tiers: resolver function'));
   });
+
+  // --- The organization-session option chain (2.1.302+). In a session that takes its managed
+  // settings from its organization, filetier passes each user-writable document through
+  // `transform`, which keeps only what `optcollect` → `optfilter` → `optaccept` let through for the
+  // names in `optnames`. Each function has its own anchor; the links tie the call chain together.
+  each('a managed settings file may only restrict there`', 'transform', (off) => {
+    emitDef('transform', need(enclosingFunction(buf, off), 'transform: enclosing function'));
+  });
+
+  each('\'was taken as "allowManagedHooksOnly"\'', 'transformdiff', (off) => {
+    emitDef('transformdiff', need(enclosingFunction(buf, off), 'transformdiff: enclosing function'));
+  });
+
+  each('({pluginConfigs:{[', 'optcollect', (off) => {
+    const collect = need(enclosingFunction(buf, off), 'optcollect: enclosing function');
+    if (!collect) return;
+    emitDef('optcollect', collect);
+    // `[...id,vt].flatMap(…)`: the plugin identities whose options are collected.
+    const list = need((/\[((?:\.\.\.)?[\w$]+(?:,(?:\.\.\.)?[\w$]+)*)\]\.flatMap\(/.exec(collect.src) || [])[1], 'optplugins: identity list in optcollect');
+    for (const n of (list || '').split(',').map((s) => s.replace(/^\.\.\./, '')).filter(Boolean)) {
+      const d = emitDef('optplugins', resolveNeed(n, collect.off, 'optplugins'));
+      followDecl('optplugins', d);
+    }
+  });
+
+  each('.policyModOptions){', 'optfilter', (off) => {
+    emitDef('optfilter', need(enclosingFunction(buf, off), 'optfilter: enclosing function'));
+  });
+
+  // The option rules' own reference to the acceptance test: `….policyModOptions.map((e)=>({path:
+  // [...],holds:NAME}))`. optfilter's call must reach the same function (`link optfilter calls
+  // optaccept`).
+  each('.policyModOptions.map(', 'optaccept', (off) => {
+    const name = need((/^[^;]{0,256}?holds:([\w$]+)\}/.exec(text(buf, off, off + 320)) || [])[1], 'optaccept: holds name in the option rules');
+    if (name) emitDef('optaccept', resolveNeed(name, off, 'optaccept'));
+  });
+
+  each('policyModOptions:Object.freeze(', 'optnames', (off) => {
+    const head = text(buf, off - 4096, off);
+    const all = [...head.matchAll(/([\w$]+)=Object\.freeze\(\{/g)];
+    const name = need(all.length && all[all.length - 1][1], 'optnames: table declaration');
+    const def = name && resolveNeed(name, off, 'optnames');
+    if (def && need(def.kind === 'var' && def.off < off && off < def.off + def.src.length, 'optnames: the anchor is not inside the table it names')) emitDef('optnames', def);
+  });
+
+  // --- Whether a session is an organization session. The context factory exposes the answer as
+  // `asksOrganization:()=>NAME()`; every such named binding in a copy must be the same function.
+  each('asksOrganization:()=>', 'orgask', (off) => {
+    const name = (/^asksOrganization:\(\)=>([\w$]+)\(\)/.exec(text(buf, off, off + 64)) || [])[1];
+    if (!name) return;
+    const ask = resolveNeed(name, off, 'orgask');
+    if (!ask) return;
+    emitDef('orgask', ask);
+    // The default answer (`readAs??=NAME()`): the entrypoint test.
+    const src = need((/\.readAs\?\?=([\w$]+)\(\)/.exec(ask.src) || [])[1], 'orgsource: default answer in orgask');
+    const top = src && emitDef('orgsource', resolveNeed(src, ask.off, 'orgsource'));
+    if (top) {
+      for (const n of callees(top.src).filter((x) => x !== top.name)) {
+        const d = emitDef('orgsource', resolveNeed(n, top.off, 'orgsource'));
+        const inner = d && (/\?void 0:([\w$]+)\(\)/.exec(d.src) || [])[1];
+        if (inner) emitDef('orgsource', resolveNeed(inner, d.off, 'orgsource'));
+      }
+      // The entrypoint set those tests read (`&&NAME.has(`), and the list it is built from.
+      for (const w of hereDefs.filter((x) => x.section === 'orgsource')) {
+        for (const m of w.src.matchAll(/&&([\w$]+)\.has\(/g)) {
+          const set = emitDef('entrylist', resolveNeed(m[1], w.off, 'entrylist'));
+          followDecl('entrylist', set);
+        }
+      }
+      need(hereDefs.some((x) => x.section === 'entrylist'), 'entrylist: no entrypoint set read by orgsource');
+    }
+    // The feature-flagged ask: `<state>.asks=NAME` installs NAME as the answer's source. Every
+    // such assignment in the copy must name the same function; its installer is watched too.
+    const state = need((/let ([\w$]+)=([\w$]+);if\(\1\.isAsking\)/.exec(ask.src) || [])[2], 'orgflag: answer state in orgask');
+    if (!state) return;
+    const [lo, hi] = ctx.copyOf(ask.off);
+    let flag = null;
+    for (const at of offsets(buf, `${state}.asks=`, lo, hi)) {
+      const p = text(buf, at - 1, at);
+      if (/[\w$.]/.test(p)) continue;
+      const name2 = (/^([\w$]+)[;,)]/.exec(text(buf, at + state.length + 6, at + state.length + 70)) || [])[1];
+      if (!name2 || name2 === 'void') continue;
+      const d = resolveNeed(name2, at, 'orgflag');
+      if (!d) continue;
+      if (flag && flag.off !== d.off) { need(false, 'orgflag: two different asks are installed'); continue; }
+      flag = d;
+      emitDef('orgflag', enclosingFunction(buf, at));
+    }
+    if (need(flag, `orgflag: no ${state}.asks= installs a function`)) emitDef('orgflag', flag);
+  });
+
+  // The held-document selection: the factory's `mdm:()=>NAME()` reader picks the documents held
+  // back for an organization session only when the answer says so.
+  each('mdm:()=>', 'heldselect', (off) => {
+    const p = text(buf, off - 1, off);
+    if (p !== ',' && p !== '{') return;
+    const name = (/^mdm:\(\)=>([\w$]+)\(\)/.exec(text(buf, off, off + 64)) || [])[1];
+    if (!name) return;
+    const reader = emitDef('heldselect', resolveNeed(name, off, 'heldselect'));
+    const sel = reader && need((/return ([\w$]+)\([\w$]+\(\)\)\.mdm/.exec(reader.src) || [])[1], 'heldselect: selection in the mdm reader');
+    if (sel) emitDef('heldselect', resolveNeed(sel, reader.off, 'heldselect'));
+  });
+  for (const s of ['orgask', 'heldselect']) if (!lines.some((l) => l.startsWith(`${s} `))) need(false, `${s}: no named binding resolved`);
+
+  // Links: every reference from one watched definition to another, resolved to the very
+  // definition the target section fingerprints. One block per bundle copy; identical collapse.
+  {
+    const target = new Map();
+    for (const w of watched) if (!target.has(w.off)) target.set(w.off, w.section);
+    const names = new Set(watched.map((w) => w.name).filter(Boolean));
+    const byCopy = new Map();
+    const done = new Set();
+    for (const w of watched) {
+      if (done.has(`${w.section}@${w.off}`)) continue;
+      done.add(`${w.section}@${w.off}`);
+      const k = ctx.copyOf(w.off)[0];
+      if (!byCopy.has(k)) byCopy.set(k, new Set());
+      const set = byCopy.get(k);
+      const t = tokenize(w.src);
+      for (let i = 0; i < t.length; i++) {
+        if (!names.has(t[i]) || !isNameAt(t, i)) continue;
+        const r = ctx.resolve(t[i], w.off);
+        const to = r.def && target.get(r.def.off);
+        if (to === undefined || to === w.section) continue;
+        set.add(`link ${w.section} ${t[i + 1] === '(' ? 'calls' : 'reads'} ${to}`);
+      }
+    }
+    const blocks = new Set([...byCopy.values()].map((s) => [...s].sort().join('\n')).filter(Boolean));
+    for (const b of [...blocks].sort()) lines.push(...b.split('\n'));
+  }
 
   for (const lit of ['"/mnt/c/Program Files/ClaudeCode"', '"remote-settings.json"', 'none of its settings are in effect']) {
     lines.push(`literal ${lit} ${offsets(buf, lit).length > 0 ? 'present' : 'absent'}`);
@@ -238,15 +652,19 @@ function sectionsAt(buf) {
 
 if (require.main === module) {
   const exe = process.argv[2];
-  if (!exe) { process.stderr.write('usage: cc-managed-settings-fingerprint.js <exe>\n'); process.exit(3); }
+  if (exe === '--deps') {
+    process.stdout.write(Object.keys(require.cache).filter((f) => f.startsWith('/')).sort().join('\n') + '\n');
+    process.exit(0);
+  }
+  if (!exe) { process.stderr.write('usage: cc-managed-settings-fingerprint.js <exe> | --deps\n'); process.exit(3); }
   let buf;
   try { buf = fs.readFileSync(exe); } catch (e) { process.stderr.write(`cannot read ${exe}: ${e.message}\n`); process.exit(3); }
   const lines = sectionsAt(buf);
   if (MISSING.length) {
-    process.stderr.write(`EMPTY EXTRACTION: ${MISSING.join('; ')}\n`);
+    process.stderr.write(`EMPTY EXTRACTION: ${[...new Set(MISSING)].join('; ')}\n`);
     process.exit(2);
   }
   process.stdout.write(lines.join('\n') + '\n');
 }
 
-module.exports = { normalize, tokenize, sectionsAt };
+module.exports = { normalize, tokenize, sectionsAt, MISSING };

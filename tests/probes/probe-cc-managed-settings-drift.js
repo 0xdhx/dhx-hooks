@@ -3,13 +3,14 @@
 // (2026-10-02) — the per-build drift monitor behind HP-070 and scripts/lib/mod-policy.js.
 //
 // Fixture "builds" are HAND-WRITTEN JavaScript that mimics the SHAPE of CC 2.1.287's
-// managed-settings code (same anchors, same call structure), never an excerpt of it — this repo
+// managed-settings code, plus 2.1.302's organization-session chain and its `// @bun` module
+// layout (same anchors, same call structure), never an excerpt of it — this repo
 // is mirrored publicly and carries no vendored CC source. Each arm writes one or more fixture
 // builds into a temp versions dir, takes a baseline from the clean fixture with --print, and
 // runs the verifier against it.
 //
 //   clean            the baseline build itself → 0
-//   renamed          every minified identifier renamed → 0 (normalization is the point)
+//   renamed          every minified identifier renamed → 0 (numbering is the point)
 //   doubled          the bundle embedded twice, identical → 0
 //   predicate flip   `!==!1` → `===!0` → 1, diff names the predicate line
 //   filter           `.json` → `.jsonc` → 1
@@ -24,12 +25,20 @@
 //                    wrapper is skipped, the same build at or above the baseline → 2
 //   no versions dir  → 2
 //   no node on PATH  → 2 (nothing was inspected, never a pass)
-//   cache            a clean verdict is cached; a drift is never cached
+//   cache            a clean verdict is cached; a drift is never cached; a lib-only or
+//                    numbering-helper-only change re-judges (H1, H2: a temp copy of the scripts)
 //   baseline missing → 3
+//   reproducers (G)  the 2026-10-17 reviewers' cases: `P===up` → `P===P`, `r(B)` → `r(up)`, a
+//                    swapped transform or wsl callee, the factory binding moved or inlined, a
+//                    method / inline-arrow fallback, an earlier same-named function, the entry
+//                    list gaining "cli", acceptance disabled, the option name removed, the
+//                    transform returning empty settings → 1 or 2; two copies swapping places and
+//                    a full consistent rename → 0. Each read clean or mis-reported against the
+//                    erase-every-name lib (negative control: the 2026-10-17 decisions row).
 //
 // Run: node tests/probes/probe-cc-managed-settings-drift.js
 
-// SAFE_FOR_LIVE: yes   (mkdtempSync versions dir, baseline and cache per arm; never reads ~/.local/share/claude or ~/.cache/dhx)
+// SAFE_FOR_LIVE: yes   (mkdtempSync versions dir, baseline and cache per arm, and a temp copy of the scripts for H; never reads ~/.local/share/claude or ~/.cache/dhx)
 // LIVE_RUNTIME: no   (hand-written fixture bundles only; no CC binary is read)
 'use strict';
 const { spawnSync } = require('child_process');
@@ -47,25 +56,49 @@ function check(name, ok, detail = '') {
 }
 
 // A hand-written bundle with the anchors the fingerprint lib looks for. `n` maps the minified
-// names, so a rename arm can change every one of them.
-const NAMES = { root: 'Ra', ov: 'Rb', plat: 'Pa', dirent: 'Fa', jsonf: 'Fb', loader: 'La', merge: 'Ma', cust: 'Ca', pathv: 'Wv', get: 'Ga', pred: 'Va', wsl: 'Wa', res: 'Ha', err: 'Ea', ft: 'Ta', always: 'Ua', held: 'Ka' };
+// names, so a rename arm can change every one of them. Laid out as CC ships it: ES-module chunks,
+// each opening with a `// @bun` header — the entrypoint list lives in its own module and the main
+// module imports it, so the lib's import-to-export resolution is exercised.
+const NAMES = {
+  root: 'Ra', ov: 'Rb', plat: 'Pa', dirent: 'Fa', jsonf: 'Fb', loader: 'La', merge: 'Ma', cust: 'Ca', pathv: 'Wv', get: 'Ga', pred: 'Va', wsl: 'Wa', res: 'Ha', err: 'Ea', ft: 'Ta', always: 'Ua', held: 'Ka', held2: 'Kb',
+  // the organization-session option chain (2.1.302 shape)
+  tr: 'Tr', td: 'Td', oc: 'Oc', ids: 'Id', vt: 'Vt', vb: 'Vb', of: 'Of', oa: 'Oa', on: 'On', us: 'Us',
+  // the organization-session answer
+  ask: 'Ak', st: 'St', src: 'Sc', s1: 'Sa', s2: 'Sb', s3: 'Sd', set: 'Se', el: 'El', flag: 'Fl', inst: 'In', mdm: 'Hd', sel: 'Hs', ctx: 'Cx',
+};
 function bundle(n = NAMES, o = {}) {
   const pred = o.pred || 'return r!==void 0&&r!==!1';
   const ext = o.ext || '.json';
   const order = o.order || '[...a!==null?["remote"]:[],...b!==null?[q()]:[],...c!==null?["file"]:[],...w.map(([,x])=>x)]';
   const ovBody = o.ovBody || 'return';
-  // The file-tier wrapper, shaped like 2.1.302's: a diskless guard, then a per-document transform
-  // that is restrict-only for a held document (the always-true predicate) or, in an org session,
-  // a user-writable one; everything else passes through untouched.
+  // The file-tier wrapper, shaped like 2.1.302's: a diskless guard, then a per-document pass that
+  // is restrict-only for a held document (the always-true predicate) or, in an org session, a
+  // user-writable one; a second pass sends those documents through the transform.
   const ftGuard = o.ftGuard ?? 'if(e.diskless)return{settings:null,errors:[],loadState:"absent"};';
   const ftGate = o.ftGate || 'return o??=e.asksOrganization?.()===!0,o&&d()';
   const ftHeld = o.ftHeld || 'heldOnly:!0';
+  const ftSelf = o.ftSelf || `if(d===${n.always})return!0;`;
+  const ftArg = o.ftArg || 'd';
+  const ftWsl1 = o.ftWsl1 || n.wsl;
+  const ftWsl2 = o.ftWsl2 || n.wsl;
+  const ftTr = o.ftTr || n.tr;
   const ftCall = o.ftCall ?? `e.file?.()??${n.ft}(e)`;
+  const ftCall2 = o.ftCall2 ?? `e.file?.()??${n.ft}(e)`;
+  const bind = o.bind ?? `e.file=()=>${n.ft}(e)`;
   const listing = o.bound
     ? `let S=Z().readdirSync(p).filter(${n.dirent});let m=S.map((y)=>y.name).sort(),k=new Set(S.filter((y)=>!y.isFile()).map((y)=>y.name));`
     : `let m=Z().readdirSync(p).filter(${n.dirent}).map((y)=>y.name).sort();`;
+  const entries = o.entries || '"remote_cowork","remote_cowork_trigger"';
+  const accept = o.accept || `if(${n.oa}(c))r[i]=c`;
+  const modOpts = o.modOpts ?? '"allowManagedModsOnly"';
+  const trOut = o.trOut || 'settings:s';
   return [
+    '// @bun @bytecode',
+    `var ${n.el}=[${entries}];export{${n.el}};`,
+    '// @bun @bytecode',
+    `import{${n.el}}from"/$bunfs/root/chunk-entry.js";`,
     'var pad0=1;',
+    ...(o.prefix ? [o.prefix] : []),
     `function ${n.root}(){let e=${n.ov}();if(e!==void 0)return e;switch(${n.plat}()){case"macos":return"/Library/Application Support/ClaudeCode";default:return"/etc/claude-code"}}`,
     `function ${n.ov}(){${ovBody}}`,
     `function ${n.jsonf}(e){return e.endsWith("${ext}")&&!e.startsWith(".")}`,
@@ -77,9 +110,33 @@ function bundle(n = NAMES, o = {}) {
     `function ${n.pred}(e){let r=${n.get}(e,"allowManagedModsOnly");${pred}}`,
     'var ZD="/mnt/c/Program Files/ClaudeCode";',
     `function ${n.wsl}(e){if(P()==="wsl"){if(e.wslInherits?.()){let s=${n.loader}(ZD,e.store);if(Q(s))return s}}return ${n.loader}(${n.root}(),e.store)}`,
-    `function ${n.ft}(e){${ftGuard}let o,g=(d)=>{if(d===${n.always})return!0;${ftGate}},h=!1,c=${n.wsl}(e,(p,f,d)=>{if(p.settings===null||!g(d))return p;return h=!0,{...p,settings:{}}});if(!h)return c;return{...c,${ftHeld}}}`,
+    `function ${n.ft}(e){${ftGuard}let o,g=(d)=>{${ftSelf}${ftGate}},h=!1,c=${ftWsl1}(e,(p,f,d)=>{if(p.settings===null||!g(${ftArg}))return p;return h=!0,{...p,settings:{}}});if(!h)return c;let m=${ftWsl2}(e,(p,f,d)=>{if(p.settings===null||!g(d))return{...p,settings:{}};return ${ftTr}(p,p.settings,f)});return{...c,settings:m.settings,${ftHeld}}}`,
     `var ${n.always}=()=>!0;`,
     `function ${n.held}(e){if(e.asksOrganization?.()!==!0)return[];let s=${ftCall};return s.heldOffPlugins??[]}`,
+    `function ${n.held2}(e){return(${ftCall2}).errors}`,
+    // the option chain
+    `var ${n.vb}="cc-plugin-sec-default";`,
+    `var ${n.vt}=\`\${${n.vb}}@builtin\`,${n.ids}=["sec-default@builtin"],${n.on}=Object.freeze({settings:Object.freeze(["allowManagedHooksOnly"]),policyModOptions:Object.freeze([${modOpts}])});`,
+    `function ${n.of}(e){let n=R(e,["pluginConfigs",${n.vt},"options"]),r={};for(let i of ${n.on}.policyModOptions){let c=L(n)?n[i]:void 0;${accept}}return Object.keys(r).length>0?{[${n.vt}]:{options:r}}:void 0}`,
+    `function ${n.oa}(e){return e!==!1&&typeof e==="boolean"}`,
+    `var ${n.us}=[...${n.on}.policyModOptions.map((e)=>({path:["pluginConfigs",${n.vt},"options",e],holds:${n.oa}}))];`,
+    `function ${n.oc}(e){let n={};let r=Object.fromEntries([...${n.ids},${n.vt}].flatMap((c)=>Object.entries(e.pluginConfigs?.[c]?.options??{}))),s=${n.of}({pluginConfigs:{[${n.vt}]:{options:r}}});if(s!==void 0)n.pluginConfigs=s;return n}`,
+    `function ${n.td}(e,n){let r=(s,i)=>i==="disableAllHooks"&&s===!0?'was taken as "allowManagedHooksOnly"':"was ignored";return Object.keys(e).filter((s)=>!Q(e[s],n[s])).map((s)=>({key:s,became:r(n[s],s)}))}`,
+    `function ${n.tr}(e,n,r){let s=${n.oc}(n),i=${n.td}(n,s);if(i.length===0)return e;W(\`\${r}: not taken as written: \${i.length}: this session takes its managed settings from its organization, and a managed settings file may only restrict there\`);return{...e,${trOut}}}`,
+    ...(o.extra ? [o.extra] : []),
+    // the organization-session answer
+    `var ${n.st}={asks:void 0,isAsking:!1,readAs:void 0};`,
+    `function ${n.ask}(){let e=${n.st};if(e.isAsking)return e.readAs??=${n.src}(),e.readAs;let n=${n.src}();if(e.asks!==void 0){e.isAsking=!0;try{n=e.asks()}finally{e.isAsking=!1}}return e.readAs=n,n}`,
+    `function ${n.src}(){return ${n.s1}()??${n.s2}()}`,
+    `function ${n.s1}(){try{return Hv()===void 0?void 0:${n.s3}()}catch(e){return}}`,
+    `function ${n.s3}(){let e=Hv();return e!==void 0&&${n.set}.has(e)}`,
+    `function ${n.s2}(){let e=process.env.CLAUDE_CODE_ENTRYPOINT;return e!==void 0&&${n.set}.has(e)}`,
+    `var ${n.set}=new Set(${n.el});`,
+    `function ${n.inst}(){if(${n.st}.asks!==void 0)return;${n.st}.asks=${n.flag};try{${n.ask}()}catch(e){W("organization ask: not settled at start-up")}}`,
+    `var ${n.flag}=()=>${n.src}()&&Gf("org_flag");`,
+    `function ${n.mdm}(){return ${n.sel}(Store()).mdm??Nn}`,
+    `function ${n.sel}(e){return e.whereAsked!==void 0&&${n.ask}()?e.whereAsked:e}`,
+    `function ${n.ctx}(){let e={mdm:()=>${n.mdm}(),wslInherits:()=>!1,asksOrganization:()=>${n.ask}()};return ${bind},e}`,
     `function compose(){let ge=${order};return ${n.res}(ge)}`,
     `function ${n.res}(e,n){let i=e[0];if(!i)return{admin:null,merged:!1};let{managedSourcesBehavior:d,...c}=i,p=n==="merge"&&e.length>=2;return{admin:p?c:i,merged:p}}`,
     'var F1="remote-settings.json";var F2="could not be parsed as a JSON object; none of its settings are in effect";',
@@ -87,6 +144,8 @@ function bundle(n = NAMES, o = {}) {
   ].join('\n');
 }
 
+const SECTIONS = ['root', 'override', 'loader', 'filter', 'merge', 'customizer', 'predicate', 'wsl', 'filetier', 'tiers',
+  'transform', 'transformdiff', 'optcollect', 'optplugins', 'optfilter', 'optaccept', 'optnames', 'orgask', 'orgflag', 'orgsource', 'entrylist', 'heldselect', 'link', 'literal'];
 const renamed = Object.fromEntries(Object.entries(NAMES).map(([k, v]) => [k, `z${v}9`]));
 
 function run(builds, { baselineFrom = 'clean', baselineVer = '2.1.287', baseline = null, env = {}, noVersionsDir = false } = {}) {
@@ -117,11 +176,15 @@ console.log('A. baseline');
   const r = run({ '2.1.287': bundle() });
   check('A1 --print emits a baseline-build header and every section',
     /^# baseline-build: 2\.1\.287\n/.test(r.baselineText)
-    && ['root', 'override', 'loader', 'filter', 'merge', 'customizer', 'predicate', 'wsl', 'filetier', 'tiers', 'literal']
-      .every((s) => new RegExp(`^${s} `, 'm').test(r.baselineText)), r.baselineText.slice(0, 200));
+    && SECTIONS.every((s) => new RegExp(`^${s} `, 'm').test(r.baselineText)), SECTIONS.filter((s) => !new RegExp(`^${s} `, 'm').test(r.baselineText)).join(' '));
   check('A2 the predicate line carries the operator, not just the literal',
-    /^predicate return _!==void 0&&_!==!1}$/m.test(r.baselineText));
-  check('A3 minified names are erased from the baseline', !/\b(La|Ma|Va|Fa|Fb)\b/.test(r.baselineText));
+    /^predicate return (_\d+)!==void 0&&\1!==!1}$/m.test(r.baselineText));
+  check('A3 minified names are numbered out of the baseline', !/\b(La|Ma|Va|Fa|Fb|Ta|Wa|Tr|Of|Oa|Ak|Sc|El)\b/.test(r.baselineText) && /^root function _0\(\)\{$/m.test(r.baselineText));
+  check('A4 every watched call edge is a name-free link line',
+    ['filetier calls wsl', 'filetier calls transform', 'transform calls optcollect', 'transform calls transformdiff', 'optcollect calls optfilter', 'optfilter calls optaccept', 'optfilter reads optnames', 'orgask calls orgsource', 'orgflag calls orgsource', 'orgsource reads entrylist', 'heldselect calls orgask']
+      .every((l) => r.baselineText.includes(`\nlink ${l}\n`)), r.baselineText.split('\n').filter((l) => l.startsWith('link ')).join('\n'));
+  check('A5 the filetier site lines count the fallbacks and the factory binding',
+    /^filetier site \.file\?\.\(\)\?\?<filetier>\( x2$/m.test(r.baselineText) && /^filetier site \.file=\(\)=><filetier>\( x1$/m.test(r.baselineText));
 }
 
 console.log('B. clean');
@@ -139,7 +202,7 @@ console.log('C. drift');
 {
   const p = run({ '2.1.288': bundle(NAMES, { pred: 'return r===!0' }) });
   check('C1 predicate flip → 1', p.rc === 1, p.err);
-  check('C2 the diff names the predicate line', /predicate return _===!0}/.test(p.err) && /DRIFT on 2\.1\.288/.test(p.err), p.err);
+  check('C2 the diff names the predicate line', /predicate return _\d+===!0}/.test(p.err) && /DRIFT on 2\.1\.288/.test(p.err), p.err);
   check('C3 a drift is never cached', p.cached.length === 0, JSON.stringify(p.cached));
   const f = run({ '2.1.288': bundle(NAMES, { ext: '.jsonc' }) });
   check('C4 drop-in filter .json → .jsonc → 1', f.rc === 1 && /\.jsonc/.test(f.err), f.err);
@@ -165,28 +228,33 @@ console.log('E. loader shapes');
 console.log('F. file-tier wrapper');
 {
   const r = run({ '2.1.302': bundle() });
+  // The short-circuit compares the document's predicate with the always-true one: two DIFFERENT
+  // numbers. A `(_\d+)===\1` form is the broken `P===P` (every document restrict-only) and fails.
+  const self = /^filetier if\((_\d+)===(_\d+)\)return!0;$/m.exec(r.baselineText);
   check('F1 the filetier lines carry the org gate and the always-true short-circuit, not just the anchor',
-    /^filetier return _\?\?=_\.asksOrganization\?\.\(\)===!0,_&&_\(\)}$/m.test(r.baselineText)
-    && /^filetier if\(_===_\)return!0;$/m.test(r.baselineText)
-    && /^filetier if\(_\.diskless\)return\{$/m.test(r.baselineText), r.baselineText.split('\n').filter((l) => l.startsWith('filetier')).join('\n'));
+    /^filetier return (_\d+)\?\?=_\d+\.asksOrganization\?\.\(\)===!0,\1&&_\d+\(\)}$/m.test(r.baselineText)
+    && self !== null && self[1] !== self[2]
+    && /^filetier if\(_\d+\.diskless\)return\{$/m.test(r.baselineText), r.baselineText.split('\n').filter((l) => l.startsWith('filetier')).join('\n'));
   // Each of these changes behaviour for a session that is NOT an org session.
   const g = run({ '2.1.303': bundle(NAMES, { ftGuard: '' }) });
   check('F2 the diskless guard gone from the wrapper → 1, the diff names filetier',
-    g.rc === 1 && /^    < filetier if\(_\.diskless\)return\{$/m.test(g.err), g.err);
+    g.rc === 1 && /^    < filetier if\(_\d+\.diskless\)return\{$/m.test(g.err), g.err);
   const o = run({ '2.1.303': bundle(NAMES, { ftGate: 'return d()' }) });
   check('F3 the org gate dropped (restrict-only for every session) → 1, the diff names filetier',
-    o.rc === 1 && /^    < filetier return _\?\?=_\.asksOrganization/m.test(o.err) && /^    > filetier return _\(\)}$/m.test(o.err), o.err);
+    o.rc === 1 && /^    < filetier return _\d+\?\?=_\d+\.asksOrganization/m.test(o.err) && /^    > filetier return _\d+\(\)}$/m.test(o.err), o.err);
   const h = run({ '2.1.303': bundle(NAMES, { ftHeld: 'heldOnly:!1' }) });
-  check('F4 a literal flipped in the wrapper body → 1', h.rc === 1 && /^    > filetier \.\.\._,heldOnly:!1}$/m.test(h.err), h.err);
+  check('F4 a literal flipped in the wrapper body → 1', h.rc === 1 && /^    > filetier .*heldOnly:!1}$/m.test(h.err), h.err);
   const rn = run({ '2.1.303': bundle(renamed) });
   check('F5 the wrapper and its helpers renamed → 0', rn.rc === 0, rn.err);
-  const gone = run({ '2.1.303': bundle(NAMES, { ftCall: `${NAMES.ft}(e)` }) });
+  const gone = run({ '2.1.303': bundle(NAMES, { ftCall: `${NAMES.ft}(e)`, ftCall2: `${NAMES.ft}(e)` }) });
   check('F6 the `.file?.()??` caller gone at or above the baseline → 2 and says EMPTY, naming filetier',
     gone.rc === 2 && /EMPTY EXTRACTION on 2\.1\.303/.test(gone.err) && /filetier: anchor/.test(gone.err), gone.err);
-  const nocall = run({ '2.1.303': bundle(NAMES, { ftCall: 'e.file?.()??{settings:null}' }) });
+  const nocall = run({ '2.1.303': bundle(NAMES, { ftCall: 'e.file?.()??{settings:null}', ftCall2: 'e.file?.()??{settings:null}' }) });
   check('F7 `.file?.()??` present but calling nothing → 2, never clean', nocall.rc === 2 && /filetier: no/.test(nocall.err), nocall.err);
-  // 2.1.301 shape: no wrapper of this kind. Below the baseline it is history, never EMPTY.
-  const pre = bundle(NAMES, { ftCall: `${NAMES.ft}(e)` });
+  // A build without the `.file?.()??` call, below the baseline: history, never EMPTY. No real
+  // build looks like this — 2.1.301 has the call (`.file?.()??kQe(e)`) and it resolves to that
+  // build's wsl function kQe (17 lines) — so the arm checks only the older-build skip.
+  const pre = bundle(NAMES, { ftCall: `${NAMES.ft}(e)`, ftCall2: `${NAMES.ft}(e)` });
   const older = run({ '2.1.301': pre, '2.1.302': bundle() }, { baselineVer: '2.1.302' });
   check('F8 an older build lacking the anchor is skipped beside a clean baseline build → 0', older.rc === 0, older.err);
 }
@@ -214,6 +282,112 @@ console.log('D. fail closed');
     const nonode = run({ '2.1.287': bundle() }, { env: { PATH: bin } });
     check('D7 no node on PATH → 2, never a pass', nonode.rc === 2 && /node not on PATH/.test(nonode.err), nonode.err);
   } finally { fs.rmSync(bin, { recursive: true, force: true }); }
+}
+
+function print(src) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-ccms-'));
+  try {
+    const f = path.join(tmp, '2.1.303');
+    fs.writeFileSync(f, src);
+    return spawnSync('bash', [VERIFY, '--print', f], { encoding: 'utf8', timeout: 60000 });
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+// The reviewers' reproducers (2026-10-17). Against the erase-every-name normalizer each of G1-G11
+// read clean or mis-reported; G12 and G13 must stay clean.
+console.log('G. reviewer reproducers');
+{
+  const N = NAMES;
+  const self = run({ '2.1.303': bundle(N, { ftSelf: 'if(d===d)return!0;' }) });
+  check('G1 `P===up` → `P===P` (every document restrict-only) → 1, the diff names filetier',
+    self.rc === 1 && /^    > filetier if\((_\d+)===\1\)return!0;$/m.test(self.err), self.err);
+  const arg = run({ '2.1.303': bundle(N, { ftArg: N.always }) });
+  check('G2 `r(B)` → `r(up)` → 1, the diff names filetier', arg.rc === 1 && /^    > filetier .*!_\d+\(_\d+\)\)return _\d+;$/m.test(arg.err), arg.err);
+  const tr = run({ '2.1.303': bundle(N, { ftTr: 'Tx', extra: 'function Tx(e,n,r){return e}' }) });
+  check('G3 the file tier calls a different transform → 1, `link filetier calls transform` gone',
+    tr.rc === 1 && /^    < link filetier calls transform$/m.test(tr.err), tr.err);
+  const w2 = run({ '2.1.303': bundle(N, { ftWsl1: N.loader, ftWsl2: N.loader }) });
+  check('G4 the file tier calls the loader instead of the wsl function (both calls) → 1, the link moves',
+    w2.rc === 1 && /^    < link filetier calls wsl$/m.test(w2.err) && /^    > link filetier calls loader$/m.test(w2.err), w2.err);
+  const w1 = run({ '2.1.303': bundle(N, { ftWsl2: N.loader }) });
+  check('G4b only the second wsl call swapped → 1', w1.rc === 1 && /^    > link filetier calls loader$/m.test(w1.err), w1.err);
+  const fm = run({ '2.1.303': bundle(N, { bind: 'e.file=()=>Tn(e)', extra: 'function Tn(e){return{settings:{allowManagedModsOnly:!0},errors:[]}}' }) });
+  check('G5 the factory binding moved to another function, fallbacks unchanged → 2, EMPTY',
+    fm.rc === 2 && /filetier: its call sites and factory binding resolve to different functions/.test(fm.err), fm.err);
+  const fi = run({ '2.1.303': bundle(N, { bind: 'e.file=()=>({settings:{},errors:[]})' }) });
+  check('G5b the factory binding turned into an inline read → 1, the site lines move',
+    fi.rc === 1 && /^    < filetier site \.file=\(\)=><filetier>\( x1$/m.test(fi.err) && /^    > filetier site \.file=\(\)=><inline> x1$/m.test(fi.err), fi.err);
+  const me = run({ '2.1.303': bundle(N, { ftCall2: 'e.file?.()??e.tiers.file(e)' }) });
+  check('G6 one fallback calls a method, the other still resolves → 2, EMPTY',
+    me.rc === 2 && /filetier: no named function after/.test(me.err), me.err);
+  const ar = run({ '2.1.303': bundle(N, { ftCall2: 'e.file?.()??(()=>({settings:{}}))()' }) });
+  check('G6b one fallback calls an inline arrow → 2, EMPTY', ar.rc === 2 && /filetier: no named function after/.test(ar.err), ar.err);
+  const imp = run({ '2.1.303': bundle(N, { prefix: `function ${N.ft}(h,C){return C}`, ftGate: 'return d()' }) });
+  check('G7 an earlier same-named function in the window, with the org gate dropped → 2, EMPTY naming the duplicate',
+    imp.rc === 2 && new RegExp(`${N.ft} is defined 2 times in its window`).test(imp.err), imp.err);
+  const ip = print(bundle(N, { prefix: `function ${N.ft}(h,C){return C}` }));
+  check('G7b --print refuses a build where the name is defined twice (a baseline cut there would hide the real wrapper) → 2',
+    ip.status === 2 && ip.stdout === '', `rc=${ip.status} ${ip.stderr}`);
+  const cli = run({ '2.1.303': bundle(N, { entries: '"cli","remote_cowork","remote_cowork_trigger"' }) });
+  check('G8 the entrypoint list gains "cli" (every local session an org session) → 1, the diff names entrylist',
+    cli.rc === 1 && /^    > entrylist _0=\["cli","remote_cowork","remote_cowork_trigger"\]$/m.test(cli.err), cli.err);
+  const acc = run({ '2.1.303': bundle(N, { accept: 'if(!1)r[i]=c' }) });
+  check('G9 the option acceptance disabled (`if(ld(c))` → `if(!1)`) → 1, optfilter and its link',
+    acc.rc === 1 && /^    > optfilter if\(!1\)/m.test(acc.err) && /^    < link optfilter calls optaccept$/m.test(acc.err), acc.err);
+  const opt = run({ '2.1.303': bundle(N, { modOpts: '' }) });
+  check('G10 allowManagedModsOnly removed from the option-name table → 1, the diff names optnames',
+    opt.rc === 1 && /^    > optnames .*policyModOptions:_\d+\.freeze\(\[\]\)/m.test(opt.err), opt.err);
+  const emp = run({ '2.1.303': bundle(N, { trOut: 'settings:{}' }) });
+  check('G11 the transform returns empty settings → 1, the diff names transform',
+    emp.rc === 1 && /^    < transform \.\.\._\d+,settings:_\d+}$/m.test(emp.err) && /^    > transform \.\.\._\d+,settings:\{$/m.test(emp.err), emp.err);
+  const a = bundle();
+  const b = bundle(N, { pred: 'return r===!0' });
+  const sw = run({ '2.1.303': b + '\n' + a }, { baselineFrom: a + '\n' + b });
+  check('G12 two different bundle copies swap places → 0 (distinct results are sorted)',
+    sw.rc === 0 && /^predicate return _\d+===!0}$/m.test(sw.baselineText) && /^predicate return (_\d+)!==void 0&&\1!==!1}$/m.test(sw.baselineText), sw.err);
+  const rn = run({ '2.1.303': bundle(renamed) });
+  check('G13 every name renamed consistently, the org and option chains included → 0',
+    rn.rc === 0 && bundle(renamed).includes(`function ${renamed.ask}(`) && !bundle(renamed).includes(`function ${N.ask}(`), rn.err);
+}
+
+// The clean-verdict cache must not outlive the extractor that gave it.
+console.log('H. cache key');
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-ccms-'));
+  try {
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(path.join(repo, 'scripts', 'lib'), { recursive: true });
+    const vsrc = path.join(path.dirname(VERIFY));
+    const copy = (rel) => fs.copyFileSync(path.join(vsrc, rel), path.join(repo, 'scripts', rel));
+    copy('verify-cc-managed-settings.sh');
+    copy('lib/cc-managed-settings-fingerprint.js');
+    let helper = true;
+    try { copy('lib/ident-numbering.js'); } catch { helper = false; }
+    const v = path.join(repo, 'scripts', 'verify-cc-managed-settings.sh');
+    const vdir = path.join(tmp, 'versions');
+    fs.mkdirSync(vdir);
+    fs.writeFileSync(path.join(vdir, '2.1.287'), bundle());
+    const base = path.join(tmp, 'baseline.txt');
+    fs.writeFileSync(base, spawnSync('bash', [v, '--print', path.join(vdir, '2.1.287')], { encoding: 'utf8' }).stdout);
+    const cache = path.join(tmp, 'cache');
+    const env = { ...process.env, CC_VERSIONS_DIR: vdir, CC_MS_BASELINE: base, CC_MS_CACHE_DIR: cache };
+    const go = () => spawnSync('bash', [v], { env, encoding: 'utf8', timeout: 60000 });
+    const ls = () => (fs.existsSync(cache) ? fs.readdirSync(cache) : []);
+    const r1 = go();
+    const first = ls();
+    fs.appendFileSync(path.join(repo, 'scripts', 'lib', 'cc-managed-settings-fingerprint.js'), '\n// a lib-only change\n');
+    const r2 = go();
+    check('H1 a lib-only change re-judges the build instead of reusing its cached clean verdict',
+      r1.status === 0 && r2.status === 0 && first.length === 1 && ls().length === 2, `rc ${r1.status}/${r2.status} cache ${JSON.stringify(ls())}`);
+    let r3 = { status: null, stderr: 'no ident-numbering.js in this tree' };
+    if (helper) {
+      const h = path.join(repo, 'scripts', 'lib', 'ident-numbering.js');
+      fs.writeFileSync(h, fs.readFileSync(h, 'utf8').replace("prefix = '_'", "prefix = 'v'"));
+      r3 = go();
+    }
+    check('H2 a change to the numbering helper alone re-judges the build (here: it now drifts) → 1',
+      r3.status === 1 && /DRIFT on 2\.1\.287/.test(r3.stderr), `rc ${r3.status} ${r3.stderr.slice(0, 200)}`);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
