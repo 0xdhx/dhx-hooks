@@ -45,8 +45,9 @@
 // UNIT MODE (--unit <literal>, check 6 since 2026-10-18). The expression bound above must hold the
 // literal, and what is printed is the whole function DECLARATION that holds the anchor (`async`
 // included), its identifiers numbered by first appearance (`_0`, `_1`, …; a repeat reuses its
-// number, so a consistent minifier rename reads the same and a changed binding does not; an object
-// literal's keys are property names and stay verbatim). Arrows,
+// number, so a consistent minifier rename reads the same and a changed binding does not; property
+// names — object and class keys, method and field names — stay verbatim, a shorthand `{a}` prints
+// `a:<number>`). Arrows,
 // methods and function expressions in between are part of it, never the unit. It fails when no
 // declaration holds the anchor, when the declaration calls `.checkPermissions` (the predicate
 // inline in the permission reducer, the <= 2.1.296 shape, which check 2 already fingerprints), or
@@ -422,11 +423,37 @@ function bound(src, aStart, aEnd, complete, unit) {
   if (end - start + 1 > MAX_UNIT)
     return { fail: `the predicate's function declaration spans ${end - start + 1} tokens, over the ${MAX_UNIT} a bypass helper may take; re-derive the unit` };
   const num = createNumbering();
-  // An object literal's key (`{a:` / `,a:`) is a property name, which the minifier keeps: verbatim,
-  // as a `.name` is, never numbered.
-  const isKey = (i) => T.par[i] >= 0 && T.kind[T.par[i]] === K_OBJECT && i + 1 < T.n && T.val(i + 1) === ':' && !T.tq[i + 1]
-    && (T.val(i - 1) === '{' || T.val(i - 1) === ',');
-  return { unit: text(T, src, start, end, (name, i) => (isKey(i) ? name : num(name))) };
+  // A property NAME — an object literal's or a class body's key, method or field name, and the
+  // `get` / `set` / `async` / `static` before one — is kept verbatim, as a `.name` is: the
+  // minifier keeps those names, and numbering them would read `{a(){…}}` and `{b(){…}}`, or two
+  // class methods with their names swapped, as the same code. A shorthand `{a}` is a key AND a
+  // binding, so it prints as `a:<number>`.
+  const MODIFIER = new Set(['get', 'set', 'async', 'static']);
+  const v = (k) => (k >= 0 && k < T.n ? T.val(k) : '');
+  const nameStartsAt = (k, o, inClass) => {
+    while (k > o && ((T.tt[k] === T_IDENT && MODIFIER.has(T.val(k))) || (T.tt[k] === T_PUNCT && T.val(k) === '*'))) k--;
+    const w = v(k);
+    return k === o || w === ',' || (inClass && (w === ';' || (w === '}' && T.par[k] === o)));
+  };
+  const nameKind = (i) => {            // 'key' | 'short' | '' for an identifier token i
+    const o = T.par[i];
+    if (o < 0 || T.val(o) !== '{') return '';
+    const inObj = T.kind[o] === K_OBJECT, inClass = T.own[o] >= 0 && T.val(T.own[o]) === 'class';
+    if (!inObj && !inClass) return '';
+    const nx = v(i + 1);
+    if (MODIFIER.has(T.val(i)) && i + 1 < T.n && T.par[i + 1] === o
+        && (T.tt[i + 1] === T_IDENT || T.tt[i + 1] === T_KW || T.tt[i + 1] === T_STR || T.tt[i + 1] === T_NUM || nx === '[' || nx === '*' || T.tt[i + 1] === T_PRIV)
+        && nameStartsAt(i - 1, o, inClass)) return 'key';
+    if (!nameStartsAt(i - 1, o, inClass)) return '';
+    if (nx === '(' || (nx === ':' && !T.tq[i + 1] && inObj)) return 'key';
+    if (inClass && (nx === '=' || nx === ';' || nx === '}')) return 'key';
+    if (inObj && (nx === ',' || nx === '}' || nx === '=')) return 'short';
+    return '';
+  };
+  return { unit: text(T, src, start, end, (name, i) => {
+    const k = nameKind(i);
+    return k === 'key' ? name : k === 'short' ? `${name}:${num(name)}` : num(name);
+  }) };
 }
 
 // Tokens first..last as text: the source between tokens kept but for line breaks, identifiers

@@ -385,6 +385,17 @@ helper_cell "W8 the predicate in a function expression called at once (the unit 
 helper_cell "W9 the predicate in a class method named \`function\`, ANDed with false outside it" \
   'return new class{function(){return @P@}}().function()' 'return new class{function(){return @P@}}().function()&&!1' \
   '{return new class{function(){return (_4==="bypassPermissions"' '}}().function()&&!1}'
+# Close review of the whole-body change, round 1 (2026-10-18): property NAMES must stay verbatim.
+# Numbered, a shorthand key, a class method name or an object method name read the same when
+# renamed or swapped (Node: the helper's answer changes; the monitor exited 0 on W10).
+helper_cell "W10 a shorthand property renamed with its binding ({a} -> {b}), the other key read" \
+  'let a=@P@;return!!{a}["a"]' 'let b=@P@;return!!{b}["a"]' '!!{b:_5}["a"]}'
+helper_cell "W11 two class method names swapped" \
+  'return new class{a(){return @P@}b(){return!1}}().a()' 'return new class{b(){return @P@}a(){return!1}}().a()' \
+  '{return new class{b(){return (_4==="bypassPermissions"' '}a(){return!1}}().a()}'
+helper_cell "W12 two object method names swapped" \
+  'return{a(){return @P@},b(){return!1}}.a()' 'return{b(){return @P@},a(){return!1}}.a()' \
+  '{return{b(){return (_4==="bypassPermissions"' '},a(){return!1}}.a()}'
 # Numbered, not erased (S3, operator 2026-10-18): with every name erased to `_`, a swapped argument
 # or a changed binding read the same — the blind spot the managed-settings monitor dropped
 # 2026-10-17. Each edit below leaves the erased expression byte-identical.
