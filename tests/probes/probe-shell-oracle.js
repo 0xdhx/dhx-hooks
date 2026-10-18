@@ -1287,6 +1287,44 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const { t: t9 } = TB(ST(root, [100, ['env', 'git', '--version']], [100, ['git', '--version']]), `${N(100, 1, { top: 100 })}exec env git --version\n`);
     eq(t9.images.end('100:0'), null, 'attribution: a wrapper run ending in a program opens no image');
   }
+  // A shell the pid's own bash image exec'd in place carries the origin of the record that exec'd it,
+  // as a fork carries its launch record's (in-place row, 2026-10-18): a sourced file's or runtime eval
+  // text's `exec bash -c …` / `exec env bash <<…` runs that file's or that text's commands. Before,
+  // origin never asked that record, walked to the root and read them as the string's (a false
+  // `miss-exec:git`; bash 5.2.21, base 1c5163fe). Each positive has a literal-string control.
+  {
+    const P = { top: 100 };
+    const L2 = { src: './lib.sh', top: 100 };
+    const SRC = [[['.', './lib.sh']], [[':']]];
+    const stC = ST(root, [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]);
+    eq(run('. ./lib.sh; :', SRC, stC, `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}exec bash -c 'git --version'\n${N(100, 1, P)}git --version\n`),
+      [], 'in place: a sourced file\'s `exec bash -c \'git --version\'` runs the file\'s git (`script`)');
+    eq(run("exec bash -c 'git --version'", [[['bash', '-c', 'git --version']]], stC, `${N(100, 1, P)}exec bash -c 'git --version'\n${N(100, 1, P)}git --version\n`),
+      ['miss-exec:git'], 'in place: control — the string\'s own `exec bash -c \'git --version\'` is judged');
+    const stE = ST(root, [100, ['env', 'bash']], [100, ['bash']], [100, 101], [101, ['git', '--version']]);
+    eq(run('. ./lib.sh; :', SRC, stE, `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}exec env bash\n${N(100, 1, P)}f\n${N(100, 1, { src: 'main', fn: 'f', top: 100 })}git --version\n`),
+      [], 'in place: a sourced file\'s `exec env bash <<…` (a wrapper run) runs the file\'s function and git');
+    const X = "exec bash -c 'git --version'";
+    const XQ = "'exec bash -c '\\''git --version'\\'''";
+    const stR = ST(root, [100, 101], [101, ['cat', 'f']], [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]);
+    eq(run('X=$(cat f); eval "$X"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '$X']]], stR,
+      `${N(101, 2, { sub: 1, top: 100 })}cat f\n${N(100, 1, P)}X=${XQ}\n${N(100, 1, P)}eval ${XQ}\n${N(100, 2, P)}${X}\n${N(100, 1, P)}git --version\n`),
+    [], 'in place: runtime eval text\'s `exec bash -c \'git --version\'` runs that text\'s git (`runtime`)');
+    const XE = "'exec env bash -c '\\''git --version'\\'''";
+    const stRE = ST(root, [100, 101], [101, ['cat', 'f']], [100, ['env', 'bash', '-c', 'git --version']], [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]);
+    eq(run('X=$(cat f); eval "$X"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '$X']]], stRE,
+      `${N(101, 2, { sub: 1, top: 100 })}cat f\n${N(100, 1, P)}X=${XE}\n${N(100, 1, P)}eval ${XE}\n${N(100, 2, P)}exec env bash -c 'git --version'\n${N(100, 1, P)}git --version\n`),
+    [], 'in place: runtime eval text\'s `exec env bash -c \'git --version\'` (a wrapper run) runs that text\'s git');
+    eq(run(`eval ${XQ}`, [[['eval', X]], [['bash', '-c', 'git --version'], ['eval'], '0.1']], ST(root, [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]),
+      `${N(100, 1, P)}eval ${XQ}\n${N(100, 2, P)}${X}\n${N(100, 1, P)}git --version\n`),
+    ['miss-exec:git'], 'in place: control — a literal eval\'s `exec bash -c \'git --version\'` is judged');
+    // The record each exec was exec'd by in place: none for the pid's first exec (launchedBy's), the
+    // keyed record for a wrapper a bash exec'd, none for the shell the wrapper exec'd (the run's is env's).
+    const { x, t } = TB(stE, `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}exec env bash\n${N(100, 1, P)}f\n`);
+    const ex = stE.procs.get(100).execs;
+    eq([t.inPlaceLaunch(100, ex[0]), x.indexOf(t.inPlaceLaunch(100, ex[1])), t.inPlaceLaunch(100, ex[2])], [null, 1, null],
+      'in place: inPlaceLaunch — null for a pid\'s first exec, the keyed record for an in-place wrapper, null for the shell the wrapper exec\'d');
+  }
   // An `exec` a bash image survived (execfail) used up its own record (failed-exec row, 2026-10-14):
   // `exec /missing/env bash`'s record spells the later `exec /usr/bin/env bash` by argv key, and taken
   // as that run's launch it cut the image early — the runtime function `f` and its git landed in the
@@ -2163,6 +2201,28 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `wrapper stdin (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // A shell exec'd in place by a sourced file's or a runtime eval's record is that file's or that
+      // text's (in-place row, 2026-10-18): the brief's criterion verbatim, each reporting exactly nothing
+      // (extractor minus git), and the literal `exec bash <<'X'` reporting exactly `miss-exec:git`.
+      // Before, the sourced forms read `miss-exec:f,miss-exec:git` and the eval'd ones `miss-exec:git`.
+      // The residual pinned last: git that IS the string's literal text, fed to a shell a sourced
+      // `exec bash` starts, reads as the file's — parity with the forking `bash` (2026-10-08 fork B).
+      for (const [id, c, files, want, what] of [
+        ['ip-sourced-bare', '. ./lib.sh; :', [['lib.sh', `exec bash <<'X'\n${WF}\nX\n`]], [], 'a sourced `exec bash <<\'X\'` defining and calling f'],
+        ['ip-sourced-env', '. ./lib.sh; :', [['lib.sh', `exec env bash <<'X'\n${WF}\nX\n`]], [], 'the same through a sourced `exec env bash <<\'X\'`'],
+        ['ip-eval-bare', 'X=$(cat f); eval "$X"', [['f', "exec bash -c 'git --version'\n"]], [], 'runtime eval text\'s `exec bash -c \'git --version\'`'],
+        ['ip-eval-env', 'X=$(cat f); eval "$X"', [['f', "exec env bash -c 'git --version'\n"]], [], 'runtime eval text\'s `exec env bash -c \'git --version\'`'],
+        ['ip-literal', `exec bash <<'X'\n${WF}\nX`, [], ['miss-exec:git'], 'control — the string\'s own `exec bash <<\'X\'`'],
+        ['ip-ctl-script', 'bash lib.sh', [['lib.sh', `exec bash <<'X'\n${WF}\nX\n`]], [], 'control — a script file\'s `exec bash <<\'X\'`'],
+        ['ip-ctl-fork', 'X=$(cat f); eval "$X"', [['f', "bash -c 'git --version'\n"]], [], 'control — runtime eval text\'s forking `bash -c`'],
+        ['ip-residual-exec', ". ./lib.sh <<< 'git --version'", [['lib.sh', 'exec bash\n']], [], 'residual — a literal herestring fed to a sourced `exec bash`'],
+        ['ip-residual-fork', ". ./lib.sh <<< 'git --version'", [['lib.sh', 'bash\n']], [], 'residual — the same fed to a sourced forking `bash`'],
+      ]) {
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: files.map(([n, text]) => ['file', n, text]) }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        const fine = JSON.stringify(got) === JSON.stringify(want);
+        ok(fine && !r.harnessError, `in place (real bash): ${what} reports ${want.join(',') || 'nothing'}${fine ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
       // An `exec` the shell survived (execfail) used up its own record (failed-exec row, 2026-10-14):
       // never the launch of a later in-place run whose argv key it spells. Before, the image was cut

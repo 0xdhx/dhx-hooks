@@ -275,6 +275,15 @@ function origin(st, pid, at, rt = null) {
     for (const x of held) {
       const k = imageClass(baseName(x.path), x.argv, rt, cur, x.at);
       if (k) return k;
+      // An image the pid's own bash image exec'd in place carries the origin of the record that
+      // exec'd it, as a fork carries its launch record's (below): a sourced file's or runtime eval
+      // text's `exec bash <<…`, `exec env bash -c …` runs that file's or that text's commands. Before,
+      // nothing asked that record, the walk reached the root, and they read as the string's (a false
+      // `miss-exec:git`, in-place row, 2026-10-18). The record is the table's in-place one, or for a
+      // wrapper the run's keyed record (inPlaceLaunch).
+      const ir = rt && rt.inPlaceLaunch ? rt.inPlaceLaunch(cur, x) : null;
+      if (ir && fromFile(ir)) return 'script';
+      if (ir && ir.runtime) return 'runtime';
     }
     // A process a record launched carries that record's origin down the whole subtree: one
     // from a sourced file or a script is the residual (a `bash -c "$x"` a sourced function
@@ -1242,6 +1251,11 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
     const x = p && p.execs.find((y) => y.ok && y.at === e.at);
     return x ? inPlace.get(x) : undefined;
   };
+  // The record a bash image of `pid` traced for exec'ing `e` in place: its in-place record, or for a
+  // wrapper a bash image exec'd (`exec env bash …`) the record whose argv key spells it (wrapperRecord);
+  // null when there is none (the pid's first exec: its launch record is launchedBy's). Origin reads it
+  // the way it reads a fork's launch record. `pid` names the exec's process, as inPlaceRecord's does.
+  const inPlaceLaunch = (pid, e) => inPlaceRecord(pid, e) || wrapperRecord.get(e) || null;
 
   // The shell image that printed each record, and the image each was forked from. A process's image
   // changes when it execs: a child forked from bash at its first exec (its own launch record of that
@@ -1425,7 +1439,7 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
     }
     return out.length > 8 ? [...out.slice(0, 8), { why: 'truncated', more: out.length - 8 }] : out;
   };
-  const table = { st, xt, decoded, calls, launch, unresolved, inPlaceRecord, images, recordTime, launchedBy, launchRecordOf, unresolvedOn, collect, receiptsOf, traces, untracedShells, written };
+  const table = { st, xt, decoded, calls, launch, unresolved, inPlaceRecord, inPlaceLaunch, images, recordTime, launchedBy, launchRecordOf, unresolvedOn, collect, receiptsOf, traces, untracedShells, written };
   TABLES.set(launch, table);
   return table;
 }
@@ -1735,6 +1749,8 @@ function runtimeContext(ex, c = '', tokenize = null) {
     get table() { return table; },
     launchRecordOf: (pid, at = null) => (table ? table.launchRecordOf(pid, at) : null),
     inPlaceRecord: (pid, e) => (table ? table.inPlaceRecord(pid, e) : undefined),
+    // The record a bash image traced for exec'ing `e` in place (a wrapper's keyed record too), or null.
+    inPlaceLaunch: (pid, e) => (table ? table.inPlaceLaunch(pid, e) : null),
     // The record a bash parent traced for the fork that became `pid`, or null.
     launchedBy: (pid, at = null) => (table ? table.launchedBy(pid, at) : null),
   };
