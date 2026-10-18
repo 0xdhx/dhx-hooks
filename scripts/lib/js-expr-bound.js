@@ -27,9 +27,20 @@
 // no ternary `?`, a statement keyword (`return` `let` `case` …), a statement paren or a block brace.
 // Ternaries and `??` stay inside the cut, so `c?P:!1` cannot hide `c`.
 //
+// BRACE KINDS. A `}` that ends an EXPRESSION — an object literal, or the body of a function or class
+// expression (`let x=function(){}/1`) — is followed by division; a `}` that ends a block or a
+// declaration is followed by a regex. So the lexer marks each `function` / `class` keyword as a
+// declaration (it follows the end of a statement: `;`, a block brace, a statement paren, `else`,
+// `do`, `export`, `default`, a label or `case` colon, or the module start) or an expression
+// (anything else), and carries the mark to its body brace (2026-10-18; before, every function body
+// was a block and the `/` opened a regex that swallowed what followed). A `:` closing a ternary
+// `?` at its bracket level is told apart from a label, `case` or property colon, so `c?a:{}` is an
+// object literal. Both agree with the TypeScript parser on the predicate's module of every
+// installed build (reports/2026-10-18-cc-circuit-breakers-whole-body-evidence/lexer-oracles.log).
+//
 // NOT MODELLED. Automatic semicolon insertion (a minifier never emits a line break where ASI would
-// fire inside an expression); `{` after a colon is taken as an object literal unless the colon
-// sits directly in a block. Either can make a cut longer, not shorter.
+// fire inside an expression). A class whose `extends` clause holds a brace at the class keyword's
+// own bracket level (`class extends a?{}:b{}`) takes that brace for its body.
 //
 // OUTPUT, one line per offset, in argument order:
 //   expr <normalized expression>   identifiers -> `_`; property names, keywords, literals verbatim
@@ -96,18 +107,27 @@ function lex(src) {
   let cap = 1 << 16, n = 0;
   let ts = new Int32Array(cap), te = new Int32Array(cap), tt = new Uint8Array(cap);
   let par = new Int32Array(cap), mat = new Int32Array(cap), kind = new Uint8Array(cap);
+  // fx: on a `function`/`class` keyword, 1 when it starts an EXPRESSION (not a declaration); on a
+  // body brace, 1 when its `}` ends that expression, so a `/` after it divides. own: on a function's
+  // parameter paren and body brace, and on a class body brace, the index of its keyword (else -1).
+  // tq: on a `:`, 1 when it closes a ternary `?` at the same bracket level.
+  let fx = new Uint8Array(cap), own = new Int32Array(cap), tq = new Uint8Array(cap);
   const grow = () => {
     cap *= 2;
     const g = (A, C) => { const x = new C(cap); x.set(A); return x; };
     ts = g(ts, Int32Array); te = g(te, Int32Array); tt = g(tt, Uint8Array);
     par = g(par, Int32Array); mat = g(mat, Int32Array); kind = g(kind, Uint8Array);
+    fx = g(fx, Uint8Array); own = g(own, Int32Array); tq = g(tq, Uint8Array);
   };
   const stack = [];          // opener token indices
+  const qs = [0];            // open ternary `?` count per bracket level (qs[k]: inside stack[k-1])
+  const pendClass = [];      // class keywords awaiting their body brace: { d: stack depth, k: keyword }
   const val = (i) => src.slice(ts[i], te[i]);
   let prev = -1;             // previous significant token
   const push = (s, e, t) => {
     if (n === cap) grow();
     ts[n] = s; te[n] = e; tt[n] = t; par[n] = stack.length ? stack[stack.length - 1] : -1; mat[n] = -1; kind[n] = 0;
+    fx[n] = 0; own[n] = -1; tq[n] = 0;
     prev = n; return n++;
   };
   const prevIs = (t, v) => prev >= 0 && tt[prev] === t && (v === undefined || val(prev) === v);
@@ -119,9 +139,41 @@ function lex(src) {
     if (t !== T_PUNCT) return false;
     const v = val(prev);
     if (v === ')') return mat[prev] >= 0 && kind[mat[prev]] === K_STMT;
-    if (v === '}') return mat[prev] >= 0 && kind[mat[prev]] === K_BLOCK;
+    if (v === '}') return mat[prev] >= 0 && kind[mat[prev]] === K_BLOCK && !fx[mat[prev]];
     if (v === ']' || v === '++' || v === '--') return false;
     return true;
+  };
+  // The `function` keyword a `(` here would open the parameter list of, or -1.
+  const fnKwBefore = () => {
+    if (prev < 0) return -1;
+    const isFn = (j) => j >= 0 && tt[j] === T_KW && val(j) === 'function';
+    const isStar = (j) => j >= 0 && tt[j] === T_PUNCT && val(j) === '*';
+    if (isFn(prev)) return prev;
+    if (isStar(prev) && isFn(prev - 1)) return prev - 1;
+    if (tt[prev] === T_IDENT) {
+      if (isFn(prev - 1)) return prev - 1;
+      if (isStar(prev - 1) && isFn(prev - 2)) return prev - 2;
+    }
+    return -1;
+  };
+  // Does token p end a statement (or is p = -1, the module start), so that a `function` or `class`
+  // after it is a DECLARATION? Anything else puts the keyword in an expression.
+  const stmtEndsAt = (p) => {
+    if (p < 0) return true;
+    const t = tt[p], v = val(p);
+    if (t === T_KW) return v === 'else' || v === 'do' || v === 'export' || v === 'default';
+    if (t !== T_PUNCT) return true;            // an identifier or literal: only ASI can follow it
+    if (v === ';') return true;
+    if (v === '{') return kind[p] === K_BLOCK;
+    if (v === '}') return mat[p] >= 0 && kind[mat[p]] === K_BLOCK && !fx[mat[p]];
+    if (v === ')') return mat[p] >= 0 && kind[mat[p]] === K_STMT;
+    if (v === ':') return !tq[p] && (par[p] < 0 || kind[par[p]] === K_BLOCK);   // label or case
+    return false;
+  };
+  const startsExpr = (k) => {                  // k: a `function` or `class` keyword
+    let p = k - 1;
+    if (p >= 0 && tt[p] === T_IDENT && val(p) === 'async') p--;
+    return !stmtEndsAt(p);
   };
   const parenKind = () => {
     if (prev < 0) return K_GROUP;
@@ -144,6 +196,7 @@ function lex(src) {
   const braceKind = () => {
     if (prev < 0) return K_BLOCK;
     const t = tt[prev], v = val(prev);
+    if (v === ':' && t === T_PUNCT && tq[prev]) return K_OBJECT;   // `c?a:{` — an operand
     if (t === T_TMPL && kind[prev] === K_SUBST) return K_OBJECT;
     if (t === T_KW) return OBJECT_AFTER_KW.has(v) ? K_OBJECT : K_BLOCK;
     if (t !== T_PUNCT) return K_BLOCK;
@@ -155,12 +208,14 @@ function lex(src) {
     return K_OBJECT;
   };
   const close = (i) => {
-    const o = stack.pop(); mat[o] = i; mat[i] = o; par[i] = par[o];
+    const o = stack.pop(); mat[o] = i; mat[i] = o; par[i] = par[o]; qs.pop();
+    while (pendClass.length && pendClass[pendClass.length - 1].d > stack.length) pendClass.pop();
   };
+  const open = (i) => { stack.push(i); qs.push(0); };
 
   let pos = 0;
   const L = src.length;
-  const fin = (err) => ({ n, ts, te, tt, par, mat, kind, val, err, open: stack.length });
+  const fin = (err) => ({ n, ts, te, tt, par, mat, kind, fx, own, val, err, open: stack.length });
   while (pos < L) {
     RE_WS.lastIndex = pos;
     if (RE_WS.exec(src)) { pos = RE_WS.lastIndex; if (pos >= L) break; }
@@ -175,14 +230,14 @@ function lex(src) {
       RE_TMPL.lastIndex = pos + 1; m = RE_TMPL.exec(src);
       if (!m) return fin(`unterminated template at ${pos}`);
       const i = push(pos, RE_TMPL.lastIndex, T_TMPL); pos = RE_TMPL.lastIndex;
-      if (m[1] === '${') { kind[i] = K_SUBST; stack.push(i); }
+      if (m[1] === '${') { kind[i] = K_SUBST; open(i); }
       continue;
     }
     if (c === 0x7d && stack.length && kind[stack[stack.length - 1]] === K_SUBST) {   // } ending ${
       RE_TMPL.lastIndex = pos + 1; m = RE_TMPL.exec(src);
       if (!m) return fin(`unterminated template at ${pos}`);
       const i = push(pos, RE_TMPL.lastIndex, T_TMPL); close(i); pos = RE_TMPL.lastIndex;
-      if (m[1] === '${') { kind[i] = K_SUBST; mat[i] = -1; stack.push(i); }
+      if (m[1] === '${') { kind[i] = K_SUBST; mat[i] = -1; open(i); }
       continue;
     }
     if (c === 0x2f && regexAllowed()) {                   // /
@@ -205,21 +260,44 @@ function lex(src) {
     if (RE_IDENT.exec(src)) {
       const e = RE_IDENT.lastIndex, w = src.slice(pos, e);
       const afterDot = prev >= 0 && tt[prev] === T_PUNCT && (val(prev) === '.' || val(prev) === '?.');
-      push(pos, e, afterDot ? T_PROP : (KEYWORDS.has(w) ? T_KW : T_IDENT)); pos = e; continue;
+      const i = push(pos, e, afterDot ? T_PROP : (KEYWORDS.has(w) ? T_KW : T_IDENT)); pos = e;
+      if (tt[i] === T_KW && (w === 'function' || w === 'class')) {
+        fx[i] = startsExpr(i) ? 1 : 0;
+        if (w === 'class') pendClass.push({ d: stack.length, k: i });
+      }
+      continue;
     }
     RE_PUNCT.lastIndex = pos;
     if (!RE_PUNCT.exec(src)) return fin(`unexpected character ${JSON.stringify(src[pos])} at ${pos}`);
     const e = RE_PUNCT.lastIndex, v = src.slice(pos, e);
+    // `class` used as a property key or shorthand is not a class: drop it at the next token.
+    if (pendClass.length && pendClass[pendClass.length - 1].k === prev && !(v === '{' || v === '['))
+      pendClass.pop();
     if (v === '(' || v === '[' || v === '{') {
-      const k = v === '(' ? parenKind() : v === '[' ? K_INDEX : braceKind();
-      const i = push(pos, e, T_PUNCT); kind[i] = k; stack.push(i);
+      let k, ow = -1;
+      if (v === '(') {
+        k = parenKind();
+        if (k === K_PARAMS) ow = fnKwBefore();
+      } else if (v === '[') k = K_INDEX;
+      else if (prev >= 0 && tt[prev] === T_PUNCT && val(prev) === ')' && mat[prev] >= 0 && kind[mat[prev]] === K_PARAMS) {
+        k = K_BLOCK; ow = own[mat[prev]];                         // a function body
+      } else if (pendClass.length && pendClass[pendClass.length - 1].d === stack.length) {
+        k = K_BLOCK; ow = pendClass.pop().k;                      // a class body
+      } else k = braceKind();
+      const i = push(pos, e, T_PUNCT); kind[i] = k; own[i] = ow;
+      if (v === '{' && ow >= 0) fx[i] = fx[ow];
+      open(i);
     } else if (v === ')' || v === ']' || v === '}') {
       if (!stack.length) return fin(`unbalanced ${v} at ${pos}`);
       const o = stack[stack.length - 1], ov = val(o);
       if ((v === ')') !== (ov === '(') || (v === ']') !== (ov === '[') || (v === '}') !== (ov === '{'))
         return fin(`mismatched ${v} at ${pos} (opened ${ov} at ${ts[o]})`);
       close(push(pos, e, T_PUNCT));
-    } else push(pos, e, T_PUNCT);
+    } else {
+      const i = push(pos, e, T_PUNCT), q = qs.length - 1;
+      if (v === '?') qs[q]++;
+      else if (v === ':' && qs[q] > 0) { qs[q]--; tq[i] = 1; }
+    }
     pos = e;
   }
   return fin(null);

@@ -34,9 +34,10 @@
 #    ternary or call wrapped around it, and a string, template or comment holding a bracket are all
 #    DRIFTs; a module that does not lex end to end, or a host without node, is an EMPTY
 #    EXTRACTION, never a pass. NEVER SKIP (2026-10-14): every anchor occurrence must bound to an
-#    expression holding the literal — one in a string, one in a module that does not lex, one
-#    without the literal, and a real predicate the lexer mis-reads as a regex are each EMPTY even
-#    beside a good site (T32, T35-T37), a distinct second site is a DRIFT (T38), a helper that
+#    expression holding the literal — one in a string, one in a module that does not lex and one
+#    without the literal are each EMPTY even beside a good site (T32, T35, T36), a distinct second
+#    site is a DRIFT (T38), and so is a real second predicate after a function expression divided,
+#    which the lexer reads as division since 2026-10-18 (T37; brace kinds, T43), a helper that
 #    exits non-zero or answers the wrong number of lines is EMPTY (T42). Every check reports on
 #    its own: a failed check does not hide another's drift and nothing is cached (T39); --print
 #    prints nothing unless every check extracts (T40); a revised extractor re-judges a build an
@@ -435,12 +436,38 @@ second_site "T35 a second site whose module does not lex: exit 2 EMPTY, offset a
 second_site "T36 a second site comparing bypass through a variable (no literal): exit 2 EMPTY, named" \
   'function second(e,b){return b===e.mode&&e.excludedFromModeBypassAllow?.()!==!0}' 2 \
   'at offset [0-9]+: the cut holds no "bypassPermissions"'
-second_site "T37 a real second predicate after a function expression divided (lexes as a regex): exit 2 EMPTY, never skipped" \
-  'function second(B,e){let x=function(){}/1;return (B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0)/2}' 2 \
-  'at offset [0-9]+: anchor is not at a token start'
+second_site "T37 a real second predicate after a function expression divided: the \`/\` divides, the site bounds — a drift, exit 1" \
+  'function second(B,e){let x=function(){}/1;return (B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0)/2}' 1 \
+  '> bypass \(_==="bypassPermissions"&&_\.excludedFromModeBypassAllow\?\.\(\)!==!0\)/2$'
 second_site "T38 a distinct second site that bounds: a drift, exit 1, the diff names the new line" \
   'function second(B,e){return B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0}' 1 \
   '> bypass _==="bypassPermissions"&&_\.excludedFromModeBypassAllow\?\.\(\)!==!0$'
+
+# --- Brace kinds (2026-10-18): a `}` that ends an expression is followed by division, one that ends
+# a block or a declaration by a regex. Each module below holds one real predicate after such a `}`;
+# the lexer must bound it, not read it as inside a regex literal.
+LEXER="$REPO/scripts/lib/js-expr-bound.js"
+lexer_cell() {  # lexer_cell <label> <module text> <expected line>
+  local f="$TMP/lexer-cell.js" anchor='.excludedFromModeBypassAllow?.()!==!0' off got
+  printf '%s' "$2" > "$f"
+  off=$(grep -aobF -- "$anchor" "$f" | head -1 | cut -d: -f1)
+  got=$(node "$LEXER" "$f" "${#anchor}" "$off" 2>&1)
+  [ "$got" = "$3" ]; ck $? "$1 (got: $got)"
+}
+PRED2='(B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0)/2'
+WANT2='expr (_==="bypassPermissions"&&_.excludedFromModeBypassAllow?.()!==!0)/2'
+lexer_cell "T43a a function expression's \`}\` then \`/\` divides: the predicate after it bounds" \
+  "function s(B,e){let x=function(){}/1;return $PRED2}" "$WANT2"
+lexer_cell "T43b a class expression's \`}\` then \`/\` divides" \
+  "function s(B,e){let y=class extends Z{m(){}}/1;return $PRED2}" "$WANT2"
+lexer_cell "T43c an object literal after a ternary colon inside a block: its \`}\` then \`/\` divides" \
+  "function s(B,e,c,a){let z=c?a:{}/1;return $PRED2}" "$WANT2"
+lexer_cell "T43d a function DECLARATION's \`}\` then \`/\` opens a regex holding \`(\` (control)" \
+  "function f(){}/\\(/.test(q);function s(B,e){return $PRED2}" "$WANT2"
+lexer_cell "T43e an async function declaration after a label: its \`}\` then \`/\` opens a regex (control)" \
+  "l:async function f(){}/\\(/.test(q);function s(B,e){return $PRED2}" "$WANT2"
+lexer_cell "T43f \`class\` as a property key is not a class: the next function expression still divides" \
+  "function s(B,e){let o={class:1},p=function(){}/1;return $PRED2}" "$WANT2"
 
 # --- Every check reports on its own: a failed check never hides another check's drift. Recovery
 # from EMPTY regenerates the baseline, which would swallow a drift EMPTY had hidden.

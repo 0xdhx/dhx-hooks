@@ -334,8 +334,8 @@ extract_resolver() {
 # passes in one day came from that (decisions.md 2026-10-14). NEVER SKIP: every occurrence must
 # come back as an expression holding `"bypassPermissions"`, or the whole check fails and names the
 # build, the offset and the reason — a module that does not lex end to end with every bracket
-# closed, an anchor not at a token boundary (in a string or comment, OR a real predicate the
-# lexer mis-read: `function(){}/1` before it lexes as a regex), a cut without the literal, a
+# closed, an anchor not at a token boundary (in a string or comment, OR a real predicate a lexer
+# defect mis-read — `function(){}/1` lexed as a regex did until 2026-10-18), a cut without the literal, a
 # helper that exits non-zero or answers a different number of lines than there are offsets. A
 # good site never outweighs a failed one. Copies collapse by exact line equality. Inline
 # (<= 2.1.296) and helper (2.1.300) shapes print the same line. Needs node; without it the check
