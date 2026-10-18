@@ -48,8 +48,8 @@
 #   (c) anchor state is unambiguous     — see "fail open" below
 #   (d) no cooldown / no live marker    — at most one block per cooldown window
 #
-# Fail open (load-bearing). A block clears the operator's input box and costs
-# them a resend, so an uncertain read must never block. Every ambiguity —
+# Fail open (load-bearing). A block costs the operator a resend (on CC 2.1.288
+# it also emptied the input box), so an uncertain read must never block. Every ambiguity —
 # absent/unreadable transcript, no anchor candidate in the tail window, JSONL
 # timestamp disorder (HP-019 addendum: file order is NOT timestamp order after a
 # suspend/resume), future-dated anchor, unparseable context — exits 0 silently.
@@ -87,10 +87,11 @@
 #
 # Stage file. mode 0600 (mktemp + rename, so a planted symlink is replaced, never
 # followed), holds the exact `.prompt` bytes, path named in the block reason,
-# removed when the marker is consumed. A block CLEARS the input box. In the
-# terminal ↑ restores it — a 60-line paste resent byte-identical (HP-078) — but
-# the desktop, IDE and phone clients are unmeasured, so this file is the
-# client-independent copy.
+# removed when the marker is consumed. A manual backup, not a promise: the next
+# human submit deletes it, and a later block sweeps copies older than 24 h. On CC
+# 2.1.288 a block emptied the input box and ↑ restored it; on 2.1.302 the
+# terminal box keeps the draft, with or without suppressOriginalPrompt (HP-078).
+# The desktop, IDE and phone clients are unmeasured, so the copy stays.
 #
 # Cost: one jq parse of a bounded transcript tail per user turn (not per tool
 # call). Silent on the happy path.
@@ -156,8 +157,11 @@ NOW="${DHX_COLD_RETURN_NOW:-$(printf '%(%s)T' -1)}"
 # by a family opening counts too, so the read is 96 chars (longest lead-in +
 # newline + tag = 85). `<bash-stdout>`, `<bash-stderr>`, `<wake` and the
 # bound-conversation activity line are listed without being observed here: no
-# human types them. `<command-message>` is deliberately absent — it opens slash
-# commands the operator typed.
+# human types them. A typed slash command reaches this hook as the raw `/command`
+# text (CC 2.1.302, measured 2026-10-18,
+# reports/2026-10-18-cold-return-command-hook-slash-input/), so it is held like
+# any typed prompt and the `<command-name>` arm never matches typed input.
+# `<command-message>` is deliberately absent: it is a typed command's stored form.
 PROMPT_HEAD=$(printf '%s' "$INPUT" | jq -j '(.prompt // "") | .[0:96]' 2>/dev/null) || PROMPT_HEAD=""
 PEER_HEAD=$PROMPT_HEAD
 for LEAD in 'Another Claude session sent a message while you were working:' \
@@ -366,7 +370,7 @@ HEAD_TXT=$(printf '⚠ Cold cache — the next send pays a full prefix rewrite.\
 # CC renders `reason` verbatim under "UserPromptSubmit operation blocked by
 # hook:"; suppressOriginalPrompt drops CC's echo of the prompt beneath it.
 if [ "$SYNTHETIC" -eq 0 ]; then
-  BLOCK_MSG=$(printf '%s\nResend to send it anyway — ↑ restores your prompt.\nA copy is saved at:\n%s' "$HEAD_TXT" "$STAGE")
+  BLOCK_MSG=$(printf '%s\nDraft still in the box? Press Enter again to send it.\nBox empty? Try ↑, or recover the saved copy before sending.\nA copy is saved at:\n%s' "$HEAD_TXT" "$STAGE")
   BLOCK_JSON=$(jq -cn --arg r "$BLOCK_MSG" \
     '{decision:"block", reason:$r, hookSpecificOutput:{hookEventName:"UserPromptSubmit", suppressOriginalPrompt:true}}' 2>/dev/null) || BLOCK_JSON=""
   [ -n "$BLOCK_JSON" ] || exit 0

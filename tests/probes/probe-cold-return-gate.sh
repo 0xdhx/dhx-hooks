@@ -6,7 +6,7 @@
 # Invariant exercised: the cold-return gate blocks ONLY on positive evidence of
 # a dead cache over a large context, stages a copy of the prompt, and passes the
 # immediate resend — and fails OPEN on every ambiguous transcript state, because
-# a block clears the operator's input box.
+# a block costs the operator a resend.
 #
 # Block channel (2026-10-03, HP-075/HP-078): stdout {"decision":"block"} at exit
 # 0, never stderr + exit 2. A block and an allow therefore BOTH exit 0, so no
@@ -124,7 +124,7 @@ case "$REASON" in *"$STAGE"*) ok '[2] reason names the stage path' ;; *) bad '[2
 case "$REASON" in *"≈401k"*) ok '[2] reason states the ~2x cold cost (401k)' ;; *) bad "[2] reason states the ~2x cold cost — got: $REASON" ;; esac
 case "$REASON" in *"/clear"*"/compact"*) ok '[2] reason states both fork options' ;; *) bad '[2] reason states both fork options' ;; esac
 case "$REASON" in *"observed write bucket"*) ok '[2] TTL labelled observed' ;; *) bad '[2] TTL labelled observed' ;; esac
-case "$REASON" in *"↑ restores your prompt"*) ok '[2] reason gives the ↑ resend path' ;; *) bad '[2] reason gives the ↑ resend path' ;; esac
+case "$REASON" in *"Draft still in the box? Press Enter again to send it."*"Box empty? Try ↑, or recover the saved copy"*) ok '[2] reason gives both resend paths (draft kept / box empty)' ;; *) bad '[2] reason gives both resend paths (draft kept / box empty)' ;; esac
 case "$REASON" in *erased*) bad '[2] reason no longer claims the prompt was erased' ;; *) ok '[2] reason no longer claims the prompt was erased' ;; esac
 # Renderer ceiling: <=76 cols, no emoji/PUA (terminal-constraints.md). Width is
 # measured with the fixture root shortened to /T: the stage path's length is the
