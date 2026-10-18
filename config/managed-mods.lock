@@ -2,11 +2,10 @@
   "version": 1,
   "marketplace": "dhx-mods",
   "root": "/opt/dhx-mods",
-  "marketplace_json": "sha256:8d6141af8732707ad67ea957e5e10a606c28c601c8fe4fd6e1ce1c131e66cfc6",
+  "marketplace_json": "sha256:7b620546daf9d136b6ba975b072b7e86e2612eac0b94662efa48c5791d5652b4",
   "plugins": {
     "compactptr@dhx-mods": "sha256:e8a416ef8b8865a6f053d6c20a530d5e16cb11b0893e6d30949374fe0c501a27",
     "opsband@dhx-mods": "sha256:69a5c56a8fd2acc30480d861bd603b9516709da0a1f691bfc291561a41204705",
-    "defer-rare-tools@dhx-mods": "sha256:66bc97917026dad9cd73eb662a7c8dffb0806d826909aaf5c0bb5f3c0298998e",
-    "cold-return-pilot@dhx-mods": "sha256:f66e3e8ee4326f2f034afeda6a5a67e2228ae946e4279de2546eedffa77da303"
+    "defer-rare-tools@dhx-mods": "sha256:66bc97917026dad9cd73eb662a7c8dffb0806d826909aaf5c0bb5f3c0298998e"
   }
 }
