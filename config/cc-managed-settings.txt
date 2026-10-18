@@ -1,4 +1,4 @@
-# baseline-build: 2.1.301
+# baseline-build: 2.1.302
 root function _(){
 root let _=_();
 root if(_!==void 0)return _;
@@ -9,13 +9,19 @@ root default:return "/etc/claude-code"}
 root }
 override function _(){
 override return}
-loader function _(_,_){
+loader function _(_,_,_=(_)=>_,_=[]){
 loader let _=[],_={
 loader merged:{
 loader }
 loader ,found:!1,authored:!1,floors:new _}
-loader ,_=!1,_="absent",_=_(_(_,"managed-settings.json"),_,void 0,!0);
-loader if(_(_,_,_),_||=_(_),_=_(_,_(_)),_(_)!=="absent")_(_,_,["managed-settings.json"]),_(_,_(_),_(_,"managed-settings.json"),_.fileOwner);
+loader ,_=!1,_="absent";
+loader for(let{
+loader path:_,parsed:_}
+loader of _)_(_,_(_,_,_),_),_||=_(_),_=_(_,_(_));
+loader if(_===null)return _(_,_,_,_,_);
+loader let _=_(_(_,"managed-settings.json"),_,void 0,!0),_=()=>!1;
+loader if(_(_)!=="absent")_(_,_,["managed-settings.json"]),_=_(_,_(_),_(_,"managed-settings.json"),_.fileOwner);
+loader _(_,_(_,_(_,"managed-settings.json"),_),_),_||=_(_),_=_(_,_(_));
 loader let _=_(_,"managed-settings.d");
 loader try{
 loader let _=_.folderListingForPolicyWalk(_),_,_;
@@ -24,21 +30,16 @@ loader else{
 loader let _=_().readdirSync(_).filter(_);
 loader _=_.map((_)=>_.name).sort(),_=new _(_.filter((_)=>!_.isFile()).map((_)=>_.name)),_.noteWalkListing(_,_)}
 loader for(let _ of _){
-loader let _=_(_(_,_),_,void 0,!0);
-loader if(_(_,_,_),_||=_(_),_=_(_,_(_)),_(_)!=="absent")_(_,_,["managed-settings.d",_],_?.has(_)),_(_,_,_(_,_),_.fileOwner)}
+loader let _=_(_(_,_),_,void 0,!0),_=()=>!1;
+loader if(_(_)!=="absent")_(_,_,["managed-settings.d",_],_?.has(_)),_=_(_,_,_(_,_),_.fileOwner);
+loader _(_,_(_,_(_,_),_),_),_||=_(_),_=_(_,_(_))}
 loader }
 loader catch(_){
 loader let _=_(_);
 loader if(_!=="ENOENT"&&_!=="ENOTDIR")_(`managed-settings.d read failed: ${_}`,{
 loader level:"error"}
 loader ),_.push(_(_,_,"directory")),_="didNotLoad"}
-loader let _=_.found&&_(_.merged)?_.merged:null;
-loader if(_?.forceLoginOrgUUID!==void 0)_.managedFileProtections.setsOrgPin=!0;
-loader return{
-loader settings:_,errors:_,documentHasPolicyContent:_,loadState:_,..._!==null&&!_.authored&&_(_)&&{
-loader onlySubstitutes:!0}
-loader }
-loader }
+loader return _(_,_,_,_,_)}
 filter function _(_){
 filter return(_.isFile()||_.isSymbolicLink())&&_(_.name)}
 filter function _(_){
@@ -77,23 +78,23 @@ predicate ["pluginConfigs","cc-plugin-sec-default@builtin","options"];
 predicate function _(_){
 predicate let _=_(_,"allowManagedModsOnly");
 predicate return _!==void 0&&_!==!1}
-wsl function _(_){
-wsl if(_.diskless)return{
-wsl settings:null,errors:[],documentHasPolicyContent:!1,loadState:"absent"}
-wsl ;
-wsl if(_()==="wsl"){
-wsl let _=_(_(_));
+wsl function _(_,_){
+wsl let _=_.mdm?.()?.heldDocuments??[];
+wsl if(_(_.asksOrganization?.()===!0)){
+wsl let _=_(_({
+wsl ..._,file:()=>({
+wsl settings:null,errors:[]}
+wsl )}
+wsl ));
 wsl if(_.wslInherits?.()){
-wsl let _=_(_,_.store);
-wsl if(_(_)||_)return _;
-wsl let _=_(_(),_.store);
+wsl let _=_.length===0?void 0:_||_(_(_,_.store)),_=_(_,_.store,_,_?_:[]);
+wsl if(_??(_(_)||_))return _;
+wsl let _=_(_(),_.store,_,_);
 wsl return{
 wsl ..._,errors:[..._.errors,..._.errors],loadState:_(_.loadState,_.loadState)}
 wsl }
-wsl if(_)return{
-wsl settings:null,errors:[],documentHasPolicyContent:!1,loadState:"absent"}
-wsl }
-wsl return _(_(),_.store)}
+wsl if(_)return _(null,_.store,_,_)}
+wsl return _(_(),_.store,_,_)}
 tiers [..._!==null?["remote"]:[],..._!==null?[_()]:[],..._!==null?["file"]:[],..._.map(([,_])=>_)];
 tiers function _(_,_,_,_){
 tiers let _=_[0];
