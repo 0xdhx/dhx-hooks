@@ -18,6 +18,10 @@
 //   second copy      a doubled bundle whose second copy differs → 1
 //   anchor gone      allowManagedModsOnly removed → 2 (EMPTY, never clean)
 //   older build      a build older than the baseline is skipped; alone it is "nothing inspected" → 2
+//   filetier         the file-tier wrapper (2.1.302's diskless guard + org-only restrict-only
+//                    transform): its guard, its org gate and its held-only flag each drift → 1;
+//                    renamed → 0; its `.file?.()??` caller gone → 2; an older build without the
+//                    wrapper is skipped, the same build at or above the baseline → 2
 //   no versions dir  → 2
 //   no node on PATH  → 2 (nothing was inspected, never a pass)
 //   cache            a clean verdict is cached; a drift is never cached
@@ -44,12 +48,19 @@ function check(name, ok, detail = '') {
 
 // A hand-written bundle with the anchors the fingerprint lib looks for. `n` maps the minified
 // names, so a rename arm can change every one of them.
-const NAMES = { root: 'Ra', ov: 'Rb', plat: 'Pa', dirent: 'Fa', jsonf: 'Fb', loader: 'La', merge: 'Ma', cust: 'Ca', pathv: 'Wv', get: 'Ga', pred: 'Va', wsl: 'Wa', res: 'Ha', err: 'Ea' };
+const NAMES = { root: 'Ra', ov: 'Rb', plat: 'Pa', dirent: 'Fa', jsonf: 'Fb', loader: 'La', merge: 'Ma', cust: 'Ca', pathv: 'Wv', get: 'Ga', pred: 'Va', wsl: 'Wa', res: 'Ha', err: 'Ea', ft: 'Ta', always: 'Ua', held: 'Ka' };
 function bundle(n = NAMES, o = {}) {
   const pred = o.pred || 'return r!==void 0&&r!==!1';
   const ext = o.ext || '.json';
   const order = o.order || '[...a!==null?["remote"]:[],...b!==null?[q()]:[],...c!==null?["file"]:[],...w.map(([,x])=>x)]';
   const ovBody = o.ovBody || 'return';
+  // The file-tier wrapper, shaped like 2.1.302's: a diskless guard, then a per-document transform
+  // that is restrict-only for a held document (the always-true predicate) or, in an org session,
+  // a user-writable one; everything else passes through untouched.
+  const ftGuard = o.ftGuard ?? 'if(e.diskless)return{settings:null,errors:[],loadState:"absent"};';
+  const ftGate = o.ftGate || 'return o??=e.asksOrganization?.()===!0,o&&d()';
+  const ftHeld = o.ftHeld || 'heldOnly:!0';
+  const ftCall = o.ftCall ?? `e.file?.()??${n.ft}(e)`;
   const listing = o.bound
     ? `let S=Z().readdirSync(p).filter(${n.dirent});let m=S.map((y)=>y.name).sort(),k=new Set(S.filter((y)=>!y.isFile()).map((y)=>y.name));`
     : `let m=Z().readdirSync(p).filter(${n.dirent}).map((y)=>y.name).sort();`;
@@ -66,6 +77,9 @@ function bundle(n = NAMES, o = {}) {
     `function ${n.pred}(e){let r=${n.get}(e,"allowManagedModsOnly");${pred}}`,
     'var ZD="/mnt/c/Program Files/ClaudeCode";',
     `function ${n.wsl}(e){if(P()==="wsl"){if(e.wslInherits?.()){let s=${n.loader}(ZD,e.store);if(Q(s))return s}}return ${n.loader}(${n.root}(),e.store)}`,
+    `function ${n.ft}(e){${ftGuard}let o,g=(d)=>{if(d===${n.always})return!0;${ftGate}},h=!1,c=${n.wsl}(e,(p,f,d)=>{if(p.settings===null||!g(d))return p;return h=!0,{...p,settings:{}}});if(!h)return c;return{...c,${ftHeld}}}`,
+    `var ${n.always}=()=>!0;`,
+    `function ${n.held}(e){if(e.asksOrganization?.()!==!0)return[];let s=${ftCall};return s.heldOffPlugins??[]}`,
     `function compose(){let ge=${order};return ${n.res}(ge)}`,
     `function ${n.res}(e,n){let i=e[0];if(!i)return{admin:null,merged:!1};let{managedSourcesBehavior:d,...c}=i,p=n==="merge"&&e.length>=2;return{admin:p?c:i,merged:p}}`,
     'var F1="remote-settings.json";var F2="could not be parsed as a JSON object; none of its settings are in effect";',
@@ -75,7 +89,7 @@ function bundle(n = NAMES, o = {}) {
 
 const renamed = Object.fromEntries(Object.entries(NAMES).map(([k, v]) => [k, `z${v}9`]));
 
-function run(builds, { baselineFrom = 'clean', baseline = null, env = {}, noVersionsDir = false } = {}) {
+function run(builds, { baselineFrom = 'clean', baselineVer = '2.1.287', baseline = null, env = {}, noVersionsDir = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-ccms-'));
   try {
     const vdir = path.join(tmp, 'versions');
@@ -83,7 +97,7 @@ function run(builds, { baselineFrom = 'clean', baseline = null, env = {}, noVers
     for (const [ver, src] of Object.entries(builds)) if (!noVersionsDir) fs.writeFileSync(path.join(vdir, ver), src);
     const base = path.join(tmp, 'baseline.txt');
     if (baseline !== 'missing') {
-      const srcFile = path.join(tmp, '2.1.287');
+      const srcFile = path.join(tmp, baselineVer);
       fs.writeFileSync(srcFile, baselineFrom === 'clean' ? bundle() : baselineFrom);
       const pr = spawnSync('bash', [VERIFY, '--print', srcFile], { encoding: 'utf8' });
       fs.writeFileSync(base, pr.stdout);
@@ -103,7 +117,7 @@ console.log('A. baseline');
   const r = run({ '2.1.287': bundle() });
   check('A1 --print emits a baseline-build header and every section',
     /^# baseline-build: 2\.1\.287\n/.test(r.baselineText)
-    && ['root', 'override', 'loader', 'filter', 'merge', 'customizer', 'predicate', 'wsl', 'tiers', 'literal']
+    && ['root', 'override', 'loader', 'filter', 'merge', 'customizer', 'predicate', 'wsl', 'filetier', 'tiers', 'literal']
       .every((s) => new RegExp(`^${s} `, 'm').test(r.baselineText)), r.baselineText.slice(0, 200));
   check('A2 the predicate line carries the operator, not just the literal',
     /^predicate return _!==void 0&&_!==!1}$/m.test(r.baselineText));
@@ -146,6 +160,35 @@ console.log('E. loader shapes');
   check('E2 …and reads as a loader-only drift → 1', b.rc === 1 && /^    > loader /m.test(b.err) && !/^    [<>] (filter|merge|customizer) /m.test(b.err), b.err);
   const br = run({ '2.1.292': bundle(renamed, { bound: true }) }, { baselineFrom: bundle(NAMES, { bound: true }) });
   check('E3 bound shape, renamed, against its own baseline → 0', br.rc === 0, br.err);
+}
+
+console.log('F. file-tier wrapper');
+{
+  const r = run({ '2.1.302': bundle() });
+  check('F1 the filetier lines carry the org gate and the always-true short-circuit, not just the anchor',
+    /^filetier return _\?\?=_\.asksOrganization\?\.\(\)===!0,_&&_\(\)}$/m.test(r.baselineText)
+    && /^filetier if\(_===_\)return!0;$/m.test(r.baselineText)
+    && /^filetier if\(_\.diskless\)return\{$/m.test(r.baselineText), r.baselineText.split('\n').filter((l) => l.startsWith('filetier')).join('\n'));
+  // Each of these changes behaviour for a session that is NOT an org session.
+  const g = run({ '2.1.303': bundle(NAMES, { ftGuard: '' }) });
+  check('F2 the diskless guard gone from the wrapper → 1, the diff names filetier',
+    g.rc === 1 && /^    < filetier if\(_\.diskless\)return\{$/m.test(g.err), g.err);
+  const o = run({ '2.1.303': bundle(NAMES, { ftGate: 'return d()' }) });
+  check('F3 the org gate dropped (restrict-only for every session) → 1, the diff names filetier',
+    o.rc === 1 && /^    < filetier return _\?\?=_\.asksOrganization/m.test(o.err) && /^    > filetier return _\(\)}$/m.test(o.err), o.err);
+  const h = run({ '2.1.303': bundle(NAMES, { ftHeld: 'heldOnly:!1' }) });
+  check('F4 a literal flipped in the wrapper body → 1', h.rc === 1 && /^    > filetier \.\.\._,heldOnly:!1}$/m.test(h.err), h.err);
+  const rn = run({ '2.1.303': bundle(renamed) });
+  check('F5 the wrapper and its helpers renamed → 0', rn.rc === 0, rn.err);
+  const gone = run({ '2.1.303': bundle(NAMES, { ftCall: `${NAMES.ft}(e)` }) });
+  check('F6 the `.file?.()??` caller gone at or above the baseline → 2 and says EMPTY, naming filetier',
+    gone.rc === 2 && /EMPTY EXTRACTION on 2\.1\.303/.test(gone.err) && /filetier: anchor/.test(gone.err), gone.err);
+  const nocall = run({ '2.1.303': bundle(NAMES, { ftCall: 'e.file?.()??{settings:null}' }) });
+  check('F7 `.file?.()??` present but calling nothing → 2, never clean', nocall.rc === 2 && /filetier: no/.test(nocall.err), nocall.err);
+  // 2.1.301 shape: no wrapper of this kind. Below the baseline it is history, never EMPTY.
+  const pre = bundle(NAMES, { ftCall: `${NAMES.ft}(e)` });
+  const older = run({ '2.1.301': pre, '2.1.302': bundle() }, { baselineVer: '2.1.302' });
+  check('F8 an older build lacking the anchor is skipped beside a clean baseline build → 0', older.rc === 0, older.err);
 }
 
 console.log('D. fail closed');

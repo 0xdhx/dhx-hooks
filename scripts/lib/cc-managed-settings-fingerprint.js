@@ -26,6 +26,9 @@
 //   customizer  the deep-merge customizer (arrays concat-unique, named exceptions)        [uV]
 //   predicate   the option path literal + the allowManagedModsOnly test                   [w, V]
 //   wsl         WSL inheritance: the Windows root replaces /etc when it has content       [iZe]
+//   filetier    the file tier's entry point, reached as `<ctx>.file?.()??NAME(<ctx>)`: the
+//               diskless guard, and (2.1.302+) the org-only restrict-only transform plus the
+//               held-document merge it wraps around the wsl function                      [mTe]
 //   tiers       the tier-order expression and the resolver (first wins unless "merge")    [ge=, H_]
 //   literal     presence of the Windows root, the remote cache name, the parse-drop message
 //
@@ -196,6 +199,19 @@ function sectionsAt(buf) {
     const w = need(enclosingFunction(buf, off), 'wsl: enclosing function');
     if (w) emit('wsl', w);
   });
+
+  // Every caller reaches the file tier as `<ctx>.file?.()??NAME(<ctx>)` — the context's own
+  // `file` override, else the real read. Anchored on that call shape, not on the wrapper's body,
+  // so a move inside the body (2.1.302 moved the diskless guard here out of the wsl function and
+  // added the org-only restrict-only transform `(B)=>B===up||org&&B()`) reads as a DRIFT diff
+  // rather than an EMPTY. An occurrence not followed by a call is skipped; none resolving at all
+  // is EMPTY. Builds before 2.1.302 resolve too (the call names the wsl function itself there).
+  each('.file?.()??', 'filetier', (off) => {
+    const name = (/^\.file\?\.\(\)\?\?([\w$]+)\(/.exec(text(buf, off, off + 64)) || [])[1];
+    const fn = name && namedFunction(buf, name, off);
+    if (fn) emit('filetier', fn);
+  });
+  if (offsets(buf, '.file?.()??').length && !lines.some((l) => l.startsWith('filetier '))) need(false, 'filetier: no `.file?.()??NAME(` resolved to a function');
 
   each('?["remote"]:[],', 'tiers', (off) => {
     // The tier-order array: `=[...<remote>?["remote"]:[],...<mdm>?[…]:[],...<file>?["file"]:[],…]`.

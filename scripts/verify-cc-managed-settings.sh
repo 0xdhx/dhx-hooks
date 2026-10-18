@@ -11,7 +11,8 @@
 #
 # WHAT IT CHECKS. scripts/lib/cc-managed-settings-fingerprint.js emits an identifier-free
 # fingerprint per build (sections root, override, loader, filter, merge, customizer, predicate,
-# wsl, tiers, literal — the lib header says what each is and how minifier renames are erased).
+# wsl, filetier, tiers, literal — the lib header says what each is and how minifier renames are
+# erased).
 #
 # WHERE IT RUNS. /ccup's per-bump checks § 1 (skills repo personal/ccup/references/
 # per-bump-checks.md), at the moment a new build is installed, beside the circuit-breaker
@@ -49,7 +50,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
-    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
   shift

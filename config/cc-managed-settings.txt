@@ -95,6 +95,62 @@ wsl ..._,errors:[..._.errors,..._.errors],loadState:_(_.loadState,_.loadState)}
 wsl }
 wsl if(_)return _(null,_.store,_,_)}
 wsl return _(_(),_.store,_,_)}
+filetier function _(_){
+filetier if(_.diskless)return{
+filetier settings:null,errors:[],documentHasPolicyContent:!1,loadState:"absent"}
+filetier ;
+filetier let _,_=(_)=>{
+filetier if(_===_)return!0;
+filetier return _??=_.asksOrganization?.()===!0,_&&_()}
+filetier ,_=!1,_={
+filetier }
+filetier ,_=_(_,(_,_,_)=>{
+filetier if(_.settings===null)return _(_)?{
+filetier ..._,errors:_(_.errors)}
+filetier :_;
+filetier if(!_(_))return _.assign(_,_(_.settings,_)),_;
+filetier return _=!0,{
+filetier ..._,settings:{
+filetier }
+filetier ,errors:_(_.errors)}
+filetier }
+filetier );
+filetier if(!_)return _;
+filetier let _=[],_=[],_=_(_,(_,_,_)=>{
+filetier if(_.settings===null||!_(_))return{
+filetier ..._,settings:_.settings&&{
+filetier }
+filetier ,errors:[]}
+filetier ;
+filetier let _=_(_,_.settings,_);
+filetier return _.push([_,_.keys(_.settings??{
+filetier }
+filetier )]),_.push(..._.errors.slice(_.errors.length)),_}
+filetier ),_=[..._.errors,..._],_=_.settings??{
+filetier }
+filetier ,_=_.settings??{
+filetier }
+filetier ,_=!_({
+filetier ..._,settings:_}
+filetier )&&{
+filetier heldOnly:!0}
+filetier ;
+filetier if(_.keys(_).length===0)return{
+filetier ..._,errors:_,..._}
+filetier ;
+filetier let _=_.keys(_).length===0,_={
+filetier ..._?_:_(_([_,_],"merge",!1,0).admin,"parentSettingsBehavior"),..._(_,"parentSettingsBehavior"),..._}
+filetier ,_=_,_=_;
+filetier for(let[_,_]of _)for(let _ of _)if(_ in _&&_(_[_],_[_]))_.push({
+filetier file:_,path:_(_),message:`In a cloud session that takes its managed settings from your organization, a managed settings file may only restrict: "${_ ( _ )}" was ignored in ${_ ( _ )}, since another managed settings document sets it and this one adds nothing to it.`,severity:"warning",statusOnly:!0,userWritable:!0}
+filetier );
+filetier return{
+filetier ..._?_:_,settings:_,errors:_,..._,heldOffPlugins:_.keys(_.enabledPlugins??{
+filetier }
+filetier ).filter((_)=>_.enabledPlugins?.[_]===void 0),..._.strictKnownMarketplaces!==void 0&&_.strictKnownMarketplaces===void 0&&{
+filetier heldAllowLists:["strictKnownMarketplaces"]}
+filetier }
+filetier }
 tiers [..._!==null?["remote"]:[],..._!==null?[_()]:[],..._!==null?["file"]:[],..._.map(([,_])=>_)];
 tiers function _(_,_,_,_){
 tiers let _=_[0];
