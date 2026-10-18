@@ -61,3 +61,4 @@ version	sha256	recorded	source	norm
 2.1.296	f50d14ab66122886786d26e50a71cac76e300e3e37e613f375d7e5eda41bcaab	2026-10-16	v5 re-baseline: installed binary; = extended fixture 2.1.296.modules.js	5
 2.1.300	f50d14ab66122886786d26e50a71cac76e300e3e37e613f375d7e5eda41bcaab	2026-10-16	v5 re-baseline: installed binary (migrates the v4 acceptance)	5
 2.1.301	f50d14ab66122886786d26e50a71cac76e300e3e37e613f375d7e5eda41bcaab	2026-10-16	v5 acceptance: installed binary; v4 CHANGED was the K collision, mirror unchanged	5
+2.1.302	ec948b655ecf0f345c1d4e6409d885639e05b261274eb64650097948fad64feb	2026-10-17	probe --record — CHANGED vs 2.1.301, mirror re-derived	5
