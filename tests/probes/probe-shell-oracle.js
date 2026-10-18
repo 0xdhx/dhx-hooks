@@ -1304,6 +1304,12 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const stE = ST(root, [100, ['env', 'bash']], [100, ['bash']], [100, 101], [101, ['git', '--version']]);
     eq(run('. ./lib.sh; :', SRC, stE, `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, L2)}exec env bash\n${N(100, 1, P)}f\n${N(100, 1, { src: 'main', fn: 'f', top: 100 })}git --version\n`),
       [], 'in place: a sourced file\'s `exec env bash <<…` (a wrapper run) runs the file\'s function and git');
+    // The brief's bare form: a sourced `exec bash` whose heredoc defines and calls f (a stdin image).
+    const stB = ST(root, [100, ['bash']], [100, 101], [101, ['git', '--version']]);
+    const xtB = (src) => `${N(100, 1, P)}. ./lib.sh\n${N(100, 2, src)}exec bash\n${N(100, 1, P)}f\n${N(100, 1, { src: 'main', fn: 'f', top: 100 })}git --version\n`;
+    eq(run('. ./lib.sh; :', SRC, stB, xtB(L2)), [], 'in place: a sourced file\'s `exec bash <<…` runs the file\'s function and git');
+    eq(run("exec bash <<'X'\nf(){ git --version; }; f\nX", [[['bash']], [['f']]], stB, `${N(100, 1, P)}exec bash\n${N(100, 1, P)}f\n${N(100, 1, { src: 'main', fn: 'f', top: 100 })}git --version\n`),
+      ['miss-exec:git'], 'in place: control — the string\'s own `exec bash <<\'X\'` defining and calling f is judged');
     const X = "exec bash -c 'git --version'";
     const XQ = "'exec bash -c '\\''git --version'\\'''";
     const stR = ST(root, [100, 101], [101, ['cat', 'f']], [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]);
