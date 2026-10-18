@@ -1731,6 +1731,31 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
           `write order: control — a literal \`f(){ git --version; }\` before a not-found ${what} is judged`);
       }
     }
+    // [in place] Origin reads an in-place tie only where it is sure (in-place row, close review round 1,
+    // 2026-10-18): with the pid's write order known, only the image's last record before the execve;
+    // with it unknown, never a record that launched a fork. The literal `{ exec bash -c …; } 247>/dev/null`
+    // writes its record outside the log, and the record-order fallback tied it to lib.sh's own earlier
+    // `bash -c 'git --version'` — the file's origin, the literal git hidden (real bash, the close review).
+    {
+      const GC = "bash -c 'git --version'";
+      const BGV = ['bash', '-c', 'git --version'];
+      const SRC = [[['.', './lib.sh']], [BGV, [], '0.2']];
+      const kid = [['c', 100, 101], ['x', 101, '/usr/bin/bash', BGV], w(101, 'git --version', { top: 101 }), ['x', 101, '/usr/bin/git', ['git', '--version']]];
+      const tailX = [w(100, `exec ${GC}`, P, '/dev/null'), ['x', 100, '/usr/bin/bash', BGV], w(100, 'git --version'), ['x', 100, '/usr/bin/git', ['git', '--version']]];
+      const evF = [BASH, w(100, '. ./lib.sh'), w(100, GC, { ...L2, depth: 2 }), ...kid, ...tailX];
+      eq(runW(". ./lib.sh; { exec bash -c 'git --version'; } 247>/dev/null", SRC, WO(evF)), ['miss-exec:git'],
+        'in place: a literal exec whose record went outside the log is not tied to the file\'s earlier forking record (order known)');
+      eq(runW(". ./lib.sh; { exec bash -c 'git --version'; } 247>/dev/null", SRC, WO(evF, { writes: false })), ['miss-exec:git'],
+        'in place: the same with the order unknown — a record that launched a fork never ties an in-place exec for origin');
+      const evU = [BASH, w(100, '. ./lib.sh'), w(100, GC, { ...L2, depth: 2 }), ...tailX];
+      eq(runW(". ./lib.sh; { exec bash -c 'git --version'; } 247>/dev/null", SRC, WO(evU)), ['miss-exec:git'],
+        'in place: with the order known, an earlier file record that launched nothing is not the exec\'s either (the last write was outside the log)');
+      eq(runW(". ./lib.sh; { exec bash -c 'git --version'; } 247>/dev/null", SRC, WO(evU, { writes: false })), [],
+        'in place: residual — with the order unknown, an earlier file record that launched nothing still ties the exec (`script`)');
+      const evS = [BASH, w(100, '. ./lib.sh'), w(100, `exec ${GC}`, { ...L2, depth: 2 }), ['x', 100, '/usr/bin/bash', BGV], w(100, 'git --version'), ['x', 100, '/usr/bin/git', ['git', '--version']]];
+      eq([runW('. ./lib.sh; :', [[['.', './lib.sh']], [[':']]], WO(evS)), runW('. ./lib.sh; :', [[['.', './lib.sh']], [[':']]], WO(evS, { writes: false }))], [[], []],
+        'in place: control — a sourced `exec bash -c` whose record is its last write is the file\'s, the order known or not');
+    }
   }
   // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
   const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
@@ -2222,6 +2247,7 @@ async function sandboxSections() {
         ['ip-literal', `exec bash <<'X'\n${WF}\nX`, [], ['miss-exec:git'], 'control — the string\'s own `exec bash <<\'X\'`'],
         ['ip-ctl-script', 'bash lib.sh', [['lib.sh', `exec bash <<'X'\n${WF}\nX\n`]], [], 'control — a script file\'s `exec bash <<\'X\'`'],
         ['ip-ctl-fork', 'X=$(cat f); eval "$X"', [['f', "bash -c 'git --version'\n"]], [], 'control — runtime eval text\'s forking `bash -c`'],
+        ['ip-literal-after-fork', ". ./lib.sh; { exec bash -c 'git --version'; } 247>/dev/null", [['lib.sh', "bash -c 'git --version'\n"]], ['miss-exec:git'], 'control — a literal exec whose record goes to /dev/null, after lib.sh\'s own forking `bash -c` of the same argv (close review round 1)'],
         ['ip-residual-exec', ". ./lib.sh <<< 'git --version'", [['lib.sh', 'exec bash\n']], [], 'residual — a literal herestring fed to a sourced `exec bash`'],
         ['ip-residual-fork', ". ./lib.sh <<< 'git --version'", [['lib.sh', 'bash\n']], [], 'residual — the same fed to a sourced forking `bash`'],
       ]) {

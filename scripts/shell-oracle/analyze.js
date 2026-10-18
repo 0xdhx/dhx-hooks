@@ -1210,6 +1210,13 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
   const failedExec = new Set();
   const inPlace = new Map();
   const wrapperRecord = new Map();
+  // The ties origin reads (inPlaceLaunch), kept only where they are sure (in-place row, close review
+  // round 1, 2026-10-18): where the pid's write order is known, the exec's record is the image's last
+  // record written before the execve, so only that one; where it is unknown, never a record that
+  // launched a fork. The record-order fallback is good enough to cut an image but not to lend a
+  // file's origin: `. ./lib.sh; { exec bash -c 'git --version'; } 247>/dev/null`, with lib.sh's own
+  // forking `bash -c 'git --version'`, tied the literal exec to the file's record and hid git.
+  const launchOf = new Map();
   for (const [pid, p] of st.procs) {
     const recs = byPid.get(pid) || [];
     let seen = new Map();
@@ -1220,6 +1227,7 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
       const wb = prev ? writtenBefore(pid, e.at) : undefined;
       const lastRec = wb && wb.r && wb.at > prev.at ? wb.r : null;
       const pick = (fits, fallback) => (lastRec && fits(lastRec) ? lastRec : fallback());
+      const sure = (x) => !!x && (wb !== undefined ? x === lastRec : !launching.has(x));
       if (!e.ok) {
         const key = prev && isBash(baseName(prev.path)) ? argvKey(e.argv) : null;
         const fits = (x) => idx.get(x) > after && execImage(x) && !calls.has(x) && decoded(x).exec && decoded(x).key === key;
@@ -1235,6 +1243,7 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
         const fits = (x) => idx.get(x) > after && execImage(x) && !calls.has(x) && !launching.has(x) && decoded(x).key === key;
         const w = key && pick(fits, () => recs.find(fits));
         if (w) { wrapperRecord.set(e, w); after = idx.get(w); }
+        if (sure(w)) launchOf.set(e, w);
       }
       const k = seen.get(key) || 0;
       seen.set(key, k + 1);
@@ -1242,6 +1251,7 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
       const r = pick(fits, () => recs.filter(fits)[k] || null);
       if (r) after = Math.max(after, idx.get(r));
       inPlace.set(e, r);
+      if (sure(r)) launchOf.set(e, r);
     }
   }
   const inPlaceRecord = (pid, e) => {
@@ -1252,10 +1262,10 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
     return x ? inPlace.get(x) : undefined;
   };
   // The record a bash image of `pid` traced for exec'ing `e` in place: its in-place record, or for a
-  // wrapper a bash image exec'd (`exec env bash …`) the record whose argv key spells it (wrapperRecord);
-  // null when there is none (the pid's first exec: its launch record is launchedBy's). Origin reads it
-  // the way it reads a fork's launch record. `pid` names the exec's process, as inPlaceRecord's does.
-  const inPlaceLaunch = (pid, e) => inPlaceRecord(pid, e) || wrapperRecord.get(e) || null;
+  // wrapper a bash image exec'd (`exec env bash …`) the record whose argv key spells it (wrapperRecord),
+  // each only where the tie is sure (launchOf); null otherwise, and for the pid's first exec (its launch
+  // record is launchedBy's). Origin reads it the way it reads a fork's launch record.
+  const inPlaceLaunch = (pid, e) => launchOf.get(e) || null;
 
   // The shell image that printed each record, and the image each was forked from. A process's image
   // changes when it execs: a child forked from bash at its first exec (its own launch record of that
