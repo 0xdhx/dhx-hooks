@@ -31,8 +31,13 @@
 #   2. Interactive sessions — not in that list. Covered by the sessions beside this one's own
 #      transcript (`dirname .transcript_path` = the cwd slug dir) whose last ACTIVITY is inside the
 #      last $DHX_DUP_LAUNCH_WINDOW_MIN minutes (120), each live one read through
-#      `extract-recent-signal.sh --file` — the FIRST USER-TYPED turn, which skips hook-injected
-#      rows. A worktree session on the same handoff lives under a different slug and is NOT seen
+#      `extract-recent-signal.sh --file --signal-only` — the FIRST USER-TYPED turn, which skips
+#      hook-injected rows. --signal-only (2026-10-17) stops at the first prose turn that settles it
+#      and prints that one line; the default read made four whole-file passes per candidate, and
+#      12 large candidates took 3.4-3.8 s of the 4 s deadline (0.7-1.5 s after; load 22-32).
+#      Where the default read aborts on a row it cannot index, the flag still prints the real
+#      signal, so the hook answers where it used to report unknown (skills
+#      docs/decisions/2026-10-17-history-signal-only-stop-early-read.md). A worktree session on the same handoff lives under a different slug and is NOT seen
 #      here (bg jobs are, across every cwd). Stated residual, not a bug.
 #      LIVENESS IS THE LAST EVENT, NEVER THE MTIME (2026-10-02). CC appends untimestamped
 #      `ai-title` / `agent-name` / `cost-state` / `last-prompt` / `bridge-session` rows to a
@@ -48,8 +53,9 @@
 #      on 2026-10-15). The prefilter lists subagent files too and collapses each to its parent
 #      before the cap; activity is ONE call to the skills `last-active.sh` (main + subagents, each
 #      file by its own last timestamped row), CALLED like the helper, never copied. Its partial and
-#      unknown results, a failed listing, and a failed signal or start read all leave the run
-#      INCOMPLETE — none of them is "idle" or "on another prompt".
+#      unknown results, a failed listing, a failed signal or start read, and a signal read that
+#      exits 0 with an empty signal all leave the run INCOMPLETE — none of them is "idle" or "on
+#      another prompt".
 #
 # WHY NOT `grep -c <path> <transcript>`: the scheduled-work hook injects prompt paths as `source:`
 # lines (transcript `attachment` rows) before the user types, so every session in the repo
@@ -346,9 +352,12 @@ if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ]; then
         if [ "$_tb" -lt 100 ]; then COMPLETE=0; break; fi
         # A failed or cut signal read is UNKNOWN, never "on a different prompt": until 2026-10-16 its
         # status was unread, so a timed-out read settled the permanent marker (pass-1 reproduced it).
-        _sg=$(timeout "$(_ms_to_s "$_tb")" bash "$SIGNAL" --file "$tx" --max-chars 200 2>/dev/null; printf '\037%s' "$?")
+        # An empty signal on exit 0 is unknown too (2026-10-17): the reader prints a fallback for a
+        # transcript with no prompt, so empty means its output contract broke, not another prompt.
+        _sg=$(timeout "$(_ms_to_s "$_tb")" bash "$SIGNAL" --file "$tx" --max-chars 200 --signal-only 2>/dev/null; printf '\037%s' "$?")
         if [ "${_sg##*$'\037'}" != 0 ]; then COMPLETE=0; continue; fi
         sig=$(sed -n 's/^SIGNAL: //p' <<<"${_sg%$'\037'*}" | head -1)
+        if [ -z "$sig" ]; then COMPLETE=0; continue; fi
         case "$sig" in /dhx:vet*) continue ;; esac
         case "$sig" in *"$KEY"*) ;; *) continue ;; esac
         # Start = the first timestamped row of the MAIN transcript (the leading last-prompt/mode rows

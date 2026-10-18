@@ -89,6 +89,14 @@
 #                      stamped row (L8b) → its .updatedAt, full line. L10-L12 plant a failed signal read, a failed
 #                      listing and a failed start read on the real reader → each INCOMPLETE.
 #                      Backs docs/decisions.md 2026-10-16 duplicate-launch subagent-activity row.
+#   M. signal call   — (2026-10-17) a stand-in signal reader (no jobs, one interactive candidate): M1 the call
+#                      passes the candidate's file, --max-chars 200 and --signal-only; M2 one SIGNAL line naming
+#                      the handoff → both channels + done (the stand-in names it only when the flag is passed);
+#                      M3 only the FIRST SIGNAL line counts (handoff on TITLE and a later SIGNAL → silent, done);
+#                      M4 a non-matching SIGNAL → silent, done (control); M5/M5b exit 0 with no output / an empty
+#                      value → INCOMPLETE. M6/M7 the REAL reader on the two row shapes its default read aborts on
+#                      (a non-object line after the prompt; a custom-title row with a non-object message) → full
+#                      answer. Backs docs/decisions.md 2026-10-17 duplicate-launch --signal-only row.
 #
 # NEGATIVE CONTROLS RUN 2026-09-19 (mutant copies of the hook via DHX_PROBE_HOOK; section A reads
 # the real file so it stays green under every mutant; each mutant reds exactly the cells named):
@@ -114,6 +122,11 @@
 #   L13-L16 (close review round 2: discovery's collapse/rank, the start read and a job's state.json read
 #   are budgeted, and a failed collapse or state read is incomplete): the 9ac1064b hook reds all four —
 #   L13 held 3,050 ms, L15 3,126 ms, L14 and L16 settled the permanent marker; L14+ L15+ L16+ stay green.
+# NEGATIVE CONTROLS RUN 2026-10-17 (section M; 124 checks): the 1c5163fe hook (default read) reds 6 — M1 M2 M5
+#   M5b M6 M7; flag deleted → M1 M2 M6 M7; whole output matched instead of the first SIGNAL line → D3 M3 M5b;
+#   `head -1` → `tail -1` → M3; COMPLETE=0 after every read → 29 (M2 M3 M4 M6 M7 among them); empty-signal guard
+#   deleted → M5 M5b. If skills hardens its default read to skip those rows, M6/M7 stay green but stop
+#   separating a deleted flag; M1 still does.
 #
 # Run: bash tests/probes/probe-duplicate-launch.sh
 
@@ -699,6 +712,50 @@ FIRE_PATH="$JQS" FIRE_ENV="DHX_PROBE_JQ_FAIL=1" fire "run $KEY"; FIRE_PATH=""; F
 quiet_incomplete "L16 a job on the path whose state.json read fails → unknown, silent, INCOMPLETE, never the permanent marker"
 rm -rf "$CACHE"/*; FIRE_PATH="$JQS" fire "run $KEY"; FIRE_PATH=""
 fires "L16+ [control] the same shim passing through → the job's line" "job a/j1"
+
+echo "=== M. Signal call: --signal-only, first SIGNAL line only, empty signal unknown ==="
+# A stand-in signal reader beside the real bg-jobs helper and last-active reader; no jobs exist, so
+# the interactive candidate O is the only row source and the stand-in's answer is the only signal.
+MSG_D="$TMP/msig"; mkdir -p "$MSG_D"; MARGS="$TMP/msig-args"
+ln -sf "$HELPER" "$MSG_D/enumerate-bg-jobs.sh"; ln -sf "$(dirname "$HELPER")/last-active.sh" "$MSG_D/last-active.sh"
+cat > "$MSG_D/extract-recent-signal.sh" <<'STUB'
+#!/usr/bin/env bash
+# Records its arguments, then answers per DHX_PROBE_SIG_MODE. `contract` answers the handoff ONLY when
+# --signal-only is passed (one line, as the flag does); without it, the default's two lines with the
+# handoff on TITLE alone. `decoy` puts a non-matching SIGNAL first and the handoff on later lines.
+printf '%s\n' "$*" >> "$DHX_PROBE_SIG_ARGS"
+hit="run $DHX_PROBE_SIG_KEY"
+case "$DHX_PROBE_SIG_MODE" in
+  contract) case " $* " in *" --signal-only "*) printf 'SIGNAL: %s\n' "$hit" ;;
+                           *) printf 'SIGNAL: an unrelated prompt\nTITLE: %s\n' "$hit" ;; esac ;;
+  decoy)    printf 'SIGNAL: an unrelated prompt\nTITLE: %s\nSIGNAL: %s\n' "$hit" "$hit" ;;
+  nomatch)  printf 'SIGNAL: an unrelated prompt\n' ;;
+  emptysig) printf 'SIGNAL: \n' ;;
+  silent)   ;;
+esac
+exit 0
+STUB
+chmod +x "$MSG_D/extract-recent-signal.sh"
+mfire(){ : > "$MARGS"; FIRE_ENV="DHX_DUP_LAUNCH_HELPER=$MSG_D/enumerate-bg-jobs.sh DHX_PROBE_SIG_ARGS=$MARGS DHX_PROBE_SIG_KEY=$KEY DHX_PROBE_SIG_MODE=$1" fire "run $KEY"; FIRE_ENV=""; }
+# full <label>: both channels AND the settled marker — `fires` alone reads only the operator line.
+full(){ if [ -n "$(ctx)" ] && case "$(mark)" in done*) true ;; *) false ;; esac; then fires "$1" "session 22222222"; else bad "$1" "ctx=$(ctx | head -c 60) marker='$(mark)' msg=$(msg | head -c 60)"; fi; }
+quiet_done(){ case "$RC:$OUT:$(mark)" in "0::done"*) ok "$1" ;; *) bad "$1" "rc=$RC marker='$(mark)' out=${OUT:0:80}" ;; esac; }
+lreset; mfire contract
+A_WANT="--file $TXD/$O.jsonl --max-chars 200 --signal-only"
+[ "$(cat "$MARGS")" = "$A_WANT" ] && ok "M1 the one signal call gets the candidate's file, a 200-char cap and --signal-only" || bad "M1 signal call arguments" "got '$(cat "$MARGS")'"
+full "M2 a single SIGNAL line naming the handoff → both channels, marker settles done"
+lreset; mfire decoy; quiet_done "M3 only the FIRST SIGNAL line counts: a non-matching one first, the handoff on TITLE and a later SIGNAL → silent, done"
+lreset; mfire nomatch; quiet_done "M4 [control] a non-matching SIGNAL → silent and complete (an always-incomplete read fails here)"
+lreset; mfire silent; quiet_incomplete "M5 exit 0 with no output → unknown, silent, INCOMPLETE — never 'on another prompt'"
+lreset; mfire emptysig; quiet_incomplete "M5b exit 0 with an empty SIGNAL value → unknown, silent, INCOMPLETE"
+# M6-M7 — the REAL reader on the two row shapes its default read aborts on (skills DEC
+# 2026-10-17-history-signal-only-stop-early-read, recorded exception): the hook answers. The pre-change
+# hook (default read) is silent and INCOMPLETE on both.
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"; echo '42' >> "$TXD/$O.jsonl"; add_row "$TXD/$O.jsonl" "$((NOW-120))"
+fire "run $KEY"; full "M6 real reader, a non-object JSON line after the deciding prompt → the full answer"
+printf '%s\n' '{"type":"custom-title","message":"x","sessionId":"x"}' > "$TMP/ct-pre"
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY" "$TMP/ct-pre"; add_row "$TXD/$O.jsonl" "$((NOW-120))"
+fire "run $KEY"; full "M7 real reader, a custom-title row whose message is not an object, before the prompt → the full answer"
 
 echo
 echo "$PASS passed, $FAIL failed"
