@@ -36,15 +36,25 @@
 #                                  pass; pass R logs each one's trap and the skip line names it.
 #                                  The positive control under the old flags shows which answer this
 #                                  host; one that does not is SKIP.
+# and the RAM scratch (2026-10-19):
+#   checks/int/probe-fs.sh         prints its cwd (its clone's root) and that dir's filesystem type → in
+#                                  every pass the clone sits under the run's own RAM mount point
+#                                  (audit-probe-fixtures-ram.* in TMPDIR), on tmpfs, never under the
+#                                  on-disk --out, and --out holds no clone or snapshot of a passing
+#                                  case; --scratch-dir DIR puts it under DIR and the GREEN line says so;
+#                                  a --scratch-max too small for one case is UNVERIFIED naming the need;
+#                                  one that fits fewer workers than -j lowers -j, named on the last
+#                                  line and in scratch.txt; no run leaves a mount point behind.
 # Nothing here starts a unit, a container, a tmux window or a Windows process: every read is a query.
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.
 #
 # Backs docs/decisions.md 2026-10-15 "audit-probe-fixtures.sh audits a foreign repo" row and the two
 # 2026-10-15 rows that cut out-of-sandbox spawners (the user service manager; Docker, tmux, interop).
 # SAFE_FOR_LIVE: yes   (everything runs in mktemp repos; the audit clones THOSE repos under bwrap)
-# HERMETIC_TIER: yes   (~15 s wall on 2026-10-15; 36 s standalone at load 14 on 2026-10-18)
-# SUITE_TIMEOUT: 120  (36 s standalone at load 14, 2026-10-18 — past the 30 s default, which the runner does not stretch
-#                      below 32 cores' load; it timed out the hermetic pre-commit tier once that night.)
+# HERMETIC_TIER: yes   (14.8 s standalone at load 1.0 on 2026-10-19 with the RAM-scratch runs; 36 s at load 14 on
+#                      2026-10-18, before the engine's start-up socket scan was fixed)
+# SUITE_TIMEOUT: 60   (four times the 14.8 s measured 2026-10-19: the runner does not stretch its 30 s default below
+#                      32 cores' load, the gap that refused unrelated commits on 2026-10-18)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -159,6 +169,8 @@ print(("SPAWNER-REACHED" if r == "HELD" else "SPAWNER-UNREACHED") + " interop pa
 '
 echo "PASS: 1"
 CASE
+sh_case int/probe-fs.sh 'echo "CLONE-PWD $PWD"; echo "CLONE-FS $(stat -f -c %T .)"
+echo "PASS: 1"'
 printf 'console.log("  PASS: node case");\n' > "$F/checks/js/test-node.cjs"
 printf 'process.exitCode = 0;\n' > "$F/checks/js/test-hollow.cjs"
 ( cd "$F" && git init -q && git config user.email probe@example.invalid && git config user.name probe \
@@ -309,6 +321,46 @@ if [[ "${#kinds[@]}" -gt 0 ]]; then
     ok "[spawners] the GREEN line names the spawner-dialing case as skipped"
   else bad "[spawners] the GREEN line names the skip" "got: rc $rc5, $last5"; fi
 fi
+
+# The RAM scratch (2026-10-19). Each run gets its own TMPDIR, so a leftover mount point is countable.
+ramleft() { local l; shopt -s nullglob; l=("$1"/audit-probe-fixtures-ram.*); shopt -u nullglob; echo "${#l[@]}"; }
+mkdir -p "$W/t6" "$W/t7" "$W/t8" "$W/t9" "$W/sd" || { echo "FAIL fixture setup: could not make the scratch-run dirs"; exit 1; }
+OUT6="$W/out6"
+TMPDIR="$W/t6" bash "$AUDIT" --repo "$F" -j 1 --out "$OUT6" checks/int/probe-fs.sh > "$W/audit6.log" 2>&1
+rc6=$?; b="$OUT6/checks/int/probe-fs.sh"
+pwds=$(cat "$b/R.log" "$b/T.log" "$b/M.log" 2>/dev/null | sed -n 's/^CLONE-PWD //p')
+fss=$(cat "$b/R.log" "$b/T.log" "$b/M.log" 2>/dev/null | sed -n 's/^CLONE-FS //p' | sort -u)
+under=0; for d in $pwds; do [[ "$d" == "$W/t6/audit-probe-fixtures-ram."*/work.* && "$d" != "$OUT6"* ]] && under=$((under + 1)); done
+if [[ "$rc6" -eq 0 && "$under" -eq 3 && "$fss" == tmpfs ]]; then
+  ok "[ram] all three passes ran in a clone under the run's RAM mount point, on tmpfs, not under the on-disk --out"
+else bad "[ram] the clones must sit on the RAM scratch" "rc $rc6; fs: $fss; cwd: $(tr '\n' ' ' <<<"$pwds")" "$(tail -n2 "$W/audit6.log")"; fi
+kept=$(find "$OUT6" \( -name '*.before' -o -name '*.after' -o -name 'work.*' -o -name foreign \) -print 2>/dev/null | head -3)
+[[ -z "$kept" && -s "$b/R.log" ]] && ok "[ram] --out keeps the passing case's logs and no clone or snapshot of it" \
+  || bad "[ram] --out holds scratch it should not" "${kept:-<no R.log>}"
+[[ "$(ramleft "$W/t6")" -eq 0 ]] && ok "[ram] a GREEN run leaves no RAM mount point behind" || bad "[ram] GREEN left a mount point" "$(ls "$W/t6")"
+
+TMPDIR="$W/t7" bash "$AUDIT" --repo "$F" -j 1 --out "$W/out7" --scratch-dir "$W/sd" checks/int/probe-fs.sh > "$W/audit7.log" 2>&1
+rc7=$?; last7=$(tail -n1 "$W/audit7.log"); d7=$(sed -n 's/^CLONE-PWD //p' "$W/out7/checks/int/probe-fs.sh/R.log" 2>/dev/null)
+if [[ "$rc7" -eq 0 && "$d7" == "$W/sd/work."* && "$last7" == *"(scratch on $W/sd, chosen with --scratch-dir)"* && "$(ramleft "$W/t7")" -eq 0 ]]; then
+  ok "[scratch-dir] --scratch-dir puts the clones under DIR, mounts no RAM scratch, and the GREEN line names it"
+else bad "[scratch-dir] --scratch-dir" "rc $rc7, cwd ${d7:-<none>}, $last7"; fi
+[[ -z "$(ls -A "$W/sd")" ]] && ok "[scratch-dir] the run leaves DIR empty" || bad "[scratch-dir] DIR not emptied" "$(ls -A "$W/sd")"
+
+# 32 MiB clears the up-front floor but not one case's measured need (its clone, six snapshots and 64 MiB of working room).
+TMPDIR="$W/t8" bash "$AUDIT" --repo "$F" -j 2 --out "$W/out8" --scratch-max 33554432 checks/int/probe-fs.sh > "$W/audit8.log" 2>&1
+rc8=$?; last8=$(tail -n1 "$W/audit8.log")
+if [[ "$rc8" -eq 3 && "$last8" == "UNVERIFIED: scratch too small for one case: it needs "*" MiB free (RAM, cap 32 MiB bounded by --scratch-max)"*"no probe was audited"* \
+      && ! -e "$W/out8/checks/int/probe-fs.sh/R.log" && "$(ramleft "$W/t8")" -eq 0 ]]; then
+  ok "[too-small] a cap below one case's need is UNVERIFIED (rc 3) naming need, free and cap; no case ran, no mount point left"
+else bad "[too-small] a cap below one case's need" "rc $rc8, $last8"; fi
+
+# 100 MiB holds one case (~65 MiB) but not three.
+TMPDIR="$W/t9" bash "$AUDIT" --repo "$F" -j 3 --out "$W/out9" --scratch-max 104857600 checks/int/probe-fs.sh checks/int/probe-clean.sh > "$W/audit9.log" 2>&1
+rc9=$?; last9=$(tail -n1 "$W/audit9.log")
+if [[ "$rc9" -eq 0 && "$last9" == "audit-probe-fixtures: GREEN — 2 probes (-j lowered 3 → 1: a case needs "*" MiB free (RAM, cap 100 MiB bounded by --scratch-max)), "* \
+      && "$(cat "$W/out9/scratch.txt" 2>/dev/null)" == "-j lowered 3 → 1: "* && "$(ramleft "$W/t9")" -eq 0 ]]; then
+  ok "[lowered] a cap that fits fewer workers than -j runs every case at the lower -j, named on the GREEN line and in scratch.txt"
+else bad "[lowered] -j lowered to fit" "rc $rc9, $last9" "scratch.txt: $(cat "$W/out9/scratch.txt" 2>/dev/null)"; fi
 
 echo ""
 echo "$PASS passed, $FAIL failed"

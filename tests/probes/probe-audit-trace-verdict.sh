@@ -15,14 +15,13 @@
 # --trace-verdict call and a no-probes UNVERIFIED run leave no audit-probe-fixtures.* dir in their
 # TMPDIR (each trace call used to leave one, empty — 2,212 across seven lane TMPDIRs), while a RED
 # run keeps its dir with the summary in it. The two whole-audit cases need bwrap; without it they
-# print SKIP.
+# print SKIP. Since 2026-10-19 both also leave no RAM-scratch mount point
+# (audit-probe-fixtures-ram.*) in their TMPDIR: the RAM-side twin of the out-dir leak check.
 #
 # Backs docs/decisions.md "Probe mktemp residual gated" row (2026-09-25).
 # SAFE_FOR_LIVE: yes   (runs synthetic scripts whose mktemp calls land in a probe-owned TMPDIR)
-# HERMETIC_TIER: yes   (~1 s wall with the two whole-audit cases on 2026-10-09; 42 s standalone at load 14 on 2026-10-18)
-# SUITE_TIMEOUT: 120  (42 s standalone at load 14, 2026-10-18 — past the 30 s default, which the runner does not stretch
-#                      below 32 cores' load; it timed out the hermetic pre-commit tier 3 times that night. The ~40x
-#                      growth since 2026-10-09 tracks scripts/audit-probe-fixtures.sh's 10-15/10-16 changes, unprofiled.)
+# HERMETIC_TIER: yes   (2.8 s standalone at load 1.0 on 2026-10-19; the 42 s at load 14 on 2026-10-18 was the engine's
+#                      start-up socket scan, 2.2 s per call x 14 calls, fixed 2026-10-19 — so the runner's 30 s default)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -100,6 +99,7 @@ printf 'x\n' > "$E/docs/backlog.md"; printf 'x\n' > "$E/docs/troubleshooting.md"
 git -C "$E" init -q || { echo "FAIL fixture setup: git init $E"; exit 1; }
 
 v=$(TMPDIR="$W/etmp" bash "$E/scripts/audit-probe-fixtures.sh" 2>&1); rc=$?
+v_np=$v
 left=("$W/etmp"/audit-probe-fixtures.*)
 if [[ "$v" == *"bwrap cannot run"* ]]; then
   echo "SKIP [no-probes] bwrap cannot run here, so the audit stops before its no-probes check"
@@ -123,6 +123,13 @@ elif [[ "${#left[@]}" -eq 1 && "$v" == *"(details: ${left[0]})"* ]] \
   ok "[red-keeps] a RED run keeps its output dir, named on its last line, with the finding in summary.txt"
 else bad "[red-keeps] a RED run must keep exactly one output dir holding its summary" "left: ${left[*]##*/}" "audit: $v"
 fi
+# The RAM scratch's mount point is the run's own, made and removed by the engine around its outer layer.
+for t in etmp rtmp; do
+  ram=("$W/$t"/audit-probe-fixtures-ram.*); vv=$v; [[ "$t" == etmp ]] && vv=$v_np
+  if [[ "$vv" == *"bwrap cannot run"* ]]; then echo "SKIP [ram-left] bwrap cannot run here, so the ${t%tmp} run mounted no RAM scratch"
+  elif [[ "${#ram[@]}" -eq 0 ]]; then ok "[ram-left] the ${t%tmp} run left no RAM-scratch mount point in its TMPDIR"
+  else bad "[ram-left] the ${t%tmp} run left a RAM-scratch mount point" "${ram[@]##*/}"; fi
+done
 shopt -u nullglob
 
 echo ""
