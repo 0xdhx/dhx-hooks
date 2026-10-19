@@ -251,6 +251,63 @@ if [ -n "$TRACE_ONLY" ]; then
   trace_verdict "$TRACE_ONLY"; exit 0
 fi
 
+# --- RAM scratch (2026-10-19) ------------------------------------------------------------------
+# The outer layer comes before ANY argument file is read: a --cases-file or --exclude-file may be a
+# pipe (cross-repo's wrapper passes process substitutions), which only one reader can drain, so the
+# engine inside the layer — which inherits the fds — is the one that reads them. Usage refusals
+# below therefore come from inside the layer, unchanged.
+# mem_headroom — "<bytes> <what bounds it>": MemAvailable, or less where a memory-capped ancestor
+# cgroup has less room (memory.max - anon - shmem - kernel: page cache is reclaimable, tmpfs pages
+# are not, and they are charged to the cgroup that writes them), minus a 2 GiB reserve.
+mem_headroom() {
+  local best src d max anon shm kern room
+  best=$(awk '/^MemAvailable:/ {print $2 * 1024}' /proc/meminfo); src=MemAvailable
+  d=$(awk -F: '$1 == "0" {print $3; exit}' /proc/self/cgroup)
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    max=$(cat "/sys/fs/cgroup$d/memory.max" 2>/dev/null)
+    if [[ "$max" =~ ^[0-9]+$ ]]; then
+      read -r anon shm kern < <(awk '$1 == "anon" {a = $2} $1 == "shmem" {s = $2} $1 == "kernel" {k = $2}
+                                     END {print a + 0, s + 0, k + 0}' "/sys/fs/cgroup$d/memory.stat" 2>/dev/null)
+      room=$(( max - ${anon:-0} - ${shm:-0} - ${kern:-0} ))
+      [ "$room" -lt "$best" ] && { best=$room; src="cgroup $d"; }
+    fi
+    d=${d%/*}
+  done
+  echo "$(( best - 2147483648 )) $src"
+}
+mib() { echo $(( ($1 + 1048575) / 1048576 )); }
+SCRATCH="" SCRATCH_CAP=""
+if [ -n "$SCRATCH_ARG" ]; then
+  SCRATCH=$(cd "$SCRATCH_ARG" && pwd)
+elif [ -n "${APF_SCRATCH:-}" ]; then
+  # the outer layer below handed this run its mount; anything else under that name is refused
+  [ "$(stat -f -c %T "$APF_SCRATCH" 2>/dev/null)" = tmpfs ] && [ -w "$APF_SCRATCH" ] \
+    || { echo "UNVERIFIED: APF_SCRATCH=$APF_SCRATCH is not a writable tmpfs — no probe was audited" >&2; exit 3; }
+  SCRATCH=$APF_SCRATCH SCRATCH_CAP=${APF_SCRATCH_CAP:-}
+else
+  read -r scr_cap scr_src <<<"$(mem_headroom)"
+  if [ -n "$SCRATCH_MAX" ] && [ "$SCRATCH_MAX" -lt "$scr_cap" ]; then scr_cap=$SCRATCH_MAX scr_src=--scratch-max; fi
+  if [ "$scr_cap" -lt 16777216 ]; then
+    echo "UNVERIFIED: RAM scratch too small: $(( scr_cap / 1048576 )) MiB after the 2 GiB reserve, bounded by $scr_src — no probe was audited (--scratch-dir DIR runs it on disk on purpose)" >&2
+    exit 3
+  fi
+  # An empty mount point; the tmpfs over it exists only inside the outer layer, so nothing lands on
+  # disk and nothing outlives the run. --size must come BEFORE --tmpfs (bwrap: "size of next
+  # argument"; the other order mounts an uncapped tmpfs and exits 0).
+  scr_mnt=$(mktemp -d "${TMPDIR:-/tmp}/audit-probe-fixtures-ram.XXXXXX") \
+    || { echo "UNVERIFIED: cannot create a mount point for the RAM scratch" >&2; exit 3; }
+  OUTER=(bwrap --bind / / --dev-bind /dev /dev --proc /proc --unshare-pid --die-with-parent
+         --size "$scr_cap" --tmpfs "$scr_mnt" --setenv APF_SCRATCH "$scr_mnt" --setenv APF_SCRATCH_CAP "$scr_cap $scr_src")
+  # Checked first, so bwrap's own failure (exit 1) can never read as a RED run.
+  if scr_err=$("${OUTER[@]}" true 2>&1); then
+    "${OUTER[@]}" bash "$ENGINE" "${ARGV[@]}"; scr_rc=$?
+  else
+    echo "UNVERIFIED: bwrap cannot run the RAM-scratch layer: ${scr_err:0:300} — no probe was audited" >&2; scr_rc=3
+  fi
+  rmdir -- "$scr_mnt" 2>/dev/null
+  exit "$scr_rc"
+fi
+
 # Spawner discovery runs only for a real audit: the --trace-verdict exit above needs none of it.
 # The other out-of-sandbox spawners a socket path reaches on THIS host, found once; trap_start
 # covers each with a trap. Newline lists (exported to the xargs children). A path is resolved
@@ -349,58 +406,6 @@ if [ "$FOREIGN" -eq 1 ]; then
   fi
 fi
 
-# --- RAM scratch (2026-10-19) ------------------------------------------------------------------
-# mem_headroom — "<bytes> <what bounds it>": MemAvailable, or less where a memory-capped ancestor
-# cgroup has less room (memory.max - anon - shmem - kernel: page cache is reclaimable, tmpfs pages
-# are not, and they are charged to the cgroup that writes them), minus a 2 GiB reserve.
-mem_headroom() {
-  local best src d max anon shm kern room
-  best=$(awk '/^MemAvailable:/ {print $2 * 1024}' /proc/meminfo); src=MemAvailable
-  d=$(awk -F: '$1 == "0" {print $3; exit}' /proc/self/cgroup)
-  while [ -n "$d" ] && [ "$d" != / ]; do
-    max=$(cat "/sys/fs/cgroup$d/memory.max" 2>/dev/null)
-    if [[ "$max" =~ ^[0-9]+$ ]]; then
-      read -r anon shm kern < <(awk '$1 == "anon" {a = $2} $1 == "shmem" {s = $2} $1 == "kernel" {k = $2}
-                                     END {print a + 0, s + 0, k + 0}' "/sys/fs/cgroup$d/memory.stat" 2>/dev/null)
-      room=$(( max - ${anon:-0} - ${shm:-0} - ${kern:-0} ))
-      [ "$room" -lt "$best" ] && { best=$room; src="cgroup $d"; }
-    fi
-    d=${d%/*}
-  done
-  echo "$(( best - 2147483648 )) $src"
-}
-mib() { echo $(( ($1 + 1048575) / 1048576 )); }
-SCRATCH="" SCRATCH_CAP=""
-if [ -n "$SCRATCH_ARG" ]; then
-  SCRATCH=$(cd "$SCRATCH_ARG" && pwd)
-elif [ -n "${APF_SCRATCH:-}" ]; then
-  # the outer layer below handed this run its mount; anything else under that name is refused
-  [ "$(stat -f -c %T "$APF_SCRATCH" 2>/dev/null)" = tmpfs ] && [ -w "$APF_SCRATCH" ] \
-    || { echo "UNVERIFIED: APF_SCRATCH=$APF_SCRATCH is not a writable tmpfs — no probe was audited" >&2; exit 3; }
-  SCRATCH=$APF_SCRATCH SCRATCH_CAP=${APF_SCRATCH_CAP:-}
-else
-  read -r scr_cap scr_src <<<"$(mem_headroom)"
-  if [ -n "$SCRATCH_MAX" ] && [ "$SCRATCH_MAX" -lt "$scr_cap" ]; then scr_cap=$SCRATCH_MAX scr_src=--scratch-max; fi
-  if [ "$scr_cap" -lt 16777216 ]; then
-    echo "UNVERIFIED: RAM scratch too small: $(( scr_cap / 1048576 )) MiB after the 2 GiB reserve, bounded by $scr_src — no probe was audited (--scratch-dir DIR runs it on disk on purpose)" >&2
-    exit 3
-  fi
-  # An empty mount point; the tmpfs over it exists only inside the outer layer, so nothing lands on
-  # disk and nothing outlives the run. --size must come BEFORE --tmpfs (bwrap: "size of next
-  # argument"; the other order mounts an uncapped tmpfs and exits 0).
-  scr_mnt=$(mktemp -d "${TMPDIR:-/tmp}/audit-probe-fixtures-ram.XXXXXX") \
-    || { echo "UNVERIFIED: cannot create a mount point for the RAM scratch" >&2; exit 3; }
-  OUTER=(bwrap --bind / / --dev-bind /dev /dev --proc /proc --unshare-pid --die-with-parent
-         --size "$scr_cap" --tmpfs "$scr_mnt" --setenv APF_SCRATCH "$scr_mnt" --setenv APF_SCRATCH_CAP "$scr_cap $scr_src")
-  # Checked first, so bwrap's own failure (exit 1) can never read as a RED run.
-  if scr_err=$("${OUTER[@]}" true 2>&1); then
-    "${OUTER[@]}" bash "$ENGINE" "${ARGV[@]}"; scr_rc=$?
-  else
-    echo "UNVERIFIED: bwrap cannot run the RAM-scratch layer: ${scr_err:0:300} — no probe was audited" >&2; scr_rc=3
-  fi
-  rmdir -- "$scr_mnt" 2>/dev/null
-  exit "$scr_rc"
-fi
 # scratch_full — " (scratch full: N MiB free)" when the scratch is nearly out of space, else nothing:
 # named on every UNVERIFIED a full scratch can cause, so it never reads as the case's own failure.
 scratch_full() {

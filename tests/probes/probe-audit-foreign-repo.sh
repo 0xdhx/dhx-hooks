@@ -44,7 +44,10 @@
 #                                  case; --scratch-dir DIR puts it under DIR and the GREEN line says so;
 #                                  a --scratch-max too small for one case is UNVERIFIED naming the need;
 #                                  one that fits fewer workers than -j lowers -j, named on the last
-#                                  line and in scratch.txt; no run leaves a mount point behind.
+#                                  line and in scratch.txt; no run leaves a mount point behind; and a
+#                                  case list and an exclude list given as pipes (process substitutions,
+#                                  as cross-repo's wrapper passes them) still reach the engine inside the
+#                                  layer: GREEN over the listed case, the excluded one named.
 # Nothing here starts a unit, a container, a tmux window or a Windows process: every read is a query.
 # Where bwrap cannot run, the audit cannot either: recorded as SKIP, never PASS.
 #
@@ -324,7 +327,7 @@ fi
 
 # The RAM scratch (2026-10-19). Each run gets its own TMPDIR, so a leftover mount point is countable.
 ramleft() { local l; shopt -s nullglob; l=("$1"/audit-probe-fixtures-ram.*); shopt -u nullglob; echo "${#l[@]}"; }
-mkdir -p "$W/t6" "$W/t7" "$W/t8" "$W/t9" "$W/sd" || { echo "FAIL fixture setup: could not make the scratch-run dirs"; exit 1; }
+mkdir -p "$W/t6" "$W/t7" "$W/t8" "$W/t9" "$W/t10" "$W/sd" || { echo "FAIL fixture setup: could not make the scratch-run dirs"; exit 1; }
 OUT6="$W/out6"
 TMPDIR="$W/t6" bash "$AUDIT" --repo "$F" -j 1 --out "$OUT6" checks/int/probe-fs.sh > "$W/audit6.log" 2>&1
 rc6=$?; b="$OUT6/checks/int/probe-fs.sh"
@@ -361,6 +364,16 @@ if [[ "$rc9" -eq 0 && "$last9" == "audit-probe-fixtures: GREEN — 2 probes (-j 
       && "$(cat "$W/out9/scratch.txt" 2>/dev/null)" == "-j lowered 3 → 1: "* && "$(ramleft "$W/t9")" -eq 0 ]]; then
   ok "[lowered] a cap that fits fewer workers than -j runs every case at the lower -j, named on the GREEN line and in scratch.txt"
 else bad "[lowered] -j lowered to fit" "rc $rc9, $last9" "scratch.txt: $(cat "$W/out9/scratch.txt" 2>/dev/null)"; fi
+
+# Pipes, not files: the outer layer must not drain a --cases-file or --exclude-file before the engine inside
+# it reads them (2026-10-19: the first build did, and cross-repo's wrapper audited "0 given").
+TMPDIR="$W/t10" bash "$AUDIT" --repo "$F" -j 2 --out "$W/out10" \
+  --cases-file <(printf '%s\n' checks/int/probe-clean.sh checks/int/probe-excluded.sh) \
+  --exclude-file <(printf '%s\n' probe-excluded.sh) > "$W/audit10.log" 2>&1
+rc10=$?; last10=$(tail -n1 "$W/audit10.log")
+if [[ "$rc10" -eq 0 && "$last10" == "audit-probe-fixtures: GREEN — 1 probes (1 excluded, not run: checks/int/probe-excluded.sh), "* ]]; then
+  ok "[pipes] a case list and an exclude list given as process substitutions reach the engine inside the RAM layer"
+else bad "[pipes] process-substitution lists" "rc $rc10, $last10"; fi
 
 echo ""
 echo "$PASS passed, $FAIL failed"
