@@ -10,7 +10,7 @@
 # in the cross-repo renderer this delegates to, which is the only reason those properties are
 # testable at all. The shim's job is to be structurally unable to break a prompt.
 #
-# Standing caveat (from dhx/dhx-cold-return-gate.sh's own header): a probe can assert what a
+# Standing caveat (HP-055, "Why this is an observation"): a probe can assert what a
 # hook EMITS, never that Claude Code RENDERS it. That gap is not closable from this repository.
 #
 # Source-of-truth: ~/repos/hooks/dhx/dhx-schedule-prompt.sh
@@ -65,8 +65,8 @@ if [ -n "${TRANSCRIPT:-}" ]; then
 fi
 
 # The cache-root override is what lets the probe drive this from a fixture instead of the
-# live cache. Same shape as dhx-cold-return-gate.sh's DHX_COLD_RETURN_CACHE_DIR — plus the
-# middle case (2026-09-25), the one cache-root rule shared with cross-repo store.resolveCacheDir:
+# live cache. The middle case (2026-09-25) is the one cache-root rule shared with cross-repo
+# store.resolveCacheDir:
 # a HOOKS-only override derives the schedule root inside itself, so a half-redirected run can no
 # longer write this leg's records into the live cache. Parity: probe-schedule-wiring.sh [B17].
 if [ -n "${DHX_SCHEDULE_CACHE_DIR:-}" ]; then CACHE_DIR="$DHX_SCHEDULE_CACHE_DIR"

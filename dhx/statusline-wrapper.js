@@ -3381,7 +3381,7 @@ function checkDrift(data) {
 // readCacheAnchor (2026-04-17 → 2026-08-15), whose read-only anchor predicate
 // self-inflicted a one-turn lag after cold writes (N5 review f21): the anchor
 // now also latches on a substantial cache_creation, sharing constants with
-// dhx-cold-return-gate.sh (WINDOW 256KB, CRT_MIN 10000, 60s disorder tolerance).
+// mods/cold-return-gate/hooks/scan.ts (WINDOW 256KB, CRT_MIN 10000, 60s disorder tolerance).
 //
 // Record selection (f25/f26): only TERMINAL records classify — group by
 // (requestId, message.id), require stop_reason (streaming repeats share one

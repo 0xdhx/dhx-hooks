@@ -43,7 +43,7 @@
 # re-derivation — a probe that agrees with itself proves nothing.
 #
 # RESIDUAL (not closable from this repository): a probe can assert what a hook EMITS, never
-# that Claude Code RENDERS it. See dhx/dhx-cold-return-gate.sh's header for the standing note.
+# that Claude Code RENDERS it. See HP-055's "Why this is an observation" for the standing note.
 #
 # Backs docs/decisions.md 2026-08-22 "/dhx:schedule delivery legs wired" row.
 # B9-B11 back the 2026-08-22 "One digest-tool policy at every /dhx:schedule computing site" row.
