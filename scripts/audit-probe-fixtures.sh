@@ -139,42 +139,6 @@ BW=(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev
     --tmpfs /run/user --setenv XDG_RUNTIME_DIR "$BUS_DIR"
     --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$BUS_DIR/bus")
 
-# The other out-of-sandbox spawners a socket path reaches on THIS host, found once; trap_start
-# covers each with a trap. Newline lists (exported to the xargs children). A path is resolved
-# first, so /var/run/docker.sock and /run/docker.sock are one socket.
-uniq_add() { # uniq_add <list-var> <path>
-  local r; r=$(readlink -f -- "$2") || return 0
-  case $'\n'"${!1}"$'\n' in *$'\n'"$r"$'\n'*) return 0 ;; esac
-  printf -v "$1" '%s%s\n' "${!1}" "$r"
-}
-DOCKER_SOCKS="" DESKTOP_DIRS="" TMUX_DIRS="" WSL_DIR=""
-# Docker Desktop (WSL): every dir under /mnt/wsl/docker-desktop* holding a socket is hidden whole,
-# outermost first and a nested one dropped — its host-services sockets reach the Windows side.
-# Only those dirs: the docker CLI itself lives in docker-desktop/cli-tools. A socket is told by
-# stat, not by `find -type s`: one bind-mounted onto a placeholder file reads as `f` in readdir.
-desk=() desk_socks=()
-for d in /mnt/wsl/docker-desktop*; do [ -d "$d" ] && desk+=("$d"); done
-if [ "${#desk[@]}" -gt 0 ]; then
-  while IFS= read -r -d '' s; do [ -S "$s" ] && desk_socks+=("$s"); done \
-    < <(find "${desk[@]}" -maxdepth 5 ! -type d -print0 2>/dev/null)
-  while IFS= read -r d; do
-    anc=0
-    while IFS= read -r a; do [[ -n "$a" && "$d/" == "$a/"* ]] && { anc=1; break; }; done <<<"$DESKTOP_DIRS"
-    [ "$anc" -eq 1 ] || uniq_add DESKTOP_DIRS "$d"
-  done < <(for s in "${desk_socks[@]}"; do printf '%s\n' "${s%/*}"; done | sort -u)
-fi
-dh=""; [[ "${DOCKER_HOST:-}" == unix://* ]] && dh=${DOCKER_HOST#unix://}
-while IFS= read -r s; do
-  [ -S "$s" ] && uniq_add DOCKER_SOCKS "$s"
-done < <(printf '%s\n' /run/docker.sock /var/run/docker.sock /run/docker-cli.sock \
-           "$HOME/.docker/run/docker.sock" "$HOME/.docker/desktop/docker.sock" ${dh:+"$dh"}
-         for s in "${desk_socks[@]}"; do [[ "${s##*/}" == docker*.sock ]] && printf '%s\n' "$s"; done)
-# tmux socket dirs are candidates: trap_start checks each per pass, as a server can start mid-audit
-for d in "/tmp/tmux-$UID" ${TMUX_TMPDIR:+"${TMUX_TMPDIR%/}/tmux-$UID"} ${TMUX:+"$(dirname -- "${TMUX%%,*}")"}; do
-  uniq_add TMUX_DIRS "$d"
-done
-[ -d /run/WSL ] && WSL_DIR=/run/WSL
-
 if [ "$FOREIGN" -eq 1 ]; then
   REPO=$(git -C "$REPO_ARG" rev-parse --show-toplevel 2>/dev/null) && [ -n "$REPO" ] \
     || usage_err "--repo $REPO_ARG is not inside a git work tree"
@@ -262,6 +226,47 @@ if [ -n "$TRACE_ONLY" ]; then
   [ "${#ONLY[@]}" -gt 0 ] && SRC_NAMES="${ONLY[*]}"
   trace_verdict "$TRACE_ONLY"; exit 0
 fi
+
+# Spawner discovery runs only for a real audit: the --trace-verdict exit above needs none of it.
+# The other out-of-sandbox spawners a socket path reaches on THIS host, found once; trap_start
+# covers each with a trap. Newline lists (exported to the xargs children). A path is resolved
+# first, so /var/run/docker.sock and /run/docker.sock are one socket.
+uniq_add() { # uniq_add <list-var> <path>
+  local r; r=$(readlink -f -- "$2") || return 0
+  case $'\n'"${!1}"$'\n' in *$'\n'"$r"$'\n'*) return 0 ;; esac
+  printf -v "$1" '%s%s\n' "${!1}" "$r"
+}
+DOCKER_SOCKS="" DESKTOP_DIRS="" TMUX_DIRS="" WSL_DIR=""
+# Docker Desktop (WSL): every dir under /mnt/wsl/docker-desktop* holding a socket is hidden whole,
+# outermost first and a nested one dropped — its host-services sockets reach the Windows side.
+# Only those dirs: the docker CLI itself lives in docker-desktop/cli-tools. A socket is told by
+# stat, not by `find -type s`: one bind-mounted onto a placeholder file reads as `f` in readdir.
+desk=() desk_socks=()
+for d in /mnt/wsl/docker-desktop*; do [ -d "$d" ] && desk+=("$d"); done
+if [ "${#desk[@]}" -gt 0 ]; then
+  # One stat per xargs batch, not a bash test per entry: a docker-desktop-bind-mounts dir binds the
+  # distro root, ~111k entries here, and the per-entry loop cost 2.2 s on every engine start
+  # (2026-10-19). -L follows a symlink as [ -S ] does; a path gone by stat time prints nothing.
+  while IFS= read -r -d '' s; do desk_socks+=("$s"); done \
+    < <(find "${desk[@]}" -maxdepth 5 ! -type d -print0 2>/dev/null \
+          | xargs -0 -r stat -L --printf '%F/%n\0' 2>/dev/null | sed -z -n 's|^socket/||p')
+  while IFS= read -r d; do
+    anc=0
+    while IFS= read -r a; do [[ -n "$a" && "$d/" == "$a/"* ]] && { anc=1; break; }; done <<<"$DESKTOP_DIRS"
+    [ "$anc" -eq 1 ] || uniq_add DESKTOP_DIRS "$d"
+  done < <(for s in "${desk_socks[@]}"; do printf '%s\n' "${s%/*}"; done | sort -u)
+fi
+dh=""; [[ "${DOCKER_HOST:-}" == unix://* ]] && dh=${DOCKER_HOST#unix://}
+while IFS= read -r s; do
+  [ -S "$s" ] && uniq_add DOCKER_SOCKS "$s"
+done < <(printf '%s\n' /run/docker.sock /var/run/docker.sock /run/docker-cli.sock \
+           "$HOME/.docker/run/docker.sock" "$HOME/.docker/desktop/docker.sock" ${dh:+"$dh"}
+         for s in "${desk_socks[@]}"; do [[ "${s##*/}" == docker*.sock ]] && printf '%s\n' "$s"; done)
+# tmux socket dirs are candidates: trap_start checks each per pass, as a server can start mid-audit
+for d in "/tmp/tmux-$UID" ${TMUX_TMPDIR:+"${TMUX_TMPDIR%/}/tmux-$UID"} ${TMUX:+"$(dirname -- "${TMUX%%,*}")"}; do
+  uniq_add TMUX_DIRS "$d"
+done
+[ -d /run/WSL ] && WSL_DIR=/run/WSL
 
 trim() { local l="$1"; l="${l#"${l%%[![:space:]]*}"}"; printf '%s' "${l%"${l##*[![:space:]]}"}"; }
 # list_lines <file> — its entries: one per line, a # starts a comment, blank lines skipped.
