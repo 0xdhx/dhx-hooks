@@ -81,6 +81,14 @@ case "${1:-}" in
       echo "git -C $REPO show $short:$f | jq -e 'type==\"object\"' >/dev/null && sudo install -d -m 755 $ETC && git -C $REPO show $short:$f | sudo tee $ETC/$b >/dev/null && sudo chmod 644 $ETC/$b && { node $REPO/scripts/lib/mod-policy.js | grep -q '\"state\":\"on\"' || { sudo rm -f $ETC/$b; echo 'REVERTED: mod policy not on with $b'; }; }"
       echo "#    undo: sudo rm -f $ETC/$b   (stops future loads; running sessions keep the mod until restart)"
     done
+    # The same steps as one script, read from the same commit: nothing to paste that a terminal
+    # can wrap. Offered only for a commit that carries it.
+    if git -C "$REPO" cat-file -e "$sha:scripts/install-managed-mods.sh" 2>/dev/null; then
+      echo
+      echo "# Or steps 2-3 as one script, from the same commit (review: git -C $REPO show $short:scripts/install-managed-mods.sh):"
+      echo "S=$short"
+      echo "bash <(git -C $REPO show \$S:scripts/install-managed-mods.sh) \$S"
+    fi
     ;;
 
   check)
