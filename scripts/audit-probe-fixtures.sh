@@ -328,9 +328,10 @@ if [ "${#desk[@]}" -gt 0 ]; then
   # One stat per xargs batch, not a bash test per entry: a docker-desktop-bind-mounts dir binds the
   # distro root, ~111k entries here, and the per-entry loop cost 2.2 s on every engine start
   # (2026-10-19). -L follows a symlink as [ -S ] does; a path gone by stat time prints nothing.
+  # LC_ALL=C: %F is localized, and the filter below matches the C locale's word `socket`.
   while IFS= read -r -d '' s; do desk_socks+=("$s"); done \
     < <(find "${desk[@]}" -maxdepth 5 ! -type d -print0 2>/dev/null \
-          | xargs -0 -r stat -L --printf '%F/%n\0' 2>/dev/null | sed -z -n 's|^socket/||p')
+          | LC_ALL=C xargs -0 -r stat -L --printf '%F/%n\0' 2>/dev/null | sed -z -n 's|^socket/||p')
   while IFS= read -r d; do
     anc=0
     while IFS= read -r a; do [[ -n "$a" && "$d/" == "$a/"* ]] && { anc=1; break; }; done <<<"$DESKTOP_DIRS"
