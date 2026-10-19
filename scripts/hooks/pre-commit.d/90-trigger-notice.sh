@@ -32,6 +32,20 @@
 # passed the validId rule AND holds only [A-Za-z0-9._-], so printf needs no JSON escaping; anything
 # else is written as null. Every step is guarded: the shim still ends `exit 0`.
 #
+# THE KILL LINE NEVER HOLDS A COMMIT (D-134, its bounds D-137): it reads state.json only when that is a
+# regular, readable file (`-f` and `-r`; a FIFO there reads as no state: trial null, epoch 0), appends
+# only to a regular file or an absent path (a FIFO, a directory or a dangling symlink at today's file is
+# skipped), and creates no file of its own (the staged list is read from a pipe into an array). Three
+# bounds: `git rev-parse` runs under `timeout --foreground -k 0.2 1.0`, the staged diff under
+# `timeout --foreground -k 0.2 0.5`, and the WHOLE call as one child under `timeout -k 0.2 2.5`, so an
+# entry swapped in between a test and its open, a git that never returns or a blocked append is ended by
+# a bound: a commit waits at most about 4.2 s on this shim (the leaf's 1.5 s, then the kill line's 2.7 s).
+# The line is sweep-matchable (`repo` and `staged_sha` both set, so the CAN-08 sweep maps the kill to its
+# commit) whenever `rev-parse` answers in under 1.0 s and the diff in under 0.5 s, however the two add
+# up; past either bound that field is written null and the sweep reads the commit `silent` (residual
+# T-43-529). The hooks and skills copies are byte copies of this file, rolled after each change here
+# (D-29).
+#
 # WHY THE WHOLE BODY IS ONE FUNCTION (D-65): bash reads a function definition whole before it runs
 # any of it. A copy of this file truncated anywhere inside `main() { … }` is a parse error, and one
 # truncated after the closing brace defines `main` without calling it — either way it runs nothing,
@@ -62,19 +76,20 @@ main() {
 
   # shim_kill_line <data dir>: append the D-60 timeout line. Never fails the shim.
   shim_kill_line() {
-    local data="$1" dir file ts line="" trial="null" epoch=0 route=normal common base repo sess n sha lst
+    local data="$1" dir file ts line="" trial="null" epoch=0 route=normal common base repo sess n sha
+    local -a staged=()
     dir="$data/telemetry"
     file="$dir/$(date +%Y-%m-%d).jsonl"
     ts="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" || return 0
 
-    if [ -r "$data/state.json" ]; then
+    if [ -f "$data/state.json" ] && [ -r "$data/state.json" ]; then
       IFS= read -r line < "$data/state.json" || true
     fi
     if [[ "$line" =~ \"trial_id\":\"(t[0-9]+)\" ]]; then trial="\"${BASH_REMATCH[1]}\""; fi
     if [[ "$line" =~ \"epoch\":([0-9]+) ]]; then epoch="${BASH_REMATCH[1]}"; fi
     [ "${DHX_TRIGGERS_SENTINEL:-}" = "1" ] && route=sentinel
 
-    common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+    common="$(timeout --foreground -k 0.2 1.0 git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
     base="${common##*/}"
     if [ "$base" = ".git" ]; then base="${common%/.git}"; base="${base##*/}"; else base="${base%.git}"; fi
     repo="$(safe_id "$base")"
@@ -83,19 +98,21 @@ main() {
     # staged_sha: the plan 43-05 definition — paths sorted BYTEWISE (LC_ALL=C), each followed by NUL.
     # ONE git call, bounded: a killed leaf most likely means slow git, so this path must not stack
     # two more unbounded diffs on top of it. Failure or timeout writes staged_n 0 and staged_sha null.
+    # The list is read from a pipe into an array (no file), its status from `wait`; nothing staged
+    # hashes the empty input.
     n=0; sha=""
-    lst="$(mktemp 2>/dev/null)" || lst=""
-    if [ -n "$lst" ]; then
-      if timeout -k 0.2 0.5 git diff --cached -z --name-only --no-renames > "$lst" 2>/dev/null; then
-        n="$(tr -cd '\0' < "$lst" | wc -c | tr -d ' ')" || n=0
-        sha="$(LC_ALL=C sort -z < "$lst" | sha256sum | cut -d' ' -f1)" || sha=""
-      fi
-      rm -f "$lst"
+    mapfile -d '' -t staged < <(timeout --foreground -k 0.2 0.5 git diff --cached -z --name-only --no-renames 2>/dev/null)
+    if wait "$!"; then
+      n=${#staged[@]}
+      sha="$( { [ "$n" -eq 0 ] || printf '%s\0' "${staged[@]}"; } | LC_ALL=C sort -z | sha256sum | cut -d' ' -f1)" || sha=""
     fi
     [[ "$n" =~ ^[0-9]+$ ]] || n=0
     [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || sha=""
 
     (umask 077; mkdir -p "$dir") || return 0
+    # D-134: append only to a regular file or an absent, non-symlink path (a FIFO, a directory or a
+    # dangling symlink is left alone, never opened).
+    if ! { [ -f "$file" ] || { [ ! -e "$file" ] && [ ! -L "$file" ]; }; }; then return 0; fi
     (umask 077; printf '{"v":1,"ts":"%s","caller":"commit","transport":"http","epoch":%s,"trial":%s,"route":"%s","repo":%s,"session":%s,"outcome":"timeout","error_class":"shim-kill","briefs":[],"truncated":false,"staged_n":%s,"staged_sha":%s}\n' \
       "$ts" "$epoch" "$trial" "$route" \
       "$( [ -n "$repo" ] && printf '"%s"' "$repo" || printf null )" \
@@ -130,7 +147,13 @@ main() {
   timeout -k 0.5 1 node "$leaf" </dev/null
   rc=$?
   if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-    shim_kill_line "$data" 2>/dev/null || true
+    # D-134, D-137: the whole kill line runs as ONE child under its own bound — the two function bodies
+    # handed to `bash -c` by `declare -f`, under `set -u` — so no read, git call or append inside it can
+    # hold the commit. This outer `timeout` (deliberately not `--foreground`) puts the child in a process
+    # group of its own and signals that whole group; the two inner bounds run `--foreground`, so they and
+    # their git stay in this group and its TERM and KILL reach them too (an inner `timeout` without that
+    # flag leads a group of its own and outlives the outer kill, measured).
+    timeout -k 0.2 2.5 bash -c "set -u; $(declare -f safe_id shim_kill_line); shim_kill_line \"\$1\"" _ "$data" 2>/dev/null || true
   fi
   exit 0
 }
