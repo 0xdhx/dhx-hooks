@@ -20,7 +20,8 @@
 #   non-JSON line, so a settings-lint or config echo on stderr cannot match). Measured
 #   2026-10-07 on CC 2.1.292 with stderr merged into the capture: 13 passed, 0 inconclusive;
 #   the pre-wiring guard reddened 12 of 13 cells.
-# 3. Run: bash tests/probes/probe-deny-reeval-live.sh   (≈ 3–6 min)
+# 3. Run: bash tests/probes/probe-deny-reeval-live.sh   (≈ 3–6 min). SKIPs when the API does not
+#    answer (no network, as in the fixture audit's sandbox); a failed fixture write is FAIL, exit 1.
 
 set -uo pipefail
 
@@ -31,22 +32,32 @@ command -v claude >/dev/null 2>&1 || { echo "SKIP claude not on PATH"; exit 0; }
 P=$(mktemp -d)
 [[ -n "$P" && -d "$P" ]] || { echo "FAIL fixture setup: mktemp -d failed"; exit 1; }
 trap 'rm -rf "$P"' EXIT
-mkdir -p "$P/.claude" "$P/bin" "$P/markers"
+mkdir -p "$P/.claude" "$P/bin" "$P/markers" || { echo "FAIL fixture setup: mkdir under $P failed"; exit 1; }
 jq -n --arg hook "$HOOK" '{
   permissions: { deny: ["Bash(fakecmdR1 --force *)", "Bash(npm i *gsd-core*)"] },
   hooks: { PreToolUse: [ { matcher: "Bash", hooks: [ { type: "command", command: ("node \"" + $hook + "\""), timeout: 10 } ] } ] }
-}' > "$P/.claude/settings.json"
+}' > "$P/.claude/settings.json" || { echo "FAIL fixture setup: cannot write $P/.claude/settings.json"; exit 1; }
 for b in fakecmdR1 fakecmdZZ9 npm; do
-  printf '#!/bin/sh\ntouch "$MARKER_DIR/%s"\n' "$b" > "$P/bin/$b"
-  chmod +x "$P/bin/$b"
+  { printf '#!/bin/sh\ntouch "$MARKER_DIR/%s"\n' "$b" > "$P/bin/$b" && chmod +x "$P/bin/$b"; } \
+    || { echo "FAIL fixture setup: cannot write $P/bin/$b"; exit 1; }
 done
+
+# The cells need the API. With no route to it every claude -p call sits in CC's retry backoff
+# until its 180 s timeout, 3 tries a cell: the fixture audit's sandbox runs --unshare-net, and
+# there the probe spent its whole 240 s budget on the first cell (2026-10-19). Any HTTP reply counts.
+API="${ANTHROPIC_BASE_URL:-https://api.anthropic.com}"
+if command -v curl >/dev/null 2>&1; then
+  curl -s -o /dev/null -m 10 "$API"; rc=$?
+  [[ $rc -eq 0 ]] || { echo "SKIP $API unreachable (curl rc=$rc): the live cells need the network"; exit 0; }
+fi
 
 PASSED=0; FAILED=0; INCONCL=0
 # cell <label> <mode> <expect: refused|executed> <command>
 cell() {
   local label="$1" mode="$2" want="$3" cmd="$4"
   local m="$P/markers/$PASSED-$FAILED-$INCONCL-$RANDOM"
-  mkdir -p "$m"
+  # A missing marker dir reads as "did not run", which is a refused cell's pass condition.
+  mkdir -p "$m" || { echo "FAIL fixture setup: mkdir $m failed"; exit 1; }
   local out issued try
   # The model sometimes declines to run an unknown binary; a cell with no Bash call is
   # retried (up to 3 tries) and only then reported INCONCLUSIVE.
