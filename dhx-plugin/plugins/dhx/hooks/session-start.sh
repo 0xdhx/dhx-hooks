@@ -296,6 +296,17 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 # see .planning/backlog/2026-09-17-cc-version-observer-notice-reaches-one-lane-only.md.
 # See docs/decisions.md 2026-09-17 cc-version-observer wiring row.
 [ -e ~/.claude/dhx-tools/cc-version-observer.sh ] && _dhx_child cc-version-observer bash ~/.claude/dhx-tools/cc-version-observer.sh < /dev/null || true
+# Host git version-CHANGE observer (2026-10-19). The cc-version-observer's sibling for the
+# host's git: the fleet reftxn guard keys on git lock behaviour git does not document, so
+# every host git upgrade owes a positive-control self-test, and the upgrade is an operator
+# apt action that nothing followed up. Once per change, in the first attended session, it
+# prints the self-test command and names every fleet brief whose trigger_when keys on a git
+# upgrade. Cross-repo-owned (scripts/fleet/git-version-observer.sh), provisioned into
+# ~/.claude/dhx-tools/ by cross-repo's install-dhx-tools.sh — [ -e ] guard, same shape as the
+# line above. stdout is the deliverable and must NOT be redirected; _dhx_child captures
+# stderr only. Probe: tests/probes/probe-git-version-observer-wiring.sh (runs THIS dispatcher
+# in bwrap). See docs/decisions.md 2026-10-19 git-version-observer wiring row.
+[ -e ~/.claude/dhx-tools/git-version-observer.sh ] && _dhx_child git-version-observer bash ~/.claude/dhx-tools/git-version-observer.sh < /dev/null || true
 # CC permission circuit-breaker DRIFT MONITOR (2026-09-04). Sibling to the version guard
 # above: that one asserts WHICH build runs; this one asserts that the build's bypass-immune
 # registry and permission reducer still match config/cc-circuit-breakers.txt. It exists
