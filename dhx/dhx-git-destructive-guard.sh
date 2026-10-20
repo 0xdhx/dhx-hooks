@@ -376,12 +376,22 @@
 #     day ago (`0`, `1.hour.ago`); a value completed at run time counts. Dry runs stay allowed.
 # The escape is the guard's own: run git outside Claude's Bash tool. Snapshots expire through
 # cross-repo's pruner (scripts/fleet/recovery-net-prune.sh).
+# LAYER-1 PER-COMMAND OVERRIDE — 2026-10-20 (hooks docs/decisions.md 2026-10-20, second row;
+# operator rulings F1–F3 + env forms, evidence reports/2026-10-20-presteer-hookspath-override-evidence/):
+# a per-command `core.hooksPath` (same forms as core.fsmonitor above, key case-insensitive, ANY
+# value, ANY subcommand) is refused when the repo the invocation reaches is enrolled
+# (`reftxn.enrolled true` in its own <common-dir>/config, primary or linked worktree; never the
+# command's `-c`), or when that repo cannot be told: a -C / --git-dir / command word / cd target
+# completed at run time, or an unreadable GIT_DIR / GIT_COMMON_DIR value (_target_enrolled). A
+# repo that provably is not enrolled, or no repo at all, passes — throwaway fixtures keep their
+# `git -C /tmp/x -c core.hooksPath=/dev/null commit`. The GIT_CONFIG_* forms are read from the
+# whole command's text (the extractor strips assignments), so they count against every git in
+# the call, gated by that git's target like the rest.
 # LIMIT (doctrine): this covers commands typed into the Bash tool only, never scripts or programs.
-# RESIDUALS (stated): `-c include.path=<file>` / includeIf pulling core.fsmonitor in;
-# `core.fsmonitorHookVersion`; a key or ref word completed at run time; `git config --edit`; direct
-# file writes or deletes under .git (config.worktree, logs/refs/wip, packed-refs); `repack -a -d`
-# and `maintenance run`; `branch -D` (refs/wip are not branches); a per-command `-c core.hooksPath`
-# (not in this ruling).
+# RESIDUALS (stated): `-c include.path=<file>` / includeIf pulling core.fsmonitor or core.hooksPath
+# in; `core.fsmonitorHookVersion`; a key or ref word completed at run time; `git config --edit`;
+# direct file writes or deletes under .git (config.worktree, logs/refs/wip, packed-refs);
+# `repack -a -d` and `maintenance run`; `branch -D` (refs/wip are not branches).
 #
 # HP-028 discipline: all command inspection uses here-strings (`<<<`),
 # never `cmd | grep -q`.
@@ -416,12 +426,13 @@ CMD_ENV_ALIAS=0
 [[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)= && "${CMD,,}" == *alias.* ]] && CMD_ENV_ALIAS=1
 CMD_SETS_GIT_DIR=0
 [[ "$CMD" == *GIT_DIR=* || "$CMD" == *GIT_COMMON_DIR=* ]] && CMD_SETS_GIT_DIR=1
-# RECOVERY NET: the same environment test for the keys _cfg_override judges (core.fsmonitor and
-# the gc expiry keys), once per run.
-CMD_ENV_FSMON=0 CMD_ENV_GCEXP=0
+# RECOVERY NET: the same environment test for the keys _cfg_override judges (core.fsmonitor,
+# core.hooksPath and the gc expiry keys), once per run.
+CMD_ENV_FSMON=0 CMD_ENV_GCEXP=0 CMD_ENV_HOOKSPATH=0
 if [[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)= ]]; then
   [[ "${CMD,,}" == *core.fsmonitor* ]] && CMD_ENV_FSMON=1
   [[ "${CMD,,}" == *gc.*expire* ]] && CMD_ENV_GCEXP=1
+  [[ "${CMD,,}" == *core.hookspath* ]] && CMD_ENV_HOOKSPATH=1
 fi
 if [[ "${CMD_BARE,,}" != *git* ]]; then
   [[ "$CMD" == *[\$\`]* && "$CMD_BARE" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]] || exit 0
@@ -1153,6 +1164,29 @@ _shared_tree_primary() {
   [[ "$(git config --file "$common/config" --bool --get reftxn.enrolled 2>/dev/null)" == true ]]
 }
 
+# _target_enrolled <running-cwd> <global-prefix-token...> — the LAYER-1 PER-COMMAND OVERRIDE
+# scope: 0 when the repo this invocation reaches carries `reftxn.enrolled true` in its own
+# <common-dir>/config (primary or linked worktree alike: they share that file), 1 when it
+# provably does not (no repo there, or not enrolled), 2 when it cannot be told — a directory
+# completed at run time (_replay_args), or a GIT_DIR / GIT_COMMON_DIR value this command line
+# gives that the guard cannot read (_env_sets). Every such value counts beside the plain lookup,
+# as for aliases. Unlike _shared_tree_primary, a shared-tree declaration does not count, and the
+# checkout need not be a primary. The command's own `-c` never decides it.
+_target_enrolled() {
+  _replay_args "$@" || return 2
+  local -a rp=("${REPLAY[@]}") ev=()
+  _env_sets || return 2
+  local set common
+  for set in "" "${ENV_SETS[@]}"; do
+    ev=()
+    [[ -n "$set" ]] && IFS=$'\x1f' read -ra ev <<<"$set"
+    common=$(env "${ev[@]}" git "${rp[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
+    [[ -n "$common" && -f "$common/config" ]] || continue
+    [[ "$(git config --file "$common/config" --bool --get reftxn.enrolled 2>/dev/null)" == true ]] && return 0
+  done
+  return 1
+}
+
 # _unreadable_word <index> — word <index> is completed at run time (the extractor's SEG_UNKNOWN,
 # plain or WRITTEN), or on the legacy splitter carries a `$` / backtick.
 _unreadable_word() {
@@ -1404,11 +1438,15 @@ inspect_segment() {
   # --work-tree/-c (incl. multiple -C) is appended in order to global_prefix so
   # the rev-parse effective-dir resolution sees exactly what git would.
   local -a global_prefix=() cfg_env=()
+  # A -C / --git-dir value completed at run time: the repo this invocation reaches is unknown
+  # (the LAYER-1 PER-COMMAND OVERRIDE refuses on it; replay would read the word as written).
+  local gp_dir_unknown=0
   while [[ $i -lt ${#tokens[@]} ]]; do
     local t="${tokens[$i]}"
     case "$t" in
       # arg-takers (consume next token) — RETAIN both the flag and its arg
       -C|--git-dir|--work-tree|--namespace|--super-prefix)
+        [[ "$t" == -C || "$t" == --git-dir ]] && _unreadable_word $((i + 1)) && gp_dir_unknown=1
         global_prefix+=("$t" "$(_expand_home "${tokens[$((i + 1))]:-}")")
         i=$((i + 2)); continue ;;
       # -c standalone — consumes next (the k=v pair). NOT gitdir-affecting, but
@@ -1418,6 +1456,7 @@ inspect_segment() {
         i=$((i + 2)); continue ;;
       # =-form globals (self-contained, single token)
       --git-dir=*|--work-tree=*)
+        [[ "$t" == --git-dir=* ]] && _unreadable_word "$i" && gp_dir_unknown=1
         global_prefix+=("${t%%=*}=$(_expand_home "${t#*=}")")
         i=$((i + 1)); continue ;;
       --namespace=*|--super-prefix=*|--exec-path=*)
@@ -1479,6 +1518,23 @@ inspect_segment() {
   # reset and push do not read it.
   local gate_cwd="$RUNNING_CWD"
   [[ "$HEAD_KIND" == "unknown" || "$HEAD_KIND" == "wrapped" ]] && gate_cwd="$UNKNOWN_DIR"
+
+  # ── LAYER-1 PER-COMMAND OVERRIDE: a per-command core.hooksPath replaces the fleet dispatcher
+  # (the reference-transaction guard and the repo's commit gates) for this git run. Refused when
+  # the repo it reaches is enrolled, or cannot be told; any value, any subcommand.
+  if _cfg_override core.hookspath "" "$CMD_ENV_HOOKSPATH"; then
+    local hp_how="$CFG_HOW" hp_state=2
+    # `clone` writes a new repo: the override reaches the clone, never the directory it runs in.
+    if [[ "$subcommand" == clone && "$SEG_UNKNOWN" != *",$sub_i,"* ]]; then hp_state=1
+    elif [[ $gp_dir_unknown -eq 0 ]]; then _target_enrolled "$gate_cwd" "${global_prefix[@]}"; hp_state=$?; fi
+    if [[ $hp_state -eq 0 ]]; then
+      BLOCK_REASON="per-command override of core.hooksPath ($hp_how) in an enrolled repo — a Layer-1 per-command override: core.hooksPath names the fleet dispatcher that runs the reference-transaction guard and this repo's commit gates, and this replaces it for the command; run it without the override (to run a gate by hand: git hook run pre-commit)"
+      return 1
+    elif [[ $hp_state -eq 2 ]]; then
+      BLOCK_REASON="per-command override of core.hooksPath ($hp_how) where the repo it reaches cannot be told (a directory or GIT_DIR completed at run time) — a Layer-1 per-command override if that repo is enrolled; name the repo as a literal path (git -C /abs/path …) so it can be judged, or run it without the override"
+      return 1
+    fi
+  fi
 
   # ── GIT ALIASES: a subcommand that is not a builtin may be an alias; judge what it expands
   # to. No gated arm below names a non-builtin, so the literal word needs no dispatch. A

@@ -2395,6 +2395,75 @@ _run "$CWD" "git prune --expire=2.weeks.ago";                         _assert_al
 _run "$CWD" "git branch -D wip/x";                                    _assert_allow "RN87: branch -D is out of scope (refs/wip are not branches)"
 _run "$CWD" "git config alias.nuke 'update-ref -d refs/wip/a/b'";     _assert_block "RN88: planting an alias that deletes a snapshot blocks"
 
+# ── LAYER-1 PER-COMMAND OVERRIDE (2026-10-20) ────────────────────────────
+# decisions.md 2026-10-20 "The git guard refuses a per-command core.hooksPath override where the repo is
+# enrolled or cannot be told": refused when the repo the invocation reaches carries reftxn.enrolled=true
+# in its own common config (primary or linked worktree), or when that repo cannot be told (RH1-RH16);
+# a repo that provably is not enrolled, or no repo, passes (RH20-RH32). HEAD's guard before this change
+# allows every RH block cell (the negative control in the decisions row).
+_rh_block() {  # name class
+  if [[ "$RC" == "2" && "$OUT" == *"BLOCKED"* && "$OUT" == *"Layer-1 per-command override"* && "$OUT" == *"$2"* ]]; then
+    echo "OK   $1"; PASSED=$((PASSED + 1))
+  else
+    echo "FAIL $1 — expected exit 2 + BLOCKED naming the Layer-1 per-command override and '$2', got rc=$RC"
+    echo "     output: $OUT"
+    FAILED=$((FAILED + 1))
+  fi
+}
+_ENR="in an enrolled repo" _UNK="cannot be told"
+_mkrepo "$_D/enr" '{}'
+git -C "$_D/enr" config reftxn.enrolled true
+git -C "$_D/enr" worktree add -q "$_D/enrlane" -b enrlane 2>/dev/null
+git clone -q --shared "$_D/enr" "$_D/enrclone" 2>/dev/null
+[[ "$(git -C "$_D/enrlane" config --get reftxn.enrolled)" == true && -z "$(git -C "$_D/enrclone" config --get reftxn.enrolled)" ]] \
+  || { echo "FAIL fixture setup: the enrolled repo, its linked worktree and its --shared clone did not build as the RH cells need"; exit 1; }
+# Refused: the repo reached is enrolled — any form, any value, any subcommand.
+_run "$CWD" "git -C $_D/enr -c core.hooksPath=/dev/null commit -m x";      _rh_block "RH1: -c core.hooksPath=/dev/null commit" "$_ENR"
+_run "$CWD" "cd $_D/enr && git -c core.hooksPath= status";                 _rh_block "RH2: empty value, after cd" "$_ENR"
+_run "$CWD" "git -C $_D/enr -c CORE.HOOKSPATH=/x diff --cached --stat";    _rh_block "RH3: upper-case key on a read-only subcommand" "$_ENR"
+_run "$CWD" "git -C $_D/enr --config-env=core.hooksPath=V status";          _rh_block "RH4: --config-env=core.hooksPath=VAR" "$_ENR"
+_run "$CWD" "GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='/dev/null'\" git -C $_D/enr status"
+_rh_block "RH5: GIT_CONFIG_PARAMETERS naming the key" "$_ENR"
+_run "$CWD" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git -C $_D/enr commit -m x"
+_rh_block "RH6: GIT_CONFIG_COUNT + KEY_0=core.hooksPath" "$_ENR"
+_run "$CWD" "git -C $_D/enrlane -c core.hooksPath=/dev/null commit -m x";  _rh_block "RH7: a linked worktree shares the enrolled config" "$_ENR"
+_run_in "$_D/enr" "git -c core.hooksPath=/dev/null status";                 _rh_block "RH8: the session cwd is the enrolled repo" "$_ENR"
+_run "$CWD" "GIT_DIR=$_D/enr/.git git -c core.hooksPath=/dev/null status";  _rh_block "RH9: a literal GIT_DIR naming the enrolled repo" "$_ENR"
+_run "$CWD" "git -C $_D/enr -c core.hooksPath=$_D/enr/.git/hooks hook run pre-commit"
+_rh_block "RH10: no value is exempt — the repo's own hooks dir" "$_ENR"
+_run "$CWD" "git -C $_D/enr -c alias.st='-c core.hooksPath=/dev/null status' st"
+_rh_block "RH11: an inline alias whose body carries the override" "$_ENR"
+# Refused: the repo reached cannot be told.
+_run "$CWD" "git -C \"\$(printf %s $_D/enr)\" -c core.hooksPath=/dev/null status"
+_rh_block "RH12: a -C completed at run time (the reviewer's wrong-repo reproduction)" "$_UNK"
+_run "$CWD" "cd \"\$(mktemp -d)\" && git -c core.hooksPath=/dev/null commit -m x"
+_rh_block "RH13: a cd target completed at run time" "$_UNK"
+_run "$CWD" "GIT_DIR=\$X git -C $_D/solo -c core.hooksPath=/dev/null status"
+_rh_block "RH14: an unreadable GIT_DIR value" "$_UNK"
+_run "$CWD" "git --git-dir=\"\$G\" -c core.hooksPath=/dev/null status";     _rh_block "RH15: a --git-dir completed at run time" "$_UNK"
+_run "$CWD" "\$(echo git) -c core.hooksPath=/dev/null status";             _rh_block "RH16: a command word completed at run time, no absolute -C" "$_UNK"
+# Passes: the repo reached provably is not enrolled, or there is no repo.
+_run "$CWD" "git -C $_D/solo -c core.hooksPath=/dev/null commit -m x";     _assert_allow "RH20: an unenrolled repo (the throwaway-fixture case)"
+_run "$CWD" "git -C $_D/norepo -c core.hooksPath=/dev/null init -q";       _assert_allow "RH21: no repo at the target"
+_run "$CWD" "W=$_D/solo; git -C \"\$W\" -c core.hooksPath=/dev/null commit -m x"
+_assert_allow "RH22: a same-string literal target is filled and judged"
+_run "$CWD" "git -C $_D/shared -c core.hooksPath=/dev/null commit -m x";   _assert_allow "RH23: a shared-tree declaration alone is not enrollment"
+_run "$CWD" "git -C $_D/enrclone -c core.hooksPath=/dev/null commit -m x"; _assert_allow "RH24: a --shared clone of an enrolled repo does not inherit enrollment"
+_run "$CWD" "\$(echo git) -C $_D/solo -c core.hooksPath=/dev/null status"; _assert_allow "RH25: an absolute -C re-anchors a run-time command word"
+_run "$CWD" "GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='/dev/null'\" git -C $_D/solo status"
+_assert_allow "RH26: the environment form against an unenrolled repo"
+_run "$CWD" "cat > /dev/null <<'EOF'
+git -c core.hooksPath=/dev/null commit -m x
+EOF
+git -C $_D/enr status"
+_assert_allow "RH27: the -c form only inside heredoc text, then a plain git in the enrolled repo"
+_run "$CWD" "git -C $_D/enr commit -m 'skip -c core.hooksPath=/dev/null'"; _assert_allow "RH28: the -c form only inside a quoted message"
+_run "$CWD" "git -C $_D/enr -c core.editor=vim status";                    _assert_allow "RH29: another -c key is untouched"
+_run "$CWD" "git -C $_D/enr config --get core.hooksPath";                   _assert_allow "RH30: reading core.hooksPath is not an override"
+_run "$CWD" "git -C $_D/enr -ccore.hooksPath=/dev/null status";             _assert_allow "RH31: attached -ccore.hooksPath= — git 2.55 refuses the form (unknown option, rc 129), so nothing runs"
+_run "$CWD" "cd $_D/enr && git -c core.hooksPath=/nonexistent clone -q --shared $_D/enr $_D/enrclone2"
+_assert_allow "RH32: clone writes a new repo — the enrolled directory it runs in is not the target (census 2026-10-15)"
+
 # ── WHOLE-GUARD DEADLINE (2026-10-15) ────────────────────────────────────
 # decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2: past the prefilter the guard runs
 # as a watched child of lib/guard_deadline.py, cut 3.5 s after its first line (here 2.0 s,
