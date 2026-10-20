@@ -233,20 +233,25 @@ function shellMode(argv) {
 // traces `main` at its top level too, from a script-mode argv: still a file.
 const fromFile = (r) => r.source !== '' && r.source !== 'environment' && !(r.source === 'main' && r.stdinMain);
 
-// The body word of a `-c` shell (bash's first non-option argument after the c flag), or null.
-function shellBody(argv) {
+// The index of a `-c` shell's body word (bash's first non-option argument after the c flag), or -1.
+function shellBodyAt(argv) {
   let c = false;
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--') return c && i + 1 < argv.length ? argv[i + 1] : null;
+    if (a === '--') return c && i + 1 < argv.length ? i + 1 : -1;
     if (/^[-+]/.test(a) && a.length > 1) {
       if (/^-[A-Za-z]*c[A-Za-z]*$/.test(a)) c = true;
       else if (['-o', '+o', '-O', '+O', '--rcfile', '--init-file'].includes(a)) i++;
       continue;
     }
-    return c ? a : null;
+    return c ? i : -1;
   }
-  return null;
+  return -1;
+}
+// The body word of a `-c` shell, or null.
+function shellBody(argv) {
+  const i = shellBodyAt(argv);
+  return i < 0 ? null : argv[i];
 }
 
 // Judged over every image a process held before `t`, not only the last: a script that ends in
@@ -1463,6 +1468,14 @@ function launchSources(st, xt, stderr = null) {
 // A word the extractor could not know: a variable, a `$( )` / backtick result (it hands one over
 // as empty text).
 const runtimeWord = (w) => w === '' || /[$`]/.test(w);
+// A -c body is runtime only when the extractor ALSO lists its word unknown (`unknown`: a
+// substitution, or a `$` that expands as the string runs): a single-quoted `'g\it --version # $'`
+// holds a `$` and is literal, and reading it as runtime judged out the git its body runs, in every
+// form that has a launch record (body-runtime row, 2026-10-20). Never the other way: a body the
+// dequoted `$` calls literal stays literal even where the extractor stripped a substitution out of
+// it (`"{git,--version} $(true)"` reads `{git,--version} `): a runtime body excuses its commands
+// whole, so that body's literal git would hide (close review rounds 1-2).
+const unknownAt = (k, i) => (k.unknown || []).includes(i);
 // An operand that can expand to nothing (`bash $G`, G unset), leaving the shell on stdin.
 const mayVanish = (w) => w === '' || /^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)$/.test(w);
 const headOf = (words) => {
@@ -1563,8 +1576,9 @@ function functionDefs(text, tokenize) {
 //           operand it saw is a runtime word it did not resolve (`$X`, a `$( )` result);
 //   -c      the shell was launched by a record of the string (never the harness's own shell, a
 //           stand-in's, or a program's), its body equals no literal body of a same-named,
-//           same-option shell the extractor saw, and such a shell's body is runtime (a word the
-//           extractor did not resolve, or an xargs replace string);
+//           same-option shell the extractor saw, and such a shell's body is runtime (a body word
+//           holding `$` / a backtick that the extractor also lists unknown and did not resolve:
+//           unknownAt; or an xargs replace string);
 //   stdin   every stdin-fed shell of that name the extractor saw is fed by a program (sed, jq,
 //           grep, a function — data, not its own words), by an echo / printf a word of which
 //           expands as it runs (`echo "$X"`, never a single-quoted `'… $(x) …'`), or by a heredoc
@@ -1602,7 +1616,10 @@ function runtimeContext(ex, c = '', tokenize = null) {
           && via(x)[1].startsWith('$') && body.includes(via(x)[1]));
         // `xargs -I{} sh -c '… {} …'`: xargs writes its input into the body.
         const xr = via(k).includes('xargs') && xargsCmds.some((x) => { const r = xargsReplace(x.words || []); return r && body.includes(r); });
-        bodies.push({ key: shellKey(rest), text: body, rt: (runtimeWord(body) && !resolved) || xr });
+        const bi = shellBodyAt(rest);
+        // `was`: the dequoted-`$` reading alone, whose text still rescues a spelled name (spells).
+        const was = (runtimeWord(body) && !resolved) || xr;
+        bodies.push({ key: shellKey(rest), text: body, rt: (bi >= 0 && runtimeWord(body) && unknownAt(k, h + bi) && !resolved) || xr, was });
       } else if (mode === 'stdin' || (mode === 'script' && rest.slice(1).filter((a) => !/^-/.test(a)).every(mayVanish))) {
         // The producer is the stage before this one: the nearest sibling scope below it. The
         // extractor's scope counter is one sequence, so a `$( )` in that stage takes a number
@@ -1641,7 +1658,9 @@ function runtimeContext(ex, c = '', tokenize = null) {
   }
   // A command whose name a runtime carrier's own literal text spells is judged after all
   // (`bash -c "cd $R && git push"`: the git is the string's). Literal carriers never count.
-  const carrierText = [...evals, ...bodies].filter((x) => x.rt).map((x) => x.text).join('\n');
+  // Read from every carrier the dequoted `$` calls runtime (`was`), a superset of the runtime ones.
+  const rescues = [...evals.filter((x) => x.rt), ...bodies.filter((x) => x.was)];
+  const carrierText = rescues.map((x) => x.text).join('\n');
   // So is one a LITERAL trap action runs (`trap '… git …' DEBUG`): a trap fires wherever the
   // shell is — inside a runtime eval's window at its body's own depth (an ERR trap for the eval
   // itself), in a forked child whose body never ran (a trap that exits) — and FUNCNAME / depth
@@ -1680,6 +1699,10 @@ function runtimeContext(ex, c = '', tokenize = null) {
     for (const t of nestedWords(text)) if (t.text) out.add(baseName(t.text));
     return out;
   };
+  // A rescuing carrier's literal text is read the same way: `X=1; bash -c "g\it --version; : $X"`
+  // runs a `git` the raw `spelled` cannot see (body-runtime close review round 1, 2026-10-20).
+  const carrierNames = new Set();
+  for (const x of rescues) words(x.text, carrierNames);
   const assigned = new Map();
   for (const t of nestedWords(c)) {
     const m = t.text && /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(t.text);
@@ -1742,7 +1765,7 @@ function runtimeContext(ex, c = '', tokenize = null) {
       }
       return false;
     },
-    spells: (name) => spelled(carrierText, name) || trapNames.has(name) || spelled(trapText, name),
+    spells: (name) => spelled(carrierText, name) || carrierNames.has(name) || trapNames.has(name) || spelled(trapText, name),
     // Whether runtime text bash actually ran (an `eval` record's operand, as xtrace printed it)
     // names `name`: spelled in it, or one of its words (nested texts too) is that name.
     names: (text, name) => {

@@ -68,6 +68,14 @@ let fail = 0;
 let skip = 0;
 const ok = (cond, msg) => { if (cond) { pass++; console.log(`OK   ${msg}`); } else { fail++; console.log(`FAIL ${msg}`); } };
 const eq = (got, want, msg) => ok(JSON.stringify(got) === JSON.stringify(want), `${msg}${JSON.stringify(got) === JSON.stringify(want) ? '' : ` — got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`}`);
+// A hand-written extractor view from [words, via, scope, unknown] rows. `unknown` (the indices of
+// words not knowable at hook time) defaults to the extractor's top-level reading of words written
+// as they are here: a `$( )` result (handed over as '') or a word holding `$` / a backtick. A row
+// whose `$` the string single-quotes states its own (`[]`): the body-runtime row's cells.
+const view = (cmds) => ({ commands: cmds.map(([words, via = [], scope = '0', unknown]) => {
+  const u = unknown ?? words.flatMap((w, i) => (w === '' || /[$`]/.test(w) ? [i] : []));
+  return { words, via, scope, ...(u.length ? { unknown: u } : {}) };
+}), opaque: [] });
 
 // --- 1. xtrace parsing ---
 const M = (pid, src = '') => `+\x01${pid}\x03${src}\x02 `;
@@ -314,7 +322,7 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     : typeof x === 'object' ? `${pid}    +++ exited with ${x.exit} +++`
       : `${pid}    clone(child_stack=NULL, flags=SIGCHLD) = ${x}`)).join('\n'));
   // stderr: what bash wrote (launchSources reads its `command not found` lines).
-  const run = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
+  const run = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: view(cmds),
     verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[']), timedOut: false, tokenize, stderr })
     .findings.filter((f) => f.kind === 'miss-exec').map((f) => `${f.kind}:${f.name}`);
   const root = [100, ['bash', '-c', 'x']];
@@ -372,8 +380,9 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     ['miss-exec:git'], 'quoted $: a producer inside a quoted heredoc');
   eq(stdin(`bash -c 'echo '\\''${BQ}'\\'' | bash'`, [[['bash', '-c', `echo '${BQ}' | bash`]], [['echo', BQ], ['bash -c'], '0.1.2'], [['bash'], ['bash -c'], '0.1.3']]),
     ['miss-exec:git'], 'quoted $: a producer inside a single-quoted `bash -c` body');
-  // The body above is itself runtime-looking, and a runtime body's text spelling `git` judges it
-  // anyway; a name the stdin text reaches through its own variable is judged only by this rule.
+  // These rows keep `view`'s default `unknown`, so the body reads as runtime (as a double-quoted one
+  // would; the extractor lists this single-quoted one literal) and only this rule can judge it: a
+  // runtime body's text spelling `git` judges it anyway, so the name is reached through a variable.
   const BV = 'X=git; $X --version; true "$(cat f)"';
   eq(stdin(`bash -c 'echo '\\''${BV}'\\'' | bash'`, [[['bash', '-c', `echo '${BV}' | bash`]], [['echo', BV], ['bash -c'], '0.1.2'], [['bash'], ['bash -c'], '0.1.3']]),
     ['miss-exec:git'], 'quoted $: a producer inside a single-quoted `bash -c` body, its name not spelled there');
@@ -411,6 +420,50 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     ST(root, [100, 102], [102, ['bash', '-c', 'cd /r && git push']], [102, 103], [103, ['git', 'push']]),
     `${N(100)}bash -c 'cd /r && git push'\n${N(102)}cd /r\n${N(102)}git push\n`),
   ['miss-exec:git'], 'runtime: control — in a body holding a variable, a command its text spells literally is still judged');
+  // A `$` / backtick the string single-quotes is literal (body-runtime row, 2026-10-20): a -c body is
+  // runtime only where its dequoted `$` AND the extractor's `unknown` both say so; an eval operand
+  // keeps the `$` test, and the rescue reads its quote-removed words. Each row states the extractor's
+  // own `unknown`; git is the extractor's minus git.
+  const GQ = 'g\\it --version # $';
+  eq(run(`bash -c '${GQ}'; :`, [[['bash', '-c', GQ], [], '0', []], [[':']]],
+    ST(root, [100, 102], [102, ['bash', '-c', GQ]], [102, 103], [103, ['git', '--version']]),
+    `${N(100)}bash -c '${GQ}'\n${N(102)}git --version\n${N(100)}:\n`),
+  ['miss-exec:git'], 'body runtime: a single-quoted `$` in a `bash -c` body is literal — its git is judged');
+  eq(run(`eval '${GQ}'`, [[['eval', GQ], [], '0', []]],
+    ST(root, [100, 101], [101, ['git', '--version']]),
+    `${N(100)}eval '${GQ}'\n${N(100, 2)}git --version\n`),
+  ['miss-exec:git'], 'body runtime: a single-quoted `$` in an eval operand — its `g\\it` is judged, named by the operand\'s quote-removed words');
+  eq(run(`bash -o pipefail -c '${GQ}'; :`, [[['bash', '-o', 'pipefail', '-c', GQ], [], '0', []], [[':']]],
+    ST(root, [100, 102], [102, ['bash', '-o', 'pipefail', '-c', GQ]], [102, 103], [103, ['git', '--version']]),
+    `${N(100)}bash -o pipefail -c '${GQ}'\n${N(102)}git --version\n${N(100)}:\n`),
+  ['miss-exec:git'], 'body runtime: the same past an option argument');
+  eq(run(`bash -c '${GQ}' "$X"; :`, [[['bash', '-c', GQ, '$X'], [], '0', [3]], [[':']]],
+    ST(root, [100, 102], [102, ['bash', '-c', GQ, 'x']], [102, 103], [103, ['git', '--version']]),
+    `${N(100)}bash -c '${GQ}' x\n${N(102)}git --version\n${N(100)}:\n`),
+  ['miss-exec:git'], 'body runtime: an unknown `$0` argument does not make a literal body runtime — the body word is the one read');
+  // The extractor hands a word over with only its literal parts (`"true; $(cat f)"` reads `true; `).
+  eq(run('bash -c "true; $(cat f)"; :', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', 'true; '], [], '0', [2]], [[':']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-c', 'true; git --version']], [102, 103], [103, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -c 'true; git --version'\n${N(102)}true\n${N(102)}git --version\n${N(100)}:\n`),
+  ['miss-exec:git'], 'body runtime: residual — a body whose literal text holds no `$` stays literal though a `$( )` made it unknown (the file\'s git is a false finding, the safe direction)');
+  eq(run('eval "true; $(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', 'true; '], [], '0', [1]]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'true; git --version'\n${N(100, 2)}true\n${N(100, 2)}git --version\n`),
+  ['miss-exec:git'], 'body runtime: residual — the same in an eval operand');
+  eq(run('bash -o pipefail -c "$(cat f)"; :', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-o', 'pipefail', '-c', ''], [], '0', [4]], [[':']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-o', 'pipefail', '-c', 'git --version']], [102, 103], [103, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -o pipefail -c 'git --version'\n${N(102)}git --version\n${N(100)}:\n`),
+  [], 'body runtime: control — the runtime body word found past an option argument');
+  // A body the dequoted `$` calls literal stays literal though a `$( )` made the extractor list it
+  // unknown (close review rounds 1-2: read as runtime, its literal `g\it`, `{git,…}` or `gi[t]` hid).
+  eq(run('bash -c "g\\it --version; $(cat f)"; :', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', 'g\\it --version; '], [], '0', [2]], [[':']]],
+    ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-c', 'g\\it --version; true']], [102, 103], [103, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -c 'g\\it --version; true'\n${N(102)}git --version\n${N(102)}true\n${N(100)}:\n`),
+  ['miss-exec:git'], 'body runtime: a body made unknown by a `$( )` alone stays literal — its `g\\it` is judged');
+  eq(run('eval "g\\it --version $(true)"; :', [[['true'], ['$()'], '0.1'], [['eval', 'g\\it --version '], [], '0', [1]], [[':']]],
+    ST(root, [100, 101], [101, ['true']], [100, 102], [102, ['git', '--version']]),
+    `${N(101, 2, { sub: 1 })}true\n${N(100)}eval 'g\\it --version '\n${N(100, 2)}git --version\n${N(100)}:\n`),
+  ['miss-exec:git'], 'body runtime: the same in an eval operand');
 
   // Pre-steer review (Codex, 2026-10-08) refutations of the first candidate, each a control.
   eq(run('bash -c "$(cat f)"; git --version', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']]],
@@ -1437,7 +1490,7 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       }
       return { st: A.parseStrace(lines.join('\n')), xt };
     };
-    const runW = (c, cmds, { st, xt }) => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
+    const runW = (c, cmds, { st, xt }) => A.compare({ c, ex: view(cmds),
       verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[', 'shopt', 'unset']), timedOut: false, tokenize, stderr: '', traceLog: LOG })
       .findings.filter((f) => f.kind === 'miss-exec').map((f) => `${f.kind}:${f.name}`);
     const TW = ({ st, xt }) => { const x = A.parseXtrace(xt); return { x, t: A.attribution(st, x, '', LOG) }; };
@@ -1758,7 +1811,7 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     }
   }
   // An unresolved tie is named in the finding's diagnostics (`unresolved`), not only judged.
-  const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: { commands: cmds.map(([words, via = [], scope = '0']) => ({ words, via, scope })), opaque: [] },
+  const runF = (c, cmds, st, xt, stderr = '') => A.compare({ c, ex: view(cmds),
     verdict: null, st, xt: A.parseXtrace(xt), builtins: new Set(['eval', 'echo', 'true', 'cd', ':', 'trap', '[[']), timedOut: false, tokenize, stderr })
     .findings.filter((f) => f.kind === 'miss-exec').map((f) => [`${f.kind}:${f.name}`, f.unresolved || null]);
   // A shell whose trace may have stopped (a `builtin set +x`): its child is `gap`.
@@ -2203,6 +2256,47 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `untraced bash (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // A `$` / backtick the string single-quotes never expands (body-runtime row, 2026-10-20): a -c
+      // body is runtime only where its `$` and the extractor's `unknown` agree. Hidden before in every
+      // form with a launch record.
+      for (const [id, c, judged, what] of [
+        ['br-fork', "bash -c 'g\\it --version # $'; :", true, 'a forked `bash -c` whose body single-quotes a `$`'],
+        ['br-exec', "exec bash -c 'g\\it --version # $'", true, 'the same exec\'d in place'],
+        ['br-env', "env bash -c 'g\\it --version # $'; :", true, 'the same through `env`'],
+        ['br-sh', "sh -c 'g\\it --version # $'; :", true, 'the same in `sh -c`'],
+        ['br-backtick', "bash -c 'g\\it --version # `x`'; :", true, 'a body single-quoting a backtick'],
+        ['br-var', "bash -c 'g\"\"it --version; echo $HOME'; :", true, 'a body that also reads a variable'],
+        ['br-eval', "eval 'g\\it --version # $'", true, 'an eval operand single-quoting a `$` (its quote-removed words name git)'],
+        // A literal body whose text does not name the command (`${g}it`), so no spelling rescues it:
+        // only the body word's own `unknown` decides.
+        ['br-built', "bash -c 'g=g; ${g}it --version'; :", true, 'a literal body building `git` from its own `g=g`'],
+        ['br-built-opt', "bash -o pipefail -c 'g=g; ${g}it --version'; :", true, 'the same past an option argument'],
+        ['br-built-0', "bash -c 'g=g; ${g}it --version' \"$X\"; :", true, 'the same with an unknown `$0` argument'],
+        ['br-ctl-subst', 'bash -c "$(cat g)"; :', 'runtime', 'control — `bash -c "$(cat g)"`'],
+        ['br-ctl-concat', 'bash -c "true; $(cat g)"; :', true, 'residual — `bash -c "true; $(cat g)"` (its literal text holds no `$`: a false finding, as at HEAD)'],
+        ['br-ctl-var', 'B=$(cat g); bash -c "$B"; :', 'runtime', 'control — `bash -c "$B"`, B from a file'],
+        ['br-ctl-eval', 'eval "true; $(cat g)"', true, 'residual — `eval "true; $(cat g)"` (the same)'],
+        // Close review rounds 1-2: a body a `$( )` / `$(( ))` alone made unknown stays literal, and a
+        // runtime body's literal text rescues a name the way bash reads it (`br-rt-var`).
+        ['br-rt-arith', 'bash -c "g\\it --version; : $((1+1))"; :', true, 'a body made runtime by `$((…))` alone, its literal `g\\it`'],
+        ['br-rt-eval-sub', 'eval "g\\it --version $(true)"; :', true, 'an eval operand made runtime by `$(true)`, its literal `g\\it`'],
+        ['br-rt-sub', 'bash -c "g\\it --version; $(cat f)"; :', true, 'a body with a file\'s `$(cat f)`, its literal `g\\it`'],
+        ['br-rt-bsgit', 'bash -c "\\git --version $(cat f)"; :', true, 'a body with a file\'s `$(cat f)`, its literal `\\git`'],
+        ['br-rt-var', 'X=1; bash -c "g\\it --version; : $X"; :', true, 'a body made runtime by `$X`, its literal `g\\it` (hidden at HEAD too)'],
+        ['br-rt-brace', 'bash -c "{git,--version} $(true)"; :', true, 'a body made unknown by `$(true)` alone, its literal `{git,--version}`'],
+        ['br-rt-glob', 'bash -c "/usr/bin/gi[t] --version $(true)"; :', true, 'the same with a literal `gi[t]` glob'],
+        ['br-rt-heredoc', 'bash -c "bash <<E\ng\\it --version\nE\n: $(true)"; :', true, 'the same with a literal heredoc\'s `g\\it`'],
+        // A literal body the dequoted `$` misreads still rescues the name for a runtime shell (`was`): the
+        // aliased shell borrows the `$(cat f)` carrier's runtime body (key-only matching), and HEAD
+        // judges its git through that sibling's text.
+        ['br-rescue-sibling', "shopt -s expand_aliases; alias e='env'\nbash -c \"$(cat f)\"; e \"$BASH\" -c 'git --version'; bash -c ': git # $'; :", true, 'a borrowing shell\'s git, rescued by a `$`-holding literal sibling'],
+      ]) {
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: SHF }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        // Either kind reports git (an opaque word in the string makes it `miss-exec-opaque`).
+        const has = got.includes('miss-exec:git') || got.includes('miss-exec-opaque:git');
+        ok(has === (judged === true) && !r.harnessError, `body runtime (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
       // A sourced coproc's child shell is the file's (coproc-true row, 2026-10-14): its `env` execs
       // `bash -c true` in place, and that bash's `true` read as the string's (`miss-builtin:true`).
