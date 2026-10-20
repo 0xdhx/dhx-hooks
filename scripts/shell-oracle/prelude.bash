@@ -112,6 +112,12 @@ declare -ft trap
 # at the same xtrace depth (analyze.js `markRuntime`). The trap marker (\x07): how many trap
 # actions installed through the shim above are running, empty outside them. The first word of
 # BASH_COMMAND: inside a trap action it stays the command the trap interrupted (analyze.js
-# `inTrap`, the layer for an action the shim did not install).
-PS4=$'+\x01${BASHPID}\x0e$$\x03${BASH_SOURCE[0]-}\x04${FUNCNAME[0]-}\x05${BASH_SUBSHELL}\x07${__oracle_trap-}\x06${BASH_COMMAND%%[[:space:]]*}\x02 '
+# `inTrap`, the layer for an action the shim did not install). After the marker's \x02 terminator, the
+# command field: \x0f, all of $BASH_COMMAND quoted by @Q (the simple command's own text, post-alias and
+# pre-expansion; @Q writes no raw control byte), \x10. It rides after the marker, not inside it, so the
+# marker stays short and always in the record's first write(2): a field over a write's size spans writes,
+# and a neighbour's write can land inside it (analyze.js `recordBody`, `repairFields`), but it pushes no
+# marker across a write. analyze.js `runtimeContext` reads the launching record's field, not the extractor's carriers by
+# key, to judge a `-c` body or an eval operand runtime (per-shell carrier row, 2026-10-20).
+PS4=$'+\x01${BASHPID}\x0e$$\x03${BASH_SOURCE[0]-}\x04${FUNCNAME[0]-}\x05${BASH_SUBSHELL}\x07${__oracle_trap-}\x06${BASH_COMMAND%%[[:space:]]*}\x02 \x0f${BASH_COMMAND@Q}\x10 '
 set -x

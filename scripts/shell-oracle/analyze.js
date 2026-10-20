@@ -12,9 +12,10 @@
 //            a `bash -c` whose body, a stdin shell whose input the extractor saw as runtime (a
 //            `$( )` result, a variable, a file a pipeline read), or a function such an eval
 //            defined: the extractor's stated file residual (2026-10-07 fork B), never a finding.
-//            Decided only on positive evidence from the extractor's own view of each carrier
-//            (runtimeContext); a command whose name a runtime carrier's literal text spells, or
-//            that runs in a function the string itself defines, is still judged;
+//            Decided only on positive evidence: the launching record's own text and the
+//            extractor's view of each carrier (runtimeContext); a command whose name a runtime
+//            carrier's literal text spells, or that runs in a function the string itself defines,
+//            is still judged;
 //   untraced an xtrace record from a pid strace never saw (it outlived its tracer): unknown.
 // The wrapper list below is the oracle's own, from each tool's real behaviour — not the
 // extractor's table, or the two would agree by construction.
@@ -43,6 +44,8 @@ const ptyAlloc = (o, argv) => o.dev && o.dev.type === 'char' && o.dev.major === 
   && PTMX_NAMES.has(o.path) && !argv.some((a) => /ptmx/.test(a));
 
 const baseName = (p) => String(p).replace(/\/+$/, '').split('/').pop();
+// The prelude as every traced bash loads it (inner.js BASH_ENV, oracle.js RC_HOOK): beside this file.
+const PRELUDE = require('path').join(__dirname, 'prelude.bash');
 
 // --- C-escaped strace strings ---
 // strace prints every non-ASCII byte as an escape; the bytes decode as UTF-8, as bash's xtrace
@@ -69,6 +72,33 @@ const STR = /"((?:[^"\\]|\\.)*)"/g;
 // the unexpanded \x01 doubled (its internal escape byte, CTLESC), so one or two.
 const RAW_PS4 = /(?:^|\n)\+*\x01\x01?\$\{BASHPID\}/;
 const MARK = /(\+*)\x01(\d+)(?:\x0e(\d+))?\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+)(?:\x07(\d*))?(?:\x06([^\x02\n]*))?)?)?\x02 /g;
+// The command field the prelude's PS4 prints right after the marker: \x0f, $BASH_COMMAND quoted by @Q,
+// \x10 and a space (prelude.bash; per-shell carrier row, 2026-10-20). It rides AFTER the marker, so the
+// marker, short, is always in a record's first write. → { cmd, field, rest }: `rest` the record's words;
+// `cmd` the simple command's own text (`field` 'ok'), null for a record with no field ('none': a PS4
+// without one, the probe's hand-built traces), undefined when it is unknown — 'cut' (no terminator before
+// the next marker: the record went out in several writes and another process's write landed inside its
+// field, so its words are lost here too, `rest` ''), 'bad' (a raw control byte inside, which @Q never
+// writes, or not exactly one @Q word: another write landed inside), and parseXtrace's 'long'. Unknown is
+// judged (runtimeContext); repairFields rebuilds a cut or long record from strace's writes.
+const FIELD_OPEN = '\x0f';
+const FIELD_END = '\x10';
+const QWORD = /^(?:'[^']*'|\\'|\$'(?:[^'\\]|\\.)*')+$/;
+// A record whose marker and field together exceed this many bytes from the start of its write may have
+// gone out in several writes (bash's stdio buffer is the file's block size, 4096: a longer record is a
+// first write of at least that, then more), so another process's write can sit inside its field and the
+// log's copy is not proof of it: field 'long', read only as repairFields rebuilds it.
+const FIELD_SPAN = 4096;
+function recordBody(text) {
+  if (text[0] !== FIELD_OPEN) return { cmd: null, field: 'none', rest: text };
+  const j = text.indexOf(FIELD_END);
+  if (j < 0) return { cmd: undefined, field: 'cut', rest: '' };
+  const q = text.slice(1, j);
+  const rest = text.slice(text[j + 1] === ' ' ? j + 2 : j + 1);
+  if (/[\x00-\x1f\x7f]/.test(q) || !QWORD.test(q)) return { cmd: undefined, field: 'bad', rest };
+  const w = xtraceWords(q);
+  return w.length === 1 ? { cmd: w[0], field: 'ok', rest } : { cmd: undefined, field: 'bad', rest };
+}
 
 // strace -f -q -yy -o output → { root, procs: Map<pid, {parent, cloneAt, execs, nsAt, exit}>, opens, writes }
 // nsAt: the call position where the process entered a mount namespace the string created (-1 =
@@ -77,7 +107,13 @@ const MARK = /(\+*)\x01(\d+)(?:\x0e(\d+))?\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05
 // it), or null — killed by a signal, still running when the trace ended, or a log without the line.
 // writes: each write(2) whose bytes hold an xtrace record marker (MARK), wherever it went — { pid, at,
 // fdpath (the file it reached, or null: a closed descriptor, a failed write), marks: [the marker's pid],
-// texts: [each marker's record as written, marker included], ps4: whether its bytes name PS4 } — the write-order channel's raw facts (attribution `written`).
+// texts: [each marker's record as written, marker included], ps4: whether its bytes name PS4, tail: the
+// marker-less writes on fd 247 right after it, the rest of its last record (repairFields) } — the
+// write-order channel's raw facts (attribution `written`).
+// Whether a write's bytes name PS4 in its words or markers — not in a command field (recordBody: the text
+// before expansion, which xtrace never showed; read there, `echo "$PS4"` would open a PS4 gap). A field
+// whose terminator is not in the bytes yet (the rest is in a later write) counts: read wide.
+const namesPs4 = (data) => data.replace(/\x02 \x0f[^\x10]*\x10/g, '\x02 ').includes('PS4');
 function parseStrace(text) {
   const raw = text.split('\n');
   const pending = new Map();
@@ -110,6 +146,8 @@ function parseStrace(text) {
   const opens = [];
   const writes = [];
   const rawPs4 = [];
+  const ps4Writes = [];
+  const lastTrace = new Map();
   let root = null;
   for (const c of calls) {
     if (!c) continue;
@@ -166,22 +204,52 @@ function parseStrace(text) {
       // output is skipped unread. A marker this misses leaves its pid's records uncounted — that pid's
       // order is then unknown (attribution `written`), never wrong.
       const w = /^write\((\d+)(?:<(.*?)>)?, "((?:[^"\\]|\\.)*)"/s.exec(body);
-      if (!w || !/\\(?:001|1(?![0-7]))/.test(w[3])) continue;
+      if (!w) continue;
+      const okw = /^\d+\b/.test(retText);
+      const fdpath = okw && w[2] !== undefined ? w[2].replace(/<.*$/s, '') : null;
+      // A write on the trace's descriptor that holds no marker is the rest of a record longer than one
+      // write, whose first write (the pid's last marker write on that descriptor, to the same file) holds
+      // the marker: joined onto it as its `tail` (repairFields). bash flushes a record in consecutive writes.
+      const tail = () => {
+        const lw = w[1] === '247' ? lastTrace.get(pid) : null;
+        if (lw && lw.fdpath === fdpath) lw.tail += unC(w[3]);
+      };
+      if (!/\\(?:001|1(?![0-7]))/.test(w[3])) { tail(); continue; }
       const data = unC(w[3]);
+      // A write naming PS4 (runtimeContext fieldGated): the string's own PS4 can print any marker and any
+      // field, and the record of its assignment may not parse (`$'\x02'` doubles in its first word). Read
+      // from the bytes, never the parsed records; not where the write's own head names the prelude (its
+      // traced `PS4=$'…'` under an rc hook). bash prints that head with the PS4 in force before the
+      // assignment, so a forged PS4 cannot write it.
+      if (namesPs4(data)) {
+        const h = /^\+*\x01\d+\x0e\d+\x03([^\x04]*)\x04/.exec(data);
+        if (!h || h[1] !== PRELUDE) ps4Writes.push({ pid, at });
+      }
       const ms = [...data.matchAll(MARK)];
       // A PS4 bash could not expand (the string unset a variable it names under `set -u`, or made one
       // a nameref) is printed as written: no marker parses, so the record it led is lost, and the
       // shell's commands from there are observed by nothing (attribution `traces`).
-      if (!ms.length) { if (RAW_PS4.test(data)) rawPs4.push({ pid, at, fd: Number(w[1]), fdpath: w[2] === undefined ? null : w[2].replace(/<.*$/s, '') }); continue; }
+      if (!ms.length) {
+        // A write that opens with a record's head is a record of its own whose marker did not parse (the
+        // prelude's traced `PS4=$'…'` under an rc hook: `\x02` doubles in its first word), never the rest of
+        // the record before it: joined there, it named PS4 for that record (a PS4 trace gap).
+        if (!RAW_PS4.test(data)) { if (/^\+*\x01\d/.test(data)) lastTrace.delete(pid); else tail(); continue; }
+        rawPs4.push({ pid, at, fd: Number(w[1]), fdpath: w[2] === undefined ? null : w[2].replace(/<.*$/s, '') });
+        lastTrace.delete(pid);
+        continue;
+      }
       const marks = ms.map((x) => Number(x[2]));
       // texts: each marker's record as written, marker included (attribution's inherited `case` headers).
       const texts = ms.map((x, i) => data.slice(x.index, i + 1 < ms.length ? ms[i + 1].index : data.length));
-      const okw = /^\d+\b/.test(retText);
-      // ps4: the write names PS4 (launchPass's PS4 trace gap, read from records that never reached the log too).
-      writes.push({ pid, at, fdpath: okw && w[2] !== undefined ? w[2].replace(/<.*$/s, '') : null, marks, texts, ps4: data.includes('PS4') });
+      // ps4: the write names PS4 (launchPass's PS4 trace gap, read from records that never reached the log
+      // too), its tail included (namesPs4).
+      const wr = { pid, at, fdpath, marks, texts, ps4: namesPs4(data), tail: '' };
+      writes.push(wr);
+      if (w[1] === '247') lastTrace.set(pid, wr); else lastTrace.delete(pid);
     }
   }
-  return { root, procs, opens, writes, rawPs4 };
+  for (const w of writes) if (w.tail) w.ps4 = namesPs4(w.texts.join('') + w.tail);
+  return { root, procs, opens, writes, rawPs4, ps4Writes };
 }
 
 // The image (basename) and argv of `pid` at call position `at`, and where that image was exec'd:
@@ -368,8 +436,101 @@ function xtraceWords(s) {
 // a record naming PS4 or a nameref. Wide where cheap: a later `+n` is ignored, and the command word
 // may sit anywhere in the record (`builtin declare -n r`).
 const NAMEREF_DECL = new Set(['declare', 'typeset', 'local']);
+// Each word of a simple command's text (a command field: bash's own re-print) up to its first separator,
+// read as bash reads it: whether it holds a glob or brace character outside quotes and outside every
+// `$( )`, `${ }` and backtick — a word bash may expand into more or fewer words. The tokenizer's text has
+// its quotes removed, so `"[x] $(cat f)"` and `[x]"$(cat f)"` read the same there (runtimeContext
+// `wordClass`). null when the scan is unsure (an unbalanced construct): the caller reads the text.
+function looseWords(text) {
+  const out = [];
+  // out.spans: each word's [start, end) in text, the raw word runtimeContext reads expansions from.
+  out.spans = [];
+  let cur = null;
+  let raw = '';
+  let wStart = 0;
+  let wEnd = 0;
+  const n = text.length;
+  const mark = (g, ch) => { if (cur === null) { cur = false; raw = ''; wStart = i; } if (g) cur = true; raw += ch; };
+  const end = () => { if (cur !== null) { out.push(cur); out.spans.push([wStart, wEnd]); } cur = null; raw = ''; };
+  // Past a construct opened just before `j` and closed by `close`, skipping quotes and nesting; -1 unclosed.
+  const skip = (j, open, close) => {
+    let d = 1;
+    while (j < n) {
+      const c = text[j];
+      if (c === '\\') { j += 2; continue; }
+      if (c === "'") { const e = text.indexOf("'", j + 1); if (e < 0) return -1; j = e + 1; continue; }
+      if (c === '"') { j = dq(j + 1); if (j < 0) return -1; continue; }
+      if (c === '`') { j = tick(j + 1); if (j < 0) return -1; continue; }
+      if (c === open) d++;
+      else if (c === close && --d === 0) return j + 1;
+      j++;
+    }
+    return -1;
+  };
+  const tick = (j) => { while (j < n && text[j] !== '`') j += text[j] === '\\' ? 2 : 1; return j < n ? j + 1 : -1; };
+  const dq = (j) => {
+    while (j < n && text[j] !== '"') {
+      const c = text[j];
+      if (c === '\\') j += 2;
+      else if (c === '$' && text[j + 1] === '(') { j = skip(j + 2, '(', ')'); if (j < 0) return -1; }
+      else if (c === '$' && text[j + 1] === '{') { j = skip(j + 2, '{', '}'); if (j < 0) return -1; }
+      else if (c === '`') { j = tick(j + 1); if (j < 0) return -1; }
+      else j++;
+    }
+    return j < n ? j + 1 : -1;
+  };
+  let i = 0;
+  while (i < n) {
+    const ch = text[i];
+    let j = -2;
+    if (ch === ' ' || ch === '\t') { end(); i++; continue; }
+    if (ch === '\n' || ch === ';' || (ch === '|' && text[i + 1] !== '&' && text[i - 1] !== '>') || (ch === '&' && text[i + 1] !== '>' && text[i - 1] !== '>')) break;
+    if ((ch === '<' || ch === '>') && text[i + 1] === '(') { mark(false, ch); j = skip(i + 2, '(', ')'); }
+    else if (ch === '<' || ch === '>' || (ch === '&' && text[i + 1] === '>')) {
+      // A redirection operator, the digits that open it (`2>`) included; its target is the next word.
+      if (cur !== null && /^\d+$/.test(raw)) { cur = null; raw = ''; }
+      end();
+      while (i < n && /[<>&|-]/.test(text[i])) i++;
+      if (/\d/.test(text[i] || '') && /[<>]&$/.test(text.slice(0, i))) { while (/[\d-]/.test(text[i] || '')) i++; }
+      continue;
+    } else if (ch === '(' || ch === ')') return null;
+    else if (ch === '\\') { mark(false, ch); j = i + 2; }
+    else if (ch === "'") { mark(false, ch); const e = text.indexOf("'", i + 1); j = e < 0 ? -1 : e + 1; }
+    else if (ch === '$' && text[i + 1] === "'") {
+      mark(false, ch);
+      j = i + 2;
+      while (j < n && text[j] !== "'") j += text[j] === '\\' ? 2 : 1;
+      j = j < n ? j + 1 : -1;
+    } else if (ch === '"') { mark(false, ch); j = dq(i + 1); }
+    else if (ch === '$' && text[i + 1] === '(') { mark(false, ch); j = skip(i + 2, '(', ')'); }
+    else if (ch === '$' && text[i + 1] === '{') { mark(false, ch); j = skip(i + 2, '{', '}'); }
+    else if (ch === '`') { mark(false, ch); j = tick(i + 1); }
+    else if (ch === '{') {
+      // A brace expansion: a list or a sequence inside the braces (`{a,b}`, `{1..3}`); `{}` is literal.
+      const e = text.slice(i).search(/[}\s]/);
+      const inner = e > 0 && text[i + e] === '}' ? text.slice(i + 1, i + e) : '';
+      mark(/,|\.\./.test(inner), ch);
+      j = i + 1;
+    } else { mark('*?['.includes(ch), ch); j = i + 1; }
+    if (j < 0) return null;
+    i = j;
+    if (cur !== null) wEnd = j;
+  }
+  end();
+  return out;
+}
+
+// Whether text names BASH_COMMAND other than to read it (`$BASH_COMMAND`, `${BASH_COMMAND…}` but for an
+// assigning `${BASH_COMMAND=…}` / `${BASH_COMMAND:=…}`): an assignment, `unset`, `local`, `read -a`,
+// `mapfile`, `printf -v`, a name a word spells (runtimeContext `forges`). A different name that starts
+// the same (`$BASH_COMMANDS`) counts: read wide.
+const BC_READ = /\$(?:BASH_COMMAND(?![A-Za-z0-9_])|\{[#!]?BASH_COMMAND(?![A-Za-z0-9_])(?!:?=))/g;
+const namesBc = (text) => text.includes('BASH_COMMAND') && text.replace(BC_READ, '').includes('BASH_COMMAND');
 function maySetPs4(words, forNames = new Set()) {
-  if (words.some((x) => x.includes('PS4'))) return true;
+  return words.some((x) => x.includes('PS4')) || namerefMayName(words, forNames, 'PS4');
+}
+// The nameref half of maySetPs4, for any variable NAME (PS4; BASH_COMMAND, runtimeContext `forges`).
+function namerefMayName(words, forNames, name) {
   for (let i = 0; i < words.length; i++) {
     if (!NAMEREF_DECL.has(words[i])) continue;
     let j = i + 1;
@@ -384,7 +545,7 @@ function maySetPs4(words, forNames = new Set()) {
     for (; j < words.length; j++) {
       const eq = words[j].indexOf('=');
       if (eq < 0 || eq === words[j].length - 1 || words[j][eq - 1] === '+' || forNames.has(words[j].slice(0, eq))) return true;
-      if (upper && words[j].slice(eq + 1).toUpperCase().includes('PS4')) return true;
+      if (upper && words[j].slice(eq + 1).toUpperCase().includes(name)) return true;
     }
   }
   return false;
@@ -394,14 +555,27 @@ function parseXtrace(text) {
   const recs = [];
   // Markers are found ANYWHERE: a record can land between two chunks of another's line.
   const marks = [...text.matchAll(MARK)];
+  // Bytes of `case` headers right before a record: bash 5.2.21 leaves a header unflushed, so it rides the
+  // next record's write and that record starts that far in (attribution `written`). Any pid's: a child
+  // forked inside the clause writes its parent's header first.
+  let ride = 0;
   for (let k = 0; k < marks.length; k++) {
     const m = marks[k];
     const start = m.index + m[0].length;
     const end = k + 1 < marks.length ? marks[k + 1].index : text.length;
+    const body = recordBody(text.slice(start, end));
     // top: $$, the shell that was exec'd — a forked subshell or pipeline stage keeps its ancestor's,
     // so a record whose top is not its own pid was printed BEFORE that pid exec'd anything.
-    recs.push({ pid: Number(m[2]), top: m[3] === undefined ? null : Number(m[3]), depth: m[1].length || 1, source: m[4], fn: m[5] || '', sub: Number(m[6] || 0),
-      ot: m[7] === undefined ? null : m[7], bc: m[8] === undefined ? null : m[8], words: xtraceWords(text.slice(start, end)) });
+    const r = { pid: Number(m[2]), top: m[3] === undefined ? null : Number(m[3]), depth: m[1].length || 1, source: m[4], fn: m[5] || '', sub: Number(m[6] || 0),
+      ot: m[7] === undefined ? null : m[7], bc: m[8] === undefined ? null : m[8], cmd: body.cmd, field: body.field, words: xtraceWords(body.rest) };
+    if (body.field === 'ok' || body.field === 'bad') {
+      const span = ride + Buffer.byteLength(m[0]) + Buffer.byteLength(text.slice(start, text.indexOf(FIELD_END, start) + 1));
+      if (span > FIELD_SPAN) { r.field = 'long'; r.cmd = undefined; }
+    }
+    // The record as the log holds it, marker included: repairFields matches it to its write.
+    if (r.field === 'cut' || r.field === 'long') r.raw = text.slice(m.index, end);
+    ride = r.words[0] === 'case' ? ride + Buffer.byteLength(text.slice(m.index, end)) : 0;
+    recs.push(r);
   }
   return recs;
 }
@@ -801,9 +975,11 @@ function launchPass(st, xt, stderr, idx, byPid, calls, decoded, traces, writtenB
   // one hides git. A nameref with a fixed target is no gap (`local -n out=$1` in a sourced helper).
   // Each write's records as words (marker dropped), for the nameref reading: only a record that can
   // declare a nameref or open a `for` loop is split.
-  const MARK1 = new RegExp(`^(?:${MARK.source})`);
-  const writtenWords = (st.writes || []).map((w) => w.texts.filter((t) => /\b(?:declare|typeset|local|for)\b/.test(t))
-    .map((t) => xtraceWords(t.replace(MARK1, ''))));
+  // The command field (recordBody) is no word: a record's words follow it, and a write's last record goes
+  // on in its `tail` (a field over one write's size pushes its words there).
+  const writtenWords = (st.writes || []).map((w) => w.texts.map((t, i) => (i === w.texts.length - 1 ? t + (w.tail || '') : t))
+    .filter((t) => /\b(?:declare|typeset|local|for)\b/.test(t))
+    .map((t) => xtraceWords(recordBody(t.replace(MARK_AT, '')).rest)));
   const forNames = new Set([...xt.map((r) => r.words), ...writtenWords.flat()].filter((x) => x[0] === 'for' && x.length > 1).map((x) => x[1]));
   const ps4Named = new Map();
   for (const r of xt) if (maySetPs4(r.words, forNames)) ps4Named.set(r.pid, (ps4Named.get(r.pid) || 0) + 1);
@@ -1076,6 +1252,58 @@ function inheritedHeaders(st, xt, idx, byPid, traceLog) {
   return out;
 }
 
+// The records whose command field the log cannot vouch for (parseXtrace: 'cut', another process's write
+// landed inside the field; 'long', one may have), rebuilt from the writes that carried them (split-marker
+// row, 2026-10-20). A pid's own markers in its own log writes, in its write order, are its log records in
+// log order (attribution `written`'s rule: every log write carrying its marker is its own, the counts
+// agree, inherited `case` copies aside); a record's bytes are then its write's from its marker on, plus,
+// when it is that write's last record, the marker-less writes on fd 247 that followed it (parseStrace
+// `tail`) — what the pid wrote, whatever landed between in the log. The rebuilt field and words replace the
+// log's (`repaired`). A record that cannot be rebuilt keeps its field unknown (judged); a cut one also
+// lost its words, so its shell is treated as one whose trace stopped there (attribution `stopped`): what
+// it runs from that write on — the cut record's own command included — is observed through execve, as
+// for a PS4 that failed to expand. → [{ pid, at }] the stops (`at` null: where is unknown, the whole pid).
+const MARK_AT = new RegExp(`^(?:${MARK.source})`);
+function repairFields(st, xt, traceLog, idx, byPid) {
+  const stops = [];
+  const need = xt.filter((r) => r.field === 'cut' || r.field === 'long');
+  if (!need.length) return stops;
+  const own = new Map();
+  if (traceLog !== null && st.writes) {
+    const copies = inheritedHeaders(st, xt, idx, byPid, traceLog);
+    const bad = new Set();
+    st.writes.forEach((w, wi) => {
+      if (w.fdpath !== traceLog) return;
+      w.marks.forEach((m, mi) => {
+        if (copies.writes.has(`${wi}:${mi}`)) return;
+        if (w.pid !== m) bad.add(m);
+        (own.get(m) || own.set(m, []).get(m)).push({ w, mi });
+      });
+    });
+    for (const pid of own.keys()) {
+      const recs = (byPid.get(pid) || []).filter((r) => !copies.recs.has(r));
+      if (bad.has(pid) || recs.length !== own.get(pid).length) own.delete(pid);
+      else own.set(pid, new Map(recs.map((r, k) => [r, own.get(pid)[k]])));
+    }
+  }
+  for (const r of need) {
+    const x = own.has(r.pid) ? own.get(r.pid).get(r) : null;
+    const full = x ? x.w.texts[x.mi] + (x.mi === x.w.marks.length - 1 ? x.w.tail : '') : null;
+    const m = full === null ? null : MARK_AT.exec(full);
+    const body = m ? recordBody(full.slice(m[0].length)) : null;
+    if (body && body.field !== 'cut' && (r.raw === undefined || full.startsWith(r.raw.slice(0, Math.min(r.raw.length, x.w.texts[x.mi].length))))) {
+      r.cmd = body.cmd;
+      r.field = body.field;
+      r.words = xtraceWords(body.rest);
+      r.repaired = true;
+    } else if (r.field === 'cut') {
+      r.words = [];
+      stops.push({ pid: r.pid, at: x ? x.w.at : null });
+    }
+  }
+  return stops;
+}
+
 // `traceLog`: the path the prelude's xtrace goes to (inner.js), or null — every bash image traces (the
 // probe's hand-built traces, which hold no opens).
 // `launchOrder`: whether launchPass reads the write order (compare runs both readings: see there).
@@ -1083,6 +1311,9 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
   const idx = new Map(xt.map((r, i) => [r, i]));
   const byPid = new Map();
   for (const r of xt) (byPid.get(r.pid) || byPid.set(r.pid, []).get(r.pid)).push(r);
+  // Records whose command field the log cannot vouch for, rebuilt from their writes first: every rule
+  // below reads their words.
+  const splitStops = repairFields(st, xt, traceLog, idx, byPid);
   const dec = new Map();
   const decoded = (r) => { let d = dec.get(r); if (!d) dec.set(r, (d = decode(r.words))); return d; };
   const calls = functionCalls(xt, st);
@@ -1123,8 +1354,17 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
     if (traceLog !== null && w.fd !== 247 && w.fdpath !== traceLog && !xtMoved) continue;
     (rawBy.get(w.pid) || rawBy.set(w.pid, []).get(w.pid)).push(w.at);
   }
+  // A record whose words were lost to another process's write and could not be rebuilt stops its
+  // shell's trace the same way, from its write (repairFields); where that write is unknown, every image
+  // of the pid.
+  const splitAll = new Set();
+  for (const x of splitStops) {
+    if (x.at === null) splitAll.add(x.pid);
+    else (rawBy.get(x.pid) || rawBy.set(x.pid, []).get(x.pid)).push(x.at);
+  }
   const stopped = (pid, at) => {
     for (let g = 0; g < 4096; g++) {
+      if (splitAll.has(pid)) return true;
       const p = st.procs.get(pid);
       let e = null;
       if (p) for (const x of p.execs) if (x.ok && x.at < at) e = x;
@@ -1144,7 +1384,7 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
   };
   // How many bash images traced nothing (compare: like dash's, their builtins are invisible).
   // A shell whose trace stopped counts too: its later builtins are invisible.
-  let untracedShells = rawBy.size;
+  let untracedShells = new Set([...rawBy.keys(), ...splitAll]).size;
   if (traceLog !== null) {
     for (const [pid, p] of st.procs) {
       for (const e of p.execs) if (e.ok && isBash(baseName(e.path)) && !opened(pid, e, Infinity)) untracedShells++;
@@ -1398,6 +1638,8 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
     parent,
     // The strace position of the exec that ended image `key` (its pid's next cut), or null.
     end,
+    // The key of the image `pid` held at strace position `at` (a write that reached no log record).
+    at: (pid, at) => `${pid}:${(cuts.get(pid) || []).filter((c) => c.at < at).length}`,
     // The exec'd image (basename, argv) an image key runs: the exec that opened it, or for a
     // fork image the image it was forked from.
     image: (key) => {
@@ -1452,6 +1694,18 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
     }
     return null;
   };
+  // For a shell exec `e` that ends a run of wrappers a bash image of `pid` exec'd in place (`exec env
+  // bash -c …`, `exec nice env bash -c …`), the run's first wrapper exec; else null. A run that opens
+  // the pid (a fork's `env bash`) is not one: the fork's record launched it.
+  const runStart = (pid, e) => {
+    const p = st.procs.get(pid);
+    const oks = p ? p.execs.filter((x) => x.ok) : [];
+    const i = oks.indexOf(e);
+    if (!(i > 0 && SHELLISH.has(baseName(e.path)) && EXT_WRAPPERS.has(baseName(oks[i - 1].path)))) return null;
+    let j = i - 1;
+    while (j > 0 && EXT_WRAPPERS.has(baseName(oks[j - 1].path))) j--;
+    return j > 0 && isBash(baseName(oks[j - 1].path)) ? oks[j] : null;
+  };
   // The record that launched the image `pid` exec'd at `at` (default: its first): through wrapper
   // processes up to a bash parent, or to the bash image it replaced. null when no record of the
   // string launched it — the Bash call's own shell, a stand-in's, a program's.
@@ -1467,6 +1721,20 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
         const r = inPlaceRecord(cur, e);
         if (r === null && receipts) receipts.push({ pid: cur, why: 'in-place', argv: e.argv.slice(0, 4) });
         if (r !== undefined) return r;
+        // A shell a wrapper run exec'd in place (`exec env bash -c …`, `exec nice env bash -c …`) has no
+        // in-place record of its own: the exec before it is a wrapper, not bash. When a bash image of
+        // this pid exec'd the run's first wrapper, that wrapper's record launched the shell, read only
+        // where the tie is sure (inPlaceLaunch), never the image cut's raw wrapperRecord: an unsure tie
+        // is unknown, named `in-place`. Before, the walk went to the parent, null for the top pid, and
+        // `exec env bash -c "$(cat f)"` read its runtime body as the string's (a false `miss-exec:git`,
+        // exec-env-runtime row, 2026-10-18). A run that opens the pid (a fork's `env bash`) was
+        // launched by the fork's record: the walk below, unchanged.
+        const s = runStart(cur, e);
+        if (s) {
+          const w = inPlaceLaunch(cur, s);
+          if (!w && receipts) receipts.push({ pid: cur, why: 'in-place', argv: s.argv.slice(0, 4) });
+          return w;
+        }
       }
       if (p.parent === null) return null;
       const pi = imageAt(st, p.parent, p.cloneAt).image;
@@ -1491,7 +1759,7 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
     }
     return out.length > 8 ? [...out.slice(0, 8), { why: 'truncated', more: out.length - 8 }] : out;
   };
-  const table = { st, xt, decoded, calls, launch, unresolved, inPlaceRecord, inPlaceLaunch, images, recordTime, launchedBy, launchRecordOf, unresolvedOn, collect, receiptsOf, traces, untracedShells, written };
+  const table = { st, xt, idx, traceLog, decoded, calls, launch, unresolved, inPlaceRecord, inPlaceLaunch, images, recordTime, launchedBy, launchRecordOf, unresolvedOn, collect, receiptsOf, traces, untracedShells, written };
   TABLES.set(launch, table);
   return table;
 }
@@ -1606,21 +1874,25 @@ function functionDefs(text, tokenize) {
   return out;
 }
 
-// The extractor's view of every carrier of shell text in the string — each `eval`, each `-c`
-// shell, each stdin-fed shell — and from it, whether a traced eval operand or a traced shell is
-// running text the string got at runtime. Runtime only on POSITIVE evidence, per carrier kind:
-//   eval    the traced operand equals no literal eval operand the extractor saw, and some eval
-//           operand it saw is a runtime word it did not resolve (`$X`, a `$( )` result);
+// Whether a traced eval operand or a traced shell is running text the string got at runtime, from
+// the record that ran the eval or launched the shell, and the extractor's view of every carrier of
+// shell text in the string (each `eval`, each `-c` shell, each stdin-fed shell). Runtime only on
+// POSITIVE evidence, per carrier kind:
+//   eval    the eval record's own command field ($BASH_COMMAND, its text before expansion) has an
+//           operand that expands and whose dequoted text holds a `$` or is empty, in no trap action and
+//           no shell image whose fields may be forged; and the traced operand equals no literal eval
+//           operand the extractor saw, nor one it resolved (per-shell carrier row, 2026-10-20);
 //   -c      the shell was launched by a record of the string (never the harness's own shell, a
-//           stand-in's, or a program's), its body equals no literal body of a same-named,
-//           same-option shell the extractor saw, and such a shell's body is runtime (a body word
-//           holding `$` / a backtick that the extractor also lists unknown and did not resolve:
-//           unknownAt; or an xargs replace string);
+//           stand-in's, or a program's) whose own command field aligns with its words and gives the
+//           body word a token that expands and whose dequoted text holds `$` or is empty (or one
+//           xargs wrote its replace string into), on the same terms; and its body equals no literal
+//           body of a same-key shell the extractor saw, nor one it resolved (fieldBodyRuntime);
 //   stdin   every stdin-fed shell of that name the extractor saw is fed by a program (sed, jq,
 //           grep, a function — data, not its own words), by an echo / printf a word of which
 //           expands as it runs (`echo "$X"`, never a single-quoted `'… $(x) …'`), or by a heredoc
-//           it flagged opaque.
-// No carrier of the kind in the extractor's view (it missed the eval itself) → judged.
+//           it flagged opaque (key-level: per-shell carrier residual, a literal stdin shell the
+//           extractor did not read, beside a runtime one of the same name, still borrows its verdict).
+// No launching record, or no field on it (a trace from before the field) → judged.
 function runtimeContext(ex, c = '', tokenize = null) {
   const cmds = (ex && ex.commands) || [];
   const opaque = (ex && ex.opaque) || [];
@@ -1781,20 +2053,345 @@ function runtimeContext(ex, c = '', tokenize = null) {
   };
   const litFns = new Set([c, ...evals.map((e) => e.text), ...bodies.map((b) => b.text)]
     .flatMap((t) => [...functionDefs(t, tokenize), ...assignDefs(t)]));
+  // --- each traced shell's and eval's runtime test reads its OWN launching record (per-shell carrier
+  // row, 2026-10-20) ---
+  // Before, a traced `-c` shell was runtime when its body equalled no literal body of a same-key shell
+  // the extractor read and SOME same-key body was runtime, and an eval likewise: a literal shell or eval
+  // the extractor did not read as one (an alias, `{env,env}`, `e() { env "$@"; }`) borrowed another
+  // carrier's runtime body and its git hid. Now the verdict rests on the record that launched the shell
+  // (or ran the eval): its command field (prelude.bash; parseXtrace `cmd`), $BASH_COMMAND, the simple
+  // command's own text before expansion. Runtime only when all of these hold, any doubt judged:
+  //   - the record is in no trap action (inTrap: an action's records carry the interrupted command);
+  //   - the field is known (`field` 'ok': not cut by another write, not too long to vouch for unrebuilt)
+  //     and trusted (fieldGated: no record that may forge $BASH_COMMAND in the record's shell image);
+  //   - its words align with the record's word for word (fieldBodyRuntime), up to the body;
+  //   - the body's own token expands and its dequoted text holds a `$` or is empty — HEAD's
+  //     dequoted-`$` test (runtimeWord), so `bash -c "g\it --version; $(cat f)"` stays literal;
+  //   - and neither the extractor's literal body / eval operand equals the traced one nor did it resolve
+  //     the body (`B=…; bash -c "$B"`): those stay judged, as before.
+  // The simple command's word tokens (redirect targets out), up to the first separator.
+  // Each token carries `loose` (looseWords) when that scan agrees with the tokenizer on the word count.
+  // Read once per field text: origin asks again for every command a shell's subtree runs.
+  const fieldMemo = new Map();
+  const fieldWords = (cmd) => {
+    if (!fieldMemo.has(cmd)) fieldMemo.set(cmd, readField(cmd));
+    return fieldMemo.get(cmd);
+  };
+  const readField = (cmd) => {
+    let toks;
+    try { toks = tokenize(String(cmd)).tokens || []; } catch { return null; }
+    const out = [];
+    const all = [];
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i];
+      if (t.kind === 'sep' || t.kind === 'heredoc') break;
+      if (t.kind !== 'word') continue;
+      const w = { ...t };
+      all.push(w);
+      if (i > 0 && toks[i - 1].kind === 'op' && !toks[i - 1].dup) continue;
+      out.push(w);
+    }
+    const lw = looseWords(String(cmd));
+    if (lw && lw.length === all.length) all.forEach((w, k) => { w.loose = lw[k]; w.raw = String(cmd).slice(lw.spans[k][0], lw.spans[k][1]); });
+    return out;
+  };
+  const MULTI = /\$\{?[@*]|\[[@*]\]|\$\{![^}]*[@*]\}/;
+  // How many words a field token makes: 'lit' (one, its own text), 'one' (one, any text: a double-quoted
+  // expansion, a process substitution) or 'var' (any count: an unquoted expansion, `"$@"`, an array, a
+  // glob or brace outside quotes, read from the field's own text: looseWords). Where that scan is unsure,
+  // from the tokenizer's quote-removed text: a 'lit' wholly unquoted with a glob or a brace list is 'var',
+  // any 'one' holding `*?[{(` is (field-alignment residual there: a mixed-quoted literal word with a glob
+  // nullglob removes, beside crafted file names, could shift the alignment; not constructed).
+  const wordClass = (t) => {
+    if (t.procsub) return 'one';
+    if (!tokenExpands(t)) {
+      if (t.loose !== undefined) return t.loose ? 'var' : 'lit';
+      return t.quoted === 'none' && /[*?[]|\{[^}]*(?:,|\.\.)[^}]*\}/.test(t.text) ? 'var' : 'lit';
+    }
+    if (t.expBare || (t.subPos || []).some((p) => !p.dq) || t.quoted === 'none') return 'var';
+    if (MULTI.test(t.text)) return 'var';
+    if (t.loose !== undefined) return t.loose ? 'var' : 'one';
+    if (/[*?[{(]/.test(t.text.replace(/\$\{[^}]*\}/g, ''))) return 'var';
+    return 'one';
+  };
+  // Records after which a shell image's fields cannot be trusted (5): $BASH_COMMAND can be forged — `local
+  // BASH_COMMAND=…` in a function, `unset BASH_COMMAND` then any assignment, `mapfile` / `read -a` /
+  // `printf -v`, a nameref — and what is forged is what every later record of that image and of the
+  // images it forks prints (an exec'd bash starts afresh: measured, an exported forged value does not
+  // reach it). So: any record naming BASH_COMMAND other than to read it (namesBc), in its words (after
+  // expansion: `unset "$v"`, `local BASH_COMMAN"D"=…` show the name) or its field (`${BASH_COMMAND:=…}`),
+  // any nameref declaration that may point at it (namerefMayName, as for PS4: no target, an empty or an
+  // appended one, a `for` variable, an uppercased one; a fixed target is in the words), any record that
+  // may set PS4 (maySetPs4: the string's own PS4 can print any marker and any field), and any record
+  // after which a trap can be set past the shim (shimBypass: such an action's records carry the
+  // interrupted command and no marker, and inTrap's first-word layer misses one that starts the same).
+  // Also a record whose field was cut and not rebuilt (its words are unknown) and one too long to vouch
+  // for (another write may sit inside it): what they did is not known. A read is no forge (a DEBUG action
+  // testing `$BASH_COMMAND`), and the prelude's own top-level records are none either — its traced
+  // `PS4=$'…'` under an rc hook that sources it with xtrace on (`bash -lic`): by the harness's own path,
+  // read-only in the sandbox, outside any function (residual: a string that mounts over that path in a
+  // namespace of its own). Read from the records in the log (gated from that record on) and from the
+  // writes that never reached it (`{ unset BASH_COMMAND; } 247>/dev/null`: the whole image). Scoped to
+  // the image and the images forked from it, never the case (the prototype gated the whole case).
+  let forNames = new Set();
+  const forges = (words, cmd, shim, r = null) => {
+    if (r && r.source === PRELUDE && !r.fn) return false;
+    if (words.some(namesBc) || (typeof cmd === 'string' && namesBc(cmd))) return true;
+    if (namerefMayName(words, forNames, 'BASH_COMMAND') || maySetPs4(words, forNames)) return true;
+    if (r && (r.field === 'cut' || r.field === 'long')) return true;
+    return !!r && shimBypass(r, shim);
+  };
+  let gates = null;
+  const fieldGated = (r) => {
+    if (!table || !table.images || !table.idx) return true;
+    if (gates === null) {
+      gates = new Map();
+      const gate = (k, i) => { if (k !== undefined && (!gates.has(k) || gates.get(k) > i)) gates.set(k, i); };
+      const shim = shimRecords(table.xt);
+      // A `for` header retargets a nameref that is its variable (namerefMayName): in the log or by its write.
+      const heads = [...table.xt.map((x) => x.words), ...((table.st && table.st.writes) || []).flatMap((w) => w.texts.filter((t) => /\bfor\b/.test(t))
+        .map((t) => xtraceWords(recordBody(t.replace(MARK_AT, '')).rest)))];
+      forNames = new Set(heads.filter((x) => x[0] === 'for' && x.length > 1).map((x) => x[1]));
+      table.xt.forEach((x, i) => { if (!shim.has(x) && forges(x.words, x.cmd, shim, x)) gate(table.images.of.get(x), i); });
+      for (const w of (table.st && table.st.ps4Writes) || []) gate(table.images.at(w.pid, w.at), -1);
+      for (const w of (table.st && table.st.writes) || []) {
+        if (table.traceLog === null || w.fdpath === table.traceLog) continue;
+        w.texts.forEach((t, i) => {
+          const b = recordBody((i === w.texts.length - 1 ? t + (w.tail || '') : t).replace(MARK_AT, ''));
+          if (b.field === 'cut' || forges(xtraceWords(b.rest), b.cmd, shim)) gate(table.images.at(w.pid, w.at), -1);
+        });
+      }
+    }
+    const i = table.idx.get(r);
+    if (i === undefined) return true;
+    for (let a = table.images.of.get(r), g = 0; a && g < 4096; a = table.images.parent(a), g++) if (gates.has(a) && gates.get(a) < i) return true;
+    return false;
+  };
+  // A body or eval operand that expands parameters but holds no command substitution of its own is runtime
+  // only on positive evidence (4). Each name it expands is one of three kinds: runtime — assigned from a
+  // command substitution, directly or through another runtime name (`X=$(cat f)`, `Y=$X`, `local
+  // X="$(…)"`); unknown — a positional parameter (`$1`, `"$@"`), an array element, or a name a command
+  // sets (`for`, `read`, `printf -v`, `mapfile`; read wide: any name-like word after such a command word,
+  // a false finding at worst); or inert — assigned only words that hold no substitution and expand only
+  // inert names (`X='git …'`, `D=~/x`, `L="$HOME/lib"`), a name the string never sets (the environment:
+  // `$HOME`), or a special one (`$?`, `$$`, `$!`, `$#`). Runtime needs one runtime name and no unknown one,
+  // in any parameter form (`${D%/}`, `${X:-…}`): the token's own text, and the literal values its inert
+  // names were assigned, join the rescue text (fieldText), so a command they name stays the string's
+  // (`FN=$(sed …); bash -c "$FN"'…'"${D%/}"`: FN's functions runtime, the rest the string's). Anything
+  // else is the string's own text as far as the oracle can tell, judged (cross-family review: `set --
+  // 'git …'; exec env bash -c "$1"`, `read -r X <<< 'git …'`, `${X:-git …}` each hid a literal git once
+  // an exec'd shell had a launch record). A false finding at worst.
+  const EXP = /\$(?:\{[#!]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(\[[^\]]*\])?[^}]*\}|([A-Za-z_][A-Za-z0-9_]*|[0-9]|[@*#?$!-]))/g;
+  const expansions = (text) => [...String(text).matchAll(EXP)].map((m) => ({ name: m[1] || m[3], index: !!m[2] }));
+  // A field token's expansions read from its raw text (readField `raw`), never from the quote-removed one:
+  // a single-quoted `$1` or `$'…'` is literal text (`bash -c "$FN"'f() { local x=$1; }'`). Unquoted and
+  // double-quoted `$…` only; a token the raw scan was unsure of falls back to its quote-removed text (more
+  // names read, more unknown ones: judged).
+  const tokenExpansions = (t) => {
+    if (typeof t.raw !== 'string') return expansions(t.text);
+    const r = t.raw;
+    let lit = '';
+    for (let i = 0, dq = false; i < r.length; i++) {
+      const ch = r[i];
+      if (ch === '\\' && (!dq || '$`"\\\n'.includes(r[i + 1]))) { i++; continue; }
+      // A quote boundary ends a name (`"$X"y` expands X, not Xy).
+      if (!dq && ch === "'") { const e = r.indexOf("'", i + 1); if (e < 0) break; i = e; lit += '\0'; continue; }
+      if (!dq && ch === '$' && r[i + 1] === "'") { let j = i + 2; while (j < r.length && r[j] !== "'") j += r[j] === '\\' ? 2 : 1; i = j; lit += '\0'; continue; }
+      if (ch === '"') { dq = !dq; lit += '\0'; continue; }
+      lit += ch;
+    }
+    return expansions(lit);
+  };
+  const words0 = nestedWords(c).map((t) => t.text || '');
+  const forVals = new Map();
+  // A function's positional parameters, from the string's own calls of it (the extractor's commands): at
+  // each position, the literal words every call passes (an absent one is empty), or null when a call
+  // passes an expansion there, or the function is never called by name (runtime text calls it).
+  const callArgs = new Map();
+  for (const k of cmds) {
+    const w = k.words || [];
+    const h = headOf(w);
+    if (h < 0) continue;
+    const name = baseName(w[h]);
+    // An argument the extractor could not read (a `$( )` it resolved away, an expansion) is null.
+    (callArgs.get(name) || callArgs.set(name, []).get(name)).push(w.slice(h + 1).map((x, i) => (unknownAt(k, h + 1 + i) || /[$`]/.test(String(x)) ? null : String(x))));
+  }
+  const positional = (fn, n) => {
+    const calls = fn ? callArgs.get(fn) : null;
+    if (!calls || !calls.length) return null;
+    const vals = [];
+    for (const a of calls) {
+      const xs = n === '@' || n === '*' ? a : [Number(n) - 1 < a.length ? a[Number(n) - 1] : ''];
+      if (xs.some((x) => x === null)) return null;
+      vals.push(...xs);
+    }
+    return vals;
+  };
+  const cmdSet = new Set();
+  const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  for (let i = 0; i < words0.length; i++) {
+    const w = words0[i];
+    if (w === 'for' && NAME.test(words0[i + 1] || '')) {
+      // A `for` over literal words is inert, its words its values; anything else (an expansion, `in` absent:
+      // the positionals) is unknown.
+      const name = words0[i + 1];
+      const list = [];
+      let k = i + 2;
+      const lit = words0[k] === 'in' && (() => { for (k++; k < words0.length && words0[k] !== 'do'; k++) list.push(words0[k]); return k < words0.length; })();
+      if (lit && list.length && list.every((x) => !/[$`*?[]/.test(x))) forVals.set(name, forVals.has(name) ? (forVals.get(name) && [...forVals.get(name), ...list]) : list);
+      else forVals.set(name, null);
+    }
+    if (w === '-v' && words0[i - 1] === 'printf' && NAME.test(words0[i + 1] || '')) cmdSet.add(words0[i + 1]);
+    if (w === 'read' || w === 'mapfile' || w === 'readarray') {
+      for (let k = i + 1; k < Math.min(words0.length, i + 6); k++) if (NAME.test(words0[k])) cmdSet.add(words0[k]);
+    }
+  }
+  const assigns = [];
+  const litVals = new Map();
+  for (const t of nestedWords(c)) {
+    const m = t.text && /^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$/s.exec(t.text);
+    if (!m) continue;
+    if (ARRAY_ASSIGN.test(t.text)) { cmdSet.add(m[1]); continue; }
+    assigns.push({ name: m[1], t: { ...t, text: m[2] } });
+    if (!tokenExpands(t) || (/^~[\w./-]*(?:\/|$)/.test(m[2]) && !/[$`]/.test(m[2]))) litVals.set(m[1], [...(litVals.get(m[1]) || []), m[2]]);
+  }
+  const assignedNames = new Set(assigns.map((a) => a.name));
+  const subst = (t) => !!((t.subs && t.subs.length) || t.procsub || /`/.test(String(t.text)));
+  const rtVars = new Set();
+  const inertVars = new Set();
+  // rtVars: the least set closed under "an assignment holds a substitution or expands a runtime name".
+  for (let more = true, g = 0; more && g < 64; g++) {
+    more = false;
+    for (const name of assignedNames) {
+      if (rtVars.has(name) || cmdSet.has(name)) continue;
+      if (assigns.some((a) => a.name === name && (subst(a.t) || expansions(a.t.text).some((e) => rtVars.has(e.name))))) { rtVars.add(name); more = true; }
+    }
+  }
+  // inertVars: the greatest set of the rest whose every assignment expands only inert names, so a
+  // self-reference (`R=/x; R=$R.t`) or a cycle stays inert.
+  for (const name of assignedNames) if (!rtVars.has(name) && !cmdSet.has(name)) inertVars.add(name);
+  for (let more = true, g = 0; more && g < 64; g++) {
+    more = false;
+    for (const name of [...inertVars]) {
+      if (!assigns.every((a) => a.name !== name || expansions(a.t.text).every((e) => kind(e) === 'inert'))) { inertVars.delete(name); more = true; }
+    }
+  }
+  function kind(e, fn = null) {
+    if (/^[0-9@*]/.test(e.name)) return e.name !== '0' && !e.index && positional(fn, e.name) ? 'inert' : 'unknown';
+    if (/^[#?$!-]$/.test(e.name)) return 'inert';
+    if (forVals.has(e.name) && !assignedNames.has(e.name)) return !e.index && forVals.get(e.name) ? 'inert' : 'unknown';
+    if (e.index || cmdSet.has(e.name)) return 'unknown';
+    if (rtVars.has(e.name)) return 'runtime';
+    if (inertVars.has(e.name) || !assignedNames.has(e.name)) return 'inert';
+    return 'unknown';
+  }
+  const runtimeSource = (t, fn = null) => {
+    if (subst(t)) return true;
+    const ks = tokenExpansions(t).map((e) => kind(e, fn));
+    return ks.includes('runtime') && !ks.includes('unknown');
+  };
+  // The literal values a runtime token's inert names were assigned, for the rescue text.
+  const literalValues = (t, fn = null) => tokenExpansions(t).flatMap((e) => (kind(e, fn) !== 'inert' ? []
+    : /^[0-9@*]/.test(e.name) ? positional(fn, e.name) || [] : forVals.get(e.name) || litVals.get(e.name) || []));
+  // Whether a launching record's own field makes the shell's body runtime (2)-(4): the field's tokens
+  // align with the record's words one for one — a 'lit' equal to its word, a 'one' any word — up to the
+  // first token of unknown count, and the body lies before it; the shell's argv is the record's last
+  // words (a wrapper before it), or, after `xargs`, its words up to the body (xargs appends its input).
+  // An xargs replace string in the body's own word (`xargs -I{} sh -c '… {} …'`): xargs wrote its input
+  // into the body, runtime as before (the template's literal names are still rescued: `spells`).
+  const xargsAt = (rw, ft, stop) => {
+    for (let i = 0; i < stop; i++) if (baseName(rw[i]) === 'xargs' && wordClass(ft[i]) === 'lit') return i;
+    return -1;
+  };
+  // A field body or eval operand read as runtime joins the rescue text (spells): a runtime command its own
+  // literal text spells is the string's, as for a carrier the extractor read (`alias e=bash`, then
+  // `e -c 'git --version; : $?'"$(cat f)"`: the extractor never sees that body).
+  const fieldText = [];
+  const fieldBodyRuntime = (lr, argv) => {
+    const bi = shellBodyAt(argv);
+    if (bi < 0) return false;
+    let ft = fieldWords(lr.cmd);
+    if (!ft) return false;
+    const rw = lr.words.slice();
+    while (rw.length && ASSIGN.test(rw[0])) rw.shift();
+    // xtrace prints an assignment prefix as a record of its own; the field keeps it.
+    while (ft.length && ASSIGN.test(ft[0].text) && ft[0].text !== rw[0]) ft = ft.slice(1);
+    let stop = 0;
+    for (; stop < ft.length && stop < rw.length; stop++) {
+      const k = wordClass(ft[stop]);
+      if (k === 'var') break;
+      if (k === 'lit' && ft[stop].text !== rw[stop]) return false;
+    }
+    if (stop === ft.length ? stop !== rw.length : stop >= rw.length) return false;
+    const xi = xargsAt(rw, ft, stop);
+    let s = -1;
+    if (xi < 0) {
+      s = rw.length - argv.length;
+      if (s < 0 || !argv.slice(1).every((a, j) => rw[s + 1 + j] === a)) return false;
+    } else {
+      for (let j = xi + 1; j < rw.length && s < 0; j++) {
+        if (baseName(rw[j]) === baseName(argv[0]) && argv.slice(1, bi).every((a, m) => rw[j + 1 + m] === a)) s = j;
+      }
+      if (s < 0) return false;
+    }
+    const bodyIdx = s + bi;
+    // A body past a token of unknown count is unknown — unless that token is the field's last and a bare
+    // command substitution: every word from its place on is that output (`bash -c $(cat f)`). Not a
+    // parameter: `"$@"` is the caller's words, literal ones too (`e() { env "$@"; }; e bash -c '…'`).
+    if (bodyIdx >= stop && !(xi < 0 && stop === ft.length - 1 && ft[stop].subs && ft[stop].subs.length && !ft[stop].text.includes('$'))) return false;
+    const bt = ft[Math.min(bodyIdx, stop)];
+    if (xi >= 0 && rw[bodyIdx] !== argv[bi]) {
+      const rs = xargsReplace(rw.slice(xi));
+      if (!rs || !rw[bodyIdx].includes(rs) || wordClass(bt) !== 'lit') return false;
+      const re = new RegExp(`^${rw[bodyIdx].split(rs).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s\\S]*')}$`);
+      return re.test(argv[bi]);
+    }
+    if (rw[bodyIdx] !== argv[bi]) return false;
+    if (!runtimeWord(bt.text) || !runtimeSource(bt, lr.fn || null)) return false;
+    const resolvedB = cmds.some((x) => /^\S+ -c$/.test(via(x)[0] || '') && typeof via(x)[1] === 'string' && via(x)[1].startsWith('$') && bt.text.includes(via(x)[1]));
+    const rtB = tokenExpands(bt) && !resolvedB;
+    if (rtB) fieldText.push(bt.text, ...literalValues(bt, lr.fn || null));
+    return rtB;
+  };
   // The attribution table (attach): launch records, in-place records, shell images.
   let table = null;
   return {
     litFns,
-    evalRuntime: (text) => !evals.some((e) => !e.rt && e.text === text) && evals.some((e) => e.rt),
+    // An eval record's operand is runtime when its own field's operand tokens are (the eval is the
+    // field's first unquoted `eval` word: `command eval`, `builtin eval`, an alias of eval all re-print
+    // as one), by HEAD's per-operand test; a literal operand the extractor read, or one it resolved,
+    // stays judged.
+    evalRuntime: (text, r = null) => {
+      if (!r || typeof r.cmd !== 'string' || inTrap(r) || fieldGated(r)) return false;
+      const ft = fieldWords(r.cmd);
+      if (!ft) return false;
+      const i = ft.findIndex((t) => t.text === 'eval' && t.quoted === 'none' && !tokenExpands(t));
+      if (i < 0) return false;
+      if (evals.some((e) => !e.rt && e.text === text)) return false;
+      // Narrows HEAD's verdict, never widens it: some eval the extractor read must be runtime (shellRuntime).
+      if (!evals.some((e) => e.rt)) return false;
+      const ops = ft.slice(i + 1);
+      const otext = ops.map((t) => t.text).join(' ');
+      const resolvedE = otext !== '' && (cmds.some((x) => via(x)[0] === 'eval' && typeof via(x)[1] === 'string' && via(x)[1].startsWith('$') && otext.includes(via(x)[1]))
+        || (expandedEval && !opaque.some((o) => o.text === text)));
+      const rtE = ops.some((t) => tokenExpands(t) && runtimeWord(t.text) && runtimeSource(t, r.fn || null)) && !resolvedE;
+      if (rtE) fieldText.push(otext, ...ops.flatMap((t) => literalValues(t, r.fn || null)));
+      return rtE;
+    },
     shellRuntime: (argv, pid, at = null) => {
       const lr = table ? table.launchRecordOf(pid, at) : null;
       if (!lr || fromFile(lr)) return false;
       const mode = shellMode(argv);
       if (mode === 'body') {
-        const key = shellKey(argv);
-        const body = shellBody(argv);
-        const same = bodies.filter((b) => b.key === key);
-        return !same.some((b) => !b.rt && b.text === body) && same.some((b) => b.rt);
+        if (inTrap(lr) || typeof lr.cmd !== 'string' || fieldGated(lr)) return false;
+        // A traced body equal to a literal same-key body the extractor read stays judged (its resolved
+        // values: `bash -c 'bash -c "$1"' _ 'git --version'`).
+        if (bodies.some((b) => b.key === shellKey(argv) && !b.rt && b.text === shellBody(argv))) return false;
+        // The field narrows the key-level verdict, never widens it: runtime only where the extractor
+        // flagged a same-key carrier runtime too (the body-runtime row's one-direction rule). The field's
+        // own dequoted-`$` test reads a single-quoted `$?` beside a spliced `"$SC"` as runtime.
+        if (!bodies.some((b) => b.key === shellKey(argv) && b.rt)) return false;
+        return fieldBodyRuntime(lr, argv);
       }
       if (mode === 'stdin') {
         const same = stdins.filter((x) => x.name === baseName(argv[0]));
@@ -1802,7 +2399,7 @@ function runtimeContext(ex, c = '', tokenize = null) {
       }
       return false;
     },
-    spells: (name) => spelled(carrierText, name) || carrierNames.has(name) || trapNames.has(name) || spelled(trapText, name),
+    spells: (name) => spelled(carrierText, name) || carrierNames.has(name) || trapNames.has(name) || spelled(trapText, name) || fieldText.some((x) => spelled(x, name)),
     // Whether runtime text bash actually ran (an `eval` record's operand, as xtrace printed it)
     // names `name`: spelled in it, or one of its words (nested texts too) is that name.
     names: (text, name) => {
@@ -1958,7 +2555,7 @@ function markRuntime(xt, st, rt, table) {
     if (rc) lastCall.set(`${k}\0${rc.name}`, r.depth);
     if (rc && rc.name === 'eval') {
       const text = rc.words.slice(1).join(' ');
-      const wrt = !r.shim && (runtime || rt.evalRuntime(text));
+      const wrt = !r.shim && (runtime || rt.evalRuntime(text, r));
       s.push({ d: r.depth, sub: r.sub || 0, rt: wrt, fn: r.fn, text });
       if (wrt) for (const f of rt.definedFunctions(text)) if (!rt.litFns.has(f)) add(rtFns, f, k, text);
     } else if (rc && (rc.name === 'export' || rc.name === 'declare' || rc.name === 'typeset')) {
@@ -2128,6 +2725,6 @@ function compareOnce({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', 
     runtimeCount: observed.filter((o) => o.origin === 'runtime').length || undefined };
 }
 
-module.exports = { launchSources, attribution, decode, parseStrace, parseXtrace, xtraceWords, maySetPs4, imageAt, origin, nestedMountNs, shellMode, shellBody, recordCommand, compare,
+module.exports = { looseWords, launchSources, attribution, decode, parseStrace, parseXtrace, xtraceWords, maySetPs4, imageAt, origin, nestedMountNs, shellMode, shellBody, recordCommand, compare,
   runtimeContext, markRuntime, shellImages, functionDefs, inTrap, shimRecords, shimBypass,
   safeDevice, NOT_STRAIGHT, SHELLISH, EXT_WRAPPERS };

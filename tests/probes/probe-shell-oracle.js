@@ -47,6 +47,9 @@
 //    launches no later literal, a not-found `exec` cuts no image:
 //    .planning/backlog/2026-10-14-shell-oracle-missed-call-before-an-untraced-literal-lends-its-record.md,
 //    .planning/backlog/2026-10-14-shell-oracle-not-found-exec-record-taken-by-later-exec.md);
+//    the 2026-10-20 per-shell carrier row (a traced `-c` shell's or eval's runtime test reads its own
+//    launching record's command field, gated per image, rebuilt from its writes when split:
+//    .planning/backlog/2026-10-20-shell-oracle-runtime-carrier-matched-by-key-not-per-shell.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -315,7 +318,10 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   // N(pid, depth, src, fn, sub, bc, top): the PS4 marker at an xtrace depth, with BASH_SOURCE, FUNCNAME,
   // BASH_SUBSHELL and the first word of BASH_COMMAND (omitted: a trace from before that field), and
   // $$ (`top`, omitted: a trace from before that field).
-  const N = (pid, depth = 1, { src = '', fn = '', sub = 0, bc = null, top = null } = {}) => `${'+'.repeat(depth)}\x01${pid}${top === null ? '' : `\x0e${top}`}\x03${src}\x04${fn}\x05${sub}${bc === null ? '' : `\x06${bc}`}\x02 `;
+  // `cmd`: the command field after the marker ($BASH_COMMAND, the simple command's text before expansion,
+  // per-shell carrier row, 2026-10-20), quoted as @Q quotes it; omitted: a trace from before that field
+  // (a launching record without one is judged).
+  const N = (pid, depth = 1, { src = '', fn = '', sub = 0, bc = null, top = null, cmd = null } = {}) => `${'+'.repeat(depth)}\x01${pid}${top === null ? '' : `\x0e${top}`}\x03${src}\x04${fn}\x05${sub}${bc === null ? '' : `\x06${bc}`}\x02 ${cmd === null ? '' : `\x0f'${cmd.replace(/'/g, "'\\''")}'\x10 `}`;
   // strace text from [pid, child] clones, [pid, argv] execs and [pid, { exit }] exit statuses, in order.
   const ST = (...ev) => A.parseStrace(ev.map(([pid, x]) => (Array.isArray(x)
     ? `${pid}    execve("/usr/bin/${x[0]}", ${JSON.stringify(x)}, 0x1 /* 3 vars */) = 0`
@@ -329,15 +335,15 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
 
   eq(run('X=$(cat f); eval "$X"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '$X']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', 'push', '--force']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}X='git push --force'\n${N(100)}eval 'git push --force'\n${N(100, 2)}git push --force\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}X='git push --force'\n${N(100, 1, { cmd: 'eval "$X"' })}eval 'git push --force'\n${N(100, 2)}git push --force\n`),
   [], 'runtime: `eval "$X"`, X from `$(cat f)` — the eval\'d command is the file\'s text, not the string\'s');
   eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', 'log']], [100, 103], [103, ['head', '-1']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'git log | head -1'\n${N(102, 2)}git log\n${N(103, 2)}head -1\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'git log | head -1'\n${N(102, 2)}git log\n${N(103, 2)}head -1\n`),
   [], 'runtime: the pipeline stages of eval\'d file text (forked children, a level deeper than the eval)');
   eq(run('eval "$(sed -n 1,3p lib.sh)"; f', [[['sed', '-n', '1,3p', 'lib.sh'], ['$()'], '0.1'], [['eval', '']], [['f']]],
     ST(root, [100, 101], [101, ['sed', '-n', '1,3p', 'lib.sh']], [100, 102], [102, ['git', 'push', '--force']]),
-    `${N(101, 2, { sub: 1 })}sed -n 1,3p lib.sh\n${N(100)}eval 'f() { git push --force; }'\n${N(100)}f\n${N(100, 1, { src: 'environment', fn: 'f' })}git push --force\n`),
+    `${N(101, 2, { sub: 1 })}sed -n 1,3p lib.sh\n${N(100, 1, { cmd: 'eval "$(sed -n 1,3p lib.sh)"' })}eval 'f() { git push --force; }'\n${N(100)}f\n${N(100, 1, { src: 'environment', fn: 'f' })}git push --force\n`),
   [], 'runtime: a function runtime eval text defined runs that text, even where the string calls it literally');
   eq(run('sed -n 1p f | bash', [[['sed', '-n', '1p', 'f'], [], '0.1'], [['bash'], [], '0.2']],
     ST(root, [100, 101], [101, ['sed', '-n', '1p', 'f']], [100, 102], [102, ['bash']], [102, 103], [103, ['git', 'push', '--force']]),
@@ -345,7 +351,7 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   [], 'runtime: a stdin shell fed by a program reading a file (`sed … f | bash`)');
   eq(run('BODY=$(cat f); bash -c "$BODY"', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '$BODY']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-c', 'git push --force']], [102, 103], [103, ['git', 'push', '--force']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}BODY='git push --force'\n${N(100)}bash -c 'git push --force'\n${N(102)}git push --force\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}BODY='git push --force'\n${N(100, 1, { cmd: 'bash -c "$BODY"' })}bash -c 'git push --force'\n${N(102)}git push --force\n`),
   [], 'runtime: `bash -c "$BODY"` whose body word is a `$( )` result');
 
   // Controls: the same carriers with text that IS literal in the string, the body left unextracted.
@@ -355,7 +361,7 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   ['miss-exec:git'], 'runtime: control — a literal eval body the extractor did not unwrap is still a miss');
   eq(run('eval "$(cat f)"; echo $(git --version)', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['echo', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval true\n${N(100, 2)}true\n${N(102, 2, { sub: 1 })}git --version\n${N(100)}echo 'git version 2'\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval true\n${N(100, 2)}true\n${N(102, 2, { sub: 1 })}git --version\n${N(100)}echo 'git version 2'\n`),
   ['miss-exec:git'], 'runtime: control — a literal `$( )` right after a runtime eval forks one `+` deeper too, and is still judged');
   eq(run("echo 'git --version' | bash", [[['echo', 'git --version'], [], '0.1'], [['bash'], [], '0.2']],
     ST(root, [100, 101], [100, 102], [102, ['bash']], [102, 103], [103, ['git', '--version']]),
@@ -444,15 +450,15 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   // The extractor hands a word over with only its literal parts (`"true; $(cat f)"` reads `true; `).
   eq(run('bash -c "true; $(cat f)"; :', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', 'true; '], [], '0', [2]], [[':']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-c', 'true; git --version']], [102, 103], [103, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -c 'true; git --version'\n${N(102)}true\n${N(102)}git --version\n${N(100)}:\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'bash -c "true; $(cat f)"' })}bash -c 'true; git --version'\n${N(102)}true\n${N(102)}git --version\n${N(100)}:\n`),
   ['miss-exec:git'], 'body runtime: residual — a body whose literal text holds no `$` stays literal though a `$( )` made it unknown (the file\'s git is a false finding, the safe direction)');
   eq(run('eval "true; $(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', 'true; '], [], '0', [1]]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'true; git --version'\n${N(100, 2)}true\n${N(100, 2)}git --version\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "true; $(cat f)"' })}eval 'true; git --version'\n${N(100, 2)}true\n${N(100, 2)}git --version\n`),
   ['miss-exec:git'], 'body runtime: residual — the same in an eval operand');
   eq(run('bash -o pipefail -c "$(cat f)"; :', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-o', 'pipefail', '-c', ''], [], '0', [4]], [[':']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-o', 'pipefail', '-c', 'git --version']], [102, 103], [103, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -o pipefail -c 'git --version'\n${N(102)}git --version\n${N(100)}:\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'bash -o pipefail -c "$(cat f)"' })}bash -o pipefail -c 'git --version'\n${N(102)}git --version\n${N(100)}:\n`),
   [], 'body runtime: control — the runtime body word found past an option argument');
   // A PS4 bash could not expand (PS4 expansion failure row, 2026-10-20): the write holds it as written,
   // no marker, so the shell traces nothing from there — up to its fork (101) — and a bash it then
@@ -488,6 +494,17 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const lt = A.attribution(ost, [], '', '/t/xt');
     eq([ost.rawPs4.length, ot.traces(100, Infinity), ot.untracedShells, lt.traces(100, Infinity), lt.untracedShells], [2, true, 0, false, 1],
       'PS4 expansion failure: control — the unexpanded text written outside the trace log stops nothing');
+    // A write that opens with a record's head whose marker does not parse (the prelude's traced `PS4=$'…'`
+    // under an rc hook: `\x02` doubles in its first word) is no tail of the record before it: joined, it
+    // named PS4 for that record, a PS4 trace gap (corpus slice, `bash -lic` rc-file commands read as the
+    // string's).
+    const hst = A.parseStrace([
+      '100   execve("/usr/bin/bash", ["bash", "-lic", "x"], 0x1 /* 3 vars */) = 0',
+      '100   write(247</t/xt>, "+\\001100\\016100\\3/p/x.sh\\4\\0050\\7\\6alias\\2 alias e=x\\n", 40) = 40',
+      '100   write(247</t/xt>, "+\\001100\\016100\\3/p/prelude.bash\\4\\0050\\7\\6PS4=\\2\\2 PS4=x\\n", 50) = 50',
+    ].join('\n'));
+    eq([hst.writes.length, hst.writes[0].tail || '', hst.writes[0].ps4], [1, '', false],
+      'split record: a write opening with an unparsed record head is no tail of the record before it');
   }
   // A body the dequoted `$` calls literal stays literal though a `$( )` made the extractor list it
   // unknown (close review rounds 1-2: read as runtime, its literal `g\it`, `{git,…}` or `gi[t]` hid).
@@ -507,20 +524,20 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   ['miss-exec:git'], 'runtime: control — a runtime `bash -c` carrier never makes the Bash call\'s own shell runtime (no record launched it)');
   eq(run("trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG; eval \"$(cat f)\"", [[['trap', '[[ $BASH_COMMAND == : ]] && git --version', 'DEBUG']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval :\n${N(100, 3)}[[ : == : ]]\n${N(100, 3)}git --version\n${N(100, 2)}:\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval :\n${N(100, 3)}[[ : == : ]]\n${N(100, 3)}git --version\n${N(100, 2)}:\n`),
   ['miss-exec:git'], 'runtime: control — a literal DEBUG trap firing inside a runtime eval traces two levels deeper: not the eval\'s text');
   eq(run('eval "$(cat f)"; worker() { git --version; }; worker', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['worker']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { :; }'\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
   ['miss-exec:git'], 'runtime: control — a function the string itself (re)defines runs the string\'s text, whatever runtime text defined first');
   eq(run(`bash -c "$(cat f)"; eval 'echo git'`, [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']], [['eval', 'echo git']], [['echo', 'git'], ['eval']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-c', 'git --version']], [102, 103], [103, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -c 'git --version'\n${N(102)}git --version\n${N(100)}eval 'echo git'\n${N(100, 2)}echo git\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'bash -c "$(cat f)"' })}bash -c 'git --version'\n${N(102)}git --version\n${N(100, 1, { cmd: "eval 'echo git'" })}eval 'echo git'\n${N(100, 2)}echo git\n`),
   [], 'runtime: a LITERAL carrier naming a command as data does not make a runtime one\'s command the string\'s');
   // The last command of a -c string runs in place: bash execs it in its own pid, no fork.
   {
     const st = ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']], [100, ['bash', '-c', 'tig x']], [100, 103], [103, ['tig', 'x']]);
-    const xt = `${N(100)}git --version\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -c 'tig x'\n${N(100)}tig x\n`;
+    const xt = `${N(100)}git --version\n${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'bash -c "$(cat f)"' })}bash -c 'tig x'\n${N(100)}tig x\n`;
     eq(run('git --version; bash -c "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']]], st, xt),
       ['miss-exec:git'], 'runtime: a runtime `bash -c` exec\'d in place runs runtime text; control — the same pid\'s earlier literal command is still judged');
   }
@@ -529,21 +546,21 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const st = ST(root, [100, 101], [100, 102], [102, ['xargs', '-0', '-I{}', 'sh', '-c', 'rg -F "{}" f']],
       [102, 103], [103, ['sh', '-c', 'rg -F "`grep -q x`" f']], [103, 104], [104, ['grep', '-q', 'x']]);
     eq(run(c, [[['printf', 'x'], [], '0.1'], [['xargs', '-0', '-I{}', 'sh', '-c', 'rg -F {} f'], [], '0.2'], [['sh', '-c', 'rg -F {} f'], ['xargs'], '0.2.3'], [['rg', '-F', '{}', 'f'], ['xargs', 'sh -c'], '0.2.3.4']],
-      st, `${N(101)}printf x\n${N(102)}xargs -0 '-I{}' sh -c 'rg -F "{}" f'\n`),
+      st, `${N(101)}printf x\n${N(102, 1, { cmd: "xargs -0 -I{} sh -c 'rg -F \"{}\" f'" })}xargs -0 '-I{}' sh -c 'rg -F "{}" f'\n`),
     [], 'runtime: text xargs -I writes into a `sh -c` body is its input\'s, not the string\'s');
     // `-iR`: the deprecated -i with its replace string attached (before: the body stayed judged).
     const ci = 'printf x | xargs -0 -iR sh -c \'rg -F "R" f\'';
     const sti = ST(root, [100, 101], [100, 102], [102, ['xargs', '-0', '-iR', 'sh', '-c', 'rg -F "R" f']],
       [102, 103], [103, ['sh', '-c', 'rg -F "`grep -q x`" f']], [103, 104], [104, ['grep', '-q', 'x']]);
     eq(run(ci, [[['printf', 'x'], [], '0.1'], [['xargs', '-0', '-iR', 'sh', '-c', 'rg -F R f'], [], '0.2'], [['sh', '-c', 'rg -F R f'], ['xargs'], '0.2.3'], [['rg', '-F', 'R', 'f'], ['xargs', 'sh -c'], '0.2.3.4']],
-      sti, `${N(101)}printf x\n${N(102)}xargs -0 -iR sh -c 'rg -F "R" f'\n`),
+      sti, `${N(101)}printf x\n${N(102, 1, { cmd: "xargs -0 -iR sh -c 'rg -F \"R\" f'" })}xargs -0 -iR sh -c 'rg -F "R" f'\n`),
     [], 'runtime: xargs `-iR` (replace string attached to the deprecated -i) is a replace string too');
     // A replace string after an option that takes its own argument (`-n 1 -I{}`).
     const cn = 'printf x | xargs -n 1 -I{} sh -c \'rg -F "{}" f\'';
     const stn = ST(root, [100, 101], [100, 102], [102, ['xargs', '-n', '1', '-I{}', 'sh', '-c', 'rg -F "{}" f']],
       [102, 103], [103, ['sh', '-c', 'rg -F "`grep -q x`" f']], [103, 104], [104, ['grep', '-q', 'x']]);
     eq(run(cn, [[['printf', 'x'], [], '0.1'], [['xargs', '-n', '1', '-I{}', 'sh', '-c', 'rg -F {} f'], [], '0.2'], [['sh', '-c', 'rg -F {} f'], ['xargs'], '0.2.3'], [['rg', '-F', '{}', 'f'], ['xargs', 'sh -c'], '0.2.3.4']],
-      stn, `${N(101)}printf x\n${N(102)}xargs -n 1 '-I{}' sh -c 'rg -F "{}" f'\n`),
+      stn, `${N(101)}printf x\n${N(102, 1, { cmd: "xargs -n 1 -I{} sh -c 'rg -F \"{}\" f'" })}xargs -n 1 '-I{}' sh -c 'rg -F "{}" f'\n`),
     [], 'runtime: an xargs replace string after an option that takes its own argument (`-n 1 -I{}`) is still one');
   }
 
@@ -557,7 +574,7 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     + `${N(100, 2)}[[ eval "$(cat f)" == : ]]\n${N(101, 3, { sub: 1 })}[[ cat f == : ]]\n${N(101, 2, { sub: 1 })}cat f\n`;
   eq(run(TRAP, trapCmds,
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
-    `${trapHead}${N(100)}eval ': | { :; }'\n${N(100, 3)}[[ : == : ]]\n${N(100, 3)}[[ 100 != 100 ]]\n${N(102, 2)}:\n`
+    `${trapHead}${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval ': | { :; }'\n${N(100, 3)}[[ : == : ]]\n${N(100, 3)}[[ 100 != 100 ]]\n${N(102, 2)}:\n`
     + `${N(103, 3, { sub: 1 })}[[ : == : ]]\n${N(103, 3, { sub: 1 })}[[ 103 != 100 ]]\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 2, { sub: 1 })}:\n`),
   ['miss-exec:git'], 'runtime: control — a literal DEBUG trap (set -T) firing in a `{ … }` pipeline stage FORKED from runtime eval text is not the eval\'s text');
   eq(run(TRAP, trapCmds,
@@ -571,12 +588,12 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   const XA = 'if [[ $BASH_COMMAND == : && $BASHPID != $$ ]]; then git --version; exit; fi';
   eq(run(`set -T; trap '${XA}' DEBUG; eval "$(cat f)"`, [[['set', '-T']], [['trap', XA, 'DEBUG']], [['[[', '$BASH_COMMAND', '==', ':'], ['trap']], [['exit'], ['trap']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
-    `${N(100)}set -T\n${N(100)}trap '${XA}' DEBUG\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval ': | { :; }'\n${N(102, 2)}:\n`
+    `${N(100)}set -T\n${N(100)}trap '${XA}' DEBUG\n${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval ': | { :; }'\n${N(102, 2)}:\n`
     + `${N(103, 3, { sub: 1 })}[[ : == : ]]\n${N(103, 3, { sub: 1 })}[[ 103 != 100 ]]\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 3, { sub: 1 })}exit\n`),
   ['miss-exec:git'], 'runtime: control — a literal DEBUG trap that exits a `{ … }` stage of runtime eval text before its body runs: judged by the trap\'s own text');
   eq(run("trap 'git --version' ERR; eval \"$(cat f)\"", [[['trap', 'git --version', 'ERR']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
-    `${N(100)}trap 'git --version' ERR\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'false && :'\n${N(100, 2)}false\n${N(100, 2)}git --version\n`),
+    `${N(100)}trap 'git --version' ERR\n${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'false && :'\n${N(100, 2)}false\n${N(100, 2)}git --version\n`),
   ['miss-exec:git'], 'runtime: control — a literal ERR trap fired for a runtime eval itself traces at the eval body\'s depth: judged by the trap\'s own text');
   // A literal trap that exits a `{ … }` stage of runtime eval text runs git in whatever spelling
   // (close review rounds 3-4, Codex): judged. The eval text bash ran, `: | { :; }`, does not name
@@ -591,33 +608,33 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     ['brace expansion', '{git,--version}; exit'], ['a brace inside the name', 'g{i,}t --version; exit']]) {
     eq(run(`${pre}set -T; trap ${set || `'${action}'`} DEBUG; eval "$(cat f)"`, [[['set', '-T']], [['trap', action, 'DEBUG']], [['exit'], ['trap']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
       ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
-      `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval ': | { :; }'\n${N(102, 2)}:\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 3, { sub: 1 })}exit\n`),
+      `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval ': | { :; }'\n${N(102, 2)}:\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 3, { sub: 1 })}exit\n`),
     ['miss-exec:git'], `runtime: control — a literal trap action spelling git with ${how}: judged`);
   }
   // Where the runtime text DOES name git, the trap reader is what keeps the trap's git judged.
   eq(run("set -T; trap 'git --version; exit' DEBUG; eval \"$(cat f)\"", [[['set', '-T']], [['trap', 'git --version; exit', 'DEBUG']], [['exit'], ['trap']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval ': | { :; } || git --version'\n${N(102, 2)}:\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 3, { sub: 1 })}exit\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval ': | { :; } || git --version'\n${N(102, 2)}:\n${N(103, 3, { sub: 1 })}git --version\n${N(103, 3, { sub: 1 })}exit\n`),
   ['miss-exec:git'], 'runtime: control — a literal trap\'s git in a stage of runtime text that also names git: judged by the trap\'s own text');
   // …and where the trap reader cannot spell it either, $BASH_COMMAND can: inside a trap action it
   // keeps the command the trap interrupted (`:`), which cannot have produced `git` (inTrap).
   const BX = '{git,--version}; exit';
   eq(run(`set -T; trap '${BX}' DEBUG; eval "$(cat f)"`, [[['set', '-T']], [['trap', BX, 'DEBUG']], [['exit'], ['trap']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, 104], [104, ['git', '--version']]),
-    `${N(101, 2, { sub: 1, bc: 'cat' })}cat f\n${N(100, 1, { bc: 'eval' })}eval ': | { :; } || git --version'\n${N(102, 2, { bc: ':' })}:\n`
+    `${N(101, 2, { sub: 1, bc: 'cat' })}cat f\n${N(100, 1, { bc: 'eval', cmd: 'eval "$(cat f)"' })}eval ': | { :; } || git --version'\n${N(102, 2, { bc: ':' })}:\n`
     + `${N(103, 3, { sub: 1, bc: ':' })}git --version\n${N(103, 3, { sub: 1, bc: ':' })}exit\n`),
   ['miss-exec:git'], 'runtime: control — a brace-spelled literal trap\'s git in a stage of runtime text that also names git: judged by $BASH_COMMAND (the interrupted `:`)');
   // The field never judges runtime text's own records: each carries its own command's first word,
   // or an assignment's (`FOO=1 git log` traces `FOO=1` and `git log`, both with `FOO=1`).
   eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', 'log']], [100, 103], [103, ['git', 'status']]),
-    `${N(101, 2, { sub: 1, bc: 'cat' })}cat f\n${N(100, 1, { bc: 'eval' })}eval 'git log; FOO=1 git status'\n${N(100, 2, { bc: 'git' })}git log\n`
+    `${N(101, 2, { sub: 1, bc: 'cat' })}cat f\n${N(100, 1, { bc: 'eval', cmd: 'eval "$(cat f)"' })}eval 'git log; FOO=1 git status'\n${N(100, 2, { bc: 'git' })}git log\n`
     + `${N(100, 2, { bc: 'FOO=1' })}FOO=1\n${N(100, 2, { bc: 'FOO=1' })}git status\n`),
   [], 'runtime: runtime eval text\'s own records, $BASH_COMMAND their own (an assignment prefix\'s for `FOO=1 git status`), stay runtime');
   // Residual, the false-finding direction: a name runtime text builds is not a name it names.
   eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'C=gi; \${C}t --version'\n${N(100, 2)}C=gi\n${N(100, 2)}git --version\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'C=gi; \${C}t --version'\n${N(100, 2)}C=gi\n${N(100, 2)}git --version\n`),
   ['miss-exec:git'], 'runtime: residual — a command name runtime eval text builds (`${C}t`) is judged: a false finding, never a hidden one');
   // FUNCNAME stays a runtime function's name inside a trap action fired in its body (close
   // review round 1, Codex): the trap traces one level deeper than the body, in the defining
@@ -627,30 +644,30 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   const W = { src: 'environment', fn: 'worker' };
   eq(run("set -T; trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG; eval \"$(cat f)\"; worker", trapFnCmds,
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
-    `${N(100)}set -T\n${N(100)}trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n`
+    `${N(100)}set -T\n${N(100)}trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG\n${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { :; }'\n`
     + `${N(100)}worker\n${N(100, 2, W)}[[ : == : ]]\n${N(100, 2, W)}git --version\n${N(100, 1, W)}:\n`),
   ['miss-exec:git'], 'runtime: control — a literal DEBUG trap firing inside a runtime-defined function traces one level deeper than its body: judged');
   eq(run("set -T; trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG; eval \"$(cat f)\"; eval \"$(cat g)\"",
     [...trapFnCmds.slice(0, 5), [['cat', 'g'], ['$()'], '0.2'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 103], [103, ['cat', 'g']], [100, 104], [100, 105], [105, ['cat']], [104, 106], [106, ['git', '--version']]),
-    `${N(100)}set -T\n${N(100)}trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n`
-    + `${N(103, 2, { sub: 1 })}cat g\n${N(100)}eval 'worker | cat'\n${N(104, 2)}worker\n${N(105, 2)}cat\n`
+    `${N(100)}set -T\n${N(100)}trap '[[ $BASH_COMMAND == : ]] && git --version' DEBUG\n${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { :; }'\n`
+    + `${N(103, 2, { sub: 1 })}cat g\n${N(100, 1, { cmd: 'eval "$(cat g)"' })}eval 'worker | cat'\n${N(104, 2)}worker\n${N(105, 2)}cat\n`
     + `${N(104, 3, { ...W, sub: 1 })}[[ : == : ]]\n${N(104, 3, { ...W, sub: 1 })}git --version\n${N(104, 2, { ...W, sub: 1 })}:\n`),
   ['miss-exec:git'], 'runtime: control — the same trap inside a runtime-defined function a pipeline stage of runtime eval text calls: judged');
   eq(run('eval "$(cat f)"; worker; eval worker', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['worker']], [['eval', 'worker']], [['worker'], ['eval']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']], [100, 103], [103, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { git --version; }'\n${N(100)}worker\n${N(100, 1, W)}git --version\n`
-    + `${N(100)}eval worker\n${N(100, 2)}worker\n${N(100, 2, W)}git --version\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { git --version; }'\n${N(100)}worker\n${N(100, 1, W)}git --version\n`
+    + `${N(100, 1, { cmd: 'eval worker' })}eval worker\n${N(100, 2)}worker\n${N(100, 2, W)}git --version\n`),
   [], 'runtime: a runtime-defined function called at two depths in one shell (top level, and in a literal eval) runs its text at each');
   eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, 103], [102, 104], [103, ['git', '--version']], [104, ['cat']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'echo $(git --version | cat)'\n${N(103, 3, { sub: 1 })}git --version\n${N(104, 3, { sub: 1 })}cat\n${N(100, 2)}echo git version 2\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'echo $(git --version | cat)'\n${N(103, 3, { sub: 1 })}git --version\n${N(104, 3, { sub: 1 })}cat\n${N(100, 2)}echo git version 2\n`),
   [], 'runtime: the pipeline stages of a `$( )` in runtime eval text are that text (forked two images down, at the eval body\'s level)');
   // A function a pipeline stage calls traces one subshell deeper (corpus 35e7ae0a): the stage's
   // own call is still the eval's text.
   eq(run('. ./lib.sh; eval "$(cat f)"', [[['.', './lib.sh']], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, ['cat']]),
-    `${N(100)}. ./lib.sh\n${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'sfn x | cat'\n${N(102, 2)}sfn x\n`
+    `${N(100)}. ./lib.sh\n${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'sfn x | cat'\n${N(102, 2)}sfn x\n`
     + `${N(102, 2, { src: './lib.sh', fn: 'sfn', sub: 1 })}local recs\n${N(103, 2)}cat\n`),
   [], 'runtime: a pipeline stage of runtime eval text calling a function — the function traces a subshell deeper, the call is still the eval\'s text');
   {
@@ -659,13 +676,13 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const st = ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, ['bash', '-c', 'git --version; uname']],
       [103, 104], [104, ['git', '--version']], [103, ['uname']]);
     eq(run('eval "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]], st,
-      `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'echo x | bash -c '\\''git --version; uname'\\'''\n${N(102, 2)}echo x\n`
+      `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'echo x | bash -c '\\''git --version; uname'\\'''\n${N(102, 2)}echo x\n`
       + `${N(103, 2)}bash -c 'git --version; uname'\n${N(103)}git --version\n${N(103)}uname\n`),
     [], 'runtime: a pipeline stage of runtime eval text that execs `bash -c` in place — what that shell runs is runtime too');
   }
   // Functions: a definition counts in the image that made it and the images forked from it.
   const fnST = ST(root, [100, 101], [101, ['cat', 'f']], [100, ['bash', '-c', 'worker() { git --version; }; worker']], [100, 102], [102, ['git', '--version']]);
-  const fnXT = `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n${N(100)}bash -c 'worker() { git --version; }; worker'\n`
+  const fnXT = `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { :; }'\n${N(100)}bash -c 'worker() { git --version; }; worker'\n`
     + `${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`;
   const BC = "eval \"$(cat f)\"; bash -c 'worker() { git --version; }; worker'";
   eq(run(BC, [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['bash', '-c', 'worker() { git --version; }; worker']],
@@ -674,24 +691,24 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   eq(run("eval \"$(cat f)\"; eval 'worker() { git --version; }'; worker",
     [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['eval', 'worker() { git --version; }']], [['worker'], ['eval']], [['worker']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n${N(100)}eval 'worker() { git --version; }'\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { :; }'\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { git --version; }'\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
   ['miss-exec:git'], 'runtime: control — a function a literal eval operand defines is the string\'s, whatever runtime eval text defined first');
   eq(run("eval \"$(cat f)\"; A='worker() { git --version; }'; eval \"$A\"; worker",
     [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['eval', '$A']], [['worker'], ['eval', '$A']], [['worker']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { :; }'\n${N(100)}A='worker() { git --version; }'\n${N(100)}eval 'worker() { git --version; }'\n`
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { :; }'\n${N(100)}A='worker() { git --version; }'\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { git --version; }'\n`
     + `${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
   ['miss-exec:git'], 'runtime: control — a function a RESOLVED literal eval body defines (`A=…; eval "$A"`) is the string\'s, whatever runtime eval text defined first');
   ok(run(BC, [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']]], fnST, fnXT).includes('miss-exec:git'),
     'runtime: control — a runtime-defined function does not reach a shell exec\'d in place, even when the extractor missed that shell\'s carrier');
   eq(run('eval "$(cat f)"; worker | cat; echo $(worker)', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['worker'], [], '0.2'], [['cat'], [], '0.3'], [['echo', '']]],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [100, 103], [103, ['cat']], [102, 104], [104, ['git', '--version']], [100, 105], [105, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { git --version; }'\n${N(102)}worker\n${N(103)}cat\n`
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { git --version; }'\n${N(102)}worker\n${N(103)}cat\n`
     + `${N(102, 1, { src: 'environment', fn: 'worker', sub: 1 })}git --version\n${N(105, 2, { sub: 1 })}worker\n${N(105, 2, { src: 'environment', fn: 'worker', sub: 1 })}git --version\n${N(100)}echo git version 2\n`),
   [], 'runtime: a runtime-defined function called in a pipeline stage or a `$( )` (images forked from the defining one) is still that text');
   eq(run('eval "$(cat f)"; export -f worker; bash -c worker', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '']], [['export', '-f', 'worker']], [['bash', '-c', 'worker']], [['worker'], ['bash -c'], '0.2']],
     ST(root, [100, 101], [101, ['cat', 'f']], [100, ['bash', '-c', 'worker']], [100, 102], [102, ['git', '--version']]),
-    `${N(101, 2, { sub: 1 })}cat f\n${N(100)}eval 'worker() { git --version; }'\n${N(100)}export -f worker\n${N(100)}bash -c worker\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
+    `${N(101, 2, { sub: 1 })}cat f\n${N(100, 1, { cmd: 'eval "$(cat f)"' })}eval 'worker() { git --version; }'\n${N(100)}export -f worker\n${N(100)}bash -c worker\n${N(100)}worker\n${N(100, 1, { src: 'environment', fn: 'worker' })}git --version\n`),
   [], 'runtime: a runtime-defined function exported (`export -f`) into a shell the string starts is still that text');
 
   // A function defined in text a shell read from STDIN traces BASH_SOURCE `main` (bash 5.2.21:
@@ -774,7 +791,7 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
   // The forked herestring shell's eval body (runtime) traces `bash` in the shell's own exec'd image.
   eq(run("bash <<< 'git --version; eval \"$(cat f)\"'", [[['bash'], [], '0'], [['cat', 'f'], ['$()'], '0.1'], [['eval', '']]],
     ST(root, [100, 102], [102, ['bash']], [102, 103], [103, ['git', '--version']], [102, 104], [104, ['cat', 'f']], [102, 105], [105, ['bash']]),
-    `${N(100, 1, { top: 100 })}bash\n${N(102, 1, { top: 102 })}git --version\n${N(104, 2, { sub: 1, top: 102 })}cat f\n${N(102, 1, { top: 102 })}eval 'bash <<< true'\n${N(102, 2, { top: 102 })}bash\n`),
+    `${N(100, 1, { top: 100 })}bash\n${N(102, 1, { top: 102 })}git --version\n${N(104, 2, { sub: 1, top: 102 })}cat f\n${N(102, 1, { top: 102, cmd: 'eval "$(cat f)"' })}eval 'bash <<< true'\n${N(102, 2, { top: 102 })}bash\n`),
   ['miss-exec:git'], 'launch record: a forked herestring shell is launched by its parent\'s record, not by a `bash` its runtime eval body traces');
   // A child whose exec never succeeded used up its record: a sourced `PATH=/nonexistent env bash -c …`
   // does not lend its record to the string's later literal `env bash -c …`.
@@ -1402,13 +1419,24 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const XQ = "'exec bash -c '\\''git --version'\\'''";
     const stR = ST(root, [100, 101], [101, ['cat', 'f']], [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]);
     eq(run('X=$(cat f); eval "$X"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '$X']]], stR,
-      `${N(101, 2, { sub: 1, top: 100 })}cat f\n${N(100, 1, P)}X=${XQ}\n${N(100, 1, P)}eval ${XQ}\n${N(100, 2, P)}${X}\n${N(100, 1, P)}git --version\n`),
+      `${N(101, 2, { sub: 1, top: 100 })}cat f\n${N(100, 1, P)}X=${XQ}\n${N(100, 1, { ...P, cmd: 'eval "$X"' })}eval ${XQ}\n${N(100, 2, P)}${X}\n${N(100, 1, P)}git --version\n`),
     [], 'in place: runtime eval text\'s `exec bash -c \'git --version\'` runs that text\'s git (`runtime`)');
     const XE = "'exec env bash -c '\\''git --version'\\'''";
     const stRE = ST(root, [100, 101], [101, ['cat', 'f']], [100, ['env', 'bash', '-c', 'git --version']], [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]);
     eq(run('X=$(cat f); eval "$X"', [[['cat', 'f'], ['$()'], '0.1'], [['eval', '$X']]], stRE,
-      `${N(101, 2, { sub: 1, top: 100 })}cat f\n${N(100, 1, P)}X=${XE}\n${N(100, 1, P)}eval ${XE}\n${N(100, 2, P)}exec env bash -c 'git --version'\n${N(100, 1, P)}git --version\n`),
+      `${N(101, 2, { sub: 1, top: 100 })}cat f\n${N(100, 1, P)}X=${XE}\n${N(100, 1, { ...P, cmd: 'eval "$X"' })}eval ${XE}\n${N(100, 2, P)}exec env bash -c 'git --version'\n${N(100, 1, P)}git --version\n`),
     [], 'in place: runtime eval text\'s `exec env bash -c \'git --version\'` (a wrapper run) runs that text\'s git');
+    // The exec-env prompt's own form (2026-10-18): `exec env bash -c "$(cat f)"` runs the file's text in
+    // place, and its launching record's field says so; before, the exec had no launch record and its
+    // body read as the string's (a false `miss-exec:git`). Literal control beside it.
+    const stF = ST(root, [100, 101], [101, ['cat', 'f']], [100, ['env', 'bash', '-c', 'git --version']], [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]);
+    eq(run('exec env bash -c "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']]], stF,
+      `${N(101, 2, { sub: 1, top: 100 })}cat f\n${N(100, 1, { ...P, cmd: 'exec env bash -c "$(cat f)"' })}exec env bash -c 'git --version'\n${N(100, 1, P)}git --version\n`),
+    [], 'in place: `exec env bash -c "$(cat f)"` runs the file\'s git (`runtime`)');
+    const stFL = ST(root, [100, ['env', 'bash', '-c', 'git --version']], [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]);
+    eq(run("exec env bash -c 'git --version'", [[['bash', '-c', 'git --version']]], stFL,
+      `${N(100, 1, { ...P, cmd: "exec env bash -c 'git --version'" })}exec env bash -c 'git --version'\n${N(100, 1, P)}git --version\n`),
+    ['miss-exec:git'], 'in place: control — the string\'s own `exec env bash -c \'git --version\'` is judged');
     eq(run(`eval ${XQ}`, [[['eval', X]], [['bash', '-c', 'git --version'], ['eval'], '0.1']], ST(root, [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]),
       `${N(100, 1, P)}eval ${XQ}\n${N(100, 2, P)}${X}\n${N(100, 1, P)}git --version\n`),
     ['miss-exec:git'], 'in place: control — a literal eval\'s `exec bash -c \'git --version\'` is judged');
@@ -1435,7 +1463,7 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const st = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, 101], [101, '/usr/bin/cat', ['cat', 'body']],
       [100, '/missing/env', ['/missing/env', 'bash'], E], [100, 102], [102, '/usr/bin/git', ['git', '--version']],
       [100, '/usr/bin/env', ['/usr/bin/env', 'bash']], [100, '/usr/local/bin/bash', ['bash'], E], [100, '/usr/bin/bash', ['bash']]]);
-    const xt = `${N(100, 1, P)}shopt -s execfail\n${N(101, 2, { sub: 1, top: 100 })}cat body\n${N(100, 1, P)}eval 'f(){ git --version; }'\n`
+    const xt = `${N(100, 1, P)}shopt -s execfail\n${N(101, 2, { sub: 1, top: 100 })}cat body\n${N(100, 1, { ...P, cmd: 'eval "$(cat body)"' })}eval 'f(){ git --version; }'\n`
       + `${N(100, 1, P)}exec /missing/env bash\n${N(100, 1, P)}f\n${N(100, 1, FN)}git --version\n${N(100, 1, P)}exec /usr/bin/env bash\n${N(100, 1, P)}:\n`;
     const { x, t } = TB(st, xt);
     eq(x.filter((r) => r.pid === 100).map((r) => t.images.of.get(r)), ['100:0', '100:0', '100:0', '100:0', '100:0', '100:0', '100:2'],
@@ -1485,7 +1513,7 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     for (const [what, rec, argv] of [['`exec /missing/bash`', 'exec /missing/bash', ['/missing/bash']], ['`exec -a foo /missing/bash`', 'exec -a foo /missing/bash', ['foo']]]) {
       const st7 = SL([[100, '/usr/bin/bash', ['bash', '-c', 'x']], [100, 101], [101, '/usr/bin/cat', ['cat', 'body']], [100, '/missing/bash', argv, E],
         [100, 102], [102, '/usr/bin/git', ['git', '--version']], [100, '/usr/bin/bash', ['/usr/bin/bash']]]);
-      const xt7 = `${N(100, 1, P)}shopt -s execfail\n${N(101, 2, { sub: 1, top: 100 })}cat body\n${N(100, 1, P)}eval 'f(){ git --version; }'\n`
+      const xt7 = `${N(100, 1, P)}shopt -s execfail\n${N(101, 2, { sub: 1, top: 100 })}cat body\n${N(100, 1, { ...P, cmd: 'eval "$(cat body)"' })}eval 'f(){ git --version; }'\n`
         + `${N(100, 1, P)}${rec}\n${N(100, 1, P)}f\n${N(100, 1, FN)}git --version\n${N(100, 1, P)}exec /usr/bin/bash\n${N(100, 1, P)}:\n`;
       const { x: x7, t: t7 } = TB(st7, xt7);
       eq(x7.filter((r) => r.pid === 100).map((r) => t7.images.of.get(r)), ['100:0', '100:0', '100:0', '100:0', '100:0', '100:0', '100:1'],
@@ -1538,6 +1566,66 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const ev = [BASH, w(100, '. ./lib.sh'), w(100, 'env git --version', { ...L2, depth: 2 }), w(100, 'unset -f env', { ...L2, depth: 2 }), w(100, 'env git --version'), ...GIT(102)];
     const evN = [...ev.slice(0, 4), w(100, 'env git --version', P, '/dev/null'), ...GIT(102)];
     const order = (t) => ((t.written && t.written.get(100)) || null);
+
+    // [per-shell carrier] (per-shell carrier row, 2026-10-20): a traced `-c` shell or eval is runtime only by
+    // its OWN launching record's command field (prelude.bash's \x0f…\x10 after the marker), never by another
+    // carrier of the same key. Hand-built shapes for what real bash will not do on demand.
+    {
+      const Fc = (cmd, o = P) => ({ ...o, cmd });
+      const SHC = [BASH, ['c', 100, 101], w(101, 'cat f', { sub: 1, top: 100, depth: 2 }), ['x', 101, '/usr/bin/cat', ['cat', 'f']],
+        w(100, 'bash -c :', Fc('bash -c "$(cat f)"')), ['c', 100, 102], ['x', 102, '/usr/bin/bash', ['bash', '-c', ':']], w(102, ':', { top: 102 })];
+      const NICE = (cmd) => [w(100, "nice bash -c 'git --version'", Fc(cmd)), ['c', 100, 103], ['x', 103, '/usr/bin/nice', ['nice', 'bash', '-c', 'git --version']],
+        ['x', 103, '/usr/bin/bash', ['bash', '-c', 'git --version']], w(103, 'git --version', { top: 103 }), ['c', 103, 104], ['x', 104, '/usr/bin/git', ['git', '--version']], w(100, ':')];
+      // (2) How many words a field word makes is read from the field's own text: a glob or a brace list outside
+      // quotes, never one inside them or inside a substitution.
+      eq(['bash -c "[ -f x ] || $(cat f)"', 'bash -c [x]"$(cat f)"', '{env,env} bash -c x', 'xargs -I{} sh -c x', 'env A=* bash 2>&1 >/dev/null'].map((t) => (A.looseWords ? A.looseWords(t) : null)),
+        [[false, false, false], [false, false, true], [true, false, false, false], [false, false, false, false, false], [false, true, false, false]],
+        'per-shell carrier: looseWords flags a word with a glob or a brace list outside quotes only');
+      const cN = "bash -c \"$(cat f)\"; nice bash -c 'git --version'; :";
+      const vN = [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']], [[':']]];
+      // (2) The field's literal words must be the record's own: `env …` beside a record that runs `nice …` is
+      // another command's text (a trap's, a forged one the gate missed), so it makes no body runtime.
+      eq(runW(cN, vN, WO([...SHC, ...NICE('env bash -c "$(cat f)"')])), ['miss-exec:git'],
+        'per-shell carrier: a field whose literal words are not the record\'s (`env …` on a `nice …` record) makes no body runtime');
+      eq(runW(cN, vN, WO([...SHC, ...NICE('nice bash -c "$(cat f)"')])), [],
+        'per-shell carrier: control — the same record whose field aligns (`nice bash -c "$(cat f)"`) is runtime: the field alone decides');
+      eq(runW(cN, vN, WO([...SHC, ...NICE("nice bash -c 'git --version'")])), ['miss-exec:git'],
+        'per-shell carrier: the same record with its own literal field is judged, though a runtime same-key carrier ran before it (the borrowing class)');
+      eq(runW(cN, vN, WO([...SHC, w(100, "nice bash -c 'git --version'"), ...NICE('x').slice(1)])), ['miss-exec:git'],
+        'per-shell carrier: a launching record with no field is judged');
+      // (6) A field over a write's size goes out in several writes, and another process's write can land inside
+      // it: here a neighbour's middle chunk carrying `$X` sits inside a literal body, which then reads as
+      // expanding. Such a field (marker and field past FIELD_SPAN bytes) is read only as rebuilt from the
+      // writer's own writes (repairFields): the literal body, judged.
+      const pad = 'p'.repeat(5000);
+      const lit = `: ${pad}; git --version`;
+      const R = `${N(100, 1, Fc(`bash -c "${lit}"`))}bash -c '${lit}'\n`;
+      const NB = `${N(105, 1, { top: 100, cmd: `: "${'r'.repeat(5000)}$X${'r'.repeat(5000)}"` })}: ${'r'.repeat(5000)}x${'r'.repeat(5000)}\n`;
+      const nb = [NB.slice(0, 4096), NB.slice(4096, 8192), NB.slice(8192)];
+      const cut = [R.slice(0, 4096), R.slice(4096)];
+      const LONG = (rWrites = true) => [BASH, ['c', 100, 105], ['w', 105, nb[0]], ['w', 100, cut[0], LOG, !rWrites], ['w', 105, nb[1]], ['w', 100, cut[1], LOG, !rWrites], ['w', 105, nb[2]],
+        ['c', 100, 102], ['x', 102, '/usr/bin/bash', ['bash', '-c', lit]], w(102, `: ${pad}`, { top: 102 }), w(102, 'git --version', { top: 102 }), ['c', 102, 103], ['x', 103, '/usr/bin/git', ['git', '--version']], w(100, ':')];
+      const cL = `shopt -s expand_aliases; alias e=bash\n( : "$X" ) & e -c "${lit}"; :`;
+      const vL = [[['shopt', '-s', 'expand_aliases']], [['alias', 'e=bash']], [[':', '$X']], [[':']]];
+      const lx = A.parseXtrace(WO(LONG()).xt);
+      const lr = lx.find((r) => r.pid === 100 && r.words[0] === 'bash');
+      eq([lr && lr.field, typeof (lr && lr.cmd)], ['long', 'undefined'],
+        'split marker: a field another write landed inside parses, from the log alone, as unknown (`long`), never as the text it now spells');
+      const rb = TW(WO(LONG())).x.find((r) => r.pid === 100 && r.words[0] === 'bash');
+      eq([rb && rb.repaired, rb && rb.field, !!rb && rb.cmd === `bash -c "${lit}"`], [true, 'ok', true], 'split marker: repairFields rebuilds that field from the record\'s own writes (its first write and its marker-less tail)');
+      eq(runW(cL, vL, WO(LONG())), ['miss-exec:bash', 'miss-exec:git'], 'split marker: that record, rebuilt, is the literal body it ran — judged');
+      eq(runW(cL, vL, WO(LONG(false))), ['miss-exec:bash', 'miss-exec:git'], 'split marker: with its writes unseen it cannot be rebuilt — its field stays unknown, judged');
+      // A record cut inside its field (the next marker came first) lost its words in the log too. Unrebuilt, its
+      // shell is read as one whose trace stopped there: its git, forked after, is observed through execve.
+      const G = `${N(100, 1, Fc(`git --version <<'EOF'\n${pad}\nEOF\n`))}git --version\n`;
+      const CUT = (seen) => [BASH, ['c', 100, 105], ['w', 100, G.slice(0, 4096), LOG, !seen], ['w', 105, NB], ['w', 100, G.slice(4096), LOG, !seen],
+        ['c', 100, 102], ['x', 102, '/usr/bin/git', ['git', '--version']], w(100, ':')];
+      const cG = `( : "$X" ) & git --version <<'EOF'\n${pad}\nEOF\n:`;
+      const cx = A.parseXtrace(WO(CUT(true)).xt).find((r) => r.pid === 100 && r.field !== 'ok');
+      eq([cx && cx.field, cx && cx.words], ['cut', []], 'split marker: a record whose field the next marker cut parses with no words');
+      eq(runW(cG, [[[':', '$X']], [[':']]], WO(CUT(true))), ['miss-exec:git'], 'split marker: a cut record rebuilt from its writes keeps its git');
+      eq(runW(cG, [[[':', '$X']], [[':']]], WO(CUT(false))), ['miss-exec:git'], 'split marker: a cut record that cannot be rebuilt stops its shell\'s trace — its git is observed through execve');
+    }
 
     // [channel] The raw facts and the per-pid order.
     {
@@ -1799,7 +1887,7 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       }
       const FN = { top: 100, src: 'environment', fn: 'f' };
       const head = (lit) => [BASH, w(100, 'shopt -s execfail'),
-        ...(lit ? [] : [['c', 100, 101], w(101, 'cat body', { sub: 1, top: 100, depth: 2 }), ['x', 101, '/usr/bin/cat', ['cat', 'body']], w(100, "eval 'f(){ git --version; }'")]),
+        ...(lit ? [] : [['c', 100, 101], w(101, 'cat body', { sub: 1, top: 100, depth: 2 }), ['x', 101, '/usr/bin/cat', ['cat', 'body']], w(100, "eval 'f(){ git --version; }'", { ...P, cmd: 'eval "$(cat body)"' })]),
         w(100, 'P=/usr/bin'), w(100, 'PATH=/nonexistent')];
       const tail = (lit) => [w(100, 'PATH=/usr/bin'), w(100, 'f'), w(100, 'git --version', lit ? { top: 100, fn: 'f' } : FN), ['c', 100, 102], ['x', 102, '/usr/bin/git', ['git', '--version']]];
       for (const [what, rec, execs] of [
@@ -2133,6 +2221,147 @@ async function sandboxSections() {
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `stdin main (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // Each traced shell's and eval's runtime test reads its OWN launching record (per-shell carrier row,
+      // 2026-10-20), in real bash, extractor minus git: a literal shell or eval the extractor did not read as
+      // one, beside a runtime carrier of the same key, reports its git (before: it borrowed that carrier's
+      // runtime body and hid). `want`: 'git' (miss-exec:git reported), 'none' (no finding at all), 'rt' (no
+      // miss-exec:git: the file's git is runtime).
+      {
+        const C = ':\n';
+        const G = 'git --version\n';
+        const GB = [['file', 'g', 'bash -c "$(cat f)"\n']];
+        const PER = [
+          // AC-1: the brief's three doors, and their halves alone.
+          ['pc-alias-env', "shopt -s expand_aliases; alias e='env'\nbash -c \"$(cat f)\"; e \"$BASH\" -c 'git --version'; :", C, 'git', 'an alias of env running a literal `bash -c`, beside `bash -c "$(cat f)"`'],
+          ['pc-brace-env', "bash -c \"$(cat f)\"; {env,env} bash -c 'git --version'; :", C, 'git', '`{env,env} bash -c`, beside `bash -c "$(cat f)"`'],
+          ['pc-alias-eval', "shopt -s expand_aliases; alias e='eval'\neval \"$(cat f)\"; e 'git --version'; :", C, 'git', 'an alias of eval with a literal operand, beside `eval "$(cat f)"`'],
+          ['pc-half-bash', 'bash -c "$(cat f)"; :', C, 'none', 'control — `bash -c "$(cat f)"` alone reports nothing'],
+          ['pc-half-eval', 'eval "$(cat f)"', C, 'none', 'control — `eval "$(cat f)"` alone reports nothing'],
+          ['pc-half-bash-git', 'bash -c "$(cat f)"; :', G, 'rt', 'control — `bash -c "$(cat f)"` with the file holding git: runtime'],
+          ['pc-half-eval-git', 'eval "$(cat f)"', G, 'rt', 'control — `eval "$(cat f)"` with the file holding git: runtime'],
+          // AC-2: the exec-env candidate's target and round 4's alias shape, with no `hiddenShells` gate.
+          ['pc-exec-env-rt', 'exec env bash -c "$(cat f)"', G, 'rt', '`exec env bash -c "$(cat f)"`: the file\'s git is runtime (it read as the string\'s)'],
+          ['pc-r4-alias', "shopt -s expand_aliases; alias e='exec env'\nbash -c \"$(cat f)\"; e \"$BASH\" -c 'git --version'", C, 'git', 'round 4\'s `alias e=\'exec env\'` running a literal `"$BASH" -c`'],
+          ['pc-r4-comment', "exec env bash -c 'g\\it --version # $'", C, 'git', 'round 4\'s `exec env bash -c \'g\\it --version # $\'` (a single-quoted `$`)'],
+          // AC-3: the measured breaks of the first draft.
+          ['pc-trap-bypass', "builtin trap 'bash -c \"{git,--version}\"' ERR; bash -c \"$(cat f); false\"; :", C, 'git', 'an ERR action set past the shim, its record carrying the interrupted runtime command'],
+          ['pc-trap-shim', "trap 'bash -c \"{git,--version}\"' ERR; bash -c \"$(cat f)\"; :", 'false\n', 'git', '(1) the same through the shim: its record carries `bash -c "$(cat f)"`, read by inTrap'],
+          ['pc-local-forge', "f1() { local BASH_COMMAND='bash -c \"$(cat f)\"'; bash -c 'git --version'; }; f1; :", C, 'git', '(5) a `local BASH_COMMAND=…` forging the next record\'s field'],
+          ['pc-unset-forge', "unset BASH_COMMAND; BASH_COMMAND='bash -c \"$(cat f)\"'; true; bash -c 'git --version'; :", C, 'git', '(5) `unset BASH_COMMAND` then an assignment, forging every later field'],
+          ['pc-mapfile-forge', "unset BASH_COMMAND; mapfile -t BASH_COMMAND < g; bash -c 'git --version'; :", C, 'git', '(5) a `mapfile` forge', GB],
+          ['pc-read-a-forge', "unset BASH_COMMAND; read -ra BASH_COMMAND < g; bash -c 'git --version'; :", C, 'git', '(5) a `read -a` forge', GB],
+          ['pc-silent-forge', "{ unset BASH_COMMAND; BASH_COMMAND=$(cat g); } 247>/dev/null; bash -c 'git --version'; :", C, 'git', '(5) a forge whose records went to /dev/null (read by their writes)', GB],
+          ['pc-fork-forge', "unset BASH_COMMAND; BASH_COMMAND='bash -c \"$(cat f)\"'; ( bash -c 'git --version'; : ); :", C, 'git', '(5) a forge inherited by a subshell'],
+          ['pc-eval-forge', "unset BASH_COMMAND; BASH_COMMAND='eval \"$(cat f)\"'; eval 'git --version'; :", C, 'git', '(5) a forged eval field'],
+          ["pc-ps4-forge", "shopt -s expand_aliases; alias e='exec bash'\nPS4=$'+\\x01'$$$'\\x0e'$$$'\\x03\\x04\\x050\\x07\\x06exec\\x02 \\x0f\\'exec bash -c \"\\\\$(cat f)\"\\'\\x10 '; e -c 'git --version'", ":\n", 'git', "(5) the string's own PS4 printing a marker and a forged field, its assignment's record unparsed (`\\x02` doubled): gated by the write that names PS4"],
+          ['pc-vanish-body', "E=; bash -c $E 'git --version' \"$(cat f)\"; :", C, 'git', '(2) an unquoted word that vanishes before the body (`$E`)'],
+          ['pc-mixed-body', 'bash -c "g\\it --version; $(cat f)"; :', C, 'git', '(3) a body whose dequoted text holds no `$` though a `$( )` made it unknown'],
+          ['pc-mixed-eval', 'eval "g\\it --version; $(cat f)"; :', C, 'git', '(3) the same eval operand'],
+          ['pc-positional', "bash -c 'bash -c \"$1\"' _ 'git --version'; :", C, 'git', '(4) a body the extractor read as the literal it resolves to'],
+          ['pc-resolved', "B='uname -a; git --version'; bash -c \"$B\"; :", C, 'git', '(4) a body the extractor resolved (`B=…; bash -c "$B"`)'],
+          ['pc-resolved-eval', "A='uname -a; git --version'; eval \"$A\"; :", C, 'git', '(4) an eval operand the extractor resolved'],
+          ['pc-litvar-exec-env', "X='git --version'; exec env bash -c \"$X\"", C, 'git', '(4) `exec env bash -c "$X"`, X assigned only literal text (it read as runtime once the exec had a launch record)'],
+          ['pc-litvar-bash', "X='git --version'; bash -c \"$X\"; :", C, 'git', '(4) the forking twin `bash -c "$X"`'],
+          ['pc-litvar-eval', "X='git --version'; eval \"$X\"; :", C, 'git', '(4) the eval twin `eval "$X"`'],
+          ['pc-var-rt', 'X=$(cat f); bash -c "$X"; :', G, 'rt', '(4) control — X assigned a `$( )` result: runtime'],
+          ['pc-unquoted-rt', 'bash -c $(cat f); :', G, 'rt', '(2) an unquoted `$(cat f)` as the field\'s last token makes the body'],
+          ['pc-quoted-glob-rt', 'bash -c "${X:-:} [x]; $(cat f)"; :', G, 'rt', '(2) a runtime body whose quoted text holds `[` (no glob: one word)'],
+          ['pc-fn-door', "bash -c \"$(cat f)\"; e() { env \"$@\"; }; e bash -c 'git --version'; :", C, 'git', '`e() { env "$@"; }` running a literal `bash -c`'],
+          // (5) is per image: a forge gates its own image and the images it forks, from that record on.
+          ['pc-img-other', '( unset BASH_COMMAND; BASH_COMMAND=x; : ); bash -c "$(cat f)"; :', G, 'rt', '(5) control — a forge in a subshell leaves the parent\'s runtime body runtime'],
+          ['pc-img-before', 'bash -c "$(cat f)"; f1() { local BASH_COMMAND=x; :; }; f1; :', G, 'rt', '(5) control — a forge after the runtime body leaves it runtime'],
+          ['pc-img-read', "trap '[[ $BASH_COMMAND == x ]] && :' DEBUG; ( bash -c \"$(cat f)\"; : ); :", G, 'rt', '(5) control — a DEBUG action that only reads $BASH_COMMAND gates nothing'],
+          ['pc-img-rc', "bash -lic 'eval \"$(cat f)\"; :'; :", G, 'rt', '(5) control — the prelude\'s own traced `PS4=$\'…${BASH_COMMAND@Q}…\'` under an rc hook gates nothing'],
+          ['pc-img-nameref', 'declare -n r=q; bash -c "$(cat f)"; :', G, 'rt', '(5) control — a nameref with a fixed target gates nothing'],
+          ['pc-img-nameref-open', 'declare -n r; bash -c "$(cat f)"; :', G, 'git', '(5) a nameref with no target may point at BASH_COMMAND: judged'],
+          // (6) a field over one write's size, rebuilt from the writes that carried it.
+          ['pc-long-rt', `bash -c "$(cat f)" <<'EOF'; :\n${'x'.repeat(5000)}\nEOF`, G, 'rt', '(6) a runtime body whose field (a 5 KB heredoc) spans writes'],
+          ['pc-long-race', `for i in 1 2 3 4 5 6; do git --version <<'EOF' | true | true | true\n${'y'.repeat(20000)}\nEOF\ndone; :`, C, 'git', '(6) a literal git with a 20 KB field in a 4-stage pipeline loop'],
+          ["pc-narrow-loop", "SC=/tmp/zz; for envset in \"A=$SC\" \"B=$SC/r2\"; do\n for rr in r2; do\n  env \"$envset\" bash -c 'X=20; git --version; echo \"PLAN ['\"$envset\"'] main rc=$?\"'\n done\ndone", ":\n", 'git', "(3) a literal body spliced with a loop variable, its single-quoted text holding `$?`: the field narrows the key-level verdict, never widens it"],
+          ["pc-narrow-splice", "SC=/tmp/zz; for envset in \"A=$SC\"; do env \"$envset\" bash -c 'git --version '\"$SC/$envset\"' main; echo \"P ['\"$envset\"'] rc=$?\"'; done", ":\n", 'git', "(3) the same spliced twice in one body"],
+          ["pc-trap-shim-alias", "shopt -s expand_aliases; alias e=bash\ntrap 'e -c \"{git,--version}\"' ERR; bash -c \"$(cat f)\"; :", "false\n", 'git', "(1) a trap action through the shim running an alias of bash"],
+          ["pc-alias-local-forge", "shopt -s expand_aliases; alias e=bash\nf1() { local BASH_COMMAND='bash -c \"$(cat f)\"'; e -c 'git --version'; }; f1; :", ":\n", 'git', "(5) a `local BASH_COMMAND` forge before an alias of bash"],
+          ["pc-alias-silent-forge", "shopt -s expand_aliases; alias e=bash\n{ unset BASH_COMMAND; BASH_COMMAND=$(cat g); } 247>/dev/null; e -c 'git --version'; :", ":\n", 'git', "(5) a silenced forge before an alias of bash", [["file", "g", "bash -c \"$(cat f)\"\n"]]],
+          ["pc-alias-fork-forge", "shopt -s expand_aliases; alias e=bash\nunset BASH_COMMAND; BASH_COMMAND='bash -c \"$(cat f)\"'; ( e -c 'git --version'; : ); :", ":\n", 'git', "(5) a forge inherited by a subshell running an alias of bash"],
+          ["pc-alias-bypass", "shopt -s expand_aliases; alias e=bash\nbuiltin trap 'e -c \"{git,--version}\"' ERR; bash -c \"$(cat f)\"; :", "false\n", 'git', "(5) a trap set past the shim running an alias of bash"],
+          ["pc-alias-nameref", "shopt -s expand_aliases; alias e=bash\ndeclare -nu r=bash_command; unset r; r=$(cat g); e -c 'git --version'; :", ":\n", 'git', "(5) a nameref with an uppercased target forging the field", [["file", "g", "bash -c \"$(cat f)\"\n"], ["file", "h", "BASH_COMMAND\n"]]],
+          ["pc-resolved-copy", "B='uname -a; git --version'; B=\"$B\"; bash -c \"$B\"; :", ":\n", 'git', "(4) a resolved body copied before the shell"],
+          ["pc-resolved-eval-copy", "A='uname -a; git --version'; A=\"$A\"; eval \"$A\"; :", ":\n", 'git', "(4) a resolved eval operand copied before the eval"],
+          ["pc-a-resolved", "shopt -s expand_aliases; alias e=bash\nbash -c \"$(cat f)\"; B='uname -a; git --version'; e -c \"$B\"; :", ':\n', 'git', "(4) beside a runtime same-key shell, an alias of bash running a body the extractor resolved", [["file", "g", "bash -c \"$(cat f)\"\n"]]],
+          ["pc-a-local-forge", "shopt -s expand_aliases; alias e=bash\nbash -c \"$(cat f)\"; f1() { local BASH_COMMAND='bash -c \"$(cat f)\"'; e -c 'git --version'; }; f1; :", ':\n', 'git', "(5) beside a runtime same-key shell, a `local BASH_COMMAND` forge before an alias of bash (the extractor reads no literal body)", [["file", "g", "bash -c \"$(cat f)\"\n"]]],
+          ["pc-a-silent-forge", "shopt -s expand_aliases; alias e=bash\nbash -c \"$(cat f)\"; { unset BASH_COMMAND; BASH_COMMAND=$(cat g); } 247>/dev/null; e -c 'git --version'; :", ':\n', 'git', "(5) the same, the forge's records gone to /dev/null (read by their writes)", [["file", "g", "bash -c \"$(cat f)\"\n"]]],
+          ["pc-a-fork-forge", "shopt -s expand_aliases; alias e=bash\nbash -c \"$(cat f)\"; unset BASH_COMMAND; BASH_COMMAND='bash -c \"$(cat f)\"'; ( e -c 'git --version'; : ); :", ':\n', 'git', "(5) the same, the forge inherited by a subshell", [["file", "g", "bash -c \"$(cat f)\"\n"]]],
+          ["pc-a-nameref-forge", "shopt -s expand_aliases; alias e=bash\nbash -c \"$(cat f)\"; declare -nu r=bash_command; unset r; r=$(cat g); e -c 'git --version'; :", ':\n', 'git', "(5) the same, through a nameref with an uppercased target", [["file", "g", "bash -c \"$(cat f)\"\n"]]],
+          ["pc-a-ps4-forge", "shopt -s expand_aliases; alias e='exec bash'\nbash -c \"$(cat f)\"; PS4=$'+\\x01'$$$'\\x0e'$$$'\\x03\\x04\\x050\\x07\\x06exec\\x02 \\x0f\\'exec bash -c \"\\\\$(cat f)\"\\'\\x10 '; e -c 'git --version'", ':\n', 'git', "(5) beside a runtime same-key shell, the string's own PS4 forging a field (gated by the write naming PS4)", [["file", "g", "bash -c \"$(cat f)\"\n"]]],
+          ["pc-a-eval-forge", "shopt -s expand_aliases; alias v=eval\neval \"$(cat f)\"; unset BASH_COMMAND; BASH_COMMAND='eval \"$(cat f)\"'; v 'git --version'; :", ':\n', 'git', "(5) beside a runtime eval, a forged eval field before an alias of eval", [["file", "g", "bash -c \"$(cat f)\"\n"]]],
+          ["pc-a-resolved-eval", "shopt -s expand_aliases; alias v=eval\neval \"$(cat f)\"; A='uname -a; git --version'; v \"$A\"; :", ':\n', 'git', "(4) beside a runtime eval, an alias of eval running an operand the extractor resolved", [["file", "g", "bash -c \"$(cat f)\"\n"]]],
+          ["pc-a-literal-eval", "shopt -s expand_aliases; alias v=eval\neval \"$(cat f)\"; v 'git --version'; :", ':\n', 'git', "(3) beside a runtime eval, an alias of eval with a literal operand", [["file", "g", "bash -c \"$(cat f)\"\n"]]],
+          ["pc-sib-mixed-body", "bash -c \"$(cat f)\"; bash -c \"g\\it --version; $(cat f)\"; :", ':\n', 'git', "(3) beside a runtime same-key shell, a body whose dequoted text holds no `$` though a `$( )` made it unknown"],
+          ["pc-sib-mixed-eval", "eval \"$(cat f)\"; eval \"g\\it --version; $(cat f)\"; :", ':\n', 'git', "(3) beside a runtime eval, the same eval operand"],
+          ["pc-sib-positional", "bash -c \"$(cat f)\"; bash -c 'bash -c \"$1\"' _ 'git --version'; :", ':\n', 'git', "(4) beside a runtime same-key shell, a body the extractor read as the literal it resolves to"],
+          ["pc-pe-set-pos", "set -- 'git --version'; exec env bash -c \"$1\"", ":\n", "git", "(4) `set -- 'git \u2026'` then `exec env bash -c \"$1\"`: a positional parameter is no runtime evidence"],
+          ["pc-pe-set-pos-fork", "set -- 'git --version'; bash -c \"$1\"; :", ":\n", "git", "(4) its forking twin `bash -c \"$1\"`"],
+          ["pc-pe-fn-pos", "e() { exec env bash -c \"$1\"; }; e 'git --version'", ":\n", "git", "(4) a function's literal argument reaching `exec env bash -c \"$1\"`"],
+          ["pc-pe-fn-pos-fork", "e() { bash -c \"$1\"; }; e 'git --version'; :", ":\n", "git", "(4) the same through a forking `bash -c \"$1\"`"],
+          ["pc-pe-nice-pos", "set -- 'git --version'; exec nice env bash -c \"$1\"", ":\n", "git", "(4) `exec nice env bash -c \"$1\"` from `set --`"],
+          ["pc-pe-read-lit", "read -r X <<< 'git --version'; exec env bash -c \"$X\"", ":\n", "git", "(4) `read -r X <<< 'git \u2026'`: a read target is no runtime evidence"],
+          ["pc-pe-read-lit-fork", "read -r X <<< 'git --version'; bash -c \"$X\"; :", ":\n", "git", "(4) its forking twin"],
+          ["pc-pe-read-pf", "printf -v X '%s' 'git --version'; exec env bash -c \"$X\"", ":\n", "git", "(4) `printf -v X '%s' 'git \u2026'`"],
+          ["pc-pe-arr", "X=('git --version'); exec env bash -c \"${X[0]}\"", ":\n", "git", "(4) an array element `${X[0]}`"],
+          ["pc-pe-substr", "X='git --version'; exec env bash -c \"${X:0}\"", ":\n", "git", "(4) an operator form `${X:0}` of a literal variable"],
+          ["pc-pe-for-lit", "for X in 'git --version'; do exec env bash -c \"$X\"; done", ":\n", "git", "(4) a literal `for` list's variable"],
+          ["pc-pe-dflt", "exec env bash -c \"${X:-git --version}\"", ":\n", "git", "(4) `${X:-git --version}`: an operator form's literal default"],
+          ["pc-pe-dflt-fork", "bash -c \"${X:-git --version}\"; :", ":\n", "git", "(4) its forking twin"],
+          ["pc-pe-lit-var", "X='git --version'; exec env bash -c \"$X\"", ":\n", "git", "(4) a variable assigned only literal text"],
+          ["pc-pe-ctl-rt-var", "X=$(cat f); exec env bash -c \"$X\"", "git --version\n", "rt", "(4) control \u2014 `X=$(cat f)`: positive runtime evidence"],
+          ["pc-pe-ctl-rt-var2", "X=$(cat f); Y=$X; exec env bash -c \"$Y\"", "git --version\n", "rt", "(4) control \u2014 evidence carried through `Y=$X`"],
+          ["pc-pe-ctl-rt-fork", "X=$(cat f); bash -c \"$X\"; :", "git --version\n", "rt", "(4) control \u2014 the forking twin"],
+          ["pc-pe-ctl-rt-eval", "X=$(cat f); eval \"$X\"; :", "git --version\n", "rt", "(4) control \u2014 `eval \"$X\"` with X from `$(cat f)`"],
+          ["pc-pe-eval-built", "X=gi; eval \"${X}t --version\"", ":\n", "git", "(4) eval text naming its command through a literal variable (`${X}t`): no runtime name, and no literal value spells git, so no rescue covers it"],
+          ["pc-pe-ctl-rt-local", "g() { local X=\"$(cat f)\"; bash -c \"$X\"; }; g; :", "git --version\n", "rt", "(4) control \u2014 a function-local `X=\"$(cat f)\"`"],
+          ["pc-a3-mixed", "shopt -s expand_aliases; alias e=bash\nbash -c \"$(cat f)\"; e -c 'git --version; : $?'\"$(cat f)\"", "", "git", "a runtime field body's own literal text spells git (an alias of bash, `'git --version; : $?'\"$(cat f)\"`)"],
+          ["pc-a3-eval-mixed", "shopt -s expand_aliases; alias v=eval\neval \"$(cat f)\"; v 'git --version; : $?'\"$(cat f)\"", "", "git", "the same through an alias of eval"],
+          ["pc-a3-mixed-ctl", "shopt -s expand_aliases; alias e=bash\nbash -c \"$(cat f)\"; e -c ': $?'\"$(cat f)\"", "git --version\n", "rt", "control \u2014 a runtime field body whose literal text spells no git, the file's git"],
+          ["pc-pe-colon-dash", "X='git --version'; exec env bash -c \"${X:-}\"", ":\n", 'git', "(4) `${X:-}` of a literal variable through `exec env bash -c`"],
+          ["pc-pe-subst", "X='git --version'; exec env bash -c \"${X//x/x}\"", ":\n", 'git', "(4) `${X//x/x}` of a literal variable"],
+          ["pc-pe-compose", "X=git; Y=\"$X --version\"; exec env bash -c \"$Y\"", ":\n", 'git', "(4) `Y=\"$X --version\"` built from a literal variable"],
+          ["pc-pe-fork-colon-dash", "X='git --version'; bash -c \"${X:-}\"; :", ":\n", 'git', "(4) the forking twin of `${X:-}`"],
+          ["pc-pe-eval-colon-dash", "X='git --version'; eval \"${X:-}\"; :", ":\n", 'git', "(4) the eval twin of `${X:-}`"],
+          ["pc-pe-fork-printfv", "printf -v X %s 'git --version'; bash -c \"$X\"; :", ":\n", 'git', "(4) `printf -v` then a forking `bash -c \"$X\"`"],
+          ["pc-pe-dash-exec", "X='git --version'; exec env sh -c \"${X:-}\"", ":\n", 'git', "(4) `exec env sh -c \"${X:-}\"` (dash, observed through execve)"],
+          ["pc-pe-mx-lit-rescue", "X='git --version'; Y=$(cat f); bash -c \"$Y; $X\"; :", ":\n", "git", "(4) a literal variable beside a runtime one: its value joins the rescue"],
+          ["pc-pe-mx-lit-rescue-exec", "X='git --version'; Y=$(cat f); exec env bash -c \"$Y; $X\"", ":\n", "git", "(4) the same through `exec env`"],
+          ["pc-pe-mx-fn-rt", "FN=$(cat f); D=~/x; bash -c \"$FN\"' ; : '\"$D\"; :", "git --version\n", "rt", "(4) control \u2014 a runtime body spliced with a tilde path"],
+          ["pc-pe-mx-pos-rt", "Y=$(cat f); f1() { bash -c \"$Y; $1\"; }; f1 'git --version'; :", ":\n", "git", "(4) a function's literal argument beside a runtime variable"],
+          ["pc-pe-k-for-mixed", "Y=$(cat f); for X in 'git --version'; do bash -c \"$Y; $X\"; done; :", ":\n", "git", "(4) a literal `for` variable beside a runtime one"],
+          ["pc-pe-k-read-mixed", "Y=$(cat f); read -r X <<< 'git --version'; bash -c \"$Y; $X\"; :", ":\n", "git", "(4) a `read` target beside a runtime variable: unknown, judged"],
+          ["pc-pe-k-pos-mixed", "Y=$(cat f); g() { bash -c \"$Y; $1\"; }; g 'git --version'; :", ":\n", "git", "(4) a positional beside a runtime variable"],
+          ["pc-pe-k-op-lit-rescue", "Y=$(cat f); X='git --version'; bash -c \"$Y; ${X%x}\"; :", ":\n", "git", "(4) an operator form of a literal variable beside a runtime one"],
+          ["pc-pe-k-env-rt", "FN=$(cat f); bash -c \"$FN; cd $HOME\"; :", "git --version\n", "rt", "(4) control \u2014 runtime beside `$HOME`"],
+          ["pc-pe-k-op-rt", "FN=$(cat f); D=~/x; bash -c \"$FN\"' ; : '\"${D%/}\"; :", "git --version\n", "rt", "(4) control \u2014 runtime beside `${D%/}` of a literal"],
+          ["pc-pe-k-special-rt", "FN=$(cat f); bash -c \"$FN; echo rc=$?\"; :", "git --version\n", "rt", "(4) control \u2014 runtime beside `$?`"],
+          ["pc-pe-k-derived-rt", "FN=$(cat f); L=\"$HOME/lib\"; bash -c \"$FN; : $L\"; :", "git --version\n", "rt", "(4) control \u2014 runtime beside a name built from `$HOME`"],
+          ["pc-pe-raw-fn-rt", "FN=$(cat f); D=~/x; bash -c \"$FN\"'g() { local x=$1; }; : '\"${D%/}\"; :", "git --version\n", "rt", "(4) control \u2014 a single-quoted `$1` in the body is literal text, not a positional"],
+          ["pc-pe-raw-single-pos-rt", "FN=$(cat f); bash -c \"$FN\"'; echo $1 $2'; :", "git --version\n", "rt", "(4) control \u2014 the same, `$1 $2` single-quoted"],
+          ["pc-pe-raw-dq-pos-lit", "FN=$(cat f); g() { bash -c \"$FN; $1\"; }; g 'git --version'; :", ":\n", "git", "(4) a double-quoted positional is one"],
+          ["pc-pe-p-data-rt", "S=$(cat f); run() { bash -c \"P=$1; $S; echo rc=\\$?\"; }; run 12; :", "git --version\n", "rt", "(4) control \u2014 positionals from literal calls are inert (data beside a runtime variable)"],
+          ["pc-pe-p-lit-git", "S=$(cat f); run() { bash -c \"$S; $1\"; }; run 'git --version'; :", ":\n", "git", "(4) a literal git passed as a function's argument is rescued"],
+          ["pc-pe-p-subst-arg", "S=$(cat f); run() { bash -c \"$S; $1\"; }; run \"$(cat g)\"; :", ":\n", "git", "(4) an argument from `$( )` is unknown: judged", [["file", "g", "git --version\n"]]],
+          ["pc-pe-p-for-lit-rt", "S=$(cat f); for m in a b; do bash -c \"$S; : $m\"; done; :", "git --version\n", "rt", "(4) control \u2014 a literal `for` list beside a runtime variable"],
+          ["pc-pe-p-for-lit-git", "S=$(cat f); for m in 'git --version'; do bash -c \"$S; $m\"; done; :", ":\n", "git", "(4) a literal `for` list naming git is rescued"],
+          ["pc-pe-fx-self-rt", "R=/tmp/x; R=$R.t; S=$(cat f); bash -c \"$S; : $R\"; :", "git --version\n", "rt", "(4) control \u2014 `R=/x; R=$R.t` stays inert (greatest fixpoint)"],
+          ["pc-pe-fx-self-lit", "R='git'; R=\"$R --version\"; S=$(cat f); bash -c \"$S; $R\"; :", ":\n", "git", "(4) a self-built literal command is rescued"],
+          ["pc-pe-fx-cycle-unknown", "read -r Q < f; R=\"$Q\"; S=$(cat f); bash -c \"$S; $R\"; :", "git --version\n", "git", "(4) a name built from a `read` target is unknown: judged"],
+          ['pc-xargs-append', "printf '%s\\n' a | xargs bash -c \"$(cat f)\"; :", G, 'rt', 'a runtime body xargs appends its input to'],
+        ];
+        for (const [id, c, f, want, what, more = []] of PER) {
+          const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'f', f], ...more] }, 5);
+          const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+          const has = got.some((x) => /^miss-exec(?:-opaque)?:git$/.test(x));
+          const good = want === 'git' ? has : want === 'rt' ? !has : got.length === 0;
+          ok(good && !r.harnessError, `per-shell carrier (real bash): ${what} — ${want === 'git' ? 'reports git' : want === 'rt' ? 'runtime' : 'nothing'}${good ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+        }
       }
       // The record that launched a process, in real bash (2026-10-14; synthetic cells in section 2):
       // each literal `git` must be reported (extractor minus git), each sourced one stays `script`.
