@@ -138,12 +138,13 @@ process.stdin.on('end', () => {
     withSegmentDiag('drift',      checkDrift(data)),
     withSegmentDiag('fleet',      readFleetFeed()),
     withSegmentDiag('watch',      readWatchHealth(data && data.session_id)),
+    withSegmentDiag('rnet',       readRecoveryNet()),     // recovery-net observer cache: fail-silent, not sigil-generating
     withSegmentDiag('skillPressure', readSkillPressure()),  // D-01/D-02/D-03: fail-silent, not sigil-generating
     withSegmentDiag('wslPressure',   readWslPressure()),    // wsl-pressure cadence alarm: fail-silent, not sigil-generating
     withSegmentDiag('wslProbeBroken', readWslProbeBroken()), // wsl-pressure PROBE-BROKEN (dead-monitor): fail-silent, not sigil-generating
     withSegmentDiag('claudeCapBypass', readClaudeCapBypass()), // claude-cap bypass (census flag): fail-silent, not sigil-generating
     withSegmentDiag('wslMonitor', readWslMonitorState()),   // wsl-stack producer-liveness: fail-silent, not sigil-generating
-  ]).then(([rendererR, gitInfoR, cacheAgeR, burnOutputR, firstPromptR, healthR, driftR, fleetR, watchR, skillPressureR, wslPressureR, wslProbeBrokenR, claudeCapBypassR, wslMonitorR]) => {
+  ]).then(([rendererR, gitInfoR, cacheAgeR, burnOutputR, firstPromptR, healthR, driftR, fleetR, watchR, rnetR, skillPressureR, wslPressureR, wslProbeBrokenR, claudeCapBypassR, wslMonitorR]) => {
     // Process each segment — fire the sigil + log if it threw, else pass-through.
     const ts = new Date().toISOString();
     function unwrap(result, fallback) {
@@ -177,6 +178,12 @@ process.stdin.on('end', () => {
     // omitted from sigilCount below so a (theoretically impossible) rejection
     // can't bump the meta-glyph either.
     const watchWarning   = unwrap(watchR,      () => '');
+    // recovery-net (2026-10-20) is fail-silent exactly like fleet / watch: its own try/catch
+    // returns { front: '', tail: '' } on ANY error, so the rejection arm does too (NOT a sigil),
+    // and it is omitted from sigilCount. An OBJECT because it feeds both the front (faults) and
+    // the red tail (fail events).
+    const rnet           = unwrap(rnetR,       () => ({ front: '', tail: '' }));
+    const rnetWarning    = rnet.front;
     // skillPressure is fail-silent (D-01): own try/catch → '' on ANY error.
     // Do NOT add to sigilCount — a `⚠ skillPressure?` sigil contradicts fail-silent.
     const skillPressureWarning = unwrap(skillPressureR, () => '');
@@ -257,6 +264,9 @@ process.stdin.on('end', () => {
     // watch:Nfail report upstream-watch checker health; `watch:?` when the cache
     // predates this CC process. Silent when healthy / error.
     if (watchWarning) front.push(watchWarning);
+    // Recovery net (2026-10-20, S5): `rnet:Nfault` — an enrolled repo's snapshot trigger is off or
+    // overridable. After watch: a cross-repo machinery signal like fleet and watch.
+    if (rnetWarning) front.push(rnetWarning);
     // Skill-pressure (D-03, R-05): fifth orange-208 front member. Aggregate token
     // ⚑N — silent at zero pressure. Order: drift → health → fleet → watch →
     // skill-pressure (local-session warnings precede cross-repo, then skill state).
@@ -292,6 +302,8 @@ process.stdin.on('end', () => {
       // NOT wslPressureWarning   — a LATCH over a frozen count, not a current reading.
       // NOT fleetWarning         — cross-repo convention drift (boundary held 2026-05-23).
       // NOT watchWarning         — cross-repo watch-checker health, its own channel.
+      // NOT rnetWarning          — cross-repo recovery-net wiring (2026-10-20), its own channel;
+      //                            its fail-event tail is kept out of health.tail for the same reason.
       // NOT skillPressureWarning — workflow backlog, not current session health.
     ];
     const metaGlyph = computeMetaGlyph(currentFaults, health.tail, sigilCount);
@@ -315,9 +327,12 @@ process.stdin.on('end', () => {
     // Prefer line 2 so it sits next to ccburn/GSD rather than crowding line 1.
     // Tail-health falls back to line 1 only when line 2 would otherwise be
     // empty (no ccburn, no GSD content).
-    if (health.tail) {
-      if (line2) line2 += ` \x1b[2m│\x1b[0m ${health.tail}`;
-      else       line1 += ` \x1b[2m│\x1b[0m ${health.tail}`;
+    // The recovery-net fail-event token (`⚠ rnet:Nfail`, red) joins the same tail; it is not
+    // passed to computeMetaGlyph above (see the NOT rnetWarning line).
+    const tailAll = [health.tail, rnet.tail].filter(Boolean).join(' ');
+    if (tailAll) {
+      if (line2) line2 += ` \x1b[2m│\x1b[0m ${tailAll}`;
+      else       line1 += ` \x1b[2m│\x1b[0m ${tailAll}`;
     }
 
     // Single-line collapse for narrow terminals (mobile termius/mosh/tmux):
@@ -589,6 +604,8 @@ function computeSegmentSigil(segmentName) {
 //                        a producer-side `pressureActive` field — filed, not dropped.
 //   fleet / watch /    — cross-repo and workflow-backlog signals, not this session's
 //   skillPressure        health. Boundary affirmed 2026-05-23; each is its own channel.
+//   rnet               — cross-repo recovery-net wiring and fail events (2026-10-20): machinery
+//                        state of other repos, not this session's; its own channel, same boundary.
 //
 // WHY THE INPUTS ARE SOURCE VALUES, NOT RENDERED TOKENS (load-bearing): composeWslFront()
 // SUPPRESSES probe-broken/cap-bypass when their producer is stale. Deriving glyph state
@@ -1585,6 +1602,39 @@ function readWatchHealth(sessionId) {
     return `\x1b[38;5;208m${tokens.join(' ')}\x1b[0m`;
   } catch {
     return '';
+  }
+}
+
+// Recovery-net tokens (2026-10-20, operator decision S5). Producer: cross-repo
+// scripts/fleet/recovery-net-observer.sh, the SessionStart child `recovery-net-observer`, which
+// rewrites ~/.cache/dhx/recovery-net.json on every run:
+//   { ts, enrolled, wired, fail_events_7d, trigger, faults: ["<repo>: <fault>", …] }
+// CRITICAL (orange 208, front-of-stack): `rnet:Nfault` when `faults` is non-empty — in an enrolled
+// repo the snapshot trigger is off or can be overridden (a non-local core.fsmonitor /
+// core.hooksPath, extensions.worktreeConfig left set, a trigger off its manifest digest; a non-ok
+// trigger is already in `faults` once a repo is wired). ADVISORY (red, line-2 tail):
+// `⚠ rnet:Nfail` when `fail_events_7d` > 0 — destructive git ops whose state was NOT saved. The
+// token only says "look"; the observer's once-per-change notice names the repos and the selftest.
+// FAIL-SILENT, the readFleetFeed rule: absent / unparseable / not an object → nothing, never a
+// `⚠ rnet?` sigil; a non-array `faults` or a non-integer / negative count reads as absent for that
+// field. No staleness gate: every SessionStart rewrites the file, and a last-known fault stays
+// visible (watch's rule). One synchronous read, no subprocess (D-14).
+// Probe: tests/probes/probe-statusline-recovery-net.js.
+const RNET_FILE = path.join(os.homedir(), '.cache', 'dhx', 'recovery-net.json');
+function readRecoveryNet() {
+  const none = { front: '', tail: '' };
+  try {
+    let s;
+    try { s = JSON.parse(fs.readFileSync(RNET_FILE, 'utf8')); } catch { return none; }
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return none;
+    const faults = Array.isArray(s.faults) ? s.faults.length : 0;
+    const fails = Number.isInteger(s.fail_events_7d) && s.fail_events_7d > 0 ? s.fail_events_7d : 0;
+    return {
+      front: faults > 0 ? `\x1b[38;5;208mrnet:${faults}fault\x1b[0m` : '',
+      tail: fails > 0 ? `\x1b[31m⚠ rnet:${fails}fail\x1b[0m` : '',
+    };
+  } catch {
+    return none;
   }
 }
 

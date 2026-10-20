@@ -307,6 +307,19 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 # stderr only. Probe: tests/probes/probe-git-version-observer-wiring.sh (runs THIS dispatcher
 # in bwrap). See docs/decisions.md 2026-10-19 git-version-observer wiring row.
 [ -e ~/.claude/dhx-tools/git-version-observer.sh ] && _dhx_child git-version-observer bash ~/.claude/dhx-tools/git-version-observer.sh < /dev/null || true
+# Recovery-net observer (2026-10-20, operator decision S5). cross-repo's Layer 2 snapshots
+# uncommitted work into refs/wip from a core.fsmonitor trigger that never fails a git command, so
+# its failures are silent by design. This observer reads them from outside: fail events per wired
+# repo over 7 days, and wiring faults on every enrolled repo (a non-local core.fsmonitor /
+# core.hooksPath, extensions.worktreeConfig left set, a trigger not root-owned or off its manifest
+# digest). Once per change for the worse, in an attended session, it prints a notice; every run
+# rewrites ~/.cache/dhx/recovery-net.json, which the statusline's `rnet:` tokens read. At most once
+# a day it launches the snapshot pruner detached. Cross-repo-owned
+# (scripts/fleet/recovery-net-observer.sh), provisioned into ~/.claude/dhx-tools/ — [ -e ] guard,
+# same shape as the line above; stdout is the deliverable and must NOT be redirected. Probe:
+# tests/probes/probe-recovery-net-observer-wiring.sh (runs THIS dispatcher in bwrap). See
+# docs/decisions.md 2026-10-20 recovery-net observer row.
+[ -e ~/.claude/dhx-tools/recovery-net-observer.sh ] && _dhx_child recovery-net-observer bash ~/.claude/dhx-tools/recovery-net-observer.sh < /dev/null || true
 # CC permission circuit-breaker DRIFT MONITOR (2026-09-04). Sibling to the version guard
 # above: that one asserts WHICH build runs; this one asserts that the build's bypass-immune
 # registry and permission reducer still match config/cc-circuit-breakers.txt. It exists

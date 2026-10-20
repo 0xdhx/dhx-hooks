@@ -87,8 +87,9 @@ const pushed = [...src.matchAll(/if\s*\(([A-Za-z_$][\w$.]*)\)\s*front\.push\(/g)
 
 const contributors = [...new Set([...wslMembers, ...pushed])];
 
-check('§1 front contributors discovered from source (expect 9)',
-  contributors.length === 9,
+// 10 since 2026-10-20: rnetWarning (the recovery-net faults token), excluded below.
+check('§1 front contributors discovered from source (expect 10)',
+  contributors.length === 10,
   `found ${contributors.length}: ${contributors.join(', ')}`);
 
 // The classification site: the `currentFaults` array literal plus its `// NOT <id>` lines.
@@ -117,8 +118,8 @@ for (const c of contributors) {
 // The ruling itself, pinned by identity so a future edit can't quietly flip a member.
 check('§1 wslPressureWarning (the durable trip LATCH) is excluded',
   excluded.includes('wslPressureWarning'));
-check('§1 the three cross-repo/backlog members are excluded',
-  ['fleetWarning', 'watchWarning', 'skillPressureWarning'].every(m => excluded.includes(m)),
+check('§1 the four cross-repo/backlog members are excluded',
+  ['fleetWarning', 'watchWarning', 'rnetWarning', 'skillPressureWarning'].every(m => excluded.includes(m)),
   `excluded = ${excluded.join(', ')}`);
 check('§1 the three current-fault wsl/seam members are included',
   ['wslMonitor.token', 'wslProbeBrokenWarning', 'claudeCapBypass.fault'].every(m => included.includes(m)),
