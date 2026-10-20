@@ -481,7 +481,7 @@ check-attr check-ignore check-mailmap check-ref-format checkout checkout--worker
 checkout-index cherry cherry-pick clean clone column commit commit-graph commit-tree config
 count-objects credential credential-cache credential-cache--daemon credential-store
 describe diagnose diff diff-files diff-index diff-pairs diff-tree difftool fast-export
-fast-import fetch fetch-pack fmt-merge-msg for-each-ref for-each-repo format-patch fsck
+fast-import fetch fetch-pack fmt-merge-msg for-each-ref for-each-repo format-patch format-rev fsck
 fsck-objects fsmonitor--daemon gc get-tar-commit-id grep hash-object help history hook
 index-pack init init-db interpret-trailers last-modified log ls-files ls-remote ls-tree
 mailinfo mailsplit maintenance merge merge-base merge-file merge-index merge-ours
@@ -492,7 +492,7 @@ remote-ext remote-fd repack replace replay repo rerere reset restore rev-list re
 revert rm send-pack shortlog show show-branch show-index show-ref sparse-checkout stage
 stash status stripspace submodule--helper switch symbolic-ref tag unpack-file
 unpack-objects update-index update-ref update-server-info upload-archive
-upload-archive--writer upload-pack var verify-commit verify-pack verify-tag version
+upload-archive--writer upload-pack url-parse var verify-commit verify-pack verify-tag version
 worktree write-tree
 '
 GIT_BUILTINS=" ${GIT_BUILTINS//$'\n'/ } "
