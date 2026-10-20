@@ -475,6 +475,19 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
       '100   write(247</t/xt>, "+++\\00114\\01614\\3/p/prelude.bash\\4\\0050\\7\\6PS4=\'+\\1\\1${BASHPID}\\16$$\\3\\2\\2 PS4=\'+\\1${BASHPID}\'\\n", 99) = 99',
     ].join('\n'));
     eq((cst.rawPs4 || []).length, 0, 'PS4 expansion failure: control — the prelude\'s traced PS4 assignment is no failure');
+    // Control: the same text written anywhere but the trace log is the string's output, no failure
+    // (close review round 1: `printf '+\001${BASHPID}\n'` to stdout stopped a healthy trace).
+    const ost = A.parseStrace([
+      '100   execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+      '100   openat(AT_FDCWD, "/t/xt", O_WRONLY|O_CREAT|O_APPEND, 0666) = 247</t/xt>',
+      '100   write(1</dev/pts/0>, "+\\1${BASHPID}\\n", 12) = 12',
+      '100   write(247</t/xt>, "+\\1\\1${BASHPID}\\16$$\\3 git --version\\n", 30) = 30',
+    ].join('\n'));
+    // ot: the stdout write alone; lt: both (the log's stops the trace, as the first cell's does).
+    const ot = A.attribution({ ...ost, rawPs4: ost.rawPs4.filter((w) => w.fdpath !== '/t/xt') }, [], '', '/t/xt');
+    const lt = A.attribution(ost, [], '', '/t/xt');
+    eq([ost.rawPs4.length, ot.traces(100, Infinity), ot.untracedShells, lt.traces(100, Infinity), lt.untracedShells], [2, true, 0, false, 1],
+      'PS4 expansion failure: control — the unexpanded text written outside the trace log stops nothing');
   }
   // A body the dequoted `$` calls literal stays literal though a `$( )` made the extractor list it
   // unknown (close review rounds 1-2: read as runtime, its literal `g\it`, `{git,…}` or `gi[t]` hid).
@@ -2332,10 +2345,38 @@ async function sandboxSections() {
         ['pf-subshell', 'unset BASH_COMMAND; set -u; ( git --version ); :', ['miss-exec:git'], 'a literal git in a subshell after it'],
         ['pf-func', 'g() { git --version; }; unset BASH_COMMAND; set -u; g; :', ['miss-exec:git'], 'a literal git in a function the string defines'],
         ['pf-ctl', 'set -u; git --version; :', ['miss-exec:git'], 'control — `set -u` alone'],
+        ['pf-grp', '{ unset BASH_COMMAND; set -u; git --version; } 247>/dev/null; :', ['miss-exec:git'], 'a failure inside a group whose trace goes to /dev/null'],
+        ['pf-exec247', 'exec 247>/dev/null; unset BASH_COMMAND; set -u; git --version; :', ['miss-exec:git'], 'a failure after `exec 247>/dev/null`'],
+        ['pf-xtracefd', 'BASH_XTRACEFD=2; unset BASH_COMMAND; set -u; git --version; :', ['miss-exec:git'], 'a failure after the trace moved to stderr'],
         ['pf-exec-fresh', "unset BASH_COMMAND; set -u; exec bash -c '. ./lib.sh; :'", [], 'control — a bash exec\'d after it loads the prelude afresh: its sourced file\'s git stays `script`'],
         ['pf-src', 'unset BASH_COMMAND; set -u; . ./lib.sh; :', ['miss-exec:git'], 'residual — a sourced file\'s git after the trace stopped is judged (a false finding, the safe direction)'],
       ]) {
         const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: PF }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        const fine = JSON.stringify(got) === JSON.stringify(want);
+        ok(fine && !r.harnessError, `PS4 expansion failure (real bash): ${what} reports ${JSON.stringify(want)}${fine ? '' : ` — got ${JSON.stringify(got)}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // The same text the string prints itself, anywhere but the trace log, stops nothing (close review
+      // round 1): its shell still traces, so an extracted command that never ran is still over-extraction.
+      // The extractor gains one command no string runs, `zzphantom`, to make that finding observable.
+      const phantom = (id) => {
+        const d = path.join(scratch, `lib-phantom-${id}`);
+        fs.mkdirSync(d, { recursive: true });
+        for (const f of ['shell-tokenize.js', 'deny-rules.js']) fs.copyFileSync(path.join(REPO, 'dhx', 'lib', f), path.join(d, f));
+        fs.copyFileSync(path.join(REPO, 'dhx', 'lib', 'shell-commands.js'), path.join(d, 'shell-commands-full.js'));
+        fs.writeFileSync(path.join(d, 'shell-commands.js'), `const F = require('./shell-commands-full.js');\n`
+          + 'module.exports = { ...F, extractCommands: (c) => { const ex = F.extractCommands(c); const k = (ex.commands || []).slice(-1)[0]; '
+          + 'return k ? { ...ex, commands: [...ex.commands, { ...k, words: [\'zzphantom\'] }] } : ex; } };\n');
+        return d;
+      };
+      for (const [id, c, want, what] of [
+        ['ph-ctl', 'true; :', ['over:zzphantom'], 'control — a healthy trace reports the phantom'],
+        ['ph-stdout', "printf '+\\001${BASHPID}\\n'; :", ['over:zzphantom'], 'the unexpanded text printed to stdout'],
+        ['ph-stderr', "printf '+\\001\\001${BASHPID}\\n' >&2; :", ['over:zzphantom'], 'the same, escape byte doubled, to stderr'],
+        ['ph-fail', 'unset BASH_COMMAND; set -u; true; :', [], 'control — a real failure stops the trace, so nothing is over-extraction'],
+        ['ph-247', "printf '+\\001${BASHPID}\\n' >&247; :", [], 'residual — the text written to fd 247 itself reads as a failure (as a forged marker there reads as a record)'],
+      ]) {
+        const r = await O.runCase(st.filter, phantom(id), { c, fixtures: [] }, 5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const fine = JSON.stringify(got) === JSON.stringify(want);
         ok(fine && !r.harnessError, `PS4 expansion failure (real bash): ${what} reports ${JSON.stringify(want)}${fine ? '' : ` — got ${JSON.stringify(got)}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);

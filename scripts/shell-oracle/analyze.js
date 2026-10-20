@@ -172,7 +172,7 @@ function parseStrace(text) {
       // A PS4 bash could not expand (the string unset a variable it names under `set -u`, or made one
       // a nameref) is printed as written: no marker parses, so the record it led is lost, and the
       // shell's commands from there are observed by nothing (attribution `traces`).
-      if (!ms.length) { if (RAW_PS4.test(data)) rawPs4.push({ pid, at }); continue; }
+      if (!ms.length) { if (RAW_PS4.test(data)) rawPs4.push({ pid, at, fd: Number(w[1]), fdpath: w[2] === undefined ? null : w[2].replace(/<.*$/s, '') }); continue; }
       const marks = ms.map((x) => Number(x[2]));
       // texts: each marker's record as written, marker included (attribution's inherited `case` headers).
       const texts = ms.map((x, i) => data.slice(x.index, i + 1 < ms.length ? ms[i + 1].index : data.length));
@@ -1113,9 +1113,16 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
   // A bash image whose PS4 failed to expand (parseStrace `rawPs4`) traces nothing from that write on:
   // its records carry no marker, so what it runs after it is observed through execve, as an untraced
   // shell's is. Walked as imageAt walks: a fork image's write counts up to the fork, and an exec'd bash
-  // loads the prelude afresh (PS4 expansion failure row, 2026-10-20).
+  // loads the prelude afresh (PS4 expansion failure row, 2026-10-20). Only a write bash's trace could have
+  // made: on fd 247 wherever it now leads (`{ …; } 247>/dev/null`, `exec 247>…`), to the trace log, or
+  // anywhere once the string named BASH_XTRACEFD (that record traced before the failure, or it went out on
+  // 247). The same text the string prints elsewhere (`printf '+\001${BASHPID}'` to stdout) stops nothing.
+  const xtMoved = (xt || []).some((r) => r.words.some((x) => x.includes('BASH_XTRACEFD')));
   const rawBy = new Map();
-  for (const w of st.rawPs4 || []) (rawBy.get(w.pid) || rawBy.set(w.pid, []).get(w.pid)).push(w.at);
+  for (const w of st.rawPs4 || []) {
+    if (traceLog !== null && w.fd !== 247 && w.fdpath !== traceLog && !xtMoved) continue;
+    (rawBy.get(w.pid) || rawBy.set(w.pid, []).get(w.pid)).push(w.at);
+  }
   const stopped = (pid, at) => {
     for (let g = 0; g < 4096; g++) {
       const p = st.procs.get(pid);
