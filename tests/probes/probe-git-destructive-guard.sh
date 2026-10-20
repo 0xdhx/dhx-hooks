@@ -2282,6 +2282,119 @@ _assert_block "WW364: PIN — past the scan budget a later variable reset argume
 _run_al "$_D/norepo" "git rh; cd $_D/alias && git rh"
 _assert_block "WW361: PIN — the alias config read is per directory (norepo's empty answer is not reused in alias)"
 
+# ── RECOVERY NET (2026-10-20) ────────────────────────────────────────────
+# decisions.md 2026-10-20 "The git guard refuses recovery-net bypasses and refs/wip snapshot deletion":
+# cross-repo's Layer 2 sets core.fsmonitor in each enrolled repo's root-owned .git/config to a hook that
+# snapshots uncommitted work into refs/wip before a destructive command. Refused: a per-command
+# core.fsmonitor override (RN1-RN9), a persistent core.fsmonitor write and a worktree-config
+# core.hooksPath write (RN20-RN33), and refs/wip snapshot deletion (RN40-RN79). Each refusal names its
+# class and the sanctioned path (the pruner and `git reflog refs/wip/...`); _rn_block checks both. HEAD's
+# guard before this change allows every RN block cell (the negative control in the decisions row).
+_rn_block() {  # name class
+  if [[ "$RC" == "2" && "$OUT" == *"BLOCKED"* && "$OUT" == *"$2"* && "$OUT" == *recovery-net-prune.sh* \
+        && "$OUT" == *"git reflog refs/wip/<lane>/<session>"* ]]; then
+    echo "OK   $1"; PASSED=$((PASSED + 1))
+  else
+    echo "FAIL $1 — expected exit 2 + BLOCKED naming '$2' and the pruner, got rc=$RC"
+    echo "     output: $OUT"
+    FAILED=$((FAILED + 1))
+  fi
+}
+_BYP="recovery-net bypass" _DEL="snapshot deletion" _L1="Layer-1 worktree override"
+# Rule 1 — per-command core.fsmonitor override, any subcommand, key case-insensitive.
+_run "$CWD" "git -c core.fsmonitor=false status";                     _rn_block "RN1: -c core.fsmonitor=false" "$_BYP"
+_run "$CWD" "git -ccore.fsmonitor= reset --soft HEAD";                _rn_block "RN2: attached -ccore.fsmonitor= (empty value)" "$_BYP"
+_run "$CWD" "git -c core.fsMonitor status";                           _rn_block "RN3: bare -c core.fsMonitor (= true), mixed case" "$_BYP"
+_run "$CWD" "git -c CORE.FSMONITOR=/bin/true checkout main";          _rn_block "RN4: upper-case key" "$_BYP"
+_run "$CWD" "git --config-env=core.fsmonitor=FOO status";             _rn_block "RN5: --config-env=core.fsmonitor=VAR" "$_BYP"
+_run "$CWD" "git --config-env core.fsmonitor=FOO status";             _rn_block "RN6: --config-env core.fsmonitor=VAR (separate)" "$_BYP"
+_run "$CWD" "GIT_CONFIG_PARAMETERS=\"'core.fsmonitor'=''\" git status"; _rn_block "RN7: GIT_CONFIG_PARAMETERS naming the key" "$_BYP"
+_run "$CWD" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false git reset --soft HEAD"
+_rn_block "RN8: GIT_CONFIG_COUNT + KEY_0=core.fsmonitor" "$_BYP"
+_run "$CWD" "git -c alias.st='-c core.fsmonitor=false status' st";   _rn_block "RN9: an inline alias whose body carries the override" "$_BYP"
+_run "$CWD" "\$(echo git) -c core.fsmonitor=false status";          _rn_block "RN10: a command word completed at run time, read as git" "$_BYP"
+_run "$CWD" "git -c core.editor=vim status";                          _assert_allow "RN11: another -c key is untouched"
+_run "$CWD" "git -c core.fsmonitorHookVersion=2 status";              _assert_allow "RN12: core.fsmonitorHookVersion is another key (stated residual)"
+_run "$CWD" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=grep.threads GIT_CONFIG_VALUE_0=1 git status"
+_assert_allow "RN13: GIT_CONFIG_* naming another key"
+_run "$CWD" "echo core.fsmonitor; git status";                        _assert_allow "RN14: the key in plain text without a GIT_CONFIG_ variable"
+# Rule 2 — persistent writes: core.fsmonitor in any scope; core.hooksPath into worktree config.
+_run "$CWD" "git config --worktree core.fsmonitor false";             _rn_block "RN20: --worktree core.fsmonitor write" "$_BYP"
+_run "$CWD" "git config core.fsMonitor false";                        _rn_block "RN21: local write, mixed case" "$_BYP"
+_run "$CWD" "git config --global core.fsmonitor false";               _rn_block "RN22: --global write (any scope)" "$_BYP"
+_run "$CWD" "git config --file .git/config.worktree core.fsmonitor ''"; _rn_block "RN23: --file write" "$_BYP"
+_run "$CWD" "git config --unset core.fsmonitor";                      _rn_block "RN24: --unset" "$_BYP"
+_run "$CWD" "git config unset --worktree core.fsmonitor";             _rn_block "RN25: unset subcommand" "$_BYP"
+_run "$CWD" "git config set --local core.fsmonitor false";            _rn_block "RN26: set subcommand" "$_BYP"
+_run "$CWD" "git config --worktree core.hooksPath /dev/null";         _rn_block "RN27: --worktree core.hooksPath" "$_L1"
+_run "$CWD" "git config set --worktree CORE.HOOKSPATH /dev/null";     _rn_block "RN28: set --worktree, upper-case key" "$_L1"
+_run "$CWD" "git config --worktree --unset core.hooksPath";           _rn_block "RN29: --worktree --unset core.hooksPath" "$_L1"
+_run "$CWD" "git config -f .git/worktrees/w/config.worktree core.hooksPath /dev/null"
+_rn_block "RN30: -f <…>/config.worktree core.hooksPath (the same file --worktree writes)" "$_L1"
+_run "$CWD" "git config --get core.fsmonitor";                        _assert_allow "RN31: --get core.fsmonitor reads"
+_run "$CWD" "git config get core.fsmonitor";                          _assert_allow "RN32: get subcommand reads"
+_run "$CWD" "git config --show-origin core.fsmonitor";                _assert_allow "RN33: --show-origin with one key reads"
+_run "$CWD" "git config --show-scope --worktree core.hooksPath";      _assert_allow "RN34: --show-scope --worktree core.hooksPath reads"
+_run "$CWD" "git config -l";                                          _assert_allow "RN35: -l lists"
+_run "$CWD" "git config --local core.hooksPath /usr/local/libexec/fleet-machinery/dispatcher"
+_assert_allow "RN36: a non-worktree core.hooksPath write is not this rule's (immutable .git/config refuses it)"
+_run "$CWD" "git config --unset alias.rh";                            _assert_allow "RN37: PIN — an alias unset still passes"
+_run "$CWD" "git config alias.rh 'reset --hard'";                     _assert_block "RN38: PIN — planting a blocked alias still blocks"
+# Rule 3 — snapshot deletion.
+_run "$CWD" "git update-ref -d refs/wip/lane/sess";                   _rn_block "RN40: update-ref -d refs/wip/…" "$_DEL"
+_run "$CWD" "git update-ref -m why --no-deref -d refs/wip/lane/sess"; _rn_block "RN41: -m <reason> before -d" "$_DEL"
+_run "$CWD" "git update-ref -zd refs/wip/lane/sess";                  _rn_block "RN42: -d inside a short cluster" "$_DEL"
+_run "$CWD" "git update-ref refs/wip/lane/sess 0000000000000000000000000000000000000000"
+_rn_block "RN43: update-ref to the zero oid deletes (measured)" "$_DEL"
+_run "$CWD" "printf 'delete refs/wip/lane/sess\n' | git update-ref --stdin"; _rn_block "RN44: --stdin with delete and refs/wip in the text" "$_DEL"
+_run "$CWD" "git update-ref --stdin <<'EOF'
+delete refs/wip/a/b
+EOF";                                                                 _rn_block "RN45: --stdin from a heredoc" "$_DEL"
+_run "$CWD" "R=refs/wip/lane/sess; git update-ref -d \$R";            _rn_block "RN46: a same-string literal ref is filled" "$_DEL"
+_run "$CWD" "git update-ref -\$(printf d) refs/wip/lane/sess";        _rn_block "RN47: an option word completed at run time may be -d" "$_DEL"
+_run "$CWD" "git update-ref -d refs/heads/x";                         _assert_allow "RN48: update-ref -d of another ref"
+_run "$CWD" "git update-ref -d refs/wipe/x";                          _assert_allow "RN49: refs/wipe is not refs/wip"
+_run "$CWD" "git update-ref --create-reflog refs/wip/lane/sess HEAD"; _assert_allow "RN50: writing a snapshot ref (the trigger's own form)"
+_run "$CWD" "printf 'delete refs/heads/x\n' | git update-ref --stdin"; _assert_allow "RN51: --stdin delete of another ref"
+_run "$CWD" "printf 'update refs/wip/a/b HEAD\n' | git update-ref --stdin"; _assert_allow "RN52: --stdin update of a wip ref"
+_run "$CWD" "git reflog delete refs/wip/lane/sess@{1}";               _rn_block "RN53: reflog delete refs/wip…@{n}" "$_DEL"
+_run "$CWD" "git reflog delete wip/lane/sess@{1}";                    _rn_block "RN54: reflog delete wip/… (git resolves it to refs/wip first; measured)" "$_DEL"
+_run "$CWD" "git reflog drop refs/wip/lane/sess";                     _rn_block "RN55: reflog drop of a wip ref" "$_DEL"
+_run "$CWD" "git reflog drop --all";                                  _rn_block "RN56: reflog drop --all" "$_DEL"
+_run "$CWD" "git reflog expire --expire=now refs/wip/lane/sess";      _rn_block "RN57: expire=now on a wip ref" "$_DEL"
+_run "$CWD" "git reflog expire --expire=all --all";                   _rn_block "RN58: expire=all --all" "$_DEL"
+_run "$CWD" "git reflog expire --expire=0 refs/wip/lane/sess";        _rn_block "RN59: expire=0 (git parses it as now; measured)" "$_DEL"
+_run "$CWD" "git reflog expire --expire now --all";                   _rn_block "RN60: separate --expire now" "$_DEL"
+_run "$CWD" "git reflog expire --expire-unreachable=now --all";       _rn_block "RN61: --expire-unreachable=now --all" "$_DEL"
+_run "$CWD" "git reflog expire --expire-unreachable all wip/lane/sess"; _rn_block "RN62: --expire-unreachable all on wip/…" "$_DEL"
+_run "$CWD" "git reflog expire --expire=1.hour.ago refs/wip/lane/sess"; _rn_block "RN63: a sub-day expiry parses as immediate" "$_DEL"
+_run "$CWD" "git -c gc.reflogExpire=now reflog expire --all";         _rn_block "RN64: per-command gc.reflogExpire=now" "$_DEL"
+_run "$CWD" "git -c 'gc.refs/wip/*.reflogExpire=now' reflog expire refs/wip/lane/sess"
+_rn_block "RN65: per-command pattern gc.<pattern>.reflogExpire=now" "$_DEL"
+_run "$CWD" "git reflog expire --expire=now --\$(printf all)";        _rn_block "RN66: an option word completed at run time may be --all" "$_DEL"
+_run "$CWD" "git reflog delete --dry-run refs/wip/lane/sess@{1}";     _assert_allow "RN67: reflog delete --dry-run"
+_run "$CWD" "git reflog expire -n --expire=now --all";                _assert_allow "RN68: reflog expire -n"
+_run "$CWD" "git reflog expire --expire=90.days.ago --all";           _assert_allow "RN69: a day-scale expiry on --all"
+_run "$CWD" "git reflog expire --expire=2.days.ago refs/heads/main";  _assert_allow "RN70: a day-scale expiry on a non-wip ref"
+_run "$CWD" "git reflog expire --expire=now refs/heads/main";         _assert_allow "RN71: an immediate expiry on a non-wip ref is not this rule's"
+_run "$CWD" "git reflog expire --stale-fix --all";                    _assert_allow "RN72: expire --all at the configured expiry"
+_run "$CWD" "git reflog refs/wip/lane/sess";                          _assert_allow "RN73: reading the snapshot reflog (the restore path)"
+_run "$CWD" "git reflog delete refs/heads/main@{1}";                  _assert_allow "RN74: reflog delete of another ref"
+_run "$CWD" "git gc --prune=now";                                     _rn_block "RN75: gc --prune=now" "$_DEL"
+_run "$CWD" "git gc --aggressive --prune=all";                        _rn_block "RN76: gc --prune=all" "$_DEL"
+_run "$CWD" "git -c gc.pruneExpire=now gc";                           _rn_block "RN77: per-command gc.pruneExpire=now" "$_DEL"
+_run "$CWD" "git -c gc.reflogExpire=now gc";                          _rn_block "RN78: per-command gc.reflogExpire=now on gc" "$_DEL"
+_run "$CWD" "git prune";                                              _rn_block "RN79: git prune with no --expire prunes everything unreachable (measured)" "$_DEL"
+_run "$CWD" "git prune --expire now";                                 _rn_block "RN80: git prune --expire now" "$_DEL"
+_run "$CWD" "git gc";                                                 _assert_allow "RN81: plain gc"
+_run "$CWD" "git gc --prune=2.weeks.ago";                             _assert_allow "RN82: gc with a day-scale prune"
+_run "$CWD" "git gc --no-prune";                                      _assert_allow "RN83: gc --no-prune"
+_run "$CWD" "git -c gc.pruneExpire=now gc --prune=2.weeks.ago";       _assert_allow "RN84: an explicit --prune overrides the per-command config"
+_run "$CWD" "git prune -n";                                           _assert_allow "RN85: prune -n"
+_run "$CWD" "git prune --expire=2.weeks.ago";                         _assert_allow "RN86: prune with a day-scale expiry"
+_run "$CWD" "git branch -D wip/x";                                    _assert_allow "RN87: branch -D is out of scope (refs/wip are not branches)"
+_run "$CWD" "git config alias.nuke 'update-ref -d refs/wip/a/b'";     _assert_block "RN88: planting an alias that deletes a snapshot blocks"
+
 # ── WHOLE-GUARD DEADLINE (2026-10-15) ────────────────────────────────────
 # decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2: past the prefilter the guard runs
 # as a watched child of lib/guard_deadline.py, cut 3.5 s after its first line (here 2.0 s,

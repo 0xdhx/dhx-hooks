@@ -354,6 +354,35 @@
 # the legacy splitter, a quoted inline or planted body (whitespace-split); a subcommand
 # completed at run time.
 #
+# RECOVERY NET — 2026-10-20 (hooks docs/decisions.md 2026-10-20; operator ruling 2026-10-19/20).
+# cross-repo's Layer 2 sets `core.fsmonitor=/usr/local/libexec/fleet-machinery/fsmonitor-wip` in each
+# enrolled repo's root-owned .git/config: git runs it while loading the index, and before a
+# destructive command it snapshots uncommitted work into `refs/wip/<lane>/<session>` (older
+# snapshots live in that ref's reflog). Three refusals, any repo, any subcommand:
+#   - PER-COMMAND OVERRIDE (recovery-net bypass): `core.fsmonitor`, key matched case-insensitively,
+#     through `-c k[=v]` / `-ck[=v]`, `--config-env[=| ]k=VAR`, or GIT_CONFIG_PARAMETERS /
+#     GIT_CONFIG_COUNT + KEY_n naming it in the command text (the alias rule's text test).
+#   - PERSISTENT WRITE: `git config` writing or unsetting `core.fsmonitor` in any scope or syntax
+#     (old, `set`, `unset`); `core.hooksPath` written or unset with `--worktree` or into a
+#     `config.worktree` file (Layer-1 worktree override: with extensions.worktreeConfig it beats the
+#     immutable .git/config). Reads (`--get`, `get`, one key, `-l`, `--show-origin`) stay allowed.
+#   - SNAPSHOT DELETION: `update-ref -d refs/wip…` or to the zero oid; `update-ref --stdin` when the
+#     text holds `refs/wip` and `delete` (or a zero oid); `reflog delete` / `drop` of a wip ref
+#     (`wip/<x>` too: git resolves it to refs/wip/<x> before refs/heads/<x>) or `drop --all`;
+#     `reflog expire` of a wip ref or `--all` with an immediate expiry; `gc --prune=<immediate>`;
+#     `git prune` without a non-immediate --expire; per-command `gc.pruneExpire` /
+#     `gc.[<pattern>.]reflogExpire[Unreachable]` set to an immediate value on gc / reflog expire.
+#     IMMEDIATE (_expiry_immediate): now / all, or a value git's expiry parser puts later than one
+#     day ago (`0`, `1.hour.ago`); a value completed at run time counts. Dry runs stay allowed.
+# The escape is the guard's own: run git outside Claude's Bash tool. Snapshots expire through
+# cross-repo's pruner (scripts/fleet/recovery-net-prune.sh).
+# LIMIT (doctrine): this covers commands typed into the Bash tool only, never scripts or programs.
+# RESIDUALS (stated): `-c include.path=<file>` / includeIf pulling core.fsmonitor in;
+# `core.fsmonitorHookVersion`; a key or ref word completed at run time; `git config --edit`; direct
+# file writes or deletes under .git (config.worktree, logs/refs/wip, packed-refs); `repack -a -d`
+# and `maintenance run`; `branch -D` (refs/wip are not branches); a per-command `-c core.hooksPath`
+# (not in this ruling).
+#
 # HP-028 discipline: all command inspection uses here-strings (`<<<`),
 # never `cmd | grep -q`.
 
@@ -387,6 +416,13 @@ CMD_ENV_ALIAS=0
 [[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)= && "${CMD,,}" == *alias.* ]] && CMD_ENV_ALIAS=1
 CMD_SETS_GIT_DIR=0
 [[ "$CMD" == *GIT_DIR=* || "$CMD" == *GIT_COMMON_DIR=* ]] && CMD_SETS_GIT_DIR=1
+# RECOVERY NET: the same environment test for the keys _cfg_override judges (core.fsmonitor and
+# the gc expiry keys), once per run.
+CMD_ENV_FSMON=0 CMD_ENV_GCEXP=0
+if [[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)= ]]; then
+  [[ "${CMD,,}" == *core.fsmonitor* ]] && CMD_ENV_FSMON=1
+  [[ "${CMD,,}" == *gc.*expire* ]] && CMD_ENV_GCEXP=1
+fi
 if [[ "${CMD_BARE,,}" != *git* ]]; then
   [[ "$CMD" == *[\$\`]* && "$CMD_BARE" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]] || exit 0
 fi
@@ -1014,6 +1050,78 @@ _written_word() {
   [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",~$1,"* ]]
 }
 
+# ── RECOVERY NET (2026-10-20; see the header) ─────────────────────────────────────────────
+RN_HINT="snapshots expire via the cross-repo pruner scripts/fleet/recovery-net-prune.sh; to restore, read 'git reflog refs/wip/<lane>/<session>'"
+
+# _expiry_immediate <value> — true when an expiry value cuts off later than one day ago, so it
+# drops (nearly) every entry or object: `now` / `all`, or what git's own expiry parser
+# (parse_expiry_date, through `config --type=expiry-date`) puts inside the last day, `0` included
+# (it parses as now). `never` / `false`, a day or more back, and a value git refuses are not.
+_expiry_immediate() {
+  local v="${1,,}" ts now
+  case "$v" in
+    now|all) return 0 ;;
+    never|false|"") return 1 ;;
+  esac
+  ts=$(git -C / -c "dhx.expiry=$1" config --type=expiry-date --get dhx.expiry 2>/dev/null) || return 1
+  [[ "$ts" =~ ^[0-9]+$ ]] || return 1
+  now=${EPOCHSECONDS:-$(date +%s)}
+  # Past 2^62 is TIME_MAX-class: compare as text before bash's signed arithmetic wraps it.
+  [[ ${#ts} -ge 19 ]] && return 0
+  (( ts > now - 86400 + 60 ))
+}
+
+# _cfg_override <key-glob> [immediate] — true when this git invocation sets a config key matching
+# <key-glob> (lower case, a bash glob) for this command only: `-c k[=v]` / `-ck[=v]` in the CALLER's
+# global_prefix, `--config-env k=VAR` in its cfg_env (inspect_segment's locals; bash scope is
+# dynamic), or the command text's GIT_CONFIG_* environment (CMD_ENV_FSMON / CMD_ENV_GCEXP, chosen
+# by the caller as $3). With `immediate`, only a value _expiry_immediate accepts counts, and a value
+# this guard cannot see (--config-env, the environment) counts too. CFG_HOW names the form found.
+CFG_HOW=""
+_cfg_override() {
+  local glob="$1" mode="${2:-}" envflag="${3:-0}" k=0 kv e key
+  CFG_HOW=""
+  while [[ $k -lt ${#global_prefix[@]} ]]; do
+    kv=""
+    case "${global_prefix[$k]}" in
+      -c) kv="${global_prefix[$((k + 1))]:-}"; k=$((k + 2)) ;;
+      -C|--git-dir|--work-tree|--namespace|--super-prefix) k=$((k + 2)); continue ;;
+      -c?*) kv="${global_prefix[$k]#-c}"; k=$((k + 1)) ;;
+      *) k=$((k + 1)); continue ;;
+    esac
+    key="${kv%%=*}"
+    # shellcheck disable=SC2053  # the glob is the point
+    [[ "${key,,}" == $glob ]] || continue
+    if [[ "$mode" == immediate ]]; then
+      [[ "$kv" == *=* ]] || continue
+      _expiry_immediate "${kv#*=}" || continue
+    fi
+    CFG_HOW="-c $kv"
+    return 0
+  done
+  for e in "${cfg_env[@]}"; do
+    key="${e%%=*}"
+    # shellcheck disable=SC2053
+    [[ "${key,,}" == $glob ]] || continue
+    CFG_HOW="--config-env $e"
+    return 0
+  done
+  if [[ "$envflag" == 1 ]]; then
+    CFG_HOW="GIT_CONFIG_PARAMETERS / GIT_CONFIG_KEY_n in this command"
+    return 0
+  fi
+  return 1
+}
+
+# _wip_ref <word> [dwim] — true when the ref word names the recovery-net namespace: `refs/wip` or
+# `refs/wip/…`, any `@{…}` selector dropped. With `dwim` (reflog delete / expire / drop, which
+# resolve short names) `wip/…` counts too: git tries refs/wip/<x> before refs/heads/wip/<x>.
+_wip_ref() {
+  local r="${1%%@\{*}"
+  [[ "$r" == refs/wip || "$r" == refs/wip/* ]] && return 0
+  [[ "${2:-}" == dwim && "$r" == wip/?* ]]
+}
+
 # ── WHOLE-TREE MOVES (2026-10-16) ──────────────────────────────────────────────────────────
 # In a SHARED main checkout, checkout/switch/reset that would move the whole tree are declined
 # before they run: git writes the index (and, for checkout/switch/reset --keep|--merge|--hard, the
@@ -1352,6 +1460,13 @@ inspect_segment() {
         break ;;
     esac
   done
+
+  # ── RECOVERY NET: a per-command core.fsmonitor turns the snapshot trigger off for this git run,
+  # whatever the subcommand (an alias body's own globals arrive here too, through _judge_body).
+  if _cfg_override core.fsmonitor "" "$CMD_ENV_FSMON"; then
+    BLOCK_REASON="per-command override of core.fsmonitor ($CFG_HOW) — a recovery-net bypass: core.fsmonitor is the trigger that snapshots uncommitted work into refs/wip before a destructive git command, and this switches it off for the command; run it without the override ($RN_HINT)"
+    return 1
+  fi
 
   local sub_i=$i
   local subcommand="${tokens[$i]:-}"
@@ -1700,11 +1815,15 @@ inspect_segment() {
       # set [<options>] alias.<n> <body>` block when <body> would block as the subcommand
       # line it becomes. Reading, listing, unsetting and --edit stay allowed. The new-syntax
       # subcommand is only ever the first word (`git config --local set …` sets a key "set").
-      local j=$i ddash=0
+      # RECOVERY NET (2026-10-20): a write or unset of core.fsmonitor in any scope, and of
+      # core.hooksPath into worktree config (`--worktree`, or a `config.worktree` file), block
+      # first; then unsets leave, as before.
+      local j=$i ddash=0 unset=0 wt=0 file=""
       local -a pos=() pos_at=()
       case "${tokens[$j]:-}" in
         set) j=$((j + 1)) ;;
-        get|list|unset|rename-section|remove-section|edit) return 0 ;;
+        unset) unset=1; j=$((j + 1)) ;;
+        get|list|rename-section|remove-section|edit) return 0 ;;
       esac
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
@@ -1713,21 +1832,222 @@ inspect_segment() {
         fi
         case "$t" in
           --) ddash=1 ;;
-          -f|--file|--blob|-t|--type|--default|--comment|--value|--url) j=$((j + 1)) ;;
+          --worktree) wt=1 ;;
+          -f|--file) file="${tokens[$((j + 1))]:-}"; j=$((j + 1)) ;;
+          --file=*) file="${t#--file=}" ;;
+          --blob|-t|--type|--default|--comment|--value|--url) j=$((j + 1)) ;;
           --get|--get-all|--get-regexp|--get-urlmatch|--get-color|--get-colorbool) return 0 ;;
-          --unset|--unset-all|--rename-section|--remove-section|--list|--edit) return 0 ;;
-          --*|-[ft]?*) ;;
+          --unset|--unset-all) unset=1 ;;
+          --rename-section|--remove-section|--list|--edit) return 0 ;;
+          -f?*) file="${t#-f}" ;;
+          --*|-t?*) ;;
           # A short cluster holding -l (list) or -e (edit) reads.
           *) [[ "$t" == *[le]* ]] && return 0 ;;
         esac
         j=$((j + 1))
       done
+      # One key and no value reads (`git config core.fsmonitor`); a value or an unset writes.
+      if [[ ${#pos[@]} -ge 2 || ( $unset -eq 1 && ${#pos[@]} -ge 1 ) ]]; then
+        local lk="${pos[0],,}" verb="writing"
+        [[ $unset -eq 1 ]] && verb="unsetting"
+        if [[ "$lk" == core.fsmonitor ]]; then
+          BLOCK_REASON="$verb core.fsmonitor with git config — a recovery-net bypass: core.fsmonitor is the trigger that snapshots uncommitted work into refs/wip before a destructive git command, and this turns it off or replaces it; leave it as the fleet installs it ($RN_HINT)"
+          return 1
+        fi
+        if [[ "$lk" == core.hookspath ]] && [[ $wt -eq 1 || "${file##*/}" == config.worktree ]]; then
+          BLOCK_REASON="$verb core.hooksPath in worktree config — a Layer-1 worktree override: with extensions.worktreeConfig, config.worktree is writable and beats the immutable .git/config, so this disables the fleet reference-transaction guard for the checkout; leave core.hooksPath as the fleet installs it ($RN_HINT)"
+          return 1
+        fi
+      fi
+      [[ $unset -eq 0 ]] || return 0
       [[ ${#pos[@]} -ge 2 ]] && _alias_key "${pos[0]}" || return 0
       # A body completed at run time is judged when the alias runs (stated residual).
       [[ "$SEG_UNKNOWN" == *",${pos_at[1]},"* ]] && return 0
       ALIAS_PLANT="'$ALIAS_KEY' = '${pos[1]}'"
       _judge_body "${pos[1]}" 0
       return
+      ;;
+
+    update-ref)
+      # ── UPDATE-REF arm — RECOVERY NET snapshot deletion ──────────────────────────────────
+      # `-d <ref>` and `<ref> <zero-oid>` delete the ref and its reflog, i.e. every snapshot of
+      # that lane and session. update-ref takes full names only (`wip/x` is refused by git).
+      # --stdin: the instructions arrive on stdin, so the command text is read instead.
+      local j=$i ddash=0 del=0 stdin=0 unk="" c
+      local -a pos=()
+      while [[ $j -lt ${#tokens[@]} ]]; do
+        local t="${tokens[$j]}"
+        # An option word completed at run time may be -d (UNKNOWN WORDS).
+        if [[ $ddash -eq 0 ]] && _unknown_option "$j" "$t"; then
+          unk="$t"; j=$((j + 1)); continue
+        fi
+        if [[ $ddash -eq 1 || "$t" != -?* ]]; then
+          pos+=("$t"); j=$((j + 1)); continue
+        fi
+        case "$t" in
+          --) ddash=1 ;;
+          --no-stdin) stdin=0 ;;
+          --*) [[ ${#t} -ge 3 && "--stdin" == "$t"* ]] && stdin=1 ;;
+          *)
+            # Short cluster: -d, -z, -0, and -m <reason> (attached, or the next word).
+            for ((c = 1; c < ${#t}; c++)); do
+              case "${t:c:1}" in
+                d) del=1 ;;
+                m) [[ $c -eq $((${#t} - 1)) ]] && j=$((j + 1)); break ;;
+              esac
+            done ;;
+        esac
+        j=$((j + 1))
+      done
+      if [[ $stdin -eq 1 ]]; then
+        if [[ "$CMD" == *refs/wip* ]] \
+           && [[ "$CMD" == *delete* || "$CMD" =~ (^|[^0-9a-fA-F])0{40}([^0-9a-fA-F]|$) ]]; then
+          BLOCK_REASON="'update-ref --stdin' with a delete (or zero-oid) instruction and refs/wip in the command — snapshot deletion: refs/wip holds the recovery net's snapshots of uncommitted work ($RN_HINT)"
+          return 1
+        fi
+        return 0
+      fi
+      [[ ${#pos[@]} -ge 1 ]] && _wip_ref "${pos[0]}" || return 0
+      if [[ $del -eq 1 || -n "$unk" ]]; then
+        local how="-d"
+        [[ $del -eq 1 ]] || how="$unk… (completed at run time, it may be -d)"
+        BLOCK_REASON="'update-ref $how ${pos[0]}' — snapshot deletion: refs/wip holds the recovery net's snapshots of uncommitted work, and deleting the ref drops its reflog, every older snapshot with it ($RN_HINT)"
+        return 1
+      fi
+      if [[ "${pos[1]:-}" =~ ^(0{40}|0{64})$ ]]; then
+        BLOCK_REASON="'update-ref ${pos[0]} <zero oid>' deletes the ref — snapshot deletion: refs/wip holds the recovery net's snapshots of uncommitted work, and deleting the ref drops its reflog ($RN_HINT)"
+        return 1
+      fi
+      return 0
+      ;;
+
+    reflog)
+      # ── REFLOG arm — RECOVERY NET snapshot deletion ──────────────────────────────────────
+      # Older snapshots live only in a refs/wip ref's reflog. delete / drop of a wip ref (or drop
+      # --all), and expire of a wip ref or --all with an immediate expiry (_expiry_immediate, the
+      # flag or a per-command gc.*reflogExpire*), delete them. show / list / exists / write read
+      # or add. ALLOW-FIRST -n / --dry-run (delete, expire).
+      local verb="${tokens[$i]:-}" j=$((i + 1)) ddash=0 all=0 dry=0 wip="" imm="" unk="" v=""
+      case "$verb" in delete|drop|expire) ;; *) return 0 ;; esac
+      while [[ $j -lt ${#tokens[@]} ]]; do
+        local t="${tokens[$j]}"
+        # An option word completed at run time may be --all or an immediate --expire.
+        if [[ $ddash -eq 0 ]] && _unknown_option "$j" "$t"; then
+          unk="$t"; j=$((j + 1)); continue
+        fi
+        if [[ $ddash -eq 1 || "$t" != -?* ]]; then
+          [[ -z "$wip" ]] && _wip_ref "$t" dwim && wip="$t"
+          j=$((j + 1)); continue
+        fi
+        v=""
+        case "$t" in
+          --) ddash=1 ;;
+          --all) all=1 ;;
+          -n|--dry-run) dry=1 ;;
+          --expire=*) v="${t#*=}"; [[ "$SEG_UNKNOWN" == *",$j,"* ]] && v=$'\x1f' ;;
+          --expire) j=$((j + 1)); v="${tokens[$j]:-}"; [[ "$SEG_UNKNOWN" == *",$j,"* ]] && v=$'\x1f' ;;
+          --expire-*=*)
+            [[ "--expire-unreachable" == "${t%%=*}"* ]] && { v="${t#*=}"; [[ "$SEG_UNKNOWN" == *",$j,"* ]] && v=$'\x1f'; } ;;
+          --expire-*)
+            if [[ "--expire-unreachable" == "$t"* ]]; then
+              j=$((j + 1)); v="${tokens[$j]:-}"; [[ "$SEG_UNKNOWN" == *",$j,"* ]] && v=$'\x1f'
+            fi ;;
+        esac
+        if [[ -n "$v" && -z "$imm" ]]; then
+          if [[ "$v" == $'\x1f' ]]; then imm="${t%%=*} <completed at run time>"
+          elif _expiry_immediate "$v"; then imm="${t%%=*}=$v"; fi
+        fi
+        j=$((j + 1))
+      done
+      [[ $dry -eq 1 && "$verb" != drop ]] && return 0
+      case "$verb" in
+        delete)
+          [[ -n "$wip" ]] || return 0
+          BLOCK_REASON="'reflog delete $wip' — snapshot deletion: older recovery-net snapshots of uncommitted work live only in the refs/wip reflog ($RN_HINT)"
+          return 1 ;;
+        drop)
+          local target="$wip"
+          [[ -z "$target" && $all -eq 1 ]] && target="--all"
+          [[ -z "$target" && -n "$unk" ]] && target="$unk… (completed at run time, it may be --all)"
+          [[ -n "$target" ]] || return 0
+          BLOCK_REASON="'reflog drop $target' — snapshot deletion: it deletes whole reflogs, and older recovery-net snapshots of uncommitted work live only in the refs/wip reflog ($RN_HINT)"
+          return 1 ;;
+        expire)
+          local target="$wip"
+          [[ -z "$target" && $all -eq 1 ]] && target="--all"
+          if [[ -z "$imm" ]] && _cfg_override 'gc.*reflogexpire*' immediate "$CMD_ENV_GCEXP"; then
+            imm="$CFG_HOW"
+          fi
+          # One word completed at run time fills whichever half is missing (never both).
+          if [[ -n "$unk" ]]; then
+            if [[ -z "$imm" ]]; then imm="$unk… (completed at run time, it may be --expire=now)"
+            elif [[ -z "$target" ]]; then target="$unk… (completed at run time, it may be --all)"; fi
+          fi
+          [[ -n "$imm" && -n "$target" ]] || return 0
+          BLOCK_REASON="'reflog expire' of $target with an immediate expiry ($imm) — snapshot deletion: older recovery-net snapshots of uncommitted work live only in the refs/wip reflog ($RN_HINT)"
+          return 1 ;;
+      esac
+      return 0
+      ;;
+
+    gc|prune)
+      # ── GC / PRUNE arm — RECOVERY NET: no immediate prune ────────────────────────────────
+      # Pruning unreachable objects at once ends the window in which a deleted snapshot can still
+      # be recovered (fsck --lost-found). gc: --prune=<immediate>, or a per-command gc.pruneExpire
+      # (when no --prune / --no-prune overrides it) or gc.*reflogExpire* that is immediate. prune:
+      # with no --expire it prunes every unreachable object (measured), so only a non-immediate
+      # --expire, --no-expire or -n passes. Plain `git gc` stays allowed.
+      local j=$i ddash=0 dry=0 pr="" pr_set=0 unk="" v="" has_expire=0
+      while [[ $j -lt ${#tokens[@]} ]]; do
+        local t="${tokens[$j]}"
+        if [[ $ddash -eq 0 ]] && _unknown_option "$j" "$t"; then
+          unk="$t"; j=$((j + 1)); continue
+        fi
+        if [[ $ddash -eq 1 || "$t" != -?* ]]; then j=$((j + 1)); continue; fi
+        v=""
+        case "$subcommand:$t" in
+          *:--) ddash=1 ;;
+          prune:-n|prune:--dry-run) dry=1 ;;
+          gc:--no-prune) pr="" pr_set=1 ;;
+          gc:--prune) pr="" pr_set=1 ;;
+          gc:--p*=*)
+            if [[ "--prune" == "${t%%=*}"* ]]; then
+              pr_set=1; pr=""
+              if [[ "$SEG_UNKNOWN" == *",$j,"* ]]; then pr="$t <completed at run time>"
+              elif _expiry_immediate "${t#*=}"; then pr="$t"; fi
+            fi ;;
+          prune:--no-expire) has_expire=1 pr="" ;;
+          prune:--exp*=*)
+            if [[ "--expire" == "${t%%=*}"* ]]; then
+              has_expire=1 pr=""
+              if [[ "$SEG_UNKNOWN" == *",$j,"* ]]; then pr="$t <completed at run time>"
+              elif _expiry_immediate "${t#*=}"; then pr="$t"; fi
+            fi ;;
+          prune:--exp*)
+            if [[ "--expire" == "$t"* ]]; then
+              j=$((j + 1)); has_expire=1 pr=""
+              if [[ "$SEG_UNKNOWN" == *",$j,"* ]]; then pr="$t <completed at run time>"
+              elif _expiry_immediate "${tokens[$j]:-}"; then pr="$t ${tokens[$j]:-}"; fi
+            fi ;;
+        esac
+        j=$((j + 1))
+      done
+      if [[ "$subcommand" == prune ]]; then
+        [[ $dry -eq 1 ]] && return 0
+        [[ $has_expire -eq 1 ]] || pr="no --expire (every unreachable object)"
+        [[ -z "$pr" && -n "$unk" ]] && pr="$unk… (completed at run time)"
+      else
+        if [[ -z "$pr" && $pr_set -eq 0 ]] && _cfg_override gc.pruneexpire immediate "$CMD_ENV_GCEXP"; then
+          pr="$CFG_HOW"
+        fi
+        if [[ -z "$pr" ]] && _cfg_override 'gc.*reflogexpire*' immediate "$CMD_ENV_GCEXP"; then
+          pr="$CFG_HOW (gc expires every reflog, refs/wip's included)"
+        fi
+        [[ -z "$pr" && -n "$unk" ]] && pr="$unk… (completed at run time)"
+      fi
+      [[ -n "$pr" ]] || return 0
+      BLOCK_REASON="'$subcommand' with an immediate prune or expiry ($pr) — snapshot deletion: it removes the reflog entries or unreachable objects a recovery-net snapshot of uncommitted work could still be restored from; plain 'git gc' (default expiry, two weeks for objects) stays allowed ($RN_HINT)"
+      return 1
       ;;
 
     commit)
@@ -1887,7 +2207,9 @@ shared common gitdir plus
 off-base 'checkout -b'/'switch -c' in the primary that retarget the shared
 HEAD symref, a whole-index 'add -A' on a declared shared primary, and a
 whole-tree checkout/switch/reset in a shared main checkout (a refused move
-there leaves the index and files rewritten as a staged revert of HEAD).
+there leaves the index and files rewritten as a staged revert of HEAD), and
+recovery-net bypasses: a core.fsmonitor override or write, a worktree
+core.hooksPath write, and deleting refs/wip snapshots.
 
 Safe alternatives:
   - force-push:        --force-with-lease (or --force-if-includes)
@@ -1897,6 +2219,9 @@ Safe alternatives:
   - staging:           git add -- <path> [<path>...]   (name every path; on a
                        shared tree 'add -A' also stages whatever a concurrent
                        session left in the index, and your next commit takes it)
+  - recovery net:      leave core.fsmonitor and refs/wip alone; snapshots expire
+                       via cross-repo scripts/fleet/recovery-net-prune.sh, and
+                       'git reflog refs/wip/<lane>/<session>' lists them to restore
 
 No reset / force-move recovery command is offered above — that is doctrine,
 not an omission. Agent runtime is verify-only fail-closed, and every command

@@ -115,6 +115,10 @@ forms_for_label() {
     'staging')
       printf '%s\n' 'git add -- path/to/file' 'git add -- a.txt b.txt'
       ;;
+    'recovery net')
+      # 2026-10-20: the restore path the recovery-net refusals name (the pruner is a script, not git).
+      printf '%s\n' 'git reflog refs/wip/lane/session' 'git reflog show refs/wip/lane/session'
+      ;;
     *) return 1 ;;
   esac
 }
