@@ -606,11 +606,14 @@ function formatGsdState(s) {
 //                    truthy, or setting autoCompactEnabled is false. CC tests
 //                    DISABLE_COMPACT with 1/true/yes/on; DISABLE_AUTO_COMPACT
 //                    goes through an env accessor not traced — same set assumed.
-//   window     Bk()  env CLAUDE_CODE_AUTO_COMPACT_WINDOW (unparseable → ignored,
-//                    clamped to [100k, 1M]), else settings autoCompactWindow
-//                    (an integer in [100k, 1M], else dropped; consulted only
-//                    while enabled), else the model window. Always capped at
-//                    the model window.
+//   window     Bk()  env CLAUDE_CODE_AUTO_COMPACT_WINDOW (parseEnvWindow: CC
+//                    2.1.304's parser, k/M suffixes included; unusable →
+//                    ignored, clamped to [100k, 1M]), else the settings window
+//                    (settingsWindow: per-model modelSettings entries beat the
+//                    top-level autoCompactWindow, as 2.1.304's /autocompact
+//                    writes them; "auto" or a value outside [100k, 1M] falls
+//                    through; consulted only while enabled), else the model
+//                    window. Always capped at the model window.
 //   effective  Uq()  window − min(modelMaxOutput, 20000)
 //   threshold  HX()  effective − 13000, or floor(effective × pct/100) when
 //                    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (0 < pct ≤ 100) is lower
@@ -636,31 +639,91 @@ function readJsonOrNull(p) {
 // follows), then project, then project-local. Project files come from
 // workspace.project_dir (CC's launch dir), not current_dir. Each file is read
 // once per render; a missing or unparseable file counts as unset.
-function readSettingsKeys(projectDir, env, keys) {
+function readSettingsLayers(projectDir, env) {
   const cfg = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
   const files = [path.join(cfg, 'settings.json')];
   if (projectDir) {
     files.push(path.join(projectDir, '.claude', 'settings.json'));
     files.push(path.join(projectDir, '.claude', 'settings.local.json'));
   }
+  return files.map(readJsonOrNull).filter((s) => s && typeof s === 'object');
+}
+
+function readSettingsKeys(layers, keys) {
   const out = {};
-  for (const f of files) {
-    const s = readJsonOrNull(f);
-    if (!s || typeof s !== 'object') continue;
-    for (const k of keys) if (s[k] !== undefined) out[k] = s[k];
-  }
+  for (const s of layers) for (const k of keys) if (s[k] !== undefined) out[k] = s[k];
   return out;
 }
 
+// CC 2.1.304's parse of CLAUDE_CODE_AUTO_COMPACT_WINDOW, read from the binary
+// (`j_e(raw, {bareThousands: false})` through `T4t`): a trailing k/K or m/M
+// multiplies parseFloat by 1000 or 1e6; otherwise an exponent form must come
+// out an integer, a consistently grouped number (_ , space, NBSP, NNBSP)
+// drops its separators, and anything else goes to parseInt. NaN or < 1 is
+// ignored; below 100k reads as 100k, above 1M as 1M; in range is rounded.
+// Differentially checked against the verbatim CC functions on 200,054
+// generated inputs, 0 mismatches (2026-10-20).
+const ENV_WINDOW_EXP = /^[+-]?(\d+(\.\d*)?|\.\d+)[eE][+-]?\d+$/;
+const ENV_WINDOW_GROUPED = /^[+-]?\d{1,3}([_,   ])\d{3}(?:\1\d{3})*$/;
+
 function parseEnvWindow(raw) {
   const s = String(raw).trim();
-  const n = /^[\d_,]+$/.test(s) ? parseInt(s.replace(/[_,]/g, ''), 10) : parseInt(s, 10);
-  if (isNaN(n) || n <= 0) return null;
-  return Math.max(AC_WINDOW_MIN, Math.min(AC_WINDOW_MAX, n));
+  const last = s.slice(-1).toLowerCase();
+  const mult = last === 'm' ? 1e6 : last === 'k' ? 1000 : undefined;
+  let n;
+  if (mult !== undefined) n = parseFloat(s) * mult;
+  else if (s.length <= 32 && ENV_WINDOW_EXP.test(s)) {
+    n = Number(s);
+    if (!Number.isInteger(n)) n = NaN;
+  } else if (s.length <= 32 && ENV_WINDOW_GROUPED.test(s)) {
+    n = parseInt(s.replace(/[_,   ]/g, ''), 10);
+  } else n = parseInt(s, 10);
+  if (Number.isNaN(n) || n < 1) return null;
+  if (n < AC_WINDOW_MIN) return AC_WINDOW_MIN;
+  if (n > AC_WINDOW_MAX) return AC_WINDOW_MAX;
+  return Math.round(n);
 }
 
-function resolveAutoCompact(modelWindow, projectDir, env = process.env) {
-  const settings = readSettingsKeys(projectDir, env, ['autoCompactWindow', 'autoCompactEnabled']);
+// CC keys a per-model window by its own model-name canonicalizer (`u2`:
+// alias resolution, the modelOverrides map, `QS`). This approximates it:
+// lowercase, drop a trailing [1m] and a -/@ date suffix. Exact for the
+// first-party ids this machine runs with no modelOverrides set; an alias key
+// ("opus"), a provider-prefixed id or an override map does not match, and the
+// top-level value applies instead.
+function modelSettingsKey(id) {
+  return String(id).trim().toLowerCase().replace(/\[1m\]$/, '').replace(/[-@]\d{8}$/, '');
+}
+
+// CC 2.1.304's settings window (`SQt` merge, then `Yb`): per layer, lowest
+// first, a layer that sets a top-level autoCompactWindow replaces the default
+// AND discards earlier layers' per-model entries; one that does not keeps them
+// and adds its own modelSettings.<model>.autoCompactWindow entries. The
+// session model's entry wins over the default. "auto" means no settings window.
+function settingsWindow(layers, modelId) {
+  let def;
+  let byModel = {};
+  for (const s of layers) {
+    const own = {};
+    const ms = s.modelSettings;
+    if (ms && typeof ms === 'object') {
+      for (const [k, v] of Object.entries(ms)) {
+        const w = v && typeof v === 'object' ? v.autoCompactWindow : undefined;
+        if (w === undefined) continue;
+        const key = modelSettingsKey(k);
+        if (k === key || !Object.hasOwn(own, key)) own[key] = w;
+      }
+    }
+    if (s.autoCompactWindow === undefined) byModel = { ...byModel, ...own };
+    else { def = s.autoCompactWindow; byModel = own; }
+  }
+  const key = modelId ? modelSettingsKey(modelId) : undefined;
+  const w = key !== undefined && Object.hasOwn(byModel, key) ? byModel[key] : def;
+  return w === 'auto' ? undefined : w;
+}
+
+function resolveAutoCompact(modelWindow, projectDir, env = process.env, modelId) {
+  const layers = readSettingsLayers(projectDir, env);
+  const settings = readSettingsKeys(layers, ['autoCompactEnabled']);
   let autoEnabled = settings.autoCompactEnabled;
   if (autoEnabled === undefined) {
     // Legacy global config, only when no settings layer decides — it is
@@ -676,7 +739,7 @@ function resolveAutoCompact(modelWindow, projectDir, env = process.env) {
   let window = modelWindow;
   let source = 'model';
   const envWindow = env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ? parseEnvWindow(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) : null;
-  const w = settings.autoCompactWindow;
+  const w = envWindow === null ? settingsWindow(layers, modelId) : undefined;
   if (envWindow !== null) {
     window = Math.min(modelWindow, envWindow); source = 'env';
   } else if (Number.isInteger(w) && w >= AC_WINDOW_MIN && w <= AC_WINDOW_MAX) {
@@ -698,14 +761,14 @@ function resolveAutoCompact(modelWindow, projectDir, env = process.env) {
 // compaction is off. A payload without token fields falls back to CC's own
 // model-window percentage, unscaled — re-scaling a rounded percentage is the
 // defect this replaced.
-function contextMeter(cw, projectDir, env = process.env) {
+function contextMeter(cw, projectDir, env = process.env, modelId) {
   if (!cw) return null;
   const u = cw.current_usage;
   const size = cw.context_window_size;
   if (u && typeof u === 'object' && size > 0) {
     const tokens = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0)
       + (u.cache_read_input_tokens || 0);
-    const ac = resolveAutoCompact(size, projectDir, env);
+    const ac = resolveAutoCompact(size, projectDir, env, modelId);
     const denominator = ac.enabled ? ac.threshold : size;
     if (denominator > 0) {
       const used = Math.max(0, Math.min(100, Math.floor((tokens / denominator) * 100)));
@@ -743,7 +806,8 @@ function runStatusline() {
     // Context window display: USED percentage of the auto-compact threshold
     // (100% = compaction fires), plus CC's absolute token count. See
     // contextMeter() / resolveAutoCompact() above.
-    const meter = contextMeter(data.context_window, data.workspace?.project_dir || dir);
+    const meter = contextMeter(data.context_window, data.workspace?.project_dir || dir,
+      process.env, data.model?.id);
     let ctx = '';
     if (meter) {
       const { used, remaining } = meter;

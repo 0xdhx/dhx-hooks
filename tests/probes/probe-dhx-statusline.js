@@ -543,7 +543,7 @@ function ccContextWindow(tokens, size) {
   };
 }
 
-function renderCtx({ cw, user, project, local, claudeJson, env = {} }) {
+function renderCtx({ cw, user, project, local, claudeJson, env = {}, modelId }) {
   const root = path.join(ctxRoot, String(++ctxN));
   const cfg = path.join(root, 'cfg');
   const shared = path.join(root, 'shared');
@@ -567,7 +567,7 @@ function renderCtx({ cw, user, project, local, claudeJson, env = {} }) {
   const out = execFileSync(process.execPath, [SCRIPT], {
     input: JSON.stringify({
       session_id: session,
-      model: { display_name: 'Opus 5.5 (1M context)' },
+      model: { ...(modelId && { id: modelId }), display_name: 'Opus 5.5 (1M context)' },
       // current_dir is a SUBDIR: project settings come from project_dir.
       workspace: { current_dir: sub, project_dir: proj },
       context_window: cw,
@@ -666,6 +666,62 @@ const ACW650 = { autoCompactWindow: 650000 };
   ok('ctx: env window below 100k is clamped up to 100k → 33.5k is 50% of 67k', r.pct, 50);
   r = renderCtx({ cw: ccContextWindow(483500, 1_000_000), user: { autoCompactWindow: 50000 } });
   ok('ctx: settings window below 100k is dropped → model window 1M (967k)', r.pct, 50);
+}
+// CC 2.1.304's env parse (j_e/T4t, read from the binary 2026-10-20): k/M
+// suffixes, an integer-only exponent form, consistently grouped thousands,
+// else parseInt; unusable → ignored, clamped to [100k, 1M], rounded. Every
+// cell below reads differently under the pre-2.1.304 parseInt parser.
+{
+  const envCase = (tokens, value, user) => renderCtx({ cw: ccContextWindow(tokens, 1_000_000), user,
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: value } });
+  let r = envCase(83500, '200k', ACW650);
+  ok('ctx: env 200k → 200,000 → 83.5k is 50% of 167k (parseInt read 200 → 100k)', r.pct, 50);
+  r = envCase(483500, '1M', ACW650);
+  ok('ctx: env 1M → 1,000,000 → 483.5k is 50% of 967k', r.pct, 50);
+  r = envCase(483500, '2M', ACW650);
+  ok('ctx: env 2M is above the maximum → treated as 1M → 50% of 967k', r.pct, 50);
+  r = envCase(233500, '5e5', ACW650);
+  ok('ctx: env 5e5 → 500,000 → 233.5k is 50% of 467k', r.pct, 50);
+  r = envCase(233500, '500 000', ACW650);
+  ok('ctx: env "500 000" (space-grouped) → 500,000 → 50% of 467k', r.pct, 50);
+  r = envCase(33500, '65_0000', ACW650);
+  ok('ctx: env 65_0000 is mis-grouped → parseInt 65 → raised to 100k → 50% of 67k', r.pct, 50);
+  r = envCase(308500, '1e-3', ACW650);
+  ok('ctx: env 1e-3 is a non-integer exponent → ignored → settings 650000 applies', r.pct, 50);
+  r = envCase(33500, '100.0005k', ACW650);
+  ok('ctx: env 100.0005k rounds to 100,001 → bridge threshold 67001',
+     r.bridge && r.bridge.threshold_tokens, 67001);
+}
+// Per-model windows (CC 2.1.304: /autocompact saves
+// modelSettings.<model>.autoCompactWindow; SQt merges layers, Yb prefers the
+// session model's entry). The payload's model.id is matched by
+// modelSettingsKey's approximation of CC's canonicalizer.
+{
+  const OPUS = 'claude-opus-5-5[1m]';
+  const perModel = (w) => ({ modelSettings: { 'claude-opus-5-5': { effortLevel: 'high', autoCompactWindow: w } } });
+  let r = renderCtx({ cw: ccContextWindow(183500, 1_000_000), modelId: OPUS,
+                      user: { ...ACW650, ...perModel(400000) } });
+  ok('ctx: per-model 400000 beats top-level 650000 → 183.5k is 50% of 367k', r.pct, 50);
+  ok('ctx: per-model window reaches the bridge (threshold_tokens 367000)',
+     r.bridge && r.bridge.threshold_tokens, 367000);
+  r = renderCtx({ cw: ccContextWindow(308500, 1_000_000), modelId: 'claude-fable-5-1',
+                  user: { ...ACW650, ...perModel(400000) } });
+  ok('ctx: per-model entry for another model is not applied → top-level 617k', r.pct, 50);
+  r = renderCtx({ cw: ccContextWindow(183500, 1_000_000), modelId: 'claude-opus-5-5-20261001',
+                  user: { ...ACW650, ...perModel(400000) } });
+  ok('ctx: a date-suffixed model id matches its per-model entry → 50% of 367k', r.pct, 50);
+  r = renderCtx({ cw: ccContextWindow(233500, 1_000_000), modelId: OPUS,
+                  user: { ...ACW650, ...perModel(400000) }, project: { autoCompactWindow: 500000 } });
+  ok('ctx: a later layer\'s top-level window discards earlier per-model entries → 50% of 467k', r.pct, 50);
+  r = renderCtx({ cw: ccContextWindow(183500, 1_000_000), modelId: OPUS,
+                  user: ACW650, project: perModel(400000) });
+  ok('ctx: a later layer\'s per-model entry beats an earlier top-level → 50% of 367k', r.pct, 50);
+  r = renderCtx({ cw: ccContextWindow(483500, 1_000_000), modelId: OPUS,
+                  user: { ...ACW650, ...perModel('auto') } });
+  ok('ctx: per-model "auto" → no settings window → model window 967k', r.pct, 50);
+  r = renderCtx({ cw: ccContextWindow(133500, 1_000_000), modelId: OPUS,
+                  user: { ...ACW650, ...perModel(400000) }, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300k' } });
+  ok('ctx: env 300k beats a per-model 400000 → 50% of 267k', r.pct, 50);
 }
 // Token suffix formatting.
 {
