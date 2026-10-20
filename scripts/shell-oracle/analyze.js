@@ -63,6 +63,11 @@ function unC(s) {
 const STR = /"((?:[^"\\]|\\.)*)"/g;
 // An xtrace record's marker (PS4, prelude.bash): one regex for the log (parseXtrace) and for the
 // writes that carried it (parseStrace), so the two count the same records.
+// The prelude's PS4 as bash prints it when its expansion fails: the text itself, unexpanded, where a
+// record starts (a write's start, or a line's: a `case` header rides the next record's write). Never
+// inside a record's text: the prelude's own traced `PS4=$'…'` assignment spells it there. bash prints
+// the unexpanded \x01 doubled (its internal escape byte, CTLESC), so one or two.
+const RAW_PS4 = /(?:^|\n)\+*\x01\x01?\$\{BASHPID\}/;
 const MARK = /(\+*)\x01(\d+)(?:\x0e(\d+))?\x03([^\x02\x04\n]*)(?:\x04([^\x02\x05\n]*)(?:\x05(\d+)(?:\x07(\d*))?(?:\x06([^\x02\n]*))?)?)?\x02 /g;
 
 // strace -f -q -yy -o output → { root, procs: Map<pid, {parent, cloneAt, execs, nsAt, exit}>, opens, writes }
@@ -104,6 +109,7 @@ function parseStrace(text) {
   };
   const opens = [];
   const writes = [];
+  const rawPs4 = [];
   let root = null;
   for (const c of calls) {
     if (!c) continue;
@@ -163,7 +169,10 @@ function parseStrace(text) {
       if (!w || !/\\(?:001|1(?![0-7]))/.test(w[3])) continue;
       const data = unC(w[3]);
       const ms = [...data.matchAll(MARK)];
-      if (!ms.length) continue;
+      // A PS4 bash could not expand (the string unset a variable it names under `set -u`, or made one
+      // a nameref) is printed as written: no marker parses, so the record it led is lost, and the
+      // shell's commands from there are observed by nothing (attribution `traces`).
+      if (!ms.length) { if (RAW_PS4.test(data)) rawPs4.push({ pid, at }); continue; }
       const marks = ms.map((x) => Number(x[2]));
       // texts: each marker's record as written, marker included (attribution's inherited `case` headers).
       const texts = ms.map((x, i) => data.slice(x.index, i + 1 < ms.length ? ms[i + 1].index : data.length));
@@ -172,7 +181,7 @@ function parseStrace(text) {
       writes.push({ pid, at, fdpath: okw && w[2] !== undefined ? w[2].replace(/<.*$/s, '') : null, marks, texts, ps4: data.includes('PS4') });
     }
   }
-  return { root, procs, opens, writes };
+  return { root, procs, opens, writes, rawPs4 };
 }
 
 // The image (basename) and argv of `pid` at call position `at`, and where that image was exec'd:
@@ -1101,13 +1110,34 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
     const until = Math.min(next ? next.at : Infinity, before);
     return (logOpens.get(pid) || []).some((a) => a > e.at && a < until);
   };
+  // A bash image whose PS4 failed to expand (parseStrace `rawPs4`) traces nothing from that write on:
+  // its records carry no marker, so what it runs after it is observed through execve, as an untraced
+  // shell's is. Walked as imageAt walks: a fork image's write counts up to the fork, and an exec'd bash
+  // loads the prelude afresh (PS4 expansion failure row, 2026-10-20).
+  const rawBy = new Map();
+  for (const w of st.rawPs4 || []) (rawBy.get(w.pid) || rawBy.set(w.pid, []).get(w.pid)).push(w.at);
+  const stopped = (pid, at) => {
+    for (let g = 0; g < 4096; g++) {
+      const p = st.procs.get(pid);
+      let e = null;
+      if (p) for (const x of p.execs) if (x.ok && x.at < at) e = x;
+      const from = e ? e.at : -Infinity;
+      if ((rawBy.get(pid) || []).some((w) => w > from && w < at)) return true;
+      if (e || !p || p.parent === null) return false;
+      at = p.cloneAt;
+      pid = p.parent;
+    }
+    return false;
+  };
   const traces = (pid, at) => {
     const o = imageAt(st, pid, at);
     if (!isBash(o.image)) return false;
+    if (stopped(pid, at)) return false;
     return traceLog === null || !o.exec || opened(o.pid, o.exec, o.at);
   };
   // How many bash images traced nothing (compare: like dash's, their builtins are invisible).
-  let untracedShells = 0;
+  // A shell whose trace stopped counts too: its later builtins are invisible.
+  let untracedShells = rawBy.size;
   if (traceLog !== null) {
     for (const [pid, p] of st.procs) {
       for (const e of p.execs) if (e.ok && isBash(baseName(e.path)) && !opened(pid, e, Infinity)) untracedShells++;

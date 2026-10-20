@@ -454,6 +454,28 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     ST(root, [100, 101], [101, ['cat', 'f']], [100, 102], [102, ['bash', '-o', 'pipefail', '-c', 'git --version']], [102, 103], [103, ['git', '--version']]),
     `${N(101, 2, { sub: 1 })}cat f\n${N(100)}bash -o pipefail -c 'git --version'\n${N(102)}git --version\n${N(100)}:\n`),
   [], 'body runtime: control — the runtime body word found past an option argument');
+  // A PS4 bash could not expand (PS4 expansion failure row, 2026-10-20): the write holds it as written,
+  // no marker, so the shell traces nothing from there — up to its fork (101) — and a bash it then
+  // exec'd loads the prelude afresh (its fork 102, and the pid now, trace again).
+  {
+    const pst = A.parseStrace([
+      '100   execve("/usr/bin/bash", ["bash", "-c", "x"], 0x1 /* 3 vars */) = 0',
+      '100   write(247</t/xt>, "+\\1\\1${BASHPID}\\16$$\\3 git --version\\n", 30) = 30',
+      '100   clone(child_stack=NULL, flags=SIGCHLD) = 101',
+      '100   execve("/usr/bin/bash", ["bash", "-c", "y"], 0x1 /* 3 vars */) = 0',
+      '100   clone(child_stack=NULL, flags=SIGCHLD) = 102',
+    ].join('\n'));
+    const pt = A.attribution(pst, [], '', null);
+    eq([(pst.rawPs4 || []).length, pt.traces(101, Infinity), pt.traces(102, Infinity), pt.traces(100, Infinity), pt.untracedShells], [1, false, true, true, 1],
+      'PS4 expansion failure: an unexpanded PS4 write stops the trace of its image, up to the next exec (a fresh prelude)');
+    // Control: the prelude's own `PS4=$'…'` assignment, traced when an rc hook sources it under xtrace,
+    // spells the unexpanded text inside a record (its marker breaks on the word's \x02): no stop.
+    const cst = A.parseStrace([
+      '100   execve("/usr/bin/bash", ["bash", "-lic", "x"], 0x1 /* 3 vars */) = 0',
+      '100   write(247</t/xt>, "+++\\00114\\01614\\3/p/prelude.bash\\4\\0050\\7\\6PS4=\'+\\1\\1${BASHPID}\\16$$\\3\\2\\2 PS4=\'+\\1${BASHPID}\'\\n", 99) = 99',
+    ].join('\n'));
+    eq((cst.rawPs4 || []).length, 0, 'PS4 expansion failure: control — the prelude\'s traced PS4 assignment is no failure');
+  }
   // A body the dequoted `$` calls literal stays literal though a `$( )` made the extractor list it
   // unknown (close review rounds 1-2: read as runtime, its literal `g\it`, `{git,…}` or `gi[t]` hid).
   eq(run('bash -c "g\\it --version; $(cat f)"; :', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', 'g\\it --version; '], [], '0', [2]], [[':']]],
@@ -2297,6 +2319,26 @@ async function sandboxSections() {
         // Either kind reports git (an opaque word in the string makes it `miss-exec-opaque`).
         const has = got.includes('miss-exec:git') || got.includes('miss-exec-opaque:git');
         ok(has === (judged === true) && !r.harnessError, `body runtime (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+      }
+      // A PS4 bash could not expand is printed as written (PS4 expansion failure row, 2026-10-20): its
+      // record has no marker, so the shell traces nothing from there and its commands are observed
+      // through execve. Hidden before (the shell still counted as tracing). Exact findings: a stopped
+      // trace also counts as an untraced shell, so its invisible `:` is no over-extraction.
+      const PF = [['file', 'lib.sh', 'git --version\n']];
+      for (const [id, c, want, what] of [
+        ['pf-unset-setu', 'unset BASH_COMMAND; set -u; git --version; :', ['miss-exec:git'], '`unset BASH_COMMAND; set -u` then a literal git'],
+        ['pf-nameref', 'declare -n BASH_COMMAND=Y; git --version; :', ['miss-exec:git'], 'a nameref on BASH_COMMAND, then a literal git'],
+        ['pf-bashpid', 'unset BASHPID; set -u; git --version; :', ['miss-exec:git'], 'the same through BASHPID'],
+        ['pf-subshell', 'unset BASH_COMMAND; set -u; ( git --version ); :', ['miss-exec:git'], 'a literal git in a subshell after it'],
+        ['pf-func', 'g() { git --version; }; unset BASH_COMMAND; set -u; g; :', ['miss-exec:git'], 'a literal git in a function the string defines'],
+        ['pf-ctl', 'set -u; git --version; :', ['miss-exec:git'], 'control — `set -u` alone'],
+        ['pf-exec-fresh', "unset BASH_COMMAND; set -u; exec bash -c '. ./lib.sh; :'", [], 'control — a bash exec\'d after it loads the prelude afresh: its sourced file\'s git stays `script`'],
+        ['pf-src', 'unset BASH_COMMAND; set -u; . ./lib.sh; :', ['miss-exec:git'], 'residual — a sourced file\'s git after the trace stopped is judged (a false finding, the safe direction)'],
+      ]) {
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: PF }, 5);
+        const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+        const fine = JSON.stringify(got) === JSON.stringify(want);
+        ok(fine && !r.harnessError, `PS4 expansion failure (real bash): ${what} reports ${JSON.stringify(want)}${fine ? '' : ` — got ${JSON.stringify(got)}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
       // A sourced coproc's child shell is the file's (coproc-true row, 2026-10-14): its `env` execs
       // `bash -c true` in place, and that bash's `true` read as the string's (`miss-builtin:true`).
