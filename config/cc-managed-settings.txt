@@ -1,4 +1,4 @@
-# baseline-build: 2.1.304
+# baseline-build: 2.1.307
 root function _0(){
 root let _1=_2();
 root if(_1!==void 0)return _1;
@@ -160,39 +160,40 @@ filetier ).filter((_4)=>_26.enabledPlugins?.[_4]===void 0),heldAllowLists:_39.fi
 filetier }
 filetier site ,file:()=><inline> x2
 filetier site .file=()=><filetier>( x1
+filetier site .file=()=><inline> x1
 filetier site .file?.()??<filetier>( x7
 tiers [..._0!==null?["remote"]:[],..._1!==null?[_2()]:[],..._3!==null?["file"]:[],..._4.map(([,_5])=>_5)];
-tiers function _0(_1,_2,_3,_4){
-tiers let _5=_1[0];
-tiers if(!_5)return{
+tiers function _0(_1,_2,_3,_4,_5=!1){
+tiers let _6=_1[0];
+tiers if(!_6)return{
 tiers admin:null,merged:!1}
 tiers ;
 tiers let{
-tiers managedSourcesBehavior:_6,..._7}
-tiers =_5,_8=_2==="merge"&&_1.length>=2;
-tiers if(!_8&&_4===0)return{
-tiers admin:_6===void 0?_5:_7,merged:!1}
+tiers managedSourcesBehavior:_7,..._8}
+tiers =_6,_9=_2==="merge"&&_1.length>=2;
+tiers if(!_9&&_4===0&&!_5)return{
+tiers admin:_7===void 0?_6:_8,merged:!1}
 tiers ;
-tiers let _9=_1.slice(_8?1:_1.length-_4).map((_10,_11)=>{
-tiers let _12=_8&&_3&&_11===0,_13=_12?{
-tiers ..._10}
-tiers :_14(_10,_15());
-tiers if(!_12){
-tiers for(let _16 of _17)if(_18(_13,_16)!==void 0)_19(_13,_16,void 0)}
-tiers let _20=_18(_13.sandbox,["enabledPlatforms"]);
-tiers if(_21.isArray(_20)&&_20.includes(_22()))_19(_13,["sandbox","enabledPlatforms"],void 0);
-tiers else if(_20!==void 0)delete _13.sandbox;
-tiers return _13}
+tiers let _10=_1.slice(_9||_5?1:_1.length-_4).map((_11,_12)=>{
+tiers let _13=_9&&_3&&_12===0,_14=_13?{
+tiers ..._11}
+tiers :_15(_11,_16());
+tiers if(!_13){
+tiers for(let _17 of _18)if(_19(_14,_17)!==void 0)_20(_14,_17,void 0)}
+tiers let _21=_19(_14.sandbox,["enabledPlatforms"]);
+tiers if(_22.isArray(_21)&&_21.includes(_23()))_20(_14,["sandbox","enabledPlatforms"],void 0);
+tiers else if(_21!==void 0)delete _14.sandbox;
+tiers return _14}
 tiers );
-tiers if(!_8)return _23(_7,[_5,..._9]),{
-tiers admin:_7,merged:!1}
+tiers if(!_9)return _24(_8,[_6,..._10]),{
+tiers admin:_8,merged:!1}
 tiers ;
-tiers let _24={
+tiers let _25={
 tiers }
 tiers ;
-tiers for(let _10 of[..._9].reverse())_25(_24,_10,_26);
-tiers return _25(_24,_7,_3?_27:_26),_23(_24,[_5,..._9]),_28(_24,[_5,..._9],_3),{
-tiers admin:_24,merged:!0}
+tiers for(let _11 of[..._10].reverse())_26(_25,_11,_27);
+tiers return _26(_25,_8,_3?_28:_27),_24(_25,[_6,..._10]),_29(_25,[_6,..._10],_3),{
+tiers admin:_25,merged:!0}
 tiers }
 transform function _0(_1,_2,_3){
 transform let _4=_5(_2),_6=_7(_2,_4).map((_8)=>({
