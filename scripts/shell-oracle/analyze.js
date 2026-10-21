@@ -2272,7 +2272,10 @@ function runtimeContext(ex, c = '', tokenize = null) {
   // greatest set of names whose assignments all draw on substitutions or the set, then the part of it a
   // substitution reaches, so a self-reference (`X=$(cat f); X="$X more"`) stays runtime.
   const ownAssigns = (name) => assigns.filter((a) => a.name === name && (a.t.text !== '' || subst(a.t)));
-  const drawn = (a, set) => subst(a.t) || expansions(a.t.text).some((e) => !e.supplies && set.has(e.name));
+  // An expansion of unknown origin beside the runtime part (`Y="$X$1"`, `Y="$(cat f)$R"` after `read R`) can be
+  // the string's own text (close review of the positional brief, 2026-10-20): the assignment is not drawn.
+  const unknownExp = (e) => e.supplies || e.index || /^[0-9@*]/.test(e.name) || cmdSet.has(e.name) || (forVals.has(e.name) && !forVals.get(e.name));
+  const drawn = (a, set) => { const es = expansions(a.t.text); return !es.some(unknownExp) && (subst(a.t) || es.some((e) => set.has(e.name))); };
   const cand = new Set([...assignedNames].filter((n) => !cmdSet.has(n) && ownAssigns(n).some((a) => subst(a.t) || expansions(a.t.text).length)));
   for (let more = true, g = 0; more && g < 64; g++) {
     more = false;

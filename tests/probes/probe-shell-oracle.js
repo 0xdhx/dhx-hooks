@@ -2378,6 +2378,12 @@ async function sandboxSections() {
           ["pc-ma-chain", "X=$(cat f); Y=$X; Y='git --version'; exec env bash -c \"$Y\"", ":\n", "git", "(4) a name assigned a runtime name and then literal text"],
           ["pc-ma-ctl-init", "X=; X=$(cat f); exec env bash -c \"$X\"", "git --version\n", "rt", "(4) control — an empty initial assignment supplies no text"],
           ["pc-ma-ctl-two", "X=$(cat f); X=$(cat f); exec env bash -c \"$X\"", "git --version\n", "rt", "(4) control — two substitution assignments"],
+          // (4) An assignment that draws on a runtime name beside one of unknown origin is not runtime: the unknown part
+          // can be the string's own text (close review of the positional brief, 2026-10-20).
+          ["pc-mu-review", "X=$(cat f); set -- 'git --version'\nY=\"$X$1\"; exec env bash -c \"$Y\"", "", "git", "(4) `Y=\"$X$1\"` through `exec env`, `set -- 'git …'` (HEAD reported it)"],
+          ["pc-mu-fork", "X=$(cat f); set -- 'git --version'\nY=\"$X$1\"; bash -c \"$Y\"; :", "", "git", "(4) its forking twin"],
+          ["pc-mu-read", "X=$(cat f); read -r R <<< 'git --version'; Y=\"$X$R\"; bash -c \"$Y\"; :", "", "git", "(4) a `read` target beside a runtime name"],
+          ["pc-mu-ctl", "X=$(cat f); Z=$(cat f); Y=\"$X$Z\"; exec env bash -c \"$Y\"", "git --version\n", "rt", "(4) control — two runtime names"],
           ['pc-xargs-append', "printf '%s\\n' a | xargs bash -c \"$(cat f)\"; :", G, 'rt', 'a runtime body xargs appends its input to'],
         ];
         for (const [id, c, f, want, what, more = []] of PER) {
