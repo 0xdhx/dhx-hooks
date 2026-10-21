@@ -401,7 +401,8 @@
 #     non-existent FRESH component under it, so a `/../` after it climbs from the fresh dir;
 #   - a variable whose one dominating same-string assignment is such a value or a literal chain
 #     (`S=/a; X=$S/x`), valued AS OF that assignment: top level, outside if / loops / case / { } /
-#     subshells, first in its `;` chain or earlier in the same `&&` chain as the use.
+#     subshells, first in its `;` chain or earlier in the same `&&` chain as the use; one in a list
+#     ended by `&` holds inside that list only (a background subshell), as a cd there does.
 # _hint_paths decodes it; a cd target keeps "$UNKNOWN_DIR$HINT_SEP<path>" (every UNKNOWN_DIR test is a
 # prefix test), a -C word's candidates ride HP_HINT_AT / HP_HINT_VALS, and _hp_judge refuses when any
 # candidate is enrolled or cannot be told. MISSING DIRECTORY: a directory git cannot reach at hook time
@@ -2639,7 +2640,9 @@ EOF
 # Running `cd` per shell scope: SCOPE_CWDS[<scope>] is the list of directories
 # that scope may be in, each entry ending in $RS ("" = the session cwd, $HOOK_CWD). A scope
 # without an entry inherits its nearest ancestor's, so a `cd` inside `( )`,
-# `$( )`, a pipeline stage or `bash -c` never moves the outer shell. A `cd`
+# `$( )`, a pipeline stage, a list ended by `&` (a background subshell) or `bash -c`
+# never moves the outer shell; the previous directory `cd -` and `popd` return to is
+# inherited the same way (prev_cwds_var). A `cd`
 # with alternative forms leaves several candidates, and every later git
 # command in that scope is checked against each.
 RS=$'\x1e'
@@ -2654,6 +2657,16 @@ scope_cwds_var() {
   while :; do
     if [[ -n "${SCOPE_CWDS[$s]+x}" ]]; then SCOPE_OUT="${SCOPE_CWDS[$s]}"; return 0; fi
     [[ "$s" == *.* ]] || { SCOPE_OUT="$RS"; return 0; }
+    s="${s%.*}"
+  done
+}
+# The previous directory (`cd -`, `popd`) a scope inherits as it inherits its directory: a subshell
+# or a background list starts with its parent's OLDPWD. Sets PREV_OUT; 1 when no scope has one.
+prev_cwds_var() {
+  local s="$1"
+  while :; do
+    if [[ -n "${PREV_CWDS[$s]+x}" ]]; then PREV_OUT="${PREV_CWDS[$s]}"; return 0; fi
+    [[ "$s" == *.* ]] || return 1
     s="${s%.*}"
   done
 }
@@ -2734,7 +2747,7 @@ if [[ $EXTRACTED -eq 1 ]]; then
         if [[ "$target" == "-" ]]; then
           if [[ $alt -eq 0 ]]; then
             cur="$(scope_cwds "$sc")"
-            SCOPE_CWDS[$sc]="${PREV_CWDS[$sc]-$cur}"
+            prev_cwds_var "$sc" && SCOPE_CWDS[$sc]="$PREV_OUT" || SCOPE_CWDS[$sc]="$cur"
             PREV_CWDS[$sc]="$cur"
           fi
           continue

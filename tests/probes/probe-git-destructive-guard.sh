@@ -2532,6 +2532,63 @@ _run_env "CLAUDE_JOB_DIR=$_HJ" "$CWD" "false && T=\$CLAUDE_JOB_DIR/fx; git -C \"
 _rh_block "RH59: an assignment that may not run" "$_UNK"
 _run_env "" "$CWD" "S=$_D/enr; X='\$S/sub'; git -C \"\$X\"$_HP status"
 _assert_allow "RH60: a single-quoted value is text: -C '\$S/sub' is a relative dir, not the enrolled repo"
+# A list ended by `&` runs in a background subshell: its assignment holds inside that list only.
+_run_env "CLAUDE_JOB_DIR=$_HJ|T=$_D/enr" "$CWD" "T=\$CLAUDE_JOB_DIR/fx & git -C \"\$T\"$_HP status"
+_rh_block "RH63: an assignment backgrounded by & leaves the inherited value (the close review's case)" "$_UNK"
+_run_env "CLAUDE_JOB_DIR=$_HJ|T=$_D/enr" "$CWD" "A=1 && T=\$CLAUDE_JOB_DIR/fx & git -C \"\$T\"$_HP status"
+_rh_block "RH64: an && list ended by & backgrounds every assignment in it" "$_UNK"
+_run_env "CLAUDE_JOB_DIR=$_HJ|T=$_D/enr" "$CWD" "T=\$CLAUDE_JOB_DIR/fx && git -C \"\$T\"$_HP status &"
+_assert_allow "RH65: inside its own backgrounded list the assignment holds"
+# BACKGROUNDED LISTS, BASH-DERIVED (2026-10-21). Each shape is first run by real bash from the enrolled
+# repo with @G@ = `pwd -P` (@GT@ = the same in "$T"): where it printed is where git would run. The guard
+# must refuse exactly the shapes that run git in the enrolled repo, naming the reason given, and allow
+# the rest. A cd / assignment in a list ended by `&` moves only that list (a background subshell).
+_BGP="$_D/bg-plain" _BGO="$_D/bg-oracle"
+mkdir -p "$_BGP" "$_HJ/fx"
+_BG_ENR=$(cd "$_D/enr" && pwd -P)
+if [[ "$(git -C "$_D/enr" config --get reftxn.enrolled)" == true ]] && ! git -C "$_BGP" rev-parse --git-dir >/dev/null 2>&1 \
+  && ! git -C "$_HJ/fx" rev-parse --git-dir >/dev/null 2>&1; then
+  echo "OK   BG0: fixtures — the start repo is enrolled; the plain and job-dir targets are in no repo"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL BG0: fixture enrollment is not what the BG cells assume"; FAILED=$((FAILED + 1))
+fi
+_bg() {  # name shape class — class: the refusal reason if bash runs git in the enrolled repo
+  local name="$1" shape="$2" cls="$3" oracle where want
+  oracle="${shape//@GT@/(cd \"\$T\" \&\& pwd -P >>\"$_BGO\")}"
+  oracle="${oracle//@G@/pwd -P >>\"$_BGO\"}"
+  : >"$_BGO"
+  (cd "$_D/enr" && env -u TMPDIR CLAUDE_JOB_DIR="$_HJ" T="$_D/enr" bash -c "$oracle"$'\n'wait) >/dev/null 2>&1
+  where=$(cat "$_BGO")
+  if [[ "$where" == "$_BG_ENR" ]]; then want=refuse
+  elif [[ -n "$where" && "$where" != *$'\n'* ]]; then want=allow
+  else echo "FAIL $name — the bash oracle printed '$where' (expected one directory)"; FAILED=$((FAILED + 1)); return
+  fi
+  _run_env "CLAUDE_JOB_DIR=$_HJ|T=$_D/enr" "$_D/enr" "$(s="${shape//@GT@/git -C \"\$T\"$_HP commit -m x}"; echo "${s//@G@/git$_HP commit -m x}")"
+  if [[ $want == refuse ]]; then _rh_block "$name (bash: runs in the enrolled repo)" "$cls"; else _assert_allow "$name (bash: runs in $where)"; fi
+}
+_bg "BG1: cd into the job dir with &" 'cd "$CLAUDE_JOB_DIR/fx" & @G@' "$_ENR"
+_bg "BG2: an && list ended by &" 'true && cd "$CLAUDE_JOB_DIR/fx" & @G@' "$_ENR"
+_bg "BG3: pushd with &" 'pushd "$CLAUDE_JOB_DIR/fx" & @G@' "$_ENR"
+_bg "BG4: a { } group ended by &" '{ cd "$CLAUDE_JOB_DIR/fx"; } & @G@' "$_ENR"
+_bg "BG5: a plain directory with & (the form older than 991b18f3)" "cd $_BGP & @G@" "$_ENR"
+_bg "BG6: an if group ended by &" "if true; then cd $_BGP; fi & @G@" "$_ENR"
+_bg "BG7: a while group ended by &" "while true; do cd $_BGP; break; done & @G@" "$_ENR"
+_bg "BG8: an & inside a { } group" "{ cd $_BGP & true; }; @G@" "$_ENR"
+_bg "BG9: cd - in a backgrounded list returns to the start" "cd $_BGP; cd - && @G@ &" "$_ENR"
+_bg "BG10: cd - in a subshell inherits the previous directory" "cd $_BGP; (cd - && @G@)" "$_ENR"
+_bg "BG11: popd in a subshell inherits the stack" "pushd $_BGP; (popd && @G@)" "$_ENR"
+_bg "BG12: a pipeline stage cd" "cd $_BGP | @G@" "$_ENR"
+_bg "BG13: a subshell cd" "(cd $_BGP); @G@" "$_ENR"
+_bg "BG14: cd and git in one backgrounded list" "cd $_BGP && @G@ &" "$_ENR"
+_bg "BG15: a foreground cd before an unrelated background list" "cd $_BGP; sleep 0 & @G@" "$_ENR"
+_bg "BG16: a pipeline inside a backgrounded list" "cd $_BGP && true | @G@ &" "$_ENR"
+_bg "BG17: a backgrounded popd leaves the pushd" "pushd $_BGP; popd & @G@" "$_ENR"
+_bg "BG18: a foreground { } group" "{ cd $_BGP; true; }; @G@" "$_ENR"
+_bg "BG19: a foreground cd into the job dir (control)" 'cd "$CLAUDE_JOB_DIR/fx" && @G@' "$_ENR"
+_bg "BG20: a backgrounded assignment leaves the inherited T" 'T=$CLAUDE_JOB_DIR/fx & @GT@' "$_UNK"
+_bg "BG21: an && list of assignments ended by &" 'A=1 && T=$CLAUDE_JOB_DIR/fx & @GT@' "$_UNK"
+_bg "BG22: an assignment and its use in one backgrounded list" 'T=$CLAUDE_JOB_DIR/fx && @GT@ &' "$_UNK"
+_bg "BG23: a foreground assignment before an unrelated background list" 'T=$CLAUDE_JOB_DIR/fx; sleep 0 & @GT@' "$_UNK"
 # Other arms unchanged: a resolved directory stays unjudged for them (R1(iii)).
 _run_env "CLAUDE_JOB_DIR=$_D/solo" "$CWD" "cd \"\$CLAUDE_JOB_DIR\" && git checkout -b rh61"
 _assert_allow "RH61: branch-create in a job dir that is a primary stays unjudged"

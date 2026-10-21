@@ -577,6 +577,37 @@ cell('a pipeline whose first stage reads stdin is not', `eval "$(grep -v x | cat
   const co = scopes.find((c) => c.words[1] === 'checkout');
   ok('a subshell cd and the outer command have different scopes', cd && co && cd.scope !== co.scope && co.scope === '0',
     JSON.stringify(scopes.map((c) => [c.words.join(' '), c.scope])));
+  // A list ended by `&` runs in a background subshell: what it ran gets one child scope, and what
+  // follows stays in the shell's (2026-10-21, the git guard's backgrounded-cd fix).
+  const at = (str) => {
+    const cs = sc2(str);
+    const of = (w) => (cs.find((c) => c.words.join(' ') === w) || {}).scope;
+    return { of, dump: JSON.stringify(cs.map((c) => [c.words.join(' '), c.scope])) };
+  };
+  const nested = (inner, outer) => typeof inner === 'string' && typeof outer === 'string' && inner.startsWith(`${outer}.`);
+  let a = at('cd /a & git status');
+  ok('bg list: `cd /a & git status` puts cd in a child scope, git in the shell', nested(a.of('cd /a'), '0') && a.of('git status') === '0', a.dump);
+  a = at('true && cd /a & git status');
+  ok('bg list: every command of an && list ended by & shares one child scope',
+    nested(a.of('cd /a'), '0') && a.of('true') === a.of('cd /a') && a.of('git status') === '0', a.dump);
+  a = at('cd /a && git status &');
+  ok('bg list: a cd and git in the same backgrounded list share its scope', nested(a.of('cd /a'), '0') && a.of('git status') === a.of('cd /a'), a.dump);
+  a = at('cd /a && true | git status &');
+  ok('bg list: a pipeline stage inside the list nests under the list scope',
+    nested(a.of('cd /a'), '0') && nested(a.of('git status'), a.of('cd /a')), a.dump);
+  a = at('{ cd /a; } & git status');
+  ok('bg list: a { } group ended by & is one background list', nested(a.of('cd /a'), '0') && a.of('git status') === '0', a.dump);
+  a = at('{ cd /a & true; }; git status');
+  ok('bg list: an & inside a group backgrounds only its own list',
+    nested(a.of('cd /a'), '0') && a.of('true') === '0' && a.of('git status') === '0', a.dump);
+  a = at('if true; then cd /a; fi & git status');
+  ok('bg list: an if group ended by & is one background list', nested(a.of('cd /a'), '0') && a.of('git status') === '0', a.dump);
+  a = at('cd /a; sleep 1 & git status');
+  ok('bg list: a foreground cd before an unrelated background list stays in the shell',
+    a.of('cd /a') === '0' && nested(a.of('sleep 1'), '0') && a.of('git status') === '0', a.dump);
+  const red = sc.extractCommands('echo x > /tmp/f & git status', { writeInfo: true });
+  ok('bg list: a redirection in a backgrounded list moves with it',
+    (red.redirects || []).some((r) => r.target === '/tmp/f' && nested(r.scope, '0')), JSON.stringify(red.redirects));
   const loop = sc2(`for d in /a /b; do bash -c "cd $d"; done`).filter((c) => c.words[0] === 'cd');
   ok('alternative values of a body cd are marked alt', loop.length === 2 && !loop[0].alt && loop[1].alt,
     JSON.stringify(loop));

@@ -306,6 +306,8 @@ const HINT_OFF_RE = /\bfunction[ \t]+[A-Za-z_]|[A-Za-z_][A-Za-z0-9_]*[ \t]*\([ \
 const HINT_BAD = Symbol('hint-bad');
 const HINT_OPEN = new Set(['if', 'while', 'until', 'for', 'select', '{']);
 const HINT_CLOSE = new Set(['fi', 'done', '}']);
+// Separators inside one and-or list (its terminator — `;`, newline, `&` — follows the last).
+const HINT_LIST_SEPS = new Set(['&&', '||', '|', '|&']);
 // A variable / positional reference inside a word: `${NAME}`, `${NAME:-lit}` / `${NAME-lit}`,
 // `$NAME`, `$1`, `$@`, `$*` (and the braced positional forms).
 const REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9@*])(?:(:?[-=])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*])/g;
@@ -1540,6 +1542,8 @@ class Extractor {
   // new chain whose first command always runs; `&&` continues the chain (a later command in it runs
   // only if the earlier ones did); `||`, a pipe or a paren starts a chain nothing in it dominates.
   // A segment inside if / while / until / for / select / case / `{ }` or a subshell dominates nothing.
+  // A list ended by `&` runs in a background subshell: its assignments hold inside that list only,
+  // so `T=x & git -C "$T" …` reads the T the shell already had.
   hintSegment(s, sepAfter, segWords, state, depthOfScopes) {
     const prev = s > 0 ? sepAfter.get(s - 1) : undefined;
     const first = prev === undefined || prev === ';' || prev === '\n' || prev === '&';
@@ -1552,8 +1556,16 @@ class Extractor {
       else if (HINT_CLOSE.has(x.text)) this.hintCompound = Math.max(0, this.hintCompound - 1);
       else if (!LEADING_KEYWORDS.has(x.text)) break;
     }
+    // The list's terminator is found once per list, not once per segment (linear on long chains).
+    const memo = this.hintList;
+    if (!memo || memo.sepAfter !== sepAfter || s > memo.end) {
+      let end = s;
+      while (HINT_LIST_SEPS.has(sepAfter.get(end))) end++;
+      this.hintList = { sepAfter, end, async: sepAfter.get(end) === '&' };
+    }
+    const { async } = this.hintList;
     const compound = this.hintCompound > 0 || state.caseDepth > 0 || depthOfScopes > 1;
-    this.hintCtx = { first: first && prev !== '&&', clean: this.hintClean, compound };
+    this.hintCtx = { first: first && prev !== '&&', clean: this.hintClean, compound, async };
   }
 
   // PATH HINTS: `NAME=<value>` in the Bash call's own shell. Its value is read NOW (as of the
@@ -1572,7 +1584,7 @@ class Extractor {
       subPos: (tok.subPos || []).map((q) => ({ ...q, at: Number.isInteger(q.at) ? q.at - shift : q.at })),
     };
     const expr = this.pathExpr(val, 'assign');
-    this.hints.set(name, expr ? { expr, chain: this.hintChain, cond: !c.first } : HINT_BAD);
+    this.hints.set(name, expr ? { expr, chain: this.hintChain, cond: !c.first || c.async } : HINT_BAD);
   }
 
   // PATH HINTS: NAME appears in the string other than as `$NAME` / `${NAME}` (an assignment,
@@ -2282,9 +2294,23 @@ class Extractor {
     const scopes = [this.scope];
     const parens = [];
     const PIPES = new Set(['|', '|&']);
+    // A list ended by `&` runs in a background subshell, so a cd in it never moves the shell that
+    // runs what follows. When its `&` is read, what it recorded moves into a child scope.
+    // lists[level] is where the open list at that nesting level began (level: subshells, compound
+    // commands and case arms around it).
+    const lists = [];
+    let compound = 0;
+    const level = () => scopes.length + compound + state.caseDepth;
 
     for (let s = 0; s <= maxSeg; s++) {
       const base = scopes[scopes.length - 1];
+      const from = { cmd: this.commands.length, red: this.redirects.length, base };
+      if (!lists[level()]) lists[level()] = from;
+      for (const x of segWords(s)) {
+        if (HINT_OPEN.has(x.text)) { compound++; lists[level()] = from; }
+        else if (HINT_CLOSE.has(x.text)) compound = Math.max(0, compound - 1);
+        else if (!LEADING_KEYWORDS.has(x.text)) break;
+      }
       // A pipeline stage runs in its own subshell.
       this.scope = base;
       if (PIPES.has(sepAfter.get(s)) || (s > 0 && PIPES.has(sepAfter.get(s - 1)))) this.scope = this.newScope();
@@ -2292,6 +2318,13 @@ class Extractor {
       const caseSeg = this.segment(s, { bySeg, heredocsBySeg, sepAfter, segWords, via, depth, inBody, state });
       this.scope = base;
       const sep = sepAfter.get(s);
+      if (sep === '{') compound++;
+      else if (sep === '}') compound = Math.max(0, compound - 1);
+      else if (sep !== undefined && !HINT_LIST_SEPS.has(sep) && sep !== '(' && sep !== ')') {
+        const l = lists[level()];
+        if (l && sep === '&') this.background(l);
+        lists.length = level();
+      }
       if (caseSeg) continue;
       if (sep === '(') {
         const w = segWords(s);
@@ -2303,6 +2336,19 @@ class Extractor {
         if (parens.pop() === 'subshell' && scopes.length > 1) scopes.pop();
       }
     }
+  }
+
+  // Move what a list recorded from l.base (and the scopes under it) into one new child scope.
+  background(l) {
+    this.scopeSeq += 1;
+    const child = `${l.base}.${this.scopeSeq}`;
+    const move = (r) => {
+      if (!r || typeof r.scope !== 'string') return;
+      if (r.scope === l.base) r.scope = child;
+      else if (r.scope.startsWith(`${l.base}.`)) r.scope = child + r.scope.slice(l.base.length);
+    };
+    for (let k = l.cmd; k < this.commands.length; k++) move(this.commands[k]);
+    for (let k = l.red; k < this.redirects.length; k++) move(this.redirects[k]);
   }
 
   // One segment; returns true when it was a case pattern (its parens are syntax, not subshells).
