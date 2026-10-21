@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-cc-matcher-routing-fingerprint.sh
-# SUITE_TIMEOUT: 90  (59 cells: 15.8 s standalone at load ~23, 2026-10-16; red in the hermetic tier at load 50-60 under the 30 s default)
+# SUITE_TIMEOUT: 90  (62 cells: 25 s standalone at load ~40, 2026-10-21; 59 cells 15.8 s at load ~23, 2026-10-16; red in the hermetic tier at load 50-60 under the 30 s default)
 #
 # SAFE_FOR_LIVE: yes   (reads ~/.local/share/claude/versions/* as bytes, never executes them;
 #   hermetic cells run on the committed fixture and mktemp copies; --record appends one row to
@@ -48,8 +48,11 @@
 #                 `already-recorded <ver>` (nothing to do, nothing written)
 #              1  `not-harmless` — the verdict's HUNK lines follow; nothing written; review by hand
 #              2  `cannot-decide` — no installed build, the last accepted build is not installed
-#                 (pruned), the new build's cluster does not resolve, or the verdict is unresolved;
-#                 nothing written; review by hand
+#                 (pruned), the new build's cluster does not resolve, the verdict is unresolved, or the
+#                 verdict is harmless but the append failed (`… harmless, but append to <ledger> failed …`,
+#                 the ledger restored and verified); nothing written; review by hand
+#              3  `repair-ledger: …` — the append failed AND restoring the ledger failed; repair it by hand
+#            (`--record` follows the same append contract: `record: …` on stderr, exit 2 or 3.)
 #            The appended row's source reads `auto-record — inert vs <ver>: <rules>` or
 #            `auto-record — unchanged vs <ver>`, then `; inert-v1; mirror <blob>`: the certificate
 #            version and the git blob of the disjointness probe holding BASH_MATCHER_FILTER, so an
@@ -114,6 +117,27 @@ fp() {
   FP_NV=$(sed -n 's/^norm v//p' <<<"$out")
   FP_ERR=$(cat "$TMP/fp.err")
 }
+# append_row <note> -> 0 one row appended and verified | 2 nothing written | 3 the ledger changed and could not
+# be restored. Sets APPEND_ERR. Both record verbs append through it (docs/decisions.md 2026-10-21 record-append
+# row): `set -e` is off, so an unchecked `>>` let them print `recorded` over a row that never landed. Under a lock
+# on the ledger's DIRECTORY (stable, unlike a file a rename could replace), it keeps a copy, re-checks the build
+# is unrecorded, refuses a ledger whose last line has no newline (the row would join it), appends in place,
+# and requires the ledger to be exactly the copy plus the row; anything else is truncated back and verified.
+append_row() {
+  local note="$1" size
+  APPEND_ERR=""
+  { exec 9<"$(dirname -- "$LEDGER")"; } 2>/dev/null && flock -w 30 9 || { APPEND_ERR="cannot lock the directory of $LEDGER"; return 2; }
+  cp -- "$LEDGER" "$TMP/ledger.before" 2>/dev/null || { APPEND_ERR="cannot read $LEDGER"; return 2; }
+  [ -z "$(ledger_sha "$NEWEST")" ] || { APPEND_ERR="$NEWEST was recorded by another run meanwhile"; return 2; }
+  [ -z "$(tail -c1 "$TMP/ledger.before")" ] || { APPEND_ERR="$LEDGER does not end in a newline"; return 2; }
+  printf '%s\t%s\t%s\t%s\t%s\n' "$NEWEST" "$FP_SHA" "$(date +%F)" "$note" "$FP_NV" >"$TMP/row"
+  cat "$TMP/row" >>"$LEDGER" 2>"$TMP/append.err" && cat "$TMP/ledger.before" "$TMP/row" | cmp -s - "$LEDGER" && return 0
+  APPEND_ERR="append to $LEDGER failed ($(tr '\n' ' ' <"$TMP/append.err" | head -c 160)the ledger is not the old one plus this row)"
+  cmp -s "$TMP/ledger.before" "$LEDGER" && return 2
+  size=$(stat -c %s "$TMP/ledger.before")
+  truncate -s "$size" -- "$LEDGER" 2>/dev/null && cmp -s "$TMP/ledger.before" "$LEDGER" && return 2
+  return 3
+}
 
 # --- --record-if-inert ---------------------------------------------------------------------
 if [ "${1:-}" = "--record-if-inert" ]; then
@@ -132,7 +156,9 @@ if [ "${1:-}" = "--record-if-inert" ]; then
        if [ "$FP_SHA" = "$lsha" ]; then shape="unchanged vs $lv"; else shape="inert vs $lv: ${rules:-no rewrite}"; fi
        blob=$(git hash-object "$REPO/tests/probes/probe-updatedinput-producer-disjointness.sh" 2>/dev/null)
        note="auto-record — $shape; inert-v1; mirror ${blob:0:12}"
-       printf '%s\t%s\t%s\t%s\t%s\n' "$NEWEST" "$FP_SHA" "$(date +%F)" "$note" "$FP_NV" >> "$LEDGER"
+       append_row "$note"; arc=$?
+       if [ "$arc" = 3 ]; then echo "repair-ledger: $NEWEST — $APPEND_ERR, and restoring $LEDGER failed; repair it by hand"; exit 3; fi
+       [ "$arc" = 0 ] || { echo "cannot-decide: $NEWEST vs $lv — harmless, but $APPEND_ERR; nothing recorded; review by hand"; exit 2; }
        echo "recorded $NEWEST $FP_SHA — $note"
        grep -E '^(RULE|ASSUME|BOUNDARY|RESIDUAL|closure) ' <<<"$vout" | sed 's/^/  /'
        exit 0 ;;
@@ -155,7 +181,9 @@ if [ "${1:-}" = "--record" ]; then
   [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_NV" = "$NV" ] || { echo "record: $NEWEST unresolved: $FP_ERR" >&2; exit 2; }
   read -r lv lsha <<<"$(ledger_latest)"
   note="probe --record"; [ "$FP_SHA" = "$lsha" ] || note="probe --record — CHANGED vs $lv, mirror re-derived"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$NEWEST" "$FP_SHA" "$(date +%F)" "$note" "$FP_NV" >> "$LEDGER"
+  append_row "$note"; arc=$?
+  if [ "$arc" = 3 ]; then echo "record: $APPEND_ERR, and restoring $LEDGER failed; repair it by hand" >&2; exit 3; fi
+  [ "$arc" = 0 ] || { echo "record: $APPEND_ERR; nothing recorded" >&2; exit 2; }
   echo "recorded $NEWEST $FP_SHA ($FP_SYM)"
   exit 0
 fi
@@ -531,6 +559,27 @@ live "$TMP/v1" --record
   && cmp -s <(head -n -1 "$TMP/ledger.tsv") "$TMP/ledger.orig" \
   && ok "D6 --record appends exactly one row with the resolved sha + normalizer v$NV, refuses a second, touches no other line" \
   || bad "D6 record rc=$r1 row='$row' second rc=$LV_RC"
+# D6b-D6d — a failed append is a refusal (exit 2, nothing written), never `recorded` (docs/decisions.md
+# 2026-10-21 record-append row). Each ledger is a scratch copy of D's fixture rows.
+rec_into() {  # rec_into <ledger> -> LV_RC, LV_OUT for `--record` of $TMP/v1's 9.9.9 into that ledger
+  LV_OUT=$(CC_MRF_ONLY_LIVE=1 CC_VERSIONS_DIR="$TMP/v1" CC_MRF_LEDGER="$1" bash "$0" --record 2>&1); LV_RC=$?
+}
+cp "$TMP/ledger.orig" "$TMP/ro.tsv"; chmod 444 "$TMP/ro.tsv"
+if [ -w "$TMP/ro.tsv" ]; then bad "PROBE ERROR D6b cannot make a read-only ledger (running as root?)"; else
+  rec_into "$TMP/ro.tsv"
+  [ "$LV_RC" = 2 ] && grep -q '^record: append to .* failed' <<<"$LV_OUT" && ! grep -q '^recorded' <<<"$LV_OUT" && cmp -s "$TMP/ro.tsv" "$TMP/ledger.orig" \
+    && ok "D6b --record into a read-only ledger: exit 2, 'record: append … failed', no recorded line, ledger unchanged" \
+    || { bad "D6b rc=$LV_RC (child output below)"; sed "s/^/     | /" <<<"$LV_OUT"; }
+fi
+head -c -1 "$TMP/ledger.orig" >"$TMP/unterm.tsv"; cp "$TMP/unterm.tsv" "$TMP/unterm.orig"
+rec_into "$TMP/unterm.tsv"
+[ "$LV_RC" = 2 ] && grep -q 'does not end in a newline' <<<"$LV_OUT" && ! grep -q '^recorded' <<<"$LV_OUT" && cmp -s "$TMP/unterm.tsv" "$TMP/unterm.orig" \
+  && ok "D6c --record into a ledger whose last line has no newline: exit 2 before writing (the row would join that line), ledger unchanged" \
+  || { bad "D6c rc=$LV_RC (child output below)"; sed "s/^/     | /" <<<"$LV_OUT"; }
+rec_into /dev/null
+[ "$LV_RC" = 2 ] && grep -q '^record: append to /dev/null failed' <<<"$LV_OUT" && ! grep -q '^recorded' <<<"$LV_OUT" \
+  && ok "D6d --record into a sink that keeps nothing (/dev/null): the append 'succeeds' but the verify refuses, exit 2" \
+  || { bad "D6d rc=$LV_RC (child output below)"; sed "s/^/     | /" <<<"$LV_OUT"; }
 # D7 — the real 2.1.295 shape: the minifier re-picked the cluster's local names (g->h, h->y in
 # every function that has them), so the receiver of `...h.hookMatcherFamilyNames` became `...y.`.
 # Routing did not move; v1 read that spread receiver as a `.property` and reported CHANGED. The

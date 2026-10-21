@@ -330,8 +330,11 @@ recbg R2 "$TMP/v2" "$TMP/l2.tsv"
 recbg R3 "$TMP/v3" "$TMP/l3.tsv"
 recbg R4 "$TMP/v4" "$TMP/l4.tsv"
 recbg R5 "$TMP/v5" "$TMP/l5.tsv"
+# R6: the positive control's harmless pair into a READ-ONLY ledger (docs/decisions.md 2026-10-21 record-append row).
+cp "$TMP/l1.orig" "$TMP/l6.tsv"; chmod 444 "$TMP/l6.tsv"
+recbg R6 "$TMP/v1" "$TMP/l6.tsv"
 nrc=$(ls "$TMP"/rec-*.rc 2>/dev/null | wc -l)
-[ "$nrc" = 6 ] && ok "all 6 record runs finished" || bad "PROBE ERROR $nrc of 6 record runs left an exit code"
+[ "$nrc" = 7 ] && ok "all 7 record runs finished" || bad "PROBE ERROR $nrc of 7 record runs left an exit code"
 S302=$(awk -F'\t' '$1=="2.1.302" && $5==5{print $2}' "$LEDGER")
 recget R1
 row=$(awk -F'\t' '$1=="2.1.302"' "$TMP/l1.tsv")
@@ -358,6 +361,12 @@ recget R5
 [ -n "$s303" ] && [ "$s303" = "$S302" ] && [ "$R_RC" = 1 ] && grep -q '^  HUNK Vee~Vee' <<<"$R_OUT" && cmp -s "$TMP/l5.tsv" "$TMP/l2.orig" \
   && ok "R5 an unmoved v5 sha over a moved event set reads not harmless (exit 1, Vee named) — the dependency-only change v5 cannot see" \
   || { bad "R5 sha='${s303:0:12}' rc=$R_RC"; sed 's/^/     | /' <<<"$R_OUT" | head -6; }
+
+recget R6
+if [ -w "$TMP/l6.tsv" ]; then bad "PROBE ERROR R6 cannot make a read-only ledger (running as root?)"
+elif [ "$R_RC" = 2 ] && grep -q '^cannot-decide: 2.1.302 vs 2.1.301 — harmless, but append to .* failed' <<<"$R_OUT" && ! grep -q '^recorded' <<<"$R_OUT" && cmp -s "$TMP/l6.tsv" "$TMP/l1.orig"; then
+  ok "R6 a harmless verdict whose append fails (read-only ledger): exit 2 cannot-decide, no recorded line, ledger unchanged"
+else bad "R6 rc=$R_RC"; sed 's/^/     | /' <<<"$R_OUT" | head -4; fi
 
 echo "---"
 echo "$pass passed, $fail failed"
