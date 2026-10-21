@@ -413,7 +413,12 @@ _orphan17=$(git -C "$FIXTURE" commit-tree "$(git -C "$FIXTURE" rev-parse "$OLD16
 # here and wrong whenever the ref moves, so the id form is the contract, not "anything rev-parse takes".
 _ref17="refs/heads/c17-forty-character-ref-namex"; git -C "$FIXTURE" update-ref "$_ref17" "$OLD16"
 [ "${#_ref17}" = 40 ] || bad "case 17 premise: the ref-name plant is ${#_ref17} chars, not 40"
+# An ANNOTATED TAG's own id on the true base: `cat-file -e <id>^{commit}` peels it and passes, so the
+# leaf printed a tag id as "the commit this candidate was built on" (close review round 2, 2026-10-21).
+git -C "$FIXTURE" tag -a -m 'c17 tag' c17tag "$OLD16"; _tag17=$(git -C "$FIXTURE" rev-parse c17tag)
+[ "$(git -C "$FIXTURE" cat-file -t "$_tag17")" = tag ] || bad "case 17 premise: c17tag is not an annotated tag object"
 for _v17 in "abbrev:${OLD16:0:12}:not a full commit id" "ref:HEAD~1:not a full commit id" \
+            "tag:$_tag17:names no commit in this repository" \
             "ref40:$_ref17:not a full commit id" \
             "blob:$_blob17:names no commit in this repository" \
             "orphan:$_orphan17:is not HEAD or an ancestor of HEAD $HEAD16"; do

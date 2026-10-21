@@ -7,8 +7,8 @@
 # hooks repo's own protocol. Each repo owns its pre-commit chain, so this file is a COPY:
 # no symlink, no vendor-sync — a coupling between the two copies would be the drift
 # source, not a cure for it. Below the `set -uo pipefail` line the BODY IS BYTE-IDENTICAL
-# to the skills leaf at its authoring SHA (last re-synced 2026-10-21 to skills ebda2b4b7,
-# the DHX_LANDING_BASE candidate base) except for the comment differences listed here;
+# to the skills leaf at its authoring SHA (last re-synced 2026-10-21 to skills 92c4e6672,
+# the DHX_LANDING_BASE candidate base and its annotated-tag refusal) except for the comment differences listed here;
 # `diff` the two files to check — every difference must be one of these, or a defect:
 #   1. THIS block and the WHY THIS EXISTS measurement: the hooks-repo base rate below
 #      was re-measured over hooks-repo transcripts, never inherited from skills'.
@@ -162,7 +162,7 @@ if [ -n "${DHX_LANDING_BASE:-}" ]; then
   case "${#_lb}:$_lb" in
     *:*[!0-9a-f]*) _why="not a full commit id" ;;
     40:*|64:*)
-      if ! git cat-file -e "${_lb}^{commit}" 2>/dev/null; then _why="names no commit in this repository"
+      if [ "$(git cat-file -t "$_lb" 2>/dev/null)" != commit ]; then _why="names no commit in this repository"   # -t, not -e ^{commit}: that peels an annotated tag
       elif ! git merge-base --is-ancestor "$_lb" "$HEAD_SHA" 2>/dev/null; then _why="is not HEAD or an ancestor of HEAD ${HEAD_SHA}"
       else BASE="$_lb"; fi ;;
     *) _why="not a full commit id" ;;
