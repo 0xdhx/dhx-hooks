@@ -11,11 +11,14 @@
 # sentinel exist; a capped surface's footer names refs that still work after the commit
 # lands; addition-only candidates print nothing. Cases 10 and 11 are MUTATION CONTROLS: a
 # broken oracle (no surface) and a refusing leaf (rc 1) must each make this probe RED.
-# Body mirrors ~/repos/skills/tests/probe-pre-commit-deletion-audit.sh cases 1-14; its case 15
-# (the git-safe consumer) is skills-owned and stays there.
+# Cases 16-17: a private-index landing's candidate is read against DHX_LANDING_BASE when its
+# base moved, and an unusable base is ignored with one warning line.
+# Body mirrors ~/repos/skills/tests/probe-pre-commit-deletion-audit.sh cases 1-14 and 16-17;
+# its case 15 (the git-safe consumer) is skills-owned and stays there.
 #
 # Backs: docs/decisions.md 2026-09-14 port row and its 2026-10-03 report-only row. Contract
-# (skills-repo rulings): ~/repos/skills DEC-2026-10-03-deletion-audit-report-only-conversion;
+# (skills-repo rulings): ~/repos/skills DEC-2026-10-21-deletion-audit-reads-the-landing-base;
+#        ~/repos/skills DEC-2026-10-03-deletion-audit-report-only-conversion;
 #        ~/repos/skills/docs/decisions/2026-09-07-pre-commit-deletion-audit-binds-at-the-candidate.md
 #        ~/repos/skills/docs/decisions/2026-09-06-u0-patch-is-the-deletion-authority.md
 #
@@ -48,6 +51,9 @@ unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
 # watch the leaf fire, so it opts back in. Without this line every surface assertion below
 # inverts and the probe greens on a leaf that never ran.
 unset DHX_DELETION_AUDIT
+# A landing's base (cases 16-17) is set per call only. An inherited one — this probe run from
+# inside a landing's `git hook run` — would point every fixture commit at a foreign sha.
+unset DHX_LANDING_BASE
 
 PASS=0
 FAIL=0
@@ -66,6 +72,11 @@ if grep -qE '^export DHX_DELETION_AUDIT=off' "$REPO_ROOT/scripts/run-probes.sh";
   ok "run-probes.sh exports DHX_DELETION_AUDIT=off (whole-chain fixtures stay quiet)"
 else
   bad "run-probes.sh does not export DHX_DELETION_AUDIT=off — whole-chain fixtures would print surfaces"
+fi
+if grep -qE '^unset DHX_LANDING_BASE$' "$REPO_ROOT/scripts/run-probes.sh"; then
+  ok "run-probes.sh clears DHX_LANDING_BASE (a landing's base does not leak into fixture commits)"
+else
+  bad "run-probes.sh does not clear DHX_LANDING_BASE — probes run inside a landing's chain inherit its base"
 fi
 
 FIXTURE=$(mktemp -d) || { echo "FATAL: mktemp failed" >&2; exit 99; }
@@ -327,6 +338,101 @@ git -C "$FIXTURE" add -- 'new "q".bin'
 commit_run 'c14 add quoted binary' 'new "q".bin'
 lands_first_time "case 14 control: an ADDED binary with a quoted name"
 check_lacks "$ERR" "$SURFACE" "case 14 control: ...emits no surface"
+
+# --- Case 16: a private-index landing whose base MOVED reads its candidate against DHX_LANDING_BASE ---
+# The landing builds its candidate on OLD16 in a private index and runs the chain itself, as
+# ~/repos/skills/docs/git-peer-safe-landing.md does; a peer commit lands in between. Against the
+# live HEAD the candidate "deletes" the peer's additions and "un-deletes" its removals (the
+# 2026-10-03 hooks landing: 9 files / 89 deletions surfaced for 16). Against the base it is exactly
+# the landing's own change. Every candidate read is pinned by a cell that reds when THAT read goes
+# back to HEAD: numstat (count), name-only (file count), --stat and -U0 (m2/m3 absent), name-status
+# -z (r16.bin, which the peer removed, still named M), numstat -z (s16.bin, which the peer set to
+# the same bytes, still named), and the truncation footer (names the base and returns only the
+# landing's deletion).
+printf 'a\nb\nc\n' > "$FIXTURE/m1.txt"; printf 'x\ny\n' > "$FIXTURE/m2.txt"; printf 'k\n' > "$FIXTURE/m3.txt"
+printf 'r\0one' > "$FIXTURE/r16.bin"; printf 's\0one' > "$FIXTURE/s16.bin"
+git -C "$FIXTURE" add m1.txt m2.txt m3.txt r16.bin s16.bin
+DHX_DELETION_AUDIT=off commit_run 'c16 seed'
+OLD16=$(git -C "$FIXTURE" rev-parse HEAD)
+PRIV16="$FIXTURE/.git/index.land.c16"
+GIT_INDEX_FILE="$PRIV16" git -C "$FIXTURE" read-tree "$OLD16"
+_stage16() { local b; b=$(git -C "$FIXTURE" hash-object -w --stdin) && GIT_INDEX_FILE="$PRIV16" git -C "$FIXTURE" update-index --add --cacheinfo 100644,"$b","$1"; }
+printf 'a\nc\n'    | _stage16 m1.txt      # the landing's ONE text deletion: 'b'
+printf 'r\0mine'   | _stage16 r16.bin     # its own binary modification (the peer removes this path)
+printf 's\0two'    | _stage16 s16.bin     # its own binary modification (the peer commits the same bytes)
+printf 'x\nz\nw\n' > "$FIXTURE/m2.txt"; printf 'k\nk2\n' > "$FIXTURE/m3.txt"; printf 's\0two' > "$FIXTURE/s16.bin"
+git -C "$FIXTURE" rm -q r16.bin; git -C "$FIXTURE" add m2.txt m3.txt s16.bin
+DHX_DELETION_AUDIT=off commit_run 'c16 peer commit while the landing runs its chain'
+HEAD16=$(git -C "$FIXTURE" rev-parse HEAD)
+HOOK_RC=0
+hook16() { # hook16 [VAR=value ...] — run the chain on the private index the way the recipe does
+  env GIT_INDEX_FILE="$PRIV16" "$@" git -C "$FIXTURE" hook run --ignore-missing pre-commit >/dev/null 2>"$ERR"; HOOK_RC=$?
+}
+hook16 DHX_LANDING_BASE="$OLD16"
+check 0 "$HOOK_RC" "case 16: the chain passes on a moved base (report-only)"
+check_has   "$ERR" "1 deleted line(s) across 3 file(s)" "case 16: the summary counts ONLY the landing's own deletion and files (numstat + name-only read the base)"
+check_has   "$ERR" "-b"                     "case 16: ...and its deleted line is in the -U0 patch"
+check_lacks "$ERR" "m2.txt"                 "case 16: the peer's m2.txt change is not in the --stat or the -U0 patch"
+check_lacks "$ERR" "m3.txt"                 "case 16: ...nor its m3.txt addition, shown reversed as a deletion"
+check_has   "$ERR" "r16.bin (M)"            "case 16: a binary the peer REMOVED is still named as this landing's modification (name-status -z reads the base)"
+check_has   "$ERR" "s16.bin (M)"            "case 16: a binary the peer set to the same bytes is still named (numstat -z reads the base)"
+check_has   "$ERR" "parent base    $OLD16"  "case 16: the surface names the base it read"
+check_has   "$ERR" "live HEAD      $HEAD16 (1 commit(s) past the base" "case 16: ...and the live HEAD that moved past it"
+check_lacks "$ERR" "DHX_LANDING_BASE="      "case 16: a usable base prints no warning"
+hook16 DHX_LANDING_BASE="$OLD16" DHX_DELETION_AUDIT_CAP=1
+_cmd16=$(grep -o 'git diff --no-color --no-ext-diff --no-textconv --unified=0 [0-9a-f]\{40\} [0-9a-f]\{40\}' "$ERR" || true)
+_cmd16="${_cmd16%%$'\n'*}"
+if [ -n "$_cmd16" ] && [ "$(set -- $_cmd16; echo "$7")" = "$OLD16" ]; then
+  _f16=$(cd "$FIXTURE" && $_cmd16 2>/dev/null)
+  _d16=$(grep -v '^--- ' <<<"$_f16" | grep -c '^-' || true)
+  if [ "$_d16" = "1" ] && ! grep -q 'm2.txt' <<<"$_f16"; then ok "case 16: the truncation footer names the base and returns exactly the landing's 1 deletion"
+  else bad "case 16: the footer command returned $_d16 deletion line(s) or touched m2.txt"; fi
+else
+  bad "case 16: the truncation footer does not name the base $OLD16 (got: ${_cmd16:-none})"
+fi
+# Premise control: the SAME candidate with no base reproduces the defect, so the arms above can red.
+hook16
+check_has "$ERR" "m2.txt"           "case 16 control: with no DHX_LANDING_BASE the live-HEAD read shows the peer's commit reversed"
+check_has "$ERR" "parent HEAD    $HEAD16" "case 16 control: ...against the moved HEAD"
+# An ADDITION-only landing on a moved base stays silent. Against the live HEAD it would print the
+# peer's added lines as its deletions (the 2026-10-03 workaround converged only because the peer
+# added nothing the audit could read reversed).
+PRIV16B="$PRIV16.add"; GIT_INDEX_FILE="$PRIV16B" git -C "$FIXTURE" read-tree "$OLD16"
+_b16=$(printf 'new\n' | git -C "$FIXTURE" hash-object -w --stdin)
+GIT_INDEX_FILE="$PRIV16B" git -C "$FIXTURE" update-index --add --cacheinfo 100644,"$_b16",add16.txt
+GIT_INDEX_FILE="$PRIV16B" DHX_LANDING_BASE="$OLD16" git -C "$FIXTURE" hook run --ignore-missing pre-commit >/dev/null 2>"$ERR"
+check_lacks "$ERR" "$SURFACE" "case 16: an addition-only landing on a moved base prints no surface"
+rm -f "$PRIV16B"
+
+# --- Case 17: a DHX_LANDING_BASE it cannot use is ignored LOUDLY, and the read falls back to HEAD ---
+# Honoured only as a full object id naming HEAD or an ancestor of HEAD. Anything else would diff the
+# candidate against an arbitrary tree, so it warns once and reads HEAD (the pre-2026-10-21 behaviour).
+_blob17=$(git -C "$FIXTURE" rev-parse "$OLD16:m1.txt")
+_orphan17=$(git -C "$FIXTURE" commit-tree "$(git -C "$FIXTURE" rev-parse "$OLD16^{tree}")" -m 'c17 orphan')
+# A REF the length of a full id, resolving to the true base: honoured by name it would be right
+# here and wrong whenever the ref moves, so the id form is the contract, not "anything rev-parse takes".
+_ref17="refs/heads/c17-forty-character-ref-namex"; git -C "$FIXTURE" update-ref "$_ref17" "$OLD16"
+[ "${#_ref17}" = 40 ] || bad "case 17 premise: the ref-name plant is ${#_ref17} chars, not 40"
+for _v17 in "abbrev:${OLD16:0:12}:not a full commit id" "ref:HEAD~1:not a full commit id" \
+            "ref40:$_ref17:not a full commit id" \
+            "blob:$_blob17:names no commit in this repository" \
+            "orphan:$_orphan17:is not HEAD or an ancestor of HEAD $HEAD16"; do
+  _lbl17="${_v17%%:*}"; _r17="${_v17#*:}"; _val17="${_r17%%:*}"; _why17="${_r17#*:}"
+  hook16 DHX_LANDING_BASE="$_val17"
+  check 0 "$HOOK_RC" "case 17 $_lbl17: the chain still passes"
+  check_has "$ERR" "ignored ($_why17)" "case 17 $_lbl17: one warning names why the base was ignored"
+  check_has "$ERR" "parent HEAD    $HEAD16" "case 17 $_lbl17: ...and the candidate is read against HEAD"
+done
+hook16 DHX_LANDING_BASE="$HEAD16"
+check_lacks "$ERR" "DHX_LANDING_BASE=" "case 17 equal: a base equal to HEAD is used without a warning"
+check_has   "$ERR" "parent HEAD    $HEAD16" "case 17 equal: ...and printed as the parent HEAD"
+check_lacks "$ERR" "live HEAD"         "case 17 equal: ...with no moved-HEAD line"
+# The warning fires even when the candidate deletes nothing (a caller error must not be silent).
+GIT_INDEX_FILE="$PRIV16B" git -C "$FIXTURE" read-tree "$HEAD16"
+GIT_INDEX_FILE="$PRIV16B" DHX_LANDING_BASE=nope git -C "$FIXTURE" hook run --ignore-missing pre-commit >/dev/null 2>"$ERR"
+check_has   "$ERR" "DHX_LANDING_BASE=nope ignored (not a full commit id)" "case 17 silent-candidate: the warning prints for a deletion-free candidate"
+check_lacks "$ERR" "$SURFACE" "case 17 silent-candidate: ...and no surface does"
+rm -f "$PRIV16" "$PRIV16B"
 
 
 echo "$PASS passed, $FAIL failed"

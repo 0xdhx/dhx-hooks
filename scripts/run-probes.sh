@@ -76,6 +76,14 @@ unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE \
 # the leaf fire, tests/probes/probe-deletion-audit-leaf.sh, unsets it on entry.
 export DHX_DELETION_AUDIT=off
 
+# A private-index landing hands its base to the chain as DHX_LANDING_BASE, prefixed on its
+# `git hook run` (~/repos/skills/docs/git-peer-safe-landing.md), and check #8 runs this tier
+# inside that chain, so every probe would inherit it. A fixture commit that reaches the
+# deletion audit would read its candidate against a sha the fixture does not have (one
+# "ignored" warning line in that probe's captured stderr). The landing's base belongs to the
+# landing's own candidate only.
+unset DHX_LANDING_BASE
+
 # ----- D-26: --filter SAFE_FOR_LIVE=yes|no flag (Phase 4 Plan 02) -----
 # Bare invocation defaults to SAFE_FOR_LIVE=yes — supersession-watchdog probes
 # (and any other SAFE_FOR_LIVE=no) are skipped via header-tag match through the

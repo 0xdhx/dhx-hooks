@@ -7,7 +7,8 @@
 # hooks repo's own protocol. Each repo owns its pre-commit chain, so this file is a COPY:
 # no symlink, no vendor-sync — a coupling between the two copies would be the drift
 # source, not a cure for it. Below the `set -uo pipefail` line the BODY IS BYTE-IDENTICAL
-# to the skills leaf at its authoring SHA except for the two comment blocks named here;
+# to the skills leaf at its authoring SHA (last re-synced 2026-10-21 to skills ebda2b4b7,
+# the DHX_LANDING_BASE candidate base) except for the comment differences listed here;
 # `diff` the two files to check — every difference must be one of these, or a defect:
 #   1. THIS block and the WHY THIS EXISTS measurement: the hooks-repo base rate below
 #      was re-measured over hooks-repo transcripts, never inherited from skills'.
@@ -21,6 +22,12 @@
 #      construction; tests/probes/probe-deletion-audit-leaf.sh is the one probe that
 #      must watch this leaf fire and unsets it.
 #   3. The Probe/Ruling pointers at the end of this header.
+#   4. Every comment that names a skills file or ruling is qualified as skills': a
+#      `~/repos/skills/` path prefix or a `skills` qualifier (confirm-gate-disposition.md,
+#      the u0-patch authority ruling, the report-only DEC and hooks' own 2026-09-14
+#      refusal start beside skills' date in § REPORT-ONLY, commit-forwarding-stderr.cjs
+#      and git-safe in § CONSUMERS, docs/git-peer-safe-landing.md, the 2026-10-03
+#      backlog brief and the landing-base DEC in § The candidate's base).
 # INTENTIONAL NON-DIVERGENCES, stated so nobody "fixes" them:
 #   - ORDERING. The hooks dispatcher runs 05-verify-hook-patterns.sh FIRST, and that leaf
 #     runs the hermetic probe tier (~2.4 min) whenever dhx/*.js or tests/probes/* is
@@ -80,7 +87,8 @@
 #     ruling requires them to be accounted separately rather than silently absorbed.
 #
 # THE DELETION GATE. Deletion-free candidates exit 0 in silence. Firing is keyed on
-# `git diff --cached --numstat HEAD`, which is a CONSERVATIVE oracle in the safe
+# `git diff --cached --numstat <base>` (HEAD, or a landing's DHX_LANDING_BASE — see § The
+# candidate's base below), which is a CONSERVATIVE oracle in the safe
 # direction: measured over 300 commits of this repo, numstat and the -U0 patch diverge
 # on 3 of 1347 file-changes and never in the concealing direction (0 of 435 text
 # file-changes carrying deletions hid a removed line from the patch). So numstat >= the
@@ -104,7 +112,8 @@
 # Probe (this repo): tests/probes/probe-deletion-audit-leaf.sh
 # Ruling (this repo): docs/decisions.md 2026-09-14 row "binding deletion audit ported to the hooks pre-commit chain"
 # Source rulings: ~/repos/skills/docs/decisions/2026-09-07-pre-commit-deletion-audit-binds-at-the-candidate.md
-#   (why the candidate); ~/repos/skills DEC-2026-10-03-deletion-audit-report-only-conversion (why report-only).
+#   (why the candidate); ~/repos/skills DEC-2026-10-03-deletion-audit-report-only-conversion (why report-only);
+#   ~/repos/skills DEC-2026-10-21-deletion-audit-reads-the-landing-base (why DHX_LANDING_BASE, not the live HEAD).
 # Source leaf:   ~/repos/skills/scripts/hooks/pre-commit.d/30-deletion-audit.sh
 
 set -uo pipefail
@@ -134,9 +143,37 @@ TREE="$(git write-tree 2>/dev/null)" || exit 0
 [ -n "$TREE" ] || exit 0
 HEAD_SHA="$(git rev-parse --verify HEAD 2>/dev/null)" || exit 0
 
+# ── The candidate's base: DHX_LANDING_BASE, else HEAD ───────────────────────────────
+# A private-index landing (~/repos/skills/docs/git-peer-safe-landing.md) builds its candidate on the HEAD it
+# read at the top of an attempt and runs this chain itself, handing that base over as
+# DHX_LANDING_BASE. A peer that commits while the chain runs moves the LIVE HEAD past it, and a
+# `… HEAD` read would then diff the candidate against the peer's tree: the surface printed the
+# peers' commits reversed as this landing's own deletions (measured 2026-10-03, 9 files / 89
+# deletions for a 16-deletion landing; ~/repos/skills/.planning/backlog/2026-10-03-private-index-landing-does-
+# not-converge-behind-a-slow-pre-commit-tier.md). So EVERY candidate read below diffs against
+# BASE. DHX_LANDING_BASE is honoured only when it is a full object id (40 or 64 lowercase hex)
+# naming a commit that is HEAD or an ancestor of HEAD; set but unusable, it is IGNORED with one
+# warning line on stderr (printed even for a deletion-free candidate) and BASE is HEAD — today's
+# behaviour. Unset or empty: BASE is HEAD, silently. The leaf never refuses on it (report-only).
+# Contract: skills DEC-2026-10-21-deletion-audit-reads-the-landing-base.
+BASE="$HEAD_SHA"
+if [ -n "${DHX_LANDING_BASE:-}" ]; then
+  _lb="$DHX_LANDING_BASE"; _why=""
+  case "${#_lb}:$_lb" in
+    *:*[!0-9a-f]*) _why="not a full commit id" ;;
+    40:*|64:*)
+      if ! git cat-file -e "${_lb}^{commit}" 2>/dev/null; then _why="names no commit in this repository"
+      elif ! git merge-base --is-ancestor "$_lb" "$HEAD_SHA" 2>/dev/null; then _why="is not HEAD or an ancestor of HEAD ${HEAD_SHA}"
+      else BASE="$_lb"; fi ;;
+    *) _why="not a full commit id" ;;
+  esac
+  [ -z "$_why" ] || printf 'pre-commit: deletion audit: DHX_LANDING_BASE=%q ignored (%s) - the candidate is read against HEAD %s\n' \
+    "$_lb" "$_why" "$HEAD_SHA" >&2
+fi
+
 # ── Deletion oracle ────────────────────────────────────────────────────────────────
 # numstat: "<added>\t<deleted>\t<path>", with "-\t-\t<path>" for binary.
-NUMSTAT="$(git diff --cached --no-ext-diff --no-textconv --numstat HEAD 2>/dev/null)"
+NUMSTAT="$(git diff --cached --no-ext-diff --no-textconv --numstat "$BASE" 2>/dev/null)"
 [ -n "$NUMSTAT" ] || exit 0
 
 TEXT_DELETIONS=0
@@ -176,7 +213,7 @@ if [ -n "$BINARY_PATHS" ]; then
         _bst["$_p1"]="$_st"; _bst["$_tok"]="$_st"; _st=""; _p1="" ;;
       *) _bst["$_tok"]="$_st"; _st="" ;;
     esac
-  done < <(git diff --cached --no-ext-diff --no-textconv --name-status -z HEAD 2>/dev/null)
+  done < <(git diff --cached --no-ext-diff --no-textconv --name-status -z "$BASE" 2>/dev/null)
   # EVERY token is read RAW (IFS empty, -r, NUL delimiter). Under -z the only byte a pathname
   # cannot contain is NUL, so a TAB, a newline, a quote, a backslash, a DEL or a leading space
   # are all legal path bytes here — and `IFS=$'\t' read` would split a path on its tab, which
@@ -211,7 +248,7 @@ if [ -n "$BINARY_PATHS" ]; then
         esac
         BINARY_CHANGED="${BINARY_CHANGED}${_disp} (${st})"$'\n' ;;
     esac
-  done < <(git diff --cached --no-ext-diff --no-textconv --numstat -z HEAD 2>/dev/null)
+  done < <(git diff --cached --no-ext-diff --no-textconv --numstat -z "$BASE" 2>/dev/null)
 fi
 
 # Deletion-gated: a candidate that removes nothing has nothing for this leaf to surface.
@@ -220,20 +257,25 @@ if [ "$TEXT_DELETIONS" -eq 0 ] && [ -z "$BINARY_CHANGED" ]; then
 fi
 
 PATCH_CAP="${DHX_DELETION_AUDIT_CAP:-1500}"
-PATCH="$(git diff --cached --no-color --no-ext-diff --no-textconv --unified=0 HEAD 2>/dev/null)"
+PATCH="$(git diff --cached --no-color --no-ext-diff --no-textconv --unified=0 "$BASE" 2>/dev/null)"
 PATCH_LINES="$(printf '%s\n' "$PATCH" | wc -l)"
-FILES_TOUCHED="$(git diff --cached --no-ext-diff --no-textconv --name-only HEAD 2>/dev/null | wc -l)"
+FILES_TOUCHED="$(git diff --cached --no-ext-diff --no-textconv --name-only "$BASE" 2>/dev/null | wc -l)"
 
 {
   echo
   # THE SUMMARY LINE leads, because the commit LANDS: a successful commit's output is the
   # one most likely to be skimmed, and this line is the part a skim still reads.
   echo "pre-commit: deletion audit (report-only, the commit proceeds) — ${TEXT_DELETIONS} deleted line(s) across ${FILES_TOUCHED} file(s); read the set below"
-  echo "  parent HEAD    ${HEAD_SHA}"
+  if [ "$BASE" = "$HEAD_SHA" ]; then
+    echo "  parent HEAD    ${HEAD_SHA}"
+  else
+    echo "  parent base    ${BASE} (DHX_LANDING_BASE: the commit this candidate was built on)"
+    echo "  live HEAD      ${HEAD_SHA} ($(git rev-list --count "${BASE}..${HEAD_SHA}" 2>/dev/null || echo '?') commit(s) past the base, landed while this chain ran; their changes are NOT in the set below)"
+  fi
   echo "  candidate tree ${TREE}"
   echo
   echo "-- scope: every path in the candidate --"
-  git diff --cached --no-color --no-ext-diff --no-textconv --stat HEAD 2>/dev/null
+  git diff --cached --no-color --no-ext-diff --no-textconv --stat "$BASE" 2>/dev/null
 
   if [ -n "$BINARY_CHANGED" ]; then
     echo
@@ -250,7 +292,7 @@ FILES_TOUCHED="$(git diff --cached --no-ext-diff --no-textconv --name-only HEAD 
     # `git diff --cached` recipe would be EMPTY by the time anyone runs it. The parent sha
     # and the candidate tree (written by `git write-tree` above) stay valid afterwards.
     echo "  !! TRUNCATED at ${PATCH_CAP} of ${PATCH_LINES} lines. The full set, still valid after this commit lands:"
-    echo "  !!   git diff --no-color --no-ext-diff --no-textconv --unified=0 ${HEAD_SHA} ${TREE}"
+    echo "  !!   git diff --no-color --no-ext-diff --no-textconv --unified=0 ${BASE} ${TREE}"
   else
     printf '%s\n' "$PATCH"
   fi
