@@ -321,8 +321,12 @@ function specs(body) {
 // ---------------------------------------------------------------------------------------------
 // Parsing and scope analysis (module code: strict, so no `with` and no sloppy-mode hoisting).
 
+// Analysed modules, keyed by source sha and bounded by SOURCE BYTES, not entries: an analysed 5 MB module
+// holds several hundred MB, so a count bound let a batch hold eight of them (~2.4 GB per worker, 2026-10-21).
+// A verdict's own modules stay pinned in Side.mods whatever this evicts.
 const parseCache = new Map();
-const PARSE_CACHE_MAX = 8;
+const PARSE_CACHE_BYTES = Number(process.env.INERT_PARSE_CACHE_BYTES) || 8e6;
+let parseCacheBytes = 0;
 
 function moduleInfo(store, name) {
   const text = store.text(name);
@@ -330,7 +334,11 @@ function moduleInfo(store, name) {
   if (parseCache.has(key)) { const v = parseCache.get(key); parseCache.delete(key); parseCache.set(key, v); } // LRU touch
   else {
     // An analysed 5 MB module holds a few hundred MB; a batch keeps only the most recent few.
-    while (parseCache.size >= PARSE_CACHE_MAX) parseCache.delete(parseCache.keys().next().value);
+    while (parseCache.size && parseCacheBytes + text.length > PARSE_CACHE_BYTES) {
+      const [k, v] = parseCache.entries().next().value;
+      parseCache.delete(k);
+      parseCacheBytes -= v.text.length;
+    }
     let ast;
     try {
       ast = FastParser.parse(text, { ecmaVersion: 'latest', sourceType: 'module' });
@@ -338,6 +346,7 @@ function moduleInfo(store, name) {
       throw new Unresolved(`module ${name} does not parse: ${e.message}`);
     }
     parseCache.set(key, analyze(ast, text));
+    parseCacheBytes += text.length;
   }
   return Object.assign(Object.create(parseCache.get(key)), { name, store });
 }

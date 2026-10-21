@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # probe-cc-matcher-routing-inert.sh
-# SUITE_TIMEOUT: 240  (~40 s measured idle: four batch workers over ~27 fixture pairs, each re-parsing 5 MB modules; headroom for a loaded box)
+# SUITE_TIMEOUT: 600  (83 s measured at load ~50 with one batch worker; headroom for a 2-vCPU CI runner; see MEMORY below)
 #
 # SAFE_FOR_LIVE: yes   (reads the committed fixtures and config/cc-matcher-routing.tsv; writes only under
 #   its own mktemp dir — mutated fixture copies, a scratch ledger, a synthetic versions dir)
 # LIVE_RUNTIME: no     (no installed CC build is read: every cell runs on fixtures captured from
 #   2.1.301 / 2.1.302 / 2.1.304, which stay valid after those builds are pruned)
+# HERMETIC_TIER: no   (out of the per-commit gate 2026-10-21: ~9.5 GiB across four node workers on 5 MB modules
+#   wedged the shared Claude memory group. Home: .github/workflows/inert-verdict-probe.yml, on changes to its own
+#   files and by hand. The verdict code changes rarely and matters when /ccup records a build, not on every commit.)
 #
 # 1. Invariant: tests/probes/lib/cc-matcher-routing-inert.js calls a change to CC's hook-matcher
 #    routing harmless ONLY when it can prove it, and probe-cc-matcher-routing-fingerprint.sh
@@ -17,7 +20,7 @@
 #    diverge from CC's routing silently.
 # 2. Backs: docs/decisions.md 2026-10-20 row "Matcher-routing inert verdict" (operator rulings F1-F5
 #    plus the boundary correction, evidence reports/2026-10-20-presteer-matcher-inert-verdict-evidence/),
-#    and docs/prompts/2026-10-20-matcher-fingerprint-auto-record-inert-changes-prompt.md's
+#    and docs/prompts/done/2026-10-20-matcher-fingerprint-auto-record-inert-changes-prompt.md's
 #    "Done when" and dependency-coverage cells.
 # 3. Run: bash tests/probes/probe-cc-matcher-routing-inert.sh
 #    Re-capture a fixture (only for a new build, never to make a cell pass):
@@ -36,12 +39,32 @@ FX="$REPO/tests/probes/fixtures/cc-matcher-routing/inert"
 RAW281="$REPO/tests/probes/fixtures/cc-matcher-routing/2.1.281.raw.js"
 LEDGER="$REPO/config/cc-matcher-routing.tsv"
 
+# MEMORY (2026-10-21: four concurrent batch workers reached ~9.5 GiB and wedged the shared Claude memory
+# group). Every node process this probe starts gets a V8 heap cap, so a runaway aborts instead of starving
+# the machine; at most MAXJOBS mutant builders run at once; the verdicts run in WORKERS processes (one by
+# default) and section C runs its record cells one at a time. The cap bounds the heap, not Buffers.
+# Measured 2026-10-21 under a 6 GiB hard cgroup cap: peak 2,125 MiB for the whole process tree (memory.peak),
+# no OOM kill, 46/0 in 83 s at load average ~50 (four workers had reached ~9.5 GiB).
+INERT_HEAP_MB="${INERT_HEAP_MB:-2048}"
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$INERT_HEAP_MB"
+WORKERS="${INERT_WORKERS:-1}"
+MAXJOBS=4
+throttle() { while [ "$(jobs -rp | wc -l)" -ge "$MAXJOBS" ]; do wait -n; done; }
+
 pass=0; fail=0
 ok()  { echo "OK   $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 [[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
+
+# The fixtures are CC's own modules, so the public mirror drops them from its history and writes this
+# sentinel in their place (scripts/sync-public-mirror.sh § 2b). There, and only there, the probe has
+# nothing to run on. A missing fixture directory WITHOUT the sentinel still fails below.
+if [ ! -e "$FX" ] && [ -f "$FX.EXCLUDED" ]; then
+  echo "SKIP fixtures not published on this copy ($FX.EXCLUDED); nothing observed"
+  exit 0
+fi
 
 echo "--- 0. harness ---"
 command -v node >/dev/null 2>&1 && ok "node available" || bad "PROBE ERROR node missing — nothing below can run"
@@ -57,12 +80,14 @@ done
 # under 1 MB, plus 2.1.302's 5 MB cluster module) and the same redeclaration / export errors.
 eqout=$(node -e '
 const { FastParser, acorn } = require(process.argv[1]); const zlib = require("zlib"), fs = require("fs"), path = require("path");
-const opt = { ecmaVersion: "latest", sourceType: "module" }; const J = (x) => JSON.stringify(x, (k, v) => typeof v === "bigint" ? "n" + v : v);
+const opt = { ecmaVersion: "latest", sourceType: "module" }; const crypto = require("crypto");
+// One tree at a time: each AST is serialized, hashed and dropped before the other is built.
+const H = (x) => crypto.createHash("sha256").update(JSON.stringify(x, (k, v) => typeof v === "bigint" ? "n" + v : v)).digest("hex");
 let n = 0, diff = 0;
 for (const v of ["2.1.301", "2.1.302", "2.1.304"]) { const d = path.join(process.argv[2], v); const j = JSON.parse(fs.readFileSync(path.join(d, "modules.json"), "utf8"));
   for (const [name, m] of Object.entries(j.modules)) { const t = zlib.gunzipSync(fs.readFileSync(path.join(d, m.file))).toString();
     if (t.length > 1e6 && !(v === "2.1.302" && name.endsWith("chunk-8242685m.js"))) continue;
-    n++; if (J(acorn.parse(t, opt)) !== J(FastParser.parse(t, opt))) { diff++; console.log("DIFF " + v + " " + name); } } }
+    n++; if (H(acorn.parse(t, opt)) !== H(FastParser.parse(t, opt))) { diff++; console.log("DIFF " + v + " " + name); } } }
 const cases = ["let a;let a;", "var a;let a;", "function f(){} let f;", "export{zz};", "try{}catch(e){var e}", "{function g(){}function g(){}}", "function h(){var x;{let x}}"];
 const r = (P, s) => { try { P.parse(s, opt); return "ok"; } catch (e) { return e.message; } };
 for (const c of cases) if (r(acorn.Parser, c) !== r(FastParser, c)) { diff++; console.log("ERRDIFF " + c); }
@@ -106,7 +131,7 @@ fs.writeFileSync(jf, JSON.stringify(j));
 JS
 PAIRS="$TMP/pairs.tsv"; : >"$PAIRS"
 # mut <name> <base-version> <spec-json>: builds $TMP/m/<name>. It runs in the BACKGROUND (the mutants are
-# built concurrently), so it reports through a status file, never through ok/bad: a counter bumped in a
+# built concurrently, at most MAXJOBS at a time via `throttle`), so it reports through a status file, never through ok/bad: a counter bumped in a
 # background subshell is lost. The statuses are checked, and counted, after `wait`.
 mut() {
   printf '%s' "$3" >"$TMP/spec-$1.json"
@@ -123,67 +148,90 @@ pair NEG "$FX/2.1.302" "$FX/2.1.304"
 pair NULL304 "$FX/2.1.304" "$FX/2.1.304"
 # D2: the fingerprint probe's one-token router mutant, on 2.1.302 and on the raw 2.1.281 fixture.
 mut D2 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"function Gee(e,n,r,s,h,y){if(!n||n===\"*\")","replace":"function Gee(e,n,r,s,h,y){if(!n||n===\"?\")"}]}' &
+throttle
 pair D2 "$FX/2.1.302" "$TMP/m/D2"
 sed 's/n==="\*"/n==="?"/' "$RAW281" >"$TMP/raw281-d2.js"
 pair D2RAW "$RAW281" "$TMP/raw281-d2.js"
 pair NULLRAW "$RAW281" "$RAW281"
 # --- dependency coverage (operator ruling 2026-10-20, F3 of the 2.1.304 adoption arc) ---------
 mut HELPER 2.1.304 '{"edits":[{"mod":"chunk-7fdn9j0a.js","find":"function w2o(e,n){return Object.hasOwn(e,n)?e[n]:n}","replace":"function w2o(e,n){return Object.hasOwn(e,n)?e[n]:n.toLowerCase()}"}]}' &
+throttle
 pair HELPER "$FX/2.1.304" "$TMP/m/HELPER"
 mut TABLE 2.1.304 '{"edits":[{"mod":"chunk-rncrmfyt.js","find":"Nje={ArtifactComments:\"Artifact\",","replace":"Nje={ArtifactComments:\"Bash\","}]}' &
+throttle
 pair TABLE "$FX/2.1.304" "$TMP/m/TABLE"
 mut REBOUND 2.1.304 '{"edits":[{"mod":"chunk-rncrmfyt.js","find":"var DG={legacyToolNames:MWr,familyParent:Nje,familyChildByVerb:qFt};","replace":"var DG={legacyToolNames:MWr,familyParent:Nje,familyChildByVerb:qFt},zzDX={legacyToolNames:MWr,familyParent:Nje,familyChildByVerb:{}};"},{"mod":"chunk-rncrmfyt.js","find":"function Pte(e,n,r,s,h,y,S=DG)","replace":"function Pte(e,n,r,s,h,y,S=zzDX)"}]}' &
+throttle
 pair REBOUND "$FX/2.1.304" "$TMP/m/REBOUND"
 mut EXPLICIT 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfunction zzExplicit(e){return Pte(e,\"Bash\",!1,void 0,void 0,void 0,{legacyToolNames:{},familyParent:{},familyChildByVerb:{}})}\n"}]}' &
+throttle
 pair EXPLICIT "$FX/2.1.304" "$TMP/m/EXPLICIT"
 # --- effects: a definition that never moves, written or leaked elsewhere ----------------------
 mut REASSIGN 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfunction zzReassign(){Nje={}}\n"}]}' &
+throttle
 pair REASSIGN "$FX/2.1.304" "$TMP/m/REASSIGN"
 mut MEMBER 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfunction zzMember(){qFt.Bash={run:\"Bash\"}}\n"}]}' &
+throttle
 pair MEMBER "$FX/2.1.304" "$TMP/m/MEMBER"
 mut DELETE 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfunction zzDelete(){Mte.delete(\"PreToolUse\")}\n"}]}' &
+throttle
 pair DELETE "$FX/2.1.304" "$TMP/m/DELETE"
 mut ESCAPE 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfunction zzEscape(e){return e(qFt)}\n"}]}' &
+throttle
 pair ESCAPE "$FX/2.1.304" "$TMP/m/ESCAPE"
 # --- edges the comparison must see -----------------------------------------------------------
 # a 4-argument call to the splitter spelled with a unicode escape (text search misses it)
 mut ESCCALL 2.1.302 '{"append":[{"mod":"chunk-8242685m.js","text":"\nfunction zzEsc(){return V\\u0043n(\"a\",!0,void 0,!0)}\n"}]}' &
+throttle
 pair ESCCALL "$FX/2.1.301" "$TMP/m/ESCCALL"
 # an import rebound to another module's same-named function
 mut REBIND 2.1.302 '{"add":[{"name":"/$bunfs/root/chunk-zzrebind.js","text":"function Ene(e,n){return[e]}\nexport{Ene};\n"}],"edits":[{"mod":"chunk-8242685m.js","find":"import{hd,vne,Dze,Ene,P2,I2,tfn,zn,Sn,Eu}from\"/$bunfs/root/chunk-pzp6pr7k.js\"","replace":"import{hd,vne,Dze,P2,I2,tfn,zn,Sn,Eu}from\"/$bunfs/root/chunk-pzp6pr7k.js\";import{Ene}from\"/$bunfs/root/chunk-zzrebind.js\""}]}' &
+throttle
 pair REBIND "$FX/2.1.302" "$TMP/m/REBIND"
 # the caller's accessor call swapped for another one-argument function (normalizes identically)
 mut SWAP 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"let s=bnt(e);","replace":"let s=hd(e);"}]}' &
+throttle
 pair SWAP "$FX/2.1.302" "$TMP/m/SWAP"
 # --- the two proofs a rewrite rests on ------------------------------------------------------
 # R2 (`x||!1` vs `x`) holds only if x is never a falsy value other than false. R2POS: the caller's
 # trailing `||!1` alone, over the real router (proved) -> harmless. R2NEG: the same, but the router's
 # last return made `0` on BOTH sides, so x can be 0 -> the proof must fail.
 mut R2POS_OLD 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"void 0))(s)||!1}","replace":"void 0))(s)}"}]}' &
+throttle
 pair R2POS "$TMP/m/R2POS_OLD" "$FX/2.1.302"
 mut R2NEG_OLD 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"void 0))(s)||!1}","replace":"void 0))(s)}"},{"mod":"chunk-8242685m.js","find":"return!1}catch(H){if(H instanceof Ife)throw H;","replace":"return 0}catch(H){if(H instanceof Ife)throw H;"}]}' &
+throttle
 mut R2NEG_NEW 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"return!1}catch(H){if(H instanceof Ife)throw H;","replace":"return 0}catch(H){if(H instanceof Ife)throw H;"}]}' &
+throttle
 pair R2NEG "$TMP/m/R2NEG_OLD" "$TMP/m/R2NEG_NEW"
 # R4 (`return a||b||c` vs `if(a||b)return!0;return c`) holds only if a and b are strictly boolean.
 # R4NEG: the positive control with its operand `s===void 0` made the non-boolean `s` on both sides.
 mut R4NEG_OLD 2.1.301 '{"edits":[{"mod":"chunk-38nf1dnm.js","find":"return s===void 0||!n||FZ(","replace":"return s||!n||FZ("}]}' &
+throttle
 mut R4NEG_NEW 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"if(s===void 0||!n)return!0;","replace":"if(s||!n)return!0;"}]}' &
+throttle
 pair R4NEG "$TMP/m/R4NEG_OLD" "$TMP/m/R4NEG_NEW"
 # R3 (`((p)=>B)(x)` vs B[p:=x]) holds only if x is never reassigned. R3NEG: the positive control with
 # an assignment to the caller's `s` folded into the call's last argument on both sides.
 mut R3NEG_OLD 2.1.301 '{"edits":[{"mod":"chunk-38nf1dnm.js","find":"e.tool_input:void 0)}","replace":"e.tool_input:(s=void 0))}"}]}' &
+throttle
 mut R3NEG_NEW 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"e.tool_input:void 0))(s)||!1}","replace":"e.tool_input:(s=void 0)))(s)||!1}"}]}' &
+throttle
 pair R3NEG "$TMP/m/R3NEG_OLD" "$TMP/m/R3NEG_NEW"
 # --- bytes (F5) ------------------------------------------------------------------------------
 mut COPIES 2.1.302 '{"meta":[{"mod":"chunk-8242685m.js","table":1,"key":"bc","value":"0000"}]}' &
+throttle
 pair COPIES "$FX/2.1.302" "$TMP/m/COPIES"
 mut ZEROHASH 2.1.302 '{"meta":[{"mod":"chunk-8242685m.js","table":0,"key":"sh","value":0},{"mod":"chunk-8242685m.js","table":1,"key":"sh","value":0}]}' &
+throttle
 pair ZEROHASH "$FX/2.1.302" "$TMP/m/ZEROHASH"
 mut TAMPER 2.1.302 '{"tamper":{"mod":"chunk-8242685m.js","find":"let s=bnt(e);","replace":"let s=bnt(e) ;"}}' &
+throttle
 pair TAMPER "$FX/2.1.302" "$TMP/m/TAMPER"
 pair ABSENT "$TMP/no-such-build" "$FX/2.1.302"
 # F3's mutant for section C: the event set loses PreToolUse (an unhashed dependency moves)
 mut DEPONLY 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"Vee=new Set([\"PreToolUse\",","replace":"Vee=new Set(["}]}' &
+throttle
 wait
 built=0
 for f in "$TMP"/mstat/*; do
@@ -193,10 +241,10 @@ for f in "$TMP"/mstat/*; do
 done
 [ "$built" = "$MUTANTS" ] && ok "all $MUTANTS mutants built (each one edit of a positive input)" || bad "PROBE ERROR $built mutant status(es), $MUTANTS expected"
 
-echo "--- A. verdicts (four batch workers) ---"
-awk -v d="$TMP" '{print > (d "/pairs-" (NR % 4) ".tsv")}' "$PAIRS"
+echo "--- A. verdicts ($WORKERS batch worker(s)) ---"
+awk -v d="$TMP" -v w="$WORKERS" '{print > (d "/pairs-" (NR % w) ".tsv")}' "$PAIRS"
 pids=()
-for k in 0 1 2 3; do
+for k in $(seq 0 $((WORKERS - 1))); do
   [ -s "$TMP/pairs-$k.tsv" ] || continue
   node "$LIB" --batch "$TMP/pairs-$k.tsv" >"$TMP/batch-$k.out" 2>"$TMP/batch-$k.err" &
   pids+=("$!:$k")
@@ -258,11 +306,11 @@ for v in 2.1.301 2.1.302 2.1.304; do
   [ -n "$want" ] && [ "$got" = "$want" ] && ok "fixture $v bundles to its v5 ledger sha ${want:0:12}… (the fixture holds every module v5 resolves)" || bad "fixture $v: v5 sha '${got:0:12}' want '${want:0:12}'"
 done
 
-echo "--- C. --record-if-inert end to end (synthetic versions dirs + scratch ledgers, run concurrently) ---"
+echo "--- C. --record-if-inert end to end (synthetic versions dirs + scratch ledgers, one at a time) ---"
 # A scratch ledger cut off at <ver>: the header and every v5 row up to and including <ver>.
 cut_ledger() { awk -F'\t' '/^#/ || $1=="version" {print; next} $5==5 {print}' "$LEDGER" \
   | awk -F'\t' -v top="$1" 'BEGIN{split(top,t,".")} /^#/ || $1=="version" {print; next} {split($1,a,"."); if (a[1]*1e6+a[2]*1e3+a[3] <= t[1]*1e6+t[2]*1e3+t[3]) print}' >"$2"; }
-# recbg runs in the background: output and rc go to files, read back by recget after `wait`.
+# recbg writes output and rc to files, read back by recget (it ran in the background before 2026-10-21).
 recbg() { CC_VERSIONS_DIR="$2" CC_MRF_LEDGER="$3" bash "$FPPROBE" --record-if-inert >"$TMP/rec-$1.out" 2>&1; echo $? >"$TMP/rec-$1.rc"; }
 recget() { R_OUT=$(cat "$TMP/rec-$1.out" 2>/dev/null); R_RC=$(cat "$TMP/rec-$1.rc" 2>/dev/null); }
 mkdir -p "$TMP/v1" "$TMP/v2" "$TMP/v3" "$TMP/v4" "$TMP/v5"
@@ -276,12 +324,12 @@ cut_ledger 2.1.302 "$TMP/l2.orig"
 for k in 2 3 4 5; do cp "$TMP/l2.orig" "$TMP/l$k.tsv"; done
 node "$LIB" --bundle "$TMP/m/DEPONLY" "$TMP/b303.js" 2>/dev/null
 s303=$(python3 "$FPLIB" --nv 5 "$TMP/b303.js" 2>/dev/null | sed -n 's/^sha256 //p')
-{ recbg R1 "$TMP/v1" "$TMP/l1.tsv"; recbg R1b "$TMP/v1" "$TMP/l1.tsv"; } &
-recbg R2 "$TMP/v2" "$TMP/l2.tsv" &
-recbg R3 "$TMP/v3" "$TMP/l3.tsv" &
-recbg R4 "$TMP/v4" "$TMP/l4.tsv" &
-recbg R5 "$TMP/v5" "$TMP/l5.tsv" &
-wait
+recbg R1 "$TMP/v1" "$TMP/l1.tsv"
+recbg R1b "$TMP/v1" "$TMP/l1.tsv"
+recbg R2 "$TMP/v2" "$TMP/l2.tsv"
+recbg R3 "$TMP/v3" "$TMP/l3.tsv"
+recbg R4 "$TMP/v4" "$TMP/l4.tsv"
+recbg R5 "$TMP/v5" "$TMP/l5.tsv"
 nrc=$(ls "$TMP"/rec-*.rc 2>/dev/null | wc -l)
 [ "$nrc" = 6 ] && ok "all 6 record runs finished" || bad "PROBE ERROR $nrc of 6 record runs left an exit code"
 S302=$(awk -F'\t' '$1=="2.1.302" && $5==5{print $2}' "$LEDGER")
