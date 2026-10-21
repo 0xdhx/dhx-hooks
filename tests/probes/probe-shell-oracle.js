@@ -51,7 +51,7 @@
 //    launching record's command field, gated per image, rebuilt from its writes when split:
 //    .planning/backlog/shipped/2026-10-20-shell-oracle-runtime-carrier-matched-by-key-not-per-shell.md);
 //    the 2026-10-21 exec-timeout row (a shell an in-place wrapper forked is launched by the wrapper run's
-//    record: .planning/backlog/2026-10-20-shell-oracle-exec-timeout-runtime-body-false-finding.md);
+//    record: .planning/backlog/shipped/2026-10-20-shell-oracle-exec-timeout-runtime-body-false-finding.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
