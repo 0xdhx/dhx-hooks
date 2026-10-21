@@ -39,6 +39,14 @@
 //             assigns is left as written and is not unknown by itself, in top-level and body
 //             words alike; the rest of the word is still judged, and a non-leading `-$HOME`
 //             stays unknown. The git guard expands it (_expand_home).
+//   pathHints (2026-10-20) a word completed at run time whose directory the git guard can still
+//             work out gets a descriptor in `hints: [{ i, env?, mk?, text, u? }]` (`i` = its index
+//             in the EMITTED words): a leading `$CLAUDE_JOB_DIR` / `$TMPDIR` (env) that the string
+//             never names otherwise, a leading `$(mktemp …)` (mk, GNU's directory walk below), or a
+//             variable whose one dominating same-string assignment is such a value or a literal
+//             chain (`S=/a; X=$S/x`), valued as of that assignment. `text` is the literal rest,
+//             `u` marks an unquoted expansion (the guard refuses a value it would split or glob).
+//             Only the guard's core.hooksPath rule reads them: the word stays unknown (PATH HINTS).
 //   writeInfo (2026-10-13) each `redirects` target record also carries `scope`, `at` and `unknown`
 //             (Extractor.redirectRecord below), so dhx/lib/worktree-write-targets.js can resolve
 //             it in the directory its shell is in, plus `append` (its operator is `>>`, `N>>` or
@@ -288,6 +296,16 @@ const ASSIGNMENT_SPLIT_RE = /^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$/s;
 const ELEMENT_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)\[.*\]\+?=/s;
 // A word that is exactly one variable reference: `$NAME`, `${NAME}` (quotes already removed).
 const DECLARE_COMMANDS = new Set(['local', 'export', 'declare', 'readonly', 'typeset']);
+// PATH HINTS (pathHints, 2026-10-20; hooks docs/decisions.md 2026-10-20, third row). The two
+// environment names the git guard reads from its own environment; a `$NAME` / `${NAME}` that
+// leads a word; a string defining a function or alias, or holding eval, enable or hash, can
+// change what `mktemp` or a variable means behind any text reading, so it gets no hints at all.
+const HINT_ENV = new Set(['CLAUDE_JOB_DIR', 'TMPDIR']);
+const HINT_REF_RE = /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})/;
+const HINT_OFF_RE = /\bfunction[ \t]+[A-Za-z_]|[A-Za-z_][A-Za-z0-9_]*[ \t]*\([ \t]*\)[ \t\r\n]*(?:[{(]|\[\[|(?:if|while|until|for|case|select)\b)|\balias\b|\beval\b|\benable\b|\bhash\b/;
+const HINT_BAD = Symbol('hint-bad');
+const HINT_OPEN = new Set(['if', 'while', 'until', 'for', 'select', '{']);
+const HINT_CLOSE = new Set(['fi', 'done', '}']);
 // A variable / positional reference inside a word: `${NAME}`, `${NAME:-lit}` / `${NAME-lit}`,
 // `$NAME`, `$1`, `$@`, `$*` (and the braced positional forms).
 const REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9@*])(?:(:?[-=])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*])/g;
@@ -957,6 +975,16 @@ class Extractor {
     this.scope = '0';
     this.scopeSeq = 0;
     this.redirects = [];
+    // pathHints: NAME → { expr, chain, cond } from its latest top-level assignment, or HINT_BAD.
+    // hintCtx is the top-level segment being walked (its chain and whether it can dominate).
+    this.hints = new Map();
+    this.hintCtx = null;
+    this.hintChain = 0;
+    this.hintClean = true;
+    this.hintCompound = 0;
+    this.hintRaw = undefined;
+    this.hintOffAll = false;
+    this.hintInBody = false;
   }
 
   // An output redirection's record. Under the writeInfo option (worktree Bash guard) it also says
@@ -1453,6 +1481,7 @@ class Extractor {
       for (const v of words.slice(i + 3)) {
         if (this.readsWritten(v, true)) this.poison.add(words[i + 1].text);
         this.recordFlow(words[i + 1].text, v);
+        if (this.opts.pathHints) this.hints.set(words[i + 1].text, HINT_BAD);
         for (const a of this.expandWord(v)) {
           if (a.unknown) this.assign(words[i + 1].text, v.text, ['?']);
           else for (const part of a.parts) this.assign(words[i + 1].text, part, v.subs, !v.expBare && !v.expDouble);
@@ -1467,6 +1496,7 @@ class Extractor {
       for (let k = first; k < i; k++) {
         const m = ASSIGNMENT_SPLIT_RE.exec(words[k].text);
         this.assign(m[1], m[2], words[k].subs, !words[k].expBare && !words[k].expDouble);
+        if (this.opts.pathHints) this.hintAssign(m[1], words[k]);
         // A name assigned from a written one is written too (`G=$F` after `read F`).
         if (this.readsWritten(words[k], true)) this.poison.add(m[1]);
         this.recordFlow(m[1], words[k]);
@@ -1476,6 +1506,7 @@ class Extractor {
       for (const v of words.slice(i + 1)) {
         const m = ASSIGNMENT_SPLIT_RE.exec(v.text);
         if (m) this.assign(m[1], m[2], v.subs, !v.expBare && !v.expDouble);
+        if (m && this.opts.pathHints) this.hints.set(m[1], HINT_BAD);
         if (m && this.readsWritten(v, true)) this.poison.add(m[1]);
         if (m) this.recordFlow(m[1], v);
       }
@@ -1503,6 +1534,151 @@ class Extractor {
     if (!this.opts.homeKnown || x.quoted === 'single' || mixedExpansion(x) || heldSubstitution(x) || this.vars.has('HOME')) return false;
     const m = /^\$(?:HOME\b|\{HOME\})/.exec(x.text);
     return !!m && !LEFT_EXPANSION_RE.test(x.text.slice(m[0].length));
+  }
+
+  // PATH HINTS: the top-level segment about to be walked. A `;`, newline or `&` before it starts a
+  // new chain whose first command always runs; `&&` continues the chain (a later command in it runs
+  // only if the earlier ones did); `||`, a pipe or a paren starts a chain nothing in it dominates.
+  // A segment inside if / while / until / for / select / case / `{ }` or a subshell dominates nothing.
+  hintSegment(s, sepAfter, segWords, state, depthOfScopes) {
+    const prev = s > 0 ? sepAfter.get(s - 1) : undefined;
+    const first = prev === undefined || prev === ';' || prev === '\n' || prev === '&';
+    if (prev !== '&&') {
+      this.hintChain++;
+      this.hintClean = first;
+    }
+    for (const x of segWords(s)) {
+      if (HINT_OPEN.has(x.text)) this.hintCompound++;
+      else if (HINT_CLOSE.has(x.text)) this.hintCompound = Math.max(0, this.hintCompound - 1);
+      else if (!LEADING_KEYWORDS.has(x.text)) break;
+    }
+    const compound = this.hintCompound > 0 || state.caseDepth > 0 || depthOfScopes > 1;
+    this.hintCtx = { first: first && prev !== '&&', clean: this.hintClean, compound };
+  }
+
+  // PATH HINTS: `NAME=<value>` in the Bash call's own shell. Its value is read NOW (as of the
+  // assignment) and kept with the chain it ran in; anywhere it may not run, the name is unusable.
+  hintAssign(name, tok) {
+    const c = this.hintCtx;
+    const eq = tok.text.indexOf('=');
+    if (!c || this.scope !== '0' || c.compound || tok.text[eq - 1] === '+' || (!c.first && !c.clean)) {
+      this.hints.set(name, HINT_BAD);
+      return;
+    }
+    const shift = eq + 1;
+    const val = {
+      text: tok.text.slice(shift), subs: tok.subs || [], quoted: tok.quoted, expBare: tok.expBare,
+      expDouble: tok.expDouble, procsub: tok.procsub,
+      subPos: (tok.subPos || []).map((q) => ({ ...q, at: Number.isInteger(q.at) ? q.at - shift : q.at })),
+    };
+    const expr = this.pathExpr(val, 'assign');
+    this.hints.set(name, expr ? { expr, chain: this.hintChain, cond: !c.first } : HINT_BAD);
+  }
+
+  // PATH HINTS: NAME appears in the string other than as `$NAME` / `${NAME}` (an assignment,
+  // export, unset, read, `env -u NAME`, a message): its value here is not the environment's.
+  hintBare(name) {
+    if (this.hintRaw === undefined) return true;
+    return new RegExp(`(?:^|[^A-Za-z0-9_$\{])${name}(?![A-Za-z0-9_])`).test(this.hintRaw);
+  }
+
+  hintEnvOk(name) {
+    return !this.hintInBody && !this.vars.has(name) && !this.poisoned(name) && !this.hintBare(name);
+  }
+
+  // PATH HINTS: { env?, mk?, text, u? } for a word whose directory the guard can work out, or null.
+  // `role`: 'use' (an argument word; `u` = an unquoted expansion), 'assign' (a value: no
+  // splitting), 'arg' (a word inside a mktemp substitution: no nested mktemp).
+  pathExpr(x, role) {
+    if (!x || this.hintOffAll || this.poisonAll || this.sourced || x.procsub !== undefined || mixedExpansion(x)) return null;
+    const subs = x.subs || [];
+    const text = x.text;
+    const exp = !!(x.expBare || x.expDouble);
+    if (subs.length) {
+      if (role === 'arg' || exp || subs.length !== 1 || !Array.isArray(x.subPos) || x.subPos.length !== 1) return null;
+      const at = x.subPos[0].at;
+      if (at !== 0 || text.includes('`') || (role === 'use' && this.hintInBody)) return null;
+      const mk = this.mktempDesc(subs[0]);
+      return mk ? { mk, text, u: role === 'use' && x.subPos[0].dq !== true } : null;
+    }
+    // No expansion: every `$` in the text is literal (single-quoted, escaped).
+    if (!exp) return { text };
+    const m = HINT_REF_RE.exec(text);
+    if (!m) return null;
+    const name = m[1] || m[2];
+    const rest = text.slice(m[0].length);
+    if (rest.includes('$') || rest.includes('`')) return null;
+    const u = role !== 'assign' && !!x.expBare;
+    if (HINT_ENV.has(name)) return this.hintEnvOk(name) ? { env: name, text: rest, u } : null;
+    const h = this.hints.get(name);
+    if (!h || h === HINT_BAD || this.poisoned(name) || this.hintInBody) return null;
+    if (h.cond && h.chain !== this.hintChain) return null;
+    const e = h.expr;
+    if (!e.env && !e.mk && u && /[\s*?[]/.test(e.text + rest)) return null;
+    return { ...e, text: e.text + rest, u: !!(e.u || u) };
+  }
+
+  // PATH HINTS: a `$(mktemp …)` body → where GNU mktemp makes its directory, or null. Plain
+  // `mktemp` only (a path, `command` or a wrapper is not read), PATH never written in the string.
+  // Same walk as dhx/dhx_shlex.py Env.mktemp_dir: `-p DIR`, `-pDIR`, a cluster ending in p,
+  // `--tmpdir[=DIR]` and its prefixes, `-t`, `--suffix SUFF`; with a destination option or no
+  // template the name is DIR/TEMPLATE (an empty DIR: $TMPDIR, else /tmp; -t: a set $TMPDIR first);
+  // a template given without one is the name as written. Returns { dir } (the template's own
+  // directory) or { d, t, sub } (the destination form, resolved by the guard from its environment).
+  mktempDesc(sub) {
+    if (this.vars.has('PATH') || this.poisoned('PATH') || this.hintBare('PATH')) return null;
+    let toks;
+    try { toks = tokenize(sub).tokens; } catch { return null; }
+    if (!toks.length || !toks.every((t) => t.kind === 'word')) return null;
+    const h = toks[0];
+    if (h.text !== 'mktemp' || h.quoted !== 'none' || (h.subs || []).length || h.expBare || h.expDouble) return null;
+    const args = toks.slice(1).map((t) => ({ t, lit: !(t.subs || []).length && !t.expBare && !t.expDouble ? t.text : null }));
+    const val = (a) => (a.lit !== null ? { text: a.lit } : this.pathExpr(a.t, 'arg'));
+    let d = null;
+    let dest = false;
+    let dashT = false;
+    const tpl = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a.lit === null) {
+        if (a.t.text.startsWith('-')) return null;
+        const e = val(a);
+        if (!e) return null;
+        tpl.push(e);
+        continue;
+      }
+      const w = a.lit;
+      if (w === '--') {
+        for (const b of args.slice(i + 1)) { const e = val(b); if (!e) return null; tpl.push(e); }
+        break;
+      }
+      if (w.startsWith('--')) {
+        const eqAt = w.indexOf('=');
+        const name = eqAt === -1 ? w.slice(2) : w.slice(2, eqAt);
+        if (name && 'tmpdir'.startsWith(name)) { d = eqAt === -1 ? null : { text: w.slice(eqAt + 1) }; dest = true; }
+        else if (name && 'suffix'.startsWith(name) && eqAt === -1) i++;
+        continue;
+      }
+      if (!w.startsWith('-') || w === '-') { tpl.push({ text: w }); continue; }
+      for (let k = 1; k < w.length; k++) {
+        if (w[k] === 't') { dashT = true; dest = true; continue; }
+        if (w[k] !== 'p') continue;
+        dest = true;
+        if (k + 1 < w.length) d = { text: w.slice(k + 1) };
+        else if (i + 1 < args.length) { d = val(args[++i]); if (!d) return null; }
+        break;
+      }
+    }
+    if (tpl.length > 1 || tpl.some((e) => e.mk)) return null;
+    const T = tpl[0] || null;
+    if (T && !dest) {
+      const cut = T.text.lastIndexOf('/');
+      if (cut === -1) return T.env ? null : { dir: { text: '.' } };
+      return { dir: { ...T, text: T.text.slice(0, cut) || (T.env ? '' : '/') } };
+    }
+    if (T && (T.env || T.text.startsWith('/') || (dashT && T.text.includes('/')))) return null;
+    const cut = T ? T.text.lastIndexOf('/') : -1;
+    return { d, t: dashT, sub: cut === -1 ? '' : T.text.slice(0, cut) };
   }
 
   // One word with its references filled in: alternatives { parts, unknown, changed }. `parts` is
@@ -1569,7 +1745,7 @@ class Extractor {
     const h = this.opts.judgeHead ? w[0] : null;
     const hSub = !!h && heldSubstitution(h) && !fixedBasename(h);
     const hUnk = hSub || (!!h && (h.expBare || h.expDouble || mixedExpansion(h)) && !this.homeOnly(h) && !fixedBasename(h));
-    let forms = [{ words: [w[0].text], at: undefined, subst: hSub ? [0] : [], unk: hUnk ? [0] : [], rp: [] }];
+    let forms = [{ words: [w[0].text], at: undefined, subst: hSub ? [0] : [], unk: hUnk ? [0] : [], rp: [], hints: [] }];
     let changed = false;
     for (let i = 1; i < w.length; i++) {
       const alts = this.expandWord(w[i]);
@@ -1577,6 +1753,8 @@ class Extractor {
       const sub = heldSubstitution(w[i]);
       // A descriptor word holds no `$`, so it expands to exactly one part at f.words.length.
       const rpd = this.opts.revParse ? revParseDescriptor(w[i]) : null;
+      // pathHints: a word left unknown whose directory is still knowable (PATH HINTS).
+      const hint = this.opts.pathHints && alts.some((a) => a.unknown) ? this.pathExpr(w[i], 'use') : null;
       const next = [];
       for (const f of forms) {
         for (const a of alts) {
@@ -1586,6 +1764,7 @@ class Extractor {
             subst: sub ? f.subst.concat(idx) : f.subst,
             unk: a.unknown ? f.unk.concat(idx.length ? idx : [f.words.length]) : f.unk,
             rp: rpd && a.parts.length === 1 ? f.rp.concat([{ i: f.words.length, ...rpd }]) : f.rp,
+            hints: hint && a.unknown && a.parts.length === 1 ? f.hints.concat([{ i: f.words.length, ...hint }]) : f.hints,
           });
         }
       }
@@ -1602,7 +1781,7 @@ class Extractor {
     // (so the cap never cuts a literal form), with each such word left as written and unknown. Not
     // for a directory change: every consumer keeps the directory its literal forms give.
     if (!CD_WORDS.has(baseName(w[0].text)) && w.slice(1).some((x) => this.readsAny(x))) {
-      const f = { words: [w[0].text], at: undefined, subst: forms[0].subst.filter((i) => i === 0), unk: forms[0].unk.filter((i) => i === 0), rp: [], wr: [] };
+      const f = { words: [w[0].text], at: undefined, subst: forms[0].subst.filter((i) => i === 0), unk: forms[0].unk.filter((i) => i === 0), rp: [], wr: [], hints: [] };
       for (let i = 1; i < w.length; i++) {
         const at = f.words.length;
         if (this.readsAny(w[i])) {
@@ -1622,7 +1801,7 @@ class Extractor {
       forms.push(f);
       changed = true;
     }
-    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk, rp: f.rp, wr: f.wr || [] }));
+    return forms.map((f) => ({ words: f.words, unresolvedAt: f.at, changed, subst: f.subst, unk: f.unk, rp: f.rp, wr: f.wr || [], hints: f.hints || [] }));
   }
 
   // judgeHead, top level and bodies alike: a head that is `$NAME` / `${NAME}`, optionally with a
@@ -2062,6 +2241,10 @@ class Extractor {
     if (!this.rematch && str.includes('=~')) this.rematch = true;
     if (!this.indirectSeen && INDIRECT_RE.test(str)) this.indirectSeen = true;
     if (!this.ifsAppend && /(?:^|[^A-Za-z0-9_])IFS\+=/.test(str)) this.ifsAppend = true;
+    if (this.opts.pathHints && depth === 0 && this.hintRaw === undefined) {
+      this.hintRaw = str;
+      this.hintOffAll = HINT_OFF_RE.test(str);
+    }
     const saved = this.scope;
     if (scope !== undefined) this.scope = scope;
     try { this.walkSegments(str, via, depth, inBody); } finally { this.scope = saved; }
@@ -2105,6 +2288,7 @@ class Extractor {
       // A pipeline stage runs in its own subshell.
       this.scope = base;
       if (PIPES.has(sepAfter.get(s)) || (s > 0 && PIPES.has(sepAfter.get(s - 1)))) this.scope = this.newScope();
+      if (this.opts.pathHints && depth === 0 && !inBody) this.hintSegment(s, sepAfter, segWords, state, scopes.length);
       const caseSeg = this.segment(s, { bySeg, heredocsBySeg, sepAfter, segWords, via, depth, inBody, state });
       this.scope = base;
       const sep = sepAfter.get(s);
@@ -2292,6 +2476,7 @@ class Extractor {
       // alternatives of one command (`alt`), not commands run one after another. With
       // fillTopLevel (R2, 2026-10-10) top-level commands take this path too; argForms keeps
       // w[0] as written (a `$NAME` head was already taken by fillHead under judgeHead).
+      this.hintInBody = inBody;
       this.argForms(w).forEach((f, k) => {
         const entry = { words: f.words, via: f.changed ? via.concat('expanded') : via, scope: this.scope };
         if (k > 0 || poisonAlt) entry.alt = true;
@@ -2301,6 +2486,7 @@ class Extractor {
         if (unknown.length) entry.unknown = unknown;
         if (f.wr.length) entry.written = f.wr;
         if (f.rp.length) entry.revParse = f.rp;
+        if (f.hints.length) entry.hints = f.hints;
         if (ctx.outs && ctx.outs.length) entry.out = ctx.outs;
         if (ctx.dups && ctx.dups.length) entry.dups = ctx.dups;
         this.commands.push(entry);
@@ -2747,7 +2933,8 @@ function extractOnce(str, opts) {
 // The `--scoped` stream: per command `<argc>\0<scope>[+][@i,j…[,#<b64>]]\0<word>\0…`. `+` marks
 // an alternative form of the previous command; `@i,j…` lists its `unknown` word indices
 // (2026-10-09); `,#<b64>` (2026-10-10) is standard base64 of JSON.stringify(c.revParse), only
-// inside an `@` list (a descriptor word always held a substitution, so it is always unknown).
+// inside an `@` list (a descriptor word always held a substitution, so it is always unknown);
+// `,%<b64>` (2026-10-20), just before it, is base64 of JSON.stringify(c.hints) (PATH HINTS).
 function encodeScoped(commands) {
   let out = '';
   for (const c of commands) {
@@ -2756,6 +2943,7 @@ function encodeScoped(commands) {
     if (c.unknown && c.unknown.length) {
       field += `@${c.unknown.join(',')}`;
       if (c.written && c.written.length) field += c.written.map((i) => `,~${i}`).join('');
+      if (c.hints && c.hints.length) field += `,%${Buffer.from(JSON.stringify(c.hints), 'utf8').toString('base64')}`;
       if (c.revParse && c.revParse.length) field += `,#${Buffer.from(JSON.stringify(c.revParse), 'utf8').toString('base64')}`;
     }
     out += `${field}\0`;
@@ -2786,7 +2974,7 @@ if (require.main === module) {
     try {
       const scoped = process.argv.includes('--scoped');
       if (scoped) {
-        process.stdout.write(encodeScoped(extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true }).commands));
+        process.stdout.write(encodeScoped(extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true }).commands));
         return;
       }
       const { commands, opaque } = extractCommands(input);

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-git-destructive-guard.sh — PreToolUse hook (Bash matcher)
-# Patterns: HP-003, HP-009, HP-028, HP-037, HP-049, HP-088, HP-091
+# Patterns: HP-003, HP-009, HP-028, HP-037, HP-049, HP-088, HP-091, HP-094
 #
 # Closes the SYNTACTIC bypass surface that the existing
 # `Bash(git push --force *)` / `Bash(git push -f *)` / `Bash(git reset --hard*)`
@@ -387,6 +387,31 @@
 # `git -C /tmp/x -c core.hooksPath=/dev/null commit`. The GIT_CONFIG_* forms are read from the
 # whole command's text (the extractor strips assignments), so they count against every git in
 # the call, gated by that git's target like the rest.
+# PATH HINTS + MISSING DIRECTORY — 2026-10-20 (hooks docs/decisions.md 2026-10-20, third row; operator
+# rulings F1–F4, evidence reports/2026-10-20-presteer-hookspath-temp-words-evidence/). "Cannot be told"
+# narrows for this rule only; every other arm still reads UNKNOWN_DIR (R1(iii) untouched). The extractor
+# (`--scoped` option pathHints) vouches for a run-time word's shape and ships a `,%<b64>` descriptor:
+#   - a leading $CLAUDE_JOB_DIR / $TMPDIR the string never names otherwise (no assignment, export, unset,
+#     read, env -u, a mention in text) and not inside a child-shell body: resolved from THIS process's
+#     environment by the launcher's rules (HP-094) — CLAUDE_JOB_DIR as is; TMPDIR as is and, when set,
+#     CLAUDE_CODE_TMPDIR too (a sandboxed shell's TMPDIR derives from it); an unset TMPDIR stays unknown
+#     (CC's backstop); an unquoted value holding whitespace or a glob character stays unknown;
+#   - a leading $(mktemp …) (plain `mktemp`; no function, alias, eval, enable or hash text in the string,
+#     PATH never written): GNU's directory walk (dhx_shlex.py Env.mktemp_dir), the fresh directory a
+#     non-existent FRESH component under it, so a `/../` after it climbs from the fresh dir;
+#   - a variable whose one dominating same-string assignment is such a value or a literal chain
+#     (`S=/a; X=$S/x`), valued AS OF that assignment: top level, outside if / loops / case / { } /
+#     subshells, first in its `;` chain or earlier in the same `&&` chain as the use.
+# _hint_paths decodes it; a cd target keeps "$UNKNOWN_DIR$HINT_SEP<path>" (every UNKNOWN_DIR test is a
+# prefix test), a -C word's candidates ride HP_HINT_AT / HP_HINT_VALS, and _hp_judge refuses when any
+# candidate is enrolled or cannot be told. MISSING DIRECTORY: a directory git cannot reach at hook time
+# (it is made later in the command) is judged by its nearest existing parent, symlinks followed before
+# `..` (realpath -m) — so `mkdir <enrolled>/x && git -C <enrolled>/x -c core.hooksPath=…` refuses — except
+# where an earlier ln / git worktree add lands at or above it (it takes the source's state) or a cp / mv /
+# rsync naming a .git does (cannot be told). An existing directory whose lookup fails runs nothing (RH31).
+# RESIDUALS (stated): a loop variable, a sourced file, a value set by an earlier Bash call; a tar archive's
+# contents; `git init <path>` under an enrolled parent is refused though the repo is fresh (safe side);
+# a CC release that changes the Bash-tool prelude's TMPDIR branches (HP-094's observer re-checks them).
 # LIMIT (doctrine): this covers commands typed into the Bash tool only, never scripts or programs.
 # RESIDUALS (stated): `-c include.path=<file>` / includeIf pulling core.fsmonitor or core.hooksPath
 # in; `core.fsmonitorHookVersion`; a key or ref word completed at run time; `git config --edit`;
@@ -516,6 +541,19 @@ RUNNING_CWD=""
 # absolute path, so a value that is non-empty and does not start with `/` can never be one;
 # the leading \x1f also keeps it out of any real relative path. Compare it quoted.
 UNKNOWN_DIR=$'\x1funknown-dir'
+# PATH HINTS: a directory the other arms see as UNKNOWN_DIR but the core.hooksPath rule may still
+# judge is "$UNKNOWN_DIR$HINT_SEP<path>" (every UNKNOWN_DIR test is a prefix test); FRESH is the
+# path component standing for the directory a `$(mktemp …)` makes — it never exists at hook time.
+HINT_SEP=$'\x1d'
+FRESH=$'\x1cmktemp-fresh'
+# The current command's path-hint descriptors (base64 after `,%` in the CLI's `@` list).
+SEG_HINT=""
+# MISSING DIRECTORY: "<dest>\x1f<source>" per path an earlier ln / git worktree add / .git copy
+# creates (source empty = cannot be told), and RT_ANY when one landed somewhere not knowable.
+RETARGETS=()
+RT_ANY=0
+CMD_HP_ANY=0
+[[ "${CMD,,}" == *hookspath* ]] && CMD_HP_ANY=1
 
 # ── GIT ALIASES (see the header) ─────────────────────────────────────────────
 # GIT_BUILTINS: `git --list-cmds=builtins` minus `git --list-cmds=deprecated` on git 2.54.0.
@@ -896,7 +934,7 @@ _replay_args() {
   local -a gp=("$@")
   local k=0 last=-1
   REPLAY=()
-  if [[ "$run_cwd" != "$UNKNOWN_DIR" ]]; then
+  if [[ "$run_cwd" != "$UNKNOWN_DIR"* ]]; then
     REPLAY=(-C "${run_cwd:-$HOOK_CWD}" "${gp[@]}")
     return 0
   fi
@@ -1173,18 +1211,310 @@ _shared_tree_primary() {
 # as for aliases. Unlike _shared_tree_primary, a shared-tree declaration does not count, and the
 # checkout need not be a primary. The command's own `-c` never decides it.
 _target_enrolled() {
-  _replay_args "$@" || return 2
+  local run_cwd="$1"; shift
+  # A directory the core.hooksPath rule may resolve (PATH HINTS) carries its path after HINT_SEP.
+  [[ "$run_cwd" == "$UNKNOWN_DIR$HINT_SEP"* ]] && run_cwd="${run_cwd#"$UNKNOWN_DIR$HINT_SEP"}"
+  _replay_args "$run_cwd" "$@" || return 2
   local -a rp=("${REPLAY[@]}") ev=()
   _env_sets || return 2
-  local set common
+  local set common r
   for set in "" "${ENV_SETS[@]}"; do
     ev=()
     [[ -n "$set" ]] && IFS=$'\x1f' read -ra ev <<<"$set"
-    common=$(env "${ev[@]}" git "${rp[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || continue
-    [[ -n "$common" && -f "$common/config" ]] || continue
-    [[ "$(git config --file "$common/config" --bool --get reftxn.enrolled 2>/dev/null)" == true ]] && return 0
+    if common=$(env "${ev[@]}" git "${rp[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+      _hp_common_enrolled "$common" && return 0
+      continue
+    fi
+    # A GIT_DIR / GIT_COMMON_DIR value names the repo whatever the directory: as before.
+    [[ ${#ev[@]} -eq 0 ]] || continue
+    # Only a MISSING directory is judged further: one that exists and still fails the lookup (git
+    # refuses the invocation itself, e.g. the attached -ccore.hooksPath= form) runs nothing (RH31).
+    local eff raw
+    raw=$(HP_EFF_RAW=1 _hp_eff_dir "${rp[@]}") || continue
+    [[ -d "$raw" ]] && continue
+    eff=$(realpath -m -- "$raw")
+    _hp_dir_state "$eff" 0; r=$?
+    [[ $r -eq 1 ]] || return "$r"
   done
   return 1
+}
+
+_hp_common_enrolled() {
+  [[ -n "$1" && -f "$1/config" ]] || return 1
+  [[ "$(git config --file "$1/config" --bool --get reftxn.enrolled 2>/dev/null)" == true ]]
+}
+
+# _hp_eff_dir <replay-args…> — the directory the replayed `-C` chain names (absolute, symlinks in
+# its existing part followed before any `..` after them: realpath -m; as written under
+# HP_EFF_RAW), or 1 when the replay sets
+# --git-dir / --work-tree (they, not the directory, name the repo) or names no absolute start.
+_hp_eff_dir() {
+  local d="" k=0 v
+  local -a a=("$@")
+  while [[ $k -lt ${#a[@]} ]]; do
+    case "${a[$k]}" in
+      -C) v="${a[$((k + 1))]:-}"
+          if [[ "$v" == /* ]]; then d="$v"; elif [[ -n "$v" ]]; then d="$d/$v"; fi
+          k=$((k + 2)); continue ;;
+      --git-dir|--work-tree|--git-dir=*|--work-tree=*) return 1 ;;
+      -c|--namespace|--super-prefix) k=$((k + 2)); continue ;;
+    esac
+    k=$((k + 1))
+  done
+  [[ "$d" == /* ]] || return 1
+  # HP_EFF_RAW: the path as written (whether git can chdir there NOW is the question asked of it).
+  if [[ -n "${HP_EFF_RAW:-}" ]]; then printf '%s' "$d"; else realpath -m -- "$d"; fi
+}
+
+# _hp_dir_state <abs-dir> <depth> — 0 enrolled, 1 not, 2 cannot be told, for the repo git reaches
+# from <abs-dir> (MISSING DIRECTORY): an existing dir is looked up as it stands; a missing one that
+# an earlier `ln`, `git worktree add` or `.git` copy in this command lands at or under takes that
+# source's state (unknown if the source is); any other missing one is judged by its nearest
+# existing parent — a fresh mktemp dir (FRESH) by the directory it is made in.
+_hp_dir_state() {
+  local dir="$1" depth="$2" common e dest src
+  if [[ -d "$dir" ]]; then
+    common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+    _hp_common_enrolled "$common" && return 0
+    return 1
+  fi
+  [[ $RT_ANY -eq 1 ]] && return 2
+  for e in "${RETARGETS[@]}"; do
+    dest="${e%%$'\x1f'*}" src="${e#*$'\x1f'}"
+    [[ "$dir" == "$dest" || "$dir" == "$dest/"* ]] || continue
+    [[ -n "$src" && $depth -lt 4 ]] || return 2
+    _hp_dir_state "$(realpath -m -- "$src${dir#"$dest"}")" $((depth + 1))
+    return $?
+  done
+  while [[ "$dir" != / && ! -d "$dir" ]]; do dir="${dir%/*}"; [[ -n "$dir" ]] || dir=/; done
+  common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  _hp_common_enrolled "$common" && return 0
+  return 1
+}
+
+# _hp_judge <gate-cwd> — the LAYER-1 PER-COMMAND OVERRIDE state over every candidate the hinted
+# `-C` words of global_prefix give (HP_HINT_AT / HP_HINT_VALS): 0 if any is enrolled, else 2 if
+# any cannot be told, else 1. More than 8 candidate prefixes cannot be told.
+_hp_judge() {
+  local gate="$1" k j v r any2=0
+  local -a variants=("") next=() cand=()
+  local -a gp=("${global_prefix[@]}")
+  for ((k = 0; k < ${#gp[@]}; k++)); do
+    cand=("${gp[$k]}")
+    for ((j = 0; j < ${#HP_HINT_AT[@]}; j++)); do
+      if [[ "${HP_HINT_AT[$j]}" == "$k" ]]; then
+        IFS="$RS" read -ra cand <<<"${HP_HINT_VALS[$j]}"
+      fi
+    done
+    next=()
+    for v in "${variants[@]}"; do
+      for j in "${cand[@]}"; do next+=("$v$j"$'\x1f'); done
+    done
+    [[ ${#next[@]} -le 8 ]] || return 2
+    variants=("${next[@]}")
+  done
+  local -a pre=()
+  for v in "${variants[@]}"; do
+    pre=()
+    [[ -n "$v" ]] && mapfile -d $'\x1f' -t pre <<<"${v%$'\x1f'}"$'\x1f'
+    [[ ${#pre[@]} -gt 0 && "${pre[-1]}" == $'\n' ]] && unset 'pre[-1]'
+    _target_enrolled "$gate" "${pre[@]}"; r=$?
+    [[ $r -eq 0 ]] && return 0
+    [[ $r -eq 2 ]] && any2=1
+  done
+  [[ $any2 -eq 1 ]] && return 2
+  return 1
+}
+
+# _rt_abs <scope-cwd> <path> — RTA: <path> as an absolute, normalised path from a scope cwd
+# entry ("" = the session cwd, absolute, or hinted), or 1 when the cwd cannot be told.
+_rt_abs() {
+  local c="$1" p="$2"
+  if [[ "$p" != /* ]]; then
+    if [[ "$c" == "$UNKNOWN_DIR$HINT_SEP"* ]]; then p="${c#"$UNKNOWN_DIR$HINT_SEP"}/$p"
+    elif [[ "$c" == "$UNKNOWN_DIR"* ]]; then return 1
+    else p="${c:-$HOOK_CWD}/$p"
+    fi
+  fi
+  RTA=$(realpath -m -- "$p")
+}
+
+# _rt_files <scope> <word…> — MISSING DIRECTORY for `ln` (each link path takes its target's
+# state) and for a cp / mv / rsync naming a `.git` (its destination cannot be told). A word
+# completed at run time where a link or destination goes, or a cwd that cannot be told, sets
+# RT_ANY. Option values: -t DIR / --target-directory=DIR, -S / --suffix SUFF.
+_rt_files() {
+  local sc="$1"; shift
+  local -a w=("$@") ops=() cw=() links=()
+  local head="${w[0]}" k t tdir="" sym=0 gitcopy=0 end=0 c src l tgt rest
+  for ((k = 1; k < ${#w[@]}; k++)); do
+    t="${w[$k]}"
+    if [[ $end -eq 0 && "$t" == -?* ]]; then
+      case "$t" in
+        --) end=1 ;;
+        --target-directory=*) tdir="$k=${t#*=}" ;;
+        -t) k=$((k + 1)); tdir="$k=${w[$k]:-}" ;;
+        -S|--suffix) k=$((k + 1)) ;;
+        --symbolic) sym=1 ;;
+        --*) ;;
+        *) [[ "$head" == ln && "$t" == *s* ]] && sym=1 ;;
+      esac
+      continue
+    fi
+    ops+=("$k")
+    [[ "$t" =~ (^|/)\.git/?$ ]] && gitcopy=1
+  done
+  [[ "$head" == ln || $gitcopy -eq 1 ]] || return 0
+  [[ ${#ops[@]} -gt 0 ]] || return 0
+  # Destination (index=path): -t DIR, else the last operand (ln with one operand: ./basename).
+  local didx dpath
+  if [[ -n "$tdir" ]]; then didx="${tdir%%=*}" dpath="${tdir#*=}"
+  elif [[ "$head" == ln && ${#ops[@]} -eq 1 ]]; then didx="" dpath="."
+  else didx="${ops[-1]}" dpath="${w[$didx]}"; unset 'ops[-1]'
+  fi
+  [[ -n "$didx" && "$SEG_UNKNOWN" == *",$didx,"* ]] && { RT_ANY=1; return 0; }
+  scope_cwds_var "$sc"
+  rest="$SCOPE_OUT"
+  while [[ -n "$rest" ]]; do cw+=("${rest%%"$RS"*}"); [[ "$rest" == *"$RS"* ]] && rest="${rest#*"$RS"}" || rest=""; done
+  for c in "${cw[@]}"; do
+    [[ "$c" == $'\n' ]] && continue
+    _rt_abs "$c" "$dpath" || { RT_ANY=1; return 0; }
+    local d="$RTA"
+    # A copied `.git` makes the directory holding it a repo nothing here can read.
+    if [[ $gitcopy -eq 1 && "$head" != ln ]]; then RETARGETS+=("${d%/.git}"$'\x1f'); continue; fi
+    for k in "${ops[@]}"; do
+      src="${w[$k]}"
+      links=("$d/${src##*/}")
+      [[ -z "$tdir" && "$dpath" != . ]] && links+=("$d")
+      if [[ "$SEG_UNKNOWN" == *",$k,"* ]]; then tgt=""
+      elif [[ $sym -eq 1 ]]; then
+        if [[ "$src" == /* ]]; then tgt="$src"; else tgt="${d%/*}/$src"; fi
+        tgt=$(realpath -m -- "$tgt")
+      else
+        _rt_abs "$c" "$src" && tgt="$RTA" || tgt=""
+      fi
+      for l in "${links[@]}"; do
+        # A symlink's relative target is relative to the directory the link sits in.
+        if [[ $sym -eq 1 && "$src" != /* && -n "$tgt" ]]; then tgt=$(realpath -m -- "${l%/*}/$src"); fi
+        RETARGETS+=("$l"$'\x1f'"$tgt")
+      done
+    done
+  done
+  return 0
+}
+
+# _rt_worktree <gate-cwd> <index after the subcommand> — MISSING DIRECTORY for `git worktree add
+# <path>` (inspect_segment's tokens / global_prefix): <path> takes the state of the repo this
+# invocation reaches. Value options: -b / -B / --reason.
+_rt_worktree() {
+  local gate="$1" j="$2" t path="" pidx="" src=""
+  [[ "${tokens[$j]:-}" == add ]] || return 0
+  for ((j = j + 1; j < ${#tokens[@]}; j++)); do
+    t="${tokens[$j]}"
+    case "$t" in
+      --) j=$((j + 1)); pidx=$j; break ;;
+      -b|-B|--reason) j=$((j + 1)) ;;
+      -?*) ;;
+      *) pidx=$j; break ;;
+    esac
+  done
+  [[ -n "$pidx" && $pidx -lt ${#tokens[@]} ]] || return 0
+  path="${tokens[$pidx]}"
+  if _unreadable_word "$pidx"; then
+    # A run-time path the extractor names (PATH HINTS), one candidate only; else unknown.
+    _hint_paths "$pidx" && [[ ${#HINT_PATHS[@]} -eq 1 ]] || { RT_ANY=1; return 0; }
+    path="${HINT_PATHS[0]}"
+  fi
+  [[ "$gate" == "$UNKNOWN_DIR$HINT_SEP"* ]] && gate="${gate#"$UNKNOWN_DIR$HINT_SEP"}"
+  if [[ ${#HP_HINT_AT[@]} -eq 0 ]] && _replay_args "$gate" "${global_prefix[@]}"; then
+    src=$(_hp_eff_dir "${REPLAY[@]}") || src=""
+  fi
+  if [[ "$path" != /* ]]; then
+    [[ -n "$src" ]] || { RT_ANY=1; return 0; }
+    path="$src/$path"
+  fi
+  RETARGETS+=("$(realpath -m -- "$path")"$'\x1f'"$src")
+}
+
+# _hint_env <NAME> — HV: every value the Bash tool's shell can hold for NAME (PATH HINTS, the
+# launcher contract): CLAUDE_JOB_DIR is never rewritten for the shell, so the guard's own value;
+# TMPDIR is the guard's own, or in a sandboxed session a directory CC derives from
+# CLAUDE_CODE_TMPDIR when that is set. Returns 1 when the guard's value is unset or not absolute
+# (an unset TMPDIR becomes a CC backstop the guard cannot compute).
+_hint_env() {
+  local v
+  HV=()
+  case "$1" in
+    CLAUDE_JOB_DIR) v="${CLAUDE_JOB_DIR:-}"; [[ "$v" == /* ]] || return 1; HV=("$v") ;;
+    TMPDIR)
+      v="${TMPDIR:-}"; [[ "$v" == /* ]] || return 1; HV=("${v%/}")
+      v="${CLAUDE_CODE_TMPDIR:-}"
+      [[ "$v" == /* && "${v%/}" != "${HV[0]}" ]] && HV+=("${v%/}")
+      ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
+# _hint_expr <env> <text> <u> — EXP: the values of one hint expression, or 1. An unquoted (`u`)
+# value holding whitespace or a glob character would be split or globbed: cannot be told.
+_hint_expr() {
+  local env="$1" text="$2" u="$3" v
+  EXP=()
+  if [[ -n "$env" ]]; then
+    _hint_env "$env" || return 1
+    for v in "${HV[@]}"; do EXP+=("$v$text"); done
+  else
+    EXP=("$text")
+  fi
+  if [[ "$u" == true ]]; then
+    for v in "${EXP[@]}"; do [[ "$v" == *[[:space:]*?[]* ]] && return 1; done
+  fi
+  return 0
+}
+
+# _hint_paths <index> — HINT_PATHS: the candidate directories word <index> names (the extractor's
+# PATH HINTS descriptor, re-checked here), each absolute or relative to the shell's cwd; 1 when the
+# word has none or a value it reads is not known here.
+HINT_PATHS=()
+_hint_paths() {
+  HINT_PATHS=()
+  [[ -n "$SEG_HINT" ]] || return 1
+  local -a f=()
+  mapfile -d '' -t f < <(jq -Rj --argjson i "$1" '
+    @base64d | fromjson | map(select(.i == $i)) | first // empty |
+    [ (.env // ""), (.text // ""), (.u // false | tostring),
+      (if .mk == null then "" elif .mk.dir != null then "dir" else "dest" end),
+      (.mk.dir.env // .mk.d.env // ""), (.mk.dir.text // .mk.d.text // ""),
+      (.mk.dir.u // .mk.d.u // false | tostring), (if .mk.d == null then "0" else "1" end),
+      (.mk.t // false | tostring), (.mk.sub // "") ] | map(. + "\u0000") | add' <<<"$SEG_HINT" 2>/dev/null)
+  [[ ${#f[@]} -eq 10 ]] || return 1
+  local env="${f[0]}" text="${f[1]}" u="${f[2]}" mk="${f[3]}" b
+  local -a bases=()
+  if [[ -z "$mk" ]]; then
+    _hint_expr "$env" "$text" "$u" || return 1
+    HINT_PATHS=("${EXP[@]}")
+    return 0
+  fi
+  if [[ "$mk" == dir ]]; then
+    _hint_expr "${f[4]}" "${f[5]}" "${f[6]}" || return 1
+    bases=("${EXP[@]}")
+  else
+    if [[ "${f[8]}" == true ]] && _hint_env TMPDIR; then bases=("${HV[@]}")
+    elif [[ "${f[7]}" == 1 && ( -n "${f[4]}" || -n "${f[5]}" ) ]]; then
+      _hint_expr "${f[4]}" "${f[5]}" "${f[6]}" || return 1
+      bases=("${EXP[@]}")
+    elif _hint_env TMPDIR; then bases=("${HV[@]}")
+    else return 1
+    fi
+  fi
+  for b in "${bases[@]}"; do
+    [[ -n "${f[9]}" && "$mk" == dest ]] && b="$b/${f[9]}"
+    b="${b:-/}"
+    [[ "$u" == true && "$b$text" == *[[:space:]*?[]* ]] && return 1
+    HINT_PATHS+=("${b%/}/$FRESH$text")
+  done
+  return 0
 }
 
 # _unreadable_word <index> — word <index> is completed at run time (the extractor's SEG_UNKNOWN,
@@ -1439,14 +1769,24 @@ inspect_segment() {
   # the rev-parse effective-dir resolution sees exactly what git would.
   local -a global_prefix=() cfg_env=()
   # A -C / --git-dir value completed at run time: the repo this invocation reaches is unknown
-  # (the LAYER-1 PER-COMMAND OVERRIDE refuses on it; replay would read the word as written).
-  local gp_dir_unknown=0
+  # (the LAYER-1 PER-COMMAND OVERRIDE refuses on it; replay would read the word as written) —
+  # unless it is a `-C` word whose directory the extractor's PATH HINTS name: then the rule judges
+  # each candidate (HP_HINT_AT: its index in global_prefix, HP_HINT_VALS: the candidates, RS-joined).
+  local gp_dir_unknown=0 hpv
+  HP_HINT_AT=() HP_HINT_VALS=()
   while [[ $i -lt ${#tokens[@]} ]]; do
     local t="${tokens[$i]}"
     case "$t" in
       # arg-takers (consume next token) — RETAIN both the flag and its arg
       -C|--git-dir|--work-tree|--namespace|--super-prefix)
-        [[ "$t" == -C || "$t" == --git-dir ]] && _unreadable_word $((i + 1)) && gp_dir_unknown=1
+        if [[ "$t" == -C || "$t" == --git-dir ]] && _unreadable_word $((i + 1)); then
+          if [[ "$t" == -C ]] && _hint_paths $((i + 1)); then
+            printf -v hpv "%s$RS" "${HINT_PATHS[@]}"
+            HP_HINT_AT+=($((${#global_prefix[@]} + 1))) HP_HINT_VALS+=("${hpv%"$RS"}")
+          else
+            gp_dir_unknown=1
+          fi
+        fi
         global_prefix+=("$t" "$(_expand_home "${tokens[$((i + 1))]:-}")")
         i=$((i + 2)); continue ;;
       # -c standalone — consumes next (the k=v pair). NOT gitdir-affecting, but
@@ -1526,7 +1866,7 @@ inspect_segment() {
     local hp_how="$CFG_HOW" hp_state=2
     # `clone` writes a new repo: the override reaches the clone, never the directory it runs in.
     if [[ "$subcommand" == clone && "$SEG_UNKNOWN" != *",$sub_i,"* ]]; then hp_state=1
-    elif [[ $gp_dir_unknown -eq 0 ]]; then _target_enrolled "$gate_cwd" "${global_prefix[@]}"; hp_state=$?; fi
+    elif [[ $gp_dir_unknown -eq 0 ]]; then _hp_judge "$gate_cwd"; hp_state=$?; fi
     if [[ $hp_state -eq 0 ]]; then
       BLOCK_REASON="per-command override of core.hooksPath ($hp_how) in an enrolled repo — a Layer-1 per-command override: core.hooksPath names the fleet dispatcher that runs the reference-transaction guard and this repo's commit gates, and this replaces it for the command; run it without the override (to run a gate by hand: git hook run pre-commit)"
       return 1
@@ -1535,6 +1875,9 @@ inspect_segment() {
       return 1
     fi
   fi
+  # MISSING DIRECTORY: a `git worktree add <path>` makes <path> a checkout of this invocation's
+  # repo, so a LATER hooksPath override there is judged as that repo (RETARGETS).
+  [[ $CMD_HP_ANY -eq 1 && "$subcommand" == worktree ]] && _rt_worktree "$gate_cwd" "$i"
 
   # ── GIT ALIASES: a subcommand that is not a builtin may be an alias; judge what it expands
   # to. No gated arm below names a non-builtin, so the literal word needs no dispatch. A
@@ -2331,8 +2674,11 @@ if [[ $EXTRACTED -eq 1 ]]; then
     sc="${FIELDS[$((idx + 1))]:-0}"
     SEG_UNKNOWN=""
     SEG_RP=""
-    # `,#<base64>` closes the `@` list (CD TARGET COMPLETED AT RUN TIME): cut it first.
+    SEG_HINT=""
+    # `,#<base64>` closes the `@` list (CD TARGET COMPLETED AT RUN TIME): cut it first; the PATH
+    # HINTS payload `,%<base64>` sits just before it.
     if [[ "$sc" == *#* ]]; then SEG_RP="${sc#*#}"; sc="${sc%%#*}"; sc="${sc%,}"; fi
+    if [[ "$sc" == *%* ]]; then SEG_HINT="${sc#*%}"; sc="${sc%%"%"*}"; sc="${sc%,}"; fi
     if [[ "$sc" == *@* ]]; then SEG_UNKNOWN=",${sc#*@},"; sc="${sc%%@*}"; fi
     alt=0
     if [[ "$sc" == *+ ]]; then alt=1; sc="${sc%+}"; fi
@@ -2347,6 +2693,13 @@ if [[ $EXTRACTED -eq 1 ]]; then
     # 2026-10-14-git-guard-per-record-loop-fails-open-on-record-dense-input). Indexed reads in order
     # are cheap.
     w0="${FIELDS[$f0]}"
+    # MISSING DIRECTORY: only a command overriding core.hooksPath reads RETARGETS.
+    if [[ $CMD_HP_ANY -eq 1 && ( "$w0" == ln || "$w0" == cp || "$w0" == mv || "$w0" == rsync ) && "$SEG_UNKNOWN" != *",0,"* ]]; then
+      seg=()
+      for ((k = 0; k < n; k++)); do seg+=("${FIELDS[$((f0 + k))]}"); done
+      _rt_files "$sc" "${seg[@]}"
+      continue
+    fi
     # A lone word completed at run time names no subcommand: inspect_segment returns at once too.
     [[ $n -eq 1 && "$w0" != "cd" && "$w0" != "pushd" && "$w0" != "popd" && "$SEG_UNKNOWN" == *",0,"* ]] && continue
     if [[ "$w0" != "cd" && "$w0" != "pushd" && "$w0" != "popd" && "$SEG_UNKNOWN" != *",0,"* ]]; then
@@ -2371,6 +2724,10 @@ if [[ $EXTRACTED -eq 1 ]]; then
       [[ "${seg[0]}" != "popd" && $ci -lt $n && -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",$ci,"* ]] && tunk=1
       rp=0
       if [[ $tunk -eq 1 && -n "$SEG_RP" ]] && _rp_decode "$ci"; then rp=1; fi
+      # PATH HINTS: an unknown target whose directory the extractor names stays UNKNOWN_DIR for
+      # every arm but carries its candidates for the core.hooksPath rule.
+      hinted=0
+      if [[ $tunk -eq 1 && $rp -eq 0 ]] && _hint_paths "$ci"; then hinted=1; fi
       if [[ $tunk -eq 0 ]]; then
         [[ "${seg[0]}" == "popd" || ( "${seg[0]}" == "pushd" && -z "$target" ) ]] && target="-"
         [[ -n "$target" ]] || target="$HOME"
@@ -2395,11 +2752,21 @@ if [[ $EXTRACTED -eq 1 ]]; then
       for b in "${bases[@]}"; do
         [[ "$b" == $'\n' ]] && continue
         if [[ $tunk -eq 1 && $rp -eq 0 ]]; then
-          out+="$UNKNOWN_DIR$RS"
+          if [[ $hinted -eq 1 ]]; then
+            for hp in "${HINT_PATHS[@]}"; do
+              if [[ "$hp" == /* ]]; then out+="$UNKNOWN_DIR$HINT_SEP$hp$RS"
+              elif [[ "$b" == "$UNKNOWN_DIR$HINT_SEP"* ]]; then out+="$b/$hp$RS"
+              elif [[ "$b" == "$UNKNOWN_DIR"* ]]; then out+="$UNKNOWN_DIR$RS"
+              else out+="$UNKNOWN_DIR$HINT_SEP${b:-$HOOK_CWD}/$hp$RS"
+              fi
+            done
+          else
+            out+="$UNKNOWN_DIR$RS"
+          fi
           continue
         fi
         if [[ $rp -eq 1 ]]; then
-          if [[ "$b" == "$UNKNOWN_DIR" ]]; then
+          if [[ "$b" == "$UNKNOWN_DIR"* ]]; then
             out+="$UNKNOWN_DIR$RS"
           elif rpdir="$(_rp_eval "${b:-$HOOK_CWD}")"; then
             out+="$rpdir$RS"

@@ -2436,8 +2436,8 @@ _rh_block "RH11: an inline alias whose body carries the override" "$_ENR"
 # Refused: the repo reached cannot be told.
 _run "$CWD" "git -C \"\$(printf %s $_D/enr)\" -c core.hooksPath=/dev/null status"
 _rh_block "RH12: a -C completed at run time (the reviewer's wrong-repo reproduction)" "$_UNK"
-_run "$CWD" "cd \"\$(mktemp -d)\" && git -c core.hooksPath=/dev/null commit -m x"
-_rh_block "RH13: a cd target completed at run time" "$_UNK"
+_run "$CWD" "cd \"\$(cat $_D/where)\" && git -c core.hooksPath=/dev/null commit -m x"
+_rh_block "RH13: a cd target completed at run time (a plain mktemp -d is resolved since 2026-10-20: RH36)" "$_UNK"
 _run "$CWD" "GIT_DIR=\$X git -C $_D/solo -c core.hooksPath=/dev/null status"
 _rh_block "RH14: an unreadable GIT_DIR value" "$_UNK"
 _run "$CWD" "git --git-dir=\"\$G\" -c core.hooksPath=/dev/null status";     _rh_block "RH15: a --git-dir completed at run time" "$_UNK"
@@ -2463,6 +2463,80 @@ _run "$CWD" "git -C $_D/enr config --get core.hooksPath";                   _ass
 _run "$CWD" "git -C $_D/enr -ccore.hooksPath=/dev/null status";             _assert_allow "RH31: attached -ccore.hooksPath= — git 2.55 refuses the form (unknown option, rc 129), so nothing runs"
 _run "$CWD" "cd $_D/enr && git -c core.hooksPath=/nonexistent clone -q --shared $_D/enr $_D/enrclone2"
 _assert_allow "RH32: clone writes a new repo — the enrolled directory it runs in is not the target (census 2026-10-15)"
+
+# ── PATH HINTS + MISSING DIRECTORY (2026-10-20) ──────────────────────────
+# decisions.md 2026-10-20 "The core.hooksPath rule resolves job-dir, temp-dir, mktemp and chained
+# directories, and judges a missing directory by its parent": a run-time word the extractor vouches
+# for is resolved for this rule only — $CLAUDE_JOB_DIR / $TMPDIR from the guard's own environment by
+# the launcher's rules, a $(mktemp …) by GNU's directory walk, a chained same-command literal as of
+# its assignment — and a directory missing at hook time is judged by its nearest existing parent,
+# unless an earlier ln / git worktree add / .git copy lands there. Every variable is set per cell.
+_run_env() {  # "VAR=val|…" cwd cmd
+  local vars="$1" cwd="$2" cmd="$3" input
+  local -a kv=()
+  [[ -n "$vars" ]] && IFS='|' read -ra kv <<<"$vars"
+  input=$(jq -cn --arg c "$cwd" --arg x "$cmd" '{cwd:$c,tool_input:{command:$x}}')
+  OUT=$(echo "$input" | env -u CLAUDE_JOB_DIR -u TMPDIR -u CLAUDE_CODE_TMPDIR "${kv[@]}" bash "$HOOK" 2>&1)
+  RC=$?
+}
+_HJ="$_D/hp-job" _HT="$_D/hp-tmp" _HP=' -c core.hooksPath=/dev/null'
+mkdir -p "$_HJ/tmp" "$_HT" "$_D/hp-plain"
+git -C "$_D/enr" commit -q --allow-empty -m base 2>/dev/null
+_run_env "CLAUDE_JOB_DIR=$_HJ" "$CWD" "cd \"\$CLAUDE_JOB_DIR/tmp/fx\" && git init -q && git$_HP commit -m x"
+_assert_allow "RH33: a \$CLAUDE_JOB_DIR-rooted fixture (cd target)"
+_run_env "CLAUDE_JOB_DIR=$_HJ" "$CWD" "S=\$CLAUDE_JOB_DIR/tmp/mut; git -C \"\$S\"$_HP commit -m x"
+_assert_allow "RH34: a \$CLAUDE_JOB_DIR-rooted -C, through a same-command variable"
+_run_env "TMPDIR=$_HT" "$CWD" "git -C \$TMPDIR/fx$_HP commit -m x"; _assert_allow "RH35: a \$TMPDIR-rooted fixture"
+_run_env "TMPDIR=$_HT" "$CWD" "cd \"\$(mktemp -d)\" && git init -q && git$_HP commit -m x"
+_assert_allow "RH36: a plain mktemp -d fixture (judged by \$TMPDIR)"
+_run_env "CLAUDE_JOB_DIR=$_HJ" "$CWD" "T=\$(mktemp -d \"\$CLAUDE_JOB_DIR/tmp/hk.XXXX\"); cd \"\$T\"; git init -q r; cd r; git$_HP commit -m x"
+_assert_allow "RH37: mktemp with a job-dir template, a relative cd after it"
+_run_env "" "$CWD" "d=\$(mktemp -d /tmp/fx-XXXX); cd \"\$d\" && git$_HP commit -m x";  _assert_allow "RH38: mktemp with a /tmp template"
+_run_env "TMPDIR=$_HT" "$CWD" "T=\$(mktemp -d) || exit 1; C=\"\$T/hooks\"; git -C \"\$C\"$_HP commit -m x"
+_assert_allow "RH39: a mktemp value reached through a second variable"
+_run_env "" "$CWD" "S=$_D/hp-plain; X=\$S/sub; cd \$X && git$_HP commit -m x"; _assert_allow "RH40: a chained same-command literal"
+_run_env "" "$CWD" "mkdir $_D/hp-plain/new && git -C $_D/hp-plain/new$_HP commit -m x"; _assert_allow "RH41: a missing literal dir under a plain parent"
+_run_env "" "$CWD" "git -C $_D/solo worktree add -q $_D/hp-plain/wt && git -C $_D/hp-plain/wt$_HP commit -m x"
+_assert_allow "RH42: a worktree added from an unenrolled repo"
+# Refused: the positive controls (each value or template resolves inside the enrolled repo).
+_run_env "CLAUDE_JOB_DIR=$_D/enr" "$CWD" "cd \"\$CLAUDE_JOB_DIR/tmp/fx\" && git$_HP commit -m x"
+_rh_block "RH43: a \$CLAUDE_JOB_DIR value inside an enrolled repo" "$_ENR"
+_run_env "TMPDIR=$_D/enr" "$CWD" "git -C \"\$TMPDIR/fx\"$_HP commit -m x"; _rh_block "RH44: a \$TMPDIR value inside an enrolled repo" "$_ENR"
+_run_env "" "$CWD" "T=\$(mktemp -d $_D/enr/t.XXXX); cd \"\$T\"; git$_HP commit -m x"
+_rh_block "RH45: a mktemp template inside an enrolled repo (census #15's shape)" "$_ENR"
+_run_env "TMPDIR=$_HT|CLAUDE_CODE_TMPDIR=$_D/enr" "$CWD" "git -C \"\$TMPDIR/fx\"$_HP commit -m x"
+_rh_block "RH46: TMPDIR judged against every launcher value (CLAUDE_CODE_TMPDIR inside an enrolled repo)" "$_ENR"
+_run_env "" "$CWD" "T=\$(mktemp -d $_D/hp-plain/t.XXXX)/../../enr; git -C \"\$T\"$_HP commit -m x"
+_rh_block "RH47: a suffix climbing out of the fresh mktemp dir is judged where it lands" "$_ENR"
+_run_env "" "$CWD" "S=$_D/enr; X=\$S/sub; cd \$X && git$_HP commit -m x"; _rh_block "RH48: a chained literal inside an enrolled repo" "$_ENR"
+_run_env "" "$CWD" "mkdir $_D/enr/new && git -C $_D/enr/new$_HP commit -m x"; _rh_block "RH49: a missing literal dir inside an enrolled repo" "$_ENR"
+_run_env "" "$CWD" "git -C $_D/enr worktree add -q $_D/hp-plain/wt2 && git -C $_D/hp-plain/wt2$_HP commit -m x"
+_rh_block "RH50: a worktree added from an enrolled repo, outside its tree" "$_ENR"
+_run_env "" "$CWD" "ln -s $_D/enr $_D/hp-plain/link && git -C $_D/hp-plain/link$_HP commit -m x"
+_rh_block "RH51: a symlink made first to an enrolled repo" "$_ENR"
+_run_env "" "$CWD" "cp -r $_D/enr/.git $_D/hp-plain/cp/.git && git -C $_D/hp-plain/cp$_HP commit -m x"
+_rh_block "RH52: a copied .git makes the directory unreadable" "$_UNK"
+# Refused: still cannot be told.
+_run_env "CLAUDE_JOB_DIR=$_HJ" "$CWD" "git -C \"\$CLAUDE_JOB_DIR\"$_HP commit -m x; CLAUDE_JOB_DIR=$_D/enr"
+_rh_block "RH53: the command names the variable elsewhere (an assignment)" "$_UNK"
+_run_env "TMPDIR=$_HT" "$CWD" "env -u TMPDIR bash -c 'git -C \"\$TMPDIR\"$_HP commit -m x'"
+_rh_block "RH54: a child shell started with the variable removed" "$_UNK"
+_run_env "TMPDIR=$_HT/a -C $_D/enr" "$CWD" "git -C \$TMPDIR$_HP commit -m x"
+_rh_block "RH55: an unquoted value that would split into more words" "$_UNK"
+_run_env "" "$CWD" "cd \"\$(mktemp -d)\" && git$_HP commit -m x"; _rh_block "RH56: a plain mktemp -d with TMPDIR unset (CC's backstop)" "$_UNK"
+_run_env "TMPDIR=$_HT" "$CWD" "mktemp() { printf %s $_D/enr; }; T=\$(mktemp -d); git -C \"\$T\"$_HP commit -m x"
+_rh_block "RH57: a mktemp function defined in the command" "$_UNK"
+_run_env "S=$_D/enr" "$CWD" "X=\$S/sub; S=$_D/hp-plain; git -C \"\$X\"$_HP commit -m x"
+_rh_block "RH58: a chained value is read as of its assignment, not after a later one" "$_UNK"
+_run_env "CLAUDE_JOB_DIR=$_HJ" "$CWD" "false && T=\$CLAUDE_JOB_DIR/fx; git -C \"\$T\"$_HP commit -m x"
+_rh_block "RH59: an assignment that may not run" "$_UNK"
+_run_env "" "$CWD" "S=$_D/enr; X='\$S/sub'; git -C \"\$X\"$_HP status"
+_assert_allow "RH60: a single-quoted value is text: -C '\$S/sub' is a relative dir, not the enrolled repo"
+# Other arms unchanged: a resolved directory stays unjudged for them (R1(iii)).
+_run_env "CLAUDE_JOB_DIR=$_D/solo" "$CWD" "cd \"\$CLAUDE_JOB_DIR\" && git checkout -b rh61"
+_assert_allow "RH61: branch-create in a job dir that is a primary stays unjudged"
+_run_env "TMPDIR=$_HT" "$CWD" "cd \"\$(mktemp -d -p $_D/solo)\" && git clean -fd"
+_assert_allow "RH62: force-clean in a mktemp dir inside a primary stays unjudged"
 
 # ── WHOLE-GUARD DEADLINE (2026-10-15) ────────────────────────────────────
 # decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2: past the prefilter the guard runs
