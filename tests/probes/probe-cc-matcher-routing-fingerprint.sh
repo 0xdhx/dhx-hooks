@@ -39,6 +39,23 @@
 #    Record: bash tests/probes/probe-cc-matcher-routing-fingerprint.sh --record
 #            (appends the newest installed build's row — do this for a CHANGED sha only after
 #            re-deriving BASH_MATCHER_FILTER against `lib/... --norm <build>`)
+#    Auto:   bash tests/probes/probe-cc-matcher-routing-fingerprint.sh --record-if-inert
+#            (docs/decisions.md 2026-10-20 row: compares the newest installed build with the last
+#            ACCEPTED build — the highest current-version ledger row — through
+#            lib/cc-matcher-routing-inert.js, on every recording whether or not the sha moved, and
+#            appends a row only on a harmless verdict. Exit contract, for /ccup:
+#              0  `recorded <ver> <sha> — auto-record …` (a row was appended), or
+#                 `already-recorded <ver>` (nothing to do, nothing written)
+#              1  `not-harmless` — the verdict's HUNK lines follow; nothing written; review by hand
+#              2  `cannot-decide` — no installed build, the last accepted build is not installed
+#                 (pruned), the new build's cluster does not resolve, or the verdict is unresolved;
+#                 nothing written; review by hand
+#            The appended row's source reads `auto-record — inert vs <ver>: <rules>` or
+#            `auto-record — unchanged vs <ver>`, then `; inert-v1; mirror <blob>`: the certificate
+#            version and the git blob of the disjointness probe holding BASH_MATCHER_FILTER, so an
+#            automatic row is never mistaken for a hand-reviewed `--record`.)
+#            Test seam: a CC_VERSIONS_DIR entry may be a fixture directory written by the inert
+#            lib's --capture; it is fingerprinted through that lib's --bundle.
 #
 # WHAT IT DOES NOT CLAIM: it resolves the cluster from literal anchors (see the lib's header).
 # A routing change made OUTSIDE the cluster — a new caller that bypasses it, a widening applied
@@ -78,22 +95,55 @@ ledger_sha() {  # ledger_sha <version> [nv] -> sha or ""
 ledger_latest() {  # -> "<version> <sha>" of the highest version recorded under the current nv
   awk -F'\t' -v nv="$NV" '!/^#/ && $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && $5==nv {print $1" "$2}' "$LEDGER" | sort -V | tail -1
 }
-installed() {  # installed builds, ascending
+installed() {  # installed builds, ascending (a fixture directory counts: the test seam above)
   [ -d "$VERSIONS_DIR" ] || return 0
-  find "$VERSIONS_DIR" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null \
+  { find "$VERSIONS_DIR" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null
+    for d in "$VERSIONS_DIR"/*/; do [ -f "$d/modules.json" ] && basename "$d"; done; } \
     | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V
 }
+INERT="$REPO/tests/probes/lib/cc-matcher-routing-inert.js"
 # fp <file> [nv] -> sets FP_RC, FP_SHA, FP_SYM, FP_NV, FP_ERR. The rc and a non-empty sha are
 # both required before any sha is compared: an unresolved cluster must never read as "a sha that
 # differs". nv defaults to the lib's current normalizer version.
 fp() {
-  local out
-  out=$(python3 "$LIB" --nv "${2:-$NV}" "$1" 2>"$TMP/fp.err"); FP_RC=$?
+  local out in="$1"
+  if [ -d "$in" ]; then node "$INERT" --bundle "$in" "$TMP/fp-bundle.js" 2>"$TMP/fp.err" && in="$TMP/fp-bundle.js"; fi
+  out=$(python3 "$LIB" --nv "${2:-$NV}" "$in" 2>"$TMP/fp.err"); FP_RC=$?
   FP_SHA=$(sed -n 's/^sha256 //p' <<<"$out")
   FP_SYM=$(sed -n 's/^symbols //p' <<<"$out")
   FP_NV=$(sed -n 's/^norm v//p' <<<"$out")
   FP_ERR=$(cat "$TMP/fp.err")
 }
+
+# --- --record-if-inert ---------------------------------------------------------------------
+if [ "${1:-}" = "--record-if-inert" ]; then
+  NEWEST=$(installed | tail -1)
+  [ -n "$NEWEST" ] || { echo "cannot-decide: no installed CC build under $VERSIONS_DIR"; exit 2; }
+  [ -n "$NV" ] || { echo "cannot-decide: the fingerprint lib did not report its version"; exit 2; }
+  [ -z "$(ledger_sha "$NEWEST")" ] || { echo "already-recorded $NEWEST (fingerprint v$NV) — nothing to do"; exit 0; }
+  read -r lv lsha <<<"$(ledger_latest)"
+  [ -n "$lv" ] || { echo "cannot-decide: the ledger has no v$NV row to compare against"; exit 2; }
+  [ -e "$VERSIONS_DIR/$lv" ] || { echo "cannot-decide: no comparison — the last accepted build $lv is not installed (pruned?), so $NEWEST cannot be proved harmless; review it by hand"; exit 2; }
+  fp "$VERSIONS_DIR/$NEWEST"
+  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_NV" = "$NV" ] || { echo "cannot-decide: $NEWEST's routing cluster is unresolved: $FP_ERR"; exit 2; }
+  vout=$(node "$INERT" "$VERSIONS_DIR/$lv" "$VERSIONS_DIR/$NEWEST" 2>&1); vrc=$?
+  case $vrc in
+    0) rules=$(grep -oE '^RULE R[0-9]+' <<<"$vout" | awk '{print $2}' | sort -u | tr '\n' ' ' | sed 's/ $//')
+       if [ "$FP_SHA" = "$lsha" ]; then shape="unchanged vs $lv"; else shape="inert vs $lv: ${rules:-no rewrite}"; fi
+       blob=$(git hash-object "$REPO/tests/probes/probe-updatedinput-producer-disjointness.sh" 2>/dev/null)
+       note="auto-record — $shape; inert-v1; mirror ${blob:0:12}"
+       printf '%s\t%s\t%s\t%s\t%s\n' "$NEWEST" "$FP_SHA" "$(date +%F)" "$note" "$FP_NV" >> "$LEDGER"
+       echo "recorded $NEWEST $FP_SHA — $note"
+       grep -E '^(RULE|ASSUME|BOUNDARY|RESIDUAL|closure) ' <<<"$vout" | sed 's/^/  /'
+       exit 0 ;;
+    1) echo "not-harmless: $NEWEST vs the last accepted build $lv — nothing recorded; review by hand"
+       grep -E '^(HUNK|UNRESOLVED) ' <<<"$vout" | sed 's/^/  /'
+       exit 1 ;;
+    *) echo "cannot-decide: $NEWEST vs $lv — the verdict is unresolved (exit $vrc); nothing recorded; review by hand"
+       grep -E '^(UNRESOLVED|HUNK) ' <<<"$vout" | sed 's/^/  /'
+       exit 2 ;;
+  esac
+fi
 
 # --- --record -----------------------------------------------------------------------------
 if [ "${1:-}" = "--record" ]; then

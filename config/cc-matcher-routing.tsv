@@ -29,6 +29,14 @@
 # compile function keep their v2-v4 sha. v5 rows: 2.1.281 from the committed raw fixture; 2.1.296 from
 # the installed binary, reproduced by the extended fixture; 2.1.300 migrated from its v4 acceptance;
 # 2.1.301 a NEW acceptance (rename-only diff vs 2.1.300; disjointness probe 17/0, filter unchanged).
+# 2026-10-20 auto-record (docs/decisions.md section "Matcher-routing inert verdict (2026-10-20)"):
+# `probe-cc-matcher-routing-fingerprint.sh --record-if-inert` appends a row ONLY on a harmless verdict from
+# tests/probes/lib/cc-matcher-routing-inert.js between the latest accepted row's build and the newest installed
+# one. Its source column reads `auto-record — inert vs <ver>: <rules>` or `auto-record — unchanged vs <ver>`,
+# then `; inert-v1; mirror <blob12>` (certificate version; git blob of the probe holding BASH_MATCHER_FILTER).
+# Such a row certifies that the routine changed provably harmlessly, under the residuals that section names; it
+# is never a re-derived mirror. A routine that is NOT harmless still takes the hand path (`--record` after
+# re-deriving the mirror), as 2.1.304 did.
 version	sha256	recorded	source	norm
 2.1.273	ae702b15b72584cf14a63c7d4120dec11d376f8386aef4539fc32560cc7c460e	2026-09-19	H4 seed norm.py (caller `!s||!n`)	1
 2.1.276	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-19	H4 seed norm.py	1

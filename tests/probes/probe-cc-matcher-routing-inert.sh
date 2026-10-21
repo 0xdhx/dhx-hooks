@@ -1,0 +1,316 @@
+#!/usr/bin/env bash
+# probe-cc-matcher-routing-inert.sh
+# SUITE_TIMEOUT: 240  (~40 s measured idle: four batch workers over ~27 fixture pairs, each re-parsing 5 MB modules; headroom for a loaded box)
+#
+# SAFE_FOR_LIVE: yes   (reads the committed fixtures and config/cc-matcher-routing.tsv; writes only under
+#   its own mktemp dir — mutated fixture copies, a scratch ledger, a synthetic versions dir)
+# LIVE_RUNTIME: no     (no installed CC build is read: every cell runs on fixtures captured from
+#   2.1.301 / 2.1.302 / 2.1.304, which stay valid after those builds are pruned)
+#
+# 1. Invariant: tests/probes/lib/cc-matcher-routing-inert.js calls a change to CC's hook-matcher
+#    routing harmless ONLY when it can prove it, and probe-cc-matcher-routing-fingerprint.sh
+#    --record-if-inert appends a ledger row ONLY on that verdict. The positive control (the
+#    2.1.301 -> 2.1.302 change, accepted by hand on 2026-10-17) must read harmless with every
+#    catalogued rewrite proved; every negative cell must read NOT harmless (exit 1, its hunk
+#    named) or cannot-decide (exit 2), never harmless. Fail-closed is the property under test: a
+#    wrong "not harmless" costs one hooks session, a wrong "harmless" lets BASH_MATCHER_FILTER
+#    diverge from CC's routing silently.
+# 2. Backs: docs/decisions.md 2026-10-20 row "Matcher-routing inert verdict" (operator rulings F1-F5
+#    plus the boundary correction, evidence reports/2026-10-20-presteer-matcher-inert-verdict-evidence/),
+#    and docs/prompts/2026-10-20-matcher-fingerprint-auto-record-inert-changes-prompt.md's
+#    "Done when" and dependency-coverage cells.
+# 3. Run: bash tests/probes/probe-cc-matcher-routing-inert.sh
+#    Re-capture a fixture (only for a new build, never to make a cell pass):
+#      node tests/probes/lib/cc-matcher-routing-inert.js --capture <binary> <ver> tests/probes/fixtures/cc-matcher-routing/inert/<ver>
+#
+# Every negative cell is ONE edit of a positive input, so each also proves the edit was applied
+# (the mutator refuses a find string that does not occur exactly once).
+set -uo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+LIB="$REPO/tests/probes/lib/cc-matcher-routing-inert.js"
+FPLIB="$REPO/tests/probes/lib/cc-matcher-routing-fingerprint.py"
+FPPROBE="$REPO/tests/probes/probe-cc-matcher-routing-fingerprint.sh"
+ACORN="$REPO/tests/probes/lib/vendor/acorn"
+FX="$REPO/tests/probes/fixtures/cc-matcher-routing/inert"
+RAW281="$REPO/tests/probes/fixtures/cc-matcher-routing/2.1.281.raw.js"
+LEDGER="$REPO/config/cc-matcher-routing.tsv"
+
+pass=0; fail=0
+ok()  { echo "OK   $1"; pass=$((pass+1)); }
+bad() { echo "FAIL $1"; fail=$((fail+1)); }
+
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+[[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
+
+echo "--- 0. harness ---"
+command -v node >/dev/null 2>&1 && ok "node available" || bad "PROBE ERROR node missing — nothing below can run"
+[ -r "$LIB" ] && ok "inert lib present" || bad "PROBE ERROR lib missing: $LIB"
+# The vendored parser is pinned: a drifted copy is a different verdict engine.
+[ "$(sha256sum "$ACORN/acorn.js" 2>/dev/null | cut -c1-64)" = fc3ed7b81e58464715d0291402892f22c3d86ea75302645a330390f85d8015c9 ] \
+  && ok "vendored acorn.js is the pinned 8.18.0 bytes (see $ACORN/VENDOR.md)" || bad "vendored acorn.js does not match its pin"
+for v in 2.1.301 2.1.302 2.1.304; do
+  [ -r "$FX/$v/modules.json" ] && ok "fixture $v present" || bad "PROBE ERROR fixture missing: $FX/$v"
+done
+# The lib parses with an acorn extension that swaps acorn's quadratic Array.indexOf name bookkeeping for
+# Sets. It must change speed only: identical ASTs to stock acorn on the fixtures' modules (every module
+# under 1 MB, plus 2.1.302's 5 MB cluster module) and the same redeclaration / export errors.
+eqout=$(node -e '
+const { FastParser, acorn } = require(process.argv[1]); const zlib = require("zlib"), fs = require("fs"), path = require("path");
+const opt = { ecmaVersion: "latest", sourceType: "module" }; const J = (x) => JSON.stringify(x, (k, v) => typeof v === "bigint" ? "n" + v : v);
+let n = 0, diff = 0;
+for (const v of ["2.1.301", "2.1.302", "2.1.304"]) { const d = path.join(process.argv[2], v); const j = JSON.parse(fs.readFileSync(path.join(d, "modules.json"), "utf8"));
+  for (const [name, m] of Object.entries(j.modules)) { const t = zlib.gunzipSync(fs.readFileSync(path.join(d, m.file))).toString();
+    if (t.length > 1e6 && !(v === "2.1.302" && name.endsWith("chunk-8242685m.js"))) continue;
+    n++; if (J(acorn.parse(t, opt)) !== J(FastParser.parse(t, opt))) { diff++; console.log("DIFF " + v + " " + name); } } }
+const cases = ["let a;let a;", "var a;let a;", "function f(){} let f;", "export{zz};", "try{}catch(e){var e}", "{function g(){}function g(){}}", "function h(){var x;{let x}}"];
+const r = (P, s) => { try { P.parse(s, opt); return "ok"; } catch (e) { return e.message; } };
+for (const c of cases) if (r(acorn.Parser, c) !== r(FastParser, c)) { diff++; console.log("ERRDIFF " + c); }
+console.log("compared " + n + " modules and " + cases.length + " error cases; differ " + diff);
+' "$LIB" "$FX" 2>&1)
+grep -qE '^compared [1-9][0-9]* modules and 7 error cases; differ 0$' <<<"$eqout" \
+  && ok "the lib's parser extension equals stock acorn ($(tail -1 <<<"$eqout"))" || { bad "parser extension diverges from stock acorn:"; sed 's/^/     | /' <<<"$eqout" | head -8; }
+
+# mutate.js <src-fixture> <out-fixture> <spec.json>: a fixture copy with ONE planned change.
+#   edits:  [{mod:<name suffix>, find, replace}]  find must occur exactly once; both tables' source
+#           hashes are re-recorded, as a vendor build would carry them
+#   append: [{mod, text}]                         appended to that module (same hash handling)
+#   add:    [{name, text}]                        a new module (both tables agree, non-zero hash)
+#   meta:   [{mod, table, key, value}]            one metadata field of one table
+#   tamper: {mod, find, replace}                  text changed WITHOUT re-recording its hash
+cat >"$TMP/mutate.js" <<'JS'
+const fs = require('fs'), path = require('path'), zlib = require('zlib'), crypto = require('crypto');
+const [src, out, specFile] = process.argv.slice(2);
+const spec = JSON.parse(fs.readFileSync(specFile, 'utf8'));
+fs.cpSync(src, out, { recursive: true });
+const jf = path.join(out, 'modules.json');
+const j = JSON.parse(fs.readFileSync(jf, 'utf8'));
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+const find = (suf) => { const k = Object.keys(j.modules).filter((n) => n.endsWith(suf)); if (k.length !== 1) { console.error(`mutate: ${k.length} modules end with ${suf}`); process.exit(3); } return k[0]; };
+const read = (n) => zlib.gunzipSync(fs.readFileSync(path.join(out, j.modules[n].file))).toString('utf8');
+const write = (n, t, rehash) => { fs.writeFileSync(path.join(out, j.modules[n].file), zlib.gzipSync(Buffer.from(t, 'utf8'))); if (rehash) for (const m of j.modules[n].meta) m.src = sha(Buffer.from(t, 'utf8')); };
+const once = (t, f, r, what) => { const c = t.split(f).length - 1; if (c !== 1) { console.error(`mutate: ${what}: find occurs ${c} times`); process.exit(3); } return t.replace(f, () => r); };
+for (const e of spec.edits || []) { const n = find(e.mod); write(n, once(read(n), e.find, e.replace, e.mod), true); }
+for (const e of spec.append || []) { const n = find(e.mod); write(n, read(n) + e.text, true); }
+for (const e of spec.add || []) {
+  const file = `add${Object.keys(j.modules).length}.js.gz`;
+  const meta = { src: sha(Buffer.from(e.text, 'utf8')), bc: '-', mi: '-', origin: '', flags: '00010100', sh: 1 };
+  j.modules[e.name] = { file, meta: [meta, { ...meta }] };
+  j.order.push(e.name);
+  j.importers[e.name] = [];
+  fs.writeFileSync(path.join(out, file), zlib.gzipSync(Buffer.from(e.text, 'utf8')));
+}
+for (const e of spec.meta || []) j.modules[find(e.mod)].meta[e.table][e.key] = e.value;
+if (spec.tamper) { const n = find(spec.tamper.mod); write(n, once(read(n), spec.tamper.find, spec.tamper.replace, n), false); }
+fs.writeFileSync(jf, JSON.stringify(j));
+JS
+PAIRS="$TMP/pairs.tsv"; : >"$PAIRS"
+# mut <name> <base-version> <spec-json>: builds $TMP/m/<name>. It runs in the BACKGROUND (the mutants are
+# built concurrently), so it reports through a status file, never through ok/bad: a counter bumped in a
+# background subshell is lost. The statuses are checked, and counted, after `wait`.
+mut() {
+  printf '%s' "$3" >"$TMP/spec-$1.json"
+  if node "$TMP/mutate.js" "$FX/$2" "$TMP/m/$1" "$TMP/spec-$1.json" 2>"$TMP/mstat/$1.err"; then echo ok >"$TMP/mstat/$1"; else echo fail >"$TMP/mstat/$1"; fi
+}
+pair() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$PAIRS"; }
+mkdir -p "$TMP/m" "$TMP/mstat"
+MUTANTS=23
+
+# --- the controls ----------------------------------------------------------------------------
+pair NULL302 "$FX/2.1.302" "$FX/2.1.302"
+pair POS "$FX/2.1.301" "$FX/2.1.302"
+pair NEG "$FX/2.1.302" "$FX/2.1.304"
+pair NULL304 "$FX/2.1.304" "$FX/2.1.304"
+# D2: the fingerprint probe's one-token router mutant, on 2.1.302 and on the raw 2.1.281 fixture.
+mut D2 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"function Gee(e,n,r,s,h,y){if(!n||n===\"*\")","replace":"function Gee(e,n,r,s,h,y){if(!n||n===\"?\")"}]}' &
+pair D2 "$FX/2.1.302" "$TMP/m/D2"
+sed 's/n==="\*"/n==="?"/' "$RAW281" >"$TMP/raw281-d2.js"
+pair D2RAW "$RAW281" "$TMP/raw281-d2.js"
+pair NULLRAW "$RAW281" "$RAW281"
+# --- dependency coverage (operator ruling 2026-10-20, F3 of the 2.1.304 adoption arc) ---------
+mut HELPER 2.1.304 '{"edits":[{"mod":"chunk-7fdn9j0a.js","find":"function w2o(e,n){return Object.hasOwn(e,n)?e[n]:n}","replace":"function w2o(e,n){return Object.hasOwn(e,n)?e[n]:n.toLowerCase()}"}]}' &
+pair HELPER "$FX/2.1.304" "$TMP/m/HELPER"
+mut TABLE 2.1.304 '{"edits":[{"mod":"chunk-rncrmfyt.js","find":"Nje={ArtifactComments:\"Artifact\",","replace":"Nje={ArtifactComments:\"Bash\","}]}' &
+pair TABLE "$FX/2.1.304" "$TMP/m/TABLE"
+mut REBOUND 2.1.304 '{"edits":[{"mod":"chunk-rncrmfyt.js","find":"var DG={legacyToolNames:MWr,familyParent:Nje,familyChildByVerb:qFt};","replace":"var DG={legacyToolNames:MWr,familyParent:Nje,familyChildByVerb:qFt},zzDX={legacyToolNames:MWr,familyParent:Nje,familyChildByVerb:{}};"},{"mod":"chunk-rncrmfyt.js","find":"function Pte(e,n,r,s,h,y,S=DG)","replace":"function Pte(e,n,r,s,h,y,S=zzDX)"}]}' &
+pair REBOUND "$FX/2.1.304" "$TMP/m/REBOUND"
+mut EXPLICIT 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfunction zzExplicit(e){return Pte(e,\"Bash\",!1,void 0,void 0,void 0,{legacyToolNames:{},familyParent:{},familyChildByVerb:{}})}\n"}]}' &
+pair EXPLICIT "$FX/2.1.304" "$TMP/m/EXPLICIT"
+# --- effects: a definition that never moves, written or leaked elsewhere ----------------------
+mut REASSIGN 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfunction zzReassign(){Nje={}}\n"}]}' &
+pair REASSIGN "$FX/2.1.304" "$TMP/m/REASSIGN"
+mut MEMBER 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfunction zzMember(){qFt.Bash={run:\"Bash\"}}\n"}]}' &
+pair MEMBER "$FX/2.1.304" "$TMP/m/MEMBER"
+mut DELETE 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfunction zzDelete(){Mte.delete(\"PreToolUse\")}\n"}]}' &
+pair DELETE "$FX/2.1.304" "$TMP/m/DELETE"
+mut ESCAPE 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfunction zzEscape(e){return e(qFt)}\n"}]}' &
+pair ESCAPE "$FX/2.1.304" "$TMP/m/ESCAPE"
+# --- edges the comparison must see -----------------------------------------------------------
+# a 4-argument call to the splitter spelled with a unicode escape (text search misses it)
+mut ESCCALL 2.1.302 '{"append":[{"mod":"chunk-8242685m.js","text":"\nfunction zzEsc(){return V\\u0043n(\"a\",!0,void 0,!0)}\n"}]}' &
+pair ESCCALL "$FX/2.1.301" "$TMP/m/ESCCALL"
+# an import rebound to another module's same-named function
+mut REBIND 2.1.302 '{"add":[{"name":"/$bunfs/root/chunk-zzrebind.js","text":"function Ene(e,n){return[e]}\nexport{Ene};\n"}],"edits":[{"mod":"chunk-8242685m.js","find":"import{hd,vne,Dze,Ene,P2,I2,tfn,zn,Sn,Eu}from\"/$bunfs/root/chunk-pzp6pr7k.js\"","replace":"import{hd,vne,Dze,P2,I2,tfn,zn,Sn,Eu}from\"/$bunfs/root/chunk-pzp6pr7k.js\";import{Ene}from\"/$bunfs/root/chunk-zzrebind.js\""}]}' &
+pair REBIND "$FX/2.1.302" "$TMP/m/REBIND"
+# the caller's accessor call swapped for another one-argument function (normalizes identically)
+mut SWAP 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"let s=bnt(e);","replace":"let s=hd(e);"}]}' &
+pair SWAP "$FX/2.1.302" "$TMP/m/SWAP"
+# --- the two proofs a rewrite rests on ------------------------------------------------------
+# R2 (`x||!1` vs `x`) holds only if x is never a falsy value other than false. R2POS: the caller's
+# trailing `||!1` alone, over the real router (proved) -> harmless. R2NEG: the same, but the router's
+# last return made `0` on BOTH sides, so x can be 0 -> the proof must fail.
+mut R2POS_OLD 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"void 0))(s)||!1}","replace":"void 0))(s)}"}]}' &
+pair R2POS "$TMP/m/R2POS_OLD" "$FX/2.1.302"
+mut R2NEG_OLD 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"void 0))(s)||!1}","replace":"void 0))(s)}"},{"mod":"chunk-8242685m.js","find":"return!1}catch(H){if(H instanceof Ife)throw H;","replace":"return 0}catch(H){if(H instanceof Ife)throw H;"}]}' &
+mut R2NEG_NEW 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"return!1}catch(H){if(H instanceof Ife)throw H;","replace":"return 0}catch(H){if(H instanceof Ife)throw H;"}]}' &
+pair R2NEG "$TMP/m/R2NEG_OLD" "$TMP/m/R2NEG_NEW"
+# R4 (`return a||b||c` vs `if(a||b)return!0;return c`) holds only if a and b are strictly boolean.
+# R4NEG: the positive control with its operand `s===void 0` made the non-boolean `s` on both sides.
+mut R4NEG_OLD 2.1.301 '{"edits":[{"mod":"chunk-38nf1dnm.js","find":"return s===void 0||!n||FZ(","replace":"return s||!n||FZ("}]}' &
+mut R4NEG_NEW 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"if(s===void 0||!n)return!0;","replace":"if(s||!n)return!0;"}]}' &
+pair R4NEG "$TMP/m/R4NEG_OLD" "$TMP/m/R4NEG_NEW"
+# R3 (`((p)=>B)(x)` vs B[p:=x]) holds only if x is never reassigned. R3NEG: the positive control with
+# an assignment to the caller's `s` folded into the call's last argument on both sides.
+mut R3NEG_OLD 2.1.301 '{"edits":[{"mod":"chunk-38nf1dnm.js","find":"e.tool_input:void 0)}","replace":"e.tool_input:(s=void 0))}"}]}' &
+mut R3NEG_NEW 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"e.tool_input:void 0))(s)||!1}","replace":"e.tool_input:(s=void 0)))(s)||!1}"}]}' &
+pair R3NEG "$TMP/m/R3NEG_OLD" "$TMP/m/R3NEG_NEW"
+# --- bytes (F5) ------------------------------------------------------------------------------
+mut COPIES 2.1.302 '{"meta":[{"mod":"chunk-8242685m.js","table":1,"key":"bc","value":"0000"}]}' &
+pair COPIES "$FX/2.1.302" "$TMP/m/COPIES"
+mut ZEROHASH 2.1.302 '{"meta":[{"mod":"chunk-8242685m.js","table":0,"key":"sh","value":0},{"mod":"chunk-8242685m.js","table":1,"key":"sh","value":0}]}' &
+pair ZEROHASH "$FX/2.1.302" "$TMP/m/ZEROHASH"
+mut TAMPER 2.1.302 '{"tamper":{"mod":"chunk-8242685m.js","find":"let s=bnt(e);","replace":"let s=bnt(e) ;"}}' &
+pair TAMPER "$FX/2.1.302" "$TMP/m/TAMPER"
+pair ABSENT "$TMP/no-such-build" "$FX/2.1.302"
+# F3's mutant for section C: the event set loses PreToolUse (an unhashed dependency moves)
+mut DEPONLY 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"Vee=new Set([\"PreToolUse\",","replace":"Vee=new Set(["}]}' &
+wait
+built=0
+for f in "$TMP"/mstat/*; do
+  case $f in *.err) continue ;; esac
+  built=$((built+1))
+  [ "$(cat "$f")" = ok ] || bad "PROBE ERROR mutant $(basename "$f") not built: $(cat "$f.err")"
+done
+[ "$built" = "$MUTANTS" ] && ok "all $MUTANTS mutants built (each one edit of a positive input)" || bad "PROBE ERROR $built mutant status(es), $MUTANTS expected"
+
+echo "--- A. verdicts (four batch workers) ---"
+awk -v d="$TMP" '{print > (d "/pairs-" (NR % 4) ".tsv")}' "$PAIRS"
+pids=()
+for k in 0 1 2 3; do
+  [ -s "$TMP/pairs-$k.tsv" ] || continue
+  node "$LIB" --batch "$TMP/pairs-$k.tsv" >"$TMP/batch-$k.out" 2>"$TMP/batch-$k.err" &
+  pids+=("$!:$k")
+done
+brc=0; berr=""
+for pk in "${pids[@]}"; do wait "${pk%%:*}" || { brc=$?; berr="$berr [worker ${pk#*:}] $(head -c 300 "$TMP/batch-${pk#*:}.err")"; }; done
+cat "$TMP"/batch-*.out >"$TMP/batch.out" 2>/dev/null
+npairs=$(wc -l <"$PAIRS"); nblocks=$(grep -c '^=== ' "$TMP/batch.out")
+[ "$brc" = 0 ] && [ "$nblocks" = "$npairs" ] && ok "batch ran (every worker rc 0; $nblocks verdict blocks for $npairs pairs)" || bad "PROBE ERROR batch rc=$brc, $nblocks block(s) for $npairs pair(s):$berr"
+block() { awk -v l="=== $1" '$0==l{on=1;next} /^=== /{on=0} on' "$TMP/batch.out"; }
+# expect <cell> <exit> <grep-ERE that must match in the block> <what>
+expect() {
+  local b; b=$(block "$1")
+  if [ -z "$b" ]; then bad "$1: no verdict block (cell not run)"; return; fi
+  if grep -q "^EXIT $2\$" <<<"$b" && grep -qE -- "$3" <<<"$b"; then ok "$1 — $4"
+  else bad "$1 — $4: want EXIT $2 and /$3/; got:"; sed 's/^/     | /' <<<"$b" | cut -c1-240 | head -12; fi
+}
+expect NULL302 0 '^VERDICT harmless$' "NULL: 2.1.302 against itself is harmless (the closure, effects and bytes checks all pass on real bytes)"
+expect NULL304 0 '^VERDICT harmless$' "NULL: 2.1.304 against itself is harmless (options-object default flow resolves through every caller)"
+b=$(block POS)
+if grep -q '^EXIT 0$' <<<"$b" && grep -q '^VERDICT harmless$' <<<"$b" && [ "$(grep -oE '^RULE R[1-5]' <<<"$b" | sort -u | tr '\n' ' ')" = "RULE R1 RULE R2 RULE R3 RULE R4 RULE R5 " ] \
+   && grep -q '^ASSUME Array.prototype.some is unmodified$' <<<"$b" && grep -q '^RESIDUAL readable-source' <<<"$b"; then
+  ok "POS: 2.1.301 -> 2.1.302 (the hand-accepted change) reads harmless with all five rewrites proved, the intrinsic assumption and the residual printed"
+else bad "POS: want harmless with RULE R1..R5:"; sed 's/^/     | /' <<<"$b" | cut -c1-240 | head -20; fi
+expect NEG 1 '^HUNK .*DG' "NEG: 2.1.302 -> 2.1.304 (a real routing change) reads not harmless, naming the options-object parameter"
+expect D2 1 '^HUNK .*literal differs.*"\?"' "D2: the one-token router mutant reads not harmless, the token named"
+expect D2RAW 1 '^HUNK .*"\?"' "D2 on the raw 2.1.281 fixture reads not harmless with the hunk (a hunk outranks the bytes it cannot check)"
+expect NULLRAW 2 '^UNRESOLVED bytes .*plain \.js' "NULL raw: identical raw input reads cannot-decide — no module table, so no byte checks — never harmless"
+expect HELPER 1 '^HUNK w2o~w2o' "helper-only change (w2o's fallback) reads not harmless"
+expect TABLE 1 '^HUNK Nje~Nje' "table-only change (one familyParent entry) reads not harmless"
+expect REBOUND 1 '^HUNK .*zzDX' "rebound default (the router's options default re-pointed at another object) reads not harmless"
+expect EXPLICIT 1 '^HUNK .*options default: a call passes argument 7 explicitly' "an explicit non-default options argument to the router reads not harmless"
+expect REASSIGN 1 '^HUNK .*assigned inside a function' "a table reassigned inside a function reads not harmless"
+expect MEMBER 1 '^HUNK effects .*qFt.*a member of it is assigned' "a table member written elsewhere reads not harmless"
+expect DELETE 1 '^HUNK effects .*Mte.*a method other than a read .*delete' "the event set's .delete(\"PreToolUse\") reads not harmless"
+expect ESCAPE 1 '^HUNK effects .*qFt.*passed to a function outside the closure' "a table passed to an unknown function reads not harmless"
+expect ESCCALL 1 '^HUNK .*R5: a call passes 4 arguments' "a unicode-escaped 4-argument call to the splitter defeats the unused-parameter proof"
+expect REBIND 1 '^HUNK Ene~Ene' "an import rebound to another module's Ene is compared as the other definition, and differs"
+expect SWAP 1 '^HUNK ' "the accessor call swapped for another one-argument function reads not harmless"
+b=$(block R2POS)
+grep -q '^EXIT 0$' <<<"$b" && grep -q '^RULE R2 ' <<<"$b" && ok "R2POS — the caller's trailing \`||!1\` alone, over the real router, is proved (falsy=>false) and harmless" || { bad "R2POS: want harmless with RULE R2:"; sed 's/^/     | /' <<<"$b" | cut -c1-240 | head -12; }
+expect R2NEG 1 '^HUNK .*R2: .*not proved falsy=>false' "R2NEG — the same rewrite over a router that can return 0 is refused"
+expect R4NEG 1 '^HUNK .*R4: an early-return operand is not strictly boolean' "R4NEG — an early return whose operand is not strictly boolean is refused"
+expect R3NEG 1 '^HUNK .*R3: the argument binding is reassigned' "R3NEG — an immediately-invoked arrow over an argument that is reassigned is refused"
+expect COPIES 1 '^HUNK bytes .*differ in bc' "the two embedded tables disagreeing on the cluster module's bytecode reads not harmless"
+expect ZEROHASH 1 '^HUNK bytes .*zeroed per-module source hash' "a zeroed per-module source hash reads not harmless"
+expect TAMPER 2 '^UNRESOLVED .*does not match the source hash' "a fixture whose text no longer matches its recorded hash reads cannot-decide"
+expect ABSENT 2 '^UNRESOLVED unreadable input' "an absent old build reads cannot-decide"
+# No negative cell may ever read harmless — said once more as a sweep, so a cell added later without
+# its own expect line is still covered.
+harmless=$(awk '/^=== /{c=$2} /^VERDICT harmless$/{print c}' "$TMP/batch.out" | grep -vxE 'NULL302|NULL304|POS|R2POS' | tr '\n' ' ')
+[ -z "$harmless" ] && ok "sweep: only the NULL and positive cells read harmless" || bad "sweep: negative cell(s) read harmless: $harmless"
+
+echo "--- B. fixtures reproduce the v5 ledger ---"
+for v in 2.1.301 2.1.302 2.1.304; do
+  want=$(awk -F'\t' -v v="$v" '!/^#/ && $1==v && $5==5 {print $2; exit}' "$LEDGER")
+  node "$LIB" --bundle "$FX/$v" "$TMP/bundle-$v.js" 2>/dev/null
+  got=$(python3 "$FPLIB" --nv 5 "$TMP/bundle-$v.js" 2>/dev/null | sed -n 's/^sha256 //p')
+  [ -n "$want" ] && [ "$got" = "$want" ] && ok "fixture $v bundles to its v5 ledger sha ${want:0:12}… (the fixture holds every module v5 resolves)" || bad "fixture $v: v5 sha '${got:0:12}' want '${want:0:12}'"
+done
+
+echo "--- C. --record-if-inert end to end (synthetic versions dirs + scratch ledgers, run concurrently) ---"
+# A scratch ledger cut off at <ver>: the header and every v5 row up to and including <ver>.
+cut_ledger() { awk -F'\t' '/^#/ || $1=="version" {print; next} $5==5 {print}' "$LEDGER" \
+  | awk -F'\t' -v top="$1" 'BEGIN{split(top,t,".")} /^#/ || $1=="version" {print; next} {split($1,a,"."); if (a[1]*1e6+a[2]*1e3+a[3] <= t[1]*1e6+t[2]*1e3+t[3]) print}' >"$2"; }
+# recbg runs in the background: output and rc go to files, read back by recget after `wait`.
+recbg() { CC_VERSIONS_DIR="$2" CC_MRF_LEDGER="$3" bash "$FPPROBE" --record-if-inert >"$TMP/rec-$1.out" 2>&1; echo $? >"$TMP/rec-$1.rc"; }
+recget() { R_OUT=$(cat "$TMP/rec-$1.out" 2>/dev/null); R_RC=$(cat "$TMP/rec-$1.rc" 2>/dev/null); }
+mkdir -p "$TMP/v1" "$TMP/v2" "$TMP/v3" "$TMP/v4" "$TMP/v5"
+ln -s "$FX/2.1.301" "$TMP/v1/2.1.301"; ln -s "$FX/2.1.302" "$TMP/v1/2.1.302"
+ln -s "$FX/2.1.302" "$TMP/v2/2.1.302"; ln -s "$FX/2.1.304" "$TMP/v2/2.1.304"
+ln -s "$FX/2.1.304" "$TMP/v3/2.1.304"
+ln -s "$FX/2.1.302" "$TMP/v4/2.1.302"; ln -s "$FX/2.1.302" "$TMP/v4/2.1.303"
+ln -s "$FX/2.1.302" "$TMP/v5/2.1.302"; ln -s "$TMP/m/DEPONLY" "$TMP/v5/2.1.303"
+cut_ledger 2.1.301 "$TMP/l1.tsv"; cp "$TMP/l1.tsv" "$TMP/l1.orig"
+cut_ledger 2.1.302 "$TMP/l2.orig"
+for k in 2 3 4 5; do cp "$TMP/l2.orig" "$TMP/l$k.tsv"; done
+node "$LIB" --bundle "$TMP/m/DEPONLY" "$TMP/b303.js" 2>/dev/null
+s303=$(python3 "$FPLIB" --nv 5 "$TMP/b303.js" 2>/dev/null | sed -n 's/^sha256 //p')
+{ recbg R1 "$TMP/v1" "$TMP/l1.tsv"; recbg R1b "$TMP/v1" "$TMP/l1.tsv"; } &
+recbg R2 "$TMP/v2" "$TMP/l2.tsv" &
+recbg R3 "$TMP/v3" "$TMP/l3.tsv" &
+recbg R4 "$TMP/v4" "$TMP/l4.tsv" &
+recbg R5 "$TMP/v5" "$TMP/l5.tsv" &
+wait
+nrc=$(ls "$TMP"/rec-*.rc 2>/dev/null | wc -l)
+[ "$nrc" = 6 ] && ok "all 6 record runs finished" || bad "PROBE ERROR $nrc of 6 record runs left an exit code"
+S302=$(awk -F'\t' '$1=="2.1.302" && $5==5{print $2}' "$LEDGER")
+recget R1
+row=$(awk -F'\t' '$1=="2.1.302"' "$TMP/l1.tsv")
+if [ "$R_RC" = 0 ] && grep -q "^recorded 2.1.302 ${S302:0:8}" <<<"$R_OUT" && [ "$(cut -f2 <<<"$row")" = "$S302" ] \
+   && grep -qE '^auto-record — inert vs 2\.1\.301: R1 R2 R3 R4 R5; inert-v1; mirror [0-9a-f]{12}$' <<<"$(cut -f4 <<<"$row")" && cmp -s <(head -n -1 "$TMP/l1.tsv") "$TMP/l1.orig"; then
+  ok "R1 the positive control records 2.1.302 with its v5 sha and an auto-record note naming the rules, the certificate version and the mirror blob; no other line touched"
+else bad "R1 rc=$R_RC row='$row'"; sed 's/^/     | /' <<<"$R_OUT" | head -8; fi
+recget R1b
+[ "$R_RC" = 0 ] && grep -q '^already-recorded 2.1.302' <<<"$R_OUT" && [ "$(grep -c '^2.1.302' "$TMP/l1.tsv")" = 1 ] \
+  && ok "R1b a second run is already-recorded (exit 0) and writes nothing" || { bad "R1b rc=$R_RC"; sed 's/^/     | /' <<<"$R_OUT" | head -4; }
+recget R2
+[ "$R_RC" = 1 ] && grep -q '^not-harmless: 2.1.304' <<<"$R_OUT" && grep -q '^  HUNK ' <<<"$R_OUT" && cmp -s "$TMP/l2.tsv" "$TMP/l2.orig" \
+  && ok "R2 the negative control exits 1 with its hunks and writes nothing" || { bad "R2 rc=$R_RC"; sed 's/^/     | /' <<<"$R_OUT" | head -6; }
+recget R3
+[ "$R_RC" = 2 ] && grep -q '^cannot-decide: no comparison — the last accepted build 2.1.302 is not installed' <<<"$R_OUT" && cmp -s "$TMP/l3.tsv" "$TMP/l2.orig" \
+  && ok "R3 the last accepted build pruned: exit 2 cannot-decide, saying so, nothing written" || { bad "R3 rc=$R_RC"; sed 's/^/     | /' <<<"$R_OUT" | head -4; }
+recget R4
+row=$(awk -F'\t' '$1=="2.1.303"' "$TMP/l4.tsv")
+[ "$R_RC" = 0 ] && [ "$(cut -f2 <<<"$row")" = "$S302" ] && grep -qE '^auto-record — unchanged vs 2\.1\.302; inert-v1; mirror [0-9a-f]{12}$' <<<"$(cut -f4 <<<"$row")" \
+  && ok "R4 an unmoved sha with unmoved dependencies records, noted 'unchanged' (dependencies were still compared)" || { bad "R4 rc=$R_RC row='$row'"; sed 's/^/     | /' <<<"$R_OUT" | head -4; }
+# F3: the sha does not move but a dependency does (the event set loses PreToolUse, which decides comma
+# splitting) — v5 cannot see it, the verdict must.
+recget R5
+[ -n "$s303" ] && [ "$s303" = "$S302" ] && [ "$R_RC" = 1 ] && grep -q '^  HUNK Vee~Vee' <<<"$R_OUT" && cmp -s "$TMP/l5.tsv" "$TMP/l2.orig" \
+  && ok "R5 an unmoved v5 sha over a moved event set reads not harmless (exit 1, Vee named) — the dependency-only change v5 cannot see" \
+  || { bad "R5 sha='${s303:0:12}' rc=$R_RC"; sed 's/^/     | /' <<<"$R_OUT" | head -6; }
+
+echo "---"
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]
