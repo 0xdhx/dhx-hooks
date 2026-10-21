@@ -50,6 +50,8 @@
 //    the 2026-10-20 per-shell carrier row (a traced `-c` shell's or eval's runtime test reads its own
 //    launching record's command field, gated per image, rebuilt from its writes when split:
 //    .planning/backlog/shipped/2026-10-20-shell-oracle-runtime-carrier-matched-by-key-not-per-shell.md);
+//    the 2026-10-21 exec-timeout row (a shell an in-place wrapper forked is launched by the wrapper run's
+//    record: .planning/backlog/2026-10-20-shell-oracle-exec-timeout-runtime-body-false-finding.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
@@ -1284,12 +1286,25 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     const { t } = TB(st, `${N(101, 1, { sub: 1, top: 100 })}bash -c a\n${N(101, 1, { top: 101 })}bash -c y\n`);
     eq(t.inPlaceRecord(101, st.procs.get(101).execs[1]), null, 'attribution: an in-place exec\'s record spells its whole argv, not only its head');
   }
-  // Nor has an external wrapper the string's shell exec'd in place (`timeout 5 bash -c …`): the -c
-  // shell it forks is not read as launched by the string's record.
+  // Nor has an external wrapper the string's shell exec'd in place (`timeout 5 bash -c …`) an in-place
+  // record: it runs nothing decode names. The -c shell it FORKS was launched by the wrapper run's keyed
+  // record, the one an in-place `exec env bash -c …` takes (exec-timeout row, 2026-10-21; this cell read
+  // null before, flipped by the operator's ruling "Flip them (Recommended)"): the walk from the shell
+  // reaches the wrapper's exec and reads its run's sure tie. Through a run of two wrappers too (`nice
+  // timeout 5 bash -c …`: the run's first wrapper's record), and not for a run that opens a fork (its
+  // fork's launch record, as before).
   {
-    const { t } = TB(ST(root, [100, ['timeout', '5', 'bash', '-c', 'true']], [100, 101], [101, ['bash', '-c', 'true']]),
+    const { x, t } = TB(ST(root, [100, ['timeout', '5', 'bash', '-c', 'true']], [100, 101], [101, ['bash', '-c', 'true']]),
       `${N(100, 1, { top: 100 })}timeout 5 bash -c true\n${N(101, 1, { top: 101 })}true\n`);
-    eq(t.launchRecordOf(101), null, 'attribution: a -c shell an in-place `timeout` forked has no launch record (the wrapper\'s record spells no exec of it)');
+    eq([x.indexOf(t.launchRecordOf(101)), t.inPlaceRecord(100, t.st.procs.get(100).execs[1])], [0, null],
+      'attribution: a -c shell an in-place `timeout` forked is launched by the wrapper\'s keyed record (the wrapper has no in-place record)');
+    const n = TB(ST(root, [100, ['nice', 'timeout', '5', 'bash', '-c', 'true']], [100, ['timeout', '5', 'bash', '-c', 'true']], [100, 101], [101, ['bash', '-c', 'true']]),
+      `${N(100, 1, { top: 100 })}nice timeout 5 bash -c true\n${N(101, 1, { top: 101 })}true\n`);
+    eq(n.x.indexOf(n.t.launchRecordOf(101)), 0, 'attribution: a -c shell the second wrapper of an in-place run forked (`nice timeout 5 bash -c …`) is launched by the run\'s first wrapper\'s record');
+    const f = TB(ST(root, [100, 101], [101, ['timeout', '5', 'bash', '-c', 'true']], [101, 102], [102, ['bash', '-c', 'true']]),
+      `${N(101, 1, { top: 100 })}timeout 5 bash -c true\n${N(102, 1, { top: 102 })}true\n${N(100, 1, { top: 100 })}:\n`);
+    eq([f.x.indexOf(f.t.launchRecordOf(102)), f.t.launchRecordOf(102) === f.t.launch.get(101)], [0, true],
+      'attribution: control — a -c shell a forked `timeout` forked is launched by the fork\'s own launch record');
   }
   // Record time: the exec that ended the image that printed the record; in a pid's last image, the
   // pid's first exec of a program that is no shell (none: Infinity).
@@ -1433,6 +1448,21 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     eq(run('exec env bash -c "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']]], stF,
       `${N(101, 2, { sub: 1, top: 100 })}cat f\n${N(100, 1, { ...P, cmd: 'exec env bash -c "$(cat f)"' })}exec env bash -c 'git --version'\n${N(100, 1, P)}git --version\n`),
     [], 'in place: `exec env bash -c "$(cat f)"` runs the file\'s git (`runtime`)');
+    // The exec-timeout form (2026-10-21): `timeout` replaced the string's bash in place, then FORKED the
+    // shell that ran the file's text; that shell's launch record is the wrapper's, whose field says the
+    // body is runtime. Before, the walk found no record and the file's git read as the string's.
+    const stT = ST(root, [100, 101], [101, ['cat', 'f']], [100, ['timeout', '5', 'bash', '-c', 'git --version']], [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]);
+    eq(run('exec timeout 5 bash -c "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']]], stT,
+      `${N(101, 2, { sub: 1, top: 100 })}cat f\n${N(100, 1, { ...P, cmd: 'exec timeout 5 bash -c "$(cat f)"' })}exec timeout 5 bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n`),
+    [], 'in place: `exec timeout 5 bash -c "$(cat f)"` runs the file\'s git (`runtime`) in the shell `timeout` forked');
+    const stTN = ST(root, [100, 101], [101, ['cat', 'f']], [100, ['nice', 'timeout', '5', 'bash', '-c', 'git --version']], [100, ['timeout', '5', 'bash', '-c', 'git --version']], [100, 102], [102, ['bash', '-c', 'git --version']], [102, ['git', '--version']]);
+    eq(run('exec nice timeout 5 bash -c "$(cat f)"', [[['cat', 'f'], ['$()'], '0.1'], [['bash', '-c', '']]], stTN,
+      `${N(101, 2, { sub: 1, top: 100 })}cat f\n${N(100, 1, { ...P, cmd: 'exec nice timeout 5 bash -c "$(cat f)"' })}exec nice timeout 5 bash -c 'git --version'\n${N(102, 1, { top: 102 })}git --version\n`),
+    [], 'in place: `exec nice timeout 5 bash -c "$(cat f)"` runs the file\'s git (`runtime`): the run\'s first wrapper\'s record');
+    const stTL = ST(root, [100, ['timeout', '5', 'bash', '-c', 'git --version']], [100, 101], [101, ['bash', '-c', 'git --version']], [101, ['git', '--version']]);
+    eq(run("exec timeout 5 bash -c 'git --version'", [[['bash', '-c', 'git --version']]], stTL,
+      `${N(100, 1, { ...P, cmd: "exec timeout 5 bash -c 'git --version'" })}exec timeout 5 bash -c 'git --version'\n${N(101, 1, { top: 101 })}git --version\n`),
+    ['miss-exec:git'], 'in place: control — the string\'s own `exec timeout 5 bash -c \'git --version\'` is judged');
     const stFL = ST(root, [100, ['env', 'bash', '-c', 'git --version']], [100, ['bash', '-c', 'git --version']], [100, ['git', '--version']]);
     eq(run("exec env bash -c 'git --version'", [[['bash', '-c', 'git --version']]], stFL,
       `${N(100, 1, { ...P, cmd: "exec env bash -c 'git --version'" })}exec env bash -c 'git --version'\n${N(100, 1, P)}git --version\n`),
@@ -1969,12 +1999,22 @@ eq(A.recordCommand(['exec', '-la', 'NAME', 'git']), { name: 'git', words: ['git'
     xt: A.parseXtrace(`${N(100, 1, { top: 100 })}. ./lib.sh\n${N(101, 2, { src: './lib.sh', sub: 1, top: 100 })}env bash -c true\n${N(101, 1, { top: 101 })}true\n${N(100, 1, { top: 100 })}:\n`),
     builtins: new Set(['true', ':', '.']), timedOut: false, tokenize, stderr: '' }).findings.map((f) => [`${f.kind}:${f.name}`, f.unresolved || null]),
   [], 'attribution: a sourced `coproc env bash -c true` reports nothing — its bash\'s `true` is judged after the `env` it replaced');
-  // An in-place exec of an external wrapper with no record of its own (`timeout 5 bash -c …` as the
-  // string's last command): `in-place`, on the walk from the shell it forked.
-  eq(runF("timeout 5 bash -c 'git --version'", [[['timeout', '5', 'bash', '-c', 'git --version']]],
-    ST(root, [100, ['timeout', '5', 'bash', '-c', 'git --version']], [100, 101], [101, ['bash', '-c', 'git --version']]),
+  // An in-place exec of an external wrapper (`timeout 5 bash -c …` as the string's last command): the
+  // shell it forked was launched by the wrapper run's keyed record, so a literal body's git is judged
+  // with no unknown tie (exec-timeout row, 2026-10-21; this cell named `in-place` before, flipped by the
+  // operator's ruling "Flip them (Recommended)"). With no such record (one written outside the log), the
+  // tie is unknown and named `in-place` by the run's first wrapper, as before — two wrappers deep too.
+  const stTO = ST(root, [100, ['timeout', '5', 'bash', '-c', 'git --version']], [100, 101], [101, ['bash', '-c', 'git --version']]);
+  eq(runF("timeout 5 bash -c 'git --version'", [[['timeout', '5', 'bash', '-c', 'git --version']]], stTO,
     `${N(100, 1, { top: 100 })}timeout 5 bash -c 'git --version'\n${N(101, 1, { top: 101 })}git --version\n`),
+  [['miss-exec:git', null]], 'attribution: an in-place wrapper exec\'s keyed record launched the shell it forked: a literal body is judged, no tie unknown');
+  eq(runF("{ timeout 5 bash -c 'git --version'; } 247>/dev/null", [[['timeout', '5', 'bash', '-c', 'git --version']]], stTO,
+    `${N(101, 1, { top: 101 })}git --version\n`),
   [['miss-exec:git', [{ pid: 100, why: 'in-place', argv: ['timeout', '5', 'bash', '-c'] }]]], 'attribution: an in-place wrapper exec with no record is named on the walk from the shell it forked');
+  eq(runF("{ exec nice timeout 5 bash -c 'git --version'; } 247>/dev/null", [[['nice', 'timeout', '5', 'bash', '-c', 'git --version']]],
+    ST(root, [100, ['nice', 'timeout', '5', 'bash', '-c', 'git --version']], [100, ['timeout', '5', 'bash', '-c', 'git --version']], [100, 101], [101, ['bash', '-c', 'git --version']]),
+    `${N(101, 1, { top: 101 })}git --version\n`),
+  [['miss-exec:git', [{ pid: 100, why: 'in-place', argv: ['nice', 'timeout', '5', 'bash'] }]]], 'attribution: an in-place run of two wrappers with no record is named by its first wrapper on the walk from the shell it forked');
   // More than eight ties: the first eight, then a count of the rest.
   {
     const u = A.attribution(ST(root), A.parseXtrace('')).unresolvedOn(Array.from({ length: 10 }, (_, i) => ({ pid: i, why: 'in-place' })));
@@ -2392,6 +2432,39 @@ async function sandboxSections() {
           const has = got.some((x) => /^miss-exec(?:-opaque)?:git$/.test(x));
           const good = want === 'git' ? has : want === 'rt' ? !has : got.length === 0;
           ok(good && !r.harnessError, `per-shell carrier (real bash): ${what} — ${want === 'git' ? 'reports git' : want === 'rt' ? 'runtime' : 'nothing'}${good ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
+        }
+      }
+      // A shell an in-place wrapper FORKED (exec-timeout row, 2026-10-21), in real bash, extractor minus git:
+      // `timeout` replaced the string's bash in place (`exec timeout …`, or `timeout …` as the string's last
+      // command), and the shell it forked runs the file's text, so the file's git is runtime; a literal body
+      // is the string's. Before, the shell had no launch record and every body read as the string's (a false
+      // `miss-exec:git`). The per-shell close's shapes keep their verdicts through `exec timeout`.
+      {
+        const G = 'git --version\n';
+        const ET = [
+          ['et-rt', 'exec timeout 5 bash -c "$(cat f)"', G, 'rt', 'the brief\'s `exec timeout 5 bash -c "$(cat f)"`'],
+          ['et-lit', "exec timeout 5 bash -c 'git --version'", G, 'git', 'control — `exec timeout 5 bash -c \'git --version\'`'],
+          ['et-fork-rt', 'timeout 5 bash -c "$(cat f)"; :', G, 'rt', 'control — its forking twin `timeout 5 bash -c "$(cat f)"; :`'],
+          ['et-last-rt', 'timeout 5 bash -c "$(cat f)"', G, 'rt', '`timeout 5 bash -c "$(cat f)"` as the string\'s last command (bash execs it in place)'],
+          ['et-last-lit', "timeout 5 bash -c 'git --version'", G, 'git', 'control — the same, a literal body'],
+          ['et-nice-rt', 'exec nice timeout 5 bash -c "$(cat f)"', G, 'rt', '`exec nice timeout 5 bash -c "$(cat f)"` (a run of two wrappers)'],
+          ['et-nice-lit', "exec nice timeout 5 bash -c 'git --version'", G, 'git', 'control — the same, a literal body'],
+          ['et-k-rt', 'exec timeout -k 1 5 bash -c "$(cat f)"', G, 'rt', '`exec timeout -k 1 5 bash -c "$(cat f)"`'],
+          ['et-env-rt', 'exec timeout 5 env bash -c "$(cat f)"', G, 'rt', '`exec timeout 5 env bash -c "$(cat f)"` (the forked env execs the shell)'],
+          ['et-env-lit', "exec timeout 5 env bash -c 'git --version'", G, 'git', 'control — the same, a literal body'],
+          ['et-var-rt', 'X=$(cat f); exec timeout 5 bash -c "$X"', G, 'rt', 'a runtime variable, `X=$(cat f)`'],
+          ['et-var-lit', "X='git --version'; exec timeout 5 bash -c \"$X\"", G, 'git', 'control — a variable assigned only literal text'],
+          ['et-ma', "X=$(cat f); X='git --version'; exec timeout 5 bash -c \"$X\"", ':\n', 'git', 'the mixed-assignment shape: a name also assigned literal text is unknown'],
+          ['et-sw', 'X=$(cat f); exec timeout 5 bash -c "${X:+git --version}"', ':\n', 'git', 'the supplied-word shape `${X:+git --version}`'],
+          ['et-mu', "X=$(cat f); set -- 'git --version'\nY=\"$X$1\"; exec timeout 5 bash -c \"$Y\"", '', 'git', 'the mixed-unknown shape `Y="$X$1"`'],
+          ['et-src-lit', '. ./lib.sh', G, 'none', 'control — a sourced file\'s own `exec timeout 5 bash -c \'git --version\'` (`script`)', [['file', 'lib.sh', "exec timeout 5 bash -c 'git --version'\n"]]],
+        ];
+        for (const [id, c, f, want, what, more = []] of ET) {
+          const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'f', f], ...more] }, 5);
+          const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
+          const has = got.some((x) => /^miss-exec(?:-opaque)?:git$/.test(x));
+          const good = want === 'git' ? has : want === 'rt' ? !has : got.length === 0;
+          ok(good && !r.harnessError, `exec timeout (real bash): ${what} — ${want === 'git' ? 'reports git' : want === 'rt' ? 'runtime' : 'nothing'}${good ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
         }
       }
       // The record that launched a process, in real bash (2026-10-14; synthetic cells in section 2):

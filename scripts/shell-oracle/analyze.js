@@ -1694,15 +1694,18 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
     }
     return null;
   };
-  // For a shell exec `e` that ends a run of wrappers a bash image of `pid` exec'd in place (`exec env
-  // bash -c …`, `exec nice env bash -c …`), the run's first wrapper exec; else null. A run that opens
-  // the pid (a fork's `env bash`) is not one: the fork's record launched it.
+  // For an exec `e` in a run of wrappers a bash image of `pid` exec'd in place — a shell that ends the
+  // run (`exec env bash -c …`, `exec nice env bash -c …`) or a wrapper of the run itself (`exec
+  // timeout 5 bash -c …`, whose `timeout` forks the shell) — the run's first wrapper exec; else null.
+  // A run that opens the pid (a fork's `env bash`) is not one: the fork's record launched it.
   const runStart = (pid, e) => {
     const p = st.procs.get(pid);
     const oks = p ? p.execs.filter((x) => x.ok) : [];
     const i = oks.indexOf(e);
-    if (!(i > 0 && SHELLISH.has(baseName(e.path)) && EXT_WRAPPERS.has(baseName(oks[i - 1].path)))) return null;
-    let j = i - 1;
+    if (i <= 0) return null;
+    const wrapper = EXT_WRAPPERS.has(baseName(e.path));
+    if (!wrapper && !(SHELLISH.has(baseName(e.path)) && EXT_WRAPPERS.has(baseName(oks[i - 1].path)))) return null;
+    let j = wrapper ? i : i - 1;
     while (j > 0 && EXT_WRAPPERS.has(baseName(oks[j - 1].path))) j--;
     return j > 0 && isBash(baseName(oks[j - 1].path)) ? oks[j] : null;
   };
@@ -1718,9 +1721,6 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
       const oks = p.execs.filter((x) => x.ok);
       e = at === null ? oks[0] : oks.find((x) => x.at === at) || null;
       if (e) {
-        const r = inPlaceRecord(cur, e);
-        if (r === null && receipts) receipts.push({ pid: cur, why: 'in-place', argv: e.argv.slice(0, 4) });
-        if (r !== undefined) return r;
         // A shell a wrapper run exec'd in place (`exec env bash -c …`, `exec nice env bash -c …`) has no
         // in-place record of its own: the exec before it is a wrapper, not bash. When a bash image of
         // this pid exec'd the run's first wrapper, that wrapper's record launched the shell, read only
@@ -1729,12 +1729,23 @@ function attribution(st, xt, stderr = null, traceLog = null, { launchOrder = tru
         // `exec env bash -c "$(cat f)"` read its runtime body as the string's (a false `miss-exec:git`,
         // exec-env-runtime row, 2026-10-18). A run that opens the pid (a fork's `env bash`) was
         // launched by the fork's record: the walk below, unchanged.
+        // So does a wrapper of such a run that FORKED the shell (`exec timeout 5 bash -c …`, `exec nice
+        // timeout 5 bash -c …`, and `timeout 5 bash -c …` as the string's last command, which bash execs
+        // in place): the walk from the forked shell reaches the wrapper's exec here. Before, a wrapper
+        // straight after bash read as an in-place exec with no record (a wrapper-headed record runs
+        // nothing decode names), one after another wrapper as no tie at all and the walk ended at the
+        // top pid, so the shell had no launch record and `exec timeout 5 bash -c "$(cat f)"` read the
+        // file's git as the string's (exec-timeout row, 2026-10-21). Asked before inPlaceRecord, whose
+        // null for a wrapper straight after bash would end the walk there.
         const s = runStart(cur, e);
         if (s) {
           const w = inPlaceLaunch(cur, s);
           if (!w && receipts) receipts.push({ pid: cur, why: 'in-place', argv: s.argv.slice(0, 4) });
           return w;
         }
+        const r = inPlaceRecord(cur, e);
+        if (r === null && receipts) receipts.push({ pid: cur, why: 'in-place', argv: e.argv.slice(0, 4) });
+        if (r !== undefined) return r;
       }
       if (p.parent === null) return null;
       const pi = imageAt(st, p.parent, p.cloneAt).image;
