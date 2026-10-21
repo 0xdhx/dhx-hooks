@@ -92,6 +92,13 @@
  * is the tool's own (module code is strict: no `with`); a direct `eval(` in a module whose references
  * must be enumerated is UNRESOLVED.
  *
+ * MEMORY (docs/decisions.md 2026-10-21 inert-verdict memory row). A binary is read by position through one
+ * open descriptor, never held whole, and a module is indexed once and analysed only in the top-level
+ * statements a verdict reads, once per verdict (see "Partial analysis" below). One real-binary verdict
+ * peaked at 1,682-1,763 MiB before and 330-350 MiB after (cgroup memory.peak). The previous whole-file
+ * loader and whole-module analysis stay selectable, INERT_LOADER=whole and INERT_ANALYSIS=whole, as the
+ * oracles the fingerprint probe's section F and the inert probe's section A2 compare against.
+ *
  * BYTES (operator ruling F5). For every module the verdict reads, both embedded module tables must carry
  * it with identical source, bytecode bytes, module-info bytes, origin path and flag bytes, and a non-zero
  * per-module source hash, identical in both. A locally edited module (the patcher clears its bytecode and
@@ -163,55 +170,109 @@ const COMPARISON = new Set(['===', '!==', '==', '!=', '<', '>', '<=', '>=', 'ins
 class Unresolved extends Error {}
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+const shaFile = (file) => { // streamed: the capture's whole-binary hash without holding the binary
+  const h = crypto.createHash('sha256'); const fd = fs.openSync(file, 'r'); const buf = Buffer.allocUnsafe(16 << 20);
+  try { for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null));) h.update(buf.subarray(0, n)); } finally { fs.closeSync(fd); }
+  return h.digest('hex');
+};
 
 // ---------------------------------------------------------------------------------------------
 // Inputs. A Store answers: the module names (table order), a module's text, its per-table metadata,
 // and which modules mention a module's path (its importer candidates). Every access is recorded, so
 // --capture writes exactly what a verdict read.
 
-function parseTable(buf, offsetsAt) {
+// A binary is read through a Reader, never held whole: two ~440 MiB builds held as Buffers were 858 MiB of a
+// 1,763 MiB verdict (docs/decisions.md 2026-10-21 inert-verdict memory row). The positional reader keeps one
+// descriptor per input, so every later read comes from the file that was opened, and returns owned copies, so no
+// slice can pin a larger allocation. INERT_LOADER=whole selects the whole-file reader: the oracle that the
+// fingerprint probe's section F diffs against, on the same table logic below.
+function bufferReader(buf) {
+  return {
+    size: buf.length,
+    u32: (o) => buf.readUInt32LE(o),
+    u64: (o) => Number(buf.readBigUInt64LE(o)),
+    slice: (o, l) => buf.subarray(o, o + l),
+    findAll(needle) { // every occurrence, ascending (the original backward lastIndexOf walk)
+      const hits = [];
+      for (let i = buf.lastIndexOf(needle); i >= 0; i = i > 0 ? buf.lastIndexOf(needle, i - 1) : -1) hits.unshift(i);
+      return hits;
+    },
+  };
+}
+function fileReader(file) {
+  const fd = fs.openSync(file, 'r');
+  const size = fs.fstatSync(fd).size;
+  // Buffer.subarray semantics: clamped to the file, empty when the range starts past its end.
+  const slice = (o, l) => {
+    const a = Math.min(Math.max(o, 0), size);
+    const e = Math.min(Math.max(o + l, a), size);
+    const out = Buffer.allocUnsafe(e - a);
+    for (let got = 0; got < out.length;) { const n = fs.readSync(fd, out, got, out.length - got, a + got); if (!n) throw new Unresolved(`${file}: short read at ${a + got}`); got += n; }
+    return out;
+  };
+  const fixed = (o, n) => { if (!Number.isInteger(o) || o < 0 || o + n > size) throw new RangeError(`offset ${o} out of range for ${file}`); return slice(o, n); };
+  return {
+    size,
+    u32: (o) => fixed(o, 4).readUInt32LE(0),
+    u64: (o) => Number(fixed(o, 8).readBigUInt64LE(0)),
+    slice,
+    findAll(needle) { // forward, in chunks overlapping by needle.length-1, so a hit across a boundary is found once
+      const CH = 16 << 20;
+      const hits = [];
+      for (let base = 0; base < size; base += CH) {
+        const buf = slice(base, CH + needle.length - 1);
+        for (let i = buf.indexOf(needle); i >= 0 && i < CH; i = buf.indexOf(needle, i + 1)) hits.push(base + i);
+      }
+      return hits;
+    },
+  };
+}
+
+function parseTable(R, offsetsAt) {
   if (offsetsAt < 0) return null;
-  const byteCount = Number(buf.readBigUInt64LE(offsetsAt));
-  const mo = buf.readUInt32LE(offsetsAt + 8);
-  const ml = buf.readUInt32LE(offsetsAt + 12);
-  const flags = buf.readUInt32LE(offsetsAt + 28);
+  const byteCount = R.u64(offsetsAt);
+  const mo = R.u32(offsetsAt + 8);
+  const ml = R.u32(offsetsAt + 12);
+  const flags = R.u32(offsetsAt + 28);
   if (byteCount <= 0 || byteCount > offsetsAt || ml <= 0 || ml % STRUCT !== 0) return null;
   const blobAt = offsetsAt - byteCount;
   if (mo + ml > byteCount) return null;
   const n = ml / STRUCT;
   const order = [];
   const mods = new Map();
+  const entries = R.slice(blobAt + mo, ml);
+  if (entries.length !== ml) return null;
+  const hashes = flags & HAS_SOURCE_HASHES ? R.slice(blobAt + mo + ml, 4 * n) : null;
   for (let k = 0; k < n; k++) {
-    const e = blobAt + mo + k * STRUCT;
     const f = [];
-    for (let j = 0; j < 12; j++) f.push(buf.readUInt32LE(e + 4 * j));
-    const at = (o, l) => buf.subarray(blobAt + o, blobAt + o + l);
+    for (let j = 0; j < 12; j++) f.push(entries.readUInt32LE(k * STRUCT + 4 * j));
+    const at = (o, l) => R.slice(blobAt + o, l);
     const name = at(f[0], f[1]).toString('utf8');
     if (!/^[\x20-\x7e]+$/.test(name)) return null;
-    const source = at(f[2], f[3]);
     const meta = {
-      src: sha(source),
+      src: sha(at(f[2], f[3])),
       bc: f[7] ? sha(at(f[6], f[7])) : '-',
       mi: f[9] ? sha(at(f[8], f[9])) : '-',
       origin: at(f[10], f[11]).toString('utf8'),
-      flags: buf.subarray(e + 48, e + 52).toString('hex'),
-      sh: flags & HAS_SOURCE_HASHES ? buf.readUInt32LE(blobAt + mo + ml + 4 * k) : null,
+      flags: entries.subarray(k * STRUCT + 48, k * STRUCT + 52).toString('hex'),
+      sh: hashes ? hashes.readUInt32LE(4 * k) : null,
     };
     order.push(name);
-    mods.set(name, { source, meta });
+    mods.set(name, { source: [blobAt + f[2], f[3]], meta });
   }
   return { flags, order, mods };
 }
 
 function binaryStore(file) {
-  const buf = fs.readFileSync(file);
+  const R = process.env.INERT_LOADER === 'whole' ? bufferReader(fs.readFileSync(file)) : fileReader(file);
   const tables = [];
-  for (let i = buf.lastIndexOf(TRAILER); i >= 0; i = i > 0 ? buf.lastIndexOf(TRAILER, i - 1) : -1) {
-    const t = parseTable(buf, i - 32);
-    if (t) tables.unshift(t);
+  for (const i of R.findAll(TRAILER)) {
+    const t = parseTable(R, i - 32);
+    if (t) tables.push(t);
   }
   if (!tables.length) throw new Unresolved(`${file}: no bun module table found`);
   const t0 = tables[0];
+  const source = (m) => R.slice(m.source[0], m.source[1]);
   const store = {
     label: file, kind: 'binary', tables, order: t0.order, accessed: new Set(), importerIdx: new Map(),
     has: (name) => t0.mods.has(name),
@@ -219,14 +280,20 @@ function binaryStore(file) {
       const m = t0.mods.get(name);
       if (!m) throw new Unresolved(`module ${name} is not in ${file}`);
       store.accessed.add(name);
-      return m.source.toString('utf8');
+      return source(m).toString('utf8');
     },
+    // a module's source bytes in the first table, for the anchor searches (not an access)
+    sourceOf: (name) => source(t0.mods.get(name)),
     metas(name) { return tables.map((t) => (t.mods.get(name) || {}).meta || null); },
     importers(name) {
       if (store.importerIdx.has(name)) return store.importerIdx.get(name);
       const needle = Buffer.from(`"${name}"`);
       const out = [];
-      for (const [k, m] of t0.mods) if (k !== name && m.source.indexOf(needle) >= 0) out.push({ module: k, links: importLinks(m.source.toString('utf8'), name, k) });
+      for (const [k, m] of t0.mods) {
+        if (k === name) continue;
+        const src = source(m);
+        if (src.indexOf(needle) >= 0) out.push({ module: k, links: importLinks(src.toString('utf8'), name, k) });
+      }
       store.importerIdx.set(name, out);
       return out;
     },
@@ -321,6 +388,7 @@ function specs(body) {
 // ---------------------------------------------------------------------------------------------
 // Parsing and scope analysis (module code: strict, so no `with` and no sloppy-mode hoisting).
 
+// The whole-module analysis (INERT_ANALYSIS=whole, the oracle; the default is the partial analysis below).
 // Analysed modules, keyed by source sha and bounded by SOURCE BYTES, not entries: an analysed 5 MB module
 // holds several hundred MB, so a count bound let a batch hold eight of them (~2.4 GB per worker, 2026-10-21).
 // A verdict's own modules stay pinned in Side.mods whatever this evicts.
@@ -328,7 +396,7 @@ const parseCache = new Map();
 const PARSE_CACHE_BYTES = Number(process.env.INERT_PARSE_CACHE_BYTES) || 8e6;
 let parseCacheBytes = 0;
 
-function moduleInfo(store, name) {
+function moduleInfoWhole(store, name) {
   const text = store.text(name);
   const key = sha(text);
   if (parseCache.has(key)) { const v = parseCache.get(key); parseCache.delete(key); parseCache.set(key, v); } // LRU touch
@@ -531,6 +599,338 @@ function analyze(ast, text) {
   return info;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Partial analysis (docs/decisions.md 2026-10-21 inert-verdict memory row, operator ruling F3). A verdict reads
+// a few dozen definitions, but whole-module analysis held each module it touched fully analysed (271 MiB for one
+// 5 MB module, two at once). Here a module is INDEXED once: one parser runs acorn's own top-level loop over the
+// whole module, so every cross-statement check still fires, and each top-level statement is walked once and
+// dropped, leaving its span, the names of every identifier in it, the module-level names it declares, and
+// whether it holds an `import(..)`. A statement is MATERIALISED (re-parsed at its own offset by the same parser,
+// then analysed by the same walk) only when the verdict asks for it, and once per verdict: bindings and
+// references are compared by object identity, so a verdict keeps one module state per source text, shared by
+// both sides as the old parse cache shared it, and one record per statement. Scope ids count across the whole
+// module. A reference query for a module binding materialises exactly the statements whose identifier names
+// include its name — every statement that could hold a reference, including one that declares the binding
+// itself (`for(var qFt;;)qFt.Bash={}`), which a free-name index would miss. INERT_ANALYSIS=whole selects
+// moduleInfoWhole above: the oracle the inert probe runs every fixture pair through (its section A2).
+
+const PARSE_OPTS = { ecmaVersion: 'latest', sourceType: 'module' };
+
+function patternIdsOf(p, out) {
+  if (!p) return out;
+  switch (p.type) {
+    case 'Identifier': out.push(p); break;
+    case 'AssignmentPattern': patternIdsOf(p.left, out); break;
+    case 'RestElement': patternIdsOf(p.argument, out); break;
+    case 'ArrayPattern': for (const e of p.elements) patternIdsOf(e, out); break;
+    case 'ObjectPattern': for (const q of p.properties) patternIdsOf(q.type === 'RestElement' ? q.argument : q.value, out); break;
+    default: break;
+  }
+  return out;
+}
+
+// analyze()'s walk, per top-level statement. S: { moduleScope, mkScope, mkBinding, declareModule }. A local
+// binding remembers the statement record it was declared in (all its references are inside that statement).
+function makeWalk(S) {
+  let rec = null;
+  const declare = (scope, idNode, kind, decl) => {
+    if (scope === S.moduleScope) return S.declareModule(idNode, kind, decl, rec);
+    const name = idNode.name;
+    if (!scope.vars.has(name)) { const nb = S.mkBinding(name, kind, scope); nb.rec = rec; scope.vars.set(name, nb); }
+    const b = scope.vars.get(name);
+    b.decls.push(decl);
+    b.idNodes.push(idNode);
+    idNode.__decl = b;
+    return b;
+  };
+  const fnScopeOf = (sc) => { while (sc.kind !== 'function' && sc.kind !== 'module') sc = sc.parent; return sc; };
+  function walk(node, parent, scope) {
+    if (node.__seen) return; // acorn shares one node between `local` and `exported` of `export{a}`
+    node.__seen = true;
+    node.__p = parent;
+    if (node.type === 'Identifier') {
+      let l = rec.byName.get(node.name);
+      if (!l) rec.byName.set(node.name, (l = []));
+      l.push(node);
+      return;
+    }
+    if (node.type === 'ImportExpression') rec.dyn = true;
+    let inner = scope;
+    if (isFunction(node)) {
+      if (node.type === 'FunctionDeclaration' && node.id) declare(scope, node.id, 'function', node);
+      let outer = scope;
+      if (node.type === 'FunctionExpression' && node.id) { outer = S.mkScope(scope, 'fname', node); declare(outer, node.id, 'fname', node); }
+      inner = S.mkScope(outer, 'function', node);
+      node.__s = inner;
+      for (const p of node.params) for (const id of patternIdsOf(p, [])) declare(inner, id, 'param', p);
+      if (node.id) walk(node.id, node, scope);
+      for (const p of node.params) walk(p, node, inner);
+      if (node.body.type === 'BlockStatement') {
+        node.body.__seen = true;
+        node.body.__p = node;
+        for (const st of node.body.body) walk(st, node.body, inner);
+      } else walk(node.body, node, inner);
+      return;
+    }
+    if (node.type === 'ClassDeclaration' && node.id) declare(scope, node.id, 'class', node);
+    if (node.type === 'ClassExpression' && node.id) { inner = S.mkScope(scope, 'class', node); node.__s = inner; declare(inner, node.id, 'class', node); }
+    if (node.type === 'BlockStatement' || node.type === 'ForStatement' || node.type === 'ForInStatement' || node.type === 'ForOfStatement' || node.type === 'SwitchStatement' || node.type === 'StaticBlock') {
+      inner = S.mkScope(scope, 'block', node);
+      node.__s = inner;
+    }
+    if (node.type === 'CatchClause') {
+      inner = S.mkScope(scope, 'catch', node);
+      node.__s = inner;
+      for (const id of patternIdsOf(node.param, [])) declare(inner, id, 'catch', node);
+    }
+    if (node.type === 'VariableDeclaration') {
+      const target = node.kind === 'var' ? fnScopeOf(scope) : scope;
+      for (const d of node.declarations) for (const id of patternIdsOf(d.id, [])) declare(target, id, node.kind, d);
+    }
+    if (node.type === 'ImportDeclaration') {
+      for (const sp of node.specifiers) {
+        const b = declare(S.moduleScope, sp.local, 'import', sp);
+        b.importFrom = node.source.value;
+        b.imported = sp.type === 'ImportNamespaceSpecifier' ? '*' : sp.type === 'ImportDefaultSpecifier' ? 'default' : sp.imported.name ?? sp.imported.value;
+      }
+    }
+    children(node, (c) => walk(c, node, inner));
+  }
+  return (st, root, r) => { rec = r; try { walk(st, root, S.moduleScope); } finally { rec = null; } };
+}
+
+function exportScan(st, exportsMap, reexports, star) {
+  if (st.type === 'ExportNamedDeclaration') {
+    if (st.source) { for (const sp of st.specifiers) reexports.push({ from: st.source.value, local: sp.local.name, exported: sp.exported.name ?? sp.exported.value }); return; }
+    if (st.declaration) {
+      const ids = st.declaration.type === 'VariableDeclaration' ? st.declaration.declarations.flatMap((d) => patternIdsOf(d.id, [])) : [st.declaration.id];
+      for (const id of ids) exportsMap.set(id.name, id.name);
+    }
+    for (const sp of st.specifiers) exportsMap.set(sp.exported.name ?? sp.exported.value, sp.local.name);
+  } else if (st.type === 'ExportAllDeclaration') star.push(st.source.value);
+  else if (st.type === 'ExportDefaultDeclaration') exportsMap.set('default', null);
+}
+
+// Indexes, keyed by source sha and bounded by source bytes (they are small; the bound keeps a long batch flat).
+const indexCache = new Map();
+const INDEX_CACHE_BYTES = Number(process.env.INERT_PARSE_CACHE_BYTES) || 8e6;
+let indexCacheBytes = 0;
+
+function buildIndex(text, name) {
+  const root = { type: 'Program' };
+  const modVars = new Map(); // first declaration order, as the module scope's Map was filled
+  const S = {
+    moduleScope: null,
+    mkScope: (parent, kind, node) => ({ parent, kind, node, vars: new Map() }),
+    mkBinding: (n, kind, scope) => ({ name: n, kind, scope, decls: [], idNodes: [] }),
+    declareModule(idNode, kind, decl, rec) {
+      const n = idNode.name;
+      if (!modVars.has(n)) modVars.set(n, { name: n, kind });
+      rec.decl.add(n);
+      return modVars.get(n);
+    },
+  };
+  S.moduleScope = S.mkScope(null, 'module', root);
+  root.__s = S.moduleScope;
+  const walkTop = makeWalk(S);
+  const starts = [];
+  const ends = [];
+  const names = new Map();
+  const declares = new Map();
+  const dynamic = [];
+  const exportsMap = new Map();
+  const reexports = [];
+  const star = [];
+  const add = (m, k, i) => { let l = m.get(k); if (!l) m.set(k, (l = [])); if (l[l.length - 1] !== i) l.push(i); };
+  const parsed = (f) => { try { return f(); } catch (e) { throw new Unresolved(`module ${name} does not parse: ${e.message}`); } };
+  // acorn's Parser.prototype.parse + parseTopLevel, driven one statement at a time.
+  const p = parsed(() => { const q = new FastParser(PARSE_OPTS, text); q.nextToken(); return q; });
+  const acc = Object.create(null);
+  let prologue = 0;
+  for (let i = 0; p.type !== acorn.tokTypes.eof; i++) {
+    const st = parsed(() => p.catchStackOverflow(() => p.parseStatement(null, true, acc)));
+    if (prologue === i && p.isDirectiveCandidate(st)) prologue = i + 1;
+    starts.push(st.start);
+    ends.push(st.end);
+    const rec = { byName: new Map(), decl: new Set(), dyn: false };
+    walkTop(st, root, rec);
+    for (const k of rec.byName.keys()) add(names, k, i);
+    for (const k of rec.decl) add(declares, k, i);
+    if (rec.dyn) dynamic.push(i);
+    exportScan(st, exportsMap, reexports, star);
+  }
+  parsed(() => { if (p.inModule) for (const n of Object.keys(p.undefinedExports)) p.raiseRecoverable(p.undefinedExports[n].start, `Export '${n}' is not defined`); });
+  return { starts: Int32Array.from(starts), ends: Int32Array.from(ends), prologue, names, declares, modVars: [...modVars.values()], dynamic, exportsMap, reexports, star };
+}
+
+function indexFor(key, text, name) {
+  if (indexCache.has(key)) { const v = indexCache.get(key); indexCache.delete(key); indexCache.set(key, v); return v.idx; }
+  while (indexCache.size && indexCacheBytes + text.length > INDEX_CACHE_BYTES) {
+    const [k, v] = indexCache.entries().next().value;
+    indexCache.delete(k);
+    indexCacheBytes -= v.bytes;
+  }
+  const idx = buildIndex(text, name);
+  indexCache.set(key, { idx, bytes: text.length });
+  indexCacheBytes += text.length;
+  return idx;
+}
+
+// One module's state for one verdict: its module scope with every module-level binding (declarations filled
+// lazily from the statements that declare them, in source order), the statements materialised so far, and
+// analyze()'s reference queries over them.
+function partialState(text, idx, name, key, stats) {
+  let sid = 0;
+  const mkScope = (parent, kind, node) => ({ id: sid++, parent, kind, node, vars: new Map() });
+  const root = { type: 'Program' };
+  const moduleScope = mkScope(null, 'module', root);
+  root.__s = moduleScope;
+  const info = { ast: root, text, exportsMap: idx.exportsMap, reexports: idx.reexports, star: idx.star, moduleScope };
+  const recs = new Map();
+  const refCache = new Map();
+  const writesGetter = { get() { if (!this._w) this._w = refsOf(this).filter(isWrite); return this._w; } };
+  const S = {
+    moduleScope,
+    mkScope,
+    mkBinding: (n, kind, scope) => { const b = { name: n, kind, scope, decls: [], idNodes: [] }; Object.defineProperty(b, 'writes', writesGetter); return b; },
+    declareModule(idNode, kind, decl, rec) {
+      const b = moduleScope.vars.get(idNode.name);
+      if (!b) throw new Error(`${name}: ${idNode.name} is declared at module level by statement ${rec.i} but not in the index`);
+      rec.mods.push([b, decl, idNode]);
+      idNode.__decl = b;
+      return b;
+    },
+  };
+  const walkTop = makeWalk(S);
+  const mat = (i) => {
+    const have = recs.get(i);
+    if (have) return have;
+    if (stats) { const k = `${key}:${i}`; stats.parses.set(k, (stats.parses.get(k) || 0) + 1); }
+    let st;
+    try {
+      const p = new FastParser(PARSE_OPTS, text, idx.starts[i]);
+      p.nextToken();
+      st = p.catchStackOverflow(() => p.parseStatement(null, true, Object.create(null)));
+    } catch (e) { throw new Unresolved(`module ${name}: top-level statement ${i} does not re-parse at its offset: ${e.message}`); }
+    if (st.start !== idx.starts[i] || st.end !== idx.ends[i]) throw new Unresolved(`module ${name}: top-level statement ${i} re-parses as [${st.start},${st.end}), indexed [${idx.starts[i]},${idx.ends[i]})`);
+    if (i < idx.prologue) st.directive = st.expression.raw.slice(1, -1); // parseTopLevel's directive prologue
+    const rec = { i, node: st, byName: new Map(), mods: [], decl: new Set(), dyn: false };
+    recs.set(i, rec);
+    walkTop(st, root, rec);
+    return rec;
+  };
+  for (const v of idx.modVars) {
+    const b = { name: v.name, kind: v.kind, scope: moduleScope };
+    if ('importFrom' in v) { b.importFrom = v.importFrom; b.imported = v.imported; }
+    let built = null;
+    const build = () => {
+      if (built) return built;
+      const d = [];
+      const ids = [];
+      for (const i of idx.declares.get(v.name) || []) for (const [bb, decl, id] of mat(i).mods) if (bb === b) { d.push(decl); ids.push(id); }
+      built = { d, ids };
+      return built;
+    };
+    Object.defineProperty(b, 'decls', { get: () => build().d });
+    Object.defineProperty(b, 'idNodes', { get: () => build().ids });
+    Object.defineProperty(b, 'writes', writesGetter);
+    moduleScope.vars.set(v.name, b);
+  }
+  // From here on, analyze()'s queries, unchanged except where they read the whole module's identifier index.
+  const isRefPosition = (id) => {
+    const p = id.__p;
+    if (!p) return false;
+    if (id.__decl && !(p.type === 'Property' && p.shorthand && p.value === id && p.__p.type === 'ObjectExpression')) return false;
+    switch (p.type) {
+      case 'MemberExpression': return p.object === id || p.computed;
+      case 'Property': case 'MethodDefinition': case 'PropertyDefinition': return p.value === id || p.computed;
+      case 'LabeledStatement': case 'BreakStatement': case 'ContinueStatement': return false;
+      case 'ImportSpecifier': case 'ImportDefaultSpecifier': case 'ImportNamespaceSpecifier': return false;
+      case 'ExportSpecifier': return p.local === id && !p.__p.source;
+      case 'MetaProperty': return false;
+      default: return true;
+    }
+  };
+  const resolve = (id) => {
+    if (id.__b !== undefined) return id.__b;
+    let c = id;
+    let n = id.__p;
+    let paramsOf = null;
+    while (n) {
+      if (n.__s && !(n.type === 'SwitchStatement' && n.discriminant === c)) {
+        if (isFunction(n) && n.params.includes(c)) paramsOf = n.__s;
+        break;
+      }
+      c = n;
+      n = n.__p;
+    }
+    let b = null;
+    for (let q = n ? n.__s : moduleScope; q; q = q.parent) {
+      const v = q.vars.get(id.name);
+      if (q === paramsOf) { if (v && v.kind === 'param') { b = v; break; } continue; }
+      if (v) { b = v; break; }
+    }
+    id.__b = b;
+    return b;
+  };
+  const isWrite = (id) => {
+    let c = id;
+    let p = c.__p;
+    while (p && (p.type === 'ObjectPattern' || p.type === 'ArrayPattern' || p.type === 'RestElement' || (p.type === 'Property' && p.__p && p.__p.type === 'ObjectPattern') || (p.type === 'AssignmentPattern' && p.left === c))) { c = p; p = p.__p; }
+    if (!p) return false;
+    if (p.type === 'AssignmentExpression' && p.left === c) return true;
+    if (p.type === 'UpdateExpression') return true;
+    if ((p.type === 'ForInStatement' || p.type === 'ForOfStatement') && p.left === c) return true;
+    return false;
+  };
+  // The identifiers named <n> in every statement that holds one, in source order (the whole-module index).
+  const named = (n) => { const out = []; for (const i of idx.names.get(n) || []) for (const id of mat(i).byName.get(n) || []) out.push(id); return out; };
+  const refsOf = (b) => {
+    if (refCache.has(b)) return refCache.get(b);
+    const ids = b.scope === moduleScope ? named(b.name) : (b.rec && b.rec.byName.get(b.name)) || [];
+    const out = ids.filter((id) => isRefPosition(id) && resolve(id) === b);
+    refCache.set(b, out);
+    return out;
+  };
+  info.refs = { get: refsOf };
+  info.bindingOf = {
+    get: (id) => (id.__decl && !isRefPosition(id) ? id.__decl : isRefPosition(id) ? resolve(id) : undefined),
+    has: (id) => !!id.__decl || isRefPosition(id),
+  };
+  Object.defineProperty(info, 'directEval', {
+    get() { return named('eval').some((id) => isRefPosition(id) && resolve(id) === null && id.__p.type === 'CallExpression' && id.__p.callee === id); },
+  });
+  // The top-level statement whose span holds <offset> (statements do not overlap), materialised.
+  info.topAt = (offset) => {
+    let lo = 0;
+    let hi = idx.starts.length - 1;
+    while (lo <= hi) {
+      const m = (lo + hi) >> 1;
+      if (offset < idx.starts[m]) hi = m - 1;
+      else if (offset >= idx.ends[m]) lo = m + 1;
+      else return mat(m).node;
+    }
+    return null;
+  };
+  // Every node of every statement holding an `import(..)`, in source order (dynamicRefs' whole-module walk).
+  info.eachDynamic = (fn) => { for (const i of idx.dynamic) walkNodes(mat(i).node, fn); };
+  return info;
+}
+
+// A verdict's modules: one state per source text for the whole verdict, shared by both sides.
+function moduleInfo(store, name, shared) {
+  if (process.env.INERT_ANALYSIS === 'whole') return moduleInfoWhole(store, name);
+  const text = store.text(name);
+  const key = sha(text);
+  let st = shared.states.get(key);
+  if (!st) {
+    if (shared.stats) shared.stats.states.set(key, (shared.stats.states.get(key) || 0) + 1);
+    st = partialState(text, indexFor(key, text, name), name, key, shared.stats);
+    shared.states.set(key, st);
+  }
+  return Object.assign(Object.create(st), { name, store });
+}
+
 // The statement a top-level definition write sits in, when it sits at module top level.
 function topStatement(node, ast) {
   let c = node;
@@ -545,12 +945,12 @@ function topStatement(node, ast) {
 // A side: one build, with module resolution across its store.
 
 class Side {
-  constructor(store, tag) { this.store = store; this.tag = tag; this.read = new Set(); this.code = new Set(); this.mods = new Map(); }
+  constructor(store, tag, shared) { this.store = store; this.tag = tag; this.shared = shared; this.read = new Set(); this.code = new Set(); this.mods = new Map(); }
   // One analysed module per name for the whole verdict: bindings and references are compared by object
   // identity, so a module must never be re-parsed mid-verdict (the shared cache below may evict).
   mod(name) {
     this.read.add(name);
-    if (!this.mods.has(name)) this.mods.set(name, moduleInfo(this.store, name));
+    if (!this.mods.has(name)) this.mods.set(name, moduleInfo(this.store, name, this.shared));
     return this.mods.get(name);
   }
   // The binding an identifier node resolves to, followed through imports to its definition.
@@ -645,7 +1045,7 @@ class Side {
   // use of a dynamic import of a module that exports a name of interest is UNRESOLVED.
   dynamicRefs(im, target, names, seen) {
     const out = [];
-    walkNodes(im.ast, (n) => {
+    (im.eachDynamic || ((fn) => walkNodes(im.ast, fn)))((n) => {
       if (n.type !== 'ImportExpression' || n.source.type !== 'Literal' || n.source.value !== target) return;
       const aw = n.__p;
       const decl = aw && aw.type === 'AwaitExpression' ? aw.__p : null;
@@ -686,6 +1086,12 @@ function definitionsOf(def) {
 // Role resolution (the v5 lib's anchors, by AST and scope instead of text offsets).
 
 function topFunctionAt(mi, offset, what) {
+  if (mi.topAt) {
+    const st = mi.topAt(offset);
+    const fn = st && (st.type === 'ExportNamedDeclaration' && st.declaration ? st.declaration : st);
+    if (fn && fn.type === 'FunctionDeclaration' && fn.start <= offset && offset < fn.end) return fn;
+    throw new Unresolved(`${what}: the anchor in ${mi.name} is not inside a top-level function declaration`);
+  }
   for (const st of mi.ast.body) {
     const fn = st.type === 'ExportNamedDeclaration' && st.declaration ? st.declaration : st;
     if (fn.type === 'FunctionDeclaration' && fn.start <= offset && offset < fn.end) return fn;
@@ -697,8 +1103,7 @@ function findAnchor(side, needle, what) {
   const hits = [];
   for (const name of side.store.order) {
     if (side.store.kind === 'binary') {
-      const m = side.store.tables[0].mods.get(name);
-      if (m.source.indexOf(needle) < 0) continue;
+      if (side.store.sourceOf(name).indexOf(needle) < 0) continue;
     } else if (side.store.kind === 'fixture') {
       let t;
       try { t = side.store.text(name); } catch (e) { if (e.uncaptured) continue; throw e; }
@@ -728,7 +1133,7 @@ function resolveRoles(side) {
   const aliasHits = [];
   for (const name of side.store.order) {
     let t;
-    if (side.store.kind === 'binary') { const m = side.store.tables[0].mods.get(name); if (m.source.indexOf('.hookMatcherFamilyNames?.(') < 0) continue; t = null; }
+    if (side.store.kind === 'binary') { if (side.store.sourceOf(name).indexOf('.hookMatcherFamilyNames?.(') < 0) continue; t = null; }
     else { try { t = side.store.text(name); } catch (e) { if (e.uncaptured) continue; throw e; } if (!t.includes('.hookMatcherFamilyNames?.(')) continue; }
     const mi = side.mod(name);
     for (const m of mi.text.matchAll(ALIAS_RE)) aliasHits.push({ mi, offset: m.index });
@@ -1478,15 +1883,27 @@ function byteChecks(side, cmp) {
 // ---------------------------------------------------------------------------------------------
 // Verdict.
 
+// INERT_STATS=1: after each verdict, one stderr line counting module states and statement parses per verdict;
+// `dup` counts any made twice (the analysed-once-per-verdict invariant; the inert probe's identity cell reads it).
 function verdict(oldPath, newPath) {
+  const shared = { states: new Map(), stats: process.env.INERT_STATS ? { states: new Map(), parses: new Map() } : null };
+  try { return verdictIn(shared, oldPath, newPath); } finally {
+    if (shared.stats) {
+      const dup = (m) => [...m.values()].filter((c) => c > 1).length;
+      process.stderr.write(`STATS states ${shared.stats.states.size} dup ${dup(shared.stats.states)} parses ${shared.stats.parses.size} dup ${dup(shared.stats.parses)}\n`);
+    }
+  }
+}
+
+function verdictIn(shared, oldPath, newPath) {
   const lines = [`cert ${CERT}`, `old ${oldPath}`, `new ${newPath}`];
   let cmp = null;
   let nRolesKept = null;
   let o = null;
   let n = null;
   try {
-    o = new Side(openStore(oldPath), 'old');
-    n = new Side(openStore(newPath), 'new');
+    o = new Side(openStore(oldPath), 'old', shared);
+    n = new Side(openStore(newPath), 'new', shared);
     const or = resolveRoles(o);
     const nr = resolveRoles(n);
     nRolesKept = nr;
@@ -1565,7 +1982,7 @@ function capture(binary, build, outdir) {
   }
   const importers = {};
   for (const [k, v] of store.importerIdx) importers[k] = v;
-  const j = { format: FIXTURE_FORMAT, build, binarySha256: sha(fs.readFileSync(binary)), captured: new Date().toISOString().slice(0, 10), tableFlags: store.tables.map((t) => t.flags), order: store.order, modules, importers };
+  const j = { format: FIXTURE_FORMAT, build, binarySha256: shaFile(binary), captured: new Date().toISOString().slice(0, 10), tableFlags: store.tables.map((t) => t.flags), order: store.order, modules, importers };
   fs.writeFileSync(path.join(outdir, 'modules.json'), JSON.stringify(j) + '\n');
   return { written: i };
 }
@@ -1610,4 +2027,4 @@ function main(argv) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { verdict, Unresolved, FastParser, acorn };
+module.exports = { verdict, openStore, Unresolved, FastParser, acorn };

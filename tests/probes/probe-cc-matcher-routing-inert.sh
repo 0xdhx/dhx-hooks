@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-cc-matcher-routing-inert.sh
-# SUITE_TIMEOUT: 600  (83 s measured at load ~50 with one batch worker; headroom for a 2-vCPU CI runner; see MEMORY below)
+# SUITE_TIMEOUT: 600  (108 s at load ~3, 2026-10-21, 53 cells incl. the A2 oracle batch; was 83 s at load ~50 with 46; headroom for a 2-vCPU CI runner; see MEMORY below)
 #
 # SAFE_FOR_LIVE: yes   (reads the committed fixtures and config/cc-matcher-routing.tsv; writes only under
 #   its own mktemp dir — mutated fixture copies, a scratch ledger, a synthetic versions dir)
@@ -17,7 +17,9 @@
 #    catalogued rewrite proved; every negative cell must read NOT harmless (exit 1, its hunk
 #    named) or cannot-decide (exit 2), never harmless. Fail-closed is the property under test: a
 #    wrong "not harmless" costs one hooks session, a wrong "harmless" lets BASH_MATCHER_FILTER
-#    diverge from CC's routing silently.
+#    diverge from CC's routing silently. The verdict analyses only the statements it reads (partial
+#    analysis); A2 runs every pair again through the whole-module analysis and requires identical output,
+#    and the identity cell requires each module state and statement to be analysed once per verdict.
 # 2. Backs: docs/decisions.md 2026-10-20 row "Matcher-routing inert verdict" (operator rulings F1-F5
 #    plus the boundary correction, evidence reports/2026-10-20-presteer-matcher-inert-verdict-evidence/),
 #    and docs/prompts/done/2026-10-20-matcher-fingerprint-auto-record-inert-changes-prompt.md's
@@ -43,10 +45,21 @@ LEDGER="$REPO/config/cc-matcher-routing.tsv"
 # group). Every node process this probe starts gets a V8 heap cap, so a runaway aborts instead of starving
 # the machine; at most MAXJOBS mutant builders run at once; the verdicts run in WORKERS processes (one by
 # default) and section C runs its record cells one at a time. The cap bounds the heap, not Buffers.
-# Measured 2026-10-21 under a 6 GiB hard cgroup cap: peak 2,125 MiB for the whole process tree (memory.peak),
-# no OOM kill, 46/0 in 83 s at load average ~50 (four workers had reached ~9.5 GiB).
-INERT_HEAP_MB="${INERT_HEAP_MB:-2048}"
-export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$INERT_HEAP_MB"
+# Caps per workload (docs/decisions.md 2026-10-21 inert-verdict memory row), each about twice its lowest
+# passing cap, measured alone 2026-10-21: parser parity 384 -> 768, verdict worker 128 -> 384, whole-module
+# oracle 768 -> 1536, record runs 128 -> 384 (MiB; the two small ones 3x, since mutant builders and bundling
+# share the verdict default). Whole run under a 6 GiB hard cgroup cap: peak 1,744 MiB (memory.peak), 53/0,
+# 108 s; the oracle batch sets that peak. Before the partial analysis: 2,129 MiB at a 2 GiB cap, 46/0.
+# One V8 heap cap per workload (operator ruling F4, 2026-10-21): the parser-parity cell (whole stock-acorn trees of
+# 5 MB modules), the verdict worker and mutant builders (partial analysis), the whole-module oracle batch, and the
+# section C record runs. INERT_HEAP_MB, when set, overrides every one of them.
+HEAP_PARITY="${INERT_HEAP_MB:-${INERT_PARITY_HEAP_MB:-768}}"
+HEAP_VERDICT="${INERT_HEAP_MB:-${INERT_VERDICT_HEAP_MB:-384}}"
+HEAP_ORACLE="${INERT_HEAP_MB:-${INERT_ORACLE_HEAP_MB:-1536}}"
+HEAP_RECORD="${INERT_HEAP_MB:-${INERT_RECORD_HEAP_MB:-384}}"
+NODE_OPTIONS_BASE="${NODE_OPTIONS:-}"
+export NODE_OPTIONS="${NODE_OPTIONS_BASE:+$NODE_OPTIONS_BASE }--max-old-space-size=$HEAP_VERDICT"  # the default: any node not named below
+capped() { local mb=$1; shift; NODE_OPTIONS="${NODE_OPTIONS_BASE:+$NODE_OPTIONS_BASE }--max-old-space-size=$mb" "$@"; }
 WORKERS="${INERT_WORKERS:-1}"
 MAXJOBS=4
 throttle() { while [ "$(jobs -rp | wc -l)" -ge "$MAXJOBS" ]; do wait -n; done; }
@@ -78,7 +91,7 @@ done
 # The lib parses with an acorn extension that swaps acorn's quadratic Array.indexOf name bookkeeping for
 # Sets. It must change speed only: identical ASTs to stock acorn on the fixtures' modules (every module
 # under 1 MB, plus 2.1.302's 5 MB cluster module) and the same redeclaration / export errors.
-eqout=$(node -e '
+eqout=$(capped "$HEAP_PARITY" node -e '
 const { FastParser, acorn } = require(process.argv[1]); const zlib = require("zlib"), fs = require("fs"), path = require("path");
 const opt = { ecmaVersion: "latest", sourceType: "module" }; const crypto = require("crypto");
 // One tree at a time: each AST is serialized, hashed and dropped before the other is built.
@@ -101,6 +114,7 @@ grep -qE '^compared [1-9][0-9]* modules and 7 error cases; differ 0$' <<<"$eqout
 #           hashes are re-recorded, as a vendor build would carry them
 #   append: [{mod, text}]                         appended to that module (same hash handling)
 #   add:    [{name, text}]                        a new module (both tables agree, non-zero hash)
+#   importer: [{of, module, links}]               a captured importer entry for module <of> (with `add`)
 #   meta:   [{mod, table, key, value}]            one metadata field of one table
 #   tamper: {mod, find, replace}                  text changed WITHOUT re-recording its hash
 cat >"$TMP/mutate.js" <<'JS'
@@ -125,6 +139,7 @@ for (const e of spec.add || []) {
   j.importers[e.name] = [];
   fs.writeFileSync(path.join(out, file), zlib.gzipSync(Buffer.from(e.text, 'utf8')));
 }
+for (const e of spec.importer || []) j.importers[find(e.of)].push({ module: e.module, links: e.links });
 for (const e of spec.meta || []) j.modules[find(e.mod)].meta[e.table][e.key] = e.value;
 if (spec.tamper) { const n = find(spec.tamper.mod); write(n, once(read(n), spec.tamper.find, spec.tamper.replace, n), false); }
 fs.writeFileSync(jf, JSON.stringify(j));
@@ -139,7 +154,7 @@ mut() {
 }
 pair() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$PAIRS"; }
 mkdir -p "$TMP/m" "$TMP/mstat"
-MUTANTS=23
+MUTANTS=28
 
 # --- the controls ----------------------------------------------------------------------------
 pair NULL302 "$FX/2.1.302" "$FX/2.1.302"
@@ -218,6 +233,29 @@ throttle
 mut R3NEG_NEW 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"e.tool_input:void 0))(s)||!1}","replace":"e.tool_input:(s=void 0)))(s)||!1}"}]}' &
 throttle
 pair R3NEG "$TMP/m/R3NEG_OLD" "$TMP/m/R3NEG_NEW"
+# --- the pairing is one-to-one (no cell exercised it before 2026-10-21: three "bijection off" mutants stayed green) ---
+# LOCALSWAP: the router's `S.includes(e)` reads `w` instead, a different local already paired with its own.
+mut LOCALSWAP 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"if(S!==void 0)return S.includes(e)||!1","replace":"if(S!==void 0)return w.includes(e)||!1"}]}' &
+throttle
+pair LOCALSWAP "$FX/2.1.302" "$TMP/m/LOCALSWAP"
+# DEFSWAP: the router's `P2(e,s)` call becomes `vne(e,s)`, a definition already paired with its own.
+mut DEFSWAP 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"for(let K of P2(e,s))","replace":"for(let K of vne(e,s))"}]}' &
+throttle
+pair DEFSWAP "$FX/2.1.302" "$TMP/m/DEFSWAP"
+# --- partial analysis (docs/decisions.md 2026-10-21 inert-verdict memory row): the pre-steer pass's two cases ---
+# DECLW: a top-level statement that declares the table it writes (`var` hoists it to module level), so the
+# table's name is not a FREE name of that statement; an index of free names only would never look there.
+mut DECLW_OLD 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfor(var qFt;!1;)qFt.Bash;\n"}]}' &
+throttle
+mut DECLW_NEW 2.1.304 '{"append":[{"mod":"chunk-rncrmfyt.js","text":"\nfor(var qFt;!1;)qFt.Bash={};\n"}]}' &
+throttle
+pair DECLW "$TMP/m/DECLW_OLD" "$TMP/m/DECLW_NEW"
+# DYNSCOPE: two functions in one new importer each destructure the exported closure literal f$r into `t` from a
+# dynamic import; the second writes it. The dedup key carries the binding's scope id, so ids counted per
+# statement instead of per module would collide and skip the write.
+mut DYNSCOPE 2.1.304 '{"add":[{"name":"/$bunfs/root/chunk-zzdyn.js","text":"async function zzA(){const{f$r:t}=await import(\"/$bunfs/root/chunk-hpxmdpf2.js\");return t.length}\nasync function zzB(){const{f$r:t}=await import(\"/$bunfs/root/chunk-hpxmdpf2.js\");t.x=1}\nexport{zzA,zzB};\n"}],"importer":[{"of":"chunk-hpxmdpf2.js","module":"/$bunfs/root/chunk-zzdyn.js","links":{"imports":[],"namespace":false,"reexports":[],"star":false,"dynamic":2}}]}' &
+throttle
+pair DYNSCOPE "$FX/2.1.304" "$TMP/m/DYNSCOPE"
 # --- bytes (F5) ------------------------------------------------------------------------------
 mut COPIES 2.1.302 '{"meta":[{"mod":"chunk-8242685m.js","table":1,"key":"bc","value":"0000"}]}' &
 throttle
@@ -246,7 +284,7 @@ awk -v d="$TMP" -v w="$WORKERS" '{print > (d "/pairs-" (NR % w) ".tsv")}' "$PAIR
 pids=()
 for k in $(seq 0 $((WORKERS - 1))); do
   [ -s "$TMP/pairs-$k.tsv" ] || continue
-  node "$LIB" --batch "$TMP/pairs-$k.tsv" >"$TMP/batch-$k.out" 2>"$TMP/batch-$k.err" &
+  INERT_STATS=1 node "$LIB" --batch "$TMP/pairs-$k.tsv" >"$TMP/batch-$k.out" 2>"$TMP/batch-$k.err" &
   pids+=("$!:$k")
 done
 brc=0; berr=""
@@ -293,10 +331,28 @@ expect COPIES 1 '^HUNK bytes .*differ in bc' "the two embedded tables disagreein
 expect ZEROHASH 1 '^HUNK bytes .*zeroed per-module source hash' "a zeroed per-module source hash reads not harmless"
 expect TAMPER 2 '^UNRESOLVED .*does not match the source hash' "a fixture whose text no longer matches its recorded hash reads cannot-decide"
 expect ABSENT 2 '^UNRESOLVED unreadable input' "an absent old build reads cannot-decide"
+expect LOCALSWAP 1 '^HUNK .*a local reference is rebound' "a local reference re-pointed at another local, itself already paired, reads not harmless"
+expect DEFSWAP 1 '^HUNK .*rebound: old .*P2' "a call re-pointed at a definition already paired with another reads not harmless"
+expect DECLW 1 '^HUNK effects .*qFt.*a member of it is assigned' "a table written by a top-level statement that also declares it reads not harmless"
+expect DYNSCOPE 1 '^HUNK effects .*f\$r.*a member of it is assigned' "the second of two functions destructuring the same name from a dynamic import, writing it, reads not harmless"
 # No negative cell may ever read harmless — said once more as a sweep, so a cell added later without
 # its own expect line is still covered.
 harmless=$(awk '/^=== /{c=$2} /^VERDICT harmless$/{print c}' "$TMP/batch.out" | grep -vxE 'NULL302|NULL304|POS|R2POS' | tr '\n' ' ')
 [ -z "$harmless" ] && ok "sweep: only the NULL and positive cells read harmless" || bad "sweep: negative cell(s) read harmless: $harmless"
+# Analysed once per verdict: each verdict's STATS line (stderr, INERT_STATS=1) counts module states and statement
+# parses made twice; both must be 0, on every pair.
+stats=$(cat "$TMP"/batch-*.err 2>/dev/null | grep '^STATS ')
+nst=$(grep -c . <<<"$stats"); ndup=$(grep -vcE '^STATS states [0-9]+ dup 0 parses [0-9]+ dup 0$' <<<"$stats")
+[ "$nst" = "$npairs" ] && [ "$ndup" = 0 ] && [ "$(grep -cE '^STATS states [1-9]' <<<"$stats")" -gt 0 ] \
+  && ok "identity: every one of $nst verdicts analysed each module state and each statement once ($(awk '{s+=$7} END{print s}' <<<"$stats") statement parses in all)" \
+  || { bad "identity: $nst STATS line(s) for $npairs pair(s), $ndup with a duplicate:"; grep -vE 'dup 0 parses [0-9]+ dup 0$' <<<"$stats" | head -4 | sed 's/^/     | /'; }
+
+echo "--- A2. the whole-module analysis gives the same verdicts (the partial engine's oracle) ---"
+capped "$HEAP_ORACLE" env INERT_ANALYSIS=whole node "$LIB" --batch "$PAIRS" >"$TMP/oracle.out" 2>"$TMP/oracle.err"; orc=$?
+byblock() { awk '/^=== /{l=$2} {print l "\t" $0}' "$1" | sort -s -t "$(printf '\t')" -k1,1; }
+if [ "$orc" = 0 ] && [ "$(grep -c '^=== ' "$TMP/oracle.out")" = "$npairs" ] && cmp -s <(byblock "$TMP/oracle.out") <(byblock "$TMP/batch.out"); then
+  ok "A2 every one of $npairs pairs reads byte-identically under the whole-module analysis (INERT_ANALYSIS=whole)"
+else bad "A2 oracle rc=$orc; first differing lines (whole <, partial >):"; diff <(byblock "$TMP/oracle.out") <(byblock "$TMP/batch.out") | head -8 | cut -c1-220 | sed 's/^/     | /'; fi
 
 echo "--- B. fixtures reproduce the v5 ledger ---"
 for v in 2.1.301 2.1.302 2.1.304; do
@@ -311,7 +367,7 @@ echo "--- C. --record-if-inert end to end (synthetic versions dirs + scratch led
 cut_ledger() { awk -F'\t' '/^#/ || $1=="version" {print; next} $5==5 {print}' "$LEDGER" \
   | awk -F'\t' -v top="$1" 'BEGIN{split(top,t,".")} /^#/ || $1=="version" {print; next} {split($1,a,"."); if (a[1]*1e6+a[2]*1e3+a[3] <= t[1]*1e6+t[2]*1e3+t[3]) print}' >"$2"; }
 # recbg writes output and rc to files, read back by recget (it ran in the background before 2026-10-21).
-recbg() { CC_VERSIONS_DIR="$2" CC_MRF_LEDGER="$3" bash "$FPPROBE" --record-if-inert >"$TMP/rec-$1.out" 2>&1; echo $? >"$TMP/rec-$1.rc"; }
+recbg() { CC_VERSIONS_DIR="$2" CC_MRF_LEDGER="$3" capped "$HEAP_RECORD" bash "$FPPROBE" --record-if-inert >"$TMP/rec-$1.out" 2>&1; echo $? >"$TMP/rec-$1.rc"; }
 recget() { R_OUT=$(cat "$TMP/rec-$1.out" 2>/dev/null); R_RC=$(cat "$TMP/rec-$1.rc" 2>/dev/null); }
 mkdir -p "$TMP/v1" "$TMP/v2" "$TMP/v3" "$TMP/v4" "$TMP/v5"
 ln -s "$FX/2.1.301" "$TMP/v1/2.1.301"; ln -s "$FX/2.1.302" "$TMP/v1/2.1.302"

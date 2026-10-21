@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-cc-matcher-routing-fingerprint.sh
-# SUITE_TIMEOUT: 90  (62 cells: 25 s standalone at load ~40, 2026-10-21; 59 cells 15.8 s at load ~23, 2026-10-16; red in the hermetic tier at load 50-60 under the 30 s default)
+# SUITE_TIMEOUT: 180  (63 cells: 38 s standalone at load ~12, 2026-10-21, section F reading each installed build twice; 62 cells 25 s at load ~40; 59 cells 15.8 s at load ~23, 2026-10-16; red in the hermetic tier at load 50-60 under the 30 s default)
 #
 # SAFE_FOR_LIVE: yes   (reads ~/.local/share/claude/versions/* as bytes, never executes them;
 #   hermetic cells run on the committed fixture and mktemp copies; --record appends one row to
@@ -59,6 +59,9 @@
 #            automatic row is never mistaken for a hand-reviewed `--record`.)
 #            Test seam: a CC_VERSIONS_DIR entry may be a fixture directory written by the inert
 #            lib's --capture; it is fingerprinted through that lib's --bundle.
+#    Section F (docs/decisions.md 2026-10-21 inert-verdict memory row) checks the inert lib's positional
+#    binary loader against its whole-file loader on every installed build: the lib reads real binaries
+#    only here and in --record-if-inert, so this live probe, not the fixture-only inert probe, owns it.
 #
 # WHAT IT DOES NOT CLAIM: it resolves the cluster from literal anchors (see the lib's header).
 # A routing change made OUTSIDE the cluster — a new caller that bypasses it, a widening applied
@@ -598,6 +601,32 @@ grep -qF '...y.hookMatcherFamilyNames' "$TMP/recv.js" && ! grep -qF '...h.hookMa
   && [ "$LV_RC" = 0 ] && grep -q '^OK   9.9.9: routing cluster matches the latest recorded build 2.1.281' <<<"$LV_OUT" \
   && ok "D7 receiver-identifier rename alone (locals g->h, h->y; \`...h.\` -> \`...y.\`, the 2.1.295 shape): NOT changed" \
   || { bad "D7 rc=$LV_RC (child output below)"; sed "s/^/     | /" <<<"$LV_OUT"; }
+
+echo "--- F. the inert lib's positional binary loader equals its whole-file loader, on the installed builds ---"
+# docs/decisions.md 2026-10-21 inert-verdict memory row: the lib reads a binary by position instead of holding it.
+# Oracle: the same table logic over a whole-file Buffer (INERT_LOADER=whole). Compared: each build's tables, module
+# order, every module's metadata (both tables) and text; the newest build's self-verdict and the importer index it
+# built (the anchor and importer scans); the verdict between the two newest builds.
+mapfile -t FB < <(for v in $(installed); do [ -f "$VERSIONS_DIR/$v" ] && echo "$VERSIONS_DIR/$v"; done)
+if [ "${#FB[@]}" = 0 ]; then echo "SKIP F no installed binary build; nothing observed"; else
+  fout=$(node -e '
+const lib = require(process.argv[1]); const crypto = require("crypto");
+const H = (s) => crypto.createHash("sha256").update(s).digest("hex"); const builds = process.argv.slice(2);
+const under = (mode, f) => { process.env.INERT_LOADER = mode; try { return f(); } finally { delete process.env.INERT_LOADER; } };
+const store = (file) => { const st = lib.openStore(file); const p = [st.kind, st.tables.length, st.tables.map((t) => t.flags).join(","), H(st.order.join("\n"))];
+  for (const name of new Set(st.order)) p.push(name + " " + H(JSON.stringify(st.metas(name))) + " " + H(st.text(name))); return H(p.join("\n")) + " " + st.order.length; };
+const self = (file) => { const r = lib.verdict(file, file); return H(r.lines.join("\n") + JSON.stringify(r.n ? [...r.n.store.importerIdx] : null)) + " exit " + r.code; };
+const pair = (a, b) => { const r = lib.verdict(a, b); return H(r.lines.join("\n")) + " exit " + r.code; };
+const cmp = (what, f) => { const a = under("whole", f), b = under("positional", f); console.log((a === b ? "SAME " : "DIFF ") + what + " " + b + (a === b ? "" : " vs whole " + a)); };
+for (const b of builds) cmp("store " + b.split("/").pop(), () => store(b));
+const nb = builds[builds.length - 1]; cmp("self " + nb.split("/").pop(), () => self(nb));
+if (builds.length > 1) { const pb = builds[builds.length - 2]; cmp("pair " + pb.split("/").pop() + ">" + nb.split("/").pop(), () => pair(pb, nb)); }
+' "$INERT" "${FB[@]}" 2>&1); frc=$?
+  nsame=$(grep -c '^SAME ' <<<"$fout"); nwant=$(( ${#FB[@]} + 1 + (${#FB[@]} > 1 ? 1 : 0) ))
+  [ "$frc" = 0 ] && [ "$nsame" = "$nwant" ] && ! grep -q '^DIFF ' <<<"$fout" \
+    && ok "F1 positional loader = whole-file loader: $nsame/$nwant comparisons identical ($(grep -o '^SAME [a-z]* [^ ]*' <<<"$fout" | cut -d' ' -f2,3 | tr '\n' ';'))" \
+    || { bad "F1 rc=$frc, $nsame of $nwant comparisons identical:"; sed 's/^/     | /' <<<"$fout" | cut -c1-200 | head -10; }
+fi
 fi
 
 echo "--- C. installed builds vs the ledger ---"
