@@ -11,6 +11,8 @@
 # correctly, so the verifier is what this pins — hermetically, against fabricated run dirs under a
 # mktemp DHX_NULREPRO_ROOT. It never arms a writer, starts a unit, or reads the live registry; the
 # one live read is `journalctl -b <fake id>`, which finds nothing for a boot id that never existed.
+# The syslog fallback that a missing journal triggers reads only fabricated files
+# (DHX_NULREPRO_SYSLOGS), never /var/log.
 # Invariant 8 runs one writer loop in-process for 1-2 s, against a PATH `sync` stub (no real sync).
 #
 # Invariants:
@@ -27,6 +29,14 @@
 #   7. arm refuses an unknown arm name (exit 1) before it touches systemd or creates a run dir.
 #   8. the detach arm's writer appends each row, then launches `sync -d <its log>` once per row,
 #      detached (the stub's session id is its own pid).
+#   9. a row's seconds and milliseconds come from one clock read: a pinned .9995 and .002 across a
+#      second boundary stamp :57.999Z and :58.002Z (two separate reads once stamped :57.002Z).
+#  10. with no journal for the armed boot, verify reads how it ended from syslog: the first
+#      `kernel: Linux version` after the run's last row starts the next boot, an earlier one is
+#      ignored, the tail before the next boot's lines is classified (orderly stop / completed
+#      poweroff / no stop sequence) and rsyslog's own NUL run there is counted — plain and .gz.
+#  11. a syslog file last written before the run's last row is not read.
+#  12. the fallback names a missing syslog rather than failing: verify still reports the arms.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -52,7 +62,7 @@ mkrun() {  # <out-var> <name> <boot_id> -> sets <out-var> to a run dir with clea
   done
   printf -v "$1" '%s' "$run_dir"
 }
-verify() { DHX_NULREPRO_ROOT="$ROOT" bash "$H" verify "$@" > "$ROOT/v.out" 2>&1; echo $?; }
+verify() { DHX_NULREPRO_ROOT="$ROOT" DHX_NULREPRO_SYSLOGS="${SYSLOGS-}" bash "$H" verify "$@" > "$ROOT/v.out" 2>&1; echo $?; }
 
 FAKE_BOOT="00000000-0000-4000-8000-000000000001"
 CUR_BOOT="$(cat /proc/sys/kernel/random/boot_id)"
@@ -127,6 +137,55 @@ n_rows=$(wc -l < "$W/detach.log"); n_sync=$( [ -s "$SLOG" ] && wc -l < "$SLOG" |
 [ "$(cut -f3 "$SLOG" | sort -u)" = "-d $W/detach.log" ] && ok || bad "detach writer: sync argv: $(cut -f3 "$SLOG" | sort -u)"
 [ "$(awk -F'\t' '$1!=$2' "$SLOG" | wc -l)" -eq 0 ] && ok || bad "detach writer: a sync was not in its own session: $(cat "$SLOG")"
 grep -q $'\tdetach\ttick\t' "$W/detach.log" && ok || bad "detach writer: rows not tagged detach"
+
+# 9. one clock read per row stamp
+want_s="$(date -u -d @1759736637 +%Y-%m-%dT%H:%M:%S)"; want_n="$(date -u -d @1759736638 +%Y-%m-%dT%H:%M:%S)"
+[ "$(bash "$H" __row plain tick 1 1759736637.9995 | cut -f1)" = "$want_s.999Z" ] && ok || bad "row stamp .9995: $(bash "$H" __row plain tick 1 1759736637.9995 | cut -f1), want $want_s.999Z"
+[ "$(bash "$H" __row plain tick 1 1759736638.002 | cut -f1)" = "$want_n.002Z" ] && ok || bad "row stamp .002: $(bash "$H" __row plain tick 1 1759736638.002 | cut -f1), want $want_n.002Z"
+[ "$(bash "$H" __row plain tick 1 1759736638.002 | wc -c)" -eq 64 ] && ok || bad "pinned row is not 64 bytes"
+
+# 10. syslog fallback. The run's rows are stamped 2026-10-02T00:00:00.000Z; the syslog is in -05:00.
+mksys() {  # <file> <orderly|complete|abrupt> <nul-bytes>: an older boot line, the armed boot's tail, the next boot
+  { printf '2026-10-01T18:00:00.000000-05:00 h kernel: Linux version 6.6.0 (an EARLIER boot: before the run)\n'
+    printf '2026-10-01T18:59:59.500000-05:00 h app[9]: ordinary line\n'
+    case $2 in
+      orderly)  printf '2026-10-01T19:00:01.000000-05:00 h systemd[1]: Stopping foo.service - Foo...\n' ;;
+      complete) printf '2026-10-01T19:00:00.500000-05:00 h systemd[1]: Reached target poweroff.target\n'
+                printf '2026-10-01T19:00:01.000000-05:00 h systemd[1]: Shutting down.\n' ;;
+      abrupt)   printf '2026-10-01T19:00:01.000000-05:00 h app[9]: still running\n' ;;
+    esac
+    head -c "$3" /dev/zero
+    printf '2026-10-01T19:05:00.000100-05:00 h systemd[1]: Starting early.service\n'
+    printf '2026-10-01T19:05:00.000200-05:00 h kernel: Linux version 6.6.0\n'
+    printf '2026-10-01T19:05:01.000000-05:00 h app[3]: next boot\n'; } > "$1"
+}
+d=""; mkrun d sysrun "$FAKE_BOOT"
+[[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: syslog run dir"; exit 1; }
+mksys "$ROOT/sl.orderly" orderly 200
+rc="$(SYSLOGS="$ROOT/sl.orderly" verify "$d")"
+grep -q 'syslog sl.orderly: orderly systemd stop, VM gone before poweroff completed, last entry 2026-10-02T00:00:01.000Z, then 200 NUL bytes (its own tail zero-filled); next boot 2026-10-02T00:05:00.000Z' "$ROOT/v.out" \
+  && ok || bad "syslog orderly: $(grep 'armed boot ended' "$ROOT/v.out")"
+mksys "$ROOT/sl.complete" complete 0; gzip -f "$ROOT/sl.complete"
+rc="$(SYSLOGS="$ROOT/sl.complete.gz" verify "$d")"
+grep -q 'syslog sl.complete.gz: systemd poweroff completed, last entry 2026-10-02T00:00:01.000Z; next boot' "$ROOT/v.out" \
+  && ok || bad "syslog completed (gz): $(grep 'armed boot ended' "$ROOT/v.out")"
+mksys "$ROOT/sl.abrupt" abrupt 64
+rc="$(SYSLOGS="$ROOT/sl.abrupt" verify "$d")"
+grep -q 'syslog sl.abrupt: no stop sequence in the tail (abrupt?), last entry 2026-10-02T00:00:01.000Z, then 64 NUL bytes' "$ROOT/v.out" \
+  && ok || bad "syslog abrupt: $(grep 'armed boot ended' "$ROOT/v.out")"
+[ "$rc" -eq 0 ] && ok || bad "syslog fallback changed verify's rc: $rc, want 0 (both arms clean)"
+
+# 11. a syslog last written before the run's last row is skipped
+mksys "$ROOT/sl.old" orderly 200; touch -d '2026-10-01T12:00:00Z' "$ROOT/sl.old"
+rc="$(SYSLOGS="$ROOT/sl.old" verify "$d")"
+grep -q 'syslog: no later boot found in any file written after the run' "$ROOT/v.out" \
+  && ok || bad "stale syslog read: $(grep 'armed boot ended' "$ROOT/v.out")"
+
+# 12. a missing syslog is named, and the arms are still reported
+rc="$(SYSLOGS="$ROOT/no-such-syslog" verify "$d")"
+grep -q 'armed boot ended: unknown in journal (no journal for boot); syslog: no later boot found' "$ROOT/v.out" \
+  && ok || bad "missing syslog: $(grep 'armed boot ended' "$ROOT/v.out")"
+grep -q 'plain.log .*nul_bytes=0 ' "$ROOT/v.out" && ok || bad "missing syslog: arms not reported: $(cat "$ROOT/v.out")"
 
 echo "probe-nul-zero-fill-repro: $pass passed / $fail failed"
 [ "$fail" -eq 0 ]

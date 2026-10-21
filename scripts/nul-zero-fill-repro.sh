@@ -27,7 +27,8 @@
 # (`arm plain detach`): an inline arm can stretch the shutdown and lend the detached arm time.
 # Fixed-width rows make loss exact: rows lost = NUL bytes / 64.
 # `verify` (run after the next boot) reports, per arm: NUL runs (offset, length, rows), the last
-# intact tick/burst sequence numbers, and whether the armed boot ended in a systemd poweroff.
+# intact tick/burst sequence numbers, and how the armed boot ended: from the journal, or — once the
+# journal has been vacuumed — from rsyslog's files (syslog_end; override: DHX_NULREPRO_SYSLOGS).
 #
 # USAGE (the stop itself is the operator's: it kills every session on the machine, this one too)
 #   bash scripts/nul-zero-fill-repro.sh arm [ARM…]   # starts writers (ARM: plain|fsync|detach), prints the run dir
@@ -50,10 +51,13 @@ die() { printf 'nul-zero-fill-repro: %s\n' "$*" >&2; exit 1; }
 boot_id() { cat /proc/sys/kernel/random/boot_id; }
 
 # One fixed-width row: <iso_ts_ms>\t<arm>\t<kind>\t<seq> padded with '.' to 63 bytes + \n.
+# Seconds and milliseconds come from ONE clock read ($4, default $EPOCHREALTIME): two reads
+# straddling a second boundary stamped a row up to 1 s early (run 20261006T023846Z, burst row 7).
 row() {
-  local arm=$1 kind=$2 seq=$3 ts ms line
-  TZ=UTC0 printf -v ts '%(%Y-%m-%dT%H:%M:%S)T' -1
-  ms=${EPOCHREALTIME#*.}; ms=${ms:0:3}
+  local arm=$1 kind=$2 seq=$3 now=${4:-$EPOCHREALTIME} ts ms line
+  now=${now/,/.}; case $now in *.*) ;; *) now+=.000 ;; esac
+  TZ=UTC0 printf -v ts '%(%Y-%m-%dT%H:%M:%S)T' "${now%.*}"
+  ms=${now#*.}000; ms=${ms:0:3}
   printf -v line '%s.%sZ\t%s\t%s\t%08d\t' "$ts" "$ms" "$arm" "$kind" "$seq"
   while [ ${#line} -lt $((ROW - 1)) ]; do line+='.'; done
   printf '%s\n' "${line:0:$((ROW - 1))}"
@@ -147,15 +151,82 @@ PY
 }
 
 # How the given boot ended, from the journal: "poweroff" if its tail names systemd-poweroff.
+# `boot_end <boot_id> <run_dir>`: with no journal for the boot (vacuumed — the 2026-10-06 stop was
+# read 14 days later, when it was), fall back to syslog_end.
 boot_end() {
   local bid=${1//-/} tail
   tail="$(journalctl -b "$bid" --no-pager -o short-iso 2>/dev/null | tail -8 || true)"
-  [ -n "$tail" ] || { echo "unknown (no journal for boot)"; return; }
+  [ -n "$tail" ] || { echo "unknown in journal (no journal for boot); $(syslog_end "$2")"; return; }
   if grep -q 'systemd-poweroff' <<<"$tail"; then
     echo "systemd poweroff, last entry $(tail -1 <<<"$tail" | cut -d' ' -f1)"
   else
     echo "no poweroff in journal tail (abrupt?), last entry $(tail -1 <<<"$tail" | cut -d' ' -f1)"
   fi
+}
+
+# How the boot that wrote <run_dir> ended, from rsyslog's files (RFC 3339 stamps with an offset):
+# the first `kernel: Linux version` line stamped after the run's last row starts the NEXT boot.
+# rsyslog stamps the next boot's early lines on arrival, so they sit within 2 s of that line: the
+# lines just before them are the armed boot's tail, and a NUL run between the two is rsyslog's own
+# tail lost at the stop. A restart faster than 2 s would blur that edge. Files:
+# $DHX_NULREPRO_SYSLOGS (space-separated), default /var/log/syslog*; files last written before the
+# run's last row are skipped.
+syslog_end() {
+  local files=${DHX_NULREPRO_SYSLOGS-$(echo /var/log/syslog /var/log/syslog.[0-9]*)}
+  # shellcheck disable=SC2086 # the file list is space-separated on purpose
+  python3 -I - "$1" $files <<'PY' 2>/dev/null || echo "syslog: unreadable"
+import datetime as dt, glob, gzip, os, re, sys
+run, files = sys.argv[1], sys.argv[2:]
+def ts(b):
+    m = re.match(rb'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))', b)
+    if not m: return None
+    try: return dt.datetime.fromisoformat(m.group(1).decode().replace('Z', '+00:00')).timestamp()
+    except ValueError: return None
+last = None
+for f in glob.glob(os.path.join(run, '*.log')):
+    for r in open(f, 'rb').read().replace(b'\x00', b'\n').split(b'\n'):
+        t = ts(r)
+        if t is not None and (last is None or t > last): last = t
+if last is None: print('syslog: the run has no intact row to anchor on'); sys.exit()
+files = sorted((f for f in files if os.path.isfile(f) and os.path.getmtime(f) >= last), key=os.path.getmtime)
+NEEDLE, CTX = b'kernel: Linux version', 1 << 16
+for f in files:
+    opener = gzip.open if f.endswith('.gz') else open
+    with opener(f, 'rb') as fh:
+        prev = b''
+        while True:
+            chunk = fh.read(1 << 22)
+            if not chunk: break
+            buf = prev + chunk; pos = 0
+            while (i := buf.find(NEEDLE, pos)) >= 0:
+                pos = i + 1
+                ls = buf.rfind(b'\n', 0, i) + 1
+                B = ts(buf[ls:i].split(b'\x00')[-1])
+                if B is None or B <= last: continue
+                tok = []
+                for raw in buf[max(0, ls - CTX):ls].split(b'\n'):
+                    for p in re.split(rb'(\x00+)', raw):
+                        if p.startswith(b'\x00'): tok.append(len(p))
+                        elif p: tok.append(p)
+                j = len(tok)
+                while j > 0 and isinstance(tok[j - 1], bytes) and (t := ts(tok[j - 1])) is not None and t >= B - 2: j -= 1
+                nul = 0
+                while j > 0 and isinstance(tok[j - 1], int): nul += tok[j - 1]; j -= 1
+                old = [(ts(x), x) for x in tok[:j] if isinstance(x, bytes)]
+                old = [(t, x) for t, x in old if t is not None]
+                when = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')[:-4] + 'Z'
+                if not old: print(f'syslog {os.path.basename(f)}: next boot {when(B)}, armed boot tail not in view'); sys.exit()
+                lt = old[-1][0]; tail = [x for t, x in old if t >= lt - 30]
+                if any(b'Shutting down.' in x or b'Journal stopped' in x for x in tail): kind = 'systemd poweroff completed'
+                elif any(k in x for x in tail for k in (b'systemd[1]: Stopping ', b'Reached target shutdown.target', b'systemd-poweroff')):
+                    kind = 'orderly systemd stop, VM gone before poweroff completed'
+                else: kind = 'no stop sequence in the tail (abrupt?)'
+                print(f'syslog {os.path.basename(f)}: {kind}, last entry {when(lt)}'
+                      + (f', then {nul} NUL bytes (its own tail zero-filled)' if nul else '') + f'; next boot {when(B)}')
+                sys.exit()
+            prev = buf[-CTX:]
+print('syslog: no later boot found in ' + (' '.join(map(os.path.basename, files)) or 'any file written after the run'))
+PY
 }
 
 cmd_verify() {
@@ -172,7 +243,7 @@ cmd_verify() {
       echo "  still the armed boot: no stop has happened yet (writers: $(systemctl --user list-units --no-legend --plain "dhx-nulrepro-$(basename "$d")-*" 2>/dev/null | wc -l) active)"
       continue
     fi
-    echo "  armed boot ended: $(boot_end "$bid")"
+    echo "  armed boot ended: $(boot_end "$bid" "$d")"
     verified=1
     # Runs armed before the `arms` manifest line (2026-10-05) had plain + fsync.
     arms="$(awk -F'\t' '$1=="arms"{print $2}' "$d/manifest.tsv")"
@@ -220,5 +291,6 @@ case "${1:-}" in
   disarm) cmd_disarm ;;
   selftest) cmd_selftest ;;
   __writer) shift; writer "$@" ;;
+  __row) shift; row "$@" ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1 ;;
 esac
