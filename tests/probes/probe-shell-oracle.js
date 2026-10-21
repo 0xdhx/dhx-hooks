@@ -2369,6 +2369,15 @@ async function sandboxSections() {
           ["pc-sw-ctl-trim", "X=$(cat f); bash -c \"${X%/}\"; :", "git --version\n", "rt", "(4) control — a removal operator supplies nothing"],
           ["pc-sw-ctl-err", "X=$(cat f); bash -c \"${X:?}\"; :", "git --version\n", "rt", "(4) control — `${X:?}`'s word is a message, never the value"],
           ["pc-sw-ctl-delete", "X=$(cat f); bash -c \"${X/x}\"; :", "git --version\n", "rt", "(4) control — a deletion with no replacement word"],
+          // (4) A name assigned both a substitution and literal text: which value a command reads is flow the
+          // oracle does not follow, so it is unknown and judged (close review round 2, 2026-10-20).
+          ["pc-ma-review", "X=$(cat f); X='git --version'; exec env bash -c \"$X\"", ":\n", "git", "(4) `X=$(cat f); X='git --version'` through `exec env` (HEAD reported it)"],
+          ["pc-ma-fork", "X=$(cat f); X='git --version'; bash -c \"$X\"; :", ":\n", "git", "(4) its forking twin"],
+          ["pc-ma-eval", "X=$(cat f); X='git --version'; eval \"$X\"; :", ":\n", "git", "(4) its eval twin"],
+          ["pc-ma-fallback", "X=$(cat f); [ -n \"$X\" ] || X='git --version'; exec env bash -c \"$X\"", "", "git", "(4) a literal fallback when f is empty"],
+          ["pc-ma-chain", "X=$(cat f); Y=$X; Y='git --version'; exec env bash -c \"$Y\"", ":\n", "git", "(4) a name assigned a runtime name and then literal text"],
+          ["pc-ma-ctl-init", "X=; X=$(cat f); exec env bash -c \"$X\"", "git --version\n", "rt", "(4) control — an empty initial assignment supplies no text"],
+          ["pc-ma-ctl-two", "X=$(cat f); X=$(cat f); exec env bash -c \"$X\"", "git --version\n", "rt", "(4) control — two substitution assignments"],
           ['pc-xargs-append', "printf '%s\\n' a | xargs bash -c \"$(cat f)\"; :", G, 'rt', 'a runtime body xargs appends its input to'],
         ];
         for (const [id, c, f, want, what, more = []] of PER) {

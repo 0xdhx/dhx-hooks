@@ -2264,21 +2264,34 @@ function runtimeContext(ex, c = '', tokenize = null) {
   const subst = (t) => !!((t.subs && t.subs.length) || t.procsub || /`/.test(String(t.text)));
   const rtVars = new Set();
   const inertVars = new Set();
-  // rtVars: the least set closed under "an assignment holds a substitution or expands a runtime name".
+  // rtVars: names EVERY non-empty assignment of which holds a substitution or expands another runtime name
+  // (no supplying operator), and some assignment of which reaches a substitution. A name also assigned
+  // literal text is not: which value a later command reads is flow the oracle does not follow
+  // (`X=$(cat f); X='git --version'; exec env bash -c "$X"` runs the literal git; close review round 2,
+  // 2026-10-20), so it is unknown and judged. An empty assignment (`X=`, `X=""`) supplies no text. The
+  // greatest set of names whose assignments all draw on substitutions or the set, then the part of it a
+  // substitution reaches, so a self-reference (`X=$(cat f); X="$X more"`) stays runtime.
+  const ownAssigns = (name) => assigns.filter((a) => a.name === name && (a.t.text !== '' || subst(a.t)));
+  const drawn = (a, set) => subst(a.t) || expansions(a.t.text).some((e) => !e.supplies && set.has(e.name));
+  const cand = new Set([...assignedNames].filter((n) => !cmdSet.has(n) && ownAssigns(n).some((a) => subst(a.t) || expansions(a.t.text).length)));
   for (let more = true, g = 0; more && g < 64; g++) {
     more = false;
-    for (const name of assignedNames) {
-      if (rtVars.has(name) || cmdSet.has(name)) continue;
-      if (assigns.some((a) => a.name === name && (subst(a.t) || expansions(a.t.text).some((e) => !e.supplies && rtVars.has(e.name))))) { rtVars.add(name); more = true; }
+    for (const name of [...cand]) if (!ownAssigns(name).every((a) => drawn(a, cand))) { cand.delete(name); more = true; }
+  }
+  for (let more = true, g = 0; more && g < 64; g++) {
+    more = false;
+    for (const name of cand) {
+      if (!rtVars.has(name) && ownAssigns(name).some((a) => drawn(a, rtVars))) { rtVars.add(name); more = true; }
     }
   }
-  // inertVars: the greatest set of the rest whose every assignment expands only inert names, so a
-  // self-reference (`R=/x; R=$R.t`) or a cycle stays inert.
+  // inertVars: the greatest set of the rest whose every assignment holds no substitution and expands only
+  // inert names, so a self-reference (`R=/x; R=$R.t`) or a cycle stays inert. A name assigned both
+  // literal text and a substitution is neither: unknown.
   for (const name of assignedNames) if (!rtVars.has(name) && !cmdSet.has(name)) inertVars.add(name);
   for (let more = true, g = 0; more && g < 64; g++) {
     more = false;
     for (const name of [...inertVars]) {
-      if (!assigns.every((a) => a.name !== name || expansions(a.t.text).every((e) => kind(e) === 'inert'))) { inertVars.delete(name); more = true; }
+      if (!assigns.every((a) => a.name !== name || (!subst(a.t) && expansions(a.t.text).every((e) => kind(e) === 'inert')))) { inertVars.delete(name); more = true; }
     }
   }
   function kind(e, fn = null) {
