@@ -49,7 +49,7 @@
 //    .planning/backlog/2026-10-14-shell-oracle-not-found-exec-record-taken-by-later-exec.md);
 //    the 2026-10-20 per-shell carrier row (a traced `-c` shell's or eval's runtime test reads its own
 //    launching record's command field, gated per image, rebuilt from its writes when split:
-//    .planning/backlog/2026-10-20-shell-oracle-runtime-carrier-matched-by-key-not-per-shell.md);
+//    .planning/backlog/shipped/2026-10-20-shell-oracle-runtime-carrier-matched-by-key-not-per-shell.md);
 //    .planning/backlog/2026-10-08-differential-test-shell-guards-against-real-bash.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-attributes-runtime-derived-and-rc-file-commands.md;
 //    .planning/backlog/shipped/2026-10-08-shell-oracle-runtime-origin-leaks-across-forked-children-and-nested-shells.md.
