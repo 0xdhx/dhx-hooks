@@ -2353,6 +2353,22 @@ async function sandboxSections() {
           ["pc-pe-fx-self-rt", "R=/tmp/x; R=$R.t; S=$(cat f); bash -c \"$S; : $R\"; :", "git --version\n", "rt", "(4) control \u2014 `R=/x; R=$R.t` stays inert (greatest fixpoint)"],
           ["pc-pe-fx-self-lit", "R='git'; R=\"$R --version\"; S=$(cat f); bash -c \"$S; $R\"; :", ":\n", "git", "(4) a self-built literal command is rescued"],
           ["pc-pe-fx-cycle-unknown", "read -r Q < f; R=\"$Q\"; S=$(cat f); bash -c \"$S; $R\"; :", "git --version\n", "git", "(4) a name built from a `read` target is unknown: judged"],
+          // (4) An operator that supplies its own word as the value (`:-` `:+` `:=`, colon-less forms, `/p/w`):
+          // the word is the string's text whatever the runtime name holds (close review round 1, 2026-10-20).
+          ["pc-sw-review", "X=$(cat f); exec env bash -c \"${X:+git --version}\"", ":\n", "git", "(4) `${X:+git --version}` through `exec env`: the alternate word is the string's git (HEAD reported it)"],
+          ["pc-sw-fork", "X=$(cat f); bash -c \"${X:+git --version}\"; :", ":\n", "git", "(4) its forking twin"],
+          ["pc-sw-eval", "X=$(cat f); eval \"${X:+git --version}\"; :", ":\n", "git", "(4) its eval twin"],
+          ["pc-sw-default", "X=$(cat f); bash -c \"${X:-git --version}\"; :", "", "git", "(4) `${X:-git --version}`, f empty: the default word runs"],
+          ["pc-sw-default-exec", "X=$(cat f); exec env bash -c \"${X:-git --version}\"", "", "git", "(4) the same through `exec env`"],
+          ["pc-sw-built", "X=$(cat f); bash -c \"${X:+gi}t --version\"; :", ":\n", "git", "(4) a name the alternate word builds (`${X:+gi}t`): no spelled name to rescue"],
+          ["pc-sw-nested-pos", "X=$(cat f); f1() { bash -c \"${X:-$1}\"; }; f1 'git --version'; :", "", "git", "(4) a positional inside the default word"],
+          ["pc-sw-assign", "X=$(cat f); Y=${X:+git --version}; bash -c \"$Y\"; :", ":\n", "git", "(4) a name assigned through an alternate word is no runtime evidence"],
+          ["pc-sw-assign-op", "X=$(cat f); bash -c \"${X:=git --version}\"; :", "", "git", "(4) `${X:=git --version}`"],
+          ["pc-sw-replace", "X=$(cat f); bash -c \"${X/:/git --version}\"; :", ":\n", "git", "(4) a replacement word `${X/:/git --version}`"],
+          ["pc-sw-ctl-empty", "X=$(cat f); bash -c \"${X:-}\"; :", "git --version\n", "rt", "(4) control — an empty default word supplies nothing"],
+          ["pc-sw-ctl-trim", "X=$(cat f); bash -c \"${X%/}\"; :", "git --version\n", "rt", "(4) control — a removal operator supplies nothing"],
+          ["pc-sw-ctl-err", "X=$(cat f); bash -c \"${X:?}\"; :", "git --version\n", "rt", "(4) control — `${X:?}`'s word is a message, never the value"],
+          ["pc-sw-ctl-delete", "X=$(cat f); bash -c \"${X/x}\"; :", "git --version\n", "rt", "(4) control — a deletion with no replacement word"],
           ['pc-xargs-append', "printf '%s\\n' a | xargs bash -c \"$(cat f)\"; :", G, 'rt', 'a runtime body xargs appends its input to'],
         ];
         for (const [id, c, f, want, what, more = []] of PER) {

@@ -2175,14 +2175,19 @@ function runtimeContext(ex, c = '', tokenize = null) {
   // a false finding at worst); or inert — assigned only words that hold no substitution and expand only
   // inert names (`X='git …'`, `D=~/x`, `L="$HOME/lib"`), a name the string never sets (the environment:
   // `$HOME`), or a special one (`$?`, `$$`, `$!`, `$#`). Runtime needs one runtime name and no unknown one,
-  // in any parameter form (`${D%/}`, `${X:-…}`): the token's own text, and the literal values its inert
+  // in any parameter form that supplies no word of its own (`${D%/}`, `${X:-}`; `SUPPLIES` below): the token's own text, and the literal values its inert
   // names were assigned, join the rescue text (fieldText), so a command they name stays the string's
   // (`FN=$(sed …); bash -c "$FN"'…'"${D%/}"`: FN's functions runtime, the rest the string's). Anything
   // else is the string's own text as far as the oracle can tell, judged (cross-family review: `set --
   // 'git …'; exec env bash -c "$1"`, `read -r X <<< 'git …'`, `${X:-git …}` each hid a literal git once
   // an exec'd shell had a launch record). A false finding at worst.
-  const EXP = /\$(?:\{[#!]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(\[[^\]]*\])?[^}]*\}|([A-Za-z_][A-Za-z0-9_]*|[0-9]|[@*#?$!-]))/g;
-  const expansions = (text) => [...String(text).matchAll(EXP)].map((m) => ({ name: m[1] || m[3], index: !!m[2] }));
+  const EXP = /\$(?:\{[#!]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(\[[^\]]*\])?([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*|[0-9]|[@*#?$!-]))/g;
+  // An operator that can supply its own word as the value — a default, alternate or assigned word
+  // (`${X:-w}`, `${X:+w}`, `${X:=w}`, and the colon-less forms) or a replacement (`${X/p/w}`) — with a
+  // non-empty word: that word is the string's text (`X=$(cat f); bash -c "${X:+git --version}"` runs
+  // the literal git whatever f holds), so the expansion is no runtime evidence (kind 'unknown').
+  const SUPPLIES = /^(?::?[-+=]|\/[/#%]?(?:\\.|[^/\\])*\/)[^]/;
+  const expansions = (text) => [...String(text).matchAll(EXP)].map((m) => ({ name: m[1] || m[4], index: !!m[2], supplies: !!m[1] && SUPPLIES.test(m[3] || '') }));
   // A field token's expansions read from its raw text (readField `raw`), never from the quote-removed one:
   // a single-quoted `$1` or `$'…'` is literal text (`bash -c "$FN"'f() { local x=$1; }'`). Unquoted and
   // double-quoted `$…` only; a token the raw scan was unsure of falls back to its quote-removed text (more
@@ -2264,7 +2269,7 @@ function runtimeContext(ex, c = '', tokenize = null) {
     more = false;
     for (const name of assignedNames) {
       if (rtVars.has(name) || cmdSet.has(name)) continue;
-      if (assigns.some((a) => a.name === name && (subst(a.t) || expansions(a.t.text).some((e) => rtVars.has(e.name))))) { rtVars.add(name); more = true; }
+      if (assigns.some((a) => a.name === name && (subst(a.t) || expansions(a.t.text).some((e) => !e.supplies && rtVars.has(e.name))))) { rtVars.add(name); more = true; }
     }
   }
   // inertVars: the greatest set of the rest whose every assignment expands only inert names, so a
@@ -2277,6 +2282,7 @@ function runtimeContext(ex, c = '', tokenize = null) {
     }
   }
   function kind(e, fn = null) {
+    if (e.supplies) return 'unknown';
     if (/^[0-9@*]/.test(e.name)) return e.name !== '0' && !e.index && positional(fn, e.name) ? 'inert' : 'unknown';
     if (/^[#?$!-]$/.test(e.name)) return 'inert';
     if (forVals.has(e.name) && !assignedNames.has(e.name)) return !e.index && forVals.get(e.name) ? 'inert' : 'unknown';
