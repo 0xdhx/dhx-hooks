@@ -84,6 +84,17 @@ export DHX_DELETION_AUDIT=off
 # landing's own candidate only.
 unset DHX_LANDING_BASE
 
+# The outer commit's TDD-RED opt-out (DHX_RED_COMMIT, DHX_RED_COMMIT_REASON) belongs to that
+# commit's own check #8d. Check #8a runs this tier inside that commit, so without this every probe
+# inherited it, and the probes that run the gate on a fixture repo read it as their own fixture
+# commit's opt-out. Measured 2026-10-22: with DHX_RED_COMMIT=1 inherited,
+# probe-live-runtime-tier.sh (4 cells), probe-multi-cc-validator-decoupling.sh (5),
+# probe-red-commit-attribution.sh (7) and probe-red-debt-pairing.sh (1) red, all green without
+# it; probe-hermetic-tier-green-token.sh already unset it for itself. So every RED commit's tier
+# carried four reds the commit did not stage, and #8d refused it. A probe that wants the opt-out
+# sets it on its own fixture commit, as those probes do.
+unset DHX_RED_COMMIT DHX_RED_COMMIT_REASON
+
 # ----- D-26: --filter SAFE_FOR_LIVE=yes|no flag (Phase 4 Plan 02) -----
 # Bare invocation defaults to SAFE_FOR_LIVE=yes — supersession-watchdog probes
 # (and any other SAFE_FOR_LIVE=no) are skipped via header-tag match through the
