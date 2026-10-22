@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-cgroup-cap.sh — shared cgroup memory-cap factory (NOT a hook; sourced).
-# Patterns: HP-045, HP-051, HP-059
+# Patterns: HP-045, HP-051, HP-059, HP-095
 #
 # Single source of truth for the memory-cap grammar, arithmetic, unit labels and
 # the gate's `systemd-run --user --scope` wrap. Sourced by:
@@ -15,8 +15,9 @@
 #     with a `probe-<stem>` label, memory only, no TIME; its default 4G and
 #     12G ceiling are its own policy, read from a probe's SUITE_MEMORY_MAX)
 # COUPLING: the helper sets the SAME scope properties as dhx_cgroup_prefix_tokens
-# (MemoryMax, MemorySwapMax=0, CollectMode=inactive-or-failed), encoded for
-# StartTransientUnit instead of systemd-run. Change one, change both.
+# (MemoryMax, MemorySwapMax=0, CollectMode=inactive-or-failed, and the slice from
+# DHX_CGROUP_SLICE), encoded for StartTransientUnit instead of systemd-run. Change
+# one, change both.
 #
 # Runtime behavior this lib relies on is HP-045: on this WSL2 host a
 # `systemd-run --user --scope` with `MemoryMax` + `MemorySwapMax=0` OOM-kills an
@@ -43,6 +44,20 @@
 # functions. A consumer that sources it and finds the functions absent (truncated
 # file, etc.) is expected to fall back to a bare (uncapped) invocation — the cap
 # is defense-in-depth, never a hard dependency.
+
+# DHX_CGROUP_SLICE — the slice every scope this lib's consumers build lands in
+# (2026-10-22). Before it they landed in app.slice, which has no limit, so several
+# concurrent 12G suites were bounded by nothing above themselves. dhxcap.slice is
+# a SIBLING of claude.slice, never inside it: in claude.slice the measured suites
+# would have crossed the fleet's MemoryHigh at 25 of 110 sampled ticks and come
+# within 857 MB of its MemoryMax, where the kernel kills by size and a test could
+# take a session down. Its 16G aggregate cap lives in cross-repo
+# health/systemd/dhxcap.slice.d; without that drop-in systemd still materializes
+# the slice on the first scope, unbounded, so placement fails open to the old
+# behaviour. Fixed, not read from the environment: a caller cannot opt a scope
+# out of the aggregate. Decision: docs/decisions.md "dhx-cap scopes move into
+# their own 16G dhxcap.slice (2026-10-22)".
+DHX_CGROUP_SLICE=dhxcap.slice
 
 # dhx_cgroup_available — return 0 iff the host can honor the scope cap.
 # Matches the precondition dhx-test-gate.sh used inline before this extraction
@@ -294,8 +309,8 @@ dhx_cgroup_call_token() {
 # enough to be worth having contains spaces, which the interceptor's space-join
 # cannot carry.
 #
-# Token order otherwise follows the gate's former inline array. The `--unit` and
-# `CollectMode` tokens are additions, so a `mapfile`d array is NO LONGER
+# Token order otherwise follows the gate's former inline array. The `--slice`, `--unit`
+# and `CollectMode` tokens are additions, so a `mapfile`d array is NO LONGER
 # byte-for-byte what the gate built pre-refactor; the ordering of the tokens that
 # predate this change is unchanged, and `systemd-run --user --scope` remains
 # contiguous at the head (three probe assertions substring-match it).
@@ -304,6 +319,7 @@ dhx_cgroup_prefix_tokens() {
   dhx_cgroup_mem_shell_safe "$mem" || return 1
   unit="dhx-cap-$(dhx_cgroup_unit_label "$label")-$$-${RANDOM}${RANDOM}"
   printf '%s\n' systemd-run --user --scope --quiet \
+    "--slice=$DHX_CGROUP_SLICE" \
     "--unit=$unit" \
     -p "MemoryMax=$mem" \
     -p "MemorySwapMax=0" \

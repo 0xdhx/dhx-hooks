@@ -18,6 +18,7 @@
 #       - `memory.max` inside the scope equals the requested cap (67108864)
 #       - the scope path is a NAMED transient `dhx-cap-*.scope`, not the caller's cgroup
 #       - `memory.events` `oom_kill` rose across the run
+#       - the scope sits in dhxcap.slice, the aggregate over every dhx-cap scope ([A5])
 #     The first two are published BY THE WORKLOAD ITSELF before it allocates, so
 #     they cannot race teardown. `oom_kill` is read INSIDE the scope after the
 #     kill, by the shell that survives it; see the [A4] EVIDENCE comment.
@@ -244,6 +245,17 @@ else
       echo "OK   [A3] scope cgroup is a NAMED transient scope: ${A_CGPATH##*/}"; PASS=$((PASS+1)) ;;
     *)
       echo "FAIL [A3] workload did not run in a transient dhx-cap-*.scope"; FAIL=$((FAIL+1))
+      echo "     cgroup: '${A_CGPATH:-<unpublished>}'" ;;
+  esac
+
+  # [A5] the scope sits in dhxcap.slice, the 16G aggregate over every dhx-cap scope
+  # (2026-10-22; DHX_CGROUP_SLICE in dhx-cgroup-cap.sh). The pre-change helper passed
+  # no Slice=, so its scopes land in app.slice and fail here.
+  case "$A_CGPATH" in
+    */user@*.service/dhxcap.slice/dhx-cap-[A-Za-z0-9]*.scope)
+      echo "OK   [A5] scope sits in the dhxcap.slice aggregate: ${A_CGPATH#*/user@*.service/}"; PASS=$((PASS+1)) ;;
+    *)
+      echo "FAIL [A5] scope is not in dhxcap.slice (the pre-2026-10-22 app.slice placement?)"; FAIL=$((FAIL+1))
       echo "     cgroup: '${A_CGPATH:-<unpublished>}'" ;;
   esac
 

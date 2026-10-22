@@ -3,7 +3,7 @@
 # dhx-cgroup-selfscope.sh — move the CALLING shell into a new memory-capped
 # transient scope (NOT a hook; executed by the command dhx-pytest-cgroup-cap.sh
 # rewrites to).
-# Patterns: HP-045, HP-059, HP-061
+# Patterns: HP-045, HP-059, HP-061, HP-095
 #
 # Usage (as the rewrite emits it, always FIRST on the line and followed by `;`):
 #   dhx-cgroup-selfscope.sh MemoryMax=<mem> [RuntimeMaxSec=<n>s] Label=<label>; <original command>
@@ -41,12 +41,14 @@
 #                                 2026-10-06. The exit-0 case for compounds is reported to the
 #                                 model by dhx-pytest-oom-reporter.sh (brief shipped:
 #                                 .planning/backlog/shipped/2026-09-02-cgroup-oom-kill-can-surface-as-exit-0.md)
-# COUPLING: the first three properties mirror dhx_cgroup_prefix_tokens in
-# dhx-cgroup-cap.sh (the gate's systemd-run wrap). Change one, change both.
-#
-#   no Slice=                     app.slice, as the systemd-run wrap always landed —
-#                                 deliberately NOT inside claude.slice (operator ruling
-#                                 2026-10-06; a slice breach kills its fattest member)
+#   Slice=$DHX_CGROUP_SLICE       dhxcap.slice, the 16G aggregate over every dhx-cap
+#                                 scope — a sibling of claude.slice, deliberately NOT
+#                                 inside it (a slice breach kills its fattest member, so
+#                                 there a test could kill a session). Was no Slice=
+#                                 (app.slice, unbounded) until 2026-10-22; the reasoning
+#                                 is at DHX_CGROUP_SLICE in dhx-cgroup-cap.sh.
+# COUPLING: the first three properties and the slice mirror dhx_cgroup_prefix_tokens
+# in dhx-cgroup-cap.sh (the gate's systemd-run wrap). Change one, change both.
 #
 # FAIL-OPEN: any failure prints ONE stderr line and exits non-zero; the rewrite
 # joins with `;`, so the original still runs — uncapped, exactly as it would
@@ -70,6 +72,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || warn "cannot resolve own d
 . "$here/dhx-cgroup-cap.sh" 2>/dev/null || warn "cap factory missing"
 declare -F dhx_cgroup_mem_bytes >/dev/null 2>&1 || warn "cap factory truncated"
 declare -F dhx_cgroup_unit_label >/dev/null 2>&1 || warn "cap factory truncated"
+[ -n "${DHX_CGROUP_SLICE:-}" ] || warn "cap factory truncated"
 
 bytes=$(dhx_cgroup_mem_bytes "$mem") || warn "invalid MemoryMax '$mem'"
 case "$runtime" in
@@ -86,9 +89,10 @@ props=(PIDs au 1 "$pid"
        MemoryMax t "$bytes"
        MemorySwapMax t 0
        CollectMode s inactive-or-failed
-       OOMPolicy s continue)
-n=5
-if [ -n "$runtime" ]; then props+=(RuntimeMaxUSec t "$((runtime * 1000000))"); n=6; fi
+       OOMPolicy s continue
+       Slice s "$DHX_CGROUP_SLICE")
+n=6
+if [ -n "$runtime" ]; then props+=(RuntimeMaxUSec t "$((runtime * 1000000))"); n=7; fi
 
 timeout -k 1 5 busctl --user --quiet call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
   org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \

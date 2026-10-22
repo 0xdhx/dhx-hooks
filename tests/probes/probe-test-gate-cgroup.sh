@@ -761,7 +761,7 @@ EOF
   # this scenario asserted the ABSENCE of the new "emitted no prefix" warning — which
   # passed against the broken commit too, because that log line did not exist there.
   # An absence assertion has no teeth against code that predates the message. A
-  # wrapped runner reports `…/app.slice/dhx-cap-testgate-<repo>-<pid>-<rand>.scope`;
+  # wrapped runner reports `…/dhxcap.slice/dhx-cap-testgate-<repo>-<pid>-<rand>.scope`;
   # an unwrapped one reports the gate's own cgroup (`/init.scope` on this host). That
   # distinction is exactly the regression, so that is what gets asserted.
   #
@@ -785,6 +785,16 @@ EOF
     PASS=$((PASS + 1))
   else
     echo "FAIL [19] trusted env 'infinity' → runner cgroup was '$(cat "$PROJ/.runner-cgroup.txt" 2>/dev/null)' (expected dhx-cap-*.scope; empty prefix = UNCAPPED, anonymous run-r*.scope = factory BYPASSED)"
+    FAIL=$((FAIL + 1))
+  fi
+  # [19d] and that scope sits in dhxcap.slice (2026-10-22): an `infinity` gate cap is
+  # still bounded by the 16G aggregate. The pre-change wrap passed no --slice, so its
+  # runner reported app.slice and fails here.
+  if grep -qE '/user@[0-9]+\.service/dhxcap\.slice/dhx-cap-[A-Za-z0-9_-]+\.scope$' "$PROJ/.runner-cgroup.txt" 2>/dev/null; then
+    echo "OK   [19d] the gate's runner scope sits in the dhxcap.slice aggregate"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL [19d] runner cgroup was '$(cat "$PROJ/.runner-cgroup.txt" 2>/dev/null)' (expected …/dhxcap.slice/dhx-cap-*.scope; app.slice = the pre-2026-10-22 placement)"
     FAIL=$((FAIL + 1))
   fi
 
