@@ -543,13 +543,13 @@ function ccContextWindow(tokens, size) {
   };
 }
 
-function renderCtx({ cw, user, project, local, claudeJson, env = {}, modelId }) {
+function renderCtx({ cw, user, project, local, claudeJson, env = {}, modelId, transcript, reuse }) {
   const root = path.join(ctxRoot, String(++ctxN));
   const cfg = path.join(root, 'cfg');
   const shared = path.join(root, 'shared');
   const proj = path.join(root, 'proj');
   const sub = path.join(proj, 'sub');
-  const tmp = path.join(root, 'tmp');
+  const tmp = reuse ? reuse.tmp : path.join(root, 'tmp');
   for (const d of [cfg, shared, path.join(proj, '.claude'), sub, tmp]) {
     fs.mkdirSync(d, { recursive: true });
   }
@@ -563,7 +563,7 @@ function renderCtx({ cw, user, project, local, claudeJson, env = {}, modelId }) 
   if (claudeJson) fs.writeFileSync(path.join(cfg, '.claude.json'), JSON.stringify(claudeJson));
   const childEnv = { ...process.env, CLAUDE_CONFIG_DIR: cfg, TMPDIR: tmp, ...env };
   for (const k of AC_ENV_KEYS) if (!(k in env)) delete childEnv[k];
-  const session = `probe-ctx-${ctxN}`;
+  const session = reuse ? reuse.session : `probe-ctx-${ctxN}`;
   const out = execFileSync(process.execPath, [SCRIPT], {
     input: JSON.stringify({
       session_id: session,
@@ -571,16 +571,18 @@ function renderCtx({ cw, user, project, local, claudeJson, env = {}, modelId }) 
       // current_dir is a SUBDIR: project settings come from project_dir.
       workspace: { current_dir: sub, project_dir: proj },
       context_window: cw,
+      ...(transcript && { transcript_path: transcript }),
     }),
     encoding: 'utf8',
     env: childEnv,
   });
-  const m = strip(out).match(/[█░]{5} (\d+)%(?: (\d+(?:\.\d)?[kM]))?/);
+  const m = strip(out).match(/[█░]{5} (~?\d+)%(?: (~?\d+(?:\.\d)?[kM]))?/);
   let bridge = null;
   try {
     bridge = JSON.parse(fs.readFileSync(path.join(tmp, `claude-ctx-${session}.json`), 'utf8'));
   } catch (e) { /* absent bridge → asserts below report null */ }
-  return { pct: m ? Number(m[1]) : null, tokens: m ? (m[2] || null) : null, bridge, tmp, session, proj };
+  const est = !!m && m[1].startsWith('~');
+  return { est, pct: m ? Number(m[1].replace('~', '')) : null, tokens: m ? (m[2] || null) : null, bridge, tmp, session, proj };
 }
 
 const ACW650 = { autoCompactWindow: 650000 };
@@ -758,6 +760,83 @@ const ACW650 = { autoCompactWindow: 650000 };
     r = renderCtx({ cw: ccContextWindow(470000, 1_000_000), user: ACW650 });
     ok('ctx monitor: 470k (< 617k) → CONTEXT CRITICAL', monitor(r).includes('CONTEXT CRITICAL'), true);
   }
+}
+
+// --- § 8b post-compact estimate: no API reading yet → `~` estimate from the transcript
+//
+// After a compaction CC's payload carries current_usage: null (and null
+// percentages) until the next response. The meter then estimates from the
+// transcript — last compact_boundary postTokens + the session's overhead (the
+// gap learned at its previous compaction, else its first metered turn) — and
+// marks it `~`. Never written to the bridge. Thresholds below are 617k
+// (ACW650 on a 1M model).
+{
+  const nullCw = {
+    total_input_tokens: 0, total_output_tokens: 0, context_window_size: 1_000_000,
+    current_usage: null, used_percentage: null, remaining_percentage: null,
+  };
+  let uid = 0;
+  const asst = (tokens, extra = {}) => JSON.stringify({
+    type: 'assistant', uuid: `a${++uid}`, ...extra,
+    message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: 'x' }],
+      usage: { input_tokens: 2, cache_creation_input_tokens: 0,
+               cache_read_input_tokens: tokens - 2, output_tokens: 10 }, ...extra.message },
+  });
+  const boundary = (post, uuid) => JSON.stringify({
+    type: 'system', subtype: 'compact_boundary', uuid,
+    compactMetadata: { trigger: 'manual', preTokens: 500000, postTokens: post },
+  });
+  const summary = JSON.stringify({ type: 'user', isCompactSummary: true,
+    message: { role: 'user', content: 'summary '.repeat(500) } });
+  const userMsg = JSON.stringify({ type: 'user', message: { role: 'user', content: 'hi' } });
+  const writeT = (name, lines) => {
+    const f = path.join(ctxRoot, name);
+    fs.writeFileSync(f, lines.join('\n') + '\n');
+    return f;
+  };
+  const head = [asst(5000, { isSidechain: true }), userMsg, asst(40000), asst(300000)];
+  const t1 = [...head, boundary(30000, 'b1'), summary];
+
+  // (e1) 30k kept + 40k first-turn overhead (the sidechain's 5k is not it).
+  let r = renderCtx({ cw: nullCw, user: ACW650, transcript: writeT('e1.jsonl', t1) });
+  ok('ctx est (e1): null usage after a boundary → ~ estimate', r.est, true);
+  ok('ctx est (e1): tokens = postTokens + first turn → ~70k', r.tokens, '~70k');
+  ok('ctx est (e1): 70k of 617k → 11%', r.pct, 11);
+  ok('ctx est (e1): estimate never reaches the bridge', r.bridge, null);
+
+  // (e2) learned gap: the first measured turn after the boundary (120k) sets
+  // gap = 120k − 30k = 90k; the next compaction (post 40k) estimates 130k.
+  const reuse = { tmp: path.join(ctxRoot, 'e2tmp'), session: 'probe-ctx-e2' };
+  renderCtx({ cw: nullCw, user: ACW650, reuse, transcript: writeT('e2a.jsonl', t1) });
+  const t2a = [...t1, userMsg, asst(120000)];
+  r = renderCtx({ cw: ccContextWindow(120000, 1_000_000), user: ACW650, reuse,
+                  transcript: writeT('e2b.jsonl', t2a) });
+  ok('ctx est (e2): measured turn renders without ~', r.est, false);
+  ok('ctx est (e2): measured turn still writes the bridge', r.bridge && r.bridge.used_tokens, 120000);
+  const t2b = [...t2a, asst(500000), boundary(40000, 'b2'), summary];
+  r = renderCtx({ cw: nullCw, user: ACW650, reuse, transcript: writeT('e2c.jsonl', t2b) });
+  ok('ctx est (e2): next compaction uses the learned 90k gap → ~130k', r.tokens, '~130k');
+
+  // (e3) a metered turn after the boundary: the null is not post-compact → no bar.
+  r = renderCtx({ cw: nullCw, user: ACW650,
+                  transcript: writeT('e3.jsonl', [...t1, userMsg, asst(90000)]) });
+  ok('ctx est (e3): metered turn after the boundary → no estimate', r.pct, null);
+  // A synthetic assistant (CC's own, unmetered) does not count as one.
+  r = renderCtx({ cw: nullCw, user: ACW650, transcript: writeT('e3s.jsonl',
+    [...t1, asst(0, { message: { model: '<synthetic>' } })]) });
+  ok('ctx est (e3): <synthetic> after the boundary → estimate stands', r.tokens, '~70k');
+
+  // (e4) no boundary (fresh session before its first reply) → no bar.
+  r = renderCtx({ cw: nullCw, user: ACW650, transcript: writeT('e4.jsonl', head) });
+  ok('ctx est (e4): no compact_boundary → no estimate', r.pct, null);
+  // (e5) a resumed session's first turn carries its prior context (492k
+  //      measured) — no overhead → no estimate rather than a wrong one.
+  r = renderCtx({ cw: nullCw, user: ACW650, transcript: writeT('e5.jsonl',
+    [userMsg, asst(492000), boundary(18783, 'b5'), summary]) });
+  ok('ctx est (e5): first turn above the overhead ceiling → no estimate', r.pct, null);
+  // Missing transcript → no bar, no throw.
+  r = renderCtx({ cw: nullCw, user: ACW650, transcript: path.join(ctxRoot, 'absent.jsonl') });
+  ok('ctx est (e4): absent transcript → no estimate', r.pct, null);
 }
 fs.rmSync(ctxRoot, { recursive: true, force: true });
 

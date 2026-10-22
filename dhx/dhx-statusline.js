@@ -785,6 +785,134 @@ function formatTokens(n) {
   return n < 999_500 ? `${Math.round(n / 1000)}k` : `${(n / 1_000_000).toFixed(1)}M`;
 }
 
+// --- post-compact estimate ----------------------------------------------------
+// Between a compaction and the next API response CC has no usage to report:
+// xBe() (CC 2.1.307) walks back for the last metered assistant message and the
+// compacted list holds none, so current_usage AND remaining_percentage arrive
+// null and the meter would go blank — while the context already holds the
+// summary, the preserved tail and the fixed overhead (system prompt, tools,
+// CLAUDE.md). The estimate is the last compact_boundary's postTokens (CC's own
+// count of what it kept) plus a per-session overhead: the gap measured after
+// this session's previous compaction when there is one, else the session's
+// first metered turn. Measured 2026-10-21 over 14 compactions: postTokens alone
+// undercounts 59–70%; plus first-turn overhead −42%…+19%; a learned gap ±8%.
+// Display-only — the claude-ctx bridge keeps measured readings.
+
+const EST_TAIL_BYTES = 4 * 1024 * 1024;  // boundary + summary + re-injected attachments (≤ ~0.5 MB seen)
+const EST_HEAD_BYTES = 1024 * 1024;
+// Ceiling on a plausible overhead. First metered turns over 496 transcripts
+// (14 days to 2026-10-21): p50 49k, p99 81k, max 97k; a resumed session's
+// first turn carries its whole prior context (492k seen) and is no overhead.
+const EST_OVERHEAD_MAX = 120_000;
+
+function readSlice(file, fromEnd, len) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const start = fromEnd ? Math.max(0, size - len) : 0;
+    const n = Math.min(len, size - start);
+    const buf = Buffer.alloc(n);
+    fs.readSync(fd, buf, 0, n, start);
+    const lines = buf.toString('utf8').split('\n');
+    // Drop the line the slice cut through.
+    if (fromEnd && start > 0) lines.shift();
+    if (!fromEnd && start + n < size) lines.pop();
+    return lines;
+  } catch (e) {
+    return null;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch (e) { /* ignore */ }
+  }
+}
+
+// Context tokens of a record CC's usage walk would count (main-thread,
+// non-synthetic assistant with usage), else null.
+function meteredTokens(rec) {
+  if (rec?.type !== 'assistant' || rec.isSidechain || rec.isUnmetered) return null;
+  const m = rec.message;
+  if (!m?.usage || m.model === '<synthetic>') return null;
+  const u = m.usage;
+  return (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0)
+    + (u.cache_read_input_tokens || 0);
+}
+
+function parseLine(line) {
+  try { return JSON.parse(line); } catch (e) { return null; }
+}
+
+// The transcript's last compact_boundary, or null when there is none in the
+// tail or a metered turn already follows it (then the null usage is not ours
+// to explain).
+function lastCompactBoundary(transcript) {
+  const lines = readSlice(transcript, true, EST_TAIL_BYTES);
+  if (!lines) return null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.includes('"type":"assistant"') && meteredTokens(parseLine(line)) != null) return null;
+    if (!line.includes('"compact_boundary"')) continue;
+    const rec = parseLine(line);
+    if (rec?.subtype !== 'compact_boundary') continue;
+    const post = rec.compactMetadata?.postTokens;
+    return typeof post === 'number' ? { uuid: rec.uuid, post } : null;
+  }
+  return null;
+}
+
+function firstTurnTokens(transcript) {
+  const lines = readSlice(transcript, false, EST_HEAD_BYTES) || [];
+  for (const line of lines) {
+    if (!line.includes('"type":"assistant"')) continue;
+    const t = meteredTokens(parseLine(line));
+    if (t != null) return t;
+  }
+  return null;
+}
+
+// Per-session state: the boundary an estimate is pending on, and the overhead
+// gap learned from the last measured post-compact turn.
+function estStatePath(session) {
+  return path.join(os.tmpdir(), `claude-ctx-est-${session}.json`);
+}
+
+function readEstState(session) {
+  try { return JSON.parse(fs.readFileSync(estStatePath(session), 'utf8')); } catch (e) { return null; }
+}
+
+function writeEstState(session, state) {
+  try { fs.writeFileSync(estStatePath(session), JSON.stringify(state)); } catch (e) { /* best-effort */ }
+}
+
+// Meter-shaped estimate ({ ..., estimated: true }) or null. `session` must be
+// path-safe; with none the estimate still renders but nothing is learned.
+function estimatePostCompact(transcript, size, projectDir, env, modelId, session) {
+  if (!transcript || !(size > 0)) return null;
+  const b = lastCompactBoundary(transcript);
+  if (!b) return null;
+  const st = (session && readEstState(session)) || {};
+  const overhead = typeof st.gap === 'number' ? st.gap : firstTurnTokens(transcript);
+  if (overhead == null || overhead > EST_OVERHEAD_MAX) return null;
+  if (session && st.boundary !== b.uuid) {
+    writeEstState(session, { ...st, boundary: b.uuid, post: b.post, pending: true });
+  }
+  const tokens = b.post + overhead;
+  const ac = resolveAutoCompact(size, projectDir, env, modelId);
+  const denominator = ac.enabled ? ac.threshold : size;
+  const used = Math.max(0, Math.min(100, Math.floor((tokens / denominator) * 100)));
+  return { used, remaining: 100 - used, tokens, denominator, estimated: true };
+}
+
+// First measured reading after a pending estimate: keep its overhead gap for
+// this session's next compaction.
+function learnCompactGap(session, tokens) {
+  const st = readEstState(session);
+  if (!st?.pending || typeof st.post !== 'number' || tokens == null) return;
+  const gap = tokens - st.post;
+  // A turn that pasted a large prompt is no overhead: keep the prior gap.
+  const ok = gap > 0 && gap <= EST_OVERHEAD_MAX;
+  writeEstState(session, { ...st, pending: false, ...(ok && { gap }) });
+}
+
 // --- stdin ------------------------------------------------------------------
 
 function runStatusline() {
@@ -806,8 +934,14 @@ function runStatusline() {
     // Context window display: USED percentage of the auto-compact threshold
     // (100% = compaction fires), plus CC's absolute token count. See
     // contextMeter() / resolveAutoCompact() above.
-    const meter = contextMeter(data.context_window, data.workspace?.project_dir || dir,
-      process.env, data.model?.id);
+    const projectDir = data.workspace?.project_dir || dir;
+    // Reject session IDs with path separators or traversal sequences to prevent
+    // a malicious session_id from writing files outside the temp directory.
+    const sessionSafe = session && !/[/\\]|\.\./.test(session);
+    const measured = contextMeter(data.context_window, projectDir, process.env, data.model?.id);
+    const meter = measured || estimatePostCompact(data.transcript_path,
+      data.context_window?.context_window_size, projectDir, process.env, data.model?.id,
+      sessionSafe ? session : '');
     let ctx = '';
     if (meter) {
       const { used, remaining } = meter;
@@ -817,10 +951,9 @@ function runStatusline() {
       // remaining_percentage counts down to the SAME point as the bar — the
       // compaction threshold — so the monitor's ≤35% / ≤25% warnings fire
       // before compaction rather than after it, and used_pct + remaining = 100.
-      // Reject session IDs with path separators or traversal sequences to prevent
-      // a malicious session_id from writing files outside the temp directory.
-      const sessionSafe = session && !/[/\\]|\.\./.test(session);
-      if (sessionSafe) {
+      // An estimate never reaches the bridge: the monitor warns on measurements.
+      if (sessionSafe && !meter.estimated) {
+        learnCompactGap(session, meter.tokens);
         try {
           const bridgePath = path.join(os.tmpdir(), `claude-ctx-${session}.json`);
           const bridgeData = JSON.stringify({
@@ -843,20 +976,22 @@ function runStatusline() {
       // the 2-percentage-point overshoot rounding introduces.
       const filled = Math.min(5, Math.round(used / 20));
       const bar = '█'.repeat(filled) + '░'.repeat(5 - filled);
+      // `~` marks a post-compact estimate (no API reading yet).
+      const est = meter.estimated ? '~' : '';
 
       // Color based on usable context thresholds
       if (used < 50) {
-        ctx = ` \x1b[32m${bar} ${used}%\x1b[0m`;
+        ctx = ` \x1b[32m${bar} ${est}${used}%\x1b[0m`;
       } else if (used < 65) {
-        ctx = ` \x1b[33m${bar} ${used}%\x1b[0m`;
+        ctx = ` \x1b[33m${bar} ${est}${used}%\x1b[0m`;
       } else if (used < 80) {
-        ctx = ` \x1b[38;5;208m${bar} ${used}%\x1b[0m`;
+        ctx = ` \x1b[38;5;208m${bar} ${est}${used}%\x1b[0m`;
       } else {
-        ctx = ` \x1b[5;31m💀 ${bar} ${used}%\x1b[0m`;
+        ctx = ` \x1b[5;31m💀 ${bar} ${est}${used}%\x1b[0m`;
       }
       // Absolute count, dim: the one label that does not depend on which
       // denominator the percentage is taken against (it matches /context).
-      if (meter.tokens != null) ctx += ` \x1b[2m${formatTokens(meter.tokens)}\x1b[0m`;
+      if (meter.tokens != null) ctx += ` \x1b[2m${est}${formatTokens(meter.tokens)}\x1b[0m`;
     }
 
     // Current task from CC's per-session task store. Layout migrated 2026-05:
@@ -1147,6 +1282,7 @@ module.exports = {
   getActiveTask,
   formatLine2Gsd, formatLine2Signals,
   resolveAutoCompact, contextMeter, formatTokens,
+  estimatePostCompact, lastCompactBoundary, firstTurnTokens,
 };
 
 if (require.main === module) runStatusline();
