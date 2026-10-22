@@ -27,12 +27,16 @@
 #       warning alone never fails the run.
 #   (e) uncapped hard kill: a TERM-ignoring probe and its same-group TERM-ignoring child
 #       both die once the budget plus the grace has passed; [KILLED] names the process group.
+#   (f) fail-closed launch on a host that CAN cap (operator ruling 2026-10-22): a probe whose
+#       scope prefix is malformed, or whose scope does not start (a real systemd-run rc 1 on an
+#       unknown property), is a [FAIL] naming the cause; it never runs uncapped, there is no
+#       uncapped [WARN], and the next probe meets the same lib and FAILs the same way.
 #   Every cell: the runner prints no bash job notice (`line N: PID Killed …`).
 #
 # Backs: docs/decisions.md 2026-10-22 "run-probes.sh bounds every probe: a memory-capped
 #        dhx-cap-probe scope, and a hard kill after its grace"; brief
 #        .planning/backlog/2026-10-21-probe-runner-bounds-no-probe-s-memory-and-its-timeout-cannot-kill.md
-#        AC1 (cells a, e) and AC2 (cell b).
+#        AC1 (cells a, e) and AC2 (cells b, f).
 #
 # Method (black-box, the REAL loop): each case is a mktemp REPO-shaped tree holding a copy
 # of scripts/run-probes.sh, the repo's own dhx/dhx-cgroup-cap.sh (except the no-lib case)
@@ -114,7 +118,9 @@ cleanup() {
 trap cleanup EXIT
 
 # mk_tree NAME MODE — build $ROOT/NAME as a REPO-shaped tree. MODE: capped (lib copied),
-# stub (lib copied, a systemctl that exits 1 first on PATH), nolib (no dhx/ at all).
+# stub (lib copied, a systemctl that exits 1 first on PATH), nolib (no dhx/ at all),
+# badprefix / nostart (lib copied with dhx_cgroup_prefix_tokens redefined at its end: a
+# non-systemd-run prefix, or a well-shaped one carrying a property systemd-run refuses).
 mk_tree() {
   local name="$1" mode="$2" t="$ROOT/$1"
   mkdir -p "$t/scripts" "$t/tests/probes" "$t/mark" || { echo "FAIL fixture setup: mkdir in $t (case $name)"; exit 1; }
@@ -122,6 +128,13 @@ mk_tree() {
   if [[ "$mode" != nolib ]]; then
     mkdir -p "$t/dhx" || { echo "FAIL fixture setup: mkdir $t/dhx (case $name)"; exit 1; }
     cp "$LIB" "$t/dhx/dhx-cgroup-cap.sh" || { echo "FAIL fixture setup: cannot copy $LIB (case $name)"; exit 1; }
+  fi
+  if [[ "$mode" == badprefix ]]; then
+    printf '%s\n' 'dhx_cgroup_prefix_tokens() { echo not-a-prefix; }' >> "$t/dhx/dhx-cgroup-cap.sh" \
+      || { echo "FAIL fixture setup: badprefix lib (case $name)"; exit 1; }
+  elif [[ "$mode" == nostart ]]; then
+    printf '%s\n' 'dhx_cgroup_prefix_tokens() { printf "%s\n" systemd-run --user --scope --quiet "--unit=dhx-cap-probe-fixture-nostart-$$-$RANDOM" -p NoSuchProperty=1 --; }' \
+      >> "$t/dhx/dhx-cgroup-cap.sh" || { echo "FAIL fixture setup: nostart lib (case $name)"; exit 1; }
   fi
   if [[ "$mode" == stub ]]; then
     mkdir -p "$t/stubbin" || { echo "FAIL fixture setup: mkdir $t/stubbin (case $name)"; exit 1; }
@@ -210,8 +223,16 @@ exit 0
 EOF
   fixture b probe-fixture-z-after.sh <<<"$Z_AFTER"
   launch b
+
+  # ---- (f) fail-closed launch: a malformed prefix, and a scope that does not start ---------
+  for m in badprefix nostart; do
+    mk_tree "f-$m" "$m"
+    fixture "f-$m" probe-fixture-one.sh <<<"$MARK_RAN"
+    fixture "f-$m" probe-fixture-two.sh <<<"$MARK_RAN"
+    launch "f-$m"
+  done
 else
-  echo "SKIP (a)(b): no systemd --user manager on this host, the capped cells cannot run"
+  echo "SKIP (a)(b)(f): no systemd --user manager on this host, the capped cells cannot run"
 fi
 
 # ---- (c) SUITE_MEMORY_MAX tag validation ------------------------------------------------
@@ -290,6 +311,25 @@ if [[ "$CAPPED_HOST" == true ]]; then
     "$([ "$(has b '^  red: probe-fixture-oom-self\.js$')" = true ] && [ "$(has b '^  red: probe-fixture-oom-exit0\.sh$')" = true ] && echo true || echo false)"
   assert "(b) the next probe ran" "$([ -f "$ROOT/b/mark/z-after.ran" ] && echo true || echo false)"
   assert "(b) no bash job notice" "$(hasnt b "$NOTICE")"
+
+  # ---- (f) -------------------------------------------------------------------------------
+  for m in badprefix nostart; do
+    t="f-$m"
+    case "$m" in
+      badprefix) why='the memory-capped scope prefix was refused or malformed' ;;
+      nostart)   why='its memory-capped scope did not start \(exit [0-9]+\)' ;;
+    esac
+    assert "(f) $m: liveness, the runner printed a Probes: line" "$(has "$t" '^Probes:')"
+    for n in one two; do
+      assert "(f) $m: probe-fixture-$n is a [FAIL] naming the cause" \
+        "$(has "$t" "^\[FAIL\] probe-fixture-${n}\.sh — ${why}; refusing to run it uncapped on a host that can cap\.$")"
+      assert "(f) $m: probe-fixture-$n never ran" "$([ ! -f "$ROOT/$t/mark/probe-fixture-$n.ran" ] && echo true || echo false)"
+    done
+    assert "(f) $m: no uncapped [WARN] of any kind" "$(hasnt "$t" '^\[WARN\].*uncapped')"
+    assert "(f) $m: summary 0 passed, 2 failed, and rc non-zero" \
+      "$([ "$(has "$t" '^Probes: 0 passed, 2 failed')" = true ] && [ "$(rc "$t")" != 0 ] && echo true || echo false)"
+    assert "(f) $m: no bash job notice" "$(hasnt "$t" "$NOTICE")"
+  done
 fi
 
 # ---- (c) -----------------------------------------------------------------------------------
@@ -347,7 +387,7 @@ assert "(e) the next probe ran and passed" \
 assert "(e) no bash job notice" "$(hasnt e "$NOTICE")"
 
 if [[ "$FAIL" -ne 0 ]]; then
-  for c in a b c d d2 e; do
+  for c in a b c d d2 e f-badprefix f-nostart; do
     [[ -d "$ROOT/$c" ]] || continue
     echo "--- case $c (rc=$(rc "$c"), run $(secs "$c")s):"
     grep -vE '^---$' <<<"$(out "$c")" | sed 's/^/     /'

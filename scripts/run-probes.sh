@@ -17,7 +17,8 @@
 #   A probe still running KILL_GRACE (10s) after its SIGTERM is SIGKILLed with every process
 #   in its scope, a setsid'd descendant included. With no systemd --user manager, or no lib,
 #   the run goes on uncapped and says so in ONE [WARN] line, which never fails it by itself.
-#   See "Per-probe memory cap and hard kill" below.
+#   On a host that CAN cap, a probe whose scope prefix is refused or whose scope does not
+#   start is a [FAIL] and never runs uncapped (operator ruling 2026-10-22). See "Per-probe memory cap and hard kill" below.
 # Stuck probes no longer block the pre-commit gate — exit code 124 = TIMED OUT (137 once the
 #   watchdog's SIGKILL was needed).
 #
@@ -700,6 +701,19 @@ matches_filter() {
 if [ "$CAPPED" -ne 1 ]; then
   echo "[WARN] run-probes: $CAP_CAUSE — every probe runs WITHOUT a memory cap this run; a timed-out probe is SIGKILLed with its process group only (a setsid'd descendant is not reached)"
 fi
+# On a host that CAN cap, a probe the runner cannot put in its scope is a FAIL and never runs.
+# Operator ruling 2026-10-22, at the brief's close: the uncapped re-run this replaced put that
+# probe in the caller's own slice with no bound, which is the 2026-10-21 incident's shape, behind
+# one [WARN] line in commit-gate output nobody reads. The cost accepted with it: a rare
+# systemd-run start hiccup now fails a commit instead of passing it unbounded. A host that
+# cannot cap at all (no manager, no lib) stays the stated exception above: uncapped, ONE [WARN].
+cap_refused() {
+  echo "[FAIL] $(basename "$1") — $2; refusing to run it uncapped on a host that can cap."
+  echo "       Uncapped, it would run in the caller's own slice with no memory bound."
+  FAIL=$((FAIL+1))
+  FAILED_NAMES+=("$(basename "$1")")
+  echo "---"
+}
 # Probes whose scope still held processes after they exited (SIGKILLed; verdict unchanged),
 # and probes whose scope had no readable memory.events (no OOM verdict was possible).
 LEFTOVER_NAMES=()
@@ -754,16 +768,17 @@ for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
        && [ "${SCOPE_TOKS[${#SCOPE_TOKS[@]}-1]}" = -- ] && [ -n "$SCOPE_UNIT" ]; then
       _mode=capped
     else
-      echo "[WARN] $(basename "$p") — the memory-capped scope prefix was refused or malformed; running it uncapped"
+      cap_refused "$p" "the memory-capped scope prefix was refused or malformed"
+      continue
     fi
   fi
   run_probe "$_mode"
-  # Fail-open launch: rc 1 from systemd-run means the workload never ran (lib header). A capped
-  # run that finished without the wrapper's start marker never started; run it once uncapped.
+  # Fail-closed launch: rc 1 from systemd-run means the workload never ran (lib header). A capped
+  # run that finished without the wrapper's start marker never started, and on a host that can
+  # cap it is a FAIL, never an uncapped re-run (cap_refused above has the why).
   if [ "$_mode" = capped ] && [ "$_fired" -eq 0 ] && [ ! -s "$SCOPE_DIR/start" ]; then
-    echo "[WARN] $(basename "$p") — its memory-capped scope did not start (exit $RC); re-running it uncapped"
-    _mode=uncapped
-    run_probe uncapped
+    cap_refused "$p" "its memory-capped scope did not start (exit $RC)"
+    continue
   fi
   _elapsed=$(( $(date +%s) - _t0 ))
   _timed=0
