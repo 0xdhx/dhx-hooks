@@ -19,6 +19,14 @@
 # `deploy-managed-mods.sh check` reports the end state.
 #
 # Steps:
+#   0. Ordering, before any sudo: refused when local main carries a mods commit <sha> lacks
+#      (`git log <sha>..main` over mods/, config/managed-settings.d/, config/managed-mods.lock), so
+#      a runbook pinned before a peer's mods commit cannot roll /opt back (2026-10-21: one did).
+#      A range, not ancestry: a diverged lane commit missing a main mods commit is refused, one
+#      ahead of main is not. Path-filtered: later docs-only commits leave a pin current. Local main,
+#      never a fetch. `--rollback` after <sha> skips it, for a downgrade that cannot be a revert
+#      commit on main. It guards only pins to commits that carry it; check's `opt: OLDER` line,
+#      read from the working tree, is what names a downgrade made by an older copy of this script.
 #   1. /opt/dhx-mods, staged beside it, swapped in, the previous copy restored on failure. Skipped
 #      when /opt already matches the lock.
 #   2. Each drop-in that is missing from /etc/claude-code/managed-settings.d or differs from <sha>'s:
@@ -27,7 +35,8 @@
 #      check, never removed.
 #   3. deploy-managed-mods.sh check.
 #
-# Exit 0 installed and check clean · 1 refused, a step failed, or check reports drift · 2 usage.
+# Exit 0 installed and check clean · 1 refused (step 0 included), a step failed, or check reports
+# drift · 2 usage.
 set -uo pipefail
 REPO="${DHX_HOOKS_REPO:-$HOME/repos/hooks}"
 # Seams shared with deploy-managed-mods.sh (scratch roots for a no-root test).
@@ -37,9 +46,32 @@ ETC="${DHX_MODS_ETC:-/etc/claude-code/managed-settings.d}"
 DEPLOY="$REPO/scripts/deploy-managed-mods.sh"
 
 [ "$(id -u)" -ne 0 ] || { echo "install: run as yourself, not root; it calls sudo per step" >&2; exit 2; }
-[ $# -eq 1 ] || { echo "usage: bash <(git -C $REPO show <sha>:scripts/install-managed-mods.sh) <sha>" >&2; exit 2; }
+[ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = --rollback ]; } \
+  || { echo "usage: bash <(git -C $REPO show <sha>:scripts/install-managed-mods.sh) <sha> [--rollback]" >&2; exit 2; }
 sha=$(git -C "$REPO" rev-parse --verify "$1^{commit}" 2>/dev/null) || { echo "install: no commit $1" >&2; exit 2; }
 echo "install: commit ${sha:0:12} — $(git -C "$REPO" log -1 --format=%s "$sha")"
+
+# 0. Ordering. An unreadable main refuses too: an empty log is the "nothing newer" answer, so a
+#    failed read must not pass for one. The status decides, never the output; git's error is read
+#    by a second run so it can never land in the commit list.
+if [ "${2:-}" = --rollback ]; then
+  echo "install: --rollback — the check for newer mods commits on main is skipped"
+else
+  range=("$sha"..main -- mods config/managed-settings.d config/managed-mods.lock)
+  if ! newer=$(git -C "$REPO" log --format='%h %s' "${range[@]}" 2>/dev/null); then
+    { echo "install: REFUSED — cannot compare ${sha:0:12} with local main:"
+      git -C "$REPO" log --format=%h "${range[@]}" 2>&1 >/dev/null | sed 's/^/  /'
+      echo "  to install ${sha:0:12} without that check, append --rollback"; } >&2
+    exit 1
+  fi
+  if [ -n "$newer" ]; then
+    m=$(git -C "$REPO" rev-parse --short=12 main)
+    { echo "install: REFUSED — local main carries mods commits that ${sha:0:12} lacks:"; sed 's/^/  /' <<<"$newer"
+      echo "  install main instead: S=$m; bash <(git -C $REPO show \$S:scripts/install-managed-mods.sh) \$S"
+      echo "  to install ${sha:0:12} on purpose (a downgrade), append --rollback"; } >&2
+    exit 1
+  fi
+fi
 
 # The lock refusal is print's own; its output (the paste lines) is not needed here.
 bash "$DEPLOY" print "$sha" >/dev/null || { echo "install: REFUSED by deploy-managed-mods.sh print $sha (above)" >&2; exit 1; }

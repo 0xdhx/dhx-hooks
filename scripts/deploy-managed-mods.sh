@@ -21,7 +21,9 @@
 #                                          <rev> (default HEAD); refuses when <rev>'s mods/ does
 #                                          not match <rev>'s lock
 #   deploy-managed-mods.sh check           drift: /opt vs the lock, the lock vs mods/, each
-#                                          /etc drop-in vs config/managed-settings.d/ (no sudo)
+#                                          /etc drop-in vs config/managed-settings.d/ (no sudo);
+#                                          /opt matching an older lock on main reads `opt: OLDER`
+#                                          with the newer mods commits, not plain DRIFT
 #   deploy-managed-mods.sh lock            rewrite config/managed-mods.lock from mods/
 #
 # check exits 0 in sync · 1 drift · 2 usage/unreadable. A drop-in not yet installed is reported,
@@ -46,6 +48,33 @@ lock_json() {  # <tree root> → the lock document for that tree
   done
   jq -n --arg m "$MKT" --arg r /opt/dhx-mods --arg mj "sha256:$(sha256sum < "$root/.claude-plugin/marketplace.json" | cut -d' ' -f1)" \
     --argjson p "$obj" '{version: 1, marketplace: $m, root: $r, marketplace_json: $mj, plugins: $p}'
+}
+
+opt_older() {  # <lock document of /opt> → the `opt: OLDER` report, or nothing
+  # Names a downgrade from content alone: the newest commit on main whose lock equals /opt's
+  # digests. Nothing when /opt matches main's own lock (the working tree is what differs) or no
+  # lock on main (a lane build, a hand edit): the caller prints plain DRIFT. This half reaches
+  # pins to commits older than the installer's ordering check, because it runs from the working
+  # tree (2026-10-21: an older pin's installer rolled /opt back).
+  local want h
+  want=$(jq -S . <<<"$1") || return 0
+  [[ "$want" != "$(git -C "$REPO" show main:config/managed-mods.lock 2>/dev/null | jq -S . 2>/dev/null)" ]] || return 0
+  for h in $(git -C "$REPO" log --format=%H main -- config/managed-mods.lock 2>/dev/null); do
+    [[ "$want" == "$(git -C "$REPO" show "$h:config/managed-mods.lock" 2>/dev/null | jq -S . 2>/dev/null)" ]] || continue
+    echo "opt: OLDER — $OPT matches ${h:0:12} ($(git -C "$REPO" log -1 --format=%s "$h")); newer mods commits on main:"
+    git -C "$REPO" log --format='%h %s' "$h"..main -- mods config/managed-settings.d config/managed-mods.lock | sed 's/^/  /'
+    echo "  install main: S=$(git -C "$REPO" rev-parse --short=12 main); bash <(git -C $REPO show \$S:scripts/install-managed-mods.sh) \$S"
+    # One line, not the digest diff: the commit list above is the detail, and the diff ran 18 rows
+    # at 72 columns with every plugin changed, pushing the fix command off screen. /opt equals
+    # $h's lock, so `git diff $h` (that commit against the working tree) compares exactly what
+    # this check compares, the full digest diff, on request.
+    echo "  differs: $(jq -rn --slurpfile a "$LOCK" --argjson b "$1" '$a[0] as $a
+      | [($a.plugins + $b.plugins | keys[]) as $k | select($a.plugins[$k] != $b.plugins[$k]) | $k]
+        + (if $a.marketplace_json != $b.marketplace_json then ["marketplace.json"] else [] end)
+      | join(", ")')"
+    echo "  full digest diff: git -C $REPO diff ${h:0:12} -- config/managed-mods.lock"
+    return 0
+  done
 }
 
 case "${1:-}" in
@@ -100,7 +129,15 @@ case "${1:-}" in
     if [[ -d "$OPT" ]]; then
       opt_lock=$(lock_json "$OPT") || { echo "opt: UNREADABLE $OPT" >&2; exit 2; }
       if [[ "$(jq -S . "$LOCK")" == "$(jq -S . <<<"$opt_lock")" ]]; then echo "opt: $OPT matches the lock"
-      else echo "opt: DRIFT — $OPT differs from the lock:"; diff <(jq -S . "$LOCK") <(jq -S . <<<"$opt_lock") | sed 's/^/  /'; rc=1; fi
+      else
+        older=$(opt_older "$opt_lock")
+        if [[ -n "$older" ]]; then
+          echo "$older"
+        else
+          echo "opt: DRIFT — $OPT differs from the lock:"; diff <(jq -S . "$LOCK") <(jq -S . <<<"$opt_lock") | sed 's/^/  /'
+        fi
+        rc=1
+      fi
       own=$(find "$OPT" \( ! -user root -o -perm /022 \) -printf '%u %m %P\n' 2>/dev/null | head -5)
       if [[ -n "$own" ]]; then echo "opt: NOT ROOT-ONLY-WRITABLE:"; echo "$own" | sed 's/^/  /'; rc=1; else echo "opt: root-owned, not group/other-writable"; fi
     else
