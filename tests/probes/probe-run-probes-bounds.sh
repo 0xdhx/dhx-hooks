@@ -1,0 +1,357 @@
+#!/bin/bash
+# probe-run-probes-bounds.sh
+#
+# SAFE_FOR_LIVE: yes  (mktemp REPO-shaped trees holding copies of scripts/run-probes.sh and
+#                      dhx/dhx-cgroup-cap.sh; fixture probes only sleep or allocate up to
+#                      256 MiB; their transient dhx-cap-probe-fixture-* scopes are capped
+#                      (64M for the OOM fixtures), self-collected and land in app.slice
+#                      exactly like the scope the runner gives every probe; never touches
+#                      the live repo, ~/.claude, ~/.ccs or ~/.cache)
+# RUNTIME: ~4s idle (six cases run in parallel; the longest is a 1s budget + 2s grace); ~16s
+#          red against the pre-change runner, whose cells (a) and (e) hang to their 15s bound
+#
+# INVARIANT: scripts/run-probes.sh bounds every probe's memory and hard-kills every
+# process of a probe that outlives its budget (2026-10-22):
+#   (a) capped hard kill: a SUITE_TIMEOUT: 1 probe that ignores TERM and starts a setsid'd
+#       TERM-ignoring child (its own process group) has no surviving process once the
+#       budget plus the kill grace has passed. The legacy [TIMED OUT] line is byte-identical,
+#       a [KILLED] line names its dhx-cap-probe scope, and the next probe runs and passes.
+#   (b) OOM: a probe over its SUITE_MEMORY_MAX is a [FAIL] naming the cap, whatever its
+#       exit status, 0 included (HP-045's exit-0 hole); never a pass, never a timeout; it
+#       joins the red: roster and the next probe still runs.
+#   (c) tag validation: a malformed or over-ceiling SUITE_MEMORY_MAX is a [FAIL] refusal
+#       and the probe never runs; 512M and 12G run, and a declared cap always reports its
+#       [MEMORY] peak.
+#   (d) uncapped host (no systemd --user manager, or dhx/dhx-cgroup-cap.sh missing):
+#       exactly one [WARN] line per run naming the cause; every probe still runs, and the
+#       warning alone never fails the run.
+#   (e) uncapped hard kill: a TERM-ignoring probe and its same-group TERM-ignoring child
+#       both die once the budget plus the grace has passed; [KILLED] names the process group.
+#   Every cell: the runner prints no bash job notice (`line N: PID Killed …`).
+#
+# Backs: docs/decisions.md 2026-10-22 "run-probes.sh bounds every probe: a memory-capped
+#        dhx-cap-probe scope, and a hard kill after its grace"; brief
+#        .planning/backlog/2026-10-21-probe-runner-bounds-no-probe-s-memory-and-its-timeout-cannot-kill.md
+#        AC1 (cells a, e) and AC2 (cell b).
+#
+# Method (black-box, the REAL loop): each case is a mktemp REPO-shaped tree holding a copy
+# of scripts/run-probes.sh, the repo's own dhx/dhx-cgroup-cap.sh (except the no-lib case)
+# and fixture probes. Seams: RUN_PROBES_LOADAVG_FILE (an idle line) and RUN_PROBES_NPROC=4,
+# so every deadline is exactly the declared budget, and RUN_PROBES_KILL_GRACE=2. An
+# uncapped host is simulated with a stub `systemctl` that exits 1, first on PATH.
+# DHX_PROBE_RUN_PROBES=<path> runs the cases against a candidate (or the pre-change)
+# runner instead of the live one (AGENTS.md: probe the scratch copy before the mv).
+#
+# Process evidence follows the gotchas §10 rules: every TERM-ignoring fixture process
+# records `pid pgid starttime` from its own /proc/self/stat (builtin read), and "alive"
+# means /proc/<pid>/stat is readable, carries the same starttime, and is not state Z.
+# No pgrep. Every such process sleeps at most 60s, and the EXIT trap SIGKILLs only the
+# recorded PIDs still alive by that test, so a RED run against the old runner leaks nothing.
+#
+# Run: bash tests/probes/probe-run-probes-bounds.sh
+#
+# CC-STDERR-EXEMPT: spawns no Claude Code child. The copied runner's only CC call is
+#   `claude --version 2>/dev/null` (stderr discarded at the call site), and every capture
+#   classified here is run-probes.sh output over fixture probes that only sleep or allocate.
+#   Measured 2026-10-22: no `claude -p` in this file.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+RUNNER="${DHX_PROBE_RUN_PROBES:-$REPO_DIR/scripts/run-probes.sh}"
+LIB="$REPO_DIR/dhx/dhx-cgroup-cap.sh"
+PASS=0
+FAIL=0
+
+assert() {
+  local name="$1" cond="$2"
+  if [[ "$cond" == "true" ]]; then
+    echo "OK   $name"; PASS=$((PASS+1))
+  else
+    echo "FAIL $name"; FAIL=$((FAIL+1))
+  fi
+}
+
+[[ -f "$RUNNER" ]] || { echo "FAIL fixture setup: runner $RUNNER missing"; exit 1; }
+[[ -f "$LIB" ]] || { echo "FAIL fixture setup: $LIB missing"; exit 1; }
+
+# Host gate: cells (a) and (b) need a systemd --user manager to build a real scope.
+CAPPED_HOST=false
+# shellcheck source=../../dhx/dhx-cgroup-cap.sh
+. "$LIB"
+if declare -F dhx_cgroup_available >/dev/null && dhx_cgroup_available; then CAPPED_HOST=true; fi
+
+ROOT=$(mktemp -d)
+[[ -n "$ROOT" && -d "$ROOT" ]] || { echo "FAIL fixture setup: mktemp -d failed (TMPDIR='${TMPDIR-}') — the cases would run run-probes.sh from the real repo"; exit 1; }
+
+# alive FILE — print the count of recorded processes in FILE that are still alive.
+alive() {
+  local f="$1" pid pg st n=0 s
+  [[ -f "$f" ]] || { echo 0; return 0; }
+  while read -r pid pg st; do
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    s=()
+    read -r -a s 2>/dev/null < "/proc/$pid/stat" || continue
+    [[ "${s[21]:-}" == "$st" && "${s[2]:-}" != Z ]] && n=$((n+1))
+  done < "$f"
+  echo "$n"
+}
+
+cleanup() {
+  local f pid pg st s
+  for f in "$ROOT"/*/mark/*.pids; do
+    [[ -f "$f" ]] || continue
+    while read -r pid pg st; do
+      [[ "$pid" =~ ^[0-9]+$ ]] || continue
+      s=()
+      read -r -a s 2>/dev/null < "/proc/$pid/stat" || continue
+      [[ "${s[21]:-}" == "$st" && "${s[2]:-}" != Z ]] && kill -KILL "$pid" 2>/dev/null
+    done < "$f"
+  done
+  rm -rf "$ROOT"
+}
+trap cleanup EXIT
+
+# mk_tree NAME MODE — build $ROOT/NAME as a REPO-shaped tree. MODE: capped (lib copied),
+# stub (lib copied, a systemctl that exits 1 first on PATH), nolib (no dhx/ at all).
+mk_tree() {
+  local name="$1" mode="$2" t="$ROOT/$1"
+  mkdir -p "$t/scripts" "$t/tests/probes" "$t/mark" || { echo "FAIL fixture setup: mkdir in $t (case $name)"; exit 1; }
+  cp "$RUNNER" "$t/scripts/run-probes.sh" || { echo "FAIL fixture setup: cannot copy $RUNNER (case $name)"; exit 1; }
+  if [[ "$mode" != nolib ]]; then
+    mkdir -p "$t/dhx" || { echo "FAIL fixture setup: mkdir $t/dhx (case $name)"; exit 1; }
+    cp "$LIB" "$t/dhx/dhx-cgroup-cap.sh" || { echo "FAIL fixture setup: cannot copy $LIB (case $name)"; exit 1; }
+  fi
+  if [[ "$mode" == stub ]]; then
+    mkdir -p "$t/stubbin" || { echo "FAIL fixture setup: mkdir $t/stubbin (case $name)"; exit 1; }
+    printf '#!/bin/sh\nexit 1\n' > "$t/stubbin/systemctl" && chmod +x "$t/stubbin/systemctl" \
+      || { echo "FAIL fixture setup: stub systemctl (case $name)"; exit 1; }
+  fi
+  printf '1.00 1.00 1.00 1/500 9\n' > "$t/loadavg" || { echo "FAIL fixture setup: loadavg (case $name)"; exit 1; }
+  echo "$mode" > "$t/mode"
+}
+
+# fixture CASE FILE TAG... — write tests/probes/FILE from stdin, headed by SAFE_FOR_LIVE
+# and each TAG as a comment line (`//` for .js). Tags are passed as arguments so no tag
+# line ever sits at column 0 of THIS file, where the runner would read it as our own.
+fixture() {
+  local name="$1" file="$2" c='#' f
+  shift 2
+  f="$ROOT/$name/tests/probes/$file"
+  [[ "$file" == *.js ]] && c='//'
+  {
+    [[ "$file" == *.sh ]] && echo '#!/usr/bin/env bash'
+    echo "$c SAFE_FOR_LIVE: yes"
+    local tag; for tag in "$@"; do echo "$c $tag"; done
+    cat
+  } > "$f" || { echo "FAIL fixture setup: cannot write $f"; exit 1; }
+}
+
+# launch CASE — run the copied runner on CASE in the background, bounded by an outer
+# timeout so a RED run against the old runner (whose watchdog cannot kill a TERM-ignoring
+# probe) still ends. Writes out, rc and elapsed into the case dir.
+launch() {
+  local t="$ROOT/$1" path="$PATH"
+  [[ "$(cat "$t/mode")" == stub ]] && path="$t/stubbin:$PATH"
+  (
+    s=$(date +%s)
+    PATH="$path" RUN_PROBES_LOADAVG_FILE="$t/loadavg" RUN_PROBES_NPROC=4 RUN_PROBES_KILL_GRACE=2 \
+      timeout -k 2 15 bash "$t/scripts/run-probes.sh" > "$t/out" 2>&1
+    echo $? > "$t/rc"
+    echo $(( $(date +%s) - s )) > "$t/elapsed"
+  ) &
+}
+
+# Shared fixture bodies. Every body finds its marker dir from its own path, never cwd.
+Z_AFTER='d="$(cd "$(dirname "$0")/../../mark" && pwd)"
+: > "$d/z-after.ran"
+exit 0'
+MARK_RAN='d="$(cd "$(dirname "$0")/../../mark" && pwd)"
+: > "$d/$(basename "$0" .sh).ran"
+exit 0'
+
+# ---- (a) capped hard kill: TERM-ignoring parent + setsid'd TERM-ignoring child ----------
+if [[ "$CAPPED_HOST" == true ]]; then
+  mk_tree a capped
+  fixture a probe-fixture-hang.sh 'SUITE_TIMEOUT: 1' <<'EOF'
+trap '' TERM
+d="$(cd "$(dirname "$0")/../../mark" && pwd)"
+read -r -a f < /proc/self/stat
+echo "${f[0]} ${f[4]} ${f[21]}" >> "$d/hang.pids"
+setsid bash -c 'read -r -a f < /proc/self/stat; echo "${f[0]} ${f[4]} ${f[21]}" >> "$1/hang.pids"; : > "$1/hang.child"; exec sleep 60' _ "$d" &
+exec sleep 60
+EOF
+  fixture a probe-fixture-z-after.sh <<<"$Z_AFTER"
+  launch a
+
+  # ---- (b) OOM: self-allocating JS probe, and an exit-0 probe whose child is OOM-killed -----
+  mk_tree b capped
+  fixture b probe-fixture-oom-self.js 'SUITE_MEMORY_MAX: 64M' <<'EOF'
+const fs = require('fs'), path = require('path');
+const d = path.join(__dirname, '..', '..', 'mark');
+fs.writeFileSync(path.join(d, 'oom-self.started'), '');
+const a = [];
+for (let i = 0; i < 256; i++) a.push(Buffer.alloc(1 << 20, 1));
+fs.writeFileSync(path.join(d, 'oom-self.survived'), '');
+EOF
+  # The allocating child is a single-threaded python on purpose. A node child's worker threads
+  # keep allocating after the victim is reaped and draw a SECOND kill, which takes this probe's
+  # shell and turns the exit-0 shape under test into a 137 (measured 2026-10-22: every run with
+  # plain node, 1 in about 11 with `node --single-threaded`, 0 in 19 with python). The runner
+  # reports either shape as an OOM FAIL; only this cell needs the exit 0.
+  fixture b probe-fixture-oom-exit0.sh 'SUITE_MEMORY_MAX: 64M' <<'EOF'
+trap '' TERM
+d="$(cd "$(dirname "$0")/../../mark" && pwd)"
+: > "$d/oom-exit0.started"
+python3 -c 'b = b"\x01" * (256 << 20)' &
+wait "$!" 2>/dev/null
+exit 0
+EOF
+  fixture b probe-fixture-z-after.sh <<<"$Z_AFTER"
+  launch b
+else
+  echo "SKIP (a)(b): no systemd --user manager on this host, the capped cells cannot run"
+fi
+
+# ---- (c) SUITE_MEMORY_MAX tag validation ------------------------------------------------
+mk_tree c capped
+for spec in banana:banana 13g:13G 0g:0G 4g-lower:4g 64k:64K 512m:512M 12g:12G; do
+  fixture c "probe-fixture-mem-${spec%%:*}.sh" "SUITE_MEMORY_MAX: ${spec#*:}" <<<"$MARK_RAN"
+done
+launch c
+
+# ---- (d) uncapped host: stub systemctl; and a tree without dhx/ --------------------------
+mk_tree d stub
+fixture d probe-fixture-one.sh <<<"$MARK_RAN"
+fixture d probe-fixture-two.sh <<<"$MARK_RAN"
+launch d
+mk_tree d2 nolib
+fixture d2 probe-fixture-one.sh <<<"$MARK_RAN"
+launch d2
+
+# ---- (e) uncapped hard kill: TERM-ignoring parent + same-group TERM-ignoring child ------
+mk_tree e stub
+fixture e probe-fixture-hang-group.sh 'SUITE_TIMEOUT: 1' <<'EOF'
+trap '' TERM
+d="$(cd "$(dirname "$0")/../../mark" && pwd)"
+read -r -a f < /proc/self/stat
+echo "${f[0]} ${f[4]} ${f[21]}" >> "$d/hang-group.pids"
+bash -c 'read -r -a f < /proc/self/stat; echo "${f[0]} ${f[4]} ${f[21]}" >> "$1/hang-group.pids"; : > "$1/hang-group.child"; exec sleep 60' _ "$d" &
+exec sleep 60
+EOF
+fixture e probe-fixture-z-after.sh <<<"$Z_AFTER"
+launch e
+
+wait
+
+out()  { cat "$ROOT/$1/out" 2>/dev/null; }
+rc()   { cat "$ROOT/$1/rc" 2>/dev/null; }
+secs() { cat "$ROOT/$1/elapsed" 2>/dev/null || echo 999; }
+has()  { grep -qE -- "$2" <<<"$(out "$1")" && echo true || echo false; }
+hasnt(){ grep -qE -- "$2" <<<"$(out "$1")" && echo false || echo true; }
+count(){ grep -cE -- "$2" <<<"$(out "$1")"; }
+NOTICE='line [0-9]+: +[0-9]+ (Killed|Terminated)'
+
+# Field 2 (pgid) of the Nth line of a pids file.
+pgid_of() { sed -n "${2}p" "$1" 2>/dev/null | awk '{print $2}'; }
+
+# ---- (a) ---------------------------------------------------------------------------------
+if [[ "$CAPPED_HOST" == true ]]; then
+  A_P="$ROOT/a/mark/hang.pids"
+  assert "(a) liveness: the runner printed a Probes: line" "$(has a '^Probes:')"
+  assert "(a) liveness: parent and setsid'd child both recorded themselves" \
+    "$([ "$(grep -c . "$A_P" 2>/dev/null)" = 2 ] && echo true || echo false)"
+  _pa=$(pgid_of "$A_P" 1); _pc=$(pgid_of "$A_P" 2)
+  assert "(a) the setsid'd child is in its own process group (the scope kill must reach past it)" \
+    "$([ -n "$_pa" ] && [ -n "$_pc" ] && [ "$_pa" != "$_pc" ] && echo true || echo false)"
+  assert "(a) no recorded process survives budget + grace" "$([ "$(alive "$A_P")" = 0 ] && echo true || echo false)"
+  assert "(a) the runner returned within 12s" "$([ "$(secs a)" -le 12 ] && echo true || echo false)"
+  assert "(a) legacy [TIMED OUT] line, byte for byte" \
+    "$(has a '^\[TIMED OUT\] probe-fixture-hang\.sh — exceeded 1s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
+  assert "(a) [KILLED] names the probe's dhx-cap-probe scope" \
+    "$(has a '^\[KILLED\] probe-fixture-hang\.sh — .*dhx-cap-probe-fixture-hang-[0-9]+-[0-9]+\.scope')"
+  assert "(a) the next probe ran and passed" \
+    "$([ -f "$ROOT/a/mark/z-after.ran" ] && [ "$(has a '^Probes: 1 passed, 1 failed \(incl\. 1 timed out')" = true ] && echo true || echo false)"
+  assert "(a) no bash job notice" "$(hasnt a "$NOTICE")"
+
+  # ---- (b) -------------------------------------------------------------------------------
+  assert "(b) liveness: the runner printed a Probes: line" "$(has b '^Probes:')"
+  assert "(b) liveness: both OOM fixtures started" \
+    "$([ -f "$ROOT/b/mark/oom-self.started" ] && [ -f "$ROOT/b/mark/oom-exit0.started" ] && echo true || echo false)"
+  assert "(b) the self-allocating probe is a [FAIL] naming its 64M cap" \
+    "$(has b '^\[FAIL\] probe-fixture-oom-self\.js — OOM-killed under its 64M memory cap')"
+  assert "(b) the exit-0 probe is a [FAIL] naming its 64M cap, and says it exited 0" \
+    "$(has b '^\[FAIL\] probe-fixture-oom-exit0\.sh — OOM-killed under its 64M memory cap.*exited 0')"
+  assert "(b) no [TIMED OUT] line" "$(hasnt b 'TIMED OUT')"
+  assert "(b) summary: 1 passed, 2 failed, 0 timed out" \
+    "$(has b '^Probes: 1 passed, 2 failed \(incl\. 0 timed out')"
+  assert "(b) both OOM probes are in the red: roster" \
+    "$([ "$(has b '^  red: probe-fixture-oom-self\.js$')" = true ] && [ "$(has b '^  red: probe-fixture-oom-exit0\.sh$')" = true ] && echo true || echo false)"
+  assert "(b) the next probe ran" "$([ -f "$ROOT/b/mark/z-after.ran" ] && echo true || echo false)"
+  assert "(b) no bash job notice" "$(hasnt b "$NOTICE")"
+fi
+
+# ---- (c) -----------------------------------------------------------------------------------
+assert "(c) liveness: the runner printed a Probes: line" "$(has c '^Probes:')"
+for spec in banana:banana 13g:13G 0g:0G 4g-lower:4g 64k:64K; do
+  n="probe-fixture-mem-${spec%%:*}"; raw="${spec#*:}"
+  assert "(c) tag '$raw' is a [FAIL] refusal" \
+    "$(has c "^\[FAIL\] ${n}\.sh — malformed SUITE_MEMORY_MAX tag \(${raw}\)")"
+  assert "(c) tag '$raw': the probe never ran" "$([ ! -f "$ROOT/c/mark/$n.ran" ] && echo true || echo false)"
+done
+for spec in 512m:512M 12g:12G; do
+  n="probe-fixture-mem-${spec%%:*}"; raw="${spec#*:}"
+  assert "(c) positive control '$raw' ran" "$([ -f "$ROOT/c/mark/$n.ran" ] && echo true || echo false)"
+  if [[ "$CAPPED_HOST" == true ]]; then
+    assert "(c) positive control '$raw' reports its [MEMORY] peak" \
+      "$(has c "^\[MEMORY\] ${n}\.sh — peak [0-9]+ MiB of ${raw} ")"
+  fi
+done
+assert "(c) summary: 2 passed, 5 failed" "$(has c '^Probes: 2 passed, 5 failed')"
+assert "(c) no bash job notice" "$(hasnt c "$NOTICE")"
+
+# ---- (d) -----------------------------------------------------------------------------------
+assert "(d) liveness: the runner printed a Probes: line" "$(has d '^Probes:')"
+assert "(d) liveness: both fixtures ran" \
+  "$([ -f "$ROOT/d/mark/probe-fixture-one.ran" ] && [ -f "$ROOT/d/mark/probe-fixture-two.ran" ] && echo true || echo false)"
+assert "(d) no systemd --user manager: exactly one [WARN] run-probes: line" \
+  "$([ "$(count d '^\[WARN\] run-probes:')" = 1 ] && echo true || echo false)"
+assert "(d) the [WARN] names the systemd --user cause" \
+  "$(has d '^\[WARN\] run-probes: no systemd --user manager')"
+assert "(d) summary: 2 passed, 0 failed, and rc 0" \
+  "$([ "$(has d '^Probes: 2 passed, 0 failed')" = true ] && [ "$(rc d)" = 0 ] && echo true || echo false)"
+assert "(d) no lib: liveness, the fixture ran" "$([ -f "$ROOT/d2/mark/probe-fixture-one.ran" ] && echo true || echo false)"
+assert "(d) no lib: exactly one [WARN] run-probes: line, naming the missing lib" \
+  "$([ "$(count d2 '^\[WARN\] run-probes:')" = 1 ] && [ "$(has d2 '^\[WARN\] run-probes: dhx/dhx-cgroup-cap\.sh missing')" = true ] && echo true || echo false)"
+assert "(d) no lib: summary 1 passed, 0 failed, rc 0" \
+  "$([ "$(has d2 '^Probes: 1 passed, 0 failed')" = true ] && [ "$(rc d2)" = 0 ] && echo true || echo false)"
+assert "(d) no bash job notice" "$([ "$(hasnt d "$NOTICE")" = true ] && [ "$(hasnt d2 "$NOTICE")" = true ] && echo true || echo false)"
+
+# ---- (e) -----------------------------------------------------------------------------------
+E_P="$ROOT/e/mark/hang-group.pids"
+assert "(e) liveness: the runner printed a Probes: line" "$(has e '^Probes:')"
+assert "(e) liveness: parent and child both recorded themselves" \
+  "$([ "$(grep -c . "$E_P" 2>/dev/null)" = 2 ] && echo true || echo false)"
+_pa=$(pgid_of "$E_P" 1); _pc=$(pgid_of "$E_P" 2)
+assert "(e) parent and child share one process group" \
+  "$([ -n "$_pa" ] && [ "$_pa" = "$_pc" ] && echo true || echo false)"
+assert "(e) no recorded process survives budget + grace" "$([ "$(alive "$E_P")" = 0 ] && echo true || echo false)"
+assert "(e) the runner returned within 12s" "$([ "$(secs e)" -le 12 ] && echo true || echo false)"
+assert "(e) legacy [TIMED OUT] line, byte for byte" \
+  "$(has e '^\[TIMED OUT\] probe-fixture-hang-group\.sh — exceeded 1s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
+assert "(e) [KILLED] names the process group" \
+  "$(has e '^\[KILLED\] probe-fixture-hang-group\.sh — .*process group')"
+assert "(e) the next probe ran and passed" \
+  "$([ -f "$ROOT/e/mark/z-after.ran" ] && [ "$(has e '^Probes: 1 passed, 1 failed \(incl\. 1 timed out')" = true ] && echo true || echo false)"
+assert "(e) no bash job notice" "$(hasnt e "$NOTICE")"
+
+if [[ "$FAIL" -ne 0 ]]; then
+  for c in a b c d d2 e; do
+    [[ -d "$ROOT/$c" ]] || continue
+    echo "--- case $c (rc=$(rc "$c"), run $(secs "$c")s):"
+    grep -vE '^---$' <<<"$(out "$c")" | sed 's/^/     /'
+  done
+fi
+echo "$PASS passed, $FAIL failed"
+[[ "$FAIL" -eq 0 ]]
