@@ -127,14 +127,18 @@ fp() {
 # is unrecorded, refuses a ledger whose last line has no newline (the row would join it), appends in place,
 # and requires the ledger to be exactly the copy plus the row; anything else is truncated back and verified.
 append_row() {
-  local note="$1" size
+  local note="$1" size day
   APPEND_ERR=""
   { exec 9<"$(dirname -- "$LEDGER")"; } 2>/dev/null && flock -w 30 9 || { APPEND_ERR="cannot lock the directory of $LEDGER"; return 2; }
   cp -- "$LEDGER" "$TMP/ledger.before" 2>/dev/null || { APPEND_ERR="cannot read $LEDGER"; return 2; }
   [ -z "$(ledger_sha "$NEWEST")" ] || { APPEND_ERR="$NEWEST was recorded by another run meanwhile"; return 2; }
   [ -z "$(tail -c1 "$TMP/ledger.before")" ] || { APPEND_ERR="$LEDGER does not end in a newline"; return 2; }
-  printf '%s\t%s\t%s\t%s\t%s\n' "$NEWEST" "$FP_SHA" "$(date +%F)" "$note" "$FP_NV" >"$TMP/row"
-  cat "$TMP/row" >>"$LEDGER" 2>"$TMP/append.err" && cat "$TMP/ledger.before" "$TMP/row" | cmp -s - "$LEDGER" && return 0
+  # The row goes straight to the ledger, and the check re-prints it into a pipe: a write that fails or is
+  # cut short leaves the ledger unequal to the copy plus the INTENDED row (a scratch row file that failed to
+  # be written read as an empty row, which the unchanged ledger then matched; 2026-10-21 close review).
+  day=$(date +%F); [ -n "$day" ] || { APPEND_ERR="date +%F printed nothing"; return 2; }
+  printf '%s\t%s\t%s\t%s\t%s\n' "$NEWEST" "$FP_SHA" "$day" "$note" "$FP_NV" >>"$LEDGER" 2>"$TMP/append.err" \
+    && { cat "$TMP/ledger.before"; printf '%s\t%s\t%s\t%s\t%s\n' "$NEWEST" "$FP_SHA" "$day" "$note" "$FP_NV"; } | cmp -s - "$LEDGER" && return 0
   APPEND_ERR="append to $LEDGER failed ($(tr '\n' ' ' <"$TMP/append.err" | head -c 160)the ledger is not the old one plus this row)"
   cmp -s "$TMP/ledger.before" "$LEDGER" && return 2
   size=$(stat -c %s "$TMP/ledger.before")
@@ -583,6 +587,16 @@ rec_into /dev/null
 [ "$LV_RC" = 2 ] && grep -q '^record: append to /dev/null failed' <<<"$LV_OUT" && ! grep -q '^recorded' <<<"$LV_OUT" \
   && ok "D6d --record into a sink that keeps nothing (/dev/null): the append 'succeeds' but the verify refuses, exit 2" \
   || { bad "D6d rc=$LV_RC (child output below)"; sed "s/^/     | /" <<<"$LV_OUT"; }
+# D6e — the row write itself fails (fault-injected: only the row-format printf runs under `ulimit -f 0`, SIGXFSZ
+# ignored, via BASH_ENV in the child), the ledger writable: exit 2, no `recorded`, ledger byte-identical.
+cat >"$TMP/rowfail.env" <<'ENV'
+printf() { if [ "${1-}" = '%s\t%s\t%s\t%s\t%s\n' ]; then ( trap '' XFSZ; ulimit -f 0; builtin printf "$@" ); else builtin printf "$@"; fi; }
+ENV
+cp "$TMP/ledger.orig" "$TMP/rowfail.tsv"
+LV_OUT=$(BASH_ENV="$TMP/rowfail.env" CC_MRF_ONLY_LIVE=1 CC_VERSIONS_DIR="$TMP/v1" CC_MRF_LEDGER="$TMP/rowfail.tsv" bash "$0" --record 2>&1); LV_RC=$?
+[ "$LV_RC" = 2 ] && grep -q '^record: append to .* failed' <<<"$LV_OUT" && ! grep -q '^recorded' <<<"$LV_OUT" && cmp -s "$TMP/rowfail.tsv" "$TMP/ledger.orig" \
+  && ok "D6e --record whose row write fails (row printf under ulimit -f 0): exit 2, no recorded line, ledger unchanged" \
+  || { bad "D6e rc=$LV_RC (child output below)"; sed "s/^/     | /" <<<"$LV_OUT"; }
 # D7 — the real 2.1.295 shape: the minifier re-picked the cluster's local names (g->h, h->y in
 # every function that has them), so the receiver of `...h.hookMatcherFamilyNames` became `...y.`.
 # Routing did not move; v1 read that spread receiver as a `.property` and reported CHANGED. The

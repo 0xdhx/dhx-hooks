@@ -233,7 +233,7 @@ throttle
 mut R3NEG_NEW 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"e.tool_input:void 0))(s)||!1}","replace":"e.tool_input:(s=void 0)))(s)||!1}"}]}' &
 throttle
 pair R3NEG "$TMP/m/R3NEG_OLD" "$TMP/m/R3NEG_NEW"
-# --- the pairing is one-to-one (no cell exercised it before 2026-10-21: three "bijection off" mutants stayed green) ---
+# --- the pairing is one-to-one: REBOUND reds under "bijection off" only by its hunk text; these two red on the exit ---
 # LOCALSWAP: the router's `S.includes(e)` reads `w` instead, a different local already paired with its own.
 mut LOCALSWAP 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"if(S!==void 0)return S.includes(e)||!1","replace":"if(S!==void 0)return w.includes(e)||!1"}]}' &
 throttle
@@ -389,8 +389,15 @@ recbg R5 "$TMP/v5" "$TMP/l5.tsv"
 # R6: the positive control's harmless pair into a READ-ONLY ledger (docs/decisions.md 2026-10-21 record-append row).
 cp "$TMP/l1.orig" "$TMP/l6.tsv"; chmod 444 "$TMP/l6.tsv"
 recbg R6 "$TMP/v1" "$TMP/l6.tsv"
+# R7: the same pair, the ledger writable, but the row write itself fails (fault-injected through BASH_ENV: only the
+# row-format printf runs under `ulimit -f 0`, SIGXFSZ ignored).
+cat >"$TMP/rowfail.env" <<'ENV'
+printf() { if [ "${1-}" = '%s\t%s\t%s\t%s\t%s\n' ]; then ( trap '' XFSZ; ulimit -f 0; builtin printf "$@" ); else builtin printf "$@"; fi; }
+ENV
+cp "$TMP/l1.orig" "$TMP/l7.tsv"
+BASH_ENV="$TMP/rowfail.env" recbg R7 "$TMP/v1" "$TMP/l7.tsv"
 nrc=$(ls "$TMP"/rec-*.rc 2>/dev/null | wc -l)
-[ "$nrc" = 7 ] && ok "all 7 record runs finished" || bad "PROBE ERROR $nrc of 7 record runs left an exit code"
+[ "$nrc" = 8 ] && ok "all 8 record runs finished" || bad "PROBE ERROR $nrc of 8 record runs left an exit code"
 S302=$(awk -F'\t' '$1=="2.1.302" && $5==5{print $2}' "$LEDGER")
 recget R1
 row=$(awk -F'\t' '$1=="2.1.302"' "$TMP/l1.tsv")
@@ -423,6 +430,10 @@ if [ -w "$TMP/l6.tsv" ]; then bad "PROBE ERROR R6 cannot make a read-only ledger
 elif [ "$R_RC" = 2 ] && grep -q '^cannot-decide: 2.1.302 vs 2.1.301 — harmless, but append to .* failed' <<<"$R_OUT" && ! grep -q '^recorded' <<<"$R_OUT" && cmp -s "$TMP/l6.tsv" "$TMP/l1.orig"; then
   ok "R6 a harmless verdict whose append fails (read-only ledger): exit 2 cannot-decide, no recorded line, ledger unchanged"
 else bad "R6 rc=$R_RC"; sed 's/^/     | /' <<<"$R_OUT" | head -4; fi
+recget R7
+[ "$R_RC" = 2 ] && grep -q '^cannot-decide: 2.1.302 vs 2.1.301 — harmless, but append to .* failed' <<<"$R_OUT" && ! grep -q '^recorded' <<<"$R_OUT" && cmp -s "$TMP/l7.tsv" "$TMP/l1.orig" \
+  && ok "R7 a harmless verdict whose row write fails (row printf under ulimit -f 0), ledger writable: exit 2 cannot-decide, no recorded line, ledger unchanged" \
+  || { bad "R7 rc=$R_RC"; sed 's/^/     | /' <<<"$R_OUT" | head -4; }
 
 echo "---"
 echo "$pass passed, $fail failed"
