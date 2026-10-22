@@ -205,7 +205,25 @@ seed B; echo tampered >> "$OPT/m1/hook.txt"
 out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?
 ck 1 "$rc" "[8] exit 1"
 has "$out" "opt: DRIFT — $OPT differs from the lock:" "[8] plain DRIFT"
+has "$out" "  no lock on main matches $OPT" "[8] says no lock on main matches"
 hasnt "$out" "OLDER" "[8] no OLDER"
+
+echo "--- [8b] check, /opt matching main's lock, the working-tree lock changed"
+seed D; printf 'v3\n' > "$R/mods/m1/hook.txt"; bash "$R/scripts/deploy-managed-mods.sh" lock >/dev/null
+out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?
+g checkout -q -- mods config
+ck 1 "$rc" "[8b] exit 1"
+has "$out" "opt: DRIFT — $OPT differs from the lock:" "[8b] plain DRIFT"
+has "$out" "  $OPT matches main's lock; the working tree's lock is what differs" "[8b] says /opt matches main's lock"
+hasnt "$out" "no lock on main matches" "[8b] does not say no lock matches"
+
+echo "--- [8c] check, main unreadable"
+seed A; g branch -m main trunk
+out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?
+g branch -m trunk main
+ck 1 "$rc" "[8c] exit 1"
+has "$out" "  cannot tell whether a lock on main matches $OPT" "[8c] says it cannot tell"
+hasnt "$out" "no lock on main matches" "[8c] does not claim no lock matches"
 
 echo "--- [9] check, /opt from main"
 seed D

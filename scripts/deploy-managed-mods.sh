@@ -50,16 +50,19 @@ lock_json() {  # <tree root> → the lock document for that tree
     --argjson p "$obj" '{version: 1, marketplace: $m, root: $r, marketplace_json: $mj, plugins: $p}'
 }
 
-opt_older() {  # <lock document of /opt> → the `opt: OLDER` report, or nothing
+opt_older() {  # <lock document of /opt> → the `opt: OLDER` report and status 0, or nothing and why
   # Names a downgrade from content alone: the newest commit on main whose lock equals /opt's
-  # digests. Nothing when /opt matches main's own lock (the working tree is what differs) or no
-  # lock on main (a lane build, a hand edit): the caller prints plain DRIFT. This half reaches
-  # pins to commits older than the installer's ordering check, because it runs from the working
-  # tree (2026-10-21: an older pin's installer rolled /opt back).
-  local want h
-  want=$(jq -S . <<<"$1") || return 0
-  [[ "$want" != "$(git -C "$REPO" show main:config/managed-mods.lock 2>/dev/null | jq -S . 2>/dev/null)" ]] || return 0
-  for h in $(git -C "$REPO" log --format=%H main -- config/managed-mods.lock 2>/dev/null); do
+  # digests. Otherwise the caller prints plain DRIFT with the status's reason: 3 /opt matches
+  # main's own lock (the working tree is what differs), 4 no lock on main matches (a lane build,
+  # a hand edit), 5 main or /opt's lock is unreadable. This half reaches pins to commits older
+  # than the installer's ordering check, because it runs from the working tree (2026-10-21: an
+  # older pin's installer rolled /opt back).
+  local want h hs
+  want=$(jq -S . <<<"$1") || return 5
+  # Read before the loop: a failed log inside `for … in $( )` is an empty list, which reads as 4.
+  hs=$(git -C "$REPO" log --format=%H main -- config/managed-mods.lock 2>/dev/null) || return 5
+  [[ "$want" != "$(git -C "$REPO" show main:config/managed-mods.lock 2>/dev/null | jq -S . 2>/dev/null)" ]] || return 3
+  for h in $hs; do
     [[ "$want" == "$(git -C "$REPO" show "$h:config/managed-mods.lock" 2>/dev/null | jq -S . 2>/dev/null)" ]] || continue
     echo "opt: OLDER — $OPT matches ${h:0:12} ($(git -C "$REPO" log -1 --format=%s "$h")); newer mods commits on main:"
     git -C "$REPO" log --format='%h %s' "$h"..main -- mods config/managed-settings.d config/managed-mods.lock | sed 's/^/  /'
@@ -75,6 +78,7 @@ opt_older() {  # <lock document of /opt> → the `opt: OLDER` report, or nothing
     echo "  full digest diff: git -C $REPO diff ${h:0:12} -- config/managed-mods.lock"
     return 0
   done
+  return 4
 }
 
 case "${1:-}" in
@@ -130,11 +134,17 @@ case "${1:-}" in
       opt_lock=$(lock_json "$OPT") || { echo "opt: UNREADABLE $OPT" >&2; exit 2; }
       if [[ "$(jq -S . "$LOCK")" == "$(jq -S . <<<"$opt_lock")" ]]; then echo "opt: $OPT matches the lock"
       else
-        older=$(opt_older "$opt_lock")
-        if [[ -n "$older" ]]; then
+        older=$(opt_older "$opt_lock"); why=$?
+        if [[ $why -eq 0 && -n "$older" ]]; then
           echo "$older"
         else
-          echo "opt: DRIFT — $OPT differs from the lock:"; diff <(jq -S . "$LOCK") <(jq -S . <<<"$opt_lock") | sed 's/^/  /'
+          echo "opt: DRIFT — $OPT differs from the lock:"
+          case $why in
+            3) echo "  $OPT matches main's lock; the working tree's lock is what differs" ;;
+            4) echo "  no lock on main matches $OPT (a lane build or a hand edit)" ;;
+            *) echo "  cannot tell whether a lock on main matches $OPT: main or its lock is unreadable" ;;
+          esac
+          diff <(jq -S . "$LOCK") <(jq -S . <<<"$opt_lock") | sed 's/^/  /'
         fi
         rc=1
       fi
