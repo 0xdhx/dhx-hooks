@@ -200,6 +200,24 @@ full=$(g diff "${A:0:12}" -- config/managed-mods.lock)
 if grep -q '^+.*"m1@dhx-mods": "sha256:' <<<"$full"; then ok "[7] that git diff carries the digest lines"; else bad "[7] that git diff carries the digest lines"; fi
 hasnt "$out" "opt: DRIFT" "[7] not plain DRIFT"
 
+echo "--- [7b] check, /opt from A, the working tree behind main at A (a lane checked out behind main)"
+seed A; g checkout -q "$A" -- mods config
+out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?
+g checkout -q HEAD -- mods config
+ck 1 "$rc" "[7b] exit 1"
+has "$out" "opt: OLDER — $OPT matches ${A:0:12} (mods: fixture A); newer mods commits on main:" "[7b] OLDER names A"
+has "$out" "  $BH mods: fixture B" "[7b] lists B"
+has "$out" "  the working tree's lock matches $OPT too; main's is newer" "[7b] says the working tree is behind main"
+hasnt "$out" "opt: $OPT matches the lock" "[7b] does not vouch for /opt"
+
+echo "--- [7c] check, /opt from a working tree ahead of main (a lane build before merge)"
+printf 'v3\n' > "$R/mods/m1/hook.txt"; bash "$R/scripts/deploy-managed-mods.sh" lock >/dev/null
+rm -rf "$OPT" && cp -a "$R/mods" "$OPT"
+out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1)
+g checkout -q HEAD -- mods config
+has "$out" "opt: $OPT matches the lock" "[7c] matches the lock"
+hasnt "$out" "OLDER" "[7c] no OLDER"
+
 echo "--- [8] check, /opt matching no lock"
 seed B; echo tampered >> "$OPT/m1/hook.txt"
 out=$(bash "$R/scripts/deploy-managed-mods.sh" check 2>&1); rc=$?

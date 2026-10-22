@@ -132,7 +132,14 @@ case "${1:-}" in
     else echo "lock: DRIFT — mods/ changed since the lock was cut ('$0 lock', commit, redeploy)"; rc=1; fi
     if [[ -d "$OPT" ]]; then
       opt_lock=$(lock_json "$OPT") || { echo "opt: UNREADABLE $OPT" >&2; exit 2; }
-      if [[ "$(jq -S . "$LOCK")" == "$(jq -S . <<<"$opt_lock")" ]]; then echo "opt: $OPT matches the lock"
+      if [[ "$(jq -S . "$LOCK")" == "$(jq -S . <<<"$opt_lock")" ]]; then
+        # A working tree behind main (a lane checked out behind it) holds an older lock, so matching
+        # it is not "current": ask main too. A lane build ahead of main matches no lock on main and
+        # still reads as matching.
+        older=$(opt_older "$opt_lock"); why=$?
+        if [[ $why -eq 0 && -n "$older" ]]; then
+          echo "$older"; echo "  the working tree's lock matches $OPT too; main's is newer"; rc=1
+        else echo "opt: $OPT matches the lock"; fi
       else
         older=$(opt_older "$opt_lock"); why=$?
         if [[ $why -eq 0 && -n "$older" ]]; then
