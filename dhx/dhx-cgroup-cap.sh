@@ -50,7 +50,7 @@
 # concurrent 12G suites were bounded by nothing above themselves. dhxcap.slice is
 # a SIBLING of claude.slice, never inside it: in claude.slice the measured suites
 # would have crossed the fleet's MemoryHigh at 25 of 110 sampled ticks and come
-# within 857 MB of its MemoryMax, where the kernel kills by size and a test could
+# within 497 MB of its MemoryMax, where the kernel kills by size and a test could
 # take a session down. Its 16G aggregate cap lives in cross-repo
 # health/systemd/dhxcap.slice.d; without that drop-in systemd still materializes
 # the slice on the first scope, unbounded, so placement fails open to the old
