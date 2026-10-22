@@ -195,12 +195,17 @@ add_meta(){ printf '%s\n' '{"type":"cost-state","sessionId":"x","startTime":1790
 # FIRE_ENV is word-split on purpose (it carries several VAR=val words); a PATH value must not
 # ride it — a PATH entry with a space (WSL: /mnt/c/Program Files/...) splits into a command
 # word and `env` exits 127. FIRE_PATH=<dir> prepends <dir> to PATH as ONE word instead.
+# The budget is pinned at 30 s: the logic cells test logic, not speed, and on the hook's 4 s default
+# a loaded pre-commit tier cut J5's lookup once (rc=0, empty stdout — the designed fail-open). The
+# deadline cells (H1, L6, L13, J8, J8b) pin their own budget in FIRE_ENV, later on the env line, so
+# theirs wins; the per-stage slices (L8d, L15) are capped at 1-2 s by the hook whatever the budget.
 fire(){
   local sid="${2:-$SELF}" extra="${3:-{\}}"
   local payload; payload=$(jq -nc --arg p "$1" --arg s "$sid" --arg t "$TXD/$sid.jsonl" --arg c "$CWD" --argjson x "$extra" \
     '{prompt:$p, session_id:$s, transcript_path:$t, cwd:$c} + $x')
   OUT=$(printf '%s' "$payload" | env -u CLAUDE_JOB_DIR DHX_BG_JOBS_ROOT="$JOBS" DHX_BG_JOBS_NOW="$NOW" \
         DHX_DUP_LAUNCH_NOW="$NOW" DHX_DUP_LAUNCH_TX_DIR="$TXD" DHX_DUP_LAUNCH_CACHE_DIR="$CACHE" \
+        DHX_DUP_LAUNCH_BUDGET_MS=30000 \
         ${FIRE_PATH:+"PATH=$FIRE_PATH:$PATH"} ${FIRE_ENV:-} bash "$HOOK" 2>/dev/null); RC=$?
 }
 msg(){ printf '%s' "$OUT" | jq -r '.systemMessage // ""' 2>/dev/null; }
@@ -523,11 +528,13 @@ mk_slow(){ mk_tx "$1" "$((NOW-5460))" "run $KEY"; add_row "$1" "$((NOW-120))"; f
 reset_fixtures; mkdir -p "$TMP/jobtx"; rm -f "$TMP/jobtx/"*; mk_slow "$TMP/jobtx/slow-j1.jsonl"
 mk_job a j1 "$((NOW-5460))" "run $KEY" "" working "$TMP/jobtx/slow-j1.jsonl"
 fire "run $KEY"; fires "J8+ [pre-state: control] the slow-read fixture WITHOUT the shim → fires with the real last event" "job a/j1" "active 2m ago"
-rm -rf "$CACHE"/*; FIRE_PATH="$SHIM" fire "run $KEY"; FIRE_PATH=""
+# J8/J8b pin the hook's 4 s default: the whole-file read takes all that is left of the budget (no
+# per-stage cap), so only a budget under the shim's 10 s stall cuts it; fire()'s 30 s would not.
+rm -rf "$CACHE"/*; FIRE_PATH="$SHIM" FIRE_ENV="DHX_DUP_LAUNCH_BUDGET_MS=4000" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
 case "$RC:$OUT:$(mark)" in "0::incomplete $NOW"*) ok "J8 slow disk under a working job: the reads it cuts (the helper's own first) → silent + INCOMPLETE marker, never the prefix's stamp (the primary-job read alone is L8)" ;;
   *) bad "J8 truncated read → incomplete" "rc=$RC marker='$(mark)' out=${OUT:0:100}" ;; esac
 reset_fixtures; mk_slow "$TXD/slow-$O.jsonl"
-FIRE_PATH="$SHIM" fire "run $KEY"; FIRE_PATH=""
+FIRE_PATH="$SHIM" FIRE_ENV="DHX_DUP_LAUNCH_BUDGET_MS=4000" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
 case "$RC:$OUT:$(mark)" in "0::incomplete $NOW"*) ok "J8b interactive: the same cut-off read → silent + INCOMPLETE marker" ;;
   *) bad "J8b truncated read → incomplete" "rc=$RC marker='$(mark)' out=${OUT:0:100}" ;; esac
 # J9 — a crash-time torn write leaves <half-event><NUL run><intact event> on ONE physical line. Raw,
