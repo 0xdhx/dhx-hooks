@@ -368,12 +368,16 @@ if [ -n "$TX_DIR" ] && [ -d "$TX_DIR" ]; then
         _tb=$(( $(_remaining_ms) - 400 )); [ "$_tb" -gt 1000 ] && _tb=1000
         if [ "$_tb" -lt 100 ]; then COMPLETE=0; break; fi
         _tt=$(_ms_to_s "$_tb")
-        _st=$(timeout "$_tt" head -n 80 -- "$tx" 2>/dev/null | timeout "$_tt" tr -s '\0' '\n' \
+        _st=$(timeout "$_tt" env --default-signal=PIPE head -n 80 -- "$tx" 2>/dev/null \
+                | timeout "$_tt" env --default-signal=PIPE tr -s '\0' '\n' \
                 | timeout "$_tt" jq -nRr 'first(inputs | fromjson? | .timestamp? // empty | strings)' 2>/dev/null
               printf '\037%s %s %s' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}" "${PIPESTATUS[2]}")
         start=${_st%$'\037'*}; start=${start%$'\n'}
         # jq's status decides: `first(…)` exits on the first stamp, which can SIGPIPE (141) the head
         # and tr still writing a large row — a healthy read, not a failure (`timeout` passes the 141 on).
+        # Both producers run under `env --default-signal=PIPE`: git runs every hook with SIGPIPE ignored
+        # and a shell cannot restore it, so an inherited ignore turned that 141 into an EPIPE exit 1,
+        # which this whitelist reads as unknown (2026-10-22; probe E9).
         case "${_st##*$'\037'}" in "0 0 0"|"141 0 0"|"0 141 0"|"141 141 0") ;; *) COMPLETE=0; continue ;; esac
         [ -n "$start" ] || continue
         if ! sepoch=$(_iso_epoch "$start"); then COMPLETE=0; continue; fi

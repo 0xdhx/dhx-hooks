@@ -344,6 +344,20 @@ fire "run $KEY"; fires "E5 [pre-state: control] trailer clause names the last co
 case "$(ctx)" in "") bad "E5b the commit clause stays off the model line" "no additionalContext" ;;
   *"last commit"*) bad "E5b the commit clause stays off the model line" "$(ctx)" ;; *) ok "E5b the commit clause stays off the model line" ;; esac
 
+# E9 (2026-10-22): the start-stamp read under an INHERITED SIGPIPE ignore. git runs every hook with
+# SIGPIPE ignored and a shell cannot restore it, so an early-closed `head`/`tr` exits 1 on EPIPE, not
+# 141 — a status the read's whitelist calls unknown. The rows after the first stamp outlast the pipe
+# buffers, so jq's first() really closes on producers still writing. Red before the producers ran
+# under `env --default-signal=PIPE` (status "1 1 0" → the candidate dropped as unknown).
+reset_fixtures; mk_tx "$TXD/$O.jsonl" "$((NOW-5460))" "run $KEY"
+for _i in $(seq 1 60); do jq -nc --arg ts "$(iso "$((NOW-5000))")" --arg t "$(printf 'x%.0s' $(seq 1 4000))" \
+  '{type:"assistant",timestamp:$ts,message:{role:"assistant",content:[{type:"text",text:$t}]}}' >> "$TXD/$O.jsonl"; done
+[ "$(head -n 80 "$TXD/$O.jsonl" | wc -c)" -gt 131072 ] || bad "E9 [pre-state] fixture head under 128 KiB — cannot outlast the pipe buffers"
+trap '' PIPE; fire "run $KEY"; trap - PIPE
+c=$(ctx)
+case "$c" in "⚠ $KEY is already running: session 22222222 started $S0, last active "*)
+  ok "E9 the start stamp is read under an inherited SIGPIPE ignore (git-hook parent)" ;; *) bad "E9 start stamp under ignored SIGPIPE" "rc=$RC ctx=${c:0:120}" ;; esac
+
 echo "=== F. Once per (session, path) ==="
 reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"; mk_job a j3 "$((NOW-5460))" "run $KEY2"
 fire "run $KEY"; fires "F0 first turn naming the path fires" "job a/j1"
