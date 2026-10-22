@@ -36,7 +36,12 @@
 #                       of this repo; the live repo is only read — `git log`, `rev-parse`, a
 #                       read-tree into a mktemp index — and ~/repos/skills is only read via
 #                       `git show main:<leaf>`)
-# RUNTIME: ~10s
+# RUNTIME: ~10s with no outstanding RED commit; see SUITE_TIMEOUT
+# SUITE_TIMEOUT: 90  (2026-10-22: the two WIRING commits that pass the whole real chain each run
+#                     check #8e, which re-runs the roster of every RED commit in the last 7 days.
+#                     With one outstanding red probe that runs to its own 15 s bound
+#                     (probe-run-probes-bounds.sh, between its RED and GREEN commits) this probe
+#                     took 40-41 s, measured twice, so the 30 s default timed it out)
 
 set -euo pipefail
 PROBE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -26,10 +26,12 @@
 #
 # Method (black-box, the REAL loop): each case is a mktemp REPO-shaped sandbox
 # holding a copy of scripts/run-probes.sh and one fixture probe that sleeps.
-# RUN_PROBES_LOADAVG_FILE / RUN_PROBES_NPROC are the runner's test seams; this
-# probe (and the idle pin in probe-run-probes-convention-a.sh) are their only
-# setters. Cases A and B are a mutation pair: identical body and budget, only
-# the injected load differs, opposite outcome.
+# RUN_PROBES_LOADAVG_FILE / RUN_PROBES_NPROC are the runner's test seams; their
+# setters are this probe, the idle pin in probe-run-probes-convention-a.sh and the
+# idle pin in probe-run-probes-bounds.sh (which also sets RUN_PROBES_KILL_GRACE).
+# These fixture trees copy no dhx/, so the runner takes its uncapped path here: one
+# [WARN] line, no memory cap, unchanged timing. Cases A and B are a mutation pair:
+# identical body and budget, only the injected load differs, opposite outcome.
 # DHX_PROBE_RUN_PROBES=<path> runs the cases against a candidate runner instead
 # of the live one (the live-script rule in AGENTS.md: probe the scratch copy
 # before the mv).

@@ -10,6 +10,10 @@
 #     mid-session pytest, the DHX-7 OOM gap the gate's Stop-time wrap can't see)
 #   - dhx/dhx-cgroup-selfscope.sh (the helper that interceptor prepends since
 #     2026-10-06; it moves the Bash tool's shell into the scope over D-Bus)
+#   - scripts/run-probes.sh (since 2026-10-22; caps EVERY probe it runs:
+#     dhx_cgroup_available once per run, dhx_cgroup_prefix_tokens per probe
+#     with a `probe-<stem>` label, memory only, no TIME; its default 4G and
+#     12G ceiling are its own policy, read from a probe's SUITE_MEMORY_MAX)
 # COUPLING: the helper sets the SAME scope properties as dhx_cgroup_prefix_tokens
 # (MemoryMax, MemorySwapMax=0, CollectMode=inactive-or-failed), encoded for
 # StartTransientUnit instead of systemd-run. Change one, change both.

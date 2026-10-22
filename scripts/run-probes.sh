@@ -10,7 +10,16 @@
 #   Stop hook, and D-16/D-17 in tests/probes/README.md is the arming-gesture convention.
 #   Neither ruled on a probe timeout; the cap's original rationale is unrecorded. The
 #   budget mechanism's rationale is the 2026-09-18 decisions row.
-# Stuck probes no longer block the pre-commit gate — exit code 124 = TIMED OUT.
+# AND (2026-10-22) a per-probe memory cap and a hard kill: every probe runs in its own
+#   dhx-cap-probe-<stem>-<pid>-<rand>.scope (dhx/dhx-cgroup-cap.sh), MemoryMax 4G plus
+#   MemorySwapMax=0, `SUITE_MEMORY_MAX: <N>M|<N>G` in the probe header to change it (at most
+#   12G). An OOM kill is a [FAIL] whatever exit status it surfaced as, 0 included (HP-045).
+#   A probe still running KILL_GRACE (10s) after its SIGTERM is SIGKILLed with every process
+#   in its scope, a setsid'd descendant included. With no systemd --user manager, or no lib,
+#   the run goes on uncapped and says so in ONE [WARN] line, which never fails it by itself.
+#   See "Per-probe memory cap and hard kill" below.
+# Stuck probes no longer block the pre-commit gate — exit code 124 = TIMED OUT (137 once the
+#   watchdog's SIGKILL was needed).
 #
 # Authored Wave 0 of v1.1 Phase 1 (Option B read-guard ownership rewrite)
 # per RESEARCH.md RECONCILE #1 — referenced by D-06 atomic-commit pre-commit
@@ -83,6 +92,17 @@ export DHX_DELETION_AUDIT=off
 # "ignored" warning line in that probe's captured stderr). The landing's base belongs to the
 # landing's own candidate only.
 unset DHX_LANDING_BASE
+
+# The outer commit's TDD-RED opt-out (DHX_RED_COMMIT, DHX_RED_COMMIT_REASON) belongs to that
+# commit's own check #8d. Check #8a runs this tier inside that commit, so without this every probe
+# inherited it, and the probes that run the gate on a fixture repo read it as their own fixture
+# commit's opt-out. Measured 2026-10-22: with DHX_RED_COMMIT=1 inherited,
+# probe-live-runtime-tier.sh (4 cells), probe-multi-cc-validator-decoupling.sh (5),
+# probe-red-commit-attribution.sh (7) and probe-red-debt-pairing.sh (1) red, all green without
+# it; probe-hermetic-tier-green-token.sh already unset it for itself. So every RED commit's tier
+# carried four reds the commit did not stage, and #8d refused it. A probe that wants the opt-out
+# sets it on its own fixture commit, as those probes do.
+unset DHX_RED_COMMIT DHX_RED_COMMIT_REASON
 
 # ----- D-26: --filter SAFE_FOR_LIVE=yes|no flag (Phase 4 Plan 02) -----
 # Bare invocation defaults to SAFE_FOR_LIVE=yes — supersession-watchdog probes
@@ -197,6 +217,38 @@ if [ -n "$_pf_fail" ]; then
 fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
+
+# ----- Per-probe memory cap: load the shared scope factory (2026-10-22) -----
+# The cap reuses dhx/dhx-cgroup-cap.sh (the same factory the test gate and the pytest
+# interceptor use), so probe scopes carry the dhx-cap- prefix, MemorySwapMax=0 and
+# CollectMode exactly as theirs do, and land in the same slice. The lib is defense in
+# depth, never a hard dependency (its own header): missing, truncated, or on a host with no
+# systemd --user manager, the run goes on uncapped and says so ONCE (see the block at
+# "Per-probe memory cap and hard kill" below for the rest of the rationale).
+CAPPED=0
+CAP_CAUSE=""
+if [ -r "$REPO/dhx/dhx-cgroup-cap.sh" ] && . "$REPO/dhx/dhx-cgroup-cap.sh" 2>/dev/null \
+   && declare -F dhx_cgroup_available >/dev/null \
+   && declare -F dhx_cgroup_prefix_tokens >/dev/null \
+   && declare -F dhx_cgroup_unit_label >/dev/null; then
+  if dhx_cgroup_available; then CAPPED=1; else CAP_CAUSE="no systemd --user manager"; fi
+else
+  CAP_CAUSE="dhx/dhx-cgroup-cap.sh missing or truncated"
+fi
+# One runner-owned dir for the in-scope wrapper's start marker and memory report. Created
+# after the temp-dir preflight above, so a failure here is a root that broke since then.
+SCOPE_DIR=""
+if [ "$CAPPED" -eq 1 ]; then
+  SCOPE_DIR=$(mktemp -d -t run-probes-scope.XXXXXX 2>/dev/null)
+  if [ -z "$SCOPE_DIR" ] || [ ! -d "$SCOPE_DIR" ]; then
+    SCOPE_DIR="" CAPPED=0 CAP_CAUSE="cannot create its scope report dir under TMPDIR"
+  fi
+fi
+# Removed explicitly (the end of the run, the --only refusal, the INT/TERM/HUP traps), NOT by
+# an EXIT trap: measured 2026-10-22, with an EXIT trap set the deadline watchdog's
+# `wait -n -p _who "$_ppid" "$_spid"` sometimes missed a probe that exited at once and sat out
+# its whole budget (14 of 80 runs of four `exit 0` probes stalled; 0 of 40 without the trap).
+scope_dir_cleanup() { [ -z "$SCOPE_DIR" ] || rm -rf "$SCOPE_DIR"; }
 
 # statusline-wrapper.js reads the managed mod policy LIVE from /etc/claude-code every render
 # (2026-10-02, docs/decisions.md row "Mod policy lapse check"), so any probe comparing wrapper
@@ -333,8 +385,11 @@ BUDGET_REPORT_PCT=50   # untagged probes report only above this; tagged ones ALW
 # outer coreutils `timeout` enforces that cap on its own, whatever the extension logic does.
 # Design + steelmanned alternatives (defer, wait-then-scale): runner-design.md in the census dir.
 BUDGET_CAP=4
-# Test seams, set only by tests/probes/probe-run-probes-load-budget.sh: a file read in place of
-# /proc/loadavg, and a core count in place of `nproc`.
+# Test seams: a file read in place of /proc/loadavg, and a core count in place of `nproc`.
+# Their setters are tests/probes/probe-run-probes-load-budget.sh (the load cases),
+# tests/probes/probe-run-probes-convention-a.sh (an idle pin, so its timing cases never extend)
+# and tests/probes/probe-run-probes-bounds.sh (an idle pin, so every deadline is the declared
+# budget). RUN_PROBES_KILL_GRACE, the hard-kill grace, is a seam too; see its own block below.
 LOAD_CORES="${RUN_PROBES_NPROC:-$(nproc 2>/dev/null)}"
 case "$LOAD_CORES" in ''|*[!0-9]*|0) LOAD_CORES=1 ;; esac
 
@@ -363,6 +418,241 @@ probe_budget() {
   esac
   if [ "$raw" -lt 1 ] || [ "$raw" -gt 900 ]; then echo "MALFORMED:$raw"; return 1; fi
   echo "$raw"
+}
+
+# ----- Per-probe memory cap and hard kill (2026-10-22) -----
+# WHAT. Every probe runs in its own transient scope, built by dhx/dhx-cgroup-cap.sh's
+# dhx_cgroup_prefix_tokens and named dhx-cap-probe-<stem>-<pid>-<rand>.scope: MemoryMax 4G by
+# default, `SUITE_MEMORY_MAX: <N>M|<N>G` in the header to change it (at most 12G), and
+# MemorySwapMax=0, which is load-bearing (MemoryMax alone is advisory on a swap-enabled host;
+# lib header). A probe still running KILL_GRACE seconds after its SIGTERM is SIGKILLed with
+# every process in its scope (`systemctl --user kill --signal=SIGKILL -- <unit>.scope`), a
+# setsid'd descendant in another process group included.
+#
+# WHY. On 2026-10-21 one per-commit probe put ~9.5 GiB of node workers into the shared Claude
+# memory group (31,227 MiB against a 30,720 MiB soft limit), and one worker survived its
+# SIGTERM: `timeout` signals only its own process group, and nothing came after the TERM. Any
+# heavy or TERM-ignoring probe could do the same inside any session's `git commit`.
+#
+# MEASURED (2026-10-22, systemd 255.4, bash 5.2.21, kernel 6.18, cgroup v2):
+#   - `systemctl --user kill --signal=SIGKILL -- <unit>.scope` killed a TERM-ignoring parent
+#     AND a setsid'd TERM-ignoring child in a different process group. Spell `.scope`: a bare
+#     name is mangled to `.service` (the lib header documents the same trap for journalctl).
+#   - `timeout -k` SIGKILLs only its own process group (timeout's pgid is its own pid), so it
+#     cannot reach a setsid'd descendant; it is the uncapped backstop, not the kill.
+#   - Launch overhead is about 10 ms per probe (10 scoped `bash -c true` in 0.10 s, 0.009 s bare).
+#   - An OOM kill's exit status is not evidence (HP-045): with the lib's default OOMPolicy=stop,
+#     systemd SIGTERMs the survivors, and a probe whose child was the victim can exit 0. So
+#     the verdict comes from the scope's own memory.events, read IN the scope by the wrapper
+#     below after the probe exits. A wrapper that forked there (`$( )`, cut, tr) was itself
+#     SIGKILLed 4 of 4 and wrote nothing; a builtin-only wrapper with no TERM handler was
+#     SIGTERMed by systemd and wrote nothing; builtin-only WITH a no-op TERM handler wrote
+#     its report 4 of 4 (`oom_kill=1 oom_group_kill=0`, memory.peak at the cap).
+#
+# PLACEMENT. The scopes land in app.slice like every other dhx-cap scope, under the
+# 2026-10-06 F3 ruling (docs/decisions.md, "`dhx-pytest-cgroup-cap.sh` rewrites to a self-scope
+# PREFIX", bullet "Slice: `app.slice`, unchanged"). app.slice sits outside the claude.slice
+# fleet cap; .planning/backlog/2026-10-06-pytest-cap-scopes-sit-outside-the-claude-slice-fleet-cap.md
+# owns that question and its eventual ruling governs these scopes too. The runner adds no
+# systemd-run property of its own, so a future `Slice=` change in the lib reaches probe scopes
+# without an edit here.
+#
+# HP-051. The prefix is taken through `$( )`, never `mapfile < <( )`, so a refusal from the
+# lib is a visible nonzero status rather than an empty prefix that runs the probe uncapped.
+#
+# REJECTED. `/usr/bin/time -v` reports one child's peak, not the tree's. `timeout -k` alone
+# reaches only its own process group. A per-probe `journalctl` UNIT_RESULT lookup is
+# asynchronous and costs a journal read per probe. Adding `OOMPolicy=continue` to the lib is
+# unneeded given the TERM-handler wrapper, and would change the gate's and the interceptor's
+# scopes too. `RuntimeMaxSec` would add a second clock racing the load-aware extension below.
+#
+# RESIDUALS. A probe that itself runs `systemd-run --scope` moves that child into its own
+# scope, outside this cap and outside the scope kill. A SIGKILLed probe cannot clean its
+# scratch root (.planning/backlog/2026-10-15-probe-shell-oracle-leaks-its-scratch-root-when-the-runner-ti.md
+# AC2). An interrupted runner (INT/TERM/HUP) relies on `timeout -k`, which reaches the probe's
+# process group but not a setsid'd straggler. The uncapped path (no lib, no manager) has the
+# same reach and says so in its one [WARN] line.
+MEMORY_DEFAULT=4G
+MEMORY_CEILING_MIB=12288
+MEMORY_REPORT_PCT=50   # undeclared probes report their peak only at or above this; declared ones ALWAYS
+KILL_GRACE=10
+# Test seam, set only by tests/probes/probe-run-probes-bounds.sh: the grace in seconds, 1-60.
+case "${RUN_PROBES_KILL_GRACE:-}" in
+  [0-9]|[0-9][0-9])
+    _kg=$(( 10#$RUN_PROBES_KILL_GRACE ))
+    [ "$_kg" -ge 1 ] && [ "$_kg" -le 60 ] && KILL_GRACE=$_kg ;;
+esac
+# timeout's own -k lands 2 s after the watchdog's kill, so the runner's kill (which reaches the
+# whole scope, and reports itself) always acts first; -k is the backstop for an interrupted
+# runner and for timeout's own cap expiry.
+KILL_K=$(( KILL_GRACE + 2 ))
+
+# Read a probe's declared memory cap, mirroring probe_budget: a malformed or over-ceiling tag is
+# a hard failure, never a fallback. Accepted: [1-9][0-9]{0,4}M or [1-9][0-9]?G, at most 12288
+# MiB. The bounded-digit grammar makes overflow impossible, and it is a strict subset of the
+# lib's dhx_cgroup_mem_token_valid. The default and the ceiling are runner policy (the lib keeps
+# policy with its callers), and the rule is the same on a capped and an uncapped host, so a tag
+# never means one thing here and another there.
+probe_memory_max() {
+  local file="$1" raw mib
+  raw=$(grep -m1 -oE '^(# |// )SUITE_MEMORY_MAX: *[^ ]*' "$file" 2>/dev/null | sed -E 's|^(# \|// )SUITE_MEMORY_MAX: *||')
+  if [ -z "$raw" ]; then echo "$MEMORY_DEFAULT"; return 0; fi
+  if [[ "$raw" =~ ^[1-9][0-9]{0,4}M$ ]]; then mib=${raw%M}
+  elif [[ "$raw" =~ ^[1-9][0-9]?G$ ]]; then mib=$(( ${raw%G} * 1024 ))
+  else echo "MALFORMED:$raw"; return 1; fi
+  if [ "$mib" -gt "$MEMORY_CEILING_MIB" ]; then echo "MALFORMED:$raw"; return 1; fi
+  echo "$raw"
+}
+
+# MiB value of an accepted cap token.
+mem_mib() { case "$1" in *G) echo $(( ${1%G} * 1024 )) ;; *M) echo "${1%M}" ;; esac; }
+
+# The in-scope wrapper, a constant run as
+#   bash -c "$SCOPE_WRAP" run-probes-scope <start-marker> <report> <interp> <probe>
+# Positional arguments only, nothing interpolated. It (1) sets a no-op TERM handler, so it
+# survives the SIGTERM systemd sends the scope's survivors after an OOM kill (handlers reset on
+# exec, so the probe keeps the default TERM); (2) points its own stderr at /dev/null, keeping
+# the original on a bash-allocated fd (10 or above, so no fd the probe inherits is touched)
+# for the probe, so bash's Killed/Terminated notices never reach output;
+# (3) writes its cgroup path to the start marker; (4) runs the probe; (5) with bash builtins
+# ONLY reads memory.events and memory.peak and writes one report line (measured: a fork after
+# an OOM kill got the wrapper itself SIGKILLed); (6) exits with the probe's status.
+# The probe runs with oom_score_adj raised 500 above the wrapper's (capped at 1000; raising is
+# unprivileged), so a SECOND OOM kill in the same scope takes the probe's tree, never the
+# wrapper. Measured 2026-10-22 at load ~20, 64M scope: a multi-threaded node child's OOM kill
+# was followed by a second kill every time (oom_kill=2; node's worker threads allocate on
+# after the victim is reaped). With equal scores that second kill took the wrapper in 5 of 6
+# runs, so no report; with the probe raised 500, 6 of 6 reports were written. A
+# single-threaded allocator (python, `node --single-threaded`) drew one kill, 8 of 8.
+SCOPE_WRAP='trap ":" TERM
+exec {efd}>&2 2>/dev/null
+cg=""
+read -r cg < /proc/self/cgroup
+cg=${cg#0::}
+printf "%s\n" "$cg" > "$1"
+adj=0
+read -r adj < /proc/self/oom_score_adj
+adj=$(( adj + 500 ))
+[ "$adj" -gt 1000 ] && adj=1000
+( printf "%s\n" "$adj" 2>/dev/null > /proc/self/oom_score_adj; exec "$3" "$4" ) 2>&"$efd" {efd}>&-
+rc=$?
+ok="" og="" pk="" k="" v=""
+if [ -n "$cg" ]; then
+  while read -r k v; do
+    case $k in oom_kill) ok=$v ;; oom_group_kill) og=$v ;; esac
+  done < "/sys/fs/cgroup$cg/memory.events"
+  read -r pk < "/sys/fs/cgroup$cg/memory.peak"
+fi
+if [ -n "$ok" ]; then
+  printf "oom_kill=%s oom_group_kill=%s peak=%s\n" "$ok" "${og:-0}" "${pk:-unknown}" > "$2"
+else
+  printf "unreadable\n" > "$2"
+fi
+exit "$rc"'
+
+# 0 iff this probe's scope still lists a process. Zombies are not listed.
+scope_has_procs() {
+  local -a _sp=()
+  [ -n "$_cg" ] || read -r _cg 2>/dev/null < "$SCOPE_DIR/start" || return 1
+  [ -n "$_cg" ] || return 1
+  mapfile -t _sp 2>/dev/null < "/sys/fs/cgroup$_cg/cgroup.procs" || return 1
+  [ "${#_sp[@]}" -gt 0 ]
+}
+
+# Poll up to N tenths of a second for the scope to empty; 0 iff it is still occupied after.
+scope_still_occupied() {
+  local n="$1"
+  while scope_has_procs; do
+    [ "$n" -gt 0 ] || return 0
+    sleep 0.1; n=$(( n - 1 ))
+  done
+  return 1
+}
+
+# run_probe MODE — launch $p under its deadline watchdog, capped (in this probe's scope, from
+# SCOPE_TOKS) or uncapped. Sets RC, _t0, _eff, _ext, _fired (the watchdog sent its kill) and
+# _killed (scope | pgrp | empty: whether a SIGKILL was needed after the grace).
+run_probe() {
+  local mode="$1" interp
+  case "$p" in *.js) interp=node ;; *) interp=bash ;; esac
+  _cg="" _fired=0 _killed=""
+  [ "$mode" = capped ] && rm -f "$SCOPE_DIR/start" "$SCOPE_DIR/report"
+  _t0=$(date +%s)
+  # The probe runs as a job under the hard cap; the loop below is its deadline watchdog.
+  # `<&0` keeps the runner's stdin (an async job's default is /dev/null). A watchdog kill is
+  # SIGALRM to `timeout`, which it treats as its own expiry: SIGTERM to the probe's process
+  # group, then rc 124 if the probe exits. A probe still running KILL_GRACE later is SIGKILLed
+  # (its scope, or uncapped its process group), and timeout then exits 137. So a timeout is
+  # rc 124, or rc 137 once the watchdog fired; one that fired at a probe which had already
+  # exited 0 stays a pass.
+  if [ "$mode" = capped ]; then
+    timeout -k "$KILL_K" "$(( BUDGET * BUDGET_CAP ))" "${SCOPE_TOKS[@]}" \
+      bash -c "$SCOPE_WRAP" run-probes-scope "$SCOPE_DIR/start" "$SCOPE_DIR/report" "$interp" "$p" <&0 &
+  else
+    timeout -k "$KILL_K" "$(( BUDGET * BUDGET_CAP ))" "$interp" "$p" <&0 &
+  fi
+  _ppid=$! _spid="" _eff=$BUDGET _ext=""
+  trap 'kill -ALRM "$_ppid" 2>/dev/null; [ -n "$_spid" ] && kill "$_spid" 2>/dev/null; scope_dir_cleanup; exit 130' INT
+  trap 'kill -ALRM "$_ppid" 2>/dev/null; [ -n "$_spid" ] && kill "$_spid" 2>/dev/null; scope_dir_cleanup; exit 143' TERM HUP
+  while :; do
+    _left=$(( _t0 + _eff - $(date +%s) ))
+    if [ "$_left" -gt 0 ]; then
+      sleep "$_left" & _spid=$!
+      _who=""
+      wait -n -p _who "$_ppid" "$_spid" 2>/dev/null; RC=$?
+      if [ "$_who" != "$_spid" ]; then
+        kill "$_spid" 2>/dev/null; wait "$_spid" 2>/dev/null
+        # _who empty = wait itself failed; collect the probe's own status.
+        [ "$_who" = "$_ppid" ] || { wait "$_ppid" 2>/dev/null; RC=$?; }
+        break
+      fi
+      _spid=""
+      # The deadline sleep won, but a `wait -n` can miss a job that was already reaped when it
+      # was entered (see the EXIT-trap note above). A probe that is gone is collected, never
+      # signalled or extended.
+      kill -0 "$_ppid" 2>/dev/null || { wait "$_ppid" 2>/dev/null; RC=$?; break; }
+    fi
+    # Still running at its effective deadline: extend while the box is oversubscribed.
+    read -r _L _l1 _rq _f <<< "$(load_sample)"
+    _new=$(awk -v d="$BUDGET" -v f="$_f" 'BEGIN { e = d * f; printf "%d\n", (e == int(e)) ? e : int(e) + 1 }')
+    if [ "$_new" -gt "$_eff" ]; then
+      _eff=$_new
+      _ext="f=${_f} from load1 ${_l1}, running ${_rq}, ${LOAD_CORES} cores"
+      continue
+    fi
+    kill -ALRM "$_ppid" 2>/dev/null
+    _fired=1
+    hard_kill "$mode"
+    break
+  done
+  trap - INT TERM HUP
+}
+
+# hard_kill MODE — after the watchdog's SIGTERM: give the probe KILL_GRACE seconds, then
+# SIGKILL whatever is left. Capped, that is every process in the scope (a setsid'd straggler
+# left after the main process exited included); uncapped, timeout's process group.
+hard_kill() {
+  local mode="$1" still=1 n
+  # Polled, not `sleep & wait -n`: right after the SIGTERM a TERM-honouring probe exits within
+  # milliseconds, and a `wait -n` entered after that missed it once in a load-budget run and sat
+  # out the whole grace. `kill -0` fails once bash has reaped the job; `wait` below collects it.
+  n=$(( KILL_GRACE * 10 ))
+  while [ "$n" -gt 0 ] && kill -0 "$_ppid" 2>/dev/null; do
+    sleep 0.1; n=$(( n - 1 ))
+  done
+  kill -0 "$_ppid" 2>/dev/null || still=0
+  if [ "$mode" = capped ]; then
+    # Still running: kill the whole scope. The main process exited inside the grace: the
+    # scope's other processes (a setsid'd child, say) get the rest of it, then the same kill.
+    if [ "$still" -eq 1 ] || scope_still_occupied "$n"; then
+      systemctl --user kill --signal=SIGKILL -- "$SCOPE_UNIT.scope" >/dev/null 2>&1 && _killed=scope
+    fi
+  fi
+  if [ "$still" -eq 1 ]; then
+    kill -KILL -- -"$_ppid" 2>/dev/null && [ -z "$_killed" ] && _killed=pgrp
+  fi
+  wait "$_ppid" 2>/dev/null; RC=$?
+  return 0
 }
 
 matches_filter() {
@@ -406,6 +696,15 @@ matches_filter() {
   return 0
 }
 
+# D-5: an uncapped run says so once, and that alone never changes the exit status.
+if [ "$CAPPED" -ne 1 ]; then
+  echo "[WARN] run-probes: $CAP_CAUSE — every probe runs WITHOUT a memory cap this run; a timed-out probe is SIGKILLed with its process group only (a setsid'd descendant is not reached)"
+fi
+# Probes whose scope still held processes after they exited (SIGKILLed; verdict unchanged),
+# and probes whose scope had no readable memory.events (no OOM verdict was possible).
+LEFTOVER_NAMES=()
+NOACCT_NAMES=()
+
 for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
   [ -e "$p" ] || continue
   # --only selection runs BEFORE the filter separator so a targeted run does not
@@ -431,46 +730,44 @@ for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
     echo "---"
     continue
   fi
-  _t0=$(date +%s)
-  # The probe runs as a job under the hard cap; the loop below is its deadline watchdog.
-  # `<&0` keeps the runner's stdin (an async job's default is /dev/null). A watchdog kill is
-  # SIGALRM to `timeout`, which it treats as its own expiry: rc 124, the probe's whole
-  # process group signalled, exactly as at the declared budget before 2026-10-11.
-  case "$p" in
-    *.js) timeout "$(( BUDGET * BUDGET_CAP ))" node "$p" <&0 & ;;
-    *.sh) timeout "$(( BUDGET * BUDGET_CAP ))" bash "$p" <&0 & ;;
-  esac
-  _ppid=$! _spid="" _eff=$BUDGET _ext=""
-  trap 'kill -ALRM "$_ppid" 2>/dev/null; [ -n "$_spid" ] && kill "$_spid" 2>/dev/null; exit 130' INT
-  trap 'kill -ALRM "$_ppid" 2>/dev/null; [ -n "$_spid" ] && kill "$_spid" 2>/dev/null; exit 143' TERM HUP
-  while :; do
-    _left=$(( _t0 + _eff - $(date +%s) ))
-    if [ "$_left" -gt 0 ]; then
-      sleep "$_left" & _spid=$!
-      _who=""
-      wait -n -p _who "$_ppid" "$_spid"; RC=$?
-      if [ "$_who" != "$_spid" ]; then
-        kill "$_spid" 2>/dev/null; wait "$_spid" 2>/dev/null
-        # _who empty = wait itself failed; collect the probe's own status.
-        [ "$_who" = "$_ppid" ] || { wait "$_ppid"; RC=$?; }
-        break
-      fi
-      _spid=""
+  if ! MEM=$(probe_memory_max "$p"); then
+    echo "[FAIL] $(basename "$p") — malformed SUITE_MEMORY_MAX tag (${MEM#MALFORMED:}); expected <N>M or <N>G, at most 12G."
+    echo "       Refusing to run it under the default cap: a silently-ignored tag is"
+    echo "       indistinguishable from never having written one."
+    FAIL=$((FAIL+1))
+    FAILED_NAMES+=("$(basename "$p")")
+    echo "---"
+    continue
+  fi
+  _mode=uncapped
+  SCOPE_TOKS=() SCOPE_UNIT=""
+  if [ "$CAPPED" -eq 1 ]; then
+    _stem=$(basename "$p"); _stem=${_stem%.*}
+    # `$( )`, not `mapfile < <( )`: a refusal must be a visible status (HP-051).
+    if _toks=$(dhx_cgroup_prefix_tokens "$MEM" "" "probe-${_stem#probe-}") && [ -n "$_toks" ]; then
+      mapfile -t SCOPE_TOKS <<< "$_toks"
+      for _tk in "${SCOPE_TOKS[@]}"; do
+        case "$_tk" in --unit=*) SCOPE_UNIT=${_tk#--unit=} ;; esac
+      done
     fi
-    # Still running at its effective deadline: extend while the box is oversubscribed.
-    read -r _L _l1 _rq _f <<< "$(load_sample)"
-    _new=$(awk -v d="$BUDGET" -v f="$_f" 'BEGIN { e = d * f; printf "%d\n", (e == int(e)) ? e : int(e) + 1 }')
-    if [ "$_new" -gt "$_eff" ]; then
-      _eff=$_new
-      _ext="f=${_f} from load1 ${_l1}, running ${_rq}, ${LOAD_CORES} cores"
-      continue
+    if [ "${#SCOPE_TOKS[@]}" -ge 2 ] && [ "${SCOPE_TOKS[0]}" = systemd-run ] \
+       && [ "${SCOPE_TOKS[${#SCOPE_TOKS[@]}-1]}" = -- ] && [ -n "$SCOPE_UNIT" ]; then
+      _mode=capped
+    else
+      echo "[WARN] $(basename "$p") — the memory-capped scope prefix was refused or malformed; running it uncapped"
     fi
-    kill -ALRM "$_ppid" 2>/dev/null
-    wait "$_ppid"; RC=$?
-    break
-  done
-  trap - INT TERM HUP
+  fi
+  run_probe "$_mode"
+  # Fail-open launch: rc 1 from systemd-run means the workload never ran (lib header). A capped
+  # run that finished without the wrapper's start marker never started; run it once uncapped.
+  if [ "$_mode" = capped ] && [ "$_fired" -eq 0 ] && [ ! -s "$SCOPE_DIR/start" ]; then
+    echo "[WARN] $(basename "$p") — its memory-capped scope did not start (exit $RC); re-running it uncapped"
+    _mode=uncapped
+    run_probe uncapped
+  fi
   _elapsed=$(( $(date +%s) - _t0 ))
+  _timed=0
+  if [ "$RC" -eq 124 ] || { [ "$_fired" -eq 1 ] && [ "$RC" -eq 137 ]; }; then _timed=1; fi
   # The ongoing signal that keeps a granted budget from becoming an unmeasured one.
   # An EXPLICITLY BUDGETED probe always reports, whatever fraction it used. A generous
   # allowance must not buy silence — that is the whole failure this replaces, one level up:
@@ -486,19 +783,62 @@ for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
   elif [ "$BUDGET" -ne "$BUDGET_DEFAULT" ] || [ "$_pct" -ge "$BUDGET_REPORT_PCT" ]; then
     echo "[BUDGET] $(basename "$p") — ${_elapsed}s of ${BUDGET}s (${_pct}%)"
   fi
-  if [ "$RC" -eq 124 ] && [ -n "$_ext" ]; then
+  # ----- Memory: the scope's own report decides an OOM, never the exit status (HP-045) -----
+  _rep="" _ook=0 _oog=0 _peak="" _pmib=""
+  if [ "$_mode" = capped ]; then
+    [ -f "$SCOPE_DIR/report" ] && read -r _rep 2>/dev/null < "$SCOPE_DIR/report"
+    if [[ "$_rep" =~ ^oom_kill=([0-9]+)\ oom_group_kill=([0-9]+)\ peak=([0-9]+|unknown)$ ]]; then
+      _ook=${BASH_REMATCH[1]} _oog=${BASH_REMATCH[2]} _peak=${BASH_REMATCH[3]}
+      [ "$_peak" = unknown ] && _peak=""
+    fi
+    if [ -n "$_peak" ]; then
+      _capmib=$(mem_mib "$MEM")
+      _pmib=$(( _peak / 1048576 ))
+      _mpct=$(( _peak * 100 / (_capmib * 1048576) ))
+      # The memory analogue of [BUDGET]: a granted cap must not buy silence.
+      if [ "$MEM" != "$MEMORY_DEFAULT" ] || [ "$_mpct" -ge "$MEMORY_REPORT_PCT" ]; then
+        echo "[MEMORY] $(basename "$p") — peak ${_pmib} MiB of ${MEM} (${_mpct}%)"
+      fi
+    fi
+    # Leftovers after a normal exit: the runner owns the probe's lifetime, so a process its
+    # gate run leaves behind is SIGKILLed (verdict unchanged; named in one line after the loop).
+    if [ "$_timed" -eq 0 ] && scope_still_occupied 10; then
+      systemctl --user kill --signal=SIGKILL -- "$SCOPE_UNIT.scope" >/dev/null 2>&1
+      LEFTOVER_NAMES+=("$(basename "$p")")
+    fi
+  fi
+  _killed_line=""
+  if [ "$_killed" = scope ]; then
+    _killed_line="[KILLED] $(basename "$p") — still running ${KILL_GRACE}s after SIGTERM; SIGKILLed every process in its scope ${SCOPE_UNIT}.scope"
+  elif [ "$_killed" = pgrp ] && [ "$_mode" = capped ]; then
+    _killed_line="[KILLED] $(basename "$p") — still running ${KILL_GRACE}s after SIGTERM; SIGKILLed its process group only: the kill of its scope ${SCOPE_UNIT}.scope failed, so a setsid'd descendant may survive"
+  elif [ "$_killed" = pgrp ]; then
+    _killed_line="[KILLED] $(basename "$p") — still running ${KILL_GRACE}s after SIGTERM; SIGKILLed its process group (no scope this run: a setsid'd descendant is not reached)"
+  fi
+  if [ "$_ook" -gt 0 ] || [ "$_oog" -gt 0 ]; then
+    echo "[FAIL] $(basename "$p") — OOM-killed under its ${MEM} memory cap (oom_kill=${_ook}, oom_group_kill=${_oog}, peak ${_pmib:-?} MiB); exited $RC — counted FAIL (HP-045: an OOM kill can surface as any exit status, 0 included)"
+    FAIL=$((FAIL+1))
+    FAILED_NAMES+=("$(basename "$p")")
+  elif [ "$_mode" = capped ] && [ -z "$_rep" ] && [ "$_timed" -eq 0 ]; then
+    echo "[FAIL] $(basename "$p") — exited $RC but its scope wrote no memory report; an OOM kill cannot be ruled out (HP-045) — counted FAIL"
+    FAIL=$((FAIL+1))
+    FAILED_NAMES+=("$(basename "$p")")
+  elif [ "$_timed" -eq 1 ] && [ -n "$_ext" ]; then
+    [ "$_rep" = unreadable ] && NOACCT_NAMES+=("$(basename "$p")")
     echo "[TIMED OUT] $(basename "$p") — exceeded ${_eff}s effective (${BUDGET}s declared, load-extended: ${_ext}; cap ${BUDGET_CAP}x)"
     TIMEOUT=$((TIMEOUT+1))
     FAIL=$((FAIL+1))
     FAILED_NAMES+=("$(basename "$p")")
-  elif [ "$RC" -eq 124 ]; then
+  elif [ "$_timed" -eq 1 ]; then
     echo "[TIMED OUT] $(basename "$p") — exceeded ${BUDGET}s (per-probe SUITE_TIMEOUT budget; default ${BUDGET_DEFAULT}s)"
     TIMEOUT=$((TIMEOUT+1))
     FAIL=$((FAIL+1))
     FAILED_NAMES+=("$(basename "$p")")
   elif [ "$RC" -eq 0 ]; then
+    [ "$_rep" = unreadable ] && NOACCT_NAMES+=("$(basename "$p")")
     PASS=$((PASS+1))
   else
+    [ "$_rep" = unreadable ] && NOACCT_NAMES+=("$(basename "$p")")
     # ----- Convention-A-aware FAIL gating -----
     # Brief: .planning/backlog/2026-05-13-run-probes-convention-a-recognition.md
     # A non-zero, non-124 RC is NOT automatically a failure. Supersession-watchdog
@@ -595,6 +935,7 @@ for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
       FAILED_NAMES+=("$probe_base")
     fi
   fi
+  [ -n "$_killed_line" ] && echo "$_killed_line"
   echo "---"
 done
 # --only: a name that matched NO probe is an error, never a quiet no-op. #8e
@@ -614,8 +955,15 @@ if [ "${#ONLY_NAMES[@]}" -gt 0 ]; then
   done
   if [ -n "$_unmatched" ]; then
     echo "run-probes: --only matched no probe for:$_unmatched" >&2
+    scope_dir_cleanup
     exit 2
   fi
+fi
+if [ "${#LEFTOVER_NAMES[@]}" -gt 0 ]; then
+  echo "[WARN] run-probes: ${#LEFTOVER_NAMES[@]} probe(s) left processes running in their scope after exiting (SIGKILLed): ${LEFTOVER_NAMES[*]}"
+fi
+if [ "${#NOACCT_NAMES[@]}" -gt 0 ]; then
+  echo "[WARN] run-probes: ${#NOACCT_NAMES[@]} probe(s) ran in a scope whose memory.events was unreadable, so no OOM verdict was possible: ${NOACCT_NAMES[*]}"
 fi
 echo "Probes: $PASS passed, $FAIL failed (incl. $TIMEOUT timed out, $SKIPPED skipped), $SUPERSESSION supersession-observed"
 # Roster after the count, unconditionally. `--stamp` also records this set in
@@ -715,4 +1063,5 @@ if [ "$STAMP" -eq 1 ]; then
   echo "Live-tier stamp written: gsd-core $gsd_version, $PASS passed, ${#FAILED_NAMES[@]} failing → ${stamp_dir#$REPO/}/status.json"
 fi
 
+scope_dir_cleanup
 [ "$FAIL" -eq 0 ]
