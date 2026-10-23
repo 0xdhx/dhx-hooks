@@ -12,15 +12,18 @@
 #
 # Sections: R — the rule as a pure function (`classify`), host-independent; C — the probe seam's floor
 #   (a planted cut shorter than the rule can reach is clamped to 2.0 s); T — real processes under the
-#   CLI: an eight-thread busy stub is input, a sleeper and a reaped busy helper are stalls, and the trace
-#   carries the ruled fields; K — a supervisor killed before its verdict (SIGTERM or SIGKILL, CLI or
-#   supervise_fork) takes its whole watched group down.
+#   CLI: an eight-thread busy stub is input, a sleeper and a reaped busy helper are stalls, the trace
+#   carries the ruled fields, and the watched command starts with SIGPIPE and SIGXFSZ at default (T5);
+#   K — a supervisor killed before its verdict (SIGTERM or SIGKILL, CLI or supervise_fork) takes its
+#   whole watched group down.
 #
 # Tooth: the pre-ruling candidate (demand = run + run-queue wait over window >= 0.75) reds R5, R6, R8
-#   and T3 (a reaped helper's CPU and queue wait count there) and C1 (its floor was 0.5 s).
+#   and T3 (a reaped helper's CPU and queue wait count there) and C1 (its floor was 0.5 s). The CLI
+#   before 2026-10-22, which reset only SIGTERM before its exec, reds both T5 legs.
 #
 # Backs: docs/decisions.md 2026-10-15 "Every Bash guard that runs the extractor fails closed on its own
-#   deadline" row; HP-091.
+#   deadline" row; docs/decisions.md 2026-10-22 "guard_deadline's CLI resets SIGPIPE and SIGXFSZ before
+#   it execs the guarded command"; HP-091.
 # Run:   bash tests/probes/probe-guard-deadline.sh
 #
 # SAFE_FOR_LIVE: yes   (spawns only node / sleep / bash children in their own process group, each
@@ -117,6 +120,31 @@ if [[ "$RC" == 98 && "$(jq -r '.outcome' <<<"$LINE")" == stall ]]; then
 else
   fail "T4 cli: a sleeping child is a host stall (rc 98) — rc $RC, trace $LINE"
 fi
+# The watched command starts with SIGPIPE and SIGXFSZ at their defaults, whatever the supervisor's
+# parent had. Python ignores both at startup and exec keeps an ignore, so before the reset every
+# guarded command ran with them ignored (2026-10-22: SigIgn 0x1001000 under either parent), and an
+# early-stopping pipeline exited 1 on EPIPE instead of 141, or never ended. The bare read is the
+# control: it proves the parent disposition took. grep, not awk: gawk ignores SIGPIPE in itself.
+_sigign() {  # --default-signal=PIPE|--ignore-signal=PIPE [wrapped] → that process's SigIgn, hex
+  local wrap=() line
+  [[ ${2:-} == wrapped ]] && wrap=(timeout 8 python3 -B "$LIB" run --)
+  line=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S "$1" \
+           "${wrap[@]}" grep '^SigIgn:' /proc/self/status </dev/null 2>/dev/null)
+  printf '%s' "${line##*[[:space:]]}"
+}
+for _flag in --default-signal=PIPE --ignore-signal=PIPE; do
+  _state=${_flag%%-signal=PIPE}; _state=${_state#--}
+  _label="T5 cli: the watched command starts with SIGPIPE and SIGXFSZ at default (parent PIPE $_state)"
+  _bare=$(_sigign "$_flag"); _wrapped=$(_sigign "$_flag" wrapped)
+  _want=0; [[ $_state == ignore ]] && _want=1
+  if [[ ! $_bare =~ ^[0-9a-f]{16}$ || ! $_wrapped =~ ^[0-9a-f]{16}$ ]] || (( (0x$_bare >> 12 & 1) != _want )); then
+    fail "$_label — PROBE ERROR: bare '$_bare' (want PIPE bit $_want), wrapped '$_wrapped'"
+  elif (( 0x$_wrapped & 0x1001000 )); then
+    fail "$_label — SigIgn $_wrapped"
+  else
+    ok "$_label"
+  fi
+done
 
 # ── K: a supervisor that dies takes its watched group with it ──────────────
 # The watched group runs in its own process group (so the cut can stop and kill it); a kill aimed at

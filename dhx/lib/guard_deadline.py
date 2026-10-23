@@ -460,7 +460,10 @@ def main(argv):
             run = os.fork()
             if run == 0:
                 try:
-                    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                    # Python ignores SIGPIPE and SIGXFSZ at startup and exec keeps an ignore; reset
+                    # them as subprocess does, or the guard's pipelines see EPIPE instead of 141.
+                    for sig in (signal.SIGTERM, signal.SIGPIPE, signal.SIGXFSZ):
+                        signal.signal(sig, signal.SIG_DFL)
                     os.execvp(argv[2], argv[2:])
                 except BaseException:  # noqa: BLE001
                     os._exit(127)
