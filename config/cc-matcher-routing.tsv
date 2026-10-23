@@ -72,3 +72,4 @@ version	sha256	recorded	source	norm
 2.1.302	ec948b655ecf0f345c1d4e6409d885639e05b261274eb64650097948fad64feb	2026-10-17	probe --record — CHANGED vs 2.1.301, mirror re-derived	5
 2.1.304	e98e037ceb60f437dfc52e9250930d0d84ed00f0acbe430f0a15f51421f0027d	2026-10-20	probe --record — CHANGED vs 2.1.302, mirror re-derived	5
 2.1.307	e98e037ceb60f437dfc52e9250930d0d84ed00f0acbe430f0a15f51421f0027d	2026-10-21	auto-record — unchanged vs 2.1.304; inert-v1; mirror e7101b073206	5
+2.1.309	33ac394118c0d255b355a1ee0505be699c9d947b3055dec118e0138f38e9fbff	2026-10-23	probe --record — CHANGED vs 2.1.307, mirror re-derived	5

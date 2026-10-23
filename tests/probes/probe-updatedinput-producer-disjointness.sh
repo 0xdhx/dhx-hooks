@@ -144,14 +144,14 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 # and `--raw <build>` prints the current text:
 #   caller      keeps a hook when `tool_name === void 0 || !matcher ||
 #               router(tool_name, normalizer(event, matcher), PERMISSIVE.has(event),
-#                      aliases, void 0, tool_input, opts)` — and PERMISSIVE CONTAINS
+#                      aliases, void 0, tool_input)` — and PERMISSIVE CONTAINS
 #               "PreToolUse", so the comma/space branch is always live here.
 #   normalizer  strips a trailing [1m]/[2m] for Pre/PostModelSwitch only.
-#   router      (tool, matcher, permissive, aliases, _, tool_input, opts = DEFAULTS):
+#   router      (tool, matcher, permissive, aliases, _, tool_input):
 #
 #     if (!matcher || matcher === "*") return true;
-#     let members = splitter(matcher, permissive, aliases, void 0, opts),
-#         fam = alias(tool, _, tool_input, opts);
+#     let members = splitter(matcher, permissive, aliases),
+#         fam = alias(tool, _, tool_input);
 #     if (members !== void 0) return members.includes(tool) || fam.some(f => members.includes(f));
 #     try { let re = compile(matcher); if (re.test(tool)) return true;
 #           /* + family names, CLI-owned MCP family names, name variants,
@@ -180,16 +180,15 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 #               return m.split(permissive ? /[|,]/ : "|").map(s => s.trim())
 #                       .filter(Boolean).flatMap(s => <alias-expand>(s, aliases));
 #   alias       the tool's family names (hookMatcherFamilyNames) or an input-derived name.
-#   opts        (2.1.304+, read 2026-10-20) the alias tables as one argument,
-#               {legacyToolNames, familyParent, familyChildByVerb}, threaded through
-#               caller, router, splitter and alias with a module constant as the default.
-#               That default holds the same tables 2.1.302's helpers read directly, and
-#               the helpers are token-identical with the table passed in. No call site
-#               readable as text passes another object; bytecode-only code is not read.
-#               2.1.304 also lets an MCP tool whose mcpInfo.cliOwned is true match by its
-#               family names on both paths. That only widens, and only for MCP tools, so
-#               Bash routing is unchanged and there is nothing to mirror. The tables and
-#               the helpers sit OUTSIDE the fingerprinted cluster.
+#               The helpers read three module tables directly: legacy tool names,
+#               family parent, family child by verb. 2.1.304-2.1.307 passed them as one
+#               defaulted `opts` argument; 2.1.309 dropped it (read 2026-10-23: the tables
+#               are byte-identical to 2.1.307's, each helper is 2.1.307's body with its
+#               table bound, and no 2.1.307 caller passed anything but the default).
+#               Since 2.1.304 an MCP tool whose mcpInfo.cliOwned is true also matches by
+#               its family names on both paths. That only widens, and only for MCP tools,
+#               so Bash routing is unchanged and there is nothing to mirror. The tables
+#               and the helpers sit OUTSIDE the fingerprinted cluster.
 #
 # Any change to that cluster reds probe-cc-matcher-routing-fingerprint.sh, which is the
 # cue to re-read it and re-check the two properties below.
