@@ -4,7 +4,6 @@
   "syncClaudeAiSkills": false,
   "env": {
     "BASH_MAX_TIMEOUT_MS": "960000",
-    "DISPLAY": ":0",
     "NODEVICE_SELECT": "1",
     "CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP": "1",
     "DEBUG_SDK": "1",
