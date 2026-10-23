@@ -110,9 +110,36 @@ function isNameAt(t, i) {
 
 // Identifiers inside a template literal's `${…}` are minified names too (2.1.286 → 2.1.287
 // renamed one and read as a drift until this was added), so interpolations normalize as well,
-// with the enclosing function's numbering.
+// with the enclosing function's numbering. An interpolation is bounded by brace depth, not by
+// the first `}`: 2.1.309 renamed the local in `${i.map(({key:c})=>c).join(", ")}`, and the old
+// `[^{}]*` pattern skipped any interpolation holding a brace, so the rename read as a drift. An
+// escaped `\${` is template text. An interpolation that does not close stays as written.
+function interpolationEnd(s, from) {
+  let depth = 1;
+  for (let i = from; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"' || c === "'") {
+      for (i++; i < s.length && s[i] !== c; i++) if (s[i] === '\\') i++;
+    } else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return i;
+  }
+  return -1;
+}
+
 function normalizeTemplate(tok, num) {
-  return tok.replace(/\$\{([^{}]*)\}/g, (_m, inner) => '${' + normalizeTokens(tokenize(inner), num).join(' ') + '}');
+  let out = '';
+  for (let i = 0; i < tok.length;) {
+    if (tok[i] === '\\') { out += tok.slice(i, i + 2); i += 2; continue; }
+    if (tok[i] === '$' && tok[i + 1] === '{') {
+      const end = interpolationEnd(tok, i + 2);
+      if (end < 0) return out + tok.slice(i);
+      out += '${' + normalizeTokens(tokenize(tok.slice(i + 2, end)), num).join(' ') + '}';
+      i = end + 1;
+      continue;
+    }
+    out += tok[i++];
+  }
+  return out;
 }
 
 function normalizeTokens(t, num) {

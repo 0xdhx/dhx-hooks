@@ -1,4 +1,4 @@
-# baseline-build: 2.1.307
+# baseline-build: 2.1.309
 root function _0(){
 root let _1=_2();
 root if(_1!==void 0)return _1;
@@ -200,7 +200,7 @@ transform let _4=_5(_2),_6=_7(_2,_4).map((_8)=>({
 transform ..._8,key:_9(_8.key)}
 transform ));
 transform if(_6.length===0)return _1;
-transform if(!_10.has(_3))_10.add(_3),_11(`${_9 ( _3 )}: not taken as written: ${i.map(({key:c})=>c).join(", ")}: this session takes its managed settings from its organization, and a managed settings file may only restrict there`,{
+transform if(!_10.has(_3))_10.add(_3),_11(`${_9 ( _3 )}: not taken as written: ${_6 . map ( ( { key : _8 } ) => _8 ) . join ( ", " )}: this session takes its managed settings from its organization, and a managed settings file may only restrict there`,{
 transform level:"warn"}
 transform );
 transform return{

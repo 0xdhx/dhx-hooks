@@ -92,6 +92,10 @@ function bundle(n = NAMES, o = {}) {
   const accept = o.accept || `if(${n.oa}(c))r[i]=c`;
   const modOpts = o.modOpts ?? '"allowManagedModsOnly"';
   const trOut = o.trOut || 'settings:s';
+  // The transform's changed-key local and the message interpolation that reads it (2.1.309 reads
+  // `${i.map(({key:c})=>c).join(", ")}`; the default keeps the brace-free 2.1.302 shape).
+  const trL = o.trL || 'i';
+  const trIn = o.trIn || `${trL}.length`;
   return [
     '// @bun @bytecode',
     `var ${n.el}=[${entries}];export{${n.el}};`,
@@ -122,7 +126,7 @@ function bundle(n = NAMES, o = {}) {
     `var ${n.us}=[...${n.on}.policyModOptions.map((e)=>({path:["pluginConfigs",${n.vt},"options",e],holds:${n.oa}}))];`,
     `function ${n.oc}(e){let n={};let r=Object.fromEntries([...${n.ids},${n.vt}].flatMap((c)=>Object.entries(e.pluginConfigs?.[c]?.options??{}))),s=${n.of}({pluginConfigs:{[${n.vt}]:{options:r}}});if(s!==void 0)n.pluginConfigs=s;return n}`,
     `function ${n.td}(e,n){let r=(s,i)=>i==="disableAllHooks"&&s===!0?'was taken as "allowManagedHooksOnly"':"was ignored";return Object.keys(e).filter((s)=>!Q(e[s],n[s])).map((s)=>({key:s,became:r(n[s],s)}))}`,
-    `function ${n.tr}(e,n,r){let s=${n.oc}(n),i=${n.td}(n,s);if(i.length===0)return e;W(\`\${r}: not taken as written: \${i.length}: this session takes its managed settings from its organization, and a managed settings file may only restrict there\`);return{...e,${trOut}}}`,
+    `function ${n.tr}(e,n,r){let s=${n.oc}(n),${trL}=${n.td}(n,s);if(${trL}.length===0)return e;W(\`\${r}: not taken as written: \${${trIn}}: this session takes its managed settings from its organization, and a managed settings file may only restrict there\`);return{...e,${trOut}}}`,
     ...(o.extra ? [o.extra] : []),
     // the organization-session answer
     `var ${n.st}={asks:void 0,isAsking:!1,readAs:void 0};`,
@@ -345,6 +349,15 @@ console.log('G. reviewer reproducers');
   const sw = run({ '2.1.303': b + '\n' + a }, { baselineFrom: a + '\n' + b });
   check('G12 two different bundle copies swap places → 0 (distinct results are sorted)',
     sw.rc === 0 && /^predicate return _\d+===!0}$/m.test(sw.baselineText) && /^predicate return (_\d+)!==void 0&&\1!==!1}$/m.test(sw.baselineText), sw.err);
+  // An interpolation holding a brace is bounded by depth (2.1.309: the old `[^{}]*` pattern left
+  // `${i.map(({key:c})=>c)…}` raw, so renaming `i` read as a drift).
+  const braced = bundle(N, { trIn: 'i.map(({key:c})=>c).join(", ")' });
+  const brn = run({ '2.1.303': bundle(N, { trL: 'a', trIn: 'a.map(({key:k})=>k).join(", ")' }) }, { baselineFrom: braced });
+  check('G14 a brace-holding interpolation, its locals renamed consistently → 0, and it is numbered, not raw',
+    brn.rc === 0 && /^transform .*\$\{_\d+ \. map \( \( \{ key : _\d+ \} \) => _\d+ \)/m.test(brn.baselineText), brn.err);
+  const brb = run({ '2.1.303': bundle(N, { trIn: 'n.map(({key:c})=>c).join(", ")' }) }, { baselineFrom: braced });
+  check('G14b the same interpolation reads another binding (`i.map` → `n.map`) → 1, the diff names transform',
+    brb.rc === 1 && /^    > transform /m.test(brb.err), brb.err);
   const rn = run({ '2.1.303': bundle(renamed) });
   check('G13 every name renamed consistently, the org and option chains included → 0',
     rn.rc === 0 && bundle(renamed).includes(`function ${renamed.ask}(`) && !bundle(renamed).includes(`function ${N.ask}(`), rn.err);
