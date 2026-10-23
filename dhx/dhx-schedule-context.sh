@@ -40,9 +40,12 @@ INPUT=$(cat 2>/dev/null || true)
 
 SESSION_ID=""
 SOURCE=""
+CWD=""
 if command -v jq >/dev/null 2>&1 && [ -n "$INPUT" ]; then
   SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
   SOURCE=$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null)
+  # The session's cwd (HP-015), from which the renderer judges the session's repository.
+  CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
 fi
 # The SessionStart `source` (startup | resume | clear | compact). The renderer withholds the due
 # list on `startup` and `clear` — the prompt leg's first prompt reaches the model in the same first
@@ -103,5 +106,9 @@ command -v node >/dev/null 2>&1 || exit 0
 
 # The hook-origin marker, on the same terms as dhx-schedule-prompt.sh (2026-10-08): the renderer
 # writes a health record only when it is set. Parity: probe-schedule-wiring.sh [B21].
-DHX_SCHEDULE_HOOK_ORIGIN=1 node "$RENDERER" context --session-id "$SESSION_ID" --event-hash "$EVENT_HASH" --session-key "$SESSION_KEY" --source "$SOURCE" 2>/dev/null </dev/null || true
+# `--cwd` goes on EVERY call, the empty string included, exactly as the prompt shim sends it (cross-repo
+# 45.1 D-02, D-51): the flag's presence scopes the list to the session's repository, and an empty or
+# unresolvable value fails closed to the count line plus `session repo unknown`, where an absent flag
+# would list every repository's items. Parity: probe-schedule-wiring.sh [B23].
+DHX_SCHEDULE_HOOK_ORIGIN=1 node "$RENDERER" context --session-id "$SESSION_ID" --event-hash "$EVENT_HASH" --session-key "$SESSION_KEY" --source "$SOURCE" --cwd "$CWD" 2>/dev/null </dev/null || true
 exit 0

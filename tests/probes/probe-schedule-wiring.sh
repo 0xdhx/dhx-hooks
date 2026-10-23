@@ -1001,18 +1001,21 @@ try { a = JSON.parse(fs.readFileSync(out, 'utf8')); } catch (_) { console.log('r
 const count = (f) => a.filter((x) => x === f).length;
 const after = (f) => (a.includes(f) ? a[a.indexOf(f) + 1] : '<absent>');
 const why = [];
+// Every scenario's payload carries cwd "/p"; since 45.1-15 the shim appends `--cwd <cwd>` last, on
+// every call ([B23] owns its semantics), so each argc below counts that pair.
+if (count('--cwd') !== 1 || a[a.length - 2] !== '--cwd' || a[a.length - 1] !== '/p') why.push('cwd pair ' + JSON.stringify(a.slice(-2)));
 if (a[0] !== 'prompt' || a[1] !== '--session-id' || a[2] !== 's22' || a[3] !== '--event-hash') why.push('base argv ' + JSON.stringify(a.slice(0, 4)));
 if (scen === 'full') {
   if (count('--transcript-path') !== 1 || after('--transcript-path') !== p) why.push('path ' + JSON.stringify(after('--transcript-path')));
   if (count('--transcript-offset') !== 1 || after('--transcript-offset') !== size) why.push('offset ' + JSON.stringify(after('--transcript-offset')));
-  if (a.length !== 9) why.push('argc ' + a.length);
+  if (a.length !== 11) why.push('argc ' + a.length);
 } else if (scen === 'missing') {
   if (count('--transcript-path') !== 1 || after('--transcript-path') !== p) why.push('path ' + JSON.stringify(after('--transcript-path')));
   if (count('--transcript-offset') !== 0) why.push('offset passed for a missing file');
-  if (a.length !== 7) why.push('argc ' + a.length);
+  if (a.length !== 9) why.push('argc ' + a.length);
 } else {
   if (count('--transcript-path') !== 0 || count('--transcript-offset') !== 0) why.push('flag passed with no path');
-  if (a.length !== 5) why.push('argc ' + a.length);
+  if (a.length !== 7) why.push('argc ' + a.length);
 }
 if (why.length) { console.log(why.join('; ')); process.exit(1); }
 C22EOF
@@ -1068,6 +1071,165 @@ path.jsonl"
   mut22 unquoted full 'RENDER_ARGS+=(--transcript-path "$TRANSCRIPT")' 'RENDER_ARGS+=(--transcript-path $TRANSCRIPT)'
 else
   echo "SKIP [B22] transcript flags — jq/node absent"
+fi
+
+# [B23] THE SESSION'S cwd REACHES THE RENDERER FROM BOTH MODEL-FACING LEGS, ON EVERY CALL
+# (cross-repo 45.1-15; D-02, D-51). The renderer (45.1-07) keys its mode on the flag's PRESENCE: no
+# `--cwd` is the legacy list of every repository's due items; `--cwd` with any value, the empty
+# string included, is the block scoped to the session's repository, and an unresolvable value fails
+# closed to the count line plus `session repo unknown`. So a shim that sent the flag only when the
+# payload had a cwd would hand a cwd-less payload every repository's items.
+#   B23a  argv through a stub renderer: `--cwd` exactly once, last, carrying the payload's value byte
+#         for byte (spaces, a quote, non-ASCII); `--cwd ''` for a payload with no cwd key.
+#   B23b  end to end through the REAL cross-repo renderer (DHX_PROBE_XR_ROOT, B17's seam) over a
+#         fixture store: a cwd inside the own repository lists only its claude/either items under
+#         one count line; no cwd lists no item and says `session repo unknown`.
+#   B23c  legacy control: the renderer called with NO flag lists every item, so B23b's filtering is
+#         the flag's doing, not the fixture's.
+#   B23m  standing mutants: a copy of each shim that omits the flag on an empty value must FAIL
+#         B23a's no-cwd check; each mutation asserts its anchor matched exactly once.
+if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+  printf '%s\n' "require('fs').writeFileSync(process.env.OUT23, JSON.stringify(process.argv.slice(2)));" > "$SB/render23.cjs"
+  RS23=$(cd "$SB" && pwd -P)
+  # The resolver walks `.git` markers in pure fs, so a directory marker is a primary checkout.
+  OWN23="$RS23/b23 own"; OTHER23="$RS23/b23 other"; CWD23="$OWN23/it's a dïr ✓"
+  mkdir -p "$RS23/home23/.claude" "$OWN23/.git" "$OTHER23/.git" "$CWD23"
+  ST23="$RS23/schedule23.json"
+  # b23payload <leg> <case>: `with` carries CWD23, `without` has no cwd key at all. The context leg
+  # is a resume (startup and clear withhold the list), the prompt leg carries a prompt.
+  b23payload() {
+    local base='{session_id:"s23",prompt:"x"}'
+    [ "$1" = context ] && base='{session_id:"s23",source:"resume"}'
+    case "$2" in
+      with)    jq -cn --arg c "$CWD23" "$base + {cwd:\$c}" ;;
+      without) jq -cn "$base" ;;
+      startup|clear) jq -cn --arg c "$CWD23" --arg s "$2" '{session_id:"s23",source:$s,cwd:$c}' ;;
+    esac
+  }
+  # b23run <shim> <leg> <case> <renderer> <argv-out> <cache>: one shim run; stdout is the shim's.
+  # The context leg's parent forwards the two digests; a 16-hex value of each stands in for it.
+  b23run() {
+    b23payload "$2" "$3" | env -u DHX_SCHEDULE_HOOK_ORIGIN HOME="$RS23/home23" OUT23="$5" \
+      DHX_SCHEDULE_CACHE_DIR="$6" DHX_SCHEDULE_STORE="$ST23" DHX_SCHEDULE_RENDERER="$4" \
+      DHX_SCHEDULE_EVENT_HASH=0123456789abcdef DHX_SCHEDULE_SESSION_KEY=fedcba9876543210 bash "$1" 2>/dev/null
+  }
+  # b23a <shim> <leg> <case> → stdout: why it failed; rc 0 when the argv holds.
+  b23a() {
+    local out="$RS23/b23a-$2-$3.out" want=""
+    [ "$3" = with ] && want="$CWD23"
+    rm -f "$out"
+    b23run "$1" "$2" "$3" "$SB/render23.cjs" "$out" "$RS23/sc23a" >/dev/null
+    node -e '
+      const fs = require("fs"); const [out, want] = process.argv.slice(1); let a;
+      try { a = JSON.parse(fs.readFileSync(out, "utf8")); } catch (_) { console.log("renderer-not-run"); process.exit(1); }
+      const n = a.filter((x) => x === "--cwd").length;
+      if (n !== 1 || a[a.length - 2] !== "--cwd" || a[a.length - 1] !== want) {
+        console.log("--cwd x" + n + ", tail " + JSON.stringify(a.slice(-2))); process.exit(1); }' "$out" "$want"
+  }
+  # mutate23 <src> <dst> <from> <to>: a copy of a shim with ONE exact edit.
+  mutate23() {
+    node -e '
+      const fs = require("fs"); const [src, dst, from, to] = process.argv.slice(1);
+      const s = fs.readFileSync(src, "utf8"); const n = s.split(from).length - 1;
+      if (n !== 1) { console.log("anchor matched " + n + " times"); process.exit(1); }
+      fs.writeFileSync(dst, s.replace(from, to));' "$1" "$2" "$3" "$4"
+  }
+  # mut23 <shim> <leg> <from> <to>: the mutant must fail the no-cwd argv check.
+  mut23() {
+    local why dst="$SB/mut23-$2.sh"
+    if ! why=$(mutate23 "$1" "$dst" "$3" "$4"); then
+      check "[B23m:$2] a $2 shim that omits --cwd on an empty value fails the no-cwd check" fail "mutation not applied: $why"
+    elif b23a "$dst" "$2" without >/dev/null; then
+      check "[B23m:$2] a $2 shim that omits --cwd on an empty value fails the no-cwd check" fail "the broken shim PASSED — the check cannot fail"
+    else
+      check "[B23m:$2] a $2 shim that omits --cwd on an empty value fails the no-cwd check" ok
+    fi
+  }
+  # b23text <leg> <shim stdout> → the model-facing text: the prompt leg's additionalContext, the
+  # context leg's plain text as printed.
+  b23text() { if [ "$1" = prompt ]; then printf '%s' "$2" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null; else printf '%s' "$2"; fi; }
+  b23lists() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
+
+  XR23="${DHX_PROBE_XR_ROOT:-$HOME/repos/cross-repo}"
+  R23="$XR23/scripts/schedule/dhx-schedule-render.cjs"; L23="$XR23/scripts/schedule/dhx-schedule-lib.cjs"
+  B23E2E=0
+  if [ -r "$R23" ] && [ -r "$L23" ]; then
+    # Own/claude, own/either, own/human, other/claude — all long past due, so the real clock serves.
+    if node - "$L23" "$ST23" "$OWN23" "$OTHER23" <<'N23EOF' 2>"$RS23/st23.err"; then B23E2E=1; fi
+const fs = require('fs');
+const [libPath, out, own, other] = process.argv.slice(2);
+const lib = require(libPath);
+const mk = (n, title, actor, repo) => {
+  const id = `sch_B23${String(n).padStart(23, '0')}`;
+  return { id, handle: `${lib.deriveHandleBase(title, repo)}-b23${n}`, title, status: 'open', due_on: '2026-01-01',
+    due_at: null, timezone: 'America/Chicago', priority: 'normal', actor, tags: [], repo_root: repo, source: null,
+    action: null, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', closed: null };
+};
+const doc = { schema_version: lib.SCHEMA_VERSION, generation: 1, updated_at: '2026-01-01T00:00:00.000Z',
+  config: { timezone: 'America/Chicago' }, items: [
+    mk(1, 'B23 own claude item', 'claude', own), mk(2, 'B23 own either item', 'either', own),
+    mk(3, 'B23 own human item', 'human', own), mk(4, 'B23 other claude item', 'claude', other)] };
+lib.validateScheduleDoc(doc);
+fs.writeFileSync(out, JSON.stringify(doc, null, 1) + '\n');
+N23EOF
+    [ "$B23E2E" = 1 ] || check "[B23b] fixture store builds and validates" fail "$(head -c 300 "$RS23/st23.err")"
+  else
+    echo "SKIP [B23b/B23c] end-to-end cells — cross-repo renderer absent at $XR23"
+  fi
+  # b23e2e <shim> <leg>: the scoped and the fail-closed render, through the real renderer.
+  b23e2e() {
+    local t
+    t=$(b23text "$2" "$(b23run "$1" "$2" with "$R23" /dev/null "$RS23/sc23b-$2-with")")
+    if b23lists "$t" 'B23 own claude item' && b23lists "$t" 'B23 own either item' \
+       && ! b23lists "$t" 'B23 own human item' && ! b23lists "$t" 'B23 other claude item' \
+       && [ "$(printf '%s\n' "$t" | /usr/bin/grep -c "left out of this session's list")" = 1 ] \
+       && b23lists "$t" "2 scheduled items left out of this session's list (1 other repo, 1 human)"; then
+      check "[B23b:$2:with] a cwd inside the own repo lists only its claude/either items under one count line" ok
+    else
+      check "[B23b:$2:with] a cwd inside the own repo lists only its claude/either items under one count line" fail "$(printf '%s' "$t" | head -c 300)"
+    fi
+    t=$(b23text "$2" "$(b23run "$1" "$2" without "$R23" /dev/null "$RS23/sc23b-$2-without")")
+    if b23lists "$t" 'session repo unknown' && ! b23lists "$t" 'B23 own claude item' && ! b23lists "$t" 'B23 own either item' \
+       && ! b23lists "$t" 'B23 own human item' && ! b23lists "$t" 'B23 other claude item'; then
+      check "[B23b:$2:without] a payload with no cwd fails closed: no item line, 'session repo unknown'" ok
+    else
+      check "[B23b:$2:without] a payload with no cwd fails closed: no item line, 'session repo unknown'" fail "$(printf '%s' "$t" | head -c 300)"
+    fi
+  }
+
+  # Leg A — the prompt shim.
+  for c23 in with without; do
+    why23=$(b23a "$PROMPT_SHIM" prompt "$c23") && check "[B23a:prompt:$c23] the prompt shim passes --cwd once, last, byte for byte (case: $c23)" ok \
+      || check "[B23a:prompt:$c23] the prompt shim passes --cwd once, last, byte for byte (case: $c23)" fail "$why23"
+  done
+  mut23 "$PROMPT_SHIM" prompt 'RENDER_ARGS+=(--cwd "${CWD:-}")' '[ -n "${CWD:-}" ] && RENDER_ARGS+=(--cwd "${CWD:-}")'
+  if [ "$B23E2E" = 1 ]; then
+    b23e2e "$PROMPT_SHIM" prompt
+    t23=$(env -u DHX_SCHEDULE_HOOK_ORIGIN HOME="$RS23/home23" DHX_SCHEDULE_STORE="$ST23" DHX_SCHEDULE_CACHE_DIR="$RS23/sc23c" \
+      node "$R23" prompt --session-id s23c --event-hash 0123456789abcdef 2>/dev/null </dev/null | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
+    if b23lists "$t23" 'B23 own claude item' && b23lists "$t23" 'B23 own either item' \
+       && b23lists "$t23" 'B23 own human item' && b23lists "$t23" 'B23 other claude item'; then
+      check "[B23c] legacy control: the renderer with no --cwd flag lists all four fixture items" ok
+    else
+      check "[B23c] legacy control: the renderer with no --cwd flag lists all four fixture items" fail "$(printf '%s' "$t23" | head -c 300)"
+    fi
+  fi
+  # Leg B — the context shim, driven directly as session-start-schedule.sh's child would run it.
+  for c23 in with without; do
+    why23=$(b23a "$CTX_SHIM" context "$c23") && check "[B23a:context:$c23] the context shim passes --cwd once, last, byte for byte (case: $c23)" ok \
+      || check "[B23a:context:$c23] the context shim passes --cwd once, last, byte for byte (case: $c23)" fail "$why23"
+  done
+  mut23 "$CTX_SHIM" context '--source "$SOURCE" --cwd "$CWD"' '--source "$SOURCE" ${CWD:+--cwd "$CWD"}'
+  if [ "$B23E2E" = 1 ]; then
+    b23e2e "$CTX_SHIM" context
+    for s23 in startup clear; do
+      t23=$(b23run "$CTX_SHIM" context "$s23" "$R23" /dev/null "$RS23/sc23b-context-$s23")
+      [ -z "$t23" ] && check "[B23b:context:$s23] a $s23 payload carrying a cwd is still withheld (empty output)" ok \
+        || check "[B23b:context:$s23] a $s23 payload carrying a cwd is still withheld (empty output)" fail "$(printf '%s' "$t23" | head -c 200)"
+    done
+  fi
+else
+  echo "SKIP [B23] cwd forwarding — jq/node absent"
 fi
 
 echo "---"

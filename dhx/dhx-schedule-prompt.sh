@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # dhx-schedule-prompt.sh — UserPromptSubmit delivery leg for /dhx:schedule.
-# Patterns: HP-009 (advisory, exit 0), HP-046 (hookSpecificOutput.additionalContext),
+# Patterns: HP-008 (the payload's flat `.cwd`, forwarded as --cwd),
+#           HP-009 (advisory, exit 0), HP-046 (hookSpecificOutput.additionalContext),
 #           HP-055 (systemMessage RENDERS to the operator on UserPromptSubmit),
 #           HP-089 (a send's delivery outcome is readable from the transcript after the hook began)
 #
@@ -32,14 +33,15 @@ command -v jq >/dev/null 2>&1 || exit 0
 INPUT=$(cat)
 [ -n "$INPUT" ] || exit 0
 
-# One parse for all three fields, NUL-framed. NOT `@tsv` + `IFS=$'\t' read`: TAB is IFS
+# One parse for all four fields, NUL-framed. NOT `@tsv` + `IFS=$'\t' read`: TAB is IFS
 # whitespace, so an EMPTY transcript_path collapsed and agent_id shifted into TRANSCRIPT —
 # a subagent payload then read as a main session (docs/decisions.md 2026-09-25 row). The
 # earlier "cannot contain a newline, so @tsv is safe" reasoning covered only @tsv's escaping
 # half. A field carrying NUL makes jq error; a failed parse exits, as it always did.
-{ IFS= read -r -d '' SESSION_ID; IFS= read -r -d '' TRANSCRIPT; IFS= read -r -d '' AGENT_ID; } < <(printf '%s' "$INPUT" | jq -j '
+# `.cwd` is UserPromptSubmit's flat field (HP-008); the session's repository is judged from it.
+{ IFS= read -r -d '' SESSION_ID; IFS= read -r -d '' TRANSCRIPT; IFS= read -r -d '' AGENT_ID; IFS= read -r -d '' CWD; } < <(printf '%s' "$INPUT" | jq -j '
   def f: (. // "") | tostring | if (explode | index(0)) != null then error("NUL in field") else . end;
-  (.session_id | f), "\u0000", (.transcript_path | f), "\u0000", (.agent_id | f), "\u0000"' 2>/dev/null) || exit 0
+  (.session_id | f), "\u0000", (.transcript_path | f), "\u0000", (.agent_id | f), "\u0000", (.cwd | f), "\u0000"' 2>/dev/null) || exit 0
 
 # Defense in depth: subagents fire no UserPromptSubmit. Never slow a subagent turn.
 # NOTE — THIS GUARD IS HALF OF THE ELIGIBILITY SYMMETRY RULE. Read it before changing:
@@ -110,5 +112,12 @@ if [ -n "${TRANSCRIPT:-}" ]; then
   RENDER_ARGS+=(--transcript-path "$TRANSCRIPT")
   [ -n "$TRANSCRIPT_OFFSET" ] && RENDER_ARGS+=(--transcript-offset "$TRANSCRIPT_OFFSET")
 fi
+# The payload's cwd, on EVERY call — the empty string included (cross-repo 45.1 D-02, D-51). The
+# renderer keys its mode on the flag's PRESENCE: with it, the model block lists only the session's
+# own repository's items, and an empty or unresolvable value fails closed to the count line plus
+# `session repo unknown`; without it, the legacy list of every repository's items. Passing the
+# flag only when a value exists would hand a payload that lacks `cwd` that whole list, so a
+# missing field must still send `--cwd ''`. Parity: probe-schedule-wiring.sh [B23].
+RENDER_ARGS+=(--cwd "${CWD:-}")
 DHX_SCHEDULE_HOOK_ORIGIN=1 node "$RENDERER" "${RENDER_ARGS[@]}" 2>/dev/null </dev/null || true
 exit 0

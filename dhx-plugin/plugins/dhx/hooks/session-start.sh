@@ -80,8 +80,11 @@ _DHX_CF_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start-child-
 # budget, so the surface re-arms after a fix -- the one property a never-cleared high-water
 # mark lacks (its first observation claims one bucket, a later lower one reads as "new").
 # Budgets are declared per label in _dhx_child_budget_ms, and only watch-digest carries one
-# today (1000 ms: its AC-1, measured 0.05 s at 1,987 lines, 1 s at ~65k lines / ~5 years at
-# 35 lines/day); the other children collect baselines first -- see the 2026-09-19 backlog
+# today (1000 ms, its AC-1). Since 2026-10-22 (cross-repo 45.1-14) that child reads no digest:
+# it reads the Signals view and asks the delta CLI for history under a 300 ms cap, so digest
+# length no longer drives it -- measured maximum 68 ms over five runs on a copy of the live
+# watch dir with the real CLI, load ~13-20 (the digest-era banner: ~455-470 ms the same day).
+# The other children collect baselines first -- see the 2026-09-19 backlog
 # brief that sets theirs from these logs. A budget is an absolute number on purpose: a
 # rolling percentile would normalise the slow linear drift this exists to catch. Fewer than
 # 10 samples: no verdict. Fail-open everywhere: unwritable cache / no $EPOCHREALTIME /
