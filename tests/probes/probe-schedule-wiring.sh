@@ -1190,10 +1190,12 @@ N23EOF
     fi
     t=$(b23text "$2" "$(b23run "$1" "$2" without "$R23" /dev/null "$RS23/sc23b-$2-without")")
     if b23lists "$t" 'session repo unknown' && ! b23lists "$t" 'B23 own claude item' && ! b23lists "$t" 'B23 own either item' \
-       && ! b23lists "$t" 'B23 own human item' && ! b23lists "$t" 'B23 other claude item'; then
-      check "[B23b:$2:without] a payload with no cwd fails closed: no item line, 'session repo unknown'" ok
+       && ! b23lists "$t" 'B23 own human item' && ! b23lists "$t" 'B23 other claude item' \
+       && [ "$(printf '%s\n' "$t" | /usr/bin/grep -c "left out of this session's list")" = 1 ] \
+       && b23lists "$t" "4 scheduled items left out of this session's list"; then
+      check "[B23b:$2:without] a payload with no cwd fails closed: the count line, 'session repo unknown', no item line" ok
     else
-      check "[B23b:$2:without] a payload with no cwd fails closed: no item line, 'session repo unknown'" fail "$(printf '%s' "$t" | head -c 300)"
+      check "[B23b:$2:without] a payload with no cwd fails closed: the count line, 'session repo unknown', no item line" fail "$(printf '%s' "$t" | head -c 300)"
     fi
   }
 
