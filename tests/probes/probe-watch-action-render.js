@@ -67,36 +67,78 @@ const j = (o) => JSON.stringify(o);
 const FUTURE = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString(); // still snoozed
 const EXPIRED = () => new Date(Date.now() - 8 * 3600 * 1000).toISOString(); // snooze elapsed
 
+// A fresh `dhx-signals-view/1` document (the producer's ms-precision ISO, so the banner's fraction strip
+// is exercised). `actions` maps an item id to its next_action; by default every PR-ready item in `items`
+// is listed unheld, the contract's "every pr_ready row has an entry" (no view → the hold-unknown
+// fallback, which is section (14)'s case, never the default).
+const ISO = (ms) => new Date(ms).toISOString();
+const upstreamPr = (it) => ({ kind: 'upstream_pr', state: null, condition: null, handles: [], act_handle: null,
+  command: `/dhx:upstream pr ${it.url}`, reason: null, caveat: null, text: `/dhx:upstream pr ${it.url}` });
+function viewFor(items, actions, over) {
+  const by = {};
+  for (const it of items || []) {
+    if (!it || typeof it.subject_key !== 'string') continue;
+    const a = actions && Object.prototype.hasOwnProperty.call(actions, it.id) ? actions[it.id]
+      : ((it.pr_eligible === true || it.pr_ready === true) ? upstreamPr(it) : undefined);
+    if (a === undefined) continue;
+    by[it.subject_key] = { entries: [], next_action: a };
+  }
+  return Object.assign({ schema: 'dhx-signals-view/1', schema_minor: 0, run_id: 'run-probe-1',
+    generated_at: ISO(Date.now() - 60e3), stale_after: ISO(Date.now() + 3600e3), passes: 1,
+    degraded: false, watch: 'loaded', items: {}, by_subject: by }, over || {});
+}
+
 // Run the banner against a watchlist.json holding `items` (or, if `raw` is a string,
-// that literal file content — for the non-JSON / empty cases). Returns {stdout, status}.
-function runBanner(items, raw, extraEnv) {
+// that literal file content — for the non-JSON / empty cases). Returns {stdout, status, dir}.
+// opts: view (undefined = viewFor(items); null = no file; a string = raw bytes; an object = as is),
+// heartbeat (object or raw string; absent by default), health (an object → the health cache),
+// args (e.g. ['--json']), keep (leave the dir for the caller to inspect and remove), files (extra
+// name → content), stdin (default '').
+// The history CLI defaults to a path that does not exist, so every run is hermetic and prints
+// `history unavailable` (probe-watch-digest-scan.sh owns the history leg).
+function runBanner(items, raw, extraEnv, opts) {
+  const o = opts || {};
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dhx-watch-action-probe-'));
   try {
     const content = raw !== undefined ? raw : j({ schema_version: 1, items });
     fs.writeFileSync(path.join(tmp, 'watchlist.json'), content);
-    const res = spawnSync('bash', [BANNER], {
-      input: '',
+    const view = o.view === undefined ? viewFor(items) : o.view;
+    if (view !== null) fs.writeFileSync(path.join(tmp, 'signals-view.json'), typeof view === 'string' ? view : j(view));
+    if (o.heartbeat !== undefined) {
+      fs.writeFileSync(path.join(tmp, 'signals-heartbeat.json'), typeof o.heartbeat === 'string' ? o.heartbeat : j(o.heartbeat));
+    }
+    if (o.health !== undefined) fs.writeFileSync(path.join(tmp, 'health.json'), j(o.health));
+    for (const [n, c] of Object.entries(o.files || {})) fs.writeFileSync(path.join(tmp, n), c);
+    if (o.prepare) o.prepare(tmp);
+    const res = spawnSync('bash', [BANNER, ...(o.args || [])], {
+      input: o.stdin === undefined ? '' : o.stdin,
       env: {
         ...process.env,
         DHX_WATCH_DIR: tmp,
-        DHX_WATCH_HEALTH_CACHE: path.join(tmp, 'no-health-cache.json'), // guaranteed absent
+        DHX_WATCH_HEALTH_CACHE: path.join(tmp, o.health !== undefined ? 'health.json' : 'no-health-cache.json'),
+        DHX_WATCH_HISTORY_CLI: path.join(tmp, 'no-history-cli.cjs'),
         ...(extraEnv || {}),
       },
       encoding: 'utf8',
       timeout: 5000,
     });
-    return { stdout: res.stdout || '', status: res.status };
+    return { stdout: res.stdout || '', status: res.status, dir: o.keep ? tmp : null };
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    if (!o.keep) fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
 // A canonical awaiting_us, never-snoozed, active item.
-const item = (over) => Object.assign({
-  id: 'o-r-1', url: 'https://github.com/o/r/issues/1', tag: 'claude-code',
-  status: 'active', action_state: 'awaiting_us', snooze_until: null,
-  last_seen_labels: ['bug', 'area:core'],
-}, over || {});
+// Its subject_key is stamped from its id (45-06 stamps every row), so the default view can list it.
+const item = (over) => {
+  const it = Object.assign({
+    id: 'o-r-1', url: 'https://github.com/o/r/issues/1', tag: 'claude-code',
+    status: 'active', action_state: 'awaiting_us', snooze_until: null,
+    last_seen_labels: ['bug', 'area:core'],
+  }, over || {});
+  if (!Object.prototype.hasOwnProperty.call(over || {}, 'subject_key')) it.subject_key = `watch:o/r#${it.id}`;
+  return it;
+};
 
 let pass = 0, fail = 0;
 function check(name, cond, detail) {
@@ -536,6 +578,322 @@ exec "$REAL" "\${out[@]}"
   const ctl = spawnSync('date', ['-d', '2026-09-26T02:50:12Z', '+%Z'], { env: { ...process.env, TZ: 'Asia/Tokyo' }, encoding: 'utf8' });
   check('(12) control: a child given TZ=Asia/Tokyo renders JST (the env reaches it)', (ctl.stdout || '').trim() === 'JST',
     `got=${j(ctl.stdout)}`);
+}
+
+// ── (13) THE SIX D-10 FORMS, JSON → TEXT (cross-repo 45.1 D-06, D-10, D-01) ──
+// Every expected string is copied from cross-repo scripts/lib/signals-view.cjs (formatAction,
+// VIEW_FALLBACK); the cross-check at the end of this section re-derives them from that file when it
+// is present, so a contract change reds here instead of drifting. A ready row is rewritten, never
+// hidden; only the unheld forms carry `/dhx:upstream pr`.
+const SV_LIB = '/home/dhx/repos/cross-repo/scripts/lib/signals-view.cjs';
+const FALLBACK = 'hold state unknown — /dhx:schedule health';
+const held = (state, condition, handles) => ({ kind: 'held', state, condition, handles, act_handle: null, command: null,
+  reason: null, caveat: null,
+  text: state === 'waiting' ? `waiting on ${condition} → ${handles.join(', ')}`
+    : state === 'snoozed' ? `snoozed until ${condition} → ${handles.join(', ')}`
+      : `waiting (source unavailable) → ${handles.join(', ')}` });
+const D10 = (() => {
+  const u = (id) => prItem({ id, pr_eligible: true, action_state: 'awaiting_them' });
+  const items = [u('d10-unheld'), u('d10-caveat'), u('d10-waiting'), u('d10-snoozed'), u('d10-unavail'), u('d10-unknown')];
+  const caveat = Object.assign(upstreamPr(items[1]), { reason: 'third_party_pr_open',
+    caveat: 'third-party fix PR open: https://github.com/x/y/pull/9 (+1 more)' });
+  const actions = {
+    'd10-caveat': caveat,
+    'd10-waiting': held('waiting', 'pr_merged on o/r#5285', ['cross-repo/fix-5441']),
+    'd10-snoozed': held('snoozed', '2026-11-01 15:00Z', ['cross-repo/a', 'cross-repo/b']),
+    'd10-unavail': held('unavailable', null, ['cross-repo/c']),
+  };
+  // d10-unknown is deliberately absent from the view: a pr-ready row a fresh view does not list.
+  const view = viewFor(items.filter((i) => i.id !== 'd10-unknown'), actions);
+  const want = {
+    'd10-unheld': `/dhx:upstream pr ${items[0].url} · /dhx:watch snooze d10-unheld 8h`,
+    'd10-caveat': `/dhx:upstream pr ${items[1].url} · /dhx:watch snooze d10-caveat 8h · ${caveat.caveat}`,
+    'd10-waiting': 'waiting on pr_merged on o/r#5285 → cross-repo/fix-5441 · /dhx:watch snooze d10-waiting 8h',
+    'd10-snoozed': 'snoozed until 2026-11-01 15:00Z → cross-repo/a, cross-repo/b · /dhx:watch snooze d10-snoozed 8h',
+    'd10-unavail': 'waiting (source unavailable) → cross-repo/c · /dhx:watch snooze d10-unavail 8h',
+    'd10-unknown': `${FALLBACK} · /dhx:watch snooze d10-unknown 8h`,
+  };
+  return { items, view, actions, want };
+})();
+const readyHalf = (out) => (out.split(PR_SECTION)[1] || '');
+const prLines = (out) => readyHalf(out).split('\n').filter((l) => l.startsWith('      › '));
+{
+  const t = runBanner(D10.items, undefined, undefined, { view: D10.view });
+  const jr = runBanner(D10.items, undefined, undefined, { view: D10.view, args: ['--json'] });
+  let doc = null; try { doc = JSON.parse(jr.stdout); } catch (_) { /* reported below */ }
+  check('(13) --json prints one dhx-watch-banner/1 document, view ok, exit 0',
+    jr.status === 0 && doc && doc.schema === 'dhx-watch-banner/1' && doc.view.status === 'ok', `out=${j(jr.stdout)}`);
+  for (const [id, line] of Object.entries(D10.want)) {
+    check(`(13) ${id} renders "› ${line.slice(0, 48)}…"`, t.stdout.includes(`\n      › ${line}\n`) || t.stdout.endsWith(`\n      › ${line}`),
+      `out=${j(t.stdout)}`);
+  }
+  check('(13) ready block: header counts all six rows, none hidden', t.stdout.includes('Ready for your PR (6)'), `out=${j(t.stdout)}`);
+  check('(13) exactly the two unheld rows carry /dhx:upstream pr (held and unknown never do)',
+    (readyHalf(t.stdout).match(/› \/dhx:upstream pr /g) || []).length === 2, `out=${j(t.stdout)}`);
+  // JSON → text agreement: each pr row's › line is rebuilt from its JSON action alone.
+  const prRows = doc ? doc.rows.filter((r) => r.block === 'pr') : [];
+  const rebuilt = prRows.map((r) => `      › ${r.action.text} · /dhx:watch snooze ${r.id} 8h${r.action.caveat ? ` · ${r.action.caveat}` : ''}`);
+  check('(13) JSON → text: every ready row\'s › line is its JSON action, in JSON order',
+    prRows.length === 6 && j(rebuilt) === j(prLines(t.stdout)), `json=${j(rebuilt)} text=${j(prLines(t.stdout))}`);
+  const byId = Object.fromEntries(prRows.map((r) => [r.id, r.action]));
+  check('(13) JSON: held and hold-unknown rows carry command null; unheld rows carry the PR command',
+    ['d10-waiting', 'd10-snoozed', 'd10-unavail', 'd10-unknown'].every((id) => byId[id] && byId[id].command === null)
+      && byId['d10-unheld'] && byId['d10-unheld'].command === `/dhx:upstream pr ${D10.items[0].url}`, `json=${j(byId)}`);
+  check('(13) JSON: the unlisted row is the fallback with view_status row-missing',
+    byId['d10-unknown'] && byId['d10-unknown'].text === FALLBACK && byId['d10-unknown'].view_status === 'row-missing', `json=${j(byId['d10-unknown'])}`);
+  check('(13) JSON: the caveat rides the action (reason third_party_pr_open), never the command',
+    byId['d10-caveat'] && byId['d10-caveat'].reason === 'third_party_pr_open' && byId['d10-caveat'].command === `/dhx:upstream pr ${D10.items[1].url}`,
+    `json=${j(byId['d10-caveat'])}`);
+  // The act form (outstanding work item) — kept out of D10 because the interim band parser reads only
+  // `/dhx:upstream pr` as a PR command (Task 3's D-56 gate reads D10).
+  const actItem = prItem({ id: 'd10-act', pr_eligible: true, action_state: 'awaiting_them' });
+  const act = { kind: 'act', state: 'outstanding', condition: null, handles: ['cross-repo/x'], act_handle: 'cross-repo/x',
+    command: '/dhx:schedule act cross-repo/x', reason: null, caveat: null, text: '/dhx:schedule act cross-repo/x' };
+  const ra = runBanner([actItem], undefined, undefined, { view: viewFor([actItem], { 'd10-act': act }) });
+  check('(13) act/outstanding renders "› /dhx:schedule act <handle> · /dhx:watch snooze <id> 8h"',
+    ra.stdout.includes('\n      › /dhx:schedule act cross-repo/x · /dhx:watch snooze d10-act 8h'), `out=${j(ra.stdout)}`);
+  // Stale: the last-known action plus " (stale)" in the JSON text (contract); the › line moves the
+  // marker into its own ` · ` segment so a parser cutting at the first ` · ` reads the bare command.
+  const stale = viewFor(D10.items.slice(0, 1), {}, { stale_after: ISO(Date.now() - 60e3) });
+  const rs = runBanner(D10.items.slice(0, 1), undefined, undefined, { view: stale });
+  const rsj = runBanner(D10.items.slice(0, 1), undefined, undefined, { view: stale, args: ['--json'] });
+  let sdoc = null; try { sdoc = JSON.parse(rsj.stdout); } catch (_) { /* below */ }
+  check('(13) stale view: › line is "<command> · (stale) · /dhx:watch snooze <id> 8h"',
+    rs.stdout.includes(`\n      › /dhx:upstream pr ${D10.items[0].url} · (stale) · /dhx:watch snooze d10-unheld 8h`), `out=${j(rs.stdout)}`);
+  check('(13) stale view: JSON text carries " (stale)", the command is kept, view.status stale',
+    sdoc && sdoc.view.status === 'stale' && sdoc.rows[0].action.text.endsWith(' (stale)')
+      && sdoc.rows[0].action.command === `/dhx:upstream pr ${D10.items[0].url}`, `json=${j(sdoc)}`);
+  if (fs.existsSync(SV_LIB)) {
+    const SV = require(SV_LIB);
+    const mk = (a, row) => SV.formatAction(a, row).text;
+    const same = SV.VIEW_FALLBACK.missing === FALLBACK
+      && mk({ kind: 'upstream_pr' }, { url: 'https://github.com/o/r/issues/1' }) === '/dhx:upstream pr https://github.com/o/r/issues/1'
+      && mk({ kind: 'held', state: 'waiting', condition: 'pr_merged on o/r#5285', handles: ['cross-repo/fix-5441'] }) === D10.actions['d10-waiting'].text
+      && mk({ kind: 'held', state: 'snoozed', condition: '2026-11-01 15:00Z', handles: ['cross-repo/a', 'cross-repo/b'] }) === D10.actions['d10-snoozed'].text
+      && mk({ kind: 'held', state: 'unavailable', handles: ['cross-repo/c'] }) === D10.actions['d10-unavail'].text
+      && mk({ kind: 'act', state: 'outstanding', act_handle: 'cross-repo/x', handles: ['cross-repo/x'] }) === act.text
+      && SV.VIEW_FALLBACK.staleSuffix === ' (stale)';
+    check('(13) the copied strings equal cross-repo signals-view.cjs formatAction / VIEW_FALLBACK', same);
+  } else {
+    console.log(`NOTE (13) ${SV_LIB} absent: the copied-string cross-check did not run (not counted)`);
+  }
+  // DHX_PROBE_KEEP_DIR seam for 45.1-14 Task 3's D-56 gate: the six-form fixture's text and --json
+  // output, read there through the DEPLOYED band parser. Unset, nothing is written outside the temp dir.
+  const keep = process.env.DHX_PROBE_KEEP_DIR;
+  if (keep) {
+    fs.mkdirSync(keep, { recursive: true });
+    fs.writeFileSync(path.join(keep, 'd10.txt'), t.stdout);
+    fs.writeFileSync(path.join(keep, 'd10.json'), jr.stdout);
+    fs.writeFileSync(path.join(keep, 'd10-stale.txt'), rs.stdout);
+    fs.writeFileSync(path.join(keep, 'd10-stale.json'), rsj.stdout);
+    console.log(`NOTE (13) DHX_PROBE_KEEP_DIR: wrote d10.txt, d10.json, d10-stale.txt, d10-stale.json to ${keep}`);
+  }
+}
+
+// ── (14) NO VIEW → THE FALLBACK, NEVER A PR COMMAND (OUT-02) ──
+{
+  const items = [prItem({ id: 'nv-1', pr_eligible: true, action_state: 'awaiting_them' }),
+                 prItem({ id: 'nv-2', pr_eligible: true, action_state: 'awaiting_them' })];
+  const fresh = runBanner(items);
+  const none = runBanner(items, undefined, undefined, { view: null });
+  const nonej = runBanner(items, undefined, undefined, { view: null, args: ['--json'] });
+  check('(14) positive control: a fresh view renders /dhx:upstream pr on the unheld rows',
+    (readyHalf(fresh.stdout).match(/\/dhx:upstream pr/g) || []).length === 2, `out=${j(fresh.stdout)}`);
+  check('(14) missing view: 0 /dhx:upstream pr in the ready block, both rows still listed as the fallback',
+    none.status === 0 && (readyHalf(none.stdout).match(/\/dhx:upstream pr/g) || []).length === 0
+      && none.stdout.includes('Ready for your PR (2)')
+      && (none.stdout.match(new RegExp(`› ${FALLBACK} · /dhx:watch snooze nv-[12] 8h`, 'g')) || []).length === 2,
+    `out=${j(none.stdout)}`);
+  check('(14) missing view: --json view.status missing, every action command null',
+    (() => { try { const d = JSON.parse(nonej.stdout); return d.view.status === 'missing' && d.rows.every((r) => r.action.command === null); } catch (_) { return false; } })(),
+    `out=${j(nonej.stdout)}`);
+}
+
+// ── (15) D-55 VIEW FAULTS — one fixture per class, each beside the healthy control ──
+// Each must exit 0, render the affected ready rows as the fallback with no /dhx:upstream pr, and keep
+// every other block intact (the Action required row and the drift line below are the witnesses).
+// A slurp-file read of the malformed case exits 2 with no banner at all — the RED this guards.
+{
+  const ready = prItem({ id: 'vf-ready', pr_eligible: true, action_state: 'awaiting_them' });
+  const other = prItem({ id: 'vf-other', pr_eligible: true, action_state: 'awaiting_them' });
+  const ask = item({ id: 'vf-ask', url: 'https://github.com/o/r/issues/901', subject_key: null });
+  const drift = item({ id: 'vf-drift', url: 'https://github.com/o/r/issues/902', action_state: 'awaiting_them', last_seen_state: 'closed' });
+  const items = [ready, other, ask, drift];
+  const healthy = runBanner(items);
+  check('(15) healthy control: both ready rows carry /dhx:upstream pr, the ask and drift lines render',
+    (readyHalf(healthy.stdout).match(/› \/dhx:upstream pr /g) || []).length === 2
+      && healthy.stdout.includes('Action required (1)') && healthy.stdout.includes('1 item(s) closed upstream'),
+    `out=${j(healthy.stdout)}`);
+  const good = viewFor(items);
+  const teleport = viewFor(items, { 'vf-ready': Object.assign(upstreamPr(ready), { kind: 'teleport' }) });
+  const badState = viewFor(items, { 'vf-ready': Object.assign(upstreamPr(ready), { state: 'sideways' }) });
+  const rowStr = viewFor(items); rowStr.by_subject[ready.subject_key] = 'not an object';
+  const none = viewFor(items, { 'vf-ready': { kind: 'none', state: null, condition: null, handles: [], act_handle: null, command: null, reason: null, caveat: null, text: '' } });
+  const classes = [
+    { name: 'malformed view ("{")', view: '{', rows: 2, status: 'unparseable' },
+    { name: 'wrong-type view ([])', view: '[]', rows: 2, status: 'invalid' },
+    { name: 'wrong major (dhx-signals-view/2)', view: Object.assign({}, good, { schema: 'dhx-signals-view/2' }), rows: 2, status: 'invalid' },
+    { name: 'unknown action kind (teleport)', view: teleport, rows: 1, status: 'ok', vs: 'row-unknown-enum' },
+    { name: 'unknown action state (sideways)', view: badState, rows: 1, status: 'ok', vs: 'row-unknown-enum' },
+    { name: 'by_subject not an object', view: Object.assign({}, good, { by_subject: 'x' }), rows: 2, status: 'invalid' },
+    { name: 'row not an object', view: rowStr, rows: 1, status: 'ok', vs: 'row-invalid' },
+    { name: 'header malformed (no run_id)', view: Object.assign({}, good, { run_id: 7 }), rows: 2, status: 'invalid' },
+    { name: 'degraded view', view: Object.assign({}, good, { degraded: true }), rows: 2, status: 'degraded' },
+    { name: 'none on a ready row', view: none, rows: 1, status: 'ok', vs: 'row-none' },
+  ];
+  for (const c of classes) {
+    const r = runBanner(items, undefined, undefined, { view: c.view });
+    const rj = runBanner(items, undefined, undefined, { view: c.view, args: ['--json'] });
+    let d = null; try { d = JSON.parse(rj.stdout); } catch (_) { /* below */ }
+    const fb = (r.stdout.match(new RegExp(`› ${FALLBACK} · /dhx:watch snooze vf-(ready|other) 8h`, 'g')) || []).length;
+    const prCmds = (readyHalf(r.stdout).match(/› \/dhx:upstream pr /g) || []).length;
+    check(`(15) D-55 ${c.name}: exit 0, ${c.rows} row(s) fall back, ${2 - c.rows} keep the PR command, other blocks intact`,
+      r.status === 0 && fb === c.rows && prCmds === 2 - c.rows && r.stdout.includes('Ready for your PR (2)')
+        && r.stdout.includes('Action required (1)') && r.stdout.includes('1 item(s) closed upstream'),
+      `fb=${fb} pr=${prCmds} out=${j(r.stdout)}`);
+    const vr = d && d.rows.find((x) => x.id === 'vf-ready');
+    check(`(15) D-55 ${c.name}: --json view.status ${c.status}, the row's view_status ${c.vs || c.status}`,
+      rj.status === 0 && d && d.view.status === c.status && vr && vr.action.command === null && vr.action.view_status === (c.vs || c.status),
+      `json=${j(d && { view: d.view, row: vr })}`);
+  }
+  // An unreadable view (exists, cannot be read) is unparseable, not missing — and still never a crash.
+  const ur = runBanner(items, undefined, undefined, { prepare: (dir) => fs.chmodSync(path.join(dir, 'signals-view.json'), 0) });
+  const urj = runBanner(items, undefined, undefined, { args: ['--json'], prepare: (dir) => fs.chmodSync(path.join(dir, 'signals-view.json'), 0) });
+  const uro = (() => { try { return JSON.parse(urj.stdout).view.status; } catch (_) { return null; } })();
+  if (process.getuid && process.getuid() === 0) {
+    console.log('NOTE (15) running as root: an unreadable-file fixture cannot be built (not counted)');
+  } else {
+    check('(15) unreadable view: exit 0, both rows fall back, view.status unparseable',
+      ur.status === 0 && (readyHalf(ur.stdout).match(/\/dhx:upstream pr/g) || []).length === 0 && uro === 'unparseable',
+      `status=${uro} out=${j(ur.stdout)}`);
+  }
+  // Heartbeat (contract Reader rule 7): a view the last announcer run did not publish falls back.
+  const hbOk = { run_id: good.run_id, view: { status: 'ok', run_id: good.run_id } };
+  const hbs = [
+    { name: 'heartbeat matches (control)', hb: hbOk, rows: 0, vs: 'ok' },
+    { name: 'heartbeat write-failed', hb: { run_id: good.run_id, view: { status: 'write-failed' } }, rows: 2, vs: 'write-failed' },
+    { name: 'heartbeat names a later run (drift)', hb: { run_id: 'run-probe-2', view: { status: 'ok', run_id: 'run-probe-2' } }, rows: 2, vs: 'drift' },
+    { name: 'heartbeat unreadable JSON proves nothing', hb: '{', rows: 0, vs: 'ok' },
+  ];
+  for (const c of hbs) {
+    const r = runBanner(items, undefined, undefined, { heartbeat: c.hb });
+    const rj = runBanner(items, undefined, undefined, { heartbeat: c.hb, args: ['--json'] });
+    let d = null; try { d = JSON.parse(rj.stdout); } catch (_) { /* below */ }
+    const fb = (r.stdout.match(new RegExp(`› ${FALLBACK} · `, 'g')) || []).length;
+    check(`(15) ${c.name}: ${c.rows} ready row(s) fall back, view.status ${c.vs}`,
+      r.status === 0 && fb === c.rows && d && d.view.status === c.vs, `fb=${fb} json=${j(d && d.view)}`);
+  }
+  // A ready row with no stamped subject_key cannot be looked up: the fallback, never a jq crash.
+  const unstamped = prItem({ id: 'vf-nokey', pr_eligible: true, action_state: 'awaiting_them', subject_key: null });
+  const rk = runBanner([unstamped, other], undefined, undefined, { view: viewFor([other]), args: ['--json'] });
+  const kd = (() => { try { return JSON.parse(rk.stdout); } catch (_) { return null; } })();
+  check('(15) unstamped ready row: fallback with view_status no-subject-key; the stamped row is unaffected',
+    kd && kd.rows.find((x) => x.id === 'vf-nokey').action.view_status === 'no-subject-key'
+      && kd.rows.find((x) => x.id === 'vf-other').action.kind === 'upstream_pr', `json=${j(kd)}`);
+}
+
+// ── (16) A HELD ROW'S INBOUND ASK STILL SURFACES (D-10, brief 1 AC3; operator ruling F1) ──
+// Holding suppresses only the PR invitation, never the reply signal: a held or hold-unknown ready row
+// awaiting our reply renders in BOTH blocks; an unheld one keeps the old partition (PR block only).
+{
+  const h = prItem({ id: 'ib-held', pr_eligible: true, action_state: 'awaiting_us' });
+  const u = prItem({ id: 'ib-unheld', pr_eligible: true, action_state: 'awaiting_us' });
+  const k = prItem({ id: 'ib-unknown', pr_eligible: true, action_state: 'awaiting_us' });
+  const view = viewFor([h, u], { 'ib-held': held('waiting', 'pr_merged on o/r#1', ['cross-repo/h']) });
+  const r = runBanner([h, u, k], undefined, undefined, { view });
+  const [actionHalf, prHalf] = r.stdout.split(PR_SECTION);
+  check('(16) held + awaiting_us: in Action required with ack/snooze AND in Ready with its held form',
+    actionHalf.includes('› /dhx:watch ack ib-held · snooze ib-held 8h')
+      && (prHalf || '').includes('› waiting on pr_merged on o/r#1 → cross-repo/h · /dhx:watch snooze ib-held 8h'), `out=${j(r.stdout)}`);
+  check('(16) hold-unknown + awaiting_us: in both blocks too (unknown may be held)',
+    actionHalf.includes('ack ib-unknown') && (prHalf || '').includes(`› ${FALLBACK} · /dhx:watch snooze ib-unknown 8h`), `out=${j(r.stdout)}`);
+  check('(16) unheld + awaiting_us: Ready only (its ask IS the PR), never Action required',
+    !actionHalf.includes('ib-unheld') && (prHalf || '').includes('› /dhx:upstream pr https://github.com/o/r/issues/ib-unheld'), `out=${j(r.stdout)}`);
+  check('(16) counts: Action required (2), Ready for your PR (3)',
+    r.stdout.includes('Action required (2)') && r.stdout.includes('Ready for your PR (3)'), `out=${j(r.stdout)}`);
+  // Stamped membership (D-14): a stamp holding a verdict wins, null included; an off-domain stamp is absent.
+  const st = [
+    prItem({ id: 'st-false', pr_eligible: true, pr_ready: false }),
+    prItem({ id: 'st-null', pr_eligible: true, pr_ready: null }),
+    prItem({ id: 'st-true', pr_eligible: false, pr_ready: true }),
+    prItem({ id: 'st-yes', pr_eligible: true, pr_ready: 'yes' }),
+  ];
+  const rs = runBanner(st, undefined, undefined, { view: viewFor(st, { 'st-true': upstreamPr(st[2]), 'st-yes': upstreamPr(st[3]) }) });
+  const [ah, ph] = rs.stdout.split(PR_SECTION);
+  check('(16) D-14: stamped false and null are not ready (Action required); stamped true and an off-domain stamp over pr_eligible are',
+    ah.includes('ack st-false') && ah.includes('ack st-null') && (ph || '').includes('snooze st-true 8h')
+      && (ph || '').includes('snooze st-yes 8h') && !(ph || '').includes('st-false') && !(ph || '').includes('st-null'),
+    `out=${j(rs.stdout)}`);
+}
+
+// ── (17) D-19 POSITIVE CONTROL — an auth failure is the health line, never a delta line ──
+{
+  const hc = { schema_version: 1, computed_at: new Date().toISOString(), timer_stale: false, polls_degraded: true, failing_items: [] };
+  const r = runBanner([item({ id: 'pd-1' })], undefined, undefined, { health: hc });
+  check('(17) polls_degraded renders "[!] watch polls degraded · …" ahead of the inbox',
+    r.stdout.startsWith('[!] watch polls degraded · last run accomplished nothing (auth failure / rate-limit halt / no items processed).\n⚠ Action required (1):'),
+    `out=${j(r.stdout)}`);
+  const r0 = runBanner([item({ id: 'pd-1' })], undefined, undefined, { health: Object.assign({}, hc, { polls_degraded: false }) });
+  check('(17) control: polls_degraded false → no such line', !r0.stdout.includes('polls degraded'), `out=${j(r0.stdout)}`);
+}
+
+// ── (18) D-47 — a non-empty audit_pending is one health line ──
+{
+  const wl = (extra) => j(Object.assign({ schema_version: 1, items: [item({ id: 'ap-1' })] }, extra));
+  const r = runBanner(undefined, wl({ audit_pending: [{ a: 1 }, { b: 2 }] }));
+  const rj = runBanner(undefined, wl({ audit_pending: [{ a: 1 }, { b: 2 }] }), undefined, { args: ['--json'] });
+  check('(18) audit_pending [2 records] → "[!] watch audit pending · 2 record(s) — …" and health.audit_pending 2',
+    r.stdout.includes('[!] watch audit pending · 2 record(s) — the next /dhx:watch ack, snooze or remove exports them\n')
+      && (() => { try { return JSON.parse(rj.stdout).health.audit_pending === 2; } catch (_) { return false; } })(),
+    `out=${j(r.stdout)} json=${j(rj.stdout)}`);
+  const r0 = runBanner(undefined, wl({}));
+  const re = runBanner(undefined, wl({ audit_pending: [] }));
+  check('(18) control: absent or empty audit_pending → no line', !r0.stdout.includes('audit pending') && !re.stdout.includes('audit pending'),
+    `absent=${j(r0.stdout)} empty=${j(re.stdout)}`);
+}
+
+// ── (19) --json IS A PURE STATE QUERY (D-06): no file written, no stdin read ──
+{
+  // A stub history CLI that answers a real cursor, so text mode has something to persist.
+  const stub = `process.stdout.write(JSON.stringify({schema:'dhx-watch-history/1',status:'ok',rows:[],next_cursor:{offset:42},notice:null}) + '\\n');\n`;
+  const snap = (dir) => fs.readdirSync(dir).sort().map((n) => { const st = fs.statSync(path.join(dir, n));
+    return `${n}:${st.size}:${st.mtimeMs}:${st.mode}`; }).join('|');
+  const env = { CLAUDE_CODE_SESSION_ATTENDED: '1', QW_CELL: '' };
+  let before = '', after = '', ctl = null;
+  // Build the fixture dir (kept), then run --json and text against it with the stub wired in.
+  const kj = runBanner([item({ id: 'pj-1' })], undefined, env, { args: ['--json'], keep: true, files: { 'stub-cli.cjs': stub, 'pointer.txt': '12' },
+    prepare: (dir) => { before = snap(dir); } });
+  const kdir = kj.dir;
+  try {
+    const res = spawnSync('bash', [BANNER, '--json'], { input: '', encoding: 'utf8', timeout: 5000,
+      env: { ...process.env, ...env, DHX_WATCH_DIR: kdir, DHX_WATCH_HEALTH_CACHE: path.join(kdir, 'none'), DHX_WATCH_HISTORY_CLI: path.join(kdir, 'stub-cli.cjs') } });
+    after = snap(kdir);
+    check('(19) --json with a live history CLI and a pointer.txt: no file in the watch dir changes',
+      res.status === 0 && before === after && !fs.existsSync(path.join(kdir, 'history-cursor.json')), `before=${before} after=${after}`);
+    ctl = spawnSync('bash', [BANNER], { input: '', encoding: 'utf8', timeout: 5000,
+      env: { ...process.env, ...env, DHX_WATCH_DIR: kdir, DHX_WATCH_HEALTH_CACHE: path.join(kdir, 'none'), DHX_WATCH_HISTORY_CLI: path.join(kdir, 'stub-cli.cjs') } });
+    const cur = (() => { try { return fs.readFileSync(path.join(kdir, 'history-cursor.json'), 'utf8'); } catch (_) { return null; } })();
+    check('(19) positive control: text mode in the same dir DOES write history-cursor.json (and retires pointer.txt)',
+      ctl.status === 0 && cur === '{"offset":42}\n' && fs.existsSync(path.join(kdir, 'pointer.txt.migrated')), `cursor=${j(cur)}`);
+  } finally {
+    fs.rmSync(kdir, { recursive: true, force: true });
+  }
+  // No stdin read: stdin held open by a writer that never closes must not block --json. (The writer's
+  // stderr goes to /dev/null, or it would hold spawnSync's pipe open and time the writer, not the banner;
+  // the writer is killed by pid afterwards so no process outlives the check.)
+  const t0 = Date.now();
+  const sr = spawnSync('bash', ['-c', `exec 3< <(exec sleep 4 2>/dev/null); w=$!; bash "$0" --json <&3; rc=$?; kill "$w" 2>/dev/null; exit "$rc"`, BANNER], { encoding: 'utf8', timeout: 8000,
+    env: { ...process.env, DHX_WATCH_DIR: os.tmpdir() + '/dhx-probe-nonexistent-watch', DHX_WATCH_HEALTH_CACHE: '/nonexistent' } });
+  check('(19) --json never reads stdin: an open, silent stdin does not block it (< 2 s)',
+    sr.status === 0 && Date.now() - t0 < 2000, `ms=${Date.now() - t0} status=${sr.status}`);
+}
+
+// ── (20) THE HISTORY LEG FAILS LOUD AND SMALL ──
+{
+  const r = runBanner([item({ id: 'hu-1' })]);
+  check('(20) absent history CLI: one "history unavailable" line, last, banner exit 0',
+    r.status === 0 && r.stdout.endsWith('\nhistory unavailable\n') && (r.stdout.match(/history unavailable/g) || []).length === 1,
+    `out=${j(r.stdout)}`);
 }
 
 console.log('');

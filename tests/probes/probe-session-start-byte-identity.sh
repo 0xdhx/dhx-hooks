@@ -36,10 +36,13 @@
 # STATE. Each run gets the same fresh state (a new tmpfs): HOME=/tmp/probe-home (fixed path, because
 # cc-circuit-breakers' failure line names it), DHX_HOOKS_CACHE_DIR under the tmpfs (so the
 # dispatcher's warn-once child-failure markers cannot make run 2 quieter than run 1), and a fixture
-# DHX_WATCH_DIR holding a watchlist with three inbox rows (fresh, mid-cadence PR-ready, overdue) and
-# NO digest.jsonl. The per-event delta block is edge-triggered — printed once, then pointer.txt
-# advances — so it differs between real sessions by its PRESENCE; that is accepted (DEC-4 F2) and is
-# not what this probe measures. The env is built with `env -i` from an allowlist: an inherited
+# DHX_WATCH_DIR holding a watchlist with three inbox rows (fresh, mid-cadence PR-ready, overdue), a
+# fresh signals-view.json listing the ready row unheld, and NO outbox. The banner's history leg runs
+# the REAL delta CLI (DHX_WATCH_HISTORY_CLI, cross-repo scripts/watch/dhx-watch-history.cjs, read
+# through the read-only root): with no outbox it answers `missing`, prints nothing, writes nothing.
+# The per-event delta block is edge-triggered — printed once, then the cursor advances — so it
+# differs between real sessions by its PRESENCE; that is accepted (DEC-4 F2) and is not what this
+# probe measures. The env is built with `env -i` from an allowlist: an inherited
 # CLAUDE_CONFIG_DIR would point registry-heal and key-coverage at live settings, an inherited
 # CLAUDE_CODE_EXECPATH would make km-acceptance detach a real CC run, and an inherited QW_CELL=1
 # would silence the dispatcher and make this probe vacuous.
@@ -68,6 +71,7 @@ if source "$REPO/scripts/lib/dhx-delivery.sh" 2>/dev/null; then
   LIVE_ROOT=$(readlink -f "$(dd_live_root /home/dhx/repos/hooks)") || LIVE_ROOT=/home/dhx/repos/hooks
 fi
 LIVE_DHX=$LIVE_ROOT/dhx
+HISTORY_CLI="${DHX_PROBE_HISTORY_CLI:-/home/dhx/repos/cross-repo/scripts/watch/dhx-watch-history.cjs}"
 LIVE_SCRIPTS=$LIVE_ROOT/scripts
 PASS=0
 FAIL=0
@@ -107,11 +111,21 @@ jq -n --arg fresh "$(iso 1800)" --arg mid "$(iso 11400)" --arg old "$(iso 108000
   {id: "bi-fresh", url: "https://github.com/o/r/issues/1", tags: ["probe"], status: "active",
    action_state: "awaiting_us", snooze_until: null, cadence_hours: 24, last_seen_labels: ["bug"], last_checked_at: $fresh},
   {id: "bi-pr", url: "https://github.com/o/r/issues/2", tags: ["probe"], status: "active",
-   action_state: "awaiting_them", pr_eligible: true, snooze_until: null, cadence_hours: 24, last_seen_labels: ["approved"], last_checked_at: $mid},
+   action_state: "awaiting_them", pr_eligible: true, snooze_until: null, cadence_hours: 24, last_seen_labels: ["approved"], last_checked_at: $mid,
+   subject_key: "watch:o/r#2"},
   {id: "bi-old", url: "https://github.com/o/r/issues/3", tags: ["probe"], status: "active",
    action_state: "awaiting_us", snooze_until: null, cadence_hours: 24, last_seen_labels: ["bug"], last_checked_at: $old}]}' \
   > "$T/watch/watchlist.json" && [ -s "$T/watch/watchlist.json" ] \
   || { echo "FAIL fixture setup: watchlist.json"; exit 1; }
+# The view (cross-repo dhx-signals-view/1): the ready row listed unheld, stale_after a day out (the
+# clock shims move `now` by 61 s, never across it).
+jq -n --arg gen "$(iso 60)" --arg stale "$(date -u -d "@$(( T0 + 86400 ))" +%Y-%m-%dT%H:%M:%S.000Z)" '{schema: "dhx-signals-view/1",
+  schema_minor: 0, run_id: "run-probe", generated_at: $gen, stale_after: $stale, passes: 1, degraded: false, watch: "loaded",
+  items: {}, by_subject: {"watch:o/r#2": {entries: [], next_action: {kind: "upstream_pr", state: null, condition: null,
+  handles: [], act_handle: null, command: "/dhx:upstream pr https://github.com/o/r/issues/2", reason: null, caveat: null,
+  text: "/dhx:upstream pr https://github.com/o/r/issues/2"}}}}' > "$T/watch/signals-view.json" \
+  && [ -s "$T/watch/signals-view.json" ] || { echo "FAIL fixture setup: signals-view.json"; exit 1; }
+[ -f "$HISTORY_CLI" ] || { echo "FAIL fixture setup: the delta CLI is absent at $HISTORY_CLI (set DHX_PROBE_HISTORY_CLI)"; exit 1; }
 
 REAL_JQ=$(command -v jq); REAL_DATE=$(command -v date)
 cat > "$T/shim/jq" <<EOF
@@ -157,6 +171,7 @@ run() {
     /usr/bin/env -i PATH="/tmp/probe-shim:$PATH" HOME=/tmp/probe-home TMPDIR=/tmp LANG=C.UTF-8 USER="${USER:-probe}" \
       DHX_WATCH_DIR=/tmp/probe-watch DHX_WATCH_HEALTH_CACHE=/tmp/probe-home/no-health-cache.json \
       DHX_HOOKS_CACHE_DIR=/tmp/probe-cache DHX_KM_ACCEPTANCE_DISABLE=1 DHX_PROBE_NOW="$2" \
+      DHX_WATCH_HISTORY_CLI="$HISTORY_CLI" \
       bash "$DISPATCHER" > "$1" 2> "$1.err"
   echo $?
 }
@@ -168,9 +183,13 @@ else fail "(1) both dispatcher runs exit 0" "rc1=$rc1 rc2=$rc2 err1=$(head -c 30
 
 # The digest must have SPOKEN — identity over two empty outputs would prove nothing.
 if grep -q '⚠ Action required (2)' "$T/r1.out" && grep -q '✔ Ready for your PR (1)' "$T/r1.out" \
-   && grep -q ' · polled .*(overdue)$' "$T/r1.out"; then
-  ok "(1) run 1 carries the fixture's inbox rows (both blocks, one overdue) — the output is not vacuous"
+   && grep -q ' · polled .*(overdue)$' "$T/r1.out" \
+   && grep -qF '› /dhx:upstream pr https://github.com/o/r/issues/2 · /dhx:watch snooze bi-pr 8h' "$T/r1.out"; then
+  ok "(1) run 1 carries the fixture's inbox rows (both blocks, one overdue, the ready row's view action) — the output is not vacuous"
 else fail "(1) run 1 carries the fixture's inbox rows" "stdout: $(head -c 600 "$T/r1.out")"; fi
+if ! grep -q 'history unavailable' "$T/r1.out" "$T/r2.out"; then
+  ok "(1) the history leg ran (the real delta CLI answered; no \"history unavailable\" in either run)"
+else fail "(1) the history leg ran" "a run printed history unavailable: $(grep -h 'history' "$T/r1.out" "$T/r2.out" | head -2)"; fi
 
 if cmp -s "$T/r1.out" "$T/r2.out"; then
   ok "(1) stdout byte-identical a simulated minute apart ($(wc -c < "$T/r1.out") bytes)"
