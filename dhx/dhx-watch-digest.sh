@@ -65,10 +65,12 @@
 # INVARIANT (cross-repo, producer<->consumer): this stdout is read by literal match in ANOTHER repo:
 #   ~/repos/cross-repo/scripts/watch/tests/probe-dhx-watch-digest.sh, probe-dhx-watch-e2e.sh,
 #   probe-dhx-watch-check.sh (reads --json health.drift_count)
-# and by opsband's deployed text parser (/opt/dhx-mods/opsband/hooks/parse.ts: a ready row survives
-# only when its `›` line carries `/dhx:watch snooze <id>`, and its PR button is the `›` text up to the
-# first ` · ` when that text starts `/dhx:upstream pr `). There is NO automated sync across either
-# boundary; change an emitted line and update those readers in the SAME change.
+# and by opsband's strip (/opt/dhx-mods/opsband/hooks/parse.ts `stripInbox`: the two inbox head lines
+# `⚠ Action required (N):` / `✔ Ready for your PR (N):` and the indented lines under them). opsband's band
+# reads `--json` instead (`watchRowsFromBanner`, schema `dhx-watch-banner/1`, every row field and the
+# action's `command`/`text`/`caveat`; hooks 54889e06, cross-repo 45.1-16). There is NO automated sync
+# across either boundary; change an emitted line or a `--json` field and update those readers in the SAME
+# change.
 # Hooks-side pins: tests/probes/probe-watch-action-render.js (rows, forms, --json),
 # probe-watch-health-render.js (health lines), probe-watch-digest-scan.sh (history + cursor).
 # Emitted lines, in D-11 order (lead token · trigger):
