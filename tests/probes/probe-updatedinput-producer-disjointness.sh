@@ -154,7 +154,7 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 #         fam = alias(tool, _, tool_input);
 #     if (members !== void 0) return members.includes(tool) || fam.some(f => members.includes(f));
 #     try { let re = compile(matcher); if (re.test(tool)) return true;
-#           /* + family names, CLI-owned MCP family names, name variants,
+#           /* + family names, CLI-owned and stand-in MCP family names, name variants,
 #              tool_input-derived names */ return false }
 #     catch (e) { if (e instanceof CloudMatcherError) throw e; return false }
 #
@@ -186,9 +186,14 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 #               are byte-identical to 2.1.307's, each helper is 2.1.307's body with its
 #               table bound, and no 2.1.307 caller passed anything but the default).
 #               Since 2.1.304 an MCP tool whose mcpInfo.cliOwned is true also matches by
-#               its family names on both paths. That only widens, and only for MCP tools,
-#               so Bash routing is unchanged and there is nothing to mirror. The tables
-#               and the helpers sit OUTSIDE the fingerprinted cluster.
+#               its family names on both paths; since 2.1.310 so does one whose
+#               mcpInfo.standsInForBuiltIn is true (one predicate tests both). Read
+#               2026-10-24: CC sets that flag only on the Artifacts MCP server's tools in a
+#               self-hosted-runner child session, and their family names are Artifact,
+#               ArtifactComments, ArtifactData and ArtifactCheck. That only widens, and only
+#               for MCP tools, so Bash routing is unchanged and there is nothing to mirror.
+#               The tables, the helpers and the predicate sit OUTSIDE the fingerprinted
+#               cluster.
 #
 # Any change to that cluster reds probe-cc-matcher-routing-fingerprint.sh, which is the
 # cue to re-read it and re-check the two properties below.
