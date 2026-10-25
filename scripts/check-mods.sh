@@ -4,6 +4,8 @@
 #   1. claude plugin validate <mod>     what the engine would refuse
 #   2. tsc -p <generated tsconfig>      against THIS build's claude-code.d.ts
 #   3. claude plugin test <mod>         the mod's *.test.ts(x)
+#   4. mutants (only a mod with tests/mod-mutants/<mod>.json): every check the spec removes, one
+#      at a time from a scratch copy, must red gate 3's suite (scripts/lib/mod-mutants.py)
 #
 # usage: scripts/check-mods.sh [<mod-name>...]        (default: every mods/*/ with a plugin.json)
 #
@@ -46,5 +48,10 @@ for m in "${mods[@]}"; do
     jsx:"react",jsxFactory:"h",jsxFragmentFactory:"Fragment"},include:$inc}' > "$TMP/tsconfig.$m.json"
   if out=$(tsc -p "$TMP/tsconfig.$m.json" 2>&1); then echo "  tsc: rc=0"; else echo "  tsc: FAIL"; echo "$out" | sed 's/^/    /' | head -40; fail=1; fi
   if out=$("$BIN" plugin test "$dir" 2>&1); then echo "  test: $(echo "$out" | tail -1)"; else echo "  test: FAIL"; echo "$out" | sed 's/^/    /' | tail -40; fail=1; fi
+  spec="$REPO/tests/mod-mutants/$m.json"
+  if [[ -f "$spec" ]]; then
+    if out=$(python3 -I "$REPO/scripts/lib/mod-mutants.py" "$dir" "$spec" "$BIN" 2>&1); then echo "$out" | tail -1 | sed 's/^ *mutants:/  mutants:/'
+    else echo "  mutants: FAIL"; echo "$out"; fail=1; fi
+  fi
 done
 exit $fail

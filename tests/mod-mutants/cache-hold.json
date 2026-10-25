@@ -1,0 +1,150 @@
+{
+  "mod": "cache-hold",
+  "about": "Negative controls for mods/cache-hold's fixtures (docs/prompts/2026-10-24-cache-hold-mod-prompt.md § Verification P1). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
+  "mutants": [
+    {
+      "name": "allowlist admits every type",
+      "file": "hooks/kernel.ts",
+      "old": "if (ALWAYS.has(t.type) || (t.type === 'shell' && launches[t.id] === 'bash')) out.push(t.id)",
+      "new": "out.push(t.id)"
+    },
+    {
+      "name": "monitor shells count",
+      "file": "hooks/kernel.ts",
+      "old": "(t.type === 'shell' && launches[t.id] === 'bash')",
+      "new": "(t.type === 'shell' && launches[t.id] !== undefined)"
+    },
+    {
+      "name": "missing tasks read as empty",
+      "file": "hooks/kernel.ts",
+      "old": "if (!Array.isArray(tasks)) return null",
+      "new": "if (!Array.isArray(tasks)) return []"
+    },
+    {
+      "name": "headless-unknown arms",
+      "file": "hooks/kernel.ts",
+      "old": "if (f.isHeadless !== false) return",
+      "new": "if (f.isHeadless === true) return"
+    },
+    {
+      "name": "tier not required",
+      "file": "hooks/kernel.ts",
+      "old": "if (s.tier !== 3600) return",
+      "new": "if (false) return"
+    },
+    {
+      "name": "late window removed",
+      "file": "hooks/kernel.ts",
+      "old": "if (f.now > anchor + cfg.lateAfter) return { ok: false, why: 'late' }",
+      "new": ""
+    },
+    {
+      "name": "manual cron ignored",
+      "file": "hooks/kernel.ts",
+      "old": "KEEP_WARM.test(c.prompt))) return",
+      "new": "false)) return"
+    },
+    {
+      "name": "context floor removed",
+      "file": "hooks/kernel.ts",
+      "old": "if (ctx < cfg.minCtx) return",
+      "new": "if (false) return"
+    },
+    {
+      "name": "compact margin removed",
+      "file": "hooks/kernel.ts",
+      "old": "ctx > f.compactAt - cfg.compactMargin",
+      "new": "ctx > f.compactAt"
+    },
+    {
+      "name": "budget never exhausts",
+      "file": "hooks/kernel.ts",
+      "old": "const g = { ...h, pingTurn: null }\n      return g.pings >= cfg.maxPings ? exhaust(g, ev.facts) : arm(g, ev.facts, cfg)",
+      "new": "const g = { ...h, pingTurn: null }\n      return arm({ ...g, pings: 0 }, ev.facts, cfg)"
+    },
+    {
+      "name": "endless guard removed",
+      "file": "hooks/kernel.ts",
+      "old": "const live = elig.filter((id) => !h0.endless.includes(id))",
+      "new": "const live = elig"
+    },
+    {
+      "name": "machine turn replenishes",
+      "file": "hooks/kernel.ts",
+      "old": "return idle({ ...h, pingTurn: null }, 'machine turn')",
+      "new": "return idle({ ...h, pings: 0, pingTurn: null }, 'machine turn')"
+    },
+    {
+      "name": "human turn does not cancel",
+      "file": "hooks/kernel.ts",
+      "old": "return idle({ ...h, gen: h.gen + 1, pings: 0, seen: [], ids: [], pingTurn: null }, 'human turn')",
+      "new": "return { hold: h, effects: [] }"
+    },
+    {
+      "name": "stale ping re-arms",
+      "file": "hooks/kernel.ts",
+      "old": "if (h.phase !== 'delivered' || h.pingTurn !== ev.turnId) return",
+      "new": "if (false) return"
+    },
+    {
+      "name": "void timer fires",
+      "file": "hooks/kernel.ts",
+      "old": "if (ev.token !== h.token || h.phase !== 'armed') return",
+      "new": "if (h.phase !== 'armed') return"
+    },
+    {
+      "name": "lease ignores pid and start",
+      "file": "hooks/kernel.ts",
+      "old": "stored.pid === self.pid && stored.start === self.start && ",
+      "new": ""
+    },
+    {
+      "name": "errored row anchors",
+      "file": "hooks/scan.ts",
+      "old": "r.isApiErrorMessage !== true && ",
+      "new": ""
+    },
+    {
+      "name": "no-evidence guard removed",
+      "file": "hooks/liveness.ts",
+      "old": "if (s.size === null && s.mtime === null && (s.tail === null || s.tail.lastAt === null)) return { watch: w, flag: null }",
+      "new": ""
+    },
+    {
+      "name": "re-alerts within an episode",
+      "file": "hooks/liveness.ts",
+      "old": "if (idleFor >= stallBound(w, s, cfg) && w.flagged !== 'hung')",
+      "new": "if (idleFor >= stallBound(w, s, cfg))"
+    },
+    {
+      "name": "pid reuse reads alive",
+      "file": "hooks/liveness.ts",
+      "old": "if (s === null || s.state === 'Z' || s.start !== k.start) continue",
+      "new": "if (s === null) continue"
+    },
+    {
+      "name": "pending tool timeout ignored",
+      "file": "hooks/liveness.ts",
+      "old": "return Math.max(cfg.stall, (p.timeoutMs ?? 120_000) / 1000 + 120)",
+      "new": "return cfg.stall"
+    },
+    {
+      "name": "ping Stop reaches the hooks beneath",
+      "file": "hooks/register.ts",
+      "old": "      return {}\n    }\n    const r = await next(e)",
+      "new": "      return next(e)\n    }\n    const r = await next(e)"
+    },
+    {
+      "name": "subagent Stop arms",
+      "file": "hooks/register.ts",
+      "old": "if (!env0.on || sub.agent_id !== undefined || sub.agentId !== undefined) return next(e)",
+      "new": "if (!env0.on) return next(e)"
+    },
+    {
+      "name": "arm gate ignored",
+      "file": "hooks/register.ts",
+      "old": "on: off !== '1' && disable !== '1' && (LIVE || armed === '1'),",
+      "new": "on: off !== '1' && disable !== '1',"
+    }
+  ]
+}
