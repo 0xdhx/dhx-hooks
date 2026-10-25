@@ -141,16 +141,64 @@
       "new": "if (!env0.on) return next(e)"
     },
     {
-      "name": "arm gate ignored",
-      "file": "hooks/register.ts",
-      "old": "on: off !== '1' && disable !== '1' && (LIVE || armed === '1'),",
-      "new": "on: off !== '1' && disable !== '1',"
-    },
-    {
       "name": "stop anchor ignored (P0 cascade)",
       "file": "hooks/kernel.ts",
       "old": "const anchor = Math.max(s.anchorAt, hold.forkAnchor ?? -Infinity, hold.stopAnchor ?? -Infinity)",
       "new": "const anchor = Math.max(s.anchorAt, hold.forkAnchor ?? -Infinity)"
+    },
+    {
+      "name": "disable ignored",
+      "file": "hooks/register.ts",
+      "old": "on: off !== '1' && disable !== '1',",
+      "new": "on: off !== '1',"
+    },
+    {
+      "name": "veto accepts any trigger",
+      "file": "hooks/kernel.ts",
+      "old": "if (trigger !== 'auto' && trigger !== 'precompute') return false",
+      "new": "if (false) return false"
+    },
+    {
+      "name": "veto ignores a running turn",
+      "file": "hooks/kernel.ts",
+      "old": "  if (isTurnRunning) return false\n",
+      "new": ""
+    },
+    {
+      "name": "veto ignores held work",
+      "file": "hooks/kernel.ts",
+      "old": "if (!h.ids.length || (h.phase !== 'armed' && h.phase !== 'queued' && h.phase !== 'delivered')) return false",
+      "new": ""
+    },
+    {
+      "name": "veto ignores the threshold",
+      "file": "hooks/kernel.ts",
+      "old": "return compactAt === null || ctx < compactAt - cfg.compactMargin",
+      "new": "return true"
+    },
+    {
+      "name": "veto never applied",
+      "file": "hooks/register.ts",
+      "old": "      if (veto) {",
+      "new": "      if (false) {"
+    },
+    {
+      "name": "hung alerts at once",
+      "file": "hooks/register.ts",
+      "old": "if (f.flag.kind === 'ended') await submitAlert(",
+      "new": "await submitAlert("
+    },
+    {
+      "name": "hung never rides the paid turn",
+      "file": "hooks/register.ts",
+      "old": "  if (hung && (await isHeadless($, e)) === false) {",
+      "new": "  if (false) {"
+    },
+    {
+      "name": "surfaced hung rides again",
+      "file": "hooks/liveness.ts",
+      "old": "w.flagged === 'hung' && w.isSurfaced !== true)",
+      "new": "w.flagged === 'hung')"
     }
   ]
 }
