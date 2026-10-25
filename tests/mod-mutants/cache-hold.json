@@ -59,8 +59,8 @@
     {
       "name": "budget never exhausts",
       "file": "hooks/kernel.ts",
-      "old": "const g = { ...h, pingTurn: null }\n      return g.pings >= cfg.maxPings ? exhaust(g, ev.facts) : arm(g, ev.facts, cfg)",
-      "new": "const g = { ...h, pingTurn: null }\n      return arm({ ...g, pings: 0 }, ev.facts, cfg)"
+      "old": "const g = { ...h, pingTurn: null, stopAnchor: newer(h.stopAnchor, ev.facts.stopAt) }\n      return g.pings >= cfg.maxPings ? exhaust(g, ev.facts) : arm(g, ev.facts, cfg)",
+      "new": "const g = { ...h, pingTurn: null, stopAnchor: newer(h.stopAnchor, ev.facts.stopAt) }\n      return arm({ ...g, pings: 0 }, ev.facts, cfg)"
     },
     {
       "name": "endless guard removed",
@@ -145,6 +145,12 @@
       "file": "hooks/register.ts",
       "old": "on: off !== '1' && disable !== '1' && (LIVE || armed === '1'),",
       "new": "on: off !== '1' && disable !== '1',"
+    },
+    {
+      "name": "stop anchor ignored (P0 cascade)",
+      "file": "hooks/kernel.ts",
+      "old": "const anchor = Math.max(s.anchorAt, hold.forkAnchor ?? -Infinity, hold.stopAnchor ?? -Infinity)",
+      "new": "const anchor = Math.max(s.anchorAt, hold.forkAnchor ?? -Infinity)"
     }
   ]
 }
