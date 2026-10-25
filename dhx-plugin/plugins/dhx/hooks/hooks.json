@@ -223,6 +223,16 @@
             ]
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/dhx-dispatch-record.js\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
