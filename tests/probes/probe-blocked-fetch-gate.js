@@ -128,6 +128,19 @@ const T = {
     ...bash("curl -s -o /dev/null -w '%{http_code}' https://api.example.com/v1/models", '401'),
     ...webfetch403('https://example.org/api/items?id=1').map((e) => e), say('done')]),
   clean: writeTranscript('clean', [QUESTION, ...bash('ls', 'a b'), say('done')]),
+  // FETCH TARGETS (2026-10-24, week-two readout): each a live or reviewer-built misattribution shape.
+  dotApi: writeTranscript('dotApi', [QUESTION, ...bash("curl -s -o /dev/null -w '%{http_code}' 'https://sourcegraph.com/.api/search/stream?q=x'", '403'), say('done')]),
+  regexLiteral: writeTranscript('regexLiteral', [QUESTION, ...bash("command grep -oE 'https://github\\.com/[^ )]+' r.md | sort -u | while read -r u; do code=$(curl -s -o /dev/null -w '%{http_code}' -L \"${u%%#*}\"); echo \"$code $u\"; done", '503 https://github.com/o/r/blob/x/a.js#L1'), say('done')]),
+  secondCallApi: writeTranscript('secondCallApi', [QUESTION, ...bash('curl -sL https://docs.mistral.ai/models.md -o models.md; wc -c models.md; curl -s https://api.mistral.ai/v1/models -o /dev/null -w "%{http_code}\\n"', '2006 models.md\n401'), say('done')]),
+  bodyToFile: writeTranscript('bodyToFile', [QUESTION, ...bash(`curl -fsSL '${URL}' -o spec.html; cat measured.txt`, 'hard_403 304 Access Denied'), say('done')]),
+  readBack: writeTranscript('readBack', [QUESTION, ...bash(`curl -sL '${URL}' -o spec.html; grep -o '<title>[^<]*' spec.html`, '<title>Access Denied'), MEMORY_ANSWER]),
+  sameHostTwice: writeTranscript('sameHostTwice', [QUESTION, ...bash(`curl -sI '${URL}'; curl -s '${URL}' -o spec.html`, 'HTTP/2 403'), MEMORY_ANSWER]),
+  twoHostsTwoCalls: writeTranscript('twoHostsTwoCalls', [QUESTION, ...bash(`curl -sI '${URL}'; curl -sI https://www.asus.com/spec`, 'HTTP/2 200\nHTTP/2 403'), say('done')]),
+  loopLiterals: writeTranscript('loopLiterals', [QUESTION, ...bash(`for u in '${URL}' 'https://www.asus.com/spec'; do curl -s -o p.html -w '%{http_code}\\n' "$u"; done`, '403\n403'), MEMORY_ANSWER]),
+  refererHeader: writeTranscript('refererHeader', [QUESTION, ...bash(`curl -sI -e 'https://www.google.com/' '${URL}'`, 'HTTP/2 403'), MEMORY_ANSWER]),
+  uaSemicolon: writeTranscript('uaSemicolon', [QUESTION, ...bash(`curl -s -A 'Mozilla/5.0 (X11; Linux x86_64) Chrome/128' -o p.html -w '%{http_code}\\n' '${URL}'`, '403'), MEMORY_ANSWER]),
+  unboundLiteral: writeTranscript('unboundLiteral', [QUESTION, ...bash(`printf '%s\\n' '${URL}'; read -r u < target.txt; curl -f "$u"`, 'curl: (22) The requested URL returned error: 403'), say('done')]),
+  commentLine: writeTranscript('commentLine', [QUESTION, ...bash(`# curl -sI '${URL}' returned 403 last week\nls`, 'HTTP/2 403 (from notes)'), say('done')]),
   fpControls: writeTranscript('fpControls', [QUESTION,
     ...bash(`rg -n 'https://www.msi.com' notes.md`, 'notes.md:3: https://www.msi.com returned HTTP/2 403 last week'),
     ...bash('gh api repos/o/r/issues/1', 'gh: Resource not accessible (HTTP 403)'),
@@ -228,7 +241,9 @@ const ARMS = {
     const ok = r.decision === 'block' && /www\.msi\.com/.test(r.reason) && /web-get/.test(r.reason)
       && r.reason.includes(URL) && /web-fetch-data-extraction-toolkit\.md/.test(r.reason) && /BLOCK:/.test(r.log)
       && /foreground with Bash timeout 600000 and no "\| head"/.test(r.reason)
-      && r.reason.includes("--expect '<exact text the page must contain");
+      && r.reason.includes("--expect '<exact text the page must contain")
+      && /No Bash\? WebFetch cannot reach Jina or Wayback: use a browser tool if you have one; otherwise name each unread host/.test(r.reason)
+      && /say its page was not read and which tools you lacked, and do not cite it\./.test(r.reason);
     return { ok, detail: `got ${r.decision} reason=${r.reason.slice(0, 120)}` };
   },
   '2f-curl-write-out-code-blocks': (h) => want(run(h, stop(T.curlWriteOut)), 'block'),
@@ -250,6 +265,24 @@ const ARMS = {
   },
   '5d-docs-body-status-table-allows': (h) => want(run(h, stop(T.docsBody)), 'allow'),
   '5e-api-endpoint-allows': (h) => want(run(h, stop(T.apiEndpoint)), 'allow'),
+  '5f-dot-api-path-allows': (h) => want(run(h, stop(T.dotApi)), 'allow'),
+  '14-regex-literal-is-no-target': (h) => want(run(h, stop(T.regexLiteral)), 'allow'),
+  '14b-second-call-api-status-allows': (h) => want(run(h, stop(T.secondCallApi)), 'allow'),
+  '14c-marker-from-other-output-allows': (h) => want(run(h, stop(T.bodyToFile)), 'allow'),
+  '14d-read-back-marker-blocks': (h) => want(run(h, stop(T.readBack)), 'block'),
+  '14e-same-host-two-calls-blocks': (h) => want(run(h, stop(T.sameHostTwice)), 'block'),
+  '14f-two-hosts-two-calls-allows': (h) => want(run(h, stop(T.twoHostsTwoCalls)), 'allow'),
+  '14g-loop-literals-block-each-host': (h) => {
+    const r = run(h, stop(T.loopLiterals));
+    return { ok: r.decision === 'block' && /www\.msi\.com/.test(r.reason) && /www\.asus\.com/.test(r.reason), detail: `got ${r.decision} reason=${r.reason.slice(0, 140)}` };
+  },
+  '14h-option-value-is-no-target': (h) => {
+    const r = run(h, stop(T.refererHeader));
+    return { ok: r.decision === 'block' && /www\.msi\.com/.test(r.reason) && !/google/.test(r.reason), detail: `got ${r.decision} reason=${r.reason.slice(0, 140)}` };
+  },
+  '14i-quoted-semicolon-keeps-the-call': (h) => want(run(h, stop(T.uaSemicolon)), 'block'),
+  '14j-unbound-variable-allows': (h) => want(run(h, stop(T.unboundLiteral)), 'allow'),
+  '14k-comment-line-is-no-call': (h) => want(run(h, stop(T.commentLine)), 'allow'),
   '5b-clean-is-silent': (h) => {
     const r = run(h, stop(T.clean));
     return { ok: r.decision === 'allow' && r.stdout === '' && r.log === '', detail: `got ${r.decision} log=${JSON.stringify(r.log.slice(0, 60))}` };
@@ -337,7 +370,8 @@ const MUTANTS = [
   { name: 'curl status never parsed', find: "const STATUS_IN_OUTPUT = /(?:HTTP\\/[\\d.]+\\s+|returned error:\\s*|ERROR\\s+|awaiting response\\.\\.\\.\\s*)(401|403|429|503)\\b/;", replace: 'const STATUS_IN_OUTPUT = /(?!)/;', kills: ['2b-curl-only-blocks', '2g-wget-error-blocks'] },
   { name: 'write-out code ignored', find: '(WRITE_OUT_CODE.test(cmd) ? output.match(BARE_CODE_LINE) : null)', replace: 'null', kills: ['2f-curl-write-out-code-blocks'] },
   { name: 'bare code line read from the body', find: '(WRITE_OUT_CODE.test(cmd) ? output.match(BARE_CODE_LINE) : null)', replace: 'output.match(BARE_CODE_LINE)', kills: ['5d-docs-body-status-table-allows'] },
-  { name: 'API URLs not excluded', find: "const API_URL = /^https?:\\/\\/(api\\.[^/]+|[^/]+\\/(?:[^?#]*\\/)?api\\/)/i;", replace: 'const API_URL = /(?!)/;', kills: ['5e-api-endpoint-allows'] },
+  { name: 'API URLs not excluded', find: "const API_URL = /^https?:\\/\\/(api\\.[^/]+|[^/]+\\/(?:[^?#]*\\/)?\\.?api\\/)/i;", replace: 'const API_URL = /(?!)/;', kills: ['5e-api-endpoint-allows'] },
+  { name: '/.api/ not API-shaped', find: "(?:[^?#]*\\/)?\\.?api\\/)/i;", replace: "(?:[^?#]*\\/)?api\\/)/i;", kills: ['5f-dot-api-path-allows'] },
   { name: 'browser block marker ignored', find: "    if (mk) out.push({ kind: 'block', host, url, evidence: `browser \"${mk[0]}\"`, browser: true });", replace: "    if (false) out.push({ kind: 'block', host, url, evidence: `browser \"${mk[0]}\"`, browser: true });", kills: ['2d-headless-still-blocked-blocks'] },
   { name: 'unblocked navigate not a climb', find: "    else if (input.url) out.push({ kind: 'climb', text: url, host, browser: true });", replace: '    else if (false) out.push({ kind: \'climb\', text: url, host, browser: true });', kills: ['2e-headless-cleared-allows'] },
   { name: 'later browser block does not cancel a browser climb', find: '      if (ev.browser) browserOk.delete(ev.host);', replace: '', kills: ['2d-headless-still-blocked-blocks'] },
@@ -346,7 +380,18 @@ const MUTANTS = [
   { name: 'rung word not required', find: '  if (!msg || !BLOCK_WORD.test(msg) || !RUNG_WORD.test(msg)) return false;', replace: '  if (!msg || !BLOCK_WORD.test(msg)) return false;', kills: ['2c-test-a-message-is-not-honest'] },
   { name: 'dead-agent skip removed', find: '  if (DEAD_AGENT.test(msg.trim())) { log(`allow dead-agent: ${tag}`); return; }', replace: '', kills: ['3b-dead-agent-allows'] },
   { name: 'stop_hook_active ignored', find: '  if (p.stop_hook_active === true) return;', replace: '', kills: ['4-stop-hook-active-allows'] },
-  { name: 'fetch-command requirement dropped', find: "    if (!/(^|[\\s;&|(])(curl|wget)\\s/.test(cmd)) return out;", replace: '', kills: ['5-false-positive-controls-allow'] },
+  { name: 'fetch-command requirement dropped', find: "const FETCH_NAMES = 'curl|wget';", replace: "const FETCH_NAMES = 'curl|wget|rg|gh';", kills: ['5-false-positive-controls-allow'] },
+  { name: 'robots not excluded from curl', find: 'urls.some((u) => API_URL.test(u) || isRobots(u))', replace: 'urls.some((u) => API_URL.test(u))', kills: ['10-robots-only-is-silent'] },
+  { name: 'first literal URL blamed (pre-2026-10-24)', find: '    const { urls, bodyShown } = fetchTargets(cmd);\n', replace: "    const bodyShown = true; const urls = urlsIn(cmd).filter((u) => hostOf(u) && !LOCAL_HOST.test(hostOf(u))).slice(0, 1); if (!/(^|[\\s;&|(])(curl|wget)\\s/.test(cmd) || !urls.length || API_URL.test(urls[0]) || isRobots(urls[0])) return out;\n", kills: ['14-regex-literal-is-no-target', '14b-second-call-api-status-allows', '14c-marker-from-other-output-allows', '14h-option-value-is-no-target', '14j-unbound-variable-allows'] },
+  { name: 'shared extractor replaced by a naive split', find: '    ({ commands } = extractCommands(cmd, { fillTopLevel: true }));', replace: "    commands = cmd.split(/[;\\n|&]/).map((x) => ({ words: x.trim().replace(/^#\\s*/, '').split(/\\s+/).map((w) => w.replace(/^['\"]|['\"]$/g, '')) }));", kills: ['14i-quoted-semicolon-keeps-the-call', '14k-comment-line-is-no-call'] },
+  { name: 'option values read as targets', find: '    if ((VALUE_OPTS[tool] || NO_OPTS).has(w)) {', replace: '    if (false) {', kills: ['14h-option-value-is-no-target'] },
+  { name: 'marker read from any output', find: '    const mk = bodyShown ? output.match(BLOCK_MARKER) : null;', replace: '    const mk = output.match(BLOCK_MARKER);', kills: ['14c-marker-from-other-output-allows'] },
+  { name: 'read-back file ignored', find: 'bodyShown: groups.some((g) => g.toStdout || later(g))', replace: 'bodyShown: groups.some((g) => g.toStdout)', kills: ['14d-read-back-marker-blocks'] },
+  { name: 'own-URL calls need not agree on a host', find: '  if (groups.length > 1 && byHost.size > 1) return { urls: [], bodyShown: false };\n', replace: '', kills: ['14f-two-hosts-two-calls-allows'] },
+  { name: 'two calls on one host read as ambiguous', find: 'if (groups.length > 1 && byHost.size > 1)', replace: 'if (groups.length > 1)', kills: ['14e-same-host-two-calls-blocks'] },
+  { name: 'loop blames only its first host', find: 'urls: [...byHost.values()], bodyShown', replace: 'urls: [...byHost.values()].slice(0, 1), bodyShown', kills: ['14g-loop-literals-block-each-host'] },
+  { name: 'an unknown target slot falls back to any literal', find: '  if (!groups.length || groups.some((g) => g.opaque || !g.urls.length)) return { urls: [], bodyShown: false };', replace: '  if (!groups.length) return { urls: [], bodyShown: false }; groups.forEach((g) => { if (g.opaque || !g.urls.length) { g.opaque = false; g.urls.push(...urlsIn(cmd)); } });', kills: ['14j-unbound-variable-allows'] },
+  { name: 'stop text drops the no-Bash sentence', find: "    + 'or report the source as blocked with the rungs tried. No Bash? WebFetch cannot reach Jina or Wayback: '\n", replace: "    + 'or report the source as blocked with the rungs tried. '\n", kills: ['2-gave-up-blocks-naming-host'] },
   { name: 'localhost not excluded', find: "const LOCAL_HOST = /^(localhost|127\\.|0\\.0\\.0\\.0|\\[?::1\\]?|10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.)|\\.local$|\\.internal$/;", replace: 'const LOCAL_HOST = /(?!)/;', kills: ['5-false-positive-controls-allow'] },
   { name: 'clean path logs', find: '    if (blocksSeen) log(`allow climbed: ', replace: '    log(`allow climbed: ', kills: ['5b-clean-is-silent'] },
   { name: 'turn window ignored', find: '  const start = windowStart(entries, p.prompt_id);', replace: '  const start = 0;', kills: ['5c-prior-turn-ignored'] },
@@ -364,7 +409,6 @@ const MUTANTS = [
   { name: 'reason invites a description for --expect', find: "--expect '<exact text the page must contain, e.g. GHz>' `", replace: "--expect '<what you need>' `", kills: ['2-gave-up-blocks-naming-host'] },
   { name: 'reason drops the URL', find: "Run ${WEB_GET} '${first.url}' --expect", replace: "Run ${WEB_GET} '<url>' --expect", kills: ['2-gave-up-blocks-naming-host'] },
   { name: 'robots not excluded from WebFetch', find: '    if (host && !API_URL.test(url) && !isRobots(url) && BLOCK_CODES.has(code))', replace: '    if (host && !API_URL.test(url) && BLOCK_CODES.has(code))', kills: ['10-robots-only-is-silent'] },
-  { name: 'robots not excluded from curl', find: '    if (!url || API_URL.test(url) || isRobots(url)) return out;', replace: '    if (!url || API_URL.test(url)) return out;', kills: ['10-robots-only-is-silent'] },
   { name: 'robots matched as a substring', find: "function isRobots(url) { try { return new URL(url).pathname.toLowerCase() === '/robots.txt'; } catch { return false; } }", replace: 'function isRobots(url) { return /robots\\.txt/i.test(url); }', kills: ['10c-robots-lookalike-blocks'] },
   { name: 'every URL treated as robots', find: "function isRobots(url) { try { return new URL(url).pathname.toLowerCase() === '/robots.txt'; } catch { return false; } }", replace: 'function isRobots(url) { return true; }', kills: ['10b-robots-plus-blocked-page-blocks'] },
   { name: 'other tabs not filtered', find: '    const mk = ownTab(text).match(BLOCK_MARKER);', replace: '    const mk = text.match(BLOCK_MARKER);', kills: ['11-other-tab-challenge-allows'] },
@@ -394,6 +438,8 @@ for (const [id, arm] of Object.entries(ARMS)) { const r = arm(HOOK); ok(id, r.ok
 if (!process.env.DHX_BLOCKED_FETCH_GATE_HOOK) {
   const src = fs.readFileSync(HOOK, 'utf8');
   const mdir = fs.mkdtempSync(path.join(root, 'mutants-'));
+  // The hook requires ./lib/shell-commands.js (2026-10-24): every copy must sit beside the real lib.
+  fs.symlinkSync(path.join(path.dirname(HOOK), 'lib'), path.join(mdir, 'lib'));
   console.log('--- NULL mutant (unchanged copy) must keep every arm green ---');
   const nullPath = path.join(mdir, 'null.js');
   fs.writeFileSync(nullPath, src);

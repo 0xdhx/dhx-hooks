@@ -18,8 +18,11 @@
 //            "The server returned HTTP 403" phrasing);
 //            Bash whose COMMAND runs curl/wget on a non-local http(s) URL AND whose output shows a
 //            401/403/429/503 in a STATUS position (never the body) or a block marker (grep/rg/gh-api
-//            output never counts — the command must be a fetch);
-//            API-shaped URLs (api.* host, /api/ path) never count: auth and rate limits are not walls;
+//            output never counts — the command must be a fetch); the host is the one the fetch calls
+//            provably target (FETCH TARGETS below: the executed curl/wget commands the shared extractor
+//            reads, never the command's first literal URL), and a marker counts only when a fetched
+//            body reached the output;
+//            API-shaped URLs (api.* host, /api/ or /.api/ path) never count: auth and rate limits are not walls;
 //            nor does /robots.txt (exact path): crawl-policy metadata, never a content source
 //            (5 of 11 week-one false blocks, 2026-10-09);
 //            a chrome-devtools / playwright navigate or snapshot whose result carries a block marker —
@@ -85,10 +88,90 @@ const LOCAL_HOST = /^(localhost|127\.|0\.0\.0\.0|\[?::1\]?|10\.|192\.168\.|172\.
 // error-code table ("401 | Unauthorized" at line start) is content (replay FP, 2026-10-02). A bare
 // code line counts only when the command asked for it with -w '%{http_code}'.
 const STATUS_IN_OUTPUT = /(?:HTTP\/[\d.]+\s+|returned error:\s*|ERROR\s+|awaiting response\.\.\.\s*)(401|403|429|503)\b/;
+// FETCH TARGETS (2026-10-24). A Bash status or marker is pinned on a host only when the command's fetch
+// calls provably target it: a grep regex literal, a second call's API 401 and a script's printed page were
+// each blamed on the command's first literal URL (week-two readout, 3 of 11 live blocks). The calls are the
+// curl/wget simple commands the shared extractor says the string EXECUTES, with assignments and for-lists
+// filled in (./lib/shell-commands.js); a written-then-run script file is its stated residual, so unseen.
+const FETCH_NAMES = 'curl|wget';
+const FETCH_TOOL = new RegExp(`(^|/)(${FETCH_NAMES})$`);
+const FETCH_TEXT = new RegExp(`\\b(${FETCH_NAMES})\\b`);
+// Options whose VALUE is not a fetch target (a header, referer, form field, proxy, user agent, output path).
+const VALUE_OPTS = {
+  curl: new Set(['-H', '--header', '-e', '--referer', '-d', '--data', '--data-raw', '--data-binary', '--data-urlencode',
+    '-F', '--form', '-u', '--user', '-x', '--proxy', '-A', '--user-agent', '-b', '--cookie', '-c', '--cookie-jar',
+    '-o', '--output', '-w', '--write-out', '-X', '--request', '-m', '--max-time', '--connect-timeout', '-T',
+    '--upload-file', '-K', '--config', '--retry', '-r', '--range', '--resolve', '--connect-to', '-E', '--cert',
+    '--key', '--cacert', '--interface', '--limit-rate', '-z', '--time-cond']),
+  wget: new Set(['-O', '--output-document', '-o', '--output-file', '-a', '--append-output', '-U', '--user-agent',
+    '--header', '--referer', '--post-data', '--body-data', '-e', '--execute', '-P', '--directory-prefix', '-t',
+    '--tries', '-T', '--timeout', '--load-cookies', '--save-cookies', '-i', '--input-file']),
+};
+const NO_OPTS = new Set();
+let extractCommands = null;
+// One written call: its URL targets, whether a target slot is unknown, and where its body goes.
+function readCall(c) {
+  const tool = c.words[0].match(FETCH_TOOL)[2];
+  const unknown = new Set(c.unknown || []);
+  const urls = [];
+  let opaque = false;
+  let outFile = null;
+  let headOnly = false;
+  for (let i = 1; i < c.words.length; i++) {
+    const w = c.words[i];
+    if ((VALUE_OPTS[tool] || NO_OPTS).has(w)) {
+      if ((tool === 'curl' && (w === '-o' || w === '--output')) || (tool === 'wget' && (w === '-O' || w === '--output-document'))) outFile = c.words[i + 1] || null;
+      i++;
+      continue;
+    }
+    if (/^--?[A-Za-z]/.test(w)) {
+      const glued = w.match(/^--(?:output|output-document)=(.*)$/) || (tool === 'wget' ? w.match(/^-\w*O(.+)$/) : null);
+      if (glued) outFile = glued[1];
+      else if (tool === 'curl' && (/^-[A-Za-z]*[OI]/.test(w) || w === '--remote-name' || w === '--head')) headOnly = true;
+      else if (tool === 'wget' && /^-\w*O$/.test(w)) { outFile = c.words[i + 1] || null; i++; }
+      continue;
+    }
+    // A word filled at run time is still a target when its literal text spells the whole host
+    // (`"https://www.reddit.com/search.json?q=$(…)"`); a host built at run time is unknowable.
+    if (unknown.has(i) && !/^https?:\/\/[^/?#\s]+[/?#]/i.test(w)) { opaque = true; continue; }
+    if (/^https?:\/\//i.test(w)) urls.push(w);
+  }
+  const toStdout = outFile === '-' || (!outFile && !headOnly && tool === 'curl');
+  return { urls, opaque, outFile: outFile && outFile !== '-' && outFile !== '/dev/null' ? outFile : null, toStdout };
+}
+// The hosts this command's fetches provably target ([] when it cannot say), and whether any fetched
+// body can have reached the output (stdout, or a written file a later command reads back).
+function fetchTargets(cmd) {
+  if (!FETCH_TEXT.test(cmd)) return { urls: [], bodyShown: false };
+  let commands;
+  try {
+    if (!extractCommands) ({ extractCommands } = require('./lib/shell-commands.js'));
+    ({ commands } = extractCommands(cmd, { fillTopLevel: true }));
+  } catch { return { urls: [], bodyShown: false }; } // a parse failure is no evidence
+  const groups = []; // a for-list's alternatives are one written call
+  commands.forEach((c, i) => {
+    if (!c.words || !c.words.length || !FETCH_TOOL.test(c.words[0])) return;
+    const call = { ...readCall(c), at: i };
+    if (c.alt && groups.length && groups[groups.length - 1].at === i - 1) {
+      const g = groups[groups.length - 1];
+      g.urls.push(...call.urls); g.opaque = g.opaque || call.opaque; g.at = i;
+      g.toStdout = g.toStdout || call.toStdout; if (call.outFile) g.outFiles.push(call.outFile);
+    } else groups.push({ ...call, outFiles: call.outFile ? [call.outFile] : [] });
+  });
+  if (!groups.length || groups.some((g) => g.opaque || !g.urls.length)) return { urls: [], bodyShown: false };
+  const remote = (u) => { const h = hostOf(u); return h && !LOCAL_HOST.test(h); };
+  const urls = groups.flatMap((g) => g.urls).filter(remote);
+  if (!urls.length || urls.some((u) => API_URL.test(u) || isRobots(u))) return { urls: [], bodyShown: false };
+  const byHost = new Map(urls.map((u) => [hostOf(u), u]));
+  // Separate written calls must agree on one host; one looped call may name several.
+  if (groups.length > 1 && byHost.size > 1) return { urls: [], bodyShown: false };
+  const later = (g) => commands.slice(g.at + 1).some((c) => (c.words || []).some((w) => g.outFiles.some((f) => w === f || w.endsWith(`/${f}`))));
+  return { urls: [...byHost.values()], bodyShown: groups.some((g) => g.toStdout || later(g)) };
+}
 const WRITE_OUT_CODE = /%\{(http_code|response_code)\}/;
 const BARE_CODE_LINE = /(?:^|\n)\s*(401|403|429|503)(?:\s|$)/;
 // An API endpoint's 401/403/429 is auth or rate limiting; no rung solves it.
-const API_URL = /^https?:\/\/(api\.[^/]+|[^/]+\/(?:[^?#]*\/)?api\/)/i;
+const API_URL = /^https?:\/\/(api\.[^/]+|[^/]+\/(?:[^?#]*\/)?\.?api\/)/i;
 // robots.txt is crawl-policy metadata: an agent records it, nobody answers from it (2026-10-09).
 function isRobots(url) { try { return new URL(url).pathname.toLowerCase() === '/robots.txt'; } catch { return false; } }
 const BLOCK_WORD = /\b(blocked|block|forbidden|access denied|40[13]|429|503|captcha|challenge|paywall|unreachable)\b/i;
@@ -189,14 +272,13 @@ function classify(use, resBlock, tur, state) {
   if (name === 'Bash') {
     const cmd = String(input.command || '');
     if (CLIMB_MARKER.test(cmd)) return [{ kind: 'climb', text: cmd, bg: BG_HANDLE.test(text) }];
-    if (!/(^|[\s;&|(])(curl|wget)\s/.test(cmd)) return out;
-    const url = urlsIn(cmd).find((u) => { const h = hostOf(u); return h && !LOCAL_HOST.test(h); });
-    if (!url || API_URL.test(url) || isRobots(url)) return out;
+    const { urls, bodyShown } = fetchTargets(cmd);
+    if (!urls.length) return out;
     const output = tur && (typeof tur.stdout === 'string' || typeof tur.stderr === 'string')
       ? `${tur.stdout || ''}\n${tur.stderr || ''}` : text;
     const s = output.match(STATUS_IN_OUTPUT) || (WRITE_OUT_CODE.test(cmd) ? output.match(BARE_CODE_LINE) : null);
-    const mk = output.match(BLOCK_MARKER);
-    if (s || mk) out.push({ kind: 'block', host: hostOf(url), url, evidence: s ? `curl HTTP ${s[1]}` : `curl "${mk[0]}"` });
+    const mk = bodyShown ? output.match(BLOCK_MARKER) : null;
+    if (s || mk) for (const url of urls) out.push({ kind: 'block', host: hostOf(url), url, evidence: s ? `curl HTTP ${s[1]}` : `curl "${mk[0]}"` });
     return out;
   }
 
@@ -362,7 +444,9 @@ function main(raw) {
   const first = unresolved[0];
   const reason = `Web block on ${shown} with no escalation. Run ${WEB_GET} '${first.url}' --expect '<exact text the page must contain, e.g. GHz>' `
     + 'in the foreground with Bash timeout 600000 and no "| head" (its headed rung takes minutes), '
-    + `or report the source as blocked with the rungs tried.\nLadder: ${PLAYBOOK}`;
+    + 'or report the source as blocked with the rungs tried. No Bash? WebFetch cannot reach Jina or Wayback: '
+    + 'use a browser tool if you have one; otherwise name each unread host in your final message, say its page '
+    + `was not read and which tools you lacked, and do not cite it.\nLadder: ${PLAYBOOK}`;
   log(`BLOCK: ${tag} hosts=${unresolved.map((u) => `${u.host}[${u.evidence}]`).join(',')}`);
   process.stdout.write(JSON.stringify({ decision: 'block', reason }));
 }
