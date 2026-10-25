@@ -99,15 +99,30 @@
  * loader and whole-module analysis stay selectable, INERT_LOADER=whole and INERT_ANALYSIS=whole, as the
  * oracles the fingerprint probe's section F and the inert probe's section A2 compare against.
  *
- * BYTES (operator ruling F5). For every module the verdict reads, both embedded module tables must carry
- * it with identical source, bytecode bytes, module-info bytes, origin path and flag bytes, and a non-zero
- * per-module source hash, identical in both. A locally edited module (the patcher clears its bytecode and
- * source hash) is therefore a hunk. RESIDUAL, printed on every verdict: the certificate proves the
- * READABLE source changed harmlessly; it trusts bun and the vendor that the cached bytecode beside it is
- * a compile of that source. The first table is the vendor's own copy, so a mismatch the vendor shipped
- * passes this check — as it passes manual review.
+ * BYTES (operator ruling F5, amended 2026-10-24: docs/decisions.md section "The inert verdict's bytes check
+ * compares a linked-bytecode build with its pristine copy"). For every module the verdict reads, both embedded
+ * module tables must carry it with identical source, bytecode bytes, module-info bytes, origin path and flag bytes,
+ * and a non-zero per-module source hash, identical in both. A locally edited module (the patcher clears its bytecode
+ * and source hash) is therefore a hunk. The verdict reads source from the first table (the lower file offset): clodex
+ * builds it as its repack candidate, and the published table, the one the binary's blob scan finds from the end of
+ * the file, is the later one (taken from clodex's comments; which table bun loads is not measured).
+ * LINKED BYTECODE PAYLOAD (table flag bit 13, first set by CC 2.1.310). Every module's bytecode is then one entry in
+ * a shared payload whose ranges overlap, and clodex >= 2.21.4 zeroes every bytecode range in the repack candidate,
+ * so the first table carries no bytecode and nothing inside the binary can vouch for the published table's. When
+ * both tables carry the flag and a module's copies differ only in that the first has no bytecode, the published
+ * copy is compared on every field with the pristine build tweakcc kept (pristineFor: `claude-<version>-<sha16>.orig`,
+ * the version being the input's file name; accepted only if its sha256 starts with <sha16> and, when the clodex
+ * patch state names that version, equals its pristineSha256). The source stays tied to it: the two copies must still
+ * agree on everything but bytecode. No accepted pristine build is UNRESOLVED (review by hand); a fixture carries the
+ * pristine metadata --capture recorded. RESIDUAL, printed on every verdict: the certificate proves the READABLE source
+ * changed harmlessly; it trusts bun and the vendor that the cached bytecode beside it is a compile of that source. The
+ * first table, and under a linked payload the pristine build, stand for the vendor's copy, so a mismatch the vendor
+ * shipped passes this check, as it passes manual review. A verdict that used a pristine build prints it on an
+ * `ORACLE` line, with a second residual: that the pristine build is the vendor's rests on its name-bound hash and the
+ * patch state, both local records.
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
@@ -228,7 +243,11 @@ function fileReader(file) {
   };
 }
 
-function parseTable(R, offsetsAt) {
+// lazy: hash a module's source, bytecode and module-info on first read of its `meta`, not up front. Only the
+// pristine oracle opens a table lazily (the inputs keep the eager hashes of operator ruling F2, 2026-10-21): under
+// HAS_LINKED_BYTECODE_PAYLOAD every module's bytecode range runs to the end of one shared ~100 MB payload, so the
+// eager hashes of a pristine 2.1.310 read ~127 GB (211 s measured 2026-10-24), and the verdict needs a few modules.
+function parseTable(R, offsetsAt, lazy) {
   if (offsetsAt < 0) return null;
   const byteCount = R.u64(offsetsAt);
   const mo = R.u32(offsetsAt + 8);
@@ -249,25 +268,30 @@ function parseTable(R, offsetsAt) {
     const at = (o, l) => R.slice(blobAt + o, l);
     const name = at(f[0], f[1]).toString('utf8');
     if (!/^[\x20-\x7e]+$/.test(name)) return null;
-    const meta = {
+    const flagHex = entries.subarray(k * STRUCT + 48, k * STRUCT + 52).toString('hex');
+    const sh = hashes ? hashes.readUInt32LE(4 * k) : null;
+    const mkMeta = () => ({
       src: sha(at(f[2], f[3])),
       bc: f[7] ? sha(at(f[6], f[7])) : '-',
       mi: f[9] ? sha(at(f[8], f[9])) : '-',
       origin: at(f[10], f[11]).toString('utf8'),
-      flags: entries.subarray(k * STRUCT + 48, k * STRUCT + 52).toString('hex'),
-      sh: hashes ? hashes.readUInt32LE(4 * k) : null,
-    };
+      flags: flagHex,
+      sh,
+    });
     order.push(name);
-    mods.set(name, { source: [blobAt + f[2], f[3]], meta });
+    const ent = { source: [blobAt + f[2], f[3]] };
+    if (lazy) Object.defineProperty(ent, 'meta', { configurable: true, enumerable: true, get() { const v = mkMeta(); Object.defineProperty(ent, 'meta', { value: v, enumerable: true }); return v; } });
+    else ent.meta = mkMeta();
+    mods.set(name, ent);
   }
   return { flags, order, mods };
 }
 
-function binaryStore(file) {
+function binaryStore(file, lazy) {
   const R = process.env.INERT_LOADER === 'whole' ? bufferReader(fs.readFileSync(file)) : fileReader(file);
   const tables = [];
   for (const i of R.findAll(TRAILER)) {
-    const t = parseTable(R, i - 32);
+    const t = parseTable(R, i - 32, lazy);
     if (t) tables.push(t);
   }
   if (!tables.length) throw new Unresolved(`${file}: no bun module table found`);
@@ -285,6 +309,8 @@ function binaryStore(file) {
     // a module's source bytes in the first table, for the anchor searches (not an access)
     sourceOf: (name) => source(t0.mods.get(name)),
     metas(name) { return tables.map((t) => (t.mods.get(name) || {}).meta || null); },
+    // the pristine build of this one's version (its path's basename), or Unresolved; see pristineFor
+    pristine: () => pristineFor(path.basename(file)),
     importers(name) {
       if (store.importerIdx.has(name)) return store.importerIdx.get(name);
       const needle = Buffer.from(`"${name}"`);
@@ -299,6 +325,76 @@ function binaryStore(file) {
     },
   };
   return store;
+}
+
+// The pristine oracle (operator ruling 2026-10-24, amending F5; header "BYTES"). tweakcc keeps the unpatched build
+// clodex patched as `<dir>/claude-<version>-<first 16 hex of its sha256>.orig` (dir: INERT_PRISTINE_DIR, default
+// ~/.tweakcc). A candidate is accepted only if its full sha256 starts with the 16 hex its name carries and, when the
+// clodex patch state (INERT_PATCH_STATE, default ~/.clodex/patch-state.json) names this version, equals its
+// pristineSha256. Exactly one accepted candidate is the oracle; none, or more than one, is Unresolved. The patch state
+// names only the build clodex patched last, so the name-bound hash is what keeps an older build's oracle usable.
+// Every hash and every oracle is computed once per process (keyed by file identity and loader).
+const HAS_LINKED_BYTECODE_PAYLOAD = 1 << 13;
+const fileShaCache = new Map();
+function fileSha(file) {
+  const s = fs.statSync(file);
+  const key = `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}`;
+  const c = fileShaCache.get(file);
+  if (c && c.key === key) return c.sha;
+  const v = shaFile(file);
+  fileShaCache.set(file, { key, sha: v });
+  return v;
+}
+const pristineCache = new Map();
+function pristineFor(version) {
+  const dir = process.env.INERT_PRISTINE_DIR || path.join(os.homedir(), '.tweakcc');
+  const ps = process.env.INERT_PATCH_STATE || path.join(os.homedir(), '.clodex', 'patch-state.json');
+  const key = [process.env.INERT_LOADER || '', dir, ps, version].join('\0');
+  if (!pristineCache.has(key)) {
+    try { pristineCache.set(key, openPristine(version, dir, ps)); } catch (e) { if (!(e instanceof Unresolved)) throw e; pristineCache.set(key, e); }
+  }
+  const v = pristineCache.get(key);
+  if (v instanceof Unresolved) throw v;
+  return v;
+}
+function openPristine(version, dir, ps) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Unresolved(`no pristine build: the input's file name ${JSON.stringify(version)} is not a version`);
+  let want = null;
+  let state;
+  try { state = fs.readFileSync(ps, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw new Unresolved(`patch state ${ps} unreadable (${e.code || e.message}), so whether it names ${version} is unknown`); }
+  if (state !== undefined) {
+    let j;
+    try { j = JSON.parse(state); } catch (e) { throw new Unresolved(`patch state ${ps} is not JSON, so whether it names ${version} is unknown`); }
+    if (j && j.claudeVersion === version) {
+      if (!/^[0-9a-f]{64}$/.test(String(j.pristineSha256))) throw new Unresolved(`patch state ${ps} names ${version} with no valid pristineSha256`);
+      want = j.pristineSha256;
+    }
+  }
+  let names;
+  try { names = fs.readdirSync(dir); } catch (e) { throw new Unresolved(`no pristine build for ${version}: ${dir} unreadable (${e.code || e.message})`); }
+  const re = new RegExp(`^claude-${version.replace(/\./g, '\\.')}-([0-9a-f]{16})\\.orig$`);
+  const ok = [];
+  const refused = [];
+  for (const nm of names.sort()) {
+    const m = re.exec(nm);
+    if (!m) continue;
+    const file = path.join(dir, nm);
+    let st;
+    try { st = fs.statSync(file); } catch (e) { refused.push(`${nm} unreadable (${e.code})`); continue; }
+    if (!st.isFile()) { refused.push(`${nm} is not a file`); continue; }
+    const h = fileSha(file);
+    if (!h.startsWith(m[1])) refused.push(`${nm}'s sha256 ${h.slice(0, 16)}… does not start with its name's ${m[1]}`);
+    else if (want && h !== want) refused.push(`${nm}'s sha256 ${h.slice(0, 16)}… is not the pristineSha256 ${want.slice(0, 16)}… that ${ps} records for ${version}`);
+    else ok.push({ file, sha256: h });
+  }
+  if (ok.length !== 1) {
+    const why = ok.length ? `${ok.length} candidates pass (${ok.map((c) => path.basename(c.file)).join(', ')}), which is ambiguous` : refused.length ? refused.join('; ') : 'none present';
+    throw new Unresolved(`no pristine build for ${version} in ${dir}: ${why}`);
+  }
+  const st = binaryStore(ok[0].file, true);
+  if (st.tables.length !== 1) throw new Unresolved(`pristine build ${ok[0].file}: ${st.tables.length} embedded module table(s), 1 expected`);
+  const t = st.tables[0];
+  return { label: ok[0].file, sha256: ok[0].sha256, flags: t.flags, meta: (name) => (t.mods.get(name) || {}).meta || null };
 }
 
 function fixtureStore(dir) {
@@ -320,6 +416,19 @@ function fixtureStore(dir) {
       return cache.get(name);
     },
     metas(name) { const m = j.modules[name]; return m ? m.meta : j.tableFlags.map(() => null); },
+    // the pristine build's metadata as --capture recorded it (its acceptance was checked then; see pristineFor)
+    pristine() {
+      const p = j.pristine;
+      if (!p) throw new Unresolved(`fixture ${dir} records no pristine build`);
+      if (!/^[0-9a-f]{64}$/.test(String(p.sha256)) || p.file !== `claude-${j.build}-${p.sha256.slice(0, 16)}.orig`) throw new Unresolved(`fixture ${dir}: its pristine record ${JSON.stringify(p.file)} is not bound to build ${j.build} and sha256 ${String(p.sha256).slice(0, 16)}…`);
+      return {
+        label: `${p.file} (recorded in ${dir})`, sha256: p.sha256, flags: p.tableFlags[0],
+        meta(name) {
+          if (!Object.prototype.hasOwnProperty.call(p.modules, name)) throw Object.assign(new Unresolved(`the pristine metadata of ${name} was not captured in ${dir}`), { uncaptured: true });
+          return p.modules[name];
+        },
+      };
+    },
     importers(name) {
       const idx = j.importers[name];
       if (!idx) throw new Unresolved(`the importers of ${name} were not captured in ${dir}`);
@@ -1866,18 +1975,41 @@ class Effects {
 // ---------------------------------------------------------------------------------------------
 // Bytes (F5).
 
+const META_KEYS = ['src', 'bc', 'mi', 'origin', 'flags', 'sh'];
 function byteChecks(side, cmp) {
   const st = side.store;
   if (st.kind === 'raw') { cmp.unresolved.push(`bytes ${side.tag}: a plain .js input carries no module table, so the cross-copy checks cannot run`); return; }
   if (st.tables.length !== 2) { cmp.unresolved.push(`bytes ${side.tag}: ${st.tables.length} embedded module table(s), 2 expected`); return; }
   if (!st.tables.every((t) => t.flags & HAS_SOURCE_HASHES)) { cmp.unresolved.push(`bytes ${side.tag}: a module table carries no per-module source hashes`); return; }
+  // Linked bytecode payload (both tables flag it): the repack candidate (the first table) may carry no bytecode at
+  // all, so a module whose two copies differ ONLY in that the first has none is compared, published copy against
+  // the pristine build instead, on every field.
+  const linked = st.tables.every((t) => t.flags & HAS_LINKED_BYTECODE_PAYLOAD);
+  let oracle;
+  const viaOracle = [];
+  const waiting = [];
   for (const name of [...side.code].sort()) {
     const [a, b] = st.metas(name);
     if (!a || !b) { cmp.hunks.push(`bytes ${side.tag} ${name}: present in ${a ? 'the first' : 'the second'} module table only`); continue; }
-    const diff = ['src', 'bc', 'mi', 'origin', 'flags', 'sh'].filter((k) => a[k] !== b[k]);
+    const diff = META_KEYS.filter((k) => a[k] !== b[k]);
+    if (linked && a.bc === '-' && b.bc !== '-' && diff.length === 1 && diff[0] === 'bc') {
+      if (oracle === undefined) {
+        try { oracle = st.pristine(); } catch (e) { if (!(e instanceof Unresolved) || e.uncaptured) throw e; oracle = e; }
+      }
+      if (oracle instanceof Unresolved) { waiting.push(name); continue; }
+      const p = oracle.meta(name);
+      if (!p) { cmp.hunks.push(`bytes ${side.tag} ${name}: absent from the pristine build ${oracle.label}`); continue; }
+      const pd = META_KEYS.filter((k) => b[k] !== p[k]);
+      if (pd.length) cmp.hunks.push(`bytes ${side.tag} ${name}: the published module table and the pristine build ${oracle.label} differ in ${pd.join(', ')} (a locally edited module?)`);
+      else if (!b.sh) cmp.hunks.push(`bytes ${side.tag} ${name}: zeroed per-module source hash`);
+      else viaOracle.push(name);
+      continue;
+    }
     if (diff.length) cmp.hunks.push(`bytes ${side.tag} ${name}: the two embedded module tables differ in ${diff.join(', ')} (a locally edited module?)`);
     else if (!a.sh) cmp.hunks.push(`bytes ${side.tag} ${name}: zeroed per-module source hash`);
   }
+  if (waiting.length) cmp.unresolved.push(`bytes ${side.tag}: ${waiting.length} module(s) carry bytecode only in the published table (linked bytecode payload) and need the pristine build to compare: ${oracle.message}`);
+  if (viaOracle.length) (cmp.oracles || (cmp.oracles = [])).push(`ORACLE ${side.tag} pristine ${oracle.label} sha256 ${oracle.sha256.slice(0, 16)}… matched the published table on ${viaOracle.length} module(s) whose first-table copy carries no bytecode`);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1919,6 +2051,7 @@ function verdictIn(shared, oldPath, newPath) {
     byteChecks(o, cmp);
     byteChecks(n, cmp);
     lines.push(`closure ${cmp.compared.size} definition pair(s) in ${new Set(nDefs.map((d) => d.mod.name)).size} new module(s); code checked in modules: old ${o.code.size}, new ${n.code.size}`);
+    if (cmp.oracles) lines.push(...cmp.oracles);
     for (const [k, v] of n.boundary) lines.push(`BOUNDARY ${v} ${k}`);
     lines.push(...cmp.rules);
     for (const a of new Set([...cmp.po.assume, ...cmp.pn.assume])) lines.push(`ASSUME ${a}`);
@@ -1931,6 +2064,7 @@ function verdictIn(shared, oldPath, newPath) {
   for (const h of cmp.hunks) lines.push(`HUNK ${h}`);
   for (const u of cmp.unresolved) lines.push(`UNRESOLVED ${u}`);
   lines.push('RESIDUAL readable-source: proves the readable source changed harmlessly; trusts bun and the vendor that the cached bytecode beside it is a compile of that source; the callees of the five boundaries are not followed: the tool registry behind the tool lookup, model-name canonicalisation behind the tool-name accessor (Pre/PostModelSwitch only), a logger that throws or writes routing state, CC\'s regex subset engine (diskless only); values read out of a table are not tracked');
+  if (cmp.oracles) lines.push('RESIDUAL pristine-oracle: where the first module table carries no bytecode (a linked bytecode payload), the published table is compared with the pristine build kept beside the patch, trusted as the vendor\'s because its sha256 is bound to its file name and, for the build clodex patched last, to the patch state');
   if (cmp.hunks.length) { lines.push('VERDICT not-harmless'); return { code: 1, lines }; }
   if (cmp.unresolved.length) { lines.push('VERDICT unresolved'); return { code: 2, lines }; }
   lines.push('VERDICT harmless');
@@ -1983,6 +2117,13 @@ function capture(binary, build, outdir) {
   const importers = {};
   for (const [k, v] of store.importerIdx) importers[k] = v;
   const j = { format: FIXTURE_FORMAT, build, binarySha256: shaFile(binary), captured: new Date().toISOString().slice(0, 10), tableFlags: store.tables.map((t) => t.flags), order: store.order, modules, importers };
+  // A verdict that compared against the pristine build reads it again on the fixture: record its metadata for every
+  // captured module (null: the pristine build lacks it), so the fixture stays hermetic.
+  if (r.cmp.oracles) {
+    const p = store.pristine();
+    j.pristine = { file: path.basename(p.label), sha256: p.sha256, tableFlags: [p.flags], modules: {} };
+    for (const name of Object.keys(modules)) j.pristine.modules[name] = p.meta(name);
+  }
   fs.writeFileSync(path.join(outdir, 'modules.json'), JSON.stringify(j) + '\n');
   return { written: i };
 }

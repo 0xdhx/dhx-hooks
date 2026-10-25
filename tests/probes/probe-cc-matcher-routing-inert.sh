@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-cc-matcher-routing-inert.sh
-# SUITE_TIMEOUT: 600  (108 s at load ~3, 2026-10-21, 53 cells incl. the A2 oracle batch; was 83 s at load ~50 with 46; headroom for a 2-vCPU CI runner; see MEMORY below)
+# SUITE_TIMEOUT: 600  (221 s at load ~18, peak 1,700 MiB, 2026-10-24, 69 cells incl. A3's synthetic builds; 108 s at load ~3, 2026-10-21, 53 cells incl. the A2 oracle batch; was 83 s at load ~50 with 46; headroom for a 2-vCPU CI runner; see MEMORY below)
 #
 # SAFE_FOR_LIVE: yes   (reads the committed fixtures and config/cc-matcher-routing.tsv; writes only under
 #   its own mktemp dir — mutated fixture copies, a scratch ledger, a synthetic versions dir)
@@ -22,6 +22,7 @@
 #    and the identity cell requires each module state and statement to be analysed once per verdict.
 # 2. Backs: docs/decisions.md 2026-10-20 row "Matcher-routing inert verdict" (operator rulings F1-F5
 #    plus the boundary correction, evidence reports/2026-10-20-presteer-matcher-inert-verdict-evidence/),
+#    the 2026-10-24 section amending F5 for a linked bytecode payload (cells LINKED*, section A3),
 #    and docs/prompts/done/2026-10-20-matcher-fingerprint-auto-record-inert-changes-prompt.md's
 #    "Done when" and dependency-coverage cells.
 # 3. Run: bash tests/probes/probe-cc-matcher-routing-inert.sh
@@ -70,6 +71,9 @@ bad() { echo "FAIL $1"; fail=$((fail+1)); }
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 [[ -n "$TMP" && -d "$TMP" ]] || { echo "FAIL fixture setup: mktemp -d failed for TMP (TMPDIR='${TMPDIR-}')"; exit 1; }
+# Hermetic: the lib's pristine oracle (a linked bytecode payload) never reads this host's ~/.tweakcc or clodex
+# patch state. Section A3 points these at its own synthetic builds.
+export INERT_PRISTINE_DIR="$TMP/no-pristine-dir" INERT_PATCH_STATE="$TMP/no-patch-state.json"
 
 # The fixtures are CC's own modules, so the public mirror drops them from its history and writes this
 # sentinel in their place (scripts/sync-public-mirror.sh § 2b). There, and only there, the probe has
@@ -115,7 +119,11 @@ grep -qE '^compared [1-9][0-9]* modules and 7 error cases; differ 0$' <<<"$eqout
 #   append: [{mod, text}]                         appended to that module (same hash handling)
 #   add:    [{name, text}]                        a new module (both tables agree, non-zero hash)
 #   importer: [{of, module, links}]               a captured importer entry for module <of> (with `add`)
+#   linked: {pristine, file}                      the clodex >= 2.21.4 layout of a linked bytecode payload: both
+#           tables flag bit 13, every first-table bytecode emptied; with pristine, a pristine record whose
+#           metadata is the first table's as captured (`file` overrides its bound name)
 #   meta:   [{mod, table, key, value}]            one metadata field of one table
+#   pmeta:  [{mod, key, value}]                   one metadata field of the pristine record
 #   tamper: {mod, find, replace}                  text changed WITHOUT re-recording its hash
 cat >"$TMP/mutate.js" <<'JS'
 const fs = require('fs'), path = require('path'), zlib = require('zlib'), crypto = require('crypto');
@@ -140,7 +148,15 @@ for (const e of spec.add || []) {
   fs.writeFileSync(path.join(out, file), zlib.gzipSync(Buffer.from(e.text, 'utf8')));
 }
 for (const e of spec.importer || []) j.importers[find(e.of)].push({ module: e.module, links: e.links });
+if (spec.linked) {
+  j.tableFlags = j.tableFlags.map((f) => f | 0x2000);
+  const sh = sha(Buffer.from(`pristine ${j.build}`, 'utf8'));
+  const pr = { file: spec.linked.file || `claude-${j.build}-${sh.slice(0, 16)}.orig`, sha256: sh, tableFlags: [j.tableFlags[1]], modules: {} };
+  for (const [n, m] of Object.entries(j.modules)) { pr.modules[n] = { ...m.meta[0] }; if (m.meta[0].bc !== '-') m.meta[0].bc = '-'; }
+  if (spec.linked.pristine) j.pristine = pr;
+}
 for (const e of spec.meta || []) j.modules[find(e.mod)].meta[e.table][e.key] = e.value;
+for (const e of spec.pmeta || []) j.pristine.modules[find(e.mod)][e.key] = e.value;
 if (spec.tamper) { const n = find(spec.tamper.mod); write(n, once(read(n), spec.tamper.find, spec.tamper.replace, n), false); }
 fs.writeFileSync(jf, JSON.stringify(j));
 JS
@@ -154,7 +170,7 @@ mut() {
 }
 pair() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$PAIRS"; }
 mkdir -p "$TMP/m" "$TMP/mstat"
-MUTANTS=28
+MUTANTS=32
 
 # --- the controls ----------------------------------------------------------------------------
 pair NULL302 "$FX/2.1.302" "$FX/2.1.302"
@@ -266,6 +282,24 @@ pair ZEROHASH "$FX/2.1.302" "$TMP/m/ZEROHASH"
 mut TAMPER 2.1.302 '{"tamper":{"mod":"chunk-8242685m.js","find":"let s=bnt(e);","replace":"let s=bnt(e) ;"}}' &
 throttle
 pair TAMPER "$FX/2.1.302" "$TMP/m/TAMPER"
+# --- bytes under a linked bytecode payload (docs/decisions.md 2026-10-24, F5 amended: the pristine oracle) ---
+# LINKED: 2.1.302 in the clodex >= 2.21.4 layout (first-table bytecode emptied) with its pristine record -> harmless.
+mut LINKED 2.1.302 '{"linked":{"pristine":true}}' &
+throttle
+pair LINKED "$FX/2.1.302" "$TMP/m/LINKED"
+pair LINKEDSELF "$TMP/m/LINKED" "$TMP/m/LINKED"
+# LINKEDPUB: the same, the published table's bytecode of the cluster module no longer the pristine's -> not harmless.
+mut LINKEDPUB 2.1.302 '{"linked":{"pristine":true},"meta":[{"mod":"chunk-8242685m.js","table":1,"key":"bc","value":"0000"}]}' &
+throttle
+pair LINKEDPUB "$FX/2.1.302" "$TMP/m/LINKEDPUB"
+# LINKEDNONE: no pristine record -> cannot decide (review by hand, as before the amendment).
+mut LINKEDNONE 2.1.302 '{"linked":{"pristine":false}}' &
+throttle
+pair LINKEDNONE "$FX/2.1.302" "$TMP/m/LINKEDNONE"
+# LINKEDBIND: a pristine record whose file name binds another build -> cannot decide.
+mut LINKEDBIND 2.1.302 '{"linked":{"pristine":true,"file":"claude-2.1.301-0000000000000000.orig"}}' &
+throttle
+pair LINKEDBIND "$FX/2.1.302" "$TMP/m/LINKEDBIND"
 pair ABSENT "$TMP/no-such-build" "$FX/2.1.302"
 # F3's mutant for section C: the event set loses PreToolUse (an unhashed dependency moves)
 mut DEPONLY 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"Vee=new Set([\"PreToolUse\",","replace":"Vee=new Set(["}]}' &
@@ -330,6 +364,11 @@ expect R3NEG 1 '^HUNK .*R3: the argument binding is reassigned' "R3NEG — an im
 expect COPIES 1 '^HUNK bytes .*differ in bc' "the two embedded tables disagreeing on the cluster module's bytecode reads not harmless"
 expect ZEROHASH 1 '^HUNK bytes .*zeroed per-module source hash' "a zeroed per-module source hash reads not harmless"
 expect TAMPER 2 '^UNRESOLVED .*does not match the source hash' "a fixture whose text no longer matches its recorded hash reads cannot-decide"
+expect LINKED 0 '^ORACLE new pristine claude-2\.1\.302-[0-9a-f]{16}\.orig .*matched the published table on [1-9]' "linked bytecode payload, first-table bytecode emptied: the published table matches the pristine record, harmless"
+expect LINKEDSELF 0 '^ORACLE old pristine .*' "the same layout on both sides is harmless, each side matched against its pristine record"
+expect LINKEDPUB 1 '^HUNK bytes new .*chunk-8242685m\.js: the published module table and the pristine build .* differ in bc' "linked layout, the published bytecode no longer the pristine's: not harmless"
+expect LINKEDNONE 2 '^UNRESOLVED bytes new: [1-9][0-9]* module\(s\) carry bytecode only in the published table .*records no pristine build' "linked layout without a pristine record reads cannot-decide"
+expect LINKEDBIND 2 '^UNRESOLVED bytes new: .*is not bound to build 2\.1\.302' "a pristine record bound to another build reads cannot-decide"
 expect ABSENT 2 '^UNRESOLVED unreadable input' "an absent old build reads cannot-decide"
 expect LOCALSWAP 1 '^HUNK .*a local reference is rebound' "a local reference re-pointed at another local, itself already paired, reads not harmless"
 expect DEFSWAP 1 '^HUNK .*rebound: old .*P2' "a call re-pointed at a definition already paired with another reads not harmless"
@@ -337,7 +376,7 @@ expect DECLW 1 '^HUNK effects .*qFt.*a member of it is assigned' "a table writte
 expect DYNSCOPE 1 '^HUNK effects .*f\$r.*a member of it is assigned' "the second of two functions destructuring the same name from a dynamic import, writing it, reads not harmless"
 # No negative cell may ever read harmless — said once more as a sweep, so a cell added later without
 # its own expect line is still covered.
-harmless=$(awk '/^=== /{c=$2} /^VERDICT harmless$/{print c}' "$TMP/batch.out" | grep -vxE 'NULL302|NULL304|POS|R2POS' | tr '\n' ' ')
+harmless=$(awk '/^=== /{c=$2} /^VERDICT harmless$/{print c}' "$TMP/batch.out" | grep -vxE 'NULL302|NULL304|POS|R2POS|LINKED|LINKEDSELF' | tr '\n' ' ')
 [ -z "$harmless" ] && ok "sweep: only the NULL and positive cells read harmless" || bad "sweep: negative cell(s) read harmless: $harmless"
 # Analysed once per verdict: each verdict's STATS line (stderr, INERT_STATS=1) counts module states and statement
 # parses made twice; both must be 0, on every pair.
@@ -353,6 +392,80 @@ byblock() { awk '/^=== /{l=$2} {print l "\t" $0}' "$1" | sort -s -t "$(printf '\
 if [ "$orc" = 0 ] && [ "$(grep -c '^=== ' "$TMP/oracle.out")" = "$npairs" ] && cmp -s <(byblock "$TMP/oracle.out") <(byblock "$TMP/batch.out"); then
   ok "A2 every one of $npairs pairs reads byte-identically under the whole-module analysis (INERT_ANALYSIS=whole)"
 else bad "A2 oracle rc=$orc; first differing lines (whole <, partial >):"; diff <(byblock "$TMP/oracle.out") <(byblock "$TMP/batch.out") | head -8 | cut -c1-220 | sed 's/^/     | /'; fi
+
+echo "--- A3. binary inputs under a linked bytecode payload: the pristine build's acceptance rules ---"
+# Synthetic bun binaries built from the 2.1.302 fixture's modules (uncaptured ones empty): `patched` carries two
+# tables, both flagging bit 13, the first with every bytecode range empty (clodex >= 2.21.4's repack candidate);
+# `pristine` one table with the bytecode. A binary's version is its file name, so each cell is a symlink named by
+# its own version; the pristine directory and the patch state are this section's own.
+cat >"$TMP/synth.js" <<'JS'
+const fs = require('fs'), path = require('path'), zlib = require('zlib');
+const [fx, out, kind, tamper] = process.argv.slice(2);
+const j = JSON.parse(fs.readFileSync(path.join(fx, 'modules.json'), 'utf8'));
+const TRAILER = Buffer.from('\n---- Bun! ----\n');
+const mods = j.order.map((name) => {
+  const m = j.modules[name]; const meta = m ? m.meta[0] : null;
+  return { name, text: m ? zlib.gunzipSync(fs.readFileSync(path.join(fx, m.file))) : Buffer.alloc(0), origin: meta ? meta.origin : name,
+    flags: Buffer.from(meta ? meta.flags : '01010100', 'hex'), sh: meta && meta.sh ? meta.sh : 1 };
+});
+function table(withBc, flags, tamperBc) {
+  const parts = []; let off = 0;
+  const put = (b) => { const o = off; parts.push(b); off += b.length; return [o, b.length]; };
+  const ents = mods.map((m) => {
+    const nm = put(Buffer.from(m.name)); const src = put(m.text);
+    const bc = withBc ? put(Buffer.from(`${tamperBc && m.name.endsWith(tamperBc) ? 'tampered' : 'bytecode'} of ${m.name}`)) : [0, 0];
+    return [nm, src, bc, put(Buffer.from(m.origin)), m];
+  });
+  const ent = Buffer.alloc(52 * ents.length); const hs = Buffer.alloc(4 * ents.length);
+  ents.forEach(([nm, src, bc, or, m], k) => {
+    [nm[0], nm[1], src[0], src[1], 0, 0, bc[0], bc[1], 0, 0, or[0], or[1]].forEach((v, i) => ent.writeUInt32LE(v, 52 * k + 4 * i));
+    m.flags.copy(ent, 52 * k + 48); hs.writeUInt32LE(m.sh, 4 * k);
+  });
+  const mo = off; put(ent); put(hs);
+  const blob = Buffer.concat(parts); const offs = Buffer.alloc(32);
+  offs.writeBigUInt64LE(BigInt(blob.length), 0); offs.writeUInt32LE(mo, 8); offs.writeUInt32LE(ent.length, 12); offs.writeUInt32LE(flags, 28);
+  return Buffer.concat([blob, offs, TRAILER]);
+}
+const L = 0x2000;
+const tabs = kind === 'pristine' ? [table(true, j.tableFlags[0] | L)] : [table(false, j.tableFlags[0] | L), table(true, j.tableFlags[1] | L, tamper)];
+fs.writeFileSync(out, Buffer.concat(tabs));
+JS
+SY="$TMP/syn"; PD="$TMP/pristine"; mkdir -p "$SY" "$PD"
+node "$TMP/synth.js" "$FX/2.1.302" "$TMP/patched.bin" patched && node "$TMP/synth.js" "$FX/2.1.302" "$TMP/patched-pub.bin" patched chunk-8242685m.js \
+  && node "$TMP/synth.js" "$FX/2.1.302" "$TMP/pristine.bin" pristine && { cat "$TMP/pristine.bin"; printf 'x'; } >"$TMP/pristine2.bin" \
+  && ok "A3 synthetic builds written (patched, patched with the published cluster bytecode changed, pristine, pristine plus one byte)" || bad "PROBE ERROR A3 synthetic builds not written"
+h16() { sha256sum "$1" | cut -c1-16; }
+PSHA=$(sha256sum "$TMP/pristine.bin" | cut -c1-64)
+for v in 9.0.1 9.0.2 9.0.4 9.0.6 9.0.7 9.0.8; do ln -s "$TMP/patched.bin" "$SY/$v"; done
+ln -s "$TMP/patched-pub.bin" "$SY/9.0.5"
+for v in 9.0.1 9.0.5 9.0.6 9.0.7; do ln -s "$TMP/pristine.bin" "$PD/claude-$v-$(h16 "$TMP/pristine.bin").orig"; done
+ln -s "$TMP/pristine.bin" "$PD/claude-9.0.2-0000000000000000.orig"
+ln -s "$TMP/pristine2.bin" "$PD/claude-9.0.7-$(h16 "$TMP/pristine2.bin").orig"
+ln -s "$TMP/patched.bin" "$PD/claude-9.0.8-$(h16 "$TMP/patched.bin").orig"
+printf '{"claudeVersion":"9.0.1","pristineSha256":"%s"}\n' "$PSHA" >"$TMP/ps-good.json"
+printf '{"claudeVersion":"9.0.1","pristineSha256":"%s"}\n' "$(printf '%064d' 0)" >"$TMP/ps-other.json"
+: >"$TMP/syn1.tsv"
+for c in SYNOK:9.0.1 SYNNAME:9.0.2 SYNNONE:9.0.4 SYNPUB:9.0.5 SYNFREE:9.0.6 SYNTWO:9.0.7 SYNTABLES:9.0.8; do
+  printf '%s\t%s\t%s\n' "${c%%:*}" "$SY/${c#*:}" "$SY/${c#*:}" >>"$TMP/syn1.tsv"
+done
+printf 'SYNSTATE\t%s\t%s\n' "$SY/9.0.1" "$SY/9.0.1" >"$TMP/syn2.tsv"
+INERT_PRISTINE_DIR="$PD" INERT_PATCH_STATE="$TMP/ps-good.json" node "$LIB" --batch "$TMP/syn1.tsv" >"$TMP/syn.out" 2>"$TMP/syn.err"; s1=$?
+INERT_PRISTINE_DIR="$PD" INERT_PATCH_STATE="$TMP/ps-other.json" node "$LIB" --batch "$TMP/syn2.tsv" >>"$TMP/syn.out" 2>>"$TMP/syn.err"; s2=$?
+[ "$s1$s2" = 00 ] && [ "$(grep -c '^=== ' "$TMP/syn.out")" = 8 ] && ok "A3 both batches ran (8 verdict blocks)" || bad "PROBE ERROR A3 batch rc=$s1/$s2: $(head -c 300 "$TMP/syn.err")"
+sblock() { awk -v l="=== $1" '$0==l{on=1;next} /^=== /{on=0} on' "$TMP/syn.out"; }
+sexpect() {
+  local b; b=$(sblock "$1")
+  if grep -q "^EXIT $2\$" <<<"$b" && grep -qE -- "$3" <<<"$b"; then ok "$1 — $4"
+  else bad "$1 — $4: want EXIT $2 and /$3/; got:"; grep -E '^(HUNK|UNRESOLVED|ORACLE|VERDICT|EXIT)' <<<"$b" | sed 's/^/     | /' | cut -c1-240 | head -8; fi
+}
+sexpect SYNOK 0 '^ORACLE old pristine .*claude-9\.0\.1-[0-9a-f]{16}\.orig .*matched' "a pristine build whose hash its name and the patch state both bind is the oracle: harmless"
+sexpect SYNFREE 0 '^ORACLE new pristine .*claude-9\.0\.6-' "a version the patch state does not name: the name-bound hash alone accepts its pristine build (an older patched build keeps its oracle)"
+sexpect SYNNAME 2 "^UNRESOLVED bytes old: .*sha256 [0-9a-f]{16}… does not start with its name's 0000000000000000" "a pristine build whose hash is not the one its name carries is refused: cannot decide"
+sexpect SYNSTATE 2 '^UNRESOLVED bytes old: .*is not the pristineSha256 0000000000000000… that .* records for 9\.0\.1' "a pristine build the patch state's pristineSha256 contradicts is refused: cannot decide"
+sexpect SYNNONE 2 '^UNRESOLVED bytes old: .*no pristine build for 9\.0\.4 in .*: none present' "no pristine build for the version: cannot decide (review by hand)"
+sexpect SYNTWO 2 '^UNRESOLVED bytes old: .*2 candidates pass .*ambiguous' "two acceptable pristine builds for one version: cannot decide"
+sexpect SYNTABLES 2 '^UNRESOLVED bytes old: .*2 embedded module table\(s\), 1 expected' "a \"pristine\" build carrying two module tables (a patched build) is refused: cannot decide"
+sexpect SYNPUB 1 '^HUNK bytes old .*chunk-8242685m\.js: the published module table and the pristine build .* differ in bc' "the published table's bytecode differing from an accepted pristine build: not harmless"
 
 echo "--- B. fixtures reproduce the v5 ledger ---"
 for v in 2.1.301 2.1.302 2.1.304; do
