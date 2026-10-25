@@ -2,7 +2,9 @@
 # probe-cc-matcher-routing-fingerprint.sh
 # SUITE_TIMEOUT: 180  (63 cells: 38 s standalone at load ~12, 2026-10-21, section F reading each installed build twice; 62 cells 25 s at load ~40; 59 cells 15.8 s at load ~23, 2026-10-16; red in the hermetic tier at load 50-60 under the 30 s default)
 #
-# SAFE_FOR_LIVE: yes   (reads ~/.local/share/claude/versions/* as bytes, never executes them;
+# SAFE_FOR_LIVE: yes   (reads ~/.local/share/claude/versions/* as bytes, never executes them; for a
+#   linked-bytecode build the inert lib also reads ~/.tweakcc/claude-<ver>-*.orig and
+#   ~/.clodex/patch-state.json, read-only, as its pristine oracle (F5, 2026-10-24);
 #   hermetic cells run on the committed fixture and mktemp copies; --record appends one row to
 #   config/cc-matcher-routing.tsv and is operator-invoked only)
 # LIVE_RUNTIME: yes  (a CC install that changes the matcher routing cluster flips section C with the repo unchanged)
