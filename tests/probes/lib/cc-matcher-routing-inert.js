@@ -243,11 +243,13 @@ function fileReader(file) {
   };
 }
 
-// lazy: hash a module's source, bytecode and module-info on first read of its `meta`, not up front. Only the
-// pristine oracle opens a table lazily (the inputs keep the eager hashes of operator ruling F2, 2026-10-21): under
-// HAS_LINKED_BYTECODE_PAYLOAD every module's bytecode range runs to the end of one shared ~100 MB payload, so the
-// eager hashes of a pristine 2.1.310 read ~127 GB (211 s measured 2026-10-24), and the verdict needs a few modules.
-function parseTable(R, offsetsAt, lazy) {
+// A module's source, bytecode and module-info are hashed on the first read of its `meta`, not when the table is
+// opened, for the inputs and the pristine oracle alike (operator ruling 2026-10-24, amending F2: docs/decisions.md
+// section "The inert verdict's memory follows the compared code" (2026-10-21)). Under HAS_LINKED_BYTECODE_PAYLOAD
+// every module's bytecode range runs to the end of one shared ~100 MB payload, so hashing every module of a 2.1.310
+// build read ~127 GB (211 s per open, measured 2026-10-24), and a verdict reads the metadata of a few modules
+// (byteChecks: the modules it compared; --capture: the modules it captured).
+function parseTable(R, offsetsAt) {
   if (offsetsAt < 0) return null;
   const byteCount = R.u64(offsetsAt);
   const mo = R.u32(offsetsAt + 8);
@@ -280,18 +282,17 @@ function parseTable(R, offsetsAt, lazy) {
     });
     order.push(name);
     const ent = { source: [blobAt + f[2], f[3]] };
-    if (lazy) Object.defineProperty(ent, 'meta', { configurable: true, enumerable: true, get() { const v = mkMeta(); Object.defineProperty(ent, 'meta', { value: v, enumerable: true }); return v; } });
-    else ent.meta = mkMeta();
+    Object.defineProperty(ent, 'meta', { configurable: true, enumerable: true, get() { const v = mkMeta(); Object.defineProperty(ent, 'meta', { value: v, enumerable: true }); return v; } });
     mods.set(name, ent);
   }
   return { flags, order, mods };
 }
 
-function binaryStore(file, lazy) {
+function binaryStore(file) {
   const R = process.env.INERT_LOADER === 'whole' ? bufferReader(fs.readFileSync(file)) : fileReader(file);
   const tables = [];
   for (const i of R.findAll(TRAILER)) {
-    const t = parseTable(R, i - 32, lazy);
+    const t = parseTable(R, i - 32);
     if (t) tables.push(t);
   }
   if (!tables.length) throw new Unresolved(`${file}: no bun module table found`);
@@ -391,7 +392,7 @@ function openPristine(version, dir, ps) {
     const why = ok.length ? `${ok.length} candidates pass (${ok.map((c) => path.basename(c.file)).join(', ')}), which is ambiguous` : refused.length ? refused.join('; ') : 'none present';
     throw new Unresolved(`no pristine build for ${version} in ${dir}: ${why}`);
   }
-  const st = binaryStore(ok[0].file, true);
+  const st = binaryStore(ok[0].file);
   if (st.tables.length !== 1) throw new Unresolved(`pristine build ${ok[0].file}: ${st.tables.length} embedded module table(s), 1 expected`);
   const t = st.tables[0];
   return { label: ok[0].file, sha256: ok[0].sha256, flags: t.flags, meta: (name) => (t.mods.get(name) || {}).meta || null };
@@ -2107,12 +2108,10 @@ function capture(binary, build, outdir) {
   const modules = {};
   let i = 0;
   for (const name of store.order) {
-    const metas = store.metas(name);
-    if (names.has(name)) {
-      const file = `m${String(i++).padStart(3, '0')}.js.gz`;
-      fs.writeFileSync(path.join(outdir, file), zlib.gzipSync(Buffer.from(store.text(name), 'utf8'), { level: 9 }));
-      modules[name] = { file, meta: metas };
-    }
+    if (!names.has(name)) continue; // metadata is hashed on first read: read only the captured modules'
+    const file = `m${String(i++).padStart(3, '0')}.js.gz`;
+    fs.writeFileSync(path.join(outdir, file), zlib.gzipSync(Buffer.from(store.text(name), 'utf8'), { level: 9 }));
+    modules[name] = { file, meta: store.metas(name) };
   }
   const importers = {};
   for (const [k, v] of store.importerIdx) importers[k] = v;
@@ -2168,4 +2167,4 @@ function main(argv) {
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
-module.exports = { verdict, openStore, Unresolved, FastParser, acorn };
+module.exports = { verdict, openStore, Unresolved, FastParser, acorn, HAS_LINKED_BYTECODE_PAYLOAD };

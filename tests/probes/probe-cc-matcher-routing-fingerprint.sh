@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-cc-matcher-routing-fingerprint.sh
-# SUITE_TIMEOUT: 180  (63 cells: 38 s standalone at load ~12, 2026-10-21, section F reading each installed build twice; 62 cells 25 s at load ~40; 59 cells 15.8 s at load ~23, 2026-10-16; red in the hermetic tier at load 50-60 under the 30 s default)
+# SUITE_TIMEOUT: 240  (64 cells: 51 s standalone at load ~7-10, 2.1.307/309/310 installed, 2026-10-24, metadata hashed on first read (22 min 48 s before, eager); 63 cells: 38 s standalone at load ~12, 2026-10-21, section F reading each installed build twice; 62 cells 25 s at load ~40; 59 cells 15.8 s at load ~23, 2026-10-16; red in the hermetic tier at load 50-60 under the 30 s default)
 #
 # SAFE_FOR_LIVE: yes   (reads ~/.local/share/claude/versions/* as bytes, never executes them; for a
 #   linked-bytecode build the inert lib also reads ~/.tweakcc/claude-<ver>-*.orig and
@@ -621,16 +621,29 @@ grep -qF '...y.hookMatcherFamilyNames' "$TMP/recv.js" && ! grep -qF '...h.hookMa
 echo "--- F. the inert lib's positional binary loader equals its whole-file loader, on the installed builds ---"
 # docs/decisions.md 2026-10-21 inert-verdict memory row: the lib reads a binary by position instead of holding it.
 # Oracle: the same table logic over a whole-file Buffer (INERT_LOADER=whole). Compared: each build's tables, module
-# order, every module's metadata (both tables) and text; the newest build's self-verdict and the importer index it
-# built (the anchor and importer scans); the verdict between the two newest builds.
+# order, every module's text and metadata (both tables); the newest build's self-verdict and the importer index it
+# built (the anchor and importer scans); the verdict between the two newest builds. Metadata is hashed on first read
+# (docs/decisions.md 2026-10-24 F2 amendment), and on a linked-bytecode build (a table with flag bit 13, CC 2.1.310+)
+# every module's bytecode range runs to the end of one shared ~100 MB payload, so reading every module's metadata
+# reads ~127 GB per loader. There the metadata compared is that of the modules the build's self-verdict reads plus a
+# fixed sample of 16 spread evenly over the table order (first and last included); the store line counts them.
 mapfile -t FB < <(for v in $(installed); do [ -f "$VERSIONS_DIR/$v" ] && echo "$VERSIONS_DIR/$v"; done)
 if [ "${#FB[@]}" = 0 ]; then echo "SKIP F no installed binary build; nothing observed"; else
   fout=$(node -e '
 const lib = require(process.argv[1]); const crypto = require("crypto");
 const H = (s) => crypto.createHash("sha256").update(s).digest("hex"); const builds = process.argv.slice(2);
 const under = (mode, f) => { process.env.INERT_LOADER = mode; try { return f(); } finally { delete process.env.INERT_LOADER; } };
+const SAMPLE = 16;
+const metaNames = (file, st) => { // every module; on a linked build, those the self-verdict reads plus the sample
+  if (!st.tables.some((t) => t.flags & lib.HAS_LINKED_BYTECODE_PAYLOAD)) return new Set(st.order);
+  const r = lib.verdict(file, file); const out = new Set();
+  if (r.o) for (const s of [r.o, r.n]) for (const m of [...s.store.accessed, ...s.code]) out.add(m);
+  const n = st.order.length; for (let i = 0; i < SAMPLE && n; i++) out.add(st.order[Math.floor(i * (n - 1) / (SAMPLE - 1))]);
+  return out; };
 const store = (file) => { const st = lib.openStore(file); const p = [st.kind, st.tables.length, st.tables.map((t) => t.flags).join(","), H(st.order.join("\n"))];
-  for (const name of new Set(st.order)) p.push(name + " " + H(JSON.stringify(st.metas(name))) + " " + H(st.text(name))); return H(p.join("\n")) + " " + st.order.length; };
+  const mn = metaNames(file, st); p.push("meta " + [...mn].sort().join(" "));
+  for (const name of new Set(st.order)) p.push(name + " " + (mn.has(name) ? H(JSON.stringify(st.metas(name))) : "-") + " " + H(st.text(name)));
+  return H(p.join("\n")) + " " + st.order.length + " meta " + mn.size; };
 const self = (file) => { const r = lib.verdict(file, file); return H(r.lines.join("\n") + JSON.stringify(r.n ? [...r.n.store.importerIdx] : null)) + " exit " + r.code; };
 const pair = (a, b) => { const r = lib.verdict(a, b); return H(r.lines.join("\n")) + " exit " + r.code; };
 const cmp = (what, f) => { const a = under("whole", f), b = under("positional", f); console.log((a === b ? "SAME " : "DIFF ") + what + " " + b + (a === b ? "" : " vs whole " + a)); };
@@ -640,7 +653,7 @@ if (builds.length > 1) { const pb = builds[builds.length - 2]; cmp("pair " + pb.
 ' "$INERT" "${FB[@]}" 2>&1); frc=$?
   nsame=$(grep -c '^SAME ' <<<"$fout"); nwant=$(( ${#FB[@]} + 1 + (${#FB[@]} > 1 ? 1 : 0) ))
   [ "$frc" = 0 ] && [ "$nsame" = "$nwant" ] && ! grep -q '^DIFF ' <<<"$fout" \
-    && ok "F1 positional loader = whole-file loader: $nsame/$nwant comparisons identical ($(grep -o '^SAME [a-z]* [^ ]*' <<<"$fout" | cut -d' ' -f2,3 | tr '\n' ';'))" \
+    && ok "F1 positional loader = whole-file loader: $nsame/$nwant comparisons identical ($(grep -o '^SAME [a-z]* [^ ]*' <<<"$fout" | cut -d' ' -f2,3 | tr '\n' ';') metadata compared: $(awk '$2=="store" {printf "%s %s/%s;", $3, $7, $5}' <<<"$fout"))" \
     || { bad "F1 rc=$frc, $nsame of $nwant comparisons identical:"; sed 's/^/     | /' <<<"$fout" | cut -c1-200 | head -10; }
 fi
 fi
