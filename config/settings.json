@@ -164,6 +164,7 @@
       "Read(~/.ssh/redacted-key-2)",
       "Read(~/.ssh/redacted-key-4)",
       "Read(~/.ssh/redacted-key-5)",
+      "Read(~/.ssh/redacted-key-1)",
       "Read(//mnt/c/Users/WINUSER/.ssh/id_ed25519)",
       "Read(//mnt/c/Users/WINUSER/.ssh/redacted-key-3)",
       "Bash(get-shit-done-cc:*)",

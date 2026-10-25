@@ -6,7 +6,8 @@
   ],
   "extra_key_basenames": [
     "redacted-key-4",
-    "redacted-key-5"
+    "redacted-key-5",
+    "redacted-key-1"
   ],
   "secret_dirs": [
     "~/repos/relater/docker/secrets",
