@@ -9,6 +9,10 @@
 #
 # usage: scripts/check-mods.sh [<mod-name>...]        (default: every mods/*/ with a plugin.json)
 #
+# ROOT. DHX_MODS_ROOT names another folder of plugins under the repo to gate the same way (default
+# `mods`); scripts/check-mod-examples.sh sets it to `mod-examples`, the never-deployed playground
+# examples. Gate 4 reads its specs from tests/mod-mutants/ for `mods`, from <root>/mutants/ otherwise.
+#
 # TYPES. The engine writes claude-code.d.ts when the plugin-authoring skill loads, into this
 # process's bundled-skills folder; there is no command that lays it. Point DHX_CC_TYPES at it, or
 # let this script take the newest one written for $CC_VER (default: the newest installed build).
@@ -29,16 +33,18 @@ if [[ -z "$TYPES" ]]; then
 fi
 [[ -f "$TYPES" ]] || { echo "check-mods: no claude-code.d.ts for $CC_VER — load the plugin-authoring skill once, or set DHX_CC_TYPES" >&2; exit 2; }
 command -v tsc >/dev/null || { echo "check-mods: tsc not on PATH" >&2; exit 2; }
+ROOT="${DHX_MODS_ROOT:-mods}"
+[[ "$ROOT" != */* && -d "$REPO/$ROOT" ]] || { echo "check-mods: DHX_MODS_ROOT=$ROOT is not a folder at the repo top" >&2; exit 2; }
 
 mods=("$@")
 if [[ ${#mods[@]} -eq 0 ]]; then
-  for d in "$REPO"/mods/*/; do [[ -f "$d.claude-plugin/plugin.json" ]] && mods+=("$(basename "$d")"); done
+  for d in "$REPO/$ROOT"/*/; do [[ -f "$d.claude-plugin/plugin.json" ]] && mods+=("$(basename "$d")"); done
 fi
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 fail=0
 for m in "${mods[@]}"; do
-  dir="$REPO/mods/$m"
+  dir="$REPO/$ROOT/$m"
   echo "== $m (CC $CC_VER)"
   if out=$("$BIN" plugin validate "$dir" 2>&1); then echo "  validate: pass"; else echo "  validate: FAIL"; echo "$out" | sed 's/^/    /'; fail=1; fi
   paths=("$TYPES" "$dir/hooks"); for sub in types test; do [[ -d "$dir/$sub" ]] && paths+=("$dir/$sub"); done
@@ -48,7 +54,7 @@ for m in "${mods[@]}"; do
     jsx:"react",jsxFactory:"h",jsxFragmentFactory:"Fragment"},include:$inc}' > "$TMP/tsconfig.$m.json"
   if out=$(tsc -p "$TMP/tsconfig.$m.json" 2>&1); then echo "  tsc: rc=0"; else echo "  tsc: FAIL"; echo "$out" | sed 's/^/    /' | head -40; fail=1; fi
   if out=$("$BIN" plugin test "$dir" 2>&1); then echo "  test: $(echo "$out" | tail -1)"; else echo "  test: FAIL"; echo "$out" | sed 's/^/    /' | tail -40; fail=1; fi
-  spec="$REPO/tests/mod-mutants/$m.json"
+  spec="$REPO/tests/mod-mutants/$m.json"; [[ "$ROOT" == mods ]] || spec="$REPO/$ROOT/mutants/$m.json"
   if [[ -f "$spec" ]]; then
     if out=$(python3 -I "$REPO/scripts/lib/mod-mutants.py" "$dir" "$spec" "$BIN" 2>&1); then echo "$out" | tail -1 | sed 's/^ *mutants:/  mutants:/'
     else echo "  mutants: FAIL"; echo "$out"; fail=1; fi
