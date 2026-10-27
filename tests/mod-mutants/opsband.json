@@ -73,6 +73,24 @@
       "file": "hooks/register.tsx",
       "old": "        {prs.length\n          ? <Box key=\"pr-hdr\">",
       "new": "        {false\n          ? <Box key=\"pr-hdr\">"
+    },
+    {
+      "name": "the age always shows",
+      "file": "hooks/register.tsx",
+      "old": "v.checkedAt > 0 && now - v.checkedAt > 2 * REFRESH_MS ?",
+      "new": "v.checkedAt > 0 ?"
+    },
+    {
+      "name": "a stale age never shows",
+      "file": "hooks/register.tsx",
+      "old": "    const errText = (errors ? ` · ⚠ ${errors}` : '') + stale",
+      "new": "    const errText = errors ? ` · ⚠ ${errors}` : ''"
+    },
+    {
+      "name": "a stalled refresh does not redraw",
+      "file": "hooks/register.tsx",
+      "old": "  const gen = await $.clock.now()\n  await update($, tickAtom, () => gen)",
+      "new": "  const gen = await $.clock.now()"
     }
   ]
 }
