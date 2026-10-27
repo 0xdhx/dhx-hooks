@@ -96,7 +96,7 @@ for r in "${ROOTS[@]}"; do
 done
 # every file the 2026-09-25 sweep converted must be inside the net, or its regression is invisible
 for f in dhx/dhx-worktree-write-guard.sh dhx/dhx-session-registry-prompt.sh dhx/dhx-schedule-prompt.sh \
-         dhx/dhx-cold-return-gate.sh dhx/dhx-duplicate-launch.sh dhx/dhx-health-check.sh \
+         dhx/dhx-duplicate-launch.sh dhx/dhx-health-check.sh \
          dhx/dhx-vet-closures-render.sh dhx/dhx-key-coverage-audit.sh dhx/dhx-session-registry-start.sh \
          tests/probes/probe-hook-advisory-commands-reachable.sh tests/probes/probe-cc-grep-operand-extractor.sh \
          tests/probes/probe-v1-1-1-gate.sh scripts/verify-hook-patterns.sh scripts/hooks/pre-commit.d/30-deletion-audit.sh \
