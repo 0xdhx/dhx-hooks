@@ -29,8 +29,8 @@
     {
       "name": "no owed count",
       "file": "hooks/register.tsx",
-      "old": "    ].filter((k) => k.all > 0)\n    const countLabel",
-      "new": "    ].filter((k) => k.all > 0 && k.key !== 'cnt-owed')\n    const countLabel"
+      "old": "{ key: 'cnt-owed', label: `${owed.length} owed`, n: owed.length },",
+      "new": "{ key: 'cnt-owed', label: `${owed.length} owed`, n: 0 },"
     },
     {
       "name": "due row ignores repo_root",
@@ -55,6 +55,24 @@
       "file": "hooks/register.tsx",
       "old": "await bump($, opened ? 'use.show' : 'use.hide')",
       "new": "await bump($, `use.${toggle}`)"
+    },
+    {
+      "name": "opening keeps N new",
+      "file": "hooks/register.tsx",
+      "old": "            if (opened) await update($, freshAtom, () => 0)\n",
+      "new": ""
+    },
+    {
+      "name": "no outside count on the header",
+      "file": "hooks/parse.ts",
+      "old": "  const outPart = outside > 0 ? `${root ? ' ' : ' · '}⚑${outside}` : ''",
+      "new": "  const outPart = ''"
+    },
+    {
+      "name": "no PR-ready heading row",
+      "file": "hooks/register.tsx",
+      "old": "        {prs.length\n          ? <Box key=\"pr-hdr\">",
+      "new": "        {false\n          ? <Box key=\"pr-hdr\">"
     }
   ]
 }
