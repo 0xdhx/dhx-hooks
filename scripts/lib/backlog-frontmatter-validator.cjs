@@ -69,9 +69,15 @@
 // BACKLOG_GATE_SUGGEST_BUDGET_MS may lower it,
 // never raise it. At the cap the pass stops and prints one
 // `backlog-frontmatter: WARN suggestions truncated (200 ms budget)` line.
+//
+// RENAME RULE (Phase 46, D-04). When the leaf exports BACKLOG_GATE_RENAMES, a
+// staged rename that changes a brief's filename stem BLOCKS unless the renamed
+// brief carries the subject key it had before (its old `id:`, else its old
+// stem); an enumeration the leaf could not run or that does not parse BLOCKS
+// too (fail-CLOSED). Detail at renameViolations below.
 
 'use strict';
-// payload-format: 2 | sources-sha256: 226c535e14d1dd3e6ee9b581f62812052694572a57c99765c2baafde70a064a0 | GENERATED from cross-repo — do not hand-edit
+// payload-format: 2 | sources-sha256: 3be59d204aacee1e8df912d475e22854bc025a46f00d79a478fc73e4bd58a56a | GENERATED from cross-repo — do not hand-edit
 
 const fs = require('fs');
 const path = require('path');
@@ -1432,6 +1438,112 @@ function warningsPass(staged) {
   return lines;
 }
 
+// ── rename rule (Phase 46, D-04 — BLOCKS) ────────────────────────────────────
+//
+// A brief's subject key is its frontmatter `id:` when present, else its filename
+// stem; subscriptions join on it. A staged rename that changes the stem must
+// carry the key the brief had BEFORE the rename: the old blob's `id:` when it had
+// one, else the old stem. A renamed brief with no `id:` is refused naming the
+// line to add; one whose `id:` differs from that key is refused naming the
+// expected value. The id-equality half is stricter than D-04's original text
+// (which only asked an id-less brief to record its old stem) — the operator
+// ratified it 2026-10-25, because a changed id re-keys the subject and orphans
+// its subscribers. A deliberate id change is two commits: the retitle keeping the
+// id, then an id-only edit (not a rename, so this rule never sees it). A folder
+// move that keeps the stem is not a retitle and passes.
+//
+// Inputs, from the calling leaf (absent BACKLOG_GATE_RENAMES = an older leaf or
+// a direct invocation: the rule does not run):
+//   BACKLOG_GATE_RENAMES       NUL-separated `git diff -z --cached --name-status
+//                              -M --diff-filter=R` records: R<score>, old, new.
+//   BACKLOG_GATE_RENAMES_RC    that git call's exit status.
+//   BACKLOG_GATE_RENAMED_FROM  sidecar root holding each old blob at its old
+//                              repo-relative path.
+// FAIL-CLOSED: a non-zero or missing status, an unreadable list, a record that
+// does not parse, or an unreadable old blob is a violation, never a skip — an
+// enumeration the gate cannot trust must not read as "no renames".
+// LIMIT: git's default 50 % similarity. A retitle that rewrites most of the body
+// stages as delete + add, is validated as an added brief, and is not seen here.
+const RENAME_SCOPE_RE = /^\.planning\/backlog\/.+\.md$/;
+
+function renameViolations(paths) {
+  const listFile = process.env.BACKLOG_GATE_RENAMES;
+  if (!listFile) return [];
+  const out = [];
+  const rc = process.env.BACKLOG_GATE_RENAMES_RC;
+  if (rc !== '0') {
+    out.push(`rename enumeration failed: \`git diff --cached --name-status -M --diff-filter=R\` exited ${rc === undefined || rc === '' ? '<unknown>' : rc} — refusing, because a retitle the gate cannot see could orphan a brief's subscribers`);
+    return out;
+  }
+  let raw;
+  try {
+    raw = fs.readFileSync(listFile, 'utf8');
+  } catch (err) {
+    out.push(`rename enumeration unreadable (${err.code || err.message}) — refusing, because a retitle the gate cannot see could orphan a brief's subscribers`);
+    return out;
+  }
+  const tokens = raw.split('\0');
+  if (tokens.length > 0 && tokens[tokens.length - 1] === '') tokens.pop();
+  const pairs = [];
+  for (let i = 0; i < tokens.length; i += 3) {
+    const status = tokens[i];
+    const oldP = tokens[i + 1];
+    const newP = tokens[i + 2];
+    if (!/^R\d+$/.test(status) || !oldP || !newP) {
+      out.push(`rename enumeration returned an unparseable record ${JSON.stringify(tokens.slice(i, i + 3))} (expected R<score>, old path, new path) — refusing`);
+      return out;
+    }
+    pairs.push([oldP, newP]);
+  }
+  const sidecarRoot = process.env.BACKLOG_GATE_RENAMED_FROM || '';
+  for (const [oldP, newP] of pairs) {
+    if (!RENAME_SCOPE_RE.test(oldP) || !RENAME_SCOPE_RE.test(newP)) continue;
+    if (classify(newP).kind === 'non-brief-pool') continue;
+    const oldStem = path.posix.basename(oldP, '.md');
+    const newStem = path.posix.basename(newP, '.md');
+    if (oldStem === newStem) continue; // folder move, not a retitle
+
+    let newRaw;
+    try {
+      newRaw = fs.readFileSync(newP, 'utf8');
+    } catch (err) {
+      out.push(`${newP}: renamed from ${oldP} but the renamed brief cannot be read (${err.code || err.message}) — refusing`);
+      continue;
+    }
+    const newFm = parseFrontmatter(newRaw);
+    if (newFm === null) {
+      // The main loop already refuses it as unparseable when it is in argv.
+      if (!paths.includes(newP)) out.push(`${newP}: renamed from ${oldP} with unparseable frontmatter — its id: cannot be read`);
+      continue;
+    }
+
+    let oldRaw;
+    try {
+      if (!sidecarRoot) throw new Error('no BACKLOG_GATE_RENAMED_FROM');
+      oldRaw = fs.readFileSync(path.join(sidecarRoot, oldP), 'utf8');
+    } catch (err) {
+      out.push(`${newP}: renamed from ${oldP} but the brief's pre-rename blob cannot be read (${err.code || err.message}) — refusing, because its subject key is unknown`);
+      continue;
+    }
+    const oldFm = parseFrontmatter(oldRaw);
+    const expected = oldFm !== null && present(oldFm.id) ? oldFm.id.trim() : oldStem;
+
+    // 46-REVIEW WR-04: the id preserves the brief's subject key, which its relations and the
+    // trigger_for subscriptions it OWNS join on. It does NOT preserve a due_when brief member in
+    // another item that waits on this brief: a member names its target by PATH, and neither the
+    // locator nor `repoint` follows a retitle, so the message says so rather than promising it.
+    if (!present(newFm.id)) {
+      out.push(`${newP}: renamed from ${oldP} without an id: — add 'id: ${expected}' to its frontmatter (its subject key and `
+        + `the trigger_for subscriptions it owns key on it; a schedule item whose due_when brief member waits on this brief `
+        + `names it by path, not id, so that member reads brief-missing after the rename until the item is re-authored `
+        + `with the new path)`);
+    } else if (newFm.id.trim() !== expected) {
+      out.push(`${newP}: renamed from ${oldP} with id: ${newFm.id.trim()}; its subject key is ${expected} — set 'id: ${expected}' (to change the id on purpose, retitle with the id unchanged, then change it in its own commit)`);
+    }
+  }
+  return out;
+}
+
 function main() {
   const paths = process.argv.slice(2);
   const violations = [];
@@ -1494,6 +1606,13 @@ function main() {
         violations.push(`${p}: active brief requires a non-empty 'target_milestone:'`);
       }
     }
+  }
+
+  // The rename rule (D-04). Its own throw is a violation, never a pass.
+  try {
+    for (const v of renameViolations(paths)) violations.push(v);
+  } catch (err) {
+    violations.push(`rename rule failed (${err && err.message ? err.message : err}) — refusing`);
   }
 
   for (const v of violations) {

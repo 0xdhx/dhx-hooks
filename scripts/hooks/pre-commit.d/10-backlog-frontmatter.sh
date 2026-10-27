@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# payload-format: 2 | sources-sha256: 226c535e14d1dd3e6ee9b581f62812052694572a57c99765c2baafde70a064a0 | GENERATED from cross-repo — do not hand-edit
+# payload-format: 2 | sources-sha256: 3be59d204aacee1e8df912d475e22854bc025a46f00d79a478fc73e4bd58a56a | GENERATED from cross-repo — do not hand-edit
 # scripts/hooks/pre-commit.d/10-backlog-frontmatter.sh
 #
 # Pre-commit check — backlog brief frontmatter canonicality gate (Phase 06).
@@ -178,6 +178,72 @@ if [ -z "$INDEX_FILE" ] || [ ! -f "$INDEX_FILE" ] || [ ! -r "$INDEX_FILE" ]; the
   INDEX_FILE=""
 fi
 
+# Inputs for the validator's RENAME rule (Phase 46, D-04 — this one BLOCKS). A
+# brief's subject key is its frontmatter `id:` when it has one, else its filename
+# stem, and subscriptions join on that key; a retitle that changes the stem of a
+# brief with no `id:` reads to every subscriber exactly like a deletion. So a
+# staged rename under .planning/backlog/ that changes the stem must carry the key
+# the brief had BEFORE it: an id-less brief records `id: <old stem>`, and a brief
+# that already had an id keeps it unchanged. The id-equality half is stricter
+# than D-04's original text (which only asked an id-less brief to record its old
+# stem); the operator ratified it 2026-10-25. A deliberate id change is two
+# commits — the retitle keeping the id, then an id-only edit, which is not a
+# rename and which this rule does not see. A folder move that keeps the stem
+# (into shipped/ rejected/ superseded/, or back to the active pool) is not a
+# retitle and passes this rule; the moved brief is still validated through the
+# --no-renames staged list above.
+#   BACKLOG_GATE_RENAMES       the staged renames, `git diff -z --name-status -M
+#                              --diff-filter=R` records (R<score> NUL old NUL new
+#                              NUL), in a file in the staged tree.
+#   BACKLOG_GATE_RENAMES_RC    that enumeration's exit status.
+#   BACKLOG_GATE_RENAMED_FROM  a sidecar root holding each renamed brief's OLD
+#                              blob (from HEAD) at its old repo-relative path.
+# This is a SEPARATE git call beside the load-bearing --no-renames list, never a
+# change to it (turning rename detection on there would hide the moved brief
+# from validation — the hazard that line's comment records). It FAILS CLOSED: a
+# non-zero status, an unreadable list, a record that does not parse, or an old
+# blob that cannot be read refuses the commit in the validator — a gate that
+# cannot see renames must not wave a retitle through as "no renames". The status
+# is captured from a plain redirect, never `mapfile < <(...)`, which discards it.
+# LIMIT: git's default 50 % similarity. A retitle that also rewrites most of the
+# body stages as delete + add, so it is validated as an added brief and this rule
+# does not see it.
+RENAMES_LIST="$STAGED_TREE/.backlog-gate-renames"
+RENAMED_FROM="$STAGED_TREE/.backlog-gate-renamed-from"
+git diff -z --cached --name-status -M --diff-filter=R -- .planning/backlog/ > "$RENAMES_LIST"
+RENAMES_RC=$?
+mkdir -p "$RENAMED_FROM"
+if [ "$RENAMES_RC" -eq 0 ]; then
+  mapfile -d '' -t rename_recs < "$RENAMES_LIST"
+  i=0
+  # Walk R<score>, old, new triples. A malformed record stops the walk here and
+  # is reported by the validator, which parses the same file.
+  while [ $((i + 2)) -lt "${#rename_recs[@]}" ]; do
+    rstat="${rename_recs[$i]}"
+    rold="${rename_recs[$((i + 1))]}"
+    rnew="${rename_recs[$((i + 2))]}"
+    case "$rstat" in
+      R[0-9]*) ;;
+      *) break ;;
+    esac
+    case "$rold" in
+      .planning/backlog/*.md)
+        case "$rnew" in
+          .planning/backlog/*.md)
+            mkdir -p "$RENAMED_FROM/$(dirname "$rold")"
+            git cat-file blob "HEAD:$rold" > "$RENAMED_FROM/$rold"
+            rblob_rc=$?
+            # An old blob that cannot be read leaves NO sidecar, so the validator
+            # refuses the rename rather than guessing its key.
+            [ "$rblob_rc" -eq 0 ] || rm -f "$RENAMED_FROM/$rold"
+            ;;
+        esac
+        ;;
+    esac
+    i=$((i + 3))
+  done
+fi
+
 # The validator names each offending brief + reason on stderr (repo-relative
 # paths, because we run it from the staged tree); exit code propagates
 # (0 pass, 1 block — fail-CLOSED on violation, D-06).
@@ -185,4 +251,7 @@ fi
   BACKLOG_GATE_ADDED="$ADDED_LIST" \
   BACKLOG_GATE_REPO_ROOT="$REPO_ROOT" \
   BACKLOG_GATE_INDEX_FILE="$INDEX_FILE" \
+  BACKLOG_GATE_RENAMES="$RENAMES_LIST" \
+  BACKLOG_GATE_RENAMES_RC="$RENAMES_RC" \
+  BACKLOG_GATE_RENAMED_FROM="$RENAMED_FROM" \
   node "$VALIDATOR" "${staged[@]}" )
