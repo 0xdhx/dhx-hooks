@@ -65,7 +65,7 @@
     {
       "name": "no outside count on the header",
       "file": "hooks/parse.ts",
-      "old": "  const outPart = outside > 0 ? `${root ? ' ' : ' · '}⚑${outside}` : ''",
+      "old": "  const outPart = outside > 0 ? `${root ? ' ' : ' · '}⚑ ${outside}` : ''",
       "new": "  const outPart = ''"
     },
     {
