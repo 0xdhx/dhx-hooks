@@ -91,6 +91,12 @@
       "file": "hooks/register.tsx",
       "old": "  const gen = await $.clock.now()\n  await update($, tickAtom, () => gen)",
       "new": "  const gen = await $.clock.now()"
+    },
+    {
+      "name": "a narrow header keeps only its first three counts",
+      "file": "hooks/register.tsx",
+      "old": "].filter((k) => k.n > 0)",
+      "new": "].filter((k) => k.n > 0).slice(0, cols < 80 ? 3 : 6)"
     }
   ]
 }
