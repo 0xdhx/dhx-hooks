@@ -1,0 +1,60 @@
+{
+  "mod": "opsband",
+  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap (docs/decisions.md 2026-10-27 opsband row). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
+  "mutants": [
+    {
+      "name": "band starts open",
+      "file": "hooks/register.tsx",
+      "old": "const open = (await read($, openAtom)) === true",
+      "new": "const open = (await read($, openAtom)) !== false"
+    },
+    {
+      "name": "first registry match wins, not the longest",
+      "file": "hooks/parse.ts",
+      "old": "if (under && (!best || c.path.length > best.path.length)) best = c",
+      "new": "if (under && !best) best = c"
+    },
+    {
+      "name": "a registry entry for / owns nothing",
+      "file": "hooks/parse.ts",
+      "old": "p.startsWith(c.path === '/' ? '/' : c.path + '/')",
+      "new": "p.startsWith(c.path + '/')"
+    },
+    {
+      "name": "header does not wrap",
+      "file": "hooks/register.tsx",
+      "old": "<Box key=\"hdr\" flexWrap=\"wrap\">",
+      "new": "<Box key=\"hdr\">"
+    },
+    {
+      "name": "no owed count",
+      "file": "hooks/register.tsx",
+      "old": "    ].filter((k) => k.all > 0)\n    const countLabel",
+      "new": "    ].filter((k) => k.all > 0 && k.key !== 'cnt-owed')\n    const countLabel"
+    },
+    {
+      "name": "due row ignores repo_root",
+      "file": "hooks/register.tsx",
+      "old": "const code = ownerOf(d.root ?? `${p.home}",
+      "new": "const code = ownerOf(null ?? `${p.home}"
+    },
+    {
+      "name": "lane aliases ignored",
+      "file": "hooks/register.tsx",
+      "old": "codeFor(v.aliases?.[path] ?? path, codes)",
+      "new": "codeFor(path, codes)"
+    },
+    {
+      "name": "a registry that does not parse clears the codes",
+      "file": "hooks/register.tsx",
+      "old": "    if (codes) await update($, view, (cur) => ({ ...EMPTY, ...(cur ?? {}), codes }))",
+      "new": "    await update($, view, (cur) => ({ ...EMPTY, ...(cur ?? {}), codes: codes ?? [] }))"
+    },
+    {
+      "name": "toggle counted by its drawn label",
+      "file": "hooks/register.tsx",
+      "old": "await bump($, opened ? 'use.show' : 'use.hide')",
+      "new": "await bump($, `use.${toggle}`)"
+    }
+  ]
+}
