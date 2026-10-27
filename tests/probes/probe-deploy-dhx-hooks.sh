@@ -30,6 +30,10 @@
 #   [P] a hook registered onFailure:"block" is held to CC's block rules (HP-088): a harmless call
 #       per matcher tool must allow, empty/garbage must exit 0 or 2, no malformed decision JSON,
 #       inside the DECLARED timeout; the same exit-1 hook without the field still passes
+#   [Q] unlink retires a hook's link: refuses while its file is still in the live root (repo when
+#       staged, current when delivered), removes the link and its cutover.tsv row (mtime kept) once
+#       it is gone, drops a row whose link was already removed by hand, re-runs as a no-op, and
+#       refuses a foreign link, a regular file and a path outside the hook dirs
 #
 # Run: bash tests/probes/probe-deploy-dhx-hooks.sh
 # SAFE_FOR_LIVE: yes   (fixture repo, HOME, CLAUDE_CONFIG_DIR and DHX_GUARDS_HOME all under one mktemp
@@ -37,7 +41,7 @@
 #                       pre-commit tier cannot reach the real index; the pre-swap probe's sandbox binds
 #                       / read-only)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes  (~12 deploys of a 3-hook fixture + 7 probes, ~60 s idle)
+# HERMETIC_TIER: yes  (~14 deploys of a 3-hook fixture + 7 probes, ~70 s idle)
 # SUITE_TIMEOUT: 360
 # CC-STDERR-EXEMPT: spawns no Claude Code child.
 set -uo pipefail
@@ -374,5 +378,50 @@ fc_run "[P6] hookSpecificOutput without hookEventName fails (CC rejects it)" bad
   'console.log(JSON.stringify({ hookSpecificOutput: { permissionDecision: "allow" } })); process.exit(0);'
 fc_run "[P7] a fail-closed guard exiting 3 on empty input fails" empty3 block 5 1 'exited 3 on empty input' \
   'process.exit(s === "" ? 3 : 0);'
+
+# [Q] -----------------------------------------------------------------------------------------
+echo "=== [Q] unlink a retired hook ==="
+# State on entry: staged again ([J] uncutover), the repo links back in place, trigger installed.
+for n in dhx-old.sh dhx-old2.sh; do
+  printf '#!/usr/bin/env bash\ncat >/dev/null 2>&1\nexit 0\n' > "$R/dhx/$n"; chmod +x "$R/dhx/$n"; ln -s "$R/dhx/$n" "$HD/$n"
+done
+g add dhx/dhx-old.sh dhx/dhx-old2.sh && g commit -q -m old
+D deploy --repo "$R" >/dev/null 2>&1; wait_for 150 deployed "$(main_sha)" || true
+ln -s "$R/dhx/dhx-gone.sh" "$HD/dhx-gone.sh"
+D unlink dhx/dhx-gone.sh >"$T/q1.out" 2>&1; ck 0 "$?" "[Q1] staged: unlink exits 0 on a repo link whose file is gone"
+[[ ! -e "$HD/dhx-gone.sh" && ! -L "$HD/dhx-gone.sh" ]] && ok "[Q2] and removes it" || bad "[Q2] staged link removed" "$(readlink "$HD/dhx-gone.sh")"
+D unlink dhx/dhx-old.sh >"$T/q3.out" 2>&1; ck 2 "$?" "[Q3] staged: refuses (rc 2) while the file is still in the repo"
+ck "$R/dhx/dhx-old.sh" "$(readlink "$HD/dhx-old.sh")" "[Q4] and leaves the link"
+D cutover --repo "$R" >"$T/q5.out" 2>&1; ck 0 "$?" "[Q5] fixture: cutover (records both old hooks)"
+D unlink dhx/dhx-old.sh >"$T/q6.out" 2>&1; ck 2 "$?" "[Q6] delivered: refuses (rc 2) while the file is still in current"
+if [[ "$(readlink "$HD/dhx-old.sh")" == "$S/current/dhx/dhx-old.sh" ]] && grep -q "^dhx-old.sh"$'\t' "$S/cutover.tsv"; then
+  ok "[Q7] and changes nothing (link and row kept)"; else bad "[Q7] refusal changed nothing" "$(readlink "$HD/dhx-old.sh")"; fi
+g rm -q dhx/dhx-old.sh dhx/dhx-old2.sh && g commit -q -m retire
+D deploy --repo "$R" >/dev/null 2>&1; wait_for 150 deployed "$(main_sha)" || true
+D check --repo "$R" >"$T/q8.out" 2>&1; ck 1 "$?" "[Q8] fixture: the retired hooks' links dangle and check faults"
+grep -qF "retired hook? clear it: bash $S/current/scripts/deploy-dhx-hooks.sh unlink dhx/dhx-old.sh" "$T/q8.out" \
+  && ok "[Q8b] and names the unlink that clears a dangling link" || bad "[Q8b] dangling hint" "$(grep -A4 '^links' "$T/q8.out" | head -c 400)"
+# dhx-old2.sh takes the shape that needed this verb: link removed by hand, its row left recorded.
+rm -f "$HD/dhx-old2.sh"
+D check --repo "$R" >"$T/q8c.out" 2>&1
+grep -qF "unlink dhx/dhx-old2.sh" "$T/q8c.out" && grep -qF "dhx-old2.sh -> <missing>" "$T/q8c.out" \
+  && ok "[Q8c] a recorded link removed by hand: check names the same unlink" || bad "[Q8c] missing hint" "$(grep -A4 '^links' "$T/q8c.out" | head -c 400)"
+touch -d @1000000000 "$S/cutover.tsv"; before=$(stat -c %Y "$S/cutover.tsv")
+grep -v -e "^dhx-old.sh"$'\t' -e "^dhx-old2.sh"$'\t' "$S/cutover.tsv" > "$T/q-want.tsv"
+D unlink dhx/dhx-old.sh >"$T/q9.out" 2>&1; ck 0 "$?" "[Q9] delivered: unlink exits 0 once the file is gone from current"
+[[ ! -e "$HD/dhx-old.sh" && ! -L "$HD/dhx-old.sh" ]] && ok "[Q10] the link is removed" || bad "[Q10] link removed" "$(readlink "$HD/dhx-old.sh")"
+D unlink dhx-old2.sh >"$T/q11.out" 2>&1; rc=$?
+ck "0 deploy-dhx-hooks: unlinked dhx-old2.sh — removed: cutover.tsv row" "$rc $(cat "$T/q11.out")" "[Q11] a bare name whose link is already gone: drops the row alone"
+cmp -s "$T/q-want.tsv" "$S/cutover.tsv" && ok "[Q12] cutover.tsv loses exactly those two rows, every other byte kept" \
+  || bad "[Q12] cutover.tsv rows" "$(diff "$T/q-want.tsv" "$S/cutover.tsv" | head -c 300)"
+ck "$before" "$(stat -c %Y "$S/cutover.tsv")" "[Q13] the record's mtime is carried over (check's cut-over date reads it)"
+D check --repo "$R" >"$T/q14.out" 2>&1 && ok "[Q14] check is clean again" || bad "[Q14] check is clean again" "$(grep -A2 '^links' "$T/q14.out" | head -c 300)"
+D unlink dhx/dhx-old.sh >"$T/q15.out" 2>&1; rc=$?
+[[ $rc -eq 0 ]] && grep -q 'nothing to do' "$T/q15.out" && ok "[Q15] a re-run exits 0 and says nothing to do" || bad "[Q15] re-run" "rc=$rc $(head -c 200 "$T/q15.out")"
+D unlink dhx/gsd-x.js >"$T/q16.out" 2>&1; rc=$?
+[[ $rc -eq 2 && "$(readlink "$HD/gsd-x.js")" == "$T/elsewhere/gsd-x.js" ]] && ok "[Q16] refuses a link that points elsewhere, and keeps it" || bad "[Q16] foreign link" "rc=$rc"
+D unlink dhx/regular.js >"$T/q17.out" 2>&1; rc=$?
+[[ $rc -eq 2 && -f "$HD/regular.js" && ! -L "$HD/regular.js" ]] && ok "[Q17] refuses a regular file, and keeps it" || bad "[Q17] regular file" "rc=$rc"
+D unlink scripts/x.sh >"$T/q18.out" 2>&1; ck 2 "$?" "[Q18] refuses a path outside dhx/ and the plugin hooks dir"
 
 finish

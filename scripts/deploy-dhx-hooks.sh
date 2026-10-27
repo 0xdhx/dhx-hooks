@@ -27,6 +27,9 @@
 #   uninstall-trigger   remove that link (only if it is ours).
 #   link <file>         link ~/.claude/hooks/<basename> for a NEW hook: through current once cut
 #                       over (the hook must be committed and deployed), else into the repo.
+#   unlink <file>       the inverse, for a RETIRED hook: remove ~/.claude/hooks/<basename> and its
+#                       cutover.tsv row. Refuses while <file> is still in current (else the repo),
+#                       and a link that is not <that root>/<file>. Safe to re-run.
 #   probe <dir>         run the pre-swap probe against any extracted tree; prints the verdict.
 #   Options: --repo <dir> (default: the stamp's repo for a deployed copy, else this checkout's
 #   primary). Env: DHX_GUARDS_HOME (state root), DHX_DEPLOY_PROBE_JOBS (parallel runs, default 6),
@@ -555,12 +558,13 @@ cmd_check() {
     fault "failure   $(sed -n 's/^sha=//p' "$DD_HOME/last-failure" | cut -c1-12) at $(sed -n 's/^at=//p' "$DD_HOME/last-failure"): $(sed -n 's/^reason=//p' "$DD_HOME/last-failure")"
   fi
   # Links.
-  local l t rel through=0 into_repo=() wrong=() name new row
+  local l t rel through=0 into_repo=() wrong=() retired=() name new row
   for l in "$HOOKS_DIR"/*; do
     [[ -L "$l" ]] || continue
     t=$(readlink "$l")
     case "$t" in
-      "$DD_HOME/current/"*) through=$((through + 1)); [[ -e "$l" ]] || wrong+=("${l##*/} -> $t (dangling)") ;;
+      "$DD_HOME/current/"*) through=$((through + 1))
+        [[ -e "$l" ]] || { wrong+=("${l##*/} -> $t (dangling)"); retired+=("${t#"$DD_HOME/current/"}"); } ;;
       "$REPO"/dhx/*|"$REPO"/dhx-plugin/plugins/dhx/hooks/*) into_repo+=("${l##*/}") ;;
     esac
   done
@@ -568,12 +572,15 @@ cmd_check() {
     while IFS= read -r row; do
       [[ -n "$row" ]] || continue
       dd_split_tab "$row"; name=${DD_F[0]} new=${DD_F[2]:-}
-      [[ "$(readlink "$HOOKS_DIR/$name" 2>/dev/null)" == "$new" ]] || wrong+=("$name -> $(readlink "$HOOKS_DIR/$name" 2>/dev/null || echo '<missing>') (recorded: $new)")
+      [[ "$(readlink "$HOOKS_DIR/$name" 2>/dev/null)" == "$new" ]] && continue
+      wrong+=("$name -> $(readlink "$HOOKS_DIR/$name" 2>/dev/null || echo '<missing>') (recorded: $new)")
+      [[ -e "$HOOKS_DIR/$name" || -L "$HOOKS_DIR/$name" ]] || retired+=("${new#"$DD_HOME/current/"}")
     done < "$DD_HOME/cutover.tsv"
     (( ${#into_repo[@]} )) && wrong+=("${into_repo[@]/%/ -> the repo working tree}")
     if (( ${#wrong[@]} )); then
       fault "links     ${#wrong[@]} not delivered through current:"
       for t in "${wrong[@]}"; do out+=("            $t"); done
+      for t in "${retired[@]}"; do out+=("            retired hook? clear it: bash $DD_HOME/current/scripts/deploy-dhx-hooks.sh unlink $t"); done
     else
       say "links     $through through current, none into the repo"
     fi
@@ -711,6 +718,50 @@ cmd_link() {
   echo "$TAG: $HOOKS_DIR/$name -> $target"
 }
 
+# Without this, a retired hook's link has no sanctioned exit once delivered: cutover.tsv is the
+# cutover snapshot (link never appends to it), and check faults on every recorded row whose link is
+# gone. The file must already be absent from the live root, so a hook whose file was kept on
+# purpose (an unregistered helper, a drain stub) keeps its link. The row is rewritten with the
+# record's mtime carried over, because check's "cut over <date>" line reads it.
+cmd_unlink() {
+  local f="${1:-}" rel name root l t row kept=() hit=0 tmp did=()
+  [[ -n "$f" ]] || die "unlink: name the retired hook file (e.g. dhx/dhx-old-guard.sh)"
+  resolve_repo
+  rel=${f#"$REPO"/}; rel=${rel#./}
+  [[ "$rel" == */* ]] || rel="dhx/$rel"
+  case "$rel" in dhx/*|dhx-plugin/plugins/dhx/hooks/*) ;; *) die "unlink: $rel is not under dhx/ or dhx-plugin/plugins/dhx/hooks/" ;; esac
+  name=${rel##*/} l="$HOOKS_DIR/${rel##*/}"
+  take_lock 900
+  if dd_active; then root="$DD_HOME/current"; else root="$REPO"; fi
+  [[ -e "$root/$rel" ]] && die "unlink: $rel is still in $root — commit its deletion to main first (the trigger deploys it)"
+  if [[ -L "$l" ]]; then
+    t=$(readlink "$l")
+    [[ "$t" == "$root/$rel" ]] || die "unlink: $l -> $t is not the link for $rel; not removing it"
+  elif [[ -e "$l" ]]; then
+    die "unlink: $l is not a symlink; not removing it"
+  fi
+  if [[ -L "$l" ]]; then rm -f "$l" || die "unlink: removing $l failed"; did+=("link"); fi
+  if dd_active; then
+    while IFS= read -r row; do
+      [[ -n "$row" ]] || continue
+      dd_split_tab "$row"
+      if [[ "${DD_F[0]}" == "$name" ]]; then hit=1; else kept+=("$row"); fi
+    done < "$DD_HOME/cutover.tsv"
+    if (( hit )); then
+      tmp="$DD_HOME/.cutover.tsv.$$"
+      { (( ${#kept[@]} == 0 )) || printf '%s\n' "${kept[@]}"; } > "$tmp" && touch -r "$DD_HOME/cutover.tsv" "$tmp" \
+        && mv -f "$tmp" "$DD_HOME/cutover.tsv" || { rm -f "$tmp"; die "unlink: cannot rewrite $DD_HOME/cutover.tsv (re-run once writable)"; }
+      did+=("cutover.tsv row")
+    fi
+  fi
+  if (( ${#did[@]} )); then
+    log "unlink $rel (${did[*]})"
+    echo "$TAG: unlinked $name — removed: ${did[*]}"
+  else
+    echo "$TAG: $name: no link and no cutover.tsv row; nothing to do"
+  fi
+}
+
 cmd_install_trigger() {
   while (( $# )); do
     case "$1" in --repo) REPO_OPT="${2:?}"; shift ;; *) die "install-trigger: unknown argument $1" ;; esac
@@ -754,8 +805,9 @@ case "$sub" in
   install-trigger)   cmd_install_trigger "$@" ;;
   uninstall-trigger) cmd_uninstall_trigger "$@" ;;
   link)              cmd_link "$@" ;;
+  unlink)            cmd_unlink "$@" ;;
   probe)             cmd_probe "$@" ;;
   _probe-one)        probe_one "$@" ;;
   ''|-h|--help|help) sed -n '2,/^# EXIT CODES/p' "$SELF" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
-  *)                 die "unknown subcommand '$sub' (deploy, check, rollback, cutover, uncutover, install-trigger, uninstall-trigger, link, probe)" ;;
+  *)                 die "unknown subcommand '$sub' (deploy, check, rollback, cutover, uncutover, install-trigger, uninstall-trigger, link, unlink, probe)" ;;
 esac
