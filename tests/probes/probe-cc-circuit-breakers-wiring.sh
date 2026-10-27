@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SUITE_TIMEOUT: 300  (128 cells: 136 s standalone at load ~72 on 32 cores, 2026-10-27, CC 2.1.309/310/312 installed;
+#                      the 101-cell suite before it took 63 s at the same load. Each synthetic cell runs the monitor,
+#                      four node lexes per build since check 7; 45 s the same hour at lighter load; red in the
+#                      hermetic tier under the 30 s default x4)
 # SAFE_FOR_LIVE: yes  (read-only grep of the in-repo dispatcher; behavioural cells run the
 #   monitor with CC_VERSIONS_DIR / CC_CB_BASELINE / CC_CB_CACHE_DIR pointed at a mktemp
 #   sandbox holding SYNTHETIC executables — never the live ~/.local/share/claude/versions/,
@@ -42,12 +46,22 @@
 #    its own: a failed check does not hide another's drift and nothing is cached (T39); --print
 #    prints nothing unless every check extracts (T40); a revised extractor re-judges a build an
 #    older one cached clean (T41).
+#    2026-10-27 (CC 2.1.312): the registry is read WHOLE — a flag between the two historic columns
+#    extracts as its own column where the pre-fix entry regex matches nothing (R1), an entry without
+#    bypassImmune is a member (R2), a pure flag reorder is no drift (R3), every unreadable member is
+#    EMPTY with its reason (R4), a spread's entries are members (R5) and copies that disagree drift
+#    (R6). The resolver is anchored on its own term, and its whole declaration and the override
+#    helper's are lines: a re-inlined helper, a changed mode test and a changed helper argument each
+#    drift on the unit lines with the term lines unchanged (T21, Z1, Z2). Check 7 lists the
+#    flag-table readers, the helper they call and the reducer's pick: a swapped or dropped pick, a
+#    redefined reader, a changed helper and a new same-named reader drift, a consistent rename does
+#    not, and an aliased reader import is EMPTY (K0-K7).
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
 #    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
 #    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06), the
 #    "cc-circuit-breakers monitor — 2.1.300 …" row (2026-10-14) and the 2026-10-14 forward-lexer
 #    row (check 6 bounded on tokens, scripts/lib/js-expr-bound.js) and the 2026-10-14
-#    never-skip / per-check row.
+#    never-skip / per-check row, and the "cc-circuit-breakers monitor — 2.1.312 …" row (2026-10-27).
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
 set -uo pipefail
 
@@ -100,10 +114,11 @@ mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-b
     [ -z "$helper" ] || printf '%s\n' "$helper"
     printf 'var Pse=`x`,Lur={%s,...{}};function EUe(e){return e.circuitBreaker!==void 0&&Lur[e.circuitBreaker]?.bypassImmune===!0}\n' "$reg"
     printf 'function inner(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let F=e.inputSchema.parse(n);v=await e.checkPermissions(F,r)}catch(F){}if(v?.behavior==="deny")return v;if(!Hzt(e)&&e.requiresUserInteraction?.())return{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};return null}\n'
-    printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=%s;if(v?.behavior==="ask"&&(cS(v.decisionReason)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra" "$site"
+    printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=%s;if(v?.behavior==="ask"&&(Ka(v.decisionReason,Oe?Gur:F2)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra" "$site"
     printf 'function grepBranch(e){return{behavior:"ask",message:`${e} reads a file`,decisionReason:{%s}}}\n' "$gen"
     printf '%s\n' "$callers"
     printf '%s\n' "$resolver"
+    printf '%s\n' "${READERS:-$READERS_NOW}"
     printf 'TRAILER%.0s' $(seq 1 40); printf '\n'
   } > "$p"
 }
@@ -113,8 +128,12 @@ mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-b
 # branch), the main path calls the outer reducer b3t with 5 arguments and the wrapper nOo
 # forwards its 4th argument as b3t's 6th with no caller passing it. Per copy: set=4 read=3.
 CALLERS_NOW='async function OP(e,n,r,s){try{}catch(S){if(w===void 0&&s?.crashIsObjection===!0)return{behavior:"ask"}}}async function k3t(e,n,r,w,s){if(s?.crashIsObjection===!0&&eC(e)===void 0)return{behavior:"ask"}}function hit(){if(h?.crashIsObjection===!0&&!V)return{behavior:"ask",decisionReason:{type:"other",reason:"permission_check_crashed"}}}async function A1(){if(await OP(i,r,{...s,toolUseId:h},{crashIsObjection:!0})!==null||!v())return S()}async function A2(){return await OP(r,{action:"reply",url:t,thread_id:n.id,text:""},i,{crashIsObjection:!0})===null}async function A3(){let S=await OP(t,s,{...n,toolUseId:g},{crashIsObjection:!0})}async function A4(){let O=await OP(e,n,WSe(s,[gi]),{crashIsObjection:!0})}function nOo(e,n,r,s){return b3t(e,n,r,void 0,_j,s)}async function main(){let Se=await b3t(e,n,B,S,be),Ce=Lbn(B.session,e.name);return nOo(B,h,K)}'
-# The 2.1.289 effective-mode resolver, verbatim but for its name: three bypass-exclusion terms.
-RESOLVER_NOW='function T0(e,n){let s=e?.mcpInfo?.serverName,r=s!==void 0?n.mcpPermissionModeOverrides?.[s]:void 0,i=n.mode==="bypassPermissions"||n.mode==="auto"||Tz(n.mode,n.isBypassPermissionsModeAvailable);if(r!==void 0&&i)return r;if(i&&(fu(e?.mcpInfo)||e?.excludedFromModeBypassAllow?.()===!0||hu(e?.mcpInfo)&&n.chromeClassifierFloorEnabled===!0))return n.canAutoClassifierRun===!0?"auto":"default";return n.mode}'
+# The 2.1.312 effective-mode resolver and the override helper it split out, verbatim: four
+# bypass-exclusion terms; the per-server override read now lives in `xns`, after the resolver.
+RESOLVER_NOW='function Lc(e,n){let r=xns(e,n),s=n.mode==="bypassPermissions"||n.mode==="auto"||lL(n.mode,n.isBypassPermissionsModeAvailable);if(typeof r==="string"&&s)return r;if(s&&(Gg(e?.mcpInfo)||Bie(e?.mcpInfo)||e?.excludedFromModeBypassAllow?.()===!0||Kg(e?.mcpInfo)&&n.chromeClassifierFloorEnabled===!0))return n.canAutoClassifierRun===!0?"auto":"default";return n.mode}function xns(e,n){let r=e?.mcpInfo?.serverName;return r!==void 0&&n.mcpPermissionModeOverrides!==void 0?$r(n.mcpPermissionModeOverrides,r):void 0}'
+# The 2.1.312 flag-table readers, verbatim but for the table's name: the category helper, the
+# bypass-immune reader and the new not-waivable one the reducer picks between (`Oe?Gur:F2`).
+READERS_NOW='function d(e){return[...e.circuitBreaker!==void 0?[e.circuitBreaker]:[],...e.also??[]]}function F2(e){return d(e).some((o)=>Lur[o]?.bypassImmune===!0)}function Gur(e){return d(e).some((o)=>{let s=Lur[o];return s?.bypassImmune===!0&&!s.waivableInBypass})}'
 REG6='dangerousRemoval:{bypassImmune:!0,classifierRouted:!0},backgroundOperator:{bypassImmune:!1,classifierRouted:!0},suspiciousWindowsPath:{bypassImmune:!1,classifierRouted:!0},isolatePeerMachines:{bypassImmune:!0,classifierRouted:!1},restrictedMode:{bypassImmune:!0,classifierRouted:!1},outsideReadsBlocked:{bypassImmune:!0,classifierRouted:!1}'
 GEN_OTHER='type:"other",reason:"Compound command contains cd",bashMissKind:"cd-compound-read"'
 # The bypass predicate. INLINE_PRED is the <= 2.1.296 shape as the synthetic reducer abridges it;
@@ -199,7 +218,9 @@ ck $? "T11 four-flag entries (2.1.269 shape): 7 of 7 keys extract, extra flags e
 # 2.1.270 carries the JS bundle twice in one executable (byte-identical, +178,229,248 bytes), so
 # every reducer anchor hits twice. Identical fingerprints must collapse to one, or the doubled
 # reducer block reads as a drift against a single-copy baseline.
-cat "$TMP/v/9.1.0" "$TMP/v/9.1.0" > "$TMP/v/9.1.1"; rm -f "$TMP/v/9.1.0"
+# The copies sit in separate modules (a NUL between them), as in the real executable; one module
+# declaring every function twice is not a bundle (check 7 refuses the duplicate declarations).
+{ cat "$TMP/v/9.1.0"; printf '\000'; cat "$TMP/v/9.1.0"; } > "$TMP/v/9.1.1"; rm -f "$TMP/v/9.1.0"
 out2=$(bash "$MON" --print "$TMP/v/9.1.1" 2>/dev/null); rc=$?
 [ $rc -eq 0 ] && [ "$(printf '%s\n' "$out2" | grep -c '^reducer ')" = "$(printf '%s\n' "$out" | grep -c '^reducer ')" ] \
   && [ "$(printf '%s\n' "$out2" | grep -v '^#')" = "$(printf '%s\n' "$out" | grep -v '^#')" ]
@@ -236,7 +257,7 @@ ck $? "T16 a NEW consumer reads the option: exit 1, read 3 -> 4 (rc=$rc)"
 rm -f "$TMP/v/9.0.1"
 
 mk "$TMP/armed" "$REG6" "$GEN_OTHER" '' "${CALLERS_NOW/b3t(e,n,B,S,be)/b3t(e,n,B,S,be,\{crashIsObjection:!0\})}"
-cat "$TMP/v/9.0.0" "$TMP/armed" > "$TMP/v/9.0.1"; rm -f "$TMP/armed"
+{ cat "$TMP/v/9.0.0"; printf '\000'; cat "$TMP/armed"; } > "$TMP/v/9.0.1"; rm -f "$TMP/armed"
 rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q 'callers crashIsObjection set=9/2 read=6/2' "$TMP/err"
 ck $? "T17 two bundle copies, only one armed: exit 1, uneven split emitted raw (rc=$rc)"
 rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
@@ -245,12 +266,12 @@ rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
 # reducer body, so T5 cannot see it; 2.1.292's hosted-desktop term was caught only because its
 # ask also landed in the reducer window. Registry, reducer and callers are untouched below.
 mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
-mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "${RESOLVER_NOW/fu(e?.mcpInfo)||/fu(e?.mcpInfo)||GJ(e?.mcpInfo)||}"
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "${RESOLVER_NOW/Gg(e?.mcpInfo)||/Gg(e?.mcpInfo)||GJ(e?.mcpInfo)||}"
 rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> resolver exclude _(_?.mcpInfo)' "$TMP/err"
 ck $? "T18 a NEW bypass-exclusion term in the resolver (2.1.292 shape): exit 1, diff names the term (rc=$rc)"
 rm -f "$TMP/v/9.0.1"
 
-RESOLVER_RENAMED=$(sed 's/function T0(/function eI(/; s/Tz(/T2(/; s/fu(/xu(/; s/hu(/Mu(/; s/\be?\./a?./g; s/\bn\./b./g; s/,n)/,b)/; s/(e,n)/(a,b)/' <<<"$RESOLVER_NOW")
+RESOLVER_RENAMED=$(sed 's/function Lc(/function eI(/; s/xns(/Qp(/g; s/lL(/T2(/; s/Gg(/xu(/; s/Bie(/Wn(/; s/Kg(/Mu(/; s/\$r(/Zt(/; s/\be?\./a?./g; s/\bn\./b./g; s/\be,n)/a,b)/g; s/(e,n)/(a,b)/g' <<<"$RESOLVER_NOW")
 [ "$RESOLVER_RENAMED" != "$RESOLVER_NOW" ]; ck $? "T19 fixture: the renamed resolver really differs from the current one"
 mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "$RESOLVER_RENAMED"
 rc=$(run --no-cache); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
@@ -268,14 +289,122 @@ rm -f "$TMP/v/9.0.1"
 # its discriminator, and the bypass predicate is its own line wherever it lives.
 RESOLVER_300='function $g(e,n){let r=e?.mcpInfo?.serverName,s=r!==void 0&&n.mcpPermissionModeOverrides!==void 0?ao(n.mcpPermissionModeOverrides,r):void 0,i=n.mode==="bypassPermissions"||n.mode==="auto"||CL(n.mode,n.isBypassPermissionsModeAvailable);if(typeof s==="string"&&i)return s;if(i&&(fu(e?.mcpInfo)||e?.excludedFromModeBypassAllow?.()===!0||hu(e?.mcpInfo)&&n.chromeClassifierFloorEnabled===!0))return n.canAutoClassifierRun===!0?"auto":"default";return n.mode}'
 STRAY_READ='function Mt(S){let C=S.toolPermissionContext.mcpPermissionModeOverrides,M=S.toolPermissionContext.mcpAskForTools??{};if(h&&(C||M))return S}'
-mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "$STRAY_READ$RESOLVER_300"
-rc=$(run --no-cache); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
-ck $? "T21 the 2.1.300 override-read shape, beside a stray read of the property: same terms, exit 0, silent (rc=$rc)"
+# 2.1.312 split the override read into its own helper after the resolver; the re-inlined shape
+# (2.1.300-2.1.310) has the same four terms, so only the whole-function `resolver unit` lines move.
+RESOLVER_INLINE4='function Lc(e,n){let t=e?.mcpInfo?.serverName,r=t!==void 0&&n.mcpPermissionModeOverrides!==void 0?$r(n.mcpPermissionModeOverrides,t):void 0,s=n.mode==="bypassPermissions"||n.mode==="auto"||lL(n.mode,n.isBypassPermissionsModeAvailable);if(typeof r==="string"&&s)return r;if(s&&(Gg(e?.mcpInfo)||Bie(e?.mcpInfo)||e?.excludedFromModeBypassAllow?.()===!0||Kg(e?.mcpInfo)&&n.chromeClassifierFloorEnabled===!0))return n.canAutoClassifierRun===!0?"auto":"default";return n.mode}'
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "$STRAY_READ$RESOLVER_INLINE4"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> resolver unit function _0(_1,_2){let _3=_1?.mcpInfo?.serverName' "$TMP/err" \
+  && ! grep -q '[<>] resolver exclude\|[<>] resolver answers' "$TMP/err"
+ck $? "T21 the override read re-inlined (2.1.300 shape) beside a stray read of the property: the same term lines, only the whole-function unit lines diff, exit 1 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "${RESOLVER_NOW/n.mode===\"auto\"||/}"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> resolver unit ' "$TMP/err" && ! grep -q '[<>] resolver exclude' "$TMP/err"
+ck $? "Z1 the resolver's mode test loses its auto arm, every exclusion term unchanged: a unit-line drift, exit 1 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "${RESOLVER_NOW/\$r(n.mcpPermissionModeOverrides,r)/\$r(n.mcpPermissionModeOverrides,e)}"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> resolver unit function _0(_1,_2){let _3=_1?.mcpInfo?.serverName;return' "$TMP/err"
+ck $? "Z2 the split override helper looks up a different argument: its unit line drifts, exit 1 (rc=$rc)"
 rm -f "$TMP/v/9.0.1"
 
 mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' "$STRAY_READ${RESOLVER_300/n.mode===\"bypassPermissions\"||/}"
 rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err"
 ck $? "T22 property read with no bypass test before the exclusion if(: not the resolver, exit 2 EMPTY EXTRACTION (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+# --- Registry, read whole (2026-10-27, CC 2.1.312). 2.1.312 put `waivableInBypass` between the
+# two flags the old regex needed side by side, in every entry, and the monitor went EMPTY.
+OLD_ENTRY_RE='[A-Za-z_$][A-Za-z0-9_$]*:\{bypassImmune:![01],classifierRouted:![01](,[A-Za-z_$][A-Za-z0-9_$]*:![01])*\}'
+REG7="${REG6//\{bypassImmune:!0,/\{bypassImmune:!0,waivableInBypass:!1,}"
+REG7="${REG7//\{bypassImmune:!1,/\{bypassImmune:!1,waivableInBypass:!1,}"
+REG7="${REG7/dangerousRemoval:\{bypassImmune:!0,waivableInBypass:!1,/dangerousRemoval:\{bypassImmune:!0,waivableInBypass:!0,}"
+mk "$TMP/v/9.0.0" "$REG7" "$GEN_OTHER"
+out=$(bash "$MON" --print "$TMP/v/9.0.0" 2>"$TMP/err"); rc=$?
+n_old=$(printf '%s' "$REG7" | grep -oE "$OLD_ENTRY_RE" | wc -l)
+[ "$rc" = 0 ] && [ "$(grep -c '^registry ' <<<"$out")" = 6 ] && [ "$n_old" = 0 ] \
+  && grep -qx 'registry dangerousRemoval bypassImmune=1 classifierRouted=1 waivableInBypass=1' <<<"$out" \
+  && grep -qx 'registry backgroundOperator bypassImmune=0 classifierRouted=1 waivableInBypass=0' <<<"$out"
+ck $? "R1 a flag BETWEEN the two historic columns (2.1.312 shape): 6 of 6 keys extract, the new flag its own column; the pre-fix entry regex matches $n_old of them (rc=$rc)"
+BASE7="$TMP/base7.txt"; printf '%s\n' "$out" > "$BASE7"
+run7() { CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$BASE7" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?; }
+
+mk "$TMP/v/9.0.1" "$REG7,newCategory:{classifierRouted:!0}" "$GEN_OTHER"
+rc=$(run7); [ "$rc" = 1 ] && grep -qF '> registry newCategory bypassImmune=- classifierRouted=1' "$TMP/err"
+ck $? "R2 a new entry WITHOUT bypassImmune is still a member: a drift naming it, exit 1 (a bypassImmune-token count would have missed it) (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "${REG7/backgroundOperator:\{bypassImmune:!1,waivableInBypass:!1,classifierRouted:!0/backgroundOperator:\{classifierRouted:!0,waivableInBypass:!1,bypassImmune:!1}" "$GEN_OTHER"
+grep -qF 'backgroundOperator:{classifierRouted:!0,waivableInBypass:!1,bypassImmune:!1}' "$TMP/v/9.0.1"; ck $? "R3 fixture: the reordered entry is in the build"
+rc=$(run7); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "R3 the flags of one entry reordered, every value the same: no drift, exit 0 (flag order is not monitored; the table is read by key only) (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+for bad in 'nested:{bypassImmune:!0,sub:{a:!0}}' '[k]:{bypassImmune:!0}' 'dangerousRemoval:{bypassImmune:!1,classifierRouted:!1}' 'odd:{bypassImmune:x}' 'dup:{bypassImmune:!0,bypassImmune:!1}' '"quoted-key":{bypassImmune:!0}' '...Ve'; do
+  mk "$TMP/v/9.0.1" "$REG7,$bad" "$GEN_OTHER"
+  rc=$(run7); [ "$rc" = 2 ] && grep -q 'registry unreadable: ' "$TMP/err" && grep -q '(check: registry' "$TMP/err"
+  ck $? "R4 an unreadable member ($bad): EMPTY, exit 2, the reason named — never a shorter registry (rc=$rc)"
+  rm -f "$TMP/v/9.0.1"
+done
+
+mk "$TMP/v/9.0.1" "$REG7,...{spreadKey:{bypassImmune:!0,classifierRouted:!0,waivableInBypass:!1}}" "$GEN_OTHER"
+rc=$(run7); [ "$rc" = 1 ] && grep -qF '> registry spreadKey bypassImmune=1 classifierRouted=1 waivableInBypass=0' "$TMP/err"
+ck $? "R5 a NON-empty spread of flat entries: its entries are members, a drift naming them, exit 1 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/c1" "$REG7" "$GEN_OTHER"; mk "$TMP/c2" "${REG7/restrictedMode:\{bypassImmune:!0/restrictedMode:\{bypassImmune:!1}" "$GEN_OTHER"
+{ cat "$TMP/c1"; printf '\000'; cat "$TMP/c2"; } > "$TMP/v/9.0.1"; rm -f "$TMP/c1" "$TMP/c2"
+rc=$(run7); [ "$rc" = 1 ] && grep -qF '> registry restrictedMode bypassImmune=0' "$TMP/err"
+ck $? "R6 two bundle copies whose tables disagree: both print, a drift, exit 1 — the first copy is not trusted alone (rc=$rc)"
+rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
+
+# --- Check 7, flag-table readers (2026-10-27, CC 2.1.312). The reducer picks a reader by a ternary
+# on minified names; a redefined reader, a changed helper and a swapped pick must each drift.
+mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
+out=$(bash "$MON" --print "$TMP/v/9.0.0" 2>/dev/null); rc=$?
+hF2=$(sed -n 's/^readers read \([0-9a-f]*\) function _0(_1){return _2(_1).some((_3)=>_4\[_3\]?.bypassImmune===!0)}$/\1/p' <<<"$out")
+hGur=$(sed -n 's/^readers read \([0-9a-f]*\) .*!_4.waivableInBypass})}$/\1/p' <<<"$out")
+[ "$rc" = 0 ] && [ -n "$hF2" ] && [ -n "$hGur" ] && grep -qx "readers selects $hGur $hF2" <<<"$out" \
+  && grep -q '^readers call [0-9a-f]* function _0(_1){return\[\.\.\._1\.circuitBreaker' <<<"$out"
+ck $? "K0 the synthetic build's readers, their category helper, and the reducer's pick (Gur, then F2) are in the snapshot (rc=$rc)"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"; sed -i 's/Oe?Gur:F2/Oe?F2:Gur/' "$TMP/v/9.0.1"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -qF "> readers selects $hF2 $hGur" "$TMP/err" && ! grep -q '[<>] readers read' "$TMP/err"
+ck $? "K1 the reducer's two readers SWAPPED, every declaration unchanged: a drift on the selection line alone, exit 1 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"; sed -i 's/Oe?Gur:F2/Gur/' "$TMP/v/9.0.1"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -qF "> readers selects $hGur" "$TMP/err"
+ck $? "K2 the reducer drops a reader from its pick: a drift, exit 1 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"; sed -i 's/&&!s\.waivableInBypass})/\&\&s.waivableInBypass})/' "$TMP/v/9.0.1"
+grep -qF '&&s.waivableInBypass})' "$TMP/v/9.0.1"; ck $? "K3 fixture: the second reader's negation is gone"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> readers read [0-9a-f]* .*&&_4.waivableInBypass})}' "$TMP/err"
+ck $? "K3 a reader REDEFINED (its waivable test inverted), its name and the reducer unchanged: a drift, exit 1 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"; sed -i 's/\.\.\.e\.also??\[\]\]/...(e.also??[]).slice(1)]/' "$TMP/v/9.0.1"
+grep -qF '(e.also??[]).slice(1)' "$TMP/v/9.0.1"; ck $? "K4 fixture: the category helper drops the first extra category"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> readers call ' "$TMP/err"
+ck $? "K4 the helper every reader calls changes, no reader declaration does: a drift, exit 1 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"; sed -i 's/\bF2\b/Qz/g; s/\bGur\b/Hk7/g; s/\bd(e)/Wq(e)/g; s/function d(/function Wq(/' "$TMP/v/9.0.1"
+grep -qF 'Oe?Hk7:Qz' "$TMP/v/9.0.1"; ck $? "K5 fixture: every reader and the helper renamed"
+rc=$(run --no-cache); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "K5 a consistent minifier rename of the readers, the helper and the pick: no drift, exit 0 (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"; sed -i '1s/^/import{F2 as Zx}from".\/t.js";/' "$TMP/v/9.0.1"
+rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'imported under an alias' "$TMP/err"
+ck $? "K6 a reader imported under an alias in the reducer's module: EMPTY, exit 2 — an aliased pick would drop out unseen (rc=$rc)"
+rm -f "$TMP/v/9.0.1"
+
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER" '' '' '' '' ; printf '\000%s\n' 'function F2(e){return e?.bypassImmune===!1}' >> "$TMP/v/9.0.1"
+[ "$(grep -c 'function F2(' "$TMP/v/9.0.1")" = 2 ]; ck $? "K7 fixture: a second module declares a different reader named F2"
+rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q '> readers read ' "$TMP/err"
+ck $? "K7 a new reader in another module, sharing a reader's minified name: a drift (new reader line), exit 1 (rc=$rc)"
 rm -f "$TMP/v/9.0.1"
 
 # helper_build <path> <helper body with @P@ for the 2.1.300 predicate> — a build whose helper `het`
@@ -533,7 +662,7 @@ fi
 # --- The extractor's own revision is part of the clean-verdict cache name, and the helper's
 # answer is checked whole. Both need a private copy of the monitor and its lib.
 mkdir -p "$TMP/tree/scripts/lib" "$TMP/rv" "$TMP/rcache"
-cp "$MON" "$TMP/tree/scripts/"; cp "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$TMP/tree/scripts/lib/"
+cp "$MON" "$TMP/tree/scripts/"; cp "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$TMP/tree/scripts/lib/"
 TMON="$TMP/tree/scripts/verify-cc-circuit-breakers.sh"
 cp "$TMP/v/9.0.0" "$TMP/rv/9.0.0"
 CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" 2>/dev/null; r1=$?
@@ -549,9 +678,9 @@ REVLINE=$(grep '^EXTRACTOR_REV=' "$MON"); k=0; n=0
 while IFS= read -r dep; do
   n=$((n + 1)); rel=${dep#"$REPO"/}
   case "$REVLINE" in *"\$REPO/$rel\""*) ;; *) k=1; echo "     not in EXTRACTOR_REV: $rel" ;; esac
-done < <(node "$REPO/scripts/lib/js-expr-bound.js" --deps)
-[ "$n" -ge 2 ]; [ $? -eq 0 ] && [ $k -eq 0 ]
-ck $? "T41c every file js-expr-bound.js loads (--deps: $n) is in the monitor's EXTRACTOR_REV hash"
+done < <({ node "$REPO/scripts/lib/js-expr-bound.js" --deps; node "$REPO/scripts/lib/cb-readers.js" --deps; } | sort -u)
+[ "$n" -ge 3 ]; [ $? -eq 0 ] && [ $k -eq 0 ]
+ck $? "T41c every file js-expr-bound.js or cb-readers.js loads (--deps: $n) is in the monitor's EXTRACTOR_REV hash"
 helper_build "$TMP/rv/9.0.1" 'return @P@'
 printf '\000%s\n' 'function second(B,e){return B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0}' >> "$TMP/rv/9.0.1"
 rm -f "$TMP/rv/9.0.0"

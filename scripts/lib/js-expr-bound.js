@@ -411,6 +411,13 @@ function bound(src, aStart, aEnd, complete, unit) {
   // stops at (`,` `=` `${` an object literal) are inside it. Identifiers are numbered by first
   // appearance within the unit (scripts/lib/ident-numbering.js), not erased.
   if (!expr.includes(unit.require)) return { fail: `the cut holds no ${unit.require}` };
+  return declUnit(T, src, a);
+}
+
+// The whole function DECLARATION holding token a, identifiers numbered: `{ unit, name, kw, end }`
+// (name: the declared identifier; kw..end: its token span), or `{ fail }`. Shared by --unit above
+// and scripts/lib/cb-readers.js (check 7), so both fingerprint a declaration the same way.
+function declUnit(T, src, a) {
   let f = T.par[a];
   while (f >= 0 && !(T.own[f] >= 0 && T.val(f) === '{' && T.val(T.own[f]) === 'function' && !T.fx[T.own[f]])) f = T.par[f];
   if (f < 0) return { fail: 'the predicate sits in no function declaration' };
@@ -453,7 +460,7 @@ function bound(src, aStart, aEnd, complete, unit) {
   return { unit: text(T, src, start, end, (name, i) => {
     const k = nameKind(i);
     return k === 'key' ? name : k === 'short' ? `${name}:${num(name)}` : num(name);
-  }) };
+  }), name: T.tt[kw + 1] === T_IDENT ? T.val(kw + 1) : '', kw, end };
 }
 
 // Tokens first..last as text: the source between tokens kept but for line breaks, identifiers
@@ -496,4 +503,4 @@ function main() {
 }
 
 if (require.main === module) main();
-else module.exports = { lex, bound };
+else module.exports = { lex, bound, declUnit, readRegion, T_IDENT, T_KW, T_PROP, T_PUNCT, T_STR };

@@ -1,13 +1,13 @@
-# baseline-build: 2.1.309
-registry dangerousRemoval bypassImmune=1 classifierRouted=1 autoModeDeny=1 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
-registry backgroundOperator bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
-registry suspiciousWindowsPath bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
-registry isolatePeerMachines bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
-registry restrictedMode bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
-registry outsideReadsBlocked bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0
-registry claudeSettingsFile bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=1 localProjectionOnly=0 servedUnplaceable=0
-registry internalHardDeny bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=1
-registry unfinishedCheck bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=1 localProjectionOnly=0 servedUnplaceable=0
+# baseline-build: 2.1.312
+registry dangerousRemoval bypassImmune=1 classifierRouted=1 autoModeDeny=1 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=1
+registry backgroundOperator bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
+registry suspiciousWindowsPath bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
+registry isolatePeerMachines bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
+registry restrictedMode bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
+registry outsideReadsBlocked bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
+registry claudeSettingsFile bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=1 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
+registry internalHardDeny bypassImmune=0 classifierRouted=0 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=1 waivableInBypass=0
+registry unfinishedCheck bypassImmune=1 classifierRouted=0 autoModeDeny=0 hostPersonOnly=1 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
 reducer .behavior
 reducer "deny"
 reducer .behavior
@@ -60,6 +60,12 @@ reducer "ask"
 reducer .name
 reducer .behavior
 reducer "ask"
+reducer "bypassPermissions"
+reducer .hookAskFloor
+reducer "PermissionRequest"
+reducer "none"
+reducer .behavior
+reducer "ask"
 reducer .decisionReason
 reducer .behavior
 reducer "ask"
@@ -72,6 +78,10 @@ reducer .type
 reducer "sandboxOverride"
 reducer .name
 reducer .name
+reducer .hookAskFloor
+reducer .behavior
+reducer "ask"
+reducer .standsInUnderHookAsk
 reducer .behavior
 reducer "ask"
 reducer .decisionReason
@@ -79,11 +89,25 @@ reducer .decisionReason
 reducer .type
 reducer "sandboxOverride"
 reducer .decisionReason
+reducer .decisionReason
+reducer "permission_bypass_removal_prompt_waived"
 callers crashIsObjection set=11 read=3
 resolver exclude _(_?.mcpInfo)
 resolver exclude _(_?.mcpInfo)
 resolver exclude _?.excludedFromModeBypassAllow?.()===!0
 resolver exclude _(_?.mcpInfo)&&_.chromeClassifierFloorEnabled===!0
 resolver answers _.canAutoClassifierRun===!0?"auto":"default"
+resolver unit function _0(_1,_2){let _3=_4(_1,_2),_5=_2.mode==="bypassPermissions"||_2.mode==="auto"||_6(_2.mode,_2.isBypassPermissionsModeAvailable);if(typeof _3==="string"&&_5)return _3;if(_5&&(_7(_1?.mcpInfo)||_8(_1?.mcpInfo)||_1?.excludedFromModeBypassAllow?.()===!0||_9(_1?.mcpInfo)&&_2.chromeClassifierFloorEnabled===!0))return _2.canAutoClassifierRun===!0?"auto":"default";return _2.mode}
+resolver unit function _0(_1,_2){let _3=_1?.mcpInfo?.serverName;return _3!==void 0&&_2.mcpPermissionModeOverrides!==void 0?_4(_2.mcpPermissionModeOverrides,_3):void 0}
 bypass function _0(_1,_2,_3,_4){return(_4==="bypassPermissions"||_5(_4,_3.isBypassPermissionsModeAvailable)&&_2.forRemoteExecution!==!0)&&_1.excludedFromModeBypassAllow?.()!==!0&&!_6(_1.name)}
+readers read 09937c19 function _0(_1){return _2(_1).some((_3)=>_4[_3]?.bypassImmune===!0)}
+readers read 75fe799f function _0(_1){return _2(_1).some((_3)=>{let _4=_5[_3];return _4?.bypassImmune===!0&&!_4.waivableInBypass})}
+readers read 213c3883 function _0(_1){return _2(_1).some((_3)=>_4[_3]?.servedUnplaceable===!0)}
+readers read 5251ee07 function _0(_1){return _1.circuitBreaker!==void 0&&_2[_1.circuitBreaker]?.classifierRouted===!0}
+readers read d3d64871 function _0(_1){return(_1.also??[]).some((_2)=>{let _3=_4[_2];return _3?.bypassImmune===!0&&!_3.classifierRouted})}
+readers read b95867e9 function _0(_1){return _1.circuitBreaker!==void 0&&_2[_1.circuitBreaker]?.autoModeDeny===!0}
+readers read a135df57 function _0(_1){return _2(_1).some((_3)=>_4[_3]?.hostPersonOnly===!0)}
+readers read 95bc43c6 function _0(_1){return _2(_1).some((_3)=>_4[_3]?.localProjectionOnly===!0)}
+readers call d59a506b function _0(_1){return[..._1.circuitBreaker!==void 0?[_1.circuitBreaker]:[],..._1.also??[]]}
+readers selects 75fe799f 09937c19 09937c19
 generic other

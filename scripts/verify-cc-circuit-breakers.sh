@@ -10,13 +10,14 @@
 # workaround that arc produced (retired 2026-09-04 — docs/decisions.md row of that date).
 #
 # WHAT IT CHECKS, per installed executable under ~/.local/share/claude/versions/:
-#   1. REGISTRY — every `<key>:{bypassImmune:!X,classifierRouted:!Y[,<flag>:!Z ...]}` entry of
-#      the registry object, parsed to the object's STRUCTURAL TERMINATOR (brace walk), never a
-#      byte window: new entries are precisely the event being monitored, and a window truncates
-#      the tail. Flags after the two fixed columns (2.1.269 added `hostPersonOnly` and
-#      `localProjectionOnly` to every entry) are emitted as trailing `<flag>=<bit>` columns, so
-#      the full key -> flags map is compared and a renamed key, a flipped flag, a new flag or a
-#      new key all surface — a name-grep for one tag would miss most of those.
+#   1. REGISTRY — every member of the registry object, in every bundle copy, parsed to the
+#      object's STRUCTURAL TERMINATOR (brace walk), never a byte window: new entries are precisely
+#      the event being monitored, and a window truncates the tail. Each entry is read WHOLE, so its
+#      flags may come in any order (2.1.312 put `waivableInBypass` between the two historic columns
+#      and the old adjacent-pair regex matched nothing): `bypassImmune` and `classifierRouted`
+#      first, every other flag after them sorted by name. A renamed key, a flipped flag, a new flag
+#      or a new key all surface; a member it cannot read is EMPTY, never a shorter table. The order
+#      of flags inside one entry is not monitored — the bundle reads the table by key only.
 #   2. REDUCER — the ordered sequence of string literals and property names inside the
 #      permission reducer from `checkPermissions(` to the bypass-mode
 #      `return{behavior:"allow",updatedInput:` — the early-ask categories and their order.
@@ -48,10 +49,10 @@
 #      reducer: 2.1.285 added `excludedFromModeBypassAllow` (Claude in Chrome) and 2.1.292 added
 #      a hosted-desktop MCP term; the 2.1.292 one surfaced only because its ask also landed in
 #      the reducer window. One identifier-free line per term (`resolver exclude _(_?.mcpInfo)`),
-#      plus the answer expression, anchored on the property access `.mcpPermissionModeOverrides`
-#      and accepted only where the session's `"bypassPermissions"` test sits between that anchor
-#      and the exclusion `if(`. 2.1.300 rewrote the override read from `?.[s]` to
-#      `!==void 0?<f>(n.mcpPermissionModeOverrides,r)`, which the old `?.[` anchor never matched.
+#      plus the answer expression, and the WHOLE resolver and override-helper declarations,
+#      identifiers numbered. Anchored on the disjunction's own term `?.excludedFromModeBypassAllow
+#      ?.()===!0` since 2026-10-27: the earlier anchor, the `.mcpPermissionModeOverrides` read, was
+#      rewritten in 2.1.300 and moved into a helper after the resolver in 2.1.312.
 #   6. BYPASS HELPER — the function that decides "this call is under bypass", whose truth takes
 #      the reducer to its bypass-mode allow return. Through 2.1.296 the predicate sat inline in the
 #      reducer, so check 2 fingerprinted it; 2.1.300 moved it into a one-statement helper the
@@ -77,17 +78,23 @@
 #      build EMPTY, even beside a good site. The lexer is never trusted to call an occurrence
 #      harmless (NEVER SKIP, 2026-10-14).
 #
+#   7. READERS — every function declaration that reads a registry flag, the module functions
+#      those readers call, and which readers the permission reducer references, in order
+#      (scripts/lib/cb-readers.js). 2.1.312 gave the reducer a choice of two readers by a ternary
+#      on minified names; a redefined reader, a changed helper or a swapped pick changes none of
+#      checks 1-6 and is a drift here.
+#
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
-# byte-identical, so every literal anchor hits twice; the registry reads the first hit, the
-# reducer collapses identical fingerprints and the caller counts are taken per copy, so a doubled
-# bundle is not a drift.
+# byte-identical, so every literal anchor hits twice; the registry, reducer, resolver, bypass and
+# reader checks collapse identical copies and print copies that disagree, and the caller counts are
+# taken per copy, so a doubled bundle is not a drift and a copy that differs is.
 #
 # FAIL CLOSED. An empty extraction is exit 2, never a pass: the shape of this repo's `find`
 # false-clean trap (docs/troubleshooting.md) is exactly an anchor that stops matching while the
 # loop prints nothing and reads green. The anchors are stable literals (real flag names, real
 # property names, the `bypassImmune:` token), never minified identifiers.
 #
-# EVERY CHECK REPORTS ON ITS OWN. All six checks run whichever failed first; a failed check is
+# EVERY CHECK REPORTS ON ITS OWN. All seven checks run whichever failed first; a failed check is
 # EMPTY (exit 2, the check named) while the checks that completed are still compared against
 # their own baseline lines, so a drift elsewhere is shown, not hidden behind EMPTY. That matters
 # because recovering from EMPTY means regenerating the baseline, which would otherwise swallow
@@ -102,8 +109,8 @@
 #
 # CACHE. A clean verdict is cached per executable identity (name + size + mtime, with the
 # sha256 recorded inside the cache file) AND per extractor revision (a hash of this script,
-# scripts/lib/js-expr-bound.js and scripts/lib/ident-numbering.js — every file the lib loads, which
-# the probe checks against `js-expr-bound.js --deps`), so a fixed extractor re-judges builds an older one passed, and
+# scripts/lib/js-expr-bound.js, scripts/lib/ident-numbering.js and scripts/lib/cb-readers.js — every
+# file the libs load, which the probe checks against both libs' `--deps`), so a fixed extractor re-judges builds an older one passed, and
 # repeat session starts cost one `stat` per build. An EMPTY build is never cached.
 # A drift is never cached — it re-reports every session until the baseline is updated.
 #
@@ -111,7 +118,8 @@
 #   bash scripts/verify-cc-circuit-breakers.sh                 # check every installed build
 #   bash scripts/verify-cc-circuit-breakers.sh --print <exe>   # emit the snapshot for a build
 #   bash scripts/verify-cc-circuit-breakers.sh --no-cache      # force re-extraction
-# Baseline: config/cc-circuit-breakers.txt (regenerate with --print after a REVIEWED drift).
+# Baseline: config/cc-circuit-breakers.txt (regenerate with --print after a REVIEWED drift, into a
+# temporary file moved over the baseline only on success — a bare `> config/…` empties it first).
 #
 # Override seams (probes): CC_VERSIONS_DIR, CC_CB_BASELINE, CC_CB_CACHE_DIR.
 #
@@ -132,14 +140,14 @@ TAG="[cc-circuit-breakers]"
 # the numbering helper the lexer loads must re-judge builds an older extractor passed, so the
 # revision is part of the cache name. The files are named here, not read from `--deps`, so a cached
 # session start spawns no node; the probe fails if `--deps` ever names a file this list lacks.
-EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" 2>/dev/null | sha256sum | cut -c1-12)
+EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" 2>/dev/null | sha256sum | cut -c1-12)
 
 MODE=check; NO_CACHE=0; PRINT_TARGET=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) MODE=print; PRINT_TARGET="${2:-}"; shift ;;
     --no-cache) NO_CACHE=1 ;;
-    -h|--help) sed -n '2,122p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -uo pipefail/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "$TAG unknown argument: $1" >&2; exit 3 ;;
   esac
   shift
@@ -155,53 +163,105 @@ seek() {  # seek <file> <offset> <len>  (offset 0-based; nulls stripped)
 }
 
 # --- 1. registry -----------------------------------------------------------------------------
-# Anchor on the first `bypassImmune:` token (a real property name), back up to the `{` that
-# opens the enclosing object, then brace-walk forward to its terminator.
+# Anchor on every `bypassImmune:!` token (a real property name, in any position inside an entry),
+# back up to the `={` that opens the enclosing object literal, brace-walk forward to its
+# terminator, and read the object WHOLE. A bundle copy holds one table, so every later token
+# inside an object already read is skipped; each copy's table is read, and copies that disagree
+# both print (that is a drift, never a choice).
+#
+# Every top-level member is accounted for (2026-10-27, CC 2.1.312): a flat `<key>:{<flag>:!<bit>,…}`
+# entry, an empty spread `...{}` (every build since 2.1.300 ends the table with two), or a spread
+# of flat entries. Anything else — a nested value, a computed or quoted key, a duplicate key or
+# flag, a value other than `!0`/`!1`, a string anywhere in the table, an unclosed table — makes
+# the check EMPTY with the reason on stderr, never a silently shorter registry. The pre-2.1.312
+# regex matched `bypassImmune` and `classifierRouted` side by side and skipped what it could not
+# match; 2.1.312 put `waivableInBypass` between them in every entry and it matched nothing.
+#
+# Line shape: `registry <key> bypassImmune=<b> classifierRouted=<b>` (`-` when the flag is
+# absent), then every other flag sorted by name. Entry order is the table's own. A new flag is a
+# new column, a flipped or renamed one a changed line, a new key a new line. The ORDER of flags
+# inside one entry is deliberately not monitored: the 2.1.312 bundle reads the table only by key
+# (`Object.hasOwn(<t>,r)`, `<t>[o]?.<flag>`, one export alias) and never enumerates it, so a pure
+# reorder changes nothing the program does (measured 2026-10-27; re-check if a build iterates it).
 extract_registry() {
-  local exe=$1 off chunk
-  off=$(first_offset '{bypassImmune:!' "$exe")
-  [ -n "$off" ] || return 1
-  # Registry keys are short; 400 bytes before the first entry is ample to find the `={`.
-  chunk=$(seek "$exe" $((off - 400)) 4400)
-  printf '%s' "$chunk" | awk '
-    { buf = buf $0 }
-    END {
-      # The registry object opens at the last "={" before the first bypassImmune token.
-      t = index(buf, "{bypassImmune:!"); if (!t) exit 1
-      head = substr(buf, 1, t - 1)
-      start = 0
-      while ((p = index(head, "={")) > 0) { start += p + 1; head = substr(head, p + 2) }
-      if (!start) exit 1
-      body = substr(buf, start)                  # begins at the opening brace of the literal
-      depth = 0; end = 0
-      for (i = 1; i <= length(body); i++) {
-        c = substr(body, i, 1)
-        if (c == "{") depth++
-        else if (c == "}") { depth--; if (depth == 0) { end = i; break } }
-      }
-      if (!end) exit 1
-      obj = substr(body, 1, end)
-      # One line per entry, in source order.
-      # An entry is `<key>:{bypassImmune:!X,classifierRouted:!Y[,<flag>:!Z ...]}` — 2.1.269
-      # widened every entry with `hostPersonOnly` and `localProjectionOnly`, so the match runs
-      # from the two anchor flags to the closing `}` of that entry, and any further `<name>:!<bit>` flags
-      # are emitted after the two fixed columns (absent on builds that lack them). A new flag,
-      # a flipped flag, a renamed key and a new key therefore all surface as a line diff.
-      while (match(obj, /[A-Za-z_$][A-Za-z0-9_$]*:\{bypassImmune:![01],classifierRouted:![01](,[A-Za-z_$][A-Za-z0-9_$]*:![01])*\}/)) {
-        e = substr(obj, RSTART, RLENGTH); obj = substr(obj, RSTART + RLENGTH)
-        key = e; sub(/:.*/, "", key)
-        bi = (e ~ /bypassImmune:!0/) ? 1 : 0
-        cr = (e ~ /classifierRouted:!0/) ? 1 : 0
-        line = sprintf("registry %s bypassImmune=%d classifierRouted=%d", key, bi, cr)
-        rest = e; sub(/^[^{]*\{bypassImmune:![01],classifierRouted:![01]/, "", rest); sub(/\}$/, "", rest)
-        while (match(rest, /[A-Za-z_$][A-Za-z0-9_$]*:![01]/)) {
-          f = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
-          fname = f; sub(/:.*/, "", fname)
-          line = line sprintf(" %s=%d", fname, (f ~ /!0$/) ? 1 : 0)
+  local exe=$1 off next=0 chunk out seen="" found=0 base
+  for off in $(command grep -aob -- 'bypassImmune:!' "$exe" 2>/dev/null | cut -d: -f1); do
+    [ "$off" -lt "$next" ] && continue
+    base=$((off - 400)); [ "$base" -lt 0 ] && base=0
+    chunk=$(seek "$exe" "$base" 8400)
+    out=$(printf '%s' "$chunk" | awk -v at=$((off - base + 1)) -v tag="[cc-circuit-breakers]" '
+      function fail(why) { printf "%s registry unreadable: %s\n", tag, why > "/dev/stderr"; bad = 1; exit 1 }
+      # Split s at top-level commas into parts[1..n]; returns n, or -1 on unbalanced brackets.
+      function split_top(s, parts,   i, c, d, cur, n) {
+        d = 0; cur = ""; n = 0
+        for (i = 1; i <= length(s); i++) {
+          c = substr(s, i, 1)
+          if (c == "{" || c == "(" || c == "[") d++
+          else if (c == "}" || c == ")" || c == "]") { d--; if (d < 0) return -1 }
+          if (c == "," && d == 0) { parts[++n] = cur; cur = ""; continue }
+          cur = cur c
         }
-        print line
+        if (d != 0) return -1
+        if (cur != "") parts[++n] = cur
+        return n
       }
-    }'
+      function entry(m,   key, body, n, kv, j, f, fname, val, fl, names, k, a, b, v, line) {
+        if (m !~ /^[A-Za-z_$][A-Za-z0-9_$]*:\{[^{}]*\}$/) fail("member is not a flat <key>:{...} entry: " substr(m, 1, 80))
+        key = m; sub(/:.*/, "", key)
+        if (key in keys) fail("duplicate key " key)
+        keys[key] = 1
+        body = m; sub(/^[^{]*\{/, "", body); sub(/\}$/, "", body)
+        n = split(body, kv, ","); k = 0
+        for (j = 1; j <= n; j++) {
+          f = kv[j]
+          if (f !~ /^[A-Za-z_$][A-Za-z0-9_$]*:![01]$/) fail(key ": flag is not <name>:!0 or !1: " f)
+          fname = f; sub(/:.*/, "", fname); val = (f ~ /!0$/) ? 1 : 0
+          if (fname in fl) fail(key ": duplicate flag " fname)
+          fl[fname] = val
+          if (fname != "bypassImmune" && fname != "classifierRouted") names[++k] = fname
+        }
+        for (a = 2; a <= k; a++) { v = names[a]; for (b = a - 1; b >= 1 && names[b] > v; b--) names[b + 1] = names[b]; names[b + 1] = v }
+        line = sprintf("registry %s bypassImmune=%s classifierRouted=%s", key,
+          ("bypassImmune" in fl) ? fl["bypassImmune"] : "-", ("classifierRouted" in fl) ? fl["classifierRouted"] : "-")
+        for (a = 1; a <= k; a++) line = line sprintf(" %s=%s", names[a], fl[names[a]])
+        print line; entries++
+      }
+      { buf = buf $0 "\n" }   # keep the newlines: `at` is a byte position
+      END {
+        # The table opens at the last "={" before this token.
+        head = substr(buf, 1, at - 1); start = 0
+        while ((p = index(head, "={")) > 0) { start += p + 1; head = substr(head, p + 2) }
+        if (!start) fail("no ={ before the bypassImmune token")
+        body = substr(buf, start); depth = 0; end = 0
+        for (i = 1; i <= length(body); i++) {
+          c = substr(body, i, 1)
+          if (c == "{") depth++
+          else if (c == "}") { depth--; if (depth == 0) { end = i; break } }
+        }
+        if (!end) fail("the table does not close within the read window")
+        obj = substr(body, 2, end - 2)
+        if (obj ~ /["`'"'"']/) fail("the table holds a string")
+        n = split_top(obj, mem); if (n < 0) fail("unbalanced brackets in the table")
+        for (q = 1; q <= n; q++) {
+          m = mem[q]
+          if (m == "...{}") continue
+          if (m ~ /^\.\.\.\{.*\}$/) {
+            inner = substr(m, 5, length(m) - 5); r = split_top(inner, sub_)
+            if (r < 0) fail("unbalanced spread")
+            for (s = 1; s <= r; s++) entry(sub_[s])
+            continue
+          }
+          entry(m)
+        }
+        if (!entries) fail("no entries")
+        printf "@span %d\n", start + end - 1
+      }') || return 1
+    next=$((base + $(printf '%s\n' "$out" | sed -n 's/^@span //p')))
+    out=$(printf '%s\n' "$out" | command grep -v '^@span ')
+    case "$seen" in *"|$out|"*) continue ;; esac
+    seen="$seen|$out|"; printf '%s\n' "$out"; found=1
+  done
+  [ "$found" -eq 1 ]
 }
 
 # --- 2. reducer fingerprint ------------------------------------------------------------------
@@ -270,23 +330,30 @@ extract_callers() {
 }
 
 # --- 5. effective-mode resolver --------------------------------------------------------------
-# Anchor: the property access `.mcpPermissionModeOverrides`, read inside the function that turns
-# the session's mode into a tool's effective mode. Its `if(<i>&&( … ))return` disjunction lists
-# the tools taken OUT of bypass (answered "auto"/"default" instead), so the reducer's bypass test
-# never sees bypass for them. One line per disjunct, every bare identifier replaced by `_`,
-# property names and literals kept — a new exclusion term is a new line. Copies collapse to their
-# first sighting, as in check 2. The property is read elsewhere too (state updates, context
-# builders), so an anchor counts only when the session's `"bypassPermissions"` test sits between
-# it and the exclusion `if(`, within 400 bytes. Through 2.1.296 the read was `?.[s]`; 2.1.300 made
-# it `!==void 0?<f>(n.mcpPermissionModeOverrides,r)` (two reads per copy, the same text after).
+# The function that turns the session's mode into a tool's effective mode. Its `if(<i>&&( … ))return`
+# disjunction lists the tools taken OUT of bypass (answered "auto"/"default" instead), so the reducer's
+# bypass test never sees bypass for them. Two kinds of line:
+#   `resolver exclude <term>` / `resolver answers <expr>` — one per disjunct, every bare identifier
+#     replaced by `_`, property names and literals kept, so a new term reads as a new line.
+#   `resolver unit <declaration>` — the WHOLE function, identifiers numbered (check 6's lexer), and
+#     the same for the helper holding the per-server override read; a changed mode test, a swapped
+#     argument or a rebinding diffs even where the term lines stay put. Copies collapse by equality.
+# ANCHOR (2026-10-27, CC 2.1.312): the disjunction's own term `?.excludedFromModeBypassAllow?.()===!0`
+# (the bypass helper's twin is `!==!0`). The text anchor before it, the `.mcpPermissionModeOverrides`
+# read, moved twice — rewritten in 2.1.300, then split into its own helper placed AFTER the resolver in
+# 2.1.312, where reading forward from it found no `if(`. The term sits inside the structure being read,
+# so a refactor around it cannot detach it. The `if(` taken is the last one before the term whose
+# parsed disjunction still holds it, with the session's `"bypassPermissions"` test in the 400 bytes
+# before that `if(`. NEVER SKIP: every occurrence must parse. Known limit: a build that deletes this
+# one term reads EMPTY (exit 2, loud) rather than as a diff of the term lines; the unit lines of the
+# override helper still print beside it.
 extract_resolver() {
-  local exe=$1 off chunk out seen="" found=0
-  for off in $(command grep -aobF -- '.mcpPermissionModeOverrides' "$exe" 2>/dev/null | cut -d: -f1); do
-    # The window starts AT this hit: the extraction reads only forward of the anchor, and a
-    # lead-in would let an earlier read of the property (within reach) stand in for this one.
-    chunk=$(seek "$exe" "$off" 1200)
-    out=$(printf '%s' "$chunk" | awk '
-      function norm(s,   o, t) {
+  local exe=$1 off base chunk out seen="" anchor='?.excludedFromModeBypassAllow?.()===!0' u1 u2
+  for off in $(command grep -aobF -- "$anchor" "$exe" 2>/dev/null | cut -d: -f1); do
+    base=$((off - 600)); [ "$base" -lt 0 ] && base=0
+    chunk=$(seek "$exe" "$base" 1400)
+    out=$(printf '%s' "$chunk" | awk -v at=$((off - base + 1)) -v anchor="$anchor" '
+      function norm(s,   o) {
         o = ""
         while (length(s) > 0) {
           if (match(s, /^"[^"]*"/) || match(s, /^\.[A-Za-z_$][A-Za-z0-9_$]*/) || match(s, /^[0-9]+/)) {
@@ -297,15 +364,16 @@ extract_resolver() {
         }
         return o
       }
-      { buf = buf $0 }
+      { buf = buf $0 "\n" }   # keep the newlines: `at` is a byte position
       END {
-        a = index(buf, ".mcpPermissionModeOverrides"); if (!a) exit 1
-        rest = substr(buf, a)
-        # The exclusion test: the first `if(<ident>&&(` after the anchor, near it, with the
-        # session bypass test between the two (a read of the property anywhere else has neither).
-        if (!match(rest, /if\([A-Za-z_$][A-Za-z0-9_$]*&&\(/)) exit 1
-        if (RSTART > 400 || index(substr(rest, 1, RSTART), "\"bypassPermissions\"") == 0) exit 1
-        body = substr(rest, RSTART + RLENGTH)
+        if (substr(buf, at, length(anchor)) != anchor) exit 1
+        # The last `if(<ident>&&(` before the term.
+        h = substr(buf, 1, at - 1); ifs = 0; base = 0
+        while (match(h, /if\([A-Za-z_$][A-Za-z0-9_$]*&&\(/)) { ifs = base + RSTART; ilen = RLENGTH; base += RSTART + RLENGTH - 1; h = substr(h, RSTART + RLENGTH) }
+        if (!ifs || at - ifs > 400) exit 1
+        lead = substr(buf, (ifs > 400 ? ifs - 400 : 1), (ifs > 400 ? 400 : ifs - 1))
+        if (index(lead, "\"bypassPermissions\"") == 0) exit 1
+        body = substr(buf, ifs + ilen)
         depth = 1; cur = ""; n = 0
         for (i = 1; i <= length(body); i++) {
           c = substr(body, i, 1)
@@ -315,19 +383,22 @@ extract_resolver() {
           cur = cur c
         }
         if (depth != 0) exit 1
+        if (ifs + ilen + i - 1 < at) exit 1     # closed before the term: not its disjunction
         terms[++n] = cur
         tail = substr(body, i + 1, 80)
         if (tail !~ /^\)return /) exit 1
+        if (n < 2) exit 1
         for (k = 1; k <= n; k++) printf "resolver exclude %s\n", norm(terms[k])
         r = tail; sub(/^\)return /, "", r); sub(/;.*/, "", r); sub(/}.*/, "", r)
         printf "resolver answers %s\n", norm(r)
-        if (n < 2) exit 1
-      }') || continue
-    [ -n "$out" ] || continue
+      }') || { echo "$TAG resolver not parsed in $(basename "$exe") at offset $off: no exclusion if( holds the term" >&2; return 1; }
     case "$seen" in *"|$out|"*) continue ;; esac
-    seen="$seen|$out|"; printf '%s\n' "$out"; found=1
+    seen="$seen|$out|"; printf '%s\n' "$out"
   done
-  [ "$found" -eq 1 ]
+  [ -n "$seen" ] || return 1
+  u1=$(extract_units "$exe" "$anchor" excludedFromModeBypassAllow 'resolver unit' resolver) || return 1
+  u2=$(extract_units "$exe" '.mcpPermissionModeOverrides!==void 0' mcpPermissionModeOverrides 'resolver unit' 'resolver override helper') || return 1
+  printf '%s\n%s\n' "$u1" "$u2" | awk '!seen[$0]++'
 }
 
 # --- 6. bypass helper ------------------------------------------------------------------------
@@ -348,28 +419,34 @@ extract_resolver() {
 # reducer shape, an oversized declaration, a helper that exits non-zero or answers a different
 # number of lines than there are offsets. A good site never outweighs a failed one. Copies collapse
 # by exact line equality. Needs node; without it the check is EMPTY, never a pass.
-extract_bypass() {
-  local exe=$1 offs lines rc i out s dup bad="" ver
-  local anchor='.excludedFromModeBypassAllow?.()!==!0'
+# extract_units <exe> <anchor> <literal> <line-prefix> <what> [<must-contain>] — the NEVER-SKIP unit loop
+# above, shared by checks 5, 6 and 7: every anchor occurrence goes to `js-expr-bound.js --unit
+# <literal>` and must come back a unit (holding <must-contain> when given), or the check fails
+# naming the build, the offset and the reason. Prints `<line-prefix> <numbered declaration>`, one
+# per distinct declaration, in first-seen order.
+extract_units() {
+  local exe=$1 anchor=$2 lit=$3 prefix=$4 what=$5 must=${6:-} offs lines rc i out s dup bad="" ver
   local -a O L seen=()
   ver=$(basename "$exe")
-  command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the bypass predicate cannot be bounded" >&2; return 1; }
+  command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the $what cannot be bounded" >&2; return 1; }
   offs=$(command grep -aobF -- "$anchor" "$exe" 2>/dev/null | cut -d: -f1)
   [ -n "$offs" ] || return 1
   # shellcheck disable=SC2086  # offsets are digits; one argument each
-  lines=$(node "$REPO/scripts/lib/js-expr-bound.js" --unit '"bypassPermissions"' "$exe" "${#anchor}" $offs); rc=$?
+  lines=$(node "$REPO/scripts/lib/js-expr-bound.js" --unit "$lit" "$exe" "${#anchor}" $offs); rc=$?
   if [ $rc -ne 0 ]; then
-    echo "$TAG bypass predicate not bounded in $ver: js-expr-bound.js exited $rc" >&2; return 1
+    echo "$TAG $what not bounded in $ver: js-expr-bound.js exited $rc" >&2; return 1
   fi
   mapfile -t O <<< "$offs"; mapfile -t L <<< "$lines"
   if [ "${#L[@]}" -ne "${#O[@]}" ]; then
-    echo "$TAG bypass predicate not bounded in $ver: js-expr-bound.js gave ${#L[@]} results for ${#O[@]} anchor occurrences" >&2
+    echo "$TAG $what not bounded in $ver: js-expr-bound.js gave ${#L[@]} results for ${#O[@]} anchor occurrences" >&2
     return 1
   fi
   for i in "${!O[@]}"; do
     case "${L[$i]}" in
-      "unit "*) out="bypass ${L[$i]#unit }"
-        case "$out" in *'"bypassPermissions"'*) ;; *) bad+="offset ${O[$i]}: the unit holds no \"bypassPermissions\""$'\n'; continue ;; esac ;;
+      "unit "*) out="$prefix ${L[$i]#unit }"
+        if [ -n "$must" ]; then
+          case "$out" in *"$must"*) ;; *) bad+="offset ${O[$i]}: the unit holds no $must"$'\n'; continue ;; esac
+        fi ;;
       "fail "*) bad+="offset ${O[$i]}: ${L[$i]#fail }"$'\n'; continue ;;
       *) bad+="offset ${O[$i]}: unrecognized js-expr-bound.js output"$'\n'; continue ;;
     esac
@@ -379,11 +456,41 @@ extract_bypass() {
   done
   if [ -n "$bad" ]; then
     while IFS= read -r s; do
-      [ -n "$s" ] && echo "$TAG bypass predicate not bounded in $ver at $s" >&2
+      [ -n "$s" ] && echo "$TAG $what not bounded in $ver at $s" >&2
     done <<< "$bad"
     return 1
   fi
   printf '%s\n' "${seen[@]}"
+}
+
+extract_bypass() {
+  extract_units "$1" '.excludedFromModeBypassAllow?.()!==!0' '"bypassPermissions"' bypass 'bypass predicate' '"bypassPermissions"'
+}
+
+# --- 7. flag-table readers ------------------------------------------------------------------
+# What a table flag MEANS is decided by the functions that read it, and 2.1.312 gave the reducer a
+# choice of two readers (`bypassImmune` vs `bypassImmune && !waivableInBypass`) picked by a ternary
+# on minified names, which checks 1, 2 and 6 cannot see. scripts/lib/cb-readers.js prints every
+# function declaration reading a table flag (`readers read <hash> <numbered unit>`), the module
+# functions those readers call (`readers call …`: the primary-plus-`also` category helper), and the
+# sequence of readers the permission reducer references (`readers selects <hash>…`), bound through
+# the reducer module's unaliased imports. A redefined reader, a changed helper, a new reader and a
+# swapped selection are each a drift; a consistent minifier rename is not. The flag names come from
+# check 1's lines, so a failed registry fails this check too. NEVER SKIP, needs node, ~3 s uncached.
+extract_readers() {
+  local exe=$1 flags=$2 hits rh out ver
+  ver=$(basename "$exe")
+  command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the flag-table readers cannot be read" >&2; return 1; }
+  [ -n "$flags" ] || return 1
+  hits=$(command grep -aobE -- "\??\.($flags)\b" "$exe" 2>/dev/null | awk -F: '{print "F:" $1 ":" length($2)}')
+  rh=$(command grep -aobF -- 'reason:"requiresUserInteraction"' "$exe" 2>/dev/null | awk -F: '{print "R:" $1 ":" length($2)}')
+  { [ -n "$hits" ] && [ -n "$rh" ]; } || return 1
+  # shellcheck disable=SC2086  # one argument per hit
+  out=$(node "$REPO/scripts/lib/cb-readers.js" "$exe" $hits $rh) || { echo "$TAG flag-table readers not read in $ver: cb-readers.js failed" >&2; return 1; }
+  if command grep -q '^fail ' <<< "$out"; then
+    printf '%s\n' "$out" | sed -n "s/^fail /$TAG flag-table readers not read in $ver: /p" >&2; return 1
+  fi
+  printf '%s\n' "$out"
 }
 
 # --- 3. generic branch -----------------------------------------------------------------------
@@ -411,9 +518,12 @@ snapshot() {
   # Every check runs, whichever failed before it. A check that cannot extract prints
   # `!failed <check>` in place of its lines, and the return is 2 when any did: the caller still
   # compares the checks that completed, so a drift elsewhere is shown, never hidden behind EMPTY.
-  local exe=$1 r rc copies="" failed=0
+  local exe=$1 r rc copies="" failed=0 flags=""
   r=$(extract_registry "$exe"); rc=$?
-  if [ $rc -eq 0 ] && [ -n "$r" ]; then printf '%s\n' "$r"; else echo '!failed registry'; failed=1; fi
+  if [ $rc -eq 0 ] && [ -n "$r" ]; then
+    printf '%s\n' "$r"
+    flags=$(printf '%s\n' "$r" | sed -n 's/^registry [^ ]* //p' | tr ' ' '\n' | sed 's/=.*//; s/\$/\\$/g' | sort -u | paste -sd'|' -)
+  else echo '!failed registry'; failed=1; fi
   r=$(extract_reducer "$exe"); rc=$?
   copies=$(printf '%s\n' "$r" | sed -n 's/^copies //p')
   r=$(printf '%s\n' "$r" | command grep -v '^copies ')
@@ -425,6 +535,7 @@ snapshot() {
   fi
   if r=$(extract_resolver "$exe"); then printf '%s\n' "$r"; else echo '!failed resolver'; failed=1; fi
   if r=$(extract_bypass "$exe"); then printf '%s\n' "$r"; else echo '!failed bypass'; failed=1; fi
+  if r=$(extract_readers "$exe" "$flags"); then printf '%s\n' "$r"; else echo '!failed readers'; failed=1; fi
   extract_generic "$exe"
   [ "$failed" -eq 0 ] || return 2
 }
@@ -502,7 +613,7 @@ for exe in "$VERSIONS_DIR"/*; do
       "$(sha256sum "$exe" 2>/dev/null | cut -c1-64)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$cache" 2>/dev/null
   else
     DRIFT=1
-    echo "$TAG    if reviewed and accepted: bash scripts/verify-cc-circuit-breakers.sh --print $exe > config/cc-circuit-breakers.txt" >&2
+    echo "$TAG    if reviewed and accepted: bash scripts/verify-cc-circuit-breakers.sh --print $exe > config/cc-circuit-breakers.txt.new && mv config/cc-circuit-breakers.txt.new config/cc-circuit-breakers.txt" >&2
   fi
 done
 

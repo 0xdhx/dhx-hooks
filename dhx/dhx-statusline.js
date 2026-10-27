@@ -55,10 +55,19 @@ try {
 // The raw-model-id branch exists because `/model <id>` overrides make CC ship
 // the literal id (e.g. "claude-opus-4-8[1m]") as display_name instead of the
 // friendly "Opus 4.8" form — without it the segment shows the full 18-char id.
-function compactModel(displayName) {
+//
+// `+` means a context window of at least 1,000,000 tokens. The payload's
+// `context_window.context_window_size` decides it when it is a finite number
+// (the number wins over the label when they disagree); only when the size is
+// absent or not finite does the label decide. CC 2.1.311 drops the `[1m]`
+// suffix and its "(1M context)" label on models where the suffix has no
+// effect, so a label-only test lost the `+` on exactly those models; a label
+// CC still shows is kept only where the suffix matters, so it stays truthful.
+function compactModel(displayName, windowSize) {
   if (!displayName) return 'Claude';
-  // 1M-context marker in either form: friendly "(1M context)" or raw id "[1m]".
-  const has1M = /\(1M context\)|\[1m\]/i.test(displayName);
+  const has1M = Number.isFinite(windowSize)
+    ? windowSize >= 1_000_000
+    : /\(1M context\)|\[1m\]/i.test(displayName);
   // Friendly form: "Opus 4.7 (1M context)".
   let m = displayName.match(/^(Opus|Sonnet|Haiku)\s+([\d.]+)/);
   if (m) return `${m[1][0].toLowerCase()}${m[2]}${has1M ? '+' : ''}`;
@@ -926,7 +935,7 @@ function runStatusline() {
   clearTimeout(stdinTimeout);
   try {
     const data = JSON.parse(input);
-    const model = compactModel(data.model?.display_name);
+    const model = compactModel(data.model?.display_name, data.context_window?.context_window_size);
     const ccsProfile = getCcsProfile();
     const dir = data.workspace?.current_dir || process.cwd();
     const session = data.session_id || '';

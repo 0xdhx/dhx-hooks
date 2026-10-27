@@ -65,6 +65,11 @@ ok('compactModel: claude-opus-4-8[1m] → o4.8+', compactModel('claude-opus-4-8[
 ok('compactModel: claude-opus-4-8 (no 1M) → o4.8', compactModel('claude-opus-4-8'), 'o4.8');
 ok('compactModel: claude-sonnet-4-6 → s4.6', compactModel('claude-sonnet-4-6'), 's4.6');
 ok('compactModel: claude-haiku-4-5-20251001 (date suffix) → h4.5', compactModel('claude-haiku-4-5-20251001'), 'h4.5');
+// The window size decides `+` (CC 2.1.311 drops the [1m] suffix and label where it has no effect).
+ok('compactModel: unlabelled name, 1M window → o5.5+', compactModel('Opus 5.5', 1_000_000), 'o5.5+');
+ok('compactModel: stale 1M label, 200k window → o5.5 (the number wins)', compactModel('Opus 5.5 (1M context)', 200_000), 'o5.5');
+ok('compactModel: size absent → the label decides', compactModel('Opus 5.5 (1M context)', undefined), 'o5.5+');
+ok('compactModel: non-finite size → the label decides', compactModel('Opus 5.5', Infinity), 'o5.5');
 
 // --- § 1b renderEffort + getEffortLevel ------------------------------------
 
