@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # dhx-agent-leak-snapshot.sh — PreToolUse hook (Agent matcher)
-# Patterns: HP-009, HP-011, HP-021
+# Patterns: HP-009, HP-011, HP-021, HP-099
 #
 # Captures a baseline `git status --porcelain` of the main repo before a
 # worktree-isolated agent dispatches. Paired with dhx-agent-leak-check.sh
-# (PostToolUse:Agent) to detect silent writes leaked into the main repo by
+# (SubagentStop since 2026-05-08) to detect silent writes leaked into the main repo by
 # anthropics/claude-code #36182 (subagent Edit calls resolving to main-repo
 # absolute paths instead of worktree-rooted ones).
 #
@@ -55,12 +55,10 @@ CACHE="$HOME/.cache/dhx"
 mkdir -p "$CACHE" 2>/dev/null || exit 0
 
 # D-03 timestamp keying + D-02 sidecar schema + D-04(c) both-or-none atomicity.
-# WR-01: TIMESTAMP_NS (nanosecond from `date +%s%N`) is the CANONICAL FIFO KEY
-# consumed by check.sh. The schema's `dispatched_at` field (second resolution)
-# is presentation-only metadata for forensics — it ties on bursts within the
-# same wall-clock second and must NOT be used as the FIFO ordering key.
-# Do NOT drop the ns suffix from the filename; check.sh's fifo_key() helper
-# parses it directly via parameter expansion.
+# WR-01: TIMESTAMP_NS (nanosecond from `date +%s%N`) keeps every filename unique,
+# and dispatch-ordered for forensics and the probe. It is not the pairing key: since
+# 2026-10-27 check.sh pairs by the tool_use_id below (HP-099). The schema's
+# `dispatched_at` field (second resolution) is presentation-only metadata.
 TIMESTAMP_NS=$(date +%s%N)
 PRE="$CACHE/agent-leak-${SESSION}-${TIMESTAMP_NS}.pre"
 META="$CACHE/agent-leak-${SESSION}-${TIMESTAMP_NS}.meta.json"
@@ -75,13 +73,20 @@ git -C "$CWD" status --porcelain 2>/dev/null > "$PRE" || {
 # Read subagent_type for sidecar payload (still available at PreToolUse:Agent).
 SUBAGENT_TYPE=$(jq -r '.tool_input.subagent_type // empty' <<<"$INPUT" 2>/dev/null)
 
+# Schema v2 (2026-10-27): the dispatch's tool_use_id, which check.sh matches against the
+# stopping agent's subagents/agent-<id>.meta.json toolUseId (HP-099) so each SubagentStop
+# claims only its own agent's record. Written even when empty: check.sh treats a v2
+# record without one as a schema gap (preserved, reported), never as pairable by order.
+TOOL_USE_ID=$(jq -r '.tool_use_id // empty' <<<"$INPUT" 2>/dev/null)
+
 # Write sidecar SECOND via .tmp + mv. On any failure, roll back baseline (both-or-none).
 if jq -n \
     --arg cwd "$CWD" \
     --arg iso "$ISOLATION" \
     --arg sa "$SUBAGENT_TYPE" \
     --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{schema_version: 1, cwd: $cwd, isolation: $iso, subagent_type: $sa, dispatched_at: $ts}' \
+    --arg tuid "$TOOL_USE_ID" \
+    '{schema_version: 2, cwd: $cwd, isolation: $iso, subagent_type: $sa, dispatched_at: $ts, tool_use_id: $tuid}' \
     > "$META_TMP" 2>/dev/null && mv "$META_TMP" "$META" 2>/dev/null; then
   : # success — both files in place
 else

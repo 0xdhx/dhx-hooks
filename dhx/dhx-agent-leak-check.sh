@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-agent-leak-check.sh — SubagentStop hook
-# Patterns: HP-009, HP-011, HP-021
+# Patterns: HP-009, HP-011, HP-021, HP-099
 #
 # 2026-05-08 event migration: PostToolUse:Agent → SubagentStop. PostToolUse:Agent
 # fires AT DISPATCH for run_in_background=true (HP-011 addendum) — the leak
@@ -17,6 +17,21 @@
 # D-13: scan ALL orphan .pre files regardless of META_FILES count.
 # D-14/SC#10: pre-existing ${SESSION}.pre files from old registration are
 #             silently skipped under new check.sh (HP-012 transition window).
+#
+# 2026-10-27 identity pairing (decisions.md 2026-10-27, reverses Phase 8 D-07's FIFO).
+# SubagentStop fires at every turn end of every subagent, including harness phantoms
+# (agent_type "") and a real agent's early stop while its own background work runs.
+# Pairing by arrival order let those stops claim a record and diff too soon, so a later
+# write went unreported. Now:
+#   - a stop with an empty agent_type is a harness phantom: exit silently, claim nothing;
+#   - the stopping agent's dispatch id is read from <agent_transcript_path minus .jsonl>
+#     .meta.json `toolUseId` (HP-099), and only the schema-v2 record whose tool_use_id
+#     equals it is claimed — never another record, and the old lost-race retry is gone;
+#   - while the agent's own transcript shows a live background launch (an async child
+#     Agent, or a Bash call moved to the background) the stop is not final: claim nothing;
+#   - an unresolvable identity claims nothing and reports the records it could not check;
+#     a schema-v1 record (written before this change, no id) is never claimed and is
+#     reported, preserved on disk (operator choice "Exact match only", 2026-10-27).
 
 set -euo pipefail   # MIRROR existing check.sh; pipefail-safe via // empty + || true
 
@@ -27,15 +42,66 @@ set -euo pipefail   # MIRROR existing check.sh; pipefail-safe via // empty + || 
 # Without this, a future v2 sidecar would parse fine but be interpreted under
 # v1 field semantics — silent data corruption across the HP-012 transition window.
 SCHEMA_MIN_SUPPORTED=1
-SCHEMA_MAX_SUPPORTED=1
+SCHEMA_MAX_SUPPORTED=2   # v2 (2026-10-27) adds tool_use_id; v1 is accepted but never pairable
 
 INPUT=$(cat)
 
 if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 
-# Only stdin field used: session_id. Defensive fallback chain matches 9846a21.
+# Stdin fields used: session_id, agent_type, agent_transcript_path (HP-021).
 SESSION=$(jq -r '.session_id // empty' <<<"$INPUT" 2>/dev/null)
 [[ -n "$SESSION" ]] || exit 0
+
+# Harness phantom (away_summary / compaction fork, CC 2.1.312): no dispatch's completion.
+AGENT_TYPE=$(jq -r '.agent_type // empty' <<<"$INPUT" 2>/dev/null)
+if [[ -z "$AGENT_TYPE" ]]; then
+  exit 0
+fi
+
+# HP-099 identity bridge: CC writes subagents/agent-<id>.meta.json beside the transcript,
+# its toolUseId equal to the dispatching Agent call's tool_use_id (snapshot.sh records it).
+STOP_TRANSCRIPT=$(jq -r '.agent_transcript_path // empty' <<<"$INPUT" 2>/dev/null)
+STOP_TUID=""
+STOP_META=""
+if [[ "$STOP_TRANSCRIPT" == *.jsonl ]]; then
+  STOP_META="${STOP_TRANSCRIPT%.jsonl}.meta.json"
+  STOP_TUID=$(jq -r '.toolUseId // empty | strings' "$STOP_META" 2>/dev/null || true)
+fi
+
+# Live background work in the stopping agent's own transcript — the semantics of
+# forgefinder .claude/hooks/ff-subagent-complete.sh live_children(), not sourced from it.
+# A launch is a user-entry tool_result whose toolUseResult carries either status
+# "async_launched" with the text "Async agent launched" (id: agentId), or a string
+# backgroundTaskId that its text names verbatim ("Command was moved to the background
+# (ID: <id>)" / "Command running in background with ID: <id>."). Both the structured
+# field and the text must agree, so a Read of a file quoting the marker forges nothing.
+# A launch is live until a later user-entry <task-notification> for that <task-id>
+# reaches a terminal <status>; the last event per id wins. HARNESS-FORMAT COUPLING: a
+# change to these markers makes every stop look final again (today's pre-2026-10-27
+# behaviour), never the reverse.
+live_background_work() {
+  jq -nrR '
+    def texts: if type == "string" then . elif type == "array" then (.[] | select(type == "object" and .type == "text") | .text | strings) else empty end;
+    def launched:
+      select((.message.content | type) == "array")
+      | [.message.content[] | select(type == "object" and .type == "tool_result") | .content | texts] as $t
+      | .toolUseResult | select(type == "object")
+      | ( (select(.status == "async_launched" and ($t | any(contains("Async agent launched"))))
+           | .agentId | select(type == "string" and . != ""))
+        , (.backgroundTaskId | select(type == "string" and . != "")
+           | . as $id | select($t | any(contains("Command was moved to the background (ID: " + $id + ")") or contains("Command running in background with ID: " + $id + ".")))) )
+      | ["L", .];
+    def notified:
+      .message.content | texts
+      | scan("<task-notification>[\\s\\S]*?</task-notification>")
+      | [ (capture("<task-id>(?<v>[^<]+)</task-id>") | .v), (capture("<status>(?<v>[^<]+)</status>") | .v) ]
+      | select(length == 2 and (.[1] | test("^(completed|failed|killed|stopped)$")))
+      | ["T", .[0]];
+    def events: select(type == "object" and .type == "user") | (launched, notified);
+    reduce (inputs | fromjson? // empty | events) as [$k, $id] ({}; .[$id] = ($k == "L"))
+    | to_entries[] | select(.value) | .key
+  ' "$1"
+}
 
 CACHE="$HOME/.cache/dhx"
 
@@ -56,6 +122,13 @@ ORPHAN_PRES=()
 for pre in "${PRE_FILES[@]}"; do
   paired_meta="${pre%.pre}.meta.json"
   if [[ ! -f "$paired_meta" ]]; then
+    # A sibling stop mid-claim has renamed the sidecar to <meta>.claimed.<pid>; its
+    # baseline is in use, not orphaned (2026-10-27: deleting it here made the claimer
+    # report a missing baseline instead of running its diff).
+    shopt -s nullglob
+    claimed=("${paired_meta}.claimed."*)
+    shopt -u nullglob
+    [[ ${#claimed[@]} -gt 0 ]] && continue
     ORPHAN_PRES+=("$pre")
   fi
 done
@@ -89,37 +162,23 @@ fi
 
 # ============================================================================
 # D-10 strict schema validation: each sidecar must have ALL required fields.
-# Required: schema_version, cwd, isolation, dispatched_at. (subagent_type
-# tolerated absent → "unknown" fallback in WARNING.)
+# Required: schema_version, cwd, isolation, dispatched_at, and since schema v2
+# tool_use_id. (subagent_type tolerated absent → "unknown" fallback in WARNING.)
 # Missing-field path → DETECTION GAP, symmetric with malformed-JSON path.
 #
 # BL-01 fix: schema problems on ONE sidecar must NOT block sibling valid pairs.
 # Continue past malformed/missing-field metas (preserve on disk for forensics);
-# accumulate SCHEMA_GAPS for a single batched DETECTION GAP message; still pick
-# OLDEST_META from the surviving valid sidecars so wave-execute parallel
-# dispatches don't lose leak detection on every sibling subagent forever.
+# accumulate SCHEMA_GAPS for a single batched DETECTION GAP message; still match
+# the stopping agent's record among the surviving valid sidecars.
 #
-# WR-01 FIFO ordering: the canonical "oldest" key is the filename's TIMESTAMP_NS
-# suffix (nanosecond resolution from snapshot.sh:49 `date +%s%N`), NOT the
-# JSON `dispatched_at` field (second resolution; ties on bursts within the same
-# wall-clock second). Filename ns is strictly more informative and resolves
-# bursts deterministically. `dispatched_at` remains in the schema as
-# presentation-only metadata for forensics; do NOT key FIFO on it.
+# Identity selection (HP-099, 2026-10-27): the only record this stop may claim is
+# the v2 sidecar whose tool_use_id equals STOP_TUID. Filename TIMESTAMP_NS still
+# keeps names unique but no longer orders anything.
 # ============================================================================
-# WR-01 helper: extract the TIMESTAMP_NS suffix from a sidecar filename. The
-# convention is agent-leak-${SESSION}-${TIMESTAMP_NS}.meta.json (snapshot.sh:51).
-# Returns the ns string on stdout, or empty if the filename doesn't match.
-fifo_key() {
-  local path="$1" base
-  base="${path##*/}"               # strip directory
-  base="${base%.meta.json}"        # strip extension
-  base="${base##agent-leak-${SESSION}-}"  # strip session prefix → leaves TIMESTAMP_NS
-  printf '%s' "$base"
-}
-
-OLDEST_META=""
-OLDEST_TS=""
-SCHEMA_GAPS=()   # accumulate (file + reason) for batch reporting
+TARGET_META=""
+KEYED_PENDING=()   # valid v2 records — each waits for its own agent's stop
+LEGACY_PENDING=()  # valid v1 records — no id, so no stop can ever be matched to one
+SCHEMA_GAPS=()     # accumulate (file + reason) for batch reporting
 for meta in "${META_FILES[@]}"; do
   # First: malformed JSON → record gap, preserve on disk, continue to siblings.
   if ! jq -e . "$meta" >/dev/null 2>&1; then
@@ -130,8 +189,13 @@ for meta in "${META_FILES[@]}"; do
   fi
 
   # Second: D-10 strict schema validation — missing required field → record gap.
+  # tool_use_id is required from v2 on: a v2 record without one can never be paired.
+  REQUIRED=(schema_version cwd isolation dispatched_at)
+  if jq -e '(.schema_version | type) == "number" and .schema_version >= 2' "$meta" >/dev/null 2>&1; then
+    REQUIRED+=(tool_use_id)
+  fi
   MISSING_FIELDS=()
-  for field in schema_version cwd isolation dispatched_at; do
+  for field in "${REQUIRED[@]}"; do
     if ! jq -e --arg f "$field" 'has($f) and (.[$f] != null) and (.[$f] != "")' "$meta" >/dev/null 2>&1; then
       MISSING_FIELDS+=("$field")
     fi
@@ -155,14 +219,14 @@ for meta in "${META_FILES[@]}"; do
     continue
   fi
 
-  # Third: pick oldest by FILENAME ns suffix (D-03 FIFO consumption).
-  # WR-01: canonical FIFO key is the ns suffix (nanosecond resolution),
-  # NOT JSON `dispatched_at` (second resolution; ties on bursts).
-  TS=$(fifo_key "$meta")
-  [[ -z "$TS" ]] && continue   # defensive — filename didn't match expected shape
-  if [[ -z "$OLDEST_TS" || "$TS" < "$OLDEST_TS" ]]; then
-    OLDEST_TS="$TS"
-    OLDEST_META="$meta"
+  # Third: classify. v1 → never pairable. v2 → claimable only by its own agent's stop.
+  if (( SV < 2 )); then
+    LEGACY_PENDING+=("$meta")
+    continue
+  fi
+  KEYED_PENDING+=("$meta")
+  if [[ -n "$STOP_TUID" ]] && [[ "$(jq -r '.tool_use_id' "$meta" 2>/dev/null)" == "$STOP_TUID" ]]; then
+    TARGET_META="$meta"
   fi
 done
 
@@ -177,7 +241,8 @@ if [[ ${#SCHEMA_GAPS[@]} -gt 0 ]]; then
 ⚠ AGENT-LEAK DETECTION GAP — ${#SCHEMA_GAPS[@]} sidecar(s) for session ${SESSION} have schema problems.
 
 The following sidecar(s) cannot be parsed or are missing required field(s) per
-the D-02 schema contract (schema_version, cwd, isolation, dispatched_at).
+the D-02 schema contract (schema_version, cwd, isolation, dispatched_at, and from
+schema v2 tool_use_id).
 Each problem pair is preserved on disk for forensic inspection (NOT cleaned up —
 investigate before next dispatch). Sibling valid pairs (if any) are still being
 processed below. Leak detection for the affected dispatch(es) is BLIND because
@@ -190,41 +255,60 @@ Common causes:
   - Filesystem corruption or out-of-space mid-write.
   - Manual edit of the cache file.
   - Schema-version skew between snapshot.sh and check.sh (HP-012 transition window).
+  - PreToolUse:Agent stdin carried no tool_use_id (HP-011 spawn-payload addendum moved).
 SCHEMAGAP
 fi
 
-[[ -n "$OLDEST_META" ]] || exit 0   # all sidecars filtered out
+# A v1 record was written by the snapshot before identity pairing deployed (the
+# dispatch was in flight across the commit). Its agent can never be matched, so it
+# is reported and left on disk; nothing here deletes it (operator choice, 2026-10-27).
+if [[ ${#LEGACY_PENDING[@]} -gt 0 ]]; then
+  cat <<LEGACYGAP
+⚠ AGENT-LEAK DETECTION GAP — ${#LEGACY_PENDING[@]} record(s) for session ${SESSION} were written before identity pairing (schema v1, no dispatch id).
 
-# ============================================================================
-# D-08 atomic mv-claim. The `mv` syscall is atomic on POSIX filesystems.
-# If a sibling SubagentStop process already claimed this sidecar, mv fails
-# (target exists or source missing) → continue loop to next-oldest unclaimed.
-# ============================================================================
-CLAIMED_META="${OLDEST_META}.claimed.$$"
-if ! mv "$OLDEST_META" "$CLAIMED_META" 2>/dev/null; then
-  # Lost the race; sibling process already claimed. Look for next-oldest unclaimed.
-  shopt -s nullglob
-  REMAINING=("$CACHE/agent-leak-${SESSION}-"*.meta.json)
-  shopt -u nullglob
-  [[ ${#REMAINING[@]} -eq 0 ]] && exit 0   # nothing left to claim
-  # Recompute oldest among remaining (defensive — usually one mv loss is rare).
-  # WR-01: same filename-ns FIFO key as the primary loop above.
-  OLDEST_META=""
-  OLDEST_TS=""
-  for meta in "${REMAINING[@]}"; do
-    TS=$(fifo_key "$meta")
-    [[ -z "$TS" ]] && continue
-    if [[ -z "$OLDEST_TS" || "$TS" < "$OLDEST_TS" ]]; then
-      OLDEST_TS="$TS"
-      OLDEST_META="$meta"
-    fi
-  done
-  [[ -n "$OLDEST_META" ]] || exit 0
-  CLAIMED_META="${OLDEST_META}.claimed.$$"
-  mv "$OLDEST_META" "$CLAIMED_META" 2>/dev/null || exit 0
+No stop can be matched to them, so those dispatches are NOT checked. Preserved on disk:
+$(printf '  - %s\n' "${LEGACY_PENDING[@]}")
+LEGACYGAP
 fi
 
-PRE="${OLDEST_META%.meta.json}.pre"
+# Unresolvable stop identity: claim nothing by order — a wrong claim deletes the
+# baseline the right agent's stop needs. Report what this stop could not check.
+if [[ -z "$STOP_TUID" ]]; then
+  if [[ ${#KEYED_PENDING[@]} -gt 0 ]]; then
+    cat <<IDGAP
+⚠ AGENT-LEAK DETECTION GAP — this SubagentStop's agent identity could not be resolved for session ${SESSION}.
+
+agent_transcript_path: ${STOP_TRANSCRIPT:-<absent>}
+meta file read: ${STOP_META:-<none>} (toolUseId missing or unreadable)
+
+Nothing was claimed. Pending dispatch record(s) this stop could not check:
+$(printf '  - %s\n' "${KEYED_PENDING[@]}")
+If Claude Code stopped writing subagents/agent-<id>.meta.json toolUseId (HP-099), every
+worktree dispatch is unchecked until the bridge is restored.
+IDGAP
+  fi
+  exit 0
+fi
+
+[[ -n "$TARGET_META" ]] || exit 0   # this agent dispatched no tracked worktree record
+
+# Not this agent's final stop while its own background work is live: claim nothing,
+# and let the stop that follows the work's terminal notification run the check.
+if [[ -r "$STOP_TRANSCRIPT" ]]; then
+  LIVE=$(live_background_work "$STOP_TRANSCRIPT" 2>/dev/null || true)
+  [[ -n "$LIVE" ]] && exit 0
+fi
+
+# ============================================================================
+# D-08 atomic mv-claim. The `mv` syscall is atomic on POSIX filesystems. A lost
+# rename means a duplicate stop of THIS agent (e.g. a block re-stop) already
+# claimed its own record: exit. Never fall back to another record — the pre-
+# 2026-10-27 retry re-picked the next-oldest without validation or identity.
+# ============================================================================
+CLAIMED_META="${TARGET_META}.claimed.$$"
+mv "$TARGET_META" "$CLAIMED_META" 2>/dev/null || exit 0
+
+PRE="${TARGET_META%.meta.json}.pre"
 
 # Branch: exactly one present (.meta.json claimed but paired .pre missing) → DETECTION GAP.
 if [[ ! -f "$PRE" ]]; then
