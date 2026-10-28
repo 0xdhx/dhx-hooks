@@ -79,8 +79,10 @@ fi
 # forgefinder .claude/hooks/ff-subagent-complete.sh live_children(), not sourced from it.
 # A launch is a user-entry tool_result whose toolUseResult carries either status
 # "async_launched" with the text "Async agent launched" (id: agentId), or a string
-# backgroundTaskId that its text names verbatim ("Command was moved to the background
-# (ID: <id>)" / "Command running in background with ID: <id>."). Both the structured
+# backgroundTaskId that its text names as "(ID: <id>)" or "with ID: <id>." — the id marker
+# every one of the five launch wordings of CC 2.1.312's Bash background renderer carries
+# (moved after running / to deliver a message, timed out and moved, manually backgrounded,
+# running in background; close review round 3, 2026-10-28). Both the structured
 # field and the text must agree, so a Read of a file quoting the marker forges nothing.
 # A SendMessage that resumes a finished child is a launch too: toolUseResult.resumedAgentId,
 # with the result text naming that id (CC 2.1.312: "Resuming agent <id7>", JSON carrying it).
@@ -107,7 +109,7 @@ live_background_work() {
       | ( (select(.status == "async_launched" and ($t | any(contains("Async agent launched"))))
            | .agentId | select(type == "string" and . != ""))
         , (.backgroundTaskId | select(type == "string" and . != "")
-           | . as $id | select($t | any(contains("Command was moved to the background (ID: " + $id + ")") or contains("Command running in background with ID: " + $id + "."))))
+           | . as $id | select($t | any(contains("(ID: " + $id + ")") or contains("with ID: " + $id + "."))))
         , (.resumedAgentId | select(type == "string" and . != "")
            | . as $id | select($t | any(contains("Resuming agent ") and contains($id)))) )
       | ["L", .];

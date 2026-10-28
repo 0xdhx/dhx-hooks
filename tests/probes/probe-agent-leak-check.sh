@@ -149,9 +149,12 @@ mk_agent() {
 # is an isMeta user entry, origin.kind "task-notification", whose string content holds
 # <task-notification>. A QUOTE of one (an agent prompt, a coordinator message) carries no
 # such origin; tx_quote writes the two quoting shapes found on disk (2026-10-28).
-tx_bash_bg() {   # <transcript> <task-id> [moved]
+tx_bash_bg() {   # <transcript> <task-id> [moved|timeout|manual|deliver] — CC 2.1.312 ZLr wordings
   local text="Command running in background with ID: $2. Output is being written to: /tmp/x/$2.output."
   [[ "${3:-}" == moved ]] && text="Command was moved to the background (ID: $2) after running for 180s."
+  [[ "${3:-}" == timeout ]] && text="Command did not complete within its 120s timeout and was moved to the background (ID: $2). Output is being written to: /tmp/x/$2.output."
+  [[ "${3:-}" == manual ]] && text="Command was manually backgrounded by user with ID: $2. Output is being written to: /tmp/x/$2.output."
+  [[ "${3:-}" == deliver ]] && text="Command was moved to the background (ID: $2) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: /tmp/x/$2.output."
   jq -nc --arg t "$text" --arg id "$2" \
     '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_bg", content:$t}]}, toolUseResult:{backgroundTaskId:$id}}' >> "$1"
 }
@@ -790,6 +793,23 @@ tx_notify "$TP_BQ" bquote01 completed
 OUT=$(post_input "$SID" "$TMP" exec-bq "$TP_BQ" | "$POST" 2>/dev/null || true)
 grep -q "quote-leak.txt" <<<"$OUT" && check "[19g] the genuine notification then releases it and the stop reports the write" pass || check "[19g] the final stop did not report the write" fail
 rm -f "$TMP/quote-leak.txt"
+
+# [19h] every launch wording of CC 2.1.312's Bash background renderer keeps the call live
+for form in timeout manual deliver; do
+  SID="${SESSION_TAG}-bg$form"
+  pre_input "$SID" "$TMP" worktree "exec-$form" "toolu_$form" | "$PRE" >/dev/null 2>&1
+  track_session_files "$SID"
+  mapfile -t BW < <(metas_in_dispatch_order "$SID")
+  TP_BW=$(mk_agent "toolu_$form")
+  tx_bash_bg "$TP_BW" "b${form}01" "$form"
+  post_input "$SID" "$TMP" "exec-$form" "$TP_BW" | "$POST" >/dev/null 2>&1
+  [[ -f "${BW[0]:-/nonexistent}" ]] && check "[19h] '$form' background wording keeps the Bash call live" pass || check "[19h] '$form' background wording not recognised: record claimed early" fail
+  echo "after-$form" > "$TMP/$form-leak.txt"
+  tx_notify "$TP_BW" "b${form}01" completed
+  OUT=$(post_input "$SID" "$TMP" "exec-$form" "$TP_BW" | "$POST" 2>/dev/null || true)
+  grep -q "$form-leak.txt" <<<"$OUT" && check "[19i] '$form': the completion releases it and the stop reports the write" pass || check "[19i] '$form': the final stop did not report the write" fail
+  rm -f "$TMP/$form-leak.txt"
+done
 
 # === [20] a claim in progress is not an orphan to a concurrent checker ===
 # check.sh claims by renaming <x>.meta.json to <x>.meta.json.claimed.<pid>, so between
