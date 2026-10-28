@@ -256,7 +256,10 @@ function fragmentNamesKey(frag) {
   if (base === '') return false;
   if (base === '.ssh' || base === '.aws') return true;
   if (/[*?[]/.test(base)) {
-    const alts = expandBraces(base) || [base];
+    // The glob as typed: globAltSelectsKey folds case itself, and folding first would turn the
+    // ascending `[Z-a]` (it holds `_`) into the empty `[z-a]`.
+    const glob = normalizeWindowsBasename(lastSegment(frag.replace(/[\\\\/]+$/, '')));
+    const alts = expandBraces(glob) || [glob];
     return alts.some((a) => globAltSelectsKey(a, lower));
   }
   if (isKeyBasename(base)) return true;
@@ -266,7 +269,8 @@ function fragmentNamesKey(frag) {
 // True when any path-shaped fragment of the token names a protected file. Fragments split on
 // whitespace, quotes, `$( )` / backtick punctuation and `=` `;` `,` `<` `>`, so a key path
 // inside a substitution or a `--flag=value` is still seen; the part after a `:` is checked
-// too (git `<ref>:<path>`, Windows drives).
+// too (git `<ref>:<path>`, Windows drives). A token holding `[=` (a bash equivalence class,
+// `id_[[=r=]]sa`) is also split without `=`, so the bracket reaches the glob test whole.
 // Also true for a configured secret file (fragmentNamesSecret); `secretHit` records which
 // class matched so the deny names the right one.
 function namesKey(tok) {
@@ -274,7 +278,9 @@ function namesKey(tok) {
   const key = KEY_PREFILTER_RE.test(tok);
   const sec = secretPrefilter(tok);
   if (!key && !sec) return false;
-  for (const frag of tok.split(/[\\s"'`()=;,<>]+/)) {
+  const frags = tok.split(/[\\s"'`()=;,<>]+/);
+  if (tok.includes('[=')) frags.push(...tok.split(/[\\s"'`();,<>]+/));
+  for (const frag of frags) {
     if (frag === '') continue;
     const colon = frag.lastIndexOf(':');
     const tail = colon === -1 ? null : frag.slice(colon + 1);
@@ -764,18 +770,21 @@ function namesConfiguredSecret(tok) {
 
 """
 
-GLOB_FN = """// Does this single brace-free glob alternative select a protected key name? `full` is the
-// whole lower-cased fragment: a pure wildcard counts only inside a `.ssh` directory.
+GLOB_FN = """// Does this single brace-free glob alternative select a protected key name? `alt` is as typed;
+// `full` is the whole lower-cased fragment: a pure wildcard counts only inside a `.ssh` directory.
+// Two readings, either one selecting is enough (hooks docs/decisions.md 2026-10-27): bash
+// matching a key name on disk in any letter case, and bash under nocaseglob, which folds the
+// pattern, range ends included, before matching (`[e-R]` folds to `[e-r]`).
 function globAltSelectsKey(alt, full) {
   if (alt === '') return false;
   if (/^[*?]+$/.test(alt) && !/(^|[\\\\/])\\.ssh[\\\\/]/.test(full || '')) return false;
-  let re;
+  let res;
   try {
-    re = globAltToRegex(alt);
+    res = [globAltToRegex(alt, true), globAltToRegex(foldCase(alt))];
   } catch {
-    return true; // an unparsable class — deny is the safe side
+    return true; // a pattern the translator cannot build — deny is the safe side
   }
-  return keyProbes().some((probe) => re.test(probe));
+  return keyProbes().some((probe) => res.some((re) => re.test(probe)));
 }
 """
 
@@ -1168,8 +1177,13 @@ out = once(out, "    const hit = findSecretRead(command, 0);\n    if (hit !== nu
            "    const hit = findKeyRead(command, 0);\n    if (hit !== null) emitBlock(containerHitCode || 'key-read', tool, hit);\n",
            'container-emit')
 # comments that name removed GSD symbols — rewrite to the key vocabulary
-out = once(out, "  // Case-fold the last segment (GLOB_PROBES are lower case) so `.ENV*` and",
-           "  // Case-fold the last segment (KEY_PROBES are lower case) so `ID_RSA*` and", 'comment-probes')
+out = once(out, "  // Case-fold the last segment (GLOB_PROBES are lower case) so `.ENV*` and\n"
+                "  // `*.ENV` select the secret namespace on case-insensitive filesystems.\n"
+                "  const segment = lastSegment(glob).toLowerCase();\n",
+           "  // The last segment as typed: globAltSelectsKey matches it against the lower-case\n"
+           "  // KEY_PROBES in any letter case, so `ID_RSA*` selects the key namespace on\n"
+           "  // case-insensitive filesystems (folding here first would reverse a range like `[Z-a]`).\n"
+           "  const segment = lastSegment(glob);\n", 'comment-probes')
 out = once(out, "  // exemption is bypassed for it, but the `.env.example|…` suffix exemption in\n  // isSecretBasename still holds.",
            "  // exemption is bypassed for it, but the `*.pub` exemption in isKeyBasename\n  // still holds.", 'comment-xargs')
 # J: renames
@@ -1180,6 +1194,44 @@ out = out.replace("// Returns null (allowed), 'key-read', or 'glob-too-complex'.
 for bad in ['isSecretBasename', 'GLOB_PROBES', 'NON_SECRET_ENV_SUFFIXES', 'finalExtension(', 'globAltSelectsSecret',
             "require('./lib/"]:
     assert bad not in out, f'leftover: {bad}'
+
+# K10: bash bracket rules in the glob translator (2026-10-27; hooks docs/decisions.md row of that
+# date). GSD's globAltToRegex closes a class at the first `]` and copies its body verbatim, so it
+# misses `id_[]r]sa` / `id_[[:alpha:]]sa` and throws on a reversed range (`[o-e]`, pytest ids),
+# which its callers read as "selects". Swapped for one built on dhx/lib/bash-bracket.js, required
+# by TOK_REQUIRE below (after the leftover check above, which refuses any earlier ./lib require).
+GLOB_RE_FN = r"""// Anchored regex for one brace-free glob alternative, matching AT LEAST what bash matches
+// (`*` → `[^/]*`, `?` → `[^/]`, `\x` → `x`, brackets per dhx/lib/bash-bracket.js — hooks
+// docs/decisions.md 2026-10-27). Every regex-syntax character is escaped, so the `u` flag never
+// throws on a literal. `variants`: the name may sit on disk in any letter case — flag `i`, and a
+// negated class widens to any character (`i` would grow its excluded set: `[!R]` must match `r`).
+function globAltToRegex(alt, variants) {
+  const cps = Array.from(alt);
+  const lit = (c) => (/[\\^$.*+?()[\]{}|/]/.test(c) ? '\\' + c : c);
+  const mem = (c) => (/[\\\]\[^-]/.test(c) ? '\\' + c : c);
+  let out = '^';
+  for (let i = 0; i < cps.length; i++) {
+    const ch = cps[i];
+    if (ch === '*') out += '[^/]*';
+    else if (ch === '?') out += '[^/]';
+    else if (ch === '[') {
+      const b = parseBracket(cps, i);
+      if (b === null) { out += '\\['; continue; }
+      i = b.end - 1;
+      const body = b.members.map(mem).join('') + b.ranges.map(([lo, hi]) => mem(lo) + '-' + mem(hi)).join('');
+      if (b.widen || (b.negated && variants)) out += '[^/]';
+      else if (b.negated) out += '[^/' + body + ']';
+      else out += body === '' ? '[]' : '[' + body + ']';
+    } else if (ch === '\\' && i + 1 < cps.length) out += lit(cps[++i]);
+    else out += lit(ch);
+  }
+  return new RegExp(out + '$', variants ? 'iu' : 'u');
+}
+"""
+r0 = out.index("// Anchored regex for one brace-free glob alternative (`*` → `[^/]*`,\n")
+r1 = out.index("  return new RegExp(out + '$');\n}\n", r0) + len("  return new RegExp(out + '$');\n}\n")
+assert "const j = alt.indexOf(']', i + 1);" in out[r0:r1], 'K10: upstream globAltToRegex changed — re-derive the swap'
+out = out[:r0] + GLOB_RE_FN + out[r1:]
 
 # Tokenizer fix (dhx, 2026-10-07): GSD's `${` branch ends at the FIRST `}`, so a nested
 # parameter expansion — `${A[@]+"${A[@]}"}`, the prompt-closeout block's own idiom — closes
@@ -1796,7 +1848,9 @@ TOK_REQUIRE = (RULE + '// Bash command scan — pass 1: tokenizer (shared: dhx/l
                '} catch { /* an older node, or an unwritable cache: compile as before */ }\n' +
                'const { tokenize } = require(\'./lib/shell-tokenize.js\');\n' +
                '// The deny re-evaluator (see header) runs on the same tokenizer.\n' +
-               'const denyRules = require(\'./lib/deny-rules.js\');\n\n')
+               'const denyRules = require(\'./lib/deny-rules.js\');\n' +
+               '// Bash bracket-expression syntax for globAltToRegex (K10 in the vendor script).\n' +
+               'const { parseBracket, foldCase } = require(\'./lib/bash-bracket.js\');\n\n')
 out = out[:t0] + TOK_REQUIRE + out[t1:]
 # M: the deny re-evaluation runs on every Bash payload, BEFORE the key-read prefilter's allow.
 out = once(out, "    if (command === '' || !bashPrefilter(command)) allow(undefined);\n",

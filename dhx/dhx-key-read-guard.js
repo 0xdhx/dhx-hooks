@@ -242,7 +242,10 @@ function fragmentNamesKey(frag) {
   if (base === '') return false;
   if (base === '.ssh' || base === '.aws') return true;
   if (/[*?[]/.test(base)) {
-    const alts = expandBraces(base) || [base];
+    // The glob as typed: globAltSelectsKey folds case itself, and folding first would turn the
+    // ascending `[Z-a]` (it holds `_`) into the empty `[z-a]`.
+    const glob = normalizeWindowsBasename(lastSegment(frag.replace(/[\\/]+$/, '')));
+    const alts = expandBraces(glob) || [glob];
     return alts.some((a) => globAltSelectsKey(a, lower));
   }
   if (isKeyBasename(base)) return true;
@@ -252,7 +255,8 @@ function fragmentNamesKey(frag) {
 // True when any path-shaped fragment of the token names a protected file. Fragments split on
 // whitespace, quotes, `$( )` / backtick punctuation and `=` `;` `,` `<` `>`, so a key path
 // inside a substitution or a `--flag=value` is still seen; the part after a `:` is checked
-// too (git `<ref>:<path>`, Windows drives).
+// too (git `<ref>:<path>`, Windows drives). A token holding `[=` (a bash equivalence class,
+// `id_[[=r=]]sa`) is also split without `=`, so the bracket reaches the glob test whole.
 // Also true for a configured secret file (fragmentNamesSecret); `secretHit` records which
 // class matched so the deny names the right one.
 function namesKey(tok) {
@@ -260,7 +264,9 @@ function namesKey(tok) {
   const key = KEY_PREFILTER_RE.test(tok);
   const sec = secretPrefilter(tok);
   if (!key && !sec) return false;
-  for (const frag of tok.split(/[\s"'`()=;,<>]+/)) {
+  const frags = tok.split(/[\s"'`()=;,<>]+/);
+  if (tok.includes('[=')) frags.push(...tok.split(/[\s"'`();,<>]+/));
+  for (const frag of frags) {
     if (frag === '') continue;
     const colon = frag.lastIndexOf(':');
     const tail = colon === -1 ? null : frag.slice(colon + 1);
@@ -789,39 +795,49 @@ function expandBraces(glob) {
   return out;
 }
 
-// Anchored regex for one brace-free glob alternative (`*` → `[^/]*`,
-// `?` → `[^/]`, `[…]` classes passed through with `[!` → `[^`).
-function globAltToRegex(alt) {
+// Anchored regex for one brace-free glob alternative, matching AT LEAST what bash matches
+// (`*` → `[^/]*`, `?` → `[^/]`, `\x` → `x`, brackets per dhx/lib/bash-bracket.js — hooks
+// docs/decisions.md 2026-10-27). Every regex-syntax character is escaped, so the `u` flag never
+// throws on a literal. `variants`: the name may sit on disk in any letter case — flag `i`, and a
+// negated class widens to any character (`i` would grow its excluded set: `[!R]` must match `r`).
+function globAltToRegex(alt, variants) {
+  const cps = Array.from(alt);
+  const lit = (c) => (/[\\^$.*+?()[\]{}|/]/.test(c) ? '\\' + c : c);
+  const mem = (c) => (/[\\\]\[^-]/.test(c) ? '\\' + c : c);
   let out = '^';
-  for (let i = 0; i < alt.length; i++) {
-    const ch = alt[i];
+  for (let i = 0; i < cps.length; i++) {
+    const ch = cps[i];
     if (ch === '*') out += '[^/]*';
     else if (ch === '?') out += '[^/]';
     else if (ch === '[') {
-      const j = alt.indexOf(']', i + 1);
-      if (j === -1) out += '\\[';
-      else {
-        const body = alt.slice(i + 1, j);
-        out += '[' + (body.startsWith('!') ? '^' + body.slice(1) : body).replace(/\\/g, '\\\\') + ']';
-        i = j;
-      }
-    } else out += ch.replace(/[.+^${}()|\\]/g, '\\$&');
+      const b = parseBracket(cps, i);
+      if (b === null) { out += '\\['; continue; }
+      i = b.end - 1;
+      const body = b.members.map(mem).join('') + b.ranges.map(([lo, hi]) => mem(lo) + '-' + mem(hi)).join('');
+      if (b.widen || (b.negated && variants)) out += '[^/]';
+      else if (b.negated) out += '[^/' + body + ']';
+      else out += body === '' ? '[]' : '[' + body + ']';
+    } else if (ch === '\\' && i + 1 < cps.length) out += lit(cps[++i]);
+    else out += lit(ch);
   }
-  return new RegExp(out + '$');
+  return new RegExp(out + '$', variants ? 'iu' : 'u');
 }
 
-// Does this single brace-free glob alternative select a protected key name? `full` is the
-// whole lower-cased fragment: a pure wildcard counts only inside a `.ssh` directory.
+// Does this single brace-free glob alternative select a protected key name? `alt` is as typed;
+// `full` is the whole lower-cased fragment: a pure wildcard counts only inside a `.ssh` directory.
+// Two readings, either one selecting is enough (hooks docs/decisions.md 2026-10-27): bash
+// matching a key name on disk in any letter case, and bash under nocaseglob, which folds the
+// pattern, range ends included, before matching (`[e-R]` folds to `[e-r]`).
 function globAltSelectsKey(alt, full) {
   if (alt === '') return false;
   if (/^[*?]+$/.test(alt) && !/(^|[\\/])\.ssh[\\/]/.test(full || '')) return false;
-  let re;
+  let res;
   try {
-    re = globAltToRegex(alt);
+    res = [globAltToRegex(alt, true), globAltToRegex(foldCase(alt))];
   } catch {
-    return true; // an unparsable class — deny is the safe side
+    return true; // a pattern the translator cannot build — deny is the safe side
   }
-  return keyProbes().some((probe) => re.test(probe));
+  return keyProbes().some((probe) => res.some((re) => re.test(probe)));
 }
 
 // Returns null (allowed), 'key-read', or 'glob-too-complex'.
@@ -831,9 +847,10 @@ function classifyGrepGlob(glob) {
   // diverge on a backslash-bearing glob (`config\.env`), which `lastSegment`
   // reduces to `.env` but a `/`-only split left untouched, letting it escape
   // this arm's predicate while Read/Bash still blocked it.
-  // Case-fold the last segment (KEY_PROBES are lower case) so `ID_RSA*` and
-  // `*.ENV` select the secret namespace on case-insensitive filesystems.
-  const segment = lastSegment(glob).toLowerCase();
+  // The last segment as typed: globAltSelectsKey matches it against the lower-case
+  // KEY_PROBES in any letter case, so `ID_RSA*` selects the key namespace on
+  // case-insensitive filesystems (folding here first would reverse a range like `[Z-a]`).
+  const segment = lastSegment(glob);
   const alts = expandBraces(segment);
   if (alts === null) return 'glob-too-complex';
   return alts.some((a) => globAltSelectsKey(a, glob.toLowerCase())) ? 'key-read' : null;
@@ -857,6 +874,8 @@ try {
 const { tokenize } = require('./lib/shell-tokenize.js');
 // The deny re-evaluator (see header) runs on the same tokenizer.
 const denyRules = require('./lib/deny-rules.js');
+// Bash bracket-expression syntax for globAltToRegex (K10 in the vendor script).
+const { parseBracket, foldCase } = require('./lib/bash-bracket.js');
 
 // ---------------------------------------------------------------------------
 // Bash command scan — pass 2: per-segment evaluation

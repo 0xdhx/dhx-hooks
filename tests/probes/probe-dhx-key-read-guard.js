@@ -24,8 +24,12 @@
 //    consumed (`grep -v -e -e <f>`, `scp -F -i <f>` BLOCK), a value attached inside a cluster
 //    is checked (`grep -vf<f>`), a configured secret is never an identity file, and git
 //    pickaxe / --grep / `git grep` pattern operands ALLOW.
+//    Since 2026-10-27 also (bracket globs): a glob selects a protected name exactly when bash
+//    (ripgrep, for a Grep glob) could match one — a leading `]`, a POSIX class and a mixed-case
+//    range BLOCK, a reversed range (pytest node ids) ALLOWS — checked against real bash.
 // 2. Backs: docs/decisions.md 2026-09-15 key-read-guard row + 2026-09-29 container row +
-//    2026-10-08 configured-secret-files row + 2026-10-09 operand-roles row.
+//    2026-10-08 configured-secret-files row + 2026-10-09 operand-roles row + 2026-10-27
+//    bracket-glob row.
 // 3. Run: node tests/probes/probe-dhx-key-read-guard.js
 'use strict';
 
@@ -335,6 +339,81 @@ expect('git shortlog --committer <P> (no value there: <P> is a path)', sbash(`gi
 expect('git log --unknown-opt -S <name> (unknown option stops exemptions)', sbash(`git log --zz-unknown -S ${N}`), 'block', S);
 expect('ag <name> dir (flag-free: still a pattern)', sbash(`ag ${N} docs/`), 'allow');
 
+// ---------------------------------------------------------------------------
+// Bracket globs follow bash (docs/decisions.md 2026-10-27 row). A leading `]` is a member, a POSIX
+// class is one character, a reversed range is empty. The pre-change translator closed the class at
+// the first `]` and threw on a reversed range (caught as "selects"): it missed `id_[]r]sa` and denied
+// pytest node ids such as `…invalid_…[no-helper]`.
+// ---------------------------------------------------------------------------
+console.log('--- bracket globs: bash expands onto a protected name, must BLOCK (RED at ebc89a7e) ---');
+expect('cat ~/.ssh/id_[]r]sa (leading ] is a member)', bash('cat ~/.ssh/id_[]r]sa'), 'block');
+expect('cat ~/.ssh/id_[[:alpha:]]sa (POSIX class)', bash('cat ~/.ssh/id_[[:alpha:]]sa'), 'block');
+expect('cat ~/.ssh/id_[[:lower:]]sa (POSIX class)', bash('cat ~/.ssh/id_[[:lower:]]sa'), 'block');
+expect('cat ~/.ssh/id[Z-a]rsa (mixed-case range holds `_`; lower-casing first would reverse it)', bash('cat ~/.ssh/id[Z-a]rsa'), 'block');
+expect('cat ~/.ssh/id_[z-ar]sa (reversed range dropped, `r` kept)', bash('cat ~/.ssh/id_[z-ar]sa'), 'block');
+expect('Grep glob .ssh/id_[]r]sa from a repo (ripgrep reads the leading ] as bash does)', grep('/home/u/repos/x', '.ssh/id_[]r]sa'), 'block');
+expect('secret: cat secrets/openai_api_[]k]ey (not the configured dir: the name test decides)', sbash('cat secrets/openai_api_[]k]ey'), 'block', S);
+expect('secret: cat secrets/openai_api_ke[[:alpha:]]', sbash('cat secrets/openai_api_ke[[:alpha:]]'), 'block', S);
+
+console.log('--- bracket globs: a reversed range matches nothing, must ALLOW (RED at ebc89a7e) ---');
+expect('foo "id_[o-e]"', bash('foo "id_[o-e]"'), 'allow');
+expect('foo "id_[z-a]"', bash('foo "id_[z-a]"'), 'allow');
+expect('pytest node id [no-helper] (barca 2026-10-13)', bash('python -m pytest "tests/test_lease_census.py::test_c8_an_invalid_instrument_raises_never_a_branch[no-helper]" -q'), 'allow');
+expect('pytest node id [census-failed] (barca 2026-10-13)', bash('pytest tests/test_lease_census.py::test_c8_an_invalid_instrument_raises_never_a_branch[census-failed] -q'), 'allow');
+expect('pytest node id [coverage-absent] (barca 2026-10-14)', bash("pytest 'tests/test_lease_census.py::test_c8_an_invalid_instrument_raises_never_a_branch[coverage-absent]'"), 'allow');
+expect('pytest node id [equals-form] (statforge 2026-10-27)', bash('uv run pytest "tests/test_remote/test_status_session_id.py::test_a_caller_supplied_foreign_id_fails_before_any_launch[equals-form]"'), 'allow');
+expect('secret: foo "openai_api_key[z-a]"', sbash('foo "openai_api_key[z-a]"'), 'allow');
+expect('Grep glob .ssh/id_[o-e] from a repo (ripgrep refuses a reversed range)', grep('/home/u/repos/x', '.ssh/id_[o-e]'), 'allow');
+
+console.log('--- bracket globs: must stay BLOCK (controls) ---');
+expect('foo "id_rsa"', bash('foo "id_rsa"'), 'block');
+expect('cat ~/.ssh/id_[r-s]sa (ascending range)', bash('cat ~/.ssh/id_[r-s]sa'), 'block');
+expect('cat ~/.ssh/id_[!x]sa', bash('cat ~/.ssh/id_[!x]sa'), 'block');
+expect('cat ~/.ssh/id_[^x]sa', bash('cat ~/.ssh/id_[^x]sa'), 'block');
+expect('cat ~/.ssh/ID_[R-S]SA (the key class stays case-insensitive)', bash('cat ~/.ssh/ID_[R-S]SA'), 'block');
+expect('cat ~/.ssh/id_[[:digit:]]sa (over-approximation: a POSIX class reads as any character)', bash('cat ~/.ssh/id_[[:digit:]]sa'), 'block');
+
+// Differential: real bash `[[ name == pattern ]]` over the names this fixture protects, against the
+// guard's verdict on `cat <dir>/<pattern>` (`secrets/` for the secret class: the word passes the
+// token prefilter without resolving into the configured dir, where a path denies whatever the name
+// and would hide the name test). Patterns reach bash as argv, never as command text, and
+// nothing is expanded against a filesystem. `widen` marks the one sanctioned disagreement: a class
+// holding `[:` or `[.` reads as any character, and `[=` anywhere or a class form ending a range makes
+// the translator throw (bash's own scan of those depends on the character tested), which the
+// callers' catch answers "selects" — so the guard may deny where bash matches nothing, never the reverse.
+console.log('--- bracket globs: guard agrees with real bash ---');
+const KEY_NAMES = ['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_ecdsa_sk', 'id_ed25519_sk', 'id_ed25519_github', 'id_rsa_work', 'work_key'];
+const SECRET_NAMES = ['openai_api_key', 'meili_config.toml', '.karakeep-api-key'];
+const DIFF = [
+  ['key', 'id_[]r]sa'], ['key', 'id_[[:alpha:]]sa'], ['key', 'id_[[:lower:]]sa'], ['key', 'id_[[:digit:]]sa', 'widen'],
+  ['key', 'id_[[:upper:]]sa', 'widen'], ['key', 'id_[![:alpha:]]sa', 'widen'], ['key', 'id_[[=r=]]sa'], ['key', 'id_[[.r.]]sa'],
+  ['key', 'id_[[:alpha]sa', 'widen'], ['key', 'id_[!x]sa'], ['key', 'id_[^x]sa'], ['key', 'id_[!]]sa'], ['key', 'id_[]-r]sa'],
+  ['key', 'id_[r-s]sa'], ['key', 'id_[o-e]'], ['key', 'id_[z-a]'], ['key', 'id_[!z-a]sa'], ['key', 'id_[z-ar]sa'],
+  ['key', 'id[Z-a]rsa'], ['key', 'id[z-a]rsa'], ['key', 'id_[a-]sa'], ['key', 'id_[-r]sa'], ['key', 'id_[]sa'], ['key', 'id_[!]sa'],
+  ['key', 'zz[[=a=]]', 'widen'], ['key', 'id_[q-[:alpha:]sa', 'widen'], ['key', 'id_[q-[:alpha:]]sa', 'widen'],
+  ['key', 'id_[o-e]rsa'], ['key', 'id_ed2551[0-9]'], ['key', 'id_ed2551[9-0]'], ['key', 'work_[j-l]ey'], ['key', 'work_[l-j]ey'],
+  ['secret', 'openai_api_[]k]ey'], ['secret', 'openai_api_ke[[:alpha:]]'], ['secret', 'openai_api_[j-l]ey'],
+  ['secret', 'openai_api_[l-j]ey'], ['secret', 'openai_api_[!x]ey'], ['secret', 'openai_api_key[z-a]'], ['secret', 'meili_config.tom[k-m]'],
+];
+function bashSelects(names, pats) {
+  const r = spawnSync('bash', ['-c', 'names=$1; shift; read -ra ns <<< "$names"; for p in "$@"; do r=0; for x in "${ns[@]}"; do [[ $x == $p ]] && r=1; done; printf "%s\\n" "$r"; done', '_', names.join(' '), ...pats],
+    { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim().split('\n').map((s) => s === '1') : null;
+}
+for (const cls of ['key', 'secret']) {
+  const rows = DIFF.filter((d) => d[0] === cls);
+  const want = bashSelects(cls === 'key' ? KEY_NAMES : SECRET_NAMES, rows.map((d) => d[1]));
+  if (!want || want.length !== rows.length) { fail++; console.log(`FAIL differential (${cls}): bash produced no verdicts`); continue; }
+  rows.forEach(([, p, widen], i) => {
+    const r = run(cls === 'key' ? bash(`cat ~/.ssh/${p}`) : sbash(`cat secrets/${p}`));
+    const got = r.status === 2 ? true : r.status === 0 ? false : null;
+    const ok = got === want[i] || (widen === 'widen' && got === true && want[i] === false);
+    const note = got !== want[i] && ok ? ' (widened: POSIX/equivalence/collating form)' : '';
+    if (ok) { pass++; console.log(`OK   ${cls} ${p}: bash ${want[i] ? 'selects' : 'none'}, guard ${got ? 'block' : 'allow'}${note}`); }
+    else { fail++; console.log(`FAIL ${cls} ${p}: bash ${want[i] ? 'selects' : 'none'}, guard ${got === null ? `status-${r.status}` : got ? 'block' : 'allow'}`); }
+  });
+}
+
 console.log('--- stated RESIDUAL (text matching cannot see it; pinned so a change is noticed) ---');
 expect('secret files: recursive read of a PARENT of the secret dir', sbash('grep -r x docker/'), 'allow');
 expect("shell -c bodies are flat-checked too (host bash -c 'ls ~/.ssh' denies the same way)", sbash("docker exec docker-web-1 sh -lc 'ls -la /run/secrets/'"), 'block');
@@ -383,6 +462,14 @@ expectMutant('a throw in the key scan denies', mutant('scan', [THROW_SCAN]), bas
 expectMutant('a throw in the container scan denies', mutant('container', [THROW_CONTAINER]), cbash('docker run alpine true'), 'block', /internal error/);
 expectMutant('negative control: the same scan throw under the old ALLOW policy passes', mutant('scan-old', [THROW_SCAN, OLD_CRASH]), bash('cat ~/.ssh/known_hosts'), 'allow');
 expectMutant('negative control: the old swallowing container catch passes', mutant('container-old', [THROW_CONTAINER, OLD_CONTAINER_CATCH]), cbash('docker run alpine true'), 'allow');
+// Bracket globs (2026-10-27): the translator no longer throws on a bash-defined form, but both
+// callers' catch still answers "selects" for anything it cannot build.
+const THROW_KEY_GLOB = ['    res = [globAltToRegex(alt, true), globAltToRegex(foldCase(alt))];', '    res = (() => { throw new Error("planted"); })();'];
+const THROW_SECRET_GLOB = ['  try { re = globAltToRegex(alt); } catch { return true; }', '  try { re = (() => { throw new Error("planted"); })(); } catch { return true; }'];
+const KEY_GLOB_CATCH_FALSE = ['    return true; // a pattern the translator cannot build — deny is the safe side', '    return false;'];
+expectMutant('a translator throw on a key glob denies', mutant('keyglob', [THROW_KEY_GLOB]), bash('cat ~/.ssh/zz[a-b]'), 'block');
+expectMutant('a translator throw on a secret glob denies', mutant('secglob', [THROW_SECRET_GLOB]), sbash('cat docker/secrets/zz[a-b]'), 'block', S);
+expectMutant('negative control: the key-glob throw under a catch answering "no" passes', mutant('keyglob-old', [THROW_KEY_GLOB, KEY_GLOB_CATCH_FALSE]), bash('cat ~/.ssh/zz[a-b]'), 'allow');
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best-effort */ }
 console.log(`${pass} passed, ${fail} failed`);
