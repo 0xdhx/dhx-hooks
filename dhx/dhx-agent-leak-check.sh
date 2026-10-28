@@ -83,9 +83,14 @@ fi
 # (ID: <id>)" / "Command running in background with ID: <id>."). Both the structured
 # field and the text must agree, so a Read of a file quoting the marker forges nothing.
 # A launch is live until a later user-entry <task-notification> for that <task-id>
-# reaches a terminal <status>; the last event per id wins. HARNESS-FORMAT COUPLING: a
-# change to these markers makes every stop look final again (today's pre-2026-10-27
-# behaviour), never the reverse.
+# reaches a terminal <status>; the last event per id wins. Only a row the harness marks
+# origin.kind "task-notification" is a notification: an agent prompt, a coordinator
+# message or any other user row QUOTING one (isMeta or not) releases nothing (close
+# review 2026-10-28; every genuine row on disk, CC 2.1.85-2.1.312, carries that origin).
+# HARNESS-FORMAT COUPLING: a change to the launch markers makes every stop look final
+# again (today's pre-2026-10-27 behaviour); a change to the notification markers or to
+# that origin keeps the launch live, so the agent's record stays unclaimed (the residual
+# of an agent that is never resumed, decisions.md 2026-10-27).
 live_background_work() {
   jq -nrR '
     def texts: if type == "string" then . elif type == "array" then (.[] | select(type == "object" and .type == "text") | .text | strings) else empty end;
@@ -99,7 +104,8 @@ live_background_work() {
            | . as $id | select($t | any(contains("Command was moved to the background (ID: " + $id + ")") or contains("Command running in background with ID: " + $id + ".")))) )
       | ["L", .];
     def notified:
-      .message.content | texts
+      select((.origin | type) == "object" and .origin.kind == "task-notification")
+      | .message.content | texts
       | scan("<task-notification>[\\s\\S]*?</task-notification>")
       | [ (capture("<task-id>(?<v>[^<]+)</task-id>") | .v), (capture("<status>(?<v>[^<]+)</status>") | .v) ]
       | select(length == 2 and (.[1] | test("^(completed|failed|killed|stopped)$")))

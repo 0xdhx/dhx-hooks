@@ -146,7 +146,9 @@ mk_agent() {
 # Transcript entries, shaped from a live CC 2.1.312 subagent transcript (2026-10-27): a
 # backgrounded Bash result carries string content + toolUseResult.backgroundTaskId; an async
 # Agent launch carries text blocks + toolUseResult.status/agentId; a completion notification
-# is an isMeta user entry whose string content holds <task-notification>.
+# is an isMeta user entry, origin.kind "task-notification", whose string content holds
+# <task-notification>. A QUOTE of one (an agent prompt, a coordinator message) carries no
+# such origin; tx_quote writes the two quoting shapes found on disk (2026-10-28).
 tx_bash_bg() {   # <transcript> <task-id> [moved]
   local text="Command running in background with ID: $2. Output is being written to: /tmp/x/$2.output."
   [[ "${3:-}" == moved ]] && text="Command was moved to the background (ID: $2) after running for 180s."
@@ -161,7 +163,16 @@ tx_notify() {    # <transcript> <task-id> <status>
   jq -nc --arg c "<task-notification>
 <task-id>$2</task-id>
 <status>$3</status>
-</task-notification>" '{type:"user", isMeta:true, message:{role:"user", content:$c}}' >> "$1"
+</task-notification>" '{type:"user", isMeta:true, origin:{kind:"task-notification"}, message:{role:"user", content:$c}}' >> "$1"
+}
+tx_quote() {     # <transcript> <task-id> <status> <user|coordinator>
+  jq -nc --arg c "Quoted for reference:
+<task-notification>
+<task-id>$2</task-id>
+<status>$3</status>
+</task-notification>" --arg k "$4" '
+    if $k == "coordinator" then {type:"user", isMeta:true, origin:{kind:"coordinator"}, message:{role:"user", content:$c}}
+    else {type:"user", isMeta:false, message:{role:"user", content:$c}} end' >> "$1"
 }
 
 # Helper: append matching baseline + meta files for a session to BASELINES tracking.
@@ -641,6 +652,9 @@ OUT=$(post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" 2>/dev/null || true)
 tx_notify "$TP_AS" achild1 running
 post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" >/dev/null 2>&1
 [[ -f "${AS[0]:-/nonexistent}" ]] && check "[18b] a non-terminal notification (running) keeps the child live" pass || check "[18b] a 'running' notification was taken as terminal" fail
+tx_quote "$TP_AS" achild1 completed user
+post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" >/dev/null 2>&1
+[[ -f "${AS[0]:-/nonexistent}" ]] && check "[18d] an ordinary user row quoting a terminal notification keeps the child live" pass || check "[18d] a quoted notification released the child: record claimed early" fail
 echo "after-child" > "$TMP/async-leak.txt"   # written after the resume
 tx_notify "$TP_AS" achild1 completed
 OUT=$(post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" 2>/dev/null || true)
@@ -688,6 +702,21 @@ TP_BF=$(mk_agent toolu_bf1)
 jq -nc '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_rd", content:"Command running in background with ID: bforge1."}]}, toolUseResult:{type:"text"}}' >> "$TP_BF"
 post_input "$SID" "$TMP" exec-bf "$TP_BF" | "$POST" >/dev/null 2>&1
 [[ ! -f "${BF[0]:-/nonexistent}" ]] && check "[19e] marker text without a structured backgroundTaskId is not a launch: the stop claims" pass || check "[19e] quoted marker text forged a live launch" fail
+
+SID="${SESSION_TAG}-bgquote"
+pre_input "$SID" "$TMP" worktree exec-bq toolu_bq1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t BQ < <(metas_in_dispatch_order "$SID")
+TP_BQ=$(mk_agent toolu_bq1)
+tx_bash_bg "$TP_BQ" bquote01
+tx_quote "$TP_BQ" bquote01 completed coordinator
+post_input "$SID" "$TMP" exec-bq "$TP_BQ" | "$POST" >/dev/null 2>&1
+[[ -f "${BQ[0]:-/nonexistent}" ]] && check "[19f] a coordinator message (isMeta) quoting a terminal notification keeps the Bash call live" pass || check "[19f] a coordinator quote released the Bash call: record claimed early" fail
+echo "after-quote" > "$TMP/quote-leak.txt"
+tx_notify "$TP_BQ" bquote01 completed
+OUT=$(post_input "$SID" "$TMP" exec-bq "$TP_BQ" | "$POST" 2>/dev/null || true)
+grep -q "quote-leak.txt" <<<"$OUT" && check "[19g] the genuine notification then releases it and the stop reports the write" pass || check "[19g] the final stop did not report the write" fail
+rm -f "$TMP/quote-leak.txt"
 
 # === [20] a claim in progress is not an orphan to a concurrent checker ===
 # check.sh claims by renaming <x>.meta.json to <x>.meta.json.claimed.<pid>, so between

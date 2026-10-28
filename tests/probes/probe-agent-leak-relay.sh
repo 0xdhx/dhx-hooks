@@ -147,9 +147,14 @@ SID=s9; dispatch $SID toolu_r9; echo leak > "$GIT/leak-9.txt"; stop $SID toolu_r
 PT9="$ROOT/parent-s9.jsonl"; : > "$PT9"
 OUT=$(relay $SID UserPromptSubmit "$PT9")   # mkdir-gate: returns hook output, never a path
 A9=$(jq -r '.hookSpecificOutput.additionalContext' <<<"$OUT" | grep -oE 'attempt=[0-9a-f]+' | head -1 | cut -d= -f2)
-jq -nc --arg a "$A9" '{type:"attachment", attachment:{type:"hook_additional_context", content:["attempt=" + $a], rendered:"(rewritten by a mod)", hookEvent:"UserPromptSubmit"}}' >> "$PT9"
+# The transcript row's shape (HP-097): `rendered` sits on the row, beside `attachment`.
+jq -nc --arg a "$A9" '{type:"attachment", attachment:{type:"hook_additional_context", content:["attempt=" + $a], hookEvent:"UserPromptSubmit"}, rendered:[{type:"text", content:"(rewritten by a mod)"}]}' >> "$PT9"
 OUT=$(relay $SID UserPromptSubmit "$PT9")   # mkdir-gate: returns hook output, never a path
 [[ -n "$OUT" ]] && check "[9] an attempt id present only in raw content, not in rendered text, is not confirmed" pass || check "[9] raw content confirmed a send whose rendered text dropped it" fail
+A9B=$(jq -r '.hookSpecificOutput.additionalContext' <<<"$OUT" | grep -oE 'attempt=[0-9a-f]+' | head -1 | cut -d= -f2)
+jq -nc --arg a "$A9B" '{type:"attachment", attachment:{type:"hook_additional_context", content:["attempt=" + $a], hookEvent:"UserPromptSubmit"}, rendered:[{type:"text", content:("<system-reminder>attempt=" + $a + "</system-reminder>")}]}' >> "$PT9"
+OUT=$(relay $SID PostToolUse "$PT9")   # mkdir-gate: returns hook output, never a path
+[[ -z "$OUT" && -f "$(ls "$CACHE/agent-leak-verdict-$SID-"*.confirmed 2>/dev/null | head -1)" ]] && check "[9b] the id in the row's rendered text confirms the attempt" pass || check "[9b] a delivered row with the id in rendered was not confirmed (out=${OUT:0:30})" fail
 
 # === [10] manifest: relay registered on UserPromptSubmit and all-tools PostToolUse ===
 MANIFEST="$REPO/dhx-plugin/plugins/dhx/hooks/hooks.json"

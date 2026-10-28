@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-agent-leak-relay.sh — UserPromptSubmit + PostToolUse (all tools), parent session only
-# Patterns: HP-003, HP-009, HP-011, HP-021, HP-046, HP-055, HP-080, HP-089, HP-100
+# Patterns: HP-003, HP-009, HP-011, HP-021, HP-046, HP-055, HP-080, HP-089, HP-097, HP-100
 #
 # Carries dhx-agent-leak-check.sh's verdicts to the PARENT session. The check runs on
 # SubagentStop, whose output is recorded only in the stopping subagent's own transcript
@@ -19,7 +19,8 @@
 # this hook ran. Each print is an ATTEMPT: its id, the parent transcript path and that
 # transcript's size are recorded. At the next eligible event the transcript is read
 # forward from that offset for a hook_additional_context attachment carrying the attempt
-# id (in `rendered` where present — HP-097 — else in `content`). Found → the verdict is
+# id (in the row's `rendered`, which sits beside `attachment`, where present — HP-097 —
+# else in `.attachment.content`). Found → the verdict is
 # confirmed and never printed again. Not found → it prints again as a new attempt, up to
 # MAX_ATTEMPTS, after which it stays on disk renamed .undelivered.
 #
@@ -73,7 +74,7 @@ confirmed() {
   tail -c "+$((off + 1))" -- "$tp" 2>/dev/null | jq -e -R --arg a "attempt=$aid" '
     fromjson? // empty
     | select(.type == "attachment" and (.attachment.type // "") == "hook_additional_context")
-    | (.attachment.rendered // .attachment.content) | tostring | select(contains($a))
+    | (.rendered // .attachment.content) | tostring | select(contains($a))
   ' >/dev/null 2>&1
 }
 
