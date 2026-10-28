@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SUITE_TIMEOUT: 300  (128 cells: 136 s standalone at load ~72 on 32 cores, 2026-10-27, CC 2.1.309/310/312 installed;
+# SUITE_TIMEOUT: 300  (139 cells: 111 s standalone at load ~33 on 32 cores after the S cells, 2026-10-27; 128 cells:
+#                      136 s at load ~72 the same day, CC 2.1.309/310/312 installed;
 #                      the 101-cell suite before it took 63 s at the same load. Each synthetic cell runs the monitor,
 #                      four node lexes per build since check 7; 45 s the same hour at lighter load; red in the
 #                      hermetic tier under the 30 s default x4)
@@ -15,8 +16,8 @@
 #    monitor: a new bypass-immune registry key is a DRIFT (exit 1), a renamed key is a DRIFT,
 #    a flipped flag is a DRIFT, a re-ordered reducer is a DRIFT, a generic ask that acquires a
 #    circuitBreaker is a DRIFT, an anchor that stops matching is an EMPTY EXTRACTION (exit 2,
-#    never a pass), an ABSENT generic ask is a note (exit 0), a clean verdict is cached and a
-#    drift is not, a build older than the baseline's is skipped, a registry entry that carries
+#    never a pass), an ABSENT generic ask is a note (exit 0), a complete snapshot is cached and
+#    re-compared every run (S0-S10 below), a build older than the baseline's is skipped, a registry entry that carries
 #    flags beyond the two fixed columns still extracts (2.1.269 shape), and a bundle embedded
 #    twice in one executable yields one reducer fingerprint (2.1.270 shape). Caller side
 #    (2.1.288): the per-copy count of sites that SET or READ the reducer option
@@ -56,12 +57,18 @@
 #    flag-table readers, the helper they call and the reducer's pick: a swapped or dropped pick, a
 #    redefined reader, a changed helper and a new same-named reader drift, a consistent rename does
 #    not, and an aliased reader import is EMPTY (K0-K7).
+#    2026-10-27 snapshot cache: the extraction is cached, the verdict re-derived every run — a cached
+#    drift re-reports with node off PATH, a re-stamped or accepted baseline does not re-extract, an
+#    in-place rewrite does, a failed extraction is not cached, simultaneous starts share one
+#    extraction under a bounded lock, a failure is shared only with runs already waiting, and stale
+#    entries are pruned (S0-S10).
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
 #    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
 #    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06), the
 #    "cc-circuit-breakers monitor — 2.1.300 …" row (2026-10-14) and the 2026-10-14 forward-lexer
 #    row (check 6 bounded on tokens, scripts/lib/js-expr-bound.js) and the 2026-10-14
-#    never-skip / per-check row, and the "cc-circuit-breakers monitor — 2.1.312 …" row (2026-10-27).
+#    never-skip / per-check row, the "cc-circuit-breakers monitor — 2.1.312 …" row (2026-10-27) and the
+#    snapshot-cache row (2026-10-27).
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
 set -uo pipefail
 
@@ -153,13 +160,13 @@ ck $? "--print on a synthetic build extracts registry + reducer + generic (rc=$r
 run() { CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" "$@" 2>"$TMP/err"; echo $?; }
 
 rc=$(run --no-cache); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]; ck $? "T1 clean build: exit 0, silent (rc=$rc)"
-ls "$TMP/cache"/9.0.0.*.ok >/dev/null 2>&1; ck $? "T1 clean verdict is cached"
+ls "$TMP/cache"/9.0.0@*.snap >/dev/null 2>&1; ck $? "T1 the clean build's snapshot is cached"
 rc=$(run); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]; ck $? "T1b cached re-run: exit 0, silent"
 
 mk "$TMP/v/9.0.1" "$REG6,deniedPathInsideDirectory:{bypassImmune:!0,classifierRouted:!1}" "$GEN_OTHER"
 rc=$(run --no-cache); [ "$rc" = 1 ] && grep -q 'DRIFT on 9.0.1' "$TMP/err" && grep -q 'deniedPathInsideDirectory' "$TMP/err"
 ck $? "T2 NEW registry key on a newer build: exit 1, diff names the key (rc=$rc)"
-! ls "$TMP/cache"/9.0.1.*.ok >/dev/null 2>&1; ck $? "T2 a drift is never cached"
+ls "$TMP/cache"/9.0.1@*.snap >/dev/null 2>&1; ck $? "T2 the drifted build's snapshot is cached too (it is re-compared every run; S1-S4)"
 rm -f "$TMP/v/9.0.1"
 
 mk "$TMP/v/9.0.1" "${REG6/isolatePeerMachines/isolatePeerHosts}" "$GEN_OTHER"
@@ -645,8 +652,8 @@ printf '\000%s\n' 'function second(B,e){return(B==="bypassPermissions"&&e.exclud
 rc=$(CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/cache39" bash "$MON" 2>"$TMP/err"; echo $?)
 [ "$rc" = 2 ] && grep -q 'DRIFT on 9.0.1' "$TMP/err" && grep -q '> registry dangerousRemoval bypassImmune=0' "$TMP/err" \
   && grep -q 'EMPTY EXTRACTION on 9.0.1 .*(check: bypass)' "$TMP/err" && ! grep -q '^< bypass\|    < bypass' "$TMP/err" \
-  && ! compgen -G "$TMP/cache39/9.0.1.*" >/dev/null
-ck $? "T39 a registry drift beside a failed bypass check: exit 2, the registry diff still shown, the failed check not diffed, nothing cached (rc=$rc)"
+  && ! compgen -G "$TMP/cache39/9.0.1@*.snap" >/dev/null
+ck $? "T39 a registry drift beside a failed bypass check: exit 2, the registry diff still shown, the failed check not diffed, no snapshot cached (rc=$rc)"
 rm -f "$TMP/v/9.0.1"
 
 # --- --print publishes a WHOLE snapshot or nothing: a partial one redirected over the baseline
@@ -693,6 +700,63 @@ rc=$(CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DI
 [ "$rc" = 2 ] && grep -q 'js-expr-bound.js exited 2' "$TMP/err"
 ck $? "T42b the helper exits non-zero after printing: exit 2 EMPTY, its output not used (rc=$rc)"
 rm -rf "$TMP/rv" "$TMP/tree" "$TMP/v"/*
+
+# --- The snapshot cache (2026-10-27): the extraction is cached, the verdict is re-derived every run.
+# A cache hit spawns no node, so a run with node off PATH tells the two apart: served from the cache
+# it gives the build's real verdict, re-extracted it is EMPTY (exit 2).
+mkdir -p "$TMP/sv"
+mk "$TMP/sv/9.0.1" "$REG6,deniedPathInsideDirectory:{bypassImmune:!0,classifierRouted:!1}" "$GEN_OTHER"
+srun() { CC_VERSIONS_DIR="$TMP/sv" CC_CB_BASELINE="${SB:-$BASE}" CC_CB_CACHE_DIR="${SC:-$TMP/scache}" bash "$MON" "$@" 2>"$TMP/err"; echo $?; }
+snn()  { PATH=/usr/bin:/bin CC_VERSIONS_DIR="$TMP/sv" CC_CB_BASELINE="${SB:-$BASE}" CC_CB_CACHE_DIR="${SC:-$TMP/scache}" /bin/bash "$MON" "$@" 2>"$TMP/err"; echo $?; }
+rc=$(srun); [ "$rc" = 1 ] && ls "$TMP/scache"/9.0.1@*.snap >/dev/null 2>&1
+ck $? "S0 a drifted build is extracted once and its snapshot cached (rc=$rc)"
+if PATH=/usr/bin:/bin command -v node >/dev/null 2>&1; then
+  echo "NOTE node is in /usr/bin or /bin — S1-S6 cannot hide it; skipped"
+else
+  rc=$(snn); [ "$rc" = 1 ] && grep -q 'DRIFT on 9.0.1' "$TMP/err" && grep -q '> registry deniedPathInsideDirectory' "$TMP/err"
+  ck $? "S1 a cached drift re-reports every run from the cache: no node, still exit 1 with the diff (rc=$rc)"
+  cp "$BASE" "$TMP/sbase"; touch -d '+1 hour' "$TMP/sbase"
+  rc=$(SB="$TMP/sbase" snn); [ "$rc" = 1 ] && ! grep -q 'EMPTY' "$TMP/err"
+  ck $? "S2 a baseline newer than the entry (a redeploy re-stamps it) does not force a re-extraction (rc=$rc)"
+  bash "$MON" --print "$TMP/sv/9.0.1" > "$TMP/sacc" 2>/dev/null
+  rc=$(SB="$TMP/sacc" snn); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+  ck $? "S3 an accepted baseline re-judges the cached snapshot: exit 0, silent, no node (rc=$rc)"
+  mt=$(stat -c '%.9Y' "$TMP/sv/9.0.1"); sz=$(stat -c '%s' "$TMP/sv/9.0.1")
+  printf 'Q' | dd of="$TMP/sv/9.0.1" bs=1 seek=0 conv=notrunc status=none; touch -d "@$mt" "$TMP/sv/9.0.1"
+  rc=$(snn); [ "$sz" = "$(stat -c '%s' "$TMP/sv/9.0.1")" ] && [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP/err"
+  ck $? "S4 a build rewritten in place, name, size and mtime restored, is re-extracted, not served stale (ctime is in the key) (rc=$rc)"
+  ls "$TMP/scache"/9.0.1@*.empty >/dev/null 2>&1 && [ "$(ls "$TMP/scache"/9.0.1@*.snap | wc -l)" = 1 ]
+  ck $? "S5 that failed extraction left a .empty marker and no snapshot"
+  rc=$(srun); [ "$rc" = 1 ] && [ "$(ls "$TMP/scache"/9.0.1@*.snap | wc -l)" = 2 ]
+  ck $? "S6 a failure is not cached: the next run with node extracts (exit 1, the drift) and caches it (rc=$rc)"
+fi
+# Concurrency: a node wrapper that logs each call and sleeps, so starts overlap for certain.
+REALNODE=$(command -v node); mkdir -p "$TMP/nw" "$TMP/nwf"
+printf '#!/bin/bash\necho x >> "%s"\nsleep 0.5\nexec "%s" "$@"\n' "$TMP/calls" "$REALNODE" > "$TMP/nw/node"
+printf '#!/bin/bash\necho x >> "%s"\nsleep 0.5\nexit 1\n' "$TMP/calls" > "$TMP/nwf/node"
+chmod +x "$TMP/nw/node" "$TMP/nwf/node"
+burst() {  # burst <wrapper dir> <cache dir> <runs> — prints the runs' exit codes, sorted, space-joined
+  local i; for i in $(seq 1 "$3"); do
+    ( PATH="$1:$PATH" CC_VERSIONS_DIR="$TMP/sv" CC_CB_BASELINE="$BASE" CC_CB_CACHE_DIR="$2" bash "$MON" 2>/dev/null; echo $? > "$TMP/brc.$i" ) &
+  done; wait; cat "$TMP/brc".* | sort | paste -sd' ' -; rm -f "$TMP/brc".*
+}
+: > "$TMP/calls"; one=$(burst "$TMP/nw" "$TMP/cc1" 1); n1=$(wc -l < "$TMP/calls")
+: > "$TMP/calls"; four=$(burst "$TMP/nw" "$TMP/cc4" 4); n4=$(wc -l < "$TMP/calls")
+[ "$one" = 1 ] && [ "$four" = '1 1 1 1' ] && [ "$n1" -ge 1 ] && [ "$n4" = "$n1" ]
+ck $? "S7 four runs starting together on an uncached build run ONE extraction: node calls $n4 = one run's $n1, all exit 1 ($four)"
+: > "$TMP/calls"; one=$(burst "$TMP/nwf" "$TMP/cf1" 1); f1=$(wc -l < "$TMP/calls")
+: > "$TMP/calls"; four=$(burst "$TMP/nwf" "$TMP/cf4" 4); f4=$(wc -l < "$TMP/calls")
+: > "$TMP/calls"; again=$(burst "$TMP/nwf" "$TMP/cf4" 1); f5=$(wc -l < "$TMP/calls")
+[ "$one" = 2 ] && [ "$four" = '2 2 2 2' ] && [ "$f1" -ge 1 ] && [ "$f4" = "$f1" ] && [ "$again" = 2 ] && [ "$f5" = "$f1" ]
+ck $? "S8 a failure is shared only with runs already waiting: 4 together make $f4 node calls (one run: $f1), a later run re-extracts ($f5)"
+mkdir -p "$TMP/cl"; ( flock "$TMP/cl/.lock.9.0.1" sleep 6 ) & holder=$!; sleep 0.3
+t0=$SECONDS; rc=$(SC="$TMP/cl" CC_CB_LOCK_WAIT=1 srun); dt=$((SECONDS - t0)); wait "$holder"
+[ "$rc" = 1 ] && [ "$dt" -lt 5 ]
+ck $? "S9 a lock held past CC_CB_LOCK_WAIT: the run extracts on its own after the wait, never skips (rc=$rc, ${dt}s)"
+mkdir -p "$TMP/cp"; : > "$TMP/cp/8.8.8@1.2.3.snap"; : > "$TMP/cp/9.0.1.1.2.abc.ok"
+rc=$(SC="$TMP/cp" srun); [ "$rc" = 1 ] && [ ! -e "$TMP/cp/8.8.8@1.2.3.snap" ] && [ ! -e "$TMP/cp/9.0.1.1.2.abc.ok" ] && ls "$TMP/cp"/9.0.1@*.snap >/dev/null 2>&1
+ck $? "S10 writing an entry drops entries for builds no longer installed and the old .ok verdict files (rc=$rc)"
+rm -rf "$TMP/sv"
 
 echo "--- C. the LIVE baseline still matches the newest installed build (informational if none) ---"
 if ls "${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"/* >/dev/null 2>&1; then

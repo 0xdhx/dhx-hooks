@@ -107,12 +107,14 @@
 # vacuously forever. Silent on the happy path; a drift or an extraction failure is a stderr
 # advisory. Fail-open at the call site (the dispatcher appends `|| true`).
 #
-# CACHE. A clean verdict is cached per executable identity (name + size + mtime, with the
-# sha256 recorded inside the cache file) AND per extractor revision (a hash of this script,
-# scripts/lib/js-expr-bound.js, scripts/lib/ident-numbering.js and scripts/lib/cb-readers.js — every
-# file the libs load, which the probe checks against both libs' `--deps`), so a fixed extractor re-judges builds an older one passed, and
-# repeat session starts cost one `stat` per build. An EMPTY build is never cached.
-# A drift is never cached — it re-reports every session until the baseline is updated.
+# CACHE. The extracted SNAPSHOT is cached, never the verdict (2026-10-27): every run re-compares it
+# against the baseline, so a drift re-reports every session until the baseline is updated, at the
+# cost of a file read. Keyed per executable identity (name + device + inode + size + mtime and
+# ctime in ns, with the sha256 recorded inside the entry) AND per extractor revision (a hash of this
+# script, scripts/lib/js-expr-bound.js, scripts/lib/ident-numbering.js and scripts/lib/cb-readers.js —
+# every file the libs load, which the probe checks against both libs' `--deps`), so a fixed extractor
+# re-extracts builds an older one read. A snapshot with a failed check is never cached. Concurrent
+# runs share one extraction per build under a bounded `flock`. Detail at the snapshot-cache block.
 #
 # USAGE
 #   bash scripts/verify-cc-circuit-breakers.sh                 # check every installed build
@@ -121,10 +123,10 @@
 # Baseline: config/cc-circuit-breakers.txt (regenerate with --print after a REVIEWED drift, into a
 # temporary file moved over the baseline only on success — a bare `> config/…` empties it first).
 #
-# Override seams (probes): CC_VERSIONS_DIR, CC_CB_BASELINE, CC_CB_CACHE_DIR.
+# Override seams (probes): CC_VERSIONS_DIR, CC_CB_BASELINE, CC_CB_CACHE_DIR, CC_CB_LOCK_WAIT.
 #
 # EXIT CODES
-#   0  every installed build matches the baseline (or the verdict was cached clean)
+#   0  every installed build matches the baseline (from a fresh or a cached snapshot)
 #   1  at least one build DRIFTED from the baseline — read the diff on stderr
 #   2  an extraction came back EMPTY on at least one build — the anchors need re-deriving
 #   3  usage / baseline missing
@@ -567,6 +569,47 @@ baseline_generic=$(command grep '^generic ' "$BASELINE" | head -1)
 baseline_build=$(sed -n 's/^# baseline-build: *//p' "$BASELINE" | head -1)
 [ -n "$baseline_core" ] || { echo "$TAG baseline has no registry/reducer lines: $BASELINE" >&2; exit 3; }
 
+# --- snapshot cache ----------------------------------------------------------------------------
+# What is cached is the EXTRACTION, never the verdict: every run re-compares a snapshot against the
+# baseline it reads now, so a drift re-reports every session at the cost of a file read, and an
+# accepted baseline, or a redeploy that re-stamps the baseline's mtime (`git archive` writes the
+# commit time), re-judges without re-extracting. Until 2026-10-27 the cache held clean verdicts only,
+# valid while newer than the baseline: every hook deploy and every outstanding drift re-ran the ~6 s,
+# ~240 MB extraction at every session start (20 starts in a row on 2026-10-27).
+# - Entry `<ver>@<dev>.<ino>.<size>.<mtime ns>.<ctime ns>.<rev>.snap`: written only for a COMPLETE
+#   snapshot (clean or drifted), through a temp file renamed into place. Assumes an installed build is
+#   never rewritten in place (each release installs under its own name); inode and ctime still move
+#   on a replacement or an in-place write, and the sha256 inside the entry is the record, not checked.
+# - A snapshot with a failed check is NOT cached: missing node, a read error or a build caught
+#   mid-install would otherwise stay EMPTY until the extractor changed. It goes to `<ident>.empty`,
+#   which only a run that was already waiting on the lock when it was written may reuse.
+# - One extraction per build at a time: `flock` on `.lock.<ver>`, the cache re-read after the lock is
+#   taken, so lanes starting together run one extraction instead of one each. The wait is bounded
+#   (CC_CB_LOCK_WAIT, default 60 s); past it the run extracts on its own, never skips.
+# - Writing an entry drops entries for builds no longer installed and the old `.ok` verdict files.
+LOCK_WAIT="${CC_CB_LOCK_WAIT:-60}"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/cc-cb.XXXXXX") || { echo "$TAG cannot create a scratch dir — nothing was inspected (not a pass)" >&2; exit 2; }
+trap 'rm -rf "$SCRATCH"' EXIT
+
+cache_put() {  # cache_put <file> <exe or ""> <snapshot> <stderr file> — whole or nothing
+  local tmp
+  mkdir -p "$CACHE_DIR" 2>/dev/null && tmp=$(mktemp "$CACHE_DIR/.tmp.XXXXXX" 2>/dev/null) || return 0
+  { [ -z "$2" ] || printf '#sha256=%s\n' "$(sha256sum "$2" 2>/dev/null | cut -c1-64)"
+    printf '#checked=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    sed 's/^/#err /' "$4"
+    printf '%s\n' "$3"
+  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$1" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  return 0
+}
+cache_prune() {
+  local f v
+  for f in "$CACHE_DIR"/*.ok "$CACHE_DIR"/*@*; do
+    case "$f" in *.ok) rm -f "$f"; continue ;; esac
+    v=${f##*/}; v=${v%%@*}
+    [ -e "$VERSIONS_DIR/$v" ] || rm -f "$f"
+  done
+}
+
 DRIFT=0; EMPTY=0; SEEN=0
 shopt -s nullglob
 for exe in "$VERSIONS_DIR"/*; do
@@ -577,11 +620,34 @@ for exe in "$VERSIONS_DIR"/*; do
      [ "$(printf '%s\n%s\n' "$ver" "$baseline_build" | sort -V | head -1)" = "$ver" ]; then
     continue   # older than the baseline build
   fi
-  ident="$ver.$(stat -c '%s.%Y' "$exe" 2>/dev/null || echo 0).$EXTRACTOR_REV"
-  cache="$CACHE_DIR/$ident.ok"
-  if [ "$NO_CACHE" -eq 0 ] && [ -f "$cache" ] && [ "$cache" -nt "$BASELINE" ]; then continue; fi
+  ident="$ver@$(stat -c '%d.%i.%s.%.9Y.%.9Z' "$exe" 2>/dev/null || echo 0).$EXTRACTOR_REV"
+  entry="$CACHE_DIR/$ident.snap"; marker="$CACHE_DIR/$ident.empty"
+  errf="$SCRATCH/$ver.err"; : > "$errf"   # created before the lock wait: its mtime is when this run began waiting
+  from=""
+  if [ "$NO_CACHE" -eq 0 ]; then
+    if [ -f "$entry" ]; then from=$entry
+    elif mkdir -p "$CACHE_DIR" 2>/dev/null && { exec 9>>"$CACHE_DIR/.lock.$ver"; } 2>/dev/null; then
+      flock -w "$LOCK_WAIT" 9 2>/dev/null   # a timeout extracts anyway
+      if [ -f "$entry" ]; then from=$entry
+      elif [ -f "$marker" ] && ! [ "$errf" -nt "$marker" ]; then from=$marker   # failed while we waited
+      fi
+    fi
+  fi
+  if [ -n "$from" ]; then
+    sed -n 's/^#err //p' "$from" >&2
+    snap=$(command grep -v '^#' "$from"); rc=0
+    ! command grep -q '^!failed ' <<< "$snap" || rc=2
+  else
+    snap=$(exec 9>&-; snapshot "$exe" 2>"$errf"); rc=$?   # the lock fd is not inherited by node
+    cat "$errf" >&2
+    if [ $rc -eq 0 ] && ! command grep -q '^!failed ' <<< "$snap"; then
+      cache_put "$entry" "$exe" "$snap" "$errf"; cache_prune
+    else
+      cache_put "$marker" "" "$snap" "$errf"
+    fi
+  fi
+  exec 9>&-
 
-  snap=$(snapshot "$exe"); rc=$?
   failed=$(printf '%s\n' "$snap" | sed -n 's/^!failed //p' | paste -sd' ' -)
   [ $rc -eq 0 ] || [ -n "$failed" ] || failed=unknown
   snap=$(printf '%s\n' "$snap" | command grep -v '^!failed ')
@@ -608,10 +674,7 @@ for exe in "$VERSIONS_DIR"/*; do
     echo "$TAG EMPTY EXTRACTION on $ver — an anchor stopped matching (check: $failed); this is NOT a clean result" >&2
     [ $ok -eq 1 ] || echo "$TAG    the drift above is in the checks that completed; --print refuses until '$failed' extracts again" >&2
     EMPTY=1; [ $ok -eq 1 ] || DRIFT=1
-  elif [ $ok -eq 1 ]; then
-    mkdir -p "$CACHE_DIR" 2>/dev/null && printf 'sha256=%s\nchecked=%s\n' \
-      "$(sha256sum "$exe" 2>/dev/null | cut -c1-64)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$cache" 2>/dev/null
-  else
+  elif [ $ok -eq 0 ]; then
     DRIFT=1
     echo "$TAG    if reviewed and accepted: bash scripts/verify-cc-circuit-breakers.sh --print $exe > config/cc-circuit-breakers.txt.new && mv config/cc-circuit-breakers.txt.new config/cc-circuit-breakers.txt" >&2
   fi

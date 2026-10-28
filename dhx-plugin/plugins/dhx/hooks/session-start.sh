@@ -329,8 +329,9 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 # because 2.1.259 added a bypassImmune circuit that nothing local could see until a prompt
 # storm hit, and 2.1.260 removed it again — a set-drift diff names such a change at the
 # first session start on the new build. Runs HERE, not in CI: the hosted runner has no
-# ~/.local/share/claude/versions/ and would pass vacuously. Cached per executable identity,
-# so repeat starts cost one stat per build. Silent on match; stderr advisory on drift or on
+# ~/.local/share/claude/versions/ and would pass vacuously. Each build's extracted snapshot is
+# cached and re-compared every start (~0.1 s; a drift still reports each time), and starts
+# racing on a new build share one extraction under a lock. Silent on match; stderr advisory on drift or on
 # an EMPTY extraction (exit 2 — an anchor stopped matching is not a clean result). Fail-open
 # via the trailing || true. See docs/decisions.md 2026-09-04 row.
 [ -e "$_DHX_ROOT/scripts/verify-cc-circuit-breakers.sh" ] && _dhx_child cc-circuit-breakers bash "$_DHX_ROOT/scripts/verify-cc-circuit-breakers.sh" < /dev/null || true
