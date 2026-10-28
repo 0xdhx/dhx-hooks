@@ -77,7 +77,7 @@
 // too (fail-CLOSED). Detail at renameViolations below.
 
 'use strict';
-// payload-format: 2 | sources-sha256: e2ea56352525c643cfc26c66562d8acdd35adb85444771e733b58ca3e0c120ad | GENERATED from cross-repo — do not hand-edit
+// payload-format: 2 | sources-sha256: c9f4868d1dd26a858bf78f67c4d2d6ddc2f6cad5decb8cef536dde2ef9b75a7f | GENERATED from cross-repo — do not hand-edit
 
 const fs = require('fs');
 const path = require('path');
@@ -1470,6 +1470,11 @@ function warningsPass(staged) {
 // one character, and a path the scope test cannot match is skipped, not refused.
 const RENAME_SCOPE_RE = /^\.planning\/backlog\/[\s\S]*\.md$/;
 
+// The stem's bytes of an in-scope path: after the last `/`, without the trailing `.md`.
+function stemBytes(bytes) {
+  return bytes.subarray(bytes.lastIndexOf(0x2f) + 1, bytes.length - 3);
+}
+
 // A path's bytes for a refusal line: printable ASCII as-is, every other byte (and `\`, `"`) as \xHH.
 function escapePathBytes(bytes) {
   let s = '';
@@ -1525,16 +1530,20 @@ function renameViolations(paths) {
     const oldP = oldT.text;
     const newP = newT.text;
     if (!RENAME_SCOPE_RE.test(oldP) || !RENAME_SCOPE_RE.test(newP)) continue;
+    // Stems compared as BYTES, before the UTF-8 refusal: a folder move keeps the stem
+    // whatever its directories' bytes, so it passes (46-15 close review round 4).
+    const oldStemB = stemBytes(oldT.bytes);
+    if (oldStemB.equals(stemBytes(newT.bytes))) continue; // folder move, not a retitle
     if (!oldT.utf8 || !newT.utf8) {
-      const oldStemBytes = escapePathBytes(oldT.bytes.subarray(oldT.bytes.lastIndexOf(0x2f) + 1, oldT.bytes.length - 3));
-      const fix = oldT.utf8 ? `add 'id: ${path.posix.basename(oldP, '.md')}'` : `its old stem is the bytes "${oldStemBytes}", which an id: line cannot record`;
-      out.push(`"${escapePathBytes(newT.bytes)}": renamed from "${escapePathBytes(oldT.bytes)}", and a path that is not valid UTF-8 cannot be read by name — refusing; rename it to a UTF-8 name, and if its stem changes, ${fix}`);
+      const oldStemText = oldStemB.toString('utf8');
+      const fix = Buffer.from(oldStemText, 'utf8').equals(oldStemB)
+        ? `add 'id: ${oldStemText}'`
+        : `its old stem is the bytes "${escapePathBytes(oldStemB)}", which an id: line cannot record`;
+      out.push(`"${escapePathBytes(newT.bytes)}": renamed from "${escapePathBytes(oldT.bytes)}", and a path that is not valid UTF-8 cannot be read by name — refusing; rename it to a UTF-8 name, and ${fix}`);
       continue;
     }
     if (classify(newP).kind === 'non-brief-pool') continue;
     const oldStem = path.posix.basename(oldP, '.md');
-    const newStem = path.posix.basename(newP, '.md');
-    if (oldStem === newStem) continue; // folder move, not a retitle
 
     let newRaw;
     try {

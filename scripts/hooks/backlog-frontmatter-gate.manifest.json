@@ -8,7 +8,7 @@
     },
     {
       "path": "hooks/pre-commit.d/10-backlog-frontmatter.sh",
-      "sha256": "14b5d21e72ad2ae1302d3c319a1213a868fd319944b326f90be46068a1ab5ac6"
+      "sha256": "df0ec7b18d0a589959fa2c4c6362af2e2dc5d71f8e6f5218bc12511e849fbcb6"
     },
     {
       "path": "hooks/pre-commit.d/20-backlog-freshness.sh",
@@ -20,7 +20,7 @@
     },
     {
       "path": "lib/backlog-frontmatter-validator.cjs",
-      "sha256": "bf40fcaf325297077173aead1ac937778ba7a6154eff0a77a6916b1a85c346fb"
+      "sha256": "29a0e0ffb0c5104525f8e2cde1138bdfee1d4e92b45aa578de24695bcb4c3721"
     }
   ],
   "sources": [
@@ -50,9 +50,9 @@
       "sha256": "ae499b4c3171346ad4a188ab7843eecf0136bca13d3b9bbe7df0b6ff535c29c9"
     },
     {
-      "blob": "23253bfbb53601b4535721c83e66d98d8b4548d8",
+      "blob": "0dbe7503cb962b032f6b95f8660c03d3b0c4b349",
       "path": "scripts/lib/backlog-frontmatter-validator.cjs",
-      "sha256": "ba738cf20b3c5b4fa39efac97cc94fd17ce4eecc543109730387611e762be795"
+      "sha256": "dbc596bc13d95c70c1410e57484124b6dcd02d724a0cc3d1d679336b27a51ad3"
     },
     {
       "blob": "a66de87b631d27079830eae80be6b25e54fa917e",
