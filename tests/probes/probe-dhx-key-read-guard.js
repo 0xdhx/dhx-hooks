@@ -26,7 +26,8 @@
 //    pickaxe / --grep / `git grep` pattern operands ALLOW.
 //    Since 2026-10-27 also (bracket globs): a glob selects a protected name exactly when bash
 //    (ripgrep, for a Grep glob) could match one — a leading `]`, a POSIX class and a mixed-case
-//    range BLOCK, a reversed range (pytest node ids) ALLOWS — checked against real bash.
+//    range BLOCK, a reversed range (pytest node ids) ALLOWS — checked against real bash, over every
+//    case spelling of a key name, and at the translator itself for escapes and range ends.
 // 2. Backs: docs/decisions.md 2026-09-15 key-read-guard row + 2026-09-29 container row +
 //    2026-10-08 configured-secret-files row + 2026-10-09 operand-roles row + 2026-10-27
 //    bracket-glob row.
@@ -371,46 +372,83 @@ expect('cat ~/.ssh/id_[r-s]sa (ascending range)', bash('cat ~/.ssh/id_[r-s]sa'),
 expect('cat ~/.ssh/id_[!x]sa', bash('cat ~/.ssh/id_[!x]sa'), 'block');
 expect('cat ~/.ssh/id_[^x]sa', bash('cat ~/.ssh/id_[^x]sa'), 'block');
 expect('cat ~/.ssh/ID_[R-S]SA (the key class stays case-insensitive)', bash('cat ~/.ssh/ID_[R-S]SA'), 'block');
-expect('cat ~/.ssh/id_[[:digit:]]sa (over-approximation: a POSIX class reads as any character)', bash('cat ~/.ssh/id_[[:digit:]]sa'), 'block');
+expect('cat ~/.ssh/id_[[:digit:]]sa ALLOWS (a POSIX class is exact on ASCII: no key name holds a digit there)', bash('cat ~/.ssh/id_[[:digit:]]sa'), 'allow');
 
-// Differential: real bash `[[ name == pattern ]]` over the names this fixture protects, against the
-// guard's verdict on `cat <dir>/<pattern>` (`secrets/` for the secret class: the word passes the
-// token prefilter without resolving into the configured dir, where a path denies whatever the name
-// and would hide the name test). Patterns reach bash as argv, never as command text, and
-// nothing is expanded against a filesystem. `widen` marks the one sanctioned disagreement: a class
-// holding `[:` or `[.` reads as any character, and `[=` anywhere or a class form ending a range makes
-// the translator throw (bash's own scan of those depends on the character tested), which the
-// callers' catch answers "selects" — so the guard may deny where bash matches nothing, never the reverse.
+// Differential: real bash `[[ name == pattern ]]` against the guard's verdict on `cat <dir>/<pattern>`
+// (`secrets/` for the secret class: the word passes the token prefilter without resolving into the
+// configured dir, where a path denies whatever the name and would hide the name test). The key
+// class is protected in any letter case (a key on disk may be spelled `ID_RSA`), so its oracle is
+// bash over EVERY case spelling of each name, or bash under nocasematch (nocaseglob) over the names;
+// the secret class's names are matched as listed. Patterns reach bash as argv, never as command
+// text, and nothing is expanded against a filesystem. The one tolerated disagreement is `catch`: the
+// translator throws (a form bash scans two ways, an unterminated or unknown class form) and the
+// callers' catch denies — and the row only passes if the translator really throws on it.
 console.log('--- bracket globs: guard agrees with real bash ---');
 const KEY_NAMES = ['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_ecdsa_sk', 'id_ed25519_sk', 'id_ed25519_github', 'id_rsa_work', 'work_key'];
 const SECRET_NAMES = ['openai_api_key', 'meili_config.toml', '.karakeep-api-key'];
+const spellings = (n) => Array.from(n).reduce((acc, c) => (c.toUpperCase() === c ? acc.map((x) => x + c) : acc.flatMap((x) => [x + c, x + c.toUpperCase()])), ['']);
 const DIFF = [
-  ['key', 'id_[]r]sa'], ['key', 'id_[[:alpha:]]sa'], ['key', 'id_[[:lower:]]sa'], ['key', 'id_[[:digit:]]sa', 'widen'],
-  ['key', 'id_[[:upper:]]sa', 'widen'], ['key', 'id_[![:alpha:]]sa', 'widen'], ['key', 'id_[[=r=]]sa'], ['key', 'id_[[.r.]]sa'],
-  ['key', 'id_[[:alpha]sa', 'widen'], ['key', 'id_[!x]sa'], ['key', 'id_[^x]sa'], ['key', 'id_[!]]sa'], ['key', 'id_[]-r]sa'],
+  ['key', 'id_[]r]sa'], ['key', 'id_[[:alpha:]]sa'], ['key', 'id_[[:lower:]]sa'], ['key', 'id_[[:digit:]]sa'],
+  ['key', 'id_[[:upper:]]sa'], ['key', 'id_[![:alpha:]]sa'], ['key', 'id_[![:upper:]]sa'], ['key', 'id_[[=r=]]sa', 'catch'],
+  ['key', 'id_[[.r.]]sa'], ['key', 'id_[[:alpha]sa', 'catch'], ['key', 'id_[[:foo:]]sa', 'catch'], ['key', 'id_[!x]sa'],
+  ['key', 'id_[^x]sa'], ['key', 'id_[!R]sa'], ['key', 'id_[!]]sa'], ['key', 'id_[]-r]sa'],
   ['key', 'id_[r-s]sa'], ['key', 'id_[o-e]'], ['key', 'id_[z-a]'], ['key', 'id_[!z-a]sa'], ['key', 'id_[z-ar]sa'],
-  ['key', 'id[Z-a]rsa'], ['key', 'id[z-a]rsa'], ['key', 'id_[a-]sa'], ['key', 'id_[-r]sa'], ['key', 'id_[]sa'], ['key', 'id_[!]sa'],
-  ['key', 'zz[[=a=]]', 'widen'], ['key', 'id_[q-[:alpha:]sa', 'widen'], ['key', 'id_[q-[:alpha:]]sa', 'widen'],
+  ['key', 'id[Z-a]rsa'], ['key', 'id[z-a]rsa'], ['key', 'id_[e-R]sa'], ['key', 'id_[a-]sa'], ['key', 'id_[-r]sa'], ['key', 'id_[]sa'], ['key', 'id_[!]sa'],
+  ['key', 'zz[[=a=]]', 'catch'], ['key', 'id_[q-[:alpha:]sa', 'catch'], ['key', 'id_[q-[:alpha:]]sa', 'catch'],
   ['key', 'id_[o-e]rsa'], ['key', 'id_ed2551[0-9]'], ['key', 'id_ed2551[9-0]'], ['key', 'work_[j-l]ey'], ['key', 'work_[l-j]ey'],
-  ['secret', 'openai_api_[]k]ey'], ['secret', 'openai_api_ke[[:alpha:]]'], ['secret', 'openai_api_[j-l]ey'],
-  ['secret', 'openai_api_[l-j]ey'], ['secret', 'openai_api_[!x]ey'], ['secret', 'openai_api_key[z-a]'], ['secret', 'meili_config.tom[k-m]'],
+  ['secret', 'openai_api_[]k]ey'], ['secret', 'openai_api_ke[[:alpha:]]'], ['secret', 'openai_api_ke[[:digit:]]'], ['secret', 'openai_api_[j-l]ey'],
+  ['secret', 'openai_api_[l-j]ey'], ['secret', 'openai_api_[!x]ey'], ['secret', 'openai_api_[!k]ey'], ['secret', 'openai_api_key[z-a]'], ['secret', 'meili_config.tom[k-m]'],
 ];
-function bashSelects(names, pats) {
-  const r = spawnSync('bash', ['-c', 'names=$1; shift; read -ra ns <<< "$names"; for p in "$@"; do r=0; for x in "${ns[@]}"; do [[ $x == $p ]] && r=1; done; printf "%s\\n" "$r"; done', '_', names.join(' '), ...pats],
-    { encoding: 'utf8' });
-  return r.status === 0 ? r.stdout.trim().split('\n').map((s) => s === '1') : null;
+function bashSelects(names, pats, nocase) {
+  const script = `${nocase ? 'shopt -s nocasematch; ' : ''}names=$1; shift; read -ra ns <<< "$names"; for p in "$@"; do r=0; for x in "\${ns[@]}"; do [[ $x == $p ]] && { r=1; break; }; done; printf "%s\\n" "$r"; done`;
+  const r = spawnSync('bash', ['-c', script, '_', names.join(' '), ...pats], { encoding: 'utf8', maxBuffer: 1 << 24 });
+  return r.status === 0 ? r.stdout.trim().split('\n').map((x) => x === '1') : null;
 }
+// The hook's own translator, bound to the ./lib beside it, for the `catch` check and the lib cells.
+let translate = null;
+try {
+  const src = fs.readFileSync(HOOK, 'utf8');
+  const a = src.indexOf('function globAltToRegex(alt, variants)');
+  const lib = require(path.join(path.dirname(HOOK), 'lib', 'bash-bracket.js'));
+  if (a !== -1) translate = new Function('parseBracket', `${src.slice(a, src.indexOf('\n}\n', a) + 3)}\nreturn globAltToRegex;`)(lib.parseBracket);
+} catch { translate = null; }
+const throws = (p) => { try { translate(p, false); translate(p, true); return false; } catch { return true; } };
 for (const cls of ['key', 'secret']) {
   const rows = DIFF.filter((d) => d[0] === cls);
-  const want = bashSelects(cls === 'key' ? KEY_NAMES : SECRET_NAMES, rows.map((d) => d[1]));
+  const pats = rows.map((d) => d[1]);
+  let want;
+  if (cls === 'key') {
+    const a = bashSelects(KEY_NAMES.flatMap(spellings), pats);
+    const b = bashSelects(KEY_NAMES, pats, true);
+    want = a && b && a.length === rows.length && b.length === rows.length ? a.map((x, i) => x || b[i]) : null;
+  } else want = bashSelects(SECRET_NAMES, pats);
   if (!want || want.length !== rows.length) { fail++; console.log(`FAIL differential (${cls}): bash produced no verdicts`); continue; }
-  rows.forEach(([, p, widen], i) => {
+  rows.forEach(([, p, mark], i) => {
     const r = run(cls === 'key' ? bash(`cat ~/.ssh/${p}`) : sbash(`cat secrets/${p}`));
     const got = r.status === 2 ? true : r.status === 0 ? false : null;
-    const ok = got === want[i] || (widen === 'widen' && got === true && want[i] === false);
-    const note = got !== want[i] && ok ? ' (widened: POSIX/equivalence/collating form)' : '';
+    const caught = mark === 'catch' && translate !== null && throws(p);
+    const ok = (got === want[i] && (mark !== 'catch' || caught)) || (caught && got === true);
+    const note = mark === 'catch' ? (caught ? ' (catch: the translator throws, the guard denies)' : ' (marked catch, but the translator does not throw)') : '';
     if (ok) { pass++; console.log(`OK   ${cls} ${p}: bash ${want[i] ? 'selects' : 'none'}, guard ${got ? 'block' : 'allow'}${note}`); }
-    else { fail++; console.log(`FAIL ${cls} ${p}: bash ${want[i] ? 'selects' : 'none'}, guard ${got === null ? `status-${r.status}` : got ? 'block' : 'allow'}`); }
+    else { fail++; console.log(`FAIL ${cls} ${p}: bash ${want[i] ? 'selects' : 'none'}, guard ${got === null ? `status-${r.status}` : got ? 'block' : 'allow'}${note}`); }
+  });
+}
+
+// The translator itself, for forms the hook never hands it: `lastSegment` splits a fragment at `\`,
+// so a backslash reaches the translator only through another caller of dhx/lib/bash-bracket.js.
+// Each pattern must select exactly the names bash does, or throw (a caller's catch then denies).
+console.log('--- bracket globs: the translator alone agrees with real bash (escapes, range ends) ---');
+const LIB_PATS = ['i[[-\\[.r.]zr]_ecdsa_sk', 'id_[\\]r]sa', 'id_[r\\-]sa', 'id_[\\!x]sa', 'id_[a-\\r]sa', 'id_[\\r-s]sa',
+  'i\\d_rsa', 'id_[[.r.]-z]sa', 'id_[[:alpha:]-z]sa', 'id_[a-\\[:r:]sa', 'id_[[.space.]]sa', 'id_[[.a]sa'];
+if (translate === null) { fail++; console.log('FAIL translator not found in the hook (globAltToRegex(alt, variants)) or its ./lib'); }
+else {
+  const want = bashSelects(KEY_NAMES, LIB_PATS);
+  LIB_PATS.forEach((p, i) => {
+    let got;
+    try { const re = translate(p, false); got = KEY_NAMES.some((n) => re.test(n)); } catch { got = 'throw'; }
+    const ok = want && (got === want[i] || got === 'throw');
+    if (ok) { pass++; console.log(`OK   lib ${p}: bash ${want[i] ? 'selects' : 'none'}, translator ${got === 'throw' ? 'throws (caller denies)' : got ? 'selects' : 'none'}`); }
+    else { fail++; console.log(`FAIL lib ${p}: bash ${want && want[i] ? 'selects' : 'none'}, translator ${got}`); }
   });
 }
 
