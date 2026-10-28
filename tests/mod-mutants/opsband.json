@@ -71,7 +71,7 @@
     {
       "name": "no PR-ready heading row",
       "file": "hooks/register.tsx",
-      "old": "        {heading || batch.length\n          ? <Box key=\"pr-hdr\">",
+      "old": "        {readyText || heldLabel || batch.length\n          ? <Box key=\"pr-hdr\">",
       "new": "        {false\n          ? <Box key=\"pr-hdr\">"
     },
     {
@@ -163,6 +163,18 @@
       "file": "hooks/register.tsx",
       "old": "w.kind === 'action' || cls === 'fault' ? '⚠ '",
       "new": "w.kind === 'action' ? '⚠ '"
+    },
+    {
+      "name": "the held count is no button",
+      "file": "hooks/register.tsx",
+      "old": "              {heldLabel\n                ? <Button key=\"held\"",
+      "new": "              {false\n                ? <Button key=\"held\""
+    },
+    {
+      "name": "a held press counts as a list fill",
+      "file": "hooks/register.tsx",
+      "old": "fill('held', '/dhx:watch status',",
+      "new": "fill('list', '/dhx:watch status',"
     }
   ]
 }
