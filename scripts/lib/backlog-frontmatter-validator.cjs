@@ -77,7 +77,7 @@
 // too (fail-CLOSED). Detail at renameViolations below.
 
 'use strict';
-// payload-format: 2 | sources-sha256: bc627ba1dda18ae1c1b014056db13cd33170fbad4642b4d60bd7b24deba73b7b | GENERATED from cross-repo — do not hand-edit
+// payload-format: 2 | sources-sha256: 1e9d9a0a8f0df1ad7340a945b9aa7c9ea5a2b82302928204cadfae32c03b7103 | GENERATED from cross-repo — do not hand-edit
 
 const fs = require('fs');
 const path = require('path');
@@ -1464,10 +1464,11 @@ function warningsPass(staged) {
 // enumeration the gate cannot trust must not read as "no renames".
 // LIMIT: git's default 50 % similarity. A retitle that rewrites most of the body
 // stages as delete + add, is validated as an added brief, and is not seen here.
-// SCOPE: `[\s\S]+`, never `.+` — `.` stops at a newline, and a path the scope
-// test cannot match is skipped, not refused. Any path character is in scope, the
-// same set the leaf's `.planning/backlog/*.md` glob materializes a sidecar for.
-const RENAME_SCOPE_RE = /^\.planning\/backlog\/[\s\S]+\.md$/;
+// SCOPE: exactly the leaf's sidecar glob `.planning/backlog/*.md` — the prefix, any
+// run of characters INCLUDING NONE (`.planning/backlog/.md` is a brief path), then
+// `.md`. `[\s\S]*`, never `.+` or `[\s\S]+`: `.` stops at a newline and `+` demands
+// one character, and a path the scope test cannot match is skipped, not refused.
+const RENAME_SCOPE_RE = /^\.planning\/backlog\/[\s\S]*\.md$/;
 
 function renameViolations(paths) {
   const listFile = process.env.BACKLOG_GATE_RENAMES;
