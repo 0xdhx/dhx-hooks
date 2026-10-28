@@ -61,6 +61,13 @@ fi
 # HP-099 identity bridge: CC writes subagents/agent-<id>.meta.json beside the transcript,
 # its toolUseId equal to the dispatching Agent call's tool_use_id (snapshot.sh records it).
 STOP_TRANSCRIPT=$(jq -r '.agent_transcript_path // empty' <<<"$INPUT" 2>/dev/null)
+# Harness summary forks (agent_summary / away_summary) also fire SubagentStop, with a
+# NON-EMPTY agent_type and an agent_transcript_path naming a file that never exists
+# (measured 2026-10-28, CC 2.1.312: every real agent of that session had its transcript).
+# Like the empty-agent_type phantom above, such a stop is no dispatch's completion.
+if [[ -n "$STOP_TRANSCRIPT" && ! -e "$STOP_TRANSCRIPT" ]]; then
+  exit 0
+fi
 STOP_TUID=""
 STOP_META=""
 if [[ "$STOP_TRANSCRIPT" == *.jsonl ]]; then

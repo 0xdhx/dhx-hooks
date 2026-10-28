@@ -611,6 +611,21 @@ OUT=$(post_input "$SID" "$TMP" exec-ph "$(mk_agent toolu_ph)" | "$POST" 2>/dev/n
 grep -q "phantom-leak.txt" <<<"$OUT" && check "[17c] the agent's real stop then claims its record and reports the write" pass || check "[17c] the agent's real stop did not report the write" fail
 rm -f "$TMP/phantom-leak.txt"
 
+# === [17d-f] harness summary forks with a NON-EMPTY agent_type ===
+# Measured 2026-10-28 (showops session d05020b8, CC 2.1.312): agent_summary and away_summary
+# forks fire SubagentStop with a non-empty agent_type and an agent_transcript_path naming a
+# file that never exists — every real agent in that session had its transcript file. The
+# pre-fix check reported each as an unresolvable identity (a false DETECTION GAP).
+SID="${SESSION_TAG}-fork"
+pre_input "$SID" "$TMP" worktree exec-fk toolu_fk | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t FK < <(metas_in_dispatch_order "$SID")
+OUT=$(post_input "$SID" "$TMP" general-purpose "$AGDIR/agent-anever-written.jsonl" | "$POST" 2>/dev/null || true)
+[[ -z "$OUT" ]] && check "[17d] a stop whose transcript file does not exist (summary fork) is silent" pass || check "[17d] summary-fork stop emitted: $(head -1 <<<"$OUT")" fail
+[[ -f "${FK[0]:-/nonexistent}" ]] && check "[17e] ...and claims nothing" pass || check "[17e] summary-fork stop claimed a record" fail
+OUT=$(post_input "$SID" "$TMP" exec-fk "$(mk_agent toolu_fk)" | "$POST" 2>/dev/null || true)
+[[ ! -f "${FK[0]:-/nonexistent}" ]] && check "[17f] the dispatched agent's own stop still claims its record" pass || check "[17f] the real stop did not claim" fail
+
 # === [18] a stop while an async child agent is still live claims nothing ===
 # A subagent's own Agent() returns "Async agent launched" at once and its turn ends with
 # the child running; SubagentStop fires at that turn end (forgefinder live_children()
