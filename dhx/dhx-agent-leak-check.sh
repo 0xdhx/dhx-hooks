@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-agent-leak-check.sh — SubagentStop hook
-# Patterns: HP-009, HP-011, HP-021, HP-099
+# Patterns: HP-009, HP-011, HP-021, HP-099, HP-100
 #
 # 2026-05-08 event migration: PostToolUse:Agent → SubagentStop. PostToolUse:Agent
 # fires AT DISPATCH for run_in_background=true (HP-011 addendum) — the leak
@@ -105,6 +105,32 @@ live_background_work() {
 
 CACHE="$HOME/.cache/dhx"
 
+# 2026-10-28 parent relay (decisions.md 2026-10-28): SubagentStop output reaches only the
+# stopping subagent's transcript (HP-021), so every verdict this hook prints is ALSO
+# published to a session-scoped mailbox that dhx-agent-leak-relay.sh drains into the
+# parent session. One file per distinct text (sha256 prefix), so a gap repeated on every
+# stop is one verdict; a text already pending, confirmed or undelivered is not re-published.
+# Returns non-zero only when a NEW verdict could not be written.
+MAILBOX="${DHX_AGENT_LEAK_MAILBOX_DIR:-$CACHE}"   # test seam; the relay honours the same variable
+publish_verdict() {
+  local text="$1" vid base tmp
+  vid=$(printf '%s' "$text" | sha256sum | cut -c1-16) || return 1
+  base="$MAILBOX/agent-leak-verdict-${SESSION}-${vid}"
+  [[ -e "${base}.txt" || -e "${base}.confirmed" || -e "${base}.undelivered" ]] && return 0
+  mkdir -p "$MAILBOX" 2>/dev/null || return 1
+  tmp="${base}.tmp.$$"
+  printf '%s\n' "$text" > "$tmp" 2>/dev/null && mv -f "$tmp" "${base}.txt" 2>/dev/null && return 0
+  rm -f "$tmp" 2>/dev/null
+  return 1
+}
+# Print a verdict read from stdin, as before, and publish it for the parent relay.
+emit() {
+  local text
+  text=$(cat)
+  printf '%s\n' "$text"
+  publish_verdict "$text"
+}
+
 # ============================================================================
 # D-13 orphan-detection completeness (default scan-orphans-first ordering).
 # Scan ALL .pre files in the session glob, regardless of whether sibling
@@ -134,7 +160,7 @@ for pre in "${PRE_FILES[@]}"; do
 done
 
 if [[ ${#ORPHAN_PRES[@]} -gt 0 ]]; then
-  cat <<DETECTGAP
+  cat <<DETECTGAP | emit || true
 ⚠ AGENT-LEAK DETECTION GAP — orphan baseline file(s) present without sidecar metadata for session ${SESSION}.
 
 Found .pre file(s) without paired .meta.json:
@@ -237,7 +263,7 @@ done
 # permanently block all valid sibling pairs in the same session (silent #36182
 # regression).
 if [[ ${#SCHEMA_GAPS[@]} -gt 0 ]]; then
-  cat <<SCHEMAGAP
+  cat <<SCHEMAGAP | emit || true
 ⚠ AGENT-LEAK DETECTION GAP — ${#SCHEMA_GAPS[@]} sidecar(s) for session ${SESSION} have schema problems.
 
 The following sidecar(s) cannot be parsed or are missing required field(s) per
@@ -263,7 +289,7 @@ fi
 # dispatch was in flight across the commit). Its agent can never be matched, so it
 # is reported and left on disk; nothing here deletes it (operator choice, 2026-10-27).
 if [[ ${#LEGACY_PENDING[@]} -gt 0 ]]; then
-  cat <<LEGACYGAP
+  cat <<LEGACYGAP | emit || true
 ⚠ AGENT-LEAK DETECTION GAP — ${#LEGACY_PENDING[@]} record(s) for session ${SESSION} were written before identity pairing (schema v1, no dispatch id).
 
 No stop can be matched to them, so those dispatches are NOT checked. Preserved on disk:
@@ -275,7 +301,7 @@ fi
 # baseline the right agent's stop needs. Report what this stop could not check.
 if [[ -z "$STOP_TUID" ]]; then
   if [[ ${#KEYED_PENDING[@]} -gt 0 ]]; then
-    cat <<IDGAP
+    cat <<IDGAP | emit || true
 ⚠ AGENT-LEAK DETECTION GAP — this SubagentStop's agent identity could not be resolved for session ${SESSION}.
 
 agent_transcript_path: ${STOP_TRANSCRIPT:-<absent>}
@@ -312,7 +338,7 @@ PRE="${TARGET_META%.meta.json}.pre"
 
 # Branch: exactly one present (.meta.json claimed but paired .pre missing) → DETECTION GAP.
 if [[ ! -f "$PRE" ]]; then
-  cat <<DETECTGAP
+  cat <<DETECTGAP | emit || true
 ⚠ AGENT-LEAK DETECTION GAP — sidecar metadata present but baseline missing for session ${SESSION}.
 
 Found: ${CLAIMED_META} (claimed)
@@ -344,12 +370,15 @@ fi
 POST_STATUS=$(git -C "$CWD_FROM_SIDECAR" status --porcelain 2>/dev/null || echo "")
 PRE_STATUS=$(cat "$PRE")
 
-# Cleanup CONSUMED PAIR ONLY (siblings persist for sibling SubagentStop fires per D-03).
-rm -f "$PRE" "$CLAIMED_META" 2>/dev/null
-
 NEW=$(diff <(echo "$PRE_STATUS") <(echo "$POST_STATUS") 2>/dev/null | grep '^>' | sed 's/^> //' | head -15 || true)
 
-[[ -z "$NEW" ]] && exit 0
+# Cleanup CONSUMED PAIR ONLY (siblings persist for sibling SubagentStop fires per D-03).
+# On a leak the pair is deleted only after the verdict is published (2026-10-28): a failed
+# publish keeps the claimed pair on disk, so the verdict can still be rebuilt by hand.
+if [[ -z "$NEW" ]]; then
+  rm -f "$PRE" "$CLAIMED_META" 2>/dev/null
+  exit 0
+fi
 
 # ============================================================================
 # WARNING heredoc body — D-15 INLINED VERBATIM (no template, no preserve-from-file).
@@ -364,7 +393,7 @@ NEW=$(diff <(echo "$PRE_STATUS") <(echo "$POST_STATUS") 2>/dev/null | grep '^>' 
 # rather than swapped, per D-2/D-7 of the 2026-05-08 council record.
 # All other text is character-for-character identical to the original.
 # ============================================================================
-cat <<WARNING
+if cat <<WARNING | emit; then rm -f "$PRE" "$CLAIMED_META" 2>/dev/null; fi
 ⚠ WORKTREE LEAK SUSPECTED — main repo modified while subagent (${SUBAGENT_FROM_SIDECAR}) with isolation=${ISOLATION_FROM_SIDECAR} ran.
 
 New entries in main repo working tree (not present before dispatch):

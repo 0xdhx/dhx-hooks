@@ -21,6 +21,7 @@ asserts row count == file count.
 | Probe | SAFE_FOR_LIVE | Reason |
 |-------|---------------|--------|
 | `probe-agent-leak-check.sh` | no | writes baselines under live `$HOME/.cache/dhx/` (session-tag prefixed + trap cleanup, but writes hit the live cache directory) |
+| `probe-agent-leak-relay.sh` | yes | fixture-only: `HOME` is a mktemp dir, so the check's mailbox and the relay's cache resolve inside it; the git repo, subagent meta files and parent transcripts are mktemp too |
 | `probe-agent-skills-inject.sh` | yes | fixture-only: mktemp projects + a mktemp `CLAUDE_CONFIG_DIR` (the hook's dhx-state log and gsd-core's global: skills base both resolve inside it); runs the real gsd-core resolver read-only against fixture configs |
 | `probe-agent-registry-session-start-cached.sh` | no | spawns two non-sandboxed `claude -p` child sessions (live OAuth, live CLAUDE_CONFIG_DIR) whose cwd is redirected into a throwaway mktemp project dir; the agent fixture is written under that mktemp `.claude/agents/` only, never the live repo or `~/.claude/agents/`, and `claude -p` turns exceed run-probes.sh's 30s loop (HP-062 agent-registry load-path probe) |
 | `probe-assessed-guard-position-anchoring.sh` | yes | hook subshell with synthetic stdin against mktemp fixture CONTEXT.md files; the review-marker exception cell writes/removes a `/tmp` marker keyed to the fixture cwd's md5 (cannot collide with a live session cwd hash); no live repo, `.planning/`, or config writes (2026-07-07 CL-H.assessed-guard position-anchoring probe) |
