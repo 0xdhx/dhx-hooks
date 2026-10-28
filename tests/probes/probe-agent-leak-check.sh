@@ -75,6 +75,8 @@ cleanup() {
   # Defensive sweep for any probe-$$ entries left behind, including .claimed.* artifacts
   shopt -s nullglob
   rm -f "$CACHE/agent-leak-probe-$$-"*.pre "$CACHE/agent-leak-probe-$$-"*.meta.json "$CACHE/agent-leak-probe-$$-"*.meta.json.claimed.* 2>/dev/null
+  # Parent-relay mailbox files the check publishes for every verdict (2026-10-28).
+  rm -rf "$CACHE/agent-leak-verdict-probe-$$-"* 2>/dev/null
   shopt -u nullglob
 }
 trap cleanup EXIT

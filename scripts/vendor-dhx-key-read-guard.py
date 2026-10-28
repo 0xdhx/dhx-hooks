@@ -1200,12 +1200,14 @@ for bad in ['isSecretBasename', 'GLOB_PROBES', 'NON_SECRET_ENV_SUFFIXES', 'final
 # misses `id_[]r]sa` / `id_[[:alpha:]]sa` and throws on a reversed range (`[o-e]`, pytest ids),
 # which its callers read as "selects". Swapped for one built on dhx/lib/bash-bracket.js, required
 # by TOK_REQUIRE below (after the leftover check above, which refuses any earlier ./lib require).
-GLOB_RE_FN = r"""// Anchored regex for one brace-free glob alternative, matching AT LEAST what bash matches
-// (`*` → `[^/]*`, `?` → `[^/]`, `\x` → `x`, brackets per dhx/lib/bash-bracket.js — hooks
-// docs/decisions.md 2026-10-27). Every regex-syntax character is escaped, so the `u` flag never
-// throws on a literal; a POSIX class adds every non-ASCII character to a positive class (bash's
-// class may hold some) and none to a negated one, so neither direction narrows. `variants`: the name may sit on disk in any letter case — flag `i`, with a
-// negated class rebuilt so `i` cannot grow its excluded set (`[!R]` must still match `r`).
+GLOB_RE_FN = r"""// Anchored regex for one brace-free glob alternative that selects exactly the names bash's
+// pattern matches (`*` → `[^/]*`, `?` → `[^/]`, `\x` → `x`, brackets per dhx/lib/bash-bracket.js —
+// hooks docs/decisions.md 2026-10-27); a form the parser throws on reaches the callers' catch.
+// Each bracket becomes the exact set of ASCII characters bash's class selects, plus its own
+// non-ASCII members (a POSIX class adds every non-ASCII character to a positive class, and none is
+// excluded from a negated one beyond its listed members). `variants`: the name may sit on disk in
+// any letter case, so an ASCII letter also matches in its other case — spelled out here, never left
+// to the `i` flag, whose Unicode folding also equates `ſ` with `s` and `K` (Kelvin) with `k`.
 function globAltToRegex(alt, variants) {
   const cps = Array.from(alt);
   const lit = (c) => (/[\\^$.*+?()[\]{}|/]/.test(c) ? '\\' + c : c);
@@ -1213,6 +1215,8 @@ function globAltToRegex(alt, variants) {
     const p = c.codePointAt(0);
     return p < 0x20 || p === 0x7f ? '\\u{' + p.toString(16) + '}' : (/[\\\]\[^-]/.test(c) ? '\\' + c : c);
   };
+  const other = (c) => (/^[a-z]$/.test(c) ? c.toUpperCase() : /^[A-Z]$/.test(c) ? c.toLowerCase() : c);
+  const letter = (c) => (variants && other(c) !== c ? '[' + c + other(c) + ']' : lit(c));
   let out = '^';
   for (let i = 0; i < cps.length; i++) {
     const ch = cps[i];
@@ -1222,26 +1226,26 @@ function globAltToRegex(alt, variants) {
       const b = parseBracket(cps, i);
       if (b === null) { out += '\\['; continue; }
       i = b.end - 1;
-      const body = b.members.map(mem).join('') + b.ranges.map(([lo, hi]) => mem(lo) + '-' + mem(hi)).join('') +
-        (b.nonAscii && !b.negated ? '\\u{80}-\\u{10ffff}' : '');
-      if (b.negated && variants) {
-        // Under `i` a negated class would exclude every spelling of each member (`[!R]` would miss
-        // `r`, though a name on disk spelled `r` matches): exclude only an ASCII character all of
-        // whose spellings are members, and never a non-ASCII one.
-        const has = (ch) => { const p = ch.codePointAt(0);
-          return b.members.includes(ch) || b.ranges.some(([lo, hi]) => lo.codePointAt(0) <= p && p <= hi.codePointAt(0)); };
-        let ex = '';
-        for (let p = 0; p < 0x80; p++) {
-          const ch = String.fromCharCode(p);
-          if (has(ch.toLowerCase()) && has(ch.toUpperCase())) ex += mem(ch);
-        }
-        out += '[^/' + ex + ']';
-      } else if (b.negated) out += '[^/' + body + ']';
-      else out += body === '' ? '[]' : '[' + body + ']';
-    } else if (ch === '\\' && i + 1 < cps.length) out += lit(cps[++i]);
-    else out += lit(ch);
+      const listed = (c) => {
+        const p = c.codePointAt(0);
+        return b.members.includes(c) || b.ranges.some(([lo, hi]) => lo.codePointAt(0) <= p && p <= hi.codePointAt(0));
+      };
+      const selects = (c) => listed(c) !== b.negated;   // bash's verdict on one ASCII character
+      let ascii = '';
+      for (let p = 0; p < 0x80; p++) {
+        const c = String.fromCharCode(p);
+        if (c !== '/' && (selects(c) || (variants && selects(other(c))))) ascii += mem(c);
+      }
+      const wideMembers = b.members.filter((c) => c.codePointAt(0) >= 0x80).map(mem).join('') +
+        b.ranges.filter(([, hi]) => hi.codePointAt(0) >= 0x80)
+          .map(([lo, hi]) => (lo.codePointAt(0) < 0x80 ? '\\u{80}' : mem(lo)) + '-' + mem(hi)).join('');
+      const wide = b.negated ? '[^\\u{0}-\\u{7f}' + wideMembers + ']'
+        : (b.nonAscii ? '[\\u{80}-\\u{10ffff}]' : wideMembers === '' ? '' : '[' + wideMembers + ']');
+      out += '(?:[' + ascii + ']' + (wide === '' ? '' : '|' + wide) + ')';
+    } else if (ch === '\\' && i + 1 < cps.length) out += letter(cps[++i]);
+    else out += letter(ch);
   }
-  return new RegExp(out + '$', variants ? 'iu' : 'u');
+  return new RegExp(out + '$', 'u');
 }
 """
 r0 = out.index("// Anchored regex for one brace-free glob alternative (`*` → `[^/]*`,\n")

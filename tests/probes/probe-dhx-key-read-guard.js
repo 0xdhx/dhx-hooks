@@ -395,6 +395,9 @@ const DIFF = [
   ['key', 'id_[r-s]sa'], ['key', 'id_[o-e]'], ['key', 'id_[z-a]'], ['key', 'id_[!z-a]sa'], ['key', 'id_[z-ar]sa'],
   ['key', 'id[Z-a]rsa'], ['key', 'id[z-a]rsa'], ['key', 'id_[e-R]sa'], ['key', 'id_[a-]sa'], ['key', 'id_[-r]sa'], ['key', 'id_[]sa'], ['key', 'id_[!]sa'],
   ['key', 'zz[[=a=]]', 'catch'], ['key', 'id_[q-[:alpha:]sa', 'catch'], ['key', 'id_[q-[:alpha:]]sa', 'catch'],
+  // Non-ASCII range ends and letters JS's `i` folds onto ASCII (`ſ` → s, Kelvin `\u212a` → k): bash
+  // never equates them, so neither may the guard (close review round 2).
+  ['key', 'id_d[\u017f-\u0180]a'], ['key', 'wor[\u212a]_key'], ['key', 'id_\u017fsa'], ['key', 'id_[\u017f]sa'],
   ['key', 'id_[o-e]rsa'], ['key', 'id_ed2551[0-9]'], ['key', 'id_ed2551[9-0]'], ['key', 'work_[j-l]ey'], ['key', 'work_[l-j]ey'],
   ['secret', 'openai_api_[]k]ey'], ['secret', 'openai_api_ke[[:alpha:]]'], ['secret', 'openai_api_ke[[:digit:]]'], ['secret', 'openai_api_[j-l]ey'],
   ['secret', 'openai_api_[l-j]ey'], ['secret', 'openai_api_[!x]ey'], ['secret', 'openai_api_[!k]ey'], ['secret', 'openai_api_key[z-a]'], ['secret', 'meili_config.tom[k-m]'],
