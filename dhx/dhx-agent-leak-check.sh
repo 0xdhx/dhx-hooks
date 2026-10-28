@@ -82,8 +82,14 @@ fi
 # backgroundTaskId that its text names verbatim ("Command was moved to the background
 # (ID: <id>)" / "Command running in background with ID: <id>."). Both the structured
 # field and the text must agree, so a Read of a file quoting the marker forges nothing.
+# A SendMessage that resumes a finished child is a launch too: toolUseResult.resumedAgentId,
+# with the result text naming that id (CC 2.1.312: "Resuming agent <id7>", JSON carrying it).
 # A launch is live until a later user-entry <task-notification> for that <task-id>
-# reaches a terminal <status>; the last event per id wins. Only a row the harness marks
+# reaches a terminal <status>; the last event per id wins. A `completed` that CC marks
+# interim does not end it: "is waiting on its own background work" (the child stopped with
+# its own background work running) and "will notify again" (late messages resume it) —
+# the two interim forms of CC 2.1.312's agent notification builder (close review round 2,
+# 2026-10-28; HP-099 addendum). Only a row the harness marks
 # origin.kind "task-notification" is a notification: an agent prompt, a coordinator
 # message or any other user row QUOTING one (isMeta or not) releases nothing (close
 # review 2026-10-28; every genuine row on disk, CC 2.1.85-2.1.312, carries that origin).
@@ -101,14 +107,17 @@ live_background_work() {
       | ( (select(.status == "async_launched" and ($t | any(contains("Async agent launched"))))
            | .agentId | select(type == "string" and . != ""))
         , (.backgroundTaskId | select(type == "string" and . != "")
-           | . as $id | select($t | any(contains("Command was moved to the background (ID: " + $id + ")") or contains("Command running in background with ID: " + $id + ".")))) )
+           | . as $id | select($t | any(contains("Command was moved to the background (ID: " + $id + ")") or contains("Command running in background with ID: " + $id + "."))))
+        , (.resumedAgentId | select(type == "string" and . != "")
+           | . as $id | select($t | any(contains("Resuming agent ") and contains($id)))) )
       | ["L", .];
     def notified:
       select((.origin | type) == "object" and .origin.kind == "task-notification")
       | .message.content | texts
-      | scan("<task-notification>[\\s\\S]*?</task-notification>")
-      | [ (capture("<task-id>(?<v>[^<]+)</task-id>") | .v), (capture("<status>(?<v>[^<]+)</status>") | .v) ]
+      | scan("<task-notification>[\\s\\S]*?</task-notification>") as $blk
+      | $blk | [ (capture("<task-id>(?<v>[^<]+)</task-id>") | .v), (capture("<status>(?<v>[^<]+)</status>") | .v) ]
       | select(length == 2 and (.[1] | test("^(completed|failed|killed|stopped)$")))
+      | select(($blk | contains("is waiting on its own background work") or contains("will notify again")) | not)
       | ["T", .[0]];
     def events: select(type == "object" and .type == "user") | (launched, notified);
     reduce (inputs | fromjson? // empty | events) as [$k, $id] ({}; .[$id] = ($k == "L"))
