@@ -168,8 +168,8 @@ tx_notify() {    # <transcript> <task-id> <status>
 <status>$3</status>
 </task-notification>" '{type:"user", isMeta:true, origin:{kind:"task-notification"}, message:{role:"user", content:$c}}' >> "$1"
 }
-tx_agent_notify() {   # <transcript> <agent-id> <final|waiting|resuming> — CC 2.1.312 agent builder wording
-  local summ note
+tx_agent_notify() {   # <transcript> <agent-id> <final|waiting|resuming> [result] — CC 2.1.312 agent builder wording
+  local summ note res="${4:-done}"
   case "$3" in
     waiting)  summ="Agent \"child\" is waiting on its own background work"
               note="This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim." ;;
@@ -183,7 +183,7 @@ tx_agent_notify() {   # <transcript> <agent-id> <final|waiting|resuming> — CC 
 <status>completed</status>
 <summary>$summ</summary>
 <note>$note</note>
-<result>done</result>
+<result>$res</result>
 </task-notification>" '{type:"user", isMeta:true, origin:{kind:"task-notification", producer:"session-task"}, message:{role:"user", content:$c}}' >> "$1"
 }
 tx_resume() {    # <transcript> <agent-id> [nostruct] — a SendMessage that resumes a finished child
@@ -729,6 +729,19 @@ tx_agent_notify "$TP_RS" achildr final
 OUT=$(post_input "$SID" "$TMP" exec-rs "$TP_RS" | "$POST" 2>/dev/null || true)
 grep -q "resume-leak.txt" <<<"$OUT" && check "[18i] its next final completion releases it and the stop reports the write" pass || check "[18i] the final stop after the resume did not report the write" fail
 rm -f "$TMP/resume-leak.txt"
+
+# [18k] a FINAL completion whose <result> (the child's own words) quotes both interim phrases still releases it
+SID="${SESSION_TAG}-quoteresult"
+pre_input "$SID" "$TMP" worktree exec-qr toolu_qr1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t QR < <(metas_in_dispatch_order "$SID")
+TP_QR=$(mk_agent toolu_qr1)
+tx_async "$TP_QR" achildq
+echo "after-quote-result" > "$TMP/quoteresult-leak.txt"
+tx_agent_notify "$TP_QR" achildq final 'Review complete: the markers are "will notify again" and "is waiting on its own background work" (background work of its own still running).'
+OUT=$(post_input "$SID" "$TMP" exec-qr "$TP_QR" | "$POST" 2>/dev/null || true)
+grep -q "quoteresult-leak.txt" <<<"$OUT" && [[ ! -f "${QR[0]:-/nonexistent}" ]] && check "[18k] a final completion whose result quotes the interim phrases releases the child and reports the write" pass || check "[18k] a quoted interim phrase in the result kept a finished child live: write unchecked" fail
+rm -f "$TMP/quoteresult-leak.txt"
 
 SID="${SESSION_TAG}-resumeforge"
 pre_input "$SID" "$TMP" worktree exec-rf toolu_rf1 | "$PRE" >/dev/null 2>&1
