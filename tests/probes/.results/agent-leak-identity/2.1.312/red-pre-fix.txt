@@ -1,0 +1,86 @@
+OK   [1a] pre-hook writes .pre baseline (D-03 keyed)
+OK   [1b] pre-hook writes .meta.json sidecar (D-02 schema)
+FAIL [1c] sidecar matches D-02 schema
+OK   [2] post-hook silent when clean
+OK   [3a] post-hook emits LEAK SUSPECTED
+OK   [3b] warning includes filename
+OK   [3c] warning cites upstream issue
+OK   [3d] warning names subagent_type from sidecar
+OK   [3e] warning carries the doctrine pointer
+OK   [3f] no recovery command printed (deletion holds)
+OK   [3g] recovery free of retired worktree-agent- namespace
+OK   [3h] warning routes to the cross-repo shared-tree doctrine
+OK   [4] pre-hook skips isolation=none
+OK   [5a] D-14/SC#10: post-hook silent when no sidecar exists (transition window)
+OK   [5b] D-13: orphan .pre emits DETECTION GAP
+OK   [5b-msg] orphan-detection message uses 'orphan baseline' wording
+OK   [5c] nested-worktree dispatch: snapshot skipped → check silent
+OK   [6a] pre-hook silent on malformed JSON
+OK   [6b] post-hook silent on malformed JSON
+OK   [7] consumed pair cleaned up post-compare
+OK   [8] pre-hook skips nested worktree cwd
+OK   [9] scenario 3 pair also cleaned
+OK   [10a] backgrounded-dispatch emits LEAK SUSPECTED
+OK   [10b] backgrounded-dispatch warning includes leak filename
+OK   [10c] backgrounded-dispatch warning names subagent_type from sidecar
+OK   [10d] backgrounded-dispatch warning names isolation from sidecar
+OK   [11a] 3 snapshots produce 3 sidecar pairs
+FAIL [11b] exec-2's stop claimed the wrong pair (exec-1 present=n, exec-2 present=y)
+OK   [11c] siblings persist after first completion
+FAIL [11d] exec-3's stop claimed the wrong pair (exec-1 present=n)
+OK   [11e] all 3 completions consume all 3 pairs
+OK   [12a] malformed meta emits DETECTION GAP
+OK   [12b] malformed-meta message distinct from missing-meta
+OK   [12c] malformed pair preserved on disk for forensics
+OK   [13a] leak-snapshot still registered on PreToolUse:Agent
+OK   [13b] leak-check registered on SubagentStop (matcher-less)
+OK   [13c] PostToolUse:Agent block REMOVED
+OK   [13d] SubagentStop bucket roster unchanged (all audited non-mutators)
+FAIL [14a] B stops first: B's stop sees its own post-mutation baseline (no leak)
+FAIL [14b] B's stop claimed the wrong record (A present=n, B present=y)
+FAIL [14c] A's later stop detects the mutation as a leak
+FAIL [14d] A's warning names the mutation file
+FAIL [14e] leak attributed to A's subagent, from A's own record
+OK   [15aa] missing dispatched_at emits DETECTION GAP
+OK   [15ab] missing-field message uses 'missing required field' wording
+OK   [15ac] missing-field message names the missing field (dispatched_at)
+OK   [15ad] missing-field pair preserved on disk for forensics
+OK   [15ba] missing cwd emits DETECTION GAP
+OK   [15bb] missing-field message uses 'missing required field' wording
+OK   [15bc] missing-field message names the missing field (cwd)
+OK   [15bd] missing-field pair preserved on disk for forensics
+OK   [15ca] missing schema_version emits DETECTION GAP
+OK   [15cb] missing-field message uses 'missing required field' wording
+OK   [15cc] missing-field message names the missing field (schema_version)
+OK   [15cd] missing-field pair preserved on disk for forensics
+OK   [16a] BL-01 fixture: 3 sidecars present (V1+MAL+V2)
+OK   [16b] BL-01 first fire: emits DETECTION GAP for malformed sibling
+OK   [16c] BL-01 first fire: DETECTION GAP names malformed pair filename
+FAIL [16d] BL-01 first fire: V1 pair NOT consumed (meta=/home/dhx/.cache/dhx/agent-leak-probe-3877136-1793142850503868889-bl01-1793142857002095838.meta.json exists=yes)
+OK   [16e] BL-01 first fire: V2 valid sibling pair persists
+OK   [16f] BL-01 first fire: malformed pair preserved on disk
+FAIL [16g] BL-01 second fire: V2 pair NOT consumed
+OK   [16h] BL-01 second fire: DETECTION GAP still surfaces malformed (preserved across fires)
+OK   [16i] BL-01 second fire: malformed pair STILL preserved on disk
+FAIL [17a] phantom stop emitted: ⚠ WORKTREE LEAK SUSPECTED — main repo modified while subagent (exec-ph) with isolation=worktree ran.
+FAIL [17b] phantom stop claimed the pending record
+FAIL [17c] the agent's real stop did not report the write
+FAIL [18a] stop with a live async child claimed the record early
+FAIL [18b] a 'running' notification was taken as terminal
+FAIL [18c] the final stop did not claim and report
+FAIL [19a] stop with a live backgrounded Bash claimed the record early
+FAIL [19b] the final stop did not report the write
+FAIL [19c] auto-moved Bash stop claimed the record early
+OK   [19d] a 'killed' notification is terminal: the next stop claims
+OK   [19e] marker text without a structured backgroundTaskId is not a launch: the stop claims
+FAIL [20a] a concurrent stop's orphan scan deleted a mid-claim baseline
+FAIL [20b] no orphan DETECTION GAP for a claim in progress
+FAIL [21a] stop with no agent_transcript_path claimed a record by order
+FAIL [21b] unresolvable stop printed no identity DETECTION GAP
+FAIL [21c] stop with no meta file claimed a record by order
+FAIL [21d] an unrelated agent's stop claimed or reported
+FAIL [21e] a pre-fix record was claimed
+FAIL [21f] pre-fix record not reported
+FAIL [21g] a v2 record without its id was not reported as a tool_use_id schema gap
+
+56 passed, 28 failed

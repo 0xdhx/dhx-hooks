@@ -10,7 +10,9 @@
 #     ~/.cache/dhx/agent-leak-${SESSION}-${TIMESTAMP_NS}.{pre,meta.json}
 #     under both-or-none atomicity (D-04(c)).
 #   SubagentStop globs the session pairs, strict-validates schema fields (D-10),
-#     atomically mv-claims the oldest unclaimed sidecar (D-08), restores cwd /
+#     atomically mv-claims the ONE sidecar whose tool_use_id equals the stopping
+#     agent's meta-file toolUseId (D-08 + HP-099, 2026-10-27; phantom stops and
+#     stops with live background work claim nothing), restores cwd /
 #     isolation / subagent_type from sidecar, runs the diff, removes the
 #     consumed pair, and emits LEAK SUSPECTED on divergence.
 #
@@ -61,10 +63,12 @@ mkdir -p "$CACHE"
 # state on disk leaks. Default-init keeps the "trap before allocation"
 # robustness pattern intact AND tolerates pre-mktemp aborts.
 TMP=""
+AGDIR=""
 BASELINES=()
 
 cleanup() {
   [[ -n "${TMP:-}" ]] && rm -rf "$TMP" 2>/dev/null
+  [[ -n "${AGDIR:-}" ]] && rm -rf "$AGDIR" 2>/dev/null
   for b in "${BASELINES[@]}"; do
     rm -f "$b" 2>/dev/null
   done
@@ -84,6 +88,8 @@ git -C "$TMP" init -q
 echo "existing" > "$TMP/baseline.txt"
 git -C "$TMP" add baseline.txt >/dev/null 2>&1
 git -C "$TMP" -c user.email=probe@test -c user.name=probe commit -q -m "init"
+AGDIR=$(mktemp -d)
+[[ -n "$AGDIR" && -d "$AGDIR" ]] || { echo "FAIL fixture setup: mktemp -d for the subagents dir failed"; exit 1; }
 
 PASS=0
 FAIL=0
@@ -108,16 +114,52 @@ check() {
 # matching that pattern in the probe removes a latent foot-gun before a future
 # probe extension trips it.
 pre_input() {
-  local sid="$1" cwd="$2" iso="${3:-worktree}" agent="${4:-test}"
-  jq -n --arg sid "$sid" --arg cwd "$cwd" --arg iso "$iso" --arg agent "$agent" \
-    '{session_id:$sid, cwd:$cwd, tool_input:{isolation:$iso, subagent_type:$agent}}'
+  local sid="$1" cwd="$2" iso="${3:-worktree}" agent="${4:-test}" tuid="${5:-}"
+  # tool_use_id rides PreToolUse:Agent stdin (HP-011 spawn-payload addendum); omitted when empty.
+  jq -n --arg sid "$sid" --arg cwd "$cwd" --arg iso "$iso" --arg agent "$agent" --arg tuid "$tuid" \
+    '{session_id:$sid, cwd:$cwd, tool_input:{isolation:$iso, subagent_type:$agent}}
+     + (if $tuid == "" then {} else {tool_use_id:$tuid} end)'
 }
 
 post_input() {
-  local sid="$1" cwd="$2" agent="${3:-test}"
-  # SubagentStop payload (HP-021 verified key set; 4 keys sufficient — check.sh only reads session_id).
-  jq -n --arg agent "$agent" --arg sid "$sid" --arg cwd "$cwd" \
-    '{agent_type:$agent, session_id:$sid, cwd:$cwd, hook_event_name:"SubagentStop"}'
+  # ${3-test}, not ${3:-test}: an explicit "" is the harness-phantom agent_type and must survive.
+  local sid="$1" cwd="$2" agent="${3-test}" tp="${4:-}"
+  # SubagentStop payload (HP-021 key set). agent_transcript_path is the identity bridge (HP-099):
+  # check.sh reads <path minus .jsonl>.meta.json's toolUseId; omitted when empty.
+  jq -n --arg agent "$agent" --arg sid "$sid" --arg cwd "$cwd" --arg tp "$tp" \
+    '{agent_type:$agent, session_id:$sid, cwd:$cwd, hook_event_name:"SubagentStop"}
+     + (if $tp == "" then {} else {agent_transcript_path:$tp} end)'
+}
+
+# HP-099 fixtures: CC writes subagents/agent-<id>.jsonl beside agent-<id>.meta.json, whose
+# toolUseId is the dispatching Agent call's tool_use_id. mk_agent builds that pair under
+# AGDIR (outside the fake repo, so it never shows in the diff) and prints the .jsonl path.
+mk_agent() {
+  local tuid="$1" aid="a${1//[^a-zA-Z0-9]/}"
+  : > "$AGDIR/agent-${aid}.jsonl"
+  jq -n --arg t "$tuid" '{agentType:"general-purpose", toolUseId:$t, spawnDepth:1}' > "$AGDIR/agent-${aid}.meta.json"
+  printf '%s' "$AGDIR/agent-${aid}.jsonl"
+}
+
+# Transcript entries, shaped from a live CC 2.1.312 subagent transcript (2026-10-27): a
+# backgrounded Bash result carries string content + toolUseResult.backgroundTaskId; an async
+# Agent launch carries text blocks + toolUseResult.status/agentId; a completion notification
+# is an isMeta user entry whose string content holds <task-notification>.
+tx_bash_bg() {   # <transcript> <task-id> [moved]
+  local text="Command running in background with ID: $2. Output is being written to: /tmp/x/$2.output."
+  [[ "${3:-}" == moved ]] && text="Command was moved to the background (ID: $2) after running for 180s."
+  jq -nc --arg t "$text" --arg id "$2" \
+    '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_bg", content:$t}]}, toolUseResult:{backgroundTaskId:$id}}' >> "$1"
+}
+tx_async() {     # <transcript> <child-agent-id>
+  jq -nc --arg id "$2" \
+    '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_as", content:[{type:"text", text:"Async agent launched successfully."}]}]}, toolUseResult:{status:"async_launched", agentId:$id}}' >> "$1"
+}
+tx_notify() {    # <transcript> <task-id> <status>
+  jq -nc --arg c "<task-notification>
+<task-id>$2</task-id>
+<status>$3</status>
+</task-notification>" '{type:"user", isMeta:true, message:{role:"user", content:$c}}' >> "$1"
 }
 
 # Helper: append matching baseline + meta files for a session to BASELINES tracking.
@@ -132,7 +174,7 @@ track_session_files() {
 
 # === [1] Pre-snapshot creates baseline + sidecar pair (D-03 keying) ===
 SID="${SESSION_TAG}-1"
-pre_input "$SID" "$TMP" | "$PRE" >/dev/null 2>&1
+pre_input "$SID" "$TMP" worktree test toolu_s1 | "$PRE" >/dev/null 2>&1
 shopt -s nullglob
 BASELINE_FILES=("$CACHE/agent-leak-${SID}-"*.pre)
 META_FILES_1=("$CACHE/agent-leak-${SID}-"*.meta.json)
@@ -141,24 +183,24 @@ track_session_files "$SID"
 [[ ${#BASELINE_FILES[@]} -ge 1 && -f "${BASELINE_FILES[0]}" ]] && check "[1a] pre-hook writes .pre baseline (D-03 keyed)" pass || check "[1a] pre-hook writes .pre baseline" fail
 [[ ${#META_FILES_1[@]} -ge 1 && -f "${META_FILES_1[0]}" ]] && check "[1b] pre-hook writes .meta.json sidecar (D-02 schema)" pass || check "[1b] pre-hook writes .meta.json sidecar" fail
 if [[ ${#META_FILES_1[@]} -ge 1 ]]; then
-  jq -e '.schema_version == 1 and (.cwd | length > 0) and (.isolation == "worktree") and (.dispatched_at | length > 0)' "${META_FILES_1[0]}" >/dev/null 2>&1 \
+  jq -e '.schema_version == 2 and (.tool_use_id == "toolu_s1") and (.cwd | length > 0) and (.isolation == "worktree") and (.dispatched_at | length > 0)' "${META_FILES_1[0]}" >/dev/null 2>&1 \
     && check "[1c] sidecar matches D-02 schema" pass \
     || check "[1c] sidecar matches D-02 schema" fail
 fi
 
 # === [2] Post-check silent when main repo unchanged ===
 SID="${SESSION_TAG}-2"
-pre_input "$SID" "$TMP" | "$PRE" >/dev/null 2>&1
+pre_input "$SID" "$TMP" worktree test toolu_s2 | "$PRE" >/dev/null 2>&1
 track_session_files "$SID"
-OUT=$(post_input "$SID" "$TMP" | "$POST" 2>/dev/null || true)
+OUT=$(post_input "$SID" "$TMP" test "$(mk_agent toolu_s2)" | "$POST" 2>/dev/null || true)
 [[ -z "$OUT" ]] && check "[2] post-hook silent when clean" pass || check "[2] post-hook silent when clean — emitted: $OUT" fail
 
 # === [3] Post-check warns on new untracked file ===
 SID="${SESSION_TAG}-3"
-pre_input "$SID" "$TMP" "worktree" "gsd-executor" | "$PRE" >/dev/null 2>&1
+pre_input "$SID" "$TMP" "worktree" "gsd-executor" toolu_s3 | "$PRE" >/dev/null 2>&1
 track_session_files "$SID"
 echo "leaked" > "$TMP/leaked-file.txt"   # simulate leak
-OUT=$(post_input "$SID" "$TMP" "gsd-executor" | "$POST" 2>/dev/null || true)
+OUT=$(post_input "$SID" "$TMP" "gsd-executor" "$(mk_agent toolu_s3)" | "$POST" 2>/dev/null || true)
 grep -q "LEAK SUSPECTED" <<<"$OUT" && check "[3a] post-hook emits LEAK SUSPECTED" pass || check "[3a] post-hook missing warning" fail
 grep -q "leaked-file.txt" <<<"$OUT" && check "[3b] warning includes filename" pass || check "[3b] warning missing filename" fail
 grep -q "36182" <<<"$OUT" && check "[3c] warning cites upstream issue" pass || check "[3c] warning missing issue ref" fail
@@ -236,9 +278,9 @@ OUT=$(echo 'not json' | "$POST" 2>/dev/null || true)
 
 # === [7] Post-hook removes consumed pair after running ===
 SID="${SESSION_TAG}-7"
-pre_input "$SID" "$TMP" | "$PRE" >/dev/null 2>&1
+pre_input "$SID" "$TMP" worktree test toolu_s7 | "$PRE" >/dev/null 2>&1
 track_session_files "$SID"
-post_input "$SID" "$TMP" | "$POST" >/dev/null 2>&1
+post_input "$SID" "$TMP" test "$(mk_agent toolu_s7)" | "$POST" >/dev/null 2>&1
 shopt -s nullglob
 REMAINING_PRE=("$CACHE/agent-leak-${SID}-"*.pre)
 REMAINING_META=("$CACHE/agent-leak-${SID}-"*.meta.json)
@@ -268,10 +310,10 @@ shopt -u nullglob
 
 # === [10] backgrounded-dispatch: PreToolUse:Agent fires snapshot, SubagentStop fires check (BG-AGENT-1-05) ===
 SID="${SESSION_TAG}-bg"
-pre_input "$SID" "$TMP" "worktree" "gsd-executor" | "$PRE" >/dev/null 2>&1
+pre_input "$SID" "$TMP" "worktree" "gsd-executor" toolu_bg | "$PRE" >/dev/null 2>&1
 track_session_files "$SID"
 echo "bg-leaked" > "$TMP/bg-leaked-file.txt"  # simulate leak between dispatch and completion
-OUT=$(post_input "$SID" "$TMP" "gsd-executor" | "$POST" 2>/dev/null || true)
+OUT=$(post_input "$SID" "$TMP" "gsd-executor" "$(mk_agent toolu_bg)" | "$POST" 2>/dev/null || true)
 grep -q "LEAK SUSPECTED" <<<"$OUT" && check "[10a] backgrounded-dispatch emits LEAK SUSPECTED" pass || check "[10a] backgrounded-dispatch emits LEAK SUSPECTED" fail
 grep -q "bg-leaked-file.txt" <<<"$OUT" && check "[10b] backgrounded-dispatch warning includes leak filename" pass || check "[10b] backgrounded-dispatch warning includes leak filename" fail
 grep -q "gsd-executor" <<<"$OUT" && check "[10c] backgrounded-dispatch warning names subagent_type from sidecar" pass || check "[10c] backgrounded-dispatch warning names subagent_type from sidecar" fail
@@ -279,65 +321,51 @@ grep -q "isolation=worktree" <<<"$OUT" && check "[10d] backgrounded-dispatch war
 rm -f "$TMP/bg-leaked-file.txt"
 
 # === [11] parallel-dispatch: 3 snapshots, 3 completions, distinct pairs (D-03/D-08) ===
+# 2026-10-27 re-expression: the contract is IDENTITY, not arrival order. Completions
+# arrive 2, 3, 1 — out of dispatch order — and each must claim the record of the agent
+# that stopped (HP-099: the stop's meta toolUseId == the dispatch's tool_use_id). The
+# pre-2026-10-27 form fired three identical stops and asserted oldest-first consumption,
+# which is exactly the arrival-order pairing the reversal of D-07 retires.
 SID="${SESSION_TAG}-par"
-pre_input "$SID" "$TMP" "worktree" "exec-1" | "$PRE" >/dev/null 2>&1
+pre_input "$SID" "$TMP" "worktree" "exec-1" toolu_p1 | "$PRE" >/dev/null 2>&1
 sleep 0.05   # D-16: CI timer-resolution safety margin (was 0.005)
-pre_input "$SID" "$TMP" "worktree" "exec-2" | "$PRE" >/dev/null 2>&1
+pre_input "$SID" "$TMP" "worktree" "exec-2" toolu_p2 | "$PRE" >/dev/null 2>&1
 sleep 0.05   # D-16: CI timer-resolution safety margin (was 0.005)
-pre_input "$SID" "$TMP" "worktree" "exec-3" | "$PRE" >/dev/null 2>&1
+pre_input "$SID" "$TMP" "worktree" "exec-3" toolu_p3 | "$PRE" >/dev/null 2>&1
 track_session_files "$SID"
 shopt -s nullglob
 META_BEFORE=("$CACHE/agent-leak-${SID}-"*.meta.json)
 shopt -u nullglob
 [[ ${#META_BEFORE[@]} -eq 3 ]] && check "[11a] 3 snapshots produce 3 sidecar pairs" pass || check "[11a] 3 snapshots produce 3 sidecar pairs (got ${#META_BEFORE[@]})" fail
 
-# WR-03 / WR-01: assert D-08 identity using the canonical FIFO key — the
-# filename's TIMESTAMP_NS suffix (nanosecond resolution from `date +%s%N`).
-# Previously this used `ls -t | tail -1` (mtime-based), which was flaky around
-# 1-second wall-clock boundaries because mtime can have second-resolution on
-# some filesystems and the indirect coupling to second-resolution `dispatched_at`
-# in production code (WR-01 fix) means a probe that disagrees with check.sh's
-# selection key produces silent false positives. The fix:
-#   - Pick "oldest" by smallest TIMESTAMP_NS suffix among the filenames.
-#   - This matches check.sh's fifo_key() semantics exactly (see WR-01 fix).
-oldest_meta_by_filename() {
-  # Reads sidecar paths from stdin (one per line); writes the path with the
-  # smallest TIMESTAMP_NS suffix (per filename `agent-leak-${SID}-${NS}.meta.json`).
-  local path best_ns="" best_path="" ns
-  while IFS= read -r path; do
-    [[ -n "$path" ]] || continue
-    ns="${path##*/}"
-    ns="${ns%.meta.json}"
-    ns="${ns##agent-leak-${SID}-}"
-    if [[ -z "$best_ns" || "$ns" < "$best_ns" ]]; then
-      best_ns="$ns"
-      best_path="$path"
-    fi
-  done
-  printf '%s' "$best_path"
+# Locate each dispatch's sidecar by filename TIMESTAMP_NS (dispatch order), never by
+# reading the record: this works against a snapshot that writes no tool_use_id, so the
+# assertions below judge only which record each stop claimed.
+metas_in_dispatch_order() {   # <sid> — prints sidecar paths, smallest ns first
+  local sid="$1" p
+  shopt -s nullglob
+  for p in "$CACHE/agent-leak-${sid}-"*.meta.json; do
+    printf '%s\t%s\n' "$(n="${p##*/}"; n="${n%.meta.json}"; printf '%s' "${n##agent-leak-${sid}-}")" "$p"
+  done | sort | cut -f2
+  shopt -u nullglob
 }
+mapfile -t PAR < <(metas_in_dispatch_order "$SID")
+M1="${PAR[0]:-}" M2="${PAR[1]:-}" M3="${PAR[2]:-}"
 
-# Capture the OLDEST sidecar's path BEFORE first SubagentStop fires.
-shopt -s nullglob
-META_GLOB=("$CACHE/agent-leak-${SID}-"*.meta.json)
-shopt -u nullglob
-OLDEST_BEFORE=$(printf '%s\n' "${META_GLOB[@]}" | oldest_meta_by_filename)
-
-post_input "$SID" "$TMP" | "$POST" >/dev/null 2>&1
-# D-08 identity-based assertion: the oldest sidecar should be GONE
-# (consumed pair removed at end of normal compare path), and the .pre half also gone.
-PAIRED_PRE_BEFORE="${OLDEST_BEFORE%.meta.json}.pre"
-[[ ! -f "$OLDEST_BEFORE" && ! -f "$PAIRED_PRE_BEFORE" ]] && check "[11b] D-08: first completion atomically claimed and consumed the smallest-ns pair" pass || check "[11b] D-08: first completion claimed wrong pair (smallest-ns still on disk: $OLDEST_BEFORE)" fail
+post_input "$SID" "$TMP" exec-2 "$(mk_agent toolu_p2)" | "$POST" >/dev/null 2>&1
+[[ ! -f "$M2" && ! -f "${M2%.meta.json}.pre" && -f "$M1" && -f "$M3" ]] \
+  && check "[11b] exec-2's stop claimed exec-2's pair and left exec-1's and exec-3's" pass \
+  || check "[11b] exec-2's stop claimed the wrong pair (exec-1 present=$([[ -f $M1 ]] && echo y || echo n), exec-2 present=$([[ -f $M2 ]] && echo y || echo n))" fail
 
 shopt -s nullglob; META_AFTER1=("$CACHE/agent-leak-${SID}-"*.meta.json); shopt -u nullglob
 [[ ${#META_AFTER1[@]} -eq 2 ]] && check "[11c] siblings persist after first completion" pass || check "[11c] siblings persist after first completion (got ${#META_AFTER1[@]})" fail
 
-# Second completion claims the next-smallest-ns (different timestamp from first).
-SECOND_OLDEST=$(printf '%s\n' "${META_AFTER1[@]}" | oldest_meta_by_filename)
-[[ "$SECOND_OLDEST" != "$OLDEST_BEFORE" ]] && check "[11d] D-08: second completion's pair has a different ns timestamp" pass || check "[11d] D-08: second completion picked same path as first (impossible without reuse)" fail
+post_input "$SID" "$TMP" exec-3 "$(mk_agent toolu_p3)" | "$POST" >/dev/null 2>&1
+[[ ! -f "$M3" && -f "$M1" ]] \
+  && check "[11d] exec-3's stop claimed exec-3's pair; exec-1's, dispatched first, still waits" pass \
+  || check "[11d] exec-3's stop claimed the wrong pair (exec-1 present=$([[ -f $M1 ]] && echo y || echo n))" fail
 
-post_input "$SID" "$TMP" | "$POST" >/dev/null 2>&1
-post_input "$SID" "$TMP" | "$POST" >/dev/null 2>&1
+post_input "$SID" "$TMP" exec-1 "$(mk_agent toolu_p1)" | "$POST" >/dev/null 2>&1
 shopt -s nullglob; META_AFTER3=("$CACHE/agent-leak-${SID}-"*.meta.json); shopt -u nullglob
 [[ ${#META_AFTER3[@]} -eq 0 ]] && check "[11e] all 3 completions consume all 3 pairs" pass || check "[11e] all 3 completions consume all 3 pairs (got ${#META_AFTER3[@]})" fail
 
@@ -407,32 +435,35 @@ else
   check "[13d] SubagentStop roster CHANGED — audit the delta: does the new hook write to \$HOME/.cache/dhx/agent-leak-* or a git working tree? (expected: $(tr '\n' ' ' <<<"$EXPECTED_ROSTER")| got: $(tr '\n' ' ' <<<"$ACTUAL_ROSTER"))" fail
 fi
 
-# === [14] D-07 FIFO correlation: parent-state mutation between back-to-back snapshots ===
-# Premise (D-07): wave-execute parent-state is invariant within a back-to-back
-# snapshot window. This scenario explicitly violates the premise to verify the
-# FIFO loop attributes the mutation to the correct dispatch (oldest pair).
+# === [14] D-07 reversed: identity pairing when the later dispatch stops first ===
+# Two dispatches pending, A then B, with a main-checkout mutation between their
+# snapshots. B stops FIRST. Under identity pairing (HP-099, decisions.md 2026-10-27)
+# B's stop claims B's record — whose baseline already holds the mutation — and reports
+# nothing, leaving A's record unclaimed; A's later stop reports the mutation as A's.
+# The pre-2026-10-27 form stopped A first and asserted oldest-first attribution: that
+# encoded D-07's arrival-order pairing as the contract. Under it, B's early stop took
+# A's record and reported A's mutation at B's stop.
 SID="${SESSION_TAG}-fifo"
-pre_input "$SID" "$TMP" "worktree" "exec-A" | "$PRE" >/dev/null 2>&1
+pre_input "$SID" "$TMP" "worktree" "exec-A" toolu_fa | "$PRE" >/dev/null 2>&1
 sleep 0.05   # ensure distinct ns timestamps (D-16 margin)
-# MUTATION FIXTURE: untracked write between snapshot 1 and snapshot 2.
-# (Claude's Discretion at execute: could also be modify-tracked-file. Default: untracked write.)
-echo "fifo-leak-marker" > "$TMP/fifo-mutation.txt"
-pre_input "$SID" "$TMP" "worktree" "exec-B" | "$PRE" >/dev/null 2>&1
+echo "fifo-leak-marker" > "$TMP/fifo-mutation.txt"   # MUTATION between snapshot A and snapshot B
+pre_input "$SID" "$TMP" "worktree" "exec-B" toolu_fb | "$PRE" >/dev/null 2>&1
 track_session_files "$SID"
+mapfile -t FIFO < <(metas_in_dispatch_order "$SID")
+MA="${FIFO[0]:-}" MB="${FIFO[1]:-}"
 
-# First SubagentStop consumes pair-A (oldest by dispatched_at). pair-A's baseline
-# was captured BEFORE the mutation → diff against current state surfaces the leak.
-OUT_A=$(post_input "$SID" "$TMP" "exec-A" | "$POST" 2>/dev/null || true)
-grep -q "LEAK SUSPECTED" <<<"$OUT_A" && check "[14a] D-07: first completion (pair-A) detects mutation as leak" pass || check "[14a] D-07: first completion (pair-A) detects mutation as leak" fail
-grep -q "fifo-mutation.txt" <<<"$OUT_A" && check "[14b] D-07: first completion warning names mutation file" pass || check "[14b] D-07: first completion warning names mutation file" fail
-grep -q "exec-A" <<<"$OUT_A" && check "[14c] D-07: leak attributed to pair-A's subagent (FIFO oldest-first)" pass || check "[14c] D-07: leak attributed to pair-A's subagent (FIFO oldest-first)" fail
+OUT_B=$(post_input "$SID" "$TMP" "exec-B" "$(mk_agent toolu_fb)" | "$POST" 2>/dev/null || true)
+grep -q "LEAK SUSPECTED" <<<"$OUT_B" && check "[14a] B stops first: B's stop sees its own post-mutation baseline (no leak)" fail || check "[14a] B stops first: B's stop sees its own post-mutation baseline (no leak)" pass
+[[ -f "$MA" && ! -f "$MB" ]] \
+  && check "[14b] B's stop claimed B's record and left A's unclaimed" pass \
+  || check "[14b] B's stop claimed the wrong record (A present=$([[ -f $MA ]] && echo y || echo n), B present=$([[ -f $MB ]] && echo y || echo n))" fail
 
-# Second SubagentStop consumes pair-B. pair-B's baseline was captured AFTER the
-# mutation, so current state matches baseline → no leak. (Demonstrates FIFO
-# correctly partitions state-mutation across multi-baseline accumulator.)
-OUT_B=$(post_input "$SID" "$TMP" "exec-B" | "$POST" 2>/dev/null || true)
-grep -q "LEAK SUSPECTED" <<<"$OUT_B" && check "[14d] D-07: second completion (pair-B) sees clean state (no leak)" fail || check "[14d] D-07: second completion (pair-B) sees clean state (no leak)" pass
+OUT_A=$(post_input "$SID" "$TMP" "exec-A" "$(mk_agent toolu_fa)" | "$POST" 2>/dev/null || true)
+grep -q "LEAK SUSPECTED" <<<"$OUT_A" && check "[14c] A's later stop detects the mutation as a leak" pass || check "[14c] A's later stop detects the mutation as a leak" fail
+grep -q "fifo-mutation.txt" <<<"$OUT_A" && check "[14d] A's warning names the mutation file" pass || check "[14d] A's warning names the mutation file" fail
+grep -q "exec-A" <<<"$OUT_A" && check "[14e] leak attributed to A's subagent, from A's own record" pass || check "[14e] leak attributed to A's subagent, from A's own record" fail
 rm -f "$TMP/fifo-mutation.txt"
+
 
 # === [15] D-10 strict schema validation: missing required field → DETECTION GAP (D-11) ===
 # 3 sub-cases: 15a missing dispatched_at, 15b missing cwd, 15c missing schema_version.
@@ -512,7 +543,7 @@ V1_PRE="$CACHE/agent-leak-${SID}-${T_V1_NS}.pre"
 V1_META="$CACHE/agent-leak-${SID}-${T_V1_NS}.meta.json"
 : > "$V1_PRE"
 jq -n --arg cwd "$TMP" --arg iso "worktree" --arg sa "exec-bl01-V1" --arg ts "2026-05-08T00:00:01Z" \
-  '{schema_version: 1, cwd: $cwd, isolation: $iso, subagent_type: $sa, dispatched_at: $ts}' > "$V1_META"
+  '{schema_version: 2, cwd: $cwd, isolation: $iso, subagent_type: $sa, dispatched_at: $ts, tool_use_id: "toolu_blv1"}' > "$V1_META"
 
 # Malformed pair (MAL, smallest ns — iterated FIRST in glob alphabetic order).
 MAL_PRE="$CACHE/agent-leak-${SID}-${T_MAL_NS}.pre"
@@ -525,7 +556,7 @@ V2_PRE="$CACHE/agent-leak-${SID}-${T_V2_NS}.pre"
 V2_META="$CACHE/agent-leak-${SID}-${T_V2_NS}.meta.json"
 : > "$V2_PRE"
 jq -n --arg cwd "$TMP" --arg iso "worktree" --arg sa "exec-bl01-V2" --arg ts "2026-05-08T00:00:02Z" \
-  '{schema_version: 1, cwd: $cwd, isolation: $iso, subagent_type: $sa, dispatched_at: $ts}' > "$V2_META"
+  '{schema_version: 2, cwd: $cwd, isolation: $iso, subagent_type: $sa, dispatched_at: $ts, tool_use_id: "toolu_blv2"}' > "$V2_META"
 
 BASELINES+=("$V1_PRE" "$V1_META" "$MAL_PRE" "$MAL_META" "$V2_PRE" "$V2_META")
 
@@ -534,7 +565,9 @@ shopt -s nullglob; BL01_BEFORE=("$CACHE/agent-leak-${SID}-"*.meta.json); shopt -
 [[ ${#BL01_BEFORE[@]} -eq 3 ]] && check "[16a] BL-01 fixture: 3 sidecars present (V1+MAL+V2)" pass || check "[16a] BL-01 fixture: 3 sidecars present (got ${#BL01_BEFORE[@]})" fail
 
 # First SubagentStop fire.
-OUT_BL01_1=$(post_input "$SID" "$TMP" | "$POST" 2>/dev/null || true)
+# 2026-10-27: V1/V2 are schema v2 with ids, and each fire is that agent's own stop (HP-099);
+# a v1 record is never claimed under identity pairing, so v1 fixtures would test nothing here.
+OUT_BL01_1=$(post_input "$SID" "$TMP" exec-bl01-V1 "$(mk_agent toolu_blv1)" | "$POST" 2>/dev/null || true)
 
 # Assertion 16b: DETECTION GAP message MUST be emitted (malformed must be reported).
 grep -q "DETECTION GAP" <<<"$OUT_BL01_1" && check "[16b] BL-01 first fire: emits DETECTION GAP for malformed sibling" pass || check "[16b] BL-01 first fire: missing DETECTION GAP for malformed sibling" fail
@@ -555,10 +588,142 @@ grep -q "${T_MAL_NS}.meta.json" <<<"$OUT_BL01_1" && check "[16c] BL-01 first fir
 [[ -f "$MAL_META" && -f "$MAL_PRE" ]] && check "[16f] BL-01 first fire: malformed pair preserved on disk" pass || check "[16f] BL-01 first fire: malformed pair NOT preserved" fail
 
 # Second SubagentStop fire — V2 should now be the smallest-ns VALID, get consumed.
-OUT_BL01_2=$(post_input "$SID" "$TMP" | "$POST" 2>/dev/null || true)
+OUT_BL01_2=$(post_input "$SID" "$TMP" exec-bl01-V2 "$(mk_agent toolu_blv2)" | "$POST" 2>/dev/null || true)
 [[ ! -f "$V2_META" && ! -f "$V2_PRE" ]] && check "[16g] BL-01 second fire: V2 (remaining valid) pair consumed" pass || check "[16g] BL-01 second fire: V2 pair NOT consumed" fail
 grep -q "DETECTION GAP" <<<"$OUT_BL01_2" && check "[16h] BL-01 second fire: DETECTION GAP still surfaces malformed (preserved across fires)" pass || check "[16h] BL-01 second fire: DETECTION GAP did not re-fire for persistent malformed" fail
 [[ -f "$MAL_META" && -f "$MAL_PRE" ]] && check "[16i] BL-01 second fire: malformed pair STILL preserved on disk" pass || check "[16i] BL-01 second fire: malformed pair was cleaned up (forensics contract violated)" fail
+
+
+# === [17] harness-phantom stop (agent_type "") claims nothing ===
+# away_summary / compaction forks still fire SubagentStop on CC 2.1.312 with an empty
+# agent_type (cross-repo harness-internals §36). They are no dispatch's completion.
+SID="${SESSION_TAG}-phantom"
+pre_input "$SID" "$TMP" worktree exec-ph toolu_ph | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t PH < <(metas_in_dispatch_order "$SID")
+echo "phantom-window" > "$TMP/phantom-leak.txt"
+OUT=$(post_input "$SID" "$TMP" "" | "$POST" 2>/dev/null || true)
+[[ -z "$OUT" ]] && check "[17a] phantom stop is silent" pass || check "[17a] phantom stop emitted: $(head -1 <<<"$OUT")" fail
+[[ -f "${PH[0]:-/nonexistent}" ]] && check "[17b] phantom stop left the pending record unclaimed" pass || check "[17b] phantom stop claimed the pending record" fail
+OUT=$(post_input "$SID" "$TMP" exec-ph "$(mk_agent toolu_ph)" | "$POST" 2>/dev/null || true)
+grep -q "phantom-leak.txt" <<<"$OUT" && check "[17c] the agent's real stop then claims its record and reports the write" pass || check "[17c] the agent's real stop did not report the write" fail
+rm -f "$TMP/phantom-leak.txt"
+
+# === [18] a stop while an async child agent is still live claims nothing ===
+# A subagent's own Agent() returns "Async agent launched" at once and its turn ends with
+# the child running; SubagentStop fires at that turn end (forgefinder live_children()
+# semantics, decisions.md 2026-10-27). Live until a terminal <task-notification>.
+SID="${SESSION_TAG}-async"
+pre_input "$SID" "$TMP" worktree exec-as toolu_as1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t AS < <(metas_in_dispatch_order "$SID")
+TP_AS=$(mk_agent toolu_as1)
+tx_async "$TP_AS" achild1
+OUT=$(post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" 2>/dev/null || true)
+[[ -z "$OUT" && -f "${AS[0]:-/nonexistent}" ]] && check "[18a] stop with a live async child claims nothing (silent)" pass || check "[18a] stop with a live async child claimed the record early" fail
+tx_notify "$TP_AS" achild1 running
+post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" >/dev/null 2>&1
+[[ -f "${AS[0]:-/nonexistent}" ]] && check "[18b] a non-terminal notification (running) keeps the child live" pass || check "[18b] a 'running' notification was taken as terminal" fail
+echo "after-child" > "$TMP/async-leak.txt"   # written after the resume
+tx_notify "$TP_AS" achild1 completed
+OUT=$(post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" 2>/dev/null || true)
+grep -q "async-leak.txt" <<<"$OUT" && [[ ! -f "${AS[0]:-/nonexistent}" ]] \
+  && check "[18c] after the child's terminal notification, the next stop claims and reports the write" pass \
+  || check "[18c] the final stop did not claim and report" fail
+rm -f "$TMP/async-leak.txt"
+
+# === [19] a stop while a backgrounded Bash call is still live claims nothing ===
+# CC moves a subagent's foreground Bash to the background at 180 s (or on
+# run_in_background) and the turn ends with it running. Both result texts are covered;
+# a text that names an id without the structured backgroundTaskId is not a launch.
+SID="${SESSION_TAG}-bgbash"
+pre_input "$SID" "$TMP" worktree exec-bb toolu_bb1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t BB < <(metas_in_dispatch_order "$SID")
+TP_BB=$(mk_agent toolu_bb1)
+tx_bash_bg "$TP_BB" bbash01
+OUT=$(post_input "$SID" "$TMP" exec-bb "$TP_BB" | "$POST" 2>/dev/null || true)
+[[ -z "$OUT" && -f "${BB[0]:-/nonexistent}" ]] && check "[19a] stop with a live run_in_background Bash claims nothing" pass || check "[19a] stop with a live backgrounded Bash claimed the record early" fail
+echo "after-bash" > "$TMP/bash-leak.txt"
+tx_notify "$TP_BB" bbash01 completed
+OUT=$(post_input "$SID" "$TMP" exec-bb "$TP_BB" | "$POST" 2>/dev/null || true)
+grep -q "bash-leak.txt" <<<"$OUT" && check "[19b] after the Bash call's terminal notification, the next stop reports the write" pass || check "[19b] the final stop did not report the write" fail
+rm -f "$TMP/bash-leak.txt"
+
+SID="${SESSION_TAG}-bgmoved"
+pre_input "$SID" "$TMP" worktree exec-bm toolu_bm1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t BM < <(metas_in_dispatch_order "$SID")
+TP_BM=$(mk_agent toolu_bm1)
+tx_bash_bg "$TP_BM" bmoved01 moved
+post_input "$SID" "$TMP" exec-bm "$TP_BM" | "$POST" >/dev/null 2>&1
+[[ -f "${BM[0]:-/nonexistent}" ]] && check "[19c] stop with a Bash call auto-moved to the background (180 s) claims nothing" pass || check "[19c] auto-moved Bash stop claimed the record early" fail
+tx_notify "$TP_BM" bmoved01 killed
+post_input "$SID" "$TMP" exec-bm "$TP_BM" | "$POST" >/dev/null 2>&1
+[[ ! -f "${BM[0]:-/nonexistent}" ]] && check "[19d] a 'killed' notification is terminal: the next stop claims" pass || check "[19d] a 'killed' notification left the call live" fail
+
+SID="${SESSION_TAG}-bgforge"
+pre_input "$SID" "$TMP" worktree exec-bf toolu_bf1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t BF < <(metas_in_dispatch_order "$SID")
+TP_BF=$(mk_agent toolu_bf1)
+# A Read of a file that quotes the marker: the text names an id, no structured field.
+jq -nc '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_rd", content:"Command running in background with ID: bforge1."}]}, toolUseResult:{type:"text"}}' >> "$TP_BF"
+post_input "$SID" "$TMP" exec-bf "$TP_BF" | "$POST" >/dev/null 2>&1
+[[ ! -f "${BF[0]:-/nonexistent}" ]] && check "[19e] marker text without a structured backgroundTaskId is not a launch: the stop claims" pass || check "[19e] quoted marker text forged a live launch" fail
+
+# === [20] a claim in progress is not an orphan to a concurrent checker ===
+# check.sh claims by renaming <x>.meta.json to <x>.meta.json.claimed.<pid>, so between
+# that rename and its own cleanup the .pre has no .meta.json beside it. A sibling stop's
+# D-13 orphan scan must not read that as a half-failed snapshot and delete the baseline.
+SID="${SESSION_TAG}-claimrace"
+pre_input "$SID" "$TMP" worktree exec-cr toolu_cr1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t CR < <(metas_in_dispatch_order "$SID")
+CR_META="${CR[0]:-/nonexistent}"
+mv "$CR_META" "${CR_META}.claimed.99999"   # a sibling checker mid-claim
+BASELINES+=("${CR_META}.claimed.99999")
+OUT=$(post_input "$SID" "$TMP" exec-other "$(mk_agent toolu_other)" | "$POST" 2>/dev/null || true)
+[[ -f "${CR_META%.meta.json}.pre" ]] && check "[20a] a mid-claim baseline survives a concurrent stop's orphan scan" pass || check "[20a] a concurrent stop's orphan scan deleted a mid-claim baseline" fail
+grep -q "orphan baseline" <<<"$OUT" && check "[20b] no orphan DETECTION GAP for a claim in progress" fail || check "[20b] no orphan DETECTION GAP for a claim in progress" pass
+
+
+# === [21] identity cannot be resolved: exact match only, nothing claimed by order ===
+# decisions.md 2026-10-27 (operator choice "Exact match only"): a record is claimed only by
+# the stop whose meta toolUseId equals the record's tool_use_id. An unresolvable stop
+# claims nothing and reports the records it could not check; a pre-fix (schema v1) record
+# is never claimed and is reported; a v2 record without its id is a schema gap.
+SID="${SESSION_TAG}-unres"
+pre_input "$SID" "$TMP" worktree exec-un toolu_un1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t UN < <(metas_in_dispatch_order "$SID")
+OUT=$(post_input "$SID" "$TMP" exec-un | "$POST" 2>/dev/null || true)   # no agent_transcript_path
+[[ -f "${UN[0]:-/nonexistent}" ]] && check "[21a] stop with no agent_transcript_path claims nothing" pass || check "[21a] stop with no agent_transcript_path claimed a record by order" fail
+grep -q "DETECTION GAP" <<<"$OUT" && grep -q "identity" <<<"$OUT" && check "[21b] ...and reports an identity DETECTION GAP" pass || check "[21b] unresolvable stop printed no identity DETECTION GAP" fail
+NOMETA="$AGDIR/agent-anometa.jsonl"; : > "$NOMETA"                     # transcript, no meta file
+post_input "$SID" "$TMP" exec-un "$NOMETA" | "$POST" >/dev/null 2>&1
+[[ -f "${UN[0]:-/nonexistent}" ]] && check "[21c] stop whose meta file is missing claims nothing" pass || check "[21c] stop with no meta file claimed a record by order" fail
+OUT=$(post_input "$SID" "$TMP" plain-agent "$(mk_agent toolu_unrelated)" | "$POST" 2>/dev/null || true)
+[[ -z "$OUT" && -f "${UN[0]:-/nonexistent}" ]] && check "[21d] a resolved stop matching no record (non-worktree agent) is silent and claims nothing" pass || check "[21d] an unrelated agent's stop claimed or reported" fail
+
+SID="${SESSION_TAG}-legacy"
+LG_NS=$(date +%s%N)
+LG_PRE="$CACHE/agent-leak-${SID}-${LG_NS}.pre"; LG_META="$CACHE/agent-leak-${SID}-${LG_NS}.meta.json"
+: > "$LG_PRE"
+jq -n --arg cwd "$TMP" '{schema_version: 1, cwd: $cwd, isolation: "worktree", subagent_type: "exec-old", dispatched_at: "2026-10-27T00:00:00Z"}' > "$LG_META"
+BASELINES+=("$LG_PRE" "$LG_META")
+OUT=$(post_input "$SID" "$TMP" exec-old "$(mk_agent toolu_old)" | "$POST" 2>/dev/null || true)
+[[ -f "$LG_META" && -f "$LG_PRE" ]] && check "[21e] a pre-fix (v1, no id) record is never claimed" pass || check "[21e] a pre-fix record was claimed" fail
+grep -q "DETECTION GAP" <<<"$OUT" && grep -q "before identity pairing" <<<"$OUT" && check "[21f] ...and is reported as unpairable" pass || check "[21f] pre-fix record not reported" fail
+
+SID="${SESSION_TAG}-noid"
+pre_input "$SID" "$TMP" worktree exec-ni | "$PRE" >/dev/null 2>&1         # PreToolUse stdin had no tool_use_id
+track_session_files "$SID"
+mapfile -t NI < <(metas_in_dispatch_order "$SID")
+OUT=$(post_input "$SID" "$TMP" exec-ni "$(mk_agent toolu_ni)" | "$POST" 2>/dev/null || true)
+grep -q "missing required field.*tool_use_id" <<<"$OUT" && [[ -f "${NI[0]:-/nonexistent}" ]] \
+  && check "[21g] a v2 record without its id is a preserved schema gap naming tool_use_id" pass \
+  || check "[21g] a v2 record without its id was not reported as a tool_use_id schema gap" fail
 
 echo ""
 echo "$PASS passed, $FAIL failed"
