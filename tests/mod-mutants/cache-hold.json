@@ -183,22 +183,100 @@
       "new": "      if (false) {"
     },
     {
-      "name": "hung alerts at once",
+      "name": "hung goes live",
       "file": "hooks/register.ts",
-      "old": "if (f.flag.kind === 'ended') await submitAlert(",
-      "new": "await submitAlert("
+      "old": "if (e.liveness === 'live' && f.flag.kind === 'ended') await submitAlert(",
+      "new": "if (e.liveness === 'live') await submitAlert("
     },
     {
-      "name": "hung never rides the paid turn",
+      "name": "shadow submits",
       "file": "hooks/register.ts",
-      "old": "  if (hung && (await isHeadless($, e)) === false) {",
-      "new": "  if (false) {"
+      "old": "e.liveness === 'live' && f.flag.kind === 'ended'",
+      "new": "f.flag.kind === 'ended'"
     },
     {
-      "name": "surfaced hung rides again",
+      "name": "stale ids judged",
+      "file": "hooks/register.ts",
+      "old": "  if (!idsFresh) return\n  const { value: launches }",
+      "new": "  const { value: launches }"
+    },
+    {
+      "name": "a main turn leaves ids fresh",
+      "file": "hooks/register.ts",
+      "old": "    isTurnRunning = true\n    idsFresh = false",
+      "new": "    isTurnRunning = true"
+    },
+    {
+      "name": "exit trailer ignored",
+      "file": "hooks/register.ts",
+      "old": "return got.isExited ? 'trailer' : 'unannounced'",
+      "new": "return 'unannounced'"
+    },
+    {
+      "name": "no writer found reads ended",
+      "file": "hooks/register.ts",
+      "old": "alive: pids.length ? k.alive : null, tail: null }",
+      "new": "alive: k.alive, tail: null }"
+    },
+    {
+      "name": "agent status ignored",
+      "file": "hooks/register.ts",
+      "old": "const alive = agents === undefined ? null : agentAlive(agents.get(id))",
+      "new": "const alive = null"
+    },
+    {
+      "name": "unknown check marks the episode",
+      "file": "hooks/register.ts",
+      "old": "{ watches[id] = { ...watch, flagged: w0.flagged }; notes.push(",
+      "new": "{ notes.push("
+    },
+    {
+      "name": "failed grep reads as no notice",
+      "file": "hooks/register.ts",
+      "old": "if (!r || (r.exitCode !== 0 && r.exitCode !== 1)) return 'unknown'",
+      "new": "if (!r) return 'unknown'"
+    },
+    {
+      "name": "signal reads as no match",
+      "file": "hooks/register.ts",
+      "old": "if (r.exitCode === 1 && r.stderr.trim() !== '') return 'unknown'",
+      "new": ""
+    },
+    {
+      "name": "subagent launch watched",
+      "file": "hooks/register.ts",
+      "old": "|| l.byAgent !== undefined) continue",
+      "new": ") continue"
+    },
+    {
+      "name": "resume keeps the old episode",
+      "file": "hooks/register.ts",
+      "old": "if (l.runAt !== undefined && (w0.runAt ?? -Infinity) < l.runAt) w0 = { ...watchFor(id, task, l.runAt), runAt: l.runAt }",
+      "new": ""
+    },
+    {
+      "name": "older run's notice counts",
       "file": "hooks/liveness.ts",
-      "old": "w.flagged === 'hung' && w.isSurfaced !== true)",
-      "new": "w.flagged === 'hung')"
+      "old": "if (!Number.isFinite(at) || at < since) continue",
+      "new": "if (!Number.isFinite(at)) continue"
+    },
+    {
+      "name": "resume notice counts as final",
+      "file": "hooks/liveness.ts",
+      "old": "if (FINAL.test(text) && !RESUMED.test(text)) return true",
+      "new": "if (FINAL.test(text)) return true"
+    },
+    {
+      "name": "transcript tail decides ended",
+      "file": "hooks/liveness.ts",
+      "old": "const looksEnded = (s: Sample) => s.alive === false",
+      "new": "const looksEnded = (s: Sample) => s.alive === false || (s.tail !== null && s.tail.isDone)"
+    },
+    {
+      "name": "stale sample committed",
+      "file": "hooks/register.ts",
+      "old": "  if (!idsFresh) return\n  await $.state.set(watchesRef, watches)",
+      "new": "  await $.state.set(watchesRef, watches)"
     }
   ]
 }
