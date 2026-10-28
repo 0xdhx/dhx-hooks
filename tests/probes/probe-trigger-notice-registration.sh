@@ -2,13 +2,16 @@
 # probe-trigger-notice-registration.sh
 #
 # Backs the 2026-10-14 docs/decisions.md row "First-touch trigger notice: every Read and Bash call
-# goes to cross-repo's triggers daemon" (XR-43 plan 43-17; cross-repo D-73, D-30, D-84).
+# goes to cross-repo's triggers daemon" (XR-43 plan 43-17; cross-repo D-73, D-30, D-84), and the
+# 2026-10-28 row that moved its timeout to 0.3 (cross-repo D-144).
 #
 # WHAT IT PINS. The registration is safe BY SHAPE, so the shape is the contract: exactly one hook
 # object in the whole manifest carries url http://127.0.0.1:8936/pretooluse; it sits in PreToolUse,
 # in its OWN `Read|Bash` group holding nothing else (never appended into the `Read|Grep|Bash`
-# key-read guard group); `type` is `http`; `timeout` is 0.1 (a safety ceiling, D-84 — the retired
-# 0.02 measured CC's own dispatch and cancelled 11 of 36 calls); `headers` is exactly the
+# key-read guard group); `type` is `http`; `timeout` is 0.3 (a safety ceiling, D-144 — at D-84's
+# 0.1 CC cancelled 7.83 % of Bash and 3.52 % of Read calls under host contention, though the daemon
+# answered 99.3 % of the cancelled t3 calls; the retired 0.02 measured CC's own dispatch and
+# cancelled 11 of 36 calls); `headers` is exactly the
 # `Bearer ${DHX_TRIGGERS_TOKEN}` interpolation template (no token at rest); `allowedEnvVars` is
 # exactly ["DHX_TRIGGERS_TOKEN"]; the hook carries exactly those keys plus `url` and the group exactly
 # `matcher` and `hooks` (so `onFailure: "block"`, which turns any daemon timeout or refused connection
@@ -76,7 +79,7 @@ violations() {
              (if $x.g.matcher != $matcher then "group matcher is \($x.g.matcher | tojson), want \($matcher | tojson)" else empty end),
              (if ($x.g.hooks | length) != 1 then "group holds \($x.g.hooks | length) hooks, want only this one" else empty end),
              (if $x.h.type != "http" then "type is \($x.h.type | tojson), want \"http\"" else empty end),
-             (if $x.h.timeout != 0.1 then "timeout is \($x.h.timeout | tojson), want 0.1" else empty end),
+             (if $x.h.timeout != 0.3 then "timeout is \($x.h.timeout | tojson), want 0.3" else empty end),
              (if $x.h.headers != {"Authorization": "Bearer ${DHX_TRIGGERS_TOKEN}"} then "headers are \($x.h.headers | tojson), want the Bearer ${DHX_TRIGGERS_TOKEN} template" else empty end),
              (if $x.h.allowedEnvVars != ["DHX_TRIGGERS_TOKEN"] then "allowedEnvVars is \($x.h.allowedEnvVars | tojson), want [\"DHX_TRIGGERS_TOKEN\"]" else empty end),
              (if ($x.h | keys) != ["allowedEnvVars","headers","timeout","type","url"] then "hook keys are \($x.h | keys | tojson), want exactly allowedEnvVars/headers/timeout/type/url" else empty end),
@@ -93,7 +96,7 @@ V=$(violations "$MANIFEST"); VRC=$?
 if [ "$VRC" -ne 0 ]; then
   fail "lane manifest: the checker could not evaluate it (jq rc=$VRC: $(head -c 200 "$TMP/violations.err"))"
 elif [ -z "$V" ]; then
-  pass "lane manifest: one $URL hook, own $MATCHER group, http, timeout 0.1, token template, allowedEnvVars"
+  pass "lane manifest: one $URL hook, own $MATCHER group, http, timeout 0.3, token template, allowedEnvVars"
 else
   fail "lane manifest violates the registration contract:"
   printf '       %s\n' "$V"
@@ -119,7 +122,7 @@ mutant() {  # mutant <name> <jq program>
   fi
 }
 mutant "timeout-0.02" "$HIT.timeout = 0.02"
-mutant "type-command" "$HIT |= {type: \"command\", command: \"bash \\\"\$HOME/.claude/hooks/dhx-trigger-notice.sh\\\"\", timeout: 0.1}"
+mutant "type-command" "$HIT |= {type: \"command\", command: \"bash \\\"\$HOME/.claude/hooks/dhx-trigger-notice.sh\\\"\", timeout: 0.3}"
 mutant "in-guard-group" '
   ([.hooks.PreToolUse[] | select(.matcher == $m) | .hooks[]]) as $h
   | .hooks.PreToolUse |= (map(select(.matcher != $m)) | map(if .matcher == $gm then .hooks += $h else . end))'
