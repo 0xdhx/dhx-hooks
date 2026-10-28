@@ -156,6 +156,16 @@ jq -nc --arg a "$A9B" '{type:"attachment", attachment:{type:"hook_additional_con
 OUT=$(relay $SID PostToolUse "$PT9")   # mkdir-gate: returns hook output, never a path
 [[ -z "$OUT" && -f "$(ls "$CACHE/agent-leak-verdict-$SID-"*.confirmed 2>/dev/null | head -1)" ]] && check "[9b] the id in the row's rendered text confirms the attempt" pass || check "[9b] a delivered row with the id in rendered was not confirmed (out=${OUT:0:30})" fail
 
+# === [9c] an older attempt delivered late still confirms (HP-089 queued send) ===
+SID=s9c; dispatch $SID toolu_r9c; echo leak > "$GIT/leak-9c.txt"; stop $SID toolu_r9c >/dev/null; rm -f "$GIT/leak-9c.txt"
+PT9C="$ROOT/parent-s9c.jsonl"; : > "$PT9C"
+OUT=$(relay $SID UserPromptSubmit "$PT9C")   # mkdir-gate: returns hook output, never a path
+A9C1=$(jq -r '.hookSpecificOutput.additionalContext' <<<"$OUT" | grep -oE 'attempt=[0-9a-f]+' | head -1 | cut -d= -f2)
+relay $SID PostToolUse "$PT9C" >/dev/null    # attempt 2 printed before attempt 1's row lands; never delivered
+jq -nc --arg a "$A9C1" '{type:"attachment", attachment:{type:"hook_additional_context", content:["attempt=" + $a], hookEvent:"UserPromptSubmit"}, rendered:[{type:"text", content:("<system-reminder>attempt=" + $a + "</system-reminder>")}]}' >> "$PT9C"
+OUT=$(relay $SID PostToolUse "$PT9C")   # mkdir-gate: returns hook output, never a path
+[[ -z "$OUT" && -n "$(ls "$CACHE/agent-leak-verdict-$SID-"*.confirmed 2>/dev/null)" ]] && check "[9c] attempt 1 delivered after attempt 2 was printed confirms the verdict" pass || check "[9c] a late delivery of an earlier attempt was ignored (out=${OUT:0:40})" fail
+
 # === [10] manifest: relay registered on UserPromptSubmit and all-tools PostToolUse ===
 MANIFEST="$REPO/dhx-plugin/plugins/dhx/hooks/hooks.json"
 jq -e '[.hooks.UserPromptSubmit[].hooks[].command | select(contains("dhx-agent-leak-relay.sh"))] | length == 1' "$MANIFEST" >/dev/null 2>&1 \
