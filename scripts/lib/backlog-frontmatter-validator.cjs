@@ -77,7 +77,7 @@
 // too (fail-CLOSED). Detail at renameViolations below.
 
 'use strict';
-// payload-format: 2 | sources-sha256: 1e9d9a0a8f0df1ad7340a945b9aa7c9ea5a2b82302928204cadfae32c03b7103 | GENERATED from cross-repo — do not hand-edit
+// payload-format: 2 | sources-sha256: e2ea56352525c643cfc26c66562d8acdd35adb85444771e733b58ca3e0c120ad | GENERATED from cross-repo — do not hand-edit
 
 const fs = require('fs');
 const path = require('path');
@@ -1470,6 +1470,15 @@ function warningsPass(staged) {
 // one character, and a path the scope test cannot match is skipped, not refused.
 const RENAME_SCOPE_RE = /^\.planning\/backlog\/[\s\S]*\.md$/;
 
+// A path's bytes for a refusal line: printable ASCII as-is, every other byte (and `\`, `"`) as \xHH.
+function escapePathBytes(bytes) {
+  let s = '';
+  for (const b of bytes) {
+    s += b >= 0x20 && b < 0x7f && b !== 0x5c && b !== 0x22 ? String.fromCharCode(b) : `\\x${b.toString(16).padStart(2, '0')}`;
+  }
+  return s;
+}
+
 function renameViolations(paths) {
   const listFile = process.env.BACKLOG_GATE_RENAMES;
   if (!listFile) return [];
@@ -1479,29 +1488,49 @@ function renameViolations(paths) {
     out.push(`rename enumeration failed: \`git diff --cached --name-status -M --diff-filter=R\` exited ${rc === undefined || rc === '' ? '<unknown>' : rc} — refusing, because a retitle the gate cannot see could orphan a brief's subscribers`);
     return out;
   }
-  let raw;
+  let buf;
   try {
-    raw = fs.readFileSync(listFile, 'utf8');
+    buf = fs.readFileSync(listFile);
   } catch (err) {
     out.push(`rename enumeration unreadable (${err.code || err.message}) — refusing, because a retitle the gate cannot see could orphan a brief's subscribers`);
     return out;
   }
-  const tokens = raw.split('\0');
-  if (tokens.length > 0 && tokens[tokens.length - 1] === '') tokens.pop();
+  // Git's paths are bytes. Each token is decoded and kept only with its round-trip
+  // verdict: a path that is not valid UTF-8 decodes lossily (0xff -> U+FFFD), and a
+  // lossy name can open a DIFFERENT file (46-15 close review round 3), so such a path
+  // is refused below rather than read.
+  const tokens = [];
+  for (let start = 0; start <= buf.length; ) {
+    let end = buf.indexOf(0, start);
+    if (end === -1) end = buf.length;
+    const bytes = buf.subarray(start, end);
+    const text = bytes.toString('utf8');
+    tokens.push({ text, utf8: Buffer.from(text, 'utf8').equals(bytes), bytes });
+    start = end + 1;
+  }
+  if (tokens.length > 0 && tokens[tokens.length - 1].bytes.length === 0) tokens.pop();
   const pairs = [];
   for (let i = 0; i < tokens.length; i += 3) {
-    const status = tokens[i];
-    const oldP = tokens[i + 1];
-    const newP = tokens[i + 2];
-    if (!/^R\d+$/.test(status) || !oldP || !newP) {
-      out.push(`rename enumeration returned an unparseable record ${JSON.stringify(tokens.slice(i, i + 3))} (expected R<score>, old path, new path) — refusing`);
+    const status = tokens[i] && tokens[i].text;
+    const oldT = tokens[i + 1];
+    const newT = tokens[i + 2];
+    if (!/^R\d+$/.test(status || '') || !oldT || !oldT.text || !newT || !newT.text) {
+      out.push(`rename enumeration returned an unparseable record ${JSON.stringify(tokens.slice(i, i + 3).map((t) => t.text))} (expected R<score>, old path, new path) — refusing`);
       return out;
     }
-    pairs.push([oldP, newP]);
+    pairs.push([oldT, newT]);
   }
   const sidecarRoot = process.env.BACKLOG_GATE_RENAMED_FROM || '';
-  for (const [oldP, newP] of pairs) {
+  for (const [oldT, newT] of pairs) {
+    const oldP = oldT.text;
+    const newP = newT.text;
     if (!RENAME_SCOPE_RE.test(oldP) || !RENAME_SCOPE_RE.test(newP)) continue;
+    if (!oldT.utf8 || !newT.utf8) {
+      const oldStemBytes = escapePathBytes(oldT.bytes.subarray(oldT.bytes.lastIndexOf(0x2f) + 1, oldT.bytes.length - 3));
+      const fix = oldT.utf8 ? `add 'id: ${path.posix.basename(oldP, '.md')}'` : `its old stem is the bytes "${oldStemBytes}", which an id: line cannot record`;
+      out.push(`"${escapePathBytes(newT.bytes)}": renamed from "${escapePathBytes(oldT.bytes)}", and a path that is not valid UTF-8 cannot be read by name — refusing; rename it to a UTF-8 name, and if its stem changes, ${fix}`);
+      continue;
+    }
     if (classify(newP).kind === 'non-brief-pool') continue;
     const oldStem = path.posix.basename(oldP, '.md');
     const newStem = path.posix.basename(newP, '.md');
