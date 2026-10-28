@@ -235,6 +235,11 @@ _dhx_child km-acceptance bash /home/dhx/.claude/hooks/dhx-km-acceptance.sh < /de
 # non-issue (and recurred on every hooks.json mtime bump). Script + probe kept as
 # the platform-behavior guard. See docs/decisions.md 2026-06-11 retirement row.)
 printf '%s' "$INPUT" | _dhx_child stale-worktree-sweep bash /home/dhx/.claude/hooks/dhx-stale-worktree-sweep.sh
+# Agent-leak cache janitor (docs/decisions.md 2026-10-28 janitor row): reclaims stale relay locks
+# every run, and at most once per 6 h ages out the records and verdicts of sessions with no live
+# owner and no activity for 7 days. Silent; its own 2 s deadline, with `timeout` as the backstop
+# so a hang costs later children at most 5 s. Probe: tests/probes/probe-agent-leak-cache-gc.sh.
+[ -e "$_DHX_ROOT/scripts/agent-leak-cache-gc.sh" ] && _dhx_child agent-leak-gc timeout -k 1 5 bash "$_DHX_ROOT/scripts/agent-leak-cache-gc.sh" < /dev/null || true
 # Watch-health computer (cross-repo D-08/D-10/D-22a): recompute the precomputed
 # health verdict cache BEFORE the digest banner reads it, so the banner consumes a
 # fresh cache in the same session. The explicit `[ -e … ]` existence test guarantees

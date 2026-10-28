@@ -1,0 +1,29 @@
+FAIL [1a] rc=127 stdout=
+OK   [1b.1] live session (00000001-0000-4000-8000-000000000001): v1 record, pending .txt, .confirmed and .attempts all kept
+OK   [1b.2] live session (00000003-0000-4000-8000-000000000003): v1 record, pending .txt, .confirmed and .attempts all kept
+OK   [1b.3] live session (00000005-0000-4000-8000-000000000005): v1 record, pending .txt, .confirmed and .attempts all kept
+OK   [1c] a session live only by a fresh cache record keeps it
+FAIL [1d] reused pid kept the session live
+FAIL [1e] gone session records remain: 11
+FAIL [1f] pending .txt not retired
+FAIL [1g] gone session terminal files remain
+FAIL [1h] expected held-lock .txt + lock kept and its sibling .abandoned (txt=y sibling-abandoned=n)
+FAIL [1i] expected 2-hour lock gone, 5-minute lock kept (2h=present)
+FAIL [1j] expected 10-day unnamed id kept, 40-day removed (40d=present)
+OK   [1k] a name the janitor cannot parse is left alone
+OK   [2a] a second run inside 6 h does not sweep
+FAIL [2b] dry run wrote or did not report
+OK   [2c] a run while another holds the sweep lock skips without waiting
+FAIL [2d] deadline not honoured
+OK   [2e] within 1 h of a recorded failure the sweep is not retried
+FAIL [2f] due sweep did not complete
+FAIL [3] expected unknown session untouched and the stale lock reclaimed (record=y txt=y lock=present)
+FAIL [4a] not retired
+FAIL [4b] no .abandoned 6 days after retirement
+FAIL [4c] retired group not removed
+FAIL [5a] .abandoned not restored or not delivered
+FAIL [5b] expected the re-published .txt kept and its .abandoned removed
+OK   [5c] another session's .abandoned is not touched
+FAIL [5d] relay exited on its fast path with an .abandoned pending
+FAIL [6] janitor not wired into session-start.sh
+9 passed, 19 failed

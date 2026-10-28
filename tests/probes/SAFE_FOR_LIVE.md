@@ -20,6 +20,7 @@ asserts row count == file count.
 
 | Probe | SAFE_FOR_LIVE | Reason |
 |-------|---------------|--------|
+| `probe-agent-leak-cache-gc.sh` | yes | fixture-only: `HOME`, the agent-leak cache, the janitor's state dir, the CC config root (pid-files, transcripts) and the `/proc` fixture are all under one mktemp dir, reached through the janitor's test seams; it never reads live `/proc` or a live config root |
 | `probe-agent-leak-check.sh` | no | writes baselines under live `$HOME/.cache/dhx/` (session-tag prefixed + trap cleanup, but writes hit the live cache directory) |
 | `probe-agent-leak-relay.sh` | yes | fixture-only: `HOME` is a mktemp dir, so the check's mailbox and the relay's cache resolve inside it; the git repo, subagent meta files and parent transcripts are mktemp too |
 | `probe-agent-skills-inject.sh` | yes | fixture-only: mktemp projects + a mktemp `CLAUDE_CONFIG_DIR` (the hook's dhx-state log and gsd-core's global: skills base both resolve inside it); runs the real gsd-core resolver read-only against fixture configs |

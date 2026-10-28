@@ -27,7 +27,9 @@
 #   <id> = first 16 hex of the verdict text's sha256, so a gap repeated on every stop is
 #   one verdict. Sidecars: <base>.attempts (one "attempt<TAB>transcript<TAB>offset" line
 #   per print), <base>.lock (mkdir lock between concurrent drains). Terminal states:
-#   <id>.confirmed, <id>.undelivered (renamed from .txt; kept for forensics).
+#   <id>.confirmed, <id>.undelivered (renamed from .txt; kept for forensics). <id>.abandoned is
+#   a pending .txt that scripts/agent-leak-cache-gc.sh retired when it judged the session gone;
+#   this hook renames its own session's back to .txt before draining.
 #
 # OUTPUT: one JSON object or nothing; every error path exits 0 silently. Silent and cheap
 # on the happy path: with no pending verdict for ANY session, it exits before running jq.
@@ -41,7 +43,7 @@ TEXT_CAP=3000      # per verdict; HP-080: output over ~10 KB is persisted to a 2
 TOTAL_CAP=8000
 
 shopt -s nullglob
-ANY=("$CACHE"/agent-leak-verdict-*.txt)
+ANY=("$CACHE"/agent-leak-verdict-*.txt "$CACHE"/agent-leak-verdict-*.abandoned)
 shopt -u nullglob
 [[ ${#ANY[@]} -gt 0 ]] || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -56,7 +58,17 @@ INPUT=$(cat)
 [[ -n "${SESSION:-}" ]] || exit 0
 case "$EVENT" in UserPromptSubmit|PostToolUse) ;; *) exit 0 ;; esac
 
+# Restore (2026-10-28 janitor, decisions.md row of that date): scripts/agent-leak-cache-gc.sh
+# renames a pending .txt of a session it judged gone to .abandoned. This session is running,
+# so that judgement was wrong: put each back under the same per-verdict lock, and let the
+# drain below deliver it. A .txt already re-published for the same text wins.
 shopt -s nullglob
+for ab in "$CACHE/agent-leak-verdict-${SESSION}-"*.abandoned; do
+  base="${ab%.abandoned}"
+  mkdir "${base}.lock" 2>/dev/null || continue
+  if [[ -e "${base}.txt" ]]; then rm -f "$ab" 2>/dev/null; else mv -f "$ab" "${base}.txt" 2>/dev/null; fi
+  rmdir "${base}.lock" 2>/dev/null
+done
 PENDING=("$CACHE/agent-leak-verdict-${SESSION}-"*.txt)
 shopt -u nullglob
 [[ ${#PENDING[@]} -gt 0 ]] || exit 0
