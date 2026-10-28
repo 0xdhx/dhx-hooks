@@ -146,7 +146,9 @@ mk_agent() {
 # Transcript entries, shaped from a live CC 2.1.312 subagent transcript (2026-10-27): a
 # backgrounded Bash result carries string content + toolUseResult.backgroundTaskId; an async
 # Agent launch carries text blocks + toolUseResult.status/agentId; a completion notification
-# is an isMeta user entry whose string content holds <task-notification>.
+# is an isMeta user entry, origin.kind "task-notification", whose string content holds
+# <task-notification>. A QUOTE of one (an agent prompt, a coordinator message) carries no
+# such origin; tx_quote writes the two quoting shapes found on disk (2026-10-28).
 tx_bash_bg() {   # <transcript> <task-id> [moved]
   local text="Command running in background with ID: $2. Output is being written to: /tmp/x/$2.output."
   [[ "${3:-}" == moved ]] && text="Command was moved to the background (ID: $2) after running for 180s."
@@ -161,7 +163,42 @@ tx_notify() {    # <transcript> <task-id> <status>
   jq -nc --arg c "<task-notification>
 <task-id>$2</task-id>
 <status>$3</status>
-</task-notification>" '{type:"user", isMeta:true, message:{role:"user", content:$c}}' >> "$1"
+</task-notification>" '{type:"user", isMeta:true, origin:{kind:"task-notification"}, message:{role:"user", content:$c}}' >> "$1"
+}
+tx_agent_notify() {   # <transcript> <agent-id> <final|waiting|resuming> — CC 2.1.312 agent builder wording
+  local summ note
+  case "$3" in
+    waiting)  summ="Agent \"child\" is waiting on its own background work"
+              note="This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim." ;;
+    resuming) summ="Agent \"child\" finished"
+              note="A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once. One or more messages sent to this agent arrived after this run's last step, too late for the result below. The agent is being resumed with them and will notify again. Wait for that notification before resending." ;;
+    *)        summ="Agent \"child\" finished"
+              note="A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once." ;;
+  esac
+  jq -nc --arg c "<task-notification>
+<task-id>$2</task-id>
+<status>completed</status>
+<summary>$summ</summary>
+<note>$note</note>
+<result>done</result>
+</task-notification>" '{type:"user", isMeta:true, origin:{kind:"task-notification", producer:"session-task"}, message:{role:"user", content:$c}}' >> "$1"
+}
+tx_resume() {    # <transcript> <agent-id> [nostruct] — a SendMessage that resumes a finished child
+  local id7="${2:0:7}"
+  if [[ "${3:-}" == nostruct ]]; then
+    jq -nc --arg id "$2" --arg i7 "$id7" '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_sm", content:[{type:"text", text:("{\"success\":true,\"message\":\"Resuming agent " + $i7 + "\",\"resumedAgentId\":\"" + $id + "\"}")}]}]}, toolUseResult:{success:true, message:("Resuming agent " + $i7)}}' >> "$1"
+  else
+    jq -nc --arg id "$2" --arg i7 "$id7" '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_sm", content:[{type:"text", text:("{\"success\":true,\"message\":\"Resuming agent " + $i7 + "\",\"resumedAgentId\":\"" + $id + "\"}")}]}]}, toolUseResult:{success:true, message:("Resuming agent " + $i7), resumedAgentId:$id}}' >> "$1"
+  fi
+}
+tx_quote() {     # <transcript> <task-id> <status> <user|coordinator>
+  jq -nc --arg c "Quoted for reference:
+<task-notification>
+<task-id>$2</task-id>
+<status>$3</status>
+</task-notification>" --arg k "$4" '
+    if $k == "coordinator" then {type:"user", isMeta:true, origin:{kind:"coordinator"}, message:{role:"user", content:$c}}
+    else {type:"user", isMeta:false, message:{role:"user", content:$c}} end' >> "$1"
 }
 
 # Helper: append matching baseline + meta files for a session to BASELINES tracking.
@@ -641,6 +678,9 @@ OUT=$(post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" 2>/dev/null || true)
 tx_notify "$TP_AS" achild1 running
 post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" >/dev/null 2>&1
 [[ -f "${AS[0]:-/nonexistent}" ]] && check "[18b] a non-terminal notification (running) keeps the child live" pass || check "[18b] a 'running' notification was taken as terminal" fail
+tx_quote "$TP_AS" achild1 completed user
+post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" >/dev/null 2>&1
+[[ -f "${AS[0]:-/nonexistent}" ]] && check "[18d] an ordinary user row quoting a terminal notification keeps the child live" pass || check "[18d] a quoted notification released the child: record claimed early" fail
 echo "after-child" > "$TMP/async-leak.txt"   # written after the resume
 tx_notify "$TP_AS" achild1 completed
 OUT=$(post_input "$SID" "$TMP" exec-as "$TP_AS" | "$POST" 2>/dev/null || true)
@@ -648,6 +688,53 @@ grep -q "async-leak.txt" <<<"$OUT" && [[ ! -f "${AS[0]:-/nonexistent}" ]] \
   && check "[18c] after the child's terminal notification, the next stop claims and reports the write" pass \
   || check "[18c] the final stop did not claim and report" fail
 rm -f "$TMP/async-leak.txt"
+
+# === [18e-k] CC's interim completions and a SendMessage resume keep the child live ===
+# CC 2.1.312's agent notification says `completed` yet marks two cases interim: the child
+# stopped with its own background work running, and late messages resume it. A SendMessage
+# that resumes a FINISHED child makes it live again (toolUseResult.resumedAgentId).
+SID="${SESSION_TAG}-interim"
+pre_input "$SID" "$TMP" worktree exec-iw toolu_iw1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t IW < <(metas_in_dispatch_order "$SID")
+TP_IW=$(mk_agent toolu_iw1)
+tx_async "$TP_IW" achildw
+tx_agent_notify "$TP_IW" achildw waiting
+post_input "$SID" "$TMP" exec-iw "$TP_IW" | "$POST" >/dev/null 2>&1
+[[ -f "${IW[0]:-/nonexistent}" ]] && check "[18e] 'completed' marked 'waiting on its own background work' keeps the child live" pass || check "[18e] an interim completion released the child: record claimed early" fail
+tx_agent_notify "$TP_IW" achildw resuming
+post_input "$SID" "$TMP" exec-iw "$TP_IW" | "$POST" >/dev/null 2>&1
+[[ -f "${IW[0]:-/nonexistent}" ]] && check "[18f] 'completed' marked 'will notify again' keeps the child live" pass || check "[18f] a will-notify-again completion released the child" fail
+echo "after-interim" > "$TMP/interim-leak.txt"
+tx_agent_notify "$TP_IW" achildw final
+OUT=$(post_input "$SID" "$TMP" exec-iw "$TP_IW" | "$POST" 2>/dev/null || true)
+grep -q "interim-leak.txt" <<<"$OUT" && check "[18g] the final completion releases it and the stop reports a write made after the interim ones" pass || check "[18g] the final stop did not report the write" fail
+rm -f "$TMP/interim-leak.txt"
+
+SID="${SESSION_TAG}-resume"
+pre_input "$SID" "$TMP" worktree exec-rs toolu_rs1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t RS < <(metas_in_dispatch_order "$SID")
+TP_RS=$(mk_agent toolu_rs1)
+tx_async "$TP_RS" achildr
+tx_agent_notify "$TP_RS" achildr final
+tx_resume "$TP_RS" achildr
+post_input "$SID" "$TMP" exec-rs "$TP_RS" | "$POST" >/dev/null 2>&1
+[[ -f "${RS[0]:-/nonexistent}" ]] && check "[18h] a SendMessage resume of a finished child makes it live again: the stop claims nothing" pass || check "[18h] a resumed child was taken as finished: record claimed early" fail
+echo "after-resume" > "$TMP/resume-leak.txt"
+tx_agent_notify "$TP_RS" achildr final
+OUT=$(post_input "$SID" "$TMP" exec-rs "$TP_RS" | "$POST" 2>/dev/null || true)
+grep -q "resume-leak.txt" <<<"$OUT" && check "[18i] its next final completion releases it and the stop reports the write" pass || check "[18i] the final stop after the resume did not report the write" fail
+rm -f "$TMP/resume-leak.txt"
+
+SID="${SESSION_TAG}-resumeforge"
+pre_input "$SID" "$TMP" worktree exec-rf toolu_rf1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t RF < <(metas_in_dispatch_order "$SID")
+TP_RF=$(mk_agent toolu_rf1)
+tx_resume "$TP_RF" achildf nostruct
+post_input "$SID" "$TMP" exec-rf "$TP_RF" | "$POST" >/dev/null 2>&1
+[[ ! -f "${RF[0]:-/nonexistent}" ]] && check "[18j] 'Resuming agent' text without a structured resumedAgentId is not a launch: the stop claims" pass || check "[18j] resume text alone forged a live child" fail
 
 # === [19] a stop while a backgrounded Bash call is still live claims nothing ===
 # CC moves a subagent's foreground Bash to the background at 180 s (or on
@@ -688,6 +775,21 @@ TP_BF=$(mk_agent toolu_bf1)
 jq -nc '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_rd", content:"Command running in background with ID: bforge1."}]}, toolUseResult:{type:"text"}}' >> "$TP_BF"
 post_input "$SID" "$TMP" exec-bf "$TP_BF" | "$POST" >/dev/null 2>&1
 [[ ! -f "${BF[0]:-/nonexistent}" ]] && check "[19e] marker text without a structured backgroundTaskId is not a launch: the stop claims" pass || check "[19e] quoted marker text forged a live launch" fail
+
+SID="${SESSION_TAG}-bgquote"
+pre_input "$SID" "$TMP" worktree exec-bq toolu_bq1 | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t BQ < <(metas_in_dispatch_order "$SID")
+TP_BQ=$(mk_agent toolu_bq1)
+tx_bash_bg "$TP_BQ" bquote01
+tx_quote "$TP_BQ" bquote01 completed coordinator
+post_input "$SID" "$TMP" exec-bq "$TP_BQ" | "$POST" >/dev/null 2>&1
+[[ -f "${BQ[0]:-/nonexistent}" ]] && check "[19f] a coordinator message (isMeta) quoting a terminal notification keeps the Bash call live" pass || check "[19f] a coordinator quote released the Bash call: record claimed early" fail
+echo "after-quote" > "$TMP/quote-leak.txt"
+tx_notify "$TP_BQ" bquote01 completed
+OUT=$(post_input "$SID" "$TMP" exec-bq "$TP_BQ" | "$POST" 2>/dev/null || true)
+grep -q "quote-leak.txt" <<<"$OUT" && check "[19g] the genuine notification then releases it and the stop reports the write" pass || check "[19g] the final stop did not report the write" fail
+rm -f "$TMP/quote-leak.txt"
 
 # === [20] a claim in progress is not an orphan to a concurrent checker ===
 # check.sh claims by renaming <x>.meta.json to <x>.meta.json.claimed.<pid>, so between

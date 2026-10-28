@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-agent-leak-relay.sh — UserPromptSubmit + PostToolUse (all tools), parent session only
-# Patterns: HP-003, HP-009, HP-011, HP-021, HP-046, HP-055, HP-080, HP-089, HP-100
+# Patterns: HP-003, HP-009, HP-011, HP-021, HP-046, HP-055, HP-080, HP-089, HP-097, HP-100
 #
 # Carries dhx-agent-leak-check.sh's verdicts to the PARENT session. The check runs on
 # SubagentStop, whose output is recorded only in the stopping subagent's own transcript
@@ -18,8 +18,10 @@
 # a sibling hook's block, CC's cancel or a withdrawn queued prompt can drop a send after
 # this hook ran. Each print is an ATTEMPT: its id, the parent transcript path and that
 # transcript's size are recorded. At the next eligible event the transcript is read
-# forward from that offset for a hook_additional_context attachment carrying the attempt
-# id (in `rendered` where present — HP-097 — else in `content`). Found → the verdict is
+# forward from EACH recorded attempt's offset (a queued send can land after a later
+# attempt was printed) for a hook_additional_context attachment carrying that attempt's
+# id (in the row's `rendered`, which sits beside `attachment`, where present — HP-097 —
+# else in `.attachment.content`). Found → the verdict is
 # confirmed and never printed again. Not found → it prints again as a new attempt, up to
 # MAX_ATTEMPTS, after which it stays on disk renamed .undelivered.
 #
@@ -85,7 +87,7 @@ confirmed() {
   tail -c "+$((off + 1))" -- "$tp" 2>/dev/null | jq -e -R --arg a "attempt=$aid" '
     fromjson? // empty
     | select(.type == "attachment" and (.attachment.type // "") == "hook_additional_context")
-    | (.attachment.rendered // .attachment.content) | tostring | select(contains($a))
+    | (.rendered // .attachment.content) | tostring | select(contains($a))
   ' >/dev/null 2>&1
 }
 
@@ -98,15 +100,20 @@ for txt in "${PENDING[@]}"; do
   mkdir "$lock" 2>/dev/null || continue          # a concurrent drain holds this verdict
   [[ -f "$txt" ]] || { rmdir "$lock" 2>/dev/null; continue; }
   attempts="${base}.attempts"
-  n=0; last_aid=""; last_tp=""; last_off=""; last_line=""
+  # Every recorded attempt is checked, each from its own offset: a queued send can land
+  # after a later attempt was printed (HP-089), and that delivery still counts.
+  n=0; delivered=0
   if [[ -f "$attempts" ]]; then
     n=$(grep -c . "$attempts" 2>/dev/null); n=${n:-0}
     # cut, not `IFS=$'\t' read`: TAB is IFS whitespace, so an empty transcript field would
     # collapse and shift the offset into the path (probe-tab-ifs-field-collapse-lint.sh).
-    last_line=$(tail -n 1 "$attempts")
-    last_aid=$(cut -f1 <<<"$last_line"); last_tp=$(cut -f2 <<<"$last_line"); last_off=$(cut -f3 <<<"$last_line")
+    while IFS= read -r line; do
+      if confirmed "$(cut -f1 <<<"$line")" "$(cut -f2 <<<"$line")" "$(cut -f3 <<<"$line")"; then
+        delivered=1; break
+      fi
+    done < "$attempts"
   fi
-  if (( n > 0 )) && confirmed "$last_aid" "$last_tp" "$last_off"; then
+  if (( delivered )); then
     mv -f "$txt" "${base}.confirmed" 2>/dev/null
     rmdir "$lock" 2>/dev/null; continue
   fi
