@@ -88,10 +88,11 @@ fi
 # with the result text naming that id (CC 2.1.312: "Resuming agent <id7>", JSON carrying it).
 # A launch is live until a later user-entry <task-notification> for that <task-id>
 # reaches a terminal <status>; the last event per id wins. A `completed` that CC marks
-# interim does not end it: "is waiting on its own background work" (the child stopped with
-# its own background work running) and "will notify again" (late messages resume it) —
-# the two interim forms of CC 2.1.312's agent notification builder (close review round 2,
-# 2026-10-28; HP-099 addendum). Only a row the harness marks
+# interim does not end it: its <note> says "background work of its own still running" (the
+# child stopped with its own background work running) or "will notify again" (late messages
+# resume it) — the two interim forms of CC 2.1.312's agent notification builder (close
+# review round 2, 2026-10-28; HP-099 addendum). Only the <note> is read: it is CC's fixed
+# text, while <result> carries the child's own words, which may quote either phrase (round 4). Only a row the harness marks
 # origin.kind "task-notification" is a notification: an agent prompt, a coordinator
 # message or any other user row QUOTING one (isMeta or not) releases nothing (close
 # review 2026-10-28; every genuine row on disk, CC 2.1.85-2.1.312, carries that origin).
@@ -119,7 +120,8 @@ live_background_work() {
       | scan("<task-notification>[\\s\\S]*?</task-notification>") as $blk
       | $blk | [ (capture("<task-id>(?<v>[^<]+)</task-id>") | .v), (capture("<status>(?<v>[^<]+)</status>") | .v) ]
       | select(length == 2 and (.[1] | test("^(completed|failed|killed|stopped)$")))
-      | select(($blk | contains("is waiting on its own background work") or contains("will notify again")) | not)
+      | select(([$blk | capture("<note>(?<v>[^<]*)</note>") | .v] | first // ""
+                | contains("background work of its own still running") or contains("will notify again")) | not)
       | ["T", .[0]];
     def events: select(type == "object" and .type == "user") | (launched, notified);
     reduce (inputs | fromjson? // empty | events) as [$k, $id] ({}; .[$id] = ($k == "L"))
