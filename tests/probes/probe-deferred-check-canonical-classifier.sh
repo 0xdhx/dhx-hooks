@@ -260,9 +260,9 @@ fi
 # the `if` takes the false branch, and an item that HAS a durable home silently FAILS
 # TO BE SILENCED. That is observable from `auto_silence_deferred_lines` alone.
 #
-# TWO cells, not one: 6.3a covers the backlog `grep` branch and 6.4a the todos `find`
-# branch. They are separate contracts with separate trigger conditions, and a single
-# REQ-ID fixture exercises only the first.
+# 6.4a covers the todos `find` branch, the one early-exit-prone pipe left. 6.3a no longer
+# guards a pipe: since 2026-10-27 Check 1 has no backlog grep, and 6.3a asserts that an
+# id defined only in backlog/ does not home an item.
 #
 # FIXTURE SIZING IS LOAD-BEARING, and it is sized to be DETERMINISTIC rather than
 # merely usually-true. Only MATCHING files write to the pipe, so non-matching files add
@@ -328,30 +328,20 @@ mkdir -p "$_PF_ROOT/.planning/phases/00-fixture" "$_PF_ROOT/.planning/backlog" "
 _PF_CTX="$_PF_ROOT/.planning/phases/00-fixture/CONTEXT.md"; : > "$_PF_CTX"
 > "$_PF_ROOT/.planning/REQUIREMENTS.md" printf '# Requirements\n\nNo REQ-PIPE ids are defined here. That is deliberate — see below.\n'
 
-# ARM ORDER IS LOAD-BEARING. Check 1 tries REQUIREMENTS.md, then ROADMAP.md, then
-# milestones/, and only THEN backlog/ — breaking on the first hit. An id defined in
-# REQUIREMENTS.md therefore resolves on arm 1 and the backlog `grep -rqE` is never
-# reached, so a cell written that way passes no matter how badly the backlog arm is
-# broken. Measured: the first draft of 6.3a did exactly that and scored 0/5 against a
-# deliberately regressed classifier while reporting PASS. REQ-PIPE-02 is consequently
-# defined ONLY inside .planning/backlog/, so arms 1-3 must miss and arm 4 must run.
-#
-# 400 matching files: only MATCHING files write to the pipe, so non-matching ones add
-# traversal without bringing SIGPIPE any closer. Measured 2026-08-27 on this platform:
-# 50 matching files do not diverge, 200 do. Cell 6.5a re-checks the divergence at run
-# time rather than trusting this number.
+# NO BACKLOG ARM (2026-10-27). Check 1 resolves an extracted id against REQUIREMENTS.md,
+# ROADMAP.md and milestones/ only. It used to try .planning/backlog/ as a fourth arm,
+# and review-finding ids (IN-03, WR-02) — the same token shape — homed deferred bullets
+# in unrelated briefs that list them; the arm was deleted in the canonical classifier
+# (skills tests/probe-classify-deferred-no-backlog-id-rescue.sh owns the boundary
+# matrix). REQ-PIPE-02 is therefore defined ONLY inside .planning/backlog/, and cell
+# 6.3a asserts the bullet SURVIVES: a returning backlog arm reds it. With no backlog
+# grep left there is no backlog pipe to size, so the backlog fixture is one file.
 # _PF_PAD lengthens every emitted path so the OUTPUT VOLUME, not the file count,
-# carries the pipe past its buffer. See the sizing note above.
+# carries the todos find pipe past its buffer. See the sizing note below.
 _PF_PAD='deeply-nested-fixture-directory-whose-long-name-makes-each-emitted-path-line-large-enough-that-the-total-exceeds-the-pipe-buffer'
 
-_PF_BACKLOG="$_PF_ROOT/.planning/backlog/$_PF_PAD/$_PF_PAD"
-mkdir -p "$_PF_BACKLOG"
-# printf -v, not $(printf ...): the command-substitution form forks a subshell per
-# iteration. The write itself is a builtin redirect and costs no process.
-for ((_i = 1; _i <= 400; _i++)); do
-  printf -v _pf_n '%04d' "$_i"
-  printf '**REQ-PIPE-02** defined only in the backlog corpus\n' > "$_PF_BACKLOG/brief-${_pf_n}.md"
-done
+mkdir -p "$_PF_ROOT/.planning/backlog"
+printf '**REQ-PIPE-02** defined only in the backlog corpus\n' > "$_PF_ROOT/.planning/backlog/brief-0001.md"
 # 600 nested todo dirs sharing ONE basename — the find branch's trigger shape. The
 # count is set for HEADROOM over the pipe buffer, not for the minimum that passes:
 # 300 measured only ~1 KiB clear of the floor, which is a fixture one path-shortening
@@ -367,14 +357,14 @@ done
 mkdir -p "${_pf_dirs[@]}"
 printf '%s/2026-04-20-target-todo.md\0' "${_pf_dirs[@]}" | xargs -0 touch
 
-# 6.3a — backlog branch, behavioural. Runs the helper under pipefail explicitly: the
-# hook's own Stop path inherits pipefail, and without it here a regressed pipeline
-# would return the reader's status and the cell would pass against the broken form.
+# 6.3a — no backlog branch, behavioural. Runs the helper under pipefail explicitly, as
+# the hook's own Stop path does. REQ-PIPE-02 is defined only in backlog/, so the item
+# must SURVIVE: a classifier that resolved ids against backlog/ again would silence it.
 _pf_out=$(_pf_sh 'set -o pipefail; . "'"$CLASSIFIER"'"; auto_silence_deferred_lines "'"$_PF_CTX"'"' <<< "- Deferred work tracked under REQ-PIPE-02" 2>/dev/null)  # mkdir-gate: prints the snippet status or output, never a path
-if [[ -z "$_pf_out" ]]; then
-  check "6.3a backlog branch (arm 4, id defined ONLY in backlog/) silences across 400 matching briefs under pipefail" 1
+if [[ -n "$_pf_out" ]]; then
+  check "6.3a an id defined ONLY in backlog/ does not home the item — it survives under pipefail" 1
 else
-  check "6.3a backlog branch FAILED to silence a defined REQ-ID — early-exit reader regression (HP-028)" 0
+  check "6.3a an id defined ONLY in backlog/ SILENCED the item — a backlog arm is resolving ids again" 0
 fi
 
 # 6.4a — todos branch, behavioural. A dated-filename citation resolving through the
@@ -386,39 +376,30 @@ else
   check "6.4a todos branch FAILED to silence a dated-filename citation — early-exit reader regression (HP-028)" 0
 fi
 
-# 6.4b — negative control for both. An item resolving to NOTHING must survive. Without
-# it, a helper that silenced unconditionally would pass 6.3a and 6.4a outright.
+# 6.4b — negative control for 6.4a. An item resolving to NOTHING must survive. Without
+# it, a helper that silenced unconditionally would pass 6.4a outright.
 _pf_out=$(_pf_sh 'set -o pipefail; . "'"$CLASSIFIER"'"; auto_silence_deferred_lines "'"$_PF_CTX"'"' <<< "- Nothing here resolves at all" 2>/dev/null)  # mkdir-gate: prints the snippet status or output, never a path
 if [[ -n "$_pf_out" ]]; then
-  check "6.4b negative control — an unresolvable item survives both branches" 1
+  check "6.4b negative control — an unresolvable item survives" 1
 else
   check "6.4b negative control FAILED — an unresolvable item was silenced" 0
 fi
 
 # 6.5 — fixture-adequacy self-check. Runs the KNOWN-BROKEN and KNOWN-GOOD idioms
 # directly against this fixture and requires them to DISAGREE. This is what converts
-# 6.3a/6.4a from "we hope the fixture is big enough" into a checked claim: if a future
-# platform, shell, or grep buffers enough that the broken form stops diverging, this
-# cell reds and names the cells that have gone vacuous — rather than all three passing
-# for the wrong reason.
+# 6.4a from "we hope the fixture is big enough" into a checked claim: if a future
+# platform, shell, or find buffers enough that the broken form stops diverging, this
+# cell reds and names the cell that has gone vacuous — rather than both passing for the
+# wrong reason.
 # Volume first: this is the DETERMINISM precondition, and asserting it separately is
 # what lets a failure say "the fixture shrank below the pipe buffer" rather than just
 # "the forms agreed". 64 KiB is the default Linux pipe capacity.
 _PIPE_FLOOR=65536
-_grep_bytes=$(grep -rlE "\*\*REQ-PIPE-02\*\*" "$_PF_ROOT/.planning/backlog/" 2>/dev/null | wc -c)
 _find_bytes=$(find "$_PF_ROOT/.planning/todos" -name '2026-04-20-target-todo.md' 2>/dev/null | wc -c)
-if [[ "$_grep_bytes" -gt "$_PIPE_FLOOR" && "$_find_bytes" -gt "$_PIPE_FLOOR" ]]; then
-  check "6.5 fixture output exceeds the pipe buffer — SIGPIPE is forced, not raced (grep ${_grep_bytes}B, find ${_find_bytes}B > ${_PIPE_FLOOR}B)" 1
+if [[ "$_find_bytes" -gt "$_PIPE_FLOOR" ]]; then
+  check "6.5 fixture output exceeds the pipe buffer — SIGPIPE is forced, not raced (find ${_find_bytes}B > ${_PIPE_FLOOR}B)" 1
 else
-  check "6.5 fixture output BELOW the pipe buffer (grep ${_grep_bytes}B, find ${_find_bytes}B vs ${_PIPE_FLOOR}B) — 6.3a/6.4a would be racy; enlarge the fixture" 0
-fi
-
-_broken_grep=$(_pf_sh 'set -o pipefail; grep -rlE "\*\*REQ-PIPE-02\*\*" "'"$_PF_ROOT"'/.planning/backlog/" 2>/dev/null | head -1 | grep -q .; echo $?')  # HP-028 EXEMPT: deliberately the broken form — this IS the 6.5 fixture  # mkdir-gate: prints the snippet status or output, never a path
-_good_grep=$(_pf_sh 'set -o pipefail; grep -rqE "\*\*REQ-PIPE-02\*\*" "'"$_PF_ROOT"'/.planning/backlog/" 2>/dev/null; echo $?')  # mkdir-gate: prints the snippet status or output, never a path
-if [[ "$_broken_grep" != "$_good_grep" ]]; then
-  check "6.5a fixture is large enough — broken grep pipeline diverges from the short-circuit form (rc $_broken_grep vs $_good_grep)" 1
-else
-  check "6.5a fixture NO LONGER triggers the grep-branch regression (both rc=$_good_grep) — 6.3a is now vacuous, enlarge it" 0
+  check "6.5 fixture output BELOW the pipe buffer (find ${_find_bytes}B vs ${_PIPE_FLOOR}B) — 6.4a would be racy; enlarge the fixture" 0
 fi
 
 # 6.5c — proof that the disposition shim actually fired. A shim that silently no-ops
@@ -430,9 +411,9 @@ _sig_probe=$(_pf_sh 'set -o pipefail; yes 2>/dev/null | head -c1 >/dev/null; ech
 if [[ "$_sig_probe" == "141" ]]; then
   check "6.5c SIGPIPE restored to default for the cells above (producer killed, rc=141)" 1
 elif [[ -z "$_PF_SIGDFL" ]]; then
-  check "6.5c python3 absent — cells ran under the caller's SIGPIPE disposition (producer rc=$_sig_probe); a SIG_IGN caller makes 6.3a/6.4a undetecting" 0
+  check "6.5c python3 absent — cells ran under the caller's SIGPIPE disposition (producer rc=$_sig_probe); a SIG_IGN caller makes 6.4a undetecting" 0
 else
-  check "6.5c SIGPIPE NOT restored (producer rc=$_sig_probe, expected 141) — the shim did not take effect and 6.3a/6.4a cannot see an HP-028 regression" 0
+  check "6.5c SIGPIPE NOT restored (producer rc=$_sig_probe, expected 141) — the shim did not take effect and 6.4a cannot see an HP-028 regression" 0
 fi
 
 _broken_find=$(_pf_sh 'set -o pipefail; find "'"$_PF_ROOT"'/.planning/todos" -name "2026-04-20-target-todo.md" 2>/dev/null | head -1 | grep -q .; echo $?')  # HP-028 EXEMPT: deliberately the broken form — this IS the 6.5 fixture  # mkdir-gate: prints the snippet status or output, never a path
