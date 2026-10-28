@@ -1,6 +1,6 @@
 {
   "mod": "opsband",
-  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap (docs/decisions.md 2026-10-27 opsband row). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
+  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, and its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
   "mutants": [
     {
       "name": "band starts open",
@@ -71,7 +71,7 @@
     {
       "name": "no PR-ready heading row",
       "file": "hooks/register.tsx",
-      "old": "        {prs.length\n          ? <Box key=\"pr-hdr\">",
+      "old": "        {heading || batch.length\n          ? <Box key=\"pr-hdr\">",
       "new": "        {false\n          ? <Box key=\"pr-hdr\">"
     },
     {
@@ -97,6 +97,72 @@
       "file": "hooks/register.tsx",
       "old": "].filter((k) => k.n > 0)",
       "new": "].filter((k) => k.n > 0).slice(0, cols < 80 ? 3 : 6)"
+    },
+    {
+      "name": "held rows drawn",
+      "file": "hooks/register.tsx",
+      "old": "{[...ready, ...acts, ...faults].map(watchRow)}",
+      "new": "{[...ready, ...held, ...acts, ...faults].map(watchRow)}"
+    },
+    {
+      "name": "due work drawn twice",
+      "file": "hooks/register.tsx",
+      "old": "prClass(w) === 'act' && !(w.actHandle && dueHandles.has(w.actHandle))",
+      "new": "prClass(w) === 'act'"
+    },
+    {
+      "name": "snooze all takes fault rows",
+      "file": "hooks/register.tsx",
+      "old": "const batch = [...ready, ...acts]",
+      "new": "const batch = [...ready, ...acts, ...faults]"
+    },
+    {
+      "name": "a stale view leaves the held count unmarked",
+      "file": "hooks/register.tsx",
+      "old": "held.some((w) => w.stale || w.viewStatus === 'stale')",
+      "new": "held.some((w) => w.stale)"
+    },
+    {
+      "name": "a failed read leaves the held count unmarked",
+      "file": "hooks/register.tsx",
+      "old": "held.some((w) => w.stale || w.viewStatus === 'stale')",
+      "new": "held.some((w) => w.viewStatus === 'stale')"
+    },
+    {
+      "name": "a held row with no state counts as held",
+      "file": "hooks/parse.ts",
+      "old": "(w.state === 'waiting' || w.state === 'snoozed')",
+      "new": "(w.state !== 'unavailable')"
+    },
+    {
+      "name": "a due-work fill counts as a PR fill",
+      "file": "hooks/register.tsx",
+      "old": "fill('act', act, w.line)",
+      "new": "fill('pr', act, w.line)"
+    },
+    {
+      "name": "no ⚠ count on the header",
+      "file": "hooks/register.tsx",
+      "old": "n: acts.length + faults.length },",
+      "new": "n: 0 },"
+    },
+    {
+      "name": "the PR count includes held rows",
+      "file": "hooks/register.tsx",
+      "old": "label: `${ready.length} PR`, n: ready.length",
+      "new": "label: `${prs.length} PR`, n: prs.length"
+    },
+    {
+      "name": "held work alone draws a band",
+      "file": "hooks/register.tsx",
+      "old": "(drawnWatch === 0 && v.due.length",
+      "new": "(prs.length + actions.length === 0 && v.due.length"
+    },
+    {
+      "name": "a fault row keeps ✔",
+      "file": "hooks/register.tsx",
+      "old": "w.kind === 'action' || cls === 'fault' ? '⚠ '",
+      "new": "w.kind === 'action' ? '⚠ '"
     }
   ]
 }
