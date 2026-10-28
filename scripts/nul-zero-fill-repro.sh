@@ -150,17 +150,19 @@ sys.exit(3 if runs else 0)
 PY
 }
 
-# How the given boot ended, from the journal: "poweroff" if its tail names systemd-poweroff.
-# `boot_end <boot_id> <run_dir>`: with no journal for the boot (vacuumed — the 2026-10-06 stop was
-# read 14 days later, when it was), fall back to syslog_end.
+# How the given boot ended. `boot_end <boot_id> <run_dir>`: from the journal when it has entries
+# for the boot, else (vacuumed — the 2026-10-06 stop was read 14 days later, when it was) from
+# rsyslog's files. Both go through ONE rule, `classify` in STOP_PY, so a stop reads the same from
+# whichever source survived. Until 2026-10-28 the journal branch looked only for `systemd-poweroff`
+# and labelled every orderly stop cut short "abrupt?" (run 20261021T060731Z, a Windows restart).
 boot_end() {
-  local bid=${1//-/} tail
-  tail="$(journalctl -b "$bid" --no-pager -o short-iso 2>/dev/null | tail -8 || true)"
+  local bid=${1//-/} tail kind
+  tail="$(journalctl -b "$bid" --no-pager -o short-iso-precise -n 2000 2>/dev/null || true)"
   [ -n "$tail" ] || { echo "unknown in journal (no journal for boot); $(syslog_end "$2")"; return; }
-  if grep -q 'systemd-poweroff' <<<"$tail"; then
-    echo "systemd poweroff, last entry $(tail -1 <<<"$tail" | cut -d' ' -f1)"
+  if kind="$(python3 -I -c "$STOP_PY" journal <<<"$tail" 2>/dev/null)" && [ -n "$kind" ]; then
+    echo "journal: $kind"
   else
-    echo "no poweroff in journal tail (abrupt?), last entry $(tail -1 <<<"$tail" | cut -d' ' -f1)"
+    echo "unknown in journal (no timestamped entry for boot); $(syslog_end "$2")"
   fi
 }
 
@@ -174,14 +176,35 @@ boot_end() {
 syslog_end() {
   local files=${DHX_NULREPRO_SYSLOGS-$(echo /var/log/syslog /var/log/syslog.[0-9]*)}
   # shellcheck disable=SC2086 # the file list is space-separated on purpose
-  python3 -I - "$1" $files <<'PY' 2>/dev/null || echo "syslog: unreadable"
+  python3 -I -c "$STOP_PY" syslog "$1" $files 2>/dev/null || echo "syslog: unreadable"
+}
+
+# STOP_PY <mode> …: `journal` classifies the journal lines on stdin (`-o short-iso-precise`, the
+# same RFC 3339 stamps rsyslog writes) and exits 4 when none is timestamped; `syslog <run_dir>
+# <file>…` finds the armed boot's tail in rsyslog's files and classifies it. The tail is the last
+# 30 s before the boot's last entry: `Shutting down.` / `Journal stopped` = poweroff completed, a
+# PID 1 `Stopping ` / shutdown.target / systemd-poweroff = an orderly stop the VM did not outlive,
+# neither = no stop sequence (abrupt?).
+STOP_PY=$(cat <<'PY'
 import datetime as dt, glob, gzip, os, re, sys
-run, files = sys.argv[1], sys.argv[2:]
 def ts(b):
     m = re.match(rb'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))', b)
     if not m: return None
     try: return dt.datetime.fromisoformat(m.group(1).decode().replace('Z', '+00:00')).timestamp()
     except ValueError: return None
+when = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')[:-4] + 'Z'
+def classify(old):  # [(t, line)], oldest first -> (kind, last entry)
+    lt = old[-1][0]; tail = [x for t, x in old if t >= lt - 30]
+    if any(b'Shutting down.' in x or b'Journal stopped' in x for x in tail): kind = 'systemd poweroff completed'
+    elif any(k in x for x in tail for k in (b'systemd[1]: Stopping ', b'Reached target shutdown.target', b'systemd-poweroff')):
+        kind = 'orderly systemd stop, VM gone before poweroff completed'
+    else: kind = 'no stop sequence in the tail (abrupt?)'
+    return kind, lt
+if sys.argv[1] == 'journal':
+    old = [(t, x) for x in sys.stdin.buffer.read().split(b'\n') if (t := ts(x)) is not None]
+    if not old: sys.exit(4)
+    kind, lt = classify(old); print(f'{kind}, last entry {when(lt)}'); sys.exit()
+run, files = sys.argv[2], sys.argv[3:]
 last = None
 for f in glob.glob(os.path.join(run, '*.log')):
     for r in open(f, 'rb').read().replace(b'\x00', b'\n').split(b'\n'):
@@ -214,20 +237,15 @@ for f in files:
                 while j > 0 and isinstance(tok[j - 1], int): nul += tok[j - 1]; j -= 1
                 old = [(ts(x), x) for x in tok[:j] if isinstance(x, bytes)]
                 old = [(t, x) for t, x in old if t is not None]
-                when = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')[:-4] + 'Z'
                 if not old: print(f'syslog {os.path.basename(f)}: next boot {when(B)}, armed boot tail not in view'); sys.exit()
-                lt = old[-1][0]; tail = [x for t, x in old if t >= lt - 30]
-                if any(b'Shutting down.' in x or b'Journal stopped' in x for x in tail): kind = 'systemd poweroff completed'
-                elif any(k in x for x in tail for k in (b'systemd[1]: Stopping ', b'Reached target shutdown.target', b'systemd-poweroff')):
-                    kind = 'orderly systemd stop, VM gone before poweroff completed'
-                else: kind = 'no stop sequence in the tail (abrupt?)'
+                kind, lt = classify(old)
                 print(f'syslog {os.path.basename(f)}: {kind}, last entry {when(lt)}'
                       + (f', then {nul} NUL bytes (its own tail zero-filled)' if nul else '') + f'; next boot {when(B)}')
                 sys.exit()
             prev = buf[-CTX:]
 print('syslog: no later boot found in ' + (' '.join(map(os.path.basename, files)) or 'any file written after the run'))
 PY
-}
+)
 
 cmd_verify() {
   local dirs=() d found=0 verified=0 rc bid arms arm f

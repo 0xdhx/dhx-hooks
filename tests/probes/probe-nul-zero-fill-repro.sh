@@ -10,7 +10,8 @@
 # The harness is only worth its operator-scheduled VM stop if its VERIFIER reads the result
 # correctly, so the verifier is what this pins — hermetically, against fabricated run dirs under a
 # mktemp DHX_NULREPRO_ROOT. It never arms a writer, starts a unit, or reads the live registry; the
-# one live read is `journalctl -b <fake id>`, which finds nothing for a boot id that never existed.
+# one live read is `journalctl -b <fake id>`, which finds nothing for a boot id that never existed
+# (invariant 13 puts a `journalctl` stub on PATH instead, printing a fabricated journal).
 # The syslog fallback that a missing journal triggers reads only fabricated files
 # (DHX_NULREPRO_SYSLOGS), never /var/log.
 # Invariant 8 runs one writer loop in-process for 1-2 s, against a PATH `sync` stub (no real sync).
@@ -37,6 +38,10 @@
 #      poweroff / no stop sequence) and rsyslog's own NUL run there is counted — plain and .gz.
 #  11. a syslog file last written before the run's last row is not read.
 #  12. the fallback names a missing syslog rather than failing: verify still reports the arms.
+#  13. with a journal for the armed boot, verify classifies its tail by the syslog rule: a PID 1
+#      `Stopping ` with no `Shutting down.` is an orderly stop the VM did not outlive (once labelled
+#      "abrupt?": run 20261021T060731Z), `Shutting down.` a completed poweroff, neither abrupt; only
+#      the last 30 s count; a journal with no timestamped line falls back to syslog.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -186,6 +191,43 @@ rc="$(SYSLOGS="$ROOT/no-such-syslog" verify "$d")"
 grep -q 'armed boot ended: unknown in journal (no journal for boot); syslog: no later boot found' "$ROOT/v.out" \
   && ok || bad "missing syslog: $(grep 'armed boot ended' "$ROOT/v.out")"
 grep -q 'plain.log .*nul_bytes=0 ' "$ROOT/v.out" && ok || bad "missing syslog: arms not reported: $(cat "$ROOT/v.out")"
+
+# 13. journal branch. The stub prints $ROOT/journal.txt for any call; mkjournal writes it.
+JB="$ROOT/journalbin"; mkdir -p "$JB"
+printf '#!/usr/bin/env bash\ncat "%s/journal.txt"\n' "$ROOT" > "$JB/journalctl"; chmod +x "$JB/journalctl"
+mkjournal() {  # <orderly|complete|abrupt|stale|unstamped>
+  { case $1 in
+      unstamped) printf -- '-- No entries --\n' ;;
+      *) printf '2026-10-01T18:59:00.000000-05:00 h app[9]: ordinary line\n' ;;
+    esac
+    case $1 in
+      orderly)  printf '2026-10-01T19:00:00.500000-05:00 h systemd[1]: Stopping foo.service - Foo...\n'
+                printf '2026-10-01T19:00:01.000000-05:00 h systemd[1]: Stopped foo.service - Foo.\n' ;;
+      complete) printf '2026-10-01T19:00:00.500000-05:00 h systemd[1]: Reached target poweroff.target\n'
+                printf '2026-10-01T19:00:01.000000-05:00 h systemd[1]: Shutting down.\n' ;;
+      abrupt)   printf '2026-10-01T19:00:01.000000-05:00 h app[9]: still running\n' ;;
+      stale)    printf '2026-10-01T18:59:30.000000-05:00 h systemd[1]: Stopping foo.service - Foo...\n'
+                printf '2026-10-01T19:00:01.000000-05:00 h app[9]: still running, 31 s later\n' ;;
+    esac; } > "$ROOT/journal.txt"
+}
+jverify() { PATH="$JB:$PATH" DHX_NULREPRO_ROOT="$ROOT" DHX_NULREPRO_SYSLOGS="" bash "$H" verify "$@" > "$ROOT/v.out" 2>&1; echo $?; }
+mkjournal orderly; rc="$(jverify "$d")"
+grep -q 'armed boot ended: journal: orderly systemd stop, VM gone before poweroff completed, last entry 2026-10-02T00:00:01.000Z$' "$ROOT/v.out" \
+  && ok || bad "journal orderly: $(grep 'armed boot ended' "$ROOT/v.out")"
+grep -q 'abrupt' "$ROOT/v.out" && bad "journal orderly: labelled abrupt: $(grep 'armed boot ended' "$ROOT/v.out")" || ok
+[ "$rc" -eq 0 ] && ok || bad "journal branch changed verify's rc: $rc, want 0 (both arms clean)"
+mkjournal complete; rc="$(jverify "$d")"
+grep -q 'armed boot ended: journal: systemd poweroff completed, last entry 2026-10-02T00:00:01.000Z$' "$ROOT/v.out" \
+  && ok || bad "journal completed: $(grep 'armed boot ended' "$ROOT/v.out")"
+mkjournal abrupt; rc="$(jverify "$d")"
+grep -q 'armed boot ended: journal: no stop sequence in the tail (abrupt?), last entry 2026-10-02T00:00:01.000Z$' "$ROOT/v.out" \
+  && ok || bad "journal abrupt: $(grep 'armed boot ended' "$ROOT/v.out")"
+mkjournal stale; rc="$(jverify "$d")"
+grep -q 'armed boot ended: journal: no stop sequence in the tail (abrupt?)' "$ROOT/v.out" \
+  && ok || bad "journal stale Stopping (31 s before the last entry) counted: $(grep 'armed boot ended' "$ROOT/v.out")"
+mkjournal unstamped; rc="$(jverify "$d")"
+grep -q 'armed boot ended: unknown in journal (no timestamped entry for boot); syslog: no later boot found' "$ROOT/v.out" \
+  && ok || bad "journal unstamped: $(grep 'armed boot ended' "$ROOT/v.out")"
 
 echo "probe-nul-zero-fill-repro: $pass passed / $fail failed"
 [ "$fail" -eq 0 ]
