@@ -77,7 +77,7 @@
 // too (fail-CLOSED). Detail at renameViolations below.
 
 'use strict';
-// payload-format: 2 | sources-sha256: 3be59d204aacee1e8df912d475e22854bc025a46f00d79a478fc73e4bd58a56a | GENERATED from cross-repo — do not hand-edit
+// payload-format: 2 | sources-sha256: bc627ba1dda18ae1c1b014056db13cd33170fbad4642b4d60bd7b24deba73b7b | GENERATED from cross-repo — do not hand-edit
 
 const fs = require('fs');
 const path = require('path');
@@ -1464,7 +1464,10 @@ function warningsPass(staged) {
 // enumeration the gate cannot trust must not read as "no renames".
 // LIMIT: git's default 50 % similarity. A retitle that rewrites most of the body
 // stages as delete + add, is validated as an added brief, and is not seen here.
-const RENAME_SCOPE_RE = /^\.planning\/backlog\/.+\.md$/;
+// SCOPE: `[\s\S]+`, never `.+` — `.` stops at a newline, and a path the scope
+// test cannot match is skipped, not refused. Any path character is in scope, the
+// same set the leaf's `.planning/backlog/*.md` glob materializes a sidecar for.
+const RENAME_SCOPE_RE = /^\.planning\/backlog\/[\s\S]+\.md$/;
 
 function renameViolations(paths) {
   const listFile = process.env.BACKLOG_GATE_RENAMES;
