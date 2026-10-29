@@ -281,6 +281,15 @@
             "command": "bash \"$HOME/.claude/hooks/dhx-guard-load-assert.sh\""
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/gsd-node-runner.sh\" \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$HOME/.claude/hooks/gsd-path-export.js\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
