@@ -824,6 +824,45 @@ for form in timeout manual deliver; do
   rm -f "$TMP/$form-leak.txt"
 done
 
+# [19j-m] a launch is its structured field alone (decisions.md 2026-10-28, field-only launch
+# rules): a wording CC has not used yet still launches, a Workflow launch (taskId, no agentId)
+# does not. tx_row writes a tool_result row with any text and toolUseResult.
+tx_row() {   # <transcript> <text> <toolUseResult json>
+  jq -nc --arg t "$2" --argjson r "$3" \
+    '{type:"user", message:{role:"user", content:[{type:"tool_result", tool_use_id:"toolu_rw", content:[{type:"text", text:$t}]}]}, toolUseResult:$r}' >> "$1"
+}
+for form in bash async resume; do
+  SID="${SESSION_TAG}-field$form"
+  pre_input "$SID" "$TMP" worktree "exec-f$form" "toolu_f$form" | "$PRE" >/dev/null 2>&1
+  track_session_files "$SID"
+  mapfile -t FW < <(metas_in_dispatch_order "$SID")
+  TP_FW=$(mk_agent "toolu_f$form")
+  case $form in
+    bash)   label="[19j] a backgroundTaskId with a wording CC has not used"; id=bfield01
+            tx_row "$TP_FW" "Process parked as task $id; its output goes to /tmp/x/$id.output." "{\"backgroundTaskId\":\"$id\"}" ;;
+    async)  label="[19k] an async_launched agentId with a wording CC has not used"; id=afield01
+            tx_row "$TP_FW" "Child started in the background." "{\"status\":\"async_launched\",\"agentId\":\"$id\"}" ;;
+    resume) label="[19l] a resumedAgentId with CC 2.1.231's 'resumed from transcript' wording"; id=arfield1
+            tx_async "$TP_FW" "$id"; tx_agent_notify "$TP_FW" "$id" final
+            tx_row "$TP_FW" "{\"success\":true,\"message\":\"Agent \\\"$id\\\" had no active task; resumed from transcript in the background with your message.\",\"resumedAgentId\":\"$id\"}" "{\"success\":true,\"message\":\"Agent \\\"$id\\\" had no active task; resumed from transcript in the background with your message.\",\"resumedAgentId\":\"$id\"}" ;;
+  esac
+  post_input "$SID" "$TMP" "exec-f$form" "$TP_FW" | "$POST" >/dev/null 2>&1
+  [[ -f "${FW[0]:-/nonexistent}" ]] && check "$label keeps the work live" pass || check "$label was not read as a launch: record claimed early" fail
+  echo "after-f$form" > "$TMP/f$form-leak.txt"
+  if [[ $form == bash ]]; then tx_notify "$TP_FW" "$id" completed; else tx_agent_notify "$TP_FW" "$id" final; fi
+  OUT=$(post_input "$SID" "$TMP" "exec-f$form" "$TP_FW" | "$POST" 2>/dev/null || true)
+  grep -q "f$form-leak.txt" <<<"$OUT" && check "${label%% *} its completion releases it and the stop reports the write" pass || check "${label%% *} the final stop did not report the write" fail
+  rm -f "$TMP/f$form-leak.txt"
+done
+SID="${SESSION_TAG}-fieldwf"
+pre_input "$SID" "$TMP" worktree exec-fwf toolu_fwf | "$PRE" >/dev/null 2>&1
+track_session_files "$SID"
+mapfile -t FWF < <(metas_in_dispatch_order "$SID")
+TP_FWF=$(mk_agent toolu_fwf)
+tx_row "$TP_FWF" "Workflow launched in background. Task ID: wfield01" '{"status":"async_launched","taskId":"wfield01","taskType":"local_workflow"}'
+post_input "$SID" "$TMP" exec-fwf "$TP_FWF" | "$POST" >/dev/null 2>&1
+[[ ! -f "${FWF[0]:-/nonexistent}" ]] && check "[19m] a Workflow async_launched (taskId, no agentId) is not a launch: the stop claims" pass || check "[19m] a Workflow launch was read as a live agent" fail
+
 # === [20] a claim in progress is not an orphan to a concurrent checker ===
 # check.sh claims by renaming <x>.meta.json to <x>.meta.json.claimed.<pid>, so between
 # that rename and its own cleanup the .pre has no .meta.json beside it. A sibling stop's

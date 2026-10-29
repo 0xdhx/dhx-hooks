@@ -77,15 +77,15 @@ fi
 
 # Live background work in the stopping agent's own transcript — the semantics of
 # forgefinder .claude/hooks/ff-subagent-complete.sh live_children(), not sourced from it.
-# A launch is a user-entry tool_result whose toolUseResult carries either status
-# "async_launched" with the text "Async agent launched" (id: agentId), or a string
-# backgroundTaskId that its text names as "(ID: <id>)" or "with ID: <id>." — the id marker
-# every one of the five launch wordings of CC 2.1.312's Bash background renderer carries
-# (moved after running / to deliver a message, timed out and moved, manually backgrounded,
-# running in background; close review round 3, 2026-10-28). Both the structured
-# field and the text must agree, so a Read of a file quoting the marker forges nothing.
-# A SendMessage that resumes a finished child is a launch too: toolUseResult.resumedAgentId,
-# with the result text naming that id (CC 2.1.312: "Resuming agent <id7>", JSON carrying it).
+# A launch is a user-entry tool_result row whose toolUseResult (an object; MCP results are an
+# array or a string) carries one of three structured fields: status "async_launched" with a
+# string agentId (an async Agent; a Workflow launch carries a taskId and no agentId), a string
+# backgroundTaskId (a Bash call moved to the background, every wording of CC's renderer), or a
+# string resumedAgentId (a SendMessage that resumes a finished child). FIELDS ONLY since
+# 2026-10-28: the result text is not read. Over 38,747 transcripts on disk every row carrying
+# one of those fields was that launch, while the text rule had missed the 86 resumes CC
+# 2.1.197-2.1.231 worded "resumed from transcript" and would miss the next rewording the same
+# way. A Read of a file quoting a launch text carries no such field, so it forges nothing.
 # A launch is live until a later user-entry <task-notification> for that <task-id>
 # reaches a terminal <status>; the last event per id wins. A `completed` that CC marks
 # interim does not end it: its <note> says "background work of its own still running" (the
@@ -96,23 +96,21 @@ fi
 # origin.kind "task-notification" is a notification: an agent prompt, a coordinator
 # message or any other user row QUOTING one (isMeta or not) releases nothing (close
 # review 2026-10-28; every genuine row on disk, CC 2.1.85-2.1.312, carries that origin).
-# HARNESS-FORMAT COUPLING: a change to the launch markers makes every stop look final
-# again (today's pre-2026-10-27 behaviour); a change to the notification markers or to
-# that origin keeps the launch live, so the agent's record stays unclaimed (the residual
-# of an agent that is never resumed, decisions.md 2026-10-27).
+# HARNESS-FORMAT COUPLING: a renamed launch field makes every stop look final again
+# (today's pre-2026-10-27 behaviour); a change to the notification tags, the note wording
+# or that origin keeps the launch live, so the agent's record stays unclaimed (the residual
+# of an agent that is never resumed, decisions.md 2026-10-27). The interim note wording has
+# no structural twin in CC 2.1.312. scripts/verify-cc-leak-check-wording.sh pins every one
+# of these against the installed CC build and names a change at the first session on it.
 live_background_work() {
   jq -nrR '
     def texts: if type == "string" then . elif type == "array" then (.[] | select(type == "object" and .type == "text") | .text | strings) else empty end;
     def launched:
-      select((.message.content | type) == "array")
-      | [.message.content[] | select(type == "object" and .type == "tool_result") | .content | texts] as $t
+      select((.message.content | type) == "array"
+             and any(.message.content[]; type == "object" and .type == "tool_result"))
       | .toolUseResult | select(type == "object")
-      | ( (select(.status == "async_launched" and ($t | any(contains("Async agent launched"))))
-           | .agentId | select(type == "string" and . != ""))
-        , (.backgroundTaskId | select(type == "string" and . != "")
-           | . as $id | select($t | any(contains("(ID: " + $id + ")") or contains("with ID: " + $id + "."))))
-        , (.resumedAgentId | select(type == "string" and . != "")
-           | . as $id | select($t | any(contains("Resuming agent ") and contains($id)))) )
+      | ((select(.status == "async_launched") | .agentId), .backgroundTaskId, .resumedAgentId)
+      | select(type == "string" and . != "")
       | ["L", .];
     def notified:
       select((.origin | type) == "object" and .origin.kind == "task-notification")
