@@ -11,7 +11,8 @@
     "DISABLE_AUTOUPDATER": "1",
     "CLAUDE_CODE_SUBAGENT_MODEL": "opus",
     "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "300000",
-    "DHX_COLDREAD_MODEL": "opus"
+    "DHX_COLDREAD_MODEL": "opus",
+    "DHX_COLDREAD_MODE": "live"
   },
   "includeGitInstructions": false,
   "permissions": {
