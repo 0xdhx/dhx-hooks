@@ -10,7 +10,8 @@
     "CLAUDE_CODE_DEBUG_LOGS_DIR": "/home/dhx/.ccs/shared/debug",
     "DISABLE_AUTOUPDATER": "1",
     "CLAUDE_CODE_SUBAGENT_MODEL": "opus",
-    "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "300000"
+    "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "300000",
+    "DHX_COLDREAD_MODEL": "opus"
   },
   "includeGitInstructions": false,
   "permissions": {
