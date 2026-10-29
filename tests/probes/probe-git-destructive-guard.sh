@@ -2673,6 +2673,15 @@ else
   echo "SKIP deadline: run-queue shape (no taskset or chrt)"
 fi
 rm -f "$_TR"
+# A long unbroken word (2026-10-29, HINT_OFF_RE linear): `git status; echo <126 KB hex>`, the size of the
+# largest Bash call in 60 days, is judged and allowed. Before, the extractor's path-hint regex re-scanned
+# the word from every start (O(n²), ~3.2 s at 126 KB), so the cut fell on the input and the guard refused
+# it unjudged (rc 2 at 3.6 s, load 94). Default deadline on purpose: under the 2.0 s floor a loaded host
+# cuts the old extractor before it has used 1.5 s of CPU, which reads as host-caused and allows (2077 ms,
+# rc 0, same load). The fixed lib allows in ~0.6 s; the deterministic red is probe-shell-commands' TIME.
+printf -v _hex '%*s' 15800 ''; _hex=${_hex// /deadbeef}
+_run_env "" /tmp "git status; echo $_hex"
+_assert_allow "deadline: a benign command carrying a 126 KB unbroken hex word is judged, not cut"
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""

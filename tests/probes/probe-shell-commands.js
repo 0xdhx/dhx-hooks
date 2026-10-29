@@ -1360,5 +1360,45 @@ console.log((bu / bq).toFixed(2));`;
   }
 }
 
+// HINT_OFF_RE in linear time (2026-10-29, hooks docs/decisions.md 2026-10-29 HINT_OFF_RE row). A string
+// that defines a function or alias, or holds eval / enable / hash, gets no path hints. The old regex
+// started a name at every character of a word, so a long unbroken word cost O(n²): 1.1-1.6 s at 64 K,
+// and the git guard refused a benign `git status; echo <126 KB hex>` past its deadline. The change
+// starts a name only at a word's first character (leading digits allowed: bash runs `1f() { …; }`)
+// and keeps the match set — replayed equal on the 60-day corpus. TIME reds the old regex; MATCH pins
+// the set on the regex itself; WIRE reads it through extractCommands' hints.
+{
+  const re = sc.HINT_OFF_RE;
+  ok('TIME HINT_OFF_RE is exported', re instanceof RegExp, `got ${typeof re}`);
+  if (re instanceof RegExp) {
+    for (const [name, w] of [['a 64 K-char letter word', 'x'.repeat(65536)], ['a 64 K-char hex word', 'deadbeef'.repeat(8192)], ['a 64 K-char digit-led word', '7'.repeat(32768) + 'a_9'.repeat(10923)]]) {
+      let best = 1e9;
+      for (let k = 0; k < 3; k++) { const t = process.hrtime.bigint(); re.test(`git status; echo ${w}`); best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6); }
+      ok(`TIME HINT_OFF_RE tests ${name} in < 10 ms (${best.toFixed(2)} ms)`, best < 10, `${best.toFixed(2)} ms`);
+    }
+    for (const s of ['function f { :; }', 'function\tg', 'f() { :; }', 'f ( ) ( : )', 'f()\n{ :; }', 'f()\r\n\t{ :; }', 'f() [[ -n x ]]',
+      'f() if :; then :; fi', 'f() while :; do :; done', 'f() for i in 1; do :; done', 'f() case x in esac', 'f() select x; do :; done',
+      'f() until :; do :; done', '1f() { :; }', '12_ab9() { :; }', '_() { :; }', '$f() { :; }', 'a.b() { :; }', 'x-1f() { :; }',
+      'alias x=y', 'eval :', 'enable -n echo', 'hash -r', 'echo "f() {"']) {
+      ok(`MATCH hints off: ${JSON.stringify(s)}`, re.test(s) === true);
+    }
+    for (const s of ['f()', 'f() ', 'echo f() x', 'f(x) { :; }', '123() { :; }', '1 () { :; }', 'f() iffy', 'f() fi', 'f() [ x ]',
+      'f(\n) { :; }', 'f\n() { :; }', 'myfunction f', 'function', 'function 1', 'echo evaluate', 'aliases', 'rehash', 'enabled',
+      'git status; echo ' + 'deadbeef'.repeat(64)]) {
+      ok(`MATCH hints kept: ${JSON.stringify(s)}`, re.test(s) === false);
+    }
+  }
+  const O = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true };
+  const hinted = (frag) => {
+    const g = sc.extractCommands(`D=$(mktemp -d); git -C "$D" status; ${frag}`, O).commands.find((c) => c.words[0] === 'git');
+    return !!(g && g.hints && g.hints.length);
+  };
+  ok('WIRE a digit-led function definition turns the git command\'s path hints off', !hinted('1f() { :; }'));
+  ok('WIRE a non-definition `echo f() x` keeps them', hinted('echo f() x'));
+  let best = 1e9;
+  for (let k = 0; k < 3; k++) { const t = process.hrtime.bigint(); sc.extractCommands('git status; echo ' + 'deadbeef'.repeat(8192), O); best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6); }
+  ok(`WIRE extracting a 64 K hex word with path hints on stays far below the guard deadline (${best.toFixed(0)} ms, bound 500)`, best < 500, `${best.toFixed(0)} ms`);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

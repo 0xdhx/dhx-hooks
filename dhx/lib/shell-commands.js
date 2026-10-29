@@ -300,9 +300,14 @@ const DECLARE_COMMANDS = new Set(['local', 'export', 'declare', 'readonly', 'typ
 // environment names the git guard reads from its own environment; a `$NAME` / `${NAME}` that
 // leads a word; a string defining a function or alias, or holding eval, enable or hash, can
 // change what `mktemp` or a variable means behind any text reading, so it gets no hints at all.
+// HINT_OFF_RE runs once per extraction over the whole string, so it must stay linear: a definition's
+// name starts only at a word's first character (the lookbehind), leading digits allowed (bash runs
+// `1f() { …; }`), and `[0-9]*[A-Za-z_]` finds the run's first non-digit without backtracking. Starting
+// a name at every character instead (2026-10-29: `[A-Za-z_][A-Za-z0-9_]*`) matched the same strings
+// but re-scanned a long word from each start, O(n²): 1.6 s at a 64 K hex word.
 const HINT_ENV = new Set(['CLAUDE_JOB_DIR', 'TMPDIR']);
 const HINT_REF_RE = /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})/;
-const HINT_OFF_RE = /\bfunction[ \t]+[A-Za-z_]|[A-Za-z_][A-Za-z0-9_]*[ \t]*\([ \t]*\)[ \t\r\n]*(?:[{(]|\[\[|(?:if|while|until|for|case|select)\b)|\balias\b|\beval\b|\benable\b|\bhash\b/;
+const HINT_OFF_RE = /\bfunction[ \t]+[A-Za-z_]|(?<![A-Za-z0-9_])[0-9]*[A-Za-z_][A-Za-z0-9_]*[ \t]*\([ \t]*\)[ \t\r\n]*(?:[{(]|\[\[|(?:if|while|until|for|case|select)\b)|\balias\b|\beval\b|\benable\b|\bhash\b/;
 const HINT_BAD = Symbol('hint-bad');
 const HINT_OPEN = new Set(['if', 'while', 'until', 'for', 'select', '{']);
 const HINT_CLOSE = new Set(['fi', 'done', '}']);
@@ -2998,7 +3003,7 @@ function encodeScoped(commands) {
   return out;
 }
 
-module.exports = { extractCommands, stripPrefixes, encodeScoped };
+module.exports = { extractCommands, stripPrefixes, encodeScoped, HINT_OFF_RE };
 
 // CLI: the command on stdin → for each extracted command, `<argc>\0<word>\0…`; with
 // `--scoped`, `<argc>\0<scope>[+][@<i>[,<j>…][,#<b64>]]\0<word>\0…` (encodeScoped: `+` = an
