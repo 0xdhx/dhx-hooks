@@ -1,0 +1,96 @@
+{
+  "mod": "cold-read",
+  "about": "Negative controls for mods/cold-read's tests (docs/prompts/2026-10-28-report-heading-cold-read-mod-prompt.md § Tests). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
+  "mutants": [
+    {
+      "name": "subagent steps graded",
+      "file": "hooks/register.ts",
+      "old": "if (e.agentId !== undefined) return yield* next(e)",
+      "new": "if (false) return yield* next(e)"
+    },
+    {
+      "name": "live checks a tool-call step",
+      "file": "hooks/register.ts",
+      "old": "result.stopReason === 'end_turn' ? b.headings() : []",
+      "new": "b.headings()"
+    },
+    {
+      "name": "shadow checks a tool-call step",
+      "file": "hooks/register.ts",
+      "old": "      if (result.stopReason === 'end_turn') {",
+      "new": "      if (true) {"
+    },
+    {
+      "name": "mode off ignored",
+      "file": "hooks/register.ts",
+      "old": "if (en.mode === 'off') return yield* next(e)",
+      "new": "if (false) return yield* next(e)"
+    },
+    {
+      "name": "cap never fires",
+      "file": "hooks/register.ts",
+      "old": "const timer = $.clock.after(ms, () => resolve('cap'))",
+      "new": "const timer = $.clock.after(ms, () => {})"
+    },
+    {
+      "name": "a cut stream drops the held text",
+      "file": "hooks/register.ts",
+      "old": "    yield* held.splice(0)\n    if (holdAt !== null) await logFail",
+      "new": "    if (holdAt !== null) await logFail"
+    },
+    {
+      "name": "grade count unchecked",
+      "file": "hooks/kernel.ts",
+      "old": "  if (got.size !== count) return null",
+      "new": "  if (false) return null"
+    },
+    {
+      "name": "fork line count unchecked",
+      "file": "hooks/kernel.ts",
+      "old": "  if (lines.length !== count) return null",
+      "new": "  if (false) return null"
+    },
+    {
+      "name": "fork bold markup admitted",
+      "file": "hooks/kernel.ts",
+      "old": "if (lead.includes('**') || lead.length > 600) return null",
+      "new": "if (lead.length > 600) return null"
+    },
+    {
+      "name": "stale line spliced",
+      "file": "hooks/kernel.ts",
+      "old": "    if (lines[h.line] !== h.prefix + h.lead + h.suffix) return null\n",
+      "new": ""
+    },
+    {
+      "name": "settled labels open a section",
+      "file": "hooks/prefilter.ts",
+      "old": "DEC.test(l.text) && !NEG.test(l.text) && !isStandalone(l)",
+      "new": "DEC.test(l.text) && !isStandalone(l)"
+    },
+    {
+      "name": "fences read as text",
+      "file": "hooks/prefilter.ts",
+      "old": "    if (this.inFence) return { ...base, kind: 'fence' }\n",
+      "new": ""
+    },
+    {
+      "name": "quotes opaque",
+      "file": "hooks/prefilter.ts",
+      "old": "    const quote = q ? q[0] : ''",
+      "new": "    const quote = ''"
+    },
+    {
+      "name": "option bullets counted",
+      "file": "hooks/prefilter.ts",
+      "old": "  const numbered = paras.filter((j) => ENUM.test(lines[j]!.head) || isStandalone(lines[j]!))\n  if (numbered.length) return numbered\n",
+      "new": ""
+    },
+    {
+      "name": "label not kept on restatement",
+      "file": "hooks/prefilter.ts",
+      "old": "  const label = LABEL.exec(m[2]!)?.[0] ?? ''",
+      "new": "  const label = ''"
+    }
+  ]
+}
