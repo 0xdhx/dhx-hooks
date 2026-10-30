@@ -23,8 +23,10 @@
 #   text (CLI and supervise_fork), a finished run appends none, a symlinked directory, file or $HOME and
 #   a directory outside $HOME get nothing, an unwritable directory leaves the verdict and its timing
 #   unchanged, a full log moves to `.1`, and a log write that hangs delays neither entry point's verdict
-#   (L8: the writer is a child nobody waits for, holding no descriptor of the supervisor's). Every other
-#   cell runs with XDG_STATE_HOME outside $HOME, so it never writes the operator's log.
+#   (L8: the writer is a child nobody waits for, holding no descriptor of the supervisor's); on the CLI
+#   path the record names the watched command, never the supervisor's own group leader, unless the
+#   leader is the group's last live process, and the verdict is unchanged (L9, L10; R18-R20 pure).
+#   Every other cell runs with XDG_STATE_HOME outside $HOME, so it never writes the operator's log.
 #
 # Tooth: the pre-ruling candidate (demand = run + run-queue wait over window >= 0.75) reds R5, R6, R8
 #   and T3 (a reaped helper's CPU and queue wait count there) and C1 (its floor was 0.5 s). The CLI
@@ -33,6 +35,9 @@
 #   a major-fault veto (the round's refuted first V) reds R16 and T6. The lib before the cut log reds
 #   L1, L1i, L6 and L7 (it writes no record); a log that follows symlinks or ignores $HOME reds L3, L3f,
 #   L3h or L4; a log written in the supervisor itself, or by a child still holding its stdout, reds L8.
+#   The lib before the leader's exclusion (2026-10-30) reds R18-R20 (classify takes no exclusion) and
+#   L9 (the leader out-runs sleep, so the record names python3; unpatched, L1 reds the same way about a
+#   third of the time).
 #
 # Backs: docs/decisions.md 2026-10-15 "Every Bash guard that runs the extractor fails closed on its own
 #   deadline" row; docs/decisions.md 2026-10-22 "guard_deadline's CLI resets SIGPIPE and SIGXFSZ before
@@ -94,6 +99,23 @@ _rule "R14 rule: X 1.49 s with 1,000,000 minor faults -> stall (the escape still
 _rule "R15 rule: the escape is the busiest process's own (2.0 s system-bound at 1 K faults beside 1.4 s at 1 M) -> stall" stall '[{"run":1.4,"wait":0,"utime":0.2,"stime":1.2,"minflt":1000000,"majflt":0},{"run":2.0,"wait":0,"utime":0.2,"stime":1.8,"minflt":1000,"majflt":0}]'
 _rule "R16 rule: major faults never veto (X 3.1 s at 98% user after 160 major faults: a cold read, then compute) -> input" input '[{"run":3.1,"wait":0,"utime":3.05,"stime":0.05,"minflt":1673,"majflt":160}]'
 _rule "R17 rule: major faults never veto the fault branch either (X 3.0 s at 20% user, 400,000 minor beside 20,000 major) -> input" input '[{"run":3.0,"wait":0,"utime":0.6,"stime":2.4,"minflt":400000,"majflt":20000}]'
+# The CLI's own leader is out of the pick (2026-10-30): classify(procs, exclude=pid) names the busiest
+# OTHER live process, and the leader only when it is the group's last live one.
+_pick() {  # label expected-"kind pid" exclude procs-json
+  local got
+  got=$(python3 -B -I - "$LIB" "$3" "$4" <<'PY' 2>&1
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
+gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
+kind, c = gd.classify(json.loads(sys.argv[3]), exclude=int(sys.argv[2]))
+print(kind, None if c is None else c["pid"])
+PY
+)
+  [[ "$got" == "$2" ]] && ok "$1" || fail "$1 — expected $2, got: $got"
+}
+_pick "R18 pick: the excluded leader out-running a stalled command is not the culprit -> stall, the command" "stall 2" 1 '[{"pid":1,"run":0.002,"wait":0,"utime":0,"stime":0},{"pid":2,"run":0.001,"wait":0,"utime":0,"stime":0}]'
+_pick "R19 pick: the excluded leader alone is still the culprit -> stall, the leader" "stall 1" 1 '[{"pid":1,"run":0.002,"wait":0,"utime":0,"stime":0}]'
+_pick "R20 pick: an exclusion matching no process leaves the pick alone -> input, the busiest" "input 2" 9 '[{"pid":1,"run":0.002,"wait":0,"utime":0,"stime":0},{"pid":2,"run":1.8,"wait":0,"utime":1.8,"stime":0}]'
 
 # ── S: the sampler reads the process's own counters ────────────────────────
 # _sample against a fake /proc, inside this test (the module's `open` and `os` are swapped for the call):
@@ -292,7 +314,7 @@ _lcell() {  # name home xdg(-|path) argv… → $T/L.<name>: "rc elapsed"
   rc=$?
   echo "$rc $(python3 -c "print(round($EPOCHREALTIME - $t0, 3))")" > "$T/L.$name"
 }
-L=$T/L; mkdir -p "$L"/{h1,h1i,h2,h3/real,h3f/.local/state/dhx,h3r,h4,h5/.local/state/dhx,h6/.local/state/dhx,h7}
+L=$T/L; mkdir -p "$L"/{h1,h1i,h2,h3/real,h3f/.local/state/dhx,h3r,h4,h5/.local/state/dhx,h6/.local/state/dhx,h7,h9,h10}
 ln -s real "$L/h3/link"; ln -s h3r "$L/h3h"
 : > "$L/h3f/target"; ln -s ../../../target "$L/h3f/.local/state/dhx/$LOGN"
 chmod 0500 "$L/h5/.local/state/dhx"
@@ -308,7 +330,9 @@ _lcell L6 "$L/h6" - sleep 30 &
 command -v node >/dev/null 2>&1 && _lcell L1i "$L/h1i" - node "$STUB" &
 # L7 / L8: the supervise_fork entry point, and a writer that hangs 5 s (the walk patched to sleep) under
 # both entry points; the CLI leg runs inside $( ), so a writer still holding its stdout would hold it.
-_lpy() {  # name home mode(fork|hang-fork|hang-cli) → $T/L.<name>: "rc-or-kind elapsed"
+# L9 / L10: the CLI's sample patched so the pick is no coin flip — the leader (pid == pgid) at 0.05 s of
+# CPU and every other process at 0 (L9), or the leader as the group's only live process (L10).
+_lpy() {  # name home mode(fork|hang-fork|hang-cli|lead-out-cli|lead-only-cli) → $T/L.<name>: "rc-or-kind elapsed"
   local t0 out rc
   t0=$EPOCHREALTIME
   out=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_TRACE -u XDG_STATE_HOME HOME="$2" \
@@ -318,6 +342,16 @@ spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
 gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
 if sys.argv[2].startswith("hang"):
     gd._cutlog_dir_fd = lambda: time.sleep(5)
+if sys.argv[2].startswith("lead"):
+    real = gd._sample
+    def fake(pgid):
+        procs, kids = real(pgid)
+        if sys.argv[2] == "lead-only-cli":
+            procs = [p for p in procs if p["pid"] == pgid]
+        for p in procs:
+            p["run"] = 0.05 if p["pid"] == pgid else 0.0
+        return procs, kids
+    gd._sample = fake
 if sys.argv[2].endswith("cli"):
     sys.exit(gd.main(["run", "--", "sleep", "30"]))
 print(gd.supervise_fork(lambda latch: time.sleep(30)).kind)
@@ -329,11 +363,13 @@ PY
 _lpy L7 "$L/h7" fork &
 _lpy L8f "$L/h7" hang-fork &
 _lpy L8c "$L/h7" hang-cli &
+_lpy L9 "$L/h9" lead-out-cli &
+_lpy L10 "$L/h10" lead-only-cli &
 wait
 _lfile() { printf '%s/.local/state/dhx/%s' "$1" "$LOGN"; }
 _lines() { [[ -f $1 ]] && wc -l < "$1" || echo 0; }
 # The writer is asynchronous: wait for each expected record, then a margin before any absence is read.
-for _h in h1 h1i h6 h7; do
+for _h in h1 h1i h6 h7 h9 h10; do
   for ((i = 0; i < 60; i++)); do [[ -s $(_lfile "$L/$_h") ]] && break; sleep 0.05; done
 done
 sleep 0.5
@@ -398,6 +434,15 @@ read -r k el < "$T/L.L8c"
 python3 -c "import sys; sys.exit(not $el < 2.9)" && [[ $k == 98 ]] \
   && ok "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time (rc 98 in ${el}s)" \
   || fail "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time — rc $k in ${el}s"
+read -r k el < "$T/L.L9"; f=$(_lfile "$L/h9")
+[[ $k == 98 ]] && jq -se 'length == 1 and .[0].outcome == "stall" and .[0].x.comm == "sleep"' "$f" >/dev/null 2>&1 \
+  && ok "L9 log: a CLI stall whose leader out-runs the command names the command, verdict unchanged (rc 98)" \
+  || fail "L9 log: a CLI stall whose leader out-runs the command names the command, verdict unchanged — rc $k, $(_lines "$f") lines: $(head -c 300 "$f" 2>/dev/null)"
+lead=$(python3 -c 'print(open("/proc/self/comm").read().strip())')  # the supervisor's comm, which its forked leader keeps
+read -r k el < "$T/L.L10"; f=$(_lfile "$L/h10")
+[[ $k == 98 ]] && jq -se --arg c "$lead" 'length == 1 and .[0].outcome == "stall" and .[0].x.comm == $c' "$f" >/dev/null 2>&1 \
+  && ok "L10 log: a CLI cut whose only live process is the leader still records it ($lead), verdict unchanged (rc 98)" \
+  || fail "L10 log: a CLI cut whose only live process is the leader still records it ($lead), verdict unchanged — rc $k, $(_lines "$f") lines: $(head -c 300 "$f" 2>/dev/null)"
 
 echo
 echo "$PASSED passed, $FAILED failed"
