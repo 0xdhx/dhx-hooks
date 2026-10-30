@@ -467,12 +467,11 @@ fi
 # ── WHOLE-GUARD DEADLINE (2026-10-15) ────────────────────────────────────
 # decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2. Everything past the prefilter
 # runs again as a watched child of lib/guard_deadline.py, cut 3.5 s after the first line above
-# (CC kills the hook at 5 s and then allows the call). A cut the INPUT caused (one watched
-# process ran at least 1.5 s on a CPU, mostly in user mode) blocks every command that got this
-# far, unjudged: the guard could not finish judging it. Any other cut is the HOST's (the processes
-# sat blocked, asleep or waiting for a CPU) and allows, as CC's own timeout does. Nested runs (an alias body, GIT
-# ALIASES) inherit DHX_GUARD_SUPERVISED and the same deadline. No python3 or no helper: the
-# guard runs unbounded, as before.
+# (CC kills the hook at 5 s and then allows the call). A cut the INPUT caused (as
+# guard_deadline.classify rules it) blocks every command that got this far, unjudged: the guard
+# could not finish judging it. Any other cut is the HOST's and allows, as CC's own timeout does.
+# Nested runs (an alias body, GIT ALIASES) inherit DHX_GUARD_SUPERVISED and the same deadline.
+# No python3 or no helper: the guard runs unbounded, as before.
 if [[ -z "${DHX_GUARD_SUPERVISED:-}" ]]; then
   _gd="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/guard_deadline.py"
   if command -v python3 >/dev/null 2>&1 && [[ -f "$_gd" ]]; then

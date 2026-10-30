@@ -2,7 +2,7 @@
 # probe-git-destructive-guard.sh
 #
 # Regression probe for dhx/dhx-git-destructive-guard.sh (PreToolUse:Bash).
-# SUITE_TIMEOUT: 300  (2026-10-16: 204 s standalone with HEAD's guard at load 19-30, 143 s with the whole-tree-move judge's cheap form, 136 s at load ~15 — outgrown 150 at that day's load with either guard; the hermetic pre-commit tier killed it at 150 s twice that night. Before: 804 cells at 2026-10-15: the whole-guard deadline's seven cells each wait out a 2.0 s cut or a held stdin, ~20 s, and the whole probe took 84.9 s standalone at load 17, past 90 in the tier; before that: 372 cells, 64 added 2026-10-11 for git aliases (13.6 s standalone at load 8); 39 before that at ~0.07 s each; each spawning the real hook plus git/rev-parse: 17.8 s alone at
+# SUITE_TIMEOUT: 360  (2026-10-29: 275 s standalone at load ~55, 974 cells, the dense250 deadline cell among them — it waits out up to two cuts, ~6 s; 300 left no margin at that load. 2026-10-16: 204 s standalone with HEAD's guard at load 19-30, 143 s with the whole-tree-move judge's cheap form, 136 s at load ~15 — outgrown 150 at that day's load with either guard; the hermetic pre-commit tier killed it at 150 s twice that night. Before: 804 cells at 2026-10-15: the whole-guard deadline's seven cells each wait out a 2.0 s cut or a held stdin, ~20 s, and the whole probe took 84.9 s standalone at load 17, past 90 in the tier; before that: 372 cells, 64 added 2026-10-11 for git aliases (13.6 s standalone at load 8); 39 before that at ~0.07 s each; each spawning the real hook plus git/rev-parse: 17.8 s alone at
 #   load average 33 on 2026-10-10 (BASE 7bcf703a, 242 cells: 15.3 s); it passed one commit-tier run
 #   and hit the 30 s default in the next at load 43 — 90 leaves ~3x the loaded standalone time)
 #
@@ -2682,6 +2682,35 @@ rm -f "$_TR"
 printf -v _hex '%*s' 15800 ''; _hex=${_hex// /deadbeef}
 _run_env "" /tmp "git status; echo $_hex"
 _assert_allow "deadline: a benign command carrying a 126 KB unbroken hex word is judged, not cut"
+# An input whose own allocation is the cost (2026-10-29, the minor-fault escape): `git reset --hard HEAD~1;
+# echo 'a'"b" ×36,000` (dense250, 252 KB). The extractor's argv copy faults in its pages, which is system
+# time (440 K-874 K minor faults, 0 major): cut at 2.0 s it held X 1.58-1.91 s at 27-36% user, and the
+# 80%-user veto alone read that as a host stall and allowed the reset, 3/3; at load ~80 the default cut
+# did the same (X 1.73-1.98 s), 3/3. Refused now. The two cutoffs discriminate in opposite regimes — on a
+# quiet host dense250 finishes inside 3.5 s and blocks either way, under load a 2.0 s window holds under
+# 1.5 s of its CPU — so the cell tries 2.0 s, and the default cut when 2.0 s landed under X. When both
+# cuts held X under 1.5 s (the ruled residual: the input got too little CPU), or the analysis finished
+# inside the cut and the guard judged it, the change was never exercised: SKIP, printed with the trace,
+# never a pass. An allow at X >= 1.5 s is the defect, and so is an allow after a finished run. The
+# command goes to jq on stdin: at 252 KB it is past the kernel's 128 KB limit on one argument.
+printf -v _d '%*s' 36000 ''; _d="echo ${_d// /\'a\'\"b\" }# git"
+_TR=$(mktemp "${TMPDIR:-/tmp}/gd-trace.XXXXXX") || { echo "FAIL fixture setup: trace file"; exit 1; }
+for _dl in 2.0,3.0 ""; do
+  : > "$_TR"
+  OUT=$(printf '%s' "git reset --hard HEAD~1; $_d" | jq -cRs '{cwd:"/tmp",tool_input:{command:.}}' \
+    | env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S="$_dl" DHX_GUARD_TRACE="$_TR" \
+      GIT_DIR=/nonexistent timeout 8 bash "$HOOK" 2>&1); RC=$?
+  _l=$(tail -n 1 "$_TR")
+  [[ "$RC" == 0 && -z "$OUT" ]] && jq -e '.outcome == "stall" and .x.run < 1.5' <<<"$_l" >/dev/null 2>&1 || break
+done
+if [[ "$RC" == 0 && -z "$OUT" ]] && jq -e '.outcome == "stall" and .x.run < 1.5' <<<"$_l" >/dev/null 2>&1; then
+  echo "SKIP deadline: dense250 behind a hard reset — both cuts held under 1.5 s of CPU, the change was not exercised: $_l"
+elif [[ "$RC" == 2 ]] && jq -e '.outcome == "done"' <<<"$_l" >/dev/null 2>&1; then
+  echo "SKIP deadline: dense250 behind a hard reset — the analysis finished inside the cut and the guard judged it"
+else
+  _assert_block "deadline: dense250 behind a hard reset is refused, its system-time faults read as the input's (cut ${_dl:-3.5}: $(jq -c '{outcome,x:.x.run,ut:.x.utime,st:.x.stime,minflt:.x.minflt}' <<<"$_l" 2>/dev/null))"
+fi
+rm -f "$_TR"
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""

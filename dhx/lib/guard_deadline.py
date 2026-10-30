@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """guard_deadline.py — the whole-guard deadline every Bash guard that runs the extractor shares.
 Patterns: HP-088 (no onFailure: a PreToolUse timeout lets the call run, so a guard must decide before 5 s),
-          HP-091 (per-thread schedstat on-CPU time, frozen by SIGSTOP; PR_SET_CHILD_SUBREAPER keeps orphans in reach)
+          HP-091 (per-thread schedstat on-CPU time and the minor-fault count, frozen by SIGSTOP;
+                  PR_SET_CHILD_SUBREAPER keeps orphans in reach)
 
 Ruling: docs/decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2 — a guard fails
 closed on its own deadline, and only when the INPUT made it overrun; a host stall stays fail-open.
-The classifier is the operator's 2026-10-15 ruling (decisions.md Post-Audit row of that date).
+The classifier is the operator's 2026-10-15 ruling (decisions.md Post-Audit row of that date), with
+the minor-fault term of 2026-10-29 (the row of that date). Its threshold, tests and wording were ruled
+at the steer point this release records:
+presteer-evidence: reports/2026-10-29-presteer-minflt-escape-evidence/presteer-release-1.json
 
 The supervisor runs a guard's expensive part (everything after its prefilter) as a watched child
 in its own process group, with two cutoffs measured from the guard script's first line
@@ -19,16 +23,25 @@ INPUT OR HOST. At the analysis cutoff the supervisor SIGSTOPs the watched group,
 window, and only then reads /proc, so every counter it reads is frozen at the window's end. For
 each LIVE process of the group (a zombie or a reaped helper does not count) it sums the on-CPU
 time of its threads (`/proc/<pid>/task/<tid>/schedstat` field 1). X is the largest such sum, the
-process holding it the culprit. The cut is INPUT-caused iff X >= 1.5 s AND the culprit's utime is
->= 80% of its utime + stime (memory reclaim charges the faulting process system time; the veto
-keeps a page-in storm on the stall side). Everything else is a HOST stall: allow. Run-queue wait,
-pressure stall information and the supervisor's own poll lateness are traced, never decide: on a
-saturated core a cheap command waits in the run queue as long as a busy one does (2026-10-15
-replay: `git rev-parse` 2.40 s window, 0.37 s CPU), and a window the host shortened before the
-supervisor started cannot hold 1.5 s of CPU. A kernel without per-thread schedstat
-(CONFIG_SCHED_INFO off) reads X = 0: every cut is a stall — fail-open, the side that cannot
-refuse in error. Accepted residuals (2026-10-15 ruling): a pathological input whose process gets
-under ~45% of a CPU, and one spread over many short-lived children, read as stalls.
+process holding it the culprit. The cut is INPUT-caused iff X >= 1.5 s AND the culprit either spent
+>= 80% of its CPU in user mode or took >= 50,000 minor page faults. Everything else is a HOST
+stall: allow. The user-share test keeps memory reclaim on the stall side (reclaim charges the
+faulting process system time), but an input that makes its process allocate heavily spends its
+CPU in the kernel too, faulting in fresh pages: `git reset --hard HEAD~1; echo 'a'"b"` x36,000 read
+X 1.73-1.98 s at 30% user and was allowed until the fault term (2026-10-29, load ~80). A minor
+fault counts memory the process touched, which host contention barely moves where it moves time:
+a benign extractor takes 4-5 K, still ~10 K squeezed into a few MB of cgroup memory (thrash shows as
+major faults there), against 0.3-0.9 M for that input; the exception is the swap cache (below). Major faults, run-queue wait, pressure stall
+information and the supervisor's own poll lateness are traced, never decide: a cold file read takes
+major faults and then computes; on a saturated core a cheap command waits in the run queue as long
+as a busy one does (2026-10-15 replay: `git rev-parse` 2.40 s window, 0.37 s CPU), and a window the
+host shortened before the supervisor started cannot hold 1.5 s of CPU. A kernel without per-thread
+schedstat (CONFIG_SCHED_INFO off) reads X = 0: every cut is a stall — fail-open, the side that
+cannot refuse in error. Accepted residuals: a pathological input whose process gets under ~45% of a
+CPU, and one spread over many short-lived children, read as stalls (2026-10-15 ruling); a process
+whose working set the host keeps reclaiming refaults from the swap cache as MINOR faults (68 K in a
+3.5 s window, 256 MB looped in a 64 MB cgroup), so one that also reached X >= 1.5 s would read as
+input (2026-10-29 ruling).
 
 SUBREAPER. The supervisor marks itself PR_SET_CHILD_SUBREAPER before it starts the child, so a
 grandchild orphaned by the kill (node under the git guard's bash) is reparented here and reaped,
@@ -85,6 +98,7 @@ VERDICT_S = 4.5
 ANALYSIS_FLOOR_S = 2.0
 X_MIN_S = 1.5
 USER_MIN = 0.8
+MINFLT_MIN = 50_000
 REAP_MARGIN_S = 0.15
 RC_INPUT = 97
 RC_STALL = 98
@@ -144,12 +158,15 @@ def _subreaper():
 
 
 def classify(procs):
-    """The ruled rule, pure. procs: per-process samples {run, utime, stime, …} of the live group.
-    → (kind, culprit): "input" iff the process with the most on-CPU time ran >= X_MIN_S and spent
-    >= USER_MIN of its CPU in user mode; else "stall". culprit is that process's sample, or None."""
+    """The ruled rule, pure. procs: per-process samples {run, utime, stime, minflt, …} of the live group.
+    → (kind, culprit): "input" iff the process with the most on-CPU time ran >= X_MIN_S and either
+    spent >= USER_MIN of its CPU in user mode or took >= MINFLT_MIN minor faults; else "stall".
+    culprit is that process's sample, or None. A sample without minflt counts 0."""
     culprit = max(procs, key=lambda p: p["run"], default=None)
     if culprit is None or culprit["run"] < X_MIN_S:
         return "stall", culprit
+    if culprit.get("minflt", 0) >= MINFLT_MIN:
+        return "input", culprit
     cpu = culprit["utime"] + culprit["stime"]
     if cpu <= 0 or culprit["utime"] / cpu < USER_MIN - 1e-9:  # tick-derived floats: 2.4 / 3.0 < 0.8
         return "stall", culprit
@@ -187,7 +204,8 @@ def _sample(pgid):
             procs.append({"pid": int(p), "comm": st[st.index("(") + 1:st.rindex(")")][:16],
                           "life": round(up - int(fl[19]) / TICK, 3) if up else None,
                           "run": run, "wait": wait,
-                          "utime": int(fl[11]) / TICK, "stime": int(fl[12]) / TICK})  # fields 14-15
+                          "utime": int(fl[11]) / TICK, "stime": int(fl[12]) / TICK,  # fields 14-15
+                          "minflt": int(fl[7]), "majflt": int(fl[9])})  # fields 10, 12
         except (OSError, ValueError, IndexError):
             continue
     return procs, kids
@@ -350,7 +368,8 @@ def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None):
             x = culprit["run"]
         extra = {"x": None if culprit is None else {
                      "comm": culprit["comm"], "life": culprit["life"], "run": round(culprit["run"], 3),
-                     "wait": round(culprit["wait"], 3), "utime": culprit["utime"], "stime": culprit["stime"]},
+                     "wait": round(culprit["wait"], 3), "utime": culprit["utime"], "stime": culprit["stime"],
+                     "minflt": culprit["minflt"], "majflt": culprit["majflt"]},
                  "procs": len(procs),
                  "late_p95": round(_pct(late, 0.95), 4), "late_max": round(max(late, default=0.0), 4),
                  "polls": len(late),

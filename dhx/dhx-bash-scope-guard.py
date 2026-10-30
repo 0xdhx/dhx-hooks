@@ -56,14 +56,12 @@ DEADLINE (2026-10-15, decisions.md § "Brief 1's follow-ups ruled … (2026-10-1
 item 2). The whole analysis runs as a watched child of lib/guard_deadline.py,
 cut at 3.5 s after the wrapper's first line. Every deny reason is relayed to
 the parent the moment the analysis finds it, so a cut never loses one. On a cut
-the INPUT caused (one watched process ran at least 1.5 s on a CPU, mostly in
-user mode: guard_deadline.classify), the guard also denies, unjudged, a recursive
-`rm` in a command holding a wrapper (`$( )`, backticks, `bash -c`, `eval`,
-`xargs`, `find -exec`, `trap`, a stdin shell …; or any recursive `rm` when the
+the INPUT caused (as guard_deadline.classify rules it), the guard also denies,
+unjudged, a recursive `rm` in a command holding a wrapper (`$( )`, backticks,
+`bash -c`, `eval`, `xargs`, `find -exec`, `trap`, a stdin shell …; or any recursive `rm` when the
 top-level walk itself was cut) in every repo, and such a `git push` only where
-`push_main` is configured. A cut the HOST caused (the processes sat blocked,
-asleep or waiting for a CPU the host gave elsewhere) keeps only the denies
-already found: fail-open, as a CC timeout is.
+`push_main` is configured. Any other cut is the HOST's and keeps only the
+denies already found: fail-open, as a CC timeout is.
 Known residuals: an opaque script that commits and is followed by a push in the
 same command is not predicted; `find -delete`, `git clean`, `rsync --delete` are
 not `rm` and are not checked, nor are the run-time operands `xargs` and
