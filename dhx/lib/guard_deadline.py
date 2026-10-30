@@ -10,6 +10,9 @@ The classifier is the operator's 2026-10-15 ruling (decisions.md Post-Audit row 
 the minor-fault term of 2026-10-29 (the row of that date). Its threshold, tests and wording were ruled
 at the steer point this release records:
 presteer-evidence: reports/2026-10-29-presteer-minflt-escape-evidence/presteer-release-1.json
+The cut log (CUT LOG below) and its two steer-point choices (probes point XDG_STATE_HOME outside $HOME;
+records carry the cutoff in force) are the 2026-10-30 row's:
+presteer-evidence: reports/2026-10-30-presteer-guard-deadline-cut-log-evidence/presteer-release-1.json
 
 The supervisor runs a guard's expensive part (everything after its prefilter) as a watched child
 in its own process group, with two cutoffs measured from the guard script's first line
@@ -59,6 +62,19 @@ carry the handler.
 BOUNDED. No wait is unbounded: after the kill, reaping stops at the verdict cutoff less a margin
 and any straggler is abandoned (it is reparented to init when this process exits).
 
+CUT LOG. Every cut (input or stall, never a finished run) appends one JSON line to
+${XDG_STATE_HOME:-$HOME/.local/state}/dhx/guard-deadline-cuts.jsonl: the time, the guard, the outcome,
+the window, the analysis cutoff in force, load1, and the culprit's comm, run, wait, utime, stime,
+minflt and majflt. Never command text (it can carry secrets). It is written after classify() has fixed
+the verdict, by a forked child the supervisor never waits for (it holds none of the supervisor's
+descriptors), so no filesystem stall can delay the verdict; every error is swallowed. Bounded: past
+CUTLOG_MAX the file moves to `.1` (one generation; a failed move skips the record; two cuts rotating
+at once can lose one generation). Path-safe: both variables are environment a settings `env` entry can
+plant, so the directory must lie under $HOME and is walked from $HOME one component at a time with
+O_NOFOLLOW ($HOME itself included), every later step relative to that walk's fd; the file opens
+O_APPEND | O_NOFOLLOW, is created 0600, and must be a regular file this user owns. Probes point
+XDG_STATE_HOME outside $HOME, which this rule refuses, so a probe cut never reaches the operator's log.
+
 Two entry points:
   supervise_fork(fn)   (Python, the scope analyzer) fork; the child runs fn(latch) in its own
                        group. latch(text) relays a deny reason to the parent the moment it is
@@ -100,6 +116,8 @@ X_MIN_S = 1.5
 USER_MIN = 0.8
 MINFLT_MIN = 50_000
 REAP_MARGIN_S = 0.15
+CUTLOG_NAME = "guard-deadline-cuts.jsonl"
+CUTLOG_MAX = 1 << 20
 RC_INPUT = 97
 RC_STALL = 98
 RECORD_MAX = 4096
@@ -113,8 +131,8 @@ def _t0():
         return time.time()
 
 
-def cutoffs():
-    """(analysis_at, verdict_at) as time.time() epochs, from DHX_GUARD_T0."""
+def _spans():
+    """(analysis, verdict) seconds after DHX_GUARD_T0, the probe seam clamped."""
     a, v = ANALYSIS_S, VERDICT_S
     spec = os.environ.get("DHX_GUARD_DEADLINE_S", "")
     if spec:
@@ -124,6 +142,12 @@ def cutoffs():
             pass
     a = min(max(a, ANALYSIS_FLOOR_S), ANALYSIS_S)
     v = min(max(v, a + 0.3), VERDICT_S)
+    return a, v
+
+
+def cutoffs():
+    """(analysis_at, verdict_at) as time.time() epochs, from DHX_GUARD_T0."""
+    a, v = _spans()
     t0 = _t0()
     return t0 + a, t0 + v
 
@@ -277,6 +301,89 @@ def _trace(rec):
         os.close(fd)
 
 
+def _cutlog_dir_fd():
+    """An O_DIRECTORY fd on the cut log's directory, or None. The path must lie under $HOME; it is walked
+    from $HOME one component at a time with O_NOFOLLOW ($HOME itself included), each missing component
+    made 0700 relative to its parent's fd, so no symlink at or below $HOME is followed and no component
+    can be swapped between a check and its use. Raises on any refusal the walk meets."""
+    home = os.environ.get("HOME", "")
+    if not os.path.isabs(home):
+        return None
+    home = os.path.normpath(home)
+    base = os.environ.get("XDG_STATE_HOME", "")
+    if not os.path.isabs(base):  # the XDG spec ignores a relative value
+        base = os.path.join(home, ".local", "state")
+    rel = os.path.relpath(os.path.normpath(os.path.join(base, "dhx")), home)
+    if rel in (os.curdir, os.pardir) or rel.startswith(os.pardir + os.sep):
+        return None
+    dflags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(home, dflags)
+    try:
+        for part in rel.split(os.sep):
+            try:
+                nfd = os.open(part, dflags, dir_fd=fd)
+            except FileNotFoundError:
+                os.mkdir(part, 0o700, dir_fd=fd)
+                nfd = os.open(part, dflags, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _cutlog(fields, culprit):
+    """Append one cut record (CUT LOG in the module docstring) from a forked child that nobody waits
+    for, so no filesystem stall can reach the verdict; the reap loop collects it if it is done in time,
+    init otherwise. The child holds none of the supervisor's descriptors (a pipe the hook's reader
+    waits on would keep the hook open). Never raises."""
+    try:
+        if os.fork():
+            return
+    except OSError:
+        return
+    try:
+        nul = os.open(os.devnull, os.O_RDWR)
+        for f in (0, 1, 2):
+            os.dup2(nul, f)
+        os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **fields, "load1": _load1(),
+               "x": None if culprit is None else {
+                   k: (round(culprit[k], 3) if k in ("run", "wait") else culprit[k])
+                   for k in ("comm", "run", "wait", "utime", "stime", "minflt", "majflt")}}
+        line = (json.dumps(rec, separators=(",", ":")) + "\n").encode()
+        dfd = _cutlog_dir_fd()
+        if dfd is None:
+            return
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        for _ in range(2):
+            fd = os.open(CUTLOG_NAME, flags, 0o600, dir_fd=dfd)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                    return
+                if st.st_size + len(line) <= CUTLOG_MAX:
+                    os.write(fd, line)
+                    return
+            finally:
+                os.close(fd)
+            # A failed move raises: the record is skipped and the bound holds.
+            os.replace(CUTLOG_NAME, CUTLOG_NAME + ".1", src_dir_fd=dfd, dst_dir_fd=dfd)
+    except BaseException:  # noqa: BLE001 — a log must never change or delay a verdict
+        pass
+    finally:
+        os._exit(0)
+
+
+def _load1():
+    try:
+        with open("/proc/loadavg") as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 class Outcome:
     """kind: done | input | stall. status: the child's exit code when done. wall: the window (start
     to the stop, or to exit). cpu: the group's CPU. x: the culprit's on-CPU seconds at a cut."""
@@ -291,6 +398,7 @@ def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None):
     then classify. feed: (fd, bytes) written without blocking, closed when done. ru0 / psi0: this
     process's reaped-children CPU and the pressure totals when the child started. → Outcome."""
     analysis_at, verdict_at = cutoffs()
+    cut_s = _spans()[0]  # the analysis cutoff in force, for the cut log
     bufs = {fd: bytearray() for fd in fds.values()}
     open_fds = set(bufs)
     wfd, pending = (feed[0], memoryview(feed[1])) if feed else (None, None)
@@ -378,6 +486,8 @@ def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None):
             os.killpg(pid, signal.SIGKILL)
         except OSError:
             pass
+        # The verdict is fixed; a forked child writes the record, so the verdict never waits on it.
+        _cutlog({"guard": label, "outcome": kind, "wall": round(wall, 3), "cut": round(cut_s, 3)}, culprit)
         status = _reap(pid, verdict_at - REAP_MARGIN_S)
         # Whatever the child wrote before the kill is still readable.
         for fd in list(open_fds):

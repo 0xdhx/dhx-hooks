@@ -62,6 +62,9 @@
 #                       hooks.json + bypass-script checks are read-only.)
 
 set -uo pipefail
+# guard_deadline.py logs every cut under ${XDG_STATE_HOME:-$HOME/.local/state}/dhx and refuses a path outside
+# $HOME: this probe's cuts stay out of the operator's log (probe-guard-deadline.sh L cells own the log).
+export XDG_STATE_HOME=/nonexistent/probe-gh-issue-write
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 HOOK="${DHX_PROBE_HOOK:-$REPO/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh}"

@@ -45,6 +45,9 @@
 #                       blocked by the hook before any shell execution.)
 
 set -uo pipefail
+# guard_deadline.py logs every cut under ${XDG_STATE_HOME:-$HOME/.local/state}/dhx and refuses a path outside
+# $HOME: this probe's cuts stay out of the operator's log (probe-guard-deadline.sh L cells own the log).
+export XDG_STATE_HOME=/nonexistent/probe-git-destructive-guard
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # DHX_GIT_GUARD_HOOK: drive a candidate build (must sit beside a lib/ with shell-commands.js,
