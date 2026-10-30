@@ -74,6 +74,14 @@ plant, so the directory must lie under $HOME and is walked from $HOME one compon
 O_NOFOLLOW ($HOME itself included), every later step relative to that walk's fd; the file opens
 O_APPEND | O_NOFOLLOW, is created 0600, and must be a regular file this user owns. Probes point
 XDG_STATE_HOME outside $HOME, which this rule refuses, so a probe cut never reaches the operator's log.
+The culprit is never the CLI's own group leader (BOUND TO THE SUPERVISOR) while another live process
+remains: on a stall both sit near 0 s and the leader won the pick about a third of the time, naming the
+guard as its own stall's culprit (2026-10-30). The leader's pid is classify()'s `exclude`, so it leaves
+the verdict's pick too, which moves a verdict only when the leader itself ran >= X_MIN_S; its whole
+work is a fork and a waitpid (~1 ms). Its CPU stays in the group's `cpu`.
+When the leader is the group's last live process (the command exited, a zombie it has not yet reaped)
+the record names the leader, the only process the stop found, never null. supervise_fork's leader IS
+the watched work and stays in the pick.
 
 Two entry points:
   supervise_fork(fn)   (Python, the scope analyzer) fork; the child runs fn(latch) in its own
@@ -181,12 +189,14 @@ def _subreaper():
         pass
 
 
-def classify(procs):
-    """The ruled rule, pure. procs: per-process samples {run, utime, stime, minflt, …} of the live group.
+def classify(procs, exclude=None):
+    """The ruled rule, pure. procs: per-process samples {pid, run, utime, stime, minflt, …} of the live
+    group. exclude: a pid out of the pick (the CLI's own leader) while any other live process remains.
     → (kind, culprit): "input" iff the process with the most on-CPU time ran >= X_MIN_S and either
     spent >= USER_MIN of its CPU in user mode or took >= MINFLT_MIN minor faults; else "stall".
     culprit is that process's sample, or None. A sample without minflt counts 0."""
-    culprit = max(procs, key=lambda p: p["run"], default=None)
+    pool = [p for p in procs if p.get("pid") != exclude] if exclude is not None else procs
+    culprit = max(pool or procs, key=lambda p: p["run"], default=None)
     if culprit is None or culprit["run"] < X_MIN_S:
         return "stall", culprit
     if culprit.get("minflt", 0) >= MINFLT_MIN:
@@ -393,10 +403,11 @@ class Outcome:
         self.out, self.err, self.wall, self.cpu, self.x = out, err, wall, cpu, x
 
 
-def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None):
+def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None, leader=None):
     """Drain fds (and feed the child's stdin) until the child exits or the analysis cutoff,
     then classify. feed: (fd, bytes) written without blocking, closed when done. ru0 / psi0: this
-    process's reaped-children CPU and the pressure totals when the child started. → Outcome."""
+    process's reaped-children CPU and the pressure totals when the child started. leader: the CLI's
+    own group leader, kept out of the culprit pick (CUT LOG). → Outcome."""
     analysis_at, verdict_at = cutoffs()
     cut_s = _spans()[0]  # the analysis cutoff in force, for the cut log
     bufs = {fd: bytearray() for fd in fds.values()}
@@ -471,7 +482,7 @@ def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None):
         procs, kids = _sample(pid)
         psi1 = _psi()
         cpu = sum(p["run"] for p in procs) + kids + (_reaped_cpu() - ru0)
-        kind, culprit = classify(procs)
+        kind, culprit = classify(procs, exclude=leader)
         if culprit:
             x = culprit["run"]
         extra = {"x": None if culprit is None else {
@@ -615,7 +626,8 @@ def main(argv):
         os.setpgid(pid, pid)
     except OSError:
         pass
-    oc, _ = _watch(pid, {"out": orr, "err": er}, start, label, feed=(iw, data), ru0=ru0, psi0=psi0)
+    oc, _ = _watch(pid, {"out": orr, "err": er}, start, label, feed=(iw, data), ru0=ru0, psi0=psi0,
+                   leader=pid)
     sys.stdout.buffer.write(oc.out)
     sys.stdout.buffer.flush()
     sys.stderr.buffer.write(oc.err)
