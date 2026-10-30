@@ -51,10 +51,10 @@ set -euo pipefail
 #        8b STAGED LIVE SUBJECTS — each LIVE_RUNTIME:yes probe runs iff the
 #           commit stages the probe itself or one of its declared
 #           LIVE_SUBJECT files. Blocks on red. This is what keeps a live
-#           differential gating the thing it actually guards. It runs only
-#           inside check #8, so a commit staging a subject outside dhx/*.js
-#           and tests/probes/* and nothing else never reaches it (5 of 8 live
-#           probes declare such subjects, measured 2026-10-30). Under
+#           differential gating the thing it actually guards. It arms on
+#           its own (2026-10-30): a commit staging only a subject outside
+#           dhx/*.js and tests/probes/* runs 8b without the hermetic tier or
+#           8c (5 of 8 live probes declare such subjects). Under
 #           DHX_RED_COMMIT=1 (2026-10-30) a red is honoured only when the
 #           probe FILE is staged, none of its LIVE_SUBJECT files are (its own
 #           path counts as one), and it is SAFE_FOR_LIVE: yes so 8e can re-run
@@ -1741,9 +1741,22 @@ fi
 #    Still preferred over `--no-verify`, which disables all nine checks and is
 #    equally untraceable.
 PROBE_TRIGGER=$(git diff --cached --name-only -- 'dhx/*.js' 'tests/probes/' || true)
-if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
+# 8b arms ON ITS OWN (2026-10-30): any staged live probe file or LIVE_SUBJECT.
+# PROBE_TRIGGER is narrower than the subjects 8b judges (5 of 8 live probes
+# declared a subject outside it), so a commit staging only such a subject never
+# ran the live probe guarding it. A grep over the live probes' headers, so a
+# hook-script commit pays milliseconds here, never the hermetic tier: 8a and 8c
+# stay on PROBE_TRIGGER. Same fix as 8e's, for the same nesting.
+STAGED_ALL=$(git diff --cached --name-only || true)
+LIVE_PROBES=$(grep -lE '^(# |// )LIVE_RUNTIME: yes\b' tests/probes/probe-*.js tests/probes/probe-*.sh 2>/dev/null || true)
+LIVE_TRIGGER=""
+for lp in $LIVE_PROBES; do
+  for cand in "$lp" $(sed -nE 's|^(# \|// )LIVE_SUBJECT:[[:space:]]*(.*)$|\2|p' "$lp" || true); do
+    if grep -qxF -- "$cand" <<<"$STAGED_ALL"; then LIVE_TRIGGER="$cand"; break 2; fi
+  done
+done
+if { [ -n "$PROBE_TRIGGER" ] || [ -n "$LIVE_TRIGGER" ]; } && [ -x "scripts/run-probes.sh" ]; then
   {
-    STAGED_ALL=$(git diff --cached --name-only || true)
 
     # ---- 8d. DHX_RED_COMMIT preconditions — CHEAP, before the tier runs ----
     # The opt-out no longer buys SPEED, only PERMISSION TO BE RED. The tier runs
@@ -1755,7 +1768,7 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
     # not cause, hiding a dead drift-detector for four days.
     RED_COMMIT=0
     RD_WROTE=0        # 8d wrote the roster handoff in THIS run (8b merges into it)
-    TIER_GREEN_FLAGGED=0
+    TIER_GREEN_FLAGGED=0  # 1: the tier ran green; 2: only 8b armed (no tier)
     if [ "${DHX_RED_COMMIT:-0}" = "1" ]; then
       RED_COMMIT=1
 
@@ -1795,219 +1808,225 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
       fi
     fi
 
-    # ---- 8a. Hermetic tier ----------------------------------------------
-    # Phase 25 D-06 (2026-05-24) re-synced the hooks-side `### Gate 6` doc section
-    # to the cross-repo canonical byte-for-byte and retired the
-    # DHX_PROBE_ALLOW_CROSS_REPO_DIVERGENCE override that previously masked the
-    # by-design divergence here. probe-gate-6-cross-repo-parity.sh now passes
-    # plainly; a mismatch again means real drift and blocks (its original
-    # REQ-04 contract).
-    # GREEN TOKEN (2026-09-14). The tier is ~2.4 min on this machine (measured
-    # 2026-09-14: real 142.6s, 128 passed) and 30-deletion-audit.sh, which runs
-    # AFTER this leaf, refuses the FIRST attempt of every deletion-carrying
-    # commit — so a probe-touching deletion commit paid the tier twice, and on
-    # one 2026-09-14 retry the second run went transiently red on an unchanged
-    # tree. A green run therefore leaves a token, keyed on everything in-tree
-    # the tier can read, and an attempt whose key already has a token inside
-    # DHX_PROBE_TIER_TTL (default 900s; 0 or off forces the run) is reported as
-    # a hit and NOT re-run.
-    #   KEY = sha1(HEAD, candidate write-tree, worktree snapshot, git-meta)
-    #     candidate  — `git write-tree` of the index git hands the hook
-    #                  (30-deletion-audit.sh keys on exactly this pair);
-    #     snapshot   — write-tree of a THROWAWAY index (never the hook's
-    #                  GIT_INDEX_FILE, never the real one): read-tree HEAD, then
-    #                  `git add -u` of EVERY tracked path (edits and deletions
-    #                  anywhere), then `git add -A -f` of the probe INPUT ROOTS
-    #                  — tests/probes dhx dhx-plugin scripts config — untracked
-    #                  AND ignored, because run-probes.sh globs
-    #                  tests/probes/probe-* from the WORKTREE and a probe hidden
-    #                  by .git/info/exclude still runs (adversarial pass,
-    #                  reports/2026-09-14-hermetic-tier-token-presteer-codex/),
-    #                  minus tests/probes/.results/, which the tier WRITES into.
-    #                  Untracked files OUTSIDE those roots (reports/, docs/,
-    #                  .planning/, tmp/) are deliberately not keyed: no probe
-    #                  reads them from the real tree (measured 2026-09-14:
-    #                  reports/ and .planning/ appear in probes only under a
-    #                  fixture path), and concurrent sessions write there
-    #                  constantly — a peer's Codex evidence under reports/ and
-    #                  an n9 suite log under docs/research/ each moved a
-    #                  whole-worktree key between a refusal and its retry on
-    #                  2026-09-14, which is a MISS every time, never a false hit,
-    #                  and leaves the token inert on a busy machine. A tracked
-    #                  file under those dirs is still keyed via add -u.
-    #     git-meta   — `git config --list` plus the hook files in the hooks
-    #                  dirs, which two hermetic probes read.
-    #   Measured 1.3s per armed attempt, stable across consecutive runs.
-    #   Written ONLY by a green run (TIER_RC 0) — never by a red — and honoured
-    #   on any attempt with the same key, DHX_RED_COMMIT=1 included: the token
-    #   certifies an OBSERVED green on identical in-tree state, so honouring it
-    #   hides no red, which is the invariant 8d protects (ruled 2026-09-14 over
-    #   the literal "runs either way"; see docs/decisions.md).
-    #   NOT covered, and bounded only by the TTL: $HOME, the installed CC, a
-    #   chmod under core.fileMode=false, and a change landing between the
-    #   snapshot and the hit decision. Any failure below → no key → the tier
-    #   runs (fail toward running, never toward skipping).
-    TIER_TTL="${DHX_PROBE_TIER_TTL:-900}"
-    case "$TIER_TTL" in off|OFF) TIER_TTL=0 ;; ''|*[!0-9]*) TIER_TTL=900 ;; esac
-    TIER_TOKEN=""
-    TIER_HIT=0
-    _tt_snap=""
-    if [ "$TIER_TTL" -gt 0 ]; then
-      _tt_dir=$(git rev-parse --git-path dhx-probe-tier 2>/dev/null || true)
-      _tt_head=$(git rev-parse --verify HEAD 2>/dev/null || true)
-      _tt_cand=$(git write-tree 2>/dev/null || true)
-      if [ -n "$_tt_dir" ] && [ -n "$_tt_head" ] && [ -n "$_tt_cand" ]; then
-        _tt_idx=$(mktemp)
-        # Only roots that exist: a missing pathspec aborts `git add`, and that
-        # would silently turn every attempt into a run (a checkout or fixture
-        # without dhx-plugin/ or config/ must still get a key).
-        _tt_roots=()
-        for _tt_r in tests/probes dhx dhx-plugin scripts config; do
-          [ -d "$_tt_r" ] && _tt_roots+=("$_tt_r")
-        done
-        if GIT_INDEX_FILE="$_tt_idx" git read-tree HEAD 2>/dev/null \
-           && GIT_INDEX_FILE="$_tt_idx" git add -u -- . 2>/dev/null \
-           && { [ "${#_tt_roots[@]}" -eq 0 ] || GIT_INDEX_FILE="$_tt_idx" git add -A -f -- "${_tt_roots[@]}" ':(exclude)tests/probes/.results' 2>/dev/null; }; then
-          _tt_snap=$(GIT_INDEX_FILE="$_tt_idx" git write-tree 2>/dev/null || true)
+    # 8a runs only on check #8's own arming; a commit that arms 8b alone
+    # (a live subject outside dhx/*.js and tests/probes/*) skips the tier.
+    if [ -n "$PROBE_TRIGGER" ]; then
+      # ---- 8a. Hermetic tier ----------------------------------------------
+      # Phase 25 D-06 (2026-05-24) re-synced the hooks-side `### Gate 6` doc section
+      # to the cross-repo canonical byte-for-byte and retired the
+      # DHX_PROBE_ALLOW_CROSS_REPO_DIVERGENCE override that previously masked the
+      # by-design divergence here. probe-gate-6-cross-repo-parity.sh now passes
+      # plainly; a mismatch again means real drift and blocks (its original
+      # REQ-04 contract).
+      # GREEN TOKEN (2026-09-14). The tier is ~2.4 min on this machine (measured
+      # 2026-09-14: real 142.6s, 128 passed) and 30-deletion-audit.sh, which runs
+      # AFTER this leaf, refuses the FIRST attempt of every deletion-carrying
+      # commit — so a probe-touching deletion commit paid the tier twice, and on
+      # one 2026-09-14 retry the second run went transiently red on an unchanged
+      # tree. A green run therefore leaves a token, keyed on everything in-tree
+      # the tier can read, and an attempt whose key already has a token inside
+      # DHX_PROBE_TIER_TTL (default 900s; 0 or off forces the run) is reported as
+      # a hit and NOT re-run.
+      #   KEY = sha1(HEAD, candidate write-tree, worktree snapshot, git-meta)
+      #     candidate  — `git write-tree` of the index git hands the hook
+      #                  (30-deletion-audit.sh keys on exactly this pair);
+      #     snapshot   — write-tree of a THROWAWAY index (never the hook's
+      #                  GIT_INDEX_FILE, never the real one): read-tree HEAD, then
+      #                  `git add -u` of EVERY tracked path (edits and deletions
+      #                  anywhere), then `git add -A -f` of the probe INPUT ROOTS
+      #                  — tests/probes dhx dhx-plugin scripts config — untracked
+      #                  AND ignored, because run-probes.sh globs
+      #                  tests/probes/probe-* from the WORKTREE and a probe hidden
+      #                  by .git/info/exclude still runs (adversarial pass,
+      #                  reports/2026-09-14-hermetic-tier-token-presteer-codex/),
+      #                  minus tests/probes/.results/, which the tier WRITES into.
+      #                  Untracked files OUTSIDE those roots (reports/, docs/,
+      #                  .planning/, tmp/) are deliberately not keyed: no probe
+      #                  reads them from the real tree (measured 2026-09-14:
+      #                  reports/ and .planning/ appear in probes only under a
+      #                  fixture path), and concurrent sessions write there
+      #                  constantly — a peer's Codex evidence under reports/ and
+      #                  an n9 suite log under docs/research/ each moved a
+      #                  whole-worktree key between a refusal and its retry on
+      #                  2026-09-14, which is a MISS every time, never a false hit,
+      #                  and leaves the token inert on a busy machine. A tracked
+      #                  file under those dirs is still keyed via add -u.
+      #     git-meta   — `git config --list` plus the hook files in the hooks
+      #                  dirs, which two hermetic probes read.
+      #   Measured 1.3s per armed attempt, stable across consecutive runs.
+      #   Written ONLY by a green run (TIER_RC 0) — never by a red — and honoured
+      #   on any attempt with the same key, DHX_RED_COMMIT=1 included: the token
+      #   certifies an OBSERVED green on identical in-tree state, so honouring it
+      #   hides no red, which is the invariant 8d protects (ruled 2026-09-14 over
+      #   the literal "runs either way"; see docs/decisions.md).
+      #   NOT covered, and bounded only by the TTL: $HOME, the installed CC, a
+      #   chmod under core.fileMode=false, and a change landing between the
+      #   snapshot and the hit decision. Any failure below → no key → the tier
+      #   runs (fail toward running, never toward skipping).
+      TIER_TTL="${DHX_PROBE_TIER_TTL:-900}"
+      case "$TIER_TTL" in off|OFF) TIER_TTL=0 ;; ''|*[!0-9]*) TIER_TTL=900 ;; esac
+      TIER_TOKEN=""
+      TIER_HIT=0
+      _tt_snap=""
+      if [ "$TIER_TTL" -gt 0 ]; then
+        _tt_dir=$(git rev-parse --git-path dhx-probe-tier 2>/dev/null || true)
+        _tt_head=$(git rev-parse --verify HEAD 2>/dev/null || true)
+        _tt_cand=$(git write-tree 2>/dev/null || true)
+        if [ -n "$_tt_dir" ] && [ -n "$_tt_head" ] && [ -n "$_tt_cand" ]; then
+          _tt_idx=$(mktemp)
+          # Only roots that exist: a missing pathspec aborts `git add`, and that
+          # would silently turn every attempt into a run (a checkout or fixture
+          # without dhx-plugin/ or config/ must still get a key).
+          _tt_roots=()
+          for _tt_r in tests/probes dhx dhx-plugin scripts config; do
+            [ -d "$_tt_r" ] && _tt_roots+=("$_tt_r")
+          done
+          if GIT_INDEX_FILE="$_tt_idx" git read-tree HEAD 2>/dev/null \
+             && GIT_INDEX_FILE="$_tt_idx" git add -u -- . 2>/dev/null \
+             && { [ "${#_tt_roots[@]}" -eq 0 ] || GIT_INDEX_FILE="$_tt_idx" git add -A -f -- "${_tt_roots[@]}" ':(exclude)tests/probes/.results' 2>/dev/null; }; then
+            _tt_snap=$(GIT_INDEX_FILE="$_tt_idx" git write-tree 2>/dev/null || true)
+          fi
+          rm -f "$_tt_idx"
         fi
-        rm -f "$_tt_idx"
+        if [ -n "$_tt_snap" ]; then
+          _tt_meta=$(
+            {
+              git config --list 2>/dev/null
+              for _hd in "$(git rev-parse --git-path hooks 2>/dev/null)" "$(git rev-parse --git-common-dir 2>/dev/null)/hooks"; do
+                [ -d "$_hd" ] || continue
+                find "$_hd" -maxdepth 1 -type f -print0 2>/dev/null | sort -z | xargs -0 sha1sum 2>/dev/null
+              done
+            } | sha1sum | cut -d' ' -f1
+          )
+          _tt_key=$(printf '%s %s %s %s' "$_tt_head" "$_tt_cand" "$_tt_snap" "$_tt_meta" | sha1sum | cut -d' ' -f1)
+          if [ -n "$_tt_key" ]; then
+            mkdir -p "$_tt_dir" 2>/dev/null || true
+            find "$_tt_dir" -maxdepth 1 -type f -mmin "+$(( (TIER_TTL + 59) / 60 ))" -delete 2>/dev/null || true
+            TIER_TOKEN="$_tt_dir/$_tt_key"
+            [ -f "$TIER_TOKEN" ] && TIER_HIT=1
+          fi
+        fi
       fi
-      if [ -n "$_tt_snap" ]; then
-        _tt_meta=$(
+
+      if [ "$TIER_HIT" -eq 1 ]; then
+        _tt_prev=$(head -c 120 "$TIER_TOKEN" 2>/dev/null | tr -d '\n' || true)
+        _tt_when=$(date -r "$TIER_TOKEN" '+%H:%M:%S' 2>/dev/null || echo '?')
+        echo "hermetic probe tier: GREEN for this exact candidate + worktree (${_tt_snap:0:8}) at ${_tt_when}${_tt_prev:+ — $_tt_prev}; identical rerun, not re-run. Set DHX_PROBE_TIER_TTL=0 to force."
+        TIER_LOG=$(mktemp)
+        TIER_RC=0
+      else
+        echo "Running hermetic probe tier (dhx/*.js or tests/probes/* staged)..."
+        TIER_LOG=$(mktemp)
+        set +e
+        bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes --filter LIVE_RUNTIME=no --filter HERMETIC_TIER=yes 2>&1 | tee "$TIER_LOG"
+        TIER_RC=${PIPESTATUS[0]}
+        set -e
+        # Write-after-emit: the token lands only once the run's output is out and
+        # the verdict is GREEN. A red writes nothing, so a red never gets reused.
+        if [ "$TIER_RC" -eq 0 ] && [ -n "$TIER_TOKEN" ]; then
+          _tt_sum=$(sed -n '/^Probes: /{s/^Probes: //p;q}' "$TIER_LOG" 2>/dev/null || true)
+          if printf '%s\n' "$_tt_sum" > "$TIER_TOKEN.tmp.$$" 2>/dev/null; then
+            mv -f "$TIER_TOKEN.tmp.$$" "$TIER_TOKEN" 2>/dev/null || rm -f "$TIER_TOKEN.tmp.$$"
+          fi
+        fi
+      fi
+
+      if [ "$TIER_RC" -ne 0 ]; then
+        if [ "$RED_COMMIT" -eq 1 ]; then
+          # ---- 8d. ATTRIBUTION -------------------------------------------------
+          # A TDD-RED commit is red BECAUSE OF ITS OWN NEW ASSERTION. So the opt-out
+          # is honoured exactly when every probe in the `red:` roster is a probe
+          # file THIS commit stages. Anything else is someone else's red.
+          #
+          # This replaces the brief's proposed "run the tier against a git archive
+          # HEAD export" oracle, which was measured on 2026-08-23 against a live
+          # tree that is green and does not work:
+          #     git archive HEAD                    -> 4 false reds
+          #     git worktree add --detach           -> VETOED by the XR-29 guard
+          #     git clone --shared                  -> 2 false reds
+          #     git clone --shared + install-hooks  -> 1 false red, IRREDUCIBLE
+          # The irreducible one is probe-v1-1-1-gate.sh, which is in this very tier
+          # and shells out to verify-hooks.sh, which asserts that ~/.claude/hooks/*
+          # resolve into this repo's absolute path. No copy of the repo anywhere
+          # else can satisfy it. Every reconstruction has a false-red floor, and a
+          # gate that false-reds refuses LEGITIMATE RED halves — which pushes
+          # people to --no-verify, wider and equally untraceable. Attribution needs
+          # no reconstruction: it reads the roster of the run that just happened.
+          #
+          # Companion assertions: tests/probes/probe-red-commit-attribution.sh.
+          RED_NAMES=$(sed -n 's/^  red: //p' "$TIER_LOG" || true)
+          rm -f "$TIER_LOG"
+
+          if [ -z "$RED_NAMES" ]; then
+            echo "" >&2
+            echo "BLOCKED: DHX_RED_COMMIT=1 refused — the tier failed without naming any probe." >&2
+            echo "  Nothing can be attributed to this commit, so the opt-out cannot apply." >&2
+            echo "  Read the tier output above; this is a runner-level failure, not a red probe." >&2
+            echo "" >&2
+            exit 1
+          fi
+
+          UNATTRIBUTED=""
+          for _rn in $RED_NAMES; do
+            if grep -qxF "tests/probes/$_rn" <<<"$STAGED_ALL"; then continue; fi
+            UNATTRIBUTED="$UNATTRIBUTED $_rn"
+          done
+
+          if [ -n "$UNATTRIBUTED" ]; then
+            echo "" >&2
+            echo "BLOCKED: DHX_RED_COMMIT=1 refused — the tier is red on probe(s) this commit does not touch." >&2
+            echo "" >&2
+            for _rn in $UNATTRIBUTED; do echo "  unattributed red: $_rn" >&2; done
+            echo "" >&2
+            echo "  A TDD-RED commit is red because of its OWN new assertion. These reds are" >&2
+            echo "  inherited, so this commit cannot be the RED half of a pair — it would be" >&2
+            echo "  committing past a red someone else left. That is exactly how a dead" >&2
+            echo "  production guard stayed hidden for four days (24afeee, 2026-08-23)." >&2
+            echo "" >&2
+            echo "  Diagnose them:" >&2
+            for _rn in $UNATTRIBUTED; do echo "    bash tests/probes/$_rn" >&2; done
+            echo "" >&2
+            exit 1
+          fi
+
+          echo "DHX_RED_COMMIT=1 honoured — every red probe is staged in this commit."
+          for _rn in $RED_NAMES; do echo "  attributed red: $_rn"; done
+          echo "  Pair this with a GREEN commit that closes it."
+
+          # ---- 8d. ROSTER HANDOFF to the commit-msg trailer -------------------
+          # "Pair this with a GREEN commit" was, until 2026-08-23, advice with
+          # nothing behind it. Check #8e now enforces it — but #8e needs to know
+          # WHICH probes were red, and re-running the whole tier to find out costs
+          # ~4 min on every commit, which is the kind of tax that pushes people to
+          # --no-verify. So the roster is recorded in history, in a DHX-Red-Probes:
+          # trailer, and #8e re-checks only those probes (seconds).
+          #
+          # commit-msg is a SEPARATE process and cannot see $RED_NAMES, but it is
+          # the only hook that can write the message (git's order: pre-commit ->
+          # prepare-commit-msg -> commit-msg). The handoff is a file under the git
+          # dir, stamped with the sha this roster was measured against. The stamp
+          # is the load-bearing half: pre-commit can run and commit-msg never
+          # follow (an abandoned editor, a failed later check), and an unstamped
+          # leftover would then attach a stale roster to an unrelated commit days
+          # later. commit-msg refuses any drop whose stamp is not the current HEAD.
+          _rd_pending="$(git rev-parse --git-dir 2>/dev/null || echo .git)/dhx-red-probes.pending"
           {
-            git config --list 2>/dev/null
-            for _hd in "$(git rev-parse --git-path hooks 2>/dev/null)" "$(git rev-parse --git-common-dir 2>/dev/null)/hooks"; do
-              [ -d "$_hd" ] || continue
-              find "$_hd" -maxdepth 1 -type f -print0 2>/dev/null | sort -z | xargs -0 sha1sum 2>/dev/null
-            done
-          } | sha1sum | cut -d' ' -f1
-        )
-        _tt_key=$(printf '%s %s %s %s' "$_tt_head" "$_tt_cand" "$_tt_snap" "$_tt_meta" | sha1sum | cut -d' ' -f1)
-        if [ -n "$_tt_key" ]; then
-          mkdir -p "$_tt_dir" 2>/dev/null || true
-          find "$_tt_dir" -maxdepth 1 -type f -mmin "+$(( (TIER_TTL + 59) / 60 ))" -delete 2>/dev/null || true
-          TIER_TOKEN="$_tt_dir/$_tt_key"
-          [ -f "$TIER_TOKEN" ] && TIER_HIT=1
-        fi
-      fi
-    fi
-
-    if [ "$TIER_HIT" -eq 1 ]; then
-      _tt_prev=$(head -c 120 "$TIER_TOKEN" 2>/dev/null | tr -d '\n' || true)
-      _tt_when=$(date -r "$TIER_TOKEN" '+%H:%M:%S' 2>/dev/null || echo '?')
-      echo "hermetic probe tier: GREEN for this exact candidate + worktree (${_tt_snap:0:8}) at ${_tt_when}${_tt_prev:+ — $_tt_prev}; identical rerun, not re-run. Set DHX_PROBE_TIER_TTL=0 to force."
-      TIER_LOG=$(mktemp)
-      TIER_RC=0
-    else
-      echo "Running hermetic probe tier (dhx/*.js or tests/probes/* staged)..."
-      TIER_LOG=$(mktemp)
-      set +e
-      bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes --filter LIVE_RUNTIME=no --filter HERMETIC_TIER=yes 2>&1 | tee "$TIER_LOG"
-      TIER_RC=${PIPESTATUS[0]}
-      set -e
-      # Write-after-emit: the token lands only once the run's output is out and
-      # the verdict is GREEN. A red writes nothing, so a red never gets reused.
-      if [ "$TIER_RC" -eq 0 ] && [ -n "$TIER_TOKEN" ]; then
-        _tt_sum=$(sed -n '/^Probes: /{s/^Probes: //p;q}' "$TIER_LOG" 2>/dev/null || true)
-        if printf '%s\n' "$_tt_sum" > "$TIER_TOKEN.tmp.$$" 2>/dev/null; then
-          mv -f "$TIER_TOKEN.tmp.$$" "$TIER_TOKEN" 2>/dev/null || rm -f "$TIER_TOKEN.tmp.$$"
-        fi
-      fi
-    fi
-
-    if [ "$TIER_RC" -ne 0 ]; then
-      if [ "$RED_COMMIT" -eq 1 ]; then
-        # ---- 8d. ATTRIBUTION -------------------------------------------------
-        # A TDD-RED commit is red BECAUSE OF ITS OWN NEW ASSERTION. So the opt-out
-        # is honoured exactly when every probe in the `red:` roster is a probe
-        # file THIS commit stages. Anything else is someone else's red.
-        #
-        # This replaces the brief's proposed "run the tier against a git archive
-        # HEAD export" oracle, which was measured on 2026-08-23 against a live
-        # tree that is green and does not work:
-        #     git archive HEAD                    -> 4 false reds
-        #     git worktree add --detach           -> VETOED by the XR-29 guard
-        #     git clone --shared                  -> 2 false reds
-        #     git clone --shared + install-hooks  -> 1 false red, IRREDUCIBLE
-        # The irreducible one is probe-v1-1-1-gate.sh, which is in this very tier
-        # and shells out to verify-hooks.sh, which asserts that ~/.claude/hooks/*
-        # resolve into this repo's absolute path. No copy of the repo anywhere
-        # else can satisfy it. Every reconstruction has a false-red floor, and a
-        # gate that false-reds refuses LEGITIMATE RED halves — which pushes
-        # people to --no-verify, wider and equally untraceable. Attribution needs
-        # no reconstruction: it reads the roster of the run that just happened.
-        #
-        # Companion assertions: tests/probes/probe-red-commit-attribution.sh.
-        RED_NAMES=$(sed -n 's/^  red: //p' "$TIER_LOG" || true)
-        rm -f "$TIER_LOG"
-
-        if [ -z "$RED_NAMES" ]; then
-          echo "" >&2
-          echo "BLOCKED: DHX_RED_COMMIT=1 refused — the tier failed without naming any probe." >&2
-          echo "  Nothing can be attributed to this commit, so the opt-out cannot apply." >&2
-          echo "  Read the tier output above; this is a runner-level failure, not a red probe." >&2
-          echo "" >&2
+            git rev-parse HEAD 2>/dev/null || echo "none"
+            for _rn in $RED_NAMES; do echo "$_rn"; done
+          } > "$_rd_pending" 2>/dev/null && RD_WROTE=1 || true
+        else
+          rm -f "$TIER_LOG"
+          echo "FAILED: hermetic probe tier"
           exit 1
         fi
-
-        UNATTRIBUTED=""
-        for _rn in $RED_NAMES; do
-          if grep -qxF "tests/probes/$_rn" <<<"$STAGED_ALL"; then continue; fi
-          UNATTRIBUTED="$UNATTRIBUTED $_rn"
-        done
-
-        if [ -n "$UNATTRIBUTED" ]; then
-          echo "" >&2
-          echo "BLOCKED: DHX_RED_COMMIT=1 refused — the tier is red on probe(s) this commit does not touch." >&2
-          echo "" >&2
-          for _rn in $UNATTRIBUTED; do echo "  unattributed red: $_rn" >&2; done
-          echo "" >&2
-          echo "  A TDD-RED commit is red because of its OWN new assertion. These reds are" >&2
-          echo "  inherited, so this commit cannot be the RED half of a pair — it would be" >&2
-          echo "  committing past a red someone else left. That is exactly how a dead" >&2
-          echo "  production guard stayed hidden for four days (24afeee, 2026-08-23)." >&2
-          echo "" >&2
-          echo "  Diagnose them:" >&2
-          for _rn in $UNATTRIBUTED; do echo "    bash tests/probes/$_rn" >&2; done
-          echo "" >&2
-          exit 1
-        fi
-
-        echo "DHX_RED_COMMIT=1 honoured — every red probe is staged in this commit."
-        for _rn in $RED_NAMES; do echo "  attributed red: $_rn"; done
-        echo "  Pair this with a GREEN commit that closes it."
-
-        # ---- 8d. ROSTER HANDOFF to the commit-msg trailer -------------------
-        # "Pair this with a GREEN commit" was, until 2026-08-23, advice with
-        # nothing behind it. Check #8e now enforces it — but #8e needs to know
-        # WHICH probes were red, and re-running the whole tier to find out costs
-        # ~4 min on every commit, which is the kind of tax that pushes people to
-        # --no-verify. So the roster is recorded in history, in a DHX-Red-Probes:
-        # trailer, and #8e re-checks only those probes (seconds).
-        #
-        # commit-msg is a SEPARATE process and cannot see $RED_NAMES, but it is
-        # the only hook that can write the message (git's order: pre-commit ->
-        # prepare-commit-msg -> commit-msg). The handoff is a file under the git
-        # dir, stamped with the sha this roster was measured against. The stamp
-        # is the load-bearing half: pre-commit can run and commit-msg never
-        # follow (an abandoned editor, a failed later check), and an unstamped
-        # leftover would then attach a stale roster to an unrelated commit days
-        # later. commit-msg refuses any drop whose stamp is not the current HEAD.
-        _rd_pending="$(git rev-parse --git-dir 2>/dev/null || echo .git)/dhx-red-probes.pending"
-        {
-          git rev-parse HEAD 2>/dev/null || echo "none"
-          for _rn in $RED_NAMES; do echo "$_rn"; done
-        } > "$_rd_pending" 2>/dev/null && RD_WROTE=1 || true
       else
         rm -f "$TIER_LOG"
-        echo "FAILED: hermetic probe tier"
-        exit 1
+        # Said after 8b, not here: a green hermetic tier does not make the flag
+        # unnecessary when a staged live probe is the red it was set for.
+        [ "$RED_COMMIT" -eq 1 ] && TIER_GREEN_FLAGGED=1
       fi
     else
-      rm -f "$TIER_LOG"
-      # Said after 8b, not here: a green hermetic tier does not make the flag
-      # unnecessary when a staged live probe is the red it was set for.
-      [ "$RED_COMMIT" -eq 1 ] && TIER_GREEN_FLAGGED=1
+      [ "$RED_COMMIT" -eq 1 ] && TIER_GREEN_FLAGGED=2
     fi
 
     # ---- 8b. Live probes whose own subject is staged ---------------------
@@ -2027,10 +2046,11 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
     # name joins 8d's roster, so 8e enforces the GREEN pair with no change of its
     # own (its re-run filters SAFE_FOR_LIVE only, never LIVE_RUNTIME).
     # Companion assertions: tests/probes/probe-red-commit-attribution.sh cases
-    # 12-17, tests/probes/probe-red-debt-pairing.sh D4.
+    # 12-17, tests/probes/probe-red-debt-pairing.sh D4. LIVE_PROBES and
+    # STAGED_ALL are computed above check #8, where 8b's own arming reads them
+    # (cases 21-26).
     LIVE_HONOURED=""
     LIVE_REFUSED=()
-    LIVE_PROBES=$(grep -lE '^(# |// )LIVE_RUNTIME: yes\b' tests/probes/probe-*.js tests/probes/probe-*.sh 2>/dev/null || true)
     for lp in $LIVE_PROBES; do
       subjects=$(sed -nE 's|^(# \|// )LIVE_SUBJECT:[[:space:]]*(.*)$|\2|p' "$lp" || true)
       hit=""
@@ -2116,6 +2136,8 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
       fi
     elif [ "$TIER_GREEN_FLAGGED" -eq 1 ]; then
       echo "DHX_RED_COMMIT=1 was unnecessary — the tier is green. Nothing was skipped."
+    elif [ "$TIER_GREEN_FLAGGED" -eq 2 ]; then
+      echo "DHX_RED_COMMIT=1 was unnecessary — every staged live probe is green. Nothing was skipped."
     fi
 
     # ---- 8c. Live-tier freshness against the installed gsd-core ----------
@@ -2125,9 +2147,13 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
     # records the RUN, not the verdict (see run-probes.sh --stamp), so a slow
     # live red never deadlocks the repo — it only holds commits that stage the
     # failing probe's own subject, via 8b.
+    #
+    # Only on check #8's own arming (operator ruling 2026-10-30): a commit that
+    # arms 8b alone is not held by a stale stamp, since 8b runs the staged probe
+    # directly whatever the stamp says.
     LIVE_VER_FILE="$HOME/.claude/gsd-core/VERSION"
     STAMP_FILE="tests/probes/.results/live-tier/status.json"
-    if [ -r "$LIVE_VER_FILE" ]; then
+    if [ -n "$PROBE_TRIGGER" ] && [ -r "$LIVE_VER_FILE" ]; then
       live_ver=$(tr -d '[:space:]' < "$LIVE_VER_FILE")
       stamped=""
       stamp_failing=""
