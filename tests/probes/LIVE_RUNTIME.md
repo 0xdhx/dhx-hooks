@@ -65,10 +65,11 @@ un-skippable with a version stamp rather than with a blast radius.
 > and rejected.
 
 `LIVE_SUBJECT` declares the repo files whose staging should make the probe gate a
-commit. Staging the probe or any of them arms check 8b on its own, wherever the
-file lives (2026-10-30; before then only `dhx/*.js` and `tests/probes/*` did); such a
-commit runs the live probe without the hermetic tier or the live-tier freshness
-check. An empty `LIVE_SUBJECT` is meaningful, not an omission: it marks a probe
+commit. Staging any of them arms check 8b wherever the file lives (2026-10-30;
+before then only `dhx/*.js` and `tests/probes/*` did). A commit that stages such a
+subject and nothing under `dhx/*.js` or `tests/probes/*` runs the live probe without
+the hermetic tier or the live-tier freshness check; staging the probe file itself,
+which lives under `tests/probes/`, still arms both. An empty `LIVE_SUBJECT` is meaningful, not an omission: it marks a probe
 whose red is cleared by a **live-state action**, never by a repo edit, so no commit
 should ever be held for it.
 
