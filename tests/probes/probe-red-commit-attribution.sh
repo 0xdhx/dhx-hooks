@@ -307,6 +307,39 @@ assert "18: red probe whose LIVE_SUBJECT is itself -> REFUSED under the flag" \
 assert "18: names it as a subject-staged unattributed red" \
   "$(grep -q 'unattributed red: probe-fixture-self.sh (subject staged)' < <(printf '%s' "$OUT18") && echo true || echo false)"
 
+# ---- CASE 19: a red live probe check 8e could not re-check -> refused --------
+# 8e re-runs a rostered name with --filter SAFE_FOR_LIVE=yes, so honouring a
+# probe tagged otherwise would land a RED whose GREEN pair nothing enforces.
+# Found by the close review of this change (round 2, 2026-10-30).
+live_sandbox T19
+printf '#!/bin/bash\n# SAFE_FOR_LIVE: no\n# LIVE_RUNTIME: yes\n# LIVE_SUBJECT: dhx/fixture-subject.js\nexit 1\n' \
+  > "$T19/tests/probes/probe-fixture-unsafe.sh"
+chmod +x "$T19/tests/probes/probe-fixture-unsafe.sh"
+git -C "$T19" add -f tests/probes/probe-fixture-unsafe.sh >/dev/null 2>&1
+H19=$(git -C "$T19" rev-parse HEAD)
+OUT19=$(cd "$T19" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="unsafe live red half" \
+         git commit -q -m "test(fixture): unsafe live red" 2>&1); RC19=$?
+assert "19: red live probe not SAFE_FOR_LIVE: yes -> REFUSED under the flag" \
+  "$([[ "$RC19" -ne 0 ]] && [ "$(git -C "$T19" rev-parse HEAD)" = "$H19" ] && echo true || echo false)"
+assert "19: the refusal names the 8e leg" \
+  "$(grep -q 'unattributed red: probe-fixture-unsafe.sh (not SAFE_FOR_LIVE: yes, so check 8e could not re-check it)' < <(printf '%s' "$OUT19") && echo true || echo false)"
+
+# ---- CASE 20: a subject that LOOKS like a trailer still gets a parsed roster --
+# "test: live red" matches a trailer's shape, but git never parses a lone
+# subject as a trailer block; commit-msg must still separate the trailers from
+# it. Found by the close review of this change (round 2, 2026-10-30).
+live_sandbox T20
+write_live_probe "$T20" probe-fixture-live.sh 1 dhx/fixture-subject.js
+git -C "$T20" add -f tests/probes/probe-fixture-live.sh >/dev/null 2>&1
+( cd "$T20" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="live red half" \
+    git commit -q -m "test: live red" ) >/dev/null 2>&1; RC20=$?
+assert "20: a trailer-shaped subject still lands" \
+  "$([[ "$RC20" -eq 0 ]] && echo true || echo false)"
+assert "20: and git parses its DHX-Red-Probes trailer" \
+  "$([ "$(roster_of "$T20")" = "probe-fixture-live.sh" ] && echo true || echo false)"
+assert "20: and its DHX-Red-Commit trailer" \
+  "$([ "$(git -C "$T20" log -1 --format='%(trailers:key=DHX-Red-Commit,valueonly)' | head -1)" = "live red half" ] && echo true || echo false)"
+
 echo
 echo "=== commit-msg: the bypass leaves a trace in history ==="
 

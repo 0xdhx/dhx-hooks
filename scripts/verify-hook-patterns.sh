@@ -2057,6 +2057,11 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
         if grep -qxF -- "$_s" <<<"$STAGED_ALL"; then _lp_subj="$_lp_subj $_s"; fi
       done
       [ -n "$_lp_subj" ] && _lp_legs="${_lp_legs:+$_lp_legs; }subject staged"
+      # 8e re-checks a rostered name with --filter SAFE_FOR_LIVE=yes, so a probe
+      # tagged otherwise would land red with a GREEN pair nothing can enforce
+      # (close review round 2, 2026-10-30). Refuse it rather than roster it.
+      grep -qE '^(# |// )SAFE_FOR_LIVE: yes\b' "$lp" \
+        || _lp_legs="${_lp_legs:+$_lp_legs; }not SAFE_FOR_LIVE: yes, so check 8e could not re-check it"
       if [ -z "$_lp_legs" ]; then
         LIVE_HONOURED="$LIVE_HONOURED $(basename "$lp")"
         continue
@@ -2078,6 +2083,8 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
       echo "  With the subject staged this is the fix commit, and a fix commit must be" >&2
       echo "  green; without the probe file staged the red is inherited, not authored." >&2
       echo "  Split the commit (probe first, subject second), or make the probe green." >&2
+      echo "  A probe check 8e cannot re-run (not SAFE_FOR_LIVE: yes) is never honoured:" >&2
+      echo "  its GREEN pair would be unenforceable." >&2
       echo "" >&2
       echo "  Diagnose:" >&2
       for _lr in "${LIVE_REFUSED[@]}"; do
@@ -2216,6 +2223,31 @@ if [ -n "$_rd_log" ] && [ -x "scripts/run-probes.sh" ]; then
   if [ -n "$_rd_precontract" ]; then
     echo "NOTE: RED commit(s) with no DHX-Red-Probes: roster —$_rd_precontract" >&2
     echo "  Predate the 2026-08-23 trailer contract; their debt cannot be re-checked." >&2
+  fi
+
+  # A rostered probe the re-run below would filter out (not SAFE_FOR_LIVE: yes)
+  # is debt 8e cannot measure. Say so by name; never let the filter turn it
+  # into silence (close review round 2, 2026-10-30). 8b refuses to roster one,
+  # so this reaches only a hand-written DHX-Red-Probes trailer.
+  _rd_unverifiable=""
+  _rd_check=""
+  for _pn in $_rd_names; do
+    if grep -qE '^(# |// )SAFE_FOR_LIVE: yes\b' "tests/probes/$_pn" 2>/dev/null; then
+      _rd_check="$_rd_check $_pn"
+    else
+      _rd_unverifiable="$_rd_unverifiable $_pn"
+    fi
+  done
+  _rd_names=$_rd_check
+  if [ -n "${_rd_unverifiable// /}" ]; then
+    echo "" >&2
+    echo "WARNING: a DHX_RED_COMMIT roster names probe(s) check 8e cannot re-run." >&2
+    for _pn in $_rd_unverifiable; do
+      echo "  unverifiable debt: $_pn (not SAFE_FOR_LIVE: yes; red commit ${_rd_sha[$_pn]:0:8})" >&2
+    done
+    echo "  Its GREEN pair cannot be checked here. Run it where it is safe to, and" >&2
+    echo "  land the fix or revert the RED commit." >&2
+    echo "" >&2
   fi
 
   if [ -n "${_rd_names// /}" ]; then

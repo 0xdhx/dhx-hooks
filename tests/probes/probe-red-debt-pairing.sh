@@ -256,6 +256,21 @@ MSG_B3="$TB3/msg3.txt"; printf 'chore: ordinary\n' > "$MSG_B3"
 assert "B3: without DHX_RED_COMMIT=1 the hook writes nothing at all" \
   "$(grep -q 'DHX-Red' "$MSG_B3" && echo false || echo true)"
 
+# ---- B4: a subject that LOOKS like a trailer is not a trailer block ----------
+# "test: x" matches a trailer's shape; git never parses a lone subject as one,
+# so the appended trailers need a blank line before them or they are lost.
+# Close review round 2 of the 8b change, 2026-10-30.
+sandbox TB4
+HEAD_B4=$(git -C "$TB4" rev-parse HEAD)
+printf '%s\nprobe-a.sh\n' "$HEAD_B4" > "$TB4/.git/dhx-red-probes.pending"
+MSG_B4="$TB4/msg4.txt"; printf 'test: x\n' > "$MSG_B4"
+( cd "$TB4" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="why" bash scripts/hooks/commit-msg "$MSG_B4" ) >/dev/null 2>&1
+B4_PARSED=$(git -C "$TB4" interpret-trailers --parse < "$MSG_B4")
+assert "B4: git parses the roster trailer under a trailer-shaped subject" \
+  "$(grep -qx 'DHX-Red-Probes: probe-a.sh' <<<"$B4_PARSED" && echo true || echo false)"
+assert "B4: and the reason trailer, in the same block" \
+  "$(grep -qx 'DHX-Red-Commit: why' <<<"$B4_PARSED" && echo true || echo false)"
+
 echo
 echo "=== run-probes.sh --only (what makes #8e cheap) ==="
 
@@ -367,6 +382,22 @@ assert "D4: the live RED commit lands with the live probe in its roster" \
 run_gate "$TD4"
 assert "D4: #8e re-runs the rostered LIVE probe and reports the unpaired debt" \
   "$(grep -q 'still red: probe-fixture-live.sh' <<<"$GOUT" && echo true || echo false)"
+
+# ---- D5: a rostered probe #8e cannot re-run is reported, never skipped --------
+# #8e re-runs with --filter SAFE_FOR_LIVE=yes, which used to drop a probe tagged
+# otherwise and report nothing. 8b no longer rosters one; a hand-written trailer
+# still can. Close review round 2 of the 8b change, 2026-10-30.
+sandbox TD5
+printf '#!/bin/bash\n# SAFE_FOR_LIVE: no\n# LIVE_RUNTIME: yes\nexit 1\n' > "$TD5/tests/probes/probe-fixture-unsafe.sh"
+chmod +x "$TD5/tests/probes/probe-fixture-unsafe.sh"
+git -C "$TD5" add -f tests/probes/probe-fixture-unsafe.sh >/dev/null 2>&1
+git -C "$TD5" commit -q --no-verify -m "add fixture" >/dev/null 2>&1
+red_commit "$TD5" 1 "probe-fixture-unsafe.sh" "hand-written roster"
+run_gate "$TD5"
+assert "D5: #8e names the rostered probe it cannot re-run" \
+  "$(grep -q 'unverifiable debt: probe-fixture-unsafe.sh' <<<"$GOUT" && echo true || echo false)"
+assert "D5: and does not claim it is still red, which it did not measure" \
+  "$(grep -q 'still red: probe-fixture-unsafe.sh' <<<"$GOUT" && echo false || echo true)"
 
 echo
 echo "$PASS passed, $FAIL failed"
