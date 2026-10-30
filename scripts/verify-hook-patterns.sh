@@ -56,8 +56,9 @@ set -euo pipefail
 #           and tests/probes/* and nothing else never reaches it (5 of 8 live
 #           probes declare such subjects, measured 2026-10-30). Under
 #           DHX_RED_COMMIT=1 (2026-10-30) a red is honoured only when the
-#           probe FILE is staged and none of its LIVE_SUBJECT files are; the
-#           name joins 8d's roster, so 8e owes it a GREEN like any other.
+#           probe FILE is staged, none of its LIVE_SUBJECT files are (its own
+#           path counts as one), and it is SAFE_FOR_LIVE: yes so 8e can re-run
+#           it; the name joins 8d's roster, so 8e owes it a GREEN like any other.
 #        8c LIVE-TIER FRESHNESS — blocks if the installed gsd-core VERSION
 #           differs from the version the live tier last RAN against. The
 #           fix is one command, printed in the message.
