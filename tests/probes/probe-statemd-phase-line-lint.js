@@ -44,8 +44,13 @@
 //   either field. Third instance of one pattern: a rung, a scope, or a caller that
 //   no fixture exercises is one no assertion protects. See docs/decisions.md
 //   2026-08-19.
-// Backs docs/decisions.md 2026-06-25 STATE.md phase-line lint row and the
-//   2026-07-31 differential-oracle row.
+//   The 1.19.0 fixtures (2026-10-30) are the fourth instance: upstream began
+//   nulling `ready to execute` as a name, the parser differential stayed green
+//   because no corpus line carried the phrase, and only the 4e text pin went red.
+//   Each new fixture is a parser cell, a verdict check and a write-seam document
+//   at once (operator ruling 2026-10-30: one fixture source, never a side list).
+// Backs docs/decisions.md 2026-06-25 STATE.md phase-line lint row, the
+//   2026-07-31 differential-oracle row and the 2026-10-30 1.19.0 re-mirror row.
 // Run: node tests/probes/probe-statemd-phase-line-lint.js
 // SAFE_FOR_LIVE: yes   (requires the hook module + writes fixtures only under an
 // LIVE_RUNTIME: yes  (section 4h differentials the hook mirror against the LIVE gsd-core write seam; an install can flip it with the repo unchanged)
@@ -194,6 +199,59 @@ const CASES = [
     content: STATE(32, 'curated-name',
       'Phase: XR-32 — real-name (aside text)'),
     warn: true },
+
+  // ---- gsd-core 1.19.0 (#5369): READY TO EXECUTE is never a phase name ----
+  // 1.19.0 added the planned-phase writer's own phrase to the name-nulling filter
+  // (isPlannedPhaseStatusPhrase), in EITHER name position and any case. Every
+  // spelling below is also a §4a parser cell (its Phase line is single-quoted)
+  // and a §4h write-seam document, so one fixture reds at three levels. The
+  // neighbours pin what 1.19.0 did NOT change: `ready to plan` is still harvested
+  // (the precedence vocabulary is broader than the nulling filter, on purpose).
+  { name: 'PASS 1.19.0: dash READY TO EXECUTE is nulled, nothing harvested',
+    content: STATE(3, 'Real Name', 'Phase: 3 — READY TO EXECUTE'),
+    warn: false },
+  { name: 'PASS 1.19.0: lower-case ready to execute is nulled',
+    content: STATE(3, 'Real Name', 'Phase: 3 — ready to execute'),
+    warn: false },
+  { name: 'PASS 1.19.0: title-case Ready To Execute with trailing space is nulled',
+    content: STATE(3, 'Real Name', 'Phase: 3 — Ready To Execute '),
+    warn: false },
+  { name: 'PASS 1.19.0: parenthesised READY TO EXECUTE is nulled',
+    content: STATE(3, 'Real Name', 'Phase: 3 (READY TO EXECUTE)'),
+    warn: false },
+  { name: 'PASS 1.19.0: paren ready to execute behind a lone-caps dash status is nulled',
+    content: STATE(3, 'Real Name', 'Phase: 3 (ready to execute) — DONE'),
+    warn: false },
+  { name: 'WARN 1.19.0 neighbour: ready to plan is still harvested as the name',
+    content: STATE(3, 'Real Name', 'Phase: 3 — ready to plan'),
+    warn: true },
+  { name: 'PASS 1.19.0 neighbour: Executing (title case) was already nulled',
+    content: STATE(4, 'Real Name', 'Phase: 4 — Executing'),
+    warn: false },
+  { name: 'PASS 1.19.0 neighbour: paren name before a lower-case executing tail',
+    content: STATE(3, 'Real Name', 'Phase: 3 (Real Name) — executing'),
+    warn: false },
+  { name: 'PASS 1.19.0 neighbour: paren name before READY TO EXECUTE',
+    content: STATE(3, 'Real Name', 'Phase: 3 (Real Name) — READY TO EXECUTE'),
+    warn: false },
+  { name: 'WARN 1.19.0: a curated name that IS the phrase cannot survive any shape',
+    content: STATE(3, 'Ready to execute', 'Phase: 3 (Other Name) — EXECUTING'),
+    warn: true },
+
+  // ---- Dash phase ids (milestone-prefixed convention, #5626) are EXCLUDED ----
+  // The lint mirrors the write seam's DEFAULT convention, whose phase token is
+  // dotted-only, so `3-01` and `3-02` both normalise to `3`. Unexcluded, an
+  // unequal pair is a legitimate transition the lint would read as aligned and
+  // false-warn on (reproduced by the 2026-10-30 pre-steer pass). Operator ruling
+  // 2026-10-30: stay silent whenever any phase id read carries a `-NN` segment.
+  // No sibling project sets phase_id_convention (0 of 24 configs, measured
+  // 2026-10-30), so this costs nothing today; see the lint header.
+  { name: 'PASS dash id: unequal milestone-prefixed ids are a transition, not a clobber',
+    content: STATE('3-01', 'Real Name', 'Phase: 3-02 (Other Name) — EXECUTING'),
+    warn: false },
+  { name: 'PASS dash id: equal milestone-prefixed ids are excluded too',
+    content: STATE('3-01', 'Real Name', 'Phase: 3-01 (Other Name) — EXECUTING'),
+    warn: false },
 
   // ---- PASS — frontmatter name absent / null ----
   { name: 'PASS frontmatter current_phase_name: null + bold no-number prose (alembic)',
@@ -591,6 +649,14 @@ if (!fs.existsSync(GSD_LIB)) {
     // HARVEST, not a shrunken corpus.
     differential('parsePhaseFromProse', phaseLines, 15,
       (e) => [h.parseProsePhaseField(e.value), PI.parsePhaseFromProse(e.value)]);
+    // The same corpus under the milestone-prefixed convention (#5626, 1.19.0).
+    // The lint never CALLS that branch (dash ids are excluded, see the dash-id
+    // fixtures), but the mirror copies it verbatim so the next re-copy is a pure
+    // diff — and a copied branch no assertion runs is the drift this section
+    // exists to catch. The dash-id fixtures are what make it non-vacuous.
+    differential('parsePhaseFromProse[milestone-prefixed]', phaseLines, 15,
+      (e) => [h.parseProsePhaseField(e.value, 'milestone-prefixed'),
+        PI.parsePhaseFromProse(e.value, 'milestone-prefixed')]);
 
     // ── 4b. stateExtractField — bold → plain → pipe-table precedence chain ────
     // Covers what three retired pins covered, including the leg that had no
@@ -721,9 +787,12 @@ if (!fs.existsSync(GSD_LIB)) {
     // there, every check above stays green — phase-id.cjs would still agree
     // with the hook — while the module that actually reads STATE.md drifts.
     // Text-matching is the only instrument left for this one leg.
+    // Re-pinned 2026-10-30 for gsd-core 1.19.0 (#5626), which threads the phase-id
+    // convention through the wrapper: the one-argument line it replaced is what
+    // turned this red on the 1.18.0 → 1.19.0 bump, as designed.
     const stateSrc = fs.existsSync(path.join(GSD_LIB, 'state.cjs'))
       ? fs.readFileSync(path.join(GSD_LIB, 'state.cjs'), 'utf8') : null;
-    ok(stateSrc !== null && stateSrc.includes('return parsePhaseFromProse(value);'),
+    ok(stateSrc !== null && stateSrc.includes('return parsePhaseFromProse(value, convention);'),
       'state.cjs still DELEGATES to the canonical parser (unexported — no differential reaches this)');
 
     // ── 4f. matchCurrentPositionSection — the section scope (#2956) ───────────
@@ -787,6 +856,13 @@ if (!fs.existsSync(GSD_LIB)) {
     ok(ORACLE_DOCS.length >= 20,
       `write-seam oracle corpus is non-vacuous (${ORACLE_DOCS.length} >= 20)`);
 
+    // Asserted, not assumed: a missing export would otherwise throw out of the loop
+    // below and turn a behavioural red into a crash. The fallback keeps the loop
+    // running so the dash-id documents still diverge by name.
+    ok(typeof h.carriesDashPhaseId === 'function',
+      'hook exports carriesDashPhaseId (the dash-id exclusion the oracle expects)');
+    if (typeof h.carriesDashPhaseId !== 'function') h.carriesDashPhaseId = () => false;
+
     let oracleDiverge = 0;
     let oracleRan = 0;
     for (const doc of ORACLE_DOCS) {
@@ -811,7 +887,11 @@ if (!fs.existsSync(GSD_LIB)) {
       const fmPhaseTok = h.normalizePhaseToken(h.extractFrontmatterScalar(doc, 'current_phase'));
       const wroteTok = h.normalizePhaseToken(rebuiltPhase == null ? null : String(rebuiltPhase));
       const wroteName = rebuiltName == null ? null : String(rebuiltName);
+      // The dash-id exclusion (operator ruling 2026-10-30) is a second deliberate
+      // divergence: upstream's default-convention rebuild still writes a name
+      // there, and the lint stays silent by contract.
       const expectWarn = h.phasesAligned(wroteTok, fmPhaseTok)
+        && !h.carriesDashPhaseId(doc)
         && h.isPresentName(curatedRaw)
         && !!wroteName
         && wroteName.trim() !== curatedRaw.trim();

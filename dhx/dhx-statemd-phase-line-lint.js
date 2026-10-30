@@ -30,14 +30,19 @@
 // equals the frontmatter `current_phase`. A lint that fired on the forward
 // transition would train the operator to ignore it — worse than no lint.
 //
-// MIRROR PROVENANCE (last re-verified against gsd-core 1.16.0, 2026-10-06 —
+// MIRROR PROVENANCE (last re-verified against gsd-core 1.19.0, 2026-10-30 —
 // re-verify on gsd-core bumps). Resolve every entry by SYMBOL, never by line
 // number: these modules are build artifacts compiled from src/*.cts and replaced
 // wholesale on every install, so a line cite here is stale the moment it is
 // written. `grep -n '<symbol>' <file>` is the resolution step.
 //   parsePhaseFromProse   @ ~/.claude/gsd-core/bin/lib/phase-id.cjs (canonical,
 //                           #2121/#2125; state.cjs's own parseProsePhaseField is
-//                           a one-line delegation to it)
+//                           a one-line delegation to it, two-argument since
+//                           1.19.0: `return parsePhaseFromProse(value, convention);`)
+//   isPlannedPhaseStatusPhrase @ ~/.claude/gsd-core/bin/lib/phase-id.cjs (NEW in
+//                           1.19.0, #5369 — the name filter's fourth phrase)
+//   PHASE_PROSE_RE, PHASE_PROSE_MILESTONE_PREFIXED_RE @ phase-id.cjs (1.19.0,
+//                           #5626 — the convention-selected phase-id regexes)
 //   stateExtractField     @ ~/.claude/gsd-core/bin/lib/state-document.cjs
 //   locateFrontmatterFence @ ~/.claude/gsd-core/bin/lib/frontmatter-fence.cjs
 //                           (NEW in 1.16.0 — the one owner of where a frontmatter
@@ -77,10 +82,24 @@
 // CHANNEL (dual, per HP-038/HP-039): stderr (human, terminal) + stdout JSON
 // {hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext}} (Claude
 // inline as <system-reminder>). Same text on both. Silent on every non-warn path.
+//
+// The 1.19.0 re-mirror's choices — exclude dash phase ids, one fixture source in
+// the probe, record the dropped-name trace rather than track it — were ruled at
+// the steer point this release records:
+/*
+presteer-evidence: reports/2026-10-30-presteer-statemd-lint-1-19-0-evidence/presteer-release-1.json
+*/
 
 'use strict';
 
 // ── MIRROR: gsd-core parsePhaseFromProse (phase-id.cjs) — VERBATIM ────────────
+// Re-harvested 2026-10-30 for gsd-core 1.19.0: the name filter gained the
+// planned-phase writer's own phrase (`ready to execute`, #5369, via
+// isPlannedPhaseStatusPhrase), and the function gained a `convention` argument
+// whose `milestone-prefixed` value lets the phase id carry one `-NN` segment
+// (#5626). The lint never passes a convention — it mirrors the write seam's
+// default and EXCLUDES dash ids instead (carriesDashPhaseId, below) — but the
+// branch is copied so the next re-harvest stays a pure diff; probe §4a runs it.
 // Re-harvested 2026-07-31 for gsd-core 1.9.1 (#2736). The precedence INVERTED:
 // it was paren-over-dash, it is now status-keyword-aware dash-over-paren — the
 // em-dash name wins unless it reads as a status annotation (STATUSY_TAIL_RE, a
@@ -100,13 +119,25 @@
 // escapes both STATUSY_TAIL_RE and the lone-ALL-CAPS rule and is harvested as
 // the name. Measured 2026-07-31: 11 of 17 corpus phase-lines changed meaning
 // across this bump. Any fixture expectation predating it is stale by default.
-function parseProsePhaseField(value) {
+// True when `value` is the planned-phase writer's own status phrase
+// (`READY TO EXECUTE`), which can sit in the name position of a `Phase:` line but is
+// never a phase name (#5369). The one owner of that phrase: the prose parser and the
+// planned-phase writers both ask here.
+function isPlannedPhaseStatusPhrase(value) {
+  return typeof value === 'string' && /^ready to execute$/i.test(value.trim());
+}
+// The leading phase id of a prose field. #5626: under `milestone-prefixed` the id is the whole `M-NN`
+// (`3-01`), so the number capture takes one optional `-NN` segment; every other convention (and an absent
+// one) keeps the dotted-only capture, where `3-01` reads as phase `3` exactly as before.
+const PHASE_PROSE_RE = /^\s*(?:Phase\s+)?(?:[A-Z][A-Z0-9_]*-)?(\d+[A-Z]?(?:\.\d+)*)\b/i;
+const PHASE_PROSE_MILESTONE_PREFIXED_RE = /^\s*(?:Phase\s+)?(?:[A-Z][A-Z0-9_]*-)?(\d+(?:-\d+)?[A-Z]?(?:\.\d+)*)\b/i;
+function parseProsePhaseField(value, convention) {
   if (!value)
     return { phase: null, name: null };
   // Coerce defensively so a non-string caller cannot throw on this canonical
   // surface (mirrors the sibling #2121 functions' String(...) handling).
   const str = String(value);
-  const phaseMatch = str.match(/^\s*(?:Phase\s+)?(?:[A-Z][A-Z0-9_]*-)?(\d+[A-Z]?(?:\.\d+)*)\b/i);
+  const phaseMatch = str.match(convention === 'milestone-prefixed' ? PHASE_PROSE_MILESTONE_PREFIXED_RE : PHASE_PROSE_RE);
   // The name-extraction quantifiers are length-bounded so a crafted long
   // unterminated run (many `(` or `—`) in an untrusted STATE.md field value
   // cannot drive O(n^2) regex backtracking (CPU-exhaustion DoS). A real phase
@@ -131,7 +162,9 @@ function parseProsePhaseField(value) {
   // The precedence-decision vocabulary is deliberately broader than the final
   // name-nulling filter below: a dash tail that merely LOOKS like a status
   // annotation should lose to a parenthetical name, without changing which
-  // extracted names are nulled (that set stays the long-standing three).
+  // extracted names are nulled (that set is the long-standing three plus the
+  // planned-phase writer's own `READY TO EXECUTE`, #5369: with no parenthetical
+  // name to prefer it was otherwise harvested as the phase name).
   const STATUS_WORD_RE = /^(?:complete|executing|not started)$/i;
   const STATUSY_TAIL_RE = /^(?:completed?|executing|not started|planning|planned|ready(?:\s+to\s+\S.{0,50})?|done|in progress|blocked|paused|verifying)$/i;
   const dashRaw = dashName?.[1]?.trim() ?? null;
@@ -143,7 +176,7 @@ function parseProsePhaseField(value) {
     // `(Name) — STATUS` shape); with no parenthetical it stays the best guess.
     && !(parenName && /^[A-Z][A-Z0-9_-]*$/.test(dashRaw));
   const rawName = dashIsName ? dashRaw : (parenName?.[1] ?? dashRaw ?? null);
-  const name = rawName && !STATUS_WORD_RE.test(rawName.trim())
+  const name = rawName && !STATUS_WORD_RE.test(rawName.trim()) && !isPlannedPhaseStatusPhrase(rawName)
     ? rawName.trim()
     : null;
   return {
@@ -544,6 +577,34 @@ function isPresentName(name) {
   return t !== '' && !/^(?:null|~)$/i.test(t);
 }
 
+// ── Dash phase ids are EXCLUDED (operator ruling 2026-10-30) ─────────────────
+// gsd-core's `milestone-prefixed` convention (#5626) writes phase ids like `3-01`.
+// This lint mirrors the write seam's DEFAULT convention, whose phase token is
+// dotted-only, and normalizePhaseToken keeps only the leading integer — so `3-01`
+// and `3-02` both read as phase `3`, and a legitimate move from one to the next
+// would pass Gate 1 as "aligned" and false-warn. Full support would mean resolving
+// phase_id_convention per project (a hand copy of resolvePhaseIdConvention, with
+// its workstream fallback) and teaching the normaliser, the alignment check and
+// the advisory the whole id; no sibling project sets the key (0 of 24 configs, 0
+// of 22 STATE.md Phase lines carry such an id, measured 2026-10-30). So the lint
+// goes SILENT whenever any phase id it reads carries a `-NN` segment — missed
+// warnings on such a project, never false ones. Re-open if a project adopts the
+// convention. Exported so probe §4h can encode the same deliberate divergence.
+function carriesDashPhaseId(content) {
+  if (!content)
+    return false;
+  const body = stripFrontmatter(content);
+  const scope = matchCurrentPositionSection(body) ?? body;
+  return [
+    extractFrontmatterScalar(content, 'current_phase'),
+    stateExtractField(body, 'Current Phase'),
+    stateExtractField(scope, 'Phase'),
+  ].some((raw) => {
+    const id = parseProsePhaseField(raw, 'milestone-prefixed').phase;
+    return id !== null && id.includes('-');
+  });
+}
+
 // ── Core lint ─────────────────────────────────────────────────────────────────
 // Returns { shouldWarn, harvested, curated, phase } — shouldWarn true ONLY for a
 // genuine first-paren-≠-current_phase_name mismatch at aligned phase numbers.
@@ -601,9 +662,21 @@ function lintStateMd(content) {
   // that substitution is the false-negative fix above.
   if (!harvestedPhase || !fmPhase || !phasesAligned(harvestedPhase, fmPhase))
     return result;
+  // Gate 1b — dash phase ids are out of scope (see carriesDashPhaseId).
+  if (carriesDashPhaseId(content))
+    return result;
 
   // Gate 2 — a name was actually harvested (reject-guard already applied in
   // parseProsePhaseField), and the frontmatter carries a curated name to clobber.
+  // A NULL harvest stays silent even though upstream's bare rebuild
+  // (syncStateFrontmatter with no sanctioned fallback) then writes no name at all.
+  // Traced 2026-10-30 against 1.19.0, operator-ruled "record and close": every
+  // first-party write path keeps the curated name there — writeStateMd's rebuild
+  // passes sanctionedPermanentEmptyFallback, which restores an existing
+  // current_phase_name when derivation yields none; applyPostSyncPreservation keeps
+  // it whenever the write leaves the `Phase:` line unchanged; cmdStatePlannedPhase,
+  // the writer of `READY TO EXECUTE`, passes the name in as authoritative. A
+  // state-writing path outside those three is untraced, not proven safe.
   if (!harvestedName || !isPresentName(fmNameRaw))
     return result;
 
@@ -638,7 +711,8 @@ function suggestFixLine(result) {
       return `  Fix: ${shape}`;
   }
   // Neither shape survives: the curated name IS one of gsd-core's rejected status
-  // tokens (complete / executing / not started), which the parser nulls outright.
+  // tokens (complete / executing / not started, and since 1.19.0 ready to execute),
+  // which the parser nulls outright.
   // No prose arrangement can carry it — the name itself has to change.
   return `  Fix: "${curated}" collides with gsd-core's reserved status vocabulary and cannot survive any prose shape — rename the phase.`;
 }
@@ -704,6 +778,7 @@ if (require.main === module) {
     extractFrontmatterScalar,
     normalizePhaseToken,
     phasesAligned,
+    carriesDashPhaseId,
     isPresentName,
     lintStateMd,
     buildAdvisory,
