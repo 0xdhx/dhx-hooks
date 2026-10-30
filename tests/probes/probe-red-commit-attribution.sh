@@ -292,6 +292,21 @@ git -C "$T17" add -f tests/probes/probe-fixture-live.sh >/dev/null 2>&1
 assert "17: a stale drop's names never reach the trailer" \
   "$([ "$(roster_of "$T17")" = "probe-fixture-live.sh" ] && echo true || echo false)"
 
+# ---- CASE 18: a probe that names ITSELF as its LIVE_SUBJECT -> refused -------
+# Its own file is one of its declared subjects, so staging it stages a subject:
+# the declaration says it can never be RED-committed. Found by the close review
+# of this change (round 1, 2026-10-30), which landed exactly this commit.
+live_sandbox T18
+write_live_probe "$T18" probe-fixture-self.sh 1 tests/probes/probe-fixture-self.sh
+git -C "$T18" add -f tests/probes/probe-fixture-self.sh >/dev/null 2>&1
+H18=$(git -C "$T18" rev-parse HEAD)
+OUT18=$(cd "$T18" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="self-subject red half" \
+         git commit -q -m "test(fixture): self-subject red" 2>&1); RC18=$?
+assert "18: red probe whose LIVE_SUBJECT is itself -> REFUSED under the flag" \
+  "$([[ "$RC18" -ne 0 ]] && [ "$(git -C "$T18" rev-parse HEAD)" = "$H18" ] && echo true || echo false)"
+assert "18: names it as a subject-staged unattributed red" \
+  "$(grep -q 'unattributed red: probe-fixture-self.sh (subject staged)' < <(printf '%s' "$OUT18") && echo true || echo false)"
+
 echo
 echo "=== commit-msg: the bypass leaves a trace in history ==="
 

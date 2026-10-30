@@ -2050,8 +2050,10 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
       _lp_legs=""
       grep -qxF -- "$lp" <<<"$STAGED_ALL" || _lp_legs="probe file not staged"
       _lp_subj=""
+      # Every declared subject counts, the probe's own path included: a probe
+      # that names itself as its LIVE_SUBJECT can never be RED-committed, which
+      # is what its declaration says (close review round 1, 2026-10-30).
       for _s in $subjects; do
-        [ "$_s" = "$lp" ] && continue
         if grep -qxF -- "$_s" <<<"$STAGED_ALL"; then _lp_subj="$_lp_subj $_s"; fi
       done
       [ -n "$_lp_subj" ] && _lp_legs="${_lp_legs:+$_lp_legs; }subject staged"
