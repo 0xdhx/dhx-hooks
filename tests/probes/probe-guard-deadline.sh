@@ -18,22 +18,31 @@
 #   cold file read before compute stays input (T6);
 #   S — the sampler reads a process's own fault counters, not its children's (a fake /proc);
 #   K — a supervisor killed before its verdict (SIGTERM or SIGKILL, CLI or supervise_fork) takes its
-#   whole watched group down.
+#   whole watched group down;
+#   L — the cut log (2026-10-30): a cut appends exactly one line with the ruled fields and no command
+#   text (CLI and supervise_fork), a finished run appends none, a symlinked directory, file or $HOME and
+#   a directory outside $HOME get nothing, an unwritable directory leaves the verdict and its timing
+#   unchanged, a full log moves to `.1`, and a log write that hangs delays neither entry point's verdict
+#   (L8: the writer is a child nobody waits for, holding no descriptor of the supervisor's). Every other
+#   cell runs with XDG_STATE_HOME outside $HOME, so it never writes the operator's log.
 #
 # Tooth: the pre-ruling candidate (demand = run + run-queue wait over window >= 0.75) reds R5, R6, R8
 #   and T3 (a reaped helper's CPU and queue wait count there) and C1 (its floor was 0.5 s). The CLI
 #   before 2026-10-22, which reset only SIGTERM before its exec, reds both T5 legs. The lib before the
 #   2026-10-29 minor-fault escape reds R11 and R13, and T2 and T6 (its trace carries no fault counts);
-#   a major-fault veto (the round's refuted first V) reds R16 and T6.
+#   a major-fault veto (the round's refuted first V) reds R16 and T6. The lib before the cut log reds
+#   L1, L1i, L6 and L7 (it writes no record); a log that follows symlinks or ignores $HOME reds L3, L3f,
+#   L3h or L4; a log written in the supervisor itself, or by a child still holding its stdout, reds L8.
 #
 # Backs: docs/decisions.md 2026-10-15 "Every Bash guard that runs the extractor fails closed on its own
 #   deadline" row; docs/decisions.md 2026-10-22 "guard_deadline's CLI resets SIGPIPE and SIGXFSZ before
 #   it execs the guarded command"; docs/decisions.md 2026-10-29 "the user-share veto gains a minor-fault
-#   escape"; HP-091.
+#   escape"; docs/decisions.md 2026-10-30 "guard_deadline records every cut"; HP-091.
 # Run:   bash tests/probes/probe-guard-deadline.sh
 #
 # SAFE_FOR_LIVE: yes   (spawns only node / sleep / bash children in their own process group, each
-#                       killed at a 2.0 s cut; writes one trace file under a gated mktemp dir)
+#                       killed at a 2.0 s cut; writes one trace file and the L cells' cut logs under
+#                       a gated mktemp dir; the operator's own cut log is never reached)
 
 set -uo pipefail
 
@@ -47,7 +56,9 @@ fail() { echo "FAIL $1"; FAILED=$((FAILED + 1)); }
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/probe-gd.XXXXXX")
 [[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d"; exit 1; }
-trap 'rm -rf "$T"' EXIT
+trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
+# Outside $HOME, so the cut log's own path rule refuses it: no cell but L writes the operator's log.
+export XDG_STATE_HOME=/nonexistent/probe-guard-deadline
 
 # ── R: the rule, pure ──────────────────────────────────────────────────────
 # Each case: a JSON list of per-process samples, the expected kind. Seconds throughout.
@@ -266,6 +277,127 @@ _kill_cell "K1 cli: a SIGTERMed supervisor leaves nothing of its watched group" 
 _kill_cell "K2 cli: a SIGKILLed supervisor leaves nothing of its watched group" KILL cli
 _kill_cell "K3 supervise_fork: a SIGTERMed supervisor leaves nothing of its watched group" TERM fork
 _kill_cell "K4 supervise_fork: a SIGKILLed supervisor leaves nothing of its watched group" KILL fork
+
+# ── L: the cut log ────────────────────────────────────────────────────────
+# Each cell runs one command under the CLI with HOME (and XDG_STATE_HOME, or none) of its own; the
+# cells run in parallel, a sleeper's cut costs 2.0 s of wall and no CPU.
+LOGN=guard-deadline-cuts.jsonl
+SECRET=4242.0123456789  # in the sleeper's argv: a record that carried command text would show it
+_lcell() {  # name home xdg(-|path) argv… → $T/L.<name>: "rc elapsed"
+  local name=$1 home=$2 xdg=$3 t0 rc; shift 3
+  local xe=(-u XDG_STATE_HOME); [[ $xdg == - ]] || xe=(XDG_STATE_HOME="$xdg")
+  t0=$EPOCHREALTIME
+  env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_TRACE "${xe[@]}" HOME="$home" \
+    DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 8 python3 -B "$LIB" run -- "$@" </dev/null >/dev/null 2>&1
+  rc=$?
+  echo "$rc $(python3 -c "print(round($EPOCHREALTIME - $t0, 3))")" > "$T/L.$name"
+}
+L=$T/L; mkdir -p "$L"/{h1,h1i,h2,h3/real,h3f/.local/state/dhx,h3r,h4,h5/.local/state/dhx,h6/.local/state/dhx,h7}
+ln -s real "$L/h3/link"; ln -s h3r "$L/h3h"
+: > "$L/h3f/target"; ln -s ../../../target "$L/h3f/.local/state/dhx/$LOGN"
+chmod 0500 "$L/h5/.local/state/dhx"
+python3 -c 'import sys; open(sys.argv[1], "w").write(("x" * 1023 + "\n") * 1024)' "$L/h6/.local/state/dhx/$LOGN"
+_lcell L1 "$L/h1" - sleep "$SECRET" &
+_lcell L2 "$L/h2" - true &
+_lcell L3 "$L/h3" "$L/h3/link" sleep 30 &
+_lcell L3f "$L/h3f" - sleep 30 &
+_lcell L3h "$L/h3h" - sleep 30 &
+_lcell L4 "$L/h4" "$T/outside" sleep 30 &
+_lcell L5 "$L/h5" - sleep 30 &
+_lcell L6 "$L/h6" - sleep 30 &
+command -v node >/dev/null 2>&1 && _lcell L1i "$L/h1i" - node "$STUB" &
+# L7 / L8: the supervise_fork entry point, and a writer that hangs 5 s (the walk patched to sleep) under
+# both entry points; the CLI leg runs inside $( ), so a writer still holding its stdout would hold it.
+_lpy() {  # name home mode(fork|hang-fork|hang-cli) → $T/L.<name>: "rc-or-kind elapsed"
+  local t0 out rc
+  t0=$EPOCHREALTIME
+  out=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_TRACE -u XDG_STATE_HOME HOME="$2" \
+    DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 8 python3 -B -I - "$LIB" "$3" 2>/dev/null <<'PY'
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
+gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
+if sys.argv[2].startswith("hang"):
+    gd._cutlog_dir_fd = lambda: time.sleep(5)
+if sys.argv[2].endswith("cli"):
+    sys.exit(gd.main(["run", "--", "sleep", "30"]))
+print(gd.supervise_fork(lambda latch: time.sleep(30)).kind)
+PY
+  )
+  rc=$?
+  echo "${out:-$rc} $(python3 -c "print(round($EPOCHREALTIME - $t0, 3))")" > "$T/L.$1"
+}
+_lpy L7 "$L/h7" fork &
+_lpy L8f "$L/h7" hang-fork &
+_lpy L8c "$L/h7" hang-cli &
+wait
+_lfile() { printf '%s/.local/state/dhx/%s' "$1" "$LOGN"; }
+_lines() { [[ -f $1 ]] && wc -l < "$1" || echo 0; }
+# The writer is asynchronous: wait for each expected record, then a margin before any absence is read.
+for _h in h1 h1i h6 h7; do
+  for ((i = 0; i < 60; i++)); do [[ -s $(_lfile "$L/$_h") ]] && break; sleep 0.05; done
+done
+sleep 0.5
+read -r rc1 el1 < "$T/L.L1"
+f=$(_lfile "$L/h1")
+if [[ $rc1 == 98 && $(_lines "$f") == 1 ]] \
+   && jq -e '(keys == ["cut","guard","load1","outcome","ts","wall","x"]) and .outcome == "stall" and .cut == 2
+             and (.x | keys == ["comm","majflt","minflt","run","stime","utime","wait"]) and .x.comm == "sleep"' "$f" >/dev/null 2>&1 \
+   && [[ $(stat -c %a "$f") == 600 ]] && ! grep -q "$SECRET" "$f"; then
+  ok "L1 log: a stall cut appends exactly one 0600 line with the ruled fields and no command text"
+else
+  fail "L1 log: a stall cut appends exactly one 0600 line with the ruled fields and no command text — rc $rc1, $(_lines "$f") lines, mode $(stat -c %a "$f" 2>/dev/null): $(head -c 400 "$f" 2>/dev/null)"
+fi
+if [[ ! -f $T/L.L1i ]]; then
+  echo "SKIP L1i: no node on PATH"
+else
+  read -r rc el < "$T/L.L1i"; f=$(_lfile "$L/h1i")
+  if [[ $rc == 97 && $(_lines "$f") == 1 ]] && jq -e '.outcome == "input" and .x.run >= 1.5 and (.x.minflt | type) == "number"' "$f" >/dev/null 2>&1; then
+    ok "L1i log: an input cut appends one line carrying the culprit's run and fault counts"
+  else
+    fail "L1i log: an input cut appends one line carrying the culprit's run and fault counts — rc $rc, $(_lines "$f") lines: $(head -c 400 "$f" 2>/dev/null)"
+  fi
+fi
+read -r rc el < "$T/L.L2"
+[[ $rc == 0 && ! -e $(_lfile "$L/h2") ]] && ok "L2 log: a finished run appends nothing" \
+  || fail "L2 log: a finished run appends nothing — rc $rc, $(_lines "$(_lfile "$L/h2")") lines"
+read -r rc el < "$T/L.L3"
+[[ $rc == 98 && -z $(find "$L/h3/real" -mindepth 1 -print -quit) ]] \
+  && ok "L3 log: XDG_STATE_HOME through a symlink under \$HOME writes nothing" \
+  || fail "L3 log: XDG_STATE_HOME through a symlink under \$HOME writes nothing — rc $rc, found: $(find "$L/h3/real" -mindepth 1 | head -3)"
+read -r rc el < "$T/L.L3f"
+[[ $rc == 98 && ! -s $L/h3f/target ]] && ok "L3f log: a symlink in the log file's place is not followed" \
+  || fail "L3f log: a symlink in the log file's place is not followed — rc $rc, target $(wc -c < "$L/h3f/target") bytes"
+read -r rc el < "$T/L.L3h"
+[[ $rc == 98 && -z $(find "$L/h3r" -mindepth 1 -print -quit) ]] && ok "L3h log: a symlinked \$HOME writes nothing" \
+  || fail "L3h log: a symlinked \$HOME writes nothing — rc $rc, found: $(find "$L/h3r" -mindepth 1 | head -3)"
+read -r rc el < "$T/L.L4"
+[[ $rc == 98 && ! -e $T/outside ]] && ok "L4 log: XDG_STATE_HOME outside \$HOME writes nothing (and creates nothing)" \
+  || fail "L4 log: XDG_STATE_HOME outside \$HOME writes nothing (and creates nothing) — rc $rc, $(find "$T/outside" 2>/dev/null | head -3)"
+read -r rc5 el5 < "$T/L.L5"
+if [[ -w $L/h5/.local/state/dhx ]]; then
+  echo "SKIP L5: the 0500 directory is writable here (root?)"
+elif [[ $rc5 == 98 && ! -e $(_lfile "$L/h5") ]] && python3 -c "import sys; sys.exit(not (abs($el5 - $el1) < 0.3 and $el5 < 3.0))"; then
+  ok "L5 log: an unwritable directory leaves the verdict (rc 98) and its timing (${el5}s vs ${el1}s) unchanged"
+else
+  fail "L5 log: an unwritable directory leaves the verdict (rc 98) and its timing unchanged — rc $rc5, ${el5}s vs ${el1}s"
+fi
+read -r rc el < "$T/L.L6"
+f=$(_lfile "$L/h6")
+[[ $rc == 98 && $(_lines "$f") == 1 && $(wc -c < "$f.1") == 1048576 ]] && jq -e '.outcome == "stall"' "$f" >/dev/null 2>&1 \
+  && ok "L6 log: a full log (1 MB) moves to .1 and the cut starts a fresh file" \
+  || fail "L6 log: a full log (1 MB) moves to .1 and the cut starts a fresh file — rc $rc, $(_lines "$f") lines, .1 $(wc -c < "$f.1" 2>/dev/null) bytes"
+read -r k el < "$T/L.L7"; f=$(_lfile "$L/h7")
+[[ $k == stall ]] && jq -se 'length == 1 and .[0].guard == "scope" and .[0].outcome == "stall"' "$f" >/dev/null 2>&1 \
+  && ok "L7 log: a supervise_fork cut (the scope guard's path) appends one record" \
+  || fail "L7 log: a supervise_fork cut (the scope guard's path) appends one record — $k, $(_lines "$f") lines: $(head -c 300 "$f" 2>/dev/null)"
+read -r k el < "$T/L.L8f"
+python3 -c "import sys; sys.exit(not $el < 2.9)" && [[ $k == stall ]] \
+  && ok "L8 log: a log write that hangs 5 s leaves supervise_fork's verdict on time (stall in ${el}s)" \
+  || fail "L8 log: a log write that hangs 5 s leaves supervise_fork's verdict on time — $k in ${el}s"
+read -r k el < "$T/L.L8c"
+python3 -c "import sys; sys.exit(not $el < 2.9)" && [[ $k == 98 ]] \
+  && ok "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time (rc 98 in ${el}s)" \
+  || fail "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time — rc $k in ${el}s"
 
 echo
 echo "$PASSED passed, $FAILED failed"
