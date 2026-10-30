@@ -1164,14 +1164,22 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   ok('FIX an unquoted heredoc hands \\$F on as $F', enc('F=--soft\nbash <<EOF\nread F <<< --hard\ngit reset \\$F\nEOF').some((x) => /~2/.test(x)));
   // Pass 26: P28 keyed the decline memo by suffix (FIX: 60,000 values used with 250 suffixes, 1 s
   // loose bound, in a child under a timeout), shared it across quoting and dropped token flags.
+  // 2026-10-29: the absolute bound (later 2 s) read 2.3-3.1 s at load ~85 with the fix in place. Now the
+  // time for 250 distinct suffixes over the time for 250 uses of one suffix (a suffix-keyed memo
+  // scans the 60,000 values once there, 250 times here), --scoped options, in one child, interleaved,
+  // best of three each, so machine load cancels: HEAD 0.9-1.2, the P28 key restored on HEAD ~69. Bound 5.
   {
-    const vals = Array.from({ length: 60000 }, (_, i) => `R=c${i}`).join('; ');
-    const uses = Array.from({ length: 250 }, (_, i) => `$R/s${i} x`).join('; ');
-    const t0 = Date.now();
-    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'],
-      { input: `read Q <<< x; : $Q; ${vals}; ${uses}; echo done`, encoding: 'utf8', timeout: 10000 });
-    const ms = Date.now() - t0;
-    ok(`FIX a head with 60,000 values and 250 suffixes extracts in linear time (${ms} ms, bound 2000)`, r.status === 0 && ms < 2000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+    const prog = `const sc = require(${JSON.stringify(path.join(LIB, 'shell-commands.js'))});
+const O = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true };
+const vals = Array.from({ length: 60000 }, (_, i) => 'R=c' + i).join('; ');
+const mk = (sfx) => 'read Q <<< x; : $Q; ' + vals + '; ' + Array.from({ length: 250 }, (_, i) => '$R/s' + sfx(i) + ' x').join('; ') + '; echo done';
+const once = (s) => { const t = process.hrtime.bigint(); sc.extractCommands(s, O); return Number(process.hrtime.bigint() - t) / 1e6; };
+const d = mk((i) => i), o = mk(() => 0); let bd = 1e9, bo = 1e9;
+for (let k = 0; k < 3; k++) { bd = Math.min(bd, once(d)); bo = Math.min(bo, once(o)); }
+console.log((bd / bo).toFixed(2));`;
+    const r = require('child_process').spawnSync(process.execPath, ['-e', prog], { encoding: 'utf8', timeout: 60000 });
+    const ratio = Number(r.stdout.trim());
+    ok(`FIX a head with 60,000 values and 250 suffixes scans the values once, not per suffix (ratio ${ratio}, bound 5)`, r.status === 0 && ratio < 5, `ratio ${ratio}, status ${r.status}, signal ${r.signal}, ${r.stderr.slice(0, 200)}`);
   }
   ok('FIX a quoted head does not prime a bare head', enc(`F=--soft; R=echo; R='read -r'; "$R" F; $R F <<< --hard; git reset $F`).some((x) => /@2,~2$/.test(x)));
   ok("FIX a use key keeps token flags", enc("T=F; F=--soft; R=echo; R=read; $R '$T'; $R ''$T <<< --hard; git reset $F").some((x) => /@2,~2$/.test(x)));
