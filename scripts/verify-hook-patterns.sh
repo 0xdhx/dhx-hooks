@@ -51,7 +51,13 @@ set -euo pipefail
 #        8b STAGED LIVE SUBJECTS — each LIVE_RUNTIME:yes probe runs iff the
 #           commit stages the probe itself or one of its declared
 #           LIVE_SUBJECT files. Blocks on red. This is what keeps a live
-#           differential gating the thing it actually guards.
+#           differential gating the thing it actually guards. It runs only
+#           inside check #8, so a commit staging a subject outside dhx/*.js
+#           and tests/probes/* and nothing else never reaches it (5 of 8 live
+#           probes declare such subjects, measured 2026-10-30). Under
+#           DHX_RED_COMMIT=1 (2026-10-30) a red is honoured only when the
+#           probe FILE is staged and none of its LIVE_SUBJECT files are; the
+#           name joins 8d's roster, so 8e owes it a GREEN like any other.
 #        8c LIVE-TIER FRESHNESS — blocks if the installed gsd-core VERSION
 #           differs from the version the live tier last RAN against. The
 #           fix is one command, printed in the message.
@@ -81,8 +87,8 @@ set -euo pipefail
 # Exit codes: 0 = pass, 1 = block.
 #
 # NOTE on DHX_RED_COMMIT=1: it affects ONLY check #8, and even there it never
-# skips a run the green token would not skip for everyone — see 8a (token) and
-# 8d (attribution). Checks #1-#7 and #9 gate regardless; #9 in
+# skips a run the green token would not skip for everyone — see 8a (token),
+# 8d (attribution) and 8b (the same attribution, for a live probe). Checks #1-#7 and #9 gate regardless; #9 in
 # particular, because a corpus cell staged under a TDD-RED opt-out is still
 # published evidence.
 
@@ -1747,6 +1753,8 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
     # skip is exactly how 24afeee shipped production hooks under a red it did
     # not cause, hiding a dead drift-detector for four days.
     RED_COMMIT=0
+    RD_WROTE=0        # 8d wrote the roster handoff in THIS run (8b merges into it)
+    TIER_GREEN_FLAGGED=0
     if [ "${DHX_RED_COMMIT:-0}" = "1" ]; then
       RED_COMMIT=1
 
@@ -1988,7 +1996,7 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
         {
           git rev-parse HEAD 2>/dev/null || echo "none"
           for _rn in $RED_NAMES; do echo "$_rn"; done
-        } > "$_rd_pending" 2>/dev/null || true
+        } > "$_rd_pending" 2>/dev/null && RD_WROTE=1 || true
       else
         rm -f "$TIER_LOG"
         echo "FAILED: hermetic probe tier"
@@ -1996,15 +2004,31 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
       fi
     else
       rm -f "$TIER_LOG"
-      if [ "$RED_COMMIT" -eq 1 ]; then
-        echo "DHX_RED_COMMIT=1 was unnecessary — the tier is green. Nothing was skipped."
-      fi
+      # Said after 8b, not here: a green hermetic tier does not make the flag
+      # unnecessary when a staged live probe is the red it was set for.
+      [ "$RED_COMMIT" -eq 1 ] && TIER_GREEN_FLAGGED=1
     fi
 
     # ---- 8b. Live probes whose own subject is staged ---------------------
     # A live differential must still gate the file it mirrors. `grep -qxF` reads
     # a herestring, never a pipe — the HP-028 SIGPIPE+pipefail shape check #5
     # blocks is deliberately avoided here too.
+    #
+    # DHX_RED_COMMIT=1 (2026-10-30). Until then 8b never read the flag, so the
+    # RED half of a live probe could not be committed at all: 8d honoured it for
+    # the hermetic tier and 8b refused the same commit after it. The honour rule
+    # is 8d's restated for a live probe — a red is permitted only when the probe
+    # FILE is staged and none of its LIVE_SUBJECT files are. A red live probe
+    # whose subject is staged is a fix commit, and a fix commit must be green;
+    # one armed by its subject alone is an inherited red. Anything wider re-opens
+    # the general bypass the 2026-08-23 brief closed. 8d's preconditions (reason,
+    # commit-msg hook wired) already ran above under the same flag. An honoured
+    # name joins 8d's roster, so 8e enforces the GREEN pair with no change of its
+    # own (its re-run filters SAFE_FOR_LIVE only, never LIVE_RUNTIME).
+    # Companion assertions: tests/probes/probe-red-commit-attribution.sh cases
+    # 12-17, tests/probes/probe-red-debt-pairing.sh D4.
+    LIVE_HONOURED=""
+    LIVE_REFUSED=()
     LIVE_PROBES=$(grep -lE '^(# |// )LIVE_RUNTIME: yes\b' tests/probes/probe-*.js tests/probes/probe-*.sh 2>/dev/null || true)
     for lp in $LIVE_PROBES; do
       subjects=$(sed -nE 's|^(# \|// )LIVE_SUBJECT:[[:space:]]*(.*)$|\2|p' "$lp" || true)
@@ -2014,11 +2038,75 @@ if [ -n "$PROBE_TRIGGER" ] && [ -x "scripts/run-probes.sh" ]; then
       done
       [ -n "$hit" ] || continue
       echo "Running live probe $(basename "$lp") — its subject '$hit' is staged..."
+      _lp_rc=0
       case "$lp" in
-        *.js) node "$lp" ;;
-        *.sh) bash "$lp" ;;
-      esac || { echo "FAILED: $(basename "$lp") (staged subject: $hit)"; exit 1; }
+        *.js) node "$lp" || _lp_rc=$? ;;
+        *.sh) bash "$lp" || _lp_rc=$? ;;
+      esac
+      [ "$_lp_rc" -eq 0 ] && continue
+      if [ "$RED_COMMIT" -ne 1 ]; then
+        echo "FAILED: $(basename "$lp") (staged subject: $hit)"; exit 1
+      fi
+      _lp_legs=""
+      grep -qxF -- "$lp" <<<"$STAGED_ALL" || _lp_legs="probe file not staged"
+      _lp_subj=""
+      for _s in $subjects; do
+        [ "$_s" = "$lp" ] && continue
+        if grep -qxF -- "$_s" <<<"$STAGED_ALL"; then _lp_subj="$_lp_subj $_s"; fi
+      done
+      [ -n "$_lp_subj" ] && _lp_legs="${_lp_legs:+$_lp_legs; }subject staged"
+      if [ -z "$_lp_legs" ]; then
+        LIVE_HONOURED="$LIVE_HONOURED $(basename "$lp")"
+        continue
+      fi
+      LIVE_REFUSED+=("$(basename "$lp")|$_lp_legs|$_lp_subj")
     done
+
+    if [ "${#LIVE_REFUSED[@]}" -gt 0 ]; then
+      echo "" >&2
+      echo "BLOCKED: DHX_RED_COMMIT=1 refused — a red live probe is not this commit's own new assertion." >&2
+      echo "" >&2
+      for _lr in "${LIVE_REFUSED[@]}"; do
+        IFS='|' read -r _ln _ll _ls <<<"$_lr"
+        echo "  unattributed red: $_ln ($_ll)" >&2
+        for _s in $_ls; do echo "    staged subject: $_s" >&2; done
+      done
+      echo "" >&2
+      echo "  A live probe's RED half stages the probe file and NOT its LIVE_SUBJECT." >&2
+      echo "  With the subject staged this is the fix commit, and a fix commit must be" >&2
+      echo "  green; without the probe file staged the red is inherited, not authored." >&2
+      echo "  Split the commit (probe first, subject second), or make the probe green." >&2
+      echo "" >&2
+      echo "  Diagnose:" >&2
+      for _lr in "${LIVE_REFUSED[@]}"; do
+        _ln=${_lr%%|*}
+        case "$_ln" in *.js) echo "    node tests/probes/$_ln" >&2 ;; *) echo "    bash tests/probes/$_ln" >&2 ;; esac
+      done
+      echo "" >&2
+      exit 1
+    fi
+
+    if [ -n "$LIVE_HONOURED" ]; then
+      echo "DHX_RED_COMMIT=1 honoured — every red live probe is staged without its LIVE_SUBJECT."
+      for _rn in $LIVE_HONOURED; do echo "  attributed red: $_rn"; done
+      echo "  Pair this with a GREEN commit that closes it. Check #8e re-runs a rostered"
+      echo "  probe on every commit until it is green, so keep a live probe fast."
+      # Merge into 8d's roster, never clobber it: append only to the drop 8d wrote
+      # in THIS run (stamp == HEAD); otherwise — the live-only RED, or a leftover
+      # from an aborted attempt — write it fresh, stamp line first.
+      _rd_pending="$(git rev-parse --git-dir 2>/dev/null || echo .git)/dhx-red-probes.pending"
+      _rd_head=$(git rev-parse HEAD 2>/dev/null || echo "none")
+      if [ "$RD_WROTE" -eq 1 ] && [ "$(head -1 "$_rd_pending" 2>/dev/null || true)" = "$_rd_head" ]; then
+        for _rn in $LIVE_HONOURED; do echo "$_rn"; done >> "$_rd_pending" 2>/dev/null || true
+      else
+        {
+          echo "$_rd_head"
+          for _rn in $LIVE_HONOURED; do echo "$_rn"; done
+        } > "$_rd_pending" 2>/dev/null || true
+      fi
+    elif [ "$TIER_GREEN_FLAGGED" -eq 1 ]; then
+      echo "DHX_RED_COMMIT=1 was unnecessary — the tier is green. Nothing was skipped."
+    fi
 
     # ---- 8c. Live-tier freshness against the installed gsd-core ----------
     # The one thing that makes the split safe: a live differential cannot

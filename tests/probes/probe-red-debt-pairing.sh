@@ -352,10 +352,10 @@ sandbox TD4
 printf '#!/bin/bash\nexec bash "$(git rev-parse --show-toplevel)/scripts/verify-hook-patterns.sh"\n' \
   > "$TD4/.git/hooks/pre-commit"
 chmod +x "$TD4/.git/hooks/pre-commit"
-printf '#!/bin/bash\n# fixture live subject\n' > "$TD4/dhx/fixture-subject.sh"
-git -C "$TD4" add -f dhx/fixture-subject.sh >/dev/null 2>&1
+printf '#!/bin/bash\n// fixture live subject\n' > "$TD4/dhx/fixture-subject.js"
+git -C "$TD4" add -f dhx/fixture-subject.js >/dev/null 2>&1
 git -C "$TD4" commit -q --no-verify -m "fixture subject" >/dev/null 2>&1
-printf '#!/bin/bash\n# SAFE_FOR_LIVE: yes\n# LIVE_RUNTIME: yes\n# LIVE_SUBJECT: dhx/fixture-subject.sh\nexit 1\n' \
+printf '#!/bin/bash\n# SAFE_FOR_LIVE: yes\n# LIVE_RUNTIME: yes\n# LIVE_SUBJECT: dhx/fixture-subject.js\nexit 1\n' \
   > "$TD4/tests/probes/probe-fixture-live.sh"
 chmod +x "$TD4/tests/probes/probe-fixture-live.sh"
 git -C "$TD4" add -f tests/probes/probe-fixture-live.sh >/dev/null 2>&1

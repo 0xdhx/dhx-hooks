@@ -200,8 +200,8 @@ live_sandbox() {
   printf '#!/bin/bash\nexec bash "$(git rev-parse --show-toplevel)/scripts/verify-hook-patterns.sh"\n' \
     > "$_t/.git/hooks/pre-commit"
   chmod +x "$_t/.git/hooks/pre-commit"
-  printf '#!/bin/bash\n# fixture live subject\n' > "$_t/dhx/fixture-subject.sh"
-  git -C "$_t" add -f dhx/fixture-subject.sh >/dev/null 2>&1
+  printf '#!/bin/bash\n// fixture live subject\n' > "$_t/dhx/fixture-subject.js"
+  git -C "$_t" add -f dhx/fixture-subject.js >/dev/null 2>&1
   git -C "$_t" commit -q --no-verify -m "fixture subject" >/dev/null 2>&1
   printf -v "$_o" '%s' "$_t"
 }
@@ -210,7 +210,7 @@ roster_of() { git -C "$1" log -1 --format='%(trailers:key=DHX-Red-Probes,valueon
 
 # ---- CASE 12: live-only RED -> lands, trailer names the live probe ----------
 live_sandbox T12
-write_live_probe "$T12" probe-fixture-live.sh 1 dhx/fixture-subject.sh
+write_live_probe "$T12" probe-fixture-live.sh 1 dhx/fixture-subject.js
 git -C "$T12" add -f tests/probes/probe-fixture-live.sh >/dev/null 2>&1
 H12=$(git -C "$T12" rev-parse HEAD)
 OUT12=$(cd "$T12" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="live red half" \
@@ -226,9 +226,9 @@ assert "12: does not claim the opt-out was unnecessary when 8b used it" \
 
 # ---- CASE 13: red live probe + its staged SUBJECT under the flag -> refused --
 live_sandbox T13
-write_live_probe "$T13" probe-fixture-live.sh 1 dhx/fixture-subject.sh
-echo "# the fix" >> "$T13/dhx/fixture-subject.sh"
-git -C "$T13" add -f tests/probes/probe-fixture-live.sh dhx/fixture-subject.sh >/dev/null 2>&1
+write_live_probe "$T13" probe-fixture-live.sh 1 dhx/fixture-subject.js
+echo "// the fix" >> "$T13/dhx/fixture-subject.js"
+git -C "$T13" add -f tests/probes/probe-fixture-live.sh dhx/fixture-subject.js >/dev/null 2>&1
 H13=$(git -C "$T13" rev-parse HEAD)
 OUT13=$(cd "$T13" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="sneaking a fix past a red" \
          git commit -q -m "fix(fixture): subject" 2>&1); RC13=$?
@@ -237,17 +237,17 @@ assert "13: red live probe with its LIVE_SUBJECT staged -> REFUSED under the fla
 assert "13: the refusal names the probe and the leg that failed (subject staged)" \
   "$(grep -qE 'unattributed red: probe-fixture-live\.sh.*subject.*staged' < <(printf '%s' "$OUT13") && echo true || echo false)"
 assert "13: and names the staged subject file on its own line" \
-  "$(grep -qx '    staged subject: dhx/fixture-subject.sh' < <(printf '%s' "$OUT13") && echo true || echo false)"
+  "$(grep -qx '    staged subject: dhx/fixture-subject.js' < <(printf '%s' "$OUT13") && echo true || echo false)"
 
 # ---- CASE 14: only the SUBJECT staged, probe red, flag set -> refused --------
 # The probe file is not in this commit, so its red cannot be this commit's own
 # new assertion — the live shape of an inherited red.
 live_sandbox T14
-write_live_probe "$T14" probe-fixture-live.sh 1 dhx/fixture-subject.sh
+write_live_probe "$T14" probe-fixture-live.sh 1 dhx/fixture-subject.js
 git -C "$T14" add -f tests/probes/probe-fixture-live.sh >/dev/null 2>&1
 git -C "$T14" commit -q --no-verify -m "pre-existing live red" >/dev/null 2>&1
-echo "# a change" >> "$T14/dhx/fixture-subject.sh"
-git -C "$T14" add -f dhx/fixture-subject.sh >/dev/null 2>&1
+echo "// a change" >> "$T14/dhx/fixture-subject.js"
+git -C "$T14" add -f dhx/fixture-subject.js >/dev/null 2>&1
 OUT14=$(cd "$T14" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="riding an old red" \
          bash scripts/verify-hook-patterns.sh 2>&1); RC14=$?
 assert "14: red live probe armed by its subject alone -> REFUSED under the flag" \
@@ -255,7 +255,7 @@ assert "14: red live probe armed by its subject alone -> REFUSED under the flag"
 
 # ---- CASE 15: no flag -> 8b refuses a red live probe exactly as before -------
 live_sandbox T15
-write_live_probe "$T15" probe-fixture-live.sh 1 dhx/fixture-subject.sh
+write_live_probe "$T15" probe-fixture-live.sh 1 dhx/fixture-subject.js
 git -C "$T15" add -f tests/probes/probe-fixture-live.sh >/dev/null 2>&1
 OUT15=$(cd "$T15" && bash scripts/verify-hook-patterns.sh 2>&1); RC15=$?
 assert "15: without the flag a red live probe -> REFUSED" \
@@ -269,7 +269,7 @@ assert "15: and leaves no roster handoff behind" \
 # 8d writes the roster first; 8b must merge into it, never clobber it.
 live_sandbox T16
 write_probe "$T16" probe-fixture-mine.sh 1
-write_live_probe "$T16" probe-fixture-live.sh 1 dhx/fixture-subject.sh
+write_live_probe "$T16" probe-fixture-live.sh 1 dhx/fixture-subject.js
 git -C "$T16" add -f tests/probes/probe-fixture-mine.sh tests/probes/probe-fixture-live.sh >/dev/null 2>&1
 OUT16=$(cd "$T16" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="both halves red" \
          git commit -q -m "test(fixture): hermetic + live red" 2>&1); RC16=$?
@@ -285,7 +285,7 @@ assert "16: the trailer names the live red" \
 live_sandbox T17
 printf '%s\nprobe-stale-leftover.sh\n' "0000000000000000000000000000000000000000" \
   > "$T17/.git/dhx-red-probes.pending"
-write_live_probe "$T17" probe-fixture-live.sh 1 dhx/fixture-subject.sh
+write_live_probe "$T17" probe-fixture-live.sh 1 dhx/fixture-subject.js
 git -C "$T17" add -f tests/probes/probe-fixture-live.sh >/dev/null 2>&1
 ( cd "$T17" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="live red half" \
     git commit -q -m "test(fixture): live red over a stale drop" ) >/dev/null 2>&1
