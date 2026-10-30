@@ -2650,14 +2650,19 @@ _cut_stall() {  # label — reads RC, OUT, $_TR
   fi
 }
 _FIFO="$(dirname "$_TR")/gd-fifo.$$"
-mkfifo "$_FIFO" || { echo "FAIL fixture setup: fifo"; exit 1; }
-: > "$_TR"
-( exec 7>"$_FIFO"; sleep 2.2; printf '%s' "$_payload" >&7 ) &
-OUT=$(env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_GUARD_TRACE="$_TR" \
-  GIT_DIR=/nonexistent timeout 8 bash "$HOOK" < "$_FIFO" 2>&1); RC=$?
-wait
-rm -f "$_FIFO"
-_cut_stall "deadline: a cheap command whose window the host shortened (stdin after the cut) is a stall, allowed"
+# Two cheap commands (2026-10-29: the minor-fault escape's brief names `git status && git log` beside
+# `git rev-parse HEAD`): each holds stdin past the cut, and each must stay a stall.
+for _held in "git rev-parse HEAD" "git status && git log --oneline -5"; do
+  mkfifo "$_FIFO" || { echo "FAIL fixture setup: fifo"; exit 1; }
+  : > "$_TR"
+  _hp=$(jq -cn --arg c "$_held" '{cwd:"/tmp",tool_input:{command:$c}}')
+  ( exec 7>"$_FIFO"; sleep 2.2; printf '%s' "$_hp" >&7 ) &
+  OUT=$(env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_GUARD_TRACE="$_TR" \
+    GIT_DIR=/nonexistent timeout 8 bash "$HOOK" < "$_FIFO" 2>&1); RC=$?
+  wait
+  rm -f "$_FIFO"
+  _cut_stall "deadline: a cheap command whose window the host shortened (stdin after the cut) is a stall, allowed: $_held"
+done
 _core=$(python3 -c 'import os; print(max(os.sched_getaffinity(0)))' 2>/dev/null)
 if command -v taskset >/dev/null 2>&1 && command -v chrt >/dev/null 2>&1 && [[ -n "$_core" ]]; then
   _hogs=()
