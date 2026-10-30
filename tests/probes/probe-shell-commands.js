@@ -55,6 +55,32 @@ function ok(label, cond, detail) {
   else { fail++; console.log(`FAIL ${label}${detail ? ` — ${detail}` : ''}`); }
 }
 const joined = (str) => sc.extractCommands(str).commands.map((c) => c.words.join(' '));
+// Same-run cost ratio (2026-10-29). A wall-clock bound on one extraction read 2-3x over under host load
+// with the fix in place, so a cost cell times a big input over a small one the regressed code handles
+// cheaply (the multiplying dimension cut to 1 %, or the same shape smaller), in one child under a
+// timeout: interleaved, best of `reps` each, so load cancels. A small input much quicker than the big
+// one is timed as `batch` runs back to back (per run): a 1 ms run slips between preemptions a 100 ms run
+// takes, which read 2-3x high at load ~80 (2026-10-29). No ratio (a timeout, a throw) fails the cell.
+function costRatio(big, small, opts, { reps = 3, batch = 1, timeout = 60000 } = {}) {
+  const prog = `const sc = require(process.argv[1]);
+let s = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (c) => { s += c; });
+process.stdin.on('end', () => {
+  const { big, small, opts, reps, batch } = JSON.parse(s);
+  const per = (x, n) => { const t = process.hrtime.bigint(); for (let i = 0; i < n; i++) sc.extractCommands(x, opts); return Number(process.hrtime.bigint() - t) / 1e6 / n; };
+  let b = Infinity, m = Infinity;
+  for (let k = 0; k < reps; k++) { b = Math.min(b, per(big, 1)); m = Math.min(m, per(small, batch)); }
+  console.log(JSON.stringify({ big: b, small: m }));
+});`;
+  const r = require('child_process').spawnSync(process.execPath, ['-e', prog, path.join(LIB, 'shell-commands.js')],
+    { input: JSON.stringify({ big, small, opts, reps, batch }), encoding: 'utf8', timeout, maxBuffer: 1 << 28 });
+  let t = null;
+  try { t = JSON.parse(r.stdout); } catch { t = null; }
+  const ratio = r.status === 0 && t ? t.big / t.small : NaN;
+  return { ratio, shown: Number.isNaN(ratio) ? 'none' : ratio.toFixed(1),
+    detail: `big ${t ? t.big.toFixed(0) : '-'} ms, small ${t ? t.small.toFixed(1) : '-'} ms, status ${r.status}, signal ${r.signal}${r.stderr ? `, ${r.stderr.slice(0, 200)}` : ''}` };
+}
+// The CLI's --scoped options (dhx/lib/shell-commands.js, require.main).
+const SCOPED = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true };
 
 // `want` = commands that must be present; `only` = exact list; `opaque` = expected opaque count.
 function cell(label, str, { want = [], only = null, opaque = 0, absent = [] }) {
@@ -1031,13 +1057,15 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   // Pass 9: the closure follows reverse flow edges from a queue and the string is scanned once for
   // referenced names. P11 rescanned every edge per added name and ran one regex per written name over
   // the whole string: a 9,100-link backward chain took ~2 s (the rm scope guard's extractor budget);
-  // linear, it takes well under 0.1 s. The bound is loose on purpose (a loaded host).
-  const links = Array.from({ length: 9100 }, (_, i) => `A${i}=$A${i + 1};`).join(' ');
-  const long = `bash -c '${links} read A9100 <<< x; git reset $A0'`;
-  const t0 = Date.now();
-  const lw9 = enc(long);
-  const ms9 = Date.now() - t0;
-  ok(`FIX a 9,100-link backward chain closes in linear time (${ms9} ms, bound 1000)`, ms9 < 1000 && lw9.some((x) => /@2,~2$/.test(x)), `${ms9} ms`);
+  // linear, it takes well under 0.1 s. Cost cell (costRatio): 9,100 links over 455 in batches of 40, HEAD
+  // 21-42 (a little over linear), P11's edge rescan and per-name regex restored on HEAD 222 (2026-10-29).
+  // Bound 100.
+  {
+    const chainOf = (n) => `bash -c '${Array.from({ length: n }, (_, i) => `A${i}=$A${i + 1};`).join(' ')} read A${n} <<< x; git reset $A0'`;
+    ok('FIX a 9,100-link backward chain reaches A0 written', enc(chainOf(9100)).some((x) => /@2,~2$/.test(x)));
+    const c = costRatio(chainOf(9100), chainOf(455), S, { batch: 40 });
+    ok(`FIX a 9,100-link backward chain closes in linear time (ratio ${c.shown} over 455 links, bound 100)`, c.ratio < 100, c.detail);
+  }
   // Pass 9: `time [-p] [--] !` before a write (the negation changes the status, not the write).
   ok('FIX a ! after time does not hide the write', enc('F=--soft; time ! read F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
   ok('FIX … time -p -- ! !', enc('F=--soft; time -p -- ! ! read F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
@@ -1103,27 +1131,25 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   // Pass 19: subscripts nested at any depth; a value flag missing its value (FIX on P21).
   ok("FIX let 'F[A[B[0]]]=0' writes F", enc("A=0; B=0; F=--soft; let 'F[A[B[0]]]=0'; git reset \"${F/0/--hard}\"").some((x) => /@2,~2$/.test(x)));
   ok('FIX read -a F -n writes nothing', !enc('F=--soft; read -a F -n; git reset $F').some((x) => x.includes('~')));
-  // Pass 20: one linear subscript scan (P22 was quadratic, FIX: a 42,000-level let in 1 s, loose bound);
-  // read stops at its first invalid name (FIX on P22).
+  // Pass 20: one linear subscript scan (P22 was quadratic, FIX: a 42,000-level let; cost cell 420,000
+  // levels over 42,000 in batches of 10, HEAD 7-11, P22's innermost-brackets-per-level restored on HEAD
+  // past the 60 s child timeout, 94-121 at 42,000 over 4,200, 2026-10-29: bound 35); read stops at its
+  // first invalid name (FIX on P22).
   {
-    const nest = 'A['.repeat(42000) + '0' + ']'.repeat(42000);
-    const t0 = Date.now();
-    const lw = enc(`if false; then let '${nest}=0'; fi; F=--soft; read F <<< --hard; git reset $F`);
-    const ms = Date.now() - t0;
-    ok(`FIX a let with 42,000 nested subscripts extracts in linear time (${ms} ms, bound 1000)`, ms < 1000 && lw.some((x) => /@2,~2$/.test(x)), `${ms} ms`);
+    const letOf = (n) => `if false; then let '${'A['.repeat(n) + '0' + ']'.repeat(n)}=0'; fi; F=--soft; read F <<< --hard; git reset $F`;
+    ok('FIX a let with 42,000 nested subscripts still writes F', enc(letOf(42000)).some((x) => /@2,~2$/.test(x)));
+    const c = costRatio(letOf(420000), letOf(42000), S, { batch: 10 });
+    ok(`FIX a let with 420,000 nested subscripts extracts in linear time (ratio ${c.shown} over 42,000, bound 35)`, c.ratio < 35, c.detail);
   }
   ok('FIX read 1bad F writes nothing', !enc('F=--soft; read 1bad F <<< --hard; git reset $F').some((x) => x.includes('~')));
   // Pass 21: fileReadOnly is memoised per substitution text for one top-level extraction (FIX: 20
-  // nested eval readers in 1 s, loose bound; HEAD took 8 s); read -a and mapfile take a plain identifier.
+  // nested eval readers; HEAD took 8 s); read -a and mapfile take a plain identifier. Cost cell 20 levels
+  // over 10 in batches of 4, HEAD 1.5-5; without the memo today's lib grows ~3x a level (1.8 s at 10, hours at 20), so the
+  // child times out and the cell fails (2026-10-29). Bound 30.
   {
-    let nr = 'cat /dev/null';
-    for (let i = 0; i < 20; i++) nr = `if false; then read F; fi; eval "$(${nr})"`;
-    // In a child under a timeout: an exponential lib must FAIL this cell, never hang the probe.
-    const t0 = Date.now();
-    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--json'],
-      { input: `${nr}; git reset --hard`, encoding: 'utf8', timeout: 5000 });
-    const ms = Date.now() - t0;
-    ok(`FIX 20 nested eval readers extract in linear time (${ms} ms, bound 1000)`, r.status === 0 && ms < 1000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+    const evalsOf = (d) => { let nr = 'cat /dev/null'; for (let i = 0; i < d; i++) nr = `if false; then read F; fi; eval "$(${nr})"`; return `${nr}; git reset --hard`; };
+    const c = costRatio(evalsOf(20), evalsOf(10), undefined, { batch: 4 });
+    ok(`FIX 20 nested eval readers extract in linear time (ratio ${c.shown} over 10, bound 30)`, c.ratio < 30, c.detail);
   }
   ok('FIX read -a F[0] writes nothing', !enc('F=--soft; read -a F[0] <<< --hard; git reset $F').some((x) => x.includes('~')));
   // Pass 22: only the last read -a is checked and written (FIX: a miss HEAD has too); an empty
@@ -1146,17 +1172,14 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   ok('FIX R=read; env $R F writes nothing', !enc('F=--soft; R=read; env $R F <<< --hard; git reset $F').some((x) => x.includes('~')));
   ok('PIN R=read; command $R F writes F', enc('F=--soft; R=read; command $R F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
   // Pass 25: fillHead's decline scan was values x uses (P27: 16,000 values x 300 uses ~4 s under
-  // --scoped, the git guard's 5 s hook timeout dropping the call; FIX: memoised per value list, 1 s
-  // loose bound, in a child under a timeout); a written head, dequoted loop references, $_ and an
-  // unquoted heredoc (FIX: misses HEAD has too).
+  // --scoped, the git guard's 5 s hook timeout dropping the call; FIX: memoised per value list; cost cell
+  // 300 uses over 3, --scoped options, HEAD 1.1-1.5, P27's rescan restored on HEAD 54-57, 2026-10-29:
+  // bound 8); a written head, dequoted loop references, $_ and an unquoted heredoc (FIX: misses HEAD has too).
   {
     const vals = Array.from({ length: 16000 }, (_, i) => `R=c${i}`).join('; ');
-    const uses = Array.from({ length: 300 }, () => '$R x').join('; ');
-    const t0 = Date.now();
-    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'],
-      { input: `read Q <<< x; : $Q; ${vals}; ${uses}; echo done`, encoding: 'utf8', timeout: 10000 });
-    const ms = Date.now() - t0;
-    ok(`FIX a head with 16,000 values used 300 times extracts in linear time (${ms} ms, bound 2000)`, r.status === 0 && ms < 2000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+    const usesOf = (u) => `read Q <<< x; : $Q; ${vals}; ${Array.from({ length: u }, () => '$R x').join('; ')}; echo done`;
+    const c = costRatio(usesOf(300), usesOf(3), SCOPED);
+    ok(`FIX a head with 16,000 values used 300 times extracts in linear time (ratio ${c.shown} over 3 uses, bound 8)`, c.ratio < 8, c.detail);
   }
   ok('FIX read R <<< read; $R F writes F', enc('F=--soft; read R <<< read; $R F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
   ok("FIX a dequoted loop reference is walked again", enc("F=--soft; for i in 1 2; do eval 'git reset $'\"F\"; read F <<< --hard; done").some((x) => /~2/.test(x)));
@@ -1164,22 +1187,14 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   ok('FIX an unquoted heredoc hands \\$F on as $F', enc('F=--soft\nbash <<EOF\nread F <<< --hard\ngit reset \\$F\nEOF').some((x) => /~2/.test(x)));
   // Pass 26: P28 keyed the decline memo by suffix (FIX: 60,000 values used with 250 suffixes, 1 s
   // loose bound, in a child under a timeout), shared it across quoting and dropped token flags.
-  // 2026-10-29: the absolute bound (later 2 s) read 2.3-3.1 s at load ~85 with the fix in place. Now the
-  // time for 250 distinct suffixes over the time for 250 uses of one suffix (a suffix-keyed memo
-  // scans the 60,000 values once there, 250 times here), --scoped options, in one child, interleaved,
-  // best of three each, so machine load cancels: HEAD 0.9-1.2, the P28 key restored on HEAD ~69. Bound 5.
+  // Cost cell (2026-10-29): 250 distinct suffixes over 250 uses of one suffix (a suffix-keyed memo scans
+  // the 60,000 values once there, 250 times here), --scoped options: HEAD 0.9-1.4, the P28 key restored
+  // on HEAD ~69. Bound 5.
   {
-    const prog = `const sc = require(${JSON.stringify(path.join(LIB, 'shell-commands.js'))});
-const O = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true };
-const vals = Array.from({ length: 60000 }, (_, i) => 'R=c' + i).join('; ');
-const mk = (sfx) => 'read Q <<< x; : $Q; ' + vals + '; ' + Array.from({ length: 250 }, (_, i) => '$R/s' + sfx(i) + ' x').join('; ') + '; echo done';
-const once = (s) => { const t = process.hrtime.bigint(); sc.extractCommands(s, O); return Number(process.hrtime.bigint() - t) / 1e6; };
-const d = mk((i) => i), o = mk(() => 0); let bd = 1e9, bo = 1e9;
-for (let k = 0; k < 3; k++) { bd = Math.min(bd, once(d)); bo = Math.min(bo, once(o)); }
-console.log((bd / bo).toFixed(2));`;
-    const r = require('child_process').spawnSync(process.execPath, ['-e', prog], { encoding: 'utf8', timeout: 60000 });
-    const ratio = Number(r.stdout.trim());
-    ok(`FIX a head with 60,000 values and 250 suffixes scans the values once, not per suffix (ratio ${ratio}, bound 5)`, r.status === 0 && ratio < 5, `ratio ${ratio}, status ${r.status}, signal ${r.signal}, ${r.stderr.slice(0, 200)}`);
+    const vals = Array.from({ length: 60000 }, (_, i) => `R=c${i}`).join('; ');
+    const sfxOf = (sfx) => `read Q <<< x; : $Q; ${vals}; ${Array.from({ length: 250 }, (_, i) => `$R/s${sfx(i)} x`).join('; ')}; echo done`;
+    const c = costRatio(sfxOf((i) => i), sfxOf(() => 0), SCOPED);
+    ok(`FIX a head with 60,000 values and 250 suffixes scans the values once, not per suffix (ratio ${c.shown}, bound 5)`, c.ratio < 5, c.detail);
   }
   ok('FIX a quoted head does not prime a bare head', enc(`F=--soft; R=echo; R='read -r'; "$R" F; $R F <<< --hard; git reset $F`).some((x) => /@2,~2$/.test(x)));
   ok("FIX a use key keeps token flags", enc("T=F; F=--soft; R=echo; R=read; $R '$T'; $R ''$T <<< --hard; git reset $F").some((x) => /@2,~2$/.test(x)));
@@ -1189,15 +1204,13 @@ console.log((bd / bo).toFixed(2));`;
   ok('FIX a regrown value list is scanned again', enc(`F=--soft; R=echo; S='R=ls; $R x'; eval "$S"; R=read; $R F <<< --hard; git reset $F`).some((x) => /@2,~2$/.test(x)));
   ok('FIX ${!N} with nothing written is not written', !enc('N=F; F=--soft; git reset ${!N}').some((x) => x.includes('~')));
   // Pass 27: P30 rebuilt the decline memo after every rollback (FIX: 23,000 values x 300 rolled-back
-  // readings, 1 s loose bound, in a child under a timeout); implicit writers through ${!N} (FIX).
+  // readings; cost cell 300 readings over 3, --scoped options, HEAD 1.3-1.7, P30's full rebuild restored
+  // on HEAD 39-58, 2026-10-29: bound 8); implicit writers through ${!N} (FIX).
   {
     const vals = Array.from({ length: 23000 }, () => 'R=a').join('; ');
-    const uses = Array.from({ length: 300 }, () => 'eval "$S"').join('; ');
-    const t0 = Date.now();
-    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'],
-      { input: `read Q <<< x; : $Q; R=$(date); ${vals}; S='R=ls; $R x'; ${uses}; echo done`, encoding: 'utf8', timeout: 10000 });
-    const ms = Date.now() - t0;
-    ok(`FIX 300 rolled-back readings over 23,000 values extract in linear time (${ms} ms, bound 2000)`, r.status === 0 && ms < 2000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+    const rollOf = (u) => `read Q <<< x; : $Q; R=$(date); ${vals}; S='R=ls; $R x'; ${Array.from({ length: u }, () => 'eval "$S"').join('; ')}; echo done`;
+    const c = costRatio(rollOf(300), rollOf(3), SCOPED);
+    ok(`FIX 300 rolled-back readings over 23,000 values extract in linear time (ratio ${c.shown} over 3 readings, bound 8)`, c.ratio < 8, c.detail);
   }
   ok('FIX ${!N} naming $_ is written', enc('N=_; echo --hard; git reset ${!N}').some((x) => /@2,~2$/.test(x)));
   ok('FIX a backslash-quoted heredoc keeps its raw reading', sc.extractCommands('bash <<\\EOF\necho \\\\\ngit reset --hard\nEOF', S).commands.some((c) => c.words[0] === 'git' && c.words.includes('--hard')));
@@ -1207,20 +1220,20 @@ console.log((bd / bo).toFixed(2));`;
   ok('FIX command "$O" eval writes every name', enc(`F=--soft; read O <<< -p; command "$O" eval 'read F' <<< --hard; git reset $F`).some((x) => /@2,~2$/.test(x)));
   ok('PIN ${!v} over plain names is not written', !enc('for v in A B; do git push origin "${!v}"; done').some((x) => x.includes('~')));
   // Pass 29: P31 / P32 walked both heredoc readings at every nesting level, 2^depth walks (FIX: eight
-  // nested unquoted heredocs fed to bash with 256 backslashes and 3,000 padding lines, ~50 KB, 1 s loose
-  // bound, in a child under a timeout; P32 took ~1.8 s, the scope guard dropped the extraction).
+  // nested unquoted heredocs fed to bash with 256 backslashes and 3,000 padding lines, ~50 KB; P32 took
+  // ~1.8 s, the scope guard dropped the extraction). Cost cell depth 8 over depth 2, HEAD 1.2-1.7, both
+  // readings walked at every level on HEAD 75-79 (2026-10-29). Bound 10.
   {
-    const lines = [];
-    for (let k = 2; k <= 8; k++) lines.push(`bash <<E${k}`);
-    lines.push('echo ' + '\\'.repeat(256) + 'x');
-    for (let i = 0; i < 3000; i++) lines.push(`: line${i} a b c`);
-    for (let k = 8; k >= 1; k--) lines.push(`E${k}`);
-    const input = `bash <<E1\nrm -rf "$UNSETVAR/"\n${lines.join('\n')}\n`;
-    const t0 = Date.now();
-    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--json'],
-      { input, encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 28 });
-    const ms = Date.now() - t0;
-    ok(`FIX eight nested heredocs with a backslash run extract in polynomial time (${ms} ms, bound 1000)`, r.status === 0 && ms < 1000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+    const nestOf = (depth) => {
+      const lines = [];
+      for (let k = 2; k <= depth; k++) lines.push(`bash <<E${k}`);
+      lines.push('echo ' + '\\'.repeat(256) + 'x');
+      for (let i = 0; i < 3000; i++) lines.push(`: line${i} a b c`);
+      for (let k = depth; k >= 1; k--) lines.push(`E${k}`);
+      return `bash <<E1\nrm -rf "$UNSETVAR/"\n${lines.join('\n')}\n`;
+    };
+    const c = costRatio(nestOf(8), nestOf(2));
+    ok(`FIX eight nested heredocs with a backslash run extract in polynomial time (ratio ${c.shown} over depth 2, bound 10)`, c.ratio < 10, c.detail);
   }
   // Pass 30: every word after command / builtin known only at run time; NAME+=; ${!N} with later
   // values (FIX: misses HEAD has too).
@@ -1228,14 +1241,12 @@ console.log((bd / bo).toFixed(2));`;
   ok('FIX F+=hard is a write', enc('F=--; F+=hard; git reset $F').some((x) => /@2,~2$/.test(x)));
   ok('FIX ${!N} reads a later N', enc('N=F; F=--soft; git reset "${!N}"; [[ --hard =~ .* ]]; N=BASH_REMATCH').some((x) => /@2,~2$/.test(x)));
   // Codex pass 31: indirectPlain rescanned N's whole value history at every use (FIX: 12,000
-  // assignments x 3,000 indirect uses, 1 s loose bound, in a child under a timeout; P34 3.4 s).
+  // assignments x 3,000 indirect uses; P34 3.4 s). Cost cell 3,000 uses over 30, HEAD 1.8-3.4, the
+  // rescan restored on HEAD 37-44 (2026-10-29). Bound 10.
   {
-    const input = "bash -c '" + 'N=A;'.repeat(12000) + ': "${!N}";'.repeat(3000) + 'rm -rf "$UNSETVAR/"' + "'";
-    const t0 = Date.now();
-    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--json'],
-      { input, encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 28 });
-    const ms = Date.now() - t0;
-    ok(`FIX 3,000 indirect uses over 12,000 values extract in linear time (${ms} ms, bound 1000)`, r.status === 0 && ms < 1000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+    const usesOf = (u) => "bash -c '" + 'N=A;'.repeat(12000) + ': "${!N}";'.repeat(u) + 'rm -rf "$UNSETVAR/"' + "'";
+    const c = costRatio(usesOf(3000), usesOf(30));
+    ok(`FIX 3,000 indirect uses over 12,000 values extract in linear time (ratio ${c.shown} over 30 uses, bound 10)`, c.ratio < 10, c.detail);
   }
   ok('FIX a written head through an operator', enc('F=--soft; R=read; read R <<< xread; ${R#x} F <<< --hard; git reset $F').some((x) => /@2,~2$/.test(x)));
   ok('FIX a quoted head after read IFS writes nothing', !enc('F=--soft; R=echo; read IFS <<< x; "$R" ok; git reset "$F"').some((x) => x.includes('~')));
@@ -1265,22 +1276,22 @@ console.log((bd / bo).toFixed(2));`;
   ok('FIX an unescaped heredoc reading leaves the table as the raw reading does', gitHard('F=--hard\nbash <<EOF\n\\\\IFS=x\nEOF\ngit reset $F'));
   ok('PIN the reading still resolves its own body', gitHard('bash <<EOF\nF=--hard\ngit reset \\$F\nEOF'));
   // Fresh-context review 11: P37 marked and restored the whole table per heredoc (names x heredocs:
-  // 5,000 names and 2,500 heredocs, 48 KB, took 6.1 s). FIX: the chain journals what it assigns (1 s
-  // loose bound, in a child under a timeout; P38 ~60 ms, HEAD ~16 ms). bash's-chain values still reach
-  // `${!N}` (FIX: an in-ruling miss P37 brought in).
+  // 5,000 names and 2,500 heredocs, 48 KB, took 6.1 s). FIX: the chain journals what it assigns (cost
+  // cell 2,500 heredocs over 25, --scoped options, HEAD 2.2-3.1, P37's whole-table mark restored on HEAD
+  // 61-80, 2026-10-29: bound 12). bash's-chain values still reach `${!N}` (FIX: an in-ruling miss P37
+  // brought in).
   {
     const A = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
     const nm = (i) => { let s = ''; do { s += A[i % 52]; i = Math.floor(i / 52); } while (i > 0); return s; };
-    const parts = ['A=$B; G=$F; $G x; read F <<< y'];
-    for (let i = 0; i < 5000; i += 400) parts.push(Array.from({ length: Math.min(400, 5000 - i) }, (_, k) => `${nm(i + k)}=`).join(';'));
-    for (let g = 0; g < 2500; g += 16) { const k = Math.min(16, 2500 - g); parts.push('sh' + ' <<E'.repeat(k)); for (let i = 0; i < k; i++) parts.push('#\\\\\nE'); }
-    parts.push('rm -rf "$UNSETVAR/"');
-    const input = parts.join('\n');
-    const t0 = Date.now();
-    const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'],
-      { input, encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 28 });
-    const ms = Date.now() - t0;
-    ok(`FIX 2,500 heredocs over 5,000 names roll bash's chain back in its own assignments (${ms} ms, bound 1000)`, r.status === 0 && ms < 1000, `${ms} ms, status ${r.status}, signal ${r.signal}`);
+    const docsOf = (h) => {
+      const parts = ['A=$B; G=$F; $G x; read F <<< y'];
+      for (let i = 0; i < 5000; i += 400) parts.push(Array.from({ length: Math.min(400, 5000 - i) }, (_, k) => `${nm(i + k)}=`).join(';'));
+      for (let g = 0; g < h; g += 16) { const k = Math.min(16, h - g); parts.push('sh' + ' <<E'.repeat(k)); for (let i = 0; i < k; i++) parts.push('#\\\\\nE'); }
+      parts.push('rm -rf "$UNSETVAR/"');
+      return parts.join('\n');
+    };
+    const c = costRatio(docsOf(2500), docsOf(25), SCOPED);
+    ok(`FIX 2,500 heredocs over 5,000 names roll bash's chain back in its own assignments (ratio ${c.shown} over 25 heredocs, bound 12)`, c.ratio < 12, c.detail);
   }
   // Fresh-context review 12: bash's chain read an escaped `\$S` head as spliced code (50 lines over a
   // 64-command S: 3,302 records, HEAD 52; the git guard's per-record loop ran past 5 s on 494 bytes),
@@ -1326,22 +1337,18 @@ console.log((bd / bo).toFixed(2));`;
   // 2 KB: --scoped 6.8 s); and the library default (no judgeHead) walked each spliced value as code per
   // use in an escaping body (150 x 150 self-assigning values, 2 KB: 6.3 s). FIX: a scan budget per value
   // list per extraction (then every name written), and resolveHead there scans the writes and takes the
-  // head as read (not listed, not opaque: the deny check refuses an opaque body), in a child under a
-  // timeout (bound 1500 ms; P42 ~150 ms).
+  // head as read (not listed, not opaque: the deny check refuses an opaque body). Cost cells n = 200 over
+  // 25 (2026-10-29): --scoped in batches of 25, HEAD 11-21 (superlinear on its own), the budget removed
+  // 430-510, bound 100; library default in batches of 12, HEAD 4-11, the escInner arm removed 562-911,
+  // bound 80.
   {
     const fence = (lines) => `bash <<EOF\n: \\\\'\n${lines}: \\\\'\necho \\$X\nEOF\ngit reset --hard`;
     const cube = (n) => `V='${['V=1'].concat(Array(n).fill(':')).join('; ')}'\nW='${['W=1'].concat(Array(n).fill('$V')).join('; ')}'\n${fence('$W\n'.repeat(n))}`;
     const m1 = (n) => `${"W='W=1;:'\n".repeat(n)}${fence('$W\n'.repeat(n))}`;
-    const time = (flag, input) => {
-      const t0 = Date.now();
-      const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), flag],
-        { input, encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 28 });
-      return { ms: Date.now() - t0, r };
-    };
-    const a = time('--scoped', cube(200));
-    ok(`FIX a self-assigning value scanned at every use stays bounded under --scoped (${a.ms} ms, bound 1500)`, a.r.status === 0 && a.ms < 1500, `${a.ms} ms, status ${a.r.status}, signal ${a.r.signal}`);
-    const b = time('--json', m1(200));
-    ok(`FIX … and the library default takes a spliced head in an escaping body as read (${b.ms} ms, bound 1500)`, b.r.status === 0 && b.ms < 1500, `${b.ms} ms, status ${b.r.status}, signal ${b.r.signal}`);
+    const a = costRatio(cube(200), cube(25), SCOPED, { batch: 25 });
+    ok(`FIX a self-assigning value scanned at every use stays bounded under --scoped (ratio ${a.shown} over n 25, bound 100)`, a.ratio < 100, a.detail);
+    const b = costRatio(m1(200), m1(25), undefined, { batch: 12 });
+    ok(`FIX … and the library default takes a spliced head in an escaping body as read (ratio ${b.shown} over n 25, bound 80)`, b.ratio < 80, b.detail);
     const cs = sc.extractCommands("W='true; read F <<< --hard'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\ngit reset \\$F\nEOF").commands;
     ok('PIN the library default lists no command from that head', !cs.some((c) => c.words[0] === 'true'), cs.map((c) => c.words.join(' ')).join(' | '));
   }
