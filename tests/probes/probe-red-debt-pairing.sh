@@ -342,6 +342,32 @@ assert "D3: #8e picks up the debt the e2e commit just created (warns, inside gra
 assert "D3: and names the probe it read back out of the trailer" \
   "$(grep -q 'still red: probe-fixture-e2e.sh' <<<"$GOUT" && echo true || echo false)"
 
+# ---- D4: a LIVE probe's RED half is owed a GREEN too (2026-10-30) -------------
+# Check #8b honours DHX_RED_COMMIT for a red LIVE_RUNTIME: yes probe staged
+# without its LIVE_SUBJECT, and rosters it. #8e re-runs rostered names with
+# --filter SAFE_FOR_LIVE=yes only (no LIVE_RUNTIME filter), so the live probe's
+# debt must surface exactly as a hermetic one's does. This cell fails if a
+# future 8e grows a LIVE_RUNTIME=no filter and the live debt goes silent.
+sandbox TD4
+printf '#!/bin/bash\nexec bash "$(git rev-parse --show-toplevel)/scripts/verify-hook-patterns.sh"\n' \
+  > "$TD4/.git/hooks/pre-commit"
+chmod +x "$TD4/.git/hooks/pre-commit"
+printf '#!/bin/bash\n# fixture live subject\n' > "$TD4/dhx/fixture-subject.sh"
+git -C "$TD4" add -f dhx/fixture-subject.sh >/dev/null 2>&1
+git -C "$TD4" commit -q --no-verify -m "fixture subject" >/dev/null 2>&1
+printf '#!/bin/bash\n# SAFE_FOR_LIVE: yes\n# LIVE_RUNTIME: yes\n# LIVE_SUBJECT: dhx/fixture-subject.sh\nexit 1\n' \
+  > "$TD4/tests/probes/probe-fixture-live.sh"
+chmod +x "$TD4/tests/probes/probe-fixture-live.sh"
+git -C "$TD4" add -f tests/probes/probe-fixture-live.sh >/dev/null 2>&1
+( cd "$TD4" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="live red half" \
+    git commit -q -m "test(fixture): live red half" ) >/dev/null 2>&1
+D4_ROSTER=$(git -C "$TD4" log -1 --format='%(trailers:key=DHX-Red-Probes,valueonly)' 2>/dev/null | tr -d '\n ')
+assert "D4: the live RED commit lands with the live probe in its roster" \
+  "$([ "$D4_ROSTER" = "probe-fixture-live.sh" ] && echo true || echo false)"
+run_gate "$TD4"
+assert "D4: #8e re-runs the rostered LIVE probe and reports the unpaired debt" \
+  "$(grep -q 'still red: probe-fixture-live.sh' <<<"$GOUT" && echo true || echo false)"
+
 echo
 echo "$PASS passed, $FAIL failed"
 exit $((FAIL > 0 ? 1 : 0))
