@@ -340,6 +340,88 @@ assert "20: and git parses its DHX-Red-Probes trailer" \
 assert "20: and its DHX-Red-Commit trailer" \
   "$([ "$(git -C "$T20" log -1 --format='%(trailers:key=DHX-Red-Commit,valueonly)' | head -1)" = "live red half" ] && echo true || echo false)"
 
+# ---- 8b ARMS ON ITS OWN: a LIVE_SUBJECT outside dhx/*.js and tests/probes/* ----
+# Check #8 arms on dhx/*.js or tests/probes/*. Until 2026-10-30 8b sat inside
+# that arming, so a commit staging only a subject outside it (5 of 8 live probes
+# declare one) never ran the live probe guarding it. 8b now arms on its own:
+# any staged live probe file or LIVE_SUBJECT runs 8b, without the hermetic tier
+# (8a) or the live-tier freshness check (8c), which stay on check #8's arming.
+# The subject here is a config file, the shape of config/cc-matcher-routing.tsv;
+# a dhx/*.sh subject would also trip checks #1-#7, which judge hook scripts.
+
+# nonjs_sandbox <out-var> <probe-rc>: a wired sandbox whose live probe guards
+# config/fixture-subject.tsv; probe and subject are both already committed.
+nonjs_sandbox() {
+  local _o="$1" _t
+  sandbox _t yes
+  printf '#!/bin/bash\nexec bash "$(git rev-parse --show-toplevel)/scripts/verify-hook-patterns.sh"\n' \
+    > "$_t/.git/hooks/pre-commit"
+  chmod +x "$_t/.git/hooks/pre-commit"
+  mkdir -p "$_t/config"
+  printf 'key\tvalue\n' > "$_t/config/fixture-subject.tsv"
+  write_live_probe "$_t" probe-fixture-live.sh "$2" config/fixture-subject.tsv
+  git -C "$_t" add -f config/fixture-subject.tsv tests/probes/probe-fixture-live.sh >/dev/null 2>&1
+  git -C "$_t" commit -q --no-verify -m "fixture subject + live probe" >/dev/null 2>&1
+  printf 'k2\tv2\n' >> "$_t/config/fixture-subject.tsv"
+  git -C "$_t" add -f config/fixture-subject.tsv >/dev/null 2>&1
+  printf -v "$_o" '%s' "$_t"
+}
+
+# ---- CASE 21: non-js subject staged alone, probe red, no flag -> refused -----
+nonjs_sandbox T21 1
+H21=$(git -C "$T21" rev-parse HEAD)
+OUT21=$(cd "$T21" && git commit -q -m "chore: edit the subject" 2>&1); RC21=$?
+assert "21: a non-js LIVE_SUBJECT staged alone runs its live probe" \
+  "$(grep -q 'Running live probe probe-fixture-live.sh' < <(printf '%s' "$OUT21") && echo true || echo false)"
+assert "21: and the red live probe REFUSES the commit" \
+  "$([[ "$RC21" -ne 0 ]] && [ "$(git -C "$T21" rev-parse HEAD)" = "$H21" ] && grep -q 'FAILED: probe-fixture-live.sh (staged subject: config/fixture-subject.tsv)' < <(printf '%s' "$OUT21") && echo true || echo false)"
+assert "21: without running the hermetic tier" \
+  "$(grep -q 'Running hermetic probe tier' < <(printf '%s' "$OUT21") && echo false || echo true)"
+
+# ---- CASE 22: same, probe green -> lands, still no hermetic tier -------------
+nonjs_sandbox T22 0
+H22=$(git -C "$T22" rev-parse HEAD)
+OUT22=$(cd "$T22" && git commit -q -m "chore: edit the subject" 2>&1); RC22=$?
+assert "22: a green live probe armed by a non-js subject lets the commit LAND" \
+  "$([[ "$RC22" -eq 0 ]] && [ "$(git -C "$T22" rev-parse HEAD)" != "$H22" ] && grep -q 'Running live probe probe-fixture-live.sh' < <(printf '%s' "$OUT22") && echo true || echo false)"
+assert "22: without running the hermetic tier" \
+  "$(grep -q 'Running hermetic probe tier' < <(printf '%s' "$OUT22") && echo false || echo true)"
+
+# ---- CASE 23: non-js subject alone under the flag -> unattributed red --------
+nonjs_sandbox T23 1
+H23=$(git -C "$T23" rev-parse HEAD)
+OUT23=$(cd "$T23" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="riding an old red" \
+         git commit -q -m "chore: edit the subject" 2>&1); RC23=$?
+assert "23: red live probe armed by a non-js subject alone -> REFUSED under the flag" \
+  "$([[ "$RC23" -ne 0 ]] && [ "$(git -C "$T23" rev-parse HEAD)" = "$H23" ] && grep -q 'unattributed red: probe-fixture-live.sh (probe file not staged; subject staged)' < <(printf '%s' "$OUT23") && echo true || echo false)"
+
+# ---- CASE 24: the flag's preconditions still bind when 8b arms alone ---------
+# 8b honours the flag only under 8d's reason + wired-commit-msg preconditions;
+# arming 8b without check #8 must not arm it without them.
+nonjs_sandbox T24 1
+OUT24=$(cd "$T24" && DHX_RED_COMMIT=1 bash scripts/verify-hook-patterns.sh 2>&1); RC24=$?
+assert "24: the flag with no reason is refused when 8b arms alone" \
+  "$([[ "$RC24" -ne 0 ]] && grep -q 'DHX_RED_COMMIT=1 requires DHX_RED_COMMIT_REASON' < <(printf '%s' "$OUT24") && echo true || echo false)"
+
+# ---- CASE 25: nothing a live probe owns is staged -> no live probe runs ------
+nonjs_sandbox T25 1
+git -C "$T25" reset -q -- config/fixture-subject.tsv
+echo "notes" > "$T25/docs/notes.md"
+git -C "$T25" add -f docs/notes.md >/dev/null 2>&1
+OUT25=$(cd "$T25" && bash scripts/verify-hook-patterns.sh 2>&1); RC25=$?
+assert "25: no live probe file or LIVE_SUBJECT staged, check #8 unarmed -> no live probe runs" \
+  "$([[ "$RC25" -eq 0 ]] && ! grep -q 'Running live probe' < <(printf '%s' "$OUT25") && echo true || echo false)"
+
+# ---- CASE 26: 8c stays on check #8's arming (operator ruling 2026-10-30) -----
+# A stale live-tier stamp blocks a commit that arms check #8, never one that
+# arms 8b alone: 8b runs the staged probe directly, whatever the stamp says.
+nonjs_sandbox T26 0
+printf '{"gsd_version":"0.0.0-stale","ran_at":"1970-01-01T00:00:00Z","passed":0,"failing":[]}\n' \
+  > "$T26/tests/probes/.results/live-tier/status.json"
+OUT26=$(cd "$T26" && bash scripts/verify-hook-patterns.sh 2>&1); RC26=$?
+assert "26: a stale live-tier stamp does not block a commit that arms 8b alone" \
+  "$([[ "$RC26" -eq 0 ]] && ! grep -q 'live-runtime probe tier has not run' < <(printf '%s' "$OUT26") && echo true || echo false)"
+
 echo
 echo "=== commit-msg: the bypass leaves a trace in history ==="
 
