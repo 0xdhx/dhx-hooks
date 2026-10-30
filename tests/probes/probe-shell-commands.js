@@ -1354,24 +1354,23 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   }
   // Fresh-context review 9: P33–P35 walked an unescaped reading off every raw nesting level (depth
   // squared). FIX: the time for eight nested unquoted heredocs (256 backslashes, a runtime write that
-  // re-walks the string) over the same input with every tag quoted (one reading per level), in one
-  // child, so machine load cancels: P35 ~10, P36 ~2.5; HEAD ~1.5 when written, 3.1-3.5 on 2026-10-16
-  // (later extractor work). Bound 6, between today's HEAD and the depth-squared ~10. The two are timed
-  // interleaved, best of five each (2026-10-16): best-of-three run back to back read 5.4 against the
-  // old bound 5 in a loaded hermetic tier, a burst landing on one batch only.
+  // re-walks the string) over the same input with every tag quoted (one reading per level): P35 ~10,
+  // P36 ~2.5. Eight is the most MAX_DEPTH reads (deeper levels go opaque), so the separation cannot
+  // grow with depth. Cost cell (2026-10-29): 3,000 padding lines, the quoted input in batches of 3,
+  // best of five: HEAD 2.0-3.4 (load up to ~130), `if (raw) return;` dropped from heredocBody on HEAD
+  // 11.4-14.5. Bound 6. Unbatched (one quoted run per sample) HEAD read 9.7 at load ~100: the quoted
+  // run, a third the length, slipped between preemptions the unquoted run took.
   {
-    const prog = `const sc = require(${JSON.stringify(path.join(LIB, 'shell-commands.js'))});
-const mk = (q) => { const l = []; for (let k = 2; k <= 8; k++) l.push(q ? "bash <<'E" + k + "'" : 'bash <<E' + k);
-  l.push('echo ' + '\\\\'.repeat(256) + 'x'); for (let i = 0; i < 6000; i++) l.push(': line' + i + ' a b c');
-  for (let k = 8; k >= 1; k--) l.push('E' + k);
-  return 'A=$B; G=$F; $G x; read F <<< y\\nbash <<' + (q ? "'E1'" : 'E1') + '\\nrm -rf "$UNSETVAR/"\\n' + l.join('\\n') + '\\n'; };
-const once = (s) => { const t = process.hrtime.bigint(); sc.extractCommands(s); return Number(process.hrtime.bigint() - t) / 1e6; };
-const u = mk(false), q = mk(true); let bu = 1e9, bq = 1e9;
-for (let k = 0; k < 5; k++) { bu = Math.min(bu, once(u)); bq = Math.min(bq, once(q)); }
-console.log((bu / bq).toFixed(2));`;
-    const r = require('child_process').spawnSync(process.execPath, ['-e', prog], { encoding: 'utf8', timeout: 60000 });
-    const ratio = Number(r.stdout.trim());
-    ok(`FIX nested unquoted heredocs cost two readings per level, never depth squared (ratio ${ratio}, bound 6)`, r.status === 0 && ratio < 6, `ratio ${ratio}, status ${r.status}, signal ${r.signal}, ${r.stderr.slice(0, 200)}`);
+    const mk = (q) => {
+      const l = [];
+      for (let k = 2; k <= 8; k++) l.push(q ? `bash <<'E${k}'` : `bash <<E${k}`);
+      l.push('echo ' + '\\'.repeat(256) + 'x');
+      for (let i = 0; i < 3000; i++) l.push(`: line${i} a b c`);
+      for (let k = 8; k >= 1; k--) l.push(`E${k}`);
+      return `A=$B; G=$F; $G x; read F <<< y\nbash <<${q ? "'E1'" : 'E1'}\nrm -rf "$UNSETVAR/"\n${l.join('\n')}\n`;
+    };
+    const c = costRatio(mk(false), mk(true), undefined, { reps: 5, batch: 3 });
+    ok(`FIX nested unquoted heredocs cost two readings per level, never depth squared (ratio ${c.shown}, bound 6)`, c.ratio < 6, c.detail);
   }
 }
 
