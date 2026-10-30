@@ -89,6 +89,7 @@ build_runner_sandbox() {
   TMPS+=("$t")
   mkdir -p "$t/scripts" "$t/tests/probes" "$t/tests/probes/.results/v1.3-multi-cc-ver/$ACTIVE_CC"
   cp "$REPO/scripts/run-probes.sh" "$t/scripts/"
+  mkdir -p "$t/scripts/lib" && cp "$REPO/scripts/lib/live-tier-record.sh" "$t/scripts/lib/"   # --stamp writes through it
   cp "$REPO/scripts/verify-multi-cc-results.sh" "$t/scripts/"
   chmod +x "$t/scripts/verify-multi-cc-results.sh"
   printf '#!/bin/bash\n# SAFE_FOR_LIVE: yes\n# LIVE_RUNTIME: no\nexit %s\n' "$rc" \
@@ -153,6 +154,7 @@ build_git_sandbox() {
   cp "$REPO/scripts/verify-hook-patterns.sh" "$t/scripts/"
   bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$t"   # the gate's staged-lint detectors (#5, #5b); it fails CLOSED without them
   cp "$REPO/scripts/run-probes.sh" "$t/scripts/"
+  mkdir -p "$t/scripts/lib" && cp "$REPO/scripts/lib/live-tier-record.sh" "$t/scripts/lib/"   # --stamp writes through it
   cp "$REPO/scripts/verify-multi-cc-results.sh" "$t/scripts/"
   chmod +x "$t/scripts/verify-hook-patterns.sh" "$t/scripts/verify-multi-cc-results.sh"
   : > "$t/docs/hook-patterns.md"
@@ -162,10 +164,9 @@ build_git_sandbox() {
   # stamp, #8c blocks on the installed gsd-core version, and both cases below
   # would pass for entirely the wrong reason.
   mkdir -p "$t/tests/probes/.results/live-tier"
-  _gsdv="absent"
-  [ -r "$HOME/.claude/gsd-core/VERSION" ] && _gsdv=$(tr -d '[:space:]' < "$HOME/.claude/gsd-core/VERSION")
-  printf '{"gsd_version":"%s","ran_at":"1970-01-01T00:00:00Z","passed":0,"failing":[]}\n' \
-    "$_gsdv" > "$t/tests/probes/.results/live-tier/status.json"
+  # Fresh by construction: the record lib writes the installed key (gsd-core + Claude Code), so this
+  # fixture never re-derives the record format (2026-10-30).
+  bash "$REPO/scripts/lib/live-tier-record.sh" fresh > "$t/tests/probes/.results/live-tier/status.json"
   git -C "$t" init -q
   [[ "$(git -C "$t" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$t" && pwd -P)" ]] \
     || { echo "FAIL fixture setup: $t is not its own git toplevel — refusing git config/add/commit"; exit 1; }

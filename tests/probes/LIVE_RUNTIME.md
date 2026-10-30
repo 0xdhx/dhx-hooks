@@ -158,8 +158,8 @@ this roster, and that is a ruling, not a backlog item.**
 is no install event and no version file, so there is nothing for a freshness stamp to
 key on; a content hash over two peer repos' `scripts/` trees would go stale on every
 keystroke in either. The tier's safety comes entirely from `#8c` being able to ask
-"has the live tier run against the *currently installed* gsd-core?", and that question
-has no counterpart here.
+"has the live tier run against the *currently installed* gsd-core and Claude Code?", and
+that question has no counterpart here.
 
 The answer for that class is to **de-pin** — those probes assert on upstream *source
 text*, and one reds on a pure `headerFor` → `headerLabel` rename with zero behavioural
@@ -184,8 +184,21 @@ bash scripts/run-probes.sh
 ```
 
 `--stamp` writes `tests/probes/.results/live-tier/status.json` (gitignored,
-machine-local) recording the gsd-core version the tier **ran against** and which
-probes were red. It is written on failure too — gating the write on success would
-reinstate the deadlock this split removes.
+machine-local) recording the key the tier **ran against** and which probes were red.
+It is written on failure too — gating the write on success would reinstate the deadlock
+this split removes. Since 2026-10-30 (`scripts/lib/live-tier-record.sh`, the one reader
+and writer):
+
+- **The key** is gsd-core `VERSION`, every installed Claude Code build (enumerated as the
+  fingerprint probe does) and the build `~/.local/bin/claude` resolves to, captured when
+  the run *starts* — an install landing mid-run leaves the record stale, so 8c asks again.
+  A versions dir that cannot be listed or a link that resolves nowhere records `unknown`,
+  which never matches; an absent link records `none`, which does.
+- **A stale key refuses** with the one command, for either input (steer-point
+  2026-10-30). The tier does not run inline at commit time.
+- **A pass clears a red.** A live probe green under 8b moves from `failing` to `cleared`,
+  on the 8b-only arming path too, while the record's key matches the installed one. A
+  commit-time red is never written. `--stamp` and the clear share one lock, and a full run
+  keeps out of `failing` any probe cleared after it started. Age never clears.
 
 Enforced by `tests/probes/probe-live-runtime-tier.sh`.

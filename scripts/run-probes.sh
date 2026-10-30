@@ -219,6 +219,19 @@ fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 
+# ----- --stamp: capture the live-tier key BEFORE any probe runs (2026-10-30) -----
+# The record is keyed on gsd-core, the installed Claude Code builds and the active one, and it
+# records the key as it was when the run STARTED: an install landing mid-run then leaves the
+# record stale, so the gate asks again instead of crediting this run to builds it never saw.
+# The key, the lock and the merge live in scripts/lib/live-tier-record.sh (run, never sourced).
+STAMP_LIB="$REPO/scripts/lib/live-tier-record.sh"
+STAMP_KEY="" STAMP_STARTED=""
+if [ "$STAMP" -eq 1 ]; then
+  [ -f "$STAMP_LIB" ] || { echo "run-probes: --stamp needs $STAMP_LIB (missing) — nothing run" >&2; exit 2; }
+  STAMP_KEY="$(bash "$STAMP_LIB" key)" && STAMP_STARTED="$(bash "$STAMP_LIB" now)" \
+    || { echo "run-probes: --stamp could not read the live-tier key — nothing run" >&2; exit 2; }
+fi
+
 # ----- Per-probe memory cap: load the shared scope factory (2026-10-22) -----
 # The cap reuses dhx/dhx-cgroup-cap.sh (the same factory the test gate and the pytest
 # interceptor use), so probe scopes carry the dhx-cap- prefix, MemorySwapMax=0 and
@@ -1049,33 +1062,27 @@ if [ "$VALIDATOR_FINDINGS" -ne 0 ]; then
   echo ""
 fi
 
-# ----- 2026-08-20: --stamp — record that the live tier RAN against this gsd-core -----
+# ----- 2026-08-20: --stamp — record that the live tier RAN against these inputs -----
 # Written on PASS *and* on FAIL, deliberately. The stamp answers "was the live tier
-# executed against the currently-installed gsd-core?", NOT "did it pass". Gating the
-# write on success would deadlock the repo exactly as the pre-tier gate did: a slow
-# live red (statemd mirror re-derivation) would leave the stamp stale forever, so the
+# executed against the currently-installed gsd-core and Claude Code?", NOT "did it pass".
+# Gating the write on success would deadlock the repo exactly as the pre-tier gate did: a
+# slow live red (statemd mirror re-derivation) would leave the stamp stale forever, so the
 # freshness check in verify-hook-patterns.sh check #8c would block every commit until
 # the multi-hour fix landed — reinstating the blast radius this split exists to remove.
-# Instead the stamp records the failures by name, 8c blocks only commits that stage a
-# failing probe's declared LIVE_SUBJECT, and everything else flows.
+# Instead the stamp records the failures by name, 8b blocks only commits that stage a
+# failing probe's declared LIVE_SUBJECT, and everything else flows. Since 2026-10-30 the
+# write is atomic and locked, keyed on the inputs captured at the run's start, and keeps out
+# of `failing` any probe that passed under the gate after this run began
+# (scripts/lib/live-tier-record.sh header).
 if [ "$STAMP" -eq 1 ]; then
-  stamp_dir="$REPO/tests/probes/.results/live-tier"
-  mkdir -p "$stamp_dir"
-  gsd_version="absent"
-  [ -r "$HOME/.claude/gsd-core/VERSION" ] && gsd_version="$(tr -d '[:space:]' < "$HOME/.claude/gsd-core/VERSION")"
-  {
-    printf '{\n'
-    printf '  "gsd_version": "%s",\n' "$gsd_version"
-    printf '  "ran_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    printf '  "passed": %s,\n' "$PASS"
-    printf '  "failing": ['
-    for i in "${!FAILED_NAMES[@]}"; do
-      [ "$i" -gt 0 ] && printf ', '
-      printf '"%s"' "${FAILED_NAMES[$i]}"
-    done
-    printf ']\n}\n'
-  } > "$stamp_dir/status.json"
-  echo "Live-tier stamp written: gsd-core $gsd_version, $PASS passed, ${#FAILED_NAMES[@]} failing → ${stamp_dir#$REPO/}/status.json"
+  if bash "$STAMP_LIB" write --key "$STAMP_KEY" --started "$STAMP_STARTED" --passed "$PASS" -- "${FAILED_NAMES[@]}"; then
+    _sk_gsd=$(sed -E 's/.*"gsd_version":"([^"]*)".*/\1/' <<<"$STAMP_KEY")
+    _sk_cc=$(sed -E 's/.*"cc_active":"([^"]*)".*/\1/' <<<"$STAMP_KEY")
+    echo "Live-tier stamp written: gsd-core $_sk_gsd, Claude Code $_sk_cc (+ installed set), $PASS passed, ${#FAILED_NAMES[@]} failing → tests/probes/.results/live-tier/status.json"
+  else
+    echo "run-probes: the live-tier stamp was NOT written — the next probe-touching commit still asks for this run" >&2
+    FAIL=$((FAIL + 1))
+  fi
 fi
 
 scope_dir_cleanup

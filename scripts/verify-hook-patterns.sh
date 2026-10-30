@@ -59,9 +59,12 @@ set -euo pipefail
 #           probe FILE is staged, none of its LIVE_SUBJECT files are (its own
 #           path counts as one), and it is SAFE_FOR_LIVE: yes so 8e can re-run
 #           it; the name joins 8d's roster, so 8e owes it a GREEN like any other.
-#        8c LIVE-TIER FRESHNESS — blocks if the installed gsd-core VERSION
-#           differs from the version the live tier last RAN against. The
-#           fix is one command, printed in the message.
+#        8c LIVE-TIER FRESHNESS — blocks if the installed gsd-core VERSION,
+#           installed Claude Code builds or active build differ from what the
+#           live tier last RAN against (2026-10-30; keyed in
+#           scripts/lib/live-tier-record.sh). The fix is one command, printed
+#           in the message. A live probe that passes under 8b leaves the
+#           record's failing list, so a fixed red stops being replayed.
 #        8e UNPAIRED RED DEBT — runs UNARMED, on every commit. A commit that
 #           landed under DHX_RED_COMMIT=1 promised a paired GREEN; nothing
 #           checked that it arrived. Check #8 is armed only by dhx/*.js or
@@ -2064,7 +2067,16 @@ if { [ -n "$PROBE_TRIGGER" ] || [ -n "$LIVE_TRIGGER" ]; } && [ -x "scripts/run-p
         *.js) node "$lp" || _lp_rc=$? ;;
         *.sh) bash "$lp" || _lp_rc=$? ;;
       esac
-      [ "$_lp_rc" -eq 0 ] && continue
+      # A pass here is proof the red is gone (2026-10-30): drop the name from the live-tier
+      # record's failing list, on both arming paths — an 8b-only commit never reaches 8c, so
+      # clearing only there would leave the red replayed. The lib clears only while the
+      # record's key matches the installed one, under the lock --stamp's writer takes, and
+      # never writes a red. Best effort: a failed clear only leaves the NOTE showing.
+      if [ "$_lp_rc" -eq 0 ]; then
+        [ -f "scripts/lib/live-tier-record.sh" ] \
+          && { bash scripts/lib/live-tier-record.sh clear "$(basename "$lp")" || true; }
+        continue
+      fi
       if [ "$RED_COMMIT" -ne 1 ]; then
         echo "FAILED: $(basename "$lp") (staged subject: $hit)"; exit 1
       fi
@@ -2151,23 +2163,38 @@ if { [ -n "$PROBE_TRIGGER" ] || [ -n "$LIVE_TRIGGER" ]; } && [ -x "scripts/run-p
     # Only on check #8's own arming (operator ruling 2026-10-30): a commit that
     # arms 8b alone is not held by a stale stamp, since 8b runs the staged probe
     # directly whatever the stamp says.
+    #
+    # KEYED ON CLAUDE CODE TOO (2026-10-30): gsd-core VERSION, the installed Claude Code builds
+    # and the active one — two live probes are flipped by a CC release, not a gsd-core one.
+    # Key, comparison and record format live in scripts/lib/live-tier-record.sh (run, never
+    # sourced). Armed when either input exists here; a host with neither still skips 8c. A
+    # stale key REFUSES with the one command rather than running the tier inline (steer-point
+    # 2026-10-30: commit time is the wrong event for an install-triggered check, and an
+    # unlocked inline run is not owed once per change).
     LIVE_VER_FILE="$HOME/.claude/gsd-core/VERSION"
-    STAMP_FILE="tests/probes/.results/live-tier/status.json"
-    if [ -n "$PROBE_TRIGGER" ] && [ -r "$LIVE_VER_FILE" ]; then
-      live_ver=$(tr -d '[:space:]' < "$LIVE_VER_FILE")
-      stamped=""
-      stamp_failing=""
-      if [ -r "$STAMP_FILE" ] && command -v jq >/dev/null 2>&1; then
-        stamped=$(jq -r '.gsd_version // ""' "$STAMP_FILE" 2>/dev/null || true)
-        stamp_failing=$(jq -r '.failing[]?' "$STAMP_FILE" 2>/dev/null || true)
+    LIVE_REC_LIB="scripts/lib/live-tier-record.sh"
+    if [ -n "$PROBE_TRIGGER" ] \
+       && { [ -r "$LIVE_VER_FILE" ] || [ -d "${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}" ]; }; then
+      if [ ! -f "$LIVE_REC_LIB" ]; then
+        echo "" >&2
+        echo "BLOCKED: check 8c cannot read the live-tier record — $LIVE_REC_LIB is missing." >&2
+        echo "" >&2
+        exit 1
       fi
-      if [ "$stamped" != "$live_ver" ]; then
+      rec_state="" rec_installed="" rec_recorded="" stamp_failing=""
+      while read -r _rk _rv; do
+        case "$_rk" in
+          STATE) rec_state=$_rv ;; INSTALLED) rec_installed=$_rv ;;
+          RECORDED) rec_recorded=$_rv ;; FAILING) stamp_failing=$_rv ;;
+        esac
+      done <<<"$(bash "$LIVE_REC_LIB" status 2>/dev/null || true)"
+      if [ "$rec_state" != "fresh" ]; then
         echo "" >&2
-        echo "BLOCKED: the live-runtime probe tier has not run against the installed gsd-core." >&2
-        echo "  installed gsd-core: $live_ver" >&2
-        echo "  live tier last ran: ${stamped:-<never>}" >&2
+        echo "BLOCKED: the live-runtime probe tier has not run against the installed gsd-core and Claude Code." >&2
+        echo "  installed:          ${rec_installed:-<unreadable>}" >&2
+        echo "  live tier last ran: ${rec_recorded:-<never>}" >&2
         echo "" >&2
-        echo "  Run it — this takes seconds and clears the block whether it passes or fails:" >&2
+        echo "  Run it (about 100 s under load) — it clears the block whether it passes or fails:" >&2
         echo "    bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes --filter LIVE_RUNTIME=yes --stamp" >&2
         echo "" >&2
         echo "  Any probe that reds there will then gate only commits staging its own" >&2
@@ -2176,7 +2203,7 @@ if { [ -n "$PROBE_TRIGGER" ] || [ -n "$LIVE_TRIGGER" ]; } && [ -x "scripts/run-p
       fi
       if [ -n "$stamp_failing" ]; then
         echo "" >&2
-        echo "NOTE: live tier ran against gsd-core $live_ver with failures outstanding:" >&2
+        echo "NOTE: live tier ran against ${rec_recorded} with failures outstanding:" >&2
         printf '  red: %s\n' $stamp_failing >&2
         echo "  These do NOT block this commit — they block only commits staging their" >&2
         echo "  declared LIVE_SUBJECT. Reconcile them before they accumulate." >&2

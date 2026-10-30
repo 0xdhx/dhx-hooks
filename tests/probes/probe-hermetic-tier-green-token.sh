@@ -87,10 +87,9 @@ sandbox() {
   : > "$t/docs/hook-patterns.md"
   : > "$t/docs/decisions.md"
   mkdir -p "$t/tests/probes/.results/live-tier"
-  local gv="absent"
-  [ -r "$HOME/.claude/gsd-core/VERSION" ] && gv=$(tr -d '[:space:]' < "$HOME/.claude/gsd-core/VERSION")
-  printf '{"gsd_version":"%s","ran_at":"1970-01-01T00:00:00Z","passed":0,"failing":[]}\n' \
-    "$gv" > "$t/tests/probes/.results/live-tier/status.json"
+  # Fresh by construction: the record lib writes the installed key (gsd-core + Claude Code), so this
+  # fixture never re-derives the record format (2026-10-30).
+  bash "$REPO/scripts/lib/live-tier-record.sh" fresh > "$t/tests/probes/.results/live-tier/status.json"
   git -C "$t" init -q
   [[ "$(git -C "$t" rev-parse --show-toplevel 2>/dev/null)" == "$(cd "$t" && pwd -P)" ]] \
     || { echo "FAIL fixture setup: $t is not its own git toplevel — refusing git config/add/commit"; exit 1; }

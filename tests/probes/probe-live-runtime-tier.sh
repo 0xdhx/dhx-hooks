@@ -18,9 +18,17 @@
 #      check #8c would block every commit until the multi-hour fix landed —
 #      exactly the blast radius the split exists to remove.
 #
+#   4. KEYED ON CLAUDE CODE TOO (2026-10-30). The record's key is gsd-core VERSION, the
+#      installed CC builds and the active one (scripts/lib/live-tier-record.sh). Section 4
+#      moves each input alone and asserts 8c refuses; same-key controls pass.
+#   5. A PASS CLEARS A RED (2026-10-30). A live probe green under 8b leaves the failing
+#      list on BOTH arming paths — including an 8b-only commit, where 8c never runs — so the
+#      NOTE stops replaying a fixed red; a still-red probe stays named and blocks only commits
+#      staging its own subject (section 5).
+#
 # INVARIANT: the live tier cannot silently stop running. An install moves
-# ~/.claude/gsd-core/VERSION; the stamp does not follow until the tier is actually
-# executed; check #8c blocks while they disagree.
+# ~/.claude/gsd-core/VERSION or the CC builds; the stamp does not follow until the tier is
+# actually executed; check #8c blocks while they disagree.
 #
 # Run: bash tests/probes/probe-live-runtime-tier.sh
 # SAFE_FOR_LIVE: yes  (all behavioral cells run inside mktemp trees with a fake
@@ -103,7 +111,14 @@ fi
 SB="$TMPROOT/sandbox"
 mkdir -p "$SB/scripts" "$SB/tests/probes" "$SB/home/.claude/gsd-core"
 cp "$REPO/scripts/run-probes.sh" "$SB/scripts/run-probes.sh"
+mkdir -p "$SB/scripts/lib" && cp "$REPO/scripts/lib/live-tier-record.sh" "$SB/scripts/lib/"
 echo "9.9.9" > "$SB/home/.claude/gsd-core/VERSION"
+# A CC install for the key: two builds (sort -V order differs from lexical), a non-release
+# name the enumeration must ignore, and the active link.
+SBV="$SB/home/.local/share/claude/versions"
+mkdir -p "$SBV" "$SB/home/.local/bin"
+: > "$SBV/2.1.10"; : > "$SBV/2.1.5"; : > "$SBV/2.1.10.partial"
+ln -s "$SBV/2.1.10" "$SB/home/.local/bin/claude"
 
 # Fixture tag lines are EMITTED, never written as literals at column 0.
 # A heredoc would put `# LIVE_RUNTIME: yes` at line-start inside THIS file, and
@@ -126,6 +141,12 @@ _SFL='SAFE_FOR_LIVE'; _LRT='LIVE_RUNTIME'; _LSJ='LIVE_SUBJECT'
   printf '# %s: no\n' "$_SFL"
   printf 'echo "gamma ran"; exit 0\n'
 } > "$SB/tests/probes/probe-gamma.sh"          # excluded from both tiers
+{ printf '#!/bin/bash\n'
+  printf '# %s: yes\n' "$_SFL"
+  printf '# %s: yes\n' "$_LRT"
+  printf '# %s: dhx/thing.js\n' "$_LSJ"
+  printf ': > "$HOME/.local/share/claude/versions/2.1.99"; echo "installer ran"; exit 0\n'
+} > "$SB/tests/probes/probe-installs-mid-run.sh"   # a CC install landing while the tier runs
 chmod +x "$SB"/tests/probes/*.sh
 
 run_sb() { OUT=$(cd "$SB" && HOME="$SB/home" bash scripts/run-probes.sh "$@" 2>&1); RC=$?; }
@@ -156,6 +177,16 @@ if [ -f "$STAMP" ]; then
         "[B] stamp records the gsd-core version it ran against"
     chk "$(jq -e '.failing | index("probe-beta.sh")' "$STAMP" >/dev/null 2>&1 && echo yes || echo no)" \
         "[B] stamp names the failing probe"
+    chk "$([ "$(jq -c '.cc_builds' "$STAMP")" = '["2.1.5","2.1.10"]' ] && echo yes || echo no)" \
+        "[B] stamp records the installed CC builds, release names only, sort -V order"
+    chk "$([ "$(jq -r '.cc_active' "$STAMP")" = "2.1.10" ] && echo yes || echo no)" \
+        "[B] stamp records the active CC build the claude link resolves to"
+    chk "$(grep -q 'installer ran' <<<"$OUT" && [ -e "$SBV/2.1.99" ] && echo yes || echo no)" \
+        "[B] (setup) a build was installed while the live tier ran"
+    chk "$(jq -e '.cc_builds | index("2.1.99") | not' "$STAMP" >/dev/null 2>&1 && echo yes || echo no)" \
+        "[B] stamp is keyed on the inputs captured BEFORE the run (mid-run install not credited)"
+    chk "$(grep -qx 'STATE stale' <<<"$(HOME="$SB/home" bash "$SB/scripts/lib/live-tier-record.sh" status)" && echo yes || echo no)" \
+        "[B] so the record reads stale after a mid-run install, and 8c will ask again"
   else
     echo "SKIP jq absent — stamp content not parsed"
   fi
@@ -204,17 +235,19 @@ chk "$([ "$GRC" -ne 0 ] && echo yes || echo no)" \
 chk "$(grep -q -- '--filter LIVE_RUNTIME=yes --stamp' <<<"$GOUT" && echo yes || echo no)" \
     "[8c] block message prints the exact command that clears it"
 
-# 3b — stamp matching the installed version → the gate passes.
+# 3b — stamp matching the installed key → the gate passes. Records come from the lib, so the
+# fixture never re-derives the format (GR's fake HOME: gsd-core 9.9.9, no CC install yet).
+LIB="$GR/scripts/lib/live-tier-record.sh"
+GREC="$GR/tests/probes/.results/live-tier/status.json"
 mkdir -p "$GR/tests/probes/.results/live-tier"
-printf '{"gsd_version": "9.9.9", "ran_at": "x", "passed": 1, "failing": []}\n' \
-  > "$GR/tests/probes/.results/live-tier/status.json"
+fresh_rec() { HOME="$GR/home" bash "$LIB" fresh > "$GREC"; }
+fresh_rec
 run_gate
 chk "$([ "$GRC" -eq 0 ] && echo yes || echo no)" "[8c] fresh stamp PASSES the gate"
 
 # 3c — an outstanding live red is reported but does NOT block an unrelated commit.
 # This is the whole point of the split: the 2026-08-19 incident, inverted.
-printf '{"gsd_version": "9.9.9", "ran_at": "x", "passed": 0, "failing": ["probe-beta.sh"]}\n' \
-  > "$GR/tests/probes/.results/live-tier/status.json"
+fresh_rec; jq -c '.failing = ["probe-beta.sh"]' "$GREC" > "$GREC.t" && mv "$GREC.t" "$GREC"
 run_gate
 chk "$([ "$GRC" -eq 0 ] && echo yes || echo no)" \
     "[8c] outstanding live red does NOT block a commit that stages none of its subjects"
@@ -226,6 +259,140 @@ echo "9.9.10" > "$GR/home/.claude/gsd-core/VERSION"
 run_gate
 chk "$([ "$GRC" -ne 0 ] && echo yes || echo no)" \
     "[8c] a gsd-core install re-arms the block until the live tier re-runs"
+echo "9.9.9" > "$GR/home/.claude/gsd-core/VERSION"
+
+# ═══ 4. Gate: a Claude Code change re-arms 8c (2026-10-30) ══════════════════
+GV="$GR/home/.local/share/claude/versions"; GL="$GR/home/.local/bin/claude"
+mkdir -p "$GV" "$GR/home/.local/bin"
+: > "$GV/2.1.1"; ln -s "$GV/2.1.1" "$GL"
+fresh_rec
+run_gate
+chk "$([ "$GRC" -eq 0 ] && echo yes || echo no)" \
+    "[4a] same CC builds and active build as recorded → PASSES (control)"
+
+: > "$GV/2.1.2"   # an install: the build list moves, the active link does not
+run_gate
+chk "$([ "$GRC" -ne 0 ] && echo yes || echo no)" \
+    "[4b] a new installed CC build BLOCKS until the live tier re-runs"
+chk "$(grep -q 'Claude Code builds 2.1.1 2.1.2' <<<"$GOUT" && grep -q -- '--stamp' <<<"$GOUT" && echo yes || echo no)" \
+    "[4b] the block names the installed CC builds and the one command"
+
+fresh_rec; ln -sfn "$GV/2.1.2" "$GL"   # same build list, the link switches to the other build
+run_gate
+chk "$([ "$GRC" -ne 0 ] && echo yes || echo no)" \
+    "[4c] switching the active link between installed builds BLOCKS (build list unchanged)"
+
+fresh_rec; jq -c 'del(.cc_builds, .cc_active)' "$GREC" > "$GREC.t" && mv "$GREC.t" "$GREC"
+run_gate
+chk "$([ "$GRC" -ne 0 ] && echo yes || echo no)" \
+    "[4d] a record from before the CC key (no CC fields) reads stale and BLOCKS once"
+
+ln -sfn "$GV/9.9.99" "$GL"; fresh_rec   # a link that resolves nowhere
+run_gate
+chk "$([ "$(jq -r .cc_active "$GREC")" = unknown ] && [ "$GRC" -ne 0 ] && echo yes || echo no)" \
+    "[4e] a dangling claude link records 'unknown', which never matches — BLOCKS even after a fresh run"
+
+rm -f "$GL"; fresh_rec                   # no link at all: a stable observation
+run_gate
+chk "$([ "$(jq -r .cc_active "$GREC")" = none ] && [ "$GRC" -eq 0 ] && echo yes || echo no)" \
+    "[4f] an absent claude link records 'none' and compares stably — PASSES"
+
+mv "$GR/home/.claude/gsd-core/VERSION" "$GR/home/VERSION.off"
+jq -c '.cc_builds = ["2.1.1"]' "$GREC" > "$GREC.t" && mv "$GREC.t" "$GREC"
+run_gate
+chk "$([ "$GRC" -ne 0 ] && echo yes || echo no)" \
+    "[4g] with no gsd-core installed, a CC install alone still arms 8c (stale record BLOCKS)"
+mv "$GR/home/VERSION.off" "$GR/home/.claude/gsd-core/VERSION"
+
+# ═══ 5. Gate: a live probe green under 8b leaves the failing list (2026-10-30) ═
+# Its own fixture repo: a live probe whose LIVE_SUBJECT sits outside dhx/*.js and
+# tests/probes/*, so staging the subject alone arms 8b WITHOUT 8a or 8c — the path where
+# clearing only in 8c would leave the red replayed forever. The probe passes iff
+# $HOME/x-green exists.
+G5="$TMPROOT/gate5"
+mkdir -p "$G5/scripts" "$G5/tests/probes" "$G5/docs" "$G5/config" "$G5/home/.claude/gsd-core"
+cp "$REPO/scripts/verify-hook-patterns.sh" "$REPO/scripts/run-probes.sh" "$G5/scripts/"
+bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$G5"
+chmod +x "$G5"/scripts/*.sh
+: > "$G5/docs/hook-patterns.md"
+echo "9.9.9" > "$G5/home/.claude/gsd-core/VERSION"
+echo v1 > "$G5/config/x.tsv"
+{ printf '#!/bin/bash\n'
+  printf '# %s: yes\n' "$_SFL"
+  printf '# %s: yes\n' "$_LRT"
+  printf '# %s: config/x.tsv\n' "$_LSJ"
+  printf '[ -e "$HOME/x-green" ] && { echo "live-x green"; exit 0; }; echo "live-x red"; exit 1\n'
+} > "$G5/tests/probes/probe-live-x.sh"
+cp "$SB/tests/probes/probe-alpha.sh" "$G5/tests/probes/"
+chmod +x "$G5"/tests/probes/*.sh
+git -C "$G5" init -q 2>/dev/null
+git -C "$G5" config user.email probe@local >/dev/null 2>&1
+git -C "$G5" config user.name probe >/dev/null 2>&1
+git -C "$G5" add -A -- . ':!tests/probes/probe-alpha.sh' >/dev/null 2>&1
+git -C "$G5" commit -q --no-verify -m base >/dev/null 2>&1
+L5="$G5/scripts/lib/live-tier-record.sh"
+R5="$G5/tests/probes/.results/live-tier/status.json"
+mkdir -p "$G5/tests/probes/.results/live-tier"
+red_rec() { HOME="$G5/home" bash "$L5" fresh | jq -c '.failing = ["probe-live-x.sh"]' > "$R5"; }
+gate5() { G5OUT=$(cd "$G5" && HOME="$G5/home" bash scripts/verify-hook-patterns.sh 2>&1); G5RC=$?; }
+stage_only() { git -C "$G5" restore --staged -- . >/dev/null 2>&1; git -C "$G5" add -- "$@" >/dev/null 2>&1; }
+named() { jq -e '.failing | index("probe-live-x.sh")' "$R5" >/dev/null 2>&1 && echo yes || echo no; }
+
+# 5a — the 8b-only path, probe green: the record drops the name.
+red_rec; touch "$G5/home/x-green"; echo v2 > "$G5/config/x.tsv"; stage_only config/x.tsv
+gate5
+chk "$([ "$G5RC" -eq 0 ] && grep -q 'live-x green' <<<"$G5OUT" && echo yes || echo no)" \
+    "[5a] (setup) staging only the subject arms 8b alone, and the live probe passes"
+chk "$(grep -q 'Running hermetic\|live tier ran against' <<<"$G5OUT" && echo no || echo yes)" \
+    "[5a] (setup) neither the hermetic tier nor 8c ran on that commit"
+chk "$([ "$(named)" = no ] && jq -e '.cleared[] | select(.probe == "probe-live-x.sh")' "$R5" >/dev/null 2>&1 && echo yes || echo no)" \
+    "[5a] a green 8b on the 8b-only path moves the name from failing to cleared"
+# … and the next check-#8-armed commit that does not stage the subject no longer names it.
+stage_only tests/probes/probe-alpha.sh
+gate5
+chk "$([ "$G5RC" -eq 0 ] && ! grep -q 'red: probe-live-x.sh' <<<"$G5OUT" && echo yes || echo no)" \
+    "[5a] the pre-commit NOTE no longer names the fixed probe"
+
+# 5b — control: still red. 8b blocks the commit staging its subject and writes nothing …
+red_rec; rm -f "$G5/home/x-green"; stage_only config/x.tsv
+gate5
+chk "$([ "$G5RC" -ne 0 ] && grep -q 'FAILED: probe-live-x.sh' <<<"$G5OUT" && echo yes || echo no)" \
+    "[5b] a still-red live probe BLOCKS a commit staging its own subject"
+chk "$(named)" "[5b] … and stays named in the record (only a pass clears)"
+# … while a commit that stages none of its subjects proceeds, with the red still in the NOTE.
+stage_only tests/probes/probe-alpha.sh
+gate5
+chk "$([ "$G5RC" -eq 0 ] && grep -q 'red: probe-live-x.sh' <<<"$G5OUT" && echo yes || echo no)" \
+    "[5b] the same red does NOT block an unrelated commit and is still named in the NOTE (no deadlock)"
+
+# 5c — a green 8b against a STALE record clears nothing: that record is about to be re-run.
+red_rec; jq -c '.gsd_version = "0.0.0-old"' "$R5" > "$R5.t" && mv "$R5.t" "$R5"
+touch "$G5/home/x-green"; stage_only config/x.tsv
+gate5
+chk "$(named)" "[5c] a green 8b does not touch a record whose key no longer matches the install"
+
+# 5d — ordering: a full run that STARTED before a commit-time pass and finished after it
+# cannot put the red back; a run that starts after it records a genuine red again.
+red_rec
+K5=$(HOME="$G5/home" bash "$L5" key)
+T0=$(HOME="$G5/home" bash "$L5" now)
+HOME="$G5/home" bash "$L5" clear probe-live-x.sh >/dev/null
+HOME="$G5/home" bash "$L5" write --key "$K5" --started "$T0" --passed 0 -- probe-live-x.sh
+chk "$([ "$(named)" = no ] && echo yes || echo no)" \
+    "[5d] a full run that began before the clear does not resurrect the cleared red"
+HOME="$G5/home" bash "$L5" write --key "$K5" --started "$(HOME="$G5/home" bash "$L5" now)" --passed 0 -- probe-live-x.sh
+chk "$(named)" "[5d] a full run that began after the clear records the red again"
+
+# 5e — the lock: a clear waits for a writer holding it, then applies.
+red_rec
+( flock "$G5/tests/probes/.results/live-tier/.lock" sleep 2 ) & _lk=$!
+sleep 0.3
+_t=$(date +%s%N)
+HOME="$G5/home" DHX_LIVE_TIER_LOCK_WAIT=10 bash "$L5" clear probe-live-x.sh >/dev/null
+_ms=$(( ($(date +%s%N) - _t) / 1000000 ))
+wait "$_lk" 2>/dev/null
+chk "$([ "$_ms" -ge 1000 ] && [ "$(named)" = no ] && echo yes || echo no)" \
+    "[5e] a clear serializes behind a lock holder (waited ${_ms} ms) and then applies"
 
 echo
 echo "$pass passed, $fail failed"

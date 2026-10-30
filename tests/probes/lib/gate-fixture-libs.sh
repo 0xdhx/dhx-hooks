@@ -18,6 +18,7 @@ set -uo pipefail
 GATE_FIXTURE_LIBS=(
   scripts/lib/hp028-scan.awk     # check #5 detector
   scripts/lib/tab-ifs-scan.sh    # check #5b detector
+  scripts/lib/live-tier-record.sh  # checks #8b/#8c live-tier record (run from the worktree, not the index)
 )
 
 if [ "${1:-}" = "--list" ]; then
