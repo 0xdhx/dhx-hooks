@@ -324,7 +324,9 @@ console.log(n+" "+bad);' "$STORE" "$FH/.cache/dhx/hooks" 2>"$SB/v-err")
     GLA="$REPO_ROOT/dhx/dhx-guard-load-assert.sh"
     printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$REGISTRY_HOOK" >"$SB/b13b-reg.out" 2>&1
     printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$PROMPT_SHIM" >"$SB/b13b-shim.out" 2>/dev/null
-    printf '{"session_id":"probe-sched-0001","source":"startup"}' | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 timeout 120 bash "$DISPATCHER" >"$SB/b13b-disp.out" 2>/dev/null
+    # The dispatcher's mods-scan child reads CC's debug log for this session id and, finding none, would
+    # leave a detached 15 s --log-pass behind the probe: no live debug-log dir, and a 1 ms log wait.
+    printf '{"session_id":"probe-sched-0001","source":"startup"}' | env -u CLAUDE_CODE_DEBUG_LOGS_DIR HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 DHX_MODS_LOG_WAIT_MS=1 timeout 120 bash "$DISPATCHER" >"$SB/b13b-disp.out" 2>/dev/null
     printf '{"session_id":"probe-sched-0001","source":"startup"}' | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 timeout 120 bash "$SCHED_HOOK" >"$SB/b13b-sched.out" 2>/dev/null
     printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$GLA" >"$SB/b13b-gla.out" 2>&1
     NPROMPT=$(find "$CC6/prompt" -type f 2>/dev/null | wc -l | tr -d ' ')

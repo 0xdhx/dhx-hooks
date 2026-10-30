@@ -81,7 +81,18 @@ TMP="$(mktemp -d)"
 export CLAUDE_CONFIG_DIR="$TMP"
 MARKERDIR="$TMP/dhx-tools"
 mkdir -p "$MARKERDIR"
-trap 'rm -rf "$TMP"' EXIT
+# The B-cells' stall shims (`exec sleep 30`) record their pid in $TMP/stall.pids: a hook that keeps its
+# deadline abandons the stalled child by design, so the probe reaps what it planted (comm-checked)
+# instead of leaving it to outlive the run.
+_reap_stalls() {
+  local pid
+  [[ -f $TMP/stall.pids ]] || return 0
+  while read -r pid; do
+    [[ $(cat "/proc/$pid/comm" 2>/dev/null) == sleep ]] && kill "$pid" 2>/dev/null
+  done < "$TMP/stall.pids"
+  return 0
+}
+trap '_reap_stalls; rm -rf "$TMP"' EXIT
 
 # Fixture git repos for the cwd-origin owner-resolution path.
 OWN_REPO="$TMP/own-repo"; FOREIGN_REPO="$TMP/foreign-repo"; BARE_DIR="$TMP/no-git"
@@ -907,7 +918,7 @@ _owner_stall "[O2] deadline: a foreign write the text names, origin read stalled
 # window-age read) with a PATH shim. Each cell has its own CLAUDE_CONFIG_DIR: the shared log above
 # carries [16]-[35d]'s state. Each must answer inside 4.8 s; 77bf25ae's hook times out on B1 and B2.
 _BCFG="$TMP/bcfg"; _BSHIM="$TMP/bshim"
-mkdir -p "$_BCFG/dhx-tools" "$_BSHIM" && printf '#!/bin/sh\nexec sleep 30\n' > "$_BSHIM/date" && chmod +x "$_BSHIM/date" \
+mkdir -p "$_BCFG/dhx-tools" "$_BSHIM" && printf '#!/bin/sh\necho $$ >> '"'"'%s/stall.pids'"'"'\nexec sleep 30\n' "$TMP" > "$_BSHIM/date" && chmod +x "$_BSHIM/date" \
   || { echo "FAIL fixture setup: bypass-stall dirs"; exit 1; }
 _bypass_stall() {  # $1 label, $2 expected, $3 audit (fifo|open), $4 date (real|stalled)
   local out rc s e got log="$_BCFG/dhx-tools/upstream-bypass.log" path="$PATH"
@@ -940,7 +951,7 @@ _bypass_stall "[B2] deadline: a step no timer covers stalls (date) -> the whole-
 _SHIM_ALL="$TMP/shim-all"; _SHIM_AWK="$TMP/shim-awk"
 mkdir -p "$_SHIM_ALL" "$_SHIM_AWK" || { echo "FAIL fixture setup: shim dirs"; exit 1; }
 for _b in awk jq cat timeout git date python3 node grep sed find bash sleep tail head tr cut; do
-  printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$_SHIM_ALL/$_b" && chmod +x "$_SHIM_ALL/$_b" \
+  printf '#!/bin/sh\necho $$ >> '"'"'%s/stall.pids'"'"'\nexec /bin/sleep 30\n' "$TMP" > "$_SHIM_ALL/$_b" && chmod +x "$_SHIM_ALL/$_b" \
     || { echo "FAIL fixture setup: shim $_b"; exit 1; }
 done
 cp "$_SHIM_ALL/awk" "$_SHIM_AWK/awk" || { echo "FAIL fixture setup: shim awk"; exit 1; }

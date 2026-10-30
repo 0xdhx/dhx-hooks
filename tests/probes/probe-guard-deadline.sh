@@ -337,12 +337,16 @@ _lpy() {  # name home mode(fork|hang-fork|hang-cli|lead-out-cli|lead-only-cli) â
   local t0 out rc
   t0=$EPOCHREALTIME
   out=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_TRACE -u XDG_STATE_HOME HOME="$2" \
-    DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 8 python3 -B -I - "$LIB" "$3" 2>/dev/null <<'PY'
-import importlib.util, sys, time
+    DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 8 python3 -B -I - "$LIB" "$3" "$T/L8.pids" 2>/dev/null <<'PY'
+import importlib.util, os, sys, time
 spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
 gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
 if sys.argv[2].startswith("hang"):
-    gd._cutlog_dir_fd = lambda: time.sleep(5)
+    def hang():  # the writer records its pid first, so the probe can reap it once L8 is read
+        with open(sys.argv[3], "a") as f:
+            f.write(f"{os.getpid()}\n")
+        time.sleep(5)
+    gd._cutlog_dir_fd = hang
 if sys.argv[2].startswith("lead"):
     real = gd._sample
     def fake(pgid):
@@ -435,6 +439,11 @@ read -r k el < "$T/L.L8c"
 python3 -c "import sys; sys.exit(not $el < 2.9)" && [[ $k == 98 ]] \
   && ok "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time (rc 98 in ${el}s)" \
   || fail "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time â€” rc $k in ${el}s"
+# L8's writers sleep out the rest of their 5 s hang after the verdict: reap them by recorded pid
+# (comm-checked), or they outlive the probe.
+while read -r pid; do
+  [[ $(cat "/proc/$pid/comm" 2>/dev/null) == python3 ]] && kill "$pid" 2>/dev/null
+done < <(cat "$T/L8.pids" 2>/dev/null)
 read -r k el < "$T/L.L9"; f=$(_lfile "$L/h9")
 [[ $k == 98 ]] && jq -se 'length == 1 and .[0].outcome == "stall" and .[0].x.comm == "sleep"' "$f" >/dev/null 2>&1 \
   && ok "L9 log: a CLI stall whose leader out-runs the command names the command, verdict unchanged (rc 98)" \
