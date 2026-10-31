@@ -465,6 +465,150 @@ ok(h.lintStateMd(FIELD_CASES[0].content).harvested === 'DEFERRED PENDING REVIEW'
 ok(h.lintStateMd(FIELD_CASES[2].content).harvested === 'FromField',
   '[field-rung] whole-body field rung reports the FIELD value, not the prose tail');
 
+// ── 1d. Repair contracts — what each advised edit must PRODUCE (2026-10-30) ───
+// The §1 loop only checks that the lint goes silent after the advised edit, and
+// silence is not a kept name: stripping `(INSERTED)` from `Ready to execute
+// (INSERTED)` leaves a name the parser nulls, and Gate 2 stays silent on a null
+// harvest. So each fixture here states the name its repair must produce, written
+// by hand, applies ONLY the edits the advice names (this block's own edit code,
+// not the hook's), and asserts that exact name and the unchanged phase. §4i
+// rebuilds every repaired document through the live write seam.
+//   category    unrepresentable — no Phase: line keeps the name
+//               field-update    — a stale body field supplies the harvested name
+//               phase-line      — a Phase: line repair exists (control)
+//   reserved    the status-phrase wording is expected (parser rejects the name)
+//   field       the name the Current Phase Name field repair must produce
+//   rename      the bracket-free name the rename must produce, or null = none offered
+const REPAIR_CASES = [
+  { name: 'marker plus parenthetical (gsd-core phase insert, cross-repo 46.1)',
+    content: STATE('46.1', 'Warmpath rows (INSERTED)',
+      'Phase: 46.1 (Warmpath rows (INSERTED)) — EXECUTING'),
+    category: 'unrepresentable', reserved: false,
+    field: 'Warmpath rows (INSERTED)', rename: 'Warmpath rows' },
+  { name: 'middle parenthetical',
+    content: STATE(7, 'Foo (bar) baz', 'Phase: 7 (Foo (bar) baz) — EXECUTING'),
+    category: 'unrepresentable', reserved: false,
+    field: 'Foo (bar) baz', rename: 'Foo baz' },
+  { name: 'marker strip would leave a rejected phrase',
+    content: STATE(3, 'Ready to execute (INSERTED)', 'Phase: 3 (Other Name) — EXECUTING'),
+    category: 'unrepresentable', reserved: false,
+    field: 'Ready to execute (INSERTED)', rename: null },
+  { name: 'marker strip would leave nothing',
+    content: STATE(5, '(INSERTED)', 'Phase: 5 (Other) — EXECUTING'),
+    category: 'unrepresentable', reserved: false,
+    field: '(INSERTED)', rename: null },
+  // Fails both shapes with no parenthetical and no status word: the parser's
+  // captures stop at 200 characters. The counterexample to "otherwise reserved".
+  { name: '201-character name is not reserved',
+    content: STATE(8, 'x'.repeat(201), 'Phase: 8 (Other) — EXECUTING'),
+    category: 'unrepresentable', reserved: false,
+    field: 'x'.repeat(201), rename: null },
+  { name: 'a genuinely rejected phrase keeps the status wording',
+    content: STATE(3, 'Ready to execute', 'Phase: 3 (Other Name) — EXECUTING'),
+    category: 'unrepresentable', reserved: true,
+    field: 'Ready to execute', rename: null },
+  { name: 'stale whole-body field: the Phase: line cannot repair it',
+    content: FIELD_CASES[2].content,
+    category: 'field-update', reserved: false, field: 'Curated', rename: null },
+  { name: 'Phase: line repair (control)',
+    content: STATE(13, 'speaker-aware-render-integration',
+      'Phase: 13 (speaker-aware-render-integration) — AUTONOMOUS SCOPE + LIVE GPU RUNBOOK DONE, human_needed'),
+    category: 'phase-line', reserved: false, field: null, rename: null },
+];
+const REPAIR_STATUSES = ['EXECUTING', 'EXECUTED; code-complete; operator UAT pending'];
+// { label, doc, name, phase } — every repaired document, rebuilt live in §4i.
+const LIVE_REPAIRS = [];
+
+const fmScalars = (doc) => [h.extractFrontmatterScalar(doc, 'current_phase'),
+  h.extractFrontmatterScalar(doc, 'current_phase_name')];
+// The name and phase the mirrored ladder reads out of a document.
+const ladderRead = (doc) => {
+  const body = h.stripFrontmatter(doc);
+  const prose = h.parseProsePhaseField(
+    h.stateExtractField(h.matchCurrentPositionSection(body) ?? body, 'Phase'));
+  return {
+    name: h.stateExtractField(body, 'Current Phase Name') ?? prose.name,
+    phase: h.normalizePhaseToken(h.stateExtractField(body, 'Current Phase') ?? prose.phase),
+  };
+};
+
+for (const c of REPAIR_CASES) {
+  const tag = `[repair] ${c.name}`;
+  const r = h.lintStateMd(c.content);
+  ok(r.shouldWarn, `${tag} → warns`);
+  if (!r.shouldWarn) continue;
+  const adv = h.buildAdvisory(r);
+  const lines = adv.split('\n');
+  const [fmPhase, fmName] = fmScalars(c.content);
+  const wantPhase = h.normalizePhaseToken(fmPhase);
+
+  ok(adv.includes('status phrase gsd-core') === c.reserved,
+    `${tag} → status-phrase wording ${c.reserved ? 'present' : 'absent'}`);
+  ok(!adv.includes('reserved status vocabulary') && !adv.includes('rename the phase'),
+    `${tag} → retired "rename the phase" fallback is gone`);
+  ok(adv.includes('cannot survive any prose shape') === (c.category === 'unrepresentable'),
+    `${tag} → "cannot survive any prose shape" only when no Phase: line keeps the name`);
+
+  const phaseFix = lines.find((l) => l.includes('Fix:') && l.includes('Phase:'));
+  if (c.category === 'phase-line') {
+    ok(!!phaseFix, `${tag} → offers a Phase: line`);
+    for (const status of phaseFix ? REPAIR_STATUSES : []) {
+      const doc = c.content.replace(/^Phase:.*$/m,
+        () => phaseFix.slice(phaseFix.indexOf('Phase:')).replace('<status>', status));
+      const read = ladderRead(doc);
+      ok(read.name === fmName && read.phase === wantPhase && !h.lintStateMd(doc).shouldWarn
+        && JSON.stringify(fmScalars(doc)) === JSON.stringify([fmPhase, fmName]),
+      `${tag} → Phase: line keeps "${fmName}" at phase ${wantPhase} [status: ${status.slice(0, 18)}]`);
+      LIVE_REPAIRS.push({ label: `${c.name} [${status.slice(0, 18)}]`, doc, name: fmName, phase: wantPhase });
+    }
+  } else {
+    ok(!phaseFix, `${tag} → offers no Phase: line repair`);
+  }
+
+  const fieldFix = lines.find((l) => l.includes('Fix:') && l.includes('`Current Phase Name: '));
+  if (c.field !== null) {
+    const m = fieldFix && fieldFix.match(/`(Current Phase Name: [^`]*)`/);
+    ok(!!m, `${tag} → offers a Current Phase Name field`);
+    if (m) {
+      // Replace the existing field line, else insert after the Phase: line —
+      // a different placement from the hook's own check, on purpose.
+      const doc = /^Current Phase Name:.*$/m.test(c.content)
+        ? c.content.replace(/^Current Phase Name:.*$/m, () => m[1])
+        : c.content.replace(/^Phase:.*$/m, (p) => `${p}\n${m[1]}`);
+      const read = ladderRead(doc);
+      ok(read.name === c.field && read.phase === wantPhase && !h.lintStateMd(doc).shouldWarn
+        && JSON.stringify(fmScalars(doc)) === JSON.stringify([fmPhase, fmName]),
+      `${tag} → field repair keeps "${c.field.slice(0, 40)}" at phase ${wantPhase}, frontmatter untouched`);
+      LIVE_REPAIRS.push({ label: `${c.name} [field]`, doc, name: c.field, phase: wantPhase });
+    }
+    ok(lines.some((l) => l.includes('update or remove it at the next phase change')),
+      `${tag} → field repair carries its maintenance warning`);
+  } else {
+    ok(!fieldFix, `${tag} → offers no field repair`);
+  }
+
+  const renameLine = lines.find((l) => l.includes('Or rename:'));
+  if (c.rename !== null) {
+    const spans = renameLine ? [...renameLine.matchAll(/`([^`]*)`/g)].map((s) => s[1]) : [];
+    ok(spans.length === 2 && spans[1] === `current_phase_name: ${c.rename}`,
+      `${tag} → offers the rename "${c.rename}" in both places`);
+    for (const status of spans.length === 2 ? REPAIR_STATUSES : []) {
+      const doc = c.content
+        .replace(/^Phase:.*$/m, () => spans[0].replace('<status>', status))
+        .replace(/^current_phase_name:.*$/m, () => spans[1]);
+      const read = ladderRead(doc);
+      ok(read.name === c.rename && read.phase === wantPhase && !h.lintStateMd(doc).shouldWarn,
+        `${tag} → rename keeps "${c.rename}" at phase ${wantPhase} [status: ${status.slice(0, 18)}]`);
+      LIVE_REPAIRS.push({ label: `${c.name} [rename, ${status.slice(0, 18)}]`, doc, name: c.rename, phase: wantPhase });
+    }
+  } else {
+    ok(!renameLine, `${tag} → offers no rename`);
+  }
+}
+// 8 fixtures: 2 phase-line + 7 field + 4 rename repairs at authoring. Fewer means
+// an advice line stopped matching its finder and the block went quiet.
+ok(LIVE_REPAIRS.length >= 13, `[repair] repaired-document corpus is non-vacuous (${LIVE_REPAIRS.length} >= 13)`);
+
 // ── 2. Path matcher ───────────────────────────────────────────────────────────
 ok(h.isStateMdPath('/x/y/.planning/STATE.md'), 'isStateMdPath matches absolute .planning/STATE.md');
 ok(h.isStateMdPath('.planning/STATE.md'), 'isStateMdPath matches relative .planning/STATE.md');
@@ -852,7 +996,7 @@ if (!fs.existsSync(GSD_LIB)) {
     // sync (same design as §4a). The expectation is DERIVED from upstream's own
     // output rather than hand-written — the pre-fix session wrote a wrong literal
     // expectation for exactly this reason.
-    const ORACLE_DOCS = [...CASES, ...SCOPE_CASES, ...FIELD_CASES].map((c) => c.content);
+    const ORACLE_DOCS = [...CASES, ...SCOPE_CASES, ...FIELD_CASES, ...REPAIR_CASES].map((c) => c.content);
     ok(ORACLE_DOCS.length >= 20,
       `write-seam oracle corpus is non-vacuous (${ORACLE_DOCS.length} >= 20)`);
 
@@ -911,6 +1055,32 @@ if (!fs.existsSync(GSD_LIB)) {
       `write-seam oracle ran every corpus document (${oracleRan} of ${ORACLE_DOCS.length})`);
     ok(oracleDiverge === 0,
       `lint agrees with the LIVE write seam over the whole corpus (${oracleDiverge} diverge of ${ORACLE_DOCS.length})`);
+
+    // ── 4i. Repair contracts through the LIVE write seam ─────────────────────
+    // §1d checked each advised repair against the mirrored ladder and a
+    // hand-written expected name — the two can share one mistake. Here the real
+    // frontmatter writer rebuilds each repaired document; the name and phase it
+    // writes must equal the expectation §1d recorded.
+    let repairMiss = 0;
+    for (const rep of LIVE_REPAIRS) {
+      let got;
+      try {
+        got = FMOD.parseFrontmatter(SMOD.syncStateFrontmatter(rep.doc, undefined)) || {};
+      } catch (e) {
+        repairMiss++;
+        console.log(`     ↳ repair rebuild threw [${rep.label}]: ${e.message}`);
+        continue;
+      }
+      const name = got.current_phase_name == null ? null : String(got.current_phase_name);
+      const phase = h.normalizePhaseToken(got.current_phase == null ? null : String(got.current_phase));
+      if (name !== rep.name || phase !== rep.phase) {
+        repairMiss++;
+        console.log(`     ↳ repair rebuild [${rep.label}]: wrote name=${JSON.stringify(name)} phase=${phase},`
+          + ` expected name=${JSON.stringify(rep.name)} phase=${rep.phase}`);
+      }
+    }
+    ok(LIVE_REPAIRS.length > 0 && repairMiss === 0,
+      `every advised repair survives the LIVE rebuild (${repairMiss} miss of ${LIVE_REPAIRS.length})`);
   }
 }
 

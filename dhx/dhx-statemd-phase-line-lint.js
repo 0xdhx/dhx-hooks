@@ -688,6 +688,11 @@ function lintStateMd(content) {
   result.harvested = harvestedName.trim();
   result.curated = curated;
   result.phase = fmPhase;
+  // For suggestFixLine: a repair is only offered after it is checked against the
+  // whole document, and a body field (not the Phase: line) may be what supplied
+  // the harvested name.
+  result.content = content;
+  result.nameFromField = stateExtractField(body, 'Current Phase Name') !== null;
   return result;
 }
 
@@ -699,22 +704,105 @@ function lintStateMd(content) {
 // itself (a name that reads as status vocabulary — `Planning`, `DONE` — loses the
 // em-dash branch and needs the parenthetical form instead). So propose, run the
 // real parser over the proposal, and only suggest what survives.
-function suggestFixLine(result) {
-  const { phase, curated } = result;
-  const shapes = [
-    `Phase: ${phase} — ${curated} (<status>)`,   // preferred post-#2736: dash name wins
-    `Phase: ${phase} (${curated}) — <status>`,   // for names that read as status words
+//
+// WHEN NO PHASE LINE CAN CARRY THE NAME (2026-10-30). The fallback used to blame
+// gsd-core's reserved status vocabulary for every such name and say "rename the
+// phase". That cause is one of three: a parenthetical anywhere in the name (the
+// dash form deletes every parenthetical, the paren form stops at the first `)` —
+// gsd-core's `phase insert` writes names ending `(INSERTED)`), a name over the
+// parser's 200-character capture, or a genuinely rejected phrase. No cause is
+// guessed now: the advice prints what each prose shape keeps, keeps the status
+// wording for names the parser rejects outright, and offers only repairs checked
+// against this file's mirrored ladder — a whole-body `Current Phase Name:` field
+// (the ladder's first rung, which carries any name), then a bracket-free rename
+// that round-trips. Probe §1d rebuilds each repair through the live write seam.
+// Ruled at the steer point this release records:
+/*
+presteer-evidence: reports/2026-10-30-presteer-statemd-lint-fallback-cause-evidence/presteer-release-1.json
+*/
+function phaseShapes(phase, name) {
+  return [
+    `Phase: ${phase} — ${name} (<status>)`,   // preferred post-#2736: dash name wins
+    `Phase: ${phase} (${name}) — <status>`,   // for names that read as status words
   ];
-  for (const shape of shapes) {
-    const probe = shape.replace('Phase: ', '').replace('<status>', 'EXECUTING');
-    if (parseProsePhaseField(probe).name === curated)
-      return `  Fix: ${shape}`;
+}
+
+function keptName(shape) {
+  return parseProsePhaseField(shape.replace('Phase: ', '').replace('<status>', 'EXECUTING')).name;
+}
+
+// The parser's final filter drops the name itself (complete / executing / not
+// started, and since 1.19.0 ready to execute). Asked positively, on a bare dash
+// line, so a name that fails for any other reason — a parenthetical, the
+// 200-character capture cap — is never reported as reserved.
+function nameRejectedByParser(name) {
+  const t = name.trim();
+  return !/[()]/.test(t) && t.length >= 1 && t.length <= 200
+    && parseProsePhaseField(`0 — ${t}`).name === null;
+}
+
+// The document with its effective `Current Phase Name:` field set to `name`:
+// the line the mirrored reader would return is replaced (bold before plain, its
+// own order), else a plain line is appended. Replacer functions keep `$` in a
+// name literal.
+function withCurrentPhaseNameField(content, name) {
+  const line = `Current Phase Name: ${name}`;
+  for (const re of [/^.*\*\*Current Phase Name:\*\*.*$/im, /^Current Phase Name:.*$/im]) {
+    if (re.test(content))
+      return content.replace(re, () => line);
   }
-  // Neither shape survives: the curated name IS one of gsd-core's rejected status
-  // tokens (complete / executing / not started, and since 1.19.0 ready to execute),
-  // which the parser nulls outright.
-  // No prose arrangement can carry it — the name itself has to change.
-  return `  Fix: "${curated}" collides with gsd-core's reserved status vocabulary and cannot survive any prose shape — rename the phase.`;
+  return `${content.replace(/\n*$/, '\n')}${line}\n`;
+}
+
+function fieldRepairHolds(content, curated) {
+  const repaired = withCurrentPhaseNameField(content, curated);
+  return stateExtractField(stripFrontmatter(repaired), 'Current Phase Name') === curated
+    && !lintStateMd(repaired).shouldWarn;
+}
+
+function suggestFixLine(result) {
+  const { phase, curated, content, nameFromField } = result;
+  const shapes = phaseShapes(phase, curated);
+  // A Phase: line repair is moot while a body field supplies the name: the field
+  // is the ladder's first rung and overrides whatever the line says.
+  if (!nameFromField) {
+    for (const shape of shapes) {
+      if (keptName(shape) === curated)
+        return `  Fix: ${shape}`;
+    }
+  }
+
+  const lines = [];
+  if (nameFromField) {
+    lines.push(`  A whole-body Current Phase Name field supplies "${result.harvested}" and overrides the Phase: line.`);
+  } else {
+    const kept = (shape) => {
+      const name = keptName(shape);
+      return name === null ? 'no name' : `"${name}"`;
+    };
+    lines.push(nameRejectedByParser(curated)
+      ? `  "${curated}" is a status phrase gsd-core's parser drops, so it cannot survive any prose shape (dash form keeps ${kept(shapes[0])}, paren form keeps ${kept(shapes[1])}).`
+      : `  "${curated}" cannot survive any prose shape: the dash form keeps ${kept(shapes[0])}, the paren form keeps ${kept(shapes[1])}.`);
+  }
+
+  // Offered only once the mirrored ladder has been run over the repaired
+  // document; a result without its document gets no field repair.
+  if (content && !curated.includes('`') && fieldRepairHolds(content, curated)) {
+    lines.push(`  Fix: put \`Current Phase Name: ${curated}\` in the STATE.md body (replace the existing line if there is one); leave frontmatter current_phase_name as is.`);
+    lines.push('  That line outranks the Phase: line until removed — update or remove it at the next phase change.');
+  } else {
+    lines.push('  No checked repair found — edit the name or the Phase: line by hand.');
+  }
+
+  // A bracket-free rename, only when it round-trips: stripping can leave a
+  // rejected phrase (`Ready to execute (INSERTED)`) or nothing at all.
+  const bare = curated.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!nameFromField && bare && bare !== curated && !bare.includes('`')) {
+    const shape = phaseShapes(phase, bare).find((s) => keptName(s) === bare);
+    if (shape)
+      lines.push(`  Or rename: \`${shape}\` with frontmatter \`current_phase_name: ${bare}\`.`);
+  }
+  return lines.join('\n');
 }
 
 function buildAdvisory(result) {
