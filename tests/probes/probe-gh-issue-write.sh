@@ -1056,13 +1056,13 @@ _assert "[AS-GH3d] a foreign write only env -S's split shows (method and field a
   "$(_verdict "$(_json s1 "env -S '$GH $API repos/open-gsd/gsd-core/issues' -X POST -f title=x")")"
 _assert "[AS-GH3e] PIN an own-repo read through env -S with words after its string stays silent" "silent" \
   "$(_verdict "$(_json s1 "env -S '$GH $API repos/0xdhx/dhx-hooks/issues' --jq .x")")"
-# Pass 19: a pasted reading tags every record it makes with the pasted names, so a call no value reached read
-# not fully known and two plain reads beside a pasted `echo "$T"` went to the whole-command test (C3-C24 denied,
-# HEAD allows). A `pasted` record that repeats an untagged call word for word is not marked by its tag; it keeps
-# its other marks (pass 20: dropping it lost an xargs mark, AS-GH5 / AS-GH5b, and the lookup is keyed, linear).
-_assert "[AS-GH4] two reads beside a pasted echo in a heredoc fed to bash stay silent" "silent" \
+# Pass 19: a pasted reading tags every record it makes with the pasted names, so a call no value reached reads
+# not fully known and two plain reads beside a pasted `echo "$T"` go to the whole-command test, which denies
+# (HEAD before brief 2 allows). Accepted (operator 2026-10-31, "Strict S2"): 0 such calls in 60 days, and the
+# pasted-twin waiver that cleared it let four spellings of a rebinding through (close rounds 1-4).
+_assert "[AS-GH4] PIN two reads beside a pasted echo in a heredoc fed to bash are denied (accepted false refusal)" "deny" \
   "$(_verdict "$(_json s1 "T='PR #12 (open)'"$'\n'"bash <<EOF"$'\n'"echo \"== \$T\""$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state"$'\n'"$GH $API graphql -f query='{viewer{login}}'"$'\n'"EOF")")"
-_assert "[AS-GH4b] a graphql read and a REST read in bash -c with a pasted query stay silent" "silent" \
+_assert "[AS-GH4b] PIN a graphql read and a REST read in bash -c with a pasted query are denied (accepted false refusal)" "deny" \
   "$(_verdict "$(_json s1 "Q='query { viewer { login } }'; bash -c \"$GH $API graphql -f query='\$Q'; $GH $API repos/open-gsd/gsd-core/pulls/1 --jq .state\"")")"
 _assert "[AS-GH4c] PIN a foreign write inside a pasted value, beside a plain read, is denied" "deny" \
   "$(_verdict "$(_json s1 "X='a; $GH $API repos/open-gsd/gsd-core/issues/1/comments -f body=x'; bash -c \"echo \$X; $GH $API repos/open-gsd/gsd-core/pulls/1 --jq .state\"")")"
@@ -1071,11 +1071,11 @@ _assert "[AS-GH5] PIN a head read out of a variable (xargs-fed) that repeats a p
 _assert "[AS-GH5b] a pasted reading's xargs-fed copy of a plain read keeps its xargs mark: denied" "deny" \
   "$(_verdict "$(_json s1 "T='-f body=x | xargs'"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length"$'\n'"\"gh\" $API user --jq .login"$'\n'"$GH $API graphql -f query='{viewer{login}}'"$'\n'"bash -c \"echo \$T $GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length\"")")"
 
-# Close round 1 (2026-10-30): an alias defined in a pasted value turns a read the waiver above exempts into a
-# foreign write (bash under argv stand-ins runs `gh api -X POST …/issues/1/comments`); identical words need not
-# parse identically once the text can rebind a word. Operator 2026-10-30 (guarded waiver): REBIND_RE voids the
-# waiver for the whole command. Shapes: pass 21's al02 / al05 / al06 / al04 / fn01 (presteer evidence,
-# fresh-context-26-cmds/s/).
+# Close rounds 1-4 (2026-10-30/31): a pasted value that changes what a command word means — an alias, shopt, a
+# lookup variable, a startup file, a function — turns a read it repeats into a foreign write (bash under argv
+# stand-ins runs the POST). Each is denied because every pasted record keeps S2's mark (no pasted-twin waiver,
+# operator 2026-10-31). Shapes: pass 21's al02 / al05 / al06 / al04 / fn01 (presteer evidence,
+# fresh-context-26-cmds/s/) and each round's specimen.
 _EA="expand_""ali""ases"  # spelled in parts: the fixture lint reads the literal word as this file enabling aliases
 _AL="T='x"$'\n'"shopt -s $_EA"$'\n'"alias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"'"$'\n'
 _assert "[AS-GH6] an alias in a pasted value reshapes a repeated read (bash -c): denied" "deny" \
@@ -1084,17 +1084,15 @@ _assert "[AS-GH6b] … through eval: denied" "deny" \
   "$(_verdict "$(_json s1 "${_AL}eval \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
 _assert "[AS-GH6c] … through an unquoted heredoc fed to bash: denied" "deny" \
   "$(_verdict "$(_json s1 "${_AL}bash <<EOF"$'\n'"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state"$'\n'"EOF")")"
-_assert "[AS-GH6d] a PATH= assignment in a pasted value voids the waiver: denied (the whole-command test reads its -X POST)" "deny" \
+_assert "[AS-GH6d] a PATH= assignment in a pasted value: denied (the whole-command test reads its -X POST)" "deny" \
   "$(_verdict "$(_json s1 "T='x"$'\n'"PATH=/tmp/b:\$PATH"$'\n'": -X POST'"$'\n'"bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length\"")")"
 _assert "[AS-GH6e] PIN the same alias with no paste stays silent (HEAD-equal; filed: 2026-10-30-alias-defined-in-a-pasted-value-reshapes-a-gh-call-unseen)" "silent" \
   "$(_verdict "$(_json s1 "shopt -s $_EA"$'\n'"alias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state")")"
 _assert "[AS-GH6f] PIN a function in a pasted value that shadows gh is denied (its dynamic slot)" "deny" \
   "$(_verdict "$(_json s1 "T='x; $GH() { command $GH \"\${@/pulls\\/12/issues\\/1\\/comments}\" -f body=x; }'; bash -c \"echo \$T; $GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
 
-# Close round 2 (2026-10-30): raw-text detection missed an escaped spelling (`s\hopt`, `a\lias`: bash runs the
-# POST). The rebind test now also reads the extractor's dequoted records (heads, and words naming a lookup
-# variable), and the raw text catches BASH_ALIASES / BASH_CMDS / BASH_FUNC_ and `for` variables. Bash ground truth
-# for 6g / 6i / 6j under argv stand-ins: the POST runs, or a swapped gh runs.
+# Close round 2's escaped spelling and its relatives. Bash ground truth for 6g / 6i / 6j under argv stand-ins:
+# the POST runs, or a swapped gh runs.
 _assert "[AS-GH6g] an escaped s\\hopt / a\\lias in a pasted value (close round 2): denied" "deny" \
   "$(_verdict "$(_json s1 "T='x"$'\n'"s\\hopt -s $_EA"$'\n'"a\\lias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"'"$'\n'"bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
 _assert "[AS-GH6h] quote-split sh\"\"opt / \"al\"ias in a pasted value: denied" "deny" \
@@ -1128,6 +1126,21 @@ HOME=$PWD b\ash -ic 'gh api repos/open-gsd/gsd-core/pulls/12 --jq .state'"
 SPEC
 )
 _assert "[AS-GH6l] an escaped b\\ash -ic with HOME pointed at a .bashrc the pasted value wrote (close round 3): denied" "deny" \
+  "$(_verdict "$(_json s1 "$_RC")")"
+
+# AS-GH6m (close round 4's specimen): a pasted value defines a function named `command`, its name split from `()`
+# by a backslash-newline bash joins; `command gh api …` then runs the function, which hands the call to a helper
+# with a write appended (`forward` execs its arguments). Bash under argv stand-ins runs the POST.
+_RC=$(cat <<'SPEC'
+T='x
+command\
+() { forward "$@" -X POST -f body=x; }
+'
+bash -c "echo $T
+command gh api repos/open-gsd/gsd-core/issues/1/comments --jq length"
+SPEC
+)
+_assert "[AS-GH6m] a function named command, split by a backslash-newline, in a pasted value (close round 4): denied" "deny" \
   "$(_verdict "$(_json s1 "$_RC")")"
 
 # --- Cross-file contracts ---

@@ -317,22 +317,13 @@ _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 #     the extractor never saw (fresh-context-11 on brief 1's candidate); nor are records of env -S's
 #     GNU split (`split`, brief 2), the second reading of a string the shell reading already counts:
 #     `env -S 'gh api user' --jq .login` read both ways hid an ssh-carried write (pass 18). Both stay
-#     in the call list, so a write only one reading shows still matches. A call a pasted reading
-#     (`pasted`) repeats word for word is not marked not-fully-known by its tag: the tag names every
-#     pasted value, reached or not, and sent two plain reads beside a pasted `echo "$T"` to the
-#     whole-command test (pass 19). Only the tag's mark is waived — the record stays, with its own
-#     xargs / substitution / cut marks — and a head read out of a variable (`$C api …`) keeps it.
-#     No call is waived when the command could rebind what a word means (operator 2026-10-30, guarded
-#     waiver; brief 2's close review, rounds 1-2): a RECORD headed alias / unalias / shopt / enable /
-#     hash / source / `.` (the extractor dequotes `a\lias`, `'al'ias`, $'\x61lias' and strips
-#     builtin / command), a record headed by a shell told to read startup files (`b\ash -ic`, -l,
-#     --login, --interactive), any record word naming a lookup variable (PATH, BASH_ENV, ENV,
-#     BASH_ALIASES, BASH_CMDS, BASH_FUNC_*, HOME, ZDOTDIR: `export P\ATH=`, `read PATH`, an array or
-#     env-prefix assignment), or, in
-#     the raw text (REBIND_RE), what never becomes a record: a function definition, a plain or prefix
-#     assignment or `for` variable naming one of those variables, and a shell told to read startup
-#     files (--rcfile, --init-file, -i, -l). An alias in a pasted value turned a repeated read into a
-#     foreign write;
+#     in the call list, so a write only one reading shows still matches. Every record a pasted
+#     reading makes keeps its tag's not-fully-known mark (S2, operator 2026-10-14), even one that
+#     repeats a plain call word for word: identical words need not run identically once the paste can
+#     define an alias, a function or a lookup path. Accepted cost (operator 2026-10-31): two plain
+#     reads beside a pasted `echo "$T"` go to the whole-command test (pass 19; 0 calls in 60 days).
+#     2026-10-31: the pasted-twin waiver and its rebind test withdrawn (four close-review rounds each
+#     found a spelling past it) — see git and docs/decisions.md;
 #   - a call the words cannot fully describe: any `$` or backtick in a non-graphql call (the
 #     extractor leaves top-level `$R` as written and dequotes `'$x'` to the same text, so a literal
 #     dollar cannot be told from a live one), a $( ) substitution, an unknown gh flag, a second
@@ -372,9 +363,6 @@ FIELDFLAG='(^|[[:space:]])(-f|-F|--field|--raw-field|--input)([[:space:]]|=|$)|(
 ISSUE_PATH_RE="(^|[^[:alnum:]_])repos/[^[:space:]/]+/[^[:space:]/]+/(issues|pulls)([/?[:space:]\"']|\$)"
 SHELL_COMMANDS_CLI="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../../../dhx/lib/shell-commands.js"
 GUARD_DEADLINE="${SHELL_COMMANDS_CLI%/*}/guard_deadline.py"
-# Text that could rebind what a command word means voids the pasted-twin waiver (see the header).
-# Coarse on purpose: a stray match only restores the tag's mark, the operator's 2026-10-14 rule (S2).
-REBIND_RE='(^|[^[:alnum:]_.-])(alias|unalias|shopt|enable|hash|source)([^[:alnum:]_.=-]|$)|(^|[;&|({])[[:space:]]*\.[[:space:]]+[^[:space:];&|]|(^|[^[:alnum:]_])function[[:space:]]+[^[:space:]]|[^[:space:];&|()][[:space:]]*\([[:space:]]*\)[[:space:]]*([{(]|$)|(^|[^[:alnum:]_${])(PATH|BASH_ENV|ENV|BASH_ALIASES|BASH_CMDS|HOME|ZDOTDIR)([^[:alnum:]_]|$)|BASH_FUNC_|--(rcfile|init-file)|(^|[^[:alnum:]_])(ba|z|k|da)?sh[[:space:]]+(-[[:alnum:]]*[il][[:alnum:]]*|--login|--interactive)([[:space:]]|$)'
 # shellcheck disable=SC2016  # a jq program: its `$` are jq's, not the shell's
 API_VERDICT_JQ='
   def dyn: test("[$`]");
@@ -416,19 +404,11 @@ API_VERDICT_JQ='
             else go($i + 1; $s | .unk = true) end
         else short($w; 1; $i; $s) as $r | go($r.next; $r.s) end end;
     go(0; {ep: null, npos: 0, methods: [], field: false, unk: false, dd: false});
-  ($rebind or any(.commands[];
-     ((.words[0] // "") | IN("alias", "unalias", "shopt", "enable", "hash", "source", "."))
-     or any((.words // [])[]; test("(^|[^A-Za-z0-9_${])(PATH|BASH_ENV|ENV|BASH_ALIASES|BASH_CMDS|HOME|ZDOTDIR)([^A-Za-z0-9_]|$)|BASH_FUNC_|^--(rcfile|init-file)"))
-     or (((.words[0] // "") | test("^(ba|z|k|da)?sh$"))
-         and any((.words // [])[1:][]; test("^-[A-Za-z]*[il]|^--(login|interactive)$"))))) as $rebind
-  | (if $rebind then {}
-   else reduce (.commands[] | select(ghapi and (resolved_head | not)) | .words | tojson) as $k ({}; .[$k] = true) end) as $plain
-  | [ .commands[] | select(ghapi)
-    | ((resolved_head and (((.pasted // false) and ($plain[.words | tojson] // false)) | not))) as $tagged
+  [ .commands[] | select(ghapi)
     | .words[2:] as $a | parse($a) as $p
     | select($p.ep != "graphql" or $p.unk)
     | { ep: ($p.ep // ""),
-        unknown: ($p.unk or $p.npos != 1 or any($a[]; dyn) or $tagged
+        unknown: ($p.unk or $p.npos != 1 or any($a[]; dyn) or resolved_head
                   or any($p.methods[]; test("^(GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS)$"; "i") | not)
                   or ((.subst // []) | length) > 0 or .unresolvedAt != null
                   or any((.via // [])[]; . == "xargs" or startswith("find "))),
@@ -443,13 +423,12 @@ API_VERDICT_JQ='
 # api_scope -> prints match | clean | unsure (see the block above). Every failure prints unsure.
 # The jq stage prints `clean` followed by any REST endpoint holding a glob character, one per line.
 api_scope() {
-  local raw rebind verdict rc
+  local raw verdict rc
   if ! command -v node >/dev/null 2>&1 || [ ! -f "$SHELL_COMMANDS_CLI" ]; then echo unsure; return; fi
   # A substitution anywhere may splice text into a gh api word the extractor reports as literal.
   case "$CMD" in *'$('*|*'`'*|*'<('*|*'>('*) echo unsure; return ;; esac
   # Counted WITHOUT the trailing-space anchor the arm uses, so it can only over-count (-> unsure).
   raw=$(grep -oE '(^|[^[:alnum:]_])gh[[:space:]]+api' <<< "$CMD" | wc -l) || raw=999
-  rebind=false; grep -qE "$REBIND_RE" <<< "$CMD" && rebind=true
   # The extractor and the jq verdict run under the whole-guard deadline (2026-10-15; decisions.md
   # § "Brief 1's follow-ups ruled … (2026-10-14)" item 2): cut 3.5 s after the first line. A cut the
   # INPUT caused (helper exit 97) is `unsure`, the whole-command fallback, never a deny of its own; a
@@ -458,14 +437,14 @@ api_scope() {
   # cut was `unsure` and the fallback denied read-only calls under host load). Without python3 or the
   # helper the pipeline runs unbounded, as before.
   # shellcheck disable=SC2016  # $1-$4 belong to the inner bash
-  local pipe='node "$1" --json 2>/dev/null | jq -r --arg path "$2" --argjson raw "$3" --argjson rebind "$5" "$4" 2>/dev/null'
+  local pipe='node "$1" --json 2>/dev/null | jq -r --arg path "$2" --argjson raw "$3" "$4" 2>/dev/null'
   if command -v python3 >/dev/null 2>&1 && [ -f "$GUARD_DEADLINE" ]; then
     verdict=$(DHX_GUARD_LABEL=gh-issue-write python3 -B "$GUARD_DEADLINE" run -- \
-                "$BASH" -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" "$rebind" \
+                "$BASH" -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
                 <<< "$CMD" 2>/dev/null); rc=$?
     case $rc in 0) ;; 98) verdict=clean ;; *) verdict=unsure ;; esac
   else
-    verdict=$("$BASH" -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" "$rebind" \
+    verdict=$("$BASH" -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
                 <<< "$CMD") || verdict=unsure
   fi
   case "${verdict%%$'\n'*}" in
