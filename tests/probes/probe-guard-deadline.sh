@@ -8,9 +8,10 @@
 #   group, then samples it. X = the largest on-CPU time (schedstat field 1, summed over its threads) of
 #   any single LIVE process in the group. The cut is input-caused iff X >= 1.5 s AND that process's
 #   utime >= 80% of its utime + stime OR it took >= 50,000 minor faults (2026-10-29: an input's own
-#   allocation is system time too). It is input too when the whole group's CPU — every live process's
-#   threads plus the CPU of children already reaped, by a live member or by the supervisor — reached
-#   1.5 s with >= 30% of it user time (GROUP CPU, operator ruling 2026-10-30: work spread over many
+#   allocation is system time too). It is input too when the whole group's CPU — each live process's
+#   own CPU (its live threads' on-CPU time or its own ticks, whichever is larger), the children live
+#   members already waited for, and the group's zombies; never a child the supervisor itself reaped —
+#   reached 1.5 s with >= 30% of it user time (GROUP CPU, operator ruling 2026-10-30: work spread over many
 #   short children). Everything else is a host stall (allow). Run-queue wait, major faults, pressure and
 #   poll lateness never decide — they are traced.
 #
