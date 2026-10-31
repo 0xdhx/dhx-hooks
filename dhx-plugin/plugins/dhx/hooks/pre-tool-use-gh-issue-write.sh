@@ -314,7 +314,14 @@ _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 #     are not counted: they are alternatives, not text, and once inflated the count past a hidden
 #     heredoc write (GPT pre-steer pass, W1); nor are records of a heredoc body's second, unescaped
 #     reading (`unescaped`, 2026-10-14): one written `gh api` there parsed twice hid a second one
-#     the extractor never saw (fresh-context-11 on brief 1's candidate);
+#     the extractor never saw (fresh-context-11 on brief 1's candidate); nor are records of env -S's
+#     GNU split (`split`, brief 2), the second reading of a string the shell reading already counts:
+#     `env -S 'gh api user' --jq .login` read both ways hid an ssh-carried write (pass 18). Both stay
+#     in the call list, so a write only one reading shows still matches. A call a pasted reading
+#     (`pasted`) repeats word for word is not marked not-fully-known by its tag: the tag names every
+#     pasted value, reached or not, and sent two plain reads beside a pasted `echo "$T"` to the
+#     whole-command test (pass 19). Only the tag's mark is waived — the record stays, with its own
+#     xargs / substitution / cut marks — and a head read out of a variable (`$C api …`) keeps it;
 #   - a call the words cannot fully describe: any `$` or backtick in a non-graphql call (the
 #     extractor leaves top-level `$R` as written and dequotes `'$x'` to the same text, so a literal
 #     dollar cannot be told from a live one), a $( ) substitution, an unknown gh flag, a second
@@ -395,10 +402,13 @@ API_VERDICT_JQ='
             else go($i + 1; $s | .unk = true) end
         else short($w; 1; $i; $s) as $r | go($r.next; $r.s) end end;
     go(0; {ep: null, npos: 0, methods: [], field: false, unk: false, dd: false});
-  [ .commands[] | select(ghapi) | .words[2:] as $a | parse($a) as $p
+  (reduce (.commands[] | select(ghapi and (resolved_head | not)) | .words | tojson) as $k ({}; .[$k] = true)) as $plain
+  | [ .commands[] | select(ghapi)
+    | ((resolved_head and (((.pasted // false) and ($plain[.words | tojson] // false)) | not))) as $tagged
+    | .words[2:] as $a | parse($a) as $p
     | select($p.ep != "graphql" or $p.unk)
     | { ep: ($p.ep // ""),
-        unknown: ($p.unk or $p.npos != 1 or any($a[]; dyn) or resolved_head
+        unknown: ($p.unk or $p.npos != 1 or any($a[]; dyn) or $tagged
                   or any($p.methods[]; test("^(GET|POST|PATCH|PUT|DELETE|HEAD|OPTIONS)$"; "i") | not)
                   or ((.subst // []) | length) > 0 or .unresolvedAt != null
                   or any((.via // [])[]; . == "xargs" or startswith("find "))),
@@ -406,7 +416,7 @@ API_VERDICT_JQ='
                 and (any($p.methods[]; test("^(POST|PATCH|PUT|DELETE)$"; "i"))
                      or (($p.methods | length) == 0 and $p.field))) } ] as $calls
   | any(.commands[]; (isgh and (.words[1] // "$" | dyn)) or ((.words[0] // "") | dyn)) as $latent
-  | ([.commands[] | select(ghapi and ((.alt // false) | not) and ((.unescaped // false) | not) and (resolved_head | not))] | length) as $seen
+  | ([.commands[] | select(ghapi and ((.alt // false) | not) and ((.unescaped // false) | not) and ((.split // false) | not) and (resolved_head | not))] | length) as $seen
   | if any($calls[]; .write) then "match"
     elif ((.opaque // []) | length) > 0 or any($calls[]; .unknown) or $latent or $seen < $raw then "unsure"
     else ("clean", ($calls[] | .ep | select(test("[*?\\[]")))) end'

@@ -1,0 +1,1 @@
+BRANCH="${BRANCH:-main}"; bash -c "git fetch origin $BRANCH && git checkout $BRANCH && git pull --ff-only origin $BRANCH && git log --oneline -3 origin/$BRANCH && git diff --stat origin/$BRANCH && git status -sb && echo now on $BRANCH, tracking origin/$BRANCH"

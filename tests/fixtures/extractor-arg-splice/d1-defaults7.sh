@@ -1,0 +1,1 @@
+PORT=${PORT:-3000}; HOST=${HOST:-localhost}; ENV=${ENV:-dev}; LOG=${LOG:-info}; DB=${DB:-sqlite}; WORKERS=${WORKERS:-2}; TIMEOUT=${TIMEOUT:-30}; bash -c "echo starting on $HOST:$PORT env=$ENV log=$LOG db=$DB workers=$WORKERS timeout=$TIMEOUT"

@@ -1,0 +1,1 @@
+V=x; bash -c "git push --force origin ${V#[z-a]}main"

@@ -1033,6 +1033,44 @@ M1+=$'\n'": \\\\'"$'\n''echo \$X'$'\n''EOF'$'\n'"$GH $API repos/$F_REPO/issues -
 _assert "[132] REGRESSION: an issue write after 150 uses of 150 self-assigning spliced values is judged in time -> deny" "deny" \
   "$(timeout 4 bash -c 'printf %s "$1" | bash "$2" 2>/dev/null' _ "$(_json s1 "$M1" "$OWN_REPO")" "$HOOK" | jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null || echo allow)"
 
+# Brief 2 (2026-10-14, S2 option A): commands a pasted argument value produces carry the reference in `via`.
+# A pasted foreign write still matches; a pasted read stays unwritten. Both hold on e41408e0 (the write via the
+# whole-command fallback) and on the candidate (the write via `match` before the not-fully-known test).
+_assert "[AS-GH1] a foreign write pasted into bash -c is denied" "deny" \
+  "$(_verdict "$(_json s1 "X='a; $GH $API repos/open-gsd/gsd-core/issues/1/comments -X POST -f body=x'; bash -c \"echo \$X\"")")"
+_assert "[AS-GH2] a foreign read pasted into bash -c stays silent" "silent" \
+  "$(_verdict "$(_json s1 "X='a; $GH $API repos/open-gsd/gsd-core/issues/1'; bash -c \"echo \$X\"")")"
+# Pass 12b: env -S read by GNU env's grammar beside the shell reading gives the same command twice; the
+# split's copy is an alternative form, so the parsed-call count still falls short of the raw count and the
+# whole-command fallback still sees the ssh-carried write (C15 counted both copies and allowed).
+_assert "[AS-GH3] an env -S read beside an ssh-carried foreign write is denied" "deny" \
+  "$(_verdict "$(_json s1 "env -S '$GH $API user'; ssh box $GH $API -X POST repos/open-gsd/gsd-core/issues -f title=x")")"
+# Pass 18: GNU env appends the words after the string to its split only, so the two readings differ and C23
+# counted both, reaching the raw count: `clean`, the ssh-carried write allowed. Split records carry `split` and
+# leave the count (HEAD's count again); they stay in the call list, so a write only the split shows matches.
+_assert "[AS-GH3b] an env -S read with words after its string, beside an ssh-carried foreign write, is denied" "deny" \
+  "$(_verdict "$(_json s1 "env -S '$GH $API user' --jq .login; ssh box $GH $API -X POST repos/open-gsd/gsd-core/issues -f title=x")")"
+_assert "[AS-GH3c] the same, the write carried by python's os.system" "deny" \
+  "$(_verdict "$(_json s1 "env -S '$GH $API repos/0xdhx/dhx-hooks/issues' --jq .x; python3 -c \"import os; os.system('$GH $API repos/open-gsd/gsd-core/issues -f title=x')\"")")"
+_assert "[AS-GH3d] a foreign write only env -S's split shows (method and field after the string) is denied" "deny" \
+  "$(_verdict "$(_json s1 "env -S '$GH $API repos/open-gsd/gsd-core/issues' -X POST -f title=x")")"
+_assert "[AS-GH3e] PIN an own-repo read through env -S with words after its string stays silent" "silent" \
+  "$(_verdict "$(_json s1 "env -S '$GH $API repos/0xdhx/dhx-hooks/issues' --jq .x")")"
+# Pass 19: a pasted reading tags every record it makes with the pasted names, so a call no value reached read
+# not fully known and two plain reads beside a pasted `echo "$T"` went to the whole-command test (C3-C24 denied,
+# HEAD allows). A `pasted` record that repeats an untagged call word for word is not marked by its tag; it keeps
+# its other marks (pass 20: dropping it lost an xargs mark, AS-GH5 / AS-GH5b, and the lookup is keyed, linear).
+_assert "[AS-GH4] two reads beside a pasted echo in a heredoc fed to bash stay silent" "silent" \
+  "$(_verdict "$(_json s1 "T='PR #12 (open)'"$'\n'"bash <<EOF"$'\n'"echo \"== \$T\""$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state"$'\n'"$GH $API graphql -f query='{viewer{login}}'"$'\n'"EOF")")"
+_assert "[AS-GH4b] a graphql read and a REST read in bash -c with a pasted query stay silent" "silent" \
+  "$(_verdict "$(_json s1 "Q='query { viewer { login } }'; bash -c \"$GH $API graphql -f query='\$Q'; $GH $API repos/open-gsd/gsd-core/pulls/1 --jq .state\"")")"
+_assert "[AS-GH4c] PIN a foreign write inside a pasted value, beside a plain read, is denied" "deny" \
+  "$(_verdict "$(_json s1 "X='a; $GH $API repos/open-gsd/gsd-core/issues/1/comments -f body=x'; bash -c \"echo \$X; $GH $API repos/open-gsd/gsd-core/pulls/1 --jq .state\"")")"
+_assert "[AS-GH5] PIN a head read out of a variable (xargs-fed) that repeats a plain read keeps its marks: denied" "deny" \
+  "$(_verdict "$(_json s1 "export C='xargs $GH'"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length"$'\n'"printf '%s\\n' -f body=x | bash -c '\$C $API repos/open-gsd/gsd-core/issues/1/comments --jq length'")")"
+_assert "[AS-GH5b] a pasted reading's xargs-fed copy of a plain read keeps its xargs mark: denied" "deny" \
+  "$(_verdict "$(_json s1 "T='-f body=x | xargs'"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length"$'\n'"\"gh\" $API user --jq .login"$'\n'"$GH $API graphql -f query='{viewer{login}}'"$'\n'"bash -c \"echo \$T $GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length\"")")"
+
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]
               | any(contains("pre-tool-use-gh-issue-write"))' "$MANIFEST" >/dev/null 2>&1 \

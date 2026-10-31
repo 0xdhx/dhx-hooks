@@ -1,0 +1,1 @@
+V=x; bash -c "git reset --hard ${V#[z-a]}"

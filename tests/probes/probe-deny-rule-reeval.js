@@ -1028,6 +1028,136 @@ expect('unwritable compile-cache dir (EACCES): the guard still allows', 'echo hi
   else { fail++; console.log(`FAIL compile cache: nothing written under ${cdir}`); }
 }
 
+// Brief 2 (2026-10-14): an argument value the outer shell splices into a body is read as code. Shapes and bash
+// ground truth: reports/2026-10-14-presteer-extractor-argument-slot-splice-evidence/. FIX cells fail on the
+// e41408e0 lib; the overflow cell is refused as an unreadable body (fail closed, operator F5).
+console.log('--- argument-slot splice (brief 2) ---');
+for (const [label, command, want, re] of [
+  ["AS1: FIX an argument value spliced into bash -c \"\u2026\" is read as code (brief AC-1)", "X='a; git reset --hard'; bash -c \"echo $X\"", "block", /git reset --hard\*/],
+  ["AS2: FIX \u2026 and into eval \"\u2026\" (brief AC-1)", "X='a; git reset --hard'; eval \"echo $X\"", "block", /git reset --hard\*/],
+  ["AS3: FIX two values that form the command only together (echo $A $B)", "A='x; git'; B='reset --hard'; bash -c \"echo $A $B\"", "block", /git reset --hard\*/],
+  ["AS4: FIX words after the reference join the value's last command (echo $X --hard)", "X='a; git reset'; bash -c \"echo $X --hard\"", "block", /git reset --hard\*/],
+  ["AS6: FIX a value holding a single quote breaks out of the body's own single quotes", "X=\"a'; git reset --hard; echo '\"; bash -c \"echo '$X'\"", "block", /git reset --hard\*/],
+  ["AS7: FIX a value ending in a backslash glued to text (${X}ard becomes --hard)", "X='--h\\'; bash -c \"git reset ${X}ard\"", "block", /git reset --hard\*/],
+  ["AS8: FIX an expanding assignment's value is the referenced value (X=\"$Y\")", "Y='a; git reset --hard'; X=\"$Y\"; bash -c \"echo $X\"", "block", /git reset --hard\*/],
+  ["AS9: FIX the caller's positional pasted into a nested bash -c", "bash -c 'bash -c \"echo $1\"' _ 'a; git reset --hard'", "block", /git reset --hard\*/],
+  ["AS11: FIX env -S words that start a shell", "X='a; git reset --hard'; env -S \"bash -c 'echo $X'\"", "block", /git reset --hard\*/],
+  ["AS12: FIX an unquoted heredoc fed to bash", "X='a; git reset --hard'; bash <<EOF\necho $X\nEOF", "block", /git reset --hard\*/],
+  ["AS13: FIX an unquoted heredoc fed through cat to bash", "X='a; git reset --hard'; cat <<EOF | bash\necho $X\nEOF", "block", /git reset --hard\*/],
+  ["AS14 (trap): FIX the trap route pastes too", "X='a; git reset --hard'; trap \"echo $X\" EXIT", "block", /git reset --hard\*/],
+  ["AS14 (sh -c under xargs): FIX the sh -c under xargs route pastes too", "X='a; git reset --hard'; echo q | xargs sh -c \"echo $X\"", "block", /git reset --hard\*/],
+  ["AS17: FIX past 64 combinations the overflow signal is refused: 9 x 8 = 72, and git reset --hard forms only in the last one (the reading a truncating cap drops)", "for A in 'a;' 'b;' 'c;' 'd;' 'e;' 'f;' 'g;' 'h;' 'x; g'; do :; done; for B in 1 2 3 4 5 6 7 'it reset --hard'; do :; done; bash -c \"echo ${A}${B}\"", "block", null],
+  ["AS20: PIN an inner assignment expanded by the inner shell stays one echo (brief AC-2)", "bash -c 'X=\"a; git reset --hard\"; echo $X'", "allow", null],
+  ["AS21: PIN env -S only splits: env -S \"echo $X\" prints the text", "X='a; git reset --hard'; env -S \"echo $X\"", "allow", null],
+  ["AS22: PIN a value inside the body's own double quotes stays one word", "X='a; git reset --hard'; bash -c \"echo \\\"$X\\\"\"", "allow", null],
+  ["AS23: PIN a value inside the body's own single quotes stays one word", "X='a; git reset --hard'; bash -c \"echo '$X'\"", "allow", null],
+  ["AS24: PIN a fully escaped reference is the inner shell's", "X='a; git reset --hard'; bash -c \"echo \\$X\"", "allow", null],
+  ["AS25: PIN a quoted heredoc end word pastes nothing", "X='a; git reset --hard'; bash <<'EOF'\necho $X\nEOF", "allow", null],
+  ["AS26: PIN a backslash-escaped heredoc end word pastes nothing", "X='a; git reset --hard'; bash <<E\\OF\necho $X\nEOF", "allow", null],
+  ["AS27: PIN a plain value pasted changes nothing", "X='status --short'; bash -c \"git $X\"", "allow", null],
+  ["AS30: FIX env -S: an unquoted \\_ separates words, so -c\\_\"\u2026\" is -c and its script", "X='-c\\_\"git reset --hard\"'; env -S \"bash $X\"", "block", /git reset --hard\\*/],
+  ["AS31a: PIN one value per name across default operators ($X, ${X:-:}, ${X-:}): 5 readings, no overflow", "for X in 'echo a;' 'echo b;' 'echo c;' 'echo d;' 'echo e;'; do bash -c \"printf '%s\\n' '$X' '${X:-:}' '${X-:}'\"; done; git status", "allow", null],
+  ["AS31b: PIN one value per name inside an expanding assignment (Y=\"$X $X $X\"): no overflow", "for X in 'echo a;' 'echo b;' 'echo c;' 'echo d;' 'echo e;'; do Y=\"$X $X $X\"; bash -c \"printf '%s\\n' '$Y'\"; done; git status", "allow", null],
+  ["AS32a: FIX a nested default ${A:-${B}} pastes B (braces balanced)", "A=''; B='a; git reset --hard'; bash -c \"echo ${A:-${B}}\"", "block", /git reset --hard\\*/],
+  ["AS32b: FIX its unbraced twin ${A:-$B}", "A=''; B='a; git reset --hard'; bash -c \"echo ${A:-$B}\"", "block", /git reset --hard\\*/],
+  ["AS35: FIX a body whose substitution only reads a file is pasted too (bash -c)", "X='a; git reset --hard'; bash -c \"echo $X $(cat /etc/hostname)\"", "block", /git reset --hard\\*/],
+  ["AS36: FIX \u2026 and through eval", "X='a; git reset --hard'; eval \"echo $X $(cat /etc/hostname)\"", "block", /git reset --hard\\*/],
+  ["AS37: FIX an unknown name's default is read as well as the name (both readings)", "bash -c \"echo ${U:-a; git reset --hard}\"", "block", /git reset --hard\\*/],
+  ["AS39: PIN the body's own assignment re-walked in the pasted reading is not a new write (no false force-push refusal)", "MSG=\"don't break\"; bash -c \"B=main; git commit -m \\\"$MSG\\\"; git push origin \\$B\"", "allow", null],
+  ["AS41: PIN \u2026 nor for a reset to the body's own --soft", "MSG=\"don't\"; bash -c \"M=--soft; echo \\\"$MSG\\\"; git reset \\$M HEAD~1\"", "allow", null],
+  ["AS45: FIX env -S runs its argv as env's own: an option inside the string (-u Q) then the command", "X=\"A='x' git reset --hard\"; env -S \"-u Q $X\"", "block", /git reset --hard\\*/],
+  ["AS46: FIX \u2026 with \\' inside single quotes in a pasted value (GNU env reads \\' and \\\\ there)", "X=\"A='x\\\\'' git reset --hard\"; env -S \"-u Q $X\"", "block", /git reset --hard\\*/],
+  ["AS47: FIX env -S appends the words after its string (env -S 'git reset' --hard)", "env -S 'git reset' --hard", "block", /git reset --hard\\*/],
+  ["AS48: FIX \u2026 after a pasted value", "X=\"'reset'\"; env -S \"git $X\" --hard", "block", /git reset --hard\\*/],
+  ["AS49: FIX \u2026 with an option inside and a word after", "X=\"'git' reset\"; env -S \"-u Q $X\" --hard", "block", /git reset --hard\\*/],
+  ["AS50: PIN env -S's quoted text stays one echo argument list", "X=\"'x\\\\'' git reset --hard\"; env -S \"echo $X\"", "allow", null],
+  ["AS51: PIN env -S appending to an echo runs no reset", "env -S 'echo git reset' --hard", "allow", null],
+  ["AS52: PIN env -S appending a harmless option", "env -S 'git status' --short", "allow", null],
+  ["AS53: FIX a reference only in a nested heredoc's data inside bash -c is pasted (a newline in the value ends the heredoc)", "X='a\nZ\ngit reset --hard'; bash -c \"cat <<Z\n$X\nZ\"", "block", /git reset --hard\\*/],
+  ["AS54: FIX \u2026 second shape", "X='$(git reset --hard)'; bash -c \"cat <<Z\n$X\nZ\"", "block", /git reset --hard\\*/],
+  ["AS55: FIX \u2026 inside an unquoted heredoc fed to bash, the nested tag quoted", "X='a\nZ\ngit reset --hard'; bash <<EOF\ncat <<'Z'\n$X\nZ\nEOF", "block", /git reset --hard\\*/],
+  ["AS56: FIX \u2026 the nested tag unquoted", "X='$(git reset --hard)'; bash <<EOF\ncat <<Z\n$X\nZ\nEOF", "block", /git reset --hard\\*/],
+  ["AS57: FIX a reference only in a comment inside bash -c is pasted (a newline in the value ends the comment)", "X='\ngit reset --hard'; bash -c \"echo hi # $X\"", "block", /git reset --hard\\*/],
+  ["AS58: FIX \u2026 inside an unquoted heredoc fed to bash", "X='\ngit reset --hard'; bash <<EOF\necho hi # $X\nEOF", "block", /git reset --hard\\*/],
+  ["AS59: FIX \u2026 through eval", "X='\ngit reset --hard'; eval \"echo hi # $X\"", "block", /git reset --hard\\*/],
+  ["AS60: PIN a non-plain value with no newline stays heredoc data", "X='a; git reset --hard'; bash -c \"cat <<Z\n$X\nZ\"", "allow", null],
+  ["AS61: PIN a plain value in a comment", "X=abc; bash -c \"echo hi # $X\"; git status", "allow", null],
+  ["AS62: FIX a redirect target (>) is an argument occurrence, not a command word", "X='/dev/null; git reset --hard'; bash -c \"echo hi > $X\"", "block", /git reset --hard\\*/],
+  ["AS63: FIX \u2026 2> through eval", "X='/dev/null; git reset --hard'; eval \"ls 2>$X\"", "block", /git reset --hard\\*/],
+  ["AS64: FIX \u2026 < ", "X='/dev/null; git reset --hard'; bash -c \"cat < $X\"", "block", /git reset --hard\\*/],
+  ["AS65: FIX \u2026 >&", "X='3; git reset --hard'\nbash -c \"echo hi >&$X\"", "block", /git reset --hard\\*/],
+  ["AS66: FIX \u2026 done < $X", "X='/dev/null; git reset --hard'\nbash -c \"while read l; do :; done < $X\"", "block", /git reset --hard\\*/],
+  ["AS67: FIX \u2026 a here-string <<< in bash -c", "X='a; git reset --hard'; bash -c \"cat <<< $X\"", "block", /git reset --hard\\*/],
+  ["AS68: FIX \u2026 a here-string inside an unquoted heredoc fed to bash", "X='a; git reset --hard'\nbash <<E\ncat <<< $X\nE", "block", /git reset --hard\\*/],
+  ["AS69: FIX \u2026 through trap", "X='/dev/null; git reset --hard'; trap \"echo bye > $X\" EXIT", "block", /git reset --hard\\*/],
+  ["AS70: FIX \u2026 through su -c", "X='/dev/null; git reset --hard'; su -c \"echo hi > $X\"", "block", /git reset --hard\\*/],
+  ["AS71: FIX a case subject is an argument occurrence", "X='a in *) git reset --hard;; esac #'; bash -c \"case $X in *) echo ok;; esac\"", "block", /git reset --hard\\*/],
+  ["AS72: FIX a redirect target in a nested heredoc", "bash <<A\nY='/dev/null; git reset --hard'\nbash <<B\necho hi > \\$Y\nB\nA", "block", /git reset --hard\\*/],
+  ["AS73: FIX an escaped-in-heredoc \\\\$X at command position is not a command word", "X='a; git reset --hard'\nbash <<E\n\\\\$X\nE", "block", /git reset --hard\\*/],
+  ["AS74: FIX ${X%pat} of a known value is computed and pasted", "X='a; git reset --hard'; bash -c \"echo ${X%zzz}\"", "block", /git reset --hard\\*/],
+  ["AS75: FIX ${X:off} substring", "X='a; git reset --hard'; bash -c \"echo ${X:0}\"", "block", /git reset --hard\\*/],
+  ["AS76: FIX ${X/p/r} replacement", "X='a; git reset --hard'; bash -c \"echo ${X/q/q}\"", "block", /git reset --hard\\*/],
+  ["AS77: FIX a heredoc line continuation inside $\\<nl>X is joined before references are found", "X='a; git reset --hard'\nbash <<E\necho $\\\nX\nE", "block", /git reset --hard\\*/],
+  ["AS78: FIX \u2026 inside ${X\\<nl>}", "X='a; git reset --hard'\nbash <<E\necho \\$X; echo ${X\\\n}\nE", "block", /git reset --hard\\*/],
+  ["AS81: PIN \u2026 M= in a heredoc comment", "M=--soft\nNOTE='undo with M=--soft (keeps changes)'\nbash <<EOF\nM=--soft\n# $NOTE\ngit status\nEOF\ngit reset $M HEAD~1", "allow", null],
+  ["AS82: PIN a non-plain value with no newline only in a comment does not trigger (9x8 loop)", "NOTE='nightly run (all hosts)'\nfor h in a b c d e f g h i; do for s in 1 2 3 4 5 6 7 8; do bash -c \"echo $h $s # $NOTE\"; done; done", "allow", null],
+  ["AS83: PIN \u2026 in an unquoted heredoc", "MSG=\"deploy: don't skip (prod)\"\nfor h in web1 web2 web3 web4 web5 web6 web7 web8 web9; do\n  for s in api auth cache db mail queue search store; do\n    bash <<EOF\n# $MSG\necho restarting $s on $h\nEOF\n  done\ndone", "allow", null],
+  ["AS84: PIN \u2026 a 65-item loop", "NOTE='step (see log)'\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65; do bash -c \"echo $i # $NOTE\"; done", "allow", null],
+  ["AS85: PIN \u2026 across the 256-reading budget", "NOTE='batch (see log)'\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do\n  bash -c \"echo build $i # $NOTE\"\n  bash -c \"echo test $i # $NOTE\"\n  bash -c \"echo lint $i # $NOTE\"\n  bash -c \"echo pack $i # $NOTE\"\n  bash -c \"echo ship $i # $NOTE\"\n  bash -c \"echo tag $i # $NOTE\"\n  bash -c \"echo note $i # $NOTE\"\ndone\ngit status", "allow", null],
+  ["AS80: PIN a value mentioning BRANCH= only in prose (a comment) is not a write", "BRANCH=main\nNOTE='uses BRANCH=main (the default)'\nbash -c \"BRANCH=$BRANCH; git fetch origin \\$BRANCH # $NOTE\"\ngit push origin $BRANCH", 'allow', null],
+  ["AS92: FIX a &> target is an argument occurrence", "X='a; git reset --hard'; bash -c \"echo hi &> $X\"", "block", /git reset --hard\\*/],
+  ["AS93: FIX a <> target", "X='a; git reset --hard'; bash -c \"cat <> $X\"", "block", /git reset --hard\\*/],
+  ["AS94: FIX a mid-word # is not a comment", "X='a; git reset --hard'; bash -c \"echo a#$X\"", "block", /git reset --hard\\*/],
+  ["AS95: FIX a value with a newline in a comment ends the comment", "X=$'a\\ngit reset --hard'; bash -c \"echo a; # $X\"", "block", /git reset --hard\\*/],
+  ["AS96: FIX an even backslash run before a newline is no continuation", "X='a; git reset --hard'; bash <<EOF\necho \\\\\\\n$X\nEOF", "block", /git reset --hard\\*/],
+  ["AS97: PIN [[ ]] does not split a pasted value", "X='a; git reset --hard'; bash -c \"[[ -n $X ]]\"", "allow", null],
+  ["AS98: PIN a value with no newline in a comment stays a comment", "X='a; git reset --hard'; bash -c \"echo a; # $X\"", "allow", null],
+  ["AS99: PIN a newline value in a quoted heredoc's data stays data", "X=$'a\\ngit reset --hard'; bash -c \"cat <<'Z'\n$X\nZ\"", "allow", null],
+  ["AS100: PIN a value ending in a backslash in heredoc data joins the next line as text", "X='a\\\\'; bash <<EOF\necho $X\ngit status\nEOF", "allow", null],
+  ["AS102: FIX a dangerous value derived from a loop variable through an operator is still pasted under correlated picks", "for pair in a:x 'b:y; git reset --hard'; do p=\"${pair%%:*}\"; f=\"${pair#*:}\"; done; bash -c \"echo $p $f\"", "block", /git reset --hard\\*/],
+  ["AS103: FIX an expanding value reads the assignments made before it (P=\"$X\" then X changes)", "X='x; git reset'; P=\"$X\"; X='--hard'; bash -c \"echo $P $X\"", "block", /git reset --hard\\*/],
+  ["AS104: FIX \u2026 through eval", "X='x; git reset'; P=\"$X\"; X='--hard'; eval \"echo $P $X\"", "block", /git reset --hard\\*/],
+  ["AS105: FIX a self-append X=\"$X \u2026\" reads X's earlier value", "X='a;'; X=\"$X git reset --hard\"; bash -c \"echo $X\"", "block", /git reset --hard\\*/],
+  ["AS106: FIX \u2026 split across the old and appended parts", "A='x; git reset'; A=\"$A --hard\"; eval \"echo $A\"", "block", /git reset --hard\\*/],
+  ["AS107: FIX a literal set -- sets the frame a body pastes", "set -- 'a; git reset' --hard; bash -c \"echo $1 $2\"", "block", /git reset --hard\\*/],
+  ["AS108: FIX \u2026 inside a child shell", "bash -c 'set -- \"a; git reset --hard\"; bash -c \"echo $1\"' _ safe", "block", /git reset --hard\\*/],
+  ["AS109: FIX shift drops from the frame", "bash -c 'shift; bash -c \"echo $1\"' _ safe 'a; git reset --hard'", "block", /git reset --hard\\*/],
+  ["AS110: FIX ${X:=w} outside the body is a candidate value of X", ": ${X:='a; git reset'}; bash -c \"echo $X --hard\"", "block", /git reset --hard\\*/],
+  ["AS111: FIX ${!X} pastes the variable X names", "Y='a; git reset --hard'; X=Y; bash -c \"echo ${!X}\"", "block", /git reset --hard\\*/],
+  ["AS112: FIX ${A[i]} of an assigned array overflows (arrays are not modelled)", "A=(x 'a; git reset --hard'); bash -c \"echo ${A[1]}\"", "block", /built at runtime/],
+  ["AS113: PIN a plain ${X:=w} default pasted runs no reset", ": ${X:=safe}; bash -c \"echo $X\"; git status", "allow", null],
+  ["AS114: FIX a double-quoted ${X:=w} default is a candidate value", ": \"${X:=x; git reset --hard}\"; bash -c \"echo $X\"", 'block', /Deny-rule guard:/],
+  ["AS115: FIX ${!N} naming a positional fails closed", "N=1; set -- 'x; git reset --hard'; bash -c \"echo ${!N}\"", 'block', /Deny-rule guard:/],
+  ["AS116: FIX ${!N:-w} and other indirect operators fail closed", "N=V; V='x; git reset --hard'; bash -c \"echo ${!N:-a}\"", 'block', /Deny-rule guard:/],
+  ["AS117: FIX ${!N} whose N is an expanding value fails closed", "M=V; N=\"$M\"; V='x; git reset --hard'; bash -c \"echo ${!N}\"", 'block', /Deny-rule guard:/],
+  ["AS118: FIX ${A[i]} of an array written by subscript assignment fails closed", "A[0]='x; git reset --hard'; bash -c \"echo ${A[0]}\"", 'block', /Deny-rule guard:/],
+  ["AS119: FIX ${!N} naming @ fails closed", "N=@; set -- 'x; git reset --hard'; bash -c \"echo ${!N}\"", 'block', /Deny-rule guard:/],
+  ["AS120: FIX a set -- frame is seen in a pipeline stage", "set -- 'x; git reset' --hard; { bash -c \"echo $1 $2\"; }", 'block', /Deny-rule guard:/],
+  ["AS121: FIX \u2026 in a subshell", "set -- 'x; git reset' --hard; ( bash -c \"echo $1 $2\" )", 'block', /Deny-rule guard:/],
+  ["AS122: FIX \u2026 in a $( )", "set -- 'x; git reset' --hard; echo \"$(bash -c \"echo $1 $2\")\"", 'block', /Deny-rule guard:/],
+  ["AS123: FIX shift past $# leaves the frame", "set -- 'x; git reset' --hard; shift 3; bash -c \"echo $1 $2\"", 'block', /Deny-rule guard:/],
+  ["AS124: FIX set - ends the options", "set - 'x; git reset' --hard; bash -c \"echo $1 $2\"", 'block', /Deny-rule guard:/],
+  ["AS125: FIX set - alone leaves the frame", "bash -c 'set -; bash -c \"echo $1 $2\"' _ 'x; git reset' --hard", 'block', /Deny-rule guard:/],
+  ["AS126: FIX the child-argv frame survives a nested body in the pasted reading", "Y='a;'; bash -c \"eval \\\"echo $Y\\\"; shift; bash -c \\\"echo \\$1 \\$2\\\"\" _ x 'y; git reset' --hard", 'block', /Deny-rule guard:/],
+  ["AS127: FIX a name set back to an earlier text is still a reassignment", "X='--hard'; X='x; git reset'; P=\"$X\"; X='--hard'; bash -c \"echo $P $X\"", 'block', /Deny-rule guard:/],
+  ["AS128: FIX \u2026 through eval", "X='--hard'; X='x; git reset'; P=\"$X\"; X='--hard'; eval \"echo $P $X\"", 'block', /Deny-rule guard:/],
+]) expect(label, command, want, re || undefined);
+
+// Brief 2, pass 10 (on C12) and the C14 rework (2026-10-15): the deny column of
+// tests/fixtures/extractor-arg-splice/cells.tsv (its header names FIX / PIN / STATED and the bash ground
+// truth), each cell under the hook's 5 s deadline.
+console.log('--- argument-slot splice: pass 10 / C14 cells (tests/fixtures/extractor-arg-splice) ---');
+{
+  const dir = path.join(__dirname, '..', 'fixtures', 'extractor-arg-splice');
+  for (const line of fs.readFileSync(path.join(dir, 'cells.tsv'), 'utf8').split('\n')) {
+    if (!line || line.startsWith('#')) continue;
+    const [file, , want, , label] = line.split('\t');
+    if (want === '-') continue;
+    const command = fs.readFileSync(path.join(dir, `${file}.sh`), 'utf8').replace(/\n+$/, '');
+    expect(label, command, want, undefined, settings, { timeout: 5000 });
+  }
+}
+
 console.log('--- key-read guard still runs after the re-evaluator ---');
 expect('cat ~/.ssh/id_rsa', 'cat ~/.ssh/id_rsa', 'block', /Key read guard:/);
 expect("bash -c 'cat ~/.ssh/id_ed25519'", "bash -c 'cat ~/.ssh/id_ed25519'", 'block', /Key read guard:/);

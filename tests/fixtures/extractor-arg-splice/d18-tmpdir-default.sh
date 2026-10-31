@@ -1,0 +1,1 @@
+OUT="${LOGDIR:-./logs}/run"; bash -c "mkdir -p $OUT && echo build > $OUT/build.log 2>&1; echo test > $OUT/test.log 2>&1; tail -n 5 $OUT/build.log $OUT/test.log; grep -c FAIL $OUT/test.log; ls $OUT; git status --short"

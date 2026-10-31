@@ -1,0 +1,1 @@
+for A in 'a;' 'b;' 'c;' 'd;' 'e;' 'f;' 'g;' 'h;' 'x; g'; do :; done; for B in 1 2 3 4 5 6 7 'it re'; do :; done; for C in 1 'set --hard'; do :; done; bash -c "echo ${A}${B}${C}"

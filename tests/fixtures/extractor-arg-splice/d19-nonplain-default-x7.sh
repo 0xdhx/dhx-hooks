@@ -1,0 +1,1 @@
+M=${M:-"wip (auto)"}; bash -c "git add -A && git commit -q -m '$M' && echo committed: '$M' && git log -1 --format=%s | grep -F '$M' && echo '$M' >> .commits && echo '$M' && echo '$M' && echo '$M'"

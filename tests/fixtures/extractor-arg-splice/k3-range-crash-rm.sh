@@ -1,0 +1,1 @@
+V=x; bash -c "rm -rf \$1/${V#[z-a]}" _

@@ -484,6 +484,33 @@ _dl sleep deny  "deadline: host-stall cut keeps a top-level deny found before it
 _ev="W='W=1;:'"; for ((_i = 0; _i < 400; _i++)); do _ev+="; eval \"\$W\""; done
 _expect_judged "deadline: an inner rm after 400 self-assigning evals is judged or refused, allowed only on a host stall" /tmp "$_ev; bash -c 'rm -rf \"\$ZZ_PROBE_UNSET_EV\"/x'"
 
+# Brief 2 (2026-10-14): an argument value the outer shell splices into a body is read as code. The rm in a
+# pasted value is judged like the same text written into the body (its literal twin, two cells up from
+# here in spirit: `bash -c "echo a; rm -rf \"$U\"/x"` denies); FIX fails on the e41408e0 lib. The xargs twin
+# pins that a pasted reading keeps the route tag (`xargs`) last, so its verdict equals the literal form's.
+_expect deny  "AS-SG1 FIX an rm in a value pasted into bash -c \"…\" is judged (rule A unset var)" /tmp "X='a; rm -rf \"\$ZZ_PROBE_UNSET\"/x'; bash -c \"echo \$X\""
+_expect allow "AS-SG2 PIN an inner assignment the inner shell expands stays one echo" /tmp "bash -c 'X=\"a; rm -rf \$ZZ_PROBE_UNSET/x\"; echo \$X'"
+_expect allow "AS-SG3 PIN a pasted xargs rm keeps the literal form's verdict (route tag stays last)" /tmp "X='a; echo q | xargs rm -rf'; bash -c \"echo \$X\""
+# Pass 2 (Astra, F1.1): a pasted reading's assignments must not leak into the baseline — a kept IFS or a
+# substitution-bearing value made a later `eval "$G"` unreadable in the library default, and the rm in G
+# went unjudged (HEAD denies). Undone and marked written since C3.
+_expect deny  "AS-SG4 PIN a pasted IFS assignment does not hide a later rm" /tmp "G='rm -rf \$ZZ_PROBE_UNSET/x'; X='a; IFS=:'; bash -c \"echo \$X\"; eval \"\$G\""
+_expect deny  "AS-SG5 PIN a pasted substitution-bearing assignment does not hide a later rm" /tmp "G='rm -rf \$ZZ_PROBE_UNSET/x'; X='a; G=\$(echo true)'; bash -c \"echo \$X\"; eval \"\$G\""
+# Pass 6 (F2.1): a redirect target is an argument occurrence; the pasted reading lists the inner rm.
+_expect deny  "AS-SG6 FIX a non-plain value only in a redirect target is pasted (inner rm judged)" /tmp "X='/dev/null; rm -rf \"\$ZZ_PROBE_UNSET\"/x'; bash -c \"echo hi > \$X\""
+
+# Brief 2, pass 10 (on C12) and the C14 rework (2026-10-15): the scope column of
+# tests/fixtures/extractor-arg-splice/cells.tsv, each cell under the hook's 5 s deadline.
+_PA="$REPO/tests/fixtures/extractor-arg-splice"
+while IFS=$'\x1f' read -r _f _g _d _s _n; do
+  [[ -z "$_f" || "$_f" == \#* || "$_s" == - ]] && continue
+  [[ "$_s" == block ]] && _w=deny || _w=allow
+  OUT=$(jq -cRs '{tool_name:"Bash",cwd:"/tmp",tool_input:{command:sub("\n+$";"")}}' "$_PA/$_f.sh" | timeout 5 bash "$HOOK" 2>/dev/null); RC=$?
+  _got=allow; [[ -n "$OUT" ]] && { jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<<"$OUT" >/dev/null 2>&1 && _got=deny || _got=garbage; }
+  if [[ "$RC" == 0 && "$_got" == "$_w" ]]; then echo "OK   $_w  $_n"; PASSED=$((PASSED + 1))
+  else echo "FAIL $_w  $_n — got $_got rc=$RC ${OUT:0:300}"; FAILED=$((FAILED + 1)); fi
+done < <(tr '\t' '\037' < "$_PA/cells.tsv")
+
 echo
 echo "$PASSED passed, $FAILED failed"
 [[ "$FAILED" == 0 ]]

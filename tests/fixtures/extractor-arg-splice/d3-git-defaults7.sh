@@ -1,0 +1,1 @@
+REMOTE=${REMOTE:-origin}; BRANCH=${BRANCH:-main}; DEPTH=${DEPTH:-50}; LOG=${LOG:-oneline}; FMT=${FMT:-short}; N=${N:-10}; SINCE=${SINCE:-1.week}; bash -c "git fetch --depth=$DEPTH $REMOTE $BRANCH && git log --$LOG -n $N --since=$SINCE --format=$FMT $REMOTE/$BRANCH"

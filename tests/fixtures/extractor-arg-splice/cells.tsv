@@ -1,0 +1,72 @@
+# Brief 2 (argument-slot splice) cells from fresh-context pass 10 (on C12) and the C14 rework. One specimen per
+# file beside this manifest, its trailing newlines stripped (as `$(cat f)` reads it). Columns: file, then the
+# expected verdict of the git guard, the deny check and the scope guard (block / allow / - for not run), then
+# the label. Every cell runs under the hooks' 5 s deadline. Real-bash ground truth (argv-printing git and rm
+# first on PATH): reports/2026-10-14-presteer-extractor-argument-slot-splice-evidence/pass10-C14/.
+# FIX: fails on the e41408e0 lib. PIN: passes on it; the label names the candidate that failed it. STATED: a
+# refusal the e41408e0 lib does not make, accepted and named in docs/decisions.md. A row whose consumers
+# differ names each column's class: `FIX (deny) · PIN boundary (git)`.
+k1-range-crash	block	block	-	PA1: PIN a bash range it rejects ([z-a]) in a pasted operator is computed, not a crash (C12 crashed; the git guard fell back and allowed the reset)
+k2-sanitize-range	allow	allow	-	PA2: PIN the branch sanitizer ${B//[^a-zA-Z0-9_-.]/-} reads as bash runs it (C12: deny internal-error)
+k3-range-crash-rm	-	-	block	PA3: PIN … the rm in the same shape is judged (C12: the scope guard dropped every inner command)
+k4-range-crash-push	block	block	-	PA4: PIN … and a force push
+s3-chain-1000-reset	block	block	-	PA5: PIN a 1,000-link chain of expanding assignments overflows, never the JS stack (C12 crashed and allowed the reset)
+s4-chain-1000-rm	-	-	block	PA6: PIN … the rm in the same shape
+s1-chain-300	allow	block	-	PA7: STATED residual (operator F5, a form not computed overflows): a chain past 64 links is unreadable to the deny check; it runs no git
+c10-cost-loop64-git	block	block	-	PA8: PIN 64 loop values x one replace operator decide inside the deadline (C12: 6.3 s)
+c6b-cost-rm36	-	-	block	PA9: PIN a 4 KB list under 36 replace operators decides inside the scope guard's 2 s extractor bound (C12 allowed after its timeout)
+d1-defaults7	allow	allow	-	PA10: PIN seven X=${X:-d} plain defaults (128 combinations past the cap) make no reading: nothing they hold is code (C13 deny refused)
+d3-git-defaults7	allow	allow	-	PA11: PIN … before a git fetch / log (C13 refused both)
+d6-release-heredoc	allow	block	-	PA12: PIN a release heredoc with five X=${X:-d} names reads as HEAD reads it (C12: git refused; the deny check's refusal is HEAD's own)
+d7-one-default-x7	allow	allow	-	PA13: PIN one X=${X:-d} name used seven times takes one value per combination (C12 made 128 texts)
+d11-branch-default-x7	allow	allow	-	PA14: PIN BRANCH=${BRANCH:-main} through a fetch / checkout / pull chain (C12 refused)
+d16-quoted-default-x7	allow	allow	-	PA15: PIN … quoted
+d18-tmpdir-default	allow	allow	-	PA16: PIN OUT="${LOGDIR:-./logs}/run" used seven times, then git status
+d19-nonplain-default-x7	allow	allow	-	PA17: PIN a non-plain default used seven times reads without overflow
+p1-posix-class-miss	block	block	-	PA18: FIX a POSIX class in a pasted replace ([[:punct:]]) is computed as bash computes it, so the reset it leaves is read
+p2-posix-class-falseref	allow	allow	-	PA19: PIN … and one that leaves no command adds none (C12 refused)
+p4-posix-neg-sanitize	allow	allow	-	PA20: PIN the sanitizer ${NAME//[^[:alnum:]]/-} makes one branch-name word (C12 refused)
+b5-heredoc-7k	allow	allow	-	PA21: PIN a 7 KB deploy heredoc with three conditional names (8 combinations) is read, not refused (C12 and C13 refused it on their budgets)
+m1-assigndefault-ctl	block	block	-	PA22: FIX a ${X:=w} candidate under the cap is pasted
+m2-assigndefault-overflow-miss	block	block	-	PA23: FIX … and read by the overflow test past the cap
+m3-literal-overflow-ctl	block	block	-	PA24: FIX … a literal value past the cap fails closed
+q1-words61k-reset	block	block	-	PA25: PIN 64 readings of a 61 KB word list are charged their whole text, so the guard decides in time and judges the reset (C13: 6.8 s, past the deadline)
+q2-words16k	block	block	-	PA26: STATED cost residual: 64 readings of a 16 KB word list pass the walk budget and overflow (HEAD allows)
+q3-words61k-8c	block	block	-	PA27: STATED … eight readings of a 61 KB word list
+fb1-replace-ovf	block	block	-	PA28: FIX past the cap the overflow test reads a replacement (${A/x/;} of a plain A pastes ;)
+fb1c-replace	block	block	-	PA29: FIX … under the cap the reading itself
+fb2-alt-ovf	block	block	-	PA30: FIX past the cap the overflow test reads ${A:+w}'s word
+fb2c-alt	block	block	-	PA31: FIX … under the cap
+fb3-value-repl-ovf	block	block	-	PA32: FIX past the cap the overflow test reads a replacement inside an expanding value (X="${A/x/;}")
+fb3c-value-repl	block	block	-	PA33: FIX … under the cap
+fb4-dflt-ref-ovf	block	block	-	PA34: FIX past the cap a default naming a non-plain value (${U:-$B})
+fb5-chain-ovf	block	block	-	PA35: FIX past the cap an expanding value naming one (C="pre$B")
+fb6-plain-ovf-ctl	allow	allow	-	PA36: PIN past the cap only plain values, a plain replacement: no reading (C13 refused)
+op1-stars3-2k	block	block	-	PA37: PIN a pattern with three stars on a 2,000-character value is bounded before it runs (C13 and the first C14 ran past 20 s; the reset after it is judged)
+op2-stars4-300	block	block	-	PA38: PIN … four stars on 300 characters
+ov7-scoped-nogit	block	block	-	PA39: FIX operator F5's promised cell: a --scoped overflow carrying no git command (72 combinations, `reset` in a value) is refused on the overflow signal alone
+ov1-nogit	allow	block	-	PA40: FIX (deny) · PIN boundary (git) — the deny check refuses an overflow with no git text, which the git guard's raw-text prefilter never extracts (stated boundary)
+ov2-split-git-subcmd	allow	block	-	PA41: FIX (deny) · PIN boundary (git) — the deny check refuses git and its subcommand split across pasted values (bash resets); STATED boundary: the git guard's prefilter skips it, as on HEAD (brief 2026-10-14-guard-prefilters-skip-a-command-split-across-pasted-values)
+ov4-split-rm	-	block	allow	PA42: FIX (deny) · PIN boundary (scope) — the deny check refuses an rm split across pasted values (bash removes); STATED boundary: the scope guard's prefilter skips it, as on HEAD (same brief)
+f1-1-dedup-drops-unknown	block	block	-	PA43: FIX a later reading's record that differs from an earlier one only in an unknown word (`-$F` left as written; bash runs `push -f` with F=f) is kept, not dropped as a repeat (C13 / C14 dropped it)
+f1-1c-single-value-control	block	block	-	PA44: FIX … the same body with only that value
+f1-2-trailing-escaped-star	block	block	-	PA45: FIX a replacement pattern ending in an escaped `*` is not computed on a value holding `*` (bash leaves it alone; C14 deleted the text and missed the reset)
+f1-2b-range-end-class	block	block	-	PA46: FIX a bracket range ending in `[` before `:` is not computed (bash reads a class there; C14 misread it and missed the reset)
+f1-2c-control	block	block	-	PA47: FIX … control: a computed operator pastes the reset
+f5-1-cost-alias-records	block	block	-	PA48: PIN (git) · FIX (deny) — 448 pasted git records carrying `-C` / `-c` are charged the git guard's real cost and overflow, so the guard decides in time (C14: 6 s, past the 5 s deadline; HEAD 0.13 s)
+f5-1b-cost-alias-records-911	block	block	-	PA49: PIN (git) · FIX (deny) — 911 such records
+f5-2-judge-cut-comment	block	block	-	PA50: FIX past the cap a cut of a value holding `#` (`${X#a}` of `a#b`) can start a comment, so the overflow test triggers (C14 read it as plain and missed the reset)
+f5-2b-replace-empty	block	block	-	PA51: FIX … a replacement by nothing
+f5-2b-replace-space	block	block	-	PA52: FIX … a replacement by a space
+f5-2b-substring	block	block	-	PA53: FIX … a substring
+f5-2c-single-combination-control	block	block	-	PA54: FIX … control: the same body under the cap
+k4-paste-cost	-	-	block	PA55: PIN (scope) a 639-byte command whose nested pasted values reach a 64 KB reading is decided inside the scope guard's 2 s extraction deadline (C15: 2.6 s, so the guard judged the top level only and allowed `rm -rf /build`; HEAD denies in 60 ms) — the body walk is linear in its words and the walk budgets are per extraction across write passes
+k5-paste-cost	block	-	-	PA56: PIN (git) — the same with a heredoc fed to a shell and a pasted write, read twice: decided in time (C15: git guard 12 s, past its 5 s deadline, where HEAD blocks the force push in 45 ms)
+k6-paste-cost	block	-	-	PA57: PIN … one body (C15: 5.6 s)
+k7-paste-cost	block	block	-	PA58: PIN (git) · FIX (deny) — no heredoc, three write passes (C15: 7.9 s)
+k1-paste-cost	block	-	-	PA59: PIN (git) — the 8 KB form (C15: 10.7 s)
+p13-escstar-steps	block	block	-	PA60: PIN (git) · PIN (deny) — a pattern of stars after escaped stars (`*\**\**\**\**c`) on 200 characters is bounded by the regex steps its real star count gives (C16: 14 s, past the deadline; opSteps counted one star)
+p13-amp-reset	block	block	-	PA61: FIX an unescaped `&` in a replacement is the matched text (bash 5.2 patsub_replacement): `${Y/;*/&}` pastes the reset back (C16 pasted a literal `&`)
+p13-amp-push	block	block	-	PA62: FIX … `${Y/; git/&}` pastes a force push back
+p13-rewalk-budget	allow	allow	-	PA63: PIN PA21's 7 KB heredoc followed by a `read` loop (one write re-walk) is read, not refused (C16 charged the reading once per walk and overflowed)
+p13-envs-nested	block	-	-	PA64: PIN 8 levels of nested `env -S` are decided in time: the split reading's records are charged to the record budgets (C15 / C16: past the 5 s deadline, 2^8 records)

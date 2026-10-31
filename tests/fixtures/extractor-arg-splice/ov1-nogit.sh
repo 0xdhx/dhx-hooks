@@ -1,0 +1,1 @@
+for A in 'a;' 'b;' 'c;' 'd;' 'e;' 'f;' 'g;' 'h;' 'i;'; do :; done; for B in 1 2 3 4 5 6 7 8; do :; done; bash -c "echo ${A}${B}"

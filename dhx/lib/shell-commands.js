@@ -243,8 +243,47 @@
 // the joined re-walk here, fillHead's own fill under judgeHead — so each consumer's directory
 // model is what it was and the readings only add commands. Residuals (briefs): an escaped `\$S`
 // beside an expanding `$X` in one operand takes both readings (a false refusal is possible); a
-// value that cds INTO a directory is judged where it was before; argument values spliced as code
-// (`bash -c "echo $X"`) are not read.
+// value that cds INTO a directory is judged where it was before.
+//
+// ARGUMENT SPLICES (brief 2, operator rulings 2026-10-14). The outer shell pastes EVERY reference's
+// value into a body's text before the inner shell parses it, not only a head's: `X='a; git reset
+// --hard'; bash -c "echo $X"` resets. Where a shell parses outer-expanded text (`bash -c "…"`, `eval`,
+// `su -c`, `trap`, here-strings, `sh -c` under xargs / find -exec, an unquoted heredoc fed to a shell,
+// env -S), the body is read once more with the known values pasted into its text (pasteReading), when
+// a value referenced anywhere but a command word would change what the inner shell parses (F2,
+// refKinds / kindTriggers): in a word (an argument, a redirect target, a `case` subject) a value that is
+// not plain words; in unquoted heredoc data a newline, `$`, a backtick or a backslash; in a comment or
+// quoted heredoc data a newline. The reading opens its own scope before the baseline walk (a cd in it
+// moves nothing else), is walked as the inner shell's own text, and tags its records with the pasted
+// names (`$X`, positionals braced `${1}`, S2) ahead of any route tag. Its assignments are undone in every
+// consumer; a name is marked written when the reading writes it and the body's own text, walked with
+// nothing pasted (pasteOwnWrites), does not.
+// Values: scanRefs finds references with balanced braces. One combination picks ONE assignment for every
+// name the text reaches (through expanding values and operands too), so values derived from one name
+// agree; an expanding value reads only the assignments made before it (`seq`), correlated with the pick
+// when nothing was reassigned in between. Every occurrence applies its own operator — defaults (`${A:-${B}}`
+// expands B at the outer phase), `:+`, and the cutting / recasing forms (applyOp, checked against bash on
+// 3,010 cases); `${!N}` reads the variable N's literal values name. Positionals come from the frame the
+// paste sees here (frameHere): the CALLER's for a child shell (`${10}` too), a literal `set --` / `shift`
+// in this scope or an enclosing subshell, pipeline stage or `$( )`. An unknown name stays as written (F4);
+// one with a default, and one an earlier `${N:=w}` set, is also read with that value. env -S is read as GNU
+// env reads it as well: split by its grammar (envSplit), the words after the string appended, the argv run
+// as env's own (`-u`, `NAME=V`).
+// Budgets (F5, fail closed): past 64 combinations for one body, or 256 readings / 64 KB pasted / 1,024
+// added records for one extraction, or 4,096 texts / a 64 KB text within one expansion, or a form it
+// cannot compute (`${A[i]}` of an array the command writes — arrays are not modelled — `${!N…}` with an
+// operator, `${!N}` naming a positional or an expanding value), the body is unreadable: an opaque `too
+// many readings` entry, and a `0\0<scope>!\0` record at the head of `--scoped`, which the git guard refuses.
+// Once a budget is spent a later body overflows only if a known value would have triggered
+// (pasteTriggers). Residuals (stated): a live and an escaped reference in one body paste both (F3, until
+// per-reference provenance); an unknown value (environment, runtime write such as `printf -v`) stays as
+// written (F4); a value not exported is still pasted into a child shell's heredoc; a cd an eval'd value
+// brings is not followed (F1, each consumer's directory model kept); an overflow whose raw text holds
+// neither `git` nor a gated subcommand never reaches the git guard (the deny check refuses it);
+// `"${arr[@]}"` of a written array refuses; a `;`-bearing value pasted into a `for` word list is listed
+// though bash rejects the text. Walk order stands in for execution order — function bodies, untaken
+// branches, loop-back values, positionals at an expanding assignment's time, namerefs (brief
+// 2026-10-14-extractor-paste-execution-order-and-frames).
 //
 // ARGUMENT slots of a body (operator ruling 2026-10-07): a `$NAME` / `${NAME}` /
 // `${NAME:-lit}` naming a same-string literal, and a `bash -c 'body' $0 $1 …` positional, are
@@ -321,6 +360,8 @@ const LEFT_EXPANSION_RE = /\$[{A-Za-z_0-9@*#?!$-]/;
 const MAX_VARIANTS = 16;
 // Seeded re-walks before RUNTIME WRITES fail closed (extractCommands).
 const WRITE_PASSES = 8;
+// The paste budgets a walk spends on walking (readings, reading bytes, expansion work), as Extractor fields.
+const WALK_BUDGETS = ['pasteBudget', 'pasteBytes', 'pasteWork'];
 // Splits a "$@" / "$*" value into separate words.
 const ARG_SEP = '\u0001';
 // "$@" with no arguments: zero words, not one empty word.
@@ -364,6 +405,58 @@ const nameMemo = new WeakMap();
 const scanMemo = new WeakMap();
 const SCAN_SUFFIXES = 4;
 const SCAN_BUDGET = 16;
+// ARGUMENT SPLICES (brief 2, 2026-10-14): the most texts one outer-expanded body's pasted values may make
+// (operator F5: past it the body is unreadable, `too many readings`), and the most pasted readings one
+// extraction walks in all (nested bodies would otherwise multiply them level by level).
+const PASTE_CAP = 64;
+const PASTE_BUDGET = 256;
+// The work the expansions of one extraction may do in all (texts made, summed over every step; one unit
+// is about 1 us) and the longest text one may make: past either the expansion stops with an overflow
+// (pass 2, F1.2: a 393-byte chain of expanding assignments recomputed as a binary tree ran every hook past
+// its deadline). Per extraction, not per body (C14: per body, 4,096 units — about 4 ms — refused a 7 KB
+// deploy heredoc with eight combinations, pass 10 F5.3, while thirty such bodies could each spend it).
+const PASTE_WORK = 4096;
+const PASTE_WORK_TOTAL = 65536;
+const PASTE_LENGTH = 65536;
+// The most pasted text one extraction walks in all, each reading charged its WHOLE text: the walk costs
+// per byte of what it walks, up to about 4 us (pass 3, F5.1: 64 readings of a 32 KB value, each walked,
+// took the git guard 56 s on a 450-byte command; C14: charging only the bytes the values add let 64
+// readings of a 61 KB word list walk 3.9 MB, past the git guard's 5 s deadline). Past it: an overflow.
+const PASTE_TOTAL = 131072;
+// The most commands the pasted readings may add to one extraction's records: a consumer pays per record (the
+// git guard's bash loop), and 32 KB of `:;` is 16K of them — 1.1 s in the git guard where HEAD takes 59 ms.
+// Past it the reading that crossed is taken back and the body overflows.
+const PASTE_RECORDS = 1024;
+// What the pasted readings' records may cost the git guard, in units of one git record judged in a repository
+// directory (guardCost): 256 units bound the worst kind measured to about 1.2 s on a host at load 20 (pass 11,
+// F5.1: 448 alias-resolving records took the guard 6 s; pass 14b / 15: 448 `cd …; git clean -f` 1.9 s and 1,024
+// commit records 11 s, each under a budget that priced a unit at 0.7 ms). Past it the reading that crossed is
+// taken back and the body overflows.
+const PASTE_GUARD = 256;
+const guardCost = (c) => {
+  const w = c.words;
+  const unknownHead = (c.unknown || []).includes(0);
+  if (!unknownHead && !w.some((x) => /(?:^|\/)git(?:\.exe)?$/i.test(x))) return 0;
+  // A unit is one git record judged in a repository directory (about 4.7 ms on a host at load 20, the worst plain
+  // kind measured; pass 15's table, pass14-C19/arm-cost). A commit checks every pathspec directory against a
+  // declared shared primary (about 13 ms, warn-only, never short-circuits), and `-C` / `-c` / `--git-dir` /
+  // `GIT_*=` make the guard resolve the record's own directory and aliases (up to about 14 ms): 4.
+  if (w.includes('commit') || w.some((x) => /^-[Cc]$|^--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=|$)|^-c\S|^GIT_[A-Z_]+=/.test(x))) return 4;
+  return 1;
+};
+const PASTE_OVERFLOW = Symbol('paste overflow');
+// An as-written reference inside a pasted value (an unknown name) is wrapped in these marks while the value
+// is judged, so only KNOWN text triggers a reading (pass 10, F2.1: `X=${X:-main}` and `D="$HOME/x"` read
+// as non-plain values), and stripped from the texts walked.
+const RAW_OPEN = '\u0001';
+const RAW_CLOSE = '\u0002';
+const stripRaw = (t) => t.replace(/[\u0001\u0002]/g, '');
+const knownText = (t) => t.replace(/\u0001[^\u0002]*\u0002/g, 'x').replace(/[\u0001\u0002]/g, '');
+// The deepest a value may nest (expanding values, operands, defaults): past it the expansion overflows
+// (pass 10, F1.2: 1,000 chained assignments overflowed the JS stack, and a crash fails the guards open).
+const PASTE_DEPTH = 64;
+// An unset positional (bash expands it to nothing; a default operator applies).
+const UNSET = Symbol('unset');
 
 function nameSummary(vals) {
   if (!vals) return null;
@@ -756,19 +849,20 @@ function stripPrefixes(words, acc = {}) {
         break;
       }
       if (bodyFlags) {
+        // env -S: GNU env appends the words after the string to the split argv (`env -S 'git reset' --hard`).
         if (bodyFlags.has(x) && n + 1 < t.length) {
-          return { words: [], body: t[n + 1], bodyWord: w[n + 1], bodyVia: `${head} ${x}`, pathAssign };
+          return { words: [], body: t[n + 1], bodyWord: w[n + 1], bodyVia: `${head} ${x}`, bodyRest: head === 'env' ? w.slice(n + 2) : undefined, pathAssign };
         }
         const eq = x.indexOf('=');
         if (eq > 0 && bodyFlags.has(x.slice(0, eq))) {
-          return { words: [], body: x.slice(eq + 1), bodyWord: { text: x.slice(eq + 1), subs: w[n].subs }, bodyVia: `${head} ${x.slice(0, eq)}`, pathAssign };
+          return { words: [], body: x.slice(eq + 1), bodyWord: { text: x.slice(eq + 1), subs: w[n].subs }, bodyVia: `${head} ${x.slice(0, eq)}`, bodyRest: head === 'env' ? w.slice(n + 1) : undefined, pathAssign };
         }
         // flock: a short-flag cluster holding c (`-nc`) also takes the command (script: above).
         if (head === 'flock' && /^-[A-Za-z]*c[A-Za-z]*$/.test(x) && x !== '-c' && n + 1 < t.length) {
           return { words: [], body: t[n + 1], bodyWord: w[n + 1], bodyVia: `${head} ${x}`, pathAssign };
         }
         if (x.length > 2 && x[1] !== '-' && bodyFlags.has(x.slice(0, 2))) {
-          return { words: [], body: x.slice(2), bodyWord: { text: x.slice(2), subs: w[n].subs }, bodyVia: `${head} ${x.slice(0, 2)}`, pathAssign };
+          return { words: [], body: x.slice(2), bodyWord: { text: x.slice(2), subs: w[n].subs }, bodyVia: `${head} ${x.slice(0, 2)}`, bodyRest: head === 'env' ? w.slice(n + 1) : undefined, pathAssign };
         }
       }
       if (x.startsWith('-') && x !== '-') {
@@ -992,6 +1086,23 @@ class Extractor {
     this.hintRaw = undefined;
     this.hintOffAll = false;
     this.hintInBody = false;
+    // ARGUMENT SPLICES: the positional frame the outer shell expands a `bash -c` body with (the
+    // caller's, captured before shell() pushes the child's; undefined = the current frame), a one-shot
+    // flag that keeps the next body() from pasting (an escaped heredoc tag, a heredoc chain), the
+    // pasted readings left this extraction, and the scopes whose body made too many readings.
+    this.pasteFrame = undefined;
+    this.envRest = undefined;
+    this.pasteCtl = false;
+    this.seq = 0;
+    this.pasteFrames = new Map();
+    this.assignDefaults = new Map();
+    this.pasteOff = false;
+    this.pasteBudget = PASTE_BUDGET;
+    this.pasteBytes = PASTE_TOTAL;
+    this.pasteWork = PASTE_WORK_TOTAL;
+    this.pasteRecords = PASTE_RECORDS;
+    this.pasteGuard = PASTE_GUARD;
+    this.overflow = [];
   }
 
   // An output redirection's record. Under the writeInfo option (worktree Bash guard) it also says
@@ -1020,6 +1131,19 @@ class Extractor {
     return new Map([...this.vars].map(([k, v]) => [k, v.length]));
   }
 
+  // `${N:=w}` candidates (assignDefaults) are taken back with a reading's values, as the table is.
+  defaultsMark() { return new Map([...this.assignDefaults].map(([k, v]) => [k, v.length])); }
+  defaultsRestore(mark) {
+    for (const [k, v] of [...this.assignDefaults]) { if (!mark.has(k)) this.assignDefaults.delete(k); else v.length = mark.get(k); }
+  }
+
+  // The values appended to each name since `mark` (varsMark).
+  appended(mark) {
+    const out = new Map();
+    for (const [k, v] of this.vars) { const from = mark.has(k) ? mark.get(k) : 0; if (v.length > from) out.set(k, v.slice(from)); }
+    return out;
+  }
+
   varsRestore(mark) {
     for (const [k, v] of [...this.vars]) {
       if (!mark.has(k)) this.vars.delete(k);
@@ -1037,7 +1161,7 @@ class Extractor {
   assign(name, text, subs, lit) {
     if (this.journal && !this.journal.has(name)) this.journal.set(name, this.vars.has(name) ? this.vars.get(name).length : -1);
     if (!this.vars.has(name)) this.vars.set(name, []);
-    this.vars.get(name).push({ text, subs: subs || [], lit: !!lit });
+    this.vars.get(name).push({ text, subs: subs || [], lit: !!lit, seq: this.seq++ });
   }
 
   // Roll bash's heredoc chain back out of the table (heredocBody): each journalled name is cut back
@@ -1415,6 +1539,23 @@ class Extractor {
   recordDefaults(x) {
     if (!x || x.literal || (!(x.subs || []).length && !x.expBare && !x.expDouble)) return;
     for (const m of x.text.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*):?=/g)) this.poison.add(m[1]);
+    // ARGUMENT SPLICES: w is a candidate value of N for a later pasted reading, beside the unknown one
+    // (pass 8, F4.1; the default is literal text in the command).
+    // An unquoted word's operand goes through quote removal (`${X:='a; b'}` assigns `a; b`); one holding
+    // no `$` or backtick is a literal value, else it is read as written.
+    // Inside double quotes the operand's quotes are text, and only a backslash before `"`, `\`, `$` or a
+    // backtick escapes (pass 9, F4.1).
+    if (!(x.subs || []).length && x.quoted === 'double') for (const r of scanRefs(x.text, false)) if (r.op === ':=' || r.op === '=') {
+      if (!this.assignDefaults.has(r.name)) this.assignDefaults.set(r.name, []);
+      const lit = !/[$`]/.test(r.dflt);
+      this.assignDefaults.get(r.name).push({ lit, text: lit ? r.dflt.replace(/\\([$`"\\])/g, '$1') : r.dflt, seq: this.seq++ });
+    }
+    if (!(x.subs || []).length && x.quoted === 'none') for (const r of scanRefs(x.text, false)) if (r.op === ':=' || r.op === '=') {
+      if (!this.assignDefaults.has(r.name)) this.assignDefaults.set(r.name, []);
+      const lit = !/[$`]/.test(r.dflt);
+      const text = lit ? r.dflt.replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/g, (_, a, b, c) => (a !== undefined ? a : b !== undefined ? b.replace(/\\([$`"\\])/g, '$1') : c)) : r.dflt;
+      this.assignDefaults.get(r.name).push({ lit, text, seq: this.seq++ });
+    }
     if (/\$\{![A-Za-z_][A-Za-z0-9_]*:?=/.test(x.text)) this.poisonAll = true;
   }
 
@@ -1762,26 +1903,33 @@ class Extractor {
     const h = this.opts.judgeHead ? w[0] : null;
     const hSub = !!h && heldSubstitution(h) && !fixedBasename(h);
     const hUnk = hSub || (!!h && (h.expBare || h.expDouble || mixedExpansion(h)) && !this.homeOnly(h) && !fixedBasename(h));
-    let forms = [{ words: [w[0].text], at: undefined, subst: hSub ? [0] : [], unk: hUnk ? [0] : [], rp: [], hints: [] }];
+    // Each form is a chain of per-word links sharing its prefix with the forms it came from, flattened
+    // once at the end: copying every form's words per word made a body command of n words cost n^2
+    // (pass 12b: a 32,768-word `bash -c` body took 1.4 s, and pasted readings reach that size).
+    const NONE = [];
+    let forms = [{ link: { prev: null, parts: [w[0].text], subst: hSub ? [0] : NONE, unk: hUnk ? [0] : NONE, rp: NONE, hints: NONE }, len: 1, at: undefined }];
     let changed = false;
     for (let i = 1; i < w.length; i++) {
       const alts = this.expandWord(w[i]);
       if (alts.some((a) => a.changed)) changed = true;
       const sub = heldSubstitution(w[i]);
-      // A descriptor word holds no `$`, so it expands to exactly one part at f.words.length.
+      // A descriptor word holds no `$`, so it expands to exactly one part at the form's length.
       const rpd = this.opts.revParse ? revParseDescriptor(w[i]) : null;
       // pathHints: a word left unknown whose directory is still knowable (PATH HINTS).
       const hint = this.opts.pathHints && alts.some((a) => a.unknown) ? this.pathExpr(w[i], 'use') : null;
       const next = [];
       for (const f of forms) {
         for (const a of alts) {
-          const idx = a.parts.map((_, k) => f.words.length + k);
+          const at = f.len;
+          const idx = a.parts.map((_, k) => at + k);
           next.push({
-            words: f.words.concat(a.parts), at: f.at === undefined && a.unknown ? f.words.length : f.at, start: f.words.length,
-            subst: sub ? f.subst.concat(idx) : f.subst,
-            unk: a.unknown ? f.unk.concat(idx.length ? idx : [f.words.length]) : f.unk,
-            rp: rpd && a.parts.length === 1 ? f.rp.concat([{ i: f.words.length, ...rpd }]) : f.rp,
-            hints: hint && a.unknown && a.parts.length === 1 ? f.hints.concat([{ i: f.words.length, ...hint }]) : f.hints,
+            link: {
+              prev: f.link, parts: a.parts, subst: sub ? idx : NONE,
+              unk: a.unknown ? (idx.length ? idx : [at]) : NONE,
+              rp: rpd && a.parts.length === 1 ? [{ i: at, ...rpd }] : NONE,
+              hints: hint && a.unknown && a.parts.length === 1 ? [{ i: at, ...hint }] : NONE,
+            },
+            len: at + a.parts.length, at: f.at === undefined && a.unknown ? at : f.at, start: at,
           });
         }
       }
@@ -1789,11 +1937,25 @@ class Extractor {
       if (next.length > MAX_VARIANTS) {
         for (const n of next) {
           if (n.at === undefined) n.at = n.start;
-          n.unk = n.unk.concat([n.start]);
+          n.link.unk = n.link.unk.concat([n.start]);
         }
       }
       forms = next.slice(0, MAX_VARIANTS);
     }
+    forms = forms.map((f) => {
+      const links = [];
+      for (let l = f.link; l; l = l.prev) links.push(l);
+      const words = [], subst = [], unk = [], rp = [], hints = [];
+      for (let k = links.length - 1; k >= 0; k--) {
+        const l = links[k];
+        for (const x of l.parts) words.push(x);
+        for (const x of l.subst) subst.push(x);
+        for (const x of l.unk) unk.push(x);
+        for (const x of l.rp) rp.push(x);
+        for (const x of l.hints) hints.push(x);
+      }
+      return { words, at: f.at, subst, unk, rp, hints };
+    });
     // A word reading a name an unmodelled write may reach: one more form, after every literal one
     // (so the cap never cuts a literal form), with each such word left as written and unknown. Not
     // for a directory change: every consumer keeps the directory its literal forms give.
@@ -2195,13 +2357,576 @@ class Extractor {
     } finally { this.inner = saved; }
   }
 
+  // ARGUMENT SPLICES (brief 2, 2026-10-14). The outer shell's expansion of a body's text, as the extractor
+  // can know it. References are found with balanced braces (`${A:-${B}}`). One combination picks ONE
+  // assignment for every name the text reaches — through expanding assignments and operands too — and
+  // every value is then computed under that pick: a name has one value per expansion, and values derived
+  // from it agree (`p="${pair%%:*}"`, `f="${rest%%:*}"` follow the same `pair`; corpus replay #13 of the
+  // C8 battery: 36 independent picks overflowed where bash has 6; pass 2, F1.4: `$X`, `${X:-y}` and
+  // `Y="$X $X"` read one X). Each occurrence applies its own operator to the picked value. Every text made
+  // is charged to a work budget, past which the expansion stops at once with an overflow (fail closed) —
+  // never after the hook's deadline (pass 2, F1.2). A name with no knowable value (unset here, maybe set
+  // in the environment; read from a file; a value holding a substitution; one that refers to itself) is
+  // left as written (F4), and one with a default is also read with its default.
+  // The assignments a name may hold, or null when its value is not knowable.
+  pasteEntries(name, frame) {
+    if (/^(?:[0-9]+|[@*])$/.test(name)) {
+      if (!frame) return null;
+      if (name === '@' || name === '*') return [{ lit: true, text: frame.slice(1).join(' ') }];
+      const v = frame[Number(name)];
+      return [v === undefined ? { lit: true, unset: true, text: '' } : { lit: true, text: v }];
+    }
+    const vals = this.vars.get(name) || [];
+    const dflts = this.assignDefaults.get(name) || [];
+    if ((!vals.length && !dflts.length) || vals.some((v) => v.subs.length)) return null;
+    const seen = new Set();
+    const out = [];
+    // One entry per distinct value, carrying EVERY assignment's sequence number (pass 9, F1.1: a name set
+    // back to an earlier text is still reassigned after a value derived in between).
+    const byKey = new Map();
+    for (const v of vals.concat(dflts)) {
+      const k = (v.lit ? 'L' : 'E') + v.text;
+      if (!byKey.has(k)) { byKey.set(k, { lit: v.lit, text: v.text, seq: v.seq, seqs: [] }); out.push(byKey.get(k)); }
+      byKey.get(k).seqs.push(v.seq);
+    }
+    // Only a `${N:=w}` default: N may hold a value from the environment, read as written too.
+    if (!vals.length) out.push({ unknown: true, seq: -1, seqs: [-1] });
+    return out.sort((a, b) => a.seq - b.seq);
+  }
+
+  // The texts the outer shell makes of `text` (heredoc: escaped references skipped, the text around the
+  // values unescaped). `onRef(ref, value)` sees every occurrence's chosen value (pasteReading's trigger).
+  pasteExpand(text, px, heredoc, onRef) {
+    const refs = scanRefs(text, heredoc);
+    const plain = (t) => (heredoc ? t.replace(/\\([$`\\\n])/g, (_, c) => (c === '\n' ? '' : c)) : t);
+    if (!refs.length) return [plain(text)];
+    const order = [];
+    const entries = new Map();
+    const seen = new Set();
+    const visitText = (t) => { for (const r of scanRefs(t, false)) visitRef(r); };
+    const visitRef = (r) => {
+      add(r.name);
+      if (r.indirect) for (const e of entries.get(r.name) || []) if (e.lit && /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.text)) add(e.text);
+      if (r.op && r.op !== ':' && r.dflt.includes('$')) visitText(r.dflt);
+    };
+    const add = (n) => {
+      if (seen.has(n)) return;
+      seen.add(n);
+      const es = this.pasteEntries(n, px.frame);
+      if (!es) return;
+      entries.set(n, es);
+      order.push(n);
+      for (const e of es) if (!e.lit && !e.unknown && !e.unset) visitText(e.text);
+    };
+    for (const r of refs) visitRef(r);
+    let picks = [new Map()];
+    for (const n of order) {
+      const es = entries.get(n);
+      if (es.length > 1) picks = picks.flatMap((m) => es.map((e) => new Map(m).set(n, e)));
+      else for (const m of picks) m.set(n, es[0]);
+      if ((px.work += picks.length) > px.limit || picks.length > PASTE_CAP) throw PASTE_OVERFLOW;
+    }
+    const out = [];
+    for (const m of picks) {
+      const memo = new Map();
+      // A name's values under this pick, as seen at time `before` (an assignment's seq; Infinity at the
+      // body): null when unknown (left as written); a list, since an unknown name's default inside an
+      // expanding value reads both ways. An expanding value reads the assignments made BEFORE it (pass 8,
+      // F1.1 / F1.2: `P="$X"` before `X` changes reads the old X; `X="$X more"` reads X's earlier value):
+      // the pick's own entry when it is one of them and the name has none after (correlated: `p` and `f`
+      // derived from one `pair`), else every earlier entry, each in turn.
+      const evalEntry = (n, e) => {
+        if (e.unknown) return null;
+        if (e.unset) return [UNSET];
+        if (e.lit) return [e.text];
+        const key = n + '\0' + e.seq;
+        if (memo.has(key)) return memo.get(key);
+        memo.set(key, null);
+        const vs = this.pasteText(e.text, scanRefs(e.text, false), false, (k) => valueAt(k, e.seq), undefined, px);
+        memo.set(key, vs);
+        return vs;
+      };
+      const valueAt = (n, before) => {
+        const es = entries.get(n);
+        if (!es) return null;
+        const picked = m.get(n);
+        const earlier = es.filter((e) => !e.seqs || e.seqs.some((q) => q < before));
+        const later = es.some((e) => e.seqs && e.seqs.some((q) => q >= before));
+        let chosen;
+        if (!later && picked && earlier.includes(picked)) chosen = [picked];
+        else chosen = earlier;
+        if (!chosen.length) return null;
+        const out = [];
+        for (const e of chosen) { const vs = evalEntry(n, e); if (!vs) return null; out.push(...vs); }
+        return [...new Set(out)];
+      };
+      const valueOf = (n) => valueAt(n, Infinity);
+      // A name whose value under this pick is still a list (an unknown name's default inside its value,
+      // several earlier entries) takes ONE member for every occurrence (pass 10, F5.1: seven uses of
+      // `X=${X:-main}` made 2^7 texts).
+      let combos = 0;
+      const expand = (fixed) => {
+        let need = null;
+        const vOf = (n) => {
+          if (fixed.has(n)) return fixed.get(n);
+          const vs = valueOf(n);
+          if (vs && vs.length > 1) { if (!need) need = [n, vs]; return [vs[0]]; }
+          return vs;
+        };
+        // One pass: its texts are kept when no name was still a list; otherwise each member is expanded in
+        // turn, and the values this pass showed onRef (each list's first member) are those of the first
+        // of them, so the trigger sees nothing a kept text does not (C14: two passes per combination
+        // doubled the work charged).
+        const made = this.pasteText(text, refs, heredoc, vOf, onRef, px);
+        if (need) {
+          for (const v of need[1]) expand(new Map(fixed).set(need[0], [v]));
+          return;
+        }
+        if (++combos > PASTE_CAP) throw PASTE_OVERFLOW;
+        for (const t of made) out.push(t);
+        if (out.length > PASTE_WORK) throw PASTE_OVERFLOW;
+      };
+      expand(new Map());
+    }
+    const uniq = [...new Set(out.map(stripRaw))];
+    if (uniq.length > PASTE_CAP) throw PASTE_OVERFLOW;
+    return uniq;
+  }
+
+  // `text` with its references `refs` replaced by their values under one pick (`valueOf`).
+  pasteText(text, refs, heredoc, valueOf, onRef, px) {
+    if ((px.depth = (px.depth || 0) + 1) > PASTE_DEPTH) throw PASTE_OVERFLOW;
+    try { return this.pasteTextAt(text, refs, heredoc, valueOf, onRef, px); } finally { px.depth--; }
+  }
+
+  pasteTextAt(text, refs, heredoc, valueOf, onRef, px) {
+    const plain = (t) => (heredoc ? t.replace(/\\([$`\\\n])/g, (_, c) => (c === '\n' ? '' : c)) : t);
+    const sub = (t) => this.pasteText(t, scanRefs(t, false), false, valueOf, onRef, px);
+    let texts = [''];
+    let last = 0;
+    for (const r of refs) {
+      const lit = plain(text.slice(last, r.start));
+      last = r.end;
+      let vals;
+      let known = valueOf(r.name);
+      // `${!N}`: the values of the variables N's values name; `${N[i]}` of an assigned name is not
+      // computable (arrays are not modelled): the body overflows (fail closed, pass 8, F1.4).
+      if (r.element && (known || this.vars.has(r.name) || this.poison.has(r.name) || this.poisonAll)) throw PASTE_OVERFLOW;
+      if (r.indirectOp && (known || this.poison.has(r.name))) throw PASTE_OVERFLOW;
+      if (r.element) known = null;
+      if (r.indirect && known) {
+        const t = [];
+        for (const v of known) {
+          // A positional or special parameter, or a name the closure did not reach: not computable here.
+          if (v === UNSET || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(v)) throw PASTE_OVERFLOW;
+          const tv = valueOf(v);
+          if (!tv) { if (this.vars.has(v)) throw PASTE_OVERFLOW; t.length = 0; break; }
+          t.push(...tv);
+        }
+        known = t.length ? [...new Set(t)] : null;
+      }
+      if (!known) {
+        vals = [RAW_OPEN + r.raw + RAW_CLOSE];
+        // `${U:-w}`, `${U:+w}` of an unknown name: both readings, as written and with w.
+        if (r.op && r.dflt && (DEFAULT_OPS.has(r.op) || r.op === ':+' || r.op === '+')) { const d = sub(r.dflt); vals = vals.concat(d); if (onRef) for (const x of d) onRef(r, x); }
+      } else {
+        vals = [];
+        for (const v of known) {
+          const unset = v === UNSET;
+          const empty = unset || v === '';
+          if (!r.op) vals.push(unset ? '' : v);
+          else if (DEFAULT_OPS.has(r.op)) { if (unset || (r.op[0] === ':' && empty)) vals.push(...sub(r.dflt)); else vals.push(v); }
+          else if (r.op === ':+' || r.op === '+') { if (r.op === ':+' ? empty : unset) vals.push(''); else vals.push(...sub(r.dflt)); }
+          else {
+            const val = unset ? '' : v;
+            const argSets = r.op[0] === '/' ? splitReplace(r.dflt, r.op).map((x) => sub(x)) : [r.op === ':' ? [r.dflt] : sub(r.dflt)];
+            for (const a0 of argSets[0]) for (const a1 of argSets[1] || [undefined]) {
+              // One operator on one value is computed once per reading (pass 10, F1.4).
+              const k = r.op + '\0' + a0 + '\0' + a1 + '\0' + val;
+              if (!px.ops) px.ops = new Map();
+              if (!px.ops.has(k)) {
+                const opArgs = [stripRaw(a0), a1 === undefined ? a1 : stripRaw(a1)];
+                const steps = opSteps(stripRaw(val), r.op, opArgs);
+                if (steps > OP_STEPS) throw PASTE_OVERFLOW;
+                px.work += 1 + Math.floor(steps / 4096);
+                if (px.work > px.limit) throw PASTE_OVERFLOW;
+                px.ops.set(k, applyOp(stripRaw(val), r.op, opArgs));
+              }
+              vals.push(px.ops.get(k));
+            }
+          }
+        }
+        vals = [...new Set(vals)];
+        if (onRef) for (const x of vals) onRef(r, x);
+      }
+      texts = texts.flatMap((t) => vals.map((x) => t + lit + x));
+      if ((px.work += texts.length) > px.limit || texts.length > PASTE_CAP) throw PASTE_OVERFLOW;
+      if (texts.some((t) => t.length > PASTE_LENGTH)) throw PASTE_OVERFLOW;
+    }
+    return texts.map((t) => t + plain(text.slice(last)));
+  }
+
+  // One more reading of a body the outer shell expanded: its references' values pasted into the text, as
+  // the outer shell pastes them, when an occurrence outside a segment's own command word takes a value
+  // that changes what the inner shell parses there (operator F2; refKinds / kindTriggers). Each text is walked as the inner shell's own
+  // (`inner`), in a scope of its own opened before the baseline walk (it starts where the body starts; a
+  // cd in it moves nothing else), its records tagged with the pasted names ahead of any route tag the walk
+  // adds (`$X`, positionals braced: `${1}`, so gh-issue-write reads them as not fully known, S2). Its
+  // assignments are undone in every consumer and the names its VALUES write marked written (pass 2, F1.1: a kept IFS or
+  // value made a later baseline command unreadable in the library default; brief 1's F4 counts a child
+  // shell's writes too). `env -S` only splits its text into words (envSplit); a heredoc skips a reference
+  // its raw text escapes, its line continuations joined first (mode 'heredoc').
+  pasteReading(text, via, depth, frame, mode, rest) {
+    // pasteOwnWrites' control walk pastes nothing (its readings would be refunded, so uncapped; pass 7).
+    if (this.pasteCtl) return;
+    if (mode === 'heredoc') text = joinContinuations(text);
+    // The per-extraction budgets spent: overflow only for a body that would have triggered (pass 3).
+    if (this.pasteBudget <= 0 || this.pasteBytes <= 0 || this.pasteWork <= 0 || this.pasteRecords < 0 || this.pasteGuard < 0) { if (this.pasteTriggers(text, frame, mode)) this.pasteOverflow(text, via); return; }
+    const px = { frame, work: 0, limit: this.pasteWork, vals: new Set() };
+    let kinds = null;
+    const unesc = (t) => t.replace(/\\([$`\\\n])/g, (_, c) => (c === '\n' ? '' : c));
+    const getKinds = () => kinds || (kinds = mode === 'heredoc' ? refKinds(unesc(text), text) : refKinds(text));
+    let trigger = false;
+    const used = new Set();
+    let texts;
+    try {
+      texts = this.pasteExpand(text, px, mode === 'heredoc', (r, v) => {
+        if (v !== RAW_OPEN + r.raw + RAW_CLOSE) px.vals.add(v);
+        used.add(/^(?:[0-9]+|[@*])$/.test(r.name) ? `\${${r.name}}` : `$${r.name}`);
+        if (!trigger && v !== RAW_OPEN + r.raw + RAW_CLOSE && kindTriggers(getKinds().get(r.name), v)) trigger = true;
+      });
+    } catch (e) {
+      this.pasteWork -= px.work;
+      // Any other failure is a form not computed here: the body is unreadable (fail closed; pass 10, F1.1:
+      // an exception that left the extractor made the git guard fall back, the scope guard skip).
+      if (e !== PASTE_OVERFLOW) { this.pasteOverflow(text, via); return; }
+      // Past the budget nothing is known about the values: when any known value would have triggered, the
+      // body is unreadable; a cut on plain values only (a long chain of paths) reads as HEAD reads it.
+      let t = true;
+      try { t = this.pasteTriggers(text, frame, mode); } catch { t = true; }
+      if (t) this.pasteOverflow(text, via);
+      return;
+    }
+    this.pasteWork -= px.work;
+    if (!trigger) return;
+    const bytes = texts.reduce((n, t) => n + t.length, 0);
+    if (texts.length > this.pasteBudget || bytes > this.pasteBytes) { this.pasteOverflow(text, via); return; }
+    this.pasteBudget -= texts.length;
+    this.pasteBytes -= bytes;
+    // A name is marked written when the reading appends a VALUE for it the body's own text does not: the
+    // text is walked once more with nothing pasted (a control, every trace of it taken back), and a value
+    // the reading appends beyond the control's is a pasted value's write — any write form (`for F in`,
+    // `read`, `declare`, `printf -v`, …), never prose that mentions `K=` (pass 6, F1.1), and still a write
+    // when the body writes the same name elsewhere (pass 7: a subshell's, an uncalled function's or a dead
+    // branch's `B=main` hid an eval'd value's `B=--force`). A value holding a substitution is a write
+    // (fail closed). The body's own `B=main` re-walked is the control's too (pass 3, F1.2).
+    const startAll = { c: this.commands.length, o: this.opaque.length, r: this.redirects.length };
+    let own;
+    try { own = this.pasteOwnWrites(mode === 'heredoc' ? unesc(text) : text, via, depth, mode, rest); } catch { this.pasteOverflow(text, via); return; }
+    // Records a later reading of this body repeats word for word are dropped, when no reading changes
+    // directory (pass 10, F5.3).
+    const seenRec = new Set();
+    let moved = false;
+    // The whole record but its scope (each reading's own): unknown / written / unresolvedAt indices and alt
+    // marks count (pass 11, F1.1: a later reading's `-$F` left as written was dropped as a repeat of an
+    // earlier quoted `-$F`, and the force push it could be went unjudged).
+    // A reading's records share its `via` (every pasted name): serialized once per array, not once per record
+    // (pass 13a: a body pasting 12,288 names took 7 s, n^2 in the names).
+    const viaKey = new WeakMap();
+    const recKey = (c) => {
+      const { scope, via, pasted, ...rest } = c;
+      let vk = '-';
+      if (via !== undefined) { vk = viaKey.get(via); if (vk === undefined) { vk = JSON.stringify(via); viaKey.set(via, vk); } }
+      return `${vk}\u0002${JSON.stringify(rest)}`;
+    };
+    const tagged = via.concat([...used]);
+    for (const t of texts) {
+      const n = { c: this.commands.length, o: this.opaque.length, r: this.redirects.length, d: this.defaultsMark() };
+      const mark = this.varsMark();
+      const scope = this.newScope();
+      const saved = { scope: this.scope, inner: this.inner, esc: this.escInner };
+      this.inner = true;
+      this.escInner = false;
+      let failed = false;
+      try {
+        if (mode === 'envS') { this.scope = scope; this.envSplit(t, tagged, depth, rest); } else this.walk(t, tagged, depth + 1, true, scope);
+      } catch { failed = true; } finally {
+        this.scope = saved.scope; this.inner = saved.inner; this.escInner = saved.esc;
+        for (const [k, vs] of this.appended(mark)) {
+          const mine = own.get(k);
+          if (vs.some((v) => v.subs.length || !mine || !mine.has(v.text))) this.poison.add(k);
+        }
+        this.varsRestore(mark);
+        this.defaultsRestore(n.d);
+      }
+      if (failed) {
+        this.commands.length = startAll.c; this.opaque.length = startAll.o; this.redirects.length = startAll.r;
+        this.pasteOverflow(text, via);
+        return;
+      }
+      const added = this.commands.slice(n.c);
+      if (added.some((c) => CD_WORDS.has(c.words[0]))) moved = true;
+      // Redirect records index the command list (`at`), so a reading that added any keeps its records.
+      if (!moved && this.redirects.length === n.r) {
+        const keep = added.filter((c) => { const k = recKey(c); if (c.alt || !seenRec.has(k)) { seenRec.add(k); return true; } return false; });
+        this.commands.length = n.c;
+        this.commands.push(...keep);
+      }
+      let gcost = 0;
+      for (let i = n.c; i < this.commands.length; i++) gcost += guardCost(this.commands[i]);
+      if ((this.pasteRecords -= this.commands.length - n.c) < 0 || (this.pasteGuard -= gcost) < 0) {
+        this.commands.length = n.c; this.opaque.length = n.o; this.redirects.length = n.r;
+        this.pasteOverflow(text, via);
+        return;
+      }
+      // `pasted`: a record of this reading. Its via carries every pasted name, whether or not a value reached
+      // it, so a consumer that reads the tag as "not fully known" (gh-issue-write) can tell a pasted reading's
+      // copy of a plain call from a head read out of a variable (pass 19 / pass 20).
+      for (let i = n.c; i < this.commands.length; i++) this.commands[i].pasted = true;
+    }
+  }
+
+  // ARGUMENT SPLICES: the positional frame a body pasted here sees — the one a literal `set --` / `shift`
+  // in this scope left (pass 8, F1.3), else the shell's own (null: unknown, left as written).
+  frameHere() {
+    // The nearest enclosing scope's frame: a subshell, pipeline stage or `$( )` shares its shell's
+    // positionals (pass 9, F1.4); a child shell's scope always holds its own (body()).
+    for (let sc = this.scope; sc; sc = sc.includes('.') ? sc.slice(0, sc.lastIndexOf('.')) : '') {
+      if (this.pasteFrames.has(sc)) return this.pasteFrames.get(sc);
+    }
+    return this.positionals.length ? this.positionals[this.positionals.length - 1] : null;
+  }
+
+  recordPositionals(w) {
+    if (!w.length) return;
+    const head = w[0].text;
+    const lit = (x) => !(x.subs || []).length && !x.expBare && !x.expDouble;
+    if (head === 'set') {
+      let i = 1;
+      while (i < w.length && /^[-+][A-Za-z]+$/.test(w[i].text) && w[i].text !== '--') { if (/o$/.test(w[i].text)) i++; i++; }
+      // `--` ends the options; so does a bare `-`, which with no operands leaves the frame (pass 9, F1.5).
+      const bare = i < w.length && w[i].text === '-';
+      const dd = i < w.length && (w[i].text === '--' || bare);
+      if (dd) i++;
+      if ((!dd || bare) && i >= w.length) return;
+      const cur = this.frameHere();
+      const args = w.slice(i);
+      this.pasteFrames.set(this.scope, args.every(lit) ? [cur ? cur[0] : '', ...args.map((x) => x.text)] : null);
+    } else if (head === 'shift') {
+      const cur = this.frameHere();
+      const n = w.length > 1 ? (/^\d+$/.test(w[1].text) ? Number(w[1].text) : NaN) : 1;
+      // A shift past `$#` fails and leaves the frame (bash).
+      if (cur && !Number.isNaN(n) && n > cur.length - 1) return;
+      this.pasteFrames.set(this.scope, cur && !Number.isNaN(n) ? [cur[0], ...cur.slice(1 + n)] : null);
+    }
+  }
+
+  // The values a body's own text writes, per name, walked as the inner shell's text with nothing pasted;
+  // every record, mark, scope effect and value it leaves is taken back.
+  pasteOwnWrites(text, via, depth, mode, rest) {
+    const n = { c: this.commands.length, o: this.opaque.length, r: this.redirects.length, ov: this.overflow.length };
+    const keep = { markers: new Set(this.markers), poison: new Set(this.poison), all: this.poisonAll, scope: this.scope, inner: this.inner, esc: this.escInner };
+    const keepBudget = [this.pasteBudget, this.pasteBytes, this.pasteRecords, this.pasteWork, this.pasteGuard];
+    const keepDefaults = this.defaultsMark();
+    const keepFrames = new Map(this.pasteFrames);
+    const mark = this.varsMark();
+    let grown = new Map();
+    const scope = this.newScope();
+    this.inner = true;
+    this.escInner = false;
+    this.pasteCtl = true;
+    try {
+      if (mode === 'envS') { this.scope = scope; this.envSplit(text, via, depth, rest); } else this.walk(text, via, depth + 1, true, scope);
+    } finally {
+      this.pasteCtl = false;
+      grown = new Map([...this.appended(mark)].map(([k, vs]) => [k, new Set(vs.map((v) => v.text))]));
+      this.varsRestore(mark);
+      this.commands.length = n.c; this.opaque.length = n.o; this.redirects.length = n.r; this.overflow.length = n.ov;
+      this.markers = keep.markers; this.poison = keep.poison; this.poisonAll = keep.all;
+      this.scope = keep.scope; this.inner = keep.inner; this.escInner = keep.esc;
+      [this.pasteBudget, this.pasteBytes, this.pasteRecords, this.pasteWork, this.pasteGuard] = keepBudget;
+      this.defaultsRestore(keepDefaults);
+      this.pasteFrames = keepFrames;
+    }
+    return grown;
+  }
+
+  // Whether an argument-position reference's DIRECT literal value is not plain words — the overflow test
+  // when the full expansion was cut short (no expansion, so it costs one look per name).
+  pasteTriggers(text, frame, mode) {
+    if (mode === 'heredoc') text = joinContinuations(text);
+    const kinds = mode === 'heredoc' ? refKinds(text.replace(/\\([$`\\\n])/g, (_, c) => (c === '\n' ? '' : c)), text) : refKinds(text);
+    // Defaults are read too (pass 3, F5.2: a 65-value overflow whose dangerous value is reached only
+    // through `${A:-$B}` read as plain and failed open): a reference inside an argument-position default
+    // counts, and a default that would trigger by itself does (fail closed). A known value under any
+    // other operator is judged as it stands (the operator only cuts or recases it).
+    // An expanding value (`X=${X:-main}`, `D="$HOME/x"`) is judged as the expansion judges it: its known
+    // text, each reference in it standing for one plain word, then each reference's own values and
+    // defaults (C14: its raw text read as a known value that is not plain words, so seven
+    // `X=${X:-d}` defaults, 128 combinations past the cap, refused a body whose values are all plain;
+    // pass 10, F2.1, fixed only the expansion's own trigger). One verdict per name and kind: a chain is
+    // judged once per link and a name inside its own value (`X=${X:-d}`) is judged by its other values;
+    // past PASTE_DEPTH links the body fails closed.
+    const memo = new Map();
+    let depth = 0;
+    const judge = (kind, t) => {
+      const refs = scanRefs(t, false);
+      let known = '';
+      let last = 0;
+      for (const r of refs) { known += t.slice(last, r.start) + 'x'; last = r.end; }
+      if (kindTriggers(kind, known + t.slice(last))) return true;
+      if (++depth > PASTE_DEPTH) return true;
+      try { return walk(refs, kind); } finally { depth--; }
+    };
+    const valueTriggers = (kind, v) => !v.subs.length && (v.lit ? kindTriggers(kind, v.text) : judge(kind, v.text));
+    // A cut, substring or replacement of a value can start a word with a `#` the value holds mid-word, which
+    // the inner shell reads as a comment (pass 11, F5.2: `${X#a}` of `a#b` hid the rest of its line).
+    const CUT_OPS = /^(?:##?|%%?|:|\/[\/#%]?)$/;
+    const walk = (refs, kindIn) => {
+      for (const r of refs) {
+        const kind = kindIn || kinds.get(r.name);
+        // The text an operator puts in the value is judged as a value is: a default's or `:+`'s word, a
+        // replacement (C14: `${A//x/;}` of a plain A pastes `;`, missed past the cap); the patterns of
+        // the other operators only cut or recase it, their references still read.
+        if (r.op && r.dflt && r.op !== ':') {
+          const put = DEFAULT_OPS.has(r.op) || r.op === ':+' || r.op === '+' ? r.dflt : r.op[0] === '/' ? splitReplace(r.dflt, r.op)[1] : null;
+          if (kind && put !== null && judge(kind, put)) return true;
+          if (walk(scanRefs(r.dflt, false), kind)) return true;
+        }
+        if (!kind) continue;
+        if (/^(?:[0-9]+|[@*])$/.test(r.name)) { if (frame && frame.slice(1).some((v) => kindTriggers(kind, v))) return true; continue; }
+        if (r.element) { if (this.vars.has(r.name) || this.poison.has(r.name) || this.poisonAll) return true; continue; }
+        if (r.indirectOp) { if (this.vars.has(r.name) || this.poison.has(r.name)) return true; continue; }
+        if (r.indirect) {
+          // `${!N}` with a known N: its target's values count; a target not computable here (N's value
+          // expanding, a positional, a special parameter) fails closed (pass 9).
+          for (const v of this.vars.get(r.name) || []) {
+            if (v.subs.length) continue;
+            if (!v.lit || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.text)) return true;
+            if ((this.vars.get(v.text) || []).some((t) => t.subs.length || !t.lit || kindTriggers(kind, t.text))) return true;
+          }
+          continue;
+        }
+        if (kind === 'word' && r.op && CUT_OPS.test(r.op) &&
+          ((this.vars.get(r.name) || []).some((v) => v.text.includes('#')) || (this.assignDefaults.get(r.name) || []).some((d) => d.text.includes('#')))) return true;
+        const key = r.name + '\0' + kind;
+        if (memo.has(key)) { if (memo.get(key)) return true; continue; }
+        memo.set(key, false);
+        const vals = this.vars.get(r.name);
+        // `${N:=w}` candidates count too (pass 10, F5.2), judged as values are.
+        const hit = (vals && vals.some((v) => valueTriggers(kind, v))) ||
+          (this.assignDefaults.get(r.name) || []).some((d) => (d.lit ? kindTriggers(kind, d.text) : judge(kind, d.text)));
+        memo.set(key, hit);
+        if (hit) return true;
+      }
+      return false;
+    };
+    return walk(scanRefs(text, mode === 'heredoc'), null);
+  }
+
+  // Too many readings (operator F5): the body is unreadable — an opaque entry for the library default's
+  // consumers, and a `!` record in the --scoped stream, which the git guard refuses.
+  pasteOverflow(text, via) {
+    this.markers.add('opaque');
+    this.opaque.push({ via, text, reason: 'too many readings' });
+    this.overflow.push(this.scope);
+  }
+
+  // `env -S`'s own grammar (GNU env): words split on whitespace; '…' literal but for \\ and \'; "…" keeps \" \\ \$ \`
+  // escapes; outside quotes \_ is a space, \t \n \r \f \v those characters, \c ends the text, any other
+  // \x is x (`\_` outside quotes separates words); a word starting with # starts a comment; ${VAR} is env's own (left as written). The words
+  // are ONE command, never parsed as shell code (`env -S "echo a; b"` echoes) — a shell they start
+  // parses its own script (shell()).
+  envSplit(text, via, depth, rest) {
+    const words = [];
+    let cur = null;
+    let i = 0;
+    while (i < text.length) {
+      const c = text[i];
+      if (/\s/.test(c)) { if (cur !== null) words.push(cur); cur = null; i++; continue; }
+      if (c === '#' && cur === null) break;
+      if (cur === null) cur = '';
+      if (c === "'") {
+        // Inside '…' GNU env still reads \\ and \' (pass 4).
+        i++;
+        while (i < text.length && text[i] !== "'") {
+          if (text[i] === '\\' && (text[i + 1] === "'" || text[i + 1] === '\\')) { cur += text[i + 1]; i += 2; } else cur += text[i++];
+        }
+        if (i >= text.length) return;
+        i++;
+        continue;
+      }
+      if (c === '"') {
+        i++;
+        while (i < text.length && text[i] !== '"') {
+          if (text[i] === '\\' && i + 1 < text.length && '"\\$`_'.includes(text[i + 1])) { cur += text[i + 1] === '_' ? ' ' : text[i + 1]; i += 2; } else cur += text[i++];
+        }
+        if (i >= text.length) return;
+        i++;
+        continue;
+      }
+      if (c === '\\' && i + 1 < text.length) {
+        const n = text[i + 1];
+        if (n === 'c') break;
+        // Outside quotes `\_` separates words (GNU env; pass 2, F1.3); inside "…" it is a space.
+        if (n === '_') { if (cur !== '') words.push(cur); cur = null; i += 2; continue; }
+        cur += ({ _: ' ', t: '\t', n: '\n', r: '\r', f: '\f', v: '\v' })[n] ?? n;
+        i += 2;
+        continue;
+      }
+      cur += c;
+      i++;
+    }
+    if (cur !== null) words.push(cur);
+    const argv = words.map((t) => ({ ...PROBE_WORD, text: t })).concat(rest || []);
+    if (argv.length) this.command([{ ...PROBE_WORD, text: 'env' }].concat(argv), emptyCtx(), via, depth + 1, true);
+  }
+
   // A body: run it unless its text is not knowable. `subs` are the substitutions the outer
   // shell splices into the body before the inner shell parses it.
   // `child`: the body runs in another shell (bash -c, env -S, …), not this one (eval, trap).
   // `inner`: the body's text reached its shell unexpanded (see this.inner); omitted = expanded.
   body(text, subs, via, depth, child, inner) {
     this.markers.add('body');
+    const pf = this.pasteFrame;
+    const off = this.pasteOff;
+    const rest = this.envRest;
+    // Taken on entry, like pasteFrame: a nested body reached by the pasted reading must not clear it
+    // (pass 9, F1.6).
+    const childArgv = this.pasteChildArgv;
+    this.pasteChildArgv = undefined;
+    this.pasteFrame = undefined;
+    this.pasteOff = false;
+    this.envRest = undefined;
+    const envS = /^env -/.test(via[via.length - 1] || '');
+    // ARGUMENT SPLICES: text the outer shell expanded before this shell parses it — read once more with
+    // the values pasted in, before the baseline walk, so it starts where the body starts.
+    // A substitution that only reads files is spliced out of `text` (the file residual) and the body walked
+    // around it, so it is pasted too (pass 3, F1.1); any other substitution makes the body opaque.
+    if (!inner && !off && (!(subs && subs.length) || this.fileReadOnly(subs))) {
+      const frame = pf !== undefined ? pf : this.frameHere();
+      this.pasteReading(text, via, depth, frame, envS ? 'envS' : 'shell', rest);
+    }
+    // env -S as GNU env reads it (pass 4): split by its grammar, the words after the string appended, and
+    // the whole argv run as env's own (`-u NAME`, `NAME=V`, a nested -S) — beside the shell reading below.
+    // Its records run in env's own process, a scope of their own (a `cd` there moves no shell; pass 13a), and
+    // are charged to the record budgets: each nested `env -S` reads its string both ways, so records double
+    // per level. Past a budget the split is taken back and the body is unreadable (F5).
+    const envFrom = this.commands.length;
+    if (envS && !(subs && subs.length && !this.fileReadOnly(subs))) {
+      const keep = { o: this.opaque.length, r: this.redirects.length, ov: this.overflow.length, scope: this.scope };
+      this.scope = this.newScope();
+      try { this.envSplit(text, via, depth, rest); } finally { this.scope = keep.scope; }
+      let gcost = 0;
+      for (let i = envFrom; i < this.commands.length; i++) gcost += guardCost(this.commands[i]);
+      if ((this.pasteRecords -= this.commands.length - envFrom) < 0 || (this.pasteGuard -= gcost) < 0) {
+        this.commands.length = envFrom; this.opaque.length = keep.o; this.redirects.length = keep.r; this.overflow.length = keep.ov;
+        this.pasteOverflow(text, via);
+      }
+    }
+    const envTo = this.commands.length;
     const scope = child ? this.newScope() : this.scope;
+    if (child) this.pasteFrames.set(scope, childArgv !== undefined ? childArgv : (this.positionals.length ? this.positionals[this.positionals.length - 1] : null));
     const saved = this.inner;
     this.inner = !!inner;
     try {
@@ -2219,7 +2944,22 @@ class Extractor {
         return;
       }
       this.walk(text, via, depth + 1, true, scope);
-    } finally { this.inner = saved; }
+    } finally {
+      this.inner = saved;
+      // A command env's split gives exactly as the shell reading does is one command read twice: the
+      // split's record is its alternative form (pass 12b). Every split record also carries `split`: a second
+      // reading of text the shell reading already read, so a consumer counting commands (gh-issue-write's
+      // `$seen`) counts the string once, as before the split existed, even where the two differ (the words
+      // after the string join the split only: `env -S 'gh api user' --jq .login`, pass 18).
+      if (envTo > envFrom) {
+        const key = (c) => JSON.stringify(c, (k, v) => (k === 'scope' || k === 'alt' || k === 'split' || k === 'pasted' ? undefined : v));
+        const shell = new Set(this.commands.slice(envTo).map(key));
+        for (let i = envFrom; i < envTo; i++) {
+          if (shell.has(key(this.commands[i]))) this.commands[i].alt = true;
+          this.commands[i].split = true;
+        }
+      }
+    }
   }
 
   // True when every substitution only reads files (see the header's residual). The answer depends
@@ -2473,11 +3213,13 @@ class Extractor {
     this.recordAssignments(words);
     const acc = {};
     const st = stripPrefixes(words, acc);
+    this.recordPositionals(st.words || []);
     for (const v of acc.outs || []) this.redirects.push({ ...this.redirectRecord(v, /[$`]/.test(v)), head: words.length ? words[0].text : '', via });
     if (st.outer) this.commands.push({ words: st.outer.map((x) => x.text), via, scope: this.scope });
     if (st.viaTag) via = via.concat(st.viaTag);
     if (st.pathAssign) this.markers.add('path-assign');
     if (st.body !== undefined) {
+      this.envRest = st.bodyRest;
       this.body(st.body, st.bodyWord && st.bodyWord.subs, via.concat(st.bodyVia), depth, true, unexpanded([st.bodyWord]));
       if (st.stdinShell) this.shell(st.stdinShell.head, st.stdinShell.ops, ctx, via.concat(st.bodyVia), depth, st.stdinShell.chdir);
       return;
@@ -2582,7 +3324,13 @@ class Extractor {
           !via.some((v) => v === 'xargs' || v.startsWith('find ')) &&
           ops.slice(m + 1).every((x) => !(x.subs || []).length &&
             ((x.quoted === 'single' && !mixedExpansion(x)) || !x.text.includes('$')));
+        const caller = this.frameHere();
+        // A script that changes its positionals (`shift`, `set --`) is read with no frame by the head
+        // readings; the paste starts from its literal argv and follows the literal changes (pass 8, F1.3).
+        const argv = ops.slice(m + 1);
+        if (!known && mutatesPositionals(script.text) && argv.every((x) => !(x.subs || []).length && !x.expBare && !x.expDouble)) this.pasteChildArgv = argv.map((x) => x.text);
         this.positionals.push(known ? ops.slice(m + 1).map((x) => x.text) : null);
+        this.pasteFrame = caller;
         try { this.body(script.text, script.subs, via.concat(`${head} -c`), depth, true, unexpanded([script])); } finally { this.positionals.pop(); }
       }
       return;
@@ -2643,12 +3391,20 @@ class Extractor {
   // unknown and unjudged where HEAD blocks (fresh-context-10).
   heredocBody(pre, h, via, depth) {
     const u = h.quoted || h.tagEscaped ? h.text : heredocText(h);
-    if (u === h.text) { this.body(pre + h.text, [], via, depth, true, !!h.quoted); return; }
+    // ARGUMENT SPLICES: an escaped tag pastes nothing; a quoted one is walked `inner` already.
+    if (u === h.text) { this.pasteOff = !!h.tagEscaped; this.body(pre + h.text, [], via, depth, true, !!h.quoted); return; }
+    // An unquoted body with escapes: pasted once, from its raw text (an escaped reference skipped), at the
+    // outermost level only — a nested heredoc's text was pasted with its parent's, and its own
+    // references are the inner shell's — and neither chain pastes again.
+    if (!this.heredocUnescaped && !this.heredocRawOnly) {
+      this.pasteReading(pre + h.text, via, depth, this.positionals.length ? this.positionals[this.positionals.length - 1] : null, 'heredoc');
+    }
     const raw = this.heredocRawOnly;
     const unescaped = this.heredocUnescaped;
     const rawStart = this.commands.length;
     if (!unescaped) {
       this.heredocRawOnly = true;
+      this.pasteOff = true;
       try { this.body(pre + h.text, [], via, depth, true, false); } finally { this.heredocRawOnly = raw; }
     }
     if (raw) return;
@@ -2670,6 +3426,7 @@ class Extractor {
     const esc = escapesDollar(h);
     const savedEsc = this.escInner;
     if (esc) this.escInner = true;
+    this.pasteOff = true;
     try { this.body(pre + u, [], via, depth, true, esc); } finally {
       this.escInner = savedEsc;
       this.heredocUnescaped = unescaped;
@@ -2787,6 +3544,269 @@ function plainValue(text) {
   return tokens.every((t) => t.kind === 'word' && t.quoted === 'none' && !(t.subs || []).length &&
     t.procsub === undefined && !t.expBare && !t.expDouble) &&
     tokens.map((t) => t.text).join(' ') === text.split(/\s+/).filter((p) => p !== '').join(' ');
+}
+
+// ARGUMENT SPLICES: the outer shell's `${N<op>…}` on a KNOWN value (pass 6, F1.2: `${X%zzz}`, `${X:0}` and
+// `${X/q/q}` of a known non-plain value were left as written, so the paste never saw the value).
+// Patterns are bash globs (`*`, `?`, `[…]`, `\x`); a form not computable here throws PASTE_OVERFLOW
+// (fail closed: the body is unreadable).
+const DEFAULT_OPS = new Set([':-', '-', ':=', '=']);
+// A bash glob as units: a literal character, `?`, `*`, or a bracket expression's JS class source. Bracket
+// expressions follow bash (pass 10, F1.1 / F1.3): a leading `!` or `^` negates, a leading `]` is a member,
+// POSIX classes (`[:alnum:]` …) are members, `\x` is x, a range whose ends are out of order matches nothing,
+// and a `[` with no closing `]` is a literal `[`. Anything else it cannot read throws PASTE_OVERFLOW.
+const POSIX_CLASSES = {
+  alpha: 'a-zA-Z', digit: '0-9', alnum: 'a-zA-Z0-9', upper: 'A-Z', lower: 'a-z', space: ' \\t\\n\\r\\f\\v',
+  blank: ' \\t', punct: '!-\\/:-@\\[-`{-~', xdigit: '0-9A-Fa-f', cntrl: '\\x00-\\x1f\\x7f', print: '\\x20-\\x7e',
+  graph: '\\x21-\\x7e', word: '\\w',
+};
+const reChar = (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0');
+function globUnits(p) {
+  const units = [];
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === '\\' && i + 1 < p.length) { units.push({ lit: p[++i] }); continue; }
+    if (c === '*') { if (!units.length || units[units.length - 1].star !== true) units.push({ star: true }); continue; }
+    if (c === '?') { units.push({ any: true }); continue; }
+    if (c === '[') {
+      let j = i + 1;
+      let neg = false;
+      if (p[j] === '!' || p[j] === '^') { neg = true; j++; }
+      const members = [];
+      let first = true;
+      let closed = -1;
+      while (j < p.length) {
+        if (p[j] === ']' && !first) { closed = j; break; }
+        first = false;
+        if (p[j] === '[' && p[j + 1] === ':') {
+          const e = p.indexOf(':]', j + 2);
+          if (e === -1) throw PASTE_OVERFLOW;
+          const cls = POSIX_CLASSES[p.slice(j + 2, e)];
+          if (!cls) throw PASTE_OVERFLOW;
+          members.push(cls);
+          j = e + 2;
+          continue;
+        }
+        if (p[j] === '[' && (p[j + 1] === '.' || p[j + 1] === '=')) throw PASTE_OVERFLOW;
+        // An escaped `[` before `:` `.` `=`, or a range ending in `[` before one, bash reads as a class,
+        // collating symbol or equivalence class bound (pass 11, F1.2): not computed.
+        if (p[j] === '\\' && p[j + 1] === '[' && /[:.=]/.test(p[j + 2] || '')) throw PASTE_OVERFLOW;
+        let lo = p[j];
+        if (lo === '\\' && j + 1 < p.length) lo = p[++j];
+        j++;
+        if (p[j] === '-' && j + 1 < p.length && p[j + 1] !== ']') {
+          const end = p[j + 1] === '\\' ? j + 2 : j + 1;
+          if (p[end] === '[' && /[:.=]/.test(p[end + 1] || '')) throw PASTE_OVERFLOW;
+          let hi = p[j + 1];
+          j += 2;
+          if (hi === '\\' && j < p.length) hi = p[j++];
+          if (lo.charCodeAt(0) <= hi.charCodeAt(0)) members.push(reChar(lo) + '-' + reChar(hi));
+          continue;
+        }
+        members.push(reChar(lo));
+      }
+      if (closed === -1) { units.push({ lit: '[' }); continue; }
+      const body = members.join('');
+      units.push({ cls: neg ? (body ? `[^${body}]` : '[\\s\\S]') : (body ? `[${body}]` : '(?!)') });
+      i = closed;
+      continue;
+    }
+    units.push({ lit: c });
+  }
+  return units;
+}
+function unitsSource(units, lazy) {
+  return units.map((u) => (u.star ? (lazy ? '[\\s\\S]*?' : '[\\s\\S]*') : u.any ? '[\\s\\S]' : u.cls !== undefined ? u.cls : reChar(u.lit))).join('');
+}
+function safeRe(src, flags) {
+  try { return new RegExp(src, flags); } catch { throw PASTE_OVERFLOW; }
+}
+const OP_VALUE_MAX = 65536;
+// The most regex steps one operator may take (about 5 ms; C14). A glob becomes a backtracking regex, so its
+// worst case is the value's length to the power of its `*` count, one more when the match may start
+// anywhere (`/`, `//`, `%%`, `/%`): `${X//*a*a*a*c/}` on 2,000 a's ran past 20 s, where HEAD takes 40 ms,
+// and a guard past its deadline lets the command through. Past the bound the operator overflows; its steps
+// are charged to the expansion's work (opSteps >> 12 units, one unit about 1 us).
+const OP_STEPS = 1 << 24;
+function opSteps(v, op, args) {
+  const n = Math.max(1, v.length);
+  if (!/^(?:##?|%%?|\/[\/#%]?)$/.test(op)) return n;
+  // The stars the regex will hold, counted on the units it is built from (pass 13b: a source scan skipped a
+  // `*` right after an escaped `\*`, so `*\**\**…` counted one star and ran unbounded).
+  const stars = globUnits(args[0] || '').filter((u) => u.star).length;
+  const free = op === '/' || op === '//' || op === '%%' || op === '/%';
+  return Math.pow(n, Math.max(1, stars + (free ? 1 : 0)));
+}
+// One regex per operator. A glob's greedy match is its longest and its lazy one its shortest, as bash's
+// pattern rules need; `%` matches the reversed pattern on the reversed value. Polynomial in the value
+// (opSteps), never linear: the caller bounds it first.
+function applyOp(v, op, args) {
+  if (op === ':?' || op === '?') return v;
+  if (/^(?:##?|%%?)$/.test(op)) {
+    if (v.length > OP_VALUE_MAX) throw PASTE_OVERFLOW;
+    const units = globUnits(args[0] || '');
+    if (op === '#' || op === '##') {
+      const m = safeRe(`^(?:${unitsSource(units, op === '#')})`).exec(v);
+      return m ? v.slice(m[0].length) : v;
+    }
+    if (op === '%%') {
+      const m = safeRe(`(?:${unitsSource(units, false)})$`).exec(v);
+      return m ? v.slice(0, m.index) : v;
+    }
+    const rv = [...v].reverse().join('');
+    const m = safeRe(`^(?:${unitsSource(units.slice().reverse(), true)})`).exec(rv);
+    return m ? v.slice(0, v.length - m[0].length) : v;
+  }
+  if (op[0] === '/') {
+    if (v.length > OP_VALUE_MAX) throw PASTE_OVERFLOW;
+    const [pat, rep0] = args;
+    // bash reads a bracket opening with `]` (`[!]a]`) differently in a replacement pattern: not computed; nor
+    // one never closed (pass 15: `${V/%[*/}` leaves the value, this read `[` as a literal and stripped it).
+    if (/\[[!^]?\]/.test(pat || '') || /(?:^|[^\\])\[[^\]]*$/.test(pat || '')) throw PASTE_OVERFLOW;
+    // bash matches a replacement pattern ENDING in an escaped `*` unlike its other patterns (pass 11, F1.2:
+    // `${X/*\*/}` leaves a value not ending in `*` alone): not computed when the value holds a `*`; without
+    // one, no reading of the pattern can match.
+    { const u = globUnits(pat || ''); if (u.length && u[u.length - 1].lit === '*') { if (!v.includes('*')) return v; throw PASTE_OVERFLOW; } }
+    // The replacement goes through quote removal (`\&` is `&`); an unescaped `&` is the matched text
+    // (bash 5.2's patsub_replacement, on by default; pass 13b). Beside a quote character, whose reading in a
+    // replacement this does not model, an `&` is not computed.
+    const r0 = rep0 || '';
+    let amp = false;
+    for (let i = 0; i < r0.length; i++) { if (r0[i] === '\\') { i++; continue; } if (r0[i] === '&') amp = true; }
+    if (amp && /['"]/.test(r0)) throw PASTE_OVERFLOW;
+    const repFor = (m) => {
+      if (!amp) return r0.replace(/\\([\s\S])/g, '$1');
+      let out = '';
+      for (let i = 0; i < r0.length; i++) {
+        if (r0[i] === '\\' && i + 1 < r0.length) { out += r0[++i]; continue; }
+        out += r0[i] === '&' ? m : r0[i];
+      }
+      return out;
+    };
+    const src = pat === '' ? '' : unitsSource(globUnits(pat), false);
+    // `/#` and `/%` anchor even an empty pattern (bash inserts the replacement).
+    if (op === '/#') { const m = safeRe(`^(?:${src})`).exec(v); return m ? repFor(m[0]) + v.slice(m[0].length) : v; }
+    if (op === '/%') { const m = safeRe(`(?:${src})$`).exec(v); return m ? v.slice(0, m.index) + repFor(m[0]) : v; }
+    if (pat === '') return v;
+    if (v === '') return safeRe(`^(?:${src})$`).test('') ? repFor('') : '';
+    // Leftmost-longest (bash's match); `//` again after each match. An empty match changes nothing.
+    if (op === '/') { const m = safeRe(`(?:${src})`).exec(v); return m && m[0] !== '' ? v.slice(0, m.index) + repFor(m[0]) + v.slice(m.index + m[0].length) : v; }
+    return v.replace(safeRe(`(?:${src})`, 'g'), (m) => (m === '' ? '' : repFor(m)));
+  }
+  if (op === ':') {
+    const m = /^\s*(-?\d+)\s*(?::\s*(-?\d+)\s*)?$/.exec(args[0]);
+    if (!m) throw PASTE_OVERFLOW;
+    let off = Number(m[1]);
+    if (off < 0) off = Math.max(0, v.length + off);
+    if (m[2] === undefined) return v.slice(off);
+    const len = Number(m[2]);
+    return len < 0 ? v.slice(off, Math.max(off, v.length + len)) : v.slice(off, off + len);
+  }
+  if (/^(?:\^\^?|,,?)$/.test(op)) {
+    if (args[0] !== '') throw PASTE_OVERFLOW;
+    const up = op[0] === '^';
+    const f = (c) => (up ? c.toUpperCase() : c.toLowerCase());
+    return op.length === 2 ? f(v) : f(v.slice(0, 1)) + v.slice(1);
+  }
+  throw PASTE_OVERFLOW;
+}
+// `pat/rep` of a `${N/pat/rep}`: split at the first `/` no backslash escapes. After `/` and `//` the
+// pattern's first character is its own even when it is `/` (`${V////}` replaces `/`); after `/#` and `/%`
+// the pattern may be empty (`${V/#//}` puts `/` in front).
+function splitReplace(t, op) {
+  for (let i = op === '/#' || op === '/%' ? 0 : 1; i < t.length; i++) { if (t[i] === '\\') { i++; continue; } if (t[i] === '/') return [t.slice(0, i), t.slice(i + 1)]; }
+  return [t, ''];
+}
+// A heredoc's raw text with its line continuations joined (a newline behind an odd run of backslashes):
+// bash joins them before it expands the body (pass 6, F6.1: `$\<nl>X` is $X).
+const joinContinuations = (t) => t.replace(/(\\+)\n/g, (m, b) => (b.length % 2 ? b.slice(1) : m));
+
+// ARGUMENT SPLICES: every `$NAME`, `${NAME}`, positional (`$1`, `${10}`, `$@`, `$*`) and default form
+// (`${N:-w}`, `${N-w}`, `${N:=w}`, `${N=w}`, `${N:+w}`, `${N:?w}`) and operator form (`${N#p}`, `${N%%p}`,
+// `${N/p/r}`, `${N:o:l}`, `${N^^}`, … pass 6, F1.2) in a text, its braces balanced so an operand may itself
+// hold references (`${A:-${B}}`). `${#N}`, `${!N}` and `$(`, `$((`, `$'…'` are not pasted: left as
+// written for the inner shell. `heredoc`: a `$` behind an odd run of backslashes is text.
+function scanRefs(text, heredoc) {
+  const out = [];
+  for (let i = text.indexOf('$'); i !== -1 && i < text.length; i = text.indexOf('$', i + 1)) {
+    if (heredoc) { let b = 0; for (let k = i - 1; k >= 0 && text[k] === '\\'; k--) b++; if (b % 2) continue; }
+    const c = text[i + 1];
+    if (c === '{') {
+      let d = 1;
+      let k = i + 2;
+      while (k < text.length && d > 0) {
+        if (text[k] === '\\') { k += 2; continue; }
+        if (text[k] === '$' && text[k + 1] === '{') { d++; k += 2; continue; }
+        if (text[k] === '}') d--;
+        if (d > 0) k++;
+      }
+      if (d !== 0) continue;
+      const inside = text.slice(i + 2, k);
+      const m = /^([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(?:(:?[-=+?]|##?|%%?|\/[\/#%]?|\^\^?|,,?|:)([\s\S]*))?$/.exec(inside);
+      if (m) { out.push({ start: i, end: k + 1, name: m[1], op: m[2], dflt: m[3] || '', raw: text.slice(i, k + 1) }); i = k; continue; }
+      // `${!N}` reads the variable N names; `${N[i]…}` an array element (pass 8, F1.4).
+      const ind = /^!([A-Za-z_][A-Za-z0-9_]*)$/.exec(inside);
+      if (ind) { out.push({ start: i, end: k + 1, name: ind[1], indirect: true, op: undefined, dflt: '', raw: text.slice(i, k + 1) }); i = k; continue; }
+      const indOp = /^!([A-Za-z_][A-Za-z0-9_]*)[:#%/^,=+?[-]/.exec(inside);
+      if (indOp) { out.push({ start: i, end: k + 1, name: indOp[1], indirectOp: true, op: undefined, dflt: '', raw: text.slice(i, k + 1) }); i = k; continue; }
+      const el = /^([A-Za-z_][A-Za-z0-9_]*)\[/.exec(inside);
+      if (el) { out.push({ start: i, end: k + 1, name: el[1], element: true, op: undefined, dflt: '', raw: text.slice(i, k + 1) }); i = k; }
+      continue;
+    }
+    const m = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*])/.exec(text.slice(i + 1));
+    if (m) { out.push({ start: i, end: i + 1 + m[0].length, name: m[0], op: undefined, dflt: '', raw: '$' + m[0] }); i += m[0].length; }
+  }
+  return out;
+}
+
+// ARGUMENT SPLICES: how a body's text references each name, other than as a segment's own command word
+// (`$S a` names S as a command, the head readings' (resolveHead / fillHead, 2026-10-12): pasting it too
+// would walk the same commands twice). Every occurrence in the raw text counts, classed by where the inner
+// shell meets the pasted value: 'word' — a word (an argument, a redirect target, a `case` / `for` subject;
+// pass 6, F2.1: those were taken for command words); 'dataU' — only in an unquoted heredoc's data;
+// 'dataQ' — only in a quoted heredoc's data or a comment (pass 5a). An escaped `$` (expBare false) is never
+// a command word. `raw` (heredoc mode) counts live references with escape parity; `text` is tokenized.
+function refKinds(text, raw) {
+  const heads = new Map();
+  const words = new Map();
+  const dataU = new Map();
+  const dataQ = new Map();
+  const bump = (m, n) => m.set(n, (m.get(n) || 0) + 1);
+  let seg = -1;
+  let head = true;
+  let target = false;
+  for (const t of tokenize(text).tokens) {
+    if (t.kind === 'heredoc') { for (const r of scanRefs(String(t.text), false)) bump(t.quoted ? dataQ : dataU, r.name); continue; }
+    if (t.kind === 'op') { target = true; continue; }
+    if (t.kind !== 'word') { head = true; target = false; continue; }
+    if (t.seg !== seg) { seg = t.seg; head = true; }
+    if (target) { target = false; for (const src of [t.text, ...(t.subs || [])]) for (const r of scanRefs(String(src), false)) bump(words, r.name); continue; }
+    const isHead = head && t.quoted === 'none' && t.expBare && !(t.subs || []).length && HEAD_REF_RE.test(t.text);
+    if (head && (t.text === 'case' || t.text === 'for' || t.text === 'select')) head = false;
+    else if (head && !(ASSIGNMENT_RE.test(t.text) || LEADING_KEYWORDS.has(t.text) || CLAUSE_KEYWORDS.has(t.text))) head = false;
+    for (const src of [t.text, ...(t.subs || [])]) for (const r of scanRefs(String(src), false)) bump(isHead ? heads : words, r.name);
+  }
+  const all = new Map();
+  for (const r of scanRefs(raw === undefined ? text : raw, raw !== undefined)) bump(all, r.name);
+  const kinds = new Map();
+  for (const [n, k] of all) {
+    if (words.get(n)) kinds.set(n, 'word');
+    else if (k <= (heads.get(n) || 0)) continue;
+    else if (dataU.get(n)) kinds.set(n, 'dataU');
+    else kinds.set(n, 'dataQ');
+  }
+  return kinds;
+}
+// Whether a value pasted where `kind` says changes what the inner shell parses: in a word, anything
+// not plain words (F2); in unquoted heredoc data, a newline (ends the data or the line), `$`, a backtick or
+// a backslash (the inner shell expands them); in a comment or quoted heredoc data, only a newline (pass 6,
+// F2.2: a `a; b` value there stays text).
+function kindTriggers(kind, v) {
+  v = knownText(v);
+  if (kind === 'word') return !plainValue(v);
+  if (kind === 'dataU') return /[\n$`\\]/.test(v);
+  if (kind === 'dataQ') return v.includes('\n');
+  return false;
 }
 
 // True when every word reached its shell unexpanded: a real token (not a synthetic body word)
@@ -2963,6 +3983,8 @@ function extractOnce(str, opts) {
     [...e.poison].some((n) => refNames.has(n) || e.refs.has(n));
   const size = (e) => e.poison.size + (e.poisonAll ? 1 : 0) + (e.sourced ? 1 : 0);
   close(ex);
+  const walkLeft = {};
+  for (const k of WALK_BUDGETS) walkLeft[k] = 2 * new Extractor({})[k] - Math.max(0, new Extractor({})[k] - ex[k]);
   for (let pass = 0; refd(ex); pass++) {
     const seeded = new Extractor(opts || {});
     seeded.rematch = ex.rematch;
@@ -2972,13 +3994,20 @@ function extractOnce(str, opts) {
     seeded.poison = new Set(ex.poison);
     seeded.poisonAll = ex.poisonAll || pass >= WRITE_PASSES;
     seeded.sourced = ex.sourced;
+    // The walk's own budgets hold per walk, and the extraction's walks together may spend twice them (pass
+    // 12b: each re-walk started them afresh, so a pasted value that writes a name walked the readings up to
+    // WRITE_PASSES + 1 times; pass 13a: carrying one budget across walks charged one reading once per walk).
+    // The record budgets count what the consumers judge, the last walk's output only, so they start afresh.
+    for (const k of WALK_BUDGETS) seeded[k] = Math.max(0, Math.min(seeded[k], walkLeft[k]));
+    const given = WALK_BUDGETS.map((k) => seeded[k]);
     seeded.walk(s, [], 0, false);
+    WALK_BUDGETS.forEach((k, i) => { walkLeft[k] -= Math.max(0, given[i] - seeded[k]); });
     close(seeded);
     const grew = size(seeded) > size(ex);
     ex = seeded;
     if (!grew || pass >= WRITE_PASSES) break;
   }
-  return { commands: ex.commands, opaque: ex.opaque, markers: ex.markers, redirects: ex.redirects };
+  return { commands: ex.commands, opaque: ex.opaque, markers: ex.markers, redirects: ex.redirects, overflow: ex.overflow };
 }
 
 // The `--scoped` stream: per command `<argc>\0<scope>[+][@i,j…[,#<b64>]]\0<word>\0…`. `+` marks
@@ -2986,8 +4015,10 @@ function extractOnce(str, opts) {
 // (2026-10-09); `,#<b64>` (2026-10-10) is standard base64 of JSON.stringify(c.revParse), only
 // inside an `@` list (a descriptor word always held a substitution, so it is always unknown);
 // `,%<b64>` (2026-10-20), just before it, is base64 of JSON.stringify(c.hints) (PATH HINTS).
-function encodeScoped(commands) {
-  let out = '';
+function encodeScoped(commands, overflow = []) {
+  // ARGUMENT SPLICES: a body that made too many readings (operator F5) leads the stream as a record of
+  // no words whose scope field ends in `!`; the git guard refuses it.
+  let out = overflow.map((sc) => `0\0${sc}!\0`).join('');
   for (const c of commands) {
     out += `${c.words.length}\0`;
     let field = `${c.scope || '0'}${c.alt ? '+' : ''}`;
@@ -3015,7 +4046,9 @@ module.exports = { extractCommands, stripPrefixes, encodeScoped, HINT_OFF_RE };
 // base64 holds no `,`, `@` or `#`; its `+` sits after the `@`, which every guard cuts off before
 // reading the alternative marker), and a newer guard reading an older CLI sees no `@` / `#`. Consumed by dhx/dhx-git-destructive-guard.sh with --scoped (NUL-delimited so a word
 // may hold spaces or newlines; JSON + base64 keep any `-C <path>` byte-transparent). With `--json`, one JSON object `{ commands: [{ words, via, scope, alt?,
-// unresolvedAt?, subst?, unknown? }], opaque }` — consumed by dhx/dhx-bash-scope-guard.py and
+// unresolvedAt?, subst?, unknown?, unescaped?, split?, pasted? }], opaque }` (`unescaped`: a record of bash's
+// heredoc chain; `split`: one of env -S's GNU split; `pasted`: one of a reading with outer-shell values pasted in —
+// each a second reading of text another record reads) — consumed by dhx/dhx-bash-scope-guard.py and
 // pre-tool-use-gh-issue-write.sh. Exit 0 on success; any throw exits 3 so the caller can fall back.
 if (require.main === module) {
   let input = '';
@@ -3025,13 +4058,16 @@ if (require.main === module) {
     try {
       const scoped = process.argv.includes('--scoped');
       if (scoped) {
-        process.stdout.write(encodeScoped(extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true }).commands));
+        const r = extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true });
+        process.stdout.write(encodeScoped(r.commands, r.overflow));
         return;
       }
       const { commands, opaque } = extractCommands(input);
       if (process.argv.includes('--json')) {
-        // `unescaped` (2026-10-14): a record of bash's heredoc chain, a second reading (gh-issue-write).
-        const pick = ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped });
+        // `unescaped` (2026-10-14): a record of bash's heredoc chain, a second reading (gh-issue-write);
+        // `split` (brief 2): a record of env -S's GNU split, a second reading of the shell reading's text;
+        // `pasted` (brief 2): a record of a reading with outer-shell values pasted in.
+        const pick = ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted });
         process.stdout.write(JSON.stringify({ commands: commands.map(pick), opaque }));
         return;
       }

@@ -1,0 +1,1 @@
+: "${X:=a; git reset --hard}"; A=1; A=2; A=3; A=4; A=5; B=1; B=2; B=3; B=4; B=5; C=1; C=2; C=3; C=4; C=5; bash -c "echo $A $B $C $X"

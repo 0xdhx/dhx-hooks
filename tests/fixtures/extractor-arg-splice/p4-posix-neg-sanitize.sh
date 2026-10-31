@@ -1,0 +1,1 @@
+NAME="fix; git reset --hard"; bash -c "git checkout -b ${NAME//[^[:alnum:]]/-}"

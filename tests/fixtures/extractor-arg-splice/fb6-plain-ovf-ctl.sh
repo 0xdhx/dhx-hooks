@@ -1,0 +1,1 @@
+PORT=${PORT:-3000}; HOST=${HOST:-localhost}; ENV=${ENV:-dev}; LOG=${LOG:-info}; DB=${DB:-sqlite}; WORKERS=${WORKERS:-2}; TIMEOUT=${TIMEOUT:-30}; A=axb; X="${A/x/y}"; bash -c "echo $HOST:$PORT $ENV $LOG $DB $WORKERS $TIMEOUT $X; git status"

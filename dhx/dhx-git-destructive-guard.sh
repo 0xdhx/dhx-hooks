@@ -2588,6 +2588,11 @@ run_segment() {
       BLOCK_REASON+="$ALIAS_REMEDY"
     fi
   fi
+  _emit_block
+}
+
+# The block itself: the reason (with the command word's kind), the command and segment, exit 2.
+_emit_block() {
   case "$HEAD_KIND" in
     unknown) BLOCK_REASON="a command word completed at run time (a \$( ) / backtick substitution or an unresolved variable), read as git: $BLOCK_REASON — if git is meant, write \`git\` literally" ;;
     wrapped) BLOCK_REASON="'$HEAD_WORD' after a command word completed at run time (it may be a wrapper such as command / env / sudo): $BLOCK_REASON" ;;
@@ -2694,6 +2699,14 @@ if [[ $EXTRACTED -eq 1 ]]; then
     if [[ "$sc" == *@* ]]; then SEG_UNKNOWN=",${sc#*@},"; sc="${sc%%@*}"; fi
     alt=0
     if [[ "$sc" == *+ ]]; then alt=1; sc="${sc%+}"; fi
+    # TOO MANY READINGS (brief 2, 2026-10-14, operator F5): a body whose pasted variable values make more
+    # readings than the extractor walks leads the stream as a record of no words whose scope ends in `!`.
+    # Any of the dropped readings may be the destructive one, so the command is refused (fail closed).
+    if [[ "$sc" == *'!' ]]; then
+      SEGMENT="(a shell string whose pasted variable values make too many readings)" HEAD_KIND="" HEAD_WORD=""
+      BLOCK_REASON="a shell string the outer shell fills in from variables whose values combine into more readings than this guard walks, so the command that runs cannot be judged — paste fewer values, or write the commands out"
+      _emit_block
+    fi
     f0=$((idx + 2))
     idx=$((idx + n + 2))
     [[ $n -gt 0 ]] || continue
