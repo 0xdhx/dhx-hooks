@@ -146,6 +146,20 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 #               router(tool_name, normalizer(event, matcher), PERMISSIVE.has(event),
 #                      aliases, void 0, tool_input)` — and PERMISSIVE CONTAINS
 #               "PreToolUse", so the comma/space branch is always live here.
+#               2.1.316 (read 2026-10-30): the caller is a predicate factory,
+#               `return tool => router(tool, normalizer(event, matcher), …)`; the
+#               `tool_name === void 0 || !matcher` test moved to its callers, and the
+#               per-hook selection in getMatchingHooks calls the router through its own
+#               entry (`matcher === void 0 || !tool || router(…)`, same arguments). Bash
+#               routing is unchanged. NEW beside it: a hook whose matcher misses the
+#               tool's own name but meets one of its OTHER names is routed too, tagged
+#               `throughFamilyOnly`. The other names are MCP former names and, for a
+#               Monitor call with a string `command` (PreToolUse / PermissionRequest
+#               only), "Bash" — so every Bash-routed hook below also runs on Monitor
+#               commands, seeing tool_name "Bash". Rewrite-inert: for such a hook CC
+#               clears `updatedInput` and drops `allow` before applying any decision, so
+#               no two producers can race on a Monitor command and the enumeration
+#               needs no Monitor arm.
 #   normalizer  strips a trailing [1m]/[2m] for Pre/PostModelSwitch only.
 #   router      (tool, matcher, permissive, aliases, _, tool_input):
 #

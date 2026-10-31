@@ -170,7 +170,7 @@ mut() {
 }
 pair() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$PAIRS"; }
 mkdir -p "$TMP/m" "$TMP/mstat"
-MUTANTS=32
+MUTANTS=34
 
 # --- the controls ----------------------------------------------------------------------------
 pair NULL302 "$FX/2.1.302" "$FX/2.1.302"
@@ -223,6 +223,16 @@ pair REBIND "$FX/2.1.302" "$TMP/m/REBIND"
 mut SWAP 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"let s=bnt(e);","replace":"let s=hd(e);"}]}' &
 throttle
 pair SWAP "$FX/2.1.302" "$TMP/m/SWAP"
+# the 2.1.316 caller shape: a predicate factory `return(y)=>R(y,N(e.hook_event_name,n),…)` as the whole
+# body, the tool-name accessor moved to its callers. It resolves (no accessor boundary), and against the
+# 2.1.302 caller it is a change; a third shape (neither the accessor statement nor the factory) is UNRESOLVED.
+mut FACTORY 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"function JSe(e,n,r){let s=bnt(e);if(s===void 0||!n)return!0;return((y)=>","replace":"function JSe(e,n,r){return(y)=>"},{"mod":"chunk-8242685m.js","find":"void 0))(s)||!1}","replace":"void 0)}"}]}' &
+throttle
+pair FACTORYSELF "$TMP/m/FACTORY" "$TMP/m/FACTORY"
+pair FACTORYNEG "$FX/2.1.302" "$TMP/m/FACTORY"
+mut OTHERSHAPE 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"function JSe(e,n,r){let s=bnt(e);if(s===void 0||!n)return!0;return((y)=>","replace":"function JSe(e,n,r){if(!n)return;return(y)=>"},{"mod":"chunk-8242685m.js","find":"void 0))(s)||!1}","replace":"void 0)}"}]}' &
+throttle
+pair OTHERSHAPE "$TMP/m/OTHERSHAPE" "$TMP/m/OTHERSHAPE"
 # --- the two proofs a rewrite rests on ------------------------------------------------------
 # R2 (`x||!1` vs `x`) holds only if x is never a falsy value other than false. R2POS: the caller's
 # trailing `||!1` alone, over the real router (proved) -> harmless. R2NEG: the same, but the router's
@@ -356,6 +366,9 @@ expect ESCAPE 1 '^HUNK effects .*qFt.*passed to a function outside the closure' 
 expect ESCCALL 1 '^HUNK .*R5: a call passes 4 arguments' "a unicode-escaped 4-argument call to the splitter defeats the unused-parameter proof"
 expect REBIND 1 '^HUNK Ene~Ene' "an import rebound to another module's Ene is compared as the other definition, and differs"
 expect SWAP 1 '^HUNK ' "the accessor call swapped for another one-argument function reads not harmless"
+expect FACTORYSELF 0 '^VERDICT harmless$' "the 2.1.316 predicate-factory caller resolves (no accessor boundary) and reads harmless against itself"
+expect FACTORYNEG 1 '^HUNK .*VariableDeclaration vs ReturnStatement' "the 2.1.302 caller against its predicate-factory rewrite reads not harmless"
+expect OTHERSHAPE 2 '^UNRESOLVED caller JSe: its first statement is not' "a caller that is neither the accessor statement nor the whole-body factory is UNRESOLVED"
 b=$(block R2POS)
 grep -q '^EXIT 0$' <<<"$b" && grep -q '^RULE R2 ' <<<"$b" && ok "R2POS — the caller's trailing \`||!1\` alone, over the real router, is proved (falsy=>false) and harmless" || { bad "R2POS: want harmless with RULE R2:"; sed 's/^/     | /' <<<"$b" | cut -c1-240 | head -12; }
 expect R2NEG 1 '^HUNK .*R2: .*not proved falsy=>false' "R2NEG — the same rewrite over a router that can return 0 is refused"
@@ -374,9 +387,9 @@ expect LOCALSWAP 1 '^HUNK .*a local reference is rebound' "a local reference re-
 expect DEFSWAP 1 '^HUNK .*rebound: old .*P2' "a call re-pointed at a definition already paired with another reads not harmless"
 expect DECLW 1 '^HUNK effects .*qFt.*a member of it is assigned' "a table written by a top-level statement that also declares it reads not harmless"
 expect DYNSCOPE 1 '^HUNK effects .*f\$r.*a member of it is assigned' "the second of two functions destructuring the same name from a dynamic import, writing it, reads not harmless"
-# No negative cell may ever read harmless — said once more as a sweep, so a cell added later without
+# No negative cell may ever read harmless (FACTORYSELF is a self-comparison, a positive) — said once more as a sweep, so a cell added later without
 # its own expect line is still covered.
-harmless=$(awk '/^=== /{c=$2} /^VERDICT harmless$/{print c}' "$TMP/batch.out" | grep -vxE 'NULL302|NULL304|POS|R2POS|LINKED|LINKEDSELF' | tr '\n' ' ')
+harmless=$(awk '/^=== /{c=$2} /^VERDICT harmless$/{print c}' "$TMP/batch.out" | grep -vxE 'NULL302|NULL304|POS|R2POS|LINKED|LINKEDSELF|FACTORYSELF' | tr '\n' ' ')
 [ -z "$harmless" ] && ok "sweep: only the NULL and positive cells read harmless" || bad "sweep: negative cell(s) read harmless: $harmless"
 # Analysed once per verdict: each verdict's STATS line (stderr, INERT_STATS=1) counts module states and statement
 # parses made twice; both must be 0, on every pair.

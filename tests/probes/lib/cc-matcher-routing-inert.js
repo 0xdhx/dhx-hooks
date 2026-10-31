@@ -45,7 +45,9 @@
  *   tool-lookup          the alias role's `<p2>===void 0?void 0:F(<p2>,<p1>)`; residual: the tool
  *                        registry behind it (which tools exist, their family names, mcpInfo)
  *   tool-name-accessor   the caller role's first statement `let <s>=F(<event>)`; residual: what it calls,
- *                        which for 2.1.301-2.1.304 is model-name canonicalisation for Pre/PostModelSwitch
+ *                        which for 2.1.301-2.1.304 is model-name canonicalisation for Pre/PostModelSwitch.
+ *                        Absent from 2.1.316 on: the caller is a predicate factory and its callers read
+ *                        the tool name (no boundary, nothing to bound)
  *   logger               the router's catch-path `return F(<template>),!1` (value discarded); residual: a
  *                        logger that throws, or writes routing state
  *   gate                 the compile role's `if(!G())return new RegExp(m)`, also pinned as v5 pins it
@@ -1309,14 +1311,18 @@ function resolveRoles(side) {
     }
   });
   if (![...side.boundary.values()].includes('tool-lookup')) throw new Unresolved(`alias ${roles.A.b.name}: no \`<p2>===void 0?void 0:F(<p2>,<p1>)\` tool lookup`);
-  // the caller's tool-name accessor: C's first statement `let <s>=F(<p1>)`
+  // the caller's tool-name accessor: C's first statement `let <s>=F(<p1>)`. 2.1.316 made C a predicate
+  // factory, `return(<s>)=>R(<s>,N(<p1>.hook_event_name,…),…)` as its whole body: the accessor moved to
+  // C's callers, so C calls no accessor and there is no boundary to set. Any other shape is UNRESOLVED.
   const cFn = roles.C.b.decls[0];
   const c0 = cFn.body.body[0];
+  const factory = cFn.body.body.length === 1 && c0 && c0.type === 'ReturnStatement' && c0.argument && c0.argument.type === 'ArrowFunctionExpression' &&
+    c0.argument.body === cands[0].outer;
   if (c0 && c0.type === 'VariableDeclaration' && c0.declarations.length === 1 && c0.declarations[0].init && c0.declarations[0].init.type === 'CallExpression' &&
     c0.declarations[0].init.callee.type === 'Identifier' && c0.declarations[0].init.arguments.length === 1 && cFn.params[0] && c0.declarations[0].init.arguments[0].name === cFn.params[0].name) {
     const d = side.resolveId(roles.C.mod, c0.declarations[0].init.callee);
     if (d.kind === 'def') side.boundary.set(d.key, 'tool-name-accessor');
-  } else throw new Unresolved(`caller ${roles.C.b.name}: its first statement is not \`let <s>=F(<event>)\` (the tool-name accessor)`);
+  } else if (!factory) throw new Unresolved(`caller ${roles.C.b.name}: its first statement is not \`let <s>=F(<event>)\` (the tool-name accessor), nor its whole body \`return(<s>)=>R(<s>,N(…),…)\` (the 2.1.316 predicate factory)`);
   // the router's invalid-regex logger: in R's catch, `return F(<template>),!1` — its value discarded
   walkNodes(rFn.body, (n) => {
     if (n.type !== 'CatchClause') return;
