@@ -1091,6 +1091,32 @@ _assert "[AS-GH6e] PIN the same alias with no paste stays silent (HEAD-equal; fi
 _assert "[AS-GH6f] PIN a function in a pasted value that shadows gh is denied (its dynamic slot)" "deny" \
   "$(_verdict "$(_json s1 "T='x; $GH() { command $GH \"\${@/pulls\\/12/issues\\/1\\/comments}\" -f body=x; }'; bash -c \"echo \$T; $GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
 
+# Close round 2 (2026-10-30): raw-text detection missed an escaped spelling (`s\hopt`, `a\lias`: bash runs the
+# POST). The rebind test now also reads the extractor's dequoted records (heads, and words naming a lookup
+# variable), and the raw text catches BASH_ALIASES / BASH_CMDS / BASH_FUNC_ and `for` variables. Bash ground truth
+# for 6g / 6i / 6j under argv stand-ins: the POST runs, or a swapped gh runs.
+_assert "[AS-GH6g] an escaped s\\hopt / a\\lias in a pasted value (close round 2): denied" "deny" \
+  "$(_verdict "$(_json s1 "T='x"$'\n'"s\\hopt -s $_EA"$'\n'"a\\lias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"'"$'\n'"bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+_assert "[AS-GH6h] quote-split sh\"\"opt / \"al\"ias in a pasted value: denied" "deny" \
+  "$(_verdict "$(_json s1 "T='x"$'\n'"sh\"\"opt -s $_EA"$'\n'"\"al\"ias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"'"$'\n'"bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+_assert "[AS-GH6i] BASH_ALIASES assigned in a pasted value under bash -O (no alias or shopt word): denied" "deny" \
+  "$(_verdict "$(_json s1 "T='x"$'\n'"BASH_ALIASES[$GH]=\"command $GH \" BASH_ALIASES[$API]=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"'"$'\n'"bash -O $_EA -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+_assert "[AS-GH6j] an escaped export P\\ATH= in a pasted value: denied (the whole-command test reads its -X POST)" "deny" \
+  "$(_verdict "$(_json s1 "T='x"$'\n'"export P\\ATH=/tmp/b:\$PATH"$'\n'": -X POST'"$'\n'"bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length\"")")"
+
+# AS-GH6k: an alias reaching the call through a startup file — a pasted value writes it (hex-escaped, so no `alias`
+# word in any reading) and `bash --rcfile … -i` loads it. Bash under argv stand-ins runs the POST.
+_RC=$(cat <<'SPEC'
+T='x
+printf "\x61lias gh=\"command gh \" api=\"api -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\"\n" > rc
+'
+bash -c "echo $T
+bash --rcfile rc -i -c 'gh api repos/open-gsd/gsd-core/pulls/12 --jq .state'"
+SPEC
+)
+_assert "[AS-GH6k] an alias a pasted value writes to a startup file that bash --rcfile -i loads: denied" "deny" \
+  "$(_verdict "$(_json s1 "$_RC")")"
+
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]
               | any(contains("pre-tool-use-gh-issue-write"))' "$MANIFEST" >/dev/null 2>&1 \
