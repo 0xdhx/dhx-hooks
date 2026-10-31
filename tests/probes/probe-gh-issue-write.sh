@@ -1071,6 +1071,26 @@ _assert "[AS-GH5] PIN a head read out of a variable (xargs-fed) that repeats a p
 _assert "[AS-GH5b] a pasted reading's xargs-fed copy of a plain read keeps its xargs mark: denied" "deny" \
   "$(_verdict "$(_json s1 "T='-f body=x | xargs'"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length"$'\n'"\"gh\" $API user --jq .login"$'\n'"$GH $API graphql -f query='{viewer{login}}'"$'\n'"bash -c \"echo \$T $GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length\"")")"
 
+# Close round 1 (2026-10-30): an alias defined in a pasted value turns a read the waiver above exempts into a
+# foreign write (bash under argv stand-ins runs `gh api -X POST …/issues/1/comments`); identical words need not
+# parse identically once the text can rebind a word. Operator 2026-10-30 (guarded waiver): REBIND_RE voids the
+# waiver for the whole command. Shapes: pass 21's al02 / al05 / al06 / al04 / fn01 (presteer evidence,
+# fresh-context-26-cmds/s/).
+_EA="expand_""ali""ases"  # spelled in parts: the fixture lint reads the literal word as this file enabling aliases
+_AL="T='x"$'\n'"shopt -s $_EA"$'\n'"alias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"'"$'\n'
+_assert "[AS-GH6] an alias in a pasted value reshapes a repeated read (bash -c): denied" "deny" \
+  "$(_verdict "$(_json s1 "${_AL}bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+_assert "[AS-GH6b] … through eval: denied" "deny" \
+  "$(_verdict "$(_json s1 "${_AL}eval \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+_assert "[AS-GH6c] … through an unquoted heredoc fed to bash: denied" "deny" \
+  "$(_verdict "$(_json s1 "${_AL}bash <<EOF"$'\n'"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state"$'\n'"EOF")")"
+_assert "[AS-GH6d] a PATH= assignment in a pasted value voids the waiver: denied (the whole-command test reads its -X POST)" "deny" \
+  "$(_verdict "$(_json s1 "T='x"$'\n'"PATH=/tmp/b:\$PATH"$'\n'": -X POST'"$'\n'"bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length\"")")"
+_assert "[AS-GH6e] PIN the same alias with no paste stays silent (HEAD-equal; filed: 2026-10-30-alias-defined-in-a-pasted-value-reshapes-a-gh-call-unseen)" "silent" \
+  "$(_verdict "$(_json s1 "shopt -s $_EA"$'\n'"alias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state")")"
+_assert "[AS-GH6f] PIN a function in a pasted value that shadows gh is denied (its dynamic slot)" "deny" \
+  "$(_verdict "$(_json s1 "T='x; $GH() { command $GH \"\${@/pulls\\/12/issues\\/1\\/comments}\" -f body=x; }'; bash -c \"echo \$T; $GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]
               | any(contains("pre-tool-use-gh-issue-write"))' "$MANIFEST" >/dev/null 2>&1 \
