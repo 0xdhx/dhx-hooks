@@ -77,6 +77,15 @@
 #      than fingerprinting the reducer twice) or one in a declaration over 500 tokens makes the
 #      build EMPTY, even beside a good site. The lexer is never trusted to call an occurrence
 #      harmless (NEVER SKIP, 2026-10-14).
+#      CALLERS (2026-10-30, CC 2.1.316): beside the helper, every function declaration that
+#      references it, whole and numbered (`bypass caller <declaration>`), or `bypass caller reducer`
+#      when the permission reducer calls it directly (scripts/lib/cb-bypass-callers.js). 2.1.316
+#      split 2.1.312's helper in two: the anchor now lands in an inner helper without the by-name
+#      exclusion, and a wrapper the reducer calls adds `&&!<name test>(e.name)` back; a new
+#      file-reference upload check calls the inner helper directly. With the callers in the snapshot
+#      an exclusion moving between the helper and its wrapper reads as structure, and a new direct
+#      caller of the helper is a drift of its own. A reference binds through the helper's module or
+#      an unaliased import of its unaliased export; anything ambiguous is EMPTY, never skipped.
 #
 #   7. READERS — every function declaration that reads a registry flag, the module functions
 #      those readers call, and which readers the permission reducer references, in order
@@ -111,8 +120,9 @@
 # against the baseline, so a drift re-reports every session until the baseline is updated, at the
 # cost of a file read. Keyed per executable identity (name + device + inode + size + mtime and
 # ctime in ns, with the sha256 recorded inside the entry) AND per extractor revision (a hash of this
-# script, scripts/lib/js-expr-bound.js, scripts/lib/ident-numbering.js and scripts/lib/cb-readers.js —
-# every file the libs load, which the probe checks against both libs' `--deps`), so a fixed extractor
+# script, scripts/lib/js-expr-bound.js, scripts/lib/ident-numbering.js, scripts/lib/cb-readers.js and
+# scripts/lib/cb-bypass-callers.js — every file the libs load, which the probe checks against the
+# libs' `--deps`), so a fixed extractor
 # re-extracts builds an older one read. A snapshot with a failed check is never cached. Concurrent
 # runs share one extraction per build under a bounded `flock`. Detail at the snapshot-cache block.
 #
@@ -142,7 +152,7 @@ TAG="[cc-circuit-breakers]"
 # the numbering helper the lexer loads must re-judge builds an older extractor passed, so the
 # revision is part of the cache name. The files are named here, not read from `--deps`, so a cached
 # session start spawns no node; the probe fails if `--deps` ever names a file this list lacks.
-EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" 2>/dev/null | sha256sum | cut -c1-12)
+EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$REPO/scripts/lib/cb-bypass-callers.js" 2>/dev/null | sha256sum | cut -c1-12)
 
 MODE=check; NO_CACHE=0; PRINT_TARGET=""
 while [ $# -gt 0 ]; do
@@ -465,8 +475,22 @@ extract_units() {
   printf '%s\n' "${seen[@]}"
 }
 
+# Then every declaration that references that helper (header, check 6 CALLERS): the wrapper the
+# reducer calls since 2.1.316, any direct caller beside it, or the reducer itself (<= 2.1.312).
 extract_bypass() {
-  extract_units "$1" '.excludedFromModeBypassAllow?.()!==!0' '"bypassPermissions"' bypass 'bypass predicate' '"bypassPermissions"'
+  local exe=$1 anchor='.excludedFromModeBypassAllow?.()!==!0' u offs out ver
+  ver=$(basename "$exe")
+  u=$(extract_units "$exe" "$anchor" '"bypassPermissions"' bypass 'bypass predicate' '"bypassPermissions"') || return 1
+  offs=$(command grep -aobF -- "$anchor" "$exe" 2>/dev/null | cut -d: -f1)
+  # shellcheck disable=SC2086  # offsets are digits; one argument each
+  out=$(node "$REPO/scripts/lib/cb-bypass-callers.js" "$exe" "${#anchor}" $offs) \
+    || { echo "$TAG bypass helper callers not read in $ver: cb-bypass-callers.js failed" >&2; return 1; }
+  if command grep -q '^fail ' <<< "$out"; then
+    printf '%s\n' "$out" | sed -n "s/^fail /$TAG bypass helper callers not read in $ver: /p" >&2; return 1
+  fi
+  [ -n "$out" ] || { echo "$TAG bypass helper callers not read in $ver: no output" >&2; return 1; }
+  printf '%s\n' "$u"
+  printf '%s\n' "$out" | sed 's/^/bypass /'
 }
 
 # --- 7. flag-table readers ------------------------------------------------------------------
