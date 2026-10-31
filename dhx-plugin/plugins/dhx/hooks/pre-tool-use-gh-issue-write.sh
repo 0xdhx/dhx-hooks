@@ -325,8 +325,10 @@ _gh_re='(^|[^[:alnum:]_])gh[[:space:]]'
 #     No call is waived when the command could rebind what a word means (operator 2026-10-30, guarded
 #     waiver; brief 2's close review, rounds 1-2): a RECORD headed alias / unalias / shopt / enable /
 #     hash / source / `.` (the extractor dequotes `a\lias`, `'al'ias`, $'\x61lias' and strips
-#     builtin / command), any record word naming a lookup variable (PATH, BASH_ENV, ENV, BASH_ALIASES,
-#     BASH_CMDS, BASH_FUNC_*: `export P\ATH=`, `read PATH`, an array or env-prefix assignment), or, in
+#     builtin / command), a record headed by a shell told to read startup files (`b\ash -ic`, -l,
+#     --login, --interactive), any record word naming a lookup variable (PATH, BASH_ENV, ENV,
+#     BASH_ALIASES, BASH_CMDS, BASH_FUNC_*, HOME, ZDOTDIR: `export P\ATH=`, `read PATH`, an array or
+#     env-prefix assignment), or, in
 #     the raw text (REBIND_RE), what never becomes a record: a function definition, a plain or prefix
 #     assignment or `for` variable naming one of those variables, and a shell told to read startup
 #     files (--rcfile, --init-file, -i, -l). An alias in a pasted value turned a repeated read into a
@@ -372,7 +374,7 @@ SHELL_COMMANDS_CLI="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../../../
 GUARD_DEADLINE="${SHELL_COMMANDS_CLI%/*}/guard_deadline.py"
 # Text that could rebind what a command word means voids the pasted-twin waiver (see the header).
 # Coarse on purpose: a stray match only restores the tag's mark, the operator's 2026-10-14 rule (S2).
-REBIND_RE='(^|[^[:alnum:]_.-])(alias|unalias|shopt|enable|hash|source)([^[:alnum:]_.=-]|$)|(^|[;&|({])[[:space:]]*\.[[:space:]]+[^[:space:];&|]|(^|[^[:alnum:]_])function[[:space:]]+[^[:space:]]|[^[:space:];&|()][[:space:]]*\([[:space:]]*\)[[:space:]]*([{(]|$)|(^|[^[:alnum:]_${])(PATH|BASH_ENV|ENV|BASH_ALIASES|BASH_CMDS)([^[:alnum:]_]|$)|BASH_FUNC_|--(rcfile|init-file)|(^|[^[:alnum:]_])(ba|z|k|da)?sh[[:space:]]+(-[[:alnum:]]*[il][[:alnum:]]*|--login|--interactive)([[:space:]]|$)'
+REBIND_RE='(^|[^[:alnum:]_.-])(alias|unalias|shopt|enable|hash|source)([^[:alnum:]_.=-]|$)|(^|[;&|({])[[:space:]]*\.[[:space:]]+[^[:space:];&|]|(^|[^[:alnum:]_])function[[:space:]]+[^[:space:]]|[^[:space:];&|()][[:space:]]*\([[:space:]]*\)[[:space:]]*([{(]|$)|(^|[^[:alnum:]_${])(PATH|BASH_ENV|ENV|BASH_ALIASES|BASH_CMDS|HOME|ZDOTDIR)([^[:alnum:]_]|$)|BASH_FUNC_|--(rcfile|init-file)|(^|[^[:alnum:]_])(ba|z|k|da)?sh[[:space:]]+(-[[:alnum:]]*[il][[:alnum:]]*|--login|--interactive)([[:space:]]|$)'
 # shellcheck disable=SC2016  # a jq program: its `$` are jq's, not the shell's
 API_VERDICT_JQ='
   def dyn: test("[$`]");
@@ -416,7 +418,9 @@ API_VERDICT_JQ='
     go(0; {ep: null, npos: 0, methods: [], field: false, unk: false, dd: false});
   ($rebind or any(.commands[];
      ((.words[0] // "") | IN("alias", "unalias", "shopt", "enable", "hash", "source", "."))
-     or any((.words // [])[]; test("(^|[^A-Za-z0-9_${])(PATH|BASH_ENV|ENV|BASH_ALIASES|BASH_CMDS)([^A-Za-z0-9_]|$)|BASH_FUNC_|^--(rcfile|init-file)")))) as $rebind
+     or any((.words // [])[]; test("(^|[^A-Za-z0-9_${])(PATH|BASH_ENV|ENV|BASH_ALIASES|BASH_CMDS|HOME|ZDOTDIR)([^A-Za-z0-9_]|$)|BASH_FUNC_|^--(rcfile|init-file)"))
+     or (((.words[0] // "") | test("^(ba|z|k|da)?sh$"))
+         and any((.words // [])[1:][]; test("^-[A-Za-z]*[il]|^--(login|interactive)$"))))) as $rebind
   | (if $rebind then {}
    else reduce (.commands[] | select(ghapi and (resolved_head | not)) | .words | tojson) as $k ({}; .[$k] = true) end) as $plain
   | [ .commands[] | select(ghapi)

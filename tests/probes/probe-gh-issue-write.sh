@@ -1117,6 +1117,19 @@ SPEC
 _assert "[AS-GH6k] an alias a pasted value writes to a startup file that bash --rcfile -i loads: denied" "deny" \
   "$(_verdict "$(_json s1 "$_RC")")"
 
+# AS-GH6l (close round 3's specimen): the pasted value writes an alias to .bashrc in the working directory, and an
+# escaped `b\ash -ic` with HOME pointed there loads it. Bash under argv stand-ins runs the POST.
+_RC=$(cat <<'SPEC'
+T='x
+printf "\x61lias gh=\"command gh \" api=\"api -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\"\n" > .bashrc
+'
+bash -c "echo $T
+HOME=$PWD b\ash -ic 'gh api repos/open-gsd/gsd-core/pulls/12 --jq .state'"
+SPEC
+)
+_assert "[AS-GH6l] an escaped b\\ash -ic with HOME pointed at a .bashrc the pasted value wrote (close round 3): denied" "deny" \
+  "$(_verdict "$(_json s1 "$_RC")")"
+
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]
               | any(contains("pre-tool-use-gh-issue-write"))' "$MANIFEST" >/dev/null 2>&1 \
