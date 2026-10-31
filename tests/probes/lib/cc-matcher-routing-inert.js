@@ -19,9 +19,9 @@
  * capture, a construct the analysis refuses) · 64 usage. A hunk wins over an unresolved item: exit 1.
  * In --batch the process exits 0 and each verdict is the `VERDICT` line of its block.
  *
- * WHAT "HARMLESS" MEANS. The routine CC routes a hook matcher through — the six roles the v5
+ * WHAT "HARMLESS" MEANS. The routine CC routes a hook matcher through — the seven roles the v6
  * fingerprint hashes (tests/probes/lib/cc-matcher-routing-fingerprint.py: S splitter, R router,
- * C caller, N normalizer, A alias, X compile) — and everything those functions read are compared
+ * C predicate, N normalizer, A alias, D dispatch caller, X compile) — and everything those functions read are compared
  * old against new, and the change is harmless only when every difference is an instance of a
  * catalogued rewrite whose side condition this tool proves. Fail-closed: anything else, and
  * anything it cannot resolve, is not harmless. Operator ruling 2026-10-20 (docs/decisions.md row
@@ -175,6 +175,8 @@ const CERT = 'inert-v1';
 const SPLIT_ANCHOR = '?/^[a-zA-Z0-9_|, -]+$/:/^[a-zA-Z0-9_|]+$/';
 const NORM_ANCHOR = '!=="PreModelSwitch"&&';
 const ALIAS_RE = /\.\.\.[\w$]+\.hookMatcherFamilyNames\?\.\(/g;
+// getMatchingHooks' log line, as code: the backtick and `${` are not in the bytecode string table's copy.
+const DISPATCH_ANCHOR = '`Getting matching hook commands for ${';
 const TRAILER = Buffer.from('\n---- Bun! ----\n');
 const HAS_SOURCE_HASHES = 1 << 5;
 const STRUCT = 52;
@@ -1235,6 +1237,31 @@ function defOfFunction(side, mi, fnNode) {
   return { kind: 'def', mod: mi, b, key: `${mi.name}#${b.name}` };
 }
 
+// D: the one top-level function holding DISPATCH_ANCHOR is getMatchingHooks. Every call in it whose first argument
+// is `<id>.matcher` must resolve, by binding, to ONE function declaration D, and D must call the router R (by
+// binding: the pin the v6 fingerprint checks by name within the module).
+function resolveDispatch(side, R) {
+  const a = findAnchor(side, DISPATCH_ANCHOR, 'dispatch caller (getMatchingHooks)');
+  const mFn = topFunctionAt(a.mi, a.offset, 'dispatch caller (getMatchingHooks)');
+  const callees = new Map();
+  walkNodes(mFn.body, (n) => {
+    if (n.type !== 'CallExpression' || n.callee.type !== 'Identifier') return;
+    const a0 = n.arguments[0];
+    if (!a0 || a0.type !== 'MemberExpression' || a0.computed || a0.property.name !== 'matcher') return;
+    const d = side.resolveId(a.mi, n.callee);
+    callees.set(d.kind === 'def' ? d.key : `${d.kind}:${n.callee.name}`, d);
+  });
+  if (callees.size !== 1) throw new Unresolved(`dispatch caller: getMatchingHooks has ${callees.size} distinct \`F(<id>.matcher,…)\` callee(s) (exactly one expected)`);
+  const d = [...callees.values()][0];
+  if (d.kind !== 'def' || d.b.decls.length !== 1 || d.b.decls[0].type !== 'FunctionDeclaration') throw new Unresolved('dispatch caller: getMatchingHooks\' matcher callee is not one function declaration');
+  let callsR = false;
+  walkNodes(d.b.decls[0].body, (n) => {
+    if (n.type === 'CallExpression' && n.callee.type === 'Identifier') { const t = side.resolveId(d.mod, n.callee); if (t.kind === 'def' && t.key === R.key) callsR = true; }
+  });
+  if (!callsR) throw new Unresolved(`dispatch caller ${d.b.name}: does not call the resolved router ${R.b.name}`);
+  return d;
+}
+
 function resolveRoles(side) {
   const roles = {};
   let a = findAnchor(side, SPLIT_ANCHOR, 'splitter');
@@ -1276,6 +1303,10 @@ function resolveRoles(side) {
     if (n.type === 'CallExpression' && n.callee.type === 'Identifier') { const t = side.resolveId(r.mod, n.callee); if (t.kind === 'def') calls.add(t.key); }
   });
   if (!calls.has(roles.S.key) || !calls.has(roles.A.key)) throw new Unresolved(`router ${r.b.name}: does not call both the splitter and the alias (coherence gate)`);
+  // dispatch caller D (fingerprint v6): the gate getMatchingHooks runs every settings / plugin hook's matcher
+  // through. Deferred, not thrown: a D that does not resolve is an unresolved item (verdictIn), so a hunk found
+  // in the other roles still decides, and the verdict is never harmless without D compared.
+  try { roles.D = resolveDispatch(side, r); } catch (e) { if (!(e instanceof Unresolved)) throw e; roles.D = null; roles.dMissing = e.message; }
   // compile: `try{let <id>=X(<R's matcher param>)` | `try{let <id>=new RegExp(<matcher>)`
   const mParam = rFn.params[1];
   let site = null;
@@ -1825,7 +1856,7 @@ class Comparison {
     return this.node(ctx, arrow.body, other);
   }
   run(oRoles, nRoles) {
-    for (const k of ['S', 'R', 'C', 'N', 'A', 'X']) {
+    for (const k of ['S', 'R', 'C', 'N', 'A', 'D', 'X']) {
       const a = oRoles[k];
       const b = nRoles[k];
       if (!a && !b) continue;
@@ -2046,9 +2077,10 @@ function verdictIn(shared, oldPath, newPath) {
     const or = resolveRoles(o);
     const nr = resolveRoles(n);
     nRolesKept = nr;
-    lines.push(`roles old ${['S', 'R', 'C', 'N', 'A', 'X'].map((k) => `${k}=${or[k] ? or[k].b.name : '-'}`).join(' ')}`);
-    lines.push(`roles new ${['S', 'R', 'C', 'N', 'A', 'X'].map((k) => `${k}=${nr[k] ? nr[k].b.name : '-'}`).join(' ')}`);
+    lines.push(`roles old ${['S', 'R', 'C', 'N', 'A', 'D', 'X'].map((k) => `${k}=${or[k] ? or[k].b.name : '-'}`).join(' ')}`);
+    lines.push(`roles new ${['S', 'R', 'C', 'N', 'A', 'D', 'X'].map((k) => `${k}=${nr[k] ? nr[k].b.name : '-'}`).join(' ')}`);
     cmp = new Comparison(o, n);
+    for (const [tag, rs] of [['old', or], ['new', nr]]) if (rs.dMissing) cmp.unresolved.push(`${tag} ${rs.dMissing}`);
     cmp.run(or, nr);
     const oDefs = [];
     const nDefs = [];

@@ -37,6 +37,13 @@
 # Such a row certifies that the routine changed provably harmlessly, under the residuals that section names; it
 # is never a re-derived mirror. A routine that is NOT harmless still takes the hand path (`--record` after
 # re-deriving the mirror), as 2.1.304 did.
+# 2026-10-31 v6 (docs/decisions.md row of that date): a seventh role, the dispatch caller D — the gate
+# getMatchingHooks runs every settings / plugin hook's matcher through, separate from the hashed caller since
+# at least 2.1.301 and never read by v1-v5. D's text is identical up to names in every build re-read below, so
+# no recorded build hid a D change, and each v6 row migrates that build's v5 acceptance. v6 rows: 2.1.301,
+# 2.1.302 and 2.1.304 from the inert fixtures (tests/probes/fixtures/cc-matcher-routing/inert/, bundled);
+# 2.1.310, 2.1.312 and 2.1.316 from the installed binaries (2.1.316 = fixtures/.../2.1.316.modules.js). The
+# 2.1.281 and 2.1.296 fixtures hold no getMatchingHooks: they have no v6 row and stay checked under v5.
 version	sha256	recorded	source	norm
 2.1.273	ae702b15b72584cf14a63c7d4120dec11d376f8386aef4539fc32560cc7c460e	2026-09-19	H4 seed norm.py (caller `!s||!n`)	1
 2.1.276	f9cf4b63aa90a0718c4f9ec8894ce0570fa2adf9bc8d3a6e06529b61ed38f41e	2026-09-19	H4 seed norm.py	1
@@ -76,3 +83,9 @@ version	sha256	recorded	source	norm
 2.1.310	5887835ee6bc22026333d493bd157dd367f4b3f193572602aa48d230c8ea198b	2026-10-24	probe --record — CHANGED vs 2.1.309, mirror re-derived	5
 2.1.312	5887835ee6bc22026333d493bd157dd367f4b3f193572602aa48d230c8ea198b	2026-10-27	auto-record — unchanged vs 2.1.310; inert-v1; mirror 4be73db5c36a	5
 2.1.316	a18fe0ee1554fb21a976b7119344b37fbd0b7132fb6f0066f8078af07fb70534	2026-10-30	probe --record — CHANGED vs 2.1.312, mirror re-derived	5
+2.1.301	8f7ddb22bb0a177f6265bda768d86d9a970e541693f0aa8c043229320c5bcb47	2026-10-31	v6 re-baseline: inert fixture bundle (migrates the v5 acceptance)	6
+2.1.302	5ef2023736a5f12c753ee0d11f6f67f1a08ef65839140c2227ea3ef0145d1e68	2026-10-31	v6 re-baseline: inert fixture bundle (migrates the v5 acceptance)	6
+2.1.304	48349d644603085b8751159456a386bdea54a3b3949993e0a9022b1d0e3d5f0b	2026-10-31	v6 re-baseline: inert fixture bundle (migrates the v5 acceptance)	6
+2.1.310	0921faa75b7f14630572dcec6a99fc043804e98f54aac9448e9c2a18f90c0752	2026-10-31	v6 re-baseline: installed binary (migrates the v5 acceptance)	6
+2.1.312	0921faa75b7f14630572dcec6a99fc043804e98f54aac9448e9c2a18f90c0752	2026-10-31	v6 re-baseline: installed binary (migrates the v5 acceptance)	6
+2.1.316	e2d4f0b74ce3b7b608b23c4372d992633a94d27a9456f9eeb8cf532c11304050	2026-10-31	v6 re-baseline: installed binary; = fixture 2.1.316.modules.js (migrates the v5 acceptance)	6
