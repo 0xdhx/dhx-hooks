@@ -92,14 +92,15 @@ nothing here has ever promised that. Two things a hermetic probe may legitimatel
 - **Assert on an absolute path.** `scripts/verify-hooks.sh` checks that `~/.claude/hooks/*`
   resolve into the delivered tree's `dhx/` at its absolute path: the deployed copy
   `/home/dhx/.local/share/dhx-guards/current/dhx/` (`scripts/lib/dhx-delivery.sh` `dd_live_root`).
-  That is a fact about the installation, and no reconstructed copy of the tree satisfies it.
+  That is a fact about the installation: no copy of the tree at another path satisfies it, and
+  the sealed runner's pinned delivery view (below) does.
 
-### The consequence: you cannot run this tier against a reconstructed tree
+### The consequence: a copy at another path false-passes; a same-path jail is the supported place
 
 This is the practical bite, and it is not obvious until you try. On 2026-08-23 the
 `DHX_RED_COMMIT` work needed to answer *"was the tier green at the parent commit?"*.
 Four ways of reconstructing that tree were measured against a live tree the tier
-reports **GREEN**:
+reports **GREEN** (a record of that day; the conclusion below supersedes its reading):
 
 | oracle | result |
 |---|---|
@@ -108,10 +109,30 @@ reports **GREEN**:
 | `git clone --shared` | 2 false reds |
 | `git clone --shared` + `install-hooks.sh` | 1 false red, **irreducible** |
 
-The last is the absolute-path assertion above: structural, not a setup gap. The gate
-shipped using **staged attribution** instead — deciding from what the commit stages,
-which needs no reconstruction at all. See `docs/decisions.md` 2026-08-23 and the header
-of `tests/probes/probe-red-commit-attribution.sh`.
+The gate shipped using **staged attribution** instead — deciding from what the commit
+stages, which needs no reconstruction at all. See `docs/decisions.md` 2026-08-23 and the
+header of `tests/probes/probe-red-commit-attribution.sh`.
+
+The 2026-10-22 commit-tier design round (`reports/2026-10-22-commit-tier-design-round/README.md`)
+found the worse failure those reds hid: **a copy of the tree at any other path false-PASSES.**
+22 probes name `/home/dhx/repos/hooks/...` by absolute path, so a clone elsewhere tests the
+primary's hooks rather than its own — a break planted in a clone's hook read 17/0, the same
+break mounted over the real path read 4/13. So `git archive`, a neutral-path clone and the
+deployed archive are not places to run this tier at all, however their red counts look.
+
+**The supported place is `scripts/sealed-run.sh`** (2026-10-31): the candidate mounted over
+`/home/dhx/repos/hooks` in a private mount namespace, HEAD at the base and the index at the
+candidate (so a hook the candidate adds reads PEND, not MISS, in `verify-hooks.sh`), the
+primary's objects read-only, the candidate's own git hooks linked, and the delivery folder
+replaced by a pinned view whose `current` holds exactly the candidate's code trees, so
+`~/.claude/hooks/*` reaches candidate bytes and still resolves into `dd_live_root` at its
+absolute path. The 2026-08-23 "irreducible"
+red (`probe-v1-1-1-gate.sh`) is gone there while delivery is cut over (`dd_active` reads
+`cutover.tsv`). Its `--trace` mode fails a run that reads outside the candidate; it is an
+audit, not a per-commit step (strace roughly doubled wall time on 2026-10-31). Which runs
+commit time sends through it is the commit-tier ruling's call
+(`docs/prompts/2026-10-21-hooks-commit-tier-design-prompt.md` step 3). Cells:
+`tests/probes/probe-sealed-run.sh`.
 
 ### Considered and rejected: making the tier actually repo-pure
 

@@ -98,8 +98,8 @@ chk "$(grep -qi 'read live config\|Read live configuration' <<<"$NG" && echo yes
     "non-guarantees section names the live-configuration read"
 chk "$(grep -qi 'absolute path' <<<"$NG" && echo yes || echo no)" \
     "non-guarantees section names the absolute-path / relocation coupling"
-chk "$(grep -q 'reconstructed tree' <<<"$NG" && echo yes || echo no)" \
-    "non-guarantees section warns against running the tier on a reconstructed tree"
+chk "$(grep -q 'false-passes' <<<"$NG" && grep -q 'scripts/sealed-run.sh' <<<"$NG" && echo yes || echo no)" \
+    "non-guarantees section says a copy at another path false-passes and names the same-path runner (2026-10-31)"
 chk "$(grep -q 'git archive HEAD' <<<"$NG" && grep -q 'git clone --shared' <<<"$NG" && echo yes || echo no)" \
     "non-guarantees section records the measured oracle results"
 chk "$(grep -qi 'Considered and rejected' <<<"$NG" && echo yes || echo no)" \
