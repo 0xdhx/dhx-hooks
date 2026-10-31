@@ -26,22 +26,43 @@ INPUT OR HOST. At the analysis cutoff the supervisor SIGSTOPs the watched group,
 window, and only then reads /proc, so every counter it reads is frozen at the window's end. For
 each LIVE process of the group (a zombie or a reaped helper does not count) it sums the on-CPU
 time of its threads (`/proc/<pid>/task/<tid>/schedstat` field 1). X is the largest such sum, the
-process holding it the culprit. The cut is INPUT-caused iff X >= 1.5 s AND the culprit either spent
->= 80% of its CPU in user mode or took >= 50,000 minor page faults. Everything else is a HOST
-stall: allow. The user-share test keeps memory reclaim on the stall side (reclaim charges the
+process holding it the culprit. The cut is INPUT-caused when X >= 1.5 s AND the culprit either spent
+>= 80% of its CPU in user mode or took >= 50,000 minor page faults, or when the group's CPU says so
+(GROUP CPU, below). Everything else is a HOST stall: allow. The user-share test keeps memory reclaim on the stall side (reclaim charges the
 faulting process system time), but an input that makes its process allocate heavily spends its
 CPU in the kernel too, faulting in fresh pages: `git reset --hard HEAD~1; echo 'a'"b"` x36,000 read
 X 1.73-1.98 s at 30% user and was allowed until the fault term (2026-10-29, load ~80). A minor
 fault counts memory the process touched, which host contention barely moves where it moves time:
 a benign extractor takes 4-5 K, still ~10 K squeezed into a few MB of cgroup memory (thrash shows as
-major faults there), against 0.3-0.9 M for that input; the exception is the swap cache (below). Major faults, run-queue wait, pressure stall
+major faults there), against 0.3-0.9 M for that input; the exception is the swap cache (below).
+
+GROUP CPU (2026-10-30). The cut is input-caused too when the whole group's CPU reached 1.5 s with
+>= 30% of it in user mode. The group's CPU is each live process's own (the larger of its live
+threads' schedstat sum and its utime + stime ticks, which keep threads that already exited), the
+children live members already waited for (cutime / cstime), and every zombie of the group, its own
+ticks and its waited children's: an exited child nobody has waited for, or an orphan the subreaper
+adopted (it keeps the group's pgid). The three are disjoint; the supervisor's own RUSAGE_CHILDREN is
+left out, since before a cut it has waited for no member of the group and could only add an
+unrelated child. A guard that forks per record spends its CPU in hundreds of short processes, none
+near 1.5 s: pass 17's shapes burned 7-24 s at 64-84% user with the busiest process at 0.04-0.27 s,
+and the git guard allowed `git -c alias.xN="!..." xN` x64 before a force push to main at 3.5 s.
+In the cut's window those inputs ran 38-75% user, reclaim and fault churn 14-22%; normal guard runs
+take 0.07 s of group CPU (p50; max 1.67 s whole-run over 153,141 replayed git-guard runs).
+Major faults, run-queue wait, pressure stall
 information and the supervisor's own poll lateness are traced, never decide: a cold file read takes
 major faults and then computes; on a saturated core a cheap command waits in the run queue as long
 as a busy one does (2026-10-15 replay: `git rev-parse` 2.40 s window, 0.37 s CPU), and a window the
 host shortened before the supervisor started cannot hold 1.5 s of CPU. A kernel without per-thread
 schedstat (CONFIG_SCHED_INFO off) reads X = 0: every cut is a stall — fail-open, the side that
-cannot refuse in error. Accepted residuals: a pathological input whose process gets under ~45% of a
-CPU, and one spread over many short-lived children, read as stalls (2026-10-15 ruling); a process
+cannot refuse in error. Accepted residuals: a pathological input whose group gets under ~45% of a
+CPU reads as a stall (2026-10-15 ruling); so does work in a descendant that left the group
+(setsid) or in a child of a member that set SIGCHLD to SIG_IGN or SA_NOCLDWAIT itself (the kernel
+reaps it and keeps no CPU; neither the supervisor nor the watched work keeps an inherited ignore,
+and none of the guards sets one), or work an importing caller reaps itself (supervise_fork's
+caller contract: a reaping SIGCHLD handler, SA_NOCLDWAIT, waitpid(-1) in another thread — the scope
+guard does none; an exec clears all three, so the CLI path cannot inherit them), or a supervise_fork
+called off the main thread under an inherited ignore (Python sets dispositions only there), and tick rounding can drop a group a few hundredths of a second under the line (one tick
+per live process, 10 ms at CLK_TCK 100); a process
 whose working set the host keeps reclaiming refaults from the swap cache as MINOR faults (68 K in a
 3.5 s window, 256 MB looped in a 64 MB cgroup), so one that also reached X >= 1.5 s would read as
 input (2026-10-29 ruling).
@@ -64,8 +85,8 @@ and any straggler is abandoned (it is reparented to init when this process exits
 
 CUT LOG. Every cut (input or stall, never a finished run) appends one JSON line to
 ${XDG_STATE_HOME:-$HOME/.local/state}/dhx/guard-deadline-cuts.jsonl: the time, the guard, the outcome,
-the window, the analysis cutoff in force, load1, and the culprit's comm, run, wait, utime, stime,
-minflt and majflt. Never command text (it can carry secrets). It is written after classify() has fixed
+the window, the analysis cutoff in force, load1, the group's CPU, utime, stime and live-process count,
+and the culprit's comm, run, wait, utime, stime, minflt and majflt. Never command text (it can carry secrets). It is written after classify() has fixed
 the verdict, by a forked child the supervisor never waits for (it holds none of the supervisor's
 descriptors), so no filesystem stall can delay the verdict; every error is swallowed. Bounded: past
 CUTLOG_MAX the file moves to `.1` (one generation; a failed move skips the record; two cuts rotating
@@ -122,6 +143,7 @@ VERDICT_S = 4.5
 ANALYSIS_FLOOR_S = 2.0
 X_MIN_S = 1.5
 USER_MIN = 0.8
+GROUP_USER_MIN = 0.3
 MINFLT_MIN = 50_000
 REAP_MARGIN_S = 0.15
 CUTLOG_NAME = "guard-deadline-cuts.jsonl"
@@ -183,34 +205,70 @@ def _bind_to_parent(parent):
 
 
 def _subreaper():
+    """Adopt the watched work's orphans (SUBREAPER), and lift a SIGCHLD ignore: one inherited from this
+    process's parent makes the kernel reap every child unseen, so the watched command's waitpid fails
+    (ECHILD) and its exit status reads 0, and an adopted orphan leaves no CPU to count. Only an ignore
+    is lifted (a caller's own handler stays), and only where Python allows it (the main thread).
+    → the disposition replaced, for _restore_chld, or None."""
+    prev = None
+    try:
+        if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+            prev = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    except ValueError:  # not the main thread: the disposition is the process's, left as it is
+        pass
     try:
         ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
     except (OSError, AttributeError):
         pass
+    return prev
 
 
-def classify(procs, exclude=None):
+def _subreaper_chld_only():
+    try:
+        if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    except ValueError:
+        pass
+
+
+def _restore_chld(prev):
+    if prev is not None:
+        try:
+            signal.signal(signal.SIGCHLD, prev)
+        except ValueError:
+            pass
+
+
+def classify(procs, exclude=None, group=None):
     """The ruled rule, pure. procs: per-process samples {pid, run, utime, stime, minflt, …} of the live
     group. exclude: a pid out of the pick (the CLI's own leader) while any other live process remains.
-    → (kind, culprit): "input" iff the process with the most on-CPU time ran >= X_MIN_S and either
-    spent >= USER_MIN of its CPU in user mode or took >= MINFLT_MIN minor faults; else "stall".
-    culprit is that process's sample, or None. A sample without minflt counts 0."""
+    group: the whole watched group's CPU {cpu, utime, stime} (GROUP CPU), or None for the per-process
+    rule alone. → (kind, culprit): "input" iff the process with the most on-CPU time ran >= X_MIN_S and
+    either spent >= USER_MIN of its CPU in user mode or took >= MINFLT_MIN minor faults, or the group's
+    CPU reached X_MIN_S with >= GROUP_USER_MIN of it in user mode; else "stall". culprit is the busiest
+    process's sample, or None. A sample without minflt counts 0."""
     pool = [p for p in procs if p.get("pid") != exclude] if exclude is not None else procs
     culprit = max(pool or procs, key=lambda p: p["run"], default=None)
-    if culprit is None or culprit["run"] < X_MIN_S:
-        return "stall", culprit
-    if culprit.get("minflt", 0) >= MINFLT_MIN:
-        return "input", culprit
-    cpu = culprit["utime"] + culprit["stime"]
-    if cpu <= 0 or culprit["utime"] / cpu < USER_MIN - 1e-9:  # tick-derived floats: 2.4 / 3.0 < 0.8
-        return "stall", culprit
-    return "input", culprit
+    if culprit is not None and culprit["run"] >= X_MIN_S:
+        if culprit.get("minflt", 0) >= MINFLT_MIN:
+            return "input", culprit
+        cpu = culprit["utime"] + culprit["stime"]
+        if cpu > 0 and culprit["utime"] / cpu >= USER_MIN - 1e-9:  # tick-derived floats: 2.4 / 3.0 < 0.8
+            return "input", culprit
+    if group and group.get("cpu", 0) >= X_MIN_S:
+        ticks = group.get("utime", 0) + group.get("stime", 0)
+        if ticks > 0 and group["utime"] / ticks >= GROUP_USER_MIN - 1e-9:
+            return "input", culprit
+    return "stall", culprit
 
 
 def _sample(pgid):
-    """Per-process samples of group pgid's LIVE processes (zombies skipped) and the CPU their
-    already-reaped children left. Call with the group stopped, so nothing read here still moves."""
-    procs, kids = [], 0.0
+    """Per-process samples of group pgid's LIVE processes, and the CPU the group spent outside them
+    (GROUP CPU): {cpu, utime, stime} over the children live members already waited for (cutime /
+    cstime) and every zombie of the group, its own CPU and its waited children's (an exited child no one
+    has waited for yet, or an orphan the subreaper adopted: it keeps the group's pgid). Zombies stay out
+    of the per-process samples. Call with the group stopped, so nothing read here still moves."""
+    procs, kids = [], {"cpu": 0.0, "utime": 0.0, "stime": 0.0}
     try:
         with open("/proc/uptime") as f:
             up = float(f.read().split()[0])
@@ -223,7 +281,13 @@ def _sample(pgid):
             with open(f"/proc/{p}/stat") as f:
                 st = f.read()
             fl = st[st.rindex(")") + 2:].split()
-            if int(fl[2]) != pgid or fl[0] in ("Z", "X"):  # field 5 pgrp; field 3 state
+            if int(fl[2]) != pgid:  # field 5 pgrp
+                continue
+            if fl[0] in ("Z", "X"):  # field 3 state: exited, not yet waited for
+                u, s_ = (int(fl[11]) + int(fl[13])) / TICK, (int(fl[12]) + int(fl[14])) / TICK
+                kids["cpu"] += u + s_
+                kids["utime"] += u
+                kids["stime"] += s_
                 continue
             run = wait = 0.0
             for tid in os.listdir(f"/proc/{p}/task"):
@@ -234,11 +298,15 @@ def _sample(pgid):
                     continue  # a thread that exited mid-walk
                 run += int(r) / 1e9
                 wait += int(q) / 1e9
-            kids += (int(fl[13]) + int(fl[14])) / TICK  # fields 16-17, cutime cstime
+            cu, cs = int(fl[13]) / TICK, int(fl[14]) / TICK  # fields 16-17, cutime cstime
+            kids["cpu"] += cu + cs
+            kids["utime"] += cu
+            kids["stime"] += cs
             procs.append({"pid": int(p), "comm": st[st.index("(") + 1:st.rindex(")")][:16],
                           "life": round(up - int(fl[19]) / TICK, 3) if up else None,
                           "run": run, "wait": wait,
                           "utime": int(fl[11]) / TICK, "stime": int(fl[12]) / TICK,  # fields 14-15
+                          "cutime": int(fl[13]) / TICK, "cstime": int(fl[14]) / TICK,
                           "minflt": int(fl[7]), "majflt": int(fl[9])})  # fields 10, 12
         except (OSError, ValueError, IndexError):
             continue
@@ -246,8 +314,9 @@ def _sample(pgid):
 
 
 def _reaped_cpu():
+    """This process's reaped children's CPU so far: (user, system)."""
     ru = resource.getrusage(resource.RUSAGE_CHILDREN)
-    return ru.ru_utime + ru.ru_stime
+    return ru.ru_utime, ru.ru_stime
 
 
 PSI = (("cpu", "/proc/pressure/cpu"), ("memory", "/proc/pressure/memory"))
@@ -403,7 +472,7 @@ class Outcome:
         self.out, self.err, self.wall, self.cpu, self.x = out, err, wall, cpu, x
 
 
-def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None, leader=None):
+def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=None):
     """Drain fds (and feed the child's stdin) until the child exits or the analysis cutoff,
     then classify. feed: (fd, bytes) written without blocking, closed when done. ru0 / psi0: this
     process's reaped-children CPU and the pressure totals when the child started. leader: the CLI's
@@ -481,8 +550,15 @@ def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None, leader=None):
         wall = time.time() - start
         procs, kids = _sample(pid)
         psi1 = _psi()
-        cpu = sum(p["run"] for p in procs) + kids + (_reaped_cpu() - ru0)
-        kind, culprit = classify(procs, exclude=leader)
+        # GROUP CPU. Each live process counts the larger of its live threads' schedstat and its own ticks
+        # (which keep the CPU of threads that already exited). This process's own RUSAGE_CHILDREN is not
+        # part of it: before a cut it has waited for no member of the group (only for the watched pid,
+        # which is still running), so that delta could only carry an unrelated child's CPU.
+        cpu = sum(max(p["run"], p["utime"] + p["stime"]) for p in procs) + kids["cpu"]
+        group = {"cpu": cpu,
+                 "utime": sum(p["utime"] for p in procs) + kids["utime"],
+                 "stime": sum(p["stime"] for p in procs) + kids["stime"]}
+        kind, culprit = classify(procs, exclude=leader, group=group)
         if culprit:
             x = culprit["run"]
         extra = {"x": None if culprit is None else {
@@ -490,6 +566,7 @@ def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None, leader=None):
                      "wait": round(culprit["wait"], 3), "utime": culprit["utime"], "stime": culprit["stime"],
                      "minflt": culprit["minflt"], "majflt": culprit["majflt"]},
                  "procs": len(procs),
+                 "group": {"utime": round(group["utime"], 3), "stime": round(group["stime"], 3)},
                  "late_p95": round(_pct(late, 0.95), 4), "late_max": round(max(late, default=0.0), 4),
                  "polls": len(late),
                  "psi": {k: v - (psi0 or {}).get(k, v) for k, v in psi1.items()}}
@@ -498,7 +575,9 @@ def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None, leader=None):
         except OSError:
             pass
         # The verdict is fixed; a forked child writes the record, so the verdict never waits on it.
-        _cutlog({"guard": label, "outcome": kind, "wall": round(wall, 3), "cut": round(cut_s, 3)}, culprit)
+        _cutlog({"guard": label, "outcome": kind, "wall": round(wall, 3), "cut": round(cut_s, 3),
+                 "group": {"cpu": round(cpu, 3), "utime": round(group["utime"], 3), "stime": round(group["stime"], 3),
+                           "procs": len(procs)}}, culprit)
         status = _reap(pid, verdict_at - REAP_MARGIN_S)
         # Whatever the child wrote before the kill is still readable.
         for fd in list(open_fds):
@@ -513,7 +592,7 @@ def _watch(pid, fds, start, label, feed=None, ru0=0.0, psi0=None, leader=None):
     else:
         wall = time.time() - start
         _reap(pid, time.time())
-        cpu = _reaped_cpu() - ru0
+        cpu = sum(_reaped_cpu()) - sum(ru0)
     for fd in bufs:
         try:
             os.close(fd)
@@ -538,8 +617,12 @@ def _records(raw):
 
 
 def supervise_fork(fn, label="scope"):
-    """Run fn(latch) in a forked child of its own group. → Outcome; .records are the latched texts."""
-    _subreaper()
+    """Run fn(latch) in a forked child of its own group. → Outcome; .records are the latched texts.
+    Caller contract: this process must not reap children itself while it runs — no SIGCHLD handler that
+    waits, no SA_NOCLDWAIT, no waitpid(-1) in another thread. A child reaped that way takes its CPU out of
+    GROUP CPU and its exit status with it (_watch reads ECHILD as status 0). The scope guard, the only
+    importing caller, does none of them; the CLI starts from a fresh exec, which clears all three."""
+    prev_chld = _subreaper()
     r, w = os.pipe()
     ru0, psi0 = _reaped_cpu(), _psi()
     parent = os.getpid()
@@ -550,6 +633,7 @@ def supervise_fork(fn, label="scope"):
         try:
             os.setpgid(0, 0)
             _bind_to_parent(parent)
+            _subreaper_chld_only()  # GROUP CPU: no kernel-reaped children in the watched work
             os.environ["DHX_GUARD_SUPERVISED"] = "1"
 
             def latch(text):
@@ -566,6 +650,7 @@ def supervise_fork(fn, label="scope"):
     except OSError:
         pass
     oc, raw = _watch(pid, {"latch": r}, start, label, ru0=ru0, psi0=psi0)
+    _restore_chld(prev_chld)
     oc.records = _records(raw)
     return oc
 
@@ -602,7 +687,9 @@ def main(argv):
                 try:
                     # Python ignores SIGPIPE and SIGXFSZ at startup and exec keeps an ignore; reset
                     # them as subprocess does, or the guard's pipelines see EPIPE instead of 141.
-                    for sig in (signal.SIGTERM, signal.SIGPIPE, signal.SIGXFSZ):
+                    # SIGCHLD too: a child of a process that ignores it is reaped by the kernel and
+                    # leaves no CPU to count (GROUP CPU), and an ignore the parent had survives exec.
+                    for sig in (signal.SIGTERM, signal.SIGPIPE, signal.SIGXFSZ, signal.SIGCHLD):
                         signal.signal(sig, signal.SIG_DFL)
                     os.execvp(argv[2], argv[2:])
                 except BaseException:  # noqa: BLE001

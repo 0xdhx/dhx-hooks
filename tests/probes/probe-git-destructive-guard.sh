@@ -2720,6 +2720,31 @@ else
 fi
 rm -f "$_TR"
 
+# GROUP CPU (2026-10-30, decisions.md "the deadline counts the whole group's CPU"): 64 `!` aliases of ten
+# `git commit` records each, then a force push. The guard runs a child guard per alias body and forks git per
+# record, 8.2 s of CPU unbounded (64-84% user) with no process near 1.5 s: before the change every cut read as
+# a host stall and the force push was allowed at 3.5 s (rc 0). The whole group's CPU now counts. Default cut
+# (the most CPU a window can hold); a stall cut whose group held under 1.5 s never exercised the change: SKIP
+# with the trace, never a pass, as is a run that finished inside the cut (the guard judged it).
+_a=""
+for ((_i = 0; _i < 64; _i++)); do
+  _b=""; for ((_k = 0; _k < 10; _k++)); do _b+="git commit -m x -- q$_k; "; done
+  _a+="git -c alias.x$_i=\"!${_b%; }\" x$_i; "
+done
+_TR=$(mktemp "${TMPDIR:-/tmp}/gd-trace.XXXXXX") || { echo "FAIL fixture setup: trace file"; exit 1; }
+OUT=$(printf '%s' "${_a}git push origin +main" | jq -cRs '{cwd:"/tmp",tool_input:{command:.}}' \
+  | env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED -u DHX_GUARD_DEADLINE_S DHX_GUARD_TRACE="$_TR" \
+    GIT_DIR=/nonexistent timeout 8 bash "$HOOK" 2>&1); RC=$?
+_l=$(tail -n 1 "$_TR")
+if [[ "$RC" == 0 && -z "$OUT" ]] && jq -e '.outcome == "stall" and .cpu < 1.5' <<<"$_l" >/dev/null 2>&1; then
+  echo "SKIP deadline: 64 alias bodies before a force push — the window held under 1.5 s of group CPU, the change was not exercised: $_l"
+elif [[ "$RC" == 2 ]] && jq -e '.outcome == "done"' <<<"$_l" >/dev/null 2>&1; then
+  echo "SKIP deadline: 64 alias bodies before a force push — the analysis finished inside the cut and the guard judged it"
+else
+  _assert_block "deadline: 64 alias bodies before a force push (work spread over short children) are refused inside the hook timeout ($(jq -c '{outcome,cpu,x:.x.run,g:.group}' <<<"$_l" 2>/dev/null))"
+fi
+rm -f "$_TR"
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"

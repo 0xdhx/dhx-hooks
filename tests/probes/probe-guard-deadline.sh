@@ -8,15 +8,19 @@
 #   group, then samples it. X = the largest on-CPU time (schedstat field 1, summed over its threads) of
 #   any single LIVE process in the group. The cut is input-caused iff X >= 1.5 s AND that process's
 #   utime >= 80% of its utime + stime OR it took >= 50,000 minor faults (2026-10-29: an input's own
-#   allocation is system time too); everything else is a host stall (allow). Run-queue wait, the
-#   group's summed CPU, major faults, pressure and poll lateness never decide — they are traced.
+#   allocation is system time too). It is input too when the whole group's CPU — every live process's
+#   threads plus the CPU of children already reaped, by a live member or by the supervisor — reached
+#   1.5 s with >= 30% of it user time (GROUP CPU, operator ruling 2026-10-30: work spread over many
+#   short children). Everything else is a host stall (allow). Run-queue wait, major faults, pressure and
+#   poll lateness never decide — they are traced.
 #
 # Sections: R — the rule as a pure function (`classify`), host-independent; C — the probe seam's floor
 #   (a planted cut shorter than the rule can reach is clamped to 2.0 s); T — real processes under the
-#   CLI: an eight-thread busy stub is input, a sleeper and a reaped busy helper are stalls, the trace
-#   carries the ruled fields, the watched command starts with SIGPIPE and SIGXFSZ at default (T5), and a
+#   CLI: an eight-thread busy stub is input, a sleeper and a 1 s reaped helper are stalls, parallel loops
+#   of short busy children are input (T7), the trace carries the ruled fields, the watched command starts with SIGPIPE and SIGXFSZ at default (T5), and a
 #   cold file read before compute stays input (T6);
-#   S — the sampler reads a process's own fault counters, not its children's (a fake /proc);
+#   S — the sampler reads a process's own fault counters, not its children's, and its reaped children's
+#   CPU (cutime / cstime) beside its own (a fake /proc);
 #   K — a supervisor killed before its verdict (SIGTERM or SIGKILL, CLI or supervise_fork) takes its
 #   whole watched group down;
 #   L — the cut log (2026-10-30): a cut appends exactly one line with the ruled fields and no command
@@ -37,13 +41,17 @@
 #   L3h or L4; a log written in the supervisor itself, or by a child still holding its stdout, reds L8.
 #   The lib before the leader's exclusion (2026-10-30) reds R18-R20 (classify takes no exclusion) and
 #   L9 (the leader out-runs sleep, so the record names python3; unpatched, L1 reds the same way about a
-#   third of the time).
+#   third of the time). The lib before GROUP CPU (2026-10-30) reds R21-R26 (classify takes no
+#   group), S2 (no cutime / cstime), T5c (SIGCHLD inherited ignored), T5d (every exit status 0 under that
+#   ignore; T5e is a PIN, green there), T7 (the fork-spread loops read as a
+#   stall, rc 98), and L1 (the cut record carries no group).
 #
 # Backs: docs/decisions.md 2026-10-15 "Every Bash guard that runs the extractor fails closed on its own
 #   deadline" row; docs/decisions.md 2026-10-22 "guard_deadline's CLI resets SIGPIPE and SIGXFSZ before
 #   it execs the guarded command"; docs/decisions.md 2026-10-29 "the user-share veto gains a minor-fault
 #   escape"; docs/decisions.md 2026-10-30 "guard_deadline records every cut"; docs/decisions.md 2026-10-30
-#   "the CLI's cut log never names the guard's own group leader"; HP-091.
+#   "the CLI's cut log never names the guard's own group leader"; docs/decisions.md 2026-10-30 "the
+#   deadline counts the whole group's CPU"; HP-091.
 # Run:   bash tests/probes/probe-guard-deadline.sh
 #
 # SAFE_FOR_LIVE: yes   (spawns only node / sleep / bash children in their own process group, each
@@ -84,7 +92,7 @@ _rule "R2 rule: X 1.50 s, all user time -> input (on the line)" input '[{"run":1
 _rule "R3 rule: X 3.0 s at 79% user time -> stall (the reclaim veto)" stall '[{"run":3.0,"wait":0,"utime":2.37,"stime":0.63}]'
 _rule "R4 rule: X 3.0 s at 80% user time -> input" input '[{"run":3.0,"wait":0,"utime":2.40,"stime":0.60}]'
 _rule "R5 rule: run-queue wait never counts (0.04 s on CPU, 50 s queued) -> stall" stall '[{"run":0.04,"wait":50,"utime":0.04,"stime":0}]'
-_rule "R6 rule: the group's sum never counts (three processes of 1.0 s each) -> stall" stall '[{"run":1.0,"wait":0,"utime":1.0,"stime":0},{"run":1.0,"wait":0,"utime":1.0,"stime":0},{"run":1.0,"wait":0,"utime":1.0,"stime":0}]'
+_rule "R6 rule: without a group total, three processes of 1.0 s each -> stall (the per-process rule alone)" stall '[{"run":1.0,"wait":0,"utime":1.0,"stime":0},{"run":1.0,"wait":0,"utime":1.0,"stime":0},{"run":1.0,"wait":0,"utime":1.0,"stime":0}]'
 _rule "R7 rule: the veto is the busiest process's own (2.0 s system-bound beside 1.4 s user-bound) -> stall" stall '[{"run":1.4,"wait":0,"utime":1.4,"stime":0},{"run":2.0,"wait":0,"utime":0.2,"stime":1.8}]'
 _rule "R8 rule: a busy process beside a queued one -> input" input '[{"run":0.01,"wait":9,"utime":0.01,"stime":0},{"run":1.8,"wait":0.2,"utime":1.75,"stime":0.05}]'
 _rule "R9 rule: no tick of utime or stime (no accounting) -> stall" stall '[{"run":3.0,"wait":0,"utime":0,"stime":0}]'
@@ -118,6 +126,30 @@ _pick "R18 pick: the excluded leader out-running a stalled command is not the cu
 _pick "R19 pick: the excluded leader alone is still the culprit -> stall, the leader" "stall 1" 1 '[{"pid":1,"run":0.002,"wait":0,"utime":0,"stime":0}]'
 _pick "R20 pick: an exclusion matching no process leaves the pick alone -> input, the busiest" "input 2" 9 '[{"pid":1,"run":0.002,"wait":0,"utime":0,"stime":0},{"pid":2,"run":1.8,"wait":0,"utime":1.8,"stime":0}]'
 
+# GROUP CPU (2026-10-30): classify(procs, group={cpu, utime, stime}) — the whole watched group, reaped
+# children included. Input at >= 1.5 s with >= 30% user: fork-spread inputs ran 38-75% user in the cut's
+# window (pass 17's GIT_DIR shape the lowest, its bash faulting in its own strings), reclaim and fault churn 14-22%.
+_grp() {  # label expected procs-json group-json
+  local got
+  got=$(python3 -B -I - "$LIB" "$3" "$4" <<'PY' 2>&1
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
+gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
+print(gd.classify(json.loads(sys.argv[2]), group=json.loads(sys.argv[3]))[0])
+PY
+)
+  [[ "$got" == "$2" ]] && ok "$1" || fail "$1 — expected $2, got: $got"
+}
+_q='[{"run":0.13,"wait":0,"utime":0.07,"stime":0.05}]'
+_grp "R21 group: 3.59 s over many short children at 75% user, busiest 0.13 s -> input" input "$_q" '{"cpu":3.59,"utime":2.68,"stime":0.9}'
+_grp "R22 group: 1.49 s at 100% user -> stall (just under the line)" stall "$_q" '{"cpu":1.49,"utime":1.49,"stime":0}'
+_grp "R23 group: 1.50 s at 30% user -> input (on both lines)" input "$_q" '{"cpu":1.50,"utime":0.45,"stime":1.05}'
+_grp "R23b group: 3.66 s at 29% user -> stall (just under the share line)" stall "$_q" '{"cpu":3.66,"utime":1.06,"stime":2.60}'
+_grp "R23c group: 3.66 s at 45% user (pass 17's GIT_DIR shape in its window) -> input" input "$_q" '{"cpu":3.66,"utime":1.66,"stime":1.99}'
+_grp "R24 group: 2.68 s at 22% user (fault churn's share) -> stall (the group's reclaim veto)" stall "$_q" '{"cpu":2.68,"utime":0.58,"stime":2.09}'
+_grp "R25 group: 3.0 s with no tick of utime or stime -> stall" stall "$_q" '{"cpu":3.0,"utime":0,"stime":0}'
+_grp "R26 group: the per-process rule still decides first (X 1.8 s at 97% user, group under the bar) -> input" input '[{"run":1.8,"wait":0,"utime":1.75,"stime":0.05}]' '{"cpu":1.8,"utime":0.5,"stime":1.3}'
+
 # ── S: the sampler reads the process's own counters ────────────────────────
 # _sample against a fake /proc, inside this test (the module's `open` and `os` are swapped for the call):
 # one process whose own and children's fault counts differ (fields 10-13: 111111 / 222222 / 333 / 444) and
@@ -136,11 +168,14 @@ gd.os = fake
 gd.open = lambda f, *a, **k: io.StringIO(files[f])
 procs, _ = gd._sample(777)
 p = procs[0]
-print(p["comm"], p["minflt"], p["majflt"], round(p["run"], 1))
+print(p["comm"], p["minflt"], p["majflt"], round(p["run"], 1), "|", p.get("cutime"), p.get("cstime"))
 PY2
 )
-[[ "$got" == "x) y 111111 333 2.0" ]] && ok "S1 sample: a process's own minflt / majflt (fields 10, 12), not its children's (11, 13)" \
+[[ "${got%% |*}" == "x) y 111111 333 2.0" ]] && ok "S1 sample: a process's own minflt / majflt (fields 10, 12), not its children's (11, 13)" \
   || fail "S1 sample: a process's own minflt / majflt (fields 10, 12), not its children's (11, 13) — got: $got"
+_tk=$(getconf CLK_TCK)
+[[ "${got#*| }" == "$(python3 -c "print(7 / $_tk, 8 / $_tk)")" ]] && ok "S2 sample: its reaped children's CPU, cutime / cstime (fields 16, 17)" \
+  || fail "S2 sample: its reaped children's CPU, cutime / cstime (fields 16, 17) — got: $got"
 
 # ── C: the probe seam's floor ──────────────────────────────────────────────
 # DHX_GUARD_DEADLINE_S is environment a settings `env` entry could plant; a cut shorter than X_MIN_S
@@ -183,11 +218,19 @@ else
   else
     fail "T2 trace: a cut records the ruled fields — trace $LINE"
   fi
-  _cli bash -c "timeout 1.5 node -e 'for(;;){}'; exec sleep 30"
-  if [[ "$RC" == 98 && "$(jq -r '.outcome' <<<"$LINE")" == stall ]] && jq -e '.x.run < 0.5' <<<"$LINE" >/dev/null 2>&1; then
-    ok "T3 cli: a busy helper already reaped does not count (stall; the live sleeper's X < 0.5 s)"
+  # A reaped helper's CPU counts in the group (2026-10-30), so it is 1.0 s here: under the 1.5 s line.
+  _cli bash -c "timeout 1.0 node -e 'for(;;){}'; exec sleep 30"
+  if [[ "$RC" == 98 && "$(jq -r '.outcome' <<<"$LINE")" == stall ]] && jq -e '.x.run < 0.5 and .cpu < 1.5' <<<"$LINE" >/dev/null 2>&1; then
+    ok "T3 cli: a 1.0 s busy helper already reaped, then a sleeper -> stall (group under 1.5 s)"
   else
-    fail "T3 cli: a busy helper already reaped does not count — rc $RC, trace $LINE"
+    fail "T3 cli: a 1.0 s busy helper already reaped, then a sleeper -> stall (group under 1.5 s) — rc $RC, trace $LINE"
+  fi
+  # GROUP CPU: four loops of 0.2 s busy children, none near 1.5 s, the group well past it.
+  _cli bash -c "for i in 1 2 3 4; do (while :; do timeout 0.2 node -e 'for(;;){}'; done) & done; wait"
+  if [[ "$RC" == 97 && "$(jq -r '.outcome' <<<"$LINE")" == input ]] && jq -e '.x.run < 1.5 and .cpu >= 1.5 and (.group.utime >= .group.stime)' <<<"$LINE" >/dev/null 2>&1; then
+    ok "T7 cli: parallel loops of short busy children (no process near 1.5 s) are input-caused (rc 97)"
+  else
+    fail "T7 cli: parallel loops of short busy children (no process near 1.5 s) are input-caused (rc 97) — rc $RC, trace $LINE"
   fi
   # A cold file read, then compute (the round's counterexample to a major-fault veto): 160 major faults,
   # then the eight-thread stub. The tooth is the major-fault count the trace must show beside `input`.
@@ -235,6 +278,63 @@ for _flag in --default-signal=PIPE --ignore-signal=PIPE; do
     ok "$_label"
   fi
 done
+
+# GROUP CPU (2026-10-30): a child of a process that ignores SIGCHLD is reaped by the kernel and leaves no
+# CPU anywhere the cut can read, and an ignore the supervisor's parent had survives exec. Both entry points
+# start their watched work with SIGCHLD at default (bit 17 of SigIgn: 0x10000). The ignore goes INSIDE
+# `timeout`, which handles SIGCHLD itself (a handled signal resets on exec). The bare read is the control.
+_chld_bare=$(env --ignore-signal=CHLD grep '^SigIgn:' /proc/self/status 2>/dev/null); _chld_bare=${_chld_bare##*[[:space:]]}
+_chld_cli=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S \
+  timeout 8 env --ignore-signal=CHLD python3 -B "$LIB" run -- grep '^SigIgn:' /proc/self/status </dev/null 2>/dev/null); _chld_cli=${_chld_cli##*[[:space:]]}
+_chld_fork=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S \
+  timeout 8 env --ignore-signal=CHLD python3 -B -I - "$LIB" <<'PY' 2>/dev/null
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
+gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
+def fn(latch):
+    with open("/proc/self/status") as f:
+        latch([l.split()[1] for l in f if l.startswith("SigIgn:")][0])
+oc = gd.supervise_fork(fn, label="probe")
+print(oc.records[0] if oc.records else "")
+PY
+)
+if [[ ! $_chld_bare =~ ^[0-9a-f]{16}$ ]] || (( (0x$_chld_bare & 0x10000) == 0 )); then
+  fail "T5c: PROBE ERROR — the parent's SIGCHLD ignore did not take (bare SigIgn '$_chld_bare')"
+elif [[ $_chld_cli =~ ^[0-9a-f]{16}$ && $_chld_fork =~ ^[0-9a-f]{16}$ ]] && (( (0x$_chld_cli & 0x10000) == 0 && (0x$_chld_fork & 0x10000) == 0 )); then
+  ok "T5c: under a parent that ignores SIGCHLD, the CLI's command and supervise_fork's child start with it at default"
+else
+  fail "T5c: under a parent that ignores SIGCHLD, the CLI's command and supervise_fork's child start with it at default — cli '$_chld_cli', fork '$_chld_fork'"
+fi
+
+# The supervisor itself also resets an inherited SIGCHLD ignore: under one, the kernel reaped the watched
+# command unseen, its waitpid failed (ECHILD) and every exit status read 0 — a guard's block (2) included.
+_st=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S \
+  timeout 8 env --ignore-signal=CHLD python3 -B "$LIB" run -- bash -c 'exit 7' </dev/null >/dev/null 2>&1; echo $?)
+[[ "$_st" == 7 ]] && ok "T5d: under a parent that ignores SIGCHLD, the CLI still returns the command's own exit status (7)" \
+  || fail "T5d: under a parent that ignores SIGCHLD, the CLI still returns the command's own exit status (7) — got $_st"
+
+# PIN: the reset touches an IGNORE only, from the main thread only, and supervise_fork restores it after:
+# called from a worker thread it still runs (signal.signal raises off the main thread), and a caller's own
+# SIGCHLD handler is left in place (round 4 of the 2026-10-30 review, both regressions of a draft).
+_got=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S timeout 8 python3 -B -I - "$LIB" <<'PY' 2>&1
+import importlib.util, signal, sys, threading
+spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
+gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
+res = {}
+def w():
+    try:
+        res["k"] = gd.supervise_fork(lambda latch: None, label="probe").kind
+    except Exception as e:  # noqa: BLE001
+        res["k"] = type(e).__name__
+t = threading.Thread(target=w); t.start(); t.join()
+h = lambda *a: None
+signal.signal(signal.SIGCHLD, h)
+gd.supervise_fork(lambda latch: None, label="probe")
+print(res.get("k"), signal.getsignal(signal.SIGCHLD) is h)
+PY
+)
+[[ "$_got" == "done True" ]] && ok "T5e: supervise_fork runs from a worker thread and leaves a caller's SIGCHLD handler in place" \
+  || fail "T5e: supervise_fork runs from a worker thread and leaves a caller's SIGCHLD handler in place — got: $_got"
 
 # ── K: a supervisor that dies takes its watched group with it ──────────────
 # The watched group runs in its own process group (so the cut can stop and kill it); a kill aimed at
@@ -381,8 +481,9 @@ sleep 0.5
 read -r rc1 el1 < "$T/L.L1"
 f=$(_lfile "$L/h1")
 if [[ $rc1 == 98 && $(_lines "$f") == 1 ]] \
-   && jq -e '(keys == ["cut","guard","load1","outcome","ts","wall","x"]) and .outcome == "stall" and .cut == 2
-             and (.x | keys == ["comm","majflt","minflt","run","stime","utime","wait"]) and .x.comm == "sleep"' "$f" >/dev/null 2>&1 \
+   && jq -e '(keys == ["cut","group","guard","load1","outcome","ts","wall","x"]) and .outcome == "stall" and .cut == 2
+             and (.x | keys == ["comm","majflt","minflt","run","stime","utime","wait"]) and .x.comm == "sleep"
+             and (.group | keys == ["cpu","procs","stime","utime"])' "$f" >/dev/null 2>&1 \
    && [[ $(stat -c %a "$f") == 600 ]] && ! grep -q "$SECRET" "$f"; then
   ok "L1 log: a stall cut appends exactly one 0600 line with the ruled fields and no command text"
 else
