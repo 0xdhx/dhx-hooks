@@ -126,11 +126,14 @@ echo "--- mutant control: arms that skip the rule allow the decline cells"
 MUT="$_D/guard-mutant.sh"
 sed -e 's/{ _tm_judge checkout "\$i"; return \$?; }/return 0/' \
     -e 's/{ _tm_judge switch "\$i"; return \$?; }/return 0/' \
-    -e 's/{ _tm_judge reset "\$i"; return \$?; }/return 0/' "$HOOK" > "$MUT"
+    -e 's/{ _tm_judge reset "\$i"; return \$?; }/return 0/' \
+    -e 's/_tm_judge reset "\$i" || return 1/:/' "$HOOK" > "$MUT"
 if [[ $(grep -c '_tm_judge \(checkout\|switch\|reset\) "\$i"' "$MUT") -ne 0 ]] || cmp -s "$MUT" "$HOOK"; then
   echo "FAIL mutant: the plant missed (the arm lines moved) — control is DEAD"; FAILED=$((FAILED + 1))
 else
-  for c in 'git checkout HEAD~1' 'git switch other' 'git reset --mixed "$PARENT"' 'git checkout -f'; do
+  # Reset with a literal revision: a run-time one ("$PARENT") is refused by the reset arm's own
+  # RESET: EVERY UNKNOWN ARGUMENT rule (2026-10-31) whether or not this rule runs.
+  for c in 'git checkout HEAD~1' 'git switch other' 'git reset --mixed HEAD~1' 'git checkout -f'; do
     _run_with "$MUT" "$E" "$c"; _allow "mutant allows: $c"
   done
 fi
