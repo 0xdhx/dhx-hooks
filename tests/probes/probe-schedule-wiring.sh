@@ -53,8 +53,8 @@
 # directly under the reference record, emitted later" row. B17 backs the 2026-09-25 "one
 # schedule cache-root rule across the two roots" row. B18-B18b back the 2026-10-02 "context shim
 # forwards the SessionStart source" row. B15 (retargeted to a group kill), B24 and B17b's
-# termination cell back the 2026-11-01 "session-start termination record" row; B24j-k the same
-# date's "count over the event" row. The `kind:"undigested"` arm is NOT behaviourally reachable
+# termination cell back the 2026-11-01 "session-start termination record" row; B24j-s the same
+# date's "occurrence stamp" row. The `kind:"undigested"` arm is NOT behaviourally reachable
 # from a probe: both keys share one digest chain, so with no digest tool the session key is
 # empty and the guarded block is skipped before the arm is reached (B9-B11 cover the chain).
 # Run: bash tests/probes/probe-schedule-wiring.sh
@@ -119,12 +119,13 @@ fi
 # Repinned again 2026-09-14: the line is now a command substitution into `_SCH_CTX_OUT` — the
 # child RUNS directly under the reference record and its stdout is EMITTED later (see [B15]).
 # Repinned 2026-11-01: `|| true` dropped and `$?` captured straight after, because the termination
-# record reports the child's status and `|| true` made that read 0 whatever happened.
-grep -qE '^_SCH_CTX_OUT=\$\(printf .%s. "\$INPUT" \| DHX_SCHEDULE_EVENT_HASH="\$_SCH_EV_KEY" DHX_SCHEDULE_SESSION_KEY="\$_SCH_HB_KEY" bash /home/dhx/\.claude/hooks/dhx-schedule-context\.sh\)$' "$SCHED_HOOK" 2>/dev/null \
+# record reports the child's status and `|| true` made that read 0 whatever happened. The same day
+# the occurrence id joined the line, because it is how the hook names its own beat.
+grep -qE '^_SCH_CTX_OUT=\$\(printf .%s. "\$INPUT" \| DHX_SCHEDULE_EVENT_HASH="\$_SCH_EV_KEY" DHX_SCHEDULE_SESSION_KEY="\$_SCH_HB_KEY" DHX_SCHEDULE_OCCURRENCE="\$_SCH_OCC" bash /home/dhx/\.claude/hooks/dhx-schedule-context\.sh\)$' "$SCHED_HOOK" 2>/dev/null \
   && awk '/^_SCH_CTX_OUT=/ { getline n; f = (n == "_SCH_CHILD_RC=$?") } END { exit !f }' "$SCHED_HOOK" 2>/dev/null \
   && grep -qE '^if \[ -n "\$_SCH_CTX_OUT" \]; then printf .%s\\n. "\$_SCH_CTX_OUT"; fi$' "$SCHED_HOOK" 2>/dev/null \
-  && check "[A4] session-start-schedule.sh dispatches dhx-schedule-context.sh (absolute path + BOTH forwarded values; captured, status read straight after, then emitted)" ok \
-  || check "[A4] session-start-schedule.sh dispatches dhx-schedule-context.sh (absolute path + BOTH forwarded values; captured, status read straight after, then emitted)" fail
+  && check "[A4] session-start-schedule.sh dispatches dhx-schedule-context.sh (absolute path + the three forwarded values; captured, status read straight after, then emitted)" ok \
+  || check "[A4] session-start-schedule.sh dispatches dhx-schedule-context.sh (absolute path + the three forwarded values; captured, status read straight after, then emitted)" fail
 
 # A3c — the advisory dispatcher no longer runs the schedule child or writes the reference record.
 # Either one back in session-start.sh is a second schedule invocation (a surplus record the health
@@ -553,8 +554,22 @@ console.log(String(bad));' "$STORE" "$SD2" 2>/dev/null)
   # tr_start <payload> <VAR=value>...: the hook in its own session and group, as CC spawns it.
   tr_start() {
     local tp="$1"; shift
-    printf '%s' "$tp" | env "$@" setsid /bin/bash "$SCHED_HOOK" >/dev/null 2>&1 &
+    printf '%s' "$tp" | env "$@" setsid /bin/bash "$SCHED_HOOK" >/dev/null 2>"${TR_ERR:-/dev/null}" &
     TR_PID=$!
+  }
+  # tr_kill <pid> [signal]: the group, as CC sends it. Waits for the hook, then clears the group.
+  tr_kill() {
+    kill "-${2:-TERM}" -- "-$1" 2>/dev/null
+    tr_wait_gone "$1" "$(probe_scaled 250)"; wait "$1" 2>/dev/null; kill -9 -- "-$1" 2>/dev/null
+  }
+  # tr_stem <dir>: the file stem of the one record there, which is that occurrence's id.
+  tr_stem() { local f; f=$(ls "$1"/*.json 2>/dev/null | head -1); f="${f##*/}"; printf '%s' "${f%.json}"; }
+  # tr_oneone <reference dir> <schedule dir>: every record names one reference, each exactly once.
+  tr_oneone() {
+    local a b
+    a=$(ls "$1" 2>/dev/null | sed 's/\.json$//' | LC_ALL=C sort)
+    b=$(jq -r '.occurrence' "$2"/*.json 2>/dev/null | LC_ALL=C sort)
+    [ -n "$a" ] && [ "$a" = "$b" ]
   }
   tr_n() { ls "$1"/*.json 2>/dev/null | wc -l | tr -d ' '; }
   tr_term() { grep -l '"result":"terminated:' "$1"/*.json 2>/dev/null | wc -l | tr -d ' '; }
@@ -592,7 +607,7 @@ fs.mkdirSync(d,{recursive:true});fs.writeFileSync(p.join(d,'stub.json'),'{}\n');
 JS15EOF
   P15='{"session_id":"probe-ctx-kill-0001","source":"resume"}'
   K15=$(printf '%s' "probe-ctx-kill-0001" | sha256sum | cut -c1-16)
-  tr_start "$P15" PATH="$SB/fakebin15:$PATH" HOME="$FH15" STALL15="$STALL15" \
+  TR_ERR="$SB/err15" tr_start "$P15" PATH="$SB/fakebin15:$PATH" HOME="$FH15" STALL15="$STALL15" \
     DHX_SCHEDULE_RENDERER="$SB/render15.cjs" DHX_SCHEDULE_CACHE_DIR="$SB/cache15"
   DPID15=$TR_PID
   SEEN15=0; tr_wait_file "$STALL15" "$_TR_PID_POLLS" && SEEN15=1
@@ -609,12 +624,21 @@ JS15EOF
   RES15=$(jq -r '.result // ""' "$F15" 2>/dev/null); EL15=$(jq -r '.elapsed_ms // ""' "$F15" 2>/dev/null); CS15=$(jq -r '.child_status // ""' "$F15" 2>/dev/null)
   EV15=$(jq -r '.event_hash // ""' "$F15" 2>/dev/null)
   REFEV15=$(jq -r '.event_hash // ""' "$(ls "$SB/cache15/.hooks/session-start/$K15"/*.json 2>/dev/null | head -1)" 2>/dev/null)
+  OC15=$(jq -r '.occurrence // ""' "$F15" 2>/dev/null); ST15=$(tr_stem "$SB/cache15/.hooks/session-start/$K15")
   if [ "$SEEN15" = 1 ] && [ "${RAL:-0}" -ge 1 ] && [ "${SCH15:-0}" -eq 1 ] && [ "$RES15" = "terminated:SIGTERM" ] \
-     && [ "$CS15" = 143 ] && [[ "$EL15" =~ ^[0-9]+$ ]] && [ -n "$EV15" ] && [ "$EV15" = "$REFEV15" ]; then
+     && [ "$CS15" = 143 ] && [[ "$EL15" =~ ^[0-9]+$ ]] && [ -n "$EV15" ] && [ "$EV15" = "$REFEV15" ] \
+     && [ -n "$OC15" ] && [ "$OC15" = "$ST15" ]; then
     check "[B15] reference record on disk at child launch ($RAL), and a group SIGTERM between the child's emit and its record leaves one terminated:SIGTERM record for that event (elapsed ${EL15} ms, child ${CS15})" ok
   else
     check "[B15] reference record precedes the child launch; a group kill between emit and record leaves a schedule-side record" fail \
-      "stub-reached=$SEEN15 reference-at-launch=${RAL:-0} schedule=${SCH15:-0} result='$RES15' elapsed='$EL15' child='$CS15' event='$EV15' ref-event='$REFEV15'"
+      "stub-reached=$SEEN15 reference-at-launch=${RAL:-0} schedule=${SCH15:-0} result='$RES15' elapsed='$EL15' child='$CS15' event='$EV15' ref-event='$REFEV15' occurrence='$OC15' reference-stem='$ST15'"
+  fi
+  # The hook's stderr reaches CC. An unmatched glob read as a path would print here (the only thing
+  # that tells a dropped nullglob from a loop that merely finds nothing).
+  if [ ! -s "$SB/err15" ]; then
+    check "[B15d] a group kill leaves the hook's stderr empty" ok
+  else
+    check "[B15d] a group kill leaves the hook's stderr empty" fail "$(head -c 200 "$SB/err15")"
   fi
   if [ "$DEAD15" -gt 0 ] && [ "$DEAD15" -le "$_TR_DEATH_MS" ] && [ "$HOOK15" -ge 0 ] && [ "$HOOK15" -le "$_TR_HOOK_MS" ]; then
     check "[B15b] the group SIGTERM ends a synchronous render at the kill ($DEAD15 ms, bound $_TR_DEATH_MS) and the hook inside CC's 1.5 s backstop ($HOOK15 ms)" ok
@@ -660,6 +684,7 @@ fs.openSync=function(f,...r){
   return open.call(fs,f,...r);
 };
 JS15REOF
+    K15R=$(printf '%s' "probe-ctx-kill-real" | sha256sum | cut -c1-16)
     tr_start '{"session_id":"probe-ctx-kill-real","source":"resume"}' HOME="$FH15R" STALL15R="$STALL15R" \
       NODE_OPTIONS="--require $SB/stall15r.cjs" DHX_SCHEDULE_RENDERER="$R15" DHX_SCHEDULE_CACHE_DIR="$SB/cache15r"
     DPID15R=$TR_PID
@@ -671,7 +696,8 @@ JS15REOF
     wait "$DPID15R" 2>/dev/null
     kill -9 -- "-$DPID15R" 2>/dev/null
     V15R=$(tr_classify "$SB/cache15r" 2>"$SB/v15r-err")
-    if [ "$SEEN15R" = 1 ] && [ "$DEAD15R" -gt 0 ] && [ "$DEAD15R" -le "$_TR_DEATH_MS" ] && [ "$V15R" = "0 1 terminated" ]; then
+    if [ "$SEEN15R" = 1 ] && [ "$DEAD15R" -gt 0 ] && [ "$DEAD15R" -le "$_TR_DEATH_MS" ] && [ "$V15R" = "0 1 terminated" ] \
+       && tr_oneone "$SB/cache15r/.hooks/session-start/$K15R" "$SB/cache15r/health/session-start/$K15R"; then
       check "[B15r] the real renderer, killed between emit and record: dead at the kill ($DEAD15R ms), and the hook's bytes pass the real tree reader and pair as the consumer's 'terminated' verdict" ok
     else
       check "[B15r] the real renderer, killed between emit and record, dies at the kill and pairs as 'terminated'" fail \
@@ -697,24 +723,44 @@ JS15REOF
   #      A trap armed up there would survive, write an `undigested` record for a healthy event, and
   #      run the renderer with no digest.
   #   j  a kill after this occurrence's OWN beat, with a prior PAIRED occurrence of the same event:
-  #      schedule files = reference files, so nothing is written.
+  #      the stamped beat is found, so nothing is written.
   #   k  a TWIN (2026-11-01 close review, the real renderer): occurrence A stalled before its beat,
   #      byte-identical B runs to completion, A is group-killed. B's beat must not stand in for A's
   #      record; `health` would otherwise count 2 references, 1 schedule record, and read DEAD.
-  #   l  the count is over THIS event: another event's beat in the same session directory, and a
-  #      writer's orphaned `.tmp.<pid>` under this event's own name, are not this event's records.
-  #   m  the other side of l: another event's reference does not make this event's count short, so a
-  #      kill after the occurrence's own beat still writes nothing.
+  #   l  a writer's orphaned `.tmp.<pid>` is no beat, even stamped with this occurrence's id, and
+  #      another event's beat in the same session directory is not ours.
+  #   m  the other side of l: another event in the session does not hide this occurrence's own beat,
+  #      so a kill after it still writes nothing.
+  #   n  the id the hook sends is the reference's file stem and passes the store's regex, or the store
+  #      records null, and the hook would then never recognise a beat of its own.
+  #   o  no reference on disk, no signal: nothing that could be stamped is sent.
+  #   p  a kill after this occurrence's own beat with a byte-identical twin still in flight: no
+  #      record (the count wrote a surplus here).
+  #   q  that twin then finishes and a third occurrence is killed before its beat: it gets its own
+  #      record, naming it (the surplus above made the count read it as paired).
+  #   r  a kill after a repeat's own beat beside an OLDER DEAD occurrence of the event: no record,
+  #      and the session stays DEAD (the count filled the deficit and read TERMINATED).
+  #   s  beats for this event carrying a longer id, another id, null, or no field are not ours.
   #   i  a SIGTERM to the hook's pid ALONE (earlyoom's shape, and what [B15] sent until 2026-11-01): the
   #      trap waits out the child, whose normal beat lands, so no termination record.
   cat > "$SB/render24.cjs" <<'JS24EOF'
 const a=process.argv.slice(2),fs=require('fs'),p=require('path');
 const g=(n)=>{const i=a.indexOf(n);return i>=0?a[i+1]:''};
-if(process.env.EXIT24)process.exit(Number(process.env.EXIT24));
-if(process.env.STALL24){fs.writeFileSync(process.env.STALL24,String(process.pid));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Number(process.env.STALL24_MS||30000));}
+const ev=g('--event-hash'),own=process.env.DHX_SCHEDULE_OCCURRENCE||null;
 const d=p.join(process.env.DHX_SCHEDULE_CACHE_DIR,'health','session-start',g('--session-key'));
+if(process.env.EXIT24)process.exit(Number(process.env.EXIT24));
+if(process.env.DECOY24){
+  fs.mkdirSync(d,{recursive:true});
+  [{occurrence:own+'7'},{occurrence:`${ev}.1.1.1`},{occurrence:null},{}].forEach((o,i)=>{
+    fs.writeFileSync(p.join(d,`${ev}.${i+1}.1.0.json`),JSON.stringify({...o,result:'rendered:stub'})+'\n');});
+}
+if(process.env.ORPHAN24){
+  fs.mkdirSync(d,{recursive:true});
+  fs.writeFileSync(p.join(d,`${ev}.9.1.0.json.tmp.1`),JSON.stringify({occurrence:own,result:'rendered:stub'})+'\n');
+}
+if(process.env.STALL24){fs.writeFileSync(process.env.STALL24,String(process.pid));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Number(process.env.STALL24_MS||30000));}
 fs.mkdirSync(d,{recursive:true});
-fs.writeFileSync(p.join(d,`${g('--event-hash')}.${Date.now()}.${process.pid}.0.json`),'{"result":"rendered:stub"}\n');
+fs.writeFileSync(p.join(d,`${ev}.${Date.now()}.${process.pid}.0.json`),JSON.stringify({occurrence:own,result:'rendered:stub'})+'\n');
 if(process.env.AFTER24){fs.writeFileSync(process.env.AFTER24,String(process.pid));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,30000);}
 JS24EOF
   # b24run <name> <payload-sid> <VAR=value>...: to completion, no signal. Sets B24R/B24S.
@@ -814,7 +860,7 @@ FD24EOF
   kill -TERM -- "-$DPID24J" 2>/dev/null
   tr_wait_gone "$DPID24J" "$(probe_scaled 250)"; wait "$DPID24J" 2>/dev/null; kill -9 -- "-$DPID24J" 2>/dev/null
   if [ -e "$AFTER24J" ] && [ "$(tr_n "$B24R")" = 2 ] && [ "$(tr_n "$B24S")" = 2 ] && [ "$(tr_term "$B24S")" = 0 ]; then
-    check "[B24j] a kill after this occurrence's own beat, a prior paired occurrence present: references = schedule records, so nothing is written" ok
+    check "[B24j] a kill after this occurrence's own beat, a prior paired occurrence present: its stamped beat is found, so nothing is written" ok
   else
     check "[B24j] a kill after this occurrence's own beat writes no termination record" fail "own-beat-reached=$([ -e "$AFTER24J" ] && echo 1 || echo 0) reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
   fi
@@ -832,7 +878,8 @@ FD24EOF
     tr_wait_gone "$DPID24K" "$(probe_scaled 250)"; wait "$DPID24K" 2>/dev/null; kill -9 -- "-$DPID24K" 2>/dev/null
     R24K="$SB/cache24-k/.hooks/session-start/$K24K"; S24K="$SB/cache24-k/health/session-start/$K24K"
     V24K=$(tr_classify "$SB/cache24-k" 2>"$SB/v24k-err")
-    if [ -e "$STALL24K" ] && [ "$(tr_n "$R24K")" = 2 ] && [ "$(tr_n "$S24K")" = 2 ] && [ "$(tr_term "$S24K")" = 1 ] && [ "$V24K" = "0 1 terminated" ]; then
+    if [ -e "$STALL24K" ] && [ "$(tr_n "$R24K")" = 2 ] && [ "$(tr_n "$S24K")" = 2 ] && [ "$(tr_term "$S24K")" = 1 ] \
+       && tr_oneone "$R24K" "$S24K" && [ "$V24K" = "0 1 terminated" ]; then
       check "[B24k] a twin that completes while A is stalled before its beat does not suppress A's record: 2 references, 2 schedule records, one terminated, the classifier reads 'terminated'" ok
     else
       check "[B24k] a twin that completes while A is stalled before its beat does not suppress A's record" fail \
@@ -841,31 +888,116 @@ FD24EOF
   else
     echo "SKIP [B24k] twin occurrence — cross-repo renderer/store/lib absent on this host"
   fi
-  # b24other <name> <VAR=value>...: a `resume` run to completion, then a `compact` run of the same
-  # session, a different event, group-killed at the file the VAR names. Sets B24R/B24S.
+  # b24other <name> <VAR=file> [VAR=value...]: a `resume` run to completion, then a `compact` run of
+  # the same session, a different event, group-killed at that file. Sets B24R/B24S.
   b24other() {
-    local name="$1" pk="$2" wait="${2#*=}"; shift
+    local name="$1" pk="$2" wait="${2#*=}"; shift 2
     b24run "$name" "probe-b24-$name" DHX_SCHEDULE_RENDERER="$SB/render24.cjs"
-    local pc="{\"session_id\":\"probe-b24-$name\",\"source\":\"compact\"}" ev
-    ev=$(printf '%s' "$pc" | sha256sum | cut -c1-16)
-    [ "$name" = l ] && { mkdir -p "$B24S"; : > "$B24S/$ev.1.1.0.json.tmp.1"; }
+    local pc="{\"session_id\":\"probe-b24-$name\",\"source\":\"compact\"}"
     rm -f "$wait"
-    tr_start "$pc" HOME="$SB/home24-$name" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-$name" DHX_SCHEDULE_RENDERER="$SB/render24.cjs" "$pk"
+    tr_start "$pc" HOME="$SB/home24-$name" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-$name" DHX_SCHEDULE_RENDERER="$SB/render24.cjs" "$pk" "$@"
     local pid=$TR_PID; tr_wait_file "$wait" "$_TR_PID_POLLS"
     kill -TERM -- "-$pid" 2>/dev/null
     tr_wait_gone "$pid" "$(probe_scaled 250)"; wait "$pid" 2>/dev/null; kill -9 -- "-$pid" 2>/dev/null
   }
-  b24other l STALL24="$SB/stall24l"
+  b24other l STALL24="$SB/stall24l" ORPHAN24=1
   if [ "$(tr_n "$B24R")" = 2 ] && [ "$(tr_n "$B24S")" = 2 ] && [ "$(tr_term "$B24S")" = 1 ]; then
-    check "[B24l] another event's beat and an orphaned temp file do not count as this event's schedule record" ok
+    check "[B24l] another event's beat and an orphaned temp file stamped with this id are not this occurrence's beat" ok
   else
-    check "[B24l] another event's beat and an orphaned temp file do not count as this event's schedule record" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+    check "[B24l] another event's beat and an orphaned temp file stamped with this id are not this occurrence's beat" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
   fi
   b24other m AFTER24="$SB/after24m"
   if [ "$(tr_n "$B24R")" = 2 ] && [ "$(tr_n "$B24S")" = 2 ] && [ "$(tr_term "$B24S")" = 0 ]; then
-    check "[B24m] another event's reference does not make this event's count short: a kill after its own beat writes nothing" ok
+    check "[B24m] another event in the session does not hide this occurrence's own beat: a kill after it writes nothing" ok
   else
-    check "[B24m] another event's reference does not make this event's count short" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+    check "[B24m] another event in the session does not hide this occurrence's own beat" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+  fi
+  # n: B24a's records, the real renderer's when it is on this host.
+  b24run n probe-b24-n DHX_SCHEDULE_RENDERER="$R24A"
+  ST24N=$(tr_stem "$B24R"); OC24N=$(jq -r '.occurrence // ""' "$(ls "$B24S"/*.json 2>/dev/null | head -1)" 2>/dev/null)
+  RE24N=0
+  if [ -r "$S15" ]; then
+    RE24N=$(node -e 'console.log(require(process.argv[1]).RECORD_OCCURRENCE_RE.test(process.argv[2])?1:0)' "$S15" "$ST24N" 2>/dev/null)
+  else
+    RE24N=1; echo "SKIP [B24n] regex half — cross-repo store absent on this host"
+  fi
+  if [ -n "$ST24N" ] && [ "$OC24N" = "$ST24N" ] && [ "$RE24N" = 1 ]; then
+    check "[B24n] the id the hook sends is its reference's file stem, passes the store's RECORD_OCCURRENCE_RE and comes back stamped on the beat" ok
+  else
+    check "[B24n] the id the hook sends is its reference's file stem and passes the store's regex" fail "stem='$ST24N' stamped='$OC24N' regex=$RE24N"
+  fi
+  # o: a regular file where the hooks root should be, so the reference cannot land.
+  : > "$SB/notadir24"
+  b24run o probe-b24-o DHX_SCHEDULE_RENDERER="$SB/render24.cjs" DHX_HOOKS_CACHE_DIR="$SB/notadir24"
+  OC24O=$(jq -r '.occurrence' "$(ls "$B24S"/*.json 2>/dev/null | head -1)" 2>/dev/null)
+  if [ "$(tr_n "$B24S")" = 1 ] && [ "$OC24O" = null ]; then
+    check "[B24o] no reference on disk: the child is sent no id" ok
+  else
+    check "[B24o] no reference on disk: the child is sent no id" fail "schedule=$(tr_n "$B24S") stamped='$OC24O'"
+  fi
+  # s: the stub files four decoy beats for this event, then stops short of its own.
+  STALL24S="$SB/stall24s"; rm -f "$STALL24S"; mkdir -p "$SB/home24-s/.claude"
+  K24S=$(printf '%s' "probe-b24-s" | sha256sum | cut -c1-16)
+  tr_start '{"session_id":"probe-b24-s","source":"resume"}' HOME="$SB/home24-s" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-s" \
+    DHX_SCHEDULE_RENDERER="$SB/render24.cjs" STALL24="$STALL24S" DECOY24=1
+  DPID24S=$TR_PID; tr_wait_file "$STALL24S" "$_TR_PID_POLLS"; tr_kill "$DPID24S"
+  S24S="$SB/cache24-s/health/session-start/$K24S"
+  if [ -e "$STALL24S" ] && [ "$(tr_n "$S24S")" = 5 ] && [ "$(tr_term "$S24S")" = 1 ]; then
+    check "[B24s] beats for this event carrying a longer id, another id, null or no field are not ours: the kill still writes its record" ok
+  else
+    check "[B24s] beats for this event carrying a longer id, another id, null or no field are not ours" fail "stub-reached=$([ -e "$STALL24S" ] && echo 1 || echo 0) schedule=$(tr_n "$S24S") terminated=$(tr_term "$S24S")"
+  fi
+  # p, q, r: the close review's shapes, the real renderer stopped either side of its real beat.
+  if [ -r "$R15" ] && [ -r "$S15" ] && [ -r "$L15" ]; then
+    cat > "$SB/pause24.cjs" <<'JS24PEOF'
+const fs=require('fs');
+function pause(){fs.writeFileSync(process.env.MARK24,String(process.pid));while(!fs.existsSync(process.env.RELEASE24)){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);}}
+const op=fs.openSync;fs.openSync=function(f,...a){if(process.env.PHASE24==='before'&&String(f).includes('/health/session-start/'))pause();return op.call(fs,f,...a);};
+const rn=fs.renameSync;fs.renameSync=function(f,t,...a){const r=rn.call(fs,f,t,...a);if(process.env.PHASE24==='after'&&String(t).includes('/health/session-start/'))pause();return r;};
+JS24PEOF
+    mkdir -p "$SB/home24-real/.claude"
+    # b24pause <tag> <before|after> <cache root> <payload>: starts it, returns at the pause. Sets TR_PID.
+    b24pause() {
+      tr_start "$4" HOME="$SB/home24-real" DHX_SCHEDULE_RENDERER="$R15" DHX_SCHEDULE_CACHE_DIR="$3" \
+        NODE_OPTIONS="--require $SB/pause24.cjs" PHASE24="$2" MARK24="$3.$1.mark" RELEASE24="$3.$1.release"
+      tr_wait_file "$3.$1.mark" "$_TR_PID_POLLS"
+    }
+    C24="$SB/cache24-pq"; P24P='{"session_id":"probe-b24-pq","source":"resume"}'
+    K24P=$(printf '%s' "probe-b24-pq" | sha256sum | cut -c1-16)
+    R24P="$C24/.hooks/session-start/$K24P"; S24P="$C24/health/session-start/$K24P"
+    b24pause A before "$C24" "$P24P"; PA24=$TR_PID
+    b24pause B after "$C24" "$P24P"; PB24=$TR_PID
+    tr_kill "$PB24"
+    if [ -e "$C24.B.mark" ] && [ "$(tr_n "$R24P")" = 2 ] && [ "$(tr_n "$S24P")" = 1 ] && [ "$(tr_term "$S24P")" = 0 ]; then
+      check "[B24p] a kill after this occurrence's own beat with a byte-identical twin in flight writes nothing: the id finds its beat" ok
+    else
+      check "[B24p] a kill after this occurrence's own beat with a twin in flight writes nothing" fail "at-beat=$([ -e "$C24.B.mark" ] && echo 1 || echo 0) reference=$(tr_n "$R24P") schedule=$(tr_n "$S24P") terminated=$(tr_term "$S24P")"
+    fi
+    : > "$C24.A.release"; tr_wait_gone "$PA24" "$(probe_scaled 250)"; wait "$PA24" 2>/dev/null; kill -9 -- "-$PA24" 2>/dev/null
+    b24pause C before "$C24" "$P24P"; PC24=$TR_PID
+    tr_kill "$PC24"
+    V24Q=$(tr_classify "$C24" 2>"$SB/v24q-err")
+    if [ -e "$C24.C.mark" ] && [ "$(tr_n "$R24P")" = 3 ] && [ "$(tr_n "$S24P")" = 3 ] && [ "$(tr_term "$S24P")" = 1 ] \
+       && tr_oneone "$R24P" "$S24P" && [ "$V24Q" = "0 1 terminated" ]; then
+      check "[B24q] the twin finishes, a third occurrence is killed before its beat: 3 references, 3 schedule records one to one, its own termination record, the classifier reads 'terminated'" ok
+    else
+      check "[B24q] a third occurrence killed before its beat gets its own termination record" fail \
+        "at-beat=$([ -e "$C24.C.mark" ] && echo 1 || echo 0) reference=$(tr_n "$R24P") schedule=$(tr_n "$S24P") terminated=$(tr_term "$S24P") problems/sessions/verdict='$V24Q' $(head -c 200 "$SB/v24q-err" 2>/dev/null)"
+    fi
+    C24R="$SB/cache24-r"; P24R='{"session_id":"probe-b24-r","source":"resume"}'
+    K24R=$(printf '%s' "probe-b24-r" | sha256sum | cut -c1-16)
+    R24R="$C24R/.hooks/session-start/$K24R"; S24R="$C24R/health/session-start/$K24R"
+    b24pause X before "$C24R" "$P24R"; PX24=$TR_PID; tr_kill "$PX24" KILL
+    b24pause Y after "$C24R" "$P24R"; PY24=$TR_PID; tr_kill "$PY24"
+    V24R=$(tr_classify "$C24R" 2>"$SB/v24r-err")
+    if [ -e "$C24R.Y.mark" ] && [ "$(tr_n "$R24R")" = 2 ] && [ "$(tr_n "$S24R")" = 1 ] && [ "$(tr_term "$S24R")" = 0 ] && [ "$V24R" = "0 1 dead" ]; then
+      check "[B24r] a kill after a repeat's own beat beside an older DEAD occurrence writes nothing, and the session stays DEAD" ok
+    else
+      check "[B24r] a kill after a repeat's own beat beside an older DEAD occurrence writes nothing, and the session stays DEAD" fail \
+        "at-beat=$([ -e "$C24R.Y.mark" ] && echo 1 || echo 0) reference=$(tr_n "$R24R") schedule=$(tr_n "$S24R") terminated=$(tr_term "$S24R") problems/sessions/verdict='$V24R' $(head -c 200 "$SB/v24r-err" 2>/dev/null)"
+    fi
+  else
+    echo "SKIP [B24p-r] close-review shapes — cross-repo renderer/store/lib absent on this host"
   fi
   STALL24I="$SB/stall24i"; rm -f "$STALL24I"; mkdir -p "$SB/home24-i/.claude"
   K24I=$(printf '%s' "probe-b24-i" | sha256sum | cut -c1-16)
