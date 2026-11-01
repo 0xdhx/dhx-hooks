@@ -29,8 +29,8 @@
 # row): Claude Code's shutdown SIGTERMs a still-running hook's whole process group (HP-103), and a
 # kill inside the reference-to-beat gap used to leave an occurrence with no partner, which health
 # reads DEAD for 7 days. So a TERM trap, in this outer layer only, sets a flag; once the child has
-# returned, a flag with no schedule-side record for this occurrence leaves one `terminated:SIGTERM`
-# record. There is deliberately no handler in the shim or the renderer: the render is synchronous,
+# returned, a flag with fewer schedule records than reference records for this event leaves one
+# `terminated:SIGTERM` record. There is deliberately no handler in the shim or the renderer: the render is synchronous,
 # so a JS handler could only delay death past CC's SIGKILL and let a `rendered` beat claim output
 # CC had already discarded.
 
@@ -233,17 +233,31 @@ _SCH_CTX_OUT=$(printf '%s' "$INPUT" | DHX_SCHEDULE_EVENT_HASH="$_SCH_EV_KEY" DHX
 _SCH_CHILD_RC=$?
 # --- end /dhx:schedule context child ------------------------------------------------------
 
-# --- termination record: a signal landed and this occurrence has no schedule-side record ----
+# --- termination record: a signal landed and this event has a reference with no partner ----
 # A flag set before the child launched needs no branch of its own: that child was not in the group
 # at the signal, so it ran and beat normally, and the test below finds the beat. Bash defers the
 # trap while it waits on the child, but a group SIGTERM takes the child too, so the wait ends at
 # the kill; a signal to this pid alone waits out the child and finds its beat the same way.
 #
-# "THIS OCCURRENCE", NOT "THIS EVENT HASH". Repeated byte-identical events share one <event16> by
-# design (RECORD LAYOUT above), so an earlier occurrence's beat matches a by-hash glob and would
-# read as already paired. A file name carries its record's epoch ms, and this occurrence's own beat
-# cannot predate $_SCH_MS, taken before the child existed. No record at all without a reference on
-# disk: a digested record with no partner reads MISSING-REFERENCE and FAILS the row.
+# THE TEST IS A COUNT OVER THIS EVENT: write the record iff schedule files < reference files.
+# Repeated byte-identical events share one <event16> by design (RECORD LAYOUT above), so no single
+# file can be said to be this occurrence's beat: an earlier occurrence's beat is not, and neither is
+# a later twin's, which is what a time test on the file name took it for (2026-11-01 close review:
+# A stalled before its beat, a twin B completed, A was killed, and B's beat suppressed A's record).
+# The count is what health itself pairs on. If this occurrence has no beat, every other occurrence
+# of the event holds at most one schedule record, so S <= R-1 < R and the record is always written.
+# The reference on disk gates all of this: a digested record with no partner reads
+# MISSING-REFERENCE and FAILS the row. Globs into arrays are in-process, and `*.json` does not
+# match a writer's `.tmp.<pid>` file. nullglob because an unmatched glob must count 0, not 1.
+#
+# THE RESIDUALS: a count cannot tell whose beat it sees, so an occurrence whose own beat landed and
+# which is killed before it exits still reads S < R whenever another reference of this event has no
+# beat. With a byte-identical twin in flight it writes one surplus record, which reads loud
+# (MISSING-REFERENCE). With an earlier occurrence of the event already dead, the record fills that
+# deficit and the session reads TERMINATED (warn) rather than DEAD. Neither is ever green, and both
+# need a repeat that has not occurred: 0 byte-identical repeats in 948 session-start occurrences over
+# 2026-10-14..11-01, with 178 sessions firing more than once, up to 8 times, and a planted-repeat
+# control found.
 #
 # The root is the SCHEDULE root, the three-case rule of dhx-schedule-context.sh and cross-repo
 # store.resolveCacheDir, which is not the reference root's rule at the top of this file. Parity:
@@ -254,12 +268,13 @@ if [ -n "$_SCH_TERM_SEEN" ] && [ -n "$_SCH_REF_OK" ]; then
   elif [ -n "${DHX_HOOKS_CACHE_DIR:-}" ]; then _SCH_SC_ROOT="$DHX_HOOKS_CACHE_DIR/.schedule"
   else _SCH_SC_ROOT="$HOME/.cache/dhx/schedule"; fi
   _SCH_TERM_DIR="$_SCH_SC_ROOT/health/session-start/$_SCH_HB_KEY"
-  _SCH_PAIRED=""
-  for _SCH_F in "$_SCH_TERM_DIR/$_SCH_EV_NAME".*.json; do
-    _SCH_F_MS="${_SCH_F##*/}"; _SCH_F_MS="${_SCH_F_MS#*.}"; _SCH_F_MS="${_SCH_F_MS%%.*}"
-    if [ "$_SCH_F_MS" -ge "$_SCH_MS" ] 2>/dev/null; then _SCH_PAIRED=1; break; fi
-  done
-  [ -n "$_SCH_PAIRED" ] || _dhx_sch_term_record || _dhx_sch_term_record || true
+  shopt -s nullglob
+  _SCH_REFS=("$_SCH_REC_DIR/$_SCH_EV_NAME".*.json)
+  _SCH_SCHS=("$_SCH_TERM_DIR/$_SCH_EV_NAME".*.json)
+  shopt -u nullglob
+  if [ "${#_SCH_SCHS[@]}" -lt "${#_SCH_REFS[@]}" ]; then
+    _dhx_sch_term_record || _dhx_sch_term_record || true
+  fi
 fi
 # --- end termination record -----------------------------------------------------------------
 

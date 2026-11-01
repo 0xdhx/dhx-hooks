@@ -53,7 +53,8 @@
 # directly under the reference record, emitted later" row. B17 backs the 2026-09-25 "one
 # schedule cache-root rule across the two roots" row. B18-B18b back the 2026-10-02 "context shim
 # forwards the SessionStart source" row. B15 (retargeted to a group kill), B24 and B17b's
-# termination cell back the 2026-11-01 "session-start termination record" row. The `kind:"undigested"` arm is NOT behaviourally reachable
+# termination cell back the 2026-11-01 "session-start termination record" row; B24j-k the same
+# date's "count over the event" row. The `kind:"undigested"` arm is NOT behaviourally reachable
 # from a probe: both keys share one digest chain, so with no digest tool the session key is
 # empty and the guarded block is skipped before the arm is reached (B9-B11 cover the chain).
 # Run: bash tests/probes/probe-schedule-wiring.sh
@@ -629,6 +630,19 @@ JS15EOF
     echo "SKIP [B15c] no-inner-layer check — cross-repo renderer absent on this host"
   fi
 
+  # tr_classify <cache root>: "<problems> <sessions> <verdict>" from the store's tree reader and the
+  # lib's classifier. The clock sits past the grace window, so an unpaired occurrence says DEAD
+  # rather than pending.
+  tr_classify() {
+    node -e '
+const [S,L,refDir,schDir]=process.argv.slice(1);
+const store=require(S),lib=require(L);
+const r=store.readLegRecordTree(refDir,"session-start"),s=store.readLegRecordTree(schDir,"session-start");
+const d=lib.classifyLegsDetailed({referenceTree:r,scheduleTree:s,terminationApplies:true,nowMs:Date.now()+lib.DEFAULT_PENDING_GRACE_MS+1000,pendingGraceMs:lib.DEFAULT_PENDING_GRACE_MS});
+const k=Object.keys(d.sessions);
+console.log([r.problems.length+s.problems.length,k.length,k.length?d.sessions[k[0]].verdict:"none"].join(" "));' \
+      "$S15" "$L15" "$1/.hooks/session-start" "$1/health/session-start"
+  }
   # B15r — THE SAME KILL AGAINST THE REAL RENDERER AND THE REAL READ PATH. A preload stops the real
   # renderer at the instant its real store opens the beat's temp file: past its real emit, short of
   # its real record, which is the 2026-10-25 gap and needs no timing. The hook's real bytes then go
@@ -656,14 +670,7 @@ JS15REOF
     tr_wait_gone "$DPID15R" "$(probe_scaled 250)"
     wait "$DPID15R" 2>/dev/null
     kill -9 -- "-$DPID15R" 2>/dev/null
-    V15R=$(node -e '
-const [S,L,refDir,schDir]=process.argv.slice(1);
-const store=require(S),lib=require(L);
-const r=store.readLegRecordTree(refDir,"session-start"),s=store.readLegRecordTree(schDir,"session-start");
-const d=lib.classifyLegsDetailed({referenceTree:r,scheduleTree:s,terminationApplies:true,nowMs:Date.now(),pendingGraceMs:lib.DEFAULT_PENDING_GRACE_MS});
-const k=Object.keys(d.sessions);
-console.log([r.problems.length+s.problems.length,k.length,k.length?d.sessions[k[0]].verdict:"none"].join(" "));' \
-      "$S15" "$L15" "$SB/cache15r/.hooks/session-start" "$SB/cache15r/health/session-start" 2>"$SB/v15r-err")
+    V15R=$(tr_classify "$SB/cache15r" 2>"$SB/v15r-err")
     if [ "$SEEN15R" = 1 ] && [ "$DEAD15R" -gt 0 ] && [ "$DEAD15R" -le "$_TR_DEATH_MS" ] && [ "$V15R" = "0 1 terminated" ]; then
       check "[B15r] the real renderer, killed between emit and record: dead at the kill ($DEAD15R ms), and the hook's bytes pass the real tree reader and pair as the consumer's 'terminated' verdict" ok
     else
@@ -689,6 +696,15 @@ console.log([r.problems.length+s.problems.length,k.length,k.length?d.sessions[k[
   #   h  a kill inside the EVENT digest, above the trap: the hook still dies at it, leaving nothing.
   #      A trap armed up there would survive, write an `undigested` record for a healthy event, and
   #      run the renderer with no digest.
+  #   j  a kill after this occurrence's OWN beat, with a prior PAIRED occurrence of the same event:
+  #      schedule files = reference files, so nothing is written.
+  #   k  a TWIN (2026-11-01 close review, the real renderer): occurrence A stalled before its beat,
+  #      byte-identical B runs to completion, A is group-killed. B's beat must not stand in for A's
+  #      record; `health` would otherwise count 2 references, 1 schedule record, and read DEAD.
+  #   l  the count is over THIS event: another event's beat in the same session directory, and a
+  #      writer's orphaned `.tmp.<pid>` under this event's own name, are not this event's records.
+  #   m  the other side of l: another event's reference does not make this event's count short, so a
+  #      kill after the occurrence's own beat still writes nothing.
   #   i  a SIGTERM to the hook's pid ALONE (earlyoom's shape, and what [B15] sent until 2026-11-01): the
   #      trap waits out the child, whose normal beat lands, so no termination record.
   cat > "$SB/render24.cjs" <<'JS24EOF'
@@ -699,6 +715,7 @@ if(process.env.STALL24){fs.writeFileSync(process.env.STALL24,String(process.pid)
 const d=p.join(process.env.DHX_SCHEDULE_CACHE_DIR,'health','session-start',g('--session-key'));
 fs.mkdirSync(d,{recursive:true});
 fs.writeFileSync(p.join(d,`${g('--event-hash')}.${Date.now()}.${process.pid}.0.json`),'{"result":"rendered:stub"}\n');
+if(process.env.AFTER24){fs.writeFileSync(process.env.AFTER24,String(process.pid));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,30000);}
 JS24EOF
   # b24run <name> <payload-sid> <VAR=value>...: to completion, no signal. Sets B24R/B24S.
   b24run() {
@@ -787,6 +804,68 @@ FD24EOF
     check "[B24g] a group kill inside the file-name clock falls back and the occurrence pairs normally" ok
   else
     check "[B24g] a group kill inside the file-name clock falls back and the occurrence pairs normally" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+  fi
+  # j: the same payload twice again; the second run is killed AFTER its own beat landed.
+  b24run j probe-b24-j DHX_SCHEDULE_RENDERER="$SB/render24.cjs"
+  AFTER24J="$SB/after24j"; rm -f "$AFTER24J"
+  tr_start '{"session_id":"probe-b24-j","source":"resume"}' HOME="$SB/home24-j" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-j" \
+    DHX_SCHEDULE_RENDERER="$SB/render24.cjs" AFTER24="$AFTER24J"
+  DPID24J=$TR_PID; tr_wait_file "$AFTER24J" "$_TR_PID_POLLS"
+  kill -TERM -- "-$DPID24J" 2>/dev/null
+  tr_wait_gone "$DPID24J" "$(probe_scaled 250)"; wait "$DPID24J" 2>/dev/null; kill -9 -- "-$DPID24J" 2>/dev/null
+  if [ -e "$AFTER24J" ] && [ "$(tr_n "$B24R")" = 2 ] && [ "$(tr_n "$B24S")" = 2 ] && [ "$(tr_term "$B24S")" = 0 ]; then
+    check "[B24j] a kill after this occurrence's own beat, a prior paired occurrence present: references = schedule records, so nothing is written" ok
+  else
+    check "[B24j] a kill after this occurrence's own beat writes no termination record" fail "own-beat-reached=$([ -e "$AFTER24J" ] && echo 1 || echo 0) reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+  fi
+  # k: the reviewer's shape. stall15r.cjs is B15r's preload: A stops at its real beat's temp file.
+  if [ -r "$R15" ] && [ -r "$S15" ] && [ -r "$L15" ] && [ -e "$SB/stall15r.cjs" ]; then
+    FH24K="$SB/home24-k"; mkdir -p "$FH24K/.claude"; STALL24K="$SB/stall24k"; rm -f "$STALL24K"
+    P24K='{"session_id":"probe-b24-k","source":"resume"}'
+    K24K=$(printf '%s' "probe-b24-k" | sha256sum | cut -c1-16)
+    tr_start "$P24K" HOME="$FH24K" STALL15R="$STALL24K" NODE_OPTIONS="--require $SB/stall15r.cjs" \
+      DHX_SCHEDULE_RENDERER="$R15" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-k"
+    DPID24K=$TR_PID; tr_wait_file "$STALL24K" "$_TR_PID_POLLS"
+    printf '%s' "$P24K" | env HOME="$FH24K" DHX_SCHEDULE_RENDERER="$R15" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-k" \
+      timeout "$_T60" /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
+    kill -TERM -- "-$DPID24K" 2>/dev/null
+    tr_wait_gone "$DPID24K" "$(probe_scaled 250)"; wait "$DPID24K" 2>/dev/null; kill -9 -- "-$DPID24K" 2>/dev/null
+    R24K="$SB/cache24-k/.hooks/session-start/$K24K"; S24K="$SB/cache24-k/health/session-start/$K24K"
+    V24K=$(tr_classify "$SB/cache24-k" 2>"$SB/v24k-err")
+    if [ -e "$STALL24K" ] && [ "$(tr_n "$R24K")" = 2 ] && [ "$(tr_n "$S24K")" = 2 ] && [ "$(tr_term "$S24K")" = 1 ] && [ "$V24K" = "0 1 terminated" ]; then
+      check "[B24k] a twin that completes while A is stalled before its beat does not suppress A's record: 2 references, 2 schedule records, one terminated, the classifier reads 'terminated'" ok
+    else
+      check "[B24k] a twin that completes while A is stalled before its beat does not suppress A's record" fail \
+        "A-stopped=$([ -e "$STALL24K" ] && echo 1 || echo 0) reference=$(tr_n "$R24K") schedule=$(tr_n "$S24K") terminated=$(tr_term "$S24K") problems/sessions/verdict='$V24K' $(head -c 200 "$SB/v24k-err" 2>/dev/null)"
+    fi
+  else
+    echo "SKIP [B24k] twin occurrence — cross-repo renderer/store/lib absent on this host"
+  fi
+  # b24other <name> <VAR=value>...: a `resume` run to completion, then a `compact` run of the same
+  # session, a different event, group-killed at the file the VAR names. Sets B24R/B24S.
+  b24other() {
+    local name="$1" pk="$2" wait="${2#*=}"; shift
+    b24run "$name" "probe-b24-$name" DHX_SCHEDULE_RENDERER="$SB/render24.cjs"
+    local pc="{\"session_id\":\"probe-b24-$name\",\"source\":\"compact\"}" ev
+    ev=$(printf '%s' "$pc" | sha256sum | cut -c1-16)
+    [ "$name" = l ] && { mkdir -p "$B24S"; : > "$B24S/$ev.1.1.0.json.tmp.1"; }
+    rm -f "$wait"
+    tr_start "$pc" HOME="$SB/home24-$name" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-$name" DHX_SCHEDULE_RENDERER="$SB/render24.cjs" "$pk"
+    local pid=$TR_PID; tr_wait_file "$wait" "$_TR_PID_POLLS"
+    kill -TERM -- "-$pid" 2>/dev/null
+    tr_wait_gone "$pid" "$(probe_scaled 250)"; wait "$pid" 2>/dev/null; kill -9 -- "-$pid" 2>/dev/null
+  }
+  b24other l STALL24="$SB/stall24l"
+  if [ "$(tr_n "$B24R")" = 2 ] && [ "$(tr_n "$B24S")" = 2 ] && [ "$(tr_term "$B24S")" = 1 ]; then
+    check "[B24l] another event's beat and an orphaned temp file do not count as this event's schedule record" ok
+  else
+    check "[B24l] another event's beat and an orphaned temp file do not count as this event's schedule record" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+  fi
+  b24other m AFTER24="$SB/after24m"
+  if [ "$(tr_n "$B24R")" = 2 ] && [ "$(tr_n "$B24S")" = 2 ] && [ "$(tr_term "$B24S")" = 0 ]; then
+    check "[B24m] another event's reference does not make this event's count short: a kill after its own beat writes nothing" ok
+  else
+    check "[B24m] another event's reference does not make this event's count short" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
   fi
   STALL24I="$SB/stall24i"; rm -f "$STALL24I"; mkdir -p "$SB/home24-i/.claude"
   K24I=$(printf '%s' "probe-b24-i" | sha256sum | cut -c1-16)
