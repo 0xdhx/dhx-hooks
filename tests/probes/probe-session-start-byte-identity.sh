@@ -62,6 +62,10 @@
 # A missing or unusable bwrap is a FAIL, not a SKIP: this probe has nothing else to run, and a skip
 # would count as green while checking nothing.
 set -uo pipefail
+# AC-2 (load brief): hang-guard timeouts whose expiry fails a cell scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_T40=$(probe_scaled 40)
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 DISPATCHER="$REPO/dhx-plugin/plugins/dhx/hooks/session-start.sh"
@@ -164,7 +168,7 @@ STDIN='{"session_id":"probe-byte-identity","transcript_path":"/tmp/probe-home/t.
 run() {
   local extra=()
   [ -n "${3:-}" ] && extra=(--ro-bind "$3" "$LIVE_DHX/dhx-watch-digest.sh")
-  printf '%s' "$STDIN" | timeout 40 "${BW[@]}" \
+  printf '%s' "$STDIN" | timeout "$_T40" "${BW[@]}" \
     --ro-bind "$REPO/dhx" "$LIVE_DHX" --ro-bind "$REPO/scripts" "$LIVE_SCRIPTS" "${extra[@]}" \
     --ro-bind "$T/watch" /tmp/probe-watch --ro-bind "$T/shim" /tmp/probe-shim \
     --dir /tmp/probe-home --dir /tmp/probe-work --dir /tmp/probe-cache --chdir /tmp/probe-work \

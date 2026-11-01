@@ -215,7 +215,8 @@
 # BOUNDARY: an unknown word whose known
 # text is empty or does not start with `-` (a ref from `$(git branch --show-current)`,
 # `HEAD:$(…)`, a message) and an unknown `--name=…` word
-# (`--force-with-lease=main:$(git rev-parse origin/main)`) never block. RESIDUALS
+# (`--force-with-lease=main:$(git rev-parse origin/main)`) never block, except in the reset arm
+# (RESET: EVERY UNKNOWN ARGUMENT below). RESIDUALS
 # (stated): a whole-word substitution whose OUTPUT is `--force` or `+main`; an unquoted
 # substitution whose output word-splits into a flag; a subcommand built at run time.
 # Word 0 is listed too since 2026-10-11 (the extractor's judgeHead option): see COMMAND WORD.
@@ -229,6 +230,32 @@
 # own value included (`--repo $F` can split into a value and a flag). `_written_word`; so
 # `F=--soft; read F <<< --hard; git reset $F` blocks. The other arms do not (a stated residual):
 # clean / checkout / switch / add still read only the unknown OPTION test above.
+# RESET: EVERY UNKNOWN ARGUMENT — 2026-10-14 (hooks docs/decisions.md 2026-10-14, "Brief 1's
+# follow-ups ruled", item 1, option (b)). The reset arm judges EVERY unknown word before `--` /
+# `--end-of-options` a possible `--hard`, whatever its known text: `_unknown_word`. That covers a
+# name only a `source` reached (`F=--soft; source ./env.sh; git reset $F` blocks on its `+` form),
+# a copy the extractor keeps as text (`X=--hard; F=$X; git reset $F`, `eval "F=\$X"`) and a
+# substitution, which arrives as an EMPTY unknown word (`git reset "$(echo --hard)"`): empty text
+# is judged, never read as "nothing dangerous". Accepted cost (2 refusals / 60 days): a revision
+# computed at run time (`git reset --soft "$PARENT"`, `git reset "HEAD~$N"`), and a path or any
+# other value before `--` (`git reset HEAD "$FILE"`, `--pathspec-from-file "$F"`; 0 in 60 days). The
+# reason names both ways out: `git reset HEAD -- "$FILE"`, and `git reset --end-of-options "$REV"`,
+# after which words stay unjudged (git 2.54 refuses a `--hard` there: "option '--hard' must come
+# before non-option arguments", rc 128, nothing reset). PATH FORM (operator, 2026-10-31): an unknown
+# word is not judged when a literal `--` is followed by a known, non-empty word — git dies on any
+# mode with a pathspec ("Cannot do hard reset with paths.", builtin/reset.c; git 2.55), so
+# `git reset "$C" -- a.txt` runs as the path form it reads as. An unknown or empty word after `--`,
+# a word holding a pattern character (`*`, `?`, `[`, `(` — under nullglob an unmatched glob is
+# removed, leaving a bare `--`; close review 2026-11-01), a bare `--`, and `--end-of-options` (its
+# next word may be a revision) earn nothing; the UNKNOWN
+# OPTION and WRITTEN WORDS refusals above keep their own scope. In a shared main checkout the WHOLE-TREE
+# MOVES rule judges a refused reset first and its reason wins. The push arm keeps "narrow, no source".
+# Out of reach (stated): `echo --hard | xargs git reset` (no `@` mark;
+# .planning/backlog/2026-10-14-git-guard-xargs-fed-reset-argument-not-judged.md); an unknown word in
+# an inline alias VALUE (`git -c "alias.r=reset $F" r` — the mark stays on the `-c` word;
+# 2026-10-13-git-guard-inline-alias-value-unknown-words); brace expansion (`--{soft,hard}`;
+# 2026-10-12-extractor-brace-glob-tilde-expansion-not-modelled); a default the extractor fills
+# (`${F:-HEAD}` reads as HEAD); bodies nested past the extractor's depth limit; the legacy splitter.
 #
 # COMMAND WORD — 2026-10-11 (hooks docs/decisions.md 2026-10-11; operator rulings F1/F3/F4).
 # Until then only a literal `git` word 0 reached an arm, so `/usr/bin/git reset --hard`,
@@ -1097,6 +1124,13 @@ _unknown_option() {
 # `"prefix$F"`). WRITTEN WORDS. The push and reset arms only.
 _written_word() {
   [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",~$1,"* ]]
+}
+
+# _unknown_word <index> — true when the extractor listed word <index> as completed at run time,
+# whatever its known text (empty for a substitution). RESET: EVERY UNKNOWN ARGUMENT. The reset
+# arm only.
+_unknown_word() {
+  [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",$1,"* ]]
 }
 
 # ── RECOVERY NET (2026-10-20; see the header) ─────────────────────────────────────────────
@@ -1989,7 +2023,7 @@ inspect_segment() {
     reset)
       # ── RESET one-truth-table arm (D-06 fail-closed, block-ALL-redirected) ─
       # Walk args (stop flag-interpretation at `--`) for a whole-token --hard.
-      local has_hard=0 seen_ddash=0 unknown_tok="" written_tok=""
+      local has_hard=0 seen_ddash=0 unknown_tok="" written_tok="" any_unknown=0 any_tok="" ddash_path=0
       local j=$i
       while [[ $j -lt ${#tokens[@]} ]]; do
         local t="${tokens[$j]}"
@@ -2004,8 +2038,21 @@ inspect_segment() {
           [[ -n "$written_tok" ]] || written_tok="$t"
           j=$((j + 1)); continue
         fi
+        # Any other word completed at run time may be --hard too, empty text included (RESET:
+        # EVERY UNKNOWN ARGUMENT); consumed the same way.
+        if [[ $seen_ddash -eq 0 ]] && _unknown_word "$j"; then
+          [[ $any_unknown -eq 1 ]] || { any_unknown=1; any_tok="$t"; }
+          j=$((j + 1)); continue
+        fi
         if [[ $seen_ddash -eq 0 && ( "$t" == "--" || "$t" == "--end-of-options" ) ]]; then
-          seen_ddash=1; j=$((j + 1)); continue
+          seen_ddash=1; [[ "$t" == "--" ]] && seen_ddash=2; j=$((j + 1)); continue
+        fi
+        # A known, non-empty word after a literal `--` is a pathspec git keeps (RESET: EVERY UNKNOWN
+        # ARGUMENT, path form). Not after `--end-of-options`: the next word there may be a revision.
+        # Not a word holding a pattern character: under nullglob an unmatched glob is removed, and
+        # `git reset --hard --` runs (close review 2026-11-01).
+        if [[ $seen_ddash -eq 2 && -n "$t" && "$t" != *[\*\?\[\(]* ]] && ! _unknown_word "$j" && ! _written_word "$j"; then
+          ddash_path=1
         fi
         # git accepts any unambiguous prefix: --h, --ha, --har (2026-10-07 review).
         if [[ $seen_ddash -eq 0 && "$t" =~ ^--h(a(r(d)?)?)?$ ]]; then
@@ -2020,6 +2067,17 @@ inspect_segment() {
       fi
       if [[ $has_hard -eq 0 && -n "$written_tok" ]]; then
         BLOCK_REASON="reset argument '$written_tok' reads a variable a read / printf -v / other runtime write may have set, so it may be --hard; write the flag literally"
+        return 1
+      fi
+      if [[ $has_hard -eq 0 && $any_unknown -eq 1 && $ddash_path -eq 0 ]]; then
+        # In a shared main checkout the whole-tree move rule declines it first, with the hint that
+        # works there (an --end-of-options revision is a whole-tree move too).
+        _tm_judge reset "$i" || return 1
+        # A `!` alias argument carries the alias runner's placeholder, and its reason keeps one line.
+        any_tok="${any_tok//\$__dhx_alias_arg/}"
+        any_tok="${any_tok//$'\n'/ }"
+        [[ -n "$any_tok" ]] && any_tok="'$any_tok'" || any_tok="(a \$( ) / backtick substitution's output)"
+        BLOCK_REASON="reset argument $any_tok is completed at run time, so it may be --hard; write the flag literally, put a path after -- (git reset HEAD -- \"\$FILE\"), or pass a revision computed at run time after --end-of-options: git reset --end-of-options \"\$REV\""
         return 1
       fi
       # Not --hard: a reset to anything but HEAD in a shared main checkout (WHOLE-TREE MOVES).

@@ -8,16 +8,26 @@
 # through ~/.local/share/dhx-guards/current/<rel>, so a saved-but-uncommitted edit — or a
 # half-saved one — reaches no session. Operator ruling B, 2026-10-09 (docs/decisions.md row).
 #
+# VALIDATED ACTIVATION (2026-10-31, commit-tier step 4; rulings in reports/2026-10-31-validated-activation/).
+# `main` means RECORDED and `current` means VALIDATED: the trigger only records main; a systemd --user
+# worker runs the hermetic probe tier on exactly that commit (scripts/sealed-run.sh + scripts/tier-run.sh,
+# judged by the validated copy's runner) and activates it only on a complete green run, through the
+# smoke probe below and a swap under a short lock. Nothing unvalidated goes live.
+#
 # USAGE
-#   deploy [<rev>]      deploy <rev> (default main). Silent on success. A rev whose hook trees match
-#                       current is a no-op. Clears a rollback pin. Exit 1 = the candidate failed its
-#                       probe or could not be built; current is untouched and the reason is on stderr.
-#   deploy --auto       what the reference-transaction trigger runs: deploy main's tip as it is when
-#                       the lock is acquired (back-to-back commits coalesce), skipped while pinned.
-#   check [--quiet]     report deployed sha vs main, link targets, tree integrity, pin, last failure,
-#                       trigger. Exit 0 healthy, 1 any fault. --quiet prints faults only.
-#   rollback <sha>      point current at <sha> (extracted + probed first if absent) and PIN it: the
-#                       trigger stops deploying until an explicit `deploy`.
+#   record              what the trigger runs: write main's tip as the desired revision, start the worker.
+#   worker              the drain loop the service runs: validate the newest recorded revision (an
+#                       operator nomination first), activate green ones, back off and retry a red made
+#                       only of timeouts / confirmed earlyoom kills, stop on anything else.
+#   deploy [<rev>]      operator verb: clear a rollback pin; a revision already validated green goes live
+#                       at once, anything else is queued for the worker. `deploy --auto` = record.
+#   nominate <rev>      validate this main revision before the newest one (an urgent fix behind a red).
+#   retry [<rev>]       another complete attempt for a blocked revision (default main).
+#   check [--quiet]     validated vs recorded, verdict, worker progress, links, trigger, unit. Exit 0
+#                       healthy, 1 any fault. --quiet prints faults only.
+#   rollback <sha>      point current at a revision that has been live before (or validated) and PIN it;
+#                       never waits on a tier. The worker keeps validating but activates nothing until
+#                       an explicit `deploy`.
 #   cutover             repoint every ~/.claude/hooks link that resolves into this repo's dhx/ or
 #                       dhx-plugin/plugins/dhx/hooks/ at current, one atomic rename at a time, after
 #                       recording each prior target in cutover.tsv. Refuses unless check is clean.
@@ -25,14 +35,19 @@
 #                       recorded pre-cutover target (else <repo>/<rel>), atomically, one at a time.
 #   install-trigger     link <git-common-dir>/hooks/reference-transaction to the deployed trigger.
 #   uninstall-trigger   remove that link (only if it is ours).
+#   install-worker      write and enable the systemd --user units dhx-guards-validate.{service,timer}.
+#   uninstall-worker    disable and remove them.
 #   link <file>         link ~/.claude/hooks/<basename> for a NEW hook: through current once cut
-#                       over (the hook must be committed and deployed), else into the repo.
+#                       over (the hook must be committed and VALIDATED), else into the repo.
 #   unlink <file>       the inverse, for a RETIRED hook: remove ~/.claude/hooks/<basename> and its
 #                       cutover.tsv row. Refuses while <file> is still in current (else the repo),
 #                       and a link that is not <that root>/<file>. Safe to re-run.
 #   probe <dir>         run the pre-swap probe against any extracted tree; prints the verdict.
 #   Options: --repo <dir> (default: the stamp's repo for a deployed copy, else this checkout's
-#   primary). Env: DHX_GUARDS_HOME (state root), DHX_DEPLOY_PROBE_JOBS (parallel runs, default 6),
+#   primary). Env: DHX_GUARDS_HOME (state root), DHX_WORKER_STATE (attempt logs, default
+#   ~/.local/state/dhx-guards-worker), DHX_WORKER_JOBS (probes at a time, default 8),
+#   DHX_WORKER_ENV_RETRIES (default 3), DHX_WORKER_BACKOFF_S (default 300), DHX_WORKER_TIER_CMD and
+#   DHX_WORKER_NO_SYSTEMD=1 (test seams), DHX_DEPLOY_PROBE_JOBS (smoke-probe parallel runs, default 6),
 #   DHX_DEPLOY_KEEP (trees kept besides current and the pin, default 8), DHX_DEPLOY_PROBE_KEEP=1 (keep
 #   the probe fixture and every run's output for diagnosis).
 #
@@ -412,6 +427,364 @@ probe_cleanup() {
 }
 
 # --- subcommands --------------------------------------------------------------------------------
+# --- validated activation (2026-10-31, commit-tier step 4) ----------------------------------------
+# `main` means RECORDED, `current` means VALIDATED. The reference-transaction trigger runs `record`
+# (milliseconds: write the desired revision, start the worker). The worker — a systemd --user oneshot,
+# outside every session's cgroup — runs the hermetic probe tier on exactly that commit inside
+# scripts/sealed-run.sh, judged by the VALIDATED copy's runner, and activates only a complete green run
+# (smoke probe, then a swap under the short swap lock). Operator rulings F1-F7:
+# reports/2026-10-31-validated-activation/README.md. State files: scripts/lib/dhx-delivery.sh header.
+WSTATE="${DHX_WORKER_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/dhx-guards-worker}"
+WORKER_JOBS="${DHX_WORKER_JOBS:-8}"
+WORKER_ENV_RETRIES="${DHX_WORKER_ENV_RETRIES:-3}"       # complete re-runs after an env-only red
+WORKER_BACKOFF_S="${DHX_WORKER_BACKOFF_S:-300}"
+# Test seam: the command one attempt runs, in place of the sealed tier. It is run as
+#   bash -c "$DHX_WORKER_TIER_CMD" _ <repo> <sha> <attempt-dir> <progress-file>
+# and must leave <attempt-dir>/verdict (green|env|blocked) and <attempt-dir>/results.tsv.
+WORKER_TIER_CMD="${DHX_WORKER_TIER_CMD:-}"
+case "$WORKER_JOBS" in ''|*[!0-9]*|0) WORKER_JOBS=8 ;; esac
+case "$WORKER_ENV_RETRIES" in ''|*[!0-9]*) WORKER_ENV_RETRIES=3 ;; esac
+case "$WORKER_BACKOFF_S" in ''|*[!0-9]*) WORKER_BACKOFF_S=300 ;; esac
+
+epoch() { date +%s; }
+# kv_write FILE k=v... — atomic replace (temp + rename), so a reader never sees half a file.
+kv_write() { local f="$1" t; shift; t="$f.tmp.$$"; printf '%s\n' "$@" > "$t" && mv -f "$t" "$f"; }
+verdict_get() { dd_kv "$DD_HOME/verdicts/$1" "$2" 2>/dev/null || true; }
+drop() { [[ -e "${1:?}" ]] && unlink "$1" 2>/dev/null; return 0; }   # remove one known state file
+
+# wstate <phase> [candidate] [attempt] [progress] — the worker's progress record (ruling F7).
+WS_STARTED=""
+wstate() {
+  [[ -n "$WS_STARTED" ]] || WS_STARTED=$(epoch)
+  kv_write "$DD_HOME/worker.state" "phase=$1" "candidate=${2:-}" "attempt=${3:-}" "progress=${4:-0}" \
+    "updated_at=$(epoch)" "started_at=$WS_STARTED" "pid=$$"
+}
+
+is_ancestor() { git -C "$REPO" merge-base --is-ancestor "$1" "$2" 2>/dev/null; }
+
+start_worker() {  # start the service without waiting; a missing unit is logged, never fatal
+  # Test seam: DHX_WORKER_NO_SYSTEMD=1 starts the worker detached itself, as the service would.
+  if [[ "${DHX_WORKER_NO_SYSTEMD:-0}" == 1 ]]; then
+    setsid -f bash "$SELF" worker --repo "$REPO" </dev/null >>"$DD_HOME/deploy.log" 2>&1
+    return 0
+  fi
+  if systemctl --user start --no-block "$DD_WORKER_UNIT.service" >/dev/null 2>&1; then return 0; fi
+  log "worker not started ($DD_WORKER_UNIT.service missing? run: bash $SELF install-worker)"
+  return 1
+}
+
+# record — what the trigger runs on every move of main. Fast and never fails the ref update.
+NO_START=""
+cmd_record() {
+  local sha now prev cur pend
+  while (( $# )); do
+    case "$1" in --repo) REPO_OPT="${2:?}"; shift ;; --no-start) NO_START=1 ;; *) die "record: unknown argument $1" ;; esac
+    shift
+  done
+  resolve_repo
+  mkdir -p "$DD_HOME/verdicts" || exit 3
+  sha=$(git -C "$REPO" rev-parse --verify -q 'refs/heads/main^{commit}') || die "record: no main in $REPO"
+  now=$(epoch)
+  prev=$(dd_kv "$DD_HOME/desired" sha 2>/dev/null || true)
+  if [[ "$prev" == "$sha" ]]; then [[ -n "$NO_START" ]] || start_worker || true; return 0; fi
+  cur=$(readlink "$DD_HOME/current" 2>/dev/null || true)
+  pend=$(dd_kv "$DD_HOME/desired" pending_since 2>/dev/null || true)
+  # The oldest unactivated change sets the clock; a newer record never resets it (ruling F7).
+  if [[ -z "$prev" || "$prev" == "$cur" || ! "$pend" =~ ^[0-9]+$ ]]; then pend=$now; fi
+  kv_write "$DD_HOME/desired" "sha=$sha" "recorded_at=$now" "pending_since=$pend"
+  printf '%s\t%s\n' "$now" "$sha" >> "$DD_HOME/records.log"
+  log "record sha=$sha pending_since=$pend"
+  [[ -n "$NO_START" ]] || start_worker || true
+  return 0
+}
+
+# Pick what to validate next: an un-judged nomination first (ruling F3), else the newest recorded.
+pick_candidate() {
+  local n st cur
+  n=$(dd_kv "$DD_HOME/nominated" sha 2>/dev/null || true)
+  if [[ -n "$n" ]]; then
+    st=$(verdict_get "$n" status)
+    cur=$(readlink "$DD_HOME/current" 2>/dev/null || true)
+    if [[ "$(verdict_get "$n" retry)" != 1 ]] && { [[ "$st" == blocked ]] || { [[ "$st" == green ]] && [[ "$cur" == "$n" ]]; }; }; then
+      drop "$DD_HOME/nominated"; n=""
+    fi
+    [[ -n "$n" ]] && { echo "$n"; return 0; }
+  fi
+  dd_kv "$DD_HOME/desired" sha 2>/dev/null
+}
+
+# attempt <sha> — one complete tier run; writes the verdict. Never activates.
+attempt() {
+  local sha="$1" id dir prog n rc v kinds reds attempts=0 st next=""
+  id="$(date -u +%Y%m%dT%H%M%SZ)-${sha:0:12}"
+  dir="$WSTATE/attempts/$id"; prog="$dir/progress"
+  mkdir -p "$dir" || { log "attempt: cannot create $dir"; return 1; }
+  attempts=$(verdict_get "$sha" attempts); [[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
+  attempts=$((attempts + 1))
+  kv_write "$DD_HOME/verdicts/$sha" "status=running" "attempts=$attempts" "last_attempt=$id" "at=$(now)"
+  : > "$prog"
+  wstate running "$sha" "$id" 0
+  # Heartbeat: the progress counter (one line per finished probe) reaches worker.state every 15 s.
+  # fd 8 (the worker lock) closed: an orphaned sleep must never hold the lock past the worker.
+  ( exec 8>&-; while kill -0 $$ 2>/dev/null; do sleep 15; n=$(wc -l < "$prog" 2>/dev/null || echo 0); wstate running "$sha" "$id" "$n"; done ) &
+  local hb=$!
+  log "attempt start sha=$sha id=$id n=$attempts"
+  if [[ -n "$WORKER_TIER_CMD" ]]; then
+    bash -c "$WORKER_TIER_CMD" _ "$REPO" "$sha" "$dir" "$prog" > "$dir/run.log" 2>&1; rc=$?
+  else
+    # The VALIDATED copy judges (run-probes.sh RUN_PROBES_REPO; F1's base-snapshot rule for the worker):
+    # copied out first, because inside the jail the delivery folder shows the candidate.
+    if ! { mkdir -p "$dir/runner" && cp "$SELF_ROOT/scripts/run-probes.sh" "$SELF_ROOT/scripts/tier-run.sh" "$dir/runner/"; }; then
+      kill "$hb" 2>/dev/null; log "attempt: cannot copy the validated runner"; return 1
+    fi
+    bash "$SELF_ROOT/scripts/sealed-run.sh" --primary "$REPO" --commit "$sha" -- \
+      bash "$dir/runner/tier-run.sh" --repo "$REPO" --runner "$dir/runner/run-probes.sh" --out "$dir" \
+        --jobs "$WORKER_JOBS" --progress "$prog" > "$dir/run.log" 2>&1
+    rc=$?
+  fi
+  kill "$hb" 2>/dev/null; wait "$hb" 2>/dev/null
+  v=$(cat "$dir/verdict" 2>/dev/null || true)
+  case "$v" in green|env|blocked) ;; *) v=blocked; printf 'runner-error\t(no verdict: rc %s)\t%s\n' "$rc" "$rc" >> "$dir/results.tsv" ;; esac
+  kinds=$(awk -F'\t' '$2 != "pass" && $2 != "skip" { print $2 }' "$dir/results.tsv" 2>/dev/null | sort | uniq -c | awk '{ printf "%s%s:%s", (NR>1?",":""), $2, $1 }')
+  reds=$(awk -F'\t' '$2 != "pass" && $2 != "skip" { printf "%s%s", (n++?" ":""), $1 }' "$dir/results.tsv" 2>/dev/null)
+  st=$v
+  if [[ "$v" == env ]]; then
+    if (( attempts > WORKER_ENV_RETRIES )); then st=blocked
+    else next=$(( $(epoch) + WORKER_BACKOFF_S )); fi
+  fi
+  kv_write "$DD_HOME/verdicts/$sha" "status=$st" "attempts=$attempts" "last_attempt=$id" "at=$(now)" \
+    "result=$v" "kinds=${kinds:-none}" "reds=${reds:-}" "next_try_at=$next"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$v" "${kinds:-none}" "${reds:-}" >> "$WSTATE/history.tsv"
+  log "attempt done sha=$sha id=$id result=$v status=$st kinds=${kinds:-none}"
+  return 0
+}
+
+# activate <sha> <generation-at-start> — smoke probe, then swap under the short swap lock.
+activate() {
+  local sha="$1" gen0="$2" key built=0 plog prev gen cur
+  key=$(dd_content_key "$REPO" "$sha")
+  [[ -n "$key" ]] || { log "activate: cannot read the hook trees of $sha"; return 1; }
+  if ! tree_ok "$DD_HOME/$sha"; then
+    replace_tree "$sha" "$key" || { record_failure "$sha" "$key" "extract failed"; log "FAIL extract sha=$sha"; return 1; }
+    built=1
+  fi
+  mkdir -p "$DD_HOME/probe-logs"; plog="$DD_HOME/probe-logs/$sha.log"
+  if ! probe_tree "$DD_HOME/$sha" "$plog"; then
+    record_failure "$sha" "$key" "pre-swap smoke probe failed (log $plog)"
+    (( built )) && make_writable_and_remove "$DD_HOME/$sha"
+    log "FAIL smoke sha=$sha current=$(readlink "$DD_HOME/current" 2>/dev/null || echo none)"
+    return 1
+  fi
+  take_lock 60
+  cur=$(readlink "$DD_HOME/current" 2>/dev/null || true)
+  gen=$(cat "$DD_HOME/generation" 2>/dev/null || echo 0)
+  # Fences (pre-steer correction): a rollback pin holds, and a swap that happened since this attempt
+  # began wins unless this revision descends from what it installed.
+  if [[ -f "$DD_HOME/pin" ]]; then flock -u 9; log "validated sha=$sha held: rollback pin"; return 0; fi
+  if [[ "$gen" != "$gen0" ]] && [[ -n "$cur" ]] && ! is_ancestor "$cur" "$sha"; then
+    flock -u 9; log "validated sha=$sha not activated: current moved to $cur since the attempt began"; return 0
+  fi
+  prev=${cur:-none}
+  swap_current "$sha" || { flock -u 9; record_failure "$sha" "$key" "swap failed"; log "FAIL swap sha=$sha"; return 1; }
+  echo $(( gen + 1 )) > "$DD_HOME/generation"
+  printf '%s\t%s\tvalidated\n' "$(epoch)" "$sha" >> "$DD_HOME/activated.log"
+  drop "$DD_HOME/last-failure"
+  flock -u 9
+  log "activated sha=$sha key=$key prev=$prev"
+  settle_pending "$sha"
+  post_swap_report
+  prune
+  return 0
+}
+
+# settle_pending <activated sha> — move pending_since to the oldest record the live copy does not carry.
+settle_pending() {
+  local x="$1" want ep s oldest="" n
+  want=$(dd_kv "$DD_HOME/desired" sha 2>/dev/null || true)
+  [[ -n "$want" ]] || return 0
+  if [[ "$want" != "$x" ]]; then
+    while IFS= read -r ep; do
+      dd_split_tab "$ep"; ep=${DD_F[0]} s=${DD_F[1]:-}
+      [[ -n "$s" ]] || continue
+      is_ancestor "$s" "$x" && continue
+      oldest=$ep; break
+    done < <(tail -n 500 "$DD_HOME/records.log" 2>/dev/null)
+  fi
+  kv_write "$DD_HOME/desired" "sha=$want" "recorded_at=$(dd_kv "$DD_HOME/desired" recorded_at)" "pending_since=$oldest"
+  n=$(wc -l < "$DD_HOME/records.log" 2>/dev/null || echo 0)
+  if (( n > 2000 )); then tail -n 1000 "$DD_HOME/records.log" > "$DD_HOME/.records.$$" && mv -f "$DD_HOME/.records.$$" "$DD_HOME/records.log"; fi
+  return 0
+}
+
+# post_swap_report — the hook-presence check moved after the swap (round finding #4): an installation
+# report on the swapped `current`, never a gate (a hook added by this revision is PEND until `link`).
+post_swap_report() {
+  local out rc
+  [[ -f "$DD_HOME/current/scripts/verify-hooks.sh" ]] || return 0
+  out=$(DHX_GUARDS_HOME="$DD_HOME" timeout 60 bash "$DD_HOME/current/scripts/verify-hooks.sh" 2>&1); rc=$?
+  { printf 'sha=%s\nat=%s\nrc=%s\n' "$(readlink "$DD_HOME/current")" "$(now)" "$rc"; printf '%s\n' "$out" | tail -n 20 | sed 's/^/| /'; } \
+    > "$DD_HOME/.post-swap.$$" && mv -f "$DD_HOME/.post-swap.$$" "$DD_HOME/post-swap"
+  log "post-swap verify-hooks rc=$rc"
+}
+
+# worker — drain until nothing is left to do. One at a time (.worker.lock); systemd starts it.
+cmd_worker() {
+  local loops=0 cand st gen0 cur nt
+  while (( $# )); do
+    case "$1" in --repo) REPO_OPT="${2:?}"; shift ;; *) die "worker: unknown argument $1" ;; esac
+    shift
+  done
+  resolve_repo
+  mkdir -p "$DD_HOME/verdicts" "$WSTATE/attempts" || exit 3
+  exec 8>>"$DD_HOME/.worker.lock"
+  # A second worker WAITS for the first instead of exiting: a record that lands while one is draining
+  # is then never lost (it runs after and finds the newest revision, or nothing). Under systemd the
+  # unit is single-instance; the remaining window — a start merged into an instance already exiting —
+  # is narrowed by the re-check below and bounded by the timer backstop (2 min).
+  if ! flock -n 8; then
+    echo "$TAG: another worker is running; waiting for it"
+    flock -w 10800 8 || { echo "$TAG: gave up waiting for the running worker"; return 0; }
+  fi
+  local seen=""
+  while :; do
+  while (( loops++ < 50 )); do
+    cand=$(pick_candidate) || cand=""
+    seen=$(dd_kv "$DD_HOME/desired" sha 2>/dev/null || true)
+    [[ -n "$cand" ]] || { wstate idle; break; }
+    git -C "$REPO" cat-file -e "$cand^{commit}" 2>/dev/null || { log "worker: $cand is not a commit in $REPO"; wstate idle; break; }
+    cur=$(readlink "$DD_HOME/current" 2>/dev/null || true)
+    st=$(verdict_get "$cand" status)
+    [[ "$(verdict_get "$cand" retry)" == 1 ]] && st=retry
+    case "$st" in
+      green)
+        if [[ "$cand" == "$cur" ]]; then drop "$DD_HOME/nominated"; wstate idle "$cand"; break; fi
+        if [[ -f "$DD_HOME/pin" ]]; then wstate pinned "$cand"; break; fi
+        if [[ -n "$cur" ]] && ! is_ancestor "$cur" "$cand"; then
+          log "worker: $cand is green but does not descend from current $cur; not activated"; wstate idle "$cand"; break
+        fi
+        wstate activating "$cand"
+        activate "$cand" "$(cat "$DD_HOME/generation" 2>/dev/null || echo 0)" || { wstate failed "$cand"; break; }
+        [[ "$(readlink "$DD_HOME/current" 2>/dev/null)" == "$cand" ]] || { wstate idle "$cand"; break; }
+        continue ;;
+      blocked) wstate blocked "$cand"; break ;;
+      env)
+        nt=$(verdict_get "$cand" next_try_at)
+        if [[ "$nt" =~ ^[0-9]+$ ]] && (( $(epoch) < nt )); then wstate backoff "$cand"; break; fi ;;
+    esac
+    gen0=$(cat "$DD_HOME/generation" 2>/dev/null || echo 0)
+    attempt "$cand" || { wstate failed "$cand"; break; }
+    # Finish useful work (pre-steer correction): a green attempt activates even if main moved meanwhile,
+    # provided it descends from current; the next loop then picks the newest record.
+    if [[ "$(verdict_get "$cand" status)" == green ]]; then
+      cur=$(readlink "$DD_HOME/current" 2>/dev/null || true)
+      if [[ ! -f "$DD_HOME/pin" ]] && [[ "$cand" != "$cur" ]] && { [[ -z "$cur" ]] || is_ancestor "$cur" "$cand"; }; then
+        wstate activating "$cand"
+        activate "$cand" "$gen0" || { wstate failed "$cand"; break; }
+      fi
+      [[ "$(dd_kv "$DD_HOME/nominated" sha 2>/dev/null)" == "$cand" ]] && drop "$DD_HOME/nominated"
+    fi
+  done
+  flock -u 8
+  # Lost-wake-up narrowing: a record that landed after the last pick is drained now, not at the timer.
+  [[ "$(dd_kv "$DD_HOME/desired" sha 2>/dev/null || true)" != "$seen" ]] && (( loops < 50 )) && flock -n 8 || break
+  done
+  return 0
+}
+
+# nominate <rev> — operator priority request (ruling F3): validate this recorded main revision first.
+cmd_nominate() {
+  local want="" sha cur
+  while (( $# )); do
+    case "$1" in --repo) REPO_OPT="${2:?}"; shift ;; -*) die "nominate: unknown option $1" ;; *) want="$1" ;; esac
+    shift
+  done
+  [[ -n "$want" ]] || die "nominate: name the revision (a commit on main)"
+  resolve_repo
+  sha=$(git -C "$REPO" rev-parse --verify -q "$want^{commit}") || die "nominate: no commit '$want'"
+  is_ancestor "$sha" refs/heads/main || die "nominate: $sha is not on main (only recorded revisions are validated)"
+  cur=$(readlink "$DD_HOME/current" 2>/dev/null || true)
+  if [[ -n "$cur" ]] && ! is_ancestor "$cur" "$sha"; then die "nominate: $sha does not descend from current ${cur:0:12}; to go back, use rollback"; fi
+  mkdir -p "$DD_HOME/verdicts"
+  kv_write "$DD_HOME/nominated" "sha=$sha" "at=$(now)"
+  log "nominate sha=$sha"
+  echo "$TAG: ${sha:0:12} nominated — the worker validates it next (same full tier and smoke probe; nothing goes live unvalidated)"
+  start_worker || true
+}
+
+# retry [<rev>] — an operator asks for another complete attempt of a blocked revision (ruling F2).
+cmd_retry() {
+  local want="" sha
+  while (( $# )); do
+    case "$1" in --repo) REPO_OPT="${2:?}"; shift ;; -*) die "retry: unknown option $1" ;; *) want="$1" ;; esac
+    shift
+  done
+  [[ -n "$want" ]] || want=refs/heads/main
+  resolve_repo
+  sha=$(git -C "$REPO" rev-parse --verify -q "$want^{commit}") || die "retry: no commit '$want'"
+  [[ -f "$DD_HOME/verdicts/$sha" ]] || die "retry: ${sha:0:12} has no verdict to retry"
+  kv_write "$DD_HOME/verdicts/$sha" "status=retry" "attempts=0" "at=$(now)" "retry=1" \
+    "kinds=$(verdict_get "$sha" kinds)" "reds=$(verdict_get "$sha" reds)"
+  log "retry sha=$sha (operator)"
+  echo "$TAG: ${sha:0:12} queued for another complete attempt"
+  start_worker || true
+}
+
+# install-worker / uninstall-worker — the systemd --user units (no root). The service runs the
+# deployed copy's deployer, so the worker's own code is the validated revision.
+cmd_install_worker() {
+  while (( $# )); do
+    case "$1" in --repo) REPO_OPT="${2:?}"; shift ;; *) die "install-worker: unknown argument $1" ;; esac
+    shift
+  done
+  resolve_repo
+  local d="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" exe="$DD_HOME/current/scripts/deploy-dhx-hooks.sh"
+  [[ -f "$exe" ]] || die "install-worker: $exe is not there — deploy first"
+  mkdir -p "$d" || die "install-worker: cannot create $d"
+  cat > "$d/$DD_WORKER_UNIT.service.tmp" <<UNIT
+[Unit]
+Description=dhx hooks validation worker (validated activation: probe tier on recorded main, activate only green)
+Documentation=file://$REPO/reports/2026-10-31-validated-activation/README.md
+
+[Service]
+Type=oneshot
+Environment=DHX_GUARDS_HOME=$DD_HOME
+ExecStart=/usr/bin/env bash $exe worker --repo $REPO
+Nice=5
+TimeoutStartSec=3h
+UNIT
+  cat > "$d/$DD_WORKER_UNIT.timer.tmp" <<UNIT
+[Unit]
+Description=dhx hooks validation worker backstop (a record that lands as a run exits is picked up here)
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+Unit=$DD_WORKER_UNIT.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+  mv -f "$d/$DD_WORKER_UNIT.service.tmp" "$d/$DD_WORKER_UNIT.service" && mv -f "$d/$DD_WORKER_UNIT.timer.tmp" "$d/$DD_WORKER_UNIT.timer" \
+    || die "install-worker: cannot write the units"
+  systemctl --user daemon-reload && systemctl --user enable --now "$DD_WORKER_UNIT.timer" >/dev/null 2>&1 \
+    || die "install-worker: systemctl --user could not enable $DD_WORKER_UNIT.timer"
+  log "install-worker $d"
+  echo "$TAG: worker installed: $d/$DD_WORKER_UNIT.{service,timer} (timer enabled)"
+}
+
+cmd_uninstall_worker() {
+  local d="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  systemctl --user disable --now "$DD_WORKER_UNIT.timer" >/dev/null 2>&1 || true
+  drop "$d/$DD_WORKER_UNIT.service"; drop "$d/$DD_WORKER_UNIT.timer"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  log "uninstall-worker"
+  echo "$TAG: worker removed"
+}
+
+# deploy [<rev>] — the operator verb. Clears a rollback pin; a revision already validated green is
+# activated at once; anything else is recorded (and nominated, if not main's tip) for the worker.
+# Nothing unvalidated goes live (ruling F3). `deploy --auto` is the pre-2026-10-31 trigger's spelling
+# and means `record`.
 cmd_deploy() {
   local auto=0 rev=""
   while (( $# )); do
@@ -424,56 +797,35 @@ cmd_deploy() {
     shift
   done
   (( auto )) && [[ -n "$rev" ]] && die "deploy: --auto deploys main's tip; it takes no <rev>"
+  if (( auto )); then cmd_record; return $?; fi
   resolve_repo
-  take_lock 900
-  if (( auto )) && [[ -f "$DD_HOME/pin" ]]; then
-    log "skip pinned=$(sed -n 's/^sha=//p' "$DD_HOME/pin") main=$(git -C "$REPO" rev-parse --short refs/heads/main)"
-    return 0
-  fi
   [[ -n "$rev" ]] || rev=refs/heads/main
-  local sha key cur_key
+  local sha cur
   sha=$(git -C "$REPO" rev-parse --verify -q "$rev^{commit}") || die "deploy: no commit '$rev' in $REPO"
-  key=$(dd_content_key "$REPO" "$sha")
-  [[ -n "$key" ]] || { echo "$TAG: cannot read the hook trees of $sha" >&2; return 1; }
-  cur_key=$(dd_stamp "$DD_HOME/current" content_key 2>/dev/null || true)
-  if [[ "$key" == "$cur_key" ]] && tree_ok "$DD_HOME/current"; then
-    (( auto )) || rm -f "$DD_HOME/pin"
-    rm -f "$DD_HOME/last-failure"
-    log "noop sha=$sha key=$key (current $(readlink "$DD_HOME/current") carries the same hook trees)"
+  mkdir -p "$DD_HOME/verdicts"
+  cur=$(readlink "$DD_HOME/current" 2>/dev/null || true)
+  if [[ "$sha" == "$cur" ]] && tree_ok "$DD_HOME/current"; then echo "$TAG: ${sha:0:12} is already current"; return 0; fi
+  # Going back is rollback's job (it pins, so the worker does not undo it on its next run).
+  if [[ -n "$cur" ]] && ! is_ancestor "$cur" "$sha"; then
+    die "deploy: ${sha:0:12} does not descend from current ${cur:0:12}; to go back use: bash $SELF rollback ${sha:0:12}"
+  fi
+  if [[ -f "$DD_HOME/pin" ]]; then drop "$DD_HOME/pin"; log "unpin (deploy)"; echo "$TAG: rollback pin cleared"; fi
+  if [[ "$(verdict_get "$sha" status)" == green ]]; then
+    activate "$sha" "$(cat "$DD_HOME/generation" 2>/dev/null || echo 0)" \
+      || { echo "$TAG: ${sha:0:12} validated but its activation failed — see check" >&2; return 1; }
+    if [[ "$(readlink "$DD_HOME/current")" == "$sha" ]]; then echo "$TAG: current -> ${sha:0:12} (validated)"
+    else echo "$TAG: ${sha:0:12} validated but not activated — see deploy.log"; fi
     return 0
   fi
-  # The trigger does not re-probe hook trees that already failed: every later commit that leaves
-  # them alone would pay a failing probe again. An explicit `deploy` retries.
-  if (( auto )) && [[ -f "$DD_HOME/last-failure" ]] \
-     && [[ "$(sed -n 's/^content_key=//p' "$DD_HOME/last-failure")" == "$key" ]]; then
-    log "skip sha=$sha key=$key: these hook trees already failed (see last-failure); retry with: deploy"
-    return 0
-  fi
-  local built=0
-  if ! tree_ok "$DD_HOME/$sha"; then
-    replace_tree "$sha" "$key" || { record_failure "$sha" "$key" "extract failed"; log "FAIL extract sha=$sha"; return 1; }
-    built=1
-  fi
-  mkdir -p "$DD_HOME/probe-logs"
-  local plog="$DD_HOME/probe-logs/$sha.log" prc
-  probe_tree "$DD_HOME/$sha" "$plog"; prc=$?
-  if (( prc != 0 )); then
-    record_failure "$sha" "$key" "pre-swap probe failed (rc $prc, log $plog)"
-    (( built )) && make_writable_and_remove "$DD_HOME/$sha"
-    log "FAIL probe sha=$sha rc=$prc current=$(readlink "$DD_HOME/current" 2>/dev/null || echo none)"
-    echo "$TAG: $sha NOT deployed — current stays $(readlink "$DD_HOME/current" 2>/dev/null || echo '<none>')" >&2
-    return 1
-  fi
-  local prev
-  prev=$(readlink "$DD_HOME/current" 2>/dev/null || echo none)
-  swap_current "$sha" || { record_failure "$sha" "$key" "swap failed"; log "FAIL swap sha=$sha"; return 1; }
-  rm -f "$DD_HOME/last-failure"
-  (( auto )) || rm -f "$DD_HOME/pin"
-  log "deployed sha=$sha key=$key prev=$prev auto=$auto"
-  prune
-  return 0
+  NO_START=1 cmd_record
+  NO_START=""
+  [[ "$sha" != "$(dd_kv "$DD_HOME/desired" sha)" ]] && kv_write "$DD_HOME/nominated" "sha=$sha" "at=$(now)"
+  start_worker || { echo "$TAG: the worker is not installed: bash $SELF install-worker" >&2; return 1; }
+  echo "$TAG: ${sha:0:12} queued for validation (the tier takes ~4-9 min; check shows progress)"
 }
 
+# rollback <sha> — swap at once to a revision that has been live before (validated, or delivered before
+# validated activation existed), and PIN it. Never waits on a tier, never admits an arbitrary commit.
 cmd_rollback() {
   local want=""
   while (( $# )); do
@@ -484,25 +836,35 @@ cmd_rollback() {
     esac
     shift
   done
-  [[ -n "$want" ]] || die "rollback: name the <sha> to restore (check lists current; deploy.log lists earlier ones)"
+  [[ -n "$want" ]] || die "rollback: name the <sha> to restore (check lists the live revision; activated.log lists earlier ones)"
   resolve_repo
-  take_lock 900
-  local sha key prev
+  local sha key prev gen
   if [[ "$want" =~ ^[0-9a-f]{40}$ && -d "$DD_HOME/$want" ]]; then sha="$want"
   else sha=$(git -C "$REPO" rev-parse --verify -q "$want^{commit}") || die "rollback: no commit '$want'"
+  fi
+  local live_before
+  live_before=$(cut -f2 "$DD_HOME/activated.log" 2>/dev/null || true)
+  if ! grep -qxF "$sha" <<<"$live_before" \
+     && ! grep -qE "(deployed|rollback) sha=$sha( |$)" "$DD_HOME/deploy.log" 2>/dev/null \
+     && [[ "$(verdict_get "$sha" status)" != green ]]; then
+    die "rollback: ${sha:0:12} has never been live and is not validated; only those are rollback targets"
   fi
   if ! tree_ok "$DD_HOME/$sha"; then
     key=$(dd_content_key "$REPO" "$sha")
     replace_tree "$sha" "$key" || return 1
     mkdir -p "$DD_HOME/probe-logs"
     probe_tree "$DD_HOME/$sha" "$DD_HOME/probe-logs/$sha.log" \
-      || { make_writable_and_remove "$DD_HOME/$sha"; echo "$TAG: rollback target $sha failed its probe; current unchanged" >&2; return 1; }
+      || { make_writable_and_remove "$DD_HOME/$sha"; echo "$TAG: rollback target $sha failed its smoke probe; current unchanged" >&2; return 1; }
   fi
+  take_lock 60
   prev=$(readlink "$DD_HOME/current" 2>/dev/null || echo none)
-  swap_current "$sha" || return 1
+  swap_current "$sha" || { flock -u 9; return 1; }
+  gen=$(cat "$DD_HOME/generation" 2>/dev/null || echo 0); echo $(( gen + 1 )) > "$DD_HOME/generation"
   printf 'sha=%s\nat=%s\nfrom=%s\n' "$sha" "$(now)" "$prev" > "$DD_HOME/.pin.$$" && mv -f "$DD_HOME/.pin.$$" "$DD_HOME/pin"
+  printf '%s\t%s\trollback\n' "$(epoch)" "$sha" >> "$DD_HOME/activated.log"
+  flock -u 9
   log "rollback sha=$sha prev=$prev (pinned)"
-  echo "$TAG: current -> $sha (was $prev). PINNED: the trigger will not deploy main until you run: bash $SELF deploy"
+  echo "$TAG: current -> $sha (was $prev). PINNED: the worker validates but activates nothing until you run: bash $SELF deploy"
 }
 
 cmd_probe() {
@@ -527,32 +889,59 @@ cmd_check() {
     shift
   done
   resolve_repo
-  local faults=0 out=() cur="$DD_HOME/current" cur_sha main_sha want have mode
+  local faults=0 out=() cur="$DD_HOME/current" cur_sha="" main_sha have mode
   say()   { out+=("$1"); }
   fault() { out+=("FAULT $1"); faults=$((faults + 1)); }
   if dd_active; then mode="delivered (cut over $(date -u -r "$DD_HOME/cutover.tsv" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null))"
   else mode="staged (links still resolve into $REPO; run cutover to deliver)"; fi
   say "mode      $mode"
   main_sha=$(git -C "$REPO" rev-parse refs/heads/main)
-  want=$(dd_content_key "$REPO" "$main_sha")
   if [[ ! -e "$cur" ]]; then
     fault "current   missing ($cur) — nothing deployed; run: bash $SELF deploy"
   else
     cur_sha=$(readlink "$cur")
-    have=$(dd_stamp "$cur" content_key)
-    say "current   ${cur_sha:0:12}  deployed $(dd_stamp "$cur" deployed_at)"
-    if [[ "$want" == "$have" ]]; then
-      if [[ "$cur_sha" == "$main_sha" ]]; then say "main      ${main_sha:0:12}  in sync"
-      else say "main      ${main_sha:0:12}  in sync (same hook trees; the commits since touch nothing delivered)"; fi
-    elif [[ -f "$DD_HOME/pin" ]]; then
-      fault "main      ${main_sha:0:12}  ahead of current, which a rollback PINNED at $(sed -n 's/^at=//p' "$DD_HOME/pin"); resume: bash $SELF deploy"
-    elif [[ -e "$DD_HOME/.lock" ]] && ! flock -n "$DD_HOME/.lock" true 2>/dev/null; then
-      say "main      ${main_sha:0:12}  differs — a deploy is running now"
-    else
-      fault "main      ${main_sha:0:12}  DRIFT: main's hook trees differ from current's; run: bash $SELF deploy"
-    fi
+    say "validated ${cur_sha:0:12}  live since $(dd_stamp "$cur" deployed_at)  (verdict: $(verdict_get "$cur_sha" status | sed 's/^$/none — activated before validated activation/'))"
     tree_ok "$cur" && say "tree      intact ($(wc -l < "$cur/.dhx-deploy.sha256") files)" \
-                   || fault "tree      $cur fails its checksums (edited in place?) — redeploy: bash $SELF deploy $cur_sha"
+                   || fault "tree      $cur fails its checksums (edited in place?) — rollback to it re-extracts: bash $SELF rollback $cur_sha"
+  fi
+  # Recorded vs validated (validated activation, ruling F7): what main is, what the worker is doing.
+  local want rec_at pend age st ws_phase ws_upd ws_cand ws_prog pstate
+  want=$(dd_kv "$DD_HOME/desired" sha 2>/dev/null || true)
+  if [[ -z "$want" ]]; then
+    say "recorded  none yet (the trigger records main on its next move; or: bash $SELF deploy)"
+  else
+    rec_at=$(dd_kv "$DD_HOME/desired" recorded_at); pend=$(dd_kv "$DD_HOME/desired" pending_since)
+    st=$(verdict_get "$want" status)
+    if [[ "$want" == "${cur_sha:-}" ]]; then say "recorded  ${want:0:12}  = validated"
+    else
+      age=""; [[ "$pend" =~ ^[0-9]+$ ]] && age=" — oldest unactivated change waiting $(( ($(date +%s) - pend) / 60 )) min"
+      say "recorded  ${want:0:12}  verdict ${st:-pending}$( [[ -n "$(verdict_get "$want" kinds)" && "$st" != green ]] && echo " ($(verdict_get "$want" kinds))")${age}"
+      [[ "$st" == blocked ]] && say "            reds: $(verdict_get "$want" reds)  — logs: $WSTATE/attempts/$(verdict_get "$want" last_attempt)/  — after a fix commit the worker re-validates; or retry: bash $SELF retry ${want:0:12}"
+    fi
+    [[ "$want" == "$main_sha" ]] || say "main      ${main_sha:0:12}  not yet recorded (the trigger records it; or: bash $SELF deploy)"
+  fi
+  [[ -f "$DD_HOME/nominated" ]] && say "nominated $(dd_kv "$DD_HOME/nominated" sha | cut -c1-12) at $(dd_kv "$DD_HOME/nominated" at)"
+  ws_phase=$(dd_kv "$DD_HOME/worker.state" phase 2>/dev/null || true)
+  if [[ -n "$ws_phase" ]]; then
+    ws_upd=$(dd_kv "$DD_HOME/worker.state" updated_at); ws_cand=$(dd_kv "$DD_HOME/worker.state" candidate); ws_prog=$(dd_kv "$DD_HOME/worker.state" progress)
+    say "worker    $ws_phase${ws_cand:+ ${ws_cand:0:12}}$( [[ "$ws_phase" == running ]] && echo " ($ws_prog probes done)") — updated $(( $(date +%s) - ${ws_upd:-0} )) s ago"
+  fi
+  if [[ "${DHX_WORKER_NO_SYSTEMD:-0}" == 1 ]]; then say "unit      not checked (DHX_WORKER_NO_SYSTEMD=1: the worker is started directly)"
+  elif systemctl --user is-enabled "$DD_WORKER_UNIT.timer" >/dev/null 2>&1; then say "unit      $DD_WORKER_UNIT.timer enabled"
+  elif dd_active; then fault "unit      $DD_WORKER_UNIT.timer not enabled — recorded revisions are never validated; run: bash $SELF install-worker"; fi
+  pstate=$(dd_pending_state)
+  case "$pstate" in
+    ok) ;;
+    PINNED) fault "pin       a rollback PINNED current at $(dd_kv "$DD_HOME/pin" at); resume: bash $SELF deploy" ;;
+    RED) fault "verdict   the newest recorded revision is blocked (above); current stays on the last validated revision" ;;
+    STALLED) fault "worker    STALLED: a revision is pending and nothing moved for $(( DD_STALL_S / 60 ))+ min; see: journalctl --user -u $DD_WORKER_UNIT -n 50" ;;
+    BEHIND) fault "behind    the oldest unactivated change is over $(( DD_BEHIND_S / 60 )) min old" ;;
+    FAILED) : ;;
+  esac
+  [[ -f "$DD_HOME/pin" && "$pstate" != PINNED ]] && say "pin       current pinned by a rollback at $(dd_kv "$DD_HOME/pin" at) (nothing newer is waiting)"
+  if [[ -f "$DD_HOME/post-swap" ]]; then
+    if [[ "$(dd_kv "$DD_HOME/post-swap" rc)" == 0 ]]; then say "install   verify-hooks green after the last swap"
+    else say "install   verify-hooks rc $(dd_kv "$DD_HOME/post-swap" rc) after the last swap ($DD_HOME/post-swap) — a new hook reads PEND until: bash $SELF link dhx/<file>"; fi
   fi
   if [[ -f "$DD_HOME/last-failure" ]]; then
     fault "failure   $(sed -n 's/^sha=//p' "$DD_HOME/last-failure" | cut -c1-12) at $(sed -n 's/^at=//p' "$DD_HOME/last-failure"): $(sed -n 's/^reason=//p' "$DD_HOME/last-failure")"
@@ -635,7 +1024,7 @@ cmd_cutover() {
   resolve_repo
   dd_active && die "cutover: already delivered ($DD_HOME/cutover.tsv exists)"
   cmd_check --quiet >/dev/null 2>&1 || { cmd_check --quiet >&2; die "cutover: check is not clean — fix the faults above first"; }
-  take_lock 900
+  take_lock 60
   local l t rel rows=() bad=() name
   for l in "$HOOKS_DIR"/*; do
     [[ -L "$l" ]] || continue
@@ -690,7 +1079,7 @@ cmd_uncutover() {
     shift
   done
   resolve_repo
-  take_lock 900
+  take_lock 60
   uncut_links || return 1
   [[ -f "$DD_HOME/cutover.tsv" ]] && mv -f "$DD_HOME/cutover.tsv" "$DD_HOME/cutover.tsv.reverted.$(date +%s)"
   log "uncutover"
@@ -707,7 +1096,7 @@ cmd_link() {
   name=${rel##*/}
   if dd_active; then
     target="$DD_HOME/current/$rel"
-    [[ -f "$target" ]] || die "link: $rel is not in the deployed tree — commit it to main (the trigger deploys), then re-run"
+    [[ -f "$target" ]] || die "link: $rel is not in the live tree — commit it to main and wait for the worker to validate and activate it (check shows progress), then re-run"
   else
     target="$REPO/$rel"
     [[ -f "$target" ]] || die "link: no such file $target"
@@ -731,7 +1120,7 @@ cmd_unlink() {
   [[ "$rel" == */* ]] || rel="dhx/$rel"
   case "$rel" in dhx/*|dhx-plugin/plugins/dhx/hooks/*) ;; *) die "unlink: $rel is not under dhx/ or dhx-plugin/plugins/dhx/hooks/" ;; esac
   name=${rel##*/} l="$HOOKS_DIR/${rel##*/}"
-  take_lock 900
+  take_lock 60
   if dd_active; then root="$DD_HOME/current"; else root="$REPO"; fi
   [[ -e "$root/$rel" ]] && die "unlink: $rel is still in $root — commit its deletion to main first (the trigger deploys it)"
   if [[ -L "$l" ]]; then
@@ -807,7 +1196,13 @@ case "$sub" in
   link)              cmd_link "$@" ;;
   unlink)            cmd_unlink "$@" ;;
   probe)             cmd_probe "$@" ;;
+  record)            cmd_record "$@" ;;
+  worker)            cmd_worker "$@" ;;
+  nominate)          cmd_nominate "$@" ;;
+  retry)             cmd_retry "$@" ;;
+  install-worker)    cmd_install_worker "$@" ;;
+  uninstall-worker)  cmd_uninstall_worker "$@" ;;
   _probe-one)        probe_one "$@" ;;
   ''|-h|--help|help) sed -n '2,/^# EXIT CODES/p' "$SELF" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
-  *)                 die "unknown subcommand '$sub' (deploy, check, rollback, cutover, uncutover, install-trigger, uninstall-trigger, link, unlink, probe)" ;;
+  *)                 die "unknown subcommand '$sub' (record, worker, deploy, nominate, retry, check, rollback, cutover, uncutover, install-trigger, uninstall-trigger, install-worker, uninstall-worker, link, unlink, probe)" ;;
 esac

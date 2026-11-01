@@ -31,6 +31,9 @@
 # Run: bash tests/probes/probe-session-start-child-timing.sh
 
 set -uo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DISPATCHER="$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/session-start.sh"
@@ -76,8 +79,9 @@ SAMPLE=$(tail -n1 "$_DHX_TM_DIR/napper.log" 2>/dev/null)
 S_EPOCH=${SAMPLE%% *}; S_MS=${SAMPLE##* }
 check "1. one sample appended, shape <epoch> <ms>" \
   "$( [[ "$S_EPOCH" =~ ^[0-9]{9,}$ && "$S_MS" =~ ^[0-9]+$ ]] && echo ok )" "got: '$SAMPLE'"
-check "1. ms is the child's wall time (100 ms sleep → [90, 400))" \
-  "$( [ "${S_MS:-0}" -ge 90 ] && [ "${S_MS:-9999}" -lt 400 ] && echo ok )" "got: ${S_MS:-?} ms"
+_B400=$(probe_scaled 400)   # upper bound only; the 90 ms floor is a lower bound and stays fixed
+check "1. ms is the child's wall time (100 ms sleep → [90, ${_B400}))" \
+  "$( [ "${S_MS:-0}" -ge 90 ] && [ "${S_MS:-9999}" -lt "$_B400" ] && echo ok )" "got: ${S_MS:-?} ms"
 
 # ---- 2. bounded log ----
 noop() { :; }

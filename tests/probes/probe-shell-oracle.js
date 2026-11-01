@@ -62,6 +62,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+// Per-case bash timeout (seconds) for every sandboxed O.runCase: 5 s at f=1, scaled by the runner's load
+// factor. A case cut at the bound loses its trace and the judged/control cells fail; the oracle's harness
+// kill follows it (runCase sets timeoutMs = (timeout + 20) s).
+const CASE_T5 = scaled(5);
 
 const REPO = path.join(__dirname, '..', '..');
 const H = path.join(REPO, 'scripts', 'shell-oracle');
@@ -2143,7 +2148,7 @@ async function sandboxSections() {
       fs.mkdirSync(lib, { recursive: true });
       fs.writeFileSync(path.join(lib, 'shell-commands.js'), "exports.extractCommands = () => ({ commands: [{ words: ['bash', '-ic', 'git --version'], via: [], scope: '0' }], opaque: [], markers: {}, redirects: [] });\n");
       fs.writeFileSync(path.join(lib, 'deny-rules.js'), 'exports.evaluate = () => null;\n');
-      const r = await O.runCase(st.filter, lib, { c: "bash -ic 'git --version'", fixtures: [['file', '~/.bashrc', 'timeout 3 uname >/dev/null\n']] }, 5);
+      const r = await O.runCase(st.filter, lib, { c: "bash -ic 'git --version'", fixtures: [['file', '~/.bashrc', 'timeout 3 uname >/dev/null\n']] }, CASE_T5);
       const got = (r.findings || []).map((f) => `${f.kind}:${f.name}`);
       ok(!got.includes('miss-exec:uname'), `rc: a command ~/.bashrc of a \`bash -ic\` ran is the file's, not the string's${got.includes('miss-exec:uname') ? ` — got ${got}` : ''}`);
       ok(got.includes('miss-exec:git'), `rc: control — the -ic body is traced, and its unextracted git is a miss${got.includes('miss-exec:git') ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2209,7 +2214,7 @@ async function sandboxSections() {
         ['fn-exported', 'eval "$(cat f)"; export -f worker; bash -c worker', 'worker() { git --version; }\n', ['git'], false, 'a runtime-defined function exported into a shell the string starts'],
       ];
       for (const [id, c, f, drop, judged, what, more = [], name = 'git'] of cells) {
-        const r = await O.runCase(st.filter, minus(id, drop), { c, fixtures: [['file', 'f', f], ...more] }, 5);
+        const r = await O.runCase(st.filter, minus(id, drop), { c, fixtures: [['file', 'f', f], ...more] }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes(`miss-exec:${name}`);
         ok(has === judged && !r.harnessError, `runtime scope (real bash): ${judged ? 'control — ' : ''}${what} is ${judged ? 'judged' : 'runtime'}${has === judged ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2227,7 +2232,7 @@ async function sandboxSections() {
       };
       for (const [id, c, f, drop] of cells.filter(([k]) => k.startsWith('trap-marker-'))) {
         const lib = minus(`${id}-mutant`, drop);
-        const r = await O.runCase(st.filter, lib, { c, fixtures: [['file', 'f', f]], debug: true }, 5);
+        const r = await O.runCase(st.filter, lib, { c, fixtures: [['file', 'f', f]], debug: true }, CASE_T5);
         const ex = require(path.join(lib, 'shell-commands.js')).extractCommands(c);
         const { tokenize } = require(path.join(lib, 'shell-tokenize.js'));
         const judged = (xt) => A.compare({ c, ex, verdict: null, st: A.parseStrace(r.straceRaw || ''), xt,
@@ -2257,7 +2262,7 @@ async function sandboxSections() {
         ['stdin-sed-top', 'sed -n p f | bash', 'runtime', 'parity — `sed … | bash`, its top level', [['file', 'f', 'git --version\n']]],
         ['stdin-sed-fn', 'sed -n p f | bash', 'runtime', 'parity — `sed … | bash`, a function its input defines', [['file', 'f', `${FN}\n`]]],
       ]) {
-        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures }, 5);
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `stdin main (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2427,7 +2432,7 @@ async function sandboxSections() {
           ['pc-xargs-append', "printf '%s\\n' a | xargs bash -c \"$(cat f)\"; :", G, 'rt', 'a runtime body xargs appends its input to'],
         ];
         for (const [id, c, f, want, what, more = []] of PER) {
-          const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'f', f], ...more] }, 5);
+          const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'f', f], ...more] }, CASE_T5);
           const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
           const has = got.some((x) => /^miss-exec(?:-opaque)?:git$/.test(x));
           const good = want === 'git' ? has : want === 'rt' ? !has : got.length === 0;
@@ -2460,7 +2465,7 @@ async function sandboxSections() {
           ['et-src-lit', '. ./lib.sh', G, 'none', 'control — a sourced file\'s own `exec timeout 5 bash -c \'git --version\'` (`script`)', [['file', 'lib.sh', "exec timeout 5 bash -c 'git --version'\n"]]],
         ];
         for (const [id, c, f, want, what, more = []] of ET) {
-          const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'f', f], ...more] }, 5);
+          const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'f', f], ...more] }, CASE_T5);
           const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
           const has = got.some((x) => /^miss-exec(?:-opaque)?:git$/.test(x));
           const good = want === 'git' ? has : want === 'rt' ? !has : got.length === 0;
@@ -2569,7 +2574,7 @@ async function sandboxSections() {
         ['lr-script', '. ./lib.sh', "bash -c 'git --version' | cat\n", 'script', 'control — a sourced stage\'s own in-place `bash -c`'],
         ['lr-script-fork', "( bash -c 'true a'; . ./lib.sh )", "bash -c 'git --version'\n", 'script', 'control — a `bash -c` the sourced file forks'],
       ]) {
-        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', file, lib], ...more] }, 5);
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', file, lib], ...more] }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `launch record (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2582,7 +2587,7 @@ async function sandboxSections() {
           ['ps4-ac-exact', 'env(){ > nullfn.out; }; env git --version; > ready\n', 'the PS4 brief\'s string reports exactly `miss-exec:git`'],
           ['ps4-ac-script', 'env(){ > nullfn.out; }; env git --version; > ready; env git --version\n', 'the same with lib.sh\'s own later `env git --version` reports nothing new'],
         ]) {
-          const r = await O.runCase(st.filter, minus(id, ['git']), { c: AC, fixtures: [['file', 'lib.sh', lib]] }, 5);
+          const r = await O.runCase(st.filter, minus(id, ['git']), { c: AC, fixtures: [['file', 'lib.sh', lib]] }, CASE_T5);
           const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
           const fine = JSON.stringify(got) === JSON.stringify(['miss-exec:git']);
           ok(fine && !r.harnessError, `PS4 gap (real bash): ${what}${fine ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2596,7 +2601,7 @@ async function sandboxSections() {
           ['ps4-nameref-exact', 'env(){ > nullfn.out; }; env git --version; > ready\n', 'the nameref brief\'s string reports exactly `miss-exec:git`'],
           ['ps4-nameref-script', 'env(){ > nullfn.out; }; env git --version; > ready; env git --version\n', 'the same with lib.sh\'s own later `env git --version` reports nothing new'],
         ]) {
-          const r = await O.runCase(st.filter, minus(id, ['git']), { c: NR, fixtures: [['file', 'lib.sh', lib], ['file', 'ptr', 'PS4\n']] }, 5);
+          const r = await O.runCase(st.filter, minus(id, ['git']), { c: NR, fixtures: [['file', 'lib.sh', lib], ['file', 'ptr', 'PS4\n']] }, CASE_T5);
           const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
           const fine = JSON.stringify(got) === JSON.stringify(['miss-exec:git']);
           ok(fine && !r.harnessError, `PS4 nameref (real bash): ${what}${fine ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2620,7 +2625,7 @@ async function sandboxSections() {
         ['ut-xt', "ORACLE_XT=/tmp/elsewhere bash -c 'git --version; :'", true, 'a `bash -c` whose trace goes to another file'],
         ['ut-sh-script', 'exec -a sh bash g', 'script', 'control — a script FILE run by bash as `sh`'],
       ]) {
-        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: SHF }, 5);
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: SHF }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `untraced bash (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2660,7 +2665,7 @@ async function sandboxSections() {
         // judges its git through that sibling's text.
         ['br-rescue-sibling', "shopt -s expand_aliases; alias e='env'\nbash -c \"$(cat f)\"; e \"$BASH\" -c 'git --version'; bash -c ': git # $'; :", true, 'a borrowing shell\'s git, rescued by a `$`-holding literal sibling'],
       ]) {
-        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: SHF }, 5);
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: SHF }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         // Either kind reports git (an opaque word in the string makes it `miss-exec-opaque`).
         const has = got.includes('miss-exec:git') || got.includes('miss-exec-opaque:git');
@@ -2684,7 +2689,7 @@ async function sandboxSections() {
         ['pf-exec-fresh', "unset BASH_COMMAND; set -u; exec bash -c '. ./lib.sh; :'", [], 'control — a bash exec\'d after it loads the prelude afresh: its sourced file\'s git stays `script`'],
         ['pf-src', 'unset BASH_COMMAND; set -u; . ./lib.sh; :', ['miss-exec:git'], 'residual — a sourced file\'s git after the trace stopped is judged (a false finding, the safe direction)'],
       ]) {
-        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: PF }, 5);
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: PF }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const fine = JSON.stringify(got) === JSON.stringify(want);
         ok(fine && !r.harnessError, `PS4 expansion failure (real bash): ${what} reports ${JSON.stringify(want)}${fine ? '' : ` — got ${JSON.stringify(got)}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2709,7 +2714,7 @@ async function sandboxSections() {
         ['ph-fail', 'unset BASH_COMMAND; set -u; true; :', [], 'control — a real failure stops the trace, so nothing is over-extraction'],
         ['ph-247', "printf '+\\001${BASHPID}\\n' >&247; :", [], 'residual — the text written to fd 247 itself reads as a failure (as a forged marker there reads as a record)'],
       ]) {
-        const r = await O.runCase(st.filter, phantom(id), { c, fixtures: [] }, 5);
+        const r = await O.runCase(st.filter, phantom(id), { c, fixtures: [] }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const fine = JSON.stringify(got) === JSON.stringify(want);
         ok(fine && !r.harnessError, `PS4 expansion failure (real bash): ${what} reports ${JSON.stringify(want)}${fine ? '' : ` — got ${JSON.stringify(got)}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2720,7 +2725,7 @@ async function sandboxSections() {
         ['cp-script', '. ./lib.sh; :', 'coproc env bash -c true; wait\n', (g) => g.length === 0, 'a sourced `coproc env bash -c true; wait` reports nothing'],
         ['cp-literal', "coproc env bash -c 'git --version'; wait", 'true\n', (g) => g.includes('miss-exec:git') && !g.includes('miss-builtin:true'), 'control — a literal `coproc env bash -c \'git --version\'` reports `miss-exec:git`'],
       ]) {
-        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'lib.sh', lib]] }, 5);
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'lib.sh', lib]] }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         ok(want(got) && !r.harnessError, `coproc (real bash): ${what}${want(got) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
@@ -2738,7 +2743,7 @@ async function sandboxSections() {
         ['ws-sourced', '. ./lib.sh; :', `echo '${WF}' | env bash\n`, 'script', 'control — a sourced `echo \'…\' | env bash`'],
         ['ws-script', 'bash lib.sh', `exec env bash <<'X'\n${WF}\nX\n`, 'script', 'control — a script file\'s `exec env bash <<…`'],
       ]) {
-        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: lib === null ? [] : [['file', 'lib.sh', lib]] }, 5);
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: lib === null ? [] : [['file', 'lib.sh', lib]] }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const has = got.includes('miss-exec:git');
         ok(has === (judged === true) && !r.harnessError, `wrapper stdin (real bash): ${what} is ${judged === true ? 'judged' : judged}${has === (judged === true) ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2761,7 +2766,7 @@ async function sandboxSections() {
         ['ip-residual-exec', ". ./lib.sh <<< 'git --version'", [['lib.sh', 'exec bash\n']], [], 'residual — a literal herestring fed to a sourced `exec bash`'],
         ['ip-residual-fork', ". ./lib.sh <<< 'git --version'", [['lib.sh', 'bash\n']], [], 'residual — the same fed to a sourced forking `bash`'],
       ]) {
-        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: files.map(([n, text]) => ['file', n, text]) }, 5);
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: files.map(([n, text]) => ['file', n, text]) }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const fine = JSON.stringify(got) === JSON.stringify(want);
         ok(fine && !r.harnessError, `in place (real bash): ${what} reports ${want.join(',') || 'nothing'}${fine ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
@@ -2782,13 +2787,13 @@ async function sandboxSections() {
         ['nx-env-literal', "shopt -s execfail; f(){ git --version; }; P=$PATH; PATH=/nonexistent; exec env bash; PATH=$P; f; exec env bash <<< ':'", ['miss-exec:git'], 'control — a literal `f(){ git --version; }` before a not-found `exec env bash`'],
         ['nx-bash-literal', "shopt -s execfail; f(){ git --version; }; P=$PATH; PATH=/nonexistent; exec bash; PATH=$P; f; exec bash <<< ':'", ['miss-exec:git'], 'control — a literal `f(){ git --version; }` before a not-found `exec bash`'],
       ]) {
-        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'body', 'f(){ git --version; }\n']] }, 5);
+        const r = await O.runCase(st.filter, minus(id, ['git']), { c, fixtures: [['file', 'body', 'f(){ git --version; }\n']] }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         const fine = JSON.stringify(got) === JSON.stringify(want);
         ok(fine && !r.harnessError, `failed exec (real bash): ${what} reports ${want.join(',') || 'nothing'}${fine ? '' : ` — got ${got.join(',') || 'nothing'}${r.harnessError ? ` (${r.harnessError})` : ''}`}`);
       }
       {
-        const r = await O.runCase(st.filter, minus('ut-over', []), { c: "bash --posix -c ':'", fixtures: [] }, 5);
+        const r = await O.runCase(st.filter, minus('ut-over', []), { c: "bash --posix -c ':'", fixtures: [] }, CASE_T5);
         const got = (r.findings || []).map((x) => `${x.kind}:${x.name}`);
         ok(!got.includes('over::') && !r.harnessError, `untraced bash (real bash): a \`bash --posix -c :\` reports no \`over\` for the \`:\` it ran unseen${got.includes('over::') ? ` — got ${got}` : ''}`);
       }
@@ -2799,7 +2804,7 @@ async function sandboxSections() {
     const severe = (r) => [...kinds(r)].filter((k) => O.SEVERE.has(k));
     const jobs = [];
     for (const s of seeds) {
-      jobs.push(() => O.runCase(st.filter, head, s, 5).then((r) => {
+      jobs.push(() => O.runCase(st.filter, head, s, CASE_T5).then((r) => {
         const bad = r.harnessError || r.staticError;
         ok(!bad && severe(r).length === 0, `seed ${s.id} @HEAD: clean${bad ? ` — ${bad}` : severe(r).length ? ` — got ${severe(r)}` : ''}`);
         if (s.id.startsWith('dd-') || s.id.startsWith('dw-')) {
@@ -2811,7 +2816,7 @@ async function sandboxSections() {
     for (const rev of revs) {
       const lib = O.libDir({ rev }, scratch);
       for (const s of seeds.filter((x) => x.expect.missAt === rev || x.expect.cleanAt === rev)) {
-        jobs.push(() => O.runCase(st.filter, lib, s, 5).then((r) => {
+        jobs.push(() => O.runCase(st.filter, lib, s, CASE_T5).then((r) => {
           if (s.expect.missAt === rev) ok(kinds(r).has(s.expect.kind), `seed ${s.id} @${rev} (before its fix): reported as ${s.expect.kind}${kinds(r).has(s.expect.kind) ? '' : ` — got ${[...kinds(r)].join(',') || 'nothing'}`}`);
           else ok(severe(r).length === 0, `seed ${s.id} @${rev}: control clean${severe(r).length ? ` — got ${severe(r)}` : ''}`);
         }));

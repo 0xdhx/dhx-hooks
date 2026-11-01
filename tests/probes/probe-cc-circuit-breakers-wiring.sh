@@ -62,15 +62,26 @@
 #    in-place rewrite does, a failed extraction is not cached, simultaneous starts share one
 #    extraction under a bounded lock, a failure is shared only with runs already waiting, and stale
 #    entries are pruned (S0-S10).
+#    2026-10-30 (CC 2.1.316): check 6 also prints every declaration that references the bypass
+#    helper (scripts/lib/cb-bypass-callers.js) — the reducer calling it directly is one fixed line
+#    (V0), the 2.1.312 -> 2.1.316 split shows the name test moving into the wrapper (V1), a new direct
+#    caller, a dropped or moved name test each drift (V2-V4), a consistent rename does not (V5), the
+#    wrapper importing the helper from another module reads the same (V6), an aliased import or a
+#    second exporter of the name is EMPTY (V7, V9), another module's own binding of the name is not
+#    read (V8), and a helper nothing references prints `bypass caller none` (V10).
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
 #    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
 #    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06), the
 #    "cc-circuit-breakers monitor — 2.1.300 …" row (2026-10-14) and the 2026-10-14 forward-lexer
 #    row (check 6 bounded on tokens, scripts/lib/js-expr-bound.js) and the 2026-10-14
 #    never-skip / per-check row, the "cc-circuit-breakers monitor — 2.1.312 …" row (2026-10-27) and the
-#    snapshot-cache row (2026-10-27).
+#    snapshot-cache row (2026-10-27), and the "cc-circuit-breakers monitor — 2.1.316 bypass helper
+#    split" row (2026-10-30).
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
 set -uo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DISPATCHER="$REPO/dhx-plugin/plugins/dhx/hooks/session-start.sh"
@@ -100,8 +111,10 @@ grep -q '^# baseline-build: ' "$BASELINE"; ck $? "baseline records the build it 
 grep -q '^registry dangerousRemoval bypassImmune=1' "$BASELINE"; ck $? "baseline carries the registry (dangerousRemoval present)"
 ! grep -q '^registry deniedPathInsideDirectory' "$BASELINE"; ck $? "baseline does NOT carry deniedPathInsideDirectory (the 2.1.259-only key)"
 grep -q '^reducer "requiresUserInteraction"' "$BASELINE"; ck $? "baseline carries the reducer fingerprint (requiresUserInteraction literal)"
-grep -qF 'bypass function _0(_1,_2,_3,_4){return(_4==="bypassPermissions"||' "$BASELINE" && grep -qF '&&_1.excludedFromModeBypassAllow?.()!==!0&&' "$BASELINE"
-ck $? "baseline carries the bypass helper's whole numbered declaration (the reducer calls it since 2.1.300)"
+grep -qE '^bypass function _0\(_1,_2,_3,_4\)\{return\(_[0-9]+==="bypassPermissions"\|\|' "$BASELINE" && grep -qF '&&_1.excludedFromModeBypassAllow?.()!==!0' "$BASELINE"
+ck $? "baseline carries the bypass helper's whole numbered declaration (the reducer reaches it since 2.1.300)"
+grep -qE '^bypass caller (reducer|function )' "$BASELINE"
+ck $? "baseline carries the bypass helper's callers (the wrapper the reducer calls since 2.1.316, or the reducer)"
 grep -q '^generic other$' "$BASELINE"; ck $? "baseline pins the generic cd-compound-read ask as type:\"other\""
 grep -qE '^callers crashIsObjection set=[0-9]+ read=[0-9]+$' "$BASELINE"; ck $? "baseline carries the per-copy crashIsObjection caller counts"
 grep -q '^resolver exclude _?.excludedFromModeBypassAllow?.()===!0$' "$BASELINE" && grep -q '^resolver answers ' "$BASELINE"
@@ -454,6 +467,70 @@ rc=$(run --no-cache); [ "$rc" = 2 ] && grep -q 'EMPTY EXTRACTION on 9.0.1' "$TMP
 ck $? "T25 bypass predicate anchor gone: exit 2 EMPTY EXTRACTION, never a pass (rc=$rc)"
 rm -f "$TMP/v/9.0.1" "$TMP/v/9.0.0"
 
+# --- Check 6 callers (2026-10-30, CC 2.1.316). 2.1.316 split the bypass helper: the anchor lands in an
+# inner helper (`x_r`) without the by-name exclusion, a wrapper (`JJe`) the reducer calls adds
+# `&&!ome(e.name)` back, and a file-reference upload check calls the inner helper directly. Every
+# declaration that references the helper is a `bypass caller` line (or `bypass caller reducer`), bound
+# through the helper's module or an unaliased import of its unaliased export
+# (scripts/lib/cb-bypass-callers.js). split_build <path> [helper] [wrapper] [trailing modules...]: the
+# 2.1.316 shape, verbatim but for the abridged reducer; each trailing module is appended after a NUL.
+SPLIT_HELPER='function x_r(e,n,r,s){return(n==="bypassPermissions"||YD(n,r)&&s!==!0)&&e.excludedFromModeBypassAllow?.()!==!0}'
+SPLIT_WRAPPER='function JJe(e,n,r,s){return x_r(e,s,r.isBypassPermissionsModeAvailable,n.forRemoteExecution)&&!ome(e.name)}'
+split_build() {
+  local p=$1 h=${2:-$SPLIT_HELPER} w=${3-$SPLIT_WRAPPER} m
+  shift 3 2>/dev/null || shift $#
+  mk "$p" "$REG6" "$GEN_OTHER" '' '' '' "$h$w"
+  sed -i 's/U=het(e,r,F,B);/U=JJe(e,r,F,B);/' "$p"
+  for m in "$@"; do printf '\000// @bun\n%s\n' "$m" >> "$p"; done
+}
+crun() { CC_VERSIONS_DIR="$TMP/v" CC_CB_BASELINE="$1" CC_CB_CACHE_DIR="$TMP/cache" bash "$MON" --no-cache 2>"$TMP/err"; echo $?; }
+rm -f "$TMP/v"/*
+WRAP_LINE='bypass caller function _0(_1,_2,_3,_4){return _5(_1,_4,_3.isBypassPermissionsModeAvailable,_2.forRemoteExecution)&&!_6(_1.name)}'
+mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
+bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/c-old.txt" 2>/dev/null
+grep -qx 'bypass caller reducer' "$TMP/c-old.txt"
+ck $? "V0 the reducer calling the helper directly (<= 2.1.312 shape) prints 'bypass caller reducer', never the reducer whole"
+split_build "$TMP/v/9.0.1"
+grep -qF 'U=JJe(e,r,F,B);' "$TMP/v/9.0.1"; ck $? "V1 fixture: the reducer calls the wrapper"
+rm -f "$TMP/v/9.0.0"
+rc=$(crun "$TMP/c-old.txt"); [ "$rc" = 1 ] && grep -qF -- '< bypass caller reducer' "$TMP/err" && grep -qF -- "> $WRAP_LINE" "$TMP/err" \
+  && grep -qF -- '> bypass function _0(_1,_2,_3,_4){return(_2==="bypassPermissions"||_5(_2,_3)&&_4!==!0)&&_1.excludedFromModeBypassAllow?.()!==!0}' "$TMP/err"
+ck $? "V1 the 2.1.312 -> 2.1.316 split: exit 1, the diff shows the name test moving into the wrapper, not vanishing (rc=$rc)"
+bash "$MON" --print "$TMP/v/9.0.1" > "$TMP/c-split.txt" 2>/dev/null
+grep -qxF "$WRAP_LINE" "$TMP/c-split.txt" && ! grep -qx 'bypass caller reducer' "$TMP/c-split.txt"
+ck $? "V1b the split baseline holds the wrapper as a caller line and no reducer line"
+split_build "$TMP/v/9.0.1" "$SPLIT_HELPER" "${SPLIT_WRAPPER}function up(e,n,r){return!(x_r(e.tool,n,r,!1)&&e.tool.mcpInfo?.effectiveMaxPermission!==\"ask\")}"
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 1 ] && grep -qF -- '> bypass caller function _0(_1,_2,_3){return!(_4(_1.tool,_2,_3,!1)' "$TMP/err"
+ck $? "V2 a NEW direct caller of the inner helper (skips the wrapper's name test): exit 1, the diff names it (rc=$rc)"
+split_build "$TMP/v/9.0.1" "$SPLIT_HELPER" "${SPLIT_WRAPPER/&&!ome(e.name)/}"
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 1 ] && grep -qF -- "< $WRAP_LINE" "$TMP/err"
+ck $? "V3 the name test dropped from the wrapper (helper line unchanged): exit 1 (rc=$rc)"
+split_build "$TMP/v/9.0.1" "${SPLIT_HELPER%\}}&&!ome(e.name)}" "${SPLIT_WRAPPER/&&!ome(e.name)/}"
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 1 ] && grep -qF -- '!==!0&&!_6(_1.name)}' "$TMP/err" && grep -qF -- "< $WRAP_LINE" "$TMP/err"
+ck $? "V4 the name test moved back from the wrapper into the helper: exit 1, both lines in the diff (rc=$rc)"
+split_build "$TMP/v/9.0.1" 'function Q9a(a,b,c,d){return(b==="bypassPermissions"||Z1(b,c)&&d!==!0)&&a.excludedFromModeBypassAllow?.()!==!0}' \
+  'function W2b(a,b,c,d){return Q9a(a,d,c.isBypassPermissionsModeAvailable,b.forRemoteExecution)&&!K7(a.name)}'
+sed -i 's/U=JJe(e,r,F,B);/U=W2b(e,r,F,B);/' "$TMP/v/9.0.1"
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "V5 helper, wrapper and every name in them minifier-renamed: exit 0, silent (rc=$rc)"
+# Across modules, as on the real build: the helper exported from its module, the wrapper importing it.
+split_build "$TMP/v/9.0.1" "${SPLIT_HELPER}export{Pz,x_r,Qa};" '' "import{Fo,x_r}from\"/\$bunfs/root/chunk-a.js\";${SPLIT_WRAPPER}"
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "V6 the wrapper in another module, importing the helper unaliased: the same lines, exit 0 (rc=$rc)"
+split_build "$TMP/v/9.0.1" "${SPLIT_HELPER}export{x_r};" '' "import{x_r as q}from\"/\$bunfs/root/chunk-a.js\";${SPLIT_WRAPPER//x_r(/q(}"
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 2 ] && grep -q 'callers not read in 9.0.1: .*imports x_r under an alias' "$TMP/err"
+ck $? "V7 the helper imported under an alias: exit 2 EMPTY, never a guess (rc=$rc)"
+split_build "$TMP/v/9.0.1" "$SPLIT_HELPER" "$SPLIT_WRAPPER" 'var x_r=p(()=>1);function other(e){return x_r(e)}'
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "V8 another module's own binding of the same name (2.1.310's var nnt shape), not imported: not read, exit 0 (rc=$rc)"
+split_build "$TMP/v/9.0.1" "${SPLIT_HELPER}export{x_r};" '' "import{x_r}from\"/\$bunfs/root/chunk-b.js\";${SPLIT_WRAPPER}" 'function x_r(e){return e}export{x_r};'
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 2 ] && grep -q 'exported by another module too' "$TMP/err"
+ck $? "V9 a second module exporting the same name: the import is ambiguous, exit 2 EMPTY (rc=$rc)"
+split_build "$TMP/v/9.0.1" "$SPLIT_HELPER" 'function JJe(e,n,r,s){return!ome(e.name)}'
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 1 ] && grep -qxF -- '    > bypass caller none' "$TMP/err" && grep -qF -- "< $WRAP_LINE" "$TMP/err"
+ck $? "V10 a helper nothing references (the reducer no longer reaches it): 'bypass caller none', exit 1 (rc=$rc)"
+rm -f "$TMP/v"/*
+
 # helper_cell <label> <baseline helper body> <changed helper body> <text the diff must hold>...
 # Each changed body changes what the helper returns for some input (Node-checked where the brief
 # or a close review supplied the shape); a monitor that exits 0 on one is a silent pass.
@@ -669,7 +746,7 @@ fi
 # --- The extractor's own revision is part of the clean-verdict cache name, and the helper's
 # answer is checked whole. Both need a private copy of the monitor and its lib.
 mkdir -p "$TMP/tree/scripts/lib" "$TMP/rv" "$TMP/rcache"
-cp "$MON" "$TMP/tree/scripts/"; cp "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$TMP/tree/scripts/lib/"
+cp "$MON" "$TMP/tree/scripts/"; cp "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$REPO/scripts/lib/cb-bypass-callers.js" "$TMP/tree/scripts/lib/"
 TMON="$TMP/tree/scripts/verify-cc-circuit-breakers.sh"
 cp "$TMP/v/9.0.0" "$TMP/rv/9.0.0"
 CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" 2>/dev/null; r1=$?
@@ -685,9 +762,9 @@ REVLINE=$(grep '^EXTRACTOR_REV=' "$MON"); k=0; n=0
 while IFS= read -r dep; do
   n=$((n + 1)); rel=${dep#"$REPO"/}
   case "$REVLINE" in *"\$REPO/$rel\""*) ;; *) k=1; echo "     not in EXTRACTOR_REV: $rel" ;; esac
-done < <({ node "$REPO/scripts/lib/js-expr-bound.js" --deps; node "$REPO/scripts/lib/cb-readers.js" --deps; } | sort -u)
+done < <({ node "$REPO/scripts/lib/js-expr-bound.js" --deps; node "$REPO/scripts/lib/cb-readers.js" --deps; node "$REPO/scripts/lib/cb-bypass-callers.js" --deps; } | sort -u)
 [ "$n" -ge 3 ]; [ $? -eq 0 ] && [ $k -eq 0 ]
-ck $? "T41c every file js-expr-bound.js or cb-readers.js loads (--deps: $n) is in the monitor's EXTRACTOR_REV hash"
+ck $? "T41c every file js-expr-bound.js, cb-readers.js or cb-bypass-callers.js loads (--deps: $n) is in the monitor's EXTRACTOR_REV hash"
 helper_build "$TMP/rv/9.0.1" 'return @P@'
 printf '\000%s\n' 'function second(B,e){return B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0}' >> "$TMP/rv/9.0.1"
 rm -f "$TMP/rv/9.0.0"
@@ -749,10 +826,13 @@ ck $? "S7 four runs starting together on an uncached build run ONE extraction: n
 : > "$TMP/calls"; again=$(burst "$TMP/nwf" "$TMP/cf4" 1); f5=$(wc -l < "$TMP/calls")
 [ "$one" = 2 ] && [ "$four" = '2 2 2 2' ] && [ "$f1" -ge 1 ] && [ "$f4" = "$f1" ] && [ "$again" = 2 ] && [ "$f5" = "$f1" ]
 ck $? "S8 a failure is shared only with runs already waiting: 4 together make $f4 node calls (one run: $f1), a later run re-extracts ($f5)"
-mkdir -p "$TMP/cl"; ( flock "$TMP/cl/.lock.9.0.1" sleep 6 ) & holder=$!; sleep 0.3
+# The bound scales with load; the holder outlives it by 1 s so a run that waited for the holder's
+# release (instead of CC_CB_LOCK_WAIT) still reds. f=1: holder 6 s, bound 5 s, as before.
+_B5=$(probe_scaled 5)
+mkdir -p "$TMP/cl"; ( flock "$TMP/cl/.lock.9.0.1" sleep "$((_B5 + 1))" ) & holder=$!; sleep 0.3
 t0=$SECONDS; rc=$(SC="$TMP/cl" CC_CB_LOCK_WAIT=1 srun); dt=$((SECONDS - t0)); wait "$holder"
-[ "$rc" = 1 ] && [ "$dt" -lt 5 ]
-ck $? "S9 a lock held past CC_CB_LOCK_WAIT: the run extracts on its own after the wait, never skips (rc=$rc, ${dt}s)"
+[ "$rc" = 1 ] && [ "$dt" -lt "$_B5" ]
+ck $? "S9 a lock held past CC_CB_LOCK_WAIT: the run extracts on its own after the wait, never skips (rc=$rc, ${dt}s < ${_B5}s)"
 mkdir -p "$TMP/cp"; : > "$TMP/cp/8.8.8@1.2.3.snap"; : > "$TMP/cp/9.0.1.1.2.abc.ok"
 rc=$(SC="$TMP/cp" srun); [ "$rc" = 1 ] && [ ! -e "$TMP/cp/8.8.8@1.2.3.snap" ] && [ ! -e "$TMP/cp/9.0.1.1.2.abc.ok" ] && ls "$TMP/cp"/9.0.1@*.snap >/dev/null 2>&1
 ck $? "S10 writing an entry drops entries for builds no longer installed and the old .ok verdict files (rc=$rc)"

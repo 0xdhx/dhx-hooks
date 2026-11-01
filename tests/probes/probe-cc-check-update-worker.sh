@@ -44,6 +44,9 @@
 #
 
 set -u
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WORKER_SRC="$REPO_ROOT/dhx/cc-check-update-worker.js"
@@ -190,9 +193,10 @@ fi
 # from Scenario 4 — the write path is what is under test, not the npm parse).
 if unshare -rm true 2>/dev/null; then
   S5_SRC="$TMPDIR/s5-src"; S5_MNT="$TMPDIR/s5-mnt"; mkdir -p "$S5_SRC" "$S5_MNT"
+  _T20=$(probe_scaled 20)
   S5_RC=$(unshare -rm sh -c 'mount --bind "$1" "$2" && rmdir "$1" || exit 90
-    PATH="$3:$PATH" CC_CACHE_FILE="$2/a/b/cc-update-check.json" timeout 20 node "$4" >/dev/null 2>&1
-    echo $?' _ "$S5_SRC" "$S5_MNT" "$STUBBIN" "$WORKER_SRC")
+    PATH="$3:$PATH" CC_CACHE_FILE="$2/a/b/cc-update-check.json" timeout "$5" node "$4" >/dev/null 2>&1
+    echo $?' _ "$S5_SRC" "$S5_MNT" "$STUBBIN" "$WORKER_SRC" "$_T20")
   if [ "$S5_RC" = "0" ]; then
     check "[5] cache under a deleted-but-mounted dir -> worker exits (bounded mkdir, no spin)" ok
   else

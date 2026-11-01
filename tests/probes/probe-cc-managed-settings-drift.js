@@ -45,6 +45,10 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// AC-2 (2026-10-31): a spawn backstop whose expiry fails a cell scales by the runner's load factor
+// (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T60000 = scaled(60000);  // verifier spawn backstop: on expiry rc is null and the cell fails
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const VERIFY = process.env.DHX_PROBE_MS_VERIFY || path.join(ROOT, 'scripts', 'verify-cc-managed-settings.sh');
@@ -167,7 +171,7 @@ function run(builds, { baselineFrom = 'clean', baselineVer = '2.1.287', baseline
     }
     const cache = path.join(tmp, 'cache');
     const e = { ...process.env, CC_VERSIONS_DIR: vdir, CC_MS_BASELINE: base, CC_MS_CACHE_DIR: cache, ...env };
-    const r1 = spawnSync('bash', [VERIFY], { env: e, encoding: 'utf8', timeout: 60000 });
+    const r1 = spawnSync('bash', [VERIFY], { env: e, encoding: 'utf8', timeout: _T60000 });
     const cached = fs.existsSync(cache) ? fs.readdirSync(cache) : [];
     return { rc: r1.status, err: r1.stderr, cached, baselineText: baseline === 'missing' ? '' : fs.readFileSync(base, 'utf8') };
   } finally {
@@ -293,7 +297,7 @@ function print(src) {
   try {
     const f = path.join(tmp, '2.1.303');
     fs.writeFileSync(f, src);
-    return spawnSync('bash', [VERIFY, '--print', f], { encoding: 'utf8', timeout: 60000 });
+    return spawnSync('bash', [VERIFY, '--print', f], { encoding: 'utf8', timeout: _T60000 });
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
@@ -384,7 +388,7 @@ console.log('H. cache key');
     fs.writeFileSync(base, spawnSync('bash', [v, '--print', path.join(vdir, '2.1.287')], { encoding: 'utf8' }).stdout);
     const cache = path.join(tmp, 'cache');
     const env = { ...process.env, CC_VERSIONS_DIR: vdir, CC_MS_BASELINE: base, CC_MS_CACHE_DIR: cache };
-    const go = () => spawnSync('bash', [v], { env, encoding: 'utf8', timeout: 60000 });
+    const go = () => spawnSync('bash', [v], { env, encoding: 'utf8', timeout: _T60000 });
     const ls = () => (fs.existsSync(cache) ? fs.readdirSync(cache) : []);
     const r1 = go();
     const first = ls();

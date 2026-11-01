@@ -23,6 +23,8 @@
 # 2. Backs: docs/decisions.md 2026-10-20 row "Matcher-routing inert verdict" (operator rulings F1-F5
 #    plus the boundary correction, evidence reports/2026-10-20-presteer-matcher-inert-verdict-evidence/),
 #    the 2026-10-24 section amending F5 for a linked bytecode payload (cells LINKED*, section A3),
+#    the 2026-10-31 row adding the dispatch caller D, fingerprint v6 (cells DGATE, DNOCALL, DPIN; section B
+#    checks each fixture under v5 and the current version; section C records under the current version),
 #    and docs/prompts/done/2026-10-20-matcher-fingerprint-auto-record-inert-changes-prompt.md's
 #    "Done when" and dependency-coverage cells.
 # 3. Run: bash tests/probes/probe-cc-matcher-routing-inert.sh
@@ -170,7 +172,7 @@ mut() {
 }
 pair() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$PAIRS"; }
 mkdir -p "$TMP/m" "$TMP/mstat"
-MUTANTS=32
+MUTANTS=37
 
 # --- the controls ----------------------------------------------------------------------------
 pair NULL302 "$FX/2.1.302" "$FX/2.1.302"
@@ -223,6 +225,29 @@ pair REBIND "$FX/2.1.302" "$TMP/m/REBIND"
 mut SWAP 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"let s=bnt(e);","replace":"let s=hd(e);"}]}' &
 throttle
 pair SWAP "$FX/2.1.302" "$TMP/m/SWAP"
+# the 2.1.316 caller shape: a predicate factory `return(y)=>R(y,N(e.hook_event_name,n),…)` as the whole
+# body, the tool-name accessor moved to its callers. It resolves (no accessor boundary), and against the
+# 2.1.302 caller it is a change; a third shape (neither the accessor statement nor the factory) is UNRESOLVED.
+mut FACTORY 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"function JSe(e,n,r){let s=bnt(e);if(s===void 0||!n)return!0;return((y)=>","replace":"function JSe(e,n,r){return(y)=>"},{"mod":"chunk-8242685m.js","find":"void 0))(s)||!1}","replace":"void 0)}"}]}' &
+throttle
+pair FACTORYSELF "$TMP/m/FACTORY" "$TMP/m/FACTORY"
+pair FACTORYNEG "$FX/2.1.302" "$TMP/m/FACTORY"
+mut OTHERSHAPE 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"function JSe(e,n,r){let s=bnt(e);if(s===void 0||!n)return!0;return((y)=>","replace":"function JSe(e,n,r){if(!n)return;return(y)=>"},{"mod":"chunk-8242685m.js","find":"void 0))(s)||!1}","replace":"void 0)}"}]}' &
+throttle
+pair OTHERSHAPE "$TMP/m/OTHERSHAPE" "$TMP/m/OTHERSHAPE"
+# the dispatch caller D (fingerprint v6, docs/decisions.md 2026-10-31): the gate getMatchingHooks runs every hook's
+# matcher through. DGATE: its `tool===void 0||` arm dropped (a call with no tool name stops matching every hook) -> a
+# hunk in D. DNOCALL: getMatchingHooks no longer calls it -> D unresolved on the new side, never harmless. DPIN: D
+# calls another function where it called the router -> the pin refuses it.
+mut DGATE 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"function g6r(e,n,r,s,h){let y=s.hook_event_name;return n===void 0||!e||","replace":"function g6r(e,n,r,s,h){let y=s.hook_event_name;return!e||"}]}' &
+throttle
+pair DGATE "$FX/2.1.302" "$TMP/m/DGATE"
+mut DNOCALL 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"return g6r(dn.matcher,on,qn,s,V)","replace":"return!0"}]}' &
+throttle
+pair DNOCALL "$FX/2.1.302" "$TMP/m/DNOCALL"
+mut DPIN 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"return n===void 0||!e||Gee(n,vnt(y,e),","replace":"return n===void 0||!e||vne(n,vnt(y,e),"}]}' &
+throttle
+pair DPIN "$FX/2.1.302" "$TMP/m/DPIN"
 # --- the two proofs a rewrite rests on ------------------------------------------------------
 # R2 (`x||!1` vs `x`) holds only if x is never a falsy value other than false. R2POS: the caller's
 # trailing `||!1` alone, over the real router (proved) -> harmless. R2NEG: the same, but the router's
@@ -356,6 +381,12 @@ expect ESCAPE 1 '^HUNK effects .*qFt.*passed to a function outside the closure' 
 expect ESCCALL 1 '^HUNK .*R5: a call passes 4 arguments' "a unicode-escaped 4-argument call to the splitter defeats the unused-parameter proof"
 expect REBIND 1 '^HUNK Ene~Ene' "an import rebound to another module's Ene is compared as the other definition, and differs"
 expect SWAP 1 '^HUNK ' "the accessor call swapped for another one-argument function reads not harmless"
+expect FACTORYSELF 0 '^VERDICT harmless$' "the 2.1.316 predicate-factory caller resolves (no accessor boundary) and reads harmless against itself"
+expect FACTORYNEG 1 '^HUNK .*VariableDeclaration vs ReturnStatement' "the 2.1.302 caller against its predicate-factory rewrite reads not harmless"
+expect OTHERSHAPE 2 '^UNRESOLVED caller JSe: its first statement is not' "a caller that is neither the accessor statement nor the whole-body factory is UNRESOLVED"
+expect DGATE 1 '^HUNK g6r~g6r' "the dispatch caller's tool===void 0 arm dropped reads not harmless, the dispatch caller named"
+expect DNOCALL 1 '^UNRESOLVED new dispatch caller: getMatchingHooks has 0 distinct' "getMatchingHooks no longer calling the dispatch caller: D unresolved on the new side, not harmless"
+expect DPIN 1 '^UNRESOLVED new dispatch caller g6r: does not call the resolved router Gee' "a dispatch caller that no longer calls the router is refused by the pin, not harmless"
 b=$(block R2POS)
 grep -q '^EXIT 0$' <<<"$b" && grep -q '^RULE R2 ' <<<"$b" && ok "R2POS — the caller's trailing \`||!1\` alone, over the real router, is proved (falsy=>false) and harmless" || { bad "R2POS: want harmless with RULE R2:"; sed 's/^/     | /' <<<"$b" | cut -c1-240 | head -12; }
 expect R2NEG 1 '^HUNK .*R2: .*not proved falsy=>false' "R2NEG — the same rewrite over a router that can return 0 is refused"
@@ -374,9 +405,9 @@ expect LOCALSWAP 1 '^HUNK .*a local reference is rebound' "a local reference re-
 expect DEFSWAP 1 '^HUNK .*rebound: old .*P2' "a call re-pointed at a definition already paired with another reads not harmless"
 expect DECLW 1 '^HUNK effects .*qFt.*a member of it is assigned' "a table written by a top-level statement that also declares it reads not harmless"
 expect DYNSCOPE 1 '^HUNK effects .*f\$r.*a member of it is assigned' "the second of two functions destructuring the same name from a dynamic import, writing it, reads not harmless"
-# No negative cell may ever read harmless — said once more as a sweep, so a cell added later without
+# No negative cell may ever read harmless (FACTORYSELF is a self-comparison, a positive) — said once more as a sweep, so a cell added later without
 # its own expect line is still covered.
-harmless=$(awk '/^=== /{c=$2} /^VERDICT harmless$/{print c}' "$TMP/batch.out" | grep -vxE 'NULL302|NULL304|POS|R2POS|LINKED|LINKEDSELF' | tr '\n' ' ')
+harmless=$(awk '/^=== /{c=$2} /^VERDICT harmless$/{print c}' "$TMP/batch.out" | grep -vxE 'NULL302|NULL304|POS|R2POS|LINKED|LINKEDSELF|FACTORYSELF' | tr '\n' ' ')
 [ -z "$harmless" ] && ok "sweep: only the NULL and positive cells read harmless" || bad "sweep: negative cell(s) read harmless: $harmless"
 # Analysed once per verdict: each verdict's STATS line (stderr, INERT_STATS=1) counts module states and statement
 # parses made twice; both must be 0, on every pair.
@@ -467,17 +498,21 @@ sexpect SYNTWO 2 '^UNRESOLVED bytes old: .*2 candidates pass .*ambiguous' "two a
 sexpect SYNTABLES 2 '^UNRESOLVED bytes old: .*2 embedded module table\(s\), 1 expected' "a \"pristine\" build carrying two module tables (a patched build) is refused: cannot decide"
 sexpect SYNPUB 1 '^HUNK bytes old .*chunk-8242685m\.js: the published module table and the pristine build .* differ in bc' "the published table's bytecode differing from an accepted pristine build: not harmless"
 
-echo "--- B. fixtures reproduce the v5 ledger ---"
+# NV: the fingerprint lib's current version, the one --record-if-inert (section C) records under.
+NV=$(python3 "$FPLIB" --print-nv 2>/dev/null)
+echo "--- B. fixtures reproduce the v5 and the current v$NV ledger ---"
 for v in 2.1.301 2.1.302 2.1.304; do
-  want=$(awk -F'\t' -v v="$v" '!/^#/ && $1==v && $5==5 {print $2; exit}' "$LEDGER")
   node "$LIB" --bundle "$FX/$v" "$TMP/bundle-$v.js" 2>/dev/null
-  got=$(python3 "$FPLIB" --nv 5 "$TMP/bundle-$v.js" 2>/dev/null | sed -n 's/^sha256 //p')
-  [ -n "$want" ] && [ "$got" = "$want" ] && ok "fixture $v bundles to its v5 ledger sha ${want:0:12}… (the fixture holds every module v5 resolves)" || bad "fixture $v: v5 sha '${got:0:12}' want '${want:0:12}'"
+  for n in 5 "$NV"; do
+    want=$(awk -F'\t' -v v="$v" -v n="$n" '!/^#/ && $1==v && $5==n {print $2; exit}' "$LEDGER")
+    got=$(python3 "$FPLIB" --nv "$n" "$TMP/bundle-$v.js" 2>/dev/null | sed -n 's/^sha256 //p')
+    [ -n "$want" ] && [ "$got" = "$want" ] && ok "fixture $v bundles to its v$n ledger sha ${want:0:12}… (the fixture holds every module v$n resolves)" || bad "fixture $v: v$n sha '${got:0:12}' want '${want:0:12}'"
+  done
 done
 
 echo "--- C. --record-if-inert end to end (synthetic versions dirs + scratch ledgers, one at a time) ---"
-# A scratch ledger cut off at <ver>: the header and every v5 row up to and including <ver>.
-cut_ledger() { awk -F'\t' '/^#/ || $1=="version" {print; next} $5==5 {print}' "$LEDGER" \
+# A scratch ledger cut off at <ver>: the header and every current-version (v$NV) row up to and including <ver>.
+cut_ledger() { awk -F'\t' -v nv="$NV" '/^#/ || $1=="version" {print; next} $5==nv {print}' "$LEDGER" \
   | awk -F'\t' -v top="$1" 'BEGIN{split(top,t,".")} /^#/ || $1=="version" {print; next} {split($1,a,"."); if (a[1]*1e6+a[2]*1e3+a[3] <= t[1]*1e6+t[2]*1e3+t[3]) print}' >"$2"; }
 # recbg writes output and rc to files, read back by recget (it ran in the background before 2026-10-21).
 recbg() { CC_VERSIONS_DIR="$2" CC_MRF_LEDGER="$3" capped "$HEAP_RECORD" bash "$FPPROBE" --record-if-inert >"$TMP/rec-$1.out" 2>&1; echo $? >"$TMP/rec-$1.rc"; }
@@ -492,7 +527,7 @@ cut_ledger 2.1.301 "$TMP/l1.tsv"; cp "$TMP/l1.tsv" "$TMP/l1.orig"
 cut_ledger 2.1.302 "$TMP/l2.orig"
 for k in 2 3 4 5; do cp "$TMP/l2.orig" "$TMP/l$k.tsv"; done
 node "$LIB" --bundle "$TMP/m/DEPONLY" "$TMP/b303.js" 2>/dev/null
-s303=$(python3 "$FPLIB" --nv 5 "$TMP/b303.js" 2>/dev/null | sed -n 's/^sha256 //p')
+s303=$(python3 "$FPLIB" --nv "$NV" "$TMP/b303.js" 2>/dev/null | sed -n 's/^sha256 //p')
 recbg R1 "$TMP/v1" "$TMP/l1.tsv"
 recbg R1b "$TMP/v1" "$TMP/l1.tsv"
 recbg R2 "$TMP/v2" "$TMP/l2.tsv"
@@ -511,12 +546,12 @@ cp "$TMP/l1.orig" "$TMP/l7.tsv"
 BASH_ENV="$TMP/rowfail.env" recbg R7 "$TMP/v1" "$TMP/l7.tsv"
 nrc=$(ls "$TMP"/rec-*.rc 2>/dev/null | wc -l)
 [ "$nrc" = 8 ] && ok "all 8 record runs finished" || bad "PROBE ERROR $nrc of 8 record runs left an exit code"
-S302=$(awk -F'\t' '$1=="2.1.302" && $5==5{print $2}' "$LEDGER")
+S302=$(awk -F'\t' -v nv="$NV" '$1=="2.1.302" && $5==nv{print $2}' "$LEDGER")
 recget R1
 row=$(awk -F'\t' '$1=="2.1.302"' "$TMP/l1.tsv")
 if [ "$R_RC" = 0 ] && grep -q "^recorded 2.1.302 ${S302:0:8}" <<<"$R_OUT" && [ "$(cut -f2 <<<"$row")" = "$S302" ] \
    && grep -qE '^auto-record — inert vs 2\.1\.301: R1 R2 R3 R4 R5; inert-v1; mirror [0-9a-f]{12}$' <<<"$(cut -f4 <<<"$row")" && cmp -s <(head -n -1 "$TMP/l1.tsv") "$TMP/l1.orig"; then
-  ok "R1 the positive control records 2.1.302 with its v5 sha and an auto-record note naming the rules, the certificate version and the mirror blob; no other line touched"
+  ok "R1 the positive control records 2.1.302 with its v$NV sha and an auto-record note naming the rules, the certificate version and the mirror blob; no other line touched"
 else bad "R1 rc=$R_RC row='$row'"; sed 's/^/     | /' <<<"$R_OUT" | head -8; fi
 recget R1b
 [ "$R_RC" = 0 ] && grep -q '^already-recorded 2.1.302' <<<"$R_OUT" && [ "$(grep -c '^2.1.302' "$TMP/l1.tsv")" = 1 ] \
@@ -532,10 +567,10 @@ row=$(awk -F'\t' '$1=="2.1.303"' "$TMP/l4.tsv")
 [ "$R_RC" = 0 ] && [ "$(cut -f2 <<<"$row")" = "$S302" ] && grep -qE '^auto-record — unchanged vs 2\.1\.302; inert-v1; mirror [0-9a-f]{12}$' <<<"$(cut -f4 <<<"$row")" \
   && ok "R4 an unmoved sha with unmoved dependencies records, noted 'unchanged' (dependencies were still compared)" || { bad "R4 rc=$R_RC row='$row'"; sed 's/^/     | /' <<<"$R_OUT" | head -4; }
 # F3: the sha does not move but a dependency does (the event set loses PreToolUse, which decides comma
-# splitting) — v5 cannot see it, the verdict must.
+# splitting) — the fingerprint (v5, and v6: D names the set, never its members) cannot see it, the verdict must.
 recget R5
 [ -n "$s303" ] && [ "$s303" = "$S302" ] && [ "$R_RC" = 1 ] && grep -q '^  HUNK Vee~Vee' <<<"$R_OUT" && cmp -s "$TMP/l5.tsv" "$TMP/l2.orig" \
-  && ok "R5 an unmoved v5 sha over a moved event set reads not harmless (exit 1, Vee named) — the dependency-only change v5 cannot see" \
+  && ok "R5 an unmoved v$NV sha over a moved event set reads not harmless (exit 1, Vee named) — the dependency-only change the fingerprint cannot see" \
   || { bad "R5 sha='${s303:0:12}' rc=$R_RC"; sed 's/^/     | /' <<<"$R_OUT" | head -6; }
 
 recget R6

@@ -38,6 +38,10 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// AC-2 (2026-10-31): a spawn backstop whose expiry fails a cell scales by the runner's load factor
+// (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T15000 = scaled(15000);  // hook spawn backstop: on expiry the decision reads status-null and the cell fails
 
 const HOOK = process.env.DHX_BLOCKED_FETCH_GATE_HOOK || path.join(__dirname, '..', '..', 'dhx', 'dhx-blocked-fetch-gate.js');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-blocked-fetch-gate-'));
@@ -81,7 +85,7 @@ function run(hook, payload, { shared, env = {}, rawStdin } = {}) {
     input: rawStdin !== undefined ? rawStdin : JSON.stringify(payload),
     env: { ...process.env, DHX_BLOCKED_FETCH_GATE: '', DHX_BLOCKED_FETCH_GATE_DIR: dir, DHX_BLOCKED_FETCH_GATE_LOG: logf, ...env },
     encoding: 'utf8',
-    timeout: 15000,
+    timeout: _T15000,
   });
   let decision = 'allow';
   let reason = '';

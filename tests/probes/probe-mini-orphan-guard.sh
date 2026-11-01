@@ -44,6 +44,9 @@
 # HERMETIC_TIER: yes
 
 set -uo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 HOOK="${PROBE_HOOK_OVERRIDE:-$REPO/dhx/dhx-mini-orphan-guard.sh}"
@@ -188,7 +191,8 @@ run "$(ask s-none "Proceed with the plan?")"
 P=$(ask s-tr "$Q1" | jq -c --arg p "$FIX/neg-01c3c8ac-L574.jsonl" '.transcript_path=$p')
 t0=$(date +%s%N); run "$P"; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 [[ "$(last verdict)" == unregistered ]] && ok "no transcript read: a routing sweep on disk enrols nothing (judged unregistered)" || bad "transcript read? $(last verdict) ${OUT:0:120}"
-(( ms < 1500 )) && ok "no wait: hook returned in ${ms} ms" || bad "hook took ${ms} ms"
+_B1500=$(probe_scaled 1500)
+(( ms < _B1500 )) && ok "no wait: hook returned in ${ms} ms (< ${_B1500})" || bad "hook took ${ms} ms (bound ${_B1500})"
 run "$(ask s-unreg2 "Proceed?" "Q5 · Upstream? Basis: x.")"
 [[ -z "$OUT" && "$(last verdict)" == unenrolled ]] && ok "unregistered: a widget with no F<n> question is never refused for lacking a record" || bad "unregistered non-F denied: ${OUT:0:120}"
 

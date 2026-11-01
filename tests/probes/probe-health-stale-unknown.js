@@ -27,6 +27,10 @@
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+// AC-2 (2026-10-31): a spawn backstop whose expiry fails a cell scales by the runner's load factor
+// (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T10000 = scaled(10000);  // wrapper spawn backstop: on expiry stdout is empty and the cell fails
 
 const WRAPPER = path.resolve(__dirname, '..', '..', 'dhx', 'statusline-wrapper.js');
 const { makeFakeHome } = require('./_make-fake-home');
@@ -55,7 +59,7 @@ function render(tmp, envExtra, sessionId = 'probe-stale') {
   Object.assign(env, envExtra);
   const input = sessionId ? { session_id: sessionId, version: '2.1.112' } : { version: '2.1.112' };
   const res = spawnSync(process.execPath, [WRAPPER], {
-    input: JSON.stringify(input), env, encoding: 'utf8', timeout: 10000,
+    input: JSON.stringify(input), env, encoding: 'utf8', timeout: _T10000,
   });
   return strip(res.stdout || '');
 }

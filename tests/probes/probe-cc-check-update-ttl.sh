@@ -48,6 +48,13 @@ const sentinel = process.env.CC_PROBE_SENTINEL;
 if (sentinel) { try { fs.writeFileSync(sentinel, 'spawned'); } catch (e) {} }
 STUB
 
+# Settle-window poll cap for the detached worker: 150 x 20 ms (3 s) at f=1, scaled by load so a loaded
+# host's late sentinel does not false-FAIL the "worker spawned" cells (scenario [1]'s no-spawn wait
+# lengthens with it, which only makes that negative check stricter).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_SETTLE_N150=$(probe_scaled 150)
+
 # invoke_parent <cache-file> <sentinel-file>
 # Runs the tmpdir parent copy with the D-17 CC_CHECK_UPDATE_CACHE seam pointed
 # at <cache-file>. Returns after the detached worker's sentinel settles.
@@ -63,7 +70,7 @@ invoke_parent() {
   # of fixture state (D-21) — this is only a poll for an async child, not mtime
   # control.
   local i=0
-  while [ $i -lt 150 ]; do
+  while [ $i -lt "$_SETTLE_N150" ]; do
     [ -f "$sentinel" ] && return 0
     i=$((i + 1))
     sleep 0.02

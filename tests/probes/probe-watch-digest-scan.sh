@@ -32,6 +32,9 @@
 #                       DHX_WATCH_HEALTH_CACHE and DHX_WATCH_HISTORY_CLI pointed at fixtures; H4 runs
 #                       the cross-repo CLI READ-ONLY against a fixture dir; no live writes)
 set -uo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 # DHX_WATCH_SURFACER points the probe at a candidate copy (build-probe-mv for a live hook).
@@ -225,11 +228,12 @@ else fail F1.absent "out=$(printf '%q' "$OUT") rc=$(rc_of "$S")"; fi
 mktemp_state S
 printf '%s\n' "$CUR" > "$S/history-cursor.json"
 doc "$S/ans.json" ok '{"offset":999}' null "$ROWS"; stub "$S" 0 2000 "$S/ans.json"
+_B1000=$(probe_scaled 1000)
 T0=$(date +%s%N); OUT=$(run_surfacer "$S"); MS=$(( ($(date +%s%N) - T0) / 1000000 ))
-if [ "$OUT" = "history unavailable (timeout)" ] && [ "$MS" -lt 1000 ] && [ "$(cat "$S/history-cursor.json")" = "$CUR" ] \
+if [ "$OUT" = "history unavailable (timeout)" ] && [ "$MS" -lt "$_B1000" ] && [ "$(cat "$S/history-cursor.json")" = "$CUR" ] \
    && [ "$(rc_of "$S")" = 0 ]; then
-  ok F2 "a CLI sleeping 2 s: \"history unavailable (timeout)\" in ${MS} ms (< 1000), cursor unchanged"
-else fail F2 "out=$(printf '%q' "$OUT") ms=$MS cursor=$(cat "$S/history-cursor.json")"; fi
+  ok F2 "a CLI sleeping 2 s: \"history unavailable (timeout)\" in ${MS} ms (< ${_B1000}), cursor unchanged"
+else fail F2 "out=$(printf '%q' "$OUT") ms=$MS (bound ${_B1000}) cursor=$(cat "$S/history-cursor.json")"; fi
 
 # ── O1: D-19 — auth failures are the health line, never a delta line; inbox precedes the delta ──
 mktemp_state S

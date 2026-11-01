@@ -29,6 +29,8 @@ SHIM="$REPO_ROOT/dhx/dhx-vet-closures.sh"
 
 # shellcheck source=lib/run-hook-envelope.sh
 source "$(dirname "$0")/lib/run-hook-envelope.sh"
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 PASS=0; FAIL=0
 ok(){ printf 'OK   %s\n' "$1"; PASS=$((PASS+1)); }
@@ -189,15 +191,19 @@ row "$FAKEREPO" live-prompt "docs/prompts/live-prompt.md" SUPERSEDED offered "$(
 # Handshake, NOT a fixed sleep: the holder touches a marker only AFTER it owns the lock,
 # and we poll for that marker. A bare `sleep 0.3` races — under load the holder may not
 # have acquired the lock yet, the worker then reads freely, and the arm false-REDs.
+# Both scale with load (f=1: a 5 s hold, a 100 x 50 ms = 5 s acquire poll): the hold must outlast the
+# worker's lock attempt, and the poll must outlast a loaded holder's start. The hold costs nothing extra:
+# the holder is killed as soon as the arm is read (bash execs its `sleep`, so the kill frees the lock).
+_HOLD5=$(probe_scaled 5); _ACQ_N100=$(probe_scaled 100)
 HELD_MARKER="$TMP/lock-held"
-( exec 9>"$LEDGER.lock"; flock 9; : > "$HELD_MARKER"; sleep 5 ) &
+( exec 9>"$LEDGER.lock"; flock 9; : > "$HELD_MARKER"; sleep "$_HOLD5" ) &
 HOLDER=$!
-for _ in $(seq 1 100); do [ -f "$HELD_MARKER" ] && break; sleep 0.05; done
+for _ in $(seq 1 "$_ACQ_N100"); do [ -f "$HELD_MARKER" ] && break; sleep 0.05; done
 if [ -f "$HELD_MARKER" ]; then
   lk_out=$(run_worker); lk_rc=$?
   assert "$([ -z "$lk_out" ] && [ "$lk_rc" = 0 ] && echo 1)" "held lock → silent exit 0 (no unserialized read)"
 else
-  bad "held lock → silent exit 0 (holder never acquired the lock; arm inconclusive)"
+  bad "held lock → silent exit 0 (holder never acquired the lock in ${_ACQ_N100} x 50 ms; arm inconclusive)"
 fi
 kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
 

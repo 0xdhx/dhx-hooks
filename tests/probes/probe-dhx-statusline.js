@@ -459,13 +459,23 @@ ok('e2e: single line has compact model',
 ok('e2e: effort glyph renders with space after model',
   strip(outSingle).includes('o4.7+ ⣤'), true);
 
-// hooks repo (GSD frontmatter present + signals on disk) → two lines
+// A GSD workspace (STATE.md frontmatter present) → two lines.
 // effort.level injected to keep parity with the single-line fixture above
 // (Phase 5 D-02 stdin-driven path).
+// FIXTURE WORKSPACE (2026-10-31, commit-tier step 4, operator ruling F5). This cell rendered
+// '/home/dhx/repos/hooks' and its line 2 came from the live .planning/STATE.md, which the sealed
+// validation jail leaves out by design (scripts/sealed-run.sh), so it was red in every jail run and
+// green in the shared tree, and it only checked that a newline existed. It now renders a temporary
+// workspace with its own STATE.md and asserts line 2's content.
+const gsdWs = fs.mkdtempSync(path.join(os.tmpdir(), 'dhx-sl-gsdws-'));
+fs.mkdirSync(path.join(gsdWs, '.planning'));
+fs.writeFileSync(path.join(gsdWs, '.planning', 'STATE.md'),
+  '---\nmilestone: v9.9\nmilestone_name: Fixture milestone\nstatus: executing\nprogress:\n' +
+  '  total_phases: 7\n  completed_phases: 3\n---\n\n# Project State\n\nPhase: 4 of 7 (fixture-phase)\n');
 const outHooks = renderWithFixtures({
   session_id: 'probe',
   model: { display_name: 'Opus 4.7 (1M context)' },
-  workspace: { current_dir: '/home/dhx/repos/hooks' },
+  workspace: { current_dir: gsdWs },
   context_window: ccContextWindow(150000, 1_000_000), // CC's real shape (§ 8)
   effort: { level: 'high' },
 });
@@ -474,12 +484,15 @@ const [hLine1, hLine2] = outHooks.split('\n');
 // the wrapper imports formatLine2Signals/getRepoSignals via require() and
 // appends after git. Renderer in isolation must NOT emit signals on either
 // line; line 2 carries GSD state only.
-ok('e2e: hooks repo produces two lines', outHooks.includes('\n'), true);
+ok('e2e: GSD workspace produces two lines', outHooks.includes('\n'), true);
+ok('e2e: line 2 carries the fixture milestone and phase count', strip(hLine2 || '').includes('v9.9 (3/7)'), true);
+ok('e2e: line 2 carries the fixture phase name', strip(hLine2 || '').includes('fixture-phase'), true);
 ok('e2e: renderer line 1 does NOT emit signals (wrapper owns)', strip(hLine1).match(/R\d+/) === null, true);
 ok('e2e: renderer line 2 does NOT emit signals (wrapper owns)', strip(hLine2 || '').match(/R\d+/) === null, true);
 
-// Clean up e2e tmux stub after all renderWithFixtures calls complete.
+// Clean up e2e tmux stub and the fixture workspace after all renderWithFixtures calls complete.
 fs.rmSync(e2eStubDir, { recursive: true, force: true });
+fs.rmSync(gsdWs, { recursive: true, force: true });
 
 // --- refineDiscussStatus: planning → discuss when no CONTEXT.md -------------
 // dhx-side stage refinement (2026-07-18): GSD's `planning` status cannot

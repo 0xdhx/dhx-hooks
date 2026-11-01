@@ -131,6 +131,9 @@
 # Run: bash tests/probes/probe-duplicate-launch.sh
 
 set -uo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOOK="${DHX_PROBE_HOOK:-$REPO_ROOT/dhx/dhx-duplicate-launch.sh}"
 HOOKS_JSON="$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/hooks.json"
@@ -387,13 +390,16 @@ exec bash "$HELPER" "\$@"
 STUB
 CALLED="$TMP/helper-called"
 mark(){ head -c 40 "$CACHE/$SELF".* 2>/dev/null; }
+# H1/L13/L15 wall-clock bounds scale with load (the hook's 1500 ms budget stays fixed). The stub stall
+# scales with them, so each bound stays below the stall it must beat (f=1: 2300/2500 ms vs 3 s).
+_S3=$(probe_scaled 3); _B2300=$(probe_scaled 2300); _B2500=$(probe_scaled 2500)
 
 reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
 T0=$(date +%s%N)
-FIRE_ENV="DHX_DUP_LAUNCH_HELPER=$SLOW/enumerate-bg-jobs.sh DHX_PROBE_HELPER_SLEEP=3 DHX_DUP_LAUNCH_BUDGET_MS=1500" fire "run $KEY"; FIRE_ENV=""
+FIRE_ENV="DHX_DUP_LAUNCH_HELPER=$SLOW/enumerate-bg-jobs.sh DHX_PROBE_HELPER_SLEEP=$_S3 DHX_DUP_LAUNCH_BUDGET_MS=1500" fire "run $KEY"; FIRE_ENV=""
 EL=$(( ($(date +%s%N) - T0) / 1000000 ))
-if [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ "$EL" -lt 2300 ]; then ok "H1 a helper slower than the 1500ms budget cannot hold the hook past it (${EL}ms, silent)"
-else bad "H1 a helper slower than the 1500ms budget cannot hold the hook past it" "rc=$RC el=${EL}ms out=${OUT:0:60}"; fi
+if [ "$RC" -eq 0 ] && [ -z "$OUT" ] && [ "$EL" -lt "$_B2300" ]; then ok "H1 a helper slower than the 1500ms budget cannot hold the hook past it (${EL}ms < ${_B2300}ms, silent)"
+else bad "H1 a helper slower than the 1500ms budget cannot hold the hook past it" "rc=$RC el=${EL}ms (bound ${_B2300}ms) out=${OUT:0:60}"; fi
 case "$(mark)" in "incomplete $NOW"*) ok "H1b …and the run is marked INCOMPLETE with its epoch" ;; *) bad "H1b incomplete marker" "marker='$(mark)'" ;; esac
 rm -f "$CALLED"
 FIRE_ENV="DHX_DUP_LAUNCH_HELPER=$SLOW/enumerate-bg-jobs.sh DHX_PROBE_HELPER_CALLED=$CALLED" fire "run $KEY"; FIRE_ENV=""
@@ -429,12 +435,18 @@ else bad "H7 clock parse" "_now_us() not found in the hook"; fi
 
 reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
 PAYLOAD=$(jq -nc --arg p "run $KEY" --arg s "$SELF" --arg t "$SELF_TX" --arg c "$CWD" '{prompt:$p, session_id:$s, transcript_path:$t, cwd:$c}')
+# H8 timing scales as one unit (f=1: kill at 1 s, helper stall 3 s, budget 2500 ms). The KILL must land
+# after the hook has written its first `incomplete` marker (which follows two jq parses, so a loaded host
+# can push it late) yet while the hook is still inside the slow lookup: were the stall or the budget to
+# end first, the hook would exit normally with COMPLETE=0 and leave the same marker without a SIGKILL,
+# a hollow pass. Kill f s < min(stall 3f s, budget 2.5f s) at every f, so scaling keeps the order.
+_H8_KILL=$(probe_scaled_dec 1); _H8_BUDGET_MS=$(probe_scaled 2500)
 # The subshell's stderr swallows bash's own job-control "Killed" notice for the pipeline.
 ( printf '%s' "$PAYLOAD" | env -u CLAUDE_JOB_DIR DHX_BG_JOBS_ROOT="$JOBS" DHX_BG_JOBS_NOW="$NOW" DHX_DUP_LAUNCH_NOW="$NOW" \
   DHX_DUP_LAUNCH_TX_DIR="$TXD" DHX_DUP_LAUNCH_CACHE_DIR="$CACHE" DHX_DUP_LAUNCH_HELPER="$SLOW/enumerate-bg-jobs.sh" \
-  DHX_PROBE_HELPER_SLEEP=3 DHX_DUP_LAUNCH_BUDGET_MS=2500 timeout -s KILL 1 bash "$HOOK" >/dev/null 2>&1 ) 2>/dev/null
+  DHX_PROBE_HELPER_SLEEP="$_S3" DHX_DUP_LAUNCH_BUDGET_MS="$_H8_BUDGET_MS" timeout -s KILL "$_H8_KILL" bash "$HOOK" >/dev/null 2>&1 ) 2>/dev/null
 case "$(mark)" in "incomplete $NOW"*) ok "H8 a SIGKILL mid-lookup (CC's hook timeout) leaves the EXPIRING marker, never a permanent one" ;;
-  *) bad "H8 SIGKILL leaves incomplete" "marker='$(mark)'" ;; esac
+  *) bad "H8 SIGKILL leaves incomplete" "marker='$(mark)' (kill ${_H8_KILL}s, stall ${_S3}s, budget ${_H8_BUDGET_MS}ms)" ;; esac
 
 echo "=== I. Model line is clock-free (HP-068) ==="
 # ctx_at <extra env>: fire on a FRESH marker dir (the marker would otherwise silence the 2nd turn)
@@ -707,10 +719,10 @@ ASH="$TMP/awkshim"; mkdir -p "$ASH"; REALAWK=$(command -v awk)
 printf '#!/usr/bin/env bash\ncase "$*" in *%s*) [ -n "${DHX_PROBE_AWK_FAIL:-}" ] && { cat >/dev/null; exit 1; }; sleep "${DHX_PROBE_AWK_SLEEP:-0}" ;; esac\nexec "%s" "$@"\n' \
   "'k = k \".jsonl\"'" "$REALAWK" > "$ASH/awk"; chmod +x "$ASH/awk"
 lreset; T0=$(date +%s%N)
-FIRE_PATH="$ASH" FIRE_ENV="DHX_PROBE_AWK_SLEEP=3 DHX_DUP_LAUNCH_BUDGET_MS=1500" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
+FIRE_PATH="$ASH" FIRE_ENV="DHX_PROBE_AWK_SLEEP=$_S3 DHX_DUP_LAUNCH_BUDGET_MS=1500" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
 EL=$(( ($(date +%s%N) - T0) / 1000000 ))
-if [ "$EL" -lt 2300 ]; then quiet_incomplete "L13 a collapse stage stalled past a 1500ms budget cannot hold the hook past it (${EL}ms) → silent, INCOMPLETE"
-else bad "L13 stalled collapse bounded by the budget" "el=${EL}ms rc=$RC marker='$(mark)'"; fi
+if [ "$EL" -lt "$_B2300" ]; then quiet_incomplete "L13 a collapse stage stalled past a 1500ms budget cannot hold the hook past it (${EL}ms < ${_B2300}ms) → silent, INCOMPLETE"
+else bad "L13 stalled collapse bounded by the budget" "el=${EL}ms (bound ${_B2300}ms) rc=$RC marker='$(mark)'"; fi
 lreset; FIRE_PATH="$ASH" FIRE_ENV="DHX_PROBE_AWK_FAIL=1" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
 quiet_incomplete "L14 a collapse stage that fails → not an empty directory: silent, INCOMPLETE, never the permanent marker"
 lreset; FIRE_PATH="$ASH" fire "run $KEY"; FIRE_PATH=""
@@ -719,10 +731,10 @@ fires "L14+ [control] the same shim passing through → the full line" "session 
 HSH="$TMP/headshim"; mkdir -p "$HSH"; REALHEAD=$(command -v head)
 printf '#!/usr/bin/env bash\n[ "$1 $2 $3" = "-n 80 --" ] && sleep "${DHX_PROBE_HEAD_SLEEP:-0}"\nexec "%s" "$@"\n' "$REALHEAD" > "$HSH/head"; chmod +x "$HSH/head"
 lreset; T0=$(date +%s%N)
-FIRE_PATH="$HSH" FIRE_ENV="DHX_PROBE_HEAD_SLEEP=3" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
+FIRE_PATH="$HSH" FIRE_ENV="DHX_PROBE_HEAD_SLEEP=$_S3" fire "run $KEY"; FIRE_PATH=""; FIRE_ENV=""
 EL=$(( ($(date +%s%N) - T0) / 1000000 ))
-if [ "$EL" -lt 2500 ]; then quiet_incomplete "L15 a start read stalled past its slice is cut (${EL}ms) → unknown, silent, INCOMPLETE"
-else bad "L15 stalled start read bounded" "el=${EL}ms rc=$RC marker='$(mark)'"; fi
+if [ "$EL" -lt "$_B2500" ]; then quiet_incomplete "L15 a start read stalled past its slice is cut (${EL}ms < ${_B2500}ms) → unknown, silent, INCOMPLETE"
+else bad "L15 stalled start read bounded" "el=${EL}ms (bound ${_B2500}ms) rc=$RC marker='$(mark)'"; fi
 lreset; FIRE_PATH="$HSH" fire "run $KEY"; FIRE_PATH=""
 fires "L15+ [control] the same shim passing through → the full line" "session 22222222" "active 2m ago"
 # L16 — a job ON THE PATH whose state.json read fails is unknown, not skipped as complete.

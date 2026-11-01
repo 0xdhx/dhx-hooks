@@ -21,6 +21,10 @@
 #
 # SAFE_FOR_LIVE: yes  (mktemp fixture roots + a sandbox HOME for the health-check run; never reads or writes the live ~/.claude or ~/.cache/dhx)
 set -uo pipefail
+# AC-2 (load brief): hang-guard timeouts whose expiry fails a cell scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_T10=$(probe_scaled 10)
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIB="${GI_LIB:-$REPO_ROOT/scripts/lib/gsd-integrity.sh}"
@@ -138,12 +142,12 @@ trap 'rm -rf "$TMP" "$E"' EXIT
 mkdir -p "$E/.claude" "$E/.cache/dhx"
 jq -n '{gsd_integrity:"DRIFT:2", hooks_wiring:"ok", settings_chain:"ok", checked:0}' > "$E/.cache/dhx/health.json"
 OUT=$(printf '%s' '{"session_id":"probe-gi-render","version":"2.1.292"}' | HOME="$E" CLAUDE_CONFIG_DIR="$E/.claude" \
-  timeout 10 node "$WRAPPER" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')
+  timeout "$_T10" node "$WRAPPER" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')
 assert "[e2e] a planted DRIFT:2 renders 'gsd-files:2' on the real statusline (even from a stale reading)" \
   bash -c 'grep -qF "gsd-files:2 — ~/repos/hooks/scripts/lib/gsd-integrity.sh" <<<"$1"' _ "$OUT"
 jq -n '{gsd_integrity:"ok", hooks_wiring:"ok", settings_chain:"ok", checked:0}' > "$E/.cache/dhx/health.json"
 OUT=$(printf '%s' '{"session_id":"probe-gi-render2","version":"2.1.292"}' | HOME="$E" CLAUDE_CONFIG_DIR="$E/.claude" \
-  timeout 10 node "$WRAPPER" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')
+  timeout "$_T10" node "$WRAPPER" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')
 assert "[e2e] gsd_integrity ok → no gsd token on the real statusline (positive control for silence)" \
   bash -c '[ -n "$1" ] && ! grep -q "gsd-files\|gsd-manifest" <<<"$1"' _ "$OUT"
 

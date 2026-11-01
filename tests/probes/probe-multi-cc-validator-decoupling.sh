@@ -205,11 +205,11 @@ assert "E: a valid staged cell commits despite an invalid UNSTAGED orphan" \
   "$([[ "$RC_E" -eq 0 ]] && echo true || echo false)"
 assert "E: nothing BLOCKED at all" \
   "$(grep -q 'BLOCKED' < <(printf '%s' "$OUT_E") && echo false || echo true)"
-# The orphan IS still surfaced — as an ADVISORY NOTE from the worktree-scoped
-# validator inside check #8a's tier run. That is the design: visible, never
-# blocking. Asserting it is never mentioned would contradict the NOTE.
-assert "E: the orphan surfaces as an advisory NOTE, not as a blocker" \
-  "$(grep -q 'NOTE: multi-cc corpus validator' < <(printf '%s' "$OUT_E") && echo true || echo false)"
+# The orphan used to surface as an ADVISORY NOTE from run-probes.sh's worktree-scoped validator
+# inside check #8a's tier run. Since 2026-10-31 (validated activation) the tier runs in the worker,
+# not at commit, so that NOTE appears in the worker's run; the commit says where the tier went.
+assert "E: the commit does not run the tier (validated activation) and says so" \
+  "$(grep -q 'hermetic probe tier: not run at commit' < <(printf '%s' "$OUT_E") && echo true || echo false)"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

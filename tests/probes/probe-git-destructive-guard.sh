@@ -58,14 +58,26 @@ if [[ ! -x "$HOOK" ]]; then
   echo "FAIL hook not found or not executable: $HOOK"
   exit 1
 fi
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+# The probe's outer `timeout N` backstops, whose expiry (rc 124) fails a cell, scale with the runner's
+# load reading (AC-2; 1 by hand). The guard's own deadline (DHX_GUARD_DEADLINE_S) is never scaled.
+_T4=$(probe_scaled 4); _T5=$(probe_scaled 5); _T6=$(probe_scaled 6); _T8=$(probe_scaled 8)
+_rc124() {  # on an expired backstop, name the bounds actually used
+  [[ "$RC" == 124 ]] && echo "     rc 124: an outer backstop expired (load factor $(probe_lf): 4/5/6/8 s -> $_T4/$_T5/$_T6/$_T8 s)"
+  return 0
+}
 
 PASSED=0
 FAILED=0
+# The command the last runner (_run, _run_in, …) sent (read by _assert_unwritten).
+LAST_CMD=""
 
 # Run hook and capture rc + stdout/stderr merged
 _run() {
   local cwd="$1" cmd="$2"
   local input
+  LAST_CMD="$cmd"
   input=$(jq -cn --arg c "$cwd" --arg x "$cmd" '{cwd:$c,tool_input:{command:$x}}')
   OUT=$(echo "$input" | bash "$HOOK" 2>&1)
   RC=$?
@@ -75,6 +87,7 @@ _run() {
 _run_subagent() {
   local cwd="$1" cmd="$2"
   local input
+  LAST_CMD="$cmd"
   input=$(jq -cn --arg c "$cwd" --arg x "$cmd" \
     '{cwd:$c,tool_input:{command:$x},agent_id:"agent-test-123",agent_type:"general-purpose"}')
   OUT=$(echo "$input" | bash "$HOOK" 2>&1)
@@ -87,6 +100,7 @@ _assert_block() {
     echo "OK   $name"; PASSED=$((PASSED + 1))
   else
     echo "FAIL $name — expected exit 2 + BLOCKED, got rc=$RC"
+    _rc124
     echo "     output: $OUT"
     FAILED=$((FAILED + 1))
   fi
@@ -98,7 +112,44 @@ _assert_allow() {
     echo "OK   $name"; PASSED=$((PASSED + 1))
   else
     echo "FAIL $name — expected exit 0 + silent, got rc=$RC"
+    _rc124
     echo "     output: $OUT"
+    FAILED=$((FAILED + 1))
+  fi
+}
+
+# _written_marks <cmd> — rc 0 when the extractor's --scoped records for <cmd> list a WRITTEN word
+# (`~i` in a record's `@` list), 1 when none, 2 when the extractor failed. The CLI is the one the
+# guard under test reads (DHX_SHELL_COMMANDS_CLI, else the lib beside $HOOK).
+_written_marks() {
+  local cli="${DHX_SHELL_COMMANDS_CLI:-$(dirname "$(readlink -f "$HOOK")")/lib/shell-commands.js}"
+  local -a fs=()
+  mapfile -d '' -t fs < <(node "$cli" --scoped <<<"$1" 2>/dev/null; printf '__rc=%s\0' "$?")
+  [[ ${#fs[@]} -gt 0 && "${fs[-1]}" == "__rc=0" ]] || return 2
+  local k=0 n=$((${#fs[@]} - 1)) argc sc at
+  while [[ $k -lt $n ]]; do
+    argc="${fs[$k]}" sc="${fs[$((k + 1))]}"
+    [[ "$argc" =~ ^[0-9]+$ ]] || return 2
+    at=""
+    [[ "$sc" == *@* ]] && at="${sc#*@}"
+    at="${at%%,#*}"
+    [[ ",$at," == *",~"* ]] && return 0
+    k=$((k + 2 + argc))
+  done
+  return 1
+}
+
+# _assert_unwritten <name> — the last _run command's words carry no WRITTEN mark. Since
+# 2026-10-14 the reset arm blocks every unknown argument (the guard's RESET: EVERY UNKNOWN
+# ARGUMENT), so a reset cell no longer shows whether the extractor marked a word written; the push
+# arm still reads the mark, so the WRITTEN WORDS precision pins assert it directly.
+_assert_unwritten() {
+  local name="$1" rc
+  _written_marks "$LAST_CMD"; rc=$?
+  if [[ $rc -eq 1 ]]; then
+    echo "OK   $name"; PASSED=$((PASSED + 1))
+  else
+    echo "FAIL $name — expected no written (~i) word, got rc=$rc for: $LAST_CMD"
     FAILED=$((FAILED + 1))
   fi
 }
@@ -332,6 +383,7 @@ done
 _run_in() {
   local cwd="$1" cmd="$2"
   local input
+  LAST_CMD="$cmd"
   input=$(jq -cn --arg c "$cwd" --arg x "$cmd" '{cwd:$c,tool_input:{command:$x}}')
   OUT=$(cd "$cwd" && echo "$input" | bash "$HOOK" 2>&1)
   RC=$?
@@ -342,6 +394,7 @@ _run_in() {
 _run_in_home() {
   local home="$1" cwd="$2" cmd="$3"
   local input
+  LAST_CMD="$cmd"
   input=$(jq -cn --arg c "$cwd" --arg x "$cmd" '{cwd:$c,tool_input:{command:$x}}')
   OUT=$(cd "$cwd" && echo "$input" | HOME="$home" bash "$HOOK" 2>&1)
   RC=$?
@@ -694,7 +747,9 @@ _assert_block "T59: switch, spliced create flag in the primary"
 _run_in "$_D/shared" 'git add -$(printf A)'
 _assert_block "T60: add, spliced -A on a declared shared primary"
 _run_in "$_D/scratch" 'git reset --soft "$(git merge-base HEAD main)"'
-_assert_allow "T61: reset --soft to a substituted commit"
+_assert_block "T61: reset --soft to a substituted commit — accepted cost (RESET: EVERY UNKNOWN ARGUMENT)"
+_run_in "$_D/scratch" 'git reset --soft --end-of-options "$(git merge-base HEAD main)"'
+_assert_allow "T61b: … and allowed after --end-of-options, the escape the reason names"
 _run_in "$_D/shared" "git add -- '-'\$(printf A)"
 _assert_allow "T62: an unknown word after -- is a pathspec"
 # R2 (operator ruling 2026-10-10, "Fill literals at top level"): under --scoped a top-level
@@ -935,6 +990,7 @@ _assert_allow "A35: global -C into a lane, then switch -C"
 # runs the hook process in the OTHER place, both directions, per arm.
 _run_split() {  # _run_split <payload-cwd> <process-cwd> <cmd>
   local input
+  LAST_CMD="$3"
   input=$(jq -cn --arg c "$1" --arg x "$3" '{cwd:$c,tool_input:{command:$x}}')
   OUT=$(cd "$2" && echo "$input" | bash "$HOOK" 2>&1)
   RC=$?
@@ -971,6 +1027,7 @@ fi
 # and the shell's own expansions of a cd / -C target. HOME points at the fixture dir.
 _run_home() {  # _run_home <home> <payload-cwd> <cmd> — the hook process runs in the payload cwd
   local input
+  LAST_CMD="$3"
   input=$(jq -cn --arg c "$2" --arg x "$3" '{cwd:$c,tool_input:{command:$x}}')
   OUT=$(cd "$2" && echo "$input" | HOME="$1" bash "$HOOK" 2>&1)
   RC=$?
@@ -1034,6 +1091,7 @@ git -C "$_D/alias" config alias.whatchanged 'reset --hard'
 mkdir -p "$_D/shared/sub"
 _run_al() {  # _run_al <cwd> <cmd> — _run_in with no global or system git config
   local input
+  LAST_CMD="$2"
   input=$(jq -cn --arg c "$1" --arg x "$2" '{cwd:$c,tool_input:{command:$x}}')
   OUT=$(cd "$1" && echo "$input" | GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$HOOK" 2>&1)
   RC=$?
@@ -1389,7 +1447,8 @@ _assert_allow "WW6: PIN — a written word after -- is a path"
 _run "$CWD" 'for x in $(cat f); do git push $x; done'
 _assert_allow "WW7: PIN — a substitution's output is not a write (the wide reading was ruled out)"
 _run "$CWD" 'git reset $SHA'
-_assert_allow "WW8: PIN — a name this string never writes stays an ordinary unknown"
+_assert_block "WW8r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW8: PIN — a name this string never writes stays an ordinary unknown"
 # Codex pass 3 (reports/2026-10-13-presteer-extractor-runtime-writes-evidence/discuss-codex-3-response.md),
 # each reproduced in bash with git shadowed: WW9–WW13 FAIL and WW14–WW16 FAIL (false refusals) on P4.
 _run "$CWD" 'F=--soft; command -- read F <<< --hard; git reset $F'
@@ -1403,7 +1462,8 @@ _assert_block "WW12: … \${F:?m}"
 _run "$CWD" $'mapfile -t F <<\'X\'\n--hard\nX\ngit reset "${F[0]}"'
 _assert_block "WW13: an array element mapfile wrote"
 _run "$CWD" 'F=--soft; read F <<< --hard; git reset "prefix$F"'
-_assert_allow "WW14: PIN — a written value behind a QUOTED literal prefix cannot begin an option (unquoted: WW26)"
+_assert_block "WW14r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW14: PIN — a written value behind a QUOTED literal prefix cannot begin an option (unquoted: WW26)"
 _run "$CWD" 'R=origin; read R <<< elsewhere; git push --repo="$R" main'
 _assert_allow "WW15: PIN — … nor inside an attached --repo= value"
 _run "$CWD" 'F=--soft; read IFS <<< x; git reset "$F"'
@@ -1425,7 +1485,8 @@ _assert_block "WW22: ACCEPTED over-block (ruling F4: flow-blind) — bash runs -
 _run "$CWD" "read F <<< x; git -c alias.r='!git reset' r -- \$F"
 _assert_allow "WW23: PIN — a ! alias's written argument after -- is a path"
 _run "$CWD" "read F <<< 'ok --hard'; git -c alias.r='!git reset' r \"pre\$F\""
-_assert_allow "WW24: PIN — … and behind a QUOTED literal prefix cannot begin an option (unquoted: WW45)"
+_assert_block "WW24r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW24: PIN — … and behind a QUOTED literal prefix cannot begin an option (unquoted: WW45)"
 _run "$CWD" 'read F <<< --hard; git -c "alias.r=reset $F" r'
 _assert_allow "WW25: RESIDUAL (brief 2026-10-13-git-guard-inline-alias-value-unknown-words) — an inline alias value's unknown word is not judged"
 # Codex pass 4 (discuss-codex-4-response.md), each reproduced in bash with git shadowed. WW26–WW32 FAIL
@@ -1459,7 +1520,8 @@ _assert_block "WW38: RESIDUAL (false refusal) — a push option's written value 
 _run "$CWD" 'F=x; read F <<< --force; git push -o "$F" origin main'
 _assert_block "WW39: RESIDUAL (false refusal) — … -o"
 _run "$CWD" 'F=--soft; read F <<< --soft; git reset "${F:+--soft}"'
-_assert_allow "WW40: PIN — \${F:+w} yields w, never F"
+_assert_block "WW40r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW40: PIN — \${F:+w} yields w, never F"
 _run "$CWD" 'REPLY=--soft; read <<< --hard; git reset $REPLY'
 _assert_block "WW41: a bare read writes REPLY"
 _run "$CWD" 'F=-fx; read F; git push "${F:0:2}"'
@@ -1481,7 +1543,8 @@ _assert_block "WW48: … or a force refspec"
 _run "$CWD" 'read F <<< --force; git push --repo --repo "$F" main'
 _assert_block "WW49: a consumed value is not another option"
 _run "$CWD" 'F=--soft; read F <<< --soft; git reset "${F@Q}"'
-_assert_allow "WW50: PIN — \${F@Q} yields quoted text"
+_assert_block "WW50r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW50: PIN — \${F@Q} yields quoted text"
 _run "$CWD" 'F=--soft; read F <<< --soft; git reset "src:$F"'
 _assert_block "WW51: RESIDUAL (false refusal) — the :\$ refspec eligibility does not know the subcommand"
 _run "$CWD" 'F=--soft; read F <<< --hard; git reset "${F:+prefix$F}"'
@@ -1511,9 +1574,11 @@ _assert_block "WW61: … push refspec"
 _run "$CWD" "F=main; read F <<< +main; git -c alias.p='push origin' p ''\"\$F\""
 _assert_block "WW62: … through an alias"
 _run "$CWD" 'F=--soft; read F <<< --hard; git reset ${F@a}'
-_assert_allow "WW63: PIN — \${F@a} yields attribute letters, quoted or not"
+_assert_block "WW63r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW63: PIN — \${F@a} yields attribute letters, quoted or not"
 _run "$CWD" 'F=--soft; read F <<< --hard; git reset ${!F@}'
-_assert_allow "WW64: PIN — \${!F@} lists variable names"
+_assert_block "WW64r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW64: PIN — \${!F@} lists variable names"
 _run "$CWD" 'F=--soft; read F <<< --hard; git reset ${!F}'
 _assert_block "WW65: an indirect \${!F} reads a name a write may reach"
 # Codex pass 8 (discuss-codex-8-response.md), reproduced in bash with git shadowed. WW66–WW68 FAIL on P10.
@@ -1588,7 +1653,8 @@ _assert_block "WW96: PIN — a non-zero timeout still reads"
 _run "$CWD" 'F=--soft; read -t "$T" F <<< --hard; git reset $F'
 _assert_block "WW97: PIN — a timeout known only at run time still reads"
 _run "$CWD" 'F=--soft; command -v export G=$F; read F <<< --hard; git reset $G'
-_assert_allow "WW98: PIN — command -v looks export up and assigns nothing"
+_assert_block "WW98r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW98: PIN — command -v looks export up and assigns nothing"
 _run "$CWD" 'F=--soft; read F <<< --hard; git reset "${F%%*}"'
 _assert_block "WW99: RESIDUAL (false refusal) — \${F%%*} is always empty; pattern-result exemptions are not modelled"
 # Codex pass 11 (discuss-codex-11-response.md), reproduced in bash with git shadowed. WW100–WW102 FAIL on
@@ -1777,7 +1843,8 @@ _assert_allow "WW178: only printf's last -v binds, so F is untouched"
 _run "$CWD" 'F=--soft; printf -v G -v F %s --hard; git reset $F'
 _assert_block "WW179: PIN — the last -v is F"
 _run "$CWD" "F=--soft; let 'A[F]=0'; git reset \"\${F/0/--hard}\""
-_assert_allow "WW180: PIN — a name inside a subscript is read, not written"
+_assert_block "WW180r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW180: PIN — a name inside a subscript is read, not written"
 _run "$CWD" "F=--soft; let 'F=0'; git reset \"\${F/0/--hard}\""
 _assert_block "WW181: PIN — a plain let target"
 _run "$CWD" 'F=--soft; read F <<< --hard; git reset "\$$F"'
@@ -1794,9 +1861,11 @@ _assert_allow "WW185: only wait's last -p binds, so F is untouched"
 _run "$CWD" 'F=--soft; wait -p G -p F; git reset $F'
 _assert_block "WW186: PIN — the last -p is F"
 _run "$CWD" "F=--soft; let 'A[F==1]=0'; git reset \"\${F/0/--hard}\""
-_assert_allow "WW187: PIN — a name compared inside a subscript is read, not written"
+_assert_block "WW187r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW187: PIN — a name compared inside a subscript is read, not written"
 _run "$CWD" "F=--soft; let 'F==0'; git reset \"\${F/0/--hard}\""
-_assert_allow "WW188: PIN — a let comparison writes nothing"
+_assert_block "WW188r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW188: PIN — a let comparison writes nothing"
 # Codex pass 19 (discuss-codex-21-response.md), reproduced in bash with git shadowed. WW189–WW190 FAIL on
 # P21 (a let subscript nested past one level); WW191–WW194 FAIL (false refusals: a value flag with
 # nothing after it is a usage error); WW195–WW196 pass on both.
@@ -1813,7 +1882,8 @@ _assert_allow "WW193: mapfile -C with no callback runs nothing"
 _run "$CWD" 'MAPFILE=--soft; mapfile -u; git reset $MAPFILE'
 _assert_allow "WW194: … MAPFILE untouched"
 _run "$CWD" "F=--soft; let 'A[B[F==1]]=0'; git reset \"\${F/0/--hard}\""
-_assert_allow "WW195: PIN — a name compared inside nested subscripts is read, not written"
+_assert_block "WW195r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW195: PIN — a name compared inside nested subscripts is read, not written"
 _run "$CWD" 'F=--soft; read -n 1 F <<< --hard; git reset $F'
 _assert_block "WW196: PIN — a supplied read -n value still writes"
 # Codex pass 20 (discuss-codex-23-response.md; call 22 was stopped by the reviewer's content classifier),
@@ -1981,7 +2051,8 @@ _assert_allow "WW261: a quoted head \"read -r\" runs no builtin"
 _run "$CWD" 'F=--soft; R=read; R=printf; R=getopts; R=wait; R=mapfile; env $R F; git reset $F'
 _assert_allow "WW262: behind env no value writes, however many"
 _run "$CWD" "F=--soft; R=echo; R='source x'; R='source y'; R='source z'; R='source w'; R='source v'; \$R F; git reset \$F"
-_assert_allow "WW263: source forms never saturate (ruling: no source)"
+_assert_block "WW263r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW263: source forms never saturate (ruling: no source)"
 _run "$CWD" "F=--soft; R=echo; R='cd a'; R='cd b'; R='cd c'; R='cd d'; R='cd e'; \$R; git reset \$F"
 _assert_allow "WW264: … nor cd forms"
 _run "$CWD" $'bash <<EOF\necho \\\\; git reset --hard\nEOF'
@@ -2006,11 +2077,14 @@ _assert_block "WW270: … after the : builtin"
 _run "$CWD" "F=--soft; R=echo; S='R=ls; \$R x'; eval \"\$S\"; R=read; \$R F <<< --hard; git reset \$F"
 _assert_block "WW271: a value list cut back and regrown is scanned again"
 _run "$CWD" 'N=F; F=--soft; git reset ${!N}'
-_assert_allow "WW272: an indirect reference with nothing written is not written"
+_assert_block "WW272r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW272: an indirect reference with nothing written is not written"
 _run "$CWD" 'N=F; F=--soft; G=${!N}; git reset $G'
-_assert_allow "WW273: … through an assignment"
+_assert_block "WW273r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW273: … through an assignment"
 _run "$CWD" 'git reset $BASH_REMATCH'
-_assert_allow "WW274: BASH_REMATCH is written only where the string holds =~"
+_assert_block "WW274r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW274: BASH_REMATCH is written only where the string holds =~"
 _run "$CWD" 'echo --hard; G=$_; git reset $G'
 _assert_block "WW275: PIN — a name assigned from \$_ is written"
 _run "$CWD" $'F=--hard\nbash <<EOF\ngit reset \\\\$F\nEOF'
@@ -2057,7 +2131,8 @@ _assert_block "WW292: a literal IFS splits a value into read and its name"
 _run "$CWD" "F=--soft; IFS=:; R='read F'; \$R <<< --hard; git reset \"\$F\""
 _assert_allow "WW293: under IFS=: 'read F' is one command name (not found)"
 _run "$CWD" 'N=F; F=--soft; git reset ${!N}'
-_assert_allow "WW294: PIN — an indirect reference with nothing written stays allowed"
+_assert_block "WW294r: reset blocks the unknown argument (RESET: EVERY UNKNOWN ARGUMENT)"
+_assert_unwritten "WW294: PIN — an indirect reference with nothing written stays unwritten"
 # Pass 28 (fresh-context-6-response.md, beside Codex call 35, stopped by the reviewer's content
 # classifier), reproduced in bash with git shimmed by PATH. WW295–WW305 FAIL on P31 (misses, HEAD
 # allows too: `${!N}` whose N is not plain names; a word known only at run time after command / builtin
@@ -2173,7 +2248,7 @@ _assert_block "WW336: … nor reaches a later child shell's body"
 _run "$CWD" $'bash <<EOF\n\\\\IFS=x\nEOF\nF=--soft; git reset $F'
 _assert_allow "WW337: PIN — a later literal still judged as itself"
 _run "$CWD" $'F=--hard\nbash <<EOF\nIFS=x\nEOF\ngit reset $F'
-_assert_allow "WW338: stated residual — HEAD's raw reading assigns the IFS too (literal-IFS brief)"
+_assert_block "WW338: closed for reset — HEAD's raw reading assigns the IFS too (literal-IFS brief), and RESET: EVERY UNKNOWN ARGUMENT judges the \$F it leaves unknown"
 _run "$CWD" $'sh -s <<T\nF=--hard; git reset \\\\\\$F\nT'
 _assert_block "WW339: stated over-refusal — an escaped \\\$F in a walked body is read as a reference (WW258)"
 _run "$CWD" $'bash <<A <<\\B\necho \\\\\\; git reset --hard\nA\necho ok\nB'
@@ -2198,7 +2273,7 @@ _assert_block "WW344: PIN — the raw reading assigns N too"
 # FAILS on P38 (rc 124), blocks on P39 (~0.1 s).
 _S345=$(printf 'c%s;' $(seq 0 63)); _S345=${_S345%;}
 _c345="S='$_S345'"$'\nbash <<EOF'; for _i in $(seq 1 50); do _c345+=$'\n\\$S'; done; _c345+=$'\n# \\\\\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c345" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c345" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW345: an escaped \$S head in a heredoc is word-split there, judged inside the hook timeout"
 # Fresh-context review 13 (pass 35 on P39), reproduced in bash with git shimmed by PATH. WW346–WW348 run
 # the hook under a 4 s timeout and FAIL on P39 (rc 124): bash's reading of a quote-fenced body is 3,255
@@ -2210,13 +2285,13 @@ _assert_block "WW345: an escaped \$S head in a heredoc is word-split there, judg
 # brief 2 closes it (below).
 _S346=$(printf 'c%s;' $(seq 0 63)); _S346=${_S346%;}
 _c346="S='$_S346'"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 1 50); do _c346+=$'\n$S'; done; _c346+=$'\n: \\\\\'\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c346" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c346" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW346: 3,255 records of bash's true reading never take the hook past its timeout"
 _c347="S='$_S346'"$'\nbash <<EOF\ncd /tmp'; for _i in $(seq 1 25); do _c347+=$'\n$S'; done; _c347+=$'\n# \\\\\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c347" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c347" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW347: … nor a chain that changes directory (no twin drop)"
 _c348=""; for _i in $(seq 1 3300); do _c348+=$':\n'; done; _c348+='git push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c348" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c348" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW348: … nor 3,300 records that are not git (HEAD fails open here too)"
 _run "$CWD" $'W=\'true; read F <<< --hard\'\nbash <<EOF\n: \\\\\'\n$W\n: \\\\\'\ngit reset \\$F\nEOF'
 _assert_block "WW349: a spliced head bash's reading runs as code still writes, in a body escaping a \$"
@@ -2245,17 +2320,17 @@ _assert_block "WW352: FIX (brief 2) — a value pasted into backquotes in an esc
 # pins that the alias config read, now kept per run, is keyed by directory.
 _v353=$(printf ':;%.0s' $(seq 1 9000)); _v353=${_v353%;}
 _c353="W='$_v353'"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 0 649); do _c353+=$'\n${W}'"$_i"; done; _c353+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c353" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c353" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW353: 650 suffixes on one spliced value never take the hook past its timeout"
 _c354=$'bash <<EOF\n: \\\\\''; for _i in $(seq 1 2000); do _c354+=$'\n$Z git status'; done; _c354+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c354" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c354" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW354: … nor 2,000 run-time-headed git records"
 _v355=$(printf ':;%.0s' $(seq 1 3000)); _v355=${_v355%;}
 _c355="W='$_v355'"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 1 3000); do _c355+=$'\n$W'; done; _c355+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c355" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c355" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW355: … nor 3,000 uses of a 6 KB spliced value"
 _c356=$'bash <<EOF\n: \\\\\''; for _i in $(seq 1 6000); do _c356+=$'\n$Z'; done; _c356+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c356" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c356" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW356: … nor 6,000 lone run-time words"
 _c357=""; for _i in $(seq 1 17); do _c357+="[ -n \"\$x$_i\" ] && W='true; : $_i'"$'\n'; done
 _c357+=$'W=\'true; read F <<< --force\'\nbash <<EOF\n: \\\\\'\n$W\n: \\\\\'\ngit push origin \\$F\nEOF'
@@ -2277,7 +2352,7 @@ _assert_block "WW362: … and so does a value a substitution made"
 _v363="V='V=1"; for _i in $(seq 1 200); do _v363+='; :'; done; _v363+="'"
 _w363="W='W=1"; for _i in $(seq 1 200); do _w363+='; $V'; done; _w363+="'"
 _c363="$_v363"$'\n'"$_w363"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 1 200); do _c363+=$'\n$W'; done; _c363+=$'\n: \\\\\'\necho \\$X\nEOF\ngit reset --hard'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c363" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c363" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW363: a self-assigning value used 200 times over another is judged inside the hook timeout"
 # WW364 PIN (fresh-context-17, stated fail-closed): past the scan budget every name is written, so a later
 # variable reset argument is judged a possible --hard even when it was assigned --soft literally.
@@ -2610,7 +2685,7 @@ _DL="$REPO/tests/fixtures/guard-deadline"
 _run_dl() {  # busy|sleep cwd cmd
   local input
   input=$(jq -cn --arg c "$2" --arg x "$3" '{cwd:$c,tool_input:{command:$x}}')
-  OUT=$(echo "$input" | DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_SHELL_COMMANDS_CLI="$_DL/stub-$1.js" timeout 6 bash "$HOOK" 2>&1)
+  OUT=$(echo "$input" | DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_SHELL_COMMANDS_CLI="$_DL/stub-$1.js" timeout "$_T6" bash "$HOOK" 2>&1)
   RC=$?
 }
 _run_dl busy /tmp 'bash -c "git status"'
@@ -2625,7 +2700,7 @@ _assert_allow "deadline: a command the prefilter drops never reaches the supervi
 # Blocked whether the analysis finishes or the input overruns it.
 _ev="W='W=1;:'"; for ((_i = 0; _i < 400; _i++)); do _ev+="; eval \"\$W\""; done
 _TR=$(mktemp "${TMPDIR:-/tmp}/gd-trace.XXXXXX") || { echo "FAIL fixture setup: trace file"; exit 1; }
-OUT=$(jq -cn --arg x "$_ev; bash -c 'git push --force origin main'" '{cwd:"/tmp",tool_input:{command:$x}}' | DHX_GUARD_TRACE="$_TR" timeout 6 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg x "$_ev; bash -c 'git push --force origin main'" '{cwd:"/tmp",tool_input:{command:$x}}' | DHX_GUARD_TRACE="$_TR" timeout "$_T6" bash "$HOOK" 2>&1); RC=$?
 # Allowed only on a cut the helper ruled a host stall (fail-open by rule), printed with its trace.
 if [[ "$RC" == 0 && -z "$OUT" && "$(tail -n 1 "$_TR" | jq -r '.outcome // ""' 2>/dev/null)" == stall ]]; then
   echo "OK   deadline: a wrapped force push after 400 self-assigning evals (host-stall cut, allowed by rule: $(tail -n 1 "$_TR"))"; PASSED=$((PASSED + 1))
@@ -2651,7 +2726,7 @@ _cut_stall() {  # label — reads RC, OUT, $_TR
   if [[ "$RC" == 0 && -z "$OUT" && "$o" == stall ]]; then
     echo "OK   $1 ($(tail -n 1 "$_TR" | jq -c '{wall,cpu,x:.x.run}'))"; PASSED=$((PASSED + 1))
   else
-    echo "FAIL $1 — rc $RC, outcome '${o}', out: $OUT"; FAILED=$((FAILED + 1))
+    echo "FAIL $1 — rc $RC, outcome '${o}', out: $OUT"; _rc124; FAILED=$((FAILED + 1))
   fi
 }
 _FIFO="$(dirname "$_TR")/gd-fifo.$$"
@@ -2663,7 +2738,7 @@ for _held in "git rev-parse HEAD" "git status && git log --oneline -5"; do
   _hp=$(jq -cn --arg c "$_held" '{cwd:"/tmp",tool_input:{command:$c}}')
   ( exec 7>"$_FIFO"; sleep 2.2; printf '%s' "$_hp" >&7 ) &
   OUT=$(env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_GUARD_TRACE="$_TR" \
-    GIT_DIR=/nonexistent timeout 8 bash "$HOOK" < "$_FIFO" 2>&1); RC=$?
+    GIT_DIR=/nonexistent timeout "$_T8" bash "$HOOK" < "$_FIFO" 2>&1); RC=$?
   wait
   rm -f "$_FIFO"
   _cut_stall "deadline: a cheap command whose window the host shortened (stdin after the cut) is a stall, allowed: $_held"
@@ -2676,7 +2751,7 @@ if command -v taskset >/dev/null 2>&1 && command -v chrt >/dev/null 2>&1 && [[ -
   : > "$_TR"
   OUT=$(printf '%s' "$_payload" | env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S=2.0,2.6 \
     DHX_SHELL_COMMANDS_CLI="$_DL/stub-pinned.js" DHX_PROBE_CORE="$_core" DHX_GUARD_TRACE="$_TR" \
-    GIT_DIR=/nonexistent timeout 8 bash "$HOOK" 2>&1); RC=$?
+    GIT_DIR=/nonexistent timeout "$_T8" bash "$HOOK" 2>&1); RC=$?
   kill "${_hogs[@]}" 2>/dev/null; wait "${_hogs[@]}" 2>/dev/null
   _cut_stall "deadline: a cheap command queued behind busy loops on its core for the whole window is a stall, allowed"
 else
@@ -2709,7 +2784,7 @@ for _dl in 2.0,3.0 ""; do
   : > "$_TR"
   OUT=$(printf '%s' "git reset --hard HEAD~1; $_d" | jq -cRs '{cwd:"/tmp",tool_input:{command:.}}' \
     | env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S="$_dl" DHX_GUARD_TRACE="$_TR" \
-      GIT_DIR=/nonexistent timeout 8 bash "$HOOK" 2>&1); RC=$?
+      GIT_DIR=/nonexistent timeout "$_T8" bash "$HOOK" 2>&1); RC=$?
   _l=$(tail -n 1 "$_TR")
   [[ "$RC" == 0 && -z "$OUT" ]] && jq -e '.outcome == "stall" and .x.run < 1.5' <<<"$_l" >/dev/null 2>&1 || break
 done
@@ -2736,7 +2811,7 @@ done
 _TR=$(mktemp "${TMPDIR:-/tmp}/gd-trace.XXXXXX") || { echo "FAIL fixture setup: trace file"; exit 1; }
 OUT=$(printf '%s' "${_a}git push origin +main" | jq -cRs '{cwd:"/tmp",tool_input:{command:.}}' \
   | env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED -u DHX_GUARD_DEADLINE_S DHX_GUARD_TRACE="$_TR" \
-    GIT_DIR=/nonexistent timeout 8 bash "$HOOK" 2>&1); RC=$?
+    GIT_DIR=/nonexistent timeout "$_T8" bash "$HOOK" 2>&1); RC=$?
 _l=$(tail -n 1 "$_TR")
 if [[ "$RC" == 0 && -z "$OUT" ]] && jq -e '.outcome == "stall" and .cpu < 1.5' <<<"$_l" >/dev/null 2>&1; then
   echo "SKIP deadline: 64 alias bodies before a force push — the window held under 1.5 s of group CPU, the change was not exercised: $_l"
@@ -2899,9 +2974,127 @@ _PA="$REPO/tests/fixtures/extractor-arg-splice"
 while IFS=$'\x1f' read -r _f _g _d _s _n; do
   [[ -z "$_f" || "$_f" == \#* || "$_g" == - ]] && continue
   _c=$(cat "$_PA/$_f.sh")
-  OUT=$(printf '%s' "$_c" | jq -cRs --arg d "$CWD" '{cwd:$d,tool_input:{command:.}}' | timeout 5 bash "$HOOK" 2>&1); RC=$?
+  OUT=$(printf '%s' "$_c" | jq -cRs --arg d "$CWD" '{cwd:$d,tool_input:{command:.}}' | timeout "$_T5" bash "$HOOK" 2>&1); RC=$?
   if [[ "$_g" == block ]]; then _assert_block "$_n"; else _assert_allow "$_n"; fi
 done < <(tr '\t' '\037' < "$_PA/cells.tsv")
+
+# ── Reset arm (2026-10-14): every unknown argument before -- / --end-of-options may be --hard ──
+# Operator ruling, hooks docs/decisions.md "Brief 1's follow-ups ruled … (2026-10-14)" item 1, option
+# (b); brief .planning/backlog/2026-10-14-git-guard-reset-arm-widening-needs-operator-ruling.md. Each
+# shape run in bash with git shadowed: RA1, RA2, RA4 and RA5 run reset --hard, RA3 and RA6–RA9 when the
+# value they read is --hard. Negative control 2026-10-14, the pre-change guard over the brief-2 C14
+# lib: RA1–RA12 (RA4b included), RA19, RA20, RA23–RA25, T61, WW338 and every WW…r cell FAIL (37); the
+# allow cells, the RA15–RA18 push twins, RA21, RA26, every _assert_unwritten half and the RA22 / RA27
+# plants pass on both.
+_run "$CWD" 'X=--hard; F=$X; git reset $F'
+_assert_block "RA1: a copy the extractor keeps as text (\$X) is judged"
+_run "$CWD" 'X=--hard; eval "F=\$X"; git reset $F'
+_assert_block "RA2: … an eval copy"
+_run "$CWD" 'F=--soft; source ./env.sh; git reset $F'
+_assert_block "RA3: a name a source reached (its + form reads \$F)"
+_run "$CWD" 'git reset "$(echo --hard)"'
+_assert_block "RA4: a substitution arrives as an EMPTY unknown word and is judged"
+[[ "$OUT" == *"substitution's output"* ]] && { echo "OK   RA4b: … and the reason names it a substitution"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL RA4b: reason does not name the substitution: $OUT"; FAILED=$((FAILED + 1)); }
+_run "$CWD" 'git reset `echo --hard`'
+_assert_block "RA5: … a backtick substitution"
+_run "$CWD" 'git reset -q $F'
+_assert_block "RA6: an unresolved variable after an option"
+_run "$CWD" "bash -c 'git reset \$F'"
+_assert_block "RA7: … in a body"
+_run "$CWD" "git -c alias.r='reset -q' r \$F"
+_assert_block "RA8: … through an inline alias (the unknown mark moves with its word)"
+_run "$CWD" 'git reset $F --'
+_assert_block "RA9: an unknown word before a bare -- is judged (bash runs reset --hard)"
+[[ "$OUT" == *'git reset --end-of-options "$REV"'* ]] && { echo "OK   RA10: the reason names the escape"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL RA10: reason does not name git reset --end-of-options \"\$REV\": $OUT"; FAILED=$((FAILED + 1)); }
+# Accepted cost (ruling): a revision computed at run time; bash runs a soft / mixed reset, never --hard.
+_run "$CWD" 'PARENT=$(git rev-parse abc~1); git reset --soft "$PARENT"'
+_assert_block "RA11: ACCEPTED COST — a revision a substitution computed (the corpus workflow)"
+_run "$CWD" 'git reset "HEAD~$N"'
+_assert_block "RA12: ACCEPTED COST — a quoted revision with a variable in it"
+# The escape and the separators: words after them stay unjudged.
+_run "$CWD" 'git reset --end-of-options "$REV"'
+_assert_allow "RA13: after --end-of-options an unknown revision is not judged (git refuses a --hard there, rc 128)"
+_run "$CWD" 'git reset --soft --end-of-options "$PARENT"'
+_assert_allow "RA13b: … after --soft too"
+_run "$CWD" 'git reset -- "$P"'
+_assert_allow "RA14: after -- an unknown word is a path"
+_run "$CWD" 'git reset HEAD -- $F'
+_assert_allow "RA14b: … after a literal revision"
+_run "$CWD" 'git reset --hard $REV'
+[[ "$RC" == 2 && "$OUT" == *"'reset --hard' discards uncommitted work"* ]] && { echo "OK   RA14c: a literal --hard keeps its own reason"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL RA14c: rc=$RC $OUT"; FAILED=$((FAILED + 1)); }
+# PATH FORM (operator, 2026-10-31): a known, non-empty word after a literal `--` is a pathspec, and git
+# dies on any reset mode with one ("Cannot do hard reset with paths.", builtin/reset.c, git 2.55), so an
+# unknown word before it is not judged. Only `--` earns it, only a known non-empty path, and only the
+# every-unknown branch: the UNKNOWN OPTION and WRITTEN WORDS refusals keep their scope. Negative
+# control: RA28–RA28c, RA30 and RA30b pass on the pre-change guard; RA9 and RA29–RA29e FAIL there.
+_run "$CWD" 'git reset $F -- path'
+_assert_allow "RA28: PATH FORM — an unknown word before -- <path> runs as the path form (git refuses --hard with paths)"
+_run "$CWD" 'git reset "$C" -- a.txt'
+_assert_allow "RA28b: … a quoted run-time revision (tree-move probe: path form with an unreadable word)"
+_run "$CWD" 'git reset --soft "$(git rev-parse HEAD~1)" -- src/x.c "$P"'
+_assert_allow "RA28c: … a substitution, with a known path beside an unknown one"
+_run "$CWD" 'git reset "$C" -- "$P"'
+_assert_block "RA29: PATH FORM edge — the only word after -- is unknown (it may be empty)"
+_run "$CWD" "git reset \"\$C\" -- ''"
+_assert_block "RA29b: … an empty literal after --"
+_run "$CWD" 'git reset "$C" --end-of-options a.txt'
+_assert_block "RA29c: … --end-of-options earns nothing (its next word may be a revision)"
+# Close review 2026-11-01 (round 1, P1): under nullglob an unmatched glob after -- is removed, so bash runs
+# `git reset --hard --` and real git resets. A word holding a pattern character earns nothing. Both cells
+# FAIL on the 9b231e50 guard as well as on the pre-change one.
+_run "$CWD" 'shopt -s nullglob; git reset "$(echo --hard)" -- no-such-file-*'
+_assert_block "RA29d: … an unmatched glob after -- under nullglob (bash runs reset --hard --)"
+_run "$CWD" 'git reset "$C" -- *.txt'
+_assert_block "RA29e: … any word holding a pattern character after -- earns nothing"
+_run "$CWD" 'F=--soft; read F <<< --hard; git reset $F -- a.txt'
+_assert_block "RA30: PIN — a WRITTEN word keeps its own refusal before -- <path>"
+_run "$CWD" 'git reset "--$M" -- a.txt'
+_assert_block "RA30b: PIN — an UNKNOWN OPTION word keeps its own refusal before -- <path>"
+# The push arm keeps "narrow, no source": its twins do not change.
+_run "$CWD" 'X=+main; F=$X; git push origin $F'
+_assert_allow "RA15: PIN (push twin of RA1) — a copied unknown refspec is not judged"
+_run "$CWD" 'F=main; source ./env.sh; git push origin $F'
+_assert_allow "RA16: PIN (push twin of RA3) — a name a source reached is not judged"
+_run "$CWD" 'git push origin "$(git branch --show-current)"'
+_assert_allow "RA17: PIN (push twin of RA4) — a substituted refspec is not judged"
+_run "$CWD" 'git push origin $B'
+_assert_allow "RA18: PIN (push twin of RA6) — an unresolved refspec is not judged"
+# The literal-IFS brief's reset rows close here (.planning/backlog/2026-10-13-extractor-literal-ifs-makes-
+# arguments-unknown-git-guard-allows.md; each runs reset --hard in bash); its push row stays that brief's.
+_run "$CWD" "F=--hard; IFS=' '; git reset \$F"
+_assert_block "RA19: a same-string literal IFS leaves \$F unknown — judged (literal-IFS brief, reset row)"
+_run "$CWD" 'F=x; git reset ${F/x/--hard}'
+_assert_block "RA20: a pattern substitution on a known value (literal-IFS brief, reset row)"
+_run "$CWD" 'F=--force; IFS=:; git push origin $F'
+_assert_allow "RA21: RESIDUAL (literal-IFS brief) — the push row stays open: push keeps narrow, no source"
+# Review fixes (fresh-context Opus, 2026-10-14): the reason through a `!` alias, a newline, a path.
+_run "$CWD" "git -c 'alias.x=!git reset' x \"\$(echo --hard)\""
+[[ "$RC" == 2 && "$OUT" == *"substitution's output"* && "$OUT" != *__dhx_alias_arg* ]] && { echo "OK   RA23: a ! alias argument's reason names the substitution, not the alias runner's placeholder"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL RA23: rc=$RC $OUT"; FAILED=$((FAILED + 1)); }
+_run "$CWD" $'git -c \'alias.x=!git reset\' x "a\n$F"'
+[[ "$RC" == 2 && "$OUT" == *'git reset --end-of-options "$REV"'* ]] && { echo "OK   RA24: … and a newline in the word does not cut the escape off the reason"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL RA24: rc=$RC $OUT"; FAILED=$((FAILED + 1)); }
+_run "$CWD" 'git reset HEAD "$FILE"'
+[[ "$RC" == 2 && "$OUT" == *'git reset HEAD -- "$FILE"'* ]] && { echo "OK   RA25: ACCEPTED COST — a path before -- is refused, and the reason names the -- form"; PASSED=$((PASSED + 1)); } \
+  || { echo "FAIL RA25: rc=$RC $OUT"; FAILED=$((FAILED + 1)); }
+_run "$CWD" 'git reset HEAD -- "$FILE"'
+_assert_allow "RA26: … which passes"
+# Plant for _assert_unwritten: it must see the mark RW29 relies on, or every WW…r pair above is vacuous.
+if _written_marks 'F=--soft; read F <<< --hard; git reset $F'; then
+  echo "OK   RA22: plant — the mark reader sees RW29's written word"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL RA22: plant — the mark reader missed RW29's written word"; FAILED=$((FAILED + 1))
+fi
+# … and _assert_unwritten itself fails on it (run in a subshell so its FAIL is not counted).
+_plant_out=$(LAST_CMD='F=--soft; read F <<< --hard; git reset $F'; _assert_unwritten "plant")
+if [[ "$_plant_out" == "FAIL plant"* ]]; then
+  echo "OK   RA27: plant — _assert_unwritten fails on a written word"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL RA27: plant — _assert_unwritten passed a written word: $_plant_out"; FAILED=$((FAILED + 1))
+fi
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""

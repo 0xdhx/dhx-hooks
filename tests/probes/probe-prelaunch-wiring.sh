@@ -27,6 +27,9 @@
 #       km entry): the fake binary starts with the keys restored AND km carrying dhx-local.
 # Run: bash tests/probes/probe-prelaunch-wiring.sh
 set -u
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || echo /home/dhx/repos/hooks)
 PRELAUNCH="$REPO/dhx/dhx-prelaunch.sh"
@@ -155,8 +158,9 @@ env -i PATH=/usr/bin:/bin HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cfg" ANTHROPIC_BA
   DHX_PRELAUNCH_HOOKS_DIR="$r/stub" DHX_PRELAUNCH_CHILD_BOUND_S=1 FAKE_RECORD="$r/record" \
   sh "$BRIDGE" "$r/bin/claude" </dev/null >/dev/null 2>&1
 elapsed=$(( $(date +%s) - t0 ))
-[[ -f "$r/record" ]] && (( elapsed < 5 ))
-check "W6 fail-open: a hanging child is cut off (launched after ${elapsed}s, bound 1s)" $?
+_B5=$(probe_scaled 5)
+[[ -f "$r/record" ]] && (( elapsed < _B5 ))
+check "W6 fail-open: a hanging child is cut off (launched after ${elapsed}s < ${_B5}s, child bound 1s)" $?
 r=$(mkfix absent)
 [[ -n "$r" && -d "$r" ]] || { echo "FAIL fixture setup: mkfix did not create a directory for r"; exit 1; }
 rm -f "$r/home/.claude/hooks/dhx-prelaunch.sh"

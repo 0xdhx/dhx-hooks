@@ -19,6 +19,9 @@
 
 # SAFE_FOR_LIVE: yes   (hook subshell test with synthetic stdin; assertions on hook exit code only)
 set -uo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 HOOK="${DHX_PROBE_HOOK:-$(cd "$(dirname "$0")/../.." && pwd)/dhx/dhx-worktree-write-guard.sh}"
 
@@ -388,10 +391,11 @@ _logchk "[55] a candidate that does not parse logs step transcript-parse, not no
 # [56] a FIFO at the log path: `|| true` catches errors, not a blocked open. Bounded by timeout 5.
 mkfifo "$FIX/fifo.jsonl"
 _fx '[56]' -p "$FIX/fifo.jsonl"
+_T5=$(probe_scaled 5)
 code=0; out=$(_pl "$CFG/jobs/10101010/tmp/x.txt" "$LIN_S" "$CFG/projects/-wt-slug/$LIN_S.jsonl" \
-  | timeout 5 env "CLAUDE_CONFIG_DIR=$CFG" "CLAUDE_JOB_DIR=$CFG/jobs/10101010" "DHX_WRITE_GUARD_LINEAGE_LOG=$FIX/fifo.jsonl" "$HOOK" 2>/dev/null) || code=$?
+  | timeout "$_T5" env "CLAUDE_CONFIG_DIR=$CFG" "CLAUDE_JOB_DIR=$CFG/jobs/10101010" "DHX_WRITE_GUARD_LINEAGE_LOG=$FIX/fifo.jsonl" "$HOOK" 2>/dev/null) || code=$?
 if [[ "$code" == 0 && -z "$out" ]]; then echo "OK   [56] FIFO at the log path: no hang, admit unchanged"; PASS=$((PASS+1));
-else echo "FAIL [56] FIFO at the log path (exit=$code out=$out; 124 = hung)"; FAIL=$((FAIL+1)); fi
+else echo "FAIL [56] FIFO at the log path (exit=$code out=$out; 124 = hung past ${_T5}s)"; FAIL=$((FAIL+1)); fi
 # [57] the log's jq build fails (a jq shim that fails only on it): the verdicts must not move — an
 # admit stays allow, and a deny still emits its JSON with exit 0 rather than a fail-open exit 1.
 # A literal PATH: run_env word-splits its env string, and this host's PATH carries Windows dirs with spaces.

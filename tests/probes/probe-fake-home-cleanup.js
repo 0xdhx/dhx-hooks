@@ -26,6 +26,11 @@
 
 const fs = require('fs');
 const path = require('path');
+// AC-2 (2026-10-31): a spawn backstop whose expiry fails a cell scales by the runner's load factor
+// (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T30000 = scaled(30000);  // child backstop: on expiry stdout is empty and the cell fails
+const _N100 = scaled(100);      // [5] poll caps: 100 x 100 ms (10 s) at f=1; expiry fails the signal cells
 const { spawnSync } = require('child_process');
 
 const HELPER = path.resolve(__dirname, '_make-fake-home.js');
@@ -38,7 +43,7 @@ function child(code, env) {
   const res = spawnSync(process.execPath, ['-e', code], {
     encoding: 'utf8',
     env: { ...process.env, HELPER, ...(env || {}) },
-    timeout: 30000,
+    timeout: _T30000,
   });
   return { out: (res.stdout || '').trim(), status: res.status, err: res.stderr || '' };
 }
@@ -131,7 +136,7 @@ function child(code, env) {
   `], { env: { ...process.env, HELPER, RELAY: relay }, stdio: 'ignore' });
 
   let home = '';
-  for (let i = 0; i < 100 && !home; i++) {
+  for (let i = 0; i < _N100 && !home; i++) {
     sleep(100);
     try { home = fs.readFileSync(relay, 'utf8').trim(); } catch (_) { /* not written yet */ }
   }
@@ -139,15 +144,15 @@ function child(code, env) {
   if (home && fs.existsSync(home)) {
     proc.kill('SIGTERM');
     let gone = false;
-    for (let i = 0; i < 100 && !gone; i++) { sleep(100); gone = !fs.existsSync(home); }
+    for (let i = 0; i < _N100 && !gone; i++) { sleep(100); gone = !fs.existsSync(home); }
     if (gone) {
       ok('SIGTERM removes the fake home — the signal handlers are what make this true, `exit` alone never fires on a signal');
     } else {
-      bad(`fake home SURVIVED SIGTERM at ${home} — an interrupted probe would leak, and interruption is the most likely time to leak`);
+      bad(`fake home SURVIVED SIGTERM (polled ${_N100} x 100 ms) at ${home} — an interrupted probe would leak, and interruption is the most likely time to leak`);
       fs.rmSync(home, { recursive: true, force: true });
     }
   } else {
-    bad(`signal case: child never reported a usable fake home (relay=${home || 'empty'})`);
+    bad(`signal case: child never reported a usable fake home in ${_N100} x 100 ms (relay=${home || 'empty'})`);
     try { proc.kill('SIGKILL'); } catch (_) { /* already gone */ }
   }
   try { proc.kill('SIGKILL'); } catch (_) { /* already exited */ }

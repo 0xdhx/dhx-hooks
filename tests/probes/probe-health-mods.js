@@ -55,6 +55,12 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// AC-2 (2026-10-31): a spawn backstop whose expiry fails a cell scales by the runner's load factor
+// (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T30000 = scaled(30000);  // health-check spawn backstop
+const _T10000 = scaled(10000);  // scanner spawn backstop
+const _T5000 = scaled(5000);    // wrapper spawn backstop
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCANNER = process.env.DHX_PROBE_MODS_SCAN || path.join(ROOT, 'scripts', 'lib', 'mods-scan.js');
@@ -171,7 +177,7 @@ function produce({ files, env = {} }) {
     const res = spawnSync('bash', [HEALTH], {
       input: JSON.stringify({ session_id: 'probe-mods', source: 'startup' }),
       env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: cfg, DHX_MOD_POLICY_WINDOWS_ROOT: NO_WINDOWS, DHX_MODS_SCAN_LIB: SCANNER, ...env },
-      encoding: 'utf8', timeout: 30000,
+      encoding: 'utf8', timeout: _T30000,
     });
     fs.rmSync(f.base, { recursive: true, force: true });
     let lane = null;
@@ -216,7 +222,7 @@ check('C5 no field → no token', modsToken(undefined) === '');
     const res = spawnSync(process.execPath, [WRAPPER], {
       input: JSON.stringify({ session_id: 'probe-mods', version: '2.1.287' }),
       env: { ...process.env, HOME: tmp, CLAUDE_CONFIG_DIR: cfg, DHX_MOD_POLICY_ROOT: proot },
-      encoding: 'utf8', timeout: 5000,
+      encoding: 'utf8', timeout: _T5000,
     });
     fs.rmSync(proot, { recursive: true, force: true });
     const out = strip(res.stdout || '');
@@ -327,7 +333,7 @@ function renderWith(files, health = {}, envExtra = {}) {
     const res = spawnSync(process.execPath, [WRAPPER], {
       input: JSON.stringify({ session_id: 'probe-modpol', version: '2.1.287' }),
       env,
-      encoding: 'utf8', timeout: 5000,
+      encoding: 'utf8', timeout: _T5000,
     });
     return strip(res.stdout || '');
   } finally {
@@ -552,12 +558,13 @@ console.log('G. per-session scan (mods-scan.js --session) + status-line merge');
     fs.writeFileSync(logf, partial);
     const e = { ...process.env, ...env0, CLAUDE_CODE_DEBUG_LOGS_DIR: base, DHX_MODS_LOG_WAIT_MS: '4000', DHX_MODS_LOG_POLL_MS: '50' };
     delete e.CLAUDE_PID;
-    const res = spawnSync(process.execPath, [SCANNER, '--session', cfg], { input: JSON.stringify({ session_id: sid, cwd: p4, source: 'startup' }), env: e, encoding: 'utf8', timeout: 10000 });
+    const res = spawnSync(process.execPath, [SCANNER, '--session', cfg], { input: JSON.stringify({ session_id: sid, cwd: p4, source: 'startup' }), env: e, encoding: 'utf8', timeout: _T10000 });
     const f = path.join(out, `mods-session-${sid}.json`);
     const before = JSON.parse(fs.readFileSync(f, 'utf8'));
     fs.writeFileSync(logf, fullLog('refused'));
     let after = before;
-    for (let i = 0; i < 80 && after.log.state === 'pending'; i++) {
+    // AC-2: the poll's 80 x 50 ms wait for the detached pass scales by load (its expiry fails G24).
+    for (let i = 0, n = scaled(80); i < n && after.log.state === 'pending'; i++) {
       spawnSync('sleep', ['0.05']);
       try { after = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { /* mid-rename */ }
     }
@@ -658,7 +665,7 @@ console.log('G. per-session scan (mods-scan.js --session) + status-line merge');
     fs.writeFileSync(uf, JSON.stringify({ session_id: 'ua', found: [{ name: 'sk', via: 'skills-dir', state: 'unconfirmed' }], unknown: [] }));
     const key = { boot_id: 'boot-probe', pid: '4007', cc_ticks: '777' };
     const pr = spawnSync(process.execPath, [SCANNER, '--log-pass', uf, ua, '', M.procFile(penv('4007'), key), JSON.stringify(key), ''],
-      { env: { ...process.env, DHX_MODS_LOG_WAIT_MS: '500', DHX_MODS_LOG_POLL_MS: '50' }, encoding: 'utf8', timeout: 10000 });
+      { env: { ...process.env, DHX_MODS_LOG_WAIT_MS: '500', DHX_MODS_LOG_POLL_MS: '50' }, encoding: 'utf8', timeout: _T10000 });
     check('G49 --log-pass writes the process record (log + episode) and the session verdict',
       pr.status === 0 && recOf('4007') && recOf('4007').episode && JSON.parse(fs.readFileSync(uf, 'utf8')).found[0].state === 'refused', pr.stderr);
   }
@@ -684,7 +691,7 @@ console.log('G. per-session scan (mods-scan.js --session) + status-line merge');
       const proot = policyRoot();
       const render = (sid) => strip(spawnSync(process.execPath, [WRAPPER], {
         input: JSON.stringify({ session_id: sid, version: '2.1.288' }),
-        env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: c, DHX_MOD_POLICY_ROOT: proot }, encoding: 'utf8', timeout: 5000,
+        env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: c, DHX_MOD_POLICY_ROOT: proot }, encoding: 'utf8', timeout: _T5000,
       }).stdout || '');
       const admit = render('s-admit');
       check('G35 end to end: an admitted per-session mod renders the mods token', admit.includes('⚠ mods:projmod — review or /plugin disable'), admit.slice(0, 300));

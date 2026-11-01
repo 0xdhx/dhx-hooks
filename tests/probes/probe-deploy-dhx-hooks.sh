@@ -3,27 +3,37 @@
 # reference-transaction trigger, and the readers that judge it (scripts/lib/dhx-delivery.sh
 # dd_health, the health check's hooks_delivery and hooks_wiring root, the statusline token).
 #
-# Backs: docs/decisions.md 2026-10-09 "dhx hooks delivered from a commit-bound deployed copy" row.
+# Backs: docs/decisions.md 2026-10-09 "dhx hooks delivered from a commit-bound deployed copy" row, and
+#        the 2026-10-31 "validated activation" row (main = recorded, current = validated).
+#
+# The validation worker's tier is stubbed (DHX_WORKER_TIER_CMD writes the verdict named in $TIERV, or
+# $TIERV.<sha> when present) and started detached by the deployer itself (DHX_WORKER_NO_SYSTEMD=1), as
+# the systemd --user service does live; the real sealed tier is exercised by the worker's own probe
+# (probe-validation-worker.sh) and the live smoke in reports/2026-10-31-validated-activation/.
 #
 # A fixture repo carries the code under test (copied from this tree) plus three tiny hooks whose
 # output names their version, and is wired through the REAL fleet dispatcher (core.hooksPath) when
 # this host has it, so the trigger fires the way it does on the live repo. Cells:
-#   [A] deploy: current names main, stamp + content key, read-only tree, probe log 9/9
+#   [A] deploy: queued, validated and activated by the worker; current names main, stamp + content
+#       key, read-only tree, smoke-probe log 9/9
 #   [B] install-trigger links .git/hooks/reference-transaction to the deployed trigger
-#   [C] a normal `git commit` deploys, and the live copy carries the change
-#   [D] a docs-only commit is a no-op (same content key)
+#   [C] a normal `git commit` is recorded, validated and activated; the live copy carries the change
+#   [D] a docs-only commit is validated and activated too (current = the newest validated revision);
+#       the delivered content is unchanged
 #   [E] a private-index landing (commit-tree + `update-ref HEAD NEW OLD`, GIT_INDEX_FILE exported)
 #       deploys — post-commit never fires for it, which is why the trigger is reference-transaction
 #   [F] a lane-branch commit in a linked worktree deploys nothing
 #   [G] an uncommitted (truncated) edit in the working tree leaves the live copy unchanged
-#   [H] a commit carrying a truncated guard fails the pre-swap probe: current stays, last-failure
-#       names it, check exits 1, the trigger does not re-probe it, and the fix deploys
-#   [I] rollback pins an earlier sha; the trigger skips while pinned; `deploy` clears the pin
+#   [H] a validated commit carrying a truncated guard fails the pre-swap smoke probe at activation:
+#       current stays, last-failure names it, check exits 1, health reads FAILED, and the fix activates
+#   [I] rollback pins an earlier sha; the worker validates but does not activate while pinned;
+#       `deploy` clears the pin and activates the validated revision at once; deploy refuses to go back
 #   [J] cutover repoints only links into the repo, atomically, and records them; the live link
 #       follows commits and ignores worktree edits; the health check writes hooks_wiring ok +
-#       hooks_delivery ok, then DRIFT / LINKS:1 when made so; uncutover restores the exact targets
+#       hooks_delivery ok, then STALLED / BEHIND / LINKS:1 when made so; uncutover restores the targets
 #   [K] cutover refuses (changes nothing) when a link's target is not in the deployed tree
-#   [L] two concurrent deploys serialise on the lock and leave one whole current
+#   [L] three concurrent workers (the trigger's and two by hand) make exactly one attempt per revision
+#       and leave one whole current
 #   [M] the trigger exits 0 on every state and on garbage stdin (a non-zero `prepared` is a veto)
 #   [N] the statusline token: every state's text, and width within the 76-char ceiling
 #   [O] `probe` on a tree with a truncated bash guard fails statically (bash -n)
@@ -34,6 +44,14 @@
 #       staged, current when delivered), removes the link and its cutover.tsv row (mtime kept) once
 #       it is gone, drops a row whose link was already removed by hand, re-runs as a no-op, and
 #       refuses a foreign link, a regular file and a path outside the hook dirs
+#   [R] a red (blocked) verdict never activates: current stays, health RED, check names the reds;
+#       `retry` runs another complete attempt and a green one activates
+#   [S] an environmental-only red backs off and re-runs the complete tier; past the retry limit it
+#       blocks (operator ruling F2)
+#   [T] nominate validates an older recorded revision first and activates it while main's newest is
+#       red; refuses a revision not on main and one behind current (ruling F3)
+#   [U] pending_since: a newer record never resets the oldest unactivated change's clock (ruling F7);
+#       rollback refuses a revision that was never live
 #
 # Run: bash tests/probes/probe-deploy-dhx-hooks.sh
 # SAFE_FOR_LIVE: yes   (fixture repo, HOME, CLAUDE_CONFIG_DIR and DHX_GUARDS_HOME all under one mktemp
@@ -41,14 +59,16 @@
 #                       pre-commit tier cannot reach the real index; the pre-swap probe's sandbox binds
 #                       / read-only)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes  (~14 deploys of a 3-hook fixture + 7 probes, ~70 s idle)
-# SUITE_TIMEOUT: 360
+# HERMETIC_TIER: yes  (~20 activations of a 3-hook fixture + 7 probes, ~90 s idle)
+# SUITE_TIMEOUT: 480
 # CC-STDERR-EXEMPT: spawns no Claude Code child.
 set -uo pipefail
 
 for v in $(compgen -e); do case "$v" in GIT_*) unset "$v" ;; esac; done
 
 REAL="$(cd "$(dirname "$0")/../.." && pwd -P)"
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 PASS=0
 FAIL=0
 ok()   { echo "OK   $1"; PASS=$((PASS + 1)); }
@@ -69,6 +89,11 @@ mkdir -p "$R/dhx" "$R/config" "$R/scripts/lib" "$R/scripts/hooks" "$R/dhx-plugin
          "$H/.claude/hooks" "$T/elsewhere" || { echo "FAIL fixture setup: mkdir"; exit 1; }
 echo '{}' > "$H/.claude/settings.json" || { echo "FAIL fixture setup: settings"; exit 1; }
 export HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" DHX_GUARDS_HOME="$S" DHX_DEPLOY_PROBE_JOBS=9
+# The worker: started detached by the deployer (as systemd does live), its tier stubbed by a verdict file.
+export DHX_WORKER_NO_SYSTEMD=1 DHX_WORKER_STATE="$T/wstate" TIERV="$T/tier.verdict"
+export DHX_WORKER_TIER_CMD='v=$(cat "$TIERV.$2" 2>/dev/null || cat "$TIERV" 2>/dev/null || echo green)
+case "$v" in green) k=pass ;; env) k=timeout ;; *) k=assertion ;; esac
+printf "probe-fixture.sh\t%s\t0\n" "$k" > "$3/results.tsv"; printf "%s\n" "$v" > "$3/verdict"'
 export GIT_AUTHOR_NAME=probe GIT_AUTHOR_EMAIL=probe@invalid GIT_COMMITTER_NAME=probe GIT_COMMITTER_EMAIL=probe@invalid
 
 cp -p "$REAL/scripts/deploy-dhx-hooks.sh" "$R/scripts/" && cp -p "$REAL/scripts/lib/dhx-delivery.sh" "$R/scripts/lib/" \
@@ -105,16 +130,23 @@ stamp() { sed -n "s/^$2=//p" "$1/.dhx-deploy" 2>/dev/null; }
 cur_sha() { stamp "$S/current" sha; }
 main_sha() { g rev-parse refs/heads/main; }
 live_sh() { printf '{}' | bash "$S/current/dhx/dhx-guard.sh" 2>&1; }
-# wait_for <seconds> <command...> — poll until the command succeeds
-wait_for() { local t=$(( $1 * 5 )); shift; while (( t-- > 0 )); do "$@" && return 0; sleep 0.2; done; "$@"; }
+# wait_for <seconds> <command...> — poll until the command succeeds. <seconds> is the bound at f=1; it
+# scales by the runner's load factor (_WF_PCT = 100 f, read once), rounded up to whole 0.2 s steps.
+_WF_PCT=$(probe_scaled 100)
+wait_for() { local t=$(( ($1 * 5 * _WF_PCT + 99) / 100 )); shift; while (( t-- > 0 )); do "$@" && return 0; sleep 0.2; done; "$@"; }
 deployed() { [[ "$(cur_sha)" == "$1" ]]; }
 logged() { grep -q -- "$1" "$S/deploy.log" 2>/dev/null; }
-idle() { flock -n "$S/.lock" true 2>/dev/null; }
+idle() { flock -n "$S/.worker.lock" true 2>/dev/null; }
+verdict() { sed -n "s/^$2=//p" "$S/verdicts/$1" 2>/dev/null; }
+has_verdict() { [[ "$(verdict "$1" status)" == "$2" ]]; }
+dh() { ( . "$REAL/scripts/lib/dhx-delivery.sh"; dd_health ); }  # mkdir-gate: dd_health prints a health token, creates nothing
 
 # [A] -----------------------------------------------------------------------------------------
 echo "=== [A] deploy ==="
 D deploy >"$T/a.out" 2>&1; rc=$?
-ck 0 "$rc" "[A1] deploy exits 0$( [ $rc -ne 0 ] && printf ' — %s' "$(head -c 300 "$T/a.out")")"
+ck 0 "$rc" "[A1] deploy exits 0 (queued for the worker)$( [ $rc -ne 0 ] && printf ' — %s' "$(head -c 300 "$T/a.out")")"
+wait_for 60 deployed "$(main_sha)" && ok "[A1b] the worker validated main and activated it" || bad "[A1b] worker activated main" "$(tail -4 "$S/deploy.log")"
+ck green "$(verdict "$(main_sha)" status)" "[A1c] the verdict file records green"
 ck "$(main_sha)" "$(cur_sha)" "[A2] current's stamp names main"
 ck "$(main_sha)" "$(readlink "$S/current")" "[A3] current is a link to the <sha> dir"
 ck "$R" "$(stamp "$S/current" repo)" "[A4] stamp names the source repo"
@@ -149,9 +181,9 @@ ck "guard-sh v2" "$(live_sh)" "[C2] the live copy carries the committed change"
 echo "=== [D] docs-only commit ==="
 echo docs > "$R/README.md"; g add README.md; g commit -q -m docs
 D_SHA=$(main_sha)
-wait_for 60 logged "noop sha=$D_SHA" && ok "[D1] docs-only commit logged as a no-op" || bad "[D1] docs-only no-op" "$(tail -3 "$S/deploy.log")"
-ck "$C_SHA" "$(cur_sha)" "[D2] current still names the last hook-changing commit"
-D check --repo "$R" >"$T/d.out" 2>&1; ck 0 "$?" "[D3] check reads that as in sync"
+wait_for 60 deployed "$D_SHA" && ok "[D1] a docs-only commit is validated and activated (current = newest validated)" || bad "[D1] docs-only activated" "$(tail -3 "$S/deploy.log")"
+ck "$(stamp "$S/$C_SHA" content_key)" "$(stamp "$S/current" content_key)" "[D2] the delivered content is the previous revision's (same content key)"
+D check --repo "$R" >"$T/d.out" 2>&1; ck 0 "$?" "[D3] check is clean ($(grep -m1 '^recorded' "$T/d.out"))"
 
 # [E] -----------------------------------------------------------------------------------------
 echo "=== [E] private-index CAS landing ==="
@@ -191,14 +223,13 @@ JS_FULL=$(cat "$R/dhx/dhx-guard.js")
 head -c $(( ${#JS_FULL} / 2 )) <<<"$JS_FULL" > "$R/dhx/dhx-guard.js"
 g commit -q -am broken-js
 H_SHA=$(main_sha)
-wait_for 150 logged "FAIL probe sha=$H_SHA" && ok "[H1] the deploy of the broken commit failed its probe" || bad "[H1] probe failure logged" "$(tail -3 "$S/deploy.log")"
+wait_for 150 logged "FAIL smoke sha=$H_SHA" && ok "[H1] the activation of the broken (validated) commit failed its smoke probe" || bad "[H1] smoke failure logged" "$(tail -3 "$S/deploy.log")"
 ck "$E_SHA" "$(cur_sha)" "[H2] current stays on the last good tree"
 [[ "$(sed -n 's/^sha=//p' "$S/last-failure" 2>/dev/null)" == "$H_SHA" ]] && ok "[H3] last-failure names the failed commit" || bad "[H3] last-failure"
 D check --repo "$R" >"$T/h.out" 2>&1; rc=$?
 [[ $rc -eq 1 ]] && grep -q 'failure' "$T/h.out" && ok "[H4] check exits 1 and names the failure" || bad "[H4] check names the failure" "rc=$rc $(head -c 400 "$T/h.out")"
 [ -d "$S/$H_SHA" ] && bad "[H5] the failed tree is removed" || ok "[H5] the failed tree is removed"
-echo more > "$R/README.md"; g commit -q -am docs2
-wait_for 60 logged "already failed" && ok "[H6] the trigger does not re-probe content that already failed" || bad "[H6] skip already-failed" "$(tail -3 "$S/deploy.log")"
+wait_for 60 idle; ck FAILED "$( . "$REAL/scripts/lib/dhx-delivery.sh"; dd_pending_state )" "[H6] the pending state reads FAILED: the newest recorded revision validated but did not activate (dd_health shows it once cut over)"  # mkdir-gate: prints a token, creates nothing
 printf '%s\n' "$JS_FULL" > "$R/dhx/dhx-guard.js"; guard_sh v5; g commit -q -am fixed
 FIX_SHA=$(main_sha)
 wait_for 150 deployed "$FIX_SHA" && ok "[H7] the fix deploys" || bad "[H7] fix deployed" "$(tail -3 "$S/deploy.log")"
@@ -213,11 +244,15 @@ ck "guard-sh v2" "$(live_sh)" "[I3] rollback restores the earlier behaviour"
 [ -f "$S/pin" ] && ok "[I4] rollback pins" || bad "[I4] rollback pins"
 guard_sh v6; g commit -q -am v6
 I_SHA=$(main_sha)
-wait_for 60 logged "skip pinned=$C_SHA main=$(g rev-parse --short "$I_SHA")" && ok "[I5] the trigger skips while pinned" || bad "[I5] skip while pinned" "$(tail -3 "$S/deploy.log")"
+wait_for 60 has_verdict "$I_SHA" green && ok "[I5] the worker validates while pinned" || bad "[I5] validated while pinned" "$(tail -3 "$S/deploy.log")"
+wait_for 30 idle
 ck "$C_SHA" "$(cur_sha)" "[I6] current stays pinned"
 D deploy --repo "$R" >/dev/null 2>&1; ck 0 "$?" "[I7] an explicit deploy exits 0"
 ck "$I_SHA" "$(cur_sha)" "[I8] an explicit deploy brings main back"
 [ -f "$S/pin" ] && bad "[I9] and clears the pin" || ok "[I9] and clears the pin"
+D deploy "$C_SHA" --repo "$R" >"$T/i10.out" 2>&1; rc=$?
+[[ $rc -eq 2 ]] && grep -q 'rollback' "$T/i10.out" && [[ "$(cur_sha)" == "$I_SHA" ]] \
+  && ok "[I10] deploy refuses to go back (rc 2, names rollback) and changes nothing" || bad "[I10] deploy backwards refused" "rc=$rc $(head -c 200 "$T/i10.out")"
 
 # [J] -----------------------------------------------------------------------------------------
 echo "=== [J] cutover ==="
@@ -243,7 +278,6 @@ D check --repo "$R" >"$T/j7.out" 2>&1; ck 0 "$?" "[J7] check is clean once deliv
 # local-time render cannot pass by coincidence.
 grep -qF "delivered (cut over $(date -u -r "$S/cutover.tsv" +%Y-%m-%dT%H:%M:%SZ))" < <(TZ=Pacific/Kiritimati D check --repo "$R" 2>/dev/null) \
   && ok "[J7b] the cutover time prints in UTC (ISO-8601 Z), the deploy.log zone" || bad "[J7b] cutover time not UTC: $(grep -m1 '^mode' "$T/j7.out")"
-dh() { ( . "$REAL/scripts/lib/dhx-delivery.sh"; dd_health ); }  # mkdir-gate: dd_health prints a health token, creates nothing
 ck ok "$(dh)" "[J8] dd_health ok"  # mkdir-gate: dh prints a health token, never a path
 # SOURCE (2026-10-12): settings declaring the dhx-local marketplace anywhere but current/dhx-plugin.
 printf '{"extraKnownMarketplaces":{"dhx-local":{"source":{"source":"directory","path":"%s"}}}}' "$R/dhx-plugin" > "$T/set-repo.json"
@@ -268,11 +302,13 @@ hc() { DHX_HOOKS_MANIFEST="$R/dhx-plugin/plugins/dhx/hooks/hooks.json" bash "$RE
 ck "ok ok" "$(hc)" "[J11] health check: hooks_wiring ok against current, hooks_delivery ok"
 D uninstall-trigger --repo "$R" >/dev/null 2>&1
 echo '{"k": 2}' > "$R/config/fixture.json"; g commit -q -am drift
-sleep 2
-ck DRIFT "$(dh)" "[J12] main's hook trees ahead of current, no deploy running → DRIFT"  # mkdir-gate: dh prints a health token, never a path
-ck "ok DRIFT" "$(hc)" "[J13] the health check writes it"
-D deploy --repo "$R" >/dev/null 2>&1 && D install-trigger --repo "$R" >/dev/null 2>&1
-ck ok "$(dh)" "[J14] deploy + reinstall → ok"  # mkdir-gate: dh prints a health token, never a path
+D record --no-start --repo "$R" >/dev/null 2>&1; sleep 2
+ck ok "$(dh)" "[J12a] recorded, no worker yet, inside the stall window → ok (silent while validation is due)"  # mkdir-gate: dh prints a health token, never a path
+ck STALLED "$(DHX_DELIVERY_STALL_S=1 dh)" "[J12] pending and nothing moved past the stall window → STALLED"  # mkdir-gate: dh prints a health token, never a path
+ck "ok STALLED" "$(DHX_DELIVERY_STALL_S=1 hc)" "[J13] the health check writes it"
+ck BEHIND "$(DHX_DELIVERY_BEHIND_S=1 dh)" "[J13b] the oldest unactivated change past the age limit → BEHIND"  # mkdir-gate: dh prints a health token, never a path
+D deploy --repo "$R" >/dev/null 2>&1; wait_for 60 deployed "$(main_sha)"; D install-trigger --repo "$R" >/dev/null 2>&1
+ck ok "$(dh)" "[J14] deploy (validated + activated) + reinstall → ok"  # mkdir-gate: dh prints a health token, never a path
 ln -sfn "$R/dhx/dhx-guard.sh" "$HD/dhx-guard.sh"
 ck LINKS:1 "$(dh)" "[J15] a link pointed back into the repo → LINKS:1 (one link, counted once)"  # mkdir-gate: dh prints a health token, never a path
 D check --repo "$R" >"$T/j16.out" 2>&1; ck 1 "$?" "[J16] check exits 1 on it"
@@ -297,16 +333,19 @@ ck "$R/dhx/dhx-guard.sh" "$(readlink "$HD/dhx-guard.sh")" "[K3] nothing was repo
 rm -f "$HD/dhx-new.sh" "$R/dhx/dhx-new.sh"
 
 # [L] -----------------------------------------------------------------------------------------
-echo "=== [L] concurrent deploys ==="
-D deploy "$C_SHA" --repo "$R" >"$T/l1.out" 2>&1 & p1=$!
-D deploy "$FIX_SHA" --repo "$R" >"$T/l2.out" 2>&1 & p2=$!
+echo "=== [L] concurrent workers ==="
+wait_for 60 idle
+guard_sh v8; g commit -q -am v8
+L_SHA=$(main_sha)
+D worker --repo "$R" >"$T/l1.out" 2>&1 & p1=$!
+D worker --repo "$R" >"$T/l2.out" 2>&1 & p2=$!
 wait $p1; r1=$?; wait $p2; r2=$?
-ck "0 0" "$r1 $r2" "[L1] both concurrent deploys exit 0"
-c=$(cur_sha); [[ "$c" == "$C_SHA" || "$c" == "$FIX_SHA" ]] && ok "[L2] current names one of them" || bad "[L2] current is one of the two" "$c"
-D check --repo "$R" >"$T/l3.out" 2>&1; grep -q '^tree      intact' "$T/l3.out" && ok "[L3] and is intact" || bad "[L3] current intact" "$(grep -E '^(tree|current)' "$T/l3.out")"
+ck "0 0" "$r1 $r2" "[L1] concurrent workers exit 0"
+wait_for 60 deployed "$L_SHA" && wait_for 30 idle
+ck 1 "$(verdict "$L_SHA" attempts)" "[L2] exactly one attempt for the revision (three workers started)"
+D check --repo "$R" >"$T/l3.out" 2>&1; grep -q '^tree      intact' "$T/l3.out" && ok "[L3] current is whole and intact" || bad "[L3] current intact" "$(grep -E '^(tree|validated)' "$T/l3.out")"
 left=$(ls -d "$S"/.staging.* "$S"/.rebuild.* "$S"/.current.* 2>/dev/null)
 [ -z "$left" ] && ok "[L4] no staging leftovers" || bad "[L4] no staging leftovers" "$left"
-D deploy --repo "$R" >/dev/null 2>&1
 
 # [M] -----------------------------------------------------------------------------------------
 echo "=== [M] trigger contract ==="
@@ -332,13 +371,16 @@ const want = {
   FAILED: "⚠ delivery:failed — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
   PINNED: "⚠ delivery:pinned — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
   DRIFT: "⚠ delivery:behind-main — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+  RED: "⚠ delivery:red — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+  STALLED: "⚠ delivery:stalled — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
+  BEHIND: "⚠ delivery:behind-main — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
   LIB_MISSING: "⚠ delivery:? — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
   "LINKS:99999": "⚠ delivery:? — ~/repos/hooks/scripts/deploy-dhx-hooks.sh check",
 };
 let bad = 0;
 for (const [s, w] of Object.entries(want)) { const g = strip(t(s)); if (g !== w) { bad++; console.log(`  ${s}: ${JSON.stringify(g)}`); } }
 if (strip(t(undefined)) !== "") { bad++; console.log("  undefined renders"); }
-const widest = Math.max(...["MISSING", "LINKS:9999", "SOURCE", "FAILED", "PINNED", "DRIFT", "x"].map((s) => [...strip(t(s))].length));
+const widest = Math.max(...["MISSING", "LINKS:9999", "SOURCE", "FAILED", "PINNED", "DRIFT", "RED", "STALLED", "BEHIND", "x"].map((s) => [...strip(t(s))].length));
 console.log(`widest=${widest}`);
 process.exit(bad === 0 && widest <= 76 ? 0 : 1);' "$REAL/dhx/statusline-wrapper.js" > "$T/n.out" 2>&1 </dev/null
 ck 0 "$?" "[N1] every state's text, ok/absent silent, widest $(sed -n 's/^widest=//p' "$T/n.out") <= 76$( grep -v '^widest' "$T/n.out" | head -c 300)"
@@ -423,5 +465,68 @@ D unlink dhx/gsd-x.js >"$T/q16.out" 2>&1; rc=$?
 D unlink dhx/regular.js >"$T/q17.out" 2>&1; rc=$?
 [[ $rc -eq 2 && -f "$HD/regular.js" && ! -L "$HD/regular.js" ]] && ok "[Q17] refuses a regular file, and keeps it" || bad "[Q17] regular file" "rc=$rc"
 D unlink scripts/x.sh >"$T/q18.out" 2>&1; ck 2 "$?" "[Q18] refuses a path outside dhx/ and the plugin hooks dir"
+
+# [R] -----------------------------------------------------------------------------------------
+echo "=== [R] a red verdict never activates ==="
+wait_for 60 idle
+R_PREV=$(cur_sha)
+echo blocked > "$TIERV"; guard_sh v9; g commit -q -am v9-red; R_SHA=$(main_sha)
+wait_for 60 has_verdict "$R_SHA" blocked && ok "[R1] the worker records the revision blocked" || bad "[R1] blocked verdict" "$(cat "$S/verdicts/$R_SHA" 2>/dev/null | tr '\n' ' ')"
+wait_for 30 idle
+ck "$R_PREV" "$(cur_sha)" "[R2] current stays on the last validated revision"
+ck RED "$(dh)" "[R3] health reads RED"  # mkdir-gate: dh prints a health token, never a path
+D check --repo "$R" >"$T/r4.out" 2>&1; rc=$?
+[[ $rc -eq 1 ]] && grep -q 'reds: probe-fixture.sh' "$T/r4.out" && ok "[R4] check exits 1 and names the red probe" || bad "[R4] check names reds" "rc=$rc $(grep -E '^(recorded|verdict|  )' "$T/r4.out" | head -c 300)"
+echo green > "$TIERV"
+D retry --repo "$R" >"$T/r5.out" 2>&1; ck 0 "$?" "[R5] retry exits 0"
+wait_for 60 deployed "$R_SHA" && ok "[R6] a green retry activates the revision" || bad "[R6] retry activated" "$(tail -3 "$S/deploy.log")"
+
+# [S] -----------------------------------------------------------------------------------------
+echo "=== [S] environmental reds: back off, re-run the complete tier, then block ==="
+wait_for 60 idle
+echo env > "$TIERV"; guard_sh v10; g commit -q -am v10-env; S_SHA=$(main_sha)
+wait_for 60 has_verdict "$S_SHA" env && ok "[S1] an env-only red is recorded env (not blocked) with a backoff" || bad "[S1] env verdict" "$(cat "$S/verdicts/$S_SHA" 2>/dev/null | tr '\n' ' ')"
+wait_for 30 idle
+[[ "$(verdict "$S_SHA" next_try_at)" =~ ^[0-9]+$ ]] && ok "[S2] next_try_at is set" || bad "[S2] next_try_at"
+D worker --repo "$R" >/dev/null 2>&1
+ck 1 "$(verdict "$S_SHA" attempts)" "[S3] inside the backoff the worker does not re-run"
+sed -i 's/^next_try_at=.*/next_try_at=0/' "$S/verdicts/$S_SHA"
+DHX_WORKER_ENV_RETRIES=1 D worker --repo "$R" >/dev/null 2>&1
+ck blocked "$(verdict "$S_SHA" status)" "[S4] past the retry limit an env red blocks"
+[[ "$(verdict "$S_SHA" attempts)" -ge 2 ]] && ok "[S5] each retry was a complete attempt (attempts $(verdict "$S_SHA" attempts))" || bad "[S5] attempts"
+
+# [T] -----------------------------------------------------------------------------------------
+echo "=== [T] nominate ==="
+echo green > "$TIERV"; D retry --repo "$R" >/dev/null 2>&1; wait_for 60 deployed "$S_SHA"; wait_for 30 idle
+D uninstall-trigger --repo "$R" >/dev/null 2>&1
+guard_sh v11; g commit -q -am v11-fix; FIXN=$(main_sha)
+guard_sh v12; g commit -q -am v12-red; REDN=$(main_sha)
+echo blocked > "$TIERV.$REDN"
+D record --repo "$R" >/dev/null 2>&1
+wait_for 60 has_verdict "$REDN" blocked; wait_for 30 idle
+ck "$S_SHA" "$(cur_sha)" "[T1] the newest (red) revision is not activated, and the fix under it was never validated"
+D nominate "$FIXN" --repo "$R" >"$T/t2.out" 2>&1; ck 0 "$?" "[T2] nominate exits 0"
+wait_for 60 deployed "$FIXN" && ok "[T3] the nominated fix is validated and activated while main's newest is red" || bad "[T3] nominated activated" "$(tail -3 "$S/deploy.log")"
+wait_for 30 idle
+[ -f "$S/nominated" ] && bad "[T4] the request is consumed" || ok "[T4] the request is consumed"
+D nominate "$C_SHA" --repo "$R" >"$T/t5.out" 2>&1; ck 2 "$?" "[T5] refuses a revision behind current"
+LANE2=$(git -C "$T/lane" rev-parse HEAD)
+D nominate "$LANE2" --repo "$R" >"$T/t6.out" 2>&1; ck 2 "$?" "[T6] refuses a revision not on main"
+D install-trigger --repo "$R" >/dev/null 2>&1; rm -f "$TIERV.$REDN"
+
+# [U] -----------------------------------------------------------------------------------------
+echo "=== [U] pending clock, rollback eligibility ==="
+D uninstall-trigger --repo "$R" >/dev/null 2>&1
+guard_sh v13; g commit -q -am v13; D record --no-start --repo "$R" >/dev/null 2>&1
+P1=$(sed -n 's/^pending_since=//p' "$S/desired")
+sleep 1.2; guard_sh v14; g commit -q -am v14; D record --no-start --repo "$R" >/dev/null 2>&1
+ck "$P1" "$(sed -n 's/^pending_since=//p' "$S/desired")" "[U1] a newer record keeps the oldest unactivated change's clock"
+ck "$(main_sha)" "$(sed -n 's/^sha=//p' "$S/desired")" "[U2] and moves the desired revision to the newest"
+D rollback "$LANE2" --repo "$R" >"$T/u3.out" 2>&1; rc=$?
+[[ $rc -eq 2 ]] && grep -q 'never been live' "$T/u3.out" && ok "[U3] rollback refuses a revision that was never live" || bad "[U3] rollback refusal" "rc=$rc $(head -c 200 "$T/u3.out")"
+D deploy --repo "$R" >/dev/null 2>&1; wait_for 60 deployed "$(main_sha)" && ok "[U4] deploy drains it" || bad "[U4] drained"
+wait_for 30 idle
+ck "" "$(sed -n 's/^pending_since=//p' "$S/desired")" "[U5] activation of the desired revision clears the clock"
+D install-trigger --repo "$R" >/dev/null 2>&1
 
 finish

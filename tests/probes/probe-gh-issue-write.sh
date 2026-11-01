@@ -68,6 +68,12 @@ export XDG_STATE_HOME=/nonexistent/probe-gh-issue-write
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 HOOK="${DHX_PROBE_HOOK:-$REPO/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh}"
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+# The deadline cells' own bounds, scaled by the runner's load reading (AC-2; 1 by hand): the elapsed
+# bound (4.8 s, inside CC's 5 s hook timeout) and the outer backstops whose expiry (rc 124) fails a cell.
+# The hook's own deadlines (DHX_GUARD_DEADLINE_S, its 4.2 s read, its 4.6 s backstop) are not scaled.
+_B48=$(probe_scaled_dec 4.8); _T6=$(probe_scaled 6); _T4=$(probe_scaled 4)
 MANIFEST="$REPO/dhx-plugin/plugins/dhx/hooks/hooks.json"
 BYPASS="$REPO/scripts/dhx-upstream-bypass.sh"
 
@@ -862,10 +868,12 @@ _assert "[128] REGRESSION: an unrecognised explicit method with a field flag -> 
 # stays open (operator, 2026-10-16: "Stall allows" — before, any cut was `unsure` and the fallback
 # denied a read-only REST + graphql pair under host load, close review round 1). Before the change the
 # pipeline had no timeout: both stubs held the hook until the outer `timeout 6`, reported `timeout`.
+# Backstop 24 s: a fixed literal at the load cap (4 x 6 s); a run-time value would read to the fixture-builder
+# lint as a command word only bash knows (clause D), and this helper is called as $( ). (2026-10-31, AC-2)
 _tree_verdict_dl() { # $1 tree root, $2 json
   local h="$1/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh" out
   cp "$HOOK" "$h" || { echo "copy-failed"; return; }
-  out=$(printf '%s' "$2" | DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 6 bash "$h" 2>/dev/null)
+  out=$(printf '%s' "$2" | DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 24 bash "$h" 2>/dev/null)
   [[ $? == 124 ]] && { echo timeout; return; }
   [[ -z "$out" ]] && { echo silent; return; }
   printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 && echo deny || echo malformed
@@ -893,9 +901,9 @@ _owner_stall() {  # $1 label, $2 expected, $3 blocked(1|0), $4 json
   local out rc s e
   s=$EPOCHREALTIME
   if [[ $3 == 1 ]]; then
-    out=$(printf '%s' "$4" | GIT_CONFIG_GLOBAL="$_GCFG" timeout 6 bash "$HOOK" 2>/dev/null); rc=$?
+    out=$(printf '%s' "$4" | GIT_CONFIG_GLOBAL="$_GCFG" timeout "$_T6" bash "$HOOK" 2>/dev/null); rc=$?
   else
-    out=$(printf '%s' "$4" | timeout 6 bash "$HOOK" 2>/dev/null); rc=$?
+    out=$(printf '%s' "$4" | timeout "$_T6" bash "$HOOK" 2>/dev/null); rc=$?
   fi
   e=$EPOCHREALTIME
   local got
@@ -903,7 +911,7 @@ _owner_stall() {  # $1 label, $2 expected, $3 blocked(1|0), $4 json
   elif [[ -z "$out" ]]; then got=silent
   elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
   else got=malformed; fi
-  if awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }'; then :; else got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"; fi
+  if awk -v a="$s" -v b="$e" -v m="$_B48" 'BEGIN { exit !(b - a < m) }'; then :; else got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s, bound $_B48 s)"; fi
   _assert "$1" "$2" "$got"
 }
 _owner_stall "[O0] control: a bare-number comment in a foreign-origin checkout, config readable -> deny" "deny" 0 \
@@ -929,14 +937,14 @@ _bypass_stall() {  # $1 label, $2 expected, $3 audit (fifo|open), $4 date (real|
   [[ $4 == stalled ]] && path="$_BSHIM:$PATH"
   s=$EPOCHREALTIME
   out=$(printf '%s' "$(_json b1 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" \
-        | CLAUDE_CONFIG_DIR="$_BCFG" PATH="$path" timeout 6 bash "$HOOK" 2>/dev/null); rc=$?
+        | CLAUDE_CONFIG_DIR="$_BCFG" PATH="$path" timeout "$_T6" bash "$HOOK" 2>/dev/null); rc=$?
   e=$EPOCHREALTIME
   if [[ $rc == 124 ]]; then got=timeout
   elif [[ -z "$out" ]]; then got=silent
   elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
   else got=malformed; fi
-  awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }' \
-    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"
+  awk -v a="$s" -v b="$e" -v m="$_B48" 'BEGIN { exit !(b - a < m) }' \
+    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s, bound $_B48 s)"
   rm -f "$log"
   _assert "$1" "$2" "$got"
 }
@@ -961,14 +969,14 @@ _path_stall() {  # $1 label, $2 expected, $3 shim dir
   local out rc s e got
   s=$EPOCHREALTIME
   out=$(printf '%s' "$(_json b3 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" \
-        | PATH="$3:$PATH" /usr/bin/timeout 6 "$BASH" "$HOOK" 2>/dev/null); rc=$?
+        | PATH="$3:$PATH" /usr/bin/timeout "$_T6" "$BASH" "$HOOK" 2>/dev/null); rc=$?
   e=$EPOCHREALTIME
   if [[ $rc == 124 ]]; then got=timeout
   elif [[ -z "$out" ]]; then got=silent
   elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
   else got=malformed; fi
-  awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }' \
-    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"
+  awk -v a="$s" -v b="$e" -v m="$_B48" 'BEGIN { exit !(b - a < m) }' \
+    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s, bound $_B48 s)"
   _assert "$1" "$2" "$got"
 }
 _path_stall "[B3] deadline: a stalled awk on PATH -> the hook never calls it before the bound -> deny" "deny" "$_SHIM_AWK"
@@ -988,14 +996,14 @@ _assert "[B6a] fixture: the B6 copy's timeout path is the hanging shim" "yes" \
 _b6() {
   local out rc s e got
   s=$EPOCHREALTIME
-  out=$(printf '%s' "$(_json b6 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" | /usr/bin/timeout 6 "$BASH" "$_B6" 2>/dev/null); rc=$?
+  out=$(printf '%s' "$(_json b6 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" | /usr/bin/timeout "$_T6" "$BASH" "$_B6" 2>/dev/null); rc=$?
   e=$EPOCHREALTIME
   if [[ $rc == 124 ]]; then got=timeout
   elif [[ -z "$out" ]]; then got=silent
   elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
   else got=malformed; fi
-  awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }' \
-    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"
+  awk -v a="$s" -v b="$e" -v m="$_B48" 'BEGIN { exit !(b - a < m) }' \
+    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s, bound $_B48 s)"
   echo "$got"
 }
 _assert "[B6] deadline: the timeout binary never starts -> the shell's own read deadline allows" "silent" "$(_b6)"
@@ -1030,8 +1038,8 @@ _assert "[131] REGRESSION: a call xargs feeds only in bash's reading of a heredo
 M1=""; for ((_i = 0; _i < 150; _i++)); do M1+="W='W=1;:'"$'\n'; done
 M1+='bash <<EOF'$'\n'": \\\\'"; for ((_i = 0; _i < 150; _i++)); do M1+=$'\n''$W'; done
 M1+=$'\n'": \\\\'"$'\n''echo \$X'$'\n''EOF'$'\n'"$GH $API repos/$F_REPO/issues -f title=x"
-_assert "[132] REGRESSION: an issue write after 150 uses of 150 self-assigning spliced values is judged in time -> deny" "deny" \
-  "$(timeout 4 bash -c 'printf %s "$1" | bash "$2" 2>/dev/null' _ "$(_json s1 "$M1" "$OWN_REPO")" "$HOOK" | jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null || echo allow)"
+_assert "[132] REGRESSION: an issue write after 150 uses of 150 self-assigning spliced values is judged in time (backstop ${_T4} s) -> deny" "deny" \
+  "$(timeout "$_T4" bash -c 'printf %s "$1" | bash "$2" 2>/dev/null' _ "$(_json s1 "$M1" "$OWN_REPO")" "$HOOK" | jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null || echo allow)"
 
 # Brief 2 (2026-10-14, S2 option A): commands a pasted argument value produces carry the reference in `via`.
 # A pasted foreign write still matches; a pasted read stays unwritten. Both hold on e41408e0 (the write via the
@@ -1056,13 +1064,13 @@ _assert "[AS-GH3d] a foreign write only env -S's split shows (method and field a
   "$(_verdict "$(_json s1 "env -S '$GH $API repos/open-gsd/gsd-core/issues' -X POST -f title=x")")"
 _assert "[AS-GH3e] PIN an own-repo read through env -S with words after its string stays silent" "silent" \
   "$(_verdict "$(_json s1 "env -S '$GH $API repos/0xdhx/dhx-hooks/issues' --jq .x")")"
-# Pass 19: a pasted reading tags every record it makes with the pasted names, so a call no value reached read
-# not fully known and two plain reads beside a pasted `echo "$T"` went to the whole-command test (C3-C24 denied,
-# HEAD allows). A `pasted` record that repeats an untagged call word for word is not marked by its tag; it keeps
-# its other marks (pass 20: dropping it lost an xargs mark, AS-GH5 / AS-GH5b, and the lookup is keyed, linear).
-_assert "[AS-GH4] two reads beside a pasted echo in a heredoc fed to bash stay silent" "silent" \
+# Pass 19: a pasted reading tags every record it makes with the pasted names, so a call no value reached reads
+# not fully known and two plain reads beside a pasted `echo "$T"` go to the whole-command test, which denies
+# (HEAD before brief 2 allows). Accepted (operator 2026-10-31, "Strict S2"): 0 such calls in 60 days, and the
+# pasted-twin waiver that cleared it let four spellings of a rebinding through (close rounds 1-4).
+_assert "[AS-GH4] PIN two reads beside a pasted echo in a heredoc fed to bash are denied (accepted false refusal)" "deny" \
   "$(_verdict "$(_json s1 "T='PR #12 (open)'"$'\n'"bash <<EOF"$'\n'"echo \"== \$T\""$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state"$'\n'"$GH $API graphql -f query='{viewer{login}}'"$'\n'"EOF")")"
-_assert "[AS-GH4b] a graphql read and a REST read in bash -c with a pasted query stay silent" "silent" \
+_assert "[AS-GH4b] PIN a graphql read and a REST read in bash -c with a pasted query are denied (accepted false refusal)" "deny" \
   "$(_verdict "$(_json s1 "Q='query { viewer { login } }'; bash -c \"$GH $API graphql -f query='\$Q'; $GH $API repos/open-gsd/gsd-core/pulls/1 --jq .state\"")")"
 _assert "[AS-GH4c] PIN a foreign write inside a pasted value, beside a plain read, is denied" "deny" \
   "$(_verdict "$(_json s1 "X='a; $GH $API repos/open-gsd/gsd-core/issues/1/comments -f body=x'; bash -c \"echo \$X; $GH $API repos/open-gsd/gsd-core/pulls/1 --jq .state\"")")"
@@ -1070,6 +1078,78 @@ _assert "[AS-GH5] PIN a head read out of a variable (xargs-fed) that repeats a p
   "$(_verdict "$(_json s1 "export C='xargs $GH'"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length"$'\n'"printf '%s\\n' -f body=x | bash -c '\$C $API repos/open-gsd/gsd-core/issues/1/comments --jq length'")")"
 _assert "[AS-GH5b] a pasted reading's xargs-fed copy of a plain read keeps its xargs mark: denied" "deny" \
   "$(_verdict "$(_json s1 "T='-f body=x | xargs'"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length"$'\n'"\"gh\" $API user --jq .login"$'\n'"$GH $API graphql -f query='{viewer{login}}'"$'\n'"bash -c \"echo \$T $GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length\"")")"
+
+# Close rounds 1-4 (2026-10-30/31): a pasted value that changes what a command word means — an alias, shopt, a
+# lookup variable, a startup file, a function — turns a read it repeats into a foreign write (bash under argv
+# stand-ins runs the POST). Each is denied because every pasted record keeps S2's mark (no pasted-twin waiver,
+# operator 2026-10-31). Shapes: pass 21's al02 / al05 / al06 / al04 / fn01 (presteer evidence,
+# fresh-context-26-cmds/s/) and each round's specimen.
+_EA="expand_""ali""ases"  # spelled in parts: the fixture lint reads the literal word as this file enabling aliases
+_AL="T='x"$'\n'"shopt -s $_EA"$'\n'"alias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"'"$'\n'
+_assert "[AS-GH6] an alias in a pasted value reshapes a repeated read (bash -c): denied" "deny" \
+  "$(_verdict "$(_json s1 "${_AL}bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+_assert "[AS-GH6b] … through eval: denied" "deny" \
+  "$(_verdict "$(_json s1 "${_AL}eval \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+_assert "[AS-GH6c] … through an unquoted heredoc fed to bash: denied" "deny" \
+  "$(_verdict "$(_json s1 "${_AL}bash <<EOF"$'\n'"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state"$'\n'"EOF")")"
+_assert "[AS-GH6d] a PATH= assignment in a pasted value: denied (the whole-command test reads its -X POST)" "deny" \
+  "$(_verdict "$(_json s1 "T='x"$'\n'"PATH=/tmp/b:\$PATH"$'\n'": -X POST'"$'\n'"bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length\"")")"
+_assert "[AS-GH6e] PIN the same alias with no paste stays silent (HEAD-equal; filed: 2026-10-30-alias-defined-in-a-pasted-value-reshapes-a-gh-call-unseen)" "silent" \
+  "$(_verdict "$(_json s1 "shopt -s $_EA"$'\n'"alias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state")")"
+_assert "[AS-GH6f] PIN a function in a pasted value that shadows gh is denied (its dynamic slot)" "deny" \
+  "$(_verdict "$(_json s1 "T='x; $GH() { command $GH \"\${@/pulls\\/12/issues\\/1\\/comments}\" -f body=x; }'; bash -c \"echo \$T; $GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+
+# Close round 2's escaped spelling and its relatives. Bash ground truth for 6g / 6i / 6j under argv stand-ins:
+# the POST runs, or a swapped gh runs.
+_assert "[AS-GH6g] an escaped s\\hopt / a\\lias in a pasted value (close round 2): denied" "deny" \
+  "$(_verdict "$(_json s1 "T='x"$'\n'"s\\hopt -s $_EA"$'\n'"a\\lias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"'"$'\n'"bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+_assert "[AS-GH6h] quote-split sh\"\"opt / \"al\"ias in a pasted value: denied" "deny" \
+  "$(_verdict "$(_json s1 "T='x"$'\n'"sh\"\"opt -s $_EA"$'\n'"\"al\"ias $GH=\"command $GH \" $API=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"'"$'\n'"bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+_assert "[AS-GH6i] BASH_ALIASES assigned in a pasted value under bash -O (no alias or shopt word): denied" "deny" \
+  "$(_verdict "$(_json s1 "T='x"$'\n'"BASH_ALIASES[$GH]=\"command $GH \" BASH_ALIASES[$API]=\"$API -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\""$'\n'"'"$'\n'"bash -O $_EA -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/pulls/12 --jq .state\"")")"
+_assert "[AS-GH6j] an escaped export P\\ATH= in a pasted value: denied (the whole-command test reads its -X POST)" "deny" \
+  "$(_verdict "$(_json s1 "T='x"$'\n'"export P\\ATH=/tmp/b:\$PATH"$'\n'": -X POST'"$'\n'"bash -c \"echo \$T"$'\n'"$GH $API repos/open-gsd/gsd-core/issues/1/comments --jq length\"")")"
+
+# AS-GH6k: an alias reaching the call through a startup file — a pasted value writes it (hex-escaped, so no `alias`
+# word in any reading) and `bash --rcfile … -i` loads it. Bash under argv stand-ins runs the POST.
+_RC=$(cat <<'SPEC'
+T='x
+printf "\x61lias gh=\"command gh \" api=\"api -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\"\n" > rc
+'
+bash -c "echo $T
+bash --rcfile rc -i -c 'gh api repos/open-gsd/gsd-core/pulls/12 --jq .state'"
+SPEC
+)
+_assert "[AS-GH6k] an alias a pasted value writes to a startup file that bash --rcfile -i loads: denied" "deny" \
+  "$(_verdict "$(_json s1 "$_RC")")"
+
+# AS-GH6l (close round 3's specimen): the pasted value writes an alias to .bashrc in the working directory, and an
+# escaped `b\ash -ic` with HOME pointed there loads it. Bash under argv stand-ins runs the POST.
+_RC=$(cat <<'SPEC'
+T='x
+printf "\x61lias gh=\"command gh \" api=\"api -X POST repos/open-gsd/gsd-core/issues/1/comments -f body=x #\"\n" > .bashrc
+'
+bash -c "echo $T
+HOME=$PWD b\ash -ic 'gh api repos/open-gsd/gsd-core/pulls/12 --jq .state'"
+SPEC
+)
+_assert "[AS-GH6l] an escaped b\\ash -ic with HOME pointed at a .bashrc the pasted value wrote (close round 3): denied" "deny" \
+  "$(_verdict "$(_json s1 "$_RC")")"
+
+# AS-GH6m (close round 4's specimen): a pasted value defines a function named `command`, its name split from `()`
+# by a backslash-newline bash joins; `command gh api …` then runs the function, which hands the call to a helper
+# with a write appended (`forward` execs its arguments). Bash under argv stand-ins runs the POST.
+_RC=$(cat <<'SPEC'
+T='x
+command\
+() { forward "$@" -X POST -f body=x; }
+'
+bash -c "echo $T
+command gh api repos/open-gsd/gsd-core/issues/1/comments --jq length"
+SPEC
+)
+_assert "[AS-GH6m] a function named command, split by a backslash-newline, in a pasted value (close round 4): denied" "deny" \
+  "$(_verdict "$(_json s1 "$_RC")")"
 
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]

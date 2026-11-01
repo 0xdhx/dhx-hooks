@@ -71,6 +71,9 @@
 # SUITE_TIMEOUT: 120
 
 set -u
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 HOOK="${DHX_TEST_GATE_HOOK_UNDER_TEST:-/home/dhx/repos/hooks/dhx/dhx-test-gate.sh}"
 
@@ -384,8 +387,9 @@ if [ "$HAVE_GNU_TIMEOUT" = 1 ]; then
   assert_notice "passed, then the full test run of the suite was stopped at its resource budget (exit 124;" "[15] the sweep is killed by timeout with the selection's leftover budget"
   if [ "$(runs_of "$P" | grep -c 'timeout -k 5 6 ')" = 1 ] && grep -qE 'timeout -k 5 [1-5] ' < <(runs_of "$P" | tail -n 1); then ok "[15] selection capped at 6s, sweep at what was left"
   else bad "[15] runs: $(runs_of "$P")"; fi
-  if [ "$_el" -le 15 ]; then ok "[15] the stop took ${_el}s, bounded by the one 6s budget"
-  else bad "[15] the stop took ${_el}s (the sweep ran past the shared deadline)"; fi
+  _B15=$(probe_scaled 15)
+  if [ "$_el" -le "$_B15" ]; then ok "[15] the stop took ${_el}s (<= ${_B15}s), bounded by the one 6s budget"
+  else bad "[15] the stop took ${_el}s > ${_B15}s (the sweep ran past the shared deadline)"; fi
 else
   echo "SKIP [15] no GNU timeout"
 fi

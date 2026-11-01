@@ -37,6 +37,12 @@
 #    the router's loop variable `K` and v4 read CHANGED. The one tie the shared numbering carried by
 #    spelling, the error class the router rethrows, is now a checked link (E): E13 is the 2.1.301
 #    collision (red under v4, NOT changed under v5); E14-E18 refuse an unproven link; E1d keeps v4.
+#    Fingerprint v6 (docs/decisions.md 2026-10-31 row): a seventh role, the dispatch caller D — the gate
+#    getMatchingHooks runs every settings / plugin hook's matcher through, a separate function since at
+#    least 2.1.301 that v1-v5 never read (they hashed the predicate C, which now serves the family-rewrite
+#    and hookMatcherMatches paths). Section G runs it on the committed 2.1.316 fixture. The 2.1.281 and
+#    2.1.296 fixtures hold no getMatchingHooks, so sections A, E, B and D stay under v5, where their rows
+#    were measured (HNV below); section C and the record verbs run the lib's current version.
 # 3. Run:    bash tests/probes/probe-cc-matcher-routing-fingerprint.sh
 #    Record: bash tests/probes/probe-cc-matcher-routing-fingerprint.sh --record
 #            (appends the newest installed build's row — do this for a CHANGED sha only after
@@ -67,7 +73,9 @@
 #
 # WHAT IT DOES NOT CLAIM: it resolves the cluster from literal anchors (see the lib's header).
 # A routing change made OUTSIDE the cluster — a new caller that bypasses it, a widening applied
-# before the caller — is invisible here. So is the body of CC's regex subset engine (the
+# before the caller — is invisible here. That includes getMatchingHooks' own selection around D (v6): the
+# other-name widening (`throughFamilyOnly`, `matcherMetThroughOtherName`), the device-forwarded own-tool set
+# and the project-settings carve-outs are located through, never hashed. So is the body of CC's regex subset engine (the
 # function X calls only on its diskless branch; a local session never reaches it) and anything
 # behind the gate's pinned `host.launchOptions.diskless()` read (what sets that option). Differential verification of
 # BASH_MATCHER_FILTER itself is the brief's criterion 1 and is NOT this probe.
@@ -82,6 +90,13 @@ FIX="$REPO/tests/probes/fixtures/cc-matcher-routing/2.1.281.raw.js"
 # the five-function cluster (its real import of that list); each section headed by bun's
 # `// @bun @bytecode` module marker, which the lib's gate and error-link resolution walk.
 FIX296="$REPO/tests/probes/fixtures/cc-matcher-routing/2.1.296.modules.js"
+# 2.1.316 (fingerprint v6): real bytes, sliced — the gate's module (its two functions; export list cut to the
+# gate), the compile function's module (its gate import, its error class, the function, its real export list),
+# and the cluster's module (its real import of that list, the five functions, the dispatch caller D, and
+# getMatchingHooks sliced: its head through the first dispatch call, the second call's statement, its real
+# catch tail, the elided spans marked `/* ... */`). getMatchingHooks is located, never hashed, so the slice
+# moves no sha: the fixture reproduces the installed 2.1.316 binary's v5 and v6 rows.
+FIX316="$REPO/tests/probes/fixtures/cc-matcher-routing/2.1.316.modules.js"
 VERSIONS_DIR="${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"
 # Seams for section D, which re-runs this file's section C against SYNTHETIC version dirs:
 # CC_MRF_ONLY_LIVE=1 runs section C alone; CC_MRF_LEDGER points --record at a scratch copy.
@@ -96,7 +111,8 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
 # The normalizer version every live comparison runs under. A row is comparable only to a sha
 # produced by the SAME version (column 5): a normalizer change moves every sha by construction.
-NV=$(python3 "$LIB" --print-nv 2>/dev/null)
+# CC_MRF_NV is section D's seam: its synthetic children compare the v5-only 2.1.281 fixture.
+NV=${CC_MRF_NV:-$(python3 "$LIB" --print-nv 2>/dev/null)}
 ledger_sha() {  # ledger_sha <version> [nv] -> sha or ""
   awk -F'\t' -v v="$1" -v nv="${2:-$NV}" '!/^#/ && $1==v && $5==nv {print $2; exit}' "$LEDGER"
 }
@@ -205,6 +221,11 @@ command -v python3 >/dev/null 2>&1; r=$?; [ $r -eq 0 ] && ok "python3 available"
 [ -r "$FIX296" ] && ok "fixture present (2.1.296 modules: gate, compile + error class, cluster)" || bad "PROBE ERROR fixture missing: $FIX296"
 [ -r "$LEDGER" ] && ok "ledger present" || bad "PROBE ERROR ledger missing: $LEDGER"
 [[ "$NV" =~ ^[0-9]+$ ]] && ok "lib reports its normalizer version (v$NV)" || bad "PROBE ERROR lib --print-nv gave '$NV'"
+[ -r "$FIX316" ] && ok "fixture present (2.1.316 modules: gate, compile + error class, cluster + dispatch caller + getMatchingHooks slice)" || bad "PROBE ERROR fixture missing: $FIX316"
+# HNV: the version the hermetic sections A, E, B and D run under. Their fixtures (2.1.281, 2.1.296) hold no
+# getMatchingHooks, so v6+ is UNRESOLVED on them by design (G12); they stay under v5, where their rows were
+# measured. `fp` and `ledger_sha` default to $NV, so NV is HNV until section C, which restores the current one.
+LIVE_NV=$NV; HNV=5; NV=$HNV
 
 echo "--- A. hermetic cells on the committed fixture ---"
 # S281 is the current-normalizer row; the 2.1.273 row exists under v1 ONLY (its binary is gone,
@@ -515,6 +536,110 @@ fp "$TMP/nomark.js"
   || bad "E18 no markers: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
 TBASE="$TMP/base.js"
 
+echo "--- G. dispatch caller D (fingerprint v6), on the committed 2.1.316 fixture ---"
+GNV=6   # the version the 2.1.316 fixture's row was measured under
+S316=$(ledger_sha 2.1.316 $GNV); S316V5=$(ledger_sha 2.1.316 5)
+SYM316="S=yPn R=GV C=_Pn N=znt A=kPn D=Qxn X=sor G=X>Bo E=xpe"
+QXN='function Qxn(e,n,r,s,h){let y=s.hook_event_name;return n===void 0||!e||GV(n,znt(y,e),ioe.has(y),h,r,"tool_input"in s?s.tool_input:void 0)}'
+cp "$FIX316" "$TMP/b316.js"
+TBASE="$TMP/b316.js"
+fp "$TMP/b316.js" $GNV; F316=$FP_SHA
+[ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ "$FP_SHA" = "$S316" ] && [ "$FP_SYM" = "$SYM316" ] \
+  && ok "G1 NULL: 2.1.316 fixture resolves under v$GNV to the ledger's 2.1.316 sha ${S316:0:12}… ($FP_SYM)" \
+  || bad "G1 NULL: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S316:0:12}' sym='$FP_SYM' — $FP_ERR"
+fp "$TMP/b316.js" 5
+[ "$FP_RC" = 0 ] && [ -n "$S316V5" ] && [ "$FP_SHA" = "$S316V5" ] && [ "$FP_SYM" = "${SYM316/ D=Qxn/}" ] \
+  && ok "G1b --nv 5 on the same fixture still gives the v5 2.1.316 row ${S316V5:0:12}…, with no dispatch caller resolved" \
+  || bad "G1b v5 reproduction: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S316V5:0:12}' sym='$FP_SYM'"
+# G2: D is the function getMatchingHooks calls per hook, and its hashed text is the dispatch gate — not the
+# predicate C. --raw prints the roles one per line in S,R,C,N,A,D,X order, so D is line 6.
+draw=$(python3 "$LIB" --nv $GNV --raw "$TMP/b316.js" 2>/dev/null | sed -n 6p)
+[ "$draw" = "$QXN" ] && grep -qF 'return Qxn(un.matcher,ao,$o,s,q)' "$TMP/b316.js" && grep -qF 'return!Qxn(un.matcher,L,void 0,s,q)' "$TMP/b316.js" \
+  && [ "$(grep -oE '[A-Za-z_$][A-Za-z0-9_$]*\([A-Za-z_$][A-Za-z0-9_$]*\.matcher,' "$TMP/b316.js" | sed 's/(.*//' | sort -u)" = Qxn ] \
+  && ok "G2 D is Qxn, the one function getMatchingHooks calls as \`F(<id>.matcher,\` (twice), and its hashed text is the dispatch gate" \
+  || bad "G2 D's hashed text: '${draw:0:120}'"
+# G3/G4 — NEGATIVES: a re-pick of D's name, or of D's parameters and local, must not move the sha.
+transform drename 'import re
+s = re.sub(r"(?<![\w$.])Qxn(?![\w$])", "QQd", s)' || bad "PROBE ERROR G3 rename transform changed nothing"
+fp "$TMP/drename.js" $GNV
+[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S316" ] && [ "$FP_SYM" = "${SYM316/D=Qxn/D=QQd}" ] \
+  && ok "G3 dispatch caller renamed (Qxn -> QQd, definition and both calls): same sha, resolved under the new name" \
+  || bad "G3 D rename: rc=$FP_RC sha='${FP_SHA:0:12}' sym='$FP_SYM' — $FP_ERR"
+if mutant dparams 'i = s.index("function Qxn(e,n,r,s,h){"); j = s.index("}", s.index("void 0", i)) + 1
+x = s[i:j]
+import re
+s = s[:i] + re.sub(r"(?<![\w$.])(e|n|r|s|h|y)(?![\w$])", lambda m: {"e": "t", "n": "o", "r": "i", "s": "a", "h": "c", "y": "l"}[m.group(1)], x) + s[j:]'; then
+  fp "$TMP/dparams.js" $GNV
+  grep -qF 'function Qxn(t,o,i,a,c){let l=a.hook_event_name;return o===void 0||!t||GV(o,znt(l,t),ioe.has(l),c,i,' "$TMP/dparams.js" \
+    && [ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S316" ] && [ "$FP_SYM" = "$SYM316" ] \
+    && ok "G4 D's parameters and local re-picked (e,n,r,s,h,y -> t,o,i,a,c,l): same sha (D's bound names are numbered within D)" \
+    || bad "G4 D params: rc=$FP_RC sha='${FP_SHA:0:12}' want '${S316:0:12}' — $FP_ERR"
+fi
+# G5 — the dispatch call removed from getMatchingHooks: nothing to resolve D from, UNRESOLVED, no sha.
+if mutant dnocall 's = s.replace("return Qxn(un.matcher,ao,$o,s,q)", "return!0").replace("return!Qxn(un.matcher,L,void 0,s,q)", "return!1")'; then
+  fp "$TMP/dnocall.js" $GNV
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED dispatch caller: getMatchingHooks LPn makes 0 distinct' <<<"$FP_ERR" \
+    && ok "G5 getMatchingHooks no longer calls D: exit 2 UNRESOLVED dispatch caller, no sha" \
+    || bad "G5 no dispatch call: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
+# G6 — D's body changes (the `tool===void 0` match-all arm dropped): the sha moves.
+if mutant dgate 's = s.replace("return n===void 0||!e||GV(", "return!e||GV(")'; then
+  fp "$TMP/dgate.js" $GNV
+  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ -n "$F316" ] && [ "$FP_SHA" != "$F316" ] && [ "$FP_SHA" != "$S316" ] \
+    && ok "G6 D's \`n===void 0||\` arm dropped: resolves AND changes the sha" \
+    || bad "G6 D body: rc=$FP_RC sha='${FP_SHA:0:12}' (must resolve and differ from ${S316:0:12})"
+fi
+# G7 — the pin: D calls another function where it called the router.
+if mutant dpin 's = s.replace("!e||GV(n,znt(y,e)", "!e||GW(n,znt(y,e)")'; then
+  fp "$TMP/dpin.js" $GNV
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED dispatch caller: Qxn does not call the resolved router GV' <<<"$FP_ERR" \
+    && ok "G7 D no longer calls the resolved router: exit 2 UNRESOLVED (the pin)" \
+    || bad "G7 pin: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
+# G8 — names collide across modules (2.1.316's two-parameter session-label `function Qxn(`): a same-named
+# definition in ANOTHER module is not D; a second one in getMatchingHooks' module is ambiguous.
+{ printf '// @bun @bytecode\nfunction Qxn(e,n){return e.kind}\n'; cat "$TMP/b316.js"; } > "$TMP/ddecoy.js"
+fp "$TMP/ddecoy.js" $GNV
+[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S316" ] && [ "$FP_SYM" = "$SYM316" ] \
+  && ok "G8 a same-named Qxn in another module ahead of the cluster: not picked, same sha" \
+  || bad "G8 decoy: rc=$FP_RC sha='${FP_SHA:0:12}' — $FP_ERR"
+{ cat "$TMP/b316.js"; printf 'function Qxn(e,n){return e.kind}\n'; } > "$TMP/dtwo.js"
+fp "$TMP/dtwo.js" $GNV
+[ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q "^UNRESOLVED dispatch caller: 2 \`function Qxn(\` definition(s) in getMatchingHooks' module" <<<"$FP_ERR" \
+  && ok "G8b a second Qxn in getMatchingHooks' own module: exit 2 UNRESOLVED, never a guess" \
+  || bad "G8b two definitions: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+# G9 — two distinct per-hook matcher callees in getMatchingHooks: ambiguous, UNRESOLVED.
+if mutant dtwocall 's = s.replace("return!Qxn(un.matcher,L,", "return!Qxm(un.matcher,L,")'; then
+  fp "$TMP/dtwocall.js" $GNV
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED dispatch caller: getMatchingHooks LPn makes 2 distinct' <<<"$FP_ERR" \
+    && ok "G9 getMatchingHooks calls two different functions per hook: exit 2 UNRESOLVED" \
+    || bad "G9 two callees: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
+# G10 — D's free names share the cluster's numbering: the event set D reads re-pointed at another binding moves the sha.
+if mutant dfree 's = s.replace("ioe.has(y),h,r,", "Ioe.has(y),h,r,")'; then
+  fp "$TMP/dfree.js" $GNV
+  [ "$FP_RC" = 0 ] && [ -n "$FP_SHA" ] && [ -n "$F316" ] && [ "$FP_SHA" != "$F316" ] \
+    && ok "G10 D reads another event set (ioe -> Ioe; C still reads ioe): the sha moves" \
+    || bad "G10 D free name: rc=$FP_RC sha='${FP_SHA:0:12}' (must resolve and differ from ${F316:0:12})"
+fi
+# G11 — the v6 caller locator reads any payload name: C's parameter `e` re-picked as `p` resolves under v6
+# (the sha moves: C's names are cluster-numbered) and is UNRESOLVED under v5, whose regex spells `e.`.
+if mutant cparam 'i = s.index("function _Pn(e,n,r){"); j = s.index("\n", i)
+import re
+s = s[:i] + re.sub(r"(?<![\w$.])e(?![\w$])", "p", s[i:j]) + s[j:]'; then
+  fp "$TMP/cparam.js" 5; v5rc=$FP_RC
+  fp "$TMP/cparam.js" $GNV
+  [ "$FP_RC" = 0 ] && grep -q 'C=_Pn' <<<"$FP_SYM" && [ "$v5rc" = 2 ] \
+    && ok "G11 C's payload re-picked (e -> p): v$GNV still resolves C=_Pn (v5 exit 2, its regex spells \`e.hook_event_name\`)" \
+    || bad "G11 caller payload: v$GNV rc=$FP_RC sym='$FP_SYM' — $FP_ERR; v5 rc=$v5rc"
+fi
+# G12 — D is never absent: a fixture without getMatchingHooks is UNRESOLVED under v6 (why A/E run under v5).
+fp "$FIX" $GNV
+[ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED dispatch caller: anchor' <<<"$FP_ERR" \
+  && ok "G12 the 2.1.281 fixture (no getMatchingHooks) under v$GNV: exit 2 UNRESOLVED dispatch caller, never a sha without D" \
+  || bad "G12 no getMatchingHooks: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+TBASE="$TMP/base.js"
+
 echo "--- B. ledger ---"
 rows=$(awk -F'\t' '!/^#/ && $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/' "$LEDGER")
 bad_rows=$(awk -F'\t' '!/^#/ && $1!="version" && NF>0 && ($1 !~ /^[0-9]+\.[0-9]+\.[0-9]+$/ || $2 !~ /^[0-9a-f]{64}$/ || $5 !~ /^[0-9]+$/ || NF!=5)' "$LEDGER")
@@ -535,7 +660,7 @@ echo "--- D. section C's own verdicts, against SYNTHETIC version dirs ---"
 # The live cell is the one that reds in anger, and on a quiet release cycle it only ever runs
 # green — so its red paths are exercised here, on every run, instead of first in production.
 live() {  # live <versions-dir> [--record] -> sets LV_RC, LV_OUT
-  LV_OUT=$(CC_MRF_ONLY_LIVE=1 CC_VERSIONS_DIR="$1" CC_MRF_LEDGER="$TMP/ledger.tsv" bash "$0" "${@:2}" 2>&1); LV_RC=$?
+  LV_OUT=$(CC_MRF_NV="$HNV" CC_MRF_ONLY_LIVE=1 CC_VERSIONS_DIR="$1" CC_MRF_LEDGER="$TMP/ledger.tsv" bash "$0" "${@:2}" 2>&1); LV_RC=$?
 }
 # D's scratch ledger holds the FIXTURE's rows only, never the live tail: D asserts against the
 # 2.1.281 fixture, so a live `--record` of any later build must not move D's "latest recorded".
@@ -571,7 +696,7 @@ live "$TMP/v1" --record
 # D6b-D6d — a failed append is a refusal (exit 2, nothing written), never `recorded` (docs/decisions.md
 # 2026-10-21 record-append row). Each ledger is a scratch copy of D's fixture rows.
 rec_into() {  # rec_into <ledger> -> LV_RC, LV_OUT for `--record` of $TMP/v1's 9.9.9 into that ledger
-  LV_OUT=$(CC_MRF_ONLY_LIVE=1 CC_VERSIONS_DIR="$TMP/v1" CC_MRF_LEDGER="$1" bash "$0" --record 2>&1); LV_RC=$?
+  LV_OUT=$(CC_MRF_NV="$HNV" CC_MRF_ONLY_LIVE=1 CC_VERSIONS_DIR="$TMP/v1" CC_MRF_LEDGER="$1" bash "$0" --record 2>&1); LV_RC=$?
 }
 cp "$TMP/ledger.orig" "$TMP/ro.tsv"; chmod 444 "$TMP/ro.tsv"
 if [ -w "$TMP/ro.tsv" ]; then bad "PROBE ERROR D6b cannot make a read-only ledger (running as root?)"; else
@@ -595,7 +720,7 @@ cat >"$TMP/rowfail.env" <<'ENV'
 printf() { if [ "${1-}" = '%s\t%s\t%s\t%s\t%s\n' ]; then ( trap '' XFSZ; ulimit -f 0; builtin printf "$@" ); else builtin printf "$@"; fi; }
 ENV
 cp "$TMP/ledger.orig" "$TMP/rowfail.tsv"
-LV_OUT=$(BASH_ENV="$TMP/rowfail.env" CC_MRF_ONLY_LIVE=1 CC_VERSIONS_DIR="$TMP/v1" CC_MRF_LEDGER="$TMP/rowfail.tsv" bash "$0" --record 2>&1); LV_RC=$?
+LV_OUT=$(BASH_ENV="$TMP/rowfail.env" CC_MRF_NV="$HNV" CC_MRF_ONLY_LIVE=1 CC_VERSIONS_DIR="$TMP/v1" CC_MRF_LEDGER="$TMP/rowfail.tsv" bash "$0" --record 2>&1); LV_RC=$?
 [ "$LV_RC" = 2 ] && grep -q '^record: append to .* failed' <<<"$LV_OUT" && ! grep -q '^recorded' <<<"$LV_OUT" && cmp -s "$TMP/rowfail.tsv" "$TMP/ledger.orig" \
   && ok "D6e --record whose row write fails (row printf under ulimit -f 0): exit 2, no recorded line, ledger unchanged" \
   || { bad "D6e rc=$LV_RC (child output below)"; sed "s/^/     | /" <<<"$LV_OUT"; }
@@ -659,6 +784,7 @@ fi
 fi
 
 echo "--- C. installed builds vs the ledger ---"
+NV=${LIVE_NV:-$NV}   # the hermetic sections ran under HNV; section C compares under the current version
 mapfile -t BUILDS < <(installed)
 if [ "${#BUILDS[@]}" -eq 0 ]; then
   echo "SKIP no installed CC build under $VERSIONS_DIR — live cell NOT run (not a pass)"
@@ -681,7 +807,9 @@ else
       [ "$basis" = "its own row" ] || echo "     NOTE $v is unrecorded — \`bash $0 --record\` adds its row"
     else
       bad "$v: routing cluster CHANGED vs $basis (${want:0:12}… -> ${FP_SHA:0:12}…). Re-derive BASH_MATCHER_FILTER in probe-updatedinput-producer-disjointness.sh against the new routine, then \`bash $0 --record\`. Diff vs the fixture:"
-      diff <(python3 "$LIB" --norm "$FIX" | tr ';' '\n') <(python3 "$LIB" --norm "$VERSIONS_DIR/$v" | tr ';' '\n') | sed 's/^/     /' | head -30
+      # The fixture that resolves under NV: v6+ needs getMatchingHooks, which only the 2.1.316 fixture holds.
+      fixn=$FIX; [ "$NV" -ge 6 ] && fixn=$FIX316
+      diff <(python3 "$LIB" --nv "$NV" --norm "$fixn" | tr ';' '\n') <(python3 "$LIB" --nv "$NV" --norm "$VERSIONS_DIR/$v" | tr ';' '\n') | sed 's/^/     /' | head -30
     fi
   done
 fi

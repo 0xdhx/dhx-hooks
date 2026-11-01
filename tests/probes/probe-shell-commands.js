@@ -27,6 +27,11 @@ const fs = require('fs');
 const os = require('os');
 const NO_MANAGED = '/nonexistent/dhx-probe-no-managed-settings';
 const path = require('path');
+// AC-2 (2026-10-31): upper wall-clock bounds and failing child backstops scale by the runner's load factor
+// (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound). Ratio cells (costRatio) are load-cancelling.
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T20000 = scaled(20000);  // --scoped child backstop: its expiry fails the cell
+const _T60000 = scaled(60000);  // costRatio's child backstop: a timeout gives no ratio, which fails the cell
 
 const LIB = process.env.DHX_SHELL_LIB || path.join(__dirname, '..', '..', 'dhx', 'lib');
 let sc;
@@ -61,7 +66,7 @@ const joined = (str) => sc.extractCommands(str).commands.map((c) => c.words.join
 // timeout: interleaved, best of `reps` each, so load cancels. A small input much quicker than the big
 // one is timed as `batch` runs back to back (per run): a 1 ms run slips between preemptions a 100 ms run
 // takes, which read 2-3x high at load ~80 (2026-10-29). No ratio (a timeout, a throw) fails the cell.
-function costRatio(big, small, opts, { reps = 3, batch = 1, timeout = 60000 } = {}) {
+function costRatio(big, small, opts, { reps = 3, batch = 1, timeout = _T60000 } = {}) {
   const prog = `const sc = require(process.argv[1]);
 let s = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (c) => { s += c; });
 process.stdin.on('end', () => {
@@ -1387,11 +1392,12 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
 {
   const re = sc.HINT_OFF_RE;
   ok('TIME HINT_OFF_RE is exported', re instanceof RegExp, `got ${typeof re}`);
+  const _B10 = scaled(10);  // TIME bound (ms), scaled by load (AC-2)
   if (re instanceof RegExp) {
     for (const [name, w] of [['a 64 K-char letter word', 'x'.repeat(65536)], ['a 64 K-char hex word', 'deadbeef'.repeat(8192)], ['a 64 K-char digit-led word', '7'.repeat(32768) + 'a_9'.repeat(10923)]]) {
       let best = 1e9;
       for (let k = 0; k < 3; k++) { const t = process.hrtime.bigint(); re.test(`git status; echo ${w}`); best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6); }
-      ok(`TIME HINT_OFF_RE tests ${name} in < 10 ms (${best.toFixed(2)} ms)`, best < 10, `${best.toFixed(2)} ms`);
+      ok(`TIME HINT_OFF_RE tests ${name} in < ${_B10} ms (${best.toFixed(2)} ms)`, best < _B10, `${best.toFixed(2)} ms, bound ${_B10}`);
     }
     for (const s of ['function f { :; }', 'function\tg', 'f() { :; }', 'f ( ) ( : )', 'f()\n{ :; }', 'f()\r\n\t{ :; }', 'f() [[ -n x ]]',
       'f() if :; then :; fi', 'f() while :; do :; done', 'f() for i in 1; do :; done', 'f() case x in esac', 'f() select x; do :; done',
@@ -1414,7 +1420,8 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   ok('WIRE a non-definition `echo f() x` keeps them', hinted('echo f() x'));
   let best = 1e9;
   for (let k = 0; k < 3; k++) { const t = process.hrtime.bigint(); sc.extractCommands('git status; echo ' + 'deadbeef'.repeat(8192), O); best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6); }
-  ok(`WIRE extracting a 64 K hex word with path hints on stays far below the guard deadline (${best.toFixed(0)} ms, bound 500)`, best < 500, `${best.toFixed(0)} ms`);
+  const _B500 = scaled(500);  // WIRE bound (ms), scaled by load (AC-2)
+  ok(`WIRE extracting a 64 K hex word with path hints on stays far below the guard deadline (${best.toFixed(0)} ms, bound ${_B500})`, best < _B500, `${best.toFixed(0)} ms`);
 }
 
 // Brief 2 (2026-10-14): an argument value the outer shell splices into a body is read as code — the contract
@@ -1423,7 +1430,8 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
 {
   const ex = (c) => sc.extractCommands(c);
   const w = (r) => r.words.join(' ');
-  const scoped = (c) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: c, encoding: 'utf8', timeout: 20000 }).stdout || '';
+  const scoped = (c) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: c, encoding: 'utf8', timeout: _T20000 }).stdout || '';
+  const _B1500 = scaled(1500);  // AS-E12/E13/E16 wall-clock bound (ms), scaled by load (AC-2)
   let r = ex(`X='a; git reset --hard'; bash -c "echo $X"`).commands;
   ok('AS-E1 FIX the pasted reading lists git reset --hard, tagged with the reference in via', r.some((c) => w(c) === 'git reset --hard' && (c.via || []).includes('$X')), r.map((c) => `${w(c)} [${(c.via || []).join('>')}]`).join(' | '));
   r = ex(`bash -c 'bash -c "echo $1"' _ 'a; git reset --hard'`).commands;
@@ -1452,25 +1460,25 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   // 6 s). C3 memoises each name's values once per reading and charges a work budget: bounded.
   {
     const t0 = Date.now();
-    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: "A0=''; A1=\"$A0$A0\"; A2=\"$A1$A1\"; A3=\"$A2$A2\"; A4=\"$A3$A3\"; A5=\"$A4$A4\"; A6=\"$A5$A5\"; A7=\"$A6$A6\"; A8=\"$A7$A7\"; A9=\"$A8$A8\"; A10=\"$A9$A9\"; A11=\"$A10$A10\"; A12=\"$A11$A11\"; A13=\"$A12$A12\"; A14=\"$A13$A13\"; A15=\"$A14$A14\"; A16=\"$A15$A15\"; A17=\"$A16$A16\"; A18=\"$A17$A17\"; A19=\"$A18$A18\"; A20=\"$A19$A19\"; A21=\"$A20$A20\"; A22=\"$A21$A21\"; A23=\"$A22$A22\"; A24=\"$A23$A23\"; bash -c \"echo $A24\"; git status", encoding: 'utf8', timeout: 20000 });
+    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: "A0=''; A1=\"$A0$A0\"; A2=\"$A1$A1\"; A3=\"$A2$A2\"; A4=\"$A3$A3\"; A5=\"$A4$A4\"; A6=\"$A5$A5\"; A7=\"$A6$A6\"; A8=\"$A7$A7\"; A9=\"$A8$A8\"; A10=\"$A9$A9\"; A11=\"$A10$A10\"; A12=\"$A11$A11\"; A13=\"$A12$A12\"; A14=\"$A13$A13\"; A15=\"$A14$A14\"; A16=\"$A15$A15\"; A17=\"$A16$A16\"; A18=\"$A17$A17\"; A19=\"$A18$A18\"; A20=\"$A19$A19\"; A21=\"$A20$A20\"; A22=\"$A21$A21\"; A23=\"$A22$A22\"; A24=\"$A23$A23\"; bash -c \"echo $A24\"; git status", encoding: 'utf8', timeout: _T20000 });
     const ms = Date.now() - t0;
-    ok(`AS-E12 FIX a 24-deep chain of expanding assignments pasted into a body stays bounded (${ms} ms, bound 1500)`, rr.status === 0 && ms < 1500, `${ms} ms, status ${rr.status}, signal ${rr.signal}`);
+    ok(`AS-E12 FIX a 24-deep chain of expanding assignments pasted into a body stays bounded (${ms} ms, bound ${_B1500})`, rr.status === 0 && ms < _B1500, `${ms} ms, status ${rr.status}, signal ${rr.signal}`);
   }
   // Pass 3 (fresh context, F5.1): nothing capped the total pasted text — 64 readings of a 32 KB value took the
   // git guard 56 s on a 450-byte command. C5 caps it per extraction (PASTE_TOTAL).
   {
     const t0 = Date.now();
-    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: "X=':;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;'; for V in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64; do :; done; bash -c \"echo $X $V\"; bash -c \"echo $X $V\"; bash -c \"echo $X $V\"; bash -c \"echo $X $V\"; git reset --hard", encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 26 });
+    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: "X=':;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;:;'; for V in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64; do :; done; bash -c \"echo $X $V\"; bash -c \"echo $X $V\"; bash -c \"echo $X $V\"; bash -c \"echo $X $V\"; git reset --hard", encoding: 'utf8', timeout: _T20000, maxBuffer: 1 << 26 });
     const ms = Date.now() - t0;
     const bytes = (rr.stdout || '').length;
-    ok(`AS-E13 FIX a 1.3 KB command pasting a doubling chain stays bounded (${ms} ms, bound 1500; ${bytes} B out, bound 200000, HEAD 130644)`, rr.status === 0 && ms < 1500 && bytes < 200000, `${ms} ms, ${bytes} B, status ${rr.status}, signal ${rr.signal}`);
+    ok(`AS-E13 FIX a 1.3 KB command pasting a doubling chain stays bounded (${ms} ms, bound ${_B1500}; ${bytes} B out, bound 200000, HEAD 130644)`, rr.status === 0 && ms < _B1500 && bytes < 200000, `${ms} ms, ${bytes} B, status ${rr.status}, signal ${rr.signal}`);
   }
   // The pasted readings' records are bounded too: one 32 KB reading of `:;` was 16K records, 1.1 s in the git
   // guard (HEAD 59 ms). A record a reading repeats word for word is dropped (C13, when no reading changes
   // directory), so these 16K collapse to one and the stream stays short with nothing refused; the reset after
   // the body is still listed.
   {
-    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: "A0=':;'; A1=\"$A0$A0\"; A2=\"$A1$A1\"; A3=\"$A2$A2\"; A4=\"$A3$A3\"; A5=\"$A4$A4\"; A6=\"$A5$A5\"; A7=\"$A6$A6\"; A8=\"$A7$A7\"; A9=\"$A8$A8\"; A10=\"$A9$A9\"; A11=\"$A10$A10\"; A12=\"$A11$A11\"; A13=\"$A12$A12\"; A14=\"$A13$A13\"; bash -c \"echo $A14\"; git reset --hard", encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 26 });
+    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: "A0=':;'; A1=\"$A0$A0\"; A2=\"$A1$A1\"; A3=\"$A2$A2\"; A4=\"$A3$A3\"; A5=\"$A4$A4\"; A6=\"$A5$A5\"; A7=\"$A6$A6\"; A8=\"$A7$A7\"; A9=\"$A8$A8\"; A10=\"$A9$A9\"; A11=\"$A10$A10\"; A12=\"$A11$A11\"; A13=\"$A12$A12\"; A14=\"$A13$A13\"; bash -c \"echo $A14\"; git reset --hard", encoding: 'utf8', timeout: _T20000, maxBuffer: 1 << 26 });
     const out = rr.stdout || '';
     ok(`AS-E14 PIN a 32 KB pasted reading of \`:;\` emits no 16K records (${out.length} B out, bound 4096) and keeps the later reset`, rr.status === 0 && out.length < 4096 && /\0git\0reset\0--hard(\0|$)/.test(out), `${out.length} B, status ${rr.status}, head ${JSON.stringify(out.slice(0, 40))}`);
   }
@@ -1478,7 +1486,7 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   // `!` record, the reset after the body still listed (C14: 1,100 distinct commands in one pasted value).
   {
     const val = Array.from({ length: 1100 }, (_, i) => `:${i + 1};`).join('');
-    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: `X='a;${val}'; bash -c "echo $X"; git reset --hard`, encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 26 });
+    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: `X='a;${val}'; bash -c "echo $X"; git reset --hard`, encoding: 'utf8', timeout: _T20000, maxBuffer: 1 << 26 });
     const out = rr.stdout || '';
     ok(`AS-E14b FIX past the record budget a pasted reading of 1,100 distinct commands overflows (${out.length} B out)`, rr.status === 0 && /^0\0[^\0]*!\0/.test(out) && /\0git\0reset\0--hard(\0|$)/.test(out), `${out.length} B, status ${rr.status}, head ${JSON.stringify(out.slice(0, 40))}`);
   }
@@ -1496,9 +1504,9 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
     const names = Array.from({ length: 6144 }, (_, i) => `X${i}`);
     const input = names.map((x) => `${x}='a;'; `).join('') + `bash -c "echo ${names.map((x) => '$' + x).join(' ')}"; git reset --hard`;
     const t0 = Date.now();
-    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input, encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 26 });
+    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input, encoding: 'utf8', timeout: _T20000, maxBuffer: 1 << 26 });
     const ms = Date.now() - t0;
-    ok(`AS-E16 PIN a body pasting 6,144 names extracts in time (${ms} ms, bound 1500)`, rr.status === 0 && ms < 1500 && /\0git\0reset\0--hard(\0|$)/.test(rr.stdout || ''), `${ms} ms, status ${rr.status}, signal ${rr.signal}`);
+    ok(`AS-E16 PIN a body pasting 6,144 names extracts in time (${ms} ms, bound ${_B1500})`, rr.status === 0 && ms < _B1500 && /\0git\0reset\0--hard(\0|$)/.test(rr.stdout || ''), `${ms} ms, status ${rr.status}, signal ${rr.signal}`);
   }
   // Pass 14b's questions: the clean / checkout / switch / add arms ask git whether a directory is a primary (about
   // 4 ms per new directory), so such records cost the git-guard budget 4: 448 `cd …; git clean -f` records in 64
@@ -1507,7 +1515,7 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
     const pre = 'ABCDEF'.split('').map((c) => `${c}=\${${c}:-1}; `).join('');
     const refs = 'ABCDEF'.split('').map((c) => '$' + c).join('');
     const body = Array.from({ length: 7 }, (_, i) => `cd /tmp/d${refs}-${i}; git clean -f`).join('; ');
-    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: `${pre}V="'x'"; bash -c "echo $V; ${body}"; git push origin +main`, encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 26 });
+    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: `${pre}V="'x'"; bash -c "echo $V; ${body}"; git push origin +main`, encoding: 'utf8', timeout: _T20000, maxBuffer: 1 << 26 });
     const out = rr.stdout || '';
     ok('AS-E17 FIX 448 pasted `cd …; git clean -f` records overflow on the git-guard budget (weight 4 each)', rr.status === 0 && /^0\0[^\0]*!\0/.test(out), `status ${rr.status}, head ${JSON.stringify(out.slice(0, 40))}`);
   }
@@ -1517,7 +1525,7 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   // `cd …; git status` pairs overflow (C19 weighed a commit 1; C20 priced a unit at 0.7 ms, 1,024 per extraction).
   {
     const val = (n, t) => Array.from({ length: n }, (_, i) => t.replace('{i}', String(i))).join('; ');
-    const run = (v) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: `V='true; ${v}'; bash -c "echo $V"; git push origin +main`, encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 26 });
+    const run = (v) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: `V='true; ${v}'; bash -c "echo $V"; git push origin +main`, encoding: 'utf8', timeout: _T20000, maxBuffer: 1 << 26 });
     const c = run(val(100, 'git commit -m x -- q{i}'));
     ok('AS-E18 FIX 100 pasted commit records overflow on the git-guard budget (4 units each)', c.status === 0 && /^0\0[^\0]*!\0/.test(c.stdout || ''), `status ${c.status}, head ${JSON.stringify((c.stdout || '').slice(0, 40))}`);
     const g = run(val(300, 'cd q{i}; git status'));
@@ -1533,7 +1541,7 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
     const es = Array.from({ length: 16 }, (_, i) => `sub${i}`);
     const body = Array.from({ length: 4 }, (_, i) => `git status -- f${i}`).join('; ');
     const input = `${loop('D', ds)}${loop('E', es)}cd $D; cd $E; V='true; ${body}'; bash -c "echo $V"; git push origin +main`;
-    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input, encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 26 });
+    const rr = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input, encoding: 'utf8', timeout: _T20000, maxBuffer: 1 << 26 });
     let pasted = 0;
     for (let f = (rr.stdout || '').split('\0'), i = 0; i + 1 < f.length;) {
       const n = Number(f[i]);

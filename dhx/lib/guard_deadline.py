@@ -53,8 +53,9 @@ information and the supervisor's own poll lateness are traced, never decide: a c
 major faults and then computes; on a saturated core a cheap command waits in the run queue as long
 as a busy one does (2026-10-15 replay: `git rev-parse` 2.40 s window, 0.37 s CPU), and a window the
 host shortened before the supervisor started cannot hold 1.5 s of CPU. A kernel without per-thread
-schedstat (CONFIG_SCHED_INFO off) reads X = 0: every cut is a stall — fail-open, the side that
-cannot refuse in error. Accepted residuals: a pathological input whose group gets under ~45% of a
+schedstat (CONFIG_SCHED_INFO off) reads X = 0: the per-process rule never fires and only the group
+rule, from tick counts, can read a cut as input-caused; every other cut is a stall — fail-open, the
+side that cannot refuse in error. Accepted residuals: a pathological input whose group gets under ~45% of a
 CPU reads as a stall (2026-10-15 ruling); so does work in a descendant that left the group
 (setsid) or in a child of a member that set SIGCHLD to SIG_IGN or SA_NOCLDWAIT itself (the kernel
 reaps it and keeps no CPU; neither the supervisor nor the watched work keeps an inherited ignore,

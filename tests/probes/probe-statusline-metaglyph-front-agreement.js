@@ -41,6 +41,10 @@ const { spawnSync, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// AC-2 (2026-10-31): a spawn backstop whose expiry fails a cell scales by the runner's load factor
+// (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T8000 = scaled(8000);  // wrapper spawn backstop: on expiry stdout is empty and the cell reads (none)
 
 const REPO = path.resolve(__dirname, '..', '..');
 const WRAPPER = path.join(REPO, 'dhx', 'statusline-wrapper.js');
@@ -205,7 +209,7 @@ function glyphFrom(wrapperPath, { pressureMin = 5, censusMin = 5, trip = null, b
         DHX_MOD_POLICY_ROOT: path.join(__dirname, 'fixtures', 'mod-policy-in-force'),
         DHX_MOD_POLICY_PROC_START_MS: 'none' },
       encoding: 'utf8',
-      timeout: 8000,
+      timeout: _T8000,
     });
     const out = res.stdout || '';
     if (out.startsWith(YELLOW_UP)) return '⌃';

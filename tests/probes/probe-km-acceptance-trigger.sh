@@ -66,14 +66,18 @@ run() {
     CLAUDE_CODE_EXECPATH="$T/versions/9.9.9" DHX_KM_ACCEPTANCE_PROBE="$STUB" \
     STUB_CALLS="$cache.calls" "$@" bash "$HOOK" </dev/null 2>"$cache.err"
 }
-wait_for() {  # path → 0 once it exists (≤5 s)
+# Poll caps for the detached run: 50 x 0.1 s (5 s) at f=1, scaled by the runner's load factor.
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_N50=$(probe_scaled 50)
+wait_for() {  # path → 0 once it exists (≤ _N50 x 0.1 s)
   local i
-  for i in $(seq 1 50); do [[ -e "$1" ]] && return 0; sleep 0.1; done
+  for i in $(seq 1 "$_N50"); do [[ -e "$1" ]] && return 0; sleep 0.1; done
   return 1
 }
-wait_gone() {  # path → 0 once it is gone (≤5 s)
+wait_gone() {  # path → 0 once it is gone (≤ _N50 x 0.1 s)
   local i
-  for i in $(seq 1 50); do [[ -e "$1" ]] || return 0; sleep 0.1; done
+  for i in $(seq 1 "$_N50"); do [[ -e "$1" ]] || return 0; sleep 0.1; done
   return 1
 }
 calls() { [[ -f "$1.calls" ]] && wc -l < "$1.calls" || echo 0; }

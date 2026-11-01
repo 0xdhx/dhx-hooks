@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fingerprint Claude Code's hook-matcher routing cluster in a bun-embedded bundle.
 
-Usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3|4|5] [--raw|--norm] <bundle-or-executable>
+Usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3|4|5|6] [--raw|--norm] <bundle-or-executable>
        cc-matcher-routing-fingerprint.py --print-nv   (the default normalizer version)
 
 Prints `sha256 <hex>`, a `symbols ...` line and `norm v<N>` (exit 0), the raw or normalized
@@ -9,11 +9,24 @@ cluster text (--raw / --norm), or `UNRESOLVED <what>` on stderr (exit 2) —
 never a sha for a cluster it could not fully resolve.
 
 WHAT IS FINGERPRINTED — the functions CC routes a hook matcher through (the routine the
-disjointness probe's BASH_MATCHER_FILTER mirrors): five under v1/v2, six under v3-v5:
+disjointness probe's BASH_MATCHER_FILTER mirrors): five under v1/v2, six under v3-v5, seven under v6:
   S splitter    the simple-path member splitter (its two regex literals)
   R router      matcher -> bool: simple path via S, else unanchored RegExp,
                 widened by A's alias/family names
-  C caller      per-hook entry: normalizes the matcher via N, calls R
+  C predicate   the matcher predicate CC's OTHER matcher paths share: normalizes the matcher via N,
+                calls R. Through 2.1.312 a per-hook entry `let s=<tool>(e);if(s===void 0||!n)return!0;…`;
+                from 2.1.316 a predicate factory `return(s)=>R(s,N(e.hook_event_name,n),…)`. Its
+                callers (2.1.316) are hookMatcherMatches (`_Re`: the PostToolUse shell-hook check, the
+                device-hook path) and forwardedUnderMatchingToolName (`dWo`: the payload rewrite for a
+                hook met through another tool's family name, the Monitor -> Bash route, HP-102). It is
+                NOT the per-hook gate of settings and plugin hooks — that is D, and has been a separate
+                function since at least 2.1.301 (the oldest build whose bytes are kept). Kept, and
+                hashed, for the paths it does govern.
+  D dispatch    (v6) the gate getMatchingHooks runs every settings / plugin hook's matcher through:
+                `D(matcher,tool,other,input,aliases){let y=input.hook_event_name;return tool===void
+                0||!matcher||R(tool,N(y,matcher),PERMISSIVE.has(y),aliases,other,tool_input)}` — a
+                missing tool name matches everything, an empty matcher matches everything, else R.
+                2.1.301-2.1.316 carry it byte for byte up to names (`HVr` ... `Qxn`).
   N normalizer  strips the [1m]/[2m] suffix for Pre/PostModelSwitch matchers
   A alias       tool-name family/alias helper (hookMatcherFamilyNames)
   X compile     (v3+) matcher -> regex-like. CC 2.1.296 split it out of R (minified `ZIn`):
@@ -41,9 +54,19 @@ so a name is never searched for bare. Each function is located from a stable
 literal or from a resolved neighbour, by OFFSET:
   S  enclosing function of the ternary of both splitter regex literals
   N  enclosing function of `!=="PreModelSwitch"&&`
-  C  enclosing function of `N(e.hook_event_name,`
+  C  enclosing function of `N(e.hook_event_name,` (v6: `N(<id>.hook_event_name,`, any payload
+     name — the v1-v5 spelling depends on the minifier calling the payload `e`; D, whose normalizer
+     argument is a hoisted local `y`, matches neither, so the loosening never moves C onto D)
   R  the function C calls as `R(<id>,N(e.hook_event_name` — picked among its
      same-named definitions as the one whose body calls BOTH S and A
+  D  (v6) the function holding the literal `` `Getting matching hook commands for ${ `` (getMatchingHooks;
+     the backtick and `${` skip the bytecode string table's copy of the words) is located; every call
+     in it of the shape `F(<id>.matcher,` must name ONE function F, and F must have exactly one
+     `function F(` definition inside getMatchingHooks' bun module (names collide across modules: 2.1.316
+     also has an unrelated two-parameter `function Qxn(` session-label formatter). PINNED to R: D's body
+     must call R by a name that binds to the resolved R — R's one definition in that module, not
+     shadowed inside D. A missing anchor, no or two callees, zero or two definitions, or a broken pin
+     is UNRESOLVED; D is never absent.
   A  enclosing function of the `...<id>.hookMatcherFamilyNames?.(` spread
      (the other occurrences are a method definition and string tables)
   X  the function R calls as `try{let <id>=X(<R's matcher parameter>)` — picked among its
@@ -112,7 +135,7 @@ NORMALIZATION — versioned, because a normalizer change moves every sha and the
       independently. 2.1.301 spelled X's private helper `K` like R's loop variable `K` (2.1.300:
       `G`), one placeholder for two bindings: v4 read CHANGED with routing unchanged. Kept
       reproducible by `--nv 4`.
-  v5  (default, 2026-10-16) v4's six-role cluster, with X normalized APART: every identifier in X
+  v5  (2026-10-16) v4's six-role cluster, with X normalized APART: every identifier in X
       (its own name, locals, free names, globals) is numbered by first appearance within X as
       `X0, X1, ...`; the five cluster functions are numbered exactly as before. A spelling shared
       between X and the cluster therefore never merges two names. X's three real ties to the
@@ -120,7 +143,22 @@ NORMALIZATION — versioned, because a normalizer change moves every sha and the
       proves the rethrown class is the thrown one. Where X is absent the text is v4's (= v2's)
       byte for byte. Carried over from every version: a rename of a name used once is invisible
       under first-appearance numbering.
-The concatenation order S,R,C,N,A[,X] is fixed (under v1 it reproduces the seed's output
+      Defect: it hashed C as the per-hook gate, but getMatchingHooks gates every settings / plugin
+      hook through D, which v5 never read. A change to D (say `tool===void 0||` dropped, so a call
+      without a tool name stops matching every hook) read `unchanged`, and /ccup's matcher-record.sh
+      auto-recorded it. D has been separate since at least 2.1.301, so every v5 row from 2.1.301 on
+      was blind to it; D's text is identical up to names across 2.1.301, 2.1.302, 2.1.304, 2.1.310,
+      2.1.312 and 2.1.316 (measured 2026-10-31), so no recorded build hid a D change. Kept
+      reproducible by `--nv 5`, the version the 2.1.281 and 2.1.296 fixtures (no getMatchingHooks)
+      are checked under.
+  v6  (default, 2026-10-31) v5 plus the seventh role D, hashed after A in the cluster's text: D's
+      own name and every name bound in D (`bound_names` plus the function name) take v4's positional
+      `L<n>` numbering, so a re-pick of D's name or parameters cannot move the sha; D's free names (R,
+      N, the permissive event set) share the cluster's numbering, because D sits in the same bun module
+      as the five and those are the same bindings — R's is also pinned. X stays apart, as in v5. The C
+      locator reads `<id>.hook_event_name` (above). Unlike X, D is never absent: v6 is UNRESOLVED on an
+      input without getMatchingHooks.
+The concatenation order S,R,C,N,A[,D][,X] is fixed (under v1 it reproduces the seed's output
 byte-for-byte).
 """
 import hashlib
@@ -136,6 +174,11 @@ FUNC_HEAD = re.compile(rb'function ([\w$]+)\(')
 PARAMS = re.compile(rb'function [\w$]+\(([^)]*)\)')
 COMPILE_SITE = re.compile(rb'try\{let [\w$]+=(new )?([\w$]+)\(([\w$]+)\)')
 MODULE_MARK = b'// @bun @bytecode'
+# v6 dispatch caller D: the template literal getMatchingHooks logs (the backtick and `${` keep the
+# bytecode string table's copy of the same words from matching), and its per-hook matcher calls.
+DISPATCH_ANCHOR = b'`Getting matching hook commands for ${'
+MATCHER_CALL = re.compile(rb'(?<![\w$.])([\w$]+)\([\w$]+\.matcher,')
+NORM_VERSION_DEFAULT = 6
 IMPORT_RE = re.compile(rb'import\{([^}]*)\}from"[^"]*"')
 DISKLESS = rb'return (?:[\w$]+\(\)|[\w$]+)\.host\.launchOptions\.diskless\(\)\}'
 
@@ -197,7 +240,7 @@ def definition_calling(data, name, must_call, what):
     raise Unresolved(f'{what}: none of {seen} `function {name}(` definition(s) calls {"+".join(must_call)}')
 
 
-def resolve(data):
+def resolve(data, nv=NORM_VERSION_DEFAULT):
     a = data.find(SPLIT_ANCHOR)
     if a < 0:
         raise Unresolved('splitter anchor (both simple-path regex literals) absent')
@@ -208,10 +251,13 @@ def resolve(data):
         raise Unresolved('normalizer anchor !=="PreModelSwitch"&& absent')
     N = enclosing(data, a, 'normalizer')
 
-    call = re.compile(rb'([\w$]+)\([\w$]+,' + re.escape(N[0].encode('latin-1')) + rb'\(e\.hook_event_name,')
+    # v6 reads the payload's name as any identifier, not the minifier's choice `e`; v1-v5 keep `e`
+    # so the rows measured under them stay reproducible byte for byte.
+    payload = rb'[\w$]+' if nv >= 6 else rb'e'
+    call = re.compile(rb'([\w$]+)\([\w$]+,' + re.escape(N[0].encode('latin-1')) + rb'\(' + payload + rb'\.hook_event_name,')
     m = call.search(data)
     if not m:
-        raise Unresolved(f'caller: no `R(<id>,{N[0]}(e.hook_event_name,` call site')
+        raise Unresolved(f'caller: no `R(<id>,{N[0]}({"<id>" if nv >= 6 else "e"}.hook_event_name,` call site')
     C = enclosing(data, m.start(), 'caller')
     r_name = m.group(1).decode('latin-1')
 
@@ -223,6 +269,43 @@ def resolve(data):
     rs, re_ = definition_calling(data, r_name, [S[0], A[0]], 'router')
     R = (r_name, rs, re_)
     return S, R, C, N, A
+
+
+def resolve_dispatch(data, R):
+    """(v6) (name, start, end) of D, the function getMatchingHooks calls per hook as
+    `D(<id>.matcher, …)`, resolved inside getMatchingHooks' own module; pinned to call R."""
+    a = data.find(DISPATCH_ANCHOR)
+    if a < 0:
+        raise Unresolved('dispatch caller: anchor `Getting matching hook commands for ${` (getMatchingHooks) absent')
+    M = enclosing(data, a, 'dispatch caller (getMatchingHooks)')
+    names = {m.group(1) for m in MATCHER_CALL.finditer(data, M[1], M[2])}
+    if len(names) != 1:
+        raise Unresolved(f'dispatch caller: getMatchingHooks {M[0]} makes {len(names)} distinct `F(<id>.matcher,` call(s)'
+                         f' ({",".join(sorted(n.decode("latin-1") for n in names)) or "none"}; exactly one expected)')
+    d = names.pop()
+    lo, hi = module_of(data, M[1])
+    head = b'function ' + d + b'('
+    defs = []
+    i = data.find(head, lo, hi)
+    while i >= 0:
+        defs.append(i)
+        i = data.find(head, i + 1, hi)
+    if len(defs) != 1:
+        raise Unresolved(f'dispatch caller: {len(defs)} `function {d.decode("latin-1")}(` definition(s) in getMatchingHooks\''
+                         ' module (exactly one expected)')
+    ds, de = defs[0], body_end(data, defs[0])
+    if de < 0:
+        raise Unresolved(f'dispatch caller: {d.decode("latin-1")} has no balanced body')
+    # The pin: D calls the router this fingerprint resolved, by a name that binds to it — R defined
+    # once in D's module, and not shadowed inside D.
+    r = R[0].encode('latin-1')
+    rdefs = [m.start() + lo for m in re.finditer(rb'function ' + re.escape(r) + rb'\(', data[lo:hi])]
+    body = data[ds:de]
+    if (rdefs != [R[1]] or not re.search(rb'(?<![\w$.])' + re.escape(r) + rb'\(', body[len(head):])
+            or R[0] in bound_names(body.decode('latin-1'))):
+        raise Unresolved(f'dispatch caller: {d.decode("latin-1")} does not call the resolved router {R[0]}'
+                         ' (defined once in its module, unshadowed)')
+    return d.decode('latin-1'), ds, de
 
 
 def definition_containing(data, name, needle, what):
@@ -694,8 +777,18 @@ def resolve_class_link(data, R, X):
     return c.decode('latin-1')
 
 
+def normalize_v6(cluster_raw, d_raw, d_name, x_raw):
+    """v5, with the dispatch caller D appended to the cluster: D's own name and the names bound in it
+    numbered by position within D (`L<n>`), its free names in the cluster's numbering. See the module
+    docstring (v6)."""
+    raw = cluster_raw + '\n' + d_raw
+    out = normalize_v2(raw, local=(len(raw) - len(d_raw), bound_names(d_raw) | {d_name}))
+    return out + '\n' + normalize_v2(x_raw, prefix='X') if x_raw else out
+
+
 NORMALIZERS = {1: normalize_v1, 2: normalize_v2, 3: normalize_v2}
-NORM_VERSION = 5
+NORM_VERSION = NORM_VERSION_DEFAULT
+KNOWN_NV = ('1', '2', '3', '4', '5', '6')
 
 
 def main(argv):
@@ -706,15 +799,15 @@ def main(argv):
         print(NORM_VERSION)
         return 0
     if len(args) >= 2 and args[0] == '--nv':
-        if args[1] not in ('1', '2', '3', '4', '5'):
-            print(f'unknown normalizer version {args[1]!r} (known: 1, 2, 3, 4, 5)', file=sys.stderr)
+        if args[1] not in KNOWN_NV:
+            print(f'unknown normalizer version {args[1]!r} (known: {", ".join(KNOWN_NV)})', file=sys.stderr)
             return 64
         nv = int(args[1])
         args = args[2:]
     if args and args[0] in ('--raw', '--norm'):
         mode = args.pop(0)[2:]
     if len(args) != 1:
-        print('usage: cc-matcher-routing-fingerprint.py [--nv 1|2|3|4|5] [--raw|--norm] <bundle>', file=sys.stderr)
+        print(f'usage: cc-matcher-routing-fingerprint.py [--nv {"|".join(KNOWN_NV)}] [--raw|--norm] <bundle>', file=sys.stderr)
         return 64
     try:
         data = open(args[0], 'rb').read()
@@ -722,17 +815,25 @@ def main(argv):
         print(f'UNRESOLVED unreadable input: {e}', file=sys.stderr)
         return 2
     try:
-        parts = resolve(data)
+        parts = resolve(data, nv)
         syms = [f'{k}={p[0]}' for k, p in zip('SRCNA', parts)]
+        D = None
+        if nv >= 6:
+            D = resolve_dispatch(data, parts[1])
+            syms.append(f'D={D[0]}')
+        X = None
         if nv >= 3:
             X = resolve_compile(data, parts[1])
             syms += [f'X={X[0] if X else "-"}', f'G={resolve_gate(data, X) if X else "-"}']
             if nv >= 5:
                 syms.append(f'E={resolve_class_link(data, parts[1], X) if X else "-"}')
-            if X:
-                parts = parts + (X,)
+        cluster = parts
+        parts = parts + ((D,) if D else ()) + ((X,) if X else ())
         raw = '\n'.join(data[s:e].decode('latin-1') for _, s, e in parts)
-        if nv >= 5:
+        text = lambda p: data[p[1]:p[2]].decode('latin-1') if p else ''
+        if nv >= 6:
+            norm = normalize_v6('\n'.join(text(p) for p in cluster), text(D), D[0], text(X))
+        elif nv >= 5:
             norm = normalize_v5('\n'.join(data[s:e].decode('latin-1') for _, s, e in parts[:5]),
                                 data[X[1]:X[2]].decode('latin-1') if X else '')
         elif nv >= 4:

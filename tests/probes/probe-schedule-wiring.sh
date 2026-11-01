@@ -57,6 +57,10 @@
 # Run: bash tests/probes/probe-schedule-wiring.sh
 
 set -uo pipefail
+# AC-2 (load brief): hang-guard timeouts whose expiry fails a cell scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_T60=$(probe_scaled 60); _T120=$(probe_scaled 120)
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOOKS_JSON="$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/hooks.json"
 DISPATCHER="$REPO_ROOT/dhx-plugin/plugins/dhx/hooks/session-start.sh"
@@ -326,8 +330,8 @@ console.log(n+" "+bad);' "$STORE" "$FH/.cache/dhx/hooks" 2>"$SB/v-err")
     printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$PROMPT_SHIM" >"$SB/b13b-shim.out" 2>/dev/null
     # The dispatcher's mods-scan child reads CC's debug log for this session id and, finding none, would
     # leave a detached 15 s --log-pass behind the probe: no live debug-log dir, and a 1 ms log wait.
-    printf '{"session_id":"probe-sched-0001","source":"startup"}' | env -u CLAUDE_CODE_DEBUG_LOGS_DIR HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 DHX_MODS_LOG_WAIT_MS=1 timeout 120 bash "$DISPATCHER" >"$SB/b13b-disp.out" 2>/dev/null
-    printf '{"session_id":"probe-sched-0001","source":"startup"}' | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 timeout 120 bash "$SCHED_HOOK" >"$SB/b13b-sched.out" 2>/dev/null
+    printf '{"session_id":"probe-sched-0001","source":"startup"}' | env -u CLAUDE_CODE_DEBUG_LOGS_DIR HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 DHX_MODS_LOG_WAIT_MS=1 timeout "$_T120" bash "$DISPATCHER" >"$SB/b13b-disp.out" 2>/dev/null
+    printf '{"session_id":"probe-sched-0001","source":"startup"}' | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 timeout "$_T120" bash "$SCHED_HOOK" >"$SB/b13b-sched.out" 2>/dev/null
     printf '%s' "$PAYLOAD" | env HOME="$FH6" DHX_HOOKS_CACHE_DIR="$CC6" QW_CELL=1 bash "$GLA" >"$SB/b13b-gla.out" 2>&1
     NPROMPT=$(find "$CC6/prompt" -type f 2>/dev/null | wc -l | tr -d ' ')
     NSS=$(find "$CC6/session-start" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
@@ -557,11 +561,13 @@ JS15EOF
     setsid /bin/bash "$SCHED_HOOK" >/dev/null 2>&1 &
   DPID15=$!
   SEEN15=0
-  for _i in $(seq 1 100); do [ -e "$MARK15" ] && { SEEN15=1; break; }; sleep 0.1; done
+  # [B15] poll caps (0.1 s steps): 100 for the marker (10 s), 50 for the schedule record (5 s) at f=1.
+  _B15_N100=$(probe_scaled 100); _B15_N50=$(probe_scaled 50)
+  for _i in $(seq 1 "$_B15_N100"); do [ -e "$MARK15" ] && { SEEN15=1; break; }; sleep 0.1; done
   kill -TERM "$DPID15" 2>/dev/null
   wait "$DPID15" 2>/dev/null
   SCH15=0
-  for _i in $(seq 1 50); do
+  for _i in $(seq 1 "$_B15_N50"); do
     SCH15=$(ls "$SB/cache15/health/session-start/$K15"/*.json 2>/dev/null | wc -l | tr -d ' ')
     [ "${SCH15:-0}" -ge 1 ] && break; sleep 0.1
   done
@@ -571,7 +577,7 @@ JS15EOF
     check "[B15] reference record already on disk when the pair hook launches its child ($RAL), and the schedule record lands though the hook is SIGTERM'd at that instant" ok
   else
     check "[B15] reference record precedes the child launch; schedule record survives a kill at launch" fail \
-      "marker-seen=$SEEN15 reference-at-launch=${RAL:-0} schedule=${SCH15:-0}"
+      "marker-seen=$SEEN15 reference-at-launch=${RAL:-0} schedule=${SCH15:-0} (polls ${_B15_N100}/${_B15_N50} x 0.1 s)"
   fi
 else
   echo "SKIP [B7-B8,B12-B13,B15] context-leg forwarding smoke — sha256sum/jq/node or the installed shim absent"
@@ -735,7 +741,7 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
   FH17="$SB/home17"; HC17="$SB/hc17"; mkdir -p "$FH17/.claude"
   printf '{"session_id":"probe-sched-b17","source":"startup"}' \
     | env -u DHX_SCHEDULE_CACHE_DIR HOME="$FH17" DHX_HOOKS_CACHE_DIR="$HC17" DHX_SCHEDULE_RENDERER="$R17" \
-      timeout 120 bash "$SCHED_HOOK" >/dev/null 2>&1
+      timeout "$_T120" bash "$SCHED_HOOK" >/dev/null 2>&1
   printf '{"session_id":"probe-sched-b17","transcript_path":"/p/b17.jsonl","cwd":"/p","prompt":"x"}' \
     | env -u DHX_SCHEDULE_CACHE_DIR HOME="$FH17" DHX_HOOKS_CACHE_DIR="$HC17" DHX_SCHEDULE_RENDERER="$R17" \
       bash "$PROMPT_SHIM" >/dev/null 2>&1
@@ -818,7 +824,7 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
   FH20="$SB/home20"; SC20="$SB/sc20"; mkdir -p "$FH20/.claude"; SID20=probe-sched-b20a; K20=$(b20key "$SID20")
   E20=(HOME="$FH20" DHX_SCHEDULE_CACHE_DIR="$SC20" DHX_SCHEDULE_RENDERER="$R17" DHX_GUARD_LOAD_ASSERT_WAIT_MS=300)
   b20ss "$SID20" | b20env "${E20[@]}" bash "$GUARD20" >/dev/null 2>&1
-  b20ss "$SID20" | b20env "${E20[@]}" timeout 120 bash "$SCHED_HOOK" >/dev/null 2>&1
+  b20ss "$SID20" | b20env "${E20[@]}" timeout "$_T120" bash "$SCHED_HOOK" >/dev/null 2>&1
   b20up "$SID20" | b20env "${E20[@]}" bash "$REGISTRY_HOOK" >/dev/null 2>&1
   b20up "$SID20" | b20env "${E20[@]}" bash "$PROMPT_SHIM" >/dev/null 2>&1
   G20=$(b20up "$SID20" | b20env "${E20[@]}" bash "$GUARD20" 2>/dev/null)
@@ -853,7 +859,7 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
     envs+=(HOME="$h" DHX_SCHEDULE_RENDERER="$SB/absent-renderer-20.cjs" DHX_GUARD_LOAD_ASSERT_WAIT_MS=300)
     store=$(b20env "${envs[@]}" node -e 'process.stdout.write(require(process.argv[1]).resolveHooksCacheDir())' "$S20" 2>/dev/null)
     b20ss "$sid" | b20env "${envs[@]}" bash "$GUARD20" >/dev/null 2>&1
-    b20ss "$sid" | b20env "${envs[@]}" timeout 60 bash "$SCHED_HOOK" >/dev/null 2>&1
+    b20ss "$sid" | b20env "${envs[@]}" timeout "$_T60" bash "$SCHED_HOOK" >/dev/null 2>&1
     b20up "$sid" | b20env "${envs[@]}" bash "$REGISTRY_HOOK" >/dev/null 2>&1
     g=$(b20up "$sid" | b20env "${envs[@]}" bash "$GUARD20" 2>/dev/null)
     rss=$(find "$want/session-start/$k" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')

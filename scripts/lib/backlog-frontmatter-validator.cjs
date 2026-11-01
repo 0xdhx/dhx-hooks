@@ -77,7 +77,7 @@
 // too (fail-CLOSED). Detail at renameViolations below.
 
 'use strict';
-// payload-format: 2 | sources-sha256: c9f4868d1dd26a858bf78f67c4d2d6ddc2f6cad5decb8cef536dde2ef9b75a7f | GENERATED from cross-repo — do not hand-edit
+// payload-format: 2 | sources-sha256: 3369192a7369c8f471f6b762f5e9291c2a5fe2c1497e5b1b57173a0522257801 | GENERATED from cross-repo — do not hand-edit
 
 const fs = require('fs');
 const path = require('path');
