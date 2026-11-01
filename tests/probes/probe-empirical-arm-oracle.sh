@@ -278,7 +278,9 @@ chk "beat writer's root honours DHX_HOOKS_CACHE_DIR first (the arm's export wins
 chk "beat writer's _SCH_HB_DIR is that root with the /session-start suffix" \
     "$(grep -cF '_SCH_HB_DIR="$_SCH_HB_ROOT/session-start"' "$BEAT_WRITER")" 1
 chk "beat writer writes the record as <dir>/<session16>/<event>.<ms>.<pid>.<nonce>.json" \
-    "$(grep -cF '_SCH_REC_F="$_SCH_REC_DIR/$_SCH_EV_NAME.$_SCH_MS.$$.$RANDOM.json"' "$BEAT_WRITER")" 1
+    "$(grep -cF '_SCH_REC_F="$_SCH_REC_DIR/$_SCH_REC_STEM.json"' "$BEAT_WRITER")" 1
+chk "beat writer's file stem is <event>.<ms>.<pid>.<nonce>" \
+    "$(grep -cF '_SCH_REC_STEM="$_SCH_EV_NAME.$_SCH_MS.$$.$RANDOM"' "$BEAT_WRITER")" 1
 
 # ---------------------------------------------------------------------------
 echo "### 11. RE-STAMP POLICY (2026-09-24) — the fixture records the last verdict CHANGE"
