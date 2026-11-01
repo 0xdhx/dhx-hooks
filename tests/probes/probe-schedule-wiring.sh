@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SAFE_FOR_LIVE: yes  (read-only grep of in-repo hooks.json / both shims / dispatcher /
 #   registry hook; behavioural smoke drives each shim with synthetic stdin against a mktemp
-#   cache root and a deliberately absent renderer path — no live cache writes, no mutation)
+#   cache root and a deliberately absent renderer path — no live cache writes, no mutation.
+#   The B15/B17b/B24 group kills signal a `setsid` hook's own group, never this probe's.)
 # LIVE_RUNTIME: no  (asserts in-repo source only; needs no installed symlink or live session)
 #
 # Exercises the /dhx:schedule DELIVERY-LEG wiring (cross-repo phase 40):
@@ -51,7 +52,9 @@
 # records (schema_version 2)" row. A4 (repinned) + B15 back the 2026-09-14 "schedule child runs
 # directly under the reference record, emitted later" row. B17 backs the 2026-09-25 "one
 # schedule cache-root rule across the two roots" row. B18-B18b back the 2026-10-02 "context shim
-# forwards the SessionStart source" row. The `kind:"undigested"` arm is NOT behaviourally reachable
+# forwards the SessionStart source" row. B15 (retargeted to a group kill), B24 and B17b's
+# termination cell back the 2026-11-01 "session-start termination record" row; B24j-k the same
+# date's "count over the event" row. The `kind:"undigested"` arm is NOT behaviourally reachable
 # from a probe: both keys share one digest chain, so with no digest tool the session key is
 # empty and the guarded block is skipped before the arm is reached (B9-B11 cover the chain).
 # Run: bash tests/probes/probe-schedule-wiring.sh
@@ -115,10 +118,13 @@ fi
 # is the point — it is why adding a forwarded value cannot pass silently.
 # Repinned again 2026-09-14: the line is now a command substitution into `_SCH_CTX_OUT` — the
 # child RUNS directly under the reference record and its stdout is EMITTED later (see [B15]).
-grep -qE '^_SCH_CTX_OUT=\$\(printf .%s. "\$INPUT" \| DHX_SCHEDULE_EVENT_HASH="\$_SCH_EV_KEY" DHX_SCHEDULE_SESSION_KEY="\$_SCH_HB_KEY" bash /home/dhx/\.claude/hooks/dhx-schedule-context\.sh \|\| true\)$' "$SCHED_HOOK" 2>/dev/null \
+# Repinned 2026-11-01: `|| true` dropped and `$?` captured straight after, because the termination
+# record reports the child's status and `|| true` made that read 0 whatever happened.
+grep -qE '^_SCH_CTX_OUT=\$\(printf .%s. "\$INPUT" \| DHX_SCHEDULE_EVENT_HASH="\$_SCH_EV_KEY" DHX_SCHEDULE_SESSION_KEY="\$_SCH_HB_KEY" bash /home/dhx/\.claude/hooks/dhx-schedule-context\.sh\)$' "$SCHED_HOOK" 2>/dev/null \
+  && awk '/^_SCH_CTX_OUT=/ { getline n; f = (n == "_SCH_CHILD_RC=$?") } END { exit !f }' "$SCHED_HOOK" 2>/dev/null \
   && grep -qE '^if \[ -n "\$_SCH_CTX_OUT" \]; then printf .%s\\n. "\$_SCH_CTX_OUT"; fi$' "$SCHED_HOOK" 2>/dev/null \
-  && check "[A4] session-start-schedule.sh dispatches dhx-schedule-context.sh (absolute path + BOTH forwarded values; captured, then emitted)" ok \
-  || check "[A4] session-start-schedule.sh dispatches dhx-schedule-context.sh (absolute path + BOTH forwarded values; captured, then emitted)" fail
+  && check "[A4] session-start-schedule.sh dispatches dhx-schedule-context.sh (absolute path + BOTH forwarded values; captured, status read straight after, then emitted)" ok \
+  || check "[A4] session-start-schedule.sh dispatches dhx-schedule-context.sh (absolute path + BOTH forwarded values; captured, status read straight after, then emitted)" fail
 
 # A3c — the advisory dispatcher no longer runs the schedule child or writes the reference record.
 # Either one back in session-start.sh is a second schedule invocation (a surplus record the health
@@ -517,24 +523,52 @@ console.log(String(bad));' "$STORE" "$SD2" 2>/dev/null)
   else
     check "[B13] context shim rejects a malformed forwarded session key" fail "forwarded=${FORGED_SK}"
   fi
-  # B15 — NOTHING RUNS BETWEEN THE REFERENCE RECORD AND THE SCHEDULE CHILD (2026-09-14;
-  # retargeted 2026-10-06). CC terminates a still-running SessionStart hook when the session
-  # exits, and the health verb pairs the reference record with the schedule record, so any work
-  # placed between the two is a window in which a quitting session scores DEAD on a leg that
-  # never got its turn. Before 2026-09-14 that window was ~10 advisory siblings (5-30 s; 8/8
-  # all-time unpaired occurrences ended 5-32 s after the fire). Since the 2026-10-06 split those
-  # siblings live in another hook entirely, and the property this cell pins is the one that is
-  # left: the reference record ALREADY EXISTS at the instant the pair hook launches its child,
-  # and the hook being SIGTERM'd at that instant does not stop the schedule record landing.
+  # B15 — A KILL BETWEEN THE REFERENCE RECORD AND THE BEAT LEAVES A SCHEDULE-SIDE RECORD (2026-09-14;
+  # retargeted 2026-10-06 and 2026-11-01). CC's shutdown SIGTERMs a still-running hook's whole process
+  # GROUP (HP-103) and the health verb pairs the reference record with the schedule record, so a
+  # kill in that gap reads DEAD for 7 days unless something is left behind. Until 2026-11-01 this cell
+  # signalled the parent pid alone, with a stub that wrote its record before stdout. That is the one
+  # shape that always passed: the child outlived its parent and finished. It missed the 2026-10-25
+  # miss outright. So: the GROUP, as CC sends it, with a stub whose emit PRECEDES its record, stopped
+  # between the two. Negative control: the pre-change hook, driven through
+  # DHX_PROBE_SCHED_HOOK_OVERRIDE, FAILS on schedule=0.
   #
-  # Synchronised, not timed: a PATH-local `bash` intercepts the child launch, counts the
-  # reference records on disk AT THAT INSTANT (it IS the launch, so there is no race), touches a
-  # marker and then runs the real shim; the hook is SIGTERM'd once the marker appears. A
-  # sleep-then-kill would be a race. Negative control (2026-10-06): a copy of the hook with the
-  # reference block moved below the child, driven through DHX_PROBE_SCHED_HOOK_OVERRIDE, FAILS
-  # on reference-at-launch=0.
+  # Synchronised, not timed: a PATH-local `bash` intercepts the child launch and counts the
+  # reference records on disk AT THAT INSTANT (it IS the launch, so there is no race); the stub
+  # names its pid once it has emitted, and only then is the group killed. Its stall is a synchronous
+  # wait: that is the renderer's real shape, `runContextMode` being synchronous, so this also shows
+  # the signal is not held off (criterion 2: the renderer is gone inside the bound, and the stall
+  # was 30 s). Negative control for the launch half (2026-10-06): the reference block moved below
+  # the child FAILS on reference-at-launch=0.
+  tr_gone() {  # tr_gone <pid>: absent or a zombie. Field 3 of /proc/<pid>/stat, never kill -0.
+    local st=""; { read -r st < "/proc/$1/stat"; } 2>/dev/null || return 0
+    st="${st##*) }"; [ "${st%% *}" = Z ]
+  }
+  tr_wait_gone() {  # tr_wait_gone <pid> <max polls at 0.02 s>
+    local n=0; while ! tr_gone "$1"; do n=$((n+1)); [ "$n" -ge "$2" ] && return 1; sleep 0.02; done
+  }
+  tr_wait_file() {  # tr_wait_file <path> <max polls at 0.02 s>
+    local n=0; until [ -e "$1" ]; do n=$((n+1)); [ "$n" -ge "$2" ] && return 1; sleep 0.02; done
+  }
+  # tr_start <payload> <VAR=value>...: the hook in its own session and group, as CC spawns it.
+  tr_start() {
+    local tp="$1"; shift
+    printf '%s' "$tp" | env "$@" setsid /bin/bash "$SCHED_HOOK" >/dev/null 2>&1 &
+    TR_PID=$!
+  }
+  tr_n() { ls "$1"/*.json 2>/dev/null | wc -l | tr -d ' '; }
+  tr_term() { grep -l '"result":"terminated:' "$1"/*.json 2>/dev/null | wc -l | tr -d ' '; }
+  _TR_PID_POLLS=$(probe_scaled 500)   # 10 s for the child to reach its stall at f=1.
+  _TR_DEATH_MS=$(probe_scaled 1000)   # the renderer, kill to gone.
+  _TR_HOOK_MS=$(probe_scaled 1500)    # the hook, kill to exit: CC's SIGKILL backstop.
+  XR15="${DHX_PROBE_XR_ROOT:-$HOME/repos/cross-repo}"
+  R15="$XR15/scripts/schedule/dhx-schedule-render.cjs"
+  S15="$XR15/scripts/schedule/dhx-schedule-store.cjs"
+  L15="$XR15/scripts/schedule/dhx-schedule-lib.cjs"
+
   FH15="$SB/home15"; mkdir -p "$FH15/.claude"
   MARK15="$SB/mark15"; rm -f "$MARK15"; RAL15="$SB/ref-at-launch15"; rm -f "$RAL15"
+  STALL15="$SB/stall15"; rm -f "$STALL15"
   mkdir -p "$SB/fakebin15"
   cat > "$SB/fakebin15/bash" <<FB15EOF
 #!/bin/sh
@@ -546,41 +580,329 @@ case "\$*" in
 esac
 FB15EOF
   chmod +x "$SB/fakebin15/bash"
-  # Stub renderer: files ONE record under the forwarded session key, the way the real one does.
+  # Stub renderer: emits, stops, and only then would file its record.
   cat > "$SB/render15.cjs" <<'JS15EOF'
 const a=process.argv.slice(2),fs=require('fs'),p=require('path');
+fs.writeSync(1,'due\n');
+fs.writeFileSync(process.env.STALL15,String(process.pid));
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,30000);
 const j=a.indexOf('--session-key');const k=(j>=0&&a[j+1])||'nokey';
 const d=p.join(process.env.DHX_SCHEDULE_CACHE_DIR,'health','session-start',k);
 fs.mkdirSync(d,{recursive:true});fs.writeFileSync(p.join(d,'stub.json'),'{}\n');
-process.stdout.write('due\n');
 JS15EOF
   P15='{"session_id":"probe-ctx-kill-0001","source":"resume"}'
   K15=$(printf '%s' "probe-ctx-kill-0001" | sha256sum | cut -c1-16)
-  printf '%s' "$P15" | env PATH="$SB/fakebin15:$PATH" HOME="$FH15" \
-    DHX_SCHEDULE_RENDERER="$SB/render15.cjs" DHX_SCHEDULE_CACHE_DIR="$SB/cache15" \
-    setsid /bin/bash "$SCHED_HOOK" >/dev/null 2>&1 &
-  DPID15=$!
-  SEEN15=0
-  # [B15] poll caps (0.1 s steps): 100 for the marker (10 s), 50 for the schedule record (5 s) at f=1.
-  _B15_N100=$(probe_scaled 100); _B15_N50=$(probe_scaled 50)
-  for _i in $(seq 1 "$_B15_N100"); do [ -e "$MARK15" ] && { SEEN15=1; break; }; sleep 0.1; done
-  kill -TERM "$DPID15" 2>/dev/null
+  tr_start "$P15" PATH="$SB/fakebin15:$PATH" HOME="$FH15" STALL15="$STALL15" \
+    DHX_SCHEDULE_RENDERER="$SB/render15.cjs" DHX_SCHEDULE_CACHE_DIR="$SB/cache15"
+  DPID15=$TR_PID
+  SEEN15=0; tr_wait_file "$STALL15" "$_TR_PID_POLLS" && SEEN15=1
+  RPID15=$(cat "$STALL15" 2>/dev/null)
+  T015=$(date +%s%3N)
+  kill -TERM -- "-$DPID15" 2>/dev/null
+  DEAD15=0; [ -n "$RPID15" ] && tr_wait_gone "$RPID15" "$(probe_scaled 250)" && DEAD15=$(( $(date +%s%3N) - T015 ))
+  HOOK15=-1; tr_wait_gone "$DPID15" "$(probe_scaled 250)" && HOOK15=$(( $(date +%s%3N) - T015 ))
   wait "$DPID15" 2>/dev/null
-  SCH15=0
-  for _i in $(seq 1 "$_B15_N50"); do
-    SCH15=$(ls "$SB/cache15/health/session-start/$K15"/*.json 2>/dev/null | wc -l | tr -d ' ')
-    [ "${SCH15:-0}" -ge 1 ] && break; sleep 0.1
-  done
   kill -9 -- "-$DPID15" 2>/dev/null
   RAL=$(tr -d ' ' < "$RAL15" 2>/dev/null)
-  if [ "$SEEN15" = 1 ] && [ "${RAL:-0}" -ge 1 ] && [ "${SCH15:-0}" -ge 1 ]; then
-    check "[B15] reference record already on disk when the pair hook launches its child ($RAL), and the schedule record lands though the hook is SIGTERM'd at that instant" ok
+  SD15="$SB/cache15/health/session-start/$K15"
+  SCH15=$(tr_n "$SD15"); F15=$(ls "$SD15"/*.json 2>/dev/null | head -1)
+  RES15=$(jq -r '.result // ""' "$F15" 2>/dev/null); EL15=$(jq -r '.elapsed_ms // ""' "$F15" 2>/dev/null); CS15=$(jq -r '.child_status // ""' "$F15" 2>/dev/null)
+  EV15=$(jq -r '.event_hash // ""' "$F15" 2>/dev/null)
+  REFEV15=$(jq -r '.event_hash // ""' "$(ls "$SB/cache15/.hooks/session-start/$K15"/*.json 2>/dev/null | head -1)" 2>/dev/null)
+  if [ "$SEEN15" = 1 ] && [ "${RAL:-0}" -ge 1 ] && [ "${SCH15:-0}" -eq 1 ] && [ "$RES15" = "terminated:SIGTERM" ] \
+     && [ "$CS15" = 143 ] && [[ "$EL15" =~ ^[0-9]+$ ]] && [ -n "$EV15" ] && [ "$EV15" = "$REFEV15" ]; then
+    check "[B15] reference record on disk at child launch ($RAL), and a group SIGTERM between the child's emit and its record leaves one terminated:SIGTERM record for that event (elapsed ${EL15} ms, child ${CS15})" ok
   else
-    check "[B15] reference record precedes the child launch; schedule record survives a kill at launch" fail \
-      "marker-seen=$SEEN15 reference-at-launch=${RAL:-0} schedule=${SCH15:-0} (polls ${_B15_N100}/${_B15_N50} x 0.1 s)"
+    check "[B15] reference record precedes the child launch; a group kill between emit and record leaves a schedule-side record" fail \
+      "stub-reached=$SEEN15 reference-at-launch=${RAL:-0} schedule=${SCH15:-0} result='$RES15' elapsed='$EL15' child='$CS15' event='$EV15' ref-event='$REFEV15'"
+  fi
+  if [ "$DEAD15" -gt 0 ] && [ "$DEAD15" -le "$_TR_DEATH_MS" ] && [ "$HOOK15" -ge 0 ] && [ "$HOOK15" -le "$_TR_HOOK_MS" ]; then
+    check "[B15b] the group SIGTERM ends a synchronous render at the kill ($DEAD15 ms, bound $_TR_DEATH_MS) and the hook inside CC's 1.5 s backstop ($HOOK15 ms)" ok
+  else
+    check "[B15b] the trap does not hold the render or the hook past the kill" fail "renderer=${DEAD15} ms (bound $_TR_DEATH_MS) hook=${HOOK15} ms (bound $_TR_HOOK_MS)"
+  fi
+  # B15c — no inner layer (operator ruling 2026-10-28): neither the renderer nor the shim handles it.
+  if [ -r "$R15" ] && ! grep -qE "process\.on\(['\"]SIG|process\.once\(['\"]SIG" "$R15" && ! grep -qE '^[[:space:]]*trap ' "$CTX_SHIM"; then
+    check "[B15c] the termination handling is the outer bash layer's alone: no signal handler in the renderer or the context shim" ok
+  elif [ -r "$R15" ]; then
+    check "[B15c] the termination handling is the outer bash layer's alone" fail "a signal handler appeared in the renderer or the shim"
+  else
+    echo "SKIP [B15c] no-inner-layer check — cross-repo renderer absent on this host"
+  fi
+
+  # tr_classify <cache root>: "<problems> <sessions> <verdict>" from the store's tree reader and the
+  # lib's classifier. The clock sits past the grace window, so an unpaired occurrence says DEAD
+  # rather than pending.
+  tr_classify() {
+    node -e '
+const [S,L,refDir,schDir]=process.argv.slice(1);
+const store=require(S),lib=require(L);
+const r=store.readLegRecordTree(refDir,"session-start"),s=store.readLegRecordTree(schDir,"session-start");
+const d=lib.classifyLegsDetailed({referenceTree:r,scheduleTree:s,terminationApplies:true,nowMs:Date.now()+lib.DEFAULT_PENDING_GRACE_MS+1000,pendingGraceMs:lib.DEFAULT_PENDING_GRACE_MS});
+const k=Object.keys(d.sessions);
+console.log([r.problems.length+s.problems.length,k.length,k.length?d.sessions[k[0]].verdict:"none"].join(" "));' \
+      "$S15" "$L15" "$1/.hooks/session-start" "$1/health/session-start"
+  }
+  # B15r — THE SAME KILL AGAINST THE REAL RENDERER AND THE REAL READ PATH. A preload stops the real
+  # renderer at the instant its real store opens the beat's temp file: past its real emit, short of
+  # its real record, which is the 2026-10-25 gap and needs no timing. The hook's real bytes then go
+  # through the store's tree reader (which runs validateRecord) and the lib's classifier, so a
+  # record the consumer would refuse fails HERE, not on the health row a week later.
+  if [ -r "$R15" ] && [ -r "$S15" ] && [ -r "$L15" ]; then
+    FH15R="$SB/home15r"; mkdir -p "$FH15R/.claude"; STALL15R="$SB/stall15r"; rm -f "$STALL15R"
+    cat > "$SB/stall15r.cjs" <<'JS15REOF'
+const fs=require('fs'),open=fs.openSync;
+fs.openSync=function(f,...r){
+  if(String(f).includes('/health/session-start/')){
+    fs.writeFileSync(process.env.STALL15R,String(process.pid));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,30000);
+  }
+  return open.call(fs,f,...r);
+};
+JS15REOF
+    tr_start '{"session_id":"probe-ctx-kill-real","source":"resume"}' HOME="$FH15R" STALL15R="$STALL15R" \
+      NODE_OPTIONS="--require $SB/stall15r.cjs" DHX_SCHEDULE_RENDERER="$R15" DHX_SCHEDULE_CACHE_DIR="$SB/cache15r"
+    DPID15R=$TR_PID
+    SEEN15R=0; tr_wait_file "$STALL15R" "$_TR_PID_POLLS" && SEEN15R=1
+    RPID15R=$(cat "$STALL15R" 2>/dev/null); T015R=$(date +%s%3N)
+    kill -TERM -- "-$DPID15R" 2>/dev/null
+    DEAD15R=0; [ -n "$RPID15R" ] && tr_wait_gone "$RPID15R" "$(probe_scaled 250)" && DEAD15R=$(( $(date +%s%3N) - T015R ))
+    tr_wait_gone "$DPID15R" "$(probe_scaled 250)"
+    wait "$DPID15R" 2>/dev/null
+    kill -9 -- "-$DPID15R" 2>/dev/null
+    V15R=$(tr_classify "$SB/cache15r" 2>"$SB/v15r-err")
+    if [ "$SEEN15R" = 1 ] && [ "$DEAD15R" -gt 0 ] && [ "$DEAD15R" -le "$_TR_DEATH_MS" ] && [ "$V15R" = "0 1 terminated" ]; then
+      check "[B15r] the real renderer, killed between emit and record: dead at the kill ($DEAD15R ms), and the hook's bytes pass the real tree reader and pair as the consumer's 'terminated' verdict" ok
+    else
+      check "[B15r] the real renderer, killed between emit and record, dies at the kill and pairs as 'terminated'" fail \
+        "stopped-at-beat=$SEEN15R renderer=${DEAD15R} ms (bound $_TR_DEATH_MS; a JS handler cannot run inside a synchronous render, so one reads as never) problems/sessions/verdict='$V15R' $(head -c 200 "$SB/v15r-err" 2>/dev/null)"
+    fi
+  else
+    echo "SKIP [B15r] real-renderer group kill — cross-repo renderer/store/lib absent on this host"
+  fi
+
+  # B24 — THE TRAP'S NEGATIVE SPACE (2026-11-01). The cells above prove a record lands; these prove
+  # nothing else changed. Each one has run red against a named mutant, reported in the decisions row.
+  #   a  no signal: the normal beat and no termination record.
+  #   b  a renderer that exits non-zero by itself, c  an absent renderer (the shim's early `exit 0`):
+  #      a run that leaves no beat is not a termination. B15 is their positive control.
+  #   d  an earlier occurrence's beat for the SAME event must not read as this occurrence's: repeated
+  #      byte-identical events share one <event16> by design.
+  #   e  a kill inside the reference transaction's `date`: bash now SURVIVES the group SIGTERM, so
+  #      the stamp comes back empty, where it used to die with it. No malformed reference may land.
+  #   f  the same kill when the retry fails too: no reference, so no child and no termination record.
+  #      Either beat would have no partner, which reads MISSING-REFERENCE and FAILS the row.
+  #   g  a kill inside the file-name clock: the fallback must still leave a pairable occurrence.
+  #   h  a kill inside the EVENT digest, above the trap: the hook still dies at it, leaving nothing.
+  #      A trap armed up there would survive, write an `undigested` record for a healthy event, and
+  #      run the renderer with no digest.
+  #   j  a kill after this occurrence's OWN beat, with a prior PAIRED occurrence of the same event:
+  #      schedule files = reference files, so nothing is written.
+  #   k  a TWIN (2026-11-01 close review, the real renderer): occurrence A stalled before its beat,
+  #      byte-identical B runs to completion, A is group-killed. B's beat must not stand in for A's
+  #      record; `health` would otherwise count 2 references, 1 schedule record, and read DEAD.
+  #   l  the count is over THIS event: another event's beat in the same session directory, and a
+  #      writer's orphaned `.tmp.<pid>` under this event's own name, are not this event's records.
+  #   m  the other side of l: another event's reference does not make this event's count short, so a
+  #      kill after the occurrence's own beat still writes nothing.
+  #   i  a SIGTERM to the hook's pid ALONE (earlyoom's shape, and what [B15] sent until 2026-11-01): the
+  #      trap waits out the child, whose normal beat lands, so no termination record.
+  cat > "$SB/render24.cjs" <<'JS24EOF'
+const a=process.argv.slice(2),fs=require('fs'),p=require('path');
+const g=(n)=>{const i=a.indexOf(n);return i>=0?a[i+1]:''};
+if(process.env.EXIT24)process.exit(Number(process.env.EXIT24));
+if(process.env.STALL24){fs.writeFileSync(process.env.STALL24,String(process.pid));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,Number(process.env.STALL24_MS||30000));}
+const d=p.join(process.env.DHX_SCHEDULE_CACHE_DIR,'health','session-start',g('--session-key'));
+fs.mkdirSync(d,{recursive:true});
+fs.writeFileSync(p.join(d,`${g('--event-hash')}.${Date.now()}.${process.pid}.0.json`),'{"result":"rendered:stub"}\n');
+if(process.env.AFTER24){fs.writeFileSync(process.env.AFTER24,String(process.pid));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,30000);}
+JS24EOF
+  # b24run <name> <payload-sid> <VAR=value>...: to completion, no signal. Sets B24R/B24S.
+  b24run() {
+    local name="$1" sid="$2"; shift 2
+    local k; k=$(printf '%s' "$sid" | sha256sum | cut -c1-16)
+    mkdir -p "$SB/home24-$name/.claude"
+    printf '{"session_id":"%s","source":"resume"}' "$sid" | env HOME="$SB/home24-$name" \
+      DHX_SCHEDULE_CACHE_DIR="$SB/cache24-$name" "$@" timeout "$_T60" /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
+    B24R="$SB/cache24-$name/.hooks/session-start/$k"; B24S="$SB/cache24-$name/health/session-start/$k"
+  }
+  # A real beat when the real renderer is here, the stub's otherwise.
+  R24A="$SB/render24.cjs"; [ -r "$R15" ] && R24A="$R15"
+  b24run a probe-b24-a DHX_SCHEDULE_RENDERER="$R24A"
+  if [ "$(tr_n "$B24R")" = 1 ] && [ "$(tr_n "$B24S")" = 1 ] && [ "$(tr_term "$B24S")" = 0 ]; then
+    check "[B24a] no signal: one reference, one normal beat, no termination record" ok
+  else
+    check "[B24a] no signal: one reference, one normal beat, no termination record" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+  fi
+  b24run b probe-b24-b DHX_SCHEDULE_RENDERER="$SB/render24.cjs" EXIT24=3
+  if [ "$(tr_n "$B24R")" = 1 ] && [ "$(tr_n "$B24S")" = 0 ]; then
+    check "[B24b] a renderer that exits non-zero by itself leaves no termination record" ok
+  else
+    check "[B24b] a renderer that exits non-zero by itself leaves no termination record" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S")"
+  fi
+  b24run c probe-b24-c DHX_SCHEDULE_RENDERER="$SB/absent24.cjs"
+  if [ "$(tr_n "$B24R")" = 1 ] && [ "$(tr_n "$B24S")" = 0 ]; then
+    check "[B24c] an absent renderer (the shim's early exit 0) leaves no termination record" ok
+  else
+    check "[B24c] an absent renderer (the shim's early exit 0) leaves no termination record" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S")"
+  fi
+  # d: the same payload twice, into one session directory; the second run is killed mid-child.
+  b24run d probe-b24-d DHX_SCHEDULE_RENDERER="$SB/render24.cjs"
+  STALL24D="$SB/stall24d"; rm -f "$STALL24D"
+  tr_start '{"session_id":"probe-b24-d","source":"resume"}' HOME="$SB/home24-d" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-d" \
+    DHX_SCHEDULE_RENDERER="$SB/render24.cjs" STALL24="$STALL24D"
+  DPID24=$TR_PID; tr_wait_file "$STALL24D" "$_TR_PID_POLLS"
+  kill -TERM -- "-$DPID24" 2>/dev/null
+  tr_wait_gone "$DPID24" "$(probe_scaled 250)"; wait "$DPID24" 2>/dev/null; kill -9 -- "-$DPID24" 2>/dev/null
+  HASH24D=$(ls "$B24S" 2>/dev/null | sed -n 's/^\([0-9a-f]\{16\}\)\..*\.json$/\1/p' | sort -u | wc -l | tr -d ' ')
+  if [ "$(tr_n "$B24R")" = 2 ] && [ "$(tr_n "$B24S")" = 2 ] && [ "$(tr_term "$B24S")" = 1 ] && [ "$HASH24D" = 1 ]; then
+    check "[B24d] an earlier occurrence's beat for the same event does not absorb this occurrence's group kill" ok
+  else
+    check "[B24d] an earlier occurrence's beat for the same event does not absorb this occurrence's group kill" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S") event-hashes=$HASH24D"
+  fi
+  # e/f/g: a PATH-local `date` that stops on one argument, once, and is group-killed there.
+  mkdir -p "$SB/fakedate24"
+  cat > "$SB/fakedate24/date" <<FD24EOF
+#!/bin/sh
+if [ "\$1" = "\$DATE24_ARG" ]; then
+  if mkdir "\$DATE24.lock" 2>/dev/null; then : > "\$DATE24.mark"; exec sleep 30; fi
+  [ -n "\${DATE24_FAIL:-}" ] && exit 1
+fi
+exec $(command -v date) "\$@"
+FD24EOF
+  chmod +x "$SB/fakedate24/date"
+  # b24date <name> <argument to stop on> [VAR=value...]: run, group-kill at the stop, wait. Sets B24R/B24S.
+  b24date() {
+    local name="$1" arg="$2" k; shift 2
+    k=$(printf '%s' "probe-b24-$name" | sha256sum | cut -c1-16)
+    mkdir -p "$SB/home24-$name/.claude"
+    tr_start "{\"session_id\":\"probe-b24-$name\",\"source\":\"resume\"}" PATH="$SB/fakedate24:$PATH" \
+      HOME="$SB/home24-$name" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-$name" DHX_SCHEDULE_RENDERER="$SB/render24.cjs" \
+      DATE24="$SB/date24-$name" DATE24_ARG="$arg" "$@"
+    local pid=$TR_PID
+    tr_wait_file "$SB/date24-$name.mark" "$_TR_PID_POLLS"
+    kill -TERM -- "-$pid" 2>/dev/null
+    tr_wait_gone "$pid" "$(probe_scaled 250)"; wait "$pid" 2>/dev/null; kill -9 -- "-$pid" 2>/dev/null
+    B24R="$SB/cache24-$name/.hooks/session-start/$k"; B24S="$SB/cache24-$name/health/session-start/$k"
+  }
+  b24date e -u
+  ST24E=$(jq -r '.fired_at // ""' "$(ls "$B24R"/*.json 2>/dev/null | head -1)" 2>/dev/null)
+  if [ "$(tr_n "$B24R")" = 1 ] && [[ "$ST24E" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+     && [ "$(tr_n "$B24S")" = 1 ] && [ "$(tr_term "$B24S")" = 0 ]; then
+    check "[B24e] a group kill inside the reference's fired_at stamp: the retry writes a well-formed reference and the child beats normally" ok
+  else
+    check "[B24e] a group kill inside the reference's fired_at stamp lands no malformed reference" fail "reference=$(tr_n "$B24R") fired_at='$ST24E' schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+  fi
+  b24date f -u DATE24_FAIL=1
+  if [ -z "$(ls -A "$B24R" 2>/dev/null)" ] && [ "$(tr_n "$B24S")" = 0 ]; then
+    check "[B24f] a kill that costs the reference record runs no child and writes no termination record (no file with no partner)" ok
+  else
+    check "[B24f] a kill that costs the reference record leaves nothing" fail "reference-dir='$(ls -A "$B24R" 2>/dev/null | head -3 | tr '\n' ' ')' schedule=$(tr_n "$B24S")"
+  fi
+  b24date g '+%s%3N'
+  if [ "$(tr_n "$B24R")" = 1 ] && [ "$(tr_n "$B24S")" = 1 ] && [ "$(tr_term "$B24S")" = 0 ]; then
+    check "[B24g] a group kill inside the file-name clock falls back and the occurrence pairs normally" ok
+  else
+    check "[B24g] a group kill inside the file-name clock falls back and the occurrence pairs normally" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+  fi
+  # j: the same payload twice again; the second run is killed AFTER its own beat landed.
+  b24run j probe-b24-j DHX_SCHEDULE_RENDERER="$SB/render24.cjs"
+  AFTER24J="$SB/after24j"; rm -f "$AFTER24J"
+  tr_start '{"session_id":"probe-b24-j","source":"resume"}' HOME="$SB/home24-j" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-j" \
+    DHX_SCHEDULE_RENDERER="$SB/render24.cjs" AFTER24="$AFTER24J"
+  DPID24J=$TR_PID; tr_wait_file "$AFTER24J" "$_TR_PID_POLLS"
+  kill -TERM -- "-$DPID24J" 2>/dev/null
+  tr_wait_gone "$DPID24J" "$(probe_scaled 250)"; wait "$DPID24J" 2>/dev/null; kill -9 -- "-$DPID24J" 2>/dev/null
+  if [ -e "$AFTER24J" ] && [ "$(tr_n "$B24R")" = 2 ] && [ "$(tr_n "$B24S")" = 2 ] && [ "$(tr_term "$B24S")" = 0 ]; then
+    check "[B24j] a kill after this occurrence's own beat, a prior paired occurrence present: references = schedule records, so nothing is written" ok
+  else
+    check "[B24j] a kill after this occurrence's own beat writes no termination record" fail "own-beat-reached=$([ -e "$AFTER24J" ] && echo 1 || echo 0) reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+  fi
+  # k: the reviewer's shape. stall15r.cjs is B15r's preload: A stops at its real beat's temp file.
+  if [ -r "$R15" ] && [ -r "$S15" ] && [ -r "$L15" ] && [ -e "$SB/stall15r.cjs" ]; then
+    FH24K="$SB/home24-k"; mkdir -p "$FH24K/.claude"; STALL24K="$SB/stall24k"; rm -f "$STALL24K"
+    P24K='{"session_id":"probe-b24-k","source":"resume"}'
+    K24K=$(printf '%s' "probe-b24-k" | sha256sum | cut -c1-16)
+    tr_start "$P24K" HOME="$FH24K" STALL15R="$STALL24K" NODE_OPTIONS="--require $SB/stall15r.cjs" \
+      DHX_SCHEDULE_RENDERER="$R15" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-k"
+    DPID24K=$TR_PID; tr_wait_file "$STALL24K" "$_TR_PID_POLLS"
+    printf '%s' "$P24K" | env HOME="$FH24K" DHX_SCHEDULE_RENDERER="$R15" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-k" \
+      timeout "$_T60" /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
+    kill -TERM -- "-$DPID24K" 2>/dev/null
+    tr_wait_gone "$DPID24K" "$(probe_scaled 250)"; wait "$DPID24K" 2>/dev/null; kill -9 -- "-$DPID24K" 2>/dev/null
+    R24K="$SB/cache24-k/.hooks/session-start/$K24K"; S24K="$SB/cache24-k/health/session-start/$K24K"
+    V24K=$(tr_classify "$SB/cache24-k" 2>"$SB/v24k-err")
+    if [ -e "$STALL24K" ] && [ "$(tr_n "$R24K")" = 2 ] && [ "$(tr_n "$S24K")" = 2 ] && [ "$(tr_term "$S24K")" = 1 ] && [ "$V24K" = "0 1 terminated" ]; then
+      check "[B24k] a twin that completes while A is stalled before its beat does not suppress A's record: 2 references, 2 schedule records, one terminated, the classifier reads 'terminated'" ok
+    else
+      check "[B24k] a twin that completes while A is stalled before its beat does not suppress A's record" fail \
+        "A-stopped=$([ -e "$STALL24K" ] && echo 1 || echo 0) reference=$(tr_n "$R24K") schedule=$(tr_n "$S24K") terminated=$(tr_term "$S24K") problems/sessions/verdict='$V24K' $(head -c 200 "$SB/v24k-err" 2>/dev/null)"
+    fi
+  else
+    echo "SKIP [B24k] twin occurrence — cross-repo renderer/store/lib absent on this host"
+  fi
+  # b24other <name> <VAR=value>...: a `resume` run to completion, then a `compact` run of the same
+  # session, a different event, group-killed at the file the VAR names. Sets B24R/B24S.
+  b24other() {
+    local name="$1" pk="$2" wait="${2#*=}"; shift
+    b24run "$name" "probe-b24-$name" DHX_SCHEDULE_RENDERER="$SB/render24.cjs"
+    local pc="{\"session_id\":\"probe-b24-$name\",\"source\":\"compact\"}" ev
+    ev=$(printf '%s' "$pc" | sha256sum | cut -c1-16)
+    [ "$name" = l ] && { mkdir -p "$B24S"; : > "$B24S/$ev.1.1.0.json.tmp.1"; }
+    rm -f "$wait"
+    tr_start "$pc" HOME="$SB/home24-$name" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-$name" DHX_SCHEDULE_RENDERER="$SB/render24.cjs" "$pk"
+    local pid=$TR_PID; tr_wait_file "$wait" "$_TR_PID_POLLS"
+    kill -TERM -- "-$pid" 2>/dev/null
+    tr_wait_gone "$pid" "$(probe_scaled 250)"; wait "$pid" 2>/dev/null; kill -9 -- "-$pid" 2>/dev/null
+  }
+  b24other l STALL24="$SB/stall24l"
+  if [ "$(tr_n "$B24R")" = 2 ] && [ "$(tr_n "$B24S")" = 2 ] && [ "$(tr_term "$B24S")" = 1 ]; then
+    check "[B24l] another event's beat and an orphaned temp file do not count as this event's schedule record" ok
+  else
+    check "[B24l] another event's beat and an orphaned temp file do not count as this event's schedule record" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+  fi
+  b24other m AFTER24="$SB/after24m"
+  if [ "$(tr_n "$B24R")" = 2 ] && [ "$(tr_n "$B24S")" = 2 ] && [ "$(tr_term "$B24S")" = 0 ]; then
+    check "[B24m] another event's reference does not make this event's count short: a kill after its own beat writes nothing" ok
+  else
+    check "[B24m] another event's reference does not make this event's count short" fail "reference=$(tr_n "$B24R") schedule=$(tr_n "$B24S") terminated=$(tr_term "$B24S")"
+  fi
+  STALL24I="$SB/stall24i"; rm -f "$STALL24I"; mkdir -p "$SB/home24-i/.claude"
+  K24I=$(printf '%s' "probe-b24-i" | sha256sum | cut -c1-16)
+  tr_start '{"session_id":"probe-b24-i","source":"resume"}' HOME="$SB/home24-i" DHX_SCHEDULE_CACHE_DIR="$SB/cache24-i" \
+    DHX_SCHEDULE_RENDERER="$SB/render24.cjs" STALL24="$STALL24I" STALL24_MS=300
+  DPID24I=$TR_PID; tr_wait_file "$STALL24I" "$_TR_PID_POLLS"
+  kill -TERM "$DPID24I" 2>/dev/null
+  tr_wait_gone "$DPID24I" "$(probe_scaled 250)"; wait "$DPID24I" 2>/dev/null; kill -9 -- "-$DPID24I" 2>/dev/null
+  S24I="$SB/cache24-i/health/session-start/$K24I"
+  if [ "$(tr_n "$S24I")" = 1 ] && [ "$(tr_term "$S24I")" = 0 ]; then
+    check "[B24i] a SIGTERM to the hook's pid alone: the child finishes, its normal beat lands, no termination record" ok
+  else
+    check "[B24i] a SIGTERM to the hook's pid alone: the child finishes, its normal beat lands, no termination record" fail "schedule=$(tr_n "$S24I") terminated=$(tr_term "$S24I")"
+  fi
+  mkdir -p "$SB/fakesha24" "$SB/home24-h/.claude"
+  cat > "$SB/fakesha24/sha256sum" <<FS24EOF
+#!/bin/sh
+n=\$(ls -d "$SB/sha24".* 2>/dev/null | wc -l)
+mkdir "$SB/sha24.\$n"
+if [ "\$n" -eq 1 ]; then : > "$SB/sha24-mark"; exec sleep 30; fi
+exec $(command -v sha256sum) "\$@"
+FS24EOF
+  chmod +x "$SB/fakesha24/sha256sum"
+  K24H=$(printf '%s' "probe-b24-h" | sha256sum | cut -c1-16)
+  tr_start '{"session_id":"probe-b24-h","source":"resume"}' PATH="$SB/fakesha24:$PATH" HOME="$SB/home24-h" \
+    DHX_SCHEDULE_CACHE_DIR="$SB/cache24-h" DHX_SCHEDULE_RENDERER="$SB/render24.cjs"
+  DPID24H=$TR_PID; tr_wait_file "$SB/sha24-mark" "$_TR_PID_POLLS"
+  kill -TERM -- "-$DPID24H" 2>/dev/null
+  tr_wait_gone "$DPID24H" "$(probe_scaled 250)"; wait "$DPID24H" 2>/dev/null; kill -9 -- "-$DPID24H" 2>/dev/null
+  N24H=$(find "$SB/cache24-h" -type f 2>/dev/null | wc -l | tr -d ' ')
+  if [ -e "$SB/sha24-mark" ] && [ "$N24H" = 0 ]; then
+    check "[B24h] a group kill inside the event digest, above the trap, leaves no record of either kind" ok
+  else
+    check "[B24h] a group kill inside the event digest, above the trap, leaves no record of either kind" fail "digest-reached=$([ -e "$SB/sha24-mark" ] && echo 1 || echo 0) files=$N24H"
   fi
 else
-  echo "SKIP [B7-B8,B12-B13,B15] context-leg forwarding smoke — sha256sum/jq/node or the installed shim absent"
+  echo "SKIP [B7-B8,B12-B13,B15,B24] context-leg forwarding smoke — sha256sum/jq/node or the installed shim absent"
 fi
 
 # B9-B11 — DIGEST-TOOL PORTABILITY (cross-repo brief 2026-08-23 "schedule digest tool policy").
@@ -727,6 +1049,8 @@ fi
 #         the zero mean something — records DO land under the derived root.
 #   B17b  parity: both shims export the directory store.resolveCacheDir() resolves, for all
 #         four set/unset combinations. The store is the cross-repo checkout's (B12's precedent).
+#         The pair hook is a third site of the rule (2026-11-01): its termination record lands in
+#         the directory the store resolves, for the same four combinations.
 # The renderer is pinned explicitly: under a fake HOME the shims' default renderer path is
 # absent, the shim exits before writing, and a leak check would pass vacuously.
 # DHX_PROBE_XR_ROOT points B17 at a cross-repo LANE instead of the primary, so a
@@ -756,6 +1080,9 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
   fi
 
   printf '%s\n' "require('fs').writeFileSync(process.env.OUT17, process.env.DHX_SCHEDULE_CACHE_DIR || '<unset>');" > "$SB/render17.cjs"
+  # Signals its own group, so the hook's rule is reached the way only a kill reaches it. Safe only
+  # under the `setsid` below: pid 0 is the caller's group.
+  printf '%s\n' "process.kill(0,'SIGTERM');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000);" > "$SB/render17t.cjs"
   FH17B="$SB/home17b"; mkdir -p "$FH17B/.claude"
   b17() {  # b17 <label> <schedule-root|-> <hooks-root|->
     local label="$1" sc="$2" hc="$3" shim out want got envs=()
@@ -781,6 +1108,17 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
         check "[B17b:$label] $shim shim and store.resolveCacheDir() agree" fail "shim=$got store=${want:-<store failed>}"
       fi
     done
+    local tkey tdir tn
+    tkey=$(printf '%s' "s17t-$label" | sha256sum | cut -c1-16)
+    tdir="$want/health/session-start/$tkey"
+    printf '{"session_id":"s17t-%s","source":"resume"}' "$label" | env -u DHX_SCHEDULE_CACHE_DIR -u DHX_HOOKS_CACHE_DIR \
+      HOME="$FH17B" DHX_SCHEDULE_RENDERER="$SB/render17t.cjs" "${envs[@]}" timeout "$_T60" setsid -w /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
+    tn=$(grep -l '"result":"terminated:SIGTERM"' "$tdir"/*.json 2>/dev/null | wc -l | tr -d ' ')
+    if [ -n "$want" ] && [ "${tn:-0}" -eq 1 ]; then
+      check "[B17b:$label] pair hook's termination record lands under the root store.resolveCacheDir() resolves" ok
+    else
+      check "[B17b:$label] pair hook's termination record and store.resolveCacheDir() agree" fail "under-store-root=${tn:-0} store=${want:-<store failed>}"
+    fi
   }
   b17 neither - -
   b17 schedule-only "$SB/sc17" -
