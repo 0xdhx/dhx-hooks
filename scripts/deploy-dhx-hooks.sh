@@ -525,12 +525,15 @@ attempt() {
   : > "$prog"
   wstate running "$sha" "$id" 0
   # Heartbeat: the progress counter (one line per finished probe) reaches worker.state every 15 s.
-  # fd 8 (the worker lock) closed: an orphaned sleep must never hold the lock past the worker.
+  # fd 8 (the worker lock) closed: an orphaned sleep must never hold the lock past the worker. The tier
+  # below runs with fds 8 and 9 closed too: a probe's detached child inherited the worker lock and
+  # probe-session-registry.sh's "stuck sync holds only /dev/null" cells went red under the worker
+  # alone (2026-11-01).
   ( exec 8>&-; while kill -0 $$ 2>/dev/null; do sleep 15; n=$(wc -l < "$prog" 2>/dev/null || echo 0); wstate running "$sha" "$id" "$n"; done ) &
   local hb=$!
   log "attempt start sha=$sha id=$id n=$attempts"
   if [[ -n "$WORKER_TIER_CMD" ]]; then
-    bash -c "$WORKER_TIER_CMD" _ "$REPO" "$sha" "$dir" "$prog" > "$dir/run.log" 2>&1; rc=$?
+    bash -c "$WORKER_TIER_CMD" _ "$REPO" "$sha" "$dir" "$prog" > "$dir/run.log" 2>&1 8>&- 9>&-; rc=$?
   else
     # The VALIDATED copy judges (run-probes.sh RUN_PROBES_REPO; F1's base-snapshot rule for the worker):
     # copied out first, because inside the jail the delivery folder shows the candidate.
@@ -539,7 +542,7 @@ attempt() {
     fi
     bash "$SELF_ROOT/scripts/sealed-run.sh" --primary "$REPO" --commit "$sha" -- \
       bash "$dir/runner/tier-run.sh" --repo "$REPO" --runner "$dir/runner/run-probes.sh" --out "$dir" \
-        --jobs "$WORKER_JOBS" --progress "$prog" > "$dir/run.log" 2>&1
+        --jobs "$WORKER_JOBS" --progress "$prog" > "$dir/run.log" 2>&1 8>&- 9>&-
     rc=$?
   fi
   kill "$hb" 2>/dev/null; wait "$hb" 2>/dev/null
@@ -628,6 +631,28 @@ post_swap_report() {
 }
 
 # worker — drain until nothing is left to do. One at a time (.worker.lock); systemd starts it.
+# worker_env — rebuild a session's environment before judging. The worker runs outside every session
+# (systemd's bare environment), and on 2026-11-01 four correct probes went red there and nowhere else:
+# no native node on PATH, and no settings env (DISABLE_AUTOUPDATER: the status line warned). A session
+# has the launching shell's environment with settings.json's `env` block applied over it, so the worker
+# imports the same two, in that order: worker-environ (KEY=VALUE lines; install-worker writes the
+# installing session's PATH and LANG) and then the settings env, read at each start as a new session
+# reads it. Seam: DHX_WORKER_ENVIRON.
+worker_env() {
+  local f="${DHX_WORKER_ENVIRON:-${XDG_CONFIG_HOME:-$HOME/.config}/dhx-guards/worker-environ}" line k st
+  if [[ -f "$f" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      k="${line%%=*}"; [[ "$line" == *=* && "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && export "$k=${line#*=}"
+    done < "$f"
+  fi
+  st=$(readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null || true)
+  [[ -n "$st" && -f "$st" ]] || return 0
+  while IFS= read -r line; do
+    k="${line%%=*}"; [[ "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && export "$k=${line#*=}"
+  done < <(jq -r '.env // {} | to_entries[] | select((.value | tostring | test("\n")) | not)
+                  | "\(.key)=\(.value | tostring)"' "$st" 2>/dev/null)
+  return 0
+}
 cmd_worker() {
   local loops=0 cand st gen0 cur nt
   while (( $# )); do
@@ -635,6 +660,7 @@ cmd_worker() {
     shift
   done
   resolve_repo
+  worker_env
   mkdir -p "$DD_HOME/verdicts" "$WSTATE/attempts" || exit 3
   exec 8>>"$DD_HOME/.worker.lock"
   # A second worker WAITS for the first instead of exiting: a record that lands while one is draining
@@ -740,6 +766,10 @@ cmd_install_worker() {
   local d="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" exe="$DD_HOME/current/scripts/deploy-dhx-hooks.sh"
   [[ -f "$exe" ]] || die "install-worker: $exe is not there — deploy first"
   mkdir -p "$d" || die "install-worker: cannot create $d"
+  # The installing session's PATH and LANG, for worker_env (the settings env is read live instead).
+  local ed="${XDG_CONFIG_HOME:-$HOME/.config}/dhx-guards"
+  mkdir -p "$ed" && printf 'PATH=%s\nLANG=%s\n' "$PATH" "${LANG:-C.UTF-8}" > "$ed/worker-environ.tmp" \
+    && mv -f "$ed/worker-environ.tmp" "$ed/worker-environ" || die "install-worker: cannot write $ed/worker-environ"
   cat > "$d/$DD_WORKER_UNIT.service.tmp" <<UNIT
 [Unit]
 Description=dhx hooks validation worker (validated activation: probe tier on recorded main, activate only green)
@@ -927,7 +957,11 @@ cmd_check() {
     say "worker    $ws_phase${ws_cand:+ ${ws_cand:0:12}}$( [[ "$ws_phase" == running ]] && echo " ($ws_prog probes done)") — updated $(( $(date +%s) - ${ws_upd:-0} )) s ago"
   fi
   if [[ "${DHX_WORKER_NO_SYSTEMD:-0}" == 1 ]]; then say "unit      not checked (DHX_WORKER_NO_SYSTEMD=1: the worker is started directly)"
-  elif systemctl --user is-enabled "$DD_WORKER_UNIT.timer" >/dev/null 2>&1; then say "unit      $DD_WORKER_UNIT.timer enabled"
+  elif systemctl --user is-enabled "$DD_WORKER_UNIT.timer" >/dev/null 2>&1; then
+    say "unit      $DD_WORKER_UNIT.timer enabled"
+    # Without it the worker judges in systemd's bare environment and blocks correct commits (2026-11-01).
+    [[ -f "${DHX_WORKER_ENVIRON:-${XDG_CONFIG_HOME:-$HOME/.config}/dhx-guards/worker-environ}" ]] \
+      || fault "environ   the worker has no session PATH (worker-environ missing); run: bash $SELF install-worker"
   elif dd_active; then fault "unit      $DD_WORKER_UNIT.timer not enabled — recorded revisions are never validated; run: bash $SELF install-worker"; fi
   pstate=$(dd_pending_state)
   case "$pstate" in

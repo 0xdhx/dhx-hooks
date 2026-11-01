@@ -529,4 +529,39 @@ wait_for 30 idle
 ck "" "$(sed -n 's/^pending_since=//p' "$S/desired")" "[U5] activation of the desired revision clears the clock"
 D install-trigger --repo "$R" >/dev/null 2>&1
 
+
+# [V] -----------------------------------------------------------------------------------------
+# 2026-11-01: under systemd the worker blocked correct commits — its lock fd reached a probe's detached
+# child, and its bare environment had no native node and no settings env. It now runs the tier with fds
+# 8 and 9 closed, in worker-environ's environment with settings.json's env applied over it.
+echo "=== [V] the worker judges in a session's environment, holding no lock fd ==="
+D uninstall-trigger --repo "$R" >/dev/null 2>&1
+mkdir -p "$H/.config/dhx-guards" "$T/envbin" || { echo "FAIL fixture setup: [V] dirs"; exit 1; }
+printf 'PATH=%s\nDHX_PROBE_FROM_FILE=file\nDHX_PROBE_BOTH=file\nnot a pair\n9BAD=x\n' "$T/envbin:$PATH" > "$H/.config/dhx-guards/worker-environ"
+printf '{"env":{"DHX_PROBE_FROM_SETTINGS":"settings","DHX_PROBE_BOTH":"settings","DHX_PROBE_NL":"a\\nb"}}\n' > "$H/.claude/settings.json"
+OLD_TIER=$DHX_WORKER_TIER_CMD
+export VSEEN="$T/v.seen"
+export DHX_WORKER_TIER_CMD="$OLD_TIER"$'\n''{ for n in 8 9; do [ -e "/proc/$$/fd/$n" ] && echo "fd$n=open"; done
+  echo "file=${DHX_PROBE_FROM_FILE:-}"; echo "settings=${DHX_PROBE_FROM_SETTINGS:-}"; echo "both=${DHX_PROBE_BOTH:-}"
+  echo "nl=${DHX_PROBE_NL-unset}"; echo "bad=$(env | grep -c "^9BAD=")"; echo "path0=${PATH%%:*}"; } > "$VSEEN"'
+guard_sh v15; g commit -q -am v15-env; V_SHA=$(main_sha)
+D record --repo "$R" >/dev/null 2>&1
+wait_for 60 deployed "$V_SHA" && ok "[V1] a green tier still activates" || bad "[V1] activated" "$(tail -3 "$S/deploy.log")"
+wait_for 30 idle
+seen() { sed -n "s/^$1=//p" "$VSEEN" 2>/dev/null; }
+grep -q '^fd[89]=open' "$VSEEN" 2>/dev/null && bad "[V2] the tier holds neither lock fd (8, 9)" "$(grep '^fd' "$VSEEN")" \
+  || { [ -s "$VSEEN" ] && ok "[V2] the tier holds neither lock fd (8, 9)" || bad "[V2] the stub tier ran" "no $VSEEN"; }
+ck file "$(seen file)" "[V3] worker-environ reaches the tier"
+ck settings "$(seen settings)" "[V4] settings.json's env reaches the tier"
+ck settings "$(seen both)" "[V5] the settings env wins over worker-environ, as in a session"
+ck unset "$(seen nl)" "[V6] a multi-line settings value is not imported"
+ck 0 "$(seen bad)" "[V6b] a line whose name is not a shell identifier is not imported"
+ck "$T/envbin" "$(seen path0)" "[V7] PATH comes from worker-environ"
+mkdir -p "$T/sysbin" && printf '#!/usr/bin/env bash\nexit 0\n' > "$T/sysbin/systemctl" && chmod +x "$T/sysbin/systemctl"
+PATH="$T/sysbin:$PATH" XDG_CONFIG_HOME="$T/xdg" D install-worker --repo "$R" >"$T/v8.out" 2>&1; rc=$?
+ck 0 "$rc" "[V8] install-worker exits 0 (systemctl stubbed)"
+ck "PATH=$T/sysbin:$PATH" "$(sed -n '/^PATH=/p' "$T/xdg/dhx-guards/worker-environ" 2>/dev/null)" "[V9] install-worker records the installing session's PATH in worker-environ"
+export DHX_WORKER_TIER_CMD="$OLD_TIER"; echo '{}' > "$H/.claude/settings.json"; rm -f "$H/.config/dhx-guards/worker-environ"
+D install-trigger --repo "$R" >/dev/null 2>&1
+
 finish
