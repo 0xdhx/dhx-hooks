@@ -62,6 +62,14 @@ unjudged, a recursive `rm` in a command holding a wrapper (`$( )`, backticks,
 top-level walk itself was cut) in every repo, and such a `git push` only where
 `push_main` is configured. Any other cut is the HOST's and keeps only the
 denies already found: fail-open, as a CC timeout is.
+
+SIZE LANE (2026-11-01). Past guard_deadline.INPUT_BYTES the wrapper passes
+`--bytes N` and this process never parses the payload: the watched child does,
+and latches what the parent needs to rule on a cut (the cwd, then whether the
+text holds a recursive `rm`, a `git push`, a wrapper). A fact not latched before
+the cut counts as present, and a payload not read at all is denied whole. The
+child applies the wrapper's pre-filter itself, so a large command holding neither
+ends there.
 Known residuals: an opaque script that commits and is followed by a push in the
 same command is not predicted; `find -delete`, `git clean`, `rsync --delete` are
 not `rm` and are not checked, nor are the run-time operands `xargs` and
@@ -801,13 +809,18 @@ def push_main_configured(cwd):
 
 def overrun_reasons(cmd, cwd, walked, oc):
     """The deny an input-caused cut adds (DEADLINE in the header)."""
+    return overrun_text(RECURSIVE_RM_TEXT.search(cmd), PUSH_TEXT.search(cmd), WRAPPER_TEXT.search(cmd),
+                        cwd, walked, oc)
+
+
+def overrun_text(rm, push, wrapper, cwd, walked, oc):
     spent = f"{oc.x:.1f} s of CPU in {oc.wall:.1f} s"
-    unjudged = (lambda: not walked or WRAPPER_TEXT.search(cmd))
+    unjudged = not walked or wrapper
     out = []
-    if RECURSIVE_RM_TEXT.search(cmd) and unjudged():
+    if rm and unjudged:
         out.append(f"its analysis ran out of time on this input ({spent}), so a recursive `rm` that may run "
                    "inside a wrapper was not checked. Run the rm as its own command, or split the call.")
-    if PUSH_TEXT.search(cmd) and unjudged() and push_main_configured(cwd):
+    if push and unjudged and push_main_configured(cwd):
         out.append(f"its analysis ran out of time on this input ({spent}), so a `git push` that may run inside "
                    "a wrapper was not checked against push_main. Run the push as its own command.")
     return out
@@ -836,6 +849,62 @@ def supervised(cmd, cwd):
     return found
 
 
+def _large_child(latch):
+    """The size lane's watched run: parse here, latch the facts a cut needs, then judge (header)."""
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        latch("F")
+        return
+    cmd = (payload.get("tool_input") or {}).get("command") or ""
+    if payload.get("tool_name", "Bash") != "Bash" or not cmd:
+        latch("F")
+        return
+    cwd = payload.get("cwd") or os.getcwd()
+    latch("P " + cwd)
+    joined = cmd.replace("\\\n", "")  # the wrapper's pre-filter joins continuations first
+    rm, push = RECURSIVE_RM_TEXT.search(joined), PUSH_TEXT.search(joined)
+    latch(f"T rm {1 if rm else 0}")
+    latch(f"T push {1 if push else 0}")
+    if not rm and not push:
+        latch("F")
+        return
+    latch(f"T wrapper {1 if WRAPPER_TEXT.search(cmd) else 0}")
+    _child(cmd, cwd, latch)
+
+
+def supervised_large(size):
+    """The size lane (header): nothing about the payload is known here but what the child latched."""
+    oc = guard_deadline.supervise_fork(_large_child, label="scope", size=size)
+    found, final, walked, done, cwd, facts = [], [], False, False, None, {}
+    for rec in oc.records:
+        if rec == WALKED:
+            walked = True
+        elif rec.startswith("R "):
+            found.append(rec[2:])
+        elif rec == "F":
+            done = True
+        elif rec.startswith("F "):
+            final.append(rec[2:])
+        elif rec.startswith("P "):
+            cwd = rec[2:]
+        elif rec.startswith("T "):
+            name, value = rec[2:].split(" ", 1)
+            facts[name] = value == "1"
+    if oc.kind == "done" and done:
+        return final
+    if cwd is None:
+        return found + ["this command, over 512 KiB, was not read before the guard's deadline, so a recursive "
+                        "`rm` or a `git push` in it was not checked. Split the call into smaller commands."]
+    rm, push, wrapper = (facts.get(k, True) for k in ("rm", "push", "wrapper"))
+    if oc.kind == "done":  # the child died without a verdict
+        return found or (["dhx-bash-scope-guard could not analyze this command (the analysis ended without a "
+                          "verdict); split it into simpler calls."] if rm or push else [])
+    if oc.kind == "input":
+        return found + overrun_text(rm, push, wrapper, cwd, walked, oc)
+    return found
+
+
 def judge_error(cmd):
     if re.search(r"\bgit\b[^\n;&|]*\bpush\b", cmd) or re.search(r"\brm\s+-\S*[rR]", cmd):
         return ["dhx-bash-scope-guard could not analyze this command (the analysis ended without a verdict); "
@@ -843,21 +912,34 @@ def judge_error(cmd):
     return []
 
 
-def main():
+def size_arg(argv):
+    """N from `--bytes N` (the wrapper's size lane), else None."""
+    if len(argv) == 2 and argv[0] == "--bytes" and argv[1].isascii() and argv[1].isdigit():
+        return int(argv[1])
+    return None
+
+
+def verdict(argv):
+    """The deny reasons for the payload on stdin (the size lane passes --bytes and parses in its child)."""
+    size = size_arg(argv)
+    supervising = guard_deadline is not None and not os.environ.get("DHX_GUARD_SUPERVISED")
+    if size is not None and supervising:
+        return supervised_large(size)
     try:
         payload = json.load(sys.stdin)
     except ValueError:
-        return 0
+        return []
     if payload.get("tool_name", "Bash") != "Bash":
-        return 0
+        return []
     cmd = (payload.get("tool_input") or {}).get("command") or ""
     if not cmd:
-        return 0
+        return []
     cwd = payload.get("cwd") or os.getcwd()
-    if guard_deadline is None or os.environ.get("DHX_GUARD_SUPERVISED"):
-        reasons = judge(cmd, cwd)
-    else:
-        reasons = supervised(cmd, cwd)
+    return supervised(cmd, cwd) if supervising else judge(cmd, cwd)
+
+
+def main():
+    reasons = verdict(sys.argv[1:])
     if not reasons:
         return 0
     seen = []

@@ -453,7 +453,51 @@
 [[ -n "${DHX_GUARD_SUPERVISED:-}" ]] || export DHX_GUARD_T0="$EPOCHREALTIME"
 set -uo pipefail
 
-INPUT=$(cat)
+# One byte past lib/guard_deadline.py's INPUT_BYTES and no further (SIZE LANE below); the sentinel keeps a
+# trailing newline, whose loss would read a cut input as a whole one. A supervised run reads everything.
+if [[ -n "${DHX_GUARD_SUPERVISED:-}" ]]; then INPUT=$(cat); else INPUT=$(head -c 524289; echo x); INPUT=${INPUT%x}; fi
+
+# ── WHOLE-GUARD DEADLINE, the run under the helper (2026-10-15; the size lane 2026-11-01) ──
+# The watched run of this script, and what its exit means. $1: the --bytes argument, empty below the
+# lane; $2: how the refusal names the command. Exit 97 (the INPUT caused the cut, as
+# guard_deadline.classify rules it) blocks unjudged; 98 is the HOST's and allows, as CC's own timeout
+# does. Returns 1 only when the helper or python3 is missing, and the guard then runs unbounded.
+_gd_run() {
+  local gd rc self why
+  self=$(readlink -f "${BASH_SOURCE[0]}")
+  gd="$(dirname "$self")/lib/guard_deadline.py"
+  command -v python3 >/dev/null 2>&1 && [[ -f "$gd" ]] || return 1
+  if [[ -n "$1" ]]; then
+    # The feeder holds no descriptor of the hook's but stdin, so a host that stays on stdin never holds the
+    # verdict, and it is opened here, not in the command's redirection: there bash forks it from the process
+    # that becomes python, which then waits for it as its own child.
+    exec {_gd_in}< <(exec 2>/dev/null; printf '%s' "$INPUT"; exec cat)
+    DHX_GUARD_LABEL=git python3 -B "$gd" run --bytes "$1" -- bash "$self" <&"$_gd_in" {_gd_in}<&-
+  else
+    DHX_GUARD_LABEL=git python3 -B "$gd" run -- bash "$self" <<<"$INPUT"
+  fi
+  rc=$?
+  case "$rc" in
+    97)
+      why="a command its analysis could not finish on this input (the guard ran out of time computing, not waiting); it is refused unjudged — split the call into smaller commands, or run git directly outside Claude's Bash tool"
+      printf 'BLOCKED: git destructive-op guard tripped on %s\n\n  command: %s\n' "$why" "$2" >&2
+      echo "BLOCKED: git destructive-op guard tripped on $why"
+      exit 2 ;;
+    98) exit 0 ;;
+    *) exit "$rc" ;;
+  esac
+}
+# SIZE LANE (brief 2026-10-15-extractor-step-budget, § Design A). Every step before the deadline starts
+# spends its budget and grows with the input: from 4 MB at load ~90 they left the analysis no room, and
+# the guard allowed `git reset --hard` (2026-11-01). Past lib/guard_deadline.py's INPUT_BYTES the run
+# starts at once, the unread rest stays on stdin, and the child does the one full read and all the
+# parsing, in the window. Bytes, not characters: `local LC_ALL=C` scopes the count, so the child's parse
+# locale is unchanged. The parent never read $CMD, so its refusal says only what it knows.
+_gd_size() { local LC_ALL=C; _gd_n=${#INPUT}; }
+_gd_size
+if [[ -z "${DHX_GUARD_SUPERVISED:-}" ]] && (( _gd_n >= 524288 )); then
+  _gd_run "$_gd_n" "(over 512 KiB, not read)"
+fi
 
 if ! command -v jq >/dev/null 2>&1; then exit 0; fi
 
@@ -500,20 +544,7 @@ fi
 # Nested runs (an alias body, GIT ALIASES) inherit DHX_GUARD_SUPERVISED and the same deadline.
 # No python3 or no helper: the guard runs unbounded, as before.
 if [[ -z "${DHX_GUARD_SUPERVISED:-}" ]]; then
-  _gd="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/guard_deadline.py"
-  if command -v python3 >/dev/null 2>&1 && [[ -f "$_gd" ]]; then
-    DHX_GUARD_LABEL=git python3 -B "$_gd" run -- bash "$(readlink -f "${BASH_SOURCE[0]}")" <<<"$INPUT"
-    _gd_rc=$?
-    case "$_gd_rc" in
-      97)
-        _gd_why="a command its analysis could not finish on this input (the guard ran out of time computing, not waiting); it is refused unjudged — split the call into smaller commands, or run git directly outside Claude's Bash tool"
-        printf 'BLOCKED: git destructive-op guard tripped on %s\n\n  command: %s\n' "$_gd_why" "$CMD" >&2
-        echo "BLOCKED: git destructive-op guard tripped on $_gd_why"
-        exit 2 ;;
-      98) exit 0 ;;
-      *) exit "$_gd_rc" ;;
-    esac
-  fi
+  _gd_run "" "$CMD"
 fi
 
 # ── Split the command into the simple commands that will execute ─────────

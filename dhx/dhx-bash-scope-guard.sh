@@ -28,8 +28,30 @@
 [[ -n "${DHX_GUARD_SUPERVISED:-}" ]] || export DHX_GUARD_T0="$EPOCHREALTIME"
 set -uo pipefail
 
-INPUT=$(cat)
+# One byte past lib/guard_deadline.py's INPUT_BYTES and no further (SIZE LANE below); the sentinel keeps a
+# trailing newline, whose loss would read a cut input as a whole one. A supervised run reads everything.
+if [[ -n "${DHX_GUARD_SUPERVISED:-}" ]]; then INPUT=$(cat); else INPUT=$(head -c 524289; echo x); INPUT=${INPUT%x}; fi
 [[ -z "$INPUT" ]] && exit 0
+
+# SIZE LANE (brief 2026-10-15-extractor-step-budget, § Design A). Past lib/guard_deadline.py's INPUT_BYTES
+# the analyzer starts at once, the unread rest stays on stdin, and its watched child does the one full read
+# and all the parsing, in the window: the steps below
+# spent the deadline's budget and lost the verdict from ~9 MB at load ~90 (2026-11-01). Bytes, not
+# characters: `local LC_ALL=C` scopes the count.
+_gd_size() { local LC_ALL=C; _gd_n=${#INPUT}; }
+_gd_size
+if [[ -z "${DHX_GUARD_SUPERVISED:-}" ]] && (( _gd_n >= 524288 )); then
+  SELF=$(readlink -f "${BASH_SOURCE[0]}")
+  ANALYZER="${SELF%.sh}.py"
+  if [[ -f "$ANALYZER" ]] && command -v python3 >/dev/null 2>&1; then
+    # The feeder holds no descriptor of the hook's but stdin, so a host that stays on stdin never holds the
+    # verdict, and it is opened here, not in the command's redirection: there bash forks it from the process
+    # that becomes python, which then waits for it as its own child.
+    exec {_gd_in}< <(exec 2>/dev/null; printf '%s' "$INPUT"; exec cat)
+    python3 -B "$ANALYZER" --bytes "$_gd_n" <&"$_gd_in" {_gd_in}<&-
+    exit 0
+  fi
+fi
 
 CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || echo "")
 [[ -z "$CMD" ]] && exit 0

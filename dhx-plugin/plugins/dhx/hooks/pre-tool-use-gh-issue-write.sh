@@ -208,13 +208,44 @@ _gd_until() {
 # `timeout` by absolute path: a PATH lookup could resolve to a stalled one.
 _gd_to=""
 for _c in /usr/bin/timeout /bin/timeout; do [[ -x $_c ]] && { _gd_to=$_c; break; }; done
-IFS= read -r -d '' INPUT || true
+# SIZE LANE (brief 2026-10-15-extractor-step-budget, § Design A), the body's half. The backstop below hands a
+# large input to this script with `--size-lane N`: it becomes the helper, which runs the body as its watched
+# child with stdin untouched, so the one full read and the parse happen in the window. N is an argument and
+# never the environment, which a settings `env` entry could plant. The whole-text test is the lane's
+# pre-filter, over-approximating every arm on the raw JSON (a newline there is the two characters `\n`): a
+# large command naming no gh subcommand ends here. Exit 97 past it therefore means the input may name one,
+# and the backstop denies. No python3 or helper: the body reads it all and runs unbounded, as before.
+if [[ -n "${DHX_GH_BODY:-}" && "${1:-}" == --size-lane ]]; then
+  _gd_self=$(readlink -f "${BASH_SOURCE[0]}")
+  _gd_lib="${_gd_self%/*}/../../../../dhx/lib/guard_deadline.py"
+  if command -v python3 >/dev/null 2>&1 && [[ -f "$_gd_lib" ]]; then
+    DHX_GUARD_LABEL=gh-issue-write exec python3 -B "$_gd_lib" run --bytes "$2" -- "$BASH" "$_gd_self" --size-lane-body
+  fi
+  set -- --size-lane-body
+fi
+# One byte past lib/guard_deadline.py's INPUT_BYTES and no further: the rest stays on stdin for the body.
+if [[ -n "${DHX_GH_BODY:-}" && "${1:-}" == --size-lane-body ]]; then
+  INPUT=$(cat)
+  _gh_sep='([[:space:]]|\\[nrt])'
+  _gd_rc=0
+  LC_ALL=C grep -qE "(^|[^[:alnum:]_]|\\\\[nrt])gh${_gh_sep}.*(issue|pr|api)${_gh_sep}" <<< "$INPUT" || _gd_rc=$?
+  (( _gd_rc != 1 )) || exit 0
+else
+  IFS= read -r -d '' -n 524289 INPUT || true
+fi
 
 # jq absent -> defensive no-op (cannot parse stdin)
 if ! command -v jq >/dev/null 2>&1; then exit 0; fi
+# The size lane's parent half: past lib/guard_deadline.py's INPUT_BYTES nothing is parsed or scanned here
+# (the steps below lost the verdict from 16 MB at load ~90, 2026-11-01). Bytes, not characters: `local
+# LC_ALL=C` scopes the count.
+_gd_size() { local LC_ALL=C; _gd_n=${#INPUT}; }
+_gd_size
+_gh_lane=()
+[[ -n "${DHX_GUARD_SUPERVISED:-}${DHX_GH_BODY:-}" ]] || (( _gd_n < 524288 )) || _gh_lane=(--size-lane "$_gd_n")
 # Every arm below needs the letters `gh`; JSON spells ASCII letters as themselves, so input without them
 # can match nothing: allow before any cost (the exact token test follows the parse, below).
-[[ $INPUT == *gh* ]] || exit 0
+(( ${#_gh_lane[@]} > 0 )) || [[ $INPUT == *gh* ]] || exit 0
 # --- The whole-hook deadline backstop (2026-10-16, close review rounds 2 and 3) ---
 # The hook runs its own body as a child under `timeout` to 4.6 s after its first line — after the
 # helper's 4.5 s verdict limit and the timed reads below, before CC's 5 s hook kill. Close review
@@ -231,7 +262,12 @@ if [[ -z "${DHX_GH_BODY:-}" ]]; then
   _bs_to=()
   [[ -z $_gd_to ]] || _bs_to=("$_gd_to" -k 0.1 "$(_gd_until 4.6)")
   # `set +e` in the substitution: the status line must follow whatever the body exits with.
-  exec {_bs_fd}< <(set +e; DHX_GH_BODY=1 "${_bs_to[@]}" "$BASH" "${BASH_SOURCE[0]}" <<< "$INPUT"; printf '\n\037rc=%d\n' "$?")
+  if (( ${#_gh_lane[@]} > 0 )); then
+    # The feeder holds no descriptor of the hook's but stdin: a host that stays on stdin never holds the verdict.
+    exec {_bs_fd}< <(set +e; DHX_GH_BODY=1 "${_bs_to[@]}" "$BASH" "${BASH_SOURCE[0]}" "${_gh_lane[@]}" < <(exec 2>/dev/null; printf '%s' "$INPUT"; exec cat); printf '\n\037rc=%d\n' "$?")
+  else
+    exec {_bs_fd}< <(set +e; DHX_GH_BODY=1 "${_bs_to[@]}" "$BASH" "${BASH_SOURCE[0]}" <<< "$INPUT"; printf '\n\037rc=%d\n' "$?")
+  fi
   _bs_pid=$!
   _bs_lines=()
   while :; do
@@ -245,7 +281,14 @@ if [[ -z "${DHX_GH_BODY:-}" ]]; then
   (( ${#_bs_lines[@]} > 0 )) || exit 0  # the stream closed with nothing on it: no verdict to relay
   _bs_rc=${_bs_lines[-1]#$'\037'rc=}
   [[ $_bs_rc =~ ^[0-9]+$ ]] || exit 0  # no status line: the body never reported — treat as a stall
-  case $_bs_rc in 124|137) exit 0 ;; esac
+  case $_bs_rc in 124|137|98) exit 0 ;; esac
+  # A size-lane cut (helper exit 97): the body's pre-filter passed the input or never finished, so it may name
+  # a gh subcommand and its target was not checked. This is the `unsure` of the size lane, denied unjudged.
+  if (( _bs_rc == 97 )); then
+    _gd_why="this command, over 512 KiB, may name a gh issue, pr or api call and could not be analyzed before the guard's deadline, so its target was not checked; split the call into smaller commands, or run gh outside Claude's Bash tool"
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$_gd_why"
+    exit 0
+  fi
   unset '_bs_lines[-1]'
   _bs_out=""
   (( ${#_bs_lines[@]} == 0 )) || printf -v _bs_out '%s\n' "${_bs_lines[@]}"
@@ -439,7 +482,7 @@ api_scope() {
   # shellcheck disable=SC2016  # $1-$4 belong to the inner bash
   local pipe='node "$1" --json 2>/dev/null | jq -r --arg path "$2" --argjson raw "$3" "$4" 2>/dev/null'
   if command -v python3 >/dev/null 2>&1 && [ -f "$GUARD_DEADLINE" ]; then
-    verdict=$(DHX_GUARD_LABEL=gh-issue-write python3 -B "$GUARD_DEADLINE" run -- \
+    verdict=$(DHX_GUARD_LABEL=gh-issue-write python3 -B "$GUARD_DEADLINE" run --bytes "$_gd_n" -- \
                 "$BASH" -c "set -o pipefail; $pipe" _ "$SHELL_COMMANDS_CLI" "$ISSUE_PATH_RE" "$raw" "$API_VERDICT_JQ" \
                 <<< "$CMD" 2>/dev/null); rc=$?
     case $rc in 0) ;; 98) verdict=clean ;; *) verdict=unsure ;; esac

@@ -24,6 +24,9 @@
 #   CPU (cutime / cstime) beside its own (a fake /proc);
 #   K — a supervisor killed before its verdict (SIGTERM or SIGKILL, CLI or supervise_fork) takes its
 #   whole watched group down;
+#   F — the size floor (2026-11-01): at a cut an input of INPUT_BYTES or more is input-caused whatever X
+#   says, the count arriving by argv or from the CLI's own stdin, and a large regular-file stdin reaches
+#   the child as that same descriptor, unread;
 #   L — the cut log (2026-10-30): a cut appends exactly one line with the ruled fields and no command
 #   text (CLI and supervise_fork), a finished run appends none, a symlinked directory, file or $HOME and
 #   a directory outside $HOME get nothing, an unwritable directory leaves the verdict and its timing
@@ -46,13 +49,16 @@
 #   group), S2 (no cutime / cstime), T5c (SIGCHLD inherited ignored), T5d (every exit status 0 under that
 #   ignore; T5e is a PIN, green there), T7 (the fork-spread loops read as a
 #   stall, rc 98), and L1 (the cut record carries no group).
+#   The lib before the size floor reds F1-F6, F8-F12, F14 (no `size`, no --bytes, a pipe-fed child), F15 (a
+#   reap that waits for a descendant out of the group) and L1 (no `bytes` in the record); F7 and F13 are
+#   green there.
 #
 # Backs: docs/decisions.md 2026-10-15 "Every Bash guard that runs the extractor fails closed on its own
 #   deadline" row; docs/decisions.md 2026-10-22 "guard_deadline's CLI resets SIGPIPE and SIGXFSZ before
 #   it execs the guarded command"; docs/decisions.md 2026-10-29 "the user-share veto gains a minor-fault
 #   escape"; docs/decisions.md 2026-10-30 "guard_deadline records every cut"; docs/decisions.md 2026-10-30
 #   "the CLI's cut log never names the guard's own group leader"; docs/decisions.md 2026-10-30 "the
-#   deadline counts the whole group's CPU"; HP-091.
+#   deadline counts the whole group's CPU"; docs/decisions.md 2026-11-01 "size floor"; HP-091.
 # Run:   bash tests/probes/probe-guard-deadline.sh
 #
 # SAFE_FOR_LIVE: yes   (spawns only node / sleep / bash children in their own process group, each
@@ -409,6 +415,102 @@ _kill_cell "K2 cli: a SIGKILLed supervisor leaves nothing of its watched group" 
 _kill_cell "K3 supervise_fork: a SIGTERMed supervisor leaves nothing of its watched group" TERM fork
 _kill_cell "K4 supervise_fork: a SIGKILLed supervisor leaves nothing of its watched group" KILL fork
 
+# ── F: the size floor ────────────────────────────────────────────────────
+_size() {  # label expected size procs-json
+  local got
+  got=$(python3 -B -I - "$LIB" "$3" "$4" <<'PY' 2>&1
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
+gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
+print(gd.classify(json.loads(sys.argv[3]), size=int(sys.argv[2]))[0])
+PY
+)
+  [[ "$got" == "$2" ]] && ok "$1" || fail "$1 — expected $2, got: $got"
+}
+_size "F1 floor: 524,288 bytes, a stall-shaped sample -> input (on the line)" input 524288 "$_q"
+_size "F2 floor: no live process at all -> input (the host decides how far a large input got)" input 40000000 '[]'
+_size "F3 floor: 524,287 bytes, a stall-shaped sample -> stall (just under the line)" stall 524287 "$_q"
+_fcli() {  # stdin-file(-) args… → RC, LINE
+  local in=$1; shift
+  : > "$TR"
+  [[ $in == - ]] && in=/dev/null
+  env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_GUARD_TRACE="$TR" \
+    timeout "$_T8" python3 -B "$LIB" run "$@" <"$in" >"$T/F.out" 2>/dev/null
+  RC=$?
+  LINE=$(tail -n 1 "$TR")
+}
+_fcli - --bytes 524287 -- sleep 30
+[[ $RC == 98 ]] && ok "F4 floor: a cut sleeper with --bytes 524287 stays a stall (rc 98)" \
+  || fail "F4 floor: a cut sleeper with --bytes 524287 stays a stall (rc 98) — rc $RC, trace $LINE"
+_fcli - --bytes 524288 -- sleep 30
+[[ $RC == 97 ]] && jq -e '.outcome == "input" and .bytes == 524288 and .x.run < 1.5' <<<"$LINE" >/dev/null 2>&1 \
+  && ok "F5 floor: a cut sleeper with --bytes 524288 is input-caused (rc 97) with X far under the line" \
+  || fail "F5 floor: a cut sleeper with --bytes 524288 is input-caused (rc 97) with X far under the line — rc $RC, trace $LINE"
+_fcli - --bytes 99999999 -- true
+[[ $RC == 0 ]] && ok "F6 floor: a run that finishes keeps its own status whatever --bytes says" \
+  || fail "F6 floor: a run that finishes keeps its own status whatever --bytes says — rc $RC"
+_fcli - --bytes 1x -- true; a=$RC
+_fcli - --bytes; b=$RC
+[[ $a == 2 && $b == 2 ]] && ok "F7 cli: a malformed --bytes is a usage error (rc 2), never a silent 0" \
+  || fail "F7 cli: a malformed --bytes is a usage error (rc 2), never a silent 0 — rc $a, $b"
+head -c 524288 /dev/zero | tr '\0' 'x' > "$T/F.in"
+_fcli "$T/F.in" -- sleep 30
+[[ $RC == 97 ]] && jq -e '.bytes == 524288' <<<"$LINE" >/dev/null 2>&1 \
+  && ok "F8 stdin: a regular file of 524,288 bytes reaches the floor with no --bytes" \
+  || fail "F8 stdin: a regular file of 524,288 bytes reaches the floor with no --bytes — rc $RC, trace $LINE"
+: > "$TR"
+env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_GUARD_TRACE="$TR" \
+  timeout "$_T8" python3 -B "$LIB" run -- sleep 30 < <(cat "$T/F.in") >/dev/null 2>&1
+RC=$?; LINE=$(tail -n 1 "$TR")
+[[ $RC == 97 ]] && jq -e '.bytes == 524288' <<<"$LINE" >/dev/null 2>&1 \
+  && ok "F9 stdin: the same bytes on a pipe reach the same floor" \
+  || fail "F9 stdin: the same bytes on a pipe reach the same floor — rc $RC, trace $LINE"
+# shellcheck disable=SC2016  # the inner bash expands these
+_fcli "$T/F.in" --bytes 524288 -- bash -c 'readlink /proc/self/fd/0; wc -c'
+read -r f_link < "$T/F.out"; f_count=$(tail -n 1 "$T/F.out")
+[[ $RC == 0 && $f_link == "$T/F.in" && $f_count == 524288 ]] \
+  && ok "F10 --bytes: stdin reaches the child as that same descriptor, whole, read by nobody else" \
+  || fail "F10 --bytes: stdin reaches the child as that same descriptor, whole, read by nobody else — rc $RC, link $f_link, count $f_count"
+_fork() {  # size → kind
+  env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 DHX_GUARD_DEADLINE_S=2.0,2.6 timeout "$_T8" python3 -B -I - "$LIB" "$1" 2>/dev/null <<'PY'
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
+gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
+print(gd.supervise_fork(lambda latch: time.sleep(30), size=int(sys.argv[2])).kind)
+PY
+}
+_fork 524288 > "$T/F.k1" & _fork 524287 > "$T/F.k2" & wait
+k1=$(<"$T/F.k1"); k2=$(<"$T/F.k2")
+[[ $k1 == input ]] && ok "F11 fork: supervise_fork(size=524288) reads a cut sleeper as input" \
+  || fail "F11 fork: supervise_fork(size=524288) reads a cut sleeper as input — got $k1"
+[[ $k2 == stall ]] && ok "F12 fork: supervise_fork(size=524287) reads it as a stall" \
+  || fail "F12 fork: supervise_fork(size=524287) reads it as a stall — got $k2"
+if grep -Eq 'environ[^#]*(BYTES|SIZE)' "$LIB"; then fail "F13 floor: the byte count never comes from the environment"
+else ok "F13 floor: the byte count never comes from the environment"; fi
+# Under --bytes the CLI never reads stdin, so one that stays open and silent cannot hold it back.
+exec 8< <(exec sleep 20)
+_f14=$!
+_f0=$EPOCHREALTIME
+_fcli /dev/fd/8 --bytes 524288 -- sleep 30
+_fe=$(python3 -B -I -c "print(round($EPOCHREALTIME - $_f0, 3))")
+exec 8<&-
+kill -KILL "$_f14" 2>/dev/null
+awk -v e="$_fe" -v b="$(probe_scaled_dec 3.0)" 'BEGIN { exit !(e < b) }' && [[ $RC == 97 ]] \
+  && ok "F14 --bytes: a stdin that stays open and silent does not hold the CLI ($_fe s, rc $RC)" \
+  || fail "F14 --bytes: a stdin that stays open and silent does not hold the CLI — $_fe s, rc $RC"
+# A descendant that left the group survives the kill; the verdict does not wait for it. The cut is at 2.0 s
+# and the verdict limit here 3.5 s, so a reap that waits for it runs to 3.35 s.
+: > "$T/F.pid"
+_f0=$EPOCHREALTIME
+env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 DHX_GUARD_DEADLINE_S=2.0,3.5 F_PID="$T/F.pid" \
+  timeout "$_T8" python3 -B "$LIB" run -- bash -c 'setsid sleep 20 </dev/null >/dev/null 2>&1 & echo $! > "$F_PID"; sleep 30' </dev/null >/dev/null 2>&1
+RC=$?
+_fe=$(python3 -B -I -c "print(round($EPOCHREALTIME - $_f0, 3))")
+read -r _fp < "$T/F.pid" && kill -KILL "$_fp" 2>/dev/null
+awk -v e="$_fe" -v b="$(probe_scaled_dec 3.0)" 'BEGIN { exit !(e < b) }' && [[ $RC == 98 ]] \
+  && ok "F15 reap: a descendant that left the group does not hold the verdict ($_fe s, rc $RC)" \
+  || fail "F15 reap: a descendant that left the group does not hold the verdict — $_fe s, rc $RC"
+
 # ── L: the cut log ────────────────────────────────────────────────────────
 # Each cell runs one command under the CLI with HOME (and XDG_STATE_HOME, or none) of its own; the
 # cells run in parallel, a sleeper's cut costs 2.0 s of wall and no CPU.
@@ -490,7 +592,7 @@ sleep 0.5
 read -r rc1 el1 < "$T/L.L1"
 f=$(_lfile "$L/h1")
 if [[ $rc1 == 98 && $(_lines "$f") == 1 ]] \
-   && jq -e '(keys == ["cut","group","guard","load1","outcome","ts","wall","x"]) and .outcome == "stall" and .cut == 2
+   && jq -e '(keys == ["bytes","cut","group","guard","load1","outcome","ts","wall","x"]) and .outcome == "stall" and .cut == 2
              and (.x | keys == ["comm","majflt","minflt","run","stime","utime","wait"]) and .x.comm == "sleep"
              and (.group | keys == ["cpu","procs","stime","utime"])' "$f" >/dev/null 2>&1 \
    && [[ $(stat -c %a "$f") == 600 ]] && ! grep -q "$SECRET" "$f"; then

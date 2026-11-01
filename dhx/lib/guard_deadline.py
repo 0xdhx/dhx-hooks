@@ -68,6 +68,19 @@ whose working set the host keeps reclaiming refaults from the swap cache as MINO
 3.5 s window, 256 MB looped in a 64 MB cgroup), so one that also reached X >= 1.5 s would read as
 input (2026-10-29 ruling).
 
+SIZE FLOOR (2026-10-29 ruling, landed 2026-11-01). At a cut, an input of INPUT_BYTES or more is
+input-caused whatever X says. On a large input the host decides how far the analysis got, so X says
+nothing about it: the git guard read `stall` on `git reset --hard` from 4 MB at load ~90. One unit
+everywhere: stdin bytes as received. The CLI measures its own stdin; a guard whose supervisor does not
+see the hook's stdin passes the count by argv (`run --bytes N --`, `supervise_fork(fn, size=N)`), never
+by environment, which a settings `env` entry could plant. A run that finishes is unaffected. Accepted
+cost: a large benign command a genuine host stall cuts is refused (0 calls over 127 KB in 60 days).
+
+STDIN UNDER --bytes. The CLI leaves stdin alone and the child inherits it, so this process starts at
+once whatever the input's size and the one full read happens in the window: a guard's size lane reads
+only as far as the floor and hands over the rest. Reading it here first put the supervisor's start past
+the cut at 40 MB pinned (a 0.014 s window, 2026-11-01).
+
 SUBREAPER. The supervisor marks itself PR_SET_CHILD_SUBREAPER before it starts the child, so a
 grandchild orphaned by the kill (node under the git guard's bash) is reparented here and reaped,
 never left to init mid-verdict. A descendant that leaves the process group (setsid) escapes the
@@ -81,8 +94,11 @@ supervisor's death, SIGKILL included, takes the group with it. For the CLI the l
 of this process that runs argv as its child and exits with argv's status: an exec'd guard could not
 carry the handler.
 
-BOUNDED. No wait is unbounded: after the kill, reaping stops at the verdict cutoff less a margin
-and any straggler is abandoned (it is reparented to init when this process exits).
+BOUNDED. No wait is unbounded: after the kill, reaping stops at the verdict cutoff less a margin, and
+REAP_GRACE_S after the watched child itself is reaped, and any straggler is abandoned (it is reparented
+to init when this process exits). The grace is for a descendant that left the group (coreutils `timeout`
+takes its own): it survives the kill, and waiting for it spent the whole verdict budget on nothing
+(gh-issue-write, 2026-11-01).
 
 CUT LOG. Every cut (input or stall, never a finished run) appends one JSON line to
 ${XDG_STATE_HOME:-$HOME/.local/state}/dhx/guard-deadline-cuts.jsonl: the time, the guard, the outcome,
@@ -106,11 +122,11 @@ the record names the leader, the only process the stop found, never null. superv
 the watched work and stays in the pick.
 
 Two entry points:
-  supervise_fork(fn)   (Python, the scope analyzer) fork; the child runs fn(latch) in its own
+  supervise_fork(fn, size=N)   (Python, the scope analyzer) fork; the child runs fn(latch) in its own
                        group. latch(text) relays a deny reason to the parent the moment it is
                        found (one newline-terminated record, flushed, on a private pipe); the
                        parent keeps every complete record it reads, whatever the outcome.
-  CLI `run -- argv…`   (bash guards) exec argv as the watched child, stdin / stdout / stderr
+  CLI `run [--bytes N] -- argv…`   (bash guards) exec argv as the watched child, stdin / stdout / stderr
                        passed through. Exit status: the child's own when it finished; RC_INPUT
                        (97) on an input-caused overrun; RC_STALL (98) on a host stall.
 
@@ -146,7 +162,9 @@ X_MIN_S = 1.5
 USER_MIN = 0.8
 GROUP_USER_MIN = 0.3
 MINFLT_MIN = 50_000
+INPUT_BYTES = 512 * 1024  # the wrappers' size lanes spell this as 524288; a probe cell pins the match
 REAP_MARGIN_S = 0.15
+REAP_GRACE_S = 0.05
 CUTLOG_NAME = "guard-deadline-cuts.jsonl"
 CUTLOG_MAX = 1 << 20
 RC_INPUT = 97
@@ -240,16 +258,19 @@ def _restore_chld(prev):
             pass
 
 
-def classify(procs, exclude=None, group=None):
+def classify(procs, exclude=None, group=None, size=0):
     """The ruled rule, pure. procs: per-process samples {pid, run, utime, stime, minflt, …} of the live
     group. exclude: a pid out of the pick (the CLI's own leader) while any other live process remains.
     group: the whole watched group's CPU {cpu, utime, stime} (GROUP CPU), or None for the per-process
-    rule alone. → (kind, culprit): "input" iff the process with the most on-CPU time ran >= X_MIN_S and
-    either spent >= USER_MIN of its CPU in user mode or took >= MINFLT_MIN minor faults, or the group's
-    CPU reached X_MIN_S with >= GROUP_USER_MIN of it in user mode; else "stall". culprit is the busiest
-    process's sample, or None. A sample without minflt counts 0."""
+    rule alone. size: the input's bytes (SIZE FLOOR). → (kind, culprit): "input" iff size >= INPUT_BYTES,
+    or the process with the most on-CPU time ran >= X_MIN_S and either spent >= USER_MIN of its CPU in
+    user mode or took >= MINFLT_MIN minor faults, or the group's CPU reached X_MIN_S with
+    >= GROUP_USER_MIN of it in user mode; else "stall". culprit is the busiest process's sample, or None.
+    A sample without minflt counts 0."""
     pool = [p for p in procs if p.get("pid") != exclude] if exclude is not None else procs
     culprit = max(pool or procs, key=lambda p: p["run"], default=None)
+    if size >= INPUT_BYTES:
+        return "input", culprit
     if culprit is not None and culprit["run"] >= X_MIN_S:
         if culprit.get("minflt", 0) >= MINFLT_MIN:
             return "input", culprit
@@ -343,7 +364,8 @@ def _pct(xs, q):
 
 
 def _reap(child, until):
-    """Reap the child and any orphan reparented here, never past `until`. → child's status or None."""
+    """Reap the child and any orphan reparented here, never past `until` and at most REAP_GRACE_S past
+    the child itself. → child's status or None."""
     status = None
     while True:
         try:
@@ -352,6 +374,7 @@ def _reap(child, until):
             return status
         if pid == child:
             status = st
+            until = min(until, time.time() + REAP_GRACE_S)
         if pid == 0:
             if time.time() >= until:
                 return status
@@ -473,11 +496,12 @@ class Outcome:
         self.out, self.err, self.wall, self.cpu, self.x = out, err, wall, cpu, x
 
 
-def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=None):
+def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=None, size=0):
     """Drain fds (and feed the child's stdin) until the child exits or the analysis cutoff,
     then classify. feed: (fd, bytes) written without blocking, closed when done. ru0 / psi0: this
     process's reaped-children CPU and the pressure totals when the child started. leader: the CLI's
-    own group leader, kept out of the culprit pick (CUT LOG). → Outcome."""
+    own group leader, kept out of the culprit pick (CUT LOG). size: the input's bytes (SIZE FLOOR).
+    → Outcome."""
     analysis_at, verdict_at = cutoffs()
     cut_s = _spans()[0]  # the analysis cutoff in force, for the cut log
     bufs = {fd: bytearray() for fd in fds.values()}
@@ -559,7 +583,7 @@ def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=
         group = {"cpu": cpu,
                  "utime": sum(p["utime"] for p in procs) + kids["utime"],
                  "stime": sum(p["stime"] for p in procs) + kids["stime"]}
-        kind, culprit = classify(procs, exclude=leader, group=group)
+        kind, culprit = classify(procs, exclude=leader, group=group, size=size)
         if culprit:
             x = culprit["run"]
         extra = {"x": None if culprit is None else {
@@ -576,7 +600,7 @@ def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=
         except OSError:
             pass
         # The verdict is fixed; a forked child writes the record, so the verdict never waits on it.
-        _cutlog({"guard": label, "outcome": kind, "wall": round(wall, 3), "cut": round(cut_s, 3),
+        _cutlog({"guard": label, "outcome": kind, "wall": round(wall, 3), "cut": round(cut_s, 3), "bytes": size,
                  "group": {"cpu": round(cpu, 3), "utime": round(group["utime"], 3), "stime": round(group["stime"], 3),
                            "procs": len(procs)}}, culprit)
         status = _reap(pid, verdict_at - REAP_MARGIN_S)
@@ -603,7 +627,7 @@ def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=
     if kind == "done" and status is not None:
         code = os.waitstatus_to_exitcode(status)
     _trace({"guard": label, "outcome": kind, "status": code, "wall": round(wall, 3),
-            "cpu": round(cpu, 3), **extra})
+            "cpu": round(cpu, 3), "bytes": size, **extra})
     return Outcome(kind, code, (), bytes(bufs.get(fds.get("out"), b"")), bytes(bufs.get(fds.get("err"), b"")),
                    wall, cpu, x), bytes(bufs.get(fds.get("latch"), b""))
 
@@ -617,8 +641,9 @@ def _records(raw):
     return out
 
 
-def supervise_fork(fn, label="scope"):
-    """Run fn(latch) in a forked child of its own group. → Outcome; .records are the latched texts.
+def supervise_fork(fn, label="scope", size=0):
+    """Run fn(latch) in a forked child of its own group. size: the input's bytes, when the caller knows
+    them (SIZE FLOOR). → Outcome; .records are the latched texts.
     Caller contract: this process must not reap children itself while it runs — no SIGCHLD handler that
     waits, no SA_NOCLDWAIT, no waitpid(-1) in another thread. A child reaped that way takes its CPU out of
     GROUP CPU and its exit status with it (_watch reads ECHILD as status 0). The scope guard, the only
@@ -650,20 +675,42 @@ def supervise_fork(fn, label="scope"):
         os.setpgid(pid, pid)
     except OSError:
         pass
-    oc, raw = _watch(pid, {"latch": r}, start, label, ru0=ru0, psi0=psi0)
+    oc, raw = _watch(pid, {"latch": r}, start, label, ru0=ru0, psi0=psi0, size=size)
     _restore_chld(prev_chld)
     oc.records = _records(raw)
     return oc
 
 
+def _args(argv):
+    """(size or None, argv of the command) from `run [--bytes N] -- <argv…>`, or None."""
+    size = None
+    if argv[:1] != ["run"]:
+        return None
+    rest = argv[1:]
+    if rest[:1] == ["--bytes"]:
+        if len(rest) < 2 or not rest[1].isascii() or not rest[1].isdigit():
+            return None
+        size, rest = int(rest[1]), rest[2:]
+    if rest[:1] != ["--"] or len(rest) < 2:
+        return None
+    return size, rest[1:]
+
+
 def main(argv):
-    if len(argv) < 3 or argv[0] != "run" or argv[1] != "--":
-        print("usage: guard_deadline.py run -- <argv…>", file=sys.stderr)
+    parsed = _args(argv)
+    if parsed is None:
+        print("usage: guard_deadline.py run [--bytes N] -- <argv…>", file=sys.stderr)
         return 2
-    label = re.sub(r"[^a-z-]", "", os.environ.get("DHX_GUARD_LABEL", "") or os.path.basename(argv[2]))[:32]
+    size, argv = parsed
+    label = re.sub(r"[^a-z-]", "", os.environ.get("DHX_GUARD_LABEL", "") or os.path.basename(argv[0]))[:32]
     _subreaper()
-    data = sys.stdin.buffer.read()
-    ir, iw = os.pipe()
+    if size is None:
+        data = sys.stdin.buffer.read()
+        size = len(data)
+        ir, iw = os.pipe()
+    else:  # STDIN UNDER --bytes
+        data = None
+        ir, iw = 0, None
     orr, ow = os.pipe()
     er, ew = os.pipe()
     ru0, psi0 = _reaped_cpu(), _psi()
@@ -677,10 +724,13 @@ def main(argv):
         try:
             os.setpgid(0, 0)
             _bind_to_parent(parent)
-            os.dup2(ir, 0)
+            if iw is not None:
+                os.dup2(ir, 0)
+                os.close(ir)
+                os.close(iw)
             os.dup2(ow, 1)
             os.dup2(ew, 2)
-            for fd in (ir, iw, orr, ow, er, ew):
+            for fd in (orr, ow, er, ew):
                 os.close(fd)
             os.environ["DHX_GUARD_SUPERVISED"] = "1"
             run = os.fork()
@@ -692,7 +742,7 @@ def main(argv):
                     # leaves no CPU to count (GROUP CPU), and an ignore the parent had survives exec.
                     for sig in (signal.SIGTERM, signal.SIGPIPE, signal.SIGXFSZ, signal.SIGCHLD):
                         signal.signal(sig, signal.SIG_DFL)
-                    os.execvp(argv[2], argv[2:])
+                    os.execvp(argv[0], argv)
                 except BaseException:  # noqa: BLE001
                     os._exit(127)
             for fd in (0, 1, 2):
@@ -707,15 +757,15 @@ def main(argv):
             os._exit(code if code >= 0 else 128 - code)
         except BaseException:  # noqa: BLE001
             os._exit(127)
-    for fd in (ir, ow, ew):
+    for fd in (ow, ew) if iw is None else (ir, ow, ew):
         os.close(fd)
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
     try:
         os.setpgid(pid, pid)
     except OSError:
         pass
-    oc, _ = _watch(pid, {"out": orr, "err": er}, start, label, feed=(iw, data), ru0=ru0, psi0=psi0,
-                   leader=pid)
+    oc, _ = _watch(pid, {"out": orr, "err": er}, start, label, feed=None if iw is None else (iw, data),
+                   ru0=ru0, psi0=psi0, leader=pid, size=size)
     sys.stdout.buffer.write(oc.out)
     sys.stdout.buffer.flush()
     sys.stderr.buffer.write(oc.err)
