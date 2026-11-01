@@ -90,6 +90,9 @@ mkdir -p "$R/dhx" "$R/config" "$R/scripts/lib" "$R/scripts/hooks" "$R/dhx-plugin
 echo '{}' > "$H/.claude/settings.json" || { echo "FAIL fixture setup: settings"; exit 1; }
 export HOME="$H" CLAUDE_CONFIG_DIR="$H/.claude" DHX_GUARDS_HOME="$S" DHX_DEPLOY_PROBE_JOBS=9
 # The worker: started detached by the deployer (as systemd does live), its tier stubbed by a verdict file.
+# An inherited worker seam would point the worker under test at someone else's state (2026-11-01: run inside
+# a worker started with DHX_WORKER_ENVIRON, [V3] and [V7] read that file instead of the fixture).
+unset DHX_WORKER_ENVIRON DHX_WORKER_JOBS DHX_WORKER_ENV_RETRIES DHX_WORKER_BACKOFF_S
 export DHX_WORKER_NO_SYSTEMD=1 DHX_WORKER_STATE="$T/wstate" TIERV="$T/tier.verdict"
 export DHX_WORKER_TIER_CMD='v=$(cat "$TIERV.$2" 2>/dev/null || cat "$TIERV" 2>/dev/null || echo green)
 case "$v" in green) k=pass ;; env) k=timeout ;; *) k=assertion ;; esac
