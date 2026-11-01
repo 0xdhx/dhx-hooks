@@ -53,6 +53,8 @@ set -euo pipefail
 #   - No hook present                           -> create the symlink.
 #   - A foreign hook is present                 -> refuse + guidance, exit 1.
 #   - Stale symlink into a removed worktree     -> self-heal (remove, reinstall).
+#   - hooks' gate loader at pre-commit / pre-merge-commit -> left alone, return 0
+#                                                  (install_dispatcher_hook below).
 #
 # Worktree-safe: an ABSOLUTE symlink target ($GIT_TOPLEVEL/scripts/hooks/pre-commit)
 # fires for the primary checkout AND every linked worktree. The install TARGET is the
@@ -316,6 +318,24 @@ install_hook() {
   return 0
 }
 
+# ── The gate loader (2026-10-31): the one regular file accepted at the dispatcher's two names ─
+# ~/repos/hooks installs ~/repos/hooks/scripts/hooks/gate-loader.sh as a COPIED file at pre-commit
+# and pre-merge-commit (it runs the dispatcher from a `git archive HEAD` snapshot; a link would read
+# the shared working tree). Recognised only there, and only as a non-symlink, regular, executable file
+# whose line 2 is the loader's exact header — then left alone and RETURNed past (D-11), so the wiring
+# below still runs. Anything else at those names is still install_hook's refuse-to-clobber.
+GATE_LOADER_LINE2='# scripts/hooks/gate-loader.sh — the installed pre-commit and pre-merge-commit hook of this repo.'
+install_dispatcher_hook() {
+  local name="$1" target="$HOOKS_DIR/$1"
+  if [ ! -L "$target" ] && [ -f "$target" ] && [ -x "$target" ] \
+     && [ "$(sed -n '2{p;q}' "$target" 2>/dev/null)" = "$GATE_LOADER_LINE2" ]; then
+    echo "install-hooks: $target is the gate loader (a copied file) — left alone;"
+    echo "  \`scripts/install-gate-loader.sh check\` reports whether it is current."
+    return 0
+  fi
+  install_hook "$name" "$2"
+}
+
 # Absolute paths are worktree-safe — a relative symlink would break from the
 # deeper .git/worktrees/<name>/hooks/ directory.
 DISPATCHER_ABS="$GIT_TOPLEVEL/scripts/hooks/pre-commit"
@@ -325,8 +345,8 @@ REFTXN_ABS="$GIT_TOPLEVEL/scripts/hooks/reference-transaction"
 # below are ALWAYS reached, even when pre-commit is already installed. pre-merge-commit
 # reuses the pre-commit dispatcher (same target) so a conflict-free merge commit runs
 # the same pre-commit.d/ gates — closing the clean-merge coverage hole.
-install_hook "pre-commit" "$DISPATCHER_ABS"
-install_hook "pre-merge-commit" "$DISPATCHER_ABS"
+install_dispatcher_hook "pre-commit" "$DISPATCHER_ABS"
+install_dispatcher_hook "pre-merge-commit" "$DISPATCHER_ABS"
 
 # ── Generic self-contained hook sweep (2026-07-23 fleet re-vendor arc) ────────
 # Wire EVERY additional self-contained hook the repo tracks directly under
