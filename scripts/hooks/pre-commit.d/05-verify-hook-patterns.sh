@@ -30,5 +30,12 @@
 
 set -uo pipefail
 
-REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
-exec bash "$REPO/scripts/verify-hook-patterns.sh"
+# WHICH verifier (2026-10-31, commit-tier arc step 1): the one beside this file, never the working tree's. The
+# installed hook (scripts/hooks/gate-loader.sh) runs the dispatcher from a snapshot of the commit's base, and the
+# dispatcher loads this leaf from beside itself, so the sibling here is the base commit's verifier. Before
+# 2026-10-31 this read "$(git rev-parse --show-toplevel)/scripts/verify-hook-patterns.sh", the shared working
+# tree, so another session's half-saved verifier judged every commit. The verifier still works from the
+# repository the commit is in (cwd), so docs, probes and the index it reads are unchanged.
+git rev-parse --show-toplevel >/dev/null 2>&1 || exit 0
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+exec bash "$(dirname "$SELF")/../../verify-hook-patterns.sh"
