@@ -561,6 +561,10 @@ mkdir -p "$T/sysbin" && printf '#!/usr/bin/env bash\nexit 0\n' > "$T/sysbin/syst
 PATH="$T/sysbin:$PATH" XDG_CONFIG_HOME="$T/xdg" D install-worker --repo "$R" >"$T/v8.out" 2>&1; rc=$?
 ck 0 "$rc" "[V8] install-worker exits 0 (systemctl stubbed)"
 ck "PATH=$T/sysbin:$PATH" "$(sed -n '/^PATH=/p' "$T/xdg/dhx-guards/worker-environ" 2>/dev/null)" "[V9] install-worker records the installing session's PATH in worker-environ"
+export DHX_WORKER_TIER_CMD='exit 127'
+guard_sh v16; g commit -q -am v16-noverdict; NV_SHA=$(main_sha)
+D record --repo "$R" >/dev/null 2>&1; wait_for 60 has_verdict "$NV_SHA" blocked; wait_for 30 idle
+ck "runner-error:1" "$(verdict "$NV_SHA" kinds)" "[V10] a tier that leaves no verdict blocks as one runner-error, named in kinds"
 export DHX_WORKER_TIER_CMD="$OLD_TIER"; echo '{}' > "$H/.claude/settings.json"; rm -f "$H/.config/dhx-guards/worker-environ"
 D install-trigger --repo "$R" >/dev/null 2>&1
 

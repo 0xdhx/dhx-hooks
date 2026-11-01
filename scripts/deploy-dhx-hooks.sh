@@ -547,7 +547,7 @@ attempt() {
   fi
   kill "$hb" 2>/dev/null; wait "$hb" 2>/dev/null
   v=$(cat "$dir/verdict" 2>/dev/null || true)
-  case "$v" in green|env|blocked) ;; *) v=blocked; printf 'runner-error\t(no verdict: rc %s)\t%s\n' "$rc" "$rc" >> "$dir/results.tsv" ;; esac
+  case "$v" in green|env|blocked) ;; *) v=blocked; printf '(tier: no verdict)\trunner-error\t%s\n' "$rc" >> "$dir/results.tsv" ;; esac
   kinds=$(awk -F'\t' '$2 != "pass" && $2 != "skip" { print $2 }' "$dir/results.tsv" 2>/dev/null | sort | uniq -c | awk '{ printf "%s%s:%s", (NR>1?",":""), $2, $1 }')
   reds=$(awk -F'\t' '$2 != "pass" && $2 != "skip" { printf "%s%s", (n++?" ":""), $1 }' "$dir/results.tsv" 2>/dev/null)
   st=$v
