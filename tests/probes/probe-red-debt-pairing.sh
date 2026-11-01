@@ -36,6 +36,9 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# 2026-10-31: 8d runs a flagged commit's staged probes through scripts/sealed-run.sh, which swaps in a view
+# of the delivery folder when it exists; point it at a path that does not, so no cell reads the live one.
+DHX_GUARDS_HOME="${TMPDIR:-/tmp}/probe-rdp-no-delivery-folder-$$-$RANDOM"; export DHX_GUARDS_HOME   # never created
 PASS=0
 FAIL=0
 TMPS=()
@@ -62,6 +65,7 @@ sandbox() {
   cp "$REPO/scripts/verify-hook-patterns.sh" "$t/scripts/"
   bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$t"   # the gate's staged-lint detectors (#5, #5b); it fails CLOSED without them
   cp "$REPO/scripts/run-probes.sh" "$t/scripts/"
+  cp "$REPO/scripts/sealed-run.sh" "$t/scripts/"   # 8d's sealed run of the staged probes (2026-10-31)
   cp "$REPO/scripts/verify-multi-cc-results.sh" "$t/scripts/"
   cp "$REPO/scripts/hooks/commit-msg" "$t/scripts/hooks/"
   chmod +x "$t/scripts/verify-hook-patterns.sh" "$t/scripts/verify-multi-cc-results.sh" \

@@ -1041,7 +1041,7 @@ function gsdIntegrityToken(state) {
 
 // Hook delivery token (2026-10-09). Producer: dhx-health-check.sh via scripts/lib/dhx-delivery.sh
 // dd_health, health.json `hooks_delivery` (machine-wide): ok | MISSING | LINKS:<n> | SOURCE | FAILED |
-// PINNED | DRIFT | LIB_MISSING (SOURCE: settings loads the plugin manifest from somewhere other than
+// RED | STALLED | PINNED | BEHIND | DRIFT (pre-2026-10-31) | LIB_MISSING (SOURCE: settings loads the plugin manifest from somewhere other than
 // the deployed copy, 2026-10-12). Are the hooks every session runs the deployed copy of main
 // (scripts/deploy-dhx-hooks.sh)? A failed or skipped deploy otherwise leaves an older guard live
 // in silence. Its OWN token for the gsd_integrity reason: the tier tail's `— /dhx:sym repair`
@@ -1054,7 +1054,10 @@ function hooksDeliveryToken(state) {
   if (typeof state === 'string') {
     const m = /^LINKS:(\d{1,4})$/.exec(state);
     if (m) return red(`links:${m[1]}`);
-    const WORD = { MISSING: 'missing', SOURCE: 'source', FAILED: 'failed', PINNED: 'pinned', DRIFT: 'behind-main' };
+    // RED / STALLED / BEHIND: validated activation (2026-10-31, ruling F7) — silent while validation makes
+    // progress; DRIFT is the pre-2026-10-31 producer's word for the same lag, kept for old health files.
+    const WORD = { MISSING: 'missing', SOURCE: 'source', FAILED: 'failed', PINNED: 'pinned', DRIFT: 'behind-main',
+                   RED: 'red', STALLED: 'stalled', BEHIND: 'behind-main' };
     if (WORD[state]) return red(WORD[state]);
   }
   return red('?');

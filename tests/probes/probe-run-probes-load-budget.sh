@@ -9,9 +9,9 @@
 #
 # INVARIANT: scripts/run-probes.sh extends a probe's budget past its declared
 # deadline D only while the box is oversubscribed, and never past BUDGET_CAP x D:
-#   - idle (L <= cores): f = 1, the probe dies at D, and the [BUDGET] / [TIMED OUT]
+#   - idle (L <= cores / 2, the load line since 2026-10-31): f = 1, the probe dies at D, and the [BUDGET] / [TIMED OUT]
 #     lines are byte-for-byte the pre-2026-10-11 shapes (no "effective" anywhere);
-#   - L = max(load1, running count), sampled AT THE DEADLINE: f = L / cores, and
+#   - L = max(load1, running count), sampled AT THE DEADLINE: f = L / (cores / 2), and
 #     the effective budget E = ceil(D * f), so a probe slower than D but faster
 #     than E passes;
 #   - it re-samples at E and extends again if load rose meanwhile (monotone);
@@ -19,7 +19,11 @@
 #   - every extension prints declared, effective and the load figures that
 #     produced it, as a percentage of the DECLARED budget;
 #   - a probe that finishes before D never samples and prints nothing new;
-#   - an unreadable load source reads as idle (fails toward the declared budget).
+#   - an unreadable load source reads as idle (fails toward the declared budget);
+#   - the line is HALF the cores (2026-10-31, operator ruling F6): load 6 on 8 cores
+#     extends (case H), which the pre-2026-10-31 rule (line = cores) did not;
+#   - each probe starts with DHX_PROBE_LOAD_FACTOR = f sampled at its launch (case I),
+#     the reading AC-2's in-probe timing cells scale by.
 #
 # Backs: docs/decisions.md 2026-10-11 "run-probes.sh load-aware deadline extension"
 #        reports/2026-10-10-probe-tier-load-census/runner-design.md
@@ -64,7 +68,7 @@ trap 'rm -rf "$ROOT"' EXIT
 
 # start_case <name> <loadavg-line|ABSENT> <tagline> <body>
 # Builds $ROOT/<name>/ as a REPO-shaped tree and starts the runner on it in the
-# background with 4 injected cores. Writes out, rc and elapsed beside it.
+# background with 8 injected cores (load line 4). Writes out, rc and elapsed beside it.
 start_case() {
   local name="$1" load="$2" tagline="$3" body="$4" t="$ROOT/$1"
   mkdir -p "$t/scripts" "$t/tests/probes"
@@ -81,16 +85,16 @@ start_case() {
   } > "$t/tests/probes/probe-fixture-$name.sh"
   (
     s=$(date +%s)
-    RUN_PROBES_LOADAVG_FILE="$t/loadavg" RUN_PROBES_NPROC=4 \
+    RUN_PROBES_LOADAVG_FILE="$t/loadavg" RUN_PROBES_NPROC=8 \
       bash "$t/scripts/run-probes.sh" > "$t/out" 2>&1
     echo $? > "$t/rc"
     echo $(( $(date +%s) - s )) > "$t/elapsed"
   ) &
 }
 
-# A — idle: load 1 on 4 cores. D=4, body sleeps 6 -> killed at D, legacy lines.
+# A — idle: load 1 on 8 cores (line 4). D=4, body sleeps 6 -> killed at D, legacy lines.
 start_case idle   '1.00 1.00 1.00 1/500 9'   '# SUITE_TIMEOUT: 4' 'sleep 6'
-# B — the mutation twin of A: load1 10 on 4 cores, f=2.50, E=10 -> the same body passes.
+# B — the mutation twin of A: load1 10 on 8 cores, f=10/4=2.50, E=10 -> the same body passes.
 start_case scale  '10.00 1.00 1.00 2/500 9'  '# SUITE_TIMEOUT: 4' 'sleep 6'
 # C — the running count dominates load1 (lag cover): running 12 -> f=3.00, E=6.
 start_case running '1.00 1.00 1.00 12/500 9' '# SUITE_TIMEOUT: 2' 'sleep 3'
@@ -105,6 +109,11 @@ start_case resample '6.00 1.00 1.00 1/500 9' '# SUITE_TIMEOUT: 4' \
 start_case fast   '400.00 1.00 1.00 3/500 9' '' 'exit 0'
 # G — unreadable load source: reads as idle, D=2, killed at D with legacy lines.
 start_case absent ABSENT                     '# SUITE_TIMEOUT: 2' 'sleep 6'
+# H — below the cores: load 6 on 8 cores. The old line (cores) gave f=1 and killed this
+#     at D=4; the half-core line gives f=1.50, E=6, and the 5s body passes.
+start_case subline '6.00 1.00 1.00 1/500 9'  '# SUITE_TIMEOUT: 4' 'sleep 5'
+# I — the launch-time factor reaches the probe: load1 12 on 8 cores -> f=3.00.
+start_case factor '12.00 1.00 1.00 1/500 9'  '' 'echo "LF=${DHX_PROBE_LOAD_FACTOR:-unset}"'
 wait
 
 out()  { cat "$ROOT/$1/out" 2>/dev/null; }
@@ -124,17 +133,17 @@ assert "A idle: runner exits non-zero" "$([[ "$(rc idle)" != 0 ]] && echo true |
 # B — scale-up; the pair with A proves the load figure is causal.
 assert "B scale: same body as A now passes (1 passed, 0 failed)" "$(has scale 'Probes: 1 passed, 0 failed')"
 assert "B scale: no [TIMED OUT]" "$(hasnt scale 'TIMED OUT')"
-assert "B scale: [BUDGET] shows declared 4s, effective 10s, f=2.50 from load1 10.00, cores 4" \
-  "$(has scale '^\[BUDGET\] probe-fixture-scale\.sh — [67]s of 4s declared, 10s effective \(f=2\.50 from load1 10\.00, running 2, 4 cores; cap 4x\) \(1[5-7][0-9]%\)$')"
+assert "B scale: [BUDGET] shows declared 4s, effective 10s, f=2.50 from load1 10.00, cores 8 (line 4)" \
+  "$(has scale '^\[BUDGET\] probe-fixture-scale\.sh — [67]s of 4s declared, 10s effective \(f=2\.50 from load1 10\.00, running 2, 8 cores \(line 4\); cap 4x\) \(1[5-7][0-9]%\)$')"
 
 # C — the running count stands in for a lagging load1.
 assert "C running: f taken from the running count (f=3.00, effective 6s) and the probe passes" \
-  "$(has running '^\[BUDGET\] probe-fixture-running\.sh — [34]s of 2s declared, 6s effective \(f=3\.00 from load1 1\.00, running 12, 4 cores; cap 4x\)')"
+  "$(has running '^\[BUDGET\] probe-fixture-running\.sh — [34]s of 2s declared, 6s effective \(f=3\.00 from load1 1\.00, running 12, 8 cores \(line 4\); cap 4x\)')"
 assert "C running: 1 passed, 0 failed" "$(has running 'Probes: 1 passed, 0 failed')"
 
 # D — the cap.
 assert "D cap: f clamps to 4.00 and the probe dies at 4 x D = 8s" \
-  "$(has cap '^\[TIMED OUT\] probe-fixture-cap\.sh — exceeded 8s effective \(2s declared, load-extended: f=4\.00 from load1 400\.00, running 3, 4 cores; cap 4x\)$')"
+  "$(has cap '^\[TIMED OUT\] probe-fixture-cap\.sh — exceeded 8s effective \(2s declared, load-extended: f=4\.00 from load1 400\.00, running 3, 8 cores \(line 4\); cap 4x\)$')"
 assert "D cap: died within the cap (8-12s, body wanted 30s); % is of the DECLARED budget" \
   "$(has cap '^\[BUDGET\] probe-fixture-cap\.sh — ([89]|1[0-2])s of 2s declared, 8s effective .* \(([4-6][0-9]{2})%\)$')"
 
@@ -152,8 +161,16 @@ assert "G absent: unreadable load source = idle: legacy [TIMED OUT] at 2s" \
   "$(has absent '^\[TIMED OUT\] probe-fixture-absent\.sh — exceeded 2s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
 assert "G absent: no 'effective' anywhere" "$(hasnt absent 'effective')"
 
+# H — the half-core line.
+assert "H subline: load 6 on 8 cores extends (f=1.50, effective 6s) and the 5s body passes" \
+  "$(has subline '^\[BUDGET\] probe-fixture-subline\.sh — [56]s of 4s declared, 6s effective \(f=1\.50 from load1 6\.00, running 1, 8 cores \(line 4\); cap 4x\)')"
+assert "H subline: 1 passed, 0 failed" "$(has subline 'Probes: 1 passed, 0 failed')"
+
+# I — the probe sees the runner's reading.
+assert "I factor: DHX_PROBE_LOAD_FACTOR=3.00 reaches the probe (load1 12, line 4)" "$(has factor '^LF=3\.00$')"
+
 if [[ "$FAIL" -ne 0 ]]; then
-  for c in idle scale running cap resample fast absent; do
+  for c in idle scale running cap resample fast absent subline factor; do
     echo "--- case $c (rc=$(rc "$c"), run $(secs "$c")s):"
     grep -E '^\[(BUDGET|TIMED OUT)\]|^Probes:' <<<"$(out "$c")" | sed 's/^/     /'
   done

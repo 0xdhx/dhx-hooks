@@ -47,6 +47,9 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# The sealed runner swaps in a pinned view of the delivery folder when it exists; point it at a path that
+# does not, so no cell reads the live ~/.local/share/dhx-guards.
+DHX_GUARDS_HOME="${TMPDIR:-/tmp}/probe-rca-no-delivery-folder-$$-$RANDOM"; export DHX_GUARDS_HOME   # never created
 PASS=0
 FAIL=0
 TMPS=()
@@ -73,6 +76,9 @@ sandbox() {
   cp "$REPO/scripts/verify-hook-patterns.sh" "$t/scripts/"
   bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$t"   # the gate's staged-lint detectors (#5, #5b); it fails CLOSED without them
   cp "$REPO/scripts/run-probes.sh" "$t/scripts/"
+  # 2026-10-31 (validated activation): 8d runs the staged probes through the sealed runner beside the
+  # verifier, so the fixture carries it too.
+  cp "$REPO/scripts/sealed-run.sh" "$t/scripts/"
   cp "$REPO/scripts/verify-multi-cc-results.sh" "$t/scripts/"
   cp "$REPO/scripts/hooks/commit-msg" "$t/scripts/hooks/" 2>/dev/null || true
   chmod +x "$t/scripts/verify-hook-patterns.sh" "$t/scripts/verify-multi-cc-results.sh" \
@@ -111,6 +117,7 @@ echo "=== check #8d: attribution ==="
 sandbox T1 yes
 write_probe "$T1" probe-fixture-mine.sh 1          # red, and staged below
 git -C "$T1" add -f tests/probes/probe-fixture-mine.sh >/dev/null 2>&1
+write_probe "$T1" probe-fixture-peer-unsaved.sh 1  # a peer's red left on disk, NOT staged (AC-4)
 OUT1=$(cd "$T1" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="red half of a pair" \
         bash scripts/verify-hook-patterns.sh 2>&1); RC1=$?
 assert "1: red caused ONLY by a staged probe -> allowed (exit 0)" \
@@ -119,9 +126,17 @@ assert "1: says the opt-out was honoured" \
   "$(grep -q 'DHX_RED_COMMIT=1 honoured' < <(printf '%s' "$OUT1") && echo true || echo false)"
 assert "1: names the red it attributed to this commit" \
   "$(grep -q 'attributed red: probe-fixture-mine.sh' < <(printf '%s' "$OUT1") && echo true || echo false)"
+assert "1: the staged probes ran in a sealed copy of the commit's bytes (2026-10-31)" \
+  "$(grep -q 'in a sealed copy of this commit' < <(printf '%s' "$OUT1") && echo true || echo false)"
+assert "1: a red probe left unstaged on disk never runs (the commit's bytes, not the worktree's)" \
+  "$(grep -q 'probe-fixture-peer-unsaved.sh' < <(printf '%s' "$OUT1") && echo false || echo true)"
 
-# ---- CASE 2: an inherited red -> REFUSED ------------------------------------
-# The shape of 24afeee: a probe IS staged, but the red is somewhere else.
+# ---- CASE 2: an inherited red is not the flagged commit's concern -----------
+# The shape of 24afeee: a probe IS staged, but the red is somewhere else. Until 2026-10-31 the
+# whole tier ran here and refused it. Under validated activation (ruling F1) the flagged commit
+# runs ONLY its staged probes, sealed; the inherited red is the worker's, and the revision never
+# goes live while it is red. So: allowed, the opt-out reads unnecessary, the inherited red is
+# never attributed (and never even run here).
 sandbox T2 yes
 write_probe "$T2" probe-fixture-mine.sh 0          # staged, and green
 write_probe "$T2" probe-fixture-inherited.sh 1     # red, NOT staged
@@ -130,10 +145,12 @@ git -C "$T2" commit -q -m "pre-existing red" --no-verify >/dev/null 2>&1
 git -C "$T2" add -f tests/probes/probe-fixture-mine.sh >/dev/null 2>&1
 OUT2=$(cd "$T2" && DHX_RED_COMMIT=1 DHX_RED_COMMIT_REASON="trying it on" \
         bash scripts/verify-hook-patterns.sh 2>&1); RC2=$?
-assert "2: a red this commit does not touch -> REFUSED" \
-  "$([[ "$RC2" -ne 0 ]] && echo true || echo false)"
-assert "2: names the unattributed red" \
-  "$(grep -q 'unattributed red: probe-fixture-inherited.sh' < <(printf '%s' "$OUT2") && echo true || echo false)"
+assert "2: only the staged (green) probe runs -> allowed (exit 0)" \
+  "$([[ "$RC2" -eq 0 ]] && echo true || echo false)"
+assert "2: the inherited red is never run at commit (the worker's job)" \
+  "$(grep -q 'probe-fixture-inherited.sh' < <(printf '%s' "$OUT2") && echo false || echo true)"
+assert "2: says the opt-out was unnecessary (its staged probe is green)" \
+  "$(grep -q 'was unnecessary' < <(printf '%s' "$OUT2") && echo true || echo false)"
 assert "2: points at diagnosis, never at a wider bypass" \
   "$(grep -qi 'no-verify' < <(printf '%s' "$OUT2") && echo false || echo true)"
 assert "2: does NOT name the staged-but-green probe as unattributed" \

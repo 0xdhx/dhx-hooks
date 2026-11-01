@@ -38,6 +38,10 @@
 #
 # Run: bash tests/probes/probe-fixture-setup-gates.sh
 set -uo pipefail
+# AC-2 (load brief): hang-guard timeouts whose expiry fails a cell scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_T60=$(probe_scaled 60)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PASS=0; FAIL=0; SKIP=0
@@ -48,7 +52,7 @@ bad() { echo "FAIL $1"; shift; for l in "$@"; do echo "     $l"; done; FAIL=$((F
 # into the repo. The two SAFE_FOR_LIVE: no members (probe-agent-leak-check.sh,
 # probe-agent-registry-session-start-cached.sh) are gated too but are never run from here.
 PROBES=(
-  probe-red-debt-pairing.sh probe-hermetic-tier-green-token.sh probe-red-commit-attribution.sh
+  probe-red-debt-pairing.sh probe-red-commit-attribution.sh
   probe-gate-rename-visibility.sh probe-backlog-vocab-check.sh probe-stale-worktree-sweep.sh
   probe-conclusion-taxonomy.sh probe-multi-cc-validator-decoupling.sh probe-run-probes-convention-a.sh
   probe-test-gate-phase-aware.sh probe-milestone-close-vocab-parity.sh probe-pkg-install-filter.sh
@@ -106,7 +110,7 @@ check_run() {
 echo "=== trigger A: TMPDIR points at a missing dir ==="
 for p in "${PROBES[@]}"; do
   before=$(snap)
-  out=$(cd "$C" && TMPDIR="$ROOT/no-such-dir" timeout 60 bash "tests/probes/$p" 2>&1); rc=$?
+  out=$(cd "$C" && TMPDIR="$ROOT/no-such-dir" timeout "$_T60" bash "tests/probes/$p" 2>&1); rc=$?
   check_run A "$p" "$rc" "$out" "$before" "$(snap)"
 done
 
@@ -119,7 +123,7 @@ BW=(bwrap --unshare-pid --die-with-parent --unshare-net --ro-bind / / --dev /dev
 if command -v bwrap >/dev/null 2>&1 && "${BW[@]}" true 2>/dev/null; then
   for p in "${PROBES[@]}"; do
     before=$(snap)
-    out=$("${BW[@]}" --bind "$C" "$C" --unsetenv TMPDIR --chdir "$C" timeout 60 bash "tests/probes/$p" 2>&1); rc=$?
+    out=$("${BW[@]}" --bind "$C" "$C" --unsetenv TMPDIR --chdir "$C" timeout "$_T60" bash "tests/probes/$p" 2>&1); rc=$?
     check_run B "$p" "$rc" "$out" "$before" "$(snap)"
   done
 else

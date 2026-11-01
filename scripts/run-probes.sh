@@ -217,7 +217,16 @@ if [ -n "$_pf_fail" ]; then
   exit 2
 fi
 
-REPO="$(cd "$(dirname "$0")/.." && pwd)"
+# RUN_PROBES_REPO (2026-10-31, validated activation): the repo whose probes run, when this runner is
+# NOT that repo's own copy. The validation worker judges a candidate with the VALIDATED runner (copied
+# out of ~/.local/share/dhx-guards/current before it enters the sealed jail), never the candidate's, so
+# a candidate that breaks the runner into always passing cannot validate itself — the commit gate's
+# base-snapshot rule (operator ruling 2026-10-31, F1) applied to the worker. Unset: this file's repo.
+REPO="${RUN_PROBES_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
+# Never inherited by the probes: a probe that runs its own fixture copy of this runner must judge its
+# fixture, not this repo (measured 2026-10-31: left exported, seven runner probes ran the whole real
+# suite nested and timed out).
+unset RUN_PROBES_REPO
 
 # ----- --stamp: capture the live-tier key BEFORE any probe runs (2026-10-30) -----
 # The record is keyed on gsd-core, the installed Claude Code builds and the active one, and it
@@ -260,7 +269,7 @@ if [ "$CAPPED" -eq 1 ]; then
 fi
 
 # ----- Host-memory kills: name them, never change a verdict (operator ruling 2026-10-31, F4) -----
-# earlyoom ranks the whole host, and SCOPE_WRAP raises every probe's oom_score_adj 500 above its wrapper, so
+# earlyoom ranks the whole host, and SCOPE_WRAP raises every probe's oom_score_adj above its wrapper (500 until 2026-10-31, 100 since), so
 # under host memory pressure probes are earlyoom's first victims and a kill reads as a plain `exited 143`
 # (reports/2026-10-28-tier-mass-sigterm/README.md: 322 SIGTERMs to probe processes in 2.6 min). While a capped
 # probe runs, hm_sample records its scope's pids every 0.2 s; after the loop, hm_report reads earlyoom's journal
@@ -446,7 +455,7 @@ BUDGET_REPORT_PCT=50   # untagged probes report only above this; tagged ones ALW
 #
 # The rule: a probe still running at its declared deadline D is NOT killed while the box is
 # oversubscribed. At D the runner reads /proc/loadavg once, takes L = max(load1, running
-# count), and extends to E = ceil(D * f), f = clamp(L / nproc, 1, BUDGET_CAP). On reaching E
+# count), and extends to E = ceil(D * f), f = clamp(L / (nproc / 2), 1, BUDGET_CAP). On reaching E
 # it re-reads and may extend again (monotone). It samples AT THE DEADLINE, not at the probe's
 # start: load1 lags a step change by about a minute (the census's 128-loop run started at
 # load1 35 on a saturated box), and load that arrives mid-probe is invisible to a start sample.
@@ -455,7 +464,20 @@ BUDGET_REPORT_PCT=50   # untagged probes report only above this; tagged ones ALW
 # This is not the rejected ratchet coming back. Nothing is committed from a measurement and no
 # allowance is silent: an extended probe always prints its declared budget, the effective one
 # and the load that produced it, and its percentage stays against the DECLARED budget.
-# f = 1 whenever L <= nproc, so an idle box behaves and prints exactly as before.
+# f = 1 whenever L <= nproc / 2, so a lightly loaded box behaves and prints exactly as before.
+#
+# THE LOAD LINE IS HALF THE CORES (2026-10-31, operator ruling F6, commit-tier step 4). It was nproc
+# until then, and f = 1 below it, yet on 2026-10-31 two probes timed out at load ~37 on 32 cores
+# (about 40 s against 30 s: probe-duplicate-launch.sh 3 of 3 runs, probe-worktree-bash-guard.sh 2 of
+# 3; reports/2026-10-31-commit-tier-hinge-measurement/) while at load ~80 none did. Peer load slows
+# probes well before the run queue passes the core count (I/O, memory bandwidth, interpreter start
+# storms). A calibration, not a model of free CPU; BUDGET_CAP still bounds what a hung probe costs.
+#
+# PROBES SEE THE SAME READING (2026-10-31, the load brief's AC-2). Each probe starts with
+# DHX_PROBE_LOAD_FACTOR set to f sampled at its launch, so a cell that asserts its own wall-clock
+# bound can scale it by the runner's reading (tests/probes/lib/load-factor.sh / load-factor.js)
+# instead of assuming a quiet host. Sampled at launch, not at the deadline: a cell's bound is fixed
+# when it starts timing.
 #
 # A HUNG PROBE STILL DIES within BUDGET_CAP x its declared budget (3600s for a 900s tag). The
 # outer coreutils `timeout` enforces that cap on its own, whatever the extension logic does.
@@ -478,7 +500,8 @@ load_sample() {
   awk -v l1="$l1" -v rq="$rq" -v c="$LOAD_CORES" -v cap="$BUDGET_CAP" 'BEGIN {
     if (l1 !~ /^[0-9.]+$/ || rq !~ /^[0-9]+$/) { printf "0 0 0 1.00\n"; exit }
     L = (l1 + 0 > rq + 0) ? l1 + 0 : rq + 0
-    f = L / c; if (f < 1) f = 1; if (f > cap) f = cap
+    ln = c / 2; if (ln < 1) ln = 1
+    f = L / ln; if (f < 1) f = 1; if (f > cap) f = cap
     printf "%.2f %s %s %.2f\n", L, l1, rq, f }'
 }
 
@@ -593,13 +616,21 @@ mem_mib() { case "$1" in *G) echo $(( ${1%G} * 1024 )) ;; *M) echo "${1%M}" ;; e
 # (3) writes its cgroup path to the start marker; (4) runs the probe; (5) with bash builtins
 # ONLY reads memory.events and memory.peak and writes one report line (measured: a fork after
 # an OOM kill got the wrapper itself SIGKILLed); (6) exits with the probe's status.
-# The probe runs with oom_score_adj raised 500 above the wrapper's (capped at 1000; raising is
+# The probe runs with oom_score_adj raised 100 above the wrapper's (capped at 1000; raising is
 # unprivileged), so a SECOND OOM kill in the same scope takes the probe's tree, never the
 # wrapper. Measured 2026-10-22 at load ~20, 64M scope: a multi-threaded node child's OOM kill
 # was followed by a second kill every time (oom_kill=2; node's worker threads allocate on
 # after the victim is reaped). With equal scores that second kill took the wrapper in 5 of 6
 # runs, so no report; with the probe raised 500, 6 of 6 reports were written. A
 # single-threaded allocator (python, `node --single-threaded`) drew one kill, 8 of 8.
+# LOWERED 500 -> 100 (2026-10-31, operator ruling F4, commit-tier step 4). earlyoom ranks the whole
+# host by the same score, and +500 put every probe at the badness cap: on 2026-10-28 it sent 322
+# SIGTERMs to 3 MB probe shells while a 7.7 GiB process ran on (reports/2026-10-28-tier-mass-sigterm/).
+# Inside a memory cgroup the kernel scales the adj by the cgroup's own limit (oom_badness), so +100
+# in the default 4G scope still weighs ~400 MB against a ~3 MB wrapper; on the host it no longer
+# outranks multi-GiB consumers. Rests on that arithmetic: the second-kill pattern above did NOT
+# reproduce on 2026-10-31 (kernel 6.18, raise 0 kept the report 12 of 12 runs), so no measurement
+# separates +100 from +500.
 SCOPE_WRAP='trap ":" TERM
 exec {efd}>&2 2>/dev/null
 cg=""
@@ -608,7 +639,7 @@ cg=${cg#0::}
 printf "%s\n" "$cg" > "$1"
 adj=0
 read -r adj < /proc/self/oom_score_adj
-adj=$(( adj + 500 ))
+adj=$(( adj + 100 ))
 [ "$adj" -gt 1000 ] && adj=1000
 ( printf "%s\n" "$adj" 2>/dev/null > /proc/self/oom_score_adj; exec "$3" "$4" ) 2>&"$efd" {efd}>&-
 rc=$?
@@ -661,6 +692,9 @@ run_probe() {
   # (its scope, or uncapped its process group), and timeout then exits 137. So a timeout is
   # rc 124, or rc 137 once the watchdog fired; one that fired at a probe which had already
   # exited 0 stays a pass.
+  # AC-2: the probe's own timing cells scale by the reading the runner uses (see the load block).
+  read -r _ _ _ DHX_PROBE_LOAD_FACTOR <<< "$(load_sample)"
+  export DHX_PROBE_LOAD_FACTOR
   if [ "$mode" = capped ]; then
     timeout -k "$KILL_K" "$(( BUDGET * BUDGET_CAP ))" "${SCOPE_TOKS[@]}" \
       bash -c "$SCOPE_WRAP" run-probes-scope "$SCOPE_DIR/start" "$SCOPE_DIR/report" "$interp" "$p" <&0 &
@@ -697,7 +731,7 @@ run_probe() {
     _new=$(awk -v d="$BUDGET" -v f="$_f" 'BEGIN { e = d * f; printf "%d\n", (e == int(e)) ? e : int(e) + 1 }')
     if [ "$_new" -gt "$_eff" ]; then
       _eff=$_new
-      _ext="f=${_f} from load1 ${_l1}, running ${_rq}, ${LOAD_CORES} cores"
+      _ext="f=${_f} from load1 ${_l1}, running ${_rq}, ${LOAD_CORES} cores (line $(( LOAD_CORES > 1 ? LOAD_CORES / 2 : 1 )))"
       continue
     fi
     kill -ALRM "$_ppid" 2>/dev/null
