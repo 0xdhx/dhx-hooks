@@ -75,10 +75,16 @@ fi
 _cdir=$(git rev-parse --git-common-dir 2>/dev/null || echo .git)
 case "$_cdir" in /*) : ;; *) _cdir="$REPO_ROOT/$_cdir" ;; esac
 OWN_HOOK="$_cdir/hooks/pre-commit"
+# Since 2026-10-31 the hook is a COPY of scripts/hooks/gate-loader.sh (docs/decisions.md row "The commit gate
+# runs from a snapshot of the commit's base"): the loader runs the dispatcher out of HEAD's scripts/, so the
+# gate is installed when the hook is that loader (a regular file, install-gate-loader.sh's LOADER) or, before
+# it, a symlink to the dispatcher itself. Anything else — a stale copy, another script — still fails.
 if [ -L "$OWN_HOOK" ] && diff -q "$OWN_HOOK" scripts/hooks/pre-commit >/dev/null 2>&1; then
   ok "repo's own hooks/pre-commit symlink resolves to the dispatcher (scripts/hooks/pre-commit content)"
+elif [ -f "$OWN_HOOK" ] && [ ! -L "$OWN_HOOK" ] && diff -q "$OWN_HOOK" scripts/hooks/gate-loader.sh >/dev/null 2>&1; then
+  ok "repo's own hooks/pre-commit is the gate loader (a copy of scripts/hooks/gate-loader.sh, which runs HEAD's dispatcher)"
 else
-  bad "repo's own hooks/pre-commit ($OWN_HOOK) is not a symlink whose target matches scripts/hooks/pre-commit"
+  bad "repo's own hooks/pre-commit ($OWN_HOOK) is neither the gate loader (a copy of scripts/hooks/gate-loader.sh) nor a symlink whose target matches scripts/hooks/pre-commit"
 fi
 
 # INVARIANT: relaxing the assertion above to ignore core.hooksPath would accept ANY
