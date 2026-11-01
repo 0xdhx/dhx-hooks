@@ -245,7 +245,9 @@
 # word is not judged when a literal `--` is followed by a known, non-empty word — git dies on any
 # mode with a pathspec ("Cannot do hard reset with paths.", builtin/reset.c; git 2.55), so
 # `git reset "$C" -- a.txt` runs as the path form it reads as. An unknown or empty word after `--`,
-# a bare `--`, and `--end-of-options` (its next word may be a revision) earn nothing; the UNKNOWN
+# a word holding a pattern character (`*`, `?`, `[`, `(` — under nullglob an unmatched glob is
+# removed, leaving a bare `--`; close review 2026-11-01), a bare `--`, and `--end-of-options` (its
+# next word may be a revision) earn nothing; the UNKNOWN
 # OPTION and WRITTEN WORDS refusals above keep their own scope. In a shared main checkout the WHOLE-TREE
 # MOVES rule judges a refused reset first and its reason wins. The push arm keeps "narrow, no source".
 # Out of reach (stated): `echo --hard | xargs git reset` (no `@` mark;
@@ -2047,7 +2049,9 @@ inspect_segment() {
         fi
         # A known, non-empty word after a literal `--` is a pathspec git keeps (RESET: EVERY UNKNOWN
         # ARGUMENT, path form). Not after `--end-of-options`: the next word there may be a revision.
-        if [[ $seen_ddash -eq 2 && -n "$t" ]] && ! _unknown_word "$j" && ! _written_word "$j"; then
+        # Not a word holding a pattern character: under nullglob an unmatched glob is removed, and
+        # `git reset --hard --` runs (close review 2026-11-01).
+        if [[ $seen_ddash -eq 2 && -n "$t" && "$t" != *[\*\?\[\(]* ]] && ! _unknown_word "$j" && ! _written_word "$j"; then
           ddash_path=1
         fi
         # git accepts any unambiguous prefix: --h, --ha, --har (2026-10-07 review).

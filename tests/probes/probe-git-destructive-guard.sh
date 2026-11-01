@@ -3018,7 +3018,7 @@ _run "$CWD" 'git reset --hard $REV'
 # dies on any reset mode with one ("Cannot do hard reset with paths.", builtin/reset.c, git 2.55), so an
 # unknown word before it is not judged. Only `--` earns it, only a known non-empty path, and only the
 # every-unknown branch: the UNKNOWN OPTION and WRITTEN WORDS refusals keep their scope. Negative
-# control: RA28–RA28c, RA30 and RA30b pass on the pre-change guard; RA9 and RA29–RA29c FAIL there.
+# control: RA28–RA28c, RA30 and RA30b pass on the pre-change guard; RA9 and RA29–RA29e FAIL there.
 _run "$CWD" 'git reset $F -- path'
 _assert_allow "RA28: PATH FORM — an unknown word before -- <path> runs as the path form (git refuses --hard with paths)"
 _run "$CWD" 'git reset "$C" -- a.txt'
@@ -3031,6 +3031,13 @@ _run "$CWD" "git reset \"\$C\" -- ''"
 _assert_block "RA29b: … an empty literal after --"
 _run "$CWD" 'git reset "$C" --end-of-options a.txt'
 _assert_block "RA29c: … --end-of-options earns nothing (its next word may be a revision)"
+# Close review 2026-11-01 (round 1, P1): under nullglob an unmatched glob after -- is removed, so bash runs
+# `git reset --hard --` and real git resets. A word holding a pattern character earns nothing. Both cells
+# FAIL on the 9b231e50 guard as well as on the pre-change one.
+_run "$CWD" 'shopt -s nullglob; git reset "$(echo --hard)" -- no-such-file-*'
+_assert_block "RA29d: … an unmatched glob after -- under nullglob (bash runs reset --hard --)"
+_run "$CWD" 'git reset "$C" -- *.txt'
+_assert_block "RA29e: … any word holding a pattern character after -- earns nothing"
 _run "$CWD" 'F=--soft; read F <<< --hard; git reset $F -- a.txt'
 _assert_block "RA30: PIN — a WRITTEN word keeps its own refusal before -- <path>"
 _run "$CWD" 'git reset "--$M" -- a.txt'
