@@ -65,6 +65,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 RUNNER="${DHX_PROBE_RUN_PROBES:-$REPO_DIR/scripts/run-probes.sh}"
 LIB="$REPO_DIR/dhx/dhx-cgroup-cap.sh"
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$SCRIPT_DIR/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 PASS=0
 FAIL=0
 
@@ -161,6 +163,16 @@ fixture() {
   } > "$f" || { echo "FAIL fixture setup: cannot write $f"; exit 1; }
 }
 
+# Wall-clock bounds (the probe's OWN, scaled by the load factor f of the run that started it). The
+# runner under test reads an idle loadavg, so its deadline stays 1 s budget + 2 s grace = 3 s at every
+# f; only the slack above that deadline scales. (a)/(e) "returned within": 3 + 9f s (12 s at f=1).
+# Outer backstop: 3 + 12f s (15 s at f=1), always above the returned-within bound, so a runner that
+# cannot kill on time still runs into the backstop and reds those cells; the fixtures' `sleep 60`
+# outlasts the backstop plus its 2 s -k at f=4 (51 + 2 < 60), so that red is never a natural exit.
+_RUNNER_DEADLINE=3
+_B_RETURNED=$(( _RUNNER_DEADLINE + $(probe_scaled 9) ))
+_T_OUTER=$(( _RUNNER_DEADLINE + $(probe_scaled 12) ))
+
 # launch CASE — run the copied runner on CASE in the background, bounded by an outer
 # timeout so a RED run against the old runner (whose watchdog cannot kill a TERM-ignoring
 # probe) still ends. Writes out, rc and elapsed into the case dir.
@@ -170,7 +182,7 @@ launch() {
   (
     s=$(date +%s)
     PATH="$path" RUN_PROBES_LOADAVG_FILE="$t/loadavg" RUN_PROBES_NPROC=4 RUN_PROBES_KILL_GRACE=2 \
-      timeout -k 2 15 bash "$t/scripts/run-probes.sh" > "$t/out" 2>&1
+      timeout -k 2 "$_T_OUTER" bash "$t/scripts/run-probes.sh" > "$t/out" 2>&1
     echo $? > "$t/rc"
     echo $(( $(date +%s) - s )) > "$t/elapsed"
   ) &
@@ -287,7 +299,7 @@ if [[ "$CAPPED_HOST" == true ]]; then
   assert "(a) the setsid'd child is in its own process group (the scope kill must reach past it)" \
     "$([ -n "$_pa" ] && [ -n "$_pc" ] && [ "$_pa" != "$_pc" ] && echo true || echo false)"
   assert "(a) no recorded process survives budget + grace" "$([ "$(alive "$A_P")" = 0 ] && echo true || echo false)"
-  assert "(a) the runner returned within 12s" "$([ "$(secs a)" -le 12 ] && echo true || echo false)"
+  assert "(a) the runner returned within ${_B_RETURNED}s" "$([ "$(secs a)" -le "$_B_RETURNED" ] && echo true || echo false)"
   assert "(a) legacy [TIMED OUT] line, byte for byte" \
     "$(has a '^\[TIMED OUT\] probe-fixture-hang\.sh — exceeded 1s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
   assert "(a) [KILLED] names the probe's dhx-cap-probe scope" \
@@ -377,7 +389,7 @@ _pa=$(pgid_of "$E_P" 1); _pc=$(pgid_of "$E_P" 2)
 assert "(e) parent and child share one process group" \
   "$([ -n "$_pa" ] && [ "$_pa" = "$_pc" ] && echo true || echo false)"
 assert "(e) no recorded process survives budget + grace" "$([ "$(alive "$E_P")" = 0 ] && echo true || echo false)"
-assert "(e) the runner returned within 12s" "$([ "$(secs e)" -le 12 ] && echo true || echo false)"
+assert "(e) the runner returned within ${_B_RETURNED}s" "$([ "$(secs e)" -le "$_B_RETURNED" ] && echo true || echo false)"
 assert "(e) legacy [TIMED OUT] line, byte for byte" \
   "$(has e '^\[TIMED OUT\] probe-fixture-hang-group\.sh — exceeded 1s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
 assert "(e) [KILLED] names the process group" \

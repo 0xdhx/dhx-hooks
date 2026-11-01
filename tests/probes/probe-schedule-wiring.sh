@@ -561,11 +561,13 @@ JS15EOF
     setsid /bin/bash "$SCHED_HOOK" >/dev/null 2>&1 &
   DPID15=$!
   SEEN15=0
-  for _i in $(seq 1 100); do [ -e "$MARK15" ] && { SEEN15=1; break; }; sleep 0.1; done
+  # [B15] poll caps (0.1 s steps): 100 for the marker (10 s), 50 for the schedule record (5 s) at f=1.
+  _B15_N100=$(probe_scaled 100); _B15_N50=$(probe_scaled 50)
+  for _i in $(seq 1 "$_B15_N100"); do [ -e "$MARK15" ] && { SEEN15=1; break; }; sleep 0.1; done
   kill -TERM "$DPID15" 2>/dev/null
   wait "$DPID15" 2>/dev/null
   SCH15=0
-  for _i in $(seq 1 50); do
+  for _i in $(seq 1 "$_B15_N50"); do
     SCH15=$(ls "$SB/cache15/health/session-start/$K15"/*.json 2>/dev/null | wc -l | tr -d ' ')
     [ "${SCH15:-0}" -ge 1 ] && break; sleep 0.1
   done
@@ -575,7 +577,7 @@ JS15EOF
     check "[B15] reference record already on disk when the pair hook launches its child ($RAL), and the schedule record lands though the hook is SIGTERM'd at that instant" ok
   else
     check "[B15] reference record precedes the child launch; schedule record survives a kill at launch" fail \
-      "marker-seen=$SEEN15 reference-at-launch=${RAL:-0} schedule=${SCH15:-0}"
+      "marker-seen=$SEEN15 reference-at-launch=${RAL:-0} schedule=${SCH15:-0} (polls ${_B15_N100}/${_B15_N50} x 0.1 s)"
   fi
 else
   echo "SKIP [B7-B8,B12-B13,B15] context-leg forwarding smoke — sha256sum/jq/node or the installed shim absent"

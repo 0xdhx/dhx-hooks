@@ -140,10 +140,12 @@ W="$ROOT/w"; mkdir -p "$W"
 # The window scales with load (f=1: 2 s), so a loaded host still fits >= 2 rows in it.
 _W2=$(probe_scaled 2)
 PATH="$SB:$PATH" DHX_NULREPRO_MAX_S="$_W2" DHX_NULREPRO_INTERVAL=0.2 timeout 20 bash "$H" __writer "$W/detach.log" detach
-for i in $(seq 1 80); do [ -s "$SLOG" ] && [ "$(wc -l < "$SLOG")" -ge "$(wc -l < "$W/detach.log")" ] && break; sleep 0.05; done
+# Poll cap for the detached syncs: 80 x 50 ms (4 s) at f=1, scaled so a loaded host still sees them land.
+_N80=$(probe_scaled 80)
+for i in $(seq 1 "$_N80"); do [ -s "$SLOG" ] && [ "$(wc -l < "$SLOG")" -ge "$(wc -l < "$W/detach.log")" ] && break; sleep 0.05; done
 n_rows=$(wc -l < "$W/detach.log"); n_sync=$( [ -s "$SLOG" ] && wc -l < "$SLOG" || echo 0 )
 [ "$n_rows" -ge 2 ] && ok || bad "detach writer: only $n_rows rows in a ${_W2} s window"
-[ "$n_sync" -eq "$n_rows" ] && ok || bad "detach writer: $n_sync syncs for $n_rows rows"
+[ "$n_sync" -eq "$n_rows" ] && ok || bad "detach writer: $n_sync syncs for $n_rows rows (polled $_N80 x 50 ms)"
 [ "$(cut -f3 "$SLOG" | sort -u)" = "-d $W/detach.log" ] && ok || bad "detach writer: sync argv: $(cut -f3 "$SLOG" | sort -u)"
 [ "$(awk -F'\t' '$1!=$2' "$SLOG" | wc -l)" -eq 0 ] && ok || bad "detach writer: a sync was not in its own session: $(cat "$SLOG")"
 grep -q $'\tdetach\ttick\t' "$W/detach.log" && ok || bad "detach writer: rows not tagged detach"

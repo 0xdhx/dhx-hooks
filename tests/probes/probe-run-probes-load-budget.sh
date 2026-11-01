@@ -50,6 +50,8 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNNER="${DHX_PROBE_RUN_PROBES:-$SCRIPT_DIR/../../scripts/run-probes.sh}"
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$SCRIPT_DIR/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 PASS=0
 FAIL=0
 
@@ -119,6 +121,26 @@ wait
 out()  { cat "$ROOT/$1/out" 2>/dev/null; }
 rc()   { cat "$ROOT/$1/rc" 2>/dev/null; }
 secs() { cat "$ROOT/$1/elapsed" 2>/dev/null || echo 999; }
+
+# Elapsed windows. The runner under test reads the injected loadavg, so every budget it applies (D, E,
+# the 4x cap) is fixed and its arithmetic is asserted literally; real host load only lengthens the
+# probe's own run past its body. So each window keeps its LOWER end (the body, or the kill point) and
+# scales only the slack above it, by this run's load factor, capped one second below the next value
+# that would mean something else (the effective deadline E, or the body's natural exit). The runner's
+# [BUDGET] figures are whole seconds (date +%s) and pct = elapsed * 100 / D, so a window is written as
+# the explicit list of seconds and the list of the percentages they produce.
+# _win LO SLACK CAP → "LO..HI" with HI = min(LO + ceil(SLACK * f), CAP)
+_win() { local hi=$(( $1 + $(probe_scaled "$2") )); (( hi > $3 )) && hi=$3; echo "$1 $hi"; }
+# _alt LO HI → (LO|LO+1|…|HI)   _palt LO HI D → (pct of LO|…|pct of HI)
+_alt()  { local i o=; for (( i = $1; i <= $2; i++ )); do o+="${o:+|}$i"; done; echo "($o)"; }
+_palt() { local i o=; for (( i = $1; i <= $2; i++ )); do o+="${o:+|}$(( i * 100 / $3 ))"; done; echo "($o)"; }
+# A (killed at D=4, body exits at 6): LEFT at 4..5 — 5 is already one below the body's natural exit,
+#   so no widening keeps "killed at D" apart from "never killed".
+# H (body 5, E=6): LEFT at 5..6 — the upper end is E itself; past it the reading is a kill.
+read -r _B_LO _B_HI < <(_win 6 1 9)    # B: body 6, E=10        (f=1: 6..7)
+read -r _C_LO _C_HI < <(_win 3 1 5)    # C: body 3, E=6         (f=1: 3..4)
+read -r _D_LO _D_HI < <(_win 8 4 29)   # D: killed at 8, body 30 (f=1: 8..12)
+read -r _E_LO _E_HI < <(_win 8 2 11)   # E: body 8, final E=12  (f=1: 8..10)
 has()  { grep -qE -- "$2" <<<"$(out "$1")" && echo true || echo false; }
 hasnt(){ grep -qE -- "$2" <<<"$(out "$1")" && echo false || echo true; }
 
@@ -133,23 +155,23 @@ assert "A idle: runner exits non-zero" "$([[ "$(rc idle)" != 0 ]] && echo true |
 # B — scale-up; the pair with A proves the load figure is causal.
 assert "B scale: same body as A now passes (1 passed, 0 failed)" "$(has scale 'Probes: 1 passed, 0 failed')"
 assert "B scale: no [TIMED OUT]" "$(hasnt scale 'TIMED OUT')"
-assert "B scale: [BUDGET] shows declared 4s, effective 10s, f=2.50 from load1 10.00, cores 8 (line 4)" \
-  "$(has scale '^\[BUDGET\] probe-fixture-scale\.sh — [67]s of 4s declared, 10s effective \(f=2\.50 from load1 10\.00, running 2, 8 cores \(line 4\); cap 4x\) \(1[5-7][0-9]%\)$')"
+assert "B scale: [BUDGET] shows declared 4s, effective 10s, f=2.50 from load1 10.00, cores 8 (line 4) (ran ${_B_LO}-${_B_HI}s)" \
+  "$(has scale '^\[BUDGET\] probe-fixture-scale\.sh — '"$(_alt "$_B_LO" "$_B_HI")"'s of 4s declared, 10s effective \(f=2\.50 from load1 10\.00, running 2, 8 cores \(line 4\); cap 4x\) \('"$(_palt "$_B_LO" "$_B_HI" 4)"'%\)$')"
 
 # C — the running count stands in for a lagging load1.
 assert "C running: f taken from the running count (f=3.00, effective 6s) and the probe passes" \
-  "$(has running '^\[BUDGET\] probe-fixture-running\.sh — [34]s of 2s declared, 6s effective \(f=3\.00 from load1 1\.00, running 12, 8 cores \(line 4\); cap 4x\)')"
+  "$(has running '^\[BUDGET\] probe-fixture-running\.sh — '"$(_alt "$_C_LO" "$_C_HI")"'s of 2s declared, 6s effective \(f=3\.00 from load1 1\.00, running 12, 8 cores \(line 4\); cap 4x\)')"
 assert "C running: 1 passed, 0 failed" "$(has running 'Probes: 1 passed, 0 failed')"
 
 # D — the cap.
 assert "D cap: f clamps to 4.00 and the probe dies at 4 x D = 8s" \
   "$(has cap '^\[TIMED OUT\] probe-fixture-cap\.sh — exceeded 8s effective \(2s declared, load-extended: f=4\.00 from load1 400\.00, running 3, 8 cores \(line 4\); cap 4x\)$')"
-assert "D cap: died within the cap (8-12s, body wanted 30s); % is of the DECLARED budget" \
-  "$(has cap '^\[BUDGET\] probe-fixture-cap\.sh — ([89]|1[0-2])s of 2s declared, 8s effective .* \(([4-6][0-9]{2})%\)$')"
+assert "D cap: died within the cap (${_D_LO}-${_D_HI}s, body wanted 30s); % is of the DECLARED budget" \
+  "$(has cap '^\[BUDGET\] probe-fixture-cap\.sh — '"$(_alt "$_D_LO" "$_D_HI")"'s of 2s declared, 8s effective .* \('"$(_palt "$_D_LO" "$_D_HI" 2)"'%\)$')"
 
 # E — re-sample at the effective deadline.
-assert "E resample: the re-read extended to 12s and the 8s body passed" \
-  "$(has resample '^\[BUDGET\] probe-fixture-resample\.sh — ([89]|10)s of 4s declared, 12s effective \(f=3\.00 from load1 12\.00')"
+assert "E resample: the re-read extended to 12s and the 8s body passed (ran ${_E_LO}-${_E_HI}s)" \
+  "$(has resample '^\[BUDGET\] probe-fixture-resample\.sh — '"$(_alt "$_E_LO" "$_E_HI")"'s of 4s declared, 12s effective \(f=3\.00 from load1 12\.00')"
 assert "E resample: 1 passed, 0 failed" "$(has resample 'Probes: 1 passed, 0 failed')"
 
 # F — a fast probe never samples.

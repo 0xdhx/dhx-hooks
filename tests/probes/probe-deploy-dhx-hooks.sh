@@ -67,6 +67,8 @@ set -uo pipefail
 for v in $(compgen -e); do case "$v" in GIT_*) unset "$v" ;; esac; done
 
 REAL="$(cd "$(dirname "$0")/../.." && pwd -P)"
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 PASS=0
 FAIL=0
 ok()   { echo "OK   $1"; PASS=$((PASS + 1)); }
@@ -128,8 +130,10 @@ stamp() { sed -n "s/^$2=//p" "$1/.dhx-deploy" 2>/dev/null; }
 cur_sha() { stamp "$S/current" sha; }
 main_sha() { g rev-parse refs/heads/main; }
 live_sh() { printf '{}' | bash "$S/current/dhx/dhx-guard.sh" 2>&1; }
-# wait_for <seconds> <command...> — poll until the command succeeds
-wait_for() { local t=$(( $1 * 5 )); shift; while (( t-- > 0 )); do "$@" && return 0; sleep 0.2; done; "$@"; }
+# wait_for <seconds> <command...> — poll until the command succeeds. <seconds> is the bound at f=1; it
+# scales by the runner's load factor (_WF_PCT = 100 f, read once), rounded up to whole 0.2 s steps.
+_WF_PCT=$(probe_scaled 100)
+wait_for() { local t=$(( ($1 * 5 * _WF_PCT + 99) / 100 )); shift; while (( t-- > 0 )); do "$@" && return 0; sleep 0.2; done; "$@"; }
 deployed() { [[ "$(cur_sha)" == "$1" ]]; }
 logged() { grep -q -- "$1" "$S/deploy.log" 2>/dev/null; }
 idle() { flock -n "$S/.worker.lock" true 2>/dev/null; }

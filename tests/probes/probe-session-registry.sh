@@ -319,8 +319,9 @@ esac
 STUB
 chmod +x "$SB/sync"
 calls(){ if [ -s "$SLOG" ]; then wc -l < "$SLOG"; else echo 0; fi; }
-# The sync is detached: wait (bounded, 2.5 s) for N recorded calls before asserting.
-settle(){ local i; for i in $(seq 1 50); do [ "$(calls)" -ge "$1" ] && return 0; sleep 0.05; done; return 0; }
+# The sync is detached: wait (bounded: 50 x 50 ms = 2.5 s at f=1, scaled by load) for N recorded calls before asserting.
+_SETTLE_N50=$(probe_scaled 50)
+settle(){ local i; for i in $(seq 1 "$_SETTLE_N50"); do [ "$(calls)" -ge "$1" ] && return 0; sleep 0.05; done; return 0; }
 ms(){ echo $(( $(date +%s%N) / 1000000 )); }
 rm -f "$SKIP"
 

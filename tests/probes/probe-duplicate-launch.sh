@@ -435,12 +435,18 @@ else bad "H7 clock parse" "_now_us() not found in the hook"; fi
 
 reset_fixtures; mk_job a j1 "$((NOW-5460))" "run $KEY"
 PAYLOAD=$(jq -nc --arg p "run $KEY" --arg s "$SELF" --arg t "$SELF_TX" --arg c "$CWD" '{prompt:$p, session_id:$s, transcript_path:$t, cwd:$c}')
+# H8 timing scales as one unit (f=1: kill at 1 s, helper stall 3 s, budget 2500 ms). The KILL must land
+# after the hook has written its first `incomplete` marker (which follows two jq parses, so a loaded host
+# can push it late) yet while the hook is still inside the slow lookup: were the stall or the budget to
+# end first, the hook would exit normally with COMPLETE=0 and leave the same marker without a SIGKILL,
+# a hollow pass. Kill f s < min(stall 3f s, budget 2.5f s) at every f, so scaling keeps the order.
+_H8_KILL=$(probe_scaled_dec 1); _H8_BUDGET_MS=$(probe_scaled 2500)
 # The subshell's stderr swallows bash's own job-control "Killed" notice for the pipeline.
 ( printf '%s' "$PAYLOAD" | env -u CLAUDE_JOB_DIR DHX_BG_JOBS_ROOT="$JOBS" DHX_BG_JOBS_NOW="$NOW" DHX_DUP_LAUNCH_NOW="$NOW" \
   DHX_DUP_LAUNCH_TX_DIR="$TXD" DHX_DUP_LAUNCH_CACHE_DIR="$CACHE" DHX_DUP_LAUNCH_HELPER="$SLOW/enumerate-bg-jobs.sh" \
-  DHX_PROBE_HELPER_SLEEP=3 DHX_DUP_LAUNCH_BUDGET_MS=2500 timeout -s KILL 1 bash "$HOOK" >/dev/null 2>&1 ) 2>/dev/null
+  DHX_PROBE_HELPER_SLEEP="$_S3" DHX_DUP_LAUNCH_BUDGET_MS="$_H8_BUDGET_MS" timeout -s KILL "$_H8_KILL" bash "$HOOK" >/dev/null 2>&1 ) 2>/dev/null
 case "$(mark)" in "incomplete $NOW"*) ok "H8 a SIGKILL mid-lookup (CC's hook timeout) leaves the EXPIRING marker, never a permanent one" ;;
-  *) bad "H8 SIGKILL leaves incomplete" "marker='$(mark)'" ;; esac
+  *) bad "H8 SIGKILL leaves incomplete" "marker='$(mark)' (kill ${_H8_KILL}s, stall ${_S3}s, budget ${_H8_BUDGET_MS}ms)" ;; esac
 
 echo "=== I. Model line is clock-free (HP-068) ==="
 # ctx_at <extra env>: fire on a FRESH marker dir (the marker would otherwise silence the 2nd turn)
