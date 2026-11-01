@@ -93,9 +93,13 @@ report() {
 # Retried for up to ~1 s: a query issued a few ms after the shell exits can beat the
 # scope's end record into the journal (seen once, with the reporter stubbed out).
 T_START=$(( $(date +%s) - 2 ))
+# The retry cap scales with the runner's load factor (tier-load brief AC-2): a loaded host can delay
+# the scope's end record past ~1 s as easily as a quick query can beat it.
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh"
+_JQ_N10=$(probe_scaled 10)
 _jq_units() {  # FRAG MESSAGE_ID…
   local frag="$1" out i; shift
-  for i in 1 2 3 4 5 6 7 8 9 10; do
+  for i in $(seq 1 "$_JQ_N10"); do
     out=$(journalctl --user --since "@$T_START" "${@/#/MESSAGE_ID=}" -o json --no-pager 2>/dev/null \
             | jq -r '.USER_UNIT // empty' | grep -F -- "$frag")
     [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }

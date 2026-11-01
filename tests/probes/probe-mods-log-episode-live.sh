@@ -60,6 +60,9 @@
 # scripts/lib/mods-scan.js (check #8b), in the live tier, and on every CC bump via /ccup
 # (~/repos/skills/personal/ccup/references/per-bump-checks.md § "1. Detect").
 set -uo pipefail
+# The episode deadline scales with the runner's load factor (tier-load brief AC-2).
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh"
+_CELL_T30=$(probe_scaled 30)
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=lib/resolve-cc-binary.sh
 source "$REPO/tests/probes/lib/resolve-cc-binary.sh"
@@ -148,7 +151,7 @@ launch() {
       CLAUDE_CONFIG_DIR="$CFG" ANTHROPIC_BASE_URL=http://127.0.0.1:9 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
       "${kenv[@]}" "${argv[@]}" >"$ROOT/$name.out" 2>"$ROOT/$name.err" ) &
   CELL_PID=$!
-  deadline=$((SECONDS + 30)); CELL_END=timeout
+  deadline=$((SECONDS + _CELL_T30)); CELL_END=timeout
   while [ "$SECONDS" -lt "$deadline" ]; do
     if ! alive "$CELL_PID"; then CELL_END=exited; break; fi
     if episode_complete "$CELL_LOG"; then CELL_END=complete; break; fi

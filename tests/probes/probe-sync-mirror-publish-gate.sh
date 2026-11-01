@@ -149,6 +149,11 @@ _assert "[4] env can only push the mode TOWARD rehearsal" "yes" \
 # timeout was not the safety it looked like: the pipeline reached the push inside 20s and
 # force-pushed the PRODUCTION mirror from inside a pre-commit suite run. Never invoke a
 # publish-capable mode here without both --print-mode and the fixture remote.
+# LOAD (tier-load brief AC-2): the `timeout 20` in _mode / _env_mode and the `timeout 900` backstops
+# below are fixed literals on purpose, each already past the load cap (4x) of what it bounds: --print-mode
+# only parses its arguments (well under 1 s), and the whole probe, all six rehearsal/publish runs
+# included, took 36 s at load ~45 (2026-11-01). A runtime value here would also read to the
+# fixture-builder lint as a command word inside a captured helper.
 _mode() { # $@ -> "DRY" | "LIVE" | "REFUSED" | "?"
   local out
   out=$(cd "$REPO" && PUBLIC_REMOTE="$SAFE_REMOTE" timeout 20 bash "$SCRIPT" "$@" --print-mode 2>&1)
