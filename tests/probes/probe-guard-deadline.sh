@@ -65,6 +65,12 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 LIB="${DHX_GUARD_DEADLINE_LIB:-$REPO/dhx/lib/guard_deadline.py}"
 [[ -f "$LIB" ]] || { echo "FAIL lib not found: $LIB"; exit 1; }
 STUB="$REPO/tests/fixtures/guard-deadline/stub-busy.js"
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+# The probe's own wall bounds scale with the runner's load reading (AC-2; 1 by hand): the outer
+# `timeout 8` backstops (expiry fails a cell), the K/L wait loops' iteration caps, and the L5/L8 elapsed
+# bounds. The cut under test (DHX_GUARD_DEADLINE_S=2.0,2.6) and the 1.5 s CPU line are NOT scaled.
+_T8=$(probe_scaled 8)
 PASSED=0; FAILED=0
 ok()   { echo "OK   $1"; PASSED=$((PASSED + 1)); }
 fail() { echo "FAIL $1"; FAILED=$((FAILED + 1)); }
@@ -197,7 +203,7 @@ TR="$T/trace.jsonl"
 _cli() {  # → RC, LINE (the trace record)
   : > "$TR"
   env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_GUARD_TRACE="$TR" \
-    timeout 8 python3 -B "$LIB" run -- "$@" </dev/null >/dev/null 2>&1
+    timeout "$_T8" python3 -B "$LIB" run -- "$@" </dev/null >/dev/null 2>&1
   RC=$?
   LINE=$(tail -n 1 "$TR")
 }
@@ -261,7 +267,7 @@ fi
 # control: it proves the parent disposition took. grep, not awk: gawk ignores SIGPIPE in itself.
 _sigign() {  # --default-signal=PIPE|--ignore-signal=PIPE [wrapped] → that process's SigIgn, hex
   local wrap=() line
-  [[ ${2:-} == wrapped ]] && wrap=(timeout 8 python3 -B "$LIB" run --)
+  [[ ${2:-} == wrapped ]] && wrap=(timeout "$_T8" python3 -B "$LIB" run --)
   line=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S "$1" \
            "${wrap[@]}" grep '^SigIgn:' /proc/self/status </dev/null 2>/dev/null)
   printf '%s' "${line##*[[:space:]]}"
@@ -286,9 +292,9 @@ done
 # `timeout`, which handles SIGCHLD itself (a handled signal resets on exec). The bare read is the control.
 _chld_bare=$(env --ignore-signal=CHLD grep '^SigIgn:' /proc/self/status 2>/dev/null); _chld_bare=${_chld_bare##*[[:space:]]}
 _chld_cli=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S \
-  timeout 8 env --ignore-signal=CHLD python3 -B "$LIB" run -- grep '^SigIgn:' /proc/self/status </dev/null 2>/dev/null); _chld_cli=${_chld_cli##*[[:space:]]}
+  timeout "$_T8" env --ignore-signal=CHLD python3 -B "$LIB" run -- grep '^SigIgn:' /proc/self/status </dev/null 2>/dev/null); _chld_cli=${_chld_cli##*[[:space:]]}
 _chld_fork=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S \
-  timeout 8 env --ignore-signal=CHLD python3 -B -I - "$LIB" <<'PY' 2>/dev/null
+  timeout "$_T8" env --ignore-signal=CHLD python3 -B -I - "$LIB" <<'PY' 2>/dev/null
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
 gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
@@ -310,14 +316,14 @@ fi
 # The supervisor itself also resets an inherited SIGCHLD ignore: under one, the kernel reaped the watched
 # command unseen, its waitpid failed (ECHILD) and every exit status read 0 — a guard's block (2) included.
 _st=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S \
-  timeout 8 env --ignore-signal=CHLD python3 -B "$LIB" run -- bash -c 'exit 7' </dev/null >/dev/null 2>&1; echo $?)
+  timeout "$_T8" env --ignore-signal=CHLD python3 -B "$LIB" run -- bash -c 'exit 7' </dev/null >/dev/null 2>&1; echo $?)
 [[ "$_st" == 7 ]] && ok "T5d: under a parent that ignores SIGCHLD, the CLI still returns the command's own exit status (7)" \
   || fail "T5d: under a parent that ignores SIGCHLD, the CLI still returns the command's own exit status (7) — got $_st"
 
 # PIN: the reset touches an IGNORE only, from the main thread only, and supervise_fork restores it after:
 # called from a worker thread it still runs (signal.signal raises off the main thread), and a caller's own
 # SIGCHLD handler is left in place (round 4 of the 2026-10-30 review, both regressions of a draft).
-_got=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S timeout 8 python3 -B -I - "$LIB" <<'PY' 2>&1
+_got=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_DEADLINE_S timeout "$_T8" python3 -B -I - "$LIB" <<'PY' 2>&1
 import importlib.util, signal, sys, threading
 spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
 gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
@@ -360,6 +366,7 @@ for p in os.listdir("/proc"):
 print(n)' "$1"
 }
 _SH='cut -d" " -f5 /proc/$$/stat > "$1.tmp" && mv "$1.tmp" "$1"; sleep 300 & exec sleep 301'
+_KN60=$(probe_scaled 60); _KN20=$(probe_scaled 20)  # 50 ms polls: 3 s for the pgid, 1 s for the group to go (x f)
 _kill_cell() {  # label signal cli|fork
   local pg="$T/pgid.$2.$3" sup g before after i
   if [[ $3 == cli ]]; then
@@ -374,19 +381,19 @@ gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
 gd.supervise_fork(lambda latch: subprocess.run(["sh", "-c", sys.argv[3], "sh", sys.argv[2]]))' "$LIB" "$pg" "$_SH" </dev/null >/dev/null 2>&1 &
   fi
   sup=$!
-  for ((i = 0; i < 60; i++)); do [[ -s "$pg" ]] && break; sleep 0.05; done
+  for ((i = 0; i < _KN60; i++)); do [[ -s "$pg" ]] && break; sleep 0.05; done
   g=$(tr -dc 0-9 < "$pg" 2>/dev/null)
   if [[ -z "$g" ]]; then
     kill -KILL "$sup" 2>/dev/null; wait "$sup" 2>/dev/null
-    fail "$1 — PROBE ERROR: the watched group never reported its pgid"; return
+    fail "$1 — PROBE ERROR: the watched group never reported its pgid (waited $_KN60 x 50 ms)"; return
   fi
   before=$(_live_in "$g")
   kill -"$2" "$sup" 2>/dev/null; wait "$sup" 2>/dev/null
-  for ((i = 0; i < 20; i++)); do after=$(_live_in "$g"); [[ "$after" == 0 ]] && break; sleep 0.05; done
+  for ((i = 0; i < _KN20; i++)); do after=$(_live_in "$g"); [[ "$after" == 0 ]] && break; sleep 0.05; done
   if [[ "$before" -ge 2 && "$after" == 0 ]]; then
     ok "$1 (group $g: $before live before, 0 after)"
   else
-    fail "$1 — group $g: $before live before, $after after"
+    fail "$1 — group $g: $before live before, $after after (waited $_KN20 x 50 ms)"
     python3 -I -c '
 import os, signal, sys
 for p in os.listdir("/proc"):
@@ -412,7 +419,7 @@ _lcell() {  # name home xdg(-|path) argv… → $T/L.<name>: "rc elapsed"
   local xe=(-u XDG_STATE_HOME); [[ $xdg == - ]] || xe=(XDG_STATE_HOME="$xdg")
   t0=$EPOCHREALTIME
   env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_TRACE "${xe[@]}" HOME="$home" \
-    DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 8 python3 -B "$LIB" run -- "$@" </dev/null >/dev/null 2>&1
+    DHX_GUARD_DEADLINE_S=2.0,2.6 timeout "$_T8" python3 -B "$LIB" run -- "$@" </dev/null >/dev/null 2>&1
   rc=$?
   echo "$rc $(python3 -c "print(round($EPOCHREALTIME - $t0, 3))")" > "$T/L.$name"
 }
@@ -438,7 +445,7 @@ _lpy() {  # name home mode(fork|hang-fork|hang-cli|lead-out-cli|lead-only-cli) �
   local t0 out rc
   t0=$EPOCHREALTIME
   out=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_TRACE -u XDG_STATE_HOME HOME="$2" \
-    DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 8 python3 -B -I - "$LIB" "$3" "$T/L8.pids" 2>/dev/null <<'PY'
+    DHX_GUARD_DEADLINE_S=2.0,2.6 timeout "$_T8" python3 -B -I - "$LIB" "$3" "$T/L8.pids" 2>/dev/null <<'PY'
 import importlib.util, os, sys, time
 spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
 gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
@@ -475,8 +482,9 @@ wait
 _lfile() { printf '%s/.local/state/dhx/%s' "$1" "$LOGN"; }
 _lines() { [[ -f $1 ]] && wc -l < "$1" || echo 0; }
 # The writer is asynchronous: wait for each expected record, then a margin before any absence is read.
+_LN60=$(probe_scaled 60)
 for _h in h1 h1i h6 h7 h9 h10; do
-  for ((i = 0; i < 60; i++)); do [[ -s $(_lfile "$L/$_h") ]] && break; sleep 0.05; done
+  for ((i = 0; i < _LN60; i++)); do [[ -s $(_lfile "$L/$_h") ]] && break; sleep 0.05; done
 done
 sleep 0.5
 read -r rc1 el1 < "$T/L.L1"
@@ -517,12 +525,13 @@ read -r rc el < "$T/L.L4"
 [[ $rc == 98 && ! -e $T/outside ]] && ok "L4 log: XDG_STATE_HOME outside \$HOME writes nothing (and creates nothing)" \
   || fail "L4 log: XDG_STATE_HOME outside \$HOME writes nothing (and creates nothing) — rc $rc, $(find "$T/outside" 2>/dev/null | head -3)"
 read -r rc5 el5 < "$T/L.L5"
+_B03=$(probe_scaled_dec 0.3); _B30=$(probe_scaled_dec 3.0)
 if [[ -w $L/h5/.local/state/dhx ]]; then
   echo "SKIP L5: the 0500 directory is writable here (root?)"
-elif [[ $rc5 == 98 && ! -e $(_lfile "$L/h5") ]] && python3 -c "import sys; sys.exit(not (abs($el5 - $el1) < 0.3 and $el5 < 3.0))"; then
+elif [[ $rc5 == 98 && ! -e $(_lfile "$L/h5") ]] && python3 -c "import sys; sys.exit(not (abs($el5 - $el1) < $_B03 and $el5 < $_B30))"; then
   ok "L5 log: an unwritable directory leaves the verdict (rc 98) and its timing (${el5}s vs ${el1}s) unchanged"
 else
-  fail "L5 log: an unwritable directory leaves the verdict (rc 98) and its timing unchanged — rc $rc5, ${el5}s vs ${el1}s"
+  fail "L5 log: an unwritable directory leaves the verdict (rc 98) and its timing unchanged — rc $rc5, ${el5}s vs ${el1}s (bounds: |diff| < ${_B03}s, < ${_B30}s)"
 fi
 read -r rc el < "$T/L.L6"
 f=$(_lfile "$L/h6")
@@ -533,14 +542,17 @@ read -r k el < "$T/L.L7"; f=$(_lfile "$L/h7")
 [[ $k == stall ]] && jq -se 'length == 1 and .[0].guard == "scope" and .[0].outcome == "stall"' "$f" >/dev/null 2>&1 \
   && ok "L7 log: a supervise_fork cut (the scope guard's path) appends one record" \
   || fail "L7 log: a supervise_fork cut (the scope guard's path) appends one record — $k, $(_lines "$f") lines: $(head -c 300 "$f" 2>/dev/null)"
+# L8's bound scales with load but stays under 6.5 s: a verdict that waited on the 5 s hang lands past
+# 7 s (2.0 s cut + 5 s), and that sleep is wall time load does not stretch, so the tooth survives f = 4.
+_B29=$(awk -v b="$(probe_scaled_dec 2.9)" 'BEGIN { printf "%.3f", (b < 6.5) ? b : 6.5 }')
 read -r k el < "$T/L.L8f"
-python3 -c "import sys; sys.exit(not $el < 2.9)" && [[ $k == stall ]] \
+python3 -c "import sys; sys.exit(not $el < $_B29)" && [[ $k == stall ]] \
   && ok "L8 log: a log write that hangs 5 s leaves supervise_fork's verdict on time (stall in ${el}s)" \
-  || fail "L8 log: a log write that hangs 5 s leaves supervise_fork's verdict on time — $k in ${el}s"
+  || fail "L8 log: a log write that hangs 5 s leaves supervise_fork's verdict on time — $k in ${el}s (bound ${_B29}s)"
 read -r k el < "$T/L.L8c"
-python3 -c "import sys; sys.exit(not $el < 2.9)" && [[ $k == 98 ]] \
+python3 -c "import sys; sys.exit(not $el < $_B29)" && [[ $k == 98 ]] \
   && ok "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time (rc 98 in ${el}s)" \
-  || fail "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time — rc $k in ${el}s"
+  || fail "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time — rc $k in ${el}s (bound ${_B29}s)"
 # L8's writers sleep out the rest of their 5 s hang after the verdict: reap them by recorded pid
 # (comm-checked), or they outlive the probe.
 while read -r pid; do

@@ -43,6 +43,9 @@
 # RUNTIME: ~1s
 
 set -u
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 HOOK="/home/dhx/repos/hooks/dhx/dhx-pytest-cgroup-cap.sh"
 TMP=$(mktemp -d /tmp/probe-pytest-cgroup-cap.XXXXXX)
@@ -369,9 +372,10 @@ ORIG47="$BIG"'PYTHONPATH=. python3 -m pytest -q tests/'
 run_counted 47 "$ORIG47"
 assert_rewritten "[47] pytest as segment 2,001 behind an env-assignment → rewritten" "$ORIG47"
 # [48] wall-time backstop, well under the 5 s hook timeout.
-if awk -v m="$MAX_ELAPSED" 'BEGIN { exit !(m < 2.5) }'; then
-  echo "OK   [48] large-command calls finished under 2.5 s (${ELAPSED_LOG# })"; PASS=$((PASS+1))
-else echo "FAIL [48] a large-command call took ${MAX_ELAPSED}s, budget 2.5 s (${ELAPSED_LOG# })"; FAIL=$((FAIL+1)); fi
+_B2_5=$(probe_scaled_dec 2.5)
+if awk -v m="$MAX_ELAPSED" -v b="$_B2_5" 'BEGIN { exit !(m < b) }'; then
+  echo "OK   [48] large-command calls finished under ${_B2_5} s (${ELAPSED_LOG# })"; PASS=$((PASS+1))
+else echo "FAIL [48] a large-command call took ${MAX_ELAPSED}s, budget ${_B2_5} s (${ELAPSED_LOG# })"; FAIL=$((FAIL+1)); fi
 
 # ----------------------------------------------------------------------------
 echo

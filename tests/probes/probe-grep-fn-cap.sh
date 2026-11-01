@@ -48,6 +48,9 @@
 #
 
 set -u
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 HOOK="/home/dhx/repos/hooks/dhx/dhx-grep-fn-cap.sh"
 PASS=0
@@ -190,7 +193,8 @@ if [ "$out" = "1048576" ]; then ok "[16] junk override falls back to 1048576 (in
 else fail "[16] junk override falls back" "got=$out"; fi
 
 # ── [17] containment is real: a 2 GiB allocation dies under the cap ──────────
-out=$(timeout 20 bash -c '
+_T20=$(probe_scaled 20)
+out=$(timeout "$_T20" bash -c '
   grep() { python3 -c "b = bytearray(2 << 30)" 2>/dev/null; echo "alloc-rc=$?"; }
   source "$1"
   grep anything

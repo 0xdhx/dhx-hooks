@@ -44,6 +44,9 @@
 #                     took 40-41 s, measured twice, so the 30 s default timed it out)
 
 set -euo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 PROBE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$PROBE_DIR/../.." && pwd)
 SKILLS_REPO="${DHX_SKILLS_REPO:-$HOME/repos/skills}"
@@ -306,8 +309,9 @@ if [ -n "$OLDB" ] && OLDBLOB=$(git -C "$REPO_ROOT" rev-parse -q --verify "$OLDB:
   set +e; (cd "$REPO_ROOT" && GIT_INDEX_FILE="$TI" "$REPO_ROOT/$LEAF") >/dev/null 2>"$ERR"; RRC=$?; set -e
   ms=$(( ($(date +%s%N) - t0) / 1000000 ))
   check 1 "$RRC" "a residue entry against this repo's real history is refused (positive control)"
-  if [ "$ms" -lt 3000 ]; then pass "ran in ${ms} ms on $(git -C "$REPO_ROOT" rev-list --count HEAD) commits (ceiling 3000 ms under suite load)"
-  else fail "took ${ms} ms on this repo's history (ceiling 3000 ms)"; fi
+  _B3000=$(probe_scaled 3000)
+  if [ "$ms" -lt "$_B3000" ]; then pass "ran in ${ms} ms on $(git -C "$REPO_ROOT" rev-list --count HEAD) commits (ceiling ${_B3000} ms under suite load)"
+  else fail "took ${ms} ms on this repo's history (ceiling ${_B3000} ms)"; fi
 else
   fail "real-history cell: no older committed version of $P resolvable (shallow clone?)"
 fi

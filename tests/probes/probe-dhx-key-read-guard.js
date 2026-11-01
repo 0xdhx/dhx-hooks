@@ -38,6 +38,12 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// AC-2 (2026-10-31): the probe's child backstops fail a cell when they expire, so they scale by the runner's
+// load factor (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound). The hook's own 3 s stdin
+// timer (K7) is the property under test and is not touched.
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T10000 = scaled(10000);  // per-call hook backstop
+const _T20000 = scaled(20000);  // K7's `sleep 6 | hook` backstop
 
 // DHX_KEY_GUARD_HOOK: drive a candidate build or the pre-change guard (negative control).
 const HOOK = process.env.DHX_KEY_GUARD_HOOK || path.join(__dirname, '..', '..', 'dhx', 'dhx-key-read-guard.js');
@@ -69,7 +75,7 @@ function run(payload) {
     input: typeof payload === 'string' ? payload : JSON.stringify(payload),
     env: hermeticEnv,
     encoding: 'utf8',
-    timeout: 10000,
+    timeout: _T10000,
   });
   return r;
 }
@@ -469,7 +475,7 @@ console.log('--- K7: a hook-internal error fails CLOSED (2026-10-13; HP-088) ---
 expect('empty stdin denies (internal error)', '', 'block', /internal error/);
 {
   // stdin held open past the guard's 3 s timer: it used to allow(); now it denies.
-  const r = spawnSync('bash', ['-c', `sleep 6 | "${process.execPath}" "${HOOK}"`], { env: hermeticEnv, encoding: 'utf8', timeout: 20000 });
+  const r = spawnSync('bash', ['-c', `sleep 6 | "${process.execPath}" "${HOOK}"`], { env: hermeticEnv, encoding: 'utf8', timeout: _T20000 });
   if (r.status === 2 && /no tool input within 3 s/.test(r.stderr)) { pass++; console.log('OK   stdin still open after 3 s → block'); }
   else { fail++; console.log(`FAIL stdin still open after 3 s → status ${r.status} (want 2) stderr=${(r.stderr || '').slice(0, 160)}`); }
 }
@@ -490,7 +496,7 @@ function mutant(name, edits) {
 }
 function expectMutant(label, file, payload, want, re) {
   if (!file) { fail++; console.log(`FAIL ${label} → mutation anchor not found`); return; }
-  const r = spawnSync(process.execPath, [file], { input: JSON.stringify(payload), env: hermeticEnv, encoding: 'utf8', timeout: 10000 });
+  const r = spawnSync(process.execPath, [file], { input: JSON.stringify(payload), env: hermeticEnv, encoding: 'utf8', timeout: _T10000 });
   const got = r.status === 2 ? 'block' : r.status === 0 ? 'allow' : `status-${r.status}`;
   if (got === want && (!re || re.test(r.stderr))) { pass++; console.log(`OK   ${label} → ${got}`); }
   else { fail++; console.log(`FAIL ${label} → ${got} (want ${want}) stderr=${(r.stderr || '').slice(0, 160)}`); }

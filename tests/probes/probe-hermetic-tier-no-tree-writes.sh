@@ -67,6 +67,10 @@
 # Run: bash tests/probes/probe-hermetic-tier-no-tree-writes.sh
 
 set -uo pipefail
+# AC-2 (load brief): hang-guard timeouts whose expiry fails a cell scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_T20=$(probe_scaled 20); _T25=$(probe_scaled 25)
 
 # This probe's negative controls assert that the runner does NOT export the
 # marker on bare and live invocations, and that an unmarked armed latch reaches
@@ -269,7 +273,7 @@ while IFS= read -r p; do
   # running them inside $GR keeps every write inside the throwaway root.
   rm -rf "$GR/tests/probes/.results"
   OUT_P=$( cd "$GR" && XDG_RUNTIME_DIR="$XRD" DHX_PROBE_HERMETIC=1 \
-             timeout 25 bash "tests/probes/$base" 2>&1 )
+             timeout "$_T25" bash "tests/probes/$base" 2>&1 )
   RC_P=$?
   WROTE=$(find "$GR/tests/probes/.results" -type f 2>/dev/null | wc -l)
 
@@ -294,7 +298,7 @@ cp "$REPO/tests/probes/probe-effort-level-stdin-absent.sh" \
 # unmarked run walks past the discriminator into the
 # live arm and stops at the missing flag file with rc 2, so the discriminating
 # pair is (rc 0, fixtures-only) vs (rc 2, flag-file-missing) on identical inputs.
-CTRL_OUT=$( cd "$GR" && XDG_RUNTIME_DIR="$XRD" timeout 20 \
+CTRL_OUT=$( cd "$GR" && XDG_RUNTIME_DIR="$XRD" timeout "$_T20" \
     bash tests/probes/probe-subagent-stop-sync.sh 2>&1 )
 CTRL_RC=$?
 chk "[3c] control: unmarked run with an armed latch takes the LIVE path (rc 2)" \
@@ -306,13 +310,13 @@ echo "---"
 
 # ═══ 4. The baseline publish gate ════════════════════════════════════════════
 rm -rf "$GR/tests/probes/.results"
-( cd "$GR" && XDG_RUNTIME_DIR="$TMPROOT/empty" timeout 20 \
+( cd "$GR" && XDG_RUNTIME_DIR="$TMPROOT/empty" timeout "$_T20" \
     bash tests/probes/probe-subagent-stop-sync.sh ) >/dev/null 2>&1
 UNPUB=$(find "$GR/tests/probes/.results" -name 'fixtures-only-baseline.json' 2>/dev/null | wc -l)
 chk "[4a] unpublished run writes NO baseline into the repo corpus" \
     "$([ "$UNPUB" -eq 0 ] && echo yes || echo no)"
 
-( cd "$GR" && XDG_RUNTIME_DIR="$TMPROOT/empty" DHX_PROBE_PUBLISH=1 timeout 20 \
+( cd "$GR" && XDG_RUNTIME_DIR="$TMPROOT/empty" DHX_PROBE_PUBLISH=1 timeout "$_T20" \
     bash tests/probes/probe-subagent-stop-sync.sh ) >/dev/null 2>&1
 PUB=$(find "$GR/tests/probes/.results" -name 'fixtures-only-baseline.json' 2>/dev/null | wc -l)
 chk "[4b] DHX_PROBE_PUBLISH=1 DOES write it (the gate is a gate, not a deletion)" \
@@ -328,7 +332,7 @@ chk "[4b] DHX_PROBE_PUBLISH=1 DOES write it (the gate is a gate, not a deletion)
 PT="$TMPROOT/private-tmpdir"
 mkdir -p "$PT"
 for _ in 1 2 3; do
-  OUT_4=$( cd "$GR" && XDG_RUNTIME_DIR="$TMPROOT/empty" TMPDIR="$PT" timeout 20 \
+  OUT_4=$( cd "$GR" && XDG_RUNTIME_DIR="$TMPROOT/empty" TMPDIR="$PT" timeout "$_T20" \
              bash tests/probes/probe-subagent-stop-sync.sh 2>&1 )
 done
 SCRATCH_N=$(find "$PT" -mindepth 1 -maxdepth 1 -name 'dhx-probe-results*' | wc -l)

@@ -43,6 +43,9 @@
 #      "abrupt?": run 20261021T060731Z), `Shutting down.` a completed poweroff, neither abrupt; only
 #      the last 30 s count; a journal with no timestamped line falls back to syslog.
 set -uo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 H="$HERE/scripts/nul-zero-fill-repro.sh"
@@ -134,10 +137,12 @@ chmod +x "$SB/sync"
 W="$ROOT/w"; mkdir -p "$W"
 # MAX_S=2, not 1: the loop bound is bash SECONDS (whole seconds), so a 1 s bound that starts late in a
 # second can stop after one row (seen 1 run in 15).
-PATH="$SB:$PATH" DHX_NULREPRO_MAX_S=2 DHX_NULREPRO_INTERVAL=0.2 timeout 20 bash "$H" __writer "$W/detach.log" detach
+# The window scales with load (f=1: 2 s), so a loaded host still fits >= 2 rows in it.
+_W2=$(probe_scaled 2)
+PATH="$SB:$PATH" DHX_NULREPRO_MAX_S="$_W2" DHX_NULREPRO_INTERVAL=0.2 timeout 20 bash "$H" __writer "$W/detach.log" detach
 for i in $(seq 1 80); do [ -s "$SLOG" ] && [ "$(wc -l < "$SLOG")" -ge "$(wc -l < "$W/detach.log")" ] && break; sleep 0.05; done
 n_rows=$(wc -l < "$W/detach.log"); n_sync=$( [ -s "$SLOG" ] && wc -l < "$SLOG" || echo 0 )
-[ "$n_rows" -ge 2 ] && ok || bad "detach writer: only $n_rows rows in 1-2 s"
+[ "$n_rows" -ge 2 ] && ok || bad "detach writer: only $n_rows rows in a ${_W2} s window"
 [ "$n_sync" -eq "$n_rows" ] && ok || bad "detach writer: $n_sync syncs for $n_rows rows"
 [ "$(cut -f3 "$SLOG" | sort -u)" = "-d $W/detach.log" ] && ok || bad "detach writer: sync argv: $(cut -f3 "$SLOG" | sort -u)"
 [ "$(awk -F'\t' '$1!=$2' "$SLOG" | wc -l)" -eq 0 ] && ok || bad "detach writer: a sync was not in its own session: $(cat "$SLOG")"

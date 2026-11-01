@@ -106,7 +106,9 @@ make_lane() { # make_lane <home> <name> <fault|healthy>
 run_hook() { HOME="$1" CLAUDE_CONFIG_DIR="$2" bash "$HOOK" <<<'{"session_id":"probe-lane"}' >/dev/null 2>&1; }
 
 render() { # render <home> <config_dir> -> statusline stdout; stderr kept for diagnosis
-  HOME="$1" CLAUDE_CONFIG_DIR="$2" timeout 10 node "$WRAPPER" \
+  # Hang guard 40 s: a fixed literal at the load cap (4 x the old 10 s) — a run-time value here would
+  # read to the fixture-builder lint as a command word only bash knows (clause D). (2026-10-31, AC-2)
+  HOME="$1" CLAUDE_CONFIG_DIR="$2" timeout 40 node "$WRAPPER" \
     <<<'{"session_id":"probe-lane","version":"2.1.112"}' 2>"$SCRATCH/render.err"
 }
 

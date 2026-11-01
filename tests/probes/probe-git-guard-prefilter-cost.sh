@@ -26,10 +26,14 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 HOOK="${DHX_GIT_GUARD_HOOK:-$REPO/dhx/dhx-git-destructive-guard.sh}"
 [[ -f "$HOOK" ]] || { echo "FAIL hook not found: $HOOK"; exit 1; }
 PASSED=0; FAILED=0
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+# The outer backstop scales with the runner's load reading (AC-2); the CPU bound below does not need to.
+_T10=$(probe_scaled 10)
 
 _block() {  # label cmd — the guard must block (exit 2, BLOCKED)
   local out rc
-  out=$(jq -cn --arg x "$2" '{cwd:"/tmp",tool_input:{command:$x}}' | GIT_DIR=/nonexistent timeout 10 bash "$HOOK" 2>&1); rc=$?
+  out=$(jq -cn --arg x "$2" '{cwd:"/tmp",tool_input:{command:$x}}' | GIT_DIR=/nonexistent timeout "$_T10" bash "$HOOK" 2>&1); rc=$?
   if [[ "$rc" == 2 && "$out" == *BLOCKED* ]]; then echo "OK   $1"; PASSED=$((PASSED + 1))
   else echo "FAIL $1 — rc=$rc ${out:0:200}"; FAILED=$((FAILED + 1)); fi
 }
@@ -42,7 +46,7 @@ _block "strip: quotes inside words are dropped before the prefilter" "g''it re\"
 _dense="echo"; for ((_i = 0; _i < 18000; _i++)); do _dense+=" 'a'\"b\""; done; _dense+=" # git"
 _in=$(printf '%s' "$_dense" | jq -cRs '{cwd:"/tmp",tool_input:{command:.}}')
 TIMEFORMAT='%U %S'
-_t=$( { time (printf '%s' "$_in" | GIT_DIR=/nonexistent timeout 10 bash "$HOOK" >/dev/null 2>&1; echo "rc=$?" >&2); } 2>&1 )
+_t=$( { time (printf '%s' "$_in" | GIT_DIR=/nonexistent timeout "$_T10" bash "$HOOK" >/dev/null 2>&1; echo "rc=$?" >&2); } 2>&1 )
 _rc=$(command grep -o 'rc=[0-9]*' <<<"$_t"); _cpu=$(tail -n 1 <<<"$_t" | awk '{printf "%.2f", $1 + $2}')
 if [[ "$_rc" == rc=0 ]] && awk -v c="$_cpu" 'BEGIN { exit !(c <= 1.2) }'; then
   echo "OK   cost: a 126 KB quote-dense command is judged in ${_cpu} s CPU (<= 1.2)"; PASSED=$((PASSED + 1))

@@ -47,6 +47,9 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+// AC-2 (2026-10-31): the retry backstop and the bench bound scale by the runner's load factor
+// (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
 const { spawnSync } = require('child_process');
 
 // --- Assertion harness (copied from probe-dhx-statusline.js:34-50) ----------
@@ -96,7 +99,8 @@ const baseFixture = {
 // (`first bad child status: null`) and refused a commit; alone at load 69 the same probe passed. A
 // render that hangs still fails: it times out twice.
 const FIRST_TIMEOUT_MS = 5000;
-const RETRY_TIMEOUT_MS = 30000;
+// The retry's expiry fails the cell, so it scales by load (AC-2); the first attempt's expiry only retries, so it stays.
+const RETRY_TIMEOUT_MS = scaled(30000);
 let timeoutRetries = 0;
 function spawnRender(fixture, env, timeout) {
   const result = spawnSync(process.execPath, ['--require', SHIM, SCRIPT], {
@@ -207,6 +211,12 @@ const NOVEL_ENTRY = {
 // the instantaneous running count (/proc/loadavg field 4, sampled either side
 // of the render, max taken) exceeds the cores — operator follow-up, 2026-10-11.
 // Off Linux there is no field 4 and the load1 test stands alone.
+//
+// AC-2 (2026-10-31): below the skip line the bound scales by the runner's load factor (f in [1, 2]
+// there: f = L / (nproc / 2) and the skip takes L > nproc). The skip stays: f is read once at the
+// probe's launch, while the skip samples load either side of the render, so a spike after launch
+// would red a scaled bound that the skip lets through.
+const BENCH_BOUND_MS = scaled(100);
 
 const runningNow = () => {
   try { return parseInt(fs.readFileSync('/proc/loadavg', 'utf8').split(' ')[3], 10) || 0; } catch { return 0; }
@@ -218,20 +228,20 @@ const benchMs = Number(process.hrtime.bigint() - benchStart) / 1_000_000;
 const benchRunning = Math.max(benchRunning0, runningNow());
 const benchLoad1 = os.loadavg()[0];
 const benchCores = os.cpus().length;
-console.log(`bench: single-render wall-time = ${benchMs.toFixed(2)}ms (D-12 due-diligence; budget 100ms)`);
+console.log(`bench: single-render wall-time = ${benchMs.toFixed(2)}ms (D-12 due-diligence; budget ${BENCH_BOUND_MS}ms)`);
 if (benchRun.status !== 0) {
   console.log(`FAIL bench: single-render child exited ${benchRun.status} (expected 0)`);
   console.log(`  stderr (first 200): ${benchRun.stderr.slice(0, 200)}`);
   fail++;
 } else if (benchLoad1 > benchCores || benchRunning > benchCores) {
   console.log(`SKIP bench: single-render (load1 ${benchLoad1.toFixed(2)}, running ${benchRunning} > ${benchCores} cores) — run-probes.sh [BUDGET] covers the probe's runtime`);
-} else if (benchMs > 100) {
-  console.log(`FAIL bench: single-render wall-time ${benchMs.toFixed(2)}ms exceeds 100ms budget`);
+} else if (benchMs > BENCH_BOUND_MS) {
+  console.log(`FAIL bench: single-render wall-time ${benchMs.toFixed(2)}ms exceeds ${BENCH_BOUND_MS}ms budget`);
   console.log(`  100 renders would take ~${(benchMs * 100 / 1000).toFixed(1)}s — risks run-probes.sh's 30s BUDGET_DEFAULT`);
   console.log(`  remediation: parallelize children with a bounded pool, OR reduce iteration count, OR investigate why clearTimeout(stdinTimeout) is not firing`);
   fail++;
 } else {
-  console.log(`OK   bench: single-render under 100ms (D-12 spawnSync overhead verified)`);
+  console.log(`OK   bench: single-render under ${BENCH_BOUND_MS}ms (D-12 spawnSync overhead verified)`);
   pass++;
 }
 

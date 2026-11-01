@@ -68,6 +68,12 @@ export XDG_STATE_HOME=/nonexistent/probe-gh-issue-write
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 HOOK="${DHX_PROBE_HOOK:-$REPO/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh}"
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+# The deadline cells' own bounds, scaled by the runner's load reading (AC-2; 1 by hand): the elapsed
+# bound (4.8 s, inside CC's 5 s hook timeout) and the outer backstops whose expiry (rc 124) fails a cell.
+# The hook's own deadlines (DHX_GUARD_DEADLINE_S, its 4.2 s read, its 4.6 s backstop) are not scaled.
+_B48=$(probe_scaled_dec 4.8); _T6=$(probe_scaled 6); _T4=$(probe_scaled 4)
 MANIFEST="$REPO/dhx-plugin/plugins/dhx/hooks/hooks.json"
 BYPASS="$REPO/scripts/dhx-upstream-bypass.sh"
 
@@ -862,10 +868,12 @@ _assert "[128] REGRESSION: an unrecognised explicit method with a field flag -> 
 # stays open (operator, 2026-10-16: "Stall allows" — before, any cut was `unsure` and the fallback
 # denied a read-only REST + graphql pair under host load, close review round 1). Before the change the
 # pipeline had no timeout: both stubs held the hook until the outer `timeout 6`, reported `timeout`.
+# Backstop 24 s: a fixed literal at the load cap (4 x 6 s); a run-time value would read to the fixture-builder
+# lint as a command word only bash knows (clause D), and this helper is called as $( ). (2026-10-31, AC-2)
 _tree_verdict_dl() { # $1 tree root, $2 json
   local h="$1/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh" out
   cp "$HOOK" "$h" || { echo "copy-failed"; return; }
-  out=$(printf '%s' "$2" | DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 6 bash "$h" 2>/dev/null)
+  out=$(printf '%s' "$2" | DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 24 bash "$h" 2>/dev/null)
   [[ $? == 124 ]] && { echo timeout; return; }
   [[ -z "$out" ]] && { echo silent; return; }
   printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 && echo deny || echo malformed
@@ -893,9 +901,9 @@ _owner_stall() {  # $1 label, $2 expected, $3 blocked(1|0), $4 json
   local out rc s e
   s=$EPOCHREALTIME
   if [[ $3 == 1 ]]; then
-    out=$(printf '%s' "$4" | GIT_CONFIG_GLOBAL="$_GCFG" timeout 6 bash "$HOOK" 2>/dev/null); rc=$?
+    out=$(printf '%s' "$4" | GIT_CONFIG_GLOBAL="$_GCFG" timeout "$_T6" bash "$HOOK" 2>/dev/null); rc=$?
   else
-    out=$(printf '%s' "$4" | timeout 6 bash "$HOOK" 2>/dev/null); rc=$?
+    out=$(printf '%s' "$4" | timeout "$_T6" bash "$HOOK" 2>/dev/null); rc=$?
   fi
   e=$EPOCHREALTIME
   local got
@@ -903,7 +911,7 @@ _owner_stall() {  # $1 label, $2 expected, $3 blocked(1|0), $4 json
   elif [[ -z "$out" ]]; then got=silent
   elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
   else got=malformed; fi
-  if awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }'; then :; else got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"; fi
+  if awk -v a="$s" -v b="$e" -v m="$_B48" 'BEGIN { exit !(b - a < m) }'; then :; else got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s, bound $_B48 s)"; fi
   _assert "$1" "$2" "$got"
 }
 _owner_stall "[O0] control: a bare-number comment in a foreign-origin checkout, config readable -> deny" "deny" 0 \
@@ -929,14 +937,14 @@ _bypass_stall() {  # $1 label, $2 expected, $3 audit (fifo|open), $4 date (real|
   [[ $4 == stalled ]] && path="$_BSHIM:$PATH"
   s=$EPOCHREALTIME
   out=$(printf '%s' "$(_json b1 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" \
-        | CLAUDE_CONFIG_DIR="$_BCFG" PATH="$path" timeout 6 bash "$HOOK" 2>/dev/null); rc=$?
+        | CLAUDE_CONFIG_DIR="$_BCFG" PATH="$path" timeout "$_T6" bash "$HOOK" 2>/dev/null); rc=$?
   e=$EPOCHREALTIME
   if [[ $rc == 124 ]]; then got=timeout
   elif [[ -z "$out" ]]; then got=silent
   elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
   else got=malformed; fi
-  awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }' \
-    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"
+  awk -v a="$s" -v b="$e" -v m="$_B48" 'BEGIN { exit !(b - a < m) }' \
+    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s, bound $_B48 s)"
   rm -f "$log"
   _assert "$1" "$2" "$got"
 }
@@ -961,14 +969,14 @@ _path_stall() {  # $1 label, $2 expected, $3 shim dir
   local out rc s e got
   s=$EPOCHREALTIME
   out=$(printf '%s' "$(_json b3 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" \
-        | PATH="$3:$PATH" /usr/bin/timeout 6 "$BASH" "$HOOK" 2>/dev/null); rc=$?
+        | PATH="$3:$PATH" /usr/bin/timeout "$_T6" "$BASH" "$HOOK" 2>/dev/null); rc=$?
   e=$EPOCHREALTIME
   if [[ $rc == 124 ]]; then got=timeout
   elif [[ -z "$out" ]]; then got=silent
   elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
   else got=malformed; fi
-  awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }' \
-    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"
+  awk -v a="$s" -v b="$e" -v m="$_B48" 'BEGIN { exit !(b - a < m) }' \
+    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s, bound $_B48 s)"
   _assert "$1" "$2" "$got"
 }
 _path_stall "[B3] deadline: a stalled awk on PATH -> the hook never calls it before the bound -> deny" "deny" "$_SHIM_AWK"
@@ -988,14 +996,14 @@ _assert "[B6a] fixture: the B6 copy's timeout path is the hanging shim" "yes" \
 _b6() {
   local out rc s e got
   s=$EPOCHREALTIME
-  out=$(printf '%s' "$(_json b6 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" | /usr/bin/timeout 6 "$BASH" "$_B6" 2>/dev/null); rc=$?
+  out=$(printf '%s' "$(_json b6 "$GH $API $F_COMMENTS -f body=x" "$OWN_REPO")" | /usr/bin/timeout "$_T6" "$BASH" "$_B6" 2>/dev/null); rc=$?
   e=$EPOCHREALTIME
   if [[ $rc == 124 ]]; then got=timeout
   elif [[ -z "$out" ]]; then got=silent
   elif printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then got=deny
   else got=malformed; fi
-  awk -v a="$s" -v b="$e" 'BEGIN { exit !(b - a < 4.8) }' \
-    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s)"
+  awk -v a="$s" -v b="$e" -v m="$_B48" 'BEGIN { exit !(b - a < m) }' \
+    || got="$got (slow: $(awk -v a="$s" -v b="$e" 'BEGIN { printf "%.2f", b - a }') s, bound $_B48 s)"
   echo "$got"
 }
 _assert "[B6] deadline: the timeout binary never starts -> the shell's own read deadline allows" "silent" "$(_b6)"
@@ -1030,8 +1038,8 @@ _assert "[131] REGRESSION: a call xargs feeds only in bash's reading of a heredo
 M1=""; for ((_i = 0; _i < 150; _i++)); do M1+="W='W=1;:'"$'\n'; done
 M1+='bash <<EOF'$'\n'": \\\\'"; for ((_i = 0; _i < 150; _i++)); do M1+=$'\n''$W'; done
 M1+=$'\n'": \\\\'"$'\n''echo \$X'$'\n''EOF'$'\n'"$GH $API repos/$F_REPO/issues -f title=x"
-_assert "[132] REGRESSION: an issue write after 150 uses of 150 self-assigning spliced values is judged in time -> deny" "deny" \
-  "$(timeout 4 bash -c 'printf %s "$1" | bash "$2" 2>/dev/null' _ "$(_json s1 "$M1" "$OWN_REPO")" "$HOOK" | jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null || echo allow)"
+_assert "[132] REGRESSION: an issue write after 150 uses of 150 self-assigning spliced values is judged in time (backstop ${_T4} s) -> deny" "deny" \
+  "$(timeout "$_T4" bash -c 'printf %s "$1" | bash "$2" 2>/dev/null' _ "$(_json s1 "$M1" "$OWN_REPO")" "$HOOK" | jq -r '.hookSpecificOutput.permissionDecision // "allow"' 2>/dev/null || echo allow)"
 
 # Brief 2 (2026-10-14, S2 option A): commands a pasted argument value produces carry the reference in `via`.
 # A pasted foreign write still matches; a pasted read stays unwritten. Both hold on e41408e0 (the write via the

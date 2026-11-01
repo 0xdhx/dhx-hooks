@@ -79,6 +79,9 @@
 #    split" row (2026-10-30).
 # 3. Run: bash tests/probes/probe-cc-circuit-breakers-wiring.sh
 set -uo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DISPATCHER="$REPO/dhx-plugin/plugins/dhx/hooks/session-start.sh"
@@ -823,10 +826,13 @@ ck $? "S7 four runs starting together on an uncached build run ONE extraction: n
 : > "$TMP/calls"; again=$(burst "$TMP/nwf" "$TMP/cf4" 1); f5=$(wc -l < "$TMP/calls")
 [ "$one" = 2 ] && [ "$four" = '2 2 2 2' ] && [ "$f1" -ge 1 ] && [ "$f4" = "$f1" ] && [ "$again" = 2 ] && [ "$f5" = "$f1" ]
 ck $? "S8 a failure is shared only with runs already waiting: 4 together make $f4 node calls (one run: $f1), a later run re-extracts ($f5)"
-mkdir -p "$TMP/cl"; ( flock "$TMP/cl/.lock.9.0.1" sleep 6 ) & holder=$!; sleep 0.3
+# The bound scales with load; the holder outlives it by 1 s so a run that waited for the holder's
+# release (instead of CC_CB_LOCK_WAIT) still reds. f=1: holder 6 s, bound 5 s, as before.
+_B5=$(probe_scaled 5)
+mkdir -p "$TMP/cl"; ( flock "$TMP/cl/.lock.9.0.1" sleep "$((_B5 + 1))" ) & holder=$!; sleep 0.3
 t0=$SECONDS; rc=$(SC="$TMP/cl" CC_CB_LOCK_WAIT=1 srun); dt=$((SECONDS - t0)); wait "$holder"
-[ "$rc" = 1 ] && [ "$dt" -lt 5 ]
-ck $? "S9 a lock held past CC_CB_LOCK_WAIT: the run extracts on its own after the wait, never skips (rc=$rc, ${dt}s)"
+[ "$rc" = 1 ] && [ "$dt" -lt "$_B5" ]
+ck $? "S9 a lock held past CC_CB_LOCK_WAIT: the run extracts on its own after the wait, never skips (rc=$rc, ${dt}s < ${_B5}s)"
 mkdir -p "$TMP/cp"; : > "$TMP/cp/8.8.8@1.2.3.snap"; : > "$TMP/cp/9.0.1.1.2.abc.ok"
 rc=$(SC="$TMP/cp" srun); [ "$rc" = 1 ] && [ ! -e "$TMP/cp/8.8.8@1.2.3.snap" ] && [ ! -e "$TMP/cp/9.0.1.1.2.abc.ok" ] && ls "$TMP/cp"/9.0.1@*.snap >/dev/null 2>&1
 ck $? "S10 writing an entry drops entries for builds no longer installed and the old .ok verdict files (rc=$rc)"

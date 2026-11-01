@@ -49,6 +49,12 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// AC-2 (2026-10-31): the child backstops below fail a cell when they expire, so they scale by the runner's load
+// factor (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T10000 = scaled(10000);  // run()'s default child backstop
+const _T5000 = scaled(5000);    // the splice cells' per-row backstop (stands in for the hook's 5 s CC kill)
+const _T4000 = scaled(4000);    // bounded()'s termination bound (an ETIMEDOUT reads as 'timeout' and fails)
 
 const HOOK = process.env.DHX_KEY_GUARD_HOOK || path.join(__dirname, '..', '..', 'dhx', 'dhx-key-read-guard.js');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-deny-reeval-'));
@@ -80,7 +86,7 @@ function run(command, mode, settingsFile, opts = {}) {
     input: JSON.stringify({ tool_name: 'Bash', permission_mode: mode, cwd: opts.cwd || tmp, tool_input: { command } }),
     env,
     encoding: 'utf8',
-    timeout: opts.timeout || 10000,
+    timeout: opts.timeout || _T10000,
   });
 }
 // want: 'block' | 'allow'; re: the reason must match (pins WHICH arm fired).
@@ -940,12 +946,12 @@ console.log('--- termination (2026-10-08): evaluate() returns well inside the ho
 function bounded(label, command, want, re, settingsFile = settings, opts = {}) {
   for (const mode of ['default', 'bypassPermissions']) {
     const t0 = Date.now();
-    const r = run(command, mode, settingsFile, { ...opts, timeout: 4000 });
+    const r = run(command, mode, settingsFile, { ...opts, timeout: _T4000 });
     const ms = Date.now() - t0;
     const got = r.error && r.error.code === 'ETIMEDOUT' ? 'timeout' : r.status === 2 ? 'block' : r.status === 0 ? 'allow' : `status-${r.status}`;
     const good = got === want && (want !== 'block' || (re || /Deny-rule guard:/).test(r.stderr)) && (want !== 'allow' || r.stderr === '');
     if (good) { pass++; console.log(`OK   [${mode}] ${label} → ${got} (${ms} ms)`); }
-    else { fail++; console.log(`FAIL [${mode}] ${label} → ${got} in ${ms} ms (want ${want}) stderr=${(r.stderr || '').slice(0, 200)}`); }
+    else { fail++; console.log(`FAIL [${mode}] ${label} → ${got} in ${ms} ms, bound ${_T4000} ms (want ${want}) stderr=${(r.stderr || '').slice(0, 200)}`); }
   }
 }
 {
@@ -1154,7 +1160,7 @@ console.log('--- argument-slot splice: pass 10 / C14 cells (tests/fixtures/extra
     const [file, , want, , label] = line.split('\t');
     if (want === '-') continue;
     const command = fs.readFileSync(path.join(dir, `${file}.sh`), 'utf8').replace(/\n+$/, '');
-    expect(label, command, want, undefined, settings, { timeout: 5000 });
+    expect(label, command, want, undefined, settings, { timeout: _T5000 });
   }
 }
 

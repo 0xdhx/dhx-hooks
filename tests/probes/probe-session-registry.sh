@@ -74,6 +74,9 @@
 # stub (no live tmux server needed), so it is green under scripts/run-probes.sh
 # regardless of whether the invoking context is inside tmux.
 set -uo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 S="$ROOT/dhx/dhx-session-registry-start.sh"
@@ -383,7 +386,8 @@ chk "failopen: failing setsid row kept"   '[ "$(cut -f3 "$REG")" = uuid-FSS ]'
 
 # --- 24. a sync that never returns does not hold the hook ---
 # `out=$(...)` waits for EOF on the hook's stdout pipe, so an inherited pipe in the stuck
-# sync would hold this for the stub's full 30 s. Bound: 3 s (the hook takes ~10-30 ms).
+# sync would hold this for the stub's full 30 s. Bound: 3 s (the hook takes ~10-30 ms), scaled by load.
+_B3000=$(probe_scaled 3000)
 for h in E P; do
   : > "$REG"; : > "$SLOG"
   t0=$(ms)
@@ -395,7 +399,7 @@ for h in E P; do
   st=$(cat "/proc/$hp/stat" 2>/dev/null); rest=${st##*) }; read -r _ _ _ hsid _ <<< "$rest"
   fds=$(for f in /proc/"$hp"/fd/*; do readlink "$f"; done 2>/dev/null | sort -u | tr '\n' ' ')
   chk "hang[$h]: exit 0, silent"           '[ "$rc" = 0 ] && [ -z "$out" ]'
-  chk "hang[$h]: returned < 3 s (${dt} ms)" '[ "$dt" -lt 3000 ]'
+  chk "hang[$h]: returned < ${_B3000} ms (${dt} ms)" '[ "$dt" -lt "$_B3000" ]'
   chk "hang[$h]: row written"              '[ "$(cut -f3 "$REG")" = "uuid-HANG-$h" ]'
   chk "hang[$h]: stuck sync still alive"   '[ "$(cat "/proc/$hp/comm" 2>/dev/null)" = sleep ]'
   chk "hang[$h]: stuck sync in own session" '[ -n "$hsid" ] && [ "$hsid" = "$hp" ]'
@@ -413,7 +417,8 @@ done
 wait
 dt=$(( $(ms) - t0 ))
 settle 10
-chk "burst: 10 hooks returned < 5 s (${dt} ms)" '[ "$dt" -lt 5000 ]'
+_B5000=$(probe_scaled 5000)
+chk "burst: 10 hooks returned < ${_B5000} ms (${dt} ms)" '[ "$dt" -lt "$_B5000" ]'
 chk "burst: 10 intact 3-field rows"       '[ "$(awk -F"\t" "NF==3" "$REG" | wc -l)" = 10 ] && [ "$(wc -l < "$REG")" = 10 ]'
 chk "burst: 10 syncs launched"            '[ "$(calls)" = 10 ]'
 kill_hangs

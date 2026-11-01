@@ -38,6 +38,10 @@
 #           the cache carries both faults (the observer ran) but no notice reaches stdout — proof B2
 #           and B3 measure delivery.
 set -uo pipefail
+# AC-2 (load brief): hang-guard timeouts whose expiry fails a cell scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_T60=$(probe_scaled 60)
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 DISPATCHER="$REPO/dhx-plugin/plugins/dhx/hooks/session-start.sh"
@@ -107,7 +111,7 @@ STDIN='{"session_id":"probe-rno-wiring","transcript_path":"/tmp/probe-home/t.jso
 run() {
   local extra=()
   [ -n "${2:-}" ] && extra=(--ro-bind "$2" "$DISPATCHER")
-  printf '%s' "$STDIN" | timeout 60 "${BW[@]}" "${extra[@]}" \
+  printf '%s' "$STDIN" | timeout "$_T60" "${BW[@]}" "${extra[@]}" \
     --dir /tmp/probe-home --dir /tmp/probe-home/.claude --ro-bind "$T/tools" /tmp/probe-home/.claude/dhx-tools \
     --bind "$T/fx" /tmp/probe-fx --bind "$T/state" /tmp/probe-state \
     --dir /tmp/probe-work --dir /tmp/probe-cache --chdir /tmp/probe-work \

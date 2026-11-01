@@ -60,6 +60,10 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// AC-2 (2026-10-31): the banner spawn backstops and (19)'s wall-clock bound scale by the runner's load factor
+// (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T5000 = scaled(5000);  // banner spawn backstop: its expiry (status null) fails the cell
 
 const BANNER = path.resolve(__dirname, '..', '..', 'dhx', 'dhx-watch-digest.sh');
 const SECTION = 'Action required'; // unique header substring
@@ -120,7 +124,7 @@ function runBanner(items, raw, extraEnv, opts) {
         ...(extraEnv || {}),
       },
       encoding: 'utf8',
-      timeout: 5000,
+      timeout: _T5000,
     });
     return { stdout: res.stdout || '', status: res.status, dir: o.keep ? tmp : null };
   } finally {
@@ -865,12 +869,12 @@ const prLines = (out) => readyHalf(out).split('\n').filter((l) => l.startsWith('
     prepare: (dir) => { before = snap(dir); } });
   const kdir = kj.dir;
   try {
-    const res = spawnSync('bash', [BANNER, '--json'], { input: '', encoding: 'utf8', timeout: 5000,
+    const res = spawnSync('bash', [BANNER, '--json'], { input: '', encoding: 'utf8', timeout: _T5000,
       env: { ...process.env, ...env, DHX_WATCH_DIR: kdir, DHX_WATCH_HEALTH_CACHE: path.join(kdir, 'none'), DHX_WATCH_HISTORY_CLI: path.join(kdir, 'stub-cli.cjs') } });
     after = snap(kdir);
     check('(19) --json with a live history CLI and a pointer.txt: no file in the watch dir changes',
       res.status === 0 && before === after && !fs.existsSync(path.join(kdir, 'history-cursor.json')), `before=${before} after=${after}`);
-    ctl = spawnSync('bash', [BANNER], { input: '', encoding: 'utf8', timeout: 5000,
+    ctl = spawnSync('bash', [BANNER], { input: '', encoding: 'utf8', timeout: _T5000,
       env: { ...process.env, ...env, DHX_WATCH_DIR: kdir, DHX_WATCH_HEALTH_CACHE: path.join(kdir, 'none'), DHX_WATCH_HISTORY_CLI: path.join(kdir, 'stub-cli.cjs') } });
     const cur = (() => { try { return fs.readFileSync(path.join(kdir, 'history-cursor.json'), 'utf8'); } catch (_) { return null; } })();
     check('(19) positive control: text mode in the same dir DOES write history-cursor.json (and retires pointer.txt)',
@@ -881,11 +885,14 @@ const prLines = (out) => readyHalf(out).split('\n').filter((l) => l.startsWith('
   // No stdin read: stdin held open by a writer that never closes must not block --json. (The writer's
   // stderr goes to /dev/null, or it would hold spawnSync's pipe open and time the writer, not the banner;
   // the writer is killed by pid afterwards so no process outlives the check.)
+  // AC-2: the bound scales by load, and the writer's life and the backstop scale with it, so a banner that
+  // does read stdin (blocking until the writer exits at _S4 s) still lands past the bound at any factor.
+  const _B2000 = scaled(2000), _S4 = scaled(4), _T8000 = scaled(8000);
   const t0 = Date.now();
-  const sr = spawnSync('bash', ['-c', `exec 3< <(exec sleep 4 2>/dev/null); w=$!; bash "$0" --json <&3; rc=$?; kill "$w" 2>/dev/null; exit "$rc"`, BANNER], { encoding: 'utf8', timeout: 8000,
+  const sr = spawnSync('bash', ['-c', `exec 3< <(exec sleep ${_S4} 2>/dev/null); w=$!; bash "$0" --json <&3; rc=$?; kill "$w" 2>/dev/null; exit "$rc"`, BANNER], { encoding: 'utf8', timeout: _T8000,
     env: { ...process.env, DHX_WATCH_DIR: os.tmpdir() + '/dhx-probe-nonexistent-watch', DHX_WATCH_HEALTH_CACHE: '/nonexistent' } });
-  check('(19) --json never reads stdin: an open, silent stdin does not block it (< 2 s)',
-    sr.status === 0 && Date.now() - t0 < 2000, `ms=${Date.now() - t0} status=${sr.status}`);
+  check(`(19) --json never reads stdin: an open, silent stdin does not block it (< ${_B2000} ms)`,
+    sr.status === 0 && Date.now() - t0 < _B2000, `ms=${Date.now() - t0} bound=${_B2000} status=${sr.status}`);
 }
 
 // ── (20) THE HISTORY LEG FAILS LOUD AND SMALL ──

@@ -30,6 +30,10 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// AC-2 (2026-10-31): a spawn backstop whose expiry fails a cell scales by the runner's load factor
+// (DHX_PROBE_LOAD_FACTOR, unset on a hand run → the declared bound).
+const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
+const _T5000 = scaled(5000);  // renderer spawn backstop: on expiry stdout is empty and the cell fails
 const { spawnSync } = require('child_process');
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
@@ -76,7 +80,7 @@ function render(home) {
   const r = spawnSync(process.execPath, [SCRIPT], {
     input: JSON.stringify(fixture),
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: _T5000,
     env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: home, DHX_DISABLE_HOOKS: '1' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });

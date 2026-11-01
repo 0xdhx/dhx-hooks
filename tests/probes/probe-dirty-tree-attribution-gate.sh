@@ -34,6 +34,9 @@
 # store, live pid-files, and the real dhx-who are never touched.
 # DHX_DIRTY_TREE_HOOK_UNDER_TEST overrides the hook path (control-testing seam).
 set -uo pipefail
+# AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 HOOK="${DHX_DIRTY_TREE_HOOK_UNDER_TEST:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/dhx/dhx-dirty-tree.sh}"
 
@@ -142,8 +145,9 @@ OUT=$(DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$S_HANG" \
       DHX_DIRTY_TREE_WHO_TIMEOUT=1 run_hook "$STDIN_JSON")
 ELAPSED=$((SECONDS - T0))
 check_eq "helper hung degrades to bare line" "$OUT" "$BARE"
-if [ "$ELAPSED" -le 5 ]; then ok "hung helper bounded by timeout (${ELAPSED}s)"; \
-  else bad "hook blocked ${ELAPSED}s despite 1s timeout"; fi
+_B5=$(probe_scaled 5)
+if [ "$ELAPSED" -le "$_B5" ]; then ok "hung helper bounded by timeout (${ELAPSED}s, bound ${_B5}s)"; \
+  else bad "hook blocked ${ELAPSED}s despite 1s timeout (bound ${_B5}s)"; fi
 # ANTI-NOISE ARM (2026-07-30 ruling): a timeout is TRANSIENT — a per-run race on
 # a fleet whose legitimate cold range (3.5-6.3s) sits close under the 8s bound.
 # It must stay silent even though protocol/ceiling now speak.

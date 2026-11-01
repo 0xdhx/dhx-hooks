@@ -65,6 +65,8 @@ export XDG_STATE_HOME=/nonexistent/probe-bash-scope-guard
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 HOOK="${PROBE_HOOK_OVERRIDE:-$REPO/dhx/dhx-bash-scope-guard.sh}"
 [[ -f "$HOOK" ]] || { echo "FAIL hook not found: $HOOK"; exit 1; }
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 
 T=$(mktemp -d)
 [[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp"; exit 1; }
@@ -501,14 +503,17 @@ _expect deny  "AS-SG6 FIX a non-plain value only in a redirect target is pasted 
 
 # Brief 2, pass 10 (on C12) and the C14 rework (2026-10-15): the scope column of
 # tests/fixtures/extractor-arg-splice/cells.tsv, each cell under the hook's 5 s deadline.
+# The outer `timeout` is the probe's backstop (rc 124 fails the cell), scaled by the runner's load reading
+# (AC-2); the hook's own deadline is untouched.
+_T5=$(probe_scaled 5)
 _PA="$REPO/tests/fixtures/extractor-arg-splice"
 while IFS=$'\x1f' read -r _f _g _d _s _n; do
   [[ -z "$_f" || "$_f" == \#* || "$_s" == - ]] && continue
   [[ "$_s" == block ]] && _w=deny || _w=allow
-  OUT=$(jq -cRs '{tool_name:"Bash",cwd:"/tmp",tool_input:{command:sub("\n+$";"")}}' "$_PA/$_f.sh" | timeout 5 bash "$HOOK" 2>/dev/null); RC=$?
+  OUT=$(jq -cRs '{tool_name:"Bash",cwd:"/tmp",tool_input:{command:sub("\n+$";"")}}' "$_PA/$_f.sh" | timeout "$_T5" bash "$HOOK" 2>/dev/null); RC=$?
   _got=allow; [[ -n "$OUT" ]] && { jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<<"$OUT" >/dev/null 2>&1 && _got=deny || _got=garbage; }
   if [[ "$RC" == 0 && "$_got" == "$_w" ]]; then echo "OK   $_w  $_n"; PASSED=$((PASSED + 1))
-  else echo "FAIL $_w  $_n — got $_got rc=$RC ${OUT:0:300}"; FAILED=$((FAILED + 1)); fi
+  else echo "FAIL $_w  $_n — got $_got rc=$RC (backstop ${_T5} s) ${OUT:0:300}"; FAILED=$((FAILED + 1)); fi
 done < <(tr '\t' '\037' < "$_PA/cells.tsv")
 
 echo

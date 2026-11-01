@@ -28,6 +28,10 @@
 # Run: bash tests/probes/probe-drift-dark-notice.sh
 
 set -uo pipefail
+# AC-2 (load brief): hang-guard timeouts whose expiry fails a cell scale by the runner's load factor (f=1 by hand).
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_T10=$(probe_scaled 10)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOOK="${HOOK:-$REPO/dhx/dhx-drift-dark-notice.sh}"
@@ -57,7 +61,7 @@ plant() {
 EMPTY_HOME="$WORK/empty-home"
 mkdir -p "$EMPTY_HOME" || { echo "FAIL fixture setup: mkdir $EMPTY_HOME"; exit 1; }
 run_xdg() {
-  OUT=$(HOME="$EMPTY_HOME" XDG_STATE_HOME="$1" timeout 10 bash "$HOOK" < /dev/null 2>"$WORK/err")
+  OUT=$(HOME="$EMPTY_HOME" XDG_STATE_HOME="$1" timeout "$_T10" bash "$HOOK" < /dev/null 2>"$WORK/err")
   RC=$?
   ERR=$(cat "$WORK/err")
 }

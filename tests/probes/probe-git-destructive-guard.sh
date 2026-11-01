@@ -58,6 +58,15 @@ if [[ ! -x "$HOOK" ]]; then
   echo "FAIL hook not found or not executable: $HOOK"
   exit 1
 fi
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+# The probe's outer `timeout N` backstops, whose expiry (rc 124) fails a cell, scale with the runner's
+# load reading (AC-2; 1 by hand). The guard's own deadline (DHX_GUARD_DEADLINE_S) is never scaled.
+_T4=$(probe_scaled 4); _T5=$(probe_scaled 5); _T6=$(probe_scaled 6); _T8=$(probe_scaled 8)
+_rc124() {  # on an expired backstop, name the bounds actually used
+  [[ "$RC" == 124 ]] && echo "     rc 124: an outer backstop expired (load factor $(probe_lf): 4/5/6/8 s -> $_T4/$_T5/$_T6/$_T8 s)"
+  return 0
+}
 
 PASSED=0
 FAILED=0
@@ -91,6 +100,7 @@ _assert_block() {
     echo "OK   $name"; PASSED=$((PASSED + 1))
   else
     echo "FAIL $name — expected exit 2 + BLOCKED, got rc=$RC"
+    _rc124
     echo "     output: $OUT"
     FAILED=$((FAILED + 1))
   fi
@@ -102,6 +112,7 @@ _assert_allow() {
     echo "OK   $name"; PASSED=$((PASSED + 1))
   else
     echo "FAIL $name — expected exit 0 + silent, got rc=$RC"
+    _rc124
     echo "     output: $OUT"
     FAILED=$((FAILED + 1))
   fi
@@ -2262,7 +2273,7 @@ _assert_block "WW344: PIN — the raw reading assigns N too"
 # FAILS on P38 (rc 124), blocks on P39 (~0.1 s).
 _S345=$(printf 'c%s;' $(seq 0 63)); _S345=${_S345%;}
 _c345="S='$_S345'"$'\nbash <<EOF'; for _i in $(seq 1 50); do _c345+=$'\n\\$S'; done; _c345+=$'\n# \\\\\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c345" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c345" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW345: an escaped \$S head in a heredoc is word-split there, judged inside the hook timeout"
 # Fresh-context review 13 (pass 35 on P39), reproduced in bash with git shimmed by PATH. WW346–WW348 run
 # the hook under a 4 s timeout and FAIL on P39 (rc 124): bash's reading of a quote-fenced body is 3,255
@@ -2274,13 +2285,13 @@ _assert_block "WW345: an escaped \$S head in a heredoc is word-split there, judg
 # brief 2 closes it (below).
 _S346=$(printf 'c%s;' $(seq 0 63)); _S346=${_S346%;}
 _c346="S='$_S346'"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 1 50); do _c346+=$'\n$S'; done; _c346+=$'\n: \\\\\'\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c346" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c346" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW346: 3,255 records of bash's true reading never take the hook past its timeout"
 _c347="S='$_S346'"$'\nbash <<EOF\ncd /tmp'; for _i in $(seq 1 25); do _c347+=$'\n$S'; done; _c347+=$'\n# \\\\\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c347" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c347" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW347: … nor a chain that changes directory (no twin drop)"
 _c348=""; for _i in $(seq 1 3300); do _c348+=$':\n'; done; _c348+='git push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c348" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c348" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW348: … nor 3,300 records that are not git (HEAD fails open here too)"
 _run "$CWD" $'W=\'true; read F <<< --hard\'\nbash <<EOF\n: \\\\\'\n$W\n: \\\\\'\ngit reset \\$F\nEOF'
 _assert_block "WW349: a spliced head bash's reading runs as code still writes, in a body escaping a \$"
@@ -2309,17 +2320,17 @@ _assert_block "WW352: FIX (brief 2) — a value pasted into backquotes in an esc
 # pins that the alias config read, now kept per run, is keyed by directory.
 _v353=$(printf ':;%.0s' $(seq 1 9000)); _v353=${_v353%;}
 _c353="W='$_v353'"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 0 649); do _c353+=$'\n${W}'"$_i"; done; _c353+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c353" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c353" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW353: 650 suffixes on one spliced value never take the hook past its timeout"
 _c354=$'bash <<EOF\n: \\\\\''; for _i in $(seq 1 2000); do _c354+=$'\n$Z git status'; done; _c354+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c354" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c354" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW354: … nor 2,000 run-time-headed git records"
 _v355=$(printf ':;%.0s' $(seq 1 3000)); _v355=${_v355%;}
 _c355="W='$_v355'"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 1 3000); do _c355+=$'\n$W'; done; _c355+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c355" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c355" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW355: … nor 3,000 uses of a 6 KB spliced value"
 _c356=$'bash <<EOF\n: \\\\\''; for _i in $(seq 1 6000); do _c356+=$'\n$Z'; done; _c356+=$'\n: \\\\\'\necho \\$HOME\nEOF\ngit push origin --force'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c356" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c356" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW356: … nor 6,000 lone run-time words"
 _c357=""; for _i in $(seq 1 17); do _c357+="[ -n \"\$x$_i\" ] && W='true; : $_i'"$'\n'; done
 _c357+=$'W=\'true; read F <<< --force\'\nbash <<EOF\n: \\\\\'\n$W\n: \\\\\'\ngit push origin \\$F\nEOF'
@@ -2341,7 +2352,7 @@ _assert_block "WW362: … and so does a value a substitution made"
 _v363="V='V=1"; for _i in $(seq 1 200); do _v363+='; :'; done; _v363+="'"
 _w363="W='W=1"; for _i in $(seq 1 200); do _w363+='; $V'; done; _w363+="'"
 _c363="$_v363"$'\n'"$_w363"$'\nbash <<EOF\n: \\\\\''; for _i in $(seq 1 200); do _c363+=$'\n$W'; done; _c363+=$'\n: \\\\\'\necho \\$X\nEOF\ngit reset --hard'
-OUT=$(jq -cn --arg c "$CWD" --arg x "$_c363" '{cwd:$c,tool_input:{command:$x}}' | timeout 4 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c363" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T4" bash "$HOOK" 2>&1); RC=$?
 _assert_block "WW363: a self-assigning value used 200 times over another is judged inside the hook timeout"
 # WW364 PIN (fresh-context-17, stated fail-closed): past the scan budget every name is written, so a later
 # variable reset argument is judged a possible --hard even when it was assigned --soft literally.
@@ -2674,7 +2685,7 @@ _DL="$REPO/tests/fixtures/guard-deadline"
 _run_dl() {  # busy|sleep cwd cmd
   local input
   input=$(jq -cn --arg c "$2" --arg x "$3" '{cwd:$c,tool_input:{command:$x}}')
-  OUT=$(echo "$input" | DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_SHELL_COMMANDS_CLI="$_DL/stub-$1.js" timeout 6 bash "$HOOK" 2>&1)
+  OUT=$(echo "$input" | DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_SHELL_COMMANDS_CLI="$_DL/stub-$1.js" timeout "$_T6" bash "$HOOK" 2>&1)
   RC=$?
 }
 _run_dl busy /tmp 'bash -c "git status"'
@@ -2689,7 +2700,7 @@ _assert_allow "deadline: a command the prefilter drops never reaches the supervi
 # Blocked whether the analysis finishes or the input overruns it.
 _ev="W='W=1;:'"; for ((_i = 0; _i < 400; _i++)); do _ev+="; eval \"\$W\""; done
 _TR=$(mktemp "${TMPDIR:-/tmp}/gd-trace.XXXXXX") || { echo "FAIL fixture setup: trace file"; exit 1; }
-OUT=$(jq -cn --arg x "$_ev; bash -c 'git push --force origin main'" '{cwd:"/tmp",tool_input:{command:$x}}' | DHX_GUARD_TRACE="$_TR" timeout 6 bash "$HOOK" 2>&1); RC=$?
+OUT=$(jq -cn --arg x "$_ev; bash -c 'git push --force origin main'" '{cwd:"/tmp",tool_input:{command:$x}}' | DHX_GUARD_TRACE="$_TR" timeout "$_T6" bash "$HOOK" 2>&1); RC=$?
 # Allowed only on a cut the helper ruled a host stall (fail-open by rule), printed with its trace.
 if [[ "$RC" == 0 && -z "$OUT" && "$(tail -n 1 "$_TR" | jq -r '.outcome // ""' 2>/dev/null)" == stall ]]; then
   echo "OK   deadline: a wrapped force push after 400 self-assigning evals (host-stall cut, allowed by rule: $(tail -n 1 "$_TR"))"; PASSED=$((PASSED + 1))
@@ -2715,7 +2726,7 @@ _cut_stall() {  # label — reads RC, OUT, $_TR
   if [[ "$RC" == 0 && -z "$OUT" && "$o" == stall ]]; then
     echo "OK   $1 ($(tail -n 1 "$_TR" | jq -c '{wall,cpu,x:.x.run}'))"; PASSED=$((PASSED + 1))
   else
-    echo "FAIL $1 — rc $RC, outcome '${o}', out: $OUT"; FAILED=$((FAILED + 1))
+    echo "FAIL $1 — rc $RC, outcome '${o}', out: $OUT"; _rc124; FAILED=$((FAILED + 1))
   fi
 }
 _FIFO="$(dirname "$_TR")/gd-fifo.$$"
@@ -2727,7 +2738,7 @@ for _held in "git rev-parse HEAD" "git status && git log --oneline -5"; do
   _hp=$(jq -cn --arg c "$_held" '{cwd:"/tmp",tool_input:{command:$c}}')
   ( exec 7>"$_FIFO"; sleep 2.2; printf '%s' "$_hp" >&7 ) &
   OUT=$(env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_GUARD_TRACE="$_TR" \
-    GIT_DIR=/nonexistent timeout 8 bash "$HOOK" < "$_FIFO" 2>&1); RC=$?
+    GIT_DIR=/nonexistent timeout "$_T8" bash "$HOOK" < "$_FIFO" 2>&1); RC=$?
   wait
   rm -f "$_FIFO"
   _cut_stall "deadline: a cheap command whose window the host shortened (stdin after the cut) is a stall, allowed: $_held"
@@ -2740,7 +2751,7 @@ if command -v taskset >/dev/null 2>&1 && command -v chrt >/dev/null 2>&1 && [[ -
   : > "$_TR"
   OUT=$(printf '%s' "$_payload" | env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S=2.0,2.6 \
     DHX_SHELL_COMMANDS_CLI="$_DL/stub-pinned.js" DHX_PROBE_CORE="$_core" DHX_GUARD_TRACE="$_TR" \
-    GIT_DIR=/nonexistent timeout 8 bash "$HOOK" 2>&1); RC=$?
+    GIT_DIR=/nonexistent timeout "$_T8" bash "$HOOK" 2>&1); RC=$?
   kill "${_hogs[@]}" 2>/dev/null; wait "${_hogs[@]}" 2>/dev/null
   _cut_stall "deadline: a cheap command queued behind busy loops on its core for the whole window is a stall, allowed"
 else
@@ -2773,7 +2784,7 @@ for _dl in 2.0,3.0 ""; do
   : > "$_TR"
   OUT=$(printf '%s' "git reset --hard HEAD~1; $_d" | jq -cRs '{cwd:"/tmp",tool_input:{command:.}}' \
     | env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED DHX_GUARD_DEADLINE_S="$_dl" DHX_GUARD_TRACE="$_TR" \
-      GIT_DIR=/nonexistent timeout 8 bash "$HOOK" 2>&1); RC=$?
+      GIT_DIR=/nonexistent timeout "$_T8" bash "$HOOK" 2>&1); RC=$?
   _l=$(tail -n 1 "$_TR")
   [[ "$RC" == 0 && -z "$OUT" ]] && jq -e '.outcome == "stall" and .x.run < 1.5' <<<"$_l" >/dev/null 2>&1 || break
 done
@@ -2800,7 +2811,7 @@ done
 _TR=$(mktemp "${TMPDIR:-/tmp}/gd-trace.XXXXXX") || { echo "FAIL fixture setup: trace file"; exit 1; }
 OUT=$(printf '%s' "${_a}git push origin +main" | jq -cRs '{cwd:"/tmp",tool_input:{command:.}}' \
   | env -u DHX_GUARD_T0 -u DHX_GUARD_SUPERVISED -u DHX_GUARD_DEADLINE_S DHX_GUARD_TRACE="$_TR" \
-    GIT_DIR=/nonexistent timeout 8 bash "$HOOK" 2>&1); RC=$?
+    GIT_DIR=/nonexistent timeout "$_T8" bash "$HOOK" 2>&1); RC=$?
 _l=$(tail -n 1 "$_TR")
 if [[ "$RC" == 0 && -z "$OUT" ]] && jq -e '.outcome == "stall" and .cpu < 1.5' <<<"$_l" >/dev/null 2>&1; then
   echo "SKIP deadline: 64 alias bodies before a force push — the window held under 1.5 s of group CPU, the change was not exercised: $_l"
@@ -2963,7 +2974,7 @@ _PA="$REPO/tests/fixtures/extractor-arg-splice"
 while IFS=$'\x1f' read -r _f _g _d _s _n; do
   [[ -z "$_f" || "$_f" == \#* || "$_g" == - ]] && continue
   _c=$(cat "$_PA/$_f.sh")
-  OUT=$(printf '%s' "$_c" | jq -cRs --arg d "$CWD" '{cwd:$d,tool_input:{command:.}}' | timeout 5 bash "$HOOK" 2>&1); RC=$?
+  OUT=$(printf '%s' "$_c" | jq -cRs --arg d "$CWD" '{cwd:$d,tool_input:{command:.}}' | timeout "$_T5" bash "$HOOK" 2>&1); RC=$?
   if [[ "$_g" == block ]]; then _assert_block "$_n"; else _assert_allow "$_n"; fi
 done < <(tr '\t' '\037' < "$_PA/cells.tsv")
 

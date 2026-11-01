@@ -115,7 +115,9 @@ hook_pk() {
 # absence check on a render. Both shapes are satisfied by a harness that produced
 # NOTHING, so each is anchored on a value the fixture can legitimately produce, and
 # the render is proved live before its content is judged.
-render() { HOME="$1" CLAUDE_CONFIG_DIR="$2" timeout 10 node "$WRAPPER" \
+# Hang guard 40 s: a fixed literal at the load cap (4 x the old 10 s); a run-time value would read to the
+# fixture-builder lint as a command word only bash knows (clause D). (2026-10-31, AC-2)
+render() { HOME="$1" CLAUDE_CONFIG_DIR="$2" timeout 40 node "$WRAPPER" \
     <<<'{"session_id":"probe-stamp","version":"2.1.112"}' 2>"$SCRATCH/render.err"; }
 render_live() {
   local out rc
