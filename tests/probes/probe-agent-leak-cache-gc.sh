@@ -169,8 +169,15 @@ there "$CACHE/agent-leak-$G2-1000000001.meta.json" && grep -q "gone" <<<"$OUT" &
   && [[ $(cat "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/last-complete" 2>/dev/null) == $(( NOW - 7*3600 )) ]] \
   && check "[2b] --dry-run reports the gone session, removes nothing, writes no stamp" pass || check "[2b] dry run wrote or did not report" fail
 mkdir -p "$DHX_HOOKS_CACHE_DIR/agent-leak-gc"
-( exec 8>>"$DHX_HOOKS_CACHE_DIR/agent-leak-gc/sweep.lock"; flock 8; sleep 1.5 ) & HOLDER=$!
-sleep 0.3
+# The holder marks the lock as held, and the run starts only after that mark (bounded wait, scaled):
+# a fixed 0.3 s head start assumed the holder was in by then, which a loaded host need not honour
+# (reports/2026-10-31-validated-activation/ac2-cells.md, Adjacent). The hold scales too, so a run
+# slowed by load still meets the lock rather than a released one.
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh"
+_HOLD15=$(probe_scaled_dec 1.5); _HELD_N250=$(probe_scaled 250)
+( exec 8>>"$DHX_HOOKS_CACHE_DIR/agent-leak-gc/sweep.lock"; flock 8; : > "$ROOT/2c.held"; sleep "$_HOLD15" ) & HOLDER=$!
+for _i in $(seq 1 "$_HELD_N250"); do [[ -e "$ROOT/2c.held" ]] && break; sleep 0.02; done
+[[ -e "$ROOT/2c.held" ]] || check "[2c] fixture: the lock holder never took the lock" fail
 gc >/dev/null
 there "$CACHE/agent-leak-$G2-1000000001.meta.json" && check "[2c] a run while another holds the sweep lock skips without waiting" pass || check "[2c] swept under a held lock" fail
 wait "$HOLDER" 2>/dev/null
