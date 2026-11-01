@@ -258,6 +258,68 @@ if [ "$CAPPED" -eq 1 ]; then
     SCOPE_DIR="" CAPPED=0 CAP_CAUSE="cannot create its scope report dir under TMPDIR"
   fi
 fi
+
+# ----- Host-memory kills: name them, never change a verdict (operator ruling 2026-10-31, F4) -----
+# earlyoom ranks the whole host, and SCOPE_WRAP raises every probe's oom_score_adj 500 above its wrapper, so
+# under host memory pressure probes are earlyoom's first victims and a kill reads as a plain `exited 143`
+# (reports/2026-10-28-tier-mass-sigterm/README.md: 322 SIGTERMs to probe processes in 2.6 min). While a capped
+# probe runs, hm_sample records its scope's pids every 0.2 s; after the loop, hm_report reads earlyoom's journal
+# ONCE for the run window and prints a [HOST-MEMORY] line per affected probe: a kill is named as the probe's only
+# when the killed pid was recorded in its scope, otherwise it is "overlapped" (a short-lived child can vanish
+# between samples), and an unreadable journal, or an exit-143 probe with no kill on record, is inconclusive.
+# The block touches no counter, roster or exit status. RUN_PROBES_HOSTMEM=off disables it;
+# RUN_PROBES_EARLYOOM_JOURNAL_CMD (run as `bash -c CMD _ <since> <until>`) stands in for journalctl in tests.
+# Companion assertions: tests/probes/probe-run-probes-hostmem.sh.
+HM_DIR="" HM_N=0 HM_T0=$(date +%s)
+if [ "$CAPPED" -eq 1 ] && [ "${RUN_PROBES_HOSTMEM:-on}" != off ] && mkdir "$SCOPE_DIR/hostmem" 2>/dev/null; then
+  HM_DIR="$SCOPE_DIR/hostmem"
+fi
+# hm_sample PPID OUT — while PPID lives, append the probe scope's pids (cgroup.procs) to OUT every 0.2 s.
+hm_sample() {
+  local cg="" n=0
+  while [ ! -s "$SCOPE_DIR/start" ]; do
+    kill -0 "$1" 2>/dev/null || return 0
+    n=$((n + 1)); [ "$n" -gt 200 ] && return 0
+    sleep 0.05
+  done
+  read -r cg < "$SCOPE_DIR/start" 2>/dev/null || return 0
+  [ -n "$cg" ] || return 0
+  while kill -0 "$1" 2>/dev/null; do
+    cat "/sys/fs/cgroup$cg/cgroup.procs" 2>/dev/null
+    sleep 0.2
+  done >> "$2"
+}
+# hm_report — one bounded journal read for the whole run; [HOST-MEMORY] lines only, never a verdict.
+hm_report() {
+  local jl="" jrc=0 until=$(( $(date +%s) + 1 ))
+  if [ -n "${RUN_PROBES_EARLYOOM_JOURNAL_CMD:-}" ]; then
+    jl=$(bash -c "$RUN_PROBES_EARLYOOM_JOURNAL_CMD" _ "$HM_T0" "$until" 2>/dev/null) || jrc=$?
+  elif command -v journalctl >/dev/null 2>&1; then
+    jl=$(timeout 10 journalctl -q -t earlyoom --since "@$HM_T0" --until "@$until" -o short-unix --no-pager 2>/dev/null) || jrc=$?
+  else
+    jrc=127
+  fi
+  printf '%s\n' "$jl" | awk -v jrc="$jrc" -v dir="$HM_DIR" '
+    FNR == NR { name[++n] = $1; t0[n] = $2; t1[n] = $3; rc[n] = $4
+                f = dir "/pids." $5
+                while ((getline q < f) > 0) if (q != "") own[q] = n
+                close(f); next }
+    /sending SIGTERM to process/ {
+      ts = $1 + 0; pid = ""
+      for (i = 1; i <= NF; i++) if ($i == "process") { pid = $(i + 1); break }
+      if (pid == "") next
+      if (pid in own) { k = own[pid]; conf[k]++; cp[k] = cp[k] (cp[k] == "" ? "" : " ") pid; next }
+      for (k = 1; k <= n; k++) if (ts >= t0[k] && ts <= t1[k] + 1) { over[k]++; op[k] = op[k] (op[k] == "" ? "" : " ") pid }
+    }
+    END {
+      for (k = 1; k <= n; k++) {
+        if (conf[k]) printf "[HOST-MEMORY] %s — earlyoom SIGTERMed %d of its processes (pid %s) while host memory was low; its verdict above is unchanged\n", name[k], conf[k], cp[k]
+        else if (over[k]) printf "[HOST-MEMORY] %s — earlyoom sent %d SIGTERM(s) during its run to pid(s) not recorded in its scope (%s): a short-lived child of it, or another process — inconclusive; its verdict above is unchanged\n", name[k], over[k], op[k]
+        else if (rc[k] == 143 && jrc != 0) printf "[HOST-MEMORY] %s — exited 143 and earlyoom'"'"'s journal could not be read (exit %s): whether host memory pressure killed it is inconclusive\n", name[k], jrc
+        else if (rc[k] == 143) printf "[HOST-MEMORY] %s — exited 143 and earlyoom'"'"'s journal shows no kill in its run (the journal may lag): inconclusive\n", name[k]
+      }
+    }' "$HM_DIR/windows" -
+}
 # Removed explicitly (the end of the run, the --only refusal, the INT/TERM/HUP traps), NOT by
 # an EXIT trap: measured 2026-10-22, with an EXIT trap set the deadline watchdog's
 # `wait -n -p _who "$_ppid" "$_spid"` sometimes missed a probe that exited at once and sat out
@@ -605,7 +667,11 @@ run_probe() {
   else
     timeout -k "$KILL_K" "$(( BUDGET * BUDGET_CAP ))" "$interp" "$p" <&0 &
   fi
-  _ppid=$! _spid="" _eff=$BUDGET _ext=""
+  _ppid=$! _spid="" _eff=$BUDGET _ext="" _hmpid=""
+  if [ "$mode" = capped ] && [ -n "$HM_DIR" ]; then
+    HM_N=$((HM_N + 1))
+    hm_sample "$_ppid" "$HM_DIR/pids.$HM_N" & _hmpid=$!
+  fi
   trap 'kill -ALRM "$_ppid" 2>/dev/null; [ -n "$_spid" ] && kill "$_spid" 2>/dev/null; scope_dir_cleanup; exit 130' INT
   trap 'kill -ALRM "$_ppid" 2>/dev/null; [ -n "$_spid" ] && kill "$_spid" 2>/dev/null; scope_dir_cleanup; exit 143' TERM HUP
   while :; do
@@ -639,6 +705,10 @@ run_probe() {
     hard_kill "$mode"
     break
   done
+  if [ -n "$_hmpid" ]; then
+    kill "$_hmpid" 2>/dev/null; wait "$_hmpid" 2>/dev/null
+    printf '%s %s %s %s %s\n' "$(basename "$p")" "$_t0" "$(date +%s)" "$RC" "$HM_N" >> "$HM_DIR/windows"
+  fi
   trap - INT TERM HUP
 }
 
@@ -993,6 +1063,7 @@ fi
 if [ "${#NOACCT_NAMES[@]}" -gt 0 ]; then
   echo "[WARN] run-probes: ${#NOACCT_NAMES[@]} probe(s) ran in a scope whose memory.events was unreadable, so no OOM verdict was possible: ${NOACCT_NAMES[*]}"
 fi
+[ -n "$HM_DIR" ] && [ -s "$HM_DIR/windows" ] && hm_report
 echo "Probes: $PASS passed, $FAIL failed (incl. $TIMEOUT timed out, $SKIPPED skipped), $SUPERSESSION supersession-observed"
 # Roster after the count, unconditionally. `--stamp` also records this set in
 # status.json, but the stamp is written only for the live tier — the hermetic
