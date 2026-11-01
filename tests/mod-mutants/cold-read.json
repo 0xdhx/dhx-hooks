@@ -47,14 +47,14 @@
     {
       "name": "fork line count unchecked",
       "file": "hooks/kernel.ts",
-      "old": "  if (lines.length !== count) return null",
-      "new": "  if (false) return null"
+      "old": "  if (lines.length !== headings.length) return { fail:",
+      "new": "  if (false) return { fail:"
     },
     {
       "name": "fork bold markup admitted",
       "file": "hooks/kernel.ts",
-      "old": "if (lead.includes('**') || lead.length > 600) return null",
-      "new": "if (lead.length > 600) return null"
+      "old": "    if (lead.includes('**')) return { fail:",
+      "new": "    if (false) return { fail:"
     },
     {
       "name": "stale line spliced",
@@ -89,8 +89,44 @@
     {
       "name": "label not kept on restatement",
       "file": "hooks/prefilter.ts",
-      "old": "  const label = LABEL.exec(m[2]!)?.[0] ?? ''",
-      "new": "  const label = ''"
+      "old": "function wrap(quote: string, m: RegExpExecArray) {\n  const label = LABEL.exec(m[2]!)?.[0] ?? ''",
+      "new": "function wrap(quote: string, m: RegExpExecArray) {\n  const label = ''"
+    },
+    {
+      "name": "kept ends unchecked",
+      "file": "hooks/kernel.ts",
+      "old": " || !line.startsWith(s) || !line.endsWith(e)) return { fail:",
+      "new": ") return { fail:"
+    },
+    {
+      "name": "numbering mixed per line",
+      "file": "hooks/kernel.ts",
+      "old": "nums.every((n, i) => n === own[i])",
+      "new": "nums.every((n, i) => n === own[i] || n === i + 1)"
+    },
+    {
+      "name": "own numbers refused",
+      "file": "hooks/kernel.ts",
+      "old": "if (!isPositional && !isOwn) return",
+      "new": "if (!isPositional) return"
+    },
+    {
+      "name": "repeated label kept",
+      "file": "hooks/kernel.ts",
+      "old": "dropRepeatedLabel(s, line.slice(s.length, line.length - e.length))",
+      "new": "line.slice(s.length, line.length - e.length)"
+    },
+    {
+      "name": "line role clause dropped",
+      "file": "hooks/kernel.ts",
+      "old": "Keep the line's role. If it reports something, it still reports it; ",
+      "new": "Keep the line's role. "
+    },
+    {
+      "name": "plain item replaced whole",
+      "file": "hooks/prefilter.ts",
+      "old": "(.*?)(\\s*)$/.exec(body))) return insertAt(l.quote, m)",
+      "new": "(.*?)(\\s*)$/.exec(body))) return wrap(l.quote, m)"
     }
   ]
 }

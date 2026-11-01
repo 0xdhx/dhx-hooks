@@ -9,6 +9,6 @@
     "defer-rare-tools@dhx-mods": "sha256:66bc97917026dad9cd73eb662a7c8dffb0806d826909aaf5c0bb5f3c0298998e",
     "cold-return-gate@dhx-mods": "sha256:df56bb9d610af3b669ab98268794662f420e2517179874788a6ffc6325e460ef",
     "cache-hold@dhx-mods": "sha256:3549a91cd1a1b5a894ef47f0d1df5ebed80b10ff08a04c215892544cbfd70b28",
-    "cold-read@dhx-mods": "sha256:9256f58bfa69c25b67ea2379fc5b70670eee0211802f2abb83a34571297db432"
+    "cold-read@dhx-mods": "sha256:dab6a027d684ecda39e79166d27b88645e8cf68293e4e164eb7818b532faf5c9"
   }
 }
