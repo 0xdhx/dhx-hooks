@@ -42,7 +42,7 @@ there() { [[ -e "$1" ]]; }
 
 NOW=$(date +%s)
 D=86400
-ago() { date -d "@$(( NOW - $1 ))" '+%Y-%m-%d %H:%M:%S'; }   # touch -d stamp N seconds ago
+ago() { echo "@$(( NOW - $1 ))"; }   # touch -d stamp N seconds ago: an epoch, never local wall time (a local stamp is ambiguous in the repeated DST hour; red 2026-11-01 01:xx CST)
 
 # One scenario = one HOME, one cache, one config root, one /proc fixture.
 setup() {
