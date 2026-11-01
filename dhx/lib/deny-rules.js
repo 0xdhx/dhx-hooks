@@ -1340,6 +1340,11 @@ function ruleReason(hit, cand, via, file) {
 function opaqueReason(o, n, files) {
   const route = o.via.length ? o.via.join(' > ') : 'wrapped';
   const where = files.length === 1 ? files[0] : `${files.length} settings files`;
+  if (o.reason === 'step budget') {
+    return wrap(`Deny-rule guard: this command takes more steps to read than the extractor allows, so what it runs ` +
+      `could not all be checked against the live deny list (${n} Bash rule${n === 1 ? '' : 's'} in ${where}).\n` +
+      'Split the call into smaller commands, or ask the operator to run it with `! <command>`.');
+  }
   return wrap(`Deny-rule guard: the ${route} body here is built at runtime ` +
     `(\`${clip(oneLine(o.text), 50)}\`), so it cannot be checked against the live deny list ` +
     `(${n} Bash rule${n === 1 ? '' : 's'} in ${where}).\n` +
@@ -1444,7 +1449,9 @@ function evaluate(command, env = process.env, cwd = undefined) {
     }
     if (ex.opaque.length) {
       const files = [...new Set(rules.map((r) => r.file))];
-      return { code: 'body-undeterminable', reason: opaqueReason(ex.opaque[0], rules.length, files) };
+      // The step budget's entry comes last, and it is the one that says why the rest was not read.
+      const o = ex.opaque.find((x) => x.reason === 'step budget') || ex.opaque[0];
+      return { code: 'body-undeterminable', reason: opaqueReason(o, rules.length, files) };
     }
     return null;
   } catch (err) {

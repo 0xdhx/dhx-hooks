@@ -322,6 +322,9 @@ const marked = (v) => typeof v === 'string' && v.includes(MARK);
 // Every write the command makes: { v (as written), follow, inplace, kind, cwds } or { walk, cwds }.
 function writes(cmd, cwd, home) {
   const ex = extractCommands(cmd, { writeInfo: true });
+  // The extractor stopped short (its step budget): writes it never reached are unseen, so this is a parser
+  // failure, which the guard denies (a containment guard does not go quiet when its analysis is down).
+  if (ex.budget) throw new Error('step budget');
   // Replay each redirect in its own shell at its own place among the commands, so a `cd` before
   // it moves it and one after does not.
   const seq = [];

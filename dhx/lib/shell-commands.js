@@ -312,7 +312,42 @@
 'use strict';
 
 const crypto = require('crypto');
-const { tokenize, collectSubstitutions } = require('./shell-tokenize.js');
+const shellTokenize = require('./shell-tokenize.js');
+
+const { collectSubstitutions } = shellTokenize;
+
+// STEP BUDGET (2026-11-01; brief 2026-10-15-extractor-step-budget, operator ruling SB1). A verdict that
+// stays the same whatever CPU the host gave the guard: one extraction may make BUDGET_WALKS walks and
+// re-tokenize BUDGET_REREAD chars past the input's own length. The two see different things: `eval "$W"`
+// repeated is quadratic in walks over a few KB of text (4.4 KB: 80,602 walks, 564 K re-read, 2.2 s CPU),
+// nested heredocs re-read a large body at each level (349 KB: 68 walks, 23.4 M re-read, 2.7 s). The first
+// read is free, so a large command that finishes is never refused for its size; size is the guards' lane.
+// collectSubstitutions is not charged: it scans what a tokenize just read, and a 2 MB heredoc read once
+// scans 2 M chars. Corpus maxima (60 days, 668,233 unique commands): 252 walks, 50,735 re-read. At the
+// worst measured rates (50 us a walk, 1.2 us a char) the ceilings bound the metered work to ~0.2 s and
+// ~1.2 s, under the deadline's 1.5 s line. Exhaustion never throws (a throw reads as allow in evaluate()):
+// walk() returns at once and tokenize() returns no tokens, so the stack unwinds through every consumer of
+// them, and extractOnce reports an `opaque` entry with reason STEP_BUDGET plus a `!!` head record under
+// `--scoped`. What was already extracted stays, so a deny it already earns still lands. Every top-level
+// result carries `steps` { walks, reread }; { countOnly: true } counts past the ceilings without stopping,
+// for the probe that red-tests a one-unit meter and for corpus replays. No consumer passes it.
+const BUDGET_WALKS = 4096;
+const BUDGET_REREAD = 1 << 20;
+const STEP_BUDGET = 'step budget';
+let meter = null;
+const spent = () => meter !== null && meter.out;
+const overBudget = () => {
+  if (!meter.countOnly) meter.out = true;
+  return meter.out;
+};
+function tokenize(text, options) {
+  if (meter !== null) {
+    if (meter.out) return { tokens: [] };
+    meter.chars += text.length;
+    if (meter.chars - meter.base > BUDGET_REREAD && overBudget()) return { tokens: [] };
+  }
+  return shellTokenize.tokenize(text, options);
+}
 
 const MAX_DEPTH = 8;
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
@@ -2987,6 +3022,8 @@ class Extractor {
   }
 
   walk(str, via, depth, inBody, scope) {
+    if (meter !== null && !meter.out && ++meter.walks > BUDGET_WALKS) overBudget();
+    if (spent()) return;
     if (depth > MAX_DEPTH) {
       this.markers.add('opaque');
       this.opaque.push({ via, text: str, reason: 'nesting too deep' });
@@ -3927,8 +3964,22 @@ let fileReadMemo = null;
 
 function extractCommands(str, opts) {
   const top = fileReadMemo === null;
-  if (top) fileReadMemo = new Map();
-  try { return extractOnce(str, opts); } finally { if (top) fileReadMemo = null; }
+  if (top) {
+    fileReadMemo = new Map();
+    meter = { walks: 0, chars: 0, base: String(str).length, out: false, countOnly: !!(opts && opts.countOnly) };
+  }
+  try {
+    const r = extractOnce(str, opts);
+    if (top) r.steps = { walks: meter.walks, reread: Math.max(0, meter.chars - meter.base) };
+    if (top && meter.out) {
+      r.markers.add('opaque');
+      r.opaque.push({ via: [], text: String(str), reason: STEP_BUDGET });
+      r.budget = true;
+    }
+    return r;
+  } finally {
+    if (top) { fileReadMemo = null; meter = null; }
+  }
 }
 
 function extractOnce(str, opts) {
@@ -3985,7 +4036,8 @@ function extractOnce(str, opts) {
   close(ex);
   const walkLeft = {};
   for (const k of WALK_BUDGETS) walkLeft[k] = 2 * new Extractor({})[k] - Math.max(0, new Extractor({})[k] - ex[k]);
-  for (let pass = 0; refd(ex); pass++) {
+  // A pass the step budget stops short is dropped: the last whole pass holds more than it does.
+  for (let pass = 0; !spent() && refd(ex); pass++) {
     const seeded = new Extractor(opts || {});
     seeded.rematch = ex.rematch;
     // bash's heredoc chain's values too (chainVars): rolled out of the table, still N's values.
@@ -4001,6 +4053,7 @@ function extractOnce(str, opts) {
     for (const k of WALK_BUDGETS) seeded[k] = Math.max(0, Math.min(seeded[k], walkLeft[k]));
     const given = WALK_BUDGETS.map((k) => seeded[k]);
     seeded.walk(s, [], 0, false);
+    if (spent()) break;
     WALK_BUDGETS.forEach((k, i) => { walkLeft[k] -= Math.max(0, given[i] - seeded[k]); });
     close(seeded);
     const grew = size(seeded) > size(ex);
@@ -4015,10 +4068,12 @@ function extractOnce(str, opts) {
 // (2026-10-09); `,#<b64>` (2026-10-10) is standard base64 of JSON.stringify(c.revParse), only
 // inside an `@` list (a descriptor word always held a substitution, so it is always unknown);
 // `,%<b64>` (2026-10-20), just before it, is base64 of JSON.stringify(c.hints) (PATH HINTS).
-function encodeScoped(commands, overflow = []) {
+function encodeScoped(commands, overflow = [], budget = false) {
   // ARGUMENT SPLICES: a body that made too many readings (operator F5) leads the stream as a record of
-  // no words whose scope field ends in `!`; the git guard refuses it.
-  let out = overflow.map((sc) => `0\0${sc}!\0`).join('');
+  // no words whose scope field ends in `!`; the git guard refuses it. STEP BUDGET: the same record ending
+  // `!!`, which an older reader still refuses.
+  let out = budget ? '0\x000!!\0' : '';
+  out += overflow.map((sc) => `0\0${sc}!\0`).join('');
   for (const c of commands) {
     out += `${c.words.length}\0`;
     let field = `${c.scope || '0'}${c.alt ? '+' : ''}`;
@@ -4059,7 +4114,7 @@ if (require.main === module) {
       const scoped = process.argv.includes('--scoped');
       if (scoped) {
         const r = extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true });
-        process.stdout.write(encodeScoped(r.commands, r.overflow));
+        process.stdout.write(encodeScoped(r.commands, r.overflow, r.budget));
         return;
       }
       const { commands, opaque } = extractCommands(input);

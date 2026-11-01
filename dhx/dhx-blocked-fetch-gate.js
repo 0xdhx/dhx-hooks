@@ -146,7 +146,9 @@ function fetchTargets(cmd) {
   let commands;
   try {
     if (!extractCommands) ({ extractCommands } = require('./lib/shell-commands.js'));
-    ({ commands } = extractCommands(cmd, { fillTopLevel: true }));
+    const ex = extractCommands(cmd, { fillTopLevel: true });
+    if (ex.budget) return { urls: [], bodyShown: false }; // stopped short (its step budget): no evidence either
+    ({ commands } = ex);
   } catch { return { urls: [], bodyShown: false }; } // a parse failure is no evidence
   const groups = []; // a for-list's alternatives are one written call
   commands.forEach((c, i) => {

@@ -732,9 +732,15 @@ def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
             why = rule_c(gw[1][1:], gw[0], cfg, top, pend_by_top.setdefault(top, Pending()))
             if why:
                 reasons.append(why + where)
+    # The extractor's step budget stopped it short: what it never reached is unjudged, as at a deadline cut.
+    if any(o.get("reason") == STEP_BUDGET for o in ex.get("opaque") or []):
+        reasons += overrun_text(RECURSIVE_RM_TEXT.search(cmd), PUSH_TEXT.search(cmd), WRAPPER_TEXT.search(cmd),
+                                env.base_cwd, True, "its analysis passed the extractor's step budget on this input")
     # A body built at run time (`eval "$X"`, a head from a substitution) is never walked.
     # Rules B and C fail closed on what they cannot see; rule A fails open.
     for o in ex.get("opaque") or []:
+        if o.get("reason") == STEP_BUDGET:
+            continue
         text, label = o.get("text") or "", via_label(o.get("via") or [])
         try:
             cfg, _ = cfg_for(env.base_cwd)
@@ -769,6 +775,7 @@ def analyze(cmd, cwd):
 
 
 WALKED = "W"
+STEP_BUDGET = "step budget"  # the reason on the extractor's opaque entry when its budget stops it
 # A wrapper the extractor reads inside (or any word that may start one): over-approximated, read
 # only on an input-caused cut.
 WRAPPER_TEXT = re.compile(
@@ -810,19 +817,22 @@ def push_main_configured(cwd):
 def overrun_reasons(cmd, cwd, walked, oc):
     """The deny an input-caused cut adds (DEADLINE in the header)."""
     return overrun_text(RECURSIVE_RM_TEXT.search(cmd), PUSH_TEXT.search(cmd), WRAPPER_TEXT.search(cmd),
-                        cwd, walked, oc)
+                        cwd, walked, cut_text(oc))
 
 
-def overrun_text(rm, push, wrapper, cwd, walked, oc):
-    spent = f"{oc.x:.1f} s of CPU in {oc.wall:.1f} s"
+def cut_text(oc):
+    return f"its analysis ran out of time on this input ({oc.x:.1f} s of CPU in {oc.wall:.1f} s)"
+
+
+def overrun_text(rm, push, wrapper, cwd, walked, why):
     unjudged = not walked or wrapper
     out = []
     if rm and unjudged:
-        out.append(f"its analysis ran out of time on this input ({spent}), so a recursive `rm` that may run "
-                   "inside a wrapper was not checked. Run the rm as its own command, or split the call.")
+        out.append(f"{why}, so a recursive `rm` that may run inside a wrapper was not checked. Run the rm as "
+                   "its own command, or split the call.")
     if push and unjudged and push_main_configured(cwd):
-        out.append(f"its analysis ran out of time on this input ({spent}), so a `git push` that may run inside "
-                   "a wrapper was not checked against push_main. Run the push as its own command.")
+        out.append(f"{why}, so a `git push` that may run inside a wrapper was not checked against push_main. "
+                   "Run the push as its own command.")
     return out
 
 
@@ -901,7 +911,7 @@ def supervised_large(size):
         return found or (["dhx-bash-scope-guard could not analyze this command (the analysis ended without a "
                           "verdict); split it into simpler calls."] if rm or push else [])
     if oc.kind == "input":
-        return found + overrun_text(rm, push, wrapper, cwd, walked, oc)
+        return found + overrun_text(rm, push, wrapper, cwd, walked, cut_text(oc))
     return found
 
 

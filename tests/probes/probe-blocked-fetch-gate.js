@@ -137,6 +137,8 @@ const T = {
   regexLiteral: writeTranscript('regexLiteral', [QUESTION, ...bash("command grep -oE 'https://github\\.com/[^ )]+' r.md | sort -u | while read -r u; do code=$(curl -s -o /dev/null -w '%{http_code}' -L \"${u%%#*}\"); echo \"$code $u\"; done", '503 https://github.com/o/r/blob/x/a.js#L1'), say('done')]),
   secondCallApi: writeTranscript('secondCallApi', [QUESTION, ...bash('curl -sL https://docs.mistral.ai/models.md -o models.md; wc -c models.md; curl -s https://api.mistral.ai/v1/models -o /dev/null -w "%{http_code}\\n"', '2006 models.md\n401'), say('done')]),
   bodyToFile: writeTranscript('bodyToFile', [QUESTION, ...bash(`curl -fsSL '${URL}' -o spec.html; cat measured.txt`, 'hard_403 304 Access Denied'), say('done')]),
+  // The same read-back, in a command past the extractor's step budget: what it did not reach is unseen.
+  budgetStopped: writeTranscript('budgetStopped', [QUESTION, ...bash(`curl -sL '${URL}' -o spec.html; grep -o '<title>[^<]*' spec.html\n${fs.readFileSync(path.join(__dirname, '../../reports/2026-10-15-guard-deadline-fail-closed-evidence/panel-2026-10-15/opus-prototype/path/hd349.txt'), 'utf8')}`, '<title>Access Denied</title>'), MEMORY_ANSWER]),
   readBack: writeTranscript('readBack', [QUESTION, ...bash(`curl -sL '${URL}' -o spec.html; grep -o '<title>[^<]*' spec.html`, '<title>Access Denied'), MEMORY_ANSWER]),
   sameHostTwice: writeTranscript('sameHostTwice', [QUESTION, ...bash(`curl -sI '${URL}'; curl -s '${URL}' -o spec.html`, 'HTTP/2 403'), MEMORY_ANSWER]),
   twoHostsTwoCalls: writeTranscript('twoHostsTwoCalls', [QUESTION, ...bash(`curl -sI '${URL}'; curl -sI https://www.asus.com/spec`, 'HTTP/2 200\nHTTP/2 403'), say('done')]),
@@ -276,6 +278,7 @@ const ARMS = {
   '14d-read-back-marker-blocks': (h) => want(run(h, stop(T.readBack)), 'block'),
   '14e-same-host-two-calls-blocks': (h) => want(run(h, stop(T.sameHostTwice)), 'block'),
   '14f-two-hosts-two-calls-allows': (h) => want(run(h, stop(T.twoHostsTwoCalls)), 'allow'),
+  '14i-stopped-extraction-is-no-evidence': (h) => want(run(h, stop(T.budgetStopped)), 'allow'),
   '14g-loop-literals-block-each-host': (h) => {
     const r = run(h, stop(T.loopLiterals));
     return { ok: r.decision === 'block' && /www\.msi\.com/.test(r.reason) && /www\.asus\.com/.test(r.reason), detail: `got ${r.decision} reason=${r.reason.slice(0, 140)}` };
@@ -387,7 +390,8 @@ const MUTANTS = [
   { name: 'fetch-command requirement dropped', find: "const FETCH_NAMES = 'curl|wget';", replace: "const FETCH_NAMES = 'curl|wget|rg|gh';", kills: ['5-false-positive-controls-allow'] },
   { name: 'robots not excluded from curl', find: 'urls.some((u) => API_URL.test(u) || isRobots(u))', replace: 'urls.some((u) => API_URL.test(u))', kills: ['10-robots-only-is-silent'] },
   { name: 'first literal URL blamed (pre-2026-10-24)', find: '    const { urls, bodyShown } = fetchTargets(cmd);\n', replace: "    const bodyShown = true; const urls = urlsIn(cmd).filter((u) => hostOf(u) && !LOCAL_HOST.test(hostOf(u))).slice(0, 1); if (!/(^|[\\s;&|(])(curl|wget)\\s/.test(cmd) || !urls.length || API_URL.test(urls[0]) || isRobots(urls[0])) return out;\n", kills: ['14-regex-literal-is-no-target', '14b-second-call-api-status-allows', '14c-marker-from-other-output-allows', '14h-option-value-is-no-target', '14j-unbound-variable-allows'] },
-  { name: 'shared extractor replaced by a naive split', find: '    ({ commands } = extractCommands(cmd, { fillTopLevel: true }));', replace: "    commands = cmd.split(/[;\\n|&]/).map((x) => ({ words: x.trim().replace(/^#\\s*/, '').split(/\\s+/).map((w) => w.replace(/^['\"]|['\"]$/g, '')) }));", kills: ['14i-quoted-semicolon-keeps-the-call', '14k-comment-line-is-no-call'] },
+  { name: 'a stopped extraction read as evidence', find: "    if (ex.budget) return { urls: [], bodyShown: false }; // stopped short (its step budget): no evidence either\n", replace: '', kills: ['14i-stopped-extraction-is-no-evidence'] },
+  { name: 'shared extractor replaced by a naive split', find: '    ({ commands } = ex);', replace: "    commands = cmd.split(/[;\\n|&]/).map((x) => ({ words: x.trim().replace(/^#\\s*/, '').split(/\\s+/).map((w) => w.replace(/^['\"]|['\"]$/g, '')) }));", kills: ['14i-quoted-semicolon-keeps-the-call', '14k-comment-line-is-no-call'] },
   { name: 'option values read as targets', find: '    if ((VALUE_OPTS[tool] || NO_OPTS).has(w)) {', replace: '    if (false) {', kills: ['14h-option-value-is-no-target'] },
   { name: 'marker read from any output', find: '    const mk = bodyShown ? output.match(BLOCK_MARKER) : null;', replace: '    const mk = output.match(BLOCK_MARKER);', kills: ['14c-marker-from-other-output-allows'] },
   { name: 'read-back file ignored', find: 'bodyShown: groups.some((g) => g.toStdout || later(g))', replace: 'bodyShown: groups.some((g) => g.toStdout)', kills: ['14d-read-back-marker-blocks'] },

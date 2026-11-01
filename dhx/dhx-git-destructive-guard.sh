@@ -2791,6 +2791,12 @@ if [[ $EXTRACTED -eq 1 ]]; then
     # TOO MANY READINGS (brief 2, 2026-10-14, operator F5): a body whose pasted variable values make more
     # readings than the extractor walks leads the stream as a record of no words whose scope ends in `!`.
     # Any of the dropped readings may be the destructive one, so the command is refused (fail closed).
+    # STEP BUDGET (2026-11-01): the extractor stopped before the end of the command, `!!`.
+    if [[ "$sc" == *'!!' ]]; then
+      SEGMENT="(a command past the guard's step budget)" HEAD_KIND="" HEAD_WORD=""
+      BLOCK_REASON="a command that takes more steps to read than this guard allows, so what it runs could not all be judged — split the call into smaller commands, or write out what it evals"
+      _emit_block
+    fi
     if [[ "$sc" == *'!' ]]; then
       SEGMENT="(a shell string whose pasted variable values make too many readings)" HEAD_KIND="" HEAD_WORD=""
       BLOCK_REASON="a shell string the outer shell fills in from variables whose values combine into more readings than this guard walks, so the command that runs cannot be judged — paste fewer values, or write the commands out"
