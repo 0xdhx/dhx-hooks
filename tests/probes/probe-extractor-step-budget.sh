@@ -33,7 +33,9 @@ set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 SC="${DHX_STEP_BUDGET_LIB:-$REPO/dhx/lib/shell-commands.js}"
-PATHS="$REPO/reports/2026-10-15-guard-deadline-fail-closed-evidence/panel-2026-10-15/opus-prototype/path"
+# Byte copies of the panel's inputs (reports/2026-10-15-guard-deadline-fail-closed-evidence/panel-2026-10-15/
+# opus-prototype/path/): reports/ is not in the sealed jail the tier runs in.
+PATHS="$REPO/tests/fixtures/extractor-step-budget"
 [[ -f "$SC" && -d "$PATHS" ]] || { echo "FAIL fixture setup: missing $SC or $PATHS"; exit 1; }
 # shellcheck source=tests/probes/lib/load-factor.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }

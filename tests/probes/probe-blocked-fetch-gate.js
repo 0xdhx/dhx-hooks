@@ -138,7 +138,7 @@ const T = {
   secondCallApi: writeTranscript('secondCallApi', [QUESTION, ...bash('curl -sL https://docs.mistral.ai/models.md -o models.md; wc -c models.md; curl -s https://api.mistral.ai/v1/models -o /dev/null -w "%{http_code}\\n"', '2006 models.md\n401'), say('done')]),
   bodyToFile: writeTranscript('bodyToFile', [QUESTION, ...bash(`curl -fsSL '${URL}' -o spec.html; cat measured.txt`, 'hard_403 304 Access Denied'), say('done')]),
   // The same read-back, in a command past the extractor's step budget: what it did not reach is unseen.
-  budgetStopped: writeTranscript('budgetStopped', [QUESTION, ...bash(`curl -sL '${URL}' -o spec.html; grep -o '<title>[^<]*' spec.html\n${fs.readFileSync(path.join(__dirname, '../../reports/2026-10-15-guard-deadline-fail-closed-evidence/panel-2026-10-15/opus-prototype/path/hd349.txt'), 'utf8')}`, '<title>Access Denied</title>'), MEMORY_ANSWER]),
+  budgetStopped: writeTranscript('budgetStopped', [QUESTION, ...bash(`curl -sL '${URL}' -o spec.html; grep -o '<title>[^<]*' spec.html\n${fs.readFileSync(path.join(__dirname, '../fixtures/extractor-step-budget/hd349.txt'), 'utf8')}`, '<title>Access Denied</title>'), MEMORY_ANSWER]),
   readBack: writeTranscript('readBack', [QUESTION, ...bash(`curl -sL '${URL}' -o spec.html; grep -o '<title>[^<]*' spec.html`, '<title>Access Denied'), MEMORY_ANSWER]),
   sameHostTwice: writeTranscript('sameHostTwice', [QUESTION, ...bash(`curl -sI '${URL}'; curl -s '${URL}' -o spec.html`, 'HTTP/2 403'), MEMORY_ANSWER]),
   twoHostsTwoCalls: writeTranscript('twoHostsTwoCalls', [QUESTION, ...bash(`curl -sI '${URL}'; curl -sI https://www.asus.com/spec`, 'HTTP/2 200\nHTTP/2 403'), say('done')]),
