@@ -202,6 +202,25 @@ print(json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": sy
 PY
 _run "$GH" "$T/b2.json" - "$T/b2"; _judge "B2 gh: the lane's pre-filter passes a call on a later line, flag first" "$T/b2" REFUSED
 
+# ── N: no helper ──────────────────────────────────────────────────────
+# With lib/guard_deadline.py gone each hook has no deadline to run under and judges the WHOLE input,
+# as it did before the lane. Parts of the tree the hooks reach, copied with the helper left out. Verdict
+# only: this path makes no time promise.
+NH="$T/no-helper"
+mkdir -p "$NH/dhx/lib" "$NH/dhx-plugin/plugins/dhx/hooks"
+cp -- "$GIT" "$TREE/dhx/dhx-bash-scope-guard.sh" "$TREE/dhx/dhx-bash-scope-guard.py" "$TREE/dhx/dhx_shlex.py" "$NH/dhx/"
+cp -- "$TREE"/dhx/lib/*.js "$NH/dhx/lib/"
+cp -- "$GH" "$NH/dhx-plugin/plugins/dhx/hooks/"
+_no_helper() {  # label guard head
+  _gen 1 "$3" > "$T/nh.json"
+  cat "$T/nh.json" | env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 timeout "$_T8" bash "$2" >"$T/nh.out" 2>"$T/nh.err"
+  local rc=${PIPESTATUS[1]}
+  if _refused "$rc" "$T/nh.out"; then ok "$1"; else fail "$1 — allowed, rc $rc: $(head -c 200 "$T/nh.err")"; fi
+}
+_no_helper "N1 git: with no helper a hard reset past the lane is judged on the whole input" "$NH/dhx/dhx-git-destructive-guard.sh" "$HEAD_GIT"
+_no_helper "N2 scope: with no helper a recursive rm past the lane is judged on the whole input" "$NH/dhx/dhx-bash-scope-guard.sh" "$HEAD_RM"
+_no_helper "N3 gh: with no helper a foreign write past the lane is judged on the whole input" "$NH/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh" "$HEAD_GH"
+
 # ── C: one constant ───────────────────────────────────────────────────────
 c=$(python3 -B -I -c "
 import importlib.util

@@ -497,6 +497,9 @@ _gd_size() { local LC_ALL=C; _gd_n=${#INPUT}; }
 _gd_size
 if [[ -z "${DHX_GUARD_SUPERVISED:-}" ]] && (( _gd_n >= 524288 )); then
   _gd_run "$_gd_n" "(over 512 KiB, not read)"
+  # Back here only with no helper: the guard runs unbounded on the whole input, so the rest comes in now.
+  # Left unread, jq fails on the fragment and a hard reset is allowed.
+  INPUT+=$(cat; echo x); INPUT=${INPUT%x}
 fi
 
 if ! command -v jq >/dev/null 2>&1; then exit 0; fi
