@@ -673,8 +673,8 @@ chk "V-POST-BADTUID recorded, unsafe tool_use_id never a path" \
 # ============================ Guard-2 full-read WITNESS + transcript check (2026-11-03) ============================
 # The deny keys on ONE recorded read that delivered the whole file (the witness): its age; no
 # compaction marker at/after it; and, in the agent's OWN transcript, no compact_boundary between
-# the end of the file and the witness's tool_result line (its tool_use_id) — file order, never
-# timestamps. Each V-WIT-* / V-TX-* "allowed" cell DENIED on the pre-witness hook
+# the end of the file and the witness's tool_result line (its tool_use_id; api-request-blob copies
+# of it do not count) — file order, never timestamps. Each V-WIT-* / V-TX-* "allowed" cell DENIED on the pre-witness hook
 # (DHX_PROBE_HOOK=<pre-change copy> reds them). docs/decisions.md 2026-11-03 Guard-2 witness row.
 W_NOW=$(date +%s)
 # wsbx <name>: fresh sandbox + fixture file; sets W, WF, WMT, WSZ, WT (main transcript)
@@ -751,12 +751,20 @@ OUT=$(wpre)
 chk "V-TX-COMPACTION allowed" "$(wdeny "$OUT")" "allow"
 chk "V-TX-COMPACTION transcript_check" "$(WEV '.transcript_check')" "compaction"
 
-# --- V-TX-PRESERVED: compaction, then a later line re-carrying the witness's result (CC's preserved
-#     segment / the next request blob) → the content is in context → still denied ---
+# --- V-TX-BLOB-AFTER-BOUNDARY: a compaction, then an api-request-blob line carrying a copy of the
+#     witness's result (CC writes one per request; a preserved segment puts the result in it) → the
+#     boundary still counts → allow (operator ruling F4: allow if a boundary appears after the read) ---
+BLOB(){ printf '{"type":"api-request-blob","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result"}]}}' "$1"; }
 wsbx txp; wrec "" $((W_NOW-30)) 1 2001 tu-p
-wtx "$WT" "$(ANCH tu-p)" "$BOUND" "$(ANCH tu-p)"
+wtx "$WT" "$(ANCH tu-p)" "$BOUND" "$(BLOB tu-p)"
 OUT=$(wpre)
-chk "V-TX-PRESERVED denied (result re-emitted after the boundary)" "$(wdeny "$OUT")" "deny"
+chk "V-TX-BLOB-AFTER-BOUNDARY allowed (a blob copy does not hide the boundary)" "$(wdeny "$OUT")" "allow"
+chk "V-TX-BLOB-AFTER-BOUNDARY transcript_check" "$(WEV '.transcript_check')" "compaction"
+# --- V-TX-BLOB-NO-BOUNDARY (control): blob copies with no boundary → the original line anchors → deny ---
+wsbx txb; wrec "" $((W_NOW-30)) 1 2001 tu-b
+wtx "$WT" "$(ANCH tu-b)" "$(BLOB tu-b)" "$(BLOB tu-b)"
+OUT=$(wpre)
+chk "V-TX-BLOB-NO-BOUNDARY denied" "$(wdeny "$OUT")" "deny"
 
 # --- V-TX-QUOTED: the boundary text quoted inside a tool result (escaped) is not a boundary → deny ---
 wsbx txq; wrec "" $((W_NOW-30)) 1 2001 tu-q

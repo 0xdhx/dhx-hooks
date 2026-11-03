@@ -670,9 +670,9 @@ wfields = {"witness_gap_s": witness_gap_s, "compaction_since_witness": compactio
 def transcript_check(tp, agent_label, anchor, cap):
     """Second compaction signal, read only on a would-be deny: the agent's OWN transcript (a
     subagent's payload names the parent's — HP-003 — so derive <stem>/subagents/agent-<id>.jsonl).
-    Reads backwards from the end to the witness's own tool_result line ("tool_use_id":"<anchor>"),
-    the point where its content entered the transcript. A top-level compact_boundary line before
-    reaching it means the content went through a compaction. Keyed on FILE ORDER, never on
+    Reads backwards from the end to the witness's own tool_result line ("tool_use_id":"<anchor>",
+    api-request-blob copies skipped), the point where its content entered the transcript. A
+    top-level compact_boundary line before reaching it means a compaction followed the read. Keyed on FILE ORDER, never on
     timestamps: a compaction writes later lines carrying earlier timestamps (the preserved
     segment), so "stop at the first older line" stopped short of a real boundary (2026-11-03 live
     smoke). Returns "clear" only when the anchor was reached with no boundary on the way; anything
@@ -685,6 +685,7 @@ def transcript_check(tp, agent_label, anchor, cap):
         tp = os.path.join(tp[:-len(".jsonl")], "subagents", "agent-%s.jsonl" % agent_label)
     needle = b'"tool_use_id":"' + anchor.encode() + b'"'
     boundary = b'"subtype":"compact_boundary"'
+    blob = b'"type":"api-request-blob"'
     try:
         fh = open(tp, "rb")
     except OSError:
@@ -712,7 +713,12 @@ def transcript_check(tp, agent_label, anchor, cap):
             for ln in reversed(lines):
                 if boundary in ln:
                     return "compaction"
-                if needle in ln:
+                # The anchor is the witness's own tool_result line. An api-request-blob line
+                # carries a copy of every tool result in that request, so a blob written after a
+                # compaction (the preserved segment) would match first and hide the boundary —
+                # skip blobs, so ANY boundary after the original line allows (operator ruling F4,
+                # 2026-11-03: "allow if a compaction boundary appears after it").
+                if needle in ln and blob not in ln:
                     return "clear"
             if at_bof:
                 return "unanchored"
