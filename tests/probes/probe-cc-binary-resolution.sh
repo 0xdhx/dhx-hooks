@@ -180,7 +180,9 @@ for c in "${CONSUMERS[@]}"; do
     printf 'FAIL consumer missing: %s\n' "$c"; FAIL=$((FAIL + 1)); continue
   fi
   # Strip comments and echo lines, then look for an executable bare `claude`.
-  stray=$(grep -nE '(timeout [0-9]+ claude\b|[^-[:alnum:]_/"]claude (--version|-p|--bare)\b)' "$f" \
+  # The bound may be a literal or a load-scaled variable (`"$_T30"`, tier-load AC-2,
+  # 2026-11-02) — both spellings are a timeout-wrapped launch.
+  stray=$(grep -nE '(timeout ([0-9]+|"\$_T[0-9]+") claude\b|[^-[:alnum:]_/"]claude (--version|-p|--bare)\b)' "$f" \
             | grep -vE ':[[:space:]]*#' | grep -v 'echo ' || true)
   assert_eq "$c: no executable bare \`claude\`" "" "$stray"
 
@@ -194,7 +196,9 @@ for c in "${CONSUMERS[@]}"; do
   # Every measurement goes through the single launch helper, so cell 1 and the
   # --bare control cannot drift onto different binaries (the filed brief covered
   # only cell 1; converting one measurement leaves the window open for the other).
-  n=$(grep -c 'timeout 30 "\$BIN"' "$f" || true)
+  # Literal or load-scaled bound (`timeout "$_T30" "$BIN"` since tier-load 0d461e11): the
+  # property is ONE launch site on the pinned binary, not the spelling of its bound.
+  n=$(grep -cE 'timeout ([0-9]+|"\$_T[0-9]+") "\$BIN"' "$f" || true)
   assert_eq "$c: launch helper invokes the pinned \$BIN" "1" "$n"
 
   # No "unknown" label fallback may survive: a borrowed label is not evidence.
