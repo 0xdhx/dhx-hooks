@@ -931,12 +931,15 @@ if (!fs.existsSync(GSD_LIB)) {
     // there, every check above stays green — phase-id.cjs would still agree
     // with the hook — while the module that actually reads STATE.md drifts.
     // Text-matching is the only instrument left for this one leg.
-    // Re-pinned 2026-10-30 for gsd-core 1.19.0 (#5626), which threads the phase-id
-    // convention through the wrapper: the one-argument line it replaced is what
-    // turned this red on the 1.18.0 → 1.19.0 bump, as designed.
+    // Re-pinned 2026-11-02 for gsd-core 1.20.0 (#5186, PR #5756), which threads a
+    // third `directoryContext` argument through the wrapper; the two-argument
+    // 1.19.0 line (#5626) is what turned this red on the 1.19.0 → 1.20.0 bump, as
+    // designed. The argument changes parsing only under `phaseNaming: 'custom'`
+    // (phase-id.cjs parsePhaseFromProse), which the hook does not mirror; no local
+    // project uses custom naming (measured 2026-11-02: 10 sequential, 14 unset).
     const stateSrc = fs.existsSync(path.join(GSD_LIB, 'state.cjs'))
       ? fs.readFileSync(path.join(GSD_LIB, 'state.cjs'), 'utf8') : null;
-    ok(stateSrc !== null && stateSrc.includes('return parsePhaseFromProse(value, convention);'),
+    ok(stateSrc !== null && stateSrc.includes('return parsePhaseFromProse(value, convention, directoryContext);'),
       'state.cjs still DELEGATES to the canonical parser (unexported — no differential reaches this)');
 
     // ── 4f. matchCurrentPositionSection — the section scope (#2956) ───────────
