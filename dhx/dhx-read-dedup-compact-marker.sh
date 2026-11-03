@@ -13,8 +13,11 @@
 # hook appends one {ts,trigger} marker to the per-session compaction log in the read-dedup STATE dir.
 # `trigger` (manual|auto) is captured and defensively defaulted to "unknown". HP-022 originally verified
 # PreCompact firing on MANUAL /compact only; AUTO was confirmed 2026-09-25 (HP-067, 3/3 auto compactions,
-# and this hook's own log held 13 `auto` markers that day), so an `auto` marker is a trusted signal;
-# a stretch of long sessions with none now means no auto compaction happened, not a missed fire.
+# and this hook's own log held 13 `auto` markers that day), so an `auto` marker is a trusted signal.
+# Its ABSENCE is not: joining 1,170 transcript compact_boundary lines (2026-08-09 → 11-03) against the
+# read-dedup stats log, 12 of 77 same-agent compactions inside a read interval left
+# compaction_since_prior:false — all auto, cause not yet found. So read-dedup's deny also checks the
+# agent's own transcript (docs/decisions.md 2026-11-03 Guard-2 witness row).
 #
 # CONTRACT (cross-process INVARIANT with dhx-read-dedup.sh): both derive the marker path identically —
 #   ${DHX_READ_DEDUP_STATE_DIR:-~/.cache/dhx}/read-dedup/compaction/<session_id>.jsonl

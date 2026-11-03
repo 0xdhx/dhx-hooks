@@ -14,14 +14,22 @@
 # CHANGED), and logs one event per re-read to a durable stats file.
 #
 # PHASE 2 / GUARD 2 (ENFORCING since 2026-07-22 — the Phase-2a check-in's precommitted
-# SHIP verdict; decisions.md 2026-07-22 row): the SHORT-TTL STRICT DENY. A full->full
-# re-read of an UNCHANGED file, < DHX_READ_DEDUP_DENY_GAP (120s) after a prior full read
-# IN THE SAME AGENT CONTEXT, with no compaction marker in between, is DENIED via
-# permissionDecision:"deny" — the content is still in active context; the deny reason IS
-# the substitute (points at the earlier read; council 2026-06-25: additive advisories are
-# net-negative, only block-and-substitute pays). Everything outside that gate passes
-# through untouched and is logged exactly as Phase 1 did. Zero-blind-work by construction:
-# no compaction plausibly lands inside 120s, and the marker check is belt-and-braces.
+# SHIP verdict; decisions.md 2026-07-22 row): the SHORT-TTL STRICT DENY. A full re-read
+# request (no offset, no limit) of an UNCHANGED file is DENIED via permissionDecision:"deny"
+# when ONE recorded read in the same agent context delivered the whole file (the WITNESS),
+# < DHX_READ_DEDUP_DENY_GAP (120s) ago, with no compaction marker at/after it AND none in the
+# agent's own transcript after it — the content is still in active context; the deny reason
+# IS the substitute (council 2026-06-25: additive advisories are net-negative, only
+# block-and-substitute pays). Everything outside that gate passes through untouched and is
+# logged exactly as Phase 1 did. WITNESS (2026-11-03, decisions.md row): the gate used to key
+# on the most recent read of ANY range and on the merged range union, so a later partial
+# read reset the clock and hid a compaction, two partial reads counted as one full read, a
+# same-second marker was ignored and an explicit offset:1,limit:2000 was denied — none seen
+# in the 286 field denies, all reproduced. "No compaction inside 120s" was never true either
+# (a sampled auto compaction ran 75s), and the marker misses some auto compactions (12 of 77
+# same-agent, cause open), so the transcript read-back is the second signal; anything short of
+# proven coverage allows. The window stays 120s: duplicates beyond it cost ~1K tok/week
+# (docs/research/2026-11-03-read-dedup-guard-2-window-remeasure.md).
 # The changed-file diff-substitute (Guard 1) was CLOSED on the same check-in data (25%
 # gate rate vs >=40%; ~273K tok/mo vs >=1.5M) — do not add it back without new data.
 #
@@ -87,6 +95,10 @@
 #       "full_tokens","diff_tokens","prior_full","prior_snapshot_available"}  (full re-read cost size/4;
 #         real unified-diff cost of the prior→current version; was the prior read full [1,2001); was a content
 #         snapshot of the prior version available to diff. diff_tokens=-1 ⇒ no snapshot, unsized.)
+#       ... and on unchanged-overlap events (2026-11-03 witness): "witness_gap_s" (age of the newest single
+#         full read, null if none), "compaction_since_witness" (marker at/after it; null if no witness), and,
+#         only when the deny gate otherwise held, "transcript_check" (clear|compaction|no-anchor|unreadable|short|unanchored —
+#         only "clear" denies) + "transcript_ms" (the read-back's cost).
 #   ADDITIVE schema: Phase-2a added fields only — existing fields (event/range/overlap_tokens/band) keep their
 #   meaning (changed events still carry overlap_tokens:0 — zero UNCHANGED overlap is correct; the win lives in
 #   the new full_tokens/diff_tokens pair), so the pre-enrichment window stays parseable alongside the new one.
@@ -103,6 +115,8 @@
 #   DHX_READ_DEDUP_DENY_GAP=120   Guard-2 window: a full->full unchanged re-read within
 #                                 this many seconds of the prior full read (same agent,
 #                                 no compaction since) is denied
+#   DHX_READ_DEDUP_TX_MAX_BYTES=8388608  Guard-2 transcript read-back cap (bytes); a would-be deny
+#                                 whose transcript coverage needs more than this ALLOWS ("short")
 #   DHX_READ_DEDUP_STATE_DIR=...  override ephemeral cache root (probe/test injection, D-20 convention)
 #   DHX_READ_DEDUP_DATA_DIR=...   override durable STATS data root (probe/test injection, D-20 convention)
 #   DHX_READ_DEDUP_STATS_MAX_BYTES=5242880  size cap (bytes) for the durable stats log before it
@@ -147,7 +161,7 @@ INPUT=$(cat)
   IFS= read -r -d '' LIMIT; IFS= read -r -d '' SESSION_ID; IFS= read -r -d '' AGENT_ID
   IFS= read -r -d '' HOOK_EVENT; IFS= read -r -d '' TOOL_USE_ID; IFS= read -r -d '' TR_TYPE
   IFS= read -r -d '' TR_START; IFS= read -r -d '' TR_NUM; IFS= read -r -d '' TR_TOTAL
-  IFS= read -r -d '' TR_TRUNC; } < <(
+  IFS= read -r -d '' TR_TRUNC; IFS= read -r -d '' TRANSCRIPT_PATH; } < <(
   printf '%s' "$INPUT" | jq -n -j '
     def f: (. // "") | tostring | if test("\u0000") then error("NUL in a field") else . end;
     [inputs] | if length != 1 then error("not one envelope") else .[0] end |
@@ -157,7 +171,7 @@ INPUT=$(cat)
     (.hook_event_name | f), "\u0000", (.tool_use_id | f), "\u0000",
     (.tool_response.type? | f), "\u0000", (.tool_response.file.startLine? | f), "\u0000",
     (.tool_response.file.numLines? | f), "\u0000", (.tool_response.file.totalLines? | f), "\u0000",
-    (.tool_response.file.truncatedByTokenCap? | f), "\u0000"' 2>/dev/null) || exit 0
+    (.tool_response.file.truncatedByTokenCap? | f), "\u0000", (.transcript_path | f), "\u0000"' 2>/dev/null) || exit 0
 [ -z "$FILE_PATH" ] && exit 0
 
 # Matcher should scope to Read, but be defensive — only act on Read.
@@ -307,18 +321,22 @@ record_read() {
   # (single logical writer per session; concurrent subagent appends stay line-atomic).
   # Carry the cached line count (LINES_HINT, set on a re-read) into the record so the next
   # same-version re-read reuses it instead of re-counting the whole file. First reads have no
-  # hint → no `lines` field (the first re-read computes + caches it).
+  # hint → no `lines` field (the first re-read computes + caches it). `tuid` (2026-11-03): the
+  # read's tool_use_id, the Guard-2 transcript read-back's anchor — its tool_result line marks
+  # exactly where this read's content entered the transcript (absent when CC sent no safe id).
   if [ -n "${LINES_HINT:-}" ]; then
     jq -cn --arg path "$RESOLVED" --argjson start "$START" --argjson end "$END" \
            --arg mtime "$CUR_MTIME" --arg size "$CUR_SIZE" --argjson ts "$NOW" \
-           --argjson seq "$SEQ" --argjson lines "$LINES_HINT" \
-           '{path:$path,start:$start,end:$end,mtime:$mtime,size:$size,ts:$ts,seq:$seq,lines:$lines}' \
+           --argjson seq "$SEQ" --argjson lines "$LINES_HINT" --arg tuid "${TOOL_USE_ID:-}" \
+           '{path:$path,start:$start,end:$end,mtime:$mtime,size:$size,ts:$ts,seq:$seq,lines:$lines}
+            + (if $tuid == "" then {} else {tuid:$tuid} end)' \
            >> "$STATE_FILE" 2>/dev/null || true
   else
     jq -cn --arg path "$RESOLVED" --argjson start "$START" --argjson end "$END" \
            --arg mtime "$CUR_MTIME" --arg size "$CUR_SIZE" --argjson ts "$NOW" \
-           --argjson seq "$SEQ" \
-           '{path:$path,start:$start,end:$end,mtime:$mtime,size:$size,ts:$ts,seq:$seq}' \
+           --argjson seq "$SEQ" --arg tuid "${TOOL_USE_ID:-}" \
+           '{path:$path,start:$start,end:$end,mtime:$mtime,size:$size,ts:$ts,seq:$seq}
+            + (if $tuid == "" then {} else {tuid:$tuid} end)' \
            >> "$STATE_FILE" 2>/dev/null || true
   fi
 
@@ -386,13 +404,27 @@ if [ -f "$STATE_FILE" ]; then
   [ -n "$KEY" ] && PRIORS=$(grep -F -- "$KEY" "$STATE_FILE" 2>/dev/null || true)
 fi
 
+# Guard-2 witness inputs (2026-11-03). REQ_UNRANGED: only a request carrying neither offset nor
+# limit is deny-eligible, so the deny message's "a ranged Read (offset/limit) is not blocked" is
+# true (an explicit offset:1,limit:2000 used to be denied). TX_PATH: the session transcript CC
+# names on stdin, read ONLY on a would-be deny to look for a compaction the marker missed; an
+# unusable value is dropped, which makes that check answer "allow".
+REQ_UNRANGED=0
+[ -z "${OFFSET:-}" ] && [ -z "${LIMIT:-}" ] && REQ_UNRANGED=1
+TX_PATH="${TRANSCRIPT_PATH:-}"
+case "$TX_PATH" in /*.jsonl) ;; *) TX_PATH="" ;; esac
+case "$TX_PATH" in *[[:cntrl:]]*) TX_PATH="" ;; esac
+TX_MAX_BYTES="${DHX_READ_DEDUP_TX_MAX_BYTES:-8388608}"   # 8 MiB read-back cap; past it the check allows
+case "$TX_MAX_BYTES" in ''|*[!0-9]*) TX_MAX_BYTES=8388608 ;; esac
+
 if [ -n "$PRIORS" ] && command -v python3 >/dev/null 2>&1; then
   # python3 owns the interval-union overlap + band classification + token estimate.
   # Script comes via the heredoc (stdin); prior records via $PRIORS_DATA env (so the
   # heredoc and the data don't both contend for stdin); scalars via argv.
   PY_OUT=$(PRIORS_DATA="$PRIORS" python3 - \
       "$RESOLVED" "$SESSION_ID" "$START" "$END" "$CUR_MTIME" "$CUR_SIZE" "$NOW" "$TTL" \
-      "$SNAP_FILE" "$COMPACT_FILE" "$SEQ" "$DENY_ON" "$DENY_GAP" "$AGENT_LABEL" <<'PY' 2>/dev/null || true
+      "$SNAP_FILE" "$COMPACT_FILE" "$SEQ" "$DENY_ON" "$DENY_GAP" "$AGENT_LABEL" \
+      "$REQ_UNRANGED" "$TX_PATH" "$TX_MAX_BYTES" <<'PY' 2>/dev/null || true
 import sys, os, json, difflib
 path, session = sys.argv[1], sys.argv[2]
 cs, ce = int(sys.argv[3]), int(sys.argv[4])
@@ -416,6 +448,13 @@ try:
 except (IndexError, ValueError):
     deny_gap = 120
 agent = sys.argv[14] if len(sys.argv) > 14 else "main"
+# Witness argv (2026-11-03). Every default fails toward NOT denying.
+req_unranged = (sys.argv[15] == "1") if len(sys.argv) > 15 else False
+tx_path = sys.argv[16] if len(sys.argv) > 16 else ""
+try:
+    tx_max = int(sys.argv[17])
+except (IndexError, ValueError):
+    tx_max = 8388608
 
 priors = []
 for line in os.environ.get("PRIORS_DATA", "").splitlines():
@@ -587,18 +626,116 @@ cur_full = (cs == 1 and ce == 2001)
 prior_full = any(s == 1 and e == 2001 for s, e in merged)
 band = "strict" if (cur_full and prior_full) else "broad"
 
-# --- Guard-2 short-TTL strict deny (2026-07-22 check-in SHIP verdict) ---
-# Gate, ALL required: strict band (full->full, unchanged version — the same_ver filter
-# above already pinned mtime+size) AND within the deny window AND no compaction marker
-# since the prior read AND deny enabled. Everything else logs and allows, as Phase 1 did.
-# The event is logged as "deny" (band stays "strict") so post-ship telemetry separates
-# enforced from observed; the schema stays additive — analyzers keying on the Phase-1
-# event set simply don't see denies.
-if band == "strict" and deny_on and gap_s < deny_gap and not compaction_since_prior:
-    emit("deny", overlap, overlap_tokens, band)
-    sys.exit(0)
+# --- Guard-2 witness (2026-11-03) ---
+# The deny claims "its full content is already in your context". That is true only of ONE
+# recorded read that delivered the whole file, so the deny keys on that record — the WITNESS —
+# never on the merged union above (two partial reads [1,1000)+[1000,2001) merge into a "full"
+# interval no single read delivered) and never on the most recent read of any range (a later
+# partial read reset gap_s and moved compaction_since_prior's window past a compaction, so
+# full -> compaction -> partial -> full was denied). gap_s / compaction_since_prior / band keep
+# their Phase-1/2a meanings for telemetry; the witness fields ride beside them.
+# INVARIANT: the deny gate reads witness_* only; probe-read-dedup.sh V-WIT-* asserts each shape.
+witness = None
+for r in same_ver:
+    try:
+        if int(r.get("start", 0)) == 1 and int(r.get("end", 0)) == 2001:
+            if witness is None or int(r.get("ts", 0)) > int(witness.get("ts", 0)):
+                witness = r
+    except (TypeError, ValueError):
+        continue
+witness_gap_s = None
+compaction_since_witness = None
+if witness is not None:
+    w_ts = int(witness.get("ts", 0))
+    witness_gap_s = now - w_ts
+    compaction_since_witness = False
+    if compact_file:
+        try:
+            with open(compact_file) as fh:
+                for ln in fh:
+                    try:
+                        mts = int(json.loads(ln).get("ts", 0))
+                    except Exception:
+                        continue
+                    # `<=` at the witness end: timestamps are whole seconds, so a marker in the
+                    # witness's own second may follow it — treat it as a compaction (allow).
+                    if w_ts <= mts <= now:
+                        compaction_since_witness = True
+                        break
+        except Exception:
+            pass
+wfields = {"witness_gap_s": witness_gap_s, "compaction_since_witness": compaction_since_witness}
 
-emit(band, overlap, overlap_tokens, band)
+
+def transcript_check(tp, agent_label, anchor, cap):
+    """Second compaction signal, read only on a would-be deny: the agent's OWN transcript (a
+    subagent's payload names the parent's — HP-003 — so derive <stem>/subagents/agent-<id>.jsonl).
+    Reads backwards from the end to the witness's own tool_result line ("tool_use_id":"<anchor>"),
+    the point where its content entered the transcript. A top-level compact_boundary line before
+    reaching it means the content went through a compaction. Keyed on FILE ORDER, never on
+    timestamps: a compaction writes later lines carrying earlier timestamps (the preserved
+    segment), so "stop at the first older line" stopped short of a real boundary (2026-11-03 live
+    smoke). Returns "clear" only when the anchor was reached with no boundary on the way; anything
+    else — "compaction", "no-anchor", "unreadable", "short", "unanchored" — allows."""
+    if not anchor:
+        return "no-anchor"
+    if not tp:
+        return "unreadable"
+    if agent_label != "main":
+        tp = os.path.join(tp[:-len(".jsonl")], "subagents", "agent-%s.jsonl" % agent_label)
+    needle = b'"tool_use_id":"' + anchor.encode() + b'"'
+    boundary = b'"subtype":"compact_boundary"'
+    try:
+        fh = open(tp, "rb")
+    except OSError:
+        return "unreadable"
+    with fh:
+        fh.seek(0, 2)
+        pos = fh.tell()
+        tail = b""
+        read = 0
+        while True:
+            if pos == 0:
+                lines = [tail] if tail else []
+                at_bof = True
+            else:
+                step = min(262144, pos)
+                if read + step > cap:
+                    return "short"
+                pos -= step
+                fh.seek(pos)
+                buf = fh.read(step) + tail
+                read += step
+                parts = buf.split(b"\n")
+                tail, lines = parts[0], parts[1:]
+                at_bof = False
+            for ln in reversed(lines):
+                if boundary in ln:
+                    return "compaction"
+                if needle in ln:
+                    return "clear"
+            if at_bof:
+                return "unanchored"
+
+
+# --- Guard-2 short-TTL strict deny (2026-07-22 check-in SHIP verdict; witness 2026-11-03) ---
+# Gate, ALL required: strict band (full->full, unchanged version) AND the request carries no
+# offset/limit AND a witness exists AND the witness is within the window AND no compaction marker
+# at/after the witness AND the agent's own transcript shows no compaction after it AND deny
+# enabled. Everything else logs and allows. The event is logged as "deny" (band stays "strict")
+# so telemetry separates enforced from observed; the schema stays additive.
+if (band == "strict" and deny_on and req_unranged and witness is not None
+        and witness_gap_s < deny_gap and not compaction_since_witness):
+    import time
+    t0 = time.monotonic()
+    tx = transcript_check(tx_path, agent, str(witness.get("tuid", "") or ""), tx_max)
+    wfields["transcript_check"] = tx
+    wfields["transcript_ms"] = int(round((time.monotonic() - t0) * 1000))
+    if tx == "clear":
+        emit("deny", overlap, overlap_tokens, band, extra=wfields)
+        sys.exit(0)
+
+emit(band, overlap, overlap_tokens, band, extra=wfields)
 PY
   )
   # python may prepend a `#L<n>` line-count hint as the first stdout line (so bash can cache
@@ -629,7 +766,7 @@ PY
   # INVARIANT: fail toward ALLOW — if the jq emit fails for any reason, fall through to
   # the pending hand-off and the Read proceeds (a broken deny must never block work).
   if [ -n "${EVENT_JSON:-}" ] && printf '%s' "$EVENT_JSON" | jq -e '.event == "deny"' >/dev/null 2>&1; then
-    DENY_GAP_S=$(printf '%s' "$EVENT_JSON" | jq -r '.gap_s // "?"' 2>/dev/null)
+    DENY_GAP_S=$(printf '%s' "$EVENT_JSON" | jq -r '.witness_gap_s // "?"' 2>/dev/null)
     BASE_NAME="${RESOLVED##*/}"
     REASON="READ-DEDUP DENY: \"${BASE_NAME}\" was fully read ${DENY_GAP_S}s ago in this same context and is unchanged on disk (mtime+size match) — its full content is already in your context; use that instead of re-reading. A ranged Read (offset/limit) is not blocked if you need specific lines. Full re-reads are allowed again after ${DENY_GAP}s, after the file changes, or after a compaction."
     MSG="read-dedup: denied full re-read of ${BASE_NAME} (unchanged, read ${DENY_GAP_S}s ago; ~saved $(printf '%s' "$EVENT_JSON" | jq -r '.overlap_tokens // 0' 2>/dev/null) tok)"

@@ -142,10 +142,41 @@ field(){ last | jq -r "$1" 2>/dev/null; }
 # Pre fire's rc. Cells that need a FAILED or PARTIAL read drive pre_fire / post_fire directly.
 # Env prefix assignments (VAR=x read_cycle) reach both fires: bash exports them to the
 # function's children.
+# with_tx (2026-11-03 witness): a deny now also reads the agent's OWN transcript back to the
+# witness read's tool_result line (its tool_use_id) and allows on a compaction boundary before it,
+# or on no anchor / unreadable / over the cap. CC always sends transcript_path and writes one
+# tool_result line per read; probe envelopes did neither. So every envelope gets a sandbox
+# transcript (a subagent's derived file <stem>/subagents/agent-<id>.jsonl for agent_id), and each
+# PostToolUse fire appends its anchor line there. Cells testing the check build their own.
+PROBE_TX="$SBX/tx/probe-main.jsonl"
+# Allocated once here, never inside with_tx: with_tx runs inside $( ) (read_cycle), where a
+# directory it created would be invisible to the gate that checks fixtures.
+mkdir -p "${PROBE_TX%.jsonl}/subagents"; : > "$PROBE_TX"
+[[ -f "$PROBE_TX" && -d "${PROBE_TX%.jsonl}/subagents" ]] || { echo "FAIL fixture setup: probe transcript"; exit 1; }
+with_tx() {
+  local env aid tp ev tu f
+  env=$(cat)
+  tp=$(printf '%s' "$env" | jq -r '.transcript_path // ""' 2>/dev/null)
+  aid=$(printf '%s' "$env" | jq -r '.agent_id // ""' 2>/dev/null)
+  case "$aid" in */*|*..*) aid="" ;; esac
+  if [ -z "$tp" ]; then
+    tp="$PROBE_TX"
+    env=$(printf '%s' "$env" | jq -c --arg tp "$tp" '. + {transcript_path:$tp}' 2>/dev/null || printf '%s' "$env")
+  fi
+  # A PostToolUse fire means the read arrived: append its tool_result anchor line to the agent's
+  # own transcript, as CC does, so a later deny's read-back can find where the witness entered.
+  ev=$(printf '%s' "$env" | jq -r '.hook_event_name // ""' 2>/dev/null)
+  tu=$(printf '%s' "$env" | jq -r '.tool_use_id // ""' 2>/dev/null)
+  if [ "$ev" = "PostToolUse" ] && [ -n "$tu" ]; then
+    f="$tp"; [ -n "$aid" ] && f="${tp%.jsonl}/subagents/agent-$aid.jsonl"
+    printf '{"type":"user","message":{"content":[{"tool_use_id":"%s","type":"tool_result"}]}}\n' "$tu" >> "$f"
+  fi
+  printf '%s' "$env"
+}
 RC_SEQ=0
 read_cycle() {
   local env tuid out rc post_out
-  env=$(cat)
+  env=$(with_tx)
   RC_SEQ=$((RC_SEQ+1))
   tuid="toolu_probe_${BASHPID}_${RC_SEQ}_${RANDOM}"
   env=$(printf '%s' "$env" | jq -c --arg t "$tuid" '. + {tool_use_id:$t}' 2>/dev/null) || {
@@ -153,7 +184,7 @@ read_cycle() {
   out=$(printf '%s' "$env" | bash "$HOOK"); rc=$?
   [ -n "$out" ] && printf '%s\n' "$out"
   case "$out" in *'"permissionDecision":"deny"'*) return $rc ;; esac
-  post_out=$(printf '%s' "$env" | post_env_whole | bash "$HOOK")
+  post_out=$(printf '%s' "$env" | post_env_whole | with_tx | bash "$HOOK")
   [ -n "$post_out" ] && printf '%s\n' "$post_out"
   return $rc
 }
@@ -553,7 +584,7 @@ chk "V-NEWLINE-BADID control char in session_id → silent, nothing written" "$R
 # version-triggers/README.md § "Read-dedup and Read's new `allow_large`"); against that hook
 # (DHX_PROBE_HOOK=<pre-fix copy>) V-FAILED-RETRY and V-PARTIAL-RETRY go red on the deny itself.
 SBX_RS="$SBX/recsuccess"; mkdir -p "$SBX_RS/cache"
-runRS(){ DHX_READ_DEDUP_STATE_DIR="$SBX_RS/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_RS/data" \
+runRS(){ with_tx | DHX_READ_DEDUP_STATE_DIR="$SBX_RS/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_RS/data" \
          DHX_READ_DEDUP_DENY_DISABLED=0 bash "$HOOK"; }
 # mkRS <file> <session> <tool_use_id> <extra tool_input JSON>
 mkRS(){ jq -cn --arg f "$1" --arg s "$2" --arg t "$3" --argjson x "$4" \
@@ -638,6 +669,145 @@ E9=$(mkRS "$TFRS" sidbadtuid '../../escape' '{}')
 printf '%s' "$E9" | runRS >/dev/null; post_env "$E9" text 1 1084 1084 false | runRS >/dev/null
 chk "V-POST-BADTUID recorded, unsafe tool_use_id never a path" \
     "$(RS_REC sidbadtuid):$(find "$SBX_RS/cache" "$SBX" -maxdepth 2 -name 'escape*' 2>/dev/null | wc -l)" "1:0"
+
+# ============================ Guard-2 full-read WITNESS + transcript check (2026-11-03) ============================
+# The deny keys on ONE recorded read that delivered the whole file (the witness): its age; no
+# compaction marker at/after it; and, in the agent's OWN transcript, no compact_boundary between
+# the end of the file and the witness's tool_result line (its tool_use_id) — file order, never
+# timestamps. Each V-WIT-* / V-TX-* "allowed" cell DENIED on the pre-witness hook
+# (DHX_PROBE_HOOK=<pre-change copy> reds them). docs/decisions.md 2026-11-03 Guard-2 witness row.
+W_NOW=$(date +%s)
+# wsbx <name>: fresh sandbox + fixture file; sets W, WF, WMT, WSZ, WT (main transcript)
+wsbx(){ W="$SBX/wit-$1"; mkdir -p "$W/cache/read-dedup/compaction" "$W/tx"; WF="$W/f.md"; WT="$W/tx/sidw.jsonl"
+        printf 'w%s\n' $(seq 1 150) > "$WF"; WMT=$(stat -c %Y "$WF"); WSZ=$(stat -c %s "$WF"); }
+# wrec <state-file-suffix> <ts> <start> <end> [tool_use_id]: append a recorded read of WF
+wrec(){ printf '{"path":"%s","start":%s,"end":%s,"mtime":"%s","size":"%s","ts":%s,"seq":1%s}\n' \
+          "$WF" "$3" "$4" "$WMT" "$WSZ" "$2" "${5:+,\"tuid\":\"$5\"}" >> "$W/cache/read-dedup/sidw$1.jsonl"; }
+wmark(){ printf '{"ts":%s,"trigger":"auto"}\n' "$1" >> "$W/cache/read-dedup/compaction/sidw.jsonl"; }
+# wtx <file> <line>...: write a transcript
+wtx(){ local f="$1"; shift; mkdir -p "$(dirname "$f")"; : > "$f"; for l in "$@"; do printf '%s\n' "$l" >> "$f"; done; }
+ANCH(){ printf '{"type":"user","message":{"content":[{"tool_use_id":"%s","type":"tool_result"}]}}' "$1"; }
+BOUND='{"type":"system","subtype":"compact_boundary","content":"Conversation compacted"}'
+# wpre [extra-json]: one PreToolUse fire for a FULL request of WF (main agent unless extra says otherwise)
+wpre(){ local x="${1:-}"; [ -n "$x" ] || x='{}'
+        jq -cn --arg f "$WF" --arg tp "$WT" --argjson x "$x" \
+          '{tool_name:"Read",session_id:"sidw",transcript_path:$tp,tool_input:{file_path:$f}} * $x' \
+        | DHX_READ_DEDUP_STATE_DIR="$W/cache" DHX_READ_DEDUP_DATA_DIR="$W/data" DHX_READ_DEDUP_DENY_DISABLED=0 \
+          DHX_READ_DEDUP_TX_MAX_BYTES="${WCAP:-8388608}" bash "$HOOK"; }
+WEV(){ tail -1 "$W/data/read-dedup-stats.jsonl" 2>/dev/null | jq -r "$1" 2>/dev/null; }
+wdeny(){ local d; d=$(printf '%s' "$1" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null); printf '%s' "${d:-allow}"; }
+
+# --- V-WIT-PARTIAL-RESET: full 300 s ago, partial 10 s ago → the partial must not refresh the window ---
+wsbx reset; wtx "$WT" "$(ANCH tu-r)"
+wrec "" $((W_NOW-300)) 1 2001 tu-r; wrec "" $((W_NOW-10)) 10 20 tu-r2
+OUT=$(wpre)
+chk "V-WIT-PARTIAL-RESET allowed (witness 300s old)" "$(wdeny "$OUT")" "allow"
+chk "V-WIT-PARTIAL-RESET witness_gap_s ≥ 300" "$([ "$(WEV '.witness_gap_s')" -ge 300 ] 2>/dev/null && echo yes || echo no)" "yes"
+chk "V-WIT-PARTIAL-RESET gap_s keeps its meaning (latest read)" "$([ "$(WEV '.gap_s')" -le 12 ] 2>/dev/null && echo yes || echo no)" "yes"
+
+# --- V-WIT-PARTIAL-HIDES-COMPACT: full 70 s ago, compaction marker 60 s ago, partial 10 s ago → allow ---
+wsbx hide; wtx "$WT" "$(ANCH tu-h)"
+wrec "" $((W_NOW-70)) 1 2001 tu-h; wmark $((W_NOW-60)); wrec "" $((W_NOW-10)) 10 20 tu-h2
+OUT=$(wpre)
+chk "V-WIT-PARTIAL-HIDES-COMPACT allowed" "$(wdeny "$OUT")" "allow"
+chk "V-WIT-PARTIAL-HIDES-COMPACT compaction_since_witness" "$(WEV '.compaction_since_witness')" "true"
+chk "V-WIT-PARTIAL-HIDES-COMPACT compaction_since_prior keeps its meaning" "$(WEV '.compaction_since_prior')" "false"
+
+# --- V-WIT-UNION: two partial reads covering [1,2001) between them → no single full read → allow ---
+wsbx union; wtx "$WT" "$(ANCH tu-u1)" "$(ANCH tu-u2)"
+wrec "" $((W_NOW-30)) 1 1001 tu-u1; wrec "" $((W_NOW-20)) 1001 2001 tu-u2
+OUT=$(wpre)
+chk "V-WIT-UNION allowed (no individual full read)" "$(wdeny "$OUT")" "allow"
+chk "V-WIT-UNION band still strict by the merged union" "$(WEV '.band')" "strict"
+chk "V-WIT-UNION witness_gap_s null" "$(WEV '.witness_gap_s')" "null"
+
+# --- V-WIT-SAME-SECOND: a compaction marker in the witness's own second disarms ---
+wsbx samesec; wtx "$WT" "$(ANCH tu-ss)"
+wrec "" $((W_NOW-30)) 1 2001 tu-ss; wmark $((W_NOW-30))
+OUT=$(wpre)
+chk "V-WIT-SAME-SECOND allowed" "$(wdeny "$OUT")" "allow"
+chk "V-WIT-SAME-SECOND compaction_since_witness" "$(WEV '.compaction_since_witness')" "true"
+
+# --- V-WIT-EXPLICIT-RANGE: offset:1,limit:2000 is a ranged request → never denied (the message's escape) ---
+wsbx range; wtx "$WT" "$(ANCH tu-rg)"
+wrec "" $((W_NOW-30)) 1 2001 tu-rg
+OUT=$(wpre '{"tool_input":{"offset":1,"limit":2000}}')
+chk "V-WIT-EXPLICIT-RANGE allowed" "$(wdeny "$OUT")" "allow"
+chk "V-WIT-EXPLICIT-RANGE logged strict" "$(WEV '.event')" "strict"
+
+# --- V-WIT-STILL-DENIES (control): full 30 s ago, harmless partial 10 s ago → still denied, age from the witness ---
+wsbx still; wtx "$WT" "$(ANCH tu-s)" "$(ANCH tu-s2)"
+wrec "" $((W_NOW-30)) 1 2001 tu-s; wrec "" $((W_NOW-10)) 10 20 tu-s2
+OUT=$(wpre)
+chk "V-WIT-STILL-DENIES denied" "$(wdeny "$OUT")" "deny"
+chk "V-WIT-STILL-DENIES transcript_check clear" "$(WEV '.transcript_check')" "clear"
+chk "V-WIT-STILL-DENIES reason reports the witness age" \
+    "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason' | /usr/bin/grep -cE 'fully read 3[0-9]s ago')" "1"
+
+# --- V-TX-COMPACTION: no marker, but a compact_boundary follows the witness's tool_result → allow ---
+wsbx txc; wrec "" $((W_NOW-30)) 1 2001 tu-c
+wtx "$WT" "$(ANCH tu-c)" "$BOUND" '{"type":"user","message":{"content":"after"}}'
+OUT=$(wpre)
+chk "V-TX-COMPACTION allowed" "$(wdeny "$OUT")" "allow"
+chk "V-TX-COMPACTION transcript_check" "$(WEV '.transcript_check')" "compaction"
+
+# --- V-TX-PRESERVED: compaction, then a later line re-carrying the witness's result (CC's preserved
+#     segment / the next request blob) → the content is in context → still denied ---
+wsbx txp; wrec "" $((W_NOW-30)) 1 2001 tu-p
+wtx "$WT" "$(ANCH tu-p)" "$BOUND" "$(ANCH tu-p)"
+OUT=$(wpre)
+chk "V-TX-PRESERVED denied (result re-emitted after the boundary)" "$(wdeny "$OUT")" "deny"
+
+# --- V-TX-QUOTED: the boundary text quoted inside a tool result (escaped) is not a boundary → deny ---
+wsbx txq; wrec "" $((W_NOW-30)) 1 2001 tu-q
+wtx "$WT" "$(ANCH tu-q)" '{"type":"user","content":"{\"subtype\":\"compact_boundary\"}"}'
+OUT=$(wpre)
+chk "V-TX-QUOTED denied (escaped text is not a boundary)" "$(wdeny "$OUT")" "deny"
+
+# --- coverage not established → allow: no file, over the cap, anchor absent, witness without an id ---
+wsbx txu; wrec "" $((W_NOW-30)) 1 2001 tu-x
+OUT=$(wpre)
+chk "V-TX-UNREADABLE allowed (no transcript file)" "$(wdeny "$OUT")" "allow"
+chk "V-TX-UNREADABLE transcript_check" "$(WEV '.transcript_check')" "unreadable"
+wsbx txs; wrec "" $((W_NOW-30)) 1 2001 tu-sh
+wtx "$WT" "$(ANCH tu-sh)" "{\"type\":\"user\",\"pad\":\"$(printf 'x%.0s' $(seq 1 300))\"}"
+OUT=$(WCAP=100 wpre)
+chk "V-TX-SHORT allowed (read-back cap before the anchor)" "$(wdeny "$OUT")" "allow"
+chk "V-TX-SHORT transcript_check" "$(WEV '.transcript_check')" "short"
+wsbx txn; wrec "" $((W_NOW-30)) 1 2001 tu-missing; wtx "$WT" "$(ANCH tu-other)"
+OUT=$(wpre)
+chk "V-TX-UNANCHORED allowed (witness result not in the transcript)" "$(wdeny "$OUT")" "allow"
+chk "V-TX-UNANCHORED transcript_check" "$(WEV '.transcript_check')" "unanchored"
+wsbx txna; wrec "" $((W_NOW-30)) 1 2001; wtx "$WT" "$(ANCH tu-any)"
+OUT=$(wpre)
+chk "V-TX-NO-ANCHOR allowed (witness recorded without a tool_use_id)" "$(wdeny "$OUT")" "allow"
+chk "V-TX-NO-ANCHOR transcript_check" "$(WEV '.transcript_check')" "no-anchor"
+
+# --- V-TX-SUBAGENT-OWN / -COMPACT: a subagent's check reads ITS file, never the parent's ---
+wsbx txa; wrec ".agent-agentT" $((W_NOW-30)) 1 2001 tu-a
+wtx "$WT" "$(ANCH tu-a)" "$BOUND"
+wtx "$W/tx/sidw/subagents/agent-agentT.jsonl" "$(ANCH tu-a)"
+OUT=$(wpre '{"agent_id":"agentT"}')
+chk "V-TX-SUBAGENT-OWN denied (parent's boundary is not the subagent's)" "$(wdeny "$OUT")" "deny"
+wtx "$WT" "$(ANCH tu-a)"
+wtx "$W/tx/sidw/subagents/agent-agentT.jsonl" "$(ANCH tu-a)" "$BOUND"
+OUT=$(wpre '{"agent_id":"agentT"}')
+chk "V-TX-SUBAGENT-COMPACT allowed (its own boundary)" "$(wdeny "$OUT")" "allow"
+
+# --- V-TX-LATENCY: a ~6 MB tail read back to the anchor, timed (installed cost per deny candidate) ---
+wsbx txl; wrec "" $((W_NOW-30)) 1 2001 tu-l
+python3 -I - "$WT" <<'PYL'
+import sys
+with open(sys.argv[1], "w") as fh:
+    fh.write('{"type":"user","message":{"content":[{"tool_use_id":"tu-l","type":"tool_result"}]}}\n')
+    pad = "y" * 280
+    for _ in range(20000):
+        fh.write('{"type":"assistant","pad":"%s"}\n' % pad)
+PYL
+OUT=$(wpre)
+TXMS=$(WEV '.transcript_ms')
+chk "V-TX-LATENCY denied after a full read-back" "$(wdeny "$OUT")" "deny"
+chk "V-TX-LATENCY read-back under 2000 ms (measured ${TXMS} ms)" "$([ "${TXMS:-99999}" -lt 2000 ] 2>/dev/null && echo yes || echo no)" "yes"
 
 echo
 echo "$PASS passed, $FAIL failed"
