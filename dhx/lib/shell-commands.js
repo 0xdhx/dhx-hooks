@@ -45,8 +45,12 @@
 //             never names otherwise, a leading `$(mktemp …)` (mk, GNU's directory walk below), or a
 //             variable whose one dominating same-string assignment is such a value or a literal
 //             chain (`S=/a; X=$S/x`), valued as of that assignment. `text` is the literal rest,
-//             `u` marks an unquoted expansion (the guard refuses a value it would split or glob).
-//             Only the guard's core.hooksPath rule reads them: the word stays unknown (PATH HINTS).
+//             `u` marks an unquoted expansion; on a word, `sfx` is its literal rest after the
+//             reference (bash never splits it) and, when the string assigns IFS, `ifs` lists every
+//             literal IFS value, or is null when one is computed (hintIfs). An unquoted value holding a
+//             glob character gets no descriptor; one holding whitespace does (the push arm splits it).
+//             Only the git guard reads them — its core.hooksPath rule and its push arm (PATH HINTS,
+//             PUSH HINTS): the word stays unknown.
 //   writeInfo (2026-10-13) each `redirects` target record also carries `scope`, `at` and `unknown`
 //             (Extractor.redirectRecord below), so dhx/lib/worktree-write-targets.js can resolve
 //             it in the directory its shell is in, plus `append` (its operator is `>>`, `N>>` or
@@ -1802,13 +1806,28 @@ class Extractor {
     const rest = text.slice(m[0].length);
     if (rest.includes('$') || rest.includes('`')) return null;
     const u = role !== 'assign' && !!x.expBare;
-    if (HINT_ENV.has(name)) return this.hintEnvOk(name) ? { env: name, text: rest, u } : null;
+    // `sfx`: the literal rest of a 'use' word, which bash never field-splits (the push arm splits only
+    // the expansion's part of the value; PUSH HINTS in the git guard).
+    const sfx = role === 'use' ? { sfx: rest } : {};
+    if (HINT_ENV.has(name)) return this.hintEnvOk(name) ? { env: name, text: rest, u, ...sfx } : null;
     const h = this.hints.get(name);
     if (!h || h === HINT_BAD || this.poisoned(name) || this.hintInBody) return null;
     if (h.cond && h.chain !== this.hintChain) return null;
     const e = h.expr;
-    if (!e.env && !e.mk && u && /[\s*?[]/.test(e.text + rest)) return null;
-    return { ...e, text: e.text + rest, u: !!(e.u || u) };
+    // An unquoted value holding a glob character is globbed: no hint. Whitespace is kept since the push
+    // arm splits it; the guard's _hint_expr still reads such a value as "cannot be told".
+    if (!e.env && !e.mk && u && /[*?[]/.test(e.text + rest)) return null;
+    return { ...e, text: e.text + rest, u: !!(e.u || u), ...sfx };
+  }
+
+  // PATH HINTS: an unquoted word's hint gains `ifs` when this string assigns IFS — the list of its
+  // literal values, or null when one is not a literal (a substitution, an expansion, `IFS+=`). Absent:
+  // bash's default IFS. Every value is listed: which assignment ran before the word is not read here.
+  hintIfs(h) {
+    if (!h || !h.u || !this.vars.has('IFS')) return h;
+    const iv = this.vars.get('IFS');
+    const lit = !this.ifsAppend && iv.length > 0 && iv.every((v) => v.lit && !(v.subs || []).length);
+    return { ...h, ifs: lit ? [...new Set(iv.map((v) => v.text))] : null };
   }
 
   // PATH HINTS: a `$(mktemp …)` body → where GNU mktemp makes its directory, or null. Plain
@@ -1951,7 +1970,7 @@ class Extractor {
       // A descriptor word holds no `$`, so it expands to exactly one part at the form's length.
       const rpd = this.opts.revParse ? revParseDescriptor(w[i]) : null;
       // pathHints: a word left unknown whose directory is still knowable (PATH HINTS).
-      const hint = this.opts.pathHints && alts.some((a) => a.unknown) ? this.pathExpr(w[i], 'use') : null;
+      const hint = this.opts.pathHints && alts.some((a) => a.unknown) ? this.hintIfs(this.pathExpr(w[i], 'use')) : null;
       const next = [];
       for (const f of forms) {
         for (const a of alts) {

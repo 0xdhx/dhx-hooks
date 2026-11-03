@@ -216,8 +216,8 @@
 # text is empty or does not start with `-` (a ref from `$(git branch --show-current)`,
 # `HEAD:$(…)`, a message) and an unknown `--name=…` word
 # (`--force-with-lease=main:$(git rev-parse origin/main)`) never block, except in the reset arm
-# (RESET: EVERY UNKNOWN ARGUMENT below). RESIDUALS
-# (stated): a whole-word substitution whose OUTPUT is `--force` or `+main`; an unquoted
+# (RESET: EVERY UNKNOWN ARGUMENT below) and a push word whose value the extractor knows (PUSH HINTS below).
+# RESIDUALS (stated): a whole-word substitution whose OUTPUT is `--force` or `+main`; an unquoted
 # substitution whose output word-splits into a flag; a subcommand built at run time.
 # Word 0 is listed too since 2026-10-11 (the extractor's judgeHead option): see COMMAND WORD.
 # WRITTEN WORDS — 2026-10-13 (hooks docs/decisions.md 2026-10-13, brief 1's open question 1,
@@ -249,7 +249,8 @@
 # removed, leaving a bare `--`; close review 2026-11-01), a bare `--`, and `--end-of-options` (its
 # next word may be a revision) earn nothing; the UNKNOWN
 # OPTION and WRITTEN WORDS refusals above keep their own scope. In a shared main checkout the WHOLE-TREE
-# MOVES rule judges a refused reset first and its reason wins. The push arm keeps "narrow, no source".
+# MOVES rule judges a refused reset first and its reason wins. The push arm keeps "narrow, no source" for a
+# word whose value nothing knows; one whose value the extractor does know is judged (PUSH HINTS below).
 # Out of reach (stated): `echo --hard | xargs git reset` (no `@` mark;
 # .planning/backlog/2026-10-14-git-guard-xargs-fed-reset-argument-not-judged.md); an unknown word in
 # an inline alias VALUE (`git -c "alias.r=reset $F" r` — the mark stays on the `-c` word;
@@ -440,6 +441,26 @@
 # RESIDUALS (stated): a loop variable, a sourced file, a value set by an earlier Bash call; a tar archive's
 # contents; `git init <path>` under an enrolled parent is refused though the repo is fresh (safe side);
 # a CC release that changes the Bash-tool prelude's TMPDIR branches (HP-094's observer re-checks them).
+# PUSH HINTS — 2026-11-02 (hooks docs/decisions.md 2026-11-02; operator rulings F1–F4, evidence
+# reports/2026-11-02-presteer-push-arm-literal-ifs-evidence/). A same-string IFS assignment leaves an unquoted
+# `$F` unknown, and a copy chain (`X=+main; F=$X`) is kept as text, yet the PATH HINTS descriptor carries the
+# value. It now also carries `sfx` (the word's literal rest, which bash never splits) and, when the string
+# assigns IFS, `ifs` (every literal value, or null when one is computed: a substitution, `$IFS:`, `IFS+=`).
+# The push arm (`_push_hint_judge`) splits the value's expanded part as bash would (`_push_split`: bash's own
+# field splitting, globbing off) under bash's default IFS — an IFS assignment may not have run first — and
+# under each listed value, joins the literal rest to the last field, and runs every field through the arm's
+# literal tests (`_push_word`). With a computed IFS it refuses when SOME delimiters drawn from the value could
+# cut a field those tests refuse (`_push_any_split`; a literal rest is never cut). A `$CLAUDE_JOB_DIR` /
+# `$TMPDIR` value is read from this process's environment (HP-094); a mktemp name is not a whole value and is
+# not read. The core.hooksPath rule (`_hint_paths`) reads the same fields: under a same-string IFS an unquoted
+# `-C` / cd word whose expanded part holds an IFS character, whose IFS is computed, or that names a mktemp
+# directory cannot be told (a split word can name a second `-C`). Narrow, no source still holds: a word with
+# no descriptor — a `source`-only name, a substitution, an unset name — is not judged. ACCEPTED COST (0 of
+# 20,938 push and 2,415 IFS calls in 60 days): `F=--force; IFS=f` (the default reading), `F=feature-fix;
+# IFS="$IFS:"` (an IFS holding `e` could cut `-fix`), `D=/tmp:x; IFS=:; cd $D` before an override. RESIDUALS
+# (stated; .planning/backlog/2026-11-02-git-guard-push-words-no-path-hint-covers.md): a word the descriptor
+# never covers — `${F/x/--force}` and other operators, `x$F`, `$F$G`, eval, a `bash -c` body, `git $F`
+# building the subcommand, a mktemp name with a `:+main` suffix.
 # LIMIT (doctrine): this covers commands typed into the Bash tool only, never scripts or programs.
 # RESIDUALS (stated): `-c include.path=<file>` / includeIf pulling core.fsmonitor or core.hooksPath
 # in; `core.fsmonitorHookVersion`; a key or ref word completed at run time; `git config --edit`;
@@ -448,6 +469,9 @@
 #
 # HP-028 discipline: all command inspection uses here-strings (`<<<`),
 # never `cmd | grep -q`.
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-11-02-presteer-push-arm-literal-ifs-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
 
 # The whole-guard deadline counts from here (WHOLE-GUARD DEADLINE below).
 [[ -n "${DHX_GUARD_SUPERVISED:-}" ]] || export DHX_GUARD_T0="$EPOCHREALTIME"
@@ -1167,6 +1191,131 @@ _unknown_word() {
   [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",$1,"* ]]
 }
 
+# _push_word <word> — 1 (BLOCK_REASON set) when git push reads <word> as a force: a whole-token
+# --force, a single-dash short cluster holding f, or a refspec with a `:`-part starting `+`. The
+# GIT-SAFE-07 spellings are matched first so the --force test cannot trip on their prefix.
+_push_word() {
+  local t="$1"
+  case "$t" in
+    --force-with-lease|--force-with-lease=*|--force-if-includes) return 0 ;;
+    --force)
+      BLOCK_REASON="--force flag present (use --force-with-lease)"
+      return 1 ;;
+    -*)
+      # -[a-zA-Z]+ requires a single leading dash, so --foo cannot match here.
+      if [[ "$t" =~ ^-[a-zA-Z]+$ && "$t" == *f* ]]; then
+        BLOCK_REASON="-f short-flag cluster '$t' (use --force-with-lease)"
+        return 1
+      fi
+      return 0 ;;
+    *)
+      if [[ "$t" == *+* ]]; then
+        local IFS_BAK="$IFS" p
+        IFS=':'
+        local -a parts
+        read -ra parts <<<"$t"
+        IFS="$IFS_BAK"
+        for p in "${parts[@]}"; do
+          if [[ "$p" == +* ]]; then
+            BLOCK_REASON="refspec '$t' has leading '+' (force-push via refspec; use --force-with-lease)"
+            return 1
+          fi
+        done
+      fi
+      return 0 ;;
+  esac
+}
+
+# _push_split <ifs> <value> <sfx> — PS_FIELDS: the fields bash makes of an unquoted expansion whose
+# value is <value> followed by the literal <sfx> (never split), field splitting only (globbing off).
+_push_split() {
+  local -
+  set -f
+  local ifs="$1" v="$2" sfx="$3" sent=$'\001'
+  PS_FIELDS=()
+  if [[ -z "$sfx" ]]; then
+    local IFS="$ifs"
+    PS_FIELDS=($v)
+    return 0
+  fi
+  # A sentinel no IFS value holds marks where the literal rest joins the last field.
+  [[ "$ifs" == *"$sent"* ]] && sent=$'\002'
+  local IFS="$ifs"
+  PS_FIELDS=($v$sent)
+  local last="${PS_FIELDS[-1]}"
+  PS_FIELDS[-1]="${last%"$sent"}$sfx"
+}
+
+# _push_any_split <value> <sfx> — 1 (PS_FIELD, BLOCK_REASON set) when SOME IFS could cut a field
+# _push_word refuses out of <value> (then <sfx>): a field starting at a `-` or `+` whose bounding
+# characters, the would-be delimiters, do not occur inside it. For an IFS the extractor cannot name.
+_push_any_split() {
+  local v="$1" sfx="$2" n=${#1} a b s l r
+  for ((a = 0; a < n; a++)); do
+    [[ "${v:a:1}" == [-+] ]] || continue
+    l=""; [[ $a -gt 0 ]] && l="${v:a-1:1}"
+    for ((b = a; b < n; b++)); do
+      s="${v:a:b-a+1}"
+      [[ -n "$l" && "$s" == *"$l"* ]] && break
+      r=""; [[ $((b + 1)) -lt $n ]] && r="${v:b+1:1}"
+      if [[ -z "$r" ]]; then s+="$sfx"
+      elif [[ "$s" == *"$r"* ]]; then continue
+      fi
+      if ! _push_word "$s"; then PS_FIELD="$s"; return 1; fi
+    done
+  done
+  # The literal rest alone, after a delimiter that ends the value.
+  if [[ -n "$sfx" && $n -gt 0 ]] && ! _push_word "$sfx"; then PS_FIELD="$sfx"; return 1; fi
+  return 0
+}
+
+# _push_hint_judge <index> <word> — 1 (BLOCK_REASON set) when word <index> is completed at run time
+# but its PATH HINTS descriptor knows its value, and bash would pass a field from it that _push_word
+# refuses. PUSH HINTS in the header. A mktemp descriptor is not a whole value: not read.
+_push_hint_judge() {
+  local i="$1" t="$2"
+  [[ -n "$SEG_HINT" ]] && _unknown_word "$i" || return 0
+  local -a f=()
+  mapfile -d '' -t f < <(jq -Rj --argjson i "$i" '
+    @base64d | fromjson | map(select(.i == $i)) | first // empty |
+    if .mk != null then empty else
+      [ (.env // ""), (.text // ""), (.sfx // ""), (.u // false | tostring),
+        (if has("ifs") | not then "none" elif .ifs == null then "unknown" else "list" end) ]
+      + (.ifs // []) | map(. + "\u0000") | add
+    end' <<<"$SEG_HINT" 2>/dev/null)
+  [[ ${#f[@]} -ge 5 ]] || return 0
+  local env="${f[0]}" text="${f[1]}" sfx="${f[2]}" u="${f[3]}" st="${f[4]}" base v ifs fv
+  [[ "$text" == *"$sfx" ]] || return 0
+  base="${text%"$sfx"}"
+  local -a vals=()
+  if [[ -n "$env" ]]; then
+    _hint_env "$env" || return 0
+    for v in "${HV[@]}"; do vals+=("$v$base"); done
+  else
+    vals=("$base")
+  fi
+  for v in "${vals[@]}"; do
+    if [[ "$u" != true ]]; then
+      _push_word "$v$sfx" || { BLOCK_REASON="argument '$t' is '$v$sfx' in bash — $BLOCK_REASON"; return 1; }
+      continue
+    fi
+    # Bash's default IFS always counts: an IFS assignment may not have run before the word.
+    local -a readings=($' \t\n')
+    [[ "$st" == list ]] && readings+=("${f[@]:5}")
+    for ifs in "${readings[@]}"; do
+      _push_split "$ifs" "$v" "$sfx"
+      for fv in "${PS_FIELDS[@]}"; do
+        _push_word "$fv" || { BLOCK_REASON="argument '$t' passes '$fv' when bash expands it — $BLOCK_REASON"; return 1; }
+      done
+    done
+    if [[ "$st" == unknown ]] && ! _push_any_split "$v" "$sfx"; then
+      BLOCK_REASON="argument '$t' can split into '$PS_FIELD' under the IFS this command computes — $BLOCK_REASON"
+      return 1
+    fi
+  done
+  return 0
+}
+
 # ── RECOVERY NET (2026-10-20; see the header) ─────────────────────────────────────────────
 RN_HINT="snapshots expire via the cross-repo pruner scripts/fleet/recovery-net-prune.sh; to restore, read 'git reflog refs/wip/<lane>/<session>'"
 
@@ -1555,12 +1704,28 @@ _hint_paths() {
       (if .mk == null then "" elif .mk.dir != null then "dir" else "dest" end),
       (.mk.dir.env // .mk.d.env // ""), (.mk.dir.text // .mk.d.text // ""),
       (.mk.dir.u // .mk.d.u // false | tostring), (if .mk.d == null then "0" else "1" end),
-      (.mk.t // false | tostring), (.mk.sub // "") ] | map(. + "\u0000") | add' <<<"$SEG_HINT" 2>/dev/null)
-  [[ ${#f[@]} -eq 10 ]] || return 1
-  local env="${f[0]}" text="${f[1]}" u="${f[2]}" mk="${f[3]}" b
+      (.mk.t // false | tostring), (.mk.sub // ""), (.sfx // ""),
+      (if has("ifs") | not then "none" elif .ifs == null then "unknown" else "list" end) ]
+      + (.ifs // []) | map(. + "\u0000") | add' <<<"$SEG_HINT" 2>/dev/null)
+  [[ ${#f[@]} -ge 12 ]] || return 1
+  local env="${f[0]}" text="${f[1]}" u="${f[2]}" mk="${f[3]}" b c e ifs
   local -a bases=()
+  # PUSH HINTS: under a same-string IFS assignment an unquoted word can split into more words (a
+  # second -C): cannot be told when its expansion holds an IFS character, the IFS is not a literal,
+  # or the value is a mktemp name.
+  if [[ "$u" == true && "${f[11]}" != none ]]; then
+    [[ "${f[11]}" == list && -z "$mk" ]] || return 1
+  fi
   if [[ -z "$mk" ]]; then
     _hint_expr "$env" "$text" "$u" || return 1
+    if [[ "$u" == true && "${f[11]}" == list ]]; then
+      for e in "${EXP[@]}"; do
+        e="${e%"${f[10]}"}"
+        for ifs in "${f[@]:12}"; do
+          for ((c = 0; c < ${#ifs}; c++)); do [[ "$e" == *"${ifs:c:1}"* ]] && return 1; done
+        done
+      done
+    fi
     HINT_PATHS=("${EXP[@]}")
     return 0
   fi
@@ -2000,7 +2165,7 @@ inspect_segment() {
 
   case "$subcommand" in
     push)
-      # ── Walk push arguments for force-flags and +refspec (UNCHANGED) ──────
+      # ── Walk push arguments for force-flags and +refspec ──────
       while [[ $i -lt ${#tokens[@]} ]]; do
         local t="${tokens[$i]}"
         # An option word completed at run time may be --force (UNKNOWN WORDS).
@@ -2012,44 +2177,10 @@ inspect_segment() {
           BLOCK_REASON="argument '$t' reads a variable a read / printf -v / other runtime write may have set, so it may be --force; write the flag literally (force-push: --force-with-lease)"
           return 1
         fi
-        case "$t" in
-          # Explicit allow: GIT-SAFE-07 safe variants (matched FIRST so the
-          # --force whole-token check below cannot trip on the prefix)
-          --force-with-lease|--force-with-lease=*|--force-if-includes)
-            i=$((i + 1)); continue ;;
-          # BLOCK: bare --force (whole-token, substring-trap safe)
-          --force)
-            BLOCK_REASON="--force flag present (use --force-with-lease)"
-            return 1 ;;
-          # BLOCK: single-dash short cluster containing 'f' (e.g., -f, -fu, -uf)
-          # The pattern -[a-zA-Z]+ requires a single leading dash, so --foo
-          # cannot match here.
-          -*)
-            if [[ "$t" =~ ^-[a-zA-Z]+$ && "$t" == *f* ]]; then
-              BLOCK_REASON="-f short-flag cluster '$t' (use --force-with-lease)"
-              return 1
-            fi
-            # Other unknown flags — skip
-            i=$((i + 1)); continue ;;
-          # Positional — could be a refspec. Check for leading `+` on any
-          # colon-delimited component (`+ref`, `+src:dst`, `src:+dst`).
-          *)
-            if [[ "$t" == *+* ]]; then
-              local IFS_BAK="$IFS"
-              IFS=':'
-              local -a parts
-              read -ra parts <<<"$t"
-              IFS="$IFS_BAK"
-              local p
-              for p in "${parts[@]}"; do
-                if [[ "$p" == +* ]]; then
-                  BLOCK_REASON="refspec '$t' has leading '+' (force-push via refspec; use --force-with-lease)"
-                  return 1
-                fi
-              done
-            fi
-            i=$((i + 1)); continue ;;
-        esac
+        # A word whose value the PATH HINTS descriptor knows is judged as bash will pass it (PUSH HINTS).
+        _push_hint_judge "$i" "$t" || return 1
+        _push_word "$t" || return 1
+        i=$((i + 1))
       done
       return 0
       ;;

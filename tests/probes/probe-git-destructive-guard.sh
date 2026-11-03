@@ -3053,9 +3053,10 @@ _run "$CWD" 'F=--soft; read F <<< --hard; git reset $F -- a.txt'
 _assert_block "RA30: PIN — a WRITTEN word keeps its own refusal before -- <path>"
 _run "$CWD" 'git reset "--$M" -- a.txt'
 _assert_block "RA30b: PIN — an UNKNOWN OPTION word keeps its own refusal before -- <path>"
-# The push arm keeps "narrow, no source": its twins do not change.
+# The push arm keeps "narrow, no source": its twins stay allowed, except RA15 — a copy chain whose value the
+# PATH HINTS descriptor carries is a KNOWN value, judged since 2026-11-02 (operator, PUSH HINTS F2).
 _run "$CWD" 'X=+main; F=$X; git push origin $F'
-_assert_allow "RA15: PIN (push twin of RA1) — a copied unknown refspec is not judged"
+_assert_block "RA15: (push twin of RA1) a copied refspec whose value the descriptor knows is judged (PUSH HINTS)"
 _run "$CWD" 'F=main; source ./env.sh; git push origin $F'
 _assert_allow "RA16: PIN (push twin of RA3) — a name a source reached is not judged"
 _run "$CWD" 'git push origin "$(git branch --show-current)"'
@@ -3069,7 +3070,7 @@ _assert_block "RA19: a same-string literal IFS leaves \$F unknown — judged (li
 _run "$CWD" 'F=x; git reset ${F/x/--hard}'
 _assert_block "RA20: a pattern substitution on a known value (literal-IFS brief, reset row)"
 _run "$CWD" 'F=--force; IFS=:; git push origin $F'
-_assert_allow "RA21: RESIDUAL (literal-IFS brief) — the push row stays open: push keeps narrow, no source"
+_assert_block "RA21: (literal-IFS brief, push row) a same-string literal IFS: the descriptor's value is judged (PUSH HINTS)"
 # Review fixes (fresh-context Opus, 2026-10-14): the reason through a `!` alias, a newline, a path.
 _run "$CWD" "git -c 'alias.x=!git reset' x \"\$(echo --hard)\""
 [[ "$RC" == 2 && "$OUT" == *"substitution's output"* && "$OUT" != *__dhx_alias_arg* ]] && { echo "OK   RA23: a ! alias argument's reason names the substitution, not the alias runner's placeholder"; PASSED=$((PASSED + 1)); } \
@@ -3095,6 +3096,92 @@ if [[ "$_plant_out" == "FAIL plant"* ]]; then
 else
   echo "FAIL RA27: plant — _assert_unwritten passed a written word: $_plant_out"; FAILED=$((FAILED + 1))
 fi
+
+# ── PUSH HINTS (2026-11-02): the push arm judges a run-time word by the value its descriptor knows ──
+# Operator rulings F1–F4, evidence reports/2026-11-02-presteer-push-arm-literal-ifs-evidence/; brief
+# .planning/backlog/2026-10-13-extractor-literal-ifs-makes-arguments-unknown-git-guard-allows.md (push row).
+# Each cell is checked against bash itself: git is shadowed by a printer and the cell asserts whether bash
+# passes a forcing argument (--force, a single-dash cluster holding f, a refspec part starting +). FIX
+# cells force in bash and are refused; controls do not and are allowed; ACCEPTED COST cells do not force
+# yet are refused (stated); RESIDUAL cells force and stay allowed (no descriptor). Negative control
+# 2026-11-02: HEAD's guard (6d0d77dc) under this probe FAILs exactly RA15, RA21 and every FIX / ACCEPTED
+# COST cell below; the controls and residuals pass on both.
+_PH_SHIM="$_D/ph-shim"
+mkdir -p "$_PH_SHIM" "$_D/ph-cwd"
+printf '#!/bin/sh\nprintf "%%s\\0" "$@"\n' >"$_PH_SHIM/git" && chmod +x "$_PH_SHIM/git"
+# _ph_forces <cmd> [env…] — rc 0 when bash, git shadowed, passes git an argument git push reads as a force.
+_ph_forces() {
+  local cmd="$1"; shift
+  local -a a=()
+  mapfile -d '' -t a < <(cd "$_D/ph-cwd" && env "$@" PATH="$_PH_SHIM:$PATH" GIT_DIR=/nonexistent bash -c "$cmd" 2>/dev/null)
+  local x p
+  for x in "${a[@]}"; do
+    [[ "$x" == --force ]] && return 0
+    [[ "$x" =~ ^-[a-zA-Z]+$ && "$x" == *f* ]] && return 0
+    local IFS=':'; for p in $x; do [[ "$p" == +* ]] && return 0; done; unset IFS
+  done
+  return 1
+}
+# _ph <id> <fix|allow|cost|residual> <cmd> <name> — ground truth first, then the guard's verdict.
+_ph() {
+  local id="$1" kind="$2" cmd="$3" name="$4" gt=clean
+  _ph_forces "$cmd" && gt=forces
+  case "$kind" in
+    fix|residual) [[ $gt == forces ]] || { echo "FAIL $id: ground truth — bash passes no forcing argument for: $cmd"; FAILED=$((FAILED + 1)); return; } ;;
+    allow|cost) [[ $gt == clean ]] || { echo "FAIL $id: ground truth — bash passes a forcing argument for: $cmd"; FAILED=$((FAILED + 1)); return; } ;;
+  esac
+  _run "$CWD" "$cmd"
+  case "$kind" in
+    fix|cost) _assert_block "$id: $name" ;;
+    allow|residual) _assert_allow "$id: $name" ;;
+  esac
+}
+# FIX — a same-string literal IFS (F1: the descriptor ships IFS and the literal tail; the guard splits).
+_ph PH1 fix 'F=--force; IFS=:; git push origin $F' "the brief's cell: a literal IFS leaves \$F unknown, its value is judged"
+_ph PH2 fix 'F=main:--force; IFS=:; git push origin $F' "… split on IFS into a separate --force"
+_ph PH3 fix 'F=main:+main; IFS=:; git push origin $F' "… into a +refspec"
+_ph PH4 fix 'F=x--force; IFS=x; git push origin $F' "… an IFS letter, an empty first field"
+_ph PH5 fix 'F=--force; export IFS=x; git push origin $F' "… an exported IFS"
+_ph PH6 fix 'F="main: --force"; IFS=" :"; git push origin $F' "… a value holding a space (kept in the descriptor since 2026-11-02)"
+_ph PH7 fix 'F=-fu; IFS=:; git push $F origin main' "… a short cluster"
+_ph PH8 fix 'F=--force; IFS=:; IFS=x; git push origin $F' "… every literal IFS value is read"
+_ph PH9 fix 'F=a:--force; true && IFS=:; git push origin $F' "… a conditional IFS assignment"
+_ph PH10 fix 'F=--force; IFS=:; git -C /tmp push origin $F' "… behind a global option"
+# FIX — a copy chain the descriptor knows (F2, the operator's amendment of narrow, no source).
+_ph PH11 fix 'X=--force; F=$X; git push origin $F' "a copy chain: the descriptor's value is known"
+# FIX — a computed IFS (F3): refused when SOME IFS drawn from the value could cut a forcing field.
+_ph PH12 fix 'F=main:--force; IFS="$IFS:"; git push origin $F' "a computed IFS: a forcing field is possible"
+# FIX — an environment-variable value the guard reads from its own environment (the launcher contract).
+_run "$CWD" 'F=$TMPDIR; IFS=:; git push origin $F'
+if _ph_forces 'F=$TMPDIR; IFS=:; git push origin $F' TMPDIR="$_D/a:--force"; then
+  OUT=$(jq -cn --arg c "$CWD" --arg x 'F=$TMPDIR; IFS=:; git push origin $F' '{cwd:$c,tool_input:{command:$x}}' | TMPDIR="$_D/a:--force" bash "$HOOK" 2>&1); RC=$?
+  _assert_block "PH13: a \$TMPDIR value is read from the guard's environment and split"
+else echo "FAIL PH13: ground truth — bash passes no forcing argument under TMPDIR=$_D/a:--force"; FAILED=$((FAILED + 1)); fi
+# Controls — bash passes nothing that forces.
+_ph PH20 allow 'F=main; IFS=:; git push origin $F' "a literal IFS over a plain value"
+_ph PH21 allow 'F=feature-fix; IFS=:; git push origin $F' "… a dash inside a word bash keeps whole"
+_ph PH22 allow 'F=main; IFS=:; git push origin $F:--force' "… the literal tail after \$F is never split"
+_ph PH23 allow 'F=--force-with-lease; IFS="$IFS:"; git push origin $F' "a computed IFS over --force-with-lease (no forcing field possible)"
+_ph PH24 allow 'F=--force-if-includes; IFS=:; git push origin $F' "… --force-if-includes"
+_ph PH25 allow 'F=a:b; IFS=:; git push origin $F' "… two plain fields"
+_ph PH26 allow 'X=main; F=$X; git push origin $F' "a copy chain over a plain value"
+# ACCEPTED COST (stated in the decisions row): bash does not force; the guard refuses.
+_ph PH30 cost 'F=feature-fix; IFS="$IFS:"; git push origin $F' "ACCEPTED COST — a computed IFS holding e would cut -fix"
+_ph PH31 cost 'F=--force; IFS=f; git push origin $F' "ACCEPTED COST — the default reading counts (an IFS assignment may not have run)"
+# RESIDUAL (stated; follow-up brief): no descriptor, the push arm keeps narrow.
+_ph PH40 residual 'F=x; IFS=:; git push origin ${F/x/--force}' "RESIDUAL — a pattern substitution carries no descriptor"
+_ph PH41 residual 'F=xx--force; IFS=x; git push origin x$F' "RESIDUAL — a reference that does not lead its word"
+# F4 — the core.hooksPath rule: a split -C word can reach a second repository.
+_run "$CWD" "D=/tmp:-C:$_D/enr; IFS=:; git -C \$D -c core.hooksPath=/dev/null status"
+_rh_block "PH50: a -C word a literal IFS splits into a second -C — the repo cannot be told" "$_UNK"
+_run "$CWD" "D=$_D/enr:x; IFS=\"\$IFS:\"; git -C \$D -c core.hooksPath=/dev/null status"
+_rh_block "PH51: … a computed IFS" "$_UNK"
+_run "$CWD" "D=$_D/enr; IFS=:; git -C \$D -c core.hooksPath=/dev/null status"
+_rh_block "PH52: control — no IFS character in the value: the hint still resolves to the enrolled repo" "$_ENR"
+_run "$CWD" "D=/tmp; IFS=:; git -C \$D -c core.hooksPath=/dev/null status"
+_assert_allow "PH53: control — a plain directory under a literal IFS"
+_run "$CWD" "D=/tmp:-C:$_D/enr; IFS=:; git -C \"\$D\" -c core.hooksPath=/dev/null status"
+_assert_allow "PH54: control — a quoted -C word is not split"
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
