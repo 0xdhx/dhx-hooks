@@ -438,6 +438,38 @@ OUT26=$(cd "$T26" && bash scripts/verify-hook-patterns.sh 2>&1); RC26=$?
 assert "26: a stale live-tier stamp does not block a commit that arms 8b alone" \
   "$([[ "$RC26" -eq 0 ]] && ! grep -q 'live-runtime probe tier has not run' < <(printf '%s' "$OUT26") && echo true || echo false)"
 
+# ---- CASE 27: a PEER's unstaged red copy of a live probe does not red a correct fix ----
+# Tier-load brief AC-4 cell (1), 2026-11-02: 8b ran the WORKTREE copy of a live probe armed by a
+# staged subject, so a peer's uncommitted red edit to that probe refused a correct commit. 8b now
+# runs the probe sealed against this commit's index. Pair: case 28 (the other direction).
+live_sandbox T27
+write_live_probe "$T27" probe-fixture-live.sh 0 dhx/fixture-subject.js
+git -C "$T27" add -f tests/probes/probe-fixture-live.sh >/dev/null 2>&1
+git -C "$T27" commit -q --no-verify -m "fixture live probe, green" >/dev/null 2>&1
+write_live_probe "$T27" probe-fixture-live.sh 1 dhx/fixture-subject.js   # the peer's red edit, never staged
+echo "// a correct change" >> "$T27/dhx/fixture-subject.js"
+git -C "$T27" add -f dhx/fixture-subject.js >/dev/null 2>&1
+H27=$(git -C "$T27" rev-parse HEAD)
+OUT27=$(cd "$T27" && git commit -q -m "fix(fixture): subject" 2>&1); RC27=$?
+assert "27: a peer's unstaged red copy of the live probe does not refuse a commit staging its subject" \
+  "$([[ "$RC27" -eq 0 ]] && [ "$(git -C "$T27" rev-parse HEAD)" != "$H27" ] && echo true || echo false)"
+assert "27: the live probe still ran (sealed), armed by the staged subject" \
+  "$(grep -q 'Running live probe probe-fixture-live.sh .*sealed' < <(printf '%s' "$OUT27") && echo true || echo false)"
+
+# ---- CASE 28: the STAGED live probe is judged, not its disk copy ------------------
+live_sandbox T28
+write_live_probe "$T28" probe-fixture-live.sh 0 dhx/fixture-subject.js
+git -C "$T28" add -f tests/probes/probe-fixture-live.sh >/dev/null 2>&1
+git -C "$T28" commit -q --no-verify -m "fixture live probe, green" >/dev/null 2>&1
+write_live_probe "$T28" probe-fixture-live.sh 1 dhx/fixture-subject.js
+echo "// a change" >> "$T28/dhx/fixture-subject.js"
+git -C "$T28" add -f tests/probes/probe-fixture-live.sh dhx/fixture-subject.js >/dev/null 2>&1
+write_live_probe "$T28" probe-fixture-live.sh 0 dhx/fixture-subject.js   # disk green; the index keeps the red
+H28=$(git -C "$T28" rev-parse HEAD)
+OUT28=$(cd "$T28" && git commit -q -m "fix(fixture): subject" 2>&1); RC28=$?
+assert "28: a red STAGED live probe refuses the commit although its disk copy is green" \
+  "$([[ "$RC28" -ne 0 ]] && [ "$(git -C "$T28" rev-parse HEAD)" = "$H28" ] && grep -q 'FAILED: probe-fixture-live.sh' < <(printf '%s' "$OUT28") && echo true || echo false)"
+
 echo
 echo "=== commit-msg: the bypass leaves a trace in history ==="
 

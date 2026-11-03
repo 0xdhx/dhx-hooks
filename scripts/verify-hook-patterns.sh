@@ -1745,11 +1745,15 @@ PROBE_TRIGGER=$(git diff --cached --name-only -- 'dhx/*.js' 'tests/probes/' || t
 # ran the live probe guarding it. A grep over the live probes' headers, so a
 # hook-script commit pays milliseconds here, never the hermetic tier: 8a and 8c
 # stay on PROBE_TRIGGER. Same fix as 8e's, for the same nesting.
+# The live probes, their headers and (below) their runs are read from the INDEX — the bytes being
+# committed — never the worktree, where a peer's uncommitted edit would arm, disarm or red them
+# (tier-load brief AC-4, 2026-11-02). `git grep --cached` reads the index in one call.
 STAGED_ALL=$(git diff --cached --name-only || true)
-LIVE_PROBES=$(grep -lE '^(# |// )LIVE_RUNTIME: yes\b' tests/probes/probe-*.js tests/probes/probe-*.sh 2>/dev/null || true)
+LIVE_PROBES=$(git grep --cached -lE '^(# |// )LIVE_RUNTIME: yes\b' -- 'tests/probes/probe-*.js' 'tests/probes/probe-*.sh' 2>/dev/null || true)
 LIVE_TRIGGER=""
 for lp in $LIVE_PROBES; do
-  for cand in "$lp" $(sed -nE 's|^(# \|// )LIVE_SUBJECT:[[:space:]]*(.*)$|\2|p' "$lp" || true); do
+  _lp_src=$(git show ":$lp" 2>/dev/null || true)   # herestring below, never a pipe (HP-028)
+  for cand in "$lp" $(sed -nE 's|^(# \|// )LIVE_SUBJECT:[[:space:]]*(.*)$|\2|p' <<<"$_lp_src" || true); do
     if grep -qxF -- "$cand" <<<"$STAGED_ALL"; then LIVE_TRIGGER="$cand"; break 2; fi
   done
 done
@@ -1927,18 +1931,31 @@ if { [ -n "$PROBE_TRIGGER" ] || [ -n "$LIVE_TRIGGER" ]; } && [ -x "scripts/run-p
     # (cases 21-26).
     LIVE_HONOURED=""
     LIVE_REFUSED=()
+    _lb_vdir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    _lb_tree=""
     for lp in $LIVE_PROBES; do
-      subjects=$(sed -nE 's|^(# \|// )LIVE_SUBJECT:[[:space:]]*(.*)$|\2|p' "$lp" || true)
+      _lp_src=$(git show ":$lp" 2>/dev/null || true)
+      subjects=$(sed -nE 's|^(# \|// )LIVE_SUBJECT:[[:space:]]*(.*)$|\2|p' <<<"$_lp_src" || true)
       hit=""
       for cand in "$lp" $subjects; do
         if grep -qxF -- "$cand" <<<"$STAGED_ALL"; then hit="$cand"; break; fi
       done
       [ -n "$hit" ] || continue
-      echo "Running live probe $(basename "$lp") — its subject '$hit' is staged..."
+      # Sealed against this commit's own index (2026-11-02, AC-4), as 8d and 8e run theirs: a
+      # peer's unstaged edit to the probe or to anything it reads cannot red a correct commit.
+      [ -n "$_lb_tree" ] || _lb_tree=$(git write-tree 2>/dev/null || true)
+      if [ ! -f "$_lb_vdir/sealed-run.sh" ] || [ -z "$_lb_tree" ]; then
+        echo "" >&2
+        echo "BLOCKED: check 8b runs live probe $(basename "$lp") against this commit's own bytes, sealed, and cannot" >&2
+        echo "  (sealed-run.sh beside the verifier: $([ -f "$_lb_vdir/sealed-run.sh" ] && echo yes || echo no); write-tree: ${_lb_tree:-failed})." >&2
+        echo "" >&2
+        exit 1
+      fi
+      echo "Running live probe $(basename "$lp") — its subject '$hit' is staged (sealed copy of this commit's bytes)..."
       _lp_rc=0
       case "$lp" in
-        *.js) node "$lp" || _lp_rc=$? ;;
-        *.sh) bash "$lp" || _lp_rc=$? ;;
+        *.js) bash "$_lb_vdir/sealed-run.sh" --primary "$GIT_TOPLEVEL" --tree "$_lb_tree" --base HEAD -- node "$lp" || _lp_rc=$? ;;
+        *.sh) bash "$_lb_vdir/sealed-run.sh" --primary "$GIT_TOPLEVEL" --tree "$_lb_tree" --base HEAD -- bash "$lp" || _lp_rc=$? ;;
       esac
       # A pass here is proof the red is gone (2026-10-30): drop the name from the live-tier
       # record's failing list, on both arming paths — an 8b-only commit never reaches 8c, so
@@ -1966,7 +1983,7 @@ if { [ -n "$PROBE_TRIGGER" ] || [ -n "$LIVE_TRIGGER" ]; } && [ -x "scripts/run-p
       # 8e re-checks a rostered name with --filter SAFE_FOR_LIVE=yes, so a probe
       # tagged otherwise would land red with a GREEN pair nothing can enforce
       # (close review round 2, 2026-10-30). Refuse it rather than roster it.
-      grep -qE '^(# |// )SAFE_FOR_LIVE: yes\b' "$lp" \
+      grep -qE '^(# |// )SAFE_FOR_LIVE: yes\b' <<<"$_lp_src" \
         || _lp_legs="${_lp_legs:+$_lp_legs; }not SAFE_FOR_LIVE: yes, so check 8e could not re-check it"
       if [ -z "$_lp_legs" ]; then
         LIVE_HONOURED="$LIVE_HONOURED $(basename "$lp")"
