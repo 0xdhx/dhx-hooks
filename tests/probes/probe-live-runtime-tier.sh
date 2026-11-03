@@ -310,12 +310,16 @@ mv "$GR/home/VERSION.off" "$GR/home/.claude/gsd-core/VERSION"
 # clearing only in 8c would leave the red replayed forever. The probe passes iff
 # $HOME/x-green exists.
 G5="$TMPROOT/gate5"
-mkdir -p "$G5/scripts" "$G5/tests/probes" "$G5/docs" "$G5/config" "$G5/home/.claude/gsd-core"
+# HOME sits OUTSIDE the fixture repo (2026-11-02): 8b runs the live probe sealed, and the jail mounts
+# the candidate tree over the repo path, so an untracked file under it (x-green) would be invisible.
+G5H="$TMPROOT/gate5-home"
+mkdir -p "$G5/scripts" "$G5/tests/probes" "$G5/docs" "$G5/config" "$G5H/.claude/gsd-core"
 cp "$REPO/scripts/verify-hook-patterns.sh" "$REPO/scripts/run-probes.sh" "$G5/scripts/"
+cp "$REPO/scripts/sealed-run.sh" "$G5/scripts/"   # 8b runs the live probe sealed against the index (2026-11-02)
 bash "$REPO/tests/probes/lib/gate-fixture-libs.sh" "$REPO" "$G5"
 chmod +x "$G5"/scripts/*.sh
 : > "$G5/docs/hook-patterns.md"
-echo "9.9.9" > "$G5/home/.claude/gsd-core/VERSION"
+echo "9.9.9" > "$G5H/.claude/gsd-core/VERSION"
 echo v1 > "$G5/config/x.tsv"
 { printf '#!/bin/bash\n'
   printf '# %s: yes\n' "$_SFL"
@@ -333,13 +337,13 @@ git -C "$G5" commit -q --no-verify -m base >/dev/null 2>&1
 L5="$G5/scripts/lib/live-tier-record.sh"
 R5="$G5/tests/probes/.results/live-tier/status.json"
 mkdir -p "$G5/tests/probes/.results/live-tier"
-red_rec() { HOME="$G5/home" bash "$L5" fresh | jq -c '.failing = ["probe-live-x.sh"]' > "$R5"; }
-gate5() { G5OUT=$(cd "$G5" && HOME="$G5/home" bash scripts/verify-hook-patterns.sh 2>&1); G5RC=$?; }
+red_rec() { HOME="$G5H" bash "$L5" fresh | jq -c '.failing = ["probe-live-x.sh"]' > "$R5"; }
+gate5() { G5OUT=$(cd "$G5" && HOME="$G5H" bash scripts/verify-hook-patterns.sh 2>&1); G5RC=$?; }
 stage_only() { git -C "$G5" restore --staged -- . >/dev/null 2>&1; git -C "$G5" add -- "$@" >/dev/null 2>&1; }
 named() { jq -e '.failing | index("probe-live-x.sh")' "$R5" >/dev/null 2>&1 && echo yes || echo no; }
 
 # 5a — the 8b-only path, probe green: the record drops the name.
-red_rec; touch "$G5/home/x-green"; echo v2 > "$G5/config/x.tsv"; stage_only config/x.tsv
+red_rec; touch "$G5H/x-green"; echo v2 > "$G5/config/x.tsv"; stage_only config/x.tsv
 gate5
 chk "$([ "$G5RC" -eq 0 ] && grep -q 'live-x green' <<<"$G5OUT" && echo yes || echo no)" \
     "[5a] (setup) staging only the subject arms 8b alone, and the live probe passes"
@@ -354,7 +358,7 @@ chk "$([ "$G5RC" -eq 0 ] && ! grep -q 'red: probe-live-x.sh' <<<"$G5OUT" && echo
     "[5a] the pre-commit NOTE no longer names the fixed probe"
 
 # 5b — control: still red. 8b blocks the commit staging its subject and writes nothing …
-red_rec; rm -f "$G5/home/x-green"; stage_only config/x.tsv
+red_rec; rm -f "$G5H/x-green"; stage_only config/x.tsv
 gate5
 chk "$([ "$G5RC" -ne 0 ] && grep -q 'FAILED: probe-live-x.sh' <<<"$G5OUT" && echo yes || echo no)" \
     "[5b] a still-red live probe BLOCKS a commit staging its own subject"
@@ -367,20 +371,20 @@ chk "$([ "$G5RC" -eq 0 ] && grep -q 'red: probe-live-x.sh' <<<"$G5OUT" && echo y
 
 # 5c — a green 8b against a STALE record clears nothing: that record is about to be re-run.
 red_rec; jq -c '.gsd_version = "0.0.0-old"' "$R5" > "$R5.t" && mv "$R5.t" "$R5"
-touch "$G5/home/x-green"; stage_only config/x.tsv
+touch "$G5H/x-green"; stage_only config/x.tsv
 gate5
 chk "$(named)" "[5c] a green 8b does not touch a record whose key no longer matches the install"
 
 # 5d — ordering: a full run that STARTED before a commit-time pass and finished after it
 # cannot put the red back; a run that starts after it records a genuine red again.
 red_rec
-K5=$(HOME="$G5/home" bash "$L5" key)
-T0=$(HOME="$G5/home" bash "$L5" now)
-HOME="$G5/home" bash "$L5" clear probe-live-x.sh >/dev/null
-HOME="$G5/home" bash "$L5" write --key "$K5" --started "$T0" --passed 0 -- probe-live-x.sh
+K5=$(HOME="$G5H" bash "$L5" key)
+T0=$(HOME="$G5H" bash "$L5" now)
+HOME="$G5H" bash "$L5" clear probe-live-x.sh >/dev/null
+HOME="$G5H" bash "$L5" write --key "$K5" --started "$T0" --passed 0 -- probe-live-x.sh
 chk "$([ "$(named)" = no ] && echo yes || echo no)" \
     "[5d] a full run that began before the clear does not resurrect the cleared red"
-HOME="$G5/home" bash "$L5" write --key "$K5" --started "$(HOME="$G5/home" bash "$L5" now)" --passed 0 -- probe-live-x.sh
+HOME="$G5H" bash "$L5" write --key "$K5" --started "$(HOME="$G5H" bash "$L5" now)" --passed 0 -- probe-live-x.sh
 chk "$(named)" "[5d] a full run that began after the clear records the red again"
 
 # 5e — the lock: a clear waits for a writer holding it, then applies.
@@ -388,7 +392,7 @@ red_rec
 ( flock "$G5/tests/probes/.results/live-tier/.lock" sleep 2 ) & _lk=$!
 sleep 0.3
 _t=$(date +%s%N)
-HOME="$G5/home" DHX_LIVE_TIER_LOCK_WAIT=10 bash "$L5" clear probe-live-x.sh >/dev/null
+HOME="$G5H" DHX_LIVE_TIER_LOCK_WAIT=10 bash "$L5" clear probe-live-x.sh >/dev/null
 _ms=$(( ($(date +%s%N) - _t) / 1000000 ))
 wait "$_lk" 2>/dev/null
 chk "$([ "$_ms" -ge 1000 ] && [ "$(named)" = no ] && echo yes || echo no)" \
