@@ -471,26 +471,49 @@ fi
 # --- Detect test runner (cascade → TEST_RUNNER_ARGV array) ---
 cd "$PROJECT_DIR" || exit 0
 
-# --- Resolve Python (venv-aware, cross-platform, worktree-aware) ---
-# Tiers, first executable wins; each checks the Windows `Scripts/python.exe`
-# twin before `bin/python`:
-#   1. this checkout's own .venv
-#   2. the primary checkout's .venv — a git linked worktree has none of its own.
-#      Primary = <git-common-dir>/.., accepted only when the common dir is named
-#      `.git`: above a bare repo or a --separate-git-dir gitdir sits some other
-#      directory, whose .venv belongs to something else. The session's offset
-#      inside its worktree (--show-prefix) carries over, so a subproject session
-#      takes the primary's same subproject.
-#   3. bare `python` — CI, venv-less repos, and any git failure (fail open).
-# Tier 2 also remaps editable roots. The primary venv's editable installs point
-# at the PRIMARY's source: flat layouts survive (`python -m` puts cwd first), but
-# a src layout imports the primary's src/ and reports the primary's result as
-# the worktree's (measured 2026-09-29, ttsfilter). So every root that venv
-# imports from inside the primary checkout — sys.path entries and setuptools
-# finder MAPPING dirs, the venv itself excluded — is mapped to its worktree
-# counterpart and, where that exists, prepended to PYTHONPATH.
-# Placed here, below every early exit, so the spawns run only when tests do.
-# See docs/decisions.md 2026-09-29 row.
+# --- Resolve Python (venv-aware, cross-platform, worktree-aware, run-folder-aware) ---
+# The interpreter is chosen for the folder the tests run from (RUN_CWD), not only
+# the session's checkout root. `resolve_python DIR` sets PYTHON / PYTHON_TIER and
+# logs the tier; every call first restores the PYTHONPATH the session inherited
+# (set vs unset kept), so a remap made for an earlier pick never leaks into the
+# next. First executable wins; each candidate checks the Windows
+# `Scripts/python.exe` twin before `bin/python`.
+#   DIR = the checkout root (PROJECT_DIR):
+#     1. its own .venv
+#     2. in a git linked worktree without one: <primary>/<offset>/.venv, plus the
+#        editable-root remap. Primary = <git-common-dir>/.., accepted only when the
+#        common dir is named `.git`: above a bare repo or a --separate-git-dir
+#        gitdir sits some other directory, whose .venv belongs to something else.
+#        <offset> = the folder's --show-prefix inside its worktree.
+#     3. bare `python` — CI, venv-less repos, and any git failure (fail open).
+#   DIR = a sub-folder of it (a discovered pytest rootdir or a `target` dir):
+#     a. DIR's own .venv, when DIR is an independent project (it carries its own
+#        uv.lock / poetry.lock / pdm.lock / Pipfile.lock) or the root has none.
+#        A uv workspace member never has its own lockfile (measured 2026-11-03:
+#        `uv lock` run in a member writes only the workspace root's), so a stray
+#        member .venv never outranks the workspace's.
+#     b. independent DIR in a linked worktree: the primary's same-folder .venv,
+#        before the worktree's root .venv, which belongs to something else.
+#     c. the checkout root's own .venv.
+#     d. the primary's same-folder .venv, then tier 2 for the session's folder,
+#        then bare python.
+#   A DIR whose resolved path is not inside the checkout (`..`, a symlink out)
+#   is resolved as the checkout root. A borrow needs DIR and PROJECT_DIR to share
+#   one worktree top, so a nested repository borrows nothing.
+# The borrowing tiers remap editable roots. A primary venv's editable installs
+# point at the PRIMARY's source: flat layouts survive (`python -m` puts cwd
+# first), but a src layout imports the primary's src/ and reports the primary's
+# result as the worktree's (measured 2026-09-29, ttsfilter). So every root the
+# borrowed interpreter imports from inside the primary — sys.path entries and
+# setuptools finder MAPPING dirs — is mapped to its worktree counterpart and,
+# where that exists, prepended to PYTHONPATH.
+# Called below every early exit, so its spawns run only when tests do, and again
+# at cascade step 7 when discovery moves the run folder. See docs/decisions.md
+# 2026-09-29 and 2026-11-03 rows.
+
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-11-03-presteer-test-gate-rootdir-venv-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
 
 # _venv_python DIR — echo DIR's venv interpreter (Windows twin first); 1 if none.
 _venv_python() {
@@ -501,12 +524,14 @@ _venv_python() {
 }
 
 # argv: <primary toplevel> <worktree toplevel>. Prints the worktree counterparts
-# of the interpreter's primary-rooted import roots, joined with os.pathsep (so a
+# of the interpreter's primary-rooted import roots (its own prefix excluded), joined with os.pathsep (so a
 # Windows interpreter gets `;`). Any failure prints nothing.
 read -r -d '' _REMAP_PY <<'PY'
 import ast, glob, os, re, site, sys
 prim, wt = (os.path.normcase(os.path.realpath(p)) for p in sys.argv[1:3])
-venv = os.path.join(prim, ".venv")
+# The interpreter's own install prefix is never a source root: a borrowed
+# <primary>/<sub>/.venv would otherwise map its site-packages to the worktree.
+venvs = [os.path.join(prim, ".venv"), os.path.normcase(os.path.realpath(sys.prefix))]
 def under(p, root):
     return p == root or p.startswith(root + os.sep)
 roots = [p for p in sys.path if p]
@@ -525,7 +550,7 @@ for sp in sps:
 out = []
 for r in roots:
     r = os.path.normcase(os.path.realpath(r))
-    if not under(r, prim) or under(r, venv) or under(r, wt):
+    if not under(r, prim) or any(under(r, v) for v in venvs) or under(r, wt):
         continue
     c = os.path.normpath(os.path.join(wt, os.path.relpath(r, prim)))
     if os.path.isdir(c) and c not in out:
@@ -533,33 +558,89 @@ for r in roots:
 print(os.pathsep.join(out))
 PY
 
-PYTHON_TIER="own .venv"
-if ! PYTHON=$(_venv_python "$PROJECT_DIR"); then
-  PYTHON="python"
-  PYTHON_TIER="bare python"
-  _git_lines=()
-  mapfile -t _git_lines < <(git -C "$PROJECT_DIR" rev-parse --path-format=absolute \
-                              --git-common-dir --show-toplevel --show-prefix 2>/dev/null)
-  _common="${_git_lines[0]-}"
-  _wt_top="${_git_lines[1]-}"
-  _prefix="${_git_lines[2]-}"
-  _prefix="${_prefix%/}"
-  if [ "${_common##*/}" = ".git" ] && [ -n "$_wt_top" ]; then
-    _primary_top="${_common%/*}"
-    if [ "$_primary_top" != "$_wt_top" ] && \
-       _primary_py=$(_venv_python "$_primary_top${_prefix:+/$_prefix}"); then
-      PYTHON="$_primary_py"
-      PYTHON_TIER="primary checkout .venv"
-      _remap=$("$PYTHON" -c "$_REMAP_PY" "$_primary_top" "$_wt_top" 2>/dev/null) || _remap=""
-      if [ -n "$_remap" ]; then
-        case "$PYTHON" in *.exe) _sep=';' ;; *) _sep=':' ;; esac
-        export PYTHONPATH="$_remap${PYTHONPATH:+$_sep$PYTHONPATH}"
-        log "PYTHONPATH prepend (primary editable roots → worktree): $_remap"
-      fi
+_TG_PP_SET=${PYTHONPATH+x}
+_TG_PP_ORIG=${PYTHONPATH-}
+
+# _restore_pythonpath — PYTHONPATH exactly as the session inherited it.
+_restore_pythonpath() {
+  if [ -n "$_TG_PP_SET" ]; then export PYTHONPATH="$_TG_PP_ORIG"; else unset PYTHONPATH; fi
+}
+
+# _has_own_lockfile DIR — DIR declares itself an independent project.
+_has_own_lockfile() {
+  [ -f "$1/uv.lock" ] || [ -f "$1/poetry.lock" ] || [ -f "$1/pdm.lock" ] || [ -f "$1/Pipfile.lock" ]
+}
+
+# _primary_venv DIR [SESSION_TOP] — when DIR sits in a git linked worktree whose
+# primary has a .venv at DIR's offset, set _BORROW_PY / _BORROW_PRIMARY /
+# _BORROW_WT and return 0. With SESSION_TOP given (even empty), DIR's worktree
+# top must equal it. Sets globals, so call it directly, never inside $( ).
+_primary_venv() {
+  local lines=() common top prefix prim
+  mapfile -t lines < <(git -C "$1" rev-parse --path-format=absolute \
+                         --git-common-dir --show-toplevel --show-prefix 2>/dev/null)
+  common="${lines[0]-}"; top="${lines[1]-}"; prefix="${lines[2]-}"; prefix="${prefix%/}"
+  [ "${common##*/}" = ".git" ] && [ -n "$top" ] || return 1
+  prim="${common%/*}"
+  [ "$prim" != "$top" ] || return 1
+  if [ $# -ge 2 ] && [ "$top" != "$2" ]; then return 1; fi
+  _BORROW_PY=$(_venv_python "$prim${prefix:+/$prefix}") || return 1
+  _BORROW_PRIMARY="$prim"; _BORROW_WT="$top"
+}
+
+# _apply_borrow — run under _BORROW_PY and prepend its remapped editable roots.
+_apply_borrow() {
+  local remap sep
+  PYTHON="$_BORROW_PY"
+  remap=$("$PYTHON" -c "$_REMAP_PY" "$_BORROW_PRIMARY" "$_BORROW_WT" 2>/dev/null) || remap=""
+  if [ -n "$remap" ]; then
+    case "$PYTHON" in *.exe) sep=';' ;; *) sep=':' ;; esac
+    export PYTHONPATH="$remap${PYTHONPATH:+$sep$PYTHONPATH}"
+    log "PYTHONPATH prepend (primary editable roots → worktree): $remap"
+  fi
+}
+
+# resolve_python DIR — choose PYTHON for tests run from DIR (tiers above).
+resolve_python() {
+  local dir="$1" py rootpy="" stop real_dir real_proj sub=0 indep=0 why=""
+  _restore_pythonpath
+  PYTHON="python"; PYTHON_TIER="bare python"
+  if [ "$dir" != "$PROJECT_DIR" ]; then
+    real_dir=$(cd "$dir" 2>/dev/null && pwd -P) || real_dir=""
+    real_proj=$(cd "$PROJECT_DIR" 2>/dev/null && pwd -P) || real_proj=""
+    if [ -n "$real_dir" ] && [ -n "$real_proj" ] && [[ "$real_dir" == "$real_proj"/* ]]; then
+      sub=1
+    else
+      log "Run folder '$dir' resolves outside the checkout → interpreter chosen for the checkout root"
     fi
   fi
-fi
-log "Interpreter: $PYTHON_TIER ($PYTHON)"
+  if [ "$sub" = 1 ]; then
+    _has_own_lockfile "$dir" && indep=1
+    rootpy=$(_venv_python "$PROJECT_DIR") || rootpy=""
+    if py=$(_venv_python "$dir") && { [ "$indep" = 1 ] || [ -z "$rootpy" ]; }; then
+      PYTHON="$py"; PYTHON_TIER="run-folder .venv"
+      if [ "$indep" = 1 ]; then why="run folder has its own lockfile"; else why="checkout root has no .venv"; fi
+    else
+      stop=$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || stop=""
+      if [ "$indep" = 1 ] && _primary_venv "$dir" "$stop"; then
+        _apply_borrow; PYTHON_TIER="primary checkout run-folder .venv"
+        why="run folder has its own lockfile; the worktree has no .venv there"
+      elif [ -n "$rootpy" ]; then
+        PYTHON="$rootpy"; PYTHON_TIER="own .venv"
+        [ -n "$(_venv_python "$dir")" ] && why="run folder .venv skipped: no lockfile of its own, so the root's .venv owns it"
+      elif _primary_venv "$dir" "$stop"; then
+        _apply_borrow; PYTHON_TIER="primary checkout run-folder .venv"
+      elif _primary_venv "$PROJECT_DIR"; then
+        _apply_borrow; PYTHON_TIER="primary checkout .venv"
+      fi
+    fi
+  elif py=$(_venv_python "$PROJECT_DIR"); then
+    PYTHON="$py"; PYTHON_TIER="own .venv"
+  elif _primary_venv "$PROJECT_DIR"; then
+    _apply_borrow; PYTHON_TIER="primary checkout .venv"
+  fi
+  log "Interpreter: $PYTHON_TIER ($PYTHON)${why:+ — $why}"
+}
 
 # Subdir/monorepo layout helpers (2026-05-29). A repo can keep its pytest
 # config (pytest.ini / pyproject[tool.pytest] / setup.cfg / tox.ini) in a
@@ -676,6 +757,35 @@ resolve_js_package_manager() {
   fi
 }
 
+# --- Resolve effective working directory + target arg (subdir/monorepo) ---
+# RUN_CWD = directory the runner is invoked from (pytest's rootdir when a config
+# lives there). RUN_TARGET = optional path arg, relative to RUN_CWD. Reproduces
+# the canonical `cd <config-dir> && <runner> [rel-target]`: `python -m` puts cwd
+# on sys.path, addopts/markers load, .pytest_cache anchors at the rootdir.
+# A `target` is resolved HERE, before runner detection, so the interpreter
+# chosen for its folder is the one asked whether pytest exists (cascade step 8);
+# a discovered subdir (step 7) moves RUN_CWD when it is found. A target moves
+# the cwd only — root Cargo/Go/package.json runners still win the cascade.
+# See docs/decisions.md 2026-05-29 and 2026-11-03 rows.
+RUN_CWD="$PROJECT_DIR"
+RUN_TARGET=""
+if [ -n "$TEST_TARGET" ] && [[ "$TEST_TARGET" != /* ]] && [ -d "$TEST_TARGET" ]; then
+  # Explicit target is a (relative) directory → anchor on its pytest rootdir.
+  _cfgdir=$(walk_up_for_pytest_config "$TEST_TARGET" || true)
+  if [ -n "$_cfgdir" ]; then
+    RUN_CWD="$PROJECT_DIR/$_cfgdir"
+    [ "$TEST_TARGET" != "$_cfgdir" ] && RUN_TARGET="${TEST_TARGET#"$_cfgdir"/}"
+    log "Target '$TEST_TARGET' is a dir; pytest rootdir=$_cfgdir → cwd=$_cfgdir, target=${RUN_TARGET:-<none>}"
+  else
+    RUN_CWD="$PROJECT_DIR/$TEST_TARGET"
+    log "Target '$TEST_TARGET' is a dir with no pytest config above it → cwd=$TEST_TARGET"
+  fi
+elif [ -n "$TEST_TARGET" ]; then
+  # File / node-id / glob / absolute path → append as an arg, cwd = repo root.
+  RUN_TARGET="$TEST_TARGET"
+fi
+resolve_python "$RUN_CWD"
+
 IS_PYTEST=0
 AMBIENT_PYTEST=0
 DISCOVERED_ROOTDIR=""
@@ -714,6 +824,9 @@ elif DISCOVERED_ROOTDIR=$(discover_subdir_pytest_rootdir) && [ -n "$DISCOVERED_R
   # resolves rootdir from the config dir. Placed AFTER the package.json branch
   # so a real root npm suite still wins (preserves the 2026-04-14 cascade
   # ordering); fires only where the gate would otherwise fall to ambient/fail-open.
+  # A `target` keeps its own run folder; otherwise the interpreter is chosen for
+  # the discovered folder before the runner argv captures it.
+  [ -z "$TEST_TARGET" ] && resolve_python "$PROJECT_DIR/$DISCOVERED_ROOTDIR"
   TEST_RUNNER_ARGV=("$PYTHON" -m pytest --tb=short -q)
   IS_PYTEST=1
   log "Subdir pytest config discovered at $DISCOVERED_ROOTDIR → cwd=$DISCOVERED_ROOTDIR"
@@ -731,29 +844,9 @@ else
   exit 0
 fi
 
-# --- Resolve effective working directory + target arg (subdir/monorepo) ---
-# RUN_CWD = directory the runner is invoked from (pytest's rootdir when a config
-# lives there). RUN_TARGET = optional path arg, relative to RUN_CWD. Reproduces
-# the canonical `cd <config-dir> && <runner> [rel-target]`: `python -m` puts cwd
-# on sys.path, addopts/markers load, .pytest_cache anchors at the rootdir.
-# See docs/decisions.md 2026-05-29 row.
-RUN_CWD="$PROJECT_DIR"
-RUN_TARGET=""
-if [ -n "$TEST_TARGET" ] && [[ "$TEST_TARGET" != /* ]] && [ -d "$TEST_TARGET" ]; then
-  # Explicit target is a (relative) directory → anchor on its pytest rootdir.
-  _cfgdir=$(walk_up_for_pytest_config "$TEST_TARGET" || true)
-  if [ -n "$_cfgdir" ]; then
-    RUN_CWD="$PROJECT_DIR/$_cfgdir"
-    [ "$TEST_TARGET" != "$_cfgdir" ] && RUN_TARGET="${TEST_TARGET#"$_cfgdir"/}"
-    log "Target '$TEST_TARGET' is a dir; pytest rootdir=$_cfgdir → cwd=$_cfgdir, target=${RUN_TARGET:-<none>}"
-  else
-    RUN_CWD="$PROJECT_DIR/$TEST_TARGET"
-    log "Target '$TEST_TARGET' is a dir with no pytest config above it → cwd=$TEST_TARGET"
-  fi
-elif [ -n "$TEST_TARGET" ]; then
-  # File / node-id / glob / absolute path → append as an arg, cwd = repo root.
-  RUN_TARGET="$TEST_TARGET"
-elif [ -n "$DISCOVERED_ROOTDIR" ]; then
+# Discovered subdir (cascade step 7) with no `target` → run from it; its
+# interpreter was resolved when it was discovered.
+if [ -z "$TEST_TARGET" ] && [ -n "$DISCOVERED_ROOTDIR" ]; then
   RUN_CWD="$PROJECT_DIR/$DISCOVERED_ROOTDIR"
 fi
 

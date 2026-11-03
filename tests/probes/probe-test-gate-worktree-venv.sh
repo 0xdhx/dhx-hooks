@@ -6,7 +6,7 @@
 # .planning/backlog/shipped/2026-09-29-test-gate-worktree-falls-back-to-system-python.md.
 #
 # INVARIANT: the gate runs a worktree's tests under the interpreter that can
-# import the WORKTREE's code. Tiers, first executable wins:
+# import the WORKTREE's code, chosen for the folder the tests run from. Tiers, first executable wins:
 #   own .venv/Scripts/python.exe → own .venv/bin/python
 #   → primary checkout's .venv/Scripts/python.exe → its .venv/bin/python
 #   → bare `python`.
@@ -36,6 +36,27 @@
 #   [10] the log names the tier that resolved
 #   [11] a subproject session (<wt>/svc) takes <primary>/svc/.venv, not the root's
 #   [12] a session in the primary itself without .venv → bare python
+# Run-folder tiers (2026-11-03): the interpreter is chosen for the folder the
+# tests run from — a discovered pytest rootdir or a `target` dir — and a
+# sub-folder .venv outranks the root's only when the sub-folder carries its own
+# lockfile (an independent project; a uv workspace member never has one):
+#   [13] plain checkout, sub .venv, no root .venv, no lockfile → sub .venv
+#   [14] root + sub .venv, sub has uv.lock → sub .venv; log gives the reason
+#   [15] root + sub .venv, no sub lockfile (workspace-member shape) → root .venv
+#   [16] worktree, independent sub without a local sub .venv, worktree root .venv
+#        present → the primary's sub .venv (borrowed before the local root)
+#   [17] worktree, non-independent sub, worktree root .venv present → that root
+#        .venv (local before borrowed)
+#   [18] worktree, no local venvs → the primary's sub .venv, not the primary root's
+#   [19] worktree, no sub venv anywhere → the primary root's .venv (tier 2 kept)
+#   [20] remap never maps the borrowed interpreter's own prefix: a borrowed
+#        <primary>/sub/.venv whose site-packages has a worktree counterpart dir
+#        adds nothing to PYTHONPATH
+#   [21] re-resolution restores the inherited PYTHONPATH: a remap prepended for
+#        the session-root pick is gone once discovery picks the sub .venv
+#   [22] a `target` dir's .venv answers the pytest check (system python has no
+#        pytest): tests run, under the target's .venv
+#   [23] a `target` resolving outside the checkout → interpreter for the root
 #
 # Run: bash tests/probes/probe-test-gate-worktree-venv.sh
 #      DHX_TEST_GATE_HOOK_UNDER_TEST=<candidate> bash tests/probes/probe-test-gate-worktree-venv.sh
@@ -44,7 +65,7 @@
 #                      per-fixture `git init` + `git worktree add` confine git state
 #                      to the sandbox; every interpreter is a stub that records $0
 #                      and PYTHONPATH — no real pytest; no live writes.)
-# RUNTIME: ~4s
+# RUNTIME: ~6s
 
 set -u
 
@@ -287,6 +308,150 @@ mkdir -p "$P/.claude/hooks/logs"
 run_hook "$P" s12
 assert_eq "$(last_interp)" "$BAREBIN/python" "[12] primary checkout without .venv → bare python"
 
+
+# ----------------------------------------------------------------------------
+# Run-folder tiers (2026-11-03). Fixtures have NO root pytest config, so cascade
+# step 7 discovers sub/'s config and runs from there.
+# ----------------------------------------------------------------------------
+
+# new_sub_repo <out-primary> <out-worktree> NAME [LOCK] — a primary whose only
+# pytest config is sub/pyproject.toml (LOCK=1 also commits sub/uv.lock), plus a
+# linked worktree. Session logs are enabled in both.
+new_sub_repo() {
+  local _op="$1" _ow="$2" name="$3" lock="${4-0}"
+  local p="$TMP/$name/primary" w="$TMP/$name/wt"
+  mkdir -p "$p/sub" || { echo "FAIL fixture setup: cannot create $p"; exit 1; }
+  (
+    cd "$p" || exit 1
+    git_q init -q
+    [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] || exit 1
+    printf '[tool.pytest.ini_options]\n' > sub/pyproject.toml
+    git_q add sub/pyproject.toml
+    if [ "$lock" = 1 ]; then printf 'version = 1\n' > sub/uv.lock; git_q add sub/uv.lock; fi
+    git_q commit -qm baseline
+    git_q worktree add -q "$w" 2>/dev/null
+  ) || { echo "FAIL fixture setup: $name did not build — refusing to go on"; exit 1; }
+  [ -f "$w/sub/pyproject.toml" ] || { echo "FAIL fixture setup: $name worktree missing"; exit 1; }
+  mkdir -p "$p/.claude/hooks/logs" "$w/.claude/hooks/logs"
+  printf -v "$_op" '%s' "$p"
+  printf -v "$_ow" '%s' "$w"
+}
+
+new_sub_repo P W s13
+stub "$P/sub/.venv/bin/python"
+run_hook "$P" s13
+assert_eq "$(last_interp)" "$P/sub/.venv/bin/python" "[13] no root .venv → the discovered sub-folder's .venv (not system python)"
+assert_log "$P" "Interpreter: run-folder .venv ($P/sub/.venv/bin/python) — checkout root has no .venv" "[13] log names the run-folder tier and why"
+
+new_sub_repo P W s14 1
+stub "$P/.venv/bin/python"
+stub "$P/sub/.venv/bin/python"
+run_hook "$P" s14
+assert_eq "$(last_interp)" "$P/sub/.venv/bin/python" "[14] sub-folder with its own uv.lock → its .venv beats the root's"
+assert_log "$P" "— run folder has its own lockfile" "[14] log gives the lockfile reason"
+
+new_sub_repo P W s15
+stub "$P/.venv/bin/python"
+stub "$P/sub/.venv/bin/python"
+run_hook "$P" s15
+assert_eq "$(last_interp)" "$P/.venv/bin/python" "[15] sub-folder without a lockfile (workspace-member shape) → the root's .venv"
+assert_log "$P" "run folder .venv skipped: no lockfile of its own" "[15] log says why the sub .venv was skipped"
+
+new_sub_repo P W s16 1
+stub "$W/.venv/bin/python"
+stub "$P/sub/.venv/bin/python"
+run_hook "$W" s16
+assert_eq "$(last_interp)" "$P/sub/.venv/bin/python" "[16] independent sub, worktree has only a root .venv → the primary's sub .venv is borrowed first"
+assert_log "$W" "Interpreter: primary checkout run-folder .venv ($P/sub/.venv/bin/python)" "[16] log names the borrowed run-folder tier"
+
+new_sub_repo P W s17
+stub "$W/.venv/bin/python"
+stub "$P/sub/.venv/bin/python"
+run_hook "$W" s17
+assert_eq "$(last_interp)" "$W/.venv/bin/python" "[17] non-independent sub → the worktree's own root .venv before any borrow"
+
+new_sub_repo P W s18
+stub "$P/.venv/bin/python"
+stub "$P/sub/.venv/bin/python"
+run_hook "$W" s18
+assert_eq "$(last_interp)" "$P/sub/.venv/bin/python" "[18] no local venvs → the primary's same sub-folder .venv, not the primary root's"
+
+new_sub_repo P W s19
+stub "$P/.venv/bin/python"
+run_hook "$W" s19
+assert_eq "$(last_interp)" "$P/.venv/bin/python" "[19] no sub .venv anywhere → the primary root's .venv (tier 2 unchanged)"
+
+# [20] remap exclusion: a REAL venv at <primary>/sub/.venv; its site-packages
+# path gets a worktree counterpart directory (but no interpreter, so the local
+# sub tier does not fire). Before 2026-11-03 the remap prepended that dir.
+new_sub_repo P W s20
+python3 -m venv --without-pip "$P/sub/.venv" \
+  || { echo "FAIL fixture setup: python3 -m venv failed"; exit 1; }
+SP=$("$P/sub/.venv/bin/python3" -c 'import site; print(site.getsitepackages()[0])')
+[[ -n "$SP" && "$SP" == "$P/sub/.venv/"* && -d "$SP" ]] \
+  || { echo "FAIL fixture setup: s20 site-packages '$SP' not inside $P/sub/.venv"; exit 1; }
+mkdir -p "$W/sub/.venv/${SP#"$P/sub/.venv/"}"
+rm -f "$P/sub/.venv/bin/python"
+printf '%s\n' \
+  '#!/usr/bin/env bash' \
+  'case "$*" in *"--version"*) echo "pytest 0.0.0 (probe stub)"; exit 0 ;; esac' \
+  "[ \"\${1-}\" = \"-c\" ] && exec \"$P/sub/.venv/bin/python3\" \"\$@\"" \
+  "printf '%s|%s\\n' \"\$0\" \"\${PYTHONPATH-<unset>}\" >> \"$RECORD\"" \
+  'echo "no tests ran"' \
+  'exit 0' > "$P/sub/.venv/bin/python"
+chmod +x "$P/sub/.venv/bin/python"
+run_hook "$W" s20
+assert_eq "$(last_interp)" "$P/sub/.venv/bin/python" "[20] borrowed primary sub .venv selected"
+assert_eq "$(last_pypath)" "$TG_PLUGIN" "[20] the borrowed interpreter's own site-packages is not remapped into PYTHONPATH"
+
+# [21] PYTHONPATH restore across re-resolution: the session root (the worktree)
+# first borrows a REAL primary root venv whose .pth points at <primary>/src
+# (counterpart exists → remap prepends <wt>/src); discovery then picks the
+# primary's sub .venv (a plain stub), so the root's remap must not survive.
+new_sub_repo P W s21
+python3 -m venv --without-pip "$P/.venv" \
+  || { echo "FAIL fixture setup: python3 -m venv failed"; exit 1; }
+SP=$("$P/.venv/bin/python3" -c 'import site; print(site.getsitepackages()[0])')
+printf '%s\n' "$P/src" > "$SP/_editable_impl_fixture.pth"
+mkdir -p "$P/src" "$W/src"
+rm -f "$P/.venv/bin/python"
+printf '%s\n' \
+  '#!/usr/bin/env bash' \
+  'case "$*" in *"--version"*) echo "pytest 0.0.0 (probe stub)"; exit 0 ;; esac' \
+  "[ \"\${1-}\" = \"-c\" ] && exec \"$P/.venv/bin/python3\" \"\$@\"" \
+  "printf '%s|%s\\n' \"\$0\" \"\${PYTHONPATH-<unset>}\" >> \"$RECORD\"" \
+  'exit 0' > "$P/.venv/bin/python"
+chmod +x "$P/.venv/bin/python"
+stub "$P/sub/.venv/bin/python"
+run_hook "$W" s21 "/inherited"
+assert_eq "$(last_interp)" "$P/sub/.venv/bin/python" "[21] discovery re-resolved to the primary's sub .venv"
+assert_eq "$(last_pypath)" "$TG_PLUGIN:/inherited" "[21] the session-root pick's remap ($W/src) was discarded; inherited PYTHONPATH kept"
+assert_log "$W" "PYTHONPATH prepend (primary editable roots → worktree): $W/src" "[21] control: the session-root pick did prepend before re-resolution"
+
+# [22] `target` dir: system python has NO pytest, the target folder's .venv does.
+# Before 2026-11-03 the cascade asked system python, found no pytest and ran
+# nothing under pytest; now the target's interpreter answers.
+new_sub_repo P W s22
+mkdir -p "$P/tgt"
+stub "$P/tgt/.venv/bin/python"
+printf '{"target":"tgt"}\n' > "$P/.claude/test-gate.json"
+rm -f "$P/sub/pyproject.toml"   # no discoverable config: the target alone anchors
+NOPY="$TMP/nopytest-bin"; mkdir -p "$NOPY"
+printf '%s\n' '#!/usr/bin/env bash' 'case "$*" in *"--version"*) exit 1 ;; esac' "printf '%s|%s\\n' \"\$0\" \"\${PYTHONPATH-<unset>}\" >> \"$RECORD\"" 'exit 0' > "$NOPY/python"
+chmod +x "$NOPY/python"
+_SAVED_BAREBIN="$BAREBIN"; BAREBIN="$NOPY"
+run_hook "$P" s22
+BAREBIN="$_SAVED_BAREBIN"
+assert_eq "$(last_interp)" "$P/tgt/.venv/bin/python" "[22] a target folder's .venv answers the pytest check and runs the tests"
+
+# [23] `target` that resolves outside the checkout → interpreter for the root.
+new_sub_repo P W s23
+mkdir -p "$TMP/s23/outside"
+stub "$TMP/s23/outside/.venv/bin/python"
+printf '{"target":"../outside"}\n' > "$P/.claude/test-gate.json"
+run_hook "$P" s23
+assert_eq "$(last_interp)" "$BAREBIN/python" "[23] a target outside the checkout borrows nothing from there"
+assert_log "$P" "resolves outside the checkout" "[23] log says the run folder was outside"
 # ----------------------------------------------------------------------------
 echo
 echo "$PASS passed, $FAIL failed"
