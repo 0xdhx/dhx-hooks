@@ -236,7 +236,10 @@ wait_for 60 idle; ck FAILED "$( . "$REAL/scripts/lib/dhx-delivery.sh"; dd_pendin
 printf '%s\n' "$JS_FULL" > "$R/dhx/dhx-guard.js"; guard_sh v5; g commit -q -am fixed
 FIX_SHA=$(main_sha)
 wait_for 150 deployed "$FIX_SHA" && ok "[H7] the fix deploys" || bad "[H7] fix deployed" "$(tail -3 "$S/deploy.log")"
-[ -f "$S/last-failure" ] && bad "[H8] a success clears last-failure" || ok "[H8] a success clears last-failure"
+# activate() swaps current before it drops last-failure, so [H7]'s `deployed` can return while the
+# file still exists: wait on its absence (worker reds 2026-11-01, three attempts, one re-run green).
+no_last_failure() { [[ ! -f "$S/last-failure" ]]; }
+wait_for 60 no_last_failure && ok "[H8] a success clears last-failure" || bad "[H8] a success clears last-failure"
 
 # [I] -----------------------------------------------------------------------------------------
 echo "=== [I] rollback ==="
