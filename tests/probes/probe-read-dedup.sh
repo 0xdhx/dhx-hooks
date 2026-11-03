@@ -201,10 +201,28 @@ post_env_whole() {
   post_env "$env" text "$off" "$n" "$tot" false
 }
 # post_env <pre-envelope> <type> <startLine> <numLines> <totalLines> <truncatedByTokenCap>
+# content is what CC delivers, read from disk NOW (2026-11-03, measured on real transcripts):
+# delivered to EOF → the remaining text exactly; a shorter delivery → its lines joined by "\n",
+# no trailing newline; CRLF arrives as LF. Build the envelope before a mutation to model a
+# writer landing between delivery and the PostToolUse fire.
 post_env() {
-  printf '%s' "$1" | jq -c --arg ty "$2" --argjson s "$3" --argjson n "$4" --argjson t "$5" --argjson tr "$6" \
-    '. + {hook_event_name:"PostToolUse", tool_response:{type:$ty, file:({filePath:.tool_input.file_path,
-      content:"", numLines:$n, startLine:$s, totalLines:$t} + (if $tr then {truncatedByTokenCap:true} else {} end))}}'
+  python3 -I -c '
+import sys, json
+env = json.loads(sys.argv[1]); ty = sys.argv[2]
+s, n, t = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+p = (env.get("tool_input") or {}).get("file_path", "")
+try:
+    txt = open(p, encoding="utf-8", errors="replace", newline="").read().replace("\r\n", "\n")
+except OSError:
+    txt = ""
+L = txt.split("\n")
+last = len(L) - (1 if txt.endswith("\n") else 0)
+c = "\n".join(L[s - 1:]) if s - 1 + n >= last else "\n".join(L[s - 1:s - 1 + n])
+f = {"filePath": p, "content": c if ty == "text" else "", "numLines": n, "startLine": s, "totalLines": t}
+if sys.argv[6] == "true":
+    f["truncatedByTokenCap"] = True
+env.update(hook_event_name="PostToolUse", tool_response={"type": ty, "file": f})
+print(json.dumps(env, separators=(",", ":")))' "$1" "$2" "$3" "$4" "$5" "$6"
 }
 
 # Fixture file: 300 lines.
@@ -623,6 +641,46 @@ E2=$(mkRS "$TFRS" sidshort t1 '{}')
 printf '%s' "$E2" | runRS >/dev/null; post_env "$E2" text 1 500 1084 false | runRS >/dev/null
 chk "V-PARTIAL-RECORD unflagged short delivery records [1,501)" \
     "$(tail -1 "$SBX_RS/cache/read-dedup/sidshort.jsonl" 2>/dev/null | jq -r '[.start,.end]|@csv')" "1,501"
+
+# --- V-WIT-POST-RACE / PREFIX / EMPTY (2026-11-03, the window brief's close review round 2): the
+# witness hash must be of the bytes the read DELIVERED. A writer landing between delivery and the
+# PostToolUse fire made a disk-only hash describe content the agent never saw, and a later deny
+# called that changed file unchanged. The post envelope is built BEFORE the mutation (= what CC
+# delivered), then the file is rewritten equal-length with its mtime restored.
+RS_SHA(){ tail -1 "$SBX_RS/cache/read-dedup/$1.jsonl" 2>/dev/null | jq -r '.sha // "none"'; }
+TFPR="$SBX/race.md"; printf 'r%s\n' $(seq 1 50) > "$TFPR"; PRMT=$(stat -c %Y "$TFPR"); PRSZ=$(stat -c %s "$TFPR")
+E=$(mkRS "$TFPR" sidprace t1 '{}'); printf '%s' "$E" | runRS >/dev/null
+P=$(post_env "$E" text 1 50 50 false)
+sed -i 's/^r7$/s7/' "$TFPR"; touch -d "@$PRMT" "$TFPR"
+chk "V-WIT-POST-RACE fixture keeps mtime+size" "$(stat -c '%Y %s' "$TFPR")" "$PRMT $PRSZ"
+printf '%s' "$P" | runRS >/dev/null
+chk "V-WIT-POST-RACE witness records no hash (delivered != disk)" "$(RS_SHA sidprace)" "none"
+OUT=$(mkRS "$TFPR" sidprace t2 '{}' | runRS)
+chk "V-WIT-POST-RACE re-read of the changed file allowed" "$(RS_DENY "$OUT")" "allow"
+# control: a file longer than the default range, unchanged → the prefix delivery is hashed → denied
+TFPB="$SBX/big.md"; printf 'b%s\n' $(seq 1 2500) > "$TFPB"
+E=$(mkRS "$TFPB" sidpbig t1 '{}'); printf '%s' "$E" | runRS >/dev/null; post_env "$E" text 1 2000 2501 false | runRS >/dev/null
+chk "V-WIT-PREFIX-DENIES prefix delivery recorded [1,2001) with a hash" \
+    "$(tail -1 "$SBX_RS/cache/read-dedup/sidpbig.jsonl" 2>/dev/null | jq -r '"\(.start),\(.end),\(.sha|type)"')" "1,2001,string"
+OUT=$(mkRS "$TFPB" sidpbig t2 '{}' | runRS)
+chk "V-WIT-PREFIX-DENIES re-read of an unchanged long file denied" "$(RS_DENY "$OUT")" "deny"
+# a change beyond the delivered lines while the read was in flight → PreToolUse and PostToolUse
+# hashes differ → no hash → allowed
+TFPB2="$SBX/big2.md"; printf 'b%s\n' $(seq 1 2500) > "$TFPB2"; PBMT=$(stat -c %Y "$TFPB2")
+E=$(mkRS "$TFPB2" sidpbig2 t1 '{}'); printf '%s' "$E" | runRS >/dev/null
+P=$(post_env "$E" text 1 2000 2501 false)
+sed -i 's/^b2400$/c2400/' "$TFPB2"; touch -d "@$PBMT" "$TFPB2"
+printf '%s' "$P" | runRS >/dev/null
+chk "V-WIT-PREFIX-RACE witness records no hash (file changed during the read)" "$(RS_SHA sidpbig2)" "none"
+OUT=$(mkRS "$TFPB2" sidpbig2 t2 '{}' | runRS)
+chk "V-WIT-PREFIX-RACE re-read allowed" "$(RS_DENY "$OUT")" "allow"
+# an empty delivered content is a prefix of every file: it must never be hashed
+TFPE="$SBX/empty-content.md"; printf 'e%s\n' $(seq 1 30) > "$TFPE"
+E=$(mkRS "$TFPE" sidpempty t1 '{}'); printf '%s' "$E" | runRS >/dev/null
+post_env "$E" text 1 30 30 false | jq -c '.tool_response.file.content = ""' | runRS >/dev/null
+chk "V-WIT-EMPTY-CONTENT witness records no hash" "$(RS_SHA sidpempty)" "none"
+OUT=$(mkRS "$TFPE" sidpempty t2 '{}' | runRS)
+chk "V-WIT-EMPTY-CONTENT re-read allowed" "$(RS_DENY "$OUT")" "allow"
 
 # --- V-WHOLE-STILL-DENIES: a whole read that ARRIVED, then an allow_large re-read in-window → denied
 # (allow_large is not an exemption: the content really is in context).

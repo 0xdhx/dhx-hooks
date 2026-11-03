@@ -116,6 +116,8 @@
 #   DHX_READ_DEDUP_DENY_GAP=120   Guard-2 window: a full->full unchanged re-read within
 #                                 this many seconds of the prior full read (same agent,
 #                                 no compaction since) is denied
+#   DHX_READ_DEDUP_HASH_MAX_BYTES=4194304  Guard-2 content-hash cap (bytes): a larger file is never
+#                                 hashed, so never denied (CC refuses an unranged Read far below it)
 #   DHX_READ_DEDUP_TX_MAX_BYTES=8388608  Guard-2 transcript read-back cap (bytes); a would-be deny
 #                                 whose transcript coverage needs more than this ALLOWS ("short")
 #   DHX_READ_DEDUP_STATE_DIR=...  override ephemeral cache root (probe/test injection, D-20 convention)
@@ -247,6 +249,8 @@ TTL="${DHX_READ_DEDUP_TTL:-1200}"
 # the durable dataset. probe-read-dedup.sh V-DURABLE-SPLIT asserts this (wipes cache, confirms
 # STATS survives). Each root carries its own D-20 fixture-injection override.
 CACHE_ROOT="${DHX_READ_DEDUP_STATE_DIR:-${HOME}/.cache/dhx}"
+HASH_MAX="${DHX_READ_DEDUP_HASH_MAX_BYTES:-4194304}"   # Guard-2 content hash cap; past it no hash, no deny
+case "$HASH_MAX" in ''|*[!0-9]*) HASH_MAX=4194304 ;; esac
 DATA_ROOT="${DHX_READ_DEDUP_DATA_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/dhx}"
 STATE_DIR="${CACHE_ROOT}/read-dedup"
 STATS_FILE="${DATA_ROOT}/read-dedup-stats.jsonl"
@@ -325,12 +329,38 @@ record_read() {
   # hint → no `lines` field (the first re-read computes + caches it). `tuid` (2026-11-03): the
   # read's tool_use_id, the Guard-2 transcript read-back's anchor — its tool_result line marks
   # exactly where this read's content entered the transcript (absent when CC sent no safe id).
-  # `sha` (2026-11-03): sha1 of the file's bytes when the read arrived. mtime is whole seconds, so
-  # an equal-length rewrite inside one second kept mtime+size and was DENIED as unchanged (close
-  # review, reproduced); a would-be deny re-hashes the file and allows on any difference.
+  # `sha` (2026-11-03): sha1 of the bytes this read DELIVERED, so a would-be deny can re-hash the
+  # file and allow on any difference (mtime is whole seconds: an equal-length rewrite inside one
+  # second kept mtime+size and was denied as unchanged). Only a full-range record can be a
+  # witness, so only it is hashed, and only when what arrived is provably the disk's bytes:
+  #   - the delivered content (tool_response.file.content; CC normalises CRLF to LF) equals the
+  #     file now, or
+  #   - it is a prefix of the file now (a file longer than the default range) AND the file hashed
+  #     the same at PreToolUse — so nothing beyond the delivered lines changed during the read.
+  # A writer landing between delivery and this fire therefore leaves NO hash (a hash of the disk
+  # alone recorded bytes the agent never saw — the close review's round 2). No hash → no deny.
   local sha=""
-  sha=$( { sha1sum < "$RESOLVED" 2>/dev/null || true; } | awk '{print $1}')
-  case "$sha" in *[!0-9a-f]*) sha="" ;; esac
+  if [ "$START" = "1" ] && [ "$END" = "2001" ] && command -v python3 >/dev/null 2>&1; then
+    sha=$(printf '%s' "$INPUT" | python3 -I -c '
+import sys, json, hashlib
+path, pre_sha, cap = sys.argv[1], sys.argv[2], int(sys.argv[3])
+try:
+    c = json.load(sys.stdin)["tool_response"]["file"]["content"]
+    cb = c.encode("utf-8")
+    with open(path, "rb") as fh:
+        b = fh.read(cap + 1)
+except Exception:
+    sys.exit(0)
+if len(b) > cap:
+    sys.exit(0)
+sha = hashlib.sha1(b).hexdigest()
+norm = b.replace(b"\r\n", b"\n")
+prefix = 0 < len(cb) < len(norm) and (b.startswith(cb) or norm.startswith(cb))
+if cb in (b, norm) or (prefix and pre_sha == sha):
+    print(sha)
+' "$RESOLVED" "${P_SHA:-}" "$HASH_MAX" 2>/dev/null || true)
+    case "$sha" in *[!0-9a-f]*) sha="" ;; esac
+  fi
   if [ -n "${LINES_HINT:-}" ]; then
     jq -cn --arg path "$RESOLVED" --argjson start "$START" --argjson end "$END" \
            --arg mtime "$CUR_MTIME" --arg size "$CUR_SIZE" --argjson ts "$NOW" \
@@ -368,7 +398,8 @@ if [ "$MODE" = "post" ]; then
   LINES_HINT=""
   if [ -n "$PENDING_FILE" ] && [ -f "$PENDING_FILE" ]; then
     # The Pre fire's line count is valid only for the version it counted.
-    IFS=' ' read -r P_LINES P_MTIME P_SIZE < "$PENDING_FILE" 2>/dev/null || true
+    IFS=' ' read -r P_LINES P_MTIME P_SIZE P_SHA < "$PENDING_FILE" 2>/dev/null || true
+    case "${P_SHA:-}" in *[!0-9a-f]*) P_SHA="" ;; esac
     rm -f "$PENDING_FILE" 2>/dev/null || true
     [ "${P_MTIME:-}" = "$CUR_MTIME" ] && [ "${P_SIZE:-}" = "$CUR_SIZE" ] && LINES_HINT="${P_LINES:-}"
     case "$LINES_HINT" in ''|*[!0-9]*) LINES_HINT="" ;; esac
@@ -810,11 +841,18 @@ PY
 fi
 
 # --- PreToolUse never records (2026-10-10): the PostToolUse fire records what arrived. ---
-# Hand this re-read's resolved line count to that fire (one space-separated line: lines mtime
-# size), so the cached count still lands in the record. First reads have no count to hand on.
-if [ -n "$PENDING_FILE" ] && [ -n "${LINES_HINT:-}" ]; then
+# Hand that fire one space-separated line: lines mtime size sha. `lines` is this re-read's
+# resolved line count ("-" on a first read), so the cached count still lands in the record;
+# `sha` is the file's sha1 before the read ("-" past the size cap), which lets PostToolUse hash a
+# prefix delivery of a long file only if nothing changed during the read (record_read).
+if [ -n "$PENDING_FILE" ]; then
+  PRE_SHA=""
+  if [ "${CUR_SIZE:-x}" -le "$HASH_MAX" ] 2>/dev/null; then
+    PRE_SHA=$( { sha1sum < "$RESOLVED" 2>/dev/null || true; } | awk '{print $1}')
+  fi
+  case "$PRE_SHA" in ''|*[!0-9a-f]*) PRE_SHA="-" ;; esac
   mkdir -p "${STATE_DIR}/pending" 2>/dev/null \
-    && printf '%s %s %s\n' "$LINES_HINT" "$CUR_MTIME" "$CUR_SIZE" > "$PENDING_FILE" 2>/dev/null || true
+    && printf '%s %s %s %s\n' "${LINES_HINT:--}" "$CUR_MTIME" "$CUR_SIZE" "$PRE_SHA" > "$PENDING_FILE" 2>/dev/null || true
 fi
 
 exit 0
