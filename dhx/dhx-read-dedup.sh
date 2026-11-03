@@ -17,8 +17,8 @@
 # SHIP verdict; decisions.md 2026-07-22 row): the SHORT-TTL STRICT DENY. A full re-read
 # request (no offset, no limit) of an UNCHANGED file is DENIED via permissionDecision:"deny"
 # when ONE recorded read in the same agent context delivered the whole file (the WITNESS),
-# < DHX_READ_DEDUP_DENY_GAP (120s) ago, with no compaction marker at/after it AND none in the
-# agent's own transcript after it — the content is still in active context; the deny reason
+# < DHX_READ_DEDUP_DENY_GAP (120s) ago, whose bytes still hash to what that read saw, with no
+# compaction marker at/after it AND none in the agent's own transcript after it — the content is still in active context; the deny reason
 # IS the substitute (council 2026-06-25: additive advisories are net-negative, only
 # block-and-substitute pays). Everything outside that gate passes through untouched and is
 # logged exactly as Phase 1 did. WITNESS (2026-11-03, decisions.md row): the gate used to key
@@ -97,7 +97,8 @@
 #         snapshot of the prior version available to diff. diff_tokens=-1 ⇒ no snapshot, unsized.)
 #       ... and on unchanged-overlap events (2026-11-03 witness): "witness_gap_s" (age of the newest single
 #         full read, null if none), "compaction_since_witness" (marker at/after it; null if no witness), and,
-#         only when the deny gate otherwise held, "transcript_check" (clear|compaction|no-anchor|unreadable|short|unanchored —
+#         only when the deny gate otherwise held, "content_check" (same|changed|no-hash|unreadable — the file's sha1
+#         against the witness's; only "same" goes on) and "transcript_check" (clear|compaction|no-anchor|unreadable|short|unanchored —
 #         only "clear" denies) + "transcript_ms" (the read-back's cost).
 #   ADDITIVE schema: Phase-2a added fields only — existing fields (event/range/overlap_tokens/band) keep their
 #   meaning (changed events still carry overlap_tokens:0 — zero UNCHANGED overlap is correct; the win lives in
@@ -324,19 +325,25 @@ record_read() {
   # hint → no `lines` field (the first re-read computes + caches it). `tuid` (2026-11-03): the
   # read's tool_use_id, the Guard-2 transcript read-back's anchor — its tool_result line marks
   # exactly where this read's content entered the transcript (absent when CC sent no safe id).
+  # `sha` (2026-11-03): sha1 of the file's bytes when the read arrived. mtime is whole seconds, so
+  # an equal-length rewrite inside one second kept mtime+size and was DENIED as unchanged (close
+  # review, reproduced); a would-be deny re-hashes the file and allows on any difference.
+  local sha=""
+  sha=$( { sha1sum < "$RESOLVED" 2>/dev/null || true; } | awk '{print $1}')
+  case "$sha" in *[!0-9a-f]*) sha="" ;; esac
   if [ -n "${LINES_HINT:-}" ]; then
     jq -cn --arg path "$RESOLVED" --argjson start "$START" --argjson end "$END" \
            --arg mtime "$CUR_MTIME" --arg size "$CUR_SIZE" --argjson ts "$NOW" \
-           --argjson seq "$SEQ" --argjson lines "$LINES_HINT" --arg tuid "${TOOL_USE_ID:-}" \
+           --argjson seq "$SEQ" --argjson lines "$LINES_HINT" --arg tuid "${TOOL_USE_ID:-}" --arg sha "$sha" \
            '{path:$path,start:$start,end:$end,mtime:$mtime,size:$size,ts:$ts,seq:$seq,lines:$lines}
-            + (if $tuid == "" then {} else {tuid:$tuid} end)' \
+            + (if $tuid == "" then {} else {tuid:$tuid} end) + (if $sha == "" then {} else {sha:$sha} end)' \
            >> "$STATE_FILE" 2>/dev/null || true
   else
     jq -cn --arg path "$RESOLVED" --argjson start "$START" --argjson end "$END" \
            --arg mtime "$CUR_MTIME" --arg size "$CUR_SIZE" --argjson ts "$NOW" \
-           --argjson seq "$SEQ" --arg tuid "${TOOL_USE_ID:-}" \
+           --argjson seq "$SEQ" --arg tuid "${TOOL_USE_ID:-}" --arg sha "$sha" \
            '{path:$path,start:$start,end:$end,mtime:$mtime,size:$size,ts:$ts,seq:$seq}
-            + (if $tuid == "" then {} else {tuid:$tuid} end)' \
+            + (if $tuid == "" then {} else {tuid:$tuid} end) + (if $sha == "" then {} else {sha:$sha} end)' \
            >> "$STATE_FILE" 2>/dev/null || true
   fi
 
@@ -727,11 +734,29 @@ def transcript_check(tp, agent_label, anchor, cap):
 # --- Guard-2 short-TTL strict deny (2026-07-22 check-in SHIP verdict; witness 2026-11-03) ---
 # Gate, ALL required: strict band (full->full, unchanged version) AND the request carries no
 # offset/limit AND a witness exists AND the witness is within the window AND no compaction marker
-# at/after the witness AND the agent's own transcript shows no compaction after it AND deny
-# enabled. Everything else logs and allows. The event is logged as "deny" (band stays "strict")
+# at/after the witness AND the file's bytes still hash to the witness's (mtime is whole seconds)
+# AND the agent's own transcript shows no compaction after it AND deny enabled. Everything else logs and allows. The event is logged as "deny" (band stays "strict")
 # so telemetry separates enforced from observed; the schema stays additive.
+def content_check(p, want):
+    """The file's bytes now vs the witness's when it arrived: "same" only on an equal sha1."""
+    if not want:
+        return "no-hash"
+    import hashlib
+    try:
+        with open(p, "rb") as fh:
+            got = hashlib.sha1(fh.read()).hexdigest()
+    except OSError:
+        return "unreadable"
+    return "same" if got == want else "changed"
+
+
 if (band == "strict" and deny_on and req_unranged and witness is not None
         and witness_gap_s < deny_gap and not compaction_since_witness):
+    cc = content_check(path, str(witness.get("sha", "") or ""))
+    wfields["content_check"] = cc
+    if cc != "same":
+        emit(band, overlap, overlap_tokens, band, extra=wfields)
+        sys.exit(0)
     import time
     t0 = time.monotonic()
     tx = transcript_check(tx_path, agent, str(witness.get("tuid", "") or ""), tx_max)

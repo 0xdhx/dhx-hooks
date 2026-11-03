@@ -680,9 +680,12 @@ W_NOW=$(date +%s)
 # wsbx <name>: fresh sandbox + fixture file; sets W, WF, WMT, WSZ, WT (main transcript)
 wsbx(){ W="$SBX/wit-$1"; mkdir -p "$W/cache/read-dedup/compaction" "$W/tx"; WF="$W/f.md"; WT="$W/tx/sidw.jsonl"
         printf 'w%s\n' $(seq 1 150) > "$WF"; WMT=$(stat -c %Y "$WF"); WSZ=$(stat -c %s "$WF"); }
-# wrec <state-file-suffix> <ts> <start> <end> [tool_use_id]: append a recorded read of WF
-wrec(){ printf '{"path":"%s","start":%s,"end":%s,"mtime":"%s","size":"%s","ts":%s,"seq":1%s}\n' \
-          "$WF" "$3" "$4" "$WMT" "$WSZ" "$2" "${5:+,\"tuid\":\"$5\"}" >> "$W/cache/read-dedup/sidw$1.jsonl"; }
+# wrec <state-file-suffix> <ts> <start> <end> [tool_use_id] [nosha]: append a recorded read of WF,
+# carrying the sha1 of WF's bytes now (as the PostToolUse fire records) unless the 6th arg is "nosha"
+wrec(){ local sha=""; [ "${6:-}" = nosha ] || sha=$(sha1sum < "$WF" | awk '{print $1}')
+        printf '{"path":"%s","start":%s,"end":%s,"mtime":"%s","size":"%s","ts":%s,"seq":1%s%s}\n' \
+          "$WF" "$3" "$4" "$WMT" "$WSZ" "$2" "${5:+,\"tuid\":\"$5\"}" "${sha:+,\"sha\":\"$sha\"}" \
+          >> "$W/cache/read-dedup/sidw$1.jsonl"; }
 wmark(){ printf '{"ts":%s,"trigger":"auto"}\n' "$1" >> "$W/cache/read-dedup/compaction/sidw.jsonl"; }
 # wtx <file> <line>...: write a transcript
 wtx(){ local f="$1"; shift; mkdir -p "$(dirname "$f")"; : > "$f"; for l in "$@"; do printf '%s\n' "$l" >> "$f"; done; }
@@ -728,6 +731,23 @@ OUT=$(wpre)
 chk "V-WIT-SAME-SECOND allowed" "$(wdeny "$OUT")" "allow"
 chk "V-WIT-SAME-SECOND compaction_since_witness" "$(WEV '.compaction_since_witness')" "true"
 
+# --- V-WIT-SAME-SECOND-EDIT: an equal-length rewrite that keeps mtime+size (whole-second mtime) → the
+#     witness's sha1 no longer matches → allow (2026-11-03 close review reproduced the deny) ---
+wsbx sse; wtx "$WT" "$(ANCH tu-e)"
+wrec "" $((W_NOW-5)) 1 2001 tu-e
+printf 'x%s\n' $(seq 1 150) > "$WF"; touch -d "@$WMT" "$WF"
+chk "V-WIT-SAME-SECOND-EDIT fixture keeps mtime+size" "$(stat -c '%Y %s' "$WF")" "$WMT $WSZ"
+OUT=$(wpre)
+chk "V-WIT-SAME-SECOND-EDIT allowed (bytes changed)" "$(wdeny "$OUT")" "allow"
+chk "V-WIT-SAME-SECOND-EDIT content_check" "$(WEV '.content_check')" "changed"
+
+# --- V-WIT-NO-HASH: a witness recorded without a sha1 (a pre-2026-11-03 record) → allow ---
+wsbx nohash; wtx "$WT" "$(ANCH tu-nh)"
+wrec "" $((W_NOW-5)) 1 2001 tu-nh nosha
+OUT=$(wpre)
+chk "V-WIT-NO-HASH allowed" "$(wdeny "$OUT")" "allow"
+chk "V-WIT-NO-HASH content_check" "$(WEV '.content_check')" "no-hash"
+
 # --- V-WIT-EXPLICIT-RANGE: offset:1,limit:2000 is a ranged request → never denied (the message's escape) ---
 wsbx range; wtx "$WT" "$(ANCH tu-rg)"
 wrec "" $((W_NOW-30)) 1 2001 tu-rg
@@ -741,6 +761,7 @@ wrec "" $((W_NOW-30)) 1 2001 tu-s; wrec "" $((W_NOW-10)) 10 20 tu-s2
 OUT=$(wpre)
 chk "V-WIT-STILL-DENIES denied" "$(wdeny "$OUT")" "deny"
 chk "V-WIT-STILL-DENIES transcript_check clear" "$(WEV '.transcript_check')" "clear"
+chk "V-WIT-STILL-DENIES content_check same" "$(WEV '.content_check')" "same"
 chk "V-WIT-STILL-DENIES reason reports the witness age" \
     "$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason' | /usr/bin/grep -cE 'fully read 3[0-9]s ago')" "1"
 
