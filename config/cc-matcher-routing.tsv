@@ -89,3 +89,4 @@ version	sha256	recorded	source	norm
 2.1.310	0921faa75b7f14630572dcec6a99fc043804e98f54aac9448e9c2a18f90c0752	2026-10-31	v6 re-baseline: installed binary (migrates the v5 acceptance)	6
 2.1.312	0921faa75b7f14630572dcec6a99fc043804e98f54aac9448e9c2a18f90c0752	2026-10-31	v6 re-baseline: installed binary (migrates the v5 acceptance)	6
 2.1.316	e2d4f0b74ce3b7b608b23c4372d992633a94d27a9456f9eeb8cf532c11304050	2026-10-31	v6 re-baseline: installed binary; = fixture 2.1.316.modules.js (migrates the v5 acceptance)	6
+2.1.317	e2d4f0b74ce3b7b608b23c4372d992633a94d27a9456f9eeb8cf532c11304050	2026-11-03	auto-record — unchanged vs 2.1.316; inert-v1; mirror 5644c920cd13	6
