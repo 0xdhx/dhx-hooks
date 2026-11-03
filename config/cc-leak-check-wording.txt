@@ -4,9 +4,9 @@
 # scripts/lib/cc-region-literals.js). Re-pin ONLY after reading the drift against HP-099 and
 # live_background_work:
 #   bash scripts/verify-cc-leak-check-wording.sh --print > tmp && mv tmp config/cc-leak-check-wording.txt
-# baseline-build: 2.1.316
+# baseline-build: 2.1.317
 caller origin-merge "!0&&_(_(_.attachment.origin,_.attachment.commandMode)"
-caller origin-merge ")),_=_(_.origin,_.commandMode,_.runId)"
+caller origin-merge ")],_=_(_.origin,_.commandMode,_.runId)"
 caller origin-merge ".artifactCommentTurn,origin:_(_.origin,_.mode,_.runId)"
 caller origin-merge ".type===\"queued_command\"?_(_.attachment.origin,_.attachment.commandMode)"
 caller origin-merge ":{let _=_(_.origin,_.commandMode)"
@@ -86,6 +86,7 @@ lit async-agent-launch-result "`\n`"
 lit async-agent-launch-result "`\nworktreeBranch: ${}`"
 lit async-agent-launch-result "`\nworktreePath: ${}${}`"
 lit async-agent-launch-result "`agentId: ${}${}${}\n<usage>subagent_tokens: ${}\ntool_uses: ${}\nduration_ms: ${}</usage>`"
+lit bash-background-renderer "\" (plus the timeout it was started with, up to the background maximum)\""
 lit bash-background-renderer "\" \""
 lit bash-background-renderer "\" and you will be notified\""
 lit bash-background-renderer "\"If it exits while you are still working you will be notified, but it is terminated when you give your final response and no notification can follow that \\u2014 so do not end your turn to wait for it; if you need its result, wait for it before giving your final response.\""
@@ -101,7 +102,7 @@ lit bash-background-renderer "`Command running in background with ID: ${}. Outpu
 lit bash-background-renderer "`Command was manually backgrounded by user with ID: ${}. Output is being written to: ${}.`"
 lit bash-background-renderer "`Command was moved to the background (ID: ${}) after running for ${}s. Output is being written to: ${}.`"
 lit bash-background-renderer "`Command was moved to the background (ID: ${}) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: ${}.`"
-lit bash-background-renderer "`If it is still running after ${} in the background, it will be stopped${}.`"
+lit bash-background-renderer "`If it is still running after ${} in the background${}, it will be stopped${}.`"
 lit bash-background-renderer "`It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with ${}.`"
 lit bash-background-renderer "`To check interim output, use ${} on that file path.`"
 lit notification-serializer "\"&lt;\""
@@ -273,7 +274,7 @@ lit sendmessage-resume "`Failed to send to ${}${}${}${}`"
 lit sendmessage-resume "`Failed to send to ${}: ${}${}${}`"
 lit sendmessage-resume "`Failed to send to ${}: ${}${}`"
 lit sendmessage-resume "`Forwarded to Claude Desktop's session messaging: ${}${}${}${}`"
-lit sendmessage-resume "`Message queued for delivery to ${} at its next tool round.${}`"
+lit sendmessage-resume "`Message queued for delivery to ${} at its next tool round.${}${}`"
 lit sendmessage-resume "`No agent is named '${}' exactly. Re-send with the ref to confirm you mean:`"
 lit sendmessage-resume "`No agent named '${}' is reachable. It has the shape of a Claude Desktop session id, but Claude Desktop's session messaging tool is not available in this session, so SendMessage cannot deliver to it.`"
 lit sendmessage-resume "`No agent named '${}' is reachable.${}${}${}${}${}${}${}\n${}`"

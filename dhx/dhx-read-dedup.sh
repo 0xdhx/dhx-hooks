@@ -46,8 +46,10 @@
 #   - a token-cap partial view (CC 2.1.296: lines 1-270 of 1084, truncatedByTokenCap:true) is
 #     recorded as the range that ARRIVED, [1,271), not the requested [1,2001) → the
 #     `allow_large: true` retry CC recommends is a broad re-read, not strict;
-#   - a non-text result (pdf / image / notebook / parts, or CC's own `file_unchanged` stub) is
-#     not recorded at all → `pages` reads of one PDF can never pair up as full->full.
+#   - a non-text result (pdf / image / notebook / parts) is not recorded at all → `pages`
+#     reads of one PDF can never pair up as full->full. CC ≤ 2.1.316 also returned its own
+#     `file_unchanged` stub for an unchanged re-read, likewise unrecorded; 2.1.317 removed the
+#     stub, so that re-read arrives as `text` and is recorded as a full read (HP-086).
 # Before this, the hook recorded at PreToolUse and all three were denied (Part 1, 2026-10-10:
 # both 2.1.296 `allow_large` retries denied live). Mode is chosen by the envelope's
 # hook_event_name; anything but "PostToolUse" runs the PreToolUse path (probe envelopes carry

@@ -81,7 +81,9 @@
 #   V-PARTIAL-RECORD the record is the DELIVERED range ([1,271); an unflagged short delivery too)
 #   V-WHOLE-STILL-DENIES a whole read that arrived, then an in-window `allow_large` re-read → denied
 #   V-PDF-PAGES      two `pages` reads of one PDF (type pdf) → not recorded, not denied
-#   V-UNCHANGED-STUB CC's `file_unchanged` result → not recorded (no window refresh)
+#   V-UNCHANGED-STUB CC's `file_unchanged` result → not recorded (no window refresh). LEGACY:
+#                    CC <= 2.1.316 only; 2.1.317 removed the stub (an unchanged re-read returns
+#                    `text`, recorded like any full read — HP-086). Kept while those builds run.
 #   V-PENDING        the Pre fire's re-read line count reaches the record via a per-tool_use_id
 #                    pending file, which the Post fire consumes
 #   V-POST-SILENT / V-POST-NOTUID / V-POST-BADTUID  Post is silent; records without a
@@ -608,7 +610,8 @@ OUT=$(mkRS "$TFPDF" sidpdf t2 '{"pages":"6-10"}' | runRS)
 chk "V-PDF-PAGES second pages range NOT denied as a full re-read" "$(RS_DENY "$OUT")" "allow"
 chk "V-PDF-PAGES pdf result not recorded" "$(RS_REC sidpdf)" "0"
 
-# --- V-UNCHANGED-STUB: CC's own `file_unchanged` result delivers nothing new → no record (no window refresh) ---
+# --- V-UNCHANGED-STUB (legacy, CC <= 2.1.316): CC's own `file_unchanged` result delivers nothing new → no record
+#     (no window refresh). 2.1.317 no longer emits it; the cell stays while an older installed build can run. ---
 E5=$(mkRS "$TFRS" sidstub t1 '{}')
 post_env "$E5" file_unchanged 1 0 0 false | runRS >/dev/null
 chk "V-UNCHANGED-STUB file_unchanged result not recorded" "$(RS_REC sidstub)" "0"
