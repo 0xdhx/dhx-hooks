@@ -30,8 +30,9 @@
 // equals the frontmatter `current_phase`. A lint that fired on the forward
 // transition would train the operator to ignore it — worse than no lint.
 //
-// MIRROR PROVENANCE (last re-verified against gsd-core 1.19.0, 2026-10-30 —
-// re-verify on gsd-core bumps). Resolve every entry by SYMBOL, never by line
+// MIRROR PROVENANCE (last re-verified against gsd-core 1.20.0, 2026-11-03 —
+// re-verify on gsd-core bumps; every block was audited that day, and each block's
+// own header records its outcome). Resolve every entry by SYMBOL, never by line
 // number: these modules are build artifacts compiled from src/*.cts and replaced
 // wholesale on every install, so a line cite here is stale the moment it is
 // written. `grep -n '<symbol>' <file>` is the resolution step.
@@ -44,6 +45,16 @@
 //   PHASE_PROSE_RE, PHASE_PROSE_MILESTONE_PREFIXED_RE @ phase-id.cjs (1.19.0,
 //                           #5626 — the convention-selected phase-id regexes)
 //   stateExtractField     @ ~/.claude/gsd-core/bin/lib/state-document.cjs
+//                           (bold rung line-anchored since 1.14.0; re-mirrored
+//                           2026-11-03 for 1.20.0)
+//   locateFieldRow, fieldNameMatchesRawCell, canonicalizeForCaselessCompare,
+//   canonicalizeCharForCaselessCompare, countLeading, isTableSeparatorRow
+//                         @ ~/.claude/gsd-core/bin/lib/state-document.cjs (the
+//                           table rung's line scanner; replaced tableRowPattern,
+//                           which no 1.20.0 module defines)
+//   splitTableRow         @ ~/.claude/gsd-core/bin/lib/markdown-table.cjs
+//   escapeRegex           @ ~/.claude/gsd-core/bin/lib/pattern.cjs (moved out of
+//                           state-document.cjs; upstream prefers RegExp.escape)
 //   locateFrontmatterFence @ ~/.claude/gsd-core/bin/lib/frontmatter-fence.cjs
 //                           (NEW in 1.16.0 — the one owner of where a frontmatter
 //                           block starts and stops; both entries below read it)
@@ -55,7 +66,10 @@
 //   tokenizeHeadings      @ ~/.claude/gsd-core/bin/lib/markdown-sectionizer.cjs
 //   collectSection        @ ~/.claude/gsd-core/bin/lib/markdown-sectionizer.cjs
 //   matchCurrentPositionSection @ ~/.claude/gsd-core/bin/lib/state.cjs (#2956,
-//                           added 1.10.0 — see the sectionizer mirror block below)
+//                           added 1.10.0) — now a one-line delegation to
+//   stateCurrentPositionSlice @ ~/.claude/gsd-core/bin/lib/state-document.cjs,
+//                           which owns the body this hook mirrors (see the
+//                           sectionizer mirror block below)
 // The regexes below are COPIED VERBATIM — the lint MUST agree with the
 // reader it protects. Do NOT "improve" them (e.g. teach dashName to accept `--`):
 // any divergence makes the lint disagree with the very harvest it warns about.
@@ -92,7 +106,16 @@ presteer-evidence: reports/2026-10-30-presteer-statemd-lint-1-19-0-evidence/pres
 
 'use strict';
 
-// ── MIRROR: gsd-core parsePhaseFromProse (phase-id.cjs) — VERBATIM ────────────
+// ── MIRROR: gsd-core parsePhaseFromProse (phase-id.cjs) — VERBATIM, ONE BRANCH OUT
+// Audited 2026-11-03 against gsd-core 1.20.0: identical except ONE deliberate
+// omission. 1.20.0 (#5186) added a third `context` argument (the write seam passes
+// `phaseDirectoryOptions(cwd)` as `directoryContext`), read only when
+// `context.phaseNaming === 'custom'`: it then takes the leading word as the phase
+// id if the roadmap lists it or a writer recorded it. That branch and the
+// `custom ? candidate :` select in the return are NOT mirrored. Every call this
+// hook makes passes no context, where upstream's branch is inert, and no local
+// project uses custom naming (measured 2026-11-02: 10 `sequential`, 14 unset).
+// Re-open if one adopts it. Probe §4a compares the two over the shared corpus.
 // Re-harvested 2026-10-30 for gsd-core 1.19.0: the name filter gained the
 // planned-phase writer's own phrase (`ready to execute`, #5369, via
 // isPlannedPhaseStatusPhrase), and the function gained a `convention` argument
@@ -185,44 +208,260 @@ function parseProsePhaseField(value, convention) {
   };
 }
 
-// ── MIRROR: gsd-core escapeRegex (state-document.cjs) — VERBATIM ───────────────
+// ── MIRROR: gsd-core escapeRegex (pattern.cjs) — BEHAVIOURALLY EQUAL ──────────
+// Upstream's sole owner of regex escaping moved to pattern.cjs (#3212) and now
+// prefers the built-in RegExp.escape when the runtime has it (Node 24+, #3498),
+// falling back to escapeMetachars. This body IS that fallback, byte for byte.
+// The two SPELL the escape differently (RegExp.escape writes `P` as `\x50`, a
+// space as `\x20`) but compile to regexes that match the same text, which is
+// all a field-name pattern consumes. Re-verified against gsd-core 1.20.0,
+// 2026-11-03; probe §4b exercises it through the regex-special field-name row.
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// ── MIRROR: gsd-core tableRowPattern + isTableSeparatorRow — VERBATIM ──────────
-function tableRowPattern(escapedFieldName) {
-  return new RegExp(`^(\\|[ \\t]*)(${escapedFieldName})([ \\t]*\\|[ \\t]*)([^|\\n]*?)([ \\t]*\\|[ \\t]*)$`, 'im');
+// ── MIRROR: gsd-core stateExtractField + its table scanner — VERBATIM ─────────
+// Re-mirrored 2026-11-03 against gsd-core 1.20.0. Sources, by symbol:
+//   splitTableRow                    @ markdown-table.cjs (a leaf: no imports)
+//   isTableSeparatorRow, countLeading, canonicalizeCharForCaselessCompare,
+//   canonicalizeForCaselessCompare, fieldNameMatchesRawCell, locateFieldRow,
+//   stateExtractField                @ state-document.cjs
+// VERBATIM except the module qualifiers (`(0, markdown_table_cjs_1.splitTableRow)`
+// → `splitTableRow`, `(0, pattern_cjs_1.escapeRegex)` → `escapeRegex`).
+//
+// THIS MIRROR WAS STALE FOR SIX RELEASES. Its comment claimed "unchanged since
+// 1.7.0" while upstream changed both outer rungs:
+//   - BOLD rung, since v1.14.0: line-anchored (`^[ \t]*\*\*Field:\*\*`, flags
+//     `im`). The old unanchored `i` form matched `**Phase:**` ANYWHERE on a line,
+//     so a prose mention (`Note: see **Phase:** 9 …`), a list bullet
+//     (`- **Phase:** …`) or a blockquote read as the Phase field to the lint but
+//     not to gsd-core. Measured against the live write seam: a FALSE WARN (upstream
+//     harvests nothing), a MISSED WARN (the mid-line mention carries the curated
+//     name while a later `Phase:` line clobbers it), and a warn naming the wrong
+//     value. Probe §1e pins all three.
+//   - TABLE rung: the whole-document `tableRowPattern` regex was replaced by
+//     locateFieldRow, a line scanner. `tableRowPattern` exists in no 1.20.0 module.
+//     The scanner splits lines on \r\n, \r and \n only, so it disagrees with the
+//     old `m`-flag regex on a lone \r inside a value cell and on U+2028/U+2029
+//     around a row. Probe §4b carries those rows.
+// Mirrored whole rather than approximated (steer, 2026-11-02): the closure is six
+// leaf functions plus splitTableRow, and a regex that merely agreed on a corpus
+// would be exactly the false green this re-mirror exists to close.
+//
+// What changed in gsd-core 1.10.0 (#2956) is the SCOPE callers hand this for
+// `Phase`: the `## Current Position` section, not the whole body. See
+// matchCurrentPositionSection below; the scoping lives at the CALL SITE in
+// lintStateMd.
+/**
+ * Split one GFM table row line into trimmed cell strings.
+ * Strips one leading and one trailing `|`, splits on unescaped `|`, trims
+ * each cell, and unescapes `\\` back to `\` and `\|` back to `|` (the exact
+ * reverse of `escapeCell`'s `\`->`\\` then `|`->`\|` order below), so cell
+ * values round-trip exactly — including literal backslashes.
+ */
+function splitTableRow(line) {
+    let stripped = line.trim();
+    if (stripped.startsWith('|'))
+        stripped = stripped.slice(1);
+    if (stripped.endsWith('|'))
+        stripped = stripped.slice(0, -1);
+    return stripped.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\([\\|])/g, '$1'));
 }
+/**
+ * Return true if a pipe-table row's first cell is a separator cell (`---`
+ * variants) rather than a field name.  Prevents the separator row
+ * `| --- | --- |` from being treated as a field named "---".
+ */
 function isTableSeparatorRow(firstCell) {
-  return /^[\s\-:]+$/.test(firstCell.trim());
+    // A separator cell contains only dashes, colons (alignment hints), and whitespace.
+    return /^[\s\-:]+$/.test(firstCell.trim());
 }
-
-// ── MIRROR: gsd-core stateExtractField (state-document.cjs) — VERBATIM ─────────
-// Bold `**Field:**` first, then line-start `^Field:`, then pipe-table, over
-// whatever CONTENT it is handed — first match wins. This function is unchanged
-// since 1.7.0. What changed in gsd-core 1.10.0 (#2956) is the SCOPE its callers
-// hand it for `Phase`: no longer the whole body, but the `## Current Position`
-// section. See matchCurrentPositionSection below; the scoping lives at the CALL
-// SITE in lintStateMd, which is where the 1.10.0 break actually was.
+function countLeading(str) {
+    const match = /^[ \t]*/.exec(str);
+    return match ? match[0].length : 0;
+}
+/**
+ * Canonicalize one UTF-16 code unit per the ECMAScript non-unicode
+ * `Canonicalize` abstract operation, which governs how a case-insensitive
+ * (`/i`, no `u` flag) RegExp compares characters: take `ch.toUpperCase()`.
+ * The uppercasing is REJECTED (the original character is kept as-is) in
+ * either of two cases: (1) `ch.toUpperCase()` does not produce exactly one
+ * character (e.g. "ß" -> "SS" — a multi-character case-fold can never be a
+ * per-character regex match, so Canonicalize leaves it alone), or (2) it
+ * produces exactly one character but the original character's code point is
+ * >= 128 while the uppercased character's code point is < 128 (this is what
+ * stops a non-ASCII character from folding onto an ASCII one under `/i` —
+ * e.g. KELVIN SIGN U+212A uppercases to ASCII "K" (U+004B), so this rule
+ * rejects the fold and keeps U+212A, meaning `/k/i`/`/K/i` do NOT match
+ * U+212A). Otherwise, the uppercased character is used. Plain
+ * `.toLowerCase()`/`.toUpperCase()` folds both of these cases, which is
+ * exactly why they diverge from real regex `/i` semantics.
+ */
+function canonicalizeCharForCaselessCompare(ch) {
+    const upper = ch.toUpperCase();
+    if (upper.length !== 1) {
+        return ch;
+    }
+    if (ch.charCodeAt(0) >= 128 && upper.charCodeAt(0) < 128) {
+        return ch;
+    }
+    return upper;
+}
+/**
+ * Canonicalize a whole string, one UTF-16 code unit at a time, per the
+ * ECMAScript non-unicode `Canonicalize` rule (see
+ * canonicalizeCharForCaselessCompare) so that two strings compare equal
+ * under this function iff a non-`u`-flag `/i` RegExp would treat them as
+ * the same literal text. This is the correct replacement for
+ * `.toLowerCase()` when replicating a non-`u` `/i` regex: `.toLowerCase()`
+ * folds some non-ASCII characters (e.g. KELVIN SIGN U+212A) onto their
+ * ASCII counterparts, which real `/i` regex semantics do not. Iteration is
+ * by UTF-16 code unit (not code point) to match how a non-`u` regex engine
+ * itself operates on surrogate halves individually.
+ */
+function canonicalizeForCaselessCompare(str) {
+    let result = '';
+    for (let i = 0; i < str.length; i++) {
+        result += canonicalizeCharForCaselessCompare(str[i]);
+    }
+    return result;
+}
+/**
+ * Return true when the caller's raw (untrimmed) `fieldName` may be considered
+ * to match a row's raw (untrimmed) field cell text. Faithfully replicates the
+ * backtracking of the regex this function replaced: `^(\|[ \t]*)(FieldName)
+ * ([ \t]*\|...)`. Group 1 (`\|[ \t]*`, greedy but backtrackable) can hand any
+ * PREFIX of the cell's leading `[ \t]` run over to group 2 (the literal,
+ * case-insensitive `fieldName` text) — so `fieldName` is tried at every offset
+ * `j` from 0 up to the length of that leading run. For a given `j` to be a
+ * genuine match, two things must hold: `rawCell.slice(j, j + fieldName.length)`
+ * must equal `fieldName` case-insensitively (group 2), AND everything left
+ * over after it — `rawCell.slice(j + fieldName.length)` — must be entirely
+ * `[ \t]` characters, because group 3 (`[ \t]*\|`) must consume that leftover
+ * as whitespace before it can reach the delimiter pipe.
+ *
+ * A simple count-of-leading/trailing-whitespace comparison is NOT equivalent:
+ * it ignores that group 2 is a literal-character match, not a whitespace-
+ * class match, so it can produce false positives whenever `fieldName`'s own
+ * padding is a different run of `[ \t]` characters than the cell's (e.g.
+ * `fieldName` padded with spaces against a cell padded with tabs) — caught by
+ * differential fuzzing against the regex this replaces.
+ *
+ * The case-insensitive comparison itself is done via
+ * canonicalizeForCaselessCompare, NOT `.toLowerCase()`: the replaced regex
+ * used `/i` WITHOUT the `u` flag, whose case-folding is the ECMAScript
+ * non-unicode `Canonicalize` operation. `.toLowerCase()` folds some non-ASCII
+ * characters onto ASCII ones (e.g. KELVIN SIGN U+212A -> "k") that `/i`
+ * (no `u`) does NOT fold, so `.toLowerCase()` alone would NOT faithfully
+ * replicate the old regex's semantics; canonicalizeForCaselessCompare does.
+ */
+function fieldNameMatchesRawCell(fieldName, rawCell) {
+    const n = fieldName.length;
+    const cellLength = rawCell.length;
+    if (n > cellLength)
+        return false;
+    const leadingRun = countLeading(rawCell);
+    const maxOffset = Math.min(leadingRun, cellLength - n);
+    const canonicalFieldName = canonicalizeForCaselessCompare(fieldName);
+    for (let j = 0; j <= maxOffset; j++) {
+        if (canonicalizeForCaselessCompare(rawCell.slice(j, j + n)) !== canonicalFieldName)
+            continue;
+        if (/^[ \t]*$/.test(rawCell.slice(j + n)))
+            return true;
+    }
+    return false;
+}
+/**
+ * Locate the value cell of a pipe-table row `| FieldName | value |` for the
+ * given field name, by scanning `content` line by line (no whole-document
+ * regex). Only a strict two-column row (exactly 3 `|` chars, starting the
+ * line, ending the line after trailing space/tab is stripped) is considered;
+ * this is what makes a 3-column row or an unescaped-pipe-bearing value cell
+ * fail to match, mirroring the previous regex's behaviour. Separator rows
+ * (`| --- | --- |`) are skipped, not matched. The match is case-insensitive.
+ * A line terminator is `\r\n`, a lone `\r`, or a lone `\n` — matching the `m`
+ * flag semantics of the regex this function replaced. Returns the byte range
+ * of the value cell (after trimming surrounding space/tab) so the caller can
+ * splice it directly.
+ */
+function locateFieldRow(content, fieldName) {
+    let lineStart = 0;
+    while (lineStart <= content.length) {
+        // A line terminator is `\r\n`, a lone `\r`, or a lone `\n` (JS treats a
+        // bare `\r` as a line terminator too — the regex this replaced used the
+        // `m` flag, which honors all three). Scan for whichever of `\r`/`\n`
+        // occurs first; if it's `\r` immediately followed by `\n`, the terminator
+        // is 2 chars wide, otherwise 1.
+        let terminatorIndex = -1;
+        let terminatorLength = 0;
+        for (let i = lineStart; i < content.length; i++) {
+            const ch = content[i];
+            if (ch === '\n') {
+                terminatorIndex = i;
+                terminatorLength = 1;
+                break;
+            }
+            if (ch === '\r') {
+                terminatorIndex = i;
+                terminatorLength = content[i + 1] === '\n' ? 2 : 1;
+                break;
+            }
+        }
+        const lineEnd = terminatorIndex === -1 ? content.length : terminatorIndex;
+        const line = content.slice(lineStart, lineEnd);
+        if (line.startsWith('|')) {
+            const pipeCount = (line.match(/\|/g) || []).length;
+            const trimmedEnd = line.replace(/[ \t]+$/, '');
+            if (pipeCount === 3 && trimmedEnd.endsWith('|')) {
+                const cells = splitTableRow(line);
+                if (cells.length === 2 && !isTableSeparatorRow(cells[0])) {
+                    // Line has exactly 3 pipes (enforced above): opening pipe, the
+                    // field/value separator pipe, and the row-closing pipe.
+                    const fieldValueSeparatorPipe = line.indexOf('|', line.indexOf('|') + 1);
+                    const rawCell = line.slice(1, fieldValueSeparatorPipe);
+                    if (fieldNameMatchesRawCell(fieldName, rawCell)) {
+                        const rowClosingPipe = line.indexOf('|', fieldValueSeparatorPipe + 1);
+                        let valueStart = lineStart + fieldValueSeparatorPipe + 1;
+                        while (content[valueStart] === ' ' || content[valueStart] === '\t')
+                            valueStart++;
+                        let valueEnd = lineStart + rowClosingPipe;
+                        while (valueEnd - 1 >= valueStart && (content[valueEnd - 1] === ' ' || content[valueEnd - 1] === '\t'))
+                            valueEnd--;
+                        return { valueStart, valueEnd, rawValue: content.slice(valueStart, valueEnd) };
+                    }
+                }
+            }
+        }
+        if (terminatorIndex === -1)
+            break;
+        lineStart = terminatorIndex + terminatorLength;
+    }
+    return null;
+}
 function stateExtractField(content, fieldName) {
-  const escaped = escapeRegex(fieldName);
-  const boldPattern = new RegExp(`\\*\\*${escaped}:\\*\\*[ \\t]*(.+)`, 'i');
-  const boldMatch = content.match(boldPattern);
-  if (boldMatch)
-    return boldMatch[1].trim();
-  const plainPattern = new RegExp(`^${escaped}:[ \\t]*(.+)`, 'im');
-  const plainMatch = content.match(plainPattern);
-  if (plainMatch)
-    return plainMatch[1].trim();
-  const tableMatch = content.match(tableRowPattern(escaped));
-  if (tableMatch && !isTableSeparatorRow(tableMatch[2]))
-    return tableMatch[4].trim();
-  return null;
+    const escaped = escapeRegex(fieldName);
+    // Bold line-start format: **FieldName:** value. Leading same-line whitespace
+    // matches the writer's established indented-field tolerance.
+    const boldPattern = new RegExp(`^[ \\t]*\\*\\*${escaped}:\\*\\*[ \\t]*(.+)`, 'im');
+    const boldMatch = content.match(boldPattern);
+    if (boldMatch)
+        return boldMatch[1].trim();
+    // Plain line-start format: FieldName: value
+    const plainPattern = new RegExp(`^${escaped}:[ \\t]*(.+)`, 'im');
+    const plainMatch = content.match(plainPattern);
+    if (plainMatch)
+        return plainMatch[1].trim();
+    // Pipe-table format: | FieldName | value |
+    // (Separator rows such as `| --- | --- |` are excluded.)
+    const hit = locateFieldRow(content, fieldName);
+    if (hit)
+        return hit.rawValue.trim();
+    return null;
 }
 
 // ── MIRROR: gsd-core locateFrontmatterFence (frontmatter-fence.cjs) — VERBATIM ─
 // gsd-core 1.16.0's single owner of fence location (ADR-5057 one-owner rule).
+// Audited 2026-11-03 against 1.20.0: textually identical, both regexes included.
 // Upstream it is a genuine leaf — zero imports — so it mirrors whole, options and
 // lenient closer included, rather than only the branches this lint reaches.
 /** A closing fence is a WHOLE line: three dashes, then only spaces or tabs. */
@@ -286,6 +525,7 @@ function locateFrontmatterFence(text, options = {}) {
 }
 
 // ── MIRROR: gsd-core stripFrontmatter (frontmatter.cjs, 1.16.0) — VERBATIM ─────
+// Audited 2026-11-03 against 1.20.0: textually identical.
 // Rebuilt in 1.16.0 on locateFrontmatterFence. The 1.15.0 form was a regex loop
 // (`/^\s*---\r?\n[\s\S]*?\r?\n---\s*/`) that needed a newline before the closing
 // fence, so an empty `---\n---\n` block never stripped. Leading whitespace goes
@@ -307,6 +547,9 @@ function stripFrontmatter(content, opts = {}) {
 }
 
 // ── MIRROR: gsd-core section scoping (#2956, gsd-core 1.10.0) — VERBATIM ───────
+// Audited 2026-11-03 against gsd-core 1.20.0: stripFencedCode, tokenizeHeadings
+// and collectSection are textually identical to markdown-sectionizer.cjs; the
+// scoper's body moved to state-document.cjs (see matchCurrentPositionSection).
 // 1.10.0 stopped reading `Phase:` from the whole STATE.md body and scoped it to
 // the `## Current Position` section, at BOTH seams:
 //   buildStateFrontmatter — the WRITE seam, and the ONLY one this lint mirrors
@@ -503,9 +746,13 @@ function collectSection(content, headingPredicate, opts = {}) {
     return { heading: target, body, bodyStart: bodyStartOffset, bodyEnd: bodyStartOffset + body.length };
 }
 
-// matchCurrentPositionSection (state.cjs) — VERBATIM except the module
-// qualifier on collectSection, which cannot survive extraction into a standalone
-// file (same adaptation the other mirrors make).
+// matchCurrentPositionSection — VERBATIM body of stateCurrentPositionSlice
+// (state-document.cjs), except the module qualifier on collectSection, which
+// cannot survive extraction into a standalone file (same adaptation the other
+// mirrors make). In gsd-core 1.20.0 state.cjs's matchCurrentPositionSection is a
+// one-line delegation to that function, so the body lives there now; the name is
+// kept because it is the one every write-seam call site spells. Probe §4f
+// differentials it against the exported stateCurrentPositionSlice itself.
 function matchCurrentPositionSection(body) {
     const isCurrentPosition = (h) => (h.level === 2 || h.level === 3) && h.text.trim().toLowerCase() === 'current position';
     const section = collectSection(body, isCurrentPosition, { levelBounded: true });

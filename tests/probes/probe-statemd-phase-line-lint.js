@@ -47,6 +47,10 @@
 //   The 1.19.0 fixtures (2026-10-30) are the fourth instance: upstream began
 //   nulling `ready to execute` as a name, the parser differential stayed green
 //   because no corpus line carried the phrase, and only the 4e text pin went red.
+//   Section 1e + the separating §4b rows (2026-11-03) are the fifth: the
+//   stateExtractField mirror kept the pre-1.14.0 unanchored bold rung and the
+//   retired tableRowPattern through 1.20.0 under a "VERBATIM" header. §4b was a
+//   real differential the whole time, but no corpus row separated the two forms.
 //   Each new fixture is a parser cell, a verdict check and a write-seam document
 //   at once (operator ruling 2026-10-30: one fixture source, never a side list).
 // Backs docs/decisions.md 2026-06-25 STATE.md phase-line lint row, the
@@ -609,6 +613,52 @@ for (const c of REPAIR_CASES) {
 // an advice line stopped matching its finder and the block went quiet.
 ok(LIVE_REPAIRS.length >= 13, `[repair] repaired-document corpus is non-vacuous (${LIVE_REPAIRS.length} >= 13)`);
 
+// ── 1e. The bold rung is LINE-ANCHORED (gsd-core 1.14.0; mirrored 2026-11-03) ──
+// Upstream's bold pattern became `^[ \t]*\*\*Field:\*\*` (flags `im`) in v1.14.0.
+// The hook kept the unanchored `i` form through 1.20.0 under a comment calling it
+// "unchanged since 1.7.0", so any `**Phase:**` that is not at the start of its line
+// was a Phase field to the lint and not to gsd-core. Every expectation below was
+// measured against the live write seam (syncStateFrontmatter) on 1.20.0, and every
+// fixture but the closing control is RED against the pre-fix hook for the reason
+// its comment gives (the control passes either way; it guards the opposite
+// mutation, an anchor too tight for upstream's leading-whitespace tolerance). These
+// documents join the §4h oracle corpus, so the seam re-judges them on every run.
+const BOLD_CASES = [
+  // FALSE WARN. A prose mention is the only `**Phase:**` in the section; upstream
+  // harvests no phase at all, so there is nothing to clobber. Pre-fix: the lint read
+  // `9 (Other) — EXECUTING` out of the sentence and warned that "Other" would land.
+  { name: 'prose mention of **Phase:** is not the Phase field',
+    content: STATE(9, 'Real', 'Note: see **Phase:** 9 (Other) — EXECUTING'),
+    warn: false },
+  // FALSE WARN. The same through a list bullet, the likeliest hand-written shape.
+  { name: 'list-bullet **Phase:** is not the Phase field',
+    content: STATE(9, 'Real', '- **Phase:** 9 (Other) — EXECUTING'),
+    warn: false },
+  // MISSED WARN. The mid-line mention carries the curated name; the real `Phase:`
+  // line below it carries a multi-word status tail that upstream writes over the
+  // curated name. Pre-fix: the lint read the mention, saw agreement, stayed silent.
+  { name: 'mid-line mention agreeing with curated must not mask a clobbering Phase: line',
+    content: STATE(9, 'Real', 'Carried over from **Phase:** 9 — Real\nPhase: 9 (Wrong) — AWAITING OPERATOR HOST TRIP'),
+    warn: true, harvested: 'AWAITING OPERATOR HOST TRIP' },
+  // WRONG NAME. Both readers warn, but pre-fix the advisory named the mid-line
+  // sentence tail ("EXECUTING above.") instead of the name upstream writes.
+  { name: 'mid-line mention must not supply the harvested name',
+    content: STATE(9, 'Real', 'See **Phase:** 9 (Real) — EXECUTING above.\nPhase: 9 (Wrong) — EXECUTING'),
+    warn: true, harvested: 'Wrong' },
+  // Control: an INDENTED line-start bold field is still the field. Upstream's
+  // `^[ \t]*` tolerates leading same-line whitespace; an over-tight anchor (`^\*\*`)
+  // would turn this silent.
+  { name: 'indented line-start **Phase:** is still the field (control)',
+    content: STATE(9, 'Real', '  **Phase:** 9 (Other) — EXECUTING'),
+    warn: true, harvested: 'Other' },
+];
+for (const c of BOLD_CASES) {
+  const r = h.lintStateMd(c.content);
+  ok(r.shouldWarn === c.warn, `[bold-anchor] ${c.name}`);
+  if (c.harvested !== undefined)
+    ok(r.harvested === c.harvested, `[bold-anchor] ${c.name} → reports "${c.harvested}"`);
+}
+
 // ── 2. Path matcher ───────────────────────────────────────────────────────────
 ok(h.isStateMdPath('/x/y/.planning/STATE.md'), 'isStateMdPath matches absolute .planning/STATE.md');
 ok(h.isStateMdPath('.planning/STATE.md'), 'isStateMdPath matches relative .planning/STATE.md');
@@ -756,6 +806,8 @@ if (!fs.existsSync(GSD_LIB)) {
   const exportsPresent = !loadErr
     && typeof (PI || {}).parsePhaseFromProse === 'function'
     && typeof (SD || {}).stateExtractField === 'function'
+    // The scoper's single owner since 1.20.0 (§4f compares against it directly).
+    && typeof (SD || {}).stateCurrentPositionSlice === 'function'
     && typeof (FMOD || {}).stripFrontmatter === 'function'
     && typeof (FMOD || {}).parseFrontmatter === 'function'
     && typeof (FFENCE || {}).locateFrontmatterFence === 'function'
@@ -807,7 +859,13 @@ if (!fs.existsSync(GSD_LIB)) {
     // literal left to pin: upstream's pipe-table branch is now a delegation to
     // locateFieldRow(), an unexported character scanner. Text-matching could
     // only assert the delegation still existed; this asserts the hook's own
-    // table implementation still AGREES with it.
+    // table implementation still AGREES with it. Since 2026-11-03 that
+    // implementation IS a verbatim mirror of locateFieldRow. Before then it was
+    // the retired tableRowPattern regex, and the bold rung was the pre-1.14.0
+    // unanchored form. Both drifts passed this differential green for six
+    // releases, because no row below separated the two forms. A green here proves
+    // agreement on THIS corpus and nothing more: on a bump, read what upstream
+    // changed and add the rows that separate old from new BEFORE re-mirroring.
     const FIELD_DOCS = [
       { label: 'bold', doc: '**Phase:** 3 (alpha) — EXECUTING\n', field: 'Phase' },
       { label: 'plain', doc: 'Phase: 4 (beta) — DONE\n', field: 'Phase' },
@@ -827,6 +885,34 @@ if (!fs.existsSync(GSD_LIB)) {
       { label: 'unterminated bold', doc: '**Phase: 3\n', field: 'Phase' },
       { label: 'first occurrence wins', doc: 'Phase: one\nPhase: two\n', field: 'Phase' },
       { label: 'different field', doc: '**Status:** EXECUTING\n', field: 'Status' },
+      // ── Rows that SEPARATE the pre-1.14.0 mirror from upstream (2026-11-03). ──
+      // The corpus above agreed with BOTH forms, which is how a six-release drift
+      // passed this differential green. Each row below diverged against the pre-fix
+      // hook (negative-controlled) and agrees after the re-mirror.
+      // Bold rung, line-anchored since v1.14.0 (`^[ \t]*\*\*F:\*\*`, flags `im`):
+      { label: 'mid-line bold is not the field', doc: 'Note: see **Phase:** 9 below\n', field: 'Phase' },
+      { label: 'list-bullet bold is not the field', doc: '- **Phase:** 9\n', field: 'Phase' },
+      { label: 'blockquote bold is not the field', doc: '> **Phase:** 9\n', field: 'Phase' },
+      { label: 'triple-star bold is not the field', doc: '***Phase:** 9\n', field: 'Phase' },
+      { label: 'line-start bold beats an EARLIER mid-line bold', doc: 'x **Phase:** early\n**Phase:** late\n', field: 'Phase' },
+      // Table rung, locateFieldRow's line split (\r\n, \r, \n only) vs the old
+      // `m`-flag regex, whose `^`/`$` also broke on U+2028/U+2029 and whose value
+      // class `[^|\n]` crossed a lone \r:
+      { label: 'lone CR inside a table value splits the row', doc: '| Phase | 3\r4 |\n', field: 'Phase' },
+      { label: 'U+2028 before a table row is not a line break', doc: 'x\u2028| Phase | 7 |\n', field: 'Phase' },
+      { label: 'U+2028 after a table row is not a line break', doc: '| Phase | 7 |\u2028x\n', field: 'Phase' },
+      // Table-rung rules that agreed before AND after — coverage, so a future
+      // locateFieldRow change to any of them diverges here rather than nowhere:
+      { label: 'indented bold is still the field', doc: '  **Phase:** 3\n', field: 'Phase' },
+      { label: 'escaped pipe in a table value (4 pipes) is refused', doc: '| Phase | 7 \\| x |\n', field: 'Phase' },
+      { label: 'separator row before the field row', doc: '| --- | --- |\n| Phase | 7 |\n', field: 'Phase' },
+      { label: 'indented table row is refused', doc: '  | Phase | 7 |\n', field: 'Phase' },
+      { label: 'tab-padded field cell', doc: '|\tPhase\t| 7 |\n', field: 'Phase' },
+      { label: 'trailing tab after the closing pipe', doc: '| Phase | 7 |\t\n', field: 'Phase' },
+      { label: 'field cell matches case-insensitively', doc: '| phase | 7 |\n', field: 'Phase' },
+      { label: 'KELVIN SIGN does not fold onto K (non-u /i)', doc: '| \u212Aey | 7 |\n', field: 'Key' },
+      { label: 'empty table value cell', doc: '| Phase |  |\n', field: 'Phase' },
+      { label: 'CR-only document', doc: '| A | b |\r| Phase | 7 |\r', field: 'Phase' },
     ];
     differential('stateExtractField', FIELD_DOCS, 15,
       (e) => [h.stateExtractField(e.doc, e.field), SD.stateExtractField(e.doc, e.field)]);
@@ -970,6 +1056,14 @@ if (!fs.existsSync(GSD_LIB)) {
       const upsSection = MS.collectSection(e.doc, isCP, { levelBounded: true });
       return [h.matchCurrentPositionSection(e.doc), upsSection ? upsSection.body : null];
     });
+    // The differential above hands upstream's collectSection THIS FILE'S copy of
+    // the heading predicate, so a change to upstream's own predicate (another
+    // heading level, a second accepted title) would keep it green. Since 1.20.0 the
+    // scoper has an exported single owner, state-document.cjs's
+    // stateCurrentPositionSlice (state.cjs's matchCurrentPositionSection delegates
+    // to it), so compare against that too: predicate and options included.
+    differential('matchCurrentPositionSection vs stateCurrentPositionSlice', SECTION_DOCS, 12,
+      (e) => [h.matchCurrentPositionSection(e.doc), SD.stateCurrentPositionSlice(e.doc)]);
 
     // ── 4h. The COMPOSITION oracle — behavioural, over the PUBLIC write path ──
     // REPLACES the 4g text pin (retired 2026-08-19). 4g counted call shapes in
@@ -999,7 +1093,7 @@ if (!fs.existsSync(GSD_LIB)) {
     // sync (same design as §4a). The expectation is DERIVED from upstream's own
     // output rather than hand-written — the pre-fix session wrote a wrong literal
     // expectation for exactly this reason.
-    const ORACLE_DOCS = [...CASES, ...SCOPE_CASES, ...FIELD_CASES, ...REPAIR_CASES].map((c) => c.content);
+    const ORACLE_DOCS = [...CASES, ...SCOPE_CASES, ...FIELD_CASES, ...REPAIR_CASES, ...BOLD_CASES].map((c) => c.content);
     ok(ORACLE_DOCS.length >= 20,
       `write-seam oracle corpus is non-vacuous (${ORACLE_DOCS.length} >= 20)`);
 
