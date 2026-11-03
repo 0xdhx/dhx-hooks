@@ -74,8 +74,8 @@ STUB="$REPO/tests/fixtures/guard-deadline/stub-busy.js"
 # shellcheck source=tests/probes/lib/load-factor.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
 # The probe's own wall bounds scale with the runner's load reading (AC-2; 1 by hand): the outer
-# `timeout 8` backstops (expiry fails a cell), the K/L wait loops' iteration caps, and the L5/L8 elapsed
-# bounds. The cut under test (DHX_GUARD_DEADLINE_S=2.0,2.6) and the 1.5 s CPU line are NOT scaled.
+# `timeout 8` backstops (expiry fails a cell), the K/L wait loops' iteration caps, and the L5 elapsed
+# bound; L8 asserts an order instead of a time. The cut under test (DHX_GUARD_DEADLINE_S=2.0,2.6) and the 1.5 s CPU line are NOT scaled.
 _T8=$(probe_scaled 8)
 PASSED=0; FAILED=0
 ok()   { echo "OK   $1"; PASSED=$((PASSED + 1)); }
@@ -539,15 +539,19 @@ _lcell L4 "$L/h4" "$T/outside" sleep 30 &
 _lcell L5 "$L/h5" - sleep 30 &
 _lcell L6 "$L/h6" - sleep 30 &
 command -v node >/dev/null 2>&1 && _lcell L1i "$L/h1i" - node "$STUB" &
-# L7 / L8: the supervise_fork entry point, and a writer that hangs 5 s (the walk patched to sleep) under
+# L7 / L8: the supervise_fork entry point, and a writer that hangs 30 s (the walk patched to sleep) under
 # both entry points; the CLI leg runs inside $( ), so a writer still holding its stdout would hold it.
+# L8 asserts an ORDER, not a time (tier-load AC-2, 2026-11-02): the writer records its pid, then sleeps 30 s,
+# and the cell passes only when that writer is still alive once the verdict is back. A verdict that waited
+# on it — in-process, or through a held stdout — cannot come back before it dies, at any load.
 # L9 / L10: the CLI's sample patched so the pick is no coin flip — the leader (pid == pgid) at 0.05 s of
 # CPU and every other process at 0 (L9), or the leader as the group's only live process (L10).
-_lpy() {  # name home mode(fork|hang-fork|hang-cli|lead-out-cli|lead-only-cli) → $T/L.<name>: "rc-or-kind elapsed"
-  local t0 out rc
+_LW60=$(probe_scaled 60)
+_lpy() {  # name home mode(fork|hang-fork|hang-cli|lead-out-cli|lead-only-cli) → $T/L.<name>: "rc-or-kind elapsed alive"
+  local t0 out rc alive=- p st w
   t0=$EPOCHREALTIME
   out=$(env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_TRACE -u XDG_STATE_HOME HOME="$2" \
-    DHX_GUARD_DEADLINE_S=2.0,2.6 timeout "$_T8" python3 -B -I - "$LIB" "$3" "$T/L8.pids" 2>/dev/null <<'PY'
+    DHX_GUARD_DEADLINE_S=2.0,2.6 timeout "$_T8" python3 -B -I - "$LIB" "$3" "$T/$1.pids" 2>/dev/null <<'PY'
 import importlib.util, os, sys, time
 spec = importlib.util.spec_from_file_location("gd", sys.argv[1])
 gd = importlib.util.module_from_spec(spec); spec.loader.exec_module(gd)
@@ -555,7 +559,7 @@ if sys.argv[2].startswith("hang"):
     def hang():  # the writer records its pid first, so the probe can reap it once L8 is read
         with open(sys.argv[3], "a") as f:
             f.write(f"{os.getpid()}\n")
-        time.sleep(5)
+        time.sleep(30)
     gd._cutlog_dir_fd = hang
 if sys.argv[2].startswith("lead"):
     real = gd._sample
@@ -573,7 +577,19 @@ print(gd.supervise_fork(lambda latch: time.sleep(30)).kind)
 PY
   )
   rc=$?
-  echo "${out:-$rc} $(python3 -c "print(round($EPOCHREALTIME - $t0, 3))")" > "$T/L.$1"
+  if [[ $3 == hang-* ]]; then
+    # alive: every recorded writer still runs (state not Z) and is python3; none: it never recorded
+    alive=none
+    for ((w = 0; w < _LW60; w++)); do [[ -s $T/$1.pids ]] && break; sleep 0.05; done
+    if [[ -s $T/$1.pids ]]; then
+      alive=yes
+      while read -r p; do
+        st=$(awk '{ print $3 }' "/proc/$p/stat" 2>/dev/null)
+        [[ -n $st && $st != Z && $(cat "/proc/$p/comm" 2>/dev/null) == python3 ]] || alive=no
+      done < "$T/$1.pids"
+    fi
+  fi
+  echo "${out:-$rc} $(python3 -c "print(round($EPOCHREALTIME - $t0, 3))") $alive" > "$T/L.$1"
 }
 _lpy L7 "$L/h7" fork &
 _lpy L8f "$L/h7" hang-fork &
@@ -644,22 +660,21 @@ read -r k el < "$T/L.L7"; f=$(_lfile "$L/h7")
 [[ $k == stall ]] && jq -se 'length == 1 and .[0].guard == "scope" and .[0].outcome == "stall"' "$f" >/dev/null 2>&1 \
   && ok "L7 log: a supervise_fork cut (the scope guard's path) appends one record" \
   || fail "L7 log: a supervise_fork cut (the scope guard's path) appends one record — $k, $(_lines "$f") lines: $(head -c 300 "$f" 2>/dev/null)"
-# L8's bound scales with load but stays under 6.5 s: a verdict that waited on the 5 s hang lands past
-# 7 s (2.0 s cut + 5 s), and that sleep is wall time load does not stretch, so the tooth survives f = 4.
-_B29=$(awk -v b="$(probe_scaled_dec 2.9)" 'BEGIN { printf "%.3f", (b < 6.5) ? b : 6.5 }')
-read -r k el < "$T/L.L8f"
-python3 -c "import sys; sys.exit(not $el < $_B29)" && [[ $k == stall ]] \
-  && ok "L8 log: a log write that hangs 5 s leaves supervise_fork's verdict on time (stall in ${el}s)" \
-  || fail "L8 log: a log write that hangs 5 s leaves supervise_fork's verdict on time — $k in ${el}s (bound ${_B29}s)"
-read -r k el < "$T/L.L8c"
-python3 -c "import sys; sys.exit(not $el < $_B29)" && [[ $k == 98 ]] \
-  && ok "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time (rc 98 in ${el}s)" \
-  || fail "L8 log: a log write that hangs 5 s leaves the CLI's verdict and its stdout on time — rc $k in ${el}s (bound ${_B29}s)"
-# L8's writers sleep out the rest of their 5 s hang after the verdict: reap them by recorded pid
+# L8 is an order, not a bound (see L7 / L8 above): the verdict is back while the 30 s writer still runs.
+# The elapsed figure is printed, never judged.
+read -r k el al < "$T/L.L8f"
+[[ $k == stall && $al == yes ]] \
+  && ok "L8 log: a log write that hangs leaves supervise_fork's verdict ahead of the writer (stall in ${el}s, writer alive)" \
+  || fail "L8 log: a log write that hangs leaves supervise_fork's verdict ahead of the writer — $k in ${el}s, writer $al"
+read -r k el al < "$T/L.L8c"
+[[ $k == 98 && $al == yes ]] \
+  && ok "L8 log: a log write that hangs leaves the CLI's verdict and its stdout ahead of the writer (rc 98 in ${el}s, writer alive)" \
+  || fail "L8 log: a log write that hangs leaves the CLI's verdict and its stdout ahead of the writer — rc $k in ${el}s, writer $al"
+# L8's writers sleep out the rest of their 30 s hang after the verdict: reap them by recorded pid
 # (comm-checked), or they outlive the probe.
 while read -r pid; do
   [[ $(cat "/proc/$pid/comm" 2>/dev/null) == python3 ]] && kill "$pid" 2>/dev/null
-done < <(cat "$T/L8.pids" 2>/dev/null)
+done < <(cat "$T/L8f.pids" "$T/L8c.pids" 2>/dev/null)
 read -r k el < "$T/L.L9"; f=$(_lfile "$L/h9")
 [[ $k == 98 ]] && jq -se 'length == 1 and .[0].outcome == "stall" and .[0].x.comm == "sleep"' "$f" >/dev/null 2>&1 \
   && ok "L9 log: a CLI stall whose leader out-runs the command names the command, verdict unchanged (rc 98)" \

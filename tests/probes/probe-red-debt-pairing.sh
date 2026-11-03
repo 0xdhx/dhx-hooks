@@ -26,6 +26,8 @@
 #
 # INVARIANT: an unpaired RED debt cannot go unreported on any commit, armed or
 # not; and it cannot block before the grace window nor stay unblocking after it.
+# INVARIANT: the debt is judged on the bytes being committed (the index, sealed),
+# never on a peer's uncommitted disk bytes (A10, A11; 2026-11-02).
 #
 # Run: bash tests/probes/probe-red-debt-pairing.sh
 # SAFE_FOR_LIVE: yes  (every case runs inside a throwaway `git init` repo under
@@ -224,6 +226,38 @@ red_commit "$TA9" 30 "probe-fixture-owed.sh"
 run_gate "$TA9"
 assert "A9: RED commit older than the 7-day lookback is not scanned (cost guard)" \
   "$([[ "$GRC" -eq 0 ]] && echo true || echo false)"
+
+# ---- A10: a PEER's unstaged red on a paid roster probe -> not this commit's debt
+# Tier-load brief AC-4 cell (1), reproduced by close review round 1 (2026-11-02): the roster
+# probe's committed bytes are green, a peer has left a red copy on disk, and an unrelated
+# change is committed. #8e used to run the worktree copy and block with "That GREEN has not
+# landed". It now judges this commit's own index, sealed. Pair: C3 (same setup, disk green).
+sandbox TA10
+write_probe "$TA10" probe-fixture-paid.sh 0
+git -C "$TA10" add -f tests/probes/probe-fixture-paid.sh >/dev/null 2>&1
+git -C "$TA10" commit -q --no-verify -m "add fixture" >/dev/null 2>&1
+red_commit "$TA10" 5 "probe-fixture-paid.sh" "paid debt, peer red on disk"
+write_probe "$TA10" probe-fixture-paid.sh 1     # the peer's uncommitted red edit, never staged
+run_gate "$TA10"
+assert "A10: a peer's unstaged red on a paid roster probe does not block an unrelated commit (exit 0)" \
+  "$([[ "$GRC" -eq 0 ]] && echo true || echo false)"
+assert "A10: and is not reported as this commit's red debt" \
+  "$(grep -qi 'shipped red' <<<"$GOUT" && echo false || echo true)"
+
+# ---- A11: the bytes being committed are judged, not the disk -------------------
+# The other direction (the 2026-10-09 private-index shape): the STAGED roster probe is red,
+# the disk copy green. #8e must block on the staged bytes; a worktree run would pass.
+sandbox TA11
+write_probe "$TA11" probe-fixture-owed.sh 0
+git -C "$TA11" add -f tests/probes/probe-fixture-owed.sh >/dev/null 2>&1
+git -C "$TA11" commit -q --no-verify -m "add fixture" >/dev/null 2>&1
+red_commit "$TA11" 5 "probe-fixture-owed.sh" "staged red, disk green"
+write_probe "$TA11" probe-fixture-owed.sh 1
+git -C "$TA11" add -f tests/probes/probe-fixture-owed.sh >/dev/null 2>&1
+write_probe "$TA11" probe-fixture-owed.sh 0     # disk back to green; the index keeps the red
+run_gate "$TA11"
+assert "A11: a red STAGED roster probe blocks although the disk copy is green" \
+  "$([[ "$GRC" -ne 0 ]] && grep -q 'BLOCKED: a DHX_RED_COMMIT shipped red' <<<"$GOUT" && echo true || echo false)"
 
 echo
 echo "=== commit-msg: DHX-Red-Probes roster trailer ==="

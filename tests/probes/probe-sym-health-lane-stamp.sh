@@ -39,6 +39,9 @@
 #   /dhx:sym gsd-update can flip this verdict with the repo unchanged)
 # HERMETIC_TIER: yes (6 publisher runs + 6 hook runs + 5 node spawns; ~3s)
 set -uo pipefail
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_T40=$(probe_scaled 40)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOOK="$REPO/dhx/dhx-health-check.sh"
@@ -115,13 +118,14 @@ hook_pk() {
 # absence check on a render. Both shapes are satisfied by a harness that produced
 # NOTHING, so each is anchored on a value the fixture can legitimately produce, and
 # the render is proved live before its content is judged.
-# Hang guard 40 s: a fixed literal at the load cap (4 x the old 10 s); a run-time value would read to the
-# fixture-builder lint as a command word only bash knows (clause D). (2026-10-31, AC-2)
-render() { HOME="$1" CLAUDE_CONFIG_DIR="$2" timeout 40 node "$WRAPPER" \
+# Hang guard 40 s at idle, scaled by the runner's load factor (lib/load-factor.sh; tier-load AC-2, 2026-11-02 —
+# a fixed literal until the close review refuted it). The scaled duration makes render a builder to the fixture
+# lint (clause D), hence the mkdir-gate marks on its calls.
+render() { HOME="$1" CLAUDE_CONFIG_DIR="$2" timeout "$_T40" node "$WRAPPER" \
     <<<'{"session_id":"probe-stamp","version":"2.1.112"}' 2>"$SCRATCH/render.err"; }
 render_live() {
   local out rc
-  out="$(render "$1" "$2")"; rc=$?
+  out="$(render "$1" "$2")"; rc=$?   # mkdir-gate: returns statusline text, never a path
   (( rc == 0 )) || return 1
   [[ -n "${out//[[:space:]]/}" ]] || return 1
   printf '%s\n' "$out"
@@ -310,7 +314,7 @@ B5="$(make_lane "$H5" broken broken)"
 run_hook "$H5" "$B5"                                     # health.json = MISSING (true)
 printf '{"plugin_keys":"ok","config_dir":"/nonexistent/other-lane","checked_at":"%s"}' "$now_utc" \
   > "$H5/.cache/dhx/sym-health.json"                     # a foreign 'ok' arrives
-if ! out="$(render_live "$H5" "$B5")"; then
+if ! out="$(render_live "$H5" "$B5")"; then   # mkdir-gate: returns statusline text, never a path
   bad "[8] PROBE ERROR: the statusline wrapper could not be driven" \
       "wrapper: $WRAPPER | stderr: $(head -2 "$SCRATCH/render.err" | tr '\n' ' ')"
 elif grep -q 'plugin-keys:MISSING' <<<"$out"; then
@@ -441,7 +445,7 @@ rm -f "$H8/.cache/dhx/sym-health.json"
 cat > "$H8/.cache/dhx/health.json" <<'HJ'
 {"worktree_patches":"patched","read_guard":"patched","claude_md":"ok","settings_chain":"ok","plugin_keys":"ok","hooks_wiring":"ok","checked":0}
 HJ
-if ! out="$(render_live "$H8" "$B8")"; then
+if ! out="$(render_live "$H8" "$B8")"; then   # mkdir-gate: returns statusline text, never a path
   bad "[11] PROBE ERROR: the statusline wrapper could not be driven" \
       "wrapper: $WRAPPER | stderr: $(head -2 "$SCRATCH/render.err" | tr '\n' ' ')"
 elif grep -q 'plugin-keys:MISSING' <<<"$out"; then

@@ -61,6 +61,9 @@
 #                       read-only raw.githubusercontent.com GETs — see the NOTE above.)
 
 set -uo pipefail
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_T20=$(probe_scaled 20); _T900=$(probe_scaled 900)
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPT="$REPO/scripts/sync-public-mirror.sh"
@@ -149,14 +152,14 @@ _assert "[4] env can only push the mode TOWARD rehearsal" "yes" \
 # timeout was not the safety it looked like: the pipeline reached the push inside 20s and
 # force-pushed the PRODUCTION mirror from inside a pre-commit suite run. Never invoke a
 # publish-capable mode here without both --print-mode and the fixture remote.
-# LOAD (tier-load brief AC-2): the `timeout 20` in _mode / _env_mode and the `timeout 900` backstops
-# below are fixed literals on purpose, each already past the load cap (4x) of what it bounds: --print-mode
-# only parses its arguments (well under 1 s), and the whole probe, all six rehearsal/publish runs
-# included, took 36 s at load ~45 (2026-11-01). A runtime value here would also read to the
-# fixture-builder lint as a command word inside a captured helper.
+# LOAD (tier-load brief AC-2): the 20 s hang guard in _mode / _env_mode and the 900 s backstops below
+# scale by the runner's load factor (lib/load-factor.sh; 2026-11-02 — fixed literals until the close review
+# refuted that as neither permitted method). The scaled duration makes _mode / _env_mode builders to the
+# fixture lint (clause D), hence the mkdir-gate marks on their calls. Neither bound is a safety: the
+# safety is --print-mode plus the fixture remote, per the paragraph above.
 _mode() { # $@ -> "DRY" | "LIVE" | "REFUSED" | "?"
   local out
-  out=$(cd "$REPO" && PUBLIC_REMOTE="$SAFE_REMOTE" timeout 20 bash "$SCRIPT" "$@" --print-mode 2>&1)
+  out=$(cd "$REPO" && PUBLIC_REMOTE="$SAFE_REMOTE" timeout "$_T20" bash "$SCRIPT" "$@" --print-mode 2>&1)
   case "$out" in
     *"MODE: DRY RUN"*)      echo "DRY" ;;
     *"MODE: LIVE PUBLISH"*) echo "LIVE" ;;
@@ -165,16 +168,16 @@ _mode() { # $@ -> "DRY" | "LIVE" | "REFUSED" | "?"
   esac
 }
 
-_assert "[5] bare invocation announces DRY RUN" "DRY" "$(_mode)"
-_assert "[6] --dry-run announces DRY RUN" "DRY" "$(_mode --dry-run)"
-_assert "[7] -n announces DRY RUN" "DRY" "$(_mode -n)"
-_assert "[8] --push announces LIVE PUBLISH" "LIVE" "$(_mode --push)"
+_assert "[5] bare invocation announces DRY RUN" "DRY" "$(_mode)"   # mkdir-gate: returns --print-mode output, never a path
+_assert "[6] --dry-run announces DRY RUN" "DRY" "$(_mode --dry-run)"   # mkdir-gate: returns --print-mode output, never a path
+_assert "[7] -n announces DRY RUN" "DRY" "$(_mode -n)"   # mkdir-gate: returns --print-mode output, never a path
+_assert "[8] --push announces LIVE PUBLISH" "LIVE" "$(_mode --push)"   # mkdir-gate: returns --print-mode output, never a path
 
 # Typo'd flags must land on the refusal, never the publish path. This is the exact
 # 2026-07-21 shape: an argument the script does not understand.
-_assert "[9] --dryrun (typo) refuses" "REFUSED" "$(_mode --dryrun)"
-_assert "[10] --dry_run (typo) refuses" "REFUSED" "$(_mode --dry_run)"
-_assert "[11] --bogus refuses" "REFUSED" "$(_mode --bogus)"
+_assert "[9] --dryrun (typo) refuses" "REFUSED" "$(_mode --dryrun)"   # mkdir-gate: returns --print-mode output, never a path
+_assert "[10] --dry_run (typo) refuses" "REFUSED" "$(_mode --dry_run)"   # mkdir-gate: returns --print-mode output, never a path
+_assert "[11] --bogus refuses" "REFUSED" "$(_mode --bogus)"   # mkdir-gate: returns --print-mode output, never a path
 
 # Override set here too, though this path refuses at parse time — "I reasoned it was
 # safe" is what produced the production push. The rule is unconditional: no invocation
@@ -192,7 +195,7 @@ _env_mode() { # $1 DRY_RUN value -> "DRY" | "LIVE" | "?"
   local out
   # Kept on ONE line on purpose: the [19] self-lint is deliberately line-based, so a
   # continuation would hide the override from it. Dumb-and-true beats clever-and-fooled.
-  out=$(cd "$REPO" && DRY_RUN="$1" PUBLIC_REMOTE="$SAFE_REMOTE" timeout 20 bash "$SCRIPT" --print-mode 2>&1)
+  out=$(cd "$REPO" && DRY_RUN="$1" PUBLIC_REMOTE="$SAFE_REMOTE" timeout "$_T20" bash "$SCRIPT" --print-mode 2>&1)
   case "$out" in
     *"MODE: DRY RUN"*)      echo "DRY" ;;
     *"MODE: LIVE PUBLISH"*) echo "LIVE" ;;
@@ -203,8 +206,8 @@ _env_mode() { # $1 DRY_RUN value -> "DRY" | "LIVE" | "?"
 # as a design: an exported 0 from an unrelated command hours earlier turned a BARE
 # invocation into a force-push, and the banner then lied ("--push given"). The env path
 # was removed rather than documented; these now assert the removal. See [26]/[27].
-_assert "[13] DRY_RUN=0 does NOT publish (env publish path removed)" "DRY" "$(_env_mode 0)"
-_assert "[14] DRY_RUN=junk rehearses" "DRY" "$(_env_mode junk)"
+_assert "[13] DRY_RUN=0 does NOT publish (env publish path removed)" "DRY" "$(_env_mode 0)"   # mkdir-gate: returns --print-mode output, never a path
+_assert "[14] DRY_RUN=junk rehearses" "DRY" "$(_env_mode junk)"   # mkdir-gate: returns --print-mode output, never a path
 
 # --- End-to-end: rehearsal pushes NOTHING, --push pushes SOMETHING ----------
 # Both run the full pipeline against a temp bare repo standing in for the mirror.
@@ -224,11 +227,11 @@ _remote_head() { git --git-dir="$BARE" rev-parse --verify refs/heads/main 2>/dev
 _assert "[15] fixture remote starts empty" "EMPTY" "$(_remote_head)"
 
 # Rehearsal against the fixture remote — must leave it untouched.
-( cd "$REPO" && PUBLIC_REMOTE="$BARE" timeout 900 bash "$SCRIPT" --dry-run >/dev/null 2>&1 )
+( cd "$REPO" && PUBLIC_REMOTE="$BARE" timeout "$_T900" bash "$SCRIPT" --dry-run >/dev/null 2>&1 )
 _assert "[16] rehearsal leaves the remote untouched" "EMPTY" "$(_remote_head)"
 
 # Live publish against the fixture remote — must land a commit.
-PUSH_OUT=$( cd "$REPO" && PUBLIC_REMOTE="$BARE" timeout 900 bash "$SCRIPT" --push 2>&1 )
+PUSH_OUT=$( cd "$REPO" && PUBLIC_REMOTE="$BARE" timeout "$_T900" bash "$SCRIPT" --push 2>&1 )
 PUSHED="$(_remote_head)"
 _assert "[17] --push lands a commit on the remote" "yes" \
   "$([[ "$PUSHED" != "EMPTY" && ${#PUSHED} -eq 40 ]] && echo yes || echo no)"
@@ -283,8 +286,8 @@ RC_CONFLICT2=$( cd "$REPO" && PUBLIC_REMOTE="$SAFE_REMOTE" bash "$SCRIPT" --push
 _assert "[25] --push --dry-run refuses (order-independent)" "2" "$RC_CONFLICT2"
 
 # --- env DRY_RUN can only push TOWARD rehearsal (Codex finding 2) -----------
-_assert "[26] env DRY_RUN=0 does NOT publish on a bare invocation" "DRY" "$(_env_mode 0)"
-_assert "[27] env DRY_RUN=1 still rehearses" "DRY" "$(_env_mode 1)"
+_assert "[26] env DRY_RUN=0 does NOT publish on a bare invocation" "DRY" "$(_env_mode 0)"   # mkdir-gate: returns --print-mode output, never a path
+_assert "[27] env DRY_RUN=1 still rehearses" "DRY" "$(_env_mode 1)"   # mkdir-gate: returns --print-mode output, never a path
 
 # --- set-but-empty override refuses rather than defaulting to production ----
 RC_EMPTY=$( cd "$REPO" && PUBLIC_REMOTE="" bash "$SCRIPT" --push --print-mode >/dev/null 2>&1; echo $? )
@@ -327,7 +330,7 @@ BARE_NOID="$TMP/fake-mirror-noident.git"; git init --bare -q "$BARE_NOID"
 _assert "[32] the fixture environment genuinely has NO committer identity" "yes" \
   "$(env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL GIT_CONFIG_GLOBAL="$TMP/empty.gitconfig" git var GIT_COMMITTER_IDENT >/dev/null 2>&1 && echo no || echo yes)"
 
-RC_NOID=$( cd "$REPO" && PUBLIC_REMOTE="$BARE_NOID" env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL GIT_CONFIG_GLOBAL="$TMP/empty.gitconfig" timeout 900 bash "$SCRIPT" --push >/dev/null 2>&1; echo $? )
+RC_NOID=$( cd "$REPO" && PUBLIC_REMOTE="$BARE_NOID" env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL GIT_CONFIG_GLOBAL="$TMP/empty.gitconfig" timeout "$_T900" bash "$SCRIPT" --push >/dev/null 2>&1; echo $? )
 _assert "[33] a publish with no committer identity still succeeds" "0" "$RC_NOID"
 _assert "[34] ...and the version tag actually lands" "yes" \
   "$(grep -q . < <(git --git-dir="$BARE_NOID" tag -l 2>/dev/null) && echo yes || echo no)"
@@ -352,7 +355,7 @@ grep -q 'probe: simulated post-push failure' "$MUTANT_POST" && grep -q 'probe: s
   || { echo "FAIL fixture setup: a mutant publisher was not written, or its injection anchor no longer matches $SCRIPT"; exit 1; }
 
 BARE_TRAP="$TMP/fake-mirror-trap.git"; git init --bare -q "$BARE_TRAP"
-TRAP_OUT=$( cd "$REPO" && PUBLIC_REMOTE="$BARE_TRAP" timeout 900 bash "$MUTANT_POST" --push 2>&1; echo "rc=$?" )
+TRAP_OUT=$( cd "$REPO" && PUBLIC_REMOTE="$BARE_TRAP" timeout "$_T900" bash "$MUTANT_POST" --push 2>&1; echo "rc=$?" )
 _assert "[35] a post-push failure still exits non-zero" "yes" \
   "$(grep -q 'rc=0' <<< "$TRAP_OUT" && echo no || echo yes)"
 _assert "[36] ...and says MAIN IS ALREADY PUBLISHED" "yes" \
@@ -364,7 +367,7 @@ _assert "[37] ...and the remote genuinely holds the commit it names" "yes" \
 # Negative control 1 — failed but NOT armed: an identical failure injected BEFORE the push
 # must stay silent, or the warning is just noise on every red run.
 BARE_PRE="$TMP/fake-mirror-prepush.git"; git init --bare -q "$BARE_PRE"
-PRE_OUT=$( cd "$REPO" && PUBLIC_REMOTE="$BARE_PRE" timeout 900 bash "$MUTANT_PRE" --push 2>&1; echo "rc=$?" )
+PRE_OUT=$( cd "$REPO" && PUBLIC_REMOTE="$BARE_PRE" timeout "$_T900" bash "$MUTANT_PRE" --push 2>&1; echo "rc=$?" )
 _assert "[38] a PRE-push failure does NOT claim anything was published" "yes" \
   "$(grep -q 'MAIN IS ALREADY PUBLISHED' <<< "$PRE_OUT" && echo no || echo yes)"
 _assert "[39] ...and the remote is untouched" "EMPTY" \
@@ -401,7 +404,7 @@ exit 1
 HOOK
 chmod +x "$BARE_REJECT/hooks/pre-receive"
 
-REJECT_OUT=$( cd "$REPO" && PUBLIC_REMOTE="$BARE_REJECT" timeout 900 bash "$SCRIPT" --push 2>&1; echo "rc=$?" )
+REJECT_OUT=$( cd "$REPO" && PUBLIC_REMOTE="$BARE_REJECT" timeout "$_T900" bash "$SCRIPT" --push 2>&1; echo "rc=$?" )
 
 _assert "[41] a rejected push says REFUSED and nothing was published" "yes" \
   "$(grep -q 'REFUSED. Nothing was published' <<< "$REJECT_OUT" && echo yes || echo no)"

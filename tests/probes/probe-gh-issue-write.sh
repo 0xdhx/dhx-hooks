@@ -73,7 +73,7 @@ HOOK="${DHX_PROBE_HOOK:-$REPO/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue
 # The deadline cells' own bounds, scaled by the runner's load reading (AC-2; 1 by hand): the elapsed
 # bound (4.8 s, inside CC's 5 s hook timeout) and the outer backstops whose expiry (rc 124) fails a cell.
 # The hook's own deadlines (DHX_GUARD_DEADLINE_S, its 4.2 s read, its 4.6 s backstop) are not scaled.
-_B48=$(probe_scaled_dec 4.8); _T6=$(probe_scaled 6); _T4=$(probe_scaled 4)
+_B48=$(probe_scaled_dec 4.8); _T6=$(probe_scaled 6); _T4=$(probe_scaled 4); _T24=$(probe_scaled 24)
 MANIFEST="$REPO/dhx-plugin/plugins/dhx/hooks/hooks.json"
 BYPASS="$REPO/scripts/dhx-upstream-bypass.sh"
 
@@ -873,7 +873,7 @@ _assert "[128] REGRESSION: an unrecognised explicit method with a field flag -> 
 _tree_verdict_dl() { # $1 tree root, $2 json
   local h="$1/dhx-plugin/plugins/dhx/hooks/pre-tool-use-gh-issue-write.sh" out
   cp "$HOOK" "$h" || { echo "copy-failed"; return; }
-  out=$(printf '%s' "$2" | DHX_GUARD_DEADLINE_S=2.0,2.6 timeout 24 bash "$h" 2>/dev/null)
+  out=$(printf '%s' "$2" | DHX_GUARD_DEADLINE_S=2.0,2.6 timeout "$_T24" bash "$h" 2>/dev/null)
   [[ $? == 124 ]] && { echo timeout; return; }
   [[ -z "$out" ]] && { echo silent; return; }
   printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 && echo deny || echo malformed
@@ -886,11 +886,11 @@ for _st in busy sleep; do
     || { echo "FAIL fixture setup: deadline tree $_st"; exit 1; }
 done
 _assert "[D1] deadline: input-caused cut -> unsure -> whole-command test -> deny" "deny" \
-  "$(_tree_verdict_dl "$TMP/tree-busy" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"
+  "$(_tree_verdict_dl "$TMP/tree-busy" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"   # mkdir-gate: returns the hook verdict, never a path
 _assert "[D2] deadline: host-stall cut -> api arm clean -> silent (fail-open)" "silent" \
-  "$(_tree_verdict_dl "$TMP/tree-sleep" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"
+  "$(_tree_verdict_dl "$TMP/tree-sleep" "$(_json s1 "$REST_READ; $GQL_READ" "$OWN_REPO")")"   # mkdir-gate: returns the hook verdict, never a path
 _assert "[D3] deadline: a cut is never a deny of its own (a lone REST read stays silent)" "silent" \
-  "$(_tree_verdict_dl "$TMP/tree-sleep" "$(_json s1 "$REST_READ" "$OWN_REPO")")"
+  "$(_tree_verdict_dl "$TMP/tree-sleep" "$(_json s1 "$REST_READ" "$OWN_REPO")")"   # mkdir-gate: returns the hook verdict, never a path
 # [O0]-[O2]: the cwd-origin owner read is host I/O, bounded by the whole-guard verdict cutoff (close
 # review round 1, 2026-10-16: a git config read blocked on a FIFO held the hook past 6 s, rc 124). A
 # stalled read allows only when no other rung named a foreign owner; a foreign owner the command's

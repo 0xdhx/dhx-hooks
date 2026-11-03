@@ -134,9 +134,11 @@ _win() { local hi=$(( $1 + $(probe_scaled "$2") )); (( hi > $3 )) && hi=$3; echo
 # _alt LO HI → (LO|LO+1|…|HI)   _palt LO HI D → (pct of LO|…|pct of HI)
 _alt()  { local i o=; for (( i = $1; i <= $2; i++ )); do o+="${o:+|}$i"; done; echo "($o)"; }
 _palt() { local i o=; for (( i = $1; i <= $2; i++ )); do o+="${o:+|}$(( i * 100 / $3 ))"; done; echo "($o)"; }
-# A (killed at D=4, body exits at 6): LEFT at 4..5 — 5 is already one below the body's natural exit,
-#   so no widening keeps "killed at D" apart from "never killed".
-# H (body 5, E=6): LEFT at 5..6 — the upper end is E itself; past it the reading is a kill.
+# A (killed at D=4, body exits at 6) and H (body 5, E=6) keep their LOWER end only (tier-load AC-2,
+#   2026-11-02: their fixed upper ends were refuted as neither scaled nor load-independent). A lower bound
+#   is only helped by load. What the upper ends stood for is asserted load-independently beside them: A's
+#   kill by its [TIMED OUT] line and non-zero rc (a body left to its natural exit prints neither), H's pass
+#   by "1 passed, 0 failed" (past E the runner kills it, which reds that line).
 read -r _B_LO _B_HI < <(_win 6 1 9)    # B: body 6, E=10        (f=1: 6..7)
 read -r _C_LO _C_HI < <(_win 3 1 5)    # C: body 3, E=6         (f=1: 3..4)
 read -r _D_LO _D_HI < <(_win 8 4 29)   # D: killed at 8, body 30 (f=1: 8..12)
@@ -145,8 +147,8 @@ has()  { grep -qE -- "$2" <<<"$(out "$1")" && echo true || echo false; }
 hasnt(){ grep -qE -- "$2" <<<"$(out "$1")" && echo false || echo true; }
 
 # A — idle is today's behaviour, byte for byte.
-assert "A idle: killed at D (4-5s) and [BUDGET] is the legacy shape" \
-  "$(has idle '^\[BUDGET\] probe-fixture-idle\.sh — [45]s of 4s \(1[0-2][0-9]%\)$')"
+assert "A idle: killed no earlier than D (>= 4s) and [BUDGET] is the legacy shape" \
+  "$(has idle '^\[BUDGET\] probe-fixture-idle\.sh — ([4-9]|[1-9][0-9]+)s of 4s \(([1-9][0-9]{2,})%\)$')"
 assert "A idle: [TIMED OUT] is the legacy line, byte for byte" \
   "$(has idle '^\[TIMED OUT\] probe-fixture-idle\.sh — exceeded 4s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
 assert "A idle: no 'effective' anywhere (f = 1 extends nothing)" "$(hasnt idle 'effective')"
@@ -185,7 +187,7 @@ assert "G absent: no 'effective' anywhere" "$(hasnt absent 'effective')"
 
 # H — the half-core line.
 assert "H subline: load 6 on 8 cores extends (f=1.50, effective 6s) and the 5s body passes" \
-  "$(has subline '^\[BUDGET\] probe-fixture-subline\.sh — [56]s of 4s declared, 6s effective \(f=1\.50 from load1 6\.00, running 1, 8 cores \(line 4\); cap 4x\)')"
+  "$(has subline '^\[BUDGET\] probe-fixture-subline\.sh — ([5-9]|[1-9][0-9]+)s of 4s declared, 6s effective \(f=1\.50 from load1 6\.00, running 1, 8 cores \(line 4\); cap 4x\)')"
 assert "H subline: 1 passed, 0 failed" "$(has subline 'Probes: 1 passed, 0 failed')"
 
 # I — the probe sees the runner's reading.

@@ -43,6 +43,9 @@
 #   /dhx:sym gsd-update can flip this verdict with the repo unchanged)
 # HERMETIC_TIER: yes (8 hook runs + 2 wrapper spawns; ~2s)
 set -uo pipefail
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+_T40=$(probe_scaled 40)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOOK="$REPO/dhx/dhx-health-check.sh"
@@ -106,9 +109,10 @@ make_lane() { # make_lane <home> <name> <fault|healthy>
 run_hook() { HOME="$1" CLAUDE_CONFIG_DIR="$2" bash "$HOOK" <<<'{"session_id":"probe-lane"}' >/dev/null 2>&1; }
 
 render() { # render <home> <config_dir> -> statusline stdout; stderr kept for diagnosis
-  # Hang guard 40 s: a fixed literal at the load cap (4 x the old 10 s) — a run-time value here would
-  # read to the fixture-builder lint as a command word only bash knows (clause D). (2026-10-31, AC-2)
-  HOME="$1" CLAUDE_CONFIG_DIR="$2" timeout 40 node "$WRAPPER" \
+  # Hang guard 40 s at idle, scaled by the runner's load factor (lib/load-factor.sh; tier-load AC-2,
+  # 2026-11-02 — it was a fixed literal until the close review refuted that as neither permitted method).
+  # The scaled duration makes this a builder to the fixture lint (clause D), hence the mkdir-gate marks.
+  HOME="$1" CLAUDE_CONFIG_DIR="$2" timeout "$_T40" node "$WRAPPER" \
     <<<'{"session_id":"probe-lane","version":"2.1.112"}' 2>"$SCRATCH/render.err"
 }
 
@@ -124,7 +128,7 @@ render() { # render <home> <config_dir> -> statusline stdout; stderr kept for di
 # as a satisfied assertion.
 render_live() { # render_live <home> <config_dir> -> stdout; rc 1 when nothing rendered
   local out rc
-  out="$(render "$1" "$2")"; rc=$?
+  out="$(render "$1" "$2")"; rc=$?   # mkdir-gate: returns statusline text, never a path
   (( rc == 0 )) || return 1
   [[ -n "${out//[[:space:]]/}" ]] || return 1
   printf '%s\n' "$out"
@@ -270,7 +274,7 @@ LANE_C="$(make_lane "$H3" c healthy)"
 [[ -n "$LANE_C" && -d "$LANE_C" ]] || { echo "FAIL fixture setup: make_lane did not create a directory for LANE_C"; exit 1; }
 run_hook "$H3" "$LANE_C"
 rm -f "$H3/.cache/dhx/health-lane-c.json"          # lane has never run under the new hook
-if ! out="$(render_live "$H3" "$LANE_C")"; then
+if ! out="$(render_live "$H3" "$LANE_C")"; then   # mkdir-gate: returns statusline text, never a path
   bad "[8] PROBE ERROR: the statusline wrapper could not be driven" "$(render_diag)"
 elif grep -q 'symlinks:?' <<<"$out"; then
   ok "[8] no sidecar for this lane renders 'symlinks:?' (not a clean line)"
@@ -281,7 +285,7 @@ fi
 # a pre-2026-09-15 cache still carrying the field must not be believed
 jq '. + {missing_symlinks: 5}' "$H3/.cache/dhx/health.json" > "$H3/.cache/dhx/health.json.t" \
   && mv "$H3/.cache/dhx/health.json.t" "$H3/.cache/dhx/health.json"
-if ! out="$(render_live "$H3" "$LANE_C")"; then
+if ! out="$(render_live "$H3" "$LANE_C")"; then   # mkdir-gate: returns statusline text, never a path
   bad "[9] PROBE ERROR: the statusline wrapper could not be driven" "$(render_diag)"
 elif grep -q 'symlinks:5' <<<"$out"; then
   bad "[9] legacy top-level missing_symlinks LEAKED into the render" "line: $(tr -d '\033' <<<"$out" | tail -c 200)"
@@ -295,7 +299,7 @@ fi
 run_hook "$H3" "$LANE_C"
 # THE ABSENCE ASSERTION. Everything this case wants to catch shows up as a token that
 # should not be there -- so an empty render satisfies it. Liveness first, content second.
-if ! out="$(render_live "$H3" "$LANE_C")"; then
+if ! out="$(render_live "$H3" "$LANE_C")"; then   # mkdir-gate: returns statusline text, never a path
   bad "[10] PROBE ERROR: the statusline wrapper could not be driven, so the absence of" \
       "a symlink token proves nothing" "$(render_diag)"
 elif grep -q 'symlinks:' <<<"$out"; then

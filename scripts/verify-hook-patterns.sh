@@ -2113,6 +2113,13 @@ fi
 #     it, the four-day-invisible case becomes a hard stop. Reverting the RED
 #     commit is always an honest exit and is named in the message.
 #
+#     JUDGED BYTES = COMMITTED BYTES (tier-load brief AC-4, 2026-11-02). The roster is re-run
+#     sealed against `git write-tree` — this commit's own index — exactly as 8d runs a flagged
+#     commit's probes, and the roster's existence and SAFE_FOR_LIVE tag are read from the index
+#     too. Before this a peer's UNSTAGED red edit to a rostered probe (or to a hook it tests)
+#     blocked an unrelated commit with "That GREEN has not landed" (close review round 1 of the
+#     tier-load brief, reproduced). A sealed run that cannot start is the unresolved-NOTE path.
+#
 #     Companion assertions: tests/probes/probe-red-debt-pairing.sh.
 RED_DEBT_LOOKBACK_DAYS=7
 RED_DEBT_GRACE_DAYS=2
@@ -2140,7 +2147,7 @@ if [ -n "$_rd_log" ] && [ -x "scripts/run-probes.sh" ]; then
       # A probe deleted since the RED commit is not an outstanding debt. Filtered
       # HERE and not by run-probes.sh, which treats an unmatched --only as an
       # error precisely so a typo cannot read as "paid".
-      [ -f "tests/probes/$_pn" ] || continue
+      git cat-file -e ":tests/probes/$_pn" 2>/dev/null || continue
       case " $_rd_names " in *" $_pn "*) ;; *) _rd_names="$_rd_names $_pn" ;; esac
       if [ -z "${_rd_ct[$_pn]:-}" ] || [ "$_ct" -lt "${_rd_ct[$_pn]}" ]; then
         _rd_ct[$_pn]=$_ct
@@ -2161,7 +2168,8 @@ if [ -n "$_rd_log" ] && [ -x "scripts/run-probes.sh" ]; then
   _rd_unverifiable=""
   _rd_check=""
   for _pn in $_rd_names; do
-    if grep -qE '^(# |// )SAFE_FOR_LIVE: yes\b' "tests/probes/$_pn" 2>/dev/null; then
+    _rd_src=$(git show ":tests/probes/$_pn" 2>/dev/null || true)   # herestring, never a pipe (HP-028)
+    if grep -qE '^(# |// )SAFE_FOR_LIVE: yes\b' <<<"$_rd_src"; then
       _rd_check="$_rd_check $_pn"
     else
       _rd_unverifiable="$_rd_unverifiable $_pn"
@@ -2183,9 +2191,22 @@ if [ -n "$_rd_log" ] && [ -x "scripts/run-probes.sh" ]; then
     _rd_only=()
     for _pn in $_rd_names; do _rd_only+=(--only "$_pn"); done
     _rd_tmp=$(mktemp)
+    _rd_vdir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    _rd_tree=$(git write-tree 2>/dev/null || true)
     set +e
-    bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes "${_rd_only[@]}" >"$_rd_tmp" 2>&1
-    _rd_rc=$?
+    if [ ! -f "$_rd_vdir/sealed-run.sh" ] || [ -z "$_rd_tree" ]; then
+      echo "8e: cannot build a sealed run of this commit's bytes (sealed-run.sh beside the verifier: $([ -f "$_rd_vdir/sealed-run.sh" ] && echo yes || echo no); write-tree: ${_rd_tree:-failed})" >"$_rd_tmp"
+      _rd_rc=2
+    else
+      if grep -q 'RUN_PROBES_REPO' "$_rd_vdir/run-probes.sh" 2>/dev/null; then
+        _rd_runner=(env RUN_PROBES_REPO="$GIT_TOPLEVEL" bash "$_rd_vdir/run-probes.sh")
+      else
+        _rd_runner=(bash scripts/run-probes.sh)
+      fi
+      bash "$_rd_vdir/sealed-run.sh" --primary "$GIT_TOPLEVEL" --tree "$_rd_tree" --base HEAD -- \
+        "${_rd_runner[@]}" --filter SAFE_FOR_LIVE=yes "${_rd_only[@]}" >"$_rd_tmp" 2>&1
+      _rd_rc=$?
+    fi
     set -e
     _rd_still=$(sed -n 's/^  red: //p' "$_rd_tmp" || true)
 
@@ -2195,7 +2216,8 @@ if [ -n "$_rd_log" ] && [ -x "scripts/run-probes.sh" ]; then
       echo "" >&2
       echo "NOTE: RED-debt re-check could not be resolved (run-probes exited $_rd_rc," >&2
       echo "  naming no probe). Treating the debt as unresolved but NOT blocking." >&2
-      echo "  Reproduce: bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes${_rd_only[*]/#/ }" >&2
+      echo "  Reproduce: bash scripts/sealed-run.sh --tree \$(git write-tree) --base HEAD -- bash scripts/run-probes.sh --filter SAFE_FOR_LIVE=yes${_rd_only[*]/#/ }" >&2
+      sed -n '1,3s/^/  | /p' "$_rd_tmp" >&2
       echo "" >&2
     fi
     rm -f "$_rd_tmp"
@@ -2226,6 +2248,7 @@ if [ -n "$_rd_log" ] && [ -x "scripts/run-probes.sh" ]; then
       echo "" >&2
       for _pn in $_rd_still; do echo "  still red: $_pn" >&2; done
       echo "" >&2
+      echo "  Judged against THIS commit's own bytes, sealed: a peer's uncommitted edit cannot cause this." >&2
       echo "  The opt-out buys permission to be red, on the promise of a paired GREEN." >&2
       echo "  That GREEN has not landed. Check #8 is armed only by dhx/*.js and" >&2
       echo "  tests/probes/*, so commits touching neither never re-run the tier —" >&2
