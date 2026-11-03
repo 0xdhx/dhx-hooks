@@ -484,7 +484,8 @@
     "chrome-devtools-mcp@chrome-devtools-plugins": true,
     "csharp-lsp@claude-plugins-official": false,
     "roslyn-lsp@dhx-local": true,
-    "desktop-commander@synced": false
+    "desktop-commander@synced": false,
+    "cc-plugin-privacy@builtin": false
   },
   "extraKnownMarketplaces": {
     "dhx-local": {
