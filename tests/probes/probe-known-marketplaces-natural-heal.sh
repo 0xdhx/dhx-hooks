@@ -39,6 +39,11 @@
 #
 # Backs: docs/hook-patterns.md HP-025 § Remediation hook; docs/decisions.md 2026-09-15 rows.
 set -uo pipefail
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+# Watchdog scaled by the runner's load factor (tier-load AC-2, 2026-11-02): its expiry ends the probe
+# ambiguous, which run-probes.sh counts FAIL. f = 1 when run by hand, so a hand run is unchanged.
+_T90=$(probe_scaled 90)
 
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null || (cd "$(dirname "$0")/../.." && pwd))
 HEAL="$REPO/dhx/dhx-plugin-registry-heal.sh"
@@ -129,7 +134,7 @@ launch() {
   local r=$1
   local log="$r/debug.log"
   ( cd "$r/cwd" && env -i PATH=/usr/bin:/bin HOME="$r/home" CLAUDE_CONFIG_DIR="$r/cfg" TERM=dumb \
-      timeout 90 "$BIN" -p noop --debug-file "$log" </dev/null >/dev/null 2>&1 )
+      timeout "$_T90" "$BIN" -p noop --debug-file "$log" </dev/null >/dev/null 2>&1 )
   L_RC=$?
   local reg
   reg=$(grep -a -m1 -oE 'Registered [0-9]+ hooks from [0-9]+ plugins' "$log" 2>/dev/null)

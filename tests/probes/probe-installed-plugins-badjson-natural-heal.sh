@@ -84,6 +84,11 @@
 #
 
 set -uo pipefail
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+# Watchdog scaled by the runner's load factor (tier-load AC-2, 2026-11-02): its expiry ends the probe
+# ambiguous, which run-probes.sh counts FAIL. f = 1 when run by hand, so a hand run is unchanged.
+_T30=$(probe_scaled 30)
 
 PROBE_ID="probe-installed-plugins-badjson-natural-heal"
 
@@ -179,7 +184,7 @@ launch_cell() {
   ( cd "$TMPROOT/cwd" && env -i PATH=/usr/bin:/bin TERM=dumb \
       HOME="$TMPROOT" CLAUDE_CONFIG_DIR="$SANDBOX" \
       ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
-      timeout 30 "$BIN" "$@" </dev/null 2>&1 >/dev/null )
+      timeout "$_T30" "$BIN" "$@" </dev/null 2>&1 >/dev/null )
 }
 
 LIVE_CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"   # CCS-aware per CLAUDE.md

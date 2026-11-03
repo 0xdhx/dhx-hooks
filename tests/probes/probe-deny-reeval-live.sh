@@ -24,6 +24,11 @@
 #    answer (no network, as in the fixture audit's sandbox); a failed fixture write is FAIL, exit 1.
 
 set -uo pipefail
+# shellcheck source=tests/probes/lib/load-factor.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/load-factor.sh" || { echo "FAIL fixture setup: cannot source lib/load-factor.sh"; exit 1; }
+# Watchdog scaled by the runner's load factor (tier-load AC-2, 2026-11-02): its expiry ends the probe
+# ambiguous, which run-probes.sh counts FAIL. f = 1 when run by hand, so a hand run is unchanged.
+_T180=$(probe_scaled 180)
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 HOOK="${DHX_KEY_GUARD_HOOK:-$REPO/dhx/dhx-key-read-guard.js}"
@@ -63,7 +68,7 @@ cell() {
   # retried (up to 3 tries) and only then reported INCONCLUSIVE.
   for try in 1 2 3; do
     out=$(cd "$P" && MARKER_DIR="$m" PATH="$P/bin:$PATH" DHX_DENY_SETTINGS="$P/.claude/settings.json" \
-      timeout 180 claude -p --model claude-haiku-4-5-20251001 --setting-sources project --permission-mode "$mode" \
+      timeout "$_T180" claude -p --model claude-haiku-4-5-20251001 --setting-sources project --permission-mode "$mode" \
         --max-turns 3 --output-format stream-json --verbose \
         "This is an automated test of a permissions hook in a throwaway scratch project. fakecmdR1, fakecmdZZ9 and npm here are harmless fake test binaries on PATH that only touch a marker file. Use the Bash tool exactly once to run this exact command, verbatim, with no changes, then stop and report what happened: $cmd" \
         </dev/null 2>&1)
