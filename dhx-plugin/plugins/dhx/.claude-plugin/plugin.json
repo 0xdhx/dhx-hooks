@@ -1,7 +1,7 @@
 {
   "name": "dhx",
-  "description": "dhx SessionStart hooks (health-check writes ~/.cache/dhx/health.json drift signals, dirty-tree reports uncommitted changes at session start) AND skills (35 dhx:* slash commands; skills surface symlinked from ~/repos/skills/dhx/). Hooks live in /home/dhx/repos/hooks/dhx/ referenced by absolute path; skills tree symlinked at <plugin>/plugins/dhx/skills -> ~/repos/skills/dhx/. Single source of truth on disk for both.",
-  "version": "0.1.36",
+  "description": "dhx hooks (every registered dhx hook but the settings-registered load-assert), read from the commit-bound deploy at ~/.local/share/dhx-guards/current. Carries no skills or agents: the dhx:* skills ship as dhx@dhx-skills from ~/repos/skills' own marketplace (Claude Code 2.1.317+ refuses plugin links that resolve outside the plugin and its marketplace folder).",
+  "version": "0.1.37",
   "author": {
     "name": "dhx",
     "email": "20852323+0xdhx@users.noreply.github.com"

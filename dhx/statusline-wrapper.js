@@ -2193,21 +2193,14 @@ function resolveSkillsRoot() {
   const candidates = [];
   // Step 1: env override — enables worktrees, alternate layouts, test harnesses.
   // Validated candidate, not unconditional: a valid path wins; an invalid value
-  // falls through to Steps 2-3. You cannot force resolveSkillsRoot→null via a bad
-  // DHX_SKILLS_REPO alone — all three tiers must fail accessSync(reports/skills).
+  // falls through to Step 2. You cannot force resolveSkillsRoot→null via a bad
+  // DHX_SKILLS_REPO alone — both tiers must fail accessSync(reports/skills).
   if (process.env.DHX_SKILLS_REPO) {
     candidates.push(process.env.DHX_SKILLS_REPO);
   }
-  // Step 2: symlink-derive — realpath dhx-plugin/plugins/dhx/skills → parent.
-  // The symlink resolves to ~/repos/skills/dhx; its PARENT is the repo root.
-  // The PARENT correction is load-bearing: realpathing the marketplace path
-  // alone lands in the hooks repo, not the skills repo. (Verified 2026-05-29.)
-  try {
-    const pluginSkillsLink = path.join(__dirname, '..', 'dhx-plugin', 'plugins', 'dhx', 'skills');
-    const realSkills = fs.realpathSync(pluginSkillsLink);
-    candidates.push(path.dirname(realSkills));
-  } catch { /* broken symlink — fall through to hardcode */ }
-  // Step 3: hardcoded fallback.
+  // Step 2: hardcoded default. (The 2026-05-29 symlink-derive step through
+  // dhx-plugin/plugins/dhx/skills went with that link on 2026-11-03: the skills
+  // now ship from the skills repo's own marketplace, dhx@dhx-skills.)
   candidates.push(path.join(os.homedir(), 'repos', 'skills'));
 
   for (const c of candidates) {
