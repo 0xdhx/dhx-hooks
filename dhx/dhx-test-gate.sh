@@ -76,10 +76,11 @@
 # invoked from RUN_CWD (pytest's rootdir for subdir layouts — see the
 # 2026-05-29 subdir-layout decisions row).
 #
-# Interpreter: own .venv → the primary checkout's .venv (git linked worktrees,
+# Interpreter: own .venv → a session checkout's .venv (the lane the session sits
+# in or was launched from) → the primary checkout's .venv (git linked worktrees,
 # with an editable-root PYTHONPATH remap) → bare python. Resolved just before
-# runner detection — see the `# --- Resolve Python` block and the 2026-09-29
-# worktree-interpreter decisions row.
+# runner detection — see the `# --- Resolve Python` block and the 2026-09-29 and
+# 2026-11-03 decisions rows.
 
 set -uo pipefail
 
@@ -500,6 +501,23 @@ cd "$PROJECT_DIR" || exit 0
 #   A DIR whose resolved path is not inside the checkout (`..`, a symlink out)
 #   is resolved as the checkout root. A borrow needs DIR and PROJECT_DIR to share
 #   one worktree top, so a nested repository borrows nothing.
+# Session checkouts (2026-11-03): immediately before EVERY primary borrow above,
+# at that borrow's offset and boundary, the gate tries the same .venv in a
+# checkout the session itself sits in — the stdin-cwd checkout, then the launch
+# checkout (CLAUDE_PROJECT_DIR stays the launch dir across EnterWorktree,
+# HP-076). That is how an executor worktree with no .venv, branched from a lane
+# that has one, runs under the lane's environment rather than the primary's
+# (statforge 2026-11-03). A candidate is skipped when it is the target, the
+# primary (its own tier follows), or nested inside the target (its editable
+# roots would all sit under the target, so the remap would keep the candidate's
+# source — a wrong green). Every relative order above holds.
+# Every borrow logs a dependency-file comparison (pyproject.toml + the four
+# lockfiles, from the run folder up to the checkout root, owner vs target); a
+# failing run whose files differ names them in the block, neutrally — the
+# comparison never changes a verdict. Residual: a child process started with
+# `-I` or a scrubbed environment ignores PYTHONPATH and imports the owner's
+# editable source (.planning/backlog/2026-11-03-test-gate-child-processes-import-
+# the-borrowed-venv-owners-source.md).
 # The borrowing tiers remap editable roots. A primary venv's editable installs
 # point at the PRIMARY's source: flat layouts survive (`python -m` puts cwd
 # first), but a src layout imports the primary's src/ and reports the primary's
@@ -513,6 +531,7 @@ cd "$PROJECT_DIR" || exit 0
 
 : <<'PRESTEER_EVIDENCE'
 presteer-evidence: reports/2026-11-03-presteer-test-gate-rootdir-venv-evidence/presteer-release-1.json
+presteer-evidence: reports/2026-11-03-presteer-test-gate-session-venv-evidence/presteer-release-1.json
 PRESTEER_EVIDENCE
 
 # _venv_python DIR — echo DIR's venv interpreter (Windows twin first); 1 if none.
@@ -523,15 +542,19 @@ _venv_python() {
   fi
 }
 
-# argv: <primary toplevel> <worktree toplevel>. Prints the worktree counterparts
-# of the interpreter's primary-rooted import roots (its own prefix excluded), joined with os.pathsep (so a
-# Windows interpreter gets `;`). Any failure prints nothing.
+# argv: <worktree toplevel> <owner toplevel>... Prints the worktree counterparts
+# of the interpreter's owner-rooted import roots (each owner's .venv and its own
+# prefix excluded), joined with os.pathsep (so a Windows interpreter gets `;`). A
+# root under several owners (a lane nested in the primary) maps from the most
+# specific one. Any failure prints nothing.
 read -r -d '' _REMAP_PY <<'PY'
 import ast, glob, os, re, site, sys
-prim, wt = (os.path.normcase(os.path.realpath(p)) for p in sys.argv[1:3])
+norm = lambda p: os.path.normcase(os.path.realpath(p))
+wt = norm(sys.argv[1])
+owners = sorted({norm(p) for p in sys.argv[2:]}, key=len, reverse=True)
 # The interpreter's own install prefix is never a source root: a borrowed
 # <primary>/<sub>/.venv would otherwise map its site-packages to the worktree.
-venvs = [os.path.join(prim, ".venv"), os.path.normcase(os.path.realpath(sys.prefix))]
+venvs = [os.path.join(o, ".venv") for o in owners] + [norm(sys.prefix)]
 def under(p, root):
     return p == root or p.startswith(root + os.sep)
 roots = [p for p in sys.path if p]
@@ -549,10 +572,13 @@ for sp in sps:
             pass
 out = []
 for r in roots:
-    r = os.path.normcase(os.path.realpath(r))
-    if not under(r, prim) or any(under(r, v) for v in venvs) or under(r, wt):
+    r = norm(r)
+    if under(r, wt) or any(under(r, v) for v in venvs):
         continue
-    c = os.path.normpath(os.path.join(wt, os.path.relpath(r, prim)))
+    own = next((o for o in owners if under(r, o)), None)
+    if own is None:
+        continue
+    c = os.path.normpath(os.path.join(wt, os.path.relpath(r, own)))
     if os.path.isdir(c) and c not in out:
         out.append(c)
 print(os.pathsep.join(out))
@@ -585,26 +611,105 @@ _primary_venv() {
   [ "$prim" != "$top" ] || return 1
   if [ $# -ge 2 ] && [ "$top" != "$2" ]; then return 1; fi
   _BORROW_PY=$(_venv_python "$prim${prefix:+/$prefix}") || return 1
-  _BORROW_PRIMARY="$prim"; _BORROW_WT="$top"
+  _BORROW_PRIMARY="$prim"; _BORROW_WT="$top"; _BORROW_OWNERS=("$prim"); _BORROW_KIND="primary"
+}
+
+# _session_venv DIR [SESSION_TOP] — _primary_venv's twin for the checkouts the
+# session sits in: the stdin-cwd checkout (_CWD_TOP), then the launch checkout
+# (_L_TOP), each with a .venv at DIR's offset. Same guards as _primary_venv (a
+# linked worktree, a `.git` common dir, SESSION_TOP boundary); a candidate is
+# skipped when it is the target, the primary, nested inside the target, or of
+# another repository. Sets _BORROW_* (owners: the candidate, then the primary,
+# whose editables a lane venv may also carry) and _BORROW_SRC; call directly.
+_session_venv() {
+  local lines=() common top prefix prim rprim rtop c rc src
+  mapfile -t lines < <(git -C "$1" rev-parse --path-format=absolute \
+                         --git-common-dir --show-toplevel --show-prefix 2>/dev/null)
+  common="${lines[0]-}"; top="${lines[1]-}"; prefix="${lines[2]-}"; prefix="${prefix%/}"
+  [ "${common##*/}" = ".git" ] && [ -n "$top" ] || return 1
+  prim="${common%/*}"
+  [ "$prim" != "$top" ] || return 1
+  if [ $# -ge 2 ] && [ "$top" != "$2" ]; then return 1; fi
+  rtop=$(realpath -e -- "$top" 2>/dev/null) || return 1
+  rprim=$(realpath -e -- "$prim" 2>/dev/null) || rprim="$prim"
+  for src in cwd launch; do
+    if [ "$src" = cwd ]; then c="${_CWD_TOP:-}"
+    else c="${_L_TOP:-}"; [ "$c" = "${_CWD_TOP:-}" ] && continue
+    fi
+    [ -n "$c" ] || continue
+    rc=$(realpath -e -- "$c" 2>/dev/null) || continue
+    [ "$rc" != "$rtop" ] && [ "$rc" != "$rprim" ] || continue
+    case "$rc/" in "$rtop"/*) continue ;; esac   # nested inside the target
+    [ "$(git -C "$c" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$common" ] || continue
+    _BORROW_PY=$(_venv_python "$c${prefix:+/$prefix}") || continue
+    _BORROW_PRIMARY="$c"; _BORROW_WT="$top"; _BORROW_OWNERS=("$c" "$prim"); _BORROW_KIND="session checkout"
+    if [ "$src" = cwd ]; then _BORROW_SRC="the session's current checkout"; else _BORROW_SRC="the launch checkout"; fi
+    return 0
+  done
+  return 1
 }
 
 # _apply_borrow — run under _BORROW_PY and prepend its remapped editable roots.
 _apply_borrow() {
   local remap sep
-  PYTHON="$_BORROW_PY"
-  remap=$("$PYTHON" -c "$_REMAP_PY" "$_BORROW_PRIMARY" "$_BORROW_WT" 2>/dev/null) || remap=""
+  PYTHON="$_BORROW_PY"; _BORROWED=1
+  remap=$("$PYTHON" -c "$_REMAP_PY" "$_BORROW_WT" "${_BORROW_OWNERS[@]}" 2>/dev/null) || remap=""
   if [ -n "$remap" ]; then
     case "$PYTHON" in *.exe) sep=';' ;; *) sep=':' ;; esac
     export PYTHONPATH="$remap${PYTHONPATH:+$sep$PYTHONPATH}"
-    log "PYTHONPATH prepend (primary editable roots → worktree): $remap"
+    log "PYTHONPATH prepend ($_BORROW_KIND editable roots → worktree): $remap"
   fi
 }
+
+# _compare_manifests DIR — after a borrow: compare pyproject.toml and the four
+# lockfiles between the venv's owner checkout and the target, in DIR and every
+# parent folder up to the target's top (so a governing workspace root is
+# compared, locked or not). Logs one line; on a difference sets BORROW_BLOCK_NOTE
+# for block_stop. Never changes a verdict: identical files do not prove identical
+# installs, and different files do not prove why a run failed.
+_compare_manifests() {
+  local rtop d rel f name a b rc same=() diff=() unread=() ld=() bd=() e sum=""
+  BORROW_BLOCK_NOTE=""
+  rtop=$(cd "$_BORROW_WT" 2>/dev/null && pwd -P) || return 0
+  d=$(cd "$1" 2>/dev/null && pwd -P) || d="$rtop"
+  case "$d/" in "$rtop"/*) rel="${d#"$rtop"}"; rel="${rel#/}" ;; *) rel="" ;; esac
+  while :; do
+    for f in pyproject.toml uv.lock poetry.lock pdm.lock Pipfile.lock; do
+      name="${rel:+$rel/}$f"; a="$_BORROW_PRIMARY/$name"; b="$_BORROW_WT/$name"
+      if [ ! -e "$a" ] && [ ! -e "$b" ]; then continue
+      elif [ ! -e "$a" ]; then diff+=("$name|target")
+      elif [ ! -e "$b" ]; then diff+=("$name|owner")
+      else
+        rc=0; cmp -s -- "$a" "$b" 2>/dev/null || rc=$?
+        case "$rc" in 0) same+=("$name") ;; 1) diff+=("$name|both") ;; *) unread+=("$name") ;; esac
+      fi
+    done
+    [ -n "$rel" ] || break
+    case "$rel" in */*) rel="${rel%/*}" ;; *) rel="" ;; esac
+  done
+  for e in "${diff[@]}"; do
+    case "${e##*|}" in
+      target) ld+=("${e%|*} (only in target)"); bd+=("${e%|*} (only in this checkout)") ;;
+      owner)  ld+=("${e%|*} (only in owner)");  bd+=("${e%|*} (only in $_BORROW_PRIMARY)") ;;
+      *)      ld+=("${e%|*}"); bd+=("${e%|*}") ;;
+    esac
+  done
+  _join() { local IFS=,; local s="$*"; printf '%s' "${s//,/, }"; }
+  [ "${#same[@]}" -gt 0 ] && sum="identical: $(_join "${same[@]}")"
+  [ "${#ld[@]}" -gt 0 ] && sum="${sum:+$sum; }different: $(_join "${ld[@]}")"
+  [ "${#unread[@]}" -gt 0 ] && sum="${sum:+$sum; }unreadable: $(_join "${unread[@]}")"
+  log "Dependency files ($_BORROW_PRIMARY vs $_BORROW_WT, run folder up to the checkout root): ${sum:-none found} — identical files do not prove identical installs"
+  if [ "${#bd[@]}" -gt 0 ]; then
+    BORROW_BLOCK_NOTE="Borrowed environment: $PYTHON from $_BORROW_PRIMARY; its dependency files differ from this checkout's: $(_join "${bd[@]}"). This comparison does not establish why the run failed."
+  fi
+}
+_BORROWED=0; BORROW_BLOCK_NOTE=""; _BORROW_OWNERS=(); _BORROW_KIND=""; _BORROW_SRC=""
 
 # resolve_python DIR — choose PYTHON for tests run from DIR (tiers above).
 resolve_python() {
   local dir="$1" py rootpy="" stop real_dir real_proj sub=0 indep=0 why=""
   _restore_pythonpath
-  PYTHON="python"; PYTHON_TIER="bare python"
+  PYTHON="python"; PYTHON_TIER="bare python"; _BORROWED=0; BORROW_BLOCK_NOTE=""
   if [ "$dir" != "$PROJECT_DIR" ]; then
     real_dir=$(cd "$dir" 2>/dev/null && pwd -P) || real_dir=""
     real_proj=$(cd "$PROJECT_DIR" 2>/dev/null && pwd -P) || real_proj=""
@@ -622,24 +727,36 @@ resolve_python() {
       if [ "$indep" = 1 ]; then why="run folder has its own lockfile"; else why="checkout root has no .venv"; fi
     else
       stop=$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || stop=""
-      if [ "$indep" = 1 ] && _primary_venv "$dir" "$stop"; then
+      if [ "$indep" = 1 ] && _session_venv "$dir" "$stop"; then
+        _apply_borrow; PYTHON_TIER="session checkout run-folder .venv"
+        why="$_BORROW_SRC; run folder has its own lockfile; the worktree has no .venv there"
+      elif [ "$indep" = 1 ] && _primary_venv "$dir" "$stop"; then
         _apply_borrow; PYTHON_TIER="primary checkout run-folder .venv"
         why="run folder has its own lockfile; the worktree has no .venv there"
       elif [ -n "$rootpy" ]; then
         PYTHON="$rootpy"; PYTHON_TIER="own .venv"
         [ -n "$(_venv_python "$dir")" ] && why="run folder .venv skipped: no lockfile of its own, so the root's .venv owns it"
+      elif _session_venv "$dir" "$stop"; then
+        _apply_borrow; PYTHON_TIER="session checkout run-folder .venv"; why="$_BORROW_SRC"
       elif _primary_venv "$dir" "$stop"; then
         _apply_borrow; PYTHON_TIER="primary checkout run-folder .venv"
+      elif _session_venv "$PROJECT_DIR"; then
+        _apply_borrow; PYTHON_TIER="session checkout .venv"; why="$_BORROW_SRC"
       elif _primary_venv "$PROJECT_DIR"; then
         _apply_borrow; PYTHON_TIER="primary checkout .venv"
       fi
     fi
   elif py=$(_venv_python "$PROJECT_DIR"); then
     PYTHON="$py"; PYTHON_TIER="own .venv"
+  elif _session_venv "$PROJECT_DIR"; then
+    _apply_borrow; PYTHON_TIER="session checkout .venv"; why="$_BORROW_SRC"
   elif _primary_venv "$PROJECT_DIR"; then
     _apply_borrow; PYTHON_TIER="primary checkout .venv"
   fi
   log "Interpreter: $PYTHON_TIER ($PYTHON)${why:+ — $why}"
+  if [ "$_BORROWED" = 1 ]; then
+    if [ "$sub" = 1 ]; then _compare_manifests "$dir"; else _compare_manifests "$PROJECT_DIR"; fi
+  fi
 }
 
 # Subdir/monorepo layout helpers (2026-05-29). A repo can keep its pytest
@@ -1123,6 +1240,11 @@ block_stop() {
       # fail the pipeline under pipefail and send every block to the fallback
       if [ -n "$TARGET_NOTE" ]; then
         printf '\nNot verified (this turn also wrote there): %s\n' "$TARGET_NOTE"
+      fi
+      # a borrowed interpreter ran the tests and its owner's dependency files
+      # differ (_compare_manifests): name them, never as the cause
+      if [ -n "$BORROW_BLOCK_NOTE" ] && [ "${TEST_RUNNER_ARGV[0]-}" = "$PYTHON" ]; then
+        printf '\n%s\n' "$BORROW_BLOCK_NOTE"
       fi
     } | jq -Rsc '{decision:"block", reason:.}' 2>/dev/null
   ) || json=""
