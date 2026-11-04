@@ -654,10 +654,10 @@ _session_venv() {
   # elsewhere): the sibling worktree, with a .venv at DIR's offset, whose
   # merge-base with the target is fewest commits behind the target's HEAD — the
   # lane an executor branched from, even after the lane advanced (operator ruling
-  # at the 2026-11-03 close review). Same skips as above. Candidates whose
-  # interpreters resolve to one file (an executor symlinking its lane's .venv)
-  # are one candidate; two distinct interpreters at the nearest distance are
-  # ambiguous and borrow nothing.
+  # at the 2026-11-03 close review). Same skips as above. Candidates whose .venv
+  # directories resolve to one path (an executor symlinking its lane's .venv) are
+  # one candidate; two distinct venvs at the nearest distance are ambiguous and
+  # borrow nothing.
   local -a wts=() heads=()
   local line h tgt_head mb n py rpy best="" best_py="" best_rpy="" best_n="" tie=0 i tied=""
   tgt_head=$(git -C "$top" rev-parse -q --verify HEAD 2>/dev/null) || return 1
@@ -681,7 +681,10 @@ _session_venv() {
     py=$(_venv_python "$c${prefix:+/$prefix}") || continue
     mb=$(git -C "$top" merge-base "$h" "$tgt_head" 2>/dev/null) || continue
     n=$(git -C "$top" rev-list --count "$mb..$tgt_head" 2>/dev/null) || continue
-    rpy=$(realpath -e -- "$py" 2>/dev/null) || rpy="$py"
+    # one candidate per .venv DIRECTORY: an executor's .venv symlinked to its
+    # lane's resolves to the lane's; two venvs built from one base python do
+    # NOT (their bin/python resolves to the same binary — the round-2 defect)
+    rpy=$(realpath -e -- "$c${prefix:+/$prefix}/.venv" 2>/dev/null) || rpy="$py"
     if [ -z "$best_n" ] || [ "$n" -lt "$best_n" ]; then
       best="$c"; best_py="$py"; best_rpy="$rpy"; best_n="$n"; tie=0; tied="$c"
     elif [ "$n" = "$best_n" ] && [ "$rpy" != "$best_rpy" ]; then

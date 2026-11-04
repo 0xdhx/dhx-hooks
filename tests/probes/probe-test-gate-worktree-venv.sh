@@ -87,7 +87,8 @@
 #   [38] an unrelated lane off main with its own .venv loses to the lane
 #   [39] a sibling symlinking the lane's .venv is no tie; [39b] two different
 #        interpreters at one distance → none borrowed; [39c] a failing run then
-#        names the interpreter used and the tied worktrees
+#        names the interpreter used and the tied worktrees; [39d] two real
+#        venvs sharing one base binary are two candidates (a tie), not one
 #
 # Run: bash tests/probes/probe-test-gate-worktree-venv.sh
 #      DHX_TEST_GATE_HOOK_UNDER_TEST=<candidate> bash tests/probes/probe-test-gate-worktree-venv.sh
@@ -792,6 +793,23 @@ rm "$P/.venv/bin/python"; failing_stub "$P/.venv/bin/python"
 fire_at "$P" s39c "$E" "$E/app.py"
 assert_out_has "Interpreter used: $P/.venv/bin/python (primary checkout .venv); worktrees " "[39c] a failing run after an ambiguous ancestry search names the interpreter it used"
 assert_out_has "hold different .venv interpreters at the same ancestry distance, so none of them was used." "[39c] … and why no lane .venv was used"
+
+# [39d] two SEPARATE real venvs built from one base python (their bin/python both
+# resolve to the same system binary) are two candidates, not one: a tie, nothing
+# borrowed. Before the fix the gate de-duplicated by the binary and took the
+# first one met (2026-11-03 close review round 2).
+new_lane P L E s39d
+stub "$P/.venv/bin/python"
+git_q -C "$L" worktree add -q -b twin "$P/.claude/worktrees/twin" 2>/dev/null \
+  || { echo "FAIL fixture setup: twin"; exit 1; }
+T2="$P/.claude/worktrees/twin"
+python3 -m venv --without-pip "$L/.venv" && python3 -m venv --without-pip "$T2/.venv" \
+  || { echo "FAIL fixture setup: python3 -m venv failed"; exit 1; }
+[ "$(realpath "$L/.venv/bin/python")" = "$(realpath "$T2/.venv/bin/python")" ] \
+  || { echo "FAIL fixture setup: the two venvs do not share a base binary — the cell would test nothing"; exit 1; }
+fire_at "$P" s39d "$E" "$E/app.py"
+assert_eq "$(last_interp)" "$P/.venv/bin/python" "[39d] two separate venvs sharing one base binary at one distance → a tie, none borrowed"
+assert_log "$P" "Ancestor worktree .venv: two or more worktrees at 0 commits behind the target hold different interpreters → none borrowed" "[39d] log names the tie"
 
 # ----------------------------------------------------------------------------
 echo
