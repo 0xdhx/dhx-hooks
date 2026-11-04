@@ -646,3 +646,52 @@
 {"cwd": "@SOLO@", "c": "W='true; :'\nbash <<EOF\n: \\\\'\n$W\n: \\\\'\necho \\$X\nEOF", "src": "2026-10-14 P42 cells"}
 {"cwd": "@SOLO@", "c": "W=':; :'\nbash <<EOF\n${W}0\n${W}1\n${W}2\n${W}3\n${W}4\necho \\$X\nEOF", "src": "2026-10-14 P43 cells"}
 {"cwd": "@SOLO@", "c": "W='W=1; :; :'\nbash <<EOF\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\n$W\necho \\$X\nEOF\ntrue", "src": "2026-10-14 P43 cells"}
+{"cwd": "@SOLO@", "c": "git reset --{hard,}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "S='git reset {--hard,}'; eval \"$S\"", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "{git,reset} --hard", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git {reset,} --hard", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset --h{ard,}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset {--hard,--soft}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "bash -c \"git reset --{hard,}\"", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "for f in --{hard,}; do git reset $f; done", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset {--hard,\"x,\"}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "{X=1,} git reset --hard", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset \"--{hard,}\"", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset '--{hard,}'", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset --\\{hard,}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset --{hard}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset {1..b}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "X={--hard,}; git reset $X", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset ${X:-{--hard,}}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git push origin +{main,}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git push {--force,} origin main", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git clean -{f,}d", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git checkout {--,} .", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "echo {0..99999}; git reset --hard", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset \"x\"{--hard,}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "G='git reset {--hard,}'; $G", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SHARED@", "c": "git add {-A,.}", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SHARED@", "c": "git clean -{f,}d", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SHARED@", "c": "git checkout {--,} .", "src": "2026-11-04 brief 3 brace cells"}
+{"cwd": "@SOLO@", "c": "git reset {$(echo --hard),}", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SOLO@", "c": "{$(echo git),} reset --hard", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SOLO@", "c": "eval {$(echo git reset --hard),}", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SOLO@", "c": "git reset {,}$(echo --hard)", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SOLO@", "c": "git reset {`echo --hard`,}", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SOLO@", "c": "git reset \"\"{},--hard}", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SOLO@", "c": "git push ''{},--force} origin main", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SOLO@", "c": "git reset {--hard,${x:-$(echo })}}", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SOLO@", "c": "git push {--force,${x+\"}\"}} origin main", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SHARED@", "c": "git clean {$(echo -fdx),}", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SHARED@", "c": "git add {$(echo -A),}", "src": "2026-11-04 brief 3 review pass 1b"}
+{"cwd": "@SOLO@", "c": "{,} X=echo; $X git reset --hard", "src": "2026-11-04 brief 3 review pass 2"}
+{"cwd": "@SOLO@", "c": "{,} X=echo; eval '$X git reset --hard'", "src": "2026-11-04 brief 3 review pass 2"}
+{"cwd": "@SOLO@", "c": "{,} X=1 git reset --hard", "src": "2026-11-04 brief 3 review pass 2"}
+{"cwd": "@SOLO@", "c": "git reset {1..3..-9223372036854775808}", "src": "2026-11-04 brief 3 review pass 2"}
+{"cwd": "@SOLO@", "c": "{builtin,git} reset --hard", "src": "2026-11-04 brief 3 review pass 2"}
+{"cwd": "@SOLO@", "c": "echo braceexpand; git push {-f,} o", "src": "2026-11-04 brief 3 review pass 2 (fresh-context)"}
+{"cwd": "@SOLO@", "c": "(set +B); git push {-f,} o", "src": "2026-11-04 brief 3 review pass 2 (fresh-context)"}
+{"cwd": "@SOLO@", "c": "export X={\"a,\",--hard}; git reset $X", "src": "2026-11-04 brief 3 review pass 2 (fresh-context)"}
+{"cwd": "@SOLO@", "c": "declare X={\\,,--hard}; git reset $X", "src": "2026-11-04 brief 3 review pass 2 (fresh-context)"}
+{"cwd": "@SOLO@", "c": "bash -c 'git reset $1' _ {--hard,'x,'}", "src": "2026-11-04 brief 3 review pass 2 (fresh-context)"}
+{"cwd": "@SOLO@", "c": "echo {a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}{a..a}; git status", "src": "2026-11-04 brief 3 review pass 2 (fresh-context)"}

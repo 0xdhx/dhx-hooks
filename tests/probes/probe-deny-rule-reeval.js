@@ -1003,9 +1003,15 @@ function bounded(label, command, want, re, settingsFile = settings, opts = {}) {
   // A link made inside a COPY lands in the copy, never in its source (keying through copies was wrong).
   dev('a link made in a copy does not appear in its source', 'cp -a /tmp/dhx-kA /tmp/dhx-kB; ln -s /dev/sda /tmp/dhx-kB/l; echo x > /tmp/dhx-kA/l', 'allow');
   dev('a link made in the source does reach the copy', 'ln -s /dev/sda /tmp/dhx-kA/l; cp -a /tmp/dhx-kA /tmp/dhx-kB; echo x > /tmp/dhx-kB/l', 'block');
-  // A link name past EXPAND_LIMIT was dropped from the map, so a write through it ran (found 2026-10-08).
+  // A link name past EXPAND_LIMIT was dropped from the map, so a write through it ran (found 2026-10-08). Since
+  // 2026-11-04 the extractor brace-expands an unquoted word itself, up to 4,096 words; past that, or quoted, the word
+  // reaches this module as written and its own expansion and cap judge it (a stricter second reading when quoted).
   const n70 = Array.from({ length: 70 }, (_, i) => i).join(',');
-  dev('a link whose name expands past 4,096 paths, then a write through one', `ln -s /dev/sda /tmp/dhx-x{${n70}}{${n70}}; tee /tmp/dhx-x0`, 'block', /expand\s+to\s+more\s+than\s+4096\s+paths/);
+  const n57 = Array.from({ length: 57 }, (_, i) => i).join(',');
+  dev('a quoted link name this module expands past 4,096 paths, then a write through one', `ln -s /dev/sda "/tmp/dhx-x{${n70}}{${n70}}"; tee /tmp/dhx-x0`, 'block', /expand\s+to\s+more\s+than\s+4096\s+paths/);
+  dev('a link name expanding past 4,096 words: the extractor leaves it, this module refuses', `ln -s /dev/sda /tmp/dhx-x{${n70}}{${n70}}; tee /tmp/dhx-x0`, 'block', /expand\s+to\s+more\s+than\s+4096\s+paths/);
+  dev('3,990 names: the extractor expands them as bash does (ln with 3,991 operands makes no link)', `ln -s /dev/sda /tmp/dhx-x{${n70}}{${n57}}; tee /tmp/dhx-x0`, 'allow');
+  dev('a link the extractor brace-expands into being, then a write through it', 'ln -s {/dev/sda,/tmp/dhx-xb}; tee /tmp/dhx-xb', 'block');
   // Many walks, each bounded alone: only the shared budget keeps their sum inside the hook timeout.
   const rg = [];
   for (let i = 0; i < 12; i++) rg.push(`mv /tmp/dhx-q${i}/x /tmp/dhx-q${(i + 1) % 12}/`);

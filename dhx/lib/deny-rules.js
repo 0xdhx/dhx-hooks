@@ -1052,8 +1052,10 @@ function globWalk(word, cwd, created) {
   }
   return bases.map((b) => b || '/');
 }
-// The words bash makes of one target before it opens it. The word as written is always kept too:
-// a quoted glob or brace is literal, and the extractor does not say which were quoted.
+// The words bash makes of one target before it opens it. The word as written is always kept too: a quoted
+// glob is literal, and the extractor does not say which globs were quoted. A brace group still here is one
+// the extractor left as written (its braces were quoted, or it could not tell: shell-commands.js BRACE
+// EXPANSION), so expanding it is a stricter second reading.
 function expandTarget(v, cwd, home, created) {
   // $HOME and $PWD are values the hook knows (the environment's, the directory candidate).
   if (home) v = v.replace(/^(?:\$\{HOME\}|\$HOME)(?=\/|$)/, home);
@@ -1224,10 +1226,11 @@ const expandHome = (t, home) => {
       : t.startsWith('${HOME}/') ? home + t.slice(7) : t;
 };
 
-// The device clauses also see each command as bash's brace expansion makes it (`cp {img,/dev/sda}`,
-// `{tee,/dev/sda}`, `dd if=x {of=/dev/sda,}`): a word's role is decided after expansion. The variant
-// is an alternative form (`alt`): it is added beside the command as written, never in its place,
-// since the extractor does not say which braces were quoted. A word holding whitespace WAS quoted
+// The device clauses also see each command as brace expansion could make it (`cp {img,/dev/sda}`,
+// `{tee,/dev/sda}`, `dd if=x {of=/dev/sda,}`): a word's role is decided after expansion. The extractor
+// already expands every brace bash expands (shell-commands.js BRACE EXPANSION, 2026-11-04); a group that
+// reaches this point is one it left as written, quoted or not knowable, so the variant is an alternative
+// form (`alt`) added beside the command as written, never in its place. A word holding whitespace WAS quoted
 // (unquoted whitespace splits words), so bash never expands its braces: it is kept whole (corpus:
 // `node -e '{…}'` bodies). A word past EXPAND_LIMIT builds no variant; as a target it is still
 // judged, and refused, by expandTarget.

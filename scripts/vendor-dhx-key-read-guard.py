@@ -19,6 +19,7 @@ K6 adds per-word `subPos` splice positions (`{ at, dq }`, parallel to `subs`) to
 K7 makes a hook-internal error deny: ON_CRASH = DENY and the 3 s stdin timer denies.
 K8 adds opt-in word spans (`tokenize(str, { spans: true })`: per-word `start` / `end`).
 K9 adds the heredoc token's `tagEscaped` (a backslash in the tag; `quoted` unchanged).
+K11 adds per-word `braceBare` / `braceQuoted` / `braceEsc` brace flags (set only when true).
 
   --src FILE   build from FILE instead of the tag (the sha is still asserted)
   --out FILE   write to FILE instead of dhx/ — build a candidate, probe it, then mv it in
@@ -1830,6 +1831,65 @@ out = once(out, "          tokens.push({ kind: 'heredoc', text: b.body, quoted: 
            "          tokens.push({ kind: 'heredoc', text: b.body, quoted: b.quoted, tagEscaped: b.tagEscaped, seg: b.seg });\n",
            'k9-token')
 
+# K11: per-word brace flags (2026-11-04; hooks docs/decisions.md, the brace-expansion section of that
+# date). Bash brace-expands a word (`git reset --{hard,}` runs `git reset --hard --`) only where its `{`,
+# `,` and `}` are unquoted, and the dequoted `text` cannot say which were. Like K5, booleans, never
+# per-fragment positions (operator ruling F2, 2026-10-09): `braceBare` — an unquoted, unescaped `{` reached
+# the word's text outside a `${…}`; `braceQuoted` — a `{`, `}` or `,` reached it from a single-quoted,
+# ANSI-C or backslash-escaped fragment, or from a double-quoted one outside that fragment's own `${…}`
+# (or a double-quoted `${` was left open), or a bare `{` follows a `$` that cannot open a `${` (quoted,
+# escaped or `$$`: `dollarLen`, the text's length when its last character is such a `$`, kept in step at
+# every place a `$` joins the text, since reading the end of a growing string flattens it each time, which
+# made 64 KB of `{` quadratic); `braceEsc` — the word holds an unquoted backslash escape (bash sees the backslash, so
+# `{1\..3}` is no sequence and `\ {},a}` keeps its `{}`; with `quoted` it says the dequoted text may not
+# be what bash's brace pass reads). All are set only on a braceBare word, so every token without a bare
+# `{` is unchanged.
+# shell-commands.js expands a braceBare word that is not braceQuoted where its dequoted text reads as bash's
+# raw text does; one that is both, or whose quoting or escape could change the brace grammar (`quoted`,
+# `braceEsc`), it reads as unknown (BRACE EXPANSION there).
+out = once(out, "  let expBare = false;\n  let expDouble = false;\n  let quoted = 'none';\n",
+           "  let expBare = false;\n  let expDouble = false;\n  let braceBare = false;\n  let braceQuoted = false;\n"
+           "  let braceEsc = false;\n  let dollarLen = -1;\n  let quoted = 'none';\n", 'k11-decl')
+out = once(out, "      if (spans) { tok.start = wstart; tok.end = wend; }\n",
+           "      if (spans) { tok.start = wstart; tok.end = wend; }\n"
+           "      if (braceBare) { tok.braceBare = true; if (braceQuoted) tok.braceQuoted = true; if (braceEsc) tok.braceEsc = true; }\n", 'k11-flush')
+out = once(out, "    expBare = false;\n    expDouble = false;\n    quoted = 'none';\n",
+           "    expBare = false;\n    expDouble = false;\n    braceBare = false;\n    braceQuoted = false;\n"
+           "    braceEsc = false;\n    dollarLen = -1;\n    quoted = 'none';\n", 'k11-reset')
+out = once(out, "      buf += ansiCDecode(str.slice(i + 2, e));\n",
+           "      { const v = ansiCDecode(str.slice(i + 2, e)); if (/[{},]/.test(v)) braceQuoted = true; buf += v; if (v.endsWith('$')) dollarLen = buf.length; }\n",
+           'k11-ansi-c')
+out = once(out, "      buf += str.slice(i + 1, end);\n",
+           "      if (/[{},]/.test(str.slice(i + 1, end))) braceQuoted = true;\n      buf += str.slice(i + 1, end);\n"
+           "      if (end > i + 1 && str[end - 1] === '$') dollarLen = buf.length;\n",
+           'k11-single')
+out = once(out, "      if (quoted === 'none') quoted = 'double';\n      i++;\n      while (i < str.length && str[i] !== '\"') {\n",
+           "      if (quoted === 'none') quoted = 'double';\n      i++;\n      let dqParam = 0;\n"
+           "      while (i < str.length && str[i] !== '\"') {\n", 'k11-double-open')
+out = once(out, "        if (c === '$') expDouble = true;\n        buf += c;\n        i++;\n      }\n      i++;\n      continue;\n",
+           "        if (c === '$') expDouble = true;\n"
+           "        if (c === '{' && (dqParam > 0 || str[i - 1] === '$')) dqParam++;\n"
+           "        else if (c === '}' && dqParam > 0) dqParam--;\n"
+           "        else if (c === '{' || c === '}' || (c === ',' && dqParam === 0)) braceQuoted = true;\n"
+           "        buf += c;\n        if (c === '$') dollarLen = buf.length;\n        i++;\n      }\n      if (dqParam > 0) braceQuoted = true;\n      i++;\n      continue;\n",
+           'k11-double')
+out = once(out, "      if (expectTag) expectTag.escaped = true;\n      if (i + 1 < str.length) buf += str[i + 1];\n",
+           "      if (expectTag) expectTag.escaped = true;\n"
+           "      braceEsc = true;\n"
+           "      if (str[i + 1] === '{' || str[i + 1] === '}' || str[i + 1] === ',') braceQuoted = true;\n"
+           "      if (i + 1 < str.length) { buf += str[i + 1]; if (str[i + 1] === '$') dollarLen = buf.length; }\n", 'k11-escape')
+out = once(out, "    hasWord = true;\n    if (ch === '$') expBare = true;\n    buf += ch;\n",
+           "    hasWord = true;\n    if (ch === '$') expBare = true;\n"
+           "    if (ch === '{') { braceBare = true; if (buf.length === dollarLen) braceQuoted = true; }\n    buf += ch;\n"
+           "    if (ch === '$') dollarLen = buf.length;\n",
+           'k11-default')
+
+out = once(out, "      buf += '$$';\n      i += 2;\n",
+           "      buf += '$$';\n      dollarLen = buf.length;\n      i += 2;\n", 'k11-dollar2')
+out = once(out, "          if (str[i + 1] !== '\\n') buf += str[i + 1];\n",
+           "          if (str[i + 1] !== '\\n') { buf += str[i + 1]; if (str[i + 1] === '$') dollarLen = buf.length; }\n",
+           'k11-dq-escape')
+
 # L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
 # re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
 # transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.
@@ -1843,8 +1903,9 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
 // gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…, plus the dhx per-word `subs` record,
-// its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, opt-in word
-// spans and the heredoc token's `tagEscaped`).
+// its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, the per-word
+// `braceBare` / `braceQuoted` / `braceEsc` brace flags, opt-in word spans and the heredoc token's
+// `tagEscaped`).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny

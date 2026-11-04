@@ -19,6 +19,9 @@
 // time — every `subst` index; in a body form, every word expandWord reports unknown (the first of
 // them is `unresolvedAt`); at top level, where nothing is filled in (without fillTopLevel), every
 // word holding an expanding `$`; with fillTopLevel, top-level words are judged as body words are.
+// At every level, a brace word whose expansion is not knowable (BRACE EXPANSION, 2026-11-04) is
+// unknown; in a body form or under fillTopLevel, one where only whether brace expansion is on is in
+// doubt also yields the words it expands to as an alternative form (`alt`).
 // A consumer that judges a word's value (a flag test, a path test) treats these as completed at
 // run time. Absent when empty.
 // EXTRACTOR OPTIONS (2026-10-10), all off by default; only the CLI under `--scoped` (the git
@@ -1264,7 +1267,7 @@ class Extractor {
   // nothing new (runsBuiltin).
   recordWrites(words, probe = false) {
     // A word holding no live expansion (or text taken from a value: `literal`) names nothing dynamic.
-    const literal = (x) => !!x.literal || (!(x.subs || []).length && !x.expBare && !x.expDouble);
+    const literal = (x) => !!x.literal || (!(x.subs || []).length && !x.expBare && !x.expDouble && !x.braceUnknown);
     for (const x of words) this.recordDefaults(x);
     let i = 0;
     while (i < words.length && LEADING_KEYWORDS.has(words[i].text) && words[i].text !== 'coproc') i++;
@@ -1677,7 +1680,8 @@ class Extractor {
       return;
     }
     const first = i;
-    while (i < words.length && ASSIGNMENT_SPLIT_RE.test(words[i].text)) i++;
+    // `braceArg`: an assignment-shaped word bash runs as a command name or argument (braceWords).
+    while (i < words.length && ASSIGNMENT_SPLIT_RE.test(words[i].text) && !words[i].braceArg) i++;
     // `NAME=x cmd` sets NAME in cmd's environment only, not in this shell.
     if (i === words.length) {
       for (let k = first; k < i; k++) {
@@ -1692,7 +1696,12 @@ class Extractor {
     if (i < words.length && DECLARE_COMMANDS.has(words[i].text)) {
       for (const v of words.slice(i + 1)) {
         const m = ASSIGNMENT_SPLIT_RE.exec(v.text);
-        if (m) this.assign(m[1], m[2], v.subs, !v.expBare && !v.expDouble);
+        // A brace word not knowable here (BRACE EXPANSION) assigns an unknown value, plus each value its other
+        // reading names (`braceAlt`).
+        if (m && v.braceUnknown) {
+          this.assign(m[1], m[2], ['?']);
+          for (const a of v.braceAlt || []) { const n = ASSIGNMENT_SPLIT_RE.exec(a); if (n) this.assign(n[1], n[2], v.subs, !v.expBare && !v.expDouble); }
+        } else if (m) this.assign(m[1], m[2], v.subs, !v.expBare && !v.expDouble);
         if (m && this.opts.pathHints) this.hints.set(m[1], HINT_BAD);
         if (m && this.readsWritten(v, true)) this.poison.add(m[1]);
         if (m) this.recordFlow(m[1], v);
@@ -1902,6 +1911,12 @@ class Extractor {
   // `""$X`) is unknown: a single-first one is not filled in at all (its text stays as written), a
   // double-first one is filled as a double-quoted word and then marked unknown.
   expandWord(x) {
+    // BRACE EXPANSION: a word whose braces bash may or may not expand is not knowable here. Where only whether
+    // expansion is on is in doubt, the expanded words are its other reading.
+    if (x.braceUnknown) {
+      const lit = { parts: [x.text], unknown: true, changed: false };
+      return x.braceAlt ? [lit, { parts: x.braceAlt, unknown: false, changed: true }] : [lit];
+    }
     // `subs` is recorded only from unquoted / double-quoted fragments, so it holds whatever the
     // word's first quote style: `'a'$(b)` held a substitution (see heldSubstitution).
     const sub = (x.subs || []).length > 0;
@@ -1956,7 +1971,7 @@ class Extractor {
     // its directory prints, so it is not listed: `"$(dirname "$0")/deploy.sh"` is deploy.sh.
     const h = this.opts.judgeHead ? w[0] : null;
     const hSub = !!h && heldSubstitution(h) && !fixedBasename(h);
-    const hUnk = hSub || (!!h && (h.expBare || h.expDouble || mixedExpansion(h)) && !this.homeOnly(h) && !fixedBasename(h));
+    const hUnk = hSub || (!!h && !!h.braceUnknown) || (!!h && (h.expBare || h.expDouble || mixedExpansion(h)) && !this.homeOnly(h) && !fixedBasename(h));
     // Each form is a chain of per-word links sharing its prefix with the forms it came from, flattened
     // once at the end: copying every form's words per word made a body command of n words cost n^2
     // (pass 12b: a 32,768-word `bash -c` body took 1.4 s, and pasted readings reach that size).
@@ -2754,7 +2769,7 @@ class Extractor {
   recordPositionals(w) {
     if (!w.length) return;
     const head = w[0].text;
-    const lit = (x) => !(x.subs || []).length && !x.expBare && !x.expDouble;
+    const lit = (x) => !(x.subs || []).length && !x.expBare && !x.expDouble && !x.braceUnknown;
     if (head === 'set') {
       let i = 1;
       while (i < w.length && /^[-+][A-Za-z]+$/.test(w[i].text) && w[i].text !== '--') { if (/o$/.test(w[i].text)) i++; i++; }
@@ -3177,8 +3192,12 @@ class Extractor {
           k++;
           this.subs(target, via, depth);
           this.recordDefaults(target);
-          if (t.text.endsWith('<<<')) hereStrings.push(target);
-          else if (!t.read || t.text.endsWith('<>')) { outs.push(target.text); this.redirects.push(this.redirectRecord(target.text, Boolean((target.subs && target.subs.length) || target.expBare || target.expDouble), t.text, target)); }
+          if (t.text.endsWith('<<<')) { hereStrings.push(target); continue; }
+          // BRACE EXPANSION: a file word that expands to ONE word names that file (`> {/etc/x,}`); to
+          // several, bash refuses the redirection (ambiguous redirect) and runs nothing, so it stays as written.
+          const bt = target.braceBare ? braceTokens(target, braceShellOff(via)) : null;
+          const tg = bt && bt.length === 1 ? bt[0] : target;
+          if (!t.read || t.text.endsWith('<>')) { outs.push(tg.text); this.redirects.push(this.redirectRecord(tg.text, Boolean((tg.subs && tg.subs.length) || tg.expBare || tg.expDouble || tg.braceUnknown), t.text, tg)); }
           else if (/^0?<$/.test(t.text) && target.procsub !== undefined) stdinProc = target.procsub;
         }
         continue;
@@ -3254,6 +3273,39 @@ class Extractor {
     if (word.procsub !== undefined) this.walk(word.procsub, via.concat('<()'), depth + 1, false, this.newScope());
   }
 
+  // BRACE EXPANSION: the words as bash brace-expands them (braceTokens) — every word but the reserved
+  // words and assignment words before the command name, none inside `[[ … ]]`. A command-name word
+  // whose first word would read as an assignment or a reserved word (`{X,Y}=1 cmd`, `{if,x}`) is unknown:
+  // bash runs it as a command name, which the words alone no longer say. One that makes no word at all
+  // (`{,} X=echo`) leaves bash running the next word as the command name, so an assignment-shaped word after
+  // it assigns nothing: it is marked `braceArg` (recordAssignments records no value from it) and is still
+  // judged stripped beside that (F4: a generated name, judged as written too).
+  braceWords(words, via) {
+    // Read only when a word holds a bare brace: the scan of `via` per command cost E16 (6,144 pasted names) a second.
+    let off;
+    let i = 0;
+    while (i < words.length && LEADING_KEYWORDS.has(words[i].text) && !words[i].generated) i++;
+    if (i < words.length && words[i].text === '[[') return words;
+    while (i < words.length && ASSIGNMENT_RE.test(words[i].text) && !words[i].generated) i++;
+    let out = null;
+    let gone = false;
+    for (let k = i; k < words.length; k++) {
+      if (words[k].braceBare && off === undefined) off = braceShellOff(via);
+      let r = words[k].braceBare ? braceTokens(words[k], off) : null;
+      if (r && k === i && r.length && !r[0].braceUnknown &&
+          (ASSIGNMENT_RE.test(r[0].text) || LEADING_KEYWORDS.has(r[0].text) || CLAUSE_KEYWORDS.has(r[0].text) || r[0].text === '[[')) {
+        const { braceBare, braceQuoted, braceEsc, ...rest } = words[k];
+        r = [{ ...rest, braceUnknown: true }];
+      }
+      if (k === i && r && !r.length) gone = true;
+      else if (gone) r = (r || [words[k]]).map((t) => (ASSIGNMENT_RE.test(t.text) ? { ...t, braceArg: true } : t));
+      if (r === null) { if (out) out.push(words[k]); continue; }
+      if (!out) out = words.slice(0, k);
+      for (const t of r) out.push(t);
+    }
+    return out || words;
+  }
+
   command(words, ctx, via, depth, inBody) {
     const pr = this.pendingRest;
     // Only at the value's own parse level: a marker swallowed into a nested body (`bash -c "…`)
@@ -3266,6 +3318,7 @@ class Extractor {
         ctx = mergeCtx(ctx, pr.ctx);
       }
     }
+    words = this.braceWords(words, via);
     this.recordAssignments(words);
     const acc = {};
     const st = stripPrefixes(words, acc);
@@ -3293,7 +3346,7 @@ class Extractor {
     }
     // A runtime-built head inside a body: the command that will run is not knowable. A head
     // word taken literally from a value (headTokens) is the command's name, `$` and all.
-    if (inBody && !w[0].literal && (headText.includes('$') || headText.includes('`') || (headText === '' && (w[0].subs || []).length))) {
+    if (inBody && !w[0].literal && (w[0].braceUnknown || headText.includes('$') || headText.includes('`') || (headText === '' && (w[0].subs || []).length))) {
       // judgeHead: fillHead already took what it can; resolveHead's policy (each value walked,
       // file-read values skipped) is the library default's.
       if (!this.opts.judgeHead && this.resolveHead(w, ctx, via, depth, inBody, words.slice(0, Math.max(0, words.indexOf(w[0]))))) return;
@@ -3311,7 +3364,7 @@ class Extractor {
       // At top level without fillTopLevel nothing is filled in: a word holding an expanding `$`
       // (K5 flags) is unknown too — except, under homeKnown, a word whose only expansion is a
       // leading `$HOME` / `${HOME}` this string never assigns.
-      const unknown = indexUnion(subst, w.flatMap((x, i) => ((x.expBare || x.expDouble) && !this.homeOnly(x) ? [i] : [])));
+      const unknown = indexUnion(subst, w.flatMap((x, i) => (x.braceUnknown || ((x.expBare || x.expDouble) && !this.homeOnly(x)) ? [i] : [])));
       if (unknown.length) entry.unknown = unknown;
       if (this.opts.revParse) {
         const rp = w.flatMap((x, i) => { const d = revParseDescriptor(x); return d ? [{ i, ...d }] : []; });
@@ -3378,13 +3431,13 @@ class Extractor {
         // A mixed-quote script or operand (`'…'$X`) is expanded by the enclosing shell too.
         const known = script.quoted === 'single' && !mixedExpansion(script) && !mutatesPositionals(script.text) &&
           !via.some((v) => v === 'xargs' || v.startsWith('find ')) &&
-          ops.slice(m + 1).every((x) => !(x.subs || []).length &&
+          ops.slice(m + 1).every((x) => !(x.subs || []).length && !x.braceUnknown &&
             ((x.quoted === 'single' && !mixedExpansion(x)) || !x.text.includes('$')));
         const caller = this.frameHere();
         // A script that changes its positionals (`shift`, `set --`) is read with no frame by the head
         // readings; the paste starts from its literal argv and follows the literal changes (pass 8, F1.3).
         const argv = ops.slice(m + 1);
-        if (!known && mutatesPositionals(script.text) && argv.every((x) => !(x.subs || []).length && !x.expBare && !x.expDouble)) this.pasteChildArgv = argv.map((x) => x.text);
+        if (!known && mutatesPositionals(script.text) && argv.every((x) => !(x.subs || []).length && !x.expBare && !x.expDouble && !x.braceUnknown)) this.pasteChildArgv = argv.map((x) => x.text);
         this.positionals.push(known ? ops.slice(m + 1).map((x) => x.text) : null);
         this.pasteFrame = caller;
         try { this.body(script.text, script.subs, via.concat(`${head} -c`), depth, true, unexpanded([script])); } finally { this.positionals.pop(); }
@@ -3595,10 +3648,360 @@ function heredocText(h) {
   return h.quoted ? h.text : h.text.replace(/\\([$`\\\n])/g, (_, c) => (c === '\n' ? '' : c));
 }
 
+// BRACE EXPANSION (2026-11-04; brief 2026-10-12-extractor-brace-glob-tilde-expansion-not-modelled). Bash
+// brace-expands every word of a simple command but its leading assignments, before any other expansion,
+// so `git reset --{hard,}` runs `git reset --hard --` and `{git,reset} --hard` runs `git reset --hard`.
+// The tokenizer's K11 flags say when it can happen: `braceBare` (an unquoted `{`), `braceQuoted` (a quoted
+// or escaped `{`, `}` or `,`, or a `$` that cannot open `${`, in the same word) and `braceEsc` (an unquoted
+// backslash escape). Bash runs its brace pass on the RAW text, where a quote or a backslash is a character;
+// this one runs on the dequoted text, so a word is expanded only where the two agree (braceWordTexts names the
+// rest, read as unknown: `braceUnknown`). A substitution (`$( )`, backquotes, `$(( ))`), which bash's pass
+// skips whole, stands in the text as one placeholder character at its K6 position, so each word made keeps the
+// substitutions it holds (`{,}$(x)`: two words holding it; `{$(x),}`: one). Never expanded: a quoted brace
+// (`"--{hard,}"`, `\{`), a group with neither a top-level comma nor a valid sequence (`{x}`, `{1..b}`), the
+// inside of `${…}`, a value an expansion produced (headTokens / readings build their tokens without the
+// flags), a here-string, `[[ … ]]`, case words and patterns, and assignment words before the command name.
+// Every word the expansion makes is charged to the step budget's re-read count (characters plus BRACE_WORD per
+// word), checked before a cross product or a sequence is built: past the budget the walk stops (the budget's
+// own fail-closed route). Finding the groups is linear in the word (braceScan). Grammar (bash 5.2,
+// differentially tested): the leftmost `{` whose matching `}` (nesting `{`/`}`; a `${` opens a level of
+// its own) encloses a top-level `,` or is a sequence `x..y[..n]` (integers, zero-padded when either end has a
+// leading zero, or single letters; the step's sign ignored, 0 read as 1); otherwise the next `{` is tried. The
+// alternatives expand recursively, the rest of the word after the group expands on its own, and an empty word
+// that results is dropped.
+const BRACE_STOP = Symbol('brace-stop');
+// bash's brace_gobbler on dequoted text (braces.c), as tables built once per text so a whole search is
+// linear (review pass 1b: rescanning to the end from every unmatched `{` was quadratic, 8 KB of `{` took
+// seconds). Every `{` (a `${` included) is paired with a stack: a `}` closes the innermost open one, a `}`
+// with none open is plain text, as bash's level counting reads it. Then, right to left:
+//   open[p]    the first `{` at or after p that may start a group, walking at level 0: a `${` is skipped
+//              whole (it opens a level of its own); one never closed ends the search (-1);
+//   close0[p]  the `}` closing a group whose inside starts at p (-1: none), walking at level 0 and skipping
+//              every nested `{…}` / `${…}` whole: a level-0 `}` closes only once a level-0 `,` or a `..` not
+//              followed by `}` was seen (close1[p]: one was), so `{01},a}` is ONE group.
+// bash ignores a `{` that starts the text and is followed at once by `}`; its other half (a `{` after
+// whitespace) cannot apply to dequoted text holding no quote or escape (braceWordTexts), since a word
+// holds no unquoted whitespace. The caller applies it.
+function braceScan(t) {
+  const n = t.length;
+  const match = new Int32Array(n).fill(-1);
+  const st = [];
+  for (let i = 0; i < n; i++) {
+    if (t[i] === '{') st.push(i);
+    else if (t[i] === '}' && st.length) match[st.pop()] = i;
+  }
+  const open = new Int32Array(n + 2).fill(-1);
+  const close0 = new Int32Array(n + 2).fill(-1);
+  const close1 = new Int32Array(n + 2).fill(-1);
+  for (let p = n - 1; p >= 0; p--) {
+    const c = t[p];
+    if (c === '{') {
+      const m = match[p];
+      close0[p] = m === -1 ? -1 : close0[m + 1];
+      close1[p] = m === -1 ? -1 : close1[m + 1];
+      open[p] = p;
+    } else {
+      if (c === '}') { close0[p] = close0[p + 1]; close1[p] = p; }
+      else if (c === ',' || (c === '.' && t[p + 1] === '.' && t[p + 2] !== '}')) { close0[p] = close1[p + 1]; close1[p] = close1[p + 1]; }
+      else { close0[p] = close0[p + 1]; close1[p] = close1[p + 1]; }
+      if (c === '$' && t[p + 1] === '{') { const m = match[p + 1]; open[p] = m === -1 ? -1 : open[m + 1]; }
+      else open[p] = open[p + 1];
+    }
+  }
+  return { open, close0 };
+}
+// The amble split at its level-0 commas (expand_amble).
+function braceSplit(amble) {
+  const parts = [];
+  let level = 0;
+  let last = 0;
+  for (let i = 0; i < amble.length; i++) {
+    const c = amble[i];
+    if (c === '$' && amble[i + 1] === '{') { level++; i++; continue; }
+    if (c === ',' && level === 0) { parts.push(amble.slice(last, i)); last = i + 1; continue; }
+    if (c === '{') level++;
+    else if (c === '}' && level) level--;
+  }
+  parts.push(amble.slice(last));
+  return parts;
+}
+// A sequence term (expand_seqterm) as { kind, a, b, step, width }, or null when it is not one. Integers are
+// bash's intmax_t (int64; an endpoint or step past it fails, and the group stays literal), read with an
+// optional sign; either end written `0d…` / `-0d…` pads every word to the longer end's length, sign included
+// (`{+01..03}` is 001 002 003, `{+01..+03}` is 1 2 3). An endpoint or step past 32 bits is unknown
+// (BRACE_BIG): bash 5.2's own arithmetic there is not a model to copy (its overflow checks leave some such groups
+// literal, `%0*d` truncates a padded value to an int, and `{1..-9223372036854775807..4611686018427387904}`
+// aborts bash itself; review pass 2). Letters are single ASCII letters; a letter range crossing `[\]^_`` is
+// unknown too: bash runs its words through the later expansions, where a backquote opens a command
+// substitution and a backslash quotes the next character.
+const I64_MIN = -(2n ** 63n);
+const I64_MAX = 2n ** 63n - 1n;
+function braceInt(x) {
+  if (!/^[-+]?\d+$/.test(x)) return null;
+  const v = BigInt(x);
+  return v < I64_MIN || v > I64_MAX ? null : v;
+}
+const I32_MAX = 2n ** 31n - 1n;
+function braceSeq(amble) {
+  const f = amble.split('..');
+  if (f.length !== 2 && f.length !== 3) return null;
+  let step = 1n;
+  if (f.length === 3) {
+    const v = braceInt(f[2]);
+    if (v === null) return null;
+    step = (v < 0n ? -v : v) || 1n;
+  }
+  const wide = (v) => v !== null && (v > I32_MAX || v < -I32_MAX);
+  const a = braceInt(f[0]);
+  const b = braceInt(f[1]);
+  if (a !== null && b !== null) {
+    if (wide(a) || wide(b) || wide(step)) throw BRACE_BIG;
+    const pad = (x) => /^-?0\d/.test(x);
+    const width = pad(f[0]) || pad(f[1]) ? Math.max(f[0].length, f[1].length) : 0;
+    return { kind: 'int', a, b, step, width };
+  }
+  if (/^[A-Za-z]$/.test(f[0]) && /^[A-Za-z]$/.test(f[1])) {
+    const x = f[0].charCodeAt(0);
+    const y = f[1].charCodeAt(0);
+    if ((Math.min(x, y) <= 0x60 && Math.max(x, y) >= 0x5b) || wide(step)) throw BRACE_BIG;
+    return { kind: 'char', a: BigInt(x), b: BigInt(y), step, width: 0 };
+  }
+  return null;
+}
+function braceSeqWords(q, charge) {
+  const span = q.b >= q.a ? q.b - q.a : q.a - q.b;
+  if (span / q.step + 1n > BigInt(BRACE_MAX)) throw BRACE_BIG;
+  const n = Number(span / q.step) + 1;
+  const big = q.a < 0n ? -q.a : q.a;
+  const big2 = q.b < 0n ? -q.b : q.b;
+  charge(n * (Math.max(q.width, String(big > big2 ? big : big2).length + 1) + 1));
+  const out = [];
+  const step = q.b >= q.a ? q.step : -q.step;
+  for (let k = 0, v = q.a; k < n; k++, v += step) {
+    if (q.kind === 'char') { out.push(String.fromCharCode(Number(v))); continue; }
+    let x = String(v < 0n ? -v : v);
+    if (q.width) x = x.padStart(q.width - (v < 0n ? 1 : 0), '0');
+    out.push(v < 0n ? `-${x}` : x);
+  }
+  return out;
+}
+const BRACE_DEPTH = 64;
+// What one word the expansion makes costs, in re-read chars, on top of its length: every consumer reads each
+// word again, the git guard in bash at about 40 us a word (10,000 words 0.64 s, 20,000 1.0 s, 100,000 past its
+// 3.5 s cut, load ~30), some 30 tokenized chars' worth; 64 keeps a 2x margin, so one extraction's brace words
+// stop near 16,000. A hard stop at 64 MiB of units holds even under { countOnly } (corpus replays).
+const BRACE_WORD = 64;
+const BRACE_HARD = 64 * BUDGET_REREAD;
+// The most words one word may expand to (deny-rules.js's EXPAND_LIMIT): past it the word is not built and
+// is read as unknown (BRACE_BIG), so a benign `printf 'x%.0s' {1..262144}` (corpus, 60 days: the one call
+// over it) costs nothing and refuses only where an unknown word would; the step budget still bounds the sum.
+const BRACE_MAX = 4096;
+const BRACE_BIG = Symbol('brace-big');
+// The words bash's brace expansion (brace_expand) makes of dequoted text holding no quoted brace
+// character, empty words kept (the caller drops them). The rest of the word after a group is expanded in
+// a loop, not by recursion; alternatives recurse, at most BRACE_DEPTH deep (BRACE_DEEP past it).
+// charge(units) throws BRACE_STOP past the budget, before the words are built.
+const BRACE_DEEP = Symbol('brace-deep');
+function braceExpandText(t, charge, depth = 0) {
+  if (depth > BRACE_DEPTH) throw BRACE_DEEP;
+  charge(BRACE_WORD);
+  const { open, close0 } = braceScan(t);
+  let out = [''];
+  let s = 0;
+  for (;;) {
+    let o = open[t[s] === '{' && t[s + 1] === '}' ? s + 2 : s];
+    let c = -1;
+    while (o !== -1) {
+      c = close0[o + 1];
+      if (c !== -1) break;
+      o = open[o + 1];
+    }
+    let tack;
+    if (o !== -1) {
+      const amble = t.slice(o + 1, c);
+      if (amble.includes(',')) tack = braceSplit(amble).flatMap((p) => braceExpandText(p, charge, depth + 1));
+      else {
+        const q = braceSeq(amble);
+        if (q) tack = braceSeqWords(q, charge);
+        else if (c + 1 < t.length) tack = [t.slice(o, c + 1)];
+        else o = -1;
+      }
+    }
+    if (o === -1) {
+      const rest = t.slice(s);
+      if (rest) { charge(out.length * rest.length); out = out.map((x) => x + rest); }
+      return out;
+    }
+    const pre = t.slice(s, o);
+    if (out.length * tack.length > BRACE_MAX) throw BRACE_BIG;
+    let tackLen = 0;
+    for (const a of tack) tackLen += a.length + pre.length;
+    let outLen = 0;
+    for (const x of out) outLen += x.length;
+    // What this group ADDS (review pass 2: charging every word built so far again made a run of one-word groups,
+    // `{a..a}` x 1,650, quadratic): the new characters and the new words. Summed, the charge is what the
+    // expansion makes, and every group adds at least a character to each word, so the building is bounded by it.
+    charge(out.length * tackLen + (tack.length - 1) * outLen + out.length * (tack.length - 1) * BRACE_WORD);
+    const next = [];
+    for (const x of out) for (const a of tack) next.push(x + pre + a);
+    out = next;
+    s = c + 1;
+  }
+}
+// Whether the innermost shell a body runs in is not bash (`sh -c` is dash here, `zsh -c` brace-expands by
+// its own rules, `su -c` runs a login shell): its words' brace expansion is not knowable. Top level and
+// eval run in the Bash tool's bash.
+const BRACE_SHELL_RE = /(?:^|[\s|<>(])(bash|sh|zsh|dash|ksh|su|ash|mksh|hush|posh|busybox)\b/;
+function braceShellOff(via) {
+  for (let k = (via || []).length - 1; k >= 0; k--) {
+    const m = BRACE_SHELL_RE.exec(String(via[k]));
+    if (m) return m[1] !== 'bash';
+  }
+  return false;
+}
+// A string that may switch brace expansion off: a top-level command naming `set` or a shell beside a `+…B…` flag
+// or `+o braceexpand` (`set +B`, `bash +B -c …`). Every word that would expand is then read both ways
+// (braceWordTexts). Read from the string's own words: a raw-text match read `echo braceexpand` as one, which made
+// `git push {-f,} o` after it unknown and unjudged (review pass 2). A switch inside a quoted body is not seen,
+// and its words expand: the stricter reading for every guard. The raw test gates the tokenize (one per extraction).
+const BRACE_OFF_RE = /(?:^|\s)\+[A-Za-z]*B|braceexpand/;
+const BRACE_OFF_FLAG_RE = /^\+[A-Za-z]*B[A-Za-z]*$/;
+function braceOffIn(str) {
+  if (!BRACE_OFF_RE.test(str)) return false;
+  let toks;
+  try { toks = tokenize(str).tokens; } catch { return true; }
+  let named = false;
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t.kind !== 'word') { named = false; continue; }
+    const b = baseName(t.text);
+    if (b === 'set' || SHELLS.has(b)) { named = true; continue; }
+    if (named && (BRACE_OFF_FLAG_RE.test(t.text) || (t.text === '+o' && toks[i + 1] && toks[i + 1].text === 'braceexpand'))) return true;
+  }
+  return false;
+}
+// The step budget's charge for brace words: re-read units, checked BEFORE the words are built.
+function braceCharge(units) {
+  if (meter === null) {
+    if (units > BUDGET_REREAD) throw BRACE_STOP;
+    return;
+  }
+  meter.chars += units;
+  meter.brace = (meter.brace || 0) + units;
+  if (meter.chars - meter.base > BUDGET_REREAD && overBudget()) throw BRACE_STOP;
+  if (meter.brace > BRACE_HARD) throw BRACE_STOP;
+}
+// A substitution in a brace word: bash's brace pass skips `$( )`, backquotes, `$(( ))` and `<( )` whole, so
+// a comma inside one separates nothing (`{$(echo a,b),c}` is two words), and the words a group makes keep
+// it or lose it by where it stood (`{,}$(x)`: both hold it; `{$(x),}`: one word, made of it alone). Each
+// substitution stands in the text as one placeholder character at its K6 `subPos` (BRACE_PH + its index)
+// while the text expands; a word that holds placeholders gets those substitutions back with their new
+// positions. A substitution with no position (`at` -1: inside `${…}`) makes the word unknown.
+const BRACE_PH = 0xe000;
+const BRACE_PH_MAX = 4096;
+const BRACE_PH_RE = /[\ue000-\uf8ff]/;
+// The words a brace word becomes: null when it stays as written (not braceBare, nothing expands, or
+// the budget is spent), [] when every word it makes is empty, or a list of texts holding placeholders
+// (braceTokens maps them back). A word whose braces bash may read otherwise than its dequoted text says
+// is { unknown: true }:
+//   - braceQuoted (a quoted or escaped `{`, `}` or `,`; a `$` that cannot open `${`);
+//   - a `${…}` copied as written holding a quote, a backslash, a backquote or a `$(` its own parse
+//     honours and this scan does not (`{${X:-"}"},}`, `{a,${x:-$(echo })},b}`);
+//   - quoting or an escape elsewhere in the word (`quoted`, K11 `braceEsc`) where it can change the
+//     grammar: before a `{}` that a `,` / `..` and a `}` follow (bash skips a `{}` only at the start of the
+//     raw text or after whitespace: `""{},a}` and `{''},a}` expand, `\ {},a}` does not), or a `..` between
+//     a `{` and a `}` (a quoted or escaped character inside a sequence or a `..` makes it none: `{1.''.3}`,
+//     `{1\..3}`, `{'1'..3}` stay literal);
+//   - a group nested past BRACE_DEPTH, more than BRACE_MAX words, a letter range through `[\]^_``;
+//   - brace expansion possibly off where the word runs; an empty word in a quoted word.
+function braceWordTexts(x, off = false) {
+  if (!x || !x.braceBare || x.literal) return null;
+  const UNKNOWN = { unknown: true };
+  if (x.braceQuoted) return UNKNOWN;
+  const text = x.text;
+  if (text.includes('${') && /["'\\`]|\$\(/.test(text)) return UNKNOWN;
+  if (x.quoted !== 'none' || x.braceEsc) {
+    const e = text.indexOf('{}');
+    if (e !== -1) {
+      const a = text.indexOf(',', e + 2);
+      const b = text.indexOf('..', e + 2);
+      const sep = a === -1 ? b : b === -1 ? a : Math.min(a, b);
+      if (sep !== -1 && text.indexOf('}', sep + 1) !== -1) return UNKNOWN;
+    }
+    const o = text.indexOf('{');
+    const d = o === -1 ? -1 : text.indexOf('..', o + 1);
+    if (d !== -1 && text.indexOf('}', d + 2) !== -1) return UNKNOWN;
+  }
+  const subs = x.subs || [];
+  let t = text;
+  if (subs.length) {
+    const pos = Array.isArray(x.subPos) ? x.subPos : [];
+    if (pos.length !== subs.length || subs.length > BRACE_PH_MAX || BRACE_PH_RE.test(text)) return UNKNOWN;
+    t = '';
+    let last = 0;
+    for (let k = 0; k < pos.length; k++) {
+      const at = pos[k] && pos[k].at;
+      if (!Number.isInteger(at) || at < last || at > text.length) return UNKNOWN;
+      t += text.slice(last, at) + String.fromCharCode(BRACE_PH + k);
+      last = at;
+    }
+    t += text.slice(last);
+  }
+  // A group needs a `,` or a `..` to close: without one, nothing expands (and nothing is scanned).
+  if (!t.includes(',') && !t.includes('..')) return null;
+  let words;
+  try { words = braceExpandText(t, braceCharge); } catch (e) {
+    if (e === BRACE_STOP) return null;
+    if (e === BRACE_DEEP || e === BRACE_BIG) return UNKNOWN;
+    throw e;
+  }
+  if (words.length === 1 && words[0] === t) return null;
+  // Brace expansion may be off where the word runs (`set +B`, a shell other than bash): the word is unknown as
+  // written, and the words bash makes with it on are kept as its other reading (`alt`, F1: both readings), so a
+  // guard judging the expanded words still sees them. A word holding a substitution takes no second reading.
+  if (off || (meter !== null && meter.braceOff)) {
+    const alt = words.filter((w) => w !== '');
+    return alt.length && !subs.length ? { unknown: true, alt } : UNKNOWN;
+  }
+  // An empty word bash drops, unless the word was quoted (`""{,a}` keeps a quoted empty word, `{"",a}`
+  // too, which this text cannot tell apart from `{"a",}`): then it is unknown. A word holding a
+  // substitution is not empty: bash expands it later.
+  if (words.some((w) => w === '') && x.quoted !== 'none') return UNKNOWN;
+  return words.filter((w) => w !== '');
+}
+// The tokens a brace word becomes (see braceWordTexts): each keeps the word's quoting, the substitutions
+// whose placeholders it holds (with their positions in its own text), its K5 flags only when it still
+// holds a `$`, and no brace flags, so it is never expanded twice.
+function braceTokens(x, off = false) {
+  const r = braceWordTexts(x, off);
+  if (r === null) return null;
+  const { braceBare, braceQuoted, braceEsc, ...rest } = x;
+  if (!Array.isArray(r)) return [r.alt ? { ...rest, braceUnknown: true, braceAlt: r.alt } : { ...rest, braceUnknown: true }];
+  const subs = x.subs || [];
+  return r.map((w) => {
+    let text = w;
+    let ws = subs;
+    let wp = x.subPos;
+    if (subs.length) {
+      text = '';
+      ws = [];
+      wp = [];
+      for (let i = 0; i < w.length; i++) {
+        const k = w.charCodeAt(i) - BRACE_PH;
+        if (k >= 0 && k < subs.length) { ws.push(subs[k]); wp.push({ ...x.subPos[k], at: text.length }); } else text += w[i];
+      }
+    }
+    return {
+      ...rest, text, subs: ws, subPos: wp,
+      expBare: !!x.expBare && text.includes('$'), expDouble: !!x.expDouble && text.includes('$'),
+    };
+  });
+}
+
 function plainValue(text) {
   const { tokens } = tokenize(text);
   return tokens.every((t) => t.kind === 'word' && t.quoted === 'none' && !(t.subs || []).length &&
-    t.procsub === undefined && !t.expBare && !t.expDouble) &&
+    t.procsub === undefined && !t.expBare && !t.expDouble && braceWordTexts(t) === null) &&
     tokens.map((t) => t.text).join(' ') === text.split(/\s+/).filter((p) => p !== '').join(' ');
 }
 
@@ -3868,7 +4271,7 @@ function kindTriggers(kind, v) {
 // True when every word reached its shell unexpanded: a real token (not a synthetic body word)
 // holding no expanding `$` outside single quotes.
 function unexpanded(words) {
-  return words.every((x) => x && typeof x.quoted === 'string' && !x.expBare && !x.expDouble);
+  return words.every((x) => x && typeof x.quoted === 'string' && !x.expBare && !x.expDouble && !x.braceUnknown);
 }
 
 // The words a `$NAME` head's value (suffix appended) becomes in its place, as tokens: split on
@@ -3985,7 +4388,8 @@ function extractCommands(str, opts) {
   const top = fileReadMemo === null;
   if (top) {
     fileReadMemo = new Map();
-    meter = { walks: 0, chars: 0, base: String(str).length, out: false, countOnly: !!(opts && opts.countOnly) };
+    meter = { walks: 0, chars: 0, base: String(str).length, out: false, countOnly: !!(opts && opts.countOnly), braceOff: false };
+    meter.braceOff = braceOffIn(String(str));
   }
   try {
     const r = extractOnce(str, opts);

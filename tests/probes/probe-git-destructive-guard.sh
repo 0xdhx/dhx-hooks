@@ -3183,6 +3183,66 @@ _assert_allow "PH53: control — a plain directory under a literal IFS"
 _run "$CWD" "D=/tmp:-C:$_D/enr; IFS=:; git -C \"\$D\" -c core.hooksPath=/dev/null status"
 _assert_allow "PH54: control — a quoted -C word is not split"
 
+# ── Brace expansion (brief 3, 2026-11-04) ──────────────────────────────────
+# Bash brace-expands every word of a simple command but its leading assignments (bash 5.2 ground truth:
+# reports/2026-11-04-presteer-extractor-brace-expansion-evidence/). The guard reads it through --scoped
+# (ruling F2: no guard-script edit). Negative control: the BE* FIX cells FAIL on the efd98248 lib; PINs pass on both.
+_run "$CWD" 'git reset --{hard,}'
+_assert_block "BE1: FIX top level — git reset --{hard,} runs git reset --hard -- (AC-1)"
+_run "$CWD" "S='git reset {--hard,}'; eval \"\$S\""
+_assert_block "BE2: FIX an eval of a value holding {--hard,} (AC-1)"
+_run "$CWD" '{git,reset} --hard'
+_assert_block "BE3: FIX a brace-expanded command name"
+_run "$CWD" 'git reset {--hard,"x,"}'
+_assert_block "BE4: FIX a word with quoted and unquoted brace characters is unknown, so judged"
+_run_in "$_D/shared" 'git add {-A,.}'
+_assert_block "BE5: FIX in a shared primary — git add {-A,.} stages everything"
+_run "$CWD" 'git reset "--{hard,}"'
+_assert_allow "BE6: PIN a quoted brace stays literal (AC-2)"
+_run "$CWD" 'git reset --\{hard,}'
+_assert_allow "BE7: PIN an escaped brace stays literal (AC-2)"
+_run "$CWD" 'git reset --{hard}'
+_assert_allow "BE8: PIN a group with no comma stays literal (AC-2)"
+_run "$CWD" 'git reset --{soft,mixed} -q'
+_assert_allow "BE9: PIN a brace that expands to modes other than --hard"
+_run "$CWD" 'X={--hard,}; git reset $X'
+_assert_allow "BE10: PIN an expanded value is never brace-expanded (bash passes {--hard,} to git)"
+# Review pass 1b (2026-11-04): bash's brace pass keeps a substitution whole, so a word whose text is only braces
+# around one still runs it. The C2 candidate dropped the empty texts and allowed these (HEAD refuses: PIN cells,
+# red on C2). BE14: a quoted empty where bash's grammar sees it (FIX); BE15: a substitution inside ${…} (unknown, so judged).
+_run "$CWD" 'git reset {$(echo --hard),}'
+_assert_block "BE11: PIN a brace word made of a substitution keeps it (bash runs git reset --hard)"
+_run "$CWD" '{$(echo git),} reset --hard'
+_assert_block "BE12: PIN … and as the command name"
+_run "$CWD" 'git reset {,}$(echo --hard)'
+_assert_block "BE13: PIN … and twice, after an empty group"
+_run "$CWD" 'git reset ""{},--hard}'
+_assert_block "BE14: FIX a quoted empty before {} — bash expands it (} --hard)"
+_run "$CWD" "git reset {--hard,\${x:-\$(echo })}}"
+_assert_block "BE15: PIN a substitution inside \${…} inside a brace word is unknown, so judged"
+# The brace scan is linear: 8 KB of unmatched { spliced eight times into eval'd git status words costs what
+# HEAD's does (C2: seconds, past the guard's own deadline, so refused).
+_BE16_X=$(printf '{%.0s' $(seq 1 8000))
+_c_be16="x='$_BE16_X'; eval git status \$x\$x\$x\$x\$x\$x\$x\$x; eval git status \$x\$x\$x\$x\$x\$x\$x\$x; eval git status \$x\$x\$x\$x\$x\$x\$x\$x"
+_T_BE16=$(probe_scaled_dec 1.5)
+OUT=$(jq -cn --arg c "$CWD" --arg x "$_c_be16" '{cwd:$c,tool_input:{command:$x}}' | timeout "$_T_BE16" bash "$HOOK" 2>&1); RC=$?
+_assert_allow "BE16: PIN 8 KB of unmatched { in eval'd git status words is allowed within ${_T_BE16} s (HEAD ~0.2 s; C2's quadratic scan took seconds)"
+# Review pass 2: a command-name word that makes no word leaves bash running the next word as the command name, so
+# `{,} X=echo` assigns nothing and `$X` stays unset (bash resets). C3 recorded the assignment (PIN, red on C3).
+_run "$CWD" '{,} X=echo; $X git reset --hard'
+_assert_block "BE17: PIN {,} X=echo assigns nothing: \$X git reset --hard is judged"
+_run "$CWD" "{,} X=echo; eval '\$X git reset --hard'"
+_assert_block "BE18: PIN … and through eval"
+# A brace-off switch is read from the string's commands (`echo braceexpand` is none); a real one leaves the word
+# unknown as written AND read expanded (F1): `(set +B)` switches only its subshell off. An unknown brace word
+# assigns an unknown value. FIX: HEAD and C3 allow all three.
+_run "$CWD" 'echo braceexpand; git push {-f,} o'
+_assert_block "BE19: FIX braceexpand as an argument switches nothing off: git push -f is judged"
+_run "$CWD" '(set +B); git push {-f,} o'
+_assert_block "BE20: FIX a set +B in a subshell: the expanded reading (git push -f) is judged beside the literal one"
+_run "$CWD" 'export X={"a,",--hard}; git reset $X'
+_assert_block "BE21: FIX an export of an unknown brace word leaves \$X unknown, so the reset arm judges it"
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"

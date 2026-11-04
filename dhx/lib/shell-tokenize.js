@@ -3,8 +3,9 @@
 // GENERATED — do not hand-edit. scripts/vendor-dhx-key-read-guard.py slices this section out
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
 // gsd-hook-version 1.14.0, sha256 486ca81ea2e44050…, plus the dhx per-word `subs` record,
-// its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, opt-in word
-// spans and the heredoc token's `tagEscaped`).
+// its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, the per-word
+// `braceBare` / `braceQuoted` / `braceEsc` brace flags, opt-in word spans and the heredoc token's
+// `tagEscaped`).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny
@@ -389,6 +390,10 @@ function tokenize(str, opts = {}) {
   let wordSubPos = [];
   let expBare = false;
   let expDouble = false;
+  let braceBare = false;
+  let braceQuoted = false;
+  let braceEsc = false;
+  let dollarLen = -1;
   let quoted = 'none';
   let hasWord = false;
   let seg = 0;
@@ -405,6 +410,7 @@ function tokenize(str, opts = {}) {
     } else {
       const tok = { kind: 'word', text: buf, quoted, seg, subs: wordSubs, subPos: wordSubPos, expBare, expDouble };
       if (spans) { tok.start = wstart; tok.end = wend; }
+      if (braceBare) { tok.braceBare = true; if (braceQuoted) tok.braceQuoted = true; if (braceEsc) tok.braceEsc = true; }
       tokens.push(tok);
     }
     buf = '';
@@ -412,6 +418,10 @@ function tokenize(str, opts = {}) {
     wordSubPos = [];
     expBare = false;
     expDouble = false;
+    braceBare = false;
+    braceQuoted = false;
+    braceEsc = false;
+    dollarLen = -1;
     quoted = 'none';
     hasWord = false;
   };
@@ -437,6 +447,7 @@ function tokenize(str, opts = {}) {
       hasWord = true;
       expBare = true;
       buf += '$$';
+      dollarLen = buf.length;
       i += 2;
       continue;
     }
@@ -445,7 +456,7 @@ function tokenize(str, opts = {}) {
       hasWord = true;
       if (quoted === 'none') quoted = 'single';
       const e = ansiCEnd(str, i + 1);
-      buf += ansiCDecode(str.slice(i + 2, e));
+      { const v = ansiCDecode(str.slice(i + 2, e)); if (/[{},]/.test(v)) braceQuoted = true; buf += v; if (v.endsWith('$')) dollarLen = buf.length; }
       i = e + 1;
       continue;
     }
@@ -457,7 +468,9 @@ function tokenize(str, opts = {}) {
       if (quoted === 'none') quoted = 'single';
       const j = str.indexOf("'", i + 1);
       const end = j === -1 ? str.length : j;
+      if (/[{},]/.test(str.slice(i + 1, end))) braceQuoted = true;
       buf += str.slice(i + 1, end);
+      if (end > i + 1 && str[end - 1] === '$') dollarLen = buf.length;
       i = end + 1;
       continue;
     }
@@ -466,10 +479,11 @@ function tokenize(str, opts = {}) {
       hasWord = true;
       if (quoted === 'none') quoted = 'double';
       i++;
+      let dqParam = 0;
       while (i < str.length && str[i] !== '"') {
         const c = str[i];
         if (c === '\\' && i + 1 < str.length && '"\\$`\n'.includes(str[i + 1])) {
-          if (str[i + 1] !== '\n') buf += str[i + 1];
+          if (str[i + 1] !== '\n') { buf += str[i + 1]; if (str[i + 1] === '$') dollarLen = buf.length; }
           i += 2;
           continue;
         }
@@ -487,9 +501,14 @@ function tokenize(str, opts = {}) {
           continue;
         }
         if (c === '$') expDouble = true;
+        if (c === '{' && (dqParam > 0 || str[i - 1] === '$')) dqParam++;
+        else if (c === '}' && dqParam > 0) dqParam--;
+        else if (c === '{' || c === '}' || (c === ',' && dqParam === 0)) braceQuoted = true;
         buf += c;
+        if (c === '$') dollarLen = buf.length;
         i++;
       }
+      if (dqParam > 0) braceQuoted = true;
       i++;
       continue;
     }
@@ -498,7 +517,9 @@ function tokenize(str, opts = {}) {
       if (str[i + 1] === '\n') { i += 2; continue; } // line continuation
       hasWord = true;
       if (expectTag) expectTag.escaped = true;
-      if (i + 1 < str.length) buf += str[i + 1];
+      braceEsc = true;
+      if (str[i + 1] === '{' || str[i + 1] === '}' || str[i + 1] === ',') braceQuoted = true;
+      if (i + 1 < str.length) { buf += str[i + 1]; if (str[i + 1] === '$') dollarLen = buf.length; }
       i += 2;
       continue;
     }
@@ -652,7 +673,9 @@ function tokenize(str, opts = {}) {
 
     hasWord = true;
     if (ch === '$') expBare = true;
+    if (ch === '{') { braceBare = true; if (buf.length === dollarLen) braceQuoted = true; }
     buf += ch;
+    if (ch === '$') dollarLen = buf.length;
     i++;
   }
   if (hasWord) wend = str.length;

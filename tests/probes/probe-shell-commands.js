@@ -1555,5 +1555,299 @@ console.log('--- a name an unmodelled write reaches: literal and unknown (2026-1
   ok('AS-E10 PIN a plain value triggers no extra reading', r.filter((c) => c.words[0] === 'git').length === 1, r.map(w).join(' | '));
 }
 
+// Brief 3 (2026-11-04): brace expansion — bash brace-expands every word of a simple command but its leading
+// assignments, so `git reset --{hard,}` runs `git reset --hard --`. Shapes and bash ground truth:
+// reports/2026-11-04-presteer-extractor-brace-expansion-evidence/. FIX cells fail on the efd98248 lib (and its
+// tokenizer, which carries no K11 flags); PIN cells pass on both.
+console.log('--- brace expansion (brief 3, 2026-11-04) ---');
+{
+  const ex = (c, o) => sc.extractCommands(c, o);
+  const w = (r) => r.words.join(' ');
+  const scoped = (c) => require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--scoped'], { input: c, encoding: 'utf8', timeout: _T20000 }).stdout || '';
+  const cmds = (c, o) => ex(c, o).commands.map(w);
+  let r = cmds('git reset --{hard,}');
+  ok('BR1 FIX top level: `git reset --{hard,}` is `git reset --hard --` (AC-1)', r.includes('git reset --hard --'), JSON.stringify(r));
+  r = cmds(`S='git reset {--hard,}'; eval "$S"`);
+  ok('BR2 FIX an eval of a value holding `{--hard,}` runs `git reset --hard` (AC-1)', r.includes('git reset --hard'), JSON.stringify(r));
+  r = scoped(`S='git reset {--hard,}'; eval "$S"`).split('\0');
+  ok('BR2b FIX … and the --scoped stream the git guard reads carries --hard', r.includes('--hard'), JSON.stringify(r.slice(0, 12)));
+  r = cmds('{git,reset} --hard');
+  ok('BR3 FIX a brace-expanded command name: `{git,reset} --hard` is `git reset --hard`', r.includes('git reset --hard'), JSON.stringify(r));
+  r = cmds('bash -c "git reset --{hard,}"');
+  ok('BR4 FIX a body: bash -c parses its own braces', r.includes('git reset --hard --'), JSON.stringify(r));
+  r = cmds('git reset --h{ard,} x');
+  ok('BR5 FIX a group inside the word', r.includes('git reset --hard --h x'), JSON.stringify(r));
+  // AC-2: a brace in a quoted word, a group bash does not expand, and an expanded value stay literal.
+  const lit = (label, c, want) => {
+    const e = ex(c, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'git');
+    ok(label, e.length === 1 && w(e[0]) === want && e[0].unresolvedAt === undefined, JSON.stringify(e));
+  };
+  lit('BR6 PIN a double-quoted brace stays literal and known (AC-2)', 'git reset "--{hard,}"', 'git reset --{hard,}');
+  lit('BR7 PIN a single-quoted brace stays literal and known (AC-2)', "git reset '--{hard,}'", 'git reset --{hard,}');
+  lit('BR8 PIN an escaped brace stays literal and known (AC-2)', 'git reset --\\{hard,}', 'git reset --{hard,}');
+  lit('BR9 PIN no comma and no sequence: `{hard}` stays literal (AC-2)', 'git reset --{hard}', 'git reset --{hard}');
+  lit('BR10 PIN an invalid sequence `{1..b}` stays literal (AC-2)', 'git reset {1..b}', 'git reset {1..b}');
+  lit('BR11 PIN an assignment value is not brace-expanded, nor is the value it gives (AC-2)', 'X={--hard,}; git reset $X', 'git reset {--hard,}');
+  lit('BR12 PIN the inside of ${…} is not a brace group', 'git reset ${X:-{--hard,}}', 'git reset {--hard,}');
+  // A word holding a quoted brace character beside an unquoted one: which braces bash sees is not knowable.
+  r = ex('git reset {--hard,"x,"}', { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'git');
+  ok('BR13 FIX a word with quoted and unquoted brace characters is unknown (the reset arm judges it)', r.length === 1 && r[0].unresolvedAt === 2, JSON.stringify(r));
+  r = scoped('git reset {--hard,"x,"}').split('\0');
+  ok('BR13b FIX … and it rides the --scoped unknown list', /@(?:[^%]*,)?2(?:[,%]|$)/.test(r.find((x) => x.includes('@')) || ''), JSON.stringify(r.slice(0, 8)));
+  r = ex('{X=1,} git reset --hard').commands;
+  ok('BR14 FIX a command name expanding to an assignment-shaped word is unknown (bash runs it as a name)', r.some((c) => c.words[0] === '{X=1,}' && (c.unknown || []).includes(0)), JSON.stringify(r));
+  r = scoped('{X=1,} git reset --hard').split('\0');
+  ok('BR14b FIX … and under --scoped (judgeHead) its head is listed unknown', /@(?:[^%]*,)?0(?:[,%]|$)/.test(r.find((x) => x.includes('@')) || ''), JSON.stringify(r.slice(0, 8)));
+  r = cmds('[[ a == {a,b} ]]');
+  ok('BR15 PIN no expansion inside [[ ]]', r.includes('[[ a == {a,b} ]]'), JSON.stringify(r));
+  r = ex('for f in --{hard,}; do git reset $f; done', { fillTopLevel: true }).commands.map(w);
+  ok('BR16 FIX a for list is expanded: the loop variable takes --hard', r.includes('git reset --hard'), JSON.stringify(r));
+  r = ex('echo x > {/tmp/dhx-br1,}').redirects.map((x) => x.target || x.path || x.text || JSON.stringify(x));
+  ok('BR17 FIX a redirection word expanding to one word names that file', JSON.stringify(ex('echo x > {/tmp/dhx-br1,}').redirects).includes('"/tmp/dhx-br1"'), JSON.stringify(ex('echo x > {/tmp/dhx-br1,}').redirects));
+  ok('BR17b PIN … to several, bash refuses the redirection: it stays as written', JSON.stringify(ex('echo x > {/tmp/a,/tmp/b}').redirects).includes('{/tmp/a,/tmp/b}'), JSON.stringify(ex('echo x > {/tmp/a,/tmp/b}').redirects));
+  r = cmds('cat <<< {a,b}');
+  ok('BR18 PIN a here-string word is not expanded', r.includes('cat'), JSON.stringify(r));
+  // Review pass 1 (2026-11-04): where brace expansion may be off, a word that would expand is unknown as written;
+  // since review pass 2 the words bash makes with it on are its other reading (an alternative form), F1.
+  const unkAt = (c, i) => { const e = ex(c, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'git'); return e.length === 1 && e[0].unresolvedAt === i; };
+  const offBoth = (c) => { const e = ex(c, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'git'); return e.length === 2 && e[0].unresolvedAt === 2 && e[0].words[2] === '--{hard,}' && !!e[1].alt && e[1].words.join(' ') === 'git reset --hard --'; };
+  ok('BR28 FIX `set +B` in the string: a brace word is unknown as written, and read expanded beside it', offBoth('set +B; git reset --{hard,}'), JSON.stringify(cmds('set +B; git reset --{hard,}', { fillTopLevel: true })));
+  ok('BR29 FIX a body under sh (dash: no brace expansion) — both readings', offBoth("sh -c 'git reset --{hard,}'"), JSON.stringify(cmds("sh -c 'git reset --{hard,}'", { fillTopLevel: true })));
+  ok('BR29b FIX … and under `bash +B -c`', offBoth("bash +B -c 'git reset --{hard,}'"), JSON.stringify(cmds("bash +B -c 'git reset --{hard,}'", { fillTopLevel: true })));
+  r = cmds("bash -c 'git reset --{hard,}'");
+  ok('BR30 FIX a body under bash still expands', r.includes('git reset --hard --'), JSON.stringify(r));
+  r = cmds('{,} if git reset --hard');
+  ok('BR31 FIX an emptied command name exposes `if`: bash runs a command named if; judged, as F4 rules a generated name, also as the stripped reading', r.includes('git reset --hard'), JSON.stringify(r));
+  ok('BR32 FIX a `${…}` holding a quote inside a brace word is unknown', unkAt('X=--hard; git reset {${X:-"}"},}', 2), JSON.stringify(cmds('X=--hard; git reset {${X:-"}"},}', { fillTopLevel: true })));
+  // Review pass 1b (2026-11-04). Bash's brace pass keeps `$( )`, backquotes and `$(( ))` whole: a comma inside
+  // one separates nothing, and the words a group makes keep the substitution or lose it by where it stood.
+  // The C2 candidate dropped a word whose text was only braces (`{$(x),}`: its text is `{,}`), so the PIN
+  // cells below pass on the efd98248 lib and fail on C2.
+  const gw = (c) => ex(c, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'git' || x.words[0] === 'p').map((x) => ({ w: x.words, u: x.unknown || [] }));
+  r = gw('git reset {$(echo --hard),}');
+  ok('BR33 PIN a brace word made of a substitution is kept, unknown (bash runs git reset --hard)', r.length === 1 && r[0].w.length === 3 && r[0].u.includes(2), JSON.stringify(r));
+  const sc34 = scoped('{$(echo git),} reset --hard');
+  ok('BR34 PIN … and as the command name: --scoped lists the head unknown', /\x003\x000@0[,\x00][^\x00]*\x00reset\x00--hard/.test(`\x00${sc34}`), JSON.stringify(sc34));
+  r = gw('git reset {,}$(echo --hard)');
+  ok('BR35 FIX `{,}$(x)` is two words, each holding the substitution', r.length === 1 && r[0].w.length === 4 && r[0].u.includes(2) && r[0].u.includes(3), JSON.stringify(r));
+  r = gw('p {$(echo a,b),c}');
+  ok('BR36 FIX a comma inside a substitution separates nothing: two words', r.length === 1 && r[0].w.length === 3 && r[0].w[2] === 'c' && r[0].u.includes(1), JSON.stringify(r));
+  // Quoting or an escape elsewhere in the word where bash's grammar reads it: bash brace-expands the raw text,
+  // where a quote or a backslash is a character. Bash 5.2's output, 2026-11-04 (evidence dir, ground-truth/).
+  const TRUTH2 = [
+    ['""{},--hard}', ['}', '--hard']],
+    ["''{},--force}", ['}', '--force']],
+    ["{''},a}", ['}', 'a']],
+    ["x''{},a}", ['x}', 'xa']],
+    ["$'x'{},a}", ['x}', 'xa']],
+    ['"a"{},b}', ['a}', 'ab']],
+    ['\\ {},a}', [' {},a}']],
+    ['{},a}', ['{},a}']],
+    ['{a,b}{},c}', ['a{},c}', 'b{},c}']],
+    ["{1.''.3}", ['{1..3}']],
+    ['{1\\..3}', ['{1..3}']],
+    ["{'1'..3}", ['{1..3}']],
+    ["{1..3''}", ['{1..3}']],
+    ["{a..c''}", ['{a..c}']],
+    ["{1..3}\\'", ["1'", "2'", "3'"]],
+    ["{a..c}x''", ['ax', 'bx', 'cx']],
+    ['a\\ {b,c}', ['a b', 'a c']],
+    ['{a\\ ,b}', ['a ', 'b']],
+  ];
+  {
+    let ex2 = 0, unk2 = 0;
+    const bad2 = [];
+    for (const [word, want] of TRUTH2) {
+      const c = ex(`X=; printf %s ${word}`, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'printf');
+      const got = c.length === 1 ? c[0].words.slice(2) : null;
+      if (got && JSON.stringify(got) === JSON.stringify(want)) ex2++;
+      else if (c.length === 1 && c[0].unresolvedAt !== undefined) unk2++;
+      else bad2.push(`${word} → ${JSON.stringify(c.map(w))} (bash ${JSON.stringify(want)})`);
+    }
+    ok(`BR37 FIX a quote or an escape where bash's brace grammar reads it: as bash reads it or unknown (${ex2} exact, ${unk2} unknown of ${TRUTH2.length})`, !bad2.length && ex2 >= 5, bad2.slice(0, 4).join(' | '));
+  }
+  {
+    const tk2 = require(path.join(LIB, 'shell-tokenize.js')).tokenize;
+    const fl2 = (s) => { const t = tk2(s).tokens[0] || {}; return `${t.braceBare ? 'B' : '-'}${t.braceQuoted ? 'Q' : '-'}${t.braceEsc ? 'E' : '-'}`; };
+    const f2 = ['\\ {a,b}', '{a,b}', '"x"\\.{a,b}', "'\\'{a,b}", "'$'{a,b}", '\\${a,b}', '$${a,b}', '"\\$"{a,b}', "$'\\x24'{a,b}", "a'$'b{c,d}", '"$"x{a,b}'].map(fl2).join(' ');
+    ok('BR38 FIX K11: braceEsc marks an unquoted backslash escape; a `$` just before a bare `{` is braceQuoted', f2 === 'B-E B-- B-E B-- BQ- BQE BQ- BQ- BQ- B-- B--', f2);
+    const big = `git status ${'{'.repeat(262144)}`;
+    const _B400 = scaled(400);
+    let t1 = Date.now();
+    tk2(big);
+    ok(`BR39 PIN the tokenizer is linear in a word of 256 K bare { (${Date.now() - t1} ms, bound ${_B400}; C2's K11 re-read the word's end per {)`, Date.now() - t1 < _B400, `${Date.now() - t1} ms`);
+    const x8 = '{'.repeat(8000);
+    const ev = Array.from({ length: 3 }, () => 'eval git status $x$x$x$x$x$x$x$x').join('; ');
+    const _B1000 = scaled(1000);
+    t1 = Date.now();
+    r = ex(`x='${x8}'; ${ev}`, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true });
+    ok(`BR40 PIN 8 KB of unmatched { spliced into eval'd words: the brace scan is linear (${Date.now() - t1} ms, bound ${_B1000}; C2 seconds)`, Date.now() - t1 < _B1000 && r.budget !== true, `${Date.now() - t1} ms`);
+  }
+  // Review pass 2 (2026-11-04). A command-name word that makes no word leaves bash running the next word as the
+  // command name: `{,} X=echo` assigns nothing (bash: `X=echo: command not found`), so a later `$X` is not
+  // `echo`. The C3 candidate recorded the assignment (PIN cells: green on the efd98248 lib, red on C3).
+  // Review pass 2: a brace-off switch is read from the string's commands, not its raw text (`echo braceexpand` is none).
+  r = cmds('echo braceexpand; git push {-f,} o', { fillTopLevel: true });
+  ok('BR45 FIX `braceexpand` as an argument switches nothing off: the word expands', r.includes('git push -f o'), JSON.stringify(r));
+  const sc46 = scoped('export X={"a,",--hard}; git reset $X');
+  ok('BR46 FIX an unknown brace word assigns an unknown value (export / declare): a later $X is unknown', `\x00${sc46}`.includes('\x003\x000@2\x00git\x00reset\x00$X\x00'), JSON.stringify(sc46));
+  const sc42 = scoped('{,} X=echo; $X git reset --hard');
+  ok('BR42 PIN `{,} X=echo` assigns nothing: under --scoped a later `$X` head stays unknown', `\x00${sc42}`.includes('\x004\x000@0\x00$X\x00git\x00reset\x00--hard\x00'), JSON.stringify(sc42));
+  // Review pass 2: the budget charges what each group ADDS, so a run of one-word groups is linear (C3 charged every
+  // word built so far again and refused these unjudged; PIN cells, green on the efd98248 lib).
+  r = ex(`echo ${'{a..a}'.repeat(1650)}; git status`);
+  ok('BR48 PIN 1,650 one-word groups stay under the step budget', r.budget !== true, JSON.stringify({ budget: r.budget, steps: r.steps }));
+  r = ex(`X=${'{a,b}'.repeat(12)}; eval "echo $X"; git status`);
+  ok('BR48b PIN a 4,096-word value pasted into eval stays under the step budget', r.budget !== true, JSON.stringify({ budget: r.budget, steps: r.steps }));
+  // Sequences past 32 bits: bash 5.2's arithmetic there leaves some groups literal, truncates a padded value to an
+  // int (`{04294967296..04294967297}` is 00000000000 00000000001) and can abort bash; such a group is unknown.
+  // Bash's own output: evidence dir ground-truth/g10.*.
+  {
+    const TRUTH3 = [
+      ['{1..3..-9223372036854775808}', ['{1..3..-9223372036854775808}']],
+      ['{-9223372036854775808..3..9223372036854775807}', ['{-9223372036854775808..3..9223372036854775807}']],
+      ['{a..c..-9223372036854775808}', ['{a..c..-9223372036854775808}']],
+      ['{04294967296..04294967297}', ['00000000000', '00000000001']],
+      ['{2147483646..2147483647}', ['2147483646', '2147483647']],
+      ['{02147483646..02147483647}', ['02147483646', '02147483647']],
+      ['{-2147483647..-2147483646}', ['-2147483647', '-2147483646']],
+    ];
+    let ex3 = 0, unk3 = 0;
+    const bad3 = [];
+    for (const [word, want] of TRUTH3) {
+      const c = ex(`X=; printf %s ${word}`, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'printf');
+      const got = c.length === 1 ? c[0].words.slice(2) : null;
+      if (got && JSON.stringify(got) === JSON.stringify(want)) ex3++;
+      else if (c.length === 1 && c[0].unresolvedAt !== undefined) unk3++;
+      else bad3.push(`${word} → ${JSON.stringify(c.map(w))} (bash ${JSON.stringify(want)})`);
+    }
+    ok(`BR43 FIX a sequence at the int32 / int64 edges is read as bash reads it or unknown (${ex3} exact, ${unk3} unknown of ${TRUTH3.length})`, !bad3.length && ex3 >= 3, bad3.slice(0, 4).join(' | '));
+  }
+  // Bash 5.2's own output for each word (`printf '%s\0' <word>`, X empty), captured 2026-11-04 (13 rows added
+  // after review pass 1: int64 sequences, padding, letter ranges through punctuation). Every word
+  // the extractor expands must match it; a word it cannot tell must be unknown, never a different reading.
+  const TRUTH = [
+    ["--{hard,}", ["--hard", "--"]],
+    ["{git,reset}", ["git", "reset"]],
+    ["{a,b}{1,2}", ["a1", "a2", "b1", "b2"]],
+    ["x{a,b}y{1,2}", ["xay1", "xay2", "xby1", "xby2"]],
+    ["{a,{b,c}}", ["a", "b", "c"]],
+    ["{{a,b}}", ["{a}", "{b}"]],
+    ["{a,b}}", ["a}", "b}"]],
+    ["{{a,b}", ["{a", "{b"]],
+    ["{a,{b,c}", ["{a,b", "{a,c"]],
+    ["{a,b{c,d}e}", ["a", "bce", "bde"]],
+    ["{a{b,c}}", ["{ab}", "{ac}"]],
+    ["{01},a}1", ["01}1", "a1"]],
+    ["{..{,}{a,b}}{1..3}..", ["..a1..", "..a2..", "..a3..", "..b1..", "..b2..", "..b3..", "..a1..", "..a2..", "..a3..", "..b1..", "..b2..", "..b3.."]],
+    ["{}0}...,2a{a,b}2}", ["{}0}...,2aa2}", "{}0}...,2ab2}"]],
+    ["{a,}", ["a"]],
+    ["x{,}", ["x", "x"]],
+    ["{,}", []],
+    ["{,,}", []],
+    ["--{,}", ["--", "--"]],
+    ["{x}", ["{x}"]],
+    ["{}", ["{}"]],
+    ["{1..3}", ["1", "2", "3"]],
+    ["{3..-1}", ["3", "2", "1", "0", "-1"]],
+    ["{01..3}", ["01", "02", "03"]],
+    ["{-03..2}", ["-03", "-02", "-01", "000", "001", "002"]],
+    ["{1..10..-3}", ["1", "4", "7", "10"]],
+    ["{1..5..0}", ["1", "2", "3", "4", "5"]],
+    ["{a..c}", ["a", "b", "c"]],
+    ["{z..x}", ["z", "y", "x"]],
+    ["{a..c..2}", ["a", "c"]],
+    ["{1..b}", ["{1..b}"]],
+    ["{a..3}", ["{a..3}"]],
+    ["{1..3..}", ["{1..3..}"]],
+    ["{1...3}", ["{1...3}"]],
+    ["{..}", ["{..}"]],
+    ["{1..b}x{a,b}", ["{1..b}xa", "{1..b}xb"]],
+    ["{!..#}", ["{!..#}"]],
+    ["${X}{1,2}", ["1", "2"]],
+    ["{${X},y}", ["y"]],
+    ["${X:-{a,b}}", ["{a,b}"]],
+    ["$${a,b}", ["<pid>{a,b}"]],
+    ["a{b,c}:d", ["ab:d", "ac:d"]],
+    ["[{a,b}]", ["[a]", "[b]"]],
+    ["\"--{hard,}\"", ["--{hard,}"]],
+    ["'--{hard,}'", ["--{hard,}"]],
+    ["--\\{hard,}", ["--{hard,}"]],
+    ["--{hard\\,}", ["--{hard,}"]],
+    ["\"--\"{hard,}", ["--hard", "--"]],
+    ["--{\"hard\",}", ["--hard", "--"]],
+    ["\"x\"{a,b}", ["xa", "xb"]],
+    ["\"$X\"/{a,b}", ["/a", "/b"]],
+    ["{a\",b\",c}", ["a,b", "c"]],
+    ["{'a,b',c}", ["a,b", "c"]],
+    ["\"${X}\"{a,b}", ["a", "b"]],
+    ["\"\\${\"{a,b}", ["${a", "${b"]],
+    ["\\${a,b}", ["$a", "$b"]],
+    ["'$'{a,b}", ["$a", "$b"]],
+    ["\"$\"{a,b}", ["$a", "$b"]],
+    ["\"\"{,a}", ["", "a"]],
+    ["{\"\",a}", ["", "a"]],
+    ["{9007199254740992..9007199254740993}", ["9007199254740992", "9007199254740993"]],
+    ["{+01..+03}", ["1", "2", "3"]],
+    ["{+01..03}", ["001", "002", "003"]],
+    ["{0..1..00000000000000000001}", ["0", "1"]],
+    ["{-01..1}", ["-01", "000", "001"]],
+    ["{01..-1}", ["01", "00", "-1"]],
+    ["{-0..2}", ["0", "1", "2"]],
+    ["{9223372036854775806..9223372036854775807}", ["9223372036854775806", "9223372036854775807"]],
+    ["{9223372036854775807..9223372036854775808}", ["{9223372036854775807..9223372036854775808}"]],
+    ["{1..3..9223372036854775808}", ["{1..3..9223372036854775808}"]],
+    ["{a..e..00000000000000000002}", ["a", "c", "e"]],
+    ["{Z..a}", ["Z", "[", "", "]", "^", "_", "`", "a"]],
+    ["{${X:-\"}\"},}", ["}"]]
+  ];
+  let exact = 0, unk = 0;
+  const bad = [];
+  for (const [word, want] of TRUTH) {
+    const c = ex(`X=; printf %s ${word}`, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'printf');
+    const got = c.length === 1 ? c[0].words.slice(2) : null;
+    if (got && JSON.stringify(got) === JSON.stringify(want)) exact++;
+    else if (c.length === 1 && c[0].unresolvedAt !== undefined) unk++;
+    else bad.push(`${word} → ${JSON.stringify(c.map(w))} (bash ${JSON.stringify(want)})`);
+  }
+  // 60 exact: the two rows past 32 bits (2^53, 2^63) are unknown by design since review pass 2 (BR43).
+  ok(`BR19 FIX every word of the bash truth table is read as bash reads it or unknown (${exact} exact, ${unk} unknown of ${TRUTH.length})`, !bad.length && exact >= 60, bad.slice(0, 4).join(' | '));
+  // K11 flags (the tokenizer is generated: scripts/vendor-dhx-key-read-guard.py).
+  const tk = require(path.join(LIB, 'shell-tokenize.js')).tokenize;
+  const fl = (s) => { const t = tk(s).tokens[0] || {}; return `${t.braceBare ? 'B' : '-'}${t.braceQuoted ? 'Q' : '-'}`; };
+  const flags = ['--{hard,}', '"--{hard,}"', '"x"{a,b}', '{a,"b,c"}', "{'a',b}", '\\{a,b}', '{a,\\,b}', '"${X}"{a,b}', '"${X"{a,b}', "$'\\x2c'{a,b}", '${X}{a,b}', '"$"{a,b}'].map(fl).join(' ');
+  ok('BR20 FIX K11: braceBare / braceQuoted per word', flags === 'B- -- B- BQ B- -- BQ B- BQ BQ B- BQ', flags);
+  // Step budget: every word the expansion makes is charged before it is built (BRACE_WORD units each), and one
+  // word may make at most BRACE_MAX (4,096) words: past that it is unknown, not built.
+  r = ex('echo {0..99999}', { fillTopLevel: true });
+  ok('BR21 FIX a word expanding past 4,096 words is unknown and not built (no budget spent on it)', r.budget !== true && r.commands[0].words.length === 2 && r.commands[0].unresolvedAt === 1, JSON.stringify({ budget: r.budget, words: r.commands.map((c) => c.words.length), at: r.commands[0].unresolvedAt }));
+  const many = `echo ${Array.from({ length: 5 }, () => '{0..3999}').join(' ')}`;
+  r = ex(many);
+  ok('BR21b FIX five 4,000-word words spend the step budget: refused unjudged', r.budget === true && r.opaque.some((o) => o.reason === 'step budget'), JSON.stringify({ budget: r.budget, steps: r.steps }));
+  ok('BR21c FIX … and the --scoped stream opens with the budget record', scoped(many).startsWith('0\x000!!\0'), JSON.stringify(scoped(many).slice(0, 12)));
+  r = ex('echo {0..3999}');
+  ok('BR22 FIX 4,000 brace words are built, under the budget', r.budget !== true && r.commands[0].words.length === 4001, JSON.stringify({ budget: r.budget, steps: r.steps }));
+  let t0 = Date.now();
+  r = ex('echo {1..999999999} {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}', { countOnly: true });
+  const _B2000 = scaled(2000);
+  ok(`BR23 PIN a billion-word sequence stops at the hard limit even under countOnly (${Date.now() - t0} ms, bound ${_B2000})`, Date.now() - t0 < _B2000, `${Date.now() - t0} ms`);
+  t0 = Date.now();
+  r = ex(`echo ${'{a,'.repeat(5000)}b${'}'.repeat(5000)}`);
+  ok('BR24 PIN 5,000 nested groups: unknown past the depth limit, no stack overflow', Date.now() - t0 < _B2000 && r.commands.length === 1, JSON.stringify({ ms: Date.now() - t0, n: r.commands.length }));
+  if (dr) {
+    const tmp3 = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-shell-commands-'));
+    const st3 = path.join(tmp3, 'settings.json');
+    fs.writeFileSync(st3, JSON.stringify({ permissions: { deny: ['Bash(git reset --hard*)'] } }));
+    const ev3 = (c) => { const v = dr.evaluate(c, { DHX_DENY_SETTINGS: st3, HOME: os.homedir(), DHX_DENY_MANAGED_DIR: NO_MANAGED }); return v ? v.code : null; };
+    ok('BR25 FIX the deny check refuses `git reset --{hard,}` (AC-1)', ev3('git reset --{hard,}') === 'rule', String(ev3('git reset --{hard,}')));
+    ok(`BR26 FIX … and S='git reset {--hard,}'; eval "$S" (AC-1)`, ev3(`S='git reset {--hard,}'; eval "$S"`) === 'rule', String(ev3(`S='git reset {--hard,}'; eval "$S"`)));
+    ok('BR27 PIN … but not the quoted word (AC-2)', ev3('git reset "--{hard,}"') === null, String(ev3('git reset "--{hard,}"')));
+    ok('BR41 PIN an eval word made of a substitution in braces is refused unjudged (C2 dropped it: allowed)', ev3('eval {$(echo git reset --hard),}') === 'body-undeterminable', String(ev3('eval {$(echo git reset --hard),}')));
+    ok('BR47 FIX an unknown brace word as a `bash -c` positional leaves it unknown: refused as undeterminable', ev3("bash -c 'git reset $1' _ {--hard,'x,'}") === 'arg-undeterminable', String(ev3("bash -c 'git reset $1' _ {--hard,'x,'}")));
+    ok(`BR44 PIN \`{,} X=echo\` assigns nothing: the eval of \`$X git reset --hard\` stays unjudgeable (C3 read it as echo: allowed)`, ev3("{,} X=echo; eval '$X git reset --hard'") === 'body-undeterminable', String(ev3("{,} X=echo; eval '$X git reset --hard'")));
+    fs.rmSync(tmp3, { recursive: true, force: true });
+  }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
