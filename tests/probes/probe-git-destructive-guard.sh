@@ -3242,6 +3242,21 @@ _run "$CWD" '(set +B); git push {-f,} o'
 _assert_block "BE20: FIX a set +B in a subshell: the expanded reading (git push -f) is judged beside the literal one"
 _run "$CWD" 'export X={"a,",--hard}; git reset $X'
 _assert_block "BE21: FIX an export of an unknown brace word leaves \$X unknown, so the reset arm judges it"
+# Close review round 2 (2026-11-04): quoting beside a `..` with no comma and no whole sequence leaves the word as
+# bash writes it (bash passes `--{hard..x}` / `--{1..x}a` / `x--{a..}` to git); a whole sequence stays unknown,
+# because `{'1'..3}` (bash: as written) tokenizes like `''{1..3}` (bash: 1 2 3). FIX: HEAD blocks BE22-BE25.
+_run "$CWD" 'git reset --{h"ar"d..x}'
+_assert_allow "BE22: FIX quoting inside a non-sequence stays as written (git reset --{hard..x})"
+_run "$CWD" 'git reset --{1..x}"a"'
+_assert_allow "BE23: FIX quoting after a non-sequence stays as written (git reset --{1..x}a)"
+_run "$CWD" 'git reset --{h\ard..x}'
+_assert_allow "BE24: FIX an escape inside a non-sequence stays as written (git reset --{hard..x})"
+_run "$CWD" 'git reset "x"--{a..}'
+_assert_allow "BE25: FIX quoting before a non-sequence stays as written (git reset x--{a..})"
+_run "$CWD" "git reset --{'1'..3}"
+_assert_block "BE26: PIN quoting inside a whole sequence stays unknown, so the reset arm judges it"
+_run "$CWD" "git reset --{1..3''}"
+_assert_block "BE27: PIN a quoted empty inside a whole sequence stays unknown"
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""

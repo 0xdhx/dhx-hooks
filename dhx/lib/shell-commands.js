@@ -3666,9 +3666,10 @@ function heredocText(h) {
 // own fail-closed route). Finding the groups is linear in the word (braceScan). Grammar (bash 5.2,
 // differentially tested): the leftmost `{` whose matching `}` (nesting `{`/`}`; a `${` opens a level of
 // its own) encloses a top-level `,` or is a sequence `x..y[..n]` (integers, zero-padded when either end has a
-// leading zero, or single letters; the step's sign ignored, 0 read as 1); otherwise the next `{` is tried. The
-// alternatives expand recursively, the rest of the word after the group expands on its own, and an empty word
-// that results is dropped.
+// leading zero, or single letters; the step's sign ignored, 0 read as 1); otherwise the next `{` is tried. A
+// group closed by a `..` that holds a `,` only in a substitution's source is a group of one alternative
+// (`{3..$(echo a,b)}` is `3..a,b`: bash's comma test reads the raw text). The alternatives expand recursively,
+// the rest of the word after the group expands on its own, and an empty word that results is dropped.
 const BRACE_STOP = Symbol('brace-stop');
 // bash's brace_gobbler on dequoted text (braces.c), as tables built once per text so a whole search is
 // linear (review pass 1b: rescanning to the end from every unmatched `{` was quadratic, 8 KB of `{` took
@@ -3802,7 +3803,33 @@ const BRACE_BIG = Symbol('brace-big');
 // a loop, not by recursion; alternatives recurse, at most BRACE_DEPTH deep (BRACE_DEEP past it).
 // charge(units) throws BRACE_STOP past the budget, before the words are built.
 const BRACE_DEEP = Symbol('brace-deep');
-function braceExpandText(t, charge, depth = 0) {
+// Whether the text holds a brace-free `{…}` written as a sequence term (braceSeq's grammar read lexically, so an
+// endpoint past int64, which bash leaves as written, counts too: no BigInt is built for an arbitrarily long digit
+// run; review pass 4).
+const BRACE_SEQ_LEX = /^(?:[-+]?\d+\.\.[-+]?\d+|[A-Za-z]\.\.[A-Za-z])(?:\.\.[-+]?\d+)?$/;
+function braceInnerSeq(s) {
+  const re = /\{([^{}]*)\}/g;
+  let m;
+  while ((m = re.exec(s)) !== null) if (BRACE_SEQ_LEX.test(m[1])) return true;
+  return false;
+}
+// Whether the text holds one of the placeholder characters in cph (each a substitution whose source holds a comma).
+function braceHasPh(s, cph) {
+  if (!BRACE_PH_RE.test(s)) return false;
+  for (const ch of s) if (cph.includes(ch)) return true;
+  return false;
+}
+// Whether a substitution's source holds a comma bash's comma test sees: brace_expand scans a closed group's raw
+// text for a `,` skipping only a backslash and the character after it, so a comma inside `$(echo a,b)`, backquotes
+// or `$((1,2))` counts (`{3..$(echo a,b)}` is a group of one: bash prints `3..a,b`), and `$(echo a\,b)` does not.
+function braceSubComma(src) {
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] === '\\') { i++; continue; }
+    if (src[i] === ',') return true;
+  }
+  return false;
+}
+function braceExpandText(t, charge, depth = 0, cph = '') {
   if (depth > BRACE_DEPTH) throw BRACE_DEEP;
   charge(BRACE_WORD);
   const { open, close0 } = braceScan(t);
@@ -3819,7 +3846,7 @@ function braceExpandText(t, charge, depth = 0) {
     let tack;
     if (o !== -1) {
       const amble = t.slice(o + 1, c);
-      if (amble.includes(',')) tack = braceSplit(amble).flatMap((p) => braceExpandText(p, charge, depth + 1));
+      if (amble.includes(',') || (cph && braceHasPh(amble, cph))) tack = braceSplit(amble).flatMap((p) => braceExpandText(p, charge, depth + 1, cph));
       else {
         const q = braceSeq(amble);
         if (q) tack = braceSeqWords(q, charge);
@@ -3910,8 +3937,10 @@ const BRACE_PH_RE = /[\ue000-\uf8ff]/;
 //   - quoting or an escape elsewhere in the word (`quoted`, K11 `braceEsc`) where it can change the
 //     grammar: before a `{}` that a `,` / `..` and a `}` follow (bash skips a `{}` only at the start of the
 //     raw text or after whitespace: `""{},a}` and `{''},a}` expand, `\ {},a}` does not), or a `..` between
-//     a `{` and a `}` (a quoted or escaped character inside a sequence or a `..` makes it none: `{1.''.3}`,
-//     `{1\..3}`, `{'1'..3}` stay literal);
+//     a `{` and a `}` when the text also holds a comma (a substitution's source included) or a whole sequence
+//     (a quoted or escaped character inside a sequence or a `..` makes it none, and a quoted `.` moves which `..`
+//     bash counts: `{1.''.3}`, `{1\..3}`, `{'1'..3}` stay literal, `''{1..3}` expands, the same text; close review
+//     round 2, 2026-11-04). With neither, bash's raw pass has no group to expand: `--{h"ar"d..x}` stays as written;
 //   - a group nested past BRACE_DEPTH, more than BRACE_MAX words, a letter range through `[\]^_``;
 //   - brace expansion possibly off where the word runs; an empty word in a quoted word.
 function braceWordTexts(x, off = false) {
@@ -3920,6 +3949,7 @@ function braceWordTexts(x, off = false) {
   if (x.braceQuoted) return UNKNOWN;
   const text = x.text;
   if (text.includes('${') && /["'\\`]|\$\(/.test(text)) return UNKNOWN;
+  let seqQ = false;
   if (x.quoted !== 'none' || x.braceEsc) {
     const e = text.indexOf('{}');
     if (e !== -1) {
@@ -3930,10 +3960,11 @@ function braceWordTexts(x, off = false) {
     }
     const o = text.indexOf('{');
     const d = o === -1 ? -1 : text.indexOf('..', o + 1);
-    if (d !== -1 && text.indexOf('}', d + 2) !== -1) return UNKNOWN;
+    if (d !== -1 && text.indexOf('}', d + 2) !== -1) seqQ = true;
   }
   const subs = x.subs || [];
   let t = text;
+  let cph = '';
   if (subs.length) {
     const pos = Array.isArray(x.subPos) ? x.subPos : [];
     if (pos.length !== subs.length || subs.length > BRACE_PH_MAX || BRACE_PH_RE.test(text)) return UNKNOWN;
@@ -3943,14 +3974,19 @@ function braceWordTexts(x, off = false) {
       const at = pos[k] && pos[k].at;
       if (!Number.isInteger(at) || at < last || at > text.length) return UNKNOWN;
       t += text.slice(last, at) + String.fromCharCode(BRACE_PH + k);
+      if (braceSubComma(String(subs[k]))) cph += String.fromCharCode(BRACE_PH + k);
       last = at;
     }
     t += text.slice(last);
   }
+  // Quoting or an escape with a `..` between a `{` and a `}`: bash may count the `..` (or a sequence) otherwise
+  // than this text says. Its raw pass can expand only a group with a comma or a valid sequence written whole, so
+  // with neither in the text (a comma in a substitution's source included) the word stays as written.
+  if (seqQ) return t.includes(',') || cph || braceInnerSeq(t) ? UNKNOWN : null;
   // A group needs a `,` or a `..` to close: without one, nothing expands (and nothing is scanned).
   if (!t.includes(',') && !t.includes('..')) return null;
   let words;
-  try { words = braceExpandText(t, braceCharge); } catch (e) {
+  try { words = braceExpandText(t, braceCharge, 0, cph); } catch (e) {
     if (e === BRACE_STOP) return null;
     if (e === BRACE_DEEP || e === BRACE_BIG) return UNKNOWN;
     throw e;

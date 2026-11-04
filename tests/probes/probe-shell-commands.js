@@ -1699,6 +1699,27 @@ console.log('--- brace expansion (brief 3, 2026-11-04) ---');
   ok('BR48 PIN 1,650 one-word groups stay under the step budget', r.budget !== true, JSON.stringify({ budget: r.budget, steps: r.steps }));
   r = ex(`X=${'{a,b}'.repeat(12)}; eval "echo $X"; git status`);
   ok('BR48b PIN a 4,096-word value pasted into eval stays under the step budget', r.budget !== true, JSON.stringify({ budget: r.budget, steps: r.steps }));
+  // Close review round 2 (2026-11-04): quoting or an escape beside a `..` made the whole word unknown, so a word bash
+  // passes as written was refused (`git reset --{h"ar"d..x}`). Bash's raw pass expands only a group holding a comma or
+  // a whole sequence; with neither in the word it stays as written. Bash 5.2: evidence dir ground-truth/g12-close-r2.out.
+  for (const [word, want] of [['--{h"ar"d..x}', '--{hard..x}'], ['--{1..x}"a"', '--{1..x}a'], ['--{h\\ard..x}', '--{hard..x}'], ['"x"--{a..}', 'x--{a..}']]) {
+    const c = ex(`X=; printf %s ${word}`, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'printf');
+    ok(`BR49 FIX quoting beside a \`..\` with no comma and no whole sequence stays as written: ${word}`, c.length === 1 && c[0].unresolvedAt === undefined && JSON.stringify(c[0].words.slice(2)) === JSON.stringify([want]), JSON.stringify(c.map((x) => [x.words, x.unresolvedAt])));
+  }
+  // A whole sequence stays unknown: `{'1'..3}` and `{1..3''}` (bash: as written) tokenize like `''{1..3}` (bash: 1 2 3),
+  // and in `{{a..c}'.'..}x}` the quoted `.` decides which `..` bash counts (bash: {a...}x} {b...}x} {c...}x}).
+  for (const word of ["{'1'..3}", "{1..3''}", "''{1..3}", "{{a..c}'.'..}x}"]) {
+    const c = ex(`X=; printf %s ${word}`, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'printf');
+    ok(`BR50 PIN quoting beside a whole sequence stays unknown: ${word}`, c.length === 1 && c[0].unresolvedAt !== undefined, JSON.stringify(c.map((x) => [x.words, x.unresolvedAt])));
+  }
+  // A group closed by `..` whose only comma is in a substitution's source: bash's comma test reads the raw text
+  // (skipping only `\` and the next character), so the group is one alternative and loses its braces.
+  {
+    let c = ex('X=; printf %s {3..$(echo a,b)}31', { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'printf');
+    ok('BR51 FIX `{3..$(echo a,b)}31` loses its braces (bash: 3..a,b31)', c.length === 1 && c[0].words[2] === '3..31', JSON.stringify(c.map((x) => x.words)));
+    c = ex('X=; printf %s {3..$(echo a\\,b)}', { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'printf');
+    ok('BR51b PIN an escaped comma in the source counts for nothing: `{3..$(echo a\\,b)}` keeps its braces', c.length === 1 && c[0].words[2] === '{3..}', JSON.stringify(c.map((x) => x.words)));
+  }
   // Sequences past 32 bits: bash 5.2's arithmetic there leaves some groups literal, truncates a padded value to an
   // int (`{04294967296..04294967297}` is 00000000000 00000000001) and can abort bash; such a group is unknown.
   // Bash's own output: evidence dir ground-truth/g10.*.
