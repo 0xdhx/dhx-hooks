@@ -510,7 +510,11 @@ cd "$PROJECT_DIR" || exit 0
 # (statforge 2026-11-03). A candidate is skipped when it is the target, the
 # primary (its own tier follows), or nested inside the target (its editable
 # roots would all sit under the target, so the remap would keep the candidate's
-# source — a wrong green). Every relative order above holds.
+# source — a wrong green). Every relative order above holds. When neither
+# session checkout has one (the session sits in the target itself), the sibling
+# worktree whose merge-base with the target is fewest commits behind its HEAD
+# answers (`ancestor worktree .venv`; 2026-11-03 close review); two different
+# interpreters at that distance borrow nothing, and a failing run says so.
 # Every borrow logs a dependency-file comparison (pyproject.toml + the four
 # lockfiles, from the run folder up to the checkout root, owner vs target); a
 # failing run whose files differ names them in the block, neutrally — the
@@ -646,7 +650,54 @@ _session_venv() {
     if [ "$src" = cwd ]; then _BORROW_SRC="the session's current checkout"; else _BORROW_SRC="the launch checkout"; fi
     return 0
   done
-  return 1
+  # Neither session checkout has one (the session sits in the target itself, or
+  # elsewhere): the sibling worktree, with a .venv at DIR's offset, whose
+  # merge-base with the target is fewest commits behind the target's HEAD — the
+  # lane an executor branched from, even after the lane advanced (operator ruling
+  # at the 2026-11-03 close review). Same skips as above. Candidates whose
+  # interpreters resolve to one file (an executor symlinking its lane's .venv)
+  # are one candidate; two distinct interpreters at the nearest distance are
+  # ambiguous and borrow nothing.
+  local -a wts=() heads=()
+  local line h tgt_head mb n py rpy best="" best_py="" best_rpy="" best_n="" tie=0 i tied=""
+  tgt_head=$(git -C "$top" rev-parse -q --verify HEAD 2>/dev/null) || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) wts+=("${line#worktree }"); heads+=("") ;;
+      "HEAD "*) [ "${#heads[@]}" -gt 0 ] && heads[${#heads[@]}-1]="${line#HEAD }" ;;
+    esac
+  done < <(git -C "$top" worktree list --porcelain 2>/dev/null)
+  for i in "${!wts[@]}"; do
+    c="${wts[$i]}"; h="${heads[$i]}"
+    [ -n "$h" ] || continue
+    rc=$(realpath -e -- "$c" 2>/dev/null) || continue
+    [ "$rc" != "$rtop" ] && [ "$rc" != "$rprim" ] || continue
+    case "$rc/" in "$rtop"/*) continue ;; esac   # nested inside the target
+    if [ $# -ge 2 ]; then
+      # the boundary DIR obeys: the candidate's own copy of the offset must
+      # belong to the candidate, not to a repository nested inside it
+      [ "$(git -C "$c${prefix:+/$prefix}" rev-parse --show-toplevel 2>/dev/null)" = "$c" ] || continue
+    fi
+    py=$(_venv_python "$c${prefix:+/$prefix}") || continue
+    mb=$(git -C "$top" merge-base "$h" "$tgt_head" 2>/dev/null) || continue
+    n=$(git -C "$top" rev-list --count "$mb..$tgt_head" 2>/dev/null) || continue
+    rpy=$(realpath -e -- "$py" 2>/dev/null) || rpy="$py"
+    if [ -z "$best_n" ] || [ "$n" -lt "$best_n" ]; then
+      best="$c"; best_py="$py"; best_rpy="$rpy"; best_n="$n"; tie=0; tied="$c"
+    elif [ "$n" = "$best_n" ] && [ "$rpy" != "$best_rpy" ]; then
+      tie=1; tied="$tied, $c"
+    fi
+  done
+  if [ -n "$best" ] && [ "$tie" = 1 ]; then
+    log "Ancestor worktree .venv: two or more worktrees at $best_n commits behind the target hold different interpreters → none borrowed"
+    _TIE_NOTE="worktrees $tied hold different .venv interpreters at the same ancestry distance, so none of them was used"
+    return 1
+  fi
+  [ -n "$best" ] || return 1
+  _BORROW_PY="$best_py"; _BORROW_PRIMARY="$best"; _BORROW_WT="$top"; _BORROW_OWNERS=("$best" "$prim")
+  _BORROW_KIND="ancestor worktree"
+  _BORROW_SRC="the nearest ancestor worktree, merge-base $best_n commit(s) behind the target"
+  return 0
 }
 
 # _apply_borrow — run under _BORROW_PY and prepend its remapped editable roots.
@@ -703,13 +754,13 @@ _compare_manifests() {
     BORROW_BLOCK_NOTE="Borrowed environment: $PYTHON from $_BORROW_PRIMARY; its dependency files differ from this checkout's: $(_join "${bd[@]}"). This comparison does not establish why the run failed."
   fi
 }
-_BORROWED=0; BORROW_BLOCK_NOTE=""; _BORROW_OWNERS=(); _BORROW_KIND=""; _BORROW_SRC=""
+_BORROWED=0; BORROW_BLOCK_NOTE=""; _BORROW_OWNERS=(); _BORROW_KIND=""; _BORROW_SRC=""; _TIE_NOTE=""
 
 # resolve_python DIR — choose PYTHON for tests run from DIR (tiers above).
 resolve_python() {
   local dir="$1" py rootpy="" stop real_dir real_proj sub=0 indep=0 why=""
   _restore_pythonpath
-  PYTHON="python"; PYTHON_TIER="bare python"; _BORROWED=0; BORROW_BLOCK_NOTE=""
+  PYTHON="python"; PYTHON_TIER="bare python"; _BORROWED=0; BORROW_BLOCK_NOTE=""; _TIE_NOTE=""
   if [ "$dir" != "$PROJECT_DIR" ]; then
     real_dir=$(cd "$dir" 2>/dev/null && pwd -P) || real_dir=""
     real_proj=$(cd "$PROJECT_DIR" 2>/dev/null && pwd -P) || real_proj=""
@@ -728,7 +779,7 @@ resolve_python() {
     else
       stop=$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --show-toplevel 2>/dev/null) || stop=""
       if [ "$indep" = 1 ] && _session_venv "$dir" "$stop"; then
-        _apply_borrow; PYTHON_TIER="session checkout run-folder .venv"
+        _apply_borrow; PYTHON_TIER="$_BORROW_KIND run-folder .venv"
         why="$_BORROW_SRC; run folder has its own lockfile; the worktree has no .venv there"
       elif [ "$indep" = 1 ] && _primary_venv "$dir" "$stop"; then
         _apply_borrow; PYTHON_TIER="primary checkout run-folder .venv"
@@ -737,11 +788,11 @@ resolve_python() {
         PYTHON="$rootpy"; PYTHON_TIER="own .venv"
         [ -n "$(_venv_python "$dir")" ] && why="run folder .venv skipped: no lockfile of its own, so the root's .venv owns it"
       elif _session_venv "$dir" "$stop"; then
-        _apply_borrow; PYTHON_TIER="session checkout run-folder .venv"; why="$_BORROW_SRC"
+        _apply_borrow; PYTHON_TIER="$_BORROW_KIND run-folder .venv"; why="$_BORROW_SRC"
       elif _primary_venv "$dir" "$stop"; then
         _apply_borrow; PYTHON_TIER="primary checkout run-folder .venv"
       elif _session_venv "$PROJECT_DIR"; then
-        _apply_borrow; PYTHON_TIER="session checkout .venv"; why="$_BORROW_SRC"
+        _apply_borrow; PYTHON_TIER="$_BORROW_KIND .venv"; why="$_BORROW_SRC"
       elif _primary_venv "$PROJECT_DIR"; then
         _apply_borrow; PYTHON_TIER="primary checkout .venv"
       fi
@@ -749,13 +800,18 @@ resolve_python() {
   elif py=$(_venv_python "$PROJECT_DIR"); then
     PYTHON="$py"; PYTHON_TIER="own .venv"
   elif _session_venv "$PROJECT_DIR"; then
-    _apply_borrow; PYTHON_TIER="session checkout .venv"; why="$_BORROW_SRC"
+    _apply_borrow; PYTHON_TIER="$_BORROW_KIND .venv"; why="$_BORROW_SRC"
   elif _primary_venv "$PROJECT_DIR"; then
     _apply_borrow; PYTHON_TIER="primary checkout .venv"
   fi
   log "Interpreter: $PYTHON_TIER ($PYTHON)${why:+ — $why}"
   if [ "$_BORROWED" = 1 ]; then
     if [ "$sub" = 1 ]; then _compare_manifests "$dir"; else _compare_manifests "$PROJECT_DIR"; fi
+  fi
+  # an ambiguous ancestry search left the run on another interpreter: a failing
+  # run says which one ran, and why no lane .venv was used
+  if [ -n "$_TIE_NOTE" ]; then
+    BORROW_BLOCK_NOTE="${BORROW_BLOCK_NOTE:+$BORROW_BLOCK_NOTE }Interpreter used: $PYTHON ($PYTHON_TIER); $_TIE_NOTE."
   fi
 }
 

@@ -66,7 +66,8 @@
 #   [25] launch=PRIMARY, cwd=lane (the statforge shape) → lane .venv
 #   [26] no stdin cwd, launch=lane → lane .venv; log names the launch checkout
 #   [27] lane without .venv → the primary's .venv (tier kept)
-#   [28] cwd = the target itself → no candidate, the primary's .venv
+#   [28] cwd = the executor itself, launch = primary → the ancestor tier picks the
+#        lane (the 2026-11-03 close review's witness; once asserted the primary)
 #   [29] a candidate nested INSIDE the target is never borrowed
 #   [30] independent sub-folder → the lane's sub .venv before the local root
 #   [31] non-independent sub-folder with a local root .venv → that root
@@ -79,6 +80,14 @@
 #   [35] REAL venvs + a fake pytest that runs the test file for real: a test in
 #        the executor importing a module only the lane's venv has runs and
 #        passes under the lane's venv (pre-change: ModuleNotFoundError, block)
+# Ancestry fallback (2026-11-03 close review): when neither session checkout has
+# a .venv, the sibling worktree whose merge-base with the target is nearest:
+#   [36] [35] with cwd = the executor (the reviewer's witness), real venvs
+#   [37] the lane advanced past the branch point → still the lane
+#   [38] an unrelated lane off main with its own .venv loses to the lane
+#   [39] a sibling symlinking the lane's .venv is no tie; [39b] two different
+#        interpreters at one distance → none borrowed; [39c] a failing run then
+#        names the interpreter used and the tied worktrees
 #
 # Run: bash tests/probes/probe-test-gate-worktree-venv.sh
 #      DHX_TEST_GATE_HOOK_UNDER_TEST=<candidate> bash tests/probes/probe-test-gate-worktree-venv.sh
@@ -581,11 +590,15 @@ stub "$P/.venv/bin/python"
 fire_at "$P" s27 "$L" "$E/app.py"
 assert_eq "$(last_interp)" "$P/.venv/bin/python" "[27] lane without .venv → the primary's .venv (tier kept)"
 
-# [28] the session sits in the executor itself → no candidate other than the target
+# [28] the session sits in the executor itself, launched from the primary: no
+# session checkout names the lane, so the nearest-ancestor worktree answers —
+# the 2026-11-03 close review's witness (before the ancestry fallback this cell
+# asserted the primary's .venv, and the executor's test went plainly red).
 new_lane P L E s28
 stub "$P/.venv/bin/python"; stub "$L/.venv/bin/python"
 fire_at "$P" s28 "$E" "$E/app.py"
-assert_eq "$(last_interp)" "$P/.venv/bin/python" "[28] cwd = the target, launch = primary → no session candidate, the primary's .venv"
+assert_eq "$(last_interp)" "$L/.venv/bin/python" "[28] cwd = the target, launch = primary → the nearest-ancestor worktree (the lane), not the primary"
+assert_log "$P" "Interpreter: ancestor worktree .venv ($L/.venv/bin/python) — the nearest ancestor worktree, merge-base 0 commit(s) behind the target" "[28] log names the ancestor tier and its distance"
 
 # [29] a candidate nested INSIDE the target is never borrowed: its editable roots
 # all sit under the target, so the remap would skip them and the run would test
@@ -665,15 +678,18 @@ assert_out_lacks "This comparison does not establish" "[34b] identical files add
 # proves the test RAN and under which interpreter — the 2026-10-30 brief's
 # criterion 1. Before 2026-11-03 the gate chose the primary's venv: ImportError,
 # exit 1, a block on work that is green under the lane's environment.
-new_lane P L E s35
-FAKE_REC="$TMP/s35-fake-pytest.rec"; : > "$FAKE_REC"
-for v in "$P/.venv" "$L/.venv"; do
-  python3 -m venv --without-pip "$v" || { echo "FAIL fixture setup: python3 -m venv failed"; exit 1; }
-  sp=$("$v/bin/python3" -c 'import site; print(site.getsitepackages()[0])')
-  [[ -n "$sp" && "$sp" == "$v/"* && -d "$sp" ]] || { echo "FAIL fixture setup: site-packages '$sp' not inside $v"; exit 1; }
-  mkdir -p "$sp/pytest"
-  : > "$sp/pytest/__init__.py"
-  cat > "$sp/pytest/__main__.py" <<'PY'
+# real_venvs DEP_VENV VENV... — REAL --without-pip venvs, each with a fake `pytest`
+# package that runs tests/test_*.py for real and appends (interpreter | file |
+# result) to $PROBE_FAKE_PYTEST_RECORD; module `lanedep` goes into DEP_VENV only.
+real_venvs() {
+  local dep_venv="$1" v sp; shift
+  for v in "$@"; do
+    python3 -m venv --without-pip "$v" || { echo "FAIL fixture setup: python3 -m venv failed"; exit 1; }
+    sp=$("$v/bin/python3" -c 'import site; print(site.getsitepackages()[0])')
+    [[ -n "$sp" && "$sp" == "$v/"* && -d "$sp" ]] || { echo "FAIL fixture setup: site-packages '$sp' not inside $v"; exit 1; }
+    mkdir -p "$sp/pytest"
+    : > "$sp/pytest/__init__.py"
+    cat > "$sp/pytest/__main__.py" <<'PY'
 import os, runpy, sys
 if "--version" in sys.argv:
     print("pytest 0.0.0 (probe fake)"); sys.exit(0)
@@ -694,8 +710,13 @@ for f in sorted(os.listdir("tests")):
             fh.write("%s|%s|%s\n" % (sys.executable, f, res))
 sys.exit(0 if ok else 1)
 PY
-  [ "$v" = "$L/.venv" ] && printf 'X = 1\n' > "$sp/lanedep.py"
-done
+    [ "$v" = "$dep_venv" ] && printf 'X = 1\n' > "$sp/lanedep.py"
+  done
+}
+
+new_lane P L E s35
+FAKE_REC="$TMP/s35-fake-pytest.rec"; : > "$FAKE_REC"
+real_venvs "$L/.venv" "$P/.venv" "$L/.venv"
 mkdir -p "$E/tests"
 printf 'import lanedep\ndef test_dep():\n    assert lanedep.X == 1\n' > "$E/tests/test_dep.py"
 export PROBE_FAKE_PYTEST_RECORD="$FAKE_REC"
@@ -705,6 +726,72 @@ assert_out_lacks '"decision":"block"' "[35] the executor's test importing a lane
 _runs=$(grep -c . "$FAKE_REC"); _lane_pass=$(grep -c "^$L/.venv/bin/python[0-9.]*|test_dep.py|pass\$" "$FAKE_REC")
 assert_eq "$([ "$_runs" -ge 1 ] && [ "$_lane_pass" = "$_runs" ] && echo yes)" "yes" "[35] the test ran (selection and sweep), every run under the lane's real venv, and passed (record: $(tr '\n' ' ' < "$FAKE_REC"))"
 assert_eq "$(grep -c '|fail ' "$FAKE_REC")" "0" "[35] no run of the test failed (no primary-venv ImportError)"
+
+# Ancestry fallback (2026-11-03 close review, operator ruling): when neither the
+# stdin-cwd nor the launch checkout has a .venv, the sibling worktree whose
+# merge-base with the target is nearest the target's HEAD answers.
+
+# [36] the reviewer's witness, real venvs: [35]'s fixture with the session sitting
+# in the EXECUTOR (launch = primary). The test imports the lane-only module.
+new_lane P L E s36
+FAKE_REC="$TMP/s36-fake-pytest.rec"; : > "$FAKE_REC"
+real_venvs "$L/.venv" "$P/.venv" "$L/.venv"
+mkdir -p "$E/tests"
+printf 'import lanedep\ndef test_dep():\n    assert lanedep.X == 1\n' > "$E/tests/test_dep.py"
+export PROBE_FAKE_PYTEST_RECORD="$FAKE_REC"
+fire_at "$P" s36 "$E" "$E/tests/test_dep.py"
+unset PROBE_FAKE_PYTEST_RECORD
+assert_out_lacks '"decision":"block"' "[36] cwd = executor, launch = primary: the lane-only import is not blocked"
+_runs=$(grep -c . "$FAKE_REC"); _lane_pass=$(grep -c "^$L/.venv/bin/python[0-9.]*|test_dep.py|pass\$" "$FAKE_REC")
+assert_eq "$([ "$_runs" -ge 1 ] && [ "$_lane_pass" = "$_runs" ] && echo yes)" "yes" "[36] every run under the lane's real venv, and passed (record: $(tr '\n' ' ' < "$FAKE_REC"))"
+
+# [37] the lane ADVANCED after the executor branched (an earlier executor merged
+# back): the lane's tip is no longer an ancestor of the executor's, but their
+# merge-base is still the nearest → the lane.
+new_lane P L E s37
+stub "$P/.venv/bin/python"; stub "$L/.venv/bin/python"
+( cd "$L" && printf 'x\n' > merged.txt && git_q add merged.txt && git_q commit -qm "lane advances" ) \
+  || { echo "FAIL fixture setup: lane commit"; exit 1; }
+( cd "$E" && printf 'y\n' > work.txt && git_q add work.txt && git_q commit -qm "executor work" ) \
+  || { echo "FAIL fixture setup: executor commit"; exit 1; }
+fire_at "$P" s37 "$E" "$E/app.py"
+assert_eq "$(last_interp)" "$L/.venv/bin/python" "[37] lane advanced past the branch point → still the lane (merge-base distance, not tip ancestry)"
+
+# [38] another lane off main, with its own .venv, forked BEFORE this lane's
+# commits: its merge-base with the executor is further back → this lane wins.
+new_lane P L E s38
+stub "$P/.venv/bin/python"; stub "$L/.venv/bin/python"
+( cd "$L" && printf 'l\n' > lane.txt && git_q add lane.txt && git_q commit -qm "lane work" ) \
+  || { echo "FAIL fixture setup: lane commit"; exit 1; }
+git_q -C "$L" worktree add -q -b exec2 "$P/.claude/worktrees/agent-2" 2>/dev/null \
+  || { echo "FAIL fixture setup: executor 2"; exit 1; }
+E2="$P/.claude/worktrees/agent-2"
+git_q -C "$P" worktree add -q -b other "$P/.claude/worktrees/other" 2>/dev/null \
+  || { echo "FAIL fixture setup: other lane"; exit 1; }
+stub "$P/.claude/worktrees/other/.venv/bin/python"
+fire_at "$P" s38 "$E2" "$E2/app.py"
+assert_eq "$(last_interp)" "$L/.venv/bin/python" "[38] an unrelated lane off main (further merge-base) loses to the executor's own lane"
+
+# [39] two worktrees at the same distance with DIFFERENT interpreters: ambiguous,
+# nothing borrowed from either → the primary's; a sibling whose .venv is a
+# symlink to the lane's is the same interpreter and is no tie (statforge
+# executors symlink their lane's .venv).
+new_lane P L E s39
+stub "$P/.venv/bin/python"; stub "$L/.venv/bin/python"
+git_q -C "$L" worktree add -q -b twin "$P/.claude/worktrees/twin" 2>/dev/null \
+  || { echo "FAIL fixture setup: twin"; exit 1; }
+T2="$P/.claude/worktrees/twin"
+ln -s "$L/.venv" "$T2/.venv"
+fire_at "$P" s39 "$E" "$E/app.py"
+assert_eq "$(last_interp)" "$L/.venv/bin/python" "[39] a sibling symlinking the lane's .venv is the same interpreter → no tie, the lane"
+rm "$T2/.venv"; stub "$T2/.venv/bin/python"
+fire_at "$P" s39b "$E" "$E/app.py"
+assert_eq "$(last_interp)" "$P/.venv/bin/python" "[39b] two different interpreters at the nearest distance → none borrowed, the primary's"
+assert_log "$P" "Ancestor worktree .venv: two or more worktrees at 0 commits behind the target hold different interpreters → none borrowed" "[39b] log names the ambiguity"
+rm "$P/.venv/bin/python"; failing_stub "$P/.venv/bin/python"
+fire_at "$P" s39c "$E" "$E/app.py"
+assert_out_has "Interpreter used: $P/.venv/bin/python (primary checkout .venv); worktrees " "[39c] a failing run after an ambiguous ancestry search names the interpreter it used"
+assert_out_has "hold different .venv interpreters at the same ancestry distance, so none of them was used." "[39c] … and why no lane .venv was used"
 
 # ----------------------------------------------------------------------------
 echo
