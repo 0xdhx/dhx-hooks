@@ -119,6 +119,15 @@ BACKUP_META_CORRUPT="$TMPDIR/backup-meta-corrupt.json"      # truncated / unread
 printf '{"files":' > "$BACKUP_META_CORRUPT"
 BACKUP_META_ABSENT="$TMPDIR/backup-meta-absent.json"        # deliberately never created
 rm -f "$BACKUP_META_ABSENT"
+# Mirror copies beside the fixture backup-metas (dirname = $TMPDIR is the fixture mirror
+# root). Since 2026-11-04 the gate picks its MESSAGE from the mirror, not from files[]
+# (INVARIANT 2): a mirror copy = load-bearing, none = unmirrored edit. Cases (mirror-empty)/(phantom) pin that
+# files[] membership no longer decides it.
+mkdir -p "$TMPDIR/gsd-core/workflows" "$TMPDIR/agents"
+printf 'mirror copy\n' > "$TMPDIR/gsd-core/workflows/execute-phase.md"
+printf 'mirror copy\n' > "$TMPDIR/agents/gsd-ui-auditor.md"
+BACKUP_META_PHANTOM="$TMPDIR/backup-meta-phantom.json"      # lists a path with NO mirror copy
+jq -n '{version:1, files:["gsd-core/workflows/some-non-mirrored-file.md"]}' > "$BACKUP_META_PHANTOM"
 
 # Marker dir — empty initially (marker-absent path).
 MARKER_DIR="$TMPDIR/markers"
@@ -800,6 +809,24 @@ done
 _one=$(env_for "$SB8/.claude/gsd-file-manifest.json" Edit | jq -c .)
 run_gate_e "$_one$_one"
 assert "[cc] two concatenated manifest envelopes (a stream) → exit 0 silent" bash -c '[ "$1" = "0" ] && [ -z "$2" ]' _ "$EC" "$OUT"
+
+# ---- Case (mirror-empty): mirrored file, EMPTY files[] → still 'load-bearing' ----
+# // The post-2026-11-04 steady state: backup-meta.json is restored to the installer's
+# // empty list, so a files[]-membership message would call every live fork unmirrored.
+# // Fails against the pre-2026-11-04 gate (which keyed the message on files[]).
+run_gate "$MEMBER_FILE" "$BACKUP_META_EMPTY"
+assert "[mirror-empty] mirrored + empty files[] → exit 2" bash -c '[ "$1" -eq 2 ]' _ "$EC"
+assert "[mirror-empty] mirrored + empty files[] → 'load-bearing' (mirror decides, not files[])" \
+  bash -c 'grep -qF "load-bearing" <<<"$1"' _ "$OUT"
+
+# ---- Case (phantom): files[] lists a path with NO mirror copy → 'no live fork patch' ----
+# // A stale installer entry (e.g. the 2026-08-08 verify-work.md relocation) is not a fork.
+run_gate "$NON_MEMBER_FILE" "$BACKUP_META_PHANTOM"
+assert "[phantom] phantom files[] entry → exit 2" bash -c '[ "$1" -eq 2 ]' _ "$EC"
+assert "[phantom] phantom files[] entry → 'no live fork patch' (truthful)" \
+  bash -c 'grep -qF "no live fork patch" <<<"$1"' _ "$OUT"
+assert "[phantom] phantom files[] entry → NOT 'load-bearing'" \
+  bash -c '! grep -qF "load-bearing" <<<"$1"' _ "$OUT"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

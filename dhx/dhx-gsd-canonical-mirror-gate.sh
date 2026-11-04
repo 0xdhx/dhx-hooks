@@ -9,9 +9,9 @@
 #   dirs gsd-update also clobbers, ~/.claude/{agents,skills,commands}/gsd-*
 #   (added 2026-07-15). Tier source: backup-meta.json. With a READABLE
 #   backup-meta, blocks (exit 2) every edit that lacks a valid draft-buffer
-#   marker: registered `files[]` members are flagged load-bearing, all other
-#   paths as unmirrored work-in-progress (block-all steady state, ratified
-#   2026-07-14 — membership selects only the message). Corrupt/unreadable
+#   marker: a path with a canonical-mirror copy is flagged load-bearing, all
+#   other paths as unmirrored work-in-progress (block-all steady state, ratified
+#   2026-07-14; since 2026-11-04 the MIRROR picks the message, not files[]). Corrupt/unreadable
 #   backup-meta fails safe to BLOCK; ABSENT backup-meta (fresh install) warns
 #   (exit 1). Remediation: draft-buffer marker, or cp into gsd-local-patches/.
 #
@@ -88,11 +88,14 @@
 # INVARIANT (HP-031 — gate hook is the marker-reader half; cross-decl site #3):
 #   1. The draft-buffer marker file is the runtime escape valve. A single
 #      `[ -f "$MARKER" ]` test gates the hot path BEFORE any jq parse of it.
-#   2. backup-meta.json `files[]` is the registered fork-patch set, jq-read
-#      once per invocation, ONLY when the target is in the guarded subtree AND
-#      the marker is absent/invalid. Membership selects the block MESSAGE
-#      (load-bearing member vs unmirrored non-member), not block-vs-warn —
-#      under the block-all steady state both tiers exit 2.
+#   2. backup-meta.json is INSTALLER state (skills DEC-2026-09-06 and
+#      DEC-2026-11-04-fork-lists-reconciled-at-repo-boundary), never the fork list:
+#      it is jq-read once per invocation, ONLY when the target is in the guarded
+#      subtree AND the marker is absent/invalid, and only to pick the TIER
+#      (readable → block, corrupt → block fail-safe, absent → WARN). The MESSAGE is
+#      picked by the canonical mirror itself: a mirror copy of $REL_PATH beside
+#      backup-meta.json = a load-bearing fork-tracked file; none = an unmirrored
+#      edit. Under the block-all steady state both messages exit 2.
 #   3. Tiered emit (block-all steady state, ratified 2026-07-14): exit 2 for
 #      ANY mirror-surface path when backup-meta is readable (member or not) or
 #      corrupt (fail-safe); exit 1 ONLY when backup-meta is absent
@@ -478,10 +481,11 @@ fi
 #                             exactly how the 2026-05-15 unmirrored-edit incident
 #                             slips through; the mirror state is unverifiable.
 #   - present, .files a parseable array → block-all by design (ratified
-#                             2026-07-14, see docs/decisions.md). Membership
+#                             2026-07-14, see docs/decisions.md). The mirror
 #                             selects only the MESSAGE, not block-vs-warn:
-#                               · member of files[] → "load-bearing" (accurate).
-#                               · non-member (incl. the EMPTY-files[] steady
+#                               · mirror copy exists → "load-bearing" (accurate).
+#                               · no mirror copy (whatever files[] says — it is
+#                                 installer state, 2026-11-04; incl. the EMPTY-files[] steady
 #                                 state) → "no live fork patch registered". With
 #                                 no live patches, every direct ~/.claude/gsd-core/
 #                                 edit is unmirrored WIP — the CLAUDE.md
@@ -510,10 +514,10 @@ elif [ -f "$BACKUP_META" ]; then
     EXIT_CODE=2
     REASON="BLOCKED: edit of $REL_PATH — backup-meta.json unreadable/corrupt; failing safe (mirror state unverifiable)."
   else
-    # parseable array → block-all; membership only picks the message.
-    META_FILES=$(jq -r '.files[]' "$BACKUP_META" 2>/dev/null)
+    # parseable array → block-all; a mirror copy beside backup-meta.json picks the
+    # message (files[] is installer state and is NOT consulted for it — INVARIANT 2).
     EXIT_CODE=2
-    if grep -Fxq "$REL_PATH" <<<"$META_FILES"; then
+    if [ -f "$(dirname "$BACKUP_META")/$REL_PATH" ]; then
       REASON="BLOCKED: edit of $REL_PATH bypasses canonical mirror (load-bearing GSD fork-tracked file)."
     else
       REASON="BLOCKED: edit of $REL_PATH bypasses canonical mirror (no live fork patch registered — unmirrored edit under managed ~/.claude/gsd-core/)."

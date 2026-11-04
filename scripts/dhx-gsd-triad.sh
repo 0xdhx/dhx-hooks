@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # scripts/dhx-gsd-triad.sh — sha256 triad diagnostic for fork-tracked GSD workflow files.
 #
-# Walks the file set declared in ~/.claude/gsd-local-patches/backup-meta.json (`files` array).
-# For each file, prints sha256 across the three layers:
+# Walks the canonical mirror itself — every file under ~/.claude/gsd-local-patches/ except
+# backup-meta.json and dot-files. backup-meta.json `files[]` is installer state, NOT the fork
+# list (skills DEC-2026-09-06, DEC-2026-11-04-fork-lists-reconciled-at-repo-boundary); it is read
+# here for validity and the baseline header only. For each file, prints sha256 across three layers:
 #
-#   live      — ~/.claude/gsd-core/<rel>                 (what CC runs)
+#   live      — ~/.claude/<rel>                          (what CC runs; gsd-core/ and agents/ alike)
 #   canonical — ~/.claude/gsd-local-patches/<rel>        (the fork's patched truth)
 #   pristine  — ~/.claude/gsd-pristine/<rel>             (clean upstream baseline, CC 1.40.0+)
 #
@@ -15,8 +17,8 @@
 #   PARTIAL        — live == canonical, but pristine layer differs in an unexpected way
 #                    (e.g., pristine missing on pre-1.40 CC; or canonical lost patch markers)
 #
-# Exit code: 0 if all rows OK — OR no fork-tracked files (empty files[], the steady
-#            state once every fork is retired); 2 if any row is DRIFT; 1 on setup failure.
+# Exit code: 0 if all rows OK — OR no mirror files (the steady state once every fork is
+#            retired); 2 if any row is DRIFT; 1 on setup failure (backup-meta absent/corrupt).
 # Backs Problem 3 from reports/2026-05-18-canonical-mirror-drift-from-unmirrored-edit.md.
 #
 # HP-031 declared here because this script CONSUMES the gsd-drift-first-seen.json cache
@@ -33,20 +35,30 @@ BACKUP_META="${DHX_TRIAD_BACKUP_META:-$HOME/.claude/gsd-local-patches/backup-met
 #   DHX_DRIFT_CACHE       — defaults to $HOME/.cache/dhx/gsd-drift-first-seen.json
 #   DHX_TRIAD_LIVE_ROOT   — defaults to $HOME/.claude/gsd-core (per D-32; gsd-core 1.3.1 rename)
 #   DHX_TRIAD_CANONICAL_ROOT — defaults to $HOME/.claude/gsd-local-patches/gsd-core (per D-32; gsd-core 1.3.1 rename)
-#   DHX_TRIAD_BACKUP_META — defaults to $HOME/.claude/gsd-local-patches/backup-meta.json (the
-#                           files[] source). Added 2026-06-08: once the worktree-safety fork was
-#                           retired (live backup-meta files[] → []), the probe — which fixtured only
-#                           the live/canonical CONTENT roots, not the file LIST — went red (the triad
-#                           exits at the empty-files[] guard before any DRIFT row). Overriding the
-#                           meta lets the probe stage its own tracked-file list, decoupling it from
-#                           live fork-retirement state.
+#   DHX_TRIAD_BACKUP_META — defaults to $HOME/.claude/gsd-local-patches/backup-meta.json. Read
+#                           for validity (corrupt / non-array files[] → ERROR exit 1) and the
+#                           baseline header only; since 2026-11-04 it is NOT the file set (the
+#                           mirror is). Fixtures override it to stage a meta shape.
+#   DHX_TRIAD_MIRROR_ROOT / DHX_TRIAD_CLAUDE_ROOT — the non-gsd-core mirror families (agents/).
+#                           Default to the live roots only when the subtree roots are defaults.
 DRIFT_CACHE="${DHX_DRIFT_CACHE:-$HOME/.cache/dhx/gsd-drift-first-seen.json}"
 # INVARIANT (gsd-core 1.3.1, 2026-06-05): these defaults MUST track the live gsd
-# runtime dir name AND the backup-meta.json files[] dialect (which @opengsd/gsd-core
-# @1.3.1 migrated get-shit-done/* → gsd-core/*). The rel-strip below depends on it.
+# runtime dir name (which @opengsd/gsd-core @1.3.1 migrated get-shit-done/* → gsd-core/*);
+# the subtree walk below displays rows as gsd-core/<rel> and keys the drift cache on <rel>.
 # probe-gsd-roots-resolve.sh asserts these literals.
 LIVE_ROOT="${DHX_TRIAD_LIVE_ROOT:-$HOME/.claude/gsd-core}"
 CANONICAL_ROOT="${DHX_TRIAD_CANONICAL_ROOT:-$HOME/.claude/gsd-local-patches/gsd-core}"
+# Outside the gsd-core subtree (agents/ and any other mirror family) a row resolves as
+# <CLAUDE_ROOT>/<rel> vs <MIRROR_ROOT>/<rel>. Defaults apply only when the subtree roots are
+# defaults too; a fixture that overrides only the subtree roots walks only the subtree, so it
+# can never read the live mirror. DHX_TRIAD_MIRROR_ROOT / DHX_TRIAD_CLAUDE_ROOT opt a fixture in.
+if [ -z "${DHX_TRIAD_LIVE_ROOT:-}" ] && [ -z "${DHX_TRIAD_CANONICAL_ROOT:-}" ]; then
+  MIRROR_ROOT="${DHX_TRIAD_MIRROR_ROOT:-$HOME/.claude/gsd-local-patches}"
+  CLAUDE_ROOT="${DHX_TRIAD_CLAUDE_ROOT:-$HOME/.claude}"
+else
+  MIRROR_ROOT="${DHX_TRIAD_MIRROR_ROOT:-}"
+  CLAUDE_ROOT="${DHX_TRIAD_CLAUDE_ROOT:-}"
+fi
 
 # D-26: Surface corrupt cache out-of-band; triad is operator-invoked so a WARN is actionable.
 # The SessionStart emitter (dhx-gsd-drift-surface.sh) stays silent-on-corrupt (HP-015 hot-path discipline).
@@ -79,10 +91,32 @@ if ! jq -e '.files | type == "array"' "$BACKUP_META" >/dev/null 2>&1; then
   exit 1
 fi
 
-mapfile -t FILES < <(jq -r '.files[]' "$BACKUP_META" 2>/dev/null)
-if [ "${#FILES[@]}" -eq 0 ]; then
-  # Valid empty files[] — every fork retired, nothing to triage. Not an error.
-  echo "GSD fork-tracked sha256 triad: no fork-tracked files — backup-meta.json files[] is empty."
+# The file set is the MIRROR, not files[]. Each entry is "<display rel>|<live>|<canonical>|
+# <pristine>|<drift-cache key>". globstar, not find: deterministic over a symlinked root.
+shopt -s globstar nullglob
+ROWS=()
+canon_real="$(readlink -f "$CANONICAL_ROOT" 2>/dev/null || true)"
+for f in "$CANONICAL_ROOT"/**/*; do
+  [ -f "$f" ] || continue
+  sub="${f#"$CANONICAL_ROOT"/}"
+  case "/$sub" in */.*) continue ;; esac
+  ROWS+=("gsd-core/$sub|$LIVE_ROOT/$sub|$f|$PRISTINE_PREFIX/gsd-core/$sub|$sub")
+done
+if [ -n "$MIRROR_ROOT" ] && [ -n "$CLAUDE_ROOT" ] && [ -d "$MIRROR_ROOT" ]; then
+  for f in "$MIRROR_ROOT"/**/*; do
+    [ -f "$f" ] || continue
+    rel="${f#"$MIRROR_ROOT"/}"
+    [ "$rel" = "backup-meta.json" ] && continue
+    case "/$rel" in */.*) continue ;; esac
+    case "$(readlink -f "$f")" in "$canon_real"/*) continue ;; esac   # already walked above
+    [ "${rel%%/*}" = "gsd-core" ] && continue
+    ROWS+=("$rel|$CLAUDE_ROOT/$rel|$f|$PRISTINE_PREFIX/$rel|$rel")
+  done
+fi
+shopt -u globstar nullglob
+if [ "${#ROWS[@]}" -eq 0 ]; then
+  # No mirror files — every fork retired, nothing to triage. Not an error.
+  echo "GSD fork-tracked sha256 triad: no fork-tracked files — the canonical mirror is empty."
   echo "  All forks retired; nothing to triage."
   exit 0
 fi
@@ -131,21 +165,11 @@ echo
 printf '  %-40s  %-12s  %-12s  %-12s  %s\n' "file" "live" "canonical" "pristine" "status"
 printf '  %-40s  %-12s  %-12s  %-12s  %s\n' "----------------------------------------" "------------" "------------" "------------" "------"
 
-for rel in "${FILES[@]}"; do
-  # gsd_rel — the bare path under gsd-core/ (drift-cache key dialect; the cache
-  # is keyed bare-rel-under-root, matching this strip — see HP-031).
-  # LIVE_ROOT / CANONICAL_ROOT (D-32) already point at the gsd-core subtree,
-  # so resolve files relative to gsd_rel; pristine keeps the prefix-based path.
-  # NOTE (worktree-safety fork retired 2026-06-05): live backup-meta files[] is now []
-  # so this loop does not iterate and the pristine arm below is not reached; the orphan
-  # ~/.claude/gsd-pristine/ tree was deleted alongside the retirement. The pristine arm is
-  # retained for any FUTURE gsd-core fork — should one be tracked, the layer resolves to
-  # gsd-pristine/gsd-core/<rel> and the installer must populate it in the LIVE dir name
-  # (NOT papered over with an old-name map: pristine MUST track the live dialect).
-  gsd_rel="${rel#gsd-core/}"
-  live_hash=$(hash_or_marker "$LIVE_ROOT/$gsd_rel")
-  canonical_hash=$(hash_or_marker "$CANONICAL_ROOT/$gsd_rel")
-  pristine_hash=$(hash_or_marker "$PRISTINE_PREFIX/$rel")
+for row in "${ROWS[@]}"; do
+  IFS='|' read -r rel live_path canonical_path pristine_path gsd_rel <<<"$row"
+  live_hash=$(hash_or_marker "$live_path")
+  canonical_hash=$(hash_or_marker "$canonical_path")
+  pristine_hash=$(hash_or_marker "$pristine_path")
 
   if [ "$live_hash" = "$canonical_hash" ]; then
     if [ "$canonical_hash" = "$pristine_hash" ]; then
@@ -170,18 +194,16 @@ for rel in "${FILES[@]}"; do
 done
 
 echo
-TOTAL="${#FILES[@]}"
+TOTAL="${#ROWS[@]}"
 echo "Summary: $TOTAL files | $OK_FORKED forked-ok | $OK_UNFORKED unforked-ok | $PARTIAL partial | $DIVERGED diverged"
 
 if [ "$DIVERGED" -gt 0 ]; then
   echo
   echo "Fix-A: cp the live file(s) to canonical to restore byte-equality:"
-  for rel in "${FILES[@]}"; do
-    gsd_rel="${rel#gsd-core/}"
-    live_hash=$(hash_or_marker "$LIVE_ROOT/$gsd_rel")
-    canonical_hash=$(hash_or_marker "$CANONICAL_ROOT/$gsd_rel")
-    if [ "$live_hash" != "$canonical_hash" ]; then
-      echo "  cp $LIVE_ROOT/$gsd_rel $CANONICAL_ROOT/$gsd_rel"
+  for row in "${ROWS[@]}"; do
+    IFS='|' read -r rel live_path canonical_path _ _ <<<"$row"
+    if [ "$(hash_or_marker "$live_path")" != "$(hash_or_marker "$canonical_path")" ]; then
+      echo "  cp $live_path $canonical_path"
     fi
   done
   echo

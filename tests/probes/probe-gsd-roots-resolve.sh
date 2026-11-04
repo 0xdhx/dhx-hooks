@@ -111,13 +111,16 @@ DRIFT_CP_LINE="$(grep -nF 'printf '\''  cp ~/.claude/' "$DRIFT_SURFACE" || true)
 assert "drift-surface cp command names 'gsd-core'"          "grep -q 'gsd-core' <<<\"\$DRIFT_CP_LINE\""
 assert "drift-surface cp command drops 'get-shit-done'"     "! grep -q 'get-shit-done' <<<\"\$DRIFT_CP_LINE\""
 
-# Triad: the root defaults AND the rel-strip dialect (both load-bearing per D-32).
+# Triad: the root defaults AND the gsd-core/ dialect (both load-bearing per D-32). Since
+# 2026-11-04 the triad walks the mirror's gsd-core subtree instead of stripping a files[]
+# prefix, so the dialect lives in the row it builds: display rel + pristine path, both
+# `gsd-core/$sub` (2 sites).
 TRIAD_ROOT_LINES="$(grep -nE '^(LIVE_ROOT|CANONICAL_ROOT)=' "$TRIAD" || true)"
-TRIAD_STRIP_NEW="$(grep -cF 'rel#gsd-core/' "$TRIAD" || true)"
+TRIAD_STRIP_NEW="$(grep -oF 'gsd-core/$sub' "$TRIAD" | wc -l)"
 TRIAD_STRIP_OLD="$(grep -cF 'rel#get-shit-done/' "$TRIAD" || true)"
 assert "triad LIVE/CANONICAL roots name 'gsd-core'"         "grep -q 'gsd-core' <<<\"\$TRIAD_ROOT_LINES\""
 assert "triad roots drop retired 'get-shit-done'"           "! grep -q 'get-shit-done' <<<\"\$TRIAD_ROOT_LINES\""
-assert "triad rel-strip dialect is 'gsd-core/' (both sites)" "[ \"\$TRIAD_STRIP_NEW\" -eq 2 ]"
+assert "triad subtree rows use the 'gsd-core/' dialect (display + pristine)" "[ \"\$TRIAD_STRIP_NEW\" -eq 2 ]"
 assert "triad rel-strip drops 'get-shit-done/'"             "[ \"\$TRIAD_STRIP_OLD\" -eq 0 ]"
 
 # Draft-buffer: fully migrated — no rename-note comment, so whole-file is valid.
