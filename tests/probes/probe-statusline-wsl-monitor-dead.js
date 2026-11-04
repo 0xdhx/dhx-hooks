@@ -64,14 +64,16 @@
 // Side-effects on real $HOME are zero — each spawn runs in an isolated tmpdir.
 //
 // Backs docs/decisions.md 2026-08-15 wsl-stack producer-liveness row, the 2026-09-19 warming
-// row, and the 2026-09-19 run-completion-allowance / missing-arms row.
+// row, the 2026-09-19 run-completion-allowance / missing-arms row, and the 2026-11-03 distro
+// boot-age row.
 // Structural sibling of probe-statusline-wsl-pressure.js / probe-statusline-wsl-probe-broken.js
 // / probe-statusline-claude-cap-bypass.js.
 // Run: node tests/probes/probe-statusline-wsl-monitor-dead.js
 //
 // SAFE_FOR_LIVE: yes   (uses `_make-fake-home` (mktemp + HOME + CLAUDE_CONFIG_DIR override per
 //                       spawn); logs/flags planted inside the tmp home and aged with utimesSync;
-//                       DHX_WSL_UPTIME_MS pins the boot grace so /proc/uptime is never consulted;
+//                       DHX_WSL_UPTIME_MS pins the boot grace so /proc/uptime is never consulted, and the
+//                       distro-anchor cases point DHX_WSL_PROC_* at fixture files instead;
 //                       never touches live ~/.local/state/wsl-stack)
 const { spawnSync } = require('child_process');
 const fs = require('fs');
@@ -129,7 +131,7 @@ const NO_HOLES = (out) => !out.includes('undefined') && !out.includes('NaN');
 // `stampMin` plants the systemd last-trigger stamp aged that many minutes (null = absent, the
 // never-installed case). It lives under $HOME, so unlike /proc/uptime the fixture controls it
 // directly — the stamp counts as "fired this boot" iff its age is less than the pinned uptime.
-function runWith({ pressureMin = null, censusMin = null, uptimeMs = UP_OLD, trip = null, broken = null, bypass = null, stampMin = null } = {}) {
+function runWith({ pressureMin = null, censusMin = null, uptimeMs = UP_OLD, trip = null, broken = null, bypass = null, stampMin = null, proc = null } = {}) {
   const tmp = makeFakeHome('dhx-wsl-monitor-dead-');
   try {
     const dir = path.join(tmp, '.local', 'state', 'wsl-stack');
@@ -154,9 +156,24 @@ function runWith({ pressureMin = null, censusMin = null, uptimeMs = UP_OLD, trip
     if (trip !== null) fs.writeFileSync(path.join(dir, 'wsl-pressure-trip.flag'), trip);
     if (broken !== null) fs.writeFileSync(path.join(dir, 'wsl-pressure-broken.flag'), broken);
     if (bypass !== null) fs.writeFileSync(path.join(dir, 'claude-cap-bypass.flag'), bypass);
+    // `proc` drives the REAL boot-age reader through fixture /proc files instead of the
+    // override: { upSecs, startTicks (or 'garbage'), comm, override (optional raw override) }.
+    const env = { ...process.env, HOME: tmp, CLAUDE_CONFIG_DIR: path.join(tmp, '.claude'), DHX_WSL_UPTIME_MS: String(uptimeMs) };
+    if (proc !== null) {
+      const pdir = path.join(tmp, 'proc-fixture');
+      fs.mkdirSync(pdir, { recursive: true });
+      fs.writeFileSync(path.join(pdir, 'uptime'), `${proc.upSecs}.40 1234.00\n`);
+      fs.writeFileSync(path.join(pdir, 'stat'), proc.startTicks === 'garbage' ? 'not a stat line\n'
+        : `1 (systemd) S 0 1 1 0 -1 4194560 1 1 0 0 1 1 1 1 20 0 1 0 ${proc.startTicks} 1 1\n`);
+      fs.writeFileSync(path.join(pdir, 'comm'), `${proc.comm}\n`);
+      env.DHX_WSL_PROC_UPTIME = path.join(pdir, 'uptime');
+      env.DHX_WSL_PROC1_STAT = path.join(pdir, 'stat');
+      env.DHX_WSL_PROC1_COMM = path.join(pdir, 'comm');
+      if (proc.override === undefined) delete env.DHX_WSL_UPTIME_MS; else env.DHX_WSL_UPTIME_MS = proc.override;
+    }
     const res = spawnSync(process.execPath, [WRAPPER], {
       input: JSON.stringify({ session_id: 'probe-wsl-monitor-dead', version: '2.1.177' }),
-      env: { ...process.env, HOME: tmp, CLAUDE_CONFIG_DIR: path.join(tmp, '.claude'), DHX_WSL_UPTIME_MS: String(uptimeMs) },
+      env,
       encoding: 'utf8',
       timeout: _T5000,
     });
@@ -759,6 +776,43 @@ function check(name, ok, detail) {
     && livenessToken(out) === '';
   check('live producers: all three legacy flag tokens render unchanged, liveness silent', ok,
     ok ? '' : `output: ${JSON.stringify(out)}`);
+}
+
+// =========================================================================
+// --- distro boot age (2026-11-03): the grace is measured from THIS distro's systemd (PID 1),
+// not the WSL kernel. A boot-time disk compaction held the distro off its disk: kernel clock
+// 1051 s at the first timer run, PID 1 started at 699.5 s (69950 ticks), logs 98.8 min old.
+// Twin: skills tests/probe-infra-monitor-liveness.sh sc_distro_anchor_* / sc_distro_restart_*.
+{
+  const LOGS = 98.8; // minutes
+  const out = runWith({ pressureMin: LOGS, censusMin: LOGS, proc: { upSecs: 1051, startTicks: 69950, comm: 'systemd' } });
+  check('distro anchor: kernel 1051 s but PID 1 352 s old -> no liveness token (2026-11-03 false positive)',
+    livenessToken(out) === '' && NO_HOLES(out), `token: ${JSON.stringify(livenessToken(out))}`);
+  const expired = runWith({ pressureMin: LOGS, censusMin: LOGS, proc: { upSecs: 1500, startTicks: 69950, comm: 'systemd' } });
+  check('distro anchor control: PID 1 801 s old -> the grace still expires, monitor-dead renders',
+    livenessToken(expired).startsWith('wsl:monitor-dead'), `token: ${JSON.stringify(livenessToken(expired))}`);
+  const sandbox = runWith({ pressureMin: LOGS, censusMin: LOGS, proc: { upSecs: 1051, startTicks: 69950, comm: 'codex' } });
+  check('distro anchor control: a non-systemd PID 1 falls back to the kernel clock -> monitor-dead',
+    livenessToken(sandbox).startsWith('wsl:monitor-dead'), `token: ${JSON.stringify(livenessToken(sandbox))}`);
+  const badStat = runWith({ pressureMin: LOGS, censusMin: LOGS, proc: { upSecs: 1051, startTicks: 'garbage', comm: 'systemd' } });
+  check('distro anchor control: an unparseable PID 1 stat falls back to the kernel clock -> monitor-dead',
+    livenessToken(badStat).startsWith('wsl:monitor-dead'), `token: ${JSON.stringify(livenessToken(badStat))}`);
+  const unknown = runWith({ pressureMin: LOGS, censusMin: LOGS, proc: { upSecs: 100, startTicks: 0, comm: 'systemd', override: 'unknown' } });
+  check("override parity: DHX_WSL_UPTIME_MS='unknown' is unreadable (no grace), never a fall-through to the 100 s fixture",
+    livenessToken(unknown).startsWith('wsl:monitor-dead'), `token: ${JSON.stringify(livenessToken(unknown))}`);
+}
+
+// --- distro restart inside one kernel boot (boot -18: shutdown.target at 80.9 s, a new systemd
+// at ~638.6 s). Kernel 3000 s, PID 1 started at 1300 s, both logs absent. A stamp written at
+// kernel 1000 s belongs to the PREVIOUS distro instance: not install evidence, so silent. A stamp
+// written at kernel 2000 s belongs to this one: monitor-logs-missing (positive control).
+{
+  const prev = runWith({ stampMin: 2000 / 60, proc: { upSecs: 3000, startTicks: 130000, comm: 'systemd' } });
+  check('distro restart: a stamp from the previous distro instance is not install evidence -> silent',
+    livenessToken(prev) === '', `token: ${JSON.stringify(livenessToken(prev))}`);
+  const cur = runWith({ stampMin: 1000 / 60, proc: { upSecs: 3000, startTicks: 130000, comm: 'systemd' } });
+  check("distro restart positive control: this instance's stamp -> wsl:monitor-logs-missing",
+    livenessToken(cur).startsWith('wsl:monitor-logs-missing'), `token: ${JSON.stringify(livenessToken(cur))}`);
 }
 
 // --- fail-silent: an unreadable state dir must never produce a sigil ---

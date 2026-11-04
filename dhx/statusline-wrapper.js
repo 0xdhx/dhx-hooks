@@ -1799,18 +1799,14 @@ const WSL_MONITOR_RUN_ALLOWANCE_MS = 6 * 60 * 1000;
 // WSL_PRESSURE_TIMER_STAMP below) — this constant only bounds how long we wait for that
 // answer, so an absent or frozen stamp can never suppress the guard forever.
 //
-// WHY THIS IS NOT AN ELAPSED-TIME GATE ANY MORE. It was, keyed on /proc/uptime, and that was
-// wrong by construction: `OnBootSec=5min` on a systemd USER manager is anchored to MANAGER
-// START, while /proc/uptime is anchored to KERNEL BOOT, and the gap between them is the
-// manager's own startup latency. Measured across 16 boots of user-journal data:
-//   manager start after kernel boot   2.99s .. 134.05s   (the unbounded term)
-//   first run after MANAGER start   316.5s .. 362.3s     (tight — 45.8s = RandomizedDelaySec)
-//   first run after KERNEL boot     332.9s .. 490.0s     (loose — inherits the latency above)
-// On boot -6 the manager came up at 134.05s and the first run landed at 489.976s, past the
-// then-480s grace: a ~10s window rendering a RED on a healthy box (2026-08-07). No constant
-// fixes that class — the manager-start term has no upper bound — which is why the gate now
-// keys on the event instead of on elapsed time. 12min is chosen only to clear the observed
-// 490.0s worst case with ~47% headroom while a stamp is unavailable.
+// WHY THIS IS NOT AN ELAPSED-TIME GATE ANY MORE. It was, keyed on /proc/uptime alone, and that
+// fired on a healthy box (boot -6, 2026-08-07: first run at 489.976s against a then-480s grace).
+// The event gate (the stamp) fixed the rule; what still decides when the ceiling expires is the
+// CLOCK it is measured on, and since 2026-11-03 that is this distro's boot age, not the kernel's
+// (readBootAgeMs below): the large, unbounded term between kernel start and the timer is the time
+// BEFORE this distro's systemd starts — a boot-time disk compaction holds it back for up to ~12min —
+// not the user manager's start-up, which trails PID 1 by at most 94.5s measured. 12min clears the
+// worst observed first run (398s after PID 1) by ~320s while a stamp is unavailable.
 //
 // RESIDUAL (stated, not implied away): a host SUSPEND still defeats this. `man systemd.timer`
 // is explicit that without WakeSystem= a monotonic timer's clock pauses while suspended, so on
@@ -1843,26 +1839,69 @@ const WSL_MONITOR_BOOT_GRACE_MS = 12 * 60 * 1000;
 // stale (the timer is fine; the run started and never reached its writes).
 //
 // Bonus the /proc/uptime anchor could never have: this path is under $HOME, so makeFakeHome()
-// fixtures drive it directly — the exact limitation readUptimeMs() documents below.
+// fixtures drive it directly — the exact limitation readBootAgeMs() documents below.
 const WSL_PRESSURE_TIMER_STAMP = path.join(
   os.homedir(), '.local', 'share', 'systemd', 'timers', 'stamp-wsl-pressure.timer');
 
-// Seconds-since-boot as ms. Own try/catch → null (unreadable /proc/uptime must not be able to
-// suppress the guard AND must not be able to fabricate one) — null means "cannot apply the
-// boot grace", and classify below treats that as "grace does not apply" rather than as fresh.
-function readUptimeMs() {
+// Time since THIS DISTRO booted, as ms — the age of its systemd (PID 1), not of the kernel.
+//
+// WHY NOT /proc/uptime. On WSL2 the kernel belongs to a utility VM that can run long before this
+// distro starts: the boot-time disk compaction (cross-repo scripts/wsl-maint/keepalive-boot.ps1)
+// boots the VM, compacts the distro's disk from Windows, then starts the distro. On 2026-11-03
+// the kernel clock read 699.5 s at PID 1's first log line, the 12-min ceiling expired before the
+// first timer run (1051.4 s), and this segment rendered `wsl:monitor-dead` on a healthy box. So
+// boot age = kernel uptime − PID 1's start (/proc/1/stat field 22, USER_HZ ticks — 100 on Linux,
+// as ccProcessStartMs above already assumes). Across 11 boots the first run lands 324–398 s after
+// PID 1, against 326–1102 s after the kernel. A distro restart inside one kernel boot moves PID 1
+// too (boot -18: a new systemd at 640.66 s), which is the boundary the "fired this boot" test wants.
+// PID 1 is trusted only when /proc/1/comm is `systemd` and every number parses — a sandbox has its
+// own first process — else kernel uptime, i.e. the previous behaviour. Twin: wml_boot_age_secs in
+// skills dhx/infra/references/wsl-monitor-liveness.sh; DEC-2026-11-03-infra-monitor-boot-age-from-
+// distro-pid1 (skills) records the derivation and the rejected user-manager anchor.
+//
+// Own try/catch → null (an unreadable kernel clock must not be able to suppress the guard AND must
+// not be able to fabricate one) — null means "cannot apply the boot grace", and classify below
+// treats that as "grace does not apply" rather than as fresh.
+const WSL_PROC_UPTIME = process.env.DHX_WSL_PROC_UPTIME || '/proc/uptime';
+const WSL_PROC1_STAT = process.env.DHX_WSL_PROC1_STAT || '/proc/1/stat';
+const WSL_PROC1_COMM = process.env.DHX_WSL_PROC1_COMM || '/proc/1/comm';
+function readBootAgeMs() {
   // Probe hook, mirroring REGISTRY_STARTUP_SUPPRESS_MS's DHX_WSL_UPTIME_MS-style override:
-  // /proc/uptime is not under $HOME, so a makeFakeHome() fixture cannot control it and a
-  // render-level probe would behave differently on a freshly-booted machine. Validated, not
-  // blindly trusted — a non-numeric or negative value falls through to the real read.
-  const override = parseFloat(process.env.DHX_WSL_UPTIME_MS);
+  // /proc is not under $HOME, so a makeFakeHome() fixture cannot control it. It overrides the
+  // whole computation with a boot age (the name predates the distro anchor). `unknown` means
+  // "unreadable" — null, exactly as the bash twin reads it (before 2026-11-03 it fell through to
+  // the live read, so the two copies disagreed on that input). Any other non-numeric or negative
+  // value falls through to the real read. The DHX_WSL_PROC_* paths drive the real reader instead.
+  const raw = process.env.DHX_WSL_UPTIME_MS;
+  if (raw === 'unknown') return null;
+  const override = parseFloat(raw);
   if (Number.isFinite(override) && override >= 0) return override;
+  // Strict, and identical to the bash twin: the first whitespace-separated field must be digits
+  // with an optional fraction, else unknown (null). A looser parse disagreed with bash on garbage
+  // and on leading whitespace (mutation pass, 2026-11-03).
+  let field;
   try {
-    const secs = parseFloat(String(fs.readFileSync('/proc/uptime', 'utf8')).split(/\s+/)[0]);
-    return (Number.isFinite(secs) && secs >= 0) ? secs * 1000 : null;
+    field = String(fs.readFileSync(WSL_PROC_UPTIME, 'utf8')).trim().split(/\s+/)[0];
   } catch {
     return null;
   }
+  if (!/^\d+(\.\d+)?$/.test(field)) return null;
+  const up = Math.floor(parseFloat(field)); // whole seconds, as the bash twin computes
+  try {
+    // Exact after the trailing newline only — bash's $(cat) strips trailing newlines and nothing else.
+    if (String(fs.readFileSync(WSL_PROC1_COMM, 'utf8')).replace(/\n+$/, '') === 'systemd') {
+      const stat = String(fs.readFileSync(WSL_PROC1_STAT, 'utf8'));
+      const rest = stat.slice(stat.lastIndexOf(') ') + 2).trim().split(/\s+/);
+      const start = rest[19]; // field 22 overall
+      if (stat.lastIndexOf(') ') >= 0 && /^\d+$/.test(start || '')) {
+        const age = up - Math.floor(parseInt(start, 10) / 100);
+        if (age >= 0) return age * 1000;
+      }
+    }
+  } catch {
+    // fall through to the kernel clock
+  }
+  return up * 1000;
 }
 
 // Age of a producer log in ms, or null when it cannot be judged (absent / unreadable /
@@ -1938,7 +1977,7 @@ function wslLogAgeMs(file, now) {
 // "cannot locate boot; let the ceiling govern"), so no stamp-keyed rung can suppress or
 // invent a verdict there: both ceilings fail toward REPORTING, and today's verdicts govern.
 // Has wsl-pressure.timer fired since THIS boot? Compares the systemd stamp's mtime against
-// boot wall-time (now - uptime). Own try/catch → false, and false means "grace still applies",
+// this distro's boot wall-time (now - boot age, i.e. PID 1's start; readBootAgeMs). Own try/catch → false, and false means "grace still applies",
 // which is safe precisely because the grace is now ceiling-bounded: an absent stamp (timer
 // never installed) or an unreadable one delays the guard by at most WSL_MONITOR_BOOT_GRACE_MS
 // rather than suppressing it indefinitely. A stamp left over from a PREVIOUS boot correctly
@@ -2098,7 +2137,7 @@ const WSL_MONITOR_LABELS = {
 function readWslMonitorState() {
   try {
     const now = Date.now();
-    const uptimeMs = readUptimeMs();
+    const uptimeMs = readBootAgeMs(); // this distro's boot age, not the kernel's
     const state = classifyWslMonitorState(
       wslLogAgeMs(WSL_PRESSURE_LOG, now),
       wslLogAgeMs(WSL_CENSUS_LOG, now),
@@ -4491,6 +4530,10 @@ module.exports = {
   // cases (94:59.999 vs 95:00.000, boot grace 7:59 vs 8:00) are exact rather than racy.
   classifyWslMonitorState,
   composeWslFront,
+  // The boot-age reader (2026-11-03), exported so cross-repo's coupling probe can feed it and
+  // the bash twin wml_boot_age_secs the SAME fixture /proc files and require one answer. It reads
+  // its DHX_WSL_PROC_* paths at module load, so a caller sets them before require().
+  readBootAgeMs,
   hashWarnSettings,
   canonicalize,
   checkPluginRegistry,
