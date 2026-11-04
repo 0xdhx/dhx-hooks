@@ -81,8 +81,9 @@
 #     read-dedup/content/<session_id>/<path-sha1>     one size-capped content snapshot per
 #       (session,path), overwritten each read → a later `changed` re-read diffs against the prior
 #       version to size diff_tokens (DHX_READ_DEDUP_SNAPSHOT_MAX_BYTES cap; large thrash-class files skipped).
-#     read-dedup/compaction/<session_id>.jsonl        per-session {ts,trigger} markers appended by the
-#       companion PreCompact hook dhx-read-dedup-compact-marker.sh (the compaction_since_prior signal).
+#     read-dedup/compaction/<session_id>.jsonl        per-session {ts,trigger,event} markers appended by the
+#       companion PreCompact + PostCompact hook dhx-read-dedup-compact-marker.sh (the compaction_since_prior
+#       signal; every line counts, whatever its event). Kept 30 days, unlike the 1-day reap of the rest.
 # STATS  (durable measurement dataset — the Phase-1 deliverable; lives OUTSIDE the cache dir):
 #   ~/.local/share/dhx/read-dedup-stats.jsonl  (XDG_DATA_HOME — durable, NOT a reapable cache;
 #   relocated 2026-06-09 after skills probe-dhx-sym-parity.sh unconditional-wiped ~/.cache/dhx — see decisions.md)
@@ -285,14 +286,18 @@ CONTENT_DIR="${STATE_DIR}/content/${SESSION_ID}"
 SNAP_HASH=$(printf '%s' "$RESOLVED" | { sha1sum 2>/dev/null || md5sum 2>/dev/null; } | awk '{print $1}')
 case "$SNAP_HASH" in ''|*[!0-9a-fA-F]*) SNAP_FILE="" ;; *) SNAP_FILE="${CONTENT_DIR}/${SNAP_HASH}.snap" ;; esac
 
-# Once-per-hour housekeeping: drop stale session files (>1d) + size-cap the durable stats log.
+# Once-per-hour housekeeping: drop stale session files (>1d; compaction markers >30d) + size-cap the durable stats log.
 CLEAN_MARKER="${STATE_DIR}/.last-cleanup"
 LAST_CLEAN=$(cat "$CLEAN_MARKER" 2>/dev/null || echo 0); LAST_CLEAN=${LAST_CLEAN:-0}
 case "$LAST_CLEAN" in *[!0-9]*) LAST_CLEAN=0 ;; esac
 if [ $(( NOW - LAST_CLEAN )) -gt 3600 ]; then
-  find "$STATE_DIR" -name '*.jsonl' -mtime +1 -delete 2>/dev/null || true
+  # Compaction markers are kept 30 days, not 1: a 1-day reap is why the 2026-11-03 marker misses could
+  # not be attributed, and the backlog brief's re-join reads them (decided 2026-11-04, retention to be
+  # re-decided at that re-join). Nothing else lives under compaction/.
+  find "$STATE_DIR" -name '*.jsonl' -mtime +1 -not -path "${COMPACT_DIR}/*" -delete 2>/dev/null || true
+  find "$COMPACT_DIR" -name '*.jsonl' -mtime +30 -delete 2>/dev/null || true
   # Phase-2a: reap stale content snapshots (not *.jsonl, so the line above misses them) + empty session
-  # dirs. Compaction markers ARE *.jsonl under STATE_DIR → already reaped by the find above.
+  # dirs.
   find "$STATE_DIR/content" -type f -mtime +1 -delete 2>/dev/null || true
   find "$STATE_DIR/content" -type d -empty -delete 2>/dev/null || true
   # Pre->Post pending files: one per Read that re-read a path. A Read that failed fires no

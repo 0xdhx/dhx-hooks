@@ -47,6 +47,11 @@
 #                    (unsized), full_tokens still sized; no snapshot file written
 #   V-COMPACT-MARKER the PreCompact companion writes {ts,trigger}; defaults absent trigger→"unknown";
 #                    sanitizes empty/path-sep/`..` session_id (D-11); log-only (empty stdout, exit 0)
+#   V-COMPACT-EVENT  each line carries event pre|post|unknown from hook_event_name; ts stays first + numeric;
+#                    the writer is registered on PreCompact AND PostCompact (HP-104, 2026-11-04)
+#   V-COMPACT-SINCE-POST a "pre" line older than the prior read misses the compaction; the PostCompact
+#                    writer's "post" line after it → compaction_since_prior:true (the precompute shape)
+#   V-REAP-COMPACT   housekeeping keeps compaction markers 30 days, reaps other session state at 1 day
 #   V-COMPACT-SINCE  a marker with ts in (prior_read_ts, now] → compaction_since_prior:true; a marker
 #                    predating the prior read → false (the cross-process INVARIANT between the two hooks)
 #   --- Guard-2 short-TTL strict deny + per-agent keying (2026-07-22 check-in SHIP verdict) ---
@@ -432,6 +437,56 @@ for bad_sid in "" "a/b" ".."; do
   chk "V-COMPACT-MARKER sanitize [${bad_sid:-<empty>}] writes nothing" \
       "$(find "$SBX_CM/cache/read-dedup/compaction" -type f 2>/dev/null | wc -l)" "0"
 done
+
+# --- V-COMPACT-EVENT: each line says which side of the compaction it marks (HP-104, 2026-11-04) ---
+# PreCompact fires when a (pre)computed summary STARTS; PostCompact at the context swap. `ts` stays the
+# FIRST key and numeric — cross-repo triggers-dedupe.cjs lastCompactionTs() reads only the last line's ts.
+rm -rf "$SBX_CM/cache/read-dedup/compaction"
+printf '{"session_id":"sidev","trigger":"auto","hook_event_name":"PreCompact"}'  | runCM
+OUT=$(printf '{"session_id":"sidev","trigger":"auto","hook_event_name":"PostCompact"}' | runCM); RC=$?
+printf '{"session_id":"sidev","trigger":"auto"}' | runCM
+EV_FILE="$SBX_CM/cache/read-dedup/compaction/sidev.jsonl"
+chk "V-COMPACT-EVENT events in order (pre, post, absent→unknown)" "$(jq -r '.event' "$EV_FILE" 2>/dev/null | tr '\n' ',')" "pre,post,unknown,"
+chk "V-COMPACT-EVENT PostCompact run is silent + exit 0" "${OUT:-<empty>}|$RC" "<empty>|0"
+chk "V-COMPACT-EVENT ts stays the first key, numeric" \
+    "$(jq -r '(keys_unsorted[0]) + ":" + (.ts|type)' "$EV_FILE" 2>/dev/null | sort -u | tr '\n' ',')" "ts:number,"
+MANIFEST="/home/dhx/repos/hooks/dhx-plugin/plugins/dhx/hooks/hooks.json"
+for evn in PreCompact PostCompact; do
+  chk "V-COMPACT-EVENT writer registered on $evn" \
+      "$(jq -r --arg e "$evn" '[.hooks[$e][]?.hooks[]?.command | select(test("dhx-read-dedup-compact-marker\\.sh"))] | length' "$MANIFEST" 2>/dev/null)" "1"
+done
+
+# --- V-COMPACT-SINCE-POST: the precompute shape — the summary STARTED before the prior read (its "pre"
+# line predates it) and the context swapped after it. Without the "post" line the reader misses the
+# compaction (the 2026-11-03 join's 8 precomputed misses); the PostCompact writer's line closes it.
+for arm in without with; do
+  SBX_CP="$SBX/cpost-$arm"; mkdir -p "$SBX_CP/cache/read-dedup/compaction"
+  TFCP="$SBX/cpost-$arm.md"; printf 'p%s\n' $(seq 1 120) > "$TFCP"
+  printf '{"ts":%s,"trigger":"auto","event":"pre"}\n' "$(( $(date +%s) - 300 ))" \
+    > "$SBX_CP/cache/read-dedup/compaction/sidcp$arm.jsonl"      # summary started 5 min ago
+  runCP(){ DHX_READ_DEDUP_STATE_DIR="$SBX_CP/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_CP/data" read_cycle; }
+  mkCP(){ printf '{"tool_name":"Read","session_id":"sidcp%s","tool_input":{"file_path":"%s"}}' "$arm" "$TFCP"; }
+  mkCP | runCP                                                     # prior read, after the summary started
+  sleep 1
+  [ "$arm" = with ] && printf '{"session_id":"sidcp%s","trigger":"auto","hook_event_name":"PostCompact"}' "$arm" \
+    | DHX_READ_DEDUP_STATE_DIR="$SBX_CP/cache" bash "$MARKER"     # the swap lands
+  sleep 1; mkCP | runCP                                            # re-read
+  CP_EV=$(tail -1 "$SBX_CP/data/read-dedup-stats.jsonl" 2>/dev/null)
+  want=false; [ "$arm" = with ] && want=true
+  chk "V-COMPACT-SINCE-POST $arm the post line → compaction_since_prior:$want" "$(echo "$CP_EV" | jq -r '.compaction_since_prior')" "$want"
+done
+
+# --- V-REAP-COMPACT: housekeeping keeps compaction markers 30 days, other session state 1 day ---
+SBX_RP="$SBX/reapc"; RPD="$SBX_RP/cache/read-dedup"; mkdir -p "$RPD/compaction"
+printf '{"ts":1,"trigger":"auto","event":"pre"}\n' > "$RPD/compaction/sid3d.jsonl";  touch -d '3 days ago'  "$RPD/compaction/sid3d.jsonl"
+printf '{"ts":1,"trigger":"auto","event":"pre"}\n' > "$RPD/compaction/sid40d.jsonl"; touch -d '40 days ago' "$RPD/compaction/sid40d.jsonl"
+printf '{"path":"/x","start":1,"end":2,"ts":1}\n'  > "$RPD/sidstale.jsonl";          touch -d '3 days ago'  "$RPD/sidstale.jsonl"
+TFRP="$SBX/reapc.md"; printf 'q%s\n' $(seq 1 10) > "$TFRP"
+printf '{"tool_name":"Read","session_id":"sidrp","tool_input":{"file_path":"%s"}}' "$TFRP" \
+  | DHX_READ_DEDUP_STATE_DIR="$SBX_RP/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_RP/data" read_cycle >/dev/null   # no .last-cleanup → housekeeping runs
+chk "V-REAP-COMPACT 3-day-old marker kept"        "$([ -f "$RPD/compaction/sid3d.jsonl" ] && echo kept || echo reaped)" "kept"
+chk "V-REAP-COMPACT 40-day-old marker reaped"     "$([ -f "$RPD/compaction/sid40d.jsonl" ] && echo kept || echo reaped)" "reaped"
+chk "V-REAP-COMPACT 3-day-old session state reaped" "$([ -f "$RPD/sidstale.jsonl" ] && echo kept || echo reaped)" "reaped"
 
 # --- V-COMPACT-SINCE: the cross-process INVARIANT — marker in (prior_ts, now] flips the flag ---
 SBX_CSN="$SBX/csince"; mkdir -p "$SBX_CSN/cache/read-dedup/compaction"
