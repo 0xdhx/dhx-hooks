@@ -181,15 +181,29 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 #              tool_input-derived names */ return false }
 #     catch (e) { if (e instanceof CloudMatcherError) throw e; return false }
 #
-#   compile     (2.1.296+; through 2.1.295 the router called `new RegExp(matcher)` inline
+#               2.1.318 (read 2026-11-03): CC added the alias Eval -> REPL, behind a flag
+#               (the alias table is `flag() ? {...legacy, Eval: "REPL"} : legacy`), and
+#               two router arms that apply only to the names Eval / REPL (the predicate
+#               is `(name === "Eval" || name === "REPL") && name is an alias key`). The
+#               splitter path also matches when the matcher's members, split WITHOUT alias
+#               expansion, contain the tool's literal name; the variant loop skips such a
+#               variant unless the matcher names it as a word. The tool lookup prefers
+#               the tool whose exact name is "Eval" over the REPL tool that lists it as
+#               an alias. No alias maps to Bash and "Bash" is neither name, so Bash
+#               routing is unchanged; no manifest or settings matcher names Eval or REPL.
+#
+#   compile    (2.1.296+; through 2.1.295 the router called `new RegExp(matcher)` inline
 #               and had a bare catch). Read from its 2.1.296 definition, 2026-10-09:
 #               `if (!diskless()) return new RegExp(matcher)`, where diskless() is
 #               `host.launchOptions.diskless()`, a launch-option boolean that defaults to
 #               false. Only in a diskless session does it use CC's own linear-time regex
 #               subset (literals, `.`, classes, groups, `|`, `* + ?`, `^ $ \b \B`, an
 #               optional leading `^(?!…)`), searched unanchored like RegExp.test. There
-#               it throws CloudMatcherError for a matcher outside that subset or over
-#               2048 chars, and for a tested name over 512 chars. The router rethrows
+#               it throws CloudMatcherError for a matcher outside that subset, and for a
+#               tested name over 512 chars. (Through 2.1.317 any matcher over 2048 chars
+#               threw; from 2.1.318 the subset engine reads one inside the subset up to 16384
+#               chars, so only a matcher outside the subset, or longer, throws.) The router
+#               rethrows
 #               that error; what its callers do with it was not read. Not mirrored, and
 #               nothing to mirror: this probe models a local session, which takes the
 #               `new RegExp` branch, and every PreToolUse matcher in the manifest takes
