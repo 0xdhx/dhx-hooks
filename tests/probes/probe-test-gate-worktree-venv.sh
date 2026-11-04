@@ -76,6 +76,9 @@
 #        map to the executor (most specific owner wins)
 #   [34] a failing borrowed run with differing dependency files still blocks and
 #        names them neutrally; [34b] identical files add nothing to the block
+#   [35] REAL venvs + a fake pytest that runs the test file for real: a test in
+#        the executor importing a module only the lane's venv has runs and
+#        passes under the lane's venv (pre-change: ModuleNotFoundError, block)
 #
 # Run: bash tests/probes/probe-test-gate-worktree-venv.sh
 #      DHX_TEST_GATE_HOOK_UNDER_TEST=<candidate> bash tests/probes/probe-test-gate-worktree-venv.sh
@@ -654,6 +657,54 @@ failing_stub "$L/.venv/bin/python"
 fire_at "$P" s34b "$L" "$E/app.py"
 assert_out_has '"decision":"block"' "[34b] control: identical files, the failure blocks"
 assert_out_lacks "This comparison does not establish" "[34b] identical files add no line to the block"
+
+# [35] the dependency really imports: REAL venvs (--without-pip) for the primary
+# and the lane, a module `lanedep` installed in the LANE's venv only, and a test
+# in the executor that imports it. A fake `pytest` package in each venv runs the
+# tests/ files for real and records (interpreter | file | result), so the cell
+# proves the test RAN and under which interpreter — the 2026-10-30 brief's
+# criterion 1. Before 2026-11-03 the gate chose the primary's venv: ImportError,
+# exit 1, a block on work that is green under the lane's environment.
+new_lane P L E s35
+FAKE_REC="$TMP/s35-fake-pytest.rec"; : > "$FAKE_REC"
+for v in "$P/.venv" "$L/.venv"; do
+  python3 -m venv --without-pip "$v" || { echo "FAIL fixture setup: python3 -m venv failed"; exit 1; }
+  sp=$("$v/bin/python3" -c 'import site; print(site.getsitepackages()[0])')
+  [[ -n "$sp" && "$sp" == "$v/"* && -d "$sp" ]] || { echo "FAIL fixture setup: site-packages '$sp' not inside $v"; exit 1; }
+  mkdir -p "$sp/pytest"
+  : > "$sp/pytest/__init__.py"
+  cat > "$sp/pytest/__main__.py" <<'PY'
+import os, runpy, sys
+if "--version" in sys.argv:
+    print("pytest 0.0.0 (probe fake)"); sys.exit(0)
+rec, ok = os.environ.get("PROBE_FAKE_PYTEST_RECORD"), True
+for f in sorted(os.listdir("tests")):
+    if not (f.startswith("test_") and f.endswith(".py")):
+        continue
+    try:
+        ns = runpy.run_path(os.path.join("tests", f))
+        for k, fn in ns.items():
+            if k.startswith("test_") and callable(fn):
+                fn()
+        res = "pass"
+    except BaseException as e:
+        ok, res = False, "fail " + type(e).__name__
+    if rec:
+        with open(rec, "a") as fh:
+            fh.write("%s|%s|%s\n" % (sys.executable, f, res))
+sys.exit(0 if ok else 1)
+PY
+  [ "$v" = "$L/.venv" ] && printf 'X = 1\n' > "$sp/lanedep.py"
+done
+mkdir -p "$E/tests"
+printf 'import lanedep\ndef test_dep():\n    assert lanedep.X == 1\n' > "$E/tests/test_dep.py"
+export PROBE_FAKE_PYTEST_RECORD="$FAKE_REC"
+fire_at "$P" s35 "$L" "$E/tests/test_dep.py"
+unset PROBE_FAKE_PYTEST_RECORD
+assert_out_lacks '"decision":"block"' "[35] the executor's test importing a lane-only dependency is not blocked"
+_runs=$(grep -c . "$FAKE_REC"); _lane_pass=$(grep -c "^$L/.venv/bin/python[0-9.]*|test_dep.py|pass\$" "$FAKE_REC")
+assert_eq "$([ "$_runs" -ge 1 ] && [ "$_lane_pass" = "$_runs" ] && echo yes)" "yes" "[35] the test ran (selection and sweep), every run under the lane's real venv, and passed (record: $(tr '\n' ' ' < "$FAKE_REC"))"
+assert_eq "$(grep -c '|fail ' "$FAKE_REC")" "0" "[35] no run of the test failed (no primary-venv ImportError)"
 
 # ----------------------------------------------------------------------------
 echo
