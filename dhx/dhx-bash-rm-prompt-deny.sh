@@ -16,6 +16,10 @@
 #   - CC offered no suggestions (safety-check asks carry `suggestions:[]`);
 #   - the command contains an rm/rmdir word, quoted text included (CC's check
 #     re-parses quoted strings and -c scripts).
+# Not every rm refusal reaches it: CC 2.1.318's code-mode refusal ("This command
+# was not run. … write the full path …", Eval tool only) is a tool-result deny with
+# no ask, so no PermissionRequest fires (HP-069). The card's variable-target line
+# gives the same advice for a variable that has a value (2026-11-03).
 # Residual (accepted at the 2026-10-08 steer point): another bypass-immune
 # check asking on a command that also contains `rm` — e.g. outside-read
 # blocking, unset on this machine — gets this card; the card says so.
@@ -41,7 +45,7 @@ jq -e '
 ' <<<"$INPUT" >/dev/null 2>&1 || exit 0
 
 MSG='Denied at once by dhx-bash-rm-prompt-deny: Claude Code stopped this command for human approval (a check bypass mode cannot skip), and this hook answers that prompt now instead of letting it wait out its 120 s timeout. The usual cause is Claude Code'"'"'s rm safety check, which refuses an rm/rmdir whose target it cannot prove safe. Do not route the removal through another tool or shell to get past it. Rewrite instead:
-- ordinary variable target: write it "${VAR:?}" (refuses an empty value);
+- ordinary variable target: write it "${VAR:?}" (refuses an empty value); if the variable has a value (exported, or set in the command) or Claude Code says to write the full path, write the full literal path instead;
 - derived target (from $(...), cat, a file, string surgery): print the path in one call, then rm the literal path in the next;
 - the rm only clears stale content: truncate with : > file instead;
 - rm text inside bash -c, sh -c, eval or a quoted argument (even as test data): put that code in a script file and run the file;

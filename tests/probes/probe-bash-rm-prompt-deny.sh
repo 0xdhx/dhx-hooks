@@ -77,7 +77,7 @@ ok "deny    canary: derived non-recursive rm (CC refuses it as derived_var)"
 
 # --- the card carries the rewrites the operator ruled in ---
 MSG=$(jq -r '.hookSpecificOutput.decision.message' <<<"$OUT")
-for needle in '"${VAR:?}"' 'print the path in one call' ': > file' 'script file' "operator's approval" 'Do not route the removal'; do
+for needle in '"${VAR:?}"' 'write the full literal path instead' 'print the path in one call' ': > file' 'script file' "operator's approval" 'Do not route the removal'; do
   if [[ "$MSG" == *"$needle"* ]]; then ok "card    names: $needle"; else bad "card    missing: $needle"; fi
 done
 
