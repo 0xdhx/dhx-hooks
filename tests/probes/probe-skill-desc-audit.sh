@@ -193,7 +193,9 @@ check "re-review notice is one-time (same digest → silent)" EMPTY "$OUT"
 [ "$(cat "$T/exempt.json")" = "$REG_BEFORE" ] && ok "registry never written by auditor" || bad "registry mutated"
 
 # ── 16. chain script: suppression env + missing-worker no-op ───────────────────────
-OUT=$(echo '{"session_id":"probe","source":"startup"}' | DHX_SKIP_SKILL_DESC_AUDIT=1 bash "$CHAIN"); RC=$?
+# A here-string, not a pipe: the suppression branch exits before it drains stdin, so under pipefail a pipe's
+# writer can lose the race and fail the line with SIGPIPE (three worker reds, 2026-11-04 and 11-05).
+OUT=$(DHX_SKIP_SKILL_DESC_AUDIT=1 bash "$CHAIN" <<<'{"session_id":"probe","source":"startup"}'); RC=$?
 [ "$RC" -eq 0 ] && check "chain script suppression env → silent rc 0" EMPTY "$OUT" || bad "suppression rc=$RC"
 OUT=$(echo '{}' | DHX_SKILL_DESC_WORKER="$T/no-such-worker.cjs" bash "$CHAIN"); RC=$?
 [ "$RC" -eq 0 ] && check "chain script missing worker → silent no-op" EMPTY "$OUT" || bad "missing-worker rc=$RC"
