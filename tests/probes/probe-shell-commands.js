@@ -1923,5 +1923,43 @@ console.log('--- brace expansion (brief 3, 2026-11-04) ---');
   }
 }
 
+// ── DIRECTORY JOINS, SOURCED STDIN, CDPATH (brief 5, 2026-11-05) ─────────────────────────────────────
+// Operator rulings F1 (bounded join records) and F2 (every reading kind, all three checkers), 2026-11-05.
+// Evidence: reports/2026-11-04-presteer-alternative-readings-directory-state-evidence/. DJ1–DJ5, DJ7–DJ10 and
+// DJ12 FAIL on the pre-change lib (no `joins` / `cdpath`, no sourced-stdin walk); DJ6 and DJ11 pass on both.
+{
+  const SO = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true };
+  const jj = (c, o) => JSON.stringify((sc.extractCommands(c, o).joins || []).map((j) => [j.scope, j.from]));
+  let r = sc.extractCommands(`S='cd /P; :'; cd /tmp; eval "$S"; git add -A`, SO);
+  const add = r.commands.findIndex((c) => c.words.join(' ') === 'git add -A');
+  ok('DJ1 FIX a head reading that cds is joined back into the eval\'s scope before the next command (--scoped)',
+    (r.joins || []).length === 1 && r.joins[0].scope === '0' && r.joins[0].from.length === 2 && r.joins[0].at <= add, JSON.stringify(r.joins));
+  ok('DJ2 FIX … and in the library default', jj(`S='cd /P; :'; cd /tmp; eval "$S"; git add -A`) === '[["0",["0.1","0.2"]]]', jj(`S='cd /P; :'; cd /tmp; eval "$S"; git add -A`));
+  ok('DJ3 FIX a pasted reading that cds is joined (both option sets)',
+    jj(`X='a; cd /P'; eval "echo $X"; git add -A`) === '[["0",["0.2"]]]' && jj(`X='a; cd /P'; eval "echo $X"; git add -A`, SO) === '[["0",["0.2"]]]', jj(`X='a; cd /P'; eval "echo $X"; git add -A`));
+  ok('DJ4 FIX a multi-valued head\'s cd reading is joined (--scoped)', jj('G=echo; G=cd; $G /P; git add -A', SO) === '[["0",["0.2"]]]', jj('G=echo; G=cd; $G /P; git add -A', SO));
+  ok('DJ5 FIX a reading whose only cd is a nested join counts as moved (two joins, inner first)',
+    jj(`X='a; cd /P'; S='eval "echo $X"; :'; eval "$S"; git add -A`, SO) === '[["0.2",["0.2.4"]],["0",["0.2"]]]', jj(`X='a; cd /P'; S='eval "echo $X"; :'; eval "$S"; git add -A`, SO));
+  ok('DJ6 PIN no joins in a string naming core.hooksPath (the guard\'s first-match link table)',
+    jj(`X='a; cd /B'; eval "echo $X"; git -c core.hooksPath=/dev/null status`) === '[]', jj(`X='a; cd /B'; eval "echo $X"; git -c core.hooksPath=/dev/null status`));
+  ok('DJ7 FIX a backgrounded eval\'s join moves with it, both ends renamed',
+    jj(`S='cd /P; :'; eval "$S" & wait; git add -A`, SO) === '[["0.3",["0.3.1","0.3.2"]]]', jj(`S='cd /P; :'; eval "$S" & wait; git add -A`, SO));
+  const scoped = (c) => { const x = sc.extractCommands(c, SO); return sc.encodeScoped(x.commands, x.overflow, x.budget, x.joins, x.cdpath); };
+  ok('DJ8 FIX the --scoped stream carries the join as a record of no words, `<P><<C…>`', scoped(`S='cd /P; :'; eval "$S"; git add -A`).includes('0\0' + '0<0.1,0.2\0'), JSON.stringify(scoped(`S='cd /P; :'; eval "$S"; git add -A`)));
+  const sw = (c) => sc.extractCommands(c).commands.map((x) => `${x.scope}:${x.words.join(' ')}`);
+  // The script is a reading in its own scope, joined back (bash may not run its cd: `return`, a non-last stdin).
+  const srcd = (c) => { const x = sc.extractCommands(c); const cd = x.commands.find((y) => y.words.join(' ') === 'cd /P');
+    return Boolean(cd) && (x.joins || []).some((j) => j.scope === '0' && j.from.includes(cd.scope)); };
+  ok('DJ9 FIX `source /dev/stdin <<<…` walks its script as a reading joined into this shell', srcd(`source /dev/stdin <<<'cd /P'; git add -A`), JSON.stringify(sw(`source /dev/stdin <<<'cd /P'; git add -A`)));
+  ok('DJ10 FIX … and `. -- /dev/fd/0`, a heredoc, and `source <(echo …)`',
+    srcd(`. -- /dev/fd/0 <<<'cd /P'`) && srcd('source /dev/stdin <<EOF\ncd /P\nEOF') && srcd(`source <(echo 'cd /P')`),
+    JSON.stringify([sw(`. -- /dev/fd/0 <<<'cd /P'`), sw(`source <(echo 'cd /P')`)]));
+  ok('DJ11 PIN a piped source stays in its pipeline stage (bash runs it in a subshell)', !sw(`echo 'cd /P' | source /dev/stdin; git add -A`).includes('0:cd /P'), JSON.stringify(sw(`echo 'cd /P' | source /dev/stdin`)));
+  const cp = (c) => JSON.stringify(sc.extractCommands(c, SO).cdpath);
+  ok('DJ12 FIX CDPATH entries come from the table, shell-quoted (`/a\\ b`), split on `:`, unknown as null',
+    cp('CDPATH=/a\\ b; cd x') === '["/a b"]' && cp('export CDPATH="/r:/s"; cd x') === '["/r","/s"]' && cp('CDPATH=$Q/x; cd y') === '[null]' && cp('read CDPATH; cd y') === '[null]' && cp('cd y') === 'null',
+    [cp('CDPATH=/a\\ b; cd x'), cp('export CDPATH="/r:/s"; cd x'), cp('CDPATH=$Q/x; cd y'), cp('read CDPATH; cd y'), cp('cd y')].join(' '));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

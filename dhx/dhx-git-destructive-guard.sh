@@ -291,6 +291,26 @@
 # `$(echo git) checkout -b x` in a primary (unknown dir, ruled F4); a renamed or symlinked git
 # (`g reset --hard`); on the legacy splitter, a quoted path holding a space.
 #
+# DIRECTORY JOINS (brief 5, operator rulings F1 / F2, 2026-11-05). The extractor's `--scoped`
+# stream carries `0\0<P><<C1>,<C2>…\0` after an isolated reading (a `$G` head's readings, a
+# multi-valued head's value readings, a pasted reading of an eval / sourced body) changed
+# directory in its own scope C: scope P may also be in C's end state. P's candidate list becomes
+# the union of its own and each C's (de-duplicated), and its previous directory the union of its
+# own (or, without one, its current list: `cd -` then stays) and each C's — the in-place state
+# always stays, so `S='cd <primary>; :'; cd /tmp; eval "$S"; git add -A` is judged in the primary
+# as well as where the word-split reading left it. Past JOIN_CAP (64) distinct candidates the scope
+# keeps its own list and is marked: any git command in it (or a scope under it) is refused, fail
+# closed (the reason says to split the cd and the git command). The extractor emits no join in a
+# string naming core.hooksPath (MISSING DIRECTORY's first-match table, as brief 4's readings).
+# CDPATH (brief 5): a leading `^cdpath` record lists the entries the string gives CDPATH (the
+# extractor's table, shell-quoted; `\x1f` = known only at run time); with the hook environment's
+# own CDPATH, a relative cd target not starting `./` / `../` gains one candidate per entry beside
+# the plain one (an unknown entry adds UNKNOWN_DIR, which the primary-gated arms do not judge), folded
+# lexically unless the cd says `-P` (stated over-refusal: a shell-wide `set -P` is not read). None in a
+# string naming core.hooksPath. Every cd's own list is de-duplicated on a key folding `/./`, `//`, a
+# root-level `..` and a searchable non-symlink directory's `..`, and bounded by JOIN_CAP (stated
+# over-refusal: a symlink's `..` through enough readings fills it).
+#
 # CD TARGET COMPLETED AT RUN TIME (2026-10-10, operator ruling R1(i), "Resolve, else
 # unjudged"). A cd / pushd target that is ONE command substitution whose body is exactly
 # `git [globals] rev-parse <--show-toplevel | --git-dir | --git-common-dir |
@@ -475,6 +495,7 @@
 # never `cmd | grep -q`.
 : <<'PRESTEER_EVIDENCE'
 presteer-evidence: reports/2026-11-02-presteer-push-arm-literal-ifs-evidence/presteer-release-1.json
+presteer-evidence: reports/2026-11-04-presteer-alternative-readings-directory-state-evidence/presteer-release-1.json
 PRESTEER_EVIDENCE
 
 # The whole-guard deadline counts from here (WHOLE-GUARD DEADLINE below).
@@ -2901,6 +2922,124 @@ prev_cwds_var() {
     s="${s%.*}"
   done
 }
+# DIRECTORY JOINS (brief 5): `0\0<P><<C1>,<C2>…\0` — the commands after this record may also run in the
+# state each named reading scope C ended in. P's candidate list (and its previous directory) becomes the
+# union of its own and each C's, de-duplicated; the in-place state is always kept. Past JOIN_CAP distinct
+# candidates the scope is marked JOIN_OVER (its own list kept), and a git command run there is refused. A cd's
+# own list is de-duplicated and bounded the same way (_cd_dedupe).
+JOIN_CAP=64
+# CDPATH entries a relative cd may land under: the hook environment's, then the string's own (the
+# `^cdpath` record); "\x1f" = an entry known only at run time.
+CDPATH_ENTRIES=()
+[[ -n "${CDPATH:-}" ]] && IFS=: read -ra CDPATH_ENTRIES <<<"$CDPATH"
+declare -A JOIN_OVER=()
+# _dotdot_key <path>: fold each `x/..` whose `x` is a real, searchable directory and no symlink (test builtins, no
+# fork): there `cd -L` and `cd -P` land alike and both spellings work, so `sub/..` through seven readings is one
+# directory (codex review 5); a symlink's, a missing or an unsearchable directory's `..` stays (that spelling may
+# not work where the other does: codex reviews 6 and 7). Stated over-refusal: a symlink's `..` through enough
+# readings fills the cap. Sets DOTDOT_KEY.
+_dotdot_key() {
+  local rest="$1/" p at="" 
+  local -a out=()
+  while [[ -n "$rest" ]]; do
+    p="${rest%%/*}"; rest="${rest#*/}"
+    # `/..` is `/` under -L and -P alike (codex review 8: 128 spellings of `/` filled the cap).
+    if [[ "$p" == .. && -z "$at" && "$1" == /* ]]; then continue; fi
+    if [[ "$p" == .. && ${#out[@]} -gt 0 && "${out[-1]}" != .. && -d "$at" && -x "$at" && ! -L "$at" ]]; then
+      unset 'out[${#out[@]}-1]'
+      at=""; for q in "${out[@]}"; do [[ -n "$q" ]] && at+="/$q"; done
+      continue
+    fi
+    out+=("$p")
+    [[ -n "$p" ]] && at+="/$p"
+  done
+  DOTDOT_KEY=""
+  for p in "${out[@]}"; do [[ -n "$p" ]] && DOTDOT_KEY+="/$p"; done
+  [[ "$1" == /* ]] || DOTDOT_KEY="${DOTDOT_KEY#/}"
+  [[ -n "$DOTDOT_KEY" ]] || DOTDOT_KEY=/
+}
+_rs_union() {  # _rs_union <var> <list>… — append each RS-ended entry not already present; sets RS_COUNT
+  local -n _acc="$1"; shift
+  local l e _k
+  for l in "$@"; do
+    while [[ -n "$l" ]]; do
+      e="${l%%"$RS"*}"; [[ "$l" == *"$RS"* ]] && l="${l#*"$RS"}" || l=""
+      # The key folds `/./` and `//` (the same directory under -L and -P alike); `..` stays (a symlink
+      # makes `x/..` differ between them). `cd .` through eight readings spelled one directory eight ways.
+      _k="$e"
+      if [[ "$_k" != "$UNKNOWN_DIR"* ]]; then
+        while [[ "$_k" == *//* ]]; do _k="${_k//\/\//\/}"; done
+        while [[ "$_k" == */./* ]]; do _k="${_k//\/.\//\/}"; done
+        [[ "$_k" == */. ]] && _k="${_k%/.}"
+        [[ "$_k" == */ && "$_k" != / ]] && _k="${_k%/}"
+        [[ "$_k" == */..* ]] && _dotdot_key "$_k" && _k="$DOTDOT_KEY"
+      fi
+      [[ -n "${_RS_SEEN[k$_k]+x}" ]] && continue
+      _RS_SEEN[k$_k]=1; _acc+="$e$RS"; RS_COUNT=$((RS_COUNT + 1))
+    done
+  done
+}
+_join_scopes() {
+  local tgt="$1" f acc="" pacc="" own prev_any=0 own_prev=0
+  local -a froms
+  IFS=, read -ra froms <<<"$2"
+  local -A _RS_SEEN=()
+  RS_COUNT=0
+  scope_cwds_var "$tgt"; own="$SCOPE_OUT"
+  local -a lists=("$own")
+  for f in "${froms[@]}"; do scope_cwds_var "$f"; lists+=("$SCOPE_OUT"); done
+  _rs_union acc "${lists[@]}"
+  if (( RS_COUNT > JOIN_CAP )); then JOIN_OVER[$tgt]=1; return; fi
+  SCOPE_CWDS[$tgt]="$acc"
+  _RS_SEEN=(); RS_COUNT=0
+  local -a plists=()
+  if prev_cwds_var "$tgt"; then plists+=("$PREV_OUT"); own_prev=1; fi
+  for f in "${froms[@]}"; do
+    if [[ -n "${PREV_CWDS[$f]+x}" ]]; then plists+=("${PREV_CWDS[$f]}"); prev_any=1; fi
+  done
+  # A scope with no previous directory stays where it is on `cd -`: keep that answer beside the readings'.
+  (( prev_any == 1 && own_prev == 0 )) && plists+=("$own")
+  (( prev_any == 1 || own_prev == 1 )) || return
+  _rs_union pacc "${plists[@]}"
+  if (( RS_COUNT > JOIN_CAP )); then JOIN_OVER[$tgt]=1; return; fi
+  PREV_CWDS[$tgt]="$pacc"
+}
+_lexnorm() {  # _lexnorm <absolute path> — `.` and `..` folded lexically into LEXNORM (bash's logical cd)
+  local rest="$1/" p
+  local -a out=()
+  while [[ -n "$rest" ]]; do
+    p="${rest%%/*}"; rest="${rest#*/}"
+    case "$p" in
+      ''|.) ;;
+      ..) if [[ ${#out[@]} -gt 0 ]]; then unset 'out[${#out[@]}-1]'; fi ;;
+      *) out+=("$p") ;;
+    esac
+  done
+  LEXNORM=""
+  for p in "${out[@]}"; do LEXNORM+="/$p"; done
+  [[ -n "$LEXNORM" ]] || LEXNORM=/
+}
+_cd_dedupe() {  # _cd_dedupe <scope> <list> — store the list de-duplicated; past JOIN_CAP keep its first JOIN_CAP and mark the scope
+  local -A _RS_SEEN=()
+  local acc=""
+  RS_COUNT=0
+  _rs_union acc "$2"
+  if (( RS_COUNT > JOIN_CAP )); then
+    JOIN_OVER[$1]=1
+    local e rest="$acc" k=0
+    acc=""
+    while [[ -n "$rest" && $k -lt $JOIN_CAP ]]; do e="${rest%%"$RS"*}"; rest="${rest#*"$RS"}"; acc+="$e$RS"; k=$((k + 1)); done
+  fi
+  SCOPE_CWDS[$1]="$acc"
+}
+_join_over() {  # 0 when <scope> or an ancestor passed JOIN_CAP
+  local s="$1"
+  while :; do
+    [[ -n "${JOIN_OVER[$s]+x}" ]] && return 0
+    [[ "$s" == *.* ]] || return 1
+    s="${s%.*}"
+  done
+}
 scope_cwds() {
   local s="$1"
   while :; do
@@ -2942,6 +3081,15 @@ if [[ $EXTRACTED -eq 1 ]]; then
     fi
     f0=$((idx + 2))
     idx=$((idx + n + 2))
+    # CDPATH (brief 5): the extractor's `^cdpath` record lists every entry the string gives CDPATH.
+    if [[ "$sc" == '^cdpath' ]]; then
+      for ((k = 0; k < n; k++)); do CDPATH_ENTRIES+=("${FIELDS[$((f0 + k))]}"); done
+      continue
+    fi
+    if [[ $n -eq 0 && "$sc" == *'<'* ]]; then
+      [[ $CMD_HP_ANY -eq 1 ]] || _join_scopes "${sc%%<*}" "${sc#*<}"
+      continue
+    fi
     [[ $n -gt 0 ]] || continue
     # Only a cd-family record, a record whose first non-empty word names git, or one whose word 0 is
     # completed at run time can change state or be judged (inspect_segment returns at once for any
@@ -2972,7 +3120,11 @@ if [[ $EXTRACTED -eq 1 ]]; then
       # `pushd` go back to the scope's previous directory (OLDPWD, tracked from the
       # last cd in this scope; unknown before it, so the scope stays where it is).
       ci=1
-      while [[ $ci -lt $n && "${seg[$ci]}" =~ ^-[LPe@]+$ ]]; do ci=$((ci + 1)); done
+      cdP=0
+      while [[ $ci -lt $n && "${seg[$ci]}" =~ ^-[LPe@]+$ ]]; do
+        o="${seg[$ci]//[e@-]/}"; [[ -n "$o" ]] && { [[ "${o: -1}" == P ]] && cdP=1 || cdP=0; }
+        ci=$((ci + 1))
+      done
       [[ "${seg[$ci]:-}" == "--" ]] && ci=$((ci + 1))
       target="${seg[$ci]:-}"
       # A target word completed at run time (CD TARGET COMPLETED AT RUN TIME): with a
@@ -2992,7 +3144,8 @@ if [[ $EXTRACTED -eq 1 ]]; then
         if [[ "$target" == "-" ]]; then
           if [[ $alt -eq 0 ]]; then
             cur="$(scope_cwds "$sc")"
-            prev_cwds_var "$sc" && SCOPE_CWDS[$sc]="$PREV_OUT" || SCOPE_CWDS[$sc]="$cur"
+            # Through _cd_dedupe: a joined previous directory may hold many candidates (codex review 4).
+            if prev_cwds_var "$sc"; then _cd_dedupe "$sc" "$PREV_OUT"; else SCOPE_CWDS[$sc]="$cur"; fi
             PREV_CWDS[$sc]="$cur"
           fi
           continue
@@ -3037,11 +3190,36 @@ if [[ $EXTRACTED -eq 1 ]]; then
           /*) out+="$target$RS" ;;
           *)
             # A relative cd from an unknown directory stays unknown.
-            if [[ "$b" == "$UNKNOWN_DIR" ]]; then out+="$UNKNOWN_DIR$RS"; else out+="${b:-$HOOK_CWD}/$target$RS"; fi ;;
+            if [[ "$b" == "$UNKNOWN_DIR" ]]; then out+="$UNKNOWN_DIR$RS"; else out+="${b:-$HOOK_CWD}/$target$RS"; fi
+            # CDPATH: a target not starting `./` / `../` may land under any entry; the plain one stays
+            # a candidate (bash falls back to it), so this only adds.
+            # Not in a string naming core.hooksPath (MISSING DIRECTORY's first-match table, as for joins).
+            if [[ $CMD_HP_ANY -eq 0 && ${#CDPATH_ENTRIES[@]} -gt 0 && "$target" != . && "$target" != .. && "$target" != ./* && "$target" != ../* ]]; then
+              for ce in "${CDPATH_ENTRIES[@]}"; do
+                if [[ "$ce" == $'\x1f' ]]; then out+="$UNKNOWN_DIR$RS"; continue; fi
+                [[ -z "$ce" || "$ce" == . ]] && continue
+                ce="$(_expand_home "$ce")"
+                # Normalised lexically, as `cd -L` sets PWD: a relative entry (`CDPATH=..`) otherwise
+                # spells one directory a new way per cd and fills the cap (codex review 2 of C2).
+                # `cd -P` resolves links physically: no lexical fold there (codex review 6).
+                if [[ "$ce" == /* ]]; then LEXNORM="${ce%/}/$target"
+                elif [[ "$b" == "$UNKNOWN_DIR" ]]; then out+="$UNKNOWN_DIR$RS"; continue
+                else LEXNORM="${b:-$HOOK_CWD}/${ce%/}/$target"; fi
+                [[ $cdP -eq 1 ]] || _lexnorm "$LEXNORM"
+                out+="$LEXNORM$RS"
+              done
+            fi ;;
         esac
       done
-      SCOPE_CWDS[$sc]="$out"
+      # De-duplicated, and bounded as a join is (JOIN_CAP): a CDPATH entry or alternative forms per
+      # candidate multiply the list (`CDPATH=/; cd tmp; cd tmp; …` doubled it per cd).
+      _cd_dedupe "$sc" "$out"
       continue
+    fi
+    if [[ ${#JOIN_OVER[@]} -gt 0 ]] && _join_over "$sc"; then
+      SEGMENT="${seg[*]}" HEAD_KIND="" HEAD_WORD=""
+      BLOCK_REASON="a git command after shell code whose possible directories are too many to judge one by one — run the cd and the git command as separate calls"
+      _emit_block
     fi
     # Split on RS by parameter expansion: no command substitution or here-string per record (brief 1
     # pass 36: ~0.85 ms a record, so thousands of run-time-headed records crossed the hook timeout).

@@ -9,7 +9,7 @@
 //     resolved `$NAME` head as not-fully-known. A NEW unwrap that appends arguments or turns one
 //     written command into several non-`alt` commands must be added to that hook's verdict too.
 //
-// extractCommands(str, opts?) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, unknown?, revParse?, out?, dups? }], opaque, markers, redirects }
+// extractCommands(str, opts?) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, unknown?, revParse?, out?, dups? }], joins, cdpath, opaque, markers, redirects }
 // `subst`: the indices of the words that held a `$( )`, backtick or `<( )` substitution in an
 // unquoted or double-quoted part (a single-quoted part never holds one; the word's first quote
 // style is irrelevant, so `'--'$(printf force)` is marked); the word's text keeps only the
@@ -101,7 +101,8 @@
 //
 // Unwrapped: eval operands; bash/sh/zsh/dash/ksh/su `-c` scripts; env -S, flock -c, script -c
 // values; watch's command; a shell's stdin script (heredoc, here-string, piped echo/printf, a
-// `<(echo …)` file); wsl / wsl.exe (`-e` words, else a shell body; via `wsl` or `wsl -d NAME`)
+// `<(echo …)` file), and the same script `source` / `.` reads through /dev/stdin, /dev/fd/0 or
+// /proc/self/fd/0, or a `source <(…)` file, walked in THIS shell (SOURCED STDIN, below); wsl / wsl.exe (`-e` words, else a shell body; via `wsl` or `wsl -d NAME`)
 // and a root shell with no command, which reads that stdin script (sudo -i / -s, doas -s, bare
 // pkexec, bare wsl; via `<head> (stdin shell)`); xargs's sub-command; find -exec/-execdir/-ok/-okdir; every `$( )`,
 // backtick and `<( )` substitution, including those in redirect targets and unquoted heredocs.
@@ -251,9 +252,50 @@
 // values), each is walked in its own scope; when none changes directory they move back in place.
 // When one does, they stay isolated and the reading every consumer saw before runs in place —
 // the joined re-walk here, fillHead's own fill under judgeHead — so each consumer's directory
-// model is what it was and the readings only add commands. Residuals (briefs): an escaped `\$S`
-// beside an expanding `$X` in one operand takes both readings (a false refusal is possible); a
-// value that cds INTO a directory is judged where it was before.
+// model is what it was and the readings only add commands; the directories the readings end in reach
+// the commands after them through DIRECTORY JOINS (below). Residual (brief): an escaped `\$S` beside
+// an expanding `$X` in one operand takes both readings (a false refusal is possible).
+//
+// DIRECTORY JOINS (brief 5, operator rulings F1 / F2, 2026-11-05). Every reading walked in an isolated
+// scope that changed directory there — a head's readings (alternatives), a multi-valued head's value
+// readings (fillHead, judgeHead), a pasted reading of a body this shell runs (ARGUMENT SPLICES: eval,
+// trap, a sourced script) — leaves, after the in-place reading, a JOIN: "the commands after this point
+// may also run in the state scope C ended in". A reading changed directory when a cd / pushd / popd or a
+// nested join sits at its own scope level. Nothing is synthesised: each consumer unions C's end state
+// (its own candidate directories and previous directory, by its own cd model) into the scope's, so the
+// in-place state always stays and nothing the consumer judged before is lost. Joins ride the walk as
+// records of no words (every rollback drops them with the records around them; a background list
+// renames both ends) and leave extractCommands as `joins: [{ at, scope, from }]` (`at` counts the
+// commands before it); `--scoped` carries each as a record of no words whose scope field reads
+// `<P><<C1>,<C2>…`, `--json` as `joins`. None in a string naming core.hooksPath: the git guard's first-match
+// link table (MISSING DIRECTORY) is order-dependent, and a joined candidate's `ln` would shadow a later
+// real one (brief 4's gate, same table). Consumers cap a scope at 64 candidate directories and fail
+// closed past it (the git guard and the scope guard refuse a judged command there; the deny check adds
+// an unknown directory). Consumers: the git guard, deny-rules.js commandCwds, the scope guard's Inner;
+// not dhx/lib/worktree-write-targets.js (its own sequence; brief
+// 2026-11-05-worktree-write-guard-rebuilds-the-command-list-and-drops-directory-joins).
+//
+// SOURCED STDIN (brief 5). `source` / `.` of /dev/stdin, /dev/fd/0 or /proc/self/fd/0 (after `--`) runs
+// the script on its stdin in this shell — a here-string, heredoc, `< <(…)` file or piped echo / printf, as
+// a shell's stdin script is found — and `source <(…)` the substitution's reconstructed output; both are
+// walked as an eval body is, but as a reading in a scope of its own, JOINED back (DIRECTORY JOINS), so the
+// directory before it stays: a sourced script may `return` before its cd, and of several stdin
+// redirections bash reads the last (each is walked: a stated over-refusal). A piped source is a pipeline
+// stage, its own scope, as in bash. Its variable state is put back after it (the readings journal): the
+// script's assignments are not modelled, as before it was walked at all. Words after the file leave the
+// positionals unknown inside it (the outer shell expands its text with the caller's; the script reads
+// the words). Not walked in a string naming core.hooksPath (brief 4's gate: a sourced `ln` would take the git
+// guard's first-match link table). Stated over-refusals: a here-string or heredoc on another fd (`3<<<…`) is
+// walked as the script too, and the script is walked past a `return`. Residual
+// (stated, HEAD-equal for `bash <(…)`): a producer of several commands (`<(printf a; printf b)`) gives
+// its first only.
+//
+// CDPATH (brief 5). extractCommands returns `cdpath`: every value this string gives CDPATH, split on
+// `:`, as the table holds it (shell-quoted: `CDPATH=/a\ b` is one entry); null for an entry known only
+// at run time (an expansion, a substitution, a write the table does not model); `cdpath` itself is null
+// when the string never sets CDPATH. Flow-blind. Only `--scoped` carries it (a leading record whose scope
+// field is `^cdpath`, its words the entries, `\x1f` for unknown): the git guard adds a candidate per entry
+// to a relative cd (the deny check reads CDPATH from the raw text itself).
 //
 // ARGUMENT SPLICES (brief 2, operator rulings 2026-10-14). The outer shell pastes EVERY reference's
 // value into a body's text before the inner shell parses it, not only a head's: `X='a; git reset
@@ -287,8 +329,7 @@
 // Once a budget is spent a later body overflows only if a known value would have triggered
 // (pasteTriggers). Residuals (stated): a live and an escaped reference in one body paste both (F3, until
 // per-reference provenance); an unknown value (environment, runtime write such as `printf -v`) stays as
-// written (F4); a value not exported is still pasted into a child shell's heredoc; a cd an eval'd value
-// brings is not followed (F1, each consumer's directory model kept); an overflow whose raw text holds
+// written (F4); a value not exported is still pasted into a child shell's heredoc; an overflow whose raw text holds
 // neither `git` nor a gated subcommand never reaches the git guard (the deny check refuses it);
 // `"${arr[@]}"` of a written array refuses; a `;`-bearing value pasted into a `for` word list is listed
 // though bash rejects the text. Walk order stands in for execution order — function bodies, untaken
@@ -365,6 +406,8 @@ const MAX_DEPTH = 8;
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 const PATH_ASSIGNMENT_RE = /^PATH\+?=/;
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'su', 'ash', 'mksh', 'hush']);
+// The files `source` reads its own stdin through (SOURCED STDIN).
+const STDIN_FILES = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
 // `-c`, or a short-flag cluster holding c (`-lc`, `-ec`, `-ce`, `-euc`).
 const DASH_C_RE = /^-[A-Za-z]*c[A-Za-z]*$/;
 const SHELL_VALUE_FLAGS = new Set(['-o', '-O', '+o', '+O', '--rcfile', '--init-file']);
@@ -2123,6 +2166,17 @@ class Extractor {
   // `$G`; a single-quoted `'$G'` (neither flag) is a command literally named `$G` and is never
   // filled.
   fillHead(w, ctx, via, depth, inBody, prefix = []) {
+    const saved = this.headJoin;
+    this.headJoin = null;
+    let r;
+    try { r = this.fillHeadOnce(w, ctx, via, depth, inBody, prefix); } catch (e) { this.headJoin = saved; throw e; }
+    const j = this.headJoin;
+    this.headJoin = saved;
+    this.emitJoin(j);
+    return r;
+  }
+
+  fillHeadOnce(w, ctx, via, depth, inBody, prefix = []) {
     const x = w[0];
     if (!(x.expBare || x.expDouble) || (x.expBare && x.expDouble) || heldSubstitution(x)) return false;
     // `$NAME`, `${NAME}`, or either with a literal suffix (`$T/x.sh`) holding no whitespace.
@@ -2266,6 +2320,7 @@ class Extractor {
       let moved;
       try { moved = this.alternatives(vals.flatMap((v) => this.readings(x, v.text + m[3], v.lit)), w.slice(1), ctx, via.concat(`$${name}`), depth, inBody); } finally { this.resolving.pop(); this.varsRestore(mark); }
       if (!moved) return true;
+      this.headJoin = (this.headJoin || []).concat(moved);
       // A reading changed directory: the token fill below (or its decline) is the in-place reading
       // the guard saw before this change.
     }
@@ -2331,11 +2386,14 @@ class Extractor {
         if (alts.length) {
           const scalars = [this.hintCtx, this.hintChain, this.hintClean, this.hintCompound, this.hintList, this.poisonAll, this.sourced];
           const j = { vars: new Map(), defaults: new Map(), hints: new Map(), flows: new Map(), poison: [] };
+          const outerJ = this.rjournal;
           this.rjournal = j;
           this.mvReading++;
-          try { this.alternatives(alts, [], ctx, via.concat(`$${name}`), depth, inBody); } finally {
+          try { const mv = this.alternatives(alts, [], ctx, via.concat(`$${name}`), depth, inBody); if (mv) this.headJoin = (this.headJoin || []).concat(mv); } finally {
             this.mvReading--;
-            this.rjournal = null;
+            // The enclosing journal comes back (a sourced script's, SOURCED STDIN): nulling it let a later
+            // assignment there escape its rollback (codex review 3 of C3).
+            this.rjournal = outerJ;
             this.rjournalRestore(j);
             [this.hintCtx, this.hintChain, this.hintClean, this.hintCompound, this.hintList, this.poisonAll, this.sourced] = scalars;
           }
@@ -2412,13 +2470,15 @@ class Extractor {
       // A reading changed directory: the reading before this change runs in place (alternatives).
       // It re-walks each value with the other words joined, quoting lost — kept only here, where
       // a directory is at stake, so its directory effects reach every consumer unchanged.
-      if (this.alternatives(alts, w.slice(1), ctx, sub, depth, inBody)) {
+      const mv = this.alternatives(alts, w.slice(1), ctx, sub, depth, inBody);
+      if (mv) {
         const rest = w.slice(1).map((t) => t.text).join(' ');
         for (const v of values) {
           if (v.subs.length) continue;
           const head = v.text + m[3];
           this.walk(rest ? `${head} ${rest}` : head, sub, depth + 1, true);
         }
+        this.emitJoin(mv);
       }
     } finally { this.resolving.pop(); }
     // An unmodelled write may have replaced every value walked above: the head is also unknown.
@@ -2464,21 +2524,28 @@ class Extractor {
     };
     const parent = this.scope;
     const ranges = [];
-    let moved = false;
+    const moved = [];
     for (const a of alts) {
       const scope = this.newScope();
       const start = this.commands.length;
       this.scope = scope;
       try { one(a); } finally { this.scope = parent; }
       ranges.push([start, this.commands.length, scope]);
-      if (this.commands.slice(start).some((c) => c.scope === scope && CD_WORDS.has(c.words[0]))) moved = true;
+      if (this.commands.slice(start).some((c) => c.scope === scope && movesDir(c))) moved.push(scope);
     }
-    if (!moved) {
+    if (!moved.length) {
       for (const [start, end, scope] of ranges) {
         for (let k = start; k < end; k++) if (this.commands[k].scope === scope) this.commands[k].scope = parent;
       }
+      return false;
     }
     return moved;
+  }
+
+  // DIRECTORY JOINS: the commands after this point may also run in the state each named reading scope
+  // ended in. A record of no words carrying `join`; split out of `commands` at the end (extractOnce).
+  emitJoin(scopes) {
+    if (scopes && scopes.length && !this.hooksPathText) this.commands.push({ words: [], via: [], scope: this.scope, join: scopes.slice() });
   }
 
   // A `$NAME` head the outer shell spliced into a body as TEXT (`eval "$S"`, `bash -c "$S x"`),
@@ -2830,6 +2897,7 @@ class Extractor {
     // directory (pass 10, F5.3).
     const seenRec = new Set();
     let moved = false;
+    const joinScopes = [];
     // The whole record but its scope (each reading's own): unknown / written / unresolvedAt indices and alt
     // marks count (pass 11, F1.1: a later reading's `-$F` left as written was dropped as a repeat of an
     // earlier quoted `-$F`, and the force push it could be went unjudged).
@@ -2868,7 +2936,8 @@ class Extractor {
         return;
       }
       const added = this.commands.slice(n.c);
-      if (added.some((c) => CD_WORDS.has(c.words[0]))) moved = true;
+      if (added.some((c) => movesDir(c))) moved = true;
+      if (added.some((c) => c.scope === scope && movesDir(c))) joinScopes.push(scope);
       // Redirect records index the command list (`at`), so a reading that added any keeps its records.
       if (!moved && this.redirects.length === n.r) {
         const keep = added.filter((c) => { const k = recKey(c); if (c.alt || !seenRec.has(k)) { seenRec.add(k); return true; } return false; });
@@ -2887,6 +2956,7 @@ class Extractor {
       // copy of a plain call from a head read out of a variable (pass 19 / pass 20).
       for (let i = n.c; i < this.commands.length; i++) this.commands[i].pasted = true;
     }
+    return joinScopes;
   }
 
   // ARGUMENT SPLICES: the positional frame a body pasted here sees — the one a literal `set --` / `shift`
@@ -3102,13 +3172,14 @@ class Extractor {
     this.pasteOff = false;
     this.envRest = undefined;
     const envS = /^env -/.test(via[via.length - 1] || '');
+    let pasteJoin;
     // ARGUMENT SPLICES: text the outer shell expanded before this shell parses it — read once more with
     // the values pasted in, before the baseline walk, so it starts where the body starts.
     // A substitution that only reads files is spliced out of `text` (the file residual) and the body walked
     // around it, so it is pasted too (pass 3, F1.1); any other substitution makes the body opaque.
     if (!inner && !off && (!(subs && subs.length) || this.fileReadOnly(subs))) {
       const frame = pf !== undefined ? pf : this.frameHere();
-      this.pasteReading(text, via, depth, frame, envS ? 'envS' : 'shell', rest);
+      pasteJoin = this.pasteReading(text, via, depth, frame, envS ? 'envS' : 'shell', rest);
     }
     // env -S as GNU env reads it (pass 4): split by its grammar, the words after the string appended, and
     // the whole argv run as env's own (`-u NAME`, `NAME=V`, a nested -S) — beside the shell reading below.
@@ -3137,6 +3208,7 @@ class Extractor {
         // The spliced output is the file residual; the literal text around it still runs.
         this.markers.add('file-residual');
         this.walk(text, via, depth + 1, true, scope);
+        if (!child) this.emitJoin(pasteJoin);
         return;
       }
       if (subs && subs.length) {
@@ -3147,6 +3219,8 @@ class Extractor {
         return;
       }
       this.walk(text, via, depth + 1, true, scope);
+      // DIRECTORY JOINS: a pasted reading that changed directory, in this shell (eval, trap).
+      if (!child) this.emitJoin(pasteJoin);
     } finally {
       this.inner = saved;
       // A command env's split gives exactly as the shell reading does is one command read twice: the
@@ -3292,10 +3366,11 @@ class Extractor {
   background(l) {
     this.scopeSeq += 1;
     const child = `${l.base}.${this.scopeSeq}`;
+    const ren = (sc) => (sc === l.base ? child : sc.startsWith(`${l.base}.`) ? child + sc.slice(l.base.length) : sc);
     const move = (r) => {
       if (!r || typeof r.scope !== 'string') return;
-      if (r.scope === l.base) r.scope = child;
-      else if (r.scope.startsWith(`${l.base}.`)) r.scope = child + r.scope.slice(l.base.length);
+      r.scope = ren(r.scope);
+      if (r.join) r.join = r.join.map(ren);
     };
     for (let k = l.cmd; k < this.commands.length; k++) move(this.commands[k]);
     for (let k = l.red; k < this.redirects.length; k++) move(this.redirects[k]);
@@ -3536,6 +3611,7 @@ class Extractor {
       return;
     }
     if (SHELLS.has(head)) { this.shell(head, ops, ctx, via, depth, st.chdir); return; }
+    if (head === 'source' || head === '.') { this.sourceScript(head, ops, ctx, via, depth); return; }
     // `trap '<command>' SIG…` runs its first operand as a command string later.
     if (head === 'trap') {
       if (ops.length >= 2 && !ops[0].text.startsWith('-')) this.body(ops[0].text, ops[0].subs, via.concat('trap'), depth, false, unexpanded([ops[0]]));
@@ -3590,12 +3666,19 @@ class Extractor {
       }
       return; // script from a file: stated residual
     }
+    this.stdinScripts(head, ctx, via, depth, pre, true);
+  }
+
+  // The script a shell reads from its stdin: a `< <(…)` file, heredocs, here-strings, or the output of an
+  // echo / printf (or a heredoc'd cat) piped into it. `child` false: the script runs in THIS shell
+  // (`source /dev/stdin`, SOURCED STDIN), as an eval body does.
+  stdinScripts(head, ctx, via, depth, pre, child) {
     if (ctx.stdinProc !== undefined) {
       const src = reconstructedScript(firstSegmentWords(ctx.stdinProc));
-      if (src) this.body(pre + src.text, src.subs, via.concat(`${head} < <()`), depth, true);
+      if (src) this.body(pre + src.text, src.subs, via.concat(`${head} < <()`), depth, child);
     }
-    for (const h of ctx.heredocs) this.heredocBody(pre, h, via.concat(`${head} <<`), depth);
-    for (const hs of ctx.hereStrings) this.body(pre + hs.text, hs.subs, via.concat(`${head} <<<`), depth, true, unexpanded([hs]));
+    for (const h of ctx.heredocs) this.heredocBody(pre, h, via.concat(`${head} <<`), depth, child);
+    for (const hs of ctx.hereStrings) this.body(pre + hs.text, hs.subs, via.concat(`${head} <<<`), depth, child, unexpanded([hs]));
     // stdin piped from the preceding segment, when that segment is an echo / printf.
     let p = ctx.s - 1;
     while (p >= 0 && !ctx.segWords(p).length) p--;
@@ -3607,12 +3690,58 @@ class Extractor {
     }
     if (op !== '|' && op !== '|&') return;
     const src = reconstructedScript(ctx.segWords(p));
-    if (src) this.body(pre + src.text, src.subs, via.concat(`| ${head}`), depth, true);
+    if (src) this.body(pre + src.text, src.subs, via.concat(`| ${head}`), depth, child);
     // `cat <<EOF | sh`: a cat with no file operand passes its heredoc on.
     const pw = ctx.segWords(p).map((x) => x.text);
     if (!src && pw.length && baseName(pw[0]) === 'cat' && pw.slice(1).every((x) => x === '-' || x.startsWith('-')) && ctx.heredocsOf) {
-      for (const h of ctx.heredocsOf(p)) this.heredocBody(pre, h, via.concat(`cat << | ${head}`), depth);
+      for (const h of ctx.heredocsOf(p)) this.heredocBody(pre, h, via.concat(`cat << | ${head}`), depth, child);
     }
+  }
+
+  // SOURCED STDIN (brief 5): `source` / `.` of /dev/stdin, /dev/fd/0 or /proc/self/fd/0 (after `--`) runs the
+  // script on its stdin in this shell, and `source <(…)` the substitution's reconstructed output, both walked
+  // as an eval body is (same scope: a cd there moves this shell; a pipeline stage is its own scope already).
+  sourceScript(head, ops, ctx, via, depth) {
+    let k = 0;
+    if (ops[k] && ops[k].text === '--') k++;
+    const f = ops[k];
+    if (!f) return;
+    const proc = f.procsub !== undefined;
+    if (!proc && ((f.subs || []).length || !STDIN_FILES.has(f.text))) return;
+    // Not in a string naming core.hooksPath: the git guard's MISSING DIRECTORY rule takes the first link that
+    // lands at a path, and a sourced script's `ln` would shadow a later real one (codex review 5; brief 4's gate).
+    if (this.hooksPathText) return;
+    const parent = this.scope;
+    const scope = this.newScope();
+    const start = this.commands.length;
+    // Its variable state is put back too (the readings journal, as a multi-valued head's readings): the script
+    // may `return` before an assignment, and an `IFS=x` it taught the table declined a later fill every consumer
+    // judged before (codex review 2 of C2). Before this change the script was never walked at all.
+    const scalars = [this.hintCtx, this.hintChain, this.hintClean, this.hintCompound, this.hintList, this.poisonAll, this.sourced];
+    const j = { vars: new Map(), defaults: new Map(), hints: new Map(), flows: new Map(), poison: [] };
+    const outer = this.rjournal;
+    // Words after the file replace the positionals while the script runs, but a stdin script the outer shell
+    // expands (an unquoted heredoc, a double-quoted here-string) is expanded with the CALLER's first: no single
+    // frame is right for both, so the frame is unknown (codex reviews 3 and 4: either fixed frame refused a write
+    // bash makes elsewhere; unknown only adds refusals). No words: the caller's frame stands.
+    const framed = ops.length > k + 1;
+    if (framed) { this.positionals.push(null); this.pasteFrames.set(scope, null); }
+    this.rjournal = j;
+    this.scope = scope;
+    try {
+      if (proc) {
+        const src = reconstructedScript(firstSegmentWords(f.procsub));
+        if (src) this.body(src.text, src.subs, via.concat(`${head} <()`), depth, false);
+      } else this.stdinScripts(head, ctx, via, depth, '', false);
+    } finally {
+      if (framed) this.positionals.pop();
+      this.scope = parent;
+      this.rjournal = outer;
+      this.rjournalRestore(j);
+      [this.hintCtx, this.hintChain, this.hintClean, this.hintCompound, this.hintList, this.poisonAll, this.sourced] = scalars;
+    }
+    if (this.commands.slice(start).some((c) => c.scope === scope && movesDir(c))) { this.emitJoin([scope]); return; }
+    for (let i = start; i < this.commands.length; i++) if (this.commands[i].scope === scope) this.commands[i].scope = parent;
   }
 
   // A heredoc fed to a shell. The raw text is walked (as before), and the text bash's own reading
@@ -3632,15 +3761,16 @@ class Extractor {
   // (`\\IFS=x` is the word `\IFS=x` raw, `IFS=x` unescaped; bash's inner shell runs a command of that
   // name): P33–P36 kept it, so a literal IFS or a 17th value made a later top-level `git reset $F`
   // unknown and unjudged where HEAD blocks (fresh-context-10).
-  heredocBody(pre, h, via, depth) {
+  heredocBody(pre, h, via, depth, child = true) {
     const u = h.quoted || h.tagEscaped ? h.text : heredocText(h);
     // ARGUMENT SPLICES: an escaped tag pastes nothing; a quoted one is walked `inner` already.
-    if (u === h.text) { this.pasteOff = !!h.tagEscaped; this.body(pre + h.text, [], via, depth, true, !!h.quoted); return; }
+    if (u === h.text) { this.pasteOff = !!h.tagEscaped; this.body(pre + h.text, [], via, depth, child, !!h.quoted); return; }
+    let pasteJoin;
     // An unquoted body with escapes: pasted once, from its raw text (an escaped reference skipped), at the
     // outermost level only — a nested heredoc's text was pasted with its parent's, and its own
     // references are the inner shell's — and neither chain pastes again.
     if (!this.heredocUnescaped && !this.heredocRawOnly) {
-      this.pasteReading(pre + h.text, via, depth, this.positionals.length ? this.positionals[this.positionals.length - 1] : null, 'heredoc');
+      pasteJoin = this.pasteReading(pre + h.text, via, depth, this.positionals.length ? this.positionals[this.positionals.length - 1] : null, 'heredoc');
     }
     const raw = this.heredocRawOnly;
     const unescaped = this.heredocUnescaped;
@@ -3648,9 +3778,9 @@ class Extractor {
     if (!unescaped) {
       this.heredocRawOnly = true;
       this.pasteOff = true;
-      try { this.body(pre + h.text, [], via, depth, true, false); } finally { this.heredocRawOnly = raw; }
+      try { this.body(pre + h.text, [], via, depth, child, false); } finally { this.heredocRawOnly = raw; }
     }
-    if (raw) return;
+    if (raw) { if (!child) this.emitJoin(pasteJoin); return; }
     // The outermost walk of bash's chain journals what it assigns (P37 marked the whole table per
     // heredoc: names x heredocs, 58 KB past the scope guard's budget, fresh-context-11) and flags the
     // records it adds `unescaped`: a second reading of text the raw chain already read, which
@@ -3670,7 +3800,7 @@ class Extractor {
     const savedEsc = this.escInner;
     if (esc) this.escInner = true;
     this.pasteOff = true;
-    try { this.body(pre + u, [], via, depth, true, esc); } finally {
+    try { this.body(pre + u, [], via, depth, child, esc); } finally {
       this.escInner = savedEsc;
       this.heredocUnescaped = unescaped;
       if (outer) {
@@ -3681,6 +3811,7 @@ class Extractor {
         this.dropChainTwins(rawStart, start);
       }
     }
+    if (!child) this.emitJoin(pasteJoin);
   }
 
   // A record of bash's chain the raw chain of the same heredoc already holds, word for word and flag
@@ -3691,7 +3822,7 @@ class Extractor {
   // gh-issue-write and the deny check (`xargs` before a call; a backslash-newline joins lines only in
   // bash's reading, fresh-context-13).
   dropChainTwins(rawStart, start) {
-    const cds = (c) => CD_WORDS.has(c.words[0]);
+    const cds = movesDir;
     for (let k = rawStart; k < this.commands.length; k++) if (cds(this.commands[k])) return;
     // NUL never occurs in a word; the structured fields are rare and serialised only when present.
     const j = (x) => (x === undefined ? '' : JSON.stringify(x));
@@ -3749,6 +3880,8 @@ function heldSubstitution(x) {
 }
 
 const CD_WORDS = new Set(['cd', 'pushd', 'popd']);
+// A record that changes its scope's directory: a cd / pushd / popd, or a join (DIRECTORY JOINS).
+const movesDir = (c) => CD_WORDS.has(c.words[0]) || c.join !== undefined;
 
 // Where a run of cds leaves the directory, as one cd target: an absolute target restarts the
 // path, a relative one is appended (`cd /tmp; cd a` → /tmp/a; `cd a; cd b` → a/b, from the
@@ -4656,7 +4789,28 @@ function extractOnce(str, opts) {
     ex = seeded;
     if (!grew || pass >= WRITE_PASSES) break;
   }
-  return { commands: ex.commands, opaque: ex.opaque, markers: ex.markers, redirects: ex.redirects, overflow: ex.overflow };
+  // DIRECTORY JOINS ride the walk as records of no words (so every rollback drops them with the records
+  // around them) and leave here as `joins`: `at` counts the commands before each.
+  const commands = [];
+  const joins = [];
+  for (const c of ex.commands) {
+    if (c.join !== undefined) joins.push({ at: commands.length, scope: c.scope, from: c.join });
+    else commands.push(c);
+  }
+  // CDPATH (brief 5): every value this string gives CDPATH, split into entries as bash splits it (null: known
+  // only at run time — a value holding an expansion or a substitution, or a write the table does not model).
+  // Flow-blind, like the table. Only the `--scoped` stream carries it (the git guard's relative cd).
+  let cdpath = null;
+  const cdv = (ex.vars.get('CDPATH') || []).concat(ex.chainVars.get('CDPATH') || []);
+  if (cdv.length || ex.poisoned('CDPATH')) {
+    cdpath = [];
+    for (const v of cdv) {
+      if (v.subs.length || (!v.lit && /[$`]/.test(v.text))) cdpath.push(null);
+      else cdpath.push(...v.text.split(':'));
+    }
+    if (ex.poisoned('CDPATH') || ex.poisonAll) cdpath.push(null);
+  }
+  return { commands, joins, cdpath, opaque: ex.opaque, markers: ex.markers, redirects: ex.redirects, overflow: ex.overflow };
 }
 
 // The `--scoped` stream: per command `<argc>\0<scope>[+][@i,j…[,#<b64>]]\0<word>\0…`. `+` marks
@@ -4664,13 +4818,19 @@ function extractOnce(str, opts) {
 // (2026-10-09); `,#<b64>` (2026-10-10) is standard base64 of JSON.stringify(c.revParse), only
 // inside an `@` list (a descriptor word always held a substitution, so it is always unknown);
 // `,%<b64>` (2026-10-20), just before it, is base64 of JSON.stringify(c.hints) (PATH HINTS).
-function encodeScoped(commands, overflow = [], budget = false) {
+function encodeScoped(commands, overflow = [], budget = false, joins = [], cdpath = null) {
   // ARGUMENT SPLICES: a body that made too many readings (operator F5) leads the stream as a record of
   // no words whose scope field ends in `!`; the git guard refuses it. STEP BUDGET: the same record ending
   // `!!`, which an older reader still refuses.
   let out = budget ? '0\x000!!\0' : '';
   out += overflow.map((sc) => `0\0${sc}!\0`).join('');
-  for (const c of commands) {
+  // CDPATH: one record whose scope field is `^cdpath`, its words the entries (`\x1f` = known only at run time).
+  if (cdpath) out += `${cdpath.length}\0^cdpath\0${cdpath.map((e) => `${e === null ? '\x1f' : e}\0`).join('')}`;
+  let j = 0;
+  const joinsAt = (k) => { while (j < joins.length && joins[j].at <= k) { out += `0\0${joins[j].scope}<${joins[j].from.join(',')}\0`; j++; } };
+  for (let k = 0; k < commands.length; k++) {
+    joinsAt(k);
+    const c = commands[k];
     out += `${c.words.length}\0`;
     let field = `${c.scope || '0'}${c.alt ? '+' : ''}`;
     if (c.unknown && c.unknown.length) {
@@ -4682,6 +4842,7 @@ function encodeScoped(commands, overflow = [], budget = false) {
     out += `${field}\0`;
     out += c.words.map((x) => `${x}\0`).join('');
   }
+  joinsAt(Infinity);
   return out;
 }
 
@@ -4710,16 +4871,16 @@ if (require.main === module) {
       const scoped = process.argv.includes('--scoped');
       if (scoped) {
         const r = extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true });
-        process.stdout.write(encodeScoped(r.commands, r.overflow, r.budget));
+        process.stdout.write(encodeScoped(r.commands, r.overflow, r.budget, r.joins, r.cdpath));
         return;
       }
-      const { commands, opaque } = extractCommands(input);
+      const { commands, opaque, joins } = extractCommands(input);
       if (process.argv.includes('--json')) {
         // `unescaped` (2026-10-14): a record of bash's heredoc chain, a second reading (gh-issue-write);
         // `split` (brief 2): a record of env -S's GNU split, a second reading of the shell reading's text;
         // `pasted` (brief 2): a record of a reading with outer-shell values pasted in.
         const pick = ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted });
-        process.stdout.write(JSON.stringify({ commands: commands.map(pick), opaque }));
+        process.stdout.write(JSON.stringify({ commands: commands.map(pick), opaque, joins }));
         return;
       }
       let out = '';

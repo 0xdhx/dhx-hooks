@@ -501,6 +501,19 @@ _expect deny  "AS-SG5 PIN a pasted substitution-bearing assignment does not hide
 # Pass 6 (F2.1): a redirect target is an argument occurrence; the pasted reading lists the inner rm.
 _expect deny  "AS-SG6 FIX a non-plain value only in a redirect target is pasted (inner rm judged)" /tmp "X='/dev/null; rm -rf \"\$ZZ_PROBE_UNSET\"/x'; bash -c \"echo hi > \$X\""
 
+# ── directory joins (brief 5, 2026-11-05; operator F1/F2): a pasted reading's cd reaches the inner rm ──────
+# Bash runs each FIX rm inside the configured repo R. DJ-S1–DJ-S3 FAIL on the pre-change guard + lib.
+_SX=$(mktemp -d /tmp/probe-scope-djx.XXXXXX)
+[[ -n "$_SX" && -d "$_SX" ]] || { echo "FAIL fixture setup: mktemp -d failed"; exit 1; }
+_expect deny  "DJ-S1 FIX a pasted reading's cd into R reaches a later inner rm" "$_SX" "X='a; cd $R'; cd $_SX; eval \"echo \$X\"; bash -c 'rm -rf src'"
+_expect deny  "DJ-S2 FIX … inside the same eval" "$_SX" "X='a; cd $R'; cd $_SX; eval \"echo \$X; rm -rf src\""
+_expect deny  "DJ-S3 FIX source /dev/stdin runs its cd in this shell" "$_SX" "source /dev/stdin <<<'cd $R'; bash -c 'rm -rf src'"
+_expect allow "DJ-S4 PIN a pasted cd into scratch keeps the rm in scratch" "$_SX" "X='a; cd $_SX'; cd $_SX; eval \"echo \$X\"; bash -c 'rm -rf src'"
+_expect deny  "DJ-S5 PIN a sourced cd bash may not run keeps R (the last stdin redirect wins; C1 allowed)" "$R" "source /dev/stdin <<<'cd $_SX' <<< ':'; bash -c 'rm -rf src'"
+_expect deny  "DJ-S6 PIN a sourced IFS never hides a later eval body's unset rm target (C2 allowed)" /tmp "S='rm -rf \$ZZ_PROBE_UNSET/c2-victim'; source /dev/stdin <<<'return; IFS=x'; eval \"\$S\""
+rm -rf "$_SX"
+
+
 # Brief 2, pass 10 (on C12) and the C14 rework (2026-10-15): the scope column of
 # tests/fixtures/extractor-arg-splice/cells.tsv, each cell under the hook's 5 s deadline.
 # The outer `timeout` is the probe's backstop (rc 124 fails the cell), scaled by the runner's load reading

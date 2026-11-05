@@ -1170,6 +1170,20 @@ console.log('--- argument-slot splice: pass 10 / C14 cells (tests/fixtures/extra
   }
 }
 
+console.log('--- directory joins (brief 5, 2026-11-05; operator F1/F2) ---');
+{
+  // Bash writes /dev/sda in DJ-D1/DJ-D2 (the pasted `cd /dev` runs in this shell); both FAIL on the pre-change lib.
+  const dev = (label, cmd, want) => expect(`joins: ${label}`, cmd, want, want === 'block' ? /may not write a device|No command may write a device/ : null, noBashRules);
+  dev("DJ-D1 FIX a pasted reading's cd /dev reaches dd", `X='a; cd /dev'; cd /tmp; eval "echo $X"; dd if=/dev/zero of=sda`, 'block');
+  dev("DJ-D2 FIX … and tee", `X='a; cd /dev'; cd /tmp; eval "echo $X"; tee sda </dev/null`, 'block');
+  dev('DJ-D3 PIN a pasted cd elsewhere moves nothing onto a device', `X='a; cd /tmp'; cd /tmp; eval "echo $X"; tee sda </dev/null`, 'allow');
+  dev('DJ-D4 PIN a head reading into /dev stays refused', `S='cd /dev; :'; cd /tmp; eval "$S"; tee sda </dev/null`, 'block');
+  dev('DJ-D6 PIN a sourced IFS never hides a later eval body (C2 allowed)', `S='tee /dev/sda'; source /dev/stdin <<<'IFS=x'; eval "$S"`, 'block');
+  dev('DJ-D7 PIN words after a sourced file leave its positionals unknown: cd "$1" adds an unknown directory, which a relative tee does not refuse (bash writes /tmp/sda; C3 refused)', "bash -c 'source /dev/stdin /tmp <<\"EOF\"\ncd \"$1\"\nEOF\ntee sda </dev/null' _ /dev", 'allow');
+  dev('DJ-D8 PIN … and with none the caller\'s $1 (/dev) stands', "bash -c 'source /dev/stdin <<\"EOF\"\ncd \"$1\"\nEOF\ntee sda </dev/null' _ /dev", 'block');
+  dev('DJ-D5 PIN a sourced popd on an empty stack keeps /dev (C1 walked it in place: allowed)', `cd /dev; source /dev/stdin <<<'popd; :'; tee sda </dev/null`, 'block');
+}
+
 console.log('--- key-read guard still runs after the re-evaluator ---');
 expect('cat ~/.ssh/id_rsa', 'cat ~/.ssh/id_rsa', 'block', /Key read guard:/);
 expect("bash -c 'cat ~/.ssh/id_ed25519'", "bash -c 'cat ~/.ssh/id_ed25519'", 'block', /Key read guard:/);

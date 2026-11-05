@@ -1235,6 +1235,18 @@ const expandHome = (t, home) => {
 // `node -e '{…}'` bodies). A word past EXPAND_LIMIT builds no variant; as a target it is still
 // judged, and refused, by expandTarget.
 const braceable = (w) => !/\s/.test(w) && (BRACE_LIST_RE.test(w) || BRACE_SEQ_RE.test(w));
+// The commands with each join of the extractor (`joins: [{ at, scope, from }]`) put back at its place.
+function withJoins(commands, joins) {
+  if (!joins || !joins.length) return commands;
+  const out = [];
+  let j = 0;
+  for (let k = 0; k <= commands.length; k++) {
+    while (j < joins.length && joins[j].at <= k) { out.push({ words: [], via: [], scope: joins[j].scope, join: joins[j].from }); j++; }
+    if (k < commands.length) out.push(commands[k]);
+  }
+  return out;
+}
+
 function braceVariants(commands) {
   return commands.flatMap((c) => {
     if (!c.words.some(braceable)) return [c];
@@ -1256,6 +1268,11 @@ function braceVariants(commands) {
 // directory before a `cd` stays one, since the `cd` may fail (2026-10-07 close review, round 2).
 // `cdpath`: CDPATH entries (from the string's own assignments and the environment; null = known
 // only at runtime) — a relative `cd x` not starting with `.` may land under any of them.
+// DIRECTORY JOINS (brief 5): an entry carrying `join` (withJoins below) is no command: the scope may also
+// be in each named reading scope's state, so its candidates (and its previous directory) take the union;
+// past JOIN_CAP the scope keeps its own and gains null (known only at run time: relative writes refuse).
+// Its slot in the result is undefined.
+const JOIN_CAP = 64;
 function commandCwds(commands, cwd, home, physicalHint = false, cdpath = []) {
   const at = new Map();
   const prev = new Map();
@@ -1268,6 +1285,19 @@ function commandCwds(commands, cwd, home, physicalHint = false, cdpath = []) {
   };
   return commands.map((c) => {
     const sc = c.scope || '0';
+    if (c.join !== undefined) {
+      const own = lookup(sc);
+      const u = new Set(own);
+      for (const f of c.join) for (const d of lookup(f)) u.add(d);
+      at.set(sc, u.size > JOIN_CAP ? [...new Set([...own, null])] : [...u]);
+      if (c.join.some((f) => prev.has(f))) {
+        const pown = prev.get(sc) || own;
+        const pu = new Set(pown);
+        for (const f of c.join) for (const d of prev.get(f) || []) pu.add(d);
+        prev.set(sc, pu.size > JOIN_CAP ? [...new Set([...pown, null])] : [...pu]);
+      }
+      return undefined;
+    }
     const head = c.words[0];
     if (head !== 'cd' && head !== 'pushd' && head !== 'popd') return lookup(sc);
     let i = 1;
@@ -1392,8 +1422,13 @@ function evaluate(command, env = process.env, cwd = undefined) {
       for (const e of val.split(':')) cdpath.push(/[$`]/.test(e) ? null : expandHome(e, home));
     }
     if (env.CDPATH) for (const e of String(env.CDPATH).split(':')) cdpath.push(expandHome(e, home));
-    const dex = { ...ex, commands: braceVariants(ex.commands) };
-    const cwds = commandCwds(dex.commands, cwd || process.cwd(), home, PHYSICAL_HINT_RE.test(command), cdpath);
+    // DIRECTORY JOINS ride the sequence as entries of no words, in place, through braceVariants and
+    // commandCwds, then leave both lists together.
+    const all = braceVariants(withJoins(ex.commands, ex.joins));
+    const allCwds = commandCwds(all, cwd || process.cwd(), home, PHYSICAL_HINT_RE.test(command), cdpath);
+    const keep = all.map((c) => c.join === undefined);
+    const dex = { ...ex, commands: all.filter((_, k) => keep[k]) };
+    const cwds = allCwds.filter((_, k) => keep[k]);
     const here = String(env.WSL_DISTRO_NAME || '').toLowerCase();
     const foreignOf = (via) => via.some((v) => {
       const m = /^wsl -d (.*?)(?: \(stdin shell\))?$/.exec(v);

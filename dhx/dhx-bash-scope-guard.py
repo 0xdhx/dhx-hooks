@@ -40,7 +40,11 @@ body; an `xargs` or `find -exec` sub-command) comes from the shared extractor,
 dhx/lib/shell-commands.js `--json` (one node spawn, after the wrapper's
 pre-filter), and meets the same three rules. A commit made inside one counts
 toward a later push. Inner commands replay `cd` per shell scope and see the
-command's assignments without their order (class Inner). A body built at run
+command's assignments without their order (class Inner). A scope may be in
+several directories: the extractor's `joins` (brief 5, 2026-11-05) say it may
+also be in the state a reading scope ended in (a pasted `cd` in an eval'd value),
+and each inner command is judged in every candidate; past 64 candidates in one
+scope an inner recursive `rm` or `git push` there is denied unjudged. A body built at run
 time (`eval "$X"`) is not walked: under rule B or C a recursive rm or a
 `git push` in its text is denied; rule A lets it through.
 
@@ -595,8 +599,16 @@ def via_label(via):
     return " in ".join("`$( )`" if v == "$()" else f"`{v}`" for v in reversed(shown)) or "a wrapper"
 
 
+# DIRECTORY JOINS (brief 5): past this many candidate directories in one scope, a join leaves the scope's
+# own and marks it, and an inner recursive rm or push there is denied unjudged (fail closed).
+JOIN_CAP = 64
+
+
 class Inner:
-    """Shell state for the inner commands: a cwd per shell scope, and variables.
+    """Shell state for the inner commands: the candidate cwds per shell scope, and variables.
+
+    Directories: a scope may be in several directories (DIRECTORY JOINS: the extractor's `joins` say a
+    scope may also be in the state a reading scope ended in); every inner command is judged in each.
 
     Variables: a name assigned once in the whole command keeps the walk's value
     (a literal, a mktemp, or UNKNOWN); a name assigned more than once, or only
@@ -606,9 +618,12 @@ class Inner:
     and every file a `source` / `.` reads anywhere in the command (`commands`,
     the extractor's list, top level included).
     """
-    def __init__(self, cmd, env, commands=()):
+    def __init__(self, cmd, env, commands=(), joins=()):
         self.env = env
         self.cwd_of = {}
+        self.joins = sorted(joins or (), key=lambda j: j.get("at", 0))
+        self.next_join = 0
+        self.over = set()
         count = {}
         for name in ASSIGNED_RE.findall(cmd):
             count[name] = count.get(name, 0) + 1
@@ -629,49 +644,82 @@ class Inner:
         for m in READ_RE.finditer(cmd):
             self.loop_vars |= {w for w in m.group(1).split() if re.fullmatch(NAME, w)}
 
-    def cwd(self, scope):
-        """A scope's cwd: its own `cd`s, else its parent's as it stood when the scope began."""
+    def cwds(self, scope):
+        """A scope's candidate cwds: its own `cd`s, else its parent's as they stood when the scope began."""
         if scope not in self.cwd_of:
             parent = scope.rsplit(".", 1)[0] if "." in scope else None
-            self.cwd_of[scope] = self.cwd(parent) if parent else self.env.base_cwd
+            self.cwd_of[scope] = self.cwds(parent) if parent else (self.env.base_cwd,)
         return self.cwd_of[scope]
 
-    def step(self, c):
-        """Replay a `cd`; → (Env, words) for any other command, or None."""
-        ws, scope = c.get("words") or [], c.get("scope") or "0"
-        e = Env(self.cwd(scope))
+    def advance(self, k):
+        """Apply every join placed before command k (the extractor's `at`)."""
+        while self.next_join < len(self.joins) and self.joins[self.next_join].get("at", 0) <= k:
+            j = self.joins[self.next_join]
+            self.next_join += 1
+            sc = j.get("scope") or "0"
+            own = self.cwds(sc)
+            u = list(own)
+            for f in j.get("from") or []:
+                u += [d for d in self.cwds(f) if d not in u]
+            if len(u) > JOIN_CAP:
+                self.over.add(sc)
+            else:
+                self.cwd_of[sc] = tuple(u)
+
+    def overflowed(self, scope):
+        while True:
+            if scope in self.over:
+                return True
+            if "." not in scope:
+                return False
+            scope = scope.rsplit(".", 1)[0]
+
+    def env_at(self, d):
+        e = Env(d)
         e.base_cwd, e.vars, e.loop_vars, e.sourced = self.env.base_cwd, self.vars, self.loop_vars, self.sourced
+        return e
+
+    def step(self, c):
+        """Replay a `cd`; → [(Env, words)] (one per candidate cwd) for any other command, or None."""
+        ws, scope = c.get("words") or [], c.get("scope") or "0"
+        cands = self.cwds(scope)
         if ws and ws[0] in ("cd", "pushd"):
             tgt = ws[1] if len(ws) > 1 else "~"
             spliced = 1 in (c.get("subst") or []) or c.get("unresolvedAt") == 1
-            self.cwd_of[scope] = UNKNOWN if tgt == "-" or spliced else e.abspath(e.expand(tgt))
+            new = []
+            for d in cands:
+                n = UNKNOWN if tgt == "-" or spliced else self.env_at(d).abspath(self.env_at(d).expand(tgt))
+                if n not in new:
+                    new.append(n)
+            self.cwd_of[scope] = tuple(new)
             return None
-        return e, ws
+        return [(self.env_at(d), ws) for d in cands]
 
 
 def inner_commits(ex, cmd, env, cfg_for):
-    """{top: Pending} for the commits the inner commands make (none → {})."""
+    """{top: Pending} for the commits the inner commands make (none → {}), in every candidate cwd."""
     seed = {}
-    inner = Inner(cmd, env)
-    for c in ex["commands"]:
+    inner = Inner(cmd, env, (), ex.get("joins"))
+    for k, c in enumerate(ex["commands"]):
+        inner.advance(k)
         st = inner.step(c)
         if not st or not c.get("via"):
             continue
-        e, ws = st
-        if not ws or os.path.basename(ws[0]) not in ("git", "dhx-commit"):
-            continue
-        gw = git_words(ws, e)
-        if gw and gw[1] and gw[1][0] == "push":
-            continue
-        cwd_here = gw[0] if gw else e.cwd
-        if not isinstance(cwd_here, str):
-            continue
-        cfg, top = cfg_for(cwd_here)
-        if cfg and "push_main" in cfg:
-            pend = seed.get(top) or Pending()
-            note_commit_verbs(ws, e.cwd, top, pend, cfg["push_main"].get("branch", "main"), env=e)
-            if pend.paths or pend.index or pend.tracked or pend.untracked or pend.opaque:
-                seed[top] = pend
+        for e, ws in st:
+            if not ws or os.path.basename(ws[0]) not in ("git", "dhx-commit"):
+                continue
+            gw = git_words(ws, e)
+            if gw and gw[1] and gw[1][0] == "push":
+                continue
+            cwd_here = gw[0] if gw else e.cwd
+            if not isinstance(cwd_here, str):
+                continue
+            cfg, top = cfg_for(cwd_here)
+            if cfg and "push_main" in cfg:
+                pend = seed.get(top) or Pending()
+                note_commit_verbs(ws, e.cwd, top, pend, cfg["push_main"].get("branch", "main"), env=e)
+                if pend.paths or pend.index or pend.tracked or pend.untracked or pend.opaque:
+                    seed[top] = pend
     return seed
 
 
@@ -699,39 +747,52 @@ def inner_rm(c, e, ws, cfg, top):
     return reasons
 
 
+def inner_one(c, e, ws, cfg_for, pend_by_top):
+    """Rules A, B and C for one inner command in one candidate cwd → its reasons."""
+    reasons = []
+    rmt = rm_targets(ws)
+    if rmt and rmt[0]:
+        cfg, top = None, None
+        try:
+            cfg, top = cfg_for(e.cwd if isinstance(e.cwd, str) else e.base_cwd)
+        except RuntimeError as err:
+            reasons.append(str(err))
+        return reasons + inner_rm(c, e, ws, cfg, top)
+    gw = git_words(ws, e)
+    if not (gw and gw[1] and gw[1][0] == "push"):
+        return reasons
+    where = f" (inside {via_label(c['via'])})"
+    if gw[0] is UNKNOWN:
+        return ["`git push` runs in a directory the hook cannot resolve; cannot check where it lands." + where]
+    try:
+        cfg, top = cfg_for(gw[0])
+    except RuntimeError as err:
+        return [str(err)]
+    if cfg and "push_main" in cfg:
+        why = rule_c(gw[1][1:], gw[0], cfg, top, pend_by_top.setdefault(top, Pending()))
+        if why:
+            reasons.append(why + where)
+    return reasons
+
+
 def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
     reasons = Reasons()
-    inner = Inner(cmd, env, ex["commands"])
-    for c in ex["commands"]:
+    inner = Inner(cmd, env, ex["commands"], ex.get("joins"))
+    for k, c in enumerate(ex["commands"]):
+        inner.advance(k)
         st = inner.step(c)
         if not st or not c.get("via"):
             continue
-        e, ws = st
-        rmt = rm_targets(ws)
-        if rmt and rmt[0]:
-            cfg, top = None, None
-            try:
-                cfg, top = cfg_for(e.cwd if isinstance(e.cwd, str) else e.base_cwd)
-            except RuntimeError as err:
-                reasons.append(str(err))
-            reasons += inner_rm(c, e, ws, cfg, top)
-            continue
-        gw = git_words(ws, e)
-        if not (gw and gw[1] and gw[1][0] == "push"):
-            continue
-        where = f" (inside {via_label(c['via'])})"
-        if gw[0] is UNKNOWN:
-            reasons.append("`git push` runs in a directory the hook cannot resolve; cannot check where it lands." + where)
-            continue
-        try:
-            cfg, top = cfg_for(gw[0])
-        except RuntimeError as err:
-            reasons.append(str(err))
-            continue
-        if cfg and "push_main" in cfg:
-            why = rule_c(gw[1][1:], gw[0], cfg, top, pend_by_top.setdefault(top, Pending()))
-            if why:
-                reasons.append(why + where)
+        found = []
+        rmt = rm_targets(st[0][1])
+        gw = git_words(st[0][1], st[0][0])
+        if inner.overflowed(c.get("scope") or "0") and ((rmt and rmt[0]) or (gw and gw[1] and gw[1][0] == "push")):
+            found.append("a recursive `rm` or a `git push` follows shell code whose possible directories are too many to "
+                         f"judge one by one (inside {via_label(c['via'])}). Run the cd and the command as separate calls.")
+        for e, ws in st:
+            found += inner_one(c, e, ws, cfg_for, pend_by_top)
+        for r in dict.fromkeys(found):
+            reasons.append(r)
     # The extractor's step budget stopped it short: what it never reached is unjudged, as at a deadline cut.
     if any(o.get("reason") == STEP_BUDGET for o in ex.get("opaque") or []):
         reasons += overrun_text(RECURSIVE_RM_TEXT.search(cmd), PUSH_TEXT.search(cmd), WRAPPER_TEXT.search(cmd),

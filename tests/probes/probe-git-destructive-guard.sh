@@ -3355,6 +3355,138 @@ _assert_block "MV38: PIN a reading's source never drops the hint: git push origi
 _run_in "$_D/solo" "F=--soft; G=echo; G=bash; G=read; \$G -c '\$G F'; \$G F; git reset \$F"
 _assert_block "MV39: PIN a scan inside a reading never stands in for a later real one: read F still writes F"
 
+# ── DIRECTORY JOINS (brief 5, 2026-11-05; operator F1 bounded join records, F2 all reading kinds) ─────────
+# Each shape run in real bash with git shadowed (reports/2026-11-04-presteer-alternative-readings-directory-
+# state-evidence/ground-truth/gt1.out): from a non-repo dir every DJ FIX shape runs `git add -A` (or clean) in the
+# shared primary. DJ1–DJ6, DJ8, DJ9, DJ11–DJ15 FAIL on the pre-change guard + lib (rc 0); DJ7 and the PINs pass on
+# both. DJ16 is the 64-candidate cap's stated refusal (bash adds in a non-repo dir).
+_P="$_D/shared"
+_run_in "$_D/norepo" "S='cd $_P; :'; cd /tmp; eval \"\$S\"; git add -A"
+_assert_block "DJ1: FIX a value's code reading cds into the primary: eval \"\$S\" then add"
+_run_in "$_D/norepo" "S='cd $_P; :'; cd /tmp; bash -c \"\$S; git add -A\""
+_assert_block "DJ2: FIX … through bash -c \"\$S; …\""
+_run_in "$_D/norepo" "S='builtin cd $_P; :'; cd /tmp; eval \"\$S\"; git add -A"
+_assert_block "DJ3: FIX … builtin cd"
+_run_in "$_D/norepo" "S='cd -P $_D; cd shared; :'; cd /tmp; eval \"\$S\"; git add -A"
+_assert_block "DJ4: FIX … cd -P <parent>; cd <name>"
+_run_in "$_D/norepo" "cd $_P; cd /tmp; S='cd -; :'; eval \"\$S\"; git add -A"
+_assert_block "DJ5: FIX … an inherited OLDPWD"
+_run_in "$_D/norepo" "pushd $_P; pushd /tmp; S='popd; :'; eval \"\$S\"; git add -A"
+_assert_block "DJ6: FIX … a pushd stack"
+_run_in "$_D/norepo" "f() { cd $_P; }; S='f; :'; eval \"\$S\"; git add -A"
+_assert_block "DJ7: PIN … a function (its body's cd applies where it is defined)"
+_run_in "$_D/norepo" "source /dev/stdin <<<'cd $_P'; git add -A"
+_assert_block "DJ8: FIX source /dev/stdin runs its here-string in this shell"
+_run_in "$_D/norepo" "CDPATH=$_D; S='cd shared; :'; cd /tmp; eval \"\$S\"; git add -A"
+_assert_block "DJ9: FIX CDPATH through a reading"
+_run_in "$_D/norepo" "CDPATH=$_D; cd shared; git add -A"
+_assert_block "DJ10: FIX CDPATH, direct"
+mkdir -p "$_D/sp ace/shared" && git -C "$_D/sp ace/shared" init -q -b main 2>/dev/null && git -C "$_D/sp ace/shared" -c user.email=p@p -c user.name=p commit -q --allow-empty -m i 2>/dev/null && mkdir -p "$_D/sp ace/shared/.planning" && printf '%s\n' '{"shared_primary": true}' > "$_D/sp ace/shared/.planning/config.json"
+_run_in "$_D/norepo" "CDPATH=${_D// /\\ }/sp\\ ace; cd shared; git add -A"
+_assert_block "DJ11: FIX a CDPATH value with an escaped space is read whole"
+_run_in "$_D/norepo" "X='a; cd $_P'; cd /tmp; eval \"echo \$X\"; git add -A"
+_assert_block "DJ12: FIX a pasted reading's cd (brief 2's readings)"
+_run_in "$_D/norepo" "cd /tmp; G=echo; G=cd; \$G $_P; git add -A"
+_assert_block "DJ13: FIX a multi-valued head's cd reading (brief 4's readings)"
+_run_in "$_D/norepo" "X='a; cd $_P'; S='eval \"echo \$X\"; :'; cd /tmp; eval \"\$S\"; git add -A"
+_assert_block "DJ14: FIX a reading whose only cd is a nested pasted reading"
+_run_in "$_D/norepo" "source <(echo 'cd $_P'); git add -A"
+_assert_block "DJ15: FIX source <(echo …)"
+_run_in "$_D/norepo" "S='cd a; :'; $(printf 'eval "$S"; %.0s' {1..12})git add -A"
+_assert_block "DJ16: STATED past 64 candidate directories in a scope a git command there is refused (fail closed)"
+# Codex review 1 of C1 (discuss-codex-2-response.md, reproduced): a sourced script walked IN PLACE dropped the
+# directory before it — bash may never run its cd (`return`, or a stdin redirect that is not the last) — and a
+# CDPATH entry per candidate doubled the list per cd. C2 walks a sourced script as a joined reading and
+# de-duplicates / bounds a cd's list. DJ22–DJ24 FAIL on C1 (pass on HEAD); DJ25 allowed on both, 3.5 s on C1.
+_run_in "$_P" "source /dev/stdin <<<'cd $_D/norepo' <<< ':'; git add -A"
+_assert_block "DJ22: PIN a sourced cd bash may not run keeps the primary (the last stdin redirect wins)"
+_run_in "$_P" "source /dev/stdin <<<'return; cd $_D/norepo'; git add -A"
+_assert_block "DJ23: PIN … a sourced script that returns before its cd"
+_run_in "$_D/norepo" "cd $_P; source /dev/stdin <<<'popd; :'; git add -A"
+_assert_block "DJ24: PIN … a sourced popd on an empty stack (bash stays in the primary)"
+_run_in "$_D/norepo" "CDPATH=/; cd tmp; cd tmp; cd tmp; cd tmp; cd tmp; cd tmp; cd tmp; cd tmp; git add -A"
+_assert_allow "DJ25: PIN CDPATH candidates are de-duplicated per cd (bash adds in /tmp; C1 doubled the list per cd)"
+# Codex review 2 of C2 (discuss-codex-3-response.md, reproduced): a sourced script's assignment (`IFS=x`, even after
+# `return`) stayed in the table and declined a later fill; a relative CDPATH entry spelled one directory a new way per
+# cd and crossed the cap. C3 puts a sourced script's variable state back and normalises CDPATH candidates. DJ26 FAILS
+# on C2 (passes on HEAD); DJ27 allowed on HEAD, refused on C2.
+_run "$CWD" "S='git reset --hard'; source /dev/stdin <<<'return; IFS=x'; eval \"\$S\""
+_assert_block "DJ26: PIN a sourced script's IFS never declines a later reading (bash resets)"
+mkdir -p "$_D/cdw/work"
+_run_in "$_D/cdw" "CDPATH=..; cd work; cd work; cd work; cd work; cd work; cd work; cd work; git status"
+_assert_allow "DJ27: PIN a relative CDPATH entry names one directory once (bash stays in work; C2 refused at the cap)"
+# Codex review 3 of C3 (discuss-codex-4-response.md, reproduced): a multi-valued head's readings inside a sourced
+# script nulled the sourced reading's journal, so a later `IFS=x` there escaped its rollback. C4 restores the
+# enclosing journal. DJ28 FAILS on C3 (passes on HEAD).
+_run "$CWD" "S='git reset --hard'; source /dev/stdin <<<'return; G=echo; G=printf; \$G hi; IFS=x'; eval \"\$S\""
+_assert_block "DJ28: PIN a multi-valued head inside a sourced script keeps that script's rollback (bash resets)"
+# Codex review 4 of C4 (discuss-codex-5-response.md, reproduced): a CDPATH candidate fed the first-match link table
+# in a string naming core.hooksPath; one directory spelled a new way per `cd .` reading crossed the cap; a joined
+# previous directory was unbounded and `cd -` installed it unchecked. C5 gates CDPATH like joins, folds `/./` and
+# `//` in the de-duplication key, and bounds the previous-directory union and `cd -`. DJ29 FAILS on C4 (passes on
+# HEAD); DJ30 refused on C4; DJ31 ran 71 git calls on C4.
+mkdir -p "$_D/cdh/a/sub" "$_D/cdh/b/sub" "$_D/cdh/un"
+_run_in "$_D/cdh/a" "CDPATH=$_D/cdh/b; cd sub; ln -s $_D/cdh/un L; ln -sfn $_D/enr $_D/cdh/b/sub/L; git -C $_D/cdh/b/sub/L -c core.hooksPath=/dev/null status"
+_rh_block "DJ29: PIN no CDPATH candidates in a string naming core.hooksPath (the first-match link table stays HEAD's)" "$_ENR"
+_run_in "$_D/norepo" "S='cd .; :'; $(printf 'eval "$S"; %.0s' {1..8})git status"
+_assert_allow "DJ30: PIN \`cd .\` through eight readings is one directory, not eight (C4 refused at the cap)"
+mkdir -p "$_D/prv"
+_dj31="$(for k in $(seq 0 69); do mkdir -p "$_D/prv/d$k"; printf "source /dev/stdin <<<'cd %s/prv/d%s; cd %s/prv'; " "$_D" "$k" "$_D"; done)cd -; git add -A"
+_run_in "$_D/prv" "$_dj31"
+_assert_block "DJ31: STATED a joined previous directory past 64 candidates refuses the git command after \`cd -\` (fail closed; C4 judged 71)"
+# Codex review 5 of C5 (discuss-codex-6-response.md, reproduced): a newly walked sourced `ln` took the first-match
+# link table in a string naming core.hooksPath; `sub/..` through seven readings crossed the cap. C6 walks no sourced
+# script in such a string (brief 4's gate) and folds a non-symlink `x/..` in the de-duplication key. DJ32 FAILS on C5
+# (passes on HEAD); DJ33 stays a stated cap refusal (the word-split reading's `sub/..;` is a missing directory).
+mkdir -p "$_D/sln/a" "$_D/sln/un"
+_run_in "$_D/sln/a" "source /dev/stdin <<<'ln -s $_D/sln/un L'; ln -sfn $_D/enr L; git -C L -c core.hooksPath=/dev/null status"
+_rh_block "DJ32: PIN a sourced ln never shadows the later link into the enrolled repo (no sourced walk with core.hooksPath)" "$_ENR"
+mkdir -p "$_D/sln/a/sub"
+_run_in "$_D/sln/a" "S='cd sub/..; :'; $(printf 'eval "$S"; %.0s' {1..7})git status"
+_assert_block "DJ33: STATED \`cd sub/..\` through seven readings: the real \`sub/..\` folds, but each word-split reading's missing \`sub/..;\` compounds and fills the cap (bash: git status in a)"
+# Codex review 6 of C6 (discuss-codex-7-response.md, reproduced): the de-duplication key folded a MISSING `x/..`, so
+# a usable spelling of the primary was dropped for an unusable one; a CDPATH candidate was folded lexically under
+# `cd -P`. C7 folds only a real, non-symlink directory's `..` and keeps `cd -P` CDPATH candidates physical. DJ34 FAILS
+# on C6 (passes on HEAD); DJ35 refused on C6.
+_run_in "$_D/norepo" 'D=../shared/missing/..; D=../shared; cd "$D"; git add -A'
+_assert_block "DJ34: PIN a missing directory's \`..\` is never folded into the primary's spelling (bash adds in the primary)"
+mkdir -p "$_D/cdp/N" "$_D/cdp/away/child" "$_D/cdp/away/target" "$_D/cdp/base/target"
+git -C "$_D/cdp/base/target" init -q -b main 2>/dev/null && git -C "$_D/cdp/base/target" -c user.email=p@p -c user.name=p commit -q --allow-empty -m i 2>/dev/null
+mkdir -p "$_D/cdp/base/target/.planning" && printf '%s\n' '{"shared_primary": true}' > "$_D/cdp/base/target/.planning/config.json"
+ln -sfn "$_D/cdp/away/child" "$_D/cdp/base/link"
+_run_in "$_D/cdp/N" "CDPATH=../base/link/..; cd -P target; git add -A"
+_assert_allow "DJ35: PIN \`cd -P\` resolves a CDPATH entry's link physically (bash adds in away/target; C6 folded it into the primary)"
+# Codex review 7 of C7 (discuss-codex-8-response.md, reproduced): an UNSEARCHABLE directory's `..` was folded into the
+# primary's spelling and the usable one dropped. C8 folds only through a searchable, real, non-symlink directory.
+# DJ36 FAILS on C7 (passes on HEAD); DJ37 is the stated cap refusal for a symlink's `..`.
+mkdir -p "$_D/shared/locked" && chmod 000 "$_D/shared/locked"
+_run_in "$_D/norepo" 'D=../shared/locked/..; D=../shared; cd "$D"; git add -A'
+chmod 755 "$_D/shared/locked"
+_assert_block "DJ36: PIN an unsearchable directory's \`..\` is never folded into the primary's spelling (bash adds in the primary)"
+mkdir -p "$_D/cyc/sub" && ln -sfn "$_D/cyc/sub" "$_D/cyc/link"
+_run_in "$_D/cyc" "S='cd link/..; :'; $(printf 'eval "$S"; %.0s' {1..7})git status"
+_assert_block "DJ37: STATED a symlink's \`..\` is never folded, so seven readings fill the cap and the git command is refused (bash: git status in cyc)"
+# Codex review 8 of C8 (discuss-codex-9-response.md): no less-strict verdict in 130 directed comparisons; three
+# over-refusals. C9 folds a root-level `..` (DJ38, refused on C8). Stated, not changed: seven sourced cds into missing
+# directories fill the cap (HEAD's model takes a cd as run); `source /dev/stdin <<<'return; git reset --hard'` walks
+# the unreachable reset (DJ39).
+_dj38="$(for k in 1 2 4 8 16 32 64; do printf "source /dev/stdin <<<'cd %s'; " "$(printf '../%.0s' $(seq 1 $k))"; done)git status"
+_run_in "$_D/norepo" "$_dj38"
+_assert_allow "DJ38: PIN 128 spellings of / are one directory (C8 refused at the cap)"
+_run "$CWD" "source /dev/stdin <<<'return; git reset --hard'"
+_assert_block "DJ39: STATED a sourced script is walked past its \`return\` (bash never resets)"
+_run_in "$_D/norepo" "S='cd $_P; :'; cd /tmp; eval \"\$S\" & wait; git add -A"
+_assert_allow "DJ17: PIN a backgrounded eval's cd never reaches the outer shell"
+_run_in "$_D/norepo" "echo 'cd $_P' | source /dev/stdin; git add -A"
+_assert_allow "DJ18: PIN a piped source runs in its pipeline stage"
+_run_in "$_D/norepo" "CDPATH=$_D; cd ./shared; git add -A"
+_assert_allow "DJ19: PIN ./ never searches CDPATH"
+_run_in "$_P" "S='cd /tmp; :'; eval \"\$S\"; git add -A"
+_assert_allow "DJ20: PIN a value cd'ing OUT of the primary is no new refusal (bash adds in /tmp; the word-split reading's \"/tmp;\" is no repo)"
+mkdir -p "$_D/djA" "$_D/djB" "$_D/djU"
+_run_in "$_D/djA" "X='a; cd $_D/djB'; eval \"echo \$X\"; ln -s $_D/djU L; ln -sfn $_D/enr $_D/djB/L; git -C $_D/djB/L -c core.hooksPath=/dev/null status"
+_rh_block "DJ21: PIN no joins in a string naming core.hooksPath: the first-match link table stays HEAD's (Codex pre-steer pass)" "$_ENR"
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"
