@@ -25,8 +25,10 @@
 #     and untouched; an owner grep did name still counts; a torn pid-file hides no later owner;
 #   - an overrun acts on what it reached and never stamps, and repeated overruns empty a set of gone
 #     sessions, lock-held groups included; a retained group is no work;
-#   - first-unresolved is written before sweep work, survives retries and a kill, and goes on
-#     completion; sweeps.log holds bounded sweep-only rows.
+#   - on a due run first-unresolved is written before any cache, pid-file or transcript read,
+#     relay locks included, and a run killed before those reads return acts on nothing, locks
+#     included; a not-due run never writes one and still runs the lock pass; the stamp survives
+#     retries and a kill and goes on completion; sweeps.log holds bounded sweep-only rows.
 #
 # Run: bash tests/probes/probe-agent-leak-cache-gc.sh
 
@@ -448,12 +450,58 @@ rm -f "$SD/last-complete" "$SD/last-failure"; gc >/dev/null
 setup stamp-kill
 SD="$DHX_HOOKS_CACHE_DIR/agent-leak-gc"
 K1=$(gone_rec 71)
+lockdir "$(uuid 72)" ffffffffffffffff $((2*3600))    # a verdict lock over 1 h old: the first read of a due run must not precede the stamp
 PIDF="$S/gc.pid"
 shim killer stat "kill -KILL \"\$(\"$REAL_CAT\" '$PIDF')\"; exit 1"; KILLER=$SHIM
 PATH="$KILLER:$PATH" bash -c 'echo $$ > "$1"; exec bash "$2"' _ "$PIDF" "$GC" >/dev/null 2>&1; RC=$?
 [[ $RC -eq 137 ]] && there "$SD/first-unresolved" && ! there "$SD/last-failure" && ! there "$SD/sweeps.log" && there "$CACHE/agent-leak-$K1-1000000001.meta.json" \
-  && check "[9h] a sweep killed mid-read leaves first-unresolved, no failure and no row, and touches nothing" pass \
-  || check "[9h] rc=$RC stamp=$(there "$SD/first-unresolved" && echo y || echo n) failure=$(there "$SD/last-failure" && echo y || echo n)" fail
+  && there "$CACHE/agent-leak-verdict-$(uuid 72)-ffffffffffffffff.lock" \
+  && check "[9h] a sweep killed at its first read, a relay lock present, leaves first-unresolved, no failure, no row, and acts on nothing" pass \
+  || check "[9h] rc=$RC stamp=$(there "$SD/first-unresolved" && echo y || echo n) failure=$(there "$SD/last-failure" && echo y || echo n) lock=$(there "$CACHE/agent-leak-verdict-$(uuid 72)-ffffffffffffffff.lock" && echo y || echo n)" fail
+
+# A kill that lands on a LATER read: the transcript stat, then the lock read itself. The same stale
+# lock proves neither acted first.
+kill_on() {   # <name> <pattern in the stat arguments> → real stat otherwise
+  shim "kill-$1" stat "case \"\$*\" in *$2*) kill -KILL \"\$(\"$REAL_CAT\" '$PIDF')\"; exit 1 ;; esac; exec \"$REAL_STAT\" \"\$@\""
+}
+killed_run() { PATH="$SHIM:$PATH" bash -c 'echo $$ > "$1"; exec bash "$2"' _ "$PIDF" "$GC" >/dev/null 2>&1; }
+setup stamp-kill-late
+SD="$DHX_HOOKS_CACHE_DIR/agent-leak-gc"; PIDF="$S/gc.pid"
+K2=$(gone_rec 73); lockdir "$(uuid 74)" 1212121212121212 $((2*3600)); lockdir "$(uuid 75)" 3434343434343434 $((2*3600))
+kill_on transcript .jsonl; killed_run; RC=$?
+[[ $RC -eq 137 ]] && there "$SD/first-unresolved" && there "$CACHE/agent-leak-verdict-$(uuid 74)-1212121212121212.lock" \
+  && there "$CACHE/agent-leak-$K2-1000000001.meta.json" \
+  && check "[9i] killed on the transcript read: the stale locks are still there, nothing acted on before the reads returned" pass \
+  || check "[9i] rc=$RC stamp=$(there "$SD/first-unresolved" && echo y || echo n) lock=$(there "$CACHE/agent-leak-verdict-$(uuid 74)-1212121212121212.lock" && echo y || echo n)" fail
+rm -f "$SD/first-unresolved"
+kill_on lock .lock; killed_run; RC=$?
+[[ $RC -eq 137 ]] && there "$SD/first-unresolved" && there "$CACHE/agent-leak-verdict-$(uuid 74)-1212121212121212.lock" \
+  && there "$CACHE/agent-leak-verdict-$(uuid 75)-3434343434343434.lock" && there "$CACHE/agent-leak-$K2-1000000001.meta.json" \
+  && check "[9j] killed on the lock read itself (the reviewed case): stamp left, both locks and the session's files kept" pass \
+  || check "[9j] rc=$RC stamp=$(there "$SD/first-unresolved" && echo y || echo n)" fail
+
+# Not due: a recent completion, then inside the failure backoff. Lock pass yes, stamp never.
+setup stamp-not-due
+SD="$DHX_HOOKS_CACHE_DIR/agent-leak-gc"; mkdir -p "$SD"
+printf '%s\n' $(( NOW - 3600 )) > "$SD/last-complete"
+lockdir "$(uuid 76)" 5656565656565656 $((2*3600)); lockdir "$(uuid 76)" 7878787878787878 300
+gc >/dev/null
+! there "$SD/first-unresolved" && ! there "$CACHE/agent-leak-verdict-$(uuid 76)-5656565656565656.lock" \
+  && there "$CACHE/agent-leak-verdict-$(uuid 76)-7878787878787878.lock" \
+  && check "[9k] a not-due run with lock dirs reclaims the stale one, keeps the fresh one and leaves no stamp" pass \
+  || check "[9k] stamp=$(there "$SD/first-unresolved" && echo y || echo n) stale-lock=$(there "$CACHE/agent-leak-verdict-$(uuid 76)-5656565656565656.lock" && echo present || echo gone)" fail
+printf '%s\n' $(( NOW - 9*3600 )) > "$SD/last-complete"; printf '%s deadline\n' $(( NOW - 600 )) > "$SD/last-failure"
+lockdir "$(uuid 77)" 9a9a9a9a9a9a9a9a $((2*3600))
+gc >/dev/null
+! there "$SD/first-unresolved" && ! there "$CACHE/agent-leak-verdict-$(uuid 77)-9a9a9a9a9a9a9a9a.lock" \
+  && check "[9l] inside the failure backoff is not due: lock pass runs, no stamp" pass || check "[9l] backoff run stamped or skipped the lock pass" fail
+printf '%s\n' $(( NOW - 2*3600 )) > "$SD/first-unresolved"
+gc >/dev/null
+[[ "$(cat "$SD/first-unresolved")" == $(( NOW - 2*3600 )) ]] && check "[9m] a not-due run leaves a standing stamp exactly as it found it" pass || check "[9m] stamp moved on a not-due run" fail
+setup stamp-zero
+lockdir "$(uuid 78)" bcbcbcbcbcbcbcbc $((2*3600))
+DHX_AGENT_LEAK_GC_DEADLINE_MS=0 gc >/dev/null
+! there "$CACHE/agent-leak-verdict-$(uuid 78)-bcbcbcbcbcbcbcbc.lock" && check "[9n] budget 0 is still a run: the lock pass runs" pass || check "[9n] budget 0 skipped the lock pass" fail
 unset DHX_AGENT_LEAK_GC_NOW
 
 echo ""

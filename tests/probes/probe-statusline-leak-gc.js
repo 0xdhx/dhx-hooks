@@ -163,6 +163,8 @@ withHome((home) => {
   fs.mkdirSync(shim);
   const pidf = path.join(home, 'gc.pid');
   fs.writeFileSync(path.join(shim, 'stat'), `#!/bin/sh\nkill -KILL "$(/bin/cat '${pidf}')"\nexit 1\n`, { mode: 0o755 });
+  // A relay lock dir, so the kill lands on the very first read a due run makes (close review, round 2).
+  fs.mkdirSync(path.join(home, '.cache', 'dhx', 'agent-leak-verdict-00000001-0000-4000-8000-000000000001-aaaaaaaaaaaaaaaa.lock'));
   const r = janitor(home, { DHX_AGENT_LEAK_GC_NOW: String(NOW - 25 * H) }, {
     cmd: 'bash',
     args: ['-c', 'echo $$ > "$1"; exec bash "$2"', '_', pidf, GC],

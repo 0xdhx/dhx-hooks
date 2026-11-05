@@ -19,7 +19,9 @@
 #   - Every run, under the sweep lock: reclaim relay lock dirs (`<verdict>.lock`) whose mtime is
 #     over 1 hour old. Safe without an owner record: the relay's manifest entries set no timeout,
 #     so CC cancels it at the 600 s command-hook default; a relay cannot take a lock that still
-#     exists (its `mkdir` fails); and only the sweep-lock holder removes one.
+#     exists (its `mkdir` fails); and only the sweep-lock holder removes one. A due run does this
+#     after its reads return, so a run killed before then has acted on nothing; a run with no
+#     sweep due does it and exits.
 #   - The full sweep, only when the last COMPLETED sweep is 6+ hours old and no failure was
 #     recorded in the last hour. The completion stamp is re-read after the lock is taken and
 #     written atomically (temp + rename) only after a complete sweep; a failed or out-of-time
@@ -41,10 +43,12 @@
 # holds for retries that reach the action phase; setup alone can outlast the dispatcher's 5 s
 # kill, and a lock-held group runs behind newer ones (docs/decisions.md 2026-11-05 row).
 #
-# UNRESOLVED STAMP. `first-unresolved` is written under the lock before any sweep work when none
-# stands, kept across retries, and removed after a completed sweep, so a killed sweep leaves one
-# too. dhx/statusline-wrapper.js reads it on each refresh and shows `⚠ leak-gc:stale <N>d` once
-# it is 24 h old and newer than `last-complete`. Its absence is not proof of health.
+# UNRESOLVED STAMP. On a run with a sweep due, `first-unresolved` is written under the lock when
+# none stands, before any read of the cache's contents, pid-files or transcripts, relay locks
+# included: only state files come first, so a run killed on any of those reads leaves one. It is
+# kept across retries and removed after a completed sweep. A run with no sweep due never writes
+# one. dhx/statusline-wrapper.js reads it on each refresh and shows `⚠ leak-gc:stale <N>d` once it
+# is 24 h old and newer than `last-complete`. Its absence is not proof of health.
 # `sweeps.log` holds one `<epoch> <ms> <complete|deadline> <sessions> <gone> <acted>` row per
 # finished sweep, bounded like the dispatcher's timing logs; a killed sweep gets no row.
 #
@@ -128,7 +132,6 @@ command -v flock >/dev/null 2>&1 || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
 say() { (( DRY )) && printf '%s\n' "$*"; return 0; }
-mtime() { stat -c %Y -- "$1" 2>/dev/null; }
 clock_ms() { local t=${EPOCHREALTIME/,/.}; MS=$(( ${t%.*} * 1000 + 10#${t#*.} / 1000 )); }
 over_budget() { clock_ms; (( MS - START_MS > DEADLINE_MS )); }
 
@@ -144,30 +147,44 @@ exec 9>>"$LOCKFD_PATH" 2>/dev/null || exit 0
 shopt -s nullglob
 
 # --- lock pass: every run --------------------------------------------------------------------
-for lock in "$CACHE"/agent-leak-verdict-*.lock; do
-  [[ -d "$lock" ]] || continue
-  m=$(mtime "$lock") || continue
-  (( NOW - m > LOCK_FLOOR )) || continue
-  say "lock      reclaim ${lock##*/}"
-  (( DRY )) || rmdir -- "$lock" 2>/dev/null
-done
+lock_pass() {
+  local lock f m
+  local -a dirs=() rows=()
+  for lock in "$CACHE"/agent-leak-verdict-*.lock; do [[ -d "$lock" ]] && dirs+=("$lock"); done
+  (( ${#dirs[@]} )) || return 0
+  # One read, finished before the first rmdir: a kill inside it has reclaimed nothing.
+  mapfile -d '' -t rows < <(stat --printf='%Y %n\0' -- "${dirs[@]}" 2>/dev/null)
+  for lock in "${rows[@]}"; do
+    m=${lock%% *}; f=${lock#* }
+    (( NOW - m > LOCK_FLOOR )) || continue
+    say "lock      reclaim ${f##*/}"
+    (( DRY )) || rmdir -- "$f" 2>/dev/null
+  done
+  return 0
+}
 
 # --- is a full sweep due? ----------------------------------------------------------------------
+# State files only, down to the stamp: nothing here reads the cache's contents, a pid-file or a
+# transcript. The cache dir test above stays where it is on purpose: by default the state dir sits
+# under the cache dir, so a path walk that stalled there would stall the stamp's write as well.
+DUE=1
 if (( ! DRY )); then
   last_ok=""; last_fail=""; unresolved=""
   [[ -f "$STATE/last-complete" ]] && read -r last_ok < "$STATE/last-complete"
   [[ -f "$STATE/last-failure" ]] && read -r last_fail _ < "$STATE/last-failure"
   [[ "$last_ok" =~ ^[0-9]+$ ]] || last_ok=0
   [[ "$last_fail" =~ ^[0-9]+$ ]] || last_fail=0
-  (( NOW - last_ok >= SWEEP_EVERY )) || exit 0
-  (( last_fail > last_ok && NOW - last_fail < RETRY_AFTER )) && exit 0
-  # Before any sweep work, so a sweep killed by the dispatcher's timeout leaves it too. A stamp a
-  # completed sweep failed to remove reads as resolved, and this replaces it.
-  [[ -f "$STATE/first-unresolved" ]] && read -r unresolved < "$STATE/first-unresolved"
-  if [[ ! "$unresolved" =~ ^[0-9]+$ ]] || (( unresolved <= last_ok )); then
-    printf '%s\n' "$NOW" > "$STATE/first-unresolved" 2>/dev/null
+  (( NOW - last_ok >= SWEEP_EVERY )) || DUE=0
+  (( last_fail > last_ok && NOW - last_fail < RETRY_AFTER )) && DUE=0
+  if (( DUE )); then
+    # A stamp a completed sweep failed to remove reads as resolved, and this replaces it.
+    [[ -f "$STATE/first-unresolved" ]] && read -r unresolved < "$STATE/first-unresolved"
+    if [[ ! "$unresolved" =~ ^[0-9]+$ ]] || (( unresolved <= last_ok )); then
+      printf '%s\n' "$NOW" > "$STATE/first-unresolved" 2>/dev/null
+    fi
   fi
 fi
+(( DUE )) || { lock_pass; exit 0; }
 clock_ms; START_MS=$MS
 
 declare -A ACT=() GONE=()
@@ -194,7 +211,7 @@ fail() {   # <reason> — record, never stamp
 }
 
 # Budget 0 admits nothing, and a dry run has no budget: it reads, and acts on nothing.
-(( DRY || DEADLINE_MS )) || { fail "deadline ${DEADLINE_MS}ms"; exit 0; }
+(( DRY || DEADLINE_MS )) || { lock_pass; fail "deadline ${DEADLINE_MS}ms"; exit 0; }
 
 # --- config roots: pid-file dirs and deduped projects roots ------------------------------------
 ROOTS=()
@@ -320,6 +337,8 @@ for sid in "${!ACT[@]}"; do
   say "session   $sid gone (no owner, activity $(( (NOW - act) / 86400 )) d ago, window $(( window / 86400 )) d)"
   GONE[$sid]=1
 done
+
+lock_pass      # every read has returned: from here a kill can find work done
 
 # --- act on gone sessions ------------------------------------------------------------------------
 abandoned_due() {   # <verdict key> → 0 when its .abandoned is past retention
