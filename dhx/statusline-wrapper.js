@@ -139,12 +139,13 @@ process.stdin.on('end', () => {
     withSegmentDiag('fleet',      readFleetFeed()),
     withSegmentDiag('watch',      readWatchHealth(data && data.session_id)),
     withSegmentDiag('rnet',       readRecoveryNet()),     // recovery-net observer cache: fail-silent, not sigil-generating
+    withSegmentDiag('leakGc',     readLeakGcStale()),     // agent-leak janitor unresolved sweep: fail-silent, not sigil-generating
     withSegmentDiag('skillPressure', readSkillPressure()),  // D-01/D-02/D-03: fail-silent, not sigil-generating
     withSegmentDiag('wslPressure',   readWslPressure()),    // wsl-pressure cadence alarm: fail-silent, not sigil-generating
     withSegmentDiag('wslProbeBroken', readWslProbeBroken()), // wsl-pressure PROBE-BROKEN (dead-monitor): fail-silent, not sigil-generating
     withSegmentDiag('claudeCapBypass', readClaudeCapBypass()), // claude-cap bypass (census flag): fail-silent, not sigil-generating
     withSegmentDiag('wslMonitor', readWslMonitorState()),   // wsl-stack producer-liveness: fail-silent, not sigil-generating
-  ]).then(([rendererR, gitInfoR, cacheAgeR, burnOutputR, firstPromptR, healthR, driftR, fleetR, watchR, rnetR, skillPressureR, wslPressureR, wslProbeBrokenR, claudeCapBypassR, wslMonitorR]) => {
+  ]).then(([rendererR, gitInfoR, cacheAgeR, burnOutputR, firstPromptR, healthR, driftR, fleetR, watchR, rnetR, leakGcR, skillPressureR, wslPressureR, wslProbeBrokenR, claudeCapBypassR, wslMonitorR]) => {
     // Process each segment — fire the sigil + log if it threw, else pass-through.
     const ts = new Date().toISOString();
     function unwrap(result, fallback) {
@@ -184,6 +185,9 @@ process.stdin.on('end', () => {
     // the red tail (fail events).
     const rnet           = unwrap(rnetR,       () => ({ front: '', tail: '' }));
     const rnetWarning    = rnet.front;
+    // The janitor's unresolved sweep is fail-silent the same way: '' on ANY error, omitted from
+    // sigilCount, never a current session fault, and it joins the red tail beside rnet's.
+    const leakGcWarning  = unwrap(leakGcR, () => '');
     // skillPressure is fail-silent (D-01): own try/catch → '' on ANY error.
     // Do NOT add to sigilCount — a `⚠ skillPressure?` sigil contradicts fail-silent.
     const skillPressureWarning = unwrap(skillPressureR, () => '');
@@ -304,6 +308,7 @@ process.stdin.on('end', () => {
       // NOT watchWarning         — cross-repo watch-checker health, its own channel.
       // NOT rnetWarning          — cross-repo recovery-net wiring (2026-10-20), its own channel;
       //                            its fail-event tail is kept out of health.tail for the same reason.
+      // NOT leakGcWarning        — a cache janitor's unresolved sweep (2026-11-05), not this session.
       // NOT skillPressureWarning — workflow backlog, not current session health.
     ];
     const metaGlyph = computeMetaGlyph(currentFaults, health.tail, sigilCount);
@@ -329,7 +334,8 @@ process.stdin.on('end', () => {
     // empty (no ccburn, no GSD content).
     // The recovery-net fail-event token (`⚠ rnet:Nfail`, red) joins the same tail; it is not
     // passed to computeMetaGlyph above (see the NOT rnetWarning line).
-    const tailAll = [health.tail, rnet.tail].filter(Boolean).join(' ');
+    // So does the agent-leak janitor's `⚠ leak-gc:stale <N>d` (see the NOT leakGcWarning line).
+    const tailAll = [health.tail, rnet.tail, leakGcWarning].filter(Boolean).join(' ');
     if (tailAll) {
       if (line2) line2 += ` \x1b[2m│\x1b[0m ${tailAll}`;
       else       line1 += ` \x1b[2m│\x1b[0m ${tailAll}`;
@@ -1638,6 +1644,41 @@ function readRecoveryNet() {
     };
   } catch {
     return none;
+  }
+}
+
+// Agent-leak janitor, a sweep left unresolved (2026-11-05, operator choice "Token on refresh").
+// scripts/agent-leak-cache-gc.sh writes agent-leak-gc/first-unresolved under its sweep lock before
+// any sweep work, keeps the original time across retries and removes it after a completed sweep,
+// so a retry cannot restart the clock and a sweep killed by the dispatcher's timeout leaves one.
+// RED tail token `⚠ leak-gc:stale <N>d` once that stamp is 24 h old and newer than last-complete;
+// a stamp a completed sweep failed to remove therefore stays silent. Computed here on each refresh,
+// not by the janitor, so it crosses 24 h inside a long session with no new SessionStart.
+// FAIL-SILENT, the readFleetFeed rule: absent / unparseable stamp → nothing, never a `⚠ leakGc?`
+// sigil. An unparseable last-complete reads as no completion. An absent stamp is not proof of
+// health. One synchronous read when healthy, two when a stamp stands, no subprocess (D-14).
+// Probe: tests/probes/probe-statusline-leak-gc.js.
+const LEAK_GC_DIR = path.join(os.homedir(), '.cache', 'dhx', 'hooks', 'agent-leak-gc');
+const LEAK_GC_STALE_S = 86400;
+function readLeakGcEpoch(name) {
+  let raw;
+  try { raw = fs.readFileSync(path.join(LEAK_GC_DIR, name), 'utf8'); } catch { return null; }
+  const m = /^(\d{1,12})\s*$/.exec(raw);
+  return m ? Number(m[1]) : null;
+}
+function leakGcToken(stamp, lastComplete, nowS) {
+  if (stamp === null || stamp <= (lastComplete || 0)) return '';
+  const age = nowS - stamp;
+  if (age < LEAK_GC_STALE_S) return '';
+  return `\x1b[31m⚠ leak-gc:stale ${Math.floor(age / 86400)}d\x1b[0m`;
+}
+function readLeakGcStale() {
+  try {
+    const stamp = readLeakGcEpoch('first-unresolved');
+    if (stamp === null) return '';
+    return leakGcToken(stamp, readLeakGcEpoch('last-complete'), Math.floor(Date.now() / 1000));
+  } catch {
+    return '';
   }
 }
 
@@ -4584,6 +4625,8 @@ function getGitInfo(cwd) {
 }
 
 module.exports = {
+  // Agent-leak janitor stale token (2026-11-05) — probe-statusline-leak-gc.js pins its text and width.
+  leakGcToken,
   // gsd-shipped file integrity token (2026-10-06) — probe-gsd-integrity-check.sh pins the render.
   gsdIntegrityToken,
   // Hook delivery token (2026-10-09) — probe-deploy-dhx-hooks.sh pins every state's text and width.

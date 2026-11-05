@@ -18,6 +18,16 @@
 #   - the relay renames its own session's .abandoned back to .txt and delivers it;
 #   - the dispatcher runs the janitor through _dhx_child under timeout; a run prints nothing.
 #
+# Invariants (decisions.md 2026-11-05 janitor budget row):
+#   - own files inside 7 days make a session live with no owner or transcript read, on exactly the
+#     existing boundary, and retirement bookkeeping never counts as those files;
+#   - a grep status other than 0 or 1, or a file `stat` did not report, leaves a candidate unknown
+#     and untouched; an owner grep did name still counts; a torn pid-file hides no later owner;
+#   - an overrun acts on what it reached and never stamps, and repeated overruns empty a set of gone
+#     sessions, lock-held groups included; a retained group is no work;
+#   - first-unresolved is written before sweep work, survives retries and a kill, and goes on
+#     completion; sweeps.log holds bounded sweep-only rows.
+#
 # Run: bash tests/probes/probe-agent-leak-cache-gc.sh
 
 # SAFE_FOR_LIVE: yes   (HOME, the cache, the config roots and the /proc fixture are all mktemp)
@@ -252,6 +262,199 @@ grep -q "lone retired warning" <<<"$(jq -r '.hookSpecificOutput.additionalContex
 # =============================================================================================
 grep -qE '_dhx_child agent-leak-gc timeout .*scripts/agent-leak-cache-gc\.sh' "$DISPATCH" \
   && check "[6] the SessionStart dispatcher runs the janitor through _dhx_child under timeout" pass || check "[6] janitor not wired into session-start.sh" fail
+
+# =============================================================================================
+# Helpers for [7]-[9]: fault injection by PATH shim, never by racing a clock
+# =============================================================================================
+REAL_STAT=$(type -P stat); REAL_GREP=$(type -P grep); REAL_TR=$(type -P tr); REAL_CAT=$(type -P cat)
+SHIMS="$ROOT/shims"; mkdir -p "$SHIMS"
+shim() {    # <name> <tool> <body> → SHIM, a dir to put first on PATH (set here: never call in $( ))
+  mkdir -p "$SHIMS/$1" || { echo "FAIL fixture setup: shim dir"; exit 1; }
+  printf '#!/bin/sh\n%s\n' "$3" > "$SHIMS/$1/$2"; chmod +x "$SHIMS/$1/$2"
+  SHIM="$SHIMS/$1"
+}
+retry_ready() { printf '%s deadline\n' $(( NOW - 2*3600 )) > "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/last-failure"; }   # past the 1 h backoff
+stamped() { [[ -s "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/last-complete" ]]; }
+gone_rec() { local s=$(uuid "$1"); transcript "$s" $((10*D)); rec "$s" 1000000001 $((10*D)) v2; printf '%s' "$s"; }
+last_row() { tail -n 1 "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/sweeps.log" 2>/dev/null; }
+
+# =============================================================================================
+# [7] an overrun makes progress and never stamps (work-limit seam, no clock)
+# =============================================================================================
+setup overrun
+L=$(uuid 20); owner "$L" 3333 700 700; rec "$L" 1000000001 $((10*D)) v1; transcript "$L" $((10*D))
+G1=$(gone_rec 21); G2=$(gone_rec 22); G3=$(gone_rec 23)
+for i in 1 2 3; do g=$(uuid $((20+i))); ver "$g" "${i}${i}${i}${i}${i}${i}${i}${i}aaaaaaaa" txt $((10*D)); done
+DHX_AGENT_LEAK_GC_WORK_LIMIT=2 gc >/dev/null
+left=$(ls "$CACHE" | grep -c -E "agent-leak-.*($G1|$G2|$G3).*\.(meta\.json|txt)$")
+[[ "$left" -eq 4 ]] && ! stamped && [[ -s "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/last-failure" ]] \
+  && [[ "$(wc -l < "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/visited")" -eq 2 ]] \
+  && check "[7a] an overrun acts on the groups it reached, records a failure and writes no stamp" pass \
+  || check "[7a] expected 4 of 6 groups left, no stamp (left=$left stamped=$(stamped && echo y || echo n))" fail
+runs=1
+while ! stamped && (( runs < 12 )); do
+  retry_ready; DHX_AGENT_LEAK_GC_WORK_LIMIT=1 gc >/dev/null; runs=$((runs+1))
+done
+left=$(ls "$CACHE" | grep -c -E "agent-leak-.*($G1|$G2|$G3).*\.(meta\.json|pre|txt)$")
+[[ "$left" -eq 0 ]] && stamped && [[ $runs -eq 5 ]] && ! there "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/visited" \
+  && there "$CACHE/agent-leak-$L-1000000001.meta.json" \
+  && check "[7b] repeated overruns empty the gone sessions, one group a run, then stamp; the live session keeps its files" pass \
+  || check "[7b] expected empty at run 5 (left=$left runs=$runs stamped=$(stamped && echo y || echo n))" fail
+
+setup overrun-stuck
+# Seven held verdicts and one removable one, in one hash-ordered list: records sort ahead of
+# verdicts, so only a verdict can sit behind a held verdict. Whichever comes first, one group a run
+# reaches the removable one by run 8, and without the visited list a held group would keep the turn.
+for i in 1 2 3 4 5 6 7; do g=$(uuid $((30+i))); transcript "$g" $((10*D)); ver "$g" "${i}${i}${i}${i}${i}${i}${i}${i}bbbbbbbb" txt $((10*D)); lockdir "$g" "${i}${i}${i}${i}${i}${i}${i}${i}bbbbbbbb" 60; done
+g=$(uuid 38); transcript "$g" $((10*D)); ver "$g" 8888888888888888 txt $((10*D))
+for r in 1 2 3 4 5 6 7 8; do
+  [[ $r -gt 1 ]] && retry_ready
+  DHX_AGENT_LEAK_GC_WORK_LIMIT=1 gc >/dev/null
+done
+held=$(ls "$CACHE" | grep -c -E '\.txt$')
+there "$CACHE/agent-leak-verdict-$g-8888888888888888.abandoned" && [[ "$held" -eq 7 ]] && ! stamped \
+  && check "[7c] lock-held groups cannot starve the rest: each attempted group yields its turn; they stay, no stamp" pass \
+  || check "[7c] expected the removable verdict retired and 7 held verdicts kept (held=$held)" fail
+
+setup overrun-retained
+K=$(uuid 40); transcript "$K" $((10*D)); ver "$K" cccccccccccccccc txt $((10*D)) att
+gc >/dev/null
+rm -f "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/last-complete"
+G4=$(gone_rec 41); G5=$(gone_rec 42)
+DHX_AGENT_LEAK_GC_WORK_LIMIT=1 gc >/dev/null
+read -r _ _ outcome _ _ acted <<<"$(last_row)"
+[[ "$outcome" == deadline && "$acted" == 1 ]] && there "$CACHE/agent-leak-verdict-$K-cccccccccccccccc.abandoned" \
+  && check "[7d] a retained .abandoned is no work: the limit is spent on a group with something due" pass \
+  || check "[7d] expected deadline after one acted group (row: $(last_row))" fail
+
+setup overrun-torn
+G6=$(gone_rec 43); G7=$(gone_rec 44)
+mkdir -p "$DHX_HOOKS_CACHE_DIR/agent-leak-gc"
+printf '%s' "$CACHE/agent-leak-$G6-10000" > "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/visited"     # a killed append: no newline, half a key
+gc >/dev/null
+! there "$CACHE/agent-leak-$G6-1000000001.meta.json" && ! there "$CACHE/agent-leak-$G7-1000000001.meta.json" && stamped \
+  && check "[7e] a torn visited line reads as not visited" pass || check "[7e] a torn line changed the sweep" fail
+
+# =============================================================================================
+# [8] the prune and incomplete reads never turn a session gone
+# =============================================================================================
+setup prune
+export DHX_AGENT_LEAK_GC_NOW=$NOW
+printf '{"pid":9000,"sessionId":"someone-else","procStart":"1"}\n' > "$CFG/sessions/9000.json"   # so the owner read runs
+FRESH_S=$(uuid 50); transcript "$FRESH_S" $((40*D)); rec "$FRESH_S" 1000000001 $((2*D)) v2      # own files fresh, transcript 40 d old, no owner
+EDGE=$(uuid 51); transcript "$EDGE" $((40*D)); rec "$EDGE" 1000000001 $((7*D)) v2                # own files exactly 7 d old: the rule's <= boundary
+PAST=$(uuid 52); transcript "$PAST" $((40*D)); rec "$PAST" 1000000001 $((7*D + 1)) v2            # one second past it
+RET=$(uuid 53); transcript "$RET" $((40*D)); ver "$RET" dddddddddddddddd abandoned 60 att          # fresh .abandoned + .attempts, bookkeeping only
+touch -d "$(ago $((10*D)))" "$CACHE/agent-leak-verdict-$RET-dddddddddddddddd.attempts"; touch "$CACHE/agent-leak-verdict-$RET-dddddddddddddddd.abandoned"
+OUT=$(gc --dry-run)
+grep -q "$FRESH_S live" <<<"$OUT" && grep -q "$EDGE live" <<<"$OUT" && grep -q "$PAST gone" <<<"$OUT" && grep -q "$RET gone" <<<"$OUT" \
+  && check "[8a] pruned on the rule's own boundary: fresh and exactly-7-day own files live; a second past, or retirement bookkeeping alone, gone" pass \
+  || check "[8a] verdicts: $(tr '\n' '|' <<<"$OUT" | cut -c1-300)" fail
+shim nofail grep 'exit 2'; NOFAIL=$SHIM
+OUT=$(PATH="$NOFAIL:$PATH" gc --dry-run)
+grep -q "$FRESH_S live" <<<"$OUT" && ! grep -q "$FRESH_S gone" <<<"$OUT" && grep -q "$PAST unknown" <<<"$OUT" \
+  && check "[8b] a pruned session stays live, never gone, while the owner read fails" pass || check "[8b] $(tr '\n' '|' <<<"$OUT" | cut -c1-300)" fail
+PATH="$NOFAIL:$PATH" gc >/dev/null
+there "$CACHE/agent-leak-$FRESH_S-1000000001.meta.json" && there "$CACHE/agent-leak-$PAST-1000000001.meta.json" \
+  && check "[8c] grep rc 2 with no hits: every candidate is unknown, nothing removed" pass || check "[8c] removed under an incomplete owner read" fail
+rm -f "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/last-complete"
+shim weird grep 'exit 255'; WEIRD=$SHIM
+OUT=$(PATH="$WEIRD:$PATH" gc --dry-run)
+grep -q "$PAST unknown" <<<"$OUT" && check "[8d] a status that is neither 0 nor 1 reads incomplete: the guard is exact, not a <= 1 test" pass || check "[8d] rc 255 read as complete" fail
+
+setup prune-partial
+O1=$(uuid 54); O2=$(uuid 55)
+owner "$O1" 4444 800 800
+transcript "$O1" $((40*D)); transcript "$O2" $((40*D)); rec "$O1" 1000000001 $((40*D)) v2; rec "$O2" 1000000001 $((40*D)) v2
+shim partial grep "\"$REAL_GREP\" \"\$@\"; exit 2"; PARTIAL=$SHIM
+OUT=$(PATH="$PARTIAL:$PATH" gc --dry-run)
+grep -q "$O1 live (owner)" <<<"$OUT" && grep -q "$O2 unknown" <<<"$OUT" \
+  && check "[8e] grep rc 2 beside a real hit: the owner still counts, the other candidate is unknown" pass || check "[8e] $(tr '\n' '|' <<<"$OUT" | cut -c1-300)" fail
+
+setup stat-drop
+TR=$(uuid 56); transcript "$TR" $((40*D)); rec "$TR" 1000000001 $((40*D)) v2
+CF=$(uuid 57); transcript "$CF" $((40*D)); rec "$CF" 1000000001 $((40*D)) v2
+shim dropt stat "\"$REAL_STAT\" \"\$@\" | \"$REAL_TR\" '\\0' '\\n' | \"$REAL_GREP\" -v -- '$TR.jsonl' | \"$REAL_TR\" '\\n' '\\0'"; DROPT=$SHIM
+OUT=$(PATH="$DROPT:$PATH" gc --dry-run)
+PATH="$DROPT:$PATH" gc >/dev/null
+grep -q "$TR unknown" <<<"$OUT" && there "$CACHE/agent-leak-$TR-1000000001.meta.json" && grep -q "$CF gone" <<<"$OUT" \
+  && check "[8f] a transcript stat did not report: that session is unknown and kept, the other still judged" pass || check "[8f] $(tr '\n' '|' <<<"$OUT" | cut -c1-300)" fail
+rm -f "$DHX_HOOKS_CACHE_DIR/agent-leak-gc/last-complete"
+setup stat-drop-own
+FF=$(uuid 58); transcript "$FF" $((40*D)); rec "$FF" 1000000001 $((2*D)) v2; ver "$FF" eeeeeeeeeeeeeeee txt $((2*D))
+shim dropo stat "\"$REAL_STAT\" \"\$@\" | \"$REAL_TR\" '\\0' '\\n' | \"$REAL_GREP\" -v -- 'agent-leak-' | \"$REAL_TR\" '\\n' '\\0'"; DROPO=$SHIM
+OUT=$(PATH="$DROPO:$PATH" gc --dry-run)
+PATH="$DROPO:$PATH" gc >/dev/null
+grep -q "$FF unknown" <<<"$OUT" && there "$CACHE/agent-leak-$FF-1000000001.meta.json" && there "$CACHE/agent-leak-verdict-$FF-eeeeeeeeeeeeeeee.txt" \
+  && check "[8g] the cache's own stat reported nothing: fresh files never read as old, the session is unknown and kept" pass || check "[8g] $(tr '\n' '|' <<<"$OUT" | cut -c1-300)" fail
+
+setup owner-shapes
+TORN=$(uuid 59); LNK=$(uuid 60); NEST=$(uuid 61)
+printf '{"sessionId":"%s", torn' "$TORN" > "$CFG/sessions/1000.json"     # sorts first, and names the session
+owner "$TORN" 5555 900 900
+mkdir -p "$S/elsewhere" "$CFG/sessions/sub"
+printf '{"pid":6666,"sessionId":"%s","procStart":"901"}\n' "$LNK" > "$S/elsewhere/link.json"; ln -s "$S/elsewhere/link.json" "$CFG/sessions/6666.json"
+mkdir -p "$PROCD/6666"; printf '6666 (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 901 0 0\n' > "$PROCD/6666/stat"
+printf '{"pid":7777,"sessionId":"%s","procStart":"902"}\n' "$NEST" > "$CFG/sessions/sub/7777.json"
+mkdir -p "$PROCD/7777"; printf '7777 (x) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 902 0 0\n' > "$PROCD/7777/stat"
+for s in "$TORN" "$LNK" "$NEST"; do transcript "$s" $((40*D)); rec "$s" 1000000001 $((40*D)) v2; done
+OUT=$(gc --dry-run)
+grep -q "$TORN live (owner)" <<<"$OUT" && grep -q "$LNK live (owner)" <<<"$OUT" && grep -q "$NEST gone" <<<"$OUT" \
+  && check "[8h] pid-file reach is the top-level list: a torn file hides no later owner, a symlink counts, a nested file does not" pass || check "[8h] $(tr '\n' '|' <<<"$OUT" | cut -c1-300)" fail
+
+setup spawn-count
+S1=$(uuid 62); transcript "$S1" $((40*D)); rec "$S1" 1000000001 $((40*D)) v2
+for i in 1 2 3 4 5; do printf '{"pid":%s,"sessionId":"other-%s","procStart":"1"}\n' "$((8000+i))" "$i" > "$CFG/sessions/$((8000+i)).json"; done
+COUNT="$S/jq.count"; JQ=$(type -P jq)
+shim count jq "printf x >> '$COUNT'; exec \"$JQ\" \"\$@\""; CNT=$SHIM
+PATH="$CNT:$PATH" gc --dry-run >/dev/null
+[[ ! -s "$COUNT" ]] && check "[8i] pid-files naming no candidate cost no jq: the pattern list holds no empty line" pass || check "[8i] jq ran $(wc -c < "$COUNT") times" fail
+
+setup quiet-cd
+mkdir -p "$S/cdpath/cfg/sessions" "$S/cdpath/cfg/projects"     # a hit: `cd` would print it and land there
+R1=$(uuid 63); transcript "$R1" $((10*D)); rec "$R1" 1000000001 $((10*D)) v2
+OUT=$(cd "$S" && CDPATH="$S/cdpath" DHX_AGENT_LEAK_GC_CONFIG_ROOTS="cfg:cfg" bash "$GC" 2>&1); RC=$?
+[[ $RC -eq 0 && -z "$OUT" ]] && ! there "$CACHE/agent-leak-$R1-1000000001.meta.json" \
+  && check "[8j] relative roots resolve from the start dir and a CDPATH prints nothing" pass || check "[8j] rc=$RC out=${OUT:0:80}" fail
+
+# =============================================================================================
+# [9] the unresolved stamp and sweep-only rows
+# =============================================================================================
+setup stamp
+SD="$DHX_HOOKS_CACHE_DIR/agent-leak-gc"
+X=$(gone_rec 70)
+OUT=$(gc --dry-run)
+! there "$SD/first-unresolved" && ! there "$SD/sweeps.log" && check "[9a] a dry run writes neither the stamp nor a row" pass || check "[9a] dry run wrote state" fail
+DHX_AGENT_LEAK_GC_NOW=$(( NOW - 5*3600 )) DHX_AGENT_LEAK_GC_DEADLINE_MS=0 gc >/dev/null
+FIRST=$(cat "$SD/first-unresolved" 2>/dev/null); read -r _ _ o0 _ < "$SD/sweeps.log"
+[[ "$FIRST" == $(( NOW - 5*3600 )) && "$o0" == deadline ]] && check "[9b] a failed sweep leaves first-unresolved and a deadline row" pass || check "[9b] stamp=$FIRST row=$(cat "$SD/sweeps.log" 2>/dev/null)" fail
+DHX_AGENT_LEAK_GC_NOW=$(( NOW - 3*3600 )) DHX_AGENT_LEAK_GC_DEADLINE_MS=0 gc >/dev/null
+[[ "$(cat "$SD/first-unresolved")" == "$FIRST" && "$(cut -d' ' -f1 "$SD/last-failure")" == $(( NOW - 3*3600 )) ]] \
+  && check "[9c] a retry moves last-failure and keeps the original first-unresolved" pass || check "[9c] retry restarted the clock" fail
+gc >/dev/null
+read -r e ms o rs _ < <(last_row)
+! there "$SD/first-unresolved" && [[ "$o" == complete && "$ms" =~ ^[0-9]+$ && "$rs" -ge 1 ]] \
+  && check "[9d] a completed sweep removes the stamp and writes a sweep row with its own duration" pass || check "[9d] row=$(last_row) stamp=$(cat "$SD/first-unresolved" 2>/dev/null)" fail
+ROWS=$(wc -l < "$SD/sweeps.log"); gc >/dev/null
+[[ "$(wc -l < "$SD/sweeps.log")" == "$ROWS" ]] && check "[9e] the memo path writes no row, so the log reads sweeps alone" pass || check "[9e] memo path logged" fail
+printf '%s\n' $(( NOW - 7*3600 )) > "$SD/last-complete"
+printf '%s\n' $(( NOW - 9*3600 )) > "$SD/first-unresolved"      # a completion whose rm failed
+DHX_AGENT_LEAK_GC_NOW=$NOW DHX_AGENT_LEAK_GC_DEADLINE_MS=0 gc >/dev/null
+[[ "$(cat "$SD/first-unresolved")" == "$NOW" ]] && check "[9f] a stamp older than the last completion is resolved: the next due sweep starts a new one" pass || check "[9f] stale stamp kept" fail
+for i in $(seq 1 41); do echo "1 1 complete 1 0 0"; done > "$SD/sweeps.log"
+rm -f "$SD/last-complete" "$SD/last-failure"; gc >/dev/null
+[[ "$(wc -l < "$SD/sweeps.log")" -eq 20 ]] && check "[9g] sweeps.log is bounded: trimmed to 20 past 40" pass || check "[9g] rows=$(wc -l < "$SD/sweeps.log")" fail
+
+setup stamp-kill
+SD="$DHX_HOOKS_CACHE_DIR/agent-leak-gc"
+K1=$(gone_rec 71)
+PIDF="$S/gc.pid"
+shim killer stat "kill -KILL \"\$(\"$REAL_CAT\" '$PIDF')\"; exit 1"; KILLER=$SHIM
+PATH="$KILLER:$PATH" bash -c 'echo $$ > "$1"; exec bash "$2"' _ "$PIDF" "$GC" >/dev/null 2>&1; RC=$?
+[[ $RC -eq 137 ]] && there "$SD/first-unresolved" && ! there "$SD/last-failure" && ! there "$SD/sweeps.log" && there "$CACHE/agent-leak-$K1-1000000001.meta.json" \
+  && check "[9h] a sweep killed mid-read leaves first-unresolved, no failure and no row, and touches nothing" pass \
+  || check "[9h] rc=$RC stamp=$(there "$SD/first-unresolved" && echo y || echo n) failure=$(there "$SD/last-failure" && echo y || echo n)" fail
+unset DHX_AGENT_LEAK_GC_NOW
 
 echo ""
 echo "$PASS passed, $FAIL failed"

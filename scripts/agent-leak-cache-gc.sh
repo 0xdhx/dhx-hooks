@@ -28,12 +28,31 @@
 #   - State lives under ${DHX_HOOKS_CACHE_DIR:-~/.cache/dhx/hooks}/agent-leak-gc/, outside the
 #     agent-leak-* names this script reads, ages and removes.
 #
-# LIVENESS (operator choice "Owner, then activity, 30-day unknown"). A session is LIVE if:
-#   1. OWNER — checked first, before any session is judged: some <config-root>/sessions/<pid>.json
-#      (CC writes one per process) has `sessionId` == the session and `procStart` == field 22 of
-#      /proc/<pid>/stat (the guard against pid-file linger and pid reuse — the same anchor as
-#      skills scripts/dhx-history/enumerate-live-sessions.sh). An idle terminal open for weeks
-#      is live by this rule; or
+# COST (2026-11-05, operator choice "Prune, batch, fair resume"). Host contention multiplies every
+# process start, so a sweep's wall time follows its spawn count, not its work. Keep the sweep's
+# spawns constant in the session count: judging reads with one grep and one stat, the sweep's
+# bookkeeping with builtins, and spawn per group only to act.
+#
+# BUDGET. A wall budget, checked before each group acted on after the first (an admitted group
+# finishes) and once more before stamping, so an overrun has acted on what it reached and never
+# stamps. Budget 0 admits nothing. `visited` in the state dir lists the groups this unfinished
+# pass attempted: the next run takes the others first, so an overrun repeated on eligible retries
+# empties a set of gone sessions. It orders work and authorizes nothing: every run re-judges. It
+# holds for retries that reach the action phase; setup alone can outlast the dispatcher's 5 s
+# kill, and a lock-held group runs behind newer ones (docs/decisions.md 2026-11-05 row).
+#
+# UNRESOLVED STAMP. `first-unresolved` is written under the lock before any sweep work when none
+# stands, kept across retries, and removed after a completed sweep, so a killed sweep leaves one
+# too. dhx/statusline-wrapper.js reads it on each refresh and shows `⚠ leak-gc:stale <N>d` once
+# it is 24 h old and newer than `last-complete`. Its absence is not proof of health.
+# `sweeps.log` holds one `<epoch> <ms> <complete|deadline> <sessions> <gone> <acted>` row per
+# finished sweep, bounded like the dispatcher's timing logs; a killed sweep gets no row.
+#
+# LIVENESS (operator choice "Owner, then activity, 30-day unknown"). A session is LIVE if either:
+#   1. OWNER — some <config-root>/sessions/<pid>.json (CC writes one per process) has `sessionId`
+#      == the session and `procStart` == field 22 of /proc/<pid>/stat (the guard against pid-file
+#      linger and pid reuse — the same anchor as skills scripts/dhx-history/enumerate-live-sessions.sh).
+#      An idle terminal open for weeks is live by this rule; or
 #   2. ACTIVITY — the newest mtime over its main transcript <projects>/*/<sid>.jsonl, its
 #      subagent transcripts <projects>/*/<sid>/subagents/*.jsonl (every projects root, symlinks
 #      deduped) and its own agent-leak files is under 7 days. A transcript's mtime only runs LATE
@@ -42,6 +61,12 @@
 #   A session no transcript names (a cwd-hash id, a `probe-<pid>` tag) is judged on its own files
 #   with a 30-day floor. If a pid-file dir or a projects root cannot be read, every session is
 #   UNKNOWN and nothing of any session is touched (locks excepted).
+#   THE PRUNE. Own files inside 7 days satisfy rule 2 whatever the transcripts say, and the
+#   unnamed floor is longer, so such a session is live with neither read. Only the rest are
+#   CANDIDATES, read in one pass. INCOMPLETE COVERAGE never reads as gone: a grep status other
+#   than 0 or 1 (`wait` can also report a value grep never returned) leaves every candidate it did
+#   not name as an owner UNKNOWN, and a file found but not reported by `stat` makes its session
+#   UNKNOWN.
 #   Retained risk: after /clear a pid-file keeps the pre-clear id (CC #53037), so a new id idle
 #   over 7 days reads as gone; its pending verdicts are retired, not deleted (below).
 #
@@ -54,7 +79,8 @@
 #     `mkdir` lock (held → skipped this sweep). A pending `.txt` becomes `.abandoned`, its
 #     `.attempts` kept beside it; both go 7 days after the rename (ctime, which a rename sets).
 #     `.confirmed`, `.undelivered` and crashed `.tmp.*` go. dhx-agent-leak-relay.sh renames a
-#     session's `.abandoned` back to `.txt` the next time that session runs.
+#     session's `.abandoned` back to `.txt` the next time that session runs. A group holding only
+#     a retained `.abandoned` has nothing due: it is no work, takes no lock and starts no process.
 #   Live and unknown sessions are never touched. Names this script cannot parse are left alone.
 #
 # OUTPUT. Silent on every normal path (stdout reaches the dispatcher's context). --dry-run prints
@@ -69,8 +95,11 @@
 #   DHX_AGENT_LEAK_GC_PROC       /proc replacement (fixture <dir>/<pid>/stat)
 #   DHX_AGENT_LEAK_GC_NOW        epoch seconds used as "now" (ctime cannot be backdated)
 #   DHX_AGENT_LEAK_GC_DEADLINE_MS  sweep budget (default 2000)
+#   DHX_AGENT_LEAK_GC_WORK_LIMIT   overrun after this many groups (default 0, none): trips the
+#                                budget deterministically mid-sweep
 
 set -uo pipefail
+unset CDPATH               # a CDPATH hit makes `cd` print, and stdout reaches the context
 
 DRY=0
 case "${1:-}" in
@@ -82,29 +111,31 @@ esac
 CACHE="${DHX_AGENT_LEAK_MAILBOX_DIR:-$HOME/.cache/dhx}"
 STATE="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/agent-leak-gc"
 PROC="${DHX_AGENT_LEAK_GC_PROC:-/proc}"
-NOW="${DHX_AGENT_LEAK_GC_NOW:-$(date +%s)}"
+NOW="${DHX_AGENT_LEAK_GC_NOW:-${EPOCHSECONDS:-$(date +%s)}}"
 DEADLINE_MS="${DHX_AGENT_LEAK_GC_DEADLINE_MS:-2000}"
+WORK_LIMIT="${DHX_AGENT_LEAK_GC_WORK_LIMIT:-0}"
 LOCK_FLOOR=3600            # 1 h: past CC's 600 s command-hook default
 SWEEP_EVERY=21600          # 6 h between completed sweeps
 RETRY_AFTER=3600           # 1 h after a recorded failure
 LIVE_WINDOW=604800         # 7 d of activity keeps a session live
 UNNAMED_WINDOW=2592000     # 30 d for an id no transcript names
 ABANDONED_KEEP=604800      # 7 d after retirement
+LOG_MAX=40                 # sweeps.log trims to its last 20 past this (the dispatcher's shape)
 
-[[ "$NOW" =~ ^[0-9]+$ && "$DEADLINE_MS" =~ ^[0-9]+$ ]] || exit 0
+[[ "$NOW" =~ ^[0-9]+$ && "$DEADLINE_MS" =~ ^[0-9]+$ && "$WORK_LIMIT" =~ ^[0-9]+$ ]] || exit 0
 [[ -d "$CACHE" ]] || exit 0
 command -v flock >/dev/null 2>&1 || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
 say() { (( DRY )) && printf '%s\n' "$*"; return 0; }
 mtime() { stat -c %Y -- "$1" 2>/dev/null; }
-ctime() { stat -c %Z -- "$1" 2>/dev/null; }
-now_ms() { local t=${EPOCHREALTIME/,/.}; printf '%s' "$(( ${t%.*} * 1000 + 10#${t#*.} / 1000 ))"; }
+clock_ms() { local t=${EPOCHREALTIME/,/.}; MS=$(( ${t%.*} * 1000 + 10#${t#*.} / 1000 )); }
+over_budget() { clock_ms; (( MS - START_MS > DEADLINE_MS )); }
 
 if (( DRY )); then
   LOCKFD_PATH=/dev/null
 else
-  mkdir -p "$STATE" 2>/dev/null || exit 0
+  [[ -d "$STATE" ]] || mkdir -p "$STATE" 2>/dev/null || exit 0
   LOCKFD_PATH="$STATE/sweep.lock"
 fi
 exec 9>>"$LOCKFD_PATH" 2>/dev/null || exit 0
@@ -123,19 +154,47 @@ done
 
 # --- is a full sweep due? ----------------------------------------------------------------------
 if (( ! DRY )); then
-  last_ok=$(cat "$STATE/last-complete" 2>/dev/null); [[ "$last_ok" =~ ^[0-9]+$ ]] || last_ok=0
-  last_fail=$(cut -d' ' -f1 "$STATE/last-failure" 2>/dev/null); [[ "$last_fail" =~ ^[0-9]+$ ]] || last_fail=0
+  last_ok=""; last_fail=""; unresolved=""
+  [[ -f "$STATE/last-complete" ]] && read -r last_ok < "$STATE/last-complete"
+  [[ -f "$STATE/last-failure" ]] && read -r last_fail _ < "$STATE/last-failure"
+  [[ "$last_ok" =~ ^[0-9]+$ ]] || last_ok=0
+  [[ "$last_fail" =~ ^[0-9]+$ ]] || last_fail=0
   (( NOW - last_ok >= SWEEP_EVERY )) || exit 0
   (( last_fail > last_ok && NOW - last_fail < RETRY_AFTER )) && exit 0
+  # Before any sweep work, so a sweep killed by the dispatcher's timeout leaves it too. A stamp a
+  # completed sweep failed to remove reads as resolved, and this replaces it.
+  [[ -f "$STATE/first-unresolved" ]] && read -r unresolved < "$STATE/first-unresolved"
+  if [[ ! "$unresolved" =~ ^[0-9]+$ ]] || (( unresolved <= last_ok )); then
+    printf '%s\n' "$NOW" > "$STATE/first-unresolved" 2>/dev/null
+  fi
 fi
-START_MS=$(now_ms)
+clock_ms; START_MS=$MS
 
+declare -A ACT=() GONE=()
+ACTED=0
+
+record_sweep() {   # <complete|deadline> — one bounded row, none on a dry run
+  local -a rows
+  clock_ms
+  printf '%s %s %s %s %s %s\n' "$NOW" "$(( MS - START_MS ))" "$1" "${#ACT[@]}" "${#GONE[@]}" "$ACTED" \
+    >> "$STATE/sweeps.log" 2>/dev/null || return 0
+  mapfile -t rows < "$STATE/sweeps.log" 2>/dev/null || return 0
+  if (( ${#rows[@]} > LOG_MAX )); then
+    printf '%s\n' "${rows[@]: -20}" > "$STATE/sweeps.log.tmp" 2>/dev/null \
+      && mv -f "$STATE/sweeps.log.tmp" "$STATE/sweeps.log" 2>/dev/null
+  fi
+  return 0
+}
 fail() {   # <reason> — record, never stamp
   say "sweep     INCOMPLETE: $1"
   (( DRY )) && return 0
   printf '%s %s\n' "$NOW" "$1" > "$STATE/last-failure.tmp" 2>/dev/null && mv -f "$STATE/last-failure.tmp" "$STATE/last-failure" 2>/dev/null
+  record_sweep deadline
   return 0
 }
+
+# Budget 0 admits nothing, and a dry run has no budget: it reads, and acts on nothing.
+(( DRY || DEADLINE_MS )) || { fail "deadline ${DEADLINE_MS}ms"; exit 0; }
 
 # --- config roots: pid-file dirs and deduped projects roots ------------------------------------
 ROOTS=()
@@ -145,7 +204,7 @@ else
   ROOTS=("$HOME/.claude" "$HOME"/.ccs/instances/*)
   [[ -n "${CLAUDE_CONFIG_DIR:-}" ]] && ROOTS+=("$CLAUDE_CONFIG_DIR")
 fi
-SESS_DIRS=(); PROJ_DIRS=(); SCAN_OK=1
+SESS_DIRS=(); PROJ_DIRS=(); SCAN_OK=1; START_DIR=$PWD
 declare -A SEEN=()
 for r in "${ROOTS[@]}"; do
   [[ -n "$r" && -d "$r" ]] || continue
@@ -153,7 +212,10 @@ for r in "${ROOTS[@]}"; do
     d="$r/$kind"
     [[ -e "$d" ]] || continue
     if [[ ! -d "$d" || ! -r "$d" || ! -x "$d" ]]; then SCAN_OK=0; continue; fi
-    real=$(readlink -f -- "$d" 2>/dev/null) || { SCAN_OK=0; continue; }
+    # In this shell, not `$(readlink -f)`: a dir per root costs 10 spawns on this host.
+    cd -P -- "$d" 2>/dev/null || { SCAN_OK=0; continue; }
+    real=$PWD
+    cd -- "$START_DIR" 2>/dev/null || cd /
     [[ -n "${SEEN[$real]:-}" ]] && continue
     SEEN[$real]=1
     if [[ "$kind" == sessions ]]; then SESS_DIRS+=("$real"); else PROJ_DIRS+=("$real"); fi
@@ -165,8 +227,13 @@ done
 # Verdict: agent-leak-verdict-<sid>-<sha16>.txt|confirmed|undelivered|abandoned|attempts|tmp.<x>
 REC_RE='^agent-leak-(.+)-([0-9]{10,})\.(pre|meta\.json|meta\.json\.claimed\..+|meta\.json\.tmp)$'
 VER_RE='^agent-leak-verdict-(.+)-([0-9a-f]{16})\.(txt|confirmed|undelivered|abandoned|attempts|tmp\..+)$'
-declare -A ACT=() GROUPS_R=() GROUPS_V=()
-for f in "$CACHE"/agent-leak-*; do
+declare -A GROUPS_R=() GROUPS_V=() FILE_M=() FILE_C=() UNREAD=()
+CACHE_FILES=("$CACHE"/agent-leak-*)
+if (( ${#CACHE_FILES[@]} )); then
+  while IFS=' ' read -r -d '' m c f; do FILE_M[$f]=$m; FILE_C[$f]=$c; done \
+    < <(stat --printf='%Y %Z %n\0' -- "${CACHE_FILES[@]}" 2>/dev/null)
+fi
+for f in "${CACHE_FILES[@]}"; do
   [[ -f "$f" ]] || continue
   n=${f##*/}
   if [[ "$n" =~ $VER_RE ]]; then
@@ -182,49 +249,67 @@ for f in "$CACHE"/agent-leak-*; do
     say "skip      unparsed $n"
     continue
   fi
-  m=$(mtime "$f") || continue
+  m=${FILE_M[$f]:-}
+  [[ -n "$m" ]] || { UNREAD[$sid]=1; [[ -n "${ACT[$sid]+x}" ]] || ACT[$sid]=0; continue; }
   (( m > ${ACT[$sid]:-0} )) && ACT[$sid]=$m
   [[ -n "${ACT[$sid]+x}" ]] || ACT[$sid]=0
 done
 for key in "${!GROUPS_V[@]}"; do sid=${GROUPS_V[$key]}; [[ -n "${ACT[$sid]+x}" ]] || ACT[$sid]=0; done
 
-# --- judge each session -------------------------------------------------------------------------
-owner_live() {   # <sid> → 0 when a guarded pid-file names it
-  local sid=$1 d pf pid ps st
-  local -a files
+# --- read what judging needs, once ---------------------------------------------------------------
+declare -A CAND=() OWNED=() TM=() PATH_SID=() REPORTED=()
+OWNER_READ_OK=1
+for sid in "${!ACT[@]}"; do
+  act=${ACT[$sid]}
+  (( NOW - act <= LIVE_WINDOW )) || CAND[$sid]=1
+done
+if (( SCAN_OK && ${#CAND[@]} )); then
+  printf -v cand_list '%s\n' "${!CAND[@]}"
+  cand_list=${cand_list%$'\n'}          # `<<<` adds its own, and an empty -F pattern matches all
   for d in "${SESS_DIRS[@]}"; do
-    files=("$d"/*.json)
-    (( ${#files[@]} )) || continue      # never hand grep zero files: it would read stdin
-    while IFS= read -r pf; do
-      [[ -n "$pf" ]] || continue
-      read -r pid ps < <(jq -r --arg s "$sid" 'select(.sessionId == $s) | "\(.pid) \(.procStart)"' "$pf" 2>/dev/null) || continue
-      [[ "$pid" =~ ^[0-9]+$ && -n "$ps" ]] || continue
-      st=$(cat "$PROC/$pid/stat" 2>/dev/null) || continue
+    pid_files=("$d"/*.json)
+    (( ${#pid_files[@]} )) || continue  # never hand grep zero files: it would read stdin
+    mapfile -t hits < <(command grep -l -F -f - -- "${pid_files[@]}" 2>/dev/null <<<"$cand_list")
+    wait $!; rc=$?
+    case "$rc" in 0|1) ;; *) OWNER_READ_OK=0 ;; esac
+    for pf in "${hits[@]}"; do          # one jq per file: jq stops at the first torn one
+      IFS=$'\x1f' read -r sid pid ps < <(jq -r '"\(.sessionId)\u001f\(.pid)\u001f\(.procStart)"' "$pf" 2>/dev/null) || continue
+      [[ -n "$sid" && -n "${CAND[$sid]:-}" && "$pid" =~ ^[0-9]+$ && -n "$ps" ]] || continue
+      st=""
+      { read -r -d '' st < "$PROC/$pid/stat"; } 2>/dev/null
+      [[ -n "$st" ]] || continue
       # field 22 counted after the ")" that closes comm (comm may hold spaces)
       st=${st##*) }
       read -r -a F <<<"$st"
-      [[ "${F[19]:-}" == "$ps" ]] && return 0
-    done < <(command grep -l -F -- "$sid" "${files[@]}" 2>/dev/null)
-  done
-  return 1
-}
-transcript_mtime() {   # <sid> → newest mtime of its transcripts; empty when none exists
-  local sid=$1 d f m best=""
-  for d in "${PROJ_DIRS[@]}"; do
-    for f in "$d"/*/"$sid".jsonl "$d"/*/"$sid"/subagents/*.jsonl; do
-      m=$(mtime "$f") || continue
-      [[ -z "$best" ]] || (( m > best )) && best=$m
+      [[ "${F[19]:-}" == "$ps" ]] && OWNED[$sid]=1
     done
   done
-  printf '%s' "$best"
-}
+  paths=()
+  for sid in "${!CAND[@]}"; do
+    [[ -n "${OWNED[$sid]:-}" ]] && continue
+    for d in "${PROJ_DIRS[@]}"; do
+      for f in "$d"/*/"$sid".jsonl "$d"/*/"$sid"/subagents/*.jsonl; do PATH_SID[$f]=$sid; paths+=("$f"); done
+    done
+  done
+  if (( ${#paths[@]} )); then
+    while IFS=' ' read -r -d '' m f; do
+      REPORTED[$f]=1
+      sid=${PATH_SID[$f]:-}; [[ -n "$sid" ]] || continue
+      (( m > ${TM[$sid]:-0} )) && TM[$sid]=$m
+    done < <(stat --printf='%Y %n\0' -- "${paths[@]}" 2>/dev/null)
+    for f in "${paths[@]}"; do [[ -n "${REPORTED[$f]:-}" ]] || UNREAD[${PATH_SID[$f]}]=1; done
+  fi
+fi
 
-declare -A GONE=()
+# --- judge each session -------------------------------------------------------------------------
 for sid in "${!ACT[@]}"; do
-  if (( $(now_ms) - START_MS > DEADLINE_MS )); then fail "deadline ${DEADLINE_MS}ms"; exit 0; fi
   if (( ! SCAN_OK )); then say "session   $sid unknown (a pid-file dir or projects root is unreadable)"; continue; fi
-  if owner_live "$sid"; then say "session   $sid live (owner)"; continue; fi
-  tm=$(transcript_mtime "$sid"); act=${ACT[$sid]}
+  act=${ACT[$sid]}
+  if [[ -z "${CAND[$sid]:-}" ]]; then say "session   $sid live (own files $(( (NOW - act) / 3600 )) h ago, window $(( LIVE_WINDOW / 86400 )) d)"; continue; fi
+  if [[ -n "${OWNED[$sid]:-}" ]]; then say "session   $sid live (owner)"; continue; fi
+  if (( ! OWNER_READ_OK )); then say "session   $sid unknown (the pid-file read was incomplete)"; continue; fi
+  if [[ -n "${UNREAD[$sid]:-}" ]]; then say "session   $sid unknown (a file was found and not reported)"; continue; fi
+  tm=${TM[$sid]:-}
   if [[ -n "$tm" ]]; then
     (( tm > act )) && act=$tm
     window=$LIVE_WINDOW
@@ -237,34 +322,81 @@ for sid in "${!ACT[@]}"; do
 done
 
 # --- act on gone sessions ------------------------------------------------------------------------
+abandoned_due() {   # <verdict key> → 0 when its .abandoned is past retention
+  local c=${FILE_C[$1.abandoned]:-}
+  [[ -n "$c" ]] && (( NOW - c > ABANDONED_KEEP ))
+}
+verdict_has_work() {   # <verdict key> → 1 for a group that only waits out its retention
+  local key=$1 t
+  [[ -e "$key.txt" || -e "$key.confirmed" || -e "$key.undelivered" ]] && return 0
+  for t in "$key.tmp."*; do return 0; done
+  if [[ -e "$key.abandoned" ]]; then abandoned_due "$key"; return; fi
+  [[ -e "$key.attempts" ]]
+}
+act_record() {
+  local key=$1
+  if [[ -e "$key.meta.json" ]]; then
+    mv -- "$key.meta.json" "$key.meta.json.claimed.gc$$" 2>/dev/null || return 0   # a consumer has it
+  fi
+  rm -f -- "$key.pre" "$key.meta.json.tmp" "$key.meta.json.claimed."* 2>/dev/null
+}
+act_verdict() {
+  local key=$1
+  mkdir -- "$key.lock" 2>/dev/null || return 0          # the relay holds it: next sweep
+  if [[ -e "$key.txt" ]]; then
+    mv -f -- "$key.txt" "$key.abandoned" 2>/dev/null
+  elif abandoned_due "$key"; then
+    rm -f -- "$key.abandoned" 2>/dev/null
+  fi
+  rm -f -- "$key.confirmed" "$key.undelivered" "$key.tmp."* 2>/dev/null
+  [[ -e "$key.txt" || -e "$key.abandoned" ]] || rm -f -- "$key.attempts" 2>/dev/null
+  rmdir -- "$key.lock" 2>/dev/null
+}
+
+WORK=()
 for key in "${!GROUPS_R[@]}"; do
   [[ -n "${GONE[${GROUPS_R[$key]}]:-}" ]] || continue
   if (( DRY )); then say "record    remove ${key##*/}.*"; continue; fi
-  if [[ -e "$key.meta.json" ]]; then
-    mv -- "$key.meta.json" "$key.meta.json.claimed.gc$$" 2>/dev/null || continue   # a consumer has it
-  fi
-  rm -f -- "$key.pre" "$key.meta.json.tmp" "$key.meta.json.claimed."* 2>/dev/null
+  WORK+=("$key")
 done
 for key in "${!GROUPS_V[@]}"; do
   [[ -n "${GONE[${GROUPS_V[$key]}]:-}" ]] || continue
   if (( DRY )); then
     [[ -e "$key.txt" ]] && say "verdict   retire ${key##*/}.txt → .abandoned"
-    [[ -e "$key.abandoned" ]] && (( NOW - $(ctime "$key.abandoned") > ABANDONED_KEEP )) && say "verdict   remove ${key##*/}.abandoned (retired over 7 d)"
+    [[ ! -e "$key.txt" ]] && abandoned_due "$key" && say "verdict   remove ${key##*/}.abandoned (retired over 7 d)"
     continue
   fi
-  mkdir -- "$key.lock" 2>/dev/null || continue          # the relay holds it: next sweep
-  if [[ -e "$key.txt" ]]; then
-    mv -f -- "$key.txt" "$key.abandoned" 2>/dev/null
-  elif [[ -e "$key.abandoned" ]]; then
-    c=$(ctime "$key.abandoned") && (( NOW - c > ABANDONED_KEEP )) && rm -f -- "$key.abandoned" 2>/dev/null
-  fi
-  rm -f -- "$key.confirmed" "$key.undelivered" "$key.tmp."* 2>/dev/null
-  [[ -e "$key.txt" || -e "$key.abandoned" ]] || rm -f -- "$key.attempts" 2>/dev/null
-  rmdir -- "$key.lock" 2>/dev/null
+  verdict_has_work "$key" && WORK+=("$key")
 done
 
-if (( $(now_ms) - START_MS > DEADLINE_MS )); then fail "deadline ${DEADLINE_MS}ms"; exit 0; fi
+if (( ${#WORK[@]} )); then
+  declare -A VISITED=()
+  if [[ -f "$STATE/visited" ]]; then
+    while IFS= read -r key || [[ -n "$key" ]]; do VISITED[$key]=1; done < "$STATE/visited"
+  fi
+  FRESH=(); AGAIN=()
+  for key in "${WORK[@]}"; do
+    if [[ -n "${VISITED[$key]:-}" ]]; then AGAIN+=("$key"); else FRESH+=("$key"); fi
+  done
+  if (( ! ${#FRESH[@]} )); then      # every group had its turn: the next pass starts over
+    : > "$STATE/visited" 2>/dev/null
+    VISITED=()
+  fi
+  for key in "${FRESH[@]}" "${AGAIN[@]}"; do
+    if (( ACTED )) && { (( WORK_LIMIT && ACTED >= WORK_LIMIT )) || over_budget; }; then
+      fail "deadline ${DEADLINE_MS}ms"; exit 0
+    fi
+    if [[ -n "${GROUPS_R[$key]:-}" ]]; then act_record "$key"; else act_verdict "$key"; fi
+    ACTED=$(( ACTED + 1 ))
+    # After the attempt, so a kill re-serves the group it interrupted. A torn line matches no
+    # key and reads as not visited, the same direction.
+    [[ -n "${VISITED[$key]:-}" ]] || printf '%s\n' "$key" >> "$STATE/visited" 2>/dev/null
+  done
+fi
+
 (( DRY )) && { say "sweep     complete (dry run: nothing written)"; exit 0; }
+over_budget && { fail "deadline ${DEADLINE_MS}ms"; exit 0; }
 printf '%s\n' "$NOW" > "$STATE/last-complete.tmp" 2>/dev/null && mv -f "$STATE/last-complete.tmp" "$STATE/last-complete" 2>/dev/null
-rm -f -- "$STATE/last-failure" 2>/dev/null
+rm -f -- "$STATE/last-failure" "$STATE/visited" "$STATE/first-unresolved" 2>/dev/null
+record_sweep complete
 exit 0
