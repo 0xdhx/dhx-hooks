@@ -5,7 +5,7 @@
 #
 #   scripts/extractor-candidate-verify.sh --base <git rev> --cand <lib dir> --corpus <calls.jsonl>
 #        [--shapes <shapes.jsonl>] [--overlay <dir>] [--plants <plants.jsonl>] [--settings <settings.json>]
-#        [--scratch <dir>] [--jobs N]
+#        [--scratch <dir>] [--jobs N] [--strict]
 #
 # TREES. Every hook runs from a `git archive` of --base (dhx scripts config dhx-plugin tests):
 #   base  the archive as is — the reference every verdict is compared against;
@@ -18,10 +18,15 @@
 # (~/.claude/hooks/) are never run.
 #
 # CHECKS.
-#   1 shapes   Each shape (default tests/extractor-verify/shapes.jsonl) through the git guard in both
-#              trees: a shape base blocks (rc 2) and cand allows is a FAILURE. Then the deny re-evaluator
-#              under both tests/extractor-verify/deny-fixture*.json: every verdict move is listed in both
-#              directions, to be classified by the caller against bash.
+#   1 shapes   Each shape (default tests/extractor-verify/shapes.jsonl) through the git guard and the scope
+#              guard in both trees: a shape base refuses (git guard rc 2; scope guard permissionDecision
+#              deny) and cand allows is a FAILURE. Then the deny re-evaluator under both
+#              tests/extractor-verify/deny-fixture*.json: every verdict move is listed in both directions, to
+#              be classified by the caller against bash. A shape carrying "expect": "guard-block" that cand's
+#              git guard allows is a FAILURE. Under --strict a deny move base refuses -> cand allows is a
+#              FAILURE too (no consumer less strict on any shape; brief 5's AC-3). Every move in any consumer
+#              is written to <scratch>/moves.tsv (consumer, base, cand, cwd, the shape's "bash" tag, command)
+#              and printed with its tag, so each is classified against its real-bash outcome.
 #   2 probes   The six consumer probes in each tree, each under a short private TMPDIR (a probe's reason
 #              text can embed its temp path, and a long one breaks the 76-column width cells). cand must
 #              be all green (FAILURE otherwise); neg's failures are the FIX cells, base's counts are the
@@ -43,9 +48,12 @@
 #              head-splice marker (__dhx_rest_) in any output is a FAILURE.
 #
 # SHAPE / PLANT FORMAT. JSONL, one object per line: {"cwd": <dir>, "c": <command>} (plants add
-# "hook": "guard"|"scope"|"gh", optionally "via": "no-extractor"). In cwd and c, a leading `~` and these tokens are substituted:
+# "hook": "guard"|"scope"|"gh", optionally "via": "no-extractor"; shapes may add "bash": <its real-bash outcome>,
+# printed beside every move, and "expect": "guard-block"). In cwd and c, a leading `~` and these tokens are substituted:
 #   @SHARED@ a declared shared primary ({"shared_primary": true}), @SOLO@ a plain repo, @LANE@ a worktree
-#   of @SHARED@, @NOREPO@ a plain dir — built like tests/probes/probe-git-destructive-guard.sh's fixture.
+#   of @SHARED@, @NOREPO@ a plain dir — built like tests/probes/probe-git-destructive-guard.sh's fixture —
+#   and @RULEB@ a repo whose .claude/bash-scope-guard.json turns on the scope guard's recursive-rm rule
+#   (artifact_names: build), holding a src/ dir.
 # A cwd that does not exist is replaced by /tmp (as the 2026-10-12 replays did).
 #
 # OUTPUT. Each check's detail, then one `== summary` block; logs stay in the scratch dir (printed). Exit 0
@@ -58,7 +66,7 @@ set -uo pipefail
 
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 H=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
-BASE= CAND= CORPUS= SHAPES="$H/tests/extractor-verify/shapes.jsonl" OVERLAY= PLANTS= SETTINGS= SCRATCH= JOBS=
+BASE= CAND= CORPUS= SHAPES="$H/tests/extractor-verify/shapes.jsonl" OVERLAY= PLANTS= SETTINGS= SCRATCH= JOBS= STRICT=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --base) BASE=${2-}; shift 2 ;;
@@ -70,6 +78,7 @@ while [[ $# -gt 0 ]]; do
     --settings) SETTINGS=${2-}; shift 2 ;;
     --scratch) SCRATCH=${2-}; shift 2 ;;
     --jobs) JOBS=${2-}; shift 2 ;;
+    --strict) STRICT=1; shift ;;
     -h|--help) usage ;;
     *) echo "extractor-candidate-verify: unknown argument '$1'" >&2; usage ;;
   esac
@@ -115,6 +124,8 @@ mkrepo() { git init -q -b main "$1" && git -C "$1" -c user.email=p@p -c user.nam
   && mkdir -p "$1/.planning" && printf '%s\n' "$2" > "$1/.planning/config.json"; }
 mkrepo "$F/shared" '{"shared_primary": true}' && mkrepo "$F/solo" '{}' \
   && git -C "$F/shared" worktree add -q "$F/lane" -b lane 2>/dev/null \
+  && mkrepo "$F/ruleb" '{}' && mkdir -p "$F/ruleb/.claude" "$F/ruleb/src" \
+  && printf '{"recursive_rm": {"artifact_names": ["build"]}}\n' > "$F/ruleb/.claude/bash-scope-guard.json" \
   || { echo "extractor-candidate-verify: fixture repos failed to build under $F" >&2; exit 2; }
 export XV_HOME=$HOME XV_FIX=$F
 
@@ -122,7 +133,7 @@ export XV_HOME=$HOME XV_FIX=$F
 subst() {
   node -e '
 const fs=require("fs");const H=process.env.XV_HOME,F=process.env.XV_FIX;
-const sub=(s)=>s.replace(/@SHARED@/g,F+"/shared").replace(/@SOLO@/g,F+"/solo").replace(/@LANE@/g,F+"/lane").replace(/@NOREPO@/g,F+"/norepo");
+const sub=(s)=>s.replace(/@SHARED@/g,F+"/shared").replace(/@SOLO@/g,F+"/solo").replace(/@LANE@/g,F+"/lane").replace(/@NOREPO@/g,F+"/norepo").replace(/@RULEB@/g,F+"/ruleb");
 const out=[];for(const l of fs.readFileSync(process.argv[1],"utf8").split("\n")){if(!l.trim())continue;const o=JSON.parse(l);
  let cwd=sub(String(o.cwd||"/tmp")).replace(/^~(?=\/|$)/,H);if(!fs.existsSync(cwd))cwd="/tmp";out.push(JSON.stringify({...o,cwd,c:sub(String(o.c))}));}
 fs.writeFileSync(process.argv[2],out.join("\n")+(out.length?"\n":""));' "$1" "$2"
@@ -166,32 +177,49 @@ echo "extractor-candidate-verify: base $BASE_SHA · cand $CAND · scratch $S"
 echo "== 1. shapes"
 subst "$SHAPES" "$S/shapes.jsonl"
 N_SHAPES=$(wc -l < "$S/shapes.jsonl")
-G_WORSE=0; G_FIX=0
+G_WORSE=0; G_FIX=0; SC_WORSE=0; SC_FIX=0; EXP_N=0; EXP_MISS=0
+printf 'consumer\tbase\tcand\tcwd\tbash\tcommand\n' > "$S/moves.tsv"
+# move <consumer> <base> <cand> <cwd> <shape line> — one row of the move table
+move() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$(jq -r '.bash // "untagged"' <<<"$5")" "$(jq -r .c <<<"$5" | tr '\n\t' '  ')" >> "$S/moves.tsv"; }
 while IFS= read -r line; do
-  cwd=$(jq -r .cwd <<<"$line")
+  cwd=$(jq -r .cwd <<<"$line"); cmd1=$(jq -r .c <<<"$line" | tr '\n' ' '); tag=$(jq -r '.bash // "untagged"' <<<"$line")
   jq -c '{tool_name:"Bash",cwd:.cwd,tool_input:{command:.c}}' <<<"$line" > "$S/sp.json"
   a=$(verdict base guard "$cwd" "$S/sp.json"); b=$(verdict cand guard "$cwd" "$S/sp.json")
-  if [[ ${a:0:1} == 2 && ${b:0:1} != 2 ]]; then G_WORSE=$((G_WORSE + 1)); echo "   GUARD WORSE ($a -> $b) cwd=$cwd :: $(jq -r .c <<<"$line" | tr '\n' ' ')"; fi
-  if [[ ${a:0:1} != 2 && ${b:0:1} == 2 ]]; then G_FIX=$((G_FIX + 1)); echo "   guard fixes ($a -> $b) cwd=$cwd :: $(jq -r .c <<<"$line" | tr '\n' ' ')"; fi
+  if [[ ${a:0:1} == 2 && ${b:0:1} != 2 ]]; then G_WORSE=$((G_WORSE + 1)); move guard "$a" "$b" "$cwd" "$line"; echo "   GUARD WORSE ($a -> $b) cwd=$cwd [bash: $tag] :: $cmd1"; fi
+  if [[ ${a:0:1} != 2 && ${b:0:1} == 2 ]]; then G_FIX=$((G_FIX + 1)); move guard "$a" "$b" "$cwd" "$line"; echo "   guard fixes ($a -> $b) cwd=$cwd [bash: $tag] :: $cmd1"; fi
+  if [[ $(jq -r '.expect // ""' <<<"$line") == guard-block ]]; then
+    EXP_N=$((EXP_N + 1))
+    [[ ${b:0:1} == 2 ]] || { EXP_MISS=$((EXP_MISS + 1)); echo "   EXPECTED BLOCK MISSED (cand $b) cwd=$cwd :: $cmd1"; }
+  fi
+  a=$(verdict base scope "$cwd" "$S/sp.json"); b=$(verdict cand scope "$cwd" "$S/sp.json")
+  if [[ $a == *deny* && $b != *deny* ]]; then SC_WORSE=$((SC_WORSE + 1)); move scope "$a" "$b" "$cwd" "$line"; echo "   SCOPE WORSE ($a -> $b) cwd=$cwd [bash: $tag] :: $cmd1"; fi
+  if [[ $a != *deny* && $b == *deny* ]]; then SC_FIX=$((SC_FIX + 1)); move scope "$a" "$b" "$cwd" "$line"; echo "   scope newly refuses ($a -> $b) cwd=$cwd [bash: $tag] :: $cmd1"; fi
 done < "$S/shapes.jsonl"
-echo "   guard: $N_SHAPES shapes; base blocks, cand allows: $G_WORSE; cand newly blocks: $G_FIX"
+echo "   guard: $N_SHAPES shapes; base blocks, cand allows: $G_WORSE; cand newly blocks: $G_FIX; expected blocks $EXP_N, missed $EXP_MISS"
+echo "   scope: base refuses, cand allows: $SC_WORSE; cand newly refuses: $SC_FIX"
 (( G_WORSE == 0 )) || FAIL+=("shapes: the git guard is less strict than base on $G_WORSE shape(s)")
+(( SC_WORSE == 0 )) || FAIL+=("shapes: the scope guard is less strict than base on $SC_WORSE shape(s)")
+(( EXP_MISS == 0 )) || FAIL+=("shapes: the candidate's git guard allows $EXP_MISS shape(s) marked expect guard-block")
 DENY_LINE=$(node -e '
 const fs=require("fs");const [S,H]=process.argv.slice(1);
 const A=require(S+"/base/dhx/lib/deny-rules.js"),B=require(S+"/cand/dhx/lib/deny-rules.js");
 const key=(v)=>v?v.code+(v.rule?" "+v.rule:""):"allow";
 const rec=fs.readFileSync(S+"/shapes.jsonl","utf8").split("\n").filter(Boolean).map(l=>JSON.parse(l));
-const moves={};let n=0,laxer=0,stricter=0;
-for(const st of ["deny-fixture.json","deny-fixture-3.json"])for(const {cwd,c} of rec){n++;
+const moves={};let n=0,laxer=0,stricter=0;const rows=[];
+for(const st of ["deny-fixture.json","deny-fixture-3.json"])for(const {cwd,c,bash} of rec){n++;
  const env={HOME:process.env.HOME,DHX_DENY_SETTINGS:H+"/tests/extractor-verify/"+st,DHX_DENY_MANAGED_DIR:"/nonexistent/x"};
  const a=key(A.evaluate(c,env,cwd)),b=key(B.evaluate(c,env,cwd));if(a===b)continue;
  if(a!=="allow"&&b==="allow")laxer++;if(a==="allow"&&b!=="allow")stricter++;
- const t=a+" -> "+b;(moves[t]=moves[t]||new Set()).add(c.replace(/\n/g," ").slice(0,140));}
+ const one=(x)=>x.replace(/[\n\t]/g," ");rows.push(["deny "+st,a,b,cwd,bash||"untagged",one(c)].join("\t"));
+ const t=a+" -> "+b;(moves[t]=moves[t]||new Set()).add(one(c).slice(0,140)+" [bash: "+(bash||"untagged")+"]");}
 for(const [t,s] of Object.entries(moves)){console.error("   deny "+t+" ("+s.size+")");for(const c of s)console.error("      "+c);}
+if(rows.length)fs.appendFileSync(S+"/moves.tsv",rows.join("\n")+"\n");
 console.log(n+" "+laxer+" "+stricter);' "$S" "$H" 2> "$S/deny-shapes.txt") || { echo "   deny shape pass crashed" ; FAIL+=("shapes: the deny pass crashed"); DENY_LINE="0 ? ?"; }
 cat "$S/deny-shapes.txt"
 read -r D_N D_LAX D_STRICT <<<"$DENY_LINE"
 echo "   deny: $D_N evaluations; base refuses, cand allows: $D_LAX; cand newly refuses: $D_STRICT (classify each against bash)"
+(( STRICT == 0 )) || [[ "$D_LAX" == 0 ]] || FAIL+=("shapes: --strict and the deny re-evaluator is less strict than base on $D_LAX evaluation(s)")
+echo "   move table: $S/moves.tsv ($(( $(wc -l < "$S/moves.tsv") - 1 )) rows)"
 
 # ── 2. probes (three trees in parallel) ────────────────────────────────────────────────────────────────
 echo "== 2. probes"
@@ -304,7 +332,7 @@ echo "   checked $DET_N calls; unstable $DET_U; marker leaks $DET_L"
 
 # ── summary ────────────────────────────────────────────────────────────────────────────────────────────
 echo "== summary (base ${BASE_SHA:0:8} · cand $CAND)"
-echo "   shapes       $N_SHAPES · guard less strict $G_WORSE, newly blocks $G_FIX · deny laxer $D_LAX, stricter $D_STRICT"
+echo "   shapes       $N_SHAPES · guard less strict $G_WORSE, newly blocks $G_FIX, expected blocks missed $EXP_MISS/$EXP_N · scope less strict $SC_WORSE, newly refuses $SC_FIX · deny laxer $D_LAX, stricter $D_STRICT$( (( STRICT )) && echo " (strict)")"
 echo "   corpus       $(command grep -E -m1 '^[0-9]+ calls$' "$S/corpus-diff.txt") · moves: $(node -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");const m=t.match(/^\{\}$|^\{[\s\S]*?^\}/m);if(!m){console.log("?");process.exit()}const o=JSON.parse(m[0]);const k=Object.keys(o);console.log(k.length?k.map(x=>x+" ×"+o[x].n).join("; "):"none")' "$S/corpus-diff.txt" 2>/dev/null || echo '?')"
 echo "   cost         $COST"
 echo "   replays      guard ${RPM[guard]}/${RPN[guard]} (plant ${PLANT[guard]}) · scope ${RPM[scope]}/${RPN[scope]} (plant ${PLANT[scope]}) · gh ${RPM[gh]}/${RPN[gh]} (plant ${PLANT[gh]})"

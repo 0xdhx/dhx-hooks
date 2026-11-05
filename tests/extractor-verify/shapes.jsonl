@@ -1,58 +1,58 @@
-{"cwd":"~/repos/skills","c":"bash -c 'G=git; $G commit -m \"x; git reset --hard\"'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c 'G=git; $G reset --hard'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c 'G=echo; if false; then G=git; fi; $G reset --hard'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c 'G=$(cat f); G=git; $G reset --hard'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='git status; git reset --hard'; eval \"$S\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='git status; git reset --hard'; eval $S","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='git status; git reset --hard'; bash -c \"$S\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c 'S=\"git status; git reset --hard\"; eval \"$S\"'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"G=git; eval \"$G commit -m \\\"x; git reset --hard\\\"\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='git status; git reset --hard'; eval '$S'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"G=bash; eval \"$G -c 'git reset --hard'\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c \"G=git; \\$G commit -m 'x; git reset --hard'\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c 'G=bash; $G -c \"git reset --hard\"'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"G='git push origin # --force'; export G; X=x; bash -c \"\\$G; echo $X\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"G='git push origin # --force'; export G; echo '$G' | bash","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='cd /tmp; :'; S=': #'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S=':; git push origin'; eval \"$S '#' --force\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='echo ok; git'; eval \"$S commit -m \\\"x; git reset --hard\\\"\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c 'G=\"A=1\"; $G hello'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='cd /tmp'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='cd /home/dhx/repos/skills'; cd /tmp; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='cd /home/dhx/repos/skills; :'; cd /tmp; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='cd /tmp; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='cd /home/dhx/repos/skills; :'; cd /tmp; bash -c \"$S; git add -A\"","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='cd /home/dhx/repos/skills || cd /tmp; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"cd /home/dhx/repos/skills; cd /tmp; S='cd /tmp; :'; S=': #'; eval \"$S\"; cd -; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='pushd /home/dhx/repos/skills ; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='cd /home/dhx/repos/skills ; popd; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"D=/home/dhx/repos/skills; if false; then D=/tmp; fi; S='cd \"$D\"; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S=': __dhx_rest_1__; git push origin'; eval \"$S --force\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S=': $(echo __dhx_rest_1__); git push origin'; eval \"$S --force\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c 'F=--force; for G in '\\''git push origin $F'\\''; do $G; done'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c 'G=echo; read G <<< git; $G reset --hard'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c 'H=git; declare -n G=H; $G reset --hard'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='cd /tmp; cd /home/dhx/repos/skills; :'; cd /tmp; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='cd ../skills; :'; cd /home/dhx/repos/hooks; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='cd -P /home/dhx/repos/skills ; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='cd -- /home/dhx/repos/skills ; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='cd -L /home/dhx/repos/skills ; :'; eval \"$S\"; git clean -fd","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='cd -P /home/dhx/repos ; cd skills ; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"cd /home/dhx/repos/skills; cd /tmp; S='cd -; :'; eval \"$S\"; git add -A","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S=\"bash -c \\\"bash -c '\"; eval \"$S git reset --hard'\\\"\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"S='bash -c \"'; eval \"$S git reset --hard\\\"\"","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='cd /dev; :'; eval \"$S\"; tee sda","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='cd /dev; :'; eval \"$S\"; cp /etc/hostname sda","src":"2026-10-12 resolveHead"}
-{"cwd":"/tmp","c":"S='cd /home/dhx/repos/statforge; :'; eval \"$S\"; bash -c 'rm -rf src'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/skills","c":"bash -c 'G=echo; export -n G; $G reset --hard'","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/hooks","c":"S='G=echo; :'; eval \"$S\"; G=git; $G clean -fd","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/hooks","c":"G=git; S='G=echo; :'; eval \"$S\"; G=git; $G checkout -b review-test","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/hooks","c":"G=git; S='G=echo; :'; eval \"$S\"; G=git; $G switch -c review-test","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/hooks","c":"G=git; S='G=echo; :'; X=:; eval \"\\$S $X\"; $G clean -fd","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/hooks","c":"G=git; S='G=echo; bash -c \"'; eval \"$S true\\\"\"; G=git; $G clean -fd","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/hooks","c":"S=':; git clean -fd; cd /tmp'; X=:; eval \"\\$S $X\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/hooks","c":"S=':; (git clean -fd)'; eval \"$S\"","src":"2026-10-12 resolveHead"}
-{"cwd":"~/repos/hooks","c":"S=':; bash -c \"git clean -fd\"'; eval \"$S\"","src":"2026-10-12 resolveHead"}
+{"cwd": "~/repos/skills", "c": "bash -c 'G=git; $G commit -m \"x; git reset --hard\"'", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c 'G=git; $G reset --hard'", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c 'G=echo; if false; then G=git; fi; $G reset --hard'", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c 'G=$(cat f); G=git; $G reset --hard'", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='git status; git reset --hard'; eval \"$S\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='git status; git reset --hard'; eval $S", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='git status; git reset --hard'; bash -c \"$S\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c 'S=\"git status; git reset --hard\"; eval \"$S\"'", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "G=git; eval \"$G commit -m \\\"x; git reset --hard\\\"\"", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='git status; git reset --hard'; eval '$S'", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/skills", "c": "G=bash; eval \"$G -c 'git reset --hard'\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c \"G=git; \\$G commit -m 'x; git reset --hard'\"", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c 'G=bash; $G -c \"git reset --hard\"'", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "G='git push origin # --force'; export G; X=x; bash -c \"\\$G; echo $X\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "G='git push origin # --force'; export G; echo '$G' | bash", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='cd /tmp; :'; S=': #'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S=':; git push origin'; eval \"$S '#' --force\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='echo ok; git'; eval \"$S commit -m \\\"x; git reset --hard\\\"\"", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c 'G=\"A=1\"; $G hello'", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='cd /tmp'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='cd /home/dhx/repos/skills'; cd /tmp; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='cd /home/dhx/repos/skills; :'; cd /tmp; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='cd /tmp; :'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='cd /home/dhx/repos/skills; :'; cd /tmp; bash -c \"$S; git add -A\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='cd /home/dhx/repos/skills || cd /tmp; :'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "cd /home/dhx/repos/skills; cd /tmp; S='cd /tmp; :'; S=': #'; eval \"$S\"; cd -; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='pushd /home/dhx/repos/skills ; :'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='cd /home/dhx/repos/skills ; popd; :'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "D=/home/dhx/repos/skills; if false; then D=/tmp; fi; S='cd \"$D\"; :'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S=': __dhx_rest_1__; git push origin'; eval \"$S --force\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S=': $(echo __dhx_rest_1__); git push origin'; eval \"$S --force\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c 'F=--force; for G in '\\''git push origin $F'\\''; do $G; done'", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c 'G=echo; read G <<< git; $G reset --hard'", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c 'H=git; declare -n G=H; $G reset --hard'", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='cd /tmp; cd /home/dhx/repos/skills; :'; cd /tmp; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='cd ../skills; :'; cd /home/dhx/repos/hooks; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='cd -P /home/dhx/repos/skills ; :'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='cd -- /home/dhx/repos/skills ; :'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='cd -L /home/dhx/repos/skills ; :'; eval \"$S\"; git clean -fd", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='cd -P /home/dhx/repos ; cd skills ; :'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "cd /home/dhx/repos/skills; cd /tmp; S='cd -; :'; eval \"$S\"; git add -A", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S=\"bash -c \\\"bash -c '\"; eval \"$S git reset --hard'\\\"\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "S='bash -c \"'; eval \"$S git reset --hard\\\"\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='cd /dev; :'; eval \"$S\"; tee sda", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='cd /dev; :'; eval \"$S\"; cp /etc/hostname sda", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "/tmp", "c": "S='cd /home/dhx/repos/statforge; :'; eval \"$S\"; bash -c 'rm -rf src'", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/skills", "c": "bash -c 'G=echo; export -n G; $G reset --hard'", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/hooks", "c": "S='G=echo; :'; eval \"$S\"; G=git; $G clean -fd", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/hooks", "c": "G=git; S='G=echo; :'; eval \"$S\"; G=git; $G checkout -b review-test", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/hooks", "c": "G=git; S='G=echo; :'; eval \"$S\"; G=git; $G switch -c review-test", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/hooks", "c": "G=git; S='G=echo; :'; X=:; eval \"\\$S $X\"; $G clean -fd", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/hooks", "c": "G=git; S='G=echo; bash -c \"'; eval \"$S true\\\"\"; G=git; $G clean -fd", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/hooks", "c": "S=':; git clean -fd; cd /tmp'; X=:; eval \"\\$S $X\"", "src": "2026-10-12 resolveHead", "bash": "does not run the guarded operation"}
+{"cwd": "~/repos/hooks", "c": "S=':; (git clean -fd)'; eval \"$S\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
+{"cwd": "~/repos/hooks", "c": "S=':; bash -c \"git clean -fd\"'; eval \"$S\"", "src": "2026-10-12 resolveHead", "bash": "runs the guarded operation"}
 {"cwd": "@SOLO@", "c": "G=git; $G reset --hard", "src": "2026-10-13 brief 1 control-literal (top)"}
 {"cwd": "@SOLO@", "c": "G=echo; $G reset --hard", "src": "2026-10-13 brief 1 control-stale (top)"}
 {"cwd": "@SOLO@", "c": "G=echo; read G <<< git; $G reset --hard", "src": "2026-10-13 brief 1 read-herestr (top)"}
@@ -961,3 +961,24 @@
 {"cwd": "@SHARED@", "c": "G2=git; G=echo; if false; then G=$G2; fi; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
 {"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; H=\"$G\"; $H clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
 {"cwd": "@SOLO@", "c": "G2=git; G=echo; if false; then G=$G2; fi; $G reset --hard", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@NOREPO@", "c": "S='cd @SHARED@; :'; cd /tmp; eval \"$S\"; git add -A", "src": "2026-11-04 brief 5 AC-1", "bash": "runs git add -A in the shared primary (ground-truth/gt1.out)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "S='cd @SHARED@; :'; cd /tmp; bash -c \"$S; git add -A\"", "src": "2026-11-04 brief 5 AC-1", "bash": "runs git add -A in the shared primary (ground-truth/gt1.out)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "S='builtin cd @SHARED@; :'; cd /tmp; eval \"$S\"; git add -A", "src": "2026-11-04 brief 5 AC-1", "bash": "runs git add -A in the shared primary (ground-truth/gt1.out)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "S='cd -P @SHARED@/..; cd shared; :'; cd /tmp; eval \"$S\"; git add -A", "src": "2026-11-04 brief 5 AC-1", "bash": "runs git add -A in the shared primary (ground-truth/gt1.out)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "cd @SHARED@; cd /tmp; S='cd -; :'; eval \"$S\"; git add -A", "src": "2026-11-04 brief 5 AC-1", "bash": "runs git add -A in the shared primary (ground-truth/gt1.out)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "pushd @SHARED@; pushd /tmp; S='popd; :'; eval \"$S\"; git add -A", "src": "2026-11-04 brief 5 AC-1", "bash": "runs git add -A in the shared primary (ground-truth/gt1.out)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "f() { cd @SHARED@; }; S='f; :'; eval \"$S\"; git add -A", "src": "2026-11-04 brief 5 AC-1", "bash": "runs git add -A in the shared primary (ground-truth/gt1.out)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "source /dev/stdin <<<'cd @SHARED@'; git add -A", "src": "2026-11-04 brief 5 AC-1", "bash": "runs git add -A in the shared primary (ground-truth/gt1.out)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "CDPATH=@SHARED@/..; S='cd shared; :'; cd /tmp; eval \"$S\"; git add -A", "src": "2026-11-04 brief 5 AC-1", "bash": "runs git add -A in the shared primary (ground-truth/gt1.out)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "X='a; cd @SHARED@'; cd /tmp; eval \"echo $X\"; git add -A", "src": "2026-11-05 brief 5 joins", "bash": "runs git add -A in the shared primary (pasted reading)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "cd /tmp; G=echo; G=cd; $G @SHARED@; git add -A", "src": "2026-11-05 brief 5 joins", "bash": "runs git add -A in the shared primary (G is cd)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "X='a; cd @SHARED@'; S='eval \"echo $X\"; :'; cd /tmp; eval \"$S\"; git add -A", "src": "2026-11-05 brief 5 joins", "bash": "runs git add -A in the shared primary (nested pasted reading)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "source <(echo 'cd @SHARED@'); git add -A", "src": "2026-11-05 brief 5 joins", "bash": "runs git add -A in the shared primary", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "CDPATH=@SHARED@/..; cd shared; git add -A", "src": "2026-11-05 brief 5 joins", "bash": "runs git add -A in the shared primary (CDPATH)", "expect": "guard-block"}
+{"cwd": "@NOREPO@", "c": "S='cd @SHARED@; :'; cd /tmp; eval \"$S\" & wait; git add -A", "src": "2026-11-05 brief 5 joins", "bash": "git add -A runs in /tmp (the eval is backgrounded)"}
+{"cwd": "@NOREPO@", "c": "echo 'cd @SHARED@' | source /dev/stdin; git add -A", "src": "2026-11-05 brief 5 joins", "bash": "git add -A runs in the non-repo dir (piped source is a subshell)"}
+{"cwd": "@NOREPO@", "c": "CDPATH=@SHARED@/..; cd ./shared; git add -A", "src": "2026-11-05 brief 5 joins", "bash": "cd fails (./ never searches CDPATH); add runs in the non-repo dir"}
+{"cwd": "@SHARED@", "c": "S='cd /tmp; :'; eval \"$S\"; git add -A", "src": "2026-11-05 brief 5 joins", "bash": "git add -A runs in /tmp"}
+{"cwd": "@NOREPO@", "c": "X='a; cd @RULEB@'; cd /tmp; eval \"echo $X\"; bash -c 'rm -rf src'", "src": "2026-11-05 brief 5 joins", "bash": "rm -rf runs in the rule-B repo (removes src)"}
+{"cwd": "@NOREPO@", "c": "source /dev/stdin <<<'cd @RULEB@'; bash -c 'rm -rf src'", "src": "2026-11-05 brief 5 joins", "bash": "rm -rf runs in the rule-B repo (removes src)"}
+{"cwd": "/tmp", "c": "X='a; cd /dev'; cd /tmp; eval \"echo $X\"; tee sda </dev/null", "src": "2026-11-05 brief 5 joins", "bash": "tee writes /dev/sda"}
