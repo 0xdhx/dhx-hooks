@@ -1,0 +1,42 @@
+{
+  "about": "Negative controls for the warm-fork half of mods/cold-return-gate: each breaks one reader check, and the suite must go red.",
+  "mod": "cold-return-gate",
+  "mutants": [
+    {
+      "name": "the published fork is ignored",
+      "file": "hooks/scan.ts",
+      "old": "const age = p.now - Math.max(scan.anchorAt, p.refreshedAt ?? -Infinity)",
+      "new": "const age = p.now - scan.anchorAt"
+    },
+    {
+      "name": "the fork replaces a newer transcript",
+      "file": "hooks/scan.ts",
+      "old": "const age = p.now - Math.max(scan.anchorAt, p.refreshedAt ?? -Infinity)",
+      "new": "const age = p.now - (p.refreshedAt ?? scan.anchorAt)"
+    },
+    {
+      "name": "another session's fork counts",
+      "file": "hooks/register.ts",
+      "old": "return w.sessionId === (await $.session.id()) ? w.at : undefined",
+      "new": "return w.at"
+    },
+    {
+      "name": "an unknown version counts",
+      "file": "hooks/register.ts",
+      "old": "if (!w || w.v !== 1 || !Number.isFinite(w.at) || w.at > now + 60) return undefined",
+      "new": "if (!w || !Number.isFinite(w.at) || w.at > now + 60) return undefined"
+    },
+    {
+      "name": "a future fork counts",
+      "file": "hooks/register.ts",
+      "old": "if (!w || w.v !== 1 || !Number.isFinite(w.at) || w.at > now + 60) return undefined",
+      "new": "if (!w || w.v !== 1 || !Number.isFinite(w.at)) return undefined"
+    },
+    {
+      "name": "a non-number counts",
+      "file": "hooks/register.ts",
+      "old": "if (!w || w.v !== 1 || !Number.isFinite(w.at) || w.at > now + 60) return undefined",
+      "new": "if (!w || w.v !== 1 || w.at > now + 60) return undefined"
+    }
+  ]
+}

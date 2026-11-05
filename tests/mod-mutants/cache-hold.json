@@ -277,6 +277,66 @@
       "file": "hooks/register.ts",
       "old": "  if (!idsFresh) return\n  await $.state.set(watchesRef, watches)",
       "new": "  await $.state.set(watchesRef, watches)"
+    },
+    {
+      "name": "warm test drops the read floor",
+      "file": "hooks/kernel.ts",
+      "old": "return usage.cache_read_input_tokens >= ctx * WARM_READ_FLOOR && usage.cache_creation_input_tokens < ctx * WARM_WRITE_CEILING",
+      "new": "return usage.cache_creation_input_tokens < ctx * WARM_WRITE_CEILING"
+    },
+    {
+      "name": "warm test drops the write ceiling",
+      "file": "hooks/kernel.ts",
+      "old": "return usage.cache_read_input_tokens >= ctx * WARM_READ_FLOOR && usage.cache_creation_input_tokens < ctx * WARM_WRITE_CEILING",
+      "new": "return usage.cache_read_input_tokens >= ctx * WARM_READ_FLOOR"
+    },
+    {
+      "name": "warm test passes with no context figure",
+      "file": "hooks/kernel.ts",
+      "old": "if (usage === undefined || ctx === undefined || ctx <= 0) return false",
+      "new": "if (usage === undefined) return false\n  if (ctx === undefined || ctx <= 0) return true"
+    },
+    {
+      "name": "fork anchor takes the reply time",
+      "file": "hooks/kernel.ts",
+      "old": "forkAnchor: ev.isWarm ? ev.startedAt : h.forkAnchor }",
+      "new": "forkAnchor: ev.isWarm ? ev.facts.now : h.forkAnchor }"
+    },
+    {
+      "name": "a warm fork publishes nothing",
+      "file": "hooks/kernel.ts",
+      "old": "return { ...out, effects: [{ kind: 'warm', at: ev.startedAt }, ...out.effects] }",
+      "new": "return out"
+    },
+    {
+      "name": "publishes the reply time",
+      "file": "hooks/kernel.ts",
+      "old": "effects: [{ kind: 'warm', at: ev.startedAt }, ...out.effects]",
+      "new": "effects: [{ kind: 'warm', at: ev.facts.now }, ...out.effects]"
+    },
+    {
+      "name": "compaction leaves the published fork",
+      "file": "hooks/kernel.ts",
+      "old": "const out = idle({ ...h, forkAnchor: null, stopAnchor: null, pingTurn: null }, ev.why)\n      return { ...out, effects: [{ kind: 'warm', at: null }, ...out.effects] }",
+      "new": "return idle({ ...h, forkAnchor: null, stopAnchor: null, pingTurn: null }, ev.why)"
+    },
+    {
+      "name": "a reset leaves the published fork",
+      "file": "hooks/kernel.ts",
+      "old": "effects: [{ kind: 'warm', at: null }, ...out.effects] }\n    }\n  }\n}",
+      "new": "effects: out.effects }\n    }\n  }\n}"
+    },
+    {
+      "name": "a warm reply must carry text",
+      "file": "hooks/register.ts",
+      "old": "const isWarm = isWarmFork(usage, ctx)",
+      "new": "const isWarm = r.isAnswered === true && isWarmFork(usage, ctx)"
+    },
+    {
+      "name": "the warm effect writes nothing",
+      "file": "hooks/register.ts",
+      "old": "else if (fx.kind === 'warm') await $.state.set(warmForkRef, fx.at === null ? null : { v: 1, at: fx.at, sessionId: await $.session.id() })",
+      "new": ""
     }
   ]
 }

@@ -7,8 +7,8 @@
     "compactptr@dhx-mods": "sha256:e8a416ef8b8865a6f053d6c20a530d5e16cb11b0893e6d30949374fe0c501a27",
     "opsband@dhx-mods": "sha256:fdbef059582813acd45d9e5f9aac5d8566b2d4792d3a2c291c03e92bf02e6491",
     "defer-rare-tools@dhx-mods": "sha256:66bc97917026dad9cd73eb662a7c8dffb0806d826909aaf5c0bb5f3c0298998e",
-    "cold-return-gate@dhx-mods": "sha256:df56bb9d610af3b669ab98268794662f420e2517179874788a6ffc6325e460ef",
-    "cache-hold@dhx-mods": "sha256:3549a91cd1a1b5a894ef47f0d1df5ebed80b10ff08a04c215892544cbfd70b28",
+    "cold-return-gate@dhx-mods": "sha256:944d858063729f26a05c2a7ab2ca10b146171d8fa711d0e2231ea61db42653ed",
+    "cache-hold@dhx-mods": "sha256:f4151c093996ab46e8967a2e2469e281293abd2979d7d4edebb1200ab0f3cc15",
     "cold-read@dhx-mods": "sha256:e91f6c971754de1fd51f2b53ea3482f050e2693420202a66e7f2f9b2920c4791"
   }
 }
