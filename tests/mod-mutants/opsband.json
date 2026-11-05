@@ -175,6 +175,66 @@
       "file": "hooks/register.tsx",
       "old": "fill('held', '/dhx:watch status',",
       "new": "fill('list', '/dhx:watch status',"
+    },
+    {
+      "name": "label split removed from the hit tests",
+      "file": "hooks/register.tsx",
+      "old": "typeof b.text === 'string' ? [unglue(b.text)] : []",
+      "new": "typeof b.text === 'string' ? [b.text] : []"
+    },
+    {
+      "name": "label split removed from the strips",
+      "file": "hooks/register.tsx",
+      "old": "let text = unglue(b.text)\n          const apply =",
+      "new": "let text = b.text\n          const apply ="
+    },
+    {
+      "name": "label left on its own line after a strip",
+      "file": "hooks/register.tsx",
+      "old": "          text = reglue(text)\n          return text === b.text",
+      "new": "          return text === b.text"
+    },
+    {
+      "name": "label list loses the startup form",
+      "file": "hooks/parse.ts",
+      "old": "SessionStart(?::\\\\w+)? hook (?:success|additional context)",
+      "new": "SessionStart hook (?:success|additional context)"
+    },
+    {
+      "name": "fallback runs on any attachment origin",
+      "file": "hooks/register.tsx",
+      "old": "if (e.origin.kind !== 'hook' || e.origin.event !== 'SessionStart' || typeof r.text !== 'string') return r",
+      "new": "if (typeof r.text !== 'string') return r"
+    },
+    {
+      "name": "fallback ignores the cached read",
+      "file": "hooks/register.tsx",
+      "old": "return (v.watchGen ?? 0) > 0 && v.lastParseOk === true",
+      "new": "return true"
+    },
+    {
+      "name": "fallback ignores the surface gate",
+      "file": "hooks/register.tsx",
+      "old": "    if (!(await stripBase($))) return false\n    const v = await viewNow($)\n    if (!v) return false",
+      "new": "    const v = await viewNow($)\n    if (!v) return false"
+    },
+    {
+      "name": "fallback ignores the inbox off flag",
+      "file": "hooks/register.tsx",
+      "old": "if (!home || (await $.fs.exists(`${home}/.cache/dhx/opsband-strip.off`))) return false\n      return (v.watchGen",
+      "new": "return (v.watchGen"
+    },
+    {
+      "name": "fallback strips drift inside skills",
+      "file": "hooks/register.tsx",
+      "old": "return (v.driftGen ?? 0) > 0 && v.driftOk === true && (await skillsPlace($)) === 'outside'",
+      "new": "return (v.driftGen ?? 0) > 0 && v.driftOk === true"
+    },
+    {
+      "name": "fallback strips watch history",
+      "file": "hooks/register.tsx",
+      "old": "      if (hit.drift && (await heldStrip($, 'drift'))) apply(stripDrift)\n",
+      "new": "      if (hit.drift && (await heldStrip($, 'drift'))) apply(stripDrift)\n      if (hit.inbox) { const x = stripDeltas(text); blocks += x.events; text = x.text }\n"
     }
   ]
 }
