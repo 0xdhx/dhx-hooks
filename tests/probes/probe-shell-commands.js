@@ -1029,6 +1029,12 @@ console.log('--- a body $NAME head: the readings bash takes (2026-10-12) ---');
     const r = rec(c);
     ok(`FIX writeInfo append: ${JSON.stringify(c)} → ${want}`, r.length === 1 && r[0].append === want, JSON.stringify(r));
   }
+  // A redirect's `at` counts the commands that leave, never the DIRECTORY JOIN records split out of them
+  // (brief 5 close review round 2: past two joins `at` pointed two commands late, after the next cd).
+  const jx = sc.extractCommands("S='cd /tmp/A; :'; eval \"$S\"; eval \"$S\"; echo hi > target; cd /tmp/B; :", W);
+  const jr = jx.redirects.filter((r) => r.target === 'target')[0];
+  ok('PIN writeInfo at: past directory joins a redirect still indexes its own command (echo), not the cd after it',
+    jx.joins.length >= 2 && jr && jx.commands[jr.at] && jx.commands[jr.at].words[0] === 'echo', JSON.stringify({ at: jr && jr.at, joins: jx.joins.length }));
   const q = 'cat x >> "/m/a b"; echo';
   const r1 = rec(q)[0];
   ok('FIX writeInfo span: a top-level target word maps to its own characters, quotes included',

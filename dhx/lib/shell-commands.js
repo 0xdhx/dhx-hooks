@@ -4793,10 +4793,18 @@ function extractOnce(str, opts) {
   // around them) and leave here as `joins`: `at` counts the commands before each.
   const commands = [];
   const joins = [];
+  const pos = [];
   for (const c of ex.commands) {
+    pos.push(commands.length);
     if (c.join !== undefined) joins.push({ at: commands.length, scope: c.scope, from: c.join });
     else commands.push(c);
   }
+  pos.push(commands.length);
+  // A writeInfo redirect's `at` counted the join records too: re-count it over the commands that leave
+  // (close review round 2 of brief 5: past two joins a redirect replayed after a later cd).
+  const redirects = joins.length
+    ? ex.redirects.map((r) => (Number.isInteger(r.at) && r.at < pos.length ? { ...r, at: pos[r.at] } : r))
+    : ex.redirects;
   // CDPATH (brief 5): every value this string gives CDPATH, split into entries as bash splits it (null: known
   // only at run time — a value holding an expansion or a substitution, or a write the table does not model).
   // Flow-blind, like the table. Only the `--scoped` stream carries it (the git guard's relative cd).
@@ -4810,7 +4818,7 @@ function extractOnce(str, opts) {
     }
     if (ex.poisoned('CDPATH') || ex.poisonAll) cdpath.push(null);
   }
-  return { commands, joins, cdpath, opaque: ex.opaque, markers: ex.markers, redirects: ex.redirects, overflow: ex.overflow };
+  return { commands, joins, cdpath, opaque: ex.opaque, markers: ex.markers, redirects, overflow: ex.overflow };
 }
 
 // The `--scoped` stream: per command `<argc>\0<scope>[+][@i,j…[,#<b64>]]\0<word>\0…`. `+` marks
