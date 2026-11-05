@@ -188,6 +188,53 @@ async function renderChecks() {
   const segExp = await getCacheAge(data, parseTranscriptTail(expP));
   ok('expected cold (model change) renders no glyph', !segExp.includes('✸'));
 
+  // --- Native prompt_cache clock (2026-11-05): a fork refreshes the cache without a
+  // transcript row, so the engine's expires_at is the only clock that sees it. Shape measured
+  // live on CC 2.1.318 (stdin `prompt_cache` { warm, ttl, expires_at, requests }).
+  const isoAgo = (mins) => new Date(Date.now() - mins * 60000).toISOString();
+  const nativeAt = (minsAgo, ttl = '1h') => ({ warm: true, ttl, requests: 2,
+    expires_at: Math.ceil(Date.now() / 1000 - minsAgo * 60 + (ttl === '1h' ? 3600 : 300)) });
+  const stale = parseTranscriptTail(writeFixture('held.jsonl', rec(isoAgo(110))));
+
+  const held = await getCacheAge({ ...data, prompt_cache: nativeAt(8) }, stale);
+  ok('a fork 8 min ago over a 110-min-old transcript renders held, not EXPIRED',
+    held.includes('held 51m') || held.includes('held 52m'));
+  ok('… and never EXPIRED', !held.includes('EXPIRED'));
+
+  const heldOut = await getCacheAge({ ...data, prompt_cache: nativeAt(70) }, stale);
+  ok('a fork older than the TTL is EXPIRED, not held', heldOut.includes('EXPIRED') && !heldOut.includes('held'));
+
+  const near = await getCacheAge({ ...data, prompt_cache: nativeAt(19) },
+    parseTranscriptTail(writeFixture('near.jsonl', rec(isoAgo(20)))));
+  ok('a refresh right after the last request reads as a plain countdown, never held',
+    !near.includes('held') && /4[01]m/.test(near));
+
+  const coldNative = await getCacheAge({ ...data, prompt_cache: { ...nativeAt(8), warm: false } }, stale);
+  ok('warm:false is no evidence: the transcript clock stands', coldNative.includes('EXPIRED'));
+  for (const [name, pc] of [['null', null], ['a string', 'x'], ['no expires_at', { warm: true, ttl: '1h' }],
+    ['an unknown ttl', { ...nativeAt(8), ttl: '2h' }], ['a future refresh', nativeAt(-30)]]) {
+    const seg = await getCacheAge({ ...data, prompt_cache: pc }, stale);
+    ok(`prompt_cache ${name} falls back to the transcript clock`, seg.includes('EXPIRED') && !seg.includes('held'));
+  }
+
+  // The engine's `warm` survives a compaction, but it describes the OLD prefix (live cell
+  // 2026-11-05: warm true, a fresh 59 min, requests unchanged). Until a request lands after the
+  // boundary neither clock can speak for the prefix the session continues with.
+  const compacted = parseTranscriptTail(writeFixture('compacted.jsonl',
+    rec(isoAgo(30)) + rec(isoAgo(5), { type: 'system', subtype: 'compact_boundary' })));
+  const cSeg = await getCacheAge({ ...data, prompt_cache: nativeAt(6) }, compacted);
+  ok('a compaction after the last request renders ttl?, whatever the engine says',
+    cSeg.includes('ttl?') && !cSeg.includes('held'));
+  const cNone = await getCacheAge(data, compacted);
+  ok('… with no prompt_cache too (the anchor predates the prefix)', cNone.includes('ttl?'));
+  const compactedThen = parseTranscriptTail(writeFixture('compacted2.jsonl',
+    rec(isoAgo(30)) + rec(isoAgo(5), { type: 'system', subtype: 'compact_boundary' }) + rec(isoAgo(2))));
+  const cNext = await getCacheAge(data, compactedThen);
+  ok('the first request after a compaction restores the countdown', /5[78]m/.test(cNext));
+
+  const invalid = await getCacheAge({ ...data, model: { id: 'claude-other' }, prompt_cache: nativeAt(8) }, stale);
+  ok('a model change still reads ttl?, ahead of the native clock', invalid.includes('ttl?') && !invalid.includes('held'));
+
   console.log(`${pass} passed, ${fail} failed`);
   process.exit(fail === 0 ? 0 : 1);
 }

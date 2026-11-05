@@ -3,7 +3,10 @@
 # untyped facts the mod reads still stand in the new build. `scripts/check-mods.sh` (tsc against the
 # build's claude-code.d.ts) already catches a typed API that moved; this covers what tsc cannot:
 #   binary  the background-task label map the eligibility allowlist reads (CC 2.1.310 `lLr`), and
-#           the bg-Bash result template a launch record parses its output path from
+#           the bg-Bash result template a launch record parses its output path from, and the
+#           statusline stdin `prompt_cache` key dhx/statusline-wrapper.js reads as the fork-aware
+#           cache clock (HP-106): the wrapper falls back to the transcript silently if it goes,
+#           so EXPIRED over a held cache would return with no other signal
 #   types   (when a claude-code.d.ts for the build is found) the exact SessionCompactTrigger set the
 #           idle-compaction veto distinguishes by circumstance: a NEW trigger (an `idle` one, say) is
 #           a FAULT to review, since the veto could then name idle compaction directly
@@ -25,6 +28,8 @@ BINARY_FACTS=(
   'mcp_task:"MCP task"'
   'remote_agent:"cloud session"'
   'Output is being written to: '
+  'prompt_cache:{warm:'
+  'caching_observed:'
 )
 TYPES_FACTS=(
   "export type SessionCompactTrigger = 'manual' | 'auto' | 'plugin' | 'precompute';"

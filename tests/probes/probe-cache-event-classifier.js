@@ -156,6 +156,29 @@ ev = classify('small-warm.jsonl',
   rec(T2, { usage: { input_tokens: 5, cache_read_input_tokens: 20500, cache_creation_input_tokens: 400 } }));
 ok('small context but warm-shaped stays WARM', ev.cls === 'WARM');
 
+// --- A fork refresh between two requests (2026-11-05) ---------------------------
+// The gap past the TTL is what makes a cold read an expiry. A fork inside the gap kept the cache
+// alive, so a cold read after it is a real bust; and only a refresh INSIDE the interval counts.
+const heldT1 = '2026-08-15T10:00:00.000Z', heldT2 = '2026-08-15T12:00:00.000Z';
+const heldBig = { input_tokens: 5, cache_read_input_tokens: 150000, cache_creation_input_tokens: 2000,
+  cache_creation: { ephemeral_1h_input_tokens: 2000, ephemeral_5m_input_tokens: 0 } };
+const heldTail = () => { const p = path.join(TMP, 'held.jsonl'); fs.writeFileSync(p,
+  rec(heldT1, { usage: heldBig }) +
+  rec(heldT2, { usage: { input_tokens: 5, cache_read_input_tokens: 10000, cache_creation_input_tokens: 145000 } }));
+  return parseTranscriptTail(p); };
+const at = (iso) => Date.parse(iso);
+ev = classifyCacheEvent(heldTail());
+ok('2 h gap, no refresh: a cold read is an expiry', ev.cls === 'EXPECTED_COLD:expiry');
+ev = classifyCacheEvent({ ...heldTail(), touches: [at('2026-08-15T11:40:00.000Z')] });
+ok('2 h gap, refreshed 20 min before: the same read is a bust', ev.cls === 'UNEXPECTED_BUST');
+ok('… and gap_s stays main to main, so consumers can re-cut', ev.gapS === 7200);
+ev = classifyCacheEvent({ ...heldTail(), touches: [at('2026-08-15T10:30:00.000Z')] });
+ok('a refresh that itself outlived the TTL leaves an expiry', ev.cls === 'EXPECTED_COLD:expiry');
+ev = classifyCacheEvent({ ...heldTail(), touches: [at('2026-08-15T09:00:00.000Z'), at('2026-08-15T12:30:00.000Z')] });
+ok('a refresh outside the interval is ignored', ev.cls === 'EXPECTED_COLD:expiry');
+ev = classifyCacheEvent({ ...heldTail(), touches: 'junk' });
+ok('unusable touches change nothing', ev.cls === 'EXPECTED_COLD:expiry');
+
 // --- misc --------------------------------------------------------------------
 ev = classify('gap.jsonl', rec(T1, { usage: bigWarm }) + rec(T2, { usage: { input_tokens: 5, cache_read_input_tokens: 151000, cache_creation_input_tokens: 900 } }));
 ok('gap_s computed from adjacent terminal records', ev.gapS === 600);

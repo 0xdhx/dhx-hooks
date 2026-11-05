@@ -686,9 +686,9 @@ const b2Classify = (lines) => {
 {
   const rows = b2Rows(b2Sid('d1'));
   const snaps = snapRowsFor(b2Sid('d1'));
-  ok('[B2-wv] every new event and snapshot row carries wv:6 and keeps v:1',
-    rows.length > 0 && rows.every((r) => r.wv === 6 && r.v === 1)
-    && snaps.length > 0 && snaps.every((r) => r.wv === 6 && r.v === 1));
+  ok('[B2-wv] every new event and snapshot row carries wv:7 and keeps v:1',
+    rows.length > 0 && rows.every((r) => r.wv === 7 && r.v === 1)
+    && snaps.length > 0 && snaps.every((r) => r.wv === 7 && r.v === 1));
 }
 
 // [B2-D3b] close-gate round 3: the predecessor's TTL bucket was set by a write
@@ -749,6 +749,48 @@ const b2Classify = (lines) => {
   const mdl = wrapper.classifyCacheEvent(b2Classify(idle2h + JSON.stringify(other) + '\n'));
   ok(`[B2-D3c] 2 h idle + model change → EXPECTED_COLD:model, not a bust (saw ${mdl.cls})`,
     mdl.cls === 'EXPECTED_COLD:model');
+}
+
+// --- Fork refreshes reach the classifier (2026-11-05) ---------------------------
+// A render sees expires_at move. Only an unchanged `requests` proves a fork did it: a real request
+// moves both, and calling that a refresh would hide every true expiry behind its own request.
+{
+  const sid = 'held-1';
+  const tpH = path.join(TMP, 'held.jsonl');
+  const stateF = path.join(TMP, 'cache-telemetry', `state-${sid}.json`);
+  const t0 = Date.parse('2026-08-20T10:00:00.000Z');
+  const big = { input_tokens: 5, cache_read_input_tokens: 150000, cache_creation_input_tokens: 2000,
+    cache_creation: { ephemeral_1h_input_tokens: 2000, ephemeral_5m_input_tokens: 0 } };
+  fs.writeFileSync(tpH, rec(new Date(t0).toISOString(), 'h1', 'mh1', big));
+  const pc = (touchMs, requests) => ({ warm: true, ttl: '1h', requests, expires_at: Math.ceil(touchMs / 1000) + 3600 });
+  const render = (p, nowMs) => {
+    const d = { session_id: sid, transcript_path: tpH, version: '2.1.318', ...(p ? { prompt_cache: p } : {}) };
+    const tl = parseTranscriptTail(tpH);
+    recordCacheTelemetry(d, tl, nowMs);
+    return tl;
+  };
+  const touches = () => JSON.parse(fs.readFileSync(stateF, 'utf8')).touches;
+  render(pc(t0, 3), t0 + 1000);
+  ok('[held] a first observation records no refresh', touches() === undefined);
+  const fork1 = t0 + 51 * 60000;
+  const tl = render(pc(fork1, 3), fork1 + 2000);
+  ok('[held] expires_at moved, requests did not: a refresh', JSON.stringify(touches()) === JSON.stringify([Math.ceil(fork1 / 1000) * 1000]));
+  ok('[held] the render path sees it too', Array.isArray(tl.touches) && tl.touches.length === 1);
+  render(pc(fork1, 3), fork1 + 60000);
+  ok('[held] a repeat render adds nothing', touches().length === 1);
+  const next = t0 + 110 * 60000;
+  render(pc(next, 4), next + 1000);
+  ok('[held] expires_at moved with requests: a request, not a refresh', touches().length === 1);
+  fs.appendFileSync(tpH, rec(new Date(next).toISOString(), 'h2', 'mh2',
+    { input_tokens: 5, cache_read_input_tokens: 10000, cache_creation_input_tokens: 145000 }));
+  render(pc(next, 4), next + 2000);
+  const row = readLines(path.join(TMP, 'cache-events', `${telemetryProfileLetter()}-${sid}.jsonl`)).map(JSON.parse).at(-1);
+  ok(`[held] a cold read 59 min after a fork is a bust, in a 110-min gap (saw ${row.class})`, row.class === 'UNEXPECTED_BUST');
+  ok('[held] the row records the gap from the refresh', row.touch_gap_s === 59 * 60);
+  ok('[held] and the main-to-main gap is untouched', row.gap_s === 110 * 60);
+  const many = t0 + 200 * 60000;
+  for (let i = 0; i < 40; i++) render(pc(many + i * 1000, 4), many + i * 2000);
+  ok('[held] the refresh list is bounded', touches().length <= 16);
 }
 
 Promise.all([typeof b2Glyph !== 'undefined' ? b2Glyph : '', typeof b2Glyph3 !== 'undefined' ? b2Glyph3 : '']).then(([g, g3]) => {

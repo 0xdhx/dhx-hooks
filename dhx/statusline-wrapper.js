@@ -5,7 +5,7 @@
 //     reconciliation-lineage stamp, NOT a wrapper-content version. A hand-bump
 //     overshoots the real gsd-core line (1.4.6 overshot live 1.4.5, 2026-06-15).
 //     Guard: tests/probes/probe-gsd-hook-version-mirrors-runtime.sh
-// Patterns: HP-013, HP-014, HP-016, HP-019, HP-025, HP-026, HP-031, HP-032, HP-034, HP-053, HP-054, HP-056, HP-064, HP-070, HP-077
+// Patterns: HP-013, HP-014, HP-016, HP-019, HP-025, HP-026, HP-031, HP-032, HP-034, HP-053, HP-054, HP-056, HP-064, HP-070, HP-077, HP-106
 // Statusline wrapper — pipes stdin through dhx-statusline.js, appends git/cache/burn.
 // Previously delegated to gsd-statusline.js; switched 2026-04-18 to dhx-owned renderer
 // so dhx-specific segments (compact model, CCS letter, conditional line 2, repo signals)
@@ -3720,6 +3720,9 @@ const TTL_BUCKET_MAX_S = 3600;       // … and 1 h
 //           (heuristic:false). gap_s is completion to
 //           completion, so it overstates idle by (reply time of the newer call −
 //           reply time of the older); rows keep gap_s so a consumer can re-cut.
+//   touches the writer's refresh times (HP-106): a fork inside the gap restarts
+//           the TTL, so a cold read after one is a bust, not an expiry. gap_s
+//           stays main to main; touch_gap_s is the gap the TTL was judged on.
 //   prevFromState  the predecessor came from the writer's persisted last event
 //           (beyond the backscan bound): a compaction between the two cannot be
 //           seen, so no bust is claimed — UNEXPECTED_BUST degrades to UNKNOWN.
@@ -3743,8 +3746,18 @@ function classifyCore(tail) {
   // the render window, which never reads back, stays quiet instead of guessing.
   const ttlKnown = parseInt(process.env.DHX_CACHE_TTL, 10) || (prev && prev.ttlAt) || null;
   const ttl = ttlKnown || TTL_BUCKET_MAX_S;
-  const expired = gapS != null && gapS > ttl;
-  const ttlAmbiguous = !ttlKnown && gapS != null && gapS > TTL_BUCKET_MIN_S && gapS <= TTL_BUCKET_MAX_S;
+  // A fork inside the gap kept the cache alive (HP-106): the TTL runs from the
+  // newest refresh between these two requests, never from a later or earlier one.
+  let touchMs = null;
+  if (prev && Array.isArray(tail.touches)) {
+    for (const t of tail.touches) {
+      if (Number.isFinite(t) && t > prev.tsMs && t < newest.tsMs && (touchMs == null || t > touchMs)) touchMs = t;
+    }
+  }
+  const touchGapS = touchMs == null ? null : Math.round((newest.tsMs - touchMs) / 1000);
+  const idleS = touchGapS == null ? gapS : touchGapS;
+  const expired = idleS != null && idleS > ttl;
+  const ttlAmbiguous = !ttlKnown && idleS != null && idleS > TTL_BUCKET_MIN_S && idleS <= TTL_BUCKET_MAX_S;
 
   // Structural expected-cold causes, visible from the adjacent records.
   let cause = null;
@@ -3754,7 +3767,7 @@ function classifyCore(tail) {
   else if (prev.effort && newest.effort && prev.effort !== newest.effort) cause = 'effort';
   else if (prev.version && newest.version && prev.version !== newest.version) cause = 'cc-upgrade';
 
-  const base = { gapS, read, creation, corrupt: !!tail.corrupt };
+  const base = { gapS, touchGapS, read, creation, corrupt: !!tail.corrupt };
 
   // Blind categories (`unavailable` / `previous_message_not_found`, ~26% of
   // sampled verdicts) are the server saying "can't diagnose", NOT a bust
@@ -3819,6 +3832,16 @@ function classifyCore(tail) {
 // resumes. `/login` with unchanged model remains undetectable — represented as
 // nothing rather than faked (N5 review round).
 //
+// Forks (HP-106): a main-prefix fork refreshes the cache and writes no transcript
+// row, so the transcript clock calls a held cache expired. Stdin's `prompt_cache`
+// is the engine's own clock and counts forks: it is preferred when it proves a
+// refresh newer than the anchor, and rendered `held 51m` once that refresh leads
+// the anchor by HELD_MIN_LEAD_S, so a cache only forks are keeping alive never
+// reads like one a request refreshed. It is absent until the session's first
+// request (a resume), where the transcript clock stands. After a compaction the
+// engine still says warm, for the OLD prefix: neither clock speaks for the new
+// one until a request lands, so that gap renders `ttl?`.
+//
 // Bust glyph: red `✸bust[:Nk]` appended when the NEWEST terminal record
 // classifies UNEXPECTED_BUST (diagnostics-first; N missed-input-kilotokens when
 // the server quantified it). Self-clears when the next completed call
@@ -3829,6 +3852,24 @@ function classifyCore(tail) {
 // the caller's "both sides present" guard keeps working on undefined.
 function baseModelId(id) {
   return typeof id === 'string' ? id.replace(/\[[^\]]*\]$/, '') : id;
+}
+
+const NATIVE_TTL_S = { '5m': 300, '1h': 3600 };
+const HELD_MIN_LEAD_S = 300;   // shorter leads are forks right behind a turn, not a hold
+
+// Stdin's `prompt_cache` as a refresh time, or null when it proves nothing. The
+// engine derives expires_at from its newest request or fork, so taking the TTL off
+// recovers that moment. `warm: false` and any malformed field are no evidence.
+function nativeCacheClock(data) {
+  const pc = data && data.prompt_cache;
+  if (!pc || typeof pc !== 'object' || pc.warm !== true) return null;
+  const ttlS = NATIVE_TTL_S[pc.ttl];
+  if (!ttlS || !Number.isFinite(pc.expires_at)) return null;
+  return {
+    expiresAt: pc.expires_at,
+    touchMs: (pc.expires_at - ttlS) * 1000,
+    requests: Number.isFinite(pc.requests) ? pc.requests : null,
+  };
 }
 
 function getCacheAge(data, tail) {
@@ -3865,12 +3906,21 @@ function getCacheAge(data, tail) {
       (sEffort && tail.anchor.effort && sEffort !== tail.anchor.effort);
     if (invalidated) return resolve(`\x1b[2mttl?\x1b[0m${glyph}`);
 
-    const elapsed = (Date.now() - tail.anchor.tsMs) / 1000;
+    const anchorMs = tail.anchor.tsMs;
+    const compactMs = tail.compactTsMs;
+    const native = nativeCacheClock(data);
+    const touch = native && native.touchMs > anchorMs && native.touchMs <= Date.now() + 60000
+      && !(compactMs != null && native.touchMs <= compactMs) ? native.touchMs : null;
+    if (touch == null && compactMs != null && compactMs > anchorMs) return resolve(`\x1b[2mttl?\x1b[0m${glyph}`);
+
+    const fromMs = touch == null ? anchorMs : touch;
+    const held = touch != null && (touch - anchorMs) / 1000 >= HELD_MIN_LEAD_S;
+    const elapsed = (Date.now() - fromMs) / 1000;
     // Clamp upward to absorb clock skew / pre-write stat.
     const remaining = Math.min(ttl, Math.floor(ttl - elapsed));
     if (remaining <= 0) return resolve(`\x1b[31mEXPIRED\x1b[0m${glyph}`);
     const mins = Math.floor(remaining / 60);
-    const label = mins < 1 ? '<1m' : `${mins}m`;
+    const label = `${held ? 'held ' : ''}${mins < 1 ? '<1m' : `${mins}m`}`;
     let color;
     if (remaining < 15 * 60) color = '\x1b[38;5;208m'; // orange 208
     else if (remaining < 30 * 60) color = '\x1b[33m';  // yellow
@@ -4021,7 +4071,9 @@ const TELEMETRY_STATE_RETENTION_DAYS = (() => {
 // either path. wv:5 (round 3): the predecessor's TTL bucket is read back to the
 // write that set it, and an unknown bucket never yields a 5–60 min heuristic bust.
 // wv:6 (round-3 disposition): past the TTL, expiry wins over a named verdict.
-const TELEMETRY_WRITER_REV = 6;
+// wv:7 (2026-11-05, HP-106): the TTL runs from a fork refresh inside the gap, so
+// a cold read that was `expiry` can be a bust; touch_gap_s is present when it did.
+const TELEMETRY_WRITER_REV = 7;
 // Writer-path backscan bound. 8 MiB covers every missing-call run measured
 // 2026-09-26 (216 runs; the widest needed 7.88 MB); past it the oldest row
 // written carries catchup_truncated:true.
@@ -4099,6 +4151,25 @@ function sweepSpoolDir(dir, cutoffMs, match) {
   }
 }
 
+// Folds one render's `prompt_cache` into the telemetry state, returning whether it
+// changed. A refresh is expires_at moving with `requests` unchanged: a request moves
+// both, and logging one as a refresh would turn its own expiry into a false bust. A
+// render is the only witness, so a fork and a request inside one refresh interval
+// (60 s) go unseen and keep today's label. Bounded: the classifier needs only the
+// refreshes since the last recorded call.
+const NATIVE_TOUCHES_MAX = 16;
+function observeNativeRefresh(state, data) {
+  const n = nativeCacheClock(data);
+  if (!n || n.requests == null) return false;
+  const seen = state.native;
+  if (seen && seen.exp === n.expiresAt && seen.req === n.requests) return false;
+  if (seen && seen.req === n.requests && n.expiresAt > seen.exp) {
+    state.touches = [...(Array.isArray(state.touches) ? state.touches : []), n.touchMs].slice(-NATIVE_TOUCHES_MAX);
+  }
+  state.native = { exp: n.expiresAt, req: n.requests };
+  return true;
+}
+
 function recordCacheTelemetry(data, tail, nowMs) {
   if (!tail || !tail.newest) return;
   const sid = data && data.session_id;
@@ -4110,6 +4181,8 @@ function recordCacheTelemetry(data, tail, nowMs) {
 
   let state = {};
   try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch { state = {}; }
+  const nativeMoved = observeNativeRefresh(state, data);
+  if (Array.isArray(state.touches)) tail.touches = state.touches;
   const key = tail.newest.key;
   // Timer-only refresh — no advance. The newest call is ts-max, so a call
   // appended with an earlier timestamp (inside the parser's disorder
@@ -4117,7 +4190,15 @@ function recordCacheTelemetry(data, tail, nowMs) {
   // A pre-B2 state file has no lastFileKey and keeps the ts-only gate.
   const fileLastKey = tail.fileOrder && tail.fileOrder.length ? tail.fileOrder[tail.fileOrder.length - 1].key : key;
   const advanced = state.lastEventKey !== key;
-  if (!advanced && (typeof state.lastFileKey !== 'string' || state.lastFileKey === fileLastKey)) return;
+  if (!advanced && (typeof state.lastFileKey !== 'string' || state.lastFileKey === fileLastKey)) {
+    if (nativeMoved) {
+      try {
+        fs.mkdirSync(path.join(base, 'cache-telemetry'), { recursive: true, mode: 0o700 });
+        writeAtomic(stateFile, state);
+      } catch { /* a missed refresh keeps today's label on the next cold read */ }
+    }
+    return;
+  }
 
   // Catch-up (B2): every terminal main-chain call after the last one this
   // session recorded, not only the newest. `anchorKey` is the last recorded
@@ -4210,7 +4291,7 @@ function recordCacheTelemetry(data, tail, nowMs) {
     let compactTsMs = null;
     for (const c of tc.compacts || []) if (c <= g.tsMs && (compactTsMs == null || c > compactTsMs)) compactTsMs = c;
     const ev = classifyCacheEvent({ newest: g, prev, compactTsMs, corrupt: tc.corrupt,
-      noEarlierRecord: !anchorKey, prevFromState: prevSrc === 'state' });
+      noEarlierRecord: !anchorKey, prevFromState: prevSrc === 'state', touches: state.touches });
     const row = {
       v: 1,
       wv: TELEMETRY_WRITER_REV,
@@ -4221,6 +4302,7 @@ function recordCacheTelemetry(data, tail, nowMs) {
       profile,
       session: sid,
       gap_s: ev.gapS,
+      ...(ev.touchGapS != null ? { touch_gap_s: ev.touchGapS } : {}),
       read: ev.read,
       creation: ev.creation,
       class: ev.cls,
@@ -4302,6 +4384,8 @@ function recordCacheTelemetry(data, tail, nowMs) {
     const pos = (g) => t.fileOrder.indexOf(g);
     const fileLast = pending.reduce((a, g) => (pos(g) > pos(a) ? g : a));
     writeAtomic(stateFile, { v: 1, lastEventKey: key, lastFileKey: fileLast.key, lastSweepMs,
+      ...(state.native ? { native: state.native } : {}),
+      ...(Array.isArray(state.touches) ? { touches: state.touches } : {}),
       last: { tsMs: nw.tsMs, model: nw.model, effort: nw.effort, version: nw.version,
         input: nw.input, read: nw.read, creation: nw.creation, ttlAt: nw.ttlAt == null ? null : nw.ttlAt } });
   } catch { /* state-write failure → at worst a duplicate row; id dedupes offline */ }
