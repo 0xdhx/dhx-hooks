@@ -249,6 +249,11 @@
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/dhx-dispatch-record.js\"",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/dhx-plan-admission.js\"",
+            "timeout": 8
           }
         ]
       }
