@@ -107,14 +107,14 @@
     {
       "name": "own numbers refused",
       "file": "hooks/kernel.ts",
-      "old": "if (!isPositional && !isOwn) return",
-      "new": "if (!isPositional) return"
+      "old": "if (!isPositional && !isOwn && !isMixed) return",
+      "new": "if (!isPositional && !isMixed) return"
     },
     {
       "name": "repeated label kept",
       "file": "hooks/kernel.ts",
-      "old": "dropRepeatedLabel(s, line.slice(s.length, line.length - e.length))",
-      "new": "line.slice(s.length, line.length - e.length)"
+      "old": "dropRepeatedLabel(s, part)",
+      "new": "part"
     },
     {
       "name": "line role clause dropped",
@@ -127,6 +127,72 @@
       "file": "hooks/prefilter.ts",
       "old": "(.*?)(\\s*)$/.exec(body))) return insertAt(l.quote, m)",
       "new": "(.*?)(\\s*)$/.exec(body))) return wrap(l.quote, m)"
+    },
+    {
+      "name": "a line with terms may be left",
+      "file": "hooks/kernel.ts",
+      "old": "(terms.trim().toLowerCase() || 'no decision stated') === 'no decision stated'",
+      "new": "true"
+    },
+    {
+      "name": "any line may be left",
+      "file": "hooks/kernel.ts",
+      "old": "if (leavable[i] && part === h.lead)",
+      "new": "if (part === h.lead)"
+    },
+    {
+      "name": "a changed line counts as left",
+      "file": "hooks/kernel.ts",
+      "old": "if (leavable[i] && part === h.lead)",
+      "new": "if (leavable[i])"
+    },
+    {
+      "name": "numbering mix refused",
+      "file": "hooks/kernel.ts",
+      "old": " && !isOwn && !isMixed) return",
+      "new": " && !isOwn) return"
+    },
+    {
+      "name": "numbering mix need not increase",
+      "file": "hooks/kernel.ts",
+      "old": " && (k === 0 || n > nums[k - 1]!)",
+      "new": ""
+    },
+    {
+      "name": "dropped n: not recovered",
+      "file": "hooks/kernel.ts",
+      "old": "if (s && l.startsWith(s) && !(m && m[2]!.startsWith(s))) return { n: own[i] ?? i + 1, line: l }",
+      "new": ""
+    },
+    {
+      "name": "doubled closing bold kept",
+      "file": "hooks/kernel.ts",
+      "old": "if (e.startsWith('**') && lead.trimEnd().endsWith('**')) lead = lead.trimEnd().slice(0, -2)",
+      "new": ""
+    },
+    {
+      "name": "stance clause dropped",
+      "file": "hooks/kernel.ts",
+      "old": "Whether a line needs a decision or action is the author's call. ",
+      "new": ""
+    },
+    {
+      "name": "leave offered on every line",
+      "file": "hooks/kernel.ts",
+      "old": "${mayLeave(r.terms) ? ' (this line may come back exactly as given)' : ''}",
+      "new": " (this line may come back exactly as given)"
+    },
+    {
+      "name": "left heading not logged",
+      "file": "hooks/register.ts",
+      "old": "...(o.left?.has(i) ? { left: true as const } : {}),",
+      "new": ""
+    },
+    {
+      "name": "leavable not passed to the parser",
+      "file": "hooks/register.ts",
+      "old": ", reds.map((r) => mayLeave(r.terms)))",
+      "new": ")"
     }
   ]
 }
