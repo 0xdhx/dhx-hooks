@@ -68,7 +68,10 @@
 //             allowed) naming same-string literal values is FILLED (fillHead): each value's words
 //             replace it, the rest stay as tokenized, and the command is walked again, so
 //             wrappers, `bash -c` and `eval` heads unwrap (`G=git; $G reset --hard` reads `git
-//             reset --hard`, via `$G`). In a body this replaces resolveHead; where the value may
+//             reset --hard`, via `$G`). Values naming DIFFERENT commands (`G=echo` or `G=git`)
+//             are each walked as a reading (alternatives) and the head is then declined in place
+//             as before (listed unknown, writes scanned), so the readings only add commands
+//             (brief 4, 2026-11-04). In a body this replaces resolveHead; where the value may
 //             have been spliced in as text (`eval "$S"`) and is not plain words, fillHead takes
 //             resolveHead's readings instead (HEAD READINGS below), with the guard's own fill as
 //             the in-place reading whenever a reading changes directory and every assignment
@@ -151,9 +154,9 @@
 // expansion, whose brackets bash skips, are names), a getopts name
 // that is not a plain identifier, a declare-family option letter bash does not take. Option VALUES
 // are never checked (bash's converters are laxer than any check, so a check would turn writes into
-// misses). Where the head fill declines a `$NAME` head (values naming different commands, an empty
-// or assignment-shaped value, a value from a substitution, a literal IFS, the variant cap), it stays
-// unknown and emits no command, but each value's words are still scanned for writes
+// misses). Where the head fill declines a `$NAME` head (an empty or assignment-shaped value, a value
+// from a substitution, a literal IFS, the variant cap), it stays unknown and emits no command, but
+// each value's words are still scanned for writes
 // (`R=echo; R=read; $R F` writes F). Behind the words written before a head, runsBuiltin applies
 // the wrapper rules above: `env $R F` runs no builtin (the value's head is marked `noWrite`),
 // `command $R F` does. The decline scan is linear: per value list, head quoting and literal IFS
@@ -337,7 +340,9 @@ const { collectSubstitutions } = shellTokenize;
 // them, and extractOnce reports an `opaque` entry with reason STEP_BUDGET plus a `!!` head record under
 // `--scoped`. What was already extracted stays, so a deny it already earns still lands. Every top-level
 // result carries `steps` { walks, reread }; { countOnly: true } counts past the ceilings without stopping,
-// for the probe that red-tests a one-unit meter and for corpus replays. No consumer passes it.
+// for the probe that red-tests a one-unit meter and for corpus replays. No consumer passes it. Under
+// judgeHead each value fillHead fills or walks as a reading also charges one walk plus the head's other
+// words as re-read text (2026-11-04, brief 4): a fill inside a fill's words grew as values^uses uncharged.
 const BUDGET_WALKS = 4096;
 const BUDGET_REREAD = 1 << 20;
 const STEP_BUDGET = 'step budget';
@@ -429,6 +434,8 @@ const WRITER_HEADS = new Set(['read', 'mapfile', 'readarray', 'printf', 'getopts
 // fillHead's decline scan, per value list and head suffix: the distinct writer forms among the
 // values seen so far. A value list only grows in place (assign) or is cut back (varsRestore), so
 // each value is looked at once; a cut-back list is rescanned.
+// rjournal: a name the readings found absent from a table (rjNote).
+const RJ_ABSENT = Symbol('absent');
 const writerMemo = new WeakMap();
 const DECLINE_WRITERS = 4;
 // Writer heads whose writes do not depend on their words (source / . under judgeHead, cd's PWD).
@@ -1102,6 +1109,15 @@ class Extractor {
     // `$NAME` heads being resolved (resolveHead), innermost last: a value naming one of them
     // again (`G='$G x'`) would recurse without end.
     this.resolving = [];
+    // Readings of a `$NAME` head whose values name different commands being walked (fillHead): a
+    // nested one is declined without readings. `hooksPathText`: the string names core.hooksPath (no
+    // readings then; extractOnce sets it).
+    this.mvReading = 0;
+    this.hooksPathText = false;
+    // Bumped when fillHead's readings put back a poison set they grew: indirectPlain's memo keys on the
+    // set's size, which is then no longer only ever growing.
+    this.poisonGen = 0;
+    this.rjournal = null;
     // False while walking a body whose text the OUTER shell expanded before the inner one parsed
     // it (`eval "$S"`, `bash -c "$S x"`, an unquoted heredoc): a `$NAME` there was spliced in as
     // text, so its value is parsed as code (spliceHead). True at top level and in a body handed
@@ -1199,9 +1215,49 @@ class Extractor {
     }
   }
 
+  // fillHead's readings journal (`rjournal`, set only while a multi-valued head's readings run): what
+  // they change in the variable table, the `${N:=w}` candidates, the PATH HINTS table, the assignment
+  // flows and the poison set, each noted once with its value before, so rjournalRestore puts the
+  // state back in O(changes) — a snapshot of every table per use was names x uses (pass 7: 22 KB took
+  // 3-5 s).
+  rjNote(kind, name, table) {
+    const j = this.rjournal;
+    if (!j || j[kind].has(name)) return;
+    const v = table.get(name);
+    j[kind].set(name, kind === 'vars' || kind === 'defaults' ? (v ? v.length : -1) : (table.has(name) ? v : RJ_ABSENT));
+  }
+  poisonAdd(name) {
+    if (this.rjournal && !this.poison.has(name)) this.rjournal.poison.push(name);
+    this.poison.add(name);
+  }
+  hintSet(name, v) { this.rjNote('hints', name, this.hints); this.hints.set(name, v); }
+  flowSet(name, v) { this.rjNote('flows', name, this.flows); this.flows.set(name, v); }
+  rjournalRestore(j) {
+    for (const [k, len] of j.vars) {
+      const v = this.vars.get(k);
+      if (!v) continue;
+      if (len < 0) { this.vars.delete(k); continue; }
+      if (v.length > len) {
+        v.length = len;
+        v.gen = (v.gen || 0) + 1;
+        (v.cuts || (v.cuts = [])).push({ gen: v.gen, len });
+      }
+    }
+    for (const [k, len] of j.defaults) {
+      const v = this.assignDefaults.get(k);
+      if (!v) continue;
+      if (len < 0) this.assignDefaults.delete(k); else v.length = len;
+    }
+    for (const [k, v] of j.hints) { if (v === RJ_ABSENT) this.hints.delete(k); else this.hints.set(k, v); }
+    for (const [k, v] of j.flows) { if (v === RJ_ABSENT) this.flows.delete(k); else this.flows.set(k, v); }
+    for (const k of j.poison) this.poison.delete(k);
+    if (j.poison.length) this.poisonGen++;
+  }
+
   // `lit`: the assignment word held no expanding `$` (`G='x $Y'`), so a `$` in the value is text.
   assign(name, text, subs, lit) {
     if (this.journal && !this.journal.has(name)) this.journal.set(name, this.vars.has(name) ? this.vars.get(name).length : -1);
+    this.rjNote('vars', name, this.vars);
     if (!this.vars.has(name)) this.vars.set(name, []);
     this.vars.get(name).push({ text, subs: subs || [], lit: !!lit, seq: this.seq++ });
   }
@@ -1241,7 +1297,7 @@ class Extractor {
     if (this.poisonAll || this.poison.has('IFS')) return false;
     const sums = [nameSummary(this.vars.get(n)), nameSummary(this.chainVars.get(n)), this.laterVars && nameSummary(this.laterVars.get(n))].filter((x) => x && x.n);
     if (!sums.length || sums.some((x) => x.bad !== Infinity)) return false;
-    const key = `${this.id}:${this.poison.size}:${this.rematch ? 1 : 0}`;
+    const key = `${this.id}:${this.poisonGen}:${this.poison.size}:${this.rematch ? 1 : 0}`;
     for (const x of sums) {
       if (x.key !== key || x.keyNames !== x.names.size) {
         x.key = key;
@@ -1273,18 +1329,18 @@ class Extractor {
     while (i < words.length && LEADING_KEYWORDS.has(words[i].text) && words[i].text !== 'coproc') i++;
     if (words[i] && words[i].text === 'coproc') {
       const n = words[i + 1];
-      if (n && /^[A-Za-z_][A-Za-z0-9_]*$/.test(n.text) && words.length > i + 2) { this.poison.add(n.text); this.poison.add(`${n.text}_PID`); }
-      else this.poison.add('COPROC');
+      if (n && /^[A-Za-z_][A-Za-z0-9_]*$/.test(n.text) && words.length > i + 2) { this.poisonAdd(n.text); this.poisonAdd(`${n.text}_PID`); }
+      else this.poisonAdd('COPROC');
       return;
     }
     // An array element assignment (`G[0]=x`) is a write the table does not model.
     const isAssign = (x) => {
       // `F+=x` appends: the table records only the operand, never the joined value (`F=--; F+=hard`).
       const ap = /^([A-Za-z_][A-Za-z0-9_]*)\+=/.exec(x.text);
-      if (ap) this.poison.add(ap[1]);
+      if (ap) this.poisonAdd(ap[1]);
       if (ASSIGNMENT_SPLIT_RE.test(x.text)) return true;
       const m = ELEMENT_ASSIGN_RE.exec(x.text);
-      if (m) this.poison.add(m[1]);
+      if (m) this.poisonAdd(m[1]);
       return !!m;
     };
     // `wrapped`: a time / command / builtin prefix. recordAssignments reads no assignment behind
@@ -1346,7 +1402,7 @@ class Extractor {
     if (dyn && !probe && !w.length) { this.poisonAll = true; return; }
     if (!w.length) {
       // `time G=x`: assignments alone behind time are made in this shell.
-      if (timed) for (const x of words.slice(tail)) { const m = ASSIGNMENT_SPLIT_RE.exec(x.text); if (m) this.poison.add(m[1]); }
+      if (timed) for (const x of words.slice(tail)) { const m = ASSIGNMENT_SPLIT_RE.exec(x.text); if (m) this.poisonAdd(m[1]); }
       return;
     }
     const head = w[0].text;
@@ -1370,7 +1426,7 @@ class Extractor {
       if (!x) return;
       named = true;
       if (!literal(x)) { this.poisonAll = true; return; }
-      if (validName(x.text)) this.poison.add(NAME_RE.exec(x.text)[1]);
+      if (validName(x.text)) this.poisonAdd(NAME_RE.exec(x.text)[1]);
     };
     // Option words, then operands; a value flag takes the rest of its cluster or the next word
     // (kept in `vals`, the last one per flag, and in `every`, all of them).
@@ -1421,12 +1477,12 @@ class Extractor {
         if (ops[0] && !ok(ops[0])) return;
         if (vals.a) { if (plain(vals.a)) target(vals.a); return; }
         for (const x of ops) { if (!ok(x)) break; target(x); }
-        if (!ops.length) this.poison.add('REPLY');
+        if (!ops.length) this.poisonAdd('REPLY');
         return;
       }
       // `time for G in …` / `time select G in …`: the loop variable, behind a wrapper.
       case 'for': case 'select':
-        if (wrapped && args[0] && /^[A-Za-z_][A-Za-z0-9_]*$/.test(args[0].text)) this.poison.add(args[0].text);
+        if (wrapped && args[0] && /^[A-Za-z_][A-Za-z0-9_]*$/.test(args[0].text)) this.poisonAdd(args[0].text);
         return;
       // A `-C` callback is code bash runs in this shell and the walk does not read (brief
       // 2026-10-13-extractor-data-slots-bash-runs-as-code): like an opaque eval body, it may write
@@ -1437,7 +1493,7 @@ class Extractor {
         // The array must be a plain identifier (`mapfile F[0]` assigns nothing).
         if (ops[0] && literal(ops[0]) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ops[0].text)) return;
         target(ops[0]);
-        if (!named) this.poison.add('MAPFILE');
+        if (!named) this.poisonAdd('MAPFILE');
         if (every.C) this.poisonAll = true;
         return;
       }
@@ -1458,7 +1514,7 @@ class Extractor {
       case 'getopts': {
         // `getopts -- optstring name`: a leading `--` ends getopts' own options.
         const g = args[0] && args[0].text === '--' ? args.slice(1) : args;
-        this.poison.add('OPTARG'); this.poison.add('OPTIND');
+        this.poisonAdd('OPTARG'); this.poisonAdd('OPTIND');
         // getopts takes a plain identifier only (`getopts h 'F[0]'` assigns nothing to F).
         if (!(g[1] && literal(g[1]) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(g[1].text))) target(g[1]);
         return;
@@ -1497,7 +1553,7 @@ class Extractor {
             else if (ch === ']' && depth > 0) depth--;
             else if (depth === 0) e += ch;
           }
-          for (const m of e.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*\/%&|^]|<<|>>)?=(?!=)|(?:\+\+|--)\s*([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)/g)) this.poison.add(m[1] || m[2] || m[3]);
+          for (const m of e.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*\/%&|^]|<<|>>)?=(?!=)|(?:\+\+|--)\s*([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)/g)) this.poisonAdd(m[1] || m[2] || m[3]);
         }
         return;
       case 'declare': case 'typeset': case 'local': case 'export': case 'readonly': {
@@ -1528,18 +1584,18 @@ class Extractor {
           // An operand spelled like an option is an invalid name: bash writes nothing for it.
           if (/^[-+]/.test(x.text)) continue;
           const e = ELEMENT_ASSIGN_RE.exec(x.text);
-          if (e) { this.poison.add(e[1]); continue; }
+          if (e) { this.poisonAdd(e[1]); continue; }
           const m = ASSIGNMENT_SPLIT_RE.exec(x.text);
-          if (m && /^[A-Za-z_][A-Za-z0-9_]*\+=/.test(x.text)) this.poison.add(m[1]);
+          if (m && /^[A-Za-z_][A-Za-z0-9_]*\+=/.test(x.text)) this.poisonAdd(m[1]);
           if (!m && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(x.text)) { if (!literal(x)) this.poisonAll = true; continue; }
           const name = m ? m[1] : x.text;
-          if (transform || (wrapped && m)) this.poison.add(name);
+          if (transform || (wrapped && m)) this.poisonAdd(name);
           if (!nameref) continue;
-          this.poison.add(name);
+          this.poisonAdd(name);
           // The target: a literal name (or element) is poisoned; none yet, or one known only at
           // run time, can be any name.
           const tm = m && literal(x) ? NAME_RE.exec(m[2]) : null;
-          if (tm) this.poison.add(tm[1]); else this.poisonAll = true;
+          if (tm) this.poisonAdd(tm[1]); else this.poisonAll = true;
         }
         return;
       }
@@ -1548,7 +1604,7 @@ class Extractor {
       // 2026-10-13: 75 deny refusals in 60 days on skill scripts that source a helper, 0 guard moves).
       case 'source': case '.': if (this.opts.judgeHead) this.sourced = true; return;
       case 'enable': if (args.some((x) => /^-[A-Za-z]*f/.test(x.text))) this.poisonAll = true; return;
-      case 'cd': case 'pushd': case 'popd': for (const n of ['PWD', 'OLDPWD', 'DIRSTACK']) this.poison.add(n); return;
+      case 'cd': case 'pushd': case 'popd': for (const n of ['PWD', 'OLDPWD', 'DIRSTACK']) this.poisonAdd(n); return;
       default:
     }
   }
@@ -1570,17 +1626,17 @@ class Extractor {
       src.add(`!${m[3]}`);
       // An N that is not plain names can name anything: the target is written.
       const sums = [nameSummary(this.vars.get(m[3])), nameSummary(this.chainVars.get(m[3])), this.laterVars && nameSummary(this.laterVars.get(m[3]))].filter((x) => x && x.n);
-      if (!sums.length || sums.some((x) => x.bad !== Infinity)) this.poison.add(target);
+      if (!sums.length || sums.some((x) => x.bad !== Infinity)) this.poisonAdd(target);
     }
     if (x.expBare) src.add('IFS');
-    if (src.size) this.flows.set(target, src);
+    if (src.size) this.flowSet(target, src);
   }
 
   // `${N:=…}` / `${N=…}` in a word assign N in this shell — an argument, and also a redirect or
   // here-string target (`read X <<< "${F:=--hard}"`, walkSegments).
   recordDefaults(x) {
     if (!x || x.literal || (!(x.subs || []).length && !x.expBare && !x.expDouble)) return;
-    for (const m of x.text.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*):?=/g)) this.poison.add(m[1]);
+    for (const m of x.text.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*):?=/g)) this.poisonAdd(m[1]);
     // ARGUMENT SPLICES: w is a candidate value of N for a later pasted reading, beside the unknown one
     // (pass 8, F4.1; the default is literal text in the command).
     // An unquoted word's operand goes through quote removal (`${X:='a; b'}` assigns `a; b`); one holding
@@ -1588,11 +1644,13 @@ class Extractor {
     // Inside double quotes the operand's quotes are text, and only a backslash before `"`, `\`, `$` or a
     // backtick escapes (pass 9, F4.1).
     if (!(x.subs || []).length && x.quoted === 'double') for (const r of scanRefs(x.text, false)) if (r.op === ':=' || r.op === '=') {
+      this.rjNote('defaults', r.name, this.assignDefaults);
       if (!this.assignDefaults.has(r.name)) this.assignDefaults.set(r.name, []);
       const lit = !/[$`]/.test(r.dflt);
       this.assignDefaults.get(r.name).push({ lit, text: lit ? r.dflt.replace(/\\([$`"\\])/g, '$1') : r.dflt, seq: this.seq++ });
     }
     if (!(x.subs || []).length && x.quoted === 'none') for (const r of scanRefs(x.text, false)) if (r.op === ':=' || r.op === '=') {
+      this.rjNote('defaults', r.name, this.assignDefaults);
       if (!this.assignDefaults.has(r.name)) this.assignDefaults.set(r.name, []);
       const lit = !/[$`]/.test(r.dflt);
       const text = lit ? r.dflt.replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/g, (_, a, b, c) => (a !== undefined ? a : b !== undefined ? b.replace(/\\([$`"\\])/g, '$1') : c)) : r.dflt;
@@ -1669,9 +1727,9 @@ class Extractor {
         /^[A-Za-z_][A-Za-z0-9_]*$/.test(words[i + 1].text)) {
       // Each list word as the loop sees it: `for f in "$@"` takes the positionals.
       for (const v of words.slice(i + 3)) {
-        if (this.readsWritten(v, true)) this.poison.add(words[i + 1].text);
+        if (this.readsWritten(v, true)) this.poisonAdd(words[i + 1].text);
         this.recordFlow(words[i + 1].text, v);
-        if (this.opts.pathHints) this.hints.set(words[i + 1].text, HINT_BAD);
+        if (this.opts.pathHints) this.hintSet(words[i + 1].text, HINT_BAD);
         for (const a of this.expandWord(v)) {
           if (a.unknown) this.assign(words[i + 1].text, v.text, ['?']);
           else for (const part of a.parts) this.assign(words[i + 1].text, part, v.subs, !v.expBare && !v.expDouble);
@@ -1689,7 +1747,7 @@ class Extractor {
         this.assign(m[1], m[2], words[k].subs, !words[k].expBare && !words[k].expDouble);
         if (this.opts.pathHints) this.hintAssign(m[1], words[k]);
         // A name assigned from a written one is written too (`G=$F` after `read F`).
-        if (this.readsWritten(words[k], true)) this.poison.add(m[1]);
+        if (this.readsWritten(words[k], true)) this.poisonAdd(m[1]);
         this.recordFlow(m[1], words[k]);
       }
     }
@@ -1702,8 +1760,8 @@ class Extractor {
           this.assign(m[1], m[2], ['?']);
           for (const a of v.braceAlt || []) { const n = ASSIGNMENT_SPLIT_RE.exec(a); if (n) this.assign(n[1], n[2], v.subs, !v.expBare && !v.expDouble); }
         } else if (m) this.assign(m[1], m[2], v.subs, !v.expBare && !v.expDouble);
-        if (m && this.opts.pathHints) this.hints.set(m[1], HINT_BAD);
-        if (m && this.readsWritten(v, true)) this.poison.add(m[1]);
+        if (m && this.opts.pathHints) this.hintSet(m[1], HINT_BAD);
+        if (m && this.readsWritten(v, true)) this.poisonAdd(m[1]);
         if (m) this.recordFlow(m[1], v);
       }
     }
@@ -1768,7 +1826,7 @@ class Extractor {
     const c = this.hintCtx;
     const eq = tok.text.indexOf('=');
     if (!c || this.scope !== '0' || c.compound || tok.text[eq - 1] === '+' || (!c.first && !c.clean)) {
-      this.hints.set(name, HINT_BAD);
+      this.hintSet(name, HINT_BAD);
       return;
     }
     const shift = eq + 1;
@@ -1778,7 +1836,7 @@ class Extractor {
       subPos: (tok.subPos || []).map((q) => ({ ...q, at: Number.isInteger(q.at) ? q.at - shift : q.at })),
     };
     const expr = this.pathExpr(val, 'assign');
-    this.hints.set(name, expr ? { expr, chain: this.hintChain, cond: !c.first || c.async } : HINT_BAD);
+    this.hintSet(name, expr ? { expr, chain: this.hintChain, cond: !c.first || c.async } : HINT_BAD);
   }
 
   // PATH HINTS: NAME appears in the string other than as `$NAME` / `${NAME}` (an assignment,
@@ -2059,10 +2117,11 @@ class Extractor {
   // walked again (wrappers, `bash -c`, `eval` unwrap); a second or later value's first command
   // is an `alt`. Returns false, leaving the head to argForms (which lists it unknown), when a
   // value is not knowable or would not run as written: empty, an assignment or a reserved word
-  // (bash recognises neither after expansion), or still expanding; or when the values name
-  // different commands. The reference's own quoting comes from the K5 flags (headTokens): a
-  // mixed-quote head (`""$G`, `''$G`) is filled like `$G`; a single-quoted `'$G'` (neither flag)
-  // is a command literally named `$G` and is never filled.
+  // (bash recognises neither after expansion), or still expanding; and, after walking each
+  // value as a reading, when the values name different commands. The reference's own quoting
+  // comes from the K5 flags (headTokens): a mixed-quote head (`""$G`, `''$G`) is filled like
+  // `$G`; a single-quoted `'$G'` (neither flag) is a command literally named `$G` and is never
+  // filled.
   fillHead(w, ctx, via, depth, inBody, prefix = []) {
     const x = w[0];
     if (!(x.expBare || x.expDouble) || (x.expBare && x.expDouble) || heldSubstitution(x)) return false;
@@ -2174,7 +2233,10 @@ class Extractor {
       const tok = (t) => `${t.quoted}|${+!!t.expBare}${+!!t.expDouble}${+!!t.literal}|${(t.subs || []).length}|${t.text}`;
       const use = `${sfx}\0${texts.length}\0${prefix.concat(rest).map(tok).join('\0')}`;
       if (memo.uses.has(use)) return false;
-      memo.uses.add(use);
+      // Inside a multi-valued head's readings the scan's marks are put back afterwards, so its use is not
+      // memoised: memoised, it stood in for a later real scan with the same words (pass 6: `G=bash;
+      // G=read; $G -c '$G F'; $G F; git reset $F` lost F's write; HEAD 2, C7 0).
+      if (!this.mvReading) memo.uses.add(use);
       for (const t of texts) this.recordWrites(prefix.concat(form(t), rest));
       return false;
     };
@@ -2199,7 +2261,7 @@ class Extractor {
       this.resolving.push(name);
       // The guard never parsed a value's inside before (its fill was token-only): assignments the
       // readings record there (`S='G=echo'; eval "$S"`) are rolled back, so a later `$G` head is
-      // filled from what the guard always saw, never declined as naming different commands.
+      // filled from the values the guard always saw, never given a value only a reading assigned.
       const mark = this.varsMark();
       let moved;
       try { moved = this.alternatives(vals.flatMap((v) => this.readings(x, v.text + m[3], v.lit)), w.slice(1), ctx, via.concat(`$${name}`), depth, inBody); } finally { this.resolving.pop(); this.varsRestore(mark); }
@@ -2208,14 +2270,85 @@ class Extractor {
       // the guard saw before this change.
     }
     const forms = vals.map((v) => headTokens(x, v.text + m[3]));
-    if (forms.some((f) => !f.length || ASSIGNMENT_SPLIT_RE.test(f[0].text) || LEADING_KEYWORDS.has(f[0].text) ||
-        f.some((p) => /[$`]/.test(p.text)))) return decline();
-    // Values naming DIFFERENT commands (`G=echo` or `G=cd`) are not alternative forms of one
-    // command: a consumer reading `alt` as "same command, other value" would drop the cwd the
-    // non-cd value leaves in place. Such a head stays unknown, but a builtin write any value runs
-    // still counts (`R=echo; R=read; $R F`): each value's words are scanned for writes only.
-    if (new Set(forms.map((f) => f[0].text)).size > 1) return decline();
+    // A value's words name a command bash runs: empty (the next word is the command), or a first word
+    // that is no assignment or reserved word (bash recognises neither after expansion) and nothing
+    // still expanding — a `$` in a value assigned with none expanding (`G='git -c u=$x'`, `lit`) is
+    // text, so the reading takes the value's words literally (headTokens).
+    const named = (f) => !f.length || !(ASSIGNMENT_SPLIT_RE.test(f[0].text) || LEADING_KEYWORDS.has(f[0].text) ||
+      f.some((p) => !p.literal && /[$`]/.test(p.text)));
+    // Each value filled or walked as a reading costs one step-budget walk, and its other words count
+    // as re-read text: a walk copies them, so a long tail (`… echo a a a …` ×1000) is priced by its
+    // size, not one unit (codex pass 3: 4,097 walks over a 1,000-word tail took 3.5 s).
+    const restChars = w.slice(1).reduce((n, t) => n + t.text.length + 1, 0);
+    const charge = () => {
+      if (meter === null || meter.out) return;
+      if (++meter.walks > BUDGET_WALKS) overBudget();
+      meter.chars += restChars;
+      if (meter.chars - meter.base > BUDGET_REREAD) overBudget();
+    };
+    // The fill below needs one command named by every value. Otherwise (2026-11-04, brief 4: values
+    // naming DIFFERENT commands, `G=echo; if …; then G=git; fi; $G clean -fd`, or a value that is
+    // empty, `G=git; if …; then G=; fi`) each value that names a command is walked as an alternative
+    // reading (alternatives: each in its own scope, moved back in place when none changes directory),
+    // never as an `alt` of one command: a consumer reading `alt` as "same command, other value" seeds a
+    // cd's candidates from the cd before it and would drop the cwd the non-cd value leaves in place
+    // (2026-10-11, W18 / W19). Then the head is declined in place exactly as before this change —
+    // listed unknown, each value's words scanned for writes (`R=echo; R=read; $R F`) — so every
+    // consumer keeps the reading it saw before (its directory and its unknown-head arm) and the
+    // readings only add commands (F1). A value that cds keeps its reading in its own scope. A
+    // reading's assignments are rolled back (`${N:=w}` candidates too), with the PATH HINTS state and
+    // the write marks (poison, poisonAll, sourced, assignment flows), and the decline's write scan
+    // stands in, so the state every consumer saw before is kept and the readings only add records: a
+    // reading's `export IFS=:` made a later `H=git; $H clean -fd` decline on the literal IFS (self-review
+    // of C3), its `export F=y` dropped the hint the push rule judges `git push origin $F` by (pass 4),
+    // and its `bash -c 'source x'` did the same through `sourced` (pass 5; pathExpr gives no hint once
+    // anything is sourced). One walk charged per reading.
+    // Inside such a reading a second head of this kind is declined without readings (`G=command;
+    // G=env; $G $G … git`: readings of readings grow as values^uses — 12 uses of a 4-value G made
+    // 69,581 records and took 1.3 s under the step budget).
+    if (forms.some((f) => !named(f)) || forms.some((f) => !f.length) || new Set(forms.map((f) => f[0].text)).size > 1) {
+      // Not in a string naming core.hooksPath (the guard's own raw test, CMD_HP_ANY): there the guard's
+      // MISSING DIRECTORY rule reads earlier ln / git worktree add records in order and takes the FIRST
+      // that lands at a path, so a reading's `ln -s /tmp L` would shadow a later real one into an
+      // enrolled repo (pass 4; the dead-branch form `if false; then ln …; fi` is the guard's own,
+      // .planning/backlog/2026-11-04-git-guard-missing-directory-rule-takes-the-first-link-only.md).
+      if (!this.mvReading && !this.hooksPathText) {
+        const rest = w.slice(1);
+        const alts = [];
+        for (const v of vals) {
+          const f = headTokens(x, v.text + m[3], v.lit);
+          if (!named(f)) continue;
+          let words = f.concat(rest);
+          if (!words.length) continue;
+          charge();
+          if (spent()) return true;
+          if (prefix.length) {
+            this.recordWrites(prefix.concat(words));
+            words = [{ ...words[0], noWrite: true }].concat(words.slice(1));
+          }
+          alts.push({ head: words });
+        }
+        if (alts.length) {
+          const scalars = [this.hintCtx, this.hintChain, this.hintClean, this.hintCompound, this.hintList, this.poisonAll, this.sourced];
+          const j = { vars: new Map(), defaults: new Map(), hints: new Map(), flows: new Map(), poison: [] };
+          this.rjournal = j;
+          this.mvReading++;
+          try { this.alternatives(alts, [], ctx, via.concat(`$${name}`), depth, inBody); } finally {
+            this.mvReading--;
+            this.rjournal = null;
+            this.rjournalRestore(j);
+            [this.hintCtx, this.hintChain, this.hintClean, this.hintCompound, this.hintList, this.poisonAll, this.sourced] = scalars;
+          }
+        }
+      }
+      return decline();
+    }
     forms.forEach((head, k) => {
+      // Charged as a reading is (2026-11-04, brief 4's review): a fill inside a fill's words
+      // (`H=command; H=command; …; $H $H … git`) grew as values^uses, uncharged — 7 uses of four
+      // values made 31,397 records in 1.1 s at walks = 2.
+      charge();
+      if (spent()) return;
       const start = this.commands.length;
       // Behind a wrapper the words as written decide whether a builtin runs (`env $R F` with
       // R=read writes nothing): the walk below sees only the value's words, so its write scan is
@@ -2381,7 +2514,8 @@ class Extractor {
     const count = seen.get(total) || 0;
     if (count >= SCAN_BUDGET) { this.scanTrip(); return; }
     seen.set(total, count + 1);
-    sfxs.add(sfx);
+    // Not memoised inside a multi-valued head's readings, whose marks are put back (as decline's `uses`).
+    if (!this.mvReading) sfxs.add(sfx);
     const n = { c: this.commands.length, o: this.opaque.length, r: this.redirects.length, m: new Set(this.markers) };
     const outer = this.journal;
     const j = new Map();
@@ -2723,7 +2857,7 @@ class Extractor {
         this.scope = saved.scope; this.inner = saved.inner; this.escInner = saved.esc;
         for (const [k, vs] of this.appended(mark)) {
           const mine = own.get(k);
-          if (vs.some((v) => v.subs.length || !mine || !mine.has(v.text))) this.poison.add(k);
+          if (vs.some((v) => v.subs.length || !mine || !mine.has(v.text))) this.poisonAdd(k);
         }
         this.varsRestore(mark);
         this.defaultsRestore(n.d);
@@ -3236,7 +3370,7 @@ class Extractor {
       // reading a written name makes G written (RUNTIME WRITES; `G=("$F")` after `read F`).
       for (const x of words) {
         this.recordDefaults(x);
-        if (this.readsWritten(x, true)) this.poison.add(state.arrayName);
+        if (this.readsWritten(x, true)) this.poisonAdd(state.arrayName);
         this.recordFlow(state.arrayName, x);
       }
       if (sepHere === ')') state.inArray = false;
@@ -4444,6 +4578,8 @@ function extractCommands(str, opts) {
 function extractOnce(str, opts) {
   const s = String(str);
   let ex = new Extractor(opts || {});
+  const hooksPathText = /hookspath/i.test(s);
+  ex.hooksPathText = hooksPathText;
   const rematch = s.includes('=~');
   ex.rematch = rematch;
   ex.walk(s, [], 0, false);
@@ -4498,6 +4634,7 @@ function extractOnce(str, opts) {
   // A pass the step budget stops short is dropped: the last whole pass holds more than it does.
   for (let pass = 0; !spent() && refd(ex); pass++) {
     const seeded = new Extractor(opts || {});
+    seeded.hooksPathText = hooksPathText;
     seeded.rematch = ex.rematch;
     // bash's heredoc chain's values too (chainVars): rolled out of the table, still N's values.
     seeded.laterVars = ex.chainVars.size ? new Map([...ex.vars, ...[...ex.chainVars].map(([k, v]) => [k, (ex.vars.get(k) || []).concat(v)])]) : ex.vars;

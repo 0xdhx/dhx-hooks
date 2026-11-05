@@ -3258,6 +3258,103 @@ _assert_block "BE26: PIN quoting inside a whole sequence stays unknown, so the r
 _run "$CWD" "git reset --{1..3''}"
 _assert_block "BE27: PIN a quoted empty inside a whole sequence stays unknown"
 
+# ── Multi-valued head naming different commands (brief 4, 2026-11-04) ───────
+# A `$G` head whose same-string values name different commands was declined (head unknown → UNKNOWN_DIR), so
+# clean / checkout / switch / add were never judged. Each value's command is now walked as a reading (--scoped;
+# ruling F2: no guard-script edit) and the head is still declined in place, so the readings only add commands; a
+# value that changes directory keeps its reading in its own scope, so the unchanged cwd stays a candidate (the
+# 2026-10-11 hazard, W18 / W19). Bash ground truth: reports/2026-11-04-presteer-git-guard-multi-valued-head-evidence/.
+# Negative control: the MV FIX cells FAIL on the 8646a12a lib; the PIN cells and controls pass on both.
+_run_in "$_D/shared" 'G=echo; if false; then G=git; fi; $G clean -fd'
+_assert_block "MV1: FIX a head that may be echo or git: git clean -fd is judged in the shared primary (AC-1)"
+_run_in "$_D/shared" 'G=echo; if false; then G=git; fi; $G switch -f main'
+_assert_block "MV2: FIX … switch -f"
+_run_in "$_D/shared" 'G=echo; if false; then G=git; fi; $G add -A'
+_assert_block "MV3: FIX … add -A"
+_run_in "$_D/shared" "bash -c 'G=echo; if false; then G=git; fi; \$G clean -fd'"
+_assert_block "MV4: FIX … inside a bash -c body"
+_run_in "$_D/shared" "eval 'G=echo; if false; then G=git; fi; \$G clean -fd'"
+_assert_block "MV5: FIX … inside an eval body"
+_run_in "$_D/shared" 'G=git; if false; then G=echo; fi; $G clean -fd'
+_assert_block "MV6: FIX … the git value first"
+_run_in "$_D/shared" 'G=echo; if false; then G=command; fi; $G git clean -fd'
+_assert_block "MV7: FIX a value naming a wrapper: command git clean -fd"
+_run_in "$_D/shared" 'G=echo; if false; then G=git; fi; "$G" clean -fd'
+_assert_block "MV8: FIX a double-quoted \"\$G\" head"
+_run_in "$_D/shared" 'G=echo; if false; then G=git; fi; env $G clean -fd'
+_assert_block "MV9: FIX behind env"
+_run_in "$_D/shared" 'G=git; if false; then G=cd; fi; $G clean -f'
+_assert_block "MV10: FIX a value that may be cd: the git reading is still judged where the shell is"
+_run_in "$_D/shared" 'G=echo; if false; then G=cd; fi; $G /tmp; H=echo; if false; then H=git; fi; $H clean -f'
+_assert_block "MV11: FIX a may-be-cd head before keeps the primary for the later may-be-git head"
+_run_in "$_D/solo" 'G=echo; if false; then G=git; fi; $G clean -fd'
+_assert_block "MV12: FIX … clean in an undeclared primary, as the literal git clean -fd"
+_run_in "$_D/shared" 'G=echo; if false; then G=export; fi; $G IFS=:; H=git; $H clean -fd'
+_assert_block "MV13: PIN a reading's assignment is rolled back: export IFS=: leaves the later \$H filled"
+_run_in "$_D/shared" 'G=echo; G=git; read G <<< x; $G clean -fd'
+_assert_block "MV14: FIX (stated false refusal: bash runs x) — a runtime-written name keeps its literal values (brief 1), so git is judged"
+_run_in "$_D/shared" 'G=echo; if false; then G=pushd; fi; $G /tmp; git clean -f'
+_assert_block "MV15: PIN a value that may be pushd keeps the primary as a candidate dir"
+_run_in "$_D/shared" 'G=echo; if false; then G="builtin cd"; fi; $G /tmp; git clean -f'
+_assert_block "MV16: PIN … builtin cd"
+_run_in "$_D/shared" 'G=echo; if false; then G="command cd"; fi; $G /tmp; git clean -f'
+_assert_block "MV17: PIN … command cd"
+_run_in "$_D/shared" 'G=echo; if false; then G=eval; fi; $G "cd /tmp"; git clean -f'
+_assert_block "MV18: PIN … an eval value running cd"
+_run_in "$_D/shared" "cd $_D/solo; G=echo; if false; then G=cd; fi; \$G -; git clean -f"
+_assert_block "MV19: PIN … cd - from another repo keeps that repo a candidate"
+_run_in "$_D/shared" "G=echo; if false; then G=cd; fi; \$G $_D/norepo; git clean -f"
+_assert_block "MV20: PIN … an absolute cd target keeps the primary"
+_run_in "$_D/shared" 'G=cd; if false; then G=echo; fi; $G /tmp && git clean -f'
+_assert_block "MV21: PIN … the cd value first, joined by &&"
+_run_in "$_D/lane" "cd $_D/shared; G=echo; if false; then G=cd; fi; \$G /tmp; git clean -f"
+_assert_block "MV22: PIN … from a lane after a literal cd into the primary"
+_run_in "$_D/shared" 'G=echo; if false; then G=true; fi; $G reset --hard'
+_assert_block "MV23: PIN the declined head is still read as git by the reset arm (stated false refusal, HEAD-equal)"
+_run_in "$_D/shared" 'G=echo; if false; then G=true; fi; $G clean -fd'
+_assert_allow "MV24: control — values naming neither git nor a wrapper stay allowed"
+_run_in "$_D/shared" 'G=echo; if false; then G=git; fi; $G status'
+_assert_allow "MV25: control — git status through a may-be-git head"
+_run_in "$_D/lane" 'G=echo; if false; then G=git; fi; $G clean -fd'
+_assert_allow "MV26: control — a lane is not a primary"
+_run_in "$_D/shared" 'G=echo; if false; then G=printf; fi; $G git clean -fd'
+_assert_allow "MV27: control — echo / printf print the words"
+# Codex pass 1 (discuss-codex-1-response.md): a value naming no command bash could find (empty, a reserved word, an
+# assignment) left the git value unwalked; an empty value makes the next word the command. FIX: HEAD allows all four.
+_run_in "$_D/shared" 'G=git; if false; then G=; fi; $G clean -fd'
+_assert_block "MV28: FIX an empty value beside git: the git reading is still judged"
+_run_in "$_D/shared" 'G=echo; if false; then G=; fi; $G git clean -fd'
+_assert_block "MV29: FIX an empty value: the next word (git) is the command"
+_run_in "$_D/shared" 'G=git; if false; then G=if; fi; $G clean -fd'
+_assert_block "MV30: FIX a reserved-word value beside git: the git reading is judged"
+_run_in "$_D/shared" 'G=; $G git clean -fd'
+_assert_block "MV31: FIX one empty value: git clean -fd is judged"
+# Codex pass 2 (discuss-codex-2-response.md): a reading's assignment inside a body it runs leaked into the table (C3).
+_run_in "$_D/shared" "G=echo; if false; then G=bash; fi; \$G -c 'IFS=:'; H=git; \$H clean -f"
+_assert_block "MV32: PIN a body a reading runs never sets the outer IFS: the later \$H is still filled"
+# Codex pass 3 (discuss-codex-3-response.md): a `$` in a single-quoted value is text bash never re-expands, so that
+# value's words are the reading; an expanding value (`"git -C $R"`) still hides its globals (F4 of 2026-10-11).
+_run_in "$_D/shared" "G=echo; G='git -c user.name=\$x'; \$G clean -fd"
+_assert_block "MV33: FIX a single-quoted value holding \$ is read literally beside echo: git clean is judged"
+_run_in "$_D/shared" "G='git -c user.name=\$x'; \$G clean -fd"
+_assert_block "MV34: FIX … and as the only value"
+_run_in "$_D/shared" 'G=echo; G="git -C $R"; $G clean -fd'
+_assert_allow "MV35: PIN an expanding value may hide -C: unknown dir, not judged (ruled F4, 2026-10-11)"
+# Pass 4 (a Claude model; codex calls 4-5 were stopped by the provider's filter): a reading's assignment dropped the
+# PATH HINTS state the push rule reads (C5); a reading's ln took the hooksPath rule's first-match lookup (C5). C6
+# restores the hint state and adds no readings in a string naming core.hooksPath.
+_run_in "$_D/solo" 'X=+main; F=$X; G=echo; if false; then G=export; fi; $G F=y; git push origin $F'
+_assert_block "MV36: PIN a reading's export F=y keeps the hint: git push origin \$F (+main) is judged"
+_run "$CWD" "G=echo; if false; then G=ln; fi; \$G -s /tmp $_D/mvL1; ln -s $_D/enr $_D/mvL1; git -C $_D/mvL1 -c core.hooksPath=/dev/null status"
+_rh_block "MV37: PIN a reading's ln never shadows the later link into the enrolled repo" "$_ENR"
+# Pass 5 (a Claude model): a reading's body `source x` set the sourced mark, which drops every PATH HINT (C6).
+_run_in "$_D/solo" "X=+main; F=\$X; G=echo; if false; then G=bash; fi; \$G -c 'source x'; git push origin \$F"
+_assert_block "MV38: PIN a reading's source never drops the hint: git push origin \$F (+main) is judged"
+# Pass 6 (a Claude model's lead, reproduced): a write scan run inside a reading memoised its use, its marks were
+# put back, and the next real use with the same words skipped the scan (C7).
+_run_in "$_D/solo" "F=--soft; G=echo; G=bash; G=read; \$G -c '\$G F'; \$G F; git reset \$F"
+_assert_block "MV39: PIN a scan inside a reading never stands in for a later real one: read F still writes F"
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"

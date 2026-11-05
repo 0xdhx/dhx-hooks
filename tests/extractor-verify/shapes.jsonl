@@ -703,3 +703,261 @@
 {"cwd": "@SOLO@", "c": "git reset --{1..3''}", "src": "2026-11-04 brief 3 close review round 2 (C6)"}
 {"cwd": "@SOLO@", "c": "git reset {3..$(echo a,b)}31", "src": "2026-11-04 brief 3 close review round 2 (C6)"}
 {"cwd": "@SOLO@", "c": "git reset {{a..c}'.'..}x}", "src": "2026-11-04 brief 3 close review round 2 (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G switch -f main", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G add -A", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "bash -c 'G=echo; if false; then G=git; fi; $G clean -fd'", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "eval 'G=echo; if false; then G=git; fi; $G clean -fd'", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=/usr/bin/git; fi; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=\"git -c x=y\"; fi; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=git; if false; then G=echo; fi; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; G=true; G=git; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=command; fi; $G git clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=env; fi; $G git clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=bash; fi; $G -c 'git clean -fd'", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=eval; fi; $G 'git clean -fd'", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; ( $G clean -fd )", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; ${G} clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; \"$G\" clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; env $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; command $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=cd; fi; $G /tmp; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "bash -c 'G=echo; if false; then G=cd; fi; $G /tmp; git clean -f'", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=pushd; fi; $G /tmp; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=\"builtin cd\"; fi; $G /tmp; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=\"command cd\"; fi; $G /tmp; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=eval; fi; $G \"cd /tmp\"; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=cd; fi; $G /tmp && git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=cd; if false; then G=echo; fi; $G /tmp; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "cd @SOLO@; G=echo; if false; then G=cd; fi; $G -; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=cd; fi; $G @SOLO@; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=popd; fi; pushd /tmp; $G; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=cd; fi; $G /tmp; $G @SHARED@; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=git; if false; then G=cd; fi; $G clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=cd; fi; $G /tmp; G2=echo; if false; then G2=git; fi; $G2 clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@LANE@", "c": "G=echo; if false; then G=cd; fi; $G @SHARED@; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@LANE@", "c": "cd @SHARED@; G=echo; if false; then G=cd; fi; $G /tmp; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=true; fi; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=printf; fi; $G git clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G status", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@LANE@", "c": "G=echo; if false; then G=git; fi; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@NOREPO@", "c": "G=echo; if false; then G=git; fi; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=read; fi; $G H <<< git; $H clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "H=git; G=echo; if false; then G=unset; fi; $G H; $H clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "H=echo; G=echo; if false; then G=export; fi; $G H=git; $H clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "H=git; G=echo; if false; then G=export; fi; $G H=echo; $H clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=true; fi; $G reset --hard", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=true; fi; $G push --force", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SOLO@", "c": "G=echo; G=true; read G <<< git; $G reset --hard", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; G=true; read G <<< git; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; G=git; read G <<< x; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SOLO@", "c": "G=echo; G=true; source x; $G reset --hard", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=true; fi; $G git reset --hard", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R='read A'; $R; git reset $F", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SOLO@", "c": "F=--soft; R=echo; R='read F'; $R <<< --hard; git reset $F", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SOLO@", "c": "git clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "git checkout -- .", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "git switch -f main", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "git add -A", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SOLO@", "c": "git add -A", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@LANE@", "c": "git clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@NOREPO@", "c": "git clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "git -c x=y clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=\"git -c x=y\"; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; popd; git clean -f", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "git -c a.b=c clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=\"git -c a.b=c\"; fi; $G clean -fd", "src": "2026-11-04 brief 4 (multi-valued head)"}
+{"cwd": "@SHARED@", "c": "G=git; if false; then G=; fi; $G clean -fd", "src": "2026-11-04 brief 4 codex pass 1"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=; fi; $G git clean -fd", "src": "2026-11-04 brief 4 codex pass 1"}
+{"cwd": "@SHARED@", "c": "G=git; if false; then G=if; fi; $G clean -fd", "src": "2026-11-04 brief 4 codex pass 1"}
+{"cwd": "@SHARED@", "c": "G=git; if false; then G=\"A=1\"; fi; $G clean -fd", "src": "2026-11-04 brief 4 codex pass 1"}
+{"cwd": "@SHARED@", "c": "G=; $G git clean -fd", "src": "2026-11-04 brief 4 codex pass 1"}
+{"cwd": "@SHARED@", "c": "G=; \"$G\" git clean -fd", "src": "2026-11-04 brief 4 codex pass 1"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=; fi; env $G git clean -fd", "src": "2026-11-04 brief 4 codex pass 1"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=export; fi; $G IFS=:; H=git; $H clean -fd", "src": "2026-11-04 brief 4 self-review of C3 (reading assignments)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=export; fi; $G IFS=\" \"; H=git; $H clean -fd", "src": "2026-11-04 brief 4 self-review of C3 (reading assignments)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=declare; fi; $G IFS=x; H=git; $H clean -fd", "src": "2026-11-04 brief 4 self-review of C3 (reading assignments)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=read; fi; $G IFS <<< x; H=git; $H clean -fd", "src": "2026-11-04 brief 4 self-review of C3 (reading assignments)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=export; fi; $G H=echo; $H clean -fd; H=git", "src": "2026-11-04 brief 4 self-review of C3 (reading assignments)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=local; fi; $G IFS=:; H=git; $H clean -fd", "src": "2026-11-04 brief 4 self-review of C3 (reading assignments)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=unset; fi; $G IFS; H=git; $H clean -fd", "src": "2026-11-04 brief 4 self-review of C3 (reading assignments)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=bash; fi; $G -c 'IFS=:'; H=git; $H clean -f", "src": "2026-11-04 brief 4 codex pass 2"}
+{"cwd": "@SHARED@", "c": "H=command; H=command; H=command; H=command; G=echo; if false; then G=command; fi; $G $H $H $H $H $H $H $H git clean -fd", "src": "2026-11-04 brief 4 codex pass 2"}
+{"cwd": "@SHARED@", "c": "G=echo; G='git -c user.name=$x'; $G clean -fd", "src": "2026-11-04 brief 4 codex pass 3"}
+{"cwd": "@SHARED@", "c": "G='git -c user.name=$x'; $G clean -fd", "src": "2026-11-04 brief 4 codex pass 3"}
+{"cwd": "@SHARED@", "c": "G=echo; G=\"git -C $R\"; $G clean -fd", "src": "2026-11-04 brief 4 codex pass 3"}
+{"cwd": "@SHARED@", "c": "git -c core.hooksPath=/dev/null status", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=ln; fi; $G -s /tmp @SHARED@/x; mkdir @SHARED@/x; git -C @SHARED@/x -c core.hooksPath=/dev/null status", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=ln; fi; $G -s /tmp @SHARED@/x; git -C @SHARED@ -c core.hooksPath=/dev/null status", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "if false; then ln -s /tmp @SHARED@/x; fi; mkdir @SHARED@/x; git -C @SHARED@/x -c core.hooksPath=/dev/null status", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=export; fi; $G F=y; git push origin $F", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=; fi; $G F=y; git push origin $F", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; \"\"$G clean -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; '$G' clean -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=/usr/bin/ec; if false; then G=/usr/bin/gi; fi; ${G}t clean -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; time $G clean -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; nice -n 5 $G clean -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; xargs $G clean -fd < /dev/null", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G -C @SOLO@ clean -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; $G -C @SHARED@ clean -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; cd /tmp; $G clean -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=cd; fi; $G /tmp; G=echo; $G x; git clean -f", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=set; fi; $G -- --hard; git reset $1", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=set; fi; $G -- --soft; git reset $1", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "set -- --hard; G=echo; if false; then G=set; fi; $G -- --soft; git reset $1", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=shift; fi; set -- --soft --hard; $G; git reset $1", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=alias; fi; $G git=echo; git clean -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G stash; $G clean -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=\"git -c alias.c=clean\"; fi; $G c -fd", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "git config alias.r 'reset --hard'; git r", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "if false; then git config alias.r status; fi; git config alias.r 'reset --hard'; git r", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; $G config alias.r status; git config alias.r 'reset --hard'; git r", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; $G config --global alias.r status; git config alias.r 'reset --hard'; git r", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=export; fi; $G GIT_DIR=/tmp/x; git reset --hard", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; $G config core.hooksPath /tmp; git -c core.hooksPath=/dev/null status", "src": "2026-11-04 brief 4 pass 4 / self-review (C6)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c 'source x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=--force; F=$X; G=echo; if false; then G=bash; fi; $G -c 'source x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=sh; fi; $G -c '. x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=; if false; then G=echo; fi; $G bash -c 'source x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=nohup; fi; $G bash -c 'source x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c 'read F'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c 'export F=$Q'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "source x; H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=source; fi; $G x; H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=.; fi; $G x; H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=read; fi; $G H; H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=read; fi; $G Q; H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=enable; fi; $G -f x; H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=eval; fi; $G x; H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=builtin; fi; $G source x; H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=command; fi; $G source x; H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; source x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=source; fi; $G x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=.; fi; $G x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=enable; fi; $G -f x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=builtin; fi; $G source x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=command; fi; $G . x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=read; fi; $G -a Q; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=declare; fi; $G -n Q=F; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=printf; fi; $G -v Q x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=unset; fi; $G Q; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=getopts; fi; $G a Q; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=mapfile; fi; $G Q; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=export; fi; $G Q=1; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; bash -c 'source x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; bash -c 'eval x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; ( source x ); git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c 'eval x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=time; fi; $G source x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=time; fi; $G eval x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=exec; fi; $G source x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=sudo; fi; $G bash -c 'source x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=env; fi; $G bash -c 'read F'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c 'declare -n R=$Q'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=xargs; fi; $G bash -c 'source x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=find; fi; $G . -exec bash -c 'source x' \\;; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=timeout; fi; $G 5 bash -c 'source x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c 'read F' ; git push origin \"$F\"", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c 'export \"$Q\"=1'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c 'read \"$Q\"'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c 'printf -v \"$Q\" x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c '$Q=1'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=env; fi; $G -S 'bash -c source\\_x'; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=git; fi; $G -c alias.x='!source y' x; git push origin $F", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "cd @SOLO@; G=echo; if false; then G=pushd; fi; $G /tmp; cd -; git clean -f", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=pushd; fi; $G @SOLO@; popd; git clean -f", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G -C @SOLO@ status; git clean -f", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=bash; fi; $G -c 'cd /tmp'; git clean -f", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=eval; fi; $G 'cd /tmp' ; git clean -f", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=bash; fi; $G -c 'source x'; H=git; $H clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=bash; fi; $G -c 'source x'; git clean -fd", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=bash; fi; $G -c 'source x'; git reset --hard", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=bash; fi; $G -c 'source x'; git push origin +main", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=bash; fi; $G -c 'source x'; git push origin $TMPDIR", "src": "2026-11-04 brief 4 pass 5 (C7)"}
+{"cwd": "@SOLO@", "c": "F=--soft; G=echo; G=bash; G=read; $G -c '$G F'; $G F; git reset $F", "src": "2026-11-04 brief 4 pass 6 (C8)"}
+{"cwd": "@SOLO@", "c": "F=--soft; G=echo; G=read; $G F; git reset $F", "src": "2026-11-04 brief 4 pass 6 (C8)"}
+{"cwd": "@SOLO@", "c": "F=--soft; G=echo; G=bash; G=read; $G -c '$G F'; git reset $F", "src": "2026-11-04 brief 4 pass 6 (C8)"}
+{"cwd": "@SOLO@", "c": "F=--soft; G=echo; G=sh; G=read; $G -c '$G F'; $G F; git reset $F", "src": "2026-11-04 brief 4 pass 6 (C8)"}
+{"cwd": "@SOLO@", "c": "F=--soft; G=echo; G=bash; G=printf; $G -c '$G -v F x'; $G -v F x; git reset $F", "src": "2026-11-04 brief 4 pass 6 (C8)"}
+{"cwd": "@SHARED@", "c": "G=e0; G=e1; G=e2; G=e3; G=e4; G=e5; G=e6; G=e7; G=e8; G=e9; G=e10; G=e11; G=e12; G=e13; G=e14; G=e15; if false; then G=git; fi; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=$(echo echo); if false; then G=git; fi; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; for i in 1; do $G clean -fd; done", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "f() { $G clean -fd; }; G=echo; if false; then G=git; fi; f", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "f() { $G clean -fd; }; G=echo; f; G=git; f", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; $G x; G=git; true", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "for G in echo git; do $G clean -fd; done", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; G+=git; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=ec; G+=ho; if false; then G=git; fi; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "declare G=echo; if false; then declare G=git; fi; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then export G=git; fi; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then read G <<< git; fi; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G${E} clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=gi; fi; ${G}t clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G -C . clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; x=1 $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; nohup $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G clean -fd | cat", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; echo $($G clean -fd)", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; $G reset --hard", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; $G push -f", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; F=+main; $G push origin $F", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; $G push origin +main", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "env -C @SHARED@ git clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; env -C @SHARED@ $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "env --chdir=@SHARED@ git clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; env --chdir=@SHARED@ $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; env -C @SOLO@ $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "env -C @SOLO@ git clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; env GIT_DIR=@SHARED@/.git $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "GIT_DIR=@SHARED@/.git git clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; GIT_DIR=@SHARED@/.git $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; (cd @SHARED@ && $G clean -fd)", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; cd @SHARED@; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=echo; if false; then G=git; fi; sudo -D @SHARED@ $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "sudo -D @SHARED@ git clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=git; env -C @SHARED@ $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=git; sudo -D @SHARED@ $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G=git; env -C @SHARED@ $G reset --hard", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "env -C @SHARED@ $G reset --hard", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=true; fi; $G -c 'x'; git push origin $F", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=eval; fi; $G 'cd /tmp'; git push origin $F", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "X=+main; F=$X; G=echo; if false; then G=bash; fi; $G -c 'set -- a'; git push origin $F", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "F=+main; G=echo; if false; then G=bash; fi; $G -c 'for F in a; do :; done'; git push origin $F", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "F=+main; G=echo; if false; then G=bash; fi; $G <<'EOT'", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "bash <<EOT", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; bash -c \"\\$G clean -fd\"", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; export G; bash -c '$G clean -fd'", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; eval \"\\$G clean -fd\"", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; eval '$G clean -fd'", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; S='$G clean -fd'; eval \"$S\"", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; f() { \"$@\"; }; f $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; find . -maxdepth 0 -exec $G clean -fd \\;", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; timeout 5 $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; exec $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; ! $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G clean -fd &", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; [ 1 ] && $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; while $G clean -fd; do break; done", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; case x in x) $G clean -fd;; esac", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G clean -fd 2>/dev/null", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; >x $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G \"clean\" \"-fd\"", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G c''lean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; $G clean -f -d", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=\"echo\"; if false; then G=\"git\"; fi; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; [[ -n x ]] || G=git; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; true && G=git; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; for x in 1; do G=git; done; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; G=${G:-git}; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; : ${G:=git}; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "declare G=echo; declare G=git; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; G2=git; if false; then G=$G2; fi; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; H=$G; $H clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G2=git; G=$G2; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=git; H=$G; $H clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G2=git; G=echo; if false; then G=$G2; fi; $G clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SHARED@", "c": "G=echo; if false; then G=git; fi; H=\"$G\"; $H clean -fd", "src": "2026-11-04 brief 4 pass 7 (C10)"}
+{"cwd": "@SOLO@", "c": "G2=git; G=echo; if false; then G=$G2; fi; $G reset --hard", "src": "2026-11-04 brief 4 pass 7 (C10)"}

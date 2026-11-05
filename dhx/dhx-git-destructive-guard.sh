@@ -266,8 +266,12 @@
 #     Windows (measured 2026-10-11), while on a Linux filesystem `GIT` names another file, so
 #     plain `git` stays case-sensitive. The block reason names the path.
 #   - FILLED: a `$NAME` head naming same-string literals is filled by the extractor (top level
-#     and bodies), keeping the other words as tokenized; values naming different commands
-#     (`G=echo` or `G=cd`) are not filled, since an `alt` cd would drop the unchanged cwd.
+#     and bodies), keeping the other words as tokenized. Values naming different commands
+#     (`G=echo` or `G=git`) are each listed as a reading (never as an `alt`, which would drop the
+#     unchanged cwd beside a `cd` value) AND the head stays unknown, read as below (brief 4,
+#     2026-11-04: `G=echo; if x; then G=git; fi; $G clean -fd` is judged as `git clean -fd`). Not
+#     in a command naming core.hooksPath: MISSING DIRECTORY takes the first link landing at a
+#     path, which a reading's `ln` would shadow.
 #   - COMPLETED AT RUN TIME: word 0 in the `@` list (a `$( )` / backtick, whole or partial, or
 #     an unresolved `$VAR`; not a head whose last path component is fixed, such as
 #     `"$(dirname "$0")/deploy.sh"`) is read AS git: words 1.. are judged as git's arguments

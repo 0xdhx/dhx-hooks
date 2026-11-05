@@ -799,9 +799,62 @@ cell('a pipeline whose first stage reads stdin is not', `eval "$(grep -v x | cat
     const q = cmds('G=git; $G commit -m "x; git reset --hard"', S);
     ok('judgeHead: the filled head keeps a quoted message as one word', q.length === 1 && q[0].words[3] === 'x; git reset --hard',
       JSON.stringify(q));
-    const m = withArg('G=echo; if false; then G=cd; fi; $G /tmp', S, '/tmp');
-    ok('judgeHead: values naming different commands are not filled (head unknown)', m.words && m.words[0] === '$G' && u(m) === '[0]',
-      JSON.stringify(m));
+    // Brief 4 (2026-11-04): values naming different commands are each walked as a reading, and the head is
+    // still declined in place (listed unknown) as before, so the readings only add commands. When one changes
+    // directory the readings keep their own scopes (the 2026-10-11 cwd hazard: never an `alt` cd in place).
+    // Negative control: the FIX cells fail on the 8646a12a lib; the PIN cells pass on both.
+    const mc = cmds('G=echo; if false; then G=cd; fi; $G /tmp', S);
+    const m = mc.find((c) => c.scope === '0' && c.words.includes('/tmp')) || {};
+    ok('PIN judgeHead: values naming different commands leave the head unknown in place', m.words && m.words[0] === '$G' && u(m) === '[0]',
+      JSON.stringify(mc));
+    ok('FIX judgeHead: … and a cd reading is walked in its own scope, never an alt in place',
+      mc.some((c) => c.words[0] === 'cd' && c.scope !== '0') && !mc.some((c) => c.words[0] === 'cd' && (c.scope === '0' || c.alt)) &&
+      mc.some((c) => c.words[0] === 'echo' && c.scope !== '0'), JSON.stringify(mc));
+    const mg = cmds('G=echo; if false; then G=git; fi; $G clean -fd', S);
+    ok('FIX judgeHead: values naming different commands are each walked in place (brief 4 AC-1)',
+      mg.some((c) => c.words.join(' ') === 'git clean -fd' && c.scope === '0' && !c.unknown && !c.alt && (c.via || []).includes('$G')) &&
+      mg.some((c) => c.words.join(' ') === 'echo clean -fd' && c.scope === '0'), JSON.stringify(mg));
+    ok('PIN judgeHead: … and the head is still listed unknown beside them', mg.some((c) => c.words[0] === '$G' && u(c) === '[0]'),
+      JSON.stringify(mg));
+    const mw = cmds('G=echo; if false; then G=env; fi; $G git clean -fd', S);
+    ok('FIX judgeHead: … a wrapper value unwraps', mw.some((c) => c.words.join(' ') === 'git clean -fd' && c.scope === '0'), JSON.stringify(mw));
+    const mb = cmds("bash -c 'G=echo; if false; then G=git; fi; $G clean -fd'", S);
+    ok('FIX judgeHead: … in a body', mb.some((c) => c.words.join(' ') === 'git clean -fd'), JSON.stringify(mb));
+    const mx = cmds('G=echo; if false; then G=export; fi; $G IFS=:; H=git; $H clean -fd', S);
+    ok("PIN judgeHead: … a reading's assignments are rolled back (a reading's IFS=: leaves the later $H filled)",
+      mx.some((c) => c.words.join(' ') === 'git clean -fd' && (c.via || []).includes('$H')), JSON.stringify(mx));
+    const mr = cmds('G=echo; if false; then G=read; fi; $G F <<< x; $F clean -fd', S);
+    ok("PIN judgeHead: … a reading's runtime write still makes the name unknown", mr.some((c) => c.words[0] === '$F' && u(c) === '[0]'), JSON.stringify(mr));
+    const md = sc.extractCommands('G=echo; if false; then G=git; fi; $G clean -fd').commands.map((c) => c.words.join(' '));
+    ok('PIN without judgeHead the library default is unchanged (no fill at top level)', md.includes('$G clean -fd') && !md.includes('git clean -fd'), JSON.stringify(md));
+    // Codex pass 1: readings of readings grew as values^uses (`G=command; G=env; …; $G $G … git`: 12 uses of a
+    // 4-value G made 69,581 records in 1.3 s); a nested head of this kind is declined without readings.
+    const mn = sc.extractCommands('G=command; G=env; G=builtin; G=echo; ' + Array(12).fill('$G').join(' ') + ' git clean -fd ' + 'x'.repeat(2048), S);
+    ok('PIN judgeHead: a may-be-wrapper head repeated stays linear (readings never nest; C2 made 69,581 records)', mn.commands.length < 500 && mn.steps.walks < 100,
+      JSON.stringify({ n: mn.commands.length, steps: mn.steps }));
+    // Codex pass 2: a same-command fill inside a fill's words grew as values^uses uncharged (HEAD too: 7 uses of
+    // four `command` values made 31,397 records at walks = 2); each value filled now charges one walk.
+    const mf = sc.extractCommands('H=command; H=command; H=command; H=command; ' + Array(7).fill('$H').join(' ') + ' git clean -fd', S);
+    ok('FIX judgeHead: a fill inside a fill charges the step budget (bounded records)', mf.commands.length < 10000 && mf.steps.walks > 4096,
+      JSON.stringify({ n: mf.commands.length, steps: mf.steps }));
+    // Codex pass 3: the walk charge alone let 4,097 walks copy a 1,000-word tail (3.5 s); a fill's other words now
+    // count as re-read text too.
+    const mt = sc.extractCommands('H=command; '.repeat(16) + 'G=echo; G=command; $G ' + '$H '.repeat(5) + 'echo ' + 'a '.repeat(1000) + '; git clean -fd', S);
+    ok('PIN judgeHead: a long tail behind nested fills is priced by its size (bounded records)', mt.commands.length < 1000,
+      JSON.stringify({ n: mt.commands.length, steps: mt.steps }));
+    const ml = cmds("G=echo; G='git -c user.name=$x'; $G clean -fd", S);
+    ok('FIX judgeHead: a single-quoted value holding $ is a literal reading', ml.some((c) => c.words.join(' ') === 'git -c user.name=$x clean -fd' &&
+      !(c.unknown || []).length), JSON.stringify(ml));
+    // Pass 4: in a string naming core.hooksPath no reading is added (the guard's MISSING DIRECTORY rule takes the
+    // first link landing at a path, so a reading's `ln` would shadow a later real one).
+    const mh = cmds('G=echo; if false; then G=git; fi; $G clean -fd; git -c core.hooksPath=/x status', S);
+    ok('PIN judgeHead: no readings in a string naming core.hooksPath', !mh.some((c) => c.words.join(' ') === 'git clean -fd') &&
+      mh.some((c) => c.words[0] === '$G' && u(c) === '[0]'), JSON.stringify(mh));
+    const me = cmds('G=git; if false; then G=; fi; $G clean -fd', S);
+    ok('FIX judgeHead: an empty value beside git still walks the git reading', me.some((c) => c.words.join(' ') === 'git clean -fd'),
+      JSON.stringify(me));
+    const m1 = cmds('G=; $G git clean -fd', S);
+    ok('FIX judgeHead: an empty value: the next word is the command', m1.some((c) => c.words.join(' ') === 'git clean -fd'), JSON.stringify(m1));
     const s = withArg("G='git; echo'; $G reset --hard", S, 'reset');
     ok('judgeHead: a filled value is split, never re-parsed (no ; separator)', s.words && s.words[0] === 'git;' && s.words[1] === 'echo',
       JSON.stringify(s));
