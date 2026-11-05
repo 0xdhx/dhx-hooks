@@ -485,6 +485,7 @@
     "csharp-lsp@claude-plugins-official": false,
     "roslyn-lsp@dhx-local": true,
     "desktop-commander@synced": false,
+    "dhx@dhx-skills": true,
     "cc-plugin-privacy@builtin": false
   },
   "extraKnownMarketplaces": {
@@ -504,6 +505,12 @@
       "source": {
         "source": "directory",
         "path": "/home/dhx/repos/chrome-devtools-mcp-fork"
+      }
+    },
+    "dhx-skills": {
+      "source": {
+        "source": "directory",
+        "path": "/home/dhx/repos/skills"
       }
     }
   },
