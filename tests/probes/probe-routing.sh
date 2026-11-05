@@ -64,6 +64,15 @@ else
     [ -n "$(fire "$p")" ] && check "[B] fires additionalContext on '$p'" ok || check "[B] fires on '$p'" fail "SILENT (regression)"
   done
 
+  # The ui-phase message names the checkpoints /dhx:ui actually loads (ui-calibration.md), not retired ones.
+  case "$(fire '/gsd-ui-phase 3')" in
+    *"goal trace, habit self-check, direction alignment, spec compliance, structural-before-cosmetic"*) check "[B] ui-phase message names the current checkpoints" ok ;;
+    *) check "[B] ui-phase message names the current checkpoints" fail "stale checkpoint list" ;;
+  esac
+  case "$(fire '/gsd-ui-phase 3')" in
+    *"anti-slop"*|*"metaphor alignment"*) check "[B] ui-phase message drops the retired checkpoints" fail "retired name present" ;;
+    *) check "[B] ui-phase message drops the retired checkpoints" ok ;;
+  esac
   # Mode correctness: redirect (ROUTING) vs calibration (CALIBRATION) leads.
   case "$(fire '/gsd-discuss-phase 5')" in "ROUTING:"*"/dhx:discuss"*) check "[B] discuss-phase -> ROUTING redirect to /dhx:discuss" ok ;; *) check "[B] discuss-phase redirect" fail ;; esac
   case "$(fire '/gsd-plan-phase 5')" in "CALIBRATION:"*"/dhx:plan"*) check "[B] plan-phase -> CALIBRATION overlay for /dhx:plan" ok ;; *) check "[B] plan-phase calibration" fail ;; esac

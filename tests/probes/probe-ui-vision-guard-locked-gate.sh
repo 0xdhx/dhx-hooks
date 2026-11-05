@@ -55,6 +55,14 @@ _json_agent() { # $1 subagent_type
   jq -n --arg t "$1" '{tool_name:"Agent",tool_input:{subagent_type:$t}}'
 }
 
+# Canonical z-gsdui stand-in: the sealed tier has no skills checkout, and the guard's scaffold
+# must be the source's bytes rather than anything the hook carries itself.
+CANON="$TMP/canon"
+mkdir -p "$CANON/rules"
+printf -- '---\ndescription: fixture\n---\nCANON-SKILL-TOKEN\n' > "$CANON/SKILL.md"
+printf 'CANON-RULES-TOKEN\n' > "$CANON/rules/design-vision-authority.md"
+export DHX_ZGSDUI_CANONICAL_DIR="$CANON"
+
 # _fixture <name> → fresh project root with CLAUDE.md marker; prints path
 _fixture() {
   local d="$TMP/$1"
@@ -123,6 +131,52 @@ printf '%s%s\n' "$UNLOCKED_VISION" "$LOCKED_ROW" > "$FD/docs/design/DESIGN-VISIO
 _run "$FD" "$(_json_agent general-purpose)"
 _assert "[12] non-UI agent: no scaffold, silent" "0//absent" \
   "$RC/$OUT/$([[ -e "$FD/.claude/skills/z-gsdui" ]] && echo present || echo absent)"
+
+# --- Scenario E: scaffold is the canonical source's bytes -----------------
+_assert "[13] scaffold rules file equals canonical" "same" \
+  "$(cmp -s "$CANON/rules/design-vision-authority.md" "$FC/.claude/skills/z-gsdui/rules/design-vision-authority.md" && echo same || echo differs)"
+_assert "[14] scaffold SKILL.md equals canonical" "same" \
+  "$(cmp -s "$CANON/SKILL.md" "$FC/.claude/skills/z-gsdui/SKILL.md" && echo same || echo differs)"
+_assert "[15] the hook carries no copy of the rules text" "0" \
+  "$(grep -c 'Typography Override' "$HOOK")"
+_assert "[16] advisory stops promising discovery" "no" \
+  "$([[ "$CTX" == *"will discover"* ]] && echo yes || echo no)"
+_assert "[17] advisory names the agent_skills condition" "yes" \
+  "$([[ "$CTX" == *"agent_skills"* ]] && echo yes || echo no)"
+
+# --- Scenario F: canonical unreachable -> nothing written, and it says so -
+FF=$(_fixture "f-no-canon")
+[[ -n "$FF" && -d "$FF" ]] || { echo "FAIL fixture setup: _fixture did not create a directory for FF"; exit 1; }
+printf '%s%s\n' "$UNLOCKED_VISION" "$LOCKED_ROW" > "$FF/docs/design/DESIGN-VISION.md"
+DHX_ZGSDUI_CANONICAL_DIR="$TMP/nowhere" _run "$FF" "$(_json_agent gsd-ui-researcher)"
+_assert "[18] no canonical: exit 0" "0" "$RC"
+_assert "[19] no canonical: no scaffold written" "absent" \
+  "$([[ -e "$FF/.claude/skills/z-gsdui" ]] && echo present || echo absent)"
+CTX_F=$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)
+_assert "[20] no canonical: advisory says it was not scaffolded" "yes" \
+  "$([[ "$CTX_F" == *"NOT scaffolded"* ]] && echo yes || echo no)"
+
+# --- Scenario G: an existing local copy is never touched ------------------
+FG=$(_fixture "g-local-copy")
+[[ -n "$FG" && -d "$FG" ]] || { echo "FAIL fixture setup: _fixture did not create a directory for FG"; exit 1; }
+printf '%s%s\n' "$UNLOCKED_VISION" "$LOCKED_ROW" > "$FG/docs/design/DESIGN-VISION.md"
+mkdir -p "$FG/.claude/skills/z-gsdui/rules"
+printf 'LOCAL-RULES\n' > "$FG/.claude/skills/z-gsdui/rules/design-vision-authority.md"
+printf 'LOCAL-SKILL\n' > "$FG/.claude/skills/z-gsdui/SKILL.md"
+_run "$FG" "$(_json_agent gsd-ui-checker)"
+_assert "[21] local rules copy left alone" "LOCAL-RULES" "$(cat "$FG/.claude/skills/z-gsdui/rules/design-vision-authority.md")"
+_assert "[22] local SKILL.md left alone" "LOCAL-SKILL" "$(cat "$FG/.claude/skills/z-gsdui/SKILL.md")"
+
+# --- Scenario H: a project SKILL.md without rules is not overwritten ------
+FH=$(_fixture "h-skill-only")
+[[ -n "$FH" && -d "$FH" ]] || { echo "FAIL fixture setup: _fixture did not create a directory for FH"; exit 1; }
+printf '%s%s\n' "$UNLOCKED_VISION" "$LOCKED_ROW" > "$FH/docs/design/DESIGN-VISION.md"
+mkdir -p "$FH/.claude/skills/z-gsdui"
+printf 'LOCAL-SKILL\n' > "$FH/.claude/skills/z-gsdui/SKILL.md"
+_run "$FH" "$(_json_agent gsd-ui-checker)"
+_assert "[23] partial scaffold: rules filled in from canonical" "CANON-RULES-TOKEN" \
+  "$(cat "$FH/.claude/skills/z-gsdui/rules/design-vision-authority.md" 2>/dev/null)"
+_assert "[24] partial scaffold: existing SKILL.md kept" "LOCAL-SKILL" "$(cat "$FH/.claude/skills/z-gsdui/SKILL.md")"
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"

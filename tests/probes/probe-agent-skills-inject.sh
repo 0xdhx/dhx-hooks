@@ -18,6 +18,11 @@
 #      never silence; log `could-not-answer`.
 #   E. PARTIAL: one of two skills unreadable -> readable body delivered + notice; `partial`.
 #   F. FAIL-OPEN: malformed stdin -> rc 0, no stdout.
+#   G. COMPANION RULES: a configured skill's rules/*.md arrive with its SKILL.md, in byte
+#      order, frontmatter stripped; an unreadable or empty rule is named and logs `partial`,
+#      never a quiet `injected`; a skill with no rules/ is unchanged; the log records a hash
+#      and byte count that match the context actually emitted. Added 2026-11-05 because a
+#      correctly configured z-gsdui delivered only its one-sentence stub and logged injected.
 #
 # Backs docs/decisions.md 2026-09-25 "SubagentStart agent-skills injector" row; HP-065.
 # Run: bash tests/probes/probe-agent-skills-inject.sh
@@ -51,12 +56,24 @@ mkskill "$CCD/skills/xr-global-probe" xr-global-probe GLOBAL-K7
 P="$T/proj"; mkdir -p "$P/.planning" "$P/sub/dir"
 mkskill "$P/skills/rel-one" rel-one REL-Q2
 mkskill "$P/skills/rel-two" rel-two REL-W5
+mkskill "$P/skills/with-rules" with-rules WITH-R3
+mkdir -p "$P/skills/with-rules/rules"
+printf -- '---\nkind: fixture\n---\nRULE-TOKEN B-SECOND\n' > "$P/skills/with-rules/rules/b-second.md"
+printf 'RULE-TOKEN A-FIRST § non-ascii\n' > "$P/skills/with-rules/rules/a-first.md"
+printf 'NOT-A-RULE-TOKEN\n' > "$P/skills/with-rules/rules/notes.txt"
+mkskill "$P/skills/rule-trouble" rule-trouble TROUBLE-T9
+mkdir -p "$P/skills/rule-trouble/rules"
+printf 'RULE-TOKEN KEPT\n' > "$P/skills/rule-trouble/rules/kept.md"
+printf 'RULE-TOKEN LOCKED\n' > "$P/skills/rule-trouble/rules/locked.md"
+: > "$P/skills/rule-trouble/rules/hollow.md"
 cat > "$P/.planning/config.json" <<'EOF'
 {
   "agent_skills": {
     "gsd-code-reviewer": ["skills/rel-one", "global:xr-global-probe"],
     "gsd-executor": ["skills/rel-one", "skills/rel-two"],
-    "gsd-verifier": ["skills/does-not-exist"]
+    "gsd-verifier": ["skills/does-not-exist"],
+    "gsd-ui-checker": ["skills/with-rules"],
+    "gsd-ui-auditor": ["skills/rule-trouble"]
   }
 }
 EOF
@@ -116,6 +133,37 @@ C="$(ctx)"
 grep -q 'BODY-TOKEN REL-Q2' <<<"$C" && grep -q 'could NOT be loaded (unreadable: skills/rel-two/SKILL.md)' <<<"$C"
 chk "E1 one unreadable of two: readable body delivered + named notice" $? "out=[$OUT]"
 [ "$(last_outcome)" = "partial" ]; chk "E2 log outcome partial" $?
+
+# --- G. companion rules ----------------------------------------------------------------
+run gsd-ui-checker "$P"
+C="$(ctx)"
+grep -q 'BODY-TOKEN WITH-R3' <<<"$C"; chk "G1 SKILL.md body still delivered" $? "out=[$OUT]"
+grep -q 'RULE-TOKEN A-FIRST' <<<"$C" && grep -q 'RULE-TOKEN B-SECOND' <<<"$C"; chk "G2 both rules/*.md bodies delivered with the skill" $? "ctx=[$C]"
+[ "$(grep -n 'RULE-TOKEN A-FIRST' <<<"$C" | cut -d: -f1)" -lt "$(grep -n 'RULE-TOKEN B-SECOND' <<<"$C" | cut -d: -f1)" ] 2>/dev/null
+chk "G3 rules arrive in byte order" $? "ctx=[$C]"
+! grep -q 'kind: fixture' <<<"$C"; chk "G4 rule frontmatter stripped" $? "ctx=[$C]"
+! grep -q 'NOT-A-RULE-TOKEN' <<<"$C"; chk "G5 a non-.md file in rules/ is not delivered" $? "ctx=[$C]"
+[ "$(last_outcome)" = "injected" ]; chk "G6 complete delivery logs injected" $?
+SHA_LOG="$(tail -n1 "$LOG" | jq -r '.sent_sha256 // empty')"; BYTES_LOG="$(tail -n1 "$LOG" | jq -r '.sent_bytes // empty')"
+SHA_REAL="$(printf '%s' "$C" | sha256sum | cut -d' ' -f1)"; BYTES_REAL="$(printf '%s' "$C" | wc -c | tr -d ' ')"
+[ -n "$SHA_LOG" ] && [ "$SHA_LOG" = "$SHA_REAL" ]; chk "G7 log hash equals the hash of the emitted context" $? "log=[$SHA_LOG] real=[$SHA_REAL]"
+[ "$BYTES_LOG" = "$BYTES_REAL" ]; chk "G8 log byte count equals the emitted context" $? "log=[$BYTES_LOG] real=[$BYTES_REAL]"
+chmod 000 "$P/skills/rule-trouble/rules/locked.md"
+run gsd-ui-auditor "$P"
+chmod 644 "$P/skills/rule-trouble/rules/locked.md"
+C="$(ctx)"
+grep -q 'RULE-TOKEN KEPT' <<<"$C"; chk "G9 readable rule delivered beside an unreadable one" $? "ctx=[$C]"
+grep -q 'could NOT be loaded' <<<"$C" && grep -q 'unreadable: skills/rule-trouble/rules/locked.md' <<<"$C"
+chk "G10 unreadable rule named to the subagent" $? "ctx=[$C]"
+grep -q 'empty: skills/rule-trouble/rules/hollow.md' <<<"$C"; chk "G11 empty rule named to the subagent" $? "ctx=[$C]"
+[ "$(last_outcome)" = "partial" ]; chk "G12 rule trouble logs partial, never injected" $?
+mkdir -p "$P/skills/rule-dangling/rules"; mkskill "$P/skills/rule-dangling" rule-dangling DANGLE-D4
+ln -s "$T/absent-target.md" "$P/skills/rule-dangling/rules/gone.md"
+jq '.agent_skills["gsd-debugger"]=["skills/rule-dangling"]' "$P/.planning/config.json" > "$T/cfg.json" && cp "$T/cfg.json" "$P/.planning/config.json"
+run gsd-debugger "$P"
+grep -q 'unreadable: skills/rule-dangling/rules/gone.md' <<<"$(ctx)" && [ "$(last_outcome)" = "partial" ]; chk "G14 a dangling rules link is named, never skipped" $? "out=[$OUT]"
+run gsd-executor "$P"
+grep -q 'BODY-TOKEN REL-W5' <<<"$(ctx)" && [ "$(last_outcome)" = "injected" ]; chk "G13 a skill with no rules/ directory is unchanged" $? "out=[$OUT]"
 
 # --- F. fail-open ----------------------------------------------------------------------
 OUT="$(printf 'not json at all' | env CLAUDE_CONFIG_DIR="$CCD" bash "$HOOK" 2>/dev/null)"; RC=$?

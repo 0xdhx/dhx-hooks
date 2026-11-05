@@ -56,7 +56,7 @@ case "$USER_PROMPT" in
     MSG="ROUTING: Invoke /dhx:test ${ARGS} instead — it runs coverage check, automated tests, and manual UAT in a single pipeline. Only items that genuinely require human verification will be presented."
     ;;
   /gsd:ui-phase*|/gsd-ui-phase*)
-    MSG="CALIBRATION: Invoke /dhx:ui to load UI design calibration before proceeding with this GSD workflow. This loads session checkpoints (anti-slop, metaphor alignment, spec compliance), verifies z-gsdui project skill exists for subagent authority, and ensures DESIGN-VISION.md locked values are respected by the ui-researcher and ui-checker."
+    MSG="CALIBRATION: Invoke /dhx:ui to load UI design calibration before proceeding with this GSD workflow. This loads session checkpoints (goal trace, habit self-check, direction alignment, spec compliance, structural-before-cosmetic), verifies z-gsdui project skill exists for subagent authority, and ensures DESIGN-VISION.md locked values are respected by the ui-researcher and ui-checker."
     ;;
   /gsd:ui-review*|/gsd-ui-review*)
     MSG="CALIBRATION: Invoke /dhx:ui to load UI design calibration before proceeding with this GSD UI review workflow."

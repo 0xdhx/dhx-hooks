@@ -162,8 +162,6 @@ dhx-gsd-secret-guard-watch.sh|DATA|Silent from here until the state changes agai
 dhx-key-coverage-audit.sh|DATA|deny edits land in BOTH
 session-start.sh|DATA|repeats of this exact failure stay silent
 session-start.sh|DATA|stays silent until the median drops back under budget
-dhx-ui-vision-guard.sh|JSON|"hookSpecificOutput"
-dhx-ui-vision-guard.sh|JSON|}
 INV
 }
 
