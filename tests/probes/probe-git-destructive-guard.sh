@@ -3487,6 +3487,135 @@ mkdir -p "$_D/djA" "$_D/djB" "$_D/djU"
 _run_in "$_D/djA" "X='a; cd $_D/djB'; eval \"echo \$X\"; ln -s $_D/djU L; ln -sfn $_D/enr $_D/djB/L; git -C $_D/djB/L -c core.hooksPath=/dev/null status"
 _rh_block "DJ21: PIN no joins in a string naming core.hooksPath: the first-match link table stays HEAD's (Codex pre-steer pass)" "$_ENR"
 
+# ── CHDIR WRAPPERS (2026-11-05): env -C / sudo -D / run0 -D / systemd-run --working-directory read the wrapped ──
+# command's words as tokens. Before: every word single-quoted into a synthetic body, so `$F` was the literal `$F`.
+_run_in "$_D/norepo" 'F=--hard; env -C /tmp git reset $F'
+_assert_block "CW1: FIX an unquoted reference behind env -C (AC-1)"
+_run_in "$_D/norepo" 'env -C /tmp git reset $(echo --hard)'
+_assert_block "CW2: FIX a substitution word behind env -C (AC-1)"
+_run_in "$_D/norepo" 'F=--hard; sudo -D /tmp git reset $F'
+_assert_block "CW3: FIX an unquoted reference behind sudo -D (AC-1)"
+_run_in "$_D/norepo" 'G=git; env -C /tmp $G push --force origin main'
+_assert_block "CW4: FIX a \$G head behind env -C, force push (AC-1)"
+_run_in "$_D/norepo" 'env -C /tmp git reset --hard'
+_assert_block "CW5: PIN the literal shape stays refused (AC-1)"
+_run_in "$_D/solo" "G=echo; if false; then G=git; fi; env -C $_P \$G clean -fd"
+_assert_block "CW6: FIX brief 4's readings reach a \$G head behind env -C (AC-2)"
+_run_in "$_D/solo" "G=echo; if false; then G=git; fi; sudo -D $_P \$G clean -fd"
+_assert_block "CW7: FIX … and behind sudo -D"
+_run_in "$_D/solo" "G=git; env -C $_P \$G reset --hard"
+_assert_block "CW8: FIX a same-command head into a repo"
+_run_in "$_D/norepo" 'F=--hard; env -C /tmp git reset "$F"'
+_assert_block "CW9: FIX a double-quoted reference"
+_run_in "$_D/norepo" 'set -- --hard; env -C /tmp git reset "$@"'
+_assert_block "CW10: FIX positionals"
+_run_in "$_D/norepo" 'env -C /tmp git reset ${F:=--hard}'
+_assert_block "CW11: FIX a default reference"
+_run_in "$_D/norepo" 'env -C /tmp git reset --ha$(echo rd)'
+_assert_block "CW12: FIX a word part from a substitution"
+_run_in "$_D/solo" "D=$_P; env -C \$D git clean -fd"
+_assert_block "CW13: FIX the directory word: -C \$D"
+_run_in "$_D/solo" "D=$_P; env --chdir=\$D git clean -fd"
+_assert_block "CW14: FIX … --chdir=\$D"
+_run_in "$_D/solo" "D=$_P; env -iC\$D git clean -fd"
+_assert_block "CW15: FIX … a cluster"
+_run_in "$_D/solo" "D=$_P; sudo --chdir=\$D git clean -fd"
+_assert_block "CW16: FIX … sudo --chdir=\$D"
+_run_in "$_D/solo" "D=$_P; run0 -D \$D git clean -fd"
+_assert_block "CW17: FIX … run0 -D \$D"
+_run_in "$_D/solo" "D=$_P; systemd-run --working-directory=\$D git clean -fd"
+_assert_block "CW18: FIX … systemd-run"
+_run_in "$_D/solo" "D=/tmp; if x; then D=$_P; fi; env -C \$D git clean -fd"
+_assert_block "CW19: FIX a directory with two values"
+_run_in "$_D/solo" "D=$_P; echo 'git clean -fd' | sudo -D \$D -s"
+_assert_block "CW20: FIX the stdin-shell directory word"
+_run_in "$_D/solo" "D=$_P; find . -exec env -C \$D git clean -fd \;"
+_assert_block "CW23: FIX the wrapper as find -exec's command"
+_run_in "$_D/solo" "bash -c 'env -C \"\$1\" git clean -fd' _ $_P"
+_assert_block "CW24: FIX the wrapper in a body, its directory the body's positional"
+_run_in "$_D/norepo" "S='git reset --hard'; env -C /tmp bash -c \"\$S\""
+_assert_block "CW30: PIN a script held in a reference behind the wrapper"
+_run_in "$_D/norepo" "G=':; git reset --hard'; env -C /tmp bash -c \$G _ x"
+_assert_block "CW31: STATED bash -c \$G reads the value as a whole, as the bare form does (bash splits it and runs : alone)"
+_run_in "$_D/norepo" "sudo -D /tmp -s <<'EOF'
+eval eval eval eval eval eval eval 'git reset --hard'
+EOF"
+_assert_block "CW32: PIN the stdin script behind a chdir keeps its nesting budget (C2 spent a level: allowed)"
+_run_in "$_D/norepo" "export F=--hard S='git reset \$F' V0='eval \"\$S\"' V1='bash -c \"\$V0\"' V2='bash -c \"\$V1\"'; sudo -E -D /tmp bash -c \"\$V2\""
+_assert_block "CW33: PIN a chain of pasted values behind the wrapper (C3 lost the body's pasted reading)"
+_run_in "$_D/solo" "X=foo; env -C $_P bash -c \"echo \$X; git clean \\\$1\" _ -fd"
+_assert_block "CW34: PIN a live reference in the script keeps the body's literal operands as positionals (C4 allowed)"
+_run_in "$_D/solo" "X=foo; env -C $_P bash -c \"echo \$X; git add \\\$1\" _ -A"
+_assert_block "CW34b: PIN … git add in the primary (C4 allowed)"
+_run_in "$_D/norepo" 'set -- --hard; env -C /tmp bash -c "git reset $1" _ x'
+_assert_block "CW35: FIX the outer shell's \$1 in a double-quoted script (C4 allowed; bash resets --hard)"
+_run_in "$_D/norepo" "set -- --soft; env -C /tmp bash -c \"git reset \\\$1\" _ --hard"
+_assert_block "CW35b: PIN an escaped \$1 reads the operand, not the outer \$1"
+_run_in "$_D/norepo" "F=--soft; R=echo; R=read; env -C /tmp \$R 'F'; \$R 'F'; git reset \$F"
+_assert_block "CW36: PIN a write scan inside the reading is not memoised: its marks are put back, the later real scan still runs"
+_run_in "$_D/norepo" "D='/tmp git'; env -C \$D reset --hard"
+_assert_block "CW37: FIX an unquoted directory the outer shell splits moves the wrapper's argv (bash runs git reset --hard)"
+_run_in "$_D/norepo" "D='/tmp git'; env --chdir=\$D reset --hard"
+_assert_block "CW37b: FIX … --chdir=\$D"
+_run_in "$_D/norepo" "D='/tmp git'; env -C\$D reset --hard"
+_assert_block "CW37c: FIX … -C\$D"
+_run_in "$_D/norepo" "D='/tmp git'; sudo -D \$D reset --hard"
+_assert_block "CW37d: FIX … sudo -D"
+_run_in "$_D/norepo" "D='/tmp -i git'; env -C \$D reset --hard"
+_assert_block "CW37e: FIX a split field that is a wrapper flag (bash: env -C /tmp -i git)"
+_run_in "$_D/norepo" "D=/x; if a; then D='/tmp git'; fi; env -C \$D reset --hard"
+_assert_block "CW37f: FIX one value of several splits"
+_run_in "$_D/norepo" "D='/tmp echo'; env -C \$D git reset --hard"
+_assert_block "CW37g: STATED the body's own reading stays: bash runs echo, HEAD refuses its literal git reset --hard"
+_run_in "$_D/norepo" 'F=--hard; env -C /tmp git reset $F; git -c core.hooksPath=/dev/null status'
+_assert_allow "CW38: STATED no reading in a string naming core.hooksPath (the first-link table; as brief 4 and 5's readings)"
+_run_in "$_D/norepo" "D='/tmp git'; env -C \$D -C $_D/norepo reset --hard"
+_assert_block "CW39: FIX an earlier directory flag that splits, a later one literal (bash runs git -C … reset --hard)"
+_run_in "$_D/norepo" 'D=; F=--hard; env --chdir=$D git reset $F'
+_assert_allow "CW40: PIN chdir to an empty string fails: bash runs nothing (C6 refused)"
+_run_in "$_D/norepo" 'D=; F=--hard; env -C "$D" git reset $F'
+_assert_block "CW40b: STATED … double-quoted reads on: a known empty value may be a branch's (bash runs nothing)"
+_C=$(python3 -I -c "print('F=x; ' + ('env -C /tmp ' * 8 + 'echo \$F; ') * 94 + 'git reset --hard')")
+_run_in "$_D/norepo" "$_C"
+_assert_block "CW41: PIN readings spend a pool of their own: the real command after them is still judged (C6 lost it)"
+_run_in "$_D/norepo" 'F=--hard; env -C $(printf /tmp) git reset $F'
+_assert_block "CW42: FIX a substitution in the directory word is no proven empty directory (C7 allowed)"
+_run_in "$_D/norepo" "D=' /tmp git'; env --chdir=\$D reset --hard"
+_assert_allow "CW44: PIN the whole word splits: --chdir= keeps its empty value, env runs nothing (C8 refused)"
+_run_in "$_D/norepo" "D=' /tmp git'; env -C\$D reset --hard"
+_assert_block "CW44b: FIX … -C takes the next field (bash runs git reset --hard)"
+_run_in "$_D/norepo" 'D=; env -C$D /tmp git reset --hard'
+_assert_block "CW45: FIX an empty glued directory leaves the flag to take the next word (C9 allowed; bash resets in /tmp)"
+_run_in "$_D/norepo" 'D=; F=--hard; env -C$D -C /tmp git reset $F'
+_assert_allow "CW45b: PIN … so a second -C is its directory: env cannot enter -C, bash runs nothing (C9 refused)"
+_run_in "$_D/norepo" 'D=; read D <<< /tmp; F=--hard; env --chdir="$D" git reset $F'
+_assert_block "CW46: FIX a value a runtime write may change is no proven empty directory (C10 allowed)"
+_run_in "$_D/norepo" "D=\$'/tmp/with\\vgit'; env -C \$D push --force"
+_assert_allow "CW47: PIN a vertical tab breaks no field: bash runs push (C10 refused)"
+_run_in "$_D/norepo" "D=\$'/tmp/with\\vbreak'; F=--hard; env -C \$D git reset \$F"
+_assert_block "CW47b: PIN … the reading keeps the wrapped words"
+_run_in "$_D/norepo" 'D=; read D <<< /tmp; F=--hard; env -C $D git reset $F'
+_assert_block "CW48: FIX a runtime-written directory takes no field re-read from its stale value (C11 allowed)"
+_run_in "$_D/norepo" 'F=--hard; if false; then D=; fi; env --chdir="${D-/tmp}" git reset $F'
+_assert_block "CW49: FIX a branch's empty value is no proven empty directory (C12 allowed; bash resets in /tmp)"
+_run_in "$_D/norepo" "D='/tmp git'; if false; then read D; fi; env -C \$D reset --hard"
+_assert_block "CW50: FIX a value a dead write leaves in place still splits (C12 allowed)"
+_run_in "$_D/norepo" 'F=--hard; systemd-run --working-directory= git reset $F'
+_assert_block "CW51: FIX systemd-run reads an empty directory as unset and runs (C14 allowed; bash resets)"
+_run_in "$_D/norepo" 'env -C /tmp git push origin "$BRANCH"'
+_assert_allow "CW52: PIN an unknown word in a plain push stays allowed, as the bare push"
+_run_in "$_D/norepo" 'F=--soft; env -C /tmp git reset $F'
+_assert_allow "CW25: PIN a harmless value stays allowed"
+_run_in "$_D/norepo" 'F=--hard; env -C /tmp echo git reset $F'
+_assert_allow "CW26: PIN echo stays echo"
+_run_in "$_D/norepo" "env -C /tmp git commit -m '\$F'"
+_assert_allow "CW27: PIN a quoted \$ stays a literal message"
+_run_in "$_D/solo" "G=echo; env -C $_P \$G clean -fd"
+_assert_allow "CW28: PIN a head naming echo alone stays allowed"
+_run_in "$_P" "D=$_D/solo; env -C \$D git add -A"
+_assert_allow "CW29: PIN the directory word leaves the primary: no new refusal"
+
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"

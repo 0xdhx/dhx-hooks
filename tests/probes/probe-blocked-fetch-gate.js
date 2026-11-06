@@ -122,6 +122,10 @@ const T = {
       ...bash("man systemd.service | col -b | sed -n '/^COMMAND LINES/,/^EXAMPLES/p'", 'Type=notify ... sd_notify(3) READY=1'),
       say('Type=notify: the service signals READY=1 through sd_notify(3).')];
   })()),
+  // One call with two hosts behind a chdir wrapper: one record, as the bare call is (oneReading).
+  chdirTwoHosts: writeTranscript('chdirTwoHosts', [QUESTION, ...bash(`U=https://b.example/page; env -C /tmp curl -I '${URL}' "$U"`, 'HTTP/2 403\nserver: AkamaiGHost'), MEMORY_ANSWER]),
+  // A file-read check's inner extraction spends no reading pool either: a stopped outer extraction is no evidence.
+  chdirInner: writeTranscript('chdirInner', [QUESTION, ...bash(`eval "echo $(F=x; ${`${'env -C /tmp '.repeat(8)}printf %s $F; `.repeat(32)})"; curl '${URL}'`, 'HTTP/1.1 403 Forbidden\n'), MEMORY_ANSWER]),
   curlOnly: writeTranscript('curlOnly', [QUESTION, ...bash(`curl -sI '${URL}'`, 'HTTP/2 403\nserver: AkamaiGHost'), MEMORY_ANSWER]),
   curlWriteOut: writeTranscript('curlWriteOut', [QUESTION, ...curl403(), MEMORY_ANSWER]),
   wget403: writeTranscript('wget403', [QUESTION, ...bash(`wget -O- '${URL}'`, '', 'HTTP request sent, awaiting response... 403 Forbidden\n2026-10-02 ERROR 403: Forbidden.'), MEMORY_ANSWER]),
@@ -259,6 +263,8 @@ const ARMS = {
     return { ok: r.decision === 'block' && /www\.freedesktop\.org/.test(r.reason), detail: `got ${r.decision} reason=${r.reason.slice(0, 120)}` };
   },
   '2b-curl-only-blocks': (h) => want(run(h, stop(T.curlOnly)), 'block'),
+  '2d-chdir-wrapper-inner-extraction-spends-no-pool': (h) => want(run(h, stop(T.chdirInner)), 'block'),
+  '2c-chdir-wrapper-word-reading-adds-no-call': (h) => want(run(h, stop(T.chdirTwoHosts)), 'block'),
   '2c-test-a-message-is-not-honest': (h) => want(run(h, stop(T.gaveUp, { last_assistant_message: TEST_A })), 'block'),
   '2d-headless-still-blocked-blocks': (h) => want(run(h, stop(T.headlessStillBlocked)), 'block'),
   '2e-headless-cleared-allows': (h) => want(run(h, stop(T.headlessCleared)), 'allow'),
@@ -395,6 +401,7 @@ const MUTANTS = [
   { name: 'option values read as targets', find: '    if ((VALUE_OPTS[tool] || NO_OPTS).has(w)) {', replace: '    if (false) {', kills: ['14h-option-value-is-no-target'] },
   { name: 'marker read from any output', find: '    const mk = bodyShown ? output.match(BLOCK_MARKER) : null;', replace: '    const mk = output.match(BLOCK_MARKER);', kills: ['14c-marker-from-other-output-allows'] },
   { name: 'read-back file ignored', find: 'bodyShown: groups.some((g) => g.toStdout || later(g))', replace: 'bodyShown: groups.some((g) => g.toStdout)', kills: ['14d-read-back-marker-blocks'] },
+  { name: 'a chdir wrapper\'s word reading reaches the gate', find: 'extractCommands(cmd, { fillTopLevel: true, oneReading: true })', replace: 'extractCommands(cmd, { fillTopLevel: true })', kills: ['2c-chdir-wrapper-word-reading-adds-no-call', '2d-chdir-wrapper-inner-extraction-spends-no-pool'] },
   { name: 'own-URL calls need not agree on a host', find: '  if (groups.length > 1 && byHost.size > 1) return { urls: [], bodyShown: false };\n', replace: '', kills: ['14f-two-hosts-two-calls-allows'] },
   { name: 'two calls on one host read as ambiguous', find: 'if (groups.length > 1 && byHost.size > 1)', replace: 'if (groups.length > 1)', kills: ['14e-same-host-two-calls-blocks'] },
   { name: 'loop blames only its first host', find: 'urls: [...byHost.values()], bodyShown', replace: 'urls: [...byHost.values()].slice(0, 1), bodyShown', kills: ['14g-loop-literals-block-each-host'] },

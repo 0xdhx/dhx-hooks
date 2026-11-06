@@ -27,6 +27,11 @@
 // EXTRACTOR OPTIONS (2026-10-10), all off by default; only the CLI under `--scoped` (the git
 // guard) sets them, so deny-rules.js, the scope guard, gh-issue-write, the shell oracle and the
 // inner `extractCommands(sub)` of a file-read check see exactly what they saw before.
+//   oneReading  (dhx-blocked-fetch-gate.js and fileReadOnlyOne's inner extraction, off for every guard) no chdir
+//             wrapper's second reading (CHDIR WRAPPERS, at chdirReading): the gate asks which one host a call fetches
+//             and reads each record as a call and a stopped extraction as no evidence, so a reading that adds
+//             records or spends its pool would turn its block into silence; a file-read check asks only what the
+//             substitution reads, and an inner reading would spend the outer extraction's pool.
 //   revParse  a word holding exactly one `git [path globals] rev-parse <path flag>`
 //             substitution plus literal text (the git guard reads it on cd / pushd targets) gets
 //             a descriptor in `revParse: [{ i, argv, pre, suf, dq }]` (`i` = its index in the
@@ -102,7 +107,10 @@
 // Unwrapped: eval operands; bash/sh/zsh/dash/ksh/su `-c` scripts; env -S, flock -c, script -c
 // values; watch's command; a shell's stdin script (heredoc, here-string, piped echo/printf, a
 // `<(echo …)` file), and the same script `source` / `.` reads through /dev/stdin, /dev/fd/0 or
-// /proc/self/fd/0, or a `source <(…)` file, walked in THIS shell (SOURCED STDIN, below); wsl / wsl.exe (`-e` words, else a shell body; via `wsl` or `wsl -d NAME`)
+// /proc/self/fd/0, or a `source <(…)` file, walked in THIS shell (SOURCED STDIN, below); the command of a wrapper
+// naming a directory (env -C, sudo -D, run0 -D, systemd-run --working-directory: a body behind a `cd`, via
+// `<head> --chdir`, read once more as the outer shell's words: CHDIR WRAPPERS, at chdirReading); wsl / wsl.exe (`-e`
+// words, else a shell body; via `wsl` or `wsl -d NAME`)
 // and a root shell with no command, which reads that stdin script (sudo -i / -s, doas -s, bare
 // pkexec, bare wsl; via `<head> (stdin shell)`); xargs's sub-command; find -exec/-execdir/-ok/-okdir; every `$( )`,
 // backtick and `<( )` substitution, including those in redirect targets and unquoted heredocs.
@@ -386,6 +394,9 @@ const { collectSubstitutions } = shellTokenize;
 // words as re-read text (2026-11-04, brief 4): a fill inside a fill's words grew as values^uses uncharged.
 const BUDGET_WALKS = 4096;
 const BUDGET_REREAD = 1 << 20;
+// What the readings that only add records (CHDIR WRAPPERS, at onSideBudget) may spend, out of a pool of their own.
+const SIDE_WALKS = BUDGET_WALKS >> 2;
+const SIDE_REREAD = BUDGET_REREAD >> 2;
 const STEP_BUDGET = 'step budget';
 let meter = null;
 const spent = () => meter !== null && meter.out;
@@ -452,6 +463,8 @@ const MAX_VARIANTS = 16;
 const WRITE_PASSES = 8;
 // The paste budgets a walk spends on walking (readings, reading bytes, expansion work), as Extractor fields.
 const WALK_BUDGETS = ['pasteBudget', 'pasteBytes', 'pasteWork'];
+// All five paste budgets, which onSideBudget swaps out.
+const PASTE_BUDGETS = [...WALK_BUDGETS, 'pasteRecords', 'pasteGuard'];
 // Splits a "$@" / "$*" value into separate words.
 const ARG_SEP = '\u0001';
 // "$@" with no arguments: zero words, not one empty word.
@@ -784,6 +797,18 @@ const shq = (x) => `'${x.replace(/'/g, "'\\''")}'`;
 // A directory for a `cd` the extractor writes: quoted, except a leading `~` / `~/`, which the
 // outer shell (sudo -D ~) or wsl itself (wsl ~, wsl --cd ~) resolves to a home directory.
 const cdWord = (x) => (/^~(?:\/|$)/.test(x) ? `~${x.length > 1 ? `/${shq(x.slice(2))}` : ''}` : shq(x));
+// A word the outer shell changes before a wrapper sees it.
+const wordExpands = (x) => !!(x.expBare || x.expDouble || (x.subs || []).length || x.braceUnknown || x.procsub !== undefined);
+// A flag's glued value as a word of its own (`--chdir=$D`, `-C$D`): the text past `at`, the word's
+// expansion marks kept. A substitution stays with it wherever it sat in the word.
+function wordTail(x, at) {
+  const { start, end, ...rest } = x;
+  const text = x.text.slice(at);
+  return {
+    ...rest, text, subPos: (x.subPos || []).map((q) => ({ ...q, at: Math.max(0, q.at - at) })),
+    expBare: !!x.expBare && text.includes('$'), expDouble: !!x.expDouble && text.includes('$'),
+  };
+}
 
 // Strip leading assignments and wrappers. Returns { words, body, bodyWord, bodyVia, lookup,
 // pathAssign }: `body` set when a wrapper's flag value (env -S, flock -c, script -c) or watch's
@@ -928,10 +953,12 @@ function stripPrefixes(words, acc = {}) {
       if (body !== null) return { words: [], body: body.text, bodyWord: body.word, bodyVia: `${head} ${body.via}`, pathAssign };
     }
     let chdir;
-    const take = (flag, v) => {
+    // Every directory flag: the word holding it, where in it the directory starts, the directory as a word.
+    const chdirs = [];
+    const take = (flag, v, idx, at) => {
       if (v === undefined) return;
       if (capture[flag] === 'out') (acc.outs ||= []).push(v);
-      if (capture[flag] === 'chdir') chdir = v;
+      if (capture[flag] === 'chdir') { chdir = v; chdirs.push({ idx, at, word: at ? wordTail(w[idx], at) : w[idx] }); }
     };
     while (n < t.length) {
       const x = t[n];
@@ -967,14 +994,17 @@ function stripPrefixes(words, acc = {}) {
             if (shellLetters.includes(x[k])) shellOpt = true;
             if (valueFlags.has(`-${x[k]}`)) break;
           }
-          if (k < x.length) take(`-${x[k]}`, k < x.length - 1 ? x.slice(k + 1) : t[n + 1]);
+          if (k < x.length) {
+            if (k < x.length - 1) take(`-${x[k]}`, x.slice(k + 1), n, k + 1);
+            else take(`-${x[k]}`, t[n + 1], n + 1, 0);
+          }
           n += k === x.length - 1 && n + 1 < t.length ? 2 : 1;
           continue;
         }
         if ((x.length === 2 && shellLetters.includes(x[1])) || (head === 'sudo' && (x === '--login' || x === '--shell'))) shellOpt = true;
         const eqAt = x.indexOf('=');
-        if (eqAt > 0) take(x.slice(0, eqAt), x.slice(eqAt + 1));
-        else if (valueFlags.has(x)) take(x, t[n + 1]);
+        if (eqAt > 0) take(x.slice(0, eqAt), x.slice(eqAt + 1), n, eqAt + 1);
+        else if (valueFlags.has(x)) take(x, t[n + 1], n + 1, 0);
         n += valueFlags.has(x) && n + 1 < t.length ? 2 : 1;
         continue;
       }
@@ -986,14 +1016,16 @@ function stripPrefixes(words, acc = {}) {
       if (positional && !tookPositional && n + 1 < t.length && positional(x)) { tookPositional = true; n++; continue; }
       break;
     }
+    const chdirRead = (rest) => ({ dirs: chdirs, rest, line: w });
     if (n >= t.length && (shellOpt || head === 'pkexec' || head === 'run0')) {
-      return { words: [{ text: 'sh', subs: [] }], viaTag: `${head} (stdin shell)`, chdir, pathAssign };
+      return { words: [{ text: 'sh', subs: [] }], viaTag: `${head} (stdin shell)`, chdir, chdirRead: chdir === undefined ? undefined : chdirRead([]), pathAssign };
     }
-    // A wrapper that runs its command in another directory: the command is a body behind a `cd`.
+    // A wrapper that runs its command in another directory: the command is a body behind a `cd`, and its words
+    // are read once more as the outer shell's (chdirRead).
     if (chdir !== undefined && n < t.length) {
       const rest = w.slice(n);
       const body = `cd ${cdWord(chdir)} && ${rest.map((x) => shq(x.text)).join(' ')}`;
-      return { words: [], body, bodyWord: { text: body, subs: rest.flatMap((x) => x.subs || []) }, bodyVia: `${head} --chdir`, pathAssign };
+      return { words: [], body, bodyWord: { text: body, subs: rest.flatMap((x) => x.subs || []) }, bodyVia: `${head} --chdir`, chdirRead: chdirRead(rest), pathAssign };
     }
     if (head === 'watch') {
       const rest = w.slice(n);
@@ -1156,6 +1188,7 @@ class Extractor {
     // nested one is declined without readings. `hooksPathText`: the string names core.hooksPath (no
     // readings then; extractOnce sets it).
     this.mvReading = 0;
+    this.isolating = 0;
     this.hooksPathText = false;
     // Bumped when fillHead's readings put back a poison set they grew: indirectPlain's memo keys on the
     // set's size, which is then no longer only ever growing.
@@ -1203,6 +1236,8 @@ class Extractor {
     this.pasteWork = PASTE_WORK_TOTAL;
     this.pasteRecords = PASTE_RECORDS;
     this.pasteGuard = PASTE_GUARD;
+    this.sidePaste = PASTE_BUDGETS.map((k) => this[k] >> 2);
+    this.onSide = false;
     this.overflow = [];
   }
 
@@ -1275,6 +1310,23 @@ class Extractor {
   }
   hintSet(name, v) { this.rjNote('hints', name, this.hints); this.hints.set(name, v); }
   flowSet(name, v) { this.rjNote('flows', name, this.flows); this.flows.set(name, v); }
+  // Run a reading that only adds records: everything above is put back after it (rjNote).
+  isolated(run) {
+    const scalars = [this.hintCtx, this.hintChain, this.hintClean, this.hintCompound, this.hintList, this.poisonAll, this.sourced];
+    const j = { vars: new Map(), defaults: new Map(), hints: new Map(), flows: new Map(), poison: [] };
+    const outerJ = this.rjournal;
+    this.rjournal = j;
+    this.isolating++;
+    try { run(); } finally {
+      this.isolating--;
+      // The enclosing journal comes back (a sourced script's, SOURCED STDIN): nulling it let a later
+      // assignment there escape its rollback (codex review 3 of C3).
+      this.rjournal = outerJ;
+      this.rjournalRestore(j);
+      [this.hintCtx, this.hintChain, this.hintClean, this.hintCompound, this.hintList, this.poisonAll, this.sourced] = scalars;
+    }
+  }
+
   rjournalRestore(j) {
     for (const [k, len] of j.vars) {
       const v = this.vars.get(k);
@@ -2287,10 +2339,10 @@ class Extractor {
       const tok = (t) => `${t.quoted}|${+!!t.expBare}${+!!t.expDouble}${+!!t.literal}|${(t.subs || []).length}|${t.text}`;
       const use = `${sfx}\0${texts.length}\0${prefix.concat(rest).map(tok).join('\0')}`;
       if (memo.uses.has(use)) return false;
-      // Inside a multi-valued head's readings the scan's marks are put back afterwards, so its use is not
-      // memoised: memoised, it stood in for a later real scan with the same words (pass 6: `G=bash;
-      // G=read; $G -c '$G F'; $G F; git reset $F` lost F's write; HEAD 2, C7 0).
-      if (!this.mvReading) memo.uses.add(use);
+      // Inside an isolated reading the scan's marks are put back afterwards, so its use is not memoised:
+      // memoised, it stood in for a later real scan with the same words (pass 6: `G=bash; G=read;
+      // $G -c '$G F'; $G F; git reset $F` lost F's write; HEAD 2, C7 0).
+      if (!this.isolating) memo.uses.add(use);
       for (const t of texts) this.recordWrites(prefix.concat(form(t), rest));
       return false;
     };
@@ -2384,19 +2436,10 @@ class Extractor {
           alts.push({ head: words });
         }
         if (alts.length) {
-          const scalars = [this.hintCtx, this.hintChain, this.hintClean, this.hintCompound, this.hintList, this.poisonAll, this.sourced];
-          const j = { vars: new Map(), defaults: new Map(), hints: new Map(), flows: new Map(), poison: [] };
-          const outerJ = this.rjournal;
-          this.rjournal = j;
-          this.mvReading++;
-          try { const mv = this.alternatives(alts, [], ctx, via.concat(`$${name}`), depth, inBody); if (mv) this.headJoin = (this.headJoin || []).concat(mv); } finally {
-            this.mvReading--;
-            // The enclosing journal comes back (a sourced script's, SOURCED STDIN): nulling it let a later
-            // assignment there escape its rollback (codex review 3 of C3).
-            this.rjournal = outerJ;
-            this.rjournalRestore(j);
-            [this.hintCtx, this.hintChain, this.hintClean, this.hintCompound, this.hintList, this.poisonAll, this.sourced] = scalars;
-          }
+          this.isolated(() => {
+            this.mvReading++;
+            try { const mv = this.alternatives(alts, [], ctx, via.concat(`$${name}`), depth, inBody); if (mv) this.headJoin = (this.headJoin || []).concat(mv); } finally { this.mvReading--; }
+          });
         }
       }
       return decline();
@@ -2580,9 +2623,9 @@ class Extractor {
     const total = `${this.id}#`;
     const count = seen.get(total) || 0;
     if (count >= SCAN_BUDGET) { this.scanTrip(); return; }
-    seen.set(total, count + 1);
-    // Not memoised inside a multi-valued head's readings, whose marks are put back (as decline's `uses`).
-    if (!this.mvReading) sfxs.add(sfx);
+    if (!this.onSide) seen.set(total, count + 1);
+    // Not memoised inside an isolated reading, whose marks are put back (as decline's `uses`).
+    if (!this.isolating) sfxs.add(sfx);
     const n = { c: this.commands.length, o: this.opaque.length, r: this.redirects.length, m: new Set(this.markers) };
     const outer = this.journal;
     const j = new Map();
@@ -2944,9 +2987,8 @@ class Extractor {
         this.commands.length = n.c;
         this.commands.push(...keep);
       }
-      let gcost = 0;
-      for (let i = n.c; i < this.commands.length; i++) gcost += guardCost(this.commands[i]);
-      if ((this.pasteRecords -= this.commands.length - n.c) < 0 || (this.pasteGuard -= gcost) < 0) {
+      const { count, gcost } = this.recordCost(n.c);
+      if ((this.pasteRecords -= count) < 0 || (this.pasteGuard -= gcost) < 0) {
         this.commands.length = n.c; this.opaque.length = n.o; this.redirects.length = n.r;
         this.pasteOverflow(text, via);
         return;
@@ -2957,6 +2999,18 @@ class Extractor {
       for (let i = n.c; i < this.commands.length; i++) this.commands[i].pasted = true;
     }
     return joinScopes;
+  }
+
+  // What the records from `from` on charge the paste budgets. A chdir wrapper's reading paid its own pool.
+  recordCost(from) {
+    let count = 0;
+    let gcost = 0;
+    for (let i = from; i < this.commands.length; i++) {
+      if (this.commands[i].reading) continue;
+      count++;
+      gcost += guardCost(this.commands[i]);
+    }
+    return { count, gcost };
   }
 
   // ARGUMENT SPLICES: the positional frame a body pasted here sees — the one a literal `set --` / `shift`
@@ -3191,9 +3245,8 @@ class Extractor {
       const keep = { o: this.opaque.length, r: this.redirects.length, ov: this.overflow.length, scope: this.scope };
       this.scope = this.newScope();
       try { this.envSplit(text, via, depth, rest); } finally { this.scope = keep.scope; }
-      let gcost = 0;
-      for (let i = envFrom; i < this.commands.length; i++) gcost += guardCost(this.commands[i]);
-      if ((this.pasteRecords -= this.commands.length - envFrom) < 0 || (this.pasteGuard -= gcost) < 0) {
+      const { count, gcost } = this.recordCost(envFrom);
+      if ((this.pasteRecords -= count) < 0 || (this.pasteGuard -= gcost) < 0) {
         this.commands.length = envFrom; this.opaque.length = keep.o; this.redirects.length = keep.r; this.overflow.length = keep.ov;
         this.pasteOverflow(text, via);
       }
@@ -3229,8 +3282,8 @@ class Extractor {
       // `$seen`) counts the string once, as before the split existed, even where the two differ (the words
       // after the string join the split only: `env -S 'gh api user' --jq .login`, pass 18).
       if (envTo > envFrom) {
-        const key = (c) => JSON.stringify(c, (k, v) => (k === 'scope' || k === 'alt' || k === 'split' || k === 'pasted' ? undefined : v));
-        const shell = new Set(this.commands.slice(envTo).map(key));
+        const key = (c) => JSON.stringify(c, (k, v) => (k === 'scope' || k === 'alt' || k === 'split' || k === 'pasted' || k === 'reading' ? undefined : v));
+        const shell = new Set(this.commands.slice(envTo).filter((c) => !c.reading).map(key));
         for (let i = envFrom; i < envTo; i++) {
           if (shell.has(key(this.commands[i]))) this.commands[i].alt = true;
           this.commands[i].split = true;
@@ -3256,7 +3309,7 @@ class Extractor {
   fileReadOnlyOne(sub) {
     if (/<<|<\(|\/dev\/(?:stdin|fd\/)|\/proc\/self\/fd/.test(sub)) return false;
     let e;
-    try { e = extractCommands(sub); } catch { return false; }
+    try { e = extractCommands(sub, { oneReading: true }); } catch { return false; }
     if (e.opaque.length || !e.commands.length || ['body', 'xargs', 'find-exec', 'path-assign'].some((k) => e.markers.has(k))) return false;
     // One pipeline (`sed -n … f | grep -v x`): its first stage reads a file, the rest the pipe.
     const pipeline = tokenize(sub).tokens.every((t) => t.kind !== 'sep' || t.text === '|');
@@ -3537,6 +3590,8 @@ class Extractor {
     if (st.viaTag) via = via.concat(st.viaTag);
     if (st.pathAssign) this.markers.add('path-assign');
     if (st.body !== undefined) {
+      // The reading first: its `$D` is the outer shell's, before a child's `D=` in the body enters the table.
+      if (st.chdirRead) this.chdirReading(st.chdirRead, ctx, via, st.bodyVia, depth, undefined, inBody);
       this.envRest = st.bodyRest;
       this.body(st.body, st.bodyWord && st.bodyWord.subs, via.concat(st.bodyVia), depth, true, unexpanded([st.bodyWord]));
       if (st.stdinShell) this.shell(st.stdinShell.head, st.stdinShell.ops, ctx, via.concat(st.bodyVia), depth, st.stdinShell.chdir);
@@ -3610,7 +3665,7 @@ class Extractor {
       if (ops.length) this.body(ops.map((x) => x.text).join(' '), ops.flatMap((x) => x.subs || []), via.concat('eval'), depth, false, unexpanded(ops));
       return;
     }
-    if (SHELLS.has(head)) { this.shell(head, ops, ctx, via, depth, st.chdir); return; }
+    if (SHELLS.has(head)) { this.shell(head, ops, ctx, via, depth, st.chdir, st.chdirRead); return; }
     if (head === 'source' || head === '.') { this.sourceScript(head, ops, ctx, via, depth); return; }
     // `trap '<command>' SIG…` runs its first operand as a command string later.
     if (head === 'trap') {
@@ -3621,8 +3676,132 @@ class Extractor {
     if (head === 'find') this.findExec(ops, via, depth);
   }
 
-  // `chdir`: the shell starts in that directory (sudo -D, wsl --cd): its stdin script runs behind a cd.
-  shell(head, ops, ctx, via, depth, chdir) {
+  // CHDIR WRAPPERS: `env -C D CMD`, `sudo -D D CMD` run CMD in D, in a child process. The body stripPrefixes builds
+  // single-quotes every word's text, which keeps what bash does with a word the outer shell leaves alone and reads
+  // an expansion as a literal: `F=--hard; env -C /tmp git reset $F` as a reset of a path named `$F`. So when the outer
+  // shell changes a word, the wrapped command is read once more from the words themselves (their marks kept, the
+  // rest read as quoted), beside the body, never for it: only the body knows the literal operands of `env -C /dev
+  // bash -c "echo $X; tee \$1" _ sda`, whose `\$1` no mark tells from `$1` (the per-reference-provenance brief), and its
+  // splits, pasted, opaque and file-residual readings stay whole. Rulings F1: both readings.
+  // It runs as a child shell does, in a scope of its own behind a `cd` read from the directory word, before the body
+  // (its `$D` is the outer shell's, before a child's `D=` enters the table), and it only adds records: its state is
+  // put back (isolated), its budgets are its own (onSideBudget, recordCost), and each record is tagged `split`
+  // (gh-issue-write counts the wrapped command once) and `reading` (the deny check's alias map, where a name a reading
+  // adds can change what a glob matches, is built with and without these records). At the top level its words are
+  // read as a bare command's, known values filled: no `unresolvedAt` (chdirReading's end).
+  // An unquoted directory the outer shell splits moves the wrapper's own argv (`D='/tmp git'; env -C $D reset --hard` is
+  // `env -C /tmp git reset --hard`, `D='/dev /tmp'; env -C $D tee sda` runs `/tmp` in /dev): each known value re-reads
+  // the wrapper's line with the fields in place, at the first directory flag that moves, and a value the table may
+  // not hold reads the word as written too. A word the wrapper itself would refuse is skipped only when no expansion
+  // can fill it: a known empty `$D` may be a branch's value. Residual (stated): a directory whose value is not known here
+  // keeps its command boundary (the outer-field-splitting brief).
+  // A file read in the command word stays the body's file residual in the library default, whose opaque head would
+  // refuse `env -C D $(cat vars) python3 x`; judgeHead lists that head unknown, its reading of any `$( )` head. No
+  // reading in a string naming core.hooksPath (the first-link table: fillHead) or under `oneReading`. Redirections are the
+  // outer shell's and stay on the wrapper's segment.
+  chdirReading({ dirs, rest, line }, ctx, via, tag, depth, stdin, inBody = true) {
+    const moved = dirs.some((d) => wordExpands(d.word));
+    if (depth >= MAX_DEPTH || this.hooksPathText || this.opts.oneReading || spent() || (meter !== null && meter.sideOut)) return;
+    if (!(moved || rest.some(wordExpands))) return;
+    const dir = dirs.length ? dirs[dirs.length - 1].word : undefined;
+    const inner = { ...ctx, outs: [], dups: [] };
+    const words = rest.map((x) => (wordExpands(x) ? x : { ...x, quoted: 'single' }));
+    const tagged = tag === undefined ? via : via.concat(tag);
+    const keep = { scope: this.scope, inner: this.inner, esc: this.escInner };
+    const from = this.commands.length;
+    const scoped = (run) => {
+      this.scope = this.newScope();
+      try { run(); } finally { this.scope = keep.scope; }
+    };
+    const fixed = (t) => ({ kind: 'word', text: t, quoted: 'single', subs: [] });
+    // A word's values cut as bash's default IFS cuts them, which expandWord's `\s` does not: a vertical tab in
+    // a directory is no field break here, where a break moves the command.
+    const fieldForms = (word) => this.expandWord({ ...word, quoted: 'double', expBare: false, expDouble: true })
+      .map((f) => ({ ...f, parts: f.parts.flatMap((p) => p.split(/[ \t\n]+/)).filter((p) => p !== '') }));
+    const read = () => {
+      // Each value of a split directory: the wrapper's line with the fields in place. The first flag that splits
+      // decides; the line then holds it as fixed text, so a re-read ends.
+      // The whole word splits, a glued flag's text with it (`D=' /tmp git'; env --chdir=$D …` keeps `--chdir=` alone),
+      // and a glued value that is empty leaves the flag to take the next word (`D=; env -C$D /tmp …`).
+      for (const { idx, at } of dirs) {
+        const word = line[idx];
+        const forms = word.quoted === 'none' && wordExpands(word) && !this.vars.has('IFS') ? fieldForms(word) : [];
+        const known = forms.filter((f) => !f.unknown);
+        if (!known.some((f) => f.parts.length !== 1 || (at > 0 && f.parts[0].length <= at))) continue;
+        for (const f of known) scoped(() => this.command(line.slice(0, idx).concat(f.parts.map(fixed), line.slice(idx + 1)), inner, via, depth + 1, true));
+        // Unless the table may not hold the value (an unknown one, a runtime write, a `${…}` operator): the word as
+        // written too.
+        if (known.length === forms.length && !this.readsAny(word) && !word.text.includes('${')) return;
+        break;
+      }
+      // env's chdir('') fails, so it runs nothing (systemd-run reads an empty directory as unset, and runs). Only a word
+      // no expansion can fill: `$D` known empty may be a branch's value (`if false; then D=; fi; env --chdir="${D-/tmp}"
+      // CMD`), so it reads on.
+      if (dir && !wordExpands(dir) && dir.text === '' && baseName(line[0].text) === 'env') return;
+      if (!this.opts.judgeHead && words.length && (words[0].subs || []).length && this.fileReadOnly(words[0].subs)) words[0] = { ...words[0], subs: [], subPos: [] };
+      scoped(() => {
+        // A directory the outer shell leaves alone is fixed text, an escaped `$` included; `~` stays the shell's.
+        if (dir) this.command([{ kind: 'word', text: 'cd', quoted: 'none', subs: [] }, wordExpands(dir) || /^~/.test(dir.text) ? dir : { ...dir, quoted: 'single' }], inner, tagged, depth + 1, true);
+        if (stdin !== undefined) this.stdinScripts(stdin, ctx, tagged, depth, '', true);
+        else this.command(words, inner, tagged, depth + 1, true);
+      });
+    };
+    this.onSideBudget(() => {
+      if (meter !== null) {
+        if (++meter.walks > BUDGET_WALKS) overBudget();
+        meter.chars += rest.reduce((n, x) => n + x.text.length + 1, dir ? dir.text.length : 0);
+        if (meter.chars - meter.base > BUDGET_REREAD) overBudget();
+        if (spent()) return;
+      }
+      // The words' text is the outer shell's, expanded: no value in it is parsed again.
+      this.inner = true;
+      this.escInner = false;
+      try { this.isolated(read); } finally { this.inner = keep.inner; this.escInner = keep.esc; }
+    });
+    // A wrapper the top level runs: its unknown words are the top level's, which the deny check reads as it reads
+    // a bare command (`env -C /tmp git push origin "$BRANCH"`), known ones filled. A word inside a body stays a body's.
+    const direct = (v) => v.slice(tagged.length).every((x) => x === 'expanded' || x.startsWith('$') || x.endsWith(' --chdir'));
+    for (let i = from; i < this.commands.length; i++) {
+      const c = this.commands[i];
+      c.split = true;
+      c.reading = true;
+      if (!inBody && direct(c.via)) delete c.unresolvedAt;
+    }
+  }
+
+  // A reading that only adds records must leave every budget as it found them, or it spends what a later
+  // real body needs and that body goes unread (`env -C /tmp bash -c "echo $S"` repeated, then the real write). So it
+  // runs on a pool of its own: the meter and the five paste budgets are swapped for it, and swapped back after. A
+  // quarter of the main budgets, one pool per extraction (the paste budgets per walk), so the worst case stays
+  // within the deadline the step budget was sized for. A pool that runs out stops the reading it stopped and every
+  // later one, never the main walk, and the extraction still ends as one over budget (fail closed: a reading was
+  // left unfinished). Nested readings share the pool.
+  onSideBudget(run) {
+    if (this.onSide) { run(); return; }
+    const mainPaste = PASTE_BUDGETS.map((k) => this[k]);
+    PASTE_BUDGETS.forEach((k, i) => { this[k] = this.sidePaste[i]; });
+    const main = meter === null ? null : { walks: meter.walks, chars: meter.chars, brace: meter.brace };
+    if (meter !== null) {
+      meter.walks = BUDGET_WALKS - meter.sideWalks;
+      meter.chars = meter.base + BUDGET_REREAD - meter.sideChars;
+    }
+    this.onSide = true;
+    try { run(); } finally {
+      this.onSide = false;
+      this.sidePaste = PASTE_BUDGETS.map((k) => this[k]);
+      PASTE_BUDGETS.forEach((k, i) => { this[k] = mainPaste[i]; });
+      if (meter !== null) {
+        meter.sideWalks = Math.max(0, BUDGET_WALKS - meter.walks);
+        meter.sideChars = Math.max(0, meter.base + BUDGET_REREAD - meter.chars);
+        Object.assign(meter, main);
+        if (meter.out) { meter.out = false; meter.sideOut = true; }
+      }
+    }
+  }
+
+  // `chdir`: the shell starts in that directory (sudo -D, wsl --cd): its stdin script runs behind a cd, read once
+  // more when the outer shell changes the directory word (`read`: chdirReading).
+  shell(head, ops, ctx, via, depth, chdir, read) {
     const pre = chdir === undefined ? '' : `cd ${cdWord(chdir)}\n`;
     const cIdx = ops.findIndex((x) => DASH_C_RE.test(x.text));
     if (cIdx !== -1) {
@@ -3667,6 +3846,7 @@ class Extractor {
       return; // script from a file: stated residual
     }
     this.stdinScripts(head, ctx, via, depth, pre, true);
+    if (read) this.chdirReading(read, ctx, via, undefined, depth, head);
   }
 
   // The script a shell reads from its stdin: a `< <(…)` file, heredocs, here-strings, or the output of an
@@ -4691,13 +4871,13 @@ function extractCommands(str, opts) {
   const top = fileReadMemo === null;
   if (top) {
     fileReadMemo = new Map();
-    meter = { walks: 0, chars: 0, base: String(str).length, out: false, countOnly: !!(opts && opts.countOnly), braceOff: false };
+    meter = { walks: 0, chars: 0, base: String(str).length, out: false, countOnly: !!(opts && opts.countOnly), braceOff: false, sideWalks: SIDE_WALKS, sideChars: SIDE_REREAD, sideOut: false };
     meter.braceOff = braceOffIn(String(str));
   }
   try {
     const r = extractOnce(str, opts);
     if (top) r.steps = { walks: meter.walks, reread: Math.max(0, meter.chars - meter.base) };
-    if (top && meter.out) {
+    if (top && (meter.out || meter.sideOut)) {
       r.markers.add('opaque');
       r.opaque.push({ via: [], text: String(str), reason: STEP_BUDGET });
       r.budget = true;

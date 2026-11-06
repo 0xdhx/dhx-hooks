@@ -1435,8 +1435,21 @@ function evaluate(command, env = process.env, cwd = undefined) {
       return Boolean(m) && (m[1] === '' || m[1] === '(system)' || /[$`]/.test(m[1]) || m[1].toLowerCase() !== here);
     });
     // Twice: a glob in a link's name or source matches the links the first pass found.
-    const first = deviceAliases(dex.commands, cwds, home);
-    const vo = { created: first.size ? deviceAliases(dex.commands, cwds, home, first) : first, foreignOf, assigned: literalAssignments(command) };
+    const aliases = (cs, ds) => {
+      const first = deviceAliases(cs, ds, home);
+      return first.size ? deviceAliases(cs, ds, home, first) : first;
+    };
+    let created = aliases(dex.commands, cwds);
+    // A chdir wrapper's reading (`reading`, shell-commands.js) only adds records, but a name it adds can change
+    // what a glob matches here (`mv a* out`: several sources, no alias at out), so the map without its records
+    // stands too: every link either map holds is judged.
+    if (dex.commands.some((c) => c.reading)) {
+      const plain = dex.commands.flatMap((c, k) => (c.reading ? [] : [k]));
+      const base = aliases(plain.map((k) => dex.commands[k]), plain.map((k) => cwds[k]));
+      for (const [k, v] of base) { if (created.has(k)) for (const x of v) created.get(k).add(x); else created.set(k, v); }
+      if (base.over && !created.over) created.over = base.over;
+    }
+    const vo = { created, foreignOf, assigned: literalAssignments(command) };
     for (let k = 0; k < dex.commands.length; k++) {
       const hit = ddDeviceWrite(dex.commands[k], cwds[k], home, { created: vo.created, foreign: foreignOf(dex.commands[k].via) });
       if (hit) return { code: 'dd-device', reason: ddReason(dex.commands[k], hit) };

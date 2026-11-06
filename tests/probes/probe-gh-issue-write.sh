@@ -1048,6 +1048,14 @@ _assert "[AS-GH1] a foreign write pasted into bash -c is denied" "deny" \
   "$(_verdict "$(_json s1 "X='a; $GH $API repos/open-gsd/gsd-core/issues/1/comments -X POST -f body=x'; bash -c \"echo \$X\"")")"
 _assert "[AS-GH2] a foreign read pasted into bash -c stays silent" "silent" \
   "$(_verdict "$(_json s1 "X='a; $GH $API repos/open-gsd/gsd-core/issues/1'; bash -c \"echo \$X\"")")"
+# Chdir wrappers (2026-11-05): the wrapped words go on as tokens. A quoted `$` stays as written, in both verdicts.
+_assert "[AS-GHC1] a foreign read behind env -C holding a quoted \$ stays silent" "silent" \
+  "$(_verdict "$(_json s1 "env -C /tmp $GH $API repos/open-gsd/gsd-core/issues/1 --jq '\$F'")")"
+_assert "[AS-GHC2] a foreign write behind env -C holding a quoted \$ is denied" "deny" \
+  "$(_verdict "$(_json s1 "env -C /tmp $GH $API repos/open-gsd/gsd-core/issues/1/comments -X POST -f 'body=\$F'")")"
+# The reading of a live word is one more reading of one call: counted once (`split`), so a raw count above the parsed one stays unsure.
+_assert "[AS-GHC3] a write behind env -C with a live word is denied" "deny" \
+  "$(_verdict "$(_json s1 "F=x; env -C /tmp $GH $API repos/open-gsd/gsd-core/issues/1/comments -X POST -f \"body=\$F\"")")"
 # Pass 12b: env -S read by GNU env's grammar beside the shell reading gives the same command twice; the
 # split's copy is an alternative form, so the parsed-call count still falls short of the raw count and the
 # whole-command fallback still sees the ssh-carried write (C15 counted both copies and allowed).

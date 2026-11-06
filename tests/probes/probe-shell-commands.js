@@ -1967,5 +1967,57 @@ console.log('--- brace expansion (brief 3, 2026-11-04) ---');
     [cp('CDPATH=/a\\ b; cd x'), cp('export CDPATH="/r:/s"; cd x'), cp('CDPATH=$Q/x; cd y'), cp('read CDPATH; cd y'), cp('cd y')].join(' '));
 }
 
+// CHDIR WRAPPERS (2026-11-05): the wrapped command's words go on as the outer shell's tokens, behind a cd.
+{
+  const SO2 = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true };
+  const recs = (c, o) => sc.extractCommands(c, o).commands;
+  const words = (c, o) => recs(c, o).map((x) => x.words.join(' '));
+  const inBoth = (c, want) => words(c).includes(want) && words(c, SO2).includes(want);
+  ok('CW1 FIX an unquoted reference behind env -C is filled', inBoth('F=--hard; env -C /tmp git reset $F', 'git reset --hard'), JSON.stringify(words('F=--hard; env -C /tmp git reset $F')));
+  ok('CW2 FIX … double-quoted, one word', recs('F="a b"; env -C /tmp git reset "$F"').some((x) => x.words.length === 3 && x.words[2] === 'a b'), JSON.stringify(words('F="a b"; env -C /tmp git reset "$F"')));
+  ok('CW3 FIX … word-split when bare', inBoth('F="a b"; sudo -D /tmp git reset $F', 'git reset a b') && recs('F="a b"; sudo -D /tmp git reset $F').some((x) => x.words.length === 4), JSON.stringify(words('F="a b"; sudo -D /tmp git reset $F')));
+  ok('CW4 FIX a $NAME head behind the wrapper is filled', words('G=git; env -C /tmp $G reset --hard', SO2).includes('git reset --hard'), JSON.stringify(words('G=git; env -C /tmp $G reset --hard', SO2)));
+  const sub = sc.extractCommands('env -C /tmp git reset $(echo --hard)', SO2);
+  ok('CW5 FIX a substitution word is listed unknown', sub.commands.some((x) => x.words[0] === 'git' && (x.unknown || []).includes(2)), JSON.stringify(sub.commands));
+  ok('CW6 PIN … its old opaque reading stays beside that', sub.opaque.length === 1 && sub.markers.has('opaque'), JSON.stringify(sub.opaque));
+  ok('CW7 PIN a file-read substitution stays the file residual', sc.extractCommands('env -C /tmp git reset $(cat f)').markers.has('file-residual') && !sc.extractCommands('env -C /tmp git reset $(cat f)').opaque.length);
+  const hf = sc.extractCommands('env -C /tmp/x $(cat vars) python3 run.py');
+  ok('CW7b PIN a file read in the command word stays the file residual in the library default (29 corpus calls)', hf.markers.has('file-residual') && !hf.opaque.length && hf.commands.some((x) => x.words.includes('python3')), JSON.stringify(hf));
+  const hj = sc.extractCommands('env -C /tmp/x $(cat vars) git reset --hard', SO2);
+  ok('CW7c PIN … and judgeHead lists that head unknown', hj.commands.some((x) => x.words.includes('--hard') && (x.unknown || []).includes(0)), JSON.stringify(hj.commands));
+  const quoted = recs(`env -C /tmp echo '$F'`).find((x) => x.words[0] === 'echo');
+  ok(`CW8 PIN a quoted word holding $ stays as written, known`, quoted.words[1] === '$F' && !quoted.unknown, JSON.stringify(quoted));
+  ok('CW9 FIX the directory word: -C $D, --chdir=$D, -C"$D", a cluster', ['env -C $D x', 'env --chdir=$D x', 'env -C"$D" x', 'env -iC$D x', 'sudo --chdir=$D x', 'systemd-run --working-directory=$D x'].every((c) => inBoth(`D=/P; ${c}`, 'cd /P')));
+  ok('CW10 PIN a quoted directory word stays as written, known', recs(`env --chdir='$D' x`).some((x) => x.words.join(' ') === 'cd $D' && !x.unknown) && recs(`env -C '$D' x`).some((x) => x.words.join(' ') === 'cd $D' && !x.unknown));
+  ok('CW11 FIX the stdin-shell directory word', words(`D=/dev; echo 'tee sda' | sudo -D $D -s`, SO2).includes('cd /dev') && words(`D=/dev; sudo -D $D -s <<< 'tee sda'`).includes('cd /dev'), JSON.stringify(words(`D=/dev; echo 'tee sda' | sudo -D $D -s`, SO2)));
+  const sc1 = recs('env -C /tmp git status; pwd').filter((x) => !x.split);
+  ok('CW13 PIN the cd and the command share a child scope; the shell after it is untouched', sc1[0].scope !== '0' && sc1[0].scope === sc1[1].scope && sc1[2].scope === '0', JSON.stringify(sc1));
+  const red = sc.extractCommands('env -C /dev tee a > sda');
+  ok('CW14 PIN a redirection stays the outer shell\'s: on no record behind the cd', red.commands.every((x) => !x.out) && red.redirects.length === 1 && red.redirects[0].target === 'sda', JSON.stringify(red));
+  ok('CW15 PIN the wrapper tag stays in via', recs('env -C /tmp git status').every((x) => x.via.join() === 'env --chdir') && recs('sudo -D /tmp git status')[0].via.join() === 'sudo --chdir');
+  ok('CW15b PIN a body-level pasted reading stays beside the tokens (C3 lost it)', words(`F=--hard; S='git reset $F'; sudo -D /tmp eval '$S'`, SO2).includes('git reset --hard'), JSON.stringify(words(`F=--hard; S='git reset $F'; sudo -D /tmp eval '$S'`, SO2)));
+  ok('CW15c PIN a literal stdin-shell directory stays a line of its script', recs(`echo 'tee sda' | sudo -D /dev -s`).some((x) => x.words.join(' ') === 'cd /dev' && x.via.join('>').includes('| sh')), JSON.stringify(recs(`echo 'tee sda' | sudo -D /dev -s`)));
+  const rd = recs('F=--hard; env -C /tmp git reset $F');
+  ok('CW17 PIN the body stays, the word reading beside it, tagged split in a scope of its own', rd.some((x) => x.words.join(' ') === 'git reset $F' && !x.split) && rd.some((x) => x.words.join(' ') === 'git reset --hard' && x.split) && new Set(rd.filter((x) => x.words[0] === 'git').map((x) => x.scope)).size === 2, JSON.stringify(rd));
+  ok('CW18 PIN no reading when no word expands', recs('env -C /tmp git reset --hard').filter((x) => x.words[0] === 'git').length === 1, JSON.stringify(recs('env -C /tmp git reset --hard')));
+  ok('CW19 PIN a reading\'s assignment is put back', words('env -C /tmp bash -c "Z=$X"; bash -c \'echo $Z\'').filter((x) => x.startsWith('echo')).length === 1, JSON.stringify(words('env -C /tmp bash -c "Z=$X"; bash -c \'echo $Z\'')));
+  ok('CW20 FIX a split directory re-reads the wrapper line', inBoth(`D='/tmp git'; env -C $D reset --hard`, 'git reset --hard') && inBoth(`D='/tmp git'; env --chdir=$D reset --hard`, 'cd /tmp'), JSON.stringify(words(`D='/tmp git'; env -C $D reset --hard`)));
+  ok('CW21 PIN a split directory: a later field is the command', !words(`D='/dev /tmp'; env -C $D tee sda`).some((x) => x === 'cd /dev /tmp') && inBoth(`D='/dev /tmp'; env -C $D tee sda`, '/tmp tee sda'), JSON.stringify(words(`D='/dev /tmp'; env -C $D tee sda`)));
+  ok('CW22 PIN a double-quoted directory is one word', words(`D='/tmp git'; env -C "$D" reset --hard`).includes('cd /tmp git'), JSON.stringify(words(`D='/tmp git'; env -C "$D" reset --hard`)));
+  const many = sc.extractCommands(`F=x; ${`${'env -C /tmp '.repeat(8)}echo $F; `.repeat(94)}git status`);
+  ok('CW23 PIN a reading past its pool ends the extraction over budget, the main walk whole', many.budget === true && many.commands.some((x) => x.words.join(' ') === 'git status' && !x.split), JSON.stringify(many.opaque.slice(-1)));
+  ok('CW24 PIN no reading in a string naming core.hooksPath', !words('F=--hard; env -C /tmp git reset $F; git -c core.hooksPath=x status').includes('git reset --hard'));
+  const pb = sc.extractCommands(`S='x; rm -rf $ZZ/v'; bash -c "echo $S; ${'env -C /tmp echo \\$X; '.repeat(220)}"`);
+  ok('CW26 PIN a reading\'s records are not charged to the enclosing pasted reading', pb.commands.some((x) => x.words[0] === 'rm'), JSON.stringify(pb.opaque.slice(-1)));
+  const es = recs(`env -S 'env -C /tmp env -C "$(pwd)" rm -rf /x'`).filter((x) => x.words.join(' ') === 'cd /tmp' && !x.reading);
+  ok('CW27 PIN a reading\'s record makes no env -S record an alternative of it (the sweep found rec 1 moved)', es.length > 0 && es.some((x) => !x.alt), JSON.stringify(es));
+  const ur = recs('env -C /tmp git push origin "$B"').filter((x) => x.reading && x.words[0] === 'git');
+  ok('CW28 PIN a top-level reading carries no unresolvedAt, its word still unknown', ur.length === 1 && ur[0].unresolvedAt === undefined && (ur[0].unknown || []).length === 1, JSON.stringify(ur));
+  const ub = recs(`bash -c 'env -C /tmp git push origin "$B"'`).filter((x) => x.reading && x.words[0] === 'git');
+  ok('CW28b PIN … inside a body it stays', ub.length === 1 && ub[0].unresolvedAt !== undefined, JSON.stringify(ub));
+  const deep = sc.extractCommands(`${'env -C /a '.repeat(12)}git status`);
+  ok('CW16 PIN nesting past the depth limit is opaque, as the body was', deep.opaque.some((x) => x.reason === 'nesting too deep'), JSON.stringify(deep.opaque));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

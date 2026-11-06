@@ -511,6 +511,11 @@ _expect deny  "DJ-S3 FIX source /dev/stdin runs its cd in this shell" "$_SX" "so
 _expect allow "DJ-S4 PIN a pasted cd into scratch keeps the rm in scratch" "$_SX" "X='a; cd $_SX'; cd $_SX; eval \"echo \$X\"; bash -c 'rm -rf src'"
 _expect deny  "DJ-S5 PIN a sourced cd bash may not run keeps R (the last stdin redirect wins; C1 allowed)" "$R" "source /dev/stdin <<<'cd $_SX' <<< ':'; bash -c 'rm -rf src'"
 _expect deny  "DJ-S6 PIN a sourced IFS never hides a later eval body's unset rm target (C2 allowed)" /tmp "S='rm -rf \$ZZ_PROBE_UNSET/c2-victim'; source /dev/stdin <<<'return; IFS=x'; eval \"\$S\""
+_expect allow "CW-S1 PIN a quoted word holding \$ behind env -C stays as written" "$_SX" "env -C $_SX echo '\$F'"
+_expect allow "CW-S2 PIN a quoted word holding \$ as an rm target stays a literal name" "$_SX" "env -C $_SX bash -c 'echo ok' '\$F'"
+_expect deny  "CW-S3 PIN the directory word behind env -C reaches the rm (the body's unknown directory denies at HEAD too)" "$_SX" "D=$R; env -C \$D bash -c 'rm -rf src'"
+_expect deny  "CW-S5 PIN a reading's records are not charged to the enclosing pasted reading's budget (C12 allowed)" /tmp "S='x; rm -rf \$ZZ_PROBE_UNSET/victim'; bash -c \"echo \$S; $(python3 -I -c "print('env -C /tmp echo \\\\\$X; ' * 220, end='')")\""
+_expect allow "CW-S4 PIN a directory word into scratch stays allowed" "$_SX" "D=$_SX; env -C \$D bash -c 'rm -rf src'"
 rm -rf "$_SX"
 
 

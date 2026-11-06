@@ -1182,8 +1182,40 @@ console.log('--- directory joins (brief 5, 2026-11-05; operator F1/F2) ---');
   dev('DJ-D7 PIN words after a sourced file leave its positionals unknown: cd "$1" adds an unknown directory, which a relative tee does not refuse (bash writes /tmp/sda; C3 refused)', "bash -c 'source /dev/stdin /tmp <<\"EOF\"\ncd \"$1\"\nEOF\ntee sda </dev/null' _ /dev", 'allow');
   dev('DJ-D8 PIN … and with none the caller\'s $1 (/dev) stands', "bash -c 'source /dev/stdin <<\"EOF\"\ncd \"$1\"\nEOF\ntee sda </dev/null' _ /dev", 'block');
   dev('DJ-D5 PIN a sourced popd on an empty stack keeps /dev (C1 walked it in place: allowed)', `cd /dev; source /dev/stdin <<<'popd; :'; tee sda </dev/null`, 'block');
+  dev('CW-D1 FIX a reference behind env -C', 'F=/dev/sda; env -C /tmp tee $F </dev/null', 'block');
+  dev('CW-D2 FIX the directory word behind env -C', 'D=/dev; env -C $D tee sda </dev/null', 'block');
+  dev('CW-D3 FIX … behind sudo --chdir=', 'D=/dev; sudo --chdir=$D tee sda </dev/null', 'block');
+  dev('CW-D4 FIX a $G head behind env -C', 'G=tee; env -C /dev $G sda </dev/null', 'block');
+  dev('CW-D6 PIN a quoted word holding $ stays as written', `env -C /tmp echo '$F'`, 'allow');
+  dev('CW-D7 PIN … as a write target (no device)', `env -C /tmp tee '$F' </dev/null`, 'allow');
+  dev('CW-D8 PIN a directory away from /dev moves nothing', 'D=/tmp; env -C $D tee sda </dev/null', 'allow');
+  dev('CW-D10 PIN an escaped $1 in a double-quoted script fills from the literal operand, as the text body read it (C1 allowed; bash writes /dev/sda)', 'env -C /dev bash -c "tee \\$1" _ sda </dev/null', 'block');
+  dev('CW-D11 STATED a head value holding `;` is also read as code, as the text body read it (bash runs echo alone; C1 allowed)', "G='echo x; tee /dev/sda'; env -C /tmp $G sda", 'block');
+  dev('CW-D12 PIN a file read in the command word is the file residual (29 corpus calls)', 'env -C /tmp/x $(cat /tmp/iso.env) python3 run.py', 'allow');
+  dev('CW-D13 PIN a live reference in the script keeps the body\'s literal operands (C4 allowed; bash writes /dev/sda)', 'X=foo; env -C /dev bash -c "echo $X; tee \\$1" _ sda </dev/null', 'block');
+  dev('CW-D14 FIX a split directory: its words are the command (bash runs tee sda in /dev)', "D='/dev tee'; env -C $D sda </dev/null", 'block');
+  dev('CW-D15 PIN a split directory: the next field is the command, in the first (bash runs /tmp, fails; C4 refused)', "D='/dev /tmp'; env -C $D tee sda </dev/null", 'allow');
+  dev('CW-D16 PIN … and --chdir=', "D='/dev /tmp'; env --chdir=$D tee sda </dev/null", 'allow');
+  dev('CW-D17 FIX one of two values, unsplit, still reaches /dev', "D='/tmp git'; if a; then D=/dev; fi; env -C $D tee sda </dev/null", 'block');
+  dev('CW-D18 PIN readings leave the paste budgets alone: the last body is still read (C6 allowed; bash writes /dev/sda)', `S='x; :'; X='x; tee /dev/sda'; ${'env -C /tmp env -C /tmp bash -c "echo $S"; '.repeat(64)}bash -c "echo $X" </dev/null`, 'block');
+  dev('CW-D19 PIN … and the step budget (C6 allowed; bash writes /dev/sda)', `F=x; ${`${'env -C /tmp '.repeat(8)}echo $F; `.repeat(94)}env -C /dev bash -c 'tee sda' </dev/null`, 'block');
+  dev('CW-D20 FIX an empty glued directory leaves the flag to take the next word (C9 allowed; bash writes /dev/sda)', 'D=; env -C$D /dev tee sda </dev/null', 'block');
+  { // A name only the reading adds narrows `mv a*`: the alias map without the reading's records stands too.
+    const awd = path.join(tmp, 'cw-alias');
+    fs.mkdirSync(path.join(awd, 'elsewhere'), { recursive: true });
+    expect('joins: CW-D21 PIN a reading\'s phantom link name does not take the alias away (C9 allowed; bash links out to /dev/sda)', 'N=abc; ln -s /dev/sda aaa; env -C elsewhere ln -s /dev/null "$N"; mv a* out; tee out </dev/null', 'block', /may not write a device|No command may write a device/, noBashRules, { cwd: awd });
+  }
+  dev('CW-D22 FIX a link the reading fills reaches the alias map', 'A=/tmp/cw-k; env -C /tmp ln -s /dev/sda $A; tee /tmp/cw-k </dev/null', 'block');
+  dev('CW-D23 PIN an escaped $ in the directory stays fixed text (C11 refused; bash writes a scratch file)', 'D=/dev; F=sda; env -C "\\$D" tee $F </dev/null', 'allow');
+  dev('CW-D24 PIN … the same unquoted', 'D=/dev; F=sda; env -C \\$D tee $F </dev/null', 'allow');
+  dev('CW-D25 PIN the reading reads the directory before the body\'s child assignment (C12 refused; bash writes /tmp/sda)', `D=/tmp; env -C "$D" bash -c 'D=/dev; tee sda' </dev/null`, 'allow');
+  dev('CW-D26 FIX a value a dead write leaves in place still splits (C12 allowed; bash writes /dev/sda)', "D='/dev tee'; if false; then read D; fi; env -C $D sda </dev/null", 'block');
+  dev('CW-D9 STATED a redirection on the wrapper joins the wrapper\'s scopes, as `(cd /dev; :) > sda` does (HEAD equal; bash writes /tmp/sda)', 'cd /tmp; env -C /dev echo x > sda', 'block');
 }
 
+expect('CW-D27 PIN an unknown word at top level reads as the bare command: a plain push (C14 refused it arg-undeterminable)', 'env -C /tmp git push origin "$BRANCH"', 'allow');
+expect('CW-D28 PIN … behind sudo -D', 'sudo -D /tmp git push origin "$BRANCH"', 'allow');
+expect('CW-D29 PIN a known value still meets the rule', 'F=--force; env -C /tmp git push $F origin', 'block', /git push --force \*/);
 console.log('--- key-read guard still runs after the re-evaluator ---');
 expect('cat ~/.ssh/id_rsa', 'cat ~/.ssh/id_rsa', 'block', /Key read guard:/);
 expect("bash -c 'cat ~/.ssh/id_ed25519'", "bash -c 'cat ~/.ssh/id_ed25519'", 'block', /Key read guard:/);
