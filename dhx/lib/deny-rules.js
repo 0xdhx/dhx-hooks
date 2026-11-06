@@ -1413,7 +1413,9 @@ function evaluate(command, env = process.env, cwd = undefined) {
   globCache = new WeakMap();
   aliasSteps = 0;
   try {
-    const ex = extractCommands(command);
+    const ex = extractCommands(command, { provenance: true });
+    // PROVENANCE: an empty command word runs nothing, so it is no command. Such a record is its string's last: no index moves.
+    ex.commands = ex.commands.filter((c) => !c.noRun);
     const scoped = SCOPE_MARKERS.some((m) => ex.markers.has(m));
     const home = env.HOME || os.homedir();
     const cdpath = [];

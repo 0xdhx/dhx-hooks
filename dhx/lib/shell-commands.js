@@ -38,6 +38,13 @@
 //             EMITTED words), read from the tokenizer's K6 `subPos` splice position, so a suffix
 //             (`"$(…)"/sub`) is told from a prefix (`/x"$(…)"`). Grammar and the `-c` exclusion:
 //             revParseDescriptor below. The git guard runs that rev-parse (operator ruling R1(i)).
+//   provenance  (the deny check and `--scoped`, off for every other consumer, whose records do not change) what the
+//             tokenizer's K12 `frags` say about a word's quoting, each fact agreed by a second reading of the word's
+//             source (WORD WITNESS, at wordWitness), narrows three readings: an escaped `\$S` beside a live `$X` in one
+//             body operand, in the exact shapes `bodyProv` names (no code reading of that head, no paste of that reference), a quoted empty
+//             fragment on a body's head (`emptyForm`: bash keeps an empty command word), a quoted brace word bash leaves
+//             as written (`braceAsWritten`), each only in the exact shapes those name, because three review rounds found every
+//             general form of them wrong. Rulings: the 2026-11-05 provenance section of docs/decisions.md.
 //   fillTopLevel  top-level commands are filled exactly as body commands are (ARGUMENT slots
 //             below: argForms / expandWord, alternative forms as `alt`), so `F=--force; git push
 //             origin main $F` reads `--force` (operator ruling R2). argForms never fills the
@@ -238,7 +245,7 @@
 // Residuals (stated): `read HOME` then a bare `cd` (the guard expands HOME itself); a wrapped or
 // element assignment is never read as a literal (`time export G=--soft; git reset $G` is refused);
 // a written reference after fixed text in a quoted word (`"${G}prefix$F"`) and a literal `'$F'`
-// beside a live `$G` (brief 2026-10-12-extractor-per-reference-expansion-provenance); a heredoc
+// beside a live `$G` (brief 2026-11-05-extractor-false-refusals-quoting-positions-could-clear); a heredoc
 // body's raw reading writes the table as HEAD's did (`IFS=x` there leaves a later `$F` unknown, brief
 // 2026-10-13-extractor-literal-ifs-makes-arguments-unknown-git-guard-allows). Over-refusals (stated):
 // an escaped `\$F` in a walked body is read as a reference, and a heredoc bash discards (all but a
@@ -250,8 +257,9 @@
 // '$S'`, `eval '$S'`, top level): `G="git; echo"` runs a command named `git;`. A value the OUTER
 // shell spliced in before the inner shell parsed the body (`eval "$S"`, `bash -c "$S"`, an
 // unquoted heredoc) is parsed as code: `S='git status; git reset --hard'; eval "$S"` resets. The
-// extractor knows only whether the body's operand WORD held an expanding `$` (`unexpanded`), so:
-// a provably unexpanded body takes the word-split reading (headTokens) alone; elsewhere a value
+// extractor reads whether the body's operand WORD held an expanding `$` (`unexpanded`), and under
+// `provenance` which `$` in one operand (`bodyProv`), so: a provably unexpanded body, or a head at a `$` the outer
+// shell leaves alone, takes the word-split reading (headTokens) alone; elsewhere a value
 // that is not plain words (plainValue) also takes the code reading (spliceHead: the value parsed,
 // the words after the head kept as tokenized on its last command). The other words are never
 // re-joined and re-parsed, so a quoted `-m "x; y"` stays one word. A first word written as an
@@ -335,8 +343,8 @@
 // operator, `${!N}` naming a positional or an expanding value), the body is unreadable: an opaque `too
 // many readings` entry, and a `0\0<scope>!\0` record at the head of `--scoped`, which the git guard refuses.
 // Once a budget is spent a later body overflows only if a known value would have triggered
-// (pasteTriggers). Residuals (stated): a live and an escaped reference in one body paste both (F3, until
-// per-reference provenance); an unknown value (environment, runtime write such as `printf -v`) stays as
+// (pasteTriggers). A reference the outer shell leaves alone in one operand word is not pasted (`provenance`, `bodyProv`; closed brief 2's
+// F3). Residuals (stated): beside a live one in a body with no witness (a heredoc, two operands) an escaped one is still pasted; an unknown value (environment, runtime write such as `printf -v`) stays as
 // written (F4); a value not exported is still pasted into a child shell's heredoc; an overflow whose raw text holds
 // neither `git` nor a gated subcommand never reaches the git guard (the deny check refuses it);
 // `"${arr[@]}"` of a written array refuses; a `;`-bearing value pasted into a `for` word list is listed
@@ -411,6 +419,13 @@ function tokenize(text, options) {
     if (meter.chars - meter.base > BUDGET_REREAD && overBudget()) return { tokens: [] };
   }
   return shellTokenize.tokenize(text, options);
+}
+
+// Work bounded by its caller and owed to no reading, so a string at the ceiling does not spend the ceiling on it.
+function offMeter(fn) {
+  const held = meter;
+  meter = null;
+  try { return fn(); } finally { meter = held; }
 }
 
 const MAX_DEPTH = 8;
@@ -1241,6 +1256,12 @@ class Extractor {
     this.seq = 0;
     this.pasteFrames = new Map();
     this.assignDefaults = new Map();
+    this.provNext = null;
+    this.walkProv = null;
+    this.exactCmd = false;
+    this.soleCmd = false;
+    this.flatLast = -1;
+    this.oddRaw = false;
     this.pasteOff = false;
     this.pasteBudget = PASTE_BUDGET;
     this.pasteBytes = PASTE_TOTAL;
@@ -1779,7 +1800,7 @@ class Extractor {
   // indirect `${!N}` reads a name known only at run time: written when any write was recorded;
   // `${F:+w}` yields w and `${F@Q}` quoted text, never F's value. A
   // written IFS reaches only an unquoted expansion. A word with no live expansion (`\$F`) reads
-  // nothing. Residual (brief 2026-10-12-extractor-per-reference-expansion-provenance): a mixed-quote
+  // nothing. Residual (brief 2026-11-05-extractor-false-refusals-quoting-positions-could-clear): a mixed-quote
   // word's literal `'$F'` beside a live `$G` is still read as a reference to F.
   // `taint` (an assignment's or loop list's value): every live reference counts, the exemptions
   // below included — `G=${F@Q}` keeps one value that a later unquoted `$G` splits.
@@ -2373,7 +2394,7 @@ class Extractor {
     if (vals.length > MAX_VARIANTS || this.vars.has('IFS') || vals.some((v) => v.subs.length)) return decline();
     // Possibly spliced in as text by the outer shell (`eval "$S"`) and not plain words: every
     // reading of every value, as alternatives (readings, alternatives).
-    if (!this.inner && vals.some((v) => !plainValue(v.text + m[3]))) {
+    if (!this.inner && !this.inertHead(x) && vals.some((v) => !plainValue(v.text + m[3]))) {
       if (this.resolving.includes(name)) return false;
       this.resolving.push(name);
       // The guard never parsed a value's inside before (its fill was token-only): assignments the
@@ -2387,7 +2408,8 @@ class Extractor {
       // A reading changed directory: the token fill below (or its decline) is the in-place reading
       // the guard saw before this change.
     }
-    const forms = vals.map((v) => headTokens(x, v.text + m[3]));
+    const empty = this.emptyForm(x, name, vals, prefix, inBody);
+    const forms = vals.map((v) => headTokens(x, v.text + m[3], undefined, empty));
     // A value's words name a command bash runs: empty (the next word is the command), or a first word
     // that is no assignment or reserved word (bash recognises neither after expansion) and nothing
     // still expanding — a `$` in a value assigned with none expanding (`G='git -c u=$x'`, `lit`) is
@@ -2434,7 +2456,7 @@ class Extractor {
         const rest = w.slice(1);
         const alts = [];
         for (const v of vals) {
-          const f = headTokens(x, v.text + m[3], v.lit);
+          const f = headTokens(x, v.text + m[3], v.lit, empty);
           if (!named(f)) continue;
           let words = f.concat(rest);
           if (!words.length) continue;
@@ -2516,7 +2538,8 @@ class Extractor {
     // Behind a wrapper that runs no builtin (`env $R F`) a value's head runs no write here. A value
     // parsed as code there still counts its writes (stated, fail closed).
     const ext = !this.runsBuiltin(prefix);
-    const alts = values.filter((v) => !v.subs.length).flatMap((v) => this.readings(x, v.text + m[3], v.lit))
+    const empty = this.emptyForm(x, name, values, prefix, inBody);
+    const alts = values.filter((v) => !v.subs.length).flatMap((v) => this.readings(x, v.text + m[3], v.lit, empty))
       .map((a) => (ext && a.head && a.head.length ? { head: [{ ...a.head[0], noWrite: true }].concat(a.head.slice(1)) } : a));
     const sub = via.concat(`$${name}`);
     this.resolving.push(name);
@@ -2547,18 +2570,93 @@ class Extractor {
   // command splits an expansion. When the value is not plain words and the body may have reached
   // its shell already expanded (`eval "$S"`, `bash -c "$S"`: this.inner false), also parsed as
   // code, as that shell parses spliced text. Which reading bash takes is decided per reference;
-  // the extractor knows only the operand word, so where it cannot tell it keeps both. A first
+  // a head `bodyProv` places takes the split alone, and where the extractor cannot tell it keeps both (a live head
+  // keeps both too: ruling F3, 2026-11-05, only an inert head loses the code reading). A first
   // word written as an assignment or a reserved word is a command name after expansion
   // (`generated`); the written reading (stripped) stays beside it.
-  readings(x, text, lit) {
+  readings(x, text, lit, empty) {
     const r = [];
-    const toks = headTokens(x, text, lit);
+    const toks = headTokens(x, text, lit, empty);
     if (toks.length && (ASSIGNMENT_RE.test(toks[0].text) || LEADING_KEYWORDS.has(toks[0].text) || CLAUSE_KEYWORDS.has(toks[0].text))) {
       r.push({ head: headTokens(x, text, lit).map((t, i) => (i === 0 ? { ...t, generated: true } : t)) });
     }
     r.push({ head: toks });
-    if (!this.inner && !plainValue(text)) r.push({ code: text });
+    if (!this.inner && !this.inertHead(x) && !plainValue(text)) r.push({ code: text });
     return r;
+  }
+
+  // PROVENANCE: what a body may read from its one operand word: { text, inert, empty }, or null. The variable table is
+  // flow-blind and values reach code in ways no table sees, so "known" cannot be argued in general: `exactCmd` holds only for
+  // a bare `eval` or `bash` written whole, last in a string of plain assignments, nothing else in it (no loop or function that
+  // changes a value after the use, no pipe that turns echoed data into code, no not-found handler, no backquotes, which
+  // strip the `\` of `\$S`, no redirection, wrapper or second operand), and the word must be one of two exact shapes:
+  //   HEAD_SHAPE  `eval` of `"\$S $X…"`, `$S` held back and its value `:; …`, every other reference live. `bash -c` is not read
+  //               this way: a value never exported is empty there (`S=';'; bash -c "\$S git reset --hard"` runs the reset).
+  //   ECHO_SHAPE  `eval` or `bash -c` of one double-quoted string of nothing but `echo` commands, any of their references
+  //               held back: data goes nowhere.
+  // Every value of every name in the word is a literal of its own (no `$`, backquote, backslash or substitution), a live one
+  // plain words as well: a live `eval` re-reads the rest, so the pasted reading always runs (pasteReading).
+  bodyProv(ops, shellWord) {
+    if (!this.opts.provenance || !this.exactCmd || ops.length !== 1) return null;
+    const x = ops[0];
+    if ((x.subs || []).length) return null;
+    const empty = shellWord && this.soleCmd && witnessed(x) ? emptyBody(x) : null;
+    if (empty) return { text: x.text, inert: null, empty };
+    if (!(x.expBare || x.expDouble)) return null;
+    const w = witnessed(x);
+    // One double-quoted string, whole: the dequoted text says where a name ends only there (`"$X"Y` reads as `$XY`).
+    if (!w || !ONE_DQ_RE.test(x.frags.raw)) return null;
+    const head = !shellWord && HEAD_SHAPE_RE.test(w.text);
+    if (!head && !ECHO_SHAPE_RE.test(w.text)) return null;
+    const inert = new Set();
+    for (let i = 0; i < w.text.length; i++) if (w.text[i] === '$' && (w.kinds[i] === 1 || w.kinds[i] === 3)) inert.add(i);
+    if (!inert.size || (head && !(inert.size === 1 && inert.has(0)))) return null;
+    const refs = scanRefs(w.text, false);
+    // A `$` no reference scan reads (`$#`, `$!`, `$-`) has no value here.
+    if (refs.length !== (w.text.match(/\$/g) || []).length) return null;
+    const heldNames = new Set();
+    const liveRefs = new Map();
+    for (const r of refs) {
+      if (r.op !== undefined) return null;
+      if (inert.has(r.start)) heldNames.add(r.name); else liveRefs.set(r.name, (liveRefs.get(r.name) || 0) + 1);
+    }
+    // This reading must add no refusal, and base never pastes here: one value a name and a pasted text under BODY_VALUE_CAP
+    // keep the paste, its records and the plainValue below far from every budget, so that plainValue stays off the meter.
+    let pastedChars = w.text.length;
+    let codeHeld = false;
+    for (const name of new Set([...heldNames, ...liveRefs.keys()])) {
+      const vals = this.vars.get(name);
+      if (!vals || vals.length !== 1 || this.poisoned(name) || this.assignDefaults.has(name)) return null;
+      if (vals.some((v) => v.subs.length || /[$`\\]/.test(v.text))) return null;
+      pastedChars += vals[0].text.length * Math.max(1, liveRefs.get(name) || 0);
+      if (pastedChars > BODY_VALUE_CAP) return null;
+      const plain = offMeter(() => vals.every((v) => plainValue(v.text)));
+      // A live value is pasted into text the shell reads again: no glob (a file's name would rewrite the body).
+      if (liveRefs.has(name) && !vals.every((v) => LIVE_VALUE_RE.test(v.text))) return null;
+      if (heldNames.has(name) && !plain) codeHeld = true;
+      // HEAD_SHAPE: the first field is a command no one has (`:;`). Any other first field is real: word-split, `git clean -fde;`
+      // still runs git, and `-fde;` is flags to it.
+      if (head && heldNames.has(name) && vals.some((v) => !v.text.startsWith(':; '))) return null;
+    }
+    // Held-back references whose values are all plain words change nothing HEAD does: no code reading, no paste trigger.
+    return codeHeld ? { text: x.text, inert, empty: null } : null;
+  }
+
+  // The head opening such a body, in a walk of exactly that text: the inner shell expands it, so it word-splits and is
+  // never parsed as code. Anything else (a later head, a word built later, a nested body) keeps both readings.
+  inertHead(x) {
+    const p = this.walkProv;
+    return !!p && !!p.inert && x.start === 0 && p.inert.has(0) && p.text.slice(0, x.end) === x.text;
+  }
+
+  // PROVENANCE: the head an exact `bash -c` body opens with, 'lead' or 'tail', or null. The variable table is flow-blind, so
+  // it cannot say what G holds at this head (`G=env bash -c 'false && G=; $G"" git reset --hard'`, `f() { $G"" x; }; G=env; f`):
+  // only the one assignment right before it can. So the whole call is exactly `bash -c '<NAME>=<value>; <head>…'` (bodyProv).
+  emptyForm(x, name, vals, prefix, inBody) {
+    const e = this.walkProv && this.walkProv.empty;
+    if (!e || !inBody || prefix.length || name !== e.name || x.start !== e.at || x.end !== e.end) return null;
+    if (vals.length !== 1 || vals[0].subs.length || vals[0].text !== e.value || !witnessed(x)) return null;
+    return e.form;
   }
 
   // Run the readings of a `$NAME` head (one or several: alternatives, of which one runs). Each is
@@ -2721,7 +2819,8 @@ class Extractor {
   // The texts the outer shell makes of `text` (heredoc: escaped references skipped, the text around the
   // values unescaped). `onRef(ref, value)` sees every occurrence's chosen value (pasteReading's trigger).
   pasteExpand(text, px, heredoc, onRef) {
-    const refs = scanRefs(text, heredoc);
+    // A reference the outer shell leaves alone is the inner shell's (PROVENANCE, bodyProv): nothing is pasted for it.
+    const refs = px.inert ? scanRefs(text, heredoc).filter((r) => !px.inert.has(r.start)) : scanRefs(text, heredoc);
     const plain = (t) => (heredoc ? t.replace(/\\([$`\\\n])/g, (_, c) => (c === '\n' ? '' : c)) : t);
     if (!refs.length) return [plain(text)];
     const order = [];
@@ -2900,13 +2999,13 @@ class Extractor {
   // value made a later baseline command unreadable in the library default; brief 1's F4 counts a child
   // shell's writes too). `env -S` only splits its text into words (envSplit); a heredoc skips a reference
   // its raw text escapes, its line continuations joined first (mode 'heredoc').
-  pasteReading(text, via, depth, frame, mode, rest) {
+  pasteReading(text, via, depth, frame, mode, rest, inert) {
     // pasteOwnWrites' control walk pastes nothing (its readings would be refunded, so uncapped; pass 7).
     if (this.pasteCtl) return;
     if (mode === 'heredoc') text = joinContinuations(text);
     // The per-extraction budgets spent: overflow only for a body that would have triggered (pass 3).
     if (this.pasteBudget <= 0 || this.pasteBytes <= 0 || this.pasteWork <= 0 || this.pasteRecords < 0 || this.pasteGuard < 0) { if (this.pasteTriggers(text, frame, mode)) this.pasteOverflow(text, via); return; }
-    const px = { frame, work: 0, limit: this.pasteWork, vals: new Set() };
+    const px = { frame, work: 0, limit: this.pasteWork, vals: new Set(), inert };
     let kinds = null;
     const unesc = (t) => t.replace(/\\([$`\\\n])/g, (_, c) => (c === '\n' ? '' : c));
     const getKinds = () => kinds || (kinds = mode === 'heredoc' ? refKinds(unesc(text), text) : refKinds(text));
@@ -2932,7 +3031,8 @@ class Extractor {
       return;
     }
     this.pasteWork -= px.work;
-    if (!trigger) return;
+    // With a reference held back (PROVENANCE) the live values always run: a plain `eval` among them re-reads the rest.
+    if (!trigger && !inert) return;
     const bytes = texts.reduce((n, t) => n + t.length, 0);
     if (texts.length > this.pasteBudget || bytes > this.pasteBytes) { this.pasteOverflow(text, via); return; }
     this.pasteBudget -= texts.length;
@@ -3224,7 +3324,7 @@ class Extractor {
   // shell splices into the body before the inner shell parses it.
   // `child`: the body runs in another shell (bash -c, env -S, …), not this one (eval, trap).
   // `inner`: the body's text reached its shell unexpanded (see this.inner); omitted = expanded.
-  body(text, subs, via, depth, child, inner) {
+  body(text, subs, via, depth, child, inner, prov) {
     this.markers.add('body');
     const pf = this.pasteFrame;
     const off = this.pasteOff;
@@ -3244,7 +3344,7 @@ class Extractor {
     // around it, so it is pasted too (pass 3, F1.1); any other substitution makes the body opaque.
     if (!inner && !off && (!(subs && subs.length) || this.fileReadOnly(subs))) {
       const frame = pf !== undefined ? pf : this.frameHere();
-      pasteJoin = this.pasteReading(text, via, depth, frame, envS ? 'envS' : 'shell', rest);
+      pasteJoin = this.pasteReading(text, via, depth, frame, envS ? 'envS' : 'shell', rest, prov ? prov.inert : null);
     }
     // env -S as GNU env reads it (pass 4): split by its grammar, the words after the string appended, and
     // the whole argv run as env's own (`-u NAME`, `NAME=V`, a nested -S) — beside the shell reading below.
@@ -3282,6 +3382,7 @@ class Extractor {
         if (!child) this.poisonAll = true;
         return;
       }
+      this.provNext = prov || null;
       this.walk(text, via, depth + 1, true, scope);
       // DIRECTORY JOINS: a pasted reading that changed directory, in this shell (eval, trap).
       if (!child) this.emitJoin(pasteJoin);
@@ -3329,6 +3430,9 @@ class Extractor {
 
   walk(str, via, depth, inBody, scope) {
     if (meter !== null && !meter.out && ++meter.walks > BUDGET_WALKS) overBudget();
+    // The body whose word's positions these are (inertHead): this walk of exactly that text, no walk nested in it.
+    const prov = this.provNext && this.provNext.text === str ? this.provNext : null;
+    this.provNext = null;
     if (spent()) return;
     if (depth > MAX_DEPTH) {
       this.markers.add('opaque');
@@ -3346,14 +3450,30 @@ class Extractor {
       this.hintOffAll = HINT_OFF_RE.test(str);
     }
     const saved = this.scope;
+    const savedProv = this.walkProv;
     if (scope !== undefined) this.scope = scope;
-    try { this.walkSegments(str, via, depth, inBody); } finally { this.scope = saved; }
+    this.walkProv = prov;
+    try { this.walkSegments(str, via, depth, inBody); } finally { this.scope = saved; this.walkProv = savedProv; }
   }
 
   walkSegments(str, via, depth, inBody) {
     // Spans only for the string the caller passed in: every body below it is re-tokenized from
     // decoded text, whose indexes are not positions in that string.
-    const { tokens } = tokenize(str, { spans: Boolean(this.opts.writeInfo) && depth === 0 });
+    const { tokens } = tokenize(str, { spans: (Boolean(this.opts.writeInfo) && depth === 0) || !!this.walkProv });
+    if (depth === 0) {
+      const words = tokens.filter((t) => t.kind === 'word');
+      const last = words.length ? words[words.length - 1].seg : -1;
+      // Plain assignments, then one command, joined by `;` or a newline: nothing else in the string (bodyProv).
+      // A carriage return is a blank to the tokenizer and a character to bash, a `<<x` with no body leaves no token, and `$"…"`
+      // is looked up in a message catalog: such a string's words are not bash's, so no class reads it.
+      this.oddRaw = /[\r<>]|\$"/.test(str);
+      const head = words.find((t) => t.seg === last);
+      // Every word of the command but its last, the operand bodyProv reads, is exactly what it says.
+      const bareHead = !this.oddRaw && !!head && (head.text === 'eval' || head.text === 'bash') && words.filter((t) => t.seg === last).slice(0, -1).every(literalWord);
+      this.flatLast = bareHead && tokens.every((t) => (t.kind === 'word' ? t.seg === last || plainAssignment(t) : t.kind === 'sep' && (t.text === ';' || t.text === '\n'))) ? last : -1;
+      this.soleCmd = words.length === 3 && words.every((t) => t.seg === last) && this.flatLast === last &&
+        tokens.every((t) => t.kind === 'word' || t.text === '\n');
+    }
     const bySeg = new Map();
     const heredocsBySeg = new Map();
     const sepAfter = new Map();
@@ -3553,7 +3673,7 @@ class Extractor {
   // (`{,} X=echo`) leaves bash running the next word as the command name, so an assignment-shaped word after
   // it assigns nothing: it is marked `braceArg` (recordAssignments records no value from it) and is still
   // judged stripped beside that (F4: a generated name, judged as written too).
-  braceWords(words, via) {
+  braceWords(words, via, asWritten = false) {
     // Read only when a word holds a bare brace: the scan of `via` per command cost E16 (6,144 pasted names) a second.
     let off;
     let i = 0;
@@ -3564,7 +3684,7 @@ class Extractor {
     let gone = false;
     for (let k = i; k < words.length; k++) {
       if (words[k].braceBare && off === undefined) off = braceShellOff(via);
-      let r = words[k].braceBare ? braceTokens(words[k], off) : null;
+      let r = words[k].braceBare ? braceTokens(words[k], off, asWritten) : null;
       if (r && k === i && r.length && !r[0].braceUnknown &&
           (ASSIGNMENT_RE.test(r[0].text) || LEADING_KEYWORDS.has(r[0].text) || CLAUSE_KEYWORDS.has(r[0].text) || r[0].text === '[[')) {
         const { braceBare, braceQuoted, braceEsc, ...rest } = words[k];
@@ -3591,7 +3711,11 @@ class Extractor {
         ctx = mergeCtx(ctx, pr.ctx);
       }
     }
-    words = this.braceWords(words, via);
+    // PROVENANCE: only the words of a top-level `git reset`. Any other path reads text a shell already expanded once
+    // (`echo git reset --{hard,hard\\\\} | bash`: the rebuilt script holds a word bash split in two).
+    const asWritten = !!this.opts.provenance && !this.oddRaw && depth === 0 && !inBody && !via.length && words.length >= 3 &&
+      words[0].text === 'git' && words[1].text === 'reset' && literalWord(words[0]) && literalWord(words[1]);
+    words = this.braceWords(words, via, asWritten);
     this.recordAssignments(words);
     const acc = {};
     const st = stripPrefixes(words, acc);
@@ -3610,6 +3734,8 @@ class Extractor {
     }
     if (st.lookup || !st.words.length) return;
     const w = st.words;
+    // Written whole, last in a flat string: no wrapper, prefix or keyword stripped, no enclosing body or substitution.
+    this.exactCmd = depth === 0 && !inBody && !via.length && words[0] === w[0] && words.length === w.length && w[0].seg === this.flatLast;
     const headText = w[0].text;
     // judgeHead: a `$NAME` head naming same-string literals is filled, at any depth (fillHead).
     let poisonAlt = false;
@@ -3656,6 +3782,7 @@ class Extractor {
       this.hintInBody = inBody;
       this.argForms(w).forEach((f, k) => {
         const entry = { words: f.words, via: f.changed ? via.concat('expanded') : via, scope: this.scope };
+        if (w[0] && w[0].noRun) entry.noRun = true;
         if (k > 0 || poisonAlt) entry.alt = true;
         if (f.unresolvedAt !== undefined) entry.unresolvedAt = f.unresolvedAt;
         if (f.subst.length) entry.subst = f.subst;
@@ -3673,7 +3800,7 @@ class Extractor {
     const ops = w.slice(1);
 
     if (head === 'eval') {
-      if (ops.length) this.body(ops.map((x) => x.text).join(' '), ops.flatMap((x) => x.subs || []), via.concat('eval'), depth, false, unexpanded(ops));
+      if (ops.length) this.body(ops.map((x) => x.text).join(' '), ops.flatMap((x) => x.subs || []), via.concat('eval'), depth, false, unexpanded(ops), w.length === 2 ? this.bodyProv(ops, false) : null);
       return;
     }
     if (SHELLS.has(head)) { this.shell(head, ops, ctx, via, depth, st.chdir, st.chdirRead); return; }
@@ -3692,7 +3819,7 @@ class Extractor {
   // an expansion as a literal: `F=--hard; env -C /tmp git reset $F` as a reset of a path named `$F`. So when the outer
   // shell changes a word, the wrapped command is read once more from the words themselves (their marks kept, the
   // rest read as quoted), beside the body, never for it: only the body knows the literal operands of `env -C /dev
-  // bash -c "echo $X; tee \$1" _ sda`, whose `\$1` no mark tells from `$1` (the per-reference-provenance brief), and its
+  // bash -c "echo $X; tee \$1" _ sda`, whose `\$1` this reading cannot tell from `$1`, and its
   // splits, pasted, opaque and file-residual readings stay whole. Rulings F1: both readings.
   // It runs as a child shell does, in a scope of its own behind a `cd` read from the directory word, before the body
   // (its `$D` is the outer shell's, before a child's `D=` enters the table), and it only adds records: its state is
@@ -3843,7 +3970,7 @@ class Extractor {
         if (!known && mutatesPositionals(script.text) && argv.every((x) => !(x.subs || []).length && !x.expBare && !x.expDouble && !x.braceUnknown)) this.pasteChildArgv = argv.map((x) => x.text);
         this.positionals.push(known ? ops.slice(m + 1).map((x) => x.text) : null);
         this.pasteFrame = caller;
-        try { this.body(script.text, script.subs, via.concat(`${head} -c`), depth, true, unexpanded([script])); } finally { this.positionals.pop(); }
+        try { this.body(script.text, script.subs, via.concat(`${head} -c`), depth, true, unexpanded([script]), head === 'bash' && ops.length === 2 && ops[0].text === '-c' ? this.bodyProv([script], true) : null); } finally { this.positionals.pop(); }
       }
       return;
     }
@@ -4414,10 +4541,12 @@ const BRACE_PH_RE = /[\ue000-\uf8ff]/;
 //     round 2, 2026-11-04). With neither, bash's raw pass has no group to expand: `--{h"ar"d..x}` stays as written;
 //   - a group nested past BRACE_DEPTH, more than BRACE_MAX words, a letter range through `[\]^_``;
 //   - brace expansion possibly off where the word runs; an empty word in a quoted word.
-function braceWordTexts(x, off = false) {
+function braceWordTexts(x, off = false, prove = false) {
   if (!x || !x.braceBare || x.literal) return null;
   const UNKNOWN = { unknown: true };
-  if (x.braceQuoted) return UNKNOWN;
+  // The sites below that read a word unknown only for its quoting: a witness may prove bash leaves it as written.
+  const quotedUnknown = () => (prove && braceAsWritten(x) ? null : UNKNOWN);
+  if (x.braceQuoted) return quotedUnknown();
   const text = x.text;
   if (text.includes('${') && /["'\\`]|\$\(/.test(text)) return UNKNOWN;
   let seqQ = false;
@@ -4427,7 +4556,7 @@ function braceWordTexts(x, off = false) {
       const a = text.indexOf(',', e + 2);
       const b = text.indexOf('..', e + 2);
       const sep = a === -1 ? b : b === -1 ? a : Math.min(a, b);
-      if (sep !== -1 && text.indexOf('}', sep + 1) !== -1) return UNKNOWN;
+      if (sep !== -1 && text.indexOf('}', sep + 1) !== -1) return quotedUnknown();
     }
     const o = text.indexOf('{');
     const d = o === -1 ? -1 : text.indexOf('..', o + 1);
@@ -4453,7 +4582,7 @@ function braceWordTexts(x, off = false) {
   // Quoting or an escape with a `..` between a `{` and a `}`: bash may count the `..` (or a sequence) otherwise
   // than this text says. Its raw pass can expand only a group with a comma or a valid sequence written whole, so
   // with neither in the text (a comma in a substitution's source included) the word stays as written.
-  if (seqQ) return t.includes(',') || cph || braceInnerSeq(t) ? UNKNOWN : null;
+  if (seqQ) return t.includes(',') || cph || braceInnerSeq(t) ? quotedUnknown() : null;
   // A group needs a `,` or a `..` to close: without one, nothing expands (and nothing is scanned).
   if (!t.includes(',') && !t.includes('..')) return null;
   let words;
@@ -4479,8 +4608,8 @@ function braceWordTexts(x, off = false) {
 // The tokens a brace word becomes (see braceWordTexts): each keeps the word's quoting, the substitutions
 // whose placeholders it holds (with their positions in its own text), its K5 flags only when it still
 // holds a `$`, and no brace flags, so it is never expanded twice.
-function braceTokens(x, off = false) {
-  const r = braceWordTexts(x, off);
+function braceTokens(x, off = false, prove = false) {
+  const r = braceWordTexts(x, off, prove);
   if (r === null) return null;
   const { braceBare, braceQuoted, braceEsc, ...rest } = x;
   if (!Array.isArray(r)) return [r.alt ? { ...rest, braceUnknown: true, braceAlt: r.alt } : { ...rest, braceUnknown: true }];
@@ -4503,6 +4632,157 @@ function braceTokens(x, off = false) {
       expBare: !!x.expBare && text.includes('$'), expDouble: !!x.expDouble && text.includes('$'),
     };
   });
+}
+
+// WORD WITNESS (K12, 2026-11-05, operator ruling F1): a fact from the tokenizer's `frags` moves a reading only
+// when a second reader of the word's raw source agrees with it, character for character. The 2026-10-09 ruling kept
+// fragments out of the tokenizer because a misread class would fail open for every consumer; this reader shares no
+// code with the tokenizer (no tokenize, no findBraceClose / findParenClose), so one lexing mistake moves nothing.
+// wordWitness(raw): the dequoted text of a word and each character's quoting, or null for anything outside its small
+// grammar (`$(`, a backquote, `$'`, `$"`, `$$`, a `${…}` other than `${NAME}`, a line continuation, an unclosed
+// quote, a bare metacharacter): unsupported keeps the old reading. Kinds: 0 bare, 1 single-quoted or escaped inside
+// double quotes, 2 double-quoted, 3 a bare backslash escape. `empties`: where an empty pair sits. No state read or written.
+/*
+presteer-evidence: reports/2026-11-05-presteer-extractor-per-reference-expansion-provenance-evidence/presteer-release-1.json
+*/
+const WITNESS_REF_RE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}/;
+function wordWitness(raw) {
+  let text = '';
+  const kinds = [];
+  const empties = [];
+  const add = (t, k) => { text += t; for (let n = 0; n < t.length; n++) kinds.push(k); };
+  // A `$` at i, bare or double-quoted: its span's length, 0 when the grammar stops here.
+  const dollar = (i) => {
+    const n = raw[i + 1];
+    if (n === '(' || n === "'" || n === '"' || n === '$' || n === '`') return 0;
+    if (n !== '{') return 1;
+    const m = WITNESS_REF_RE.exec(raw.slice(i, i + 260));
+    return m ? m[0].length : 0;
+  };
+  let i = 0;
+  while (i < raw.length) {
+    const c = raw[i];
+    if (c === '\\') {
+      if (i + 1 >= raw.length || raw[i + 1] === '\n') return null;
+      add(raw[i + 1], 3);
+      i += 2;
+    } else if (c === "'") {
+      const j = raw.indexOf("'", i + 1);
+      if (j === -1) return null;
+      if (j === i + 1) empties.push(text.length);
+      add(raw.slice(i + 1, j), 1);
+      i = j + 1;
+    } else if (c === '"') {
+      let j = i + 1;
+      if (raw[j] === '"') empties.push(text.length);
+      for (;;) {
+        if (j >= raw.length) return null;
+        const d = raw[j];
+        if (d === '"') break;
+        if (d === '`') return null;
+        if (d === '\\') {
+          const e = raw[j + 1];
+          if (e === undefined || e === '\n') return null;
+          if ('$`"\\'.includes(e)) { add(e, 1); j += 2; } else { add(d, 2); j += 1; }
+        } else if (d === '$') {
+          const n = dollar(j);
+          if (!n) return null;
+          add(raw.slice(j, j + n), 2);
+          j += n;
+        } else { add(d, 2); j += 1; }
+      }
+      i = j + 1;
+    } else if (c === '$') {
+      const n = dollar(i);
+      if (!n) return null;
+      add(raw.slice(i, i + n), 0);
+      i += n;
+    } else if (/[\s;&|<>()`]/.test(c)) {
+      return null;
+    } else { add(c, 0); i += 1; }
+  }
+  return { text, kinds, empties };
+}
+// A word's witness when it agrees with the word's K12 record, else null: the text, every character's quoting and every
+// empty pair. A copied token (`{ ...x }`) has no record (K12: non-enumerable), so a rewrite voids it.
+function witnessed(x) {
+  const f = x && x.frags;
+  if (!f || f.of !== x.text) return null;
+  const w = wordWitness(f.raw);
+  if (!w || w.text !== x.text) return null;
+  const n = x.text.length;
+  const kinds = new Uint8Array(n);
+  const empties = [];
+  for (const [a, b, k] of f.list) {
+    if (k === 'E') { if (a !== b) return null; empties.push(a); continue; }
+    if (a > b || b > n) return null;
+    for (let i = a; i < b; i++) if (k === 'S') kinds[i] = 1; else if (kinds[i] === 0) kinds[i] = 2;
+  }
+  for (let i = 0; i < n; i++) if ((w.kinds[i] === 3 ? 1 : w.kinds[i]) !== kinds[i]) return null;
+  if (empties.length !== w.empties.length || empties.some((e, i) => e !== w.empties[i])) return null;
+  return w;
+}
+// Whether bash's brace pass leaves a quoted brace word as written, for a word that is exactly `--{…}`: nothing before it
+// (`-fde{','}` stays a cluster git reads), no tail, no glob (`--har[d{',']` is `--hard` after pathname expansion), no
+// nesting, short enough that the proof costs nothing the step budget would notice, so it adds no refusal. Read from its witness: a quoted character and an
+// empty pair stand as one placeholder each, as they do in bash's raw text (`{'1'..3}` has no sequence, `''{1..3}` has
+// one), a quoted comma as another (bash's test for a separator in a group closed by `..` skips only a backslash:
+// `{3..'a,b'}` loses its braces). Only "as written" moves a word; one that may expand stays unknown.
+const BRACE_Q = '\ue000';
+const BRACE_QC = '\ue001';
+const BRACE_WORD_SHAPE_RE = /^--\{[A-Za-z0-9.,'"\\]{0,60}\}$/;
+function braceAsWritten(x) {
+  const w = witnessed(x);
+  if (!w || !BRACE_WORD_SHAPE_RE.test(x.frags.raw) || BRACE_PH_RE.test(w.text)) return false;
+  let t = '';
+  let e = 0;
+  for (let i = 0; i <= w.text.length; i++) {
+    while (e < w.empties.length && w.empties[e] === i) { t += BRACE_Q; e++; }
+    if (i === w.text.length) break;
+    if (w.kinds[i] === 0) t += w.text[i];
+    else t += w.text[i] === ',' && w.kinds[i] !== 3 ? BRACE_QC : BRACE_Q;
+  }
+  let words;
+  try { words = braceExpandText(t, () => {}, 0, BRACE_QC); } catch { return false; }
+  return words.length === 1 && words[0] === t;
+}
+
+// PROVENANCE: a `bash -c` body written exactly `<NAME>=<value>; <head>` with its head `""$NAME`, `''$NAME`, `$NAME""` or
+// `$NAME''`: { name, value, form, at, end }, or null. A reading of the text itself, sharing nothing with the tokenizer. NAME
+// is none bash sets for itself (`BASH_COMMAND=; $BASH_COMMAND"" x` reads the running command, not the empty value).
+const SHELL_SET_NAME_RE = /^(?:BASH.*|COMP_.*|COPROC|DIRSTACK|EPOCH.*|EUID|FUNCNAME|GROUPS|HISTCMD|HOSTNAME|HOSTTYPE|IFS|LINENO|MACHTYPE|MAPFILE|OLDPWD|OPTARG|OPTERR|OPTIND|OSTYPE|PIPESTATUS|PPID|PWD|RANDOM|READLINE.*|REPLY|SECONDS|SHELLOPTS|SHLVL|SRANDOM|UID|_)$/;
+// After the head only plain words: `&&` or `;` would run on past a command HEAD reads as moving directory.
+const EMPTY_BODY_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(|"[^"$`\\\n]*"|'[^'$`\\\n]*'); ((?:""|'')\$\1|\$\1(?:""|''))(?: [A-Za-z0-9_.:/=@%+,-]+)*$/;
+function emptyBody(x) {
+  const m = EMPTY_BODY_RE.exec(x.text);
+  if (!m || SHELL_SET_NAME_RE.test(m[1]) || !unexpanded([x])) return null;
+  const at = m[1].length + 1 + m[2].length + 2;
+  return { name: m[1], value: m[2].slice(1, -1), form: m[3][0] === '$' ? 'tail' : 'lead', at, end: at + m[3].length };
+}
+
+// bodyProv's pasted text: 43 records at most (`echo; `), at most 172 PASTE_GUARD units (`guardCost` tops out at 4), so a paste
+// base never made reaches no budget.
+const BODY_VALUE_CAP = 256;
+const ONE_DQ_RE = /^"(?:[^"\\`]|\\\$)*"$/;
+const HEAD_SHAPE_RE = /^\$[A-Za-z_][A-Za-z0-9_]*(?: \$[A-Za-z_][A-Za-z0-9_]*)+$/;
+// Only name characters, or a whole bare reference: a subscript (`${X[Y]}`) or `${!I}` evaluates code, a glob reads the directory.
+const WORD_CHARS = 'A-Za-z0-9_.:/=@%+,-';
+const ECHO_WORDS = `echo(?: (?:[${WORD_CHARS}]+|\\$[A-Za-z_][A-Za-z0-9_]*))*`;
+const LIVE_VALUE_RE = new RegExp(`^[${WORD_CHARS}]*(?: [${WORD_CHARS}]+)*$`);
+const ECHO_SHAPE_RE = new RegExp(`^${ECHO_WORDS}(?:; ${ECHO_WORDS})*$`);
+
+// A word that is exactly its text: no quoting, expansion or brace, and no substitution. `text` alone cannot say so: the tokenizer
+// keeps a substitution out of it (`A=$(x)` reads `A=`, `eval$(x)` reads `eval`, `reset$(x)` reads `reset`).
+const literalWord = (t) => !t.frags && !(t.subs || []).length && !t.expBare && !t.expDouble && !t.braceBare && t.procsub === undefined;
+// A word written `NAME=<literal>`, the whole word: nothing in it runs (`X=~` reads HOME, `Z=$[IFS=1]` and `Z=$((Q))` run code on
+// the right-hand side), and NAME is unquoted and nothing bash reads for itself.
+const PLAIN_ASSIGNMENT_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(?:[A-Za-z0-9_:.,+=@%/-]*|'[^']*'|"[^"$`\\]*")$/;
+const SHELL_READ_NAME_RE = /^(?:CDPATH|ENV|GLOBIGNORE|HOME|PATH|POSIXLY_CORRECT)$/;
+function plainAssignment(t) {
+  // The tokenizer keeps a substitution out of `text`: `A=$(x)` reads `A=` there, so its own markers are read first.
+  if ((t.subs || []).length || t.expBare || t.expDouble || t.braceBare || t.procsub !== undefined) return false;
+  const m = PLAIN_ASSIGNMENT_RE.exec(t.frags ? t.frags.raw : t.text);
+  return !!m && !SHELL_SET_NAME_RE.test(m[1]) && !SHELL_READ_NAME_RE.test(m[1]);
 }
 
 function plainValue(text) {
@@ -4793,12 +5073,19 @@ function unexpanded(words) {
 // HEAD_REF_RE admits no `$` in the suffix, so the head reference is the word's only expansion:
 // `expBare` says it is unquoted, `expDouble` that it is double-quoted (closing review, 2026-10-12:
 // `G="dd if=/dev/zero of=/dev/sda"; ""$G` ran dd and was read as one command name).
-function headTokens(x, text, lit) {
+function headTokens(x, text, lit, empty) {
   const bare = !!x.expBare || (!x.expDouble && x.quoted === 'none');
   const parts = bare ? text.split(/\s+/).filter((p) => p !== '') : [text];
-  return parts.map((t) => (!lit && t.includes('$')
+  const words = parts.map((t) => (!lit && t.includes('$')
     ? { kind: 'word', text: t, quoted: bare ? 'none' : 'double', [bare ? 'expBare' : 'expDouble']: true, seg: x.seg }
     : { kind: 'word', text: t, quoted: 'single', seg: x.seg, literal: true }));
+  // A quoted empty fragment bash keeps as an empty command word (emptyForm): at the left of a value that is empty or
+  // starts with a blank, at the right of a value that is empty or all blank. A blank-led value on the right is not one:
+  // the blank is leading IFS and the empty pair sits after the last field, so `$G""` runs the value's command.
+  if (empty && ((empty === 'lead' && /^(?:$|[ \t\n])/.test(text)) || (empty === 'tail' && /^[ \t\n]*$/.test(text)))) {
+    return [{ kind: 'word', text: '', quoted: 'single', seg: x.seg, literal: true, noRun: true }].concat(words);
+  }
+  return words;
 }
 
 // A word whose ONE `quoted` value (its first quote style) misdescribes an expanding part — the
@@ -4810,7 +5097,7 @@ function headTokens(x, text, lit) {
 // (word splitting can start a new field anywhere: `prefix$F` with F='ok --hard'), or a `:$`.
 // `"prefix$F"` and `--repo="$R"` cannot.
 // A single-first word (`''"$F"`) counts too: its live expansion can lead it. (`'$F'"$G"`, a literal
-// `$F` before a live `$G`, reads the same — the per-reference-provenance brief's residual.)
+// `$F` before a live `$G`, reads the same — a residual of brief 2026-11-05-extractor-false-refusals-quoting-positions-could-clear.)
 function writtenLeads(x) {
   return !!x.expBare || x.text.startsWith('$') || x.text.includes(':$');
 }
@@ -5030,6 +5317,7 @@ function extractOnce(str, opts) {
 // (2026-10-09); `,#<b64>` (2026-10-10) is standard base64 of JSON.stringify(c.revParse), only
 // inside an `@` list (a descriptor word always held a substitution, so it is always unknown);
 // `,%<b64>` (2026-10-20), just before it, is base64 of JSON.stringify(c.hints) (PATH HINTS).
+const NO_COMMAND = '\x1fno-command';
 function encodeScoped(commands, overflow = [], budget = false, joins = [], cdpath = null) {
   // ARGUMENT SPLICES: a body that made too many readings (operator F5) leads the stream as a record of
   // no words whose scope field ends in `!`; the git guard refuses it. STEP BUDGET: the same record ending
@@ -5052,13 +5340,15 @@ function encodeScoped(commands, overflow = [], budget = false, joins = [], cdpat
       if (c.revParse && c.revParse.length) field += `,#${Buffer.from(JSON.stringify(c.revParse), 'utf8').toString('base64')}`;
     }
     out += `${field}\0`;
-    out += c.words.map((x) => `${x}\0`).join('');
+    // A command bash cannot run (headTokens' empty word): the git guard reads past leading empty words, so word 0 stays
+    // non-empty here, the record in place for the indexes above.
+    out += (c.noRun ? [NO_COMMAND].concat(c.words.slice(1)) : c.words).map((x) => `${x}\0`).join('');
   }
   joinsAt(Infinity);
   return out;
 }
 
-module.exports = { extractCommands, stripPrefixes, encodeScoped, HINT_OFF_RE };
+module.exports = { extractCommands, stripPrefixes, encodeScoped, HINT_OFF_RE, wordWitness, witnessed };
 
 // CLI: the command on stdin → for each extracted command, `<argc>\0<word>\0…`; with
 // `--scoped`, `<argc>\0<scope>[+][@<i>[,<j>…][,#<b64>]]\0<word>\0…` (encodeScoped: `+` = an
@@ -5082,7 +5372,7 @@ if (require.main === module) {
     try {
       const scoped = process.argv.includes('--scoped');
       if (scoped) {
-        const r = extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true });
+        const r = extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true, provenance: true });
         process.stdout.write(encodeScoped(r.commands, r.overflow, r.budget, r.joins, r.cdpath));
         return;
       }

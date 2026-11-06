@@ -20,6 +20,7 @@ K7 makes a hook-internal error deny: ON_CRASH = DENY and the 3 s stdin timer den
 K8 adds opt-in word spans (`tokenize(str, { spans: true })`: per-word `start` / `end`).
 K9 adds the heredoc token's `tagEscaped` (a backslash in the tag; `quoted` unchanged).
 K11 adds per-word `braceBare` / `braceQuoted` / `braceEsc` brace flags (set only when true).
+K12 adds a per-word, non-enumerable `frags` record of quoted fragments (set only when a word has one).
 
   --src FILE   build from FILE instead of the tag (the sha is still asserted)
   --out FILE   write to FILE instead of dhx/ — build a candidate, probe it, then mv it in
@@ -1890,6 +1891,51 @@ out = once(out, "          if (str[i + 1] !== '\\n') buf += str[i + 1];\n",
            "          if (str[i + 1] !== '\\n') { buf += str[i + 1]; if (str[i + 1] === '$') dollarLen = buf.length; }\n",
            'k11-dq-escape')
 
+# K12: per-word quoted fragments (2026-11-05; hooks docs/decisions.md, the per-reference provenance
+# section of that date). K5 and K11 say a word held a quoted part, never which: `\$S $X` and `$S $X` both
+# read expDouble, `{'1'..3}` and `''{1..3}` tokenize alike though bash leaves one as written and expands the
+# other, `""$G` and `"$(x)"$G` look the same. A word holding a quoted part gets `frags`: `{ of, list, raw }`,
+# where `list` holds `[from, to, kind]` over the dequoted text, kind 'S' (single-quoted, ANSI-C or
+# backslash-escaped), 'D' (double-quoted; an escaped character inside one also gets an 'S' of its own) or 'E'
+# (exactly an empty pair `''` / `""`, never a `"$(x)"` that dequotes to nothing, zero width); `of` is the text
+# it describes and `raw` the word's source span.
+# This supersedes the 2026-10-09 F2 ruling for this one record (operator rulings 2026-11-04, carried to the
+# brief, and 2026-11-05 F1): F2 declined fragment tracking because a missed expansion class fails open for
+# every consumer, so the polarity here is the other way round. What is not in `list` reads as unquoted,
+# which leaves a reader on the reading it had before K12, and a reader may act on a fragment only after a second
+# reading of `raw`, which does not go through this tokenizer, agrees (WORD WITNESS in shell-commands.js).
+# `frags` is non-enumerable: a `{ ...word }` copy, the way every later step rewrites a token, drops it, so a
+# token whose meaning a rewrite changed keeps no fact about its source. JSON.stringify skips it too, so no
+# consumer's stream changes.
+out = once(out, "  let dollarLen = -1;\n  let quoted = 'none';\n",
+           "  let dollarLen = -1;\n  let frags = null;\n"
+           "  const frag = (from, kind) => { (frags || (frags = [])).push([from, buf.length, kind]); };\n"
+           "  let quoted = 'none';\n", 'k12-decl')
+out = once(out, "      if (braceBare) { tok.braceBare = true;",
+           "      if (frags) Object.defineProperty(tok, 'frags', { value: { of: buf, list: frags, raw: str.slice(wstart, wend) } });\n"
+           "      if (braceBare) { tok.braceBare = true;", 'k12-flush')
+out = once(out, "    dollarLen = -1;\n    quoted = 'none';\n    hasWord = false;\n",
+           "    dollarLen = -1;\n    frags = null;\n    quoted = 'none';\n    hasWord = false;\n", 'k12-reset')
+out = once(out, "{ const v = ansiCDecode(str.slice(i + 2, e)); if (/[{},]/.test(v)) braceQuoted = true; buf += v; if (v.endsWith('$')) dollarLen = buf.length; }",
+           "{ const v = ansiCDecode(str.slice(i + 2, e)); const from = buf.length; if (/[{},]/.test(v)) braceQuoted = true; buf += v; frag(from, 'S'); if (v.endsWith('$')) dollarLen = buf.length; }",
+           'k12-ansi-c')
+out = once(out, "      buf += str.slice(i + 1, end);\n      if (end > i + 1 && str[end - 1] === '$') dollarLen = buf.length;\n",
+           "      { const from = buf.length; buf += str.slice(i + 1, end); frag(from, end === i + 1 && j !== -1 ? 'E' : 'S'); }\n"
+           "      if (end > i + 1 && str[end - 1] === '$') dollarLen = buf.length;\n", 'k12-single')
+out = once(out, "      i++;\n      let dqParam = 0;\n",
+           "      i++;\n      const dqFrom = buf.length;\n      const dqAt = i;\n      let dqParam = 0;\n", 'k12-double-open')
+out = once(out, "      if (dqParam > 0) braceQuoted = true;\n      i++;\n      continue;\n",
+           "      if (dqParam > 0) braceQuoted = true;\n      frag(dqFrom, i === dqAt && str[i] === '\"' ? 'E' : 'D');\n      i++;\n      continue;\n",
+           'k12-double-close')
+out = once(out, "if (str[i + 1] !== '\\n') { buf += str[i + 1]; if (str[i + 1] === '$') dollarLen = buf.length; }\n",
+           "if (str[i + 1] !== '\\n') { const from = buf.length; buf += str[i + 1]; frag(from, 'S'); if (str[i + 1] === '$') dollarLen = buf.length; }\n",
+           'k12-dq-escape')
+out = once(out, "      if (i + 1 < str.length) { buf += str[i + 1]; if (str[i + 1] === '$') dollarLen = buf.length; }\n",
+           "      if (i + 1 < str.length) { const from = buf.length; buf += str[i + 1]; frag(from, 'S'); if (str[i + 1] === '$') dollarLen = buf.length; }\n",
+           'k12-escape')
+out = once(out, "        fd = buf;\n        buf = '';\n        hasWord = false;\n",
+           "        fd = buf;\n        buf = '';\n        frags = null;\n        hasWord = false;\n", 'k12-fd')
+
 # L: the tokenizer (pass 1) moves to dhx/lib/shell-tokenize.js, ONE copy shared with the deny
 # re-evaluator and the git destructive guard (dhx/lib/shell-commands.js). Sliced AFTER every
 # transform above, so the module is byte-for-byte the tokenizer this guard ran before the split.
@@ -1904,8 +1950,8 @@ TOK_HEADER = f"""// shell-tokenize.js — the shell tokenizer shared by dhx Bash
 // of its dhx/dhx-key-read-guard.js build (vendored from GSD's hooks/gsd-secret-read-guard.js,
 // gsd-hook-version {TAG.lstrip('v')}, sha256 {sha[:16]}…, plus the dhx per-word `subs` record,
 // its `subPos` splice positions, the per-word `expBare` / `expDouble` expansion flags, the per-word
-// `braceBare` / `braceQuoted` / `braceEsc` brace flags, opt-in word spans and the heredoc token's
-// `tagEscaped`).
+// `braceBare` / `braceQuoted` / `braceEsc` brace flags, its `frags` quoted fragments, opt-in word spans and
+// the heredoc token's `tagEscaped`).
 // A parser fix goes into that script and both files are rebuilt together.
 //
 // Consumers: dhx/dhx-key-read-guard.js (key-read scan), dhx/lib/shell-commands.js (the deny

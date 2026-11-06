@@ -1765,7 +1765,7 @@ console.log('--- brace expansion (brief 3, 2026-11-04) ---');
     const c = ex(`X=; printf %s ${word}`, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'printf');
     ok(`BR49 FIX quoting beside a \`..\` with no comma and no whole sequence stays as written: ${word}`, c.length === 1 && c[0].unresolvedAt === undefined && JSON.stringify(c[0].words.slice(2)) === JSON.stringify([want]), JSON.stringify(c.map((x) => [x.words, x.unresolvedAt])));
   }
-  // A whole sequence stays unknown: `{'1'..3}` and `{1..3''}` (bash: as written) tokenize like `''{1..3}` (bash: 1 2 3),
+  // With no `provenance` option a whole sequence stays unknown: `{'1'..3}` and `{1..3''}` (bash: as written) tokenize like `''{1..3}` (bash: 1 2 3),
   // and in `{{a..c}'.'..}x}` the quoted `.` decides which `..` bash counts (bash: {a...}x} {b...}x} {c...}x}).
   for (const word of ["{'1'..3}", "{1..3''}", "''{1..3}", "{{a..c}'.'..}x}"]) {
     const c = ex(`X=; printf %s ${word}`, { fillTopLevel: true }).commands.filter((x) => x.words[0] === 'printf');
@@ -2018,6 +2018,79 @@ console.log('--- brace expansion (brief 3, 2026-11-04) ---');
   ok('CW28b PIN … inside a body it stays', ub.length === 1 && ub[0].unresolvedAt !== undefined, JSON.stringify(ub));
   const deep = sc.extractCommands(`${'env -C /a '.repeat(12)}git status`);
   ok('CW16 PIN nesting past the depth limit is opaque, as the body was', deep.opaque.some((x) => x.reason === 'nesting too deep'), JSON.stringify(deep.opaque));
+}
+
+// Per-reference provenance (2026-11-05, docs/decisions.md): K12's record, the second reader, and the option's reach.
+{
+  const { tokenize } = require(path.join(LIB, 'shell-tokenize.js'));
+  const one = (s) => tokenize(s).tokens.find((t) => t.kind === 'word');
+  const list = (s) => JSON.stringify((one(s).frags || {}).list);
+  ok('PR1 FIX an empty pair is its own kind', list('""$G') === '[[0,0,"E"]]' && list("''$G") === '[[0,0,"E"]]', list('""$G'));
+  ok('PR2 FIX a substitution that dequotes to nothing is no empty pair', list('"$(cat f)"$G') === '[[0,0,"D"]]', list('"$(cat f)"$G'));
+  ok('PR3 FIX an escaped $ inside double quotes is an S beside its D', list('"\\$S $X"') === '[[0,1,"S"],[0,5,"D"]]', list('"\\$S $X"'));
+  ok('PR4 FIX the record names its text and raw span', one('a"b"c').frags && one('a"b"c').frags.of === 'abc' && one('a"b"c').frags.raw === 'a"b"c');
+  const fd = tokenize('\\1>x').tokens.filter((t) => t.kind === 'word');
+  ok('PR5 PIN a word turned into an fd leaves no fragments for the next word', fd.every((t) => !t.frags), JSON.stringify(fd));
+  ok('PR6 PIN a word with no quoted part has no record', !one('abc').frags);
+  const copy = { ...one('""$G') };
+  ok('PR7 FIX a spread copy drops the record (a rewrite voids it)', one('""$G').frags && !copy.frags);
+  ok('PR8 PIN the record is not in a token\'s JSON', !JSON.stringify(one('""$G')).includes('frags'));
+  const w = sc.wordWitness;
+  ok('PR9 FIX the witness reads the small grammar', !!w && w('"\\$S $X"').text === '$S $X' && w('"\\$S $X"').kinds[0] === 1 && w('"\\$S $X"').kinds[3] === 2);
+  for (const raw of ['"$(x)"', '`x`', "$'a'", '$"a"', '$$', '${X:-a}', '"${X:-a}"', '"`x`"', "'a", '"a', 'a b', 'a;b', '\\', 'a\\\nb']) {
+    ok(`PR10 FIX the witness stops at ${JSON.stringify(raw)} (unsupported keeps the old reading)`, !!w && w(raw) === null, w && JSON.stringify(w(raw)));
+  }
+  ok('PR11 FIX a mismatch between the record and the witness voids the fact', !!sc.witnessed && (() => {
+    const x = one('"a"b');
+    x.frags.list[0][2] = 'S';
+    return sc.witnessed(x) === null && sc.witnessed(one('"a"b')) !== null;
+  })());
+  // Off for every consumer that did not ask: their records are HEAD's on each class.
+  for (const c of [`bash -c 'G=; ""$G git reset --hard'`, `S=':; git reset --hard'; X=:; eval "\\$S $X"`, `git reset --{hard\\,}`]) {
+    const off = sc.extractCommands(c);
+    ok(`PR12 PIN no option, no change: ${c}`, !off.commands.some((r) => r.noRun) && (c.startsWith('git') || off.commands.some((r) => r.words[0] === 'git' || r.words[0] === ':;')), JSON.stringify(off.commands.map((r) => r.words)));
+  }
+  const on = (c) => sc.extractCommands(c, { provenance: true, fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true });
+  const rec = on(`bash -c 'G=; ""$G git reset --hard'`).commands.find((r) => r.noRun);
+  ok('PR13 FIX the empty word is word 0, flagged for the stream', !!rec && rec.words[0] === '' && rec.words[1] === 'git', JSON.stringify(rec));
+  const enc = sc.encodeScoped(on(`bash -c 'G=; ""$G git reset --hard'`).commands);
+  ok('PR14 FIX the stream carries a non-empty word 0 (the git guard skips leading empty words)', enc.includes('\x1fno-command\0git\0'), JSON.stringify(enc));
+  const big = 'X=:; ' + `eval "${'\\\\$S '.repeat(4000)}$X"`;
+  const t0 = process.hrtime.bigint();
+  on(big);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  ok(`PR17 PIN the shape gates stay cheap on a long word (${Math.round(ms)} ms)`, ms < 4000, `${ms}`);
+  const longY = 'a'.repeat(350000);
+  ok('PR18 PIN a long value keeps HEAD\'s path: this reading adds no step-budget refusal', !on(`Y=${longY}; S=b; eval "echo \\$S $Y"`).budget, 'budget');
+  // The ceiling itself: the largest string that fits with no option still fits with it.
+  const off = (c) => sc.extractCommands(c, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true });
+  const ceiling = (make) => {
+    let lo = 1;
+    let hi = 1 << 21;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (off(make(m)).budget) hi = m; else lo = m; }
+    return lo;
+  };
+  const plainHeld = 'v'.repeat(500);
+  for (const [head, make] of [
+    ['eval', (n) => `A=${plainHeld}; B=w; eval "echo git reset \\$A $B ${'x'.repeat(n)}"`],
+    ['bash -c', (n) => `A=${plainHeld}; B=w; bash -c "echo git reset \\$A $B ${'x'.repeat(n)}"`],
+  ]) {
+    ok(`PR19 PIN reading a plain value costs no budget at the ceiling: ${head}`, !on(make(ceiling(make))).budget);
+  }
+  // base never pastes these: a paste that makes more records than the reading budget would be a refusal of its own.
+  const rows = (n, row) => Array(n).fill(row).join('; ');
+  for (const [label, c] of [
+    ['several values each', `X='a;0'; X='a;1'; X='a;2'; X='a;3'; Y=a; Y=b; Y=c; eval "${rows(23, 'echo \\$X \\$X $Y')}; echo git"`],
+    ['several held values', `X='a;0'; X='a;1'; X='a;2'; X='a;3'; Y=a; eval "${rows(40, 'echo \\$X \\$X $Y')}; echo git"`],
+    ['past the pasted cap', `X='a;0'; Y=${'q'.repeat(300)}; eval "${rows(40, 'echo \\$X $Y')}; echo git"`],
+    ['past the guard units', `X='a #'; Y=s; eval "echo \\$X $Y; ${Array.from({ length: 65 }, (_, i) => `echo git commit w${i}`).join('; ')}"`],
+  ]) {
+    ok(`PR20 PIN the paste adds no reading refusal: ${label}`, on(c).overflow.length === off(c).overflow.length, c.slice(0, 80));
+  }
+  const one1 = on(`git reset --{'1'..3}`).commands[0];
+  ok('PR15 FIX a quoted sequence stays as written', one1.words.join(' ') === 'git reset --{1..3}' && !(one1.unknown || []).length, JSON.stringify(one1));
+  const exp = sc.extractCommands(`git reset --{hard,''}`, { provenance: true, fillTopLevel: true, judgeHead: true }).commands;
+  ok('PR16 PIN a word HEAD expands is untouched', exp.some((r) => r.words.includes('--hard')), JSON.stringify(exp));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

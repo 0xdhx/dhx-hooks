@@ -1469,7 +1469,7 @@ _assert_allow "WW15: PIN — … nor inside an attached --repo= value"
 _run "$CWD" 'F=--soft; read IFS <<< x; git reset "$F"'
 _assert_allow "WW16: PIN — a written IFS does not reach a double-quoted expansion"
 _run "$CWD" "F=--soft; read F <<< --hard; G=--soft; git reset '\$F'\$G"
-_assert_block "WW17: RESIDUAL (false refusal; brief 2026-10-12-extractor-per-reference-expansion-provenance) — a literal '\$F' beside a live \$G"
+_assert_block "WW17: RESIDUAL (false refusal; brief 2026-11-05-extractor-false-refusals-quoting-positions-could-clear) — a literal '\$F' beside a live \$G"
 # Landing fresh-context pass 2 on P4 (reports/2026-10-13-presteer-extractor-runtime-writes-evidence/landing-fresh-context-2-findings.md),
 # each reproduced in bash with git shadowed. WW18–WW21 FAIL on P5.
 _run "$CWD" "read F <<< --hard; git -c alias.r='!git reset' r \$F"
@@ -1614,7 +1614,7 @@ _assert_block "WW78: PIN — -a after a name operand is an operand, so F is writ
 _run "$CWD" 'G=--soft; read -a G <<< --hard; git reset $G'
 _assert_block "WW79: PIN — read -a G writes G"
 _run "$CWD" 'F=--soft; read F <<< --hard; G=; git reset "${G}prefix$F"'
-_assert_block "WW80: RESIDUAL (false refusal; brief 2026-10-12-extractor-per-reference-expansion-provenance) — fixed text between a leading reference and the written one"
+_assert_block "WW80: RESIDUAL (false refusal; brief 2026-11-05-extractor-false-refusals-quoting-positions-could-clear) — fixed text between a leading reference and the written one"
 _run "$CWD" 'F=--soft; read F <<< --hard; G=; git reset "${G:-prefix}$F"'
 _assert_block "WW81: RESIDUAL (false refusal; same brief) — a leading default that is never empty"
 # Codex pass 10 (discuss-codex-10-response.md), reproduced in bash with git shadowed. WW82–WW93 FAIL on
@@ -1740,7 +1740,7 @@ _assert_block "WW134: PIN — read -E is an option in bash 5.3, so it counts (a 
 _run "$CWD" 'F=--soft; for i in 1; do git reset $F; read X <<< y; done'
 _assert_allow "WW135: PIN — an unrelated write later in a loop marks nothing"
 _run "$CWD" 'F=--soft; read F <<< --hard; git reset "${F}x"'
-_assert_block "WW136: RESIDUAL (false refusal) — a fixed quoted suffix is not modelled (per-reference positions)"
+_assert_block "WW136: RESIDUAL (false refusal; brief 2026-11-05-extractor-false-refusals-quoting-positions-could-clear) — a fixed quoted suffix is not modelled"
 # Codex pass 14 (discuss-codex-15-response.md), reproduced in bash with git shadowed. WW137–WW141 FAIL on
 # P16 (a dynamic printf first word may be -v; unset's options end at its first operand); WW142–WW146 are
 # stated false refusals (bash rejects the option value and assigns nothing, but a value check is not
@@ -1848,7 +1848,7 @@ _assert_unwritten "WW180: PIN — a name inside a subscript is read, not written
 _run "$CWD" "F=--soft; let 'F=0'; git reset \"\${F/0/--hard}\""
 _assert_block "WW181: PIN — a plain let target"
 _run "$CWD" 'F=--soft; read F <<< --hard; git reset "\$$F"'
-_assert_block "WW182: RESIDUAL (false refusal; brief 2026-10-12-extractor-per-reference-expansion-provenance) — an escaped \\\$ before a live \$F"
+_assert_block "WW182: RESIDUAL (false refusal; brief 2026-11-05-extractor-false-refusals-quoting-positions-could-clear) — an escaped \\\$ before a live \$F"
 # Codex pass 18 (discuss-codex-20-response.md; call 19 was stopped by the reviewer's content classifier),
 # reproduced in bash with git shadowed. WW183–WW184 FAIL on P20 (a let subscript holding `=`); WW185 FAILS
 # (false refusal: only wait's last -p binds); WW186–WW188 pass on both.
@@ -2825,7 +2825,7 @@ rm -f "$_TR"
 # ── Brief 2 (2026-10-14): an argument value the outer shell splices into a body is read as code ──
 # Shapes from reports/2026-10-14-presteer-extractor-argument-slot-splice-evidence/ (bash ground truth: every
 # FIX shape runs the reset or push under an argv-printing git; every PIN shape runs none). FIX cells fail on
-# the e41408e0 lib; AS19 pins the accepted F3 false refusal.
+# the e41408e0 lib; AS19 was the accepted F3 false refusal until per-reference provenance (2026-11-05).
 while IFS= read -r _l; do
   [[ -n "$_l" ]] || continue
   _k=$(jq -r .k <<<"$_l"); _w=$(jq -r .w <<<"$_l"); _n=$(jq -r .n <<<"$_l"); _c=$(jq -r .c <<<"$_l")
@@ -2854,7 +2854,7 @@ done <<'AS_CELLS'
 {"k": "block", "w": "tmp", "n": "AS16: FIX 25 combinations are all read (the reset is the 25th, past the old cap of 16)", "c": "for A in 'a;' 'b;' 'c;' 'd;' 'x; g'; do :; done; for B in foo bar baz qux 'it reset --hard'; do :; done; bash -c \"echo ${A}${B}\""}
 {"k": "block", "w": "tmp", "n": "AS17: FIX past 64 combinations the overflow signal is refused: 9 x 8 = 72, and git reset --hard forms only in the last one (the reading a truncating cap drops)", "c": "for A in 'a;' 'b;' 'c;' 'd;' 'e;' 'f;' 'g;' 'h;' 'x; g'; do :; done; for B in 1 2 3 4 5 6 7 'it reset --hard'; do :; done; bash -c \"echo ${A}${B}\""}
 {"k": "block", "w": "shared", "n": "AS18: FIX the extra reading starts in the entry directory (a later cd in the body does not move it)", "c": "X='a; git clean -fd'; eval \"echo $X; cd /tmp\""}
-{"k": "block", "w": "tmp", "n": "AS19: PIN stated residual (F3): a live and an escaped reference in one string \u2014 the escaped one is pasted too (false refusal, accepted until per-reference provenance)", "c": "Y=safe; X='a; git reset --hard'; bash -c \"echo $Y; echo \\$X\""}
+{"k": "allow", "w": "tmp", "n": "AS19: FIX a live and an escaped reference in one string \u2014 the escaped one is the inner shell's, nothing pasted for it (brief 2's accepted F3 false reading, closed by per-reference provenance)", "c": "Y=safe; X='a; git reset --hard'; bash -c \"echo $Y; echo \\$X\""}
 {"k": "allow", "w": "tmp", "n": "AS20: PIN an inner assignment expanded by the inner shell stays one echo (brief AC-2)", "c": "bash -c 'X=\"a; git reset --hard\"; echo $X'"}
 {"k": "allow", "w": "tmp", "n": "AS21: PIN env -S only splits: env -S \"echo $X\" prints the text", "c": "X='a; git reset --hard'; env -S \"echo $X\""}
 {"k": "allow", "w": "tmp", "n": "AS22: PIN a value inside the body's own double quotes stays one word", "c": "X='a; git reset --hard'; bash -c \"echo \\\"$X\\\"\""}
@@ -3243,8 +3243,8 @@ _assert_block "BE20: FIX a set +B in a subshell: the expanded reading (git push 
 _run "$CWD" 'export X={"a,",--hard}; git reset $X'
 _assert_block "BE21: FIX an export of an unknown brace word leaves \$X unknown, so the reset arm judges it"
 # Close review round 2 (2026-11-04): quoting beside a `..` with no comma and no whole sequence leaves the word as
-# bash writes it (bash passes `--{hard..x}` / `--{1..x}a` / `x--{a..}` to git); a whole sequence stays unknown,
-# because `{'1'..3}` (bash: as written) tokenizes like `''{1..3}` (bash: 1 2 3). FIX: HEAD blocks BE22-BE25.
+# bash writes it (bash passes `--{hard..x}` / `--{1..x}a` / `x--{a..}` to git). `{'1'..3}` (bash: as written) tokenizes like
+# `''{1..3}` (bash: 1 2 3); K12's fragments tell them apart under `--scoped` since 2026-11-05 (BE26, BE27). FIX: HEAD blocks BE22-BE25.
 _run "$CWD" 'git reset --{h"ar"d..x}'
 _assert_allow "BE22: FIX quoting inside a non-sequence stays as written (git reset --{hard..x})"
 _run "$CWD" 'git reset --{1..x}"a"'
@@ -3254,9 +3254,9 @@ _assert_allow "BE24: FIX an escape inside a non-sequence stays as written (git r
 _run "$CWD" 'git reset "x"--{a..}'
 _assert_allow "BE25: FIX quoting before a non-sequence stays as written (git reset x--{a..})"
 _run "$CWD" "git reset --{'1'..3}"
-_assert_block "BE26: PIN quoting inside a whole sequence stays unknown, so the reset arm judges it"
+_assert_allow "BE26: FIX (AC-5 of per-reference provenance) quoting inside a whole sequence: bash passes it as written, one word"
 _run "$CWD" "git reset --{1..3''}"
-_assert_block "BE27: PIN a quoted empty inside a whole sequence stays unknown"
+_assert_allow "BE27: FIX (AC-5) a quoted empty inside a whole sequence: as written"
 
 # ── Multi-valued head naming different commands (brief 4, 2026-11-04) ───────
 # A `$G` head whose same-string values name different commands was declined (head unknown → UNKNOWN_DIR), so
@@ -3644,6 +3644,17 @@ _run_in "$_D/norepo" 'wsl -e sh -s <<< "git reset --hard"'
 _assert_block "CW-W7: PIN wsl -e sh -s still reads its stdin"
 _run_in "$_D/norepo" 'wsl -e echo git reset --hard'
 _assert_allow "CW-W8: PIN echo stays echo behind wsl -e"
+
+# ── Per-reference provenance (2026-11-05, docs/decisions.md): what the tokenizer's K12 record and a second reading of
+# the source agree on narrows three readings. tests/fixtures/extractor-provenance/cells.jsonl: each FIX shape runs no git
+# under an argv-printing git and fails on the 4bd23c03 lib; each PIN holds that lib's verdict, the lost-refusal shapes of
+# the design's review passes among them. Ground truth: reports/2026-11-05-presteer-extractor-per-reference-expansion-provenance-evidence/.
+while IFS= read -r _l; do
+  [[ -n "$_l" ]] || continue
+  _k=$(jq -r .guard <<<"$_l"); _w=$(jq -r .w <<<"$_l"); _n=$(jq -r .n <<<"$_l"); _c=$(jq -r .c <<<"$_l")
+  if [[ "$_w" == shared ]]; then _run_in "$_D/shared" "$_c"; else _run "$CWD" "$_c"; fi
+  if [[ "$_k" == block ]]; then _assert_block "$_n"; else _assert_allow "$_n"; fi
+done < "$REPO/tests/fixtures/extractor-provenance/cells.jsonl"
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""

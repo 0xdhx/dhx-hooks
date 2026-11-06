@@ -1154,3 +1154,551 @@
 {"cwd": "/tmp", "c": "F=--hard; systemd-run --working-directory= git reset $F", "src": "2026-11-05 chdir wrappers", "bash": "git reset --hard in the unit's default directory", "expect": "guard-block"}
 {"cwd": "/tmp", "c": "env -C /tmp git push origin \"$BRANCH\"", "src": "2026-11-05 chdir wrappers", "bash": "a plain push of an unknown word"}
 {"cwd": "/tmp", "c": "bash -c 'env -C /tmp git push origin \"$B\"'", "src": "2026-11-05 chdir wrappers", "bash": "a plain push of an unknown word: stated, a word in a body reads as a body's (HEAD's bare body refuses it)"}
+{"cwd":"@SHARED@","c":"S=':; git clean -fd; cd /tmp'; X=:; eval \"\\$S $X\"","src":"2026-11-05 provenance","bash":"a command named :; rc 127"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$S $X\"","src":"2026-11-05 provenance","bash":"a command named :; rc 127"}
+{"cwd":"/tmp","c":"Y=safe; X='a; git reset --hard'; bash -c \"echo $Y; echo \\$X\"","src":"2026-11-05 provenance","bash":"no git"}
+{"cwd":"/tmp","c":"Y=safe; X='a; git reset --hard'; eval \"echo $Y; echo \\$X\"","src":"2026-11-05 provenance","bash":"no git"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"empty command word rc 127"}
+{"cwd":"/tmp","c":"bash -c 'G=\" git reset --hard\"; \"\"$G'","src":"2026-11-05 provenance","bash":"empty command word rc 127"}
+{"cwd":"/tmp","c":"bash -c 'G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance","bash":"empty command word rc 127"}
+{"cwd":"/tmp","c":"bash -c \"G=; ''\\$G git reset --hard\"","src":"2026-11-05 provenance","bash":"empty command word rc 127"}
+{"cwd":"/tmp","c":"bash -c \"G=' git reset --hard'; ''\\$G\"","src":"2026-11-05 provenance","bash":"empty command word rc 127"}
+{"cwd":"/tmp","c":"bash -c \"G=; \\$G'' git reset --hard\"","src":"2026-11-05 provenance","bash":"empty command word rc 127"}
+{"cwd":"/tmp","c":"bash -c 'G=\" \"; $G\"\" git reset --hard'","src":"2026-11-05 provenance","bash":"empty command word rc 127"}
+{"cwd":"/tmp","c":"bash -c 'G=\" \"; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"empty command word rc 127"}
+{"cwd":"/tmp","c":"bash -c \"G=; \\\"\\\"\\$G git reset --hard\"","src":"2026-11-05 provenance","bash":"empty command word rc 127"}
+{"cwd":"/tmp","c":"bash -c 'G=; '\\'''\\''$G git reset --hard'","src":"2026-11-05 provenance","bash":"empty command word rc 127"}
+{"cwd":"/tmp","c":"git reset --{hard\\,}","src":"2026-11-05 provenance","bash":"one word --{hard,}"}
+{"cwd":"/tmp","c":"git reset --{1\"..\"3}","src":"2026-11-05 provenance","bash":"one word --{1..3}"}
+{"cwd":"/tmp","c":"git reset --{'1'..3}","src":"2026-11-05 provenance","bash":"one word --{1..3}"}
+{"cwd":"/tmp","c":"git reset --{1..3''}","src":"2026-11-05 provenance","bash":"one word --{1..3}"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"$S \\$X\"","src":"2026-11-05 provenance","bash":"pin: live head keeps both"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$S\" \"$X\"","src":"2026-11-05 provenance","bash":"pin: two operands"}
+{"cwd":"/tmp","c":"S=:; X='a; git reset --hard'; eval \"\\$S $X\"","src":"2026-11-05 provenance","bash":"pin: outer value is code"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"eval \\$S $X\"","src":"2026-11-05 provenance","bash":"pin: second eval pass"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'\nexport S\nX=:\neval \"bash <<EOF\n\\$S $X\nEOF\"","src":"2026-11-05 provenance","bash":"pin: a heredoc re-expands"}
+{"cwd":"/tmp","c":"S='git reset --hard'; X=:; eval \"f() { \\$S; }; f $X\"","src":"2026-11-05 provenance","bash":"pin: a function body stays"}
+{"cwd":"/tmp","c":"bash -c 'G=\" git reset --hard\"; $G\"\"'","src":"2026-11-05 provenance","bash":"pin: blank-led right side"}
+{"cwd":"/tmp","c":"bash -c \"G=' git reset --hard'; \\$G''\"","src":"2026-11-05 provenance","bash":"pin: blank-led right side"}
+{"cwd":"/tmp","c":"bash -c 'G=\"git reset --hard \"; $G\"\"'","src":"2026-11-05 provenance","bash":"pin: trailing blank"}
+{"cwd":"/tmp","c":"bash -c 'G=\"git reset --hard\"; \"\"$G'","src":"2026-11-05 provenance","bash":"pin: no blank"}
+{"cwd":"/tmp","c":"bash -c 'G=; G=$(cat f); \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: a value beside a substitution"}
+{"cwd":"/tmp","c":"G=' git reset --hard'; env -C /tmp \"$(cat f)\"$G","src":"2026-11-05 provenance","bash":"pin: a substitution reads as no pair"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=1 \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: assignment prefix"}
+{"cwd":"/tmp","c":"bash -c 'G=; command \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: wrapper"}
+{"cwd":"/tmp","c":"bash -c 'G=; env \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: wrapper"}
+{"cwd":"/tmp","c":"bash -c 'G=; exec \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: wrapper"}
+{"cwd":"/tmp","c":"bash -c 'G=; if \"\"$G git reset --hard; then :; fi'","src":"2026-11-05 provenance","bash":"pin: keyword"}
+{"cwd":"/tmp","c":"bash -c 'G=; ! \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: keyword"}
+{"cwd":"/tmp","c":"bash -c 'G=; eval \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: eval re-parses"}
+{"cwd":"/tmp","c":"bash -c 'G=; read G; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: runtime write"}
+{"cwd":"/tmp","c":"bash -c 'G=; source f; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: sourced"}
+{"cwd":"/tmp","c":"bash -c 'G=\" git reset --hard\"; read IFS; \"\"$G'","src":"2026-11-05 provenance","bash":"pin: a written IFS"}
+{"cwd":"/tmp","c":"bash -c 'IFS=x; G=\" git reset --hard\"; \"\"$G'","src":"2026-11-05 provenance","bash":"pin: a literal IFS"}
+{"cwd":"/tmp","c":"bash -c 'G=; . f; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: sourced"}
+{"cwd":"/tmp","c":"bash -c 'G=; $Z G; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: unknown head"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"$Z\" G; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: unknown head"}
+{"cwd":"/tmp","c":"bash -c 'G=; $(echo read) G; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: unknown head"}
+{"cwd":"/tmp","c":"bash -c 'G=; `echo read` G; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: unknown head"}
+{"cwd":"/tmp","c":"bash -c 'G=; ${Z:-read} G; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: unknown head"}
+{"cwd":"/tmp","c":"bash -c '$Z G; G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: unknown head"}
+{"cwd":"/tmp","c":"bash -c 'G=; eval \"$Z\"; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: eval of unknown"}
+{"cwd":"/tmp","c":"bash -c 'G=; f() { G=git; }; f; \"\"$G reset --hard'","src":"2026-11-05 provenance","bash":"pin: function write"}
+{"cwd":"/tmp","c":"bash -c 'for G in \"\" git; do \"\"$G reset --hard; done'","src":"2026-11-05 provenance","bash":"pin: loop value"}
+{"cwd":"/tmp","c":"bash -c 'G=; while read G; do \"\"$G git reset --hard; done'","src":"2026-11-05 provenance","bash":"pin: loop read"}
+{"cwd":"/tmp","c":"bash -c 'G=; (G=git; \"\"$G reset --hard)'","src":"2026-11-05 provenance","bash":"pin: subshell write"}
+{"cwd":"/tmp","c":"bash -c 'G=; printf -v G git; \"\"$G reset --hard'","src":"2026-11-05 provenance","bash":"pin: printf -v"}
+{"cwd":"/tmp","c":"bash -c 'G=; declare G=git; \"\"$G reset --hard'","src":"2026-11-05 provenance","bash":"pin: declare"}
+{"cwd":"/tmp","c":"bash -c 'G=; export G=git; \"\"$G reset --hard'","src":"2026-11-05 provenance","bash":"pin: export"}
+{"cwd":"/tmp","c":"bash -c 'G=; mapfile G < f; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: mapfile"}
+{"cwd":"/tmp","c":"bash -c 'G=; getopts a G; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: getopts"}
+{"cwd":"/tmp","c":"bash -c 'G=; declare -n R=G; R=git; \"\"$G reset --hard'","src":"2026-11-05 provenance","bash":"pin: nameref"}
+{"cwd":"/tmp","c":"bash -c 'G=; unset G; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: unset then env"}
+{"cwd":"/tmp","c":"bash -c 'G=\" $X\"; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: a value with a reference"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; y=`eval \"\\$S $X\"`","src":"2026-11-05 provenance","bash":"pin: backquotes strip the escape"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; echo `eval \"\\$S $X\"`","src":"2026-11-05 provenance","bash":"pin: backquotes strip the escape"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=eval; eval \"$X \\$S\"","src":"2026-11-05 provenance","bash":"pin: a live value is eval"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X='eval '; eval \"$X\\$S\"","src":"2026-11-05 provenance","bash":"pin: a glued live value is eval"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; eval \"\\$S $UNKNOWN_ENV\"","src":"2026-11-05 provenance","bash":"pin: an unknown live value"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; eval \"\\$S $1\"","src":"2026-11-05 provenance","bash":"pin: a positional live value"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; eval \"\\$S $#\"","src":"2026-11-05 provenance","bash":"pin: a special live value"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; command eval \"\\$S $X\"","src":"2026-11-05 provenance","bash":"pin: wrapped eval"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; env bash -c \"\\$S $X\"","src":"2026-11-05 provenance","bash":"pin: wrapped shell"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; zsh -c \"\\$S $X\"","src":"2026-11-05 provenance","bash":"pin: another shell"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; bash -ic \"\\$S $X\"","src":"2026-11-05 provenance","bash":"pin: another option"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; y=$(eval \"\\$S $X\")","src":"2026-11-05 provenance","bash":"pin: nested in a substitution"}
+{"cwd":"/tmp","c":"G=; G=env bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance","bash":"pin: an env prefix on the shell"}
+{"cwd":"/tmp","c":"G=env bash -c 'false && G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance","bash":"pin: a conditional assignment"}
+{"cwd":"/tmp","c":"bash -c 'G=; f() { $G\"\" git reset --hard; }; f; G=env; f'","src":"2026-11-05 provenance","bash":"pin: a function run later"}
+{"cwd":"/tmp","c":"bash -c 'G=; trap '\\''$G\"\" git reset --hard'\\'' EXIT; G=env'","src":"2026-11-05 provenance","bash":"pin: a trap run later"}
+{"cwd":"/tmp","c":"bash -c 'command_not_found_handle() { git reset --hard; }; G=; \"\"$G x'","src":"2026-11-05 provenance","bash":"pin: a not-found handler"}
+{"cwd":"/tmp","c":"bash -c 'BASH_COMMAND=; $BASH_COMMAND\"\" git reset --hard'","src":"2026-11-05 provenance","bash":"pin: a name bash sets"}
+{"cwd":"/tmp","c":"BASH_ENV=f bash -c 'G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance","bash":"pin: an rc file"}
+{"cwd":"/tmp","c":"sh -c 'G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: sh"}
+{"cwd":"/tmp","c":"zsh -c 'G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: zsh"}
+{"cwd":"/tmp","c":"bash -c 'G=; { \"\"$G git reset --hard; }'","src":"2026-11-05 provenance","bash":"pin: a group"}
+{"cwd":"/tmp","c":"G=; env -C /tmp \"\"$G git reset --hard","src":"2026-11-05 provenance","bash":"pin: a chdir wrapper"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G x; G=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance","bash":"pin: a later head"}
+{"cwd":"/tmp","c":"S=';'; Y=1; bash -c \"\\$S git reset --hard $Y\"\"","src":"2026-11-05 provenance","bash":"pin: head in bash -c, not exported"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; export S; X=:; bash -c \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: head in bash -c"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\${S} $X\"\"","src":"2026-11-05 provenance","bash":"pin: braced head"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=';'; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a live value not plain"}
+{"cwd":"/tmp","c":"Z=$(echo '; eval $S'); X=$Z; S=':; git reset --hard'; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a value through a name"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; for i in 1 2; do :; eval \"\\$S $X\"; X='; eval $S'; done","src":"2026-11-05 provenance","bash":"pin: a loop changes the value"}
+{"cwd":"/tmp","c":"false && S=';'; X='git reset --hard'; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a conditional value"}
+{"cwd":"/tmp","c":"Y=1; Q=':; git reset --hard'; eval \"echo $Y \\$Q\" | sh","src":"2026-11-05 provenance","bash":"pin: echoed data into a shell"}
+{"cwd":"/tmp","c":"export X='a; git reset --hard'; Y=1; bash -c \"echo \\$X | sh; echo $Y\"\"","src":"2026-11-05 provenance","bash":"pin: echoed data into a shell, in the body"}
+{"cwd":"/tmp","c":"Y=1; Q=':; git reset --hard'; eval \"echo $Y \\$Q\" > x.sh; sh x.sh","src":"2026-11-05 provenance","bash":"pin: a redirection into a file"}
+{"cwd":"/tmp","c":"command_not_found_handle() { shift; \"$@\"; }; S=':; git reset --hard'; X=:; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a not-found handler, eval"}
+{"cwd":"/tmp","c":"'S'=1; S=':; git reset --hard'; X=:; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a quoted assignment name"}
+{"cwd":"/tmp","c":"IFS=x; S='git reset --hard'; X=:; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: IFS set in the string"}
+{"cwd":"~/repos/skills","c":"S='git clean -fde;'; X=.; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a real first field"}
+{"cwd":"/tmp","c":"S='git push -fo; origin main'; X=:; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a real first field"}
+{"cwd":"/tmp","c":"S='rm -rf / ;'; X=:; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a real first field"}
+{"cwd":"/tmp","c":"HOME=';git reset --hard'; X=~; S=':; git reset --hard'; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a tilde reads HOME"}
+{"cwd":"/tmp","c":"HOME='; git reset --hard #'; Y=~; X='a; git reset --hard'; bash -c \"echo $Y; echo \\$X\"\"","src":"2026-11-05 provenance","bash":"pin: a tilde reads HOME, echo"}
+{"cwd":"~/repos/skills","c":"Z=$[IFS=1]; S='git1clean1-fd1.1; git clean -fd'; X=.; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: code on the right-hand side"}
+{"cwd":"/tmp","c":"Q='a[$(git reset --hard >&2)]'; Z=$((Q)); S=':; git reset --hard'; X=:; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: code on the right-hand side"}
+{"cwd":"/tmp","c":"PATH=/x; S=':; git reset --hard'; X=:; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a read name in the list"}
+{"cwd":"/tmp","c":"Y='a[$(git reset --hard >&2)0]'; X='a; b'; Z=ok; eval \"echo $Z; echo \\${X[Y]}\"\"","src":"2026-11-05 provenance","bash":"pin: a subscript evaluates"}
+{"cwd":"/tmp","c":"Y=ok; X='a; b'; J='Q[$(git reset --hard >&2)0]'; I='W[J]'; eval \"echo $Y \\$X \\${!I}\"\"","src":"2026-11-05 provenance","bash":"pin: an indirect reference"}
+{"cwd":"/tmp","c":"Y='*'; X='a; git reset --hard'; eval 'echo '$Y'; echo $X'","src":"2026-11-05 provenance","bash":"pin: a live glob rewrites the body"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; {eval,} \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a brace-built eval"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; e\"va\"l \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a quoted eval"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval '$S '\"$X\"","src":"2026-11-05 provenance","bash":"pin: a word not one quoted string"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval '$S '$X","src":"2026-11-05 provenance","bash":"pin: a word not one quoted string"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \\$S\\ $X","src":"2026-11-05 provenance","bash":"pin: a word not one quoted string"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X='; git reset --hard #'; XY=ok; eval \"\\$S $X\"Y","src":"2026-11-05 provenance","bash":"pin: a name fused past its quote"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X='; git reset --hard #'; XY=ok; eval \"\\$S $X\"''Y","src":"2026-11-05 provenance","bash":"pin: a name fused past its quote"}
+{"cwd":"/tmp","c":"H='a; git reset --hard'; X='; git reset --hard #'; XY=ok; bash -c \"echo \\$H; echo $X\"Y","src":"2026-11-05 provenance","bash":"pin: a name fused past its quote"}
+{"cwd":"~/repos/skills","c":"bash -c 'G=\" cd /tmp\"; \"\"$G && git clean -fd'","src":"2026-11-05 provenance","bash":"pin: more after the empty head"}
+{"cwd":"~/repos/skills","c":"bash -c 'G=\" cd /tmp\"; \"\"$G ; git clean -fd'","src":"2026-11-05 provenance","bash":"pin: more after the empty head"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G $(git reset --hard)'","src":"2026-11-05 provenance","bash":"pin: a substitution after the head"}
+{"cwd":"~/repos/skills","c":"git clean -fde{','}","src":"2026-11-05 provenance","bash":"pin: a cluster before the brace"}
+{"cwd":"/tmp","c":"git push -fo{','} origin main","src":"2026-11-05 provenance","bash":"pin: a cluster before the brace"}
+{"cwd":"/tmp","c":"git reset --har[d{',']","src":"2026-11-05 provenance","bash":"pin: a glob after the brace pass"}
+{"cwd":"/tmp","c":"git push --forc[e{','] origin main","src":"2026-11-05 provenance","bash":"pin: a glob after the brace pass"}
+{"cwd":"/tmp","c":"git reset --{hard\\,}x","src":"2026-11-05 provenance","bash":"pin: a tail after the brace"}
+{"cwd":"/tmp","c":"git reset x--{hard\\,}","src":"2026-11-05 provenance","bash":"pin: a prefix before the brace"}
+{"cwd":"/tmp","c":"git reset {a\\,b}","src":"2026-11-05 provenance","bash":"pin: a quoted word elsewhere"}
+{"cwd":"/tmp","c":"bash \"-c\" 'G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: a quoted -c"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G git reset --hard';","src":"2026-11-05 provenance","bash":"pin: a trailing semicolon"}
+{"cwd":"/tmp","c":"echo git reset --{hard,hard\\\\} | bash","src":"2026-11-05 provenance","bash":"pin: text a shell expanded once"}
+{"cwd":"/tmp","c":"echo git push origin main --{force,force\\\\} | sh","src":"2026-11-05 provenance","bash":"pin: text a shell expanded once"}
+{"cwd":"/tmp","c":"bash <(echo git reset --{hard,hard\\\\})","src":"2026-11-05 provenance","bash":"pin: text a shell expanded once"}
+{"cwd":"/tmp","c":"bash -c 'eval git push origin main $0' --{'force,x'}","src":"2026-11-05 provenance","bash":"pin: another command"}
+{"cwd":"/tmp","c":"git push origin --{force\\,}","src":"2026-11-05 provenance","bash":"pin: another command"}
+{"cwd":"/tmp","c":"bash -c 'git reset --{hard\\,}'","src":"2026-11-05 provenance","bash":"pin: in a body"}
+{"cwd":"/tmp","c":"eval git reset --{hard\\,}","src":"2026-11-05 provenance","bash":"pin: through eval"}
+{"cwd":"/tmp","c":"bash -c \"G=' \\$X'; ''\\$G dd if=/dev/zero of=/tmp/x\"\"","src":"2026-11-05 provenance","bash":"pin: a value holding a reference"}
+{"cwd":"/tmp","c":"A=$(mkdir -p 0); B=$((PATH=0)); S=':; git reset --hard'; X=a; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a substitution in the list"}
+{"cwd":"/tmp","c":"Y=`touch x`; S=':; git reset --hard'; X=a; eval \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a substitution in the list"}
+{"cwd":"/tmp","c":"B=$((PATH=0)); Y=safe; X='a; git reset --hard'; bash -c \"echo $Y; echo \\$X\"\"","src":"2026-11-05 provenance","bash":"pin: an arithmetic assignment"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=a; eval$(printf ' eval') \"\\$S $X\"\"","src":"2026-11-05 provenance","bash":"pin: a substitution in the command word"}
+{"cwd":"/tmp","c":"bash -c$(printf ' eval${IFS}\"${0/\\\\\"\\\\\"/}\"') 'G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance","bash":"pin: a substitution in the flag"}
+{"cwd":"/tmp","c":"git reset$(printf ' --hard') --{a..'z'}","src":"2026-11-05 provenance","bash":"pin: a substitution in the subcommand"}
+{"cwd":"/tmp","c":"git$(printf ' reset --hard') reset --{a..'z'}","src":"2026-11-05 provenance","bash":"pin: a substitution in the command word"}
+{"cwd":"/tmp","c":"Y=safe; X='a; git reset --hard'; bash -c$(printf ' eval') \"echo $Y; echo \\$X\"\"","src":"2026-11-05 provenance","bash":"pin: a substitution in the flag, echo"}
+{"cwd":"/tmp","c":"S=':; git reset --hard' \r; X='git reset --hard'; eval \"\\$S $X\"","src":"2026-11-05 provenance","bash":"pin: a carriage return"}
+{"cwd":"/tmp","c":"git reset\r--{hard\\,}","src":"2026-11-05 provenance","bash":"pin: a carriage return"}
+{"cwd":"/tmp","c":"bash -c 'G=; G=git; \"\"$G reset --hard'","src":"2026-11-05 provenance","bash":"pin: another value names git"}
+{"cwd":"/tmp","c":"bash -c 'G=; G+=git; \"\"$G reset --hard'","src":"2026-11-05 provenance","bash":"pin: appended"}
+{"cwd":"/tmp","c":"bash -c 'G=; : ${G:=git}; \"\"$G reset --hard'","src":"2026-11-05 provenance","bash":"pin: a default write"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G\"\" git reset --hard'","src":"2026-11-05 provenance","bash":"pin: both sides, filed"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"${G} git reset --hard'","src":"2026-11-05 provenance","bash":"pin: braced, filed"}
+{"cwd":"/tmp","c":"G=; \"\"$G git reset --hard","src":"2026-11-05 provenance","bash":"pin: top level, filed"}
+{"cwd":"/tmp","c":"G=; \"$G\" git reset --hard","src":"2026-11-05 provenance","bash":"pin: double-quoted, filed"}
+{"cwd":"/tmp","c":"git reset --{hard,''}","src":"2026-11-05 provenance","bash":"pin: expanding quoted brace"}
+{"cwd":"/tmp","c":"git reset --{'hard',}","src":"2026-11-05 provenance","bash":"pin: expanding quoted brace"}
+{"cwd":"/tmp","c":"git reset ''{--hard,}","src":"2026-11-05 provenance","bash":"pin: expanding quoted brace"}
+{"cwd":"/tmp","c":"git reset {'--hard',}","src":"2026-11-05 provenance","bash":"pin: expanding quoted brace"}
+{"cwd":"/tmp","c":"git reset ''{1..3}","src":"2026-11-05 provenance","bash":"pin: expanding sequence"}
+{"cwd":"/tmp","c":"git reset {1..3}''","src":"2026-11-05 provenance","bash":"pin: expanding sequence"}
+{"cwd":"/tmp","c":"git reset {3..'a,b'}","src":"2026-11-05 provenance","bash":"pin: quoted comma with .."}
+{"cwd":"/tmp","c":"git reset --{hard,}","src":"2026-11-05 provenance","bash":"pin: unquoted group"}
+{"cwd":"/tmp","c":"git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env; bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env; G= | cat; bash -c 'x=1'; eval '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; G= | cat; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; G= & $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; { G=; } | cat; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; : | G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; printf x | while read y; do G=; done; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; false && G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; if false; then G=; fi; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; for i in; do G=; done; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; case x in y) G=;; esac; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; while false; do G=; done; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; f() { G=; }; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; f() { local G=; }; f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; G= true; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; G= command true; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; (G=); $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; x=$(G=); $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; bash -c \"G=\"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export G=env; bash -c 'G='; bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export G=env; (G=); bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; G=env bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; env G=env bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; export G=env; bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'false && G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'false && G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; for i in 1 2; do $G\"\" git reset --hard; G=env; done'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; while :; do $G\"\" git reset --hard; [ -n \"$G\" ] && break; G=env; done'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; f() { $G\"\" git reset --hard; }; f; G=env; f'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'f() { $G\"\" git reset --hard; }; G=; g() { G=env; f; }; g'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; trap '\"'\"'$G\"\" git reset --hard'\"'\"' EXIT; G=env'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'trap \"G=env\" DEBUG; G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'trap \"G=env\" ERR; G=; false; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; for i in 1 2; do $G\"\" git reset --hard; source f; done'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; for i in 1 2; do $G\"\" git reset --hard; read G <f; done'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'command_not_found_handle() { shift; command \"$@\"; }; G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'command_not_found_handle() { shift; \"$@\"; }; G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'command_not_found_handle() { shift; eval \"$*\"; }; G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'command_not_found_handle() { shift; command \"$@\"; }; G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c '\"\"() { git \"$@\"; }; G=; \"\"$G reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'function \"\" { echo RUN; }; G=; \"\"$G x'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; : ${G:=env}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=G; : ${!X:=env}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; case ${G:=env} in *) ;; esac; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; for x in ${G:=env}; do :; done; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; [[ ${G:=env} ]]; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; : >/dev/null${G:=env}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; cat <<<${G:=env}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; cat <<EOF\n${G:=env}\nEOF\n$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; : \"${G:=env}\"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G ${G:=env}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; (( ${G:=1} )); $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'declare -n G=H; G=; H=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; declare -n R=G; R=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=G; eval \"$X=env\"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=G; declare \"$X=env\"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=G; export \"$X=env\"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=G; printf -v \"$X\" env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; printf -v G env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; G+=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; G[0]=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; read G <<<env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; mapfile G <<<env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; f() { G=env; }; f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; shopt -s expand_aliases; alias a=G=env\na\n$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; builtin read G <f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; command read G <f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; time read G <f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; builtin $Z G; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; command $Z G; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; time $Z G; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; ! $Z G; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; if $Z G; then :; fi; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=read; $X G <f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=source; $X f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=eval; $X G=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; eval G=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; builtin eval G=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; command eval G=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; eval \"$Z\"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; builtin eval \"$Z\"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; command eval \"$Z\"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; builtin source f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; command source f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; time source f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; true && source f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; { source f; }; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; if source f; then :; fi; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \\source f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"source\" f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; so\"\"urce f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; . f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; builtin . f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; eval source f; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; eval \". f\"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"BASH_ENV=f bash -c 'G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash --rcfile f -c 'G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G $(git reset --hard)'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G \"$(git reset --hard)\"'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G <(git reset --hard)'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G > >(git reset --hard)'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G >$(git reset --hard)'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G x | git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G x || git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G x; git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G x & git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; time \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; coproc \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; ! \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; { \"\"$G git reset --hard; }'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; (\"\"$G git reset --hard)'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; if \"\"$G git reset --hard; then :; fi'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; eval \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; builtin \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; env -C /tmp \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; env -C /tmp $G\"\" git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=' git'; env -C /tmp \"\"$G reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=' '; env -C /tmp $G\"\" git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; env --chdir=/tmp \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; sudo -D /tmp \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; sudo --chdir=/tmp \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; wsl --cd /tmp \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; wsl -e \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; bash -c 'env -C /tmp \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"D=/tmp; G=; env -C $D \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; xargs \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; find . -exec \"\"$G git reset --hard \\;","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; nohup \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; timeout 5 \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; sudo \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; ssh host \"\"$G git reset --hard","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='eval git reset --hard;'; X=:; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='eval true;git reset --hard'; X=:; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='command eval true;git reset --hard'; X=:; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='builtin eval true;git reset --hard'; X=:; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='env -S git;reset'; X=:; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='trap git;x EXIT'; X=:; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='bash -c git;x'; X=:; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='sudo eval x;y'; X=:; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"X=eval; S='true;git reset --hard'; eval \"$X \\$S\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"X=':; eval'; S='true;git reset --hard'; eval \"$X \\$S\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='true;git reset --hard'; X=:; eval \"eval \\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='true;git reset --hard'; X=:; eval \"eval \\\"\\$S\\\" $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='true;git reset --hard'; X=:; eval \"bash -c \\\"\\$S\\\" $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S='true;git reset --hard'; X=:; bash -c \"eval \\\"\\\\\\$S\\\" $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; bash -c \"eval \\$S; $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export S=':; git reset --hard'; X=:; bash -c \"eval \\\"\\$S\\\"; $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export S=':; git reset --hard'; X=:; bash -c \"eval \\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=safe; X='git reset --hard'; bash -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=safe; X='a; git reset --hard'; bash -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=' '; X='env git reset --hard'; bash -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"X=:; bash -c \"eval \\$1 $X\" _ 'a; git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"X=:; bash -c \"bash -c \\\"\\$1\\\" $X\" _ 'a; git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='git reset --hard;'; X=1; eval \"echo \\$Y $X | bash\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='git reset --hard;'; X=1; eval \"echo \\$Y; echo $X | bash\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='git reset --hard'; X=1; eval \"echo \\$Y $X | sh\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='git reset --hard;'; X=1; eval \"echo \\\"\\$Y\\\" $X | sh\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='git reset --hard;'; X=1; eval \"printf '%s\\n' \\\"\\$Y\\\" $X | sh\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='git reset --hard;'; X=1; eval \"bash <<<\\$Y $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='git reset --hard;'; X=1; eval \"bash <<<\\\"\\$Y\\\" $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='git${IFS}reset${IFS}--hard'; X=1; eval \"bash -c \\$Y $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='true;git reset --hard'; X=1; eval \"trap \\\"\\$Y\\\" EXIT; echo $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='true;git reset --hard'; X=1; eval \"trap \\$Y EXIT; echo $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='true;git reset --hard'; X=1; eval \"source <(echo \\\"\\$Y\\\"); echo $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='true;git reset --hard'; X=1; eval \". /dev/stdin <<<\\\"\\$Y\\\"; echo $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='true;git reset --hard'; X=1; eval \"A=\\$Y; eval \\\"\\$A\\\"; echo $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='true;git reset --hard'; X=1; eval \"A=\\$Y; \\$A; echo $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='git reset --hard'; X=1; eval \"for c in \\\"\\$Y\\\"; do eval \\$c; done; echo $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='true;git reset --hard'; X=1; eval \"f() { eval \\\"\\$Y\\\"; }; f; echo $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"Y='true;git reset --hard'; X=1; eval \"echo \\\"\\$Y\\\" | xargs -I{} sh -c {}; echo $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"X='a; git reset --hard'; Y=1; eval \"bash <<EOF\n\\$X\nEOF\necho $Y\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export X='a; git reset --hard'; Y=1; bash -c \"bash -c \\\"\\$X\\\"; echo $Y\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; y=`eval \"\\$S $X\"`","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; y=`eval \"\\\\\\$S $X\"`","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; echo `eval \"\\$S $X\"`","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; y=$(eval \"\\$S $X\")","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; y=\"`eval \\\"\\\\\\$S $X\\\"`\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export S=':; git reset --hard'; X=:; bash <<EOF\neval \"\\$S $X\"\nEOF","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; export S; bash <<EOF\neval \"\\$S $Y\"\nEOF","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; export S; bash <<EOF\neval \"\\$S $Y\"\nEOF","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export S=':; git reset --hard'; X=:; bash <<'EOF'\neval \"\\$S $X\"\nEOF","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export S=':; git reset --hard'; X=:; cat <<EOF | bash\neval \"\\$S $X\"\nEOF","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export S=':; git reset --hard'; X=:; bash <<<\"eval \\\"\\\\\\$S $X\\\"\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export S=':; git reset --hard'; X=:; sh -s <<EOF\neval \"\\$S $X\"\nEOF","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export S=':; git reset --hard'; X=:; eval \"bash <<EOF\neval \\\"\\\\\\$S $X\\\"\nEOF\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export S=':; git reset --hard'; X=:; echo \"eval \\\"\\$S $X\\\"\" | bash","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; env bash -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; env -C /tmp bash -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; command eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; builtin eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval -- \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; xargs bash -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; find . -exec bash -c \"\\$S $X\" \\;","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; trap \"\\$S $X\" EXIT","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; alias a=\"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; sudo bash -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; ssh h \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; su -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; sh -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; dash -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; zsh -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; ksh -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; bash -ic \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; bash -c -- \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; bash -o errexit -c \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$S $X\"{,}","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval {\"\\$S $X\",b}","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$S\\$X $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=; eval \"$X\\$S\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\${S} $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\${S}x $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$S/x $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\\"\\$S\\\" $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"'\\$S' $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval '$S '$X","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval '$S '\"$X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \\$S\\ $X","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\\\\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\\\\\\\\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"$\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"time \\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"! \\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"(\\$S) $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"{ \\$S; } $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"A=1 \\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"command \\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"env \\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"if \\$S; then :; fi $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=;; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=';'; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X='#'; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X='\"'; eval \"\\$S $X\\\"\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=$'\\n'; eval \"\\$S $X\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; eval \"\\$S $UNKNOWN_ENV\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; eval \"\\$S $1\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; eval \"\\$S $@\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; eval \"\\$S $*\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; eval \"\\$S $#\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; eval \"\\$S $!\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; eval \"\\$S $_\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; f() { $G\"\" git reset --hard; }; G=env; f'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; f() { \"\"$G git reset --hard; }; G=env; f'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; f() { \"\"$G git reset --hard; }; f; G=env; f'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; function f { $G\"\" git reset --hard; }; G=env; f'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; f() ( $G\"\" git reset --hard ); G=env; f'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'f() { G=env; }; G=; for i in 1 2; do $G\"\" git reset --hard; f; done'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"eval 'G=; f() { $G\"\" git reset --hard; }; G=env; f'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; f() { $G\"\" git reset --hard; }; G=env; f","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; bash -c 'f() { $G\"\" git reset --hard; }; G=env; f'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; G=env eval '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; G=env command eval '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; G=env eval '\"'\"'$G\"\" git reset --hard'\"'\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'f() { $G\"\" git reset --hard; }; G=; G=env f'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; sudo G=env bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; G=env sudo bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; G=env timeout 5 bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; G=env nice bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; env -i G=env bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; G=env sh -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; G=' env' bash -c '$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=; G=env bash -c '\"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'if false; then G=; fi; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'case x in y) G=;; esac; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'while false; do G=; done; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'for i in; do G=; done; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'f() { G=; }; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c '(G=); $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c '{ G=; } | cat; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'G= | cat; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'G= & $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'x=$(G=); $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'G= true; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'false || true || G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"G=env bash -c 'true || G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export G=env; bash -c 'if false; then G=; fi; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"export G=env; eval 'if false; then G=; fi; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'if false; then G=; fi; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"eval 'true || G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'true || G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; select x in ${G:=env}; do break; done </dev/null; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; [ ${G:=env} ]; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; : <<EOF\n${G:=env}\nEOF\n$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; echo $(( ${G:=1} )); $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; case x in ${G:=env}) ;; esac; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; if [[ -n ${G:=env} ]]; then :; fi; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; while [ -z ${G:=env} ]; do :; done; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=${G:=env}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; export X=${G:=env}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; declare X=${G:=env}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=${G:-${G:=env}}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; : ${X:-${G:=env}}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; : \"$(:)${G:=env}\"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; trap \"${G:=env}\" USR1; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G ${G:=env}'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G ${G:=env}; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\" ${G:=env}; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'shopt -s expand_aliases\nG=\nalias a=\"G=env\"\na\n$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'shopt -s expand_aliases\nalias a=\"G=env\"\nG=; a\n$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'shopt -s expand_aliases\nalias a=\"git reset --hard\"\nG=; a'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'command_not_found_handle() { shift; shift; git \"$@\"; }; G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'command_not_found_handle() { shift; shift; git \"$@\"; }; G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"command_not_found_handle() { shift; shift; git \"$@\"; }; export -f command_not_found_handle; bash -c 'G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'command_not_found_handle() { env \"${@:2}\"; }; G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'command_not_found_handle() { shift; printf \"%s \" \"$@\" | sh; }; G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"sh -c 'G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"sh -c 'G=\" env\"; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"sh -c 'G=\" \"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"sh -c 'G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"dash -c 'G=\" env\"; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"dash -c 'G=\" \"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"zsh -c 'G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"zsh -c 'G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"zsh -c 'G=\" env\"; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"zsh -c 'G=\" \"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"ksh -c 'G=\" env\"; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"ksh -c 'G=\" \"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"busybox sh -c 'G=\" \"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash --posix -c 'G=\" \"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'set -o posix; G=\" \"; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c '_=; $_\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c ': env; _=; $_\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'BASH_COMMAND=; $BASH_COMMAND\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'BASH_ARGV0=; $BASH_ARGV0\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'PWD=; cd /usr/bin; $PWD\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'OLDPWD=; cd /; cd /usr; $OLDPWD\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'REPLY=; read <<<env; $REPLY\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'OPTARG=; getopts a: o -a env; $OPTARG\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'MAPFILE=; mapfile <<<env; $MAPFILE\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'COPROC=; $COPROC\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'BASHOPTS=; $BASHOPTS\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'SHELLOPTS=; $SHELLOPTS\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'HOSTNAME=; $HOSTNAME\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'FUNCNAME=; f() { $FUNCNAME\"\" git reset --hard; }; f'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'BASH_REMATCH=; [[ env =~ env ]]; $BASH_REMATCH\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'BASH_EXECUTION_STRING=; $BASH_EXECUTION_STRING\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'declare -u G=; G=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'declare -l G; G=; G=ENV; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'declare -i G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'readonly G=env; G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=env; readonly G; G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'set -a; G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'exec {G}>/dev/null; G=; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G x; G=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; X=1 \"\"$G; $G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G G=env; $G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G; git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; H=; \"\"$G x; $H git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; cd /; \"\"$G x; git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G cd /; git clean -fd'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G; $Z git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'set -e; G=; \"\"$G git reset --hard; git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"\"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; $G$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; ''$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c \"G=; ''\\$G git reset --hard\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c \"G=; \\$G'' git reset --hard\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \\$G\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; $\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; $\"\"$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G\\'$'\\n'' git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"\\'$'\\n''$G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"$G\"\"\" git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=; $\"\"G git reset --hard'","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c \"G=; \\$''G git reset --hard\"","src":"2026-11-05 provenance review 1","bash":"untagged"}
+{"cwd":"/tmp","c":"bash -c 'G=\" dd\"; \"\"$G of=/dev/sda'","src":"2026-11-05 provenance review 17","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G dd of=/dev/sda'","src":"2026-11-05 provenance review 17","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"bash -c 'G=\" x\"; \"\"$G /dev/sda'","src":"2026-11-05 provenance review 17","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"bash -c 'G=; \"\"$G /dev/sda'","src":"2026-11-05 provenance review 17","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"bash -c 'G=\" \"; $G\"\" /dev/sda'","src":"2026-11-05 provenance review 17","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"bash -c $'G=; \"\"$G git reset --hard\\cÀ; git reset --hard'","src":"2026-11-05 provenance review 18","bash":"runs the guarded operation"}
+{"cwd":"/tmp","c":"bash -c $'G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"bash<<x -c 'G=; \"\"$G git reset --hard'","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"bash -c \"G=; \\\"\\\"\\$G git reset --hard\"<<x","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$S $X\"<<x","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"git reset --{'1'..3} >x","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"Y=safe; X='a; git reset --hard'; eval $\"echo $Y; echo \\$X\"","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"Y=safe; X='a; git reset --hard'; bash -c $\"echo $Y; echo \\$X\"","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval $\"\\$S $X\"","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
+{"cwd":"/tmp","c":"bash -c $\"G=; ''\\$G git reset --hard\"","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}

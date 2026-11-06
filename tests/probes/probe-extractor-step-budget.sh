@@ -226,7 +226,7 @@ _check "S4 the whole-text regexes are the five known linear ones" $? "got: $got"
 # build reproduces it) and the budget meters every read through it, so a change to it is a reviewed event: its blob
 # is pinned here and re-pinned in the landing that changes it (K11, 2026-11-04). Comparing with HEAD instead redded
 # every such landing in the validation worker, whose sealed HEAD is the parent commit (3997ca19).
-TOK_BLOB=0275e39d88b9053e8f944f4f58479817dcdd9467
+TOK_BLOB=85be1870b8729f620c2789541de04a8835cc5083
 tok=$(git hash-object "$REPO/dhx/lib/shell-tokenize.js" 2>/dev/null)
 [[ $tok == "$TOK_BLOB" ]]
 _check "S5 the generated tokenizer is the reviewed build" $? "dhx/lib/shell-tokenize.js blob ${tok:-unreadable}, pinned $TOK_BLOB"

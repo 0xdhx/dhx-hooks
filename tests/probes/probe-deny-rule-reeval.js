@@ -1217,6 +1217,13 @@ console.log('--- directory joins (brief 5, 2026-11-05; operator F1/F2) ---');
 expect('CW-D27 PIN an unknown word at top level reads as the bare command: a plain push (C14 refused it arg-undeterminable)', 'env -C /tmp git push origin "$BRANCH"', 'allow');
 expect('CW-D28 PIN … behind sudo -D', 'sudo -D /tmp git push origin "$BRANCH"', 'allow');
 expect('CW-D29 PIN a known value still meets the rule', 'F=--force; env -C /tmp git push $F origin', 'block', /git push --force \*/);
+// Per-reference provenance (2026-11-05): tests/fixtures/extractor-provenance/cells.jsonl (the git guard probe's header).
+console.log('--- per-reference provenance ---');
+for (const line of fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'extractor-provenance', 'cells.jsonl'), 'utf8').split('\n')) {
+  if (!line) continue;
+  const cell = JSON.parse(line);
+  expect(cell.n, cell.c, cell.deny, /./);
+}
 console.log('--- key-read guard still runs after the re-evaluator ---');
 expect('cat ~/.ssh/id_rsa', 'cat ~/.ssh/id_rsa', 'block', /Key read guard:/);
 expect("bash -c 'cat ~/.ssh/id_ed25519'", "bash -c 'cat ~/.ssh/id_ed25519'", 'block', /Key read guard:/);

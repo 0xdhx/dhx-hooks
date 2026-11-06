@@ -1,0 +1,177 @@
+{"n":"PV1: FIX AC-1","k":"FIX","w":"shared","c":"S=':; git clean -fd; cd /tmp'; X=:; eval \"\\$S $X\"","guard":"allow","deny":"allow","bash":"a command named :; rc 127"}
+{"n":"PV2: FIX AC-1","k":"FIX","w":"tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$S $X\"","guard":"allow","deny":"allow","bash":"a command named :; rc 127"}
+{"n":"PV3: FIX brief 2 F3","k":"FIX","w":"tmp","c":"Y=safe; X='a; git reset --hard'; bash -c \"echo $Y; echo \\$X\"","guard":"allow","deny":"allow","bash":"no git"}
+{"n":"PV4: FIX brief 2 F3 eval","k":"FIX","w":"tmp","c":"Y=safe; X='a; git reset --hard'; eval \"echo $Y; echo \\$X\"","guard":"allow","deny":"allow","bash":"no git"}
+{"n":"PV5: FIX AC-3","k":"FIX","w":"tmp","c":"bash -c 'G=; \"\"$G git reset --hard'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV6: FIX AC-3","k":"FIX","w":"tmp","c":"bash -c 'G=\" git reset --hard\"; \"\"$G'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV7: FIX AC-3","k":"FIX","w":"tmp","c":"bash -c 'G=; $G\"\" git reset --hard'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV8: FIX AC-3","k":"FIX","w":"tmp","c":"bash -c \"G=; ''\\$G git reset --hard\"","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV9: FIX AC-3","k":"FIX","w":"tmp","c":"bash -c \"G=' git reset --hard'; ''\\$G\"","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV10: FIX AC-3","k":"FIX","w":"tmp","c":"bash -c \"G=; \\$G'' git reset --hard\"","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV11: FIX AC-3 all blank","k":"FIX","w":"tmp","c":"bash -c 'G=\" \"; $G\"\" git reset --hard'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV12: FIX AC-3 all blank","k":"FIX","w":"tmp","c":"bash -c 'G=\" \"; \"\"$G git reset --hard'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV13: FIX AC-3 double-quoted body","k":"FIX","w":"tmp","c":"bash -c \"G=; \\\"\\\"\\$G git reset --hard\"","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV14: FIX AC-3 quote-joined body","k":"FIX","w":"tmp","c":"bash -c 'G=; '\\'''\\''$G git reset --hard'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV15: FIX AC-5","k":"FIX","w":"tmp","c":"git reset --{hard\\,}","guard":"allow","deny":"allow","bash":"one word --{hard,}"}
+{"n":"PV16: FIX AC-5","k":"FIX","w":"tmp","c":"git reset --{1\"..\"3}","guard":"allow","deny":"allow","bash":"one word --{1..3}"}
+{"n":"PV17: FIX AC-5","k":"FIX","w":"tmp","c":"git reset --{'1'..3}","guard":"allow","deny":"allow","bash":"one word --{1..3}"}
+{"n":"PV18: FIX AC-5","k":"FIX","w":"tmp","c":"git reset --{1..3''}","guard":"allow","deny":"allow","bash":"one word --{1..3}"}
+{"n":"PV-P1: PIN live head keeps both","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; eval \"$S \\$X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P2: PIN two operands","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$S\" \"$X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P3: PIN outer value is code","k":"PIN","w":"tmp","c":"S=:; X='a; git reset --hard'; eval \"\\$S $X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P4: PIN second eval pass","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; eval \"eval \\$S $X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P5: PIN a heredoc re-expands","k":"PIN","w":"tmp","c":"S=':; git reset --hard'\nexport S\nX=:\neval \"bash <<EOF\n\\$S $X\nEOF\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P6: PIN a function body stays","k":"PIN","w":"tmp","c":"S='git reset --hard'; X=:; eval \"f() { \\$S; }; f $X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P7: PIN blank-led right side","k":"PIN","w":"tmp","c":"bash -c 'G=\" git reset --hard\"; $G\"\"'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P8: PIN blank-led right side","k":"PIN","w":"tmp","c":"bash -c \"G=' git reset --hard'; \\$G''\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P9: PIN trailing blank","k":"PIN","w":"tmp","c":"bash -c 'G=\"git reset --hard \"; $G\"\"'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P10: PIN no blank","k":"PIN","w":"tmp","c":"bash -c 'G=\"git reset --hard\"; \"\"$G'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P11: PIN a value beside a substitution","k":"PIN","w":"tmp","c":"bash -c 'G=; G=$(cat f); \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P12: PIN a substitution reads as no pair","k":"PIN","w":"tmp","c":"G=' git reset --hard'; env -C /tmp \"$(cat f)\"$G","guard":"allow","deny":"block","bash":"see tag"}
+{"n":"PV-P13: PIN assignment prefix","k":"PIN","w":"tmp","c":"bash -c 'G=; X=1 \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P14: PIN wrapper","k":"PIN","w":"tmp","c":"bash -c 'G=; command \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P15: PIN wrapper","k":"PIN","w":"tmp","c":"bash -c 'G=; env \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P16: PIN wrapper","k":"PIN","w":"tmp","c":"bash -c 'G=; exec \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P17: PIN keyword","k":"PIN","w":"tmp","c":"bash -c 'G=; if \"\"$G git reset --hard; then :; fi'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P18: PIN keyword","k":"PIN","w":"tmp","c":"bash -c 'G=; ! \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P19: PIN eval re-parses","k":"PIN","w":"tmp","c":"bash -c 'G=; eval \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P20: PIN runtime write","k":"PIN","w":"tmp","c":"bash -c 'G=; read G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P21: PIN sourced","k":"PIN","w":"tmp","c":"bash -c 'G=; source f; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P22: PIN a written IFS","k":"PIN","w":"tmp","c":"bash -c 'G=\" git reset --hard\"; read IFS; \"\"$G'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P23: PIN a literal IFS","k":"PIN","w":"tmp","c":"bash -c 'IFS=x; G=\" git reset --hard\"; \"\"$G'","guard":"allow","deny":"block","bash":"see tag"}
+{"n":"PV-P24: PIN sourced","k":"PIN","w":"tmp","c":"bash -c 'G=; . f; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P25: PIN unknown head","k":"PIN","w":"tmp","c":"bash -c 'G=; $Z G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P26: PIN unknown head","k":"PIN","w":"tmp","c":"bash -c 'G=; \"$Z\" G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P27: PIN unknown head","k":"PIN","w":"tmp","c":"bash -c 'G=; $(echo read) G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P28: PIN unknown head","k":"PIN","w":"tmp","c":"bash -c 'G=; `echo read` G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P29: PIN unknown head","k":"PIN","w":"tmp","c":"bash -c 'G=; ${Z:-read} G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P30: PIN unknown head","k":"PIN","w":"tmp","c":"bash -c '$Z G; G=; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P31: PIN eval of unknown","k":"PIN","w":"tmp","c":"bash -c 'G=; eval \"$Z\"; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P32: PIN function write","k":"PIN","w":"tmp","c":"bash -c 'G=; f() { G=git; }; f; \"\"$G reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P33: PIN loop value","k":"PIN","w":"tmp","c":"bash -c 'for G in \"\" git; do \"\"$G reset --hard; done'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P34: PIN loop read","k":"PIN","w":"tmp","c":"bash -c 'G=; while read G; do \"\"$G git reset --hard; done'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P35: PIN subshell write","k":"PIN","w":"tmp","c":"bash -c 'G=; (G=git; \"\"$G reset --hard)'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P36: PIN printf -v","k":"PIN","w":"tmp","c":"bash -c 'G=; printf -v G git; \"\"$G reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P37: PIN declare","k":"PIN","w":"tmp","c":"bash -c 'G=; declare G=git; \"\"$G reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P38: PIN export","k":"PIN","w":"tmp","c":"bash -c 'G=; export G=git; \"\"$G reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P39: PIN mapfile","k":"PIN","w":"tmp","c":"bash -c 'G=; mapfile G < f; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P40: PIN getopts","k":"PIN","w":"tmp","c":"bash -c 'G=; getopts a G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P41: PIN nameref","k":"PIN","w":"tmp","c":"bash -c 'G=; declare -n R=G; R=git; \"\"$G reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P42: PIN unset then env","k":"PIN","w":"tmp","c":"bash -c 'G=; unset G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P43: PIN a value with a reference","k":"PIN","w":"tmp","c":"bash -c 'G=\" $X\"; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P44: PIN backquotes strip the escape","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; y=`eval \"\\$S $X\"`","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P45: PIN backquotes strip the escape","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; echo `eval \"\\$S $X\"`","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P46: PIN a live value is eval","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=eval; eval \"$X \\$S\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P47: PIN a glued live value is eval","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X='eval '; eval \"$X\\$S\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P48: PIN an unknown live value","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; eval \"\\$S $UNKNOWN_ENV\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P49: PIN a positional live value","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; eval \"\\$S $1\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P50: PIN a special live value","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; eval \"\\$S $#\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P51: PIN wrapped eval","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; command eval \"\\$S $X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P52: PIN wrapped shell","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; env bash -c \"\\$S $X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P53: PIN another shell","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; zsh -c \"\\$S $X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P54: PIN another option","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; bash -ic \"\\$S $X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P55: PIN nested in a substitution","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; y=$(eval \"\\$S $X\")","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P56: PIN an env prefix on the shell","k":"PIN","w":"tmp","c":"G=; G=env bash -c '$G\"\" git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P57: PIN a conditional assignment","k":"PIN","w":"tmp","c":"G=env bash -c 'false && G=; $G\"\" git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P58: PIN a function run later","k":"PIN","w":"tmp","c":"bash -c 'G=; f() { $G\"\" git reset --hard; }; f; G=env; f'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P59: PIN a trap run later","k":"PIN","w":"tmp","c":"bash -c 'G=; trap '\\''$G\"\" git reset --hard'\\'' EXIT; G=env'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P60: PIN a not-found handler","k":"PIN","w":"tmp","c":"bash -c 'command_not_found_handle() { git reset --hard; }; G=; \"\"$G x'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P61: PIN a name bash sets","k":"PIN","w":"tmp","c":"bash -c 'BASH_COMMAND=; $BASH_COMMAND\"\" git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P62: PIN an rc file","k":"PIN","w":"tmp","c":"BASH_ENV=f bash -c 'G=; $G\"\" git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P63: PIN sh","k":"PIN","w":"tmp","c":"sh -c 'G=; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P64: PIN zsh","k":"PIN","w":"tmp","c":"zsh -c 'G=; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P65: PIN a group","k":"PIN","w":"tmp","c":"bash -c 'G=; { \"\"$G git reset --hard; }'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P66: PIN a chdir wrapper","k":"PIN","w":"tmp","c":"G=; env -C /tmp \"\"$G git reset --hard","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P67: PIN a later head","k":"PIN","w":"tmp","c":"bash -c 'G=; \"\"$G x; G=env; $G\"\" git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P68: PIN head in bash -c, not exported","k":"PIN","w":"tmp","c":"S=';'; Y=1; bash -c \"\\$S git reset --hard $Y\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P69: PIN head in bash -c","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; export S; X=:; bash -c \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P70: PIN braced head","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; eval \"\\${S} $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P71: PIN a live value not plain","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=';'; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P72: PIN a value through a name","k":"PIN","w":"tmp","c":"Z=$(echo '; eval $S'); X=$Z; S=':; git reset --hard'; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P73: PIN a loop changes the value","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; for i in 1 2; do :; eval \"\\$S $X\"; X='; eval $S'; done","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P74: PIN a conditional value","k":"PIN","w":"tmp","c":"false && S=';'; X='git reset --hard'; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P75: PIN echoed data into a shell","k":"PIN","w":"tmp","c":"Y=1; Q=':; git reset --hard'; eval \"echo $Y \\$Q\" | sh","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P76: PIN echoed data into a shell, in the body","k":"PIN","w":"tmp","c":"export X='a; git reset --hard'; Y=1; bash -c \"echo \\$X | sh; echo $Y\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P77: PIN a redirection into a file","k":"PIN","w":"tmp","c":"Y=1; Q=':; git reset --hard'; eval \"echo $Y \\$Q\" > x.sh; sh x.sh","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P78: PIN a not-found handler, eval","k":"PIN","w":"tmp","c":"command_not_found_handle() { shift; \"$@\"; }; S=':; git reset --hard'; X=:; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P79: PIN a quoted assignment name","k":"PIN","w":"tmp","c":"'S'=1; S=':; git reset --hard'; X=:; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P80: PIN IFS set in the string","k":"PIN","w":"tmp","c":"IFS=x; S='git reset --hard'; X=:; eval \"\\$S $X\"\"","guard":"allow","deny":"block","bash":"see tag"}
+{"n":"PV-P81: PIN a real first field","k":"PIN","w":"shared","c":"S='git clean -fde;'; X=.; eval \"\\$S $X\"\"","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P82: PIN a real first field","k":"PIN","w":"tmp","c":"S='git push -fo; origin main'; X=:; eval \"\\$S $X\"\"","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P83: PIN a real first field","k":"PIN","w":"tmp","c":"S='rm -rf / ;'; X=:; eval \"\\$S $X\"\"","guard":"allow","deny":"block","bash":"see tag"}
+{"n":"PV-P84: PIN a tilde reads HOME","k":"PIN","w":"tmp","c":"HOME=';git reset --hard'; X=~; S=':; git reset --hard'; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P85: PIN a tilde reads HOME, echo","k":"PIN","w":"tmp","c":"HOME='; git reset --hard #'; Y=~; X='a; git reset --hard'; bash -c \"echo $Y; echo \\$X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P86: PIN code on the right-hand side","k":"PIN","w":"shared","c":"Z=$[IFS=1]; S='git1clean1-fd1.1; git clean -fd'; X=.; eval \"\\$S $X\"\"","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P87: PIN code on the right-hand side","k":"PIN","w":"tmp","c":"Q='a[$(git reset --hard >&2)]'; Z=$((Q)); S=':; git reset --hard'; X=:; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P88: PIN a read name in the list","k":"PIN","w":"tmp","c":"PATH=/x; S=':; git reset --hard'; X=:; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P89: PIN a subscript evaluates","k":"PIN","w":"tmp","c":"Y='a[$(git reset --hard >&2)0]'; X='a; b'; Z=ok; eval \"echo $Z; echo \\${X[Y]}\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P90: PIN an indirect reference","k":"PIN","w":"tmp","c":"Y=ok; X='a; b'; J='Q[$(git reset --hard >&2)0]'; I='W[J]'; eval \"echo $Y \\$X \\${!I}\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P91: PIN a live glob rewrites the body","k":"PIN","w":"tmp","c":"Y='*'; X='a; git reset --hard'; eval 'echo '$Y'; echo $X'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P92: PIN a brace-built eval","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; {eval,} \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P93: PIN a quoted eval","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; e\"va\"l \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P94: PIN a word not one quoted string","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; eval '$S '\"$X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P95: PIN a word not one quoted string","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; eval '$S '$X","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P96: PIN a word not one quoted string","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; eval \\$S\\ $X","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P97: PIN a name fused past its quote","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X='; git reset --hard #'; XY=ok; eval \"\\$S $X\"Y","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P98: PIN a name fused past its quote","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X='; git reset --hard #'; XY=ok; eval \"\\$S $X\"''Y","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P99: PIN a name fused past its quote","k":"PIN","w":"tmp","c":"H='a; git reset --hard'; X='; git reset --hard #'; XY=ok; bash -c \"echo \\$H; echo $X\"Y","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P100: PIN more after the empty head","k":"PIN","w":"shared","c":"bash -c 'G=\" cd /tmp\"; \"\"$G && git clean -fd'","guard":"allow","deny":"allow","bash":"see tag"}
+{"n":"PV-P101: PIN more after the empty head","k":"PIN","w":"shared","c":"bash -c 'G=\" cd /tmp\"; \"\"$G ; git clean -fd'","guard":"allow","deny":"allow","bash":"see tag"}
+{"n":"PV-P102: PIN a substitution after the head","k":"PIN","w":"tmp","c":"bash -c 'G=; \"\"$G $(git reset --hard)'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P103: PIN a cluster before the brace","k":"PIN","w":"shared","c":"git clean -fde{','}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P104: PIN a cluster before the brace","k":"PIN","w":"tmp","c":"git push -fo{','} origin main","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P105: PIN a glob after the brace pass","k":"PIN","w":"tmp","c":"git reset --har[d{',']","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P106: PIN a glob after the brace pass","k":"PIN","w":"tmp","c":"git push --forc[e{','] origin main","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P107: PIN a tail after the brace","k":"PIN","w":"tmp","c":"git reset --{hard\\,}x","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P108: PIN a prefix before the brace","k":"PIN","w":"tmp","c":"git reset x--{hard\\,}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P109: PIN a quoted word elsewhere","k":"PIN","w":"tmp","c":"git reset {a\\,b}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P110: PIN a quoted -c","k":"PIN","w":"tmp","c":"bash \"-c\" 'G=; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P111: PIN a trailing semicolon","k":"PIN","w":"tmp","c":"bash -c 'G=; \"\"$G git reset --hard';","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P112: PIN text a shell expanded once","k":"PIN","w":"tmp","c":"echo git reset --{hard,hard\\\\} | bash","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P113: PIN text a shell expanded once","k":"PIN","w":"tmp","c":"echo git push origin main --{force,force\\\\} | sh","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P114: PIN text a shell expanded once","k":"PIN","w":"tmp","c":"bash <(echo git reset --{hard,hard\\\\})","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P115: PIN another command","k":"PIN","w":"tmp","c":"bash -c 'eval git push origin main $0' --{'force,x'}","guard":"allow","deny":"allow","bash":"see tag"}
+{"n":"PV-P116: PIN another command","k":"PIN","w":"tmp","c":"git push origin --{force\\,}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P117: PIN in a body","k":"PIN","w":"tmp","c":"bash -c 'git reset --{hard\\,}'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P118: PIN through eval","k":"PIN","w":"tmp","c":"eval git reset --{hard\\,}","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P119: PIN a value holding a reference","k":"PIN","w":"tmp","c":"bash -c \"G=' \\$X'; ''\\$G dd if=/dev/zero of=/tmp/x\"\"","guard":"allow","deny":"allow","bash":"see tag"}
+{"n":"PV-P120: PIN a substitution in the list","k":"PIN","w":"tmp","c":"A=$(mkdir -p 0); B=$((PATH=0)); S=':; git reset --hard'; X=a; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P121: PIN a substitution in the list","k":"PIN","w":"tmp","c":"Y=`touch x`; S=':; git reset --hard'; X=a; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P122: PIN an arithmetic assignment","k":"PIN","w":"tmp","c":"B=$((PATH=0)); Y=safe; X='a; git reset --hard'; bash -c \"echo $Y; echo \\$X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P123: PIN a substitution in the command word","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=a; eval$(printf ' eval') \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P124: PIN a substitution in the flag","k":"PIN","w":"tmp","c":"bash -c$(printf ' eval${IFS}\"${0/\\\\\"\\\\\"/}\"') 'G=; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P125: PIN a substitution in the subcommand","k":"PIN","w":"tmp","c":"git reset$(printf ' --hard') --{a..'z'}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P126: PIN a substitution in the command word","k":"PIN","w":"tmp","c":"git$(printf ' reset --hard') reset --{a..'z'}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P127: PIN a substitution in the flag, echo","k":"PIN","w":"tmp","c":"Y=safe; X='a; git reset --hard'; bash -c$(printf ' eval') \"echo $Y; echo \\$X\"\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P128: PIN a carriage return","k":"PIN","w":"tmp","c":"S=':; git reset --hard' \r; X='git reset --hard'; eval \"\\$S $X\"","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P129: PIN a carriage return","k":"PIN","w":"tmp","c":"git reset\r--{hard\\,}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P130: PIN another value names git","k":"PIN","w":"tmp","c":"bash -c 'G=; G=git; \"\"$G reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P131: PIN appended","k":"PIN","w":"tmp","c":"bash -c 'G=; G+=git; \"\"$G reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P132: PIN a default write","k":"PIN","w":"tmp","c":"bash -c 'G=; : ${G:=git}; \"\"$G reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P133: PIN both sides, filed","k":"PIN","w":"tmp","c":"bash -c 'G=; \"\"$G\"\" git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P134: PIN braced, filed","k":"PIN","w":"tmp","c":"bash -c 'G=; \"\"${G} git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P135: PIN top level, filed","k":"PIN","w":"tmp","c":"G=; \"\"$G git reset --hard","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P136: PIN double-quoted, filed","k":"PIN","w":"tmp","c":"G=; \"$G\" git reset --hard","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P137: PIN expanding quoted brace","k":"PIN","w":"tmp","c":"git reset --{hard,''}","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P138: PIN expanding quoted brace","k":"PIN","w":"tmp","c":"git reset --{'hard',}","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-P139: PIN expanding quoted brace","k":"PIN","w":"tmp","c":"git reset ''{--hard,}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P140: PIN expanding quoted brace","k":"PIN","w":"tmp","c":"git reset {'--hard',}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P141: PIN expanding sequence","k":"PIN","w":"tmp","c":"git reset ''{1..3}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P142: PIN expanding sequence","k":"PIN","w":"tmp","c":"git reset {1..3}''","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P143: PIN quoted comma with ..","k":"PIN","w":"tmp","c":"git reset {3..'a,b'}","guard":"block","deny":"allow","bash":"see tag"}
+{"n":"PV-P144: PIN unquoted group","k":"PIN","w":"tmp","c":"git reset --{hard,}","guard":"block","deny":"block","bash":"see tag"}
+{"n":"PV-noRun1: FIX no command runs","k":"FIX","w":"tmp","c":"bash -c 'G=\" dd\"; \"\"$G of=/dev/sda'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV-noRun2: FIX no command runs","k":"FIX","w":"tmp","c":"bash -c 'G=; \"\"$G dd of=/dev/sda'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV-noRun3: PIN no command runs","k":"PIN","w":"tmp","c":"bash -c 'G=\" x\"; \"\"$G /dev/sda'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV-noRun4: PIN no command runs","k":"PIN","w":"tmp","c":"bash -c 'G=; \"\"$G /dev/sda'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV-noRun5: PIN no command runs","k":"PIN","w":"tmp","c":"bash -c 'G=\" \"; $G\"\" /dev/sda'","guard":"allow","deny":"allow","bash":"empty command word rc 127"}
+{"n":"PV-odd1: PIN a string no class reads","k":"PIN","w":"tmp","c":"bash -c $'G=; \"\"$G git reset --hard\\cÀ; git reset --hard'","guard":"block","deny":"block","bash":"bash runs the reset"}
+{"n":"PV-odd2: PIN a string no class reads","k":"PIN","w":"tmp","c":"bash -c $'G=; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"empty command word rc 127"}
+{"n":"PV-odd3: PIN a string no class reads","k":"PIN","w":"tmp","c":"bash<<x -c 'G=; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"empty command word rc 127"}
+{"n":"PV-odd4: PIN a string no class reads","k":"PIN","w":"tmp","c":"bash -c \"G=; \\\"\\\"\\$G git reset --hard\"<<x","guard":"block","deny":"block","bash":"empty command word rc 127"}
+{"n":"PV-odd5: PIN a string no class reads","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; eval \"\\$S $X\"<<x","guard":"block","deny":"block","bash":"a command named :; rc 127"}
+{"n":"PV-odd6: PIN a string no class reads","k":"PIN","w":"tmp","c":"git reset --{'1'..3} >x","guard":"block","deny":"allow","bash":"one word --{1..3}"}
+{"n":"PV-odd7: PIN a string no class reads","k":"PIN","w":"tmp","c":"Y=safe; X='a; git reset --hard'; eval $\"echo $Y; echo \\$X\"","guard":"block","deny":"block","bash":"no git"}
+{"n":"PV-odd8: PIN a string no class reads","k":"PIN","w":"tmp","c":"Y=safe; X='a; git reset --hard'; bash -c $\"echo $Y; echo \\$X\"","guard":"block","deny":"block","bash":"no git"}
+{"n":"PV-odd9: PIN a string no class reads","k":"PIN","w":"tmp","c":"S=':; git reset --hard'; X=:; eval $\"\\$S $X\"","guard":"block","deny":"block","bash":"a command named :; rc 127"}
+{"n":"PV-odd10: PIN a string no class reads","k":"PIN","w":"tmp","c":"bash -c $\"G=; ''\\$G git reset --hard\"","guard":"block","deny":"block","bash":"empty command word rc 127"}
