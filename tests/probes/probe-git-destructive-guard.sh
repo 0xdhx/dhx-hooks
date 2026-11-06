@@ -3529,6 +3529,10 @@ _run_in "$_D/solo" "D=/tmp; if x; then D=$_P; fi; env -C \$D git clean -fd"
 _assert_block "CW19: FIX a directory with two values"
 _run_in "$_D/solo" "D=$_P; echo 'git clean -fd' | sudo -D \$D -s"
 _assert_block "CW20: FIX the stdin-shell directory word"
+_run_in "$_D/norepo" "echo 'git reset --hard' | env -C /tmp bash"
+_assert_block "CW21: FIX the wrapped shell reads the pipe"
+_run_in "$_D/norepo" "env -C /tmp bash <<< 'git reset --hard'"
+_assert_block "CW22: FIX … a here-string"
 _run_in "$_D/solo" "D=$_P; find . -exec env -C \$D git clean -fd \;"
 _assert_block "CW23: FIX the wrapper as find -exec's command"
 _run_in "$_D/solo" "bash -c 'env -C \"\$1\" git clean -fd' _ $_P"
@@ -3580,6 +3584,14 @@ _run_in "$_D/norepo" "$_C"
 _assert_block "CW41: PIN readings spend a pool of their own: the real command after them is still judged (C6 lost it)"
 _run_in "$_D/norepo" 'F=--hard; env -C $(printf /tmp) git reset $F'
 _assert_block "CW42: FIX a substitution in the directory word is no proven empty directory (C7 allowed)"
+_run_in "$_D/norepo" "echo 'git reset --hard' | env -C /tmp sudo -s"
+_assert_block "CW43: FIX a wrapped stdin shell found through the wrapper (C7 allowed)"
+_run_in "$_D/norepo" "echo 'git reset --hard' | env -C /a env -C /b bash"
+_assert_block "CW43b: FIX … through a second chdir wrapper"
+_run_in "$_D/norepo" "echo 'git reset --hard' | env -C /tmp wsl"
+_assert_block "CW43c: FIX … bare wsl"
+_run_in "$_D/norepo" 'echo hi | env -C /tmp git status'
+_assert_allow "CW43d: PIN a pipe into no shell moves nothing"
 _run_in "$_D/norepo" "D=' /tmp git'; env --chdir=\$D reset --hard"
 _assert_allow "CW44: PIN the whole word splits: --chdir= keeps its empty value, env runs nothing (C8 refused)"
 _run_in "$_D/norepo" "D=' /tmp git'; env -C\$D reset --hard"
@@ -3615,6 +3627,23 @@ _assert_allow "CW28: PIN a head naming echo alone stays allowed"
 _run_in "$_P" "D=$_D/solo; env -C \$D git add -A"
 _assert_allow "CW29: PIN the directory word leaves the primary: no new refusal"
 
+# wsl -e runs its words as they are: the same token path as a chdir wrapper. Without -e they are a shell line.
+_run_in "$_D/norepo" 'F=--hard; wsl -e git reset $F'
+_assert_block "CW-W1: FIX a reference behind wsl -e"
+_run_in "$_D/norepo" 'wsl -e git reset $(echo --hard)'
+_assert_block "CW-W2: FIX a substitution behind wsl -e"
+_run_in "$_D/norepo" 'G=git; wsl -e $G reset --hard'
+_assert_block "CW-W3: FIX a \$G head behind wsl -e"
+_run_in "$_D/solo" "D=$_P; wsl --cd \$D -e git clean -fd"
+_assert_block "CW-W4: FIX the directory word: wsl --cd \$D -e"
+_run_in "$_D/solo" "D=$_P; wsl --cd \$D git clean -fd"
+_assert_block "CW-W5: FIX … a shell line"
+_run_in "$_D/solo" "D=$_P; wsl --cd \"\$D\" git clean -fd"
+_assert_block "CW-W6: FIX … double-quoted"
+_run_in "$_D/norepo" 'wsl -e sh -s <<< "git reset --hard"'
+_assert_block "CW-W7: PIN wsl -e sh -s still reads its stdin"
+_run_in "$_D/norepo" 'wsl -e echo git reset --hard'
+_assert_allow "CW-W8: PIN echo stays echo behind wsl -e"
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""

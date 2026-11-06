@@ -110,7 +110,7 @@
 // /proc/self/fd/0, or a `source <(…)` file, walked in THIS shell (SOURCED STDIN, below); the command of a wrapper
 // naming a directory (env -C, sudo -D, run0 -D, systemd-run --working-directory: a body behind a `cd`, via
 // `<head> --chdir`, read once more as the outer shell's words: CHDIR WRAPPERS, at chdirReading); wsl / wsl.exe (`-e`
-// words, else a shell body; via `wsl` or `wsl -d NAME`)
+// words, read the same way, else a shell body; via `wsl` or `wsl -d NAME`)
 // and a root shell with no command, which reads that stdin script (sudo -i / -s, doas -s, bare
 // pkexec, bare wsl; via `<head> (stdin shell)`); xargs's sub-command; find -exec/-execdir/-ok/-okdir; every `$( )`,
 // backtick and `<( )` substitution, including those in redirect targets and unquoted heredocs.
@@ -718,6 +718,7 @@ function wslCommand(w, t, pathAssign) {
   let n = 1;
   let exec = false;
   let cd;
+  const cds = [];
   let distro;
   while (n < t.length) {
     const x = t[n];
@@ -725,20 +726,23 @@ function wslCommand(w, t, pathAssign) {
     if (x === '--') { n++; break; }
     if (WSL_VALUE_FLAGS.has(x)) {
       if (x === '-d' || x === '--distribution' || x === '--distribution-id') distro = t[n + 1] === undefined ? '' : t[n + 1];
-      if (x === '--cd') cd = t[n + 1];
+      if (x === '--cd' && n + 1 < t.length) { cd = t[n + 1]; cds.push({ idx: n + 1, at: 0, word: w[n + 1] }); }
       n += 2;
       continue;
     }
     if (x === '--system') { distro = '(system)'; n++; continue; }
     // `wsl ~` (first argument only) starts in the user's home, as `--cd ~` does; options follow.
-    if (x === '~' && n === 1) { cd = '~'; n++; continue; }
+    if (x === '~' && n === 1) { cd = '~'; cds.push({ idx: n, at: 0, word: w[n] }); n++; continue; }
     if (x.startsWith('-')) return { words: w, pathAssign };
     break;
   }
   const tag = distro === undefined ? 'wsl' : `wsl -d ${distro}`;
   const rest = w.slice(n);
-  if (!rest.length) return { words: [{ text: 'sh', subs: [] }], viaTag: `${tag} (stdin shell)`, outer: w, chdir: cd, pathAssign };
+  const read = { dirs: cds, rest, line: w };
+  if (!rest.length) return { words: [{ text: 'sh', subs: [] }], viaTag: `${tag} (stdin shell)`, outer: w, chdir: cd, chdirRead: cd === undefined ? undefined : read, pathAssign };
   const sq = (x) => `'${x.replace(/'/g, "'\\''")}'`;
+  // Without -e the words are a line for a shell, so its references are live in the body; only the directory is not.
+  if (!exec) read.script = true;
   const line = exec ? rest.map((x) => sq(x.text)).join(' ')
     : rest.map((x) => (/[\s"]/.test(x.text) ? `"${x.text.replace(/(["\\])/g, '\\$1')}"` : x.text)).join(' ');
   const body = (cd !== undefined ? `cd ${cdWord(cd)} && ` : '') + line;
@@ -749,7 +753,7 @@ function wslCommand(w, t, pathAssign) {
   const sh = iw.length ? baseName(iw[0].text).toLowerCase() : '';
   const stdinShell = SHELLS.has(sh) && !iw.slice(1).some((x) => DASH_C_RE.test(x.text)) ? { head: sh, ops: iw.slice(1), chdir: cd } : undefined;
   // `outer`: the wsl command itself is still a command (a deny rule may name it).
-  return { words: [], body, bodyWord: { text: body, subs: rest.flatMap((x) => x.subs || []) }, bodyVia: tag, stdinShell, outer: w, pathAssign };
+  return { words: [], body, bodyWord: { text: body, subs: rest.flatMap((x) => x.subs || []) }, bodyVia: tag, stdinShell, chdirRead: { ...read, text: line }, outer: w, pathAssign };
 }
 
 // Index past `timeout`'s own flags and DURATION, or -1 when the shape is not recognised.
@@ -1038,6 +1042,13 @@ function stripPrefixes(words, acc = {}) {
     }
     w = w.slice(n);
   }
+}
+
+// Whether these wrapped words end in a shell reading its stdin, through any wrapper (`env -C D sudo -s`).
+function readsStdin(words) {
+  const st = stripPrefixes(words);
+  if (st.chdirRead) return !st.chdirRead.rest.length || readsStdin(st.chdirRead.rest);
+  return !!st.words && st.words.length > 0 && SHELLS.has(baseName(st.words[0].text).toLowerCase());
 }
 
 // The statically-knowable stdin a segment writes: echo / printf operands joined.
@@ -3698,11 +3709,13 @@ class Extractor {
   // A file read in the command word stays the body's file residual in the library default, whose opaque head would
   // refuse `env -C D $(cat vars) python3 x`; judgeHead lists that head unknown, its reading of any `$( )` head. No
   // reading in a string naming core.hooksPath (the first-link table: fillHead) or under `oneReading`. Redirections are the
-  // outer shell's and stay on the wrapper's segment.
-  chdirReading({ dirs, rest, line }, ctx, via, tag, depth, stdin, inBody = true) {
+  // outer shell's and stay on the wrapper's segment. So is its stdin: a wrapped shell reading a heredoc, a here-string
+  // or a pipe is read this way although no word expands (the body sees no stdin). `wsl -e WORDS` is the same body with
+  // no `cd`, and `wsl --cd D WORDS` a shell line: its reading is that line, behind the directory word.
+  chdirReading({ dirs, rest, line, script, text }, ctx, via, tag, depth, stdin, inBody = true) {
     const moved = dirs.some((d) => wordExpands(d.word));
     if (depth >= MAX_DEPTH || this.hooksPathText || this.opts.oneReading || spent() || (meter !== null && meter.sideOut)) return;
-    if (!(moved || rest.some(wordExpands))) return;
+    if (script ? !moved : !(moved || rest.some(wordExpands) || (this.stdinFed(ctx) && readsStdin(rest)))) return;
     const dir = dirs.length ? dirs[dirs.length - 1].word : undefined;
     const inner = { ...ctx, outs: [], dups: [] };
     const words = rest.map((x) => (wordExpands(x) ? x : { ...x, quoted: 'single' }));
@@ -3743,6 +3756,7 @@ class Extractor {
         // A directory the outer shell leaves alone is fixed text, an escaped `$` included; `~` stays the shell's.
         if (dir) this.command([{ kind: 'word', text: 'cd', quoted: 'none', subs: [] }, wordExpands(dir) || /^~/.test(dir.text) ? dir : { ...dir, quoted: 'single' }], inner, tagged, depth + 1, true);
         if (stdin !== undefined) this.stdinScripts(stdin, ctx, tagged, depth, '', true);
+        else if (script) this.walk(text, tagged, depth + 1, true);
         else this.command(words, inner, tagged, depth + 1, true);
       });
     };
@@ -3849,6 +3863,23 @@ class Extractor {
     if (read) this.chdirReading(read, ctx, via, undefined, depth, head);
   }
 
+  // The segment piped into this one, or -1.
+  pipedFrom(ctx) {
+    let p = ctx.s - 1;
+    while (p >= 0 && !ctx.segWords(p).length) p--;
+    if (p < 0) return -1;
+    let op;
+    for (let q = p; q < ctx.s; q++) {
+      const text = ctx.sepAfter.get(q);
+      if (text !== undefined && !GROUPING_SEPS.has(text)) op = text;
+    }
+    return op === '|' || op === '|&' ? p : -1;
+  }
+
+  stdinFed(ctx) {
+    return ctx.heredocs.length > 0 || ctx.hereStrings.length > 0 || ctx.stdinProc !== undefined || this.pipedFrom(ctx) >= 0;
+  }
+
   // The script a shell reads from its stdin: a `< <(…)` file, heredocs, here-strings, or the output of an
   // echo / printf (or a heredoc'd cat) piped into it. `child` false: the script runs in THIS shell
   // (`source /dev/stdin`, SOURCED STDIN), as an eval body does.
@@ -3860,15 +3891,8 @@ class Extractor {
     for (const h of ctx.heredocs) this.heredocBody(pre, h, via.concat(`${head} <<`), depth, child);
     for (const hs of ctx.hereStrings) this.body(pre + hs.text, hs.subs, via.concat(`${head} <<<`), depth, child, unexpanded([hs]));
     // stdin piped from the preceding segment, when that segment is an echo / printf.
-    let p = ctx.s - 1;
-    while (p >= 0 && !ctx.segWords(p).length) p--;
+    const p = this.pipedFrom(ctx);
     if (p < 0) return;
-    let op;
-    for (let q = p; q < ctx.s; q++) {
-      const text = ctx.sepAfter.get(q);
-      if (text !== undefined && !GROUPING_SEPS.has(text)) op = text;
-    }
-    if (op !== '|' && op !== '|&') return;
     const src = reconstructedScript(ctx.segWords(p));
     if (src) this.body(pre + src.text, src.subs, via.concat(`| ${head}`), depth, child);
     // `cat <<EOF | sh`: a cat with no file operand passes its heredoc on.

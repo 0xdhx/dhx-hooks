@@ -1990,6 +1990,7 @@ console.log('--- brace expansion (brief 3, 2026-11-04) ---');
   ok('CW9 FIX the directory word: -C $D, --chdir=$D, -C"$D", a cluster', ['env -C $D x', 'env --chdir=$D x', 'env -C"$D" x', 'env -iC$D x', 'sudo --chdir=$D x', 'systemd-run --working-directory=$D x'].every((c) => inBoth(`D=/P; ${c}`, 'cd /P')));
   ok('CW10 PIN a quoted directory word stays as written, known', recs(`env --chdir='$D' x`).some((x) => x.words.join(' ') === 'cd $D' && !x.unknown) && recs(`env -C '$D' x`).some((x) => x.words.join(' ') === 'cd $D' && !x.unknown));
   ok('CW11 FIX the stdin-shell directory word', words(`D=/dev; echo 'tee sda' | sudo -D $D -s`, SO2).includes('cd /dev') && words(`D=/dev; sudo -D $D -s <<< 'tee sda'`).includes('cd /dev'), JSON.stringify(words(`D=/dev; echo 'tee sda' | sudo -D $D -s`, SO2)));
+  ok('CW12 FIX the wrapped shell reads the segment\'s stdin: a pipe, a here-string, a heredoc', [`echo 'tee sda' | env -C /dev bash`, `env -C /dev bash <<< 'tee sda'`, `env -C /dev bash <<EOF\ntee sda\nEOF`].every((c) => inBoth(c, 'tee sda')));
   const sc1 = recs('env -C /tmp git status; pwd').filter((x) => !x.split);
   ok('CW13 PIN the cd and the command share a child scope; the shell after it is untouched', sc1[0].scope !== '0' && sc1[0].scope === sc1[1].scope && sc1[2].scope === '0', JSON.stringify(sc1));
   const red = sc.extractCommands('env -C /dev tee a > sda');

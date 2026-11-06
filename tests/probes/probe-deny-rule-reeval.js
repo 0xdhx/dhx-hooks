@@ -1186,6 +1186,7 @@ console.log('--- directory joins (brief 5, 2026-11-05; operator F1/F2) ---');
   dev('CW-D2 FIX the directory word behind env -C', 'D=/dev; env -C $D tee sda </dev/null', 'block');
   dev('CW-D3 FIX … behind sudo --chdir=', 'D=/dev; sudo --chdir=$D tee sda </dev/null', 'block');
   dev('CW-D4 FIX a $G head behind env -C', 'G=tee; env -C /dev $G sda </dev/null', 'block');
+  dev('CW-D5 FIX the wrapped shell reads the pipe', "echo 'tee sda' | env -C /dev bash", 'block');
   dev('CW-D6 PIN a quoted word holding $ stays as written', `env -C /tmp echo '$F'`, 'allow');
   dev('CW-D7 PIN … as a write target (no device)', `env -C /tmp tee '$F' </dev/null`, 'allow');
   dev('CW-D8 PIN a directory away from /dev moves nothing', 'D=/tmp; env -C $D tee sda </dev/null', 'allow');
