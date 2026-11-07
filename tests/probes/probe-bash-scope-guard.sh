@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # probe-bash-scope-guard.sh
 # SUITE_TIMEOUT: 300  (376 cells; the deadline cells each wait out a 2.0 s cut, the guard-deadline seam's floor, and the cost cells re-run pathological inputs: 63.6 s standalone at load ~15 and 142 s at load ~80, 2026-11-07)
+# CC-STDERR-EXEMPT: spawns no Claude Code child. The one `claude -p` in this file is the text of cell CD-S154
+#   (a corpus shape), handed to the guard on stdin as a command string and never run.
 #
 # Regression probe for dhx/dhx-bash-scope-guard.sh (+ its .py analyzer),
 # PreToolUse:Bash.
