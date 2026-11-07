@@ -4,7 +4,7 @@
 # scripts/lib/cc-region-literals.js). Re-pin ONLY after reading the drift against HP-099 and
 # live_background_work:
 #   bash scripts/verify-cc-leak-check-wording.sh --print > tmp && mv tmp config/cc-leak-check-wording.txt
-# baseline-build: 2.1.318
+# baseline-build: 2.1.319
 caller origin-merge "!0&&_(_(_.attachment.origin,_.attachment.commandMode)"
 caller origin-merge ")],_=_(_.origin,_.commandMode,_.runId)"
 caller origin-merge ".artifactCommentTurn,origin:_(_.origin,_.mode,_.runId)"
@@ -326,6 +326,6 @@ lit sendmessage-resume "`a session on another machine via Remote Control${}`"
 site origin-merge "_(_)??(_===\"task-notification\"?{kind:\"task-notification\"}:void 0)" 08617bae0575fb83/68
 site origin-merge "var _=(_)=>_.mode===\"task-notification\"?{kind:\"task-notification\"}:void 0" 75940058dfa18933/21
 site origin-session-task "!0,origin:{kind:\"task-notification\",producer:\"session-task\"}" aed5801243eaa054/99
-site origin-session-task "..._,origin:{..._.origin??{kind:\"task-notification\"},producer:\"session-task\"}" b636720ded8d82ed/372
+site origin-session-task "..._,origin:{..._.origin??{kind:\"task-notification\"},producer:\"session-task\"}" d348edd6868d2399/379
 site origin-session-task "?.kind===\"task-notification\"?{..._,producer:\"session-task\"}" 5473161cc2fc1672/22
 site origin-session-task "\"task-notification\"},_={kind:\"task-notification\",producer:\"session-task\"}" 6ee40eb4c53d1ecd/14
