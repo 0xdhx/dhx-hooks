@@ -60,8 +60,10 @@ shell where it is. A relative target not starting `./` / `../` searches CDPATH a
 bash does (the hook environment's, the command's own assignment, and the
 directories of the extractor's flow-blind `cdpath` table; its unknown entry only
 when the text writes CDPATH, as it also stands for any run-time body; an unknown
-entry is UNKNOWN): in order, the candidates
-up to and including the first that is a directory now. OLDPWD, HOME and CDPATH
+entry is UNKNOWN): each value on its own (a table directory no value holds is a
+value of one entry), in order, the candidates up to and including the first that
+is a directory now — never one list made of every value, where a value no longer
+set would hide the target the live one finds (close review 1). OLDPWD, HOME and CDPATH
 written anywhere in the text (a literal, an append, `${NAME:=v}`, element zero of
 an array, a value holding references, expanded with every value the environment and the text
 give them, a reference to the name being written reading its earlier value one
@@ -1090,38 +1092,46 @@ def homes_of(env, cmd):
 
 
 def cdpath_entries(env, table, cmd=""):
-    """CDPATH entries a relative cd may search (str | UNKNOWN): the hook environment's, the value this
-    command assigns (the walk's, else Inner's), every value the text writes to it (written(), each reference
-    expanded), and the extractor's table (`cdpath`, flow-blind). May raise Unmodelled."""
+    """The CDPATH values a relative cd may search, each a tuple of entries (str | UNKNOWN) searched on its own:
+    every value the text writes to it (written(), each reference expanded), the hook environment's, the value
+    this command assigns (the walk's, else Inner's), and the extractor's table (`cdpath`, flow-blind), whose
+    entries carry no value boundaries and so each count as a value of one entry. bash searches the one value
+    CDPATH holds when the cd runs; searching the values apart (never one list made of all of them) keeps a value
+    that is no longer set from hiding the target the live one finds (`CDPATH=X; CDPATH=P; cd R` with X/R a
+    directory runs in P/R). May raise Unmodelled."""
     out = []
     for v in written(cmd, "CDPATH"):
         for x in expand_all(env, v, cmd):
-            out += x.split(":") if isinstance(x, str) else [UNKNOWN]
+            out.append(tuple(x.split(":")) if isinstance(x, str) else (UNKNOWN,))
     if os.environ.get("CDPATH"):
-        out += os.environ["CDPATH"].split(":")
+        out.append(tuple(os.environ["CDPATH"].split(":")))
     v = env.vars.get("CDPATH")
     if "CDPATH" in env.vars:
-        out += v.split(":") if isinstance(v, str) else [UNKNOWN]
-    # The table's directories always count (a write the text scan misses, `eval CD""PATH=…`); its unknown entry
-    # only when the text writes CDPATH, since it also stands for any run-time body (`eval "$(ssh-agent -s)"`).
-    out += [e for e in (table or []) if isinstance(e, str)]
+        out.append(tuple(v.split(":")) if isinstance(v, str) else (UNKNOWN,))
+    # The table's directories always count (a write the text scan misses, `eval CD""PATH=…`), each one a value
+    # of its own unless a value above already holds it (where it is searched in that value's order); its unknown
+    # entry only when the text writes CDPATH, since it also stands for any run-time body (`eval "$(ssh-agent -s)"`).
+    known = {e for value in out for e in value}
+    out += [(e,) for e in (table or []) if isinstance(e, str) and e not in known]
     if written(cmd, "CDPATH") and any(e is None for e in (table or [])):
-        out.append(UNKNOWN)
+        out.append((UNKNOWN,))
     return _merge(out)
 
 
 def _cd_targets(cwds, t, cdpath):
-    """Where `cd t` may land from each cwd, and whether it may fail. bash tries, in order, each CDPATH entry
-    (`""` / `.` meaning the cwd) for a relative t not starting `./` / `../`, then the plain directory, and takes
-    the first that is a directory when the cd runs: so the candidates are the ones up to and including the
-    first that is a directory now (one missing now may be made by then). When none is a directory now the cd
-    may fail (bash leaves the shell, OLDPWD and the stack as they were). cdpath is a callable, read only when a
-    relative target needs it. → (candidates, may fail)."""
+    """Where `cd t` may land from each cwd, and whether it may fail. bash tries, in order, each entry of the
+    CDPATH value it holds (`""` / `.` meaning the cwd) for a relative t not starting `./` / `../`, then the
+    plain directory, and takes the first that is a directory when the cd runs: so, for each value cdpath gives
+    (searched apart), the candidates are the ones up to and including the first that is a directory now (one
+    missing now may be made by then). When a value finds none that is a directory now the cd may fail (bash
+    leaves the shell, OLDPWD and the stack as they were). cdpath is a callable, read only when a relative
+    target needs it. → (candidates, may fail)."""
     out, fails = [], False
+    rel = isinstance(t, str) and not t.startswith("/") and t not in (".", "..") and not t.startswith(("./", "../"))
     for d in cwds:
-        order = []
-        if isinstance(t, str) and not t.startswith("/") and t not in (".", "..") and not t.startswith(("./", "../")):
-            for e in cdpath():
+        for value in ((cdpath() or ((),)) if rel else ((),)):
+            order = []
+            for e in value:
                 if e is UNKNOWN:
                     order.append(UNKNOWN)
                 elif e in ("", "."):
@@ -1129,16 +1139,16 @@ def _cd_targets(cwds, t, cdpath):
                 else:
                     e = os.path.expanduser("~") + e[1:] if e == "~" or e.startswith("~/") else e
                     order.append(_abs(d, os.path.join(e, t)))
-        order.append(_abs(d, t))
-        charge(len(order))
-        found = False
-        for c in order:
-            out.append(c)
-            if isinstance(c, str) and os.path.isdir(c):
-                found = True
-                break
-        fails = fails or not found
-    return out, fails
+            order.append(_abs(d, t))
+            charge(len(order))
+            found = False
+            for c in order:
+                out.append(c)
+                if isinstance(c, str) and os.path.isdir(c):
+                    found = True
+                    break
+            fails = fails or not found
+    return list(_merge(out)), fails
 
 
 def _resolved(level, st, cdpath, oldpwd):

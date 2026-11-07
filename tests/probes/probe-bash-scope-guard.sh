@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-bash-scope-guard.sh
-# SUITE_TIMEOUT: 300  (376 cells; the deadline cells each wait out a 2.0 s cut, the guard-deadline seam's floor, and the cost cells re-run pathological inputs: 63.6 s standalone at load ~15 and 142 s at load ~80, 2026-11-07)
+# SUITE_TIMEOUT: 300  (380 cells; the deadline cells each wait out a 2.0 s cut, the guard-deadline seam's floor, and the cost cells re-run pathological inputs: 63.6 s standalone at load ~15 and 142 s at load ~80, 2026-11-07)
 # CC-STDERR-EXEMPT: spawns no Claude Code child. The one `claude -p` in this file is the text of cell CD-S154
 #   (a corpus shape), handed to the guard on stdin as a command string and never run.
 #
@@ -45,9 +45,10 @@
 #        does not split a command); the 2026-11-07 cd-model row (`CD-S` cells); HP-069.
 # Run:   bash tests/probes/probe-bash-scope-guard.sh
 #
-# Negative controls (2026-11-07): the pre-change guard (b93d1d0d) fails the 138 `CD-S`
-# cells labelled FIX or OVER and passes the other 238; with the candidate's cells and the
-# pre-change extractor, CD-S146 and CD-S162 fail (they need the extractor's `cdpath` field).
+# Negative controls (2026-11-07): the pre-change guard (b93d1d0d) fails the 141 `CD-S`
+# cells labelled FIX or OVER and passes the other 239; with the candidate's cells and the
+# pre-change extractor, CD-S146 and CD-S162 fail (they need the extractor's `cdpath` field);
+# the guard before each CDPATH value was searched apart (1a0531b7) fails CD-S173..S175 only.
 # Negative controls (measured 2026-10-01, via PROBE_HOOK_OVERRIDE=<mutant>): see
 # the decisions row — dead harness, rule-A guard-skip removed, rule-C allow-list
 # check inverted. 2026-10-09: the pre-fix guard (e135f132) fails every `inner:`
@@ -761,6 +762,13 @@ _expect deny  "CD-S169 FIX an arithmetic << opens no heredoc to hide a write" "$
 _expect deny  "CD-S170 FIX a \$( ) in an unquoted cat heredoc body runs its HOME= and cd" "$_CX" "cat <<SHAPE >/dev/null"$'\n'"\$(HOME=$R; cd; rm -rf src)"$'\n'"SHAPE"
 _expect deny  "CD-S171 FIX the same with OLDPWD= and cd - in a git commit message" "$_CX" "git commit -q -F- <<SHAPE"$'\n'"msg \$(OLDPWD=$R; cd -; rm -rf src)"$'\n'"SHAPE"
 _expect allow "CD-S172 PIN a quoted-delimiter body's \$( ) is text" "$_CX" "cat <<'SHAPE' >/dev/null"$'\n'"\$(HOME=$R; cd; rm -rf src)"$'\n'"SHAPE"
+# The close review, round 1: a CDPATH value no longer set must not hide the target the live one finds (bash
+# searches only the value CDPATH holds; the cd model searched one list made of every value). X/R is a decoy.
+mkdir -p "$_CX/$_RB"
+_expect deny  "CD-S173 FIX an earlier CDPATH value's decoy dir does not hide R under the live value" "$_CX" "CDPATH=$_CX; CDPATH=$_RP; cd $_CX; cd $_RB; rm -rf src"
+_expect deny  "CD-S174 FIX … inside eval" "$_CX" "eval \"CDPATH=$_CX; CDPATH=$_RP; cd $_CX; cd $_RB; rm -rf src\""
+_expect deny  "CD-S175 FIX … inside bash -c" "$_CX" "bash -c 'CDPATH=$_CX; CDPATH=$_RP; cd $_CX; cd $_RB; rm -rf src'"
+_expect allow "CD-S176 PIN the decoy value alone lands in the unconfigured X/R" "$_CX" "CDPATH=$_CX; cd $_RB; rm -rf src"
 _c60=$(printf 'x%.0s' $(seq 60))
 _expect_cost 0.5 allow "CD-S118 PIN 800 comment lines cost linear time (C12: deadline, refused)" "$R" "cd src"$'\n'"$(for _k in $(seq 800); do printf '# %s\n' "$_c60"; done)"$'\n'"X=\$(date)"$'\n'"cd .."$'\n'"rm -rf build"
 if [[ -n "$_OLDPWD_SAVED" ]]; then export OLDPWD="$_OLDPWD_SAVED"; else unset OLDPWD; fi
