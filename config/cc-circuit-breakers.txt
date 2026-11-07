@@ -1,4 +1,4 @@
-# baseline-build: 2.1.317
+# baseline-build: 2.1.319
 registry dangerousRemoval bypassImmune=1 classifierRouted=1 autoModeDeny=1 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=1
 registry backgroundOperator bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
 registry suspiciousWindowsPath bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
@@ -101,7 +101,6 @@ resolver answers _.canAutoClassifierRun===!0?"auto":"default"
 resolver unit function _0(_1,_2){let _3=_4(_1,_2),_5=_2.mode==="bypassPermissions"||_2.mode==="auto"||_6(_2.mode,_2.isBypassPermissionsModeAvailable);if(typeof _3==="string"&&_5)return _3;if(_5&&(_7(_1?.mcpInfo)||_8(_1?.mcpInfo)||_1?.excludedFromModeBypassAllow?.()===!0||_9(_1?.mcpInfo)&&_2.chromeClassifierFloorEnabled===!0))return _2.canAutoClassifierRun===!0?"auto":"default";return _2.mode}
 resolver unit function _0(_1,_2){let _3=_1?.mcpInfo?.serverName;return _3!==void 0&&_2.mcpPermissionModeOverrides!==void 0?_4(_2.mcpPermissionModeOverrides,_3):void 0}
 bypass function _0(_1,_2,_3,_4){return(_2==="bypassPermissions"||_5(_2,_3)&&_4!==!0)&&_1.excludedFromModeBypassAllow?.()!==!0}
-bypass caller function _0(_1,_2,_3){let{row:_4}=_1;if(_4.hostAsksFirstReference)return!1;try{let{toolUseId:_5}=_3;if(!((_5===void 0?_6(_2,_4,_1.shownFills).size>0:_1.checkedByToolUse.has(_5)||_1.droppedFills.has(_5))||_7(_4)&&_8(_2,_4))||!_4.asksEveryReference&&_9(_3.session,_1.permissionName))return!1;let _10=_11(_3);return!(_12(_1.tool,_13(_1.tool,_10),_10.isBypassPermissionsModeAvailable,_3.forRemoteExecution)&&_1.tool.mcpInfo?.effectiveMaxPermission!=="ask")}catch(_5){return _14(_5),!0}}
 bypass caller function _0(_1,_2,_3,_4){return _5(_1,_4,_3.isBypassPermissionsModeAvailable,_2.forRemoteExecution)&&!_6(_1.name)}
 readers read 09937c19 function _0(_1){return _2(_1).some((_3)=>_4[_3]?.bypassImmune===!0)}
 readers read 75fe799f function _0(_1){return _2(_1).some((_3)=>{let _4=_5[_3];return _4?.bypassImmune===!0&&!_4.waivableInBypass})}
