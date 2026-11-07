@@ -16,8 +16,9 @@
 //
 // 1. Invariant: the deny re-evaluator hosted in dhx/dhx-key-read-guard.js BLOCKS (exit 2,
 //    "Deny-rule guard:") every Bash command whose executed form matches a `Bash(...)` deny rule
-//    in the settings file — including bash -c / sh -c / eval / xargs sh -c bodies and PATH=
-//    prefixes, which Claude Code's own matcher never unwraps — identically under
+//    in the settings file — including bash -c / sh -c / eval / xargs sh -c bodies, which Claude
+//    Code's own matcher never unwraps, and PATH= prefixes, which it did not match past before
+//    CC 2.1.319 (HP-060) — identically under
 //    permission_mode default AND bypassPermissions (the hook does not branch on mode, and an
 //    exit-2 PreToolUse deny holds in every mode: HP-009, HP-061). Data (grep patterns, commit
 //    messages, heredoc bodies) is ALLOWED. Unreadable settings, an opaque body or an internal

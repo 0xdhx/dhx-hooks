@@ -2,7 +2,8 @@
 // execute, including the ones Claude Code's own matcher never sees.
 //
 // WHY: CC's deny matcher tests each parsed subcommand's text, but never unwraps bash -c /
-// sh -c / eval strings and does not strip a `PATH=` prefix (HP-060; hooks
+// sh -c / eval strings, and before CC 2.1.319 did not strip a `PATH=` prefix (HP-060: 2.1.319
+// matches past it, so the PATH= strip here is defence in depth on current builds; hooks
 // .planning/backlog/shipped/2026-10-01-cc-deny-rules-never-unwrap-bash-c-sh-c-eval.md). Under
 // bypassPermissions those wrapped forms EXECUTE. Hosted in dhx/dhx-key-read-guard.js's process
 // (no extra node per Bash call); hooks run before deny rules, so an exit 2 here wins.
@@ -1360,7 +1361,7 @@ function wrap(text) {
 }
 
 const DEVICE_HINT_RE = /\bdd\b|\/dev\b|\bwsl(?:\.exe)?\b|\b(?:mknod|wipefs|blkdiscard|[sg]?fdisk|sgdisk|parted|mkswap|mkfs|mke2fs|cryptsetup|badblocks|shred|ddrescue)\b/;
-const WHY = "Claude Code's own matcher does not look inside bash -c / sh -c / eval bodies or past a PATH= prefix, so this hook re-applies the live deny list there.";
+const WHY = "Claude Code's own matcher does not look inside bash -c / sh -c / eval bodies (nor, before CC 2.1.319, past a PATH= prefix), so this hook re-applies the live deny list there.";
 
 function ruleReason(hit, cand, via, file) {
   const route = via.length ? ` (reached via ${via.join(' > ')})` : '';
@@ -1396,7 +1397,7 @@ function unknownArgReason(raw, c, file) {
 function unreadableReason(file, err) {
   return wrap(`Deny-rule guard: the live deny list could not be read (${file}: ${clip(oneLine(String(err && err.message || err)), 100)}), ` +
     'and this command wraps another (bash -c / eval / xargs / find -exec / PATH=), which Claude Code\'s own ' +
-    'matcher does not unwrap.\nFails closed until the file is readable; unwrapped commands are unaffected.');
+    'matcher does not unwrap (PATH= only before CC 2.1.319).\nFails closed until the file is readable; unwrapped commands are unaffected.');
 }
 
 function internalReason(err) {
