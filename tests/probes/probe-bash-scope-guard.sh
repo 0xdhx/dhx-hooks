@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # probe-bash-scope-guard.sh
-# SUITE_TIMEOUT: 90  (173 cells; the seven deadline cells each wait out a 2.0 s cut, the guard-deadline seam's floor, and the cost cells re-run pathological extractions: 42.6 s standalone at load ~81, 2026-10-15, past the 30 s default)
+# SUITE_TIMEOUT: 300  (376 cells; the deadline cells each wait out a 2.0 s cut, the guard-deadline seam's floor, and the cost cells re-run pathological inputs: 63.6 s standalone at load ~15 and 142 s at load ~80, 2026-11-07)
 #
 # Regression probe for dhx/dhx-bash-scope-guard.sh (+ its .py analyzer),
 # PreToolUse:Bash.
@@ -25,6 +25,10 @@
 # the words, as in bash (2026-10-14, the `cont:` cells). The `&` of a redirection
 # (`2>&1`, `>&2`, `&>f`) belongs to its simple command and only a lone `&` separates;
 # a `$(mktemp …)` whose stdout is redirected away gives no dir (2026-10-14, `fd:` cells).
+# The directory a command runs in follows bash's directory state: `cd -` and OLDPWD,
+# `pushd` / `popd` / `dirs` and the stack, CDPATH, HOME for a bare `cd`, including the
+# values the command itself writes to them; what the pre-change model concluded is
+# judged as well (2026-11-07, the `CD-S` cells).
 #
 # Tooth: assertions are on the emitted DECISION; a cell may also pin the deny
 # REASON (extra `_expect` args, each an ERE; `!ERE` must not match), used where
@@ -36,9 +40,12 @@
 #        Post-Audit Refinements row (inner commands) and the 2026-10-14 rows
 #        (rule A names a sourced file; a fresh mktemp dir is scratch wherever it
 #        sits; a backslash-newline continuation is removed; a redirection's `&`
-#        does not split a command); HP-069.
+#        does not split a command); the 2026-11-07 cd-model row (`CD-S` cells); HP-069.
 # Run:   bash tests/probes/probe-bash-scope-guard.sh
 #
+# Negative controls (2026-11-07): the pre-change guard (b93d1d0d) fails the 138 `CD-S`
+# cells labelled FIX or OVER and passes the other 238; with the candidate's cells and the
+# pre-change extractor, CD-S146 and CD-S162 fail (they need the extractor's `cdpath` field).
 # Negative controls (measured 2026-10-01, via PROBE_HOOK_OVERRIDE=<mutant>): see
 # the decisions row — dead harness, rule-A guard-skip removed, rule-C allow-list
 # check inverted. 2026-10-09: the pre-fix guard (e135f132) fails every `inner:`
@@ -518,6 +525,244 @@ _expect deny  "CW-S5 PIN a reading's records are not charged to the enclosing pa
 _expect allow "CW-S4 PIN a directory word into scratch stays allowed" "$_SX" "D=$_SX; env -C \$D bash -c 'rm -rf src'"
 rm -rf "$_SX"
 
+
+# ── the cd model (2026-11-06, brief 2026-11-05-scope-guard-cd-model-…): previous directory, pushd stack, CDPATH ──
+# From an unconfigured scratch dir X, bash runs each FIX rm inside the configured repo R (ground truth:
+# reports/2026-11-06-presteer-scope-guard-cd-stack-evidence/ground-truth.out). The CD-S FIX cells FAIL on the
+# pre-change guard (b93d1d0d); the PIN cells pass on both; the OVER cell is a stated over-refusal the change adds.
+_CX=$(mktemp -d /tmp/probe-scope-cdx.XXXXXX)
+[[ -n "$_CX" && -d "$_CX" ]] || { echo "FAIL fixture setup: mktemp -d failed"; exit 1; }
+_RP=$(dirname "$R"); _RB=$(basename "$R")
+# The hook reads the inherited OLDPWD from its own environment: pin it to the unconfigured dir for these cells.
+_OLDPWD_SAVED=${OLDPWD-}; export OLDPWD="$_CX"
+_expect deny  "CD-S1 FIX cd -: back to R (AC-1)" "$_CX" "cd $R; cd $_CX; cd -; rm -rf src"
+_expect deny  "CD-S2 FIX popd: back to R (AC-1)" "$_CX" "pushd $R; pushd $_CX; popd; rm -rf src"
+_expect deny  "CD-S3 FIX CDPATH: a relative cd finds R under its parent (AC-1)" "$_CX" "CDPATH=$_RP; cd $_CX; cd $_RB; rm -rf src"
+_expect deny  "CD-S4 FIX cd - inside eval (AC-1)" "$_CX" "eval \"cd $R; cd $_CX; cd -; rm -rf src\""
+_expect deny  "CD-S5 FIX popd inside eval (AC-1)" "$_CX" "eval \"pushd $R; pushd $_CX; popd; rm -rf src\""
+_expect deny  "CD-S6 FIX CDPATH inside eval (AC-1)" "$_CX" "eval \"CDPATH=$_RP; cd $_CX; cd $_RB; rm -rf src\""
+_expect deny  "CD-S7 FIX cd - inside bash -c (AC-1)" "$_CX" "bash -c 'cd $R; cd $_CX; cd -; rm -rf src'"
+_expect deny  "CD-S8 FIX popd inside bash -c (AC-1)" "$_CX" "bash -c 'pushd $R; pushd $_CX; popd; rm -rf src'"
+_expect deny  "CD-S9 FIX CDPATH inside bash -c (AC-1)" "$_CX" "bash -c 'CDPATH=$_RP; cd $_CX; cd $_RB; rm -rf src'"
+_expect allow "CD-S10 PIN cd X; rm stays in X (AC-1)" "$_CX" "cd $_CX; rm -rf src"
+_expect deny  "CD-S11 FIX a three-level stack, two popds (AC-2)" "$_CX" "pushd $R; pushd $_CX; pushd /; popd; popd; rm -rf src"
+_expect deny  "CD-S12 FIX … inside eval (AC-2)" "$_CX" "eval \"pushd $R; pushd $_CX; pushd /; popd; popd; rm -rf src\""
+_expect deny  "CD-S13 FIX … inside bash -c (AC-2)" "$_CX" "bash -c 'pushd $R; pushd $_CX; pushd /; popd; popd; rm -rf src'"
+_expect deny  "CD-S14 FIX a pasted cd - in an eval'd value" "$_CX" "cd $R; cd $_CX; S='cd -; :'; eval \"\$S; rm -rf src\""
+_expect deny  "CD-S15 FIX a child shell inherits OLDPWD" "$_CX" "cd $R; cd $_CX; bash -c 'cd -; rm -rf src'"
+_expect deny  "CD-S16 FIX a subshell inherits the stack" "$_CX" "pushd $R; pushd $_CX; (popd; rm -rf src)"
+_expect deny  "CD-S17 FIX cd -- - and cd -P - are cd -" "$_CX" "cd $R; cd $_CX; cd -- -; cd -P -; cd -P -; rm -rf src"
+_expect deny  "CD-S18 FIX a variable that expands to -" "$_CX" "F=-; cd $R; cd $_CX; cd \$F; rm -rf src"
+_expect deny  "CD-S19 FIX an OLDPWD the command writes" "$_CX" "OLDPWD=$R; cd -; rm -rf src"
+_expect deny  "CD-S20 FIX a HOME the command writes (bare cd)" "$_CX" "HOME=$R; cd; rm -rf src"
+_expect deny  "CD-S21 FIX bare pushd swaps the top two" "$_CX" "pushd $R; pushd $_CX; pushd; rm -rf src"
+_expect deny  "CD-S22 FIX pushd +2 rotates to R" "$_CX" "pushd $R; pushd $_CX; pushd /; pushd +2; rm -rf src"
+_expect deny  "CD-S23 FIX pushd - goes to OLDPWD" "$_CX" "cd $R; cd $_CX; pushd -; rm -rf src"
+_expect deny  "CD-S24 FIX a write to DIRSTACK before popd is judged unjudgeable" "$_CX" "pushd $R; pushd $_CX; DIRSTACK[1]=$_CX; popd; rm -rf src" 'DIRSTACK'
+_expect deny  "CD-S25 FIX rule C: a commit and push after popd land in R" "$_CX" "pushd $R; pushd $_CX; popd; git commit -m x -- src/a.py; git push origin main"
+_expect allow "CD-S26 PIN popd -n drops R; the next popd returns to X" "$_CX" "pushd $R; pushd /; popd -n; popd; rm -rf src"
+_expect allow "CD-S27 PIN dirs -c empties the stack; popd stays in X" "$_CX" "pushd $R; pushd $_CX; dirs -c; popd; rm -rf src"
+_expect allow "CD-S28 PIN cd - with no earlier cd stays judged by the session dir" "$_CX" "cd -; rm -rf src"
+_expect allow "CD-S29 PIN popd with an empty stack stays in X" "$_CX" "popd; rm -rf src"
+_expect allow "CD-S30 PIN CDPATH does not apply to ./R" "$_CX" "CDPATH=$_RP; cd ./$_RB; rm -rf src"
+_expect deny  "CD-S31 PIN the pre-change reading stays: cd - from a configured dir" "$R" "cd /tmp; cd $_CX; cd -; rm -rf build/../src"
+_expect deny  "CD-S32 OVER stated over-refusal, newly refused: a child shell's stack starts empty (bash runs the rm in X; the model inherits R)" "$_CX" "pushd $R; pushd $_CX; bash -c 'popd; rm -rf src'"
+_expect allow "CD-S33 PIN an invalid cd option leaves the shell in X" "$_CX" "cd $_CX; cd -x; cd -Lx $R; rm -rf src"
+# Pre-steer pass 1 (Codex, 2026-11-06): each FIX shape below was accepted by C1, the PIN by HEAD and rejected by C1.
+_expect deny  "CD-S34 FIX a saved pushd -n word is looked up through CDPATH when popped" "$_CX" "pushd -n $_RB; CDPATH=$_RP; popd; rm -rf src"
+_expect deny  "CD-S35 FIX a failed cd keeps OLDPWD" "$_CX" "cd $R; cd $_CX; cd /nonexistent-probe-scope-zz; cd -; rm -rf src"
+_expect deny  "CD-S36 FIX an invalid dirs option clears nothing" "$_CX" "pushd $R; pushd $_CX; dirs -c -z; popd; rm -rf src"
+_expect deny  "CD-S37 FIX pushd -n - is resolved when popped" "$_CX" "pushd -n -; cd $R; cd $_CX; popd; rm -rf src"
+_expect deny  "CD-S38 FIX an OLDPWD written from a variable" "$_CX" "bash -c 'D=$R; OLDPWD=\$D; cd -; rm -rf src'"
+_expect deny  "CD-S39 FIX a failed pushd leaves the stack empty: popd stays in R" "$_CX" "cd $R; pushd /nonexistent-probe-scope-zz; popd; rm -rf src"
+_expect allow "CD-S40 PIN HEAD's readings never fill the cap (64 cd -L . from R, then an artifact rm)" "$R" "$(python3 -I -c 'print("cd -L .; " * 64, end="")')rm -rf build"
+# Implementation review 1 (Codex, on C2): each FIX shape was accepted by C2; CD-S41 HEAD rejects and C2 lost.
+_expect deny  "CD-S41 PIN an oversized stack index raises nothing; the rm stays judged in R (C2 lost it)" "$R" "popd +$(printf '1%.0s' $(seq 4301)); rm -f -r src"
+_expect deny  "CD-S42 FIX a failed popd keeps OLDPWD" "$_CX" "cd $R; cd $_CX; pushd -n /nonexistent-probe-scope-zz; popd; cd -; rm -rf src"
+_expect deny  "CD-S43 FIX a failed swap keeps OLDPWD" "$_CX" "cd $R; cd $_CX; pushd -n /nonexistent-probe-scope-zz; pushd; cd -; rm -rf src"
+_expect deny  "CD-S44 FIX an OLDPWD captured before its source is reassigned (eval)" "$_CX" "eval 'D=$R; OLDPWD=\$D; D=$_CX; cd -; rm -rf src'"
+_expect deny  "CD-S45 FIX a HOME captured before its source is reassigned (bash -c, cd ~)" "$_CX" "bash -c 'D=$R; HOME=\$D; D=$_CX; cd ~; rm -rf src'"
+_expect deny  "CD-S46 FIX array assignments: OLDPWD, HOME, CDPATH element zero" "$_CX" "OLDPWD=($R); cd -; rm -rf src"
+_expect deny  "CD-S47 FIX … HOME" "$_CX" "HOME=($R); cd; rm -rf src"
+_expect deny  "CD-S48 FIX … CDPATH" "$_CX" "CDPATH=($_RP); cd $_RB; rm -rf src"
+mkdir -p "$_CX/child"
+_expect deny  "CD-S49 OVER stated over-refusal: 64 CDPATH entries none holding the target pass the cap (bash runs the rm in X/child; C3 pruned them, review 4 showed pruning loses a directory made later)" "$_CX" "CDPATH=$(python3 -I -c 'print(":".join("/nonexistent-probe-scope/%d" % i for i in range(64)), end="")'); cd child; rm -rf src"
+_expect allow "CD-S50 PIN popd ~ and dirs ~ are invalid and leave the shell in X" "$_CX" "popd ~; dirs ~; rm -rf src"
+# Implementation review 2 (Codex, on C3): each FIX shape was accepted by C3.
+_expect deny  "CD-S51 FIX indexed element zero: HOME[0]=" "$_CX" "HOME[0]=$R; cd; rm -rf src"
+_expect deny  "CD-S52 FIX … OLDPWD[0]= inside bash -c" "$_CX" "bash -c 'OLDPWD[0]=$R; cd -; rm -rf src'"
+_expect deny  "CD-S53 FIX … CDPATH[0]= inside \$( )" "$_CX" "echo \$(CDPATH[0]=$_RP; cd $_RB; rm -rf src)"
+_expect deny  "CD-S54 FIX … the compound HOME=([0]=…)" "$_CX" "HOME=([0]=$R); cd; rm -rf src"
+_expect deny  "CD-S55 FIX a chain of references captured before a reassignment" "$_CX" "eval 'E=$R; D=\$E; HOME=\$D; D=$_CX; cd; rm -rf src'"
+_expect deny  "CD-S56 FIX a reference in the suffix" "$_CX" "eval 'D=$R; E=.; OLDPWD=\$D/\$E; D=$_CX; cd -; rm -rf src'"
+export OLDPWD="$R"
+_expect deny  "CD-S57 FIX an inherited, exported OLDPWD" "$_CX" "cd -; rm -rf src"
+export OLDPWD="$_CX"
+_expect allow "CD-S58 PIN an element other than zero leaves HOME alone" "$_CX" "HOME[1]=$R; cd; rm -rf src"
+# Implementation review 3 (Codex, on C4): each FIX shape was accepted by C4; CD-S59/CD-S60 ran past C4's deadline.
+mkdir -p "$_CX/$(python3 -I -c 'print("/".join(str(i) for i in range(24)), end="")')"
+_expect deny  "CD-S59 PIN a self-referential HOME chain is read one level and judged in time (C4: deadline; C9: rejected unjudged)" "$_CX" "D=$_CX; $(python3 -I -c 'print("; ".join("D=$D/%d" % i for i in range(24)), end="")'); HOME=\$D; cd; cd $R; rm -rf src" 'inside the repo'
+_expect deny  "CD-S60 FIX a written value past 64 candidates is rejected unjudged, never truncated" "$_CX" "eval '$(python3 -I -c 'import sys; print("; ".join("D=%s/%d" % (sys.argv[1], i) for i in range(64)), end="")' "$_CX"); D=$R; HOME=\$D; D=$_CX; cd; rm -rf src'"
+_expect deny  "CD-S61 FIX index spellings bash evaluates to zero: [00], [1-1], [+0], and [0] after [1]" "$_CX" "HOME[00]=$R; cd; rm -rf src"
+_expect deny  "CD-S62 FIX … OLDPWD[1-1]=" "$_CX" "OLDPWD[1-1]=$R; cd -; rm -rf src"
+_expect deny  "CD-S63 FIX … CDPATH[+0]=" "$_CX" "CDPATH[+0]=$_RP; cd $_RB; rm -rf src"
+_expect deny  "CD-S64 FIX … HOME=([1]=X [0]=R)" "$_CX" "HOME=([1]=$_CX [0]=$R); cd; rm -rf src"
+_expect deny  "CD-S65 FIX a five-hop chain of references" "$_CX" "eval 'A=$R; B=\$A; C=\$B; D=\$C; E=\$D; HOME=\$E; A=$_CX; B=$_CX; C=$_CX; D=$_CX; E=$_CX; cd; rm -rf src'"
+_expect deny  "CD-S66 FIX a CDPATH directory created by install -d (missing now) stays a candidate" "$_CX" "install -d $R/new-probe-dir; CDPATH=$_RP; cd $_RB/new-probe-dir; cd ..; rm -rf src"
+# Implementation review 4 (Codex, on C5): each FIX shape was accepted by C5.
+_expect deny  "CD-S67 FIX a quoted indexed value: OLDPWD[0]=\"R\"" "$_CX" "OLDPWD[0]=\"$R\"; cd -; rm -rf src"
+_expect deny  "CD-S68 FIX … HOME[0]='R' inside bash -c" "$_CX" "bash -c \"HOME[0]='$R'; cd; rm -rf src\""
+_expect deny  "CD-S69 FIX a literal append: HOME=; HOME+=R" "$_CX" "HOME=; HOME+=$R; cd; rm -rf src"
+_expect deny  "CD-S70 FIX … OLDPWD+= inside eval" "$_CX" "eval 'OLDPWD=; OLDPWD+=$R; cd -; rm -rf src'"
+mkdir -p "$_CX/dec/N"
+_expect deny  "CD-S71 FIX CDPATH: a directory missing now before the first one that exists stays a candidate" "$_CX" "mkdir -p $R/N; CDPATH=$R:$_CX/dec; cd N; cd ..; rm -rf src"
+mkdir -p "$_CX/-"; git -C "$_CX/-" init -q 2>/dev/null; mkdir -p "$_CX/-/.claude" "$_CX/-/src"; cp "$R/.claude/bash-scope-guard.json" "$_CX/-/.claude/"
+_expect deny  "CD-S72 FIX a bare cd with HOME=- goes to the directory named -" "$_CX" "HOME=-; cd; rm -rf src"
+_CP=$(for i in $(seq 0 62); do mkdir -p "$_CX/b$i/d0" "$_CX/b$i/d1"; printf '%s:' "$_CX/b$i"; done)
+_expect allow "CD-S73 PIN two cds through 63 CDPATH entries that hold them stay unambiguous" "$_CX" "CDPATH=${_CP%:}; cd d0; cd d1; rm -rf src"
+# The 60-day corpus replay of C4 (AC-3): eleven pushes newly refused, each after `cd ~/…` or `cd $T` in a command
+# whose prose (a heredoc commit message) mentions HOME, or whose cd word the extractor lists unknown — false
+# refusals, fixed in C7. These pin them (each passes at HEAD; C4–C6 refused).
+_expect deny  "CD-S74 PIN a prose mention of HOME in a cat heredoc is not a write (the rm in R is still judged)" "$_CX" "cd $R; cat >/dev/null <<'EOF'
+run it with -E HOME=/var/lib/x and read HOME docs
+EOF
+cd ~; cd $R; rm -rf src"
+_expect allow "CD-S75 PIN … and adds no unknown directory to a later cd ~ (a push there stays judged where bash runs it)" "$_CX" "cat >/dev/null <<'EOF'
+-E HOME=/var/lib/x\`
+EOF
+cd ~/.cache; git push -n origin main"
+_expect allow "CD-S76 PIN a cd word the guard expands from its environment keeps its value (CLAUDE_JOB_DIR, corpus shape)" "$_CX" "T=\$CLAUDE_JOB_DIR/tmp; for c in \"git push -n origin main\"; do (cd \$T && bash -c \"\$c\"); done"
+# Implementation review 6 (Codex, on C7): FIX shapes accepted by C7; OVER-fixed shapes C7 refused and bash runs in X.
+_expect deny  "CD-S77 FIX \${HOME:=R} assigns HOME" "$_CX" "unset HOME; : \${HOME:=$R}; cd; rm -rf src"
+_expect deny  "CD-S78 FIX a nameref declared with combined flags (declare -gn) writes DIRSTACK" "$_CX" "pushd -n .; declare -gn ref=DIRSTACK; ref[1]=$R; popd; rm -rf src" 'DIRSTACK'
+_expect deny  "CD-S79 FIX a relative OLDPWD resolves from the cwd" "$_CX" "OLDPWD=$(python3 -I -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]), end="")' "$R" "$_CX"); cd -; rm -rf src"
+_expect deny  "CD-S80 FIX dirs -cp is an invalid index: the stack stays" "$_CX" "pushd -n $R; dirs -cp; popd; rm -rf src"
+_expect allow "CD-S81 PIN dirs -c -- clears the stack (C7 refused)" "$_CX" "pushd -n $R; dirs -c --; popd; rm -rf src"
+_expect allow "CD-S82 PIN an unread 127-deep pushd -n stack never marks the scope (C7 refused)" "$_CX" "$(for i in $(seq 0 126); do printf 'pushd -n %s/n%d; ' "$_CX" "$i"; done)rm -rf src"
+# Last-pass Claude review (on C8): a model slow enough to reach the deadline before the old model's verdict lost
+# HEAD's push refusal (fixed by TWO PASSES), and a quoted mention of HOME read as a write.
+for _k in $(seq 0 63); do mkdir -p "$_CX/y$_k"; done
+_expect deny  "CD-S83 PIN a slow cd model never costs the pre-change verdict (C8 accepted at the deadline)" "$_CX" "CDPATH=$(for _k in $(seq 0 61); do printf '%s/miss%d:' "$_CX" "$_k"; done)$_CX; $(for _k in $(seq 0 63); do printf 'cd y%d; pushd /tmp; ' "$_k"; done)popd \"\$X\"; git -C $R commit -m x -- src/a.py; git -C $R push origin main"
+_expect allow "CD-S84 PIN a quoted mention of HOME is not a write (C8 refused the push)" "$R" "echo 'notes (for HOME users)'; cd ~/.cache && git push -n origin main"
+# The C9 last pass: write facts come from real write sites only (outside quotes and comments; a prefix
+# assignment before a non-cd command lasts for that command), and the extractor's flow-blind CDPATH table
+# stands only when the text writes CDPATH (its unknown entry also marks any run-time body).
+mkdir -p "$_CX/sub"
+_expect allow "CD-S85 PIN an eval'd run-time body is no CDPATH write (C9 refused the push)" "$_CX" "eval \"\$(ssh-agent -s)\"; cd sub; git push -n origin main"
+_expect deny  "CD-S86 OVER an OLDPWD= in a commit message is read as a write (stated; C10-C12 blanked it and lost real writes)" "$_CX" "git commit -m \"restore OLDPWD=$R\"; cd -; rm -rf src"
+_expect deny  "CD-S87 OVER an OLDPWD= in a comment is read as a write (stated)" "$_CX" "# was OLDPWD=$R"$'\n'"cd -; rm -rf src"
+_expect deny  "CD-S88 OVER a quoted DIRSTACK= is read as a write (stated)" "$_CX" "grep 'DIRSTACK=' /dev/null; popd; rm -rf src"
+_expect allow "CD-S89 PIN a prefix HOME= before make lasts for make only (C9 refused)" "$_CX" "HOME=$R make; cd; rm -rf src"
+_expect allow "CD-S90 PIN CDPATH=\"\$CDPATH:…\" reads the earlier value (C9 refused: Unmodelled)" "$_CX" "export CDPATH=\"\$CDPATH:/nonexistent-cd-s90\"; cd sub; rm -rf src"
+_expect deny  "CD-S91 FIX a prefix HOME= on cd itself" "$_CX" "HOME=$R cd; rm -rf src"
+_expect deny  "CD-S92 FIX CDPATH=\"\$CDPATH:<R's parent>\" reaches R" "$_CX" "export CDPATH=\"\$CDPATH:$_RP\"; cd $_RB; rm -rf src"
+_expect deny  "CD-S93 FIX an OLDPWD write inside a quoted \$( )" "$_CX" "x=\"\$(OLDPWD=$R; cd -; rm -rf src)\""
+_expect deny  "CD-S94 FIX an OLDPWD write in an eval operand is a write" "$_CX" "eval 'OLDPWD=$R; cd -; rm -rf src'"
+# The C10 last pass: write sites C10's blanking lost (each accepted by C10, rejected by C9).
+_expect deny  "CD-S95 FIX a prefix OLDPWD= before a quoted prefix value and cd" "$_CX" "OLDPWD=$R A=\"x y\" cd -; rm -rf src"
+_expect deny  "CD-S96 FIX a later quoted operand of eval is code" "$_CX" "eval : \"; OLDPWD=$R\"; cd -; rm -rf src"
+_expect deny  "CD-S97 FIX bash -c -- operand is code" "$_CX" "bash -c -- 'HOME=$R; cd; rm -rf src'"
+_expect deny  "CD-S98 FIX a quoted \$( ) holding a quoted paren ends at its own )" "$_CX" "echo \"\$(grep -c '(' /dev/null)\"; case a in a) ;; esac; OLDPWD=$R; cd -; rm -rf src"
+_expect deny  "CD-S99 FIX a # right after ) starts a comment" "$_CX" "(true)# it's"$'\n'"OLDPWD=$R; cd -; rm -rf src"
+_expect deny  "CD-S100 OVER a quoted OLDPWD= after grep -c is read as a write (stated)" "$_CX" "grep -c 'OLDPWD=$R' /dev/null; cd -; rm -rf src"
+# The C11 last pass: guessing which quoted strings are code kept losing writes (C10-C12). Since C13 every write
+# site counts, quoted or not, and a mention is a stated over-rejection. Each FIX cell was accepted by C11.
+_expect deny  "CD-S101 FIX a reserved word before eval keeps its operand code" "$_CX" "if eval \"OLDPWD=$R\"; then cd -; rm -rf src; fi"
+_expect deny  "CD-S102 FIX a quoted prefix value before eval keeps its operand code" "$_CX" "A=\"x y\" eval \"OLDPWD=$R\"; cd -; rm -rf src"
+_expect deny  "CD-S103 FIX an expansion between bash and -c keeps the operand code" "$_CX" "bash \${DBG:+-x} -c 'OLDPWD=$R; cd -; rm -rf src'"
+_expect deny  "CD-S104 FIX bash -ce and a quoted shell name keep the operand code" "$_CX" "\"bash\" -ce 'OLDPWD=$R; cd -; rm -rf src'"
+_expect deny  "CD-S105 FIX a # after a substitution's ) is no comment" "$_CX" "echo \$(true)#x; eval \"OLDPWD=$R\"; cd -; rm -rf src"
+_expect deny  "CD-S106 FIX a prefix OLDPWD= before a redirection and cd" "$_CX" "OLDPWD=$R 2>/dev/null cd -; rm -rf src"
+_expect deny  "CD-S107 FIX a backtick substitution inside a data string is code" "$_CX" "echo \"\`OLDPWD=$R; cd -; rm -rf src\`\""
+_expect deny  "CD-S108 FIX a data string piped into a shell is code" "$_CX" "echo \"OLDPWD=$R; cd -; rm -rf src\" | bash"
+_expect deny  "CD-S109 OVER a printf argument HOME= is read as a write (stated)" "$_CX" "printf '%s\n' 'HOME=$R'; cd; rm -rf src"
+_expect_cost 1.0 deny "CD-S110 FIX the AC-1 shape padded with 6,000 quoted strings is judged, in linear time (C11: 3.6 s, cut)" "$_CX" "echo $(for _k in $(seq 6000); do printf "bash '' "; done); cd $R; cd $_CX; cd -; rm -rf src" 'inside the repo'
+# The C12 last pass (C13 reads every write site; a heredoc a shell reads keeps its body; the prefix filter keeps
+# a write before a declaration or special builtin or one of the text's functions). Each FIX was accepted by C12.
+_expect deny  "CD-S111 FIX a data string piped into timeout … bash is code" "$_CX" "echo 'OLDPWD=$R; cd -; rm -rf src' | timeout 5 bash"
+_expect deny  "CD-S112 FIX a prefix OLDPWD= before export persists" "$_CX" "OLDPWD=$R export OLDPWD; cd -; rm -rf src"
+_expect deny  "CD-S113 FIX a prefix OLDPWD= before a call of the text's function lasts through it" "$_CX" "f() { cd -; }; OLDPWD=$R f; rm -rf src"
+_expect deny  "CD-S114 FIX an escaped ; then # is no comment" "$_CX" "echo a\;#b; OLDPWD=$R; cd -; rm -rf src"
+_expect deny  "CD-S115 FIX a bare assignment in a heredoc bash reads" "$_CX" "bash <<'SHAPE'"$'\n'"OLDPWD=$R"$'\n'"cd -"$'\n'"rm -rf src"$'\n'"SHAPE"
+_expect allow "CD-S116 PIN a HOME= in a commit-message heredoc is still no write" "$_CX" "git commit -F- <<'MSG'"$'\n'"fix: restore HOME=$R"$'\n'"MSG"$'\n'"cd sub; git push -n origin main"
+_expect allow "CD-S117 PIN env HOME=… before a program is no shell write (C9 refused, corpus)" "$_CX" "env HOME=$R/home USERPROFILE=$R/home node --test x; cd sub; rm -rf src"
+_expect deny  "CD-S119 FIX a read HOME inside an eval body counts, through the extractor's record" "$_CX" "eval \"read HOME <<< x\"; cd; git push -n origin main"
+_expect_cost 1.0 deny "CD-S120 FIX 2,800 chained OLDPWD prefix writes cost linear time (C13 draft: 3.4 s)" "$_CX" "echo $(for _k in $(seq 2800); do printf 'OLDPWD=$OLDPWD/x '; done); cd $R; cd $_CX; cd -; rm -rf src" 'inside the repo'
+# The C13 last pass (C14 classifies each unquoted assignment by its simple command; a heredoc whose opening line
+# names a shell or exec keeps its body; loop headers in quoted bodies are read on the raw text). Each FIX was
+# accepted by C13.
+_expect deny  "CD-S121 FIX a prefix OLDPWD= before a call of f ( ) lasts through it" "$_CX" "f ( ) { cd -; }; OLDPWD=$R f; rm -rf src"
+_expect deny  "CD-S122 FIX an export operand after another is a write" "$_CX" "export A=1 HOME=$R B; cd; rm -rf src"
+_expect deny  "CD-S123 FIX a heredoc piped into bash keeps its body" "$_CX" "cat <<'SHAPE' | bash"$'\n'"HOME=$R"$'\n'"cd"$'\n'"rm -rf src"$'\n'"SHAPE"
+_expect deny  "CD-S124 FIX a heredoc on an exec'd descriptor keeps its body" "$_CX" "exec 3<<SHAPE"$'\n'"HOME=$R"$'\n'"SHAPE"$'\n'"source /dev/fd/3; cd; rm -rf src"
+_expect deny  "CD-S125 FIX a for header in an eval body writes CDPATH" "$R" "cd $_CX; eval \"for CDPATH in $_RP; do :; done\"; cd $_RB; rm -rf src"
+_expect deny  "CD-S126 FIX a prefix HOME= before a child bash reaches its cd" "$_CX" "HOME=$R bash -c 'cd; rm -rf src'"
+_expect allow "CD-S127 PIN a prefix HOME= before make is make's" "$_CX" "HOME=$R make; cd; rm -rf src"
+_expect_cost 1.0 deny "CD-S128 FIX the AC-1 shape after 9,000 nested OLDPWD= sites is judged, in linear time (C13: cut, accepted)" "$_CX" ": $(for _k in $(seq 9000); do printf '{OLDPWD='; done)"$'\n'"cd $R; cd $_CX; cd -; rm -rf src"
+# The C14 last pass (C15 drops a prefix or env assignment only before an allowlisted program named by a plain
+# literal word; every other is kept). Each FIX was accepted by C14.
+_expect deny  "CD-S129 FIX a prefix OLDPWD= before nice \"bash\" reaches the child's cd" "$_CX" "OLDPWD=$R nice \"bash\" -c 'cd -; rm -rf src'"
+_expect deny  "CD-S130 FIX a prefix OLDPWD= before nice b\\ash reaches the child's cd" "$_CX" "OLDPWD=$R nice b\\ash -c 'cd -; rm -rf src'"
+_expect deny  "CD-S131 FIX an env operand before env -S reaches the child's cd" "$_CX" "OLDPWD=$R env -S \"bash -c 'cd -; rm -rf src'\""
+_expect deny  "CD-S132 FIX a quoted newline in an env operand ends no command" "$_CX" "OLDPWD=$R env \"MSG=a"$'\n'"b\" bash -c 'cd -; rm -rf src'"
+_expect deny  "CD-S133 FIX a value continued across a line in an eval body" "$_CX" "eval 'OLDPWD=$_RP/\\"$'\n'"$_RB; cd -; rm -rf src'"
+_expect deny  "CD-S134 FIX a \$'…' value" "$_CX" "bash -c \"OLDPWD=\$'$R'; cd -; rm -rf src\""
+_expect deny  "CD-S135 FIX an apostrophe in a comment hides no later printf -v write" "$R" "cd /tmp # don't"$'\n'"printf -v HOME %s $R; cd; rm -rf src"
+_expect_cost 1.0 deny "CD-S136 FIX the AC-1 shape after 10,000 nested OLDPWD=\"\\\" sites is judged in time (C14: cut, accepted)" "$_CX" "echo $(for _k in $(seq 10000); do printf 'OLDPWD="\\"'; done); cd $R; cd $_CX; cd -; rm -rf src"
+# The C15 last pass (C16: a function or alias named like an allowlisted program never drops; the drop breaks only
+# at ; & | newline; the heredoc rule reads a normalised opening line). Each FIX was accepted by C15.
+_expect deny  "CD-S137 FIX a function named git takes the prefix HOME= into its cd" "$_CX" "git(){ cd; }; HOME=$R git; rm -rf src"
+_expect deny  "CD-S138 FIX an export operand after a \$( ) word is a write" "$_CX" "export D=\$(pwd) HOME=$R git; cd; rm -rf src"
+_expect deny  "CD-S139 FIX an export operand after a brace word is a write" "$_CX" "export F{1,2} HOME=$R make; cd; rm -rf src"
+_expect deny  "CD-S140 FIX a heredoc piped into bash; keeps its body" "$_CX" "cat <<'SHAPE' | bash; echo done"$'\n'"HOME=$R"$'\n'"cd"$'\n'"rm -rf src"$'\n'"SHAPE"
+_expect deny  "CD-S141 FIX a heredoc piped into a quoted 'sh' keeps its body" "$_CX" "cat <<'SHAPE' | 'sh'"$'\n'"HOME=$R"$'\n'"cd"$'\n'"rm -rf src"$'\n'"SHAPE"
+_expect allow "CD-S142 PIN a commit message in \$(cat <<EOF) is still no write" "$_CX" "git commit -m \"\$(cat <<'MSG'"$'\n'"fix: HOME=$R"$'\n'"MSG"$'\n'")\"; cd sub; git push -n origin main"
+_expect_cost 1.0 deny "CD-S143 FIX the AC-1 shape after 8,000 {read x is judged in linear time (C15: cut)" "$_CX" "cd /tmp; $(for _k in $(seq 8000); do printf '{read x '; done); cd $R; cd $_CX; cd -; rm -rf src"
+# The C16 last pass (C17: env counts only when the text does not define it; a substitution's ) starts no
+# comment; heredoc bodies are removed only for known data consumers; an escaped $ is also read unescaped).
+_expect deny  "CD-S144 FIX a function named env takes the HOME= operand into this shell" "$_CX" "env(){ export \"\$@\"; }; env HOME=$R git; cd; rm -rf src"
+_expect deny  "CD-S145 FIX a # after a substitution's ) is no comment for a printf -v write" "$R" "cd $_CX; echo \$(true)#; printf -v HOME %s $R; cd; rm -rf src"
+_expect deny  "CD-S146 FIX a heredoc fed to sudo -s keeps its body" "$_CX" "sudo -s <<'SHAPE'"$'\n'"for CDPATH in $_RP; do cd $_RB; rm -rf src; done"$'\n'"SHAPE"
+_expect deny  "CD-S147 FIX an escaped \$ in a double-quoted eval body" "$_CX" "H=$R; eval \"OLDPWD=\\\$H\"; cd -; rm -rf src"
+_expect allow "CD-S148 PIN a git commit -F- heredoc mention is still no write" "$_CX" "git commit -F- <<'MSG'"$'\n'"fix: OLDPWD=$R"$'\n'"MSG"$'\n'"cd -; rm -rf src"
+# C18: $'…' is read as bash reads it (ANSI-C quoting) in the value, quote and break scans.
+_expect deny  "CD-S149 PIN a prefix HOME= ahead of an ANSI-C value hiding git stays a write (HEAD: unbalanced)" "$_CX" "HOME=$R A=\$'x\\' git ' ; cd; rm -rf src"
+_expect deny  "CD-S150 FIX the same inside bash -c" "$_CX" "bash -c \"HOME=$R A=\\\$'x\\\\' git ' ; cd; rm -rf src\""
+# The C18 last pass (C19: heredoc bodies decided one by one, kept bodies parsed apart; definitions in quoted
+# bodies count; no comment inside ${…}; dhx-commit heredocs are data; no package runner on the allowlist).
+_expect deny  "CD-S151 FIX a git function defined in an eval body takes the prefix HOME=" "$_CX" "eval 'git() { cd; rm -rf src; }'; HOME=$R git"
+_expect deny  "CD-S152 FIX a (# inside \${…} starts no comment" "$R" "HOME=$_CX; : \${x/(#/}; read HOME <<<$R; cd; rm -rf src"
+_expect deny  "CD-S153 FIX an apostrophe in a data heredoc body hides no later read" "$R" "HOME=$_CX; cat <<'SHAPE' >/dev/null"$'\n'"don't"$'\n'"SHAPE"$'\n'"bash <<'CODE'"$'\n'"true"$'\n'"CODE"$'\n'"read HOME <<<$R; cd; rm -rf src"
+_expect allow "CD-S154 PIN a HOME= in a dhx-commit message is no write (C17-C18 refused the push; corpus)" "$_CX" "cd ~/.cache && dhx-commit -- f <<'MSG'"$'\n'"HOME=\"\$TMPROOT\" timeout 30 claude -p noop"$'\n'"MSG"$'\n'"git push -n origin main"
+_expect_cost 1.0 deny "CD-S155 FIX the AC-1 shape after 4,000 heredocs opened on one line is judged in time" "$_CX" "echo $(for _k in $(seq 4000); do printf '<<E '; done)"$'\n'"x"$'\n'"$(for _k in $(seq 4000); do printf 'E\n'; done)"$'\n'"cd $R; cd $_CX; cd -; rm -rf src"
+# The C19 last pass (C20: an escape-free value reading; no drop past a substitution in a value; an irregular
+# heredoc delimiter keeps every body; a consumer defined as a function is code; _defined in linear time).
+_expect deny  "CD-S156 FIX an escaped-quote HOME= value in a bash -c body" "$_CX" "bash -c \"HOME=\\\"$R\\\"; cd; rm -rf src\""
+_expect deny  "CD-S157 FIX an escaped-semicolon end of an eval'd HOME= value" "$_CX" "eval HOME=$R\;:; cd; rm -rf src"
+_expect deny  "CD-S158 FIX a heredoc delimiter that runs on (<<E\"X\") removes no code" "$_CX" "git commit -F- <<E\"X\""$'\n'"msg"$'\n'"EX"$'\n'"HOME=$R"$'\n'":<<E"$'\n'"E"$'\n'"cd; rm -rf src"
+_expect deny  "CD-S159 FIX a cat defined as a function reads its heredoc as code" "$_CX" "cat() { source /dev/stdin; }"$'\n'"cat <<SHAPE"$'\n'"HOME=$R"$'\n'"SHAPE"$'\n'"cd; rm -rf src"
+_expect_cost 1.0 deny "CD-S160 FIX the AC-1 shape padded with 20,000 /a after a prefix site is judged in linear time (C19: cut)" "$_CX" "cd $R; cd $_CX; cd -; rm -rf src; OLDPWD=/x git status; : $(for _k in $(seq 20000); do printf '/a'; done)"
+# The C20 last pass (C21: one parse per redirection; the CDPATH table's directories always count; a quoted <<
+# opens no heredoc; the heredoc scan keeps the outer quote state alone).
+_expect_cost 1.0 deny "CD-S161 FIX the AC-1 shape padded with 30 redirections is judged in time (C20: cut)" "$_CX" "cd $R; cd $_CX; cd -; $(for _k in $(seq 30); do printf '2>>/dev/null '; done)true; rm -rf src"
+_expect deny  "CD-S162 FIX a CDPATH= name split by quotes in an eval body still reaches R through the table" "$_CX" "eval CD\"\"PATH=$_RP; cd $_RB; rm -rf src"
+_expect deny  "CD-S163 FIX a quoted <<E opens no heredoc to hide a CDPATH write" "$_CX" "git log --grep \"a <<SHAPE b\""$'\n'"CDPATH=$_RP"$'\n'"SHAPE"$'\n'"cd $_RB; rm -rf src"
+_expect allow "CD-S164 PIN an eval'd ssh-agent body is still no CDPATH write" "$_CX" "eval \"\$(ssh-agent -s)\"; cd sub; git push -n origin main"
+# The C21 last pass (C22: no command break inside ${…}; $$' is no ANSI-C quote; a heredoc opened on a continued
+# line or inside (( )) handled; quoted name operands of printf -v / read / unset read).
+_expect deny  "CD-S165 FIX a ; inside \${…} breaks no command before an export operand" "$_CX" "export \${u-a; HOME=$R git }; cd; rm -rf src"
+_expect deny  "CD-S166 FIX \$\$' opens no ANSI-C string to hide a ; break" "$_CX" "CDPATH=$_RP:\$\$'\\';git x' git '"$'\n'"cd $_RB >/dev/null; rm -rf src"
+_expect deny  "CD-S167 FIX a heredoc opened on a continued source line is code" "$_CX" "source \\"$'\n'"<(cat <<SHAPE"$'\n'"HOME=$R"$'\n'"SHAPE"$'\n'")"$'\n'"cd; rm -rf src"
+_expect deny  "CD-S168 FIX a quoted printf -v DIRSTACK operand is a write" "$_CX" "pushd /tmp >/dev/null; printf -v 'DIRSTACK[1]' %s $R; popd >/dev/null; rm -rf src" 'DIRSTACK'
+_expect deny  "CD-S169 FIX an arithmetic << opens no heredoc to hide a write" "$_CX" "echo \$(( cat <<true ))"$'\n'"OLDPWD=$R"$'\n'"true"$'\n'"cd - >/dev/null; rm -rf src"
+# The C22 last pass (C23: an unquoted heredoc body holding a substitution is code: bash runs it).
+_expect deny  "CD-S170 FIX a \$( ) in an unquoted cat heredoc body runs its HOME= and cd" "$_CX" "cat <<SHAPE >/dev/null"$'\n'"\$(HOME=$R; cd; rm -rf src)"$'\n'"SHAPE"
+_expect deny  "CD-S171 FIX the same with OLDPWD= and cd - in a git commit message" "$_CX" "git commit -q -F- <<SHAPE"$'\n'"msg \$(OLDPWD=$R; cd -; rm -rf src)"$'\n'"SHAPE"
+_expect allow "CD-S172 PIN a quoted-delimiter body's \$( ) is text" "$_CX" "cat <<'SHAPE' >/dev/null"$'\n'"\$(HOME=$R; cd; rm -rf src)"$'\n'"SHAPE"
+_c60=$(printf 'x%.0s' $(seq 60))
+_expect_cost 0.5 allow "CD-S118 PIN 800 comment lines cost linear time (C12: deadline, refused)" "$R" "cd src"$'\n'"$(for _k in $(seq 800); do printf '# %s\n' "$_c60"; done)"$'\n'"X=\$(date)"$'\n'"cd .."$'\n'"rm -rf build"
+if [[ -n "$_OLDPWD_SAVED" ]]; then export OLDPWD="$_OLDPWD_SAVED"; else unset OLDPWD; fi
+rm -rf "$_CX"
 
 # Brief 2, pass 10 (on C12) and the C14 rework (2026-10-15): the scope column of
 # tests/fixtures/extractor-arg-splice/cells.tsv, each cell under the hook's 5 s deadline.

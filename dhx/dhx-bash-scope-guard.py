@@ -33,24 +33,96 @@ Three rules:
      `dhx-commit` pathspecs, because the hook runs before any of them.
 
 Which commands are judged: the top-level simple commands come from this file's
-own walk (dhx_shlex), which tracks assignments, loop variables and `cd` in
-order. Every command bash runs INSIDE something (a `$( )` / backtick / `<( )`
+own walk (dhx_shlex), which tracks assignments, loop variables and the directory
+state (CD MODEL below) in order. Every command bash runs INSIDE something (a `$( )` / backtick / `<( )`
 substitution; a `bash -c` / `sh -c` / `eval` / `trap` / `env -S` / stdin-shell
 body; an `xargs` or `find -exec` sub-command) comes from the shared extractor,
 dhx/lib/shell-commands.js `--json` (one node spawn, after the wrapper's
 pre-filter), and meets the same three rules. A commit made inside one counts
-toward a later push. Inner commands replay `cd` per shell scope and see the
-command's assignments without their order (class Inner). A scope may be in
-several directories: the extractor's `joins` (brief 5, 2026-11-05) say it may
-also be in the state a reading scope ended in (a pasted `cd` in an eval'd value),
-and each inner command is judged in every candidate; past 64 candidates in one
-scope an inner recursive `rm` or `git push` there is denied unjudged. A body built at run
+toward a later push. Inner commands replay the directory state per shell scope
+and see the command's assignments without their order (class Inner). A scope
+may be in several directories: the extractor's `joins` (brief 5, 2026-11-05) say
+it may also be in the state a reading scope ended in (a pasted `cd` in an eval'd
+value), and each command is judged in every candidate. A body built at run
 time (`eval "$X"`) is not walked: under rule B or C a recursive rm or a
 `git push` in its text is denied; rule A lets it through.
 
-Config discovery: the repo of the command's effective directory (after literal
-`cd` / `git -C`, falling back to stdin `.cwd`); for a linked worktree that lacks
-the file, the main worktree's copy.
+CD MODEL (2026-11-06, brief 2026-11-05-scope-guard-cd-model-…). Both walks keep,
+per shell scope, candidate cwds, candidate OLDPWDs and the pushd stack (one
+candidate tuple per level, 64 levels exact; empty at the start, each Bash call
+being a fresh shell; OLDPWD unknown or the hook environment's), moved by
+`dirs_step` as bash moves them: `cd -` (also `cd -- -`, `-P -`, an expanded `-`,
+`pushd -`) to OLDPWD; `pushd DIR`, a bare `pushd` swap, `pushd ±N`, `popd`,
+`popd ±N`, `-n` (a `pushd -n` word resolved where it is popped), `dirs -c` (one
+option per word, as bash parses them); a relative OLDPWD resolves from the cwd; an
+invalid option, an empty operand, too many arguments or an empty stack leave the
+shell where it is. A relative target not starting `./` / `../` searches CDPATH as
+bash does (the hook environment's, the command's own assignment, and the
+directories of the extractor's flow-blind `cdpath` table; its unknown entry only
+when the text writes CDPATH, as it also stands for any run-time body; an unknown
+entry is UNKNOWN): in order, the candidates
+up to and including the first that is a directory now. OLDPWD, HOME and CDPATH
+written anywhere in the text (a literal, an append, `${NAME:=v}`, element zero of
+an array, a value holding references, expanded with every value the environment and the text
+give them, a reference to the name being written reading its earlier value one
+level deep; UNKNOWN for `read` and its kin) send `cd -`, `cd` / `cd ~…` and a
+relative cd there too, flow-blind. The facts come from the command with its
+heredoc bodies decided one by one: a body is removed when its own command is a
+known data consumer (HEREDOC_DATA: git, gh, dhx-commit, cat, tee …), nothing on
+its line may read shell code, nothing pipes after it, and it has a quoted
+delimiter or no `$( )` / backtick for bash to run (a commit message);
+every other body is kept, after the text and parsed apart from it (a consumer
+the text defines as a function is code; a delimiter that runs on, as `<<E"X"`,
+keeps every body in place; a `<<` inside a quoted string, a comment or an
+arithmetic `(( ))` of the outer text opens nothing; a heredoc opened on a
+continued line is code), plus each command the extractor read inside something, and
+from every write site in it, quoted or not (a quoted string may be code): an
+assignment, its value read at the site as a shell word, up to its first quote
+or metacharacter, with `\\$` unescaped, and with every escape removed and an
+escaped separator ending it (an eval'd or `bash -c` body); `$'…'` is
+read as bash reads it (ANSI-C: a backslash escapes a quote) in every scan; `read`, `mapfile`, `printf -v`, `for`, a nameref at a command
+start outside quoted strings and comments (inside a quoted body, through the
+extractor's record of it; a `for` / `select` header also on the raw text, the
+others also on the text with quote characters removed), all unknown; `unset`, empty. An unquoted assignment is dropped only when it sets the
+environment of a program on a short allowlist (PRIVATE_HEADS: node, npm, python,
+pytest, cargo, go, make, git, gh, jq, curl …; no package runner) named by a plain literal word the
+text does not define as a function or alias: a prefix assignment leading a
+command (breaks `; & | newline`) before it, or an operand of `env` (when the
+text does not define env) before it.
+Before anything else (a cd verb, a builtin, a function, a shell, a wrapper, a
+quoted or expanded word, a value holding a backtick, `${` or `$(`) it is kept. A cd with no candidate that is a directory now,
+or a popd or swap whose target may be missing, keeps OLDPWD and the stack as they
+were beside the new ones; its own cwd is taken as run (stated residual). The model's lists are unioned per component at a join. The
+scope is marked, and a recursive `rm` or `git push` there denied unjudged, when a
+list passes 64, after a DIRSTACK write before a stack-reading popd / pushd, or
+when a written value cannot be expanded within bounds (a chain past 8, 64 candidates, 512 steps), when one
+name's written values pass 256 KB (VALUE_WORK), when the model's work for
+the call passes MODEL_WORK (20,000 candidates and steps), or when the model
+raises. `Dirs.old` keeps the directories the pre-change model gives the scope (its
+own cd step, its own join cap), judged beside the model's and never feeding it.
+TWO PASSES (analyze): the first runs the pre-change analysis alone (Dirs.old, no
+cd model, no write facts), its reasons relayed to the deadline parent as found;
+the second runs with the cd model, and is skipped when neither the text nor the
+extractor's commands hold a cd verb. A cut or an error in the second can never lose
+a reason of the first (on an input whose first pass takes most of the deadline,
+the second's own reasons may be cut), so nothing the pre-change guard rejected is accepted. Stated over-rejections: a `bash -c` child
+inherits the parent's stack (bash starts it empty); the per-component lists lose
+the pairing of a cwd with its OLDPWD; the writes are read order-blind, and a
+mention of one in a message or a comment is read as a write; the
+fail-closed marks above (64 CDPATH entries none of which holds the target
+already pass the cap; 65 cds to directories missing now each keep the cwd they
+leave as an OLDPWD and pass it). Stated residuals: a piped or backgrounded cd at top level
+moves the state (filed); an unknown directory (`cd "$(…)"`, `printf -v CDPATH`,
+`read HOME`) is judged with the session directory's config (filed); a chain of self-appends (`D=$D/a; D=$D/b`) is read one
+level deep; cd words and code the model does not read, as at HEAD (`~-`,
+`$OLDPWD`, `${DIRSTACK[n]}`, `$PWD`; a popd in a loop or function body;
+`cdable_vars`; `~user`; a write made from run-time text, as `eval "$X"`) are
+filed.
+presteer-evidence: reports/2026-11-06-presteer-scope-guard-cd-stack-evidence/presteer-release-1.json
+
+Config discovery: the repo of each directory a command may run in (CD MODEL, and
+`git -C`, falling back to stdin `.cwd` for an unknown one); for a linked worktree
+that lacks the file, the main worktree's copy.
 
 Rules B and C fail CLOSED (an analyzer error is a deny). Rule A fails OPEN.
 A missing node or CLI, a non-zero exit or bad output leave the top-level verdicts
@@ -80,7 +152,10 @@ not `rm` and are not checked, nor are the run-time operands `xargs` and
 `find -exec` hand an `rm`; a script read from a FILE (`bash x.sh`) is not read.
 """
 import fnmatch
+import bisect
+import functools
 import json
+import shlex
 import os
 import re
 import shutil
@@ -449,6 +524,810 @@ def rule_c(args, gcwd, cfg, top, pend):
             "If the operator asked for a direct push, tell them; they can run it with `! git push …`.")
 
 
+# ── the cd model ────────────────────────────────────────────────────────────
+
+# DIRECTORY JOINS (brief 5): past this many candidate directories in one scope, a join leaves the scope's
+# own and marks it, and an inner recursive rm or push there is denied unjudged (fail closed). The cd model
+# bounds every list it builds the same way.
+JOIN_CAP = 64
+DIR_VERBS = ("cd", "pushd", "popd", "dirs")
+NOSTACK = None  # in a stack level: the stack may end above it (stacks of different depths, joined)
+CD_OPT = re.compile(r"-[LPe@]+")
+STACK_IX = re.compile(r"[+-][0-9]+")
+
+
+class Rel:
+    """A `pushd -n` operand as written: bash keeps it unresolved and resolves it where it is popped."""
+    __slots__ = ("word",)
+
+    def __init__(self, word):
+        self.word = word
+
+    def __eq__(self, other):
+        return isinstance(other, Rel) and other.word == self.word
+
+    def __hash__(self):
+        return hash(("Rel", self.word))
+
+
+def _merge(*seqs):
+    """The sequences' items in order, each once (linear: every item is hashable)."""
+    return tuple(dict.fromkeys(x for seq in seqs for x in seq))
+
+
+def _abs(d, v):
+    """Env.abspath of the expanded word v from cwd d."""
+    if not isinstance(v, str):
+        return UNKNOWN
+    if v.startswith("/"):
+        return os.path.normpath(v)
+    if not isinstance(d, str):
+        return UNKNOWN
+    return os.path.normpath(os.path.join(d, v))
+
+
+STACK_DEPTH = 64  # levels kept exact; deeper ones fold into one level that may not exist
+
+
+MANY = ("many",)  # a folded stack level with more candidates than JOIN_CAP: reading it raises Unmodelled
+
+
+def _bounded(stack):
+    """A stack kept to STACK_DEPTH levels: the levels past it fold into the last, which may not exist; a fold
+    past JOIN_CAP candidates becomes MANY (only a popd or rotation that reaches it marks the scope)."""
+    if len(stack) <= STACK_DEPTH:
+        return tuple(stack)
+    tail = _merge(*stack[STACK_DEPTH - 1:], (NOSTACK,))
+    return tuple(stack[:STACK_DEPTH - 1]) + ((MANY, NOSTACK) if len(tail) > JOIN_CAP else tail,)
+
+
+def _stack_union(a, b):
+    """Two stacks as one, level by level; a level only one of them has may not exist (NOSTACK)."""
+    pad = (NOSTACK,)
+    return _bounded([_merge(a[i] if i < len(a) else pad, b[i] if i < len(b) else pad) for i in range(max(len(a), len(b)))])
+
+
+class Dirs:
+    """One shell scope's directory state (CD MODEL in the header). The model: candidate cwds, candidate
+    OLDPWDs (where `cd -` goes; UNKNOWN until a cd in this command sets it) and the pushd stack below the
+    cwd, top first, one candidate tuple per level (empty at the start: each Bash call is a fresh shell).
+    `old`: the directories the pre-change guard's model gives this scope, moved by its own rules and judged
+    beside the model's, never feeding it (so nothing the old guard rejected is accepted)."""
+    __slots__ = ("cwds", "prevs", "stack", "old")
+
+    def __init__(self, cwds, prevs=None, stack=(), old=None):
+        # Before any cd here, OLDPWD is the shell's inherited one: unknown, or the hook environment's.
+        if prevs is None:
+            env_old = os.environ.get("OLDPWD", "")
+            prevs = (UNKNOWN, env_old) if env_old else (UNKNOWN,)  # a relative one resolves where `cd -` runs
+        self.cwds, self.prevs, self.stack = tuple(cwds), tuple(prevs), tuple(stack)
+        self.old = self.cwds if old is None else tuple(old)
+
+    def judged(self):
+        """Every directory a command in this scope is judged in: the old model's first, then the model's."""
+        return _merge(self.old, self.cwds)
+
+    def too_many(self):
+        return any(len(x) > JOIN_CAP for x in (self.cwds, self.prevs, *self.stack))
+
+
+def cd_word(env, raw, cmd):
+    """A cd / pushd / popd word expanded: Env.expand, with `~` read from this command's HOME when it writes one
+    (_sites: a prefix `HOME=v make` the walk records lasts for that command only and is not read)."""
+    if raw == "~" or raw.startswith("~/"):
+        if "HOME" in env.vars and written(cmd, "HOME"):
+            h = env.vars["HOME"]
+            return h + raw[1:] if isinstance(h, str) else UNKNOWN
+    return env.expand(raw)
+
+
+class Ref(str):
+    """A written value holding references: expanded where the cd model reads it, once per value the environment
+    or the text gives each reference (flow-blind: `D=R; OLDPWD=$D; D=X` reaches R)."""
+
+
+class Unmodelled(Exception):
+    """A written value the cd model cannot expand within its bounds (a cycle, a chain past EXPAND_DEPTH, more
+    than JOIN_CAP candidates, more than EXPAND_WORK steps): the scope is marked and a recursive rm or push
+    there is denied unjudged (safe_step), never judged in a guessed directory."""
+
+
+EXPAND_DEPTH, EXPAND_WORK = 8, 512
+# The cd model's work per analysis (candidate directories built, references expanded): past it every further
+# step raises Unmodelled, so the model can never spend the guard's deadline before the old lane's verdicts.
+MODEL_WORK = 20000
+WORK = [0]
+
+
+def charge(n=1):
+    WORK[0] += n
+    if WORK[0] > MODEL_WORK:
+        raise Unmodelled("work")
+REF_PART = re.compile(r"(\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)")
+
+
+def expand_all(env, v, cmd, seen=(), work=None):
+    """The candidates one written value gives (str | UNKNOWN): a Ref expanded with the environment, and with
+    every reference in it replaced by each value the environment or the text gives that name, through chains
+    of references. Raises Unmodelled past the bounds (Unmodelled's docstring)."""
+    if not isinstance(v, Ref):
+        return (v,)
+    work = work if work is not None else [0]
+    raw = v.strip('"')
+    # A `${NAME<modifier>}` form the split below cannot read is expanded by Env.expand (its own rules).
+    out = [env.expand(raw)] if re.search(r"\$\{[A-Za-z_][A-Za-z0-9_]*[^A-Za-z0-9_}]", raw) else []
+    combos = [""]
+    for part in REF_PART.split(raw):
+        m = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", part)
+        if not m:
+            combos = [c + part if isinstance(c, str) else c for c in combos]
+            continue
+        name = m.group(1)
+        work[0] += 1
+        charge()
+        if len(seen) >= EXPAND_DEPTH or work[0] > EXPAND_WORK:
+            raise Unmodelled(name)
+        cands = []
+        val = env.lookup(name)
+        if val is not None:
+            cands.append(val if isinstance(val, str) else UNKNOWN)
+        if name in seen:
+            # A reference to a name being expanded (`X="$X:/y"`) reads its value before this write: the hook
+            # environment's ("" when unset), or each plain literal the text gives it (one level; a chain of such
+            # appends beyond that is a stated residual). The walk's value for it is this write's own result.
+            cands = [os.environ.get(name, "")] + [w for w in written(cmd, name) if not isinstance(w, Ref)]
+        else:
+            for w in written(cmd, name):
+                cands += expand_all(env, w, cmd, seen + (name,), work)
+        cands = _merge(cands) or (UNKNOWN,)
+        combos = list(_merge(c + x if isinstance(c, str) and isinstance(x, str) else UNKNOWN
+                             for c in combos for x in cands))
+        if len(combos) > JOIN_CAP:
+            raise Unmodelled(name)
+    return _merge(x if isinstance(x, str) else UNKNOWN for x in out + combos)
+
+
+# An assignment value holding a reference (re.compile caches it; ASSIGN_LEAD is below).
+REF_VALUE = r"=(\"?[^\s;&|()<>\"'`$]*\$\{?[A-Za-z_][A-Za-z0-9_]*\}?[^\s;&|()<>\"'`]*\"?)(?=[\s;&|)]|$)"
+# An index bash may evaluate to zero: anything but a plain non-zero integer.
+INDEX = r"\[([^\]]*)\]"
+WORD_VALUE = r"('[^']*'|\"[^\"`\\]*\"|[^\s;&|()<>'\"`\\]*)"
+
+
+# A command that writes a name other than by assignment, at a command start outside quoted strings (one inside a
+# quoted body, as `eval "read HOME"`, counts through the extractor's record of that command, in facts_text):
+# `unset` empties it; read / mapfile / readarray / getopts / printf -v / for / select / a nameref leave it unknown.
+CMD_START = (r"(?:^|[;&|(`{\n])[ \t]*(?:(?:then|do|else|elif|if|while|until|!|time(?:[ \t]+-p)?|command|builtin"
+             r"|[0-9]*(?:>>|<>|>&|<&|>\||<|>)[ \t]*[^\s;&|<>]+)[ \t]+)*")  # one parse per redirection: linear
+OTHER_WRITE = CMD_START + (r"(unset|read|mapfile|readarray|getopts|(?:declare|local|typeset)\s+-[A-Za-z]*n[A-Za-z]*)\b"
+                           r"[^;&|\n`(){}]{0,512}?(?<![$\w{-])@NAME@\b|" + CMD_START + r"(for|select)\s+@NAME@\b|"
+                           + CMD_START + r"(printf)\s+-v\s*@NAME@\b")
+
+
+
+
+def _defaults(cmd, name):
+    """The values `${name:=v}` / `${name=v}` assign (when the name is unset, or empty for `:=`)."""
+    return re.findall(r"\$\{" + name + r":?=([^}]*)\}", cmd)
+
+
+def _other_writes(cmd, name):
+    """The verbs of the text's non-assignment writes to `name` (OTHER_WRITE)."""
+    found = ["".join(g) for g in re.findall(OTHER_WRITE.replace("@NAME@", name), _blank_quotes(cmd), re.M)]
+    # A quoted name operand (`unset "OLDPWD"`, `printf -v 'DIRSTACK[1]'`): the non-loop forms on quote-free text.
+    found += ["".join(g) for g in re.findall(OTHER_FLAT.replace("@NAME@", name), _flat_quotes(cmd), re.M)]
+    # A loop header in a quoted body has no extractor record: matched on the raw text, needing `in`, `do` or `;`.
+    return found + ["for" for _ in re.finditer(FOR_RAW.replace("@NAME@", name), cmd)]
+
+
+# OTHER_WRITE without its loop branch (a quoted `for` word in prose would read as a loop once quotes go).
+OTHER_FLAT = ("|" + CMD_START).join(part for part in OTHER_WRITE.split("|" + CMD_START)
+                                    if not part.startswith("(for|select)"))
+
+
+@functools.lru_cache(maxsize=16)
+def _flat_quotes(text):
+    """The text with quote characters and backslashes removed (a quoted name reads as the name)."""
+    return re.sub(r"['\"\\]", "", text)
+
+
+FOR_RAW = r"(?:^|[;&|(`{\n'\"])[ \t]*(?:for|select)[ \t]+@NAME@(?:[ \t]+(?:in|do)\b|[ \t]*;)"
+
+
+@functools.lru_cache(maxsize=16)
+def _blank_quotes(text):
+    """The text with the inside of every quoted string, and every comment (a `#` starting a word), blanked, same
+    length (OTHER_WRITE reads it: a spurious unknown write would refuse every later push, a missed one only leaves
+    the known directories)."""
+    return _bq_scan(text)[0]
+
+
+BQ_START = (None, True, (), 0, "")
+
+
+def _bq_scan(text, state=BQ_START):
+    """_blank_quotes, resumable: (blanked text, the scan state after it), so _heredoc_facts can carry the quote
+    state across the outer lines alone (a heredoc body's quotes pair only inside it)."""
+    q, start, parens, braces, prev = state
+    parens, out, i, prev2 = list(parens), [], 0, ""
+    while i < len(text):
+        ch = text[i]
+        if ch == "\x00":  # a heredoc body appended by facts_text: parsed apart
+            q, start, parens, braces = None, True, [], 0
+            out.append(ch); prev = ch; i += 1; continue
+        if q is None:
+            if ch == "\\":
+                out.append(text[i:i + 2]); prev = text[i + 1:i + 2] or ch; i += 2; start = False; continue
+            if text.startswith("${", i):
+                braces += 1
+            elif ch == "}" and braces:
+                braces -= 1
+            if ch == "#" and start and not braces:  # a comment: an apostrophe in it opens no string
+                j = text.find("\n", i)
+                j = len(text) if j < 0 else j
+                out.append(" " * (j - i)); prev = " "; i = j; continue
+            if ch in "'\"":
+                q = "a" if ch == "'" and prev == "$" and prev2 not in ("$", "\\") else ch  # `$'…'` (not `$$'`)
+            out.append(ch)
+            if ch == "(":
+                parens.append(prev in ("$", "<", ">"))  # a substitution's paren
+            start = ch in " \t\n;&|(" or ch == ")" and not (parens.pop() if parens else False)
+        elif ch == (q if q != "a" else "'"):
+            q, start = None, False
+            out.append(ch)
+        elif q in '"a' and ch == "\\":
+            out.append("  "[:len(text[i:i + 2])]); prev = text[i + 1:i + 2] or ch; i += 2; continue
+        else:
+            out.append("\n" if ch == "\n" else " ")
+        prev2, prev = prev, ch
+        i += 1
+    return "".join(out), (q, start, tuple(parens), braces, prev)
+
+
+def _maybe_zero(ix):
+    """Whether an array index may be element zero (bash evaluates it arithmetically)."""
+    return not re.fullmatch(r"\s*\+?0*[1-9][0-9]*\s*", ix)
+
+
+def _unquote(v):
+    return v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"" else v
+
+
+# A prefix assignment (`NAME=v prog`) or an operand of `env` (`env NAME=v prog`) is the program's environment,
+# not this shell's. It is dropped only when that program is a plain literal word naming one of these, which do not
+# hand their environment to a shell the guard models; before anything else (a cd verb, a builtin, a function, a
+# shell, a wrapper such as nice or timeout, a quoted or expanded word, a value holding a backtick, `${` or `$(`)
+# it is kept.
+PRIVATE_HEADS = frozenset("node nodejs python python3 pytest pip pip3 cargo rustc go make cmake git gh jq curl wget "
+                          "claude".split())  # no package runner (npx, uvx, npm exec …): those run any program
+SEG_BREAK = re.compile(r"[;&|\n]")  # the drop's command breaks; a `(` `{` or backtick merges (fail-closed)
+RESERVED_RUN = re.compile(r"[ \t]*(?:(?:if|then|elif|else|do|while|until|!|time(?:[ \t]+-p)?)[ \t]+)*")
+ENV_RUN = re.compile(r"env(?:[ \t]+(?:-i|--ignore-environment|-u[ \t]*[A-Za-z_][A-Za-z0-9_]*|--))*(?=[ \t])")
+LEAD_ASSIGN = re.compile(r"[ \t]*([A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\n]*\])?\+?=)")
+PRIVATE_HEAD = re.compile(r"[ \t]+([A-Za-z0-9_./+-]+)(?=[ \t\n;&|)]|$)")
+ESC_VALUE = re.compile(r"(?:\\[^;&|\s]|[^\s;&|<>()'\"`\\])*")  # escapes kept for unescaping; an escaped separator ends it
+INNER_VALUE = re.compile(r"[^\s;&|<>()'\"`]*")
+VALUE_WORD = re.compile(r"(?:(?<![$\\])\$'(?:\\[\s\S]|[^'\\])*'|'[^']*'|\$?\"(?:\\[\s\S]|[^\"\\])*\"|\\[\s\S]|[^\s;&|<>()'\"])*")
+VALUE_SPAN = 4096  # a value is read at most this far (PATH_MAX)
+VALUE_WORK = 262144  # characters of value read for one name in one text; past it the facts are unmodelled
+
+
+@functools.lru_cache(maxsize=16)
+def _ansi_at(text, i):
+    """Whether the quote at text[i] opens an ANSI-C `$'…'`: a `$` before it that is itself neither `$$` nor
+    escaped (`$$'x'` is the PID then a plain string)."""
+    return i > 0 and text[i - 1] == "$" and not (i > 1 and text[i - 2] in "$\\")
+
+
+def _break_blank(text):
+    """The text with every quoted string (newlines too) and every escaped character blanked, same length: what
+    is left of `; & | newline` are command breaks (SEG_BREAK). A break inside a `$( )` or backtick only starts a
+    segment there whose head is not an assignment, and `( ) { }` never break: a misread merges commands, and a
+    merged command keeps its assignments (fail-closed)."""
+    out, i, q, n, braces = [], 0, None, len(text), 0
+    while i < n:
+        ch = text[i]
+        if ch == "\x00":  # a heredoc body appended by facts_text: parsed apart
+            q, braces = None, 0
+            out.append(ch); i += 1; continue
+        if q is None:
+            if ch == "\\":
+                out.append("  "[:len(text[i:i + 2])]); i += 2; continue
+            if text.startswith("${", i):
+                braces += 1
+            elif ch == "}" and braces:
+                braces -= 1
+            if ch in "'\"":
+                q = "a" if ch == "'" and _ansi_at(text, i) else ch  # `$'…'`: escapes inside (ANSI-C)
+            out.append(" " if braces and ch in ";&|\n" else ch)  # no break inside `${…}`
+        elif ch == (q if q != "a" else "'"):
+            q = None
+            out.append(ch)
+        elif q in '"a' and ch == "\\":
+            out.append("  "[:len(text[i:i + 2])]); i += 2; continue
+        else:
+            out.append(" ")
+        i += 1
+    return "".join(out)
+
+
+@functools.lru_cache(maxsize=16)
+def _defined(cmd):
+    """The names the text defines as functions (`f() …`, `f ( ) …`, `function f`) or aliases (`alias f=…`): a
+    prefix assignment before one reaches this shell."""
+    flat = re.sub(r"['\"\\]", "", cmd)  # a definition in a quoted eval body or a re-quoted record counts too
+    names = []
+    for m in re.finditer(r"[ \t]*\([ \t]*\)", flat):  # each `()`, then the name before it (bounded: linear)
+        n = re.search(r"([^\s;&|()<>$`=]+)$", flat[max(0, m.start() - 256):m.start()])
+        if n:
+            names.append(n.group(1))
+    return frozenset(names + re.findall(r"(?:^|[^\w.:-])function[ \t]+([^\s;&|()<>$`=]+)", flat)
+                     + re.findall(r"(?:^|[^\w.:-])alias[ \t]+(?:-p[ \t]+)?([^\s;&|()<>$`=]+)=", flat))
+
+
+def _segment(cmd, s0, s1, memo):
+    """The simple command cmd[s0:s1] (memoised): the start positions of its assignments that only set the
+    environment of a PRIVATE_HEADS program (its leading run, or `env`'s operands), else ()."""
+    if s0 not in memo:
+        at = RESERVED_RUN.match(cmd, s0, s1).end()
+        e = ENV_RUN.match(cmd, at, s1) if "env" not in _defined(cmd) else None
+        at, starts = e.end() if e else at, []
+        while len(starts) <= 64:
+            m = LEAD_ASSIGN.match(cmd, at, s1)
+            if not m:
+                break
+            starts.append(m.start(1))
+            v = VALUE_WORD.match(cmd, m.end(), min(s1, m.end() + VALUE_SPAN)).group(0)
+            if "`" in v or "${" in v or "$(" in v:  # its real end may lie past a space: no drop (fail-closed)
+                starts = [None] * 65
+                break
+            at = m.end() + len(v)
+        h = PRIVATE_HEAD.match(cmd, at, s1)
+        ok = starts and len(starts) <= 64 and h and os.path.basename(h.group(1)) in PRIVATE_HEADS \
+            and h.group(1) not in _defined(cmd)
+        memo[s0] = tuple(starts) if ok else ()
+    return memo[s0]
+
+
+def _sites(cmd, name):
+    """Each assignment of `name` the shell may make, as (index or None, append?, raw value, compound?), found
+    anywhere in the text, quoted or not (a quoted string may be code: a mention in a message or a comment is read
+    as a write too, a stated over-rejection). A value is read as one shell word, and also up to the first quote
+    or metacharacter when that differs (a write inside a quoted body ends there). An unquoted one that only sets
+    a PRIVATE_HEADS program's environment (_segment) is skipped. May raise Unmodelled past VALUE_WORK."""
+    blank = _break_blank(cmd)
+    breaks = [m.start() for m in SEG_BREAK.finditer(blank)]
+    out, memo, work = [], {}, 0
+    word_end = inner_end = -1  # where the previous site's value ends: a site inside it ends there too
+    for m in re.finditer(ASSIGN_LEAD + r"(?P<a>" + name + r"(?:\[(?P<ix>[^\]]*)\])?(?P<plus>\+?)=)", cmd):
+        start, at = m.start("a"), m.end("a")
+        if cmd[at:at + 1] == "(":
+            close = cmd.find(")", at)
+            value, compound = cmd[at + 1:len(cmd) if close < 0 else close], True
+        elif at < word_end:
+            value, compound = cmd[at:word_end], False
+        else:
+            value, compound = VALUE_WORD.match(cmd, at, at + VALUE_SPAN).group(0), False
+            word_end = at + len(value)
+        if blank[start] == cmd[start]:  # outside quotes and escapes
+            k = bisect.bisect_right(breaks, start)
+            s0 = breaks[k - 1] + 1 if k else 0
+            if start in _segment(cmd, s0, breaks[k] if k < len(breaks) else len(cmd), memo):
+                continue  # a PRIVATE_HEADS program's environment
+        if at < inner_end:
+            inner = cmd[at:inner_end]
+        else:
+            inner = INNER_VALUE.match(cmd, at, at + VALUE_SPAN).group(0)
+            inner_end = at + len(inner)
+        work += len(value) + len(inner)
+        if work > VALUE_WORK:
+            raise Unmodelled(name)
+        if not compound and "\\" in cmd[at:at + VALUE_SPAN]:  # an eval'd or `bash -c` body: `HOME=\"R\"`, `HOME=R\;`
+            esc = re.sub(r"\\(.)", r"\1", ESC_VALUE.match(cmd, at, at + VALUE_SPAN).group(0))
+            work += len(esc)
+            if esc and esc != value:
+                out.append((m.group("ix"), bool(m.group("plus")), esc, False))
+        if not compound and "\\$" in value:  # `eval "OLDPWD=\$H"`: the eval'd body reads `$H` (first: a Ref
+            out.append((m.group("ix"), bool(m.group("plus")), value.replace("\\$", "$"), False))  # beats its twin)
+        out.append((m.group("ix"), bool(m.group("plus")), value, compound))
+        if not compound and inner and inner != value:
+            out.append((m.group("ix"), bool(m.group("plus")), inner, False))
+    return out
+
+
+def _value(v):
+    """A written value: a literal (quotes removed), a Ref (holds a reference), or UNKNOWN (a substitution)."""
+    # `$'…'` (ANSI-C: `\\'` is a quote) read as its contents, re-escaped for the unquoting below; `$"…"` as "…".
+    v = re.sub(r"\$'((?:\\[\s\S]|[^'\\])*)'", lambda m: re.sub(r"([\\'\"$`])", r"\\\1",
+                                                        re.sub(r"\\([\s\S])", r"\1", m.group(1))), v)
+    v = re.sub(r'\$"', '"', v)
+    v = v.replace("\\\n", "")  # a line continuation
+    if "$(" in v or "`" in v:
+        return UNKNOWN
+    if "$" in v.replace("\\$", ""):
+        return Ref(v)
+    return re.sub(r"\\(.)", r"\1", re.sub(r"'([^']*)'|\"((?:\\.|[^\"\\])*)\"", lambda q: q.group(1) or q.group(2) or "", v))
+
+
+@functools.lru_cache(maxsize=64)
+def written(cmd, name):
+    """Values the whole text writes to `name`, flow-blind (_sites): a literal, what an indexed write or a compound
+    array may put in element zero (an index that may be zero; `NAME=(v …)`, `NAME=([i]=v …)`), `${NAME:=v}`, an
+    append to each other value, a value holding references kept as a Ref (expanded where it is read), "" for
+    `unset`, and UNKNOWN for a substitution or a read / printf -v / for / mapfile / nameref write; () if never
+    written."""
+    sites, others = _sites(cmd, name), _other_writes(cmd, name)
+    defaults = _defaults(cmd, name)
+    if not sites and not others and not defaults:
+        return ()
+    vals, appends = [], []
+    for ix, plus, raw, compound in sites:
+        if compound:
+            first = True
+            for el in re.findall(r"(?:\[[^\]]*\]=)?(?:'[^']*'|\"[^\"]*\"|[^\s'\"]+)", raw):
+                m = re.match(r"\[([^\]]*)\]=(.*)", el, re.S)
+                eix, v = (m.group(1), m.group(2)) if m else (None, el)
+                if (eix is None and first) or (eix is not None and _maybe_zero(eix)):
+                    vals.append(_value(v))
+                first = False
+        elif ix is not None and not _maybe_zero(ix):
+            continue  # not element zero
+        elif plus:
+            appends.append(_value(raw))
+        else:
+            vals.append(_value(raw))
+    vals += [_value(v) for v in defaults]
+    lits = [v for v in vals if isinstance(v, str) and not isinstance(v, Ref)]
+    # `NAME+=v` appends to whatever NAME held: each literal it is given, the environment's value, or nothing.
+    bases = _merge(lits, [os.environ[name]] if name in os.environ else [], [""])
+    for a in appends:
+        if isinstance(a, Ref):
+            vals.append(a)
+        elif a is UNKNOWN:
+            vals.append(UNKNOWN)
+        else:
+            vals += [b + a for b in bases]
+    vals += ["" if v == "unset" else UNKNOWN for v in others]
+    return _merge(vals)
+
+
+def facts_text(cmd, commands=()):
+    """The text the flow-blind write facts read: the command with each heredoc body that is data removed
+    (_heredoc_is_data: a commit message, a file's contents), each other body appended as its own chunk after a
+    NUL (bash parses it apart from the outer text, so its quotes pair only inside it: the scanners reset at a NUL),
+    plus each command the extractor read inside something (an eval'd value, a `bash -c` body), its words
+    re-quoted."""
+    return "\n".join([_heredoc_facts(cmd)] + [shlex.join(c.get("words") or []) for c in commands if c.get("via")])
+
+
+HEREDOC_OPEN = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+# Programs a heredoc body is data for (a commit message, a file's contents).
+HEREDOC_DATA = frozenset("git gh glab dhx-commit cat tee jq python python3 node curl wc grep sed awk mail".split())
+# A word that may read a body as shell code, anywhere on the opening line (`source <(cat <<E`, `bash -c "$(cat <<E`).
+HEREDOC_CODE = re.compile(r"(?<![\w.-])(?:bash|sh|dash|zsh|ksh|mksh|busybox|source|eval|xargs|exec|sudo|doas|su|"
+                          r"pkexec|wsl|ssh|script|\.)(?![\w.-])")
+
+
+def _heredoc_line_code(line, opens):
+    """Whether every heredoc a line opens is code whatever its own command: the line is continued, names a word
+    that may read shell code (flattened: quotes and backslashes removed), or opens more than 64 (fail-closed)."""
+    return len(opens) > 64 or line.rstrip().endswith("\\") or bool(HEREDOC_CODE.search(re.sub(r"['\"\\]", "", line)))
+
+
+def _heredoc_is_data(line, at, last_pipe, defined=frozenset()):
+    """Whether the heredoc opened at line[at] is data: no pipe after it on the line (last_pipe, quotes ignored:
+    fail-closed) and the plain command word owning it (after the last `$(`, `(`, backtick, `;`, `&` or `|` before
+    it, past prefix assignments; quotes and backslashes removed) is in HEREDOC_DATA. Anything else is code."""
+    if last_pipe > at:
+        return False
+    flat_before = re.sub(r"['\"\\]", "", line[:at])
+    head = re.match(r"\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*([^\s<>]+)", re.split(r"\$\(|[(`;&|]", flat_before)[-1])
+    return bool(head) and os.path.basename(head.group(1)) in HEREDOC_DATA and head.group(1) not in defined
+
+
+@functools.lru_cache(maxsize=16)
+def _heredoc_facts(cmd):
+    """The command with data heredoc bodies removed and code bodies moved after it, each behind a NUL. Linear."""
+    if any(m.end() < len(line) and line[m.end()] not in " \t;&|)<>"
+           for line in cmd.split("\n") for m in HEREDOC_OPEN.finditer(line)):
+        return cmd  # a delimiter that goes on (`<<E"X"` is EX): bodies cannot be located, so none is removed
+    out, code, lines, i, defined = [], [], cmd.split("\n"), 0, _defined(cmd)
+    state = BQ_START  # the quote state of the outer text alone
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        continued = len(out) > 1 and out[-2].endswith("\\")
+        blank, state = _bq_scan(line + "\n", state)
+        # Not `<<<`, not inside a quoted string or a comment (`git log --grep "a <<E"`), not arithmetic (`$((1<<E))`).
+        opens, cur, depth = [], 0, 0
+        for m in HEREDOC_OPEN.finditer(line):
+            depth += blank.count("((", cur, m.start()) - blank.count("))", cur, m.start())  # running: linear
+            cur = m.start()
+            if line[max(0, m.start() - 1):m.start()] != "<" and blank[m.start()] == "<" and depth <= 0:
+                opens.append(m)
+        all_code = bool(opens) and (continued or _heredoc_line_code(line, opens))  # a continued line: its start unseen
+        pipes = [m.start() for m in re.finditer(r"(?<!\|)\|(?!\|)", line)] if opens else []
+        for m in opens:
+            body = []
+            while i < len(lines) and lines[i].strip() != m.group(2):
+                body.append(lines[i])
+                i += 1
+            i += 1
+            expands = not m.group(1) and ("$(" in "".join(body) or "`" in "".join(body))  # unquoted: bash runs these
+            if all_code or expands or not _heredoc_is_data(line, m.start(), pipes[-1] if pipes else -1, defined):
+                code.append("\x00\n" + "\n".join(body))
+    return "\n".join(out + code)
+
+
+def text_facts(cmd):
+    """(OLDPWD candidates, DIRSTACK written) — what the cd model reads from the whole text, flow-blind.
+
+    A command that writes OLDPWD (an assignment, `read`, `unset`, `export`, `printf -v` …) may send `cd -`
+    to each literal it assigns, to an unknown directory when any write is not a plain literal, or nowhere
+    (`unset OLDPWD`: the cd fails and the shell stays). A write to DIRSTACK makes the stack's contents unknown.
+    """
+    return written(cmd, "OLDPWD"), bool(_sites(cmd, "DIRSTACK") or _defaults(cmd, "DIRSTACK") or _other_writes(cmd, "DIRSTACK"))
+
+
+def oldpwd_of(env, text_oldpwd, cmd):
+    """Where `cd -` may also go because this command writes OLDPWD: written()'s values, each reference
+    expanded, and the value the walk (in order) or Inner holds for it. May raise Unmodelled."""
+    if not text_oldpwd:
+        return ()
+    vals = [x for v in text_oldpwd for x in expand_all(env, v, cmd)]
+    if "OLDPWD" in env.vars:
+        vals.append(env.vars["OLDPWD"])
+    return _merge(v if isinstance(v, str) else UNKNOWN for v in vals)
+
+
+def homes_of(env, cmd):
+    """Where a bare `cd` and `cd ~…` may go: the walk's or Inner's HOME, else the hook's, plus every value the
+    text writes to HOME (UNKNOWN for `read HOME` and its kin). May raise Unmodelled."""
+    out = [cd_word(env, "~", cmd)]
+    out += [x for v in written(cmd, "HOME") for x in expand_all(env, v, cmd)]
+    return _merge(v if isinstance(v, str) else UNKNOWN for v in out)
+
+
+def cdpath_entries(env, table, cmd=""):
+    """CDPATH entries a relative cd may search (str | UNKNOWN): the hook environment's, the value this
+    command assigns (the walk's, else Inner's), every value the text writes to it (written(), each reference
+    expanded), and the extractor's table (`cdpath`, flow-blind). May raise Unmodelled."""
+    out = []
+    for v in written(cmd, "CDPATH"):
+        for x in expand_all(env, v, cmd):
+            out += x.split(":") if isinstance(x, str) else [UNKNOWN]
+    if os.environ.get("CDPATH"):
+        out += os.environ["CDPATH"].split(":")
+    v = env.vars.get("CDPATH")
+    if "CDPATH" in env.vars:
+        out += v.split(":") if isinstance(v, str) else [UNKNOWN]
+    # The table's directories always count (a write the text scan misses, `eval CD""PATH=…`); its unknown entry
+    # only when the text writes CDPATH, since it also stands for any run-time body (`eval "$(ssh-agent -s)"`).
+    out += [e for e in (table or []) if isinstance(e, str)]
+    if written(cmd, "CDPATH") and any(e is None for e in (table or [])):
+        out.append(UNKNOWN)
+    return _merge(out)
+
+
+def _cd_targets(cwds, t, cdpath):
+    """Where `cd t` may land from each cwd, and whether it may fail. bash tries, in order, each CDPATH entry
+    (`""` / `.` meaning the cwd) for a relative t not starting `./` / `../`, then the plain directory, and takes
+    the first that is a directory when the cd runs: so the candidates are the ones up to and including the
+    first that is a directory now (one missing now may be made by then). When none is a directory now the cd
+    may fail (bash leaves the shell, OLDPWD and the stack as they were). cdpath is a callable, read only when a
+    relative target needs it. → (candidates, may fail)."""
+    out, fails = [], False
+    for d in cwds:
+        order = []
+        if isinstance(t, str) and not t.startswith("/") and t not in (".", "..") and not t.startswith(("./", "../")):
+            for e in cdpath():
+                if e is UNKNOWN:
+                    order.append(UNKNOWN)
+                elif e in ("", "."):
+                    order.append(_abs(d, t))
+                else:
+                    e = os.path.expanduser("~") + e[1:] if e == "~" or e.startswith("~/") else e
+                    order.append(_abs(d, os.path.join(e, t)))
+        order.append(_abs(d, t))
+        charge(len(order))
+        found = False
+        for c in order:
+            out.append(c)
+            if isinstance(c, str) and os.path.isdir(c):
+                found = True
+                break
+        fails = fails or not found
+    return out, fails
+
+
+def _resolved(level, st, cdpath, oldpwd):
+    """A stack level as the cwds it becomes from state st: a `pushd -n` word resolved where it is popped, as
+    a cd would (`-` the OLDPWD then, a relative word through CDPATH then), NOSTACK as the cwds themselves
+    (the stack was empty there: bash refuses and the shell stays)."""
+    out = []
+    for x in level:  # noqa: B007
+        if x is MANY:
+            raise Unmodelled("stack")
+        if isinstance(x, Rel):
+            out += (_merge(_rel_prevs(st.prevs, st.cwds), [_abs(d, v) for v in oldpwd() for d in st.cwds],
+                           st.cwds if oldpwd() else ()) if x.word == "-" else _cd_targets(st.cwds, x.word, cdpath)[0])
+        elif x is NOSTACK:
+            out += list(st.cwds)
+        else:
+            out.append(x)
+    return out
+
+
+def _rel_prevs(prevs, cwds):
+    """OLDPWD candidates as directories: a relative one (an inherited or written `../x`) resolves from each cwd."""
+    return [p if not isinstance(p, str) or p.startswith("/") else q for p in prevs
+            for q in ([p] if not isinstance(p, str) or p.startswith("/") else [_abs(d, p) for d in cwds])]
+
+
+def _may_fail(dest):
+    """Whether a cd to these candidates may fail (one is unknown or is not a directory now): bash then
+    leaves the shell, its OLDPWD and its stack as they were."""
+    return any(not isinstance(d, str) or not os.path.isdir(d) for d in dest)
+
+
+def _stack_ix(v, n):
+    """The list index `+N` / `-N` names in a dirs list of n entries, or None out of range."""
+    if len(v) > 12:
+        return None  # past any stack depth (and past Python's int-parsing limit)
+    k = int(v[1:]) if v[0] == "+" else n - 1 - int(v[1:])
+    return k if 0 <= k < n else None
+
+
+def dirs_step(st, vals, live, cdpath_fn, home_fn, oldpwd_fn, stack_free):
+    """The state after one cd / pushd / popd / dirs (CD MODEL in the header) → (Dirs, overflow).
+
+    vals: the command's words expanded (vals[0] the verb; UNKNOWN for a word known only at run time).
+    live(d): the pre-change guard's directory for this command from its directory d; it moves st.old and
+    nothing else. overflow is "too many" (a model list past JOIN_CAP), "stack" (the command writes DIRSTACK
+    and this form reads the stack) or None.
+    """
+    verb, n = vals[0], len(vals)
+    cwds, prevs, stack = st.cwds, st.prevs, st.stack
+    old = _merge([live(d) for d in st.old])
+    memo = {}
+
+    def cdpath():
+        if "c" not in memo:
+            memo["c"] = cdpath_fn()
+        return memo["c"]
+
+    def oldpwd():
+        if "o" not in memo:
+            memo["o"] = oldpwd_fn()
+        return memo["o"]
+
+    def out(c, p=prevs, s=stack, why=None):
+        charge(1 + len(c))
+        c, p, s = _merge(c), _merge(p), _bounded(s)
+        if any(len(x) > JOIN_CAP for x in (c, p, *s)):
+            c, p, s, why = c[:JOIN_CAP], p[:JOIN_CAP], tuple(lv[:JOIN_CAP] for lv in s), why or "too many"
+        return Dirs(c, p, s, old), why
+
+    def res(level):
+        return _resolved(level, st, cdpath, oldpwd)  # the lookups run only for a saved `pushd -n` word
+
+    def smear(moves=True):
+        """The stack's depth or contents, or the operand, unknown: the cwd and each level may be any of them."""
+        every = _merge(cwds, *(res(lv) for lv in stack))
+        lv = tuple(_merge(every, (NOSTACK,)) for _ in stack)
+        why = None if stack_free else "stack"
+        return out(every, _merge(prevs, cwds), lv, why) if moves else out(cwds, prevs, lv, why)
+
+    exact = stack_free and all(NOSTACK not in lv for lv in stack)
+    if verb == "dirs":
+        # `dirs -c` clears the stack; an invalid option changes nothing; nothing here moves the shell.
+        flags = vals[1:]
+        if any(v is UNKNOWN for v in flags):
+            return out(cwds, prevs, tuple(_merge(lv, (NOSTACK,)) for lv in stack))
+        opts = flags[:flags.index("--")] if "--" in flags else flags
+        # bash takes -c, -l, -p, -v one per word (`-cp` is read as an index: invalid), and ±N.
+        if any(not isinstance(v, str) or not (v in ("-c", "-l", "-p", "-v") or STACK_IX.fullmatch(v)) for v in opts):
+            return out(cwds)
+        if "--" in flags and flags[flags.index("--") + 1:]:
+            return out(cwds)
+        return out(cwds, prevs, ()) if "-c" in opts else out(cwds)
+    i, noc, xattr, dashdash = 1, False, False, False
+    if verb == "cd":
+        while i < n and isinstance(vals[i], str) and CD_OPT.fullmatch(vals[i]):
+            xattr, i = xattr or "@" in vals[i], i + 1
+    else:
+        while i < n and vals[i] == "-n":
+            noc, i = True, i + 1
+    if verb != "popd" and i < n and vals[i] == "--":
+        dashdash, i = True, i + 1
+    ops = vals[i:]
+    if verb != "popd" and ops and isinstance(ops[0], str) and (
+            ops[0] == "" or (not dashdash and ops[0].startswith("-") and ops[0] != "-"
+                             and not (verb == "pushd" and STACK_IX.fullmatch(ops[0])))):
+        return out(cwds)  # bash: an invalid option, or an empty directory; the shell stays
+    if verb == "popd":
+        if any(v is UNKNOWN for v in ops) or len(ops) > 1:
+            return smear(moves=not noc)
+        if ops and not (isinstance(ops[0], str) and STACK_IX.fullmatch(ops[0])):
+            return out(cwds)  # bash: invalid argument; the shell stays
+        if not exact:
+            return smear(moves=not noc)
+        L = [cwds] + list(stack)
+        k = _stack_ix(ops[0], len(L)) if ops else 0
+        if len(L) < 2 or k is None:
+            return out(cwds)  # bash: the stack is empty, or the index is out of range; the shell stays
+        if k == 0 and not noc:
+            dest = res(stack[0])
+            if _may_fail(dest):  # a failed popd leaves OLDPWD (and maybe the stack) as they were
+                return out(dest, _merge(cwds, prevs), _stack_union(stack[1:], stack))
+            return out(dest, cwds, stack[1:])
+        k = k or 1  # `popd -n` drops the first stack entry; the shell stays
+        return out(cwds, prevs, tuple(L[1:k] + L[k + 1:]))
+    if len(ops) > 1:
+        return out(cwds)  # bash: too many arguments; the shell stays
+    t = ops[0] if ops else (home_fn() if verb == "cd" else None)
+    from_home = not ops  # a bare cd goes to HOME as a directory, even one named `-`
+    if isinstance(t, tuple) and len(t) == 1:
+        t = t[0]
+    if verb == "pushd" and (t is None or (isinstance(t, str) and STACK_IX.fullmatch(t))):
+        # `pushd` swaps the top two entries; `pushd ±N` rotates the list to entry N.
+        if noc or not exact:
+            return smear(moves=not noc)
+        L = [cwds] + list(stack)
+        if t is None:
+            if len(L) < 2:
+                return out(cwds)  # bash: no other directory; the shell stays
+            L = [L[1], L[0]] + L[2:]
+        else:
+            k = _stack_ix(t, len(L))
+            if k is None:
+                return out(cwds)
+            L = L[k:] + L[:k]
+        dest = res(L[0])
+        if _may_fail(dest):  # a failed swap or rotation leaves OLDPWD and the stack as they were
+            return out(dest, _merge(cwds, prevs), _stack_union(tuple(L[1:]), stack))
+        return out(dest, cwds, tuple(L[1:]))
+    alts = t if isinstance(t, tuple) else (t,)  # a `~` word or a bare cd: one candidate per HOME value
+    if verb == "pushd" and noc:
+        # bash keeps the operand as written and resolves it where it is popped (a relative word, `-`).
+        lvl = tuple(Rel(a) if isinstance(a, str) and not a.startswith("/") else _abs("/", a) for a in alts)
+        return out(cwds, prevs, (lvl,) + stack)
+    if t == "-" and not from_home:
+        # OLDPWD; a command that writes OLDPWD also sends it to what it writes, or leaves it (unset).
+        dest = _merge(_rel_prevs(prevs, cwds), [_abs(d, v) for v in oldpwd() for d in cwds], cwds if oldpwd() else ())
+        fails = _may_fail(dest)
+    else:
+        dest, fails = [], False
+        for a in alts:
+            d1, f1 = _cd_targets(cwds, a, cdpath)
+            dest, fails = dest + d1, fails or f1
+    if xattr:
+        dest = _merge(dest, cwds)  # `cd -@` (extended attributes): `cd -@ -` stays where it is
+    new_stack = ((cwds,) + stack) if verb == "pushd" else stack
+    if fails:
+        # A failed cd leaves OLDPWD and the stack as they were (the cwd too: a stated residual, as before).
+        return out(dest, _merge(cwds, prevs), _stack_union(new_stack, stack) if verb == "pushd" else stack)
+    return out(dest, cwds, new_stack)
+
+
+def safe_step(st, vals, live, *rest):
+    """dirs_step, with an error in the model kept from reaching the verdict: the old model's directories move as
+    they always did, the model's stay, and the scope is marked (a recursive rm or push there is denied). vals
+    may be a callable (a `~` word's HOME lookup can raise Unmodelled)."""
+    try:
+        return dirs_step(st, vals() if callable(vals) else vals, live, *rest)
+    except Exception:  # noqa: BLE001 — the model's own error; HEAD's lane below is the pre-change code
+        return Dirs(st.cwds, st.prevs, st.stack, _merge([live(d) for d in st.old])), "error"
+
+
+def tilde_alts(w, v, homes_fn):
+    """A cd operand's value: for a `~` / `~/…` word, one candidate per HOME value (a tuple)."""
+    if w == "~" or w.startswith("~/"):
+        return tuple(h + w[1:] if isinstance(h, str) else UNKNOWN for h in homes_fn())
+    return v
+
+
 # ── driver ──────────────────────────────────────────────────────────────────
 
 SOURCE_VERBS = ("source", ".")
@@ -463,18 +1342,23 @@ class Configs:
         return self.cache[d]
 
 
-def walk(cmd, cwd, cfg_for, pend_by_top):
-    """Rules A/B/C over the top-level simple commands, in order. → (reasons, env)."""
+def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
+    """Rules A/B/C over the top-level simple commands, in order, each judged in every directory the cd
+    model leaves (CD MODEL in the header). `cdpath`: the extractor's CDPATH table, once it has run.
+    → (reasons, env)."""
     env = Env(cwd if cwd else UNKNOWN)
     reasons = Reasons()
+    dirs, over, frames = Dirs((env.cwd,)), None, []
+    facts = facts_text(cmd, commands) if MODEL[0] else cmd
+    oldpwd, dirstack = text_facts(facts) if MODEL[0] else ((), False)
 
     segs = split_segments(strip_heredocs(cmd))
     for kind, text in segs:
         if kind == "(":
-            env.stack.append(env.cwd)
+            frames.append((dirs, over))
             continue
         if kind == ")":
-            env.cwd = env.stack.pop() if env.stack else env.cwd
+            dirs, over = frames.pop() if frames else (dirs, over)
             continue
         if kind != "cmd":
             continue
@@ -498,9 +1382,26 @@ def walk(cmd, cwd, cfg_for, pend_by_top):
             ws = [w for w in ws[1:] if not w.startswith("-")][1:]
         if not ws:
             continue
-        if ws[0] in ("cd", "pushd"):
-            tgt = ws[1] if len(ws) > 1 else "~"
-            env.cwd = env.abspath(env.expand(tgt)) if tgt != "-" else UNKNOWN
+        if ws[0] in DIR_VERBS:
+            homes = lambda: homes_of(env, facts)  # noqa: E731
+            vals = lambda: [ws[0]] + [tilde_alts(w, cd_word(env, w, facts), homes) for w in ws[1:]]  # noqa: E731
+            if ws[0] in ("popd", "dirs"):
+                # The pre-change walk judged these as ordinary commands (an unreadable config was reported there).
+                for d in dirs.old:
+                    env.cwd = d
+                    top_one(ws, env, cfg_for, pend_by_top, reasons)
+            if ws[0] in ("cd", "pushd"):
+                # The pre-change reading, kept as a candidate (never less strict).
+                tgt = ws[1] if len(ws) > 1 else "~"
+                live = lambda d: _abs(d, env.expand(tgt)) if tgt != "-" else UNKNOWN
+            else:
+                live = lambda d: d
+            if not MODEL[0]:  # the first pass: the pre-change model's step alone
+                dirs = Dirs(_merge([live(d) for d in dirs.old]))
+                continue
+            dirs, why = safe_step(dirs, vals, live, lambda: cdpath_entries(env, cdpath, facts), homes,
+                                  lambda: oldpwd_of(env, oldpwd, facts), not dirstack)
+            over = over or why
             continue
         if ws[0] in SOURCE_VERBS and len(ws) > 1:
             env.sourced.append(ws[1])
@@ -509,47 +1410,57 @@ def walk(cmd, cwd, cfg_for, pend_by_top):
             ws = strip_prefix_words(ws[1:], env)
             if not ws:
                 continue
-
         rmt = rm_targets(ws)
-        if rmt and rmt[0]:
-            cfg, top = None, None
-            try:
-                cfg, top = cfg_for(env.cwd if isinstance(env.cwd, str) else env.base_cwd)
-            except RuntimeError as e:
-                reasons.append(str(e))
-            for raw in rmt[1]:
-                why = rule_a(raw, env)
-                if why:
-                    reasons.append(why)
-                    continue
-                if cfg and "recursive_rm" in cfg:
-                    why = rule_b(raw, env, cfg["recursive_rm"], top)
-                    if why:
-                        reasons.append(why)
-            continue
-
         gw = git_words(ws, env)
-        cwd_here = gw[0] if gw else env.cwd
-        if cwd_here is UNKNOWN:
-            if gw and gw[1] and gw[1][0] == "push":
-                reasons.append("`git push` runs in a directory the hook cannot resolve; cannot check where it lands.")
-            continue
+        if over and ((rmt and rmt[0]) or (gw and gw[1] and gw[1][0] == "push")):
+            reasons.append(OVER_TEXT[over].format(where=""))
+        for d in dirs.judged():
+            env.cwd = d
+            top_one(ws, env, cfg_for, pend_by_top, reasons)
+        env.cwd = dirs.old[0]
+    return reasons, env
+
+
+def top_one(ws, env, cfg_for, pend_by_top, reasons):
+    """Rules A/B/C for one top-level simple command in one candidate cwd (env.cwd)."""
+    rmt = rm_targets(ws)
+    if rmt and rmt[0]:
+        cfg, top = None, None
         try:
-            cfg, top = cfg_for(cwd_here)
+            cfg, top = cfg_for(env.cwd if isinstance(env.cwd, str) else env.base_cwd)
         except RuntimeError as e:
             reasons.append(str(e))
-            continue
-        if not (cfg and "push_main" in cfg):
-            continue
-        pend = pend_by_top.setdefault(top, Pending())
-        branch = cfg["push_main"].get("branch", "main")
-        if gw and gw[1] and gw[1][0] == "push":
-            why = rule_c(gw[1][1:], cwd_here, cfg, top, pend)
+        for raw in rmt[1]:
+            why = rule_a(raw, env)
             if why:
                 reasons.append(why)
-        else:
-            note_commit_verbs(ws, cwd_here, top, pend, branch)
-    return reasons, env
+                continue
+            if cfg and "recursive_rm" in cfg:
+                why = rule_b(raw, env, cfg["recursive_rm"], top)
+                if why:
+                    reasons.append(why)
+        return
+    gw = git_words(ws, env)
+    cwd_here = gw[0] if gw else env.cwd
+    if cwd_here is UNKNOWN:
+        if gw and gw[1] and gw[1][0] == "push":
+            reasons.append("`git push` runs in a directory the hook cannot resolve; cannot check where it lands.")
+        return
+    try:
+        cfg, top = cfg_for(cwd_here)
+    except RuntimeError as e:
+        reasons.append(str(e))
+        return
+    if not (cfg and "push_main" in cfg):
+        return
+    pend = pend_by_top.setdefault(top, Pending())
+    branch = cfg["push_main"].get("branch", "main")
+    if gw and gw[1] and gw[1][0] == "push":
+        why = rule_c(gw[1][1:], cwd_here, cfg, top, pend)
+        if why:
+            reasons.append(why)
+    else:
+        note_commit_verbs(ws, cwd_here, top, pend, branch)
 
 
 # ── inner commands: $( ), bash -c, eval, xargs, find -exec … ────────────────
@@ -599,16 +1510,23 @@ def via_label(via):
     return " in ".join("`$( )`" if v == "$()" else f"`{v}`" for v in reversed(shown)) or "a wrapper"
 
 
-# DIRECTORY JOINS (brief 5): past this many candidate directories in one scope, a join leaves the scope's
-# own and marks it, and an inner recursive rm or push there is denied unjudged (fail closed).
-JOIN_CAP = 64
+OVER_TEXT = {
+    "too many": "a recursive `rm` or a `git push` follows shell code whose possible directories are too many to "
+                "judge one by one{where}. Run the cd and the command as separate calls.",
+    "stack": "a recursive `rm` or a `git push` follows a `popd` or `pushd` after a write to DIRSTACK, so the "
+             "directory it runs in is not known{where}. Run the cd and the command as separate calls.",
+    "error": "a recursive `rm` or a `git push` follows a directory change the hook could not model{where}. Run "
+             "the cd and the command as separate calls.",
+}
 
 
 class Inner:
     """Shell state for the inner commands: the candidate cwds per shell scope, and variables.
 
-    Directories: a scope may be in several directories (DIRECTORY JOINS: the extractor's `joins` say a
-    scope may also be in the state a reading scope ended in); every inner command is judged in each.
+    Directories: each scope's state is a Dirs (CD MODEL in the header: candidate cwds, OLDPWDs and pushd
+    stack, inherited by a scope from its parent as they stood when it began). A scope may be in several
+    directories (DIRECTORY JOINS: the extractor's `joins` say a scope may also be in the state a reading scope
+    ended in); every inner command is judged in each.
 
     Variables: a name assigned once in the whole command keeps the walk's value
     (a literal, a mktemp, or UNKNOWN); a name assigned more than once, or only
@@ -618,12 +1536,15 @@ class Inner:
     and every file a `source` / `.` reads anywhere in the command (`commands`,
     the extractor's list, top level included).
     """
-    def __init__(self, cmd, env, commands=(), joins=()):
+    def __init__(self, cmd, env, commands=(), joins=(), cdpath=None):
         self.env = env
-        self.cwd_of = {}
+        self.dirs_of = {}
         self.joins = sorted(joins or (), key=lambda j: j.get("at", 0))
         self.next_join = 0
-        self.over = set()
+        self.over = {}
+        self.cmd = facts_text(cmd, commands) if MODEL[0] else cmd
+        oldpwd, dirstack = text_facts(self.cmd) if MODEL[0] else ((), False)
+        self.oldpwd, self.stack_free = oldpwd, not dirstack
         count = {}
         for name in ASSIGNED_RE.findall(cmd):
             count[name] = count.get(name, 0) + 1
@@ -643,35 +1564,55 @@ class Inner:
             ws[1] for ws in (c.get("words") or [] for c in commands) if len(ws) > 1 and ws[0] in SOURCE_VERBS]
         for m in READ_RE.finditer(cmd):
             self.loop_vars |= {w for w in m.group(1).split() if re.fullmatch(NAME, w)}
+        self.table = cdpath
+        self._cdpath = None
 
-    def cwds(self, scope):
-        """A scope's candidate cwds: its own `cd`s, else its parent's as they stood when the scope began."""
-        if scope not in self.cwd_of:
+    @property
+    def cdpath(self):
+        if self._cdpath is None:
+            self._cdpath = cdpath_entries(self.env_at(UNKNOWN), self.table, self.cmd)  # self.cmd: facts_text
+        return self._cdpath
+
+    def dirs(self, scope):
+        """A scope's directory state: its own cds, else its parent's as they stood when the scope began."""
+        if scope not in self.dirs_of:
             parent = scope.rsplit(".", 1)[0] if "." in scope else None
-            self.cwd_of[scope] = self.cwds(parent) if parent else (self.env.base_cwd,)
-        return self.cwd_of[scope]
+            self.dirs_of[scope] = self.dirs(parent) if parent else Dirs((self.env.base_cwd,))
+        return self.dirs_of[scope]
 
     def advance(self, k):
-        """Apply every join placed before command k (the extractor's `at`)."""
+        """Apply every join placed before command k (the extractor's `at`): the scope's state becomes the
+        union of its own and each named scope's, the old model's directories and the model's each past
+        JOIN_CAP keeping the scope's own and marking it."""
         while self.next_join < len(self.joins) and self.joins[self.next_join].get("at", 0) <= k:
             j = self.joins[self.next_join]
             self.next_join += 1
             sc = j.get("scope") or "0"
-            own = self.cwds(sc)
-            u = list(own)
-            for f in j.get("from") or []:
-                u += [d for d in self.cwds(f) if d not in u]
-            if len(u) > JOIN_CAP:
-                self.over.add(sc)
-            else:
-                self.cwd_of[sc] = tuple(u)
+            own = self.dirs(sc)
+            others = [self.dirs(f) for f in j.get("from") or []]
+            old = _merge(own.old, *(o.old for o in others))
+            if not MODEL[0]:  # the first pass: the pre-change join alone
+                if len(old) > JOIN_CAP:
+                    self.over.setdefault(sc, "too many")
+                else:
+                    self.dirs_of[sc] = Dirs(old)
+                continue
+            u = Dirs(_merge(own.cwds, *(o.cwds for o in others)), _merge(own.prevs, *(o.prevs for o in others)),
+                     own.stack, old)
+            for o in others:
+                u.stack = _stack_union(u.stack, o.stack)
+            if len(old) > JOIN_CAP or u.too_many():
+                self.over.setdefault(sc, "too many")
+            self.dirs_of[sc] = Dirs(own.cwds, own.prevs, own.stack, own.old if len(old) > JOIN_CAP else old) \
+                if u.too_many() else Dirs(u.cwds, u.prevs, u.stack, own.old if len(old) > JOIN_CAP else old)
 
     def overflowed(self, scope):
+        """The reason (OVER_TEXT's key) this scope or one above it is past judging, or None."""
         while True:
             if scope in self.over:
-                return True
+                return self.over[scope]
             if "." not in scope:
-                return False
+                return None
             scope = scope.rsplit(".", 1)[0]
 
     def env_at(self, d):
@@ -680,26 +1621,45 @@ class Inner:
         return e
 
     def step(self, c):
-        """Replay a `cd`; → [(Env, words)] (one per candidate cwd) for any other command, or None."""
+        """Replay a cd / pushd / popd / dirs (CD MODEL); → [(Env, words)] (one per candidate cwd) for any
+        other command, or None."""
         ws, scope = c.get("words") or [], c.get("scope") or "0"
-        cands = self.cwds(scope)
-        if ws and ws[0] in ("cd", "pushd"):
-            tgt = ws[1] if len(ws) > 1 else "~"
-            spliced = 1 in (c.get("subst") or []) or c.get("unresolvedAt") == 1
-            new = []
-            for d in cands:
-                n = UNKNOWN if tgt == "-" or spliced else self.env_at(d).abspath(self.env_at(d).expand(tgt))
-                if n not in new:
-                    new.append(n)
-            self.cwd_of[scope] = tuple(new)
+        st = self.dirs(scope)
+        if ws and ws[0] in DIR_VERBS:
+            subst, unres = set(c.get("subst") or []), c.get("unresolvedAt")
+            unknown = subst  # a substitution's word; any other word expands as the pre-change reading does
+            spliced = 1 in subst or unres == 1
+            e = self.env_at(UNKNOWN)
+            homes = lambda: homes_of(e, self.cmd)  # noqa: E731
+
+            def vals():
+                v = [ws[0]] + [UNKNOWN if i in unknown or (unres is not None and i >= unres) else
+                               tilde_alts(w, cd_word(e, w, self.cmd), homes) for i, w in enumerate(ws[1:], 1)]
+                if unres is not None and unres >= len(ws):
+                    v.append(UNKNOWN)  # an operand spliced out whole
+                return v
+            if ws[0] in ("cd", "pushd"):
+                # The pre-change reading, kept as a candidate (never less strict).
+                tgt = ws[1] if len(ws) > 1 else "~"
+                live = lambda d: UNKNOWN if tgt == "-" or spliced else self.env_at(d).abspath(self.env_at(d).expand(tgt))
+            else:
+                live = lambda d: d
+            if not MODEL[0]:  # the first pass: the pre-change model's step alone
+                self.dirs_of[scope] = Dirs(_merge([live(d) for d in st.old]))
+                return None
+            new, why = safe_step(st, vals, live, lambda: self.cdpath, homes,
+                                 lambda: oldpwd_of(e, self.oldpwd, self.cmd), self.stack_free)
+            self.dirs_of[scope] = new
+            if why:
+                self.over.setdefault(scope, why)
             return None
-        return [(self.env_at(d), ws) for d in cands]
+        return [(self.env_at(d), ws) for d in st.judged()]
 
 
 def inner_commits(ex, cmd, env, cfg_for):
     """{top: Pending} for the commits the inner commands make (none → {}), in every candidate cwd."""
     seed = {}
-    inner = Inner(cmd, env, (), ex.get("joins"))
+    inner = Inner(cmd, env, (), ex.get("joins"), ex.get("cdpath"))
     for k, c in enumerate(ex["commands"]):
         inner.advance(k)
         st = inner.step(c)
@@ -777,7 +1737,7 @@ def inner_one(c, e, ws, cfg_for, pend_by_top):
 
 def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
     reasons = Reasons()
-    inner = Inner(cmd, env, ex["commands"], ex.get("joins"))
+    inner = Inner(cmd, env, ex["commands"], ex.get("joins"), ex.get("cdpath"))
     for k, c in enumerate(ex["commands"]):
         inner.advance(k)
         st = inner.step(c)
@@ -786,9 +1746,9 @@ def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
         found = []
         rmt = rm_targets(st[0][1])
         gw = git_words(st[0][1], st[0][0])
-        if inner.overflowed(c.get("scope") or "0") and ((rmt and rmt[0]) or (gw and gw[1] and gw[1][0] == "push")):
-            found.append("a recursive `rm` or a `git push` follows shell code whose possible directories are too many to "
-                         f"judge one by one (inside {via_label(c['via'])}). Run the cd and the command as separate calls.")
+        why = inner.overflowed(c.get("scope") or "0")
+        if why and ((rmt and rmt[0]) or (gw and gw[1] and gw[1][0] == "push")):
+            found.append(OVER_TEXT[why].format(where=f" (inside {via_label(c['via'])})"))
         for e, ws in st:
             found += inner_one(c, e, ws, cfg_for, pend_by_top)
         for r in dict.fromkeys(found):
@@ -817,22 +1777,56 @@ def inner_reasons(ex, cmd, env, cfg_for, pend_by_top):
     return reasons
 
 
+# MODEL[0]: False while analyze() runs its first pass, the pre-change directory model alone (TWO PASSES).
+MODEL = [True]
+NOT_EXTRACTED = object()
+DIR_TEXT = re.compile(r"(?:^|[^\w.-])(?:cd|pushd|popd|dirs)(?:$|[^\w.-])")
+
+
 def analyze(cmd, cwd):
+    """TWO PASSES. First the pre-change analysis alone (Dirs.old, no cd model), every reason relayed to the
+    deadline parent as it is found; then the analysis with the cd model. A deadline cut or an error in the
+    second pass can never lose a reason of the first."""
     cfg_for = Configs()
+    MODEL[0] = False
+    try:
+        head, ex = analyze_once(cmd, cwd, cfg_for, NOT_EXTRACTED, True)
+    finally:
+        MODEL[0] = True
+    if not DIR_TEXT.search(cmd) and not any((c.get("words") or [""])[0] in DIR_VERBS
+                                             for c in ((ex or {}).get("commands") or ())):
+        return head  # no cd verb anywhere: the second pass would walk the same directories
+    WORK[0] = 0
+    try:
+        full, _ = analyze_once(cmd, cwd, cfg_for, ex, False)
+    except Exception as e:  # noqa: BLE001 — the cd model's pass; the first pass's reasons stand
+        full = []
+        if RECURSIVE_RM_TEXT.search(cmd) or PUSH_TEXT.search(cmd):
+            full = [f"dhx-bash-scope-guard could not analyze this command's directory changes ({type(e).__name__}: "
+                    f"{e}); split it into simpler calls."]
+    return head + full
+
+
+def analyze_once(cmd, cwd, cfg_for, ex, first):
+    """One pass (MODEL[0] says which) → (reasons, the extractor's output, reused by the second pass)."""
     pend_by_top = {}
-    reasons, env = walk(cmd, cwd, cfg_for, pend_by_top)
-    if LATCH:
+    cmds = (ex.get("commands") or ()) if isinstance(ex, dict) else ()  # the second pass has them already
+    reasons, env = walk(cmd, cwd, cfg_for, pend_by_top, None, cmds)
+    if first and LATCH:
         LATCH(WALKED)
-    ex = extract(cmd)
+    if ex is NOT_EXTRACTED:
+        ex = extract(cmd)
     if ex is None:
-        return reasons
+        return reasons, ex
     seed = inner_commits(ex, cmd, env, cfg_for)
-    if seed:
-        # A commit made inside a wrapper lands before a later top-level push too:
-        # walk again with it already pending.
+    if seed or (MODEL[0] and ex.get("cdpath") and (any(isinstance(e, str) for e in ex["cdpath"])
+                                                    or written(facts_text(cmd, ex.get("commands") or ()), "CDPATH"))):
+        # A commit made inside a wrapper lands before a later top-level push too, and the extractor's CDPATH
+        # table may add directories to a top-level cd: walk again with both.
         pend_by_top = seed
-        reasons, env = walk(cmd, cwd, cfg_for, pend_by_top)
-    return reasons + inner_reasons(ex, cmd, env, cfg_for, pend_by_top)
+        reasons, env = walk(cmd, cwd, cfg_for, pend_by_top, ex.get("cdpath") if MODEL[0] else None,
+                            ex.get("commands") or ())
+    return reasons + inner_reasons(ex, cmd, env, cfg_for, pend_by_top), ex
 
 
 WALKED = "W"

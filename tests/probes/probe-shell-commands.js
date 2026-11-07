@@ -1965,6 +1965,11 @@ console.log('--- brace expansion (brief 3, 2026-11-04) ---');
   ok('DJ12 FIX CDPATH entries come from the table, shell-quoted (`/a\\ b`), split on `:`, unknown as null',
     cp('CDPATH=/a\\ b; cd x') === '["/a b"]' && cp('export CDPATH="/r:/s"; cd x') === '["/r","/s"]' && cp('CDPATH=$Q/x; cd y') === '[null]' && cp('read CDPATH; cd y') === '[null]' && cp('cd y') === 'null',
     [cp('CDPATH=/a\\ b; cd x'), cp('export CDPATH="/r:/s"; cd x'), cp('CDPATH=$Q/x; cd y'), cp('read CDPATH; cd y'), cp('cd y')].join(' '));
+  // The scope guard's cd model (2026-11-06) reads the same table from the CLI's `--json` output.
+  const jcd = (c) => { const r = require('child_process').spawnSync(process.execPath, [path.join(LIB, 'shell-commands.js'), '--json'], { input: c, encoding: 'utf8' }); try { return JSON.stringify(JSON.parse(r.stdout).cdpath); } catch { return `rc ${r.status} ${r.stdout.slice(0, 80)}`; } };
+  ok('CD1 FIX CLI --json carries the CDPATH table as `cdpath` (null when never set)',
+    jcd('CDPATH=/a\\ b:/c; cd x') === '["/a b","/c"]' && jcd('read CDPATH; cd y') === '[null]' && jcd('cd y') === 'null',
+    [jcd('CDPATH=/a\\ b:/c; cd x'), jcd('read CDPATH; cd y'), jcd('cd y')].join(' '));
 }
 
 // CHDIR WRAPPERS (2026-11-05): the wrapped command's words go on as the outer shell's tokens, behind a cd.

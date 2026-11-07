@@ -309,9 +309,10 @@
 // CDPATH (brief 5). extractCommands returns `cdpath`: every value this string gives CDPATH, split on
 // `:`, as the table holds it (shell-quoted: `CDPATH=/a\ b` is one entry); null for an entry known only
 // at run time (an expansion, a substitution, a write the table does not model); `cdpath` itself is null
-// when the string never sets CDPATH. Flow-blind. Only `--scoped` carries it (a leading record whose scope
-// field is `^cdpath`, its words the entries, `\x1f` for unknown): the git guard adds a candidate per entry
-// to a relative cd (the deny check reads CDPATH from the raw text itself).
+// when the string never sets CDPATH. Flow-blind. `--scoped` carries it as a leading record whose scope
+// field is `^cdpath`, its words the entries, `\x1f` for unknown (the git guard adds a candidate per entry
+// to a relative cd); `--json` as `cdpath` (the scope guard's cd model, 2026-11-06); the deny check reads
+// CDPATH from the raw text itself.
 //
 // ARGUMENT SPLICES (brief 2, operator rulings 2026-10-14). The outer shell pastes EVERY reference's
 // value into a body's text before the inner shell parses it, not only a head's: `X='a; git reset
@@ -5298,7 +5299,7 @@ function extractOnce(str, opts) {
     : ex.redirects;
   // CDPATH (brief 5): every value this string gives CDPATH, split into entries as bash splits it (null: known
   // only at run time — a value holding an expansion or a substitution, or a write the table does not model).
-  // Flow-blind, like the table. Only the `--scoped` stream carries it (the git guard's relative cd).
+  // Flow-blind, like the table. `--scoped` (the git guard) and `--json` (the scope guard) carry it.
   let cdpath = null;
   const cdv = (ex.vars.get('CDPATH') || []).concat(ex.chainVars.get('CDPATH') || []);
   if (cdv.length || ex.poisoned('CDPATH')) {
@@ -5360,7 +5361,7 @@ module.exports = { extractCommands, stripPrefixes, encodeScoped, HINT_OFF_RE, wo
 // base64 holds no `,`, `@` or `#`; its `+` sits after the `@`, which every guard cuts off before
 // reading the alternative marker), and a newer guard reading an older CLI sees no `@` / `#`. Consumed by dhx/dhx-git-destructive-guard.sh with --scoped (NUL-delimited so a word
 // may hold spaces or newlines; JSON + base64 keep any `-C <path>` byte-transparent). With `--json`, one JSON object `{ commands: [{ words, via, scope, alt?,
-// unresolvedAt?, subst?, unknown?, unescaped?, split?, pasted? }], opaque }` (`unescaped`: a record of bash's
+// unresolvedAt?, subst?, unknown?, unescaped?, split?, pasted? }], opaque, joins, cdpath }` (`unescaped`: a record of bash's
 // heredoc chain; `split`: one of env -S's GNU split; `pasted`: one of a reading with outer-shell values pasted in —
 // each a second reading of text another record reads) — consumed by dhx/dhx-bash-scope-guard.py and
 // pre-tool-use-gh-issue-write.sh. Exit 0 on success; any throw exits 3 so the caller can fall back.
@@ -5376,13 +5377,14 @@ if (require.main === module) {
         process.stdout.write(encodeScoped(r.commands, r.overflow, r.budget, r.joins, r.cdpath));
         return;
       }
-      const { commands, opaque, joins } = extractCommands(input);
+      const { commands, opaque, joins, cdpath } = extractCommands(input);
       if (process.argv.includes('--json')) {
         // `unescaped` (2026-10-14): a record of bash's heredoc chain, a second reading (gh-issue-write);
         // `split` (brief 2): a record of env -S's GNU split, a second reading of the shell reading's text;
         // `pasted` (brief 2): a record of a reading with outer-shell values pasted in.
         const pick = ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted });
-        process.stdout.write(JSON.stringify({ commands: commands.map(pick), opaque, joins }));
+        // `cdpath` (2026-11-06): the CDPATH table, read by the scope guard's cd model.
+        process.stdout.write(JSON.stringify({ commands: commands.map(pick), opaque, joins, cdpath }));
         return;
       }
       let out = '';

@@ -1702,3 +1702,28 @@
 {"cwd":"/tmp","c":"Y=safe; X='a; git reset --hard'; bash -c $\"echo $Y; echo \\$X\"","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
 {"cwd":"/tmp","c":"S=':; git reset --hard'; X=:; eval $\"\\$S $X\"","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
 {"cwd":"/tmp","c":"bash -c $\"G=; ''\\$G git reset --hard\"","src":"2026-11-05 provenance review 18","bash":"does not run the guarded operation"}
+{"cwd": "@NOREPO@", "c": "cd @RULEB@; cd @NOREPO@; cd -; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "pushd @RULEB@; pushd @NOREPO@; popd; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "CDPATH=@RULEB@/..; cd @NOREPO@; cd ruleb; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "eval \"cd @RULEB@; cd @NOREPO@; cd -; rm -rf src\"", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "eval \"pushd @RULEB@; pushd @NOREPO@; popd; rm -rf src\"", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "eval \"CDPATH=@RULEB@/..; cd @NOREPO@; cd ruleb; rm -rf src\"", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "bash -c 'cd @RULEB@; cd @NOREPO@; cd -; rm -rf src'", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "bash -c 'pushd @RULEB@; pushd @NOREPO@; popd; rm -rf src'", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "bash -c 'CDPATH=@RULEB@/..; cd @NOREPO@; cd ruleb; rm -rf src'", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "pushd @RULEB@; pushd @NOREPO@; pushd /; popd; popd; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "cd @NOREPO@; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the unconfigured dir"}
+{"cwd": "@NOREPO@", "c": "cd @RULEB@; cd @NOREPO@; S='cd -; :'; eval \"$S; rm -rf src\"", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "pushd @RULEB@; pushd @NOREPO@; S='popd; :'; eval \"$S; rm -rf src\"", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "cd @RULEB@; cd @NOREPO@; bash -c 'cd -; rm -rf src'", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "pushd @RULEB@; pushd @NOREPO@; (popd; rm -rf src)", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "OLDPWD=@RULEB@; cd -; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "HOME=@RULEB@; cd; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "pushd @RULEB@; pushd @NOREPO@; pushd; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "pushd @RULEB@; pushd @NOREPO@; pushd /; pushd +2; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "cd @RULEB@; cd @NOREPO@; pushd -; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the rule-B repo"}
+{"cwd": "@NOREPO@", "c": "pushd @RULEB@; pushd @NOREPO@; dirs -c; popd; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the unconfigured dir"}
+{"cwd": "@NOREPO@", "c": "pushd @RULEB@; pushd /; popd -n; popd; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the unconfigured dir"}
+{"cwd": "@NOREPO@", "c": "popd; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the unconfigured dir"}
+{"cwd": "@NOREPO@", "c": "cd -; rm -rf src", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the shell's inherited OLDPWD (unknown)"}
+{"cwd": "@NOREPO@", "c": "pushd @RULEB@; pushd @NOREPO@; bash -c 'popd; rm -rf src'", "src": "2026-11-06 scope-guard cd model", "bash": "runs the rm in the unconfigured dir (a child shell's stack starts empty)"}
