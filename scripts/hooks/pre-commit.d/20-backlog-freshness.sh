@@ -90,7 +90,10 @@
 # same dispatcher, so a `git merge` whose result leaves the aggregate stale BLOCKS too.
 # A plain textual merge of two branches' aggregates can do that with no --no-verify
 # anywhere (observed 2026-07-29 .. 2026-09-24). The fix printed for a merge CONCLUDES
-# it (candidate + stage + `git commit --no-edit`); see MERGE detection below.
+# it (candidate + stage + `git commit --no-edit`), only while HEAD is still the commit
+# the merge was computed on, and behind a guard that re-checks HEAD and the merge head
+# when run (2026-11-06); every merge refusal also prints the way out, dhx-merge-leave,
+# never `git merge --abort`. See MERGE detection, A MOVED HEAD and THE WAY OUT below.
 #
 # TRIGGER SCOPING (load-bearing): fires ONLY when the commit stages a path under
 # .planning/backlog/ (terminal subdirs INCLUDED — a `git mv` to shipped/ must drop
@@ -337,31 +340,136 @@ recover_commit_cmd() {
   printf '%s' "$out"
 }
 
-# MERGE detection (2026-10-08). The dispatcher also runs this leaf as pre-merge-commit,
-# and MERGE_HEAD does NOT exist yet there — git writes it only AFTER the hook refuses
-# ("Not committing merge"). So the invoker's subcommand is the in-hook signal; MERGE_HEAD
-# is the fallback when ancestry is unreadable (a `git commit` concluding a merge is
-# itself the conclusion, so retrying it stays the commit-shaped fix). A blocked merge
-# must be CONCLUDED (install candidate, stage, `git commit --no-edit`) — re-running
-# `git merge` fails with a merge in progress, and aborting it to retry re-blocks.
+# MERGE detection (2026-10-08; signals widened 2026-11-06). The dispatcher also runs this
+# leaf as pre-merge-commit, and MERGE_HEAD does NOT exist yet there: git writes it only
+# AFTER the hook refuses ("Not committing merge"). So inside pre-merge-commit the signals
+# are the invoker's subcommand and the GITHEAD_<oid> variables git exports there, one per
+# merged head; in a `git commit` that concludes a merge they are MERGE_HEAD. Any one of
+# them is a merge. A blocked merge must be CONCLUDED — re-running `git merge` fails with a
+# merge in progress — and a commit concluding one is that conclusion, so it gets the same
+# merge-shaped, pinned fix rather than a retry of the original command. A commit over a
+# PRIVATE index (scoped-commit-traps §7: a temp GIT_INDEX_FILE, then commit-tree +
+# update-ref) is never that merge, whatever MERGE_HEAD in the shared git dir says: that is
+# whoever else is on this tree, and a fix that concludes it would conclude someone else's.
 find_invoking_git || true
+GITHEADS=()
+for _v in $(compgen -v GITHEAD_); do
+  if [[ $_v =~ ^GITHEAD_([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then GITHEADS+=("${BASH_REMATCH[1]}"); fi
+done
 IN_MERGE=0
-case "$INVOKER_SUB" in
-  merge) IN_MERGE=1 ;;
-  commit) ;;
-  *) git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && IN_MERGE=1 ;;
-esac
+[ "$INVOKER_SUB" = merge ] && IN_MERGE=1
+[ "${#GITHEADS[@]}" -eq 0 ] || IN_MERGE=1
+git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && IN_MERGE=1
+if [ -n "${GIT_INDEX_FILE:-}" ] && [ -n "$GITDIR" ] \
+   && ! [ "$GIT_INDEX_FILE" -ef "$GITDIR/index" ] && ! [ "$GIT_INDEX_FILE" -ef "$GITDIR/index.lock" ]; then
+  IN_MERGE=0
+fi
+
+# A MOVED HEAD (2026-11-06; the floor leaf 22-run-gate-floor.sh § A MOVED HEAD holds the
+# same rule). The merged index was computed on the HEAD the merge saw. A peer's compare-
+# and-swap landing can move the branch under a pending merge, and `git commit --no-edit`
+# would then write a merge whose first parent is the peer's commit and whose tree is that
+# older index, reverting the peer at rc 0 (and the candidate, computed over that index,
+# matches it, so this gate would pass the conclusion). So ORIG_HEAD, where git recorded the
+# commit the merge began on, must equal HEAD before a conclude command is printed — a move
+# before the print gets no command, and either read failing counts as a move — and every
+# printed command re-reads HEAD and the merge head first and writes nothing if either
+# changed. The second stage matters most for a refusal on a later `git commit`, by which
+# time HEAD may already have moved. The remedy for a move is the way out, never a fresh
+# command: it would pin the moved HEAD and revert the peer the same way.
+#
+# THE WAY OUT (2026-11-06; the floor leaf's ROUTE_BODY wording). `git merge --abort` is no
+# step of it: the abort is `git reset --merge`, which on a shared primary deletes a new file
+# another session staged at rc 0 and refuses at rc 128 on a peer's landing (XR-50
+# 50-REVIEW-final.md WR-04; D-05 records why a reverse patch is no substitute). The route is
+# dhx-merge-leave, reached through the dhx-tools link because this leaf is vendored into
+# repos that carry no copy of the script; where the link is missing it says so and prints
+# no route — the merge stays pending, which refuses scoped commits and loses nothing.
+MERGE_LEAVE="$HOME/.claude/dhx-tools/dhx-merge-leave"
+PIN_MERGE=""        # the merge head the command pins (empty: none identifiable)
+LEAVE_HEADS=""      # every merge head, space-joined, for the way out (empty: it reads MERGE_HEAD)
+ORIG_ID=""
+PIN_HEAD=""
+MOVED=0
+if [ "$IN_MERGE" = 1 ]; then
+  ORIG_ID="$(git rev-parse -q --verify ORIG_HEAD 2>/dev/null)" || ORIG_ID=""
+  PIN_HEAD="$(git rev-parse -q --verify HEAD 2>/dev/null)" || PIN_HEAD=""
+  if [ -z "$PIN_HEAD" ] || [ "$PIN_HEAD" != "$ORIG_ID" ]; then MOVED=1; fi
+  if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    # The whole file: `rev-parse --verify` reads only its first line, and an octopus has
+    # one line per head. A line that is not an object id leaves nothing to pin.
+    _ml=()
+    { mapfile -t _ml <"$GITDIR/MERGE_HEAD"; } 2>/dev/null
+    for _l in "${_ml[@]}"; do
+      [[ $_l =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || { _ml=(); break; }
+    done
+    if [ "${#_ml[@]}" -eq 1 ]; then PIN_MERGE="${_ml[0]}"; fi
+    LEAVE_HEADS="${_ml[*]-}"
+  else
+    if [ "${#GITHEADS[@]}" -eq 1 ]; then PIN_MERGE="${GITHEADS[0]}"; fi
+    LEAVE_HEADS="${GITHEADS[*]-}"
+  fi
+fi
+
+# way_out — the one printed route out of a refused merge, read as it prints.
+way_out() {
+  if [ -f "$MERGE_LEAVE" ]; then
+    printf '  way out: one command. It keeps a recovery snapshot, restores from HEAD every path holding only what this merge or HEAD wrote, forgets the merge, and leaves anything else on disk, named. --plan changes nothing and shows what it would do, so run that first and tell the owner of any path it names:\n    bash %q --plan %q %q %s\n    bash %q %q %q %s\n  then land again.\n' \
+      "$MERGE_LEAVE" "$REPO_ROOT" "${ORIG_ID:--}" "$LEAVE_HEADS" "$MERGE_LEAVE" "$REPO_ROOT" "${ORIG_ID:--}" "$LEAVE_HEADS"
+  else
+    printf '  no way out to print: %s is missing. The merge stays pending, which refuses scoped commits and loses nothing: git -C %q status shows it.\n' \
+      "$MERGE_LEAVE" "$REPO_ROOT"
+  fi
+}
+
+# pin_prefix — the guard every printed merge command starts with: HEAD and the merge head
+# must still be the ones pinned here, else it writes nothing and points at the way out.
+# One line, no single quote, values shell-quoted, so it pastes and evals verbatim.
+pin_prefix() {
+  local q_root
+  q_root="$(printf '%q' "$REPO_ROOT")"
+  printf '[ "$(git -C %s rev-parse -q --verify HEAD) $(git -C %s rev-parse -q --verify MERGE_HEAD)" = "%s %s" ] || { echo "backlog freshness fix: HEAD or the merge changed since this command was printed — nothing written. The merged index predates that change, so concluding it would revert it, and a fresh command would do the same: leave the merge by the way out printed with this command, then land again." >&2; false; }' \
+    "$q_root" "$q_root" "$PIN_HEAD" "$PIN_MERGE"
+}
+
+# merge_no_command — why no conclude command prints, or "" when one may.
+merge_no_command() {
+  if [ "$MOVED" = 1 ]; then
+    if [ -z "$PIN_HEAD" ] || [ -z "$ORIG_ID" ]; then
+      printf '  no ready command: cannot confirm HEAD against ORIG_HEAD (HEAD %s, ORIG_HEAD %s), so nothing says the merged index still fits HEAD. If it does not, concluding it would revert what moved, and a fresh command would do the same.\n' \
+        "${PIN_HEAD:-unreadable}" "${ORIG_ID:-unreadable}"
+    else
+      printf '  no ready command: HEAD (%s) is not the commit this merge was computed on (ORIG_HEAD %s). The merged index predates that move, so concluding it would revert it, and a fresh command would do the same.\n' \
+        "$PIN_HEAD" "$ORIG_ID"
+    fi
+  elif [ -z "$PIN_MERGE" ]; then
+    printf '  no ready command: this merge has no single identifiable merge head to pin (%s), so the command could not refuse a different merge.\n' \
+      "${LEAVE_HEADS:-none read}"
+  fi
+}
 
 {
   echo "pre-commit: .planning/BACKLOG.md would be stale after this commit — regenerate before committing."
   emit_capped_diff "$STAGED_TREE/.blob-staged" "$GEN_STAGED"
-  if [ -n "$CANDIDATE" ] && [ "$IN_MERGE" = 1 ]; then
+  if [ "$IN_MERGE" = 1 ]; then
     echo "  this is a MERGE: git stops with \"Not committing merge\" and leaves MERGE_HEAD in place."
     echo "  It is NOT a text conflict, and re-running git merge fails while one is in progress."
-    echo "  fix (ONE command — installs the gate's computed post-merge aggregate, stages it, and"
-    echo "       concludes the in-progress merge with its prepared message):"
-    echo "    cp $(printf '%q' "$CANDIDATE") $(printf '%q' "$REPO_ROOT/.planning/BACKLOG.md") && git -C $(printf '%q' "$REPO_ROOT") add .planning/BACKLOG.md && git -C $(printf '%q' "$REPO_ROOT") commit --no-edit"
-    echo "  (to abandon the merge instead: git -C $(printf '%q' "$REPO_ROOT") merge --abort)"
+    NO_CMD="$(merge_no_command)"
+    if [ -n "$NO_CMD" ]; then
+      printf '%s\n' "$NO_CMD"
+    elif [ -n "$CANDIDATE" ]; then
+      echo "  fix (ONE command — re-checks that HEAD and the merge are still the ones this gate saw and"
+      echo "       writes nothing if either changed; then installs the gate's computed post-merge"
+      echo "       aggregate, stages it, and concludes the in-progress merge with its prepared message):"
+      echo "    $(pin_prefix) && cp $(printf '%q' "$CANDIDATE") $(printf '%q' "$REPO_ROOT/.planning/BACKLOG.md") && git -C $(printf '%q' "$REPO_ROOT") add .planning/BACKLOG.md && git -C $(printf '%q' "$REPO_ROOT") commit --no-edit"
+      echo "  to abandon the merge instead:"
+    else
+      echo "  fix (MERGE in progress — conclude it, never re-run git merge; it re-checks HEAD and the"
+      echo "       merge first and writes nothing if either changed):"
+      echo "    $(pin_prefix) && node $(printf '%q' "$REGEN") $(printf '%q' "$REPO_ROOT") && git -C $(printf '%q' "$REPO_ROOT") add .planning/BACKLOG.md && git -C $(printf '%q' "$REPO_ROOT") commit --no-edit"
+      echo "  to abandon the merge instead:"
+    fi
+    way_out
   elif [ -n "$CANDIDATE" ]; then
     if ORIG_CMD="$(recover_commit_cmd)"; then
       echo "  fix (ONE command — the gate already computed the correct post-commit aggregate and"
@@ -375,9 +483,6 @@ esac
       echo "       pathspec — a SCOPED commit must keep .planning/BACKLOG.md IN the pathspec:"
       echo "        git commit -- <your-paths> .planning/BACKLOG.md)"
     fi
-  elif [ "$IN_MERGE" = 1 ]; then
-    echo "  fix (MERGE in progress — conclude it, never re-run git merge):"
-    echo "    node $REGEN && git add .planning/BACKLOG.md && git commit --no-edit"
   else
     echo "  fix: node $REGEN && git add .planning/BACKLOG.md"
     echo "       (SCOPED commit? .planning/BACKLOG.md must be IN the pathspec, not merely staged:"

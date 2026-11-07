@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# payload-format: 2 | sources-sha256: 3369192a7369c8f471f6b762f5e9291c2a5fe2c1497e5b1b57173a0522257801 | GENERATED from cross-repo — do not hand-edit
+# payload-format: 2 | sources-sha256: ec00e40cf2229632321c24a47534dde2a3685dad96d512169d2a065db1b56c19 | GENERATED from cross-repo — do not hand-edit
 # scripts/hooks/pre-commit.d/10-backlog-frontmatter.sh
 #
 # Pre-commit check — backlog brief frontmatter canonicality gate (Phase 06).
