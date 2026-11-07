@@ -91,3 +91,4 @@ version	sha256	recorded	source	norm
 2.1.316	e2d4f0b74ce3b7b608b23c4372d992633a94d27a9456f9eeb8cf532c11304050	2026-10-31	v6 re-baseline: installed binary; = fixture 2.1.316.modules.js (migrates the v5 acceptance)	6
 2.1.317	e2d4f0b74ce3b7b608b23c4372d992633a94d27a9456f9eeb8cf532c11304050	2026-11-03	auto-record — unchanged vs 2.1.316; inert-v1; mirror 5644c920cd13	6
 2.1.318	a62b4b15a6b40f79d5c4f6c0155f04fb8c6cd9528813f48b5824f280655447b5	2026-11-03	probe --record — CHANGED vs 2.1.317, mirror re-derived	6
+2.1.319	a62b4b15a6b40f79d5c4f6c0155f04fb8c6cd9528813f48b5824f280655447b5	2026-11-07	probe --record	6
