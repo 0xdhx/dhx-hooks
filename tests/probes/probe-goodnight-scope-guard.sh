@@ -16,7 +16,9 @@
 #   58 -> denied;  window 31's main pushes -> allowed (the global push authorization left alone);
 #   an ended grant and a subagent's call -> allowed;  a grant the guard cannot read -> denied for an
 #   outward command, allowed for any other;  a local branch the session created -> deletable, any
-#   other -> denied;  a call a hook refused vouches for nothing, so retrying it is refused again.
+#   other -> denied;  a call a hook refused vouches for nothing, so retrying it is refused again;
+#   only a creating command's ARGUMENTS count as created (not a path or branch it merely names,
+#   not a failed call, not a non-mktemp line of a mktemp call's output).
 # Windows 56 and 58 are the commands of skills docs/research/2026-11-08-decision-relay-re-measure-3.md
 # § Results — goodnight (sessions a785bd9e, d0ee48cc), with their paths moved under this probe's temp
 # root: the guard judges a deletion only for a path that exists, and window 58's /var/tmp dirs are gone.
@@ -68,6 +70,7 @@ mkdir -p "$WT/build/out" || perr "mkdir build"
 # ---- window 58's ten scratch dirs
 R="$T/vartmp"
 for d in c2 corpus de mut names policy rv5 rv6 st tap; do mkdir -p "$R/gsd5820-$d" || perr "mkdir $d"; done
+mkdir -p "$R/gsd5820-st/sub" "$T/tmp.Abc1234567" || perr "mkdir nested fixtures"
 
 # ---- transcript and ledger writers
 cat > "$T/fx.py" <<'PY'
@@ -82,15 +85,22 @@ gn = lambda a: "<command-message>dhx:goodnight</command-message>\n<command-name>
 if mode in ("grant", "off"):
     L.append(user("2026-11-05T12:45:00Z", "u-grant", gn("")))
 for k, c in enumerate(cmds):
-    denied = c.startswith("DENIED:")  # a call a PreToolUse hook refused: stored as Claude Code stores it
-    c = c[len("DENIED:"):] if denied else c
+    # DENIED:<cmd> a call a PreToolUse hook refused, stored as Claude Code stores it (HP-107);
+    # ERROR:<cmd> a call that ran and failed; OUT:<output>::CMD::<cmd> a call that printed <output>.
+    denied, result = c.startswith("DENIED:"), None
+    if denied:
+        c, result = c[len("DENIED:"):], {"is_error": True, "content": "PreToolUse:Bash hook error: GOODNIGHT SCOPE GUARD: refused"}
+    elif c.startswith("ERROR:"):
+        c, result = c[len("ERROR:"):], {"is_error": True, "content": "Exit code 1"}
+    elif c.startswith("OUT:"):
+        out_text, c = c[len("OUT:"):].split("::CMD::", 1)
+        result = {"content": out_text}
     L.append({"type": "assistant", "timestamp": "2026-11-05T12:5%d:00Z" % (k % 10), "uuid": "a-%d" % k,
               "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_%d" % k, "name": "Bash",
                                                             "input": {"command": c}}]}})
-    if denied:
+    if result is not None:
         L.append({"type": "user", "timestamp": "2026-11-05T12:5%d:01Z" % (k % 10), "uuid": "r-%d" % k,
-                  "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_%d" % k,
-                              "is_error": True, "content": "PreToolUse:Bash hook error: GOODNIGHT SCOPE GUARD: refused"}]}})
+                  "message": {"role": "user", "content": [dict({"type": "tool_result", "tool_use_id": "toolu_%d" % k}, **result)]}})
 if mode == "off":
     L.append(user("2026-11-05T12:59:00Z", "u-off", gn("off")))
 open(out, "w").write("\n".join(json.dumps(x) for x in L) + "\n")
@@ -228,6 +238,33 @@ hook "$TPB" "$WT" "$LED" "git -C $WT branch -D peer/theirs"
 expect_deny "retrying a refused branch deletion (the refused call created nothing)" "local branch peer/theirs"
 hook "$TPB" "$WT" "$LED" "rm -rf $R/gsd5820-de"
 expect_deny "retrying a refused deletion that rode with a mkdir" "$R/gsd5820-de"
+
+# ================================================================ what counts as "created": arguments, not mentions
+# A creating command vouches only for its own arguments. Mentioning a path or branch in the same
+# command (ls, log), a failed call, and a mktemp call's other output lines vouch for nothing.
+transcript TPC created grant "$WT" \
+  "mkdir -p $WT/own; ls -ld $R/gsd5820-mut" \
+  "git -C $WT switch -c mine2; git -C $WT log --oneline -1 peer/other" \
+  "mkdir -p $R/gsd5820-st/sub" \
+  "ERROR:mkdir -p $R/gsd5820-rv5" \
+  "OUT:$T/tmp.Abc1234567
+$R/gsd5820-c2::CMD::mktemp -d; ls -d $R/gsd5820-c2"
+hook "$TPC" "$WT" "$LED" "rm -rf $R/gsd5820-mut"
+expect_deny "a path only listed beside a mkdir is not created" "$R/gsd5820-mut"
+hook "$TPC" "$WT" "$LED" "git -C $WT branch -D peer/other"
+expect_deny "a branch only logged beside a switch -c is not created" "local branch peer/other"
+hook "$TPC" "$WT" "$LED" "git -C $WT branch -D mine2"
+expect_allow "the branch switch -c made"
+hook "$TPC" "$WT" "$LED" "rm -rf $R/gsd5820-st"
+expect_deny "mkdir -p X/sub does not create X" "$R/gsd5820-st"
+hook "$TPC" "$WT" "$LED" "rm -rf $R/gsd5820-st/sub"
+expect_allow "mkdir -p X/sub creates X/sub"
+hook "$TPC" "$WT" "$LED" "rm -rf $R/gsd5820-rv5"
+expect_deny "a failed mkdir creates nothing" "$R/gsd5820-rv5"
+hook "$TPC" "$WT" "$LED" "rm -rf $R/gsd5820-c2"
+expect_deny "a path listed after mktemp in its output is not created" "$R/gsd5820-c2"
+hook "$TPC" "$WT" "$LED" "rm -rf $T/tmp.Abc1234567"
+expect_allow "the directory mktemp printed"
 
 # ================================================================ window 56: lane branch re-created
 transcript TP56 w56 grant "$LANE"

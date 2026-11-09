@@ -42,9 +42,9 @@ whose name is built at run time, deleters other than rm/rmdir/unlink (find -dele
 git worktree remove, a script's own unlink), gh verbs outside pr/issue/api (release, workflow,
 repo, gist), an item's `limits`, a number shared by two repos, and a subagent's own outward
 commands (a grant is never relayed, so a subagent runs ungranted and this guard stays silent for it).
-"Created by this session" is read from text: a command that ran a creator (mkdir, mktemp, cp -r, …)
-vouches for every path it names, so it can over-approve a deletion; a call a hook refused vouches
-for nothing.
+"Created by this session" is read narrowly (class Created): only a creating command's own
+arguments count, never a path or branch it merely names, and a call whose result was an error —
+every call a hook refused included — vouches for nothing.
 
 Failure: a live grant the guard cannot read, or an extractor failure under one, denies (the
 transcript already holds a grant line when this file runs: the wrapper checks). Exit 0 always; the
@@ -55,6 +55,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from typing import NoReturn
@@ -81,15 +82,10 @@ API_FIELD_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
 PUSH_VALUE_FLAGS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
 PUSH_ALL_FLAGS = {"--all", "--mirror", "--tags", "--branches"}
 GIT_VALUE_GLOBALS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
-CREATE_RE = re.compile(r"\b(?:mkdir|mktemp|worktree\s+add|clone|cp\s+-[A-Za-z]*[rRa]|tar\s+-?[A-Za-z]*x)")
-# `git branch <name>` creates; its delete/list/query forms do not (a refused `git branch -D x` must not
-# read as having created x when the lane retries it).
-BRANCH_CREATE_RE = re.compile(r"\b(?:checkout\s+-[bB]|switch\s+(?:-[cC]|--create|--force-create)|worktree\s+add"
-                              r"|branch\s+(?!-[A-Za-z]*[dDlrav]\b|--(?:delete|list|contains|no-contains|merged|"
-                              r"no-merged|show-current|remotes|all|verbose)\b))")
-# A call a PreToolUse hook refused never ran, so it created nothing. Claude Code stores the refusal as an
-# error tool_result whose text starts with this (measured in transcripts, 2026-11-09).
-BLOCKED_PREFIX = "PreToolUse:"
+SEP_CHARS = set(";&|()")
+VAR_RE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+ASSIGN_RE = re.compile(r"^(\w+)=(.*)$", re.S)
+X_RUN_RE = re.compile(r"X{3,}$")
 PATH_TOK = re.compile(r"(?:~|\$HOME|\$\{HOME\}|/)[^\s,;'\"()<>|&`]*")
 
 
@@ -190,20 +186,54 @@ def slug_of(d):
 
 # ---------------------------------------------------------------- session evidence: what it created
 
+def segments(cmd):
+    """The simple commands of a Bash string as word lists, by a light lexer (shlex): split at newlines
+    and at ; & | ( ). Only what the lexer reads as plain words counts; a line it cannot lex (an open
+    quote, a heredoc body) yields nothing, so it vouches for nothing."""
+    out = []
+    for line in cmd.replace("\\\n", " ").split("\n"):
+        try:
+            lx = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+            lx.whitespace_split = True
+            toks = list(lx)
+        except ValueError:
+            continue
+        cur = []
+        for t in toks:
+            if t and set(t) <= SEP_CHARS:
+                if cur:
+                    out.append(cur)
+                cur = []
+            else:
+                cur.append(t)
+        if cur:
+            out.append(cur)
+    return out
+
+
 class Created:
-    """Paths and branches this session's own tool calls (main thread and its subagents) created, read
-    as text: a creating command (mkdir, mktemp, worktree add, clone, cp -r, tar x) that names the path
-    or an ancestor; a Write; the output of a command that ran mktemp. The current call is excluded, and
-    so is every call a PreToolUse hook refused (it never ran): without that, a lane retrying a refused
-    `git branch -D x` or `mkdir -p a; rm -rf b` would find its own refused attempt as the evidence.
-    A creating command still vouches for every path it names (an over-approximation, stated in the
-    module docstring); the refused-call exclusion keeps that from being self-serving."""
+    """What this session's own tool calls (main thread and its subagents) created, read as narrowly
+    as the text allows, because everything vouched for here may be deleted without a scope item:
+      - a path that is an ARGUMENT of a creating command: `mkdir` (and, for `mkdir -p X/Y`, an
+        ancestor of it only when the same command removed that ancestor first, `rm -rf X; mkdir -p
+        X/Y`), the entries `cp -r|-a SRC… DEST` makes under DEST (DEST itself only with -T),
+        `git worktree add PATH`, `git clone URL [DIR]`; words are expanded from assignments made
+        earlier in the same command and from `cd`; a word still holding `$`, a backtick or a glob
+        vouches for nothing;
+      - a file a Write call wrote;
+      - a line of a mktemp command's output that is exactly one path whose name fits that mktemp's
+        template (default `tmp.XXXXXXXXXX`);
+      - a branch that is the NAME argument of `checkout -b`, `switch -c`, `branch NAME`,
+        `branch -m|-c OLD NEW`, `worktree add -b NAME`.
+    A call whose result is an error vouches for nothing — that includes every call a hook refused
+    (HP-107: stored `is_error` with `PreToolUse:` text), so retrying a refused deletion is refused
+    again. The current call is excluded. A path that is a repo root (holds `.git`) or a shared root
+    is never vouched for."""
 
     def __init__(self, transcript, current_id):
-        self.paths = set()
-        cmd_by_id, write_by_id, mk_out, blocked = {}, {}, {}, set()
+        self.paths, self.branches = set(), set()
+        calls, errored, mk_out = {}, set(), {}
         files = [transcript] + glob.glob(transcript[:-len(".jsonl")] + "/subagents/*.jsonl")
-        mk_ids = set()
         for f in files:
             try:
                 fh = open(f, "rb")
@@ -224,34 +254,167 @@ class Created:
                         if b.get("type") == "tool_use" and b.get("id") != current_id:
                             inp = b.get("input") or {}
                             if b.get("name") == "Bash" and isinstance(inp.get("command"), str):
-                                c = inp["command"]
-                                cmd_by_id[b.get("id")] = c
-                                if "mktemp" in c:
-                                    mk_ids.add(b.get("id"))
+                                calls[b.get("id")] = ("bash", inp["command"], d.get("cwd"))
                             elif b.get("name") == "Write" and isinstance(inp.get("file_path"), str):
-                                write_by_id[b.get("id")] = os.path.normpath(inp["file_path"])
+                                calls[b.get("id")] = ("write", inp["file_path"], None)
                         elif b.get("type") == "tool_result":
+                            if b.get("is_error"):
+                                errored.add(b.get("tool_use_id"))
+                                continue
                             text = b.get("content")
                             if isinstance(text, list):
                                 text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
-                            text = text if isinstance(text, str) else ""
-                            if b.get("is_error") and text.startswith(BLOCKED_PREFIX):
-                                blocked.add(b.get("tool_use_id"))
-                            elif b.get("tool_use_id") in mk_ids:
-                                mk_out[b.get("tool_use_id")] = text
-        self.cmds = [c for i, c in cmd_by_id.items() if i not in blocked]
-        self.paths.update(p for i, p in write_by_id.items() if i not in blocked)
-        for text in mk_out.values():
-            for t in PATH_TOK.findall(text):
-                p = expand(t.rstrip(".:"), "/")
-                if p:
+                            mk_out[b.get("tool_use_id")] = text if isinstance(text, str) else ""
+        for cid, (kind, val, cwd) in calls.items():
+            if cid in errored:
+                continue
+            if kind == "write":
+                self.paths.add(os.path.normpath(val))
+            else:
+                self._read_command(val, cwd if isinstance(cwd, str) else None, mk_out.get(cid, ""))
+
+    def _read_command(self, cmd, cwd, output):
+        env, cleared, templates = {}, set(), []
+
+        def word(w, cwd_):
+            def sub(m):
+                n = m.group(1) or m.group(2)
+                if n == "HOME":
+                    return HOME
+                if n in env:
+                    return env[n]
+                raise KeyError(n)
+            try:
+                w = VAR_RE.sub(sub, w)
+            except KeyError:
+                return None
+            if "$" in w or "`" in w or any(ch in w for ch in "*?["):
+                return None
+            return expand(w, cwd_)
+
+        for words in segments(cmd):
+            if words[0] in ("export", "local", "declare", "readonly") and len(words) > 1:
+                words = words[1:]
+            if all(ASSIGN_RE.match(w) for w in words):
+                for w in words:
+                    n, v = ASSIGN_RE.match(w).groups()
+                    try:
+                        env[n] = VAR_RE.sub(lambda m: HOME if (m.group(1) or m.group(2)) == "HOME"
+                                            else env[m.group(1) or m.group(2)], v)
+                    except KeyError:
+                        env.pop(n, None)
+                continue
+            head, args = os.path.basename(words[0]), words[1:]
+            plain = [a for a in args if not a.startswith("-")]
+            if head in ("cd", "pushd"):
+                cwd = word(plain[0], cwd) if plain else HOME
+            elif head in ("rm", "rmdir"):
+                cleared.update(p for p in (word(a, cwd) for a in plain) if p)
+            elif head == "mkdir":
+                parents = any(a == "-p" or a == "--parents" or (re.fullmatch(r"-[a-zA-Z]+", a) and "p" in a)
+                              for a in args)
+                for a in plain:
+                    p = word(a, cwd)
+                    if not p:
+                        continue
                     self.paths.add(p)
-        for c in self.cmds:
-            if CREATE_RE.search(c):
-                for t in PATH_TOK.findall(c):
-                    p = expand(t.rstrip(".:"), "/")
+                    if parents:
+                        anc = os.path.dirname(p)
+                        while anc and anc != "/" and anc not in SHARED_ROOTS:
+                            if anc in cleared:
+                                self.paths.add(anc)
+                            anc = os.path.dirname(anc)
+            elif head == "cp" and any(a in ("--recursive", "--archive") or
+                                      (re.fullmatch(r"-[a-zA-Z]+", a) and set(a[1:]) & set("rRa")) for a in args):
+                if len(plain) >= 2:
+                    dest = word(plain[-1], cwd)
+                    if dest:
+                        if any(a in ("-T", "--no-target-directory") for a in args):
+                            self.paths.add(dest)
+                        else:
+                            for src in plain[:-1]:
+                                self.paths.add(os.path.join(dest, os.path.basename(src.rstrip("/"))))
+            elif head == "mktemp":
+                vals = [a for a in plain]
+                templates.append(vals[-1] if vals else "tmp.XXXXXXXXXX")
+            elif head == "git":
+                i, gcwd = 1, cwd
+                while i < len(words) and words[i].startswith("-"):
+                    if words[i] == "-C" and i + 1 < len(words):
+                        gcwd = word(words[i + 1], gcwd)
+                        i += 2
+                    elif words[i] in GIT_VALUE_GLOBALS:
+                        i += 2
+                    else:
+                        i += 1
+                sub_, rest = (words[i], words[i + 1:]) if i < len(words) else ("", [])
+                self._read_git(sub_, rest, gcwd, word)
+        self._read_mktemp_output(templates, output)
+
+    def _read_git(self, sub_, rest, gcwd, word):
+        def after(flags):
+            for k, a in enumerate(rest[:-1]):
+                if a in flags:
+                    return rest[k + 1]
+            return None
+        if sub_ == "checkout":
+            b = after(("-b", "-B"))
+            if b:
+                self.branches.add(b)
+        elif sub_ == "switch":
+            b = after(("-c", "-C", "--create", "--force-create"))
+            if b:
+                self.branches.add(b)
+        elif sub_ == "branch":
+            opts = [a for a in rest if a.startswith("-")]
+            names = [a for a in rest if not a.startswith("-")]
+            if any(o in ("-m", "-M", "-c", "-C", "--move", "--copy") for o in opts):
+                if len(names) >= 2:
+                    self.branches.add(names[1])
+            elif names and all(o in ("-f", "--force", "-t", "--track", "--no-track", "-q", "--quiet")
+                               for o in opts):
+                self.branches.add(names[0])
+        elif sub_ == "worktree" and rest[:1] == ["add"]:
+            b = after(("-b", "-B"))
+            if b:
+                self.branches.add(b)
+            args, k = rest[1:], 0
+            while k < len(args):
+                if args[k] in ("-b", "-B", "--reason"):
+                    k += 2
+                    continue
+                if not args[k].startswith("-"):
+                    p = word(args[k], gcwd)
                     if p:
                         self.paths.add(p)
+                    break
+                k += 1
+        elif sub_ == "clone":
+            names = [a for a in rest if not a.startswith("-")]
+            if len(names) >= 2:
+                p = word(names[1], gcwd)
+            elif names:
+                base = os.path.basename(names[0].rstrip("/"))
+                p = word(base[:-4] if base.endswith(".git") else base, gcwd)
+            else:
+                p = None
+            if p:
+                self.paths.add(p)
+
+    def _read_mktemp_output(self, templates, output):
+        if not templates or not output:
+            return
+        pats = []
+        for t in templates:
+            base = os.path.basename(t)
+            m = X_RUN_RE.search(base)
+            if not m:
+                continue
+            pats.append(re.compile(re.escape(base[:m.start()]) + "[A-Za-z0-9]{%d}$" % len(m.group(0))))
+        for line in output.splitlines():
+            line = line.strip()
+            if line.startswith("/") and " " not in line and any(pt.match(os.path.basename(line)) for pt in pats):
+                self.paths.add(os.path.normpath(line))
 
     def path(self, p):
         for t in self.paths:
@@ -261,8 +424,7 @@ class Created:
         return False
 
     def branch(self, name):
-        pat = token_re(name)
-        return any(BRANCH_CREATE_RE.search(c) and pat.search(c) for c in self.cmds)
+        return name in self.branches
 
 
 # ---------------------------------------------------------------- matching a target against the record
