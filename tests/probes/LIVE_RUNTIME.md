@@ -149,6 +149,7 @@ tier, it needs a **new** tag and a new roster, not a redefinition of this one.
 
 | Probe | LIVE_SUBJECT | Flip demonstrated by | What clears a red |
 |---|---|---|---|
+| `probe-gsd-secret-guard-watch.sh` | `dhx/dhx-gsd-secret-guard-watch.sh`, `config/gsd-secret-guard-baseline.json` | a comment line appended to a scratch-`$HOME` copy of `gsd-secret-read-guard.js` (its `lib/` copied beside it) → [18] red, rc=1, 22/1; the faithful copy 23/0 (2026-11-08). Live: [18] red in five worker attempts on 2026-11-03 and 2026-11-05 | repo, **minutes** — confirm [15]-[17], [23] still refuse, then re-record `config/gsd-secret-guard-baseline.json` |
 | `probe-gsd-hook-version-mirrors-runtime.sh` | `dhx/statusline-wrapper.js` | copied `VERSION` 1.11.0 → 1.12.0 → rc=1 | repo, **seconds** — one-line marker bump |
 | `probe-statemd-phase-line-lint.js` | `dhx/dhx-statemd-phase-line-lint.js` | dropped the name field-rung from copied `state.cjs` → 2 diverge of 30, rc=1 | repo, **session** — re-derive the mirror |
 | `probe-deferred-gate-disjointness.sh` | `dhx/dhx-deferred-check.sh`, `dhx/dhx-milestone-close-blocker-pretooluse.sh`, `dhx/dhx-milestone-close-blocker-check.sh` | renamed `scanDeferredItems` in copied `audit.cjs` → rc=1 | repo, **session** — re-open the decisions row |

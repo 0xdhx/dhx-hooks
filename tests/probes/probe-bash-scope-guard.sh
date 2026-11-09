@@ -149,6 +149,12 @@ reset_repo() {
 # HEAD f4fde610 + brief 2's C18 at load ~12 (floor 0.5 s), and _expect_cost applies COST_SLACK on top,
 # so the bound is three times the calm figure — still a tooth for a 3x cost regression (2026-10-16).
 # The 349 KB cell is 1.59 s calm, and HEAD's own lib takes the same 1.4-1.5 s to extract it.
+# LOAD FACTOR (2026-11-08, docs/decisions.md row of that date). Three times the calm figure was not
+# enough: across the worker's 202 retained attempts four different cells went red seven times, at load1
+# 44-185 (the 42,000-subscript cell reads p50 0.25 s, p99 0.56, max 0.81 against its 0.75 bound). CPU
+# time is not load-independent on this host, so the bound is also scaled by the runner's load factor
+# (tests/probes/lib/load-factor.sh, f = 1 by hand and below load1 16). At f = 1 the tooth is the 3x above;
+# under load it widens by f, the cost of keeping a CPU bound in a tier that runs at load 20-60.
 COST_SLACK=1.5
 # A cut the deadline helper ruled a host stall allows by rule (fail-open, as CC's own timeout does),
 # so a cell judging a real input under load passes on that allow — printed with the trace — and
@@ -169,7 +175,7 @@ _expect_judged() {  # label cwd cmd [ERE…] — deny, or allow only on a host-s
   _stall_allowed "$1" || _check deny "$@"
 }
 _expect_cost() {  # max-cpu-seconds deny|allow label cwd cmd [ERE…]
-  local max; max=$(awk -v m="$1" -v k="$COST_SLACK" 'BEGIN { printf "%.2f", m * k }'); shift
+  local max; max=$(probe_scaled_dec "$(awk -v m="$1" -v k="$COST_SLACK" 'BEGIN { printf "%.2f", m * k }')"); shift
   _run_traced "$3" "$4"
   _stall_allowed "$2" || _check "$@"
   local line out cpu how
@@ -183,9 +189,9 @@ _expect_cost() {  # max-cpu-seconds deny|allow label cwd cmd [ERE…]
     cpu=$(awk '{printf "%.3f", $1 + $2}' <<<"$t"); how="extraction re-run after a ${out:-missing} trace"
   fi
   if [[ -n "$cpu" ]] && awk -v c="$cpu" -v m="$max" 'BEGIN { exit !(c <= m) }'; then
-    echo "OK   cost  $2 (${cpu} s CPU <= ${max}, $how)"; PASSED=$((PASSED + 1))
+    echo "OK   cost  $2 (${cpu} s CPU <= ${max}, f $(probe_lf), $how)"; PASSED=$((PASSED + 1))
   else
-    echo "FAIL cost  $2 — ${cpu:-no measure} s CPU > ${max} ($how)"; FAILED=$((FAILED + 1))
+    echo "FAIL cost  $2 — ${cpu:-no measure} s CPU > ${max} (f $(probe_lf), $how)"; FAILED=$((FAILED + 1))
   fi
 }
 

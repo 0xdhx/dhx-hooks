@@ -111,26 +111,41 @@ jq -e .walksOnlyMisses <<<"$out" >/dev/null 2>&1; _check "U2 a walks-only meter 
 jq -e .benign <<<"$out" >/dev/null 2>&1; _check "U3 a benign 2 MB heredoc read once spends nothing" $? "$out"
 
 # ── L: argForms stays linear ──────────────────────────────────────────────
+# The instrument (2026-11-08, docs/decisions.md row of that date). Until then L1 took the best of five
+# process.cpuUsage() readings at 40k words, then five at 80k, and asked for a ratio under 3 (linear 2,
+# quadratic 4). It went red 5 times in the worker's 202 retained attempts and 3 of 12 sealed runs at load1
+# 2-4, where the load factor is 1, so scaling it by load could not help. On a linear extractor that design
+# read 1.4-2.5 in a plain process and 3.07-3.71 in the jail, with the 40k sample 24-30 ms against a typical
+# 31-45 ms: one size's samples ran faster than the other's (this host is a hybrid i9-13900K under WSL, so
+# a sample's speed depends on which core Windows gives it, which load1 cannot see), and process CPU also
+# bills V8's GC and compiler threads, which made the median of paired ratios scatter 5.4-22 on the real lib.
+# So: main-thread CPU (process.threadCpuUsage), the two sizes measured in adjacent pairs so a host change
+# reaches both halves of a pair, the median of the per-pair ratios, and an 8x step, where the linear lib
+# reads 7-13 (median, 8 runs, max single pair 17) and the per-word copy below reads 134-153. The bar of 24
+# sits about 2x from each. The pairs stop once the median is decided, so the mutant pays four big samples
+# (about 10 s each), not seven.
 out=$(node - "$SC" <<'JS' 2>&1
 const { extractCommands } = require(process.argv[2]);
 const cmd = (n) => `echo ${"'a'\"b\" ".repeat(n)}`;
-const cpu = (s) => {
-  let best = Infinity;
-  for (let i = 0; i < 5; i++) {
-    const t = process.cpuUsage();
-    // The options `--scoped` passes: filling the top level is what puts every word through argForms.
-    extractCommands(s, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true });
-    const d = process.cpuUsage(t);
-    best = Math.min(best, d.user + d.system);
-  }
-  return best;
-};
-cpu(cmd(2000));  // warm the JIT
-const n = cpu(cmd(40000)), n2 = cpu(cmd(80000));
-console.log(JSON.stringify({ n, n2, ratio: n2 / n }));
+// The options `--scoped` passes: filling the top level is what puts every word through argForms.
+const opts = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true };
+const clock = process.threadCpuUsage ? (p) => process.threadCpuUsage(p) : (p) => process.cpuUsage(p);
+const cpu = (s) => { const t = clock(); extractCommands(s, opts); const d = clock(t); return d.user + d.system; };
+const PAIRS = 7, BAR = 24, HALF = (PAIRS + 1) / 2;
+extractCommands(cmd(2000), opts);  // warm the JIT
+const small = cmd(10000), big = cmd(80000);
+const ratios = [];
+let over = 0, under = 0;
+while (ratios.length < PAIRS && over < HALF && under < HALF) {
+  const r = cpu(big) / cpu(small);
+  ratios.push(+r.toFixed(2));
+  if (r < BAR) under++; else over++;
+}
+const median = [...ratios].sort((a, b) => a - b)[(ratios.length - 1) >> 1];
+console.log(JSON.stringify({ clock: process.threadCpuUsage ? 'thread' : 'process', bar: BAR, median, decided: under >= HALF ? 'linear' : 'over', ratios }));
 JS
 )
-jq -e '.ratio < 3' <<<"$out" >/dev/null 2>&1; _check "L1 extraction CPU at 2n words stays under 3x its n-word CPU (linear is 2, quadratic 4)" $? "$out"
+jq -e '.decided == "linear"' <<<"$out" >/dev/null 2>&1; _check "L1 extraction CPU at 8n words stays under 24x its n-word CPU, median of paired runs (linear is 8, quadratic 64)" $? "$out"
 
 # ── N: never a throw ──────────────────────────────────────────────────────
 out=$(node - "$SC" "$PATHS" <<'JS' 2>&1

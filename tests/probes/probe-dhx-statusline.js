@@ -467,8 +467,12 @@ ok('e2e: effort glyph renders with space after model',
 // validation jail leaves out by design (scripts/sealed-run.sh), so it was red in every jail run and
 // green in the shared tree, and it only checked that a newline existed. It now renders a temporary
 // workspace with its own STATE.md and asserts line 2's content.
-const gsdWs = fs.mkdtempSync(path.join(os.tmpdir(), 'dhx-sl-gsdws-'));
-fs.mkdirSync(path.join(gsdWs, '.planning'));
+// FIXED BASENAME (2026-11-08, docs/decisions.md row of that date). Line 1 prints the workspace's
+// basename, and the two "does NOT emit signals" cells below match /R\d+/ against it. A mkdtemp
+// basename carries six random characters, which hold an R followed by a digit about 1.3% of the
+// time (2 reds in 203 worker attempts, at any load), so the workspace is a fixed-name child.
+const gsdWs = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dhx-sl-gsdws-')), 'ws');
+fs.mkdirSync(path.join(gsdWs, '.planning'), { recursive: true });
 fs.writeFileSync(path.join(gsdWs, '.planning', 'STATE.md'),
   '---\nmilestone: v9.9\nmilestone_name: Fixture milestone\nstatus: executing\nprogress:\n' +
   '  total_phases: 7\n  completed_phases: 3\n---\n\n# Project State\n\nPhase: 4 of 7 (fixture-phase)\n');
@@ -492,7 +496,7 @@ ok('e2e: renderer line 2 does NOT emit signals (wrapper owns)', strip(hLine2 || 
 
 // Clean up e2e tmux stub and the fixture workspace after all renderWithFixtures calls complete.
 fs.rmSync(e2eStubDir, { recursive: true, force: true });
-fs.rmSync(gsdWs, { recursive: true, force: true });
+fs.rmSync(path.dirname(gsdWs), { recursive: true, force: true });
 
 // --- refineDiscussStatus: planning → discuss when no CONTEXT.md -------------
 // dhx-side stage refinement (2026-07-18): GSD's `planning` status cannot

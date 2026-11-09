@@ -8,7 +8,16 @@
 # ("returned in < 1500 ms", `timeout 5 <hook>` whose expiry fails the cell) fails on its own assertion,
 # which no runner budget can reach. Under validated activation such a red blocks a revision from going
 # live, so a cell like that must either scale its bound by the reading the runner uses, or assert a
-# load-independent quantity (CPU time, a count) instead. This lib is the first route.
+# load-independent quantity (a count) instead. This lib is the first route.
+#
+# CPU TIME IS NOT LOAD-INDEPENDENT HERE (measured 2026-11-08, docs/decisions.md row of that date). A
+# fixed CPU bound reds the same way a wall-clock one does: one scope-guard cost cell reads p50 0.25 s,
+# max 0.81 s over 202 worker attempts, and a process.cpuUsage() ratio between two input sizes read up
+# to 3.7 where 2 is the truth. Shared caches and SMT siblings inflate it, process CPU bills V8's
+# GC and compiler threads, and on this hybrid host (i9-13900K under WSL) a sample's speed depends on
+# which core Windows gives it, which load1 does not see. An absolute CPU bound goes through this lib
+# too. A ratio between sizes is better taken as the median of adjacent pairs on main-thread CPU
+# (tests/probes/probe-extractor-step-budget.sh L1).
 #
 # THE READING. run-probes.sh exports DHX_PROBE_LOAD_FACTOR at each probe's launch: f = clamp(L /
 # (nproc / 2), 1, 4), L = max(load1, running count) — the same f its deadline extension uses. A probe

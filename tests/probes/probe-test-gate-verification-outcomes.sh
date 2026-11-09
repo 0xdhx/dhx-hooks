@@ -373,9 +373,15 @@ else ok "[14] the run did not load the missing observer"; fi
 # [15] one deadline for both runs, enforced by GNU timeout when there is no
 # cgroup cap; a float budget (jq prints 6.0) is floored, not skipped.
 # ----------------------------------------------------------------------------
+# The budget is scaled by the load factor (2026-11-08, docs/decisions.md row of that date): the
+# selection must finish with at least 2 s of it left, or the gate rightly takes its "too little of
+# the budget was left" branch and no sweep runs to be killed. A fixed 6 s did not survive pytest's
+# start-up at load1 ~60 (4 reds in the worker's 202 retained attempts, all this arm). test_bar's
+# 30 s stays above the largest scaled budget (6 x 4 = 24 s), so the sweep is still the one killed.
 if [ "$HAVE_GNU_TIMEOUT" = 1 ]; then
   new_repo P r15
-  printf '{"runtime_max_sec": 6.0}\n' > "$P/.claude/test-gate.json"
+  _S15=$(probe_scaled 6)
+  printf '{"runtime_max_sec": %s.0}\n' "$_S15" > "$P/.claude/test-gate.json"
   printf 'import time\nfrom foo import f\ndef test_foo():\n    time.sleep(2)\n    assert f() >= 1\n' > "$P/tests/test_foo.py"
   printf 'import time\ndef test_bar():\n    time.sleep(30)\n' > "$P/tests/test_bar.py"
   git -C "$P" add -A && git "${GIT_ID[@]}" -C "$P" commit -qm r15
@@ -385,10 +391,11 @@ if [ "$HAVE_GNU_TIMEOUT" = 1 ]; then
   GATE_UNDER=""
   _el=$((SECONDS - _t))
   assert_notice "passed, then the full test run of the suite was stopped at its resource budget (exit 124;" "[15] the sweep is killed by timeout with the selection's leftover budget"
-  if [ "$(runs_of "$P" | grep -c 'timeout -k 5 6 ')" = 1 ] && grep -qE 'timeout -k 5 [1-5] ' < <(runs_of "$P" | tail -n 1); then ok "[15] selection capped at 6s, sweep at what was left"
+  _left=$(runs_of "$P" | tail -n 1 | sed -nE 's/.*timeout -k 5 ([0-9]+) .*/\1/p')
+  if [ "$(runs_of "$P" | grep -c "timeout -k 5 $_S15 ")" = 1 ] && [ -n "$_left" ] && [ "$_left" -ge 1 ] && [ "$_left" -lt "$_S15" ]; then ok "[15] selection capped at ${_S15}s, sweep at what was left (${_left}s)"
   else bad "[15] runs: $(runs_of "$P")"; fi
   _B15=$(probe_scaled 15)
-  if [ "$_el" -le "$_B15" ]; then ok "[15] the stop took ${_el}s (<= ${_B15}s), bounded by the one 6s budget"
+  if [ "$_el" -le "$_B15" ]; then ok "[15] the stop took ${_el}s (<= ${_B15}s), bounded by the one ${_S15}s budget"
   else bad "[15] the stop took ${_el}s > ${_B15}s (the sweep ran past the shared deadline)"; fi
 else
   echo "SKIP [15] no GNU timeout"

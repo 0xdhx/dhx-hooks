@@ -31,6 +31,11 @@
 #                       never opened by the probe or by the guard, which decides on the path
 #                       string alone. No writes to ~/.claude, ~/.ccs, gsd/ or the repo; no
 #                       network. Nothing here modifies GSD-owned files.)
+# LIVE_RUNTIME: yes  (the LIVE arms fire ~/.claude/hooks/gsd-secret-read-guard.js and its lib/, which
+#                     /gsd:update replaces: [18] went red in five worker attempts on 2026-11-03 and
+#                     2026-11-05 with the repo unchanged. Out of the hermetic tier since 2026-11-08,
+#                     docs/decisions.md row of that date; tests/probes/LIVE_RUNTIME.md roster)
+# LIVE_SUBJECT: dhx/dhx-gsd-secret-guard-watch.sh config/gsd-secret-guard-baseline.json
 
 set -uo pipefail
 
