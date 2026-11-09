@@ -272,3 +272,8 @@ reports/2026-11-07-presteer-extractor-printf-stdin-script-evidence/review-6.payl
 reports/2026-11-07-presteer-extractor-printf-stdin-script-evidence/review-7.payload.md
 reports/2026-11-07-presteer-extractor-printf-stdin-script-evidence/review-8.payload.md
 reports/2026-11-07-presteer-extractor-printf-stdin-script-evidence/review-9.payload.md
+# Added 2026-11-09 by operator ruling ("Grandfather by path"): this brief's own close-review payloads. Each quotes
+# the 2026-11-04 instruction and AC-1's verbatim text (appended by the close procedure's criteria parser), and is
+# committed byte-identical to what the reviewer read (sha256 pinned in its round-N.meta), so it cannot be edited.
+reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-1.payload
+reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-2.payload
