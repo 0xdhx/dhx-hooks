@@ -277,3 +277,4 @@ reports/2026-11-07-presteer-extractor-printf-stdin-script-evidence/review-9.payl
 # committed byte-identical to what the reviewer read (sha256 pinned in its round-N.meta), so it cannot be edited.
 reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-1.payload
 reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-2.payload
+reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-3.payload
