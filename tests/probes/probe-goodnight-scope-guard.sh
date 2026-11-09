@@ -433,6 +433,20 @@ mkdir -p "$R/lit/[ab]" || perr "mkdir literal [ab]"
 hook "$TP" "$WT" "$LED" "rm -rf $R/lit/[ab]"
 expect_deny "a glob word with no match is passed literally" "$R/lit/[ab]"
 
+# ================================================================ the directory a relative deletion is resolved in
+# A relative path resolves against the PHYSICAL working directory. `cd -P link/..` follows the link
+# before its `..`; a logical `cd link` still leaves the process inside the link's target.
+mkdir -p "$R/outside/child" "$R/outside/project" || perr "mkdir outside"
+ln -sfn "$R/outside/child" "$WT/link2" || perr "ln link2"
+hook "$TP" "$WT" "$LED" "cd -P $WT/link2/..; rm -rf project"
+expect_deny "cd -P through a symlink, then a relative deletion" "$R/outside/project"
+hook "$TP" "$WT" "$LED" "cd $WT/link2; rm -rf ../project"
+expect_deny "a logical cd into a symlink, then a relative .. deletion" "$R/outside/project"
+hook "$TP" "$WT" "$LED" "cd $WT/link2/..; rm -rf build"
+expect_allow "a logical cd link/.. stays in the worktree"
+hook "$TP" "$WT" "$LED" "export CDPATH=$R; cd gsd5820-st; rm -rf sub"
+expect_deny "a relative cd under CDPATH leaves the directory unknown" "cannot follow"
+
 echo
 echo "$PASS passed, $FAIL failed"
 (( FAIL == 0 ))

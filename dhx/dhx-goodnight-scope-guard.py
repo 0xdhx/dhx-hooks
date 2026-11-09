@@ -895,11 +895,24 @@ def judge(payload, inv, grant):
         head = os.path.basename(words[0])
         cwd = cwd_of(scope)
         if head in ("cd", "pushd", "popd"):
+            # Track the PHYSICAL directory, which is what the kernel resolves a later relative path
+            # against: `cd -P X` (or under `set -P`) follows X's symlinks before its `..`; a logical
+            # `cd X` normalises X by spelling first and then enters it. A relative X under CDPATH,
+            # `cd -`, `popd` and a run-time X leave the directory unknown.
+            flags = [w for w in words[1:] if w.startswith("-") and w != "-"]
             tgt = [w for k, w in enumerate(words[1:], 1) if not w.startswith("-") or w == "-"]
             if head == "popd" or (tgt and (tgt[0] == "-" or (words.index(tgt[0]) in unknown))):
                 cwds[scope] = None
+            elif not tgt:
+                cwds[scope] = HOME
+            elif (os.environ.get("CDPATH") or re.search(r"\bCDPATH=", raw)) and \
+                    not tgt[0].startswith(("/", "./", "../", "~")) and tgt[0] not in (".", ".."):
+                cwds[scope] = None
             else:
-                cwds[scope] = expand(tgt[0], cwd) if tgt else HOME
+                r = raw_abs(tgt[0], cwd)
+                physical = any("P" in f[1:] for f in flags if not f.startswith("--")) or \
+                    re.search(r"\bset\s+(?:-[a-zA-Z]*P|-o\s+physical)", raw)
+                cwds[scope] = None if r is None else os.path.realpath(r if physical else os.path.normpath(r))
             continue
         step = " ".join(words)[:160]
         if head == "git":
@@ -908,7 +921,8 @@ def judge(payload, inv, grant):
                 w = words[i]
                 if w in GIT_VALUE_GLOBALS:
                     if w == "-C" and i + 1 < len(words):
-                        gdir = None if (i + 1) in unknown else expand(words[i + 1], gdir)
+                        r = None if (i + 1) in unknown else raw_abs(words[i + 1], gdir)
+                        gdir = os.path.realpath(r) if r else None  # git chdir()s: the kernel resolves it
                     i += 2
                     continue
                 i += 1
