@@ -43,7 +43,9 @@ const SHADOW = [
   ['first on PATH', /\bfirst on (?:the )?PATH\b/i],
   // Every bash definition form (close review round 4, 2026-11-09): `function NAME` with or without `()`, and
   // `NAME ( )` with any spacing followed by any compound-command body (`{`, `(`, `[[`, `if`, …) — not a call.
-  ['function over a command', new RegExp(`(?:^|[\\s;{(\`&|])(?:function\\s+${FN_NAMES}(?![\\w.-])|${FN_NAMES}\\s*\\(\\s*\\)\\s*(?:[{(]|\\[\\[|(?:if|for|while|until|case|select)\\b))`)],
+  // Preceded by anything but a name character (round 5: a double-quoted definition), so no quote, bracket or
+  // punctuation hides it.
+  ['function over a command', new RegExp(`(?<![\\w.-])(?:function\\s+${FN_NAMES}(?![\\w.-])|${FN_NAMES}\\s*\\(\\s*\\)\\s*(?:[{(]|\\[\\[|(?:if|for|while|until|case|select)\\b))`)],
 ];
 
 // Paragraphs with their 1-based start line. A fence keeps its blank lines inside one paragraph.
