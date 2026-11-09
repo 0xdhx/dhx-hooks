@@ -11,7 +11,7 @@
 // paragraph) FAILS if it holds any shadow-vocabulary token, at any distance from anything, with no sentence,
 // negation or route exemption: a word starting "shadow", "argv-printing", `command_not_found_handle`,
 // `PATH=/nonexistent` (or `/var/empty`, or an empty PATH), "first on PATH", or a shell function defined over a
-// command name (`git() {`). "Routes through the oracle" is proven by the verbatim block alone, never by reading
+// command name in any bash form (`git() {`, `git ( ) (`, `function git {`). "Routes through the oracle" is proven by the verbatim block alone, never by reading
 // prose, so no paraphrase of a negation can buy a pass. The cost is deliberate: payload prose may not use the
 // word "shadow" in any sense outside the block (authors reword; payloads committed before this rule are
 // grandfathered by path in tests/fixtures/reviewer-shell-harness/grandfathered-payloads.txt). A block that
@@ -30,6 +30,9 @@ const END = '<!-- reviewer-shell-block:end -->';
 const DOC = path.join(__dirname, '..', 'docs', 'reviewer-shell-reproduction.md');
 const PRIOR = path.join(__dirname, '..', 'tests', 'fixtures', 'reviewer-shell-harness', 'prior-blocks.md');
 
+// Command names a shell function may be defined over (the function-definition token).
+const FN_NAMES = '(?:git|rm|dd|mkfs[\\w.]*|mke2fs|wipefs|shred|truncate|mount|umount|mv|cp|ln|tee|npm|npx|pip3?|node|chmod|chown|gh|curl|wget|ssh|scp|rsync|sudo|kill|pkill|systemctl)';
+
 // The vocabulary floor (operator ruling 2026-11-09, "Named vocabulary floor"). Tokens, not phrases: no distance,
 // no context. `PATH` stays case-sensitive (the variable, not the word "path").
 const SHADOW = [
@@ -38,7 +41,9 @@ const SHADOW = [
   ['command_not_found_handle', /\bcommand_not_found_handle\b/],
   ['PATH=/nonexistent', /\bPATH=(?:\/nonexistent\b|\/var\/empty\b|(?:''|"")(?=\s|$)|(?=\s|$))/],
   ['first on PATH', /\bfirst on (?:the )?PATH\b/i],
-  ['function over a command', /(?:^|[\s;{(`])(?:function\s+)?(?:git|rm|dd|mkfs[\w.]*|npm|npx|chmod|gh|curl|wget|sudo)\s*\(\)\s*\{/m],
+  // Every bash definition form (close review round 4, 2026-11-09): `function NAME` with or without `()`, and
+  // `NAME ( )` with any spacing followed by any compound-command body (`{`, `(`, `[[`, `if`, …) — not a call.
+  ['function over a command', new RegExp(`(?:^|[\\s;{(\`&|])(?:function\\s+${FN_NAMES}(?![\\w.-])|${FN_NAMES}\\s*\\(\\s*\\)\\s*(?:[{(]|\\[\\[|(?:if|for|while|until|case|select)\\b))`)],
 ];
 
 // Paragraphs with their 1-based start line. A fence keeps its blank lines inside one paragraph.
