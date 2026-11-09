@@ -824,6 +824,25 @@ fi
 # one [WARN] line in commit-gate output nobody reads. The cost accepted with it: a rare
 # systemd-run start hiccup now fails a commit instead of passing it unbounded. A host that
 # cannot cap at all (no manager, no lib) stays the stated exception above: uncapped, ONE [WARN].
+# scope_prefix PROBE — build this probe's capped-scope prefix into SCOPE_TOKS / SCOPE_UNIT; status 1
+# when the lib refuses or returns a malformed prefix. Each call mints a fresh --unit (the lib's
+# <label>-<pid>-<rand>), so a relaunch never reuses the unit name of a launch that failed.
+scope_prefix() {
+  local stem toks tk
+  SCOPE_TOKS=() SCOPE_UNIT=""
+  stem=$(basename "$1"); stem=${stem%.*}
+  # `$( )`, not `mapfile < <( )`: a refusal must be a visible status (HP-051).
+  if toks=$(dhx_cgroup_prefix_tokens "$MEM" "" "probe-${stem#probe-}") && [ -n "$toks" ]; then
+    mapfile -t SCOPE_TOKS <<< "$toks"
+    for tk in "${SCOPE_TOKS[@]}"; do
+      case "$tk" in --unit=*) SCOPE_UNIT=${tk#--unit=} ;; esac
+    done
+  fi
+  [ "${#SCOPE_TOKS[@]}" -ge 2 ] && [ "${SCOPE_TOKS[0]}" = systemd-run ] \
+    && [ "${SCOPE_TOKS[${#SCOPE_TOKS[@]}-1]}" = -- ] && [ -n "$SCOPE_UNIT" ]
+}
+# Seconds between a capped launch whose scope never started and its one relaunch.
+RELAUNCH_PAUSE=2
 cap_refused() {
   echo "[FAIL] $(basename "$1") — $2; refusing to run it uncapped on a host that can cap."
   echo "       Uncapped, it would run in the caller's own slice with no memory bound."
@@ -871,18 +890,8 @@ for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
     continue
   fi
   _mode=uncapped
-  SCOPE_TOKS=() SCOPE_UNIT=""
   if [ "$CAPPED" -eq 1 ]; then
-    _stem=$(basename "$p"); _stem=${_stem%.*}
-    # `$( )`, not `mapfile < <( )`: a refusal must be a visible status (HP-051).
-    if _toks=$(dhx_cgroup_prefix_tokens "$MEM" "" "probe-${_stem#probe-}") && [ -n "$_toks" ]; then
-      mapfile -t SCOPE_TOKS <<< "$_toks"
-      for _tk in "${SCOPE_TOKS[@]}"; do
-        case "$_tk" in --unit=*) SCOPE_UNIT=${_tk#--unit=} ;; esac
-      done
-    fi
-    if [ "${#SCOPE_TOKS[@]}" -ge 2 ] && [ "${SCOPE_TOKS[0]}" = systemd-run ] \
-       && [ "${SCOPE_TOKS[${#SCOPE_TOKS[@]}-1]}" = -- ] && [ -n "$SCOPE_UNIT" ]; then
+    if scope_prefix "$p"; then
       _mode=capped
     else
       cap_refused "$p" "the memory-capped scope prefix was refused or malformed"
@@ -891,11 +900,27 @@ for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
   fi
   run_probe "$_mode"
   # Fail-closed launch: rc 1 from systemd-run means the workload never ran (lib header). A capped
-  # run that finished without the wrapper's start marker never started, and on a host that can
-  # cap it is a FAIL, never an uncapped re-run (cap_refused above has the why).
+  # run that finished without the wrapper's start marker never started. It is relaunched ONCE, capped,
+  # in a new scope (fresh --unit) after RELAUNCH_PAUSE, and a second miss is a FAIL; it is never
+  # re-run uncapped (cap_refused above has the why). Operator ruling 2026-11-08, option (d) of
+  # .planning/backlog/2026-11-01-validation-worker-classes-a-probe-scope-that-never-started-as-an-assertion-red.md:
+  # the worker's scope-start reds were a transient user-bus fault (6 of 202 attempts, a different
+  # probe each time, every other probe in the run starting), and a probe that never ran a line
+  # loses nothing by a second launch. It replaces the 2026-10-22 ruling's accepted cost that one
+  # start hiccup fails the run; F2's failure kinds are unchanged.
   if [ "$_mode" = capped ] && [ "$_fired" -eq 0 ] && [ ! -s "$SCOPE_DIR/start" ]; then
-    cap_refused "$p" "its memory-capped scope did not start (exit $RC)"
-    continue
+    _rc1=$RC
+    echo "[RELAUNCH] $(basename "$p") — its memory-capped scope did not start (exit $_rc1); relaunching it once, capped, in a new scope."
+    sleep "$RELAUNCH_PAUSE"
+    if ! scope_prefix "$p"; then
+      cap_refused "$p" "its memory-capped scope did not start (exit $_rc1), and the prefix for its relaunch was refused or malformed"
+      continue
+    fi
+    run_probe capped
+    if [ "$_fired" -eq 0 ] && [ ! -s "$SCOPE_DIR/start" ]; then
+      cap_refused "$p" "its memory-capped scope did not start (exit $_rc1), nor on its one relaunch (exit $RC)"
+      continue
+    fi
   fi
   _elapsed=$(( $(date +%s) - _t0 ))
   _timed=0

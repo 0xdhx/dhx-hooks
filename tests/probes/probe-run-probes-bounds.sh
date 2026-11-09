@@ -137,6 +137,19 @@ mk_tree() {
   elif [[ "$mode" == nostart ]]; then
     printf '%s\n' 'dhx_cgroup_prefix_tokens() { printf "%s\n" systemd-run --user --scope --quiet "--unit=dhx-cap-probe-fixture-nostart-$$-$RANDOM" -p NoSuchProperty=1 --; }' \
       >> "$t/dhx/dhx-cgroup-cap.sh" || { echo "FAIL fixture setup: nostart lib (case $name)"; exit 1; }
+  elif [[ "$mode" == flaky ]]; then
+    # (g): the first prefix asked for each probe label is the nostart one (a real systemd-run rc 1),
+    # every later one is the real lib's. The worker's scope-start reds were that shape: one launch
+    # failed while every other probe in the run started.
+    {
+      printf '%s\n' "eval \"\$(declare -f dhx_cgroup_prefix_tokens | sed '1s/^dhx_cgroup_prefix_tokens /_fixture_real_prefix_tokens /')\""
+      printf '%s\n' "dhx_cgroup_prefix_tokens() {"
+      printf '%s\n' "  local seen=\"$t/mark/first-launch.\${3:-none}\""
+      printf '%s\n' "  if [ ! -e \"\$seen\" ]; then : > \"\$seen\""
+      printf '%s\n' "    printf '%s\n' systemd-run --user --scope --quiet \"--unit=dhx-cap-probe-fixture-flaky-\$\$-\$RANDOM\" -p NoSuchProperty=1 --; return 0; fi"
+      printf '%s\n' "  _fixture_real_prefix_tokens \"\$@\""
+      printf '%s\n' "}"
+    } >> "$t/dhx/dhx-cgroup-cap.sh" || { echo "FAIL fixture setup: flaky lib (case $name)"; exit 1; }
   fi
   if [[ "$mode" == stub ]]; then
     mkdir -p "$t/stubbin" || { echo "FAIL fixture setup: mkdir $t/stubbin (case $name)"; exit 1; }
@@ -243,8 +256,14 @@ EOF
     fixture "f-$m" probe-fixture-two.sh <<<"$MARK_RAN"
     launch "f-$m"
   done
+
+  # ---- (g) a scope that does not start on its first launch is relaunched once, capped ----
+  mk_tree g flaky
+  fixture g probe-fixture-one.sh <<<"$MARK_RAN"
+  fixture g probe-fixture-two.sh <<<"$MARK_RAN"
+  launch g
 else
-  echo "SKIP (a)(b)(f): no systemd --user manager on this host, the capped cells cannot run"
+  echo "SKIP (a)(b)(f)(g): no systemd --user manager on this host, the capped cells cannot run"
 fi
 
 # ---- (c) SUITE_MEMORY_MAX tag validation ------------------------------------------------
@@ -285,6 +304,7 @@ has()  { grep -qE -- "$2" <<<"$(out "$1")" && echo true || echo false; }
 hasnt(){ grep -qE -- "$2" <<<"$(out "$1")" && echo false || echo true; }
 count(){ grep -cE -- "$2" <<<"$(out "$1")"; }
 NOTICE='line [0-9]+: +[0-9]+ (Killed|Terminated)'
+RELAUNCH_RX='^\[RELAUNCH\] probe-fixture-[a-z]+\.sh — its memory-capped scope did not start \(exit [0-9]+\); relaunching it once, capped, in a new scope\.$'
 
 # Field 2 (pgid) of the Nth line of a pids file.
 pgid_of() { sed -n "${2}p" "$1" 2>/dev/null | awk '{print $2}'; }
@@ -329,7 +349,7 @@ if [[ "$CAPPED_HOST" == true ]]; then
     t="f-$m"
     case "$m" in
       badprefix) why='the memory-capped scope prefix was refused or malformed' ;;
-      nostart)   why='its memory-capped scope did not start \(exit [0-9]+\)' ;;
+      nostart)   why='its memory-capped scope did not start \(exit [0-9]+\), nor on its one relaunch \(exit [0-9]+\)' ;;
     esac
     assert "(f) $m: liveness, the runner printed a Probes: line" "$(has "$t" '^Probes:')"
     for n in one two; do
@@ -337,11 +357,30 @@ if [[ "$CAPPED_HOST" == true ]]; then
         "$(has "$t" "^\[FAIL\] probe-fixture-${n}\.sh — ${why}; refusing to run it uncapped on a host that can cap\.$")"
       assert "(f) $m: probe-fixture-$n never ran" "$([ ! -f "$ROOT/$t/mark/probe-fixture-$n.ran" ] && echo true || echo false)"
     done
+    if [[ $m == nostart ]]; then
+      assert "(f) nostart: each probe was relaunched once before the refusal" \
+        "$([ "$(count "$t" "$RELAUNCH_RX")" = 2 ] && echo true || echo false)"
+    else
+      assert "(f) badprefix: a refused prefix is never relaunched" "$(hasnt "$t" '^\[RELAUNCH\]')"
+    fi
     assert "(f) $m: no uncapped [WARN] of any kind" "$(hasnt "$t" '^\[WARN\].*uncapped')"
     assert "(f) $m: summary 0 passed, 2 failed, and rc non-zero" \
       "$([ "$(has "$t" '^Probes: 0 passed, 2 failed')" = true ] && [ "$(rc "$t")" != 0 ] && echo true || echo false)"
     assert "(f) $m: no bash job notice" "$(hasnt "$t" "$NOTICE")"
   done
+
+  # ---- (g) -------------------------------------------------------------------------------
+  assert "(g) liveness: the runner printed a Probes: line" "$(has g '^Probes:')"
+  assert "(g) each probe's first launch is named and relaunched once" \
+    "$([ "$(count g "$RELAUNCH_RX")" = 2 ] && echo true || echo false)"
+  for n in one two; do
+    assert "(g) probe-fixture-$n ran on its relaunch" "$([ -f "$ROOT/g/mark/probe-fixture-$n.ran" ] && echo true || echo false)"
+    assert "(g) probe-fixture-$n is not refused" "$(hasnt g "^\[FAIL\] probe-fixture-${n}\.sh")"
+  done
+  assert "(g) summary 2 passed, 0 failed, and rc 0" \
+    "$([ "$(has g '^Probes: 2 passed, 0 failed')" = true ] && [ "$(rc g)" = 0 ] && echo true || echo false)"
+  assert "(g) no uncapped [WARN] of any kind" "$(hasnt g '^\[WARN\].*uncapped')"
+  assert "(g) no bash job notice" "$(hasnt g "$NOTICE")"
 fi
 
 # ---- (c) -----------------------------------------------------------------------------------
