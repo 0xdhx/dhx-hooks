@@ -113,7 +113,7 @@
 //
 // Unwrapped: eval operands; bash/sh/zsh/dash/ksh/su `-c` scripts; env -S, flock -c, script -c
 // values; watch's command; a shell's stdin script (heredoc, here-string, piped echo/printf, a
-// `<(echo …)` file), and the same script `source` / `.` reads through /dev/stdin, /dev/fd/0 or
+// `<(echo …)` file: STDIN PRODUCERS, below), and the same script `source` / `.` reads through /dev/stdin, /dev/fd/0 or
 // /proc/self/fd/0, or a `source <(…)` file, walked in THIS shell (SOURCED STDIN, below); the command of a wrapper
 // naming a directory (env -C, sudo -D, run0 -D, systemd-run --working-directory: a body behind a `cd`, via
 // `<head> --chdir`, read once more as the outer shell's words: CHDIR WRAPPERS, at chdirReading); wsl / wsl.exe (`-e`
@@ -305,6 +305,43 @@
 // walked as the script too, and the script is walked past a `return`. Residual
 // (stated, HEAD-equal for `bash <(…)`): a producer of several commands (`<(printf a; printf b)`) gives
 // its first only.
+//
+// STDIN PRODUCERS (2026-11-07). The script an echo / printf writes to a shell (piped, `<(…)`, `< <(…)`, sourced)
+// is read more than once: HEAD's reading, the operands joined by a space as before (kept, so no shape is judged
+// less strictly), and bash's own output beside it (reconstructedScript), built from the words with their braces
+// expanded as bash expands them before the producer runs (braceWords: `echo : {':; git reset --hard',}` writes
+// `: :; git reset --hard`, codex review 21), and, where a brace changed them, once more with each brace word as
+// its literal text (`set +B` in a body leaves `{E,E}` as written: codex review 27). printf: the format applied and reused while operands remain (%s %b
+// %c %q %d %i %%, flags, width, precision, `*`; the format's and %b's escapes, \c; %q byte for byte as bash 5.2
+// writes printable ASCII; %d clamped to 64 bits), -v writing nothing. echo: its words joined, with its escapes
+// applied and as written (bash applies them under -e or xpg_echo, and whether xpg_echo is on is a run-time
+// setting), -n honoured, and once more with its option words, escapes applied (posix mode with xpg_echo prints
+// them: codex review 24). A NUL is dropped, as bash drops one from a script. Only LITERAL words are
+// modelled (producerWord): a word holding any run-time value (a reference, a substitution, a frame parameter), an
+// unexpanded brace, or a glob or `~` bash expands makes the output UNKNOWN. Candidates up to 2026-11-09 kept a
+// run-time value as written at a "clean spot"; each review round found a spot where the next shell's parser reads
+// the pasted text otherwise than an expansion (a quote, heredoc, substitution or comment context, an assignment or
+// `for` name, an option word, IFS, xpg_echo set however spelled), so none is kept. Unknown also: a format completed
+// at run time; another conversion; a non-ASCII value under a width, a precision or %c (bash counts bytes); a
+// producer bash's builtin does not run (one another shell or a wrapper runs, `sh -c`, `sh <<`, `flock -c`, `watch`,
+// `xargs`, or anything not known to stay in this bash; any in a string holding a
+// carriage return, or whose output holds one: the tokenizer reads it as a blank and bash does not; a path, `env`, `nohup`, `sudo`
+// or any wrapper but `command` / `builtin`,
+// or any producer read as the builtin where the walk ran `enable`: GNU printf stops at a format's `\c`, codex
+// reviews 20, 22 and 23); a glob or `~` in a word out of brace expansion (its quoting is not kept); a printf format or operand, an echo's words, output or
+// work past their caps (64 KB each; work a quarter of the step budget, which what is built is charged to). UNKNOWN
+// is an overflow (`too many readings`, refused by the git guard and the deny check) beside each operand and each
+// piece of the format between its conversions read as a line, as written and unescaped. The extra readings'
+// records carry `unescaped` (gh-issue-write counts one written call once) and `reading` (the deny check's
+// device-alias map is also built without them); they run on the chdir readings' side pool (onSideBudget), their
+// records charged to its record and guard budgets, past which they are taken back and the output is unknown; each
+// reading's variable writes are put back after it (isolated); in THIS shell (sourced) each is a scope of its own,
+// joined back, with HEAD's reading in place (producerBodies). None is walked under oneReading; in a string naming
+// core.hooksPath the output is unknown instead (brief 4's first-match link table). Stated over-refusals: bash's own
+// echo without -e applies no escapes, but its escaped reading is walked too; a producer with a run-time word that
+// feeds a shell is unknown, so the git guard refuses it, and so is one another shell runs. Residuals
+// (stated, HEAD-equal): a sourced script's assignments are rolled back (SOURCED STDIN, filed); a function named
+// echo / printf runs instead of the builtin.
 //
 // CDPATH (brief 5). extractCommands returns `cdpath`: every value this string gives CDPATH, split on
 // `:`, as the table holds it (shell-quoted: `CDPATH=/a\ b` is one entry); null for an entry known only
@@ -1067,18 +1104,357 @@ function readsStdin(words) {
   return !!st.words && st.words.length > 0 && SHELLS.has(baseName(st.words[0].text).toLowerCase());
 }
 
-// The statically-knowable stdin a segment writes: echo / printf operands joined.
-function reconstructedScript(words) {
+// STDIN PRODUCERS (2026-11-07). The script an echo / printf segment writes, as readings: HEAD's (the
+// operands joined, as before this change; kept so no shape is judged less strictly) and bash's own output
+// (producerOutput), or, where that output is not statically known, the producer is UNKNOWN: an overflow
+// (refused as `too many readings` is) beside each operand read as a line of its own. null: not a producer.
+// `o.foreign`: a shell other than bash runs the producer; `o.cr`: the string holds a carriage return; `o.expand`: the walker's brace expansion of the words; `o.builtin()`: called when the output is modelled as the builtin's
+// (producerContext).
+function reconstructedScript(words, o = {}) {
   const st = stripPrefixes(words);
   if (!st.words || !st.words.length) return null;
   const head = baseName(st.words[0].text);
+  if (head !== 'echo' && head !== 'printf') return null;
   const ops = st.words.slice(1);
-  if (head === 'echo') {
-    let k = 0;
-    while (k < ops.length && /^-[neE]+$/.test(ops[k].text)) k++;
-    return { text: ops.slice(k).map((x) => x.text).join(' '), subs: ops.slice(k).flatMap((x) => x.subs || []) };
+  // Only bash's builtin is modelled, from words as bash reads them: in a string holding a carriage return the
+  // tokenizer splits a word bash keeps whole (`': #'<CR>'\ngit …'` is one format to bash: codex review 25, `o.cr`).
+  // A producer another shell runs (`sh -c`, `sh <<`: dash's printf keeps `\"`, codex review 24) is not bash's, and a path or a wrapper that runs a program (env, nohup, sudo, timeout …) runs the
+  // external one, whose escapes and options differ (GNU printf stops at a format's `\c`: codex review 20). So does
+  // `command printf` once `enable -n printf` disabled the builtin: a producer read as the builtin is reported
+  // (`o.builtin`), and extractOnce makes it unknown where the walk ran `enable` (codex reviews 22 and 23).
+  const lead = words.slice(0, words.length - st.words.length);
+  const builtin = !o.foreign && !o.cr && !st.words[0].text.includes('/') && words[words.length - st.words.length] === st.words[0] &&
+    lead.every((x) => ASSIGNMENT_RE.test(x.text) || LEADING_KEYWORDS.has(x.text) || x.text === 'command' || x.text === 'builtin' || x.text === '--');
+  let k = 0;
+  if (head === 'echo') while (k < ops.length && /^-[neE]+$/.test(ops[k].text)) k++;
+  // Past the output cap the producer is unknown before any word is classified (codex reviews 16-18: each scan of a
+  // 2 MB word cost what the cap was meant to save); the overflow stands alone.
+  if (ops.reduce((n, x) => n + x.text.length + 1, 0) > PRODUCER_OUT_CAP) {
+    return { readings: [{ text: ops.slice(k).map((x) => x.text).join(' '), subs: ops.slice(k).flatMap((x) => x.subs || []) }], unknown: true };
   }
-  if (head === 'printf') return { text: ops.map((x) => x.text).join(' '), subs: ops.flatMap((x) => x.subs || []) };
+  // Every reading carries every substitution, as HEAD's does: body() walks a file-read one's text around it
+  // (`"$(cat /dev/null)"`: codex review 1) and makes any other opaque.
+  const subs = ops.flatMap((x) => x.subs || []);
+  const readings = [{ text: ops.slice(k).map((x) => x.text).join(' '), subs: ops.slice(k).flatMap((x) => x.subs || []) }];
+  producerBuilt = 0;
+  if (!builtin) {
+    readings.push({ text: producerLines(ops), subs });
+    return { readings, unknown: true };
+  }
+  // bash expands braces before the producer runs (codex review 21); HEAD's reading above keeps the words as written.
+  // Brace expansion may be off where the producer runs (`set +B` in a body: codex review 27), so a producer whose
+  // words a brace changes is read both ways: expanded, and with each brace word as its literal text (`rawOps`; no
+  // quoting record kept, so a glob or `~` in one is unknown).
+  let xops = ops;
+  let rawOps = null;
+  if (o.expand) {
+    const xw = o.expand(words);
+    const xst = xw === words ? st : stripPrefixes(xw);
+    xops = xst.words && xst.words[0] === st.words[0] ? xst.words.slice(1) : null;
+    // A word out of the expansion keeps no quoting record (its `quoted` is the source word's, from any
+    // alternative), so a glob or `~` in it is taken as unquoted (`{~-,sta'tus'}`: codex review 22).
+    const own = new Set(ops);
+    if (xops) xops = xops.map((x) => (own.has(x) ? x : { ...x, quoted: 'expanded' }));
+    if (xops && (xops.length !== ops.length || xops.some((x, i) => x !== ops[i]))) {
+      rawOps = ops.map((x) => (x.braceBare ? { ...x, braceBare: false, braceQuoted: false, braceEsc: false, quoted: 'expanded' } : x));
+    }
+    if (!xops || xops.reduce((n, x) => n + x.text.length + 1, 0) > PRODUCER_OUT_CAP) {
+      readings.push({ text: producerLines(ops), subs });
+      return { readings, unknown: true };
+    }
+  }
+  const outsOf = (w) => (head === 'echo' ? echoOutputs(w) : [printfOutput(w)]);
+  let outs = outsOf(xops);
+  if (rawOps && outs !== null) { const raw = outsOf(rawOps); outs = raw === null ? null : outs.concat(raw); }
+  // Building the output is charged to the step budget as re-read text (a format reused over many operands).
+  if (meter !== null) { meter.chars += producerBuilt; if (meter.chars - meter.base > BUDGET_REREAD) overBudget(); }
+  // An output holding a carriage return: the walk's tokenizer reads one as a blank, the next bash does not
+  // (`printf 'case\r X in\n…'` runs a command named `case<CR>`: codex review 26).
+  if (outs === null || outs.includes(null) || outs.some((x) => x.includes('\r'))) {
+    readings.push({ text: producerLines(ops), subs });
+    return { readings, unknown: true };
+  }
+  if (o.builtin) o.builtin();
+  for (const out of outs) {
+    // bash drops a NUL byte from a script it reads (`ec\0ho` runs echo).
+    const text = out.replace(/\0/g, '');
+    // A trailing newline ends the last line and changes nothing a shell reads (`echo x` is HEAD's `x`).
+    if (!readings.some((r) => r.text === text.replace(/\n$/, '') || r.text === text)) readings.push({ text, subs });
+  }
+  return { readings, unknown: false };
+}
+
+// An output the model cannot know, read as lines: each operand, and a literal format's text between its
+// conversions, each as written and with its escapes applied (`%(%F)T\ngit reset --hard` holds the reset line).
+// A format's text between its conversions, in one pass (a `%(` with no `)` after it is two characters, never a
+// scan to the end per occurrence: codex review 3 timed 160,000 of them at 14 s).
+const PRODUCER_SPEC_RE = /[-+ #0']*(?:\*|[1-9][0-9]*)?(?:\.(?:\*|[0-9]*))?[a-zA-Z]?/y;
+function producerPieces(fmt) {
+  const pieces = [];
+  let cur = '';
+  let close = -2;
+  for (let i = 0; i < fmt.length;) {
+    if (fmt[i] !== '%') { cur += fmt[i++]; continue; }
+    if (fmt[i + 1] === '%') { cur += '%'; i += 2; continue; }
+    pieces.push(cur);
+    cur = '';
+    if (fmt[i + 1] === '(') {
+      if (close !== -1 && close < i) close = fmt.indexOf(')', i);
+      i = close === -1 ? i + 2 : close + 1 + (/[a-zA-Z]/.test(fmt[close + 1] || '') ? 1 : 0);
+      continue;
+    }
+    PRODUCER_SPEC_RE.lastIndex = i + 1;
+    PRODUCER_SPEC_RE.exec(fmt);
+    i = Math.max(PRODUCER_SPEC_RE.lastIndex, i + 1);
+  }
+  pieces.push(cur);
+  return pieces;
+}
+function producerLines(ops) {
+  const lines = [];
+  const add = (t, mode) => {
+    lines.push(t);
+    const u = t.includes('\\') ? producerUnescape(t, mode) : null;
+    if (u && u.text !== t) lines.push(u.text.replace(/\0/g, ''));
+  };
+  const f = ops[0] && ops[0].text === '--' ? 1 : 0;
+  ops.forEach((x, i) => {
+    if (i === f && producerWord(x) === 'lit') for (const piece of producerPieces(x.text)) add(piece, 'fmt');
+    else add(x.text, 'b');
+  });
+  return lines.join('\n');
+}
+
+// How a producer operand's value is known: 'lit' (its text), 'value' (one word whose value is completed at run
+// time: a double-quoted reference, kept as written, as HEAD's reading keeps it) or 'unknown' (how many words it
+// becomes is not known: an unquoted reference, brace or glob).
+// A word whose expansion reads the producer's own frame: a positional or special parameter (`"$1"`, `"$@"`, `$$`),
+// or an `[@]` / `!…@` expansion of several words. Kept as written, it would be read in the consumer shell's frame,
+// or as one word (codex review 11).
+// Linear: a `${` anywhere beside an `@` anywhere is taken as `[@]` (a `\{[^}]*@` scan was quadratic on repeated `${`:
+// codex review 15).
+// Whether `hit(text, i)` holds at a position no quote covers. Two pointers over the word's sorted quoted spans: no
+// array per character (a 2 MB quoted `~` operand cost 12x CPU: codex review 18). No quoting record: true when the
+// word is not one single-quoted string (fail closed).
+function producerUnquoted(x, hit) {
+  const t = x.text;
+  const f = x.frags;
+  if (!f || f.of !== t) {
+    if (x.quoted === 'single' && !t.includes("'")) return false;
+    for (let i = 0; i < t.length; i++) if (hit(t, i)) return true;
+    return false;
+  }
+  const spans = f.list.filter((sp) => sp[2] !== 'E').sort((u, v) => u[0] - v[0]);
+  let k = 0;
+  for (let i = 0; i < t.length; i++) {
+    while (k < spans.length && spans[k][1] <= i) k++;
+    if (k < spans.length && spans[k][0] <= i) { i = spans[k][1] - 1; continue; }
+    if (hit(t, i)) return true;
+  }
+  return false;
+}
+
+// 'lit' when a word's text is the argument the producer receives: no reference, substitution or frame parameter,
+// no brace left unexpanded, no unquoted glob character, no `~` bash expands (at the start or after `=` / `:`; `~-`
+// reads OLDPWD: codex review 14). Anything else is 'unknown'.
+function producerWord(x) {
+  if (x.expBare || x.expDouble || (x.subs || []).length || x.braceBare || x.braceUnknown || x.procsub !== undefined) return 'unknown';
+  if (/[*?[~]/.test(x.text) && producerUnquoted(x, (t, i) => t[i] === '*' || t[i] === '?' || t[i] === '[' ||
+    (t[i] === '~' && (i === 0 || t[i - 1] === '=' || t[i - 1] === ':')))) return 'unknown';
+  return 'lit';
+}
+
+const PRODUCER_ESCAPES = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\' };
+
+// One backslash escape at s[i] as bash's printf reads it: mode 'fmt' (a format), 'b' (a %b operand), 'e' (echo
+// with escapes on, which reads an octal only after \0). An unknown escape is the backslash itself, the next
+// character read again (`\%` starts a conversion). `stop`: \c ends all output.
+function producerEscape(s, i, mode) {
+  const c = s[i + 1];
+  if (c === undefined) return { out: '\\', len: 1 };
+  if (Object.prototype.hasOwnProperty.call(PRODUCER_ESCAPES, c)) return { out: PRODUCER_ESCAPES[c], len: 2 };
+  if (mode === 'fmt' && (c === '"' || c === "'" || c === '?')) return { out: c, len: 2 };
+  if (c === 'c' && mode !== 'fmt') return { out: '', len: 2, stop: true };
+  const digits = (from, re, max, radix) => {
+    let j = from; let v = 0;
+    while (j - from < max && re.test(s[j] || '')) { v = v * radix + parseInt(s[j], radix); j++; }
+    return { v, j, n: j - from };
+  };
+  if (mode !== 'fmt' && c === '0') { const d = digits(i + 2, /[0-7]/, 3, 8); return { out: String.fromCharCode(d.v & 255), len: d.j - i }; }
+  if (mode !== 'e' && /[0-7]/.test(c)) { const d = digits(i + 1, /[0-7]/, 3, 8); return { out: String.fromCharCode(d.v & 255), len: d.j - i }; }
+  if (c === 'x') {
+    const d = digits(i + 2, /[0-9a-fA-F]/, 2, 16);
+    return d.n ? { out: String.fromCharCode(d.v), len: d.j - i } : { out: '\\', len: 1 };
+  }
+  if (c === 'u' || c === 'U') {
+    const d = digits(i + 2, /[0-9a-fA-F]/, c === 'u' ? 4 : 8, 16);
+    if (!d.n) return { out: '\\', len: 1 };
+    return d.v > 0x10ffff ? null : { out: String.fromCodePoint(d.v), len: d.j - i };
+  }
+  return { out: '\\', len: 1 };
+}
+
+function producerUnescape(s, mode) {
+  let out = '';
+  for (let i = 0; i < s.length;) {
+    if (s[i] !== '\\') { out += s[i++]; continue; }
+    const e = producerEscape(s, i, mode);
+    if (!e) return null;
+    out += e.out;
+    i += e.len;
+    if (e.stop) return { text: out, stop: true };
+  }
+  return { text: out, stop: false };
+}
+
+// echo's outputs: its words joined by a space, with echo's escapes applied and as written (bash's echo applies
+// them under -e or xpg_echo; HEAD's reading stays beside these), -n honoured; and, past option words, once more with
+// them and escapes applied: in posix mode with xpg_echo bash's echo takes no options and prints them (`-e case X
+// in\n…` opens no case: codex review 24). null where any word is not literal (producerWord).
+function echoOutputs(ops) {
+  let k = 0;
+  let nl = '\n';
+  let e = false;
+  for (; k < ops.length && /^-[neE]+$/.test(ops[k].text); k++) {
+    for (const f of ops[k].text.slice(1)) { if (f === 'n') nl = ''; else e = f === 'e'; }
+  }
+  if (ops.some((x) => producerWord(x) !== 'lit')) return null;
+  // What is built is charged to the step budget (reconstructedScript); past the output cap the output is unknown
+  // before it is built (a 2 MB echo cost 25-29x and 3-6x the memory: codex review 16).
+  const size = ops.reduce((n, x) => n + x.text.length + 1, 0);
+  producerBuilt = size;
+  if (size > PRODUCER_OUT_CAP) return null;
+  const join = (from, esc, end) => {
+    let out = '';
+    for (let j = from; j < ops.length; j++) {
+      if (j > from) out += ' ';
+      const u = esc ? producerUnescape(ops[j].text, 'e') : { text: ops[j].text, stop: false };
+      if (!u) return null;
+      out += u.text;
+      if (u.stop) return out;
+    }
+    return out + end;
+  };
+  const outs = e ? [join(k, true, nl)] : [join(k, true, nl), join(k, false, nl)];
+  if (k) outs.push(join(0, true, '\n'));
+  return outs;
+}
+
+// printf's output as bash's builtin writes it (differentially tested against bash on 9,000 random formats), or
+// null where it is not statically known: an option other than `--` or -v (which writes nothing to stdout), a
+// format or operand that is not literal (producerWord), a conversion other than %s %b %c %q %d %i %%, a numeric
+// operand that is not a plain decimal. The format is reused while operands remain; missing ones read empty / 0.
+const PRODUCER_INT_RE = /^[+-]?(?:0|[1-9][0-9]*)$/;
+// `via` labels whose body runs in the same shell as the command around it (producerContext).
+const PRODUCER_SAME_SHELL = new Set(['eval', 'trap', '$()', '<()', 'expanded']);
+const PRODUCER_IMAX = (1n << 63n) - 1n;
+// printf %q as bash 5.2 writes printable ASCII: a backslash before each shell-special character, a leading `#`,
+// and a `~` at the start or after `:` / `=`; '' for empty. Any other byte takes bash's $'…' form: null (unknown).
+function producerQuote(v) {
+  if (v === '') return "''";
+  if (/[^\x20-\x7e]/.test(v)) return null;
+  let out = '';
+  for (let i = 0; i < v.length; i++) {
+    const c = v[i];
+    if (/[ !"$&'()*,;<>?[\\\]^`{|}]/.test(c) || (c === '#' && i === 0) || (c === '~' && (i === 0 || v[i - 1] === ':' || v[i - 1] === '='))) out += '\\';
+    out += c;
+  }
+  return out;
+}
+const PRODUCER_PASSES = 4096;
+// Past this many characters (the paste budget's 64 KB) the output is not built: unknown, fail closed.
+const PRODUCER_OUT_CAP = 1 << 16;
+// Past this many steps (characters scanned, spec characters read, characters written) the output is unknown.
+const PRODUCER_WORK_CAP = BUDGET_REREAD >> 2;
+let producerBuilt = 0;
+// One conversion at a `%`, sticky; a width never starts with 0 (a flag), so a failed match never backtracks.
+const PRODUCER_CONV_RE = /%([-+ #0']*)(\*|[1-9][0-9]*)?(?:\.(\*|[0-9]*))?([a-zA-Z(])/y;
+function printfOutput(ops) {
+  let k = 0;
+  // -v NAME writes to NAME, nothing to stdout (a bad NAME is an error, nothing written either).
+  if (ops[k] && ops[k].text.startsWith('-v')) return '';
+  if (ops[k] && ops[k].text === '--') k++;
+  else if (ops[k] && ops[k].text.length > 1 && ops[k].text[0] === '-') return null;
+  if (!ops[k]) return null;
+  if (producerWord(ops[k]) !== 'lit') return null;
+  const fmt = ops[k].text;
+  const args = ops.slice(k + 1).map((x) => ({ text: x.text, kind: producerWord(x) }));
+  if (args.some((a) => a.kind !== 'lit')) return null;
+  let ai = 0;
+  let out = '';
+  let work = 0;
+  const next = () => (ai < args.length ? args[ai++] : undefined);
+  // An operand past the output cap is unknown before any conversion reads it (`%d` of 16 million digits built a
+  // BigInt first: codex review 9).
+  if (fmt.length > PRODUCER_OUT_CAP || args.some((a) => a.text.length > PRODUCER_OUT_CAP)) return null;
+  const lit = (a, dflt) => (a === undefined ? dflt : a.text);
+  const pad = (s, flags, width) => (width === undefined || s.length >= width ? s
+    : flags.includes('-') ? s + ' '.repeat(width - s.length) : ' '.repeat(width - s.length) + s);
+  // bash counts width, precision and %c in BYTES: past ASCII a character is several (`%.2s` of `é"` keeps é
+  // and drops the quote: codex review 2), so a value holding one is unknown there.
+  const wide = (v, width, prec) => (width !== undefined || prec !== undefined) && /[^\x00-\x7f]/.test(v);
+  const num = () => { const v = lit(next(), '0'); return v !== null && PRODUCER_INT_RE.test(v) ? Number(v) : null; };
+  for (let pass = 0; pass < PRODUCER_PASSES; pass++) {
+    const from = ai;
+    for (let i = 0; i < fmt.length;) {
+      producerBuilt = ++work;
+      if (work > PRODUCER_WORK_CAP || out.length > PRODUCER_OUT_CAP) return null;
+      const ch = fmt[i];
+      if (ch === '\\') { const e = producerEscape(fmt, i, 'fmt'); if (!e) return null; out += e.out; i += e.len; continue; }
+      if (ch !== '%') { out += ch; i++; continue; }
+      if (fmt[i + 1] === '%') { out += '%'; i += 2; continue; }
+      PRODUCER_CONV_RE.lastIndex = i;
+      const m = PRODUCER_CONV_RE.exec(fmt);
+      if (!m) return null;
+      work += m[0].length;
+      let flags = m[1];
+      let width;
+      let prec;
+      if (m[2] === '*') { width = num(); if (width === null) return null; if (width < 0) { flags += '-'; width = -width; } }
+      else if (m[2] !== undefined) width = Number(m[2]);
+      if (m[3] === '*') { prec = num(); if (prec === null) return null; if (prec < 0) prec = undefined; }
+      else if (m[3] !== undefined) prec = m[3] === '' ? 0 : Number(m[3]);
+      i += m[0].length;
+      if ((width || 0) > PRODUCER_OUT_CAP || (prec || 0) > PRODUCER_OUT_CAP) return null;
+      work += width || 0;
+      producerBuilt = work;
+      if (out.length > PRODUCER_OUT_CAP) return null;
+      const conv = m[4];
+      if (conv === 's') {
+        let v = lit(next(), '');
+        if (wide(v, width, prec)) return null;
+        if (prec !== undefined) v = v.slice(0, prec);
+        out += pad(v, flags, width);
+      } else if (conv === 'b') {
+        const v = lit(next(), '');
+        if (v === null) return null;
+        const u = producerUnescape(v, 'b');
+        if (!u || wide(u.text, width, prec)) return null;
+        out += pad(prec === undefined ? u.text : u.text.slice(0, prec), flags, width);
+        if (u.stop) return out;
+      } else if (conv === 'c') {
+        const v = lit(next(), '');
+        if (v === null || /[^\x00-\x7f]/.test(v.slice(0, 1))) return null;
+        out += pad(v.slice(0, 1) || '\0', flags, width); // an empty one writes a NUL
+      } else if (conv === 'q') {
+        // bash's own quoting, byte for byte: the text lands inside the format, so another quoting that reads back
+        // as the same word alone is not the same script (`git "%q"`: codex review 1).
+        const v = lit(next(), '');
+        // A flag is unknown: bash 5.3's %#q quotes with single quotes (codex review 13).
+        const q = v === null || width !== undefined || prec !== undefined || flags ? null : producerQuote(v);
+        if (q === null) return null;
+        out += q;
+      } else if (conv === 'd' || conv === 'i') {
+        const v = lit(next(), '0');
+        if (v === null || !PRODUCER_INT_RE.test(v) || flags.replace(/-/g, '') || prec !== undefined) return null;
+        // strtoimax: past the 64-bit range bash warns and writes the bound (codex review 4).
+        const n = BigInt(v);
+        out += pad(String(n > PRODUCER_IMAX ? PRODUCER_IMAX : n < -PRODUCER_IMAX - 1n ? -PRODUCER_IMAX - 1n : n), flags, width);
+      } else return null;
+    }
+    if (out.length > PRODUCER_OUT_CAP) return null;
+    if (ai === from || ai >= args.length) return out;
+  }
   return null;
 }
 
@@ -1217,6 +1593,10 @@ class Extractor {
     this.mvReading = 0;
     this.isolating = 0;
     this.hooksPathText = false;
+    // Scopes whose stdin producer was read as bash's builtin (producerContext; extractOnce), and whether any text
+    // walked so far holds a carriage return (the tokenizer reads one as a blank, bash does not: producerContext).
+    this.builtinScopes = null;
+    this.hasCR = false;
     // Bumped when fillHead's readings put back a poison set they grew: indirectPlain's memo keys on the
     // set's size, which is then no longer only ever growing.
     this.poisonGen = 0;
@@ -3431,6 +3811,8 @@ class Extractor {
 
   walk(str, via, depth, inBody, scope) {
     if (meter !== null && !meter.out && ++meter.walks > BUDGET_WALKS) overBudget();
+    // Any text walked, a decoded body included (`bash -c $'…\r…'`: codex review 27), may hold a carriage return.
+    if (!this.hasCR && typeof str === 'string' && str.includes('\r')) this.hasCR = true;
     // The body whose word's positions these are (inertHead): this walk of exactly that text, no walk nested in it.
     const prov = this.provNext && this.provNext.text === str ? this.provNext : null;
     this.provNext = null;
@@ -3982,8 +4364,8 @@ class Extractor {
     }
     if (fileTok) {
       if (fileTok.procsub !== undefined) {
-        const src = reconstructedScript(firstSegmentWords(fileTok.procsub));
-        if (src) this.body(src.text, src.subs, via.concat(`${head} <()`), depth, true);
+        const src = reconstructedScript(firstSegmentWords(fileTok.procsub), this.producerContext(via));
+        if (src) this.producerBodies(src, '', via.concat(`${head} <()`), depth, true);
       }
       return; // script from a file: stated residual
     }
@@ -4013,21 +4395,99 @@ class Extractor {
   // (`source /dev/stdin`, SOURCED STDIN), as an eval body does.
   stdinScripts(head, ctx, via, depth, pre, child) {
     if (ctx.stdinProc !== undefined) {
-      const src = reconstructedScript(firstSegmentWords(ctx.stdinProc));
-      if (src) this.body(pre + src.text, src.subs, via.concat(`${head} < <()`), depth, child);
+      const src = reconstructedScript(firstSegmentWords(ctx.stdinProc), this.producerContext(via));
+      if (src) this.producerBodies(src, pre, via.concat(`${head} < <()`), depth, child);
     }
     for (const h of ctx.heredocs) this.heredocBody(pre, h, via.concat(`${head} <<`), depth, child);
     for (const hs of ctx.hereStrings) this.body(pre + hs.text, hs.subs, via.concat(`${head} <<<`), depth, child, unexpanded([hs]));
     // stdin piped from the preceding segment, when that segment is an echo / printf.
     const p = this.pipedFrom(ctx);
     if (p < 0) return;
-    const src = reconstructedScript(ctx.segWords(p));
-    if (src) this.body(pre + src.text, src.subs, via.concat(`| ${head}`), depth, child);
+    const src = reconstructedScript(ctx.segWords(p), this.producerContext(via));
+    if (src) this.producerBodies(src, pre, via.concat(`| ${head}`), depth, child);
     // `cat <<EOF | sh`: a cat with no file operand passes its heredoc on.
     const pw = ctx.segWords(p).map((x) => x.text);
     if (!src && pw.length && baseName(pw[0]) === 'cat' && pw.slice(1).every((x) => x === '-' || x.startsWith('-')) && ctx.heredocsOf) {
       for (const h of ctx.heredocsOf(p)) this.heredocBody(pre, h, via.concat(`cat << | ${head}`), depth, child);
     }
+  }
+
+  // A producer's stdin script (reconstructedScript, STDIN PRODUCERS), each reading walked as a body. HEAD's
+  // reading is walked as before. In a shell of its own (`child`) every body is a scope of its own already. In
+  // THIS shell (SOURCED STDIN) each other reading is walked first in a scope of its own, HEAD's then in place,
+  // and a reading that changed directory is joined back after it (as alternatives() does), so every consumer's
+  // directory and variable state after HEAD's reading is what it was and the readings only add commands.
+  // Whether a producer's echo applies escapes without -e: the string names xpg_echo, or the code it stands in runs
+  // in a shell other than bash (the innermost shell `via` names: `sh -c`, `| sh`, `dash <()`, …; none is bash).
+  // A producer's context (reconstructedScript): whether something other than this bash runs it, the walk's
+  // brace expansion of its words in that shell, and a note of each scope whose producer is read as the builtin
+  // (`builtinScopes`, judged once the walk is done: extractOnce).
+  producerContext(via) {
+    const expand = (w) => this.braceWords(w, via);
+    const scope = this.scope;
+    const builtin = () => { (this.builtinScopes || (this.builtinScopes = [])).push(scope); };
+    const cr = this.hasCR;
+    // Innermost first: a shell the label names decides; a label that stays in the same shell (an eval or trap
+    // body, a substitution, a pasted or expanded reading) is passed; any other runs something this bash does not
+    // know to be bash (`flock -c`, `script -c`, `watch`, `env -S`, `xargs`, `find -exec`: `SHELL=/bin/sh flock F
+    // -c …` runs dash, codex review 28), so the producer is foreign.
+    for (let i = via.length - 1; i >= 0; i--) {
+      const m = /^(?:\| |cat << \| )(\S+)$/.exec(via[i]) || /^(\S+) (?:-c|<\(\)|< <\(\)|<<<?)$/.exec(via[i]);
+      if (m && SHELLS.has(baseName(m[1]).toLowerCase())) return { foreign: baseName(m[1]).toLowerCase() !== 'bash', expand, builtin, cr };
+      if (!PRODUCER_SAME_SHELL.has(via[i]) && !via[i].startsWith('$')) return { foreign: true, expand, builtin, cr };
+    }
+    return { foreign: false, expand, builtin, cr };
+  }
+
+  producerBodies(src, pre, via, depth, child) {
+    const [head] = src.readings;
+    let rest = src.readings.slice(1);
+    if (src.unknown) this.pasteOverflow(pre + head.text, via);
+    // As a chdir wrapper's second reading (CHDIR WRAPPERS): none under oneReading (the fetch gate reads each record
+    // as a call); in a string naming core.hooksPath an extra reading's `ln` could take the git guard's first-match
+    // link table (brief 4's gate), so there the output is unknown instead (fail closed), HEAD's reading alone walked.
+    if (rest.length && this.opts.oneReading) rest = [];
+    if (rest.length && this.hooksPathText) { if (!src.unknown) this.pasteOverflow(pre + head.text, via); rest = []; }
+    const parent = this.scope;
+    let moved = [];
+    const from = this.commands.length;
+    const keep = { o: this.opaque.length, r: this.redirects.length, ov: this.overflow.length };
+    let over = false;
+    // Each extra reading only adds records: its variable state is put back after it (isolated), so an `IFS=:` it
+    // assigns never reaches HEAD's reading or what follows (codex review 1: `source <(printf '%s\n' 'IFS=:' ':; cd
+    // $D; git add -A')` made HEAD's `cd $D` unknown, and the git guard allowed the add). It runs on the side pool a
+    // chdir wrapper's reading runs on (onSideBudget), its records charged to that pool's record and guard budgets
+    // (recordCost): past them they are taken back and the output is unknown, fail closed (codex review 14: 20,000
+    // `:` lines made 20,000 uncharged records and took the git guard from 0.5 s to 3.5 s).
+    if (rest.length) {
+      this.onSideBudget(() => {
+        for (const r of rest) {
+          if (spent()) break;
+          if (child) { this.isolated(() => this.body(pre + r.text, r.subs, via, depth, true)); continue; }
+          const scope = this.newScope();
+          const start = this.commands.length;
+          this.scope = scope;
+          try { this.isolated(() => this.body(pre + r.text, r.subs, via, depth, false)); } finally { this.scope = parent; }
+          if (this.commands.slice(start).some((c) => c.scope === scope && movesDir(c))) moved.push(scope);
+          else for (let k = start; k < this.commands.length; k++) if (this.commands[k].scope === scope) this.commands[k].scope = parent;
+        }
+        const { count, gcost } = this.recordCost(from);
+        if ((this.pasteRecords -= count) < 0 || (this.pasteGuard -= gcost) < 0) over = true;
+      });
+      if (over) {
+        this.commands.length = from; this.opaque.length = keep.o; this.redirects.length = keep.r; this.overflow.length = keep.ov;
+        moved = [];
+        this.pasteOverflow(pre + head.text, via);
+      }
+    }
+    // A second reading of the producer's text, which gh-issue-write leaves out of its count of parsed calls, as
+    // it does bash's heredoc chain: one written `gh api` read twice would hide another the walk never saw.
+    // `reading` too: a name it adds must not change what a glob matches in the deny check's device-alias map, which
+    // also holds the map without such records (codex review 3: a phantom `ln … abc` made `mv a* out` several
+    // sources and dropped the /dev/sda alias at out).
+    for (let k = from; k < this.commands.length; k++) { this.commands[k].unescaped = true; this.commands[k].reading = true; }
+    this.body(pre + head.text, head.subs, via, depth, child);
+    this.emitJoin(moved);
   }
 
   // SOURCED STDIN (brief 5): `source` / `.` of /dev/stdin, /dev/fd/0 or /proc/self/fd/0 (after `--`) runs the
@@ -4062,8 +4522,8 @@ class Extractor {
     this.scope = scope;
     try {
       if (proc) {
-        const src = reconstructedScript(firstSegmentWords(f.procsub));
-        if (src) this.body(src.text, src.subs, via.concat(`${head} <()`), depth, false);
+        const src = reconstructedScript(firstSegmentWords(f.procsub), this.producerContext(via));
+        if (src) this.producerBodies(src, '', via.concat(`${head} <()`), depth, false);
       } else this.stdinScripts(head, ctx, via, depth, '', false);
     } finally {
       if (framed) this.positionals.pop();
@@ -5200,6 +5660,7 @@ function extractCommands(str, opts) {
   }
 }
 
+
 function extractOnce(str, opts) {
   const s = String(str);
   let ex = new Extractor(opts || {});
@@ -5260,6 +5721,7 @@ function extractOnce(str, opts) {
   for (let pass = 0; !spent() && refd(ex); pass++) {
     const seeded = new Extractor(opts || {});
     seeded.hooksPathText = hooksPathText;
+    seeded.hasCR = ex.hasCR;
     seeded.rematch = ex.rematch;
     // bash's heredoc chain's values too (chainVars): rolled out of the table, still N's values.
     seeded.laterVars = ex.chainVars.size ? new Map([...ex.vars, ...[...ex.chainVars].map(([k, v]) => [k, (ex.vars.get(k) || []).concat(v)])]) : ex.vars;
@@ -5283,6 +5745,20 @@ function extractOnce(str, opts) {
   }
   // DIRECTORY JOINS ride the walk as records of no words (so every rollback drops them with the records
   // around them) and leave here as `joins`: `at` counts the commands before each.
+  // STDIN PRODUCERS: where the walk ran `enable` (in any spelling it resolves, anywhere in the string, before or
+  // after: `en{a..a}ble -n printf`, codex review 23), a producer read as bash's builtin may be the external
+  // program: each such one is unknown. A builtin disabled through a name built at run time is not seen (stated).
+  const runsEnable = (c) => {
+    const w = (c.words || []).find((x) => !ASSIGNMENT_RE.test(x) && x !== 'command' && x !== 'builtin' && x !== '-p' && x !== '--');
+    return w !== undefined && baseName(w) === 'enable';
+  };
+  if (ex.builtinScopes && ex.commands.some(runsEnable)) {
+    for (const scope of ex.builtinScopes) {
+      ex.markers.add('opaque');
+      ex.opaque.push({ via: [], text: 'enable', reason: 'too many readings' });
+      ex.overflow.push(scope);
+    }
+  }
   const commands = [];
   const joins = [];
   const pos = [];
@@ -5362,7 +5838,7 @@ module.exports = { extractCommands, stripPrefixes, encodeScoped, HINT_OFF_RE, wo
 // reading the alternative marker), and a newer guard reading an older CLI sees no `@` / `#`. Consumed by dhx/dhx-git-destructive-guard.sh with --scoped (NUL-delimited so a word
 // may hold spaces or newlines; JSON + base64 keep any `-C <path>` byte-transparent). With `--json`, one JSON object `{ commands: [{ words, via, scope, alt?,
 // unresolvedAt?, subst?, unknown?, unescaped?, split?, pasted? }], opaque, joins, cdpath }` (`unescaped`: a record of bash's
-// heredoc chain; `split`: one of env -S's GNU split; `pasted`: one of a reading with outer-shell values pasted in —
+// heredoc chain or of a producer's output reading, STDIN PRODUCERS; `split`: one of env -S's GNU split; `pasted`: one of a reading with outer-shell values pasted in —
 // each a second reading of text another record reads) — consumed by dhx/dhx-bash-scope-guard.py and
 // pre-tool-use-gh-issue-write.sh. Exit 0 on success; any throw exits 3 so the caller can fall back.
 if (require.main === module) {
@@ -5379,7 +5855,8 @@ if (require.main === module) {
       }
       const { commands, opaque, joins, cdpath } = extractCommands(input);
       if (process.argv.includes('--json')) {
-        // `unescaped` (2026-10-14): a record of bash's heredoc chain, a second reading (gh-issue-write);
+        // `unescaped` (2026-10-14): a record of bash's heredoc chain, a second reading (gh-issue-write); since
+        // 2026-11-07 also one of a producer's output reading (STDIN PRODUCERS);
         // `split` (brief 2): a record of env -S's GNU split, a second reading of the shell reading's text;
         // `pasted` (brief 2): a record of a reading with outer-shell values pasted in.
         const pick = ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted }) => ({ words, via, scope, alt, unresolvedAt, subst, unknown, unescaped, split, pasted });

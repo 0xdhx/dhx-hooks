@@ -2098,5 +2098,85 @@ console.log('--- brace expansion (brief 3, 2026-11-04) ---');
   ok('PR16 PIN a word HEAD expands is untouched', exp.some((r) => r.words.includes('--hard')), JSON.stringify(exp));
 }
 
+// STDIN PRODUCERS (2026-11-07): the script an echo / printf hands a shell is bash's own output, beside HEAD's
+// operands-joined reading; an output the model cannot know is an overflow beside each operand read as a line.
+console.log('--- stdin producers: printf / echo output ---');
+{
+  const x = (c) => sc.extractCommands(c);
+  const w = (c) => x(c).commands.map((r) => r.words.join(' '));
+  const ovf = (c) => x(c).overflow.length;
+  ok('SP1 FIX printf\'s format is applied to a piped script', w(`printf '%s\\n' 'git reset --hard' | bash`).includes('git reset --hard'), JSON.stringify(w(`printf '%s\\n' 'git reset --hard' | bash`)));
+  ok('SP2 FIX … a process-substituted script file', w(`bash <(printf '%s\\n' 'git reset --hard')`).includes('git reset --hard'));
+  ok('SP3 FIX … the format reused over every operand', w(`printf '%s\\n' ':' 'git reset --hard' | bash`).includes('git reset --hard'));
+  ok('SP4 FIX … through < <()', w(`bash < <(printf '%s\\n' 'git reset --hard')`).includes('git reset --hard'));
+  {
+    const r = x(`source <(printf '%s\\n' ':' 'cd /P'); git add -A`);
+    const cd = r.commands.find((y) => y.words.join(' ') === 'cd /P');
+    // The output reading is a scope of its own inside the sourced script's, each joined into its parent.
+    const reaches = (from, to) => from === to || (r.joins || []).some((j) => j.from.includes(from) && reaches(j.scope, to));
+    ok('SP5 FIX a sourced printf script\'s cd is a reading joined into this shell', Boolean(cd) && cd.scope !== '0' && reaches(cd.scope, '0'), JSON.stringify([r.commands.map((y) => `${y.scope}:${y.words.join(' ')}`), r.joins]));
+  }
+  ok('SP6 FIX a format\'s own escapes split the script into lines', w(`printf 'git status\\ngit reset --hard\\n' | bash`).includes('git reset --hard'));
+  ok('SP7 FIX echo -e escapes split the script into lines', w(`echo -e 'git status\\ngit reset --hard' | bash`).includes('git reset --hard'));
+  ok('SP8 FIX a %b operand\'s escapes, octal and hex', w(`printf '%b' 'git\\040reset\\x20--hard' | bash`).includes('git reset --hard'), JSON.stringify(w(`printf '%b' 'git\\040reset\\x20--hard' | bash`)));
+  ok('SP9 FIX bash drops a NUL byte from the script it reads', w(`printf 'git re\\0set --hard' | bash`).includes('git reset --hard'));
+  ok('SP10 FIX %b\'s \\c ends the output', !w(`printf '%b' 'true\\c; git status' 'git reset --hard' | bash`).includes('git reset --hard') && w(`printf '%b' 'true\\c; git status' | bash`).includes('true'));
+  ok('SP11 FIX a format from a variable leaves the script unknown', ovf(`printf "$F" 'git reset' '--hard' | bash`) === 1 && w(`printf "$F" 'git reset' '--hard' | bash`).includes('git reset'), JSON.stringify(x(`printf "$F" 'git reset' '--hard' | bash`).overflow));
+  ok('SP12 FIX an operand whose word count is not known leaves the script unknown; a brace is expanded first (codex review 21)', ovf(`printf '%s\\n' $C | bash`) === 1 && ovf(`printf '%s\\n' *.sh | bash`) === 1 && ovf(`printf '%s\\n' {a,b} | bash`) === 0);
+  ok('SP13 FIX a conversion the model does not apply leaves the script unknown', ovf(`printf '%(%F)T\\ngit reset --hard\\n' -1 | bash`) === 1 && ovf(`printf '%f' 1 | bash`) === 1);
+  ok('SP14 PIN a quoted glob character is literal', ovf(`printf '%s\\n' 'a*' "b?" \\[c | bash`) === 0);
+  const n = (c, t) => w(c).filter((y) => y === t).length;
+  ok('SP15 PIN a format-only printf and a plain echo read as before: one reading', ovf(`printf 'git status' | bash`) === 0 && n(`printf 'git status' | bash`, 'git status') === 1 && n(`echo 'git status' | bash`, 'git status') === 1 && n(`echo -n 'git status' | bash`, 'git status') === 1, JSON.stringify(w(`echo 'git status' | bash`)));
+  ok('SP16 PIN printf -v writes nothing to the pipe', !w(`printf -v x 'git reset --hard' | bash`).includes('git reset --hard') && ovf(`printf -v x 'git reset --hard' | bash`) === 0);
+  {
+    const r = x(`printf '%q\\n' 'git reset --hard' | bash`).commands;
+    ok('SP17 FIX %q makes one word', r.some((y) => y.words.length === 1 && y.words[0] === 'git reset --hard') && !r.some((y) => y.words[0] === 'git'), JSON.stringify(r.map((y) => y.words)));
+  }
+  ok('SP18 FIX the reused format runs two lines', w(`printf '%s %s\\n' git reset --hard | bash`).includes('git reset') && !w(`printf '%s %s\\n' git reset --hard | bash`).includes('git reset --hard'));
+  ok('SP19 PIN an operand holding a substitution is unknown; HEAD\'s reading stays (codex review 21)', ovf(`printf '%s\\n' "$(cat f)" | bash`) === 1 && n(`printf '%s\\n' "$(cat f)" | bash`, '%sn') === 1 && x(`printf '%s\\n' "$(date)" | bash`).opaque.length >= 1 && ovf(`printf '%s\\n' "$(date)" | bash`) === 1, JSON.stringify([w(`printf '%s\\n' "$(cat f)" | bash`), x(`printf '%s\\n' "$(date)" | bash`).opaque]));
+  ok('SP20 PIN a double-quoted reference in a %s is unknown; HEAD\'s reading stays (codex review 21)', w(`printf 'git reset %s\\n' "$M" | bash`).some((y) => y.startsWith('git reset')) && ovf(`printf 'git reset %s\\n' "$M" | bash`) === 1, JSON.stringify(w(`printf 'git reset %s\\n' "$M" | bash`)));
+  {
+    const r = x(`printf 'gh api user\\n' | bash`).commands.filter((y) => y.words[0] === 'gh');
+    ok('SP22 FIX an operand holding a file-read substitution: the output is still read (codex review 1)', w(`printf '%s\\n' 'git reset --hard' "$(cat /dev/null)" | bash`).includes('git reset --hard') && ovf(`printf '%s\\n' 'git reset --hard' $(cat /dev/null) | bash`) === 1);
+    ok('SP24 FIX bash counts width, precision and %c in bytes: a non-ASCII value there is unknown (codex review 2)', ovf(`printf ': %.2s\\ngit reset --hard\\n' 'é"' | bash`) === 1 && ovf(`printf '%c' é | bash`) === 1 && ovf(`printf '%s\\n' é | bash`) === 0);
+    ok('SP25 FIX echo applies its escapes to a run-time value under -e or xpg_echo: unknown, -E included, as in printf (codex reviews 2, 18, 20, 21)', ovf(`X='git re\\0163et --hard'; echo -e "$X" | bash`) === 1 && ovf(`echo -E "$X" | bash`) === 1 && ovf(`printf '%s\\n' "$X" | bash`) === 1);
+    ok('SP26 FIX a run-time word where echo takes options: the script is still read (codex reviews 4, 20)', w(`X=-n; echo -E "$X" 'git reset --hard' | bash`).includes('git reset --hard') && ovf(`X=-n; echo -E "$X" 'git reset --hard' | bash`) === 1);
+    ok('SP27 FIX escapes on without -e (xpg_echo named, a shell other than bash) make a run-time echo word unknown (codex reviews 4, 20)', ovf(`shopt -s xpg_echo; echo "$X" | bash`) === 1 && ovf(`sh -c 'echo "$X" | sh'`) === 1 && ovf(`bash -c 'printf "%s\\n" x | sh'`) === 0 && ovf(`echo 'git status' | bash`) === 0);
+    ok('SP28 FIX %d clamps to the 64-bit bound (codex review 4)', w(`printf 'git reset %d\\n' 9223372036854775808 | bash`).includes('git reset 9223372036854775807') && w(`printf 'git reset %d\\n' -9223372036854775809 | bash`).includes('git reset -9223372036854775808'));
+    ok('SP29 FIX echo reads on past a run-time option word, through literal options (codex review 5)', w(`X=-n; echo "$X" -n 'git reset --hard' | bash`).includes('git reset --hard'));
+    ok('SP30 FIX a run-time value kept as written is unknown where a `$` would not expand (codex review 5)', ovf(`printf "git '%s' --hard\\n" "$X" | bash`) === 1 && ovf(`printf '# %s\\n' "$X" | bash`) === 1 && ovf(`echo "git '" "$X" "'" | bash`) === 1 && ovf(`printf 'git "%s"\\n' "$X" | bash`) === 1 && ovf(`printf 'git %s\\n' "$X" | bash`) === 1);
+    ok('SP31 FIX a run-time value is unknown at any spot (codex reviews 6, 21)', ovf(`printf 'git %sset --hard\\n' "$X" | bash`) === 1 && ovf(`printf 'cat <<%s\\nx\\nEOF\\n' "$X" | bash`) === 1 && ovf(`printf 'echo $%s\\n' "$X" | bash`) === 1 && ovf(`echo 'cat <<' "$X" | bash`) === 1 && ovf(`printf 'cd %s && git add -A\\n' "$D" | bash`) === 1 && ovf(`printf 'echo %s.\\n' "$X" | bash`) === 1);
+    ok('SP32 FIX a run-time value after any `<<` is unknown; past a dropped echo option both escape readings (codex review 7)', ovf(`printf 'cat <<E%s\\nEOF\\ngit reset --hard\\n' "$X" | bash`) === 1 && w(`X=-n; echo "$X" 'git \\reset --hard' | bash`).includes('git reset --hard'));
+    ok('SP33 FIX a run-time value\'s neighbours are read past a dropped NUL (codex review 8)', ovf(`printf 'git %s\\0set --hard\\n' "$X" | bash`) === 1 && ovf(`printf 'git %s\\0 --hard\\n' "$X" | bash`) === 1);
+    ok('SP34 FIX a run-time value after a substitution the output opens is unknown; an operand past the cap is unknown before %d reads it (codex review 9)', ovf(`printf "echo \\"\\$(git '%s' --hard)\\"\\n" "$X" | bash`) === 1 && ovf(`printf '%d' '${'9'.repeat(70000)}' | bash`) === 1);
+    ok('SP35 FIX every context check reads the text past a dropped NUL (codex review 10)', ovf(`printf "echo \\"\\$\\0(git '%s' --hard)\\"\\n" "$X" | bash`) === 1 && ovf(`printf 'git $\\0%s\\n' "$X" | bash`) === 1 && ovf(`printf 'git \\0%s\\0 --hard\\n' "$X" | bash`) === 1);
+    ok('SP36 FIX a producer word reading its own frame is unknown; a single-quoted one is the next shell\'s (codex review 11)', ovf(`bash -c 'printf "git %s --hard\\n" "$@" | bash' _ status reset`) === 1 && ovf(`bash -c 'echo "$1" | bash' _ x`) === 1 && ovf('printf "%s\\n" "$' + '{A[@]}" | bash') === 1 && ovf(`printf '%s\\n' '$1' | bash`) === 0 && ovf(`printf '%s\\n' "$X" | bash`) === 1);
+    ok('SP37 FIX a field-split run-time word in echo\'s option position is unknown (codex review 12)', ovf(`X='-n git'; echo $X reset --hard | bash`) === 1 && ovf(`echo -n git '$X' | bash`) === 0);
+    ok('SP38 FIX a run-time value in a string naming IFS is unknown; a flag on %q is unknown (codex review 13)', ovf(`IFS=:; printf 'git %s --hard\\n' "$X" | bash`) === 1 && ovf(`IFS=:; printf 'git status\\n' | bash`) === 0 && ovf(`printf "git '%#q'\\n" x | bash`) === 1);
+    ok('SP39 FIX an unquoted tilde operand is unknown; a quoted one is literal (codex review 14)', ovf(`printf 'git %s --hard\\n' ~- | bash`) === 1 && ovf(`printf '%s\\n' '~' | bash`) === 0);
+    {
+      const big = `printf '${':\\n'.repeat(20000)}' | bash; git reset --hard`;
+      const r = x(big);
+      ok('SP40 FIX the extra readings pay their records from a pool of their own: past it they are taken back, unknown (codex review 14)', r.overflow.length === 1 && r.commands.length < 10 && r.commands.some((y) => y.words.join(' ') === 'git reset --hard'), JSON.stringify([r.overflow.length, r.commands.length]));
+    }
+    ok('SP41 FIX line continuations, quote-split IFS / xpg_echo spellings, and a linear frame test (codex review 15)', ovf(`printf 'git %s\\\\\nset --hard\\n' "$X" | bash`) === 1 && ovf(`declare I''FS=:; printf 'git %s --hard\\n' "$X" | bash`) === 1 && ovf(`shopt -s xpg_''echo; echo "$X" | bash`) === 1 && costRatio(`X=; printf '%s\\n' '${'${a'.repeat(30000)}'"$X$(true)" | bash`, `X=; printf '%s\\n' '${'${a'.repeat(300)}'"$X$(true)" | bash`, {}, { batch: 10 }).ratio < 400);
+    ok('SP42 FIX a run-time value inside a parameter expansion is unknown; echo past its cap is unknown, cheaply (codex review 16)', ovf("printf 'git $" + "{Y:-%s} --hard\\n' \"$X\" | bash") === 1 && ovf(`echo '#${'a'.repeat(70000)}' | bash`) === 1 && costRatio(`echo '#${'a'.repeat(2000000)}' | bash`, `echo '#${'a'.repeat(2000000)}' | cat`, {}).ratio < 4);
+    ok('SP43 FIX a run-time word with quotes in its literal part is unknown, as every run-time word is (codex reviews 17, 21)', ovf(`printf 'git %s --hard\\n' "'$X'" | bash`) === 1 && ovf(`echo "'$X'" | bash`) === 1 && ovf(`printf '%s\\n' "$A/$B" | bash`) === 1 && ovf(`printf 'cd %s\\n' "$D" | bash`) === 1 && ovf("printf '%s\\n' \"$" + "{X}.txt\" | bash") === 1);
+    ok('SP44 FIX echo run-time words unknown however xpg_echo is set; and however IFS is set; a large quoted ~ costs little (codex reviews 18, 21)', ovf("shopt -s xpg_{echo,echo}; echo \"$X\" | bash") === 1 && ovf(`echo -n 'git status' | bash`) === 0 && ovf("declare I{F,F}S=:; printf '%s\\n' \"$X\" | bash") === 1 && ovf("printf '%s\\n' \"$X\" | bash") === 1 && costRatio(`echo '#${'~'.repeat(2000000)}' | bash`, `echo '#${'~'.repeat(2000000)}' | cat`, {}).ratio < 4);
+    ok('SP45 FIX a long run-time name costs little (codex review 19)', ovf(`printf '%s\\n' "$X!" | bash`) === 1 && ovf(`printf '%s\\n' "a-$X.b" | bash`) === 1 && costRatio(`printf '%s\\n' "$${'A'.repeat(64000)}!" | bash`, `printf '%s\\n' "$${'A'.repeat(64000)}" | bash`, {}).ratio < 4);
+    ok('SP46 FIX a run-time value at an assignment name, posix -E and an external producer are unknown; command / builtin are the builtin (codex review 20)', ovf(`X=G; printf '%s=reset; git "$G" --hard\\n' "$X" | bash`) === 1 && ovf(`X=G; printf '%s+=x\\n' "$X" | bash`) === 1 && ovf(`X=G; printf 'git %s =x\\n' "$X" | bash`) === 1 && ovf(`env printf 'git reset --hard\\c' | bash`) === 1 && ovf(`/usr/bin/printf 'git status' | bash`) === 1 && ovf(`nohup echo hi | bash`) === 1 && ovf(`command printf 'git status' | bash`) === 0 && ovf(`builtin echo hi | bash`) === 0 && ovf(`X=1 printf 'git status' | bash`) === 0);
+    ok('SP47 FIX a glob or ~ in a word out of brace expansion is unknown; a string that may disable a builtin makes printf external (codex review 22)', ovf("OLDPWD=reset; printf 'git %s --hard\\n' {~-,sta'tus'} | bash") === 1 && ovf(`printf 'git %s\\n' {status,status} | bash`) === 0 && ovf("enable -n printf; command printf 'git reset --hard\\c' | bash") === 1 && ovf("en''able -n printf; printf x | bash") === 1 && ovf(`command printf 'git status' | bash`) === 0);
+    ok('SP48 FIX enable is read from the walk, any spelling and either order; a word enable elsewhere is not (codex review 23)', ovf("en{a..a}ble -n printf; command printf 'git reset --hard\\c' | bash") === 1 && ovf("f() { command printf 'x' | bash; }; enable -n printf; f") === 1 && sc.extractCommands('X=en; $' + "{X}able -n printf; printf x | bash", SCOPED).overflow.length === 1 && ovf("echo enable; printf 'git status' | bash") === 0);
+    ok('SP49 FIX echo is read once more with its option words; a producer another shell runs is unknown (codex review 24)', w("echo -e 'case X in\\ngit reset --hard' | bash").includes('git reset --hard') && ovf("sh -c \"printf 'x' | bash\"") === 1 && ovf("bash -c \"printf 'x' | bash\"") === 0);
+    ok('SP50 FIX a producer in a string holding a carriage return is unknown (codex review 25)', ovf("printf ': #'\r'\\\\ngit reset --hard\\\\n' | bash") === 1 && ovf("printf 'git status' | bash") === 0);
+    ok('SP51 FIX an output holding a carriage return is unknown (codex review 26)', ovf(`printf 'case\\r X in\\ngit reset --hard\\n' | bash`) === 1 && ovf(`printf 'git status\\n' | bash`) === 0);
+    ok('SP52 FIX a carriage return in a decoded body; braces read both expanded and literal (codex review 27)', ovf("bash -c $'printf \\': #\\'\\r\\'\\\\\\\\ngit reset --hard\\\\\\\\n\\' | bash'") === 1 && w("bash -c \"set +B; printf 'cat <<{E,E}\\\\n%s\\\\ngit reset --hard\\\\n' {E,E} | bash\"").includes('git reset --hard') && w(`printf 'git %s\\n' {status,status} | bash`).includes('git status status'));
+    ok('SP53 FIX a producer a wrapper body runs is foreign; same-shell bodies are not (claude review 28)', ovf(`flock /tmp/l -c "printf x | bash"`) === 1 && ovf(`watch "printf x | bash"`) === 1 && ovf(`eval "printf 'git status' | bash"`) === 0 && ovf("echo $(printf 'git status' | bash)") === 0 && ovf("f() { printf 'git status' | bash; }; f") === 0);
+    const q = x(`printf 'git "%q" --hard\\n' reset | bash`).commands;
+    ok('SP23 FIX %q is bash\'s own quoting, read inside the format (codex review 1)', q.some((y) => y.words.join('|') === 'git|reset|--hard') && x(`printf 'git %q\\n' 'reset --hard' | bash`).commands.some((y) => y.words.join('|') === 'git|reset --hard'), JSON.stringify(q.map((y) => y.words)));
+    ok('SP21 FIX the second reading is flagged `unescaped` (gh-issue-write counts one written call once)', r.filter((y) => !y.unescaped).length === 1 && r.some((y) => y.unescaped), JSON.stringify(r));
+  }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

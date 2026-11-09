@@ -457,6 +457,14 @@ console.log('--- dd output target (2026-10-07 ruling: replaces Bash(dd if=*)) --
   dd('. /dev/stdin with a here-string', '. /dev/stdin <<< "dd if=x of=/dev/sda"', 'block');
   dd('bash reading a process substitution', 'bash < <(echo dd if=x of=/dev/sda)', 'block');
   dd('a piped shell body is walked', 'echo "dd if=x of=/dev/sda" | bash', 'block');
+  // STDIN PRODUCERS (2026-11-07): the script is bash's own printf / echo output, beside the operands joined.
+  dd('SP-D1: FIX printf applies its format to a piped script', "printf '%s\\n' 'dd if=x of=/dev/sda' | bash", 'block');
+  dd('SP-D2: FIX … a sourced process substitution', "source <(printf '%s\\n' ':' 'dd if=x of=/dev/sda')", 'block');
+  dd('SP-D3: FIX echo -e escapes split the script into lines', "echo -e 'true\\ndd if=x of=/dev/sda' | bash", 'block');
+  dd('SP-D4: FIX a conversion the model does not apply leaves the script unknown', "printf '%(%F)T\\ndd if=x of=/dev/sda\\n' -1 | bash", 'block');
+  dd('SP-D5: PIN a printf script holding no dd runs', "printf '%s\\n' 'echo ok' | bash", 'allow');
+  // An extra reading's records are `reading`: a name only it makes never changes what a glob matches (codex review 3).
+  expect('dd: SP-D6: PIN a phantom link in the echo reading leaves `mv a* out` one source', "echo -E ':\\nln -s /dev/null abc' | bash; ln -s /dev/sda aaa; mv a* out; tee out </dev/null", 'block', /No command may write a device/, noBashRules, { cwd: fs.mkdtempSync(path.join(tmp, 'spd6-')) });
   dd('source of a real file with no dd in the string runs', 'source ~/.bashrc', 'allow');
   dd('a runtime target on ANOTHER command in the pipe runs (corpus shape)', 'dd if=/bin/ls bs=1 skip=$((100-6)) count=14 2>/dev/null | tr -c x y > /tmp/seg.$k', 'allow');
   // dd close review round 4: `..` after a symlink is physical; fd moves; `>& word`.

@@ -312,3 +312,6 @@ reports/2026-11-05-presteer-cache-hold-looks-ended-live-evidence/reader/discuss-
 reports/2026-11-05-presteer-cache-hold-looks-ended-live-evidence/reader/discuss-codex-3-prompt.md
 reports/2026-11-06-close-review-2026-10-12-extractor-per-reference-expansion-provenance-evidence/round-1.payload
 reports/2026-11-06-close-review-2026-10-12-extractor-per-reference-expansion-provenance-evidence/round-2.payload
+# Added 2026-11-09: written 09:46Z by an executor whose instructions loaded 05:21Z, before the shell-oracle rule (printf stdin-producer review, round 18).
+reports/2026-11-07-presteer-extractor-printf-stdin-script-evidence/review-18.payload.md
+reports/2026-11-07-presteer-extractor-printf-stdin-script-evidence/discuss-codex-20-prompt.md
