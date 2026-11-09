@@ -337,6 +337,18 @@
       "file": "hooks/register.ts",
       "old": "else if (fx.kind === 'warm') await $.state.set(warmForkRef, fx.at === null ? null : { v: 1, at: fx.at, sessionId: await $.session.id() })",
       "new": ""
+    },
+    {
+      "name": "ended grace sleeps through a sampler gap",
+      "file": "hooks/liveness.ts",
+      "old": "w.endedAt = resumed ? s.at : (w.endedAt ?? s.at)",
+      "new": "w.endedAt ??= s.at"
+    },
+    {
+      "name": "a late sample counts as a stop",
+      "file": "hooks/liveness.ts",
+      "old": "s.at - w0.last.at > 2 * cfg.period",
+      "new": "s.at - w0.last.at >= 2 * cfg.period"
     }
   ]
 }
