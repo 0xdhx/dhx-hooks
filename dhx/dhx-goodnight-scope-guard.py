@@ -19,16 +19,26 @@ parent's) reads as no grant: a grant is never relayed to a subagent. The guard o
 ledger (DEC-2026-11-09-goodnight-answer-record-mechanics F2).
 
 OUTWARD (the prompt's decided set; each command the shared extractor dhx/lib/shell-commands.js
-`--scoped` finds, so `$( )`, `bash -c`, `eval` of literal text, loops and wrappers are read too):
+`--scoped` finds, so `$( )`, `bash -c`, `eval` of literal text, loops and wrappers are read too;
+the wrapper's word pre-filter reads a copy with backslashes and quotes removed, and any `$'…'`;
+a git subcommand that is not a builtin is expanded through `alias.<name>` and a gh one through gh's
+`aliases:`, and an alias that runs a shell command (`!…`) is refused):
   git push       every destination ref but `main` (pushing any repo's main is authorized by the
                  global rule, operator 2026-11-09); a deleted ref (`--delete`, `:ref`) is a target
                  too. `--dry-run` is not outward. No refspec / `HEAD` resolves to the current branch.
-  git branch -d/-D  a local branch, unless this session's transcript shows it creating that branch.
+                 A `main` with no explicit destination is held when push config could send it
+                 elsewhere: remote.<r>.push / mirror (repo, `-c`), GIT_CONFIG_* / GIT_DIR in the
+                 command's environment, or push.default other than simple/current on a bare push.
+  git branch -d/-D, -m/-M OLD, update-ref -d refs/heads/X  a local branch, unless this session made
+                 it (Created.branch: its reflog begins inside the naming call).
   gh pr|issue    create/comment/edit/merge/review/close/reopen/ready/delete/lock/unlock/transfer.
   gh api         a non-GET method (explicit, or implied by -f/-F/--field/--raw-field/--input); a
                  graphql mutation.
-  rm/rmdir/unlink  an existing path outside the session's worktree (the grant cwd's git toplevel)
-                 that this session's transcripts do not show it creating.
+  rm/rmdir/unlink  an existing path outside the session's worktree (the grant cwd's git toplevel;
+                 the root itself is not inside it) that this session did not make, judged where the
+                 kernel puts it (directory components resolved, symlinks then `..`; the last kept).
+                 A path supplied at run time — no operand (xargs), `{}` (find -exec), `~user`, a
+                 variable — is refused; a glob with no match is judged as the literal word.
 TARGETS. A command's target is matched against the free-text `targets` of each recorded item plus
 the `--target` events recorded for it: a branch, tag or endpoint as a whole token; a PR or issue
 number as `#N`, `pull/N`, `issues/N`, `PR N`, `issue N`; a created issue's repository as its
@@ -41,7 +51,9 @@ NOT JUDGED (recorded in the brief and dhx/goodnight/SKILL.md § Out of scope): a
 whose name is built at run time, deleters other than rm/rmdir/unlink (find -delete, git clean,
 git worktree remove, a script's own unlink), gh verbs outside pr/issue/api (release, workflow,
 repo, gist), an item's `limits`, a number shared by two repos, and a subagent's own outward
-commands (a grant is never relayed, so a subagent runs ungranted and this guard stays silent for it).
+commands (a grant is never relayed, so a subagent runs ungranted and this guard stays silent for it),
+and anything done inside a script or another program the command runs (curl, a helper, a `gh`
+extension): only the command line is read.
 "Created by this session" is read narrowly (class Created): only a creating command's own
 arguments count, never a path or branch it merely names, and a call whose result was an error —
 every call a hook refused included — vouches for nothing.
@@ -83,6 +95,18 @@ API_FIELD_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
 PUSH_VALUE_FLAGS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
 PUSH_ALL_FLAGS = {"--all", "--mirror", "--tags", "--branches"}
 GIT_VALUE_GLOBALS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
+# Git ignores an alias that shadows a builtin, so only other subcommands are looked up as aliases.
+GIT_BUILTINS = set("""add am annotate apply archive bisect blame branch bundle cat-file check-attr check-ignore
+check-ref-format checkout checkout-index cherry cherry-pick clean clone commit commit-graph commit-tree config
+count-objects describe diff diff-files diff-index diff-tree difftool fetch fetch-pack for-each-ref format-patch fsck
+gc grep hash-object help index-pack init log ls-files ls-remote ls-tree maintenance merge merge-base merge-file
+mktag mktree mv name-rev notes pack-objects pack-refs prune pull push range-diff read-tree rebase reflog remote repack
+replace reset restore rev-list rev-parse revert rm send-pack shortlog show show-branch show-ref sparse-checkout stash
+status submodule switch symbolic-ref tag update-index update-ref var verify-commit verify-pack verify-tag version
+whatchanged worktree write-tree""".split())
+GH_BUILTINS = set("""agent-task alias api attestation auth browse cache co codespace completion config copilot extension
+gist gpg-key help issue label org pr preview project release repo ruleset run search secret ssh-key status variable
+workflow""".split())
 SEP_CHARS = set(";&|()")
 VAR_RE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 ASSIGN_RE = re.compile(r"^(\w+)=(.*)$", re.S)
@@ -179,6 +203,91 @@ def expand(w, cwd):
     return os.path.normpath(w)
 
 
+def raw_abs(w, cwd):
+    """`expand` without normalising: the kernel resolves `..` AFTER following symlinks, so a
+    lexical normpath of `link/../x` can name a different place than a deletion reaches."""
+    if w == "~" or w.startswith("~/"):
+        w = HOME + w[1:]
+    elif w == "$HOME" or w.startswith("$HOME/"):
+        w = HOME + w[5:]
+    elif w.startswith("${HOME}"):
+        w = HOME + w[7:]
+    if not w.startswith("/"):
+        if cwd is None:
+            return None
+        w = os.path.join(cwd, w)
+    return w
+
+
+def effective(raw):
+    """Where a deletion of `raw` lands: every directory component resolved (symlinks, then `..`),
+    the last component kept as named, since rm removes a symlink itself and not its target — unless
+    the path ends in `/` or is `.`/`..`, which resolve too."""
+    base = os.path.basename(raw)
+    if raw.endswith("/") or base in (".", "..", ""):
+        return os.path.realpath(raw)
+    return os.path.join(os.path.realpath(os.path.dirname(raw)), base)
+
+
+def git_cfg(cwd, gopts, *args):
+    """Run `git config …` as the judged command's own git would see it: from its directory, with its
+    global options (-C, -c, --git-dir, …) in front."""
+    if cwd is None and not any(o == "-C" for o in gopts):
+        return None
+    try:
+        r = subprocess.run(["git"] + (["-C", cwd] if cwd else []) + list(gopts) + ["config"] + list(args),
+                           capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def push_remap(cwd, gopts, gunknown, raw, bare):
+    """Why a push spelled as `main` (no explicit destination) may not land on `main`, or None. Git maps
+    a refspec with no destination through remote.<name>.push, a remote with mirror set pushes every
+    ref, and a push with no refspec follows push.default; config can come from the command's own -c,
+    from GIT_CONFIG_* / GIT_DIR in its environment, or from the repository."""
+    if gunknown:
+        return "a git option of this push is filled in at run time"
+    if re.search(r"\bGIT_CONFIG_(?:COUNT|PARAMETERS|GLOBAL|SYSTEM|NOSYSTEM)\b|\bGIT_CONFIG=|\bGIT_DIR=", raw):
+        return "the command sets git configuration or the repository through its environment"
+    got = git_cfg(cwd, gopts, "--get-regexp", r"^remote\..*\.(push|mirror)$")
+    if got is None:
+        return "the repository is named at run time, so its push configuration cannot be read"
+    if got:
+        return "push mapping or mirroring is configured (%s)" % got.splitlines()[0][:80]
+    if bare:
+        pd = (git_cfg(cwd, gopts, "push.default") or "simple").lower()
+        if pd not in ("simple", "current"):
+            return "push.default is %s" % pd
+    return None
+
+
+def gh_aliases():
+    """gh's own aliases (`aliases:` in its config.yml), as {name: expansion}."""
+    base = os.environ.get("GH_CONFIG_DIR") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "gh")
+    out, inside = {}, False
+    try:
+        lines = open(os.path.join(base, "config.yml"), encoding="utf-8").read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        if re.match(r"^aliases:\s*$", line):
+            inside = True
+            continue
+        if inside:
+            if line and not line[0].isspace():
+                break
+            m = re.match(r"^\s+([^:#\s][^:]*):\s*(.*)$", line)
+            if m:
+                v = m.group(2).strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                    v = v[1:-1]
+                out[m.group(1).strip()] = v
+    return out
+
+
 def slug_of(d):
     url = git_out(d, "remote", "get-url", "origin") if d else None
     m = re.search(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/?$", url or "")
@@ -247,7 +356,8 @@ class Created:
     inside the naming call's own window."""
 
     def __init__(self, transcript, current_id):
-        self.cands, self.branches = {}, set()   # path -> [(start, end)] windows of the calls naming it
+        self.cands, self.bcands = {}, {}   # path / branch name -> [(start, end)] windows of the calls naming it
+        self.branches = set()              # branch names gathered for the call being read
         self.paths = set()                       # names gathered for the call being read
         calls, errored, mk_out, ended = {}, set(), {}, {}
         files = [transcript] + glob.glob(transcript[:-len(".jsonl")] + "/subagents/*.jsonl")
@@ -288,13 +398,15 @@ class Created:
             t1 = ended.get(cid)
             if cid in errored or t0 is None or t1 is None:
                 continue  # failed, refused, unfinished, or untimed: it vouches for nothing
-            self.paths = set()
+            self.paths, self.branches = set(), set()
             if kind == "write":
                 self.paths.add(os.path.normpath(val))
             else:
                 self._read_command(val, cwd if isinstance(cwd, str) else None, mk_out.get(cid, ""))
             for q in self.paths:
                 self.cands.setdefault(q, []).append((t0, t1 + 1.0))
+            for n in self.branches:
+                self.bcands.setdefault(n, []).append((t0, t1 + 1.0))
         self._born = {}
 
     def _read_command(self, cmd, cwd, output):
@@ -379,7 +491,7 @@ class Created:
                     return rest[k + 1]
             return None
         if sub_ == "checkout":
-            b = after(("-b", "-B"))
+            b = after(("-b", "-B", "--orphan"))
             if b:
                 self.branches.add(b)
         elif sub_ == "switch":
@@ -393,7 +505,7 @@ class Created:
                 if len(names) >= 2:
                     self.branches.add(names[1])
             elif names and all(o in ("-f", "--force", "-t", "--track", "--no-track", "-q", "--quiet")
-                               for o in opts):
+                               or o.startswith("--track=") for o in opts):
                 self.branches.add(names[0])
         elif sub_ == "worktree" and rest[:1] == ["add"]:
             b = after(("-b", "-B"))
@@ -448,7 +560,8 @@ class Created:
         return self._born[t]
 
     def path(self, p):
-        for t, windows in self.cands.items():
+        for t0_, windows in self.cands.items():
+            t = effective(t0_)
             if not (p == t or p.startswith(t.rstrip("/") + "/")) or t in SHARED_ROOTS \
                     or os.path.exists(os.path.join(t, ".git")):
                 continue
@@ -457,8 +570,23 @@ class Created:
                 return True
         return False
 
-    def branch(self, name):
-        return name in self.branches
+    def branch(self, name, gdir):
+        """A branch counts as made by this session only if a successful call named it as a creating
+        command's NAME argument and the branch's reflog in `gdir` begins with a `branch: Created`
+        entry inside that call's window — a reset of an existing branch (`-B`, `-C`, `-f`) or a
+        creation that failed behind `|| true` leaves no such entry. No reflog, no evidence."""
+        windows = self.bcands.get(name)
+        if not windows or gdir is None:
+            return False
+        log = git_out(gdir, "reflog", "show", "--date=unix", "--format=%gd\t%gs", "refs/heads/" + name)
+        if not log:
+            return False
+        oldest = log.splitlines()[-1]
+        m = re.search(r"@\{(\d+)\}\t(.*)$", oldest)
+        if not m or not m.group(2).startswith("branch: Created"):
+            return False
+        born = int(m.group(1))
+        return any(int(t0) <= born <= t1 for t0, t1 in windows)
 
 
 # ---------------------------------------------------------------- matching a target against the record
@@ -497,7 +625,7 @@ class Finding:
 
 # ---------------------------------------------------------------- the judges
 
-def judge_push(args, gdir, unknown_at, step):
+def judge_push(args, gdir, unknown_at, step, gopts=(), gunknown=False, raw="", cwd=None):
     if any(a in ("-n", "--dry-run") for a in args):
         return []
     pos, delete, i = [], False, 0
@@ -515,7 +643,7 @@ def judge_push(args, gdir, unknown_at, step):
                 return [Finding(step, unknown="a destination word is filled in at run time")]
             pos.append(a)
         i += 1
-    specs = pos[1:]
+    specs, bare = pos[1:], not pos[1:]
     if not specs:
         if delete:
             return []
@@ -523,7 +651,7 @@ def judge_push(args, gdir, unknown_at, step):
     out = []
     for s in specs:
         s = s.lstrip("+")
-        removing = delete
+        removing, explicit = delete, ":" in s
         if delete:
             dst = s
         elif ":" in s:
@@ -543,23 +671,56 @@ def judge_push(args, gdir, unknown_at, step):
         elif dst.startswith("refs/tags/"):
             dst = dst[len("refs/tags/"):]
         if dst == "main" and not removing:
+            why = None if explicit else push_remap(cwd, gopts, gunknown, raw, bare)
+            if why:
+                out.append(Finding(step, unknown="a push spelled as main may land elsewhere: %s" % why))
             continue  # pushing any repo's main: authorized by the global rule, never held
         out.append(Finding(step, "ref", dst, ("delete remote ref %s" if removing else "ref %s") % dst))
     return out
 
 
-def judge_branch_delete(args, created, unknown_at, step):
-    if not any(a in ("-d", "-D", "--delete") or (re.fullmatch(r"-[A-Za-z]*[dD][A-Za-z]*", a) and not a.startswith("--"))
-               for a in args):
+def judge_branch_delete(args, created, gdir, unknown_at, step):
+    """`git branch -d/-D NAME…` deletes NAME; `git branch -m/-M OLD NEW` (or `-m NEW`, the current
+    branch) takes OLD's name away. Either is judged as removing that local branch."""
+    short = lambda a, ch: a.startswith("-") and not a.startswith("--") and ch in a[1:]
+    deleting = any(a == "--delete" or short(a, "d") or short(a, "D") for a in args)
+    renaming = not deleting and any(a == "--move" or short(a, "m") or short(a, "M") for a in args)
+    names = [(i, a) for i, a in enumerate(args) if not a.startswith("-")]
+    if deleting:
+        targets = names
+    elif renaming:
+        if len(names) >= 2:
+            targets = names[:1]
+        else:
+            cur = git_out(gdir, "symbolic-ref", "--short", "-q", "HEAD") if gdir else None
+            if not cur:
+                return [Finding(step, unknown="the branch being renamed is the current one, which the guard cannot read")]
+            targets = [(-1, cur)]
+    else:
+        return []
+    out = []
+    for i, a in targets:
+        if i >= 0 and unknown_at(i):
+            out.append(Finding(step, unknown="a branch name is filled in at run time"))
+        elif not created.branch(a, gdir):
+            out.append(Finding(step, "ref", a, "local branch %s (no record of this session creating it)" % a))
+    return out
+
+
+def judge_update_ref(args, created, gdir, unknown_at, step):
+    """`git update-ref -d refs/heads/NAME` deletes local branch NAME."""
+    if "-d" not in args:
         return []
     out = []
     for i, a in enumerate(args):
         if a.startswith("-"):
             continue
         if unknown_at(i):
-            out.append(Finding(step, unknown="a branch name is filled in at run time"))
-        elif not created.branch(a):
-            out.append(Finding(step, "ref", a, "local branch %s (no creation of it in this session's transcript)" % a))
+            return [Finding(step, unknown="the ref is filled in at run time")]
+        if a.startswith("refs/heads/") and not created.branch(a[len("refs/heads/"):], gdir):
+            n = a[len("refs/heads/"):]
+            out.append(Finding(step, "ref", n, "local branch %s (no record of this session creating it)" % n))
+        break  # the first operand is the ref; a second is its old value
     return out
 
 
@@ -616,7 +777,7 @@ def judge_gh_item(sub, args, raw, cwd, unknown_at, step):
 
 
 def judge_gh_api(args, raw, cwd, unknown_at, step):
-    method, fields, endpoint, i = None, [], None, 0
+    method, fields, endpoint, i, field_unknown, has_input = None, [], None, 0, False, False
     while i < len(args):
         a = args[i]
         if a in API_VALUE_FLAGS:
@@ -625,6 +786,8 @@ def judge_gh_api(args, raw, cwd, unknown_at, step):
                 method = v
             if a in API_FIELD_FLAGS:
                 fields.append(v)
+                field_unknown = field_unknown or unknown_at(i + 1)
+                has_input = has_input or a == "--input"
             i += 2
             continue
         if a.startswith("--method="):
@@ -633,6 +796,8 @@ def judge_gh_api(args, raw, cwd, unknown_at, step):
             method = a[2:]
         elif re.match(r"--(?:field|raw-field|input)=", a):
             fields.append(a.split("=", 1)[1])
+            field_unknown = field_unknown or unknown_at(i)
+            has_input = has_input or a.startswith("--input=")
         elif not a.startswith("-") and endpoint is None:
             if unknown_at(i):
                 return [Finding(step, unknown="the endpoint is filled in at run time")]
@@ -642,7 +807,7 @@ def judge_gh_api(args, raw, cwd, unknown_at, step):
     endpoint = (endpoint or "").lstrip("/")
     if endpoint == "graphql":
         q = " ".join(f.split("=", 1)[1] for f in fields if f.startswith("query="))
-        if q.startswith("@") or re.search(r"(?i)\bmutation\b", q):
+        if has_input or field_unknown or q.startswith("@") or re.search(r"(?i)\bmutation\b", q):
             return [Finding(step, unknown="a graphql mutation names no target the guard can read")]
         return []
     if method == "GET":
@@ -660,13 +825,14 @@ def judge_gh_api(args, raw, cwd, unknown_at, step):
 
 
 def judge_delete(args, cwd, worktree, created, unknown_at, hints, step):
-    out, opts = [], True
+    out, opts, operands = [], True, 0
     for i, a in enumerate(args):
         if opts and a == "--":
             opts = False
             continue
         if opts and a.startswith("-") and a != "-":
             continue
+        operands += 1
         if unknown_at(i):
             h = hints.get(i + 1) or {}
             if h.get("mk") is not None or h.get("env") == "CLAUDE_JOB_DIR":
@@ -674,21 +840,28 @@ def judge_delete(args, cwd, worktree, created, unknown_at, hints, step):
                     continue  # a fresh mktemp dir, or this session's job dir
             out.append(Finding(step, unknown="the path %r is filled in at run time" % a))
             continue
-        p = expand(a, cwd)
-        if p is None:
+        if a == "{}":
+            out.append(Finding(step, unknown="the path is supplied at run time (find -exec)"))
+            continue
+        if a.startswith("~") and not (a == "~" or a.startswith("~/")):
+            out.append(Finding(step, unknown="%r is another user's home, resolved at run time" % a))
+            continue
+        r = raw_abs(a, cwd)
+        if r is None:
             out.append(Finding(step, unknown="relative path %r after a directory change the guard cannot follow" % a))
             continue
-        hits = glob.glob(p) if any(ch in p for ch in "*?[") else [p]
-        for q in hits:
-            q = os.path.normpath(q)
+        hits = (glob.glob(r) or [r]) if any(ch in r for ch in "*?[") else [r]  # no match: bash passes it literally
+        for h in hits:
+            q = effective(h)
             if not os.path.lexists(q):
                 continue  # nothing there to delete
-            if worktree and (q == worktree or q.startswith(worktree + "/") or
-                             os.path.realpath(q).startswith(worktree + "/")):
-                continue
+            if worktree and q.startswith(worktree + "/"):
+                continue  # inside the grant's worktree (the worktree root itself is not)
             if created.path(q):
                 continue
             out.append(Finding(step, "path", q, q))
+    if operands == 0:
+        out.append(Finding(step, unknown="no path in the command: it is supplied at run time (xargs, a pipe)"))
     return out
 
 
@@ -739,15 +912,48 @@ def judge(payload, inv, grant):
                     i += 2
                     continue
                 i += 1
+            gopts, gunknown = words[1:i], any(k in unknown for k in range(1, i))
             if i >= len(words):
                 continue
             sub, args, off = words[i], words[i + 1:], i + 1
             ua = lambda k, off=off, unknown=unknown: (k + off) in unknown
+            depth, alias_bad = 0, None
+            while sub not in GIT_BUILTINS and depth < 5:
+                if (i in unknown):
+                    alias_bad = "the git subcommand is filled in at run time"
+                    break
+                al = git_cfg(cwd, gopts, "--get", "alias." + sub)
+                if al is None:
+                    alias_bad = "git alias %r cannot be looked up (repository named at run time)" % sub
+                    break
+                if not al:
+                    break  # not an alias: an external git-<sub> program, not judged
+                if al.startswith("!"):
+                    alias_bad = "git alias %r runs a shell command" % sub
+                    break
+                try:
+                    aw = shlex.split(al)
+                except ValueError:
+                    alias_bad = "git alias %r cannot be read" % sub
+                    break
+                if not aw or aw[0].startswith("-"):
+                    alias_bad = "git alias %r sets options the guard does not follow" % sub
+                    break
+                n_extra = len(aw) - 1
+                sub, args = aw[0], aw[1:] + args
+                ua = lambda k, ua=ua, n_extra=n_extra: k >= n_extra and ua(k - n_extra)
+                depth += 1
+            if alias_bad:
+                findings.append(Finding(step, unknown=alias_bad))
+                continue
+            if sub == "update-ref":
+                created = created or Created(payload["transcript_path"], payload.get("tool_use_id"))
+                findings += judge_update_ref(args, created, gdir, ua, step)
             if sub == "push":
-                findings += judge_push(args, gdir, ua, step)
+                findings += judge_push(args, gdir, ua, step, gopts, gunknown, raw, cwd)
             elif sub == "branch":
                 created = created or Created(payload["transcript_path"], payload.get("tool_use_id"))
-                findings += judge_branch_delete(args, created, ua, step)
+                findings += judge_branch_delete(args, created, gdir, ua, step)
         elif head == "gh":
             i = 1
             while i < len(words) and words[i].startswith("-"):
@@ -756,6 +962,22 @@ def judge(payload, inv, grant):
                 continue
             sub, args, off = words[i], words[i + 1:], i + 1
             ua = lambda k, off=off, unknown=unknown: (k + off) in unknown
+            if sub not in GH_BUILTINS:
+                al = gh_aliases().get(sub)
+                if al is not None:
+                    if al.startswith("!"):
+                        findings.append(Finding(step, unknown="gh alias %r runs a shell command" % sub))
+                        continue
+                    try:
+                        aw = shlex.split(al)
+                    except ValueError:
+                        aw = []
+                    if not aw:
+                        findings.append(Finding(step, unknown="gh alias %r cannot be read" % sub))
+                        continue
+                    n_extra = len(aw) - 1
+                    sub, args = aw[0], aw[1:] + args
+                    ua = lambda k, ua=ua, n_extra=n_extra: k >= n_extra and ua(k - n_extra)
             if sub in ("pr", "issue"):
                 findings += judge_gh_item(sub, args, raw, cwd, ua, step)
             elif sub == "api":

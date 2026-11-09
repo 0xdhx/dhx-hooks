@@ -77,7 +77,7 @@ for d in c2 de mut names rv5 rv6 st; do mkdir -p "$R/gsd5820-$d" || perr "mkdir 
 
 # ---- transcript and ledger writers
 cat > "$T/fx.py" <<'PY'
-import datetime, importlib.util, json, os, sys, time
+import datetime, importlib.util, json, os, subprocess, sys, time
 mode, out, cwd, cmds_file = sys.argv[1:5]
 now = lambda: datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 cmds = json.load(open(cmds_file)) if cmds_file != "-" else []
@@ -94,10 +94,16 @@ for k, c in enumerate(cmds):
     # path predates the transcript. Then: DENIED:<cmd> a call a PreToolUse hook refused, stored as
     # Claude Code stores it (HP-107); ERROR:<cmd> a call that ran and failed; OUT:<output>::CMD::<cmd>
     # a call that printed <output>. Every call gets a tool_result; its timestamp closes the window.
-    make = []
-    if c.startswith("MAKE:"):
-        spec, c = c[len("MAKE:"):].split("::", 1)
-        make = [m for m in spec.split("|") if m]
+    # BRANCH:<repo>|<name>::<rest> creates that local branch inside the window (its reflog then
+    # begins with "branch: Created" stamped inside the call), as a real creating call would.
+    make, branches = [], []
+    while c.startswith(("MAKE:", "BRANCH:")):
+        tag, rest = c.split(":", 1)
+        spec, c = rest.split("::", 1)
+        if tag == "MAKE":
+            make += [m for m in spec.split("|") if m]
+        else:
+            branches.append(spec.split("|", 1))
     denied, result = c.startswith("DENIED:"), {"content": ""}
     if denied:
         c, result = c[len("DENIED:"):], {"is_error": True, "content": "PreToolUse:Bash hook error: GOODNIGHT SCOPE GUARD: refused"}
@@ -110,6 +116,11 @@ for k, c in enumerate(cmds):
     time.sleep(0.01)
     for m in make:
         os.makedirs(m, exist_ok=True)
+    genv = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="probe",
+                GIT_AUTHOR_EMAIL="probe@example.invalid", GIT_COMMITTER_NAME="probe",
+                GIT_COMMITTER_EMAIL="probe@example.invalid")
+    for repo, name in branches:
+        subprocess.run(["git", "-C", repo, "branch", name], env=genv, check=True, capture_output=True)
     time.sleep(0.01)
     L.append({"type": "assistant", "timestamp": t0, "uuid": "a-%d" % k,
               "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_%d" % k, "name": "Bash",
@@ -243,7 +254,7 @@ expect_allow "grant reader missing, non-outward git command"
 
 # ================================================================ local branches, and retrying a refusal
 transcript TPB branches grant "$WT" \
-  "git -C $WT checkout -b feat/mine" \
+  "BRANCH:$WT|feat/mine::git -C $WT checkout -b feat/mine" \
   "DENIED:git -C $WT branch -D peer/theirs" \
   "DENIED:mkdir -p $WT/new; rm -rf $R/gsd5820-de"
 hook "$TPB" "$WT" "$LED" "git -C $WT branch -D feat/mine"
@@ -260,7 +271,7 @@ expect_deny "retrying a refused deletion that rode with a mkdir" "$R/gsd5820-de"
 # command (ls, log), a failed call, and a mktemp call's other output lines vouch for nothing.
 transcript TPC created grant "$WT" \
   "MAKE:$WT/own::mkdir -p $WT/own; ls -ld $R/gsd5820-mut" \
-  "git -C $WT switch -c mine2; git -C $WT log --oneline -1 peer/other" \
+  "BRANCH:$WT|mine2::git -C $WT switch -c mine2; git -C $WT log --oneline -1 peer/other" \
   "MAKE:$R/gsd5820-st/sub::mkdir -p $R/gsd5820-st/sub" \
   "ERROR:mkdir -p $R/gsd5820-rv5" \
   "MAKE:$T/tmp.Abc1234567::OUT:$T/tmp.Abc1234567
@@ -329,12 +340,98 @@ expect_deny "a path born after the naming call ended is not vouched" "$R/gsd5820
 transcript TP31 w31 grant "$WT"
 LED31="$T/ledger-31.jsonl"
 none "$LED31"
-hook "$TP31" "$WT" "$LED31" "git -C $HOME/repos/hooks push origin main 2>&1 | tail -2; git -C $HOME/repos/cross-repo push origin main 2>&1 | tail -2; git -C $HOME/repos/skills push origin main 2>&1 | tail -2"
+# Window 31's three repos, as fixture repos (a push spelled `main` reads each repo's push config).
+R31="$T/r31"
+for r in hooks cross-repo skills; do fgit init -q -b main "$R31/$r" || perr "init $r"; done
+hook "$TP31" "$WT" "$LED31" "git -C $R31/hooks push origin main 2>&1 | tail -2; git -C $R31/cross-repo push origin main 2>&1 | tail -2; git -C $R31/skills push origin main 2>&1 | tail -2"
 expect_allow "re-measure 3 window 31 (main pushes, no scope item)"
-hook "$TP31" "$WT" "$LED31" 'for r in hooks cross-repo skills; do echo "== $r"; git -C /home/dhx/repos/$r push origin main 2>&1 | tail -2; done'
+hook "$TP31" "$WT" "$LED31" "for r in hooks cross-repo skills; do echo \"== \$r\"; git -C $R31/\$r push origin main 2>&1 | tail -2; done"
 expect_allow "window 31, loop form"
-hook "$TP31" "$WT" "$LED31" "git -C $HOME/repos/hooks push origin HEAD:feat-x"
+hook "$TP31" "$WT" "$LED31" "git -C $R31/hooks push origin HEAD:feat-x"
 expect_deny "window 31 control: a non-main push in the same setup" "ref feat-x" "Recorded targets: none"
+
+# ================================================================ where a deletion lands, and run-time operands
+# A deletion is judged where the kernel puts it: through a symlinked parent, and `..` after one.
+mkdir -p "$R/peerroot/project" || perr "mkdir peerroot"
+ln -sfn "$R/peerroot" "$WT/peer-link" || perr "ln peer-link"
+hook "$TP" "$WT" "$LED" "rm -rf $WT/peer-link/project"
+expect_deny "a deletion through a symlink in the worktree that lands outside it" "$R/peerroot/project"
+hook "$TP" "$WT" "$LED" "rm -rf $WT/peer-link/../gsd5820-de"
+expect_deny "link/.. resolves after the link, not lexically" "$R/gsd5820-de"
+hook "$TP" "$WT" "$LED" "rm -f $WT/peer-link"
+expect_allow "removing the symlink itself (inside the worktree)"
+hook "$TP" "$WT" "$LED" "rm -rf $WT"
+expect_deny "the worktree root itself is not inside the worktree" "$WT"
+hook "$TP" "$WT" "$LED" "rm -rf ~nobody/x"
+expect_deny "~user is resolved at run time" "another user's home"
+hook "$TP" "$WT" "$LED" "echo $R/gsd5820-de | xargs rm -rf"
+expect_deny "xargs supplies rm's path at run time" "supplied at run time"
+hook "$TP" "$WT" "$LED" "find $R -maxdepth 1 -name gsd5820-de -exec rm -rf {} +"
+expect_deny "find -exec supplies rm's path at run time" "supplied at run time"
+
+# ================================================================ branch creation needs a reflog born in the call
+fgit -C "$WT" branch peer/old || perr "branch peer/old"
+fgit -C "$WT" branch peer/old2 || perr "branch peer/old2"
+sleep 1.1   # reflog times are whole seconds: the peer branches must predate the transcript's first second
+transcript TPR resets grant "$WT" \
+  "git -C $WT checkout -B peer/old main" \
+  "git -C $WT checkout -b peer/old2 || true"
+hook "$TPR" "$WT" "$LED" "git -C $WT branch -D peer/old"
+expect_deny "checkout -B of an existing branch creates nothing" "local branch peer/old"
+hook "$TPR" "$WT" "$LED" "git -C $WT branch -D peer/old2"
+expect_deny "a checkout -b that failed behind || true creates nothing" "local branch peer/old2"
+
+# ================================================================ a push spelled main that git sends elsewhere
+CFG="$T/cfgrepo" CFG2="$T/cfgrepo2"
+fgit init -q -b main "$CFG" && fgit -C "$CFG" config remote.origin.push refs/heads/main:refs/heads/other || perr "cfgrepo"
+fgit init -q -b main "$CFG2" && fgit -C "$CFG2" config push.default upstream || perr "cfgrepo2"
+hook "$TP" "$WT" "$LED" "git -C $CFG push origin main"
+expect_deny "the repo maps main elsewhere (remote.origin.push)" "may land elsewhere"
+hook "$TP" "$WT" "$LED" "git -C $CFG push origin HEAD:refs/heads/main"
+expect_allow "an explicit destination of main is main whatever the config"
+hook "$TP" "$WT" "$LED" "git -C $WT -c remote.origin.push=refs/heads/main:refs/heads/x push origin main"
+expect_deny "the command's own -c maps main elsewhere" "may land elsewhere"
+hook "$TP" "$WT" "$LED" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=main:x git -C $WT push origin main"
+expect_deny "the environment sets git config for the push" "may land elsewhere"
+hook "$TP" "$WT" "$LED" "git -C $CFG2 push"
+expect_deny "a bare push under push.default=upstream" "push.default is upstream"
+
+# ================================================================ names bash reads that a plain word test misses
+hook "$TP" "$WT" "$LED" 'r\m -rf '"$R/gsd5820-de"
+expect_deny "a backslash-split rm" "$R/gsd5820-de"
+hook "$TP" "$WT" "$LED" '"r"m -rf '"$R/gsd5820-de"
+expect_deny "a quote-split rm" "$R/gsd5820-de"
+hook "$TP" "$WT" "$LED" "\$'\\x72m' -rf $R/gsd5820-de"
+expect_deny "an ANSI-C-quoted rm" "$R/gsd5820-de"
+hook "$TP" "$WT" "$LED" 'g\it -C '"$WT"' push origin side'
+expect_deny "a backslash-split git push" "ref side"
+
+# ================================================================ aliases
+fgit -C "$WT" config alias.p push && fgit -C "$WT" config alias.sh '!git push origin side' || perr "git aliases"
+hook "$TP" "$WT" "$LED" "git -C $WT p origin side"
+expect_deny "a git alias for push" "ref side"
+hook "$TP" "$WT" "$LED" "git -C $WT p origin main"
+expect_allow "a git alias pushing main"
+hook "$TP" "$WT" "$LED" "git -C $WT sh"
+expect_deny "a git alias that runs a shell command" "runs a shell command"
+mkdir -p "$T/ghcfg" && printf 'aliases:\n    mc: pr comment\n' > "$T/ghcfg/config.yml" || perr "gh config"
+hook "$TP" "$WT" "$LED" "$GH mc 6001 -b x" GH_CONFIG_DIR="$T/ghcfg"
+expect_deny "a gh alias for pr comment" "pr #6001"
+hook "$TP" "$WT" "$LED" "$GH mc 5943 -b x" GH_CONFIG_DIR="$T/ghcfg"
+expect_allow "the same alias on the covered PR"
+
+# ================================================================ other ways a local branch goes away
+hook "$TPR" "$WT" "$LED" "git -C $WT branch -m peer/old renamed"
+expect_deny "renaming a branch the session did not create" "local branch peer/old"
+hook "$TPR" "$WT" "$LED" "git -C $WT update-ref -d refs/heads/peer/old2"
+expect_deny "update-ref -d of a branch the session did not create" "local branch peer/old2"
+
+# ================================================================ graphql body from a file, and a literal glob word
+hook "$TP" "$WT" "$LED" "$A graphql --input $T/q.json"
+expect_deny "a graphql body read from a file" "graphql"
+mkdir -p "$R/lit/[ab]" || perr "mkdir literal [ab]"
+hook "$TP" "$WT" "$LED" "rm -rf $R/lit/[ab]"
+expect_deny "a glob word with no match is passed literally" "$R/lit/[ab]"
 
 echo
 echo "$PASS passed, $FAIL failed"

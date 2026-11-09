@@ -25,7 +25,10 @@ AGENT="" TP="" CMD=""
     <<<"$INPUT" 2>/dev/null)
 [[ -n "$AGENT" || -z "$TP" || -z "$CMD" ]] && exit 0
 
-grep -Eq '(^|[^[:alnum:]_.-])(git|gh|rm|rmdir|unlink)([^[:alnum:]_.-]|$)' <<<"${CMD//$'\\\n'/}" || exit 0
+# The word test runs on a copy with backslashes and quotes removed (`r\m`, `"r"m` and `g\it` are rm and
+# git to bash); a `$'…'` word can spell any name, so its presence alone sends the command on.
+FLAT=${CMD//$'\\\n'/}; FLAT=${FLAT//\\/}; FLAT=${FLAT//\"/}; FLAT=${FLAT//\'/}
+[[ "$CMD" == *"\$'"* ]] || grep -Eq '(^|[^[:alnum:]_.-])(git|gh|rm|rmdir|unlink)([^[:alnum:]_.-]|$)' <<<"$FLAT" || exit 0
 [[ -f "$TP" ]] || exit 0
 grep -qF '<command-name>/dhx:goodnight</command-name>' "$TP" 2>/dev/null || exit 0
 
