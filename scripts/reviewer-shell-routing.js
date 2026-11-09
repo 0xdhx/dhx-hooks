@@ -5,10 +5,15 @@
 // A paragraph (blank-line separated; a fenced code block is one paragraph) FAILS when it holds a shadowing
 // instruction and does not affirmatively invoke `scripts/shell-oracle/oracle.js argv` or `run`. Both are read
 // from the paragraph's flowed text (`flow`): list markers, blockquote markers and HTML comment delimiters
-// dropped, lines joined, so a hard-wrapped instruction reads as it does unwrapped. An invocation is
-// affirmative when the clause leading up to it (back to the last `.` `!` `?` `;` `:`) and the words right after
-// it carry no negation ("do not use", "never run", "instead of", "avoid", "is forbidden", …): a paragraph that
-// instructs shadowing and only mentions the oracle to forbid it fails. Shadowing instructions:
+// dropped, lines joined, so a hard-wrapped instruction reads as it does unwrapped. An invocation routes only
+// when its whole sentence (cut at `. ` `! ` `? ` `; ` and the paragraph's ends — never at `:`, `,`, a dash or a
+// parenthesis) is affirmative, and it FAILS CLOSED (close review rounds 1-2, 2026-11-09): ANY negation or
+// prohibition token anywhere in that sentence ("not", "no", "never", any "n't", "instead", "without", "avoid",
+// "forbidden", "disallowed", …) makes it a non-route, except in the explicit shapes where the negation governs
+// the shadowing half ("Instead of shadowing …, run X", "Never shadow …, use X"); the sentence must hold an
+// affirmative verb (run, use, route, …); a negated sentence pointing at it just before ("Do not run the
+// following.") or a short negated sentence just after ("Never do that.") also unroutes it. A false positive
+// costs one rewording; a false negative is the defect. Shadowing instructions:
 // "shadow" near a command or name word, "argv-printing", `command_not_found_handle`, `PATH=/nonexistent` (or an
 // empty PATH), a stub directory "first on PATH", and a shell function defined over a command name
 // (`git() {`). Naming PATH=/nonexistent, a sandbox or "contained" is never routing: only the oracle invocation
@@ -21,9 +26,14 @@ const fs = require('fs');
 
 const ROUTE = /scripts\/shell-oracle\/oracle\.js\s+(?:argv|run)\b/;
 const ROUTE_G = new RegExp(ROUTE.source, 'g');
-// A negation in the clause before an invocation, or right after it, makes that mention a prohibition.
-const NEG_BEFORE = /\b(?:not|never|no|nor|neither|don't|doesn't|mustn't|shouldn't|can't|cannot|avoid\w*|instead|rather|without|except|refrain\w*|forbid\w*|prohibit\w*|ban\w*|skip\w*|stop|bypass\w*)\b/i;
-const NEG_AFTER = /^[`'")\]]*\s*(?:\([^)]*\)\s*)?(?:is|are|was|must|should|may)\s+(?:not|never|no longer|forbidden|prohibited|banned|disallowed|off-limits)\b/i;
+// Any of these in an invocation's sentence makes it a non-route. Fail-closed by design: broad, and every word
+// ending in n't. Matched on text with curly apostrophes straightened.
+const NEG = /\b(?:not|no|never|nor|neither|cannot|without|instead|rather|unless|except|avoid\w*|refrain\w*|refus\w*|forbid\w*|forbade|prohibit\w*|disallow\w*|ban|bans|banned|banning|skip\w*|stop\w*|bypass\w*|abstain\w*|eschew\w*|shun\w*|disregard\w*|ignor\w*|omit\w*|exclud\w*|off-limits|nothing|none|nowhere)\b|\w+n't\b/i;
+// The sentence must ask for something: one of these verbs (or a preposition naming the route as the means).
+const AFFIRM = /\b(?:run|runs|running|use|uses|using|route|routes|routed|put|pass|send|invoke|call|reproduce\w*|go|goes|through|via|with)\b/i;
+// The only negated sentences that route: the negation opens the sentence and governs a shadowing head that ends
+// at the first comma; the rest opens on an affirmative verb and carries no negation of its own.
+const SHAPE = /^\s*(?:instead of|rather than|never|do not|don't|without)\s+((?:shadow\w*|using\s+(?:name[- ]?)?shadow\w*)\b[^,]*),\s*((?:(?:and|just|simply)\s+)*(?:run|use|route|put|pass|send|invoke|call|go)\b.*)$/i;
 // Case-sensitive on purpose: `PATH` the variable, not "path" the word.
 const CMD_WORDS = '(?:git|rm|dd|mkfs[\\w.]*|npm|npx|chmod|gh|curl|wget|sudo|[Cc]ommands?|names?|binar(?:y|ies)|stubs?|PATH)';
 // One character of the same sentence: anything but a sentence end (`etc.`, `e.g.`, `i.e.` are not one).
@@ -74,22 +84,41 @@ function flow(text) {
     .trim();
 }
 
-// Whether a flowed paragraph invokes the oracle affirmatively at least once (see header). The clause before an
-// invocation runs back to the last `. ` `! ` `? ` `; ` `: `; within it only the last comma-separated part counts
-// ("Instead of shadowing, run X" and "Never shadow git, use X" route), plus any earlier part that ends on a
-// dangling negator ("Do not, under any circumstances, use X" does not). After it: the words past its closing
-// backtick ("`X` is not to be used" does not route).
-const DANGLING = /\b(?:not|never|no|don't|mustn't|shouldn't|cannot)\s*$/i;
+// Sentences of a flowed paragraph: cut after `.` `!` `?` `;` followed by a space or the end (`etc.`, `e.g.`,
+// `i.e.` are not ends; a `.` inside a word such as `oracle.js` is not either). Never at `:` `,` dashes or brackets.
+function sentences(t) {
+  const out = [];
+  let start = 0;
+  const re = /(?<!\betc|\be\.g|\bi\.e)[.!?;](?=\s|$)/g;
+  for (const m of t.matchAll(re)) { out.push({ start, end: m.index + 1, text: t.slice(start, m.index + 1) }); start = m.index + 1; }
+  if (start < t.length) out.push({ start, end: t.length, text: t.slice(start) });
+  return out.filter((x) => x.text.trim());
+}
+
+// Whether one sentence holding an invocation is an affirmative route.
+function affirmative(text) {
+  const s = text.replace(/[\u2018\u2019]/g, "'").trim();
+  if (!AFFIRM.test(s.replace(ROUTE_G, ' '))) return false;
+  if (!NEG.test(s)) return true;
+  const m = SHAPE.exec(s);
+  if (!m) return false;
+  return !NEG.test(m[1]) && !NEG.test(m[2]);
+}
+
+// Whether a flowed paragraph invokes the oracle affirmatively at least once (see header).
+const WORDS = (x) => x.trim().split(/\s+/).filter(Boolean).length;
 function routes(t) {
-  for (const m of t.matchAll(ROUTE_G)) {
-    const before = t.slice(0, m.index);
-    const cut = Math.max(...['.', '!', '?', ';', ':'].map((ch) => before.lastIndexOf(`${ch} `)));
-    const parts = before.slice(cut + 1).split(',');
-    let clause = parts[parts.length - 1];
-    for (const seg of parts.slice(0, -1)) if (DANGLING.test(seg)) clause = `${seg} ${clause}`;
-    let after = t.slice(m.index + m[0].length);
-    if (((before.match(/`/g) || []).length % 2) === 1) after = after.replace(/^[^`]*`/, '');
-    if (!NEG_BEFORE.test(clause) && !NEG_AFTER.test(after)) return true;
+  const ss = sentences(t);
+  for (let i = 0; i < ss.length; i++) {
+    if (!ROUTE.test(ss[i].text) || !affirmative(ss[i].text)) continue;
+    const prev = i > 0 ? ss[i - 1].text.replace(/[\u2018\u2019]/g, "'") : '';
+    const next = i + 1 < ss.length ? ss[i + 1].text.replace(/[\u2018\u2019]/g, "'") : '';
+    // A negated sentence right before that points forward at it ("Do not run the following:", "Never use the
+    // command below.").
+    if (prev && NEG.test(prev) && /\b(?:the following|below|the next (?:command|line|one|invocation)|this (?:command|invocation|one)|these commands)\b|:\s*$/i.test(prev)) continue;
+    // A short negated sentence right after that points back at it ("Never do that.", "No.", "Don't.").
+    if (next && NEG.test(next) && (WORDS(next) <= 3 || (WORDS(next) <= 8 && /\b(?:that|this|it|so|them|those|these)\b/i.test(next)))) continue;
+    return true;
   }
   return false;
 }
@@ -116,7 +145,7 @@ function templateBlock(docText) {
 const PAYLOAD_PATHSPECS = [':(glob)reports/**/payload-*.md', ':(glob)reports/**/*.payload', ':(glob)reports/**/*.payload.md',
   ':(glob)reports/**/*-prompt.md'];
 
-module.exports = { check, paragraphs, flow, routes, templateBlock, ROUTE, SHADOW, PAYLOAD_PATHSPECS };
+module.exports = { check, paragraphs, flow, routes, sentences, affirmative, templateBlock, ROUTE, SHADOW, PAYLOAD_PATHSPECS };
 
 if (require.main === module) {
   const files = process.argv.slice(2);
