@@ -102,9 +102,13 @@ git -C "$C" update-ref refs/heads/main "$BASE" || fail_setup "update-ref main"
 _url="$(git -C "$PRIMARY" config --get remote.origin.url 2>/dev/null)" \
   && git -C "$C" config remote.origin.url "$_url" \
   && git -C "$C" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
-# Sparse checkout: the four non-code folders stay in the index but not on disk.
+# Sparse checkout: the four non-code folders stay in the index but not on disk. JAIL_ABSENT is the ONE
+# source of that list: the validation worker parses this exact line (one array, one line) to decide that a
+# commit changing only these folders cannot change any probe's input and carries its base's verdict
+# (scripts/deploy-dhx-hooks.sh jail_absent; reports/2026-11-08-validation-carry-for-jail-absent-commits/).
+JAIL_ABSENT=(.planning reports docs/prompts docs/research)
 git -C "$C" config core.sparseCheckout true
-printf '%s\n' '/*' '!/.planning/' '!/reports/' '!/docs/prompts/' '!/docs/research/' > "$G/info/sparse-checkout"
+{ printf '%s\n' '/*'; printf '!/%s/\n' "${JAIL_ABSENT[@]}"; } > "$G/info/sparse-checkout"
 git -C "$C" read-tree -u --reset "$TREE" || fail_setup "read-tree $TREE"
 git -C "$C" diff --cached --name-only HEAD > "$W/staged.txt" || fail_setup "staged set"
 # Git hooks: the candidate's own, at the jail path (never reference-transaction: no deploy from a jail).

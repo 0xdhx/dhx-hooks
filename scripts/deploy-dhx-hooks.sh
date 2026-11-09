@@ -22,7 +22,8 @@
 #   deploy [<rev>]      operator verb: clear a rollback pin; a revision already validated green goes live
 #                       at once, anything else is queued for the worker. `deploy --auto` = record.
 #   nominate <rev>      validate this main revision before the newest one (an urgent fix behind a red).
-#   retry [<rev>]       another complete attempt for a blocked revision (default main).
+#   retry [<rev>]       another complete attempt for a blocked revision (default main); never carried.
+#                       --no-start: queue it without starting the worker (probes).
 #   check [--quiet]     validated vs recorded, verdict, worker progress, links, trigger, unit. Exit 0
 #                       healthy, 1 any fault. --quiet prints faults only.
 #   rollback <sha>      point current at a revision that has been live before (or validated) and PIN it;
@@ -462,6 +463,59 @@ wstate() {
 
 is_ancestor() { git -C "$REPO" merge-base --is-ancestor "$1" "$2" 2>/dev/null; }
 
+# --- carry (2026-11-08; reports/2026-11-08-validation-carry-for-jail-absent-commits/README.md) ----------
+# A commit that changes only folders the jail never checks out carries the verdict of its nearest tier-green
+# ancestor instead of running the tier. Fail-safe: anything unreadable means a full run.
+CARRY_DEPTH="${DHX_WORKER_CARRY_DEPTH:-200}"
+case "$CARRY_DEPTH" in ''|*[!0-9]*) CARRY_DEPTH=200 ;; esac
+
+# jail_absent — the folders scripts/sealed-run.sh leaves out of the jail, one per line, parsed from the
+# VALIDATED copy's own JAIL_ABSENT line (the single source). Prints nothing when that line is not found.
+jail_absent() {
+  local line
+  line=$(sed -n 's/^JAIL_ABSENT=(\(.*\))$/\1/p' "$SELF_ROOT/scripts/sealed-run.sh" 2>/dev/null | head -n1)
+  # Words only: a folder path of [A-Za-z0-9._/-] characters, no globs, no quotes.
+  [[ -n "$line" && "$line" =~ ^[A-Za-z0-9._/\ -]+$ ]] || return 0
+  printf '%s\n' $line
+}
+
+# env_fingerprint — what a tier verdict depends on outside the commit and changes between commits: the resolved
+# Claude Code binary (probes pin its wording; 2.1.318 and 2.1.319 each turned a docs commit red) and the resolved
+# node. Seam: DHX_WORKER_ENV_FP.
+env_fingerprint() {
+  if [[ -n "${DHX_WORKER_ENV_FP:-}" ]]; then printf '%s\n' "$DHX_WORKER_ENV_FP"; return 0; fi
+  printf 'cc=%s\nnode=%s\n' "$(readlink -f "$HOME/.local/bin/claude" 2>/dev/null)" \
+    "$(readlink -f "$(command -v node 2>/dev/null)" 2>/dev/null)" | sha1sum | cut -c1-16
+}
+
+# try_carry <sha> — 0 and a green verdict (via=carried) when the carry rule holds; 1 (nothing written) otherwise.
+try_carry() {
+  local sha="$1" base="" a fp p n=0 absent=() d ok
+  [[ "$(verdict_get "$sha" retry)" == 1 ]] && return 1
+  mapfile -t absent < <(jail_absent)
+  (( ${#absent[@]} )) || return 1
+  fp=$(env_fingerprint)
+  [[ -n "$fp" ]] || return 1
+  for a in $(git -C "$REPO" rev-list --first-parent -n "$CARRY_DEPTH" "$sha^" 2>/dev/null); do
+    [[ "$(verdict_get "$a" status)" == green && "$(verdict_get "$a" via)" == tier ]] && { base=$a; break; }
+  done
+  [[ -n "$base" ]] || return 1
+  [[ "$(verdict_get "$base" env)" == "$fp" ]] || { log "carry refused sha=$sha base=$base: environment changed"; return 1; }
+  local paths
+  paths=$(git -C "$REPO" diff --no-renames --name-only "$base" "$sha" 2>/dev/null) || return 1
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    ok=0; for d in "${absent[@]}"; do [[ "$p" == "$d"/* ]] && { ok=1; break; }; done
+    (( ok )) || return 1
+    n=$((n + 1))
+  done <<< "$paths"
+  kv_write "$DD_HOME/verdicts/$sha" "status=green" "attempts=0" "last_attempt=" "at=$(now)" "result=green" \
+    "kinds=none" "reds=" "next_try_at=" "via=carried" "base=$base" "env=$fp"
+  printf '%s\t%s\t%s\t%s\t%s\n' "carried-$(date -u +%Y%m%dT%H%M%SZ)-${sha:0:12}" "$sha" green none "" >> "$WSTATE/history.tsv"
+  log "carry sha=$sha base=$base paths=$n"
+  return 0
+}
+
 start_worker() {  # start the service without waiting; a missing unit is logged, never fatal
   # Test seam: DHX_WORKER_NO_SYSTEMD=1 starts the worker detached itself, as the service would.
   if [[ "${DHX_WORKER_NO_SYSTEMD:-0}" == 1 ]]; then
@@ -515,7 +569,10 @@ pick_candidate() {
 
 # attempt <sha> — one complete tier run; writes the verdict. Never activates.
 attempt() {
-  local sha="$1" id dir prog n rc v kinds reds attempts=0 st next=""
+  local sha="$1" id dir prog n rc v kinds reds attempts=0 st next="" fp
+  # A commit the jail cannot see carries its tier-green base's verdict (2026-11-08); else a full run.
+  try_carry "$sha" && return 0
+  fp=$(env_fingerprint)
   id="$(date -u +%Y%m%dT%H%M%SZ)-${sha:0:12}"
   dir="$WSTATE/attempts/$id"; prog="$dir/progress"
   mkdir -p "$dir" || { log "attempt: cannot create $dir"; return 1; }
@@ -556,7 +613,7 @@ attempt() {
     else next=$(( $(epoch) + WORKER_BACKOFF_S )); fi
   fi
   kv_write "$DD_HOME/verdicts/$sha" "status=$st" "attempts=$attempts" "last_attempt=$id" "at=$(now)" \
-    "result=$v" "kinds=${kinds:-none}" "reds=${reds:-}" "next_try_at=$next"
+    "result=$v" "kinds=${kinds:-none}" "reds=${reds:-}" "next_try_at=$next" "via=tier" "env=$fp"
   printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$sha" "$v" "${kinds:-none}" "${reds:-}" >> "$WSTATE/history.tsv"
   log "attempt done sha=$sha id=$id result=$v status=$st kinds=${kinds:-none}"
   return 0
@@ -741,7 +798,7 @@ cmd_nominate() {
 cmd_retry() {
   local want="" sha
   while (( $# )); do
-    case "$1" in --repo) REPO_OPT="${2:?}"; shift ;; -*) die "retry: unknown option $1" ;; *) want="$1" ;; esac
+    case "$1" in --repo) REPO_OPT="${2:?}"; shift ;; --no-start) NO_START=1 ;; -*) die "retry: unknown option $1" ;; *) want="$1" ;; esac
     shift
   done
   [[ -n "$want" ]] || want=refs/heads/main
@@ -752,7 +809,7 @@ cmd_retry() {
     "kinds=$(verdict_get "$sha" kinds)" "reds=$(verdict_get "$sha" reds)"
   log "retry sha=$sha (operator)"
   echo "$TAG: ${sha:0:12} queued for another complete attempt"
-  start_worker || true
+  [[ -n "$NO_START" ]] || start_worker || true
 }
 
 # install-worker / uninstall-worker — the systemd --user units (no root). The service runs the
@@ -930,7 +987,7 @@ cmd_check() {
     fault "current   missing ($cur) — nothing deployed; run: bash $SELF deploy"
   else
     cur_sha=$(readlink "$cur")
-    say "validated ${cur_sha:0:12}  live since $(dd_stamp "$cur" deployed_at)  (verdict: $(verdict_get "$cur_sha" status | sed 's/^$/none — activated before validated activation/'))"
+    say "validated ${cur_sha:0:12}  live since $(dd_stamp "$cur" deployed_at)  (verdict: $(verdict_get "$cur_sha" status | sed 's/^$/none — activated before validated activation/')$( [[ "$(verdict_get "$cur_sha" via)" == carried ]] && echo ", carried from tier run of $(verdict_get "$cur_sha" base | cut -c1-12): only jail-absent paths changed"))"
     tree_ok "$cur" && say "tree      intact ($(wc -l < "$cur/.dhx-deploy.sha256") files)" \
                    || fault "tree      $cur fails its checksums (edited in place?) — rollback to it re-extracts: bash $SELF rollback $cur_sha"
   fi

@@ -37,7 +37,9 @@
 #   records.log            <epoch>\t<sha>, one line per record (trimmed)
 #   nominated              an operator's priority request (sha= at=), validated ahead of `desired` (ruling F3)
 #   verdicts/<sha>         the worker's verdict for one commit: status=green|blocked|env|running, attempts=,
-#                          kinds=, reds=, at=, next_try_at= (env backoff), retry=1 (operator asked again)
+#                          kinds=, reds=, at=, next_try_at= (env backoff), retry=1 (operator asked again),
+#                          via=tier|carried, env= (environment fingerprint), base= (a carried verdict's tier-green
+#                          ancestor; 2026-11-08, only jail-absent paths changed since it)
 #   worker.state           candidate= attempt= phase= progress= updated_at= started_at=, written atomically by
 #                          every worker invocation (the status line's progress signal, ruling F7)
 #   generation             bumped by every swap; the worker re-checks it under the swap lock

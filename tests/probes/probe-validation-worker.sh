@@ -6,7 +6,7 @@
 #                      fixture over the FIXTURE's own path; never touches the live repo, ~/.claude or
 #                      ~/.local/share/dhx-guards)
 # LIVE_RUNTIME: no
-# HERMETIC_TIER: yes  (~6 sealed attempts over a 3-probe fixture, ~40 s idle)
+# HERMETIC_TIER: yes  (~10 sealed attempts over a 3-probe fixture, ~70 s idle)
 # SUITE_TIMEOUT: 240
 # CC-STDERR-EXEMPT: spawns no Claude Code child.
 #
@@ -28,6 +28,13 @@
 #       version is still judged red — the worker reads the commit, never the worktree;
 #   [F] AC-4 cell (1): a peer's red probe edit left UNCOMMITTED on disk does not touch an unrelated
 #       correct commit — it validates green and goes live.
+#   [G]-[M] the carry (2026-11-08; reports/2026-11-08-validation-carry-for-jail-absent-commits/): a commit
+#       changing only folders sealed-run.sh's JAIL_ABSENT leaves out of the jail carries the verdict of its
+#       nearest TIER-green first-parent ancestor (via=carried base=) with no tier run and activates through the
+#       smoke probe [G]; a carried verdict is never a base [H]; plain docs/ runs the tier [I]; an operator
+#       retry always runs the tier [K]; a changed environment fingerprint refuses the carry [J]; an
+#       unparseable JAIL_ABSENT line disables it [M]. [G0] pins the parsed list to the folders
+#       probe-sealed-run.sh (f) proves absent, so widening it is a deliberate two-file edit.
 #
 # Run: bash tests/probes/probe-validation-worker.sh
 set -uo pipefail
@@ -177,5 +184,55 @@ echo '{"k": 2}' > "$R/config/c.json"; g add config/c.json; g commit -q -m unrela
 D record --no-start >/dev/null 2>&1; D worker >"$T/f.out" 2>&1
 ck green "$(verdict "$F_SHA" status)" "[F2] the correct commit validates green despite the red on disk"
 ck "$F_SHA" "$(readlink "$S/current")" "[F3] and goes live"
+
+# ----- [G]-[M] carry: a commit the jail cannot see carries its tier-green base (2026-11-08) ---------
+echo "=== [G] a commit changing only jail-absent folders carries, no tier run ==="
+ck ".planning reports docs/prompts docs/research" \
+  "$(sed -n 's/^JAIL_ABSENT=(\(.*\))$/\1/p' "$REAL/scripts/sealed-run.sh")" \
+  "[G0] sealed-run.sh's JAIL_ABSENT line parses to the four folders probe-sealed-run.sh (f) proves absent"
+ck "tier" "$(verdict "$F_SHA" via)" "[G1] a tier run records via=tier"
+[[ -n "$(verdict "$F_SHA" env)" ]] && ok "[G2] and its environment fingerprint" || bad "[G2] env= recorded"
+mkdir -p "$R/reports" "$R/.planning" "$R/docs"
+echo r1 > "$R/reports/r.md"; echo p1 > "$R/.planning/p.md"
+g add reports/r.md .planning/p.md && g commit -q -m jail-absent-1; G_SHA=$(g rev-parse HEAD)
+n0=$(ls "$T/wstate/attempts" | wc -l)
+D record --no-start >/dev/null 2>&1; D worker >"$T/g.out" 2>&1
+ck "green carried $F_SHA" "$(verdict "$G_SHA" status) $(verdict "$G_SHA" via) $(verdict "$G_SHA" base)" "[G3] green, carried from the tier-green base"
+ck "$n0" "$(ls "$T/wstate/attempts" | wc -l)" "[G4] no tier attempt ran"
+ck "$G_SHA" "$(readlink "$S/current")" "[G5] and it activated (through the smoke probe)"
+grep -q "carry sha=$G_SHA base=$F_SHA paths=2" "$S/deploy.log" && ok "[G6] deploy.log records the carry and its path count" || bad "[G6] carry logged" "$(tail -3 "$S/deploy.log")"
+grep -q "^carried-.*	$G_SHA	green	" "$T/wstate/history.tsv" && ok "[G7] history.tsv names it carried" || bad "[G7] history line"
+
+echo "=== [H] a carried verdict is never a base ==="
+echo r2 > "$R/reports/r.md"; g add reports/r.md && g commit -q -m jail-absent-2; H_SHA=$(g rev-parse HEAD)
+D record --no-start >/dev/null 2>&1; D worker >"$T/h.out" 2>&1
+ck "carried $F_SHA" "$(verdict "$H_SHA" via) $(verdict "$H_SHA" base)" "[H1] it carries from the TIER run ($F_SHA), not from the carried $G_SHA"
+
+echo "=== [I] plain docs/ is read by probes: a full run ==="
+echo d1 > "$R/docs/d.md"; g add docs/d.md && g commit -q -m plain-docs; I_SHA=$(g rev-parse HEAD)
+D record --no-start >/dev/null 2>&1; D worker >"$T/i.out" 2>&1
+ck "green tier" "$(verdict "$I_SHA" status) $(verdict "$I_SHA" via)" "[I1] a docs/ change outside the jail-absent folders runs the tier"
+ck "$I_SHA" "$(readlink "$S/current")" "[I2] and activates on its own green"
+
+echo "=== [K] an operator retry always runs the tier ==="
+echo r3 > "$R/reports/r.md"; g add reports/r.md && g commit -q -m jail-absent-3; K_SHA=$(g rev-parse HEAD)
+D record --no-start >/dev/null 2>&1; D worker >"$T/k1.out" 2>&1
+ck "carried $I_SHA" "$(verdict "$K_SHA" via) $(verdict "$K_SHA" base)" "[K1] carried first"
+D retry --no-start "$K_SHA" >/dev/null 2>&1; D worker >"$T/k2.out" 2>&1
+ck "green tier" "$(verdict "$K_SHA" status) $(verdict "$K_SHA" via)" "[K2] after retry it is judged by a tier run"
+
+echo "=== [J] a changed environment refuses the carry ==="
+echo r4 > "$R/reports/r.md"; g add reports/r.md && g commit -q -m jail-absent-4; J_SHA=$(g rev-parse HEAD)
+D record --no-start >/dev/null 2>&1; DHX_WORKER_ENV_FP=another-cc D worker >"$T/j.out" 2>&1
+ck "green tier another-cc" "$(verdict "$J_SHA" status) $(verdict "$J_SHA" via) $(verdict "$J_SHA" env)" "[J1] a new Claude Code / node fingerprint forces a tier run"
+grep -q "carry refused sha=$J_SHA base=$K_SHA: environment changed" "$S/deploy.log" && ok "[J2] the refusal is logged with its reason" || bad "[J2] refusal logged" "$(tail -3 "$S/deploy.log")"
+
+echo "=== [M] an unparseable JAIL_ABSENT line disables the carry ==="
+cp -p "$R/scripts/sealed-run.sh" "$T/sealed-run.keep"
+sed -i 's/^JAIL_ABSENT=(\(.*\))$/JAIL_ABSENT=(\1)  # unparseable on purpose/' "$R/scripts/sealed-run.sh"
+echo r5 > "$R/reports/r.md"; g add reports/r.md && g commit -q -m jail-absent-5; M_SHA=$(g rev-parse HEAD)
+D record --no-start >/dev/null 2>&1; DHX_WORKER_ENV_FP=another-cc D worker >"$T/m.out" 2>&1
+ck "green tier" "$(verdict "$M_SHA" status) $(verdict "$M_SHA" via)" "[M1] no parsed list → a tier run (fail-safe)"
+cp -p "$T/sealed-run.keep" "$R/scripts/sealed-run.sh"
 
 finish
