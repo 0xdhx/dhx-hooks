@@ -88,18 +88,29 @@ function writeFilter(dir) {
 // The bwrap argv for one sandbox. `binds`: extra read-only binds [src, dest] (the lib export of
 // an older revision lives outside the repo, but `/` is bound read-only already, so it is visible
 // at its own path — binds are only for a source that must appear at a different path).
-function bwrapArgs({ env = {}, chdir = '/tmp', tmpSize = 256 * 1024 * 1024, binds = [] } = {}) {
-  const a = ['--unshare-all', '--new-session', '--die-with-parent', '--clearenv',
-    '--ro-bind', '/', '/',
+// `root`: null binds the host's `/` read-only (the differential oracle). An object
+// { binds: [[src, dest]], symlinks: [[target, link]] } builds the root from those files alone and
+// remounts it read-only last (argv.js: bash and its loader and libraries, so no other program
+// image exists to execute). Every other layer — namespaces, tmpfs, /dev, /proc, seccomp — is the
+// same either way. `dirs`: directories made inside the tmpfs mounts before the command starts.
+function bwrapArgs({ env = {}, chdir = '/tmp', tmpSize = 256 * 1024 * 1024, binds = [], root = null, dirs = [] } = {}) {
+  const a = ['--unshare-all', '--new-session', '--die-with-parent', '--clearenv'];
+  if (root) {
+    for (const [src, dest] of root.binds) a.push('--ro-bind', src, dest);
+    for (const [target, link] of root.symlinks || []) a.push('--symlink', target, link);
+  } else a.push('--ro-bind', '/', '/');
+  a.push(
     '--dev', '/dev',
     '--dev-bind', SENTINEL_SRC, SENTINEL,
     '--proc', '/proc',
     '--size', String(tmpSize), '--tmpfs', '/tmp',
     '--size', String(16 * 1024 * 1024), '--tmpfs', '/run',
-    '--size', String(16 * 1024 * 1024), '--tmpfs', '/var/tmp'];
+    '--size', String(16 * 1024 * 1024), '--tmpfs', '/var/tmp');
   if (fs.existsSync('/mnt/wsl')) a.push('--size', String(1024 * 1024), '--tmpfs', '/mnt/wsl');
-  if (fs.existsSync('/init')) a.push('--ro-bind', '/dev/null', '/init');
+  if (!root && fs.existsSync('/init')) a.push('--ro-bind', '/dev/null', '/init');
+  for (const d of dirs) a.push('--dir', d);
   for (const [src, dest] of binds) a.push('--ro-bind', src, dest);
+  if (root) a.push('--remount-ro', '/');
   for (const [k, v] of Object.entries(env)) if (v !== undefined) a.push('--setenv', k, String(v));
   a.push('--seccomp', '3', '--chdir', chdir);
   return a;

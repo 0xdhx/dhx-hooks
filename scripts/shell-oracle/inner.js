@@ -1,5 +1,5 @@
 // inner.js — one case, run INSIDE the oracle sandbox (sandbox.js); never run it on the host.
-// stdin: { c, cwd?, home?, fixtures?, extglob?, lib, timeout, builtins }
+// stdin: { c, cwd?, home?, fixtures?, extglob?, lib, timeout, builtins, debug?, xtraceMax? }
 // stdout: one JSON object — the static half (extractor + evaluate verdict), the observed half
 // (what bash ran and wrote, from strace + xtrace) and the findings (analyze.js).
 //
@@ -103,5 +103,6 @@ if (verdict !== undefined) {
   out.opaque = (ex.opaque || []).length;
 }
 out.stderrTail = err.slice(-400);
-if (kase.debug) { out.xtraceRaw = read(XT).slice(0, 200000); out.straceRaw = read(ST).slice(0, 400000); }
+// xtraceMax: a caller comparing whole traces (the argv-only mode's agreement cells) lifts the cap.
+if (kase.debug) { out.xtraceRaw = read(XT).slice(0, kase.xtraceMax || 200000); out.straceRaw = read(ST).slice(0, 400000); }
 process.stdout.write(JSON.stringify(out));

@@ -22,7 +22,13 @@
 //   node scripts/shell-oracle/oracle.js run --corpus FILE.jsonl [--limit N] [--sample N]
 //        [--rev REV | --lib DIR] [--jobs N] [--timeout S] [--out DIR]
 //   node scripts/shell-oracle/oracle.js diff --base DIR --cand DIR
+//   node scripts/shell-oracle/oracle.js argv (--c STRING | --file F | --lines F) [--json]
+//   node scripts/shell-oracle/oracle.js argv selftest
 //
+// `argv` (argv.js) is the argv-only mode: the argv of every simple command bash runs for a string,
+// in the same sandbox built from bash alone, so no other program can execute. It is the route a
+// reviewer's shell reproduction takes (docs/reviewer-shell-reproduction.md), never a real shell
+// with a few names shadowed.
 // --corpus takes scripts/bash-call-corpus.py output; each call runs in its recorded cwd (the
 // real tree, read-only) with the real HOME, read-only. --rev exports dhx/lib at a git revision
 // (the positive control: a refutation must be found against the lib before its fix). `run`
@@ -356,7 +362,8 @@ async function main() {
     process.exit(r.fail ? 2 : 0);
   } else if (cmd === 'run') await run(a);
   else if (cmd === 'diff') diff(a);
-  else die('usage: oracle.js selftest | run (--seeds F | --corpus F) [--rev R | --lib D] | diff --base D --cand D (see header)');
+  else if (cmd === 'argv') await require('./argv.js').main(a);
+  else die('usage: oracle.js selftest | run (--seeds F | --corpus F) [--rev R | --lib D] | diff --base D --cand D | argv (--c S | --file F | --lines F) (see header)');
 }
 if (require.main === module) main().catch((e) => die(e && e.stack || String(e)));
 

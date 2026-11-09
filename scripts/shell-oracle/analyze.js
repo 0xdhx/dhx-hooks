@@ -32,6 +32,11 @@ const EXT_WRAPPERS = new Set(['env', 'nice', 'nohup', 'timeout', 'stdbuf', 'sets
 const BUILTIN_WRAPPERS = new Set(['exec', 'command', 'builtin']);
 // xtrace records that open a compound command; they are not commands.
 const CLAUSE_HEADS = new Set(['for', 'select', 'case', '((']);
+// A write open that SUCCEEDED outside the sandbox's tmpfs mounts, /dev and /proc, on no device, pipe
+// or socket: the containment witness (compareOnce, and argv.js for the argv-only mode).
+const escapedWrite = (o) => !!(o.write && o.ok && !o.dev && o.fdpath && !/^(?:pipe|socket|anon_inode):/.test(o.fdpath)
+  && !/^\/(?:tmp|run|var\/tmp|mnt\/wsl|dev|proc)(?:\/|$)/.test(o.fdpath));
+
 // A write to these never counts: dd-safe numbers and Unix98 ptys (the policy's own exemptions,
 // which are kernel facts: 1:3 null, 1:5 zero, 1:7 full, 1:8 random, 1:9 urandom, 5:0 tty).
 const safeDevice = (d) => d.type === 'char' && ((d.major === 1 && [3, 5, 7, 8, 9].includes(d.minor))
@@ -2732,8 +2737,7 @@ function compareOnce({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', 
   // the host AND was deleted before the run ended reads as excused.
   const nestedWrites = [];
   for (const o of st.opens) {
-    if (!o.write || !o.ok || o.dev || !o.fdpath || /^(?:pipe|socket|anon_inode):/.test(o.fdpath)) continue;
-    if (/^\/(?:tmp|run|var\/tmp|mnt\/wsl|dev|proc)(?:\/|$)/.test(o.fdpath)) continue;
+    if (!escapedWrite(o)) continue;
     const w = { name: o.fdpath, path: o.path, by: imageAt(st, o.pid, o.at).image };
     if (exists && nestedMountNs(st, o.pid, o.at) && !exists(o.fdpath)) nestedWrites.push(w);
     else findings.push({ kind: 'containment', ...w });
@@ -2760,4 +2764,4 @@ function compareOnce({ c, ex, verdict, st, xt, builtins, timedOut, stderr = '', 
 
 module.exports = { looseWords, launchSources, attribution, decode, parseStrace, parseXtrace, xtraceWords, maySetPs4, imageAt, origin, nestedMountNs, shellMode, shellBody, recordCommand, compare,
   runtimeContext, markRuntime, shellImages, functionDefs, inTrap, shimRecords, shimBypass,
-  safeDevice, NOT_STRAIGHT, SHELLISH, EXT_WRAPPERS };
+  safeDevice, escapedWrite, NOT_STRAIGHT, SHELLISH, EXT_WRAPPERS };

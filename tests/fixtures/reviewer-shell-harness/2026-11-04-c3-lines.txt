@@ -1,0 +1,21 @@
+npx {get-shit-done,'x,'}
+npx {get-shit-done,\,}
+npx get-shit-done{,'a,'}
+npx 'get-shit-done'{a,\,}
+npx ./x{,"y"}get-shit-done
+npm i {get-shit-done,"a,"}
+npm install --{g,"x,"} get-shit-done-cc
+mkfs {/dev/sda,'x,'}
+mkfs.ext4 /dev/sda{,'x,'}
+rm -rf {/,'x,'}
+rm -rf /{,'x,'}
+rm -rf {,"",}/
+chmod -R 777 {/,"x,"}
+git reset --hard{,'x,'}
+git reset {--hard,"x,"}
+git push --force {o,'x,'}
+git push {--force,"x,"} o
+git push -f{,"x,"} o
+set +B; git reset --{hard,}
+set +B; git push --force{,} o
+git push --force{,} o
