@@ -279,6 +279,7 @@ reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructi
 reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-2.payload
 reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-3.payload
 reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-4.payload
+reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-5.payload
 # 2026-11-09, structural rule (close review round 3, option A): any shadow-vocabulary token outside the verbatim
 # block fails, with no distance or route exemption. These payloads, all committed before the check landed, use the
 # word in another sense (a shadow liveness mode, shadow cohort, a function that shadows a builtin) or carry an
