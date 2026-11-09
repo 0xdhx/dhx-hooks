@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dhx-goodnight-scope-guard.py — analyzer behind dhx-goodnight-scope-guard.sh (PreToolUse:Bash).
-Patterns: HP-003, HP-061, HP-107
+Patterns: HP-003, HP-061, HP-107, HP-108
 
 While a /dhx:goodnight grant is live in the CALLING session, refuses an outward command that no
 recorded scope item targets, and tells the lane to park the step. Outside a live grant it does
@@ -50,6 +50,7 @@ Failure: a live grant the guard cannot read, or an extractor failure under one, 
 transcript already holds a grant line when this file runs: the wrapper checks). Exit 0 always; the
 decision rides `permissionDecision:"deny"` JSON (HP-061).
 """
+import datetime
 import glob
 import importlib.util
 import json
@@ -186,6 +187,16 @@ def slug_of(d):
 
 # ---------------------------------------------------------------- session evidence: what it created
 
+def epoch(ts):
+    """A transcript timestamp (ISO 8601, `Z`) as epoch seconds, or None."""
+    if not isinstance(ts, str):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def segments(cmd):
     """The simple commands of a Bash string as word lists, by a light lexer (shlex): split at newlines
     and at ; & | ( ). Only what the lexer reads as plain words counts; a line it cannot lex (an open
@@ -214,9 +225,8 @@ def segments(cmd):
 class Created:
     """What this session's own tool calls (main thread and its subagents) created, read as narrowly
     as the text allows, because everything vouched for here may be deleted without a scope item:
-      - a path that is an ARGUMENT of a creating command: `mkdir` (and, for `mkdir -p X/Y`, an
-        ancestor of it only when the same command removed that ancestor first, `rm -rf X; mkdir -p
-        X/Y`), the entries `cp -r|-a SRC… DEST` makes under DEST (DEST itself only with -T),
+      - a path that is an ARGUMENT of a creating command: `mkdir` (and, for `mkdir -p X/Y`, its
+        ancestors below a shared root), the entries `cp -r|-a SRC… DEST` makes under DEST (DEST itself only with -T),
         `git worktree add PATH`, `git clone URL [DIR]`; words are expanded from assignments made
         earlier in the same command and from `cd`; a word still holding `$`, a backtick or a glob
         vouches for nothing;
@@ -225,14 +235,21 @@ class Created:
         template (default `tmp.XXXXXXXXXX`);
       - a branch that is the NAME argument of `checkout -b`, `switch -c`, `branch NAME`,
         `branch -m|-c OLD NEW`, `worktree add -b NAME`.
-    A call whose result is an error vouches for nothing — that includes every call a hook refused
-    (HP-107: stored `is_error` with `PreToolUse:` text), so retrying a refused deletion is refused
-    again. The current call is excluded. A path that is a repo root (holds `.git`) or a shared root
-    is never vouched for."""
+    Text alone cannot prove creation (`mkdir -p` of a path that already exists, or a `mkdir` behind a
+    failed `&&`, names a path and creates nothing), so a named path also needs filesystem evidence:
+    its birth time (`stat %W`) must fall inside the naming call's window — from that call's tool_use
+    timestamp (written before the command runs) to its tool_result timestamp (written after) plus
+    1 s. A path that existed before the call cannot be born inside it. An unknown birth time vouches
+    for nothing. A call whose result is an error vouches for nothing — that includes every call a
+    hook refused (HP-107: stored `is_error` with `PreToolUse:` text), so retrying a refused deletion
+    is refused again. The current call is excluded. A path that is a repo root (holds `.git`) or a
+    shared root is never vouched for. Residual: another process creating that same named path
+    inside the naming call's own window."""
 
     def __init__(self, transcript, current_id):
-        self.paths, self.branches = set(), set()
-        calls, errored, mk_out = {}, set(), {}
+        self.cands, self.branches = {}, set()   # path -> [(start, end)] windows of the calls naming it
+        self.paths = set()                       # names gathered for the call being read
+        calls, errored, mk_out, ended = {}, set(), {}, {}
         files = [transcript] + glob.glob(transcript[:-len(".jsonl")] + "/subagents/*.jsonl")
         for f in files:
             try:
@@ -253,11 +270,13 @@ class Created:
                             continue
                         if b.get("type") == "tool_use" and b.get("id") != current_id:
                             inp = b.get("input") or {}
+                            t0 = epoch(d.get("timestamp"))
                             if b.get("name") == "Bash" and isinstance(inp.get("command"), str):
-                                calls[b.get("id")] = ("bash", inp["command"], d.get("cwd"))
+                                calls[b.get("id")] = ("bash", inp["command"], d.get("cwd"), t0)
                             elif b.get("name") == "Write" and isinstance(inp.get("file_path"), str):
-                                calls[b.get("id")] = ("write", inp["file_path"], None)
+                                calls[b.get("id")] = ("write", inp["file_path"], None, t0)
                         elif b.get("type") == "tool_result":
+                            ended[b.get("tool_use_id")] = epoch(d.get("timestamp"))
                             if b.get("is_error"):
                                 errored.add(b.get("tool_use_id"))
                                 continue
@@ -265,16 +284,21 @@ class Created:
                             if isinstance(text, list):
                                 text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
                             mk_out[b.get("tool_use_id")] = text if isinstance(text, str) else ""
-        for cid, (kind, val, cwd) in calls.items():
-            if cid in errored:
-                continue
+        for cid, (kind, val, cwd, t0) in calls.items():
+            t1 = ended.get(cid)
+            if cid in errored or t0 is None or t1 is None:
+                continue  # failed, refused, unfinished, or untimed: it vouches for nothing
+            self.paths = set()
             if kind == "write":
                 self.paths.add(os.path.normpath(val))
             else:
                 self._read_command(val, cwd if isinstance(cwd, str) else None, mk_out.get(cid, ""))
+            for q in self.paths:
+                self.cands.setdefault(q, []).append((t0, t1 + 1.0))
+        self._born = {}
 
     def _read_command(self, cmd, cwd, output):
-        env, cleared, templates = {}, set(), []
+        env, templates = {}, []
 
         def word(w, cwd_):
             def sub(m):
@@ -308,8 +332,6 @@ class Created:
             plain = [a for a in args if not a.startswith("-")]
             if head in ("cd", "pushd"):
                 cwd = word(plain[0], cwd) if plain else HOME
-            elif head in ("rm", "rmdir"):
-                cleared.update(p for p in (word(a, cwd) for a in plain) if p)
             elif head == "mkdir":
                 parents = any(a == "-p" or a == "--parents" or (re.fullmatch(r"-[a-zA-Z]+", a) and "p" in a)
                               for a in args)
@@ -318,11 +340,10 @@ class Created:
                     if not p:
                         continue
                     self.paths.add(p)
-                    if parents:
+                    if parents:  # an ancestor counts only if born inside the call (birth-time check)
                         anc = os.path.dirname(p)
                         while anc and anc != "/" and anc not in SHARED_ROOTS:
-                            if anc in cleared:
-                                self.paths.add(anc)
+                            self.paths.add(anc)
                             anc = os.path.dirname(anc)
             elif head == "cp" and any(a in ("--recursive", "--archive") or
                                       (re.fullmatch(r"-[a-zA-Z]+", a) and set(a[1:]) & set("rRa")) for a in args):
@@ -416,10 +437,23 @@ class Created:
             if line.startswith("/") and " " not in line and any(pt.match(os.path.basename(line)) for pt in pats):
                 self.paths.add(os.path.normpath(line))
 
+    def born(self, t):
+        if t not in self._born:
+            try:
+                r = subprocess.run(["stat", "-c", "%.9W", "--", t], capture_output=True, text=True, timeout=3)
+                v = float(r.stdout.strip()) if r.returncode == 0 else 0.0
+            except (OSError, ValueError, subprocess.SubprocessError):
+                v = 0.0
+            self._born[t] = v if v > 0 else None  # 0 = the filesystem keeps no birth time
+        return self._born[t]
+
     def path(self, p):
-        for t in self.paths:
-            if (p == t or p.startswith(t.rstrip("/") + "/")) and t not in SHARED_ROOTS \
-                    and not os.path.exists(os.path.join(t, ".git")):
+        for t, windows in self.cands.items():
+            if not (p == t or p.startswith(t.rstrip("/") + "/")) or t in SHARED_ROOTS \
+                    or os.path.exists(os.path.join(t, ".git")):
+                continue
+            b = self.born(t)
+            if b is not None and any(t0 <= b <= t1 for t0, t1 in windows):
                 return True
         return False
 

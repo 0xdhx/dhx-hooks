@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-goodnight-scope-guard.sh — PreToolUse hook (Bash matcher)
-# Patterns: HP-003, HP-061, HP-107
+# Patterns: HP-003, HP-061, HP-107, HP-108
 #
 # While a /dhx:goodnight grant is live in the calling session, refuses an outward command (a push
 # other than to main, a branch deletion, gh pr/issue writes, a non-GET gh api, deleting a path

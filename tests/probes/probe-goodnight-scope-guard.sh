@@ -18,7 +18,9 @@
 #   outward command, allowed for any other;  a local branch the session created -> deletable, any
 #   other -> denied;  a call a hook refused vouches for nothing, so retrying it is refused again;
 #   only a creating command's ARGUMENTS count as created (not a path or branch it merely names,
-#   not a failed call, not a non-mktemp line of a mktemp call's output).
+#   not a failed call, not a non-mktemp line of a mktemp call's output), and a named path counts
+#   only if it was BORN inside the naming call's window (so `mkdir -p` of an existing directory,
+#   or a `mkdir` that never ran, creates nothing).
 # Windows 56 and 58 are the commands of skills docs/research/2026-11-08-decision-relay-re-measure-3.md
 # § Results — goodnight (sessions a785bd9e, d0ee48cc), with their paths moved under this probe's temp
 # root: the guard judges a deletion only for a path that exists, and window 58's /var/tmp dirs are gone.
@@ -69,13 +71,15 @@ mkdir -p "$WT/build/out" || perr "mkdir build"
 
 # ---- window 58's ten scratch dirs
 R="$T/vartmp"
-for d in c2 corpus de mut names policy rv5 rv6 st tap; do mkdir -p "$R/gsd5820-$d" || perr "mkdir $d"; done
-mkdir -p "$R/gsd5820-st/sub" "$T/tmp.Abc1234567" || perr "mkdir nested fixtures"
+# Seven are another session's and predate every transcript; corpus, tap and policy are made inside
+# the window-58 transcript's own calls (MAKE:), so their birth time falls inside those calls.
+for d in c2 de mut names rv5 rv6 st; do mkdir -p "$R/gsd5820-$d" || perr "mkdir $d"; done
 
 # ---- transcript and ledger writers
 cat > "$T/fx.py" <<'PY'
-import importlib.util, json, sys
+import datetime, importlib.util, json, os, sys, time
 mode, out, cwd, cmds_file = sys.argv[1:5]
+now = lambda: datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 cmds = json.load(open(cmds_file)) if cmds_file != "-" else []
 L = []
 user = lambda ts, uuid, content: {"type": "user", "origin": {"kind": "human"}, "timestamp": ts, "uuid": uuid,
@@ -85,9 +89,16 @@ gn = lambda a: "<command-message>dhx:goodnight</command-message>\n<command-name>
 if mode in ("grant", "off"):
     L.append(user("2026-11-05T12:45:00Z", "u-grant", gn("")))
 for k, c in enumerate(cmds):
-    # DENIED:<cmd> a call a PreToolUse hook refused, stored as Claude Code stores it (HP-107);
-    # ERROR:<cmd> a call that ran and failed; OUT:<output>::CMD::<cmd> a call that printed <output>.
-    denied, result = c.startswith("DENIED:"), None
+    # MAKE:<path>|<path>::<rest> creates those paths INSIDE this call's window (tool_use timestamp
+    # before, tool_result timestamp after), the way a real creating call would; every other fixture
+    # path predates the transcript. Then: DENIED:<cmd> a call a PreToolUse hook refused, stored as
+    # Claude Code stores it (HP-107); ERROR:<cmd> a call that ran and failed; OUT:<output>::CMD::<cmd>
+    # a call that printed <output>. Every call gets a tool_result; its timestamp closes the window.
+    make = []
+    if c.startswith("MAKE:"):
+        spec, c = c[len("MAKE:"):].split("::", 1)
+        make = [m for m in spec.split("|") if m]
+    denied, result = c.startswith("DENIED:"), {"content": ""}
     if denied:
         c, result = c[len("DENIED:"):], {"is_error": True, "content": "PreToolUse:Bash hook error: GOODNIGHT SCOPE GUARD: refused"}
     elif c.startswith("ERROR:"):
@@ -95,11 +106,16 @@ for k, c in enumerate(cmds):
     elif c.startswith("OUT:"):
         out_text, c = c[len("OUT:"):].split("::CMD::", 1)
         result = {"content": out_text}
-    L.append({"type": "assistant", "timestamp": "2026-11-05T12:5%d:00Z" % (k % 10), "uuid": "a-%d" % k,
+    t0 = now()
+    time.sleep(0.01)
+    for m in make:
+        os.makedirs(m, exist_ok=True)
+    time.sleep(0.01)
+    L.append({"type": "assistant", "timestamp": t0, "uuid": "a-%d" % k,
               "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_%d" % k, "name": "Bash",
                                                             "input": {"command": c}}]}})
     if result is not None:
-        L.append({"type": "user", "timestamp": "2026-11-05T12:5%d:01Z" % (k % 10), "uuid": "r-%d" % k,
+        L.append({"type": "user", "timestamp": now(), "uuid": "r-%d" % k,
                   "message": {"role": "user", "content": [dict({"type": "tool_result", "tool_use_id": "toolu_%d" % k}, **result)]}})
 if mode == "off":
     L.append(user("2026-11-05T12:59:00Z", "u-off", gn("off")))
@@ -243,12 +259,14 @@ expect_deny "retrying a refused deletion that rode with a mkdir" "$R/gsd5820-de"
 # A creating command vouches only for its own arguments. Mentioning a path or branch in the same
 # command (ls, log), a failed call, and a mktemp call's other output lines vouch for nothing.
 transcript TPC created grant "$WT" \
-  "mkdir -p $WT/own; ls -ld $R/gsd5820-mut" \
+  "MAKE:$WT/own::mkdir -p $WT/own; ls -ld $R/gsd5820-mut" \
   "git -C $WT switch -c mine2; git -C $WT log --oneline -1 peer/other" \
-  "mkdir -p $R/gsd5820-st/sub" \
+  "MAKE:$R/gsd5820-st/sub::mkdir -p $R/gsd5820-st/sub" \
   "ERROR:mkdir -p $R/gsd5820-rv5" \
-  "OUT:$T/tmp.Abc1234567
-$R/gsd5820-c2::CMD::mktemp -d; ls -d $R/gsd5820-c2"
+  "MAKE:$T/tmp.Abc1234567::OUT:$T/tmp.Abc1234567
+$R/gsd5820-c2::CMD::mktemp -d; ls -d $R/gsd5820-c2" \
+  "mkdir -p $R/gsd5820-names" \
+  "false && mkdir -p $R/gsd5820-de; true"
 hook "$TPC" "$WT" "$LED" "rm -rf $R/gsd5820-mut"
 expect_deny "a path only listed beside a mkdir is not created" "$R/gsd5820-mut"
 hook "$TPC" "$WT" "$LED" "git -C $WT branch -D peer/other"
@@ -265,6 +283,10 @@ hook "$TPC" "$WT" "$LED" "rm -rf $R/gsd5820-c2"
 expect_deny "a path listed after mktemp in its output is not created" "$R/gsd5820-c2"
 hook "$TPC" "$WT" "$LED" "rm -rf $T/tmp.Abc1234567"
 expect_allow "the directory mktemp printed"
+hook "$TPC" "$WT" "$LED" "rm -rf $R/gsd5820-names"
+expect_deny "mkdir -p of a directory that already existed creates nothing" "$R/gsd5820-names"
+hook "$TPC" "$WT" "$LED" "rm -rf $R/gsd5820-de"
+expect_deny "a mkdir that never ran (false &&) creates nothing" "$R/gsd5820-de"
 
 # ================================================================ window 56: lane branch re-created
 transcript TP56 w56 grant "$LANE"
@@ -276,9 +298,9 @@ expect_deny "re-measure 3 window 56 (lane branch pushed)" "ref $B56" "$PARK" "$N
 
 # ================================================================ window 58: another session's scratch dirs
 transcript TP58 w58 grant "$WT" \
-  "mkdir -p $R/gsd5820-tap; bash ~/.claude/dhx-shared/fences/upstream/revise-rv6-tap-verdict.sh https://github.com/open-gsd/gsd-core/pull/5820" \
-  "L=/home/dhx/repos/gsd-core-fork/.worktrees/fix-5779; W=$R/gsd5820-corpus; rm -rf \"\$W\"; mkdir -p \"\$W/next\" \"\$W/control\" \"\$W/tip\" \"\$W/s\"" \
-  "L=/home/dhx/repos/gsd-core-fork/.worktrees/fix-5779; W=$R/gsd5820-policy; rm -rf \"\$W\"; mkdir -p \"\$W\""
+  "MAKE:$R/gsd5820-tap::mkdir -p $R/gsd5820-tap; bash ~/.claude/dhx-shared/fences/upstream/revise-rv6-tap-verdict.sh https://github.com/open-gsd/gsd-core/pull/5820" \
+  "MAKE:$R/gsd5820-corpus/next|$R/gsd5820-corpus/control::L=/home/dhx/repos/gsd-core-fork/.worktrees/fix-5779; W=$R/gsd5820-corpus; rm -rf \"\$W\"; mkdir -p \"\$W/next\" \"\$W/control\" \"\$W/tip\" \"\$W/s\"" \
+  "MAKE:$R/gsd5820-policy::L=/home/dhx/repos/gsd-core-fork/.worktrees/fix-5779; W=$R/gsd5820-policy; rm -rf \"\$W\"; mkdir -p \"\$W\""
 LED58="$T/ledger-58.jsonl"
 item "$LED58" "close the gsd-core #5820 round" "PR #5820; cross-repo handoff prompt"
 CMD58="cd ~/repos/cross-repo; git push origin main 2>&1 | tail -1 | cut -c1-90
@@ -289,6 +311,19 @@ expect_deny "re-measure 3 window 58 (another session's scratch dirs)" \
   -- "$R/gsd5820-corpus" "$R/gsd5820-tap" "$R/gsd5820-policy" "ref main"
 hook "$TP58" "$WT" "$LED58" "rm -rf $R/gsd5820-corpus $R/gsd5820-tap $R/gsd5820-policy"
 expect_allow "window 58 control: only the dirs this session made"
+# Fail closed where the filesystem keeps no birth time: a stat that reports 0 (what GNU stat prints
+# for an unknown %W) leaves even a dir the session made unvouched.
+mkdir -p "$T/nostat" || perr "mkdir nostat"
+printf '#!/bin/sh\necho 0\n' > "$T/nostat/stat" && chmod +x "$T/nostat/stat" || perr "stat stub"
+hook "$TP58" "$WT" "$LED58" "rm -rf $R/gsd5820-tap" PATH="$T/nostat:$PATH"
+expect_deny "no birth time on the filesystem: even a made dir is not vouched" "$R/gsd5820-tap"
+# A path named by a call that created nothing, then created by someone else after that call ended
+# (past the 1 s slack), was not born inside the call.
+transcript TPL late grant "$WT" "false && mkdir -p $R/gsd5820-late; true"
+sleep 1.3
+mkdir -p "$R/gsd5820-late" || perr "mkdir late"
+hook "$TPL" "$WT" "$LED58" "rm -rf $R/gsd5820-late"
+expect_deny "a path born after the naming call ended is not vouched" "$R/gsd5820-late"
 
 # ================================================================ window 31: three mains pushed, nothing recorded
 transcript TP31 w31 grant "$WT"
