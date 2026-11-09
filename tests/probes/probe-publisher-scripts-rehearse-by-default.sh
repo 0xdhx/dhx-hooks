@@ -79,6 +79,11 @@ _is_exempt() { # $1 repo-relative path
     # strings telling the agent what to run; it parses push commands to deny them and
     # never executes one (its only subprocess verbs are read-only git queries).
     dhx/dhx-bash-scope-guard.py) return 0 ;;
+    # Goodnight scope guard's analyzer: same guard class — it parses `git push`, `gh pr|issue`
+    # and `gh api` commands to deny the ones no recorded scope item targets, and names them in
+    # its docstring and deny text. Its only subprocesses are read-only git queries
+    # (remote get-url, rev-parse, symbolic-ref) and the shared command extractor.
+    dhx/dhx-goodnight-scope-guard.py) return 0 ;;
     *) return 1 ;;
   esac
 }

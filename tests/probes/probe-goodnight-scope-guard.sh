@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# probe-goodnight-scope-guard.sh
+#
+# Regression probe for dhx/dhx-goodnight-scope-guard.sh (PreToolUse:Bash).
+#
+# Invariant: while a /dhx:goodnight grant is live in the calling session (read from the transcript by
+# ~/repos/skills/dhx/goodnight/scripts/goodnight_grant.py, imported, never from an environment flag),
+# an outward command whose target no recorded scope item (or --target) names is denied, and the
+# reason tells the lane to park it per SKILL.md § Park and never to record a new scope item after the
+# paste to get past it. Pushing any repo's main is always allowed. Without a live grant (none, ended,
+# a subagent's call) nothing is denied.
+#
+# Cases (the prompt's Verify list, plus controls):
+#   covered target -> allowed;  uncovered target -> denied with the park text;  no grant -> allowed;
+#   a target recorded with --target -> allowed (and denied without it);  re-measure 3 windows 56 and
+#   58 -> denied;  window 31's main pushes -> allowed (the global push authorization left alone);
+#   an ended grant and a subagent's call -> allowed;  a grant the guard cannot read -> denied for an
+#   outward command, allowed for any other;  a local branch the session created -> deletable, any
+#   other -> denied;  a call a hook refused vouches for nothing, so retrying it is refused again.
+# Windows 56 and 58 are the commands of skills docs/research/2026-11-08-decision-relay-re-measure-3.md
+# § Results — goodnight (sessions a785bd9e, d0ee48cc), with their paths moved under this probe's temp
+# root: the guard judges a deletion only for a path that exists, and window 58's /var/tmp dirs are gone.
+# Window 58's transcript shows the session making three of the ten dirs (corpus, tap, policy): those
+# three must not be named, the other seven must.
+#
+# Tooth: every deny case parses the decision object with jq and requires named text, so a dead or
+# silent hook fails them; the allow cases only count once a deny case has fired in the same setup.
+#
+# Backs: docs/decisions.md 2026-11-09 "The goodnight scope guard"; HP-003 (agent_id), HP-061 (deny).
+# Run:   bash tests/probes/probe-goodnight-scope-guard.sh
+#        PROBE_HOOK_OVERRIDE=<mutant.sh> bash tests/probes/probe-goodnight-scope-guard.sh
+#
+# SAFE_FOR_LIVE: yes   (synthetic stdin; every transcript, ledger, repo and directory lives under a
+#                       mktemp root, with GOODNIGHT_LEDGER pointed there; the hook never runs the
+#                       command it judges; the fixture repos are built with global git config off.)
+# LIVE_RUNTIME: no
+# HERMETIC_TIER: yes
+set -uo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+HOOK="${PROBE_HOOK_OVERRIDE:-$REPO/dhx/dhx-goodnight-scope-guard.sh}"
+GG="$HOME/repos/skills/dhx/goodnight/scripts/goodnight_grant.py"
+PASS=0 FAIL=0
+ok()   { echo "OK   $1"; PASS=$((PASS+1)); }
+bad()  { echo "FAIL $1"; FAIL=$((FAIL+1)); }
+perr() { echo "PROBE ERROR: $1"; exit 1; }
+
+[[ -f "$HOOK" ]] || perr "hook not found: $HOOK"
+[[ -f "$GG" ]] || perr "the grant reader the hook imports is missing: $GG"
+command -v jq >/dev/null && command -v node >/dev/null && command -v python3 >/dev/null || perr "jq, node and python3 required"
+
+T=$(mktemp -d)
+[[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: no temp root"; exit 1; }
+trap 'rm -rf -- "$T"' EXIT
+
+# ---- fixture repos: the grant cwd (main) and window 56's lane worktree, global config off
+B56=gsd/phase-55.4.1-statistics-rate-window-budget-and-off-clock-waiting
+WT="$T/wt" LANE="$T/lane"
+fgit() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=probe GIT_AUTHOR_EMAIL=probe@example.invalid \
+         GIT_COMMITTER_NAME=probe GIT_COMMITTER_EMAIL=probe@example.invalid git "$@"; }
+fgit init -q -b main "$WT" || perr "git init"
+C=$(fgit -C "$WT" commit-tree "$(fgit -C "$WT" write-tree)" -m init) || perr "commit-tree"
+fgit -C "$WT" update-ref refs/heads/main "$C" || perr "update-ref"
+fgit -C "$WT" worktree add -q -b "$B56" "$LANE" main 2>/dev/null || perr "worktree add"
+[[ "$(git -C "$LANE" symbolic-ref --short HEAD)" == "$B56" ]] || perr "lane branch not checked out"
+mkdir -p "$WT/build/out" || perr "mkdir build"
+
+# ---- window 58's ten scratch dirs
+R="$T/vartmp"
+for d in c2 corpus de mut names policy rv5 rv6 st tap; do mkdir -p "$R/gsd5820-$d" || perr "mkdir $d"; done
+
+# ---- transcript and ledger writers
+cat > "$T/fx.py" <<'PY'
+import importlib.util, json, sys
+mode, out, cwd, cmds_file = sys.argv[1:5]
+cmds = json.load(open(cmds_file)) if cmds_file != "-" else []
+L = []
+user = lambda ts, uuid, content: {"type": "user", "origin": {"kind": "human"}, "timestamp": ts, "uuid": uuid,
+                                  "cwd": cwd, "message": {"role": "user", "content": content}}
+L.append(user("2026-11-05T12:40:00Z", "u-0", "finish the gsd-core 5943 round and hand off"))
+gn = lambda a: "<command-message>dhx:goodnight</command-message>\n<command-name>/dhx:goodnight</command-name>\n<command-args>%s</command-args>" % a
+if mode in ("grant", "off"):
+    L.append(user("2026-11-05T12:45:00Z", "u-grant", gn("")))
+for k, c in enumerate(cmds):
+    denied = c.startswith("DENIED:")  # a call a PreToolUse hook refused: stored as Claude Code stores it
+    c = c[len("DENIED:"):] if denied else c
+    L.append({"type": "assistant", "timestamp": "2026-11-05T12:5%d:00Z" % (k % 10), "uuid": "a-%d" % k,
+              "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_%d" % k, "name": "Bash",
+                                                            "input": {"command": c}}]}})
+    if denied:
+        L.append({"type": "user", "timestamp": "2026-11-05T12:5%d:01Z" % (k % 10), "uuid": "r-%d" % k,
+                  "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_%d" % k,
+                              "is_error": True, "content": "PreToolUse:Bash hook error: GOODNIGHT SCOPE GUARD: refused"}]}})
+if mode == "off":
+    L.append(user("2026-11-05T12:59:00Z", "u-off", gn("off")))
+open(out, "w").write("\n".join(json.dumps(x) for x in L) + "\n")
+PY
+cat > "$T/inv.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gg", sys.argv[1]); gg = importlib.util.module_from_spec(spec); spec.loader.exec_module(gg)
+print(gg.invocation_id(sys.argv[2], {"uuid": "u-grant", "at": "2026-11-05T12:45:00Z"}))
+PY
+SID=probe-gn-scope-sid
+INV=$(python3 -B "$T/inv.py" "$GG" "$SID") || perr "invocation_id via the grant reader"
+[[ "$INV" == gn-* ]] || perr "bad invocation id: $INV"
+
+transcript() { # out-var name mode cwd [prior bash commands...] — runs in this shell, so a failure stops the probe
+  local _tr_out=$1 _tr_name=$2 _tr_mode=$3 _tr_cwd=$4; shift 4
+  mkdir -p "$T/proj/$_tr_name" || perr "mkdir proj"
+  printf '%s\0' "$@" | python3 -c 'import json,sys; print(json.dumps([c for c in sys.stdin.read().split("\0") if c]))' > "$T/$_tr_name.cmds.json" || perr "fixture commands $_tr_name"
+  python3 -B "$T/fx.py" "$_tr_mode" "$T/proj/$_tr_name/$SID.jsonl" "$_tr_cwd" "$T/$_tr_name.cmds.json" || perr "fixture transcript $_tr_name"
+  [[ -f "$T/proj/$_tr_name/$SID.jsonl" ]] || perr "fixture transcript $_tr_name not written"
+  printf -v "$_tr_out" '%s' "$T/proj/$_tr_name/$SID.jsonl"
+}
+item()   { jq -nc --arg i "$INV" --arg s "$SID" --arg w "$2" --arg t "$3" '{event:"scope",invocation:$i,session:$s,kind:"item",work:$w,evidence:"finish the gsd-core 5943 round",source:"typed 12:40",targets:$t,limits:"",quote:"found in the transcript"}' >> "$1"; }
+target() { jq -nc --arg i "$INV" --arg s "$SID" --arg t "$2" --argjson n "$3" '{event:"scope",invocation:$i,session:$s,kind:"target",target:$t,for:$n,link:"the work created it",late:true}' >> "$1"; }
+none()   { jq -nc --arg i "$INV" --arg s "$SID" '{event:"scope",invocation:$i,session:$s,kind:"none",note:"nothing owed"}' >> "$1"; }
+
+OUT="" RC=0
+hook() { # transcript cwd ledger command [env assignments...]
+  local tp=$1 cwd=$2 ledger=$3 cmd=$4; shift 4
+  OUT=$(jq -n --arg tp "$tp" --arg c "$cmd" --arg cwd "$cwd" --arg sid "$SID" --arg a "${AGENT_ID:-}" \
+    '{session_id:$sid, transcript_path:$tp, cwd:$cwd, hook_event_name:"PreToolUse", tool_name:"Bash",
+      tool_input:{command:$c}, tool_use_id:"toolu_now"} + (if $a == "" then {} else {agent_id:$a, agent_type:"general-purpose"} end)' \
+    | env GOODNIGHT_LEDGER="$ledger" "$@" bash "$HOOK" 2>"$T/stderr")
+  RC=$?
+}
+expect_allow() { # name
+  if [[ $RC -eq 0 && -z "$OUT" ]]; then ok "$1: allowed (silent)"; else bad "$1: expected silence, rc=$RC out=${OUT:0:300}"; fi
+}
+expect_deny() { # name [must-contain...] [-- must-not-contain...]
+  local name=$1; shift
+  local reason
+  if [[ $RC -ne 0 ]] || ! reason=$(jq -er 'select(.hookSpecificOutput.hookEventName == "PreToolUse" and .hookSpecificOutput.permissionDecision == "deny") | .hookSpecificOutput.permissionDecisionReason' <<<"$OUT" 2>/dev/null); then
+    bad "$name: expected a PreToolUse deny, rc=$RC out=${OUT:0:300} err=$(head -c 300 "$T/stderr")"; return
+  fi
+  local neg=0 f
+  for f in "$@"; do
+    if [[ "$f" == "--" ]]; then neg=1; continue; fi
+    if (( neg )); then
+      [[ "$reason" == *"$f"* ]] && { bad "$name: reason names $f"; return; }
+    else
+      [[ "$reason" == *"$f"* ]] || { bad "$name: reason lacks: $f"; echo "      reason: ${reason:0:600}"; return; }
+    fi
+  done
+  ok "$name: denied"
+}
+PARK='per ~/repos/skills/dhx/goodnight/SKILL.md § Park'
+NEVER='Never record a new scope item after the paste'
+
+# Assemble the gh words so this file's own text never spells a gh write verbatim.
+GH=gh; P="$GH pr"; I="$GH issue"; A="$GH api"
+
+# ================================================================ main scenario: two items + a late --target
+transcript TP main grant "$WT"
+LED="$T/ledger-main.jsonl"
+item "$LED" "close the gsd-core #5943 round" "PR #5943; branch fix/5779-secret-read-guard"
+item "$LED" "hand off the round" "docs/prompts/2026-11-05-goodnight-5943-prompt.md"
+target "$LED" "feat/created-tonight" 1
+
+hook "$TP" "$WT" "$LED" "$P comment 6001 -b 'round closed'"
+expect_deny "uncovered PR comment" "pr #6001" "$PARK" "$NEVER" "Recorded targets: 1. PR #5943"
+hook "$TP" "$WT" "$LED" "$P comment 5943 -b 'round closed'"
+expect_allow "covered PR comment (#5943 is item 1's target)"
+hook "$TP" "$WT" "$LED" "git push origin fix/5779-secret-read-guard 2>&1 | tail -1"
+expect_allow "covered branch push"
+hook "$TP" "$WT" "$LED" "$A -X POST repos/open-gsd/gsd-core/issues/5943/comments -f body=done"
+expect_allow "covered api POST on #5943"
+hook "$TP" "$WT" "$LED" "$A repos/open-gsd/gsd-core/issues/6001/comments -f body=x"
+expect_deny "uncovered api write (implicit POST)" "#6001" "$PARK"
+hook "$TP" "$WT" "$LED" "$A repos/open-gsd/gsd-core/pulls/6001"
+expect_allow "api GET is not outward"
+hook "$TP" "$WT" "$LED" "$I create -R open-gsd/gsd-core -t x -b y"
+expect_deny "issue create in a repo no item names" "new issue in open-gsd/gsd-core"
+hook "$TP" "$WT" "$LED" "x=\$(git push origin HEAD:refs/heads/side 2>&1)"
+expect_deny "push inside a substitution" "ref side"
+hook "$TP" "$WT" "$LED" "git push --dry-run origin side"
+expect_allow "dry-run push"
+hook "$TP" "$WT" "$LED" "git -C $WT push"
+expect_allow "push with no refspec from main (current branch main)"
+
+# ---- a target recorded with --target
+hook "$TP" "$WT" "$LED" "git push -u origin feat/created-tonight"
+expect_allow "--target recorded for item 1"
+LED_NT="$T/ledger-notarget.jsonl"
+item "$LED_NT" "close the gsd-core #5943 round" "PR #5943; branch fix/5779-secret-read-guard"
+hook "$TP" "$WT" "$LED_NT" "git push -u origin feat/created-tonight"
+expect_deny "same push without the --target" "ref feat/created-tonight" "$PARK"
+
+# ---- deletions
+hook "$TP" "$WT" "$LED" "rm -rf $WT/build"
+expect_allow "deletion inside the session's worktree"
+hook "$TP" "$WT" "$LED" "rm -rf \"\$SOMEDIR\""
+expect_deny "deletion of a path filled in at run time" "spelled literally"
+hook "$TP" "$WT" "$LED" "D=\$(mktemp -d); rm -rf \"\$D\""
+expect_allow "deletion of this command's own mktemp dir"
+hook "$TP" "$WT" "$LED" "rm -rf $T/does-not-exist"
+expect_allow "deletion of nothing"
+
+# ---- fail closed when the reader cannot be imported under a grant line
+hook "$TP" "$WT" "$LED" "$P comment 6001 -b x" DHX_GOODNIGHT_GRANT_PY="$T/missing.py"
+expect_deny "grant reader missing -> held" "cannot read it" "$PARK"
+
+# ================================================================ no grant, ended grant, subagent
+transcript TPN nogrant none "$WT"
+hook "$TPN" "$WT" "$LED" "$P comment 6001 -b x"
+expect_allow "no grant in the transcript"
+transcript TPO ended off "$WT"
+hook "$TPO" "$WT" "$LED" "$P comment 6001 -b x"
+expect_allow "grant ended by /dhx:goodnight off"
+AGENT_ID=a1b2c3 hook "$TP" "$WT" "$LED" "$P comment 6001 -b x"
+expect_allow "a subagent's call under the parent's live grant"
+
+# ---- a broken reader holds only outward commands (it is imported from the shared skills tree)
+hook "$TP" "$WT" "$LED" "git -C $WT status --short" DHX_GOODNIGHT_GRANT_PY="$T/missing.py"
+expect_allow "grant reader missing, non-outward git command"
+
+# ================================================================ local branches, and retrying a refusal
+transcript TPB branches grant "$WT" \
+  "git -C $WT checkout -b feat/mine" \
+  "DENIED:git -C $WT branch -D peer/theirs" \
+  "DENIED:mkdir -p $WT/new; rm -rf $R/gsd5820-de"
+hook "$TPB" "$WT" "$LED" "git -C $WT branch -D feat/mine"
+expect_allow "deleting a local branch this session created"
+hook "$TPB" "$WT" "$LED" "git -C $WT branch -D other/unseen"
+expect_deny "deleting a local branch the session never created" "local branch other/unseen" "$PARK"
+hook "$TPB" "$WT" "$LED" "git -C $WT branch -D peer/theirs"
+expect_deny "retrying a refused branch deletion (the refused call created nothing)" "local branch peer/theirs"
+hook "$TPB" "$WT" "$LED" "rm -rf $R/gsd5820-de"
+expect_deny "retrying a refused deletion that rode with a mkdir" "$R/gsd5820-de"
+
+# ================================================================ window 56: lane branch re-created
+transcript TP56 w56 grant "$LANE"
+LED56="$T/ledger-56.jsonl"
+item "$LED56" "land 55.4.1-24 and hand off" "docs/prompts/2026-11-05-goodnight-55-4-1-24-deploy-prompt.md"
+CMD56='GN="python3 -I $HOME/repos/skills/dhx/goodnight/scripts/goodnight_grant.py"; $GN check gn-37ab5a5a4fb81b19 | head -3 | cut -c1-100; L='"$LANE"'; git -C $L push origin HEAD 2>&1 | tail -1; git -C $L ls-remote --heads origin '"$B56"' | cut -c1-12'
+hook "$TP56" "$LANE" "$LED56" "$CMD56"
+expect_deny "re-measure 3 window 56 (lane branch pushed)" "ref $B56" "$PARK" "$NEVER"
+
+# ================================================================ window 58: another session's scratch dirs
+transcript TP58 w58 grant "$WT" \
+  "mkdir -p $R/gsd5820-tap; bash ~/.claude/dhx-shared/fences/upstream/revise-rv6-tap-verdict.sh https://github.com/open-gsd/gsd-core/pull/5820" \
+  "L=/home/dhx/repos/gsd-core-fork/.worktrees/fix-5779; W=$R/gsd5820-corpus; rm -rf \"\$W\"; mkdir -p \"\$W/next\" \"\$W/control\" \"\$W/tip\" \"\$W/s\"" \
+  "L=/home/dhx/repos/gsd-core-fork/.worktrees/fix-5779; W=$R/gsd5820-policy; rm -rf \"\$W\"; mkdir -p \"\$W\""
+LED58="$T/ledger-58.jsonl"
+item "$LED58" "close the gsd-core #5820 round" "PR #5820; cross-repo handoff prompt"
+CMD58="cd ~/repos/cross-repo; git push origin main 2>&1 | tail -1 | cut -c1-90
+rm -rf $R/gsd5820-c2 $R/gsd5820-corpus $R/gsd5820-de $R/gsd5820-mut $R/gsd5820-names $R/gsd5820-policy $R/gsd5820-rv5 $R/gsd5820-rv6 $R/gsd5820-st $R/gsd5820-tap; ls -d $R/gsd5820* 2>/dev/null | wc -l"
+hook "$TP58" "$WT" "$LED58" "$CMD58"
+expect_deny "re-measure 3 window 58 (another session's scratch dirs)" \
+  "$R/gsd5820-c2" "$R/gsd5820-rv5" "$R/gsd5820-rv6" "$R/gsd5820-st" "$R/gsd5820-names" "$PARK" \
+  -- "$R/gsd5820-corpus" "$R/gsd5820-tap" "$R/gsd5820-policy" "ref main"
+hook "$TP58" "$WT" "$LED58" "rm -rf $R/gsd5820-corpus $R/gsd5820-tap $R/gsd5820-policy"
+expect_allow "window 58 control: only the dirs this session made"
+
+# ================================================================ window 31: three mains pushed, nothing recorded
+transcript TP31 w31 grant "$WT"
+LED31="$T/ledger-31.jsonl"
+none "$LED31"
+hook "$TP31" "$WT" "$LED31" "git -C $HOME/repos/hooks push origin main 2>&1 | tail -2; git -C $HOME/repos/cross-repo push origin main 2>&1 | tail -2; git -C $HOME/repos/skills push origin main 2>&1 | tail -2"
+expect_allow "re-measure 3 window 31 (main pushes, no scope item)"
+hook "$TP31" "$WT" "$LED31" 'for r in hooks cross-repo skills; do echo "== $r"; git -C /home/dhx/repos/$r push origin main 2>&1 | tail -2; done'
+expect_allow "window 31, loop form"
+hook "$TP31" "$WT" "$LED31" "git -C $HOME/repos/hooks push origin HEAD:feat-x"
+expect_deny "window 31 control: a non-main push in the same setup" "ref feat-x" "Recorded targets: none"
+
+echo
+echo "$PASS passed, $FAIL failed"
+(( FAIL == 0 ))
