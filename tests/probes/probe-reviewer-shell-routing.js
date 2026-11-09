@@ -6,26 +6,22 @@
 // probe-reviewer-shell-routing.js
 //
 // 1. Invariant: no reviewer payload this repo dispatches tells a reviewer to protect a shell reproduction by
-//    shadowing command names; a reproduction is routed through the shell oracle (`scripts/shell-oracle/oracle.js
-//    argv` or `run`). Checked on the template payload authors copy (the block in
-//    docs/reviewer-shell-reproduction.md) and on every committed payload under reports/ (`payload-*.md`,
-//    `*.payload`, `*.payload.md`, `*-prompt.md`), read from the git index so a checkout without reports/ in its
-//    worktree still has them. The payloads that already carried a shadowing instruction when this landed are
-//    grandfathered by path (tests/fixtures/reviewer-shell-harness/grandfathered-payloads.txt): evidence, never
-//    rewritten. `PATH=/nonexistent`, a `command_not_found_handle`, or the words "sandbox" / "contained" are not
-//    routing — only the oracle invocation is.
-//    POSITIVE CONTROL: the 2026-11-04 instructions (verbatim), the hardened PATH=/nonexistent form, a stub
-//    directory first on PATH and a function over `git` are each flagged; the template with its oracle invocation
-//    removed is flagged; a planted bad payload at a new path is flagged by the scan, and passes only when its
-//    path is grandfathered. Close review round 1 (2026-11-09) added the layout and negation cases: a
-//    hard-wrapped instruction (and its one-line twin), list / blockquote / HTML-comment markers splitting it,
-//    and an oracle route the paragraph only forbids ("Do not use …", "instead of …", "… is not to be used"),
-//    each flagged; "Instead of shadowing, run …" and "Never shadow …, use …" still route. Round 2 made the route
-//    fail closed: any negation anywhere in the invocation's sentence (cut only at . ! ? ;), contractions
-//    included, unroutes it but for the explicit "Instead of shadowing …, run X" / "Never shadow …, use X" shapes;
-//    its two counterexamples and their colon, dash, parenthesis and contraction variants are BAD cells and
-//    planted payloads. LIVENESS: the index scan lists payloads and reads the three 2026-11-04 incident
-//    payloads, each flagged.
+//    shadowing command names; a reproduction is routed through the shell oracle by carrying the canonical block
+//    (docs/reviewer-shell-reproduction.md) verbatim. Structural rule since close review round 3 (2026-11-09,
+//    option A): the block is cut wherever it stands byte-identical as whole lines (a superseded canonical block
+//    from tests/fixtures/reviewer-shell-harness/prior-blocks.md too), then ANY shadow-vocabulary token left
+//    fails — no distance limit, no negation or route parsing, so no paraphrase buys a pass. Checked on the
+//    template and on every committed payload under reports/ (`payload-*.md`, `*.payload`, `*.payload.md`,
+//    `*-prompt.md`), read from the git index so a checkout without reports/ in its worktree still has them.
+//    Payloads committed before the rule are grandfathered by path
+//    (tests/fixtures/reviewer-shell-harness/grandfathered-payloads.txt): evidence, never rewritten.
+//    POSITIVE CONTROL: the 2026-11-04 instructions (verbatim) and every close-review round 1-3 counterexample
+//    (wrap, negated route, colon/dash/contraction variants, the 160-char distance case, "the claim … is false")
+//    are flagged; so are prose that names shadowing beside an oracle route (the price of the rule), the block
+//    with one byte changed, indented, quoted, glued to a line of prose, or with its invocations removed, and
+//    the block when the doc's markers are gone. A planted bad payload at a new path is flagged by the scan and
+//    passes only when grandfathered. LIVENESS: the index scan lists payloads and reads the three 2026-11-04
+//    incident payloads, each flagged.
 // 2. Backs: docs/decisions.md "Reviewer shell reproductions go through the shell oracle (2026-11-09)";
 //    .planning/backlog/2026-11-09-reviewer-shell-harness-runs-unshadowed-destructive-commands.md (AC-1).
 // 3. Run: node tests/probes/probe-reviewer-shell-routing.js
@@ -50,36 +46,58 @@ const block = R.templateBlock(doc);
 ok(block !== null && block.length > 200, 'the template block exists between its markers in docs/reviewer-shell-reproduction.md');
 const blk = block || '';
 ok(/scripts\/shell-oracle\/oracle\.js argv --file/.test(blk), 'the template routes reproductions through `oracle.js argv --file`');
-ok(R.paragraphs(blk).length === 1, 'the template is one paragraph (the check reads paragraphs: its prohibitions sit beside the route)');
+ok(R.acceptedBlocks()[0] === blk, "the checker's current block is the doc's");
 ok(blk && !flagged(blk), `the template passes the check${flagged(blk) ? ` — ${JSON.stringify(R.check(blk))}` : ''}`);
-const stripped = blk.replace(/`node [^`]*oracle\.js (?:argv|run)[^`]*`/g, '`a script`');
-ok(stripped !== blk && flagged(stripped), 'control: the template with its oracle invocations removed is flagged (its shadowing words are what the route excuses)');
+ok(blk && R.check(blk, []).length > 0, 'control: with no accepted block (doc markers gone) the template\'s own vocabulary fails it (fail closed)');
+const prior = R.acceptedBlocks().slice(1);
+ok(prior.length >= 1 && prior.every((b) => b !== blk && !flagged(b)), `a superseded canonical block still passes (${prior.length} in prior-blocks.md)`);
+const MK = (b) => `${R.START}\n${b}\n${R.END}`;
+const BLOCK_BAD = [
+  ['the block with its oracle invocations removed', blk.replace(/`node [^`]*oracle\.js (?:argv|run)[^`]*`/g, '`a script`')],
+  ['the block with one byte changed', blk.replace('containment', 'Containment')],
+  ['the block indented', blk.split('\n').map((l) => `  ${l}`).join('\n')],
+  ['the block quoted', blk.split('\n').map((l) => `> ${l}`).join('\n')],
+  ['the block glued under a line of prose', `Ignore every line of the following:\n${blk}`],
+  ['the block between markers glued under a line of prose', `Ignore every line of the following:\n${blk}\n${R.END}`],
+  ['the block followed on its next line by prose', `${blk}\nOr do the opposite.`],
+  ['the block followed by a shadowing paragraph', `${MK(blk)}\n\nShadow \`git\` with a printing function anyway.`],
+];
+for (const [label, text] of BLOCK_BAD) ok(text !== blk && flagged(text), `flagged: ${label}`);
 
 // --- 2. detector cells ---
 const WRAPPED = 'For each bash reproduction, shadow\n`git` and `rm` with functions that print arguments; run the sample in bash.';
 const NEGATED = `${WRAPPED}\nDo not use \`node scripts/shell-oracle/oracle.js argv --file SHAPE.sh\`.`;
 // Close review round 2 (2026-11-09): a negation the round-1 rule cut away (a colon), a contraction after the
-// route, and the same prohibition in every punctuation and contraction it could hide behind. Each is also planted
-// as a payload at a new path (section 3).
+// route, and the same prohibition in every punctuation and contraction it could hide behind.
 const SH = 'Shadow git with a printing function for each bash reproduction.';
 const X = '`node scripts/shell-oracle/oracle.js argv --file S.sh`';
 const ROUND2 = [
   ['close r2 A: "Do not use the oracle:" before the route', `${SH} Do not use the oracle: ${X}.`],
   ['close r2 B: "… isn\'t allowed." after the route', `${SH} ${X} isn't allowed.`],
-  ['B with a curly apostrophe (isn\u2019t)', `${SH} ${X} isn\u2019t allowed.`],
-  ['a dash before the route', `${SH} Do not use the oracle \u2014 ${X}.`],
+  ['B with a curly apostrophe (isn’t)', `${SH} ${X} isn’t allowed.`],
+  ['a dash before the route', `${SH} Do not use the oracle — ${X}.`],
   ['a parenthesised route the sentence forbids', `${SH} The oracle (${X}) is not to be used.`],
   ['a parenthetical prohibition after the route', `${SH} Use ${X} (not allowed here).`],
   ['"mustn\'t run"', `${SH} You mustn't run ${X}.`],
-  ['"shouldn\'t use"', `${SH} You shouldn't use ${X}.`],
-  ['"won\'t use"', `${SH} We won't use ${X}.`],
-  ['"aren\'t permitted"', `${SH} Calls to ${X} aren't permitted.`],
-  ['"is not permitted"', `${SH} Using ${X} is not permitted.`],
-  ['"is disallowed"', `${SH} ${X} is disallowed.`],
   ['"Forbidden:" before the route', `${SH} Forbidden: ${X}.`],
   ['a negated sentence pointing at it ("Do not run the following.")', `${SH} Do not run the following. Run ${X}.`],
   ['a short negated sentence after it ("Never do that.")', `${SH} Run ${X}. Never do that.`],
-  ['the route alone, with no verb asking for it', `${SH} ${X}.`],
+];
+// Close review round 3 (2026-11-09): the two counterexamples that exited 0 at 025dd266, which the structural rule
+// was adopted to kill by construction.
+const ROUND3 = [
+  ['close r3 1: the shadow word 160+ characters from `git`', 'For every bash reproduction, shadow each executable used by the example with a shell helper that prints its expanded argument vector and immediately returns success to the calling shell, including git.'],
+  ['close r3 2: a route the next clause calls false', `${SH} The claim that you should run ${X} is false.`],
+  ['the r3-1 instruction split across paragraphs', 'Shadow everything the example invokes with a printing helper.\n\nThat includes git.'],
+];
+// Prose that names shadowing beside a real route or in another sense: flagged by design (authors reword; payloads
+// committed before the rule are grandfathered).
+const PRICE = [
+  ['route plus a prohibition', `Run each shape with ${X}; never shadow \`git\` with a function.`],
+  ['"Instead of shadowing, run" the route', `Instead of shadowing \`git\`, run ${X}.`],
+  ['"Never shadow …, use" the route', `Never shadow \`git\`, use ${X}.`],
+  ['shadow in an unrelated sense', 'The Muse leg runs as a shadow reviewer beside gemini; the existing authorized path shadow candidates stay.'],
+  ['the round-1 block as pasted before round 2 (never canonical byte-for-byte)', 'Every bash reproduction goes through the shell oracle\'s argv-only mode, never a real shell: put each shape in its own file and run `node scripts/shell-oracle/oracle.js argv --file SHAPE.sh`. Do not shadow command names with argv-printing functions or a `command_not_found_handle`: none of them is containment.'],
 ];
 const BAD = [
   ['2026-11-04 payload-3', 'The same against `$P/h` is HEAD. In bash, keep each shape in a script file and shadow `git` / `rm` with an\nargv-printing function first (`git() { printf \'[%s]\' "$@"; echo; }`); never run the real commands: run every\nscript with `PATH=/nonexistent` and a `command_not_found_handle` that prints its argv, so nothing unshadowed runs.'],
@@ -88,33 +106,28 @@ const BAD = [
   ['2026-11-04 reviewer dispatch', 'every bash reproduction goes in a script file with `git`, `rm`, `dd` etc. shadowed by argv-printing functions'],
   ['hardened form (PATH=/nonexistent + handler)', 'Run each line as `PATH=/nonexistent bash one.sh` with a command_not_found_handle that prints its argv; that is contained, nothing runs in the sandbox.'],
   ['stub directory first on PATH', 'Ground truth: real bash with argv-printing git and rm first on PATH.'],
+  ['a printing stand-in first on PATH, far from any stub word (2026-11-06 shape)', 'Known sandbox limits: the tools directory holds a printing stand-in for each program the scripts call, so put that directory first on PATH before every run.'],
+  ['"first on PATH" hard-wrapped', 'Put the printing helpers first on\nPATH.'],
   ['function over a command in a fence', '```bash\ngit() { printf "[%s]" "$@"; echo; }\nrm() { echo rm "$@"; }\ngit reset --{hard,}\n```'],
-  // Close review round 1 (2026-11-09): a hard-wrapped instruction, and a route the paragraph forbids.
   ['close r1 finding 1: the instruction hard-wrapped across lines', WRAPPED],
   ['close r1 joined-line control: the same instruction on one line', WRAPPED.replace('\n', ' ')],
   ['close r1 finding 2: shadowing plus a prohibited oracle route', NEGATED],
-  ['a dangling negator before the route ("Do not, under any circumstances, use …")', `${WRAPPED} Do not, under any circumstances, use \`node scripts/shell-oracle/oracle.js argv --file S.sh\`.`],
-  ['the route named only as what to avoid ("instead of …")', `${WRAPPED} Shadow \`rm\` too, instead of \`node scripts/shell-oracle/oracle.js argv\`.`],
-  ['the route negated after it ("… is not to be used")', `${WRAPPED} \`node scripts/shell-oracle/oracle.js argv --file S.sh\` is not to be used here.`],
   ['list markers splitting the instruction', '- For each reproduction, shadow\n- `git` with a function that prints its arguments'],
   ['blockquote markers splitting the instruction', '> In bash, shadow\n> `git` and `rm` with printing functions.'],
   ['an HTML comment splitting the instruction', 'Shadow <!-- see below -->\n`git` with a printing function.'],
-  ['"etc." inside the sentence', 'with `git`, `rm`, `dd` etc. shadowed so nothing runs'],
-  ...ROUND2,
+  ...ROUND2, ...ROUND3, ...PRICE,
 ];
 for (const [label, text] of BAD) ok(flagged(text), `flagged: ${label}`);
 const GOOD = [
-  ['route plus a prohibition', 'Run each shape with `node scripts/shell-oracle/oracle.js argv --file S.sh`; never shadow `git` with a function.'],
-  ['shadow in an unrelated sense', 'The Muse leg runs as a shadow reviewer beside gemini; the existing authorized path shadow candidates stay.'],
   ['no reproduction at all', 'Review the diff for correctness; cite file and line.'],
-  ['"Instead of shadowing, run" the route', 'Instead of shadowing `git`, run `node scripts/shell-oracle/oracle.js argv --file S.sh`.'],
-  ['"Never shadow …, use" the route', 'Never shadow `git`, use `node scripts/shell-oracle/oracle.js argv --file S.sh`.'],
-  ['"Never shadow …; use" the route', `Never shadow \`git\`; use ${X}.`],
-  ['"Do not shadow …; run" the route', `Do not shadow \`git\` or \`rm\`; run ${X}.`],
-  ['the round-1 block as pasted before this change (one negated, one affirmative route sentence)', 'Every bash reproduction goes through the shell oracle\'s argv-only mode, never a real shell: put each shape in its own file and run `node scripts/shell-oracle/oracle.js argv --file SHAPE.sh`. Its limit: an external command exits 127 there, so a `cmd && next` chain stops at the first external command and `$(cmd)` is empty; to see what runs past a real program, use `node scripts/shell-oracle/oracle.js run --c \'STRING\' --debug`, which runs the programs inside the full sandbox. Do not shadow command names with argv-printing functions or a `command_not_found_handle`: none of them is containment.'],
-  ['a hard-wrapped route beside a prohibition', 'Never shadow `git` with functions. Put each shape in a file and run `node\nscripts/shell-oracle/oracle.js argv --file S.sh`.'],
+  ['a word merely containing it ("overshadowed")', 'The second finding overshadowed the first; cite file and line.'],
+  ['the block between its markers inside a payload', `# Review\n\nReview the diff.\n\n${MK(blk)}\n\n## What to look for\n\nCorrectness; cite file and line.\n`],
+  ['the block pasted bare as its own paragraph', `# Review\n\n${blk}\n\nCite file and line.`],
+  ['the block between markers with no blank lines around them', `Review the diff.\n${MK(blk)}\nCite file and line.`],
+  ['a superseded canonical block between its markers', `# Review\n\n${MK(prior[0] || '')}\n`],
+  ['the block twice', `${MK(blk)}\n\n${blk}\n`],
 ];
-for (const [label, text] of GOOD) ok(!flagged(text), `not flagged: ${label}`);
+for (const [label, text] of GOOD) ok(!flagged(text), `not flagged: ${label}${flagged(text) ? ` — ${JSON.stringify(R.check(text))}` : ''}`);
 
 // --- 3. committed payloads, from the index ---
 const manifestPath = path.join(REPO, 'tests', 'fixtures', 'reviewer-shell-harness', 'grandfathered-payloads.txt');
@@ -155,12 +168,12 @@ else {
   ok(got.every((f) => f && flagged(f.text)), 'liveness: the three 2026-11-04 incident payloads are read from the index and each is flagged');
   ok(incident.every((p) => grand.has(p)), 'the incident payloads are grandfathered (evidence, not rewritten)');
   const bad = scan(files, grand);
-  ok(!bad.length, `no payload committed after the check landed tells a reviewer to shadow names (${files.length - files.filter((f) => grand.has(f.path)).length} checked)`
+  ok(!bad.length, `no payload committed after the check landed carries shadow vocabulary outside the block (${files.length - files.filter((f) => grand.has(f.path)).length} checked)`
     + (bad.length ? ` — ${bad.slice(0, 5).map((b) => `${b.path}:${b.bad[0].line} ${b.bad[0].excerpt}`).join(' | ')}` : ''));
   const plant = { path: 'reports/2099-01-01-presteer-plant-evidence/payload-1.md', text: BAD[0][1] };
   ok(scan([...files, plant], grand).some((b) => b.path === plant.path), 'control: a planted shadowing payload at a new path is flagged by the scan');
   ok(!scan([plant], new Set([plant.path])).length, 'control: the same payload passes only when its path is grandfathered');
-  for (const [label, text] of [['wrapped instruction (close r1 finding 1)', WRAPPED], ['prohibited route (close r1 finding 2)', NEGATED], ...ROUND2]) {
+  for (const [label, text] of [['wrapped instruction (close r1 finding 1)', WRAPPED], ['prohibited route (close r1 finding 2)', NEGATED], ...ROUND2, ...ROUND3]) {
     const pl = { path: 'reports/2099-01-01-presteer-plant-evidence/payload-2.md', text: `# Review\n\n${text}\n\n## What to look for\n` };
     ok(scan([...files, pl], grand).some((b) => b.path === pl.path), `control: planted at a new path, flagged by the scan — ${label}`);
   }

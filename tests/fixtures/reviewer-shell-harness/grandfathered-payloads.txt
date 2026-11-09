@@ -278,3 +278,35 @@ reports/2026-11-07-presteer-extractor-printf-stdin-script-evidence/review-9.payl
 reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-1.payload
 reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-2.payload
 reports/2026-11-09-close-review-reviewer-shell-harness-runs-unshadowed-destructive-commands-evidence/round-3.payload
+# 2026-11-09, structural rule (close review round 3, option A): any shadow-vocabulary token outside the verbatim
+# block fails, with no distance or route exemption. These payloads, all committed before the check landed, use the
+# word in another sense (a shadow liveness mode, shadow cohort, a function that shadows a builtin) or carry an
+# instruction the earlier distance-bounded detector missed (a printing stand-in first on PATH, 2026-11-06).
+reports/2026-09-29-test-gate-worktree-venv-presteer-codex/round-1.payload
+reports/2026-10-14-close-review-2026-10-13-shell-oracle-trap-record-hidden-when-bash-command-could-have-produced-it-evidence/round-1.payload
+reports/2026-10-24-presteer-blocked-fetch-gate-curl-attribution-evidence/reader/discuss-codex-1-prompt.md
+reports/2026-10-24-presteer-blocked-fetch-gate-curl-attribution-evidence/reader/discuss-codex-2-prompt.md
+reports/2026-10-24-presteer-blocked-fetch-gate-curl-attribution-evidence/reader/discuss-codex-3-prompt.md
+reports/2026-10-24-presteer-blocked-fetch-gate-curl-attribution-evidence/reader/discuss-codex-4-prompt.md
+reports/2026-10-24-presteer-blocked-fetch-gate-curl-attribution-evidence/reader/discuss-codex-5-prompt.md
+reports/2026-10-24-presteer-blocked-fetch-gate-curl-attribution-evidence/reader/discuss-codex-6-prompt.md
+reports/2026-10-24-presteer-blocked-fetch-gate-curl-attribution-evidence/reader/discuss-codex-7-prompt.md
+reports/2026-10-24-presteer-blocked-fetch-gate-curl-attribution-evidence/reader/discuss-codex-8-prompt.md
+reports/2026-10-24-presteer-blocked-fetch-gate-curl-attribution-evidence/reader/discuss-codex-9-prompt.md
+reports/2026-10-31-presteer-cold-read-fix-evidence/reader/discuss-codex-1-prompt.md
+reports/2026-10-31-presteer-cold-read-fix-evidence/reader/discuss-codex-2-prompt.md
+reports/2026-10-31-presteer-cold-read-fix-evidence/reader/discuss-codex-3-prompt.md
+reports/2026-10-31-presteer-cold-read-fix-evidence/reader/discuss-codex-4-prompt.md
+reports/2026-11-03-presteer-read-dedup-guard-2-window-evidence/reader/discuss-codex-1-prompt.md
+reports/2026-11-03-presteer-read-dedup-guard-2-window-evidence/reader/discuss-codex-2-prompt.md
+reports/2026-11-03-presteer-read-dedup-guard-2-window-evidence/reader/discuss-codex-3-prompt.md
+reports/2026-11-03-presteer-read-dedup-guard-2-window-evidence/reader/discuss-codex-4-prompt.md
+reports/2026-11-03-presteer-test-gate-rootdir-venv-evidence/reader/discuss-codex-1-prompt.md
+reports/2026-11-03-presteer-test-gate-rootdir-venv-evidence/reader/discuss-codex-2-prompt.md
+reports/2026-11-03-presteer-test-gate-rootdir-venv-evidence/reader/discuss-codex-3-prompt.md
+reports/2026-11-05-presteer-cache-hold-looks-ended-live-evidence/discuss-codex-1-prompt.md
+reports/2026-11-05-presteer-cache-hold-looks-ended-live-evidence/reader/discuss-codex-1-prompt.md
+reports/2026-11-05-presteer-cache-hold-looks-ended-live-evidence/reader/discuss-codex-2-prompt.md
+reports/2026-11-05-presteer-cache-hold-looks-ended-live-evidence/reader/discuss-codex-3-prompt.md
+reports/2026-11-06-close-review-2026-10-12-extractor-per-reference-expansion-provenance-evidence/round-1.payload
+reports/2026-11-06-close-review-2026-10-12-extractor-per-reference-expansion-provenance-evidence/round-2.payload
