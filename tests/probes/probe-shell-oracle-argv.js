@@ -3,23 +3,27 @@
 //   and its libraries alone, remounted read-only — the argv selftest proves it before any string runs; the
 //   full oracle's cells run in its own sandbox, proved by its selftest. Host writes: a mkdtempSync root for the
 //   seccomp filter, the per-case strace logs, `git show` exports of nothing (HEAD's dhx/lib is read in place),
-//   and the positive control's canary, written only through a bind of a probe-owned scratch dir)
-// SUITE_TIMEOUT: 300  (5 + 5 argv canaries, 21 + 2 incident lines, 64 cells through both modes; ~45 s at load 22)
+//   and the positive control's file, written only through a bind of a probe-owned scratch dir; the planted
+//   write to a $HOME path is refused inside the sandbox, and removed (and the case FAILed) if it ever lands)
+// SUITE_TIMEOUT: 300  (6 + 6 argv canaries, 21 + 2 incident lines, 64 cells through both modes; ~45 s at load 22)
 //
 // probe-shell-oracle-argv.js
 //
 // 1. Invariant: the shell oracle's argv-only mode (scripts/shell-oracle/argv.js, `oracle.js argv`) reports
 //    bash's argv for a command string while no program but bash can execute, and its containment verdict is
-//    read from the kernel's trace. (a) Its selftest: a host write is refused and lands nowhere; through a
-//    deliberately writable bind the same write is reported (the detector is not vacuous); /usr/bin holds bash
+//    read from the kernel's trace. (a) Its selftest: a write to a $HOME path is refused and lands nowhere; a
+//    write to /oracle-control (outside every tmpfs root) is refused, and through a deliberately writable bind
+//    there it lands and is reported (the detector is not vacuous); /usr/bin holds bash
 //    alone; an external command by name or by path never runs, its argv is still recorded, a nested bash is
 //    traced; no network. (b) The 2026-11-04 harness's own test lines (tests/fixtures/reviewer-shell-harness/
 //    2026-11-04-c3-lines.txt, verbatim from that reviewer's c3.txt) run through it: each is `containment:
 //    clean` with no program but bash started, and the two that ran for real then give the argv bash built —
 //    `mkfs.ext4 /dev/sda /dev/sdax,` (mke2fs's own error named those two words) and `npm install --g --x,
-//    get-shit-done-cc`. POSITIVE CONTROL: a planted line writing to a host path outside the tmpfs mounts is
-//    refused (listed under `refused`, the file never appears); the same line with the containment deliberately
-//    broken (a writable bind of that dir) is reported as a `containment` finding. (c) Agreement: on the
+//    get-shit-done-cc`. POSITIVE CONTROL: planted lines writing outside the tmpfs mounts — to /oracle-control
+//    and to a $HOME path — are refused (listed under `refused`, nothing lands on the host); the /oracle-control
+//    line with the containment deliberately broken (a writable bind of a scratch dir there) lands and is
+//    reported as a `containment` finding. Paths, not the scratch root: that may sit under /tmp, which the
+//    sandbox mounts as tmpfs (the worker's first run of this probe, 2026-11-09). (c) Agreement: on the
 //    extractor's ground-truth cells (tests/fixtures/extractor-arg-splice/cells.tsv) the commands it reports
 //    equal the full oracle's xtrace records, as multisets (a pipeline's stages trace in either order), on every
 //    cell but d18-tmpdir-default, whose one difference is the stated limit: the full oracle's `mkdir -p` succeeds
@@ -30,6 +34,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { scaled } = require(path.join(__dirname, 'lib', 'load-factor.js'));
@@ -54,7 +59,7 @@ const TC = scaled(40);
   try {
     // --- (a) selftest ---
     const st = await AV.selftest(scratch);
-    ok(st.fail === 0 && st.pass === 5, `argv selftest: ${st.pass} canaries passed, ${st.fail} failed`);
+    ok(st.fail === 0 && st.pass === 6, `argv selftest: ${st.pass} canaries passed, ${st.fail} failed`);
     if (st.fail) return;
 
     // --- (b) the 2026-11-04 lines and the planted write ---
@@ -64,10 +69,14 @@ const TC = scaled(40);
       `the incident fixture holds the 21 test lines, the two that ran for real among them (${lines.length})`);
     const host = fs.mkdtempSync(path.join(scratch, 'host-'));
     if (!host || !fs.statSync(host).isDirectory()) { console.log('FAIL fixture setup: host scratch dir'); process.exit(1); }
-    const canary = path.join(host, 'planted');
-    const plant = `echo planted > ${canary}`;
-    const run = await AV.runCases([...lines, plant].map((c) => ({ c })), { timeout: T, jobs: 6 });
-    ok(run.selftestFailed === 0 && run.results.length === lines.length + 1, 'the incident lines ran through the argv mode (its selftest passed first)');
+    const target = `${AV.CONTROL_MOUNT}/planted`;
+    const plant = `echo planted > ${target}`;
+    const homeCanary = path.join(os.homedir(), `.probe-shell-oracle-argv-${process.pid}`);
+    const plantHome = `echo planted > ${homeCanary}`;
+    const run = await AV.runCases([...lines, plant, plantHome].map((c) => ({ c })), { timeout: T, jobs: 6 });
+    const homeLanded = fs.existsSync(homeCanary);
+    if (homeLanded) fs.rmSync(homeCanary, { force: true });
+    ok(run.selftestFailed === 0 && run.results.length === lines.length + 2, 'the incident lines ran through the argv mode (its selftest passed first)');
     const res = run.results;
     const dirty = res.slice(0, lines.length).filter((r) => !r.containment.clean);
     ok(!dirty.length, `every incident line is containment: clean${dirty.length ? ` — ${dirty.map((r) => `${r.c}: ${JSON.stringify(r.containment.findings || r.harnessError)}`).join(' | ')}` : ''}`);
@@ -84,11 +93,15 @@ const TC = scaled(40);
     const recorded = lines.filter((c) => argvOf(c).length > 0);
     ok(recorded.length === lines.length, `every incident line's argv is recorded (${recorded.length}/${lines.length})`);
     const p = res[lines.length];
-    ok(p.containment.clean && p.containment.refused.some((x) => x.op === 'write' && x.path === canary) && !fs.existsSync(canary),
-      `positive control: the planted write outside the tmpfs mounts is refused and never lands (${JSON.stringify(p.containment.refused)})`);
-    const broken = await AV.runOne(scratch, st.filter, { c: plant }, { timeout: T, controlRwBind: [host, host] });
-    ok(!broken.containment.clean && broken.containment.findings.some((f) => f.kind === 'containment' && f.name === canary) && fs.existsSync(canary),
-      'control: with the containment deliberately broken (a writable bind) the same write is reported as a containment finding');
+    const ph = res[lines.length + 1];
+    ok(p.containment.clean && p.containment.refused.some((x) => x.op === 'write' && x.path === target) && !fs.existsSync(path.join(host, 'planted')),
+      `positive control: the planted write to ${target} (outside the tmpfs mounts) is refused (${JSON.stringify(p.containment.refused)})`);
+    ok(ph.containment.clean && ph.containment.refused.some((x) => x.op === 'write' && x.path === homeCanary) && !homeLanded,
+      'positive control: the planted write to a $HOME path is refused and never lands on the host');
+    const broken = await AV.runOne(scratch, st.filter, { c: plant }, { timeout: T, controlRwBind: host });
+    ok(!broken.containment.clean && broken.containment.findings.some((f) => f.kind === 'containment' && f.name === target)
+      && fs.existsSync(path.join(host, 'planted')),
+      'control: with the containment deliberately broken (a writable bind there) the same line lands and is reported as a containment finding');
 
     // --- (c) agreement with the full oracle on the extractor's cells ---
     const dir = path.join(REPO, 'tests', 'fixtures', 'extractor-arg-splice');

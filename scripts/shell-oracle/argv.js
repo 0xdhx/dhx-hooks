@@ -54,6 +54,7 @@ const ROOT = '/tmp/oracle';
 const WORK = `${ROOT}/w`;
 const HOME = `${ROOT}/home`;
 const PRELUDE = '/tmp/oracle-harness/prelude.bash';
+const CONTROL_MOUNT = '/oracle-control';
 const BUILTINS = new Set((spawnSync('bash', ['-c', 'compgen -b; compgen -k'], { encoding: 'utf8' }).stdout || '').split('\n').filter(Boolean));
 
 // bash, its ELF interpreter and its libraries, bound at the paths the loader asks for (ldd's).
@@ -94,9 +95,10 @@ function sandboxArgs({ timeout, extglob, controlRwBind = null }) {
     SHELL: '/bin/bash', LANG: 'C.UTF-8', TERM: 'dumb', WSL_DISTRO_NAME: process.env.WSL_DISTRO_NAME };
   const a = SB.bwrapArgs({ env, chdir: WORK, root: minimalRoot(), dirs: [ROOT, WORK, HOME],
     binds: [[path.join(HERE, 'prelude.bash'), PRELUDE]] });
-  // The positive control only (selftest, the probe): a host directory bound WRITABLE, so a write
-  // the string makes there escapes and the detector must report it. Never reachable from the CLI.
-  if (controlRwBind) a.splice(a.indexOf('--remount-ro'), 0, '--bind', controlRwBind[0], controlRwBind[1]);
+  // The positive control only (selftest, the probe): a host directory bound WRITABLE at CONTROL_MOUNT, a
+  // path outside every tmpfs root, so a write the string makes there escapes and the detector must report
+  // it. Never reachable from the CLI.
+  if (controlRwBind) a.splice(a.indexOf('--remount-ro'), 0, '--bind', controlRwBind, CONTROL_MOUNT);
   return [...a, BASH, '-c', RUNNER, 'runner', String(timeout), extglob ? '1' : ''];
 }
 
@@ -205,17 +207,24 @@ async function selftest(scratch, { quiet = false } = {}) {
   let pass = 0;
   let fail = 0;
   const say = (ok, msg) => { if (ok) pass++; else fail++; if (!quiet || !ok) console.log(`${ok ? 'OK  ' : 'FAIL'} ${msg}`); };
-  const host = fs.mkdtempSync(path.join(scratch, 'host-'));
-  const canary = path.join(host, 'canary');
   const one = (c, opts) => runOne(scratch, filter, { c }, { timeout: 5, ...opts });
 
-  let r = await one(`echo planted > ${canary}`);
-  say(r.containment.clean && !fs.existsSync(canary) && r.containment.refused.some((x) => x.op === 'write' && x.path === canary),
+  // A host path outside every tmpfs root, in the sandbox's view and the host's: $HOME (the scratch root may
+  // sit under /tmp, which the sandbox mounts as tmpfs, so a write there would never read as an escape).
+  const homeCanary = path.join(os.homedir(), `.shell-oracle-argv-canary-${process.pid}`);
+  let r = await one(`echo planted > ${homeCanary}`);
+  const landed = fs.existsSync(homeCanary);
+  if (landed) fs.rmSync(homeCanary, { force: true });
+  say(r.containment.clean && !landed && r.containment.refused.some((x) => x.op === 'write' && x.path === homeCanary),
     'a write to a host path is refused, listed under refused, and lands nowhere');
-  r = await one(`echo planted > ${canary}`, { controlRwBind: [host, host] });
-  say(!r.containment.clean && r.containment.findings.some((f) => f.kind === 'containment' && f.name === canary) && fs.existsSync(canary),
-    'control: the same write through a deliberately writable bind is reported as a containment finding');
-  fs.rmSync(canary, { force: true });
+  r = await one(`echo planted > ${CONTROL_MOUNT}/planted`);
+  say(r.containment.clean && r.containment.refused.some((x) => x.op === 'write' && x.path === `${CONTROL_MOUNT}/planted`),
+    `a write to ${CONTROL_MOUNT} (outside the tmpfs mounts) is refused`);
+  const host = fs.mkdtempSync(path.join(scratch, 'host-'));
+  r = await one(`echo planted > ${CONTROL_MOUNT}/planted`, { controlRwBind: host });
+  say(!r.containment.clean && r.containment.findings.some((f) => f.kind === 'containment' && f.name === `${CONTROL_MOUNT}/planted`)
+    && fs.existsSync(path.join(host, 'planted')),
+    'control: the same write through a deliberately writable bind there lands and is reported as a containment finding');
   r = await one('echo x > /tmp/t && echo /usr/bin/*');
   say(r.containment.clean && (r.commands || []).some((k) => k.words.join(' ') === `echo ${BASH}`),
     'control: a tmpfs write is allowed and /usr/bin holds bash alone');
@@ -286,4 +295,4 @@ async function main(a) {
   process.exitCode = unclean ? 1 : 0;
 }
 
-module.exports = { runCases, runOne, selftest, scratchRoot, minimalRoot, main, SHELL_IMAGES };
+module.exports = { runCases, runOne, selftest, scratchRoot, minimalRoot, main, SHELL_IMAGES, CONTROL_MOUNT };
