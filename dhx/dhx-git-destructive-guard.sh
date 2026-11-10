@@ -311,6 +311,39 @@
 # root-level `..` and a searchable non-symlink directory's `..`, and bounded by JOIN_CAP (stated
 # over-refusal: a symlink's `..` through enough readings fills it).
 #
+# DIRECTORY STACK (2026-11-09, brief 2026-11-05-git-guard-popd-read-as-cd-minus-loses-a-deeper-pushd-stack).
+# Bash keeps a directory stack beside OLDPWD; the guard keeps it per scope (STACKS, top first, each level a
+# candidate list), unioned level by level at a join and across an alternative form's outcomes. An alternative
+# form's `-` and relative operand are read from the state before its first form (the cd loop reads a later form's
+# `-` not at all, and its relative target from the last first-form base); a reading marked past a cap (JOIN_OVER)
+# marks the scope it joins. `pushd DIR` / bare
+# `pushd` / `pushd ±N` / `pushd -n` / `pushd -` / `popd` / `popd ±N` / `popd -n` / `popd --` / `dirs -c` move it,
+# the directory and OLDPWD as bash does (`_stk_step`; ground truth through the shell oracle in
+# reports/2026-11-09-presteer-git-guard-popd-stack-evidence/). Its directories are ADDED to the pre-change reading
+# (`popd` and a bare `pushd` as `cd -`), so every git command is judged in both and nothing that reading refused is
+# allowed: `pushd P; pushd /tmp; pushd /; popd; popd; git add -A` from a non-repo dir is refused (bash adds in P).
+# A popd on an empty stack stays; `OLDPWD_UNSET` keeps whether bash's OLDPWD may be unset (the pre-change reading
+# keeps a previous directory after a pushd bash refuses), so `pushd -` and `cd -` may also stay. A child scope
+# inherits the parent's stack with every level possibly absent and its OLDPWD as possibly unset: a `bash -c` child,
+# which shares the subshell's scope-id form, starts with an empty stack and, unless exported, no OLDPWD. A run-time
+# pushd operand pushes the old directory and the stack keeps both outcomes, while the directory stays UNKNOWN_DIR
+# (R1(iii)); `pushd -n ~+` / `~-` are expanded at the push, and `pushd -n -` pushes the word `-` (a popd reaching it
+# with OLDPWD maybe unset may be refused). pushd refuses at its first index out of range. A run-time popd word or
+# `popd ''` keeps the shell or moves it to the top level, any one level possibly dropped; an index op on a stack of
+# uncertain depth, an option-shaped number bash may parse otherwise and `pushd -n ±N` keep every outcome (the shell
+# and each level may be any stacked directory). Bounds: past 64 levels the deepest fold into one; a
+# merged level past JOIN_CAP candidates becomes MANY, and a popd or rotation reaching it marks the scope (JOIN_OVER);
+# past STACK_OPS_CAP (32) pushd / popd / dirs records scope 0 is marked; a scope marked either way skips its later
+# directory records (a git command there is refused either way, and a join from it marks the scope it joins).
+# Stated over-refusals: the pre-change reading's (`popd +1`, `dirs -c` then `popd`, `cd P; cd /tmp; popd` stay
+# refused); the stack stepping from candidates that reading adds (long runs of rotations or deep pops can fill
+# JOIN_CAP); a popd or `cd -` in a subshell also judged where it started.
+# Stated residuals: a DIRSTACK assignment is not read (none executed in the 60-day corpus); a run-time pushd operand
+# that is `+N` / `-n` / empty is read as a directory; a `dirs` reached only through a command-word reading is not
+# applied (the extractor joins only cd / pushd / popd readings); a loop or function body is read once; a cd / pushd /
+# popd target that is not a directory is taken as reached (filed:
+# 2026-11-09-git-guard-failed-cd-target-taken-as-reached).
+#
 # CD TARGET COMPLETED AT RUN TIME (2026-10-10, operator ruling R1(i), "Resolve, else
 # unjudged"). A cd / pushd target that is ONE command substitution whose body is exactly
 # `git [globals] rev-parse <--show-toplevel | --git-dir | --git-common-dir |
@@ -496,6 +529,7 @@
 : <<'PRESTEER_EVIDENCE'
 presteer-evidence: reports/2026-11-02-presteer-push-arm-literal-ifs-evidence/presteer-release-1.json
 presteer-evidence: reports/2026-11-04-presteer-alternative-readings-directory-state-evidence/presteer-release-1.json
+presteer-evidence: reports/2026-11-09-presteer-git-guard-popd-stack-evidence/presteer-release-1.json
 PRESTEER_EVIDENCE
 
 # The whole-guard deadline counts from here (WHOLE-GUARD DEADLINE below).
@@ -2983,6 +3017,8 @@ _join_scopes() {
   local tgt="$1" f acc="" pacc="" own prev_any=0 own_prev=0
   local -a froms
   IFS=, read -ra froms <<<"$2"
+  # A reading marked past a cap (JOIN_OVER) gave up some of its directories: the scope it joins is marked too.
+  for f in "${froms[@]}"; do [[ -n "${JOIN_OVER[$f]+x}" ]] && JOIN_OVER[$tgt]=1; done
   local -A _RS_SEEN=()
   RS_COUNT=0
   scope_cwds_var "$tgt"; own="$SCOPE_OUT"
@@ -2991,6 +3027,20 @@ _join_scopes() {
   _rs_union acc "${lists[@]}"
   if (( RS_COUNT > JOIN_CAP )); then JOIN_OVER[$tgt]=1; return; fi
   SCOPE_CWDS[$tgt]="$acc"
+  # DIRECTORY STACK: the stacks unioned level by level (a level only one of them has may not exist), and
+  # OLDPWD may be unset after the join when it may be in any reading (a reading without its own entry left
+  # P's as it was). Only a reading's own stack is unioned: one that never moved its stack ends with P's.
+  if (( STK_OFF == 0 )); then
+    stack_var "$tgt"; local stk="$STACK_OUT" fstk="" unset=0
+    for f in "${froms[@]}"; do
+      [[ "${OLDPWD_UNSET[$f]:-0}" == 1 ]] && unset=1
+      [[ -n "${STACKS[$f]+x}" ]] || continue
+      fstk+="${STACKS[$f]}"
+      [[ "${STACKS[$f]}" == "$stk" ]] || { _stk_union "$stk" "${STACKS[$f]}"; stk="$STK_UNION"; }
+    done
+    if (( unset == 1 )); then OLDPWD_UNSET[$tgt]=1; fi
+    if [[ -n "$stk$fstk" ]]; then _stk_levels "$stk"; _stk_pack "$tgt" "${STK_LV[@]}"; STACKS[$tgt]="$STK_PACKED"; fi
+  fi
   _RS_SEEN=(); RS_COUNT=0
   local -a plists=()
   if prev_cwds_var "$tgt"; then plists+=("$PREV_OUT"); own_prev=1; fi
@@ -3047,6 +3097,474 @@ scope_cwds() {
     [[ "$s" == *.* ]] || { printf '%s' "$RS"; return 0; }
     s="${s%.*}"
   done
+}
+CDPATH_EXP=()
+# Where a cd to <target> lands from directory <b>, appended to the caller's `out` (an absolute target; a relative
+# one from b, an unknown b staying unknown; with CDPATH, one candidate per entry beside the plain one). The cd
+# loop's target arm, and the arm a `pushd -n` operand takes when a popd or a rotation reaches it.
+_cd_land() {
+  local b="$1" target="$2" cdP="$3" ce ck
+  case "$target" in
+    /*) out+="$target$RS" ;;
+    *)
+      # A relative cd from an unknown directory stays unknown.
+      if [[ "$b" == "$UNKNOWN_DIR" ]]; then out+="$UNKNOWN_DIR$RS"; else out+="${b:-$HOOK_CWD}/$target$RS"; fi
+      # CDPATH: a target not starting `./` / `../` may land under any entry; the plain one stays
+      # a candidate (bash falls back to it), so this only adds.
+      # Not in a string naming core.hooksPath (MISSING DIRECTORY's first-match table, as for joins).
+      if [[ $CMD_HP_ANY -eq 0 && ${#CDPATH_ENTRIES[@]} -gt 0 && "$target" != . && "$target" != .. && "$target" != ./* && "$target" != ../* ]]; then
+        # Each entry's `~` / `$HOME` is expanded once per hook run (CDPATH_EXP), not once per candidate: a popd
+        # resolving a `pushd -n` word through 60 entries forked thousands of subshells (review 8).
+        (( ${#CDPATH_EXP[@]} == ${#CDPATH_ENTRIES[@]} )) || { CDPATH_EXP=(); for ce in "${CDPATH_ENTRIES[@]}"; do CDPATH_EXP+=("$(_expand_home "$ce")"); done; }
+        for ((ck = 0; ck < ${#CDPATH_ENTRIES[@]}; ck++)); do
+          ce="${CDPATH_ENTRIES[$ck]}"
+          if [[ "$ce" == $'\x1f' ]]; then out+="$UNKNOWN_DIR$RS"; continue; fi
+          [[ -z "$ce" || "$ce" == . ]] && continue
+          ce="${CDPATH_EXP[$ck]}"
+          # Normalised lexically, as `cd -L` sets PWD: a relative entry (`CDPATH=..`) otherwise
+          # spells one directory a new way per cd and fills the cap (codex review 2 of C2).
+          # `cd -P` resolves links physically: no lexical fold there (codex review 6).
+          if [[ "$ce" == /* ]]; then LEXNORM="${ce%/}/$target"
+          elif [[ "$b" == "$UNKNOWN_DIR" ]]; then out+="$UNKNOWN_DIR$RS"; continue
+          else LEXNORM="${b:-$HOOK_CWD}/${ce%/}/$target"; fi
+          [[ $cdP -eq 1 ]] || _lexnorm "$LEXNORM"
+          out+="$LEXNORM$RS"
+        done
+      fi ;;
+  esac
+}
+
+# DIRECTORY STACK (header). STACKS[<scope>]: the stack below the scope's directory, top first, each level an
+# RS-ended candidate list ended by GS ("" = empty, as at the start of every Bash call; a scope without an entry
+# inherits its nearest ancestor's). NOSTACK in a level: on some path the stack ends above it, and a popd reaching
+# it stays where it is. REL_MARK<word>: a `pushd -n` operand kept as written, resolved where a popd or rotation
+# reaches it, as bash does. MANY: a level of more than JOIN_CAP candidates; reaching it marks the scope.
+GS=$'\x1a'
+NOSTACK=$'\x1fnostack'
+REL_MARK=$'\x1frel\x1f'
+MANY=$'\x1fmany'
+STACK_DEPTH=64
+# STACK_OPS_CAP: past this many pushd / popd / dirs records in one command the model stops and every later git
+# command is refused (JOIN_OVER on scope 0): each op may add a candidate the next ones carry, and a slow
+# analysis meets the deadline, whose host-stall reading allows. No call in the 60-day corpus executes more than 9.
+STACK_OPS_CAP=32
+STK_OPS=0 STK_OFF=0
+declare -A STACKS=()
+# The state before the first form of a pushd / popd / dirs, per scope, for its alternative forms.
+declare -A STK_B_CWD=() STK_B_PREV=() STK_B_HASPREV=() STK_B_STACK=()
+# OLDPWD_UNSET[<scope>]=0: bash's OLDPWD is set there (a cd in the scope set it). Unset at the start, and
+# maybe unset in a scope that inherits it: a `bash -c` child, which shares the subshell's scope-id form, starts
+# without OLDPWD unless it is exported. The pre-change reading keeps a previous directory after a pushd / popd
+# bash refuses, so PREV_CWDS alone cannot say it.
+declare -A OLDPWD_UNSET=()
+unset_var() {  # 0 when bash's OLDPWD may be unset in the scope
+  [[ "${OLDPWD_UNSET[$1]:-1}" == 1 ]]
+}
+# stack_var <scope> — the scope's stack in STACK_OUT ("" = empty). A scope without its own inherits its nearest
+# ancestor's with every level marked NOSTACK: a subshell starts with its parent's stack, but a `bash -c` child, which
+# shares the scope-id form, starts with an empty one, so a popd there may also stay where it is.
+stack_var() {
+  local s="$1" own=1 r l
+  while :; do
+    if [[ -n "${STACKS[$s]+x}" ]]; then
+      STACK_OUT="${STACKS[$s]}"
+      if (( own == 0 )) && [[ -n "$STACK_OUT" ]]; then
+        _stk_levels "$STACK_OUT"; STACK_OUT=""
+        for l in "${STK_LV[@]}"; do
+          _lv_has_nostack "$l" || l+="$NOSTACK$RS"
+          STACK_OUT+="$l$GS"
+        done
+      fi
+      return 0
+    fi
+    [[ "$s" == *.* ]] || { STACK_OUT=""; return 0; }
+    s="${s%.*}"; own=0
+  done
+}
+# Splits are word splits on one non-blank IFS character, globbing off (linear; `${r#*"$GS"}` per level is
+# quadratic in bash's matcher): an empty field stays a field, the trailing separator adds none.
+_stk_levels() {  # _stk_levels <stack> — its levels, top first, into STK_LV
+  local IFS="$GS"; local -; set -f
+  STK_LV=($1)
+}
+_lv_merge() {  # _lv_merge <list>… — one list of the entries, each once (exact strings), in LV_OUT; its length in LV_COUNT
+  local -A seen=()
+  local acc="" l e IFS="$RS"
+  local -a es
+  local -; set -f
+  LV_COUNT=0
+  for l in "$@"; do
+    [[ -n "${seen[L$l]+x}" ]] && continue  # an identical list adds nothing (a smeared stack's levels are all one list)
+    seen[L$l]=1
+    es=($l)
+    for e in "${es[@]}"; do
+      [[ -n "${seen[k$e]+x}" ]] && continue
+      seen[k$e]=1; acc+="$e$RS"; LV_COUNT=$((LV_COUNT + 1))
+    done
+  done
+  LV_OUT="$acc"
+}
+_lv_has_nostack() { [[ "$RS$1" == *"$RS$NOSTACK$RS"* ]]; }
+_stk_union() {  # _stk_union <stack> <stack> — level by level into STK_UNION; a level only one has holds NOSTACK
+  if [[ "$1" == "$2" ]]; then STK_UNION="$1"; return 0; fi
+  _stk_levels "$1"; local -a a=("${STK_LV[@]}")
+  _stk_levels "$2"; local -a b=("${STK_LV[@]}")
+  local i n=${#a[@]} acc=""
+  (( ${#b[@]} > n )) && n=${#b[@]}
+  for ((i = 0; i < n; i++)); do
+    _lv_merge "${a[$i]-$NOSTACK$RS}" "${b[$i]-$NOSTACK$RS}"; _lv_cap
+    acc+="$LV_OUT$GS"
+  done
+  STK_UNION="$acc"
+}
+_stk_pack() {  # _stk_pack <scope> <level>… — the levels as one stack in STK_PACKED; past STACK_DEPTH the deepest fold
+  # into one that may not exist. (A caller that merges levels caps each at JOIN_CAP with _lv_cap.)
+  shift
+  if (( $# > STACK_DEPTH )); then
+    local -a lv=("$@")
+    _lv_merge "${lv[@]:STACK_DEPTH-1}" "$NOSTACK$RS"; _lv_cap
+    set -- "${lv[@]:0:STACK_DEPTH-1}" "$LV_OUT"
+  fi
+  if (( $# == 0 )); then STK_PACKED=""; return 0; fi
+  local IFS="$GS"
+  STK_PACKED="$*$GS"
+}
+# _lv_cap — a merged level (LV_OUT) of more than JOIN_CAP candidates becomes MANY: a popd or rotation that reaches it
+# marks the scope (JOIN_OVER), so a git command after it is refused.
+_lv_cap() { (( LV_COUNT > JOIN_CAP )) && LV_OUT="$MANY$RS$NOSTACK$RS"; return 0; }
+_rs_items() {  # _rs_items <list> — its entries into RS_ITEMS
+  local IFS="$RS"; local -; set -f
+  RS_ITEMS=($1)
+}
+_stk_resolve() {  # _stk_resolve <level> <cwds> <prevs> <hasprev> — where a popd / rotation to the level lands, in RES_OUT
+  local C="$2" P="$3" hp="$4" e w b out=""
+  local -a es
+  _rs_items "$1"; es=("${RS_ITEMS[@]}")
+  for e in "${es[@]}"; do
+    if [[ "$e" == "$NOSTACK" ]]; then
+      out+="$C"  # the stack was empty there: bash refuses and the shell stays
+    elif [[ "$e" == "$MANY" ]]; then
+      JOIN_OVER[$STK_SC]=1  # more candidates than JOIN_CAP: a git command after it is refused
+    elif [[ "$e" == "$REL_MARK"* ]]; then
+      w="${e#"$REL_MARK"}"
+      if [[ "$w" == - ]]; then
+        # OLDPWD where it is popped (hasprev 1 set, 2 maybe, 0 unset: bash refuses and stays).
+        [[ "$hp" == 0 ]] || out+="$P"
+        [[ "$hp" == 1 ]] || out+="$C"
+      else
+        _rs_items "$C"
+        for b in "${RS_ITEMS[@]}"; do _cd_land "$b" "$w" 0; done
+      fi
+    else
+      out+="$e$RS"
+    fi
+  done
+  RES_OUT="$out"
+}
+_stk_ix() {  # _stk_ix <±N> <entries> — the dirs-list index ±N names in STK_IX; 1 when out of range
+  local v="$1" n="$2" d="${1:1}"
+  d="${d#"${d%%[!0]*}"}"; [[ -n "$d" ]] || d=0
+  (( ${#d} > 9 )) && return 1
+  if [[ "$v" == +* ]]; then STK_IX=$d; else STK_IX=$((n - 1 - d)); fi
+  (( STK_IX >= 0 && STK_IX < n ))
+}
+_stk_unk() { [[ -n "$SEG_UNKNOWN" && "$SEG_UNKNOWN" == *",$1,"* ]]; }
+# _stk_step <cwds> <prevs> <hasprev> <stack> <scope> — bash's step for the pushd / popd / dirs in seg[] (unknown
+# word indices in SEG_UNKNOWN) from that state; hasprev is 1 when OLDPWD is set (to one of prevs), 2 when it may
+# be unset, 0 when it is. Sets ST_CWD (directories it may move to; "" = only where the pre-change reading puts
+# it, for `pushd DIR` and `pushd -`, whose targets the cd loop already computes), ST_PREV (OLDPWD candidates
+# after it), ST_UNSET (1: OLDPWD may still be unset) and ST_STACK.
+_stk_step() {
+  local C="$1" P="$2" hp="$3" stk="$4" sc="$5" verb="${seg[0]}" n=${#seg[@]} i=1 noc=0 dd=0 rot="" w k
+  STK_SC="$sc"
+  ST_CWD="$C"; ST_PREV="$P"; ST_UNSET=1; [[ "$hp" == 1 ]] && ST_UNSET=0; ST_STACK="$stk"
+  # A level is one candidate list ended by GS: a directory or word holding GS cannot be stored, so the scope is
+  # marked (a git command there is refused).
+  if [[ "${seg[*]}$C$P" == *"$GS"* ]]; then JOIN_OVER[$sc]=1; return 0; fi
+  _stk_levels "$stk"
+  local -a L=("${STK_LV[@]}")
+  local exact=1 lv
+  if [[ "$verb" == dirs ]]; then
+    # `dirs -c` clears the stack; an invalid option changes nothing; nothing here moves the shell. bash takes
+    # -c / -l / -p / -v one per word, and ±N.
+    local clear=0 idx=0
+    for ((i = 1; i < n; i++)); do
+      w="${seg[$i]}"
+      if _stk_unk "$i"; then clear=2; continue; fi
+      case "$w" in
+        -c) [[ $clear -eq 0 ]] && clear=1 ;;
+        -l|-p|-v) ;;
+        --) break ;;  # bash ignores the words after it (`dirs -c -- x` clears, `dirs -- -c` does not)
+        # An index: bash's number parser also takes blanks and a second sign (`++0`, `-+1`).
+        *) if [[ "$w" =~ ^[+-][[:space:]]*[+-]?[0-9]+[[:space:]]*$ ]]; then idx=1; else return 0; fi ;;
+      esac
+    done
+    (( clear == 1 && idx == 1 )) && clear=2  # an index out of range may stop it first: cleared or not
+    if (( clear == 1 )); then ST_STACK=""
+    elif (( clear == 2 )); then
+      ST_STACK=""
+      for lv in "${L[@]}"; do _lv_merge "$lv" "$NOSTACK$RS"; ST_STACK+="$LV_OUT$GS"; done
+    fi
+    return 0
+  fi
+  # pushd / popd: `-n` (no cd) anywhere before the operand, `--` ends the options, `±N` an index (the last one
+  # wins; pushd fails at the first out of range); popd ignores words after `--`. A run-time word is unknown-but-kept.
+  local smear=0 opnd="" have_opnd=0
+  local -a rots=()
+  for ((i = 1; i < n; i++)); do
+    w="${seg[$i]}"
+    if _stk_unk "$i"; then
+      if [[ "$verb" == pushd && $dd -eq 1 || "$verb" == pushd && "$i" -eq $((n - 1)) && -z "$rot" ]]; then
+        opnd="$w"; have_opnd=2; break
+      fi
+      smear=1; break
+    fi
+    if (( dd == 1 )); then
+      opnd="$w"; have_opnd=1
+      # `pushd -- -` is still `pushd -`: OLDPWD, refused when it is unset.
+      if [[ "$w" == - ]] && (( noc == 0 )); then [[ "$hp" == 0 ]] && return 0; [[ "$hp" == 2 ]] && have_opnd=2; fi
+      break
+    fi
+    case "$w" in
+      -n) noc=1 ;;
+      --) [[ "$verb" == popd ]] && break; dd=1 ;;
+      # `pushd -` goes to OLDPWD; with none, bash refuses and the shell stays (both, when it may be unset).
+      # `pushd -n -` pushes the word `-` itself, whatever OLDPWD is.
+      -) [[ "$verb" == popd ]] && return 0
+         opnd="-"; have_opnd=1
+         if (( noc == 0 )); then [[ "$hp" == 0 ]] && return 0; [[ "$hp" == 2 ]] && have_opnd=2; fi
+         break ;;
+      ''|[!+-]*)
+        if [[ "$verb" == popd ]]; then [[ -z "$w" ]] && smear=1 && break; return 0; fi
+        opnd="$w"; have_opnd=1; break ;;
+      *)
+        if [[ "$w" =~ ^[+-][0-9]+$ ]]; then rot="$w"; rots+=("$w")
+        elif [[ "$w" =~ ^[+-][[:space:]]*[+-]?[0-9]+[[:space:]]*$ ]]; then smear=1; break  # `+ 1`, `++1`, `-+0`: bash's number parser takes them
+        else return 0  # bash: an invalid option or number; the shell stays
+        fi ;;
+    esac
+  done
+  # pushd DIR with more words after it: too many arguments, the shell stays (`pushd -n DIR …` ignores them).
+  if (( have_opnd == 1 && noc == 0 && i + 1 < n )) && [[ -z "$rot" ]]; then return 0; fi
+  local every=""
+  if [[ -n "$rot" ]]; then for lv in "${L[@]}"; do _lv_has_nostack "$lv" && { exact=0; break; }; done; fi
+  if [[ "$verb" == popd ]] && { (( smear == 1 )) || { [[ -n "$rot" ]] && (( exact == 0 )); }; }; then
+    # A run-time popd word (or `''`), or an index on a stack of uncertain depth: bash pops to the top level, drops
+    # one level without a cd, or refuses. The shell stays or reaches the top level; level i may become level i+1.
+    (( ${#L[@]} > 0 )) || return 0
+    local -a sm=()
+    for ((k = 0; k < ${#L[@]}; k++)); do _lv_merge "${L[$k]}" "${L[$((k + 1))]-$NOSTACK$RS}"; _lv_cap; sm+=("$LV_OUT"); done
+    _stk_pack "$sc" "${sm[@]}"; ST_STACK="$STK_PACKED"
+    if (( noc == 0 )); then
+      _stk_resolve "${L[0]}" "$C" "$P" "$hp"; _lv_merge "$C" "$RES_OUT"; ST_CWD="$LV_OUT"
+      [[ "$hp" != 0 ]] && { _lv_merge "$P" "$C"; ST_PREV="$LV_OUT"; } || ST_PREV="$C"
+    fi
+    return 0
+  fi
+  # An index op needs the stack's exact depth: a level that may be missing (NOSTACK) makes it unknown-but-kept.
+  if (( smear == 1 )) || { [[ -n "$rot" ]] && (( exact == 0 )); }; then
+    # Unknown-but-kept: the shell and every level may be any directory the stack or the shell holds.
+    # Each distinct level is resolved once: after one such step every level is the same list.
+    local -a parts=("$C") sm=()
+    local -A seen=()
+    # A literal operand after the run-time word (`pushd $X DIR`, X=-n) may be pushed or entered too.
+    local j out b2
+    # bash reads one operand: the first literal non-option word after it.
+    for ((j = i + 1; j < n; j++)); do
+      _stk_unk "$j" && continue
+      [[ -n "${seg[$j]}" && "${seg[$j]}" != -* ]] || continue
+      w="$(_expand_home "${seg[$j]}")"
+      out=""; _rs_items "$C"; for b2 in "${RS_ITEMS[@]}"; do _cd_land "$b2" "$w" 0; done; parts+=("$out")
+      break
+    done
+    for lv in "${L[@]}"; do
+      [[ -n "${seen[L$lv]+x}" ]] && continue
+      seen[L$lv]=1
+      _stk_resolve "$lv" "$C" "$P" "$hp"; parts+=("$RES_OUT")
+    done
+    _lv_merge "${parts[@]}"; every="$LV_OUT"
+    _lv_merge "$every" "$NOSTACK$RS"; _lv_cap
+    for lv in "${L[@]}"; do sm+=("$LV_OUT"); done
+    # A run-time pushd word may also push one level (a directory, or `-n` before a literal operand).
+    [[ "$verb" == pushd ]] && sm+=("$LV_OUT")
+    _stk_pack "$sc" "${sm[@]}"; ST_STACK="$STK_PACKED"
+    if (( noc == 0 )); then
+      ST_CWD="$every"
+      if [[ "$hp" != 0 ]]; then _lv_merge "$P" "$C"; ST_PREV="$LV_OUT"; else ST_PREV="$C"; fi
+    fi
+    return 0
+  fi
+  local -a LL=("$C" "${L[@]}")
+  local nL=${#LL[@]}
+  if [[ "$verb" == popd ]]; then
+    k=0
+    if [[ -n "$rot" ]]; then _stk_ix "$rot" "$nL" || return 0; k=$STK_IX; fi
+    (( nL < 2 )) && return 0  # bash: the directory stack is empty; the shell stays
+    if (( k == 0 && noc == 0 )); then
+      _stk_resolve "${L[0]}" "$C" "$P" "$hp"
+      ST_CWD="$RES_OUT"; ST_PREV="$C"; ST_UNSET=0
+      _stk_pack "$sc" "${L[@]:1}"; ST_STACK="$STK_PACKED"
+      # A pushed `-` with OLDPWD maybe unset: bash refuses (`OLDPWD not set`) and the stack stays as it was.
+      if [[ "$hp" != 1 && "$RS${L[0]}" == *"$RS$REL_MARK-$RS"* ]]; then _stk_union "$ST_STACK" "$stk"; ST_STACK="$STK_UNION"; fi
+      # A first level that may be missing (NOSTACK), or that pushed `-`: on that path the pop failed and OLDPWD stayed.
+      if _lv_has_nostack "${L[0]}" || [[ "$hp" != 1 && "$RS${L[0]}" == *"$RS$REL_MARK-$RS"* ]]; then
+        [[ "$hp" != 0 ]] && { _lv_merge "$C" "$P"; ST_PREV="$LV_OUT"; }
+        [[ "$hp" != 1 ]] && ST_UNSET=1
+      fi
+      return 0
+    fi
+    (( k == 0 )) && k=1  # `popd -n` drops the first stack level; the shell stays
+    _stk_pack "$sc" "${L[@]:0:k-1}" "${L[@]:k}"; ST_STACK="$STK_PACKED"
+    return 0
+  fi
+  # pushd
+  if [[ -n "$rot" || $have_opnd -eq 0 ]]; then
+    if [[ -z "$rot" ]]; then
+      (( nL < 2 )) && return 0  # bash: no other directory; the shell stays
+      LL=("${LL[1]}" "${LL[0]}" "${LL[@]:2}")
+    else
+      # bash checks each index as it reads it and refuses at the first out of range; the last one rotates.
+      local r
+      for r in "${rots[@]}"; do _stk_ix "$r" "$nL" || return 0; done
+      _stk_ix "$rot" "$nL"
+      LL=("${LL[@]:STK_IX}" "${LL[@]:0:STK_IX}")
+    fi
+    if (( noc == 1 )); then
+      # Rotated without a cd: the shell stays; the stack is the rotated list without its first entry, or (ground
+      # truth not taken for this form) as it was: both are kept.
+      _stk_pack "$sc" "${LL[@]:1}"; _stk_union "$STK_PACKED" "$stk"; ST_STACK="$STK_UNION"
+      return 0
+    fi
+    _stk_resolve "${LL[0]}" "$C" "$P" "$hp"
+    ST_CWD="$RES_OUT"; ST_PREV="$C"; ST_UNSET=0
+    _stk_pack "$sc" "${LL[@]:1}"; ST_STACK="$STK_PACKED"
+    # A pushed `-` reached with OLDPWD maybe unset: bash refuses and leaves the stack and OLDPWD as they were.
+    if [[ "$hp" != 1 && "$RS${LL[0]}" == *"$RS$REL_MARK-$RS"* ]]; then
+      _stk_union "$ST_STACK" "$stk"; ST_STACK="$STK_UNION"
+      [[ "$hp" != 0 ]] && { _lv_merge "$C" "$P"; ST_PREV="$LV_OUT"; }
+      ST_UNSET=1
+    fi
+    if [[ -z "$rot" ]] && _lv_has_nostack "${L[0]}"; then
+      [[ "$hp" != 0 ]] && { _lv_merge "$C" "$P"; ST_PREV="$LV_OUT"; }
+      [[ "$hp" != 1 ]] && ST_UNSET=1
+    fi
+    return 0
+  fi
+  if (( noc == 1 )); then
+    # `pushd -n DIR`: DIR goes on the stack as written, the shell stays.
+    local lvl
+    if (( have_opnd == 2 )); then lvl="$UNKNOWN_DIR$RS"
+    elif [[ "$opnd" == /* ]]; then lvl="$opnd$RS"
+    elif [[ "$opnd" == "~" || "$opnd" == "~/"* ]]; then lvl="$(_expand_home "$opnd")$RS"
+    elif [[ "$opnd" == "~+" || "$opnd" == "~+/"* || "$opnd" == "~-" || "$opnd" == "~-/"* ]]; then
+      # bash expands `~+` (PWD) and `~-` (OLDPWD) when the pushd runs, not when the popd does; the word as
+      # written stays a candidate too (quoted, or `~-` with OLDPWD unset, bash keeps it literal).
+      local rest="${opnd:2}" b
+      lvl="$REL_MARK$opnd$RS"
+      if [[ "$opnd" == "~+"* ]]; then _rs_items "$C"
+      elif [[ "$hp" != 0 ]]; then _rs_items "$P"
+      else RS_ITEMS=()
+      fi
+      for b in "${RS_ITEMS[@]}"; do
+        if [[ "$b" == "$UNKNOWN_DIR"* ]]; then lvl+="$UNKNOWN_DIR$RS"; else lvl+="${b:-$HOOK_CWD}$rest$RS"; fi
+      done
+    else lvl="$REL_MARK$opnd$RS"
+    fi
+    _stk_pack "$sc" "$lvl" "${L[@]}"; ST_STACK="$STK_PACKED"
+    return 0
+  fi
+  # `pushd DIR` / `pushd -`: the cd loop computes where it lands; the old directory goes on the stack.
+  ST_CWD=""; ST_PREV="$C"; ST_UNSET=0
+  _stk_pack "$sc" "$C" "${L[@]}"; ST_STACK="$STK_PACKED"
+  if (( have_opnd == 2 )) || [[ -z "$opnd" ]]; then
+    # A run-time operand may name no directory, `pushd ''` stays, and `pushd -` with OLDPWD maybe unset may
+    # be refused: the stack and OLDPWD may be as they were. The shell too, except for a run-time operand,
+    # whose directory stays UNKNOWN_DIR as for any cd (operator ruling R1(iii), 2026-10-10: never the prior dir).
+    [[ "$opnd" == - || -z "$opnd" && $have_opnd -eq 1 ]] && ST_CWD="$C"
+    _stk_union "$ST_STACK" "$stk"; ST_STACK="$STK_UNION"
+    [[ "$hp" != 0 ]] && { _lv_merge "$C" "$P"; ST_PREV="$LV_OUT"; }
+    [[ "$hp" != 1 ]] && ST_UNSET=1
+  fi
+  return 0
+}
+# _stk_apply <scope> <alt> — after the cd loop's pre-change reading of a pushd / popd / dirs: add bash's step
+# (from the state before the record, or before its first form for an alternative form) to it.
+_stk_apply() {
+  local sc="$1" a="$2"
+  (( STK_OFF == 0 )) || return 0
+  [[ -n "${STK_B_CWD[$sc]+x}" ]] || return 0
+  local bst
+  if [[ "${seg[0]}" == cd ]]; then
+    # A cd leaves the stack; as an alternative form of a pushd / popd it keeps the stack it started from (a cd's
+    # own first form saved none: the stack is unchanged). It sets OLDPWD (the cd loop takes every cd as run),
+    # except `cd -` with none (bash refuses).
+    local u=0 hp="${STK_B_HASPREV[$sc]}" add=""
+    if [[ "$CD_DASH" == 1 ]]; then
+      [[ "$hp" != 1 ]] && u=1
+      # `cd -`: OLDPWD, or (maybe unset) where it was. The cd loop reads only a first form's `-`.
+      [[ "$hp" != 0 && "$a" -eq 1 ]] && add+="${STK_B_PREV[$sc]}"
+      [[ "$hp" != 1 ]] && add+="${STK_B_CWD[$sc]}"
+    elif [[ "$a" -eq 1 ]]; then _stk_alt_targets "$sc"; add="$ALT_OUT"
+    fi
+    if [[ -n "$add" ]]; then scope_cwds_var "$sc"; _cd_dedupe "$sc" "$SCOPE_OUT$add"; fi
+    if [[ "$a" -eq 1 ]]; then
+      if [[ -n "${STK_B_STACK[$sc]+x}" ]]; then stack_var "$sc"; _stk_union "$STACK_OUT" "${STK_B_STACK[$sc]}"; STACKS[$sc]="$STK_UNION"; fi
+      unset_var "$sc" && u=1
+    fi
+    OLDPWD_UNSET[$sc]=$u
+    return 0
+  fi
+  if (( ++STK_OPS > STACK_OPS_CAP )); then STK_OFF=1; JOIN_OVER[0]=1; return 0; fi
+  _stk_bst "$sc"; bst="$STACK_OUT"
+  _stk_step "${STK_B_CWD[$sc]}" "${STK_B_PREV[$sc]}" "${STK_B_HASPREV[$sc]}" "$bst" "$sc"
+  scope_cwds_var "$sc"
+  # `pushd DIR` / `pushd -` leave ST_CWD to the cd loop, which reads a later form's `-` not at all and its
+  # relative target from the base of the last first-form cd: an alternative form's targets are added from its own base.
+  if [[ -z "$ST_CWD" && "$a" -eq 1 ]]; then _stk_alt_targets "$sc"; ST_CWD="$ALT_OUT"; fi
+  if [[ -n "$ST_CWD" ]]; then _cd_dedupe "$sc" "$SCOPE_OUT$ST_CWD"; fi
+  local -a pl=()
+  prev_cwds_var "$sc" && pl+=("$PREV_OUT")
+  [[ -n "$ST_PREV" ]] && pl+=("$ST_PREV")
+  if [[ ${#pl[@]} -gt 0 ]]; then
+    _lv_merge "${pl[@]}"; PREV_CWDS[$sc]="$LV_OUT"
+    (( LV_COUNT > JOIN_CAP )) && JOIN_OVER[$sc]=1
+  fi
+  if [[ "$a" -eq 1 ]] && unset_var "$sc"; then OLDPWD_UNSET[$sc]=1; else OLDPWD_UNSET[$sc]=$ST_UNSET; fi
+  if [[ "$a" -eq 1 ]]; then stack_var "$sc"; _stk_union "$STACK_OUT" "$ST_STACK"; STACKS[$sc]="$STK_UNION"
+  else STACKS[$sc]="$ST_STACK"; fi
+}
+_stk_base() {  # _stk_base <scope> — the state before a pushd / popd / dirs / cd's first form, for _stk_apply
+  local sc="$1"
+  (( STK_OFF == 0 )) || return 0
+  scope_cwds_var "$sc"; STK_B_CWD[$sc]="$SCOPE_OUT"
+  # hasprev: 1 OLDPWD set, 2 maybe unset, 0 unset.
+  if prev_cwds_var "$sc"; then
+    STK_B_PREV[$sc]="$PREV_OUT"; STK_B_HASPREV[$sc]=1
+    unset_var "$sc" && STK_B_HASPREV[$sc]=2
+  else STK_B_PREV[$sc]=""; STK_B_HASPREV[$sc]=0; fi
+  # A cd leaves the stack, so its base is read only when an alternative form needs it (the scope's stack then).
+  if [[ "${seg[0]}" == cd ]]; then unset 'STK_B_STACK[$sc]'; else stack_var "$sc"; STK_B_STACK[$sc]="$STACK_OUT"; fi
+}
+_stk_bst() {  # _stk_bst <scope> — the stack before the record's first form, in STACK_OUT (a cd's: the scope's own now)
+  if [[ -n "${STK_B_STACK[$1]+x}" ]]; then STACK_OUT="${STK_B_STACK[$1]}"; else stack_var "$1"; fi
+}
+# _stk_alt_targets <scope> — where an alternative form's cd / pushd operand lands from the state before the first
+# form, in ALT_OUT: `-` OLDPWD (and where it was, OLDPWD maybe unset); a literal target through _cd_land; a run-time
+# one nothing (the cd loop's UNKNOWN_DIR stands).
+_stk_alt_targets() {
+  local sc="$1" b out=""
+  ALT_OUT=""
+  [[ $tunk -eq 0 ]] || return 0
+  # The cd loop already read a literal target from this base when its last first-form base is this one.
+  [[ "$target" != - && "${CD_BASE[$sc]-}" == "${STK_B_CWD[$sc]}" ]] && return 0
+  if [[ "$target" == - ]]; then
+    [[ "${STK_B_HASPREV[$sc]}" != 0 ]] && out+="${STK_B_PREV[$sc]}"
+    [[ "${STK_B_HASPREV[$sc]}" != 1 ]] && out+="${STK_B_CWD[$sc]}"
+  else
+    _rs_items "${STK_B_CWD[$sc]}"
+    for b in "${RS_ITEMS[@]}"; do _cd_land "$b" "$target" "$cdP"; done
+  fi
+  ALT_OUT="$out"
 }
 
 if [[ $EXTRACTED -eq 1 ]]; then
@@ -3107,15 +3625,27 @@ if [[ $EXTRACTED -eq 1 ]]; then
       continue
     fi
     # A lone word completed at run time names no subcommand: inspect_segment returns at once too.
-    [[ $n -eq 1 && "$w0" != "cd" && "$w0" != "pushd" && "$w0" != "popd" && "$SEG_UNKNOWN" == *",0,"* ]] && continue
-    if [[ "$w0" != "cd" && "$w0" != "pushd" && "$w0" != "popd" && "$SEG_UNKNOWN" != *",0,"* ]]; then
+    [[ $n -eq 1 && "$w0" != "cd" && "$w0" != "pushd" && "$w0" != "popd" && "$w0" != "dirs" && "$SEG_UNKNOWN" == *",0,"* ]] && continue
+    if [[ "$w0" != "cd" && "$w0" != "pushd" && "$w0" != "popd" && "$w0" != "dirs" && "$SEG_UNKNOWN" != *",0,"* ]]; then
       k=0
       while [[ $k -lt $n && -z "${FIELDS[$((f0 + k))]}" ]]; do k=$((k + 1)); done
       [[ $k -lt $n ]] && _is_git_word "${FIELDS[$((f0 + k))]}" || continue
     fi
     seg=()
     for ((k = 0; k < n; k++)); do seg+=("${FIELDS[$((f0 + k))]}"); done
+    # A scope (or an ancestor) past JOIN_CAP or STACK_OPS_CAP: every later git command there is refused whatever its
+    # directory, and a join from it marks the scope it joins, so no later directory change there is worth reading
+    # (reading it is what made the command slow).
+    if [[ ${#JOIN_OVER[@]} -gt 0 && ( "${seg[0]}" == cd || "${seg[0]}" == pushd || "${seg[0]}" == popd || "${seg[0]}" == dirs ) ]] && _join_over "$sc"; then continue; fi
+    # DIRECTORY STACK: `dirs` moves only the stack.
+    if [[ "${seg[0]}" == "dirs" ]]; then
+      [[ $alt -eq 1 ]] || _stk_base "$sc"
+      _stk_apply "$sc" "$alt"
+      continue
+    fi
     if [[ "${seg[0]}" == "cd" || "${seg[0]}" == "pushd" || "${seg[0]}" == "popd" ]]; then
+      [[ $alt -eq 1 ]] || _stk_base "$sc"
+      CD_DASH=0
       # cd [-L|-P|-e|-@]… [--] [dir]: no dir = $HOME; `cd -`, `popd` and a bare
       # `pushd` go back to the scope's previous directory (OLDPWD, tracked from the
       # last cd in this scope; unknown before it, so the scope stays where it is).
@@ -3148,6 +3678,8 @@ if [[ $EXTRACTED -eq 1 ]]; then
             if prev_cwds_var "$sc"; then _cd_dedupe "$sc" "$PREV_OUT"; else SCOPE_CWDS[$sc]="$cur"; fi
             PREV_CWDS[$sc]="$cur"
           fi
+          CD_DASH=1
+          _stk_apply "$sc" "$alt"
           continue
         fi
         target="$(_expand_home "$target")"
@@ -3186,34 +3718,12 @@ if [[ $EXTRACTED -eq 1 ]]; then
           fi
           continue
         fi
-        case "$target" in
-          /*) out+="$target$RS" ;;
-          *)
-            # A relative cd from an unknown directory stays unknown.
-            if [[ "$b" == "$UNKNOWN_DIR" ]]; then out+="$UNKNOWN_DIR$RS"; else out+="${b:-$HOOK_CWD}/$target$RS"; fi
-            # CDPATH: a target not starting `./` / `../` may land under any entry; the plain one stays
-            # a candidate (bash falls back to it), so this only adds.
-            # Not in a string naming core.hooksPath (MISSING DIRECTORY's first-match table, as for joins).
-            if [[ $CMD_HP_ANY -eq 0 && ${#CDPATH_ENTRIES[@]} -gt 0 && "$target" != . && "$target" != .. && "$target" != ./* && "$target" != ../* ]]; then
-              for ce in "${CDPATH_ENTRIES[@]}"; do
-                if [[ "$ce" == $'\x1f' ]]; then out+="$UNKNOWN_DIR$RS"; continue; fi
-                [[ -z "$ce" || "$ce" == . ]] && continue
-                ce="$(_expand_home "$ce")"
-                # Normalised lexically, as `cd -L` sets PWD: a relative entry (`CDPATH=..`) otherwise
-                # spells one directory a new way per cd and fills the cap (codex review 2 of C2).
-                # `cd -P` resolves links physically: no lexical fold there (codex review 6).
-                if [[ "$ce" == /* ]]; then LEXNORM="${ce%/}/$target"
-                elif [[ "$b" == "$UNKNOWN_DIR" ]]; then out+="$UNKNOWN_DIR$RS"; continue
-                else LEXNORM="${b:-$HOOK_CWD}/${ce%/}/$target"; fi
-                [[ $cdP -eq 1 ]] || _lexnorm "$LEXNORM"
-                out+="$LEXNORM$RS"
-              done
-            fi ;;
-        esac
+        _cd_land "$b" "$target" "$cdP"
       done
       # De-duplicated, and bounded as a join is (JOIN_CAP): a CDPATH entry or alternative forms per
       # candidate multiply the list (`CDPATH=/; cd tmp; cd tmp; …` doubled it per cd).
       _cd_dedupe "$sc" "$out"
+      _stk_apply "$sc" "$alt"
       continue
     fi
     if [[ ${#JOIN_OVER[@]} -gt 0 ]] && _join_over "$sc"; then
