@@ -1272,9 +1272,10 @@ function braceVariants(commands) {
 // DIRECTORY JOINS (brief 5): an entry carrying `join` (withJoins below) is no command: the scope may also
 // be in each named reading scope's state, so its candidates (and its previous directory) take the union;
 // past JOIN_CAP the scope keeps its own and gains null (known only at run time: relative writes refuse).
-// Its slot in the result is undefined.
+// Its slot in the result is undefined. `capped` (optional Set) collects each scope a join capped, for a
+// consumer that fails closed there rather than reading the null (worktree-write-targets.js `writes`).
 const JOIN_CAP = 64;
-function commandCwds(commands, cwd, home, physicalHint = false, cdpath = []) {
+function commandCwds(commands, cwd, home, physicalHint = false, cdpath = [], capped = null) {
   const at = new Map();
   const prev = new Map();
   const base = new Map();
@@ -1290,11 +1291,13 @@ function commandCwds(commands, cwd, home, physicalHint = false, cdpath = []) {
       const own = lookup(sc);
       const u = new Set(own);
       for (const f of c.join) for (const d of lookup(f)) u.add(d);
+      if (u.size > JOIN_CAP && capped) capped.add(sc);
       at.set(sc, u.size > JOIN_CAP ? [...new Set([...own, null])] : [...u]);
       if (c.join.some((f) => prev.has(f))) {
         const pown = prev.get(sc) || own;
         const pu = new Set(pown);
         for (const f of c.join) for (const d of prev.get(f) || []) pu.add(d);
+        if (pu.size > JOIN_CAP && capped) capped.add(sc);
         prev.set(sc, pu.size > JOIN_CAP ? [...new Set([...pown, null])] : [...pu]);
       }
       return undefined;

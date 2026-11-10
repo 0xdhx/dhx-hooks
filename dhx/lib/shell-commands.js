@@ -287,9 +287,10 @@
 // link table (MISSING DIRECTORY) is order-dependent, and a joined candidate's `ln` would shadow a later
 // real one (brief 4's gate, same table). Consumers cap a scope at 64 candidate directories and fail
 // closed past it (the git guard and the scope guard refuse a judged command there; the deny check adds
-// an unknown directory). Consumers: the git guard, deny-rules.js commandCwds, the scope guard's Inner;
-// not dhx/lib/worktree-write-targets.js (its own sequence; brief
-// 2026-11-05-worktree-write-guard-rebuilds-the-command-list-and-drops-directory-joins).
+// an unknown directory; the worktree write analyser fails its analysis, which its guard denies).
+// Consumers: the git guard, deny-rules.js commandCwds, the scope guard's Inner, and
+// dhx/lib/worktree-write-targets.js `writes`, which puts each join back into its own sequence of commands
+// and redirects before it calls commandCwds (2026-11-10).
 //
 // SOURCED STDIN (brief 5). `source` / `.` of /dev/stdin, /dev/fd/0 or /proc/self/fd/0 (after `--`) runs
 // the script on its stdin in this shell — a here-string, heredoc, `< <(…)` file or piped echo / printf, as

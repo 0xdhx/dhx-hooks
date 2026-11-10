@@ -271,6 +271,63 @@ _assert_block "49: RED-2026-10-13 — failed cd, relative write runs from the ol
 _runf "$FWT" "cd a/b/c && echo x > ../../../x"
 _assert_block "50: PRICE — cd a/b/c && write ../../../x also judged from the old cwd → block"
 
+# A directory an isolated reading reaches joins the shell that runs it (the extractor's DIRECTORY
+# JOINS, put back into the analyser's own sequence of commands and redirects — 2026-11-10,
+# .planning/backlog/2026-11-05-worktree-write-guard-rebuilds-the-command-list-and-drops-directory-joins.md).
+# Cells marked RED-2026-11-10 allowed before it.
+_runf "$FWT" "X='a; cd $FMAIN'; cd $FWT; eval \"echo \$X\"; echo hi > f"
+_assert_block "171: RED-2026-11-10 — a cd pasted into an eval body moves the next redirect into main → block"
+if [[ "$OUT" == *"resolves to $FMAIN/f"* ]]; then echo "OK   171b: the deny names the main-checkout landing"; PASSED=$((PASSED + 1))
+else echo "FAIL 171b: the deny names the main-checkout landing — got: $OUT"; FAILED=$((FAILED + 1)); fi
+# The analyser itself reports both landings: the lane's (the eval's cd may fail) and main's.
+_TARGETS="${DHX_WORKTREE_TARGETS_CLI:-$REPO/dhx/lib/worktree-write-targets.js}"
+_lands=$(HOME="$FX" node "$_TARGETS" --cwd "$FWT" --home "$FX" <<< "X='a; cd $FMAIN'; cd $FWT; eval \"echo \$X\"; echo hi > f" | tr '\0' '\n' | awk 'NR % 5 == 1')
+if grep -qxF "$FMAIN/f" <<< "$_lands" && grep -qxF "$FWT/f" <<< "$_lands"; then
+  echo "OK   172: RED-2026-11-10 — the analyser reports the write under main as well as the lane"; PASSED=$((PASSED + 1))
+else echo "FAIL 172: RED-2026-11-10 — the analyser reports the write under main as well as the lane — got: $_lands"; FAILED=$((FAILED + 1)); fi
+_lands=$(HOME="$FX" node "$_TARGETS" --cwd "$FWT" --home "$FX" <<< "X='a'; cd $FWT; eval \"echo \$X\"; echo hi > f" | tr '\0' '\n' | awk 'NR % 5 == 1')
+if [[ "$_lands" == "$FWT/f" ]]; then
+  echo "OK   173: control — without the pasted cd the analyser reports the lane only"; PASSED=$((PASSED + 1))
+else echo "FAIL 173: control — without the pasted cd the analyser reports the lane only — got: $_lands"; FAILED=$((FAILED + 1)); fi
+_runf "$FWT" "X='a'; cd $FWT; eval \"echo \$X\"; echo hi > f"
+_assert_allow "174: control — the same eval with no pasted cd → allow"
+_runf "$FWT" "source /dev/stdin <<< 'cd $FMAIN'; echo hi > f"
+_assert_block "175: RED-2026-11-10 — a cd in a sourced stdin script moves the next redirect into main → block"
+_runf "$FWT" "X='a; cd $FMAIN'; eval \"echo \$X\"; cd /nonexistent-dhx-probe; echo hi > f"
+_assert_block "176: RED-2026-11-10 — the joined directory stays when a later cd may fail → block"
+_runf "$FWT" "X='a; cd $FMAIN'; eval \"echo \$X\"; tee g </dev/null"
+_assert_block "177: RED-2026-11-10 — a joined directory moves a command's file operand too (tee) → block"
+_runf "$FWT" "X='a; cd $FMAIN'; (eval \"echo \$X\"); echo hi > f"
+_assert_allow "178: control — the reading in a subshell leaves this shell where it was → allow"
+_runf "$FWT" "X='a; cd $FMAIN'; eval \"echo \$X\" & echo hi > f"
+_assert_allow "179: control — the reading in the background leaves this shell where it was → allow"
+_runf "$FWT" "X='cd $FMAIN'; eval \"\$X\" > f"
+_assert_allow "180: control — the eval's own redirect opens before its body runs → allow"
+# Accepted price (2026-11-10): a redirect on a group enclosing the reading, and a function body's
+# reading, gain the joined directory although bash opens the redirect first / never calls the body —
+# as an in-place cd there already does. Pinned so a change to it is a decision, not a drift.
+_runf "$FWT" "X='a; cd $FMAIN'; { eval \"echo \$X\"; } > f"
+_assert_block "181: PRICE-2026-11-10 — a group's redirect also judged in the directory its reading reaches → block"
+_runf "$FWT" "X='a; cd $FMAIN'; f() { eval \"echo \$X\"; }; echo hi > f"
+_assert_block "182: PRICE-2026-11-10 — an uncalled function's reading also joins → block"
+# Past 64 candidate directories a joined scope gains an unknown directory, which drops relative
+# targets: the analysis fails instead (the extractor's fail-closed contract), and the guard denies.
+_runf "$FWT" "source /dev/stdin <<< 'cd a; cd b; cd c; cd d; cd e; cd f; cd $FMAIN'; echo hi > out"
+_assert_block "183: RED-2026-11-10 — a join past its 64-directory cap fails closed → block"
+if [[ "$OUT" == *"could not analyse"* ]]; then echo "OK   183b: the cap deny names the analysis failure"; PASSED=$((PASSED + 1))
+else echo "FAIL 183b: the cap deny names the analysis failure — got: $OUT"; FAILED=$((FAILED + 1)); fi
+_runf "$FWT" "source /dev/stdin <<< 'cd a; cd b; cd c; cd d; cd e; cd $FMAIN'; echo hi > out"
+_assert_block "184: RED-2026-11-10 — below the cap (33 directories) the joined main checkout is still judged → block"
+if [[ "$OUT" == *"resolves to $FMAIN/out"* ]]; then echo "OK   184b: the deny names the main-checkout landing"; PASSED=$((PASSED + 1))
+else echo "FAIL 184b: the deny names the main-checkout landing — got: $OUT"; FAILED=$((FAILED + 1)); fi
+_runf "$FWT" "cd \"\$Y\"; source /dev/stdin <<< 'cd a; cd b; cd c; cd d; cd e; cd f; cd $FMAIN'; echo hi > out"
+_assert_block "185: RED-2026-11-10 — the cap fails closed when the scope already holds a run-time directory → block"
+# The boundary: exactly 64 candidate directories is not past the cap (judged by landing).
+_runf "$FWT" "source /dev/stdin <<< 'cd $FMAIN; cd a; cd b; cd c; cd d; cd e'; echo hi > out"
+if [[ "$OUT" == *"resolves to $FMAIN/"* && "$OUT" != *"could not analyse"* ]]; then
+  echo "OK   186: RED-2026-11-10 — at exactly 64 directories the join is judged, not refused as past the cap"; PASSED=$((PASSED + 1))
+else echo "FAIL 186: RED-2026-11-10 — at exactly 64 directories the join is judged, not refused as past the cap — got: $OUT"; FAILED=$((FAILED + 1)); fi
+
 # Own worktree only (operator ruling F3): a sibling lane is outside.
 _runf "$FWT" "echo x > $FMAIN/.claude/worktrees/w2/f"
 _assert_block "51: RED-2026-10-13 — write into a sibling worktree → block"

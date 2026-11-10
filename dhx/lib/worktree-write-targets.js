@@ -37,7 +37,11 @@
 // (sed --follow-symlinks follows it). Measured 2026-10-13 on GNU sed / coreutils.
 // WHICH DIRECTORY. deny-rules.js commandCwds: after a `cd`, both the new and the old directory
 // count, since the cd may fail (operator ruling 2026-10-13: `cd missing; echo > ../x` writes from
-// the old one). A directory known only at run time drops relative targets after it.
+// the old one). A directory known only at run time drops relative targets after it. A directory an
+// isolated reading reaches (`eval "$X"`, a sourced stdin script) joins the shell that runs it: the
+// extractor's DIRECTORY JOINS are put back into this file's own sequence of commands and redirects
+// (`writes`), so `X='a; cd R'; eval "echo $X"; echo hi > f` is judged under R as well (2026-11-10;
+// its 64-directory cap and what it over-refuses: `writes`).
 // NOT JUDGED (stated residuals): a target with any part completed at run time (`$VAR`, `$(…)`,
 // `~user`, an xargs -I placeholder other than `{}`) — the guard header's load-bearing gap; a hard
 // link inside a tree chmod -R or touch changes; a link created by this same command before it
@@ -326,18 +330,43 @@ function writes(cmd, cwd, home) {
   // failure, which the guard denies (a containment guard does not go quiet when its analysis is down).
   if (ex.budget) throw new Error('step budget');
   // Replay each redirect in its own shell at its own place among the commands, so a `cd` before
-  // it moves it and one after does not.
+  // it moves it and one after does not. Each DIRECTORY JOIN of the extractor (`joins: [{ at, scope,
+  // from }]`, `at` counting the commands before it) goes back at its place too, ahead of the
+  // redirects recorded at the same index, and commandCwds unions the directory the reading reached
+  // into everything after it. A redirect at the join's index is usually the next command's, opened
+  // after the reading ran: placing the join after it instead would miss `X='a; cd R'; eval "echo $X";
+  // echo hi > f`. Two over-refusals follow from the extractor's places, as an in-place cd there
+  // already gives (`{ cd R; } > f`, `f() { cd R; }; echo > f`): a redirect on a group or loop
+  // enclosing the reading is recorded at the construct's end (at the join's index when the reading
+  // is its last command), so it follows the join though bash opens it first; and a function body's
+  // reading joins where the body is written, called or not.
   const seq = [];
   const reds = ex.redirects.filter((r) => r.target !== undefined);
+  const joins = ex.joins || [];
   let ri = 0;
+  let ji = 0;
   ex.commands.forEach((c, i) => {
+    while (ji < joins.length && joins[ji].at <= i) seq.push({ join: joins[ji++] });
     while (ri < reds.length && reds[ri].at <= i) seq.push({ red: reds[ri++] });
     seq.push({ cmd: c });
   });
+  while (ji < joins.length) seq.push({ join: joins[ji++] });
   while (ri < reds.length) seq.push({ red: reds[ri++] });
-  const cwds = commandCwds(seq.map((e) => e.cmd || { words: [':'], scope: e.red.scope, via: [] }), cwd, home);
+  const entry = (e) => e.cmd
+    || (e.join ? { words: [], via: [], scope: e.join.scope, join: e.join.from } : { words: [':'], scope: e.red.scope, via: [] });
+  // JOIN CAP. When a join would leave a scope more than 64 candidate directories (its own plus the
+  // reading's), or more than 64 previous directories for a later `cd -`, commandCwds keeps the scope's
+  // own and adds null (known only at run time), which drops relative targets here (candidates); the
+  // extractor's contract is that consumers fail closed past the cap. So when commandCwds reports a
+  // capped scope (in any shell, joined into the writer's or not) and the command writes anything, the
+  // analysis fails, which the guard denies. Six relative cds that may fail already give a scope 64
+  // directories, so a reading joined after them that adds a directory outside those 64 is refused (an
+  // over-refusal; in-place cds are not capped).
+  const capped = new Set();
+  const cwds = commandCwds(seq.map(entry), cwd, home, false, [], capped);
   const out = [];
   seq.forEach((e, k) => {
+    if (e.join) return;
     if (e.red) {
       if (!e.red.unknown) out.push({ v: e.red.target, follow: true, inplace: true, append: e.red.append, span: e.red.span, cwds: cwds[k] });
       return;
@@ -354,6 +383,7 @@ function writes(cmd, cwd, home) {
       if (!marked(t.v)) out.push({ ...t, cwds: cwds[k] });
     }
   });
+  if (capped.size && out.length) throw new Error('a directory join past its 64-candidate cap');
   return out;
 }
 
