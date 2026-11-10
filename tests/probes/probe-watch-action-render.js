@@ -903,6 +903,47 @@ const prLines = (out) => readyHalf(out).split('\n').filter((l) => l.startsWith('
     `out=${j(r.stdout)}`);
 }
 
+// ── (21) A KEYED HISTORY ROW NAMES ITS ROW COUNT (cross-repo phase 49 D-07) ──
+// The history CLI joins a notice to the keyed-artifact manifest on `subject_key` and carries the count as
+// `keyed_rows` (an integer ≥ 1, else null). The banner appends ` · <n> keyed rows` to that row's first line
+// and never reads the manifest itself. A stub CLI answers a fixed dhx-watch-history/1 document, so this case
+// never depends on the cross-repo CLI's version. Wording is uninflected (`1 keyed rows`), the phase-wide form.
+{
+  const histRun = (rows) => {
+    const sdir = fs.mkdtempSync(path.join(os.tmpdir(), 'dhx-watch-keyed-cli-'));
+    try {
+      const doc = { schema: 'dhx-watch-history/1', status: 'ok', rows, next_cursor: null, notice: null };
+      fs.writeFileSync(path.join(sdir, 'stub-cli.cjs'), `process.stdout.write(${j(j(doc))} + '\\n');\n`);
+      return runBanner([], undefined, { DHX_WATCH_HISTORY_CLI: path.join(sdir, 'stub-cli.cjs') });
+    } finally {
+      fs.rmSync(sdir, { recursive: true, force: true });
+    }
+  };
+  const row = (over) => Object.assign({ tag: 'claude-code', url: 'https://github.com/anthropics/claude-code/issues/36182',
+    event_type: 'state_change', triage_hint: 'state_transition', summary: 'closed as completed', recorded_at: null }, over || {});
+  const PLAIN = '[S] claude-code · #36182 · state_change\n    "closed as completed" \n';
+  const k5 = histRun([row({ keyed_rows: 5 })]);
+  check('(21) keyed_rows 5 → first line ends ` · 5 keyed rows`, summary line unchanged',
+    k5.status === 0 && k5.stdout === '[S] claude-code · #36182 · state_change · 5 keyed rows\n    "closed as completed" \n',
+    `out=${j(k5.stdout)}`);
+  const k1 = histRun([row({ keyed_rows: 1 })]);
+  check('(21) keyed_rows 1 → ` · 1 keyed rows` (uninflected, the phase-wide wording)',
+    k1.status === 0 && k1.stdout.startsWith('[S] claude-code · #36182 · state_change · 1 keyed rows\n'), `out=${j(k1.stdout)}`);
+  const absent = histRun([row()]);
+  check('(21) control: keyed_rows absent → the line exactly as before the suffix existed',
+    absent.status === 0 && absent.stdout === PLAIN, `out=${j(absent.stdout)}`);
+  for (const [label, v] of [['null', null], ['0', 0], ['the string "5"', '5']]) {
+    const r = histRun([row({ keyed_rows: v })]);
+    check(`(21) control: keyed_rows ${label} → byte-identical to the absent case`,
+      r.status === 0 && r.stdout === PLAIN, `out=${j(r.stdout)}`);
+  }
+  const mixed = histRun([row({ keyed_rows: 3 }), row({ url: 'https://github.com/o/r/issues/7', keyed_rows: null })]);
+  check('(21) the suffix stays on its own row: a keyed row beside an unkeyed one',
+    mixed.status === 0 && mixed.stdout.includes('#36182 · state_change · 3 keyed rows\n')
+      && mixed.stdout.includes('#7 · state_change\n') && (mixed.stdout.match(/keyed rows/g) || []).length === 1,
+    `out=${j(mixed.stdout)}`);
+}
+
 console.log('');
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail);

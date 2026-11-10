@@ -66,7 +66,9 @@
 #   ~/repos/cross-repo/scripts/watch/tests/probe-dhx-watch-digest.sh, probe-dhx-watch-e2e.sh,
 #   probe-dhx-watch-check.sh (reads --json health.drift_count)
 # and by opsband's strip (/opt/dhx-mods/opsband/hooks/parse.ts `stripInbox`: the two inbox head lines
-# `⚠ Action required (N):` / `✔ Ready for your PR (N):` and the indented lines under them). opsband's band
+# `⚠ Action required (N):` / `✔ Ready for your PR (N):` and the indented lines under them), and by its
+# history-row reader (parse.ts `DELTA_HEAD` / `DELTA_BODY`: `readDeltas`, `stripDeltas`, `deltaToasts`, and
+# `stripInbox`'s `deltaAt` boundary, which keeps an unflagged row under an inbox block). opsband's band
 # reads `--json` instead (`watchRowsFromBanner`, schema `dhx-watch-banner/1`, every row field and the
 # action's `command`/`text`/`caveat`; hooks 54889e06, cross-repo 45.1-16). There is NO automated sync
 # across either boundary; change an emitted line or a `--json` field and update those readers in the SAME
@@ -91,6 +93,10 @@
 #   [!] watch rows unavailable · …     the derivation itself failed (health lines still print)
 #   [!] <notice>                       the history CLI's notice (reset class, degraded bootstrap)
 #   [M]/[S]/[!]/blank  TAG · #REF · TYPE  + "summary" (rel)   per-event history delta (2 lines)
+#     a row whose `keyed_rows` is a number ≥ 1 adds ` · <n> keyed rows` after TYPE (cross-repo phase
+#     49 D-07: the count of keyed-artifact manifest rows on that issue, joined by the history CLI on
+#     `subject_key`; the banner never reads the manifest). null, 0, absent or non-numeric: no suffix,
+#     the line byte-identical to before
 #   history unavailable[ (timeout)]    the CLI is absent, failed, timed out or answered garbage
 #
 # Poll stamps are ABSOLUTE (`· polled YYYY-MM-DD HH:MM CDT`, America/Chicago fixed here — STAMP_ZONE),
@@ -366,6 +372,7 @@ HIST_RENDER='
           | if $age < 60 then "(just now)" elif $age < 3600 then "(\($age / 60 | floor)m ago)"
             elif $age < 86400 then "(\($age / 3600 | floor)h ago)" else "(\($age / 86400 | floor)d ago)" end end) as $rel
      | $pre + (.tag // "unknown") + " · " + $ref + " · " + (.event_type // "unknown")
+       + (if (.keyed_rows | type) == "number" and .keyed_rows >= 1 then " · \(.keyed_rows) keyed rows" else "" end)
        + "\n    \"" + $s + "\" " + $rel)
   end
 '
