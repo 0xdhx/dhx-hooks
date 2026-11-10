@@ -3870,7 +3870,7 @@ _assert_block "DS31: FIX bash reads ++1 as index 1 (a second sign is legal): the
 _run_in "$_D/norepo" "pushd $_P; dirs -c ++0; popd; git add -A"
 _assert_block "DS32: FIX dirs -c ++0 clears the stack (++0 is a legal index): popd fails and the shell stays in the primary"
 _run_in "$_D/norepo" "cd $_P; cd /tmp; d=/dev; if false; then d=/dev; else d=-; fi; pushd \$d; git add -A"
-_assert_block "DS33: FIX an alternative form that resolves to `-` goes to OLDPWD, the primary"
+_assert_block "DS33: FIX an alternative form that resolves to '-' goes to OLDPWD, the primary"
 _run_in "$_D/norepo" "cd /tmp; cd $_D; if false; then d=-; else d=shared; fi; cd \$d; git add -A"
 _assert_block "DS34: FIX a later relative form is read from the directory before it, not an earlier cd's"
 _run_in "$_D/norepo" "d=$_P; if false; then d=/a1; elif false; then d=/a2; elif false; then d=/a3; elif false; then d=/a4; elif false; then d=/a5; elif false; then d=/a6; elif false; then d=/a7; elif false; then d=/a8; elif false; then d=/a9; elif false; then d=/a10; fi; f=/tmp; if false; then f=/b1; elif false; then f=/b2; elif false; then f=/b3; elif false; then f=/b4; elif false; then f=/b5; elif false; then f=/b6; elif false; then f=/b7; elif false; then f=/b8; elif false; then f=/b9; elif false; then f=/b10; fi; e=.; if false; then e=x; elif false; then e=y; fi; cd \$d; cd \$e; pushd /; cd \$f; cd \$e; pushd /; pushd -n +1; c=true; if true; then c=popd; fi; \$c; git add -A"
