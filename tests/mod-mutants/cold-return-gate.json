@@ -1,5 +1,5 @@
 {
-  "about": "Negative controls for the warm-fork half of mods/cold-return-gate: each breaks one reader check, and the suite must go red.",
+  "about": "Negative controls for the warm-fork half of mods/cold-return-gate: each breaks one reader check, and the suite must go red; and for the cost-file reader (N15, 2026-11-10): each breaks one check of parseCosts or the read path.",
   "mod": "cold-return-gate",
   "mutants": [
     {
@@ -37,6 +37,24 @@
       "file": "hooks/register.ts",
       "old": "if (!w || w.v !== 1 || !Number.isFinite(w.at) || w.at > now + 60) return undefined",
       "new": "if (!w || w.v !== 1 || w.at > now + 60) return undefined"
+    },
+    {
+      "name": "a base at or above W is accepted",
+      "file": "hooks/scan.ts",
+      "old": "!pos(v.postCompactWrite) || !(v.base < v.W)) return null",
+      "new": "!pos(v.postCompactWrite)) return null"
+    },
+    {
+      "name": "the provenance keys are not required",
+      "file": "hooks/scan.ts",
+      "old": "  if (!COST_STRINGS.every((k) => typeof v[k] === 'string' && v[k] !== '')) return null\n",
+      "new": ""
+    },
+    {
+      "name": "the cost file is read from the mod's own folder",
+      "file": "hooks/register.ts",
+      "old": "const COSTS_FILE = '.local/share/dhx-guards/current/config/cache-write-costs.json'",
+      "new": "const COSTS_FILE = 'cache-write-costs.json'"
     }
   ]
 }

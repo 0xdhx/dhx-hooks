@@ -11,12 +11,16 @@
 // Pairs with: docs/statusline-wrapper.md § ccburn segment,
 // docs/decisions.md 2026-05-29 stdin-render row.
 
-// SAFE_FOR_LIVE: yes   (pure require + helper function tests; no FS writes).
+// SAFE_FOR_LIVE: yes   (pure require + helper function tests; § bust latch writes fixtures and its
+// telemetry spool only under its own mkdtemp dir, via DHX_CACHE_TELEMETRY_DIR).
 // Pins DHX_CCBURN_PALETTE='default' so colour assertions are deterministic
 // regardless of the ambient palette env; assumes the default DHX_CCBURN_RED_AT (90).
 const path = require('path');
 const WRAPPER = path.join(__dirname, '..', '..', 'dhx', 'statusline-wrapper.js');
-const { buildCcburnFromStdin, ccburnPace, ccburnResetSecs, formatBurnDuration, computeMetaGlyph, formatBranchSegment } = require(WRAPPER);
+const { buildCcburnFromStdin, ccburnPace, ccburnResetSecs, formatBurnDuration, computeMetaGlyph, formatBranchSegment,
+  parseTranscriptTail, recordCacheTelemetry, getCacheAge, isHumanPrompt, advanceBustTurn } = require(WRAPPER);
+const fs = require('fs');
+const os = require('os');
 // Pin palette to default + point the override-file at a nonexistent path so the
 // colour assertions are deterministic regardless of the ambient env or any real
 // ~/.config/dhx/ccburn-palette on this machine.
@@ -208,6 +212,91 @@ ok('branch: long non-gsd → magenta, truncated at 20',
 ok('branch: short non-main → magenta, full', formatBranchSegment('dev'), `${MAG}dev${RST}`);
 ok('branch: empty → empty',              formatBranchSegment(''),        '');
 
-console.log();
-console.log(`${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// --- § bust latch (N15, 2026-11-10) -------------------------------------------
+// The red ✸bust glyph stays from the first bust of a turn until the next TYPED prompt (a main-chain
+// user record stamped origin.kind "human", not meta). Warm calls, tool results and task notices leave
+// it up. ×N from two busts on; N k = the cache tokens the busted calls wrote. Backs: docs/decisions.md
+// 2026-11-10 N15 row; the latch lives in the writer's state file (recordCacheTelemetry `turn`).
+async function bustLatch() {
+  const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'probe-bust-latch-'));
+  if (!TMP || !fs.existsSync(TMP)) { console.log('FAIL fixture setup: mkdtemp'); fail++; return; }
+  process.env.DHX_CACHE_TELEMETRY_DIR = path.join(TMP, 'telemetry');
+  const t0 = Date.now() - 20 * 60 * 1000;
+  const iso = (m) => new Date(t0 + m * 60 * 1000).toISOString();
+  const call = (m, read, creation, diag) => JSON.stringify({ type: 'assistant', isSidechain: false, timestamp: iso(m),
+    requestId: `req-${m}`, uuid: `u-${m}`, effort: 'medium', version: '2.1.322',
+    message: { id: `msg-${m}`, model: 'claude-fable-5', stop_reason: 'end_turn',
+      usage: { input_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: creation,
+        cache_creation: { ephemeral_1h_input_tokens: creation, ephemeral_5m_input_tokens: 0 } },
+      diagnostics: diag ? { cache_miss_reason: diag } : null } }) + '\n';
+  const prompt = (m, origin, extra = {}) => JSON.stringify({ type: 'user', isSidechain: false, timestamp: iso(m),
+    uuid: `p-${m}`, ...(origin ? { origin } : {}), ...extra, message: { role: 'user', content: 'go' } }) + '\n';
+  const warm = (m, ctx) => call(m, ctx, 300);
+  const bust = (m, creation) => call(m, 19000, creation, { type: 'messages_changed', cache_missed_input_tokens: creation - 5000 });
+  const data = (sid, p) => ({ session_id: sid, transcript_path: p, version: '2.1.322',
+    model: { id: 'claude-fable-5' }, effort: { level: 'medium' } });
+  // Render once per appended chunk, the way the statusline refreshes after each record.
+  async function session(sid, chunks) {
+    const p = path.join(TMP, `${sid}.jsonl`);
+    fs.writeFileSync(p, '');
+    let seg = '';
+    for (const c of chunks) {
+      fs.appendFileSync(p, c);
+      const d = data(sid, p);
+      const tail = parseTranscriptTail(p);
+      recordCacheTelemetry(d, tail);
+      seg = await getCacheAge(d, tail);
+    }
+    return seg;
+  }
+  const RED = (x) => `\x1b[31m${x}\x1b[0m`;
+  const human = { kind: 'human' };
+
+  let seg = await session('s1', [prompt(0, human), warm(1, 150000), bust(2, 140000), warm(3, 160000), warm(4, 161000)]);
+  ok('latch: a bust then warm calls in the same turn — glyph stays', seg.includes(RED('✸bust:140k')), true);
+
+  seg = await session('s2', [prompt(0, human), warm(1, 150000), bust(2, 140000), warm(3, 160000), prompt(4, human)]);
+  ok('latch: a new typed prompt clears it at once, before any call', seg.includes('✸'), false);
+  seg = await session('s2b', [prompt(0, human), warm(1, 150000), bust(2, 140000), prompt(4, human), warm(5, 162000)]);
+  ok('latch: the typed prompt\'s turn starts clean once its first call lands', seg.includes('✸'), false);
+
+  seg = await session('s3', [prompt(0, human), warm(1, 150000), bust(2, 140000),
+    prompt(3, { kind: 'task-notification' }), warm(4, 161000)]);
+  ok('latch: a task notification after a bust — glyph stays', seg.includes(RED('✸bust:140k')), true);
+  seg = await session('s3b', [prompt(0, human), warm(1, 150000), bust(2, 140000),
+    prompt(3, human, { isMeta: true }), prompt(3.5, null), warm(4, 161000)]);
+  ok('latch: a meta record or a tool result after a bust — glyph stays', seg.includes(RED('✸bust:140k')), true);
+
+  seg = await session('s4', [prompt(0, human), warm(1, 150000), bust(2, 140000), warm(3, 160000),
+    bust(4, 110000), warm(5, 162000)]);
+  ok('latch: two busts in one turn — count and the writes of both', seg.includes(RED('✸bust×2:250k')), true);
+
+  // No writer state (e.g. the writer failed or had no session id): today's newest-call reading.
+  const pf = path.join(TMP, 'nowriter.jsonl');
+  fs.writeFileSync(pf, prompt(0, human) + warm(1, 150000) + bust(2, 140000));
+  seg = await getCacheAge(data('nw', pf), parseTranscriptTail(pf));
+  ok('fallback: without writer state the newest bust shows, in writes', seg.includes(RED('✸bust:140k')), true);
+  fs.appendFileSync(pf, prompt(3, human));
+  seg = await getCacheAge(data('nw', pf), parseTranscriptTail(pf));
+  ok('fallback: a typed prompt newer than the bust clears it', seg.includes('✸'), false);
+
+  // The turn boundary itself.
+  ok('turn: origin human is a typed prompt', isHumanPrompt({ type: 'user', origin: { kind: 'human' } }), true);
+  ok('turn: a meta human record is not', isHumanPrompt({ type: 'user', isMeta: true, origin: { kind: 'human' } }), false);
+  ok('turn: a task notification is not', isHumanPrompt({ type: 'user', origin: { kind: 'task-notification' } }), false);
+  ok('turn: a tool result (no origin) is not', isHumanPrompt({ type: 'user', message: { content: [{ type: 'tool_result' }] } }), false);
+  ok('turn: a sidechain human record is not', isHumanPrompt({ type: 'user', isSidechain: true, origin: { kind: 'human' } }), false);
+  const kept = advanceBustTurn({ humanMs: 1000, busts: 1, writes: 50000, lastBustMs: 5000 }, 3000, []);
+  ok('turn: a prompt older than a latched bust keeps that bust', kept.busts, 1);
+  const fresh = advanceBustTurn({ humanMs: 1000, busts: 1, writes: 50000, lastBustMs: 2000 }, 3000, []);
+  ok('turn: a prompt newer than every latched bust resets it', fresh.busts, 0);
+  ok('turn: a malformed latch is replaced, never trusted', advanceBustTurn({ busts: 'x' }, null, []).busts, 0);
+
+  fs.rmSync(TMP, { recursive: true, force: true });
+}
+
+bustLatch().then(() => {
+  console.log();
+  console.log(`${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+}, (e) => { console.log(`FAIL bust latch section threw: ${e && e.stack}`); process.exit(1); });

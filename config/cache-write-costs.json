@@ -1,0 +1,9 @@
+{
+  "W": 85751,
+  "base": 10832,
+  "postCompactWrite": 73736,
+  "measuredOn": "2026-11-10",
+  "ccmineCutoff": "2026-11-10T23:02:35.432Z",
+  "ccVersion": "2.1.322",
+  "deposit": "~/repos/alembic/docs/research/ccmine-n15-compact-signal-2026-11-10/README.md"
+}

@@ -177,7 +177,9 @@ async function renderChecks() {
       diag: { cache_miss_reason: { type: 'messages_changed', cache_missed_input_tokens: 133000 } } }));
   const bustT = parseTranscriptTail(bustP);
   const segBust = await getCacheAge(data, bustT);
-  ok('unexpected bust appends red ✸bust glyph with kt', segBust.includes('\x1b[31m✸bust:133k\x1b[0m'));
+  // :Nk is the cache tokens the busted call WROTE (140,000), not the server's missed figure (133,000):
+  // operator ruling 2026-11-10, N15 F4. No writer ran here, so this is the newest-call fallback.
+  ok('unexpected bust appends red ✸bust glyph with its writes in k', segBust.includes('\x1b[31m✸bust:140k\x1b[0m'));
 
   // Expected cold (model change between records) → NO glyph.
   const expP = writeFixture('exp.jsonl',

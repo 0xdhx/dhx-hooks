@@ -3553,6 +3553,17 @@ const DISORDER_TOLERANCE_MS = 60000; // matches cold-return gate's 60s slack
 // can never stand in for the predecessor. A compact boundary is written after
 // the calls it follows, so it is in reach by the time the predecessor is; the
 // classifier still requires its timestamp to fall between the two calls.
+// A typed prompt: a main-chain user record the engine stamps `origin.kind: "human"`, not meta. That
+// covers typed, queued-while-busy and accepted-suggestion prompts and typed slash commands; a tool
+// result carries no origin, a task notice is `task-notification`, a peer message `peer` + isMeta.
+// Measured 2026-11-10 over the 400 newest transcripts (human 869, task-notification 1,375, peer 63,
+// tool results 40,419 with none); the stamp exists since CC 2.1.220.
+// INVARIANT: depends on the engine's `origin` stamp on user transcript records (HP-019 schema).
+function isHumanPrompt(r) {
+  return !!r && r.type === 'user' && r.isSidechain !== true && r.isMeta !== true
+    && !!r.origin && typeof r.origin === 'object' && r.origin.kind === 'human';
+}
+
 function parseTranscriptTail(transcriptPath, opts) {
   const o = opts || {};
   const untilKey = typeof o.untilKey === 'string' ? o.untilKey : null;
@@ -3599,6 +3610,8 @@ function parseTranscriptTail(transcriptPath, opts) {
         let r;
         try { r = JSON.parse(line); } catch { continue; }
         if (r.isSidechain === true) continue;
+        // A typed prompt bounds the bust latch's turn (N15, 2026-11-10); only its time is kept.
+        if (r.type === 'user') { if (isHumanPrompt(r)) chunk.push({ type: 'human', timestamp: r.timestamp }); continue; }
         if (r.type === 'system' && typeof r.subtype === 'string' && r.subtype.includes('compact')) { chunk.push(r); continue; }
         if (r.type !== 'assistant' || !r.message || !r.message.usage) continue;
         // CC-synthesized assistant records (model "<synthetic>", no requestId:
@@ -3632,10 +3645,16 @@ function parseTranscriptTail(transcriptPath, opts) {
     const groups = new Map();     // key → terminal-group summary (file order of first terminal record)
     const compacts = [];          // every compact-boundary marker in reach
     let compactTsMs = null;       // newest compact-boundary marker in window
+    let humanTsMs = null;         // newest typed prompt in reach (isHumanPrompt)
     let maxTs = -Infinity;
     let corrupt = false;
 
     for (const r of recs) {
+      if (r.type === 'human') {
+        const t = Date.parse(r.timestamp || '');
+        if (Number.isFinite(t) && (humanTsMs == null || t > humanTsMs)) humanTsMs = t;
+        continue;
+      }
       // /compact writes a system boundary record — expected-cold cause marker.
       if (r.type === 'system') {
         const t = Date.parse(r.timestamp || '');
@@ -3707,7 +3726,7 @@ function parseTranscriptTail(transcriptPath, opts) {
     // Additive (B2): fileOrder = terminal groups by first terminal record in the
     // file — the writer's novelty order, because ts order can put a record
     // appended up to DISORDER_TOLERANCE_MS late BEFORE a recorded one.
-    return { newest, prev, anchor, ttlSecs, corrupt, compactTsMs,
+    return { newest, prev, anchor, ttlSecs, corrupt, compactTsMs, humanTsMs,
       ordered, fileOrder: [...groups.values()], compacts, reachedStart, bytesRead };
   } catch {
     return null;
@@ -3883,11 +3902,16 @@ function classifyCore(tail) {
 // engine still says warm, for the OLD prefix: neither clock speaks for the new
 // one until a request lands, so that gap renders `ttl?`.
 //
-// Bust glyph: red `✸bust[:Nk]` appended when the NEWEST terminal record
-// classifies UNEXPECTED_BUST (diagnostics-first; N missed-input-kilotokens when
-// the server quantified it). Self-clears when the next completed call
-// classifies warm. EXPECTED_COLD causes stay quiet by design (f27). Local
-// session health only — never folded into cross-repo fleet channels.
+// Bust glyph: red `✸bust[×N][:Nk]`, latched from the first UNEXPECTED_BUST of a turn until the next
+// typed prompt (isHumanPrompt; operator, N15 decision 4, 2026-10-22): warm calls, tool results and
+// task notices leave it up, so a session that stopped after a bust still shows it. ×N counts the
+// turn's busts from two on; N k is the cache tokens those calls wrote. The latch lives in the
+// writer's per-session state (recordCacheTelemetry, `turn`), because the 256 KB tail had already
+// lost the turn's opening prompt in 62 % of 778 typed turns (measured 2026-11-10) — a tail-only
+// latch would drop the glyph exactly at the stops it exists for. No writer state (a writer error,
+// no session id): the newest-call reading, as before. The countdown beside it says whether the
+// cache is warm NOW; the glyph says the turn paid a bust. EXPECTED_COLD causes stay quiet by design
+// (f27). Local session health only — never folded into cross-repo fleet channels.
 // Strip a trailing bracketed context-window variant tag from a model id:
 // `claude-opus-5[1m]` -> `claude-opus-5`. Non-strings pass through untouched so
 // the caller's "both sides present" guard keeps working on undefined.
@@ -3913,17 +3937,62 @@ function nativeCacheClock(data) {
   };
 }
 
+// `✸bust`, `×N` from two busts on, `:Nk` the cache tokens the busted calls wrote (operator ruling
+// 2026-11-10, N15 F4: the quota meter charges writes, and every bust records its own write while the
+// server's missed-token figure is absent on heuristic busts).
+function bustGlyph(busts, writes) {
+  const n = busts > 1 ? `×${busts}` : '';
+  const k = Number.isFinite(writes) && writes > 0 ? `:${Math.round(writes / 1000)}k` : '';
+  return ` \x1b[31m✸bust${n}${k}\x1b[0m`;
+}
+
+// The writer's latch, or null when it is absent or malformed (the render then falls back).
+function bustTurnOf(v) {
+  if (!v || typeof v !== 'object') return null;
+  if (!Number.isInteger(v.busts) || v.busts < 0 || !Number.isFinite(v.writes) || v.writes < 0) return null;
+  if (v.lastBustMs != null && !Number.isFinite(v.lastBustMs)) return null;
+  if (v.humanMs != null && !Number.isFinite(v.humanMs)) return null;
+  return v;
+}
+
+// Fold a batch of written rows into the turn's latch. The turn starts at the newest typed prompt the
+// render's window holds; a prompt newer than the latch's starts a new turn, unless the latch already
+// holds a bust after it (that bust belongs to the new turn). Each bust row adds once: the writer's
+// file-order cursor writes every call once, and the latch is saved in the same state write.
+function advanceBustTurn(prevTurn, humanMs, rows) {
+  let turn = bustTurnOf(prevTurn) || { humanMs: null, busts: 0, writes: 0, lastBustMs: null };
+  if (Number.isFinite(humanMs) && (turn.humanMs == null || humanMs > turn.humanMs)) {
+    const keep = turn.lastBustMs != null && turn.lastBustMs > humanMs;
+    turn = keep ? { ...turn, humanMs } : { humanMs, busts: 0, writes: 0, lastBustMs: null };
+  }
+  for (const r of rows || []) {
+    if (!r || r.class !== 'UNEXPECTED_BUST') continue;
+    const ts = Date.parse(r.ts || '');
+    if (!Number.isFinite(ts) || (turn.humanMs != null && ts <= turn.humanMs)) continue;
+    turn = { ...turn, busts: turn.busts + 1, writes: turn.writes + (Number(r.creation) || 0),
+      lastBustMs: turn.lastBustMs == null ? ts : Math.max(turn.lastBustMs, ts) };
+  }
+  return turn;
+}
+
 function getCacheAge(data, tail) {
   return new Promise((resolve) => {
     if (!tail || !tail.anchor) return resolve('');
     const ttl = parseInt(process.env.DHX_CACHE_TTL, 10) || tail.ttlSecs || 3600;
 
-    // Bust glyph (independent of clock validity — a bust already happened).
+    // Bust glyph (independent of clock validity — a bust already happened). From the writer's
+    // per-turn latch when it has one; else today's newest-call reading. A typed prompt newer than
+    // the last bust clears it at once, before the writer sees the next call.
     let glyph = '';
-    const ev = classifyCacheEvent(tail);
-    if (ev && ev.cls === 'UNEXPECTED_BUST') {
-      const kt = ev.missed != null && ev.missed > 0 ? `:${Math.round(ev.missed / 1000)}k` : '';
-      glyph = ` \x1b[31m✸bust${kt}\x1b[0m`;
+    const latch = bustTurnOf(tail.bustTurn);
+    const human = Number.isFinite(tail.humanTsMs) ? tail.humanTsMs : null;
+    if (latch) {
+      if (latch.busts > 0 && !(human != null && latch.lastBustMs != null && human > latch.lastBustMs)) {
+        glyph = bustGlyph(latch.busts, latch.writes);
+      }
+    } else {
+      const ev = classifyCacheEvent(tail);
+      if (ev && ev.cls === 'UNEXPECTED_BUST' && !(human != null && human > tail.newest.tsMs)) glyph = bustGlyph(1, ev.creation);
     }
 
     // Model/effort invalidation vs the anchor turn (both compared only when
@@ -4224,6 +4293,8 @@ function recordCacheTelemetry(data, tail, nowMs) {
   try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {}; } catch { state = {}; }
   const nativeMoved = observeNativeRefresh(state, data);
   if (Array.isArray(state.touches)) tail.touches = state.touches;
+  // The render reads the latch off the tail; an advance below replaces it with the updated one.
+  tail.bustTurn = bustTurnOf(state.turn) || { humanMs: null, busts: 0, writes: 0, lastBustMs: null };
   const key = tail.newest.key;
   // Timer-only refresh — no advance. The newest call is ts-max, so a call
   // appended with an earlier timestamp (inside the parser's disorder
@@ -4372,6 +4443,8 @@ function recordCacheTelemetry(data, tail, nowMs) {
   // cancelled after it re-writes the batch next time (duplicate ids, deduped
   // offline) rather than losing any of it.
   appendSpoolLines(path.join(base, 'cache-events', `${profile}-${sid}.jsonl`), rows);
+  const turn = advanceBustTurn(state.turn, tail.humanTsMs, rows);
+  tail.bustTurn = turn;
 
   // Quota snapshot rides the same advance gate. Sides are recorded as-is
   // (including expired windows — the consumer filters; censoring is data).
@@ -4427,6 +4500,7 @@ function recordCacheTelemetry(data, tail, nowMs) {
     writeAtomic(stateFile, { v: 1, lastEventKey: key, lastFileKey: fileLast.key, lastSweepMs,
       ...(state.native ? { native: state.native } : {}),
       ...(Array.isArray(state.touches) ? { touches: state.touches } : {}),
+      turn,
       last: { tsMs: nw.tsMs, model: nw.model, effort: nw.effort, version: nw.version,
         input: nw.input, read: nw.read, creation: nw.creation, ttlAt: nw.ttlAt == null ? null : nw.ttlAt } });
   } catch { /* state-write failure → at worst a duplicate row; id dedupes offline */ }
@@ -4724,6 +4798,9 @@ module.exports = {
   classifyCacheEvent,
   getCacheAge,
   recordCacheTelemetry,
+  isHumanPrompt,
+  advanceBustTurn,
+  bustGlyph,
   telemetryProfileLetter,
   // Per-segment self-diagnosis (2026-04-26 #4)
   withSegmentDiag,
