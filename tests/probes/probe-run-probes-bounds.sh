@@ -7,7 +7,7 @@
 #                      (64M for the OOM fixtures), self-collected and land in app.slice
 #                      exactly like the scope the runner gives every probe; never touches
 #                      the live repo, ~/.claude, ~/.ccs or ~/.cache)
-# RUNTIME: ~4s idle (six cases run in parallel; the longest is a 1s budget + 2s grace); ~16s
+# RUNTIME: ~4s idle (seven cases run in parallel; the longest is a 1s budget + 2s grace); ~16s
 #          red against the pre-change runner, whose cells (a) and (e) hang to their 15s bound
 #
 # INVARIANT: scripts/run-probes.sh bounds every probe's memory and hard-kills every
@@ -31,12 +31,18 @@
 #       scope prefix is malformed, or whose scope does not start (a real systemd-run rc 1 on an
 #       unknown property), is a [FAIL] naming the cause; it never runs uncapped, there is no
 #       uncapped [WARN], and the next probe meets the same lib and FAILs the same way.
+#   (h) nested transient units (operator ruling 2026-11-11): a probe that starts its own
+#       transient unit (a command-position systemd-run in .sh, a spawn of it in .js) without a
+#       NESTED_SCOPE tag, or with an empty one, is a [FAIL] and never runs; a tagged one runs; a
+#       probe that only NAMES systemd-run (a comment, a quoted string, a PATH-stub function, a
+#       `command -v`) runs. The calls sit in never-taken branches, so no unit ever starts.
 #   Every cell: the runner prints no bash job notice (`line N: PID Killed …`).
 #
 # Backs: docs/decisions.md 2026-10-22 "run-probes.sh bounds every probe: a memory-capped
 #        dhx-cap-probe scope, and a hard kill after its grace"; brief
 #        .planning/backlog/2026-10-21-probe-runner-bounds-no-probe-s-memory-and-its-timeout-cannot-kill.md
-#        AC1 (cells a, e) and AC2 (cells b, f).
+#        AC1 (cells a, e) and AC2 (cells b, f); the nested-unit exception ruled at its close
+#        (cell h).
 #
 # Method (black-box, the REAL loop): each case is a mktemp REPO-shaped tree holding a copy
 # of scripts/run-probes.sh, the repo's own dhx/dhx-cgroup-cap.sh (except the no-lib case)
@@ -295,6 +301,37 @@ EOF
 fixture e probe-fixture-z-after.sh <<<"$Z_AFTER"
 launch e
 
+# ---- (h) nested transient units: the NESTED_SCOPE header lint ---------------------------
+# Stub tree, so the cell runs on every host: the lint judges a probe before any scope exists.
+mk_tree h stub
+NESTED_CALL='if false; then systemd-run --user --scope --quiet -p MemoryMax=16M true; fi'
+fixture h probe-fixture-nested-untagged.sh <<<"$NESTED_CALL
+$MARK_RAN"
+fixture h probe-fixture-nested-tagged.sh 'NESTED_SCOPE: fixture; the call sits in a never-taken branch' <<<"$NESTED_CALL
+$MARK_RAN"
+fixture h probe-fixture-nested-emptytag.sh 'NESTED_SCOPE:' <<<"$NESTED_CALL
+$MARK_RAN"
+fixture h probe-fixture-nested-mention.sh <<'EOF'
+# systemd-run --user --scope true
+systemd-run() { :; }
+command -v systemd-run >/dev/null || :
+echo "systemd-run --user --scope true" >/dev/null
+d="$(cd "$(dirname "$0")/../../mark" && pwd)"
+: > "$d/$(basename "$0" .sh).ran"
+exit 0
+EOF
+fixture h probe-fixture-nested-spawn.js <<'EOF'
+const fs = require('fs'), path = require('path');
+if (false) require('child_process').spawnSync('systemd-run', ['--user', '--scope', 'true']);
+fs.writeFileSync(path.join(__dirname, '..', '..', 'mark', 'probe-fixture-nested-spawn.ran'), '');
+EOF
+fixture h probe-fixture-nested-mention.js <<'EOF'
+const fs = require('fs'), path = require('path');
+const cmd = 'systemd-run --user --scope true';  // a string under test, never run
+fs.writeFileSync(path.join(__dirname, '..', '..', 'mark', 'probe-fixture-nested-mention-js.ran'), cmd ? '' : '');
+EOF
+launch h
+
 wait
 
 out()  { cat "$ROOT/$1/out" 2>/dev/null; }
@@ -437,8 +474,27 @@ assert "(e) the next probe ran and passed" \
   "$([ -f "$ROOT/e/mark/z-after.ran" ] && [ "$(has e '^Probes: 1 passed, 1 failed \(incl\. 1 timed out')" = true ] && echo true || echo false)"
 assert "(e) no bash job notice" "$(hasnt e "$NOTICE")"
 
+# ---- (h) -----------------------------------------------------------------------------------
+NS_RX='starts its own transient unit without a NESTED_SCOPE tag \(line [0-9]+: '
+assert "(h) liveness: the runner printed a Probes: line" "$(has h '^Probes:')"
+assert "(h) untagged .sh call is a [FAIL] naming the line" \
+  "$(has h "^\[FAIL\] probe-fixture-nested-untagged\.sh — ${NS_RX}if false; then systemd-run --user")"
+assert "(h) untagged .sh call never ran" "$([ ! -f "$ROOT/h/mark/probe-fixture-nested-untagged.ran" ] && echo true || echo false)"
+assert "(h) .js spawn of systemd-run is a [FAIL]" "$(has h "^\[FAIL\] probe-fixture-nested-spawn\.js — ${NS_RX}")"
+assert "(h) .js spawn never ran" "$([ ! -f "$ROOT/h/mark/probe-fixture-nested-spawn.ran" ] && echo true || echo false)"
+assert "(h) an empty NESTED_SCOPE tag is a [FAIL]" "$(has h '^\[FAIL\] probe-fixture-nested-emptytag\.sh — empty NESTED_SCOPE tag')"
+assert "(h) empty-tag probe never ran" "$([ ! -f "$ROOT/h/mark/probe-fixture-nested-emptytag.ran" ] && echo true || echo false)"
+for n in nested-tagged nested-mention nested-mention-js; do
+  assert "(h) probe-fixture-$n ran" "$([ -f "$ROOT/h/mark/probe-fixture-$n.ran" ] && echo true || echo false)"
+done
+assert "(h) no [FAIL] for the tagged or mention-only probes" \
+  "$(hasnt h '^\[FAIL\] probe-fixture-nested-(tagged|mention)')"
+assert "(h) the three refusals join the red: roster" "$([ "$(count h '^  red: probe-fixture-nested-(untagged|spawn|emptytag)\.')" = 3 ] && echo true || echo false)"
+assert "(h) summary: 3 passed, 3 failed" "$(has h '^Probes: 3 passed, 3 failed')"
+assert "(h) no bash job notice" "$(hasnt h "$NOTICE")"
+
 if [[ "$FAIL" -ne 0 ]]; then
-  for c in a b c d d2 e f-badprefix f-nostart; do
+  for c in a b c d d2 e f-badprefix f-nostart h; do
     [[ -d "$ROOT/$c" ]] || continue
     echo "--- case $c (rc=$(rc "$c"), run $(secs "$c")s):"
     grep -vE '^---$' <<<"$(out "$c")" | sed 's/^/     /'

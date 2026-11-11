@@ -19,6 +19,11 @@
 #   the run goes on uncapped and says so in ONE [WARN] line, which never fails it by itself.
 #   On a host that CAN cap, a probe whose scope prefix is refused or whose scope does not
 #   start is a [FAIL] and never runs uncapped (operator ruling 2026-10-22). See "Per-probe memory cap and hard kill" below.
+#   A probe that starts its own transient unit (systemd-run, busctl StartTransientUnit,
+#   dhx-cgroup-selfscope, the cap lib's dhx_cgroup_prefix_tokens) moves that work outside the
+#   cap and the kill, so it must say so: `NESTED_SCOPE: <why, and the cap it applies>` in its
+#   header, else it is a [FAIL] and never runs (operator ruling 2026-11-11). See "Nested
+#   transient units" below.
 # Stuck probes no longer block the pre-commit gate — exit code 124 = TIMED OUT (137 once the
 #   watchdog's SIGKILL was needed).
 #
@@ -565,8 +570,9 @@ probe_budget() {
 # unneeded given the TERM-handler wrapper, and would change the gate's and the interceptor's
 # scopes too. `RuntimeMaxSec` would add a second clock racing the load-aware extension below.
 #
-# RESIDUALS. A probe that itself runs `systemd-run --scope` moves that child into its own
-# scope, outside this cap and outside the scope kill. A SIGKILLed probe cannot clean its
+# RESIDUALS. A probe that itself starts a transient unit moves that work into a unit of its
+# own, outside this cap and outside the scope kill: a declared exception since 2026-11-11, made
+# visible by the NESTED_SCOPE lint ("Nested transient units" below). A SIGKILLed probe cannot clean its
 # scratch root (.planning/backlog/2026-10-15-probe-shell-oracle-leaks-its-scratch-root-when-the-runner-ti.md
 # AC2). An interrupted runner (INT/TERM/HUP) relies on `timeout -k`, which reaches the probe's
 # process group but not a setsid'd straggler. The uncapped path (no lib, no manager) has the
@@ -605,6 +611,122 @@ probe_memory_max() {
 
 # MiB value of an accepted cap token.
 mem_mib() { case "$1" in *G) echo $(( ${1%G} * 1024 )) ;; *M) echo "${1%M}" ;; esac; }
+
+# ----- Nested transient units: a declared exception, enforced by a header lint (2026-11-11) -----
+# Any process that can reach the user bus can ask the user manager to start a unit anywhere in
+# the user's tree, and a nested `systemd-run --scope` ignores the caller's cgroup: a scope has no
+# child units. So work a probe deliberately moves into its own transient unit is outside this
+# runner's memory cap and its scope kill, on the validation worker too (its jail is
+# `bwrap --dev-bind / /`, the bus included). Operator ruling 2026-11-11, at the probe-runner-bounds
+# close: that is a stated exception, like the no-manager host, and the runner makes every such
+# escape visible. A probe that starts one must carry `NESTED_SCOPE: <why, and the cap it applies>`
+# in its header (`# ` or `// `), else it is a [FAIL] and never runs; an empty tag is a [FAIL] too.
+# What counts as starting one (lexical): in a .sh probe, a command-position `systemd-run` (any
+# path), `dhx-cgroup-selfscope[.sh]` run directly or through bash/sh/source/., a call to
+# `dhx_cgroup_prefix_tokens`, or busctl/gdbus/dbus-send with StartTransientUnit in the same
+# command; comments, quoted strings holding a space, heredoc bodies, `command -v`, `for … in`
+# lists and function definitions (PATH stubs) do not count, and `$( )` / backticks inside
+# double quotes do. In a .js probe, one of those names as the first argument of
+# spawn/exec/execFile/fork (sync or not). A grep prefilter keeps the awk pass off every probe
+# that never names them. RESIDUALS (stated with the ruling): a call built at run time (a name
+# in a variable, an eval, an array expansion of a prefix) and an indirect one (the probe runs a
+# script or hook that starts the unit — dhx-pytest-cgroup-cap.sh, the nul-zero-fill harness)
+# are invisible to a per-file lint.
+NESTED_SCOPE_RX='systemd-run|StartTransientUnit|dhx-cgroup-selfscope|dhx_cgroup_prefix_tokens'
+NESTED_SCOPE_JS_RX="(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)[[:space:]]*\\([[:space:]]*['\"\`]([^'\"\`]*/)?(systemd-run|dhx-cgroup-selfscope(\\.sh)?)([^A-Za-z0-9_.-]|\$)"
+NESTED_SCOPE_AWK=$(cat <<'AWK'
+# nested-scope lint: prints "LINE<TAB>text" for the first command-position launch of a transient unit.
+function emitq(   b) { b = qbuf; qbuf = ""; if (b ~ /[ \t\n]/) out = out " Q "; else out = out b }
+function analyze(text, ln,   t, segs, n, i) {
+  t = text
+  gsub(/function[ \t]+[A-Za-z0-9_.:-]+/, " FNDEF ", t)
+  gsub(/[A-Za-z0-9_.:-]+[ \t]*\([ \t]*\)/, " FNDEF ", t)
+  gsub(/&&|\|\||[;&|(){}`]/, "\n", t)
+  n = split(t, segs, "\n")
+  for (i = 1; i <= n; i++) if (seg_hit(segs[i])) { print ln "\t" text; found = 1; exit 0 }
+}
+function base(w) { sub(/.*\//, "", w); return w }
+function seg_hit(s,   w, n, i, b, nb) {
+  n = split(s, w, /[ \t]+/)
+  i = 1; if (w[i] == "") i++
+  while (i <= n) {
+    if (w[i] ~ /^(!|if|then|do|else|elif|while|until|time|exec|nohup|setsid|sudo|nice)$/) { i++; continue }
+    if (w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { i++; continue }
+    if (w[i] == "env") { i++; while (i <= n && (w[i] ~ /^-/ || w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*=/)) { if (w[i] ~ /^-[uCS]$/) i++; i++ } continue }
+    if (w[i] == "timeout") { i++; while (i <= n && w[i] ~ /^-/) { if (w[i] ~ /^-[ks]$/) i++; i++ } i++; continue }
+    if (w[i] == "command") { if (w[i+1] ~ /^-[vV]/) return 0; i++; if (w[i] == "-p") i++; continue }
+    break
+  }
+  if (i > n) return 0
+  b = base(w[i]); nb = base(w[i+1])
+  if (b == "systemd-run" || b ~ /^dhx-cgroup-selfscope(\.sh)?$/ || b == "dhx_cgroup_prefix_tokens") return 1
+  if (b ~ /^(bash|sh|source|\.)$/ && nb ~ /^dhx-cgroup-selfscope(\.sh)?$/) return 1
+  if (b ~ /^(busctl|gdbus|dbus-send)$/ && s ~ /StartTransientUnit/) return 1
+  return 0
+}
+BEGIN { sp = 1; st[1] = "U"; dep[1] = 0; out = ""; qbuf = ""; hd = ""; startln = 1 }
+{
+  line = $0
+  if (hd != "") { l = line; if (hdtab) sub(/^\t+/, "", l); if (l == hd) hd = ""; next }
+  if (out == "" && st[sp] == "U" && sp == 1) startln = NR
+  L = length(line); prev = ""
+  for (k = 1; k <= L; k++) {
+    c = substr(line, k, 1); ctx = st[sp]
+    if (ctx == "S") { if (c == "'") { sp--; if (st[sp] == "D") qbuf = qbuf "x"; else emitq() } else qbuf = qbuf c; prev = c; continue }
+    if (ctx == "D") {
+      if (c == "\\") { qbuf = qbuf substr(line, k, 2); k++; prev = ""; continue }
+      if (c == "\"") { sp--; emitq(); prev = c; continue }
+      if (c == "$" && substr(line, k+1, 1) == "(" && substr(line, k+2, 1) != "(") { qbuf = qbuf "x"; out = out " ; "; sp++; st[sp] = "U"; dep[sp] = 0; bt[sp] = 0; k++; prev = ""; continue }
+      if (c == "`") { qbuf = qbuf "x"; out = out " ; "; sp++; st[sp] = "U"; dep[sp] = 0; bt[sp] = 1; prev = ""; continue }
+      qbuf = qbuf c; prev = c; continue
+    }
+    # U context
+    if (c == "\\") { if (k == L) { prev = " "; continue } out = out "_"; k++; prev = "_"; continue }
+    if (c == "#" && (prev == "" || prev ~ /[ \t;&|()]/)) break
+    if (c == "'") { sp++; st[sp] = "S"; if (st[sp-1] != "D") qbuf = ""; prev = c; continue }
+    if (c == "\"") { sp++; st[sp] = "D"; qbuf = ""; prev = c; continue }
+    if (sp > 1 && bt[sp] == 0 && c == "(") dep[sp]++
+    if (sp > 1 && bt[sp] == 0 && c == ")") { if (dep[sp] == 0) { sp--; out = out " ; "; prev = c; continue } dep[sp]-- }
+    if (sp > 1 && bt[sp] == 1 && c == "`") { sp--; out = out " ; "; prev = c; continue }
+    if (c == "<" && substr(line, k, 2) == "<<" && substr(line, k, 3) != "<<<") {
+      r = substr(line, k+2); hdtab = (r ~ /^-/); sub(/^-/, "", r); sub(/^[ \t]*/, "", r)
+      if (match(r, /^['"]?[A-Za-z_][A-Za-z0-9_]*/)) { hd = substr(r, RSTART, RLENGTH); gsub(/['"]/, "", hd) }
+    }
+    out = out c; prev = c
+  }
+  if (sp == 1) { analyze(out, startln); out = "" } else out = out "\n"
+}
+END { exit found ? 0 : 1 }
+AWK
+)
+# nested_scope_check PROBE — status 0 when the probe declares NESTED_SCOPE or starts no transient
+# unit of its own; else status 1 with the [FAIL] reason on stdout. A lint that cannot run fails
+# closed: an unread probe is not a clean one.
+nested_scope_check() {
+  local file="$1" tag hit rc
+  tag=$(grep -m1 -E '^(# |// )NESTED_SCOPE:' "$file" 2>/dev/null)
+  if [ -n "$tag" ]; then
+    tag=${tag#*NESTED_SCOPE:}; tag=${tag//[[:space:]]/}
+    [ -n "$tag" ] && return 0
+    echo "empty NESTED_SCOPE tag; it must say why the probe starts its own transient unit and the cap it applies"
+    return 1
+  fi
+  grep -qE "$NESTED_SCOPE_RX" "$file" 2>/dev/null || return 0
+  case "$file" in
+    *.sh)
+      hit=$(awk "$NESTED_SCOPE_AWK" "$file" 2>&1); rc=$?
+      [ "$rc" -eq 1 ] && return 0
+      if [ "$rc" -ne 0 ]; then echo "the nested-transient-unit lint could not read it (awk exit $rc)"; return 1; fi
+      hit="${hit%%$'\t'*}:${hit#*$'\t'}" ;;
+    *.js)
+      hit=$(grep -nE "$NESTED_SCOPE_JS_RX" "$file" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*(//|\*)' | head -1)
+      [ -z "$hit" ] && return 0 ;;
+    *) return 0 ;;
+  esac
+  hit=$(printf '%s' "$hit" | tr -s ' \t\n' ' ')
+  echo "starts its own transient unit without a NESTED_SCOPE tag (line ${hit%%:*}: ${hit#*:}" | cut -c1-200 | sed 's/ *$/)/'
+  return 1
+}
 
 # The in-scope wrapper, a constant run as
 #   bash -c "$SCOPE_WRAP" run-probes-scope <start-marker> <report> <interp> <probe>
@@ -884,6 +1006,15 @@ for p in "$REPO"/tests/probes/probe-*.{js,sh}; do
     echo "[FAIL] $(basename "$p") — malformed SUITE_MEMORY_MAX tag (${MEM#MALFORMED:}); expected <N>M or <N>G, at most 12G."
     echo "       Refusing to run it under the default cap: a silently-ignored tag is"
     echo "       indistinguishable from never having written one."
+    FAIL=$((FAIL+1))
+    FAILED_NAMES+=("$(basename "$p")")
+    echo "---"
+    continue
+  fi
+  if ! _ns=$(nested_scope_check "$p"); then
+    echo "[FAIL] $(basename "$p") — $_ns"
+    echo "       Work it moves into its own transient unit runs outside this runner's memory cap and"
+    echo "       timeout kill. Declare it in the header: NESTED_SCOPE: <why, and the cap it applies>."
     FAIL=$((FAIL+1))
     FAILED_NAMES+=("$(basename "$p")")
     echo "---"

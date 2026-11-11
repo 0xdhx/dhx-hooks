@@ -38,6 +38,9 @@
 #
 # SAFE_FOR_LIVE: yes  (Tier 1 read-only file read; Tier 2 dry-run `true`
 #                      inside a transient scope unit that self-cleans on exit.)
+# NESTED_SCOPE: the transient scope IS the precondition under test (can this host start a capped
+#               user scope?); it runs only `true`, under its own MemoryMax=4G, MemorySwapMax=0 and
+#               RuntimeMaxSec=60s, outside run-probes.sh's scope (operator ruling 2026-11-11).
 # RUNTIME: ~1-2s
 
 set -u
