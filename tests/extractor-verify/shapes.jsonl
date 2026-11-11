@@ -1882,3 +1882,14 @@
 {"cwd": "@LANE@", "c": "X='a'; cd @LANE@; eval \"echo $X\"; echo hi > f", "src": "2026-11-10 worktree write guard joins WJ2", "bash": "writes the lane's f (control: no pasted cd)"}
 {"cwd": "@LANE@", "c": "source /dev/stdin <<< 'cd @SHARED@'; echo hi > f", "src": "2026-11-10 worktree write guard joins WJ3", "bash": "writes the shared primary's f (the sourced script's cd runs in this shell)"}
 {"cwd": "@LANE@", "c": "X='a; cd @SHARED@'; eval \"echo $X\"; cd /nonexistent-dhx; echo hi > f", "src": "2026-11-10 worktree write guard joins WJ4", "bash": "writes the shared primary's f (the later cd fails)"}
+{"cwd": "/tmp", "c": "G=cd; $G /dev; cp /etc/hostname sda", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes /dev/sda (G=cd runs cd /dev)"}
+{"cwd": "/tmp", "c": "cd /tmp; G=cd; $G /dev; tee sda </dev/null", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes /dev/sda"}
+{"cwd": "/tmp", "c": "G=cd; $G /dev; dd if=/dev/zero of=sda", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes /dev/sda"}
+{"cwd": "/tmp", "c": "G=echo; $G /dev; tee sda", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes /tmp/sda (control: echo)"}
+{"cwd": "/tmp", "c": "for G in cd; do $G /dev; tee sda </dev/null; done", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes /dev/sda (loop variable)"}
+{"cwd": "/tmp", "c": "G=c'd'; $G /dev; tee sda </dev/null", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes /dev/sda (mixed-quote value)"}
+{"cwd": "/tmp", "c": "(G=cd; $G /dev); tee sda </dev/null", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes /tmp/sda (subshell)"}
+{"cwd": "/tmp", "c": "G=cd; $G /dev; cd -; tee sda </dev/null", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes /tmp/sda (cd - goes back)"}
+{"cwd": "/tmp", "c": "$X /dev; tee sda </dev/null", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes /tmp/sda when X is unset (price: read both ways)"}
+{"cwd": "@LANE@", "c": "H=cd; $H @SHARED@; echo hi > m", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes the shared primary's m"}
+{"cwd": "@LANE@", "c": "H=echo; $H @SHARED@; echo hi > m", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes the lane's m (control)"}
