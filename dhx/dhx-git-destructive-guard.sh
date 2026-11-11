@@ -1718,6 +1718,9 @@ _rt_files() {
   done
   [[ "$head" == ln || $gitcopy -eq 1 ]] || return 0
   [[ ${#ops[@]} -gt 0 ]] || return 0
+  # A scope (or an ancestor) past JOIN_CAP has given up directories it may be in (a cd there is not read, a join
+  # into it is skipped), so where its links land cannot be told (review 10; an absolute destination too: stated).
+  if [[ ${#JOIN_OVER[@]} -gt 0 ]] && _join_over "$sc"; then RT_ANY=1; return 0; fi
   # Destination (index=path): -t DIR, else the last operand (ln with one operand: ./basename).
   local didx dpath
   if [[ -n "$tdir" ]]; then didx="${tdir%%=*}" dpath="${tdir#*=}"
@@ -3095,6 +3098,11 @@ _join_scopes() {
   IFS=, read -ra froms <<<"$2"
   # A reading marked past a cap (JOIN_OVER) gave up some of its directories: the scope it joins is marked too.
   for f in "${froms[@]}"; do [[ -n "${JOIN_OVER[$f]+x}" ]] && JOIN_OVER[$tgt]=1; done
+  # A scope (or an ancestor) already past the cap refuses every later git command run there, and a link recorded
+  # there cannot be told (_rt_files), so its directories are not read again: re-unioning its candidates for each
+  # later join only spent the deadline (300 stretches each joining a new directory: 2.1 s against 0.6 s before
+  # stretches were joined; D8 audit).
+  if [[ ${#JOIN_OVER[@]} -gt 0 ]] && _join_over "$tgt"; then return; fi
   local -A _RS_SEEN=()
   RS_COUNT=0
   scope_cwds_var "$tgt"; own="$SCOPE_OUT"

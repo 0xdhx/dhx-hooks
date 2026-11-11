@@ -4098,6 +4098,18 @@ _assert_block "MR54: STATED thirty links at one path judged thirty times pass th
 _mr55="$(for k in $(seq 1 50); do printf 'false && cd /tmp/mr55c%s; ' "$k"; done)ln -s /tmp L; git -C L -c core.hooksPath=/dev/null status"
 _run_in "$_D/norepo" "$_mr55"
 _assert_block "MR55: STATED fifty skipped cds joined back before an ln spend the guard's 48 realpath forks: the link cannot be told and the override is refused (none in the 60-day corpus)"
+_run_in "$_D/enr" 'true && D=$(mktemp -d) && cd "$D" && git -c core.hooksPath=/dev/null status' # mktemp-gate: guard input text (JSON on stdin), never run
+_rh_block "MR56: STATED a mktemp directory assigned inside an && stretch gets no PATH HINT, even for a later operand of its own chain (D8 audit, corpus r9: 1 call; relayed to the operator)" "$_UNK"
+_run_in "$_D/enr" $'false &&\nD=$(mktemp -d)\ncd "$D"; git -c core.hooksPath=/dev/null status' # mktemp-gate: guard input text (JSON on stdin), never run
+_rh_block "MR58: PIN an assignment a stretch may skip gives no PATH HINT outside its chain, after a newline too (review 8)" "$_UNK"
+_run_in "$_D/enr" "if false; then 'fi'; D=\$(mktemp -d); fi; git -C \"\$D\" -c core.hooksPath=/dev/null status" # mktemp-gate: guard input text (JSON on stdin), never run
+_rh_block "MR59: PIN the same in an if body holding a quoted fi (review 8)" "$_UNK"
+_run "$CWD" "( [ -d / ] && { cd $_D/norepo; dirs $'\\x1a'; }; ln -s $_D/enr L60 ); git -c core.hooksPath=/dev/null -C $_D/norepo/L60 commit -m x"
+_rh_block "MR60: FIX a link recorded in a scope past the join cap cannot be told (review 10: the skipped join hid where ln ran)" "$_UNK"
+_run "$CWD" "( dirs $'\\x1a'; cd $_D/norepo; ln -s $_D/enr L61 ); git -c core.hooksPath=/dev/null -C $_D/norepo/L61 commit -m x"
+_rh_block "MR61: FIX the same where the scope is past the cap before its cd (review 10; allowed by the guard before 2026-11-11 too)" "$_UNK"
+_run_in "$_D/enr" "source <(printf '%s\\n' 'echo hi'); git -c core.hooksPath=/dev/null status"
+_assert_block "MR57: STATED a producer body sourced in a string naming core.hooksPath meets producerBodies' kept gate (an overflow refusal; none in the 60-day corpus)"
 _mr37="$(for k in $(seq 1 70); do printf 'if a; then '; done)cd /tmp$(for k in $(seq 1 70); do printf '; fi'; done); git status"
 _run_in "$_D/norepo" "$_mr37"
 _assert_block "MR37: STATED a new refusal: stretches nested past 64 stop the extraction (the step budget's refusal; none in the 60-day corpus)"
