@@ -3041,6 +3041,11 @@ prev_cwds_var() {
 # candidates the scope is marked JOIN_OVER (its own list kept), and a git command run there is refused. A cd's
 # own list is de-duplicated and bounded the same way (_cd_dedupe).
 JOIN_CAP=64
+# Past JOIN_RECS_CAP join records in one string the whole string is past the cap (JOIN_OVER on scope 0): every
+# later git command is refused at once, and no later join is read. Stretches under JOIN_CAP still cost a join each,
+# and 300 of them met the deadline under contention, whose host-stall reading allows (D8 audit follow-up; answered
+# under the goodnight grant, option B: no call in the 60-day corpus holds more than 4 join records).
+JOIN_RECS_CAP=64 JOIN_RECS=0
 # CDPATH entries a relative cd may land under: the hook environment's, then the string's own (the
 # `^cdpath` record); "\x1f" = an entry known only at run time.
 CDPATH_ENTRIES=()
@@ -3694,6 +3699,7 @@ if [[ $EXTRACTED -eq 1 ]]; then
       continue
     fi
     if [[ $n -eq 0 && "$sc" == *'<'* ]]; then
+      if (( ++JOIN_RECS > JOIN_RECS_CAP )); then JOIN_OVER[0]=1; continue; fi
       _join_scopes "${sc%%<*}" "${sc#*<}"
       continue
     fi
