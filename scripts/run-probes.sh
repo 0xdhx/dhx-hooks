@@ -627,11 +627,13 @@ mem_mib() { case "$1" in *G) echo $(( ${1%G} * 1024 )) ;; *M) echo "${1%M}" ;; e
 # command; comments, quoted strings holding a space, heredoc bodies, `command -v`, `for … in`
 # lists and function definitions (PATH stubs) do not count, and `$( )` / backticks inside
 # double quotes do. In a .js probe, one of those names as the first argument of
-# spawn/exec/execFile/fork (sync or not). A grep prefilter keeps the awk pass off every probe
-# that never names them. RESIDUALS (stated with the ruling): a call built at run time (a name
-# in a variable, an eval, an array expansion of a prefix) and an indirect one (the probe runs a
-# script or hook that starts the unit — dhx-pytest-cgroup-cap.sh, the nul-zero-fill harness)
-# are invisible to a per-file lint.
+# spawn/exec/execFile/fork (sync or not), matched line by line: a call split across lines
+# (`spawnSync(` then the name on the next line) is not seen, and a string holding call-shaped
+# text is refused like a call (tag the probe or reword the string). Both found by close-review
+# round 2. A grep prefilter keeps the awk pass off every probe that never names them. RESIDUALS
+# (stated with the ruling): a call built at run time (a name in a variable, an eval, an array
+# expansion of a prefix) and an indirect one (the probe runs a script or hook that starts the
+# unit — dhx-pytest-cgroup-cap.sh, the nul-zero-fill harness) are invisible to a per-file lint.
 NESTED_SCOPE_RX='systemd-run|StartTransientUnit|dhx-cgroup-selfscope|dhx_cgroup_prefix_tokens'
 NESTED_SCOPE_JS_RX="(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)[[:space:]]*\\([[:space:]]*['\"\`]([^'\"\`]*/)?(systemd-run|dhx-cgroup-selfscope(\\.sh)?)([^A-Za-z0-9_.-]|\$)"
 NESTED_SCOPE_AWK=$(cat <<'AWK'
