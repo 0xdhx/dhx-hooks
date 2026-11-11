@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-session-registry-prompt.sh — UserPromptSubmit hook
-# Patterns: HP-008 (UserPromptSubmit session_id/cwd/transcript_path), HP-017 (plugin manifest), HP-043 + HP-044 ($TMUX-absent pane resolution via /proc-ancestry → pane_pid), HP-028 (no `cmd | grep -m` under pipefail — pane map built via here-string), HP-079 (CC neither waits on nor kills a hook's setsid-detached child)
+# Patterns: HP-008 (UserPromptSubmit session_id/cwd/transcript_path), HP-017 (plugin manifest), HP-043 + HP-044 ($TMUX-absent pane resolution via /proc-ancestry → pane_pid), HP-028 (no `cmd | grep -m` under pipefail — pane map built via here-string), HP-079 (CC neither waits on nor kills a hook's setsid-detached child), HP-109 (hook env CLAUDE_CODE_SESSION_ID == stdin session_id — the hand-run gate)
 #
 # Self-backfill producer for the alive-session recovery registry. Replaces the
 # retired SessionStart `dhx-session-registry-start.sh` (birth capture). On each
@@ -120,6 +120,21 @@ _SCH_HB_KEY=""
 if [ -z "${_SCH_AGENT:-}" ] && [ -n "${_SCH_SID:-}" ] && [ "${QW_CELL:-}" != "1" ]; then
   _SCH_HB_KEY=$(_dhx_digest16 "$_SCH_SID") || _SCH_HB_KEY=""
 fi
+# D-28: BOTH identities — the one from stdin and the one visible in this process's environment.
+# Digested only when a record is still possible, so an ineligible prompt pays no extra fork.
+_SCH_ENV_KEY=""
+[ -z "$_SCH_HB_KEY" ] || _SCH_ENV_KEY=$(_dhx_digest16 "${CLAUDE_CODE_SESSION_ID:-}") || _SCH_ENV_KEY=""
+# THE HAND-RUN GATE (2026-11-11), on the LIVE root only: with neither cache variable set, write only
+# when CLAUDE_CODE_SESSION_ID is non-empty and its digest equals the stdin session digest. Every real
+# fire agrees (every live reference record on disk, measured 2026-11-11: HP-109, the observation
+# cross-repo XR-40 D-28 asked for); a hand run does not (a fresh stdin id under a CC Bash tool, or no env id in a plain
+# terminal). Its schedule partner is a separately registered hook a hand run never invokes, so an
+# ungated hand run left a reference record health scored DEAD in the live cache. A redirected run
+# (fixtures, probes) is not gated: it writes where it was pointed. Probe: probe-schedule-wiring.sh [B25].
+if [ -n "$_SCH_HB_KEY" ] && [ -z "${DHX_HOOKS_CACHE_DIR:-}" ] && [ -z "${DHX_SCHEDULE_CACHE_DIR:-}" ] \
+   && { [ -z "${CLAUDE_CODE_SESSION_ID:-}" ] || [ "$_SCH_ENV_KEY" != "$_SCH_HB_KEY" ]; }; then
+  _SCH_HB_KEY=""
+fi
 # The EVENT digest: the RAW payload this hook already holds. `$(cat)` above already stripped
 # trailing newlines — that is the canonicalisation, and the Node side strips identically. The
 # two sides therefore agree WITHOUT any inter-hook communication, which the execution model
@@ -152,9 +167,6 @@ _dhx_sch_record() {
 }
 if [ -n "$_SCH_HB_KEY" ]; then
   _SCH_LEG=prompt
-  # D-28: BOTH identities — the one from stdin and the one visible in this process's
-  # environment — so a later plan can OBSERVE whether they agree instead of assuming it.
-  _SCH_ENV_KEY=$(_dhx_digest16 "${CLAUDE_CODE_SESSION_ID:-}") || _SCH_ENV_KEY=""
   # `kind:"undigested"` (event_hash null, file part `none`) keeps the printf total. In
   # practice the session key and the event key share one digest chain, so an empty event
   # key with a non-empty session key does not occur — the arm exists so no shape is unwritable.

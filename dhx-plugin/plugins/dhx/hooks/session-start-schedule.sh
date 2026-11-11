@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-plugin session-start-schedule — the /dhx:schedule SessionStart PAIR, as its own hook.
-# Patterns: HP-015, HP-080, HP-103
+# Patterns: HP-015, HP-080, HP-103, HP-109
 # Registered beside session-start.sh in hooks.json (SessionStart, startup|resume|clear|compact).
 # Receives the same stdin JSON CC hands every SessionStart hook (session_id, source, etc.).
 #
@@ -86,6 +86,22 @@ _SCH_HB_KEY=$(_dhx_digest16 "$SID") || _SCH_HB_KEY=""
 # cannot talk, so each hashes its own stdin; this leg's schedule side is this hook's own CHILD,
 # in this process, so handing it the value is parent-to-child, not an inter-hook channel.
 _SCH_EV_KEY=$(_dhx_digest16 "$INPUT") || _SCH_EV_KEY=""
+# D-28: BOTH identities — the one from stdin and the one visible in this process's environment.
+# Digested only when a record is still possible.
+_SCH_ENV_KEY=""
+[ -z "$_SCH_HB_KEY" ] || _SCH_ENV_KEY=$(_dhx_digest16 "${CLAUDE_CODE_SESSION_ID:-}") || _SCH_ENV_KEY=""
+# THE HAND-RUN GATE (2026-11-11), on the LIVE root only: with neither cache variable set, write only
+# when CLAUDE_CODE_SESSION_ID is non-empty and its digest equals the stdin session digest. Every real
+# fire agrees (every live reference record on disk, measured 2026-11-11: HP-109, the observation
+# cross-repo XR-40 D-28 asked for); a hand run does not. A withheld occurrence also blanks the EVENT digest, which is what
+# the child is handed below: the renderer writes no record without one ("no digest, no record"), so a
+# hand run leaves neither half in the live cache, where it once left a reference health scored DEAD
+# (renderer absent) or an ownerless paired session (renderer present). The child still runs and
+# prints. A redirected run (fixtures, probes) is not gated. Probe: probe-schedule-wiring.sh [B25].
+if [ -n "$_SCH_HB_KEY" ] && [ -z "${DHX_HOOKS_CACHE_DIR:-}" ] && [ -z "${DHX_SCHEDULE_CACHE_DIR:-}" ] \
+   && { [ -z "${CLAUDE_CODE_SESSION_ID:-}" ] || [ "$_SCH_ENV_KEY" != "$_SCH_HB_KEY" ]; }; then
+  _SCH_HB_KEY=""; _SCH_EV_KEY=""
+fi
 # RECORD LAYOUT (schema_version 2 — cross-repo docs/research/2026-08-23-dhx-schedule-beat-record-
 # layout-and-gc-design.md §1-§2): one directory per session, one IMMUTABLE file per occurrence,
 #   <root>/session-start/<session16>/<event16|none>.<fired_ms>.<pid>.<nonce>.json
@@ -165,9 +181,6 @@ _SCH_TERM_SEEN=""
 _SCH_OCC=""
 if [ -n "$_SCH_HB_KEY" ]; then
   _SCH_LEG=session-start
-  # D-28: BOTH identities — the one from stdin and the one visible in this process's
-  # environment — so a later plan can OBSERVE whether they agree instead of assuming it.
-  _SCH_ENV_KEY=$(_dhx_digest16 "${CLAUDE_CODE_SESSION_ID:-}") || _SCH_ENV_KEY=""
   # `kind:"undigested"` (event_hash null, file part `none`) keeps the printf total. In
   # practice the session key and the event key share one digest chain, so an empty event
   # key with a non-empty session key does not occur — the arm exists so no shape is unwritable.

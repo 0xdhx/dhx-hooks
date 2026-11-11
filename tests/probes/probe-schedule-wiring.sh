@@ -261,8 +261,10 @@ JSEOF
   if command -v node >/dev/null 2>&1; then
     printf '%s' "$PAYLOAD" | env HOME="$FH" REC="$REC" DHX_SCHEDULE_RENDERER="$SB/render.cjs" \
       bash "$PROMPT_SHIM" >/dev/null 2>&1
-    printf '%s' "$PAYLOAD" | env HOME="$FH" bash "$REGISTRY_HOOK" >/dev/null 2>&1
-    printf '%s' "$PAYLOAD" | env HOME="$FH" bash "$REGISTRY_HOOK" >/dev/null 2>&1
+    # A REAL FIRE carries its own session id in the environment too; without it the live-root
+    # hand-run gate ([B25]) withholds the record, which is not what this cell measures.
+    printf '%s' "$PAYLOAD" | env HOME="$FH" CLAUDE_CODE_SESSION_ID=probe-sched-0001 bash "$REGISTRY_HOOK" >/dev/null 2>&1
+    printf '%s' "$PAYLOAD" | env HOME="$FH" CLAUDE_CODE_SESSION_ID=probe-sched-0001 bash "$REGISTRY_HOOK" >/dev/null 2>&1
     A=$(head -1 "$REC" 2>/dev/null)
     SESS_DIR=$(ls -d "$FH"/.cache/dhx/hooks/prompt/*/ 2>/dev/null | head -1)
     BEAT=$(ls "$SESS_DIR"*.json 2>/dev/null | head -1)
@@ -312,9 +314,10 @@ console.log(n+" "+bad);' "$STORE" "$FH/.cache/dhx/hooks" 2>"$SB/v-err")
     # is one unpaired occurrence that the multiset reader scores DEAD.
     FH5="$SB/home5"; mkdir -p "$FH5/.claude"
     SUBP='{"session_id":"probe-sched-0001","transcript_path":"/probe/x.jsonl","agent_id":"agent-9","cwd":"/probe","prompt":"p"}'
-    printf '%s' "$SUBP" | env HOME="$FH5" bash "$REGISTRY_HOOK" >/dev/null 2>&1
+    # Real-fire environment ids, so the predicate, not the [B25] hand-run gate, is what withholds.
+    printf '%s' "$SUBP" | env HOME="$FH5" CLAUDE_CODE_SESSION_ID=probe-sched-0001 bash "$REGISTRY_HOOK" >/dev/null 2>&1
     NOSID='{"transcript_path":"/probe/probe-sched-0002.jsonl","cwd":"/probe","prompt":"p"}'
-    printf '%s' "$NOSID" | env HOME="$FH5" bash "$REGISTRY_HOOK" >/dev/null 2>&1
+    printf '%s' "$NOSID" | env HOME="$FH5" CLAUDE_CODE_SESSION_ID=probe-sched-0002 bash "$REGISTRY_HOOK" >/dev/null 2>&1
     SUBN=$(find "$FH5/.cache/dhx/hooks" -type f 2>/dev/null | wc -l | tr -d ' ')
     if [ "${SUBN:-0}" -eq 0 ]; then
       check "[B13] registry writer emits NO record on a non-empty agent_id or an empty session_id (parity with the shim)" ok
@@ -1083,7 +1086,7 @@ if command -v sha256sum >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1 \
     EXP_SK=$(printf '%s' "probe-nosha-0001" | sha256sum | cut -c1-16)
     # B9 — registry hook (prompt leg reference beat)
     FH3="$SB/home3"; mkdir -p "$FH3/.claude"
-    printf '%s' "$P3" | env PATH="$NS" HOME="$FH3" bash "$REGISTRY_HOOK" >/dev/null 2>&1
+    printf '%s' "$P3" | env PATH="$NS" HOME="$FH3" CLAUDE_CODE_SESSION_ID=probe-nosha-0001 bash "$REGISTRY_HOOK" >/dev/null 2>&1
     B9F=$(ls "$FH3/.cache/dhx/hooks/prompt/$EXP_SK/$EXP_EV".*.json 2>/dev/null | head -1)
     B9E=$(sed -n 's/.*"event_hash":"\([^"]*\)".*/\1/p' "$B9F" 2>/dev/null)
     if [ -n "$B9F" ] && [ -f "$B9F" ] && [ "$B9E" = "$EXP_EV" ]; then
@@ -1244,7 +1247,7 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
     tkey=$(printf '%s' "s17t-$label" | sha256sum | cut -c1-16)
     tdir="$want/health/session-start/$tkey"
     printf '{"session_id":"s17t-%s","source":"resume"}' "$label" | env -u DHX_SCHEDULE_CACHE_DIR -u DHX_HOOKS_CACHE_DIR \
-      HOME="$FH17B" DHX_SCHEDULE_RENDERER="$SB/render17t.cjs" "${envs[@]}" timeout "$_T60" setsid -w /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
+      HOME="$FH17B" CLAUDE_CODE_SESSION_ID="s17t-$label" DHX_SCHEDULE_RENDERER="$SB/render17t.cjs" "${envs[@]}" timeout "$_T60" setsid -w /bin/bash "$SCHED_HOOK" >/dev/null 2>&1
     tn=$(grep -l '"result":"terminated:SIGTERM"' "$tdir"/*.json 2>/dev/null | wc -l | tr -d ' ')
     if [ -n "$want" ] && [ "${tn:-0}" -eq 1 ]; then
       check "[B17b:$label] pair hook's termination record lands under the root store.resolveCacheDir() resolves" ok
@@ -1326,7 +1329,8 @@ if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && comm
     h="$SB/home20b-$label"; mkdir -p "$h/.claude"; sid="probe-sched-b20b-$label"; k=$(b20key "$sid")
     [ "$sc" != - ] && envs+=("DHX_SCHEDULE_CACHE_DIR=$sc")
     [ "$hc" != - ] && envs+=("DHX_HOOKS_CACHE_DIR=$hc")
-    envs+=(HOME="$h" DHX_SCHEDULE_RENDERER="$SB/absent-renderer-20.cjs" DHX_GUARD_LOAD_ASSERT_WAIT_MS=300)
+    # CLAUDE_CODE_SESSION_ID = the payload id: a real fire, which the [B25] hand-run gate lets write.
+    envs+=(HOME="$h" CLAUDE_CODE_SESSION_ID="$sid" DHX_SCHEDULE_RENDERER="$SB/absent-renderer-20.cjs" DHX_GUARD_LOAD_ASSERT_WAIT_MS=300)
     store=$(b20env "${envs[@]}" node -e 'process.stdout.write(require(process.argv[1]).resolveHooksCacheDir())' "$S20" 2>/dev/null)
     b20ss "$sid" | b20env "${envs[@]}" bash "$GUARD20" >/dev/null 2>&1
     b20ss "$sid" | b20env "${envs[@]}" timeout "$_T60" bash "$SCHED_HOOK" >/dev/null 2>&1
@@ -1710,6 +1714,80 @@ N23EOF
   fi
 else
   echo "SKIP [B23] cwd forwarding — jq/node absent"
+fi
+
+# [B25] THE HAND-RUN GATE (2026-11-11, docs/decisions.md row of that date). With neither cache
+# variable set, both reference writers write into the LIVE root, and a hand run
+# (`printf '<payload>' | bash <hook>`) used to land a record there: the prompt writer's partner is a
+# separately registered hook a hand run never invokes, so health scored the session DEAD; the
+# session-start writer scored DEAD wherever its renderer was absent. Each writer now writes on the
+# live root only when CLAUDE_CODE_SESSION_ID is non-empty and digests to the stdin session key.
+# Everything runs under fixture HOMEs with both cache variables unset — the exact hand-run shape —
+# and the verdict is the cross-repo health verb's own, read through a preloaded clock shifted past
+# its 120 s dispatch grace window so an unpaired record is scored instead of held PENDING.
+# B25a/B25b are RED against the pre-fix writers (ec8f7104 copies via the *_OVERRIDE seams above):
+# records land and health names the hand-run sessions DEAD. B25c/B25d are the controls: a real-fire
+# environment still writes, and the same health read DOES see an unpaired prompt record as DEAD.
+XR25="${DHX_PROBE_XR_ROOT:-$HOME/repos/cross-repo}"
+R25="$XR25/scripts/schedule/dhx-schedule-render.cjs"; D25="$XR25/scripts/schedule/dhx-schedule-driver.cjs"
+if command -v sha256sum >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1 \
+   && [ -r "$R25" ] && [ -r "$D25" ]; then
+  e25() { env -u DHX_HOOKS_CACHE_DIR -u DHX_SCHEDULE_CACHE_DIR -u QW_CELL -u CLAUDE_CODE_SESSION_ID \
+    -u DHX_SCHEDULE_RENDERER DHX_REGISTRY_SKIP_PANE_BACKFILL=1 DHX_REGISTRY_SKIP_SYNC=1 "$@"; }
+  k25() { printf '%s' "$1" | sha256sum | cut -c1-16; }
+  up25() { printf '{"session_id":"%s","transcript_path":"","cwd":"/p","hook_event_name":"UserPromptSubmit","prompt":"hand run"}' "$1"; }
+  ss25() { printf '{"session_id":"%s","cwd":"/p","hook_event_name":"SessionStart","source":"resume"}' "$1"; }
+  home25() { mkdir -p "$1/.claude" "$1/.cache/dhx/schedule/health/prompt" "$1/.cache/dhx/schedule/health/session-start"; }
+  printf '%s\n' "const s=Number(process.env.CLOCK25_SHIFT_MS)||0,n=Date.now;Date.now=()=>n()+s;" > "$SB/clock25.cjs"
+  # health25 <home> <leg> -> that leg row's per-session lines, or ERR when the verb gave no row.
+  health25() {
+    e25 HOME="$1" CLOCK25_SHIFT_MS=300000 timeout "$_T60" node -r "$SB/clock25.cjs" "$D25" list --health --json 2>/dev/null \
+      | jq -er --arg k "leg-$2" '[.rows[] | select(.key == $k)] | if length == 1 then .[0].lines | map(select(test("^  session "))) | join("\n") else error("no row") end' 2>/dev/null \
+      || echo ERR
+  }
+  # --- the hand runs: a CC Bash tool (fresh stdin id, the agent's own id in the env) and a plain terminal (no env id)
+  H25="$SB/home25"; home25 "$H25"
+  up25 probe-b25-p-tool | e25 HOME="$H25" CLAUDE_CODE_SESSION_ID=probe-b25-agent bash "$REGISTRY_HOOK" >/dev/null 2>&1
+  up25 probe-b25-p-term | e25 HOME="$H25" bash "$REGISTRY_HOOK" >/dev/null 2>&1
+  ss25 probe-b25-s-tool | e25 HOME="$H25" CLAUDE_CODE_SESSION_ID=probe-b25-agent DHX_SCHEDULE_RENDERER="$SB/absent-renderer-25.cjs" \
+    timeout "$_T60" bash "$SCHED_HOOK" >/dev/null 2>&1
+  ss25 probe-b25-s-term | e25 HOME="$H25" DHX_SCHEDULE_RENDERER="$R25" timeout "$_T60" bash "$SCHED_HOOK" >/dev/null 2>&1
+  REF25=$(find "$H25/.cache/dhx/hooks" -type f 2>/dev/null | wc -l | tr -d ' ')
+  SCH25=$(find "$H25/.cache/dhx/schedule/health" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+  if [ "${REF25:-1}" -eq 0 ] && [ "${SCH25:-1}" -eq 0 ]; then
+    check "[B25a] hand runs of both writers, neither cache variable set: no reference and no schedule record under HOME" ok
+  else
+    check "[B25a] hand runs of both writers write nothing into the unredirected roots" fail \
+      "reference=${REF25:-?} schedule=${SCH25:-?} files='$(find "$H25/.cache/dhx" -type f -name '*.json' 2>/dev/null | sed "s|$H25/||" | head -3 | tr '\n' ' ')'"
+  fi
+  HP25=$(health25 "$H25" prompt); HS25=$(health25 "$H25" session-start)
+  case "$HP25
+$HS25" in *': DEAD '*|*': MISSING-REFERENCE '*) DEAD25=1 ;; *) DEAD25=0 ;; esac
+  if [ "$HP25" != ERR ] && [ "$HS25" != ERR ] && [ "$DEAD25" -eq 0 ]; then
+    check "[B25b] the health verb, past its grace window, scores no hand-run session DEAD or MISSING-REFERENCE on either leg" ok
+  else
+    check "[B25b] health scores no hand-run session DEAD" fail "prompt='$(printf '%s' "$HP25" | head -c 160)' session-start='$(printf '%s' "$HS25" | head -c 160)'"
+  fi
+  # --- the controls: a real fire (env id == stdin id) under the same unredirected fixture
+  C25="$SB/home25c"; home25 "$C25"
+  up25 probe-b25-p-fire | e25 HOME="$C25" CLAUDE_CODE_SESSION_ID=probe-b25-p-fire bash "$REGISTRY_HOOK" >/dev/null 2>&1
+  ss25 probe-b25-s-fire | e25 HOME="$C25" CLAUDE_CODE_SESSION_ID=probe-b25-s-fire DHX_SCHEDULE_RENDERER="$R25" \
+    timeout "$_T60" bash "$SCHED_HOOK" >/dev/null 2>&1
+  KP25=$(k25 probe-b25-p-fire); KS25=$(k25 probe-b25-s-fire)
+  CP25=$(find "$C25/.cache/dhx/hooks/prompt/$KP25" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+  CS25=$(find "$C25/.cache/dhx/hooks/session-start/$KS25" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')
+  if [ "${CP25:-0}" -eq 1 ] && [ "${CS25:-0}" -eq 1 ]; then
+    check "[B25c] control: a real-fire environment (env id == stdin id) still writes each writer's reference record" ok
+  else
+    check "[B25c] control: a real fire still writes its reference record" fail "prompt=${CP25:-?} session-start=${CS25:-?}"
+  fi
+  CHP25=$(health25 "$C25" prompt)
+  case "$CHP25" in
+    *"session $KP25: DEAD"*) check "[B25d] control: the same health read scores an unpaired real-fire prompt record DEAD (B25b is not vacuous)" ok ;;
+    *) check "[B25d] control: health scores an unpaired prompt record DEAD" fail "prompt='$(printf '%s' "$CHP25" | head -c 200)'" ;;
+  esac
+else
+  echo "SKIP [B25] hand-run gate — sha256sum/jq/node or the cross-repo renderer/driver absent on this host"
 fi
 
 echo "---"
