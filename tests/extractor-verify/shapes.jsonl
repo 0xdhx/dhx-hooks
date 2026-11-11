@@ -1940,3 +1940,173 @@
 {"cwd": "@SHARED@", "c": "IFS=$':\\r'; G=$'git\\r:clean'; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
 {"cwd": "@SHARED@", "c": "IFS=:; G=command; H=env; J=git; $G $H $J clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
 {"cwd": "@SHARED@", "c": "IFS=$'\\n\\t'; S=sudo; if false; then S=doas; fi; P=apt; $S $P install x; git status", "src": "2026-11-11 git guard literal-IFS head", "bash": "sudo apt install x; git status (control: strict-mode IFS)"}
+{"cwd": "@SHARED@", "c": "[ -d nope ] && cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "skips the cd and runs git clean -fd in the shared primary (oracle)", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "true || cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "skips the cd and runs git clean -fd in the shared primary (oracle)", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "if false; then cd /tmp; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "skips the cd and runs git clean -fd in the shared primary (oracle)", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "f() { cd /tmp; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "skips the cd and runs git clean -fd in the shared primary (oracle)", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "cd /tmp && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "pin: git clean -fd in /tmp"}
+{"cwd": "@SHARED@", "c": "cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "pin: git clean -fd in /tmp"}
+{"cwd": "@SHARED@", "c": "[ -d /tmp ] && cd /tmp && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (allowed: every path runs it outside the primary)"}
+{"cwd": "@SHARED@", "c": "[ -d /tmp ] && cd /tmp || git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "if [ -d /tmp ]; then cd /tmp; git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (allowed: every path runs it outside the primary)"}
+{"cwd": "@SHARED@", "c": "if [ -d /tmp ]; then cd /tmp; else git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd /tmp;; esac; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "for d in /tmp; do cd $d; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "while false; do cd /tmp; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "function f { cd /tmp; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "true && { cd /tmp; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "{ cd /tmp; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (allowed: every path runs it outside the primary)"}
+{"cwd": "@SHARED@", "c": "a || b && cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "if a; then :; elif pushd /tmp; false; then :; else git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (control)"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd /tmp;& b) git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd /tmp;; b) git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "[ -d nope ] &&\n  cd /tmp\ngit clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "cd /tmp || exit 1; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (allowed: every path runs it outside the primary)"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; [ x ] && popd; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "cd /tmp; [ x ] && cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (refused: a path runs it in the primary)"}
+{"cwd": "@SHARED@", "c": "cd /tmp; [ x ] && dirs -c; pushd {FX}/shared; popd; popd; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "may-not-run stretch idiom (control)"}
+{"cwd": "@SHARED@", "c": "X && cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X || cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X || cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cd /tmp && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cd - && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cd /tmp || git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cd - || git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X || cd /tmp && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X || cd - && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then cd /tmp; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then cd -; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then cd /tmp; git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then cd -; git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then :; else cd /tmp; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then :; else cd -; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then :; elif Y; then cd /tmp; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then :; elif Y; then cd -; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then :; elif cd /tmp; then :; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then :; elif cd -; then :; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then cd /tmp; else git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then cd -; else git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "while X; do cd /tmp; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "while X; do cd -; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "until X; do cd /tmp; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "until X; do cd -; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "for i in a; do cd /tmp; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "for i in a; do cd -; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "for i in a; do cd /tmp; git clean -fd; done", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "for i in a; do cd -; git clean -fd; done", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd /tmp;; esac; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd -;; esac; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd /tmp;& b) git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd -;& b) git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd /tmp;;& b) git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd -;;& b) git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd /tmp; git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "case $x in a) cd -; git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "f() { cd /tmp; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "f() { cd -; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "f() { cd /tmp; }; f; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "f() { cd -; }; f; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "function f { cd /tmp; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "function f { cd -; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "f() ( cd /tmp ); git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "f() ( cd - ); git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && { cd /tmp; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && { cd -; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && { cd /tmp; git clean -fd; }", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && { cd -; git clean -fd; }", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && ( cd /tmp ); git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && ( cd - ); git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "( X && cd /tmp; git clean -fd )", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "( X && cd -; git clean -fd )", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X | cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X | cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cd /tmp & git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cd - & git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X &&\n cd /tmp\ngit clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X &&\n cd -\ngit clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X ||\n\n cd /tmp\ngit clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X ||\n\n cd -\ngit clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && # c\n cd /tmp\ngit clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && # c\n cd -\ngit clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "[[ a && b ]] && cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "[[ a && b ]] && cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "[[ a || b ]]; cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "[[ a || b ]]; cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "(( 1 )) && cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "(( 1 )) && cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "(( 0 && 1 )); cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "(( 0 && 1 )); cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "! X && cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "! X && cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "time X && cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "time X && cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then if Y; then cd /tmp; fi; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then if Y; then cd -; fi; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then Y && cd /tmp; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "if X; then Y && cd -; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; X && cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd -; X && cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cd /tmp; cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cd -; cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && eval \"cd /tmp\"; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && eval \"cd -\"; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && bash -c \"cd /tmp; git clean -fd\"", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && bash -c \"cd -; git clean -fd\"", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "select i in a; do cd /tmp; break; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "select i in a; do cd -; break; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cat <<E\nx\nE\ncd /tmp\ngit clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X && cat <<E\nx\nE\ncd -\ngit clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X; cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "X; cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd - && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "a=(x && y); cd /tmp; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "a=(x && y); cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "case x in \"a&&b\") cd /tmp;; esac; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "case x in \"a&&b\") cd -;; esac; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; X && cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; X && popd; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; X || cd -; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; X || popd; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; X && cd - && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; X && popd && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; X && cd - || git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; X && popd || git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; X || cd - && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; X || popd && git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; if X; then cd -; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; if X; then popd; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; if X; then cd -; git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; if X; then popd; git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; if X; then :; else cd -; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; if X; then :; else popd; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; if X; then :; elif Y; then cd -; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; if X; then :; elif Y; then popd; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; if X; then :; elif cd -; then :; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; if X; then :; elif popd; then :; fi; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; if X; then cd -; else git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; if X; then popd; else git clean -fd; fi", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; while X; do cd -; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; while X; do popd; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; until X; do cd -; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; until X; do popd; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; for i in a; do cd -; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; for i in a; do popd; done; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; for i in a; do cd -; git clean -fd; done", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; for i in a; do popd; git clean -fd; done", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; case $x in a) cd -;; esac; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; case $x in a) popd;; esac; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; case $x in a) cd -;& b) git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; case $x in a) popd;& b) git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; case $x in a) cd -;;& b) git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; case $x in a) popd;;& b) git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; case $x in a) cd -; git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; case $x in a) popd; git clean -fd;; esac", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "cd /tmp; f() { cd -; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "pushd /tmp; f() { popd; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "near-miss: may-not-run stretch"}
+{"cwd": "@SHARED@", "c": "for x in; { cd /tmp; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "skips the brace body and runs git clean -fd in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "select x in; { cd /tmp; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "skips the brace body and runs git clean -fd in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "for ((i=0;i<0;i++)) { cd /tmp; }; git clean -fd", "src": "2026-11-11 git guard may-not-run stretches", "bash": "skips the brace body and runs git clean -fd in the shared primary", "expect": "guard-block"}

@@ -269,9 +269,9 @@
 #     and bodies), keeping the other words as tokenized. Values naming different commands
 #     (`G=echo` or `G=git`) are each listed as a reading (never as an `alt`, which would drop the
 #     unchanged cwd beside a `cd` value) AND the head stays unknown, read as below (brief 4,
-#     2026-11-04: `G=echo; if x; then G=git; fi; $G clean -fd` is judged as `git clean -fd`). Not
-#     in a command naming core.hooksPath: MISSING DIRECTORY takes the first link landing at a
-#     path, which a reading's `ln` would shadow.
+#     2026-11-04: `G=echo; if x; then G=git; fi; $G clean -fd` is judged as `git clean -fd`), in a
+#     command naming core.hooksPath too since 2026-11-11 (MISSING DIRECTORY judges every link
+#     landing at a path, so a reading's `ln` no longer shadows a later one).
 #   - COMPLETED AT RUN TIME: word 0 in the `@` list (a `$( )` / backtick, whole or partial, or
 #     an unresolved `$VAR`; not a head whose last path component is fixed, such as
 #     `"$(dirname "$0")/deploy.sh"`) is read AS git: words 1.. are judged as git's arguments
@@ -300,14 +300,22 @@
 # always stays, so `S='cd <primary>; :'; cd /tmp; eval "$S"; git add -A` is judged in the primary
 # as well as where the word-split reading left it. Past JOIN_CAP (64) distinct candidates the scope
 # keeps its own list and is marked: any git command in it (or a scope under it) is refused, fail
-# closed (the reason says to split the cd and the git command). The extractor emits no join in a
-# string naming core.hooksPath (MISSING DIRECTORY's first-match table, as brief 4's readings).
+# closed (the reason says to split the cd and the git command). Joins ride strings naming
+# core.hooksPath too since 2026-11-11, when MISSING DIRECTORY began judging every link.
+# MAY-NOT-RUN STRETCHES (2026-11-11, the extractor's flowJoins): each stretch bash may skip (an `&&` /
+# `||` operand, an if / loop body, a case arm, a function body) arrives in a scope whose id ends in an
+# `r` step and is joined back the same way, so `[ -d nope ] && cd /tmp; git clean -fd` keeps the primary
+# as a candidate. An `r` step is the same shell: stack_var / unset_var read the directory stack and
+# OLDPWD through it as they stood (a numeric step may be a `bash -c` child, which reads them as
+# possibly absent). Stated prices (operator, 2026-11-11): a function's body joins where it is defined,
+# so a call keeps the primary too; a git command after an `&&` / `||` chain holding a cd is judged in
+# the primary as well (bash runs it there when the chain stops early).
 # CDPATH (brief 5): a leading `^cdpath` record lists the entries the string gives CDPATH (the
 # extractor's table, shell-quoted; `\x1f` = known only at run time); with the hook environment's
 # own CDPATH, a relative cd target not starting `./` / `../` gains one candidate per entry beside
 # the plain one (an unknown entry adds UNKNOWN_DIR, which the primary-gated arms do not judge), folded
-# lexically unless the cd says `-P` (stated over-refusal: a shell-wide `set -P` is not read). None in a
-# string naming core.hooksPath. Every cd's own list is de-duplicated on a key folding `/./`, `//`, a
+# lexically unless the cd says `-P` (stated over-refusal: a shell-wide `set -P` is not read), in a
+# string naming core.hooksPath too since 2026-11-11. Every cd's own list is de-duplicated on a key folding `/./`, `//`, a
 # root-level `..` and a searchable non-symlink directory's `..`, and bounded by JOIN_CAP (stated
 # over-refusal: a symlink's `..` through enough readings fills it).
 #
@@ -493,7 +501,8 @@
 # candidate is enrolled or cannot be told. MISSING DIRECTORY: a directory git cannot reach at hook time
 # (it is made later in the command) is judged by its nearest existing parent, symlinks followed before
 # `..` (realpath -m) — so `mkdir <enrolled>/x && git -C <enrolled>/x -c core.hooksPath=…` refuses — except
-# where an earlier ln / git worktree add lands at or above it (it takes the source's state) or a cp / mv /
+# where earlier ln / git worktree add records land at or above it (it takes every such source's state:
+# enrolled when any is, cannot be told when any is; until 2026-11-11 the first one alone) or a cp / mv /
 # rsync naming a .git does (cannot be told). An existing directory whose lookup fails runs nothing (RH31).
 # RESIDUALS (stated): a loop variable, a sourced file, a value set by an earlier Bash call; a tar archive's
 # contents; `git init <path>` under an enrolled parent is refused though the repo is fresh (safe side);
@@ -1544,28 +1553,78 @@ _hp_eff_dir() {
 
 # _hp_dir_state <abs-dir> <depth> — 0 enrolled, 1 not, 2 cannot be told, for the repo git reaches
 # from <abs-dir> (MISSING DIRECTORY): an existing dir is looked up as it stands; a missing one that
-# an earlier `ln`, `git worktree add` or `.git` copy in this command lands at or under takes that
-# source's state (unknown if the source is); any other missing one is judged by its nearest
-# existing parent — a fresh mktemp dir (FRESH) by the directory it is made in.
-_hp_dir_state() {
-  local dir="$1" depth="$2" common e dest src
-  if [[ -d "$dir" ]]; then
-    common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
-    _hp_common_enrolled "$common" && return 0
-    return 1
+# an earlier `ln`, `git worktree add` or `.git` copy in this command lands at or under takes the
+# state of EVERY such source (0 when any is enrolled, else 2 when any cannot be told, else 1): the
+# command may make several of them, in any order bash runs them (a dead branch, a reading, a join),
+# so none can be taken as the one that landed (until 2026-11-11 the first in the string was taken
+# alone). Nor can any be taken as made at all: each may sit in a branch bash skips, and a later
+# `mkdir` then makes the path where it stands, so the nearest existing parent is judged too (stated
+# over-refusal: a certain `ln -s /tmp <enrolled>/L` keeps <enrolled> as a candidate). Any other missing
+# one is judged by its nearest existing parent alone — a fresh mktemp dir (FRESH) by the directory it
+# is made in. Past HP_DS_CAP lookups in one judgement the state cannot be told; each directory is looked
+# up once per hook run (HP_DS_MEMO: a 256-link string forked a git per link and met the deadline), each
+# link's resolved path once (HP_RP_MEMO), and each top-level answer once per state of the link table
+# (HP_DS_TOP, keyed by its length: entries are only ever appended; 60 links judged by 60 git commands met it).
+HP_DS_CAP=64
+# A link's source is resolved once (HP_RS_MEMO); where it does not exist, the rest of the path is folded
+# lexically (realpath -m resolves nothing past a missing component), so no fork per judged sub-path. Past
+# HP_RP_FORK_CAP forks for paths under existing sources in one hook run, a link's state cannot be told
+# (review 4: 60 links judged at 60 sub-paths met the deadline). Every entry scanned in one hook run counts
+# against HP_DS_SCAN_CAP; past it, cannot be told: refused at once, not at the deadline, whose host-stall
+# reading allows (review 5).
+HP_RP_FORK_CAP=128 HP_RP_FORKS=0 HP_DS_SCAN_CAP=20000 HP_DS_SCANS=0
+declare -A HP_DS_MEMO=() HP_RP_MEMO=() HP_DS_TOP=() HP_RS_MEMO=()
+_hp_lookup() {  # _hp_lookup <existing dir> — 0 when the repo git reaches from it is enrolled, else 1
+  local common
+  if [[ -z "${HP_DS_MEMO[$1]+x}" ]]; then
+    HP_DS_MEMO[$1]=1
+    if common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && _hp_common_enrolled "$common"; then
+      HP_DS_MEMO[$1]=0
+    fi
   fi
+  return "${HP_DS_MEMO[$1]}"
+}
+_hp_dir_state() {
+  local dir="$1" depth="$2" r
+  if [[ "$depth" -eq 0 ]]; then
+    local key="${#RETARGETS[@]}|$RT_ANY|$dir"
+    if [[ -z "${HP_DS_TOP[$key]+x}" ]]; then
+      _hp_dir_state_at "$dir" 0; HP_DS_TOP[$key]=$?
+    fi
+    return "${HP_DS_TOP[$key]}"
+  fi
+  _hp_dir_state_at "$dir" "$depth"
+}
+_hp_dir_state_at() {
+  local dir="$1" depth="$2" e dest src any=0 r st=1 rp
+  [[ "$depth" -eq 0 ]] && HP_DS_N=0
+  HP_DS_N=$((HP_DS_N + 1))
+  (( HP_DS_N > HP_DS_CAP )) && return 2
+  if [[ -d "$dir" ]]; then _hp_lookup "$dir"; return $?; fi
   [[ $RT_ANY -eq 1 ]] && return 2
+  HP_DS_SCANS=$((HP_DS_SCANS + ${#RETARGETS[@]}))
+  (( HP_DS_SCANS > HP_DS_SCAN_CAP )) && return 2
   for e in "${RETARGETS[@]}"; do
     dest="${e%%$'\x1f'*}" src="${e#*$'\x1f'}"
     [[ "$dir" == "$dest" || "$dir" == "$dest/"* ]] || continue
-    [[ -n "$src" && $depth -lt 4 ]] || return 2
-    _hp_dir_state "$(realpath -m -- "$src${dir#"$dest"}")" $((depth + 1))
-    return $?
+    any=1
+    if [[ -z "$src" || $depth -ge 4 ]]; then st=2; continue; fi
+    rp="$src${dir#"$dest"}"
+    if [[ -z "${HP_RP_MEMO[$rp]+x}" ]]; then
+      [[ -n "${HP_RS_MEMO[$src]+x}" ]] || HP_RS_MEMO[$src]=$(realpath -m -- "$src")
+      if [[ "$rp" == "$src" ]]; then HP_RP_MEMO[$rp]="${HP_RS_MEMO[$src]}"
+      elif [[ ! -e "${HP_RS_MEMO[$src]}" ]]; then _lexnorm "${HP_RS_MEMO[$src]}${dir#"$dest"}"; HP_RP_MEMO[$rp]="$LEXNORM"
+      elif (( HP_RP_FORKS >= HP_RP_FORK_CAP )); then st=2; continue
+      else HP_RP_FORKS=$((HP_RP_FORKS + 1)); HP_RP_MEMO[$rp]=$(realpath -m -- "$rp")
+      fi
+    fi
+    _hp_dir_state "${HP_RP_MEMO[$rp]}" $((depth + 1)); r=$?
+    [[ $r -eq 0 ]] && return 0
+    [[ $r -eq 2 ]] && st=2
   done
   while [[ "$dir" != / && ! -d "$dir" ]]; do dir="${dir%/*}"; [[ -n "$dir" ]] || dir=/; done
-  common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
-  _hp_common_enrolled "$common" && return 0
-  return 1
+  _hp_lookup "$dir" && return 0
+  return "$st"
 }
 
 # _hp_judge <gate-cwd> — the LAYER-1 PER-COMMAND OVERRIDE state over every candidate the hinted
@@ -1602,8 +1661,24 @@ _hp_judge() {
   return 1
 }
 
+# _rt_rp <path> — RTP: realpath -m of <path>, once per path per hook run (RT_RP_MEMO); 1 past
+# RT_RP_FORK_CAP forks in one hook run, and the caller reads that as cannot be told (RT_ANY or an
+# empty source: refused at judgement). Joined-back cwd candidates times ln operands made hundreds of
+# forks, which met the deadline under load, and its host-stall reading allows (review 6).
+RT_RP_FORK_CAP=48 RT_RP_FORKS=0
+declare -A RT_RP_MEMO=()
+_rt_rp() {
+  if [[ -z "${RT_RP_MEMO[$1]+x}" ]]; then
+    (( RT_RP_FORKS >= RT_RP_FORK_CAP )) && return 1
+    RT_RP_FORKS=$((RT_RP_FORKS + 1))
+    RT_RP_MEMO[$1]=$(realpath -m -- "$1")
+  fi
+  RTP="${RT_RP_MEMO[$1]}"
+}
+
 # _rt_abs <scope-cwd> <path> — RTA: <path> as an absolute, normalised path from a scope cwd
-# entry ("" = the session cwd, absolute, or hinted), or 1 when the cwd cannot be told.
+# entry ("" = the session cwd, absolute, or hinted), or 1 when the cwd cannot be told (or the
+# fork budget is spent: _rt_rp).
 _rt_abs() {
   local c="$1" p="$2"
   if [[ "$p" != /* ]]; then
@@ -1612,7 +1687,8 @@ _rt_abs() {
     else p="${c:-$HOOK_CWD}/$p"
     fi
   fi
-  RTA=$(realpath -m -- "$p")
+  _rt_rp "$p" || return 1
+  RTA="$RTP"
 }
 
 # _rt_files <scope> <word…> — MISSING DIRECTORY for `ln` (each link path takes its target's
@@ -1665,13 +1741,13 @@ _rt_files() {
       if [[ "$SEG_UNKNOWN" == *",$k,"* ]]; then tgt=""
       elif [[ $sym -eq 1 ]]; then
         if [[ "$src" == /* ]]; then tgt="$src"; else tgt="${d%/*}/$src"; fi
-        tgt=$(realpath -m -- "$tgt")
+        _rt_rp "$tgt" && tgt="$RTP" || tgt=""
       else
         _rt_abs "$c" "$src" && tgt="$RTA" || tgt=""
       fi
       for l in "${links[@]}"; do
         # A symlink's relative target is relative to the directory the link sits in.
-        if [[ $sym -eq 1 && "$src" != /* && -n "$tgt" ]]; then tgt=$(realpath -m -- "${l%/*}/$src"); fi
+        if [[ $sym -eq 1 && "$src" != /* && -n "$tgt" ]]; then _rt_rp "${l%/*}/$src" && tgt="$RTP" || tgt=""; fi
         RETARGETS+=("$l"$'\x1f'"$tgt")
       done
     done
@@ -3111,8 +3187,7 @@ _cd_land() {
       if [[ "$b" == "$UNKNOWN_DIR" ]]; then out+="$UNKNOWN_DIR$RS"; else out+="${b:-$HOOK_CWD}/$target$RS"; fi
       # CDPATH: a target not starting `./` / `../` may land under any entry; the plain one stays
       # a candidate (bash falls back to it), so this only adds.
-      # Not in a string naming core.hooksPath (MISSING DIRECTORY's first-match table, as for joins).
-      if [[ $CMD_HP_ANY -eq 0 && ${#CDPATH_ENTRIES[@]} -gt 0 && "$target" != . && "$target" != .. && "$target" != ./* && "$target" != ../* ]]; then
+      if [[ ${#CDPATH_ENTRIES[@]} -gt 0 && "$target" != . && "$target" != .. && "$target" != ./* && "$target" != ../* ]]; then
         # Each entry's `~` / `$HOME` is expanded once per hook run (CDPATH_EXP), not once per candidate: a popd
         # resolving a `pushd -n` word through 60 entries forked thousands of subshells (review 8).
         (( ${#CDPATH_EXP[@]} == ${#CDPATH_ENTRIES[@]} )) || { CDPATH_EXP=(); for ce in "${CDPATH_ENTRIES[@]}"; do CDPATH_EXP+=("$(_expand_home "$ce")"); done; }
@@ -3158,11 +3233,16 @@ declare -A STK_B_CWD=() STK_B_PREV=() STK_B_HASPREV=() STK_B_STACK=()
 # bash refuses, so PREV_CWDS alone cannot say it.
 declare -A OLDPWD_UNSET=()
 unset_var() {  # 0 when bash's OLDPWD may be unset in the scope
-  [[ "${OLDPWD_UNSET[$1]:-1}" == 1 ]]
+  local s="$1"
+  # A may-not-run stretch (an `r` step of the scope id, the extractor's MAY-NOT-RUN REGIONS) is the same shell:
+  # its OLDPWD is the enclosing scope's.
+  while [[ -z "${OLDPWD_UNSET[$s]+x}" && "${s##*.}" == r* && "$s" == *.* ]]; do s="${s%.*}"; done
+  [[ "${OLDPWD_UNSET[$s]:-1}" == 1 ]]
 }
 # stack_var <scope> — the scope's stack in STACK_OUT ("" = empty). A scope without its own inherits its nearest
 # ancestor's with every level marked NOSTACK: a subshell starts with its parent's stack, but a `bash -c` child, which
-# shares the scope-id form, starts with an empty one, so a popd there may also stay where it is.
+# shares the scope-id form, starts with an empty one, so a popd there may also stay where it is. An `r` step (a
+# may-not-run stretch of the same shell) passes the stack on as it is.
 stack_var() {
   local s="$1" own=1 r l
   while :; do
@@ -3178,7 +3258,8 @@ stack_var() {
       return 0
     fi
     [[ "$s" == *.* ]] || { STACK_OUT=""; return 0; }
-    s="${s%.*}"; own=0
+    [[ "${s##*.}" == r* ]] || own=0
+    s="${s%.*}"
   done
 }
 # Splits are word splits on one non-blank IFS character, globbing off (linear; `${r#*"$GS"}` per level is
@@ -3605,7 +3686,7 @@ if [[ $EXTRACTED -eq 1 ]]; then
       continue
     fi
     if [[ $n -eq 0 && "$sc" == *'<'* ]]; then
-      [[ $CMD_HP_ANY -eq 1 ]] || _join_scopes "${sc%%<*}" "${sc#*<}"
+      _join_scopes "${sc%%<*}" "${sc#*<}"
       continue
     fi
     [[ $n -gt 0 ]] || continue

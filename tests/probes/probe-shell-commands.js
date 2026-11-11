@@ -845,10 +845,10 @@ cell('a pipeline whose first stage reads stdin is not', `eval "$(grep -v x | cat
     const ml = cmds("G=echo; G='git -c user.name=$x'; $G clean -fd", S);
     ok('FIX judgeHead: a single-quoted value holding $ is a literal reading', ml.some((c) => c.words.join(' ') === 'git -c user.name=$x clean -fd' &&
       !(c.unknown || []).length), JSON.stringify(ml));
-    // Pass 4: in a string naming core.hooksPath no reading is added (the guard's MISSING DIRECTORY rule takes the
-    // first link landing at a path, so a reading's `ln` would shadow a later real one).
+    // Pass 4 withheld readings in a string naming core.hooksPath (the guard's MISSING DIRECTORY rule took the first link
+    // landing at a path, so a reading's `ln` shadowed a later real one). Since 2026-11-11 that rule judges every link.
     const mh = cmds('G=echo; if false; then G=git; fi; $G clean -fd; git -c core.hooksPath=/x status', S);
-    ok('PIN judgeHead: no readings in a string naming core.hooksPath', !mh.some((c) => c.words.join(' ') === 'git clean -fd') &&
+    ok('FIX judgeHead: readings in a string naming core.hooksPath too, the head still unknown', mh.some((c) => c.words.join(' ') === 'git clean -fd') &&
       mh.some((c) => c.words[0] === '$G' && u(c) === '[0]'), JSON.stringify(mh));
     const me = cmds('G=git; if false; then G=; fi; $G clean -fd', S);
     ok('FIX judgeHead: an empty value beside git still walks the git reading', me.some((c) => c.words.join(' ') === 'git clean -fd'),
@@ -1946,8 +1946,8 @@ console.log('--- brace expansion (brief 3, 2026-11-04) ---');
   ok('DJ4 FIX a multi-valued head\'s cd reading is joined (--scoped)', jj('G=echo; G=cd; $G /P; git add -A', SO) === '[["0",["0.2"]]]', jj('G=echo; G=cd; $G /P; git add -A', SO));
   ok('DJ5 FIX a reading whose only cd is a nested join counts as moved (two joins, inner first)',
     jj(`X='a; cd /P'; S='eval "echo $X"; :'; eval "$S"; git add -A`, SO) === '[["0.2",["0.2.4"]],["0",["0.2"]]]', jj(`X='a; cd /P'; S='eval "echo $X"; :'; eval "$S"; git add -A`, SO));
-  ok('DJ6 PIN no joins in a string naming core.hooksPath (the guard\'s first-match link table)',
-    jj(`X='a; cd /B'; eval "echo $X"; git -c core.hooksPath=/dev/null status`) === '[]', jj(`X='a; cd /B'; eval "echo $X"; git -c core.hooksPath=/dev/null status`));
+  ok('DJ6 FIX joins in a string naming core.hooksPath too (the guard judges every link since 2026-11-11)',
+    jj(`X='a; cd /B'; eval "echo $X"; git -c core.hooksPath=/dev/null status`) === '[["0",["0.2"]]]', jj(`X='a; cd /B'; eval "echo $X"; git -c core.hooksPath=/dev/null status`));
   ok('DJ7 FIX a backgrounded eval\'s join moves with it, both ends renamed',
     jj(`S='cd /P; :'; eval "$S" & wait; git add -A`, SO) === '[["0.3",["0.3.1","0.3.2"]]]', jj(`S='cd /P; :'; eval "$S" & wait; git add -A`, SO));
   const scoped = (c) => { const x = sc.extractCommands(c, SO); return sc.encodeScoped(x.commands, x.overflow, x.budget, x.joins, x.cdpath); };
@@ -2012,7 +2012,7 @@ console.log('--- brace expansion (brief 3, 2026-11-04) ---');
   ok('CW22 PIN a double-quoted directory is one word', words(`D='/tmp git'; env -C "$D" reset --hard`).includes('cd /tmp git'), JSON.stringify(words(`D='/tmp git'; env -C "$D" reset --hard`)));
   const many = sc.extractCommands(`F=x; ${`${'env -C /tmp '.repeat(8)}echo $F; `.repeat(94)}git status`);
   ok('CW23 PIN a reading past its pool ends the extraction over budget, the main walk whole', many.budget === true && many.commands.some((x) => x.words.join(' ') === 'git status' && !x.split), JSON.stringify(many.opaque.slice(-1)));
-  ok('CW24 PIN no reading in a string naming core.hooksPath', !words('F=--hard; env -C /tmp git reset $F; git -c core.hooksPath=x status').includes('git reset --hard'));
+  ok('CW24 FIX the reading in a string naming core.hooksPath too (2026-11-11)', words('F=--hard; env -C /tmp git reset $F; git -c core.hooksPath=x status').includes('git reset --hard'));
   const pb = sc.extractCommands(`S='x; rm -rf $ZZ/v'; bash -c "echo $S; ${'env -C /tmp echo \\$X; '.repeat(220)}"`);
   ok('CW26 PIN a reading\'s records are not charged to the enclosing pasted reading', pb.commands.some((x) => x.words[0] === 'rm'), JSON.stringify(pb.opaque.slice(-1)));
   const es = recs(`env -S 'env -C /tmp env -C "$(pwd)" rm -rf /x'`).filter((x) => x.words.join(' ') === 'cd /tmp' && !x.reading);
@@ -2240,6 +2240,38 @@ console.log('--- a $NAME head under a literal IFS (2026-11-11) ---');
   const big = sc.extractCommands(`${ifs}; ${vals}; ` + Array(8).fill('$G -fd').join('; '), SCOPED);
   ok('IFS13 PIN judgeHead: 16 IFS values x 16 head values x 8 uses stay bounded (records, walks)', big.commands.length < 5000 && big.steps.walks < 4096,
     JSON.stringify({ n: big.commands.length, steps: big.steps }));
+}
+
+// ── MAY-NOT-RUN REGIONS (2026-11-11, flowJoins; brief 2026-11-04-git-guard-missing-directory-rule-takes-the-first-link-only)
+{
+  const FJ = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true, provenance: true, flowJoins: true };
+  const NF = { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true, provenance: true };
+  const enc = (c, o) => { const r = sc.extractCommands(c, o); return sc.encodeScoped(r.commands, r.overflow, r.budget, r.joins, r.cdpath).replace(/\0/g, '|'); };
+  const jf = (c) => JSON.stringify(sc.extractCommands(c, FJ).joins.map((j) => [j.scope, j.from]));
+  const scopeOf = (c, w) => (sc.extractCommands(c, FJ).commands.find((x) => x.words.join(' ') === w) || {}).scope;
+  ok('MR1 FIX a cd behind && is a stretch, joined back', jf('[ -d nope ] && cd /tmp; git clean -fd') === '[["0",["0.r1"]]]', jf('[ -d nope ] && cd /tmp; git clean -fd'));
+  ok('MR2 FIX || operand, if body, function body', jf('true || cd /tmp; git x') === '[["0",["0.r1"]]]' && jf('if false; then cd /tmp; fi; git x') === '[["0",["0.r1"]]]' &&
+    jf('f() { cd /tmp; }; git x') === '[["0",["0.r1"]]]', jf('f() { cd /tmp; }; git x'));
+  ok('MR3 PIN a certain cd leaves no stretch', jf('cd /tmp && git x') === '[]' && jf('cd /tmp; git x') === '[]' && scopeOf('cd /tmp && git x', 'git x') === '0');
+  ok('MR4 FIX a run of && operands is one stretch: the git command sits in the cd\'s scope', scopeOf('[ -d x ] && cd x && git y', 'git y') === '0.r1' &&
+    scopeOf('[ -d x ] && cd x && git y', 'cd x') === '0.r1');
+  ok('MR5 FIX an && operand after an || one starts a new stretch', jf('a || cd x && git y') === '[["0",["0.r1"]]]' && scopeOf('a || cd x && git y', 'git y') === '0');
+  ok('MR6 PIN a stretch that never moves leaves the output byte-identical to the option off', enc('a && b; c || d; if x; then y; fi; git z', FJ) === enc('a && b; c || d; if x; then y; fi; git z', NF));
+  ok('MR7 PIN other scope ids keep their numbers', enc('x && ( cd y; git z ); ( a )', FJ) === enc('x && ( cd y; git z ); ( a )', NF));
+  ok('MR8 PIN off by default: the library default sees no stretch', JSON.stringify(sc.extractCommands('[ -d nope ] && cd /tmp; git x').joins) === '[]');
+  ok('MR9 FIX elif nests, siblings joined as they end', jf('if a; then cd /a; elif b; then cd /b; else cd /c; fi; git x') === '[["0",["0.r1"]],["0.r2",["0.r2.r3"]],["0.r2",["0.r2.r4"]],["0",["0.r2"]]]',
+    jf('if a; then cd /a; elif b; then cd /b; else cd /c; fi; git x'));
+  ok('MR10 FIX a quoted or escaped reserved word is a command (codex pre-steer pass 1)', jf("if false; then 'fi'; cd /tmp; fi; git x") === '[["0",["0.r1"]]]' &&
+    jf('f() { \\}; cd /tmp; }; git x') === '[["0",["0.r1"]]]', jf("if false; then 'fi'; cd /tmp; fi; git x"));
+  ok('MR11 FIX time before a compound (codex pre-steer pass 1)', jf('time -p if false; then cd /tmp; fi; git x') === '[["0",["0.r1"]]]', jf('time -p if false; then cd /tmp; fi; git x'));
+  ok('MR12 FIX a stretch holding dirs counts as moving (codex pre-steer pass 1)', jf('pushd /tmp; false && dirs -c; popd; git x') === '[["0",["0.r1"]]]', jf('pushd /tmp; false && dirs -c; popd; git x'));
+  ok('MR16 FIX a for / select brace body is a stretch (review 2)', jf('for x in; { cd /tmp; }; git x') === '[["0",["0.r1"]]]' && jf('select x in; { cd /tmp; }; git x') === '[["0",["0.r1"]]]', jf('for x in; { cd /tmp; }; git x'));
+  ok('MR17 FIX a for / select / function name is never a reserved word (review 3)', jf('for done in $E; do cd /tmp; done; git x') === '[["0",["0.r1"]]]' && jf('if false; then function fi { :; }; cd /tmp; fi; git x') === '[["0",["0.r1"]]]', jf('for done in $E; do cd /tmp; done; git x'));
+  ok('MR18 FIX a function definition is read after the reserved words before it (review 4)', jf('if false; then f() { :; }; cd /tmp; fi; git x') === '[["0",["0.r1"]]]' && jf('if true; then function f { cd /tmp; }; git x; fi') === '[["0.r1",["0.r1.r2"]],["0",["0.r1"]]]', jf('if true; then function f { cd /tmp; }; git x; fi'));
+  ok('MR19 FIX a word after a redirection is no reserved word (review 5)', jf('if false; then 2>&1 fi; cd /tmp; fi; git x') === '[["0",["0.r1"]]]', jf('if false; then 2>&1 fi; cd /tmp; fi; git x'));
+  const deep = `${'if a; then '.repeat(70)}cd /tmp${'; fi'.repeat(70)}; git status`;
+  ok('MR14 FIX stretches nested past 64 stop the extraction (step budget)', sc.extractCommands(deep, FJ).budget === true && !sc.extractCommands(deep, NF).budget);
+  ok('MR15 FIX a backgrounded stretch moves with its list', jf('a && cd x & git y') === '[["0.1",["0.1.r1"]]]', jf('a && cd x & git y'));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

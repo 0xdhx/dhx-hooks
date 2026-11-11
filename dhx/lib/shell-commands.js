@@ -66,6 +66,12 @@
 //             glob character gets no descriptor; one holding whitespace does (the push arm splits it).
 //             Only the git guard reads them — its core.hooksPath rule and its push arm (PATH HINTS,
 //             PUSH HINTS): the word stays unknown.
+//   flowJoins (2026-11-11) MAY-NOT-RUN REGIONS (at flowTracker): each stretch of commands bash may skip (an
+//             `&&` / `||` operand, an if / loop body, a case arm, a function body) is walked in a child scope
+//             whose id ends in an `r` step and joined back (DIRECTORY JOINS), so the git guard keeps the
+//             directory a skipped cd leaves; a stretch that never moves a directory leaves the output exactly as
+//             with the option off. Only the `--scoped` CLI sets it; the deny check, the scope guard and the
+//             worktree analyser keep reading such a cd as run (filed for them).
 //   writeInfo (2026-10-13) each `redirects` target record also carries `scope`, `at` and `unknown`
 //             (Extractor.redirectRecord below), so dhx/lib/worktree-write-targets.js can resolve
 //             it in the directory its shell is in, plus `append` (its operator is `>>`, `N>>` or
@@ -87,7 +93,7 @@
 //             command takes that path too: one reading per value and per IFS it may be split with
 //             (bash's default, every literal value, a non-ASCII one also as its bytes), then the same
 //             decline (`IFS=' '; G=echo; $G reset --hard` stays as it was), with the path's own limits
-//             (no readings in a string naming core.hooksPath; a head with one reading is no nesting level);
+//             (a head with one reading is no nesting level);
 //             an IFS that cannot be told declines an unquoted head unread, and the spliced-text
 //             readings below are not taken under any IFS assignment. In a body this replaces resolveHead; where the value may
 //             have been spliced in as text (`eval "$S"`) and is not plain words, fillHead takes
@@ -290,12 +296,13 @@
 // records of no words (every rollback drops them with the records around them; a background list
 // renames both ends) and leave extractCommands as `joins: [{ at, scope, from }]` (`at` counts the
 // commands before it); `--scoped` carries each as a record of no words whose scope field reads
-// `<P><<C1>,<C2>…`, `--json` as `joins`. None in a string naming core.hooksPath: the git guard's first-match
-// link table (MISSING DIRECTORY) is order-dependent, and a joined candidate's `ln` would shadow a later
-// real one (brief 4's gate, same table). Consumers cap a scope at 64 candidate directories and fail
+// `<P><<C1>,<C2>…`, `--json` as `joins`. In a string naming core.hooksPath too since 2026-11-11, when the git
+// guard's MISSING DIRECTORY rule began judging every link that lands at a path (it took the first one, so a
+// joined candidate's `ln` could shadow a later real one, and brief 4 withheld joins there). Consumers cap a scope at 64 candidate directories and fail
 // closed past it (the git guard and the scope guard refuse a judged command there; the deny check adds
 // an unknown directory; the worktree write analyser fails its analysis, which its guard denies).
-// Consumers: the git guard, deny-rules.js commandCwds, the scope guard's Inner, and
+// The git guard also reads the MAY-NOT-RUN REGIONS' joins (flowJoins), records like these whose scope ids end
+// in an `r` step. Consumers: the git guard, deny-rules.js commandCwds, the scope guard's Inner, and
 // dhx/lib/worktree-write-targets.js `writes`, which puts each join back into its own sequence of commands
 // and redirects before it calls commandCwds (2026-11-10).
 //
@@ -308,8 +315,8 @@
 // stage, its own scope, as in bash. Its variable state is put back after it (the readings journal): the
 // script's assignments are not modelled, as before it was walked at all. Words after the file leave the
 // positionals unknown inside it (the outer shell expands its text with the caller's; the script reads
-// the words). Not walked in a string naming core.hooksPath (brief 4's gate: a sourced `ln` would take the git
-// guard's first-match link table). Stated over-refusals: a here-string or heredoc on another fd (`3<<<…`) is
+// the words). Walked in a string naming core.hooksPath too since 2026-11-11 (the git guard judges every link
+// that lands at a path, so a sourced `ln` no longer shadows a later real one). Stated over-refusals: a here-string or heredoc on another fd (`3<<<…`) is
 // walked as the script too, and the script is walked past a `return`. Residual
 // (stated, HEAD-equal for `bash <(…)`): a producer of several commands (`<(printf a; printf b)`) gives
 // its first only.
@@ -345,7 +352,7 @@
 // records charged to its record and guard budgets, past which they are taken back and the output is unknown; each
 // reading's variable writes are put back after it (isolated); in THIS shell (sourced) each is a scope of its own,
 // joined back, with HEAD's reading in place (producerBodies). None is walked under oneReading; in a string naming
-// core.hooksPath the output is unknown instead (brief 4's first-match link table). Stated over-refusals: bash's own
+// core.hooksPath the output is unknown instead, a refusal kept on purpose (producerBodies). Stated over-refusals: bash's own
 // echo without -e applies no escapes, but its escaped reading is walked too; a producer with a run-time word that
 // feeds a shell is unknown, so the git guard refuses it, and so is one another shell runs. Residuals
 // (stated, HEAD-equal): a sourced script's assignments are rolled back (SOURCED STDIN, filed); a function named
@@ -1598,8 +1605,8 @@ class Extractor {
     // again (`G='$G x'`) would recurse without end.
     this.resolving = [];
     // Readings of a `$NAME` head whose values name different commands being walked (fillHead): a
-    // nested one is declined without readings. `hooksPathText`: the string names core.hooksPath (no
-    // readings then; extractOnce sets it).
+    // nested one is declined without readings. `hooksPathText`: the string names core.hooksPath (a
+    // stdin producer's extra readings are an overflow then: producerBodies; extractOnce sets it).
     this.mvReading = 0;
     this.isolating = 0;
     this.hooksPathText = false;
@@ -2865,11 +2872,10 @@ class Extractor {
     // G=env; $G $G … git`: readings of readings grow as values^uses — 12 uses of a 4-value G made
     // 69,581 records and took 1.3 s under the step budget).
     if (this.vars.has('IFS') || forms.some((f) => !named(f)) || forms.some((f) => !f.length) || new Set(forms.map((f) => f[0].text)).size > 1) {
-      // Not in a string naming core.hooksPath (the guard's own raw test, CMD_HP_ANY): there the guard's
-      // MISSING DIRECTORY rule reads earlier ln / git worktree add records in order and takes the FIRST
-      // that lands at a path, so a reading's `ln -s /tmp L` would shadow a later real one into an
-      // enrolled repo (pass 4; the dead-branch form `if false; then ln …; fi` is the guard's own,
-      // .planning/backlog/2026-11-04-git-guard-missing-directory-rule-takes-the-first-link-only.md).
+      // In a string naming core.hooksPath too since 2026-11-11: the guard's MISSING DIRECTORY rule took the
+      // FIRST earlier ln / git worktree add landing at a path, so a reading's `ln -s /tmp L` shadowed a later
+      // real one into an enrolled repo (brief 4's pass 4), and this branch was withheld there; it now judges
+      // every one that lands there.
       // Under any IFS assignment a value naming one command takes this branch too, where without IFS it is filled in
       // place and its words' own heads read. So there a head with ONE reading does not count as a nesting level: a chain
       // of single readings is linear, as the in-place fill is (`IFS=:; G=command; H=git:reset; $G $H --hard`, reviews 1
@@ -2880,7 +2886,7 @@ class Extractor {
       // -E'` under `IFS=$'\n\t'`), so a head behind it is blocked; without IFS the top-level argument fill reads that
       // head as an argument too, which an IFS assignment turns off (arguments stay unknown: filed, the literal-IFS
       // argument brief).
-      if (!this.mvReading && !this.hooksPathText) {
+      if (!this.mvReading) {
         const rest = w.slice(1);
         const alts = [];
         // One reading per value and IFS (LITERAL IFS); the same words read once.
@@ -3133,7 +3139,7 @@ class Extractor {
   // DIRECTORY JOINS: the commands after this point may also run in the state each named reading scope
   // ended in. A record of no words carrying `join`; split out of `commands` at the end (extractOnce).
   emitJoin(scopes) {
-    if (scopes && scopes.length && !this.hooksPathText) this.commands.push({ words: [], via: [], scope: this.scope, join: scopes.slice() });
+    if (scopes && scopes.length) this.commands.push({ words: [], via: [], scope: this.scope, join: scopes.slice() });
   }
 
   // A `$NAME` head the outer shell spliced into a body as TEXT (`eval "$S"`, `bash -c "$S x"`),
@@ -3585,13 +3591,13 @@ class Extractor {
       if ((!dd || bare) && i >= w.length) return;
       const cur = this.frameHere();
       const args = w.slice(i);
-      this.pasteFrames.set(this.scope, args.every(lit) ? [cur ? cur[0] : '', ...args.map((x) => x.text)] : null);
+      this.pasteFrames.set(shellScope(this.scope), args.every(lit) ? [cur ? cur[0] : '', ...args.map((x) => x.text)] : null);
     } else if (head === 'shift') {
       const cur = this.frameHere();
       const n = w.length > 1 ? (/^\d+$/.test(w[1].text) ? Number(w[1].text) : NaN) : 1;
       // A shift past `$#` fails and leaves the frame (bash).
       if (cur && !Number.isNaN(n) && n > cur.length - 1) return;
-      this.pasteFrames.set(this.scope, cur && !Number.isNaN(n) ? [cur[0], ...cur.slice(1 + n)] : null);
+      this.pasteFrames.set(shellScope(this.scope), cur && !Number.isNaN(n) ? [cur[0], ...cur.slice(1 + n)] : null);
     }
   }
 
@@ -3897,7 +3903,8 @@ class Extractor {
   walkSegments(str, via, depth, inBody) {
     // Spans only for the string the caller passed in: every body below it is re-tokenized from
     // decoded text, whose indexes are not positions in that string.
-    const { tokens } = tokenize(str, { spans: (Boolean(this.opts.writeInfo) && depth === 0) || !!this.walkProv });
+    // MAY-NOT-RUN REGIONS read a reserved word only where bash does (unquoted, unescaped): the spans say so.
+    const { tokens } = tokenize(str, { spans: (Boolean(this.opts.writeInfo) && depth === 0) || !!this.walkProv || !!this.opts.flowJoins });
     if (depth === 0) {
       const words = tokens.filter((t) => t.kind === 'word');
       const last = words.length ? words[words.length - 1].seg : -1;
@@ -3946,9 +3953,14 @@ class Extractor {
     // commands and case arms around it).
     const lists = [];
     let compound = 0;
-    const level = () => scopes.length + compound + state.caseDepth;
+    // MAY-NOT-RUN REGIONS sit on `scopes` too, but are no nesting level of their own (rdepth).
+    let rdepth = 0;
+    const level = () => scopes.length - rdepth + compound + state.caseDepth;
+    const flow = this.opts.flowJoins ? this.flowTracker(scopes, (d) => { rdepth += d; }) : null;
 
     for (let s = 0; s <= maxSeg; s++) {
+      const blank = !bySeg.has(s) && !heredocsBySeg.has(s);
+      if (flow) flow.enter(s, { blank, sepAfter, segWords, state, str, segToks: bySeg.get(s) || [] });
       const base = scopes[scopes.length - 1];
       const from = { cmd: this.commands.length, red: this.redirects.length, base };
       if (!lists[level()]) lists[level()] = from;
@@ -3961,9 +3973,11 @@ class Extractor {
       this.scope = base;
       if (PIPES.has(sepAfter.get(s)) || (s > 0 && PIPES.has(sepAfter.get(s - 1)))) this.scope = this.newScope();
       if (this.opts.pathHints && depth === 0 && !inBody) this.hintSegment(s, sepAfter, segWords, state, scopes.length);
+      const caseBefore = state.caseDepth;
       const caseSeg = this.segment(s, { bySeg, heredocsBySeg, sepAfter, segWords, via, depth, inBody, state });
       this.scope = base;
       const sep = sepAfter.get(s);
+      if (flow) flow.leave(s, { blank, caseSeg, caseBefore, sepAfter, bySeg, state });
       if (sep === '{') compound++;
       else if (sep === '}') compound = Math.max(0, compound - 1);
       else if (sep !== undefined && !HINT_LIST_SEPS.has(sep) && sep !== '(' && sep !== ')') {
@@ -3977,11 +3991,224 @@ class Extractor {
         const syntactic = (w.length && ARRAY_OPEN_RE.test(w[w.length - 1].text)) ||
           (w.length && !segWords(s + 1).length && sepAfter.get(s + 1) === ')');
         parens.push(syntactic ? 'syntax' : 'subshell');
-        if (!syntactic) scopes.push(this.newScope());
+        if (!syntactic) { scopes.push(this.newScope()); if (flow) flow.push('paren'); }
       } else if (sep === ')' && parens.length) {
-        if (parens.pop() === 'subshell' && scopes.length > 1) scopes.pop();
+        const kind = parens.pop();
+        // The regions inside the subshell end with it, before its scope goes.
+        if (kind === 'subshell' && flow) flow.closeTo('paren');
+        if (kind === 'subshell' && scopes.length > 1) scopes.pop();
       }
     }
+    if (flow) flow.end();
+  }
+
+  /*
+presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first-link-evidence/presteer-release-1.json
+  */
+  // MAY-NOT-RUN REGIONS (flowJoins, `--scoped` only; brief 2026-11-04-git-guard-missing-directory-rule-takes-
+  // the-first-link-only). The walk lists every command a string holds, whether or not bash runs it; a consumer
+  // folding those records in order takes a cd that bash may skip as run. Each stretch of commands that may not
+  // run is walked in a child scope of its own and JOINED back after it (DIRECTORY JOINS), so the scope keeps the
+  // state it had (the stretch did not run) and gains the state the stretch ended in (it ran):
+  //   - the operands after `&&` / `||` in an and-or list. A run of `&&` operands is one stretch (each runs only
+  //     when the one before it ran: `[ -d x ] && cd x && git clean -fd` judges the clean in x alone); an operand
+  //     after `||`, or an `&&` operand after an `||` one, starts a new stretch from the scope's joined state;
+  //   - each body of an `if` (the `then`, `else` bodies; an `elif` and everything after it is a stretch inside
+  //     the one before, as `else if` is). Each is joined where it ends, so a later sibling starts in the state
+  //     the earlier one left as well as the one before it: the earlier is never run first by bash, but HEAD read
+  //     the string in order, and dropping that state would allow what HEAD refused (`cd /tmp; if X; then cd -;
+  //     else git clean -fd; fi`; never less strict without an operator ruling);
+  //   - a `while` / `until` / `for` / `select` body (`do` … `done`, or a `for` / `select` brace body), walked once, as before;
+  //   - each `case` arm, joined where it ends (so a `;&` / `;;&` fall-through, and every later arm, also starts in
+  //     the state the arms before it ended in, as HEAD read them);
+  //   - a function body (`f() …`, `function f …`): never run where it is defined, run at a call this walk does
+  //     not model.
+  // Only a stretch that changed directory (a cd / pushd / popd or a nested join at its own scope) leaves a join.
+  // A stretch's scope id ends in an `r` step (`0.r3`): the same shell, unlike a subshell's numeric step, so the
+  // git guard reads OLDPWD and the directory stack through it as they stood. Variable state is untouched (the
+  // table stays flow-blind, as before), and so are the positionals: `set --` / `shift` in a stretch sets the
+  // frame of the shell around it (shellScope), as before.
+  // Stated over-refusals: the guard takes a cd as run when it may fail (filed), so `x || cd y` keeps both
+  // states, and a function's body joins where it is defined, so `f() { cd /tmp; }; f; git clean -fd` keeps
+  // the primary as a candidate. Residuals (HEAD-equal, stated): a loop body is walked once (a second pass's
+  // relative cd is not seen); a `while` / `until` condition is taken as run once, before the body.
+  flowTracker(scopes, rd) {
+    const ex = this;
+    const frames = [{ kind: 'top', op: null, r: null, and: false }];
+    const parent = new Map();
+    const top = () => frames[frames.length - 1];
+    const cur = () => scopes[scopes.length - 1];
+    // Whether a stretch moved, read once per record: each record is scanned by the stretch open when it was made
+    // (`open` — innermost last), so nesting costs nothing extra.
+    const open = [];
+    // Per stretch step (`r<n>`): whether it moved, once it is closed (shared by every walk of the extraction).
+    const movedOf = ex.regionMoved || (ex.regionMoved = new Map());
+    const walkStart = ex.commands.length;
+    const step = (sc) => sc.slice(sc.lastIndexOf('.') + 1);
+    const scan = (r) => {
+      const cmds = ex.commands;
+      // `dirs -c` moves the directory stack only, which a later popd reads: it counts too.
+      if (!r.moved) for (let k = r.from; k < cmds.length; k++) if (cmds[k].scope === r.sc && (movesDir(cmds[k]) || cmds[k].words[0] === 'dirs')) { r.moved = true; break; }
+      r.from = cmds.length;
+    };
+    const openRegion = (p) => {
+      // Past REGION_DEPTH nested stretches the extraction stops (STEP BUDGET: the git guard refuses `!!`): each
+      // level lengthens every scope id the guard walks.
+      if (open.length >= REGION_DEPTH && meter !== null) meter.out = true;
+      if (open.length) scan(open[open.length - 1]);
+      // An `r` step: the same shell (the git guard reads OLDPWD and the directory stack through it as they were).
+      // Its own counter, so every other scope id stays as it was.
+      ex.regionSeq = (ex.regionSeq || 0) + 1;
+      const sc = `${p}.r${ex.regionSeq}`;
+      scopes.push(sc); rd(1);
+      parent.set(sc, p);
+      open.push({ sc, from: ex.commands.length, moved: false });
+      return sc;
+    };
+    const pop = (sc) => {
+      const i = scopes.lastIndexOf(sc);
+      if (i > 0) { scopes.splice(i, 1); rd(-1); }
+      const j = open.findIndex((r) => r.sc === sc);
+      if (j === -1) return;
+      scan(open[j]);
+      movedOf.set(step(sc), open[j].moved);
+      open.splice(j, 1);
+      if (open.length) open[open.length - 1].from = ex.commands.length;
+    };
+    const join = (p, kids) => {
+      const m = kids.filter((k) => movedOf.get(step(k)));
+      if (m.length) ex.commands.push({ words: [], via: [], scope: p, join: m });
+    };
+    const close = (sc) => { pop(sc); join(parent.get(sc), [sc]); };
+    const endList = (f) => { if (f.r) close(f.r); f.r = null; f.op = null; };
+    const push = (kind, extra) => {
+      const t = top();
+      if (t.kind === 'func') t.entered = true;
+      frames.push({ kind, op: null, r: null, and: false, ...extra });
+    };
+    // A frame's end: what it opened goes, innermost first.
+    const finish = (f) => {
+      endList(f);
+      if (f.kind === 'if') {
+        if (f.body) close(f.body);
+        for (let k = f.conds.length - 1; k >= 0; k--) close(f.conds[k]);
+      } else if (f.kind === 'loop') {
+        if (f.body) close(f.body);
+      } else if (f.kind === 'case') {
+        if (f.arm) close(f.arm);
+      } else if (f.kind === 'func') {
+        close(f.fr);
+      }
+    };
+    const popFrame = () => {
+      finish(frames.pop());
+      // A function body is the one compound after its name: when it ends, so does the function's stretch.
+      // So is a `for` / `select` whose body is a brace group.
+      while (frames.length > 1 && ((top().kind === 'func' && top().entered) || (top().kind === 'loop' && top().braced))) finish(frames.pop());
+    };
+    const closeTo = (kind) => {
+      let i = frames.length - 1;
+      while (i > 0 && frames[i].kind !== kind) i--;
+      if (i <= 0) return false;
+      while (frames.length - 1 > i) finish(frames.pop());
+      popFrame();
+      return true;
+    };
+    const dataState = (state) => state.inTest || state.inArray || (state.caseDepth > 0 && (state.expectPattern || state.armEnded));
+    return {
+      push,
+      closeTo,
+      enter(s, { blank, sepAfter, segWords, state, str, segToks }) {
+        const t = top();
+        // A function's body begins at the first segment after `name()` holding a word (`f() [[ … ]]`, a compound
+        // the frames do not track) or opening a compound (pushed: `entered`).
+        if (t.kind === 'func' && t.at !== s && !blank) t.armed = true;
+        // `&&` / `||` then a newline continues the list.
+        if (t.op && !(blank && sepAfter.get(s) === '\n')) {
+          const op = t.op;
+          t.op = null;
+          if (!(op === '&&' && t.r && t.and)) {
+            if (t.r) close(t.r);
+            t.r = openRegion(cur());
+            t.and = op === '&&';
+          }
+        }
+        if (dataState(state)) return;
+        const c = top();
+        if (c.kind === 'case' && !c.arm && state.caseDepth === c.depth) c.arm = openRegion(c.base);
+        const w = segWords(s);
+        if (!w.length) return;
+        // A function definition opens where its name is read, after any reserved words before it (`then f() …`,
+        // `else function f …`): `name()` is the first command word and the segment's last, its `(` `)` the separators
+        // after it; `function f [[ … ]]` begins its body on the definition's own segment.
+        const parens = sepAfter.get(s) === '(' && !segWords(s + 1).length && sepAfter.get(s + 1) === ')' && !ARRAY_OPEN_RE.test(w[w.length - 1].text);
+        const openFunc = (armed) => { push('func', { fr: null, at: s, armed }); top().fr = openRegion(cur()); };
+        // A reserved word is one bash reads as such: unquoted and unescaped (`'fi'`, `f\\i`, `\\}` are commands), and
+        // before any redirection in its segment (`2>&1 fi` runs a command named fi: review 5).
+        const opAt = segToks.findIndex((t) => t.kind === 'op');
+        const early = new Set(opAt < 0 ? segToks : segToks.slice(0, opAt));
+        const plain = (x) => early.has(x) && (x.start === undefined ? x.quoted === 'none' : str.slice(x.start, x.end) === x.text);
+        for (let i = 0; i < w.length; i++) {
+          const x = w[i];
+          const k = plain(x) ? x.text : '';
+          // `time [-p] [--]` times the pipeline after it.
+          if (k === 'time') { while (i + 1 < w.length && plain(w[i + 1]) && (w[i + 1].text === '-p' || w[i + 1].text === '--')) i++; continue; }
+          if (k === 'if') push('if', { cond: cur(), conds: [], body: null });
+          else if (k === 'then' || k === 'elif' || k === 'else') {
+            const f = top();
+            if (f.kind !== 'if') continue;
+            endList(f);
+            if (f.body) { close(f.body); f.body = null; }
+            if (k === 'elif') { const e = openRegion(f.cond); f.conds.push(e); f.cond = e; } else f.body = openRegion(f.cond);
+          } else if (k === 'fi') closeTo('if');
+          else if (k === 'while' || k === 'until') push('loop', { body: null, kw: k });
+          // The word after `for` / `select` / `function` is a name, never a reserved word (`for done in …`, `function fi`).
+          else if (k === 'for' || k === 'select') { push('loop', { body: null, kw: k }); break; }
+          else if (k === 'function') { openFunc(i + 2 < w.length); break; }
+          else if (k === 'do') { const f = top(); if (f.kind === 'loop' && !f.body) { endList(f); f.body = openRegion(cur()); } }
+          else if (k === 'done') closeTo('loop');
+          else if (k === '{') push('brace');
+          else if (k === '}') closeTo('brace');
+          else if (k === '' || !LEADING_KEYWORDS.has(k)) { if (parens && i === w.length - 1) openFunc(false); break; }
+        }
+      },
+      leave(s, { blank, caseSeg, caseBefore, sepAfter, bySeg, state }) {
+        const sep = sepAfter.get(s);
+        let t = top();
+        if (t.kind === 'case' && state.caseDepth < t.depth) closeTo('case');
+        if (!caseSeg) {
+          t = top();
+          if (sep === '&&' || sep === '||') t.op = sep;
+          else if (sep === '|' || sep === '|&' || sep === '(' || sep === '{') { /* the same list goes on */ }
+          else if (!(blank && t.op && sep === '\n')) {
+            endList(t);
+            // A body the frames do not track (`f() [[ x && y ]];`) ends with its list.
+            if (t.kind === 'func' && t.armed && !t.entered && sep !== ')' && sep !== '}') popFrame();
+          }
+          t = top();
+          if (t.kind === 'case' && t.arm && state.armEnded && state.caseDepth === t.depth) { close(t.arm); t.arm = null; }
+        }
+        if (state.caseDepth > caseBefore) push('case', { depth: state.caseDepth, base: cur(), arm: null });
+        // `for x in …; { …; }` / `select …; { …; }`: a brace group is the body, a stretch until it closes.
+        t = top();
+        if (sep === '{' && t.kind === 'loop' && !t.body && (t.kw === 'for' || t.kw === 'select')) { endList(t); t.body = openRegion(cur()); t.braced = true; }
+        if (sep === '{') push('brace');
+        else if (sep === '}') closeTo('brace');
+      },
+      end() {
+        while (frames.length > 1) finish(frames.pop());
+        finish(frames[0]);
+        // A closed stretch that never moved leaves no trace: its records take the scope around it, so a string
+        // whose stretches never change directory extracts exactly as before.
+        const keep = (st) => !/^r\d+$/.test(st) || movedOf.get(st) !== false;
+        const strip = (sc) => (sc.includes('.r') ? sc.split('.').filter(keep).join('.') : sc);
+        for (let k = walkStart; k < ex.commands.length; k++) {
+          const c = ex.commands[k];
+          if (typeof c.scope === 'string') c.scope = strip(c.scope);
+          if (c.join) c.join = c.join.map(strip);
+        }
+      },
+    };
   }
 
   // Move what a list recorded from l.base (and the scopes under it) into one new child scope.
@@ -4273,7 +4500,7 @@ class Extractor {
   // keeps its command boundary (the outer-field-splitting brief).
   // A file read in the command word stays the body's file residual in the library default, whose opaque head would
   // refuse `env -C D $(cat vars) python3 x`; judgeHead lists that head unknown, its reading of any `$( )` head. No
-  // reading in a string naming core.hooksPath (the first-link table: fillHead) or under `oneReading`. Redirections are the
+  // reading under `oneReading`. Redirections are the
   // outer shell's and stay on the wrapper's segment. So is its stdin: a wrapped shell reading a heredoc, a here-string
   // or a pipe is read this way although no word expands (the body sees no stdin). `wsl -e WORDS` is the same body with
   // no `cd`, and `wsl --cd D WORDS` a shell line: its reading is that line, behind the directory word.
@@ -4320,7 +4547,7 @@ class Extractor {
 
   chdirReading({ dirs, rest, line, script, text }, ctx, via, tag, depth, stdin, inBody = true) {
     const moved = dirs.some((d) => wordExpands(d.word));
-    if (depth >= MAX_DEPTH || this.hooksPathText || this.opts.oneReading || spent() || (meter !== null && meter.sideOut)) return;
+    if (depth >= MAX_DEPTH || this.opts.oneReading || spent() || (meter !== null && meter.sideOut)) return;
     if (script ? !moved : !(moved || rest.some(wordExpands) || (this.stdinFed(ctx) && readsStdin(rest)))) return;
     const dir = dirs.length ? dirs[dirs.length - 1].word : undefined;
     const inner = { ...ctx, outs: [], dups: [] };
@@ -4543,8 +4770,10 @@ class Extractor {
     let rest = src.readings.slice(1);
     if (src.unknown) this.pasteOverflow(pre + head.text, via);
     // As a chdir wrapper's second reading (CHDIR WRAPPERS): none under oneReading (the fetch gate reads each record
-    // as a call); in a string naming core.hooksPath an extra reading's `ln` could take the git guard's first-match
-    // link table (brief 4's gate), so there the output is unknown instead (fail closed), HEAD's reading alone walked.
+    // as a call). In a string naming core.hooksPath the output is unknown instead (fail closed), HEAD's reading alone
+    // walked. Brief 4 added this because an extra reading's `ln` could take the git guard's first-match link table;
+    // that table judges every link since 2026-11-11, but this one is KEPT: its fallback is a refusal (the overflow),
+    // so dropping it would allow strings the guard refused (never less strict without an operator ruling).
     if (rest.length && this.opts.oneReading) rest = [];
     if (rest.length && this.hooksPathText) { if (!src.unknown) this.pasteOverflow(pre + head.text, via); rest = []; }
     const parent = this.scope;
@@ -4599,9 +4828,6 @@ class Extractor {
     if (!f) return;
     const proc = f.procsub !== undefined;
     if (!proc && ((f.subs || []).length || !STDIN_FILES.has(f.text))) return;
-    // Not in a string naming core.hooksPath: the git guard's MISSING DIRECTORY rule takes the first link that
-    // lands at a path, and a sourced script's `ln` would shadow a later real one (codex review 5; brief 4's gate).
-    if (this.hooksPathText) return;
     const parent = this.scope;
     const scope = this.newScope();
     const start = this.commands.length;
@@ -4771,6 +4997,10 @@ function heldSubstitution(x) {
 }
 
 const CD_WORDS = new Set(['cd', 'pushd', 'popd']);
+// MAY-NOT-RUN REGIONS nested deeper than this stop the extraction (flowTracker).
+const REGION_DEPTH = 64;
+// The shell a scope runs in: a MAY-NOT-RUN stretch (an `r` step) is its enclosing shell's.
+const shellScope = (sc) => sc.replace(/(?:\.r\d+)+$/, '');
 // A record that changes its scope's directory: a cd / pushd / popd, or a join (DIRECTORY JOINS).
 const movesDir = (c) => CD_WORDS.has(c.words[0]) || c.join !== undefined;
 
@@ -6015,7 +6245,7 @@ if (require.main === module) {
     try {
       const scoped = process.argv.includes('--scoped');
       if (scoped) {
-        const r = extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true, provenance: true });
+        const r = extractCommands(input, { fillTopLevel: true, homeKnown: true, revParse: true, judgeHead: true, pathHints: true, provenance: true, flowJoins: true });
         process.stdout.write(encodeScoped(r.commands, r.overflow, r.budget, r.joins, r.cdpath));
         return;
       }
