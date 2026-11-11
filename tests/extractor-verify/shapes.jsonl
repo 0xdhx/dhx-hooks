@@ -1893,3 +1893,50 @@
 {"cwd": "/tmp", "c": "$X /dev; tee sda </dev/null", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes /tmp/sda when X is unset (price: read both ways)"}
 {"cwd": "@LANE@", "c": "H=cd; $H @SHARED@; echo hi > m", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes the shared primary's m"}
 {"cwd": "@LANE@", "c": "H=echo; $H @SHARED@; echo hi > m", "src": "2026-11-10 deny check top-level run-time cd head", "bash": "writes the lane's m (control)"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=git; $G clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=git; if false; then G=echo; fi; $G clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=:; G=git:clean; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=\" \"; D=\"/tmp git\"; env -C $D reset --hard", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=$'\\n'; G=$'git\\nclean'; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=git; $G add -A", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=git; $G switch -c x", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=,; G='git,clean'; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=': '; G='git : clean'; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=:; G=git; ${G} clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=:; G='git:clean:-fd'; $G", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=/; G=git/clean; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=git; ( $G clean -fd )", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=:; D=/tmp:git; env -C $D reset --hard", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=' '; D=\"/tmp git\"; env --chdir=$D reset --hard", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "bash -c 'IFS=\" \"; G=git; $G clean -fd'", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=git; \"$G\" clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "f() { local IFS=:; G=git:clean; $G -fd; }; f", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=t; G=gi; ${G}t clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=git; sudo $G clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=:; G=git:push:--force; $G origin main", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=echo; $G reset --hard", "src": "2026-11-11 git guard literal-IFS head", "bash": "echo reset --hard (stated over-refusal, HEAD-equal)", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=echo; $G clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "echo clean -fd"}
+{"cwd": "@SHARED@", "c": "IFS=:; G=git::clean; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "git '' clean -fd (git refuses the empty word)"}
+{"cwd": "@SHARED@", "c": "IFS=:; G=:git:clean; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "'' git clean -fd: an empty command word, nothing runs"}
+{"cwd": "@SHARED@", "c": "IFS=:; G=git:clean; $G/x -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "git clean/x -fd (no such subcommand)"}
+{"cwd": "@SHARED@", "c": "IFS=:; G=echo:git; $G clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "echo git clean -fd"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=git; $G status", "src": "2026-11-11 git guard literal-IFS head", "bash": "git status"}
+{"cwd": "@SHARED@", "c": "IFS=\"$X\"; G=git; $G clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "git clean -fd if X holds a blank (HEAD-equal residual: computed IFS)"}
+{"cwd": "@SHARED@", "c": "IFS=' '; unset IFS; G=git; $G clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "git clean -fd (HEAD-equal residual: unset IFS)"}
+{"cwd": "@SHARED@", "c": "IFS=:; G='git clean'; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "a command named 'git clean' (price: the default reading)"}
+{"cwd": "@SHARED@", "c": "G=git; $G clean -fd; IFS=:", "src": "2026-11-11 git guard literal-IFS head", "bash": "git clean -fd", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=:; D=/dev:/tmp; env -C $D tee sda", "src": "2026-11-11 git guard literal-IFS head", "bash": "env -C /dev /tmp tee sda: env runs /tmp, which fails"}
+{"cwd": "@SHARED@", "c": "IFS=' '; G=git; cd /tmp && $G clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "git clean -fd in /tmp"}
+{"cwd": "@SHARED@", "c": "IFS=:; D=:/tmp:git; env -C$D reset --hard", "src": "2026-11-11 git guard literal-IFS head", "bash": "env -C /tmp git reset --hard", "expect": "guard-block"}
+{"cwd": "/tmp", "c": "IFS=' '; D=\"/dev tee\"; env -C $D sda </dev/null", "src": "2026-11-11 git guard literal-IFS head", "bash": "env -C /dev tee sda: writes /dev/sda"}
+{"cwd": "/tmp", "c": "IFS=:; D=/dev:tee; env -C $D sda </dev/null", "src": "2026-11-11 git guard literal-IFS head", "bash": "env -C /dev tee sda: writes /dev/sda"}
+{"cwd": "/tmp", "c": "D=\"/dev tee\"; env -C $D sda </dev/null", "src": "2026-11-11 git guard literal-IFS head", "bash": "env -C /dev tee sda: writes /dev/sda (control, no IFS)"}
+{"cwd": "/tmp", "c": "IFS=:; D=/dev; env -C $D tee sda </dev/null", "src": "2026-11-11 git guard literal-IFS head", "bash": "writes /dev/sda (control: no split)"}
+{"cwd": "@SHARED@", "c": "IFS=\"$X\"; G=git; \"$G\" clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=\ud83d\ude00; G=git\ud83d\ude00clean; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=:; G=command; H=git:reset; $G $H --hard", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=:; D=/tmp:git; E=; env -C $D$E reset --hard", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=$'\\v:'; G=$'git:\\vreset'; $G --hard", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=$':\\r'; G=$'git\\r:clean'; $G -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=:; G=command; H=env; J=git; $G $H $J clean -fd", "src": "2026-11-11 git guard literal-IFS head", "bash": "runs the git command in the shared primary", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "IFS=$'\\n\\t'; S=sudo; if false; then S=doas; fi; P=apt; $S $P install x; git status", "src": "2026-11-11 git guard literal-IFS head", "bash": "sudo apt install x; git status (control: strict-mode IFS)"}

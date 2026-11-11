@@ -38,7 +38,7 @@
 {"n":"PV-P20: PIN runtime write","k":"PIN","w":"tmp","c":"bash -c 'G=; read G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
 {"n":"PV-P21: PIN sourced","k":"PIN","w":"tmp","c":"bash -c 'G=; source f; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
 {"n":"PV-P22: PIN a written IFS","k":"PIN","w":"tmp","c":"bash -c 'G=\" git reset --hard\"; read IFS; \"\"$G'","guard":"block","deny":"block","bash":"see tag"}
-{"n":"PV-P23: PIN a literal IFS","k":"PIN","w":"tmp","c":"bash -c 'IFS=x; G=\" git reset --hard\"; \"\"$G'","guard":"allow","deny":"block","bash":"see tag"}
+{"n":"PV-P23: PRICE a literal IFS: the default IFS reading names git reset --hard (2026-11-11)","k":"PIN","w":"tmp","c":"bash -c 'IFS=x; G=\" git reset --hard\"; \"\"$G'","guard":"block","deny":"block","bash":"see tag"}
 {"n":"PV-P24: PIN sourced","k":"PIN","w":"tmp","c":"bash -c 'G=; . f; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
 {"n":"PV-P25: PIN unknown head","k":"PIN","w":"tmp","c":"bash -c 'G=; $Z G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
 {"n":"PV-P26: PIN unknown head","k":"PIN","w":"tmp","c":"bash -c 'G=; \"$Z\" G; \"\"$G git reset --hard'","guard":"block","deny":"block","bash":"see tag"}
@@ -95,7 +95,7 @@
 {"n":"PV-P77: PIN a redirection into a file","k":"PIN","w":"tmp","c":"Y=1; Q=':; git reset --hard'; eval \"echo $Y \\$Q\" > x.sh; sh x.sh","guard":"block","deny":"block","bash":"see tag"}
 {"n":"PV-P78: PIN a not-found handler, eval","k":"PIN","w":"tmp","c":"command_not_found_handle() { shift; \"$@\"; }; S=':; git reset --hard'; X=:; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
 {"n":"PV-P79: PIN a quoted assignment name","k":"PIN","w":"tmp","c":"'S'=1; S=':; git reset --hard'; X=:; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
-{"n":"PV-P80: PIN IFS set in the string","k":"PIN","w":"tmp","c":"IFS=x; S='git reset --hard'; X=:; eval \"\\$S $X\"\"","guard":"allow","deny":"block","bash":"see tag"}
+{"n":"PV-P80: PRICE IFS set in the string: the default IFS reading names git reset --hard (2026-11-11)","k":"PIN","w":"tmp","c":"IFS=x; S='git reset --hard'; X=:; eval \"\\$S $X\"\"","guard":"block","deny":"block","bash":"see tag"}
 {"n":"PV-P81: PIN a real first field","k":"PIN","w":"shared","c":"S='git clean -fde;'; X=.; eval \"\\$S $X\"\"","guard":"block","deny":"allow","bash":"see tag"}
 {"n":"PV-P82: PIN a real first field","k":"PIN","w":"tmp","c":"S='git push -fo; origin main'; X=:; eval \"\\$S $X\"\"","guard":"block","deny":"allow","bash":"see tag"}
 {"n":"PV-P83: PIN a real first field","k":"PIN","w":"tmp","c":"S='rm -rf / ;'; X=:; eval \"\\$S $X\"\"","guard":"allow","deny":"block","bash":"see tag"}

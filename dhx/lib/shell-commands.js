@@ -83,7 +83,13 @@
 //             reset --hard`, via `$G`). Values naming DIFFERENT commands (`G=echo` or `G=git`)
 //             are each walked as a reading (alternatives) and the head is then declined in place
 //             as before (listed unknown, writes scanned), so the readings only add commands
-//             (brief 4, 2026-11-04). In a body this replaces resolveHead; where the value may
+//             (brief 4, 2026-11-04). Under an IFS assignment (2026-11-11, LITERAL IFS) a head naming one
+//             command takes that path too: one reading per value and per IFS it may be split with
+//             (bash's default, every literal value, a non-ASCII one also as its bytes), then the same
+//             decline (`IFS=' '; G=echo; $G reset --hard` stays as it was), with the path's own limits
+//             (no readings in a string naming core.hooksPath; a head with one reading is no nesting level);
+//             an IFS that cannot be told declines an unquoted head unread, and the spliced-text
+//             readings below are not taken under any IFS assignment. In a body this replaces resolveHead; where the value may
 //             have been spliced in as text (`eval "$S"`) and is not plain words, fillHead takes
 //             resolveHead's readings instead (HEAD READINGS below), with the guard's own fill as
 //             the in-place reading whenever a reading changes directory and every assignment
@@ -171,12 +177,13 @@
 // that is not a plain identifier, a declare-family option letter bash does not take. Option VALUES
 // are never checked (bash's converters are laxer than any check, so a check would turn writes into
 // misses). Where the head fill declines a `$NAME` head (an empty or assignment-shaped value, a value
-// from a substitution, a literal IFS, the variant cap), it stays unknown and emits no command, but
+// from a substitution, an IFS that cannot be told, the variant cap), it stays unknown and emits no command
+// of its own (under a literal IFS its readings run first and emit theirs: LITERAL IFS), but
 // each value's words are still scanned for writes
 // (`R=echo; R=read; $R F` writes F). Behind the words written before a head, runsBuiltin applies
 // the wrapper rules above: `env $R F` runs no builtin (the value's head is marked `noWrite`),
 // `command $R F` does. The decline scan is linear: per value list, head quoting and literal IFS
-// (values split on it; an appended or expanded IFS: every name), each value looked at once and a cut-back list cut back in the memo too; one-word
+// (values split on it; more than one IFS value, an appended or an expanded IFS: every name), each value looked at once and a cut-back list cut back in the memo too; one-word
 // values are checked per use against the writer names, longer ones counted up to 4 writer forms (past
 // that every name is written; never behind a wrapper that runs no builtin, never for source / . / cd
 // forms); an eval / trap value runs code: every name; a use already scanned with the same words is skipped.
@@ -402,7 +409,9 @@
 // left unknown when the body can change them (shift / getopts / `set --` or `set` with
 // operands / a function definition, read from the script's tokens, not its comments), when the
 // script is not single-quoted (the enclosing shell expands it first), or under xargs / find
-// -exec (which append arguments). A same-string IFS assignment leaves unquoted words unknown.
+// -exec (which append arguments). A same-string IFS assignment leaves unquoted words unknown; a chdir
+// wrapper's directory word is also split per IFS, and under judgeHead a `$NAME` command word, still listed
+// unknown, gains readings beside it (LITERAL IFS).
 // A value still unknown — or one past the 16-form cap — is marked `unresolvedAt`, the index of
 // its word, and deny-rules.js refuses it only when a wildcard / prefix rule could still match
 // at that position. Residual (stated): xargs `-I {}` / find `{}` placeholders are literal.
@@ -2406,6 +2415,18 @@ class Extractor {
     return { ...h, ifs: lit ? [...new Set(iv.map((v) => v.text))] : null };
   }
 
+  // LITERAL IFS: the IFS values an unquoted expansion may be split with when this string assigns IFS — bash's default
+  // (`undefined`: which assignment ran before the word is not read here, and `unset IFS` restores it), every literal
+  // value, and a non-ASCII one once more as its bytes (a single-byte locale's split, ifsSplitPieces) — or null when one
+  // cannot be told (a value from a substitution or an expansion, `IFS+=`, a write the table does not model, more values
+  // than MAX_VARIANTS). Callers read each as its own reading.
+  ifsSplitters() {
+    const iv = this.vars.get('IFS');
+    if (!iv || this.ifsAppend || this.poison.has('IFS') || iv.length > MAX_VARIANTS || iv.some((v) => v.subs.length || !v.lit)) return null;
+    const lits = [...new Set(iv.map((v) => v.text))];
+    return [undefined, ...lits, ...lits.filter((t) => /[^\x00-\x7f]/.test(t)).map((t) => ({ bytes: t }))];
+  }
+
   // PATH HINTS: a `$(mktemp …)` body → where GNU mktemp makes its directory, or null. Plain
   // `mktemp` only (a path, `command` or a wrapper is not read), PATH never written in the string.
   // Same walk as dhx/dhx_shlex.py Env.mktemp_dir: `-p DIR`, `-pDIR`, a cluster ending in p,
@@ -2773,10 +2794,25 @@ class Extractor {
       this.scanWrites(name, vals, m[3], via, depth);
       return decline();
     }
-    if (vals.length > MAX_VARIANTS || this.vars.has('IFS') || vals.some((v) => v.subs.length)) return decline();
+    if (vals.length > MAX_VARIANTS || vals.some((v) => v.subs.length)) return decline();
+    // LITERAL IFS (2026-11-11): a string assigning IFS no longer declines the head unread. Each value is walked as a
+    // reading per IFS it may be split with (ifsSplitters: the default, every literal value, a non-ASCII one also as its
+    // bytes), and the head is then
+    // declined in place exactly as before — listed unknown — so every consumer keeps its reading and the readings only
+    // add commands (F1): `IFS=' '; G=git; $G clean -fd` is `git clean -fd`, and `IFS=' '; G=echo; $G reset --hard`
+    // stays refused (the unknown head's stated over-refusal). An IFS that cannot be told: an unquoted head is declined
+    // as before, unread; a quoted one (`"$G"`) is one word whatever IFS holds, so it takes the readings with its value
+    // whole (codex pre-steer pass 1, F4.1).
+    let ifsSplit = this.vars.has('IFS') ? this.ifsSplitters() : [undefined];
+    if (ifsSplit === null) {
+      if (bare) return decline();
+      ifsSplit = [undefined];
+    }
     // Possibly spliced in as text by the outer shell (`eval "$S"`) and not plain words: every
-    // reading of every value, as alternatives (readings, alternatives).
-    if (!this.inner && !this.inertHead(x) && vals.some((v) => !plainValue(v.text + m[3]))) {
+    // reading of every value, as alternatives (readings, alternatives). Not under any IFS assignment (never read
+    // there before): the IFS readings below take a value's words, never its text as code (`IFS=:; S='$G clean -fd';
+    // G=git; eval "$S"` stays unread: a residual, filed).
+    if (!this.inner && !this.inertHead(x) && !this.vars.has('IFS') && vals.some((v) => !plainValue(v.text + m[3]))) {
       if (this.resolving.includes(name)) return false;
       this.resolving.push(name);
       // The guard never parsed a value's inside before (its fill was token-only): assignments the
@@ -2828,20 +2864,37 @@ class Extractor {
     // Inside such a reading a second head of this kind is declined without readings (`G=command;
     // G=env; $G $G … git`: readings of readings grow as values^uses — 12 uses of a 4-value G made
     // 69,581 records and took 1.3 s under the step budget).
-    if (forms.some((f) => !named(f)) || forms.some((f) => !f.length) || new Set(forms.map((f) => f[0].text)).size > 1) {
+    if (this.vars.has('IFS') || forms.some((f) => !named(f)) || forms.some((f) => !f.length) || new Set(forms.map((f) => f[0].text)).size > 1) {
       // Not in a string naming core.hooksPath (the guard's own raw test, CMD_HP_ANY): there the guard's
       // MISSING DIRECTORY rule reads earlier ln / git worktree add records in order and takes the FIRST
       // that lands at a path, so a reading's `ln -s /tmp L` would shadow a later real one into an
       // enrolled repo (pass 4; the dead-branch form `if false; then ln …; fi` is the guard's own,
       // .planning/backlog/2026-11-04-git-guard-missing-directory-rule-takes-the-first-link-only.md).
+      // Under any IFS assignment a value naming one command takes this branch too, where without IFS it is filled in
+      // place and its words' own heads read. So there a head with ONE reading does not count as a nesting level: a chain
+      // of single readings is linear, as the in-place fill is (`IFS=:; G=command; H=git:reset; $G $H --hard`, reviews 1
+      // and 2), while a head with several readings blocks the readings of the heads inside them, as without IFS (an
+      // earlier candidate let one more level nest under several readings, and review 4's 3 KB strict-mode installer,
+      // `IFS=$'\n\t'` with a 4-valued `$SUDO` before a 6-valued `$PKG` on 125 use lines, exhausted the step budget). A
+      // value the default IFS and a literal IFS split differently is two readings (`S=sudo:-E` under `IFS=:`, `S='sudo
+      // -E'` under `IFS=$'\n\t'`), so a head behind it is blocked; without IFS the top-level argument fill reads that
+      // head as an argument too, which an IFS assignment turns off (arguments stay unknown: filed, the literal-IFS
+      // argument brief).
       if (!this.mvReading && !this.hooksPathText) {
         const rest = w.slice(1);
         const alts = [];
-        for (const v of vals) {
-          const f = headTokens(x, v.text + m[3], v.lit, empty);
+        // One reading per value and IFS (LITERAL IFS); the same words read once.
+        const seen = new Set();
+        for (const ifs of ifsSplit) for (const v of vals) {
+          const f = ifs === undefined ? headTokens(x, v.text + m[3], v.lit, empty) : ifsHeadTokens(x, v.text, m[3], v.lit, ifs);
           if (!named(f)) continue;
           let words = f.concat(rest);
           if (!words.length) continue;
+          if (ifsSplit.length > 1) {
+            const key = f.map((t) => `${+!!t.literal}${+!!t.noRun}${t.text}`).join('\0');
+            if (seen.has(key)) continue;
+            seen.add(key);
+          }
           charge();
           if (spent()) return true;
           if (prefix.length) {
@@ -2851,9 +2904,10 @@ class Extractor {
           alts.push({ head: words });
         }
         if (alts.length) {
+          const nest = this.vars.has('IFS') && alts.length === 1 ? 0 : 1;
           this.isolated(() => {
-            this.mvReading++;
-            try { const mv = this.alternatives(alts, [], ctx, via.concat(`$${name}`), depth, inBody); if (mv) this.headJoin = (this.headJoin || []).concat(mv); } finally { this.mvReading--; }
+            this.mvReading += nest;
+            try { const mv = this.alternatives(alts, [], ctx, via.concat(`$${name}`), depth, inBody); if (mv) this.headJoin = (this.headJoin || []).concat(mv); } finally { this.mvReading -= nest; }
           });
         }
       }
@@ -4223,6 +4277,47 @@ class Extractor {
   // outer shell's and stay on the wrapper's segment. So is its stdin: a wrapped shell reading a heredoc, a here-string
   // or a pipe is read this way although no word expands (the body sees no stdin). `wsl -e WORDS` is the same body with
   // no `cd`, and `wsl --cd D WORDS` a shell line: its reading is that line, behind the directory word.
+  // LITERAL IFS: a chdir wrapper's directory word's fields under each IFS it may be split with (ifsSplitters): the
+  // default's from `fieldForms`; a literal value's only for a word of literal text and unquoted `$NAME` / `${NAME}`
+  // references whose values are known (at most MAX_VARIANTS combinations), split as bash splits them (ifsSplitPieces:
+  // only what a reference produced breaks a field). Anything else gives no fields for that IFS.
+  ifsFieldForms(word, fieldForms) {
+    const split = this.ifsSplitters();
+    if (split === null) return [];
+    const out = fieldForms(word);
+    if (!word.expBare || word.expDouble || (word.subs || []).length || word.braceUnknown || this.readsAny(word)) return out;
+    // The word as literal text and unquoted `$NAME` / `${NAME}` references; anything else expanding: no literal-IFS forms.
+    const re = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
+    let combos = [[]];
+    let last = 0;
+    let m;
+    const lit = (t) => { combos = combos.map((c) => c.concat([[t, false]])); return !/[$`]/.test(t); };
+    let refs = 0;
+    while ((m = re.exec(word.text))) {
+      if (!lit(word.text.slice(last, m.index))) return out;
+      last = re.lastIndex;
+      refs++;
+      const vals = this.vars.get(m[1] || m[2]);
+      if (!vals || !vals.length || vals.some((v) => v.subs.length || (!v.lit && /[$`]/.test(v.text)))) return out;
+      const next = [];
+      for (const c of combos) for (const v of vals) next.push(c.concat([[v.text, true]]));
+      if (next.length > MAX_VARIANTS) return out;
+      combos = next;
+    }
+    if (!refs || !lit(word.text.slice(last))) return out;
+    const seen = new Set(out.filter((f) => !f.unknown).map((f) => f.parts.join('\0')));
+    for (const ifs of split.slice(1)) {
+      for (const c of combos) {
+        const parts = ifsSplitPieces(c, ifs);
+        const key = parts.join('\0');
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ parts, unknown: false, changed: true });
+      }
+    }
+    return out;
+  }
+
   chdirReading({ dirs, rest, line, script, text }, ctx, via, tag, depth, stdin, inBody = true) {
     const moved = dirs.some((d) => wordExpands(d.word));
     if (depth >= MAX_DEPTH || this.hooksPathText || this.opts.oneReading || spent() || (meter !== null && meter.sideOut)) return;
@@ -4247,15 +4342,18 @@ class Extractor {
       // decides; the line then holds it as fixed text, so a re-read ends.
       // The whole word splits, a glued flag's text with it (`D=' /tmp git'; env --chdir=$D …` keeps `--chdir=` alone),
       // and a glued value that is empty leaves the flag to take the next word (`D=; env -C$D /tmp …`).
+      // Under a literal IFS (LITERAL IFS) each IFS the word may be split with gives its fields (ifsFieldForms), and the
+      // word as written is always read too: which IFS ran is not read here.
+      const ifsOn = this.vars.has('IFS');
       for (const { idx, at } of dirs) {
         const word = line[idx];
-        const forms = word.quoted === 'none' && wordExpands(word) && !this.vars.has('IFS') ? fieldForms(word) : [];
+        const forms = word.quoted === 'none' && wordExpands(word) ? (ifsOn ? this.ifsFieldForms(word, fieldForms) : fieldForms(word)) : [];
         const known = forms.filter((f) => !f.unknown);
         if (!known.some((f) => f.parts.length !== 1 || (at > 0 && f.parts[0].length <= at))) continue;
         for (const f of known) scoped(() => this.command(line.slice(0, idx).concat(f.parts.map(fixed), line.slice(idx + 1)), inner, via, depth + 1, true));
         // Unless the table may not hold the value (an unknown one, a runtime write, a `${…}` operator): the word as
         // written too.
-        if (known.length === forms.length && !this.readsAny(word) && !word.text.includes('${')) return;
+        if (!ifsOn && known.length === forms.length && !this.readsAny(word) && !word.text.includes('${')) return;
         break;
       }
       // env's chdir('') fails, so it runs nothing (systemd-run reads an empty directory as unset, and runs). Only a word
@@ -5548,6 +5646,73 @@ function headTokens(x, text, lit, empty) {
     return [{ kind: 'word', text: '', quoted: 'single', seg: x.seg, literal: true, noRun: true }].concat(words);
   }
   return words;
+}
+
+// LITERAL IFS (2026-11-11): the fields bash cuts a word into under a literal IFS `ifs` (ifsSplitPieces), the word given
+// as pieces of literal text and of text an unquoted expansion produced; only a character an expansion produced breaks a
+// field (bash never splits literal text). IFS whitespace (an `ifs` character bash's isspace() accepts: space, tab,
+// newline, vertical tab, form feed, carriage return; review 3) at either end is dropped and a run
+// of it is one break; every other IFS character is a break of its own, absorbing the IFS whitespace beside it, so `a::b`
+// is three fields (`a`, ``, `b`), a leading one leaves an empty first field and a trailing one none. An empty `ifs` splits
+// nothing. Characters are code points, never UTF-16 units (codex pre-steer pass 1): a UTF-8 locale's bash splits on a
+// non-ASCII IFS character as one break. A single-byte locale splits on each of its bytes, and which locale runs is not
+// known here, so a non-ASCII IFS is read both ways (ifsSplitters: `{ bytes: <value> }`, split over the UTF-8 bytes and
+// each field decoded). Checked against bash through the shell oracle, whose bash splits bytes (evidence dir of the
+// literal-IFS head brief, `ifs-fields.*`); the code-point reading has no oracle there and is read as well, never instead.
+/*
+presteer-evidence: reports/2026-11-11-presteer-git-guard-literal-ifs-head-evidence/presteer-release-1.json
+*/
+const IFS_WS = ' \t\n\v\f\r';
+// `pieces`: [text, expanded] in order; only a character an expansion produced is a break (`'x:'$V` keeps `x:`).
+function ifsSplitPieces(pieces, ifsText) {
+  if (typeof ifsText === 'object') {
+    const b = (x) => Buffer.from(x, 'utf8').toString('latin1');
+    return ifsSplitPieces(pieces.map(([x, e]) => [b(x), e]), b(ifsText.bytes)).map((x) => Buffer.from(x, 'latin1').toString('utf8'));
+  }
+  const ifs = [...ifsText];
+  const t = pieces.flatMap(([x, e]) => [...x].map((c) => ({ c, br: e && ifs.includes(c) })));
+  const ws = (k) => t[k].br && IFS_WS.includes(t[k].c);
+  const nws = (k) => t[k].br && !IFS_WS.includes(t[k].c);
+  const out = [];
+  let i = 0;
+  while (i < t.length && ws(i)) i++;
+  let cur = '';
+  let open = false;
+  while (i < t.length) {
+    if (nws(i)) {
+      out.push(cur);
+      cur = '';
+      open = false;
+      for (i++; i < t.length && ws(i); i++);
+      continue;
+    }
+    if (ws(i)) {
+      let j = i;
+      while (j < t.length && ws(j)) j++;
+      if (j < t.length && nws(j)) { i = j; continue; }
+      out.push(cur);
+      cur = '';
+      open = false;
+      i = j;
+      continue;
+    }
+    cur += t[i].c;
+    open = true;
+    i++;
+  }
+  if (open) out.push(cur);
+  return out;
+}
+function ifsSplitWord(pre, val, suf, ifs) { return ifsSplitPieces([[pre, false], [val, true], [suf, false]], ifs); }
+// A `$NAME` head's value under a literal IFS (LITERAL IFS), as headTokens builds it: an unquoted head's fields, the
+// suffix joined as bash joins it; a quoted head is one word whatever IFS holds (headTokens). A field left empty is a
+// word of its own, and an empty command word runs nothing (`noRun`, as emptyForm's).
+function ifsHeadTokens(x, value, sfx, lit, ifs) {
+  const bare = !!x.expBare || (!x.expDouble && x.quoted === 'none');
+  if (!bare || ifs === undefined) return headTokens(x, value + sfx, lit, null);
+  return ifsSplitWord('', value, sfx, ifs).map((t, k) => (!lit && t.includes('$')
+    ? { kind: 'word', text: t, quoted: 'none', expBare: true, seg: x.seg }
+    : { kind: 'word', text: t, quoted: 'single', seg: x.seg, literal: true, ...(k === 0 && t === '' ? { noRun: true } : {}) }));
 }
 
 // A word whose ONE `quoted` value (its first quote style) misdescribes an expanding part — the

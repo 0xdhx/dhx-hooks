@@ -2178,5 +2178,69 @@ console.log('--- stdin producers: printf / echo output ---');
   }
 }
 
+console.log('--- a $NAME head under a literal IFS (2026-11-11) ---');
+// Brief .planning/backlog/2026-11-04-git-guard-head-declined-for-a-literal-ifs-is-never-judged.md: a string assigning
+// a literal IFS no longer declines a `$NAME` head unread. Each value is walked as a reading per IFS it may be split with
+// (bash's default and every literal value), and the head is still listed unknown; a chdir wrapper's directory word takes
+// the same IFS readings in every consumer. Bash's fields: reports/2026-11-11-presteer-git-guard-literal-ifs-head-evidence/
+// (cells.oracle.out, ifs-fields.*). FIX cells fail on the 3c11176c lib; PIN cells pass on both.
+{
+  const cw = (str, o = SCOPED) => sc.extractCommands(str, o).commands;
+  const has = (cs, ws) => cs.some((c) => JSON.stringify(c.words) === JSON.stringify(ws));
+  const unk = (cs, h) => cs.some((c) => c.words[0] === h && JSON.stringify(c.unknown) === '[0]');
+  const a = cw("IFS=' '; G=git; $G clean -fd");
+  ok('IFS1 FIX judgeHead: under a literal IFS the value is read, and the head stays listed unknown beside it',
+    has(a, ['git', 'clean', '-fd']) && unk(a, '$G'), JSON.stringify(a));
+  const b = cw('IFS=:; G=git:clean; $G -fd');
+  ok('IFS2 FIX judgeHead: a non-blank IFS splits the value as bash does; the default reading is kept too',
+    has(b, ['git', 'clean', '-fd']) && has(b, ['git:clean', '-fd']) && unk(b, '$G'), JSON.stringify(b));
+  const c = cw('IFS=:; G=git::clean; $G -fd');
+  ok('IFS3 FIX judgeHead: two adjacent non-blank IFS characters leave an empty field (bash: git \'\' clean -fd)',
+    has(c, ['git', '', 'clean', '-fd']) && !has(c, ['git', 'clean', '-fd']), JSON.stringify(c));
+  const d = sc.extractCommands('IFS=:; G=:git:clean; $G -fd', SCOPED).commands;
+  ok('IFS4 FIX judgeHead: a leading non-blank IFS character leaves an empty command word, which runs nothing (noRun)',
+    d.some((x) => JSON.stringify(x.words) === JSON.stringify(['', 'git', 'clean', '-fd']) && x.noRun) && !has(d, ['git', 'clean', '-fd']), JSON.stringify(d));
+  const e = cw('IFS=t; G=gi; ${G}t clean -fd');
+  ok('IFS5 FIX judgeHead: the literal suffix is never split, even on an IFS character', has(e, ['git', 'clean', '-fd']), JSON.stringify(e));
+  const f = cw('IFS=:; G=git:clean; $G/x -fd');
+  ok('IFS6 FIX judgeHead: the suffix joins the last field', has(f, ['git', 'clean/x', '-fd']), JSON.stringify(f));
+  const g = cw('IFS="$X"; G=git; $G clean -fd');
+  ok('IFS7 PIN judgeHead: an IFS that cannot be told declines the head as before, unread', !has(g, ['git', 'clean', '-fd']) && unk(g, '$G'), JSON.stringify(g));
+  const h = cw('IFS=:; G=git; "$G" clean -fd');
+  ok('IFS8 FIX judgeHead: a quoted head is one word whatever IFS holds', has(h, ['git', 'clean', '-fd']), JSON.stringify(h));
+  const i = cw('G=echo; if false; then G=export; fi; $G IFS=:; H=git:clean; $H -fd');
+  ok("IFS9 PIN judgeHead: a reading's IFS=: is rolled back, so a later head is filled as before", has(i, ['git:clean', '-fd']) && !has(i, ['git', 'clean', '-fd']), JSON.stringify(i));
+  const j = cw("IFS=' '; G=git; $G clean -fd", {});
+  ok('IFS10 PIN without judgeHead the library default is unchanged (no head fill)', has(j, ['$G', 'clean', '-fd']) && !has(j, ['git', 'clean', '-fd']), JSON.stringify(j));
+  const k = cw('IFS=" "; D="/tmp git"; env -C $D reset --hard', {});
+  ok('IFS11 FIX a chdir wrapper\'s directory under a literal IFS is split as bash splits it (every consumer), and read as written too',
+    has(k, ['git', 'reset', '--hard']) && has(k, ['cd', '$D']), JSON.stringify(k));
+  const l = cw('IFS=:; D=:/tmp:git; env -C$D reset --hard', {});
+  ok('IFS12 FIX a glued -C directory: the flag keeps the empty first field, so env reads /tmp as its directory',
+    has(l, ['git', 'reset', '--hard']), JSON.stringify(l));
+  const q = cw('IFS="$X"; G=git; "$G" clean -fd');
+  ok('IFS14 FIX judgeHead: a quoted head is read even when IFS cannot be told; the head stays listed unknown', has(q, ['git', 'clean', '-fd']) && unk(q, '$G'), JSON.stringify(q));
+  const mb = cw('IFS=\u{1F600}; G=git\u{1F600}clean; $G -fd');
+  ok('IFS15 FIX judgeHead: a non-ASCII IFS is one break (UTF-8 locale) and also read as its bytes (single-byte locale)',
+    has(mb, ['git', 'clean', '-fd']) && has(mb, ['git', '', '', '', 'clean', '-fd']), JSON.stringify(mb));
+  const nh = cw('IFS=:; G=command; H=git:reset; $G $H --hard');
+  ok('IFS16 FIX judgeHead: a head behind a head\'s reading under a literal IFS is read one level down (review 1)', has(nh, ['git', 'reset', '--hard']), JSON.stringify(nh));
+  const tw = cw('IFS=:; D=/tmp:git; E=; env -C $D$E reset --hard', {});
+  ok('IFS17 FIX a chdir directory word of two references is split as bash splits it (review 1)', has(tw, ['git', 'reset', '--hard']), JSON.stringify(tw));
+  const n3 = cw('IFS=:; G=command; H=env; J=git; $G $H $J clean -fd');
+  ok('IFS18 FIX judgeHead: a chain of single-reading heads under IFS is read to its end, as the in-place fill reads it (review 2)', has(n3, ['git', 'clean', '-fd']), JSON.stringify(n3));
+  const inst = ['set -euo pipefail', "IFS=$'\\n\\t'", 'SUDO=', 'if [ -n "$A" ]; then SUDO=sudo; elif [ -n "$B" ]; then SUDO=doas; elif [ -n "$C" ]; then SUDO="sudo -E"; fi',
+    'PKG=apt-get', 'if [ -n "$D" ]; then PKG=dnf; elif [ -n "$E" ]; then PKG=yum; elif [ -n "$F" ]; then PKG=pacman; elif [ -n "$G" ]; then PKG=zypper; elif [ -n "$H" ]; then PKG="apk --no-cache"; fi']
+    .concat(Array.from({ length: 125 }, (_, n) => `$SUDO $PKG install x${n}`), ['git status']).join('\n');
+  const ir = sc.extractCommands(inst, SCOPED);
+  ok('IFS19 PIN judgeHead: a strict-mode installer with multi-valued wrapper heads stays inside the step budget (review 4)', !ir.budget && ir.steps.walks < 4096, JSON.stringify(ir.steps));
+  // Cost: 16 IFS values x 16 head values, each reading one walk; the readings are deduplicated by their words.
+  const ifs = Array.from({ length: 16 }, (_, n) => `IFS=${String.fromCharCode(97 + n)}`).join('; ');
+  const vals = Array.from({ length: 16 }, (_, n) => `G=git${String.fromCharCode(97 + n)}clean`).join('; ');
+  const big = sc.extractCommands(`${ifs}; ${vals}; ` + Array(8).fill('$G -fd').join('; '), SCOPED);
+  ok('IFS13 PIN judgeHead: 16 IFS values x 16 head values x 8 uses stay bounded (records, walks)', big.commands.length < 5000 && big.steps.walks < 4096,
+    JSON.stringify({ n: big.commands.length, steps: big.steps }));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
