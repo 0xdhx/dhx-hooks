@@ -77,7 +77,7 @@
 // too (fail-CLOSED). Detail at renameViolations below.
 
 'use strict';
-// payload-format: 2 | sources-sha256: ec00e40cf2229632321c24a47534dde2a3685dad96d512169d2a065db1b56c19 | GENERATED from cross-repo — do not hand-edit
+// payload-format: 2 | sources-sha256: bf0ee256307573b1c6e2d33c56924a033ab6acbe3e6d8e8840c7b4c74fea3625 | GENERATED from cross-repo — do not hand-edit
 
 const fs = require('fs');
 const path = require('path');
@@ -1119,7 +1119,9 @@ module.exports = {
 // skills:docs/decisions.md § "Backlog Terminal States — Cross-Repo Convention"). `in-progress`
 // is a real active state (a partially-built brief); the gate was the lone outlier
 // rejecting it. Empty/absent status is handled separately as a soft signal, so it
-// is not listed here. Trivial to extend further — add values to this allowlist.
+// is not listed here. Trivial to extend further — add values to this allowlist,
+// then run conventions/scaffolds/backlog-frontmatter-gate/generate-payload.sh: the
+// scaffold payload is GENERATED from this file, and pre-commit does not catch a stale one.
 const ALLOWED_ACTIVE_STATUS = ['captured', 'in-progress'];
 
 // Terminal subdirs (D-04 — fixed to the subdir name, not discretion).
