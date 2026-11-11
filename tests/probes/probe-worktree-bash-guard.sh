@@ -327,6 +327,23 @@ _runf "$FWT" "source /dev/stdin <<< 'cd $FMAIN; cd a; cd b; cd c; cd d; cd e'; e
 if [[ "$OUT" == *"resolves to $FMAIN/"* && "$OUT" != *"could not analyse"* ]]; then
   echo "OK   186: RED-2026-11-10 — at exactly 64 directories the join is judged, not refused as past the cap"; PASSED=$((PASSED + 1))
 else echo "FAIL 186: RED-2026-11-10 — at exactly 64 directories the join is judged, not refused as past the cap — got: $OUT"; FAILED=$((FAILED + 1)); fi
+# A top-level run-time head naming cd (deny-rules.js commandCwds RUN-TIME HEAD, 2026-11-10): bash runs `cd <main>`.
+_runf "$FWT" "H=cd; \$H $FMAIN; echo hi > m"
+_assert_block "187: RED-2026-11-10 — H=cd; \$H <main> moves the next redirect into main → block"
+_lands=$(HOME="$FX" node "$_TARGETS" --cwd "$FWT" --home "$FX" <<< "H=cd; \$H $FMAIN; echo hi > m" | tr '\0' '\n' | awk 'NR % 5 == 1')
+if grep -qxF "$FMAIN/m" <<< "$_lands" && grep -qxF "$FWT/m" <<< "$_lands"; then
+  echo "OK   188: RED-2026-11-10 — the analyser reports the write under main as well as the lane"; PASSED=$((PASSED + 1))
+else echo "FAIL 188: RED-2026-11-10 — the analyser reports the write under main as well as the lane — got: $_lands"; FAILED=$((FAILED + 1)); fi
+_runf "$FWT" "H=echo; \$H $FMAIN; echo hi > m"
+_assert_allow "189: control — a value naming another command moves nothing → allow"
+_runf "$FWT" "for H in cd; do \$H $FMAIN; done; tee m </dev/null"
+_assert_block "190: RED-2026-11-10 — a loop variable's value names cd: read as a cd too → block"
+_runf "$FWT" "(H=cd; \$H $FMAIN); echo hi > m"
+_assert_allow "191: control — in a subshell it leaves this shell where it was → allow"
+_runf "$FWT" "cd /; c\$(:)d ${FMAIN#/}; echo hi > m"
+_assert_block "192: PIN-2026-11-10 — a literal cd with a substitution inside the word, relative operand: still that cd → block"
+_runf "$FWT" "cd /; X=; cd\$X ${FMAIN#/}; echo hi > m"
+_assert_block "193: RED-2026-11-10 — a cd head glued to an empty name, relative operand: read as that cd → block"
 
 # Own worktree only (operator ruling F3): a sibling lane is outside.
 _runf "$FWT" "echo x > $FMAIN/.claude/worktrees/w2/f"

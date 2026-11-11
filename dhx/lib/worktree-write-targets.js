@@ -41,7 +41,9 @@
 // isolated reading reaches (`eval "$X"`, a sourced stdin script) joins the shell that runs it: the
 // extractor's DIRECTORY JOINS are put back into this file's own sequence of commands and redirects
 // (`writes`), so `X='a; cd R'; eval "echo $X"; echo hi > f` is judged under R as well (2026-11-10;
-// its 64-directory cap and what it over-refuses: `writes`).
+// its 64-directory cap and what it over-refuses: `writes`). A top-level `$G` head that may be a cd
+// (`H=cd; $H R; echo hi > f`) moves it too: `writes` passes commandCwds the string's own values
+// (deny-rules.js headValues, RUN-TIME HEADS).
 // NOT JUDGED (stated residuals): a target with any part completed at run time (`$VAR`, `$(…)`,
 // `~user`, an xargs -I placeholder other than `{}`) — the guard header's load-bearing gap; a hard
 // link inside a tree chmod -R or touch changes; a link created by this same command before it
@@ -54,7 +56,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { extractCommands } = require('./shell-commands.js');
 const { tokenize } = require('./shell-tokenize.js');
-const { commandCwds, getopt, GRAMMAR, landings: copyLandings, optVal, hasOpt } = require('./deny-rules.js');
+const { commandCwds, headValues, getopt, GRAMMAR, landings: copyLandings, optVal, hasOpt } = require('./deny-rules.js');
 
 // sed's file operands when it edits in place: [] when it does not.
 function sedTargets(w) {
@@ -363,7 +365,8 @@ function writes(cmd, cwd, home) {
   // directories, so a reading joined after them that adds a directory outside those 64 is refused (an
   // over-refusal; in-place cds are not capped).
   const capped = new Set();
-  const cwds = commandCwds(seq.map(entry), cwd, home, false, [], capped);
+  // A top-level `$G` head may be a cd (G=cd): commandCwds reads it both ways from the string's own values.
+  const cwds = commandCwds(seq.map(entry), cwd, home, false, [], capped, headValues(cmd, ex.commands));
   const out = [];
   seq.forEach((e, k) => {
     if (e.join) return;
