@@ -299,8 +299,10 @@
 # own (or, without one, its current list: `cd -` then stays) and each C's — the in-place state
 # always stays, so `S='cd <primary>; :'; cd /tmp; eval "$S"; git add -A` is judged in the primary
 # as well as where the word-split reading left it. Past JOIN_CAP (64) distinct candidates the scope
-# keeps its own list and is marked: any git command in it (or a scope under it) is refused, fail
-# closed (the reason says to split the cd and the git command). Joins ride strings naming
+# keeps its own list and is marked: any later judged record in it (or a scope under it) is refused,
+# fail closed (a git command, or a command of two or more words whose first word is completed at run
+# time; the reason says to split the cd and the command). Past 16 (JOIN_RECS_CAP) join records the
+# whole string is marked the same way. Joins ride strings naming
 # core.hooksPath too since 2026-11-11, when MISSING DIRECTORY began judging every link.
 # MAY-NOT-RUN STRETCHES (2026-11-11, the extractor's flowJoins): each stretch bash may skip (an `&&` /
 # `||` operand, an if / loop body, a case arm, a function body) arrives in a scope whose id ends in an
@@ -323,8 +325,8 @@
 # Bash keeps a directory stack beside OLDPWD; the guard keeps it per scope (STACKS, top first, each level a
 # candidate list), unioned level by level at a join and across an alternative form's outcomes. An alternative
 # form's `-` and relative operand are read from the state before its first form (the cd loop reads a later form's
-# `-` not at all, and its relative target from the last first-form base); a reading marked past a cap (JOIN_OVER)
-# marks the scope it joins. `pushd DIR` / bare
+# `-` not at all, and its relative target from the last first-form base); a reading marked JOIN_OVER
+# (a cap passed, or GS met by a stack command) marks the scope it joins. `pushd DIR` / bare
 # `pushd` / `pushd ±N` / `pushd -n` / `pushd -` / `popd` / `popd ±N` / `popd -n` / `popd --` / `dirs -c` move it,
 # the directory and OLDPWD as bash does (`_stk_step`; ground truth through the shell oracle in
 # reports/2026-11-09-presteer-git-guard-popd-stack-evidence/). Its directories are ADDED to the pre-change reading
@@ -342,7 +344,7 @@
 # and each level may be any stacked directory). Bounds: past 64 levels the deepest fold into one; a
 # merged level past JOIN_CAP candidates becomes MANY, and a popd or rotation reaching it marks the scope (JOIN_OVER);
 # past STACK_OPS_CAP (32) pushd / popd / dirs records scope 0 is marked; a scope marked either way skips its later
-# directory records (a git command there is refused either way, and a join from it marks the scope it joins).
+# directory records (a later judged record there is refused either way, and a join from it marks the scope it joins).
 # Stated over-refusals: the pre-change reading's (`popd +1`, `dirs -c` then `popd`, `cd P; cd /tmp; popd` stay
 # refused); the stack stepping from candidates that reading adds (long runs of rotations or deep pops can fill
 # JOIN_CAP); a popd or `cd -` in a subshell also judged where it started.
@@ -1718,8 +1720,9 @@ _rt_files() {
   done
   [[ "$head" == ln || $gitcopy -eq 1 ]] || return 0
   [[ ${#ops[@]} -gt 0 ]] || return 0
-  # A scope (or an ancestor) past JOIN_CAP has given up directories it may be in (a cd there is not read, a join
-  # into it is skipped), so where its links land cannot be told (review 10; an absolute destination too: stated).
+  # A scope (or an ancestor) marked JOIN_OVER (_join_over) has given up directories it may be in (a cd there is not
+  # read, a join into it is skipped), so where its links land cannot be told (review 10; an absolute destination too:
+  # stated).
   if [[ ${#JOIN_OVER[@]} -gt 0 ]] && _join_over "$sc"; then RT_ANY=1; return 0; fi
   # Destination (index=path): -t DIR, else the last operand (ln with one operand: ./basename).
   local didx dpath
@@ -3038,14 +3041,17 @@ prev_cwds_var() {
 # DIRECTORY JOINS (brief 5): `0\0<P><<C1>,<C2>…\0` — the commands after this record may also run in the
 # state each named reading scope C ended in. P's candidate list (and its previous directory) becomes the
 # union of its own and each C's, de-duplicated; the in-place state is always kept. Past JOIN_CAP distinct
-# candidates the scope is marked JOIN_OVER (its own list kept), and a git command run there is refused. A cd's
-# own list is de-duplicated and bounded the same way (_cd_dedupe).
+# candidates the scope is marked JOIN_OVER (its own list kept), and every later record judged there (a git command,
+# or a command of two or more words whose first word is completed at run time) is refused. A cd's own list is
+# de-duplicated and bounded the same way (_cd_dedupe).
 JOIN_CAP=64
 # Past JOIN_RECS_CAP join records in one string the whole string is past the cap (JOIN_OVER on scope 0): every
-# later git command is refused at once, and no later join is read. Stretches under JOIN_CAP still cost a join each,
-# and 300 of them met the deadline under contention, whose host-stall reading allows (D8 audit follow-up; answered
-# under the goodnight grant, option B: no call in the 60-day corpus holds more than 4 join records).
-JOIN_RECS_CAP=64 JOIN_RECS=0
+# record after that point in the stream that reaches judgement — a git command, or a command of two or more words
+# whose first word is completed at run time — is refused at once, and no later join is read. A join can cost
+# milliseconds (a deep directory stack), so 300 stretches, or 64 over a 30-level stack, met the deadline under
+# contention, whose host-stall reading allows (D8 audit follow-ups; answered under the goodnight grant, options B
+# then B: 64, then 16; no call in the 60-day corpus holds more than 4 join records).
+JOIN_RECS_CAP=16 JOIN_RECS=0
 # CDPATH entries a relative cd may land under: the hook environment's, then the string's own (the
 # `^cdpath` record); "\x1f" = an entry known only at run time.
 CDPATH_ENTRIES=()
@@ -3101,12 +3107,14 @@ _join_scopes() {
   local tgt="$1" f acc="" pacc="" own prev_any=0 own_prev=0
   local -a froms
   IFS=, read -ra froms <<<"$2"
-  # A reading marked past a cap (JOIN_OVER) gave up some of its directories: the scope it joins is marked too.
+  # A reading marked JOIN_OVER (a cap passed, or GS met by a stack command) gave up some of its directories: the
+  # scope it joins is marked too.
   for f in "${froms[@]}"; do [[ -n "${JOIN_OVER[$f]+x}" ]] && JOIN_OVER[$tgt]=1; done
-  # A scope (or an ancestor) already past the cap refuses every later git command run there, and a link recorded
-  # there cannot be told (_rt_files), so its directories are not read again: re-unioning its candidates for each
-  # later join only spent the deadline (300 stretches each joining a new directory: 2.1 s against 0.6 s before
-  # stretches were joined; D8 audit).
+  # A scope (or an ancestor) already marked JOIN_OVER refuses every later record judged there (a git command, or a
+  # command of two or more words whose first word is completed at run time), and a link recorded there cannot be
+  # told (_rt_files), so its directories are not read again: re-unioning its candidates for each later join only
+  # spent the deadline (300 stretches each joining a new directory: 2.1 s against 0.6 s before stretches were
+  # joined; D8 audit).
   if [[ ${#JOIN_OVER[@]} -gt 0 ]] && _join_over "$tgt"; then return; fi
   local -A _RS_SEEN=()
   RS_COUNT=0
@@ -3171,7 +3179,7 @@ _cd_dedupe() {  # _cd_dedupe <scope> <list> — store the list de-duplicated; pa
   fi
   SCOPE_CWDS[$1]="$acc"
 }
-_join_over() {  # 0 when <scope> or an ancestor passed JOIN_CAP
+_join_over() {  # 0 when <scope> or an ancestor is marked JOIN_OVER (a cap passed, or GS met by a stack command)
   local s="$1"
   while :; do
     [[ -n "${JOIN_OVER[$s]+x}" ]] && return 0
@@ -3232,9 +3240,10 @@ NOSTACK=$'\x1fnostack'
 REL_MARK=$'\x1frel\x1f'
 MANY=$'\x1fmany'
 STACK_DEPTH=64
-# STACK_OPS_CAP: past this many pushd / popd / dirs records in one command the model stops and every later git
-# command is refused (JOIN_OVER on scope 0): each op may add a candidate the next ones carry, and a slow
-# analysis meets the deadline, whose host-stall reading allows. No call in the 60-day corpus executes more than 9.
+# STACK_OPS_CAP: past this many pushd / popd / dirs records in one command the model stops and every later judged
+# record is refused (JOIN_OVER on scope 0; see DIRECTORY JOINS): each op may add a candidate the next ones carry,
+# and a slow analysis meets the deadline, whose host-stall reading allows. No call in the 60-day corpus executes
+# more than 9.
 STACK_OPS_CAP=32
 STK_OPS=0 STK_OFF=0
 declare -A STACKS=()
@@ -3324,7 +3333,7 @@ _stk_pack() {  # _stk_pack <scope> <level>… — the levels as one stack in STK
   STK_PACKED="$*$GS"
 }
 # _lv_cap — a merged level (LV_OUT) of more than JOIN_CAP candidates becomes MANY: a popd or rotation that reaches it
-# marks the scope (JOIN_OVER), so a git command after it is refused.
+# marks the scope (JOIN_OVER), so a later judged record there is refused.
 _lv_cap() { (( LV_COUNT > JOIN_CAP )) && LV_OUT="$MANY$RS$NOSTACK$RS"; return 0; }
 _rs_items() {  # _rs_items <list> — its entries into RS_ITEMS
   local IFS="$RS"; local -; set -f
@@ -3338,7 +3347,7 @@ _stk_resolve() {  # _stk_resolve <level> <cwds> <prevs> <hasprev> — where a po
     if [[ "$e" == "$NOSTACK" ]]; then
       out+="$C"  # the stack was empty there: bash refuses and the shell stays
     elif [[ "$e" == "$MANY" ]]; then
-      JOIN_OVER[$STK_SC]=1  # more candidates than JOIN_CAP: a git command after it is refused
+      JOIN_OVER[$STK_SC]=1  # more candidates than JOIN_CAP: a later judged record there is refused
     elif [[ "$e" == "$REL_MARK"* ]]; then
       w="${e#"$REL_MARK"}"
       if [[ "$w" == - ]]; then
@@ -3373,7 +3382,7 @@ _stk_step() {
   STK_SC="$sc"
   ST_CWD="$C"; ST_PREV="$P"; ST_UNSET=1; [[ "$hp" == 1 ]] && ST_UNSET=0; ST_STACK="$stk"
   # A level is one candidate list ended by GS: a directory or word holding GS cannot be stored, so the scope is
-  # marked (a git command there is refused).
+  # marked (a later judged record there is refused).
   if [[ "${seg[*]}$C$P" == *"$GS"* ]]; then JOIN_OVER[$sc]=1; return 0; fi
   _stk_levels "$stk"
   local -a L=("${STK_LV[@]}")
@@ -3728,9 +3737,11 @@ if [[ $EXTRACTED -eq 1 ]]; then
     fi
     seg=()
     for ((k = 0; k < n; k++)); do seg+=("${FIELDS[$((f0 + k))]}"); done
-    # A scope (or an ancestor) past JOIN_CAP or STACK_OPS_CAP: every later git command there is refused whatever its
-    # directory, and a join from it marks the scope it joins, so no later directory change there is worth reading
-    # (reading it is what made the command slow).
+    # A scope (or an ancestor) marked JOIN_OVER (past JOIN_CAP, STACK_OPS_CAP or JOIN_RECS_CAP, or a stack command
+    # meeting GS, 0x1A, in its words or directories: _stk_step): every later record there that reaches judgement (a
+    # git command, or a command of two or more words whose first word is completed at run time) is refused whatever
+    # its directory, and a join from it marks the scope it joins, so no later directory change there is worth
+    # reading (reading it is what made the command slow).
     if [[ ${#JOIN_OVER[@]} -gt 0 && ( "${seg[0]}" == cd || "${seg[0]}" == pushd || "${seg[0]}" == popd || "${seg[0]}" == dirs ) ]] && _join_over "$sc"; then continue; fi
     # DIRECTORY STACK: `dirs` moves only the stack.
     if [[ "${seg[0]}" == "dirs" ]]; then
@@ -3823,7 +3834,7 @@ if [[ $EXTRACTED -eq 1 ]]; then
     fi
     if [[ ${#JOIN_OVER[@]} -gt 0 ]] && _join_over "$sc"; then
       SEGMENT="${seg[*]}" HEAD_KIND="" HEAD_WORD=""
-      BLOCK_REASON="a git command after shell code whose possible directories are too many to judge one by one — run the cd and the git command as separate calls"
+      BLOCK_REASON="a command that may run git, after shell code whose directories it cannot follow (more than 64 possible directories, more than 32 readings of directory-stack commands, more than 16 join records, each a stretch bash may skip or a set of alternative readings such as an eval's joined back, or a directory-stack command meeting the control character 0x1A in its words or directories) — run the cd and the command as separate calls"
       _emit_block
     fi
     # Split on RS by parameter expansion: no command substitution or here-string per record (brief 1
