@@ -301,9 +301,10 @@
 # as well as where the word-split reading left it. Past JOIN_CAP (64) distinct candidates the scope
 # keeps its own list and is marked: any later judged record in it (or a scope under it) is refused,
 # fail closed (a git command, or a command of two or more words whose first word is completed at run
-# time; the reason says to split the cd and the command). Past 16 (JOIN_RECS_CAP) join records the
-# whole string is marked the same way. Joins ride strings naming
-# core.hooksPath too since 2026-11-11, when MISSING DIRECTORY began judging every link.
+# time; the reason says to split the cd and the command). Past 16 (JOIN_RECS_CAP) join records, or past
+# 512 (DIR_READS_CAP) weighted reads of records in candidates past the first, the whole string is marked
+# the same way. Joins ride strings naming core.hooksPath too since 2026-11-11, when MISSING DIRECTORY began
+# judging every link.
 # MAY-NOT-RUN STRETCHES (2026-11-11, the extractor's flowJoins): each stretch bash may skip (an `&&` /
 # `||` operand, an if / loop body, a case arm, a function body) arrives in a scope whose id ends in an
 # `r` step and is joined back the same way, so `[ -d nope ] && cd /tmp; git clean -fd` keeps the primary
@@ -3052,6 +3053,19 @@ JOIN_CAP=64
 # contention, whose host-stall reading allows (D8 audit follow-ups; answered under the goodnight grant, options B
 # then B: 64, then 16; no call in the 60-day corpus holds more than 4 join records).
 JOIN_RECS_CAP=16 JOIN_RECS=0
+# DIRECTORY READS (the multiplied-candidate follow-up; answered under the goodnight grant, option A): a cd-family or
+# judged record is read once per candidate directory of its scope, so a few relative cds that may not run (up to
+# JOIN_CAP candidates) times many later records cost many times what the guard before stretches were joined back
+# spent on one directory each, and a slow analysis meets the deadline, whose host-stall reading allows. Each such
+# record counts its candidates past the first, from the list it would read and before any directory in it is read (a
+# judged record counts each DR_W times: see there); past DIR_READS_CAP the whole string is past the cap (JOIN_OVER
+# on scope 0), so every later judged record is refused at once and no later directory record is read. The 60-day
+# corpus's most is 216 (p99.99 40) over the 216,785 calls that pass the prefilter. The budget counts reads, not
+# their cost: a read that runs a nested guard (a `!` alias), walks CDPATH entries, or forks per directory
+# (`is_primary`, a rev-parse cd target, an alias lookup, `_rt_worktree` for `git worktree add` in a string naming
+# core.hooksPath), and an `ln` / `cp` record read per candidate (_rt_files, not counted), can still cost far more
+# (relayed).
+DIR_READS_CAP=512 DIR_READS=0 DR_W=1 DR_N=0
 # CDPATH entries a relative cd may land under: the hook environment's, then the string's own (the
 # `^cdpath` record); "\x1f" = an entry known only at run time.
 CDPATH_ENTRIES=()
@@ -3178,6 +3192,20 @@ _cd_dedupe() {  # _cd_dedupe <scope> <list> — store the list de-duplicated; pa
     while [[ -n "$rest" && $k -lt $JOIN_CAP ]]; do e="${rest%%"$RS"*}"; rest="${rest#*"$RS"}"; acc+="$e$RS"; k=$((k + 1)); done
   fi
   SCOPE_CWDS[$1]="$acc"
+}
+# _dir_reads_add <candidates> [weight] — when candidates > 1, adds (candidates - 1) * weight to DIR_READS and returns
+# 0 (scope 0 marked JOIN_OVER) if the total is then past DIR_READS_CAP; returns 1 otherwise
+_dir_reads_add() {
+  (( $1 > 1 )) || return 1
+  (( (DIR_READS += ($1 - 1) * ${2:-1}) > DIR_READS_CAP )) || return 1
+  JOIN_OVER[0]=1
+  return 0
+}
+_dr_count() {  # _dr_count <list> — DR_N: its candidates (word splitting on RS: one pass, no fork)
+  local IFS="$RS" -
+  set -f
+  local -a a=($1)
+  DR_N=${#a[@]}
 }
 _join_over() {  # 0 when <scope> or an ancestor is marked JOIN_OVER (a cap passed, or GS met by a stack command)
   local s="$1"
@@ -3737,14 +3765,17 @@ if [[ $EXTRACTED -eq 1 ]]; then
     fi
     seg=()
     for ((k = 0; k < n; k++)); do seg+=("${FIELDS[$((f0 + k))]}"); done
-    # A scope (or an ancestor) marked JOIN_OVER (past JOIN_CAP, STACK_OPS_CAP or JOIN_RECS_CAP, or a stack command
-    # meeting GS, 0x1A, in its words or directories: _stk_step): every later record there that reaches judgement (a
-    # git command, or a command of two or more words whose first word is completed at run time) is refused whatever
-    # its directory, and a join from it marks the scope it joins, so no later directory change there is worth
-    # reading (reading it is what made the command slow).
+    # A scope (or an ancestor) marked JOIN_OVER (past JOIN_CAP, STACK_OPS_CAP, JOIN_RECS_CAP or DIR_READS_CAP, or a
+    # stack command meeting GS, 0x1A, in its words or directories: _stk_step): every later record there that reaches
+    # judgement (a git command, or a command of two or more words whose first word is completed at run time) is
+    # refused whatever its directory, and a join from it marks the scope it joins, so no later directory change
+    # there is worth reading (reading it is what made the command slow).
     if [[ ${#JOIN_OVER[@]} -gt 0 && ( "${seg[0]}" == cd || "${seg[0]}" == pushd || "${seg[0]}" == popd || "${seg[0]}" == dirs ) ]] && _join_over "$sc"; then continue; fi
     # DIRECTORY STACK: `dirs` moves only the stack.
     if [[ "${seg[0]}" == "dirs" ]]; then
+      # DIRECTORY READS: a `dirs` step reads every candidate's stack.
+      scope_cwds_var "$sc"; _dr_count "$SCOPE_OUT"
+      if _dir_reads_add "$DR_N"; then continue; fi
       [[ $alt -eq 1 ]] || _stk_base "$sc"
       _stk_apply "$sc" "$alt"
       continue
@@ -3778,6 +3809,9 @@ if [[ $EXTRACTED -eq 1 ]]; then
         [[ "${seg[0]}" == "popd" || ( "${seg[0]}" == "pushd" && -z "$target" ) ]] && target="-"
         [[ -n "$target" ]] || target="$HOME"
         if [[ "$target" == "-" ]]; then
+          # DIRECTORY READS: `cd -`, `popd` and a bare `pushd` read the whole list too.
+          scope_cwds_var "$sc"; _dr_count "$SCOPE_OUT"
+          if _dir_reads_add "$DR_N"; then continue; fi
           if [[ $alt -eq 0 ]]; then
             cur="$(scope_cwds "$sc")"
             # Through _cd_dedupe: a joined previous directory may hold many candidates (codex review 4).
@@ -3798,6 +3832,9 @@ if [[ $EXTRACTED -eq 1 ]]; then
         out="${SCOPE_CWDS[$sc]-}"
       fi
       mapfile -d "$RS" -t bases <<<"${CD_BASE[$sc]:-$RS}"
+      # DIRECTORY READS: counted before any base is read; past the cap the record is skipped.
+      nb=${#bases[@]}; [[ $nb -gt 0 && "${bases[nb-1]}" == $'\n' ]] && nb=$((nb - 1))
+      if _dir_reads_add "$nb"; then continue; fi
       for b in "${bases[@]}"; do
         [[ "$b" == $'\n' ]] && continue
         if [[ $tunk -eq 1 && $rp -eq 0 ]]; then
@@ -3832,17 +3869,26 @@ if [[ $EXTRACTED -eq 1 ]]; then
       _stk_apply "$sc" "$alt"
       continue
     fi
-    if [[ ${#JOIN_OVER[@]} -gt 0 ]] && _join_over "$sc"; then
-      SEGMENT="${seg[*]}" HEAD_KIND="" HEAD_WORD=""
-      BLOCK_REASON="a command that may run git, after shell code whose directories it cannot follow (more than 64 possible directories, more than 32 readings of directory-stack commands, more than 16 join records, each a stretch bash may skip or a set of alternative readings such as an eval's joined back, or a directory-stack command meeting the control character 0x1A in its words or directories) — run the cd and the command as separate calls"
-      _emit_block
-    fi
     # Split on RS by parameter expansion: no command substitution or here-string per record (brief 1
     # pass 36: ~0.85 ms a record, so thousands of run-time-headed records crossed the hook timeout).
     scope_cwds_var "$sc"
     cwds=()
     rest="$SCOPE_OUT"
     while [[ -n "$rest" ]]; do cwds+=("${rest%%"$RS"*}"); [[ "$rest" == *"$RS"* ]] && rest="${rest#*"$RS"}" || rest=""; done
+    # DIRECTORY READS: counted before any directory is judged; past the cap the JOIN_OVER refusal below applies.
+    # DR_W is 8 when CMD_ENV_HOOKSPATH is 1 (a raw-text test near the top: the text holds a
+    # `GIT_CONFIG_(PARAMETERS|COUNT|KEY_n|VALUE_n)=` substring and "core.hookspath", any case) or this record's
+    # words contain "hookspath" (any case); else 1. An override runs the MISSING DIRECTORY lookups per directory,
+    # about 4 ms against 0.3–0.6 for another record; neither test tells an override from a mention
+    # (`--grep=hooksPath`).
+    DR_W=1
+    [[ $CMD_ENV_HOOKSPATH -eq 1 || "${seg[*],,}" == *hookspath* ]] && DR_W=8
+    _dir_reads_add "${#cwds[@]}" "$DR_W" || :
+    if [[ ${#JOIN_OVER[@]} -gt 0 ]] && _join_over "$sc"; then
+      SEGMENT="${seg[*]}" HEAD_KIND="" HEAD_WORD=""
+      BLOCK_REASON="a command that may run git, after shell code whose directories it cannot follow (more than 64 possible directories, more than 32 readings of directory-stack commands, more than 16 join records, each a stretch bash may skip or a set of alternative readings such as an eval's joined back, reads of commands in possible directories past the first beyond the guard's budget, or a directory-stack command meeting the control character 0x1A in its words or directories) — run the cd and the command as separate calls"
+      _emit_block
+    fi
     for RUNNING_CWD in "${cwds[@]}"; do
       [[ "$RUNNING_CWD" == $'\n' ]] && continue
       run_segment "${seg[@]}"
