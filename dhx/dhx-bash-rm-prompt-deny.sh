@@ -1,28 +1,40 @@
 #!/usr/bin/env bash
 # dhx-bash-rm-prompt-deny.sh — PermissionRequest hook (Bash matcher)
-# Patterns: HP-069, HP-084
+# Patterns: HP-003, HP-069, HP-084
 #
-# Answers Claude Code's unapprovable `rm` safety-check prompt with an immediate
-# deny that carries the rewrite, instead of letting the prompt sit out its
-# auto-deny window (120 s, measured 2026-10-08 on CC 2.1.293; HP-069).
+# Answers Claude Code's unapprovable `dangerousRemoval` safety-check prompt with
+# an immediate deny that carries the rewrite, instead of letting the prompt wait.
+# How long it would wait depends on who asked (CC 2.1.322, HP-069): the main
+# thread auto-denies after 120 s (instantly after three unanswered); a background
+# subagent's ask has NO window and waits until a human answers (field: 513 min);
+# a foreground subagent's ask is denied before any prompt.
 #
 # PermissionRequest fires only AFTER CC has decided to ask, so this hook never
 # predicts CC's check (the PreToolUse approach was refuted: CC's derived and
 # inline-shell branches cannot be mirrored — skills
 # reports/2026-10-07-cc-rm-autonomy-pressure-test/). It cannot see WHICH check
 # asked (the hook input carries no reason — HP-084), so it gates narrowly and
-# its message says what it cannot tell:
+# its message says what it cannot tell. Common gate:
 #   - permission_mode is bypassPermissions (only bypass-immune checks still ask);
 #   - CC offered no suggestions (safety-check asks carry `suggestions:[]`);
-#   - the command contains an rm/rmdir word, quoted text included (CC's check
-#     re-parses quoted strings and -c scripts).
+#   - the command is a string.
+# Then one of two cards:
+#   - rm card, any thread: the command contains an rm/rmdir word, quoted text
+#     included (CC's check re-parses quoted strings and -c scripts);
+#   - parse card, subagents only: no rm word and `agent_id` is a non-empty
+#     string (present only on a subagent's ask — HP-003/HP-084, live on 2.1.322).
+#     Since 2.1.322 the same check asks on ANY command its parser cannot read
+#     unambiguously ("could not be checked for dangerous rm operations"), rm or
+#     not. A main-thread no-rm ask stays silent on purpose: it keeps the operator's
+#     120 s chance to approve (operator ruling 2026-11-11, "Bg subagents only").
 # Not every rm refusal reaches it: CC 2.1.318's code-mode refusal ("This command
 # was not run. … write the full path …", Eval tool only) is a tool-result deny with
 # no ask, so no PermissionRequest fires (HP-069). The card's variable-target line
 # gives the same advice for a variable that has a value (2026-11-03).
 # Residual (accepted at the 2026-10-08 steer point): another bypass-immune
 # check asking on a command that also contains `rm` — e.g. outside-read
-# blocking, unset on this machine — gets this card; the card says so.
+# blocking, unset on this machine — gets the rm card; any such check asking a
+# subagent about a no-rm command gets the parse card. Both cards say so.
 #
 # Decision: hookSpecificOutput.decision {behavior:"deny",message} on stdout,
 # exit 0 (HP-084). Silent and fail-open otherwise: no output leaves CC's own
@@ -35,22 +47,38 @@ command -v jq >/dev/null 2>&1 || exit 0
 INPUT=$(cat)
 [[ -z "$INPUT" ]] && exit 0
 
-jq -e '
-  .hook_event_name == "PermissionRequest"
-  and .tool_name == "Bash"
-  and .permission_mode == "bypassPermissions"
-  and (((.permission_suggestions // []) | length) == 0)
-  and ((.tool_input.command // "") | type == "string"
-       and test("(^|[^A-Za-z0-9_.-])(rm|rmdir)($|[^A-Za-z0-9_.-])"))
-' <<<"$INPUT" >/dev/null 2>&1 || exit 0
+CARD=$(jq -r '
+  if .hook_event_name == "PermissionRequest"
+     and .tool_name == "Bash"
+     and .permission_mode == "bypassPermissions"
+     and (((.permission_suggestions // []) | length) == 0)
+     and ((.tool_input.command // null) | type == "string")
+  then
+    if (.tool_input.command | test("(^|[^A-Za-z0-9_.-])(rm|rmdir)($|[^A-Za-z0-9_.-])")) then "rm"
+    elif ((.agent_id // null) | type == "string" and length > 0) then "parse"
+    else empty end
+  else empty end
+' <<<"$INPUT" 2>/dev/null) || exit 0
 
-MSG='Denied at once by dhx-bash-rm-prompt-deny: Claude Code stopped this command for human approval (a check bypass mode cannot skip), and this hook answers that prompt now instead of letting it wait out its 120 s timeout. The usual cause is Claude Code'"'"'s rm safety check, which refuses an rm/rmdir whose target it cannot prove safe. Do not route the removal through another tool or shell to get past it. Rewrite instead:
+case "$CARD" in
+rm)
+MSG='Denied at once by dhx-bash-rm-prompt-deny: Claude Code stopped this command for human approval (a check bypass mode cannot skip), and this hook answers that prompt now instead of letting it wait (120 s on the main thread, with no time limit in a background subagent). The usual cause is Claude Code'"'"'s rm safety check, which refuses an rm/rmdir whose target it cannot prove safe. Do not route the removal through another tool or shell to get past it. Rewrite instead:
 - ordinary variable target: write it "${VAR:?}" (refuses an empty value); if the variable has a value (exported, or set in the command) or Claude Code says to write the full path, write the full literal path instead;
 - derived target (from $(...), cat, a file, string surgery): print the path in one call, then rm the literal path in the next;
 - the rm only clears stale content: truncate with : > file instead;
 - rm text inside bash -c, sh -c, eval or a quoted argument (even as test data): put that code in a script file and run the file;
-- scratch under the job tmp dir: leave it, it is removed with the job.
-If none of these fits, the command deletes nothing, or it was stopped for another reason (e.g. a read outside the working directory), it needs the operator'"'"'s approval: say so and stop; do not retry the same command.'
+- scratch under the job tmp dir: leave it, it is removed with the job;
+- the same check also stops any command its parser cannot read unambiguously ($ or [ inside quotes, heredocs, node -e or python -c code, nested quoting): create the file with the Write tool, then run it by path; that text must not appear in the Bash command at all.
+If none of these fits, or the command was stopped for another reason (e.g. a read outside the working directory), it needs the operator'"'"'s approval: say so and stop; do not retry the same command.'
+;;
+parse)
+MSG='Denied at once by dhx-bash-rm-prompt-deny: Claude Code stopped this command for human approval (a check bypass mode cannot skip). It came from a subagent, where that prompt waits with no time limit until a human answers, so this hook answers it now. The command has no rm in it, so the usual cause is Claude Code'"'"'s parse check: it stops any command it cannot read unambiguously, rm or not, as one that "could not be checked for dangerous rm operations". Typical triggers: $ or [ inside quotes, a heredoc, node -e or python -c code, nested quoting. Do not route the same text through another shell or tool to get past it. Rewrite instead:
+- create the file with the Write tool, then run it by path: the script (node file.cjs, bash file.sh), or the pattern or data the command embeds (grep -F -f patterns.txt target);
+- the text that confused the parser must not appear in the Bash command at all: not in a heredoc, not in node -e or python -c, not as a quoted argument.
+If the command already has that shape, or it was stopped for another reason (e.g. a read outside the working directory), it needs the operator'"'"'s approval: report that to whoever dispatched you and stop; do not retry the same command.'
+;;
+*) exit 0 ;;
+esac
 
 jq -cn --arg m "$MSG" \
   '{hookSpecificOutput:{hookEventName:"PermissionRequest",decision:{behavior:"deny",message:$m}}}'

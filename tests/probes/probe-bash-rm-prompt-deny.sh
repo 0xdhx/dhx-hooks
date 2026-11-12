@@ -8,8 +8,11 @@
 #    "decision":{"behavior":"deny","message":<rewrite card>}}}
 # when (and only when) hook_event_name is PermissionRequest, tool_name is Bash,
 # permission_mode is bypassPermissions, permission_suggestions is empty or absent,
-# and the command contains an rm/rmdir word (quoted text included); it is silent
-# otherwise, and exits 0 on every input (fail-open: silence leaves CC's prompt).
+# and EITHER the command contains an rm/rmdir word (quoted text included; the rm
+# card, any thread) OR agent_id is a non-empty string (a subagent's ask, which
+# has no auto-deny window in the background; the parse card). It is silent
+# otherwise — a main-thread ask with no rm word keeps CC's 120 s prompt — and
+# exits 0 on every input (fail-open: silence leaves CC's prompt).
 #
 # Tooth: assertions are on the emitted decision object, parsed with jq — a
 # liveness canary must deny (with the right shape) before any silent arm counts,
@@ -37,17 +40,26 @@ PASS=0; FAIL=0
 ok()   { echo "OK   $*"; PASS=$((PASS+1)); }
 bad()  { echo "FAIL $*"; FAIL=$((FAIL+1)); }
 
-# env <event> <tool> <mode> <suggestions-json|ABSENT> <command-json>
+# envelope <event> <tool> <mode> <suggestions-json|ABSENT> <command-json> [<agent_id-json|ABSENT>]
+# The optional sixth argument is the agent_id field: absent on the main thread,
+# a string id on a subagent's ask (shape captured live on CC 2.1.322 — HP-084).
 envelope() {
-  local ev="$1" tool="$2" mode="$3" sug="$4" cmd="$5"
+  local ev="$1" tool="$2" mode="$3" sug="$4" cmd="$5" aid="${6:-ABSENT}"
+  local base
   if [[ "$sug" == ABSENT ]]; then
-    jq -cn --arg ev "$ev" --arg t "$tool" --arg m "$mode" --argjson c "$cmd" \
-      '{session_id:"probe",hook_event_name:$ev,tool_name:$t,permission_mode:$m,tool_input:{command:$c}}'
+    base=$(jq -cn --arg ev "$ev" --arg t "$tool" --arg m "$mode" --argjson c "$cmd" \
+      '{session_id:"probe",hook_event_name:$ev,tool_name:$t,permission_mode:$m,tool_input:{command:$c}}')
   else
-    jq -cn --arg ev "$ev" --arg t "$tool" --arg m "$mode" --argjson s "$sug" --argjson c "$cmd" \
-      '{session_id:"probe",hook_event_name:$ev,tool_name:$t,permission_mode:$m,permission_suggestions:$s,tool_input:{command:$c}}'
+    base=$(jq -cn --arg ev "$ev" --arg t "$tool" --arg m "$mode" --argjson s "$sug" --argjson c "$cmd" \
+      '{session_id:"probe",hook_event_name:$ev,tool_name:$t,permission_mode:$m,permission_suggestions:$s,tool_input:{command:$c}}')
+  fi
+  if [[ "$aid" == ABSENT ]]; then
+    printf '%s\n' "$base"
+  else
+    jq -c --argjson a "$aid" '. + {agent_id:$a, agent_type:"general-purpose"}' <<<"$base"
   fi
 }
+SUB='"a3f34f1bd0f32a75c"'
 
 # run <stdin> -> sets OUT, RC
 run() { OUT=$(bash "$HOOK" <<<"$1" 2>/dev/null); RC=$?; }
@@ -62,8 +74,14 @@ is_deny() {
 }
 is_silent() { [[ $RC -eq 0 ]] && [[ -z "$OUT" ]]; }
 
-expect_deny()   { if is_deny;   then ok "deny    $1"; else bad "deny    $1 (rc=$RC out=${OUT:0:120})"; fi; }
-expect_silent() { if is_silent; then ok "silent  $1"; else bad "silent  $1 (rc=$RC out=${OUT:0:120})"; fi; }
+msg_of() { jq -r '.hookSpecificOutput.decision.message' <<<"$OUT" 2>/dev/null; }
+# The two cards are told apart by a rewrite only the rm card carries.
+is_rm_card()    { is_deny && [[ "$(msg_of)" == *'"${VAR:?}"'* ]]; }
+is_parse_card() { is_deny && [[ "$(msg_of)" != *'"${VAR:?}"'* ]] && [[ "$(msg_of)" == *'Write tool'* ]]; }
+
+expect_deny()   { if is_rm_card;    then ok "deny    $1"; else bad "deny    $1 (rc=$RC out=${OUT:0:120})"; fi; }
+expect_parse()  { if is_parse_card; then ok "parse   $1"; else bad "parse   $1 (rc=$RC out=${OUT:0:120})"; fi; }
+expect_silent() { if is_silent;     then ok "silent  $1"; else bad "silent  $1 (rc=$RC out=${OUT:0:120})"; fi; }
 
 j() { jq -cn --arg s "$1" '$s'; }
 
@@ -77,8 +95,20 @@ ok "deny    canary: derived non-recursive rm (CC refuses it as derived_var)"
 
 # --- the card carries the rewrites the operator ruled in ---
 MSG=$(jq -r '.hookSpecificOutput.decision.message' <<<"$OUT")
-for needle in '"${VAR:?}"' 'write the full literal path instead' 'print the path in one call' ': > file' 'script file' "operator's approval" 'Do not route the removal'; do
+for needle in '"${VAR:?}"' 'write the full literal path instead' 'print the path in one call' ': > file' 'script file' "operator's approval" 'Do not route the removal' \
+              'create the file with the Write tool, then run it by path' 'must not appear in the Bash command' 'no time limit in a background subagent'; do
   if [[ "$MSG" == *"$needle"* ]]; then ok "card    names: $needle"; else bad "card    missing: $needle"; fi
+done
+# The parse-failure bullet and "the command deletes nothing" cannot both stand.
+if [[ "$MSG" != *'the command deletes nothing'* ]]; then ok "card    drops: the command deletes nothing"; else bad "card    still says: the command deletes nothing"; fi
+
+# --- the parse card: a subagent's ask with no rm word ---
+run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j "/usr/bin/grep -nF '\$\$\$[' /tmp/p.txt")" "$SUB")"
+PMSG=$(msg_of)
+if is_parse_card; then ok "parse   canary: field asker shape from a background subagent"; else bad "parse   canary (rc=$RC out=${OUT:0:120})"; fi
+for needle in 'create the file with the Write tool, then run it by path' 'must not appear in the Bash command' 'node -e' 'heredoc' \
+              'could not be checked for dangerous rm operations' 'Do not route' "operator's approval" 'do not retry the same command'; do
+  if [[ "$PMSG" == *"$needle"* ]]; then ok "parse   names: $needle"; else bad "parse   missing: $needle"; fi
 done
 
 # --- deny arms: rm/rmdir words CC's check would inspect ---
@@ -90,6 +120,19 @@ run "$(envelope PermissionRequest Bash bypassPermissions ABSENT "$(j 'rm -f "$F"
 expect_deny "suggestions field absent (treated as empty)"
 run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j 'git rm --cached a')")"
 expect_deny "git rm matches the word gate (documented residual: card still honest)"
+run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j 'rm -rf "$C"')" "$SUB")"
+expect_deny "rm word from a subagent keeps the rm card"
+
+# --- no rm word: the main thread keeps CC's prompt, a subagent gets the parse card ---
+for c in 'ls -la' 'docker run --rm img' 'echo confirm farm' 'cat rm.txt' 'cp a b_rm' 'npm run rmx' 'grep -e --rm x' \
+         "node -e 'require(\"fs\").writeFileSync(\"x\",\"\$\$\$[\")'" "cat > x.cjs <<'EOF'
+console.log('\$\$\$[')
+EOF"; do
+  run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j "$c")")";        expect_silent "main thread, no rm word: ${c%%$'\n'*}"
+  run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j "$c")" "$SUB")"; expect_parse  "subagent, no rm word: ${c%%$'\n'*}"
+done
+run "$(envelope PermissionRequest Bash bypassPermissions ABSENT "$(j 'ls -la')" "$SUB")"
+expect_parse "subagent, suggestions field absent (treated as empty)"
 
 # --- silent arms: not the ask this hook answers ---
 for mode in default acceptEdits plan auto dontAsk; do
@@ -97,9 +140,19 @@ for mode in default acceptEdits plan auto dontAsk; do
 done
 run "$(envelope PermissionRequest Bash bypassPermissions '[{"type":"addRules","rules":[{"toolName":"Bash"}],"behavior":"allow","destination":"session"}]' "$(j 'rm -f "$F"')")"
 expect_silent "CC offered suggestions (not a safety-check ask)"
-for c in 'ls -la' 'docker run --rm img' 'echo confirm farm' 'cat rm.txt' 'cp a b_rm' 'npm run rmx' 'grep -e --rm x'; do
-  run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j "$c")")"; expect_silent "no rm word: $c"
+for mode in default acceptEdits plan auto dontAsk; do
+  run "$(envelope PermissionRequest Bash "$mode" '[]' "$(j 'ls -la')" "$SUB")"; expect_silent "subagent, no rm word, mode $mode"
 done
+run "$(envelope PermissionRequest Bash bypassPermissions '[{"type":"addRules","rules":[{"toolName":"Bash"}],"behavior":"allow","destination":"session"}]' "$(j 'ls -la')" "$SUB")"
+expect_silent "subagent, no rm word, CC offered suggestions"
+run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j 'ls -la')" '""')";    expect_silent "agent_id empty string (not a subagent mark)"
+run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j 'ls -la')" 'null')";  expect_silent "agent_id null"
+run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j 'ls -la')" '42')";    expect_silent "agent_id not a string"
+run "$(envelope PermissionRequest Write bypassPermissions '[]' "$(j 'ls -la')" "$SUB")"; expect_silent "subagent, tool Write"
+run "$(envelope PreToolUse Bash bypassPermissions '[]' "$(j 'ls -la')" "$SUB")";         expect_silent "subagent, event PreToolUse"
+run "$(envelope PermissionRequest Bash bypassPermissions '[]' 'null' "$SUB")";           expect_silent "subagent, command null"
+run_env DHX_RM_PROMPT_DENY_OFF=1 "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j 'ls -la')" "$SUB")"
+expect_silent "subagent, kill switch DHX_RM_PROMPT_DENY_OFF=1"
 run "$(envelope PermissionRequest Write bypassPermissions '[]' "$(j 'rm -f x')")";   expect_silent "tool Write"
 run "$(envelope PreToolUse Bash bypassPermissions '[]' "$(j 'rm -f x')")";           expect_silent "event PreToolUse"
 run "$(envelope PermissionRequest Bash bypassPermissions '[]' 'null')";              expect_silent "command null"
