@@ -7,7 +7,7 @@
 # How long it would wait depends on who asked (CC 2.1.322, HP-069): the main
 # thread auto-denies after 120 s (instantly after three unanswered); a background
 # subagent's ask has NO window and waits until a human answers (field: 513 min);
-# a foreground subagent's ask is denied before any prompt.
+# a foreground subagent's window is unmeasured (likely the main thread's).
 #
 # PermissionRequest fires only AFTER CC has decided to ask, so this hook never
 # predicts CC's check (the PreToolUse approach was refuted: CC's derived and
