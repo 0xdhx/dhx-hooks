@@ -129,22 +129,10 @@
       "new": "(.*?)(\\s*)$/.exec(body))) return wrap(l.quote, m)"
     },
     {
-      "name": "a line with terms may be left",
+      "name": "a line with terms is skipped",
       "file": "hooks/kernel.ts",
       "old": "(terms.trim().toLowerCase() || 'no decision stated') === 'no decision stated'",
       "new": "true"
-    },
-    {
-      "name": "any line may be left",
-      "file": "hooks/kernel.ts",
-      "old": "if (leavable[i] && part === h.lead)",
-      "new": "if (part === h.lead)"
-    },
-    {
-      "name": "a changed line counts as left",
-      "file": "hooks/kernel.ts",
-      "old": "if (leavable[i] && part === h.lead)",
-      "new": "if (leavable[i])"
     },
     {
       "name": "numbering mix refused",
@@ -177,22 +165,82 @@
       "new": ""
     },
     {
-      "name": "leave offered on every line",
-      "file": "hooks/kernel.ts",
-      "old": "${mayLeave(r.terms) ? ' (this line may come back exactly as given)' : ''}",
-      "new": " (this line may come back exactly as given)"
+      "name": "exact-reason line forked",
+      "file": "hooks/register.ts",
+      "old": "if (isNoDecision(x.terms)) (o.skipped ??= new Set()).add(i)\n    else { reds.push",
+      "new": "{ reds.push"
     },
     {
-      "name": "left heading not logged",
+      "name": "skipped heading not logged",
       "file": "hooks/register.ts",
-      "old": "...(o.left?.has(i) ? { left: true as const } : {}),",
+      "old": "...(o.skipped?.has(i) ? { skipped: 'no-decision' as const } : {}),",
       "new": ""
     },
     {
-      "name": "leavable not passed to the parser",
+      "name": "fork called with nothing to restate",
       "file": "hooks/register.ts",
-      "old": ", reds.map((r) => mayLeave(r.terms)))",
-      "new": ")"
+      "old": "  if (!reds.length) return\n  const t1",
+      "new": "  const t1"
+    },
+    {
+      "name": "options counted as decisions",
+      "file": "hooks/prefilter.ts",
+      "old": "  for (const k of options) at.delete(k)\n",
+      "new": ""
+    },
+    {
+      "name": "recommended rows not counted",
+      "file": "hooks/prefilter.ts",
+      "old": "    if (isRecRow(l)) for (const k of rowRun(lines, i)) at.add(k)\n",
+      "new": ""
+    },
+    {
+      "name": "row run is only the marked row",
+      "file": "hooks/prefilter.ts",
+      "old": "for (const k of rowRun(lines, i)) at.add(k)",
+      "new": "at.add(i)"
+    },
+    {
+      "name": "settled item ends its section",
+      "file": "hooks/prefilter.ts",
+      "old": "NEG.test(l.text) && !isEnumerated(l)) return j",
+      "new": "NEG.test(l.text)) return j"
+    },
+    {
+      "name": "answered question is an ask",
+      "file": "hooks/prefilter.ts",
+      "old": "(l.kind === 'para' || l.indent <= 1)) return !/",
+      "new": "(l.kind === 'para' || l.indent <= 1)) return true || !/"
+    },
+    {
+      "name": "waiting on you not a label",
+      "file": "hooks/prefilter.ts",
+      "old": "String.raw`\\b(?:waiting|awaiting) (?:on|for) you\\b`, ",
+      "new": ""
+    },
+    {
+      "name": "needs your call not standalone",
+      "file": "hooks/prefilter.ts",
+      "old": "|needs? your (?:call|decision|choice|input|verdict|sign-?off|approval)",
+      "new": ""
+    },
+    {
+      "name": "bold colon sub-label does not end a section",
+      "file": "hooks/prefilter.ts",
+      "old": "(l.isBoldOnly || /:\\s*$/.test(l.raw)) && !ENUM.test(l.head) && !isStandalone(l) && !isLabel(l)) return j",
+      "new": "l.isBoldOnly && !ENUM.test(l.head) && !isStandalone(l) && !isLabel(l)) return j"
+    },
+    {
+      "name": "recommended row not a trigger",
+      "file": "hooks/prefilter.ts",
+      "old": " || isLettered(l) || isRecRow(l)",
+      "new": " || isLettered(l)"
+    },
+    {
+      "name": "an ask after a bold label is not one",
+      "file": "hooks/prefilter.ts",
+      "old": "  if (l.kind === 'para' && ASKS_YOU.test(l.raw.slice(l.quote.length))) return true\n",
+      "new": ""
     }
   ]
 }
