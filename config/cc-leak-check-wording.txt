@@ -4,11 +4,13 @@
 # scripts/lib/cc-region-literals.js). Re-pin ONLY after reading the drift against HP-099 and
 # live_background_work:
 #   bash scripts/verify-cc-leak-check-wording.sh --print > tmp && mv tmp config/cc-leak-check-wording.txt
-# baseline-build: 2.1.322
+# baseline-build: 2.1.323
 caller origin-merge "!0&&_(_(_.attachment.origin,_.attachment.commandMode)"
 caller origin-merge ")],_=_(_.origin,_.commandMode,_.runId)"
 caller origin-merge ".artifactCommentTurn,origin:_(_.origin,_.mode,_.runId)"
 caller origin-merge ".type===\"queued_command\"?_(_.attachment.origin,_.attachment.commandMode)"
+caller origin-merge ":\"\",origin:_(_?.origin,_?.mode,_?.runId)"
+caller origin-merge ":_,origin:_(_.origin,_.mode,_.runId)"
 caller origin-merge ":{let _=_(_.origin,_.commandMode)"
 caller origin-merge "===\"queued_command\"&&_(_(_.origin,_.commandMode)"
 caller origin-merge "===_,_=_(_.origin,_.mode,_.runId)"
@@ -105,7 +107,6 @@ lit bash-background-renderer "`Command running in background with ID: ${}. Outpu
 lit bash-background-renderer "`Command was manually backgrounded by user with ID: ${}. Output is being written to: ${}.`"
 lit bash-background-renderer "`Command was moved to the background (ID: ${}) after running for ${}s. Output is being written to: ${}.`"
 lit bash-background-renderer "`Command was moved to the background (ID: ${}) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: ${}.`"
-lit bash-background-renderer "`If it exits while you are still working, or within ${} from now, you will normally be called back, in a turn of its own if you have replied by then. After that time, once you have replied, you may not hear of it until the user writes again, and it will likely be stopped a few minutes later, so if it may take longer and you need its result, wait for it before you reply.`"
 lit bash-background-renderer "`If it is still running after ${} in the background${}, it will be stopped${}.`"
 lit bash-background-renderer "`It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with ${}.`"
 lit bash-background-renderer "`To check interim output, use ${} on that file path.`"
@@ -115,7 +116,7 @@ lit notification-serializer "\"gi\""
 lit notification-serializer "`${}${}\n</${}>${}`"
 lit notification-serializer "`<${}>`"
 lit notification-serializer "`<(?=\\\\s*/\\\\s*${}\\\\b)`"
-lit notification-serializer "`\n<${}>${}</${}>`"
+lit notification-serializer "`\n${}<${}>${}</${}>`"
 lit sendmessage-resume "'\"main\"'"
 lit sendmessage-resume "\" If it finishes first, it is resumed with the message and notifies again, so wait for that notification before resending.\""
 lit sendmessage-resume "\" \\u2014 the session is alive but momentarily busy. Retry the same name shortly.\""
@@ -189,6 +190,7 @@ lit sendmessage-resume "\"not-found\""
 lit sendmessage-resume "\"not_reachable\""
 lit sendmessage-resume "\"other\""
 lit sendmessage-resume "\"own_agents_only\""
+lit sendmessage-resume "\"paused\""
 lit sendmessage-resume "\"peer-gone\""
 lit sendmessage-resume "\"peer\""
 lit sendmessage-resume "\"plan_approval_response\""
@@ -209,6 +211,7 @@ lit sendmessage-resume "\"sent.\""
 lit sendmessage-resume "\"sent\""
 lit sendmessage-resume "\"session\""
 lit sendmessage-resume "\"session_full\""
+lit sendmessage-resume "\"shutdown_refused\""
 lit sendmessage-resume "\"shutdown_request\""
 lit sendmessage-resume "\"shutdown_response\""
 lit sendmessage-resume "\"string\""
@@ -330,6 +333,6 @@ lit sendmessage-resume "`a session on another machine via Remote Control${}`"
 site origin-merge "_(_)??(_===\"task-notification\"?{kind:\"task-notification\"}:void 0)" 08617bae0575fb83/68
 site origin-merge "var _=(_)=>_.mode===\"task-notification\"?{kind:\"task-notification\"}:void 0" 75940058dfa18933/21
 site origin-session-task "!0,origin:{kind:\"task-notification\",producer:\"session-task\"}" aed5801243eaa054/99
-site origin-session-task "..._,origin:{..._.origin??{kind:\"task-notification\"},producer:\"session-task\"}" d348edd6868d2399/379
+site origin-session-task "..._,origin:{..._.origin??{kind:\"task-notification\"},producer:\"session-task\"}" 89e5c6d93e9cb12d/420
 site origin-session-task "?.kind===\"task-notification\"?{..._,producer:\"session-task\"}" 5473161cc2fc1672/22
 site origin-session-task "\"task-notification\"},_={kind:\"task-notification\",producer:\"session-task\"}" 6ee40eb4c53d1ecd/14
