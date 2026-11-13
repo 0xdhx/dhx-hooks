@@ -283,13 +283,36 @@
 #     judged unless an absolute -C in the visible words re-anchors it; reset and push block
 #     anywhere; the commit warn is skipped. `$EDITOR f`, `$(which python3) x.py` stay allowed.
 #   - PREFILTER: a call is extracted when, quotes and backslashes dropped, it holds `git` in
-#     any case, or a `$` / backtick plus a push / reset / clean / checkout / switch / add word
-#     (60-day corpus: 7,815 more calls, ~23 ms each).
+#     any case, or a push / reset / clean / checkout / switch / add word beside something that
+#     can form a command word: a `$` / backtick (2026-10-11: 7,815 more calls in 60 days), a `{`
+#     (brace expansion: `{g..g}it reset --hard`) or a printf / echo word (a producer feeding a
+#     shell: `printf '\x67it reset --hard' | bash`) (2026-11-12: 2,332 more of 771,333 calls in 60
+#     days, median 0.13 s of CPU each; the extractor lists the git command bash runs for both). The
+#     word may also sit beside an escape a producer or `$'…'` decodes, or a printf conversion
+#     (`\x67it\x20reset`, `%creset`), which dropping the backslash would glue to it.
 # Census (60 days, 475,462 calls; 10,519 replayed through both versions): 1 allow→block, a
 # declared shared primary where a literal `git add -A` blocks the same way; 0 block→allow.
+# 2026-11-12: the 2,332 newly extracted calls replayed through both versions, 0 moves.
 # RESIDUALS (stated): a substitution printing the WHOLE command (`$(echo git reset --hard)`);
-# `$(echo git) checkout -b x` in a primary (unknown dir, ruled F4); a renamed or symlinked git
-# (`g reset --hard`); on the legacy splitter, a quoted path holding a space.
+# `$(echo git) checkout -b x` in a primary (unknown dir, ruled F4), and so a brace-built git with a
+# quoted part (`{g..g}"it" clean -fd`, a word the extractor keeps unknown by the brace brief's
+# operator-ruled clause (d), so its head is completed at run time); a renamed or symlinked git
+# (`g reset --hard`); on the legacy splitter, a quoted path holding a space; a `hookspath` key or
+# mention only an expansion spells (`-c core.hoo{k..k}sPath=…` after an `ln`) does not turn on the
+# MISSING DIRECTORY link table, as before (its extracted words feed the GIT_CONFIG_* tests only); with no `git` text,
+# a subcommand outside the six words above (`{g..g}it -c core.hooksPath=/dev/null commit`,
+# `$(printf '\x67it') gc --prune=now`) or itself built by an expansion (`{g..g}it re{s..s}et --hard`,
+# `printf 'gi\x74 res\x65t --hard' | bash`) or, after an escape, holding a backslash (`printf
+# '\x67it\x20re\set --hard' | bash`), or reached through a printf conversion past _PF_ESC's bounds
+# (more than 16 flag / width characters, `%00000000000000001c`, or a `%(…)T` format over 256 bytes), or in a
+# text over 64 KiB, where the prefilter reads only as before (`{g..g}it reset --hard` behind 64 KiB of comment): the
+# prefilter exits before the extractor runs; and a call the extractor fails on (5,000 nested `$(`)
+# goes to the legacy splitter, which reads none of these spellings, as with `$(echo git) reset --hard`. PRICE
+# (0 corpus calls): a call the `{` / printf / echo test admits meets the analysis's own refusals as
+# one holding `git` does — too many readings (`env printf : | bash; echo reset`), the step budget,
+# an input-caused deadline cut — and its readings: `set +B` is not modelled (`set +B; {g..g}it
+# reset --hard` is judged as git), nor `echo -E` beside an escape (both readings are judged), a
+# producer's output redirected away (`printf … >/dev/null | bash`) or `bash -n`.
 #
 # DIRECTORY JOINS (brief 5, operator rulings F1 / F2, 2026-11-05). The extractor's `--scoped`
 # stream carries `0\0<P><<C1>,<C2>…\0` after an isolated reading (a `$G` head's readings, a
@@ -481,8 +504,14 @@
 # completed at run time, or an unreadable GIT_DIR / GIT_COMMON_DIR value (_target_enrolled). A
 # repo that provably is not enrolled, or no repo at all, passes — throwaway fixtures keep their
 # `git -C /tmp/x -c core.hooksPath=/dev/null commit`. The GIT_CONFIG_* forms are read from the
-# whole command's text (the extractor strips assignments), so they count against every git in
-# the call, gated by that git's target like the rest.
+# whole command's text (the extractor strips assignments) and, since 2026-11-12, from every
+# extracted word joined (EXPANDED WORDS: `export GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,…}`), so
+# they count against every git in the call, gated by that git's target like the rest; a mention
+# counts as in the raw text (`echo GIT_CONFIG_{COUNT=1,KEY_0=core.fsmonitor}; git status`). RESIDUALS
+# (stated; .planning/backlog/2026-11-12-git-guard-git-config-override-built-past-both-readings-not-read.md):
+# an assignment the extractor strips that an expansion builds — `env GIT_CONFIG_{COUNT=1,KEY_0=…}
+# git …`, sudo's NAME=v arguments — and a name or key a parameter operator forms (`${K/X/P}`,
+# `${K,,}`) reach neither reading.
 # PATH HINTS + MISSING DIRECTORY — 2026-10-20 (hooks docs/decisions.md 2026-10-20, third row; operator
 # rulings F1–F4, evidence reports/2026-10-20-presteer-hookspath-temp-words-evidence/). "Cannot be told"
 # narrows for this rule only; every other arm still reads UNKNOWN_DIR (R1(iii) untouched). The extractor
@@ -556,7 +585,9 @@ if [[ -n "${DHX_GUARD_SUPERVISED:-}" ]]; then INPUT=$(cat); else INPUT=$(head -c
 # The watched run of this script, and what its exit means. $1: the --bytes argument, empty below the
 # lane; $2: how the refusal names the command. Exit 97 (the INPUT caused the cut, as
 # guard_deadline.classify rules it) blocks unjudged; 98 is the HOST's and allows, as CC's own timeout
-# does. Returns 1 only when the helper or python3 is missing, and the guard then runs unbounded.
+# does, unless the run had met a core.hooksPath override first: then 96 (OVERRIDE CUT MARK), which blocks
+# whatever classify read. Returns 1 only when the helper or python3 is missing, and the guard then runs
+# unbounded.
 _gd_run() {
   local gd rc self why
   self=$(readlink -f "${BASH_SOURCE[0]}")
@@ -575,6 +606,12 @@ _gd_run() {
   case "$rc" in
     97)
       why="a command its analysis could not finish on this input (the guard ran out of time computing, not waiting); it is refused unjudged — split the call into smaller commands, or run git directly outside Claude's Bash tool"
+      printf 'BLOCKED: git destructive-op guard tripped on %s\n\n  command: %s\n' "$why" "$2" >&2
+      echo "BLOCKED: git destructive-op guard tripped on $why"
+      exit 2 ;;
+    96)
+      # OVERRIDE CUT MARK: the cut came after the run met a per-command core.hooksPath override.
+      why="a command whose analysis was cut after it met a per-command core.hooksPath override (an override is refused when its repo cannot be told, and a cut leaves it untold, whether the input or a busy host made the cut); it is refused unjudged — run the override as a command of its own, or with less text around it"
       printf 'BLOCKED: git destructive-op guard tripped on %s\n\n  command: %s\n' "$why" "$2" >&2
       echo "BLOCKED: git destructive-op guard tripped on $why"
       exit 2 ;;
@@ -608,7 +645,9 @@ CMD=$(jq -r '.tool_input.command // ""' <<<"$INPUT" 2>/dev/null || echo "")
 HOOK_CWD=$(jq -r '.cwd // ""' <<<"$INPUT" 2>/dev/null || echo "")
 [[ -n "$HOOK_CWD" && -d "$HOOK_CWD" ]] || HOOK_CWD="$PWD"
 # Every arm needs a git command word: `git` in any case (`GIT.EXE`), or one completed at run
-# time (COMMAND WORD below) followed by a gated subcommand. Anything else cannot trip an arm.
+# time (COMMAND WORD below) or formed by an expansion the extractor performs (PREFILTER in the
+# header: a brace group, a printf / echo producer's output) followed by a gated subcommand.
+# Anything else cannot trip an arm.
 # Quotes and backslashes are dropped before matching: `g""it` and `re''set` run as git / reset.
 # `tr`, not `${CMD//[\"\'\\]/}`: bash's bracket-class substitution costs 2.7 s on a 71 KB command
 # (measured 2026-10-15; the one input-caused deadline cut in 60 days of calls was a benign 71 KB heredoc),
@@ -623,15 +662,84 @@ CMD_SETS_GIT_DIR=0
 [[ "$CMD" == *GIT_DIR=* || "$CMD" == *GIT_COMMON_DIR=* ]] && CMD_SETS_GIT_DIR=1
 # RECOVERY NET: the same environment test for the keys _cfg_override judges (core.fsmonitor,
 # core.hooksPath and the gc expiry keys), once per run.
+# OVERRIDE CUT MARK (operator ruling 2026-11-12, "Both: A + override cut"; decisions.md § "A deadline cut after
+# the git guard meets a core.hooksPath override is refused (2026-11-12)"). Once a supervised run has met a
+# per-command core.hooksPath override in any form the LAYER-1 arm reads — the GIT_CONFIG_* environment as
+# text or as extracted words (below), or `-c` / `--config-env` in a git command's globals (the arm) — it
+# says so on the descriptor lib/guard_deadline.py passes in DHX_GUARD_MARK_FD, before any lookup the arm
+# makes. A cut after that exits 96 and is refused whatever guard_deadline.classify reads (input or host
+# stall): the arm refuses an override whose repo it cannot tell, and a cut leaves it untold. One write
+# per process, by a builtin (no fork); a nested run (an alias body) inherits the descriptor and writes
+# its own. Unsupervised, or with no valid descriptor, nothing is written.
+GD_MARKED=0
+_gd_mark() {
+  [[ $GD_MARKED -eq 0 && -n "${DHX_GUARD_SUPERVISED:-}" && "${DHX_GUARD_MARK_FD:-}" =~ ^([3-9]|[1-9][0-9]{1,3})$ ]] || return 0
+  GD_MARKED=1
+  printf 'hookspath\n' 2>/dev/null >&"$DHX_GUARD_MARK_FD"
+  return 0
+}
 CMD_ENV_FSMON=0 CMD_ENV_GCEXP=0 CMD_ENV_HOOKSPATH=0
 if [[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)= ]]; then
   [[ "${CMD,,}" == *core.fsmonitor* ]] && CMD_ENV_FSMON=1
   [[ "${CMD,,}" == *gc.*expire* ]] && CMD_ENV_GCEXP=1
   [[ "${CMD,,}" == *core.hookspath* ]] && CMD_ENV_HOOKSPATH=1
 fi
-if [[ "${CMD_BARE,,}" != *git* ]]; then
-  [[ "$CMD" == *[\$\`]* && "$CMD_BARE" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]] || exit 0
-fi
+[[ $CMD_ENV_HOOKSPATH -eq 1 ]] && _gd_mark
+# No `git` text: extracted only beside a gated subcommand word, and only when something in the text
+# can form a word bash runs — a `$` / backtick, a `{` (`{g..g}it reset --hard`, `g{i,}t`), or a
+# printf / echo word (a producer feeding a shell: `printf '\x67it reset --hard' | bash`). The gated
+# word is found with quotes and backslashes dropped, or — when it is in the text at all — with only
+# the quotes dropped, beside an escape a producer or `$'…'` decodes (`\x20reset`, `\040reset`,
+# `\treset`, `\cIreset`, `\0040reset`, `reset\x20--hard`, `\x2''0reset`) or a printf conversion (`%creset`,
+# `%''creset`, `%*sreset`, `%lsreset`, `%(%t)Treset`), where dropping the backslash would glue it to
+# its neighbour (one more `tr`, made only then).
+# Every repeat in _PF_ESC is bounded, and the test reads bytes (_pf_esc, LC_ALL=C): it runs before the deadline
+# starts (or, past 512 KiB, inside its window), so its time comes out of the analysis's. An unbounded `\([^)]*\)`
+# made 48 KB of `%(` cost 5.6 s of CPU (last-pass review); an unbounded flag / width run made `%` and a million
+# spaces run past 60 s (0.09 s bounded; measured 2026-11-12); in a UTF-8 locale glibc's matcher cost 3.4 s on
+# 512 KB of `%(` and multibyte text, which cut a `printf '\x67it\x20reset --hard' | bash` behind it as a host
+# stall (allowed) and refused a call with no git command (the twelfth last pass; byte-wise 0.011 s, at most
+# 0.026 s on the adversarial texts measured). The bounds count bytes: `c.{1,4}` and `[^()]{0,256}` take a
+# character of up to four bytes where the UTF-8 test took one, and a byte of a multibyte character is never
+# alnum, so byte-wise the test admits every call the UTF-8 one did.
+_PF_ESC='(^|[^[:alnum:]_-]|\\(x[0-9A-Fa-f]{1,2}|[0-7]{1,4}|[abefnrtv]|c.{1,4}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8})|%[-+ #0-9.*]{0,16}[hlLqjzt]{0,2}[a-zA-Z]|%[-+ #0-9.*]{0,16}\([^()]{0,256}\)T)(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$)'
+_pf_esc() {  # true when $1 holds a gated word beside an escape or a printf conversion, read byte-wise
+  local LC_ALL=C
+  [[ "$1" =~ $_PF_ESC ]]
+}
+# _pf_admit <bare> <text> — true when the call reaches the extractor: <bare> is <text> with quotes and
+# backslashes dropped. Everything past base's own test reads only a text of at most 65,536 bytes (_pf_small),
+# the bound the SIZE GATE puts on the parsed-word pass: above it the prefilter's tests are base's. What still grows
+# with the text there is passing it to these helpers (bash copies an argument: about 0.08 s of CPU per MiB of
+# multibyte text), so past the 512 KiB size floor a multi-MiB call with no git command can be cut where base finishes
+# (a stated price, 0 corpus calls; the fifteenth last pass). Unbounded, its regexes, read in a UTF-8 locale, cost about 0.8 s per 7 MiB of
+# multibyte text, and past 512 KiB, where the prefilter runs inside the deadline's window, a call with no git
+# command was cut and refused (the twelfth to fourteenth last passes). Price, stated: a brace- or producer-built git
+# in a text over 64 KiB holding no `git` is not read, as before (60-day corpus: no call this test reaches is over
+# 64 KiB; the largest is 44,937 bytes). A `$'…'` / `$"…"` quote splitting the gated word (`re$''set`, `re$'s'et`)
+# is read with its `$` dropped too, as bash runs it.
+_pf_small() {  # true when the text is at most 65,536 bytes
+  local LC_ALL=C
+  (( ${#1} <= 65536 ))
+}
+_pf_admit() {
+  local noq b
+  [[ "${1,,}" == *git* ]] && return 0
+  if ! _pf_small "$2"; then
+    [[ "$2" == *[\$\`]* && "$1" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]]
+    return
+  fi
+  [[ "$2" == *[\$\`{]* || "$1" =~ (^|[^[:alnum:]_-])(printf|echo)([^[:alnum:]_-]|$) ]] || return 1
+  [[ "$1" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]] && return 0
+  if [[ "$2" == *\$[\"\']* ]]; then
+    b=$(sed "s/[\$]\([\"']\)/\1/g" <<<"$2" | tr -d "\"'\\\\")
+    [[ "$b" =~ (^|[^[:alnum:]_-])(push|reset|clean|checkout|switch|add)([^[:alnum:]_-]|$) ]] && return 0
+  fi
+  [[ "$1" =~ (push|reset|clean|checkout|switch|add) ]] || return 1
+  noq=$(tr -d "\"'" <<<"$2")
+  _pf_esc "$noq"
+}
+_pf_admit "$CMD_BARE" "$CMD" || exit 0
 
 # ── WHOLE-GUARD DEADLINE (2026-10-15) ────────────────────────────────────
 # decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2. Everything past the prefilter
@@ -710,6 +818,46 @@ RETARGETS=()
 RT_ANY=0
 CMD_HP_ANY=0
 [[ "${CMD,,}" == *hookspath* ]] && CMD_HP_ANY=1
+# EXPANDED WORDS (2026-11-12): bash forms some words only by expansion, so the raw-text tests above
+# miss them — `export GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,VALUE_0=/dev/null}` exports three
+# variables whose names the text never spells. The extractor's records hold every word as bash forms
+# it (brace expansion, filled values, a printf / echo producer's output), so the same tests run once
+# more over all of them joined, and either reading sets a flag. The stream's count and scope fields
+# cannot match a GIT_CONFIG_* test (base64 holds no `_` or `.`). Not read: an assignment the extractor
+# strips from a record (`NAME=v git …`, env's and sudo's NAME=v arguments), which reaches no record's
+# words.
+# Case-insensitive tests by bracket class, never a lowercased copy, and one regex over the join first, so a stream
+# holding none of the tested text is scanned once: over the 16 MiB a 19 KB string makes from one value passed 1,024 times,
+# `${XW,,}` alone cost 1.1 s of a 2.5 s pass, a second full scan 0.3 s (Codex review 5, the last pass). The
+# gc expiry test is a glob, as the raw one is: the regex `[Gg][Cc]\..*…` scans to the end of the join again
+# from every `gc.`, so 8,000 of them with no `expire` after cost 1.0 s of CPU (the second last pass).
+# SIZE GATE (operator ruling 2026-11-12, option B of the contention relay): the pass runs only on a --scoped stream of
+# at most 2,048 fields whose join (one space between fields) is at most 65,536 bytes; above either bound the call is
+# read exactly as before (the raw-text tests only). So the pass itself is bounded, about 8 ms of CPU at worst (what a flag it sets turns on is
+# bounded at the LAYER-1 arm: SCAN BOUNDS, LOOKUP BUDGET):
+# at most 2,048 field lengths read (_xw_small), then up to five regex scans of at most 64 KiB. Unbounded, joining and
+# scanning a 16.8 MB stream cost 0.4 s and more, and beside busy processes a string base refused could be cut at the
+# deadline and allowed. Price: a brace-built GIT_CONFIG_* override in a call whose parsed words pass either bound is not
+# read, as before. 60-day corpus: largest stream 48,658 bytes, most fields 4,642; 0 calls over 64 KiB, 2 over 2,048
+# fields (read as before; the pass flags nothing in either).
+_xw_small() {  # true when the joined --scoped fields are at most 65,536 bytes and number at most 2,048
+  local LC_ALL=C i n=${#FIELDS[@]} s=0
+  (( n <= 2048 )) || return 1
+  for (( i = 0; i < n; i++ )); do
+    (( s += ${#FIELDS[i]} + 1, s <= 65537 )) || return 1
+  done
+}
+if [[ $EXTRACTED -eq 1 ]] && _xw_small; then
+  XW="${FIELDS[*]}"
+  if [[ "$XW" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)[+]?= ]]; then
+    [[ "$XW" =~ [Aa][Ll][Ii][Aa][Ss]\. ]] && CMD_ENV_ALIAS=1
+    [[ "$XW" =~ [Cc][Oo][Rr][Ee]\.[Ff][Ss][Mm][Oo][Nn][Ii][Tt][Oo][Rr] ]] && CMD_ENV_FSMON=1
+    [[ "$XW" == *[Gg][Cc].*[Ee][Xx][Pp][Ii][Rr][Ee]* ]] && CMD_ENV_GCEXP=1
+    [[ "$XW" =~ [Cc][Oo][Rr][Ee]\.[Hh][Oo][Oo][Kk][Ss][Pp][Aa][Tt][Hh] ]] && CMD_ENV_HOOKSPATH=1
+  fi
+  unset XW
+fi
+[[ $CMD_ENV_HOOKSPATH -eq 1 ]] && _gd_mark
 
 # ── GIT ALIASES (see the header) ─────────────────────────────────────────────
 # GIT_BUILTINS: `git --list-cmds=builtins` minus `git --list-cmds=deprecated` on git 2.54.0.
@@ -914,6 +1062,10 @@ _shell_word() {
     fi
     k=$((k + 1))
   done
+  # SW_MAX (the GIT_DIR scan reads a slice): a word that runs to the end of a slice longer than
+  # SW_MAX may run on past it, so its value is not known: 3, the scan's bound, not 1. The slice as passed ($1), not t, which a
+  # `~/` / `$HOME/` / `${HOME}/` prefix has shortened (the sixth last pass's F1).
+  [[ -n "${SW_MAX:-}" && $k -ge $n && ${#1} -gt $SW_MAX ]] && return 3
   [[ -z "$q" ]]
 }
 
@@ -929,21 +1081,58 @@ _env_sets() {
   [[ -n "$ENV_SETS_RC" ]] || { _env_sets_scan; ENV_SETS_RC=$?; }
   return "$ENV_SETS_RC"
 }
+# SCAN BOUNDS (2026-11-12; last pass 4 F1 and the two reviews of it). Past any of these the values cannot
+# be told (return 3, apart from an unreadable value's 1: the LAYER-1 override refuses on either, and GIT
+# ALIASES refuses a 3 under any command word, where it lets a 1 pass under one completed at run time as
+# before; with the same 1 a bound turned base's refusal of `read -r G <<<git; GIT_DIR=<repo>/.git $G
+# <alias> # <33 x MY_GIT_DIR=>` into an allow, the seventh last pass's F1): a command over ENV_CMD_MAX bytes
+# that holds either name, more than ENV_OCC_CAP occurrences of either name (a longer name such as
+# MY_GIT_DIR= counts), a value whose word runs past ENV_VAL_MAX characters of text, more than ENV_VAL_SUM
+# characters of values in all, or more than ENV_SETS_CAP sets once repeated values are dropped. Offsets
+# are bytes (LC_ALL=C in _env_big / _env_next only: in a UTF-8 locale the strip re-counts the characters
+# before every step); a value is read by _shell_word in the caller's locale, as before, so every value
+# under the bounds reads exactly as base reads it. Unbounded, the scan grew with the text before its first
+# lookup: the old strip `${rest#*"$name="}` quadratic in an occurrence's offset, _shell_word quadratic in
+# a value's length, the D·C product unbounded. Under a 30% CPU quota one GIT_DIR= after 300 KB, one 100 KB
+# value, 8,000 GIT_DIR= or 1,200 of each name met the deadline with at most one lookup made, and the cut's
+# host-stall reading allowed `git reset --hard` that base refused. 60-day corpus (771,333 calls): 494 hold
+# either name's text, at most 20 occurrences and a 27,384-byte command; the scan reaches at most 3 sets, a
+# 460-character value and 460 characters of values. None passes a bound (a replay of the 4,669 calls whose
+# verdict could move moved none).
+ENV_CMD_MAX=65536 ENV_OCC_CAP=32 ENV_VAL_MAX=1024 ENV_VAL_SUM=4096 ENV_SETS_CAP=32
+_env_big() {  # true when $CMD is over ENV_CMD_MAX bytes
+  local LC_ALL=C
+  (( ${#CMD} > ENV_CMD_MAX ))
+}
+_env_next() {  # the next "$name=" in $rest (the caller's locals): pre = the text before it, rest = the text after
+  local LC_ALL=C
+  [[ "$rest" == *"$name="* ]] || return 1
+  pre="${rest%%"$name="*}"
+  rest="${rest:${#pre}+${#name}+1}"
+}
 _env_sets_scan() {
-  local name rest pre d c
+  local name rest pre d c r occ=0 sum=0
   local -a dirs=() commons=()
+  local -A seen=()
   ENV_SETS=()
+  [[ $CMD_SETS_GIT_DIR -eq 1 ]] || return 0
+  _env_big && return 3
   for name in GIT_DIR GIT_COMMON_DIR; do
     rest="$CMD"
-    while [[ "$rest" == *"$name="* ]]; do
-      pre="${rest%%"$name="*}"
-      rest="${rest#*"$name="}"
+    while _env_next; do
+      (( ++occ <= ENV_OCC_CAP )) || return 3
       # A longer name (MY_GIT_DIR=) is another variable.
       [[ -n "$pre" && "${pre: -1}" == [[:alnum:]_] ]] && continue
-      _shell_word "$rest" && [[ -n "$SV" ]] || return 1
+      SW_MAX=$ENV_VAL_MAX _shell_word "${rest:0:ENV_VAL_MAX+1}"; r=$?
+      (( r == 3 )) && return 3
+      [[ $r -eq 0 && -n "$SV" ]] || return 1
+      (( (sum += ${#SV}) <= ENV_VAL_SUM )) || return 3
+      [[ -n "${seen[$name=$SV]+x}" ]] && continue
+      seen[$name=$SV]=1
       if [[ "$name" == GIT_DIR ]]; then dirs+=("$SV"); else commons+=("$SV"); fi
     done
   done
+  (( ${#dirs[@]} + ${#commons[@]} * (1 + ${#dirs[@]}) <= ENV_SETS_CAP )) || return 3
   for d in "${dirs[@]}"; do ENV_SETS+=("GIT_DIR=$d"); done
   for c in "${commons[@]}"; do
     ENV_SETS+=("GIT_COMMON_DIR=$c")
@@ -1498,29 +1687,75 @@ _shared_tree_primary() {
 # gives that the guard cannot read (_env_sets). Every such value counts beside the plain lookup,
 # as for aliases. Unlike _shared_tree_primary, a shared-tree declaration does not count, and the
 # checkout need not be a primary. The command's own `-c` never decides it.
+# LOOKUP BUDGET (2026-11-12; last pass 4 F1). Every process the judgement starts — a set's lookup and its
+# config read, the MISSING DIRECTORY step's _hp_eff_dir and realpath, _hp_dir_state's lookups and link
+# realpaths — counts against TE_FORK_CAP in one hook run (_te_spend, never inside $( ), whose counts
+# are lost), apart from RT_RP_FORK_CAP; past it the state cannot be told (2: refused at once). Facts
+# are looked up once per hook run: a set's answer from a replay (TE_MEMO) and the missing directory a
+# replay names (TE_EFF), both read from the filesystem, which this hook never changes. A call's
+# answer is reused only at the same state of the link table (TE_TOP, keyed as HP_DS_TOP is: an `ln`
+# between two judgements changes what a missing directory resolves to). Every key part is length-prefixed
+# (`<length>:<text>`): a separator alone is ambiguous, since a word can hold any byte, and `-C $'A-CB'`
+# reused the answer for `-C A -C B` (the fifth last pass's F1). Unbounded, 650 `git;` under one
+# override made a lookup each (2.9 s of CPU against base's 0.4 s), and 50 GIT_DIR= with 50
+# GIT_COMMON_DIR= made 2,601 for one git command; under a 30% CPU quota both met the deadline. 60-day
+# corpus: at most 10 processes in one call.
+TE_FORK_CAP=64 TE_FORKS=0
+declare -A TE_MEMO=() TE_EFF=() TE_TOP=()
+_te_spend() {  # _te_spend <n> — count <n> more processes; 1 (none counted) when they pass TE_FORK_CAP
+  (( TE_FORKS + $1 <= TE_FORK_CAP )) || return 1
+  TE_FORKS=$((TE_FORKS + $1))
+}
 _target_enrolled() {
-  local run_cwd="$1"; shift
+  local run_cwd="$1" a key; shift
   # A directory the core.hooksPath rule may resolve (PATH HINTS) carries its path after HINT_SEP.
   [[ "$run_cwd" == "$UNKNOWN_DIR$HINT_SEP"* ]] && run_cwd="${run_cwd#"$UNKNOWN_DIR$HINT_SEP"}"
+  key="${#RETARGETS[@]}|$RT_ANY|${#run_cwd}:$run_cwd"
+  for a in "$@"; do key+="|${#a}:$a"; done
+  if [[ -z "${TE_TOP[$key]+x}" ]]; then
+    _target_enrolled_do "$run_cwd" "$@"; TE_TOP[$key]=$?
+  fi
+  return "${TE_TOP[$key]}"
+}
+_target_enrolled_do() {
+  local run_cwd="$1"; shift
   _replay_args "$run_cwd" "$@" || return 2
   local -a rp=("${REPLAY[@]}") ev=()
   _env_sets || return 2
-  local set common r
+  local set common r a rk="" k eff raw
+  for a in "${rp[@]}"; do rk+="${#a}:$a|"; done
   for set in "" "${ENV_SETS[@]}"; do
-    ev=()
-    [[ -n "$set" ]] && IFS=$'\x1f' read -ra ev <<<"$set"
-    if common=$(env "${ev[@]}" git "${rp[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
-      _hp_common_enrolled "$common" && return 0
-      continue
+    k="$rk|${#set}:$set"
+    if [[ -z "${TE_MEMO[$k]+x}" ]]; then
+      _te_spend 1 || return 2
+      ev=()
+      [[ -n "$set" ]] && IFS=$'\x1f' read -ra ev <<<"$set"
+      if common=$(env "${ev[@]}" git "${rp[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+        r=1
+        if [[ -n "$common" && -f "$common/config" ]]; then
+          _te_spend 1 || return 2
+          _hp_common_enrolled "$common" && r=0
+        fi
+        TE_MEMO[$k]=$r
+      else
+        TE_MEMO[$k]=F
+      fi
     fi
+    [[ "${TE_MEMO[$k]}" == 0 ]] && return 0
+    [[ "${TE_MEMO[$k]}" == 1 ]] && continue
     # A GIT_DIR / GIT_COMMON_DIR value names the repo whatever the directory: as before.
-    [[ ${#ev[@]} -eq 0 ]] || continue
+    [[ -z "$set" ]] || continue
     # Only a MISSING directory is judged further: one that exists and still fails the lookup (git
     # refuses the invocation itself, e.g. the attached -ccore.hooksPath= form) runs nothing (RH31).
-    local eff raw
-    raw=$(HP_EFF_RAW=1 _hp_eff_dir "${rp[@]}") || continue
-    [[ -d "$raw" ]] && continue
-    eff=$(realpath -m -- "$raw")
+    if [[ -z "${TE_EFF[$rk]+x}" ]]; then
+      _te_spend 2 || return 2
+      TE_EFF[$rk]=""
+      if raw=$(HP_EFF_RAW=1 _hp_eff_dir "${rp[@]}") && [[ ! -d "$raw" ]]; then
+        TE_EFF[$rk]=$(realpath -m -- "$raw")
+      fi
+    fi
+    eff="${TE_EFF[$rk]}"
+    [[ -n "$eff" ]] || continue
     _hp_dir_state "$eff" 0; r=$?
     [[ $r -eq 1 ]] || return "$r"
   done
@@ -1577,9 +1812,10 @@ HP_DS_CAP=64
 # reading allows (review 5).
 HP_RP_FORK_CAP=128 HP_RP_FORKS=0 HP_DS_SCAN_CAP=20000 HP_DS_SCANS=0
 declare -A HP_DS_MEMO=() HP_RP_MEMO=() HP_DS_TOP=() HP_RS_MEMO=()
-_hp_lookup() {  # _hp_lookup <existing dir> — 0 when the repo git reaches from it is enrolled, else 1
+_hp_lookup() {  # _hp_lookup <existing dir> — 0 when the repo git reaches from it is enrolled, else 1; 2 past the LOOKUP BUDGET
   local common
   if [[ -z "${HP_DS_MEMO[$1]+x}" ]]; then
+    _te_spend 2 || return 2
     HP_DS_MEMO[$1]=1
     if common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && _hp_common_enrolled "$common"; then
       HP_DS_MEMO[$1]=0
@@ -1614,10 +1850,13 @@ _hp_dir_state_at() {
     if [[ -z "$src" || $depth -ge 4 ]]; then st=2; continue; fi
     rp="$src${dir#"$dest"}"
     if [[ -z "${HP_RP_MEMO[$rp]+x}" ]]; then
-      [[ -n "${HP_RS_MEMO[$src]+x}" ]] || HP_RS_MEMO[$src]=$(realpath -m -- "$src")
+      if [[ -z "${HP_RS_MEMO[$src]+x}" ]]; then
+        _te_spend 1 || { st=2; continue; }
+        HP_RS_MEMO[$src]=$(realpath -m -- "$src")
+      fi
       if [[ "$rp" == "$src" ]]; then HP_RP_MEMO[$rp]="${HP_RS_MEMO[$src]}"
       elif [[ ! -e "${HP_RS_MEMO[$src]}" ]]; then _lexnorm "${HP_RS_MEMO[$src]}${dir#"$dest"}"; HP_RP_MEMO[$rp]="$LEXNORM"
-      elif (( HP_RP_FORKS >= HP_RP_FORK_CAP )); then st=2; continue
+      elif (( HP_RP_FORKS >= HP_RP_FORK_CAP )) || ! _te_spend 1; then st=2; continue
       else HP_RP_FORKS=$((HP_RP_FORKS + 1)); HP_RP_MEMO[$rp]=$(realpath -m -- "$rp")
       fi
     fi
@@ -1626,8 +1865,10 @@ _hp_dir_state_at() {
     [[ $r -eq 2 ]] && st=2
   done
   while [[ "$dir" != / && ! -d "$dir" ]]; do dir="${dir%/*}"; [[ -n "$dir" ]] || dir=/; done
-  _hp_lookup "$dir" && return 0
-  return "$st"
+  # Three-valued: a 2 (the LOOKUP BUDGET spent) is not a 1.
+  _hp_lookup "$dir"; r=$?
+  [[ $r -eq 1 ]] && return "$st"
+  return "$r"
 }
 
 # _hp_judge <gate-cwd> — the LAYER-1 PER-COMMAND OVERRIDE state over every candidate the hinted
@@ -2238,6 +2479,7 @@ inspect_segment() {
   # (the reference-transaction guard and the repo's commit gates) for this git run. Refused when
   # the repo it reaches is enrolled, or cannot be told; any value, any subcommand.
   if _cfg_override core.hookspath "" "$CMD_ENV_HOOKSPATH"; then
+    _gd_mark  # OVERRIDE CUT MARK, before _hp_judge's lookups
     local hp_how="$CFG_HOW" hp_state=2
     # `clone` writes a new repo: the override reaches the clone, never the directory it runs in.
     if [[ "$subcommand" == clone && "$SEG_UNKNOWN" != *",$sub_i,"* ]]; then hp_state=1
@@ -2280,10 +2522,17 @@ inspect_segment() {
     # cannot know fails closed (GIT ALIASES).
     # Not under a command word completed at run time: there word 1 is read as the subcommand
     # speculatively (`"$@" git clone …` reads `git`), and the census found only such reads.
-    if [[ $CMD_SETS_GIT_DIR -eq 1 ]] && ! _env_sets \
-       && [[ "$HEAD_KIND" != "unknown" ]]; then
-      BLOCK_REASON="'$subcommand' is not a git builtin, and this command sets GIT_DIR / GIT_COMMON_DIR to a value this guard cannot read, so it cannot tell which repo's alias runs$ALIAS_REMEDY"
-      return 1
+    # Past a SCAN BOUND (3) under any command word: base read those values and looked each up.
+    if [[ $CMD_SETS_GIT_DIR -eq 1 ]]; then
+      local esr=0
+      _env_sets || esr=$?
+      if [[ $esr -eq 3 ]]; then
+        BLOCK_REASON="'$subcommand' is not a git builtin, and this command sets GIT_DIR / GIT_COMMON_DIR in more text than this guard reads (a command over 64 KiB, more than 32 occurrences, a value over 1,024 characters, 4,096 characters of values or 32 sets), so it cannot tell which repo's alias runs$ALIAS_REMEDY"
+        return 1
+      elif [[ $esr -ne 0 && "$HEAD_KIND" != "unknown" ]]; then
+        BLOCK_REASON="'$subcommand' is not a git builtin, and this command sets GIT_DIR / GIT_COMMON_DIR to a value this guard cannot read, so it cannot tell which repo's alias runs$ALIAS_REMEDY"
+        return 1
+      fi
     fi
     local -a env_sets=("" "${ENV_SETS[@]}")
     local es rc
@@ -3876,8 +4125,8 @@ if [[ $EXTRACTED -eq 1 ]]; then
     rest="$SCOPE_OUT"
     while [[ -n "$rest" ]]; do cwds+=("${rest%%"$RS"*}"); [[ "$rest" == *"$RS"* ]] && rest="${rest#*"$RS"}" || rest=""; done
     # DIRECTORY READS: counted before any directory is judged; past the cap the JOIN_OVER refusal below applies.
-    # DR_W is 8 when CMD_ENV_HOOKSPATH is 1 (a raw-text test near the top: the text holds a
-    # `GIT_CONFIG_(PARAMETERS|COUNT|KEY_n|VALUE_n)=` substring and "core.hookspath", any case) or this record's
+    # DR_W is 8 when CMD_ENV_HOOKSPATH is 1 (tests near the top: the text, or every extracted word joined
+    # (EXPANDED WORDS), holds a `GIT_CONFIG_(PARAMETERS|COUNT|KEY_n|VALUE_n)=` substring (`+=` too, in the extracted words) and "core.hookspath", any case) or this record's
     # words contain "hookspath" (any case); else 1. An override runs the MISSING DIRECTORY lookups per directory,
     # about 4 ms against 0.3–0.6 for another record; neither test tells an override from a mention
     # (`--grep=hooksPath`).

@@ -4141,6 +4141,370 @@ _mr37="$(for k in $(seq 1 70); do printf 'if a; then '; done)cd /tmp$(for k in $
 _run_in "$_D/norepo" "$_mr37"
 _assert_block "MR37: STATED a new refusal: stretches nested past 64 stop the extraction (the step budget's refusal; none in the 60-day corpus)"
 
+# ── PREFILTER: BRACE AND PRODUCER SPELLINGS; EXPANDED WORDS (2026-11-12) ──
+# decisions.md 2026-11-12 "The git guard extracts a call whose git a brace group or a printf / echo producer
+# forms, and reads its GIT_CONFIG_* tests over the extracted words too". PB: with no `git` text the prefilter
+# also admits a `{` or a printf / echo word beside a push / reset / clean / checkout / switch / add word, the word
+# found beside an escape or printf conversion too (`\x20reset`, `%creset`). The extractor already listed each FIX
+# shape's git command; the prefilter exited first. GE: the GIT_CONFIG_* environment tests (alias, core.fsmonitor,
+# gc expiry, core.hooksPath) run over the extracted words too, so a brace-, value- or printf-built name counts and
+# `+=` counts as `=`. STATED cells hold the prices (GE16: a brace-built mention counts as the spelled one does).
+# The 29ee6304 guard fails every FIX and STATED cell and passes every PIN cell (the negative control in the
+# decisions row).
+_run_in "$_D/shared" "{g..g}it reset --hard"
+_assert_block "PB1: FIX a one-letter brace sequence forms git (bash runs git reset --hard)"
+_run "$CWD" "g{i..i}t push o +main"
+_assert_block "PB2: FIX a sequence inside the name, push to a + refspec"
+_run_in "$_D/shared" "gi{t..t} reset --hard"
+_assert_block "PB3: FIX a sequence at the end of the name"
+_run_in "$_D/shared" "{g..g}it clean -fd"
+_assert_block "PB4: FIX clean -fd in a shared primary"
+_run_in "$_D/shared" "printf '%c%c%c reset --hard\\n' g i t | bash"
+_assert_block "PB5: FIX printf builds git from %c arguments, piped into bash"
+_run_in "$_D/shared" "printf '\\x67it reset --hard' | bash"
+_assert_block "PB6: FIX printf's \\x67 escape spells git"
+_run_in "$_D/shared" "printf '\\147it reset --%s' hard | bash"
+_assert_block "PB7: FIX printf's \\147 octal escape spells git"
+_run_in "$_D/shared" "echo -e '\\x67it reset --hard' | bash"
+_assert_block "PB8: FIX echo -e spells git"
+_run "$CWD" "printf '\\x67it push o +main' | sh"
+_assert_block "PB9: FIX a producer piped into sh"
+_run_in "$_D/shared" "bash <(printf '\\x67it reset --hard')"
+_assert_block "PB10: FIX a producer read as a script file through <( )"
+# PB11 reads the deadline's trace (DHX_GUARD_TRACE): a record is written only for a run past the prefilter, so an
+# allow from the prefilter's exit fails it.
+_pb11_tr=$(mktemp "${TMPDIR:-/tmp}/probe-pb11.XXXXXX") || exit 1
+OUT=$( cd "$_D/shared" && jq -cn --arg c "$_D/shared" '{cwd:$c,tool_input:{command:"{g..g}it log --grep=reset"}}' \
+  | DHX_GUARD_TRACE="$_pb11_tr" bash "$HOOK" 2>&1 ); RC=$?
+if [[ "$RC" == 0 && -z "$OUT" ]] && jq -se 'length == 1 and .[0].outcome == "done" and .[0].status == 0' "$_pb11_tr" >/dev/null 2>&1; then
+  echo "OK   PB11: FIX a brace-formed git running a read beside a gated word (--grep=reset) is analysed past the prefilter (a trace record) and allowed"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL PB11: FIX a brace-formed git running a read beside a gated word (--grep=reset) is analysed past the prefilter and allowed — rc=$RC, trace: $(head -c 300 "$_pb11_tr")"
+  echo "     output: $OUT"; FAILED=$((FAILED + 1))
+fi
+rm -f "$_pb11_tr"
+_run_in "$_D/shared" "echo {a..c}; echo add"
+_assert_allow "PB12: PIN a brace group and a gated word with no git command"
+_run_in "$_D/shared" "printf 'reset done\\n'"
+_assert_allow "PB13: PIN printf beside a gated word, no shell reads it"
+_run_in "$_D/shared" "printf 'echo reset --hard' | bash"
+_assert_allow "PB14: PIN a producer whose script runs no git"
+_run_in "$_D/solo" "env printf : | bash; echo reset"
+_assert_block "PB15: STATED a call the widened prefilter admits meets the analysis's own refusals, as one holding git does (env's printf output is unknown: too many readings; none in the 60-day corpus)"
+_run_in "$_D/shared" "printf '\\x67it\\x20reset --hard' | bash"
+_assert_block "PB16: FIX an escaped space before a literal subcommand word (dropping the backslash glued x20 to reset)"
+_run_in "$_D/shared" "echo -e '\\x67it\\x20reset --hard' | bash"
+_assert_block "PB17: FIX the same through echo -e"
+_run_in "$_D/shared" "printf '\\147it\\040reset --hard' | bash"
+_assert_block "PB18: FIX an octal-escaped space"
+_run_in "$_D/shared" "printf '\\x67it%creset --hard' ' ' | bash"
+_assert_block "PB19: FIX a printf conversion right before the subcommand word"
+_run_in "$_D/shared" "printf '\\x67it reset\\x20--hard' | bash"
+_assert_block "PB20: FIX an escape right after the subcommand word"
+_run_in "$_D/shared" "eval \$'\\x67it\\x20reset --hard'"
+_assert_block "PB21: FIX an ANSI-C quoted string bash decodes, then eval runs"
+_run_in "$_D/shared" "set +B; {g..g}it reset --hard"
+_assert_block "PB22: STATED brace expansion turned off with set +B is not modelled: the brace-formed git is still judged (bash runs a command named {g..g}it; none in the 60-day corpus)"
+_run_in "$_D/shared" "printf '%c%c%c%''creset --hard\\n' g i t ' ' | bash"
+_assert_block "PB23: FIX quotes inside the printf conversion before the subcommand word (bash's quote removal joins %''c)"
+_run_in "$_D/shared" "printf '\\x67it\\x2''0reset --hard' | bash"
+_assert_block "PB24: FIX quotes inside the escape before the subcommand word"
+_run_in "$_D/shared" "printf \"\\x67it%*s'reset' --hard\\n\" 1 '' | bash"
+_assert_block "PB25: FIX a printf conversion with a run-time width before a quoted subcommand word (bash joins %*s'reset' into %*sreset)"
+_run_in "$_D/shared" "printf '\\x67it%lsreset --hard\\n' ' ' | bash"
+_assert_block "PB26: FIX a conversion with a length modifier before the subcommand word"
+_run_in "$_D/shared" "printf '%s' \$'\\x67it\\cIreset --hard' | bash"
+_assert_block "PB31: FIX a \\cI control escape (a tab) before the subcommand word"
+_run_in "$_D/shared" "printf '\\x67it%(%t)Treset --hard' -1 | bash"
+_assert_block "PB32: FIX a %(…)T time conversion before the subcommand word"
+_run_in "$_D/shared" "echo -e '\\x67it\\0040reset --hard' | bash"
+_assert_block "PB33: FIX echo -e's \\0nnn octal escape (\\0040, a space) before the subcommand word"
+_run_in "$_D/shared" "printf '%b' '\\x67it\\0040reset --hard' | bash"
+_assert_block "PB34: FIX the same through printf %b"
+_run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,VALUE_0=/dev/null}; git commit -m x"
+_rh_block "GE1: FIX export of brace-built GIT_CONFIG_COUNT / KEY_0=core.hooksPath / VALUE_0 (bash exports all three)" "$_ENR"
+_run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=core.fsmonitor,VALUE_0=/tmp/x}; git status"
+_rn_block "GE2: FIX the same brace form for core.fsmonitor" "$_BYP"
+_run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=gc.reflogExpire,VALUE_0=now}; git gc"
+_rn_block "GE3: FIX the same brace form for gc.reflogExpire on gc" "$_DEL"
+_run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=gc.pruneExpire,VALUE_0=now}; git gc"
+_rn_block "GE4: FIX the same brace form for gc.pruneExpire on gc" "$_DEL"
+_run_al "$_D/norepo" "export GIT_CONFIG_{COUNT=1,KEY_0=alias.x,VALUE_0=reset\\ --hard}; git x"
+_assert_block "GE5: FIX the same brace form passing an alias before a non-builtin"
+_run_in "$_D/enr" "declare -x GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,VALUE_0=/dev/null}; git commit -m x"
+_rh_block "GE6: FIX declare -x of the brace form" "$_ENR"
+_run_in "$_D/enr" "export GI{T_CONFIG_COUNT=1,T_CONFIG_KEY_0=core.hooksPath,T_CONFIG_VALUE_0=/dev/null}; git commit -m x"
+_rh_block "GE7: FIX a brace group splitting GIT_CONFIG_ itself" "$_ENR"
+_run_in "$_D/enr" "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hoo{k..k}sPath GIT_CONFIG_VALUE_0=/dev/null; git commit -m x"
+_rh_block "GE8: FIX a brace-built key" "$_ENR"
+_run_in "$_D/enr" "X=GIT_CONFIG_; export \${X}COUNT=1 \${X}KEY_0=core.hooksPath \${X}VALUE_0=/dev/null; git commit -m x"
+_rh_block "GE9: FIX names built from a same-string value" "$_ENR"
+_run_in "$_D/enr" "printf 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooks\\x50ath GIT_CONFIG_VALUE_0=/dev/null\\ngit commit -m x\\n' | bash"
+_rh_block "GE10: FIX a producer's script exporting an escape-built key" "$_ENR"
+_run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=user.name,VALUE_0=x}; git commit -m x"
+_assert_allow "GE11: PIN the brace form naming another key"
+_run_in "$_D/solo" "export GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,VALUE_0=/dev/null}; git commit -m x"
+_assert_allow "GE12: PIN the brace form for core.hooksPath in a repo that is not enrolled"
+_run_in "$_D/enr" "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; git commit -m x"
+_rh_block "GE13: PIN the spelled-out export" "$_ENR"
+_run_in "$_D/enr" "echo GIT_CONFIG_{A,B} core.fsmonitor; git status"
+_assert_allow "GE14: PIN a brace word that forms no GIT_CONFIG_ assignment name"
+_run "$CWD" "echo GIT_CONFIG_{COUNT=1,KEY_0=core.fsmonitor}; git status"
+_rn_block "GE16: STATED an unquoted brace word that only forms GIT_CONFIG_* text (echoed, not exported) is refused, as its spelled-out twin already was (a mention counts; none in the 60-day corpus)" "$_BYP"
+_run_in "$_D/enr" "export GIT_CONFIG_{COUNT+=1,KEY_0+=core.hooksPath,VALUE_0+=/dev/null}; git commit -m x"
+_rh_block "GE17: FIX the brace form with += (bash appends to the unset variables: the same override)" "$_ENR"
+_run_in "$_D/enr" "export GIT_CONFIG_COUNT+=1 GIT_CONFIG_KEY_0+=core.hooksPath GIT_CONFIG_VALUE_0+=/dev/null; git commit -m x"
+_rh_block "GE18: FIX the spelled-out export with +=" "$_ENR"
+_run_in "$_D/solo" "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'gc.%.0s' $(seq 1 100)); git status"
+_assert_allow "GE21: PIN 200 brace words of 100 gc. each after a GIT_CONFIG_* export (about 61 KiB, under the size gate), no expire: judged and allowed"
+_ge21_cpu() {  # cmd — CPU seconds (user+sys) of one hook run in the solo fixture
+  local input t
+  input=$(jq -cn --arg c "$_D/solo" --arg x "$1" '{cwd:$c,tool_input:{command:$x}}')
+  t=$( { TIMEFORMAT='%U %S'; time ( cd "$_D/solo" && echo "$input" | bash "$HOOK" >/dev/null 2>&1 ); } 2>&1 )
+  awk '{printf "%.3f", $1 + $2}' <<<"$t"
+}
+_ge21_g=$(_ge21_cpu "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'gc.%.0s' $(seq 1 100)); git status")  # mkdir-gate: returns CPU seconds, not a path
+_ge21_x=$(_ge21_cpu "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}$(printf 'xc.%.0s' $(seq 1 100)); git status")  # mkdir-gate: returns CPU seconds, not a path
+if awk -v g="$_ge21_g" -v x="$_ge21_x" 'BEGIN{exit !(g <= 1.5 * x + 0.2)}'; then
+  echo "OK   GE21b: PIN the gc expiry test over the joined words is linear: 20,000 gc. cost ${_ge21_g} s of CPU against ${_ge21_x} s for 20,000 xc. (<= 1.5x + 0.2)"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL GE21b: PIN the gc expiry test over the joined words re-scans from every gc.: 20,000 gc. cost ${_ge21_g} s of CPU against ${_ge21_x} s for 20,000 xc. (> 1.5x + 0.2)"; FAILED=$((FAILED + 1))
+fi
+# GE22 / GE23 (2026-11-12, the third last pass's F3): a `hookspath` only brace expansion forms turned on the link table
+# for every later `ln`, so beside busy processes the extra lookups were cut as a host stall and allowed where the
+# pre-change guard refused. GE22 compares CPU with and without the brace-built mention (a ratio, so host load cancels).
+_ge22_links=$(for k in $(seq 0 7999); do printf 'ln -s a b%d; ' "$k"; done)
+_ge22_cpu() {  # cmd — CPU seconds (user+sys) of one hook run in the shared fixture
+  local input t
+  input=$(jq -cn --arg c "$_D/shared" --arg x "$1" '{cwd:$c,tool_input:{command:$x}}')
+  t=$( { TIMEFORMAT='%U %S'; time ( cd "$_D/shared" && echo "$input" | bash "$HOOK" >/dev/null 2>&1 ); } 2>&1 )
+  awk '{printf "%.3f", $1 + $2}' <<<"$t"
+}
+_ge22_b=$(_ge22_cpu "echo hoo{k..k}sPath; ${_ge22_links}git reset --hard")  # mkdir-gate: returns CPU seconds, not a path
+_ge22_c=$(_ge22_cpu "echo x; ${_ge22_links}git reset --hard")  # mkdir-gate: returns CPU seconds, not a path
+if awk -v b="$_ge22_b" -v c="$_ge22_c" 'BEGIN{exit !(b <= 1.5 * c + 0.2)}'; then
+  echo "OK   GE22: PIN a brace-built hookspath mention does not turn on the link table: 8,000 ln after it cost ${_ge22_b} s of CPU against ${_ge22_c} s without it (<= 1.5x + 0.2)"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL GE22: PIN a brace-built hookspath mention turned on the link table: 8,000 ln after it cost ${_ge22_b} s of CPU against ${_ge22_c} s without it (> 1.5x + 0.2)"; FAILED=$((FAILED + 1))
+fi
+_run_in "$_D/shared" "echo x; ${_ge22_links}git reset --hard"
+_assert_block "GE23: PIN the no-mention control: 8,000 ln then git reset --hard in a shared primary is refused"
+# GE24-GE27 (2026-11-12, the size gate, operator ruling option B): the parsed-word pass runs only on a stream of at
+# most 2,048 fields joining to at most 64 KiB. GE24 compares CPU of a padded string with and without a brace-built
+# GIT_CONFIG_* mention (a ratio of medians, so host load cancels): over the gate neither runs the pass.
+_ge24_v=$(head -c 16384 /dev/zero | tr '\0' x)
+_ge24_pad=$(for k in $(seq 1 256); do printf ' $V'; done)
+_ge24_med() {  # cmd — median of three CPU seconds (user+sys) of one hook run in the shared fixture
+  local input t a=()
+  input=$(jq -cn --arg c "$_D/shared" --arg x "$1" '{cwd:$c,tool_input:{command:$x}}')
+  for k in 1 2 3; do
+    t=$( { TIMEFORMAT='%U %S'; time ( cd "$_D/shared" && echo "$input" | bash "$HOOK" >/dev/null 2>&1 ); } 2>&1 )
+    a+=("$(awk '{printf "%.3f", $1 + $2}' <<<"$t")")
+  done
+  printf '%s\n' "${a[@]}" | sort -n | sed -n 2p
+}
+_ge24_m=$(_ge24_med "V=${_ge24_v}; echo GIT_CONFIG_{COUNT=1,X}${_ge24_pad}; git reset --hard")  # mkdir-gate: returns CPU seconds, not a path
+_ge24_p=$(_ge24_med "V=${_ge24_v}; echo GIT_CONFIG_X${_ge24_pad}; git reset --hard")  # mkdir-gate: returns CPU seconds, not a path
+if awk -v m="$_ge24_m" -v p="$_ge24_p" 'BEGIN{exit !(m <= 1.12 * p + 0.05)}'; then
+  echo "OK   GE24: PIN a 4 MiB parsed stream is past the size gate: with a brace-built GIT_CONFIG_* mention it cost ${_ge24_m} s of CPU against ${_ge24_p} s without (<= 1.12x + 0.05)"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL GE24: PIN a 4 MiB parsed stream ran the parsed-word pass: with a brace-built GIT_CONFIG_* mention it cost ${_ge24_m} s of CPU against ${_ge24_p} s without (> 1.12x + 0.05)"; FAILED=$((FAILED + 1))
+fi
+_run_in "$_D/shared" "V=${_ge24_v}; echo GIT_CONFIG_{COUNT=1,X}${_ge24_pad}; git reset --hard"
+_assert_block "GE25: PIN the padded string past the gate is refused (git reset --hard in a shared primary), as on the pre-change guard"
+_run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,VALUE_0=/dev/null}; V=${_ge24_v}; echo \$V \$V; git commit -m x"
+_rh_block "GE26: FIX a brace-built core.hooksPath override in a 32 KiB parsed stream (under the gate) is still read" "$_ENR"
+_run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,VALUE_0=/dev/null}; V=${_ge24_v}; echo \$V \$V \$V \$V \$V; git commit -m x"
+_assert_allow "GE27: PIN the gate's price: the same override in an 80 KiB parsed stream (past the gate) is not read, as on the pre-change guard"
+
+# ── LOOKUP BOUNDS AND THE OVERRIDE CUT MARK (2026-11-12) ──
+# decisions.md § "A deadline cut after the git guard meets a core.hooksPath override is refused (2026-11-12)".
+# The LAYER-1 override's judgement is bounded before it runs (SCAN BOUNDS: the GIT_DIR / GIT_COMMON_DIR scan;
+# LOOKUP BUDGET: 64 processes per hook run; facts memoised, a call's answer only at one state of the link
+# table), and a deadline cut after the guard has met an override is refused whatever the host-stall reading
+# says (OVERRIDE CUT MARK, lib/guard_deadline.py's mark pipe). GE28-GE29: the memo never reuses an answer
+# across an `ln` (a memo of the whole call keyed on its arguments alone allowed GE28's shape). GE30-GE36: each
+# zero-lookup amplifier of the scan is refused at once by the arm ("cannot be told"), not by the deadline:
+# before, the scan's own CPU met the deadline, and beside busy processes the cut read as a host stall and
+# allowed what base refused. GE37: 650 git commands under one override cost one lookup. GE38-GE50: STATED
+# prices, each bound at its limit (judged) and one past it (refused). GE51-GE53: a cut forced by a FIFO HEAD
+# (git blocks opening it, so the run sleeps to the cut: a host stall by the rule) after an override is refused
+# with the mark's text; without an override the same cut keeps the stall reading (allowed).
+# 120 KB: past the 64 KiB bound, under the 128 KiB a single argv string may hold (jq --arg).
+_gx_pad=$(head -c 120000 /dev/zero | tr '\0' a)
+_gx_k() {  # n prefix — n words "prefix<i>"
+  local i; for ((i = 0; i < $1; i++)); do printf ' %s%d' "$2" "$i"; done
+}
+_gx_rep() {  # n word — the word n times, space-separated
+  local i; for ((i = 0; i < $1; i++)); do printf ' %s' "$2"; done
+}
+_GXB='export GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,VALUE_0=/x};'
+_GXS='export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x;'
+mkdir -p "$_D/gxl"
+_run_in "$_D/solo" "git -C $_D/gxl/L -c core.hooksPath=/dev/null status; ln -s $_D/enr $_D/gxl/L; git -C $_D/gxl/L -c core.hooksPath=/dev/null commit -m x"
+_rh_block "GE28: PIN judge a missing L, ln an enrolled repo there, judge L again: refused (the answer is reused only at the same state of the link table)" "$_ENR"
+_run_in "$_D/solo" "$_GXB git -C $_D/gxl/M status; ln -s $_D/enr $_D/gxl/M; git -C $_D/gxl/M commit -m x"
+_rh_block "GE29: FIX the brace-built export form of GE28" "$_ENR"
+_run_in "$_D/solo" "$_GXB git status # $_gx_pad GIT_DIR=/nx/d"
+_rh_block "GE30: FIX one GIT_DIR= after 120 KB (the strip was quadratic in its offset): refused at once, cannot be told" "$_UNK"
+_run_in "$_D/solo" "$_GXB git status # GIT_DIR='$(head -c 100000 /dev/zero | tr '\0' a)'"
+_rh_block "GE31: FIX one 100 KB GIT_DIR value (_shell_word was quadratic in its length)" "$_UNK"
+_run_in "$_D/solo" "$_GXB git status #$(_gx_rep 8000 GIT_DIR=/nx/d)"
+_rh_block "GE32: FIX 8,000 GIT_DIR= of one value" "$_UNK"
+_run_in "$_D/solo" "$_GXB git status #$(_gx_k 1200 GIT_DIR=/nx/d)$(_gx_k 1200 GIT_COMMON_DIR=/nx/c)"
+_rh_block "GE33: FIX 1,200 GIT_DIR= and 1,200 GIT_COMMON_DIR= (the D·C product)" "$_UNK"
+_run_in "$_D/solo" "$_GXB $(_gx_rep 650 'git;') git status #$(_gx_k 5 GIT_DIR=/nx/d)$(_gx_k 5 GIT_COMMON_DIR=/nx/c)"
+_rh_block "GE34: FIX 650 git commands under 5 GIT_DIR= and 5 GIT_COMMON_DIR= (35 sets)" "$_UNK"
+_run_in "$_D/solo" "$_GXB git status #$(_gx_rep 32 "GIT_DIR=/$(head -c 999 /dev/zero | tr '\0' a)")"
+_rh_block "GE35: FIX 32 GIT_DIR= of a 1,000-character value" "$_UNK"
+_run_in "$_D/solo" "$_GXS git status # $_gx_pad GIT_DIR=/nx/d"
+_rh_block "GE36: FIX GE30's spelled-out twin (the pre-change guard met the deadline on it too, and allowed it beside busy processes)" "$_UNK"
+_run_in "$_D/solo" "$_GXB $(_gx_rep 650 'git;') git status"
+_assert_allow "GE37: PIN 650 git commands under one brace-built override cost one lookup: judged and allowed (the change before this one met the deadline)"
+_run_in "$_D/solo" "$_GXB git status #$(_gx_k 50 GIT_DIR=/nx/d)$(_gx_k 50 GIT_COMMON_DIR=/nx/c)"
+_rh_block "GE38: STATED 50 GIT_DIR= and 50 GIT_COMMON_DIR= past the set bound before git status: refused (cannot be told; the pre-change guard allowed it, reading no brace-built name; none in the 60-day corpus)" "$_UNK"
+# Each bound at its limit (judged: the values name no repo, so the solo repo decides, not enrolled) and one past it.
+_gx_c65=$(printf '%s git status # GIT_DIR=/nx/d #' "$_GXB")
+_gx_fill=$(head -c $((65536 - ${#_gx_c65})) /dev/zero | tr '\0' a)
+_run_in "$_D/solo" "$_gx_c65$_gx_fill"
+_assert_allow "GE39: PIN a 65,536-byte command holding GIT_DIR= (at the bound) is judged and allowed"
+_run_in "$_D/solo" "$_gx_c65${_gx_fill}a"
+_rh_block "GE40: STATED a 65,537-byte command holding GIT_DIR= is refused (cannot be told; none in the 60-day corpus holding either name is over 27,384 bytes)" "$_UNK"
+_run_in "$_D/solo" "$_GXB git status #$(_gx_rep 32 GIT_DIR=/nx/d)"
+_assert_allow "GE41: PIN 32 occurrences of GIT_DIR= (at the bound) are judged and allowed"
+_run_in "$_D/solo" "$_GXB git status #$(_gx_rep 33 GIT_DIR=/nx/d)"
+_rh_block "GE42: STATED 33 occurrences are refused (none in the 60-day corpus over 20)" "$_UNK"
+_gx_v1023=$(head -c 1023 /dev/zero | tr '\0' a)
+_run_in "$_D/solo" "$_GXB git status # GIT_DIR=/$_gx_v1023"
+_assert_allow "GE43: PIN a 1,024-character value (at the bound) is judged and allowed"
+_run_in "$_D/solo" "$_GXB git status # GIT_DIR=/${_gx_v1023}a"
+_rh_block "GE44: STATED a 1,025-character value is refused (none in the 60-day corpus over 460)" "$_UNK"
+_run_in "$_D/solo" "$_GXB git status # GIT_DIR=/1${_gx_v1023:1} GIT_DIR=/2${_gx_v1023:1} GIT_DIR=/3${_gx_v1023:1} GIT_DIR=/4${_gx_v1023:1}"
+_assert_allow "GE45: PIN 4,096 characters of values (at the bound) are judged and allowed"
+_run_in "$_D/solo" "$_GXB git status # GIT_DIR=/1${_gx_v1023:1} GIT_DIR=/2${_gx_v1023:1} GIT_DIR=/3${_gx_v1023:1} GIT_DIR=/4${_gx_v1023:1} GIT_DIR=/5"
+_rh_block "GE46: STATED 4,098 characters of values are refused" "$_UNK"
+_run_in "$_D/solo" "$_GXB git status #$(_gx_k 2 GIT_DIR=/nx/d)$(_gx_k 10 GIT_COMMON_DIR=/nx/c)"
+_assert_allow "GE47: PIN 2 GIT_DIR= and 10 GIT_COMMON_DIR= values make 32 sets (at the bound): judged and allowed"
+_run_in "$_D/solo" "$_GXB git status #$(_gx_k 2 GIT_DIR=/nx/d)$(_gx_k 11 GIT_COMMON_DIR=/nx/c)"
+_rh_block "GE48: STATED 2 and 11 make 35 sets: refused (none in the 60-day corpus over 3)" "$_UNK"
+# The LOOKUP BUDGET: a first missing -C target costs 5 processes (its lookup, the missing-directory step's
+# two, the nearest existing parent's lookup and config read), every later one 3, so 20 fit in 64 and 21 do not.
+_gx_t() {  # n — n git commands, each in its own missing directory under the fixture
+  local i; for ((i = 0; i < $1; i++)); do printf ' git -C %s/gxm/t%d status;' "$_D" "$i"; done
+}
+_run_in "$_D/solo" "$_GXB$(_gx_t 20)"
+_assert_allow "GE49: PIN 20 missing -C targets under one override fit the lookup budget: judged and allowed"
+_run_in "$_D/solo" "$_GXB$(_gx_t 21)"
+_rh_block "GE50: STATED 21 missing -C targets pass the 64-process lookup budget: refused (cannot be told; no call in the 60-day corpus needs more than 10)" "$_UNK"
+# The memo's keys are length-prefixed (the fifth last pass's F1): a word holding the separator byte 0x1e made
+# `-C $'A\x1e-C\x1eB'` and `-C A -C B` one key, so the second git command reused the first's "not enrolled".
+_run_in "$_D/solo" "git -C \$'$_D\\x1e-C\\x1eenr' -c core.hooksPath=/dev/null status; git -C $_D -C enr -c core.hooksPath=/dev/null commit -m x"
+_rh_block "GE57: PIN a -C word holding 0x1e does not share a memo key with the two -C words it spells out: the second git, in an enrolled repo, is refused" "$_ENR"
+_run_in "$_D/solo" "git -C \$'$_D\\x1e-C\\x1eenr' -c core.hooksPath=/dev/null status; ln -s a $_D/gxl/zz; git -C $_D -C enr -c core.hooksPath=/dev/null commit -m x"
+_rh_block "GE58: PIN the same with an ln between (the per-fact memo, not only the per-call one)" "$_ENR"
+# A value bound counts the word as written: a `~/`, `$HOME/` or `${HOME}/` prefix shortened the text _shell_word
+# measured, so a word past the bound was read cut short, named no repo, and the lookup that finds the real one never
+# ran (the sixth last pass's F1). HOME is the fixture dir for these runs; `./` x 520 pads the path past 1,024.
+_gx_p=$(for ((i = 0; i < 520; i++)); do printf './'; done)
+git init -q "$_D/gxa" && git -C "$_D/gxa" config alias.myalias 'reset --hard'
+_run_home() {  # cwd cmd — _run_in with HOME=$_D
+  local input
+  LAST_CMD="$2"
+  input=$(jq -cn --arg c "$1" --arg x "$2" '{cwd:$c,tool_input:{command:$x}}')
+  OUT=$( cd "$1" && echo "$input" | HOME="$_D" bash "$HOOK" 2>&1 )
+  RC=$?
+}
+_run_home "$_D/solo" "GIT_DIR=~/${_gx_p}enr/.git git -c core.hooksPath=/dev/null commit -m x"
+_rh_block "GE59: PIN a ~/ GIT_DIR value past the bound before a core.hooksPath override (bash passes the whole path: the enrolled repo) is refused" ""
+_run_home "$_D/solo" "GIT_DIR=\$HOME/${_gx_p}enr/.git git -c core.hooksPath=/dev/null commit -m x"
+_rh_block "GE60: PIN the \$HOME/ form" ""
+_run_home "$_D/solo" "export GIT_DIR=\${HOME}/${_gx_p}enr/.git; git -c core.hooksPath=/dev/null commit -m x"
+_rh_block "GE61: PIN the \${HOME}/ form, exported" ""
+_run_home "$_D/solo" "GIT_DIR=~/${_gx_p}gxa/.git git myalias"
+_assert_block "GE62: PIN a ~/ GIT_DIR value past the bound before an alias whose body is reset --hard in that repo is refused"
+_run_home "$_D/solo" "GIT_DIR=\$HOME/${_gx_p}gxa/.git git myalias"
+_assert_block "GE63: PIN the \$HOME/ alias form"
+_run_home "$_D/solo" "export GIT_DIR=\${HOME}/${_gx_p}gxa/.git; git myalias"
+_assert_block "GE64: PIN the \${HOME}/ alias form, exported"
+_gx_w=$(head -c 1022 /dev/zero | tr '\0' a)
+_run_home "$_D/solo" "$_GXB git status # GIT_DIR=~/$_gx_w"
+_assert_allow "GE65: PIN a ~/ word of 1,024 characters of text (at the bound) is judged and allowed"
+_run_home "$_D/solo" "$_GXB git status # GIT_DIR=~/${_gx_w}a"
+_rh_block "GE66: STATED a ~/ word of 1,025 characters is refused (cannot be told), as a plain one is" "$_UNK"
+# A bound breach is not an unreadable value: GIT ALIASES lets an unreadable GIT_DIR pass under a command word completed
+# at run time (as before), and the bounds used the same code, so past one a value base read and looked up was dropped
+# and the alias went unjudged (the seventh last pass's F1). The cwd is outside every repo; the alias lives in gxa.
+mkdir -p "$_D/gxw"
+_run_in "$_D/gxw" "read -r G <<<git; GIT_DIR=$_D/gxa/.git \$G myalias #$(_gx_rep 33 MY_GIT_DIR=1)"
+_assert_block "GE67: PIN past the occurrence bound, a GIT_DIR alias under a run-time command word (its body reset --hard) is refused"
+_run_in "$_D/gxw" "read -r G <<<git; GIT_DIR=$_D/gxa/.git \$G myalias # $(head -c 65536 /dev/zero | tr '\0' x)"
+_assert_block "GE68: PIN the same past the 64 KiB bound"
+_run_in "$_D/gxw" "read -r G <<<git; GIT_DIR=$_D/gxa/.git \$G myalias; : GIT_DIR=/$(head -c 1100 /dev/zero | tr '\0' y)"
+_assert_block "GE69: PIN the same past the value bound"
+# OVERRIDE CUT MARK. A FIFO in HEAD's place: git blocks opening it (no writer), so a lookup in that repo sleeps until
+# the cut, which the rule reads as a host stall. The cut is shortened to the seam's 2.0 s floor.
+mkdir -p "$_D/gxf"; git init -q "$_D/gxf/r"; rm -f "$_D/gxf/r/.git/HEAD"; mkfifo "$_D/gxf/r/.git/HEAD"
+_run_dl() {  # cwd cmd — _run with the 2.0 s cut
+  local input
+  LAST_CMD="$2"
+  input=$(jq -cn --arg c "$1" --arg x "$2" '{cwd:$c,tool_input:{command:$x}}')
+  OUT=$( cd "$1" && echo "$input" | DHX_GUARD_DEADLINE_S=2.0,2.6 timeout "$_T8" bash "$HOOK" 2>&1 )
+  RC=$?
+}
+_gx_mark() {  # name — refused with the mark's text
+  if [[ "$RC" == 2 && "$OUT" == *BLOCKED* && "$OUT" == *"after it met a per-command core.hooksPath override"* ]]; then
+    echo "OK   $1"; PASSED=$((PASSED + 1))
+  else
+    echo "FAIL $1 — expected exit 2 + the override cut's refusal, got rc=$RC"; _rc124
+    echo "     output: $OUT"; FAILED=$((FAILED + 1))
+  fi
+}
+_run_dl "$_D/solo" "git -C $_D/gxf/r -c core.hooksPath=/dev/null status"
+_gx_mark "GE51: FIX a deadline cut after a -c core.hooksPath override is refused whatever the host-stall reading says (the lookup sleeps on a FIFO HEAD)"
+_run_dl "$_D/solo" "$_GXB git -C $_D/gxf/r status"
+_gx_mark "GE52: FIX the same cut after a brace-built GIT_CONFIG_* override"
+_run_dl "$_D/solo" "git -C $_D/gxf/r clean -fd"
+_assert_allow "GE53: PIN the same cut with no override keeps the rule's host-stall reading: allowed"
+
+# GE72 / GE72b / GE73 (2026-11-13, the twelfth and fourteenth last passes): the prefilter's escape test reads bytes,
+# and everything the prefilter adds reads only a text of at most 65,536 bytes (operator ruling 2026-11-13, "Keep the
+# bound"). In a UTF-8 locale the escape test cost 3.4 s on 512 KB of `%(` and multibyte text, and the widened regexes
+# about 0.8 s per 7 MiB; past 512 KiB that time sat inside the deadline's window. Run under LC_ALL=C.UTF-8, as Claude
+# Code runs hooks.
+_ge72_run() {  # cwd file — the hook on FILE's text, read whole (jq --rawfile: a single argument over 128 KiB does not fit --arg)
+  OUT=$(cd "$1" && jq -cn --arg c "$1" --rawfile x "$2" '{cwd:$c,tool_input:{command:$x}}' | LC_ALL=C.UTF-8 bash "$HOOK" 2>&1); RC=$?
+}
+_ge72_p=$'%(\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9'
+for _i in {1..12}; do _ge72_p+=$_ge72_p; done   # 57,344 bytes
+printf "%s" ": '$_ge72_p'; printf '\\x67it\\x20reset --hard' | bash" > "$_D/ge72.txt"
+_ge72_run "$_D/solo" "$_D/ge72.txt"
+if [[ "$RC" == 2 && "$OUT" == *BLOCKED* && "$OUT" != *"could not finish"* ]]; then
+  echo "OK   GE72: FIX a producer's git reset --hard behind 57 KB of %( and multibyte text (under the bound) is judged and refused"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL GE72: FIX a producer's git reset --hard behind 57 KB of %( and multibyte text (under the bound) is judged and refused — rc=$RC"
+  echo "     output: ${OUT:0:300}"; FAILED=$((FAILED + 1))
+fi
+for _i in {1..3}; do _ge72_p+=$_ge72_p; done   # 458,752 bytes
+printf "%s" ": '$_ge72_p'; printf '\\x67it\\x20reset --hard' | bash" > "$_D/ge72.txt"
+_ge72_run "$_D/solo" "$_D/ge72.txt"
+_assert_allow "GE72b: PIN the same behind 458 KB (over the bound, no literal git) is read as on base: allowed (the ruled price; 0 corpus calls)"
+printf "%s" "cat > /dev/null <<'EOF'"$'\n'"$_ge72_p$_ge72_p"$'\nEOF\necho preset' > "$_D/ge73.txt"
+_ge72_run "$_D/solo" "$_D/ge73.txt"
+_assert_allow "GE73: PIN 917 KB of %( and multibyte text in a heredoc before echo preset (no git command) is allowed, as on base"
+rm -f "$_D/ge72.txt" "$_D/ge73.txt"; unset _ge72_p _i
+# GE76-GE79 (2026-11-13, the fourteenth last pass): a gated word split by a $'' / $"" quote is read as bash runs it,
+# and the widened prefilter's bound sits at 65,536 bytes.
+_run_in "$_D/solo" "{g..g}it re\$''set --hard"
+_assert_block "GE76: FIX a brace-built git whose reset is split by an empty \$'' quote is extracted and refused"
+_run_in "$_D/solo" "g{i..i}t pu\$\"\"sh o +main"
+_assert_block "GE77: FIX the same for push split by an empty \$\"\" quote"
+_ge78_s='{g..g}it reset --hard # '
+_run_in "$_D/solo" "$_ge78_s$(head -c $((65536 - ${#_ge78_s})) /dev/zero | tr '\0' x)"
+_assert_block "GE78: FIX a brace-built git reset --hard padded to 65,536 bytes (the bound) is extracted and refused"
+_run_in "$_D/solo" "$_ge78_s$(head -c $((65537 - ${#_ge78_s})) /dev/zero | tr '\0' x)"
+_assert_allow "GE79: PIN the same padded to 65,537 bytes is read as on base: allowed (the ruled price; 0 corpus calls)"
+unset _ge78_s
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"
