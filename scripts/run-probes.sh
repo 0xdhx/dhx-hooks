@@ -274,9 +274,9 @@ if [ "$CAPPED" -eq 1 ]; then
 fi
 
 # ----- Host-memory kills: name them, never change a verdict (operator ruling 2026-10-31, F4) -----
-# earlyoom ranks the whole host, and SCOPE_WRAP raises every probe's oom_score_adj above its wrapper (500 until 2026-10-31, 100 since), so
-# under host memory pressure probes are earlyoom's first victims and a kill reads as a plain `exited 143`
-# (reports/2026-10-28-tier-mass-sigterm/README.md: 322 SIGTERMs to probe processes in 2.6 min). While a capped
+# earlyoom ranks the whole host by oom_score, so under host memory pressure any probe process can be its victim,
+# and a kill reads as a plain `exited 143` (reports/2026-10-28-tier-mass-sigterm/README.md: 322 SIGTERMs to probe
+# processes in 2.6 min, while the runner still raised every probe's oom_score_adj; see SCOPE_WRAP). While a capped
 # probe runs, hm_sample records its scope's pids every 0.2 s; after the loop, hm_report reads earlyoom's journal
 # ONCE for the run window and prints a [HOST-MEMORY] line per affected probe: a kill is named as the probe's only
 # when the killed pid was recorded in its scope, otherwise it is "overlapped" (a short-lived child can vanish
@@ -730,6 +730,10 @@ nested_scope_check() {
   return 1
 }
 
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-11-13-presteer-run-probes-adj-raise-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
+
 # The in-scope wrapper, a constant run as
 #   bash -c "$SCOPE_WRAP" run-probes-scope <start-marker> <report> <interp> <probe>
 # Positional arguments only, nothing interpolated. It (1) sets a no-op TERM handler, so it
@@ -737,35 +741,40 @@ nested_scope_check() {
 # exec, so the probe keeps the default TERM); (2) points its own stderr at /dev/null, keeping
 # the original on a bash-allocated fd (10 or above, so no fd the probe inherits is touched)
 # for the probe, so bash's Killed/Terminated notices never reach output;
-# (3) writes its cgroup path to the start marker; (4) runs the probe; (5) with bash builtins
+# (3) writes its cgroup path to the start marker; (4) runs the probe, its stderr on that saved
+# fd and the fd itself closed in the probe; (5) with bash builtins
 # ONLY reads memory.events and memory.peak and writes one report line (measured: a fork after
 # an OOM kill got the wrapper itself SIGKILLed); (6) exits with the probe's status.
-# The probe runs with oom_score_adj raised 100 above the wrapper's (capped at 1000; raising is
-# unprivileged), so a SECOND OOM kill in the same scope takes the probe's tree, never the
-# wrapper. Measured 2026-10-22 at load ~20, 64M scope: a multi-threaded node child's OOM kill
-# was followed by a second kill every time (oom_kill=2; node's worker threads allocate on
-# after the victim is reaped). With equal scores that second kill took the wrapper in 5 of 6
-# runs, so no report; with the probe raised 500, 6 of 6 reports were written. A
-# single-threaded allocator (python, `node --single-threaded`) drew one kill, 8 of 8.
-# LOWERED 500 -> 100 (2026-10-31, operator ruling F4, commit-tier step 4). earlyoom ranks the whole
-# host by the same score, and +500 put every probe at the badness cap: on 2026-10-28 it sent 322
-# SIGTERMs to 3 MB probe shells while a 7.7 GiB process ran on (reports/2026-10-28-tier-mass-sigterm/).
-# Inside a memory cgroup the kernel scales the adj by the cgroup's own limit (oom_badness), so +100
-# in the default 4G scope still weighs ~400 MB against a ~3 MB wrapper; on the host it no longer
-# outranks multi-GiB consumers. Rests on that arithmetic: the second-kill pattern above did NOT
-# reproduce on 2026-10-31 (kernel 6.18, raise 0 kept the report 12 of 12 runs), so no measurement
-# separates +100 from +500.
+# The probe inherits the wrapper's oom_score_adj unchanged: the runner adds no bias of its own
+# (operator ruling 2026-11-13, docs/decisions.md). Inherited adjustments, a probe's own setter and
+# earlyoom's --prefer/--avoid still apply; only the runner-added bias is gone. The runner used to
+# raise each probe 500 (2026-10-22), then 100 (2026-10-31) above the wrapper, so that a SECOND OOM
+# kill in the same scope took the probe's tree, never the wrapper. Every probe descendant inherited
+# that raise, and earlyoom and the kernel's global OOM killer rank the whole host by the same score:
+# +100 is 100 per mille of RAM+swap, about 4.7 GiB of RSS-equivalent on this host, so a 3 MiB probe
+# shell outranked every unraised process under that size. Probe trees were the host's first victims
+# at +500 on 2026-10-28 (322 SIGTERMs while a 7.7 GiB process ran on, reports/2026-10-28-tier-mass-sigterm/)
+# and again at +100 on 2026-11-11 (cross-repo docs/research/2026-11-13-oom-score-adj-setter.md).
+# The record behind the raise: measured 2026-10-22 at load ~20, 64M scope, a multi-threaded node
+# child's OOM kill was followed by a second kill every time (oom_kill=2; node's worker threads
+# allocate on after the victim is reaped); with equal scores that second kill took the wrapper in 5
+# of 6 runs, so no report; with the probe raised 500, 6 of 6 reports were written; a single-threaded
+# allocator (python, `node --single-threaded`) drew one kill, 8 of 8. On 2026-10-31 (kernel 6.18) the
+# second-kill pattern did not reproduce: raise 0 kept the report 12 of 12 runs.
+# Accepted cost: if a second in-scope kill does take the wrapper, no report is written, so the probe
+# counts [FAIL] "… its scope wrote no memory report" (the -z "$_rep" verdict arm), never a pass;
+# probe-run-probes-bounds.sh's OOM-text cells can red; and scripts/tier-run.sh classifies it a
+# blocking oom, with no retry. To tell it apart: the kernel's memcg OOM line for that kill names the
+# probe's dhx-cap-probe-<name> scope and task=bash (the wrapper; a .sh probe's own shell is also
+# bash, so pair it with that FAIL line). cross-repo's harvester keeps those lines in
+# ~/.local/state/wsl-stack/oom-kills.log. Probe: probe-run-probes-bounds.sh cell (i).
 SCOPE_WRAP='trap ":" TERM
 exec {efd}>&2 2>/dev/null
 cg=""
 read -r cg < /proc/self/cgroup
 cg=${cg#0::}
 printf "%s\n" "$cg" > "$1"
-adj=0
-read -r adj < /proc/self/oom_score_adj
-adj=$(( adj + 100 ))
-[ "$adj" -gt 1000 ] && adj=1000
-( printf "%s\n" "$adj" 2>/dev/null > /proc/self/oom_score_adj; exec "$3" "$4" ) 2>&"$efd" {efd}>&-
+"$3" "$4" 2>&"$efd" {efd}>&-
 rc=$?
 ok="" og="" pk="" k="" v=""
 if [ -n "$cg" ]; then

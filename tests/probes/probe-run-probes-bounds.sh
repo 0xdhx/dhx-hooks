@@ -5,7 +5,9 @@
 #                      dhx/dhx-cgroup-cap.sh; fixture probes only sleep or allocate up to
 #                      256 MiB; their transient dhx-cap-probe-fixture-* scopes are capped
 #                      (64M for the OOM fixtures), self-collected and land in app.slice
-#                      exactly like the scope the runner gives every probe; never touches
+#                      exactly like the scope the runner gives every probe; cell (i)'s
+#                      launcher subshell raises only its OWN oom_score_adj, to 337, which
+#                      only that case's runner copy and fixture inherit; never touches
 #                      the live repo, ~/.claude, ~/.ccs or ~/.cache)
 # RUNTIME: ~4s idle (seven cases run in parallel; the longest is a 1s budget + 2s grace); ~16s
 #          red against the pre-change runner, whose cells (a) and (e) hang to their 15s bound
@@ -36,13 +38,20 @@
 #       NESTED_SCOPE tag, or with an empty one, is a [FAIL] and never runs; a tagged one runs; a
 #       probe that only NAMES systemd-run (a comment, a quoted string, a PATH-stub function, a
 #       `command -v`) runs. The calls sit in never-taken branches, so no unit ever starts.
+#   (i) probe and descendant (operator ruling 2026-11-13): the runner adds no oom_score_adj of its
+#       own. Launched from a throwaway child that set its OWN adj to a baseline in (0, 900), a capped
+#       probe and a fresh `bash -c` child of it both read exactly that baseline. Below 900 because
+#       at 1000 a +100 raise is capped away and would pass; the child because a raise moved into
+#       descendant launch code leaves the probe itself at the baseline. A host where the baseline
+#       cannot be set reports the cell SKIP (unexercised), never a pass.
 #   Every cell: the runner prints no bash job notice (`line N: PID Killed …`).
 #
 # Backs: docs/decisions.md 2026-10-22 "run-probes.sh bounds every probe: a memory-capped
 #        dhx-cap-probe scope, and a hard kill after its grace"; brief
 #        .planning/backlog/2026-10-21-probe-runner-bounds-no-probe-s-memory-and-its-timeout-cannot-kill.md
 #        AC1 (cells a, e) and AC2 (cells b, f); the nested-unit exception ruled at its close
-#        (cell h).
+#        (cell h); docs/decisions.md 2026-11-13 "run-probes.sh no longer raises each probe's
+#        oom_score_adj" (cell i).
 #
 # Method (black-box, the REAL loop): each case is a mktemp REPO-shaped tree holding a copy
 # of scripts/run-probes.sh, the repo's own dhx/dhx-cgroup-cap.sh (except the no-lib case)
@@ -192,13 +201,19 @@ _RUNNER_DEADLINE=3
 _B_RETURNED=$(( _RUNNER_DEADLINE + $(probe_scaled 9) ))
 _T_OUTER=$(( _RUNNER_DEADLINE + $(probe_scaled 12) ))
 
-# launch CASE — run the copied runner on CASE in the background, bounded by an outer
+# launch CASE [ADJ] — run the copied runner on CASE in the background, bounded by an outer
 # timeout so a RED run against the old runner (whose watchdog cannot kill a TERM-ignoring
-# probe) still ends. Writes out, rc and elapsed into the case dir.
+# probe) still ends. Writes out, rc and elapsed into the case dir. With ADJ, the throwaway
+# subshell that launches the runner first writes ADJ to its OWN /proc/self/oom_score_adj
+# (raising is unprivileged) and records what it reads back in adj.base; nothing else is touched.
 launch() {
-  local t="$ROOT/$1" path="$PATH"
+  local t="$ROOT/$1" adj="${2:-}" path="$PATH"
   [[ "$(cat "$t/mode")" == stub ]] && path="$t/stubbin:$PATH"
   (
+    if [[ -n "$adj" ]]; then
+      { printf '%s\n' "$adj" > /proc/self/oom_score_adj; } 2>/dev/null
+      b=""; read -r b < /proc/self/oom_score_adj; printf '%s\n' "$b" > "$t/adj.base"
+    fi
     s=$(date +%s)
     PATH="$path" RUN_PROBES_LOADAVG_FILE="$t/loadavg" RUN_PROBES_NPROC=4 RUN_PROBES_KILL_GRACE=2 \
       timeout -k 2 "$_T_OUTER" bash "$t/scripts/run-probes.sh" > "$t/out" 2>&1
@@ -240,10 +255,11 @@ for (let i = 0; i < 256; i++) a.push(Buffer.alloc(1 << 20, 1));
 fs.writeFileSync(path.join(d, 'oom-self.survived'), '');
 EOF
   # The allocating child is a single-threaded python on purpose. A node child's worker threads
-  # keep allocating after the victim is reaped and draw a SECOND kill, which takes this probe's
-  # shell and turns the exit-0 shape under test into a 137 (measured 2026-10-22: every run with
-  # plain node, 1 in about 11 with `node --single-threaded`, 0 in 19 with python). The runner
-  # reports either shape as an OOM FAIL; only this cell needs the exit 0.
+  # keep allocating after the victim is reaped and draw a SECOND kill (measured 2026-10-22: every
+  # run with plain node, 1 in about 11 with `node --single-threaded`, 0 in 19 with python). It took
+  # this probe's shell while the runner raised the probe above its wrapper, turning the exit-0 shape
+  # under test into a 137; with no raise (2026-11-13) it can take the wrapper instead, a no-report
+  # FAIL. Either way the exit-0 shape this cell needs is gone.
   fixture b probe-fixture-oom-exit0.sh 'SUITE_MEMORY_MAX: 64M' <<'EOF'
 trap '' TERM
 d="$(cd "$(dirname "$0")/../../mark" && pwd)"
@@ -268,8 +284,23 @@ EOF
   fixture g probe-fixture-one.sh <<<"$MARK_RAN"
   fixture g probe-fixture-two.sh <<<"$MARK_RAN"
   launch g
+
+  # ---- (i) probe and descendant: the runner adds no oom_score_adj ------------------------
+  # 337: inside (0, 900) and unlikely to be any process's inherited value by coincidence.
+  I_ADJ=337
+  mk_tree i capped
+  fixture i probe-fixture-adj.sh <<'EOF'
+d="$(cd "$(dirname "$0")/../../mark" && pwd)"
+read -r c < /proc/self/cgroup
+printf '%s\n' "$c" > "$d/adj.cgroup"
+read -r a < /proc/self/oom_score_adj
+printf '%s\n' "$a" > "$d/adj.probe"
+bash -c 'read -r a < /proc/self/oom_score_adj; printf "%s\n" "$a" > "$1/adj.child"' _ "$d"
+exit 0
+EOF
+  launch i "$I_ADJ"
 else
-  echo "SKIP (a)(b)(f)(g): no systemd --user manager on this host, the capped cells cannot run"
+  echo "SKIP (a)(b)(f)(g)(i): no systemd --user manager on this host, the capped cells cannot run"
 fi
 
 # ---- (c) SUITE_MEMORY_MAX tag validation ------------------------------------------------
@@ -418,6 +449,23 @@ if [[ "$CAPPED_HOST" == true ]]; then
     "$([ "$(has g '^Probes: 2 passed, 0 failed')" = true ] && [ "$(rc g)" = 0 ] && echo true || echo false)"
   assert "(g) no uncapped [WARN] of any kind" "$(hasnt g '^\[WARN\].*uncapped')"
   assert "(g) no bash job notice" "$(hasnt g "$NOTICE")"
+
+  # ---- (i) -------------------------------------------------------------------------------
+  I_BASE=$(cat "$ROOT/i/adj.base" 2>/dev/null)
+  if [[ "$I_BASE" == "$I_ADJ" ]]; then
+    I_P=$(cat "$ROOT/i/mark/adj.probe" 2>/dev/null); I_C=$(cat "$ROOT/i/mark/adj.child" 2>/dev/null)
+    assert "(i) liveness: summary 1 passed, 0 failed, and rc 0" \
+      "$([ "$(has i '^Probes: 1 passed, 0 failed')" = true ] && [ "$(rc i)" = 0 ] && echo true || echo false)"
+    assert "(i) the fixture ran inside its dhx-cap-probe scope (the wrapper's path)" \
+      "$(grep -qE 'dhx-cap-probe-fixture-adj-[0-9]+-[0-9]+\.scope$' "$ROOT/i/mark/adj.cgroup" 2>/dev/null && echo true || echo false)"
+    assert "(i) the probe's oom_score_adj equals the launcher's baseline $I_BASE (read: ${I_P:-none})" \
+      "$([ "$I_P" = "$I_BASE" ] && echo true || echo false)"
+    assert "(i) its bash -c child's oom_score_adj equals the baseline $I_BASE (read: ${I_C:-none})" \
+      "$([ "$I_C" = "$I_BASE" ] && echo true || echo false)"
+    assert "(i) no bash job notice" "$(hasnt i "$NOTICE")"
+  else
+    echo "SKIP (i): the launcher could not set its own oom_score_adj to $I_ADJ (read back: ${I_BASE:-nothing}); the cell is UNEXERCISED, not passed"
+  fi
 fi
 
 # ---- (c) -----------------------------------------------------------------------------------
@@ -494,7 +542,7 @@ assert "(h) summary: 3 passed, 3 failed" "$(has h '^Probes: 3 passed, 3 failed')
 assert "(h) no bash job notice" "$(hasnt h "$NOTICE")"
 
 if [[ "$FAIL" -ne 0 ]]; then
-  for c in a b c d d2 e f-badprefix f-nostart h; do
+  for c in a b c d d2 e f-badprefix f-nostart h i; do
     [[ -d "$ROOT/$c" ]] || continue
     echo "--- case $c (rc=$(rc "$c"), run $(secs "$c")s):"
     grep -vE '^---$' <<<"$(out "$c")" | sed 's/^/     /'
