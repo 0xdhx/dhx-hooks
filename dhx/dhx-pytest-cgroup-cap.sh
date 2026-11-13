@@ -326,6 +326,10 @@ prefix="$prefix Label=$CAP_LABEL; "
 # permissionDecision stays "allow": `updatedInput` without a decision is IGNORED
 # (HP-061). The allow no longer hides anything — CC's rule pass re-runs on the
 # rewritten input, whose segments are the original's plus the helper's.
+# CC 2.1.323 ("a check that errors after a PreToolUse allow is decided as if no
+# hook had answered") keeps the rewrite: the crash makes the rule pass object and
+# CC re-runs its full pipeline on the REWRITTEN input, whose bypass allow returns
+# `updatedInput ?? <that input>` (bundle read 2026-11-13, CC 2.1.323).
 printf '%s' "$input" | jq -c --arg prefix "$prefix" '{
   hookSpecificOutput: {
     hookEventName: "PreToolUse",
