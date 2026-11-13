@@ -33,7 +33,11 @@
 #   unchanged, a full log moves to `.1`, and a log write that hangs delays neither entry point's verdict
 #   (L8: the writer is a child nobody waits for, holding no descriptor of the supervisor's); on the CLI
 #   path the record names the watched command, never the supervisor's own group leader, unless the
-#   leader is the group's last live process, and the verdict is unchanged (L9, L10; R18-R20 pure).
+#   leader is the group's last live process, and the verdict is unchanged (L9, L10; R18-R20 pure);
+#   M — the override cut mark (2026-11-12): a command that wrote the token on DHX_GUARD_MARK_FD before the
+#   cut exits 96 whatever the rule reads (a stall or an input), a finished run keeps its status, other text
+#   is no mark, a nested process's mark counts, an inherited DHX_GUARD_MARK_FD is replaced, and the cut
+#   log keeps the rule's outcome beside "mark".
 #   Every other cell runs with XDG_STATE_HOME outside $HOME, so it never writes the operator's log.
 #
 # Tooth: the pre-ruling candidate (demand = run + run-queue wait over window >= 0.75) reds R5, R6, R8
@@ -684,6 +688,59 @@ read -r k el < "$T/L.L10"; f=$(_lfile "$L/h10")
 [[ $k == 98 ]] && jq -se --arg c "$lead" 'length == 1 and .[0].outcome == "stall" and .[0].x.comm == $c' "$f" >/dev/null 2>&1 \
   && ok "L10 log: a CLI cut whose only live process is the leader still records it ($lead), verdict unchanged (rc 98)" \
   || fail "L10 log: a CLI cut whose only live process is the leader still records it ($lead), verdict unchanged — rc $k, $(_lines "$f") lines: $(head -c 300 "$f" 2>/dev/null)"
+
+# ── M: the override cut mark (2026-11-12) ──────────────────────────────────
+# decisions.md § "A deadline cut after the git guard meets a core.hooksPath override is refused (2026-11-12)". The
+# CLI hands the watched command the write end of a pipe (DHX_GUARD_MARK_FD); a command that wrote MARK_TOKEN there
+# before the cut exits RC_MARK (96) whatever classify reads, and the trace and the cut log keep classify's outcome
+# beside "mark". The lib before this change fails M1, M2, M5, M6 and M7 (no such descriptor: the write fails).
+_cli bash -c 'printf "hookspath\n" >&"$DHX_GUARD_MARK_FD"; exec sleep 30'
+if [[ "$RC" == 96 ]] && jq -e '.outcome == "stall" and .mark == "hookspath"' <<<"$LINE" >/dev/null 2>&1; then
+  ok "M1 mark: a sleeper that marked itself is refused at the cut (rc 96), the trace keeps the stall reading beside the mark"
+else
+  fail "M1 mark: a sleeper that marked itself is refused at the cut (rc 96) — rc $RC, trace $LINE"
+fi
+if ! command -v node >/dev/null 2>&1; then
+  echo "SKIP M2: no node on PATH"
+else
+  _cli bash -c 'printf "hookspath\n" >&"$DHX_GUARD_MARK_FD"; exec node "$0"' "$STUB"
+  if [[ "$RC" == 96 ]] && jq -e '.outcome == "input" and .mark == "hookspath"' <<<"$LINE" >/dev/null 2>&1; then
+    ok "M2 mark: an input-caused cut after the mark exits 96 too (the trace says input)"
+  else
+    fail "M2 mark: an input-caused cut after the mark exits 96 too — rc $RC, trace $LINE"
+  fi
+fi
+_cli bash -c 'printf "hookspath\n" >&"$DHX_GUARD_MARK_FD"; exit 3'
+[[ "$RC" == 3 ]] && ok "M3 mark: a run that finishes keeps its own status (3) after marking" \
+  || fail "M3 mark: a run that finishes keeps its own status (3) after marking — rc $RC, trace $LINE"
+_cli bash -c 'printf "other\n" >&"$DHX_GUARD_MARK_FD"; exec sleep 30'
+if [[ "$RC" == 98 ]] && jq -e 'has("mark") | not' <<<"$LINE" >/dev/null 2>&1; then
+  ok "M4 mark: text other than the token is no mark: the stall allows (rc 98)"
+else
+  fail "M4 mark: text other than the token is no mark: the stall allows (rc 98) — rc $RC, trace $LINE"
+fi
+_cli bash -c 'bash -c "printf \"hookspath\\n\" >&\"\$DHX_GUARD_MARK_FD\""; exec sleep 30'
+[[ "$RC" == 96 ]] && ok "M5 mark: a nested process inherits the descriptor and its mark counts (rc 96)" \
+  || fail "M5 mark: a nested process inherits the descriptor and its mark counts — rc $RC, trace $LINE"
+: > "$TR"
+env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 DHX_GUARD_MARK_FD=1 DHX_GUARD_DEADLINE_S=2.0,2.6 DHX_GUARD_TRACE="$TR" \
+  timeout "$_T8" python3 -B "$LIB" run -- bash -c '[[ "$DHX_GUARD_MARK_FD" != 1 ]] && printf "hookspath\n" >&"$DHX_GUARD_MARK_FD"; exec sleep 30' \
+  </dev/null >/dev/null 2>&1
+RC=$?
+[[ "$RC" == 96 ]] && ok "M6 mark: an inherited DHX_GUARD_MARK_FD is replaced by the CLI's own descriptor (rc 96)" \
+  || fail "M6 mark: an inherited DHX_GUARD_MARK_FD is replaced by the CLI's own descriptor — rc $RC"
+_MH=$T/mh; mkdir -p "$_MH"
+env -u DHX_GUARD_SUPERVISED -u DHX_GUARD_T0 -u DHX_GUARD_TRACE -u XDG_STATE_HOME HOME="$_MH" DHX_GUARD_DEADLINE_S=2.0,2.6 \
+  timeout "$_T8" python3 -B "$LIB" run -- bash -c 'printf "hookspath\n" >&"$DHX_GUARD_MARK_FD"; exec sleep 30' </dev/null >/dev/null 2>&1
+RC=$?
+f="$_MH/.local/state/dhx/$LOGN"
+for ((i = 0; i < _LN60; i++)); do [[ -s $f ]] && break; sleep 0.05; done
+if [[ "$RC" == 96 ]] && jq -se 'length == 1 and .[0].outcome == "stall" and .[0].mark == "hookspath"
+     and (.[0] | keys == ["bytes","cut","group","guard","load1","mark","outcome","ts","wall","x"])' "$f" >/dev/null 2>&1; then
+  ok "M7 log: a marked cut's record carries the mark beside the stall outcome"
+else
+  fail "M7 log: a marked cut's record carries the mark beside the stall outcome — rc $RC: $(head -c 300 "$f" 2>/dev/null)"
+fi
 
 echo
 echo "$PASSED passed, $FAILED failed"

@@ -5,7 +5,8 @@ Patterns: HP-088 (no onFailure: a PreToolUse timeout lets the call run, so a gua
                   PR_SET_CHILD_SUBREAPER keeps orphans in reach)
 
 Ruling: docs/decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2 — a guard fails
-closed on its own deadline, and only when the INPUT made it overrun; a host stall stays fail-open.
+closed on its own deadline, and only when the INPUT made it overrun; a host stall stays fail-open (since
+2026-11-12, not after the guard marked the run: OVERRIDE MARK).
 The classifier is the operator's 2026-10-15 ruling (decisions.md Post-Audit row of that date), with
 the minor-fault term of 2026-10-29 (the row of that date). Its threshold, tests and wording were ruled
 at the steer point this release records:
@@ -28,7 +29,7 @@ each LIVE process of the group (a zombie or a reaped helper does not count) it s
 time of its threads (`/proc/<pid>/task/<tid>/schedstat` field 1). X is the largest such sum, the
 process holding it the culprit. The cut is INPUT-caused when X >= 1.5 s AND the culprit either spent
 >= 80% of its CPU in user mode or took >= 50,000 minor page faults, or when the group's CPU says so
-(GROUP CPU, below). Everything else is a HOST stall: allow. The user-share test keeps memory reclaim on the stall side (reclaim charges the
+(GROUP CPU, below). Everything else is a HOST stall: allow (unless the run marked itself first, OVERRIDE MARK). The user-share test keeps memory reclaim on the stall side (reclaim charges the
 faulting process system time), but an input that makes its process allocate heavily spends its
 CPU in the kernel too, faulting in fresh pages: `git reset --hard HEAD~1; echo 'a'"b"` x36,000 read
 X 1.73-1.98 s at 30% user and was allowed until the fault term (2026-10-29, load ~80). A minor
@@ -56,7 +57,8 @@ host shortened before the supervisor started cannot hold 1.5 s of CPU. A kernel 
 schedstat (CONFIG_SCHED_INFO off) reads X = 0: the per-process rule never fires and only the group
 rule, from tick counts, can read a cut as input-caused; every other cut is a stall — fail-open, the
 side that cannot refuse in error. Accepted residuals: a pathological input whose group gets under ~45% of a
-CPU reads as a stall (2026-10-15 ruling); so does work in a descendant that left the group
+CPU reads as a stall (2026-10-15 ruling; narrowed 2026-11-12: a marked run's cut is refused, OVERRIDE
+MARK below); so does work in a descendant that left the group
 (setsid) or in a child of a member that set SIGCHLD to SIG_IGN or SA_NOCLDWAIT itself (the kernel
 reaps it and keeps no CPU; neither the supervisor nor the watched work keeps an inherited ignore,
 and none of the guards sets one), or work an importing caller reaps itself (supervise_fork's
@@ -67,6 +69,20 @@ per live process, 10 ms at CLK_TCK 100); a process
 whose working set the host keeps reclaiming refaults from the swap cache as MINOR faults (68 K in a
 3.5 s window, 256 MB looped in a 64 MB cgroup), so one that also reached X >= 1.5 s would read as
 input (2026-10-29 ruling).
+
+OVERRIDE MARK (operator ruling 2026-11-12, "Both: A + override cut"; decisions.md § "A deadline cut after
+the git guard meets a core.hooksPath override is refused (2026-11-12)"). The CLI gives the watched command
+the write end of a private pipe, its number in DHX_GUARD_MARK_FD (inheritable, so it survives the exec and
+reaches the guard's nested runs; the supervisor overwrites any inherited value). A guard writes MARK_TOKEN
+there once its analysis has met an input whose judgement refuses what it cannot tell; today only the git
+guard does, on a per-command core.hooksPath override. At a cut the supervisor reads the pipe, with the
+group stopped, so a write made before the stop is in it: a marked cut exits RC_MARK (96) whatever classify
+reads, and the guard refuses it. The cut log and the trace keep classify's own outcome and add
+"mark": "hookspath". A run that finishes is unaffected, and so is supervise_fork (the scope guard), which
+passes no pipe. The accepted residual above stays for every unmarked cut: the host-stall reading is right
+for ordinary calls, but an override's arm refuses what it cannot tell, and a cut leaves it untold. Price:
+an override call a genuine host stall cuts is refused (at most ~0.7 calls in 60 days, an upper bound from
+the cut log's rate).
 
 SIZE FLOOR (2026-10-29 ruling, landed 2026-11-01). At a cut, an input of INPUT_BYTES or more is
 input-caused whatever X says. On a large input the host decides how far the analysis got, so X says
@@ -128,7 +144,8 @@ Two entry points:
                        parent keeps every complete record it reads, whatever the outcome.
   CLI `run [--bytes N] -- argv…`   (bash guards) exec argv as the watched child, stdin / stdout / stderr
                        passed through. Exit status: the child's own when it finished; RC_INPUT
-                       (97) on an input-caused overrun; RC_STALL (98) on a host stall.
+                       (97) on an input-caused overrun; RC_STALL (98) on a host stall; RC_MARK (96) on
+                       a cut after the command marked itself (OVERRIDE MARK).
 
 Probe-only seams (CC sets neither; the agent's command cannot reach a hook's environment):
   DHX_GUARD_DEADLINE_S="<analysis>,<verdict>"  shorter cutoffs for stub-extractor cells, CLAMPED to
@@ -169,6 +186,9 @@ CUTLOG_NAME = "guard-deadline-cuts.jsonl"
 CUTLOG_MAX = 1 << 20
 RC_INPUT = 97
 RC_STALL = 98
+RC_MARK = 96
+MARK_TOKEN = b"hookspath\n"
+MARK_READ_MAX = 1 << 16
 RECORD_MAX = 4096
 TICK = os.sysconf("SC_CLK_TCK")
 
@@ -335,6 +355,24 @@ def _sample(pgid):
     return procs, kids
 
 
+def _marked(fd):
+    """True when the watched work wrote MARK_TOKEN on the mark pipe (OVERRIDE MARK). Call with the group
+    stopped: every write made before the stop is in the pipe. Never blocks, never raises."""
+    if fd is None:
+        return False
+    data = b""
+    try:
+        os.set_blocking(fd, False)
+        while len(data) < MARK_READ_MAX:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            data += chunk
+    except OSError:  # BlockingIOError included: the pipe is drained
+        pass
+    return MARK_TOKEN in data
+
+
 def _reaped_cpu():
     """This process's reaped children's CPU so far: (user, system)."""
     ru = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -488,7 +526,8 @@ def _load1():
 
 
 class Outcome:
-    """kind: done | input | stall. status: the child's exit code when done. wall: the window (start
+    """kind: done | input | stall | mark (a cut after the command marked itself, OVERRIDE MARK; the CLI exits
+    RC_MARK). status: the child's exit code when done. wall: the window (start
     to the stop, or to exit). cpu: the group's CPU. x: the culprit's on-CPU seconds at a cut."""
 
     def __init__(self, kind, status=None, records=(), out=b"", err=b"", wall=0.0, cpu=0.0, x=0.0):
@@ -496,12 +535,12 @@ class Outcome:
         self.out, self.err, self.wall, self.cpu, self.x = out, err, wall, cpu, x
 
 
-def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=None, size=0):
+def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=None, size=0, mark=None):
     """Drain fds (and feed the child's stdin) until the child exits or the analysis cutoff,
     then classify. feed: (fd, bytes) written without blocking, closed when done. ru0 / psi0: this
     process's reaped-children CPU and the pressure totals when the child started. leader: the CLI's
     own group leader, kept out of the culprit pick (CUT LOG). size: the input's bytes (SIZE FLOOR).
-    → Outcome."""
+    mark: the read end of the OVERRIDE MARK pipe, or None. → Outcome."""
     analysis_at, verdict_at = cutoffs()
     cut_s = _spans()[0]  # the analysis cutoff in force, for the cut log
     bufs = {fd: bytearray() for fd in fds.values()}
@@ -584,6 +623,7 @@ def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=
                  "utime": sum(p["utime"] for p in procs) + kids["utime"],
                  "stime": sum(p["stime"] for p in procs) + kids["stime"]}
         kind, culprit = classify(procs, exclude=leader, group=group, size=size)
+        marked = _marked(mark)
         if culprit:
             x = culprit["run"]
         extra = {"x": None if culprit is None else {
@@ -595,6 +635,8 @@ def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=
                  "late_p95": round(_pct(late, 0.95), 4), "late_max": round(max(late, default=0.0), 4),
                  "polls": len(late),
                  "psi": {k: v - (psi0 or {}).get(k, v) for k, v in psi1.items()}}
+        mark_f = {"mark": "hookspath"} if marked else {}
+        extra.update(mark_f)
         try:
             os.killpg(pid, signal.SIGKILL)
         except OSError:
@@ -602,7 +644,7 @@ def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=
         # The verdict is fixed; a forked child writes the record, so the verdict never waits on it.
         _cutlog({"guard": label, "outcome": kind, "wall": round(wall, 3), "cut": round(cut_s, 3), "bytes": size,
                  "group": {"cpu": round(cpu, 3), "utime": round(group["utime"], 3), "stime": round(group["stime"], 3),
-                           "procs": len(procs)}}, culprit)
+                           "procs": len(procs)}, **mark_f}, culprit)
         status = _reap(pid, verdict_at - REAP_MARGIN_S)
         # Whatever the child wrote before the kill is still readable.
         for fd in list(open_fds):
@@ -618,6 +660,8 @@ def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=
         wall = time.time() - start
         _reap(pid, time.time())
         cpu = sum(_reaped_cpu()) - sum(ru0)
+        if _marked(mark):  # traced only (the corpus replay counts marked runs); a finished run's verdict is its own
+            extra["mark"] = "hookspath"
     for fd in bufs:
         try:
             os.close(fd)
@@ -628,6 +672,8 @@ def _watch(pid, fds, start, label, feed=None, ru0=(0.0, 0.0), psi0=None, leader=
         code = os.waitstatus_to_exitcode(status)
     _trace({"guard": label, "outcome": kind, "status": code, "wall": round(wall, 3),
             "cpu": round(cpu, 3), "bytes": size, **extra})
+    if kind != "done" and extra.get("mark"):
+        kind = "mark"  # the verdict (RC_MARK); the trace and the cut log keep classify's outcome beside the mark
     return Outcome(kind, code, (), bytes(bufs.get(fds.get("out"), b"")), bytes(bufs.get(fds.get("err"), b"")),
                    wall, cpu, x), bytes(bufs.get(fds.get("latch"), b""))
 
@@ -713,6 +759,7 @@ def main(argv):
         ir, iw = 0, None
     orr, ow = os.pipe()
     er, ew = os.pipe()
+    mr, mw = os.pipe()  # OVERRIDE MARK
     ru0, psi0 = _reaped_cpu(), _psi()
     parent = os.getpid()
     start = time.time()
@@ -730,8 +777,10 @@ def main(argv):
                 os.close(iw)
             os.dup2(ow, 1)
             os.dup2(ew, 2)
-            for fd in (orr, ow, er, ew):
+            for fd in (orr, ow, er, ew, mr):
                 os.close(fd)
+            os.set_inheritable(mw, True)
+            os.environ["DHX_GUARD_MARK_FD"] = str(mw)
             os.environ["DHX_GUARD_SUPERVISED"] = "1"
             run = os.fork()
             if run == 0:
@@ -745,7 +794,7 @@ def main(argv):
                     os.execvp(argv[0], argv)
                 except BaseException:  # noqa: BLE001
                     os._exit(127)
-            for fd in (0, 1, 2):
+            for fd in (0, 1, 2, mw):
                 os.close(fd)
             while True:
                 try:
@@ -757,7 +806,7 @@ def main(argv):
             os._exit(code if code >= 0 else 128 - code)
         except BaseException:  # noqa: BLE001
             os._exit(127)
-    for fd in (ow, ew) if iw is None else (ir, ow, ew):
+    for fd in (ow, ew, mw) if iw is None else (ir, ow, ew, mw):
         os.close(fd)
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
     try:
@@ -765,11 +814,14 @@ def main(argv):
     except OSError:
         pass
     oc, _ = _watch(pid, {"out": orr, "err": er}, start, label, feed=None if iw is None else (iw, data),
-                   ru0=ru0, psi0=psi0, leader=pid, size=size)
+                   ru0=ru0, psi0=psi0, leader=pid, size=size, mark=mr)
+    os.close(mr)
     sys.stdout.buffer.write(oc.out)
     sys.stdout.buffer.flush()
     sys.stderr.buffer.write(oc.err)
     sys.stderr.buffer.flush()
+    if oc.kind == "mark":
+        return RC_MARK
     if oc.kind == "input":
         return RC_INPUT
     if oc.kind == "stall":
