@@ -1,4 +1,4 @@
-# baseline-build: 2.1.309
+# baseline-build: 2.1.323
 root function _0(){
 root let _1=_2();
 root if(_1!==void 0)return _1;
@@ -20,25 +20,32 @@ loader path:_10,parsed:_11}
 loader of _5)_12(_6,_3(_11,_10,_13),_4),_8||=_14(_11),_9=_15(_9,_16(_11));
 loader if(_1===null)return _17(_6,_4,_8,_9,_2);
 loader let _18=_19(_20(_1,"managed-settings.json"),_2,void 0,!0),_21=()=>!1;
-loader if(_16(_18)!=="absent")_22(_2,_1,["managed-settings.json"]),_21=_23(_2,_24(_1),_20(_1,"managed-settings.json"),_18.fileOwner);
+loader if(_16(_18)!=="absent")_22(_2,_1,["managed-settings.json"],_18),_21=_23(_2,_24(_1),_20(_1,"managed-settings.json"),_18.fileOwner);
 loader _12(_6,_3(_18,_20(_1,"managed-settings.json"),_21),_4),_8||=_14(_18),_9=_15(_9,_16(_18));
 loader let _25=_20(_1,"managed-settings.d");
 loader try{
-loader let _10=_2.folderListingForPolicyWalk(_25),_11,_26;
+loader let _10=_2.folderListingForPolicyWalk(_25),_11,_26,_27=_2.frozenFolderMembership(_25),_28=void 0,_29;
 loader if(_10!==void 0)_11=_10;
 loader else{
-loader let _27=_28().readdirSync(_25).filter(_29);
-loader _11=_27.map((_30)=>_30.name).sort(),_26=new _7(_27.filter((_30)=>!_30.isFile()).map((_30)=>_30.name)),_2.noteWalkListing(_25,_11)}
-loader for(let _27 of _11){
-loader let _30=_19(_20(_25,_27),_2,void 0,!0),_31=()=>!1;
-loader if(_16(_30)!=="absent")_22(_2,_1,["managed-settings.d",_27],_26?.has(_27)),_31=_23(_2,_25,_20(_25,_27),_30.fileOwner);
-loader _12(_6,_3(_30,_20(_25,_27),_31),_4),_8||=_14(_30),_9=_15(_9,_16(_30))}
-loader }
+loader let _30;
+loader try{
+loader _30=_31().readdirSync(_25).filter(_32)}
+loader catch(_33){
+loader if(_27===void 0)throw _33;
+loader _28=_33,_30=[]}
+loader if(_11=_30.map((_33)=>_33.name).sort(),_29=new _7(_11),_26=new _7(_30.filter((_33)=>!_33.isFile()).map((_33)=>_33.name)),_28===void 0)_2.noteRawFolderListing(_25,_11),_2.noteWalkListing(_25,_11)}
+loader if(_27!==void 0)_11=_34([..._11,..._27]).sort();
+loader _2.noteFolderListed(_25,_11);
+loader for(let _30 of _11){
+loader let _33=_19(_20(_25,_30),_2,void 0,!0),_35=()=>!1;
+loader if(_16(_33)!=="absent")_22(_2,_1,["managed-settings.d",_30],_33,_29?.has(_30)===!0?_26?.has(_30):void 0),_35=_23(_2,_25,_20(_25,_30),_33.fileOwner);
+loader _12(_6,_3(_33,_20(_25,_30),_35),_4),_8||=_14(_33),_9=_15(_9,_16(_33))}
+loader if(_28!==void 0)throw _28}
 loader catch(_10){
-loader let _11=_32(_10);
-loader if(_11!=="ENOENT"&&_11!=="ENOTDIR")_33(`managed-settings.d read failed: ${_10}`,{
+loader let _11=_36(_10),_26=_11==="ENOENT"||_11==="ENOTDIR";
+loader if(_2.noteFolderListed(_25,_26?[]:"failed"),_2.noteRawFolderListing(_25,_26?"absent":"failed"),!_26)_37(`managed-settings.d read failed: ${_10}`,{
 loader level:"error"}
-loader ),_4.push(_34(_25,_10,"directory")),_9="didNotLoad",_3({
+loader ),_4.push(_38(_25,_10,"directory")),_9="didNotLoad",_3({
 loader settings:null,errors:[]}
 loader ,_25,()=>!0)}
 loader return _17(_6,_4,_8,_9,_2)}
@@ -159,7 +166,7 @@ filetier }
 filetier ).filter((_4)=>_26.enabledPlugins?.[_4]===void 0),heldAllowLists:_39.filter((_4)=>_27[_4]!==void 0&&_26[_4]===void 0)}
 filetier }
 filetier site ,file:()=><inline> x2
-filetier site .file=()=><filetier>( x1
+filetier site .file=()=><filetier>( x2
 filetier site .file=()=><inline> x1
 filetier site .file?.()??<filetier>( x7
 tiers [..._0!==null?["remote"]:[],..._1!==null?[_2()]:[],..._3!==null?["file"]:[],..._4.map(([,_5])=>_5)];
