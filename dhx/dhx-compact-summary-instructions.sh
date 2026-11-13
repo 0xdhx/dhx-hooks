@@ -26,20 +26,26 @@
 #          row is still written (the live observer's negative leg asserts that miss), but it is
 #          an uninstructed compaction, not a delivery failure. The identity fields are CONTEXT,
 #          not a join key: subagent hook payloads carry the PARENT's session_id/transcript_path
-#          (HP-003 isolation table). Measured for PostCompact itself 2026-09-26 (CC 2.1.283): a
-#          subagent row carries no agent_id and the parent's ids, so only a transcript join tells
-#          it from a main-session row. `keys` stays to catch CC adding agent identity later.
+#          (HP-003 isolation table). Through CC 2.1.322 a subagent row carried no agent_id
+#          (measured 2026-09-26, 2.1.283), so only a transcript join told it from a main row.
+#          From 2.1.323 a subagent compaction's PreCompact, PostCompact and SessionStart:compact
+#          payloads carry agent_id and agent_type (measured 2026-11-13, HP-067); session_id and
+#          transcript_path are still the parent's. `keys` records which build wrote a row.
 #   check  session-start.sh dispatcher child. If the last CHECK_N records NOT marked optout all
 #          lack the sentinel, prints ONE warning line (session context), once per newest failing
 #          record. Opted-out rows are skipped: they cannot say whether the ENABLED instruction
 #          still arrives, and seven of them in a row fired a false warning on 2026-09-25. Five
-#          in a row, not one: delegated-observation subagents drop the instruction and their
-#          payloads carry no agent identity (anthropics/claude-code#91910), so a single miss is
+#          in a row, not one: delegated-observation subagents drop the instruction, and through
+#          2.1.322 their payloads carried no agent identity (anthropics/claude-code#91910; whether
+#          a delegated-observation subagent's does from 2.1.323 is unmeasured), so a single miss is
 #          noise.
 #   classify  NOT registered — run by hand or by the retention rerun. Prints every log row with
-#          class main | subagent | unknown | ambiguous, looked up in the transcripts afterwards
-#          (the one way to tell a subagent row from a main-session one; see the arm for why not
-#          at fire time). Projects root: $DHX_COMPACT_PROJECTS_DIR, else $CLAUDE_CONFIG_DIR/projects.
+#          class main | subagent | unknown | ambiguous: a row with a non-empty agent_id (2.1.323+)
+#          is subagent outright; every other row is looked up in the transcripts afterwards (see
+#          the arm for why not at fire time). The lookup window misses a boundary written more
+#          than 15 s before post (a slow summary: 20-91 s seen on subagent rows, 2026-11-13), and
+#          that row reads unknown, never a wrong class. Projects root: $DHX_COMPACT_PROJECTS_DIR,
+#          else $CLAUDE_CONFIG_DIR/projects.
 #
 # EXIT: 0 on every path. An exit 2 from a PreCompact hook BLOCKS the compaction (HP-067), so the
 # registration also wraps it `2>/dev/null || true`; a failure here must only ever cost the
@@ -125,6 +131,14 @@ case "$mode" in
     jq -R -c 'fromjson? | select(type == "object" and (.ts | type) == "number")' "$LOG" 2>/dev/null |
     while IFS= read -r row; do
       ts=$(printf '%s' "$row" | jq -r '.ts' 2>/dev/null) || continue
+      # CC 2.1.323+ names the compacting subagent in the payload: a non-empty agent_id is a subagent
+      # row, no join. Not agent_type: a main thread launched as an agent carries that alone. Rows
+      # without one (older builds, every main row) take the transcript join below.
+      aid=$(printf '%s' "$row" | jq -r 'if (.agent_id | type) == "string" then .agent_id else "" end' 2>/dev/null) || aid=""
+      if [ -n "$aid" ]; then
+        printf '%s' "$row" | jq -c '. + {class: "subagent"}' 2>/dev/null
+        continue
+      fi
       tp=$(printf '%s' "$row" | jq -r '.transcript_path // ""' 2>/dev/null) || tp=""
       files=()
       if [ -n "$tp" ]; then

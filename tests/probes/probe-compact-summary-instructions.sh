@@ -19,7 +19,9 @@
 #             opted-out HIT does not rescue five real misses; one torn row drops only itself.
 #   V-CLASS   `classify` labels rows main / subagent / unknown / ambiguous from fixture transcripts —
 #             including a boundary timestamped after post's truncated second, and a row with no
-#             transcript_path via the projects-root fallback — and never writes the log.
+#             transcript_path via the projects-root fallback — and never writes the log. A row with
+#             a non-empty agent_id (CC 2.1.323+) is subagent with no boundary in reach; an empty
+#             agent_id, or agent_type alone (a main thread run as an agent), still takes the join.
 #   V-CLASS-MOVE  a transcript moved by EnterWorktree / ExitWorktree (payload path absent, or a
 #             bridge-session stub) is found in its sibling project dir; one boundary seen in two
 #             copies, or one file reached twice through a symlinked root, is not ambiguous; two
@@ -135,6 +137,9 @@ MAIN="$SBX/proj/p1/S1.jsonl"; SUB="$SBX/proj/p1/S1/subagents/agent-x.jsonl"
 row() { printf '{"ts":%s,"trigger":"auto","sentinel":true,"has_summary":true,"optout":false,"session_id":"S1","transcript_path":"%s","id":"%s"}\n' "$1" "$MAIN" "$2"; }
 { row $((T0+1)) A; row $((T0+102)) B; row $((T0+199)) C; row $((T0+500)) D; row $((T0+303)) E
   printf '{"ts":%s,"trigger":"manual","sentinel":false,"has_summary":true,"id":"F"}\n' $((T0+2))
+  printf '{"ts":%s,"trigger":"auto","sentinel":true,"session_id":"S1","transcript_path":"%s","agent_id":"a5fd3b6a","agent_type":"general-purpose","id":"P"}\n' $((T0+500)) "$MAIN"
+  printf '{"ts":%s,"trigger":"auto","sentinel":true,"session_id":"S1","transcript_path":"%s","agent_id":"","id":"Q"}\n' $((T0+500)) "$MAIN"
+  printf '{"ts":%s,"trigger":"auto","sentinel":true,"session_id":"S1","transcript_path":"%s","agent_id":null,"agent_type":"assumption-auditor","id":"R"}\n' $((T0+1)) "$MAIN"
   printf '{"ts":1,"trig\n'; } > "$SBX/class/log.jsonl"
 SUM0=$(sha256sum < "$SBX/class/log.jsonl")
 COUT=$(bash "$SCRIPT" classify); RC=$?
@@ -146,7 +151,10 @@ chk "V-CLASS boundary timestamped after post's truncated second → still found"
 chk "V-CLASS no boundary in window → unknown" "$(cls D)" "unknown"
 chk "V-CLASS two boundaries in window → ambiguous" "$(cls E)" "ambiguous"
 chk "V-CLASS row without transcript_path → projects-root fallback" "$(cls F)" "main"
-chk "V-CLASS torn row skipped, the rest printed" "$(printf '%s\n' "$COUT" | grep -c .)" "6"
+chk "V-CLASS non-empty agent_id → subagent, no boundary needed" "$(cls P)" "subagent"
+chk "V-CLASS empty agent_id → transcript join (here: unknown)" "$(cls Q)" "unknown"
+chk "V-CLASS agent_type without agent_id → transcript join (here: main)" "$(cls R)" "main"
+chk "V-CLASS torn row skipped, the rest printed" "$(printf '%s\n' "$COUT" | grep -c .)" "9"
 chk "V-CLASS never writes the log" "$(sha256sum < "$SBX/class/log.jsonl")" "$SUM0"
 
 # --- V-CLASS-MOVE: EnterWorktree / ExitWorktree move a transcript (and its subagents/) to the new
