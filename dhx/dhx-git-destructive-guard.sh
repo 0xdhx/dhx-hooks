@@ -775,6 +775,40 @@ if [[ -z "${DHX_GUARD_SUPERVISED:-}" ]]; then
   _gd_run "" "$CMD"
 fi
 
+# CONTINUATION-JOINED TEXT (2026-11-12, last pass 4 F2): bash removes a backslash-newline before it reads a
+# word, so `GIT_CONFIG_KEY_0=core.hoo\<newline>ksPath` sets core.hooksPath. The raw-text GIT_CONFIG_* tests above
+# read the text as written, and the extracted words never see a prefix assignment (the extractor strips it from
+# its record), so on a call holding a continuation the raw tests run once more over the text with every
+# backslash-newline removed (one sed, as the prefilter's retry: bash's substitution grows quadratically). Here,
+# past the prefilter and the deadline's start, so a call the guard exits on pays nothing. Bounded as the SIZE GATE
+# bounds the parsed-word pass (operator ruling, option B): only a text of at most 65,536 bytes is joined, and the
+# tests read bytes (LC_ALL=C) by bracket class, never a lowercased copy, so the pass is one sed and at most five
+# byte-wise scans of at most 64 KiB. Unbounded, four lowercased copies of a 516 KB multibyte text cost 0.2 s, and
+# under a CPU quota that cut a `git reset --hard` base refused as a host stall (the ninth last pass's F1). Price,
+# stated: a key split by a backslash-newline in a text over 64 KiB is not read, as before (60-day corpus: 1 call
+# over 64 KiB holds a continuation; its joined text names no GIT_CONFIG_*); and a backslash-newline bash keeps
+# (inside single quotes, or after an escaped backslash) is removed too, so text it joins only here counts, as a
+# mention does.
+_cj_due() {  # true when the text is at most 65,536 bytes and holds a backslash-newline
+  local LC_ALL=C
+  (( ${#CMD} <= 65536 )) && [[ "$CMD" == *$'\\\n'* ]]
+}
+_cj_tests() {
+  local LC_ALL=C
+  [[ "$_cj" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)[+]?= ]] || return 0
+  [[ "$_cj" == *[Aa][Ll][Ii][Aa][Ss].* ]] && CMD_ENV_ALIAS=1
+  [[ "$_cj" == *[Cc][Oo][Rr][Ee].[Ff][Ss][Mm][Oo][Nn][Ii][Tt][Oo][Rr]* ]] && CMD_ENV_FSMON=1
+  [[ "$_cj" == *[Gg][Cc].*[Ee][Xx][Pp][Ii][Rr][Ee]* ]] && CMD_ENV_GCEXP=1
+  [[ "$_cj" == *[Cc][Oo][Rr][Ee].[Hh][Oo][Oo][Kk][Ss][Pp][Aa][Tt][Hh]* ]] && CMD_ENV_HOOKSPATH=1
+  return 0
+}
+if _cj_due; then
+  _cj=$(sed -z 's/\\\n//g' <<<"$CMD")
+  _cj_tests
+  unset _cj
+  [[ $CMD_ENV_HOOKSPATH -eq 1 ]] && _gd_mark
+fi
+
 # ── Split the command into the simple commands that will execute ─────────
 # The shared extractor prints `<argc>\0<scope>[+][@i,j…]\0<word>\0…` per command
 # (--scoped): <scope> names the shell the command runs in ('0' = this Bash

@@ -4531,6 +4531,29 @@ _run_in "$_D/shared" "$_ge74_s$(head -c $((65537 - ${#_ge74_s})) /dev/zero | tr 
 _assert_allow "GE75: PIN the same padded to 65,537 bytes is read as before (allowed, as on base): the retry is bounded at 64 KiB (0 corpus calls it could reach are over 64 KiB)"
 unset _ge74_s
 
+# ── CONTINUATION-JOINED GIT_CONFIG_* TEXT (2026-11-12, last pass 4 F2) ──
+# A backslash-newline inside a prefix assignment's key: bash joins it before reading the word, so the key is
+# core.hooksPath (core.fsmonitor); the raw-text tests read the text as written and the extracted words never
+# hold a prefix assignment. The pre-change guard allows GE54 and GE55.
+_run_in "$_D/enr" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hoo\\
+ksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x"
+_rh_block "GE54: FIX a core.hooksPath key split by a backslash-newline in a prefix assignment" "$_ENR"
+_run_in "$_D/enr" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmon\\
+itor GIT_CONFIG_VALUE_0=false git status"
+_rn_block "GE55: FIX the core.fsmonitor twin" "$_BYP"
+_run_in "$_D/enr" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.na\\
+me GIT_CONFIG_VALUE_0=x git commit -m x"
+_assert_allow "GE56: PIN the user.name twin stays allowed"
+# GE70 / GE71 (2026-11-13, the ninth last pass's F1): the joined pass is bounded as the SIZE GATE bounds the
+# parsed-word pass. A text of at most 65,536 bytes is joined and read; above it the call is read as before.
+_ge70_s="GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hoo\\
+ksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x # "
+_run_in "$_D/enr" "$_ge70_s$(head -c $((65536 - ${#_ge70_s})) /dev/zero | tr '\0' x)"
+_rh_block "GE70: FIX the GE54 shape padded to 65,536 bytes (the bound) is refused" "$_ENR"
+_run_in "$_D/enr" "$_ge70_s$(head -c $((65537 - ${#_ge70_s})) /dev/zero | tr '\0' x)"
+_assert_allow "GE71: PIN the GE54 shape padded to 65,537 bytes is read as before (allowed, as on base): the joined pass is bounded at 64 KiB (0 such calls in 60 days)"
+unset _ge70_s
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"
