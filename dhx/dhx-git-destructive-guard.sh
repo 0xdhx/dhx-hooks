@@ -289,7 +289,8 @@
 #     shell: `printf '\x67it reset --hard' | bash`) (2026-11-12: 2,332 more of 771,333 calls in 60
 #     days, median 0.13 s of CPU each; the extractor lists the git command bash runs for both). The
 #     word may also sit beside an escape a producer or `$'…'` decodes, or a printf conversion
-#     (`\x67it\x20reset`, `%creset`), which dropping the backslash would glue to it.
+#     (`\x67it\x20reset`, `%creset`), which dropping the backslash would glue to it; a call the text
+#     does not admit is tried again with its backslash-newlines joined (`gi\<newline>t reset --hard`).
 # Census (60 days, 475,462 calls; 10,519 replayed through both versions): 1 allow→block, a
 # declared shared primary where a literal `git add -A` blocks the same way; 0 block→allow.
 # 2026-11-12: the 2,332 newly extracted calls replayed through both versions, 0 moves.
@@ -657,11 +658,14 @@ CMD_BARE=$(tr -d "\"'\\\\" <<<"$CMD")
 # record they cost the length of the command each time (brief 1 pass 36: 2,000 records of a
 # 28 KB command took the guard past its hook timeout).
 CMD_ENV_ALIAS=0
-[[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)= && "${CMD,,}" == *alias.* ]] && CMD_ENV_ALIAS=1
+[[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)[+]?= && "${CMD,,}" == *alias.* ]] && CMD_ENV_ALIAS=1
 CMD_SETS_GIT_DIR=0
 [[ "$CMD" == *GIT_DIR=* || "$CMD" == *GIT_COMMON_DIR=* ]] && CMD_SETS_GIT_DIR=1
 # RECOVERY NET: the same environment test for the keys _cfg_override judges (core.fsmonitor,
-# core.hooksPath and the gc expiry keys), once per run.
+# core.hooksPath and the gc expiry keys), once per run. `+=` counts: `GIT_CONFIG_COUNT+=1` on an unset
+# variable (or appended to one) sets it as `=` does, before a command or in export / declare. Read as
+# text, so env's `NAME+=v` argument counts too, though env sets a variable named `NAME+` (a price, as a
+# mention is: `env GIT_CONFIG_COUNT+=1 GIT_CONFIG_KEY_0+=core.fsmonitor … git status`).
 # OVERRIDE CUT MARK (operator ruling 2026-11-12, "Both: A + override cut"; decisions.md § "A deadline cut after
 # the git guard meets a core.hooksPath override is refused (2026-11-12)"). Once a supervised run has met a
 # per-command core.hooksPath override in any form the LAYER-1 arm reads — the GIT_CONFIG_* environment as
@@ -679,7 +683,7 @@ _gd_mark() {
   return 0
 }
 CMD_ENV_FSMON=0 CMD_ENV_GCEXP=0 CMD_ENV_HOOKSPATH=0
-if [[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)= ]]; then
+if [[ "$CMD" =~ GIT_CONFIG_(PARAMETERS|COUNT|KEY_[0-9]+|VALUE_[0-9]+)[+]?= ]]; then
   [[ "${CMD,,}" == *core.fsmonitor* ]] && CMD_ENV_FSMON=1
   [[ "${CMD,,}" == *gc.*expire* ]] && CMD_ENV_GCEXP=1
   [[ "${CMD,,}" == *core.hookspath* ]] && CMD_ENV_HOOKSPATH=1
@@ -692,7 +696,15 @@ fi
 # the quotes dropped, beside an escape a producer or `$'…'` decodes (`\x20reset`, `\040reset`,
 # `\treset`, `\cIreset`, `\0040reset`, `reset\x20--hard`, `\x2''0reset`) or a printf conversion (`%creset`,
 # `%''creset`, `%*sreset`, `%lsreset`, `%(%t)Treset`), where dropping the backslash would glue it to
-# its neighbour (one more `tr`, made only then).
+# its neighbour (one more `tr`, made only then). A call the text does not admit is tried once more
+# with every backslash-newline removed, as bash joins a continuation (`gi\<newline>t reset --hard`,
+# `pri\<newline>ntf …`): a second chance, so a continuation never takes away a call the text as
+# written admits. The retry is bounded as the SIZE GATE bounds the parsed-word pass: only a text of at most
+# 65,536 bytes is joined and tried again (_pf_retry_due, byte-wise). Unbounded, its `sed`, `tr` and second
+# reading doubled the prefilter's cost, so past 512 KiB, where the prefilter runs inside the deadline's window,
+# 7 MiB of text with no git command and one backslash-newline was cut and refused (the thirteenth last pass).
+# Price: a continuation-built git in a text over 64 KiB holding no `git` is not read, as before (60-day corpus:
+# no call the retry could reach is over 64 KiB, the largest 44,937 bytes).
 # Every repeat in _PF_ESC is bounded, and the test reads bytes (_pf_esc, LC_ALL=C): it runs before the deadline
 # starts (or, past 512 KiB, inside its window), so its time comes out of the analysis's. An unbounded `\([^)]*\)`
 # made 48 KB of `%(` cost 5.6 s of CPU (last-pass review); an unbounded flag / width run made `%` and a million
@@ -739,7 +751,17 @@ _pf_admit() {
   noq=$(tr -d "\"'" <<<"$2")
   _pf_esc "$noq"
 }
-_pf_admit "$CMD_BARE" "$CMD" || exit 0
+_pf_retry_due() {  # true when the text is at most 65,536 bytes and holds a backslash-newline
+  local LC_ALL=C
+  (( ${#CMD} <= 65536 )) && [[ "$CMD" == *$'\\\n'* ]]
+}
+if ! _pf_admit "$CMD_BARE" "$CMD"; then
+  _pf_retry_due || exit 0
+  # sed, not ${CMD//…/}: bash's substitution grows quadratically with the matches (2.7 s of CPU for 60,000).
+  _pf_j=$(sed -z 's/\\\n//g' <<<"$CMD")
+  _pf_admit "$(tr -d "\"'\\\\" <<<"$_pf_j")" "$_pf_j" || exit 0
+  unset _pf_j
+fi
 
 # ── WHOLE-GUARD DEADLINE (2026-10-15) ────────────────────────────────────
 # decisions.md § "Brief 1's follow-ups ruled … (2026-10-14)" item 2. Everything past the prefilter
@@ -4126,7 +4148,7 @@ if [[ $EXTRACTED -eq 1 ]]; then
     while [[ -n "$rest" ]]; do cwds+=("${rest%%"$RS"*}"); [[ "$rest" == *"$RS"* ]] && rest="${rest#*"$RS"}" || rest=""; done
     # DIRECTORY READS: counted before any directory is judged; past the cap the JOIN_OVER refusal below applies.
     # DR_W is 8 when CMD_ENV_HOOKSPATH is 1 (tests near the top: the text, or every extracted word joined
-    # (EXPANDED WORDS), holds a `GIT_CONFIG_(PARAMETERS|COUNT|KEY_n|VALUE_n)=` substring (`+=` too, in the extracted words) and "core.hookspath", any case) or this record's
+    # (EXPANDED WORDS), holds a `GIT_CONFIG_(PARAMETERS|COUNT|KEY_n|VALUE_n)=` (or `+=`) substring and "core.hookspath", any case) or this record's
     # words contain "hookspath" (any case); else 1. An override runs the MISSING DIRECTORY lookups per directory,
     # about 4 ms against 0.3–0.6 for another record; neither test tells an override from a mention
     # (`--grep=hooksPath`).

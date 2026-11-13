@@ -4145,12 +4145,14 @@ _assert_block "MR37: STATED a new refusal: stretches nested past 64 stop the ext
 # decisions.md 2026-11-12 "The git guard extracts a call whose git a brace group or a printf / echo producer
 # forms, and reads its GIT_CONFIG_* tests over the extracted words too". PB: with no `git` text the prefilter
 # also admits a `{` or a printf / echo word beside a push / reset / clean / checkout / switch / add word, the word
-# found beside an escape or printf conversion too (`\x20reset`, `%creset`). The extractor already listed each FIX
-# shape's git command; the prefilter exited first. GE: the GIT_CONFIG_* environment tests (alias, core.fsmonitor,
-# gc expiry, core.hooksPath) run over the extracted words too, so a brace-, value- or printf-built name counts and
-# `+=` counts as `=`. STATED cells hold the prices (GE16: a brace-built mention counts as the spelled one does).
-# The 29ee6304 guard fails every FIX and STATED cell and passes every PIN cell (the negative control in the
-# decisions row).
+# found beside an escape or printf conversion too (`\x20reset`, `%creset`), and (PB27-PB29) a call the text does
+# not admit is tried again with its backslash-newlines joined. The extractor already listed each FIX shape's git
+# command; the prefilter exited first. GE: the GIT_CONFIG_* environment tests (alias, core.fsmonitor, gc expiry,
+# core.hooksPath) run over the extracted words too, so a brace-, value- or printf-built name counts and `+=` counts
+# as `=`; GE19 / GE20 the raw text's `+=`; GE21 the gc expiry test's cost; GE22 / GE23 that a brace-built `hookspath`
+# turns on no link table (GE15, which needed it, was withdrawn with it: the third last pass's F3). STATED cells
+# hold the prices (GE16: a brace-built mention counts as the spelled one does). The 29ee6304 guard fails every FIX
+# and STATED cell and passes every PIN cell (the negative control in the decisions row).
 _run_in "$_D/shared" "{g..g}it reset --hard"
 _assert_block "PB1: FIX a one-letter brace sequence forms git (bash runs git reset --hard)"
 _run "$CWD" "g{i..i}t push o +main"
@@ -4221,6 +4223,15 @@ _run_in "$_D/shared" "echo -e '\\x67it\\0040reset --hard' | bash"
 _assert_block "PB33: FIX echo -e's \\0nnn octal escape (\\0040, a space) before the subcommand word"
 _run_in "$_D/shared" "printf '%b' '\\x67it\\0040reset --hard' | bash"
 _assert_block "PB34: FIX the same through printf %b"
+_run_in "$_D/shared" "pri\\
+ntf '\\x67it reset --hard' | bash"
+_assert_block "PB27: FIX a backslash-newline inside the printf word (bash joins the continuation)"
+_run_in "$_D/shared" "gi\\
+t reset --hard"
+_assert_block "PB28: FIX a backslash-newline inside the git word itself (the text never held git; allowed before this change)"
+_run "$CWD" "g\\
+it push o +main"
+_assert_block "PB29: FIX the same before a push to a + refspec"
 _run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,VALUE_0=/dev/null}; git commit -m x"
 _rh_block "GE1: FIX export of brace-built GIT_CONFIG_COUNT / KEY_0=core.hooksPath / VALUE_0 (bash exports all three)" "$_ENR"
 _run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=core.fsmonitor,VALUE_0=/tmp/x}; git status"
@@ -4316,6 +4327,10 @@ _run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,VALUE_0=/dev/
 _rh_block "GE26: FIX a brace-built core.hooksPath override in a 32 KiB parsed stream (under the gate) is still read" "$_ENR"
 _run_in "$_D/enr" "export GIT_CONFIG_{COUNT=1,KEY_0=core.hooksPath,VALUE_0=/dev/null}; V=${_ge24_v}; echo \$V \$V \$V \$V \$V; git commit -m x"
 _assert_allow "GE27: PIN the gate's price: the same override in an 80 KiB parsed stream (past the gate) is not read, as on the pre-change guard"
+_run_in "$_D/enr" "GIT_CONFIG_COUNT+=1 GIT_CONFIG_KEY_0+=core.hooksPath GIT_CONFIG_VALUE_0+=/dev/null git commit -m x"
+_rh_block "GE19: FIX += prefix assignments before git" "$_ENR"
+_run_in "$_D/enr" "env GIT_CONFIG_COUNT+=1 GIT_CONFIG_KEY_0+=core.fsmonitor GIT_CONFIG_VALUE_0+=false git status"
+_rn_block "GE20: STATED env's NAME+=v argument reads as an override though env sets a variable named NAME+ (the += test reads text, as a mention counts; none in the 60-day corpus)" "$_BYP"
 
 # ── LOOKUP BOUNDS AND THE OVERRIDE CUT MARK (2026-11-12) ──
 # decisions.md § "A deadline cut after the git guard meets a core.hooksPath override is refused (2026-11-12)".
@@ -4504,6 +4519,17 @@ _assert_block "GE78: FIX a brace-built git reset --hard padded to 65,536 bytes (
 _run_in "$_D/solo" "$_ge78_s$(head -c $((65537 - ${#_ge78_s})) /dev/zero | tr '\0' x)"
 _assert_allow "GE79: PIN the same padded to 65,537 bytes is read as on base: allowed (the ruled price; 0 corpus calls)"
 unset _ge78_s
+
+# GE74 / GE75 (2026-11-13, the thirteenth last pass): the continuation retry is bounded as the SIZE GATE bounds the
+# parsed-word pass. A text of at most 65,536 bytes holding no `git` is joined and tried again; above it the call is
+# read as before (base exits at the prefilter).
+_ge74_s="gi\\
+t reset --hard # "
+_run_in "$_D/shared" "$_ge74_s$(head -c $((65536 - ${#_ge74_s})) /dev/zero | tr '\0' x)"
+_assert_block "GE74: FIX a git name split by a backslash-newline, padded to 65,536 bytes (the bound), is joined and refused"
+_run_in "$_D/shared" "$_ge74_s$(head -c $((65537 - ${#_ge74_s})) /dev/zero | tr '\0' x)"
+_assert_allow "GE75: PIN the same padded to 65,537 bytes is read as before (allowed, as on base): the retry is bounded at 64 KiB (0 corpus calls it could reach are over 64 KiB)"
+unset _ge74_s
 
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
