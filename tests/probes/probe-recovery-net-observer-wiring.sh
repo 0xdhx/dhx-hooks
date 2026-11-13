@@ -29,7 +29,9 @@
 #      cross-repo exactly as in production), the session attended, every RN_* seam on fixtures: a
 #      repos root holding `clean` (enrolled) and `wired` (enrolled, core.fsmonitor = the fixture
 #      trigger, HookVersion 2), a fixture trigger whose sha256 the fixture manifest pins
-#      (RN_ALLOW_NONROOT=1: the fixture cannot be root-owned).
+#      (RN_ALLOW_NONROOT=1: the fixture cannot be root-owned), and a host identity uid_map
+#      (RN_UID_MAP: bwrap is a guest user namespace, where the observer exits silently since
+#      cross-repo 6eba36bb6 — without it the observer never runs and group B measures nothing).
 #        B1 baseline — no observer line on stdout; the cache reads enrolled 2, wired 1, no faults
 #        B2 a planted fail event in `wired`'s events.log — the FAILURES notice on stdout
 #        B3 a planted fault (extensions.worktreeConfig on `clean`) — the wiring-fault notice on stdout
@@ -100,6 +102,7 @@ done
   && mkdir -p "$T/fx/repos/wired/.git/recovery-net" && : > "$T/fx/repos/wired/.git/recovery-net/events.log" \
   || { echo "FAIL fixture setup: wired repo"; exit 1; }
 printf '#!/bin/sh\nexit 0\n' > "$T/fx/trigger" && chmod 755 "$T/fx/trigger"
+printf '         0          0 4294967295\n' > "$T/fx/uid_map" || { echo "FAIL fixture setup: uid_map"; exit 1; }
 printf '{\n  "fsmonitor_trigger": {\n    "sha256": "%s"\n  }\n}\n' "$(sha256sum "$T/fx/trigger" | awk '{print $1}')" \
   > "$T/fx/manifest.json"
 sed 's#\(recovery-net-observer\.sh < /dev/null\) || true$#\1 >/dev/null || true#' "$DISPATCHER" > "$T/mut.sh"
@@ -119,7 +122,7 @@ run() {
       DHX_HOOKS_CACHE_DIR=/tmp/probe-cache DHX_KM_ACCEPTANCE_DISABLE=1 CLAUDE_CODE_SESSION_ATTENDED=1 \
       GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
       RN_REPOS_ROOT=/tmp/probe-fx/repos RN_TRIGGER="$FT" RN_ROOT_MANIFEST=/tmp/probe-fx/manifest.json \
-      RN_ALLOW_NONROOT=1 RN_OBS_NO_PRUNE=1 RN_OBS_STATE_DIR=/tmp/probe-state \
+      RN_ALLOW_NONROOT=1 RN_UID_MAP=/tmp/probe-fx/uid_map RN_OBS_NO_PRUNE=1 RN_OBS_STATE_DIR=/tmp/probe-state \
       RN_OBS_CACHE_FILE=/tmp/probe-state/recovery-net.json \
       bash "$DISPATCHER" > "$1" 2> "$1.err"
   echo $?
