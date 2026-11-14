@@ -351,124 +351,184 @@
       "new": "s.at - w0.last.at >= 2 * cfg.period"
     },
     {
-      "name": "the probe pings past its per-agent cap",
+      "name": "the subagent hold runs outside a bg session",
       "file": "hooks/register.ts",
-      "old": "if (e.subEvery === undefined || w.pings >= e.subMax) return",
-      "new": "if (e.subEvery === undefined) return"
+      "old": "sub: subOff !== 'off' && kind === 'bg',",
+      "new": "sub: subOff !== 'off',"
     },
     {
-      "name": "the probe arms with no period set",
+      "name": "DHX_CACHEHOLD_SUBAGENT=off is ignored",
       "file": "hooks/register.ts",
-      "old": "if (e.subEvery === undefined || w.pings >= e.subMax) return",
-      "new": "if (w.pings >= e.subMax) return"
+      "old": "sub: subOff !== 'off' && kind === 'bg',",
+      "new": "sub: kind === 'bg',"
     },
     {
-      "name": "a due probe ping skips its waiting recheck",
+      "name": "an agent's turn end arms a subagent ping whatever the session",
       "file": "hooks/register.ts",
-      "old": "if (status !== 'waiting') { await log($, 'sub.ping-skip', { id, status }); return }",
-      "new": ""
+      "old": "if (en0.sub) void serial(() => subAfterTurn($, id, usage))",
+      "new": "void serial(() => subAfterTurn($, id, usage))"
     },
     {
-      "name": "an undelivered probe ping is counted and owes a notice",
+      "name": "DHX_CACHEHOLD_SUB_EVERY is ignored",
       "file": "hooks/register.ts",
-      "old": "if (r.isDelivered) { w.pings++; w.owed++ }",
-      "new": "w.pings++; w.owed++"
+      "old": "every: positive(subEvery) ?? SUB_DEFAULTS.every",
+      "new": "every: SUB_DEFAULTS.every"
     },
     {
-      "name": "an agent's turn start leaves its probe ping armed",
+      "name": "DHX_CACHEHOLD_SUB_M is ignored",
       "file": "hooks/register.ts",
-      "old": "if (w) { w.timer?.cancel(); w.timer = undefined }",
-      "new": ""
+      "old": "maxPings: digits(subMax) ?? SUB_DEFAULTS.maxPings",
+      "new": "maxPings: SUB_DEFAULTS.maxPings"
     },
     {
-      "name": "a second turn end doubles the pending probe ping",
+      "name": "a second turn end doubles the pending subagent ping",
       "file": "hooks/register.ts",
-      "old": "  const w = subOf(id)\n  w.timer?.cancel(); w.timer = undefined\n",
+      "old": "  const w = subOf(id)\n  subCancel(id)\n",
       "new": "  const w = subOf(id)\n"
     },
     {
-      "name": "absorb ignores which hook was chosen",
+      "name": "a subagent ping turn's cost is not booked",
       "file": "hooks/register.ts",
-      "old": "  if (e.subAbsorb !== via && e.subAbsorb !== 'both') return undefined\n",
+      "old": "if (usage) w.spent += usage.cache_creation_input_tokens + usage.output_tokens",
       "new": ""
     },
     {
-      "name": "a waiting notice no ping owes is absorbed",
+      "name": "a subagent ping turn's output is not counted as cost",
       "file": "hooks/register.ts",
-      "old": "if (!w || w.owed <= 0) return undefined",
-      "new": "if (!w) return undefined"
+      "old": "if (usage) w.spent += usage.cache_creation_input_tokens + usage.output_tokens",
+      "new": "if (usage) w.spent += usage.cache_creation_input_tokens"
     },
     {
-      "name": "one probe ping absorbs every later notice",
+      "name": "a subagent ping turn's writes are not counted as cost",
       "file": "hooks/register.ts",
-      "old": "  w.owed--\n",
+      "old": "if (usage) w.spent += usage.cache_creation_input_tokens + usage.output_tokens",
+      "new": "if (usage) w.spent += usage.output_tokens"
+    },
+    {
+      "name": "a subagent ping turn is not written to the ledger",
+      "file": "hooks/register.ts",
+      "old": "    await append($, e.ledger, { at: new Date(await $.clock.now()).toISOString(), session: await $.session.id(), kind: 'sub-ping',\n      agent: id, n: w.pings, m: e.subCfg.maxPings, usage })\n",
       "new": ""
     },
     {
-      "name": "a prompt that is not a task notification is absorbed",
+      "name": "a turn end that was not a ping's is booked as one",
       "file": "hooks/register.ts",
-      "old": "const own = e.origin.kind === 'task-notification' ? await subAbsorbs($, e.text, 'submit') : undefined",
-      "new": "const own = await subAbsorbs($, e.text, 'submit')"
+      "old": "  if (w.isPinging) {\n    w.isPinging = false",
+      "new": "  {\n    w.isPinging = false"
     },
     {
-      "name": "a delivery for an agent's loop is absorbed",
+      "name": "a finished agent's transcript is read anyway",
       "file": "hooks/register.ts",
-      "old": "const own = e.agentId === undefined ? await subAbsorbs($, e.text, 'receive') : undefined",
-      "new": "const own = await subAbsorbs($, e.text, 'receive')"
+      "old": "const path = status === 'waiting' ? await subTranscript($, id) : undefined",
+      "new": "const path = await subTranscript($, id)"
     },
     {
-      "name": "an agent's turn end asks the engine with no probe and no log",
+      "name": "a stood-down subagent ping is sent anyway",
       "file": "hooks/register.ts",
-      "old": "if (en0.subEvery !== undefined || en0.log) void serial(() => subAfterTurn($, id))",
-      "new": "void serial(() => subAfterTurn($, id))"
-    },
-    {
-      "name": "session end leaves probe pings armed",
-      "file": "hooks/register.ts",
-      "old": "for (const w of subWaits.values()) w.timer?.cancel()",
+      "old": "  if (!v.ok) { await log($, 'sub.stand-down', { id, why: v.why, pings: w.pings, tail }); return }\n",
       "new": ""
     },
     {
-      "name": "disabled, an agent's turn end still runs the probe",
+      "name": "an undelivered subagent ping is counted",
+      "file": "hooks/register.ts",
+      "old": "if (r.isDelivered) { w.pings++; w.owed++; w.isPinging = true }",
+      "new": "w.pings++; w.owed++; w.isPinging = true"
+    },
+    {
+      "name": "a delivered subagent ping is not counted against M",
+      "file": "hooks/register.ts",
+      "old": "if (r.isDelivered) { w.pings++; w.owed++; w.isPinging = true }",
+      "new": "if (r.isDelivered) { w.owed++; w.isPinging = true }"
+    },
+    {
+      "name": "a delivered subagent ping owes no notice",
+      "file": "hooks/register.ts",
+      "old": "if (r.isDelivered) { w.pings++; w.owed++; w.isPinging = true }",
+      "new": "if (r.isDelivered) { w.pings++; w.isPinging = true }"
+    },
+    {
+      "name": "a delivered subagent ping's turn is not marked as a ping's",
+      "file": "hooks/register.ts",
+      "old": "if (r.isDelivered) { w.pings++; w.owed++; w.isPinging = true }",
+      "new": "if (r.isDelivered) { w.pings++; w.owed++ }"
+    },
+    {
+      "name": "the transcript path SubagentStop named is not kept",
+      "file": "hooks/register.ts",
+      "old": "if (e.agent_transcript_path) subPaths.set(e.agent_id, e.agent_transcript_path)",
+      "new": ""
+    },
+    {
+      "name": "an agent id goes into a path unchecked",
+      "file": "hooks/register.ts",
+      "old": "main && /^[A-Za-z0-9_-]+$/.test(id) ?",
+      "new": "main ?"
+    },
+    {
+      "name": "any launch counts as the agent's own work",
+      "file": "hooks/register.ts",
+      "old": ".some((l) => l.byAgent === id)",
+      "new": ".some(() => true)"
+    },
+    {
+      "name": "a prompt that is not a task notification is read as a notice",
+      "file": "hooks/register.ts",
+      "old": "const notice = e.origin.kind === 'task-notification' ? waitingNotice(e.text) : undefined",
+      "new": "const notice = waitingNotice(e.text)"
+    },
+    {
+      "name": "one subagent ping absorbs every later notice",
+      "file": "hooks/register.ts",
+      "old": "    if (isOwn && wait) wait.owed--\n",
+      "new": ""
+    },
+    {
+      "name": "a notice this mod's ping caused still reaches the parent",
+      "file": "hooks/register.ts",
+      "old": "    if (isOwn) return { drop: ABSORBED }\n",
+      "new": ""
+    },
+    {
+      "name": "the agent's own run does not void its pending ping",
+      "file": "hooks/register.ts",
+      "old": "          subCancel(id)\n          const w = subWaits.get(id)",
+      "new": "          const w = subWaits.get(id)"
+    },
+    {
+      "name": "the agent's own run keeps the old pause's count",
+      "file": "hooks/register.ts",
+      "old": "          if (w) { w.pings = 0; w.spent = 0; w.isPinging = false }\n",
+      "new": ""
+    },
+    {
+      "name": "a turn start carrying the ping's words starts a new pause",
+      "file": "hooks/register.ts",
+      "old": "const isOwnPing = e.text.includes(SUB_MARK)",
+      "new": "const isOwnPing = false"
+    },
+    {
+      "name": "session end leaves subagent pings armed",
+      "file": "hooks/register.ts",
+      "old": "for (const t of subTimers.values()) t.cancel()",
+      "new": ""
+    },
+    {
+      "name": "disabled, an agent's turn end is still logged and armed",
       "file": "hooks/register.ts",
       "old": "    if (!en0.on) return r\n",
       "new": ""
     },
     {
-      "name": "disabled, session.receive still logs",
-      "file": "hooks/register.ts",
-      "old": "    if (!(await env($)).on) return next(e)\n    const own = e.agentId === undefined",
-      "new": "    const own = e.agentId === undefined"
-    },
-    {
-      "name": "disabled, session.send is still logged",
-      "file": "hooks/register.ts",
-      "old": "if ((await env($)).on) void log($, 'session.send'",
-      "new": "void log($, 'session.send'"
-    },
-    {
       "name": "disabled, SubagentStop is still logged",
       "file": "hooks/register.ts",
-      "old": "if ((await env($)).on) void log($, 'classic.SubagentStop'",
-      "new": "void log($, 'classic.SubagentStop'"
-    },
-    {
-      "name": "disabled, a subagent's Stop is still logged",
-      "file": "hooks/register.ts",
-      "old": "if (env0.on && (sub.agent_id ?? sub.agentId) !== undefined) void log",
-      "new": "if ((sub.agent_id ?? sub.agentId) !== undefined) void log"
+      "old": "    if ((await env($)).on) {\n      if (e.agent_transcript_path)",
+      "new": "    {\n      if (e.agent_transcript_path)"
     },
     {
       "name": "disabled, an agent's turn start is still logged",
       "file": "hooks/register.ts",
       "old": "    const r = await next(e)\n    if (!(await env($)).on) return r\n    if (e.agentId !== undefined) {\n      // Each run",
       "new": "    const r = await next(e)\n    if (e.agentId !== undefined) {\n      // Each run"
-    },
-    {
-      "name": "the probe's turn-end status line is not logged",
-      "file": "hooks/register.ts",
-      "old": "await log($, 'sub.turn-end', { id, status: await agentStatus($, id), pings: w.pings, owed: w.owed })",
-      "new": ""
     },
     {
       "name": "a prompt carrying two notifications is claimed",
@@ -489,10 +549,136 @@
       "new": "[\\s\\S]*?"
     },
     {
-      "name": "an unknown absorb mode is kept",
+      "name": "every waiting notice reads as plugin-caused",
       "file": "hooks/subhold.ts",
-      "old": "(v === 'receive' || v === 'submit' || v === 'both' ? v : 'none')",
-      "new": "((v ?? 'none') as Absorb)"
+      "old": "isPluginCaused: BY_PLUGIN.test(text)",
+      "new": "isPluginCaused: true"
+    },
+    {
+      "name": "a notice no plugin's send caused is absorbed",
+      "file": "hooks/subhold.ts",
+      "old": "n !== undefined && n.isPluginCaused && w !== undefined && w.owed > 0",
+      "new": "n !== undefined && w !== undefined && w.owed > 0"
+    },
+    {
+      "name": "a notice no ping owes is absorbed",
+      "file": "hooks/subhold.ts",
+      "old": "n !== undefined && n.isPluginCaused && w !== undefined && w.owed > 0",
+      "new": "n !== undefined && n.isPluginCaused && w !== undefined"
+    },
+    {
+      "name": "subTail keeps rows from before a compaction",
+      "file": "hooks/subhold.ts",
+      "old": "if (r.type === 'system' && r.subtype === 'compact_boundary') cut = i",
+      "new": ""
+    },
+    {
+      "name": "subTail counts an API error row",
+      "file": "hooks/subhold.ts",
+      "old": "r.isApiErrorMessage === true || ",
+      "new": ""
+    },
+    {
+      "name": "subTail lets an older row replace the anchor",
+      "file": "hooks/subhold.ts",
+      "old": "if (anchor === undefined || at >= anchor.at) {",
+      "new": "{"
+    },
+    {
+      "name": "subTail: a request that wrote nothing clears the tier",
+      "file": "hooks/subhold.ts",
+      "old": "if (e1h + e5m > 0) tier =",
+      "new": "tier ="
+    },
+    {
+      "name": "subTail: any 1h write reads as the 1-hour tier",
+      "file": "hooks/subhold.ts",
+      "old": "e1h > 0 && e1h >= e5m ? 3600 : 300",
+      "new": "e1h > 0 ? 3600 : 300"
+    },
+    {
+      "name": "subTail never reads the 1-hour tier",
+      "file": "hooks/subhold.ts",
+      "old": "e1h > 0 && e1h >= e5m ? 3600 : 300",
+      "new": "300"
+    },
+    {
+      "name": "subDue ignores the engine's status",
+      "file": "hooks/subhold.ts",
+      "old": "  if (f.status !== 'waiting') return { ok: false, why: f.status === undefined ? 'status-unknown' : `status-${f.status}` }\n",
+      "new": ""
+    },
+    {
+      "name": "subDue pings an agent with no work of its own",
+      "file": "hooks/subhold.ts",
+      "old": "  if (!f.hasOwnWork) return { ok: false, why: 'no-own-work' }\n",
+      "new": ""
+    },
+    {
+      "name": "subDue reads a transcript it does not have",
+      "file": "hooks/subhold.ts",
+      "old": "  if (f.tail === null) return { ok: false, why: 'no-anchor' }\n",
+      "new": ""
+    },
+    {
+      "name": "subDue pings any tier",
+      "file": "hooks/subhold.ts",
+      "old": "  if (f.tail.tier !== 300) return { ok: false, why: f.tail.tier === 3600 ? 'tier-1h' : 'tier-unknown' }\n",
+      "new": ""
+    },
+    {
+      "name": "subDue pings a small context",
+      "file": "hooks/subhold.ts",
+      "old": "  if (f.tail.ctx < cfg.minCtx) return { ok: false, why: 'small-context' }\n",
+      "new": ""
+    },
+    {
+      "name": "subDue's context floor excludes the floor itself",
+      "file": "hooks/subhold.ts",
+      "old": "f.tail.ctx < cfg.minCtx",
+      "new": "f.tail.ctx <= cfg.minCtx"
+    },
+    {
+      "name": "subDue pings past M",
+      "file": "hooks/subhold.ts",
+      "old": "  if (w.pings >= cfg.maxPings) return { ok: false, why: 'exhausted' }\n",
+      "new": ""
+    },
+    {
+      "name": "subDue allows M + 1 pings",
+      "file": "hooks/subhold.ts",
+      "old": "w.pings >= cfg.maxPings",
+      "new": "w.pings > cfg.maxPings"
+    },
+    {
+      "name": "subDue pings past break-even",
+      "file": "hooks/subhold.ts",
+      "old": "  if (w.spent >= f.tail.ctx) return { ok: false, why: 'break-even' }\n",
+      "new": ""
+    },
+    {
+      "name": "subDue's break-even lets spend reach the context",
+      "file": "hooks/subhold.ts",
+      "old": "w.spent >= f.tail.ctx",
+      "new": "w.spent > f.tail.ctx"
+    },
+    {
+      "name": "subDue pings a dead entry",
+      "file": "hooks/subhold.ts",
+      "old": "  if (f.now > f.tail.at + cfg.late) return { ok: false, why: 'late' }\n",
+      "new": ""
+    },
+    {
+      "name": "subDue's late bound excludes its own edge",
+      "file": "hooks/subhold.ts",
+      "old": "f.now > f.tail.at + cfg.late",
+      "new": "f.now >= f.tail.at + cfg.late"
+    },
+    {
+      "name": "the subagent hold's late bound reaches the entry's 300 s",
+      "file": "hooks/subhold.ts",
+      "old": "{ every: 240, late: 295, maxPings: 12, minCtx: 20_000 }",
+      "new": "{ every: 240, late: 300, maxPings: 12, minCtx: 20_000 }"
     }
   ]
 }

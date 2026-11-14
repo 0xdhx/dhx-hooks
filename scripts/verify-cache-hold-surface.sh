@@ -7,9 +7,11 @@
 #           statusline stdin `prompt_cache` key dhx/statusline-wrapper.js reads as the fork-aware
 #           cache clock (HP-106): the wrapper falls back to the transcript silently if it goes,
 #           so EXPIRED over a held cache would return with no other signal
-#           and the summary CC gives the parent's notice for an agent that ended its turn with
-#           background work of its own (hooks/subhold.ts waitingNoticeFor matches those words:
-#           reworded, the subagent probe's absorb would silently take nothing)
+#           and the two facts the subagent hold's absorb reads in the parent's notice for an
+#           agent that ended its turn with background work of its own (hooks/subhold.ts
+#           waitingNotice): the summary's words, and the `toolu_plugin_` tool-use id a turn a
+#           plugin's send caused carries. Either one changed, the absorb silently takes nothing
+#           and the parent takes a turn for every ping
 #   types   (when a claude-code.d.ts for the build is found) the exact SessionCompactTrigger set the
 #           idle-compaction veto distinguishes by circumstance: a NEW trigger (an `idle` one, say) is
 #           a FAULT to review, since the veto could then name idle compaction directly
@@ -34,6 +36,7 @@ BINARY_FACTS=(
   'prompt_cache:{warm:'
   'caching_observed:'
   '"is waiting on its own background work"'
+  'toolu_plugin_'
 )
 TYPES_FACTS=(
   "export type SessionCompactTrigger = 'manual' | 'auto' | 'plugin' | 'precompute';"
