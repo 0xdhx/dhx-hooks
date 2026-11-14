@@ -4567,6 +4567,10 @@ _run_in "$_D/shared" 'F=-; git clean "$F"fd'
 _assert_block "QN-G4: FIX \"\$F\"fd completes clean -fd in a shared primary"
 _run_in "$_D/shared" 'F=-; git add "$F"A'
 _assert_block "QN-G5: FIX \"\$F\"A completes add -A in a shared primary"
+_run_in "$_D/shared" 'F=--forc; git push $F"e" origin main'
+_assert_block "QN-G6: FIX a bare reference ends at an opening quote (\$F\"e\")"
+_run_in "$_D/shared" 'F=--forc; git push $F\e origin main'
+_assert_block "QN-G7: FIX … at an escape (\$F\\e)"
 _run_in "$_D/shared" 'F=--forc; git push "$F""e" origin main'
 _assert_block "QN-G8: FIX … between two double-quoted strings"
 _run_in "$_D/shared" "F=--forc; bash -c 'F=--forc; git push \"\$F\"e origin main'"

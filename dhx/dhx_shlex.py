@@ -195,11 +195,12 @@ SIMPLE_BRACE_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 def brace_quote_ended_names(text):
-    """Write each double-quoted `$NAME` that its closing quote ends as `${NAME}`.
+    """Write each `$NAME` that a quote or a backslash ends as `${NAME}`, outside single quotes.
 
     shlex dequotes a word into one string, so `"$H"x` arrives as `$Hx` and VAR_RE read
-    the name `Hx`; bash ends the name at the closing quote (`H=/; rm -rf "$H"x` removes
-    `/x`). `${NAME}` is bash's same word there, so nothing else moves.
+    the name `Hx`; bash ends the name at the quote (`H=/; rm -rf "$H"x` removes `/x`), and
+    so at an opening quote or an escape (`$H"x"`, `$H''x`, `$H\\x`). `${NAME}` is bash's
+    same word in every one of these places, so nothing else moves.
 
     Only what this pass can read whole moves; the rest keeps the old reading. A word holding
     a literal `$` (escaped, single-quoted, or followed by a quote or a backslash: `"$"G`) is
@@ -245,7 +246,7 @@ def brace_quote_ended_names(text):
                 whole.add(word)
             if m:
                 j = m.end()
-                if quote == '"' and j < n and text[j] == '"':
+                if j < n and text[j] in "\"'\\":
                     # Only where a name character follows once the quotes are gone: elsewhere VAR_RE already
                     # ends the name there, and `"$H"` stays as written (its reason text included).
                     while j < n and text[j] in "\"'":

@@ -2281,6 +2281,7 @@ console.log('--- a $NAME head under a literal IFS (2026-11-11) ---');
   const words = (c, o = FT) => JSON.stringify(sc.extractCommands(c, o).commands.map((x) => x.words));
   const tok1 = (s) => sc.extractCommands(`echo ${s}`).commands[0].words[1];
   ok('QN1 FIX a double-quoted reference ends at its closing quote', words('F=--forc; git push "$F"e origin main') === '[["git","push","--force","origin","main"]]', words('F=--forc; git push "$F"e origin main'));
+  ok('QN2 FIX a bare reference ends at an opening quote, an escape and an empty pair', words('F=-; git clean $F"fd" $F\\fd $F""fd $F""""fd') === '[["git","clean","-fd","-fd","-fd","-fd"]]', words('F=-; git clean $F"fd" $F\\fd $F""fd $F""""fd'));
   ok('QN3 FIX two quoted strings side by side, and a prefix inside the quotes', words('F=-; G=x; git add "$F""A" "a$G"b') === '[["git","add","-A","axb"]]', words('F=-; G=x; git add "$F""A" "a$G"b'));
   ok('QN4 FIX a refspec: `+main` from `"$B"in`', words('B=+ma; git push origin "$B"in') === '[["git","push","origin","+main"]]', words('B=+ma; git push origin "$B"in'));
   ok('QN5 FIX an unset name stays unknown, under its own name', tok1('"$ZZQN"x') === '${ZZQN}x' && JSON.stringify(sc.extractCommands('echo "$ZZQN"x').commands[0].unknown) === '[1]', tok1('"$ZZQN"x'));

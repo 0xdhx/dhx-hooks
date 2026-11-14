@@ -5546,9 +5546,9 @@ function witnessedCuts(x) {
 }
 // QUOTE-ENDED NAMES (2026-11-13, brief 2026-10-13-extractor-quoted-reference-fused-with-following-text). A word's
 // text is its dequoted characters, so `"$F"e` arrives as `$Fe` and every reference scan read the name `Fe`; bash ends
-// the name at the closing quote (`F=--forc; git push "$F"e` pushes `--force`). Where the word's witness agrees with its
-// K12 record on every character's quoting and on every cut, each double-quoted `$NAME` whose name meets the closing
-// quote with a name character after it is written `${NAME}`,
+// the name at the quote (`F=--forc; git push "$F"e` pushes `--force`), and so at an opening quote, an escape or an
+// empty pair (`$F"e"`, `$F\e`, `$F''e`). Where the word's witness agrees with its K12 record on every character's
+// quoting and on every cut, each `$NAME` whose name meets a cut with a name character after it is written `${NAME}`,
 // in the text and in the raw source alike (`"${F}"e`, bash's same word), and the record is rebuilt to match; the
 // rebuilt token must witness again or the word keeps its old reading. A word holding a literal `$` (escaped or
 // single-quoted) keeps its old reading too: the scans downstream read every `$` of the dequoted text as a reference, so
@@ -5572,7 +5572,7 @@ function quoteEndedNames(x) {
   for (const c of w.cuts) isCut[c] = 1;
   const pairs = [];
   for (let i = 0; i < n; i++) {
-    if (s[i] !== '$' || w.kinds[i] !== 2) continue;
+    if (s[i] !== '$' || (w.kinds[i] !== 0 && w.kinds[i] !== 2)) continue;
     if (isCut[i + 1] || !/[A-Za-z_]/.test(s[i + 1] || '')) continue;
     let q = i + 2;
     while (q < n && !isCut[q] && NAME_CH_RE.test(s[q])) q++;

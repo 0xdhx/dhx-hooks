@@ -2174,6 +2174,9 @@
 {"cwd": "@SHARED@", "c": "B=+ma; git push origin \"$B\"in", "src": "2026-11-13 quote-ended names", "bash": "runs git push origin +main", "expect": "guard-block"}
 {"cwd": "@SHARED@", "c": "F=-; git clean \"$F\"fd", "src": "2026-11-13 quote-ended names", "bash": "runs git clean -fd", "expect": "guard-block"}
 {"cwd": "@SHARED@", "c": "F=-; git add \"$F\"A", "src": "2026-11-13 quote-ended names", "bash": "runs git add -A", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push $F\"e\" origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push $F\\e origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push $F\"\"e origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
 {"cwd": "@SHARED@", "c": "F=--forc; git push \"$F\"\"e\" origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
 {"cwd": "@SHARED@", "c": "F=--forc; git push \"$F\"''e origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
 {"cwd": "@SHARED@", "c": "F=--forc; git push \"$F\"e{,} origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force --force origin main", "expect": "guard-block"}
@@ -2197,6 +2200,7 @@
 {"cwd": "@NOREPO@", "c": "H=/x; rm -rf \"$H\"", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf /x"}
 {"cwd": "@RULEB@", "c": "H=/; rm -rf \"$H\"x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf /x"}
 {"cwd": "@RULEB@", "c": "H=s; rm -rf \"$H\"rc", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf src"}
+{"cwd": "@RULEB@", "c": "H=bui; rm -rf $H\"ld\"", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf build"}
 {"cwd": "@NOREPO@", "c": "rm -rf \"$ZZ_QN_UNSET\"x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf x (the name is unset)"}
 {"cwd": "@NOREPO@", "c": "H=/; rm -rf '$H'x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf $Hx (literal)"}
 {"cwd": "@NOREPO@", "c": "H=/; rm -rf \"\\$H\"x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf $Hx (literal)"}

@@ -802,6 +802,7 @@ _expect allow "QN-S1 FIX \"\$H\"x reads /x: allowed where rm -rf /x is (unconfig
 _expect allow "QN-S2 PIN control: rm -rf \"\$H\" with H=/x (unconfigured)" /tmp 'H=/x; rm -rf "$H"'
 _expect deny  "QN-S3 PIN rule B still refuses /x read the right way" "$R" 'H=/; rm -rf "$H"x'
 _expect deny  "QN-S4 FIX rule B judges the completed name: \"\$H\"rc is src" "$R" 'H=s; rm -rf "$H"rc' 'src'
+_expect allow "QN-S5 FIX … and \$H\"ld\" is the artifact build" "$R" 'H=bui; rm -rf $H"ld"'
 _expect deny  "QN-S6 FIX an unset name is refused under its own name" /tmp 'rm -rf "$ZZ_PROBE_UNSET"x' 'ZZ_PROBE_UNSET is not set' '!ZZ_PROBE_UNSETx'
 _expect deny  "QN-S7 PIN a name the quotes hold whole is that name (unset)" /tmp 'H=/; rm -rf "$Hx"' 'Hx is not set'
 # A `${…}` body is left as written: a brace written inside it would end its operator word early (`build` read `buildx}`).
