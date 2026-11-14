@@ -2274,5 +2274,45 @@ console.log('--- a $NAME head under a literal IFS (2026-11-11) ---');
   ok('MR15 FIX a backgrounded stretch moves with its list', jf('a && cd x & git y') === '[["0.1",["0.1.r1"]]]', jf('a && cd x & git y'));
 }
 
+// ── QUOTE-ENDED NAMES (2026-11-13; brief 2026-10-13-extractor-quoted-reference-fused-with-following-text)
+// A name ends where a quote or an escape starts or ends, as bash ends it: `"$F"e` is `${F}e`, not `$Fe`.
+{
+  const FT = { fillTopLevel: true };
+  const words = (c, o = FT) => JSON.stringify(sc.extractCommands(c, o).commands.map((x) => x.words));
+  const tok1 = (s) => sc.extractCommands(`echo ${s}`).commands[0].words[1];
+  ok('QN1 FIX a double-quoted reference ends at its closing quote', words('F=--forc; git push "$F"e origin main') === '[["git","push","--force","origin","main"]]', words('F=--forc; git push "$F"e origin main'));
+  ok('QN3 FIX two quoted strings side by side, and a prefix inside the quotes', words('F=-; G=x; git add "$F""A" "a$G"b') === '[["git","add","-A","axb"]]', words('F=-; G=x; git add "$F""A" "a$G"b'));
+  ok('QN4 FIX a refspec: `+main` from `"$B"in`', words('B=+ma; git push origin "$B"in') === '[["git","push","origin","+main"]]', words('B=+ma; git push origin "$B"in'));
+  ok('QN5 FIX an unset name stays unknown, under its own name', tok1('"$ZZQN"x') === '${ZZQN}x' && JSON.stringify(sc.extractCommands('echo "$ZZQN"x').commands[0].unknown) === '[1]', tok1('"$ZZQN"x'));
+  ok('QN6 PIN a name the quotes hold whole is read whole', tok1('"$Fe"') === '$Fe' && tok1('$Fe') === '$Fe' && tok1('"${F}"e') === '${F}e', tok1('"$Fe"'));
+  ok('QN7 PIN a `$` that is no reference is left as written', tok1("'$F'x") === '$Fx' && tok1('"\\$F"x') === '$Fx' && tok1('\\$F"x"') === '$Fx', [tok1("'$F'x"), tok1('"\\$F"x'), tok1('\\$F"x"')].join(' '));
+  ok('QN8 PIN no name character after the cut: the word is unchanged', tok1('"$F"/x') === '$F/x' && tok1('"$F"-x') === '$F-x' && tok1('"$F"') === '$F', tok1('"$F"/x'));
+  ok('QN9 PIN outside the witness grammar nothing moves ($\'…\', $"…", a substitution in the word)', tok1("$F$'e'") === '$Fe' && tok1('$F$"e"') === '$Fe' && words('F=--forc; git push "$F"e"$(true)" origin main').includes('$Fe'),
+    [tok1("$F$'e'"), tok1('$F$"e"')].join(' '));
+  ok('QN10 FIX a body reads the same: bash -c and eval', words(`F=--forc; bash -c 'F=--forc; git push "$F"e origin main'`).includes('"--force"') && words(`F=--forc; eval 'git push "$F"e origin main'`).includes('"--force"'),
+    words(`F=--forc; bash -c 'F=--forc; git push "$F"e origin main'`));
+  ok('QN11 FIX a fused brace word: `"$F"e{,}` is two words', words('F=--forc; git push "$F"e{,} origin') === '[["git","push","--force","--force","origin"]]', words('F=--forc; git push "$F"e{,} origin'));
+  // A value holding a reference stays as written and unknown (the table's rule, `X="$H"` too); only the name moves.
+  ok('QN12 FIX an assignment value names the same reference', words('H=/; X="$H"x; rm -rf "$X"') === '[["rm","-rf","${H}x"]]', words('H=/; X="$H"x; rm -rf "$X"'));
+  // The rewritten word keeps a K12 record its witness agrees with (cuts included), so the provenance readings still see it.
+  const { tokenize } = require(path.join(LIB, 'shell-tokenize.js'));
+  const raw = tokenize('"$F"e').tokens[0];
+  ok('QN13 PIN the tokenizer itself still reads `$Fe` (the change is the extractor\'s, not a K patch)', raw.text === '$Fe', raw.text);
+  ok('QN14 FIX the witness reports its cuts and raw offsets', !!sc.wordWitness && JSON.stringify(sc.wordWitness('"$F"e').cuts) === '[0,2]' && JSON.stringify(sc.wordWitness('$F\\e').cuts) === '[2,3]' &&
+    JSON.stringify(sc.wordWitness("a''b").cuts) === '[1]' && JSON.stringify(sc.wordWitness('"$F"e').at) === '[1,2,4]', JSON.stringify(sc.wordWitness('"$F"e')));
+  ok('QN16 PIN a word holding a literal `$` keeps its old reading (the scans fill every `$` of the dequoted text: `\\$G"$H"ld` is `$Gbuild` in bash)',
+    words('G=; H=bui; rm -rf \\$G"$H"ld') === '[["rm","-rf","$Hld"]]' && words(`F=--forc; git push '$G'"$F"e origin main`) === '[["git","push","$G$Fe","origin","main"]]',
+    words('G=; H=bui; rm -rf \\$G"$H"ld'));
+  const LN = 'F'.repeat(258);
+  ok('QN17 FIX a name past 255 characters still ends at its quote (the witness reads `${NAME}` of any length)',
+    words(`${LN}=--forc; git push "$${LN}"e origin main`) === '[["git","push","--force","origin","main"]]', words(`${LN}=--forc; git push "$${LN}"e origin main`).slice(0, 80));
+  // Every reference read, and the time grows with the word: 5,000 and 40,000 fused references, best of two each (a
+  // linear pass is ~8x; the bound 24x refuses a quadratic one, ~64x).
+  const qnT = (k) => { let best = Infinity, r = null; for (let n = 0; n < 2; n++) { const t0 = process.hrtime.bigint(); r = sc.extractCommands('echo ' + '"$F"e'.repeat(k)); best = Math.min(best, Number(process.hrtime.bigint() - t0) / 1e6); } return [best, r.commands[0].words[1] === '${F}e'.repeat(k)]; };
+  const qnS = qnT(5000), qnL = qnT(40000);
+  ok('QN15 FIX 40,000 fused references in one word are all read, in time linear in the word', qnS[1] && qnL[1] && qnL[0] < Math.max(qnS[0], 5) * 24,
+    JSON.stringify({ small: qnS, large: qnL }));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -190,6 +190,82 @@ def restore_substitutions(word, spans):
     return re.sub("\x01([0-9]+)\x01", lambda m: spans[int(m.group(1))], word)
 
 
+NAME_TAIL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+SIMPLE_BRACE_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def brace_quote_ended_names(text):
+    """Write each double-quoted `$NAME` that its closing quote ends as `${NAME}`.
+
+    shlex dequotes a word into one string, so `"$H"x` arrives as `$Hx` and VAR_RE read
+    the name `Hx`; bash ends the name at the closing quote (`H=/; rm -rf "$H"x` removes
+    `/x`). `${NAME}` is bash's same word there, so nothing else moves.
+
+    Only what this pass can read whole moves; the rest keeps the old reading. A word holding
+    a literal `$` (escaped, single-quoted, or followed by a quote or a backslash: `"$"G`) is
+    left whole, since VAR_RE reads every `$` of the dequoted word as a reference, so
+    `\\$G"$H"ld` would fill the literal `$G` beside the newly ended `$H` (bash: `$Gbuild`).
+    A backquote or a `${…}` with an operator ends the pass for the rest of the text and
+    leaves the word it sits in whole: VAR_RE reads such a body up to its first `}` and
+    quotes inside it do not nest as they read here (`${A:-"}$H"ld}`) (2026-11-13, brief
+    2026-10-13-extractor-quoted-reference-fused-with-following-text).
+    """
+    if "$" not in text:
+        return text
+    # One pass finds the names to brace and the words to leave whole (a word ends at an unquoted
+    # blank or operator character, where shlex ends it); the second writes the braces.
+    hits, whole, word = [], set(), 0
+    i, n, quote = 0, len(text), None
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            if c == "$":
+                whole.add(word)
+            quote = None if c == "'" else quote; i += 1; continue
+        if c == "`":
+            whole.add(word); break
+        if c == "\\":
+            if text[i + 1:i + 2] == "$":
+                whole.add(word)
+            i += 2; continue
+        if quote is None and c in " \t\n;&|<>()":
+            word += 1; i += 1; continue
+        if c == "'" and quote is None:
+            quote = "'"; i += 1; continue
+        if c == '"':
+            quote = None if quote == '"' else '"'; i += 1; continue
+        if c == "$" and text.startswith("{", i + 1):
+            m = SIMPLE_BRACE_RE.match(text, i + 1)
+            if not m:
+                whole.add(word); break
+            i = m.end(); continue
+        if c == "$":
+            m = NAME_TAIL_RE.match(text, i + 1)
+            if not m and text[i + 1:i + 2] in ("\"", "'", "\\"):
+                whole.add(word)
+            if m:
+                j = m.end()
+                if quote == '"' and j < n and text[j] == '"':
+                    # Only where a name character follows once the quotes are gone: elsewhere VAR_RE already
+                    # ends the name there, and `"$H"` stays as written (its reason text included).
+                    while j < n and text[j] in "\"'":
+                        j += 1
+                    if j < n and text[j] == "\\":
+                        j += 1
+                    if j < n and text[j].isascii() and (text[j].isalnum() or text[j] == "_"):
+                        hits.append((i, m.end(), word))
+                i = m.end(); continue
+        i += 1
+    out, last = [], 0
+    for at, end, w in hits:
+        if w in whole:
+            continue
+        out.append(text[last:at + 1] + "{" + text[at + 1:end] + "}")
+        last = end
+    out.append(text[last:])
+    return "".join(out)
+
+
 def words_redirects(text):
     """(shlex words, [(operator, target), …]) — redirections split out of the words.
 
@@ -197,6 +273,7 @@ def words_redirects(text):
     comes back as ("<<", TAG). Returns (None, None) on unbalanced quotes.
     """
     text, spans = protect_substitutions(text)
+    text = brace_quote_ended_names(text)
     try:
         lex = shlex.shlex(text, posix=True)
         lex.whitespace_split = True

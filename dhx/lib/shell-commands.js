@@ -109,7 +109,8 @@
 // the unwrap chain of that segment) —
 // including those no extracted command carries: on a group or subshell (`{ …; } > f`, `( … ) > f`),
 // a loop / `if` / `case` close, a function call, or a bare `exec > f`.
-//   words   the command's words, dequoted, after leading `NAME=` assignments (PATH= included)
+//   words   the command's words, dequoted (a `$NAME` a quote ends is written `${NAME}`: QUOTE-ENDED NAMES, at
+//           quoteEndedNames), after leading `NAME=` assignments (PATH= included)
 //           and wrapper commands are stripped — CC 2.1.292's deny-side wrapper table (bundle
 //           literal `tkr={env:`) plus time / nohup / timeout / nice / stdbuf.
 //   via     the unwrap chain that reached it ([] at top level), e.g. ['bash -c'], ['$()'].
@@ -473,7 +474,13 @@ function tokenize(text, options) {
     meter.chars += text.length;
     if (meter.chars - meter.base > BUDGET_REREAD && overBudget()) return { tokens: [] };
   }
-  return shellTokenize.tokenize(text, options);
+  const r = shellTokenize.tokenize(text, options);
+  // QUOTE-ENDED NAMES (at quoteEndedNames): a name ends at a quote, as bash ends it.
+  for (let k = 0; k < r.tokens.length; k++) {
+    const t = r.tokens[k];
+    if (t.kind === 'word' && t.frags && (t.expBare || t.expDouble)) { const u = quoteEndedNames(t); if (u) r.tokens[k] = u; }
+  }
+  return r;
 }
 
 // Work bounded by its caller and owed to no reading, so a string at the ceiling does not spend the ceiling on it.
@@ -3046,7 +3053,7 @@ class Extractor {
     if (empty) return { text: x.text, inert: null, empty };
     if (!(x.expBare || x.expDouble)) return null;
     const w = witnessed(x);
-    // One double-quoted string, whole: the dequoted text says where a name ends only there (`"$X"Y` reads as `$XY`).
+    // One double-quoted string, whole: the shapes below are read on the dequoted text, which keeps no quote boundary.
     if (!w || !ONE_DQ_RE.test(x.frags.raw)) return null;
     const head = !shellWord && HEAD_SHAPE_RE.test(w.text);
     if (!head && !ECHO_SHAPE_RE.test(w.text)) return null;
@@ -5431,22 +5438,31 @@ function braceTokens(x, off = false, prove = false) {
 // wordWitness(raw): the dequoted text of a word and each character's quoting, or null for anything outside its small
 // grammar (`$(`, a backquote, `$'`, `$"`, `$$`, a `${…}` other than `${NAME}`, a line continuation, an unclosed
 // quote, a bare metacharacter): unsupported keeps the old reading. Kinds: 0 bare, 1 single-quoted or escaped inside
-// double quotes, 2 double-quoted, 3 a bare backslash escape. `empties`: where an empty pair sits. No state read or written.
+// double quotes, 2 double-quoted, 3 a bare backslash escape. `empties`: where an empty pair sits. `cuts`: every text
+// position where a quoted string or an escape starts or ends, ascending. `at`: each character's index in raw. No state
+// read or written.
 /*
 presteer-evidence: reports/2026-11-05-presteer-extractor-per-reference-expansion-provenance-evidence/presteer-release-1.json
 */
-const WITNESS_REF_RE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}/;
+// Sticky, read in place: a name of any length is one `${NAME}` span (a 260-character window refused a longer one, so a
+// quote-ended name rewritten as `${NAME}` past 255 characters lost its witness).
+const WITNESS_REF_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/y;
 function wordWitness(raw) {
   let text = '';
   const kinds = [];
   const empties = [];
-  const add = (t, k) => { text += t; for (let n = 0; n < t.length; n++) kinds.push(k); };
+  const cuts = [];
+  const at = [];
+  // `r`: the raw index of t's first character; t is always contiguous in raw.
+  const add = (t, k, r) => { text += t; for (let n = 0; n < t.length; n++) { kinds.push(k); at.push(r + n); } };
+  const cut = () => { if (cuts[cuts.length - 1] !== text.length) cuts.push(text.length); };
   // A `$` at i, bare or double-quoted: its span's length, 0 when the grammar stops here.
   const dollar = (i) => {
     const n = raw[i + 1];
     if (n === '(' || n === "'" || n === '"' || n === '$' || n === '`') return 0;
     if (n !== '{') return 1;
-    const m = WITNESS_REF_RE.exec(raw.slice(i, i + 260));
+    WITNESS_REF_RE.lastIndex = i;
+    const m = WITNESS_REF_RE.exec(raw);
     return m ? m[0].length : 0;
   };
   let i = 0;
@@ -5454,17 +5470,22 @@ function wordWitness(raw) {
     const c = raw[i];
     if (c === '\\') {
       if (i + 1 >= raw.length || raw[i + 1] === '\n') return null;
-      add(raw[i + 1], 3);
+      cut();
+      add(raw[i + 1], 3, i + 1);
+      cut();
       i += 2;
     } else if (c === "'") {
       const j = raw.indexOf("'", i + 1);
       if (j === -1) return null;
       if (j === i + 1) empties.push(text.length);
-      add(raw.slice(i + 1, j), 1);
+      cut();
+      add(raw.slice(i + 1, j), 1, i + 1);
+      cut();
       i = j + 1;
     } else if (c === '"') {
       let j = i + 1;
       if (raw[j] === '"') empties.push(text.length);
+      cut();
       for (;;) {
         if (j >= raw.length) return null;
         const d = raw[j];
@@ -5473,25 +5494,26 @@ function wordWitness(raw) {
         if (d === '\\') {
           const e = raw[j + 1];
           if (e === undefined || e === '\n') return null;
-          if ('$`"\\'.includes(e)) { add(e, 1); j += 2; } else { add(d, 2); j += 1; }
+          if ('$`"\\'.includes(e)) { cut(); add(e, 1, j + 1); cut(); j += 2; } else { add(d, 2, j); j += 1; }
         } else if (d === '$') {
           const n = dollar(j);
           if (!n) return null;
-          add(raw.slice(j, j + n), 2);
+          add(raw.slice(j, j + n), 2, j);
           j += n;
-        } else { add(d, 2); j += 1; }
+        } else { add(d, 2, j); j += 1; }
       }
+      cut();
       i = j + 1;
     } else if (c === '$') {
       const n = dollar(i);
       if (!n) return null;
-      add(raw.slice(i, i + n), 0);
+      add(raw.slice(i, i + n), 0, i);
       i += n;
     } else if (/[\s;&|<>()`]/.test(c)) {
       return null;
-    } else { add(c, 0); i += 1; }
+    } else { add(c, 0, i); i += 1; }
   }
-  return { text, kinds, empties };
+  return { text, kinds, empties, cuts, at };
 }
 // A word's witness when it agrees with the word's K12 record, else null: the text, every character's quoting and every
 // empty pair. A copied token (`{ ...x }`) has no record (K12: non-enumerable), so a rewrite voids it.
@@ -5511,6 +5533,73 @@ function witnessed(x) {
   for (let i = 0; i < n; i++) if ((w.kinds[i] === 3 ? 1 : w.kinds[i]) !== kinds[i]) return null;
   if (empties.length !== w.empties.length || empties.some((e, i) => e !== w.empties[i])) return null;
   return w;
+}
+// The witness when its cuts are the K12 record's too (every fragment's start and end), else null: where a quoted string
+// or an escape starts or ends is a second fact, not implied by the kinds (`"$F""d"` is all double-quoted).
+function witnessedCuts(x) {
+  const w = witnessed(x);
+  if (!w) return null;
+  const fc = new Set();
+  for (const [a, b] of x.frags.list) { fc.add(a); fc.add(b); }
+  if (fc.size !== w.cuts.length || w.cuts.some((c) => !fc.has(c))) return null;
+  return w;
+}
+// QUOTE-ENDED NAMES (2026-11-13, brief 2026-10-13-extractor-quoted-reference-fused-with-following-text). A word's
+// text is its dequoted characters, so `"$F"e` arrives as `$Fe` and every reference scan read the name `Fe`; bash ends
+// the name at the closing quote (`F=--forc; git push "$F"e` pushes `--force`). Where the word's witness agrees with its
+// K12 record on every character's quoting and on every cut, each double-quoted `$NAME` whose name meets the closing
+// quote with a name character after it is written `${NAME}`,
+// in the text and in the raw source alike (`"${F}"e`, bash's same word), and the record is rebuilt to match; the
+// rebuilt token must witness again or the word keeps its old reading. A word holding a literal `$` (escaped or
+// single-quoted) keeps its old reading too: the scans downstream read every `$` of the dequoted text as a reference, so
+// `\$G"$H"ld` would fill the literal `$G` beside the newly ended `$H` (bash: `$Gbuild`). Every reference scan downstream (REF_RE, the
+// head readings, the runtime-write scan, the scope guard's targets) then reads the name bash reads. Outside the
+// witness's grammar (`$'…'`, `$"…"`, a substitution in the word, `${…}` with an operator) nothing moves. One pass over
+// a word the tokenizer just read, so, like collectSubstitutions, it is not charged to the step budget.
+/*
+presteer-evidence: reports/2026-11-13-presteer-extractor-quoted-reference-fused-evidence/presteer-release-2.json
+*/
+const NAME_CH_RE = /[A-Za-z0-9_]/;
+const FUSED_HINT_RE = /\$[A-Za-z_]/;
+function quoteEndedNames(x) {
+  const s = x.text;
+  if (!x.frags || (x.subs || []).length || !FUSED_HINT_RE.test(s)) return null;
+  const w = witnessedCuts(x);
+  if (!w) return null;
+  const n = s.length;
+  for (let i = 0; i < n; i++) if (s[i] === '$' && (w.kinds[i] === 1 || w.kinds[i] === 3)) return null;
+  const isCut = new Uint8Array(n + 1);
+  for (const c of w.cuts) isCut[c] = 1;
+  const pairs = [];
+  for (let i = 0; i < n; i++) {
+    if (s[i] !== '$' || w.kinds[i] !== 2) continue;
+    if (isCut[i + 1] || !/[A-Za-z_]/.test(s[i + 1] || '')) continue;
+    let q = i + 2;
+    while (q < n && !isCut[q] && NAME_CH_RE.test(s[q])) q++;
+    if (q < n && NAME_CH_RE.test(s[q])) pairs.push([i, q]);
+    i = q - 1;
+  }
+  if (!pairs.length) return null;
+  // Text index i moves right by one for each `{` before it (after a `$` at p < i) and each `}` at or before it (q <= i).
+  const shift = new Int32Array(n + 1);
+  for (const [p, q] of pairs) { shift[p + 1]++; shift[q]++; }
+  for (let i = 1; i <= n; i++) shift[i] += shift[i - 1];
+  const map = (i) => i + shift[i];
+  let text = '';
+  let last = 0;
+  for (const [p, q] of pairs) { text += s.slice(last, p + 1) + '{' + s.slice(p + 1, q) + '}'; last = q; }
+  text += s.slice(last);
+  const f = x.frags;
+  const ins = [];
+  for (const [p, q] of pairs) { ins.push([w.at[p] + 1, '{'], [w.at[q - 1] + 1, '}']); }
+  let raw = '';
+  last = 0;
+  for (const [r, ch] of ins) { raw += f.raw.slice(last, r) + ch; last = r; }
+  raw += f.raw.slice(last);
+  const tok = { ...x, text };
+  Object.defineProperty(tok, 'frags', { value: { of: text, list: f.list.map(([a, b, k]) => [map(a), map(b), k]), raw } });
+  const v = witnessedCuts(tok);
+  return v && v.text === text ? tok : null;
 }
 // Whether bash's brace pass leaves a quoted brace word as written, for a word that is exactly `--{…}`: nothing before it
 // (`-fde{','}` stays a cluster git reads), no tail, no glob (`--har[d{',']` is `--hard` after pathname expansion), no

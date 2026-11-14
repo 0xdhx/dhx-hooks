@@ -4554,6 +4554,47 @@ _run_in "$_D/enr" "$_ge70_s$(head -c $((65537 - ${#_ge70_s})) /dev/zero | tr '\0
 _assert_allow "GE71: PIN the GE54 shape padded to 65,537 bytes is read as before (allowed, as on base): the joined pass is bounded at 64 KiB (0 such calls in 60 days)"
 unset _ge70_s
 
+# ── QUOTE-ENDED NAMES (2026-11-13, brief 2026-10-13-extractor-quoted-reference-fused-with-following-text) ──
+# bash ends a name at a quote or an escape: `"$F"e` is `${F}e` (per the shell oracle, `F=--forc; git push "$F"e`
+# runs push --force). Before the change every reader took the name `Fe`, unset, and the call was allowed.
+_run_in "$_D/shared" 'F=--forc; git push "$F"e origin main'
+_assert_block "QN-G1: FIX \"\$F\"e completes --force (push)"
+_run_in "$_D/shared" 'F=-; git push "$F"f origin main'
+_assert_block "QN-G2: FIX \"\$F\"f completes -f (push)"
+_run_in "$_D/shared" 'B=+ma; git push origin "$B"in'
+_assert_block "QN-G3: FIX \"\$B\"in completes the refspec +main (push)"
+_run_in "$_D/shared" 'F=-; git clean "$F"fd'
+_assert_block "QN-G4: FIX \"\$F\"fd completes clean -fd in a shared primary"
+_run_in "$_D/shared" 'F=-; git add "$F"A'
+_assert_block "QN-G5: FIX \"\$F\"A completes add -A in a shared primary"
+_run_in "$_D/shared" 'F=--forc; git push "$F""e" origin main'
+_assert_block "QN-G8: FIX … between two double-quoted strings"
+_run_in "$_D/shared" "F=--forc; bash -c 'F=--forc; git push \"\$F\"e origin main'"
+_assert_block "QN-G9: FIX the same inside a bash -c body"
+_run_in "$_D/shared" 'read F <<< --forc; git push "$F"e origin main'
+_assert_block "QN-G10: FIX a run-time value (read) completed the same way"
+_run_in "$_D/shared" 'F=--har; git reset "$F"d'
+_assert_block "QN-G11: PIN \"\$F\"d reset stays refused (already refused before the change)"
+_run_in "$_D/shared" 'read F <<< --har; git reset "$F"d'
+_assert_block "QN-G12: PIN the read form of QN-G11 stays refused"
+_run_in "$_D/shared" 'F=--force; git push "$F" origin main'
+_assert_block "QN-G13: PIN control: the unfused --force"
+_run_in "$_D/shared" 'F=-A; git add "$F"'
+_assert_block "QN-G14: PIN control: the unfused add -A"
+_run_in "$_D/shared" 'F=--forc; git push "$F"_ origin main'
+_assert_allow "QN-G15: PIN the quote ends the name, and \"\$F\"_ is the harmless --forc_"
+_run_in "$_D/shared" 'F=-; git status "$F"s'
+_assert_allow "QN-G16: PIN a completed harmless flag (status -s) stays allowed"
+_run_in "$_D/shared" 'F=--sof; git reset "$F"t'
+_assert_allow "QN-G17: FIX (a removed refusal, as bash reads it) a completed --soft reset is allowed, as \"git reset --soft\" is; refused before the change as an unknown reset word"
+
+_run_in "$_D/shared" 'G=; F=--forc; git push "\$G""$F"e origin main'
+_assert_allow "QN-G18: PIN a word holding a literal \$ keeps its old reading (bash pushes the harmless \$G--force; allowed before the change)"
+_ln=$(printf 'F%.0s' $(seq 258))
+_run_in "$_D/shared" "$_ln=--forc; git push \"\$$_ln\"e origin main"
+_assert_block "QN-G19: FIX a 258-character name ends at its quote too (push --force)"
+unset _ln
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"

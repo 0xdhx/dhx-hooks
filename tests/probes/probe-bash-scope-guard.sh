@@ -795,6 +795,35 @@ while IFS=$'\x1f' read -r _f _g _d _s _n; do
   else echo "FAIL $_w  $_n — got $_got rc=$RC (backstop ${_T5} s) ${OUT:0:300}"; FAILED=$((FAILED + 1)); fi
 done < <(tr '\t' '\037' < "$_PA/cells.tsv")
 
+# QUOTE-ENDED NAMES (2026-11-13, brief 2026-10-13-extractor-quoted-reference-fused-with-following-text): bash ends a
+# name at a quote or an escape, so `H=/; rm -rf "$H"x` removes `/x` (shell oracle). Before the change the walk read
+# the name `Hx` (unset) and refused everywhere; read as `/x`, an unconfigured directory allows it, as it allows `/x`.
+_expect allow "QN-S1 FIX \"\$H\"x reads /x: allowed where rm -rf /x is (unconfigured)" /tmp 'H=/; rm -rf "$H"x'
+_expect allow "QN-S2 PIN control: rm -rf \"\$H\" with H=/x (unconfigured)" /tmp 'H=/x; rm -rf "$H"'
+_expect deny  "QN-S3 PIN rule B still refuses /x read the right way" "$R" 'H=/; rm -rf "$H"x'
+_expect deny  "QN-S4 FIX rule B judges the completed name: \"\$H\"rc is src" "$R" 'H=s; rm -rf "$H"rc' 'src'
+_expect deny  "QN-S6 FIX an unset name is refused under its own name" /tmp 'rm -rf "$ZZ_PROBE_UNSET"x' 'ZZ_PROBE_UNSET is not set' '!ZZ_PROBE_UNSETx'
+_expect deny  "QN-S7 PIN a name the quotes hold whole is that name (unset)" /tmp 'H=/; rm -rf "$Hx"' 'Hx is not set'
+# A `${…}` body is left as written: a brace written inside it would end its operator word early (`build` read `buildx}`).
+_expect deny  "QN-S9 PIN a word holding a literal \$ keeps its old reading: \\\$G\"\$H\"ld is \$Gbuild in bash, no artifact (rule B)" "$R" 'G=; H=bui; rm -rf \$G"$H"ld'
+_expect deny  "QN-S10 PIN a \$ before a closing quote is literal: \"\$\"G\"\$H\"ld is \$Gbuild in bash, the word keeps its old reading (rule B)" "$R" 'G=; H=bui; rm -rf "$"G"$H"ld'
+_expect deny  "QN-S11 PIN a \${…} with an operator ends the pass: \${A:-\"}\$H\"ld} is src in bash (rule B)" "$R" 'A=src; H=/../build/; rm -rf ${A:-"}$H"ld}'
+# STATED PRICE (operator ruling "B", 2026-11-14; reports/2026-11-13-presteer-extractor-quoted-reference-fused-evidence/
+# stated-price.md): read as bash ends the name, a fused target takes the value the walk's value model holds, which can be
+# a literal bash does not hold at the rm, as the unfused twins already are. Bash removes a non-artifact in each; the fix is
+# .planning/backlog/2026-11-14-scope-guard-value-models-trust-values-bash-does-not-hold.md, which flips these cells.
+_expect allow "QN-S12 PRICE a branch that may not run: bash removes ld (the twin \"\$H\"/src is allowed at HEAD)" "$R" 'if false; then H=bui; fi; rm -rf "$H"ld'
+_expect allow "QN-S13 PRICE a command-prefix binding: bash removes srcld" "$R" 'H=src; H=bui rm -rf "$H"ld'
+_expect allow "QN-S14 PRICE a shell-set name: bash removes <number>ld" "$R" 'RANDOM=bui; rm -rf "$RANDOM"ld'
+_expect allow "QN-S15 PRICE the bash -c form of unset: bash removes ld" "$R" "bash -c 'H=bui; unset H; rm -rf \"\$H\"ld'"
+# Runtime writes and unset through a fused assignment (operator answer "Extend B, this landing", 2026-11-14; same file,
+# second table): owned by the 2026-10-13 runtime-writes brief (S16) and the 2026-11-14 value-model brief (S17-S19).
+_expect allow "QN-S16 PRICE printf -v replaced the literal: bash removes srcld" "$R" 'X=bui; printf -v X %s src; rm -rf "$X"ld'
+_expect allow "QN-S17 PRICE printf -v inside bash -c (the extractor table's one unmodelled write): bash removes srcld" "$R" "bash -c 'X=bui; printf -v X %s src; rm -rf \"\$X\"ld'"
+_expect allow "QN-S18 PRICE eval replaced the literal: bash removes srcld" "$R" 'X=bui; eval X=src; rm -rf "$X"ld'
+_expect allow "QN-S19 PRICE unset through a fused assignment value: bash removes ld" "$R" 'H=b; X="$H"ui; unset X; rm -rf "$X"ld'
+_expect allow "QN-S8 PIN \${A:-\"\$H\"x} with A=build is the artifact build (rule B)" "$R" 'A=build; rm -rf ${A:-"$H"x}'
+
 echo
 echo "$PASSED passed, $FAILED failed"
 [[ "$FAILED" == 0 ]]

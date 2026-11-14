@@ -2169,3 +2169,35 @@
 {"cwd": "@SHARED@", "c": "echo -e '\\x67it\\0040reset --hard' | bash", "src": "2026-11-12 git guard prefilter brace and producer", "bash": "runs git reset --hard", "expect": "guard-block"}
 {"cwd": "@SHARED@", "c": "printf '%b' '\\x67it\\0040reset --hard' | bash", "src": "2026-11-12 git guard prefilter brace and producer", "bash": "runs git reset --hard", "expect": "guard-block"}
 {"cwd": "@SOLO@", "c": "export GIT_CONFIG_COUNT=1; echo {0..9}{0..9}{0..1}gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.gc.; git status", "src": "2026-11-12 git guard prefilter brace and producer", "bash": "runs export, echo (200 words), git status"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push \"$F\"e origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=-; git push \"$F\"f origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push -f origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "B=+ma; git push origin \"$B\"in", "src": "2026-11-13 quote-ended names", "bash": "runs git push origin +main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=-; git clean \"$F\"fd", "src": "2026-11-13 quote-ended names", "bash": "runs git clean -fd", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=-; git add \"$F\"A", "src": "2026-11-13 quote-ended names", "bash": "runs git add -A", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push \"$F\"\"e\" origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push \"$F\"''e origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push \"$F\"e{,} origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; bash -c 'F=--forc; git push \"$F\"e origin main'", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; eval 'git push \"$F\"e origin main'", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "read F <<< --forc; git push \"$F\"e origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "for F in --forc; do git push \"$F\"e origin main; done", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; cd /tmp && git push \"$F\"e origin main", "src": "2026-11-13 quote-ended names", "bash": "runs cd, git push --force origin main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; echo \"$(git push \"$F\"e origin main)\"", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main, echo", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=-; git checkout \"$F\"f main", "src": "2026-11-13 quote-ended names", "bash": "runs git checkout -f main", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--har; git reset \"$F\"d", "src": "2026-11-13 quote-ended names", "bash": "runs git reset --hard", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "read F <<< --har; git reset \"$F\"d", "src": "2026-11-13 quote-ended names", "bash": "runs read, git reset --hard", "expect": "guard-block"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push \"$F\"_ origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --forc_ origin main"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push \"$Fe\" origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push \u0027\u0027 origin main (Fe unset: an empty word)"}
+{"cwd": "@SHARED@", "c": "F=-; git status \"$F\"s", "src": "2026-11-13 quote-ended names", "bash": "runs git status -s"}
+{"cwd": "@SHARED@", "c": "F=--sof; git reset \"$F\"t", "src": "2026-11-13 quote-ended names", "bash": "runs git reset --soft"}
+{"cwd": "@SHARED@", "c": "F=-; git clean \"$F\"n", "src": "2026-11-13 quote-ended names", "bash": "runs git clean -n"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push \"$F\"e\"$(true)\" origin main", "src": "2026-11-13 quote-ended names", "bash": "runs true, git push --force origin main (residual: a word holding a substitution)"}
+{"cwd": "@SHARED@", "c": "F=--forc; git push $F$'e' origin main", "src": "2026-11-13 quote-ended names", "bash": "runs git push --force origin main (residual: $'\u2026' is outside the witness grammar)"}
+{"cwd": "@NOREPO@", "c": "H=/; rm -rf \"$H\"x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf /x"}
+{"cwd": "@NOREPO@", "c": "H=/x; rm -rf \"$H\"", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf /x"}
+{"cwd": "@RULEB@", "c": "H=/; rm -rf \"$H\"x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf /x"}
+{"cwd": "@RULEB@", "c": "H=s; rm -rf \"$H\"rc", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf src"}
+{"cwd": "@NOREPO@", "c": "rm -rf \"$ZZ_QN_UNSET\"x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf x (the name is unset)"}
+{"cwd": "@NOREPO@", "c": "H=/; rm -rf '$H'x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf $Hx (literal)"}
+{"cwd": "@NOREPO@", "c": "H=/; rm -rf \"\\$H\"x", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf $Hx (literal)"}
+{"cwd": "@NOREPO@", "c": "H=/; rm -rf $$H\"x\"", "src": "2026-11-13 quote-ended names", "bash": "runs rm -rf <pid>Hx"}
