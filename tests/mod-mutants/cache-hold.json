@@ -349,6 +349,150 @@
       "file": "hooks/liveness.ts",
       "old": "s.at - w0.last.at > 2 * cfg.period",
       "new": "s.at - w0.last.at >= 2 * cfg.period"
+    },
+    {
+      "name": "the probe pings past its per-agent cap",
+      "file": "hooks/register.ts",
+      "old": "if (e.subEvery === undefined || w.pings >= e.subMax) return",
+      "new": "if (e.subEvery === undefined) return"
+    },
+    {
+      "name": "the probe arms with no period set",
+      "file": "hooks/register.ts",
+      "old": "if (e.subEvery === undefined || w.pings >= e.subMax) return",
+      "new": "if (w.pings >= e.subMax) return"
+    },
+    {
+      "name": "a due probe ping skips its waiting recheck",
+      "file": "hooks/register.ts",
+      "old": "if (status !== 'waiting') { await log($, 'sub.ping-skip', { id, status }); return }",
+      "new": ""
+    },
+    {
+      "name": "an undelivered probe ping is counted and owes a notice",
+      "file": "hooks/register.ts",
+      "old": "if (r.isDelivered) { w.pings++; w.owed++ }",
+      "new": "w.pings++; w.owed++"
+    },
+    {
+      "name": "an agent's turn start leaves its probe ping armed",
+      "file": "hooks/register.ts",
+      "old": "if (w) { w.timer?.cancel(); w.timer = undefined }",
+      "new": ""
+    },
+    {
+      "name": "a second turn end doubles the pending probe ping",
+      "file": "hooks/register.ts",
+      "old": "  const w = subOf(id)\n  w.timer?.cancel(); w.timer = undefined\n",
+      "new": "  const w = subOf(id)\n"
+    },
+    {
+      "name": "absorb ignores which hook was chosen",
+      "file": "hooks/register.ts",
+      "old": "  if (e.subAbsorb !== via && e.subAbsorb !== 'both') return undefined\n",
+      "new": ""
+    },
+    {
+      "name": "a waiting notice no ping owes is absorbed",
+      "file": "hooks/register.ts",
+      "old": "if (!w || w.owed <= 0) return undefined",
+      "new": "if (!w) return undefined"
+    },
+    {
+      "name": "one probe ping absorbs every later notice",
+      "file": "hooks/register.ts",
+      "old": "  w.owed--\n",
+      "new": ""
+    },
+    {
+      "name": "a prompt that is not a task notification is absorbed",
+      "file": "hooks/register.ts",
+      "old": "const own = e.origin.kind === 'task-notification' ? await subAbsorbs($, e.text, 'submit') : undefined",
+      "new": "const own = await subAbsorbs($, e.text, 'submit')"
+    },
+    {
+      "name": "a delivery for an agent's loop is absorbed",
+      "file": "hooks/register.ts",
+      "old": "const own = e.agentId === undefined ? await subAbsorbs($, e.text, 'receive') : undefined",
+      "new": "const own = await subAbsorbs($, e.text, 'receive')"
+    },
+    {
+      "name": "an agent's turn end asks the engine with no probe and no log",
+      "file": "hooks/register.ts",
+      "old": "if (en0.subEvery !== undefined || en0.log) void serial(() => subAfterTurn($, id))",
+      "new": "void serial(() => subAfterTurn($, id))"
+    },
+    {
+      "name": "session end leaves probe pings armed",
+      "file": "hooks/register.ts",
+      "old": "for (const w of subWaits.values()) w.timer?.cancel()",
+      "new": ""
+    },
+    {
+      "name": "disabled, an agent's turn end still runs the probe",
+      "file": "hooks/register.ts",
+      "old": "    if (!en0.on) return r\n",
+      "new": ""
+    },
+    {
+      "name": "disabled, session.receive still logs",
+      "file": "hooks/register.ts",
+      "old": "    if (!(await env($)).on) return next(e)\n    const own = e.agentId === undefined",
+      "new": "    const own = e.agentId === undefined"
+    },
+    {
+      "name": "disabled, session.send is still logged",
+      "file": "hooks/register.ts",
+      "old": "if ((await env($)).on) void log($, 'session.send'",
+      "new": "void log($, 'session.send'"
+    },
+    {
+      "name": "disabled, SubagentStop is still logged",
+      "file": "hooks/register.ts",
+      "old": "if ((await env($)).on) void log($, 'classic.SubagentStop'",
+      "new": "void log($, 'classic.SubagentStop'"
+    },
+    {
+      "name": "disabled, a subagent's Stop is still logged",
+      "file": "hooks/register.ts",
+      "old": "if (env0.on && (sub.agent_id ?? sub.agentId) !== undefined) void log",
+      "new": "if ((sub.agent_id ?? sub.agentId) !== undefined) void log"
+    },
+    {
+      "name": "disabled, an agent's turn start is still logged",
+      "file": "hooks/register.ts",
+      "old": "    const r = await next(e)\n    if (!(await env($)).on) return r\n    if (e.agentId !== undefined) {\n      // Each run",
+      "new": "    const r = await next(e)\n    if (e.agentId !== undefined) {\n      // Each run"
+    },
+    {
+      "name": "the probe's turn-end status line is not logged",
+      "file": "hooks/register.ts",
+      "old": "await log($, 'sub.turn-end', { id, status: await agentStatus($, id), pings: w.pings, owed: w.owed })",
+      "new": ""
+    },
+    {
+      "name": "a prompt carrying two notifications is claimed",
+      "file": "hooks/subhold.ts",
+      "old": "  if ((text.match(BLOCK) ?? []).length !== 1) return undefined\n",
+      "new": ""
+    },
+    {
+      "name": "any notice of an agent reads as the waiting notice",
+      "file": "hooks/subhold.ts",
+      "old": " is waiting on its own background work<\\/summary>/",
+      "new": "<\\/summary>/"
+    },
+    {
+      "name": "a waiting summary outside its notification counts",
+      "file": "hooks/subhold.ts",
+      "old": "(?:(?!<\\/task-notification>)[\\s\\S])*?",
+      "new": "[\\s\\S]*?"
+    },
+    {
+      "name": "an unknown absorb mode is kept",
+      "file": "hooks/subhold.ts",
+      "old": "(v === 'receive' || v === 'submit' || v === 'both' ? v : 'none')",
+      "new": "((v ?? 'none') as Absorb)"
     }
   ]
 }
