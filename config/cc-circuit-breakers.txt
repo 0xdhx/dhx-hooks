@@ -1,4 +1,4 @@
-# baseline-build: 2.1.323
+# baseline-build: 2.1.325
 registry dangerousRemoval bypassImmune=1 classifierRouted=1 autoModeDeny=1 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=1
 registry backgroundOperator bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
 registry suspiciousWindowsPath bypassImmune=0 classifierRouted=1 autoModeDeny=0 hostPersonOnly=0 localProjectionOnly=0 servedUnplaceable=0 waivableInBypass=0
@@ -93,9 +93,11 @@ reducer .decisionReason
 reducer .type
 reducer "sandboxOverride"
 reducer .decisionReason
+reducer .behavior
+reducer "ask"
 reducer .decisionReason
 reducer "permission_bypass_removal_prompt_waived"
-callers crashIsObjection set=14 read=3
+callers crashIsObjection set=12 read=3
 resolver exclude _(_?.mcpInfo)
 resolver exclude _(_?.mcpInfo)
 resolver exclude _?.excludedFromModeBypassAllow?.()===!0
@@ -104,7 +106,9 @@ resolver answers _.canAutoClassifierRun===!0?"auto":"default"
 resolver unit function _0(_1,_2){let _3=_4(_1,_2),_5=_2.mode==="bypassPermissions"||_2.mode==="auto"||_6(_2.mode,_2.isBypassPermissionsModeAvailable);if(typeof _3==="string"&&_5)return _3;if(_5&&(_7(_1?.mcpInfo)||_8(_1?.mcpInfo)||_1?.excludedFromModeBypassAllow?.()===!0||_9(_1?.mcpInfo)&&_2.chromeClassifierFloorEnabled===!0))return _2.canAutoClassifierRun===!0?"auto":"default";return _2.mode}
 resolver unit function _0(_1,_2){let _3=_1?.mcpInfo?.serverName;return _3!==void 0&&_2.mcpPermissionModeOverrides!==void 0?_4(_2.mcpPermissionModeOverrides,_3):void 0}
 bypass function _0(_1,_2,_3,_4){return(_2==="bypassPermissions"||_5(_2,_3)&&_4!==!0)&&_1.excludedFromModeBypassAllow?.()!==!0}
+bypass caller function _0(_1,_2,_3,_4,_5){if(typeof _1.getPath!=="function")return{behavior:"ask",message:`Claude requested permissions to use ${_1.name}, but you haven't granted it yet.`};let _6=_1.getPath(_2),_7=_4??_8(_6),_9=_7.spellings,_10,_11=()=>_10??=_12(_6),_13,_14=()=>{if(_13===void 0)try{_13=_15()&&_16(`${_3.mode}:${_11()}`)&&_17(_11())}catch{_13=!1}return _13};for(let _18 _19 _9){let _20=_21(_18,_3,"read","deny");if(_20)return{behavior:"deny",message:`Permission to read ${_22(_6)} has been denied.`,decisionReason:{type:"rule",rule:_20}}}if(_23()){let _18=_24(_6);if(_25(_18===null?_9:[..._9,_18]))return _26}let _27=_28(_3);if(_3.restricted||_27){let _18=_3.blockFileToolReadsOutsideWorkingDirectories===!0,_20=_18&&_3.blockReadsOutsideWorkingDirectories===!0,_29=_18?"":" Ask the user to add the directory with /add-dir, or to remove that setting.",_30=_31(_6,_7,_3,()=>_32(_11(),_2,_9,{restricted:_3.restricted,blockOutsideReads:_27,readBlockFence:_27,searchRootFence:_27}),_3.restricted?_33:{why:`the ${_34(_3)} ${_20?"settings block":"setting blocks"} reads outside the working directories.${_29}`,reason:_3.blockReadsOutsideWorkingDirectories?_35:_36},_27?_37(_3):_38(_3),_39(_3));if(_30){if(_3.servedCall===!0&&_3.blockFileToolReadsOutsideWorkingDirectories!==!0&&!_3.restricted&&_30.behavior==="deny"&&!_40())return{behavior:"ask",message:_30.message,decisionReason:{type:"safetyCheck",reason:_35,classifierApprovable:!1,circuitBreaker:"outsideReadsBlocked"}};return _30}}else if(_7.unresolved)return _41("read from",_6);let _42=_43(_1,_2,_3,_9);if(_42&&!(_3.servedCall!==!0&&_44(_1,_45(_1,_3),_3.isBypassPermissionsModeAvailable,!1)&&_9.some((_18)=>_21(_18,_3,"read","ask"))))return _42;for(let _18 _19 _9){let _20=_21(_18,_3,"read","ask");if(_20)return{behavior:"ask",message:`Claude requested permissions to read from ${_22(_6)}, but you haven't granted it yet.`,decisionReason:{type:"rule",rule:_20}}}let _46=_3.mode==="plan"||_3.blockWritesOutsideWorkingDirectories?{..._3,..._3.mode==="plan"&&{mode:"default"},blockWritesOutsideWorkingDirectories:!1}:_3,_47=_48(_1,_2,_46,_7);if(_47.behavior==="allow"){if(_47.decisionReason?.type==="mode"&&_14())_49(_11(),"editImpliesRead",_3.mode);return _47}if(_50(_6,_3,_9)){if(_14())_49(_11(),"workingDir",_3.mode);return{behavior:"allow",updatedInput:_2,decisionReason:{type:"mode",mode:"default"}}}let _51=_11(),_52=_32(_51,_2,_9,{forTheModelHere:_5?.forTheModelHere&&!_53(_3),restricted:_3.restricted,blockOutsideReads:_27});if(_52.behavior!=="passthrough"&&_54(_52,_3))return _52;let _55=_56(_9,_3,"read");if(_55)return{behavior:"allow",updatedInput:_2,decisionReason:{type:"rule",rule:_55}};return{behavior:"ask",suggestions:_57(_6,"read",_3,_9),..._58("read from",_6,_7,_3)}}
 bypass caller function _0(_1,_2,_3,_4){return _5(_1,_4,_3.isBypassPermissionsModeAvailable,_2.forRemoteExecution)&&!_6(_1.name)}
+bypass caller function _0(_1,_2,_3){let _4={name:_5},_6=_7(_2,"ask"),_8=_9(_2,_4)!==null||_6.some((_10)=>_11(_10,_1.name,_1))||[..._6,..._7(_2,"deny")].some((_10)=>_12(_10)?.key==="args"),_13=_1.type==="prompt"&&_14({..._1,disallowedTools:void 0,kind:void 0,policyGate:void 0,requires:void 0,...(_1.allowedTools??[]).length>0&&!_15(_1)&&_16()}),_17={..._2,alwaysAllowRules:{..._2.alwaysAllowRules,command:void 0}},_18=_13||_19({},_2.mode,_2.isBypassPermissionsModeAvailable,_3.forRemoteExecution)||_20(_17,_4)!==null||_7(_17,"allow").some((_10)=>!_21(_10)&&_22(_10,_1.name,_1)==="allow");return(_8||!_18)&&_1.loadedFrom!=="mcp"&&_1.userInvocable!==!1&&!(_1.name===_23&&_1.loadedFrom==="bundled")&&!_24(_3)&&_25(_26,{safe:!0})}
 readers read 09937c19 function _0(_1){return _2(_1).some((_3)=>_4[_3]?.bypassImmune===!0)}
 readers read 75fe799f function _0(_1){return _2(_1).some((_3)=>{let _4=_5[_3];return _4?.bypassImmune===!0&&!_4.waivableInBypass})}
 readers read 213c3883 function _0(_1){return _2(_1).some((_3)=>_4[_3]?.servedUnplaceable===!0)}
