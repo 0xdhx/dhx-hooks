@@ -142,7 +142,12 @@ function bundle(n = NAMES, o = {}) {
     `var ${n.set}=new Set(${n.el});`,
     `function ${n.inst}(){if(${n.st}.asks!==void 0)return;${n.st}.asks=${n.flag};try{${n.ask}()}catch(e){W("organization ask: not settled at start-up")}}`,
     `var ${n.flag}=()=>${n.src}()&&Gf("org_flag");`,
-    `function ${n.mdm}(){return ${n.sel}(Store()).mdm??Nn}`,
+    // 2.1.325 reaches the selection through zero-argument hops behind a constant guard (o.mdmChain).
+    ...(o.mdmChain
+      ? [`function ${n.mdm}(){if(Gz())return Nn;return Hw().mdm}`, 'function Hw(){return Hx()}',
+         `function Hx(){let{mdm:e,hkcu:n,wslInherits:r}=${n.sel}(Store());return{mdm:e??Nn,hkcu:n??Nh,wslInherits:r}}`,
+         `function Gz(){return${o.mdmGuard || '!1'}}`]
+      : [`function ${n.mdm}(){return ${n.sel}(Store()).mdm??Nn}`]),
     `function ${n.sel}(e){return e.whereAsked!==void 0&&${n.ask}()?e.whereAsked:e}`,
     `function ${n.ctx}(){let e={mdm:()=>${n.mdm}(),wslInherits:()=>!1,asksOrganization:()=>${n.ask}()};return ${bind},e}`,
     `function compose(){let ge=${order};return ${n.res}(ge)}`,
@@ -365,6 +370,33 @@ console.log('G. reviewer reproducers');
   const rn = run({ '2.1.303': bundle(renamed) });
   check('G13 every name renamed consistently, the org and option chains included → 0',
     rn.rc === 0 && bundle(renamed).includes(`function ${renamed.ask}(`) && !bundle(renamed).includes(`function ${N.ask}(`), rn.err);
+}
+
+// 2.1.325: the mdm reader reaches the held-document selection through zero-argument hops behind a
+// constant guard, and the file tier gains an early return for a host's parent-managed documents
+// behind another constant guard. Both guards decide whether a document is read at all.
+console.log('I. 2.1.325 hop and guard shapes');
+{
+  const hop = bundle(NAMES, { mdmChain: true });
+  const h = run({ '2.1.325': hop }, { baselineFrom: hop });
+  check('I1 the hop shape against its own baseline → 0, and the walk reaches the selection (heldselect calls orgask)',
+    h.rc === 0 && /^heldselect return!1}$/m.test(h.baselineText) && h.baselineText.includes('\nlink heldselect calls orgask\n'), h.err + h.baselineText.split('\n').filter((l) => l.startsWith('heldselect')).join('\n'));
+  const old = run({ '2.1.325': hop });
+  check('I2 the 2.1.323 reader → the hop shape reads as a heldselect drift, never EMPTY → 1',
+    old.rc === 1 && /^    > heldselect /m.test(old.err) && !/EMPTY EXTRACTION/.test(old.err), old.err);
+  const flip = run({ '2.1.326': bundle(NAMES, { mdmChain: true, mdmGuard: '!0' }) }, { baselineFrom: hop, baselineVer: '2.1.325' });
+  check('I3 the hop guard flipped (`return!1` → `return!0`) → 1, the diff names heldselect',
+    flip.rc === 1 && /^    > heldselect return!0}$/m.test(flip.err), flip.err);
+  const deep = bundle(NAMES, { mdmChain: true }).replace('function Hw(){return Hx()}', 'function Hw(){return Hy()}function Hy(){return Hz()}function Hz(){return Hv()}function Hv(){return Hu()}function Hu(){return Hx()}');
+  const d = run({ '2.1.326': deep }, { baselineFrom: hop, baselineVer: '2.1.325' });
+  check('I4 more hops than the walk follows → 2, EMPTY naming the heldselect selection',
+    d.rc === 2 && /heldselect: selection in the mdm reader/.test(d.err), d.err);
+  const pg = (v) => bundle(NAMES, { ftGuard: 'if(e.diskless)return{settings:null,errors:[],loadState:"absent"};if(Gp(e))return Lp(e.parentManaged??{},"parent managed settings");', extra: `function Gp(e){return${v}}function Lp(e,n){return{settings:e,errors:[]}}` });
+  const pb = run({ '2.1.325': pg('!1') }, { baselineFrom: pg('!1') });
+  check('I5 the parent-managed early return behind a constant guard → 0, the guard fingerprinted under filetier',
+    pb.rc === 0 && /^filetier function _0\(_1\)\{\nfiletier return!1}$/m.test(pb.baselineText), pb.err);
+  const pf = run({ '2.1.326': pg('!0') }, { baselineFrom: pg('!1'), baselineVer: '2.1.325' });
+  check('I6 that guard flipped → 1, the diff names filetier', pf.rc === 1 && /^    > filetier return!0}$/m.test(pf.err), pf.err);
 }
 
 // The clean-verdict cache must not outlive the extractor that gave it.

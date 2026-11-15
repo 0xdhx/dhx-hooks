@@ -66,6 +66,8 @@
 //   orgsource   the entrypoint test behind the answer                          [dm, cS, uN, H3]
 //   entrylist   the entrypoint list that test reads, and the set built from it        [i, HXn]
 //   heldselect  the held-document selection that checks the answer                   [rne, I3n]
+//               2.1.325 reaches it through zero-argument hops behind a constant guard; every hop
+//               and the guard are fingerprinted here (the file tier's own constant guard under filetier)
 //   link        the name-free call / read edges between the sections above
 //   literal     presence of the Windows root, the remote cache name, the parse-drop message
 //
@@ -518,6 +520,10 @@ function sectionsAt(buf) {
         emittedHere = new Set();
         hereDefs = [];
         emitDef('filetier', def);
+        // 2.1.325 adds an early return ahead of the file read, `if(G(ctx))return LOAD(ctx.parentManaged??{},…)`
+        // (the managed documents a host passes in), with G a constant `return!1`. The guard's body
+        // decides whether /etc/claude-code is read at all, so it is fingerprinted: flipping it is a drift.
+        for (const g of def.src.matchAll(/\bif\(([\w$]+)\([\w$]+\)\)return\b/g)) emitDef('filetier', resolveNeed(g[1], def.off, 'filetier'));
         for (const [shape, n] of [...shapes].sort()) lines.push(`filetier site ${shape} x${n}`);
         blocks.add(lines.splice(before).join('\n'));
       }
@@ -638,9 +644,24 @@ function sectionsAt(buf) {
     if (p !== ',' && p !== '{') return;
     const name = (/^mdm:\(\)=>([\w$]+)\(\)/.exec(text(buf, off, off + 64)) || [])[1];
     if (!name) return;
-    const reader = emitDef('heldselect', resolveNeed(name, off, 'heldselect'));
-    const sel = reader && need((/return ([\w$]+)\([\w$]+\(\)\)\.mdm/.exec(reader.src) || [])[1], 'heldselect: selection in the mdm reader');
-    if (sel) emitDef('heldselect', resolveNeed(sel, reader.off, 'heldselect'));
+    // Through 2.1.323 the reader is `return SEL(STATE()).mdm??D`. 2.1.325 reaches the same selection
+    // through zero-argument hops — `if(G())return D;return W().mdm` -> `return S()` ->
+    // `let{mdm:e,…}=SEL(STATE());return{mdm:e??D,…}` — so the walk follows `return NAME()` hops (at
+    // most HOPS) until a body selects, and every hop is fingerprinted as heldselect. A zero-argument
+    // guard `if(NAME())return` in a hop decides whether the selection is read at all (2.1.325's is a
+    // constant `return!1`), so its definition is fingerprinted too: flipping it is a drift.
+    const HOPS = 4;
+    let cur = emitDef('heldselect', resolveNeed(name, off, 'heldselect'));
+    let sel;
+    for (let hop = 0; cur && hop <= HOPS; hop++) {
+      for (const g of cur.src.matchAll(/\bif\(([\w$]+)\(\)\)return\b/g)) emitDef('heldselect', resolveNeed(g[1], cur.off, 'heldselect'));
+      sel = (/return ([\w$]+)\([\w$]+\(\)\)\.mdm/.exec(cur.src) || /let\{mdm:[\w$]+[^}]*\}=([\w$]+)\([\w$]+\(\)\)/.exec(cur.src) || [])[1];
+      if (sel) break;
+      const next = hop < HOPS && (/return ([\w$]+)\(\)(?:\.mdm)?[;}]/.exec(cur.src) || [])[1];
+      cur = next ? emitDef('heldselect', resolveNeed(next, cur.off, 'heldselect')) : undefined;
+    }
+    need(sel, 'heldselect: selection in the mdm reader');
+    if (sel) emitDef('heldselect', resolveNeed(sel, cur.off, 'heldselect'));
   });
   for (const s of ['orgask', 'heldselect']) if (!lines.some((l) => l.startsWith(`${s} `))) need(false, `${s}: no named binding resolved`);
 

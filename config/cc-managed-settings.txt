@@ -1,4 +1,4 @@
-# baseline-build: 2.1.323
+# baseline-build: 2.1.325
 root function _0(){
 root let _1=_2();
 root if(_1!==void 0)return _1;
@@ -108,63 +108,68 @@ filetier function _0(_1){
 filetier if(_1.diskless)return{
 filetier settings:null,errors:[],documentHasPolicyContent:!1,loadState:"absent"}
 filetier ;
-filetier let _2,_3=(_4)=>{
-filetier if(_4===_5)return!0;
-filetier return _2??=_1.asksOrganization?.()===!0,_2&&_4()}
-filetier ,_6=!1,_7={
+filetier if(_2(_1))return _3(_1.parentManaged??{
 filetier }
-filetier ,_8=new _9,_10=_11(_1,(_4,_12,_13)=>{
-filetier if(_4.settings===null){
-filetier if(!_3(_13))return _4;
-filetier return _14.forEach((_15)=>_8.add(_15)),{
-filetier ..._4,errors:_16(_4.errors)}
+filetier ,_4);
+filetier let _5,_6=(_7)=>{
+filetier if(_7===_8)return!0;
+filetier return _5??=_1.asksOrganization?.()===!0,_5&&_7()}
+filetier ,_9=!1,_10={
 filetier }
-filetier if(!_3(_13))return _17.assign(_7,_18(_4.settings,_19)),_4;
-filetier return _6=!0,{
-filetier ..._4,settings:{
+filetier ,_11=new _12,_13=_14(_1,(_7,_15,_16)=>{
+filetier if(_7.settings===null){
+filetier if(!_6(_16))return _7;
+filetier return _17.forEach((_18)=>_11.add(_18)),{
+filetier ..._7,errors:_19(_7.errors)}
 filetier }
-filetier ,errors:_16(_4.errors)}
+filetier if(!_6(_16))return _20.assign(_10,_21(_7.settings,_22)),_7;
+filetier return _9=!0,{
+filetier ..._7,settings:{
+filetier }
+filetier ,errors:_19(_7.errors)}
 filetier }
 filetier );
-filetier if(!_6)return _8.size===0?_10:{
-filetier ..._10,lostSignInPins:[..._8]}
+filetier if(!_9)return _11.size===0?_13:{
+filetier ..._13,lostSignInPins:[..._11]}
 filetier ;
-filetier let _20=[],_21=[],_22=_11(_1,(_4,_12,_13)=>{
-filetier if(_4.settings===null||!_3(_13))return{
-filetier ..._4,settings:_4.settings&&{
+filetier let _23=[],_24=[],_25=_14(_1,(_7,_15,_16)=>{
+filetier if(_7.settings===null||!_6(_16))return{
+filetier ..._7,settings:_7.settings&&{
 filetier }
 filetier ,errors:[]}
 filetier ;
-filetier let _15=_23(_4,_4.settings,_12);
-filetier for(let _24 of _14)if(_4.settings[_24]!==void 0&&_15.settings?.[_24]===void 0)_8.add(_24);
-filetier return _20.push([_12,_17.keys(_15.settings??{
+filetier let _18=_26(_7,_7.settings,_15);
+filetier for(let _27 of _17)if(_7.settings[_27]!==void 0&&_18.settings?.[_27]===void 0)_11.add(_27);
+filetier return _23.push([_15,_20.keys(_18.settings??{
 filetier }
-filetier )]),_21.push(..._15.errors.slice(_4.errors.length)),_15}
-filetier ),_25=[..._10.errors,..._21],_26=_10.settings??{
+filetier )]),_24.push(..._18.errors.slice(_7.errors.length)),_18}
+filetier ),_28=[..._13.errors,..._24],_29=_13.settings??{
 filetier }
-filetier ,_27=_22.settings??{
+filetier ,_30=_25.settings??{
 filetier }
-filetier ,_28=!_29({
-filetier ..._10,settings:_26}
+filetier ,_31=!_32({
+filetier ..._13,settings:_29}
 filetier )&&{
 filetier heldOnly:!0}
 filetier ;
-filetier if(_17.keys(_27).length===0)return{
-filetier ..._10,errors:_25,..._28,lostSignInPins:[..._8]}
+filetier if(_20.keys(_30).length===0)return{
+filetier ..._13,errors:_28,..._31,lostSignInPins:[..._11]}
 filetier ;
-filetier let _30=_17.keys(_26).length===0,_31={
-filetier ..._30?_27:_32(_33([_26,_27],"merge",!1,0).admin,"parentSettingsBehavior"),..._18(_26,"parentSettingsBehavior"),..._7}
-filetier ,_34=_31,_35=_26;
-filetier for(let[_4,_12]of _20)for(let _13 of _12)if(_13 in _35&&_36(_34[_13],_35[_13]))_25.push({
-filetier file:_4,path:_37(_13),message:`In a cloud session that takes its managed settings from your organization, a managed settings file may only restrict: "${_37 ( _13 )}" was ignored in ${_37 ( _4 )}, since another managed settings document sets it and this one adds nothing to it.`,severity:"warning",statusOnly:!0,userWritable:!0}
+filetier let _33=_20.keys(_29).length===0,_34={
+filetier ..._33?_30:_35(_36([_29,_30],"merge",!1,0).admin,"parentSettingsBehavior"),..._21(_29,"parentSettingsBehavior"),..._10}
+filetier ,_37=_34,_38=_29;
+filetier for(let[_7,_15]of _23)for(let _16 of _15)if(_16 in _38&&_39(_37[_16],_38[_16]))_28.push({
+filetier file:_7,path:_40(_16),message:`In a cloud session that takes its managed settings from your organization, a managed settings file may only restrict: "${_40 ( _16 )}" was ignored in ${_40 ( _7 )}, since another managed settings document sets it and this one adds nothing to it.`,severity:"warning",statusOnly:!0,userWritable:!0}
 filetier );
 filetier return{
-filetier ..._30?_22:_10,settings:_31,errors:_25,..._28,lostSignInPins:[..._8],...!_38(_26)&&{
+filetier ..._33?_25:_13,settings:_34,errors:_28,..._31,lostSignInPins:[..._11],...!_41(_29)&&{
 filetier onlyHeldContent:!0}
-filetier ,settingsNotHeld:_26,heldOffPlugins:_17.keys(_27.enabledPlugins??{
+filetier ,settingsNotHeld:_29,heldOffPlugins:_20.keys(_30.enabledPlugins??{
 filetier }
-filetier ).filter((_4)=>_26.enabledPlugins?.[_4]===void 0),heldAllowLists:_39.filter((_4)=>_27[_4]!==void 0&&_26[_4]===void 0)}
+filetier ).filter((_7)=>_29.enabledPlugins?.[_7]===void 0),heldAllowLists:_42.filter((_7)=>_30[_7]!==void 0&&_29[_7]===void 0)}
 filetier }
+filetier function _0(_1){
+filetier return!1}
 filetier site ,file:()=><inline> x2
 filetier site .file=()=><filetier>( x2
 filetier site .file=()=><inline> x1
@@ -317,7 +322,19 @@ orgflag _0=()=>_1()&&_2(_3,{
 orgflag safe:_4}
 orgflag )
 heldselect function _0(){
-heldselect return _1(_2()).mdm??_3}
+heldselect if(_1())return _2;
+heldselect return _3().mdm}
+heldselect function _0(){
+heldselect return!1}
+heldselect function _0(){
+heldselect return _1()}
+heldselect function _0(){
+heldselect let{
+heldselect mdm:_1,hkcu:_2,wslInherits:_3}
+heldselect =_4(_5());
+heldselect return{
+heldselect mdm:_1??_6,hkcu:_2??_7,wslInherits:_3}
+heldselect }
 heldselect function _0(_1){
 heldselect return _1.whereAsked!==void 0&&_2()?_1.whereAsked:_1}
 link filetier calls tiers
