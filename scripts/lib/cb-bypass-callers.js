@@ -50,6 +50,12 @@ const crypto = require('crypto');
 const { lex, declUnit, readRegion, T_IDENT, T_KW, T_PROP, T_PUNCT } = require('./js-expr-bound.js');
 
 const BLOCK = 64 * 1024 * 1024;
+// A CALLER is any declaration that consults the helper, not a helper itself, so it is not held to the
+// helper's 500 tokens (js-expr-bound.js MAX_UNIT). 2.1.325's read-permission check calls the inner helper
+// directly (`if(H&&!(…&&<helper>(e,<mode>(e,r),r.isBypassPermissionsModeAvailable,!1)&&<read ask rule>))
+// return H`) and spans 853 tokens. Past MAX_CALLER the caller is still EMPTY, never skipped.
+const MAX_CALLER = 2000;
+const CALLER_LIMIT = { max: MAX_CALLER, what: 'the caller\'s', role: 'a bypass helper caller' };
 
 function tokenAt(T, off) {          // index of the token starting exactly at off, or -1
   for (let lo = 0, hi = T.n - 1; lo <= hi;) {
@@ -242,7 +248,7 @@ function main() {
         const kw = enclosingDecl(T, t);
         if (kw < 0) say([`fail a reference to ${name} at ${h} sits in no function declaration`]);
         if (own && kw === helperKw.get(m.start)) continue;                      // the helper calling itself
-        const u = declUnit(T, m.src, t);
+        const u = declUnit(T, m.src, t, CALLER_LIMIT);
         if (u.fail !== undefined) {
           if (/\.checkPermissions/.test(u.fail)) { emit('caller reducer'); continue; }
           say([`fail the declaration referencing ${name} at ${h}: ${u.fail}`]);

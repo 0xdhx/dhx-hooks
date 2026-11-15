@@ -86,6 +86,8 @@
 #      an exclusion moving between the helper and its wrapper reads as structure, and a new direct
 #      caller of the helper is a drift of its own. A reference binds through the helper's module or
 #      an unaliased import of its unaliased export; anything ambiguous is EMPTY, never skipped.
+#      A caller is bounded at 2000 tokens, not the helper's 500 (2026-11-15: 2.1.325's read-permission
+#      check calls the inner helper directly and spans 853); past that it is EMPTY.
 #
 #   7. READERS — every function declaration that reads a registry flag, the module functions
 #      those readers call, and which readers the permission reducer references, in order

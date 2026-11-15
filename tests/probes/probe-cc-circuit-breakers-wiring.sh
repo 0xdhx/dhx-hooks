@@ -529,6 +529,17 @@ ck $? "V9 a second module exporting the same name: the import is ambiguous, exit
 split_build "$TMP/v/9.0.1" "$SPLIT_HELPER" 'function JJe(e,n,r,s){return!ome(e.name)}'
 rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 1 ] && grep -qxF -- '    > bypass caller none' "$TMP/err" && grep -qF -- "< $WRAP_LINE" "$TMP/err"
 ck $? "V10 a helper nothing references (the reducer no longer reaches it): 'bypass caller none', exit 1 (rc=$rc)"
+# V11-V12 (2026-11-15, CC 2.1.325): a CALLER is not held to the helper's 500 tokens. 2.1.325's
+# read-permission check calls the inner helper directly and spans 853 tokens; the caller bound is 2000.
+big_caller() {  # big_caller <n statements>: a direct caller of the helper, about 4n tokens long
+  printf 'function rd(e,n,r){%sif(x_r(e,n,r,!1))return 1;return 0}' "$(for k in $(seq 1 "$1"); do printf 'e.a%d();' "$k"; done)"
+}
+split_build "$TMP/v/9.0.1" "$SPLIT_HELPER" "${SPLIT_WRAPPER}$(big_caller 200)"
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 1 ] && grep -qF -- '> bypass caller function _0(_1,_2,_3){_1.a1();' "$TMP/err" && grep -qF -- 'if(_4(_1,_2,_3,!1))return 1;return 0}' "$TMP/err"
+ck $? "V11 a direct caller over 500 tokens (about 800) prints whole, a drift naming it, never EMPTY (rc=$rc)"
+split_build "$TMP/v/9.0.1" "$SPLIT_HELPER" "${SPLIT_WRAPPER}$(big_caller 520)"
+rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 2 ] && grep -q "the caller's function declaration spans [0-9]* tokens, over the 2000 a bypass helper caller may take" "$TMP/err"
+ck $? "V12 a caller over 2000 tokens: exit 2 EMPTY, named as a caller (rc=$rc)"
 rm -f "$TMP/v"/*
 
 # helper_cell <label> <baseline helper body> <changed helper body> <text the diff must hold>...

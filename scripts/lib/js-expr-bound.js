@@ -417,7 +417,9 @@ function bound(src, aStart, aEnd, complete, unit) {
 // The whole function DECLARATION holding token a, identifiers numbered: `{ unit, name, kw, end }`
 // (name: the declared identifier; kw..end: its token span), or `{ fail }`. Shared by --unit above
 // and scripts/lib/cb-readers.js (check 7), so both fingerprint a declaration the same way.
-function declUnit(T, src, a) {
+// `limit` bounds its token span: MAX_UNIT for a helper or reader; scripts/lib/cb-bypass-callers.js
+// passes a wider one, since a caller of the helper is any function that consults it.
+function declUnit(T, src, a, limit = { max: MAX_UNIT, what: "the predicate's", role: 'a bypass helper' }) {
   let f = T.par[a];
   while (f >= 0 && !(T.own[f] >= 0 && T.val(f) === '{' && T.val(T.own[f]) === 'function' && !T.fx[T.own[f]])) f = T.par[f];
   if (f < 0) return { fail: 'the predicate sits in no function declaration' };
@@ -427,8 +429,8 @@ function declUnit(T, src, a) {
     if (T.tt[i] === T_PROP && T.val(i) === 'checkPermissions')
       return { fail: 'the predicate sits inline in the permission reducer (its function declaration calls .checkPermissions); the whole-body cut needs the helper shape (2.1.300+), re-derive the unit' };
   }
-  if (end - start + 1 > MAX_UNIT)
-    return { fail: `the predicate's function declaration spans ${end - start + 1} tokens, over the ${MAX_UNIT} a bypass helper may take; re-derive the unit` };
+  if (end - start + 1 > limit.max)
+    return { fail: `${limit.what} function declaration spans ${end - start + 1} tokens, over the ${limit.max} ${limit.role} may take; re-derive the unit` };
   const num = createNumbering();
   // A property NAME — an object literal's or a class body's key, method or field name, and the
   // `get` / `set` / `async` / `static` before one — is kept verbatim, as a `.name` is: the
