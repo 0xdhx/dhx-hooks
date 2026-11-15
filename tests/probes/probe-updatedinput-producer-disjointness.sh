@@ -202,8 +202,11 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 #               it throws CloudMatcherError for a matcher outside that subset, and for a
 #               tested name over 512 chars. (Through 2.1.317 any matcher over 2048 chars
 #               threw; from 2.1.318 the subset engine reads one inside the subset up to 16384
-#               chars, so only a matcher outside the subset, or longer, throws.) The router
-#               rethrows
+#               chars, so only a matcher outside the subset, or longer, throws.)
+#               2.1.325 (read 2026-11-15): the tested-name limit is per matcher, a work
+#               budget `min(512, floor(6*(len+1)*513 / compiled.size) - 1)`, where it was
+#               a flat 512; diskless only, the `new RegExp` branch is byte-identical, so
+#               Bash routing is unchanged. The router rethrows
 #               that error; what its callers do with it was not read. Not mirrored, and
 #               nothing to mirror: this probe models a local session, which takes the
 #               `new RegExp` branch, and every PreToolUse matcher in the manifest takes
