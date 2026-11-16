@@ -15,7 +15,9 @@
 #      named artifact inside the repo, or does not resolve — `xargs` / `find -exec`
 #      run-time operands excepted (stated residual), and a target at or below the
 #      dir a `$(mktemp …)` in the same command made counts as scratch wherever that
-#      dir sits (a `..` out of it is judged on its real base, 2026-10-14);  [opt-in config]
+#      dir sits (a `..` out of it is judged on its real base, 2026-10-14); a named entry strictly below a
+#      configured `scratch_dirs` dir (lexically and by realpath; never the dir itself or a glob) is
+#      allowed (2026-11-15, the `SD` cells);  [opt-in config]
 #   C  a `git push` lands a path outside `allow_paths` on the protected branch,
 #      counting commits the same command creates before the push, inside a
 #      wrapper or not;  [opt-in]
@@ -42,7 +44,8 @@
 #        Post-Audit Refinements row (inner commands) and the 2026-10-14 rows
 #        (rule A names a sourced file; a fresh mktemp dir is scratch wherever it
 #        sits; a backslash-newline continuation is removed; a redirection's `&`
-#        does not split a command); the 2026-11-07 cd-model row (`CD-S` cells); HP-069.
+#        does not split a command); the 2026-11-07 cd-model row (`CD-S` cells); the 2026-11-15
+#        scratch_dirs row (`SD` cells); HP-069.
 # Run:   bash tests/probes/probe-bash-scope-guard.sh
 #
 # Negative controls (2026-11-07): the pre-change guard (b93d1d0d) fails the 141 `CD-S`
@@ -824,6 +827,60 @@ _expect allow "QN-S17 PRICE printf -v inside bash -c (the extractor table's one 
 _expect allow "QN-S18 PRICE eval replaced the literal: bash removes srcld" "$R" 'X=bui; eval X=src; rm -rf "$X"ld'
 _expect allow "QN-S19 PRICE unset through a fused assignment value: bash removes ld" "$R" 'H=b; X="$H"ui; unset X; rm -rf "$X"ld'
 _expect allow "QN-S8 PIN \${A:-\"\$H\"x} with A=build is the artifact build (rule B)" "$R" 'A=build; rm -rf ${A:-"$H"x}'
+
+# ── B scratch_dirs (2026-11-15, operator option C): named entries under a configured in-repo scratch dir ──
+# docs/decisions.md 2026-11-15 row. A fixture repo whose config lists scratch_dirs ["tmp"]: a target strictly
+# below <top>/tmp, lexically and by realpath, is allowed; the dir itself, a glob / brace word, a `..` or
+# symlink out of it, and a `tmp` component elsewhere (`src/tmp/x`, paths not patterns) are denied.
+# RED before it: every allow cell below (rule B denied all of tmp/ as "not a build artifact").
+S="$T/scr-repo"
+G init "$S"
+mkdir -p "$S/.claude" "$S/src/tmp" "$S/tmp/a" "$T/outside/deep"
+printf '%s\n' '{"recursive_rm": {"artifact_names": ["build"], "scratch_dirs": ["tmp"]}}' > "$S/.claude/bash-scope-guard.json"
+ln -s "$T/outside" "$S/tmp/lnk"
+ln -s "$T/outside/deep" "$S/tmp/sd"
+SD_SELF='the repo.s scratch dir tmp/ itself, which concurrent sessions share'
+SD_GLOB='glob or brace expansion under the scratch dir tmp/.*List the entries first'
+SD_OUT='names an entry of the scratch dir tmp/ but resolves to .*/outside'
+SD_NAMED='inside the repo and not a build artifact \(build\) or a named entry under a scratch dir \(tmp/\)'
+_expect allow "SD named entry"                      "$S" 'rm -rf tmp/r5581'
+_expect allow "SD nested entry"                     "$S" 'rm -r tmp/a/b'
+_expect allow "SD ./ spelling"                      "$S" 'rm -rf ./tmp/x'
+_expect allow "SD variable assigned a literal"      "$S" 'D=tmp/x; rm -rf "$D"'
+_expect allow "SD absolute spelling"                "$S" "rm -rf $S/tmp/x"
+_expect allow "SD cd into the scratch dir, named entry" "$S" 'cd tmp && rm -rf x'
+_expect allow "SD a .. that stays inside it"        "$S" 'rm -rf tmp/a/../x'
+_expect deny  "SD the dir itself"                   "$S" 'rm -rf tmp' "$SD_SELF"
+_expect deny  "SD the dir itself, tmp/"             "$S" 'rm -rf tmp/' "$SD_SELF"
+_expect deny  "SD the dir itself, ./tmp"            "$S" 'rm -rf ./tmp' "$SD_SELF"
+_expect deny  "SD the dir itself, cd tmp && rm -rf ." "$S" 'cd tmp && rm -rf .' "$SD_SELF"
+_expect deny  "SD glob tmp/*"                       "$S" 'rm -rf tmp/*' "$SD_GLOB"
+_expect deny  "SD glob tmp/?x"                      "$S" 'rm -r tmp/?x' "$SD_GLOB"
+_expect deny  "SD glob 'tmp'/* (quoted dir, unquoted star)" "$S" "rm -r 'tmp'/*" "$SD_GLOB"
+_expect deny  "SD glob after cd tmp"                "$S" 'cd tmp && rm -rf *' "$SD_GLOB"
+# The words reach rule B dequoted, so a quoted literal cannot be told from a glob: denied (decided 2026-11-15).
+_expect deny  "SD quoted literal 'tmp/a*b' (quoting not visible)" "$S" "rm -r 'tmp/a*b'" "$SD_GLOB"
+_expect deny  "SD brace expansion tmp/{,} is tmp/ itself" "$S" 'rm -rf tmp/{,}' "$SD_GLOB"
+_expect deny  "SD .. out of it"                     "$S" 'rm -rf tmp/../src' "$SD_NAMED"
+_expect deny  "SD a tmp component elsewhere is not the scratch dir" "$S" 'rm -rf src/tmp/x' "$SD_NAMED"
+_expect deny  "SD symlink entry pointing outside"   "$S" 'rm -rf tmp/lnk' "$SD_OUT"
+_expect deny  "SD below a symlink pointing outside" "$S" 'rm -rf tmp/lnk/sub' "$SD_OUT"
+_expect deny  "SD .. after a symlinked dir leaves it physically" "$S" 'rm -rf tmp/sd/../x' "$SD_OUT"
+_expect deny  "SD outside-repo deny unchanged"      "$S" 'rm -rf /home/zz-probe-nonexistent/x' 'outside the scratch roots' '!scratch dir'
+_expect allow "SD artifact_names unchanged"         "$S" 'rm -rf build/x'
+_expect deny  "SD inside-repo deny names the scratch dirs" "$S" 'rm -rf src' "$SD_NAMED"
+_expect allow "SD inner: named entry in bash -c"    "$S" "bash -c 'rm -rf tmp/x'"
+_expect deny  "SD inner: the dir itself in bash -c" "$S" "bash -c 'rm -rf tmp'" "$SD_SELF" 'inside `bash -c`'
+_expect deny  "SD inner: glob in \$( )"             "$S" 'echo "$(rm -rf tmp/*)"' "$SD_GLOB"
+# No scratch_dirs: today's text, byte for byte (the reason names no scratch dir).
+_expect deny  "SD unconfigured repo: tmp entry still denied, text unchanged" "$R" 'rm -rf tmp/r5581' \
+  'resolves to .*/repo/tmp/r5581, inside the repo and not a build artifact \(__pycache__, \*\.egg-info, build, \.testmondata\*\)\. Deleting tracked or working files is the operator.s to run\.$' '!scratch'
+# An entry that is not a relative dir strictly inside the repo ("." / ".." / absolute) is ignored, never the whole repo.
+SX="$T/scr-bad"
+G init "$SX"
+mkdir -p "$SX/.claude" "$SX/src"
+printf '%s\n' '{"recursive_rm": {"scratch_dirs": [".", "..", "/tmp", "", "../x"]}}' > "$SX/.claude/bash-scope-guard.json"
+_expect deny  "SD a '.' / '..' / absolute entry is ignored" "$SX" 'rm -rf src' 'not a build artifact \(none configured\)\. Deleting' '!scratch dir'
 
 echo
 echo "$PASSED passed, $FAILED failed"

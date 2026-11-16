@@ -26,6 +26,13 @@ Three rules:
      A target at or below the dir a `$(mktemp …)` in this command made counts as
      scratch wherever that dir sits (it is new); a `..` out of it is judged on
      its real base, and denied when that base does not resolve.
+     `scratch_dirs` (2026-11-15) lists repo-relative dirs (`["tmp"]`; paths, not
+     fnmatch patterns: `src/tmp/x` is not under `tmp`) whose NAMED entries may go:
+     a target strictly below `<top>/<d>`, lexically and by realpath (a symlink or
+     `..` out of it is denied, a symlink entry pointing elsewhere too). The dir
+     itself is denied (concurrent sessions share it), and so is a target word
+     holding a glob, brace or extglob character, quoted or not (the words arrive
+     dequoted). Absent or empty: the behaviour before it.
 
   C  (opt-in: `push_main`) A `git push` that lands on the protected branch and
      carries any path outside `allow_paths`. Commits the same command creates
@@ -297,6 +304,48 @@ def under(path, root_glob):
     return len(parts) > depth and fnmatch.fnmatchcase("/".join(parts[:depth]), root_glob)
 
 
+# Characters that make bash turn one rm word into other paths: a glob (`*`, `?`, `[`), a brace
+# expansion (`tmp/{,}` is `tmp/` itself), an extglob opener. The words reach rule B dequoted, so a
+# quoted `'tmp/a*b'` cannot be told from an unquoted one: both are denied.
+EXPANDS_RE = re.compile(r"[*?\[{]|[+@!]\(")
+
+
+def scratch_dirs(cfg):
+    """The configured in-repo scratch dirs, normalised and repo-relative ("tmp"). An entry that is
+    not a relative path strictly inside the repo (absolute, "", ".", "..", "../x") is ignored."""
+    out = []
+    for d in cfg.get("scratch_dirs") or []:
+        if not isinstance(d, str) or not d or d.startswith("/"):
+            continue
+        n = os.path.normpath(d)
+        if n in (".", "..") or n.startswith("../"):
+            continue
+        out.append(n)
+    return out
+
+
+def scratch_dir_verdict(raw, val, path, env, top, d):
+    """Rule B for a target inside the repo against one scratch dir d: None (allow), a deny
+    reason, or False (the target is not at or below d)."""
+    base = os.path.normpath(os.path.join(top, d))
+    if path == base:
+        return (f"`rm -r {raw}` resolves to {path}, the repo's scratch dir {d}/ itself, which concurrent "
+                f"sessions share. Remove only the named entry you created ({d}/<name>).")
+    if not path.startswith(base + "/"):
+        return False
+    if EXPANDS_RE.search(val):
+        return (f"`rm -r {raw}`: a glob or brace expansion under the scratch dir {d}/ can match entries other "
+                "sessions created. List the entries first, then remove each one you made by its literal name.")
+    # The physical paths decide: a symlink (the entry itself, or a dir on the way) or a `..` that
+    # leaves the scratch dir is denied. realpath resolves each symlink before the `..` after it, as
+    # the kernel does, so it reads the joined path before normalisation.
+    real = os.path.realpath(val if val.startswith("/") else os.path.join(env.cwd, val))
+    if real.startswith(os.path.realpath(base).rstrip("/") + "/"):
+        return None
+    return (f"`rm -r {raw}` names an entry of the scratch dir {d}/ but resolves to {real}, outside it (a symlink "
+            "or `..` leaves it). To drop a symlink entry itself, use `rm` without -r.")
+
+
 def rule_b(raw, env, cfg, top):
     val = env.expand(raw)
     path = env.abspath(val)
@@ -319,8 +368,15 @@ def rule_b(raw, env, cfg, top):
         rel = os.path.relpath(path, top).split("/") if path != top else []
         if rel and any(fnmatch.fnmatchcase(part, pat) for part in rel for pat in names):
             return None
+        dirs = scratch_dirs(cfg)
+        for d in dirs:
+            why = scratch_dir_verdict(raw, val, path, env, top, d)
+            if why is not False:
+                return why
+        where = (f" or a named entry under a scratch dir ({', '.join(d + '/' for d in dirs)}), where scratch belongs"
+                 if dirs else "")
         return (f"`rm -r {raw}` resolves to {path}, inside the repo and not a build artifact "
-                f"({', '.join(names) or 'none configured'}). Deleting tracked or working files is the operator's to run.")
+                f"({', '.join(names) or 'none configured'}){where}. Deleting tracked or working files is the operator's to run.")
     if any(under(path, r) for r in scratch_roots(cfg)):
         return None
     return (f"`rm -r {raw}` resolves to {path}, outside the scratch roots ({', '.join(scratch_roots(cfg)[:2])}, "
