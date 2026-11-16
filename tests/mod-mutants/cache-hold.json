@@ -485,8 +485,20 @@
     {
       "name": "a notice this mod's ping caused still reaches the parent",
       "file": "hooks/register.ts",
-      "old": "    if (isOwn) return { drop: ABSORBED }\n",
+      "old": "    if (reason !== undefined) return { drop: reason }\n",
       "new": ""
+    },
+    {
+      "name": "an absorbed notice's reason spans rows",
+      "file": "hooks/subhold.ts",
+      "old": "  const flat = n.name.replace(/\\s+/g, ' ').trim()\n",
+      "new": "  const flat = n.name\n"
+    },
+    {
+      "name": "an absorbed notice names the newest ping, not the one that caused it",
+      "file": "hooks/subhold.ts",
+      "old": "  const k = Math.max(1, w.pings - w.owed + 1)\n",
+      "new": "  const k = w.pings\n"
     },
     {
       "name": "the agent's own run does not void its pending ping",
