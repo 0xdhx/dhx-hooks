@@ -1,0 +1,41 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.env*)",
+      "Read(~/.aws/**)",
+      "Read(~/.ssh/id_rsa)",
+      "Read(~/.ssh/id_dsa)",
+      "Read(~/.ssh/id_ecdsa)",
+      "Read(~/.ssh/id_ecdsa_sk)",
+      "Read(~/.ssh/id_ed25519)",
+      "Read(~/.ssh/id_ed25519_sk)",
+      "Read(~/.ssh/redacted-key-2)",
+      "Read(~/.ssh/redacted-key-4)",
+      "Read(~/.ssh/redacted-key-5)",
+      "Read(~/.ssh/redacted-key-1)",
+      "Read(//mnt/c/Users/WINUSER/.ssh/id_ed25519)",
+      "Read(//mnt/c/Users/WINUSER/.ssh/redacted-key-3)",
+      "Bash(get-shit-done-cc:*)",
+      "Bash(npm i *get-shit-done*)",
+      "Bash(npm ins*get-shit-done*)",
+      "Bash(npx *get-shit-done*)",
+      "Bash(@opengsd/gsd-core:*)",
+      "Bash(npm i *gsd-core*)",
+      "Bash(npm ins*gsd-core*)",
+      "Bash(npx *gsd-core*)",
+      "Bash(chmod -R 777 *)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(git reset --hard*)",
+      "Bash(mkfs *)",
+      "Bash(rm -rf /)",
+      "Bash(rm -rf ~)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(.secrets)",
+      "Read(~/repos/relater/docker/secrets/**)",
+      "Read(~/repos/relater/docker/docker/secrets/**)",
+      "Read(~/repos/relater/docker/.karakeep-api-key)"
+    ]
+  }
+}
