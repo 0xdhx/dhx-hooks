@@ -56,7 +56,7 @@ OK   [15cd] missing-field pair preserved on disk for forensics
 OK   [16a] BL-01 fixture: 3 sidecars present (V1+MAL+V2)
 OK   [16b] BL-01 first fire: emits DETECTION GAP for malformed sibling
 OK   [16c] BL-01 first fire: DETECTION GAP names malformed pair filename
-FAIL [16d] BL-01 first fire: V1 pair NOT consumed (meta=/home/dhx/.cache/dhx/agent-leak-probe-3877136-1793142850503868889-bl01-1793142857002095838.meta.json exists=yes)
+FAIL [16d] BL-01 first fire: V1 pair NOT consumed (meta=~/.cache/dhx/agent-leak-probe-3877136-1793142850503868889-bl01-1793142857002095838.meta.json exists=yes)
 OK   [16e] BL-01 first fire: V2 valid sibling pair persists
 OK   [16f] BL-01 first fire: malformed pair preserved on disk
 FAIL [16g] BL-01 second fire: V2 pair NOT consumed
