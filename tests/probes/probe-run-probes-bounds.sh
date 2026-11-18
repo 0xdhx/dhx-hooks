@@ -9,15 +9,22 @@
 #                      launcher subshell raises only its OWN oom_score_adj, to 337, which
 #                      only that case's runner copy and fixture inherit; never touches
 #                      the live repo, ~/.claude, ~/.ccs or ~/.cache)
-# RUNTIME: ~4s idle (seven cases run in parallel; the longest is a 1s budget + 2s grace); ~16s
-#          red against the pre-change runner, whose cells (a) and (e) hang to their 15s bound
+# RUNTIME: ~4s idle, about +3s for case (a)'s one sequential re-run (seven cases run in
+#          parallel; the longest is a 1s budget + 2s grace; the re-run fires only when case (a)'s
+#          fixture did not arm in its 1s budget); ~16s red against the pre-change runner, whose
+#          cells (a) and (e) hang to their 15s bound
 #
 # INVARIANT: scripts/run-probes.sh bounds every probe's memory and hard-kills every
 # process of a probe that outlives its budget (2026-10-22):
 #   (a) capped hard kill: a SUITE_TIMEOUT: 1 probe that ignores TERM and starts a setsid'd
 #       TERM-ignoring child (its own process group) has no surviving process once the
 #       budget plus the kill grace has passed. The legacy [TIMED OUT] line is byte-identical,
-#       a [KILLED] line names its dhx-cap-probe scope, and the next probe runs and passes.
+#       the [KILLED] line says every process in its dhx-cap-probe scope was SIGKILLed (the
+#       process-group-only fallback line does not count), and the next probe runs and passes.
+#       The kill path is judged only on an attempt whose fixture armed (both pids in
+#       hang.pids). A fixture that did not arm in its 1s budget is re-run once, alone, after
+#       the other cases; one that arms in neither attempt is a single named FAIL. It is never
+#       a pass and never judged by the kill-path assertions.
 #   (b) OOM: a probe over its SUITE_MEMORY_MAX is a [FAIL] naming the cap, whatever its
 #       exit status, 0 included (HP-045's exit-0 hole); never a pass, never a timeout; it
 #       joins the red: roster and the next probe still runs.
@@ -51,7 +58,9 @@
 #        .planning/backlog/2026-10-21-probe-runner-bounds-no-probe-s-memory-and-its-timeout-cannot-kill.md
 #        AC1 (cells a, e) and AC2 (cells b, f); the nested-unit exception ruled at its close
 #        (cell h); docs/decisions.md 2026-11-13 "run-probes.sh no longer raises each probe's
-#        oom_score_adj" (cell i).
+#        oom_score_adj" (cell i); brief
+#        2026-11-18-probe-run-probes-bounds-case-a-fixture-races-its-fixed-1-s-b.md AC2-AC3
+#        (case (a) readiness gate).
 #
 # Method (black-box, the REAL loop): each case is a mktemp REPO-shaped tree holding a copy
 # of scripts/run-probes.sh, the repo's own dhx/dhx-cgroup-cap.sh (except the no-lib case)
@@ -60,6 +69,10 @@
 # uncapped host is simulated with a stub `systemctl` that exits 1, first on PATH.
 # DHX_PROBE_RUN_PROBES=<path> runs the cases against a candidate (or the pre-change)
 # runner instead of the live one (AGENTS.md: probe the scratch copy before the mv).
+# DHX_PROBE_BOUNDS_A_ARM_DELAY='<s1> [<s2>]' (unset by default; each 0 up to, but not including,
+# 10 seconds) inserts a `sleep` of s1 before case (a)'s `trap '' TERM` on attempt 1, and of s2
+# (default s1) on the re-run. With '2', neither attempt arms (the named FAIL); with '2 0', the
+# re-run arms.
 #
 # Process evidence follows the gotchas §10 rules: every TERM-ignoring fixture process
 # records `pid pgid starttime` from its own /proc/self/stat (builtin read), and "alive"
@@ -458,8 +471,10 @@ if [[ "$CAPPED_HOST" == true ]]; then
   assert "(a) legacy [TIMED OUT] line, byte for byte" \
     "$(has "$A_CASE" '^\[TIMED OUT\] probe-fixture-hang\.sh — exceeded 1s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
   if [[ "$A_ARMED" == true ]]; then
-    assert "(a) [KILLED] names the probe's dhx-cap-probe scope" \
-      "$(has "$A_CASE" '^\[KILLED\] probe-fixture-hang\.sh — .*dhx-cap-probe-fixture-hang-[0-9]+-[0-9]+\.scope')"
+    # The whole-scope line only. The runner's process-group-only fallback line names the scope
+    # too (its kill of the scope failed), so a looser match stayed OK with the scope kill disabled.
+    assert "(a) [KILLED] says every process in the probe's dhx-cap-probe scope was SIGKILLed" \
+      "$(has "$A_CASE" '^\[KILLED\] probe-fixture-hang\.sh — .*SIGKILLed every process in its scope dhx-cap-probe-fixture-hang-[0-9]+-[0-9]+\.scope$')"
   fi
   assert "(a) the next probe ran and passed" \
     "$([ -f "$ROOT/$A_CASE/mark/z-after.ran" ] && [ "$(has "$A_CASE" '^Probes: 1 passed, 1 failed \(incl\. 1 timed out')" = true ] && echo true || echo false)"
@@ -611,7 +626,7 @@ assert "(h) summary: 3 passed, 3 failed" "$(has h '^Probes: 3 passed, 3 failed')
 assert "(h) no bash job notice" "$(hasnt h "$NOTICE")"
 
 if [[ "$FAIL" -ne 0 ]]; then
-  for c in a b c d d2 e f-badprefix f-nostart h i; do
+  for c in a a2 b c d d2 e f-badprefix f-nostart g h i; do
     [[ -d "$ROOT/$c" ]] || continue
     echo "--- case $c (rc=$(rc "$c"), run $(secs "$c")s):"
     grep -vE '^---$' <<<"$(out "$c")" | sed 's/^/     /'
