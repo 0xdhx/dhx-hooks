@@ -65,6 +65,11 @@
 #   deadline counts the whole group's CPU"; docs/decisions.md 2026-11-01 "size floor"; HP-091.
 # Run:   bash tests/probes/probe-guard-deadline.sh
 #
+# SUITE_TIMEOUT: 60  (82 cells; most CLI cells wait out a real 2.0-2.6 s cut, serially (L runs in parallel),
+#                     so the cost is waiting, not CPU, and barely moves with load: 29-35 s in the worker's tier at
+#                     75 cells; 42-47 s at load 16-100 and 52 s at load 194 once M1-M7 landed (c3cc1be8,
+#                     2026-11-13); 41 s standalone at load 14-25, 2026-11-17. The runner's load extension
+#                     is 1 up to load 16 on 32 cores, so the 30 s default killed it in 10 of 40 attempts.)
 # SAFE_FOR_LIVE: yes   (spawns only node / sleep / bash children in their own process group, each
 #                       killed at a 2.0 s cut; writes one trace file and the L cells' cut logs under
 #                       a gated mktemp dir; the operator's own cut log is never reached)
