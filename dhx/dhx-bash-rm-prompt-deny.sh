@@ -24,9 +24,17 @@
 #   - parse card, subagents only: no rm word and `agent_id` is a non-empty
 #     string (present only on a subagent's ask — HP-003/HP-084, live on 2.1.322).
 #     Since 2.1.322 the same check asks on ANY command its parser cannot read
-#     unambiguously ("could not be checked for dangerous rm operations"), rm or
-#     not. A main-thread no-rm ask stays silent on purpose: it keeps the operator's
-#     120 s chance to approve (operator ruling 2026-11-11, "Bg subagents only").
+#     unambiguously, rm or not. Since 2.1.327 its wording splits on CC's own rm
+#     test: a command that may hold rm keeps "could not be checked for dangerous
+#     rm operations"; one without gets "can't be sure it read this command the
+#     way the shell will", which invites a plain-syntax resend of a command that
+#     deletes nothing and sends any deletion to the user. This hook never reads
+#     that text (the input carries none, HP-084), so the split changes what the
+#     parse card says, not when it fires. Its deny replaces CC's message for the
+#     subagent, so the card carries CC's two instructions itself, the deletion
+#     rule first (operator ruling 2026-11-18, pre-steer F3). A main-thread no-rm
+#     ask stays silent on purpose: it keeps the operator's 120 s chance to approve
+#     (operator ruling 2026-11-11, "Bg subagents only").
 # Not every rm refusal reaches it: CC 2.1.318's code-mode refusal ("This command
 # was not run. … write the full path …", Eval tool only) is a tool-result deny with
 # no ask, so no PermissionRequest fires (HP-069). The card's variable-target line
@@ -72,9 +80,12 @@ MSG='Denied at once by dhx-bash-rm-prompt-deny: Claude Code stopped this command
 If none of these fits, or the command was stopped for another reason (e.g. a read outside the working directory), it needs the operator'"'"'s approval: say so and stop; do not retry the same command.'
 ;;
 parse)
-MSG='Denied at once by dhx-bash-rm-prompt-deny: Claude Code stopped this command for human approval (a check bypass mode cannot skip). It came from a subagent, where that prompt waits with no time limit until a human answers, so this hook answers it now. The command has no rm in it, so the usual cause is Claude Code'"'"'s parse check: it stops any command it cannot read unambiguously, rm or not, as one that "could not be checked for dangerous rm operations". Typical triggers: $ or [ inside quotes, a heredoc, node -e or python -c code, nested quoting. Do not route the same text through another shell or tool to get past it. Rewrite instead:
-- create the file with the Write tool, then run it by path: the script (node file.cjs, bash file.sh), or the pattern or data the command embeds (grep -F -f patterns.txt target);
-- the text that confused the parser must not appear in the Bash command at all: not in a heredoc, not in node -e or python -c, not as a quoted argument.
+MSG='Denied at once by dhx-bash-rm-prompt-deny: Claude Code stopped this command for human approval (a check bypass mode cannot skip). It came from a subagent, where that prompt waits with no time limit until a human answers, so this hook answers it now. The command has no rm in it, so the usual cause is Claude Code'"'"'s parse check: it stops any command, rm or not, when it "can'"'"'t be sure it read this command the way the shell will". Typical triggers: $ or [ inside quotes, a heredoc, node -e or python -c code, nested quoting.
+First, and over every rewrite below: if the command deletes anything, by rm or any other means, or you are not sure what it does, it needs the operator'"'"'s approval: report that to whoever dispatched you and stop; do not send the deleting part again in any form.
+Only a command you know deletes nothing, stopped for that parse reason, may be rewritten. Do not route the same text through another shell or tool to get past it. Instead:
+- resend it in plain syntax that bash and zsh both read (no heredoc, no $ or [ inside quotes, no nested quoting); Claude Code itself says that is not a workaround;
+- or create the file with the Write tool, then run it by path: the script (node file.cjs, bash file.sh), or the pattern or data the command embeds (grep -F -f patterns.txt target);
+- either way, the text that confused the parser must not appear in the Bash command at all: not in a heredoc, not in node -e or python -c, not as a quoted argument.
 If the command already has that shape, or it was stopped for another reason (e.g. a read outside the working directory), it needs the operator'"'"'s approval: report that to whoever dispatched you and stop; do not retry the same command.'
 ;;
 *) exit 0 ;;

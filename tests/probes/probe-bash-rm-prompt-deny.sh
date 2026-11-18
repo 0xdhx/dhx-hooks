@@ -107,9 +107,15 @@ run "$(envelope PermissionRequest Bash bypassPermissions '[]' "$(j "/usr/bin/gre
 PMSG=$(msg_of)
 if is_parse_card; then ok "parse   canary: field asker shape from a background subagent"; else bad "parse   canary (rc=$RC out=${OUT:0:120})"; fi
 for needle in 'create the file with the Write tool, then run it by path' 'must not appear in the Bash command' 'node -e' 'heredoc' \
-              'could not be checked for dangerous rm operations' 'Do not route' "operator's approval" 'do not retry the same command'; do
+              "can't be sure it read this command the way the shell will" 'plain syntax that bash and zsh both read' 'by rm or any other means' \
+              'not sure what it does' 'Do not route' "operator's approval" 'do not retry the same command'; do
   if [[ "$PMSG" == *"$needle"* ]]; then ok "parse   names: $needle"; else bad "parse   missing: $needle"; fi
 done
+# CC 2.1.327 gives a no-rm ask new wording; the parse card must not quote the old one.
+if [[ "$PMSG" != *'could not be checked for dangerous rm operations'* ]]; then ok "parse   drops: could not be checked for dangerous rm operations"; else bad "parse   still quotes: could not be checked for dangerous rm operations"; fi
+# The deletion rule comes before every rewrite route (operator ruling 2026-11-18, pre-steer F3).
+pre=${PMSG%%resend it in plain syntax*}
+if [[ "$pre" == *'by rm or any other means'* && "$pre" != "$PMSG" ]]; then ok "parse   orders: deletion rule before the rewrite routes"; else bad "parse   order: deletion rule must precede the rewrite routes"; fi
 
 # --- deny arms: rm/rmdir words CC's check would inspect ---
 for c in 'rm -rf "$C"' '/bin/rm -f x' 'rmdir "$d"' 'python3 -c "import sys" "a && rm -f -- \"$X\""' \
