@@ -260,3 +260,5 @@ function main() {
 }
 
 if (require.main === module) main();
+// The binding helpers, for the reducer-gate and read-judge checks (cb-reducer-gate.js, cb-read-judge.js).
+else module.exports = { tokenAt, enclosingDecl, bindingFacts };

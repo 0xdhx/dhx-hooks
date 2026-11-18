@@ -94,6 +94,31 @@
 #      (scripts/lib/cb-readers.js). 2.1.312 gave the reducer a choice of two readers by a ternary
 #      on minified names; a redefined reader, a changed helper or a swapped pick changes none of
 #      checks 1-6 and is a drift here.
+#   8. GATE — what decides that the reducer reaches its bypass-mode allow return at all
+#      (scripts/lib/cb-guards.js gate). 2.1.327 turned 2.1.325's `Ne=<helper wrapper>(e,r,xe,Fe)`
+#      into `Ge=ke&&<wrapper>(e,o,xe,Ie)`, where `ke` is set only after the tool's own
+#      `checkPermissions` returns, so a check that throws now asks where it used to allow — and checks
+#      2 and 6 printed nothing (no literal, no property, no helper changed). Lines: `gate if(<cond>)`,
+#      the condition of the `if(` the allow return is the body of, then `gate set <statement>` for
+#      every top-level reducer statement that writes a binding the condition names (`Ge`) or a binding
+#      those writes assign from (`ke`, `xe`, `Ie`), whole, one numbering across the lines. A pure
+#      minifier rename reads the same; adding, removing or changing the guard, or moving its setter,
+#      drifts. Anchored like checks 2 and 7 (`reason:"requiresUserInteraction"` in a declaration
+#      that calls `.checkPermissions` before it and returns the bypass allow after it); an allow
+#      return under no `if(` is EMPTY.
+#   9. READ JUDGE — the function the file-read checks consult before their deny
+#      `${X} Claude Code does not read this file in this session.` (scripts/lib/cb-guards.js
+#      readdeny). Found by that message, never by name: every source-module hit must sit in a
+#      template right after `${X}`, the nearest write of X must call exactly one plain function, and
+#      that function must resolve to one declaration (its module, or an unaliased import of the one
+#      module exporting it). Lines: `readdeny site <X=…>` per distinct write, `readdeny judge <whole
+#      declaration>`, numbered. 2.1.327's judge is the empty stub `function sJr(e){return}`; a build
+#      that gives it a body drifts. A build with no hit at all prints `readdeny absent` (2.1.325 and
+#      older): a stable line, not EMPTY, because absence is that build's real shape and EMPTY would
+#      refuse `--print` on it for good; a build that rewords or drops the message still drifts, since
+#      `absent` differs from the baseline's judge lines. The message present but unresolvable (in no
+#      source module, not after one `${identifier}`, no single plain callee, a callee declared twice
+#      or imported ambiguously) is EMPTY.
 #
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
 # byte-identical, so every literal anchor hits twice; the registry, reducer, resolver, bypass and
@@ -105,7 +130,7 @@
 # loop prints nothing and reads green. The anchors are stable literals (real flag names, real
 # property names, the `bypassImmune:` token), never minified identifiers.
 #
-# EVERY CHECK REPORTS ON ITS OWN. All seven checks run whichever failed first; a failed check is
+# EVERY CHECK REPORTS ON ITS OWN. All nine checks run whichever failed first; a failed check is
 # EMPTY (exit 2, the check named) while the checks that completed are still compared against
 # their own baseline lines, so a drift elsewhere is shown, not hidden behind EMPTY. That matters
 # because recovering from EMPTY means regenerating the baseline, which would otherwise swallow
@@ -122,9 +147,9 @@
 # against the baseline, so a drift re-reports every session until the baseline is updated, at the
 # cost of a file read. Keyed per executable identity (name + device + inode + size + mtime and
 # ctime in ns, with the sha256 recorded inside the entry) AND per extractor revision (a hash of this
-# script, scripts/lib/js-expr-bound.js, scripts/lib/ident-numbering.js, scripts/lib/cb-readers.js and
-# scripts/lib/cb-bypass-callers.js — every file the libs load, which the probe checks against the
-# libs' `--deps`), so a fixed extractor
+# script, scripts/lib/js-expr-bound.js, scripts/lib/ident-numbering.js, scripts/lib/cb-readers.js,
+# scripts/lib/cb-bypass-callers.js and scripts/lib/cb-guards.js — every file the libs load, which the
+# probe checks against the libs' `--deps`), so a fixed extractor
 # re-extracts builds an older one read. A snapshot with a failed check is never cached. Concurrent
 # runs share one extraction per build under a bounded `flock`. Detail at the snapshot-cache block.
 #
@@ -154,7 +179,7 @@ TAG="[cc-circuit-breakers]"
 # the numbering helper the lexer loads must re-judge builds an older extractor passed, so the
 # revision is part of the cache name. The files are named here, not read from `--deps`, so a cached
 # session start spawns no node; the probe fails if `--deps` ever names a file this list lacks.
-EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$REPO/scripts/lib/cb-bypass-callers.js" 2>/dev/null | sha256sum | cut -c1-12)
+EXTRACTOR_REV=$(cat "${BASH_SOURCE[0]}" "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$REPO/scripts/lib/cb-bypass-callers.js" "$REPO/scripts/lib/cb-guards.js" 2>/dev/null | sha256sum | cut -c1-12)
 
 MODE=check; NO_CACHE=0; PRINT_TARGET=""
 while [ $# -gt 0 ]; do
@@ -521,6 +546,47 @@ extract_readers() {
   printf '%s\n' "$out"
 }
 
+# --- 8. reducer gate -----------------------------------------------------------------------
+# The condition the bypass-mode allow return sits under, and every reducer statement writing a binding
+# it names or a binding those writes assign from (header, check 8; scripts/lib/cb-guards.js). Needs
+# node; NEVER SKIP — a `fail` line from the lib makes the check EMPTY.
+extract_gate() {
+  local exe=$1 anchor='reason:"requiresUserInteraction"' offs out ver
+  ver=$(basename "$exe")
+  command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the reducer gate cannot be read" >&2; return 1; }
+  offs=$(command grep -aobF -- "$anchor" "$exe" 2>/dev/null | cut -d: -f1)
+  [ -n "$offs" ] || return 1
+  # shellcheck disable=SC2086  # offsets are digits; one argument each
+  out=$(node "$REPO/scripts/lib/cb-guards.js" gate "$exe" "${#anchor}" $offs) \
+    || { echo "$TAG reducer gate not read in $ver: cb-guards.js failed" >&2; return 1; }
+  if command grep -q '^fail ' <<< "$out"; then
+    printf '%s\n' "$out" | sed -n "s/^fail /$TAG reducer gate not read in $ver: /p" >&2; return 1
+  fi
+  [ -n "$out" ] || { echo "$TAG reducer gate not read in $ver: no output" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
+# --- 9. read-deny judge ---------------------------------------------------------------------
+# The function the read checks call before `${X} Claude Code does not read this file in this session.`
+# (header, check 9). No occurrence of the message anywhere is `readdeny absent` (grep exit 1); a read
+# error (grep exit 2) is EMPTY, never absent.
+extract_readdeny() {
+  local exe=$1 msg='Claude Code does not read this file in this session.' offs rc out ver
+  ver=$(basename "$exe")
+  offs=$(command grep -aobF -- "$msg" "$exe" 2>/dev/null | cut -d: -f1); rc=$?
+  if [ $rc -eq 1 ] && [ -z "$offs" ]; then echo 'readdeny absent'; return 0; fi
+  { [ $rc -eq 0 ] && [ -n "$offs" ]; } || { echo "$TAG read-deny judge not read in $ver: grep exited $rc" >&2; return 1; }
+  command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the read-deny judge cannot be read" >&2; return 1; }
+  # shellcheck disable=SC2086  # offsets are digits; one argument each
+  out=$(node "$REPO/scripts/lib/cb-guards.js" readdeny "$exe" "${#msg}" $offs) \
+    || { echo "$TAG read-deny judge not read in $ver: cb-guards.js failed" >&2; return 1; }
+  if command grep -q '^fail ' <<< "$out"; then
+    printf '%s\n' "$out" | sed -n "s/^fail /$TAG read-deny judge not read in $ver: /p" >&2; return 1
+  fi
+  [ -n "$out" ] || { echo "$TAG read-deny judge not read in $ver: no output" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
 # --- 3. generic branch -----------------------------------------------------------------------
 extract_generic() {
   local exe=$1 off chunk
@@ -564,6 +630,8 @@ snapshot() {
   if r=$(extract_resolver "$exe"); then printf '%s\n' "$r"; else echo '!failed resolver'; failed=1; fi
   if r=$(extract_bypass "$exe"); then printf '%s\n' "$r"; else echo '!failed bypass'; failed=1; fi
   if r=$(extract_readers "$exe" "$flags"); then printf '%s\n' "$r"; else echo '!failed readers'; failed=1; fi
+  if r=$(extract_gate "$exe"); then printf '%s\n' "$r"; else echo '!failed gate'; failed=1; fi
+  if r=$(extract_readdeny "$exe"); then printf '%s\n' "$r"; else echo '!failed readdeny'; failed=1; fi
   extract_generic "$exe"
   [ "$failed" -eq 0 ] || return 2
 }

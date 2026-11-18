@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SUITE_TIMEOUT: 300  (139 cells: 111 s standalone at load ~33 on 32 cores after the S cells, 2026-10-27; 128 cells:
+# SUITE_TIMEOUT: 300  (177 cells: 100 s standalone at load ~54 falling to ~19, 2026-11-18, CC 2.1.319-2.1.327 installed;
+#                      139 cells: 111 s standalone at load ~33 on 32 cores after the S cells, 2026-10-27; 128 cells:
 #                      136 s at load ~72 the same day, CC 2.1.309/310/312 installed;
 #                      the 101-cell suite before it took 63 s at the same load. Each synthetic cell runs the monitor,
 #                      four node lexes per build since check 7; 45 s the same hour at lighter load; red in the
@@ -69,6 +70,17 @@
 #    wrapper importing the helper from another module reads the same (V6), an aliased import or a
 #    second exporter of the name is EMPTY (V7, V9), another module's own binding of the name is not
 #    read (V8), and a helper nothing references prints `bypass caller none` (V10).
+#    2026-11-18 (CC 2.1.327): check 8 prints the condition the reducer's bypass allow sits under and
+#    every reducer statement writing the gate or a binding the gate is assigned from (scripts/lib/
+#    cb-guards.js gate) — a consistent rename of the gate, its guard and the guard's setters is clean
+#    (G1), dropping the guard, setting it in the catch, moving its setter ahead of checkPermissions or
+#    changing its value each drift (G2-G5), and an allow under no if( is EMPTY (G6). Check 9 prints
+#    the function the read checks call before their "does not read this file" deny, found by that
+#    message: a stub given a body drifts (D1), a consistent rename does not (D2), the judge imported
+#    from its own module reads the same (D3), a reworded message is a drift to `readdeny absent` (D4),
+#    and an undeclared or twice-declared judge, a value calling two functions and the message only
+#    outside source modules are each EMPTY (E1-E4). The HEAD-before-this-change monitor exits 0 on
+#    G2 and D1 (negative control, run by hand against that commit).
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
 #    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
 #    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06), the
@@ -542,6 +554,99 @@ rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 2 ] && grep -q "the caller's function d
 ck $? "V12 a caller over 2000 tokens: exit 2 EMPTY, named as a caller (rc=$rc)"
 rm -f "$TMP/v"/*
 
+# --- Check 8, the reducer gate (2026-11-18, CC 2.1.327). 2.1.325's reducer allowed under bypass when
+# `Ne=<wrapper>(e,r,xe,Fe)` held; 2.1.327 made it `Ge=ke&&<wrapper>(e,o,xe,Ie)`, with `ke` set only after
+# the tool's own checkPermissions returns. guard_build <path> [sed expression...]: mk's reducer in that
+# shape (`ke` declared false beside the check's result, set true after the call, ANDed into the gate),
+# then each sed expression.
+guard_build() {
+  local p=$1 e; shift
+  mk "$p" "$REG6" "$GEN_OTHER"
+  sed -i -e 's/message:ql(e\.name)};try{let me=/message:ql(e.name)},ke=!1;try{let me=/' \
+    -e 's/v=await e\.checkPermissions(me,r)}catch(me){}/v=await e.checkPermissions(me,r);ke=!0}catch(me){}/' \
+    -e 's/U=het(e,r,F,B);/U=ke\&\&het(e,r,F,B);/' "$p"
+  for e in "$@"; do sed -i -e "$e" "$p"; done
+}
+grep -qx 'gate if(_0)' "$BASE" && grep -qxF 'gate set let _1=_2(_3),_4=_5(_6,_1),_0=_7(_6,_3,_1,_4);' "$BASE" && grep -qx 'readdeny absent' "$BASE"
+ck $? "G0 the unguarded synthetic build (2.1.325 shape): one gate binding, no guard, and no read-deny message (readdeny absent)"
+rm -f "$TMP/v"/*
+guard_build "$TMP/v/9.0.0"
+grep -qF ',ke=!1;try{let me=' "$TMP/v/9.0.0" && grep -qF 'checkPermissions(me,r);ke=!0}catch(me){}' "$TMP/v/9.0.0" && grep -qF 'U=ke&&het(e,r,F,B);' "$TMP/v/9.0.0"
+ck $? "G0 fixture: the guarded gate, its false declaration and its setter after checkPermissions are in the build"
+bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/g-base.txt" 2>"$TMP/err"; rc=$?
+# One numbering across a window's lines: the gate U is _0 (the if), v _1, ke _4.
+G_DECL='gate set let _1={behavior:"passthrough",message:_2(_3.name)},_4=!1;'
+G_TRY='gate set try{let _5=_3.inputSchema.parse(_6);_1=await _3.checkPermissions(_5,_7);_4=!0}catch(_5){}'
+G_BIND='gate set let _8=_9(_7),_10=_11(_3,_8),_0=_4&&_12(_3,_7,_8,_10);'
+[ "$rc" = 0 ] && [ "$(grep '^gate ' "$TMP/g-base.txt")" = "$(printf '%s\n' 'gate if(_0)' "$G_DECL" "$G_TRY" "$G_BIND")" ]
+ck $? "G0 the guarded build's snapshot: the allow's if(, the guard's declaration, its setter's try statement and the gate binding (rc=$rc)"
+rm -f "$TMP/v/9.0.0"
+guard_build "$TMP/v/9.0.1" 's/,ke=!1;try{/,Qz=!1;try{/' 's/;ke=!0}catch/;Qz=!0}catch/' 's/,U=ke&&het(e,r,F,B);/,Yb=Qz\&\&het(e,r,F,B);/' 's/if(U)return{behavior:"allow"/if(Yb)return{behavior:"allow"/'
+! grep -q 'ke=\|U=' "$TMP/v/9.0.1" && grep -qF 'Yb=Qz&&het(' "$TMP/v/9.0.1" && grep -qF 'if(Yb)return{behavior:"allow"' "$TMP/v/9.0.1"
+ck $? "G1 fixture: the gate and its guard renamed everywhere (U -> Yb, ke -> Qz)"
+rc=$(crun "$TMP/g-base.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "G1 a consistent minifier rename of the gate, the guard and both its setters: exit 0, silent (rc=$rc)"
+guard_build "$TMP/v/9.0.1" 's/U=ke&&het(/U=het(/'
+rc=$(crun "$TMP/g-base.txt"); [ "$rc" = 1 ] && grep -qxF -- "    < $G_DECL" "$TMP/err" && grep -qxF -- "    < $G_TRY" "$TMP/err" && grep -qxF -- "    < $G_BIND" "$TMP/err" \
+  && grep -qxF -- '    > gate set let _1=_2(_3),_4=_5(_6,_1),_0=_7(_6,_3,_1,_4);' "$TMP/err"
+ck $? "G2 the guard REMOVED from the gate (2.1.327 -> 2.1.325 shape): exit 1, the diff drops the guard's statements and its && (rc=$rc)"
+guard_build "$TMP/v/9.0.1" 's/;ke=!0}catch(me){}/;ke=!0}catch(me){ke=!0}/'
+rc=$(crun "$TMP/g-base.txt"); [ "$rc" = 1 ] && grep -qxF -- "    > ${G_TRY%\}}_4=!0}" "$TMP/err"
+ck $? "G3 the guard ALSO set in the catch (a throwing check allowed again): exit 1, the setter statement drifts (rc=$rc)"
+guard_build "$TMP/v/9.0.1" 's/try{let me=e\.inputSchema\.parse(n);v=await e\.checkPermissions(me,r);ke=!0}/try{ke=!0;let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}/'
+grep -qF 'try{ke=!0;let me=' "$TMP/v/9.0.1"; ck $? "G4 fixture: the setter moved ahead of checkPermissions inside the try"
+rc=$(crun "$TMP/g-base.txt"); [ "$rc" = 1 ] && grep -qxF -- '    > gate set try{_4=!0;let _5=_3.inputSchema.parse(_6);_1=await _3.checkPermissions(_5,_7)}catch(_5){}' "$TMP/err"
+ck $? "G4 the setter MOVED ahead of checkPermissions (the same assignment, set before the call can throw): exit 1 (rc=$rc)"
+guard_build "$TMP/v/9.0.1" 's/;ke=!0}catch/;ke=v?.behavior!=="ask"}catch/'
+rc=$(crun "$TMP/g-base.txt"); [ "$rc" = 1 ] && grep -qxF -- "    > ${G_TRY/_4=!0\}/_4=_1?.behavior!==\"ask\"\}}" "$TMP/err"
+ck $? "G5 the setter's value CHANGED (ke=!0 -> ke=v?.behavior!==\"ask\"): exit 1 (rc=$rc)"
+guard_build "$TMP/v/9.0.1" 's/if(U)return{behavior:"allow"/return{behavior:"allow"/'
+rc=$(crun "$TMP/g-base.txt"); [ "$rc" = 2 ] && grep -q 'reducer gate not read in 9.0.1: .*not the body of an if(' "$TMP/err" && grep -q '(check: gate)' "$TMP/err"
+ck $? "G6 the bypass allow under no if(: exit 2 EMPTY, named — never a pass (rc=$rc)"
+rm -f "$TMP/v"/*
+
+# --- Check 9, the read-deny judge (2026-11-18, CC 2.1.327). The read check returns a deny whenever the
+# function it calls first answers; 2.1.327's is an empty stub. Found by the deny message, never by name.
+JUDGE_MOD='function sJr(e){return}function mO(e,n,o){let j=va(n),H=sJr(j===null?[n]:[n,j]);if(H!==void 0)return{behavior:"deny",message:`${H} Claude Code does not read this file in this session.`,decisionReason:{type:"other",reason:H}};return{behavior:"passthrough",message:""}}'
+judge_build() {  # judge_build <path> <module>...: mk, then each module after a NUL, as a Bun bundle stores it
+  local p=$1 m; shift
+  mk "$p" "$REG6" "$GEN_OTHER"
+  for m in "$@"; do printf '\000// @bun\n%s\n' "$m" >> "$p"; done
+}
+judge_build "$TMP/v/9.0.0" "$JUDGE_MOD"
+bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/j-base.txt" 2>"$TMP/err"; rc=$?
+[ "$rc" = 0 ] && grep -qxF 'readdeny site _0=_1(_2===null?[_3]:[_3,_2])' "$TMP/j-base.txt" && grep -qxF 'readdeny judge function _0(_1){return}' "$TMP/j-base.txt" \
+  && ! grep -q '^readdeny absent' "$TMP/j-base.txt"
+ck $? "D0 the read check's deny site and its stub judge are in the snapshot (rc=$rc)"
+rm -f "$TMP/v/9.0.0"
+judge_build "$TMP/v/9.0.1" "${JUDGE_MOD/function sJr(e)\{return\}/function sJr(e)\{return e[0]\}}"
+grep -qF 'function sJr(e){return e[0]}' "$TMP/v/9.0.1"; ck $? "D1 fixture: the stub has a body"
+rc=$(crun "$TMP/j-base.txt"); [ "$rc" = 1 ] && grep -qF -- '> readdeny judge function _0(_1){return _1[0]}' "$TMP/err" && grep -qF -- '< readdeny judge function _0(_1){return}' "$TMP/err"
+ck $? "D1 the stub judge GIVEN A BODY (the deny can now fire): exit 1, the diff names it (rc=$rc)"
+judge_build "$TMP/v/9.0.1" "$(sed 's/sJr/Kq7/g; s/\bH\b/Zx/g; s/{H}/{Zx}/' <<<"$JUDGE_MOD")"
+! grep -q 'sJr' "$TMP/v/9.0.1" && grep -qF '${Zx} Claude Code' "$TMP/v/9.0.1"; ck $? "D2 fixture: the judge and the deny's binding renamed"
+rc=$(crun "$TMP/j-base.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "D2 a consistent minifier rename of the judge and the binding: exit 0, silent (rc=$rc)"
+judge_build "$TMP/v/9.0.1" 'function sJr(e){return}export{sJr};' "import{va,sJr}from\"/\$bunfs/root/chunk-j.js\";${JUDGE_MOD#function sJr(e)\{return\}}"
+rc=$(crun "$TMP/j-base.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "D3 the judge in another module, imported unaliased: the same lines, exit 0 (rc=$rc)"
+judge_build "$TMP/v/9.0.1" "${JUDGE_MOD/does not read/will not read}"
+rc=$(crun "$TMP/j-base.txt"); [ "$rc" = 1 ] && grep -qxF -- '    > readdeny absent' "$TMP/err" && grep -qF -- '< readdeny judge function _0(_1){return}' "$TMP/err"
+ck $? "D4 the deny message reworded: 'readdeny absent' against a baseline with a judge, a drift, exit 1 (rc=$rc)"
+for cell in \
+  "E1|the judge declared nowhere|${JUDGE_MOD#function sJr(e)\{return\}}|neither declared as a function nor imported" \
+  "E2|the judge declared twice in its module|function sJr(e){return 1}$JUDGE_MOD|declared 2 times" \
+  "E3|the deny's binding calls two functions|${JUDGE_MOD/H=sJr(j===null?/H=sJr(Wx(j)===null?}|calls 2 functions"; do
+  IFS='|' read -r id what mod want <<<"$cell"
+  judge_build "$TMP/v/9.0.1" "$mod"
+  rc=$(crun "$TMP/j-base.txt"); [ "$rc" = 2 ] && grep -q "read-deny judge not read in 9.0.1: .*$want" "$TMP/err" && grep -q '(check: readdeny)' "$TMP/err"
+  ck $? "$id $what: the read callee does not resolve, exit 2 EMPTY, named (rc=$rc)"
+done
+mk "$TMP/v/9.0.1" "$REG6" "$GEN_OTHER"; printf '\000 Claude Code does not read this file in this session.\000\000' >> "$TMP/v/9.0.1"
+rc=$(crun "$TMP/j-base.txt"); [ "$rc" = 2 ] && grep -q 'read-deny judge not read in 9.0.1: .*in no source module' "$TMP/err"
+ck $? "E4 the message only in a non-source segment (a bytecode string table): exit 2 EMPTY, never 'absent' (rc=$rc)"
+rm -f "$TMP/v"/*
+
 # helper_cell <label> <baseline helper body> <changed helper body> <text the diff must hold>...
 # Each changed body changes what the helper returns for some input (Node-checked where the brief
 # or a close review supplied the shape); a monitor that exits 0 on one is a silent pass.
@@ -757,7 +862,7 @@ fi
 # --- The extractor's own revision is part of the clean-verdict cache name, and the helper's
 # answer is checked whole. Both need a private copy of the monitor and its lib.
 mkdir -p "$TMP/tree/scripts/lib" "$TMP/rv" "$TMP/rcache"
-cp "$MON" "$TMP/tree/scripts/"; cp "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$REPO/scripts/lib/cb-bypass-callers.js" "$TMP/tree/scripts/lib/"
+cp "$MON" "$TMP/tree/scripts/"; cp "$REPO/scripts/lib/js-expr-bound.js" "$REPO/scripts/lib/ident-numbering.js" "$REPO/scripts/lib/cb-readers.js" "$REPO/scripts/lib/cb-bypass-callers.js" "$REPO/scripts/lib/cb-guards.js" "$TMP/tree/scripts/lib/"
 TMON="$TMP/tree/scripts/verify-cc-circuit-breakers.sh"
 cp "$TMP/v/9.0.0" "$TMP/rv/9.0.0"
 CC_VERSIONS_DIR="$TMP/rv" CC_CB_BASELINE="$TMP/lex-base.txt" CC_CB_CACHE_DIR="$TMP/rcache" bash "$TMON" 2>/dev/null; r1=$?
@@ -773,9 +878,9 @@ REVLINE=$(grep '^EXTRACTOR_REV=' "$MON"); k=0; n=0
 while IFS= read -r dep; do
   n=$((n + 1)); rel=${dep#"$REPO"/}
   case "$REVLINE" in *"\$REPO/$rel\""*) ;; *) k=1; echo "     not in EXTRACTOR_REV: $rel" ;; esac
-done < <({ node "$REPO/scripts/lib/js-expr-bound.js" --deps; node "$REPO/scripts/lib/cb-readers.js" --deps; node "$REPO/scripts/lib/cb-bypass-callers.js" --deps; } | sort -u)
+done < <({ node "$REPO/scripts/lib/js-expr-bound.js" --deps; node "$REPO/scripts/lib/cb-readers.js" --deps; node "$REPO/scripts/lib/cb-bypass-callers.js" --deps; node "$REPO/scripts/lib/cb-guards.js" --deps; } | sort -u)
 [ "$n" -ge 3 ]; [ $? -eq 0 ] && [ $k -eq 0 ]
-ck $? "T41c every file js-expr-bound.js, cb-readers.js or cb-bypass-callers.js loads (--deps: $n) is in the monitor's EXTRACTOR_REV hash"
+ck $? "T41c every file js-expr-bound.js, cb-readers.js, cb-bypass-callers.js or cb-guards.js loads (--deps: $n) is in the monitor's EXTRACTOR_REV hash"
 helper_build "$TMP/rv/9.0.1" 'return @P@'
 printf '\000%s\n' 'function second(B,e){return B==="bypassPermissions"&&e.excludedFromModeBypassAllow?.()!==!0}' >> "$TMP/rv/9.0.1"
 rm -f "$TMP/rv/9.0.0"

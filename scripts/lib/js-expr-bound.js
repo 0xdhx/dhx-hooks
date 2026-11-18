@@ -431,7 +431,14 @@ function declUnit(T, src, a, limit = { max: MAX_UNIT, what: "the predicate's", r
   }
   if (end - start + 1 > limit.max)
     return { fail: `${limit.what} function declaration spans ${end - start + 1} tokens, over the ${limit.max} ${limit.role} may take; re-derive the unit` };
-  const num = createNumbering();
+  return { unit: numberedText(T, src, start, end, createNumbering()), name: T.tt[kw + 1] === T_IDENT ? T.val(kw + 1) : '', kw, end };
+}
+
+// Tokens first..last as text with every identifier numbered through `num` (an ident-numbering.js
+// numbering), property NAMES kept verbatim. declUnit's own rendering; exported so the reducer-gate and
+// read-judge checks (scripts/lib/cb-reducer-gate.js, cb-read-judge.js) render a statement or a call
+// the same way, and can share one numbering across several lines.
+function numberedText(T, src, first, last, num) {
   // A property NAME — an object literal's or a class body's key, method or field name, and the
   // `get` / `set` / `async` / `static` before one — is kept verbatim, as a `.name` is: the
   // minifier keeps those names, and numbering them would read `{a(){…}}` and `{b(){…}}`, or two
@@ -459,10 +466,10 @@ function declUnit(T, src, a, limit = { max: MAX_UNIT, what: "the predicate's", r
     if (inObj && (nx === ',' || nx === '}' || nx === '=')) return 'short';
     return '';
   };
-  return { unit: text(T, src, start, end, (name, i) => {
+  return text(T, src, first, last, (name, i) => {
     const k = nameKind(i);
     return k === 'key' ? name : k === 'short' ? `${name}:${num(name)}` : num(name);
-  }), name: T.tt[kw + 1] === T_IDENT ? T.val(kw + 1) : '', kw, end };
+  });
 }
 
 // Tokens first..last as text: the source between tokens kept but for line breaks, identifiers
@@ -505,4 +512,4 @@ function main() {
 }
 
 if (require.main === module) main();
-else module.exports = { lex, bound, declUnit, readRegion, T_IDENT, T_KW, T_PROP, T_PUNCT, T_STR };
+else module.exports = { lex, bound, declUnit, numberedText, readRegion, T_IDENT, T_KW, T_PROP, T_PUNCT, T_STR, T_TMPL, K_STMT, K_BLOCK, K_CALL };
