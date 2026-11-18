@@ -97,6 +97,27 @@ assert() {
 [[ -f "$RUNNER" ]] || { echo "FAIL fixture setup: runner $RUNNER missing"; exit 1; }
 [[ -f "$LIB" ]] || { echo "FAIL fixture setup: $LIB missing"; exit 1; }
 
+# Case (a) arm-delay seam (test-only; unset by default). One or two numbers of seconds in
+# [0, 10): a sleep of the first before case (a)'s TERM trap on attempt 1, and of the second
+# (default: the first) on the re-run. Validated before any tree exists, on every host: each
+# token is digits and one dot only, so nothing else can reach the fixture body it is written into.
+_A_DELAY_RAW="${DHX_PROBE_BOUNDS_A_ARM_DELAY:-}"
+_A_DELAYS=()
+read -r -a _A_DELAYS <<<"$_A_DELAY_RAW"
+_a_delay_ok=true
+[[ ${#_A_DELAYS[@]} -le 2 ]] || _a_delay_ok=false
+for _tok in "${_A_DELAYS[@]}"; do
+  [[ "$_tok" =~ ^[0-9](\.[0-9]{1,3})?$ ]] || _a_delay_ok=false
+done
+[[ "$_a_delay_ok" == true ]] || {
+  echo "FAIL fixture setup: DHX_PROBE_BOUNDS_A_ARM_DELAY='$_A_DELAY_RAW' must be one or two numbers of seconds in [0, 10): attempt 1 [attempt 2]"
+  exit 1
+}
+A_DELAY1="${_A_DELAYS[0]:-}"
+A_DELAY2="${_A_DELAYS[1]:-$A_DELAY1}"
+[[ "$A_DELAY1" =~ ^0(\.0+)?$ ]] && A_DELAY1=""
+[[ "$A_DELAY2" =~ ^0(\.0+)?$ ]] && A_DELAY2=""
+
 # Host gate: cells (a) and (b) need a systemd --user manager to build a real scope.
 CAPPED_HOST=false
 # shellcheck source=../../dhx/dhx-cgroup-cap.sh
@@ -230,10 +251,8 @@ MARK_RAN='d="$(cd "$(dirname "$0")/../../mark" && pwd)"
 : > "$d/$(basename "$0" .sh).ran"
 exit 0'
 
-# ---- (a) capped hard kill: TERM-ignoring parent + setsid'd TERM-ignoring child ----------
-if [[ "$CAPPED_HOST" == true ]]; then
-  mk_tree a capped
-  fixture a probe-fixture-hang.sh 'SUITE_TIMEOUT: 1' <<'EOF'
+# Case (a)'s hang body. `read -d ''` returns non-zero at EOF; harmless, this probe runs without -e.
+read -r -d '' A_HANG_BODY <<'EOF'
 trap '' TERM
 d="$(cd "$(dirname "$0")/../../mark" && pwd)"
 read -r -a f < /proc/self/stat
@@ -241,8 +260,24 @@ echo "${f[0]} ${f[4]} ${f[21]}" >> "$d/hang.pids"
 setsid bash -c 'read -r -a f < /proc/self/stat; echo "${f[0]} ${f[4]} ${f[21]}" >> "$1/hang.pids"; : > "$1/hang.child"; exec sleep 60' _ "$d" &
 exec sleep 60
 EOF
-  fixture a probe-fixture-z-after.sh <<<"$Z_AFTER"
-  launch a
+
+# setup_case_a NAME DELAY — build and launch one case (a) attempt in $ROOT/NAME. A non-empty
+# DELAY (validated above) puts `sleep DELAY` after the tag header and before the TERM trap. The
+# fixture is probe-fixture-hang.sh in every attempt, so the [TIMED OUT] line and the scope unit
+# name do not change on a re-run. Called in the parent shell: a setup failure exits the probe.
+setup_case_a() {
+  local name="$1" delay="$2" body="$A_HANG_BODY"
+  [[ -n "$delay" ]] && body="sleep $delay
+$body"
+  mk_tree "$name" capped
+  fixture "$name" probe-fixture-hang.sh 'SUITE_TIMEOUT: 1' <<<"$body"
+  fixture "$name" probe-fixture-z-after.sh <<<"$Z_AFTER"
+  launch "$name"
+}
+
+# ---- (a) capped hard kill: TERM-ignoring parent + setsid'd TERM-ignoring child ----------
+if [[ "$CAPPED_HOST" == true ]]; then
+  setup_case_a a "$A_DELAY1"
 
   # ---- (b) OOM: self-allocating JS probe, and an exit-0 probe whose child is OOM-killed -----
   mk_tree b capped
@@ -365,6 +400,32 @@ launch h
 
 wait
 
+# pids_lines FILE — the count of non-empty lines in FILE, 0 when it is missing.
+pids_lines() {
+  local n
+  n=$(grep -c . "$1" 2>/dev/null)
+  echo "${n:-0}"
+}
+
+# ---- (a) readiness gate: the kill path is judged only on an attempt whose fixture armed ----
+# Armed = parent and setsid'd child both recorded themselves (2 lines in hang.pids). An attempt
+# that did not arm in its 1s budget is re-run once, alone, now that every other case is reaped;
+# one that arms in neither attempt is a single named FAIL below, never a kill-path verdict.
+A_CASE=a
+A_ARMED=false
+if [[ "$CAPPED_HOST" == true ]]; then
+  _a_lines=$(pids_lines "$ROOT/a/mark/hang.pids")
+  if [[ "$_a_lines" -ge 2 ]]; then
+    A_ARMED=true
+  else
+    echo "NOTE (a) fixture did not arm within its 1s budget on attempt 1 (hang.pids: $_a_lines lines); re-running once"
+    setup_case_a a2 "$A_DELAY2"
+    wait
+    A_CASE=a2
+    [[ "$(pids_lines "$ROOT/a2/mark/hang.pids")" -ge 2 ]] && A_ARMED=true
+  fi
+fi
+
 out()  { cat "$ROOT/$1/out" 2>/dev/null; }
 rc()   { cat "$ROOT/$1/rc" 2>/dev/null; }
 secs() { cat "$ROOT/$1/elapsed" 2>/dev/null || echo 999; }
@@ -379,22 +440,30 @@ pgid_of() { sed -n "${2}p" "$1" 2>/dev/null | awk '{print $2}'; }
 
 # ---- (a) ---------------------------------------------------------------------------------
 if [[ "$CAPPED_HOST" == true ]]; then
-  A_P="$ROOT/a/mark/hang.pids"
-  assert "(a) liveness: the runner printed a Probes: line" "$(has a '^Probes:')"
-  assert "(a) liveness: parent and setsid'd child both recorded themselves" \
-    "$([ "$(grep -c . "$A_P" 2>/dev/null)" = 2 ] && echo true || echo false)"
-  _pa=$(pgid_of "$A_P" 1); _pc=$(pgid_of "$A_P" 2)
-  assert "(a) the setsid'd child is in its own process group (the scope kill must reach past it)" \
-    "$([ -n "$_pa" ] && [ -n "$_pc" ] && [ "$_pa" != "$_pc" ] && echo true || echo false)"
-  assert "(a) no recorded process survives budget + grace" "$([ "$(alive "$A_P")" = 0 ] && echo true || echo false)"
-  assert "(a) the runner returned within ${_B_RETURNED}s" "$([ "$(secs a)" -le "$_B_RETURNED" ] && echo true || echo false)"
+  # Judged on $A_CASE: attempt 1 (a), or the re-run (a2) when attempt 1 did not arm.
+  A_P="$ROOT/$A_CASE/mark/hang.pids"
+  assert "(a) liveness: the runner printed a Probes: line" "$(has "$A_CASE" '^Probes:')"
+  if [[ "$A_ARMED" == true ]]; then
+    assert "(a) liveness: parent and setsid'd child both recorded themselves" \
+      "$([ "$(grep -c . "$A_P" 2>/dev/null)" = 2 ] && echo true || echo false)"
+    _pa=$(pgid_of "$A_P" 1); _pc=$(pgid_of "$A_P" 2)
+    assert "(a) the setsid'd child is in its own process group (the scope kill must reach past it)" \
+      "$([ -n "$_pa" ] && [ -n "$_pc" ] && [ "$_pa" != "$_pc" ] && echo true || echo false)"
+    assert "(a) no recorded process survives budget + grace" "$([ "$(alive "$A_P")" = 0 ] && echo true || echo false)"
+  else
+    # Red on purpose: a runner bug that stops the fixture starting must never turn green.
+    assert "(a) fixture never armed (parent and setsid'd child never both recorded) within its 1s budget in 2 attempts — the kill path was not exercised" false
+  fi
+  assert "(a) the runner returned within ${_B_RETURNED}s" "$([ "$(secs "$A_CASE")" -le "$_B_RETURNED" ] && echo true || echo false)"
   assert "(a) legacy [TIMED OUT] line, byte for byte" \
-    "$(has a '^\[TIMED OUT\] probe-fixture-hang\.sh — exceeded 1s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
-  assert "(a) [KILLED] names the probe's dhx-cap-probe scope" \
-    "$(has a '^\[KILLED\] probe-fixture-hang\.sh — .*dhx-cap-probe-fixture-hang-[0-9]+-[0-9]+\.scope')"
+    "$(has "$A_CASE" '^\[TIMED OUT\] probe-fixture-hang\.sh — exceeded 1s \(per-probe SUITE_TIMEOUT budget; default 30s\)$')"
+  if [[ "$A_ARMED" == true ]]; then
+    assert "(a) [KILLED] names the probe's dhx-cap-probe scope" \
+      "$(has "$A_CASE" '^\[KILLED\] probe-fixture-hang\.sh — .*dhx-cap-probe-fixture-hang-[0-9]+-[0-9]+\.scope')"
+  fi
   assert "(a) the next probe ran and passed" \
-    "$([ -f "$ROOT/a/mark/z-after.ran" ] && [ "$(has a '^Probes: 1 passed, 1 failed \(incl\. 1 timed out')" = true ] && echo true || echo false)"
-  assert "(a) no bash job notice" "$(hasnt a "$NOTICE")"
+    "$([ -f "$ROOT/$A_CASE/mark/z-after.ran" ] && [ "$(has "$A_CASE" '^Probes: 1 passed, 1 failed \(incl\. 1 timed out')" = true ] && echo true || echo false)"
+  assert "(a) no bash job notice" "$(hasnt "$A_CASE" "$NOTICE")"
 
   # ---- (b) -------------------------------------------------------------------------------
   assert "(b) liveness: the runner printed a Probes: line" "$(has b '^Probes:')"
