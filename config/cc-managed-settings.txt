@@ -1,4 +1,4 @@
-# baseline-build: 2.1.325
+# baseline-build: 2.1.327
 root function _0(){
 root let _1=_2();
 root if(_1!==void 0)return _1;
@@ -16,39 +16,92 @@ loader }
 loader ,found:!1,authored:!1,floors:new _7}
 loader ,_8=!1,_9="absent";
 loader for(let{
-loader path:_10,parsed:_11}
-loader of _5)_12(_6,_3(_11,_10,_13),_4),_8||=_14(_11),_9=_15(_9,_16(_11));
-loader if(_1===null)return _17(_6,_4,_8,_9,_2);
-loader let _18=_19(_20(_1,"managed-settings.json"),_2,void 0,!0),_21=()=>!1;
-loader if(_16(_18)!=="absent")_22(_2,_1,["managed-settings.json"],_18),_21=_23(_2,_24(_1),_20(_1,"managed-settings.json"),_18.fileOwner);
-loader _12(_6,_3(_18,_20(_1,"managed-settings.json"),_21),_4),_8||=_14(_18),_9=_15(_9,_16(_18));
-loader let _25=_20(_1,"managed-settings.d");
-loader try{
-loader let _10=_2.folderListingForPolicyWalk(_25),_11,_26,_27=_2.frozenFolderMembership(_25),_28=void 0,_29;
-loader if(_10!==void 0)_11=_10;
-loader else{
-loader let _30;
-loader try{
-loader _30=_31().readdirSync(_25).filter(_32)}
-loader catch(_33){
-loader if(_27===void 0)throw _33;
-loader _28=_33,_30=[]}
-loader if(_11=_30.map((_33)=>_33.name).sort(),_29=new _7(_11),_26=new _7(_30.filter((_33)=>!_33.isFile()).map((_33)=>_33.name)),_28===void 0)_2.noteRawFolderListing(_25,_11),_2.noteWalkListing(_25,_11)}
-loader if(_27!==void 0)_11=_34([..._11,..._27]).sort();
-loader _2.noteFolderListed(_25,_11);
-loader for(let _30 of _11){
-loader let _33=_19(_20(_25,_30),_2,void 0,!0),_35=()=>!1;
-loader if(_16(_33)!=="absent")_22(_2,_1,["managed-settings.d",_30],_33,_29?.has(_30)===!0?_26?.has(_30):void 0),_35=_23(_2,_25,_20(_25,_30),_33.fileOwner);
-loader _12(_6,_3(_33,_20(_25,_30),_35),_4),_8||=_14(_33),_9=_15(_9,_16(_33))}
-loader if(_28!==void 0)throw _28}
-loader catch(_10){
-loader let _11=_36(_10),_26=_11==="ENOENT"||_11==="ENOTDIR";
-loader if(_2.noteFolderListed(_25,_26?[]:"failed"),_2.noteRawFolderListing(_25,_26?"absent":"failed"),!_26)_37(`managed-settings.d read failed: ${_10}`,{
+loader path:_10,parsed:_11,userWritable:_12}
+loader of _5){
+loader let _13=_14(_6,_4,_3,()=>({
+loader parsed:_11,isHeld:_15}
+loader ),_10,_12);
+loader _9=_16(_9,_13.loadState),_8||=_17(_13.parsed)}
+loader if(_1===null)return _18(_6,_4,_8,_9,_2);
+loader let _19=_20(_1,"managed-settings.json"),_21=_14(_6,_4,_3,()=>{
+loader let _10=_22(_19,_2,void 0,!0);
+loader if(_23(_10)==="absent")return{
+loader parsed:_10,isHeld:()=>!1}
+loader ;
+loader return _24(_2,_1,["managed-settings.json"],_10),{
+loader parsed:_10,isHeld:_25(_2,_26(_1),_19,_10.fileOwner)}
+loader }
+loader ,_19);
+loader _9=_16(_9,_21.loadState),_8||=_17(_21.parsed);
+loader let _27=_20(_1,"managed-settings.d"),_28=[],_29,_30=_2.frozenFolderMembership(_27),_31=void 0,_32,_33=(_10)=>{
+loader let _11=_34(_10),_12=_11==="ENOENT"||_11==="ENOTDIR";
+loader if(_2.noteFolderListed(_27,_12?[]:"failed"),_2.noteRawFolderListing(_27,_12?"absent":"failed"),!_12)_35(`managed-settings.d read failed: ${_10}`,{
 loader level:"error"}
-loader ),_4.push(_38(_25,_10,"directory")),_9="didNotLoad",_3({
+loader ),_4.push(_36(_27,_10,"directory")),_9="didNotLoad",_3({
 loader settings:null,errors:[]}
-loader ,_25,()=>!0)}
-loader return _17(_6,_4,_8,_9,_2)}
+loader ,_27,()=>!0)}
+loader ;
+loader try{
+loader let _10=_2.folderListingForPolicyWalk(_27);
+loader if(_10!==void 0)_28=_10;
+loader else{
+loader let _11;
+loader try{
+loader _11=_37().readdirSync(_27).filter(_38)}
+loader catch(_13){
+loader if(_30===void 0)throw _13;
+loader _31=_13,_11=[]}
+loader let _12=_11.map((_13)=>_13.name).sort();
+loader if(_32=new _7(_12),_29=new _7(_11.filter((_13)=>!_13.isFile()).map((_13)=>_13.name)),_31===void 0)_2.noteRawFolderListing(_27,_12),_2.noteWalkListing(_27,_12);
+loader _28=_12}
+loader if(_30!==void 0)_28=_39([..._28,..._30]).sort();
+loader _2.noteFolderListed(_27,_28)}
+loader catch(_10){
+loader _33(_10)}
+loader for(let _10 of _28){
+loader let _11=_20(_27,_10),_12=_14(_6,_4,_3,()=>{
+loader let _13=_22(_11,_2,void 0,!0);
+loader if(_23(_13)==="absent")return{
+loader parsed:_13,isHeld:()=>!1}
+loader ;
+loader return _24(_2,_1,["managed-settings.d",_10],_13,_32?.has(_10)===!0?_29?.has(_10):void 0),{
+loader parsed:_13,isHeld:_25(_2,_27,_11,_13.fileOwner)}
+loader }
+loader ,_11);
+loader _9=_16(_9,_12.loadState),_8||=_17(_12.parsed)}
+loader if(_31!==void 0)_33(_31);
+loader return _18(_6,_4,_8,_9,_2)}
+apply function _0(_1,_2,_3,_4,_5,_6){
+apply let _7=_2.length,_8={
+apply settings:null,errors:[],loadState:"didNotLoad"}
+apply ,_9=_8,_10=()=>!0,_11;
+apply try{
+apply let _12=_4();
+apply _9=_12.parsed,_10=_12.isHeld;
+apply let _13=_3(_9,_5,_10);
+apply if(_13.settings&&_14.keys(_13.settings).length>0)_11={
+apply ..._1,merged:_15(_1.merged),floors:new _16(_1.floors)}
+apply ;
+apply if(_17(_1,_13,_2),_11!==void 0)_18.delete(_5);
+apply return{
+apply parsed:_9,loadState:_19(_9)}
+apply }
+apply catch(_12){
+apply if(_20(_12))throw _12;
+apply if(!_18.has(_5))_18.add(_5),_21(_12);
+apply if(_11!==void 0)_14.assign(_1,_11);
+apply return _2.length=_7,_2.push(_22(_5,_12,{
+apply userWritable:_6}
+apply )),_3(_8,_5,_10===_23?_10:()=>{
+apply try{
+apply return _10()}
+apply catch{
+apply return!0}
+apply }
+apply ),{
+apply parsed:_9,loadState:"didNotLoad"}
+apply }
+apply }
 filter function _0(_1){
 filter return(_1.isFile()||_1.isSymbolicLink())&&_2(_1.name)}
 filter function _0(_1){
@@ -87,6 +140,9 @@ predicate ["pluginConfigs","cc-plugin-sec-default@builtin","options"];
 predicate function _0(_1){
 predicate let _2=_3(_1,"allowManagedModsOnly");
 predicate return _2!==void 0&&_2!==!1}
+predicate _0=(_1,_2)=>[..._3,_2].reduce(_4,_1)
+predicate function _0(_1,_2){
+predicate return typeof _1==="object"&&_1!==null?new _3(_4.entries(_1)).get(_2):void 0}
 wsl function _0(_1,_2){
 wsl let _3=_1.mdm?.()?.heldDocuments??[];
 wsl if(_4(_1.asksOrganization?.()===!0)){
@@ -114,59 +170,61 @@ filetier ,_4);
 filetier let _5,_6=(_7)=>{
 filetier if(_7===_8)return!0;
 filetier return _5??=_1.asksOrganization?.()===!0,_5&&_7()}
-filetier ,_9=!1,_10={
-filetier }
-filetier ,_11=new _12,_13=_14(_1,(_7,_15,_16)=>{
+filetier ,_9=!1,_10=new _11,_12=new _13,_14=_15(_1,(_7,_16,_17)=>{
 filetier if(_7.settings===null){
-filetier if(!_6(_16))return _7;
-filetier return _17.forEach((_18)=>_11.add(_18)),{
-filetier ..._7,errors:_19(_7.errors)}
+filetier if(_10.delete(_16),!_6(_17))return _7;
+filetier return _18.forEach((_19)=>_12.add(_19)),{
+filetier ..._7,errors:_20(_7.errors)}
 filetier }
-filetier if(!_6(_16))return _20.assign(_10,_21(_7.settings,_22)),_7;
+filetier if(!_6(_17))return _10.set(_16,_21(_7.settings,_22)),_7;
 filetier return _9=!0,{
 filetier ..._7,settings:{
 filetier }
-filetier ,errors:_19(_7.errors)}
+filetier ,errors:_20(_7.errors)}
 filetier }
 filetier );
-filetier if(!_9)return _11.size===0?_13:{
-filetier ..._13,lostSignInPins:[..._11]}
+filetier if(!_9)return _12.size===0?_14:{
+filetier ..._14,lostSignInPins:[..._12]}
 filetier ;
-filetier let _23=[],_24=[],_25=_14(_1,(_7,_15,_16)=>{
-filetier if(_7.settings===null||!_6(_16))return{
+filetier let _23=new _11,_24=new _11,_25=_15(_1,(_7,_16,_17)=>{
+filetier if(_7.settings===null||!_6(_17))return _23.delete(_16),_24.delete(_16),{
 filetier ..._7,settings:_7.settings&&{
 filetier }
 filetier ,errors:[]}
 filetier ;
-filetier let _18=_26(_7,_7.settings,_15);
-filetier for(let _27 of _17)if(_7.settings[_27]!==void 0&&_18.settings?.[_27]===void 0)_11.add(_27);
-filetier return _23.push([_15,_20.keys(_18.settings??{
+filetier let _19=_26(_7,_7.settings,_16);
+filetier for(let _27 of _18)if(_7.settings[_27]!==void 0&&_19.settings?.[_27]===void 0)_12.add(_27);
+filetier return _23.set(_16,_28.keys(_19.settings??{
 filetier }
-filetier )]),_24.push(..._18.errors.slice(_7.errors.length)),_18}
-filetier ),_28=[..._13.errors,..._24],_29=_13.settings??{
+filetier )),_24.set(_16,_19.errors.slice(_7.errors.length)),_19}
+filetier ),_29=new _13([..._24.values()].flat()),_30=_25.errors.filter((_7)=>_31(_7)&&!_29.has(_7)&&!_14.errors.some((_16)=>_31(_16)&&_16.file===_7.file));
+filetier if(_30.length>0)_18.forEach((_7)=>_12.add(_7));
+filetier let _32=[..._14.errors,..._20(_30),..._29],_33=_34(_35(_14),_35(_25)),_36=_14.settings??{
 filetier }
-filetier ,_30=_25.settings??{
+filetier ,_37=_25.settings??{
 filetier }
-filetier ,_31=!_32({
-filetier ..._13,settings:_29}
+filetier ,_38=!_39({
+filetier ..._14,settings:_36}
 filetier )&&{
 filetier heldOnly:!0}
 filetier ;
-filetier if(_20.keys(_30).length===0)return{
-filetier ..._13,errors:_28,..._31,lostSignInPins:[..._11]}
+filetier if(_28.keys(_37).length===0)return{
+filetier ..._14,errors:_32,loadState:_33,..._38,lostSignInPins:[..._12]}
 filetier ;
-filetier let _33=_20.keys(_29).length===0,_34={
-filetier ..._33?_30:_35(_36([_29,_30],"merge",!1,0).admin,"parentSettingsBehavior"),..._21(_29,"parentSettingsBehavior"),..._10}
-filetier ,_37=_34,_38=_29;
-filetier for(let[_7,_15]of _23)for(let _16 of _15)if(_16 in _38&&_39(_37[_16],_38[_16]))_28.push({
-filetier file:_7,path:_40(_16),message:`In a cloud session that takes its managed settings from your organization, a managed settings file may only restrict: "${_40 ( _16 )}" was ignored in ${_40 ( _7 )}, since another managed settings document sets it and this one adds nothing to it.`,severity:"warning",statusOnly:!0,userWritable:!0}
+filetier let _40=_28.keys(_36).length===0,_41=_28.assign({
+filetier }
+filetier ,..._10.values()),_42={
+filetier ..._40?_37:_43(_44([_36,_37],"merge",!1,0).admin,"parentSettingsBehavior"),..._21(_36,"parentSettingsBehavior"),..._41}
+filetier ,_45=_42,_46=_36;
+filetier for(let[_7,_16]of _23)for(let _17 of _16)if(_17 in _46&&_47(_45[_17],_46[_17]))_32.push({
+filetier file:_7,path:_48(_17),message:`In a cloud session that takes its managed settings from your organization, a managed settings file may only restrict: "${_48 ( _17 )}" was ignored in ${_48 ( _7 )}, since another managed settings document sets it and this one adds nothing to it.`,severity:"warning",statusOnly:!0,userWritable:!0}
 filetier );
 filetier return{
-filetier ..._33?_25:_13,settings:_34,errors:_28,..._31,lostSignInPins:[..._11],...!_41(_29)&&{
+filetier ..._40?_25:_14,settings:_42,errors:_32,loadState:_33,..._38,lostSignInPins:[..._12],...!_49(_36)&&{
 filetier onlyHeldContent:!0}
-filetier ,settingsNotHeld:_29,heldOffPlugins:_20.keys(_30.enabledPlugins??{
+filetier ,settingsNotHeld:_36,heldOffPlugins:_28.keys(_37.enabledPlugins??{
 filetier }
-filetier ).filter((_7)=>_29.enabledPlugins?.[_7]===void 0),heldAllowLists:_42.filter((_7)=>_30[_7]!==void 0&&_29[_7]===void 0)}
+filetier ).filter((_7)=>_36.enabledPlugins?.[_7]===void 0),heldAllowLists:_50.filter((_7)=>_37[_7]!==void 0&&_36[_7]===void 0)}
 filetier }
 filetier function _0(_1){
 filetier return!1}
@@ -241,41 +299,38 @@ optcollect let _2={
 optcollect ..._3(_1)}
 optcollect ;
 optcollect if(_4(_2),_1.parentSettingsBehavior==="merge")_2.parentSettingsBehavior="merge";
-optcollect let _5=_6.fromEntries([..._7,_8].flatMap((_9)=>_6.entries(_1.pluginConfigs?.[_9]?.options??{
+optcollect let _5=_6(_1);
+optcollect if(_5!==void 0)_2.pluginConfigs=_5;
+optcollect let _7=_8.entries(_1.enabledPlugins??{
 optcollect }
-optcollect ))),_10=_11({
-optcollect pluginConfigs:{
-optcollect [_8]:{
-optcollect options:_5}
+optcollect ).filter(([_9,_10])=>_10===!1&&!(_9.includes("@")&&_11(_9.slice(_9.lastIndexOf("@")+1))===_12));
+optcollect return _7.length===0?_2:{
+optcollect ..._2,enabledPlugins:_8.fromEntries(_7)}
 optcollect }
-optcollect }
-optcollect );
-optcollect if(_10!==void 0)_2.pluginConfigs=_10;
-optcollect let _12=_6.entries(_1.enabledPlugins??{
-optcollect }
-optcollect ).filter(([_9,_13])=>_13===!1&&!(_9.includes("@")&&_14(_9.slice(_9.lastIndexOf("@")+1))===_15));
-optcollect return _12.length===0?_2:{
-optcollect ..._2,enabledPlugins:_6.fromEntries(_12)}
-optcollect }
+optfilter function _0(_1){
+optfilter let _2=new _3([..._4,_5].flatMap((_6)=>{
+optfilter let _7=_8(_1,["pluginConfigs",_6,"options"]);
+optfilter return _9.entries(_10(_7)?_7:{
+optfilter }
+optfilter ).filter(([,_11])=>_11===!1||_12(_11))}
+optfilter )),_13={
+optfilter }
+optfilter ;
+optfilter for(let _6 of _14.policyModOptions){
+optfilter let _7=_2.get(_6);
+optfilter if(_12(_7))_13[_6]=_7}
+optfilter return _9.keys(_13).length>0?{
+optfilter [_5]:{
+optfilter options:_13}
+optfilter }
+optfilter :void 0}
 optplugins _0=["sec-default@builtin"]
 optplugins _0=`${_1}@builtin`
 optplugins _0="cc-plugin-sec-default"
-optfilter function _0(_1){
-optfilter let _2=_3(_1,["pluginConfigs",_4,"options"]),_5={
-optfilter }
-optfilter ;
-optfilter for(let _6 of _7.policyModOptions){
-optfilter let _8=_9(_2)?_2[_6]:void 0;
-optfilter if(_10(_8))_5[_6]=_8}
-optfilter return _11.keys(_5).length>0?{
-optfilter [_4]:{
-optfilter options:_5}
-optfilter }
-optfilter :void 0}
 optaccept function _0(_1){
 optaccept return _1!==!1&&(["string","number","boolean"].includes(typeof _1)||_2.isArray(_1)&&_1.every((_3)=>typeof _3==="string"))}
 optnames _0=_1.freeze({
-optnames settings:_1.freeze(["allowManagedHooksOnly","disableAllHooks","disableCommandPluginSources"]),policyModOptions:_1.freeze(["allowManagedModsOnly"]),setAside:_1.freeze(["allowModsToOverrideDenyRules"])}
+optnames settings:_1.freeze(["allowManagedHooksOnly","disableAllHooks","disableCommandPluginSources"]),policyModOptions:_1.freeze(["allowManagedModsOnly","forceHotReloadPrompt"]),setAside:_1.freeze(["allowModsToOverrideDenyRules"])}
 optnames )
 orgask function _0(){
 orgask let _1=_2;
@@ -318,9 +373,7 @@ orgflag _5("organization ask: not settled at start-up; settings reads go by the 
 orgflag level:"error"}
 orgflag ),_6(_4)}
 orgflag _7(_3)}
-orgflag _0=()=>_1()&&_2(_3,{
-orgflag safe:_4}
-orgflag )
+orgflag _0=()=>_1()&&_2()
 heldselect function _0(){
 heldselect if(_1())return _2;
 heldselect return _3().mdm}
@@ -337,15 +390,15 @@ heldselect mdm:_1??_6,hkcu:_2??_7,wslInherits:_3}
 heldselect }
 heldselect function _0(_1){
 heldselect return _1.whereAsked!==void 0&&_2()?_1.whereAsked:_1}
+link apply calls merge
 link filetier calls tiers
 link filetier calls transform
 link filetier calls wsl
 link heldselect calls orgask
-link loader calls merge
+link loader calls apply
 link loader reads filter
 link merge reads customizer
 link optcollect calls optfilter
-link optcollect reads optplugins
 link optfilter calls optaccept
 link optfilter reads optnames
 link optfilter reads optplugins

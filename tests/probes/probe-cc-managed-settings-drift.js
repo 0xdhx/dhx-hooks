@@ -28,6 +28,12 @@
 //   cache            a clean verdict is cached; a drift is never cached; a lib-only or
 //                    numbering-helper-only change re-judges (H1, H2: a temp copy of the scripts)
 //   baseline missing → 3
+//   2.1.327 (J)      the predicate in a module of its own importing the path helper, and the
+//                    option filter gathering the plugin identities (optcollect's wrapper gone)
+//                    → 0 against its own baseline and renamed; → 1 (drift, never EMPTY) against
+//                    the 2.1.325 shape; the helper reaching another key → 1; no identity list → 2;
+//                    the loader's per-document rollback wrapper fingerprinted as `apply` → 0,
+//                    its rollback dropped → 1, the wrapper appearing → 1 (the link moves)
 //   reproducers (G)  the 2026-10-17 reviewers' cases: `P===up` → `P===P`, `r(B)` → `r(up)`, a
 //                    swapped transform or wsl callee, the factory binding moved or inlined, a
 //                    method / inline-arrow fallback, an earlier same-named function, the entry
@@ -64,7 +70,7 @@ function check(name, ok, detail = '') {
 // each opening with a `// @bun` header — the entrypoint list lives in its own module and the main
 // module imports it, so the lib's import-to-export resolution is exercised.
 const NAMES = {
-  root: 'Ra', ov: 'Rb', plat: 'Pa', dirent: 'Fa', jsonf: 'Fb', loader: 'La', merge: 'Ma', cust: 'Ca', pathv: 'Wv', get: 'Ga', pred: 'Va', wsl: 'Wa', res: 'Ha', err: 'Ea', ft: 'Ta', always: 'Ua', held: 'Ka', held2: 'Kb',
+  root: 'Ra', ov: 'Rb', plat: 'Pa', dirent: 'Fa', jsonf: 'Fb', loader: 'La', apply: 'Ap', merge: 'Ma', cust: 'Ca', pathv: 'Wv', get: 'Ga', step: 'Gs', pred: 'Va', wsl: 'Wa', res: 'Ha', err: 'Ea', ft: 'Ta', always: 'Ua', held: 'Ka', held2: 'Kb',
   // the organization-session option chain (2.1.302 shape)
   tr: 'Tr', td: 'Td', oc: 'Oc', ids: 'Id', vt: 'Vt', vb: 'Vb', of: 'Of', oa: 'Oa', on: 'On', us: 'Us',
   // the organization-session answer
@@ -100,9 +106,18 @@ function bundle(n = NAMES, o = {}) {
   // `${i.map(({key:c})=>c).join(", ")}`; the default keeps the brace-free 2.1.302 shape).
   const trL = o.trL || 'i';
   const trIn = o.trIn || `${trL}.length`;
+  const predFn = `function ${n.pred}(e){let r=${n.get}(e,"allowManagedModsOnly");${pred}}`;
+  // 2.1.327 gathers the identities inside the option filter and drops optcollect's wrapper (o.opt327).
+  const optFilter = o.opt327
+    ? `function ${n.of}(e){let n=new Map([...${n.ids},${n.vt}].flatMap((c)=>{let u=R(e,["pluginConfigs",c,"options"]);return Object.entries(L(u)?u:{}).filter(([,p])=>p===!1||${n.oa}(p))})),r={};for(let i of ${n.on}.policyModOptions){let c=n.get(i);${accept}}return Object.keys(r).length>0?{[${n.vt}]:{options:r}}:void 0}`
+    : `function ${n.of}(e){let n=R(e,["pluginConfigs",${n.vt},"options"]),r={};for(let i of ${n.on}.policyModOptions){let c=L(n)?n[i]:void 0;${accept}}return Object.keys(r).length>0?{[${n.vt}]:{options:r}}:void 0}`;
+  const optCollect = o.opt327
+    ? `function ${n.oc}(e){let n={};if(e.parentSettingsBehavior==="merge")n.parentSettingsBehavior="merge";let s=${n.of}(e);if(s!==void 0)n.pluginConfigs=s;return n}`
+    : `function ${n.oc}(e){let n={};if(e.parentSettingsBehavior==="merge")n.parentSettingsBehavior="merge";let r=Object.fromEntries([...${n.ids},${n.vt}].flatMap((c)=>Object.entries(e.pluginConfigs?.[c]?.options??{}))),s=${n.of}({pluginConfigs:{[${n.vt}]:{options:r}}});if(s!==void 0)n.pluginConfigs=s;return n}`;
   return [
     '// @bun @bytecode',
     `var ${n.el}=[${entries}];export{${n.el}};`,
+    ...(o.predModule ? ['// @bun @bytecode', `import{${n.get}}from"/$bunfs/root/chunk-main.js";`, 'var pad2=3;', predFn] : []),
     '// @bun @bytecode',
     `import{${n.el}}from"/$bunfs/root/chunk-entry.js";`,
     'var pad0=1;',
@@ -111,11 +126,16 @@ function bundle(n = NAMES, o = {}) {
     `function ${n.ov}(){${ovBody}}`,
     `function ${n.jsonf}(e){return e.endsWith("${ext}")&&!e.startsWith(".")}`,
     `function ${n.dirent}(e){return(e.isFile()||e.isSymbolicLink())&&${n.jsonf}(e.name)}`,
-    `function ${n.loader}(e,n){let s=[],r={merged:{},found:!1,floors:new Set},c=X(Y(e,"managed-settings.json"));${n.merge}(r,c,s);let p=Y(e,"managed-settings.d");try{${listing}for(let y of m)${n.merge}(r,X(Y(p,y)),s)}catch(${n.err}){if(${n.err}.code!=="ENOENT")s.push(\`managed-settings.d read failed: \${${n.err}}\`)}return{settings:r.found?r.merged:null,errors:s}}`,
+    // 2.1.327 routes each document through a rollback wrapper instead of calling the merge (o.applyWrap).
+    ...(o.applyWrap
+      ? [`function ${n.loader}(e,n){let s=[],r={merged:{},found:!1,floors:new Set};${n.apply}(r,s,()=>X(Y(e,"managed-settings.json")));let p=Y(e,"managed-settings.d"),m=[];try{${listing.replace(/^let m=/, 'm=')}}catch(${n.err}){if(${n.err}.code!=="ENOENT")s.push(\`managed-settings.d read failed: \${${n.err}}\`)}for(let y of m)${n.apply}(r,s,()=>X(Y(p,y)));return{settings:r.found?r.merged:null,errors:s}}`,
+         `function ${n.apply}(e,s,f){let l=s.length,y={...e,floors:new Set(e.floors)};try{${n.merge}(e,f(),s)}catch(x){${o.applyCatch ?? 'Object.assign(e,y),s.length=l,'}s.push(String(x))}}`]
+      : [`function ${n.loader}(e,n){let s=[],r={merged:{},found:!1,floors:new Set},c=X(Y(e,"managed-settings.json"));${n.merge}(r,c,s);let p=Y(e,"managed-settings.d");try{${listing}for(let y of m)${n.merge}(r,X(Y(p,y)),s)}catch(${n.err}){if(${n.err}.code!=="ENOENT")s.push(\`managed-settings.d read failed: \${${n.err}}\`)}return{settings:r.found?r.merged:null,errors:s}}`]),
     `function ${n.merge}(e,n,s){let{settings:r}=n;if(!r)return;for(let i of K)if(e.floors.has(i))continue;e.merged=D(e.merged,r,${n.cust}),e.found=!0}`,
     `function ${n.cust}(e,n,s){if(Array.isArray(e)&&Array.isArray(n)){if(s==="fallbackModel")return n;return U([...e,...n])}return}`,
-    `var ${n.pathv}=["pluginConfigs","cc-plugin-sec-default@builtin","options"];var ${n.get}=(e,r)=>[...${n.pathv},r].reduce(R,e);`,
-    `function ${n.pred}(e){let r=${n.get}(e,"allowManagedModsOnly");${pred}}`,
+    `function ${n.step}(e,r){return typeof e==="object"&&e!==null?new Map(Object.entries(e)).get(r):void 0}`,
+    `var ${n.pathv}=["pluginConfigs","cc-plugin-sec-default@builtin","options"];var ${n.get}=(e,r)=>[...${n.pathv},r].reduce(${n.step},e);`,
+    ...(o.predModule ? [] : [predFn]),
     'var ZD="/mnt/c/Program Files/ClaudeCode";',
     `function ${n.wsl}(e){if(P()==="wsl"){if(e.wslInherits?.()){let s=${n.loader}(ZD,e.store);if(Q(s))return s}}return ${n.loader}(${n.root}(),e.store)}`,
     `function ${n.ft}(e){${ftGuard}let o,g=(d)=>{${ftSelf}${ftGate}},h=!1,c=${ftWsl1}(e,(p,f,d)=>{if(p.settings===null||!g(${ftArg}))return p;return h=!0,{...p,settings:{}}});if(!h)return c;let m=${ftWsl2}(e,(p,f,d)=>{if(p.settings===null||!g(d))return{...p,settings:{}};return ${ftTr}(p,p.settings,f)});return{...c,settings:m.settings,${ftHeld}}}`,
@@ -125,10 +145,10 @@ function bundle(n = NAMES, o = {}) {
     // the option chain
     `var ${n.vb}="cc-plugin-sec-default";`,
     `var ${n.vt}=\`\${${n.vb}}@builtin\`,${n.ids}=["sec-default@builtin"],${n.on}=Object.freeze({settings:Object.freeze(["allowManagedHooksOnly"]),policyModOptions:Object.freeze([${modOpts}])});`,
-    `function ${n.of}(e){let n=R(e,["pluginConfigs",${n.vt},"options"]),r={};for(let i of ${n.on}.policyModOptions){let c=L(n)?n[i]:void 0;${accept}}return Object.keys(r).length>0?{[${n.vt}]:{options:r}}:void 0}`,
+    optFilter,
     `function ${n.oa}(e){return e!==!1&&typeof e==="boolean"}`,
     `var ${n.us}=[...${n.on}.policyModOptions.map((e)=>({path:["pluginConfigs",${n.vt},"options",e],holds:${n.oa}}))];`,
-    `function ${n.oc}(e){let n={};let r=Object.fromEntries([...${n.ids},${n.vt}].flatMap((c)=>Object.entries(e.pluginConfigs?.[c]?.options??{}))),s=${n.of}({pluginConfigs:{[${n.vt}]:{options:r}}});if(s!==void 0)n.pluginConfigs=s;return n}`,
+    optCollect,
     `function ${n.td}(e,n){let r=(s,i)=>i==="disableAllHooks"&&s===!0?'was taken as "allowManagedHooksOnly"':"was ignored";return Object.keys(e).filter((s)=>!Q(e[s],n[s])).map((s)=>({key:s,became:r(n[s],s)}))}`,
     `function ${n.tr}(e,n,r){let s=${n.oc}(n),${trL}=${n.td}(n,s);if(${trL}.length===0)return e;W(\`\${r}: not taken as written: \${${trIn}}: this session takes its managed settings from its organization, and a managed settings file may only restrict there\`);return{...e,${trOut}}}`,
     ...(o.extra ? [o.extra] : []),
@@ -154,6 +174,7 @@ function bundle(n = NAMES, o = {}) {
     `function ${n.res}(e,n){let i=e[0];if(!i)return{admin:null,merged:!1};let{managedSourcesBehavior:d,...c}=i,p=n==="merge"&&e.length>=2;return{admin:p?c:i,merged:p}}`,
     'var F1="remote-settings.json";var F2="could not be parsed as a JSON object; none of its settings are in effect";',
     'var pad1=2;',
+    ...(o.predModule ? [`export{${n.get}};`] : []),
   ].join('\n');
 }
 
@@ -397,6 +418,42 @@ console.log('I. 2.1.325 hop and guard shapes');
     pb.rc === 0 && /^filetier function _0\(_1\)\{\nfiletier return!1}$/m.test(pb.baselineText), pb.err);
   const pf = run({ '2.1.326': pg('!0') }, { baselineFrom: pg('!1'), baselineVer: '2.1.325' });
   check('I6 that guard flipped → 1, the diff names filetier', pf.rc === 1 && /^    > filetier return!0}$/m.test(pf.err), pf.err);
+}
+
+// 2.1.327: the predicate moved into a module of its own that imports the path helper (the option
+// path literal is no longer near it), and the option filter gathers the plugin identities itself
+// (optcollect's `({pluginConfigs:{[` wrapper is gone). Both must resolve, never EMPTY.
+console.log('J. 2.1.327 predicate module and option gathering');
+{
+  const n327 = bundle(NAMES, { mdmChain: true, predModule: true, opt327: true });
+  const own = run({ '2.1.327': n327 }, { baselineFrom: n327, baselineVer: '2.1.327' });
+  check('J1 the 2.1.327 shape against its own baseline → 0, the path literal, helper and step fingerprinted',
+    own.rc === 0 && own.baselineText.includes('\npredicate ["pluginConfigs","cc-plugin-sec-default@builtin","options"];\n')
+    && /^predicate _0=\(_1,_2\)=>\[\.\.\._3,_2\]\.reduce\(_4,_1\)$/m.test(own.baselineText)
+    && /^predicate return typeof _1==="object"&&_1!==null\?new _3\(_4\.entries\(_1\)\)\.get\(_2\):void 0}$/m.test(own.baselineText), own.err);
+  check('J2 the identities are taken from optfilter when optcollect has none, and the chain links hold',
+    own.rc === 0 && /^optplugins _0=\["sec-default@builtin"\]$/m.test(own.baselineText)
+    && ['transform calls optcollect', 'optcollect calls optfilter', 'optfilter calls optaccept', 'optfilter reads optplugins'].every((l) => own.baselineText.includes(`\nlink ${l}\n`)), own.err);
+  const rn = run({ '2.1.327': bundle(renamed, { mdmChain: true, predModule: true, opt327: true }) }, { baselineFrom: n327, baselineVer: '2.1.327' });
+  check('J3 renamed consistently → 0', rn.rc === 0, rn.err);
+  const hop = bundle(NAMES, { mdmChain: true });
+  const up = run({ '2.1.327': n327 }, { baselineFrom: hop, baselineVer: '2.1.325' });
+  check('J4 the 2.1.325-shaped baseline against the 2.1.327 shape → 1, a drift naming optcollect and optfilter, never EMPTY',
+    up.rc === 1 && /^    < optcollect /m.test(up.err) && /^    > optfilter /m.test(up.err) && !/EMPTY EXTRACTION/.test(up.err), up.err);
+  const flip = run({ '2.1.327': n327.replace('[...Wv,r].reduce(Gs,e)', '[...Wv,"x",r].reduce(Gs,e)') }, { baselineFrom: n327, baselineVer: '2.1.327' });
+  check('J5 the imported path helper reaching a different key → 1, the diff names predicate', flip.rc === 1 && /^    > predicate _0=/m.test(flip.err), flip.err);
+  const noid = n327.replace(/\[\.\.\.Id,Vt\]\.flatMap/, 'Ix.flatMap');
+  const ni = run({ '2.1.327': noid }, { baselineFrom: n327, baselineVer: '2.1.327' });
+  check('J6 no identity list in optcollect or optfilter → 2, EMPTY naming optplugins', ni.rc === 2 && /optplugins: no identity list/.test(ni.err), ni.err);
+  const w = bundle(NAMES, { mdmChain: true, predModule: true, opt327: true, applyWrap: true });
+  const ow = run({ '2.1.327': w }, { baselineFrom: w, baselineVer: '2.1.327' });
+  check('J7 the per-document rollback wrapper → 0 against its own baseline, fingerprinted as apply between loader and merge',
+    ow.rc === 0 && /^apply function _0\(/m.test(ow.baselineText) && ['loader calls apply', 'apply calls merge'].every((l) => ow.baselineText.includes(`\nlink ${l}\n`)), ow.err + ow.baselineText.split('\n').filter((l) => l.startsWith('link ')).join('\n'));
+  const nr = run({ '2.1.327': bundle(NAMES, { mdmChain: true, predModule: true, opt327: true, applyWrap: true, applyCatch: '' }) }, { baselineFrom: w, baselineVer: '2.1.327' });
+  check('J8 the wrapper stops rolling back a failed document → 1, the diff names apply', nr.rc === 1 && /^    < apply /m.test(nr.err), nr.err);
+  const wd = run({ '2.1.327': w }, { baselineFrom: n327, baselineVer: '2.1.327' });
+  check('J9 the loader gaining the wrapper → 1, `link loader calls merge` gives way to `link loader calls apply`',
+    wd.rc === 1 && /^    < link loader calls merge$/m.test(wd.err) && /^    > link loader calls apply$/m.test(wd.err), wd.err);
 }
 
 // The clean-verdict cache must not outlive the extractor that gave it.

@@ -48,6 +48,9 @@
 // NOT SEEN, by construction: whether CC's SCHEMA accepts the file (a schema failure nulls a
 // document that JSON.parse accepts), HKLM policy (needs reg.exe), and whether CC trusts a
 // non-empty remote cache (it is verified at runtime; non-empty only ever yields `?`).
+// Also NOT SEEN: a document CC fails to APPLY. Since 2.1.326 CC rolls such a document back and
+// carries on with the next (HP-070, 2026-11-18); here it is still merged. Which contents throw is
+// not identified, so this cannot be modelled yet.
 //
 // WINDOWS: a stat on /mnt/c goes over 9p (0.3 ms measured 2026-10-02) and can stall, so the
 // status line never touches it. dhx-health-check.sh records `mod_policy_windows` in health.json

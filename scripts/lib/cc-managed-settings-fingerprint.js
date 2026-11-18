@@ -43,9 +43,12 @@
 //   override    the env-override helper that resolver calls first; stubbed                [HUo]
 //   loader      the file tier: base file, then the sorted, filtered managed-settings.d    [r9n]
 //   filter      the drop-in dirent filter, and the name filter it calls                   [R7s, bne]
+//   apply       the per-document wrapper between loader and merge (2.1.327+: snapshot, merge,
+//               roll back a document whose apply throws); absent while the loader calls merge  [Ds]
 //   merge       one document merged into the accumulator                                  [Ss]
 //   customizer  the deep-merge customizer (arrays concat-unique, named exceptions)        [S3]
-//   predicate   the option path literal + the allowManagedModsOnly test                   [xe]
+//   predicate   the allowManagedModsOnly test, the path helper it calls (followed by name,
+//               across an import since 2.1.327), that helper's step, and the path literal   [xe]
 //   wsl         WSL inheritance: the Windows root replaces /etc when it has content       [Xu]
 //   filetier    the file tier's entry point: the diskless guard, the org-only restrict-only
 //               transform and the held-document merge around the wsl function             [mTe]
@@ -57,7 +60,8 @@
 //   transform   the org-session restrict-only transform of one document                   [Uw]
 //   transformdiff  which keys the transform changed; none means the document is kept      [zw]
 //   optcollect  the policy-option collector the transform calls                           [bqs]
-//   optplugins  the plugin identities whose options it collects, `[...id,vt]`   [id, vt, cHe]
+//   optplugins  the plugin identities whose options are gathered, `[...id,vt]`, taken from
+//               optcollect through 2.1.325 and from optfilter since 2.1.327     [id, vt, cHe]
 //   optfilter   the loop over the option-name table that keeps accepted values            [br]
 //   optaccept   the acceptance test (`false` is dropped), as the option rules hold it     [ld]
 //   optnames    the option-name table (`policyModOptions` holds allowManagedModsOnly)     [Zn]
@@ -441,6 +445,19 @@ function sectionsAt(buf) {
     const loader = need(enclosingFunction(buf, off), 'loader: enclosing function');
     if (!loader) return;
     emitDef('loader', loader);
+    // How each document reaches the merge. Through 2.1.325 the loader calls it directly; 2.1.327
+    // routes every document through a wrapper that snapshots the accumulator, merges, and on a throw
+    // rolls back and records the document as not applied (the 2.1.326 fix). That wrapper decides
+    // which documents contribute, so it is fingerprinted as `apply`. One hop at most; none is EMPTY.
+    const isMerge = (d) => !!d && d.src.includes('.floors.has(') && d.src.includes('.merged=');
+    let reaches = false;
+    for (const n of callees(loader.src).filter((x) => x !== loader.name)) {
+      const d = ctx.resolve(n, loader.off).def;
+      if (!d || d.kind !== 'function') continue;
+      if (isMerge(d)) { reaches = true; continue; }
+      if (callees(d.src).some((m) => m !== d.name && isMerge(ctx.resolve(m, d.off).def))) { emitDef('apply', d); reaches = true; }
+    }
+    need(reaches, 'apply: the loader reaches no merge, directly or through one wrapper');
     // Keyed on the readdirSync call, not on a trailing `.map(`: 2.1.292 binds the filtered
     // listing to a local (`let S=…readdirSync(p).filter(F);h=S.map(…)`) to also collect the
     // non-regular names for its link check, and `.filter(F).map(` stopped matching.
@@ -459,11 +476,24 @@ function sectionsAt(buf) {
     if (c) emitDef('customizer', resolveNeed(c, merge.off, 'customizer'));
   });
 
+  // The option path is reached by name, not by distance: the predicate's `NAME(e,"allowManagedModsOnly")`,
+  // that helper's `[...PATH,t].reduce(STEP,e)`, PATH's array literal. Through 2.1.325 all three sat
+  // within a few hundred bytes; 2.1.327 moved the predicate into a module of its own that imports the
+  // helper, and a byte-window search found nothing. The helper and STEP are fingerprinted as well:
+  // they decide what the path reaches (one identity, own keys only), not just the literal.
   each('"allowManagedModsOnly");return', 'predicate', (off) => {
-    const near = text(buf, off - 2048, off);
-    const path = need((/=(\["pluginConfigs",[^\]]*\])/.exec(near) || [])[1], 'predicate: option path literal');
+    const pred = need(enclosingFunction(buf, off), 'predicate: enclosing function');
+    if (!pred) return;
+    const via = need((/=([\w$]+)\([\w$]+,"allowManagedModsOnly"\);return/.exec(pred.src) || [])[1], 'predicate: helper call in the predicate');
+    const helper = via && resolveNeed(via, pred.off, 'predicate');
+    const [, pathName, step] = (helper && /\[\.\.\.([\w$]+),[^\]]*\]\.reduce\(([\w$]+),/.exec(helper.src)) || [];
+    need(!helper || pathName, 'predicate: `[...PATH,key].reduce(` in the helper');
+    const pathDef = pathName && resolveNeed(pathName, helper.off, 'predicate');
+    const path = pathDef && need(pathDef.kind === 'var' && (/^[\w$]+=(\["pluginConfigs",[^\]]*\])$/.exec(pathDef.src) || [])[1], 'predicate: option path literal');
     if (path) emit('predicate', `${path};`);
-    emitDef('predicate', need(enclosingFunction(buf, off), 'predicate: enclosing function'));
+    emitDef('predicate', pred);
+    if (helper) emitDef('predicate', helper);
+    if (step) emitDef('predicate', resolveNeed(step, helper.off, 'predicate'));
   });
 
   each('wslInherits?.()){', 'wsl', (off) => {
@@ -559,21 +589,31 @@ function sectionsAt(buf) {
     emitDef('transformdiff', need(enclosingFunction(buf, off), 'transformdiff: enclosing function'));
   });
 
-  each('({pluginConfigs:{[', 'optcollect', (off) => {
+  // `[...id,vt].flatMap(…)`: the plugin identities whose options are collected. Through 2.1.325 the
+  // list sits in optcollect, which hands the gathered options to optfilter; 2.1.327 moved the
+  // gathering into optfilter (one function now reads every identity, keeps `false` and accepted
+  // values, then keeps the policy names). Taken from whichever function holds it; neither is EMPTY.
+  const identities = (def) => {
+    const list = def && (/\[((?:\.\.\.)?[\w$]+(?:,(?:\.\.\.)?[\w$]+)*)\]\.flatMap\(/.exec(def.src) || [])[1];
+    for (const n of (list || '').split(',').map((s) => s.replace(/^\.\.\./, '')).filter(Boolean)) {
+      const d = emitDef('optplugins', resolveNeed(n, def.off, 'optplugins'));
+      followDecl('optplugins', d);
+    }
+  };
+
+  // Anchored on the parent-behavior carry-over, not on the `({pluginConfigs:{[` wrapper it built
+  // through 2.1.325: 2.1.327 assigns optfilter's result directly and the wrapper is gone.
+  each('.parentSettingsBehavior="merge"', 'optcollect', (off) => {
     const collect = need(enclosingFunction(buf, off), 'optcollect: enclosing function');
     if (!collect) return;
     emitDef('optcollect', collect);
-    // `[...id,vt].flatMap(…)`: the plugin identities whose options are collected.
-    const list = need((/\[((?:\.\.\.)?[\w$]+(?:,(?:\.\.\.)?[\w$]+)*)\]\.flatMap\(/.exec(collect.src) || [])[1], 'optplugins: identity list in optcollect');
-    for (const n of (list || '').split(',').map((s) => s.replace(/^\.\.\./, '')).filter(Boolean)) {
-      const d = emitDef('optplugins', resolveNeed(n, collect.off, 'optplugins'));
-      followDecl('optplugins', d);
-    }
+    identities(collect);
   });
 
   each('.policyModOptions){', 'optfilter', (off) => {
-    emitDef('optfilter', need(enclosingFunction(buf, off), 'optfilter: enclosing function'));
+    identities(emitDef('optfilter', need(enclosingFunction(buf, off), 'optfilter: enclosing function')));
   });
+  if (!lines.some((l) => l.startsWith('optplugins '))) need(false, 'optplugins: no identity list in optcollect or optfilter');
 
   // The option rules' own reference to the acceptance test: `….policyModOptions.map((e)=>({path:
   // [...],holds:NAME}))`. optfilter's call must reach the same function (`link optfilter calls
