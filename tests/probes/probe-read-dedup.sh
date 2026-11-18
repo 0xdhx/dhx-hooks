@@ -51,6 +51,9 @@
 #                    the writer is registered on PreCompact AND PostCompact (HP-104, 2026-11-04)
 #   V-COMPACT-SINCE-POST a "pre" line older than the prior read misses the compaction; the PostCompact
 #                    writer's "post" line after it → compaction_since_prior:true (the precompute shape)
+#   V-COMPACT-SAME-SECOND a swap in the prior read's own second: "pre" alone → false (the pre-fix miss);
+#                    the manifest-registered PostCompact writer a second later → true; a "post" in the
+#                    same second → false (the accepted strict-`<` residual)
 #   V-REAP-COMPACT   housekeeping keeps compaction markers 30 days, reaps other session state at 1 day
 #   V-COMPACT-SINCE  a marker with ts in (prior_read_ts, now] → compaction_since_prior:true; a marker
 #                    predating the prior read → false (the cross-process INVARIANT between the two hooks)
@@ -450,7 +453,7 @@ chk "V-COMPACT-EVENT events in order (pre, post, absent→unknown)" "$(jq -r '.e
 chk "V-COMPACT-EVENT PostCompact run is silent + exit 0" "${OUT:-<empty>}|$RC" "<empty>|0"
 chk "V-COMPACT-EVENT ts stays the first key, numeric" \
     "$(jq -r '(keys_unsorted[0]) + ":" + (.ts|type)' "$EV_FILE" 2>/dev/null | sort -u | tr '\n' ',')" "ts:number,"
-MANIFEST="/home/dhx/repos/hooks/dhx-plugin/plugins/dhx/hooks/hooks.json"
+MANIFEST="${DHX_PROBE_READ_DEDUP_MANIFEST:-/home/dhx/repos/hooks/dhx-plugin/plugins/dhx/hooks/hooks.json}"   # override: positive control against a pre-fix manifest
 for evn in PreCompact PostCompact; do
   chk "V-COMPACT-EVENT writer registered on $evn" \
       "$(jq -r --arg e "$evn" '[.hooks[$e][]?.hooks[]?.command | select(test("dhx-read-dedup-compact-marker\\.sh"))] | length' "$MANIFEST" 2>/dev/null)" "1"
@@ -474,6 +477,34 @@ for arm in without with; do
   CP_EV=$(tail -1 "$SBX_CP/data/read-dedup-stats.jsonl" 2>/dev/null)
   want=false; [ "$arm" = with ] && want=true
   chk "V-COMPACT-SINCE-POST $arm the post line → compaction_since_prior:$want" "$(echo "$CP_EV" | jq -r '.compaction_since_prior')" "$want"
+done
+
+# --- V-COMPACT-SAME-SECOND: the one attributed 2026-11-03 baseline miss (2026-10-14 08:46:11, a subagent
+# swap in the prior read's own second). Markers are whole seconds and the reader takes prior_ts < mts, so a
+# "pre" line in that second never counts (the pre-fix path's miss). The delivered PostCompact writer closes it
+# only when its line lands a later second — measured for subagents (post lands 4.9–280 s after the boundary
+# stamp, read-dedup re-join 2026-11-18). A post line in the same second, the main-agent shape (~0.7 s early),
+# stays a miss: the strict `<` is the accepted residual of the 2026-11-04 decision, pinned here.
+for arm in pre-only post-later post-same; do
+  SBX_SS="$SBX/csame-$arm"; mkdir -p "$SBX_SS/cache/read-dedup/compaction"
+  TFSS="$SBX/csame-$arm.md"; printf 's%s\n' $(seq 1 120) > "$TFSS"
+  SS_SID="sidss${arm//-/}"; SS_MK="$SBX_SS/cache/read-dedup/compaction/$SS_SID.jsonl"
+  runSS(){ DHX_READ_DEDUP_STATE_DIR="$SBX_SS/cache" DHX_READ_DEDUP_DATA_DIR="$SBX_SS/data" read_cycle; }
+  mkSS(){ printf '{"tool_name":"Read","session_id":"%s","tool_input":{"file_path":"%s"}}' "$SS_SID" "$TFSS"; }
+  mkSS | runSS >/dev/null                                          # prior read
+  SS_PRIOR=$(tail -1 "$SBX_SS/cache/read-dedup/$SS_SID.jsonl" 2>/dev/null | jq -r '.ts // empty')
+  printf '{"ts":%s,"trigger":"auto","event":"pre"}\n' "${SS_PRIOR:-0}" > "$SS_MK"     # pre in the prior read's second
+  [ "$arm" = post-same ] && printf '{"ts":%s,"trigger":"auto","event":"post"}\n' "${SS_PRIOR:-0}" >> "$SS_MK"
+  sleep 1
+  # The swap: the writer runs only if the manifest registers it on PostCompact — the pre-fix path did not.
+  SS_REG=$(jq -r '[.hooks.PostCompact[]?.hooks[]?.command | select(test("dhx-read-dedup-compact-marker\\.sh"))] | length' "$MANIFEST" 2>/dev/null)
+  [ "$arm" = post-later ] && [ "${SS_REG:-0}" -ge 1 ] && printf '{"session_id":"%s","trigger":"auto","hook_event_name":"PostCompact"}' "$SS_SID" \
+    | DHX_READ_DEDUP_STATE_DIR="$SBX_SS/cache" bash "$MARKER"      # the real writer, a later second
+  sleep 1; mkSS | runSS >/dev/null                                 # re-read
+  SS_EV=$(tail -1 "$SBX_SS/data/read-dedup-stats.jsonl" 2>/dev/null)
+  want=false; [ "$arm" = post-later ] && want=true
+  chk "V-COMPACT-SAME-SECOND prior_ts read from state" "$([ -n "$SS_PRIOR" ] && echo yes || echo no)" "yes"
+  chk "V-COMPACT-SAME-SECOND $arm → compaction_since_prior:$want" "$(echo "$SS_EV" | jq -r '.compaction_since_prior')" "$want"
 done
 
 # --- V-REAP-COMPACT: housekeeping keeps compaction markers 30 days, other session state 1 day ---
