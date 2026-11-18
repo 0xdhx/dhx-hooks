@@ -10,6 +10,13 @@
 # secret. The rehearsal job must hold NO credential — that is what makes it structurally
 # incapable of publishing, rather than merely instructed not to.
 #
+# Since 2026-11-17 there is a third job, `report`, which carries the rehearsal's result
+# to a healthchecks.io check. It is the one place a second stored value appears, so the
+# split is now three-way and pinned as such: `rehearse` references no stored value,
+# `publish` alone references the deploy key, `report` alone references the ping URL, and
+# nothing above `jobs:` references any (checks [18]-[22]). What `report` sends and when is
+# proven by probe-report-rehearsal-result.sh, not here.
+#
 # WHY STATIC CHECKS ARE WORTH IT HERE: the gate is one line (`environment:`). Deleting it
 # leaves a workflow that still runs, still says "publish", and silently loses the human
 # approval — a green pipeline with the safety removed. That is the same failure shape as
@@ -28,8 +35,8 @@
 #     does the actual asserting against the live API. Static probe pins the shape; the
 #     scheduled job pins the state.
 #
-# Backs: docs/decisions.md 2026-07-22 mirror CI promotion row, and the 2026-09-03
-# mirror-ruleset-detection row.
+# Backs: docs/decisions.md 2026-07-22 mirror CI promotion row, the 2026-09-03
+# mirror-ruleset-detection row, and the 2026-11-17 rehearsal-reader row.
 #
 # Run: bash tests/probes/probe-mirror-workflow-gate.sh
 #
@@ -63,16 +70,23 @@ if [[ ! -f "$WF" ]]; then
   exit 1
 fi
 
-# Split the file into the two job bodies so credential checks can be attributed to the
+# Split the file into the three job bodies so credential checks can be attributed to the
 # right job. Crude line-range slicing beats a YAML parser dependency for three jobs.
+# PUBLISH_BODY is bounded at `report:` since 2026-11-17: sliced to EOF, a `needs: rehearse`
+# or a secret in the report job would have satisfied a publish assertion.
 REHEARSE_BODY=$(awk '/^  rehearse:/,/^  publish:/' "$WF")
-PUBLISH_BODY=$(awk '/^  publish:/,0' "$WF")
+PUBLISH_BODY=$(awk '/^  publish:/,/^  report:/' "$WF")
+REPORT_BODY=$(awk '/^  report:/,0' "$WF")
+PREAMBLE=$(awk '/^jobs:/{exit} {print}' "$WF")
 
 # Comment-stripped view, for the checks that assert a count of ZERO. A full-line comment
 # REFERENCES nothing, so a comment warning "don't put secrets. or github.token here" was
 # itself enough to fail [6] and [17] — the assertion firing on the documentation of the
 # rule it enforces. Positive checks keep the full body; only the zero-count ones use this.
 REHEARSE_CODE=$(grep -v '^[[:space:]]*#' <<< "$REHEARSE_BODY")
+REPORT_CODE=$(grep -v '^[[:space:]]*#' <<< "$REPORT_BODY")
+PREAMBLE_CODE=$(grep -v '^[[:space:]]*#' <<< "$PREAMBLE")
+WF_CODE=$(grep -v '^[[:space:]]*#' "$WF")
 
 # --- The gate itself --------------------------------------------------------
 _assert "[2] publish job is attached to an Environment (the approval gate)" "yes" \
@@ -142,6 +156,37 @@ _assert "[16] rehearse job asserts the mirror ruleset is still armed" "yes" \
 # because the mirror is public and needs no token. This refuses the other spelling.
 _assert "[17] rehearse job holds no credential in ANY spelling (not even github.token)" "0" \
   "$(grep -cE 'github\.token|GITHUB_TOKEN' <<< "$REHEARSE_CODE" | tr -d ' ')"
+
+# --- The result reader (2026-11-17) --------------------------------------------
+# Three scheduled rehearsals failed unread (11-02, 11-09, 11-16) because nothing carried
+# the run's conclusion to a person. The `report` job does. Deleting it, or dropping
+# `always()`, restores exactly that silence with every other check here still green.
+_assert "[18] report job exists, waits on rehearse, runs even when it failed, and runs the reporting script" "yes" \
+  "$(grep -qE '^\s*needs:\s*rehearse' <<< "$REPORT_BODY" \
+      && grep -qE '^\s*if:\s*always\(\)\s*$' <<< "$REPORT_BODY" \
+      && grep -qE 'bash scripts/report-rehearsal-result\.sh ' <<< "$REPORT_CODE" && echo yes || echo no)"
+
+# The ping URL can mark one check green or red. It is the ONLY stored value this job may
+# read; the deploy key appearing here would hand a publish credential to a job that runs
+# on every event.
+_assert "[19] report job references exactly one stored value" "1" \
+  "$(grep -o 'secrets\.[A-Za-z0-9_]*' <<< "$REPORT_CODE" | wc -l | tr -d ' ')"
+
+_assert "[20] ...and it is the ping URL, not the deploy key" "secrets.MIRROR_REHEARSAL_HC_URL" \
+  "$(grep -o 'secrets\.[A-Za-z0-9_]*' <<< "$REPORT_CODE" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+
+# A stored value placed ABOVE the jobs (a workflow-level `env:`) reaches every job,
+# rehearse included, while each per-job slice above still counts clean. So count the
+# whole file too: two references, one per credentialed job, none in the preamble.
+# Liveness: [7] and [20] prove the two expected references are being seen at all.
+_assert "[21] the whole workflow references exactly two stored values, none above jobs:" "2/0" \
+  "$(grep -o 'secrets\.[A-Za-z0-9_]*' <<< "$WF_CODE" | wc -l | tr -d ' ')/$(grep -c 'secrets\.' <<< "$PREAMBLE_CODE" | tr -d ' ')"
+
+# Run facts (ref, event, attempt, result) reach the script through `env:`. A `${{ }}`
+# inside the command line itself would paste a ref name into the shell unquoted.
+# Liveness: [18] proves the command line this reads exists.
+_assert "[22] report job's command line interpolates nothing (run facts arrive via env)" "0" \
+  "$(grep -E 'bash scripts/report-rehearsal-result\.sh ' <<< "$REPORT_CODE" | grep -c '\${{' | tr -d ' ')"
 
 echo "---"
 echo "$PASSED passed, $FAILED failed"
