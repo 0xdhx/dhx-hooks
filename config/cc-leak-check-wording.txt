@@ -4,7 +4,7 @@
 # scripts/lib/cc-region-literals.js). Re-pin ONLY after reading the drift against HP-099 and
 # live_background_work:
 #   bash scripts/verify-cc-leak-check-wording.sh --print > tmp && mv tmp config/cc-leak-check-wording.txt
-# baseline-build: 2.1.325
+# baseline-build: 2.1.327
 caller origin-merge "!0&&_(_(_.attachment.origin,_.attachment.commandMode)"
 caller origin-merge ")],_=_(_.origin,_.commandMode,_.runId)"
 caller origin-merge ".artifactCommentTurn,origin:_(_.origin,_.mode,_.runId)"
@@ -38,13 +38,11 @@ lit agent-notification-builder "\"already-notified\""
 lit agent-notification-builder "\"completed\""
 lit agent-notification-builder "\"debug\""
 lit agent-notification-builder "\"failed\""
-lit agent-notification-builder "\"inherit\""
 lit agent-notification-builder "\"is waiting on its own background work\""
 lit agent-notification-builder "\"overage\""
 lit agent-notification-builder "\"parent\""
 lit agent-notification-builder "\"running\""
 lit agent-notification-builder "\"task-not-in-registry\""
-lit agent-notification-builder "\"task-notification\""
 lit agent-notification-builder "\"user\""
 lit agent-notification-builder "\"warn\""
 lit agent-notification-builder "\"was stopped by Claude\""
@@ -62,6 +60,7 @@ lit agent-notification-builder "`\n${}\n${} may relay text marked as coming from
 lit agent-notification-builder "`\n${}`"
 lit agent-notification-builder "`\n<${}>${}${}${}${}</${}>${}${}${}`"
 lit agent-notification-builder "`\n<${}><${}>${}</${}>${}</${}>`"
+lit agent-notification-builder "`\n<${}>Its completion notice went to the agent it now reports to.</${}>`"
 lit agent-notification-builder "`\n<result>${}</result>`"
 lit agent-notification-builder "`\n<usage><subagent_tokens>${}</subagent_tokens><tool_uses>${}</tool_uses><duration_ms>${}</duration_ms></usage>`"
 lit agent-notification-builder "`\n\n${}`"
@@ -104,8 +103,10 @@ lit bash-background-renderer "\"If it exits while you are still working you will
 lit bash-background-renderer "\"No output had been read from it when it was moved. A program that buffers its output, or a pipe into one such as tail, can keep the output file empty until the command finishes.\""
 lit bash-background-renderer "\"You will be notified when it completes \\u2014 do not poll that file or sleep while waiting.\""
 lit bash-background-renderer "\"You will be notified when it completes, even after your final response, unless this session goes idle first, so if you need its result, wait for it before you reply.\""
+lit bash-background-renderer "\"You will be notified when it completes. Until then it has not finished, whatever its output shows, so do not start a step that needs its result.\""
 lit bash-background-renderer "\"You will be notified when it completes.\""
 lit bash-background-renderer "\"\""
+lit bash-background-renderer "\"tengu_modular_pearl\""
 lit bash-background-renderer "`${} the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.`"
 lit bash-background-renderer "`Command did not complete within its ${}s timeout and was moved to the background (ID: ${}). Output is being written to: ${}.`"
 lit bash-background-renderer "`Command running in background with ID: ${}. Output is being written to: ${}.`"
@@ -284,12 +285,12 @@ lit sendmessage-resume "`Couldn't read the roster of team '${}' to locate the me
 lit sendmessage-resume "`Failed to resume teammate \"${}\": ${}`"
 lit sendmessage-resume "`Failed to send to ${}${}${}${}`"
 lit sendmessage-resume "`Failed to send to ${}: ${}${}${}`"
-lit sendmessage-resume "`Failed to send to ${}: ${}${}`"
 lit sendmessage-resume "`Forwarded to Claude Desktop's session messaging: ${}${}${}${}`"
 lit sendmessage-resume "`Message queued for delivery to ${} at its next tool round.${}${}`"
 lit sendmessage-resume "`No agent is named '${}' exactly. Re-send with the ref to confirm you mean:`"
 lit sendmessage-resume "`No agent named '${}' is reachable. It has the shape of a Claude Desktop session id, but Claude Desktop's session messaging tool is not available in this session, so SendMessage cannot deliver to it.`"
 lit sendmessage-resume "`No agent named '${}' is reachable.${}${}${}${}${}${}${}\n${}`"
+lit sendmessage-resume "`Not confirmed: Claude Desktop session ${} has given no sign of starting on the message, and it still may. Do not send it again unless you learn that it did not arrive, or that session may get it twice. Desktop said: ${}`"
 lit sendmessage-resume "`Not delivered to Claude Desktop session ${}: ${}`"
 lit sendmessage-resume "`Not delivered: this session has already messaged Claude Desktop sessions ${} times since your user last typed here, which looks like sessions messaging each other automatically. Paused until your user's next message in this session.`"
 lit sendmessage-resume "`Not sent \\u2014 ${} agents are named '${}' (${}${}); asked Claude to pick one.`"
@@ -336,6 +337,6 @@ lit sendmessage-resume "`a session on another machine via Remote Control${}`"
 site origin-merge "_(_)??(_===\"task-notification\"?{kind:\"task-notification\"}:void 0)" 08617bae0575fb83/68
 site origin-merge "var _=(_)=>_.mode===\"task-notification\"?{kind:\"task-notification\"}:void 0" 75940058dfa18933/21
 site origin-session-task "!0,origin:{kind:\"task-notification\",producer:\"session-task\"}" aed5801243eaa054/99
-site origin-session-task "..._,origin:{..._.origin??{kind:\"task-notification\"},producer:\"session-task\"}" 89e5c6d93e9cb12d/420
+site origin-session-task "..._,origin:{..._.origin??{kind:\"task-notification\"},producer:\"session-task\"}" d621368f2f1d2c10/425
 site origin-session-task "?.kind===\"task-notification\"?{..._,producer:\"session-task\"}" 5473161cc2fc1672/22
 site origin-session-task "\"task-notification\"},_={kind:\"task-notification\",producer:\"session-task\"}" 6ee40eb4c53d1ecd/14
