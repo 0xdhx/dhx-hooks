@@ -40,8 +40,13 @@
 #  12. the fallback names a missing syslog rather than failing: verify still reports the arms.
 #  13. with a journal for the armed boot, verify classifies its tail by the syslog rule: a PID 1
 #      `Stopping ` with no `Shutting down.` is an orderly stop the VM did not outlive (once labelled
-#      "abrupt?": run 20261021T060731Z), `Shutting down.` a completed poweroff, neither abrupt; only
-#      the last 30 s count; a journal with no timestamped line falls back to syslog.
+#      "abrupt?": run 20261021T060731Z), and so is logind's `The system will power off now!` alone
+#      (once labelled "abrupt?": run 20261111T073303Z), `Shutting down.` a completed poweroff,
+#      neither abrupt; only the last 30 s count; a journal with no timestamped line falls back to
+#      syslog.
+#  14. verify prints a `stop signal:` line from burst rows, independent of the journal and syslog:
+#      a burst row surviving in any arm reads "SIGTERM reached the writers"; none in any arm reads
+#      the three causes (crash path, every burst lost, self-stopped) without picking one.
 set -uo pipefail
 # AC-2 (load brief): wall-clock upper bounds below scale by the runner's load factor (f=1 by hand).
 # shellcheck source=tests/probes/lib/load-factor.sh
@@ -213,6 +218,8 @@ mkjournal() {  # <orderly|complete|abrupt|stale|unstamped>
       complete) printf '2026-10-01T19:00:00.500000-05:00 h systemd[1]: Reached target poweroff.target\n'
                 printf '2026-10-01T19:00:01.000000-05:00 h systemd[1]: Shutting down.\n' ;;
       abrupt)   printf '2026-10-01T19:00:01.000000-05:00 h app[9]: still running\n' ;;
+      logind)   printf '2026-10-01T19:00:00.900000-05:00 h systemd-logind[322]: The system will power off now!\n'
+                printf '2026-10-01T19:00:01.000000-05:00 h kernel: EXT4-fs (sdf): unmounting filesystem x.\n' ;;
       stale)    printf '2026-10-01T18:59:30.000000-05:00 h systemd[1]: Stopping foo.service - Foo...\n'
                 printf '2026-10-01T19:00:01.000000-05:00 h app[9]: still running, 31 s later\n' ;;
     esac; } > "$ROOT/journal.txt"
@@ -229,12 +236,27 @@ grep -q 'armed boot ended: journal: systemd poweroff completed, last entry 2026-
 mkjournal abrupt; rc="$(jverify "$d")"
 grep -q 'armed boot ended: journal: no stop sequence in the tail (abrupt?), last entry 2026-10-02T00:00:01.000Z$' "$ROOT/v.out" \
   && ok || bad "journal abrupt: $(grep 'armed boot ended' "$ROOT/v.out")"
+mkjournal logind; rc="$(jverify "$d")"
+grep -q 'armed boot ended: journal: orderly systemd stop, VM gone before poweroff completed, last entry 2026-10-02T00:00:01.000Z$' "$ROOT/v.out" \
+  && ok || bad "journal logind power-off: $(grep 'armed boot ended' "$ROOT/v.out")"
 mkjournal stale; rc="$(jverify "$d")"
 grep -q 'armed boot ended: journal: no stop sequence in the tail (abrupt?)' "$ROOT/v.out" \
   && ok || bad "journal stale Stopping (31 s before the last entry) counted: $(grep 'armed boot ended' "$ROOT/v.out")"
 mkjournal unstamped; rc="$(jverify "$d")"
 grep -q 'armed boot ended: unknown in journal (no timestamped entry for boot); syslog: no later boot found' "$ROOT/v.out" \
   && ok || bad "journal unstamped: $(grep 'armed boot ended' "$ROOT/v.out")"
+
+# 14. stop signal from burst rows. mkrun's arms both carry 8 burst rows; a second run carries none.
+mkjournal abrupt; rc="$(jverify "$d")"
+grep -q 'stop signal: burst rows survive in 2 of 2 arms — SIGTERM reached the writers' "$ROOT/v.out" \
+  && ok || bad "stop signal with bursts: $(cat "$ROOT/v.out")"
+d=""; mkrun d noburst "$FAKE_BOOT"
+[[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: noburst run dir"; exit 1; }
+for arm in plain fsync; do for i in 1 2 3; do row64 "$arm" tick "$i"; done > "$d/$arm.log"; done
+rc="$(jverify "$d")"
+grep -q 'stop signal: no burst row survives in any arm — SIGTERM never reached the writers (crash path), every arm lost its burst, or the writers had already self-stopped' "$ROOT/v.out" \
+  && ok || bad "stop signal without bursts: $(cat "$ROOT/v.out")"
+grep -q 'SIGTERM reached' "$ROOT/v.out" && bad "stop signal without bursts: claims SIGTERM: $(cat "$ROOT/v.out")" || ok
 
 echo "probe-nul-zero-fill-repro: $pass passed / $fail failed"
 [ "$fail" -eq 0 ]

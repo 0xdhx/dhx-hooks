@@ -183,8 +183,11 @@ syslog_end() {
 # same RFC 3339 stamps rsyslog writes) and exits 4 when none is timestamped; `syslog <run_dir>
 # <file>…` finds the armed boot's tail in rsyslog's files and classifies it. The tail is the last
 # 30 s before the boot's last entry: `Shutting down.` / `Journal stopped` = poweroff completed, a
-# PID 1 `Stopping ` / shutdown.target / systemd-poweroff = an orderly stop the VM did not outlive,
-# neither = no stop sequence (abrupt?).
+# PID 1 `Stopping ` / shutdown.target / systemd-poweroff, or logind's `The system will power off
+# now!` / `reboot now!` = an orderly stop the VM did not outlive, neither = no stop sequence
+# (abrupt?). The logind line joined 2026-11-18: run 20261111T073303Z's journal ended 0.1 s after it,
+# before PID 1 logged anything, and read "abrupt?" although SIGTERM reached both writers. cmd_verify's
+# `stop signal:` line (from burst rows) is the source-independent check: rsyslog never carries logind.
 STOP_PY=$(cat <<'PY'
 import datetime as dt, glob, gzip, os, re, sys
 def ts(b):
@@ -196,7 +199,8 @@ when = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime('%Y-%m-%
 def classify(old):  # [(t, line)], oldest first -> (kind, last entry)
     lt = old[-1][0]; tail = [x for t, x in old if t >= lt - 30]
     if any(b'Shutting down.' in x or b'Journal stopped' in x for x in tail): kind = 'systemd poweroff completed'
-    elif any(k in x for x in tail for k in (b'systemd[1]: Stopping ', b'Reached target shutdown.target', b'systemd-poweroff')):
+    elif any(k in x for x in tail for k in (b'systemd[1]: Stopping ', b'Reached target shutdown.target', b'systemd-poweroff',
+                                             b'The system will power off now!', b'The system will reboot now!')):
         kind = 'orderly systemd stop, VM gone before poweroff completed'
     else: kind = 'no stop sequence in the tail (abrupt?)'
     return kind, lt
@@ -248,7 +252,7 @@ PY
 )
 
 cmd_verify() {
-  local dirs=() d found=0 verified=0 rc bid arms arm f
+  local dirs=() d found=0 verified=0 rc bid arms arm f na nb
   if [ $# -gt 0 ]; then dirs=("$@"); else
     [ -d "$ROOT" ] || { echo "no runs under $ROOT"; exit 2; }
     mapfile -t dirs < <(find "$ROOT" -mindepth 1 -maxdepth 1 -type d | sort -r)
@@ -265,13 +269,23 @@ cmd_verify() {
     verified=1
     # Runs armed before the `arms` manifest line (2026-10-05) had plain + fsync.
     arms="$(awk -F'\t' '$1=="arms"{print $2}' "$d/manifest.tsv")"
+    na=0; nb=0
     for arm in ${arms:-plain fsync}; do
       f="$d/$arm.log"
       [ -f "$f" ] || { echo "  $(basename "$f") missing"; continue; }
       set +e; verify_file "$f"; rc=$?; set -e
       [ "$rc" -eq 3 ] && found=1
       [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ] && die "verifier failed on $f (rc=$rc)"
+      na=$((na + 1))
+      if LC_ALL=C tr -d '\000' < "$f" | awk -F'\t' '$3=="burst"{b=1} END{exit !b}'; then nb=$((nb + 1)); fi
     done
+    # Burst rows are written only by the TERM/HUP/INT trap, so one surviving anywhere proves the
+    # writers were signalled: an orderly stop, whatever the journal or syslog tail shows.
+    if [ "$nb" -gt 0 ]; then
+      echo "  stop signal: burst rows survive in $nb of $na arms — SIGTERM reached the writers: an orderly stop, whatever the tail shows"
+    elif [ "$na" -gt 0 ]; then
+      echo "  stop signal: no burst row survives in any arm — SIGTERM never reached the writers (crash path), every arm lost its burst, or the writers had already self-stopped"
+    fi
   done
   [ "$verified" -eq 1 ] || exit 2
   [ "$found" -eq 1 ] && exit 3
