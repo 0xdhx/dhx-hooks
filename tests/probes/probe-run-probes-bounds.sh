@@ -4,12 +4,12 @@
 # SAFE_FOR_LIVE: yes  (mktemp REPO-shaped trees holding copies of scripts/run-probes.sh and
 #                      dhx/dhx-cgroup-cap.sh; fixture probes only sleep or allocate up to
 #                      256 MiB; their transient dhx-cap-probe-fixture-* scopes are capped
-#                      (64M for the OOM fixtures), self-collected and land in app.slice
+#                      (64M for the OOM fixtures), self-collected and land in dhxcap.slice
 #                      exactly like the scope the runner gives every probe; cell (i)'s
 #                      launcher subshell raises only its OWN oom_score_adj, to 337, which
 #                      only that case's runner copy and fixture inherit; never touches
 #                      the live repo, ~/.claude, ~/.ccs or ~/.cache)
-# RUNTIME: ~4s idle, about +3s for case (a)'s one sequential re-run (seven cases run in
+# RUNTIME: ~4s idle, about +3s for case (a)'s one sequential re-run (eleven case trees run in
 #          parallel; the longest is a 1s budget + 2s grace; the re-run fires only when case (a)'s
 #          fixture did not arm in its 1s budget); ~16s red against the pre-change runner, whose
 #          cells (a) and (e) hang to their 15s bound
