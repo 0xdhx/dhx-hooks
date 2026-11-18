@@ -20,7 +20,8 @@
 # WHAT THIS GUARDS. scripts/lib/mods-scan.js folds Claude Code's own mod-load verdict into each
 # per-session finding by parsing two UNDOCUMENTED debug-log lines (HP-077):
 #   engine.create: … $ built for <names>                                   (BUILT_RX)
-#   plugin.register: <name> (<tier>, <id>), judged by <judge>: admitted|refused   (REG_RX)
+#   plugin.register: <name> (<tier>, <id>), judged by <judge>: admitted|refused …|hooks module left out …   (REG_RX;
+#                    "left out", CC 2.1.327+, reads refused)
 # If a CC release rewords either, nothing goes falsely clean — every finding silently degrades to
 # `unconfirmed` and the verdict is lost. probe-health-mods.js § G feeds hand-written lines and stays
 # green whatever CC writes. This probe makes the CURRENT binary write a real episode with a known

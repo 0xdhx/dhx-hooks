@@ -37,7 +37,8 @@
 //      session's file and another process's file; and ONE LOG PER PROCESS (G39-G49): the
 //      process record carries the verdict across /clear, compact and rotation, inherited
 //      not-loaded reads unconfirmed, a rotated log is never re-read, an episode ends at the
-//      next header.
+//      next header; and CC 2.1.327's outcome wording (G50-G53): `hooks module left out` reads
+//      refused, `; narrowed:` changes nothing, an unknown outcome word stays unconfirmed.
 //
 // No arm reads the real /etc/claude-code or /mnt/c: DHX_MOD_POLICY_ROOT and
 // DHX_MOD_POLICY_WINDOWS_ROOT point every spawn at fixtures, and this file pins
@@ -522,6 +523,15 @@ console.log('G. per-session scan (mods-scan.js --session) + status-line merge');
   const st = (r) => r.session.found.map((f) => f.state).join(',');
   check('G14 complete episode, refused → state refused (note-only)', st(sess({ cwd: p4, log: fullLog('refused') })) === 'refused');
   check('G15 complete episode, admitted → state admitted', st(sess({ cwd: p4, log: fullLog('admitted') })) === 'admitted');
+  // CC 2.1.327 wording (HP-077): a judge that narrows the hooks module away logs `hooks module left
+  // out by|at …`, and either outcome may carry `; narrowed: <keys>`. G50's tail is a real 2.1.327 line.
+  const reg327 = (tail) => [built(t0, 'cc-plugin-sec-default,sk'),
+    reg(t0 + 1, 'cc-plugin-sec-default', 'prepend', 'cc-plugin-sec-default@builtin', 'admitted'),
+    L(t0 + 2, `plugin.register: sk (user, sk@skills-dir), judged by cc-plugin-sec-default: ${tail}`)].join('\n') + '\n';
+  check('G50 2.1.327 `hooks module left out by <judge>` → refused (the hooks module does not run)', st(sess({ cwd: p4, log: reg327('hooks module left out by cc-plugin-sec-default') })) === 'refused');
+  check('G51 2.1.327 `hooks module left out at plugin.register; narrowed: …` → refused', st(sess({ cwd: p4, log: reg327('hooks module left out at plugin.register; narrowed: skills') })) === 'refused');
+  check('G52 2.1.327 `admitted; narrowed: …` → admitted (the hooks module was kept)', st(sess({ cwd: p4, log: reg327('admitted; narrowed: skills, commands') })) === 'admitted');
+  check('G53 an outcome word the parser does not know → episode incomplete, finding unconfirmed, never refused or clean', st(sess({ cwd: p4, log: reg327('hooks module set aside by cc-plugin-sec-default') })) === 'unconfirmed');
   const partial = fullLog('refused').split('\n').slice(0, 3).join('\n') + '\n';
   {
     const r = sess({ cwd: p4, log: partial });

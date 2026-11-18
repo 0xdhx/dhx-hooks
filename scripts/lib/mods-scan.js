@@ -293,8 +293,12 @@ function pluginVerdict(id, installed, known) {
 // is the FIRST `engine.create … $ built for <names>` line stamped at or after this CC process
 // started (later ones are reloads listing only what changed, e.g. "built for nobody"); it is
 // complete when every listed name has its `plugin.register: <name> (<tier>, <id>), judged by
-// …: admitted|refused` line. Every non-managed vector measured logs tier `user`; `builtin` and
+// …: <outcome>` line. Every non-managed vector measured logs tier `user`; `builtin` and
 // `prepend` (managed, digest-checked by the lane scan) are not reported here.
+// Outcomes (HP-077): `admitted` and `refused by|at …` (2.1.288+); 2.1.327 adds `hooks module left
+// out by|at …` (a judge narrowed the plugin's hooks module away; the plugin's other parts stay on)
+// and an `; narrowed: <keys>` suffix on either. A hooks module left out does not run: CC routes it
+// through the same not-loaded path as a refusal, so it folds into `refused` here.
 // States: admitted | refused | not-loaded (the episode is complete and does not list it) |
 // unconfirmed (no complete episode). Nothing that loads AFTER SessionStart is seen: hot-reload,
 // /plugin install, a dev-mods folder created mid-session.
@@ -438,7 +442,8 @@ function sessionScan({ cwd, configDir, sid, env, argv }) {
 
 const TS_RX = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) /;
 const BUILT_RX = /engine\.create:.*\$ built for (\S+)\s*$/;
-const REG_RX = /plugin\.register: (\S+) \((\w+), (\S+)\), judged by .*?: (admitted|refused)/;
+const REG_RX = /plugin\.register: (\S+) \((\w+), (\S+)\), judged by .*?: (admitted|refused|hooks module left out)\b/;
+const VERDICT = { admitted: 'admitted', refused: 'refused', 'hooks module left out': 'refused' };
 
 // The startup registration episode in a debug log's text → { complete, modules:[{name,tier,id,verdict}] }
 // or null when no episode line at or after `sinceMs` exists yet.
@@ -462,7 +467,7 @@ function parseEpisode(text, sinceMs) {
     // A later header opens a reload; its register lines must not complete this episode.
     if (BUILT_RX.test(lines[i])) break;
     const r = REG_RX.exec(lines[i]);
-    if (r && names.includes(r[1]) && !seen.has(r[1])) seen.set(r[1], { name: r[1], tier: r[2], id: r[3], verdict: r[4] });
+    if (r && names.includes(r[1]) && !seen.has(r[1])) seen.set(r[1], { name: r[1], tier: r[2], id: r[3], verdict: VERDICT[r[4]] });
   }
   return { complete: names.every((n) => seen.has(n)), listed: names, modules: [...seen.values()] };
 }
@@ -661,7 +666,7 @@ function sessionNotice(r) {
     lines.push(`⚠ mods: ${unconfirmed.join(', ')} ships a Claude Code mod; whether CC loaded it is unconfirmed`
       + ' (it runs once the folder is trusted and the managed mod policy admits it). Treat guard decisions as possibly pre-empted until the operator reviews it.');
   }
-  if (refused.length) lines.push(`ℹ mods: ${refused.join(', ')} ships a Claude Code mod the managed policy refused at load; it would run if the policy lapsed.`);
+  if (refused.length) lines.push(`ℹ mods: ${refused.join(', ')} ships a Claude Code mod the managed policy refused at load, or whose hooks module it left out; it would run if the policy lapsed.`);
   if (notLoaded.length) lines.push(`ℹ mods: ${notLoaded.join(', ')} ships a Claude Code mod CC did not load this session.`);
   const unk = (r.unknown || []).filter((u) => u !== 'debug-log');
   if (unk.length) lines.push(`⚠ mods:? could not read: ${unk.join(', ')} — whether they ship a mod is unknown.`);
