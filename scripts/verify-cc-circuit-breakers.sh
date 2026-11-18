@@ -170,6 +170,12 @@
 
 set -uo pipefail
 
+# The CC 2.1.327 accept and checks 8-9 carry out this decision (/dhx:discuss mini pre-steer release; a no-op here-doc so the
+# record line stands on its own, as the commit-time evidence gate reads it):
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-11-18-presteer-cc-2-1-327-adoption-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSIONS_DIR="${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"
 BASELINE="${CC_CB_BASELINE:-$REPO/config/cc-circuit-breakers.txt}"

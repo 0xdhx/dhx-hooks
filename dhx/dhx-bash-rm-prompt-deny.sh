@@ -49,6 +49,12 @@
 # prompt in place. Kill switch: DHX_RM_PROMPT_DENY_OFF=1.
 set -uo pipefail
 
+# The parse card's 2.1.327 wording carries out this decision (/dhx:discuss mini pre-steer release; a no-op here-doc so the
+# record line stands on its own, as the commit-time evidence gate reads it):
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-11-18-presteer-cc-2-1-327-adoption-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
+
 [[ -n "${DHX_RM_PROMPT_DENY_OFF:-}" ]] && exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 

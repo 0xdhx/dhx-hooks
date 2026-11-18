@@ -85,6 +85,10 @@
 //        per line — the verifier hashes them into its cached-verdict key)
 // Exit 0 with the snapshot on stdout; exit 2 when any anchor stops matching or a name does not
 // resolve to exactly one definition (stderr names it) — never a clean result.
+// The 2.1.327 re-anchor and the `apply` section carry out the decision this release records:
+/*
+presteer-evidence: reports/2026-11-18-presteer-cc-2-1-327-adoption-evidence/presteer-release-1.json
+*/
 const fs = require('fs');
 const { createNumbering } = require('./ident-numbering');
 
