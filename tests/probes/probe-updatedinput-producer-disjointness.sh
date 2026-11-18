@@ -18,6 +18,17 @@
 # order in hooks.json decides NOTHING for spawned command hooks, so "documented
 # precedence via ordering" is not an available remedy. Full chain with symbols:
 # the brief's § Resolution of the semantics (2026-08-23).
+# Re-read on CC 2.1.327 (2026-11-18), after 2.1.326's changelog "updatedInput is
+# kept when more than one hook answers": still completion order. The merge (`Fzt`,
+# 2.1.325's `BNt` up to names) is the same unbounded `Promise.race` for command
+# hooks (only prompt/agent hooks take the slotted path), and each hook's result is
+# emitted as before. The consumer changed: it remembers the last rewrite carried by
+# an `allow`/`ask` answer and, when a LATER `allow`/`ask` answer carries none,
+# re-emits it after the loop (`isKept`) instead of letting the bare decision erase
+# it. A deny, an ask with a host display, or a later decision-less rewrite drops
+# the remembered one. So a decision-only `allow` that finishes last no longer
+# drops a rewrite, but two REWRITES still race: last completed rewrite wins,
+# replacing the earlier one wholesale, and this probe's invariant is unchanged.
 #
 # And because `updatedInput` REPLACES the whole tool-input object rather than
 # merging (HP-041), the losing producer's rewrite does not degrade — it vanishes
