@@ -19,6 +19,14 @@
 #                       .planning/backlog/2026-10-07-dhx-who-full-transcript-store-scan-dominates-sessionstart-budget.md
 #                       Worst-case block is 2x timeout only when the helper
 #                       hangs in BOTH the --version probe and the payload run
+#   - work budget       DHX_DIRTY_TREE_WHO_BUDGET_MS, default 6000, passed as
+#                       dhx-who --budget-ms (skills DEC-2026-09-17 Amendment 7;
+#                       cache DEC-2026-10-23 Amendment 3). dhx-who stops its
+#                       evidence scan inside the budget, renders unfinished rows
+#                       as "attribution pending" and queues a background refresh,
+#                       so a cold cache no longer burns the whole 8s kill and
+#                       relays nothing. The timeout stays as the backstop. Set
+#                       empty to pass no budget (pre-2026-11-20 behaviour)
 #   - output-size cap   CEILING, 16384 bytes. Over-cap DISCARDS WHOLE rather
 #                       than truncates — a mid-payload cut would drop the
 #                       payload's closing imperative line. See PAYLOAD CEILING
@@ -128,6 +136,7 @@
 #   DHX_DIRTY_TREE_WHO          helper path
 #                               (default: ~/.claude/dhx-tools/dhx-history/dhx-who.sh)
 #   DHX_DIRTY_TREE_WHO_TIMEOUT  seconds (default: 8)
+#   DHX_DIRTY_TREE_WHO_BUDGET_MS  milliseconds (default: 6000; set-but-empty = no budget)
 #   DHX_DIRTY_TREE_LOG          outcome-log path; set-but-empty = off
 #                               (default: see OUTCOME LOG — off under any seam)
 
@@ -204,6 +213,7 @@ log_outcome() { # outcome, payload-bytes — fail-open: never touches stdout or 
 
 WHO="${DHX_DIRTY_TREE_WHO:-$HOME/.claude/dhx-tools/dhx-history/dhx-who.sh}"
 TIMEOUT_S="${DHX_DIRTY_TREE_WHO_TIMEOUT:-8}"
+BUDGET_MS="${DHX_DIRTY_TREE_WHO_BUDGET_MS-6000}"
 if [ ! -e "$WHO" ]; then
   log_outcome helper-absent
   echo "$BARE"
@@ -244,6 +254,7 @@ fi
 
 SELF_ARGS=()
 if [ -n "$SESSION_ID" ]; then SELF_ARGS=(--self "$SESSION_ID"); fi
+if [ -n "$BUDGET_MS" ]; then SELF_ARGS+=(--budget-ms "$BUDGET_MS"); fi
 
 : > "$TMPOUT"
 timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>/dev/null

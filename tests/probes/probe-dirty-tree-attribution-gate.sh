@@ -343,5 +343,25 @@ check_eq "hermetic control: no seam → default log written" "$(cut -f3 "$DEF" 2
     bash "$HOOK" >/dev/null )
 check_eq "hermetic: a WHO seam without the log seam writes no default log" "$(wc -l < "$DEF" | tr -d ' ')" "1"
 
+# Work budget (skills DEC-2026-09-17 Amendment 7): the payload run passes
+# --budget-ms, 6000 by default; an override passes its value; set-but-empty
+# passes none. Negative control: deleting the hook's `SELF_ARGS+=(--budget-ms …)`
+# line reds the first two checks (verified 2026-11-20).
+: > "$CALLLOG"
+DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$S_GOOD" DHX_DIRTY_TREE_LOG= \
+  run_hook "$STDIN_JSON" >/dev/null
+BUD=$(awk '!/^--version/ && /--budget-ms 6000( |$)/{n++} END{print n+0}' "$CALLLOG")
+check_eq "budget: the payload run passes --budget-ms 6000 by default" "$BUD" "1"
+: > "$CALLLOG"
+DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$S_GOOD" DHX_DIRTY_TREE_LOG= \
+  DHX_DIRTY_TREE_WHO_BUDGET_MS=2500 run_hook "$STDIN_JSON" >/dev/null
+BUD=$(awk '!/^--version/ && /--budget-ms 2500( |$)/{n++} END{print n+0}' "$CALLLOG")
+check_eq "budget: DHX_DIRTY_TREE_WHO_BUDGET_MS overrides the value" "$BUD" "1"
+: > "$CALLLOG"
+DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$S_GOOD" DHX_DIRTY_TREE_LOG= \
+  DHX_DIRTY_TREE_WHO_BUDGET_MS= run_hook "$STDIN_JSON" >/dev/null
+BUD=$(awk '/--budget-ms/{n++} END{print n+0}' "$CALLLOG")
+check_eq "budget: set-but-empty passes no budget" "$BUD" "0"
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
