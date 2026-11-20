@@ -328,7 +328,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/home/dhx/.nvm/versions/node/v22.22.2/bin/node\" \"$HOME/.claude/hooks/gsd-read-injection-scanner.js\"",
+            "command": "\"$(for n in \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$(command -v node)\" /usr/local/bin/node /usr/bin/node; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ] || [ \"${n#?:}\" != \"$n\" ]; } && printf '%s' \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-read-injection-scanner.js\"",
             "timeout": 5
           }
         ]
@@ -350,7 +350,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/home/dhx/.nvm/versions/node/v22.22.2/bin/node\" \"$HOME/.claude/hooks/gsd-prompt-guard.js\"",
+            "command": "\"$(for n in \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$(command -v node)\" /usr/local/bin/node /usr/bin/node; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ] || [ \"${n#?:}\" != \"$n\" ]; } && printf '%s' \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-prompt-guard.js\"",
             "timeout": 120
           }
         ]
@@ -370,7 +370,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/home/dhx/.nvm/versions/node/v22.22.2/bin/node\" \"$HOME/.claude/hooks/gsd-worktree-path-guard.js\"",
+            "command": "\"$(for n in \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$(command -v node)\" /usr/local/bin/node /usr/bin/node; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ] || [ \"${n#?:}\" != \"$n\" ]; } && printf '%s' \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-worktree-path-guard.js\"",
             "timeout": 120
           }
         ]
@@ -380,7 +380,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/home/dhx/.nvm/versions/node/v22.22.2/bin/node\" \"$HOME/.claude/hooks/gsd-agent-isolation-guard.js\"",
+            "command": "\"$(for n in \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$(command -v node)\" /usr/local/bin/node /usr/bin/node; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ] || [ \"${n#?:}\" != \"$n\" ]; } && printf '%s' \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-agent-isolation-guard.js\"",
             "timeout": 120
           }
         ]
@@ -390,7 +390,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/home/dhx/.nvm/versions/node/v22.22.2/bin/node\" \"$HOME/.claude/hooks/gsd-write-guard.js\"",
+            "command": "\"$(for n in \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$(command -v node)\" /usr/local/bin/node /usr/bin/node; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ] || [ \"${n#?:}\" != \"$n\" ]; } && printf '%s' \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-write-guard.js\"",
             "timeout": 120
           }
         ]
@@ -420,7 +420,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/home/dhx/.nvm/versions/node/v22.22.2/bin/node\" \"$HOME/.claude/hooks/gsd-context-monitor.js\"",
+            "command": "\"$(for n in \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$(command -v node)\" /usr/local/bin/node /usr/bin/node; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ] || [ \"${n#?:}\" != \"$n\" ]; } && printf '%s' \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-context-monitor.js\"",
             "timeout": 10
           }
         ]
@@ -431,7 +431,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/home/dhx/.nvm/versions/node/v22.22.2/bin/node\" \"$HOME/.claude/hooks/gsd-context-monitor.js\"",
+            "command": "\"$(for n in \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$(command -v node)\" /usr/local/bin/node /usr/bin/node; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ] || [ \"${n#?:}\" != \"$n\" ]; } && printf '%s' \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-context-monitor.js\"",
             "timeout": 10
           }
         ]
@@ -442,7 +442,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/home/dhx/.nvm/versions/node/v22.22.2/bin/node\" \"$HOME/.claude/hooks/gsd-context-monitor.js\"",
+            "command": "\"$(for n in \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$(command -v node)\" /usr/local/bin/node /usr/bin/node; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ] || [ \"${n#?:}\" != \"$n\" ]; } && printf '%s' \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-context-monitor.js\"",
             "timeout": 10
           }
         ]
@@ -454,7 +454,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/home/dhx/.nvm/versions/node/v22.22.2/bin/node\" \"$HOME/.claude/hooks/gsd-config-reload.js\"",
+            "command": "\"$(for n in \"/home/dhx/.nvm/versions/node/v24.21.0/bin/node\" \"$(command -v node)\" /usr/local/bin/node /usr/bin/node; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ] || [ \"${n#?:}\" != \"$n\" ]; } && printf '%s' \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-config-reload.js\"",
             "timeout": 8
           }
         ]
