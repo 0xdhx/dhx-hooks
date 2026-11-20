@@ -608,6 +608,31 @@ fp "$TMP/dtwo.js" $GNV
 [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q "^UNRESOLVED dispatch caller: 2 \`function Qxn(\` definition(s) in getMatchingHooks' module" <<<"$FP_ERR" \
   && ok "G8b a second Qxn in getMatchingHooks' own module: exit 2 UNRESOLVED, never a guess" \
   || bad "G8b two definitions: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+# G13 — 2.1.329 moved D (with the routing cluster) into another chunk that getMatchingHooks' module
+# imports. D is mapped through that unaliased import to the one module that defines and exports it.
+python3 - "$TMP/b316.js" "$TMP/dimport.js" "$TMP/dimport2.js" <<'PY2'
+import sys
+s = open(sys.argv[1], encoding='latin-1').read()
+i = s.index('async function LPn(')
+moved = s[:i] + 'export{Qxn};\n// @bun @bytecode\nimport{Qxn}from"/$bunfs/root/chunk-c1.js";\n' + s[i:]
+open(sys.argv[2], 'w', encoding='latin-1').write(moved)
+open(sys.argv[3], 'w', encoding='latin-1').write(moved + '\n// @bun @bytecode\nfunction Qxn(e,n){return e.kind}\nexport{Qxn};\n')
+PY2
+fp "$TMP/dimport.js" $GNV
+[ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$S316" ] && [ "$FP_SYM" = "$SYM316" ] && ! grep -q '^function Qxn(' <(python3 -c "
+import sys; s=open(sys.argv[1],encoding='latin-1').read(); print(s[s.rindex('// @bun @bytecode'):])" "$TMP/dimport.js") \
+  && ok "G13 D imported by getMatchingHooks' module from the module that defines and exports it (the 2.1.329 shape): same sha" \
+  || bad "G13 imported D: rc=$FP_RC sha='${FP_SHA:0:12}' sym='$FP_SYM' — $FP_ERR"
+fp "$TMP/dimport2.js" $GNV
+[ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED dispatch caller: 2 distinct modules define and export Qxn' <<<"$FP_ERR" \
+  && ok "G13b a second module defining and exporting a different Qxn: exit 2 UNRESOLVED, the import is not mapped by guess" \
+  || bad "G13b two exporters: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+if mutant dnoimport 's = s.replace("function Qxn(e,n,r,s,h){", "function Qxz(e,n,r,s,h){")'; then
+  fp "$TMP/dnoimport.js" $GNV
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q "^UNRESOLVED dispatch caller: 0 \`function Qxn(\` definition(s) in getMatchingHooks' module, and it does not import that name" <<<"$FP_ERR" \
+    && ok "G13c D neither defined in nor imported by getMatchingHooks' module: exit 2 UNRESOLVED" \
+    || bad "G13c no definition: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
 # G9 — two distinct per-hook matcher callees in getMatchingHooks: ambiguous, UNRESOLVED.
 if mutant dtwocall 's = s.replace("return!Qxn(un.matcher,L,", "return!Qxm(un.matcher,L,")'; then
   fp "$TMP/dtwocall.js" $GNV

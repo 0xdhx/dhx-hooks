@@ -290,6 +290,29 @@ def resolve_dispatch(data, R):
     while i >= 0:
         defs.append(i)
         i = data.find(head, i + 1, hi)
+    if not defs:
+        # 2.1.329 moved D into another chunk that getMatchingHooks' module imports (`import{..,D,..}
+        # from"/$bunfs/root/chunk-….js"`). Map it as resolve_gate maps G: an unaliased import, to
+        # the one module that defines `function D(` and lists D in its `export{`; byte-identical
+        # bundle copies collapse, and two distinct exporters stop resolution.
+        imported = any(n.strip() == d for im in IMPORT_RE.finditer(data, lo, hi) for n in im.group(1).split(b','))
+        if not imported:
+            raise Unresolved(f'dispatch caller: 0 `function {d.decode("latin-1")}(` definition(s) in getMatchingHooks\''
+                             ' module, and it does not import that name')
+        found = {}  # definition text -> offset
+        i = data.find(head)
+        while i >= 0:
+            mlo, mhi = module_of(data, i)
+            ex = data.rfind(b'export{', i, mhi)
+            e = body_end(data, i)
+            if ex >= 0 and e > 0 and d in (n.strip() for n in data[ex + 7:data.find(b'}', ex)].split(b',')):
+                found.setdefault(data[i:e], i)
+            i = data.find(head, i + 1)
+        if len(found) != 1:
+            raise Unresolved(f'dispatch caller: {len(found)} distinct modules define and export {d.decode("latin-1")}'
+                             ' (the import cannot be mapped to one)')
+        defs = [next(iter(found.values()))]
+        lo, hi = module_of(data, defs[0])
     if len(defs) != 1:
         raise Unresolved(f'dispatch caller: {len(defs)} `function {d.decode("latin-1")}(` definition(s) in getMatchingHooks\''
                          ' module (exactly one expected)')
