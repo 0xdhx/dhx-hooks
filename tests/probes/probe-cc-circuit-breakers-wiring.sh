@@ -122,7 +122,8 @@ ck $? "monitor is NOT wired into the CI workflow (the hosted runner has no CC bi
 grep -q '^# baseline-build: ' "$BASELINE"; ck $? "baseline records the build it was taken from"
 grep -q '^registry dangerousRemoval bypassImmune=1' "$BASELINE"; ck $? "baseline carries the registry (dangerousRemoval present)"
 ! grep -q '^registry deniedPathInsideDirectory' "$BASELINE"; ck $? "baseline does NOT carry deniedPathInsideDirectory (the 2.1.259-only key)"
-grep -q '^reducer "requiresUserInteraction"' "$BASELINE"; ck $? "baseline carries the reducer fingerprint (requiresUserInteraction literal)"
+grep -q '^reducer "PermissionRequest"' "$BASELINE" && grep -q '^reducer \.requiresUserInteraction$' "$BASELINE"
+ck $? "baseline carries the reducer fingerprint (its anchor literal, and the requiresUserInteraction test)"
 grep -qE '^bypass function _0\(_1,_2,_3,_4\)\{return\(_[0-9]+==="bypassPermissions"\|\|' "$BASELINE" && grep -qF '&&_1.excludedFromModeBypassAllow?.()!==!0' "$BASELINE"
 ck $? "baseline carries the bypass helper's whole numbered declaration (the reducer reaches it since 2.1.300)"
 grep -qE '^bypass caller (reducer|function )' "$BASELINE"
@@ -146,7 +147,7 @@ mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-b
     [ -z "$helper" ] || printf '%s\n' "$helper"
     printf 'var Pse=`x`,Lur={%s,...{}};function EUe(e){return e.circuitBreaker!==void 0&&Lur[e.circuitBreaker]?.bypassImmune===!0}\n' "$reg"
     printf 'function inner(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let F=e.inputSchema.parse(n);v=await e.checkPermissions(F,r)}catch(F){}if(v?.behavior==="deny")return v;if(!Hzt(e)&&e.requiresUserInteraction?.())return{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};return null}\n'
-    printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=%s;if(v?.behavior==="ask"&&(Ka(v.decisionReason,Oe?Gur:F2)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra" "$site"
+    printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=%s;let Oe=v?.behavior==="ask"&&B==="bypassPermissions"&&I6("PermissionRequest")==="none";if(v?.behavior==="ask"&&(Ka(v.decisionReason,Oe?Gur:F2)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra" "$site"
     printf 'function grepBranch(e){return{behavior:"ask",message:`${e} reads a file`,decisionReason:{%s}}}\n' "$gen"
     printf '%s\n' "$callers"
     printf '%s\n' "$resolver"

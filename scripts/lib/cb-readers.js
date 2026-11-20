@@ -18,7 +18,7 @@
 //                            (2.1.312: the helper joining an ask's primary category and its `also`
 //                            list), so changing what a reader reads is a diff too.
 //   readers selects <h>...   in the permission reducer — from the last `.checkPermissions` before
-//                            `reason:"requiresUserInteraction"` to the `{behavior:"allow",
+//                            `REDUCER_ANCHOR` (verify-cc-circuit-breakers.sh) to the `{behavior:"allow",
 //                            updatedInput:` that follows it, in one function declaration — every
 //                            identifier naming a reader, in source order, as its <h>. A swapped,
 //                            dropped or added reader reference is a diff; a consistent minifier
@@ -38,7 +38,7 @@
 //
 // Usage: node cb-readers.js <file> F:<offset>:<length>... R:<offset>:<length>...
 //        node cb-readers.js --deps     every file it loads, one absolute path per line
-//   F: a flag-read hit (offset at `.` or `?.`); R: a `reason:"requiresUserInteraction"` hit.
+//   F: a flag-read hit (offset at `.` or `?.`); R: a reducer-anchor hit (REDUCER_ANCHOR in verify-cc-circuit-breakers.sh).
 
 const fs = require('fs');
 const crypto = require('crypto');

@@ -15,7 +15,7 @@
 //    body changes no other line.
 //
 // GATE MODE — node cb-guards.js gate <file> <anchor-length> <offset>...
-//   The offsets are the `reason:"requiresUserInteraction"` hits (checks 2 and 7's anchor). A hit is a
+//   The offsets are the REDUCER_ANCHOR hits (checks 2 and 7's anchor, verify-cc-circuit-breakers.sh). A hit is a
 //   reducer window when its function declaration calls `.checkPermissions` before it and holds a
 //   `return{behavior:"allow",updatedInput:` after it (the bypass-mode allow return, as check 2 bounds
 //   it); other hits are the inner rule checker and are not read, as in checks 2 and 7. In a window:

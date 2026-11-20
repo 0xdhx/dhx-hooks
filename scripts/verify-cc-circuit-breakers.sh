@@ -103,7 +103,7 @@
 #      every top-level reducer statement that writes a binding the condition names (`Ge`) or a binding
 #      those writes assign from (`ke`, `xe`, `Ie`), whole, one numbering across the lines. A pure
 #      minifier rename reads the same; adding, removing or changing the guard, or moving its setter,
-#      drifts. Anchored like checks 2 and 7 (`reason:"requiresUserInteraction"` in a declaration
+#      drifts. Anchored like checks 2 and 7 (`$REDUCER_ANCHOR` in a declaration
 #      that calls `.checkPermissions` before it and returns the bypass allow after it); an allow
 #      return under no `if(` is EMPTY.
 #   9. READ JUDGE — the function the file-read checks consult before their deny
@@ -181,6 +181,14 @@ VERSIONS_DIR="${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"
 BASELINE="${CC_CB_BASELINE:-$REPO/config/cc-circuit-breakers.txt}"
 CACHE_DIR="${CC_CB_CACHE_DIR:-$HOME/.cache/dhx/cc-circuit-breakers}"
 TAG="[cc-circuit-breakers]"
+# The reducer anchor checks 2, 4 (its copy count), 7 and 8 share: a literal inside the permission
+# reducer, after its `checkPermissions(` call and before its bypass-mode allow return. It is the
+# PermissionRequest-hook test in the gate that waives the bypass removal prompt (2.1.327
+# `O3("PermissionRequest")==="none"`, 2.1.329 `I6(…)`), once per bundle copy in both builds.
+# Through 2.1.327 the anchor was `reason:"requiresUserInteraction"`; 2.1.329 moved that ask into a
+# helper outside the reducer (`mLo`), which left every check sharing it EMPTY (decisions.md 2026-11-20).
+REDUCER_ANCHOR='"PermissionRequest")==="none"'
+REDUCER_LEAD=3000   # bytes read before the anchor: 2.1.327 has 1746 from `checkPermissions(` to it
 # A clean verdict is cached per build AND per extractor revision: a fix to this script, its lexer or
 # the numbering helper the lexer loads must re-judge builds an older extractor passed, so the
 # revision is part of the cache name. The files are named here, not read from `--deps`, so a cached
@@ -310,23 +318,23 @@ extract_registry() {
 }
 
 # --- 2. reducer fingerprint ------------------------------------------------------------------
-# Anchor: the literal `reason:"requiresUserInteraction"` sits inside the reducer between the
-# two bounds. Take a window around it, cut from `checkPermissions(` to the first bypass-mode
+# Anchor: $REDUCER_ANCHOR (above) sits inside the reducer between the two bounds. Take a window around it, cut from `checkPermissions(` to the first bypass-mode
 # allow return after it, and keep only quoted literals and multi-char property accesses —
 # never bare identifiers, which the minifier renames per build.
 extract_reducer() {
   local exe=$1 off chunk found=0 seen="" prev=-100000 hits=0 distinct=0 own
-  # Every occurrence: the literal also appears in an inner helper that returns null before
-  # any mode logic; only the outer reducer has the allow-return within reach of it.
-  for off in $(command grep -aob -- 'reason:"requiresUserInteraction"' "$exe" 2>/dev/null | cut -d: -f1); do
-    # A window whose 1200-byte lead-in holds an EARLIER anchor fingerprints that anchor's
+  # Every occurrence: one without a `checkPermissions(` before it and the allow return after it
+  # (through 2.1.327 the old anchor's inner helper, which returns null before any mode logic) is
+  # not a reducer window.
+  for off in $(command grep -aobF -- "$REDUCER_ANCHOR" "$exe" 2>/dev/null | cut -d: -f1); do
+    # A window whose lead-in holds an EARLIER anchor fingerprints that anchor's
     # segment again (awk takes the first anchor in the buffer), so it is not a new copy.
-    own=1; [ $((off - prev)) -le 1200 ] && own=0; prev=$off
-    chunk=$(seek "$exe" $((off - 1200)) 2800)
-    out=$(printf '%s' "$chunk" | awk '
+    own=1; [ $((off - prev)) -le "$REDUCER_LEAD" ] && own=0; prev=$off
+    chunk=$(seek "$exe" $((off - REDUCER_LEAD)) $((REDUCER_LEAD + 1600)))
+    out=$(printf '%s' "$chunk" | awk -v anchor="$REDUCER_ANCHOR" '
       { buf = buf $0 }
       END {
-        a = index(buf, "reason:\"requiresUserInteraction\""); if (!a) exit 1
+        a = index(buf, anchor); if (!a) exit 1
         head = substr(buf, 1, a - 1); tail = substr(buf, a)
         s = 0; h = head
         while ((p = index(h, "checkPermissions(")) > 0) { s += p; h = substr(h, p + 1) }
@@ -542,7 +550,7 @@ extract_readers() {
   command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the flag-table readers cannot be read" >&2; return 1; }
   [ -n "$flags" ] || return 1
   hits=$(command grep -aobE -- "\??\.($flags)\b" "$exe" 2>/dev/null | awk -F: '{print "F:" $1 ":" length($2)}')
-  rh=$(command grep -aobF -- 'reason:"requiresUserInteraction"' "$exe" 2>/dev/null | awk -F: '{print "R:" $1 ":" length($2)}')
+  rh=$(command grep -aobF -- "$REDUCER_ANCHOR" "$exe" 2>/dev/null | awk -F: '{print "R:" $1 ":" length($2)}')
   { [ -n "$hits" ] && [ -n "$rh" ]; } || return 1
   # shellcheck disable=SC2086  # one argument per hit
   out=$(node "$REPO/scripts/lib/cb-readers.js" "$exe" $hits $rh) || { echo "$TAG flag-table readers not read in $ver: cb-readers.js failed" >&2; return 1; }
@@ -557,7 +565,7 @@ extract_readers() {
 # it names or a binding those writes assign from (header, check 8; scripts/lib/cb-guards.js). Needs
 # node; NEVER SKIP — a `fail` line from the lib makes the check EMPTY.
 extract_gate() {
-  local exe=$1 anchor='reason:"requiresUserInteraction"' offs out ver
+  local exe=$1 anchor=$REDUCER_ANCHOR offs out ver
   ver=$(basename "$exe")
   command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the reducer gate cannot be read" >&2; return 1; }
   offs=$(command grep -aobF -- "$anchor" "$exe" 2>/dev/null | cut -d: -f1)
