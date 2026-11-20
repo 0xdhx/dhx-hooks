@@ -701,7 +701,22 @@ function sectionsAt(buf) {
       for (const g of cur.src.matchAll(/\bif\(([\w$]+)\(\)\)return\b/g)) emitDef('heldselect', resolveNeed(g[1], cur.off, 'heldselect'));
       sel = (/return ([\w$]+)\([\w$]+\(\)\)\.mdm/.exec(cur.src) || /let\{mdm:[\w$]+[^}]*\}=([\w$]+)\([\w$]+\(\)\)/.exec(cur.src) || [])[1];
       if (sel) break;
-      const next = hop < HOPS && (/return ([\w$]+)\(\)(?:\.mdm)?[;}]/.exec(cur.src) || [])[1];
+      // 2.1.329 turns the middle hop into a hold: `let e=CUR();{let r=LAST();if(r!==void 0&&HAS(r))
+      // return MERGE(r,e)}return e`: when the newest OS read went unanswered, the last answered
+      // admin-owned document stands in, with the new read's errors merged in. The walk goes on
+      // through CUR, and every other plain call in that hop (LAST, HAS, MERGE) is fingerprinted, since
+      // each decides which document the reader returns.
+      const held = /^function [\w$]+\(\)\{let ([\w$]+)=([\w$]+)\(\);/.exec(cur.src);
+      const next = hop < HOPS && ((/return ([\w$]+)\(\)(?:\.mdm)?[;}]/.exec(cur.src) || [])[1] || (held && held[2]));
+      if (held && next === held[2]) {
+        const own = (/^function ([\w$]+)\(/.exec(cur.src) || [])[1];
+        const seen = new Set([own, next]);
+        for (const c of cur.src.matchAll(/(?<![\w$.])([\w$]+)\(/g)) {
+          if (seen.has(c[1]) || /^(function|if|return|for|while|switch|catch)$/.test(c[1])) continue;
+          seen.add(c[1]);
+          emitDef('heldselect', resolveNeed(c[1], cur.off, 'heldselect'));
+        }
+      }
       cur = next ? emitDef('heldselect', resolveNeed(next, cur.off, 'heldselect')) : undefined;
     }
     need(sel, 'heldselect: selection in the mdm reader');

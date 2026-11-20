@@ -164,7 +164,12 @@ function bundle(n = NAMES, o = {}) {
     `var ${n.flag}=()=>${n.src}()&&Gf("org_flag");`,
     // 2.1.325 reaches the selection through zero-argument hops behind a constant guard (o.mdmChain).
     ...(o.mdmChain
-      ? [`function ${n.mdm}(){if(Gz())return Nn;return Hw().mdm}`, 'function Hw(){return Hx()}',
+      ? [`function ${n.mdm}(){if(Gz())return Nn;return Hw().mdm}`,
+         // 2.1.329 (o.mdmHold): the middle hop holds the last answered admin-owned document when the
+         // newest OS read went unanswered, merging the new read's errors in.
+         o.mdmHold
+           ? `function Hw(){let e=Hx();{let r=Hl();if(r!==void 0&&Hc(r))return Hm(r,e)}return e}function Hl(){let{mdm:e,seatedWithNoAnswer:r,lastAnswered:o}=Store();if(e!==r||o===null)return;let g=${n.sel}(o);return g.mdm.userWritable===!0?void 0:g}function Hc(e){return ${o.mdmHoldTest || 'e.mdm.loadState!=="absent"||e.wslInherits'}}function Hm(e,r){return{...e,wslInherits:e.wslInherits||r.wslInherits}}`
+           : 'function Hw(){return Hx()}',
          `function Hx(){let{mdm:e,hkcu:n,wslInherits:r}=${n.sel}(Store());return{mdm:e??Nn,hkcu:n??Nh,wslInherits:r}}`,
          `function Gz(){return${o.mdmGuard || '!1'}}`]
       : [`function ${n.mdm}(){return ${n.sel}(Store()).mdm??Nn}`]),
@@ -418,6 +423,27 @@ console.log('I. 2.1.325 hop and guard shapes');
     pb.rc === 0 && /^filetier function _0\(_1\)\{\nfiletier return!1}$/m.test(pb.baselineText), pb.err);
   const pf = run({ '2.1.326': pg('!0') }, { baselineFrom: pg('!1'), baselineVer: '2.1.325' });
   check('I6 that guard flipped → 1, the diff names filetier', pf.rc === 1 && /^    > filetier return!0}$/m.test(pf.err), pf.err);
+}
+
+// 2.1.329: the middle hop becomes a hold (the last answered admin-owned document stands in for an
+// unanswered OS read). The walk must go on through it, and fingerprint the hold's helpers.
+console.log('K. 2.1.329 held-document hold');
+{
+  const hop = bundle(NAMES, { mdmChain: true });
+  const hold = bundle(NAMES, { mdmChain: true, mdmHold: true });
+  const own = run({ '2.1.329': hold }, { baselineFrom: hold, baselineVer: '2.1.329' });
+  check('K1 the hold shape against its own baseline → 0, the walk reaches the selection and fingerprints the hold helpers',
+    own.rc === 0 && own.baselineText.includes('\nlink heldselect calls orgask\n')
+    && /^heldselect if\(_\d+!==void 0&&_\d+\(_\d+\)\)return _\d+\(_\d+,_\d+\)}$/m.test(own.baselineText)
+    && /^heldselect mdm:_1,seatedWithNoAnswer:_2,lastAnswered:_3}$/m.test(own.baselineText), own.err + own.baselineText.split('\n').filter((l) => l.startsWith('heldselect')).join('\n'));
+  const up = run({ '2.1.329': hold }, { baselineFrom: hop, baselineVer: '2.1.325' });
+  check('K2 the 2.1.325 hop baseline → the hold reads as a heldselect drift, never EMPTY → 1',
+    up.rc === 1 && /^    > heldselect /m.test(up.err) && !/EMPTY EXTRACTION/.test(up.err), up.err);
+  const t = run({ '2.1.330': bundle(NAMES, { mdmChain: true, mdmHold: true, mdmHoldTest: 'e.mdm.loadState!=="absent"' }) }, { baselineFrom: hold, baselineVer: '2.1.329' });
+  check('K3 the hold test changed (a disjunct dropped) → 1, the diff names heldselect',
+    t.rc === 1 && /^    [<>] heldselect /m.test(t.err), t.err);
+  const rn = run({ '2.1.330': bundle(renamed, { mdmChain: true, mdmHold: true }) }, { baselineFrom: hold, baselineVer: '2.1.329' });
+  check('K4 renamed consistently → 0', rn.rc === 0, rn.err);
 }
 
 // 2.1.327: the predicate moved into a module of its own that imports the path helper (the option

@@ -1,4 +1,4 @@
-# baseline-build: 2.1.327
+# baseline-build: 2.1.329
 root function _0(){
 root let _1=_2();
 root if(_1!==void 0)return _1;
@@ -330,7 +330,7 @@ optplugins _0="cc-plugin-sec-default"
 optaccept function _0(_1){
 optaccept return _1!==!1&&(["string","number","boolean"].includes(typeof _1)||_2.isArray(_1)&&_1.every((_3)=>typeof _3==="string"))}
 optnames _0=_1.freeze({
-optnames settings:_1.freeze(["allowManagedHooksOnly","disableAllHooks","disableCommandPluginSources"]),policyModOptions:_1.freeze(["allowManagedModsOnly","forceHotReloadPrompt"]),setAside:_1.freeze(["allowModsToOverrideDenyRules"])}
+optnames settings:_1.freeze(["allowManagedHooksOnly","disableAllHooks","disableCommandPluginSources"]),policyModOptions:_1.freeze(["allowManagedModsOnly","forceHotReloadPrompt"]),setAside:_1.freeze(["allowModsToOverrideDenyRules","allowModsToWriteUserSettings"])}
 optnames )
 orgask function _0(){
 orgask let _1=_2;
@@ -380,7 +380,27 @@ heldselect return _3().mdm}
 heldselect function _0(){
 heldselect return!1}
 heldselect function _0(){
-heldselect return _1()}
+heldselect let _1=_2();
+heldselect {
+heldselect let _3=_4();
+heldselect if(_3!==void 0&&_5(_3))return _6(_3,_1)}
+heldselect return _1}
+heldselect function _0(){
+heldselect let{
+heldselect mdm:_1,seatedWithNoAnswer:_2,lastAnswered:_3}
+heldselect =_4();
+heldselect if(_1!==_2||_3===null)return;
+heldselect let _5=_6(_3);
+heldselect return _5.mdm.userWritable===!0?void 0:_5}
+heldselect function _0(_1){
+heldselect return _1.mdm.loadState!=="absent"||(_1.mdm.heldDocuments??[]).length>0||_1.wslInherits||_2.keys(_1.hkcu.settings).length>0}
+heldselect function _0(_1,_2){
+heldselect let _3=_2.mdm.errors.filter((_4)=>_4.severity!=="warning"&&_4.userWritable!==!0&&!_1.mdm.errors.some((_5)=>_6(_5,_4)));
+heldselect return{
+heldselect ..._1,wslInherits:_1.wslInherits||_2.wslInherits,mdm:_3.length===0?_1.mdm:{
+heldselect ..._1.mdm,errors:[..._1.mdm.errors,..._3],loadState:_7(_1.mdm.loadState,_2.mdm.loadState),documentHasPolicyContent:_1.mdm.documentHasPolicyContent||_2.mdm.documentHasPolicyContent}
+heldselect }
+heldselect }
 heldselect function _0(){
 heldselect let{
 heldselect mdm:_1,hkcu:_2,wslInherits:_3}
