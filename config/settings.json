@@ -150,10 +150,13 @@
       "Bash(rm /tmp/*)",
       "Skill(deep-research)",
       "Skill(claude-api)",
-      "Bash(npx gsd-core *)",
       "Bash(/home/dhx/.claude/dhx-tools/dhx-commit *)",
       "Bash(~/.claude/dhx-tools/dhx-commit *)",
-      "Bash(tailscale status*)"
+      "Bash(tailscale status*)",
+      "Read(.planning/*)",
+      "Edit(.planning/*)",
+      "Read(STATE.md)",
+      "Edit(STATE.md)"
     ],
     "deny": [
       "Read(./.env*)",
@@ -185,12 +188,12 @@
       "Bash(mkfs *)",
       "Bash(rm -rf /)",
       "Bash(rm -rf ~)",
-      "Read(.env)",
-      "Read(.env.*)",
-      "Read(.secrets)",
       "Read(~/repos/relater/docker/secrets/**)",
       "Read(~/repos/relater/docker/docker/secrets/**)",
-      "Read(~/repos/relater/docker/.karakeep-api-key)"
+      "Read(~/repos/relater/docker/.karakeep-api-key)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(.secrets)"
     ],
     "ask": [
       "Edit(~/.ccs/instances/*/CLAUDE.md)",
@@ -200,6 +203,12 @@
       "Edit(~/.codex/AGENTS.md)"
     ],
     "defaultMode": "bypassPermissions"
+  },
+  "model": "opus",
+  "skillOverrides": {
+    "audit-session": "off",
+    "deep-research": "off",
+    "file-organizer": "off"
   },
   "deniedMcpServers": [
     {
@@ -530,13 +539,22 @@
       "effortLevel": "high"
     },
     "astra": {
-      "effortLevel": "medium"
+      "effortLevel": "high"
     },
     "claude-sonnet-5": {
       "effortLevel": "high"
     },
     "claude-opus-5-5": {
       "effortLevel": "high"
+    },
+    "claude-fable-5-2": {
+      "effortLevel": "high"
+    },
+    "sol": {
+      "effortLevel": "medium"
+    },
+    "claude-sonnet-5-5": {
+      "effortLevel": "medium"
     }
   },
   "autoCompactWindow": 650000,
