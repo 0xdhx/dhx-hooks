@@ -8,7 +8,9 @@
 # `--version`-rc-nonzero / zero-byte each degrade to the byte-identical bare line
 # SILENTLY (the TRANSIENT class); (3) the three PERMANENT degrades each earn the
 # bare line PLUS exactly one factual notice line — exit 3 (dhx-who serialization
-# canary), protocol mismatch, and over-cap payload; (4) the enriched path emits the
+# canary), protocol mismatch, and over-cap payload (the 2048-byte session-start cap,
+# 2026-11-21: passed as --max-bytes and backstopped at the same value, boundary
+# relayed at 2048 / discarded at 2049); (4) the enriched path emits the
 # payload INSTEAD of the bare line and passes --repo <toplevel> + --self
 # <session_id> (HP-015); (5) clean-tree and DHX_SKIP_DIRTY_CHECK=1 paths stay
 # silent exit-0; (6) no banned action verb and no relative-age token reaches stdout
@@ -106,6 +108,8 @@ case "$2" in
   malformed) printf 'not a payload at all\n' ;;
   exit3)     exit 3 ;;
   oversize)  printf '[shared-tree state] '; head -c 20000 /dev/zero | tr '\0' x; printf '\n' ;;
+  atcap)     printf '[shared-tree state] '; head -c 2027 /dev/zero | tr '\0' x; printf '\n' ;;
+  overcap1)  printf '[shared-tree state] '; head -c 2028 /dev/zero | tr '\0' x; printf '\n' ;;
 esac
 exit 0
 EOF
@@ -119,6 +123,8 @@ S_MALF=$(mk_stub malformed malformed)
 S_WVER=$(mk_stub wrongver wrongver)
 S_EX3=$(mk_stub exit3 exit3)
 S_BIG=$(mk_stub oversize oversize)
+S_ATCAP=$(mk_stub atcap atcap)
+S_OVER1=$(mk_stub overcap1 overcap1)
 S_VFAIL=$(mk_stub verfail verfail)
 S_ZERO=$(mk_stub zerobyte zerobyte)
 
@@ -216,14 +222,34 @@ OUT=$(DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$S_BIG" \
       run_hook "$STDIN_JSON")
 check_eq "oversize payload first line is the bare count" \
   "$(echo "$OUT" | head -1)" "$BARE"
-if grep -qF "$EXPECT_BIG bytes vs 16384 limit" <<<"$(sed -n 2p <<<"$OUT")"; then \
-  ok "over-cap notice reports actual bytes vs the cap ($EXPECT_BIG > 16384)"; \
+if grep -qF "$EXPECT_BIG bytes vs 2048 limit" <<<"$(sed -n 2p <<<"$OUT")"; then \
+  ok "over-cap notice reports actual bytes vs the cap ($EXPECT_BIG > 2048)"; \
   else bad "over-cap notice missing/wrong: [$(echo "$OUT" | sed -n 2p)]"; fi
 if grep -q 'discarded whole, not truncated' <<<"$(sed -n 2p <<<"$OUT")"; then \
   ok "over-cap notice states the payload was discarded, not truncated"; \
   else bad "over-cap notice omits the discard-vs-truncate fact"; fi
 check_eq "oversize payload emits exactly two lines" \
   "$(echo "$OUT" | wc -l | tr -d ' ')" "2"
+
+# ---- 8a. the session-start cap (2026-11-21, design note § 4a row 3 / F4) ---------
+# The hook owns the cap: it passes --max-bytes 2048 to the helper, and the same 2048 is
+# its backstop, tested `>` on the emitted file. Boundary: a 2048-byte payload is relayed
+# whole, a 2049-byte one is discarded whole with the over-cap notice.
+: > "$CALLLOG"
+DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$S_GOOD" run_hook "$STDIN_JSON" >/dev/null
+CAPN=$(awk '!/^--version/ && /--max-bytes 2048( |$)/{n++} END{print n+0}' "$CALLLOG")
+check_eq "cap: the payload run passes --max-bytes 2048" "$CAPN" "1"
+check_eq "cap: the --version probe carries no --max-bytes" \
+  "$(awk '/^--version/ && /--max-bytes/{n++} END{print n+0}' "$CALLLOG")" "0"
+check_eq "cap: fixture emits exactly 2048 bytes" "$(bash "$S_ATCAP" | wc -c | tr -d ' ')" "2048"
+OUT=$(DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$S_ATCAP" run_hook "$STDIN_JSON")
+check_eq "cap: a payload of exactly 2048 bytes is relayed whole" \
+  "$(printf '%s\n' "$OUT" | wc -c | tr -d ' ')" "2048"
+OUT=$(DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$S_OVER1" run_hook "$STDIN_JSON")
+check_eq "cap: a 2049-byte payload yields the bare count first" "$(echo "$OUT" | head -1)" "$BARE"
+if grep -qF "2049 bytes vs 2048 limit" <<<"$(sed -n 2p <<<"$OUT")"; then \
+  ok "cap: ...and the over-cap notice names 2049 vs 2048"; \
+  else bad "cap: over-cap notice at 2049 missing/wrong: [$(echo "$OUT" | sed -n 2p)]"; fi
 
 # ---- 8b. zero-byte payload: transient, stays silent ---------------------------
 # A protocol-clean helper that printed nothing is indistinguishable from a

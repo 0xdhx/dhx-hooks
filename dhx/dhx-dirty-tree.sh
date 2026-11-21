@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dhx-dirty-tree.sh — SessionStart hook
-# Patterns: HP-009, HP-015
+# Patterns: HP-009, HP-015, HP-080
 # Reports uncommitted changes at session start. Read-only, non-blocking.
 # Fires once per session. Silent on clean trees.
 #
@@ -27,10 +27,12 @@
 #                       so a cold cache no longer burns the whole 8s kill and
 #                       relays nothing. The timeout stays as the backstop. Set
 #                       empty to pass no budget (pre-2026-11-20 behaviour)
-#   - output-size cap   CEILING, 16384 bytes. Over-cap DISCARDS WHOLE rather
-#                       than truncates — a mid-payload cut would drop the
-#                       payload's closing imperative line. See PAYLOAD CEILING
-#                       below for the measurement behind the number
+#   - session-start cap CAP, 2048 bytes for the whole block, guidance included,
+#                       passed as dhx-who --max-bytes: dhx-who fits its payload
+#                       to it (guidance first, rows while they fit, then a
+#                       `› full report: dhx-who --repo …` pointer). The same CAP
+#                       is this hook's backstop: a payload over it is DISCARDED
+#                       WHOLE rather than truncated. See SESSION-START CAP below
 #   - protocol check    `--version` must print exactly WANT_PROTO
 #   - shape check       payload must open with "[shared-tree state]"
 # Every repo outside the allowlist pays NO helper invocation and no scan (the
@@ -83,37 +85,40 @@
 # DHX_DIRTY_TREE_WHO or _ALLOWLIST is set without DHX_DIRTY_TREE_LOG, so no probe
 # writes the real log.
 #
-# PAYLOAD CEILING — 16384 bytes, and a CROSS-REPO CONSTANT duplicated in two
-# repos: here, and `dhx-who.sh`'s own `PAYLOAD_CEILING` (skills). Changing one
-# without the other desynchronizes them silently.
+# SESSION-START CAP — 2048 bytes, owned HERE and passed to the helper
+# (2026-11-21; design note docs/research/2026-11-21-sessionstart-content-and-channels-
+# design-note.md § 4a row 3 and § 5 F4; skills DEC-2026-09-17-dhx-who-attribution-by-
+# recorded-change-sets-stage-1, Amendment 10). Why 2048: Claude Code shows a hook's
+# output over ~10 KB to the model as a "Preview (first 2KB)" (HP-080), so 2 KB is what
+# a session received of a large block before this cap. With the watch board and history
+# leaving session start, nothing else pushes the dispatcher past 10 KB, so without the
+# cap a dirty tree would deliver its whole map (up to the helper's 16384-byte ceiling,
+# 14,966 bytes seen in a persisted start). The cap keeps every session at or under
+# today's 2 KB. The helper lays the block out as: head line (counts and the recompute
+# instruction), the imperative line (do not touch listed files; exclude a live peer's
+# files from any pathspec), owner groups in priority order while they fit, the first
+# that does not fit shortened to its first rows plus a counted rollup, the rest
+# omitted, then one pointer line naming `dhx-who --repo <toplevel>`. A block that fits
+# prints exactly as an uncapped run. dhx-who's received-launch stage records only the
+# rows the cap kept.
 #
-# Since dhx-who's provenance work landed (skills `a591ac81`, 2026-07-30) the
-# helper ENFORCES this ceiling itself: over budget it collapses owner groups to
-# counted rollups largest-first, then drops lowest-priority groups entirely
-# (never the hand-edit alarm), appending a budget note naming what it cut. So a
-# well-behaved helper never exceeds the cap, and the over-cap notice below is a
-# BACKSTOP against a helper-side enforcer regression — NOT a dirty-tree signal.
-# Do not read a trip as "the tree got big."
+# The cap is measured on the EMITTED bytes, the payload plus print()'s newline, which
+# is the file this hook stats. Both sides test `> CAP` on that same quantity, so a
+# payload of exactly CAP bytes is relayed (fixed producer-side 2026-07-30 for the
+# older 16384 ceiling; the same emitted_bytes() reckoning now serves the cap).
 #
-# Measured 2026-07-30 against the live helper. Pre-provenance: 25 dirty files =
-# 2,074 B; 100 = 6,877 B; 200 = 13,377 B (~66 B/file). With provenance on
-# generated files the per-file cost roughly triples — 25 = 5,385 B (215 B/file),
-# 50 = 10,360 B — and then the enforcer engages: 100 = 16,336 B, 200 = 16,290 B,
-# i.e. MORE dirty files yielding FEWER bytes. The rollup exempts dead/unresolved
-# per-file lines by design (they carry the owner map, which `git status` cannot
-# re-derive), so absent the helper's enforcer the payload would grow unbounded.
+# The backstop. A well-behaved helper never exceeds the cap (its one exception, a
+# hand-edit alarm whose header alone outgrows it, is kept by design), so a trip of the
+# over-cap notice below is a helper-side regression, NOT a dirty-tree signal.
+# dhx-who keeps its own 16384-byte PAYLOAD_CEILING for runs without --max-bytes (an
+# on-demand `dhx-who`, the full report the pointer names); this hook no longer depends
+# on that number.
 #
-# Why the number stays small rather than generous: an invisible ceiling has to
-# be generous, because a trip costs the operator the whole owner map and tells
-# them nothing; a visible one can stay small and report itself. Raising it would
-# also strand headroom — the helper self-limits to 16384 regardless.
-#
-# BOUNDARY: both sides test `> 16384`, on different quantities. The helper
-# measures its assembled string, then prints it with a trailing newline, so the
-# file this hook stats is one byte larger — a payload whose string is exactly
-# 16384 becomes a 16385-byte file: in budget by the producer's reckoning,
-# discarded here. Fixed producer-side (skills) rather than by padding this cap;
-# if that fix is reverted, the 1-byte window reopens here.
+# Measured 2026-07-30 against the live helper, uncapped (the per-file cost the cap
+# budgets against): 25 dirty files = 2,074 B, 100 = 6,877 B (~66 B/file); with
+# provenance on generated files 25 = 5,385 B (215 B/file). Measured 2026-11-21: a
+# 107-file fixture tree whose uncapped payload is 15,281 B renders 1,958 B capped
+# (skills tests/probe-dhx-who-session-start-cap.sh).
 #
 # The helper is two files (dhx-who.sh + enumerate-ccs-sessions.sh); --version
 # interrogates only the first, so a peer mid-edit can skew them briefly. By
@@ -230,7 +235,7 @@ trap 'rm -f "$TMPOUT"' EXIT
 # Single-source the protocol string and the cap so a notice can never disagree
 # with the guard that fired it.
 WANT_PROTO="dhx-who protocol 1"
-CEILING=16384
+CAP=2048
 
 timeout "$TIMEOUT_S" bash "$WHO" --version > "$TMPOUT" 2>/dev/null
 RC=$?
@@ -255,6 +260,7 @@ fi
 SELF_ARGS=()
 if [ -n "$SESSION_ID" ]; then SELF_ARGS=(--self "$SESSION_ID"); fi
 if [ -n "$BUDGET_MS" ]; then SELF_ARGS+=(--budget-ms "$BUDGET_MS"); fi
+SELF_ARGS+=(--max-bytes "$CAP")
 
 : > "$TMPOUT"
 timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>/dev/null
@@ -282,10 +288,10 @@ if [ "$SIZE" -eq 0 ]; then
 fi
 # PERMANENT: a whole payload this hook refuses to relay. Persists while the tree
 # stays this dirty, and what it drops is the non-re-derivable owner map.
-if [ "$SIZE" -gt "$CEILING" ]; then
+if [ "$SIZE" -gt "$CAP" ]; then
   log_outcome over-cap "$SIZE"
   echo "$BARE"
-  echo "dhx-who attribution payload over cap ($SIZE bytes vs $CEILING limit; discarded whole, not truncated); showing bare count"
+  echo "dhx-who attribution payload over cap ($SIZE bytes vs $CAP limit; discarded whole, not truncated); showing bare count"
   exit 0
 fi
 
