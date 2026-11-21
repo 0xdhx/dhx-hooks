@@ -196,15 +196,8 @@ printf '%s' "$INPUT" | _dhx_child dirty-tree bash /home/dhx/.claude/hooks/dhx-di
 _dhx_child grep-fn-cap bash /home/dhx/.claude/hooks/dhx-grep-fn-cap.sh < /dev/null
 # Phase 16 (REQ-DRIFT-ACTION-01/02): actionable drift surface; reads ~/.cache/dhx/gsd-drift-first-seen.json
 printf '%s' "$INPUT" | _dhx_child gsd-drift-surface bash /home/dhx/.claude/hooks/dhx-gsd-drift-surface.sh
-# Liveness of the ONE third-party guard covering the secret-file class on the Bash path
-# (2026-09-20). Checks presence, registration in the LIVE settings file, that the matcher
-# still covers Bash, and the recorded sha -- then speaks once per NEW STATE, never once per
-# session. Distinct from gsd-drift-surface above, which renders fork-mirror drift from a
-# statusline-written cache; this one reads the guard and the settings directly.
-# Its own blind spot, stated where it is dispatched: registration is a declaration, not
-# proof CC routes PreToolUse into the guard. Only firing it covers that --
-# tests/probes/probe-gsd-secret-guard-watch.sh. Suppression DHX_SKIP_GSD_GUARD_WATCH=1.
-printf '%s' "$INPUT" | _dhx_child gsd-guard-watch bash /home/dhx/.claude/hooks/dhx-gsd-secret-guard-watch.sh
+# (gsd-guard-watch and key-coverage left this dispatcher 2026-11-21: an hourly user timer runs them
+# and alarms through the hub, scripts/dhx-posture-watch.sh. docs/decisions.md row of that date.)
 # ROADMAP Progress-table Status vocabulary check (2026-08-30). Per-repo, one read
 # of one file; silent unless this repo's ROADMAP carries a Status cell outside the
 # set both readers recognize. Sits beside the drift surface above because both are
@@ -340,29 +333,15 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 # an EMPTY extraction (exit 2 — an anchor stopped matching is not a clean result). Fail-open
 # via the trailing || true. See docs/decisions.md 2026-09-04 row.
 [ -e "$_DHX_ROOT/scripts/verify-cc-circuit-breakers.sh" ] && _dhx_child cc-circuit-breakers bash "$_DHX_ROOT/scripts/verify-cc-circuit-breakers.sh" < /dev/null || true
-# SSH key-coverage audit (2026-09-15). Sibling to the circuit-breaker monitor above —
-# same "is the security posture still what we think it is" tier. It exists because the
-# same-day narrowing replaced the `Read(~/.ssh/id_*)` deny glob with EXACT names (the
-# glob swallowed `id_ed25519.pub` and CC's matcher has no carve-out), which leaves one
-# residual: a key minted later is covered by no deny rule until someone adds one. This
-# is that residual's detector, so the gap cannot depend on anyone remembering. Locates
-# private keys by inference only (a `*.pub` whose sibling exists, an `IdentityFile`
-# target) and NEVER opens one. Silent unless a key is missing a layer; fail-open, and
-# exits 0 even on a finding so it never trips the child-failure surface above.
-# No stdin needed (filesystem-only). See docs/decisions.md 2026-09-15 rows;
-# tests/probes/probe-dhx-key-coverage-audit.sh.
-_dhx_child key-coverage bash /home/dhx/.claude/hooks/dhx-key-coverage-audit.sh < /dev/null
-# Global-instructions guard coverage (2026-10-13). Same posture tier as key-coverage above.
-# dhx-global-claude-md-write-ask derives what it protects from the @-import closure of
-# ~/repos/dotfiles/claude/CLAUDE.md. --audit derives the extra basenames its Bash pre-filter
-# admits (closure files, and links into the closure under ~/.*/ such as ~/.gemini/GEMINI.md)
-# into ~/.cache/dhx/hooks/global-instructions-names, and prints one line per closure file or
-# link the static settings Edit ask rules miss, or per name it could not write. Runs
-# here, not only in the probe, because the canon is edited in dotfiles, where no hooks probe
-# runs — this is where a new @-import first becomes visible. Silent when covered; exits 0 on
-# a finding (a crash exits 1 and surfaces once). Filesystem-only (< /dev/null).
+# Global-instructions guard coverage (2026-10-13). dhx-global-claude-md-write-ask derives what it
+# protects from the @-import closure of ~/repos/dotfiles/claude/CLAUDE.md. --audit derives the extra
+# basenames its Bash pre-filter admits (closure files, and links into the closure under ~/.*/ such
+# as ~/.gemini/GEMINI.md) into ~/.cache/dhx/hooks/global-instructions-names. It runs HERE for that
+# file write only, so a new @-import is pre-filtered from this session on; its coverage-gap lines
+# go to the hub from the hourly posture timer (scripts/dhx-posture-watch.sh, 2026-11-21), so --quiet
+# prints none. A crash exits 1 and surfaces once. Filesystem-only (< /dev/null).
 # Probe: tests/probes/probe-global-claude-md-write-ask.sh (audit arms).
-_dhx_child global-canon-coverage python3 -B "$_DHX_ROOT/dhx/dhx-global-claude-md-write-ask.py" --audit < /dev/null
+_dhx_child global-canon-coverage python3 -B "$_DHX_ROOT/dhx/dhx-global-claude-md-write-ask.py" --audit --quiet < /dev/null
 # Phase 14 (DETECT-01): warn when cross-repo PRIMARY is off main.
 printf '%s' "$INPUT" | _dhx_child off-main-detector bash /home/dhx/.claude/hooks/dhx-off-main-detector.sh
 # Compaction-instruction sentinel check (2026-09-25, HP-067). The PreCompact half of

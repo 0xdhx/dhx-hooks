@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# dhx-key-coverage-audit.sh — SessionStart: warn when an SSH private key on this
+# dhx-key-coverage-audit.sh — posture check: warn when an SSH private key on this
 # machine is not covered by BOTH key-protection layers — and, since 2026-10-08, when a
 # secret directory or Compose secret file under ~/repos is not (the secret-coverage block).
-# Patterns: HP-009, HP-015
-# (HP-009: exit 2 blocks / exit 1 does not — this hook exits 0 on EVERY path, so it can
-#  neither block a session nor trip the dispatcher's child-failure surface. HP-015:
-#  SessionStart fires on startup|resume|clear|compact, which is the audit cadence.
-#  Plain stdout reaching model context is the session-start.sh dispatcher's own stated
-#  contract — see its "children emit PLAIN stdout" note — not an HP claim.)
+# Run hourly by scripts/dhx-posture-watch.sh (a user systemd timer), which sends a finding to
+# the hub as one alert; a SessionStart child until 2026-11-21 (docs/decisions.md row).
+# Patterns: HP-012 (the live settings file, resolved through CLAUDE_CONFIG_DIR, is the truth)
+#
+# VERDICT CONTRACT (shared with the other posture checks, scripts/dhx-posture-watch.sh):
+#   exit 0, stdout empty      every key and secret location is covered
+#   exit 0, stdout non-empty  a gap; stdout is the alert (line 1 = its title)
+#   exit 3, stdout empty      could not decide (no jq, settings or guard config unreadable)
 #
 # WHY: the 2026-09-15 key arc replaced the `Read(~/.ssh/id_*)` deny glob with exact
 # names, because the glob also swallowed `id_ed25519.pub` and CC's matcher offers no
@@ -39,10 +41,9 @@
 # `Read(<dir>/**)` / `Read(<file>)` deny rule, and a secret_dirs / secret_files entry. It
 # lists names and parses Compose YAML; it never opens a secret file.
 #
-# Silent on the happy path (hooks convention: stdout becomes model context).
-# Fail-open on every error path: a broken check must never block session start.
-# Exit 0 ALWAYS — a non-zero exit is the dispatcher's child-failure surface, which is
-# for a broken child, not for a finding.
+# Silent on the happy path. Every error path is "could not decide" (exit 3), never a silent
+# exit 0: the driver closes an open alert on exit 0 with no output, so a check that cannot run
+# must not read as a covered machine.
 #
 # Config: reads config/key-read-guard.json (the guard's own config — single source of
 # truth for ssh_configs + extra_key_basenames) from the tree this script was delivered in, the
@@ -54,18 +55,19 @@
 
 set -uo pipefail
 
-command -v jq >/dev/null 2>&1 || exit 0
+UNDECIDED=3
+command -v jq >/dev/null 2>&1 || exit "$UNDECIDED"
 
 GUARD_CONFIG="${DHX_KEY_GUARD_CONFIG:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../config/key-read-guard.json}"
 SETTINGS="${DHX_KEY_COVERAGE_SETTINGS:-}"
 if [[ -z "$SETTINGS" ]]; then
-  SETTINGS=$(readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null) || exit 0
+  SETTINGS=$(readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null) || exit "$UNDECIDED"
 fi
-[[ -r "$GUARD_CONFIG" && -r "$SETTINGS" ]] || exit 0
+[[ -r "$GUARD_CONFIG" && -r "$SETTINGS" ]] || exit "$UNDECIDED"
 
 # --- guard config ---------------------------------------------------------------
-mapfile -t SSH_CONFIGS < <(jq -r '.ssh_configs[]? // empty' "$GUARD_CONFIG" 2>/dev/null) || exit 0
-mapfile -t EXTRA_NAMES < <(jq -r '.extra_key_basenames[]? // empty' "$GUARD_CONFIG" 2>/dev/null) || exit 0
+mapfile -t SSH_CONFIGS < <(jq -r '.ssh_configs[]? // empty' "$GUARD_CONFIG" 2>/dev/null) || exit "$UNDECIDED"
+mapfile -t EXTRA_NAMES < <(jq -r '.extra_key_basenames[]? // empty' "$GUARD_CONFIG" 2>/dev/null) || exit "$UNDECIDED"
 
 # ~ expansion for config-declared paths (the guard accepts a leading ~/).
 expand_tilde() { case "$1" in "~/"*) printf '%s/%s' "$HOME" "${1#\~/}" ;; *) printf '%s' "$1" ;; esac; }

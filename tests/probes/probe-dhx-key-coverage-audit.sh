@@ -158,17 +158,24 @@ chmod 644 "$d/id_ed25519"
   && ok "mode-000 key still enumerated → the audit never reads key contents" \
   || bad "mode-000 key still enumerated" "got: $out"
 
-# --- 11. fail-open: unreadable guard config → silent, rc 0 -----------------------
+# --- 11. could not decide: unreadable guard config or settings → silent, rc 3 ---------
+# The posture verdict contract (scripts/dhx-posture-watch.sh, 2026-11-21): exit 0 with no output
+# CLOSES an open alert, so a check that cannot run must exit 3, never read as a covered machine.
 out=$(DHX_KEY_GUARD_CONFIG="$WORK/nope.json" DHX_KEY_COVERAGE_SETTINGS="$(settings '[]')" bash "$HOOK" 2>&1); rc=$?
-[[ -z "$out" && "$rc" -eq 0 ]] && ok "missing guard config → fail-open silent, rc 0" \
-  || bad "missing guard config → fail-open" "rc=$rc out=$out"
+[[ -z "$out" && "$rc" -eq 3 ]] && ok "missing guard config → silent, rc 3 (undecided)" \
+  || bad "missing guard config → undecided" "rc=$rc out=$out"
+d=$(mkfixture c11)
+[[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
+out=$(DHX_KEY_GUARD_CONFIG="$(guardcfg "$d")" DHX_KEY_COVERAGE_SETTINGS="$WORK/no-settings.json" bash "$HOOK" 2>&1); rc=$?
+[[ -z "$out" && "$rc" -eq 3 ]] && ok "missing settings → silent, rc 3 (undecided)" \
+  || bad "missing settings → undecided" "rc=$rc out=$out"
 
-# --- 12. a finding still exits 0 (rc != 0 is the dispatcher's child-failure surface)
+# --- 12. a finding exits 0 (the verdict contract: exit 0 + output = a gap) ----------
 d=$(mkfixture c12)
 [[ -n "$d" && -d "$d" ]] || { echo "FAIL fixture setup: mkfixture did not create a directory for d"; exit 1; }
 addkey "$d" id_ed25519
 DHX_KEY_GUARD_CONFIG="$(guardcfg "$d")" DHX_KEY_COVERAGE_SETTINGS="$(settings '[]')" bash "$HOOK" >/dev/null 2>&1
-[[ $? -eq 0 ]] && ok "a finding exits 0 (never the child-failure surface)" || bad "a finding exits 0" "rc=$?"
+[[ $? -eq 0 ]] && ok "a finding exits 0 (a gap, not 'could not decide')" || bad "a finding exits 0" "rc=$?"
 
 # --- 13. emission stays within the 76-char content width -------------------------
 # HOME is pointed at the fixture root so the key sits at ~/ssh/backup_key — a

@@ -2,15 +2,24 @@
 # probe-gsd-secret-guard-watch.sh — dhx/dhx-gsd-secret-guard-watch.sh + the LIVE guard it watches.
 #
 # TWO LAYERS, and the split is the whole point of the file:
-#   [1]-[13]  the WATCHER, against fixtures. Proves it notices absence, deregistration, a
-#             narrowed matcher and a changed sha, and that it speaks once per NEW STATE.
-#   [14]-[18], [23] the LIVE GUARD, fired for real. A sha match proves BYTES; it does not prove
+#   [1]-[14], [19]-[22], [24]-[26]  the WATCHER, against fixtures. Proves it notices absence,
+#             deregistration, a narrowed matcher, a changed sha and a lost interpreter, prints the
+#             alert on STDOUT under the posture verdict contract (exit 0 + text = bad, exit 0 + nothing
+#             = healthy, exit 3 + nothing = could not decide), and keeps no seen-state of its own.
+#   [15]-[18], [23] the LIVE GUARD, fired for real. A sha match proves BYTES; it does not prove
 #             the guard still refuses. Only invoking it does. This layer is why the watcher's
 #             own green may never be read as "the secret-file class is covered".
 #
 # THE QUIET CASE IS [5]: a matcher narrowed from `Read|Grep|Bash` to `Read` leaves the file
 # present, the sha unchanged and every disk-level check green while the Bash path goes bare.
 # A presence-only watcher would have passed that, which is why the matcher is in the state.
+#
+# WHY NO SEEN-STATE (2026-11-21, docs/decisions.md row): the watch used to claim a once-per-state
+# `mkdir` marker and then write the alert to stderr, which reached nobody; a SHA-change alert was
+# spent unseen on 2026-11-03. It now runs hourly from scripts/dhx-posture-watch.sh, which sends the
+# stdout to the hub; delivery and de-duplication are the hub's. [8]-[9] pin that the watch re-states
+# a steady bad state every run and writes nothing. The driver's own arms (fire, close, undecided,
+# killed run) are tests/probes/probe-posture-watch.sh.
 #
 # STILL NOT PROVEN BY ANY ARM HERE: that CC ROUTES a PreToolUse event into the guard in a
 # real session. Registration is a declaration and invocation is behaviour; this probe covers
@@ -24,13 +33,12 @@
 # Run: bash tests/probes/probe-gsd-secret-guard-watch.sh
 #
 # SAFE_FOR_LIVE: yes   (the WATCHER arms redirect every seam into mktemp trees —
-#                       DHX_GSD_GUARD_PATH, DHX_GSD_GUARD_BASELINE, DHX_GSD_GUARD_SETTINGS,
-#                       DHX_HOOKS_CACHE_DIR — so no state marker is ever planted under the
-#                       live ~/.cache/dhx. The LIVE arms only EXECUTE the guard read-only with
-#                       synthetic stdin and assert its verdict; the secret paths they name are
-#                       never opened by the probe or by the guard, which decides on the path
-#                       string alone. No writes to ~/.claude, ~/.ccs, gsd/ or the repo; no
-#                       network. Nothing here modifies GSD-owned files.)
+#                       DHX_GSD_GUARD_PATH, DHX_GSD_GUARD_BASELINE, DHX_GSD_GUARD_SETTINGS, and HOME
+#                       and DHX_HOOKS_CACHE_DIR under the fixture so [9] can see any write. The LIVE
+#                       arms only EXECUTE the guard read-only with synthetic stdin and assert its
+#                       verdict; the secret paths they name are never opened by the probe or by the
+#                       guard, which decides on the path string alone. No writes to ~/.claude, ~/.ccs,
+#                       gsd/ or the repo; no network. Nothing here modifies GSD-owned files.)
 # LIVE_RUNTIME: yes  (the LIVE arms fire ~/.claude/hooks/gsd-secret-read-guard.js and its lib/, which
 #                     /gsd:update replaces: [18] went red in five worker attempts on 2026-11-03 and
 #                     2026-11-05 with the repo unchanged. Out of the hermetic tier since 2026-11-08,
@@ -54,6 +62,7 @@ GUARD="$TMP/gsd-secret-read-guard.js"; echo 'console.log("fixture");' > "$GUARD"
 GSHA=$(sha256sum "$GUARD" | cut -c1-16)
 BASE="$TMP/baseline.json"
 jq -n --arg s "$GSHA" '{guard_basename:"gsd-secret-read-guard.js", sha256_16:$s}' > "$BASE"
+FHOME="$TMP/home"; mkdir -p "$FHOME" || { echo "FAIL fixture setup: could not create $FHOME"; exit 1; }
 
 _settings() { # $1 matcher ("" = not registered at all)
   local f="$TMP/settings.$RANDOM.json"
@@ -61,23 +70,27 @@ _settings() { # $1 matcher ("" = not registered at all)
   else jq -n --arg m "$1" '{hooks:{PreToolUse:[{matcher:$m,hooks:[{type:"command",command:"node \"$HOME/.claude/hooks/gsd-secret-read-guard.js\""}]}]}}' > "$f"; fi
   echo "$f"
 }
-_fire() { # $1 cache root, $2 settings file, $3 guard path, $4 baseline
-  echo '{}' | DHX_HOOKS_CACHE_DIR="$1" DHX_GSD_GUARD_SETTINGS="$2" \
-    DHX_GSD_GUARD_PATH="$3" DHX_GSD_GUARD_BASELINE="$4" bash "$HOOK" 2>&1
+# _fire <cache root> <settings> <guard> <baseline> → the watch's STDOUT (stderr discarded: the alert
+# channel is stdout, and an alert that went to stderr must read as no alert). rc in $TMP/rc.
+_fire() {
+  DHX_HOOKS_CACHE_DIR="$1" HOME="$FHOME" DHX_GSD_GUARD_SETTINGS="$2" \
+    DHX_GSD_GUARD_PATH="$3" DHX_GSD_GUARD_BASELINE="$4" bash "$HOOK" </dev/null 2>/dev/null
+  echo $? > "$TMP/rc"
 }
+_rc() { cat "$TMP/rc"; }
 
 OK_SET=$(_settings "Read|Grep|Bash")
 
-# --- [1] healthy -> silent ---
+# --- [1] healthy -> silent, exit 0 (decided) ---
 C1="$TMP/c1"; mkdir -p "$C1" || { echo "FAIL fixture setup: could not create $C1"; exit 1; }
-_assert "[1] present + registered + covers Bash + sha matches -> silent" "" \
-  "$(_fire "$C1" "$OK_SET" "$GUARD" "$BASE")"
+OUT=$(_fire "$C1" "$OK_SET" "$GUARD" "$BASE")
+_assert "[1] present + registered + covers Bash + sha matches -> silent, rc 0 (decided healthy)" "|0" "$OUT|$(_rc)"
 
 # --- [2] absent ---
 C2="$TMP/c2"; mkdir -p "$C2" || { echo "FAIL fixture setup: could not create $C2"; exit 1; }
 OUT=$(_fire "$C2" "$OK_SET" "$TMP/not-there.js" "$BASE")
-_assert "[2] guard file gone -> speaks ABSENT" "yes" \
-  "$(grep -q 'ABSENT:' <<<"$OUT" && echo yes || echo no)"
+_assert "[2] guard file gone -> ABSENT on stdout, rc 0" "yes|0" \
+  "$(grep -q 'ABSENT:' <<<"$OUT" && echo yes || echo no)|$(_rc)"
 
 # --- [3] present but not registered ---
 C3="$TMP/c3"; mkdir -p "$C3" || { echo "FAIL fixture setup: could not create $C3"; exit 1; }; NOREG=$(_settings "")
@@ -96,35 +109,39 @@ _assert "[5] ...and does NOT mis-report it as absent or unregistered" "no" \
 # --- [6] sha drift ---
 C6="$TMP/c6"; mkdir -p "$C6" || { echo "FAIL fixture setup: could not create $C6"; exit 1; }; OTHER="$TMP/other-guard.js"; echo 'console.log("different");' > "$OTHER"
 OUT=$(_fire "$C6" "$OK_SET" "$OTHER" "$BASE")
-_assert "[6] bytes changed under us -> speaks SHA CHANGED" "yes" \
-  "$(grep -q 'SHA CHANGED:' <<<"$OUT" && echo yes || echo no)"
+_assert "[6] bytes changed under us -> speaks SHA CHANGED, title line names it" "yes|GSD secret-read guard: SHA CHANGED" \
+  "$(grep -q "SHA CHANGED:  $(sha256sum "$OTHER" | cut -c1-16), baseline $GSHA" <<<"$OUT" && echo yes || echo no)|$(head -n1 <<<"$OUT")"
 
 # --- [7] matcher "*" counts as covering Bash ---
 C7="$TMP/c7"; mkdir -p "$C7" || { echo "FAIL fixture setup: could not create $C7"; exit 1; }; STAR=$(_settings "*")
 _assert "[7] matcher '*' covers every tool -> silent" "" \
   "$(_fire "$C7" "$STAR" "$GUARD" "$BASE")"
 
-# --- [8]-[10] once per NEW STATE ---
+# --- [8]-[11] no seen-state: a steady bad state is re-stated every run, nothing is written ---
 C8="$TMP/c8"; mkdir -p "$C8" || { echo "FAIL fixture setup: could not create $C8"; exit 1; }
 FIRST=$(_fire "$C8" "$NOREG" "$GUARD" "$BASE")
 SECOND=$(_fire "$C8" "$NOREG" "$GUARD" "$BASE")
-_assert "[8] a steady bad state speaks once" "yes" \
-  "$([[ -n "$FIRST" ]] && echo yes || echo no)"
-_assert "[9] ...and is silent on the next session in the same state" "" "$SECOND"
+_assert "[8] a steady bad state prints on every run, byte-identical (the hub de-duplicates, keyed on this text)" "yes" \
+  "$([[ -n "$FIRST" && "$FIRST" == "$SECOND" ]] && echo yes || echo no)"
+_assert "[9] ...and the watch writes nothing: no seen-marker under its cache root or HOME" "0" \
+  "$(find "$C8" "$FHOME" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
 THIRD=$(_fire "$C8" "$NARROW" "$GUARD" "$BASE")
-_assert "[10] a DIFFERENT bad state speaks again (state digest, not a once-ever latch)" "yes" \
-  "$([[ -n "$THIRD" ]] && echo yes || echo no)"
-FOURTH=$(_fire "$C8" "$NOREG" "$GUARD" "$BASE")
-_assert "[11] returning to an ALREADY-SEEN state stays silent" "" "$FOURTH"
+_assert "[10] a DIFFERENT bad state prints different text (so the driver keys a new alert)" "yes" \
+  "$([[ -n "$THIRD" && "$THIRD" != "$FIRST" ]] && echo yes || echo no)"
+_assert "[11] the first line is the alert title, naming the state" "GSD secret-read guard: UNREGISTERED" \
+  "$(head -n1 <<<"$FIRST")"
 
-# --- [12] guards ---
+# --- [12], [13], [24] could not decide -> exit 3, silent (an open alert must stay as it was) ---
 C12="$TMP/c12"; mkdir -p "$C12" || { echo "FAIL fixture setup: could not create $C12"; exit 1; }
-_assert "[12] DHX_SKIP_GSD_GUARD_WATCH=1 -> silent" "" \
-  "$(echo '{}' | DHX_SKIP_GSD_GUARD_WATCH=1 DHX_HOOKS_CACHE_DIR="$C12" DHX_GSD_GUARD_SETTINGS="$NOREG" \
-       DHX_GSD_GUARD_PATH="$TMP/not-there.js" DHX_GSD_GUARD_BASELINE="$BASE" bash "$HOOK" 2>&1)"
+OUT=$(DHX_SKIP_GSD_GUARD_WATCH=1 DHX_HOOKS_CACHE_DIR="$C12" DHX_GSD_GUARD_SETTINGS="$NOREG" \
+       DHX_GSD_GUARD_PATH="$TMP/not-there.js" DHX_GSD_GUARD_BASELINE="$BASE" bash "$HOOK" </dev/null 2>&1); RC=$?
+_assert "[12] DHX_SKIP_GSD_GUARD_WATCH=1 -> silent, rc 3 (undecided, never 'healthy')" "|3" "$OUT|$RC"
 C13="$TMP/c13"; mkdir -p "$C13" || { echo "FAIL fixture setup: could not create $C13"; exit 1; }
-_assert "[13] no baseline file -> silent (nothing to compare against)" "" \
-  "$(_fire "$C13" "$NOREG" "$TMP/not-there.js" "$TMP/no-baseline.json")"
+OUT=$(_fire "$C13" "$NOREG" "$TMP/not-there.js" "$TMP/no-baseline.json")
+_assert "[13] no baseline file -> silent, rc 3 (nothing to compare against)" "|3" "$OUT|$(_rc)"
+C24="$TMP/c24"; mkdir -p "$C24" || { echo "FAIL fixture setup: could not create $C24"; exit 1; }
+OUT=$(_fire "$C24" "$TMP/no-settings.json" "$GUARD" "$BASE")
+_assert "[24] settings file unreadable -> silent, rc 3 (not reported as UNREGISTERED)" "|3" "$OUT|$(_rc)"
 
 # --- [14] the message states the consequence, not just the state ---
 C14="$TMP/c14"; mkdir -p "$C14" || { echo "FAIL fixture setup: could not create $C14"; exit 1; }
@@ -164,6 +181,30 @@ C22="$TMP/c22"; mkdir -p "$C22" || { echo "FAIL fixture setup: could not create 
 OUT=$(_fire "$C22" "$(_settings_node /nonexistent/versions/node/v9.9.9/bin/node)" "$GUARD" "$BASE")
 _assert "[22] a missing interpreter alone does not mis-report the guard as absent" "no" \
   "$(grep -q 'ABSENT:' <<<"$OUT" && echo yes || echo no)"
+
+# --- [25]-[26] GSD's fallback chain: `for n in A "$(command -v node)" B C; do [ -x "$n" ] && … break; done`
+# runs when ANY candidate is executable. On 2026-11-20 the per-path scan read a missing /usr/bin/node
+# FALLBACK as INTERPRETER GONE while the chain's first pin ran (a false alarm that, on the hub, would
+# have paged). The chain is judged as a whole; the plain runner pin ([19]) is still judged alone.
+LIVE_NODE_DIR="$TMP/nodes/v1/bin"; mkdir -p "$LIVE_NODE_DIR" || { echo "FAIL fixture setup: could not create $LIVE_NODE_DIR"; exit 1; }
+printf '#!/bin/sh\nexit 0\n' > "$LIVE_NODE_DIR/node" && chmod +x "$LIVE_NODE_DIR/node" \
+  || { echo "FAIL fixture setup: fixture node at $LIVE_NODE_DIR/node"; exit 1; }
+_settings_chain() { # $@ absolute candidates, in chain order; the guard itself registered healthy beside it
+  local f="$TMP/settings-chain.$RANDOM.json" list="" n
+  for n in "$@"; do list+="\"$n\" "; done
+  jq -n --arg l "$list" '{hooks:{PreToolUse:[
+      {matcher:"Read|Grep|Bash",hooks:[{type:"command",command:"node \"$HOME/.claude/hooks/gsd-secret-read-guard.js\""}]},
+      {matcher:"Write",hooks:[{type:"command",command:("\"$(for n in " + $l + "\"$(command -v node)\"; do [ -x \"$n\" ] && { [ \"${n#/}\" != \"$n\" ]; } && printf %s \"$n\" && break; done)\" \"$HOME/.claude/hooks/gsd-write-guard.js\"")}]}]}}' > "$f"
+  echo "$f"
+}
+C25="$TMP/c25"; mkdir -p "$C25" || { echo "FAIL fixture setup: could not create $C25"; exit 1; }
+CH_OK=$(_settings_chain "$LIVE_NODE_DIR/node" /nonexistent/usr/bin/node)
+_assert "[25] fallback chain: first candidate executable, a later one missing -> silent, rc 0" "|0" \
+  "$(_fire "$C25" "$CH_OK" "$GUARD" "$BASE")|$(_rc)"
+C26="$TMP/c26"; mkdir -p "$C26" || { echo "FAIL fixture setup: could not create $C26"; exit 1; }
+OUT=$(_fire "$C26" "$(_settings_chain /nonexistent/a/bin/node /nonexistent/b/bin/node)" "$GUARD" "$BASE")
+_assert "[26] fallback chain with EVERY absolute candidate missing -> INTERPRETER GONE naming both" "yes" \
+  "$(grep -q 'INTERPRETER GONE: /nonexistent/a/bin/node /nonexistent/b/bin/node --' <<<"$OUT" && echo yes || echo no)"
 
 # =====================================================================================
 # LIVE BEHAVIOURAL arms — fire the real guard. Skipped, not failed, when it is absent:

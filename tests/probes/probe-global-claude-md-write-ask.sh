@@ -313,8 +313,9 @@ _run_h "$FIX2" 'echo x >> ~/.codex/AGENTS.md';                                  
 # --audit writes <HOME>/.cache/dhx/hooks/global-instructions-names (basenames of closure
 # files and of links into the closure under ~/.*/ and ~/.ccs/instances/*/ that the static
 # CLAUDE.md|AGENTS.md pre-filter would drop), and names a closure file or found link with
-# no Edit ask rule, or a name it could not write. Silent when covered. The session-start
-# child runs it live.
+# no Edit ask rule, or a name it could not write. Silent when covered. Two live callers since
+# 2026-11-21: the session-start child runs `--audit --quiet` (the names file only), and the
+# hourly posture timer runs `--audit` and sends the lines to the hub.
 _settings() {  # <file> <rule>... → permissions.ask
   jq -n '{permissions:{ask:$ARGS.positional}}' --args "${@:2}" > "$1"
 }
@@ -355,6 +356,17 @@ FIX5="$FIXROOT/nocache"
 _fix_home "$FIX5" && printf 'team rules\n@./STYLE.md\n' > "$FIX5/team/AGENTS.md" && : > "$FIX5/team/STYLE.md" && : > "$FIX5/.cache" \
   || { echo "FAIL fixture setup: $FIX5"; exit 1; }
 _audit "$FIX5" "$FIXROOT/full-style.json";                                              _assert_names "audit: a derived name it cannot write is named" "pre-filter drops STYLE.md"
+# --quiet (the session-start call): the same derivation and file write, nothing printed, rc 0. The
+# names file is removed first so the write is observed, not inherited from the arms above.
+_audit "$FIX3" "$FIXROOT/full.json";                                                    _assert_names "audit --quiet CONTROL: the same call without --quiet names the gap" "team/STYLE.md"
+rm -f "$FIX3/.cache/dhx/hooks/global-instructions-names"
+OUT=$(HOME="$FIX3" python3 -B "$PY" --audit --quiet --settings "$FIXROOT/full.json" < /dev/null 2>&1); RC=$?
+_assert_silent "audit --quiet: a coverage gap prints nothing (session start no longer alarms)"
+if grep -qx 'STYLE.md' "$FIX3/.cache/dhx/hooks/global-instructions-names" 2>/dev/null; then
+  echo "OK   names  audit --quiet: still writes the pre-filter names file (STYLE.md derived)"; PASSED=$((PASSED + 1))
+else
+  echo "FAIL names  audit --quiet: still writes the pre-filter names file — STYLE.md missing"; FAILED=$((FAILED + 1))
+fi
 
 # ── stdin robustness → SILENT exit 0 ──────────────────────────────────────
 OUT=$(printf '' | bash "$HOOK" 2>&1); RC=$?;                                            _assert_silent "empty stdin"

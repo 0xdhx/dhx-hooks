@@ -20,13 +20,15 @@ spellings that do not resolve here. `cd`, same-command variables and `$(…)` th
 global spelling are followed.
 
 The .sh pre-filter passes a command only when its text names CLAUDE.md, AGENTS.md or a
-name listed in NAMES_FILE. `--audit [--settings PATH]`, run by the session-start
-dispatcher, writes that file: the basenames of every closure file and of every link into
-the closure found under ~/.*/ and ~/.ccs/instances/*/ (so `~/.gemini/GEMINI.md -> AGENTS.md`
-asks from the next session start). The settings `permissions.ask` Edit(path) rules cannot be
-derived; the audit prints one line per closure file or found link without one, and one
-per name it could not write. A canon split made in dotfiles therefore surfaces at the next
-session start rather than at the next hooks commit.
+name listed in NAMES_FILE. `--audit [--settings PATH]` writes that file: the basenames of
+every closure file and of every link into the closure found under ~/.*/ and
+~/.ccs/instances/*/ (so `~/.gemini/GEMINI.md -> AGENTS.md` asks from the next session start).
+The settings `permissions.ask` Edit(path) rules cannot be derived; the audit prints one line
+per closure file or found link without one, and one per name it could not write. Two callers
+(2026-11-21): the session-start dispatcher runs it with `--quiet`, for the file write alone;
+scripts/dhx-posture-watch.sh runs it hourly and sends those lines to the hub as one alert
+(exit 0 and no output = covered; a crash, exit 1, = could not decide). A canon split made in
+dotfiles therefore reaches the operator within the hour, not at the next hooks commit.
 
 A write is:
   a write redirect (`>`, `>>`, `&>`, `>|`, `N>`) onto it;
@@ -55,7 +57,8 @@ never a miss.
 KNOWN HOLES (structural): a path bound in an EARLIER Bash call and written through a
 variable later carries no literal here. A target-less git or patch write counts only in
 the dotfiles repo, not in a repo holding some other imported file. Errors fail open
-(exit 0, no output); --audit errors exit 1, which the dispatcher surfaces once.
+(exit 0, no output); --audit errors exit 1, which the dispatcher surfaces once and the
+posture watch reads as "could not decide".
 """
 import fnmatch
 import os
@@ -463,8 +466,10 @@ def main():
         i = sys.argv.index("--settings") + 1 if "--settings" in sys.argv else 0
         cfg = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
         settings = sys.argv[i] if i else os.path.realpath(os.path.join(cfg, "settings.json"))
-        for line in audit(settings):
-            print(line)
+        lines = audit(settings)
+        if "--quiet" not in sys.argv:  # --quiet: the dispatcher's call, for the NAMES_FILE write alone
+            for line in lines:
+                print(line)
         return 0  # a finding is not a broken child (HP-009); a crash exits 1 and surfaces once
     try:
         payload = json.load(sys.stdin)
