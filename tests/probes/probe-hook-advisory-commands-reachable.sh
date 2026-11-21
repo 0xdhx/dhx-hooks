@@ -158,7 +158,7 @@ dhx-gsd-secret-guard-watch.sh|DATA|Consequence: secret-file reads issued through
 dhx-gsd-secret-guard-watch.sh|DATA|The permissions deny list is not a fallback here
 dhx-gsd-secret-guard-watch.sh|PATH|bash ~/repos/hooks/tests/probes/probe-gsd-secret-guard-watch.sh
 dhx-gsd-secret-guard-watch.sh|DATA|Then re-record deliberately
-dhx-gsd-secret-guard-watch.sh|DATA|Silent from here until the state changes again
+dhx-gsd-secret-guard-watch.sh|DATA|The alert closes by itself on the first hourly run
 dhx-key-coverage-audit.sh|DATA|deny edits land in BOTH
 session-start.sh|DATA|repeats of this exact failure stay silent
 session-start.sh|DATA|stays silent until the median drops back under budget
