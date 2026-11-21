@@ -7,8 +7,8 @@
 # Exercises the SessionStart wiring of the fleet CC version-CHANGE observer
 # (cross-repo scripts/fleet/cc-version-observer.sh), wired into the hooks-repo
 # dispatcher (dhx-plugin/plugins/dhx/hooks/session-start.sh) via the
-# ~/.claude/dhx-tools/ indirection — the same provisioning shape as the sibling
-# cc-version-guard.sh, NOT a direct ~/repos/cross-repo/ working-tree path.
+# ~/.claude/dhx-tools/ indirection — the same provisioning shape the sibling
+# cc-version-guard.sh had (run by hand since 2026-11-21), NOT a direct ~/repos/cross-repo/ path.
 #
 # Sibling to probe-cc-version-guard-wiring.sh, and deliberately its inverse: the
 # guard is a pin-LOCK whose correct behavior on an ordinary bump is SILENCE; the

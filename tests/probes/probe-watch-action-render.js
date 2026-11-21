@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // probe-watch-action-render.js — exercises the AWAITING-US ACTION INBOX section
-// of dhx/dhx-watch-digest.sh (the SessionStart banner). The action section is a
+// of dhx/dhx-watch-digest.sh (the watch board; a SessionStart child until 2026-11-21, now read
+// by opsband's `--json` and cross-repo's watch probes). The action section is a
 // READ-ONLY, FAIL-SILENT consumer of the cross-repo Phase-21 action-state surface
 // in watchlist.json (producer: scripts/watch/dhx-watch-check.cjs computes
 // action_state; dhx-watch-driver.cjs writes ack/snooze). It is DISTINCT from the
-// Phase-20 12-key health cache (D-05) and from the edge-triggered digest delta block.
+// Phase-20 12-key health cache (D-05); the board carries no history delta since 2026-11-21.
 //
 // What this proves (the grep-can't-give-it behavioral proof, D-25):
-//   1. TWO-SESSION RENDER — the section is LEVEL-triggered: an awaiting_us non-snoozed
-//      item renders in BOTH consecutive SessionStart runs (it persists until ack/snooze
-//      clears it), unlike an edge-triggered delta that fires once and is gone.
+//   1. TWO-RUN RENDER — the section is LEVEL-triggered: an awaiting_us non-snoozed
+//      item renders in BOTH consecutive runs (it persists until ack/snooze
+//      clears it).
 //   2. FILTER CONTRACT across snooze_until — the D-13 DEFENSIVE parse:
 //        null / missing / expired-ISO / malformed  -> RENDER (banner never throws)
 //        future-ISO / "perma"                       -> HIDE
@@ -50,8 +51,7 @@
 // Hermetic: each spawn points DHX_WATCH_DIR at a throwaway mktemp dir holding only a
 // fixtured watchlist.json, and DHX_WATCH_HEALTH_CACHE at a nonexistent path — so the
 // banner reads ONLY the fixture (no live ~/repos/cross-repo/watch, no live health
-// cache, no digest/pointer). The only write the banner can make (pointer.txt) requires
-// surfaced digest events; there is no digest, so nothing is written anywhere.
+// cache). The banner writes no file in either mode ((19)).
 // Run: node tests/probes/probe-watch-action-render.js
 //
 // SAFE_FOR_LIVE: yes   (mktemp watch dir + DHX_WATCH_DIR/DHX_WATCH_HEALTH_CACHE env
@@ -856,10 +856,11 @@ const prLines = (out) => readyHalf(out).split('\n').filter((l) => l.startsWith('
     `absent=${j(r0.stdout)} empty=${j(re.stdout)}`);
 }
 
-// ── (19) --json IS A PURE STATE QUERY (D-06): no file written, no stdin read ──
+// ── (19) NEITHER MODE TOUCHES WATCH HISTORY (D-06; design note F1, 2026-11-21): no file written, no CLI run ──
 {
-  // A stub history CLI that answers a real cursor, so text mode has something to persist.
-  const stub = `process.stdout.write(JSON.stringify({schema:'dhx-watch-history/1',status:'ok',rows:[],next_cursor:{offset:42},notice:null}) + '\\n');\n`;
+  // A stub history CLI that answers a real cursor and leaves a marker, so a mode that still read history
+  // would have something to persist and would leave the marker.
+  const stub = `require('fs').writeFileSync(__dirname + '/stub.ran', '1'); process.stdout.write(JSON.stringify({schema:'dhx-watch-history/1',status:'ok',rows:[],next_cursor:{offset:42},notice:null}) + '\\n');\n`;
   const snap = (dir) => fs.readdirSync(dir).sort().map((n) => { const st = fs.statSync(path.join(dir, n));
     return `${n}:${st.size}:${st.mtimeMs}:${st.mode}`; }).join('|');
   const env = { CLAUDE_CODE_SESSION_ATTENDED: '1', QW_CELL: '' };
@@ -876,9 +877,11 @@ const prLines = (out) => readyHalf(out).split('\n').filter((l) => l.startsWith('
       res.status === 0 && before === after && !fs.existsSync(path.join(kdir, 'history-cursor.json')), `before=${before} after=${after}`);
     ctl = spawnSync('bash', [BANNER], { input: '', encoding: 'utf8', timeout: _T5000,
       env: { ...process.env, ...env, DHX_WATCH_DIR: kdir, DHX_WATCH_HEALTH_CACHE: path.join(kdir, 'none'), DHX_WATCH_HISTORY_CLI: path.join(kdir, 'stub-cli.cjs') } });
-    const cur = (() => { try { return fs.readFileSync(path.join(kdir, 'history-cursor.json'), 'utf8'); } catch (_) { return null; } })();
-    check('(19) positive control: text mode in the same dir DOES write history-cursor.json (and retires pointer.txt)',
-      ctl.status === 0 && cur === '{"offset":42}\n' && fs.existsSync(path.join(kdir, 'pointer.txt.migrated')), `cursor=${j(cur)}`);
+    check('(19) text mode in the same dir writes nothing either and never runs the history CLI',
+      ctl.status === 0 && snap(kdir) === before && !fs.existsSync(path.join(kdir, 'stub.ran')), `before=${before} after=${snap(kdir)}`);
+    const direct = spawnSync(process.execPath, [path.join(kdir, 'stub-cli.cjs')], { encoding: 'utf8', timeout: _T5000 });
+    check('(19) control: the stub, run directly, leaves its marker (the absence above is the banner\'s)',
+      direct.status === 0 && fs.existsSync(path.join(kdir, 'stub.ran')), `status=${direct.status}`);
   } finally {
     fs.rmSync(kdir, { recursive: true, force: true });
   }
@@ -895,53 +898,11 @@ const prLines = (out) => readyHalf(out).split('\n').filter((l) => l.startsWith('
     sr.status === 0 && Date.now() - t0 < _B2000, `ms=${Date.now() - t0} bound=${_B2000} status=${sr.status}`);
 }
 
-// ── (20) THE HISTORY LEG FAILS LOUD AND SMALL ──
+// ── (20) NO HISTORY LINE OF ANY KIND (design note F1, 2026-11-21) ──
 {
   const r = runBanner([item({ id: 'hu-1' })]);
-  check('(20) absent history CLI: one "history unavailable" line, last, banner exit 0',
-    r.status === 0 && r.stdout.endsWith('\nhistory unavailable\n') && (r.stdout.match(/history unavailable/g) || []).length === 1,
-    `out=${j(r.stdout)}`);
-}
-
-// ── (21) A KEYED HISTORY ROW NAMES ITS ROW COUNT (cross-repo phase 49 D-07) ──
-// The history CLI joins a notice to the keyed-artifact manifest on `subject_key` and carries the count as
-// `keyed_rows` (an integer ≥ 1, else null). The banner appends ` · <n> keyed rows` to that row's first line
-// and never reads the manifest itself. A stub CLI answers a fixed dhx-watch-history/1 document, so this case
-// never depends on the cross-repo CLI's version. Wording is uninflected (`1 keyed rows`), the phase-wide form.
-{
-  const histRun = (rows) => {
-    const sdir = fs.mkdtempSync(path.join(os.tmpdir(), 'dhx-watch-keyed-cli-'));
-    try {
-      const doc = { schema: 'dhx-watch-history/1', status: 'ok', rows, next_cursor: null, notice: null };
-      fs.writeFileSync(path.join(sdir, 'stub-cli.cjs'), `process.stdout.write(${j(j(doc))} + '\\n');\n`);
-      return runBanner([], undefined, { DHX_WATCH_HISTORY_CLI: path.join(sdir, 'stub-cli.cjs') });
-    } finally {
-      fs.rmSync(sdir, { recursive: true, force: true });
-    }
-  };
-  const row = (over) => Object.assign({ tag: 'claude-code', url: 'https://github.com/anthropics/claude-code/issues/36182',
-    event_type: 'state_change', triage_hint: 'state_transition', summary: 'closed as completed', recorded_at: null }, over || {});
-  const PLAIN = '[S] claude-code · #36182 · state_change\n    "closed as completed" \n';
-  const k5 = histRun([row({ keyed_rows: 5 })]);
-  check('(21) keyed_rows 5 → first line ends ` · 5 keyed rows`, summary line unchanged',
-    k5.status === 0 && k5.stdout === '[S] claude-code · #36182 · state_change · 5 keyed rows\n    "closed as completed" \n',
-    `out=${j(k5.stdout)}`);
-  const k1 = histRun([row({ keyed_rows: 1 })]);
-  check('(21) keyed_rows 1 → ` · 1 keyed rows` (uninflected, the phase-wide wording)',
-    k1.status === 0 && k1.stdout.startsWith('[S] claude-code · #36182 · state_change · 1 keyed rows\n'), `out=${j(k1.stdout)}`);
-  const absent = histRun([row()]);
-  check('(21) control: keyed_rows absent → the line exactly as before the suffix existed',
-    absent.status === 0 && absent.stdout === PLAIN, `out=${j(absent.stdout)}`);
-  for (const [label, v] of [['null', null], ['0', 0], ['the string "5"', '5']]) {
-    const r = histRun([row({ keyed_rows: v })]);
-    check(`(21) control: keyed_rows ${label} → byte-identical to the absent case`,
-      r.status === 0 && r.stdout === PLAIN, `out=${j(r.stdout)}`);
-  }
-  const mixed = histRun([row({ keyed_rows: 3 }), row({ url: 'https://github.com/o/r/issues/7', keyed_rows: null })]);
-  check('(21) the suffix stays on its own row: a keyed row beside an unkeyed one',
-    mixed.status === 0 && mixed.stdout.includes('#36182 · state_change · 3 keyed rows\n')
-      && mixed.stdout.includes('#7 · state_change\n') && (mixed.stdout.match(/keyed rows/g) || []).length === 1,
-    `out=${j(mixed.stdout)}`);
+  check('(20) no history CLI configured: no "history unavailable" line, banner exit 0',
+    r.status === 0 && !r.stdout.includes('history') && r.stdout.startsWith('⚠ Action required (1):'), `out=${j(r.stdout)}`);
 }
 
 console.log('');

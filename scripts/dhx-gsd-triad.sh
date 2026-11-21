@@ -61,7 +61,7 @@ else
 fi
 
 # D-26: Surface corrupt cache out-of-band; triad is operator-invoked so a WARN is actionable.
-# The SessionStart emitter (dhx-gsd-drift-surface.sh) stays silent-on-corrupt (HP-015 hot-path discipline).
+# The status line stays silent-on-corrupt (it rebuilds the cache; HP-015 hot-path discipline).
 if [ -f "$DRIFT_CACHE" ] && command -v jq >/dev/null 2>&1 && ! jq -e . "$DRIFT_CACHE" >/dev/null 2>&1; then
   printf 'WARN: drift-cache corrupt, run: rm "%s"; restart claude\n' "$DRIFT_CACHE" >&2
 fi

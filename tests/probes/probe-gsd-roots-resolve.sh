@@ -1,14 +1,14 @@
 #!/bin/bash
 # Probe: the hardcoded gsd-runtime path constants track the live gsd install
-# dir name. Six surfaces hardcode it:
+# dir name. Five surfaces hardcode it:
 #   - dhx/statusline-wrapper.js          GSD_LIVE_ROOT / GSD_FORK_ROOT (drift detection)
 #   - dhx/dhx-health-check.sh            symlink-checklist `for item in ...` loop
 #   - dhx/dhx-gsd-canonical-mirror-gate.sh  GSD_LIVE_ROOT write-protection subtree
-#   - dhx/dhx-gsd-drift-surface.sh       cp repair-command paths
 #   - scripts/dhx-gsd-triad.sh           LIVE_ROOT/CANONICAL_ROOT defaults + rel-strip dialect
 #   - scripts/dhx-draft-buffer.sh        canonical path-dialect normalizer
 # The first two were fixed 2026-06-05 (the user-visible follow-ups); the latter
-# four are the silently-broken tail migrated by the 2026-06-05 follow-up brief.
+# three are the silently-broken tail migrated by the 2026-06-05 follow-up brief (a fourth,
+# dhx/dhx-gsd-drift-surface.sh, was retired 2026-11-21).
 #
 # Failure mode this guards (observed 2026-06-05): `@opengsd/gsd-core@1.3.1`
 # renamed `~/.claude/get-shit-done/` -> `~/.claude/gsd-core/` and migrated the
@@ -31,7 +31,7 @@
 # SAFE_FOR_LIVE: yes   (grep-only against in-repo source + read-only dir-exists checks on live ~/.claude; no writes)
 # LIVE_RUNTIME: yes  (asserts the live gsd-core root + agents/skills populations resolve; a gsd layout move flips it with the repo unchanged)
 # Also: the gate's hooks/ + scripts/ manifest arms and the live manifest's staleness (2026-10-06).
-# LIVE_SUBJECT: dhx/dhx-gsd-canonical-mirror-gate.sh dhx/dhx-gsd-drift-surface.sh scripts/dhx-gsd-triad.sh scripts/dhx-draft-buffer.sh
+# LIVE_SUBJECT: dhx/dhx-gsd-canonical-mirror-gate.sh scripts/dhx-gsd-triad.sh scripts/dhx-draft-buffer.sh
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -65,14 +65,13 @@ assert "health-check checklist drops retired 'get-shit-done'" "! grep -q 'get-sh
 assert "health-check checklist names 'dhx-tools'"             "grep -q 'dhx-tools' <<<\"\$HEALTH_LOOP\""
 assert "health-check checklist drops retired 'package.json'"  "! grep -q 'package\.json' <<<\"\$HEALTH_LOOP\""
 
-# --- Static: the 2026-06-05 tail — four runtime surfaces. Target the SPECIFIC
+# --- Static: the 2026-06-05 tail — three runtime surfaces. Target the SPECIFIC
 #     load-bearing literal on each, never the whole file: the gate + triad carry
 #     intentional "renamed get-shit-done → gsd-core" rename-note comments, so a
 #     whole-file negative grep would false-fail. The staleness these guard is
 #     SILENT — the gate would guard a missing dir (write-protection gap), the
-#     triad/draft-buffer/drift-surface would resolve wrong paths with no error. ---
+#     triad/draft-buffer would resolve wrong paths with no error. ---
 GATE="$REPO_ROOT/dhx/dhx-gsd-canonical-mirror-gate.sh"
-DRIFT_SURFACE="$REPO_ROOT/dhx/dhx-gsd-drift-surface.sh"
 TRIAD="$REPO_ROOT/scripts/dhx-gsd-triad.sh"
 DRAFT_BUFFER="$REPO_ROOT/scripts/dhx-draft-buffer.sh"
 
@@ -107,9 +106,6 @@ GATE_ORACLE_ARM="$(grep -cF '"$GSD_MANIFEST") ORACLE=1' "$GATE" || true)"
 assert "gate guards the manifest itself (\"\$GSD_MANIFEST\" arm)" "[ \"$GATE_ORACLE_ARM\" -ge 1 ]"
 
 # Drift-surface: the cp repair-command printf line.
-DRIFT_CP_LINE="$(grep -nF 'printf '\''  cp ~/.claude/' "$DRIFT_SURFACE" || true)"
-assert "drift-surface cp command names 'gsd-core'"          "grep -q 'gsd-core' <<<\"\$DRIFT_CP_LINE\""
-assert "drift-surface cp command drops 'get-shit-done'"     "! grep -q 'get-shit-done' <<<\"\$DRIFT_CP_LINE\""
 
 # Triad: the root defaults AND the gsd-core/ dialect (both load-bearing per D-32). Since
 # 2026-11-04 the triad walks the mirror's gsd-core subtree instead of stripping a files[]

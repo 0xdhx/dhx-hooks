@@ -20,7 +20,10 @@
 #      existing marker is cleared (the surface RE-ARMS)
 #   6. after re-arming, a real slow median prints again
 #   7. a label with no declared budget never prints, however slow
-#   8. only watch-digest carries a budget today, and it is 1000 ms
+#   8. no label the dispatcher runs carries a budget today (watch-digest's 1000 ms left with that
+#      child, 2026-11-21; budgets come from the SessionStart latency brief), so 3-7 judge a
+#      fixture table (`budgeted` 1000 ms) standing in for the dispatcher's, over the same
+#      extracted _dhx_child_slow_check
 #   9. $EPOCHREALTIME with a comma decimal mark (locale) still samples correctly
 #  10. fail-open: an unwritable sample dir → the child still runs, stdout untouched, rc 0;
 #      _dhx_child sourced WITHOUT the sampler (the failure-surface probe's shape) still runs
@@ -90,47 +93,53 @@ N=$(wc -l < "$_DHX_TM_DIR/bounded.log")
 check "2. 45 runs → log trimmed to the last 20 once it passes 40 (got $N, expect 20 < n <= 40)" \
   "$( [ "$N" -gt 20 ] && [ "$N" -le 40 ] && echo ok )"
 
+# ---- 8. the dispatcher's budget table (judged before 3-7 swap in a fixture table) ----
+LABELS=$(grep -oE '_dhx_child [a-z][a-z0-9-]*' "$DISPATCHER" | grep -v '_dhx_child label' | awk '{print $2}' | sort -u)
+NB=0; BUDGETED=""
+for l in $LABELS; do NB=$((NB + 1)); [ -n "$(_dhx_child_budget_ms "$l")" ] && BUDGETED="$BUDGETED $l"; done
+check "8. no dispatched label carries a budget (checked $NB labels)" "$( [ "$NB" -ge 10 ] && [ -z "$BUDGETED" ] && echo ok )" "budgeted:$BUDGETED"
+check "8. watch-digest (no longer dispatched) has no budget either" "$( [ -z "$(_dhx_child_budget_ms watch-digest)" ] && echo ok )"
+check "8. an unknown label has no budget" "$( [ -z "$(_dhx_child_budget_ms nope)" ] && echo ok )"
+# The fixture table for 3-7: one budgeted label, everything else unbudgeted, as the real table's shape.
+_dhx_child_budget_ms() { case "$1" in budgeted) printf '1000' ;; *) printf '' ;; esac; }
+
 # ---- 3. fewer than 10 samples: no verdict ----
-slow_samples | head -9 > "$_DHX_TM_DIR/watch-digest.log"
+slow_samples | head -9 > "$_DHX_TM_DIR/budgeted.log"
 OUT=$(_dhx_child_slow_check)
 check "3. 9 slow samples → no verdict, no marker" \
-  "$( [ -z "$OUT" ] && [ ! -d "$_DHX_TM_DIR/watch-digest.slow" ] && echo ok )" "got: $OUT"
+  "$( [ -z "$OUT" ] && [ ! -d "$_DHX_TM_DIR/budgeted.slow" ] && echo ok )" "got: $OUT"
 
 # ---- 4. budgeted label over budget: prints once ----
-slow_samples > "$_DHX_TM_DIR/watch-digest.log"
+slow_samples > "$_DHX_TM_DIR/budgeted.log"
 OUT=$(_dhx_child_slow_check)
 L1=$(printf '%s\n' "$OUT" | sed -n 1p); L2=$(printf '%s\n' "$OUT" | sed -n 2p); NL=$(printf '%s\n' "$OUT" | grep -c .)
 check "4. first sight: line 1 names label, median, window, budget" \
-  "$( [ "$L1" = "⚠ session-start child watch-digest slow: median 1.3 s over the last 10 sessions, budget 1.0 s" ] && echo ok )" "got: $L1"
+  "$( [ "$L1" = "⚠ session-start child budgeted slow: median 1.3 s over the last 10 sessions, budget 1.0 s" ] && echo ok )" "got: $L1"
 check "4. first sight: line 2 is the › hint naming the samples file" \
-  "$( [[ "$L2" == "  › stays silent until the median drops back under budget; samples in $_DHX_TM_DIR/watch-digest.log" ]] && echo ok )" "got: $L2"
+  "$( [[ "$L2" == "  › stays silent until the median drops back under budget; samples in $_DHX_TM_DIR/budgeted.log" ]] && echo ok )" "got: $L2"
 check "4. exactly two lines" "$( [ "$NL" = 2 ] && echo ok )" "got $NL"
-check "4. marker directory claimed" "$( [ -d "$_DHX_TM_DIR/watch-digest.slow" ] && echo ok )"
+check "4. marker directory claimed" "$( [ -d "$_DHX_TM_DIR/budgeted.slow" ] && echo ok )"
 OUT=$(_dhx_child_slow_check)
 check "4. same samples again → silent" "$( [ -z "$OUT" ] && echo ok )" "got: $OUT"
 
 # ---- 5. one outlier does not move the median; marker cleared ----
-fast_with_outlier > "$_DHX_TM_DIR/watch-digest.log"
+fast_with_outlier > "$_DHX_TM_DIR/budgeted.log"
 OUT=$(_dhx_child_slow_check)
 check "5. nine fast + one 9 s outlier → median under budget: no print" "$( [ -z "$OUT" ] && echo ok )" "got: $OUT"
-check "5. marker cleared (surface re-armed)" "$( [ ! -d "$_DHX_TM_DIR/watch-digest.slow" ] && echo ok )"
+check "5. marker cleared (surface re-armed)" "$( [ ! -d "$_DHX_TM_DIR/budgeted.slow" ] && echo ok )"
 
 # ---- 6. re-armed: slow again prints again ----
-slow_samples > "$_DHX_TM_DIR/watch-digest.log"
+slow_samples > "$_DHX_TM_DIR/budgeted.log"
 OUT=$(_dhx_child_slow_check)
 check "6. slow median after a re-arm prints again" \
-  "$( [ "$(printf '%s\n' "$OUT" | sed -n 1p)" = "⚠ session-start child watch-digest slow: median 1.3 s over the last 10 sessions, budget 1.0 s" ] && echo ok )" "got: $OUT"
+  "$( [ "$(printf '%s\n' "$OUT" | sed -n 1p)" = "⚠ session-start child budgeted slow: median 1.3 s over the last 10 sessions, budget 1.0 s" ] && echo ok )" "got: $OUT"
 
 # ---- 7. unbudgeted label never prints ----
-rm -rf "$_DHX_TM_DIR/watch-digest.slow" "$_DHX_TM_DIR/watch-digest.log"
+rm -rf "$_DHX_TM_DIR/budgeted.slow" "$_DHX_TM_DIR/budgeted.log"
 for i in $(seq 10); do printf '%s 9000\n' "$i"; done > "$_DHX_TM_DIR/health-check.log"
 OUT=$(_dhx_child_slow_check)
 check "7. a label with no budget stays silent at a 9 s median" \
   "$( [ -z "$OUT" ] && [ ! -d "$_DHX_TM_DIR/health-check.slow" ] && echo ok )" "got: $OUT"
-
-# ---- 8. the budget table ----
-check "8. watch-digest budget is 1000 ms" "$( [ "$(_dhx_child_budget_ms watch-digest)" = 1000 ] && echo ok )"
-check "8. an unknown label has no budget" "$( [ -z "$(_dhx_child_budget_ms nope)" ] && echo ok )"
 
 # ---- 9. comma decimal mark ----
 _dhx_child_sample comma "1789806346,080293" "1789806347,180293"

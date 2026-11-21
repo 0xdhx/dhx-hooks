@@ -147,9 +147,6 @@ dhx-gsd-canonical-mirror-gate.sh|DATA|a bare cp into gsd-local-patches/ is NOT r
 dhx-gsd-canonical-mirror-gate.sh|DATA|mirror + rebase_proof + fork-registry entry
 dhx-gsd-canonical-mirror-gate.sh|POINTER|see ~/.claude/dhx-shared/references/forks.md + fork-registry.md
 dhx-gsd-canonical-mirror-gate.sh|SLASH|/dhx:sym gsd-update
-dhx-gsd-drift-surface.sh|DATA|first seen
-dhx-gsd-drift-surface.sh|SLASH|run /dhx:statusline triad
-dhx-gsd-drift-surface.sh|RECOMMEND|cp ~/.claude/gsd-core/
 dhx-gsd-secret-guard-watch.sh|DATA|UNREGISTERED: the file exists
 dhx-gsd-secret-guard-watch.sh|DATA|BASH UNCOVERED: registered on matcher
 dhx-gsd-secret-guard-watch.sh|DATA|SHA CHANGED:
@@ -176,9 +173,6 @@ forms_for_row() {
       ;;
     'dhx-gsd-canonical-mirror-gate.sh|RECOMMEND|cp $FILE $CANONICAL')
       printf '%s\n' "cp $HOME/.claude/gsd-core/workflows/x.md $HOME/.claude/gsd-local-patches/gsd-core/workflows/x.md"
-      ;;
-    'dhx-gsd-drift-surface.sh|RECOMMEND|cp ~/.claude/gsd-core/')
-      printf '%s\n' 'cp ~/.claude/gsd-core/workflows/x.md ~/.claude/gsd-local-patches/gsd-core/workflows/x.md'
       ;;
     # The watcher tells the operator to fire the LIVE guard before trusting a sha match.
     # That advice is worthless if the probe it names has moved, so it is a PATH row.
@@ -397,7 +391,8 @@ FIXTURE_DENY=$'Bash(git push --force *)\nBash(git push -f *)\nBash(git reset --h
 FIXTURE_PATTERNS="$(printf '%s\n' "$FIXTURE_DENY" | bash_patterns)"
 
 # Positive control: the fixture plants `Bash(cp *)`, which MUST collide with the
-# two inventoried cp recommendations. If this does not fire, the arm is inert.
+# inventoried cp recommendation (the mirror gate's; the drift surface's second one
+# retired with that hook, 2026-11-21). If this does not fire, the arm is inert.
 PLANTED_HITS=0
 while IFS= read -r row; do
   [[ -n "$row" ]] || continue
@@ -410,7 +405,7 @@ while IFS= read -r row; do
     done <<<"$FIXTURE_PATTERNS"
   done < <(forms_for_row "$row")
 done <<<"$INV_ROWS"
-[[ "$PLANTED_HITS" -ge 2 ]] \
+[[ "$PLANTED_HITS" -ge 1 ]] \
   && ok "planted defect: fixture 'Bash(cp *)' caught $PLANTED_HITS inventoried cp recommendation(s)" \
   || bad "planted defect NOT caught (hits=$PLANTED_HITS) — arm is vacuous"
 

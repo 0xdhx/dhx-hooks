@@ -22,6 +22,12 @@
 #   [g] suppression + dispatcher wiring (static)
 #   [h] contract round-trip      -> a marker produced by the WRITER's own library prints
 #                                  byte-for-byte (SKIP, named, when ~/repos/skills is absent)
+#   [i] --session (the dispatcher's form, design note F6 2026-11-21): a skills session (or a
+#       lane sharing its git common dir) -> ONE line; another repo -> silent; a cwd git cannot
+#       place, no cwd, or a skills repo git cannot place -> ONE line; two markers -> one line
+#       with (+1 more markers); no marker -> silent; nothing written; and opsband's call (no
+#       flag, no stdin) still prints every marker whole. git is a PATH shim answering from a
+#       fixture map (never the real git); a call log proves the shim was reached.
 # Every case points XDG_STATE_HOME (or HOME) at a mktemp root — the live ~/.local/state is never
 # read or written.
 #
@@ -215,12 +221,61 @@ R="$WORK/b"
 OUT=$(DHX_SKIP_DRIFT_DARK=1 HOME="$EMPTY_HOME" XDG_STATE_HOME="$R" bash "$HOOK" < /dev/null 2>&1); RC=$?
 [[ $RC -eq 0 && -z "$OUT" ]] && ok "[g] DHX_SKIP_DRIFT_DARK=1 -> silent even with a marker present" \
   || bad "[g] suppression" "rc=$RC out=[$OUT]"
-if grep -qxF '_dhx_child drift-dark bash /home/dhx/.claude/hooks/dhx-drift-dark-notice.sh < /dev/null' "$DISPATCHER"; then
-  ok "[g] session-start.sh dispatches the leaf through _dhx_child (label drift-dark, no stdin)"
+if grep -qxF "printf '%s' \"\$INPUT\" | _dhx_child drift-dark bash /home/dhx/.claude/hooks/dhx-drift-dark-notice.sh --session" "$DISPATCHER"; then
+  ok "[g] session-start.sh dispatches the leaf through _dhx_child (label drift-dark, --session, the hook payload on stdin)"
 else bad "[g] dispatcher wiring" "no exact _dhx_child drift-dark line in $DISPATCHER"; fi
 _wire=$(grep -n '_dhx_child drift-dark ' "$DISPATCHER" | cut -d: -f1); _slow=$(grep -n '^_dhx_child_slow_check$' "$DISPATCHER" | cut -d: -f1)
 [[ -n "$_wire" && -n "$_slow" && "$_wire" -lt "$_slow" ]] && ok "[g] wired before _dhx_child_slow_check, so its wall time is judged" \
   || bad "[g] wiring order" "drift-dark line=$_wire slow-check line=$_slow"
+
+# --- [i] --session: one line, only in skills or an unplaceable repo ---------------------------
+SHIM="$WORK/shim"; mkdir -p "$SHIM" "$WORK/i-skills" "$WORK/i-lane" "$WORK/i-other" "$WORK/i-nogit" \
+  || { echo "FAIL fixture setup: [i] dirs"; exit 1; }
+GITMAP="$WORK/gitmap"; GITLOG="$WORK/gitlog"
+printf '%s\n' "$WORK/i-skills $WORK/i-skills/.git" "$WORK/i-lane $WORK/i-skills/.git/worktrees/../" \
+  "$WORK/i-other $WORK/i-other/.git" > "$GITMAP"
+cat > "$SHIM/git" <<SHIMEOF
+#!/usr/bin/env bash
+# fixture git: answers only "-C <dir> rev-parse --path-format=absolute --git-common-dir" from $GITMAP
+printf '%s\n' "\$*" >> "$GITLOG"
+[ "\$1" = -C ] && [ "\$3 \$4 \$5" = "rev-parse --path-format=absolute --git-common-dir" ] || exit 129
+while read -r d c; do [ "\$d" = "\$2" ] && { printf '%s\n' "\$c"; exit 0; }; done < "$GITMAP"
+echo "fatal: not a git repository" >&2; exit 128
+SHIMEOF
+chmod +x "$SHIM/git" || { echo "FAIL fixture setup: [i] shim"; exit 1; }
+# run_sess <state_root> <payload> [skills_repo] — the --session form. Sets OUT, ERR, RC.
+run_sess() {
+  OUT=$(printf '%s' "$2" | PATH="$SHIM:$PATH" HOME="$EMPTY_HOME" XDG_STATE_HOME="$1" DHX_DRIFT_SKILLS_REPO="${3:-$WORK/i-skills}" \
+    timeout "$_T10" bash "$HOOK" --session 2>"$WORK/err")
+  RC=$?
+  ERR=$(cat "$WORK/err")
+}
+R="$WORK/i"
+plant "$R" p1 '%s\n%s\n%s\n' "$GOOD1" "$GOOD2" "$GOOD3" || { echo "FAIL fixture setup: [i] plant"; exit 1; }
+BEFORE=$(find "$WORK/i" "$WORK/i-skills" "$WORK/i-other" -printf '%p %s %T@\n' | sort)
+run_sess "$R" "{\"cwd\":\"$WORK/i-skills\"}"
+[[ $RC -eq 0 && "$OUT" == "$GOOD1" ]] && ok "[i] skills session -> exactly the marker's head line" || bad "[i] skills session" "rc=$RC out=[$OUT] err=[$ERR]"
+[[ -s "$GITLOG" ]] && grep -q -- "-C $WORK/i-skills rev-parse" "$GITLOG" && ok "[i] control: the git shim answered the reader (the verdict is the reader's, not a dead harness)" \
+  || bad "[i] git shim reached" "log=[$(cat "$GITLOG" 2>/dev/null)]"
+run_sess "$R" "{\"cwd\":\"$WORK/i-lane\"}"
+[[ $RC -eq 0 && "$OUT" == "$GOOD1" ]] && ok "[i] a lane sharing the skills common dir (lexically equal) -> one line" || bad "[i] skills lane" "rc=$RC out=[$OUT]"
+run_sess "$R" "{\"cwd\":\"$WORK/i-other\"}"
+[[ $RC -eq 0 && -z "$OUT" ]] && ok "[i] another repo -> silent" || bad "[i] other repo" "rc=$RC out=[$OUT]"
+run_sess "$R" "{\"cwd\":\"$WORK/i-nogit\"}"
+[[ $RC -eq 0 && "$OUT" == "$GOOD1" ]] && ok "[i] a cwd git cannot place -> one line" || bad "[i] unplaceable cwd" "rc=$RC out=[$OUT]"
+run_sess "$R" '{"session_id":"x"}'
+[[ $RC -eq 0 && "$OUT" == "$GOOD1" ]] && ok "[i] a payload with no cwd -> one line" || bad "[i] no cwd" "rc=$RC out=[$OUT]"
+run_sess "$R" "{\"cwd\":\"$WORK/i-other\"}" "$WORK/i-nogit"
+[[ $RC -eq 0 && "$OUT" == "$GOOD1" ]] && ok "[i] the skills repo itself unplaceable -> one line, even from another repo" || bad "[i] skills unplaceable" "rc=$RC out=[$OUT]"
+AFTER=$(find "$WORK/i" "$WORK/i-skills" "$WORK/i-other" -printf '%p %s %T@\n' | sort)
+[[ "$BEFORE" == "$AFTER" ]] && ok "[i] --session writes nothing (marker root and repos unchanged: no seen state)" || bad "[i] writes nothing" "$(diff <(echo "$BEFORE") <(echo "$AFTER") | head -4)"
+plant "$R" p2 '%s\n' "$GOOD1" || { echo "FAIL fixture setup: [i] plant p2"; exit 1; }
+run_sess "$R" "{\"cwd\":\"$WORK/i-skills\"}"
+[[ $RC -eq 0 && "$OUT" == "$GOOD1 (+1 more markers)" ]] && ok "[i] two markers -> still one line, naming the other" || bad "[i] two markers" "out=[$OUT]"
+OUT=$(HOME="$EMPTY_HOME" XDG_STATE_HOME="$R" timeout "$_T10" bash "$HOOK" < /dev/null 2>/dev/null); RC=$?
+[[ $RC -eq 0 && "$OUT" == "$EXPECT3"$'\n'"$GOOD1" ]] && ok "[i] opsband's call (no flag, no stdin) still prints every marker whole" || bad "[i] opsband call" "out=[$OUT]"
+run_sess "$WORK/i-empty-root" "{\"cwd\":\"$WORK/i-skills\"}"
+[[ $RC -eq 0 && -z "$OUT" ]] && ok "[i] no marker -> silent in a skills session" || bad "[i] no marker" "out=[$OUT]"
 
 # --- [h] contract round-trip through the WRITER's own library ----------------------------------
 if [[ -r "$WRITER_LIB" ]]; then

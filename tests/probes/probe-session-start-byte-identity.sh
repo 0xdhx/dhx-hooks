@@ -21,8 +21,8 @@
 # WHY. Everything this dispatcher prints lands in the first API request, inside the cached prompt
 # prefix (HP-068). A byte that varies per invocation re-creates the ~22k tail after it on every fresh
 # session, so identical-prompt `claude -p` runs never share it. The watch digest's `polled 31m ago`
-# did exactly that (backlog 2026-09-23 label-ticks brief). probe-watch-action-render.js (11) guards
-# the digest alone; THIS probe guards every child at once, including ones added later.
+# did exactly that when it was a child (backlog 2026-09-23 label-ticks brief; it left the dispatcher
+# 2026-11-21). THIS probe guards every child at once, including ones added later.
 #
 # WHAT IT RUNS. `dhx-plugin/plugins/dhx/hooks/session-start.sh` from THIS tree. The dispatcher calls
 # its children by the hardcoded paths /home/dhx/.claude/hooks/<x>, which are links into the
@@ -35,14 +35,12 @@
 #
 # STATE. Each run gets the same fresh state (a new tmpfs): HOME=/tmp/probe-home (fixed path, because
 # cc-circuit-breakers' failure line names it), DHX_HOOKS_CACHE_DIR under the tmpfs (so the
-# dispatcher's warn-once child-failure markers cannot make run 2 quieter than run 1), and a fixture
-# DHX_WATCH_DIR holding a watchlist with three inbox rows (fresh, mid-cadence PR-ready, overdue), a
-# fresh signals-view.json listing the ready row unheld, and NO outbox. The banner's history leg runs
-# the REAL delta CLI (DHX_WATCH_HISTORY_CLI, cross-repo scripts/watch/dhx-watch-history.cjs, read
-# through the read-only root): with no outbox it answers `missing`, prints nothing, writes nothing.
-# The per-event delta block is edge-triggered — printed once, then the cursor advances — so it
-# differs between real sessions by its PRESENCE; that is accepted (DEC-4 F2) and is not what this
-# probe measures. The env is built with `env -i` from an allowlist: an inherited
+# dispatcher's warn-once child-failure markers cannot make run 2 quieter than run 1), a skills
+# drift-detector STUCK marker under the fake HOME's state dir (the cwd is no git repo, so the
+# drift-dark child's --session form cannot place the session and prints its one line: the speaking
+# child), and a fixture DHX_WATCH_DIR holding a watchlist with three inbox rows and a fresh
+# signals-view.json. The dispatcher runs no watch board since 2026-11-21 (design note F2), so those
+# rows must NOT appear. The env is built with `env -i` from an allowlist: an inherited
 # CLAUDE_CONFIG_DIR would point registry-heal and key-coverage at live settings, an inherited
 # CLAUDE_CODE_EXECPATH would make km-acceptance detach a real CC run, and an inherited QW_CELL=1
 # would silence the dispatcher and make this probe vacuous.
@@ -54,8 +52,8 @@
 # bash's `printf '%(...)T'` / $EPOCHSECONDS, node's Date, python's time — a child that renders the
 # clock through those escapes this probe (none of today's children print from them under this state).
 #
-# NEGATIVE CONTROL. The same pair with a sabotaged digest bind-mounted over the real one (the real
-# digest plus one line printing `date` and jq `now`) must DIFFER and must carry the sabotage line —
+# NEGATIVE CONTROL. The same pair with a sabotaged drift-dark child bind-mounted over the real one
+# (the real script plus one line printing `date` and jq `now`) must DIFFER and must carry the sabotage line —
 # proof that the bind reaches the child the dispatcher runs and that both clock shims reach it. Without
 # it, "identical" could mean "the shims never took effect and both runs happened in the same second".
 #
@@ -75,7 +73,6 @@ if source "$REPO/scripts/lib/dhx-delivery.sh" 2>/dev/null; then
   LIVE_ROOT=$(readlink -f "$(dd_live_root /home/dhx/repos/hooks)") || LIVE_ROOT=/home/dhx/repos/hooks
 fi
 LIVE_DHX=$LIVE_ROOT/dhx
-HISTORY_CLI="${DHX_PROBE_HISTORY_CLI:-/home/dhx/repos/cross-repo/scripts/watch/dhx-watch-history.cjs}"
 LIVE_SCRIPTS=$LIVE_ROOT/scripts
 PASS=0
 FAIL=0
@@ -101,13 +98,13 @@ for c in "${CHILDREN[@]}"; do
   r=$(readlink -f "$c" 2>/dev/null)
   case "$r" in "$LIVE_DHX"/*) [ -f "$REPO/dhx/${r#"$LIVE_DHX"/}" ] || bad+=" ${c##*/}(not-in-tree)" ;; *) bad+=" ${c##*/}(->${r:-unresolved})" ;; esac
 done
-if [ "${#CHILDREN[@]}" -lt 15 ] || [ -n "$bad" ]; then
-  fail "fixture setup: dispatcher children resolve into $LIVE_DHX and exist in this tree (${#CHILDREN[@]} found)" "offenders:${bad:- none; fewer than 15 children parsed}"
+if [ "${#CHILDREN[@]}" -lt 10 ] || [ -n "$bad" ]; then
+  fail "fixture setup: dispatcher children resolve into $LIVE_DHX and exist in this tree (${#CHILDREN[@]} found)" "offenders:${bad:- none; fewer than 10 children parsed}"
   finish
 fi
 ok "fixture: all ${#CHILDREN[@]} hardcoded child paths resolve into $LIVE_DHX and exist in this tree"
 
-# ── Fixture: watch dir (no digest.jsonl, see STATE) and clock shims ──
+# ── Fixture: watch dir, drift marker (see STATE) and clock shims ──
 T0=$(date +%s)
 iso() { date -u -d "@$(( T0 - $1 ))" +%Y-%m-%dT%H:%M:%S.123Z; }
 mkdir -p "$T/watch" "$T/shim" || { echo "FAIL fixture setup: $T/watch, $T/shim"; exit 1; }
@@ -129,7 +126,10 @@ jq -n --arg gen "$(iso 60)" --arg stale "$(date -u -d "@$(( T0 + 86400 ))" +%Y-%
   handles: [], act_handle: null, command: "/dhx:upstream pr https://github.com/o/r/issues/2", reason: null, caveat: null,
   text: "/dhx:upstream pr https://github.com/o/r/issues/2"}}}}' > "$T/watch/signals-view.json" \
   && [ -s "$T/watch/signals-view.json" ] || { echo "FAIL fixture setup: signals-view.json"; exit 1; }
-[ -f "$HISTORY_CLI" ] || { echo "FAIL fixture setup: the delta CLI is absent at $HISTORY_CLI (set DHX_PROBE_HISTORY_CLI)"; exit 1; }
+mkdir -p "$T/drift/probe-pool" && printf '%s\n' \
+  'DRIFT DETECTOR DARK 3d in /tmp/probe-skills: no live-armed full suite run since 2026-11-18 05:00Z (now: not armed).' \
+  '  Next: run bash tests/run.sh there and follow its drift: regenerate: lines.' > "$T/drift/probe-pool/STUCK" \
+  || { echo "FAIL fixture setup: drift marker"; exit 1; }
 
 REAL_JQ=$(command -v jq); REAL_DATE=$(command -v date)
 cat > "$T/shim/jq" <<EOF
@@ -157,25 +157,25 @@ chmod +x "$T/shim/jq" "$T/shim/date" || { echo "FAIL fixture setup: chmod shims"
   && [ "$(DHX_PROBE_NOW=1000000000 "$T/shim/date" -u +%s)" = 1000000000 ] \
   || { echo "FAIL fixture setup: the clock shims do not pin jq now / date"; exit 1; }
 
-# Sabotaged digest for the negative control: the real one with a clock-printing line right after
-# the shebang (the digest exits early on a fixture with no digest.jsonl, so an appended line never runs).
-{ head -n 1 "$REPO/dhx/dhx-watch-digest.sh"; printf '%s\n' 'echo "probe-sabotage $(date -u +%H:%M:%S) $(jq -rn "now|floor")"'; tail -n +2 "$REPO/dhx/dhx-watch-digest.sh"; } \
-  > "$T/sabotage-digest.sh" || { echo "FAIL fixture setup: sabotage digest"; exit 1; }
+# Sabotaged drift-dark child for the negative control: the real one with a clock-printing line right
+# after the shebang (its own lines print once stdin is read, so a line there always runs).
+{ head -n 1 "$REPO/dhx/dhx-drift-dark-notice.sh"; printf '%s\n' 'echo "probe-sabotage $(date -u +%H:%M:%S) $(jq -rn "now|floor")"'; tail -n +2 "$REPO/dhx/dhx-drift-dark-notice.sh"; } \
+  > "$T/sabotage-drift.sh" || { echo "FAIL fixture setup: sabotage drift-dark"; exit 1; }
 
 STDIN='{"session_id":"probe-byte-identity","transcript_path":"/tmp/probe-home/t.jsonl","cwd":"/tmp/probe-work","hook_event_name":"SessionStart","source":"startup"}'
 
-# run <out> <now> [digest-override]  — prints the dispatcher's rc
+# run <out> <now> [drift-dark-override]  — prints the dispatcher's rc
 run() {
   local extra=()
-  [ -n "${3:-}" ] && extra=(--ro-bind "$3" "$LIVE_DHX/dhx-watch-digest.sh")
+  [ -n "${3:-}" ] && extra=(--ro-bind "$3" "$LIVE_DHX/dhx-drift-dark-notice.sh")
   printf '%s' "$STDIN" | timeout "$_T40" "${BW[@]}" \
     --ro-bind "$REPO/dhx" "$LIVE_DHX" --ro-bind "$REPO/scripts" "$LIVE_SCRIPTS" "${extra[@]}" \
     --ro-bind "$T/watch" /tmp/probe-watch --ro-bind "$T/shim" /tmp/probe-shim \
-    --dir /tmp/probe-home --dir /tmp/probe-work --dir /tmp/probe-cache --chdir /tmp/probe-work \
+    --dir /tmp/probe-home --dir /tmp/probe-work --dir /tmp/probe-cache \
+    --ro-bind "$T/drift" /tmp/probe-home/.local/state/dhx-drift --chdir /tmp/probe-work \
     /usr/bin/env -i PATH="/tmp/probe-shim:$PATH" HOME=/tmp/probe-home TMPDIR=/tmp LANG=C.UTF-8 USER="${USER:-probe}" \
       DHX_WATCH_DIR=/tmp/probe-watch DHX_WATCH_HEALTH_CACHE=/tmp/probe-home/no-health-cache.json \
       DHX_HOOKS_CACHE_DIR=/tmp/probe-cache DHX_KM_ACCEPTANCE_DISABLE=1 DHX_PROBE_NOW="$2" \
-      DHX_WATCH_HISTORY_CLI="$HISTORY_CLI" \
       bash "$DISPATCHER" > "$1" 2> "$1.err"
   echo $?
 }
@@ -185,23 +185,21 @@ rc1=$(run "$T/r1.out" "$T0"); rc2=$(run "$T/r2.out" "$((T0 + 61))")  # mkdir-gat
 if [ "$rc1" = 0 ] && [ "$rc2" = 0 ]; then ok "(1) both dispatcher runs exit 0"
 else fail "(1) both dispatcher runs exit 0" "rc1=$rc1 rc2=$rc2 err1=$(head -c 300 "$T/r1.out.err")"; fi
 
-# The digest must have SPOKEN — identity over two empty outputs would prove nothing.
-if grep -q '⚠ Action required (2)' "$T/r1.out" && grep -q '✔ Ready for your PR (1)' "$T/r1.out" \
-   && grep -q ' · polled .*(overdue)$' "$T/r1.out" \
-   && grep -qF '› /dhx:upstream pr https://github.com/o/r/issues/2 · /dhx:watch snooze bi-pr 8h' "$T/r1.out"; then
-  ok "(1) run 1 carries the fixture's inbox rows (both blocks, one overdue, the ready row's view action) — the output is not vacuous"
-else fail "(1) run 1 carries the fixture's inbox rows" "stdout: $(head -c 600 "$T/r1.out")"; fi
-if ! grep -q 'history unavailable' "$T/r1.out" "$T/r2.out"; then
-  ok "(1) the history leg ran (the real delta CLI answered; no \"history unavailable\" in either run)"
-else fail "(1) the history leg ran" "a run printed history unavailable: $(grep -h 'history' "$T/r1.out" "$T/r2.out" | head -2)"; fi
+# A child must have SPOKEN — identity over two empty outputs would prove nothing.
+if grep -qxF 'DRIFT DETECTOR DARK 3d in /tmp/probe-skills: no live-armed full suite run since 2026-11-18 05:00Z (now: not armed).' "$T/r1.out"; then
+  ok "(1) run 1 carries the drift-dark child's one line — the output is not vacuous"
+else fail "(1) run 1 carries the drift-dark child's one line" "stdout: $(head -c 600 "$T/r1.out")"; fi
+if ! grep -qE 'Action required|Ready for your PR|/dhx:watch snooze' "$T/r1.out" "$T/r2.out"; then
+  ok "(1) no watch board row, though the fixture watchlist holds inbox rows (the board left session start)"
+else fail "(1) no watch board row" "$(grep -hE 'Action required|Ready for your PR' "$T/r1.out" | head -2)"; fi
 
 if cmp -s "$T/r1.out" "$T/r2.out"; then
   ok "(1) stdout byte-identical a simulated minute apart ($(wc -c < "$T/r1.out") bytes)"
 else fail "(1) stdout byte-identical a simulated minute apart" "$(diff "$T/r1.out" "$T/r2.out" | head -8 | tr '\n' '|')"; fi
 
-# ── (2) Negative control: a clock-printing digest through the same dispatcher MUST differ ──
-run "$T/n1.out" "$T0" "$T/sabotage-digest.sh" >/dev/null
-run "$T/n2.out" "$((T0 + 61))" "$T/sabotage-digest.sh" >/dev/null
+# ── (2) Negative control: a clock-printing child through the same dispatcher MUST differ ──
+run "$T/n1.out" "$T0" "$T/sabotage-drift.sh" >/dev/null
+run "$T/n2.out" "$((T0 + 61))" "$T/sabotage-drift.sh" >/dev/null
 if grep -q '^probe-sabotage ' "$T/n1.out" && grep -q '^probe-sabotage ' "$T/n2.out" && ! cmp -s "$T/n1.out" "$T/n2.out"; then
   ok "(2) negative control: a child printing date/jq-now DOES change stdout (bind + both clock shims reach it)"
 else fail "(2) negative control: a clock-printing child changes stdout" \

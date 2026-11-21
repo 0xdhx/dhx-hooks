@@ -2,7 +2,7 @@
 # dhx-plugin session-start dispatcher — invoked by plugin hooks.json.
 # Logs probe + dispatches to the canonical dhx scripts in ~/.claude/hooks/.
 # Receives the same stdin JSON CC hands the hook (session_id, source, etc.).
-# Silent on happy path for both children; logs probe on every fire.
+# Silent on the happy path; logs probe on every fire.
 # The /dhx:schedule reference record and due list are NOT here: they run in their own
 # registered hook, session-start-schedule.sh, so the list never shares this hook's attachment
 # (CC persists one hook's output over ~10 KB behind a 2 KB preview — HP-080, 2026-10-06).
@@ -22,7 +22,7 @@ echo "[$TS] dhx-plugin-dispatch session=$SID source=$SRC" >> /tmp/dhx-plugin-pro
 # --- QW_CELL: a measured quota cell's client session is SILENT (2026-09-23, N9 B R-B12) ---
 # qw-call.sh exports QW_CELL=1 on a b cell's client line. Everything this dispatcher prints
 # lands in the first user turn, i.e. INSIDE the cached prompt prefix the cell measures — and
-# the watch digest's `· polled Nm ago` ticks per minute, so no two cell sessions sent the
+# the then-child watch digest's `· polled Nm ago` ticked per minute, so no two cell sessions sent the
 # same bytes and every warm re-send re-created the ≈ 22k tail (B run 1, report § 8). The
 # dispatcher still RUNS WHOLE — every sibling — and only its stdout is discarded, so children
 # that keep state (markers, samples, stamps) keep it on a cell too. The first version was an
@@ -79,13 +79,10 @@ _DHX_CF_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start-child-
 # prints the two lines below once; the marker is removed the moment the median is back under
 # budget, so the surface re-arms after a fix -- the one property a never-cleared high-water
 # mark lacks (its first observation claims one bucket, a later lower one reads as "new").
-# Budgets are declared per label in _dhx_child_budget_ms, and only watch-digest carries one
-# today (1000 ms, its AC-1). Since 2026-10-22 (cross-repo 45.1-14) that child reads no digest:
-# it reads the Signals view and asks the delta CLI for history under a 300 ms cap, so digest
-# length no longer drives it -- measured maximum 68 ms over five runs on a copy of the live
-# watch dir with the real CLI, load ~13-20 (the digest-era banner: ~455-470 ms the same day).
-# The other children collect baselines first -- see the 2026-09-19 backlog
-# brief that sets theirs from these logs. A budget is an absolute number on purpose: a
+# Budgets are declared per label in _dhx_child_budget_ms. No label carries one today: the only
+# budget (watch-digest, 1000 ms) left with that child on 2026-11-21 (design note F2), and the
+# children's budgets come from the SessionStart latency brief, which sets them from these logs
+# (.planning/backlog/2026-11-21-sessionstart-latency-health-check-sweeps-key-coverage-walk-and-cache-scratch-trees.md). A budget is an absolute number on purpose: a
 # rolling percentile would normalise the slow linear drift this exists to catch. Fewer than
 # 10 samples: no verdict. Fail-open everywhere: unwritable cache / no $EPOCHREALTIME /
 # a probe that sourced _dhx_child alone (the sampler undefined) -> the child still ran.
@@ -94,7 +91,6 @@ _DHX_TM_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start-timing
 _DHX_TM_WINDOW=10
 _dhx_child_budget_ms() {
   case "$1" in
-    watch-digest) printf '1000' ;;
     *) printf '' ;;
   esac
 }
@@ -194,14 +190,15 @@ printf '%s' "$INPUT" | _dhx_child dirty-tree bash /home/dhx/.claude/hooks/dhx-di
 # $CLAUDE_ENV_FILE, which this dispatcher inherits from CC and its children see.
 # < /dev/null: the hook ignores stdin (no JSON parsing). Silent on happy path.
 _dhx_child grep-fn-cap bash /home/dhx/.claude/hooks/dhx-grep-fn-cap.sh < /dev/null
-# Phase 16 (REQ-DRIFT-ACTION-01/02): actionable drift surface; reads ~/.cache/dhx/gsd-drift-first-seen.json
-printf '%s' "$INPUT" | _dhx_child gsd-drift-surface bash /home/dhx/.claude/hooks/dhx-gsd-drift-surface.sh
+# (gsd-drift-surface left this dispatcher 2026-11-21, design note F8: its whole output was a stderr
+# block that reached no one. The status line's drift segment shows the drift and its persistence
+# from ~/.cache/dhx/gsd-drift-first-seen.json, and /dhx:statusline triad lists it;
+# tests/probes/probe-gsd-drift-statusline-cache.js.)
 # (gsd-guard-watch and key-coverage left this dispatcher 2026-11-21: an hourly user timer runs them
 # and alarms through the hub, scripts/dhx-posture-watch.sh. docs/decisions.md row of that date.)
 # ROADMAP Progress-table Status vocabulary check (2026-08-30). Per-repo, one read
 # of one file; silent unless this repo's ROADMAP carries a Status cell outside the
-# set both readers recognize. Sits beside the drift surface above because both are
-# GSD-planning-artifact advisories. Skips linked worktrees (duplicate copies that
+# set both readers recognize. Skips linked worktrees (duplicate copies that
 # converge on merge) and non-data rows (milestone-RANGE summaries neither parser
 # reads). Fleet sweep is a CLI, deliberately not this hook:
 #   node ~/repos/hooks/scripts/lib/roadmap-status-vocab.js --fleet
@@ -234,18 +231,19 @@ printf '%s' "$INPUT" | _dhx_child stale-worktree-sweep bash /home/dhx/.claude/ho
 # so a hang costs later children at most 5 s. Probe: tests/probes/probe-agent-leak-cache-gc.sh.
 [ -e "$_DHX_ROOT/scripts/agent-leak-cache-gc.sh" ] && _dhx_child agent-leak-gc timeout -k 1 5 bash "$_DHX_ROOT/scripts/agent-leak-cache-gc.sh" < /dev/null || true
 # Watch-health computer (cross-repo D-08/D-10/D-22a): recompute the precomputed
-# health verdict cache BEFORE the digest banner reads it, so the banner consumes a
-# fresh cache in the same session. The explicit `[ -e … ]` existence test guarantees
+# health verdict cache that the watch board's `--json` (opsband's band) reads; the
+# board shows it only while under 1 h old. The explicit `[ -e … ]` existence test guarantees
 # a graceful no-op when the cross-repo installer hasn't provisioned the symlink yet
 # (a bare `node <absent-symlink>` would exit non-zero); >/dev/null 2>&1 || true keeps
 # it silent + non-blocking regardless. Filesystem/network-only; no stdin needed.
 [ -e ~/.claude/dhx-tools/dhx-watch-health.cjs ] && node ~/.claude/dhx-tools/dhx-watch-health.cjs >/dev/null 2>&1 || true
-printf '%s' "$INPUT" | _dhx_child watch-digest bash /home/dhx/.claude/hooks/dhx-watch-digest.sh
+# (watch-digest left this dispatcher 2026-11-21, design note F1 + F2: the board and the history
+# delta no longer ride session start. The hub router is the watch outbox's reader of record, opsband
+# draws the board from `dhx-watch-digest.sh --json` and toasts recent events from its own read, and
+# history-cursor.json is retired. tests/probes/probe-session-start-no-watch.sh.)
 # Pending `/dhx:vet` closure offers: surfaces rows the vet close-offer UAQ wrote and
 # never got an answer for (a residual row IS an unanswered question — both answers
-# remove it). Sits here, between the watch digest and the skill-desc audit, because it
-# is the same "direct ask on the user" tier per the D-11 ordering rationale in
-# dhx-watch-digest.sh. Empty stdout on the clean path (the common case). The action it
+# remove it). Empty stdout on the clean path (the common case). The action it
 # surfaces is a RE-VET, never a close command — see the INVARIANT block in the worker.
 printf '%s' "$INPUT" | _dhx_child vet-closures bash /home/dhx/.claude/hooks/dhx-vet-closures.sh
 # Skill-description delta auditor (SPEC: cross-repo docs/prompts/2026-07-17-skill-
@@ -264,30 +262,19 @@ printf '%s' "$INPUT" | _dhx_child skill-desc-audit bash /home/dhx/.claude/hooks/
 # RAT-06 (STATUSLINE-RAT-06): CC-version-drift check. Network-only (npm view via
 # detached worker); no stdin needed. Mirrors registry-heal / staleness-detector dispatch.
 _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /dev/null
-# Fleet CC version-LOCK guard (defense-in-depth for the 2026-05-31 unrequested
-# `claude update` 2.1.153->2.1.159 incident). Sibling to cc-check-update.js above:
-# that hook WARNS on drift from npm-latest; this one ENFORCES the pin by repointing
-# ~/.local/bin/claude back to ~/.ccs/shared/cc-pinned-version on drift (effective
-# NEXT launch — can't swap the already-running process). Cross-repo-owned
-# (scripts/fleet/cc-version-guard.sh), provisioned into ~/.claude/dhx-tools/ by
-# cross-repo's install-dhx-tools.sh — hence the [ -e ] existence guard: a graceful
-# no-op when cross-repo hasn't provisioned the symlink yet, identical shape to
-# dhx-watch-health.cjs above. Filesystem-only (< /dev/null, no stdin). Fail-open
-# (the guard's own `set +e` + trailing || true). stderr advisory stays VISIBLE on
-# drift; SILENT + zero-stdout on the on-pin happy path (no context cost). Placed
-# after the critical health/heal/worktree hooks — belt-and-suspenders, not
-# critical-path. See docs/decisions.md 2026-06-02 cc-version-guard wiring row.
-[ -e ~/.claude/dhx-tools/cc-version-guard.sh ] && _dhx_child cc-version-guard bash ~/.claude/dhx-tools/cc-version-guard.sh < /dev/null || true
+# (cc-version-guard left this dispatcher 2026-11-21, design note F7: with the pin file empty and
+# DISABLE_AUTOUPDATER=1 it was inert. Pinning or repairing drift runs it by hand:
+# ~/repos/cross-repo/docs/ccs/auto-update-suppression-coupling.md.)
 # Fleet CC version-CHANGE observer (2026-09-17). The deliberate OPPOSITE disposition to
-# the pin-LOCK guard directly above: the guard speaks only on drift-from-pin and is
+# the pin-LOCK guard (cross-repo scripts/fleet/cc-version-guard.sh, run by hand since 2026-11-21):
+# the guard speaks only on drift-from-pin and is
 # correctly SILENT on an ordinary intended bump, so a bump landed and nothing surfaced
 # the backlog briefs whose trigger_when keys on a CC version change (cross-repo
 # 2026-08-23-cc-version-bump-has-no-trigger-firing-path: 2.1.235 -> 2.1.241 across five
 # days, six patch bumps, nothing fired — including a /dhx:vet pass auditing those exact
 # triggers). This one is loud exactly once per CHANGE, naming those briefs. Cross-repo-
 # owned (scripts/fleet/cc-version-observer.sh), provisioned into ~/.claude/dhx-tools/ by
-# cross-repo's install-dhx-tools.sh — hence the [ -e ] guard, same shape as the sibling
-# above. Filesystem-only (< /dev/null). Fail-open (the observer's own `set +e` + trailing
+# cross-repo's install-dhx-tools.sh — hence the [ -e ] guard. Filesystem-only (< /dev/null). Fail-open (the observer's own `set +e` + trailing
 # || true). stdout is PRESERVED and is the deliverable — under SessionStart the notice
 # lands in session context; _dhx_child captures stderr only, so wrapping costs it nothing.
 # Silent on no-change and on first-run baseline init; the stamp
@@ -321,8 +308,8 @@ _dhx_child cc-check-update node /home/dhx/.claude/hooks/cc-check-update.js < /de
 # tests/probes/probe-recovery-net-observer-wiring.sh (runs THIS dispatcher in bwrap). See
 # docs/decisions.md 2026-10-20 recovery-net observer row.
 [ -e ~/.claude/dhx-tools/recovery-net-observer.sh ] && _dhx_child recovery-net-observer bash ~/.claude/dhx-tools/recovery-net-observer.sh < /dev/null || true
-# CC permission circuit-breaker DRIFT MONITOR (2026-09-04). Sibling to the version guard
-# above: that one asserts WHICH build runs; this one asserts that the build's bypass-immune
+# CC permission circuit-breaker DRIFT MONITOR (2026-09-04). Sibling to the version observers
+# above: they report WHICH build runs; this one asserts that the build's bypass-immune
 # registry and permission reducer still match config/cc-circuit-breakers.txt. It exists
 # because 2.1.259 added a bypassImmune circuit that nothing local could see until a prompt
 # storm hit, and 2.1.260 removed it again — a set-drift diff names such a change at the
@@ -354,12 +341,13 @@ printf '%s' "$INPUT" | _dhx_child off-main-detector bash /home/dhx/.claude/hooks
 _dhx_child compact-instructions-check bash /home/dhx/.claude/hooks/dhx-compact-summary-instructions.sh check < /dev/null
 # Skills drift detector DARK markers (2026-10-01 operator ruling). ~/repos/skills tests/run.sh
 # writes ${XDG_STATE_HOME:-~/.local/state}/dhx-drift/<machine>-<repo12>/STUCK after >= 2 days with
-# no live-ARMED full run and deletes it on the next ARMED one; this leaf only prints them (<= 4
-# lines each), so the notice repeats every session until the detector is re-armed — the durable
-# signal the 15-day dark spell in Sept 2026 lacked. Glob + builtin read, no subprocess; silent when
-# none exist; exits 0 always. Filesystem-only (< /dev/null). Suppress: DHX_SKIP_DRIFT_DARK=1.
+# no live-ARMED full run and deletes it on the next ARMED one. Since 2026-11-21 (design note F6)
+# `--session` prints at most ONE line, and only when this session (the payload's cwd, by git common
+# dir, as opsband judges it) is in the skills repo or its repo cannot be identified; it writes no
+# seen state. Opsband runs the same script without the flag for its band row and once-per-marker
+# toast in every session. Exits 0 always. Suppress: DHX_SKIP_DRIFT_DARK=1.
 # Probe: tests/probes/probe-drift-dark-notice.sh.
-_dhx_child drift-dark bash /home/dhx/.claude/hooks/dhx-drift-dark-notice.sh < /dev/null
+printf '%s' "$INPUT" | _dhx_child drift-dark bash /home/dhx/.claude/hooks/dhx-drift-dark-notice.sh --session
 
 # Last: the slow-child median surface over the samples every _dhx_child above just wrote.
 _dhx_child_slow_check

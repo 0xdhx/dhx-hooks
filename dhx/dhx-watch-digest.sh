@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
-# dhx-watch-digest.sh — the SessionStart watch banner (cross-repo REQ-CROSS-06; read model since
-# cross-repo phase 45.1, plan 14).
-# Patterns: HP-009, HP-015, HP-068, HP-073
+# dhx-watch-digest.sh — the watch board (cross-repo REQ-CROSS-06; read model since cross-repo phase
+# 45.1, plan 14). NOT a SessionStart child since 2026-11-21 (design note F2,
+# docs/research/2026-11-21-sessionstart-content-and-channels-design-note.md): no session start runs it.
+# Patterns: HP-009, HP-015, HP-068
 #
-#   dhx-watch-digest.sh           text: the banner every session sees (SessionStart, via the dispatcher)
-#   dhx-watch-digest.sh --json    one `dhx-watch-banner/1` document; a pure state query (D-06)
+#   dhx-watch-digest.sh           text: the board rendered as lines (cross-repo's watch probes read it)
+#   dhx-watch-digest.sh --json    one `dhx-watch-banner/1` document; a pure state query (D-06), read by
+#                                 opsband on every refresh
 #
 # ONE DERIVATION (cross-repo 45.1 D-06). Every state row comes from ONE jq program ($DERIVE below)
 # over watchlist.json, signals-view.json, signals-heartbeat.json and the health cache. `--json`
-# prints its document and exits: it reads no stdin, calls no history CLI and writes no file (opsband
-# runs it on every refresh, 45.1-16). Text mode renders that same document ($RENDER) and adds the
-# history delta. Nothing below derives a state row a second time.
+# prints its document and exits: it reads no stdin and writes no file (opsband runs it on every
+# refresh, 45.1-16). Text mode renders that same document ($RENDER). Nothing below derives a state
+# row a second time. Neither mode reads or writes watch history: the history delta left with F1
+# (2026-11-21) — the hub router is the outbox's reader of record and opsband toasts recent events from
+# its own read (cross-repo dhx-watch-history.cjs `recent`) — and history-cursor.json is retired.
 #
 #   { schema: "dhx-watch-banner/1",
 #     view:   { status },        ok | stale | missing | unparseable | invalid | degraded, or a run fault
@@ -41,40 +45,18 @@
 # invitation, never the reply signal (brief 1 AC3). An item is never in neither block when it is
 # awaiting_us. Action rows carry `action: null` so no reader can attach a PR button to them.
 #
-# HISTORY (D-03, D-19, D-48, D-59, D-73). Text mode only. The delta comes from
-# ${DHX_WATCH_HISTORY_CLI:-$HOME/.claude/dhx-tools/dhx-watch-history.cjs} delta --watch-dir $WATCH_DIR
-# under `timeout -k 0.05 0.3` (its own process group, so a stub's children die with it). An absent
-# CLI, any non-zero exit, a timeout (` (timeout)`) or an answer that is not a dhx-watch-history/1
-# document prints ONE line `history unavailable` and writes nothing: exit 1 is the CLI's
-# unreadable-cursor class, and replacing the cursor then would skip notices for good (W4-WR-01). A
-# document's `notice` (reset classes, degraded bootstraps) prints as one `[!]` line. Its
-# `next_cursor`, when not null, is persisted to history-cursor.json — mode 0600 via mktemp under
-# umask 077, then mv — AFTER the output and ALSO on the silent path (a bootstrap-eof answer has no
-# rows but a cursor). A null `next_cursor` (`missing`) keeps whatever cursor exists. Once a cursor
-# write lands, an existing pointer.txt is renamed pointer.txt.migrated (never over an existing one):
-# the CLI never reads the renamed file, so a cursor lost later bootstraps at EOF (D-48).
-# Concurrent sessions: each writes its own mktemp file and the last mv wins — at worst a repeated
-# delta line next session, never a torn cursor (D-03 accepted race).
-#
-# ATTENDEDNESS GATE (2026-10-02, HP-073). The cursor write and the pointer rename are SKIPPED, the
-# render unchanged, when the output cannot reach a human: QW_CELL=1 (the dispatcher discards stdout)
-# or CLAUDE_CODE_SESSION_ATTENDED="0" (headless `claude -p`, background jobs). Only the literal "0"
-# suppresses, so a vanished variable falls back to advancing rather than pinning the cursor forever.
-#
 # ─── Emitted-line contract (CROSS-BOUNDARY — read before changing ANY output line) ───
 # INVARIANT (cross-repo, producer<->consumer): this stdout is read by literal match in ANOTHER repo:
 #   ~/repos/cross-repo/scripts/watch/tests/probe-dhx-watch-digest.sh, probe-dhx-watch-e2e.sh,
 #   probe-dhx-watch-check.sh (reads --json health.drift_count)
-# and by opsband's strip (/opt/dhx-mods/opsband/hooks/parse.ts `stripInbox`: the two inbox head lines
-# `⚠ Action required (N):` / `✔ Ready for your PR (N):` and the indented lines under them), and by its
-# history-row reader (parse.ts `DELTA_HEAD` / `DELTA_BODY`: `readDeltas`, `stripDeltas`, `deltaToasts`, and
-# `stripInbox`'s `deltaAt` boundary, which keeps an unflagged row under an inbox block). opsband's band
-# reads `--json` instead (`watchRowsFromBanner`, schema `dhx-watch-banner/1`, every row field and the
-# action's `command`/`text`/`caveat`; hooks 54889e06, cross-repo 45.1-16). There is NO automated sync
-# across either boundary; change an emitted line or a `--json` field and update those readers in the SAME
-# change.
+# and opsband's band reads `--json` (`watchRowsFromBanner`, schema `dhx-watch-banner/1`, every row field
+# and the action's `command`/`text`/`caveat`; hooks 54889e06, cross-repo 45.1-16). Opsband no longer
+# reads the text (its inbox and history strips retired with F2, 2026-11-21). There is NO automated sync
+# across either boundary; change an emitted line or a `--json` field and update those readers in the
+# SAME change.
 # Hooks-side pins: tests/probes/probe-watch-action-render.js (rows, forms, --json),
-# probe-watch-health-render.js (health lines), probe-watch-digest-scan.sh (history + cursor).
+# probe-watch-health-render.js (health lines), probe-watch-digest-scan.sh (no history, no cursor, the
+# stdin envelope).
 # Emitted lines, in D-11 order (lead token · trigger):
 #   [!] watch checker stale · …        timer_stale verdict    (health cache)
 #   [!] watch polls degraded · …       polls_degraded verdict (health cache)
@@ -91,13 +73,6 @@
 #       ↳ from reports/<file>.md        origin_report context sub-line on both inbox rows, above `›`
 #   ⚠ N item(s) closed upstream …      upstream-closed drift
 #   [!] watch rows unavailable · …     the derivation itself failed (health lines still print)
-#   [!] <notice>                       the history CLI's notice (reset class, degraded bootstrap)
-#   [M]/[S]/[!]/blank  TAG · #REF · TYPE  + "summary" (rel)   per-event history delta (2 lines)
-#     a row whose `keyed_rows` is a number ≥ 1 adds ` · <n> keyed rows` after TYPE (cross-repo phase
-#     49 D-07: the count of keyed-artifact manifest rows on that issue, joined by the history CLI on
-#     `subject_key`; the banner never reads the manifest). null, 0, absent or non-numeric: no suffix,
-#     the line byte-identical to before
-#   history unavailable[ (timeout)]    the CLI is absent, failed, timed out or answered garbage
 #
 # Poll stamps are ABSOLUTE (`· polled YYYY-MM-DD HH:MM CDT`, America/Chicago fixed here — STAMP_ZONE),
 # never `N ago`: this stdout is prompt bytes (HP-068, DEC-4), pinned byte-identical a minute apart.
@@ -115,21 +90,19 @@ fi
 MODE=text
 [ "${1:-}" = "--json" ] && MODE=json
 
-# Stdin envelope (HP-015): text mode consumes it so the dispatcher's pipe never SIGPIPEs; the banner
-# itself reads no field of it. `--json` never reads stdin: a caller holding an open pipe or a
-# terminal on it would block the query.
-if [ "$MODE" = text ]; then
-  INPUT=$(cat 2>/dev/null || true)
+# Stdin envelope (HP-015): text mode drains a piped stdin so a writer never SIGPIPEs; the board reads
+# no field of it. `--json` never reads stdin: a caller holding an open pipe or a terminal on it would
+# block the query. Text mode skips the drain on a terminal for the same reason.
+if [ "$MODE" = text ] && [ ! -t 0 ]; then
+  cat >/dev/null 2>&1 || true
 fi
 
 WATCH_DIR="${DHX_WATCH_DIR:-$HOME/repos/cross-repo/watch}"
 WATCHLIST="$WATCH_DIR/watchlist.json"
 VIEW="$WATCH_DIR/signals-view.json"
 HEARTBEAT="$WATCH_DIR/signals-heartbeat.json"
-CURSOR="$WATCH_DIR/history-cursor.json"
-POINTER="$WATCH_DIR/pointer.txt"
 # Health cache (cross-repo D-08 producer scripts/watch/dhx-watch-health.cjs, recomputed every
-# SessionStart): read, never recomputed (D-06). Shown only while computed_at is under 1 h old — the
+# SessionStart, before this board left it, and by its own timer): read, never recomputed (D-06). Shown only while computed_at is under 1 h old — the
 # renderer's own freshness window, distinct from the cache's internal timer_stale verdict.
 HEALTH_CACHE="${DHX_WATCH_HEALTH_CACHE:-$HOME/.cache/dhx/dhx-watch-health.json}"
 
@@ -349,72 +322,7 @@ if [ "$ROWS_FAULT" = 1 ]; then
 }[!] watch rows unavailable · the banner could not derive its rows — /dhx:watch status reads the watchlist directly"
 fi
 
-# ─── Text: the history delta ─────────────────────────────────────────────────────────────────────
-# Rows render in the digest era's two-line shape: prefix by triage_hint ([M] maintainer, [S] state,
-# [!] system, blank otherwise — label_change events carry null and render compactly, D-48 of phase 6),
-# `TAG · #REF · TYPE`, then the summary (cut at 120 chars) and a coarse relative age. The age is per
-# event and edge-triggered — printed once, then the cursor moves past it — so it is not the minute-
-# ticking byte HP-068 forbids on the level-triggered rows above.
-HIST_RENDER='
-(try fromjson catch null) as $d
-| if ($d | type) != "object" or $d.schema != "dhx-watch-history/1" or ($d.rows | type) != "array" then "INVALID"
-  else
-    ($d.next_cursor | if type == "object" then tojson else "null" end),
-    (if ($d.notice | type) == "string" and $d.notice != "" then "[!] " + $d.notice else empty end),
-    ($d.rows[] | select(type == "object")
-     | (if .triage_hint == "maintainer_activity" then "[M] " elif .triage_hint == "state_transition" then "[S] "
-        elif .triage_hint == "system_issue" then "[!] " else "    " end) as $pre
-     | ((.summary // "") | tostring | if length > 120 then .[0:117] + "..." else . end) as $s
-     | (if (.url | type) == "string" and .url != "" then "#" + (.url | split("/") | last) else "#" end) as $ref
-     | ((.recorded_at | if type == "string" then (sub("\\.[0-9]+"; "") | fromdateiso8601)? else null end) // null) as $t
-     | (if $t == null then ""
-        else (now - $t | floor) as $age
-          | if $age < 60 then "(just now)" elif $age < 3600 then "(\($age / 60 | floor)m ago)"
-            elif $age < 86400 then "(\($age / 3600 | floor)h ago)" else "(\($age / 86400 | floor)d ago)" end end) as $rel
-     | $pre + (.tag // "unknown") + " · " + $ref + " · " + (.event_type // "unknown")
-       + (if (.keyed_rows | type) == "number" and .keyed_rows >= 1 then " · \(.keyed_rows) keyed rows" else "" end)
-       + "\n    \"" + $s + "\" " + $rel)
-  end
-'
-HIST_CLI="${DHX_WATCH_HISTORY_CLI:-$HOME/.claude/dhx-tools/dhx-watch-history.cjs}"
-HIST_TEXT=""
-HIST_CURSOR="null"
-HIST_RC=127
-if [ -f "$HIST_CLI" ]; then
-  HIST_OUT=$(timeout -k 0.05 0.3 node "$HIST_CLI" delta --watch-dir "$WATCH_DIR" 2>/dev/null)
-  HIST_RC=$?
-fi
-HIST_RENDERED=""
-if [ "$HIST_RC" = 0 ]; then
-  HIST_RENDERED=$(printf '%s' "$HIST_OUT" | jq -rRs "$HIST_RENDER" 2>/dev/null) || HIST_RENDERED=""
-fi
-case "$HIST_RENDERED" in
-  ''|INVALID)
-    if [ "$HIST_RC" = 124 ] || [ "$HIST_RC" = 137 ]; then HIST_TEXT="history unavailable (timeout)"
-    else HIST_TEXT="history unavailable"; fi
-    HIST_CURSOR="null" ;;
-  *)
-    HIST_CURSOR=${HIST_RENDERED%%$'\n'*}
-    case "$HIST_RENDERED" in *$'\n'*) HIST_TEXT=${HIST_RENDERED#*$'\n'} ;; *) HIST_TEXT="" ;; esac ;;
-esac
-
-# Silent when there is nothing to say (BACKLOG-INTEGRATION obligation 2): no stdout at all. The
-# cursor write below still runs — a bootstrap answer can carry a cursor and no rows.
-if [ -n "$OUT" ] || [ -n "$HIST_TEXT" ]; then
-  [ -n "$OUT" ] && printf '%s\n' "$OUT"
-  [ -n "$HIST_TEXT" ] && printf '%s\n' "$HIST_TEXT"
-fi
-
-if [ "$HIST_CURSOR" != "null" ] && [ -n "$HIST_CURSOR" ] \
-  && [ "${QW_CELL:-}" != "1" ] && [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" != "0" ]; then
-  if ( umask 077
-       CT=$(mktemp "$WATCH_DIR/.history-cursor.XXXXXX") || exit 1
-       if printf '%s\n' "$HIST_CURSOR" > "$CT" && mv -f "$CT" "$CURSOR"; then exit 0; fi
-       rm -f -- "$CT"; exit 1 ); then
-    if [ -f "$POINTER" ] && [ ! -e "$POINTER.migrated" ]; then
-      mv -- "$POINTER" "$POINTER.migrated" 2>/dev/null || true
-    fi
-  fi
-fi
+# Silent when there is nothing to say (BACKLOG-INTEGRATION obligation 2): no stdout at all.
+[ -n "$OUT" ] && printf '%s\n' "$OUT"
 
 exit 0

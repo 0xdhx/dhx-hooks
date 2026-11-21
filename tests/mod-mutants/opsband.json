@@ -1,6 +1,6 @@
 {
   "mod": "opsband",
-  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, and its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
+  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, and the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
   "mutants": [
     {
       "name": "band starts open",
@@ -185,14 +185,14 @@
     {
       "name": "label split removed from the strips",
       "file": "hooks/register.tsx",
-      "old": "let text = unglue(b.text)\n          const apply =",
-      "new": "let text = b.text\n          const apply ="
+      "old": "const r = stripOwed(unglue(b.text))",
+      "new": "const r = stripOwed(b.text)"
     },
     {
       "name": "label left on its own line after a strip",
       "file": "hooks/register.tsx",
-      "old": "          text = reglue(text)\n          return text === b.text",
-      "new": "          return text === b.text"
+      "old": "const text = reglue(r.text)",
+      "new": "const text = r.text"
     },
     {
       "name": "label list loses the startup form",
@@ -209,37 +209,25 @@
     {
       "name": "fallback ignores the cached read",
       "file": "hooks/register.tsx",
-      "old": "      if (!v || !((gen ?? 0) > 0) || ok !== true) return 'unread'\n",
+      "old": "      if (!v || !((v.owedGen ?? 0) > 0) || v.owedOk !== true) return 'unread'\n",
       "new": ""
     },
     {
       "name": "fallback ignores the surface gate",
       "file": "hooks/register.tsx",
-      "old": "    if (!(await stripBase($))) return 'keep'\n    if (s === 'inbox') {",
-      "new": "    if (s === 'inbox') {"
+      "old": "    if (!(await stripBase($))) return 'keep'\n    if (await surfaceOff($, s)) return 'keep'",
+      "new": "    if (await surfaceOff($, s)) return 'keep'"
     },
     {
-      "name": "fallback ignores the inbox off flag",
+      "name": "fallback ignores the owed off flag",
       "file": "hooks/register.tsx",
-      "old": "if (!home || (await $.fs.exists(`${home}/.cache/dhx/opsband-strip.off`))) return 'keep'",
-      "new": "if (!home) return 'keep'"
-    },
-    {
-      "name": "fallback strips drift inside skills",
-      "file": "hooks/register.tsx",
-      "old": "    if (s === 'drift' && (await skillsPlace($)) !== 'outside') return 'keep'\n",
+      "old": "    if (await surfaceOff($, s)) return 'keep'\n",
       "new": ""
-    },
-    {
-      "name": "fallback strips watch history",
-      "file": "hooks/register.tsx",
-      "old": "      if (hit.drift && (await heldStrip($, 'drift', until))) apply(stripDrift)\n",
-      "new": "      if (hit.drift && (await heldStrip($, 'drift', until))) apply(stripDrift)\n      if (hit.inbox) { const x = stripDeltas(text); blocks += x.events; text = x.text }\n"
     },
     {
       "name": "fallback waits for no running read",
       "file": "hooks/register.tsx",
-      "old": "  if (verdict === 'unread' && (await joinRead($, s, until)) === true) verdict = await heldVerdict($, s, true)\n",
+      "old": "  if (verdict === 'unread' && (await joinRead($, until)) === true) verdict = await heldVerdict($, s, true)\n",
       "new": ""
     },
     {
@@ -257,8 +245,8 @@
     {
       "name": "a refresh's owed read is not joinable",
       "file": "hooks/register.tsx",
-      "old": "track('owed', readOwed($, gen))",
-      "new": "readOwed($, gen)"
+      "old": "Promise.all([readDue($, gen), trackOwed(readOwed($, gen))",
+      "new": "Promise.all([readDue($, gen), readOwed($, gen)"
     },
     {
       "name": "a decline for want of a read is not recorded",
@@ -301,6 +289,48 @@
       "file": "hooks/register.tsx",
       "old": "    if (!v && live && !refreshing) {\n      const at = await $.clock.now()\n      if (!refreshing && at",
       "new": "    if (!v && live) {\n      const at = await $.clock.now()\n      if (at"
+    },
+    {
+      "name": "no flood cap",
+      "file": "hooks/register.tsx",
+      "old": "deltaToasts(due, RECENT_SOLO)",
+      "new": "deltaToasts(due, Infinity)"
+    },
+    {
+      "name": "watch toasts read and mark seen without a surface",
+      "file": "hooks/register.tsx",
+      "old": "if (recentBusy || (await surfaceOff($, 'digest')) || !(await hasSurface($))) return",
+      "new": "if (recentBusy || (await surfaceOff($, 'digest'))) return"
+    },
+    {
+      "name": "watch toasts ignore the off switch",
+      "file": "hooks/register.tsx",
+      "old": "if (recentBusy || (await surfaceOff($, 'digest')) || !(await hasSurface($))) return",
+      "new": "if (recentBusy || !(await hasSurface($))) return"
+    },
+    {
+      "name": "a seen watch event toasts again",
+      "file": "hooks/register.tsx",
+      "old": "const due = events.filter((d) => fresh.has(d.key))",
+      "new": "const due = events"
+    },
+    {
+      "name": "no 24 h guard on watch events",
+      "file": "hooks/parse.ts",
+      "old": "if (!Number.isFinite(at) || at < now - RECENT_MS) continue",
+      "new": "if (!Number.isFinite(at)) continue"
+    },
+    {
+      "name": "watch events never marked seen",
+      "file": "hooks/register.tsx",
+      "old": "    await markSeen($, 'digest', due.map((d) => d.key))\n",
+      "new": ""
+    },
+    {
+      "name": "N new not counted from watch toasts",
+      "file": "hooks/register.tsx",
+      "old": "    await update($, freshAtom, (n) => (n ?? 0) + due.length)\n",
+      "new": ""
     }
   ]
 }

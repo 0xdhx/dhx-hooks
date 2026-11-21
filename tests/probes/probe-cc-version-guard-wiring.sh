@@ -3,18 +3,15 @@
 #   runs the guard with CC_* override seams pointed at a mktemp sandbox — never
 #   reads or writes live ~/.local/bin/claude or ~/.ccs/shared/cc-pinned-version)
 #
-# Exercises the SessionStart wiring of the fleet CC version-LOCK guard
-# (cross-repo scripts/fleet/cc-version-guard.sh), wired into the hooks-repo
-# dispatcher (dhx-plugin/plugins/dhx/hooks/session-start.sh) via the
-# ~/.claude/dhx-tools/ indirection — the same provisioning shape as
-# dhx-watch-health.cjs, NOT a direct ~/repos/cross-repo/ working-tree path.
+# The fleet CC version-LOCK guard (cross-repo scripts/fleet/cc-version-guard.sh,
+# provisioned as ~/.claude/dhx-tools/cc-version-guard.sh). From 2026-06-02 the hooks
+# dispatcher ran it at every session start; since 2026-11-21 (design note F7) it does
+# not, and the pin runbook (cross-repo docs/ccs/auto-update-suppression-coupling.md)
+# runs it by hand when deliberately pinning or repairing drift.
 #
 # Two assertion groups:
-#   A. WIRING (unconditional, self-contained — backs the decisions.md row):
-#      the dispatcher invokes the guard through the dhx-tools install path,
-#      behind an [ -e ] existence guard, with < /dev/null and a fail-open
-#      || true, and does NOT couple to cross-repo's private scripts/fleet/
-#      layout by absolute working-tree path.
+#   A. NOT WIRED (unconditional): no non-comment dispatcher line names the guard;
+#      control: the same grep finds the sibling cc-version-observer line.
 #   B. BEHAVIORAL SMOKE (conditional — runs only when the installed guard at
 #      ~/.claude/dhx-tools/cc-version-guard.sh is present & executable): T1 on-pin
 #      silent no-op, T2 drift->repoint, T3 missing-pinned-binary WARNING+no-crash,
@@ -24,7 +21,7 @@
 #      cross-repo checkout — matching the dispatcher's own [ -e ] graceful no-op.
 #
 # Backs docs/decisions.md 2026-06-02 "cc-version-guard SessionStart wiring
-# (dhx-tools indirection)" row.
+# (dhx-tools indirection)" row and the 2026-11-21 F6-F8 row that removed it.
 # Run: bash tests/probes/probe-cc-version-guard-wiring.sh
 
 #
@@ -49,53 +46,29 @@ check() {
   else echo "FAIL $name${3:+ ($3)}"; FAIL=$((FAIL + 1)); fi
 }
 
-echo "=== A. SessionStart dispatcher wiring (cc-version-guard) ==="
+echo "=== A. The dispatcher no longer runs the guard (design note F7, 2026-11-21) ==="
 
 if [ ! -f "$DISPATCHER" ]; then
   check "dispatcher present at $DISPATCHER" "fail" "file missing"
   echo "---"; echo "$PASS passed, $FAIL failed"; exit 1
 fi
 
-# Pull the single non-comment line that invokes the guard.
-GUARD_LINE=$(grep -nE '(^|[^#].*)cc-version-guard\.sh' "$DISPATCHER" | grep -v '^[0-9]*:[[:space:]]*#' || true)
-
-[ -n "$GUARD_LINE" ] && check "dispatcher invokes cc-version-guard.sh" ok \
-  || check "dispatcher invokes cc-version-guard.sh" "fail" "no non-comment invocation found"
-
-# Invocation goes through the dhx-tools install path (stable interface), tilde-anchored.
-grep -qE '\[ -e ~/\.claude/dhx-tools/cc-version-guard\.sh \]' "$DISPATCHER" \
-  && check "invocation gated by [ -e ~/.claude/dhx-tools/cc-version-guard.sh ] existence guard" ok \
-  || check "invocation gated by [ -e ~/.claude/dhx-tools/cc-version-guard.sh ] existence guard" "fail"
-
-grep -qE 'bash ~/\.claude/dhx-tools/cc-version-guard\.sh' "$DISPATCHER" \
-  && check "guard invoked via ~/.claude/dhx-tools/ (dhx-tools indirection, like dhx-watch-health.cjs)" ok \
-  || check "guard invoked via ~/.claude/dhx-tools/ (dhx-tools indirection, like dhx-watch-health.cjs)" "fail"
-
-# Filesystem-only: stdin closed with < /dev/null on the guard invocation line.
-grep -qE '< */dev/null' <<<"$GUARD_LINE" \
-  && check "guard invoked with < /dev/null (no stdin dependency)" ok \
-  || check "guard invoked with < /dev/null (no stdin dependency)" "fail"
-
-# Fail-open: trailing || true on the guard invocation line.
-grep -qE '\|\| *true *$' <<<"$GUARD_LINE" \
-  && check "guard invocation is fail-open (trailing || true)" ok \
-  || check "guard invocation is fail-open (trailing || true)" "fail"
-
-# Decoupling invariant: the dispatcher must NOT reach into cross-repo's private
-# working-tree layout by absolute path (the Option-1 coupling we rejected). The
-# stable ~/.claude/dhx-tools/ install path is the contract instead.
-if grep -qE '/repos/cross-repo/.*cc-version-guard' "$DISPATCHER"; then
-  check "dispatcher does NOT hardcode a ~/repos/cross-repo/ path for the guard" "fail" \
-    "found direct cross-repo working-tree coupling"
-else
-  check "dispatcher does NOT hardcode a ~/repos/cross-repo/ path for the guard" ok
-fi
+# Any non-comment line naming the guard is an invocation that came back.
+GUARD_LINE=$(grep -nE 'cc-version-guard' "$DISPATCHER" | grep -v '^[0-9]*:[[:space:]]*#' || true)
+[ -z "$GUARD_LINE" ] && check "dispatcher does not invoke cc-version-guard.sh (it is run by hand when pinning)" ok \
+  || check "dispatcher does not invoke cc-version-guard.sh (it is run by hand when pinning)" "fail" "$GUARD_LINE"
+# Positive control: the same grep finds the sibling observer's live invocation, so an absence
+# above is not a pattern that can never match.
+OBS_LINE=$(grep -nE 'cc-version-observer' "$DISPATCHER" | grep -v '^[0-9]*:[[:space:]]*#' || true)
+[ -n "$OBS_LINE" ] \
+  && check "control: the same grep finds the cc-version-observer invocation" ok \
+  || check "control: the same grep finds the cc-version-observer invocation" "fail"
 
 echo "=== B. Behavioral smoke via override seams (sandboxed) ==="
 
-# Resolve the guard the dispatcher would actually run. Skip the behavioral group
+# Resolve the installed guard the pin runbook runs by hand. Skip the behavioral group
 # (not fail) when cross-repo hasn't provisioned the symlink — mirrors the
-# dispatcher's [ -e ] graceful no-op so the probe is green in a bare hooks clone.
+# dispatcher's old [ -e ] graceful no-op so the probe is green in a bare hooks clone.
 if [ ! -e "$INSTALLED_GUARD" ] || [ ! -x "$(readlink -f "$INSTALLED_GUARD" 2>/dev/null)" ]; then
   echo "SKIP behavioral smoke — $INSTALLED_GUARD not provisioned (run cross-repo install-dhx-tools.sh)"
 else
