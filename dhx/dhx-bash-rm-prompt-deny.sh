@@ -35,6 +35,11 @@
 #     rule first (operator ruling 2026-11-18, pre-steer F3). A main-thread no-rm
 #     ask stays silent on purpose: it keeps the operator's 120 s chance to approve
 #     (operator ruling 2026-11-11, "Bg subagents only").
+# CC 2.1.330 asks on more rm targets aimed at /, the home folder, a top-level folder or
+# the working folder (one more shape: a relative target after a cd it cannot follow),
+# all through the same `suggestions:[]` builder, so the gate is unchanged; the rm card
+# names the location targets as operator-only (no rewrite clears them) and the cd case
+# as a literal absolute path (2026-11-21, HP-084).
 # Not every rm refusal reaches it: CC 2.1.318's code-mode refusal ("This command
 # was not run. … write the full path …", Eval tool only) is a tool-result deny with
 # no ask, so no PermissionRequest fires (HP-069). The card's variable-target line
@@ -76,7 +81,9 @@ CARD=$(jq -r '
 
 case "$CARD" in
 rm)
-MSG='Denied at once by dhx-bash-rm-prompt-deny: Claude Code stopped this command for human approval (a check bypass mode cannot skip), and this hook answers that prompt now instead of letting it wait (120 s on the main thread, with no time limit in a background subagent). The usual cause is Claude Code'"'"'s rm safety check, which refuses an rm/rmdir whose target it cannot prove safe. Do not route the removal through another tool or shell to get past it. Rewrite instead:
+MSG='Denied at once by dhx-bash-rm-prompt-deny: Claude Code stopped this command for human approval (a check bypass mode cannot skip), and this hook answers that prompt now instead of letting it wait (120 s on the main thread, with no time limit in a background subagent). The usual cause is Claude Code'"'"'s rm safety check, which refuses an rm/rmdir whose target it cannot prove safe. Do not route the removal through another tool or shell to get past it. Rewrite instead, except for the first case:
+- the target is /, your home folder, a folder directly under / (such as /usr), a mounted drive, or the working folder or one of its parents: no rewrite clears it, and none may be tried; it needs the operator'"'"'s approval: say so and stop;
+- a relative target after a cd, pushd or popd Claude Code cannot follow: write the target as its full literal absolute path;
 - ordinary variable target: write it "${VAR:?}" (refuses an empty value); if the variable has a value (exported, or set in the command) or Claude Code says to write the full path, write the full literal path instead;
 - derived target (from $(...), cat, a file, string surgery): print the path in one call, then rm the literal path in the next;
 - the rm only clears stale content: truncate with : > file instead;

@@ -96,9 +96,13 @@ ok "deny    canary: derived non-recursive rm (CC refuses it as derived_var)"
 # --- the card carries the rewrites the operator ruled in ---
 MSG=$(jq -r '.hookSpecificOutput.decision.message' <<<"$OUT")
 for needle in '"${VAR:?}"' 'write the full literal path instead' 'print the path in one call' ': > file' 'script file' "operator's approval" 'Do not route the removal' \
-              'create the file with the Write tool, then run it by path' 'must not appear in the Bash command' 'no time limit in a background subagent'; do
+              'create the file with the Write tool, then run it by path' 'must not appear in the Bash command' 'no time limit in a background subagent' \
+              'a folder directly under /' 'the working folder or one of its parents: no rewrite clears it' 'full literal absolute path'; do
   if [[ "$MSG" == *"$needle"* ]]; then ok "card    names: $needle"; else bad "card    missing: $needle"; fi
 done
+# CC 2.1.330's location targets (/, home, top-level, working folder) come before every rewrite: no rewrite clears them.
+loc=${MSG%%ordinary variable target*}
+if [[ "$loc" == *'no rewrite clears it'* && "$loc" != "$MSG" ]]; then ok "card    orders: location targets before the rewrites"; else bad "card    order: location targets must precede the rewrites"; fi
 # The parse-failure bullet and "the command deletes nothing" cannot both stand.
 if [[ "$MSG" != *'the command deletes nothing'* ]]; then ok "card    drops: the command deletes nothing"; else bad "card    still says: the command deletes nothing"; fi
 
