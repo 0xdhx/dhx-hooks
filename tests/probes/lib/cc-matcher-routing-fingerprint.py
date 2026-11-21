@@ -60,13 +60,16 @@ literal or from a resolved neighbour, by OFFSET:
   R  the function C calls as `R(<id>,N(e.hook_event_name` — picked among its
      same-named definitions as the one whose body calls BOTH S and A
   D  (v6) the function holding the literal `` `Getting matching hook commands for ${ `` (getMatchingHooks;
-     the backtick and `${` skip the bytecode string table's copy of the words) is located; every call
-     in it of the shape `F(<id>.matcher,` must name ONE function F, and F must have exactly one
-     `function F(` definition inside getMatchingHooks' bun module (names collide across modules: 2.1.316
-     also has an unrelated two-parameter `function Qxn(` session-label formatter). PINNED to R: D's body
-     must call R by a name that binds to the resolved R — R's one definition in that module, not
-     shadowed inside D. A missing anchor, no or two callees, zero or two definitions, or a broken pin
-     is UNRESOLVED; D is never absent.
+     the backtick and `${` skip the bytecode string table's copy of the words) is located; every
+     function F it calls as `F(<id>.matcher,` must have exactly one `function F(` definition inside
+     getMatchingHooks' bun module, or be its unaliased import from the one module that exports it (names
+     collide across modules: 2.1.316 also has an unrelated two-parameter `function Qxn(` session-label
+     formatter). PINNED to R: exactly ONE such F may call R by a name that binds to the resolved R — R's
+     one definition in that module, not shadowed inside F — and that F is D. Through 2.1.329 F was the
+     only callee; 2.1.330 added `wot`, a word test of the matcher against the REPL / Eval / Poll names
+     that getMatchingHooks applies before D (its own selection: located, not hashed; the inert verdict
+     compares it as role P). A missing anchor, no callee, a callee that cannot be located, zero or two
+     callees passing the pin is UNRESOLVED; D is never absent.
   A  enclosing function of the `...<id>.hookMatcherFamilyNames?.(` spread
      (the other occurrences are a method definition and string tables)
   X  the function R calls as `try{let <id>=X(<R's matcher parameter>)` — picked among its
@@ -273,17 +276,35 @@ def resolve(data, nv=NORM_VERSION_DEFAULT):
 
 def resolve_dispatch(data, R):
     """(v6) (name, start, end) of D, the function getMatchingHooks calls per hook as
-    `D(<id>.matcher, …)`, resolved inside getMatchingHooks' own module; pinned to call R."""
+    `D(<id>.matcher, …)`, resolved inside getMatchingHooks' own module; pinned to call R.
+    2.1.330 added a second `F(<id>.matcher,` callee (`wot`, a word test of the matcher against the
+    REPL / Eval / Poll names, getMatchingHooks' own pre-filter): every callee must be located, and
+    exactly one may pass the pin — that one is D, the rest are getMatchingHooks' selection, located
+    through and never hashed (the probe's WHAT IT DOES NOT CLAIM)."""
     a = data.find(DISPATCH_ANCHOR)
     if a < 0:
         raise Unresolved('dispatch caller: anchor `Getting matching hook commands for ${` (getMatchingHooks) absent')
     M = enclosing(data, a, 'dispatch caller (getMatchingHooks)')
     names = {m.group(1) for m in MATCHER_CALL.finditer(data, M[1], M[2])}
-    if len(names) != 1:
+    if not names:
+        raise Unresolved(f'dispatch caller: getMatchingHooks {M[0]} makes 0 distinct `F(<id>.matcher,` call(s)'
+                         ' (none; at least one expected)')
+    located = [_locate_callee(data, M[1], d) for d in sorted(names)]
+    pinned = [c for c in located if _calls_router(data, c, R)]
+    if len(located) == 1 and not pinned:
+        raise Unresolved(f'dispatch caller: {located[0][0]} does not call the resolved router {R[0]}'
+                         ' (defined once in its module, unshadowed)')
+    if len(pinned) != 1:
         raise Unresolved(f'dispatch caller: getMatchingHooks {M[0]} makes {len(names)} distinct `F(<id>.matcher,` call(s)'
-                         f' ({",".join(sorted(n.decode("latin-1") for n in names)) or "none"}; exactly one expected)')
-    d = names.pop()
-    lo, hi = module_of(data, M[1])
+                         f' ({",".join(c[0] for c in located)}), {len(pinned)} of them calling the resolved router'
+                         f' {R[0]} (exactly one expected)')
+    return pinned[0][:3]
+
+
+def _locate_callee(data, m_start, d):
+    """(name, start, end, lo, hi) of the one definition of matcher callee d that getMatchingHooks'
+    module binds: its own, else the one exporter of an unaliased import."""
+    lo, hi = module_of(data, m_start)
     head = b'function ' + d + b'('
     defs = []
     i = data.find(head, lo, hi)
@@ -319,16 +340,19 @@ def resolve_dispatch(data, R):
     ds, de = defs[0], body_end(data, defs[0])
     if de < 0:
         raise Unresolved(f'dispatch caller: {d.decode("latin-1")} has no balanced body')
-    # The pin: D calls the router this fingerprint resolved, by a name that binds to it — R defined
-    # once in D's module, and not shadowed inside D.
+    return d.decode('latin-1'), ds, de, lo, hi
+
+
+def _calls_router(data, c, R):
+    """The pin: the callee calls R by a name that binds to the resolved R — R's one definition in
+    the callee's module, not shadowed inside the callee."""
+    name, ds, de, lo, hi = c
     r = R[0].encode('latin-1')
     rdefs = [m.start() + lo for m in re.finditer(rb'function ' + re.escape(r) + rb'\(', data[lo:hi])]
     body = data[ds:de]
-    if (rdefs != [R[1]] or not re.search(rb'(?<![\w$.])' + re.escape(r) + rb'\(', body[len(head):])
-            or R[0] in bound_names(body.decode('latin-1'))):
-        raise Unresolved(f'dispatch caller: {d.decode("latin-1")} does not call the resolved router {R[0]}'
-                         ' (defined once in its module, unshadowed)')
-    return d.decode('latin-1'), ds, de
+    head_len = len(b'function ' + name.encode('latin-1') + b'(')
+    return (rdefs == [R[1]] and bool(re.search(rb'(?<![\w$.])' + re.escape(r) + rb'\(', body[head_len:]))
+            and R[0] not in bound_names(body.decode('latin-1')))
 
 
 def definition_containing(data, name, needle, what):

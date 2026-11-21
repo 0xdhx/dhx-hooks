@@ -180,6 +180,17 @@ command -v jq >/dev/null 2>&1 || die "jq is required to enumerate the manifest"
 #               clears `updatedInput` and drops `allow` before applying any decision, so
 #               no two producers can race on a Monitor command and the enumeration
 #               needs no Monitor arm.
+#               2.1.330 (read 2026-11-21): getMatchingHooks gained a pre-filter before the
+#               dispatch gate. When the call's tool name is REPL, Eval or Poll (and a
+#               print-mode output format is set, and the tool_use_id is not a plugin's), a
+#               hook is kept only if its matcher names that tool as a word (REPL and Eval
+#               stand for each other), or its matcher would not match an arbitrary name
+#               (`NoSuchTool`: a specific matcher, left to the gate), or one of its `if`
+#               conditions names it, or it is internal (plus PostToolUse carve-outs); so a
+#               match-all matcher ("", "*", ".*") stops running on those three tools in
+#               print mode. It only narrows, and only for those names: a Bash
+#               call never sets the filter's tool, so Bash routing is unchanged and the
+#               mirror needs no change.
 #   normalizer  strips a trailing [1m]/[2m] for Pre/PostModelSwitch only.
 #   router      (tool, matcher, permissive, aliases, _, tool_input):
 #

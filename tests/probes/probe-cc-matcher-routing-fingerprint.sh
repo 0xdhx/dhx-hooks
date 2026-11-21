@@ -74,8 +74,11 @@
 # WHAT IT DOES NOT CLAIM: it resolves the cluster from literal anchors (see the lib's header).
 # A routing change made OUTSIDE the cluster — a new caller that bypasses it, a widening applied
 # before the caller — is invisible here. That includes getMatchingHooks' own selection around D (v6): the
-# other-name widening (`throughFamilyOnly`, `matcherMetThroughOtherName`), the device-forwarded own-tool set
-# and the project-settings carve-outs are located through, never hashed. So is the body of CC's regex subset engine (the
+# other-name widening (`throughFamilyOnly`, `matcherMetThroughOtherName`), the device-forwarded own-tool set,
+# the project-settings carve-outs and (2.1.330) the REPL / Eval / Poll name pre-filter, a second
+# `F(<id>.matcher,` callee that does not call the router (G14), are located through, never hashed — the
+# inert verdict compares the pre-filter as its role P, so a build that adds, drops or changes one never
+# auto-records. So is the body of CC's regex subset engine (the
 # function X calls only on its diskless branch; a local session never reaches it) and anything
 # behind the gate's pinned `host.launchOptions.diskless()` read (what sets that option). Differential verification of
 # BASH_MATCHER_FILTER itself is the brief's criterion 1 and is NOT this probe.
@@ -633,12 +636,29 @@ if mutant dnoimport 's = s.replace("function Qxn(e,n,r,s,h){", "function Qxz(e,n
     && ok "G13c D neither defined in nor imported by getMatchingHooks' module: exit 2 UNRESOLVED" \
     || bad "G13c no definition: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
 fi
-# G9 — two distinct per-hook matcher callees in getMatchingHooks: ambiguous, UNRESOLVED.
+# G9 — a second per-hook matcher callee that getMatchingHooks' module neither defines nor imports: every
+# callee must be located before the pin picks D (2026-11-21), so an unlocatable one stops resolution.
 if mutant dtwocall 's = s.replace("return!Qxn(un.matcher,L,", "return!Qxm(un.matcher,L,")'; then
   fp "$TMP/dtwocall.js" $GNV
-  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED dispatch caller: getMatchingHooks LPn makes 2 distinct' <<<"$FP_ERR" \
-    && ok "G9 getMatchingHooks calls two different functions per hook: exit 2 UNRESOLVED" \
-    || bad "G9 two callees: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q "^UNRESOLVED dispatch caller: 0 \`function Qxm(\` definition(s) in getMatchingHooks' module, and it does not import that name" <<<"$FP_ERR" \
+    && ok "G9 getMatchingHooks calls a second matcher function it cannot be traced to: exit 2 UNRESOLVED" \
+    || bad "G9 unlocatable second callee: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
+fi
+# G14 — the 2.1.330 shape: getMatchingHooks also calls a matcher function of its own that does NOT call
+# the router (2.1.330 `wot`, a word test of the matcher against REPL / Eval / Poll). D is the one callee
+# the pin accepts; the other is getMatchingHooks' selection, located through and not hashed: same sha.
+if mutant dprefilter 's = s.replace("return!Qxn(un.matcher,L,void 0,s,q)}", "return!Qxn(un.matcher,L,void 0,s,q)&&!Pqz(un.matcher,L)}").replace("):[]]);", "):[]]);function Pqz(e,o){return(e??\"\").split(/\\W+/).some((r)=>r===o)}", 1)'; then
+  fp "$TMP/dprefilter.js" $GNV
+  [ "$FP_RC" = 0 ] && [ "$FP_SHA" = "$F316" ] && [ "$FP_SYM" = "$SYM316" ] \
+    && ok "G14 a second matcher callee that does not call the router (the 2.1.330 pre-filter shape): D stays Qxn, same sha" \
+    || bad "G14 pre-filter callee: rc=$FP_RC sha='${FP_SHA:0:12}' want '${F316:0:12}' sym='$FP_SYM' — $FP_ERR"
+fi
+# G15 — two callees that both pass the pin: which one is D cannot be told, UNRESOLVED.
+if mutant dtwopin 's = s.replace("return!Qxn(un.matcher,L,void 0,s,q)}", "return!Qxn(un.matcher,L,void 0,s,q)&&!Pqz(un.matcher,L)}").replace("):[]]);", "):[]]);function Pqz(e,o){return GV(o,e)}", 1)'; then
+  fp "$TMP/dtwopin.js" $GNV
+  [ "$FP_RC" = 2 ] && [ -z "$FP_SHA" ] && grep -q '^UNRESOLVED dispatch caller: getMatchingHooks LPn makes 2 distinct .* (Pqz,Qxn), 2 of them calling the resolved router GV' <<<"$FP_ERR" \
+    && ok "G15 two matcher callees both calling the router: exit 2 UNRESOLVED" \
+    || bad "G15 two pinned callees: rc=$FP_RC sha='${FP_SHA:0:12}' err='$FP_ERR'"
 fi
 # G10 — D's free names share the cluster's numbering: the event set D reads re-pointed at another binding moves the sha.
 if mutant dfree 's = s.replace("ioe.has(y),h,r,", "Ioe.has(y),h,r,")'; then

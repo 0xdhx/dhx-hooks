@@ -1238,8 +1238,10 @@ function defOfFunction(side, mi, fnNode) {
 }
 
 // D: the one top-level function holding DISPATCH_ANCHOR is getMatchingHooks. Every call in it whose first argument
-// is `<id>.matcher` must resolve, by binding, to ONE function declaration D, and D must call the router R (by
-// binding: the pin the v6 fingerprint checks by name within the module).
+// is `<id>.matcher` must resolve, by binding, to one function declaration, and exactly one of those must call the
+// router R (by binding: the pin the v6 fingerprint checks by name within the module) — that one is D. 2.1.330 added a
+// second callee that does not call R (`wot`, a word test of the matcher against REPL / Eval / Poll): getMatchingHooks'
+// own selection, located through and not compared, as the fingerprint lib treats it.
 function resolveDispatch(side, R) {
   const a = findAnchor(side, DISPATCH_ANCHOR, 'dispatch caller (getMatchingHooks)');
   const mFn = topFunctionAt(a.mi, a.offset, 'dispatch caller (getMatchingHooks)');
@@ -1249,17 +1251,25 @@ function resolveDispatch(side, R) {
     const a0 = n.arguments[0];
     if (!a0 || a0.type !== 'MemberExpression' || a0.computed || a0.property.name !== 'matcher') return;
     const d = side.resolveId(a.mi, n.callee);
-    callees.set(d.kind === 'def' ? d.key : `${d.kind}:${n.callee.name}`, d);
+    const k = d.kind === 'def' ? d.key : `${d.kind}:${n.callee.name}`;
+    if (!callees.has(k)) callees.set(k, d);  // insertion order = first call site in getMatchingHooks
   });
-  if (callees.size !== 1) throw new Unresolved(`dispatch caller: getMatchingHooks has ${callees.size} distinct \`F(<id>.matcher,…)\` callee(s) (exactly one expected)`);
-  const d = [...callees.values()][0];
-  if (d.kind !== 'def' || d.b.decls.length !== 1 || d.b.decls[0].type !== 'FunctionDeclaration') throw new Unresolved('dispatch caller: getMatchingHooks\' matcher callee is not one function declaration');
-  let callsR = false;
-  walkNodes(d.b.decls[0].body, (n) => {
-    if (n.type === 'CallExpression' && n.callee.type === 'Identifier') { const t = side.resolveId(d.mod, n.callee); if (t.kind === 'def' && t.key === R.key) callsR = true; }
-  });
-  if (!callsR) throw new Unresolved(`dispatch caller ${d.b.name}: does not call the resolved router ${R.b.name}`);
-  return d;
+  if (callees.size === 0) throw new Unresolved('dispatch caller: getMatchingHooks has 0 distinct `F(<id>.matcher,…)` callee(s) (at least one expected)');
+  for (const d of callees.values()) {
+    if (d.kind !== 'def' || d.b.decls.length !== 1 || d.b.decls[0].type !== 'FunctionDeclaration') throw new Unresolved('dispatch caller: getMatchingHooks\' matcher callee is not one function declaration');
+  }
+  const callsRouter = (d) => {
+    let callsR = false;
+    walkNodes(d.b.decls[0].body, (n) => {
+      if (n.type === 'CallExpression' && n.callee.type === 'Identifier') { const t = side.resolveId(d.mod, n.callee); if (t.kind === 'def' && t.key === R.key) callsR = true; }
+    });
+    return callsR;
+  };
+  const all = [...callees.values()];
+  const pinned = all.filter(callsRouter);
+  if (all.length === 1 && pinned.length === 0) throw new Unresolved(`dispatch caller ${all[0].b.name}: does not call the resolved router ${R.b.name}`);
+  if (pinned.length !== 1) throw new Unresolved(`dispatch caller: getMatchingHooks has ${all.length} distinct \`F(<id>.matcher,…)\` callee(s) (${all.map((d) => d.b.name).join(',')}), ${pinned.length} of them calling the resolved router ${R.b.name} (exactly one expected)`);
+  return { d: pinned[0], others: all.filter((d) => d !== pinned[0]) };
 }
 
 function resolveRoles(side) {
@@ -1306,7 +1316,10 @@ function resolveRoles(side) {
   // dispatch caller D (fingerprint v6): the gate getMatchingHooks runs every settings / plugin hook's matcher
   // through. Deferred, not thrown: a D that does not resolve is an unresolved item (verdictIn), so a hunk found
   // in the other roles still decides, and the verdict is never harmless without D compared.
-  try { roles.D = resolveDispatch(side, r); } catch (e) { if (!(e instanceof Unresolved)) throw e; roles.D = null; roles.dMissing = e.message; }
+  // P (2026-11-21): getMatchingHooks' OTHER matcher callees, the ones that do not call R (2.1.330 `wot`, its
+  // REPL / Eval / Poll pre-filter), in first-call order. Not fingerprinted, but compared: a pre-filter that
+  // appears, goes, or changes can stop a hook matching, so it is never harmless by omission.
+  try { const dp = resolveDispatch(side, r); roles.D = dp.d; roles.P = dp.others; } catch (e) { if (!(e instanceof Unresolved)) throw e; roles.D = null; roles.P = []; roles.dMissing = e.message; }
   // compile: `try{let <id>=X(<R's matcher param>)` | `try{let <id>=new RegExp(<matcher>)`
   const mParam = rFn.params[1];
   let site = null;
@@ -1863,6 +1876,9 @@ class Comparison {
       if (!a || !b) { this.hunks.push(`role ${k}: present in ${a ? 'old' : 'new'} only`); continue; }
       if (!this.pairDefs(a, b)) this.hunks.push(`role ${k}: ${a.key} / ${b.key} already paired otherwise`);
     }
+    const oP = oRoles.P || [], nP = nRoles.P || [];
+    if (oP.length !== nP.length) this.hunks.push(`role P: getMatchingHooks calls ${oP.length} old / ${nP.length} new matcher function(s) besides D (${[...oP, ...nP].map((d) => d.b.name).join(',') || 'none'})`);
+    else oP.forEach((a, i) => { if (!this.pairDefs(a, nP[i])) this.hunks.push(`role P${i}: ${a.key} / ${nP[i].key} already paired otherwise`); });
     while (this.queue.length) {
       if (this.compared.size > MAX_MEMBERS) { this.unresolved.push(`closure exceeds ${MAX_MEMBERS} definitions; frontier: ${this.queue.slice(0, 5).map(([a, b]) => `${a.key}~${b.key}`).join(', ')}`); break; }
       const [od, nd] = this.queue.shift();
@@ -1888,6 +1904,7 @@ class Effects {
     for (const d of defs) {
       if (this.side.boundary.has(d.key)) continue;
       if (this.isFnDef(d)) continue;
+      if (this.isPrimitiveConst(d)) continue;
       let refs;
       try { refs = this.side.allRefs(d.mod, d.b); } catch (e) { if (e instanceof Unresolved) { this.cmp.unresolved.push(`effects ${this.tag} ${d.key}: ${e.message}`); continue; } throw e; }
       for (const { mi, id } of refs) { this.checked++; this.ref(mi, id, d, 0); }
@@ -1984,6 +2001,20 @@ class Effects {
     let refs;
     try { refs = this.side.allRefs(mi, b); } catch (e) { if (e instanceof Unresolved) { this.cmp.unresolved.push(`effects ${this.tag} alias ${key}: ${e.message}`); return; } throw e; }
     for (const r of refs) { this.checked++; this.ref(r.mi, r.id, d, depth + 1); }
+  }
+  // A binding declared once with a primitive literal (string, number, boolean, null, or a template with no `${}`) and
+  // never written in its own module: no reference can change it — a primitive is copied, not shared, and an ESM import
+  // is a read-only view, so the only writes possible are the defining module's, which `writes` lists (2026-11-21: 2.1.330's
+  // REPL / Eval / Poll name constants `Eo` / `_Z` / `Ko`, reached through the pre-filter P, read as 70 false hunks).
+  // A RegExp literal is an object and stays checked. Its VALUE is still compared by the pairing.
+  isPrimitiveConst(d) {
+    const { mod: mi, b } = d;
+    if (mi.directEval || b.decls.length !== 1 || b.writes.length) return false;
+    const x = b.decls[0];
+    if (x.type !== 'VariableDeclarator' || x.id.type !== 'Identifier' || !x.init) return false;
+    const v = x.init;
+    return (v.type === 'Literal' && !v.regex && !(typeof v.value === 'object' && v.value !== null) && v.bigint === undefined)
+      || (v.type === 'TemplateLiteral' && v.expressions.length === 0);
   }
   isDefinitionWrite(mi, id) { const p = id.__p; return (p.type === 'AssignmentExpression' && p.left === id) || (p.type === 'VariableDeclarator' && p.id === id); }
   isClosureKey(key) { return this.cmp.pairs.has(key) || this.cmp.rpairs.has(key); }

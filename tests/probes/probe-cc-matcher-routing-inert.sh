@@ -172,7 +172,7 @@ mut() {
 }
 pair() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$PAIRS"; }
 mkdir -p "$TMP/m" "$TMP/mstat"
-MUTANTS=37
+MUTANTS=41
 
 # --- the controls ----------------------------------------------------------------------------
 pair NULL302 "$FX/2.1.302" "$FX/2.1.302"
@@ -248,6 +248,26 @@ pair DNOCALL "$FX/2.1.302" "$TMP/m/DNOCALL"
 mut DPIN 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"return n===void 0||!e||Gee(n,vnt(y,e),","replace":"return n===void 0||!e||vne(n,vnt(y,e),"}]}' &
 throttle
 pair DPIN "$FX/2.1.302" "$TMP/m/DPIN"
+# DPREFILTER (2026-11-21, the 2.1.330 shape): getMatchingHooks also calls a matcher function of its own that does not
+# call the router (2.1.330 `wot`, a word test against REPL / Eval / Poll) -> D is still g6r, and the new callee is role
+# P: one that appears reads not harmless (it can stop a hook matching); DPREFILTERSELF, the same build against itself,
+# pairs P with P and reads harmless. DTWOPIN: both callees call the router -> D cannot be told apart.
+mut DPREFILTER 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"return g6r(dn.matcher,on,qn,s,V)","replace":"return g6r(dn.matcher,on,qn,s,V)&&Pqz(dn.matcher,on)"},{"mod":"chunk-8242685m.js","find":"function g6r(e,n,r,s,h){","replace":"function Pqz(e,o){return String(e).split(/[^A-Za-z]+/).some((r)=>r===o)}function g6r(e,n,r,s,h){"}]}' &
+throttle
+pair DPREFILTER "$FX/2.1.302" "$TMP/m/DPREFILTER"
+pair DPREFILTERSELF "$TMP/m/DPREFILTER" "$TMP/m/DPREFILTER"
+mut DTWOPIN 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"return g6r(dn.matcher,on,qn,s,V)","replace":"return g6r(dn.matcher,on,qn,s,V)&&Pqz(dn.matcher,on)"},{"mod":"chunk-8242685m.js","find":"function g6r(e,n,r,s,h){","replace":"function Pqz(e,o){return Gee(o,e)}function g6r(e,n,r,s,h){"}]}' &
+throttle
+pair DTWOPIN "$FX/2.1.302" "$TMP/m/DTWOPIN"
+# PRIMSELF (2026-11-21): a module constant holding a primitive literal, read by a closure function (2.1.330's `Ko="Poll"`,
+# 2.1.325's work-budget numbers), compared with itself -> no effects hunk (a primitive is copied, never shared): harmless.
+# PRIMW: the same constant also written by its own module -> its references are checked again: not harmless.
+mut PRIMSELF 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"function g6r(e,n,r,s,h){let y=s.hook_event_name;return n===void 0||","replace":"function g6r(e,n,r,s,h){let y=s.hook_event_name;return Math.min(zzP,1)&&n===void 0||"}],"append":[{"mod":"chunk-8242685m.js","text":"\nvar zzP=512;\n"}]}' &
+throttle
+pair PRIMSELF "$TMP/m/PRIMSELF" "$TMP/m/PRIMSELF"
+mut PRIMW 2.1.302 '{"edits":[{"mod":"chunk-8242685m.js","find":"function g6r(e,n,r,s,h){let y=s.hook_event_name;return n===void 0||","replace":"function g6r(e,n,r,s,h){let y=s.hook_event_name;return Math.min(zzP,1)&&n===void 0||"}],"append":[{"mod":"chunk-8242685m.js","text":"\nvar zzP=512;zzP++;\n"}]}' &
+throttle
+pair PRIMW "$TMP/m/PRIMW" "$TMP/m/PRIMW"
 # --- the two proofs a rewrite rests on ------------------------------------------------------
 # R2 (`x||!1` vs `x`) holds only if x is never a falsy value other than false. R2POS: the caller's
 # trailing `||!1` alone, over the real router (proved) -> harmless. R2NEG: the same, but the router's
@@ -387,6 +407,11 @@ expect OTHERSHAPE 2 '^UNRESOLVED caller JSe: its first statement is not' "a call
 expect DGATE 1 '^HUNK g6r~g6r' "the dispatch caller's tool===void 0 arm dropped reads not harmless, the dispatch caller named"
 expect DNOCALL 1 '^UNRESOLVED new dispatch caller: getMatchingHooks has 0 distinct' "getMatchingHooks no longer calling the dispatch caller: D unresolved on the new side, not harmless"
 expect DPIN 1 '^UNRESOLVED new dispatch caller g6r: does not call the resolved router Gee' "a dispatch caller that no longer calls the router is refused by the pin, not harmless"
+expect DPREFILTER 1 '^HUNK role P: getMatchingHooks calls 0 old / 1 new matcher function\(s\) besides D \(Pqz\)' "a new getMatchingHooks matcher callee that does not call the router (the 2.1.330 pre-filter shape): D stays g6r, the new pre-filter reads not harmless"
+expect DPREFILTERSELF 0 '^VERDICT harmless$' "the pre-filter shape against itself: D and the pre-filter P each paired, harmless"
+expect DTWOPIN 1 '^UNRESOLVED new dispatch caller: getMatchingHooks has 2 distinct .* 2 of them calling the resolved router Gee' "two matcher callees both calling the router: D unresolved on the new side, not harmless"
+expect PRIMSELF 0 '^VERDICT harmless$' "a primitive module constant read by the dispatch caller, against itself: no effects hunk, harmless"
+expect PRIMW 1 '^HUNK effects .*zzP' "the same constant written by its own module: its references are checked, not harmless"
 b=$(block R2POS)
 grep -q '^EXIT 0$' <<<"$b" && grep -q '^RULE R2 ' <<<"$b" && ok "R2POS — the caller's trailing \`||!1\` alone, over the real router, is proved (falsy=>false) and harmless" || { bad "R2POS: want harmless with RULE R2:"; sed 's/^/     | /' <<<"$b" | cut -c1-240 | head -12; }
 expect R2NEG 1 '^HUNK .*R2: .*not proved falsy=>false' "R2NEG — the same rewrite over a router that can return 0 is refused"
@@ -405,9 +430,9 @@ expect LOCALSWAP 1 '^HUNK .*a local reference is rebound' "a local reference re-
 expect DEFSWAP 1 '^HUNK .*rebound: old .*P2' "a call re-pointed at a definition already paired with another reads not harmless"
 expect DECLW 1 '^HUNK effects .*qFt.*a member of it is assigned' "a table written by a top-level statement that also declares it reads not harmless"
 expect DYNSCOPE 1 '^HUNK effects .*f\$r.*a member of it is assigned' "the second of two functions destructuring the same name from a dynamic import, writing it, reads not harmless"
-# No negative cell may ever read harmless (FACTORYSELF is a self-comparison, a positive) — said once more as a sweep, so a cell added later without
+# No negative cell may ever read harmless (FACTORYSELF, DPREFILTERSELF and PRIMSELF are self-comparisons, positives) — said once more as a sweep, so a cell added later without
 # its own expect line is still covered.
-harmless=$(awk '/^=== /{c=$2} /^VERDICT harmless$/{print c}' "$TMP/batch.out" | grep -vxE 'NULL302|NULL304|POS|R2POS|LINKED|LINKEDSELF|FACTORYSELF' | tr '\n' ' ')
+harmless=$(awk '/^=== /{c=$2} /^VERDICT harmless$/{print c}' "$TMP/batch.out" | grep -vxE 'NULL302|NULL304|POS|R2POS|LINKED|LINKEDSELF|FACTORYSELF|DPREFILTERSELF|PRIMSELF' | tr '\n' ' ')
 [ -z "$harmless" ] && ok "sweep: only the NULL and positive cells read harmless" || bad "sweep: negative cell(s) read harmless: $harmless"
 # Analysed once per verdict: each verdict's STATS line (stderr, INERT_STATS=1) counts module states and statement
 # parses made twice; both must be 0, on every pair.
