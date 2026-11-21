@@ -190,7 +190,7 @@ printf '%s' "$INPUT" | _dhx_child dirty-tree bash /home/dhx/.claude/hooks/dhx-di
 # $CLAUDE_ENV_FILE, which this dispatcher inherits from CC and its children see.
 # < /dev/null: the hook ignores stdin (no JSON parsing). Silent on happy path.
 _dhx_child grep-fn-cap bash /home/dhx/.claude/hooks/dhx-grep-fn-cap.sh < /dev/null
-# (gsd-drift-surface left this dispatcher 2026-11-21, design note F8: its whole output was a stderr
+# (gsd-drift-surface left this dispatcher 2026-11-21, design note F8, its script now an inert stub: its whole output was a stderr
 # block that reached no one. The status line's drift segment shows the drift and its persistence
 # from ~/.cache/dhx/gsd-drift-first-seen.json, and /dhx:statusline triad lists it;
 # tests/probes/probe-gsd-drift-statusline-cache.js.)
