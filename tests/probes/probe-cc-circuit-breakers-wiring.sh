@@ -129,7 +129,10 @@ ck $? "baseline carries the bypass helper's whole numbered declaration (the redu
 grep -qE '^bypass caller (reducer|function )' "$BASELINE"
 ck $? "baseline carries the bypass helper's callers (the wrapper the reducer calls since 2.1.316, or the reducer)"
 grep -q '^generic other$' "$BASELINE"; ck $? "baseline pins the generic cd-compound-read ask as type:\"other\""
-grep -qE '^callers crashIsObjection set=[0-9]+ read=[0-9]+$' "$BASELINE"; ck $? "baseline carries the per-copy crashIsObjection caller counts"
+# Per copy (`set=N read=M`), or raw over the copy count (`set=N/C read=M/C`) when a setting module's source rides in
+# only some copies — 2.1.330's git-push / PR deny-rule pre-check (`Rs`) is text in 2 of 3 (2026-11-21). Either form pins
+# every count, so a new site still drifts.
+grep -qE '^callers crashIsObjection (set=[0-9]+ read=[0-9]+|set=[0-9]+/[1-9][0-9]* read=[0-9]+/[1-9][0-9]*)$' "$BASELINE"; ck $? "baseline carries the crashIsObjection caller counts (per copy, or raw over the copy count)"
 grep -q '^resolver exclude _?.excludedFromModeBypassAllow?.()===!0$' "$BASELINE" && grep -q '^resolver answers ' "$BASELINE"
 ck $? "baseline carries the effective-mode resolver's bypass-exclusion terms"
 

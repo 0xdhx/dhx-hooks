@@ -42,7 +42,10 @@
 #      component), so an arity fingerprint keyed on it drifts on every rebuild. Counts are
 #      divided by the bundle copy count, taken from check 2 as (anchor windows that fingerprinted
 #      their own anchor) / (distinct fingerprints) — each distinct reducer segment recurs once
-#      per copy; an uneven split is emitted raw (`set=9/2`), which is itself a drift.
+#      per copy; an uneven split is emitted raw (`set=9/2`), which is itself a drift. 2.1.330 is the first
+#      accepted raw baseline (`set=56/3 read=12/3`): its new git-push / PR deny-rule pre-check (`Rs`, calling the
+#      inner rule checker with `crashIsObjection:!0`) is source text in 2 of the 3 copies, so its two sites do not
+#      divide by 3 (docs/decisions.md 2026-11-21).
 #   5. RESOLVER — the effective-mode resolver's bypass-exclusion terms: the disjunction that
 #      answers "auto"/"default" instead of the session's bypass mode for a tool, so the reducer
 #      (check 2) never sees bypass for it. Both recent bypass removals landed HERE, not in the
