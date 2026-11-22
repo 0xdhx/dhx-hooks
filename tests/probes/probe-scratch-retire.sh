@@ -16,6 +16,8 @@
 #   7. restore puts a moved tree back as a directory; moves.jsonl records move and restore
 #   8. a tree some process has as its cwd is refused (in use)
 #   9. a clean full run: apply rc 0, verify rc 0, and the cache count no longer includes the trees
+#  10. deletion-list: a tree cited only by records is delete-whole; a tree with a replay, required or
+#      unresolved path keeps that path and lists only the uncited remainder; nothing is deleted
 #
 # Run: bash tests/probes/probe-scratch-retire.sh
 # SAFE_FOR_LIVE: yes   (mktemp fixture only; never reads or moves the live cache)
@@ -32,18 +34,19 @@ T=$(mktemp -d)
 SLEEPER=
 trap '[[ -n "$SLEEPER" ]] && kill "$SLEEPER" 2>/dev/null; rm -rf "${T:?}"' EXIT
 C="$T/cache"; R="$T/retired/2026-11-21"; P="$T/repos"
-mkdir -p "$C/alpha/sub" "$C/beta" "$C/gamma" "$P/r1/reports" "$P/r1/.planning/backlog" "$P/r1/scripts" "$T/mem"
+mkdir -p "$C/alpha/sub" "$C/beta" "$C/gamma" "$C/delta" "$P/r1/reports" "$P/r1/.planning/backlog" "$P/r1/scripts" "$T/mem"
 echo a > "$C/alpha/cited.txt"; echo b > "$C/alpha/sub/x"; echo c > "$C/beta/data.jsonl"; echo d > "$C/gamma/g"
-echo keep > "$C/unlisted"
+echo keep > "$C/unlisted"; echo z > "$C/delta/z"
 git -C "$P/r1" init -q
 echo 'see ~/.cache/dhx/alpha/cited.txt for the run' > "$P/r1/reports/r.md"
 echo 'corpus at ~/.cache/dhx/alpha/sub' >> "$P/r1/reports/r.md"
+echo 'ran in ~/.cache/dhx/delta' > "$P/r1/reports/d.md"
 echo 'data: /home/x/.cache/dhx/beta/data.jsonl' > "$P/r1/.planning/backlog/open.md"
 echo 'open("$HOME/.cache/dhx/gamma/g")' > "$P/r1/scripts/use.py"
 echo 'old path ~/.cache/dhx/alpha/gone.txt' > "$P/r1/reports/gone.md"
 echo 'self ~/.cache/dhx/beta/data.jsonl' > "$P/r1/docs-self.md"
 mkdir -p "$P/r1/scripts/scratch-retire"; echo 'x ~/.cache/dhx/gamma/s' > "$P/r1/scripts/scratch-retire/n.txt"; echo s > "$C/gamma/s"
-printf 'alpha\nbeta\ngamma\n' > "$T/trees.txt"
+printf 'alpha\nbeta\ngamma\ndelta\n' > "$T/trees.txt"
 printf '%s\treplay\tfixture corpus\n' "$C/alpha/sub" > "$T/ov.tsv"
 
 mf() { python3 -I "$D/manifest.py" --trees "$T/trees.txt" --overrides "$T/ov.tsv" --cache "$C" --retired "$R" \
@@ -105,12 +108,21 @@ check_if "8. the stop names the holder" grep -q 'STOP  alpha: in use by pid' "$T
 before=$(find "$C" | wc -l)
 mv_ apply --approve "$SHA" >/dev/null; rc=$?
 check_if "9. apply rc 0 ($rc)" [ "$rc" = 0 ]
-check_if "9. every tree linked" [ -L "$C/alpha" -a -L "$C/beta" -a -L "$C/gamma" ]
+check_if "9. every tree linked" [ -L "$C/alpha" -a -L "$C/beta" -a -L "$C/gamma" -a -L "$C/delta" ]
 mv_ verify > "$T/out9"; rc=$?
 check_if "9. verify rc 0 ($rc)" [ "$rc" = 0 ]
 after=$(find "$C" | wc -l)
-check_if "9. cache count drops to root + unlisted + 3 links ($before -> $after)" [ "$after" = 5 ]
+check_if "9. cache count drops to root + unlisted + 4 links ($before -> $after)" [ "$after" = 6 ]
 check_if "9. unlisted entry untouched" [ -f "$C/unlisted" -a ! -L "$C/unlisted" ]
+
+# 10. deletion list
+python3 -I "$D/deletion-list.py" --manifest "$T/m/manifest.json" --out "$T/dl" >/dev/null; rc=$?
+act() { jq -r --arg t "$1" '.rows[] | select(.tree == $t) | "\(.action) \(.entries)"' "$T/dl/deletion-list.json"; }
+check_if "10. deletion-list rc 0 ($rc)" [ "$rc" = 0 ]
+check_if "10. record-only tree is delete-whole ($(act delta))" [ "$(act delta)" = "delete-whole 2" ]
+check_if "10. replay path kept, remainder is cited.txt only ($(act alpha))" [ "$(act alpha)" = "keep-part 1" ]
+check_if "10. unresolved path kept, never listed ($(act beta))" [ "$(act beta)" = "keep-part 0" ]
+check_if "10. nothing deleted" [ -f "$R/alpha/sub/x" -a -f "$R/delta/z" ]
 
 echo
 echo "$PASS passed, $FAIL failed"
