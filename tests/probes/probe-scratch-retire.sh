@@ -21,6 +21,8 @@
 #  11. delete.py: a wrong --approve is refused with nothing written; apply writes an archive that lists
 #      exactly the expected entries, then deletes only the listed paths (kept paths and the directories
 #      above them stay), and removes a deleted tree's now-dangling cache link
+#  12. a read-only directory inside a listed tree does not stop the delete; finish deletes only what the
+#      recorded archive lists, keeping a file added after the archive
 #
 # Run: bash tests/probes/probe-scratch-retire.sh
 # SAFE_FOR_LIVE: yes   (mktemp fixture only; never reads or moves the live cache)
@@ -35,7 +37,7 @@ check_if() { local n="$1"; shift; if "$@"; then check "$n" 1; else check "$n" 0;
 T=$(mktemp -d)
 [[ -n "$T" && -d "$T" ]] || { echo "FAIL fixture setup: mktemp -d failed"; exit 1; }
 SLEEPER=
-trap '[[ -n "$SLEEPER" ]] && kill "$SLEEPER" 2>/dev/null; rm -rf "${T:?}"' EXIT
+trap '[[ -n "$SLEEPER" ]] && kill "$SLEEPER" 2>/dev/null; chmod -R u+rwx "${T:?}" 2>/dev/null; rm -rf "${T:?}"' EXIT
 C="$T/cache"; R="$T/retired/2026-11-21"; P="$T/repos"
 mkdir -p "$C/alpha/sub" "$C/beta" "$C/gamma" "$C/delta" "$P/r1/reports" "$P/r1/.planning/backlog" "$P/r1/scripts" "$T/mem"
 echo a > "$C/alpha/cited.txt"; echo b > "$C/alpha/sub/x"; echo c > "$C/beta/data.jsonl"; echo d > "$C/gamma/g"
@@ -138,6 +140,28 @@ check_if "11. archive lists 4 entries (delta, delta/z, alpha/cited.txt, gamma/s)
 check_if "11. listed paths gone" [ ! -e "$R/delta" -a ! -e "$R/alpha/cited.txt" -a ! -e "$R/gamma/s" ]
 check_if "11. kept path and its parent stay" [ -f "$R/alpha/sub/x" -a -d "$R/alpha" -a -f "$R/beta/data.jsonl" -a -f "$R/gamma/g" ]
 check_if "11. deleted tree's dangling cache link removed; kept trees' links stay" [ ! -L "$C/delta" -a -L "$C/alpha" ]
+
+# 12. read-only dir + finish (a second fixture tree set, its own manifest and list)
+C2="$T/c2"; R2="$T/r2/2026-11-21"; P2="$T/p2"
+mkdir -p "$C2/eps/ro/sub" "$C2/zet" "$P2/r/reports"; git -C "$P2/r" init -q
+echo e > "$C2/eps/ro/sub/f"; echo z > "$C2/zet/z"; chmod 555 "$C2/eps/ro/sub" "$C2/eps/ro"
+echo 'ran in ~/.cache/dhx/eps and ~/.cache/dhx/zet' > "$P2/r/reports/x.md"
+printf 'eps\nzet\n' > "$T/trees2.txt"
+S2=$(python3 -I "$D/manifest.py" --trees "$T/trees2.txt" --cache "$C2" --retired "$R2" --repos "$P2" --memory "$T/mem" --out "$T/m2" | sed -n 's/^MANIFEST_SHA256=//p')
+python3 -I "$D/move.py" apply --manifest "$T/m2/manifest.json" --approve "$S2" >/dev/null
+python3 -I "$D/deletion-list.py" --manifest "$T/m2/manifest.json" --out "$T/m2" >/dev/null
+L2=$(sha256sum "$T/m2/deletion-list.json" | cut -c1-64)
+python3 -I "$D/delete.py" apply --list "$T/m2/deletion-list.json" --approve "$L2" --archive "$T/b.tar.zst" >/dev/null 2>&1; rc=$?
+check_if "12. read-only directory: apply rc 0 ($rc), tree gone" [ "$rc" = 0 -a ! -e "$R2/eps" -a ! -e "$R2/zet" ]
+# finish: restore zet from the archive, add an unarchived file, then finish
+zstd -d -q -c "$T/b.tar.zst" | tar -C "$R2" -xf - zet; echo late > "$R2/zet/late"
+python3 -I "$D/delete.py" finish --list "$T/m2/deletion-list.json" --approve "$L2" --archive "$T/b.tar.zst" > "$T/out12"; rc=$?
+check_if "12. finish keeps a tree holding an unarchived file (rc $rc)" [ "$rc" = 3 -a -f "$R2/zet/late" ] && grep -q 'KEPT (not wholly in the archive)' "$T/out12"
+rm -f "$R2/zet/late"
+python3 -I "$D/delete.py" finish --list "$T/m2/deletion-list.json" --approve "$L2" --archive "$T/b.tar.zst" >/dev/null; rc=$?
+check_if "12. finish deletes what the archive holds (rc $rc)" [ "$rc" = 0 -a ! -e "$R2/zet" ]
+python3 -I "$D/delete.py" finish --list "$T/m2/deletion-list.json" --approve 00 --archive "$T/b.tar.zst" >/dev/null; rc=$?
+check_if "12. finish with a wrong --approve refused (rc $rc)" [ "$rc" = 2 ]
 
 echo
 echo "$PASS passed, $FAIL failed"

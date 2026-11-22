@@ -4,6 +4,10 @@ operator ruling F4 second half: "Archive, then delete list").
 
   plan    --list L                                   print the top-most paths and the expected count
   apply   --list L --approve SHA --archive A.tar.zst  archive → verify → delete
+  finish  --list L --approve SHA --archive A.tar.zst  finish a delete an apply left part-done: only when
+          moves.jsonl records this list's archive at A with A's current size, and only items every entry
+          of which the archive lists (so nothing unarchived is deleted); read-only directories are made
+          owner-writable first (a fixture copy's read-only dir stopped the first apply, 2026-11-22)
 
 The deletion list comes from deletion-list.py. Its paths are expanded to top-most items: a
 `delete-whole` tree is one item; a `keep-part` tree contributes each entry that is neither kept, inside
@@ -51,6 +55,73 @@ def items(doc):
     return out
 
 
+def _writable(func, path, exc):
+    """rmtree onexc: a read-only directory blocks unlinking its children; make it owner-writable, retry."""
+    if isinstance(exc, PermissionError):
+        parent = os.path.dirname(path)
+        os.chmod(parent, os.stat(parent).st_mode | 0o700)
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.chmod(path, os.stat(path).st_mode | 0o700)
+            shutil.rmtree(path, onexc=_writable)
+        else:
+            func(path)
+        return
+    raise exc
+
+
+def remove(p):
+    if os.path.isdir(p) and not os.path.islink(p):
+        shutil.rmtree(p, onexc=_writable)
+    else:
+        os.unlink(p)
+
+
+def finish(a, doc, m, by, retired, sha):
+    if a.approve != sha:
+        print(f"REFUSED: --approve must be this list's sha256 ({sha}); got {a.approve!r}")
+        return 2
+    rec = None
+    with open(os.path.join(retired, 'moves.jsonl')) as f:
+        for ln in f:
+            r = json.loads(ln)
+            if r.get('op') == 'archive' and r.get('list_sha256') == sha and r.get('path') == a.archive:
+                rec = r
+    if rec is None or not os.path.isfile(a.archive) or os.path.getsize(a.archive) != rec['bytes']:
+        print('REFUSED: no recorded archive of this list at that path with its recorded size')
+        return 2
+    lst = subprocess.run(['bash', '-c', 'zstd -d -q -c -- "$1" | tar -tf -', '_', a.archive], capture_output=True)
+    archived = {ln.rstrip(b'/').decode(errors='surrogateescape') for ln in lst.stdout.split(b'\n') if ln}
+    if lst.returncode != 0 or len(archived) != rec['entries']:
+        print(f'REFUSED: the archive lists {len(archived)} entries, its record says {rec["entries"]}')
+        return 3
+    its = [(p, n) for p, n in items(doc) if os.path.lexists(p)]
+    done = skipped = 0
+    for p, _ in its:
+        ok = os.path.relpath(p, retired) in archived
+        if ok and os.path.isdir(p) and not os.path.islink(p):
+            for dp, dns, fns in os.walk(p):
+                for x in dns + fns:
+                    if os.path.relpath(os.path.join(dp, x), retired) not in archived:
+                        ok = False
+                        break
+                if not ok:
+                    break
+        if not ok:
+            print(f'KEPT (not wholly in the archive): {p}')
+            skipped += 1
+            continue
+        remove(p)
+        done += 1
+    for r in doc['rows']:
+        if r['action'] == 'delete-whole':
+            old = by[r['tree']]['old']
+            if os.path.islink(old) and not os.path.exists(old):
+                os.unlink(old)
+    log(retired, {'op': 'delete-finish', 'items': done, 'kept_unarchived': skipped, 'list_sha256': sha})
+    print(f'FINISHED {done} remaining items deleted, {skipped} kept (not wholly archived)')
+    return 0 if skipped == 0 else 3
+
+
 def log(retired, rec):
     with open(os.path.join(retired, 'moves.jsonl'), 'a') as f:
         f.write(json.dumps({'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), **rec}) + '\n')
@@ -58,7 +129,7 @@ def log(retired, rec):
 
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument('op', choices=('plan', 'apply'))
+    ap.add_argument('op', choices=('plan', 'apply', 'finish'))
     ap.add_argument('--list', required=True)
     ap.add_argument('--approve')
     ap.add_argument('--archive')
@@ -77,6 +148,8 @@ def main(argv):
             print(f'REFUSED: kept path missing: {k["path"]}')
             return 2
     by = {t['name']: t for t in m['trees']}
+    if a.op == 'finish':
+        return finish(a, doc, m, by, retired, sha)
     for r in doc['rows']:
         if r['action'] == 'delete-whole':
             now = walk_tree(r['path'], set())[0]['entries'] if os.path.isdir(r['path']) else -1
@@ -123,10 +196,7 @@ def main(argv):
     print(f'ARCHIVED {listed} entries, {os.path.getsize(a.archive):,} bytes -> {a.archive}')
     freed = 0
     for p, n in its:
-        if os.path.isdir(p) and not os.path.islink(p):
-            shutil.rmtree(p)
-        else:
-            os.unlink(p)
+        remove(p)
         freed += n
     for r in doc['rows']:
         if r['action'] == 'delete-whole':
