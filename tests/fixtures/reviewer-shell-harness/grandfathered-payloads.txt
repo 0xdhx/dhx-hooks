@@ -315,3 +315,15 @@ reports/2026-11-06-close-review-2026-10-12-extractor-per-reference-expansion-pro
 # Added 2026-11-09: written 09:46Z by an executor whose instructions loaded 05:21Z, before the shell-oracle rule (printf stdin-producer review, round 18).
 reports/2026-11-07-presteer-extractor-printf-stdin-script-evidence/review-18.payload.md
 reports/2026-11-07-presteer-extractor-printf-stdin-script-evidence/discuss-codex-20-prompt.md
+# Added 2026-11-21: audit payloads the presteer reader fence generated from pass responses that name the skills script muse-shadow-replay.py (a filename, not a shell-reproduction instruction); kept byte-identical as sent (SessionStart latency arc).
+reports/2026-11-21-presteer-sessionstart-latency-evidence/reader/audit-payload.md
+reports/2026-11-21-presteer-sessionstart-latency-evidence/reader/discuss-codex-1-prompt.md
+reports/2026-11-21-presteer-sessionstart-latency-evidence/reader/discuss-codex-2-prompt.md
+reports/2026-11-21-presteer-sessionstart-latency-evidence/reader/discuss-codex-3-prompt.md
+reports/2026-11-21-presteer-sessionstart-latency-evidence/reader/discuss-codex-4-prompt.md
+reports/2026-11-21-presteer-sessionstart-latency-evidence/reader/discuss-codex-5-prompt.md
+reports/2026-11-21-presteer-sessionstart-latency-scratch-evidence/reader/audit-payload.md
+reports/2026-11-21-presteer-sessionstart-latency-scratch-evidence/reader/discuss-codex-1-prompt.md
+reports/2026-11-21-presteer-sessionstart-latency-scratch-evidence/reader/discuss-codex-2-prompt.md
+reports/2026-11-21-presteer-sessionstart-latency-scratch-evidence/reader/discuss-codex-3-prompt.md
+reports/2026-11-21-presteer-sessionstart-latency-scratch-evidence/reader/discuss-codex-4-prompt.md
