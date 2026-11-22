@@ -79,20 +79,47 @@ _DHX_CF_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start-child-
 # prints the two lines below once; the marker is removed the moment the median is back under
 # budget, so the surface re-arms after a fix -- the one property a never-cleared high-water
 # mark lacks (its first observation claims one bucket, a later lower one reads as "new").
-# Budgets are declared per label in _dhx_child_budget_ms. No label carries one today: the only
-# budget (watch-digest, 1000 ms) left with that child on 2026-11-21 (design note F2), and the
-# children's budgets come from the SessionStart latency brief, which sets them from these logs
-# (.planning/backlog/2026-11-21-sessionstart-latency-health-check-sweeps-key-coverage-walk-and-cache-scratch-trees.md). A budget is an absolute number on purpose: a
-# rolling percentile would normalise the slow linear drift this exists to catch. Fewer than
-# 10 samples: no verdict. Fail-open everywhere: unwritable cache / no $EPOCHREALTIME /
-# a probe that sourced _dhx_child alone (the sampler undefined) -> the child still ran.
+# Budgets are declared per label in _dhx_child_budget (2026-11-21, SessionStart latency brief, operator
+# ruling F2 "Every step, provisional"): every label the dispatcher runs carries one, or sits on the named
+# exemption list with its reason; probe check 8 fails on a dispatched label with neither. Numbers: the
+# 2026-09-19 brief's formula, max(2 x median, median + 500 ms) rounded up to 100 ms, on each label's last
+# 20 samples read 2026-11-21 (health-check from its estimated post-fix ~1 s). Provisional: re-read at the
+# 7-day check from samples taken after _DHX_TM_SINCE only. A budget is an absolute number on purpose: a
+# rolling percentile would normalise the slow linear drift this exists to catch. The notice fires at a
+# median >= budget, so "under budget" is the pass condition. Fewer than 10 valid samples since
+# _DHX_TM_SINCE: no verdict. Fail-open everywhere: unwritable cache / no $EPOCHREALTIME / a probe that
+# sourced _dhx_child alone (the sampler undefined) -> the child still ran.
+# The check is one awk process over every budgeted log: the 2026-09-19 form spawned wc, tail, awk, sort
+# and sed per budgeted label, 437 ms per start with every label budgeted against 49 ms with none
+# (fixture, 2026-11-21); a builtin-only loop measured 49-59 ms, the single awk 3 ms.
 # Probe: tests/probes/probe-session-start-child-timing.sh.
 _DHX_TM_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start-timing"
 _DHX_TM_WINDOW=10
-_dhx_child_budget_ms() {
+# Samples before this epoch (2026-11-22T02:00Z, just after the budget table landed) are not judged, so
+# the median a budget is held to comes from the code the budget was set for.
+_DHX_TM_SINCE=1795317600
+# _dhx_child_budget <label>: sets _DHX_BUDGET to the label's budget in ms, "exempt", or "" (unknown).
+_dhx_child_budget() {
   case "$1" in
-    *) printf '' ;;
+    health-check)          _DHX_BUDGET=2000 ;;  # m20 11,798 pre-fix; ~1,000 estimated after the depth limit
+    dirty-tree)            _DHX_BUDGET=2100 ;;  # m20 1,023 (bimodal: 24-95 clean, 0.9-4.9 s dirty)
+    recovery-net-observer) _DHX_BUDGET=1000 ;;  # m20 445
+    global-canon-coverage) _DHX_BUDGET=800 ;;   # m20 219
+    watch-health)          _DHX_BUDGET=600 ;;   # 54-153 ms over 5 hand runs; no samples before 2026-11-21
+    mods-notice|grep-fn-cap|roadmap-status-vocab|registry-heal|km-acceptance|stale-worktree-sweep|\
+    vet-closures|skill-desc-audit|cc-check-update|cc-version-observer|git-version-observer|\
+    cc-circuit-breakers|off-main-detector|compact-instructions-check|drift-dark)
+                           _DHX_BUDGET=600 ;;   # each m20 <= 64
+    # Exempt: its log is almost all ~5 ms memo-path runs; a real sweep (every 6 h) logs its cost to
+    # agent-leak-gc/sweeps.log and carries its own 2 s deadline with `timeout` as the backstop.
+    agent-leak-gc)         _DHX_BUDGET=exempt ;;
+    *)                     _DHX_BUDGET='' ;;
   esac
+}
+_dhx_child_budget_ms() {  # <label> -> prints the budget in ms, or nothing (exempt or unknown)
+  local _DHX_BUDGET
+  _dhx_child_budget "$1"
+  case "$_DHX_BUDGET" in ''|exempt) ;; *) printf '%s' "$_DHX_BUDGET" ;; esac
 }
 _dhx_child_sample() {  # <label> <t0> <t1>  (t = $EPOCHREALTIME; the decimal mark may be , under some locales)
   local label=$1 t0=$2 t1=$3 s0 s1 u0 u1 ms
@@ -108,34 +135,53 @@ _dhx_child_sample() {  # <label> <t0> <t1>  (t = $EPOCHREALTIME; the decimal mar
   # SessionStart; this shape measured +7 ms over the unsampled wrapper (2026-09-19).
   mapfile -t n < "$_DHX_TM_DIR/$label.log" 2>/dev/null || return 0
   if [ "${#n[@]}" -gt 40 ]; then
-    printf '%s\n' "${n[@]: -20}" > "$_DHX_TM_DIR/$label.log.tmp" 2>/dev/null \
-      && mv -f "$_DHX_TM_DIR/$label.log.tmp" "$_DHX_TM_DIR/$label.log" 2>/dev/null
+    # A per-process temp name: two dispatchers trimming at once must not share one (2026-11-21).
+    printf '%s\n' "${n[@]: -20}" > "$_DHX_TM_DIR/$label.log.tmp.$$" 2>/dev/null \
+      && mv -f "$_DHX_TM_DIR/$label.log.tmp.$$" "$_DHX_TM_DIR/$label.log" 2>/dev/null
   fi
   return 0
 }
-_dhx_child_slow_check() {  # once, after the last child: median of the last N vs the label's budget
-  local f label budget med n
+_dhx_child_slow_check() {  # once, after the last child: upper median of the latest N valid samples vs budget
+  local f label med path files=() line
   [ -d "$_DHX_TM_DIR" ] || return 0
   for f in "$_DHX_TM_DIR"/*.log; do
     [ -f "$f" ] || continue
     label=${f##*/}; label=${label%.log}
-    budget=$(_dhx_child_budget_ms "$label")
-    [ -n "$budget" ] || continue
-    n=$(wc -l < "$f" 2>/dev/null) || continue
-    [ "${n:-0}" -ge "$_DHX_TM_WINDOW" ] || continue
-    # upper median of the last N samples: sort the ms column, take entry N/2+1
-    med=$(tail -n "$_DHX_TM_WINDOW" "$f" 2>/dev/null | awk '{print $2}' | sort -n | sed -n "$((_DHX_TM_WINDOW / 2 + 1))p")
+    _dhx_child_budget "$label"
+    case "$_DHX_BUDGET" in ''|exempt|*[!0-9]*) continue ;; esac
+    files+=("$f")
+  done
+  [ "${#files[@]}" -gt 0 ] || return 0
+  # One awk over every budgeted log (3 ms against 49-59 ms for a builtin loop, 2026-11-21): per file,
+  # the latest N valid samples (`<epoch> <ms>`, both digits, epoch >= _DHX_TM_SINCE), and with at least
+  # N of them the upper median (entry N/2+1 in ascending order) as `<median> <path>`.
+  while IFS= read -r line; do
+    med=${line%% *}; path=${line#* }
     case "$med" in ''|*[!0-9]*) continue ;; esac
-    if [ "$med" -ge "$budget" ]; then
+    [ -f "$path" ] || continue
+    label=${path##*/}; label=${label%.log}
+    _dhx_child_budget "$label"
+    case "$_DHX_BUDGET" in ''|exempt|*[!0-9]*) continue ;; esac
+    if [ "$med" -ge "$_DHX_BUDGET" ]; then
       if mkdir "$_DHX_TM_DIR/$label.slow" 2>/dev/null; then
         printf '⚠ session-start child %s slow: median %d.%d s over the last %d sessions, budget %d.%d s\n' \
-          "$label" $((med / 1000)) $((med % 1000 / 100)) "$_DHX_TM_WINDOW" $((budget / 1000)) $((budget % 1000 / 100))
-        printf '  › stays silent until the median drops back under budget; samples in %s\n' "$f"
+          "$label" $((med / 1000)) $((med % 1000 / 100)) "$_DHX_TM_WINDOW" $((_DHX_BUDGET / 1000)) $((_DHX_BUDGET % 1000 / 100))
+        printf '  › stays silent until the median drops back under budget; samples in %s\n' "$path"
       fi
-    else
+    elif [ -d "$_DHX_TM_DIR/$label.slow" ]; then
+      # Re-arm. Tested first: rmdir is a fork, and a marker exists only after a slow streak.
       rmdir "$_DHX_TM_DIR/$label.slow" 2>/dev/null
     fi
-  done
+  done < <(awk -v since="${_DHX_TM_SINCE:-0}" -v N="$_DHX_TM_WINDOW" '
+    function emit(   n, i, j, k, x, a) {
+      n = 0; for (i = c; i >= 1 && n < N; i--) a[++n] = buf[i]
+      if (n < N) return
+      for (j = 2; j <= n; j++) { x = a[j]; k = j - 1; while (k >= 1 && a[k] + 0 > x + 0) { a[k + 1] = a[k]; k-- }; a[k + 1] = x }
+      print a[int(N / 2) + 1], f
+    }
+    FNR == 1 { if (f != "") emit(); f = FILENAME; c = 0 }
+    NF == 2 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $1 + 0 >= since + 0 { buf[++c] = $2 }
+    END { if (f != "") emit() }' "${files[@]}" 2>/dev/null)
   return 0
 }
 _dhx_child() {
