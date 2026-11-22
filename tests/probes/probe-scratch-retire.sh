@@ -18,6 +18,9 @@
 #   9. a clean full run: apply rc 0, verify rc 0, and the cache count no longer includes the trees
 #  10. deletion-list: a tree cited only by records is delete-whole; a tree with a replay, required or
 #      unresolved path keeps that path and lists only the uncited remainder; nothing is deleted
+#  11. delete.py: a wrong --approve is refused with nothing written; apply writes an archive that lists
+#      exactly the expected entries, then deletes only the listed paths (kept paths and the directories
+#      above them stay), and removes a deleted tree's now-dangling cache link
 #
 # Run: bash tests/probes/probe-scratch-retire.sh
 # SAFE_FOR_LIVE: yes   (mktemp fixture only; never reads or moves the live cache)
@@ -123,6 +126,18 @@ check_if "10. record-only tree is delete-whole ($(act delta))" [ "$(act delta)" 
 check_if "10. replay path kept, remainder is cited.txt only ($(act alpha))" [ "$(act alpha)" = "keep-part 1" ]
 check_if "10. unresolved path kept, never listed ($(act beta))" [ "$(act beta)" = "keep-part 0" ]
 check_if "10. nothing deleted" [ -f "$R/alpha/sub/x" -a -f "$R/delta/z" ]
+
+# 11. archive then delete
+DSHA=$(sha256sum "$T/dl/deletion-list.json" | cut -c1-64)
+cp "$T/m/manifest.json" "$T/dl/manifest.json"
+python3 -I "$D/delete.py" apply --list "$T/dl/deletion-list.json" --approve 00 --archive "$T/a.tar.zst" >/dev/null; rc=$?
+check_if "11. wrong --approve refused (rc $rc), no archive" [ "$rc" = 2 -a ! -e "$T/a.tar.zst" -a ! -e "$T/a.tar.zst.part" ]
+python3 -I "$D/delete.py" apply --list "$T/dl/deletion-list.json" --approve "$DSHA" --archive "$T/a.tar.zst" > "$T/out11"; rc=$?
+check_if "11. apply rc 0 ($rc)" [ "$rc" = 0 ]
+check_if "11. archive lists 4 entries (delta, delta/z, alpha/cited.txt, gamma/s)" [ "$(zstd -d -q -c "$T/a.tar.zst" | tar -tf - | wc -l)" = 4 ]
+check_if "11. listed paths gone" [ ! -e "$R/delta" -a ! -e "$R/alpha/cited.txt" -a ! -e "$R/gamma/s" ]
+check_if "11. kept path and its parent stay" [ -f "$R/alpha/sub/x" -a -d "$R/alpha" -a -f "$R/beta/data.jsonl" -a -f "$R/gamma/g" ]
+check_if "11. deleted tree's dangling cache link removed; kept trees' links stay" [ ! -L "$C/delta" -a -L "$C/alpha" ]
 
 echo
 echo "$PASS passed, $FAIL failed"
