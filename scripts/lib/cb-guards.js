@@ -1,7 +1,8 @@
 'use strict';
-// cb-guards.js — checks 8 and 9 of scripts/verify-cc-circuit-breakers.sh: the bindings that decide
-// whether the permission reducer's bypass-mode allow is reached at all (`gate`), and the function the
-// file-read checks consult before their "does not read this file" deny (`readdeny`).
+// cb-guards.js — checks 8, 9 and 10 of scripts/verify-cc-circuit-breakers.sh: the bindings that decide
+// whether the permission reducer's bypass-mode allow is reached at all (`gate`), the function the
+// file-read checks consult before their "does not read this file" deny (`readdeny`), and the functions
+// the reducer consults ahead of that allow (`helpers`).
 //
 // WHY (2026-11-18, CC 2.1.327). Two decisions moved into bindings no check printed:
 //  - GATE. 2.1.325's reducer allowed under bypass when `Ne=tkt(e,r,xe,Fe)` held; 2.1.327 made it
@@ -44,6 +45,39 @@
 //   No source hit while the message is in the file fails. The caller prints `readdeny absent` when
 //   the file holds no hit at all (2.1.325 and older).
 //
+// HELPERS MODE — node cb-guards.js helpers <file> <anchor-length> <offset>...   (2026-11-21, CC 2.1.330)
+//   WHY. 2.1.329 split the reducer: the ask-rule ask, the requiresUserInteraction ask, the org-limit ask,
+//   the crash ask and the three result transforms moved into helpers (2.1.330 `Sjo` `kjo` `wjo` `g9e`
+//   `_jo`), so check 2 lost their literals and a new ask inside one read clean. Following only the calls
+//   whose result is returned missed two more: `b9e` decides whether an existing ask is returned early,
+//   and 2.1.330's `$C` (2.1.329 `dP`, `return e`) now hands the mode resolver the serving MCP server's
+//   info for an ask from an MCP-served skill — a change no check printed.
+//   Same offsets and reducer windows as GATE MODE. Each window is read as two spans, each on its own:
+//     pre    declaration start to just before `.checkPermissions`: its text, identifiers numbered, and
+//            the functions its returned values use (returns, then writes to the names they read,
+//            transitively, inside the span). On its own because 2.1.330 binds `Ot` before the check and
+//            again in the catch after it: read as one span the later binding pulls the earlier one in.
+//     post   `.checkPermissions` to just before the allow return (check 2's span): EVERY plain call.
+//   Then, inside each post-span function whose result reaches a returned decision, the functions its own
+//   returned values use (one level further; deeper calls stay numbered only).
+//     helper pre <text>          the pre-check span, each followed call written `@k`
+//     helper post @a @b …        every post-span call site in order (`none` if there is none)
+//     helper @k <decl>           the k-th followed function's whole declaration, numbered; inside a
+//                                decision-value function its followed calls are `@k` too
+//   k counts distinct declarations (module content + position) in the order first followed, so two
+//   byte-identical helpers stay two, and a call moved to another existing function changes a link.
+//   A name binds to the one declaration in the caller's module, or through an unaliased import to the
+//   one source module that declares it once and exports it unaliased, found by ONE scan of the file for
+//   every imported name (2.1.330: 7.5 s, 400 MB for three copies; a per-name scan took 73 s). Not
+//   followed: parameters, locals, catch bindings, anything the function writes, and builtins (BUILTINS).
+//   Copies collapse only as whole blocks. A function over MAX_STMT tokens, more than MAX_UNITS functions,
+//   a name declared twice, imported under an alias, exported by 0 or 2+ modules, or declared nowhere and
+//   imported nowhere, is EMPTY.
+//   NOT MODELLED: scope (a nested function's same-named binding is one name); classes (`new X(` of an
+//   undeclared function is EMPTY); calls three levels down; calls in the pre-check span's conditions;
+//   which module an import specifier names (the name is matched against every exporting module, and
+//   two exporters are EMPTY). Residuals: .planning/backlog/2026-11-21-cc-circuit-breakers-reducer-helpers-residuals.md.
+//
 // NEVER SKIP: anything not covered above prints `fail <reason>` and the check is EMPTY.
 // NOT MODELLED: scope. A write to a same-named binding of a nested function prints an extra `gate set`
 //   line (a drift, never a hidden one); a write through `Object.assign`, `eval` or a getter is not seen.
@@ -51,10 +85,16 @@
 //   .planning/backlog/2026-10-18-cc-circuit-breakers-bypass-helper-callees-numbered-not-followed.md).
 //
 //        node cb-guards.js --deps     every file it loads, one absolute path per line
+//
+// Check 10's design was settled by a /dhx:discuss mini pre-steer release; the commit-time evidence gate
+// reads the pointer line in the block comment below as a line of its own.
+/*
+presteer-evidence: reports/2026-11-21-presteer-cc-circuit-breakers-reducer-helpers-evidence/presteer-release-1.json
+*/
 
 const fs = require('fs');
 const crypto = require('crypto');
-const { lex, numberedText, readRegion, T_IDENT, T_KW, T_PROP, T_PUNCT, T_TMPL, K_STMT, K_BLOCK, K_CALL } = require('./js-expr-bound.js');
+const { lex, numberedText, readRegion, T_IDENT, T_KW, T_PROP, T_PUNCT, T_TMPL, K_STMT, K_BLOCK, K_CALL, K_PARAMS } = require('./js-expr-bound.js');
 const { createNumbering } = require('./ident-numbering.js');
 const { tokenAt, bindingFacts } = require('./cb-bypass-callers.js');
 
@@ -163,6 +203,27 @@ function statements(T, f) {
   return out;
 }
 
+// The permission reducer around anchor token a, or null: its declaration body brace f, `function`
+// keyword kw, body end, the first bypass-mode allow return after the anchor, and the last
+// `.checkPermissions` before it. A hit without either is the inner rule checker (checks 2, 7 and 8
+// skip it the same way); an anchor the lexer cannot place at a token start is not read either.
+function reducerWindow(T, a) {
+  if (a < 0) return null;                  // check 2 reads only the anchors it can bound (as check 7)
+  const f = declBody(T, a);
+  if (f < 0) return null;
+  const kw = T.own[f], end = T.mat[f];
+  let allow = -1;
+  for (let i = a; i + 8 < end; i++) {
+    if (T.val(i) === 'return' && T.val(i + 1) === '{' && T.val(i + 2) === 'behavior' && T.val(i + 3) === ':'
+        && T.val(i + 4) === '"allow"' && T.val(i + 5) === ',' && T.val(i + 6) === 'updatedInput' && T.val(i + 7) === ':') { allow = i; break; }
+  }
+  if (allow < 0) return null;              // the inner rule checker: no bypass-mode allow return
+  let cp = -1;
+  for (let i = a; i > f; i--) if (T.tt[i] === T_PROP && T.val(i) === 'checkPermissions') { cp = i; break; }
+  if (cp < 0) return null;
+  return { f, kw, end, allow, cp };
+}
+
 // ---------------------------------------------------------------------------------------------
 function gate(file, alen, offs) {
   const { fd, size } = openFile(file);
@@ -175,20 +236,9 @@ function gate(file, alen, offs) {
     const m = moduleAt(off, alen);
     if (m.fail) { fails.push(`reducer anchor at ${off}: ${m.fail}`); continue; }
     const T = m.T, src = m.src;
-    const a = tokenAt(T, off - m.start);
-    if (a < 0) continue;                   // check 2 reads only the anchors it can bound (as check 7)
-    const f = declBody(T, a);
-    if (f < 0) continue;
-    const kw = T.own[f], end = T.mat[f];
-    let allow = -1;
-    for (let i = a; i + 8 < end; i++) {
-      if (T.val(i) === 'return' && T.val(i + 1) === '{' && T.val(i + 2) === 'behavior' && T.val(i + 3) === ':'
-          && T.val(i + 4) === '"allow"' && T.val(i + 5) === ',' && T.val(i + 6) === 'updatedInput' && T.val(i + 7) === ':') { allow = i; break; }
-    }
-    if (allow < 0) continue;               // the inner rule checker: no bypass-mode allow return
-    let cp = -1;
-    for (let i = a; i > f; i--) if (T.tt[i] === T_PROP && T.val(i) === 'checkPermissions') { cp = i; break; }
-    if (cp < 0) continue;
+    const win = reducerWindow(T, tokenAt(T, off - m.start));
+    if (!win) continue;                    // not a reducer window (see reducerWindow)
+    const { f, kw, end, allow } = win;
     windows++;
     // The if( the allow return is the body of.
     let close = -1;
@@ -328,6 +378,300 @@ function resolveJudge(fd, size, moduleAt, m, J) {
   return judgeUnit(om, kw);
 }
 
+// ---------------------------------------------------------------------------------------------
+// HELPERS MODE (check 10) — the functions the permission reducer consults ahead of its bypass-mode
+// allow return, each printed whole, with every followed call written as a link to the function it
+// resolves to. Header § HELPERS MODE has the rules.
+
+// Names a minified module calls without declaring or importing them: the JavaScript and Bun globals.
+// Not followed, never EMPTY; any other undeclared, unimported name is EMPTY.
+const BUILTINS = new Set(('Array ArrayBuffer AbortController AggregateError BigInt Boolean Buffer DataView Date Error ' +
+  'EvalError FinalizationRegistry Function Intl JSON Map Math Number Object Promise Proxy RangeError ReferenceError ' +
+  'Reflect RegExp Set String Symbol SyntaxError TextDecoder TextEncoder TypeError URIError URL URLSearchParams ' +
+  'Uint8Array WeakMap WeakRef WeakSet atob btoa clearInterval clearTimeout decodeURI decodeURIComponent encodeURI ' +
+  'encodeURIComponent eval fetch globalThis isFinite isNaN parseFloat parseInt queueMicrotask require setImmediate ' +
+  'setInterval setTimeout structuredClone Bun process console').split(' '));
+const MAX_UNITS = 200;    // followed functions per reducer window; past it the check is EMPTY, never truncated
+
+const isCall = (T, i) => T.tt[i] === T_IDENT && i + 1 < T.n && T.val(i + 1) === '(' && T.kind[i + 1] === K_CALL;
+
+// Names bound inside tokens [lo, hi]: parameters (a `function` parameter list, an arrow's `(…)=>` or
+// `x=>`), `let`/`const`/`var`/`function`/`class` names, `catch(x)`, and any name written there
+// (writeAt). A call to one of them is a call to a local value, not to a module function.
+function localsIn(T, lo, hi) {
+  const L = new Set();
+  for (let i = lo; i <= hi; i++) {
+    if (T.tt[i] !== T_IDENT) continue;
+    const o = T.par[i], pv = i > 0 ? T.val(i - 1) : '', nm = T.val(i);
+    const bindingPos = pv === '(' || pv === ',' || pv === '...';
+    if (o >= 0 && T.kind[o] === K_PARAMS && bindingPos) L.add(nm);
+    else if (o >= 0 && T.val(o) === '(' && T.mat[o] >= 0 && T.val(T.mat[o] + 1) === '=>' && bindingPos) L.add(nm);
+    else if (i + 1 < T.n && T.val(i + 1) === '=>') L.add(nm);
+    else if (['let', 'const', 'var', 'function', 'class'].includes(pv)) L.add(nm);
+    else if (o >= 0 && T.kind[o] === K_STMT && T.val(o - 1) === 'catch') L.add(nm);
+    else if (writeAt(T, i)) L.add(nm);
+  }
+  return L;
+}
+
+// The nearest enclosing function body brace (declaration, expression or arrow body) of token i.
+function ownBody(T, i) {
+  let f = T.par[i];
+  while (f >= 0 && !(T.val(f) === '{' && (T.own[f] >= 0 && T.val(T.own[f]) === 'function' || T.val(f - 1) === '=>'))) f = T.par[f];
+  return f;
+}
+
+// Decision values in [lo, hi]: the plain calls in a `return` expression (one owned by body `own`, or
+// any when own < 0), and in the assigned value of every write, inside [lo, hi], to a name such an
+// expression or such a value reads — closed transitively. Names in source order of first sight.
+function decisionCalls(T, lo, hi, own) {
+  const res = [], follow = [], seen = new Set();
+  const take = (x, y) => {
+    for (let k = x; k <= y; k++) {
+      if (isCall(T, k) && !res.includes(T.val(k))) res.push(T.val(k));
+      if (T.tt[k] === T_IDENT) follow.push(T.val(k));
+    }
+  };
+  for (let i = lo; i <= hi; i++) {
+    if (T.tt[i] !== T_KW || T.val(i) !== 'return' || (own >= 0 && ownBody(T, i) !== own)) continue;
+    const o = T.par[i], close = o >= 0 ? T.mat[o] : T.n;
+    let j = i + 1;
+    while (j < close && j <= hi && !(T.par[j] === o && T.val(j) === ';')) j++;
+    take(i + 1, j - 1);
+  }
+  while (follow.length) {
+    const nm = follow.shift();
+    if (seen.has(nm)) continue;
+    seen.add(nm);
+    for (let i = lo; i <= hi; i++) {
+      if (T.tt[i] !== T_IDENT || T.val(i) !== nm) continue;
+      const w = writeAt(T, i);
+      if (w && w.rhs) take(w.rhs[0], Math.min(w.rhs[1], hi));
+    }
+  }
+  return res;
+}
+
+// Every plain call in [lo, hi], in source order, one entry per call site.
+function callSites(T, lo, hi) {
+  const out = [];
+  for (let i = lo; i <= hi; i++) if (isCall(T, i)) out.push(T.val(i));
+  return out;
+}
+
+// Resolve many (module, name) pairs to one function declaration each, with ONE scan of the file for
+// every name that is imported (the per-name scan in resolveJudge read the whole executable once per
+// name: about 30 s per 2.1.330 copy for this check). Same rules as resolveJudge: declared once in its
+// own module, or imported unaliased from the one source module that declares it once and exports it
+// unaliased. Returns Map key `${module start}\0${name}` -> { m, kw } | { builtin: true } | { fail }.
+// `memo` carries across calls: resolutions by (module content, name), and the cross-module scan's
+// result per imported name, so identical bundle copies cost nothing after the first.
+function resolveMany(fd, size, moduleAt, reqs, memo) {
+  const out = new Map(), pending = new Map();      // name -> [keys]
+  for (const { m, name } of reqs) {
+    const key = `${m.start}\0${name}`;
+    if (out.has(key)) continue;
+    const mk = `${m.sha}\0${name}`;
+    if (memo.local.has(mk)) { const v = memo.local.get(mk); out.set(key, v.kw !== undefined ? { m, kw: v.kw } : v); continue; }
+    const own = declsOf(m.T, name);
+    const put = (v) => { memo.local.set(mk, v.m ? { kw: v.kw } : v); out.set(key, v); };
+    if (own.length > 1) { put({ fail: `${name} is declared ${own.length} times in its caller's module` }); continue; }
+    if (own.length === 1) { put({ m, kw: own[0] }); continue; }
+    const f = bindingFacts(m.T, name);
+    if (f.importsAliasedFrom || f.importsAliasedTo) { put({ fail: `${name} is imported under an alias` }); continue; }
+    if (!f.importsPlain) {
+      put(BUILTINS.has(name) ? { builtin: true } : { fail: `${name} is neither declared as a function nor imported in its caller's module` });
+      continue;
+    }
+    if (memo.imported.has(name)) { out.set(key, memo.imported.get(name)); continue; }
+    if (!pending.has(name)) pending.set(name, []);
+    pending.get(name).push(key);
+  }
+  if (!pending.size) return out;
+  const pat = Buffer.from('function ', 'latin1');
+  const buf = Buffer.alloc(BLOCK + 256);
+  const found = new Map();                           // name -> Map(module sha -> { m, kw })
+  const idc = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+  const bad = new Map(), regions = new Map();
+  for (let base = 0; base < size; base += BLOCK) {
+    const lo = Math.max(0, base - 1), n = fs.readSync(fd, buf, 0, Math.min(buf.length, size - lo), lo);
+    for (let k = buf.indexOf(pat, 0); k >= 0 && k < n; k = buf.indexOf(pat, k + 1)) {
+      const abs = lo + k;
+      if (abs < base || abs >= base + BLOCK) continue;
+      if (abs > 0 && idc(buf[k - 1])) continue;
+      let e = k + pat.length;
+      while (e < n && idc(buf[e])) e++;
+      if (e >= n || buf[e] !== 0x28) continue;       // `(`
+      const name = buf.toString('latin1', k + pat.length, e);
+      if (!pending.has(name)) continue;
+      // Module extents are cached: a hit inside a module already read reuses it (most hits fall in a
+      // few large modules, and each read walks megabytes to find the module's NUL bounds).
+      // The segment around the hit is located in the scan buffer when it can be (NUL to NUL), so the
+      // export test reads no file: a hit in a bytecode name table costs a 7-byte header read, and a
+      // source module that does not export the name is never read or lexed. Only a segment that runs
+      // past the buffer falls back to readRegion.
+      const z = buf.lastIndexOf(0, k), zEnd = buf.indexOf(0, e);
+      const segStart = z >= 0 ? lo + z + 1 : lo === 0 ? 0 : -1;
+      if (segStart > 0 && !isSource(fd, segStart)) continue;
+      let r = segStart >= 0 ? regions.get(segStart) : undefined;
+      if (!r) {
+        if (segStart >= 0 && (zEnd >= 0 && zEnd < n || lo + n === size)) {
+          r = { start: segStart, source: true, exports: exportedNames(buf, segStart - lo, zEnd >= 0 && zEnd < n ? zEnd : n) };
+        } else {
+          const rr = readRegion(fd, size, abs, e - k); if (!rr) continue;
+          r = { start: rr.start, source: rr.complete && isSource(fd, rr.start), exports: exportedNames(Buffer.from(rr.text, 'latin1'), 0, rr.text.length) };
+        }
+        regions.set(r.start, r);
+      }
+      if (!r.source || !r.exports.has(name)) continue;
+      if (!r.mod) r.mod = moduleAt(abs, e - k);       // moduleAt re-reads the region on every call
+      const om = r.mod;
+      if (om.fail) { bad.set(name, `a module declaring ${name} does not lex (${om.fail})`); continue; }
+      const okw = tokenAt(om.T, abs - om.start);
+      if (okw < 0 || om.T.tt[okw] !== T_KW || om.T.fx[okw]) continue;   // in a string, or an expression
+      const of = bindingFacts(om.T, name);
+      if (of.declares !== 1 || !of.exportsPlain) continue;
+      if (!found.has(name)) found.set(name, new Map());
+      found.get(name).set(om.sha, { m: om, kw: okw });
+    }
+  }
+  for (const [name, keys] of pending) {
+    const hits = found.get(name);
+    let v;
+    if (bad.has(name)) v = { fail: bad.get(name) };
+    else if (!hits || hits.size !== 1) v = { fail: `${name} is imported, and ${hits ? hits.size : 0} modules declare and export it unaliased` };
+    else v = [...hits.values()][0];
+    memo.imported.set(name, v);
+    for (const key of keys) out.set(key, v);
+  }
+  return out;
+}
+
+// Names a module segment buf[from, to) may export: every name in an `export{…}` clause (both sides of
+// `a as b`) and every `export function NAME(` / `export async function NAME(`. A text read, so it can
+// only admit too many (bindingFacts decides on the lexed module); a form it misses fails loud, as an
+// import no module exports.
+function exportedNames(buf, from, to) {
+  const out = new Set(), pat = Buffer.from('export', 'latin1');
+  const idc = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+  for (let k = buf.indexOf(pat, from); k >= 0 && k < to; k = buf.indexOf(pat, k + 1)) {
+    let j = k + pat.length;
+    while (j < to && (buf[j] === 0x20 || buf[j] === 0x0a)) j++;
+    if (buf[j] === 0x7b) {                          // export{ … }
+      const c = buf.indexOf(0x7d, j);
+      if (c < 0 || c >= to || c - j > 1 << 20) continue;
+      for (const w of buf.toString('latin1', j + 1, c).split(/[\s,]+/)) if (w && w !== 'as') out.add(w);
+      continue;
+    }
+    const rest = buf.toString('latin1', j, Math.min(to, j + 300));
+    const mt = /^(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/.exec(rest);
+    if (mt) out.add(mt[1]);
+    else if (k + pat.length < to && idc(buf[k + pat.length])) continue;
+  }
+  return out;
+}
+
+// The declaration starting at `function` token kw: [first token, body open, last token] or null.
+function declRange(T, kw) {
+  let open = -1;
+  for (let k = kw + 2; k < T.n; k++) if (T.val(k) === '{' && T.own[k] === kw) { open = k; break; }
+  return open < 0 ? null : [declStart(T, kw), open, T.mat[open]];
+}
+
+function helpers(file, alen, offs) {
+  const { fd, size } = openFile(file);
+  const moduleAt = moduleCache(fd, size);
+  const blocks = [], fails = [], memo = { local: new Map(), imported: new Map() };
+  let windows = 0;
+  for (const s of offs) {
+    const off = Number(s);
+    if (!Number.isInteger(off) || off < 0 || off + alen > size) { fails.push(`bad offset ${s}`); continue; }
+    const m = moduleAt(off, alen);
+    if (m.fail) { fails.push(`reducer anchor at ${off}: ${m.fail}`); continue; }
+    const T = m.T;
+    const win = reducerWindow(T, tokenAt(T, off - m.start));
+    if (!win) continue;
+    windows++;
+    const r = helpersOf(fd, size, moduleAt, m, win, memo);
+    if (r.fail) { fails.push(`reducer at ${off}: ${r.fail}`); continue; }
+    blocks.push(r.lines);
+  }
+  if (!windows && !fails.length) fails.push('no permission-reducer window found');
+  // Copies collapse only as whole blocks: two copies that differ in any line both print.
+  const seen = new Set(), out = [];
+  for (const b of blocks) { const k = b.join('\n'); if (!seen.has(k)) { seen.add(k); out.push(...b); } }
+  return { out, fails };
+}
+
+function helpersOf(fd, size, moduleAt, m, { f, kw, allow, cp }, memo) {
+  const T = m.T, first = declStart(T, kw);
+  const RL = localsIn(T, kw, T.mat[f]);
+  // Spans: `pre` from the declaration start to just before `.checkPermissions`, `post` from there to
+  // just before the bypass-mode allow return (check 2's span). Each span is read on its own, so a
+  // binding in one cannot pull a same-named binding of the other into the decision values.
+  const preHi = cp - 1, postLo = cp, postHi = allow - 1;
+  const preSeeds = decisionCalls(T, first, preHi, -1).filter((n) => !RL.has(n));
+  const postSites = callSites(T, postLo, postHi).filter((n) => !RL.has(n));
+  const postDecision = new Set(decisionCalls(T, postLo, postHi, -1).filter((n) => !RL.has(n)));
+  const units = [];                                  // { m, kw, range, links: Map(name -> index) | null }
+  const index = new Map();                           // identity -> index
+  const resolveAll = (reqs) => resolveMany(fd, size, moduleAt, reqs, memo);
+  const place = (res) => {                           // a resolved target -> its index (new or existing)
+    const id = `${res.m.sha}:${res.kw}`;
+    if (index.has(id)) return index.get(id);
+    const range = declRange(res.m.T, res.kw);
+    if (!range) return { fail: 'a followed declaration has no body' };
+    if (range[2] - range[0] + 1 > MAX_STMT) return { fail: `a followed declaration spans ${range[2] - range[0] + 1} tokens, over ${MAX_STMT}; re-derive the check` };
+    if (units.length >= MAX_UNITS) return { fail: `more than ${MAX_UNITS} followed functions; re-derive the check` };
+    index.set(id, units.length);
+    units.push({ m: res.m, kw: res.kw, range, links: null });
+    return units.length - 1;
+  };
+  // Level 1: the pre span's decision values, then every call site of the post span.
+  const names1 = [...new Set([...preSeeds, ...postSites])];
+  const r1 = resolveAll(names1.map((name) => ({ m, name })));
+  const link1 = new Map();                           // name in the reducer -> index
+  for (const name of names1) {
+    const res = r1.get(`${m.start}\0${name}`);
+    if (res.fail) return { fail: res.fail };
+    if (res.builtin) continue;
+    const k = place(res);
+    if (typeof k !== 'number') return k;
+    link1.set(name, k);
+  }
+  // Level 2: inside each post-span decision-value function, its own decision values (returns it owns).
+  const level2 = [];
+  for (const name of postDecision) if (link1.has(name)) level2.push(link1.get(name));
+  const reqs2 = [], want = [];
+  for (const k of level2) {
+    const u = units[k], UT = u.m.T, [, open, last] = u.range;
+    const L = localsIn(UT, u.kw, last);
+    for (const name of decisionCalls(UT, open, last, open)) {
+      if (L.has(name)) continue;
+      reqs2.push({ m: u.m, name }); want.push([k, name]);
+    }
+  }
+  const r2 = resolveAll(reqs2);
+  for (const k of level2) units[k].links = new Map();
+  for (const [k, name] of want) {
+    const res = r2.get(`${units[k].m.start}\0${name}`);
+    if (res.fail) return { fail: res.fail };
+    if (res.builtin) continue;
+    const j = place(res);
+    if (typeof j !== 'number') return j;
+    units[k].links.set(name, j);
+  }
+  const linked = (links) => { const num = createNumbering(); return (name) => (links && links.has(name) ? `@${links.get(name)}` : num(name)); };
+  const preLinks = new Map(preSeeds.filter((n) => link1.has(n)).map((n) => [n, link1.get(n)]));
+  if (preHi - first + 1 > MAX_STMT) return { fail: `the pre-check span is ${preHi - first + 1} tokens, over ${MAX_STMT}; re-derive the check` };
+  const lines = [
+    `helper pre ${numberedText(T, m.src, first, preHi, linked(preLinks))}`,
+    `helper post ${postSites.filter((n) => link1.has(n)).map((n) => `@${link1.get(n)}`).join(' ') || 'none'}`,
+  ];
+  units.forEach((u, k) => lines.push(`helper @${k} ${numberedText(u.m.T, u.m.src, u.range[0], u.range[2], linked(u.links))}`));
+  return { lines };
+}
+
 function main() {
   const [mode, file, alen, ...offs] = process.argv.slice(2);
   if (mode === '--deps') {
@@ -335,10 +679,10 @@ function main() {
     process.exit(0);
   }
   const n = Number(alen);
-  if ((mode !== 'gate' && mode !== 'readdeny') || !file || !Number.isInteger(n) || n < 1 || !offs.length) {
-    process.stderr.write('usage: cb-guards.js gate|readdeny <file> <anchor-length> <offset>... | --deps\n'); process.exit(2);
+  if (!['gate', 'readdeny', 'helpers'].includes(mode) || !file || !Number.isInteger(n) || n < 1 || !offs.length) {
+    process.stderr.write('usage: cb-guards.js gate|readdeny|helpers <file> <anchor-length> <offset>... | --deps\n'); process.exit(2);
   }
-  const { out, fails } = mode === 'gate' ? gate(file, n, offs) : readdeny(file, n, offs);
+  const { out, fails } = mode === 'gate' ? gate(file, n, offs) : mode === 'readdeny' ? readdeny(file, n, offs) : helpers(file, n, offs);
   if (fails.length) { process.stdout.write(fails.map((x) => `fail ${x}`).join('\n') + '\n'); return; }
   const seen = new Set();
   process.stdout.write(out.filter((x) => (seen.has(x) ? false : seen.add(x))).join('\n') + '\n');

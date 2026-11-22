@@ -122,6 +122,20 @@
 #      `absent` differs from the baseline's judge lines. The message present but unresolvable (in no
 #      source module, not after one `${identifier}`, no single plain callee, a callee declared twice
 #      or imported ambiguously) is EMPTY.
+#  10. HELPERS — the functions the permission reducer consults ahead of its bypass-mode allow return
+#      (scripts/lib/cb-guards.js helpers; 2026-11-21, CC 2.1.330). 2.1.329 moved five early-return asks
+#      (ask rule, requiresUserInteraction, org limit, the crash ask, the result transforms) out of the
+#      reducer into helpers, so check 2 lost their literals, and a new ask inside one read clean. Two
+#      spans, each read on its own: `pre` (declaration start to `.checkPermissions`) prints its text
+#      numbered and follows the functions its returned values use; `post` (check 2's span) follows EVERY
+#      plain call, then follows one level further inside each function whose result reaches a returned
+#      decision. Lines: `helper pre <text>`, `helper post @a @b …` (every post call site in order), and
+#      `helper @k <whole declaration>`, identifiers numbered, each followed call written `@k`, so a
+#      changed body, a new or dropped call site and a call retargeted to another existing function all
+#      drift while a consistent rename does not. Names bind through the caller's module and its
+#      unaliased imports (one batched scan of the executable); parameters, locals and builtins are not
+#      followed; anything unresolvable or ambiguous is EMPTY. Calls three levels down, and calls in the
+#      pre-check span's conditions, stay numbered only (backlog brief 2026-11-21).
 #
 # ONE EXECUTABLE MAY HOLD THE BUNDLE MORE THAN ONCE. 2.1.270 (409MB) embeds the JS bundle twice,
 # byte-identical, so every literal anchor hits twice; the registry, reducer, resolver, bypass and
@@ -133,7 +147,7 @@
 # loop prints nothing and reads green. The anchors are stable literals (real flag names, real
 # property names, the `bypassImmune:` token), never minified identifiers.
 #
-# EVERY CHECK REPORTS ON ITS OWN. All nine checks run whichever failed first; a failed check is
+# EVERY CHECK REPORTS ON ITS OWN. All ten checks run whichever failed first; a failed check is
 # EMPTY (exit 2, the check named) while the checks that completed are still compared against
 # their own baseline lines, so a drift elsewhere is shown, not hidden behind EMPTY. That matters
 # because recovering from EMPTY means regenerating the baseline, which would otherwise swallow
@@ -184,7 +198,7 @@ VERSIONS_DIR="${CC_VERSIONS_DIR:-$HOME/.local/share/claude/versions}"
 BASELINE="${CC_CB_BASELINE:-$REPO/config/cc-circuit-breakers.txt}"
 CACHE_DIR="${CC_CB_CACHE_DIR:-$HOME/.cache/dhx/cc-circuit-breakers}"
 TAG="[cc-circuit-breakers]"
-# The reducer anchor checks 2, 4 (its copy count), 7 and 8 share: a literal inside the permission
+# The reducer anchor checks 2, 4 (its copy count), 7, 8 and 10 share: a literal inside the permission
 # reducer, after its `checkPermissions(` call and before its bypass-mode allow return. It is the
 # PermissionRequest-hook test in the gate that waives the bypass removal prompt (2.1.327
 # `O3("PermissionRequest")==="none"`, 2.1.329 `I6(…)`), once per bundle copy in both builds.
@@ -583,6 +597,26 @@ extract_gate() {
   printf '%s\n' "$out"
 }
 
+# --- 10. reducer helpers --------------------------------------------------------------------
+# The functions the reducer consults ahead of its bypass-mode allow return, followed and printed whole
+# (header, check 10; scripts/lib/cb-guards.js helpers). Needs node; NEVER SKIP — a `fail` line from the
+# lib makes the check EMPTY. ~7.5 s and ~400 MB on 2.1.330 (three bundle copies), once per build.
+extract_helpers() {
+  local exe=$1 anchor=$REDUCER_ANCHOR offs out ver
+  ver=$(basename "$exe")
+  command -v node >/dev/null 2>&1 || { echo "$TAG node not on PATH — the reducer helpers cannot be read" >&2; return 1; }
+  offs=$(command grep -aobF -- "$anchor" "$exe" 2>/dev/null | cut -d: -f1)
+  [ -n "$offs" ] || return 1
+  # shellcheck disable=SC2086  # offsets are digits; one argument each
+  out=$(node "$REPO/scripts/lib/cb-guards.js" helpers "$exe" "${#anchor}" $offs) \
+    || { echo "$TAG reducer helpers not read in $ver: cb-guards.js failed" >&2; return 1; }
+  if command grep -q '^fail ' <<< "$out"; then
+    printf '%s\n' "$out" | sed -n "s/^fail /$TAG reducer helpers not read in $ver: /p" >&2; return 1
+  fi
+  [ -n "$out" ] || { echo "$TAG reducer helpers not read in $ver: no output" >&2; return 1; }
+  printf '%s\n' "$out"
+}
+
 # --- 9. read-deny judge ---------------------------------------------------------------------
 # The function the read checks call before `${X} Claude Code does not read this file in this session.`
 # (header, check 9). No occurrence of the message anywhere is `readdeny absent` (grep exit 1); a read
@@ -648,6 +682,7 @@ snapshot() {
   if r=$(extract_bypass "$exe"); then printf '%s\n' "$r"; else echo '!failed bypass'; failed=1; fi
   if r=$(extract_readers "$exe" "$flags"); then printf '%s\n' "$r"; else echo '!failed readers'; failed=1; fi
   if r=$(extract_gate "$exe"); then printf '%s\n' "$r"; else echo '!failed gate'; failed=1; fi
+  if r=$(extract_helpers "$exe"); then printf '%s\n' "$r"; else echo '!failed helper'; failed=1; fi
   if r=$(extract_readdeny "$exe"); then printf '%s\n' "$r"; else echo '!failed readdeny'; failed=1; fi
   extract_generic "$exe"
   [ "$failed" -eq 0 ] || return 2

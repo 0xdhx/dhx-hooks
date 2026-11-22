@@ -151,6 +151,10 @@ function lex(src) {
     const t = tt[prev];
     if (t === T_TMPL) return kind[prev] === K_SUBST;   // `${` opens an expression
     if (t === T_KW) return REGEX_AFTER_KW.has(val(prev));
+    // `of` is a contextual keyword: right after a for-of binding (`for(let k of/^\s*/.exec(u))`, 2.1.330)
+    // it starts an expression, so a `/` there opens a regex. Anywhere else `of` is a plain name.
+    if (t === T_IDENT && val(prev) === 'of' && par[prev] > 0 && kind[par[prev]] === K_STMT && val(par[prev] - 1) === 'for'
+        && prev - 1 > par[prev]) return true;
     if (t !== T_PUNCT) return false;
     const v = val(prev);
     if (v === ')') return mat[prev] >= 0 && kind[mat[prev]] === K_STMT;
@@ -512,4 +516,4 @@ function main() {
 }
 
 if (require.main === module) main();
-else module.exports = { lex, bound, declUnit, numberedText, readRegion, T_IDENT, T_KW, T_PROP, T_PUNCT, T_STR, T_TMPL, K_STMT, K_BLOCK, K_CALL };
+else module.exports = { lex, bound, declUnit, numberedText, readRegion, T_IDENT, T_KW, T_PROP, T_PUNCT, T_STR, T_TMPL, K_STMT, K_BLOCK, K_CALL, K_PARAMS };

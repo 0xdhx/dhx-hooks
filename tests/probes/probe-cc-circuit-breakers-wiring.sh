@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# SUITE_TIMEOUT: 300  (177 cells: 100 s standalone at load ~54 falling to ~19, 2026-11-18, CC 2.1.319-2.1.327 installed;
+# SUITE_TIMEOUT: 420  (192 cells: 260 s standalone, 2026-11-21, CC 2.1.323-2.1.330 installed, after check 10's cells and a
+#                      ~7 s helper extraction per live build; 177 cells: 205 s the same day before them;
+#                      177 cells: 100 s standalone at load ~54 falling to ~19, 2026-11-18, CC 2.1.319-2.1.327 installed;
 #                      139 cells: 111 s standalone at load ~33 on 32 cores after the S cells, 2026-10-27; 128 cells:
 #                      136 s at load ~72 the same day, CC 2.1.309/310/312 installed;
 #                      the 101-cell suite before it took 63 s at the same load. Each synthetic cell runs the monitor,
@@ -81,6 +83,18 @@
 #    and an undeclared or twice-declared judge, a value calling two functions and the message only
 #    outside source modules are each EMPTY (E1-E4). The HEAD-before-this-change monitor exits 0 on
 #    G2 and D1 (negative control, run by hand against that commit).
+#    2026-11-21 (CC 2.1.329/2.1.330): check 10 prints the functions the reducer consults ahead of its
+#    bypass allow (scripts/lib/cb-guards.js helpers): the pre-check text with its early return linked,
+#    every post call site in order and a regex after a for-of binding that lexes (H0); a new ask inside
+#    the org-limit helper drifts while check 2 does not (H1), so does a dropped call site (H2), a
+#    condition-only function's body (H4), one of two calls to identical helpers removed (H5), a call
+#    retargeted to an identical wrapper over a different callee (H6), a new ask in a function the
+#    pre-check part returns (H8) and a new inline early return there (H9); a consistent rename is clean
+#    (H3); a binding before the tool check never pulls a same-named one after it in (H7); a function
+#    declared twice or declared nowhere is EMPTY (H10, H11). The monitor at f4073651 exits 0 on H1 and
+#    H4 (negative control, reports/2026-11-21-presteer-cc-circuit-breakers-reducer-helpers-evidence/impl/).
+#    Every synthetic build declares each function its reducer calls (HELPERS_NOW), and V6's reducer
+#    module imports the wrapper it calls, as a real bundle does.
 # 2. Backs: docs/decisions.md "dhx-cd-compound-read-allow — RETIRED" row (2026-09-04), the
 #    "cc-circuit-breakers monitor — caller-side crashIsObjection signal" row (2026-10-02), the
 #    "cc-circuit-breakers monitor — 2.1.292 … resolver" row (2026-10-06), the
@@ -149,8 +163,9 @@ mk() {  # mk <path> <registry-entries> <generic-decisionReason> [reducer-extra-b
     printf 'PADDING%.0s' $(seq 1 40); printf '\n'
     [ -z "$helper" ] || printf '%s\n' "$helper"
     printf 'var Pse=`x`,Lur={%s,...{}};function EUe(e){return e.circuitBreaker!==void 0&&Lur[e.circuitBreaker]?.bypassImmune===!0}\n' "$reg"
+    printf '%s\n' "${HELPERS:-$HELPERS_NOW}"
     printf 'function inner(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let F=e.inputSchema.parse(n);v=await e.checkPermissions(F,r)}catch(F){}if(v?.behavior==="deny")return v;if(!Hzt(e)&&e.requiresUserInteraction?.())return{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};return null}\n'
-    printf 'async function Rfo(e,n,r,o){let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}%slet F=fe(r),B=_x(e,F),U=%s;let Oe=v?.behavior==="ask"&&B==="bypassPermissions"&&I6("PermissionRequest")==="none";if(v?.behavior==="ask"&&(Ka(v.decisionReason,Oe?Gur:F2)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra" "$site"
+    printf 'async function Rfo(e,n,r,o){let k0=Pz(e);if(k0)return k0;let v={behavior:"passthrough",message:ql(e.name)};try{let me=e.inputSchema.parse(n);v=await e.checkPermissions(me,r)}catch(me){}if(v?.behavior==="deny")return v;let x=tE(d,e,n,"ask");if(x)return{behavior:"ask",decisionReason:{type:"rule",rule:x},message:ql(e.name)};if(e.requiresUserInteraction?.())return v?.behavior==="ask"?v:{behavior:"ask",message:ql(e.name),decisionReason:{type:"other",reason:"requiresUserInteraction"}};if(e.mcpInfo?.effectiveMaxPermission==="ask"){return{behavior:"ask"}}let ae=Gl(e,v);if(ae)return ae;let ag=Gm(e,v);if(ag)return ag;let af=Wj(e,v);if(af)return af;%slet F=fe(r),B=_x(e,F),U=%s;let Oe=v?.behavior==="ask"&&B==="bypassPermissions"&&I6("PermissionRequest")==="none";if(v?.behavior==="ask"&&(Ka(v.decisionReason,Oe?Gur:F2)||v.decisionReason?.type==="sandboxOverride"))return v;if(U)return{behavior:"allow",updatedInput:vdn(v,n),decisionReason:{type:"mode",mode:B}};}\n' "$extra" "$site"
     printf 'function grepBranch(e){return{behavior:"ask",message:`${e} reads a file`,decisionReason:{%s}}}\n' "$gen"
     printf '%s\n' "$callers"
     printf '%s\n' "$resolver"
@@ -177,6 +192,13 @@ GEN_OTHER='type:"other",reason:"Compound command contains cd",bashMissKind:"cd-c
 INLINE_PRED='(B==="bypassPermissions"||XV(B,F.isBypassPermissionsModeAvailable)&&r.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!gre(e.name)'
 HELPER_P='(s==="bypassPermissions"||CL(s,r.isBypassPermissionsModeAvailable)&&n.forRemoteExecution!==!0)&&e.excludedFromModeBypassAllow?.()!==!0&&!Qse(e.name)'
 HELPER_NOW="function het(e,n,r,s){return${HELPER_P}}"
+# Check 10's helpers (2026-11-21): a declaration for every function the synthetic reducer calls, so the
+# helper check resolves each one. Gl is the 2.1.329 org-limit ask helper's shape (`let ae=wjo(e,z);if(ae)
+# return ae`), Gm its byte-identical twin at a second site, Wj a wrapper whose result is a decision (so
+# check 10 follows it one level further, to Vq) beside an unused wrapper W2 of identical text over Vr, Pz
+# the pre-check part's early return, I6 a function only a condition uses. ql carries a regex right after
+# a for-of binding (the 2.1.330 shape the lexer read as division until 2026-11-21).
+HELPERS_NOW='function ql(e){let f=0;for(let k of/^[ \t]*/.exec(e)[0])f++;return`${e} needs approval`}function tE(e,n,r,s){return null}function fe(e){return e}function _x(e,n){return n.mode}function Ka(e,n){return e!==void 0&&n(e)}function I6(e){return"none"}function XV(e,n){return n===!0&&e==="auto"}function gre(e){return e==="Chrome"}function Pz(e){return e.preDecision??null}function Gl(e,n){if(n?.behavior==="ask"&&n.orgLimit!==void 0)return n;return null}function Gm(e,n){if(n?.behavior==="ask"&&n.orgLimit!==void 0)return n;return null}function Wj(e,n){return Vq(e,n)}function W2(e,n){return Vr(e,n)}function Vq(e,n){return n?.behavior==="ask"&&n.sandboxOverride?n:null}function Vr(e,n){return{behavior:"ask",message:"rerouted"}}'
 
 mkdir -p "$TMP/v" "$TMP/cache"
 mk "$TMP/v/9.0.0" "$REG6" "$GEN_OTHER"
@@ -530,7 +552,10 @@ sed -i 's/U=JJe(e,r,F,B);/U=W2b(e,r,F,B);/' "$TMP/v/9.0.1"
 rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
 ck $? "V5 helper, wrapper and every name in them minifier-renamed: exit 0, silent (rc=$rc)"
 # Across modules, as on the real build: the helper exported from its module, the wrapper importing it.
-split_build "$TMP/v/9.0.1" "${SPLIT_HELPER}export{Pz,x_r,Qa};" '' "import{Fo,x_r}from\"/\$bunfs/root/chunk-a.js\";${SPLIT_WRAPPER}"
+# The reducer's module imports the wrapper it calls and the wrapper's module exports it, as a real bundle
+# does (check 10 resolves every call the reducer makes, and a call to an unbound name is EMPTY there).
+split_build "$TMP/v/9.0.1" "${SPLIT_HELPER}export{Pz,x_r,Qa};" '' "import{Fo,x_r}from\"/\$bunfs/root/chunk-a.js\";${SPLIT_WRAPPER}export{JJe};"
+sed -i '1s|^|import{JJe}from"/$bunfs/root/chunk-b.js";|' "$TMP/v/9.0.1"
 rc=$(crun "$TMP/c-split.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
 ck $? "V6 the wrapper in another module, importing the helper unaliased: the same lines, exit 0 (rc=$rc)"
 split_build "$TMP/v/9.0.1" "${SPLIT_HELPER}export{x_r};" '' "import{x_r as q}from\"/\$bunfs/root/chunk-a.js\";${SPLIT_WRAPPER//x_r(/q(}"
@@ -607,6 +632,61 @@ ck $? "G5 the setter's value CHANGED (ke=!0 -> ke=v?.behavior!==\"ask\"): exit 1
 guard_build "$TMP/v/9.0.1" 's/if(U)return{behavior:"allow"/return{behavior:"allow"/'
 rc=$(crun "$TMP/g-base.txt"); [ "$rc" = 2 ] && grep -q 'reducer gate not read in 9.0.1: .*not the body of an if(' "$TMP/err" && grep -q '(check: gate)' "$TMP/err"
 ck $? "G6 the bypass allow under no if(: exit 2 EMPTY, named — never a pass (rc=$rc)"
+rm -f "$TMP/v"/*
+
+# --- Check 10, the reducer helpers (2026-11-21, CC 2.1.329/2.1.330). 2.1.329 moved five early-return
+# asks out of the reducer into helpers, so check 2 lost their literals. hbuild <path> [sed expression...]:
+# mk's default build (HELPERS_NOW), then each sed expression.
+hbuild() { local p=$1 e; shift; mk "$p" "$REG6" "$GEN_OTHER"; for e in "$@"; do sed -i -E -e "$e" "$p"; done; }
+rm -f "$TMP/v"/*
+hbuild "$TMP/v/9.0.0"
+bash "$MON" --print "$TMP/v/9.0.0" > "$TMP/h-base.txt" 2>"$TMP/err"; rc=$?
+H_ORG='helper @3 function _0(_1,_2){if(_2?.behavior==="ask"&&_2.orgLimit!==void 0)return _2;return null}'
+[ "$rc" = 0 ] && grep -qxF 'helper post @1 @2 @2 @3 @4 @5 @6 @7 @8 @9 @10' "$TMP/h-base.txt" && grep -qxF "$H_ORG" "$TMP/h-base.txt" \
+  && grep -qxF 'helper @5 function _0(_1,_2){return @11(_1,_2)}' "$TMP/h-base.txt" && grep -q '^helper pre .*let _6=@0(_2);if(_6)return _6;' "$TMP/h-base.txt" \
+  && [ "$(grep -c '^helper @' "$TMP/h-base.txt")" = 12 ]
+ck $? "H0 the synthetic snapshot: the pre-check text with its early return linked, every post call site in order, 12 functions, the decision wrapper linked one level down (rc=$rc)"
+grep -qF 'helper @2 function _0(_1){let _2=0;for(let _3 _4/^[ \t]*/.exec(_1)[0])_2++;' "$TMP/h-base.txt"
+ck $? "H0 a regex right after a for-of binding lexes as a regex (the 2.1.330 shape that left a module unlexable)"
+rm -f "$TMP/v/9.0.0"
+hbuild "$TMP/v/9.0.1" 's/function Gl\(e,n\)\{if/function Gl(e,n){if(n?.behavior==="allow")return{behavior:"ask",message:"limit"};if/'
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 1 ] && grep -qxF -- "    < $H_ORG" "$TMP/err" && grep -qF '    > helper @3 function _0(_1,_2){if(_2?.behavior==="allow")return{behavior:"ask",message:"limit"};' "$TMP/err" \
+  && ! grep -q '^    [<>] reducer ' "$TMP/err"
+ck $? "H1 a NEW ask inside the org-limit helper (2.1.329 gLo's position): exit 1, the helper line drifts, check 2 does not (rc=$rc)"
+hbuild "$TMP/v/9.0.1" 's/let ae=Gl\(e,v\);if\(ae\)return ae;//'
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 1 ] && grep -qxF -- '    < helper post @1 @2 @2 @3 @4 @5 @6 @7 @8 @9 @10' "$TMP/err" && ! grep -q '^    [<>] reducer ' "$TMP/err"
+ck $? "H2 the reducer STOPS calling a helper: exit 1, the call-site sequence drifts while check 2 is unchanged (rc=$rc)"
+hbuild "$TMP/v/9.0.1" 's/\bGl\b/Qg/g' 's/\bGm\b/Qm/g' 's/\bWj\b/Qw/g' 's/\bVq\b/Qv/g' 's/\bPz\b/Qp/g' 's/\bI6\b/Q6/g' 's/\bql\b/Ql/g'
+! grep -qE '\b(Gl|Gm|Wj|Vq|Pz|I6|ql)\(' "$TMP/v/9.0.1"; ck $? "H3 fixture: seven helpers renamed everywhere"
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 0 ] && [ ! -s "$TMP/err" ]
+ck $? "H3 a consistent minifier rename of the helpers, their callers and a level-2 callee: exit 0, silent (rc=$rc)"
+hbuild "$TMP/v/9.0.1" 's/function I6\(e\)\{return"none"\}/function I6(e){return e==="PermissionRequest"?"some":"none"}/'
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 1 ] && grep -qxF -- '    < helper @9 function _0(_1){return"none"}' "$TMP/err"
+ck $? "H4 the body of a function only a CONDITION uses changes: exit 1 (rc=$rc)"
+hbuild "$TMP/v/9.0.1" 's/let ag=Gm\(e,v\);if\(ag\)return ag;//'
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 1 ] && grep -qxF -- '    < helper post @1 @2 @2 @3 @4 @5 @6 @7 @8 @9 @10' "$TMP/err"
+ck $? "H5 one of two calls to byte-identical helpers removed: exit 1, the call-site sequence drifts (rc=$rc)"
+hbuild "$TMP/v/9.0.1" 's/let af=Wj\(e,v\)/let af=W2(e,v)/'
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 1 ] && grep -qxF -- '    < helper @11 function _0(_1,_2){return _2?.behavior==="ask"&&_2.sandboxOverride?_2:null}' "$TMP/err" \
+  && ! grep -qF -- '    < helper @5 function _0(_1,_2){return @11(_1,_2)}' "$TMP/err"
+ck $? "H6 a call RETARGETED to another existing wrapper of identical text whose callee differs: exit 1, the linked level-2 body drifts (rc=$rc)"
+hbuild "$TMP/v/9.0.1" 's/let k0=Pz\(e\);/let Ot=Unres(e),k0=Pz(e);/' 's/catch\(me\)\{\}if\(v\?\.behavior==="deny"\)return v;let x=tE/catch(me){let Ot=Gl(e,v);if(Ot)v=Ot}if(v?.behavior==="deny")return v;let x=tE/'
+grep -qF 'let Ot=Unres(e),k0=Pz(e);' "$TMP/v/9.0.1" && grep -qF 'catch(me){let Ot=Gl(e,v);if(Ot)v=Ot}' "$TMP/v/9.0.1"
+ck $? "H7 fixture: one name bound before the tool check (to an undeclared function) and again in the catch after it"
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 1 ] && ! grep -q 'not read' "$TMP/err"
+ck $? "H7 the two spans are read apart: the later binding does not pull the undeclared earlier one in (exit 1 drift, never EMPTY; rc=$rc)"
+hbuild "$TMP/v/9.0.1" 's/function Pz\(e\)\{return e\.preDecision\?\?null\}/function Pz(e){return e.isMcp?{behavior:"ask"}:e.preDecision??null}/'
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 1 ] && grep -qxF -- '    < helper @0 function _0(_1){return _1.preDecision??null}' "$TMP/err"
+ck $? "H8 a new ask in a function the pre-check part returns: exit 1 (rc=$rc)"
+hbuild "$TMP/v/9.0.1" 's/let k0=Pz\(e\);if\(k0\)return k0;/let k0=Pz(e);if(k0)return k0;if(e.isMcp)return{behavior:"ask"};/'
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 1 ] && grep -q '^    > helper pre .*return{behavior:"ask"};' "$TMP/err"
+ck $? "H9 a new inline early return in the pre-check part: exit 1, the pre-check text drifts (rc=$rc)"
+hbuild "$TMP/v/9.0.1" 's/function Gm\(e,n\)/function Gm(e,n){return null}function Gm(e,n)/'
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 2 ] && grep -q 'reducer helpers not read in 9.0.1: .*Gm is declared 2 times' "$TMP/err" && grep -q '(check: helper)' "$TMP/err"
+ck $? "H10 a followed function declared twice: exit 2 EMPTY, named — never a guess (rc=$rc)"
+hbuild "$TMP/v/9.0.1" 's/let af=Wj\(e,v\);/let af=Wj(e,v),az=Nope(e);/'
+rc=$(crun "$TMP/h-base.txt"); [ "$rc" = 2 ] && grep -q 'Nope is neither declared as a function nor imported' "$TMP/err"
+ck $? "H11 a call to a function declared nowhere and imported nowhere: exit 2 EMPTY (rc=$rc)"
 rm -f "$TMP/v"/*
 
 # --- Check 9, the read-deny judge (2026-11-18, CC 2.1.327). The read check returns a deny whenever the
