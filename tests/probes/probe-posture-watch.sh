@@ -133,8 +133,9 @@ open_of() { # <check prefix> → the open keys the stub's file shows, space-join
 }
 
 # ── [1] baseline: every check healthy → no alert, heartbeat ok ────────────────
-chk "[1] check: all three fixture checks decide healthy (the baseline the arms move from)" \
-  "gsd-secret-guard: ok (rc 0)|key-coverage: ok (rc 0)|global-canon-coverage: ok (rc 0)" \
+chk "[1] check: all four fixture checks decide healthy (the baseline the arms move from; the census
+#     sees no cache under the fixture HOME, healthy at zero)" \
+  "gsd-secret-guard: ok (rc 0)|key-coverage: ok (rc 0)|global-canon-coverage: ok (rc 0)|cache-census: ok (rc 0)" \
   "$(drive check >/dev/null; tr '\n' '|' < "$T/last.out" | sed 's/|$//')"
 rc=$(drive run)
 chk "[1] run on a healthy machine: rc 0, no alert, one heartbeat ok" "0|0|ok" "$rc|$(nrec '.kind == "alert"')|$(last_hb)"

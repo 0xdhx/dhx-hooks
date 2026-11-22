@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# dhx-posture-watch.sh — the hourly machine-posture timer: runs three security-posture checks and
-# fires or closes ONE hub alert per condition under the hub producer `posture`.
+# dhx-posture-watch.sh — the hourly machine-posture timer: runs three security-posture checks and the
+# cache census, and fires or closes ONE hub alert per condition under the hub producer `posture`.
 # Patterns: HP-073, HP-080 (why these alarms are not SessionStart text: a background session reads
 #           ATTENDED=0 and its start text reaches no person, and past ~10 KB the model sees a 2 KB
 #           preview — so session start could reach neither the operator nor, reliably, the model)
 #
 # WHY (docs/research/2026-11-21-sessionstart-content-and-channels-design-note.md § 5 "Operator alarms
-# (F3)", operator ruling 2026-11-21). These three checks used to be SessionStart children. Their alarms
+# (F3)", operator ruling 2026-11-21). The three security checks used to be SessionStart children. Their alarms
 # are aimed at the operator, who works mostly in background sessions, where no start text is read, and
 # the guard watch spent a once-per-state marker on an alert written to stderr, which reaches nobody (a
 # real SHA-change alert was lost that way on 2026-11-03). Here, the hub decides delivery (ntfy, desk
@@ -17,6 +17,10 @@
 #   gsd-secret-guard       dhx/dhx-gsd-secret-guard-watch.sh            severity high,   actor human
 #   key-coverage           dhx/dhx-key-coverage-audit.sh                severity normal, actor either
 #   global-canon-coverage  dhx/dhx-global-claude-md-write-ask.py --audit severity normal, actor either
+#   cache-census           scripts/cache-census.py check                 severity normal, actor either
+#     (2026-11-21, SessionStart latency rulings F5/F6: prunes delegate runs 14 days after their closeout
+#      record, counts ~/.cache/dhx, and judges it against the operator's baseline and limits; its alert
+#      text never carries the hourly count, so one standing breach keeps one key)
 # Verdict: exit 0 and no stdout = healthy; exit 0 with stdout = a bad state, the stdout being the alert
 # (line 1 its title); any other exit = could not decide.
 #
@@ -38,7 +42,7 @@
 #
 # Usage:
 #   dhx-posture-watch.sh [run]      one pass: checks, fires/closes, heartbeat (what the timer runs)
-#   dhx-posture-watch.sh check      the three verdicts only, printed; no hub writes
+#   dhx-posture-watch.sh check      the four verdicts only, printed; no hub writes (the census still prunes)
 #   dhx-posture-watch.sh install    write + enable ~/.config/systemd/user/dhx-posture-watch.{service,timer}
 #   dhx-posture-watch.sh uninstall  disable + remove them
 # Exit: 0 a pass completed (whatever it found); 1 the heartbeat did not land; 64 usage; 69 no emitter;
@@ -114,6 +118,7 @@ verdict() {
     gsd-secret-guard)      V_OUT=$(timeout -k 10 "$t" bash "$ROOT/dhx/dhx-gsd-secret-guard-watch.sh" </dev/null) ;;
     key-coverage)          V_OUT=$(timeout -k 10 "$t" bash "$ROOT/dhx/dhx-key-coverage-audit.sh" </dev/null) ;;
     global-canon-coverage) V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/dhx/dhx-global-claude-md-write-ask.py" --audit </dev/null) ;;
+    cache-census)          V_OUT=$(timeout -k 10 "$t" python3 -B "$ROOT/scripts/cache-census.py" check </dev/null) ;;
   esac
   V_RC=$?
   if [ "$V_RC" -ne 0 ]; then V_STATE=undecided
@@ -121,7 +126,7 @@ verdict() {
   else V_STATE=bad; fi
 }
 
-CHECKS=(gsd-secret-guard key-coverage global-canon-coverage)
+CHECKS=(gsd-secret-guard key-coverage global-canon-coverage cache-census)
 severity_of() { case "$1" in gsd-secret-guard) echo high ;; *) echo normal ;; esac; }
 actor_of()    { case "$1" in gsd-secret-guard) echo human ;; *) echo either ;; esac; }
 source_of() {
@@ -129,6 +134,7 @@ source_of() {
     gsd-secret-guard)      echo "$ROOT/dhx/dhx-gsd-secret-guard-watch.sh" ;;
     key-coverage)          echo "$ROOT/dhx/dhx-key-coverage-audit.sh" ;;
     global-canon-coverage) echo "$ROOT/dhx/dhx-global-claude-md-write-ask.py" ;;
+    cache-census)          echo "$ROOT/scripts/cache-census.py" ;;
   esac
 }
 
