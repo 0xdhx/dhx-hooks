@@ -22,7 +22,8 @@
 #      exactly the expected entries, then deletes only the listed paths (kept paths and the directories
 #      above them stay), and removes a deleted tree's now-dangling cache link
 #  12. a read-only directory inside a listed tree does not stop the delete; finish deletes only what the
-#      recorded archive lists, keeping a file added after the archive
+#      recorded archive lists, keeping a file added after the archive, and matches a name carrying a
+#      control character (0x1E) exactly
 #
 # Run: bash tests/probes/probe-scratch-retire.sh
 # SAFE_FOR_LIVE: yes   (mktemp fixture only; never reads or moves the live cache)
@@ -144,7 +145,7 @@ check_if "11. deleted tree's dangling cache link removed; kept trees' links stay
 # 12. read-only dir + finish (a second fixture tree set, its own manifest and list)
 C2="$T/c2"; R2="$T/r2/2026-11-21"; P2="$T/p2"
 mkdir -p "$C2/eps/ro/sub" "$C2/zet" "$P2/r/reports"; git -C "$P2/r" init -q
-echo e > "$C2/eps/ro/sub/f"; echo z > "$C2/zet/z"; chmod 555 "$C2/eps/ro/sub" "$C2/eps/ro"
+echo e > "$C2/eps/ro/sub/f"; echo z > "$C2/zet/z"; mkdir -p "$C2/zet/a"$'\x1e'"b"; echo r > "$C2/zet/a"$'\x1e'"b/r"; chmod 555 "$C2/eps/ro/sub" "$C2/eps/ro"
 echo 'ran in ~/.cache/dhx/eps and ~/.cache/dhx/zet' > "$P2/r/reports/x.md"
 printf 'eps\nzet\n' > "$T/trees2.txt"
 S2=$(python3 -I "$D/manifest.py" --trees "$T/trees2.txt" --cache "$C2" --retired "$R2" --repos "$P2" --memory "$T/mem" --out "$T/m2" | sed -n 's/^MANIFEST_SHA256=//p')

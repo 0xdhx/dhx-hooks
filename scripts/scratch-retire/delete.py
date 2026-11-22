@@ -20,7 +20,7 @@ now pointing nowhere, is removed. Every step appends to <retired>/moves.jsonl. E
 (approval, a missing kept path, a changed tree), 3 the archive failed its check (nothing deleted).
 Probe: tests/probes/probe-scratch-retire.sh.
 """
-import argparse, hashlib, json, os, shutil, subprocess, sys, time
+import argparse, hashlib, json, os, shutil, subprocess, sys, tarfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from manifest import walk_tree  # noqa: E402
@@ -89,9 +89,14 @@ def finish(a, doc, m, by, retired, sha):
     if rec is None or not os.path.isfile(a.archive) or os.path.getsize(a.archive) != rec['bytes']:
         print('REFUSED: no recorded archive of this list at that path with its recorded size')
         return 2
-    lst = subprocess.run(['bash', '-c', 'zstd -d -q -c -- "$1" | tar -tf -', '_', a.archive], capture_output=True)
-    archived = {ln.rstrip(b'/').decode(errors='surrogateescape') for ln in lst.stdout.split(b'\n') if ln}
-    if lst.returncode != 0 or len(archived) != rec['entries']:
+    # Exact member names via tarfile over the zstd stream: `tar -t` escapes control characters (a
+    # fixture dir named a<0x1E>b listed as a\036b and was wrongly kept, 2026-11-22).
+    z = subprocess.Popen(['zstd', '-d', '-q', '-c', '--', a.archive], stdout=subprocess.PIPE)
+    assert z.stdout is not None
+    with tarfile.open(fileobj=z.stdout, mode='r|') as tf:
+        archived = {ti.name.rstrip('/') for ti in tf}
+    zrc = z.wait()
+    if zrc != 0 or len(archived) != rec['entries']:
         print(f'REFUSED: the archive lists {len(archived)} entries, its record says {rec["entries"]}')
         return 3
     its = [(p, n) for p, n in items(doc) if os.path.lexists(p)]
