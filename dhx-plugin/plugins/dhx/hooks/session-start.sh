@@ -63,7 +63,7 @@ _dhx_digest16() {
 # that was seen, replaced by another message, and came back; rc 0 removes every marker for
 # the label so a fixed-then-broken-again child surfaces again. Fail-open on every path: no
 # digest tool / unwritable cache → the child still ran and the surface just skips.
-# NOT wrapped: dhx-watch-health.cjs (explicitly silenced, by design). Probe: tests/probes/
+# Every child is wrapped, the watch-health refresh included since 2026-11-21. Probe: tests/probes/
 # probe-session-start-child-failure-surface.sh.
 _DHX_CF_DIR="${DHX_HOOKS_CACHE_DIR:-$HOME/.cache/dhx/hooks}/session-start-child-failures"
 # --- child wall-time samples + the slow-child median surface (2026-09-19) ------------------
@@ -276,13 +276,15 @@ printf '%s' "$INPUT" | _dhx_child stale-worktree-sweep bash /home/dhx/.claude/ho
 # owner and no activity for 7 days. Silent; its own 2 s deadline, with `timeout` as the backstop
 # so a hang costs later children at most 5 s. Probe: tests/probes/probe-agent-leak-cache-gc.sh.
 [ -e "$_DHX_ROOT/scripts/agent-leak-cache-gc.sh" ] && _dhx_child agent-leak-gc timeout -k 1 5 bash "$_DHX_ROOT/scripts/agent-leak-cache-gc.sh" < /dev/null || true
-# Watch-health computer (cross-repo D-08/D-10/D-22a): recompute the precomputed
-# health verdict cache that the watch board's `--json` (opsband's band) reads; the
-# board shows it only while under 1 h old. The explicit `[ -e … ]` existence test guarantees
-# a graceful no-op when the cross-repo installer hasn't provisioned the symlink yet
-# (a bare `node <absent-symlink>` would exit non-zero); >/dev/null 2>&1 || true keeps
-# it silent + non-blocking regardless. Filesystem/network-only; no stdin needed.
-[ -e ~/.claude/dhx-tools/dhx-watch-health.cjs ] && node ~/.claude/dhx-tools/dhx-watch-health.cjs >/dev/null 2>&1 || true
+# Watch-health refresh (cross-repo D-08/D-10/D-22a computer; single owner since 2026-11-21, ruling F3).
+# scripts/watch-health-refresh.sh holds one non-blocking lock per refresh, runs the computer under a 5 s
+# timeout into a private file and renames a complete verdict into ~/.cache/dhx/dhx-watch-health.json with
+# refresh "ok"; on timeout or error it keeps the previous verdict with refresh "timeout"|"error" and exits
+# non-zero, which _dhx_child reports once. The status line, the operator band (dhx-watch-digest.sh --json)
+# and the cross-repo dashboard show a non-ok refresh as last-known. Silent on stdout; it has a budget.
+# The [ -e ] test keeps a graceful no-op before the cross-repo installer provisions the computer.
+# Probe: tests/probes/probe-watch-health-refresh.sh.
+[ -e ~/.claude/dhx-tools/dhx-watch-health.cjs ] && _dhx_child watch-health bash "$_DHX_ROOT/scripts/watch-health-refresh.sh" < /dev/null || true
 # (watch-digest left this dispatcher 2026-11-21, design note F1 + F2: the board and the history
 # delta no longer ride session start. The hub router is the watch outbox's reader of record, opsband
 # draws the board from `dhx-watch-digest.sh --json` and toasts recent events from its own read, and

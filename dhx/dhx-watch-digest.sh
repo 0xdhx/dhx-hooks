@@ -102,7 +102,8 @@ WATCHLIST="$WATCH_DIR/watchlist.json"
 VIEW="$WATCH_DIR/signals-view.json"
 HEARTBEAT="$WATCH_DIR/signals-heartbeat.json"
 # Health cache (cross-repo D-08 producer scripts/watch/dhx-watch-health.cjs, recomputed every
-# SessionStart, before this board left it, and by its own timer): read, never recomputed (D-06). Shown only while computed_at is under 1 h old — the
+# SessionStart through scripts/watch-health-refresh.sh, its single publisher): read, never recomputed (D-06). Shown only while computed_at is under
+# 1 h old and its last refresh is ok (a timed-out or failed refresh keeps the old verdict with refresh != "ok", 2026-11-21) — the
 # renderer's own freshness window, distinct from the cache's internal timer_stale verdict.
 HEALTH_CACHE="${DHX_WATCH_HEALTH_CACHE:-$HOME/.cache/dhx/dhx-watch-health.json}"
 
@@ -201,7 +202,8 @@ def fallback($vs): {kind: null, state: null, condition: null, handles: [], act_h
     health: ( ($hcraw | try fromjson catch null) as $hc
       | (if ($hc | obj) and ($hc.schema_version == 1 or $hc.schema_version == "1")
          then ($hc.computed_at | iso_ts) else null end) as $hct
-      | ($hct != null and (now - $hct) >= 0 and (now - $hct) < 3600) as $fresh
+      | ($hct != null and (now - $hct) >= 0 and (now - $hct) < 3600
+         and (($hc.refresh // "ok") == "ok")) as $fresh
       | { timer_stale: (if $fresh and $hc.timer_stale == true
                         then {fire_at: ($hc.timer_fire_at // "never"), threshold_hours: ($hc.timer_stale_threshold_hours // "?")}
                         else null end),

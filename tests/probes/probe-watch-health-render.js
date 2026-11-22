@@ -164,6 +164,29 @@ function check(name, cond, detail) {
   check('(d) no ⚠ watch? sigil', !r.statusline.includes(WATCH_SIGIL));
 }
 
+// ── (d2) fresh computed_at but the last refresh timed out → banner silent; statusline keeps the
+// last-known faults AND adds watch:? (2026-11-21: scripts/watch-health-refresh.sh keeps
+// the previous verdict with refresh != "ok"; no reader may show it as current) ──
+{
+  const r = runBoth(j({
+    schema_version: 1, computed_at: FRESH(), refresh: 'timeout', refresh_at: FRESH(),
+    timer_stale: true, polls_degraded: true,
+    failing_items: [{ url: 'u', last_failure_reason: 'x', consecutive_failures: 9 }],
+  }));
+  check('(d2) banner silent when the last refresh timed out',
+    !r.banner.includes(BANNER_TIMER_STALE) && !r.banner.includes(BANNER_FAILING)
+      && !r.banner.includes('polls degraded'),
+    `banner=${JSON.stringify(r.banner)}`);
+  check('(d2) statusline keeps last-known faults and adds watch:? (never the forbidden sigil)',
+    r.statusline.includes('watch:stale') && r.statusline.includes('watch:1fail') && r.statusline.includes('watch:?')
+      && !r.statusline.includes(WATCH_SIGIL),
+    `sl=${JSON.stringify(r.statusline)}`);
+  const ok = runBoth(j({ schema_version: 1, computed_at: FRESH(), refresh: 'ok', timer_stale: true, failing_items: [] }));
+  check('(d2) control: refresh ok + fresh → banner shows timer_stale, statusline has no watch:?',
+    ok.banner.includes(BANNER_TIMER_STALE) && !ok.statusline.includes('watch:?'),
+    `banner=${JSON.stringify(ok.banner)} sl=${JSON.stringify(ok.statusline)}`);
+}
+
 // ── (e) missing / malformed → BOTH silent, neither throws ──
 const malformed = [
   { name: 'missing cache file', cache: null },

@@ -1601,7 +1601,10 @@ function readWatchHealth(sessionId) {
     const computedMs = Date.parse(feed.computed_at);
     if (!Number.isFinite(computedMs) || computedMs > Date.now()) return unvouched();
     const tokens = [];
-    if (healthReadingStale(computedMs / 1000, ctx)) tokens.push(WATCH_UNKNOWN);
+    // A refresh that timed out or failed leaves the previous verdict with refresh != "ok" (hooks
+    // scripts/watch-health-refresh.sh, 2026-11-21): last-known, so its faults stay and `watch:?` joins.
+    const degraded = typeof feed.refresh === 'string' && feed.refresh !== 'ok';
+    if (degraded || healthReadingStale(computedMs / 1000, ctx)) tokens.push(WATCH_UNKNOWN);
     // timer_stale: the dead-man's-switch verdict (window #2) — read, not recomputed.
     if (feed.timer_stale === true) tokens.push('watch:stale');
     // failing-items: count interpolated (D-22d — NOT the literal `watch:Nfail`).
