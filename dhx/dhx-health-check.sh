@@ -4,12 +4,13 @@
 # Runs fork verification and symlink checks, writes results to cache.
 # Clears this session's drift snapshot so wrapper writes a fresh baseline on resume.
 # Zero stdout on all paths — purely a cache writer.
-# Cost: ~575ms measured 2026-09-15 (3 runs, live lane c), NOT the ~50ms this line used to
-# claim — that figure predated the fork verifiers, the manifest walk and the prune sweeps,
-# and its component list ("4 file reads + 2 greps + ls check") no longer matches the file.
-# Dominant costs: the two dhx-sym.sh fork verifiers (68ms + 51ms measured separately), the
-# jq walk over the plugin manifest, the /proc orphan sweep and three find sweeps. The
-# destination check added below is ~10ms of that (two readlink forks per item); the
+# Cost: ~0.9 s of non-prune work measured 2026-11-21 (instrumented read-only copy, two live
+# runs at load 12-14): hook delivery ~380 ms, the two dhx-sym.sh fork verifiers ~180 ms, the
+# /proc orphan sweep ~170 ms, the rest ~250 ms. The three prune sweeps cost 126-180 s on top
+# of that until they were held to -maxdepth 1 the same day: ~/.cache/dhx had grown to 1.34 M
+# entries of other tools' scratch, every one walked three times per session start (design
+# note docs/research/2026-11-21-sessionstart-latency-design-note.md section 1). The
+# destination check added below is ~10ms (two readlink forks per item); the
 # one-fork batched form is refused because it costs the literal `for item in ...` line that
 # probe-gsd-roots-resolve.sh pins against list staleness. SessionStart only — the repo rule
 # "keep hooks fast" is about per-tool-call hooks and does not bind here.
@@ -591,6 +592,11 @@ if [[ -d /proc ]]; then
 fi
 
 # --- Prune stale drift cache files (>30 days) ---
+# Every prune below is held to -maxdepth 1 (2026-11-21): all three target names are written at
+# depth 1 by construction (statusline-wrapper.js, dhx-read-guard.js, this script), and an
+# unbounded walk scaled with whatever other tools left under ~/.cache/dhx. INVARIANT: a writer
+# that ever puts one of these names below depth 1 must get its own prune.
+# Probe: tests/probes/probe-health-check-prune-depth.sh.
 # Catchall for non-Linux (no /proc orphan sweep above) and for legacy files
 # without `-p<ticks>` suffix (macOS fallback path from HP-016, pre-2026-04-16
 # snapshots). Defense-in-depth: any file the orphan sweep missed, the 30d TTL
@@ -598,14 +604,14 @@ fi
 # prior drift designs obsoleted by the snapshot-comparison scheme; nothing
 # writes them anymore — one-time purge happened 2026-04-16 under the drift-fix
 # orchestration.
-find "$CACHE_DIR" -name 'drift-snapshot-*.json' -mtime +30 -delete 2>/dev/null
+find "$CACHE_DIR" -maxdepth 1 -name 'drift-snapshot-*.json' -mtime +30 -delete 2>/dev/null
 
 # --- Prune stale PARTIAL-READ NOTE seen-sets (CAL-POLISH-02, D-05) ---
 # Per-session seen-set JSONLs keyed on (session_id, CC-process-start-ticks) gate
 # the dhx-read-guard.js PARTIAL-READ NOTE to once-per-(session,file). They are
 # ephemeral — a /resume rotates the ticks suffix and abandons the old file — so a
 # 1-day TTL is intentional (much tighter than the 30d drift-snapshot catchall).
-find "$CACHE_DIR" -name 'partial-read-seen-*.jsonl' -mtime +1 -delete 2>/dev/null
+find "$CACHE_DIR" -maxdepth 1 -name 'partial-read-seen-*.jsonl' -mtime +1 -delete 2>/dev/null
 
 # --- Prune sidecars for lanes that stopped starting sessions (>30 days) ---
 # Cardinality is already bounded by the allowlist (one entry per CCS instance
@@ -615,6 +621,6 @@ find "$CACHE_DIR" -name 'partial-read-seen-*.jsonl' -mtime +1 -delete 2>/dev/nul
 # Deleting a dormant lane's reading is CORRECT, not lossy: the reader then
 # renders `symlinks:?` for that lane, which is true — nothing has checked it for
 # a month. 30d (not 1d) because a lane legitimately goes weeks between sessions.
-find "$CACHE_DIR" -name 'health-lane-*.json' -mtime +30 -delete 2>/dev/null
+find "$CACHE_DIR" -maxdepth 1 -name 'health-lane-*.json' -mtime +30 -delete 2>/dev/null
 
 exit 0
