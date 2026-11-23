@@ -30,7 +30,7 @@
 # token), or the shape is a documented NON-GOAL (`gh pr create`, raw `curl`).
 #
 # The api arm's path set is issues | pulls | security-advisories (the last since 2026-11-23, rows
-# [AD1]-[AD9]: a private advisory report, comment, comment edit and advisory edit).
+# [AD1]-[AD10]: a private advisory report, comment, comment edit and advisory edit).
 #
 # ORDER OF EVIDENCE — three classes below look alike and are not:
 #   [50]-[63] BITE-TESTED arms. Each was measured SILENT against the pre-2026-08-03 hook, so each
@@ -1162,11 +1162,14 @@ SPEC
 _assert "[AS-GH6m] a function named command, split by a backslash-newline, in a pasted value (close round 4): denied" "deny" \
   "$(_verdict "$(_json s1 "$_RC")")"
 
-# --- [AD1]-[AD9]: repository security-advisory writes (2026-11-23) ----------------------------
+# --- [AD1]-[AD10]: repository security-advisory writes (2026-11-23) ---------------------------
 # Source: skills .planning/backlog/2026-11-22-upstream-has-no-security-advisory-route-so-advisory-filings.md
 # (acceptance criterion 2). [AD1]-[AD5] and [AD9] are BITE rows: each read silent (allowed) against the
 # hook at c62117a8, run through DHX_PROBE_HOOK on a worktree at that commit. [AD6]-[AD8] are CTRL rows,
 # green before and after: an own-owner write, a read, and the sanctioned driver run as a script.
+# [AD10] pins the checkout precondition AC-2 names (rewritten at close, operator pick A): rung 4, the
+# cwd's origin remote, always joins the owner set (2026-09-25), so an own-owner advisory write issued
+# from a foreign checkout is denied too. BITE against c62117a8 like [AD1]-[AD5] (advisory paths unjudged).
 SA="security-advisories"; GA="GHSA-abcd-efgh-ijkm"
 _assert "[AD1] BITE: foreign private report POST -> deny" "deny" \
   "$(_verdict "$(_json s1 "$GH $API -X POST repos/open-gsd/gsd-core/$SA/reports --input /tmp/req.json" "$OWN_REPO")")"
@@ -1184,6 +1187,8 @@ _assert "[AD7] CTRL: foreign advisory comment GET -> silent" "silent" \
   "$(_verdict "$(_json s1 "$GH $API repos/open-gsd/gsd-core/$SA/$GA/comments" "$OWN_REPO")")"
 _assert "[AD8] CTRL: the route's driver run as a script, foreign cwd -> silent" "silent" \
   "$(_verdict "$(_json s1 "bash ~/.claude/dhx-tools/dhx-upstream/advisory-send.sh --stage /tmp/s --confirm-digest abc" "$FOREIGN_REPO")")"
+_assert "[AD10] BITE: own-owner advisory report POST from a foreign cwd -> deny (cwd-origin rung)" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API -X POST repos/0xdhx/hooks/$SA/reports --input /tmp/req.json" "$FOREIGN_REPO")")"
 _AD_REASON=$(printf '%s' "$(_json s1 "$GH $API -X POST repos/open-gsd/gsd-core/$SA/reports --input /tmp/req.json" "$OWN_REPO")" \
   | bash "$HOOK" 2>/dev/null | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')
 _assert "[AD9] BITE: the deny routes an advisory write to /dhx:upstream advisory" "yes" \
