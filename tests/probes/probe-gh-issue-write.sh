@@ -30,7 +30,7 @@
 # token), or the shape is a documented NON-GOAL (`gh pr create`, raw `curl`).
 #
 # The api arm's path set is issues | pulls | security-advisories (the last since 2026-11-23, rows
-# [AD1]-[AD12]: a private advisory report, comment, comment edit and advisory edit).
+# [AD1]-[AD13]: a private advisory report, comment, comment edit and advisory edit).
 #
 # ORDER OF EVIDENCE — three classes below look alike and are not:
 #   [50]-[63] BITE-TESTED arms. Each was measured SILENT against the pre-2026-08-03 hook, so each
@@ -336,6 +336,14 @@ _assert "[39] foreign issue URL from own-origin cwd -> deny (was: silent bypass)
 # mutations in the transcript corpus carrying an explicit own --repo/-R, 0 also carried a
 # foreign github.com URL ([41]'s shape); and 2 of the ~/repos checkouts have a foreign
 # origin ([40]'s shape). Remedy for a real own write from such a cwd: cd elsewhere.
+# [39c]/[39d] (2026-11-23): the host is case-insensitive and gh accepts it in any case, so the same
+# foreign URL spelled GitHub.com / GITHUB.COM must deny too (it read silent: a live bypass).
+_assert "[39c] foreign issue URL, host spelled GitHub.com, own-origin cwd -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $ISSUE $COMMENT https://GitHub.com/open-gsd/gsd-core/issues/42 --body y" "$OWN_REPO")")"
+_assert "[39d] foreign issue URL, host spelled GITHUB.COM, own-origin cwd -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $ISSUE $COMMENT https://GITHUB.COM/open-gsd/gsd-core/issues/42 --body y" "$OWN_REPO")")"
+_assert "[39e] CTRL: own issue URL, host spelled GitHub.com, own-origin cwd -> silent" "silent" \
+  "$(_verdict "$(_json s1 "$GH $ISSUE $COMMENT https://GitHub.com/0xdhx/hooks/issues/42 --body y" "$OWN_REPO")")"
 _assert "[40] own issue URL from foreign-origin cwd -> deny (cwd origin always joins)" "deny" \
   "$(_verdict "$(_json s1 "$GH $ISSUE $COMMENT https://github.com/0xdhx/hooks/issues/42 --body y" "$FOREIGN_REPO")")"
 _assert "[41] explicit own --repo + foreign URL elsewhere -> deny (every source joins)" "deny" \
@@ -1162,7 +1170,7 @@ SPEC
 _assert "[AS-GH6m] a function named command, split by a backslash-newline, in a pasted value (close round 4): denied" "deny" \
   "$(_verdict "$(_json s1 "$_RC")")"
 
-# --- [AD1]-[AD12]: repository security-advisory writes (2026-11-23) ---------------------------
+# --- [AD1]-[AD13]: repository security-advisory writes (2026-11-23) ---------------------------
 # Source: skills .planning/backlog/2026-11-22-upstream-has-no-security-advisory-route-so-advisory-filings.md
 # (acceptance criterion 2). [AD1]-[AD5] and [AD9] are BITE rows: each read silent (allowed) against the
 # hook at c62117a8, run through DHX_PROBE_HOOK on a worktree at that commit. [AD6]-[AD8] are CTRL rows,
@@ -1197,6 +1205,8 @@ _assert "[AD11] BITE: own-owner advisory comment, own cwd, body links a foreign 
   "$(_verdict "$(_json s1 "$GH $API --method POST repos/0xdhx/hooks/$SA/$GA/comments --raw-field body='see https://github.com/open-gsd/gsd-core/issues/1'" "$OWN_REPO")")"
 _assert "[AD12] BITE: own-owner advisory comment, own cwd, body names a foreign repos/ path -> deny" "deny" \
   "$(_verdict "$(_json s1 "$GH $API --method POST repos/0xdhx/hooks/$SA/$GA/comments -f body='as in repos/open-gsd/gsd-core/issues/1'" "$OWN_REPO")")"
+_assert "[AD13] BITE: own-owner advisory comment, own cwd, body links a foreign GitHub.com URL (any case) -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API --method POST repos/0xdhx/hooks/$SA/$GA/comments --raw-field body='see https://GitHub.com/open-gsd/gsd-core/issues/1'" "$OWN_REPO")")"
 _assert "[AD12c] CTRL: the same own-owner advisory comment, own cwd, plain body -> silent" "silent" \
   "$(_verdict "$(_json s1 "$GH $API --method POST repos/0xdhx/hooks/$SA/$GA/comments --raw-field body='a plain note'" "$OWN_REPO")")"
 _AD_REASON=$(printf '%s' "$(_json s1 "$GH $API -X POST repos/open-gsd/gsd-core/$SA/reports --input /tmp/req.json" "$OWN_REPO")" \

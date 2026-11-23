@@ -598,8 +598,12 @@ fi
 #    one quoted inside --body. That over-matches (a foreign link in prose denies a write
 #    aimed at the cwd's own repo) and over-matching is the correct direction — the deny
 #    message already tells the operator to pass --repo explicitly, which outranks this.
-OWNERS+=$'\n'$(grep -oE 'github\.com/[A-Za-z0-9_.-]+/' <<< "$CMD" 2>/dev/null \
-            | sed -E 's|.*github\.com/||; s|/$||' || true)
+#    CASE-INSENSITIVE (2026-11-23): hostnames are, and gh accepts `https://GitHub.com/<o>/…` as a
+#    target, so a case-sensitive match let a FOREIGN positional URL spelled GitHub.com fall through
+#    to an own cwd origin and be SILENTLY ALLOWED (close review of the skills advisory-route brief,
+#    round 3; probe [39c]/[39d], [AD13]).
+OWNERS+=$'\n'$(grep -oiE 'github\.com/[A-Za-z0-9_.-]+/' <<< "$CMD" 2>/dev/null \
+            | sed -E 's|.*[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]/||; s|/$||' || true)
 # 4. the cwd's origin remote — ALWAYS joins (2026-09-25; was a fallback). A bare issue number
 #    targets this repo, and a flag or URL that only APPEARS in body prose cannot be told from a
 #    real one without tokenizing, so the cwd is evidence even when other rungs resolved.
