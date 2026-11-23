@@ -348,15 +348,14 @@ check_eq "outcome log: a non-allowlisted repo logs nothing" "$(wc -l < "$LOGF")"
 # columns 7-8 carry what dhx-who reported on its DHX_WHO_STATS=1 stderr line. The stand-ins
 # print that line on the PAYLOAD run only and only when the hook sets the variable (it is
 # unset for the whole probe above), so a hook that stops setting it reads unknown here.
-# Mutation controls, run 2026-11-23 through DHX_DIRTY_TREE_HOOK_UNDER_TEST on scratch copies:
-# the `DHX_WHO_STATS=1 ` prefix deleted → 7 RED (the ok/expired/none rows, the spy); the
-# read_budget call replaced by `:` → 22 RED (budget stays `-`); the exit-124 branch dropped so a
-# killed run's stderr is read → 2 RED (the timeout row reads `ok 0`); the duplicate-token guard
-# removed → 2 RED; on a failed capture, the budget flag kept → 1 RED, the inherited
-# DHX_WHO_BUDGET_MS kept → 1 RED; the newline-terminated read replaced by grep → 1 RED (a record
-# cut after pending reads `ok 0`); `none` allowed under a passed budget → 1 RED; the 1 MiB bound
-# removed → 1 RED; the inherited DHX_WHO_BUDGET_MS kept on the capture path → 1 RED. Null
-# mutant 168/0 (re-run 2026-11-23 after close round 2).
+# Mutation controls, run 2026-11-23 through DHX_DIRTY_TREE_HOOK_UNDER_TEST on scratch copies
+# (final set, after close-review rounds 1-3; red counts out of 217): `DHX_WHO_STATS=1` dropped 9;
+# read_budget call replaced by `:` 34; exit-124 branch dropped so a killed run's stderr is read 2;
+# duplicate-key guard 1; budget flag kept on a failed capture 1; inherited DHX_WHO_BUDGET_MS kept,
+# capture-failure path 1, capture path 1; newline-terminated read replaced by grep 1; `none` under a
+# passed budget 1; 1 MiB bound 1; NUL check 1; one-record rule 1; always-present counters 1;
+# refresh value set 2; `ok` only with pending 0 1; budgeted field set 1; budget keys without
+# budget 1. Null mutant 217/0. LC_ALL=C has no mutant: no installed locale here widens [A-Za-z].
 mk_stats_stub() { # name, payload-mode (full|pending), stats-line ('' = none), [trailing stderr]
   local f="$TMP/stub-st-$1.sh"
   {
@@ -432,6 +431,35 @@ logged "pending named twice" "$S_ST_DUPP" ok "" unknown -
 logged "record cut off after pending, no newline" "$S_CUT_TAIL" ok "" unknown -
 logged "record cut off before the budget fields, no newline" "$S_CUT_HEAD" ok "" unknown -
 logged "stderr over 1 MiB" "$S_ST_HUGE" ok "" unknown -
+# bash `read` drops NUL silently, so `pending\0=0` would validate as `pending=0` (close review
+# round 3): any NUL in the capture is unknown.
+S_ST_NUL="$TMP/stub-st-nul.sh"
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = "--version" ]; then echo "dhx-who protocol 1"; exit 0; fi\nprintf "[shared-tree state] fixture-repo\\n"\n[ "${DHX_WHO_STATS:-}" = "1" ] && printf "%s budget_ms=6000 elapsed_ms=812 budget=ok pending\\000=0 refresh=none\\n" >&2\nexit 0\n' "$ST_HEAD" > "$S_ST_NUL"; chmod +x "$S_ST_NUL"
+check_eq "budget: the NUL stand-in really writes a NUL" "$(DHX_WHO_STATS=1 bash "$S_ST_NUL" --repo x 2>&1 >/dev/null | tr -cd '\000' | wc -c | tr -d ' ')" "1"
+logged "NUL inside the stats record" "$S_ST_NUL" ok "" unknown -
+# The record is the producer's whole shape or unknown (pre-round-4 self-check, 2026-11-23):
+S_ST_TWO=$(mk_stats_stub two full "$ST_HEAD budget_ms=6000 elapsed_ms=4600 budget=expired:rg-scan pending=2 refresh=queued" "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=0 refresh=none")
+S_ST_NOREF=$(mk_stats_stub noref full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=0")
+S_ST_OKPEND=$(mk_stats_stub okpend full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=3 refresh=none")
+S_ST_MSONLY=$(mk_stats_stub msonly full "$ST_HEAD budget_ms=6000")
+S_ST_NOHEAD=$(mk_stats_stub nohead full "dhx-who stats: budget_ms=6000 elapsed_ms=812 budget=ok pending=0 refresh=none")
+S_ST_BADREF=$(mk_stats_stub badref full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=0 refresh=maybe")
+S_ST_EXTRA=$(mk_stats_stub extra pending "$ST_HEAD new_counter=7 budget_ms=6000 elapsed_ms=4600 budget=expired:ingest pending=02 refresh=queued")
+logged "two stats records" "$S_ST_TWO" ok "" unknown -
+logged "budgeted record without refresh" "$S_ST_NOREF" ok "" unknown -
+logged "budget ok with rows pending" "$S_ST_OKPEND" ok "" unknown -
+logged "budget_ms without budget" "$S_ST_MSONLY" ok "" unknown -
+logged "record without the always-present counters" "$S_ST_NOHEAD" ok "" unknown -
+logged "refresh value outside its set" "$S_ST_BADREF" ok "" unknown -
+logged "an unknown extra counter is tolerated" "$S_ST_EXTRA" ok "" "expired:ingest" 2
+# One case per rule that no other rule also catches, so each rule's own mutant reds:
+S_ST_DUPOK=$(mk_stats_stub dupok full "$ST_HEAD budget_ms=6000 elapsed_ms=4600 budget=expired:rg-scan pending=0 refresh=none budget=ok")
+S_CUT_FULL=$(mk_cut_stub full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=0 refresh=none")
+S_ST_NOELAPSED=$(mk_stats_stub noelapsed full "$ST_HEAD budget_ms=6000 budget=ok pending=0 refresh=none")
+logged "an expired record re-keyed budget=ok later" "$S_ST_DUPOK" ok "" unknown -
+logged "a complete record missing only its final newline" "$S_CUT_FULL" ok "" unknown -
+logged "budgeted record without elapsed_ms" "$S_ST_NOELAPSED" ok "" unknown -
+DHX_DIRTY_TREE_WHO_BUDGET_MS= logged "budget_ms without budget, hook budget off" "$S_ST_MSONLY" ok "" unknown -
 logged "stats line then trailing stderr" "$S_ST_NOISE" ok "" "expired:store-walk" 2
 # The three rows the brief's criterion names differ in the recorded outcome, using only the row.
 check_eq "budget: full / expired / timeout rows are told apart by column 7" \

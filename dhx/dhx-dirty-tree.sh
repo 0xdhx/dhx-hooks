@@ -243,32 +243,49 @@ log_outcome() { # outcome, payload-bytes — fail-open: never touches stdout or 
   } >/dev/null 2>&1
   return 0
 }
-# Read dhx-who's budget report from the captured stderr into BUDGET_COL/PENDING_COL.
-# The last `dhx-who stats: ` line wins; it must be space-separated key=value tokens of
-# safe characters, so a tab or a newline fragment reads unknown. A record counts only if
-# it ends in a newline IN THE FILE: `read` never yields an unterminated final line, so a
-# record cut off mid-write is not a record (grep would add the missing newline back).
-# `none` needs the hook to have passed NO budget: a budgeted call whose line carries no
-# budget fields was cut short or is wrong, never unbudgeted. Bounded at 1 MiB.
+# Read dhx-who's budget report from the captured stderr into BUDGET_COL/PENDING_COL. The
+# record must be the producer's whole shape or it is unknown (skills dhx-who.sh header, the
+# DHX_WHO_STATS contract): exactly ONE line starting `dhx-who stats: `, ending in a newline IN
+# THE FILE (`read` never yields an unterminated final line, so a record cut off mid-write is not
+# a record — grep would add the newline back); space-separated key=value tokens of
+# [A-Za-z0-9_.:-]; every key once; expanded/dir_gate_skips/cache_hits integers; and either the
+# full budgeted set (budget ok|expired:<phase>, budget_ms/elapsed_ms/pending integers, refresh
+# queued|not-queued|none; `ok` only with pending 0) or none of those keys. Unknown extra counters
+# are tolerated. `none` also needs the hook to have passed NO budget. `read -r` with an empty IFS
+# keeps every byte but the newline and NUL, which it drops silently, so a capture holding any NUL
+# is unknown; LC_ALL=C keeps the ranges byte ranges. Bounded at 1 MiB. (Close review rounds 1-3.)
 read_budget() { # stats-file, budget-passed (1|0)
+  local LC_ALL=C
   BUDGET_COL=unknown; PENDING_COL="-"
   [ -f "$1" ] || return 0
-  [ "$(stat -c %s "$1" 2>/dev/null || echo 0)" -le 1048576 ] || return 0
-  local line="" l
+  local size; size=$(stat -c %s "$1" 2>/dev/null || echo 0)
+  [ "$size" -le 1048576 ] || return 0
+  [ "$(tr -d '\000' < "$1" 2>/dev/null | wc -c)" -eq "$size" ] || return 0
+  local line="" l n=0
   while IFS= read -r l; do
-    [[ "$l" == "dhx-who stats: "* ]] && line="$l"
+    if [[ "$l" == "dhx-who stats: "* ]]; then line="$l"; n=$((n + 1)); fi
   done < "$1" 2>/dev/null
+  [ "$n" -eq 1 ] || return 0
   [[ "$line" =~ ^dhx-who\ stats:(\ [a-z_]+=[A-Za-z0-9_.:-]+)+$ ]] || return 0
-  # One record, one answer: a line naming budget= or pending= twice contradicts itself.
-  local k
-  for k in budget pending; do
-    [[ "${line#* "$k"=}" == *" $k="* ]] && return 0
+  local -A kv=()
+  local tok key k int='^[0-9]{1,9}$'
+  for tok in ${line#dhx-who stats: }; do   # charset above: no glob or IFS byte can occur
+    key="${tok%%=*}"
+    [ -z "${kv[$key]+x}" ] || return 0
+    kv[$key]="${tok#*=}"
   done
-  if [[ "$line" =~ \ budget=(ok|expired:[A-Za-z0-9_.-]+)(\ |$) ]]; then
-    local b="${BASH_REMATCH[1]}"
-    [[ "$line" =~ \ pending=([0-9]{1,9})(\ |$) ]] || return 0
-    BUDGET_COL="$b"; PENDING_COL="${BASH_REMATCH[1]}"
-  elif [[ "$line" != *" budget="* && "$line" != *" budget_ms="* && "$line" != *" pending="* ]]; then
+  for k in expanded dir_gate_skips cache_hits; do [[ "${kv[$k]-}" =~ $int ]] || return 0; done
+  if [ -n "${kv[budget]+x}" ]; then
+    for k in budget_ms elapsed_ms pending; do [[ "${kv[$k]-}" =~ $int ]] || return 0; done
+    [[ "${kv[refresh]-}" =~ ^(queued|not-queued|none)$ ]] || return 0
+    case "${kv[budget]}" in
+      ok) [[ "${kv[pending]}" =~ ^0+$ ]] || return 0 ;;
+      expired:?*) [[ "${kv[budget]#expired:}" =~ ^[A-Za-z0-9_.-]+$ ]] || return 0 ;;
+      *) return 0 ;;
+    esac
+    BUDGET_COL="${kv[budget]}"; PENDING_COL=$((10#${kv[pending]}))
+  else
+    for k in budget_ms elapsed_ms pending refresh; do [ -z "${kv[$k]+x}" ] || return 0; done
     [ "${2:-0}" = 1 ] && return 0
     BUDGET_COL=none
   fi
