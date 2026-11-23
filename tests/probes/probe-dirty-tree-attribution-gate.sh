@@ -486,7 +486,7 @@ if cmp -s "$TMP/hook-out.bin" "$TMP/want-out.bin"; then ok "budget: stdout is th
 # A stats capture that cannot be made never costs the payload, and never leaves an `ok` row
 # that could hide an expired budget (operator ruling 2026-11-23, close review round 1): the
 # second mktemp fails, so that one call runs with NO budget — no --budget-ms, and an inherited
-# DHX_WHO_BUDGET_MS cleared — and the row reads ok / none.
+# DHX_WHO_BUDGET_MS cleared — and the row reads ok / unknown, since no report was read (round 4).
 MKBIN="$TMP/mkfail-bin"; mkdir -p "$MKBIN"; REAL_MKTEMP=$(command -v mktemp)
 cat > "$MKBIN/mktemp" <<EOF
 #!/usr/bin/env bash
@@ -512,7 +512,7 @@ check_eq "budget: failed stats capture — the call carries no --budget-ms" \
   "$(awk '/--budget-ms/{n++} END{print n+0}' "$TMP/spy2.log")" "0"
 check_eq "budget: failed stats capture — an inherited DHX_WHO_BUDGET_MS is cleared" \
   "$(grep -o 'budget_env=[^ ]*' "$TMP/spy2.log")" "budget_env=unset"
-check_eq "budget: failed stats capture — row reads ok / none" "$(tail -1 "$LOGF" | cut -f3,7,8)" "ok	none	-"
+check_eq "budget: failed stats capture — row reads ok / unknown" "$(tail -1 "$LOGF" | cut -f3,7,8)" "ok	unknown	-"
 
 # The log is not a voice: stdout is byte-identical with and without it.
 for stub in "$S_GOOD" "$S_EX3" "$S_BIG" "$S_ZERO"; do

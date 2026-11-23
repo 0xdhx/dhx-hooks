@@ -83,8 +83,7 @@
 # run whose budget expired — a run that rendered rows "attribution pending" is told
 # apart by THIS column, never by column 2.
 #   budget  ok | expired:<phase> | none (dhx-who ran unbudgeted: its line carries no
-#           budget fields, or the stats capture could not be made and the hook passed
-#           no budget — see below) | unknown (the payload run started but left no valid
+#           budget fields) | unknown (the payload run started but left no valid
 #           line: killed by the timeout — never read, so a late line from the
 #           orphaned python cannot land — exited before printing, or a malformed
 #           line) | - (no payload run: helper-absent, version-*, protocol-mismatch)
@@ -93,8 +92,8 @@
 # The stats capture is a second temp FILE for the same reason as the payload's (see
 # the capture-to-FILE comment below). If it cannot be made, stderr goes to /dev/null and
 # that one call runs with NO budget (flag dropped, DHX_WHO_BUDGET_MS cleared), so an `ok`
-# row can never hide an expired run whose report was lost: budget reads none, or the run
-# meets the timeout (operator ruling 2026-11-23, close review round 1).
+# row can never hide an expired run whose report was lost; budget reads unknown, because
+# the report is absent (operator rulings 2026-11-23, close review rounds 1 and 4).
 # Successes are logged too — a degrade RATE needs its denominator. Why: a timeout
 # was the one degrade nobody could count, so "are SessionStart maps going
 # missing?" had no answer but a hunch (skills DEC-2026-09-17-dhx-who-attribution-
@@ -337,7 +336,7 @@ fi
 # mktemp must never stop the payload run, and must never leave an `ok` row that could hide
 # an expired budget: NO CAPTURE, NO BUDGET — the call then runs unbudgeted (flag dropped,
 # DHX_WHO_BUDGET_MS cleared), so dhx-who cannot expire and a delivered payload is complete
-# (logged `none`); a slow scan meets the timeout instead, as before 2026-11-20. Both calls
+# (logged `unknown`: no report was read); a slow scan meets the timeout instead, as before 2026-11-20. Both calls
 # clear an inherited DHX_WHO_BUDGET_MS, so the hook's --budget-ms is the only budget dhx-who
 # can have, and `none` (the hook passed none) is true by construction.
 STATSF=$(mktemp 2>/dev/null) || STATSF=""
@@ -357,8 +356,7 @@ if [ -n "$STATSF" ]; then
 else
   env -u DHX_WHO_BUDGET_MS timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>/dev/null
   RC=$?
-  if [ "$RC" -eq 124 ]; then BUDGET_COL=unknown; else BUDGET_COL=none; fi
-  PENDING_COL="-"
+  BUDGET_COL=unknown; PENDING_COL="-"   # no report was captured (brief AC-3)
 fi
 
 if [ "$RC" -eq 3 ]; then
