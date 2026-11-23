@@ -578,7 +578,7 @@
   "skipDangerousModePermissionPrompt": true,
   "theme": "dark",
   "editorMode": "normal",
-  "preferredNotifChannel": "auto",
+  "preferredNotifChannel": "terminal_bell",
   "autoCompactEnabled": true,
   "remoteControlAtStartup": true,
   "crossSessionInbound": "accept",
