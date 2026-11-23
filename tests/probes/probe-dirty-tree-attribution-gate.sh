@@ -355,7 +355,8 @@ check_eq "outcome log: a non-allowlisted repo logs nothing" "$(wc -l < "$LOGF")"
 # removed → 2 RED; on a failed capture, the budget flag kept → 1 RED, the inherited
 # DHX_WHO_BUDGET_MS kept → 1 RED; the newline-terminated read replaced by grep → 1 RED (a record
 # cut after pending reads `ok 0`); `none` allowed under a passed budget → 1 RED; the 1 MiB bound
-# removed → 1 RED. Null mutant 167/0 (re-run 2026-11-23 after close round 2).
+# removed → 1 RED; the inherited DHX_WHO_BUDGET_MS kept on the capture path → 1 RED. Null
+# mutant 168/0 (re-run 2026-11-23 after close round 2).
 mk_stats_stub() { # name, payload-mode (full|pending), stats-line ('' = none), [trailing stderr]
   local f="$TMP/stub-st-$1.sh"
   {
@@ -407,6 +408,20 @@ logged "budget expired, nothing pending" "$S_ST_EXP0" ok "" "expired:verificatio
 # record cut short (close review round 2, 2026-11-23).
 DHX_DIRTY_TREE_WHO_BUDGET_MS= logged "unbudgeted run" "$S_ST_NOBUD" ok "" none -
 logged "budgeted run, line without budget fields" "$S_ST_NOBUD" ok "" unknown -
+# With the hook's budget off, an inherited DHX_WHO_BUDGET_MS must not reach dhx-who either, or
+# `none` could stand for a budgeted run (pre-round-3 self-check, 2026-11-23).
+SPY3="$TMP/stub-spy3.sh"
+cat > "$SPY3" <<EOF
+#!/usr/bin/env bash
+[ "\${1:-}" = "--version" ] && { echo "dhx-who protocol 1"; exit 0; }
+echo "\$* budget_env=\${DHX_WHO_BUDGET_MS:-unset}" >> "$TMP/spy3.log"
+printf '[shared-tree state] fixture-repo\n'
+EOF
+chmod +x "$SPY3"; : > "$TMP/spy3.log"
+DHX_WHO_BUDGET_MS=4000 DHX_DIRTY_TREE_WHO_BUDGET_MS= DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" \
+  DHX_DIRTY_TREE_WHO="$SPY3" DHX_DIRTY_TREE_LOG= run_hook "$STDIN_JSON" >/dev/null
+check_eq "budget: an inherited DHX_WHO_BUDGET_MS never reaches the payload run" \
+  "$(grep -o 'budget_env=[^ ]*' "$TMP/spy3.log")" "budget_env=unset"
 logged "no stats line" "$S_ST_NONE" ok "" unknown -
 logged "stats line with a tab" "$S_ST_TAB" ok "" unknown -
 logged "non-integer pending" "$S_ST_NONINT" ok "" unknown -

@@ -320,7 +320,9 @@ fi
 # mktemp must never stop the payload run, and must never leave an `ok` row that could hide
 # an expired budget: NO CAPTURE, NO BUDGET — the call then runs unbudgeted (flag dropped,
 # DHX_WHO_BUDGET_MS cleared), so dhx-who cannot expire and a delivered payload is complete
-# (logged `none`); a slow scan meets the timeout instead, as before 2026-11-20.
+# (logged `none`); a slow scan meets the timeout instead, as before 2026-11-20. Both calls
+# clear an inherited DHX_WHO_BUDGET_MS, so the hook's --budget-ms is the only budget dhx-who
+# can have, and `none` (the hook passed none) is true by construction.
 STATSF=$(mktemp 2>/dev/null) || STATSF=""
 if [ -n "$STATSF" ]; then trap 'rm -f "$TMPOUT" "$STATSF"' EXIT; fi
 
@@ -332,7 +334,7 @@ SELF_ARGS+=(--max-bytes "$CAP")
 
 : > "$TMPOUT"
 if [ -n "$STATSF" ]; then
-  DHX_WHO_STATS=1 timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>"$STATSF"
+  DHX_WHO_STATS=1 env -u DHX_WHO_BUDGET_MS timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>"$STATSF"
   RC=$?
   if [ "$RC" -eq 124 ]; then BUDGET_COL=unknown; PENDING_COL="-"; else read_budget "$STATSF" "$BUDGET_PASSED"; fi
 else
