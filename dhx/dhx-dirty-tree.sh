@@ -245,12 +245,19 @@ log_outcome() { # outcome, payload-bytes — fail-open: never touches stdout or 
 }
 # Read dhx-who's budget report from the captured stderr into BUDGET_COL/PENDING_COL.
 # The last `dhx-who stats: ` line wins; it must be space-separated key=value tokens of
-# safe characters, so a tab, a newline fragment or a truncated line reads unknown.
-read_budget() { # stats-file
+# safe characters, so a tab or a newline fragment reads unknown. A record counts only if
+# it ends in a newline IN THE FILE: `read` never yields an unterminated final line, so a
+# record cut off mid-write is not a record (grep would add the missing newline back).
+# `none` needs the hook to have passed NO budget: a budgeted call whose line carries no
+# budget fields was cut short or is wrong, never unbudgeted. Bounded at 1 MiB.
+read_budget() { # stats-file, budget-passed (1|0)
   BUDGET_COL=unknown; PENDING_COL="-"
   [ -f "$1" ] || return 0
-  local line
-  line=$(grep -a '^dhx-who stats: ' "$1" 2>/dev/null | tail -n 1)
+  [ "$(stat -c %s "$1" 2>/dev/null || echo 0)" -le 1048576 ] || return 0
+  local line="" l
+  while IFS= read -r l; do
+    [[ "$l" == "dhx-who stats: "* ]] && line="$l"
+  done < "$1" 2>/dev/null
   [[ "$line" =~ ^dhx-who\ stats:(\ [a-z_]+=[A-Za-z0-9_.:-]+)+$ ]] || return 0
   # One record, one answer: a line naming budget= or pending= twice contradicts itself.
   local k
@@ -262,6 +269,7 @@ read_budget() { # stats-file
     [[ "$line" =~ \ pending=([0-9]{1,9})(\ |$) ]] || return 0
     BUDGET_COL="$b"; PENDING_COL="${BASH_REMATCH[1]}"
   elif [[ "$line" != *" budget="* && "$line" != *" budget_ms="* && "$line" != *" pending="* ]]; then
+    [ "${2:-0}" = 1 ] && return 0
     BUDGET_COL=none
   fi
   return 0
@@ -318,14 +326,15 @@ if [ -n "$STATSF" ]; then trap 'rm -f "$TMPOUT" "$STATSF"' EXIT; fi
 
 SELF_ARGS=()
 if [ -n "$SESSION_ID" ]; then SELF_ARGS=(--self "$SESSION_ID"); fi
-if [ -n "$BUDGET_MS" ] && [ -n "$STATSF" ]; then SELF_ARGS+=(--budget-ms "$BUDGET_MS"); fi
+BUDGET_PASSED=0
+if [ -n "$BUDGET_MS" ] && [ -n "$STATSF" ]; then SELF_ARGS+=(--budget-ms "$BUDGET_MS"); BUDGET_PASSED=1; fi
 SELF_ARGS+=(--max-bytes "$CAP")
 
 : > "$TMPOUT"
 if [ -n "$STATSF" ]; then
   DHX_WHO_STATS=1 timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>"$STATSF"
   RC=$?
-  if [ "$RC" -eq 124 ]; then BUDGET_COL=unknown; PENDING_COL="-"; else read_budget "$STATSF"; fi
+  if [ "$RC" -eq 124 ]; then BUDGET_COL=unknown; PENDING_COL="-"; else read_budget "$STATSF" "$BUDGET_PASSED"; fi
 else
   env -u DHX_WHO_BUDGET_MS timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>/dev/null
   RC=$?

@@ -350,10 +350,12 @@ check_eq "outcome log: a non-allowlisted repo logs nothing" "$(wc -l < "$LOGF")"
 # unset for the whole probe above), so a hook that stops setting it reads unknown here.
 # Mutation controls, run 2026-11-23 through DHX_DIRTY_TREE_HOOK_UNDER_TEST on scratch copies:
 # the `DHX_WHO_STATS=1 ` prefix deleted → 7 RED (the ok/expired/none rows, the spy); the
-# read_budget call replaced by `:` → 18 RED (budget stays `-`); the exit-124 branch dropped so a
+# read_budget call replaced by `:` → 22 RED (budget stays `-`); the exit-124 branch dropped so a
 # killed run's stderr is read → 2 RED (the timeout row reads `ok 0`); the duplicate-token guard
 # removed → 2 RED; on a failed capture, the budget flag kept → 1 RED, the inherited
-# DHX_WHO_BUDGET_MS kept → 1 RED. Null mutant 151/0 (re-run 2026-11-23 after close round 1).
+# DHX_WHO_BUDGET_MS kept → 1 RED; the newline-terminated read replaced by grep → 1 RED (a record
+# cut after pending reads `ok 0`); `none` allowed under a passed budget → 1 RED; the 1 MiB bound
+# removed → 1 RED. Null mutant 167/0 (re-run 2026-11-23 after close round 2).
 mk_stats_stub() { # name, payload-mode (full|pending), stats-line ('' = none), [trailing stderr]
   local f="$TMP/stub-st-$1.sh"
   {
@@ -383,6 +385,16 @@ S_ST_NONINT=$(mk_stats_stub nonint full "$ST_HEAD budget_ms=6000 elapsed_ms=812 
 S_ST_NOPEND=$(mk_stats_stub nopend full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok refresh=none")
 S_ST_DUP=$(mk_stats_stub dup full "dhx-who stats: budget=ok pending=0 budget=expired:rg-scan pending=2")
 S_ST_DUPP=$(mk_stats_stub dupp full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=0 refresh=none pending=3")
+# Records cut off mid-write: no final newline in the file, so not a record (grep would add one back).
+mk_cut_stub() { # name, stats-text-without-newline
+  local f="$TMP/stub-cut-$1.sh"
+  printf '#!/usr/bin/env bash\nif [ "${1:-}" = "--version" ]; then echo "dhx-who protocol 1"; exit 0; fi\nprintf "[shared-tree state] fixture-repo\\n"\n[ "${DHX_WHO_STATS:-}" = "1" ] && printf "%%s" %q >&2\nexit 0\n' "$2" > "$f"
+  chmod +x "$f"; echo "$f"
+}
+S_CUT_TAIL=$(mk_cut_stub tail "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=0")
+S_CUT_HEAD=$(mk_cut_stub head "$ST_HEAD")
+S_ST_HUGE="$TMP/stub-st-huge.sh"
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = "--version" ]; then echo "dhx-who protocol 1"; exit 0; fi\nprintf "[shared-tree state] fixture-repo\\n"\nhead -c 1100000 /dev/zero | tr "\\0" "w" >&2; echo >&2\n[ "${DHX_WHO_STATS:-}" = "1" ] && echo "%s budget_ms=6000 elapsed_ms=812 budget=ok pending=0 refresh=none" >&2\nexit 0\n' "$ST_HEAD" > "$S_ST_HUGE"; chmod +x "$S_ST_HUGE"
 S_ST_NOISE=$(mk_stats_stub noise pending "$ST_HEAD budget_ms=6000 elapsed_ms=4600 budget=expired:store-walk pending=2 refresh=queued" "Exception ignored in: <function _cleanup at 0x7f>")
 # Positive control on the stand-in itself: without the variable it prints no stats line,
 # so the rows below can only carry an outcome if the HOOK set it.
@@ -391,7 +403,10 @@ check_eq "budget: stand-in is silent on stderr without DHX_WHO_STATS" \
 logged "budget fully attributed" "$S_ST_OK" ok "" ok 0
 logged "budget expired, rows pending" "$S_ST_PEND" ok "" "expired:rg-scan" 2
 logged "budget expired, nothing pending" "$S_ST_EXP0" ok "" "expired:verification" 0
-logged "unbudgeted run" "$S_ST_NOBUD" ok "" none -
+# `none` needs the hook to have passed no budget: the same line under the default budget is a
+# record cut short (close review round 2, 2026-11-23).
+DHX_DIRTY_TREE_WHO_BUDGET_MS= logged "unbudgeted run" "$S_ST_NOBUD" ok "" none -
+logged "budgeted run, line without budget fields" "$S_ST_NOBUD" ok "" unknown -
 logged "no stats line" "$S_ST_NONE" ok "" unknown -
 logged "stats line with a tab" "$S_ST_TAB" ok "" unknown -
 logged "non-integer pending" "$S_ST_NONINT" ok "" unknown -
@@ -399,6 +414,9 @@ logged "budget without pending" "$S_ST_NOPEND" ok "" unknown -
 # A record that names budget= or pending= twice contradicts itself (close review round 1, 2026-11-23).
 logged "two budget/pending pairs" "$S_ST_DUP" ok "" unknown -
 logged "pending named twice" "$S_ST_DUPP" ok "" unknown -
+logged "record cut off after pending, no newline" "$S_CUT_TAIL" ok "" unknown -
+logged "record cut off before the budget fields, no newline" "$S_CUT_HEAD" ok "" unknown -
+logged "stderr over 1 MiB" "$S_ST_HUGE" ok "" unknown -
 logged "stats line then trailing stderr" "$S_ST_NOISE" ok "" "expired:store-walk" 2
 # The three rows the brief's criterion names differ in the recorded outcome, using only the row.
 check_eq "budget: full / expired / timeout rows are told apart by column 7" \
