@@ -350,9 +350,10 @@ check_eq "outcome log: a non-allowlisted repo logs nothing" "$(wc -l < "$LOGF")"
 # unset for the whole probe above), so a hook that stops setting it reads unknown here.
 # Mutation controls, run 2026-11-23 through DHX_DIRTY_TREE_HOOK_UNDER_TEST on scratch copies:
 # the `DHX_WHO_STATS=1 ` prefix deleted → 7 RED (the ok/expired/none rows, the spy); the
-# read_budget call replaced by `:` → 17 RED (budget stays `-`); the exit-124 branch dropped so a
-# killed run's stderr is read → 2 RED (the timeout row reads `ok 0`); the /dev/null fallback
-# dropped → 2 RED (a failed second mktemp shows the bare count and logs exit-1). Null mutant 141/0.
+# read_budget call replaced by `:` → 18 RED (budget stays `-`); the exit-124 branch dropped so a
+# killed run's stderr is read → 2 RED (the timeout row reads `ok 0`); the duplicate-token guard
+# removed → 2 RED; on a failed capture, the budget flag kept → 1 RED, the inherited
+# DHX_WHO_BUDGET_MS kept → 1 RED. Null mutant 151/0 (re-run 2026-11-23 after close round 1).
 mk_stats_stub() { # name, payload-mode (full|pending), stats-line ('' = none), [trailing stderr]
   local f="$TMP/stub-st-$1.sh"
   {
@@ -380,6 +381,8 @@ S_ST_NONE=$(mk_stats_stub nostats full "")
 S_ST_TAB=$(mk_stats_stub tab full "$(printf 'dhx-who stats: expanded=3\tbudget=ok pending=0')")
 S_ST_NONINT=$(mk_stats_stub nonint full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=x refresh=none")
 S_ST_NOPEND=$(mk_stats_stub nopend full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok refresh=none")
+S_ST_DUP=$(mk_stats_stub dup full "dhx-who stats: budget=ok pending=0 budget=expired:rg-scan pending=2")
+S_ST_DUPP=$(mk_stats_stub dupp full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=0 refresh=none pending=3")
 S_ST_NOISE=$(mk_stats_stub noise pending "$ST_HEAD budget_ms=6000 elapsed_ms=4600 budget=expired:store-walk pending=2 refresh=queued" "Exception ignored in: <function _cleanup at 0x7f>")
 # Positive control on the stand-in itself: without the variable it prints no stats line,
 # so the rows below can only carry an outcome if the HOOK set it.
@@ -393,6 +396,9 @@ logged "no stats line" "$S_ST_NONE" ok "" unknown -
 logged "stats line with a tab" "$S_ST_TAB" ok "" unknown -
 logged "non-integer pending" "$S_ST_NONINT" ok "" unknown -
 logged "budget without pending" "$S_ST_NOPEND" ok "" unknown -
+# A record that names budget= or pending= twice contradicts itself (close review round 1, 2026-11-23).
+logged "two budget/pending pairs" "$S_ST_DUP" ok "" unknown -
+logged "pending named twice" "$S_ST_DUPP" ok "" unknown -
 logged "stats line then trailing stderr" "$S_ST_NOISE" ok "" "expired:store-walk" 2
 # The three rows the brief's criterion names differ in the recorded outcome, using only the row.
 check_eq "budget: full / expired / timeout rows are told apart by column 7" \
@@ -416,8 +422,10 @@ DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$S_ST_PEND" DHX_DIRTY_T
 DHX_WHO_STATS=1 bash "$S_ST_PEND" --repo x > "$TMP/want-out.bin" 2>/dev/null
 if cmp -s "$TMP/hook-out.bin" "$TMP/want-out.bin"; then ok "budget: stdout is the payload byte for byte, stats line kept off it"; \
   else bad "budget: stdout differs from the payload: $(od -c "$TMP/hook-out.bin" | head -3)"; fi
-# A stats capture that cannot be made never costs the payload: the second mktemp fails,
-# stderr goes to /dev/null, the map is still shown and the row reads unknown.
+# A stats capture that cannot be made never costs the payload, and never leaves an `ok` row
+# that could hide an expired budget (operator ruling 2026-11-23, close review round 1): the
+# second mktemp fails, so that one call runs with NO budget — no --budget-ms, and an inherited
+# DHX_WHO_BUDGET_MS cleared — and the row reads ok / none.
 MKBIN="$TMP/mkfail-bin"; mkdir -p "$MKBIN"; REAL_MKTEMP=$(command -v mktemp)
 cat > "$MKBIN/mktemp" <<EOF
 #!/usr/bin/env bash
@@ -426,12 +434,24 @@ n=\$(( \$(cat "$TMP/mk.count" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$TMP/
 exec "$REAL_MKTEMP" "\$@"
 EOF
 chmod +x "$MKBIN/mktemp"; rm -f "$TMP/mk.count"
-OUT=$(PATH="$MKBIN:$PATH" DHX_DIRTY_TREE_LOG="$LOGF" DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" \
-      DHX_DIRTY_TREE_WHO="$S_ST_OK" run_hook "$STDIN_JSON"); RC=$?
+SPY2="$TMP/stub-spy2.sh"
+cat > "$SPY2" <<EOF
+#!/usr/bin/env bash
+[ "\${1:-}" = "--version" ] && { echo "dhx-who protocol 1"; exit 0; }
+echo "\$* budget_env=\${DHX_WHO_BUDGET_MS:-unset} stats=\${DHX_WHO_STATS:-unset}" >> "$TMP/spy2.log"
+printf '[shared-tree state] fixture-repo\n'
+EOF
+chmod +x "$SPY2"; : > "$TMP/spy2.log"
+OUT=$(PATH="$MKBIN:$PATH" DHX_WHO_BUDGET_MS=4000 DHX_DIRTY_TREE_LOG="$LOGF" DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" \
+      DHX_DIRTY_TREE_WHO="$SPY2" run_hook "$STDIN_JSON"); RC=$?
 check_eq "budget: failed stats capture — the mktemp stand-in was reached twice" "$(cat "$TMP/mk.count" 2>/dev/null)" "2"
 check_eq "budget: failed stats capture — exit 0" "$RC" "0"
 check_eq "budget: failed stats capture — payload still shown" "$(echo "$OUT" | head -1 | cut -c1-19)" "[shared-tree state]"
-check_eq "budget: failed stats capture — row reads ok / unknown" "$(tail -1 "$LOGF" | cut -f3,7,8)" "ok	unknown	-"
+check_eq "budget: failed stats capture — the call carries no --budget-ms" \
+  "$(awk '/--budget-ms/{n++} END{print n+0}' "$TMP/spy2.log")" "0"
+check_eq "budget: failed stats capture — an inherited DHX_WHO_BUDGET_MS is cleared" \
+  "$(grep -o 'budget_env=[^ ]*' "$TMP/spy2.log")" "budget_env=unset"
+check_eq "budget: failed stats capture — row reads ok / none" "$(tail -1 "$LOGF" | cut -f3,7,8)" "ok	none	-"
 
 # The log is not a voice: stdout is byte-identical with and without it.
 for stub in "$S_GOOD" "$S_EX3" "$S_BIG" "$S_ZERO"; do

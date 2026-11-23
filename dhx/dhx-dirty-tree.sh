@@ -82,16 +82,19 @@
 # this date; skills scripts/dhx-history/dhx-who.sh header). outcome stays `ok` for a
 # run whose budget expired — a run that rendered rows "attribution pending" is told
 # apart by THIS column, never by column 2.
-#   budget  ok | expired:<phase> | none (the line carries no budget fields: dhx-who
-#           ran unbudgeted) | unknown (the payload run started but left no valid
+#   budget  ok | expired:<phase> | none (dhx-who ran unbudgeted: its line carries no
+#           budget fields, or the stats capture could not be made and the hook passed
+#           no budget — see below) | unknown (the payload run started but left no valid
 #           line: killed by the timeout — never read, so a late line from the
 #           orphaned python cannot land — exited before printing, or a malformed
 #           line) | - (no payload run: helper-absent, version-*, protocol-mismatch)
 #   pending rows dhx-who classified pending, counted BEFORE the session-start cap
 #           (so it can exceed what the session saw); `-` unless budget is ok/expired
 # The stats capture is a second temp FILE for the same reason as the payload's (see
-# the capture-to-FILE comment below); if it cannot be made, stderr goes to /dev/null,
-# the payload run is unchanged and budget reads unknown.
+# the capture-to-FILE comment below). If it cannot be made, stderr goes to /dev/null and
+# that one call runs with NO budget (flag dropped, DHX_WHO_BUDGET_MS cleared), so an `ok`
+# row can never hide an expired run whose report was lost: budget reads none, or the run
+# meets the timeout (operator ruling 2026-11-23, close review round 1).
 # Successes are logged too — a degrade RATE needs its denominator. Why: a timeout
 # was the one degrade nobody could count, so "are SessionStart maps going
 # missing?" had no answer but a hunch (skills DEC-2026-09-17-dhx-who-attribution-
@@ -249,6 +252,11 @@ read_budget() { # stats-file
   local line
   line=$(grep -a '^dhx-who stats: ' "$1" 2>/dev/null | tail -n 1)
   [[ "$line" =~ ^dhx-who\ stats:(\ [a-z_]+=[A-Za-z0-9_.:-]+)+$ ]] || return 0
+  # One record, one answer: a line naming budget= or pending= twice contradicts itself.
+  local k
+  for k in budget pending; do
+    [[ "${line#* "$k"=}" == *" $k="* ]] && return 0
+  done
   if [[ "$line" =~ \ budget=(ok|expired:[A-Za-z0-9_.-]+)(\ |$) ]]; then
     local b="${BASH_REMATCH[1]}"
     [[ "$line" =~ \ pending=([0-9]{1,9})(\ |$) ]] || return 0
@@ -300,19 +308,30 @@ if [ "$VERSTR" != "$WANT_PROTO" ]; then
   exit 0
 fi
 
+# dhx-who's stderr, for its budget report only (OUTCOME LOG). A FILE like TMPOUT. A failed
+# mktemp must never stop the payload run, and must never leave an `ok` row that could hide
+# an expired budget: NO CAPTURE, NO BUDGET — the call then runs unbudgeted (flag dropped,
+# DHX_WHO_BUDGET_MS cleared), so dhx-who cannot expire and a delivered payload is complete
+# (logged `none`); a slow scan meets the timeout instead, as before 2026-11-20.
+STATSF=$(mktemp 2>/dev/null) || STATSF=""
+if [ -n "$STATSF" ]; then trap 'rm -f "$TMPOUT" "$STATSF"' EXIT; fi
+
 SELF_ARGS=()
 if [ -n "$SESSION_ID" ]; then SELF_ARGS=(--self "$SESSION_ID"); fi
-if [ -n "$BUDGET_MS" ]; then SELF_ARGS+=(--budget-ms "$BUDGET_MS"); fi
+if [ -n "$BUDGET_MS" ] && [ -n "$STATSF" ]; then SELF_ARGS+=(--budget-ms "$BUDGET_MS"); fi
 SELF_ARGS+=(--max-bytes "$CAP")
 
 : > "$TMPOUT"
-# dhx-who's stderr, for its budget report only (OUTCOME LOG). A FILE like TMPOUT; a
-# failed mktemp must never stop the payload run, so it falls back to /dev/null.
-STATSF=$(mktemp 2>/dev/null) || STATSF=""
-if [ -n "$STATSF" ]; then trap 'rm -f "$TMPOUT" "$STATSF"' EXIT; else STATSF=/dev/null; fi
-DHX_WHO_STATS=1 timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>"$STATSF"
-RC=$?
-if [ "$RC" -eq 124 ]; then BUDGET_COL=unknown; PENDING_COL="-"; else read_budget "$STATSF"; fi
+if [ -n "$STATSF" ]; then
+  DHX_WHO_STATS=1 timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>"$STATSF"
+  RC=$?
+  if [ "$RC" -eq 124 ]; then BUDGET_COL=unknown; PENDING_COL="-"; else read_budget "$STATSF"; fi
+else
+  env -u DHX_WHO_BUDGET_MS timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>/dev/null
+  RC=$?
+  if [ "$RC" -eq 124 ]; then BUDGET_COL=unknown; else BUDGET_COL=none; fi
+  PENDING_COL="-"
+fi
 
 if [ "$RC" -eq 3 ]; then
   # dhx-who's serialization canary — the one loud degrade (see header)
