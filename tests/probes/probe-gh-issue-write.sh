@@ -29,6 +29,9 @@
 # `issue closed`), the call is a READ (`gh api` GET, or a graphql QUERY carrying no mutation
 # token), or the shape is a documented NON-GOAL (`gh pr create`, raw `curl`).
 #
+# The api arm's path set is issues | pulls | security-advisories (the last since 2026-11-23, rows
+# [AD1]-[AD9]: a private advisory report, comment, comment edit and advisory edit).
+#
 # ORDER OF EVIDENCE — three classes below look alike and are not:
 #   [50]-[63] BITE-TESTED arms. Each was measured SILENT against the pre-2026-08-03 hook, so each
 #     is a real tooth. [53] and [59] are the two live incidents from the source report.
@@ -1158,6 +1161,33 @@ SPEC
 )
 _assert "[AS-GH6m] a function named command, split by a backslash-newline, in a pasted value (close round 4): denied" "deny" \
   "$(_verdict "$(_json s1 "$_RC")")"
+
+# --- [AD1]-[AD9]: repository security-advisory writes (2026-11-23) ----------------------------
+# Source: skills .planning/backlog/2026-11-22-upstream-has-no-security-advisory-route-so-advisory-filings.md
+# (acceptance criterion 2). [AD1]-[AD5] and [AD9] are BITE rows: each read silent (allowed) against the
+# hook at c62117a8, run through DHX_PROBE_HOOK on a worktree at that commit. [AD6]-[AD8] are CTRL rows,
+# green before and after: an own-owner write, a read, and the sanctioned driver run as a script.
+SA="security-advisories"; GA="GHSA-abcd-efgh-ijkm"
+_assert "[AD1] BITE: foreign private report POST -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API -X POST repos/open-gsd/gsd-core/$SA/reports --input /tmp/req.json" "$OWN_REPO")")"
+_assert "[AD2] BITE: foreign advisory comment POST -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API --method POST repos/open-gsd/gsd-core/$SA/$GA/comments -f body=x" "$OWN_REPO")")"
+_assert "[AD3] BITE: foreign advisory comment PATCH -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API --method PATCH repos/open-gsd/gsd-core/$SA/$GA/comments/390860 -f body=x" "$OWN_REPO")")"
+_assert "[AD4] BITE: foreign advisory PATCH (report fields) -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API -XPATCH repos/open-gsd/gsd-core/$SA/$GA -f severity=low" "$OWN_REPO")")"
+_assert "[AD5] BITE: implied POST via a field flag on the reports endpoint -> deny" "deny" \
+  "$(_verdict "$(_json s1 "$GH $API repos/open-gsd/gsd-core/$SA/reports -f summary=x -f description=y" "$OWN_REPO")")"
+_assert "[AD6] CTRL: own-owner advisory report POST from own cwd -> silent" "silent" \
+  "$(_verdict "$(_json s1 "$GH $API -X POST repos/0xdhx/hooks/$SA/reports --input /tmp/req.json" "$OWN_REPO")")"
+_assert "[AD7] CTRL: foreign advisory comment GET -> silent" "silent" \
+  "$(_verdict "$(_json s1 "$GH $API repos/open-gsd/gsd-core/$SA/$GA/comments" "$OWN_REPO")")"
+_assert "[AD8] CTRL: the route's driver run as a script, foreign cwd -> silent" "silent" \
+  "$(_verdict "$(_json s1 "bash ~/.claude/dhx-tools/dhx-upstream/advisory-send.sh --stage /tmp/s --confirm-digest abc" "$FOREIGN_REPO")")"
+_AD_REASON=$(printf '%s' "$(_json s1 "$GH $API -X POST repos/open-gsd/gsd-core/$SA/reports --input /tmp/req.json" "$OWN_REPO")" \
+  | bash "$HOOK" 2>/dev/null | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')
+_assert "[AD9] BITE: the deny routes an advisory write to /dhx:upstream advisory" "yes" \
+  "$(grep -qF "/dhx:upstream advisory" <<< "$_AD_REASON" && echo yes || echo no)"
 
 # --- Cross-file contracts ---
 REG=$(jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command]
