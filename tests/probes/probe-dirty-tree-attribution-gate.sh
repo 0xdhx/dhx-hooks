@@ -55,6 +55,9 @@ trap 'rm -rf "$TMP"' EXIT
 # Defence in depth for the OUTCOME LOG: even a hook whose hermetic branch is broken (a
 # mutant, a regression) writes its default log under $TMP, never the operator's real one.
 export XDG_STATE_HOME="$TMP/state"
+# The budget columns key on the hook SETTING DHX_WHO_STATS=1 for the payload run; an inherited
+# value would let a hook that forgot to set it pass, so it is cleared for every run below.
+unset DHX_WHO_STATS
 
 # ---- fixture repos ---------------------------------------------------------
 REPO="$TMP/fixture-repo"
@@ -104,7 +107,8 @@ case "$2" in
     printf 'peer "probe peer" (CCS a) - LIVE, session busy; last observed edit 07-28 00:00Z\n'
     printf '  M a.txt (mtime 07-28 00:00Z)\n'
     ;;
-  hang)      sleep 60 ;;
+  hang)      [ "\${DHX_WHO_STATS:-}" = "1" ] && echo "dhx-who stats: expanded=1 dir_gate_skips=0 cache_hits=0 budget_ms=6000 elapsed_ms=10 budget=ok pending=0 refresh=none" >&2
+             sleep 60 ;;
   malformed) printf 'not a payload at all\n' ;;
   exit3)     exit 3 ;;
   oversize)  printf '[shared-tree state] '; head -c 20000 /dev/zero | tr '\0' x; printf '\n' ;;
@@ -297,15 +301,20 @@ if grep -Eq '[0-9]+ ?(s|m|h|d|min|mins|minutes|hours|days) ago' "$ALL_OUT"; then
 # line per allowlisted run, successes included (a rate needs its denominator).
 LOGF="$TMP/who-outcomes.tsv"; : > "$LOGF"
 last_outcome() { tail -1 "$LOGF" 2>/dev/null | cut -f3; }
-logged() { # label, stub, want-outcome, [timeout]
+logged() { # label, stub, want-outcome, [timeout], [want-budget want-pending]
   local n0; n0=$(wc -l < "$LOGF" 2>/dev/null || echo 0)
   DHX_DIRTY_TREE_LOG="$LOGF" DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$2" \
     DHX_DIRTY_TREE_WHO_TIMEOUT="${4:-8}" run_hook "$STDIN_JSON" >/dev/null
   check_eq "outcome log: $1 appends exactly one line" \
     "$(( $(wc -l < "$LOGF" 2>/dev/null || echo 0) - n0 ))" "1"
   check_eq "outcome log: $1 → $3" "$(last_outcome)" "$3"
+  # Budget columns (2026-11-23): every row is eight columns wide, the six old ones in place.
+  check_eq "outcome log: $1 row has 8 columns" "$(tail -1 "$LOGF" | awk -F'\t' '{print NF}')" "8"
+  if [ -n "${5:-}" ]; then
+    check_eq "outcome log: $1 → budget/pending" "$(tail -1 "$LOGF" | cut -f7,8)" "$5	$6"
+  fi
 }
-logged "good payload" "$S_GOOD" ok
+logged "good payload" "$S_GOOD" ok "" unknown -
 check_eq "outcome log: ok line carries toplevel, bytes and session id" \
   "$(tail -1 "$LOGF" | cut -f2,6)" "$REPO_TOP	probe-uuid-1234"
 if [ "$(tail -1 "$LOGF" | cut -f5)" -gt 0 ]; then ok "outcome log: ok line records payload bytes"; \
@@ -314,25 +323,115 @@ if grep -Eq '^[0-9]+$' < <(tail -1 "$LOGF" | cut -f4); then ok "outcome log: ela
   else bad "outcome log: elapsed ms malformed: [$(tail -1 "$LOGF")]"; fi
 S_VHANG="$TMP/stub-version-hang.sh"
 printf '#!/usr/bin/env bash\nsleep 60\n' > "$S_VHANG"; chmod +x "$S_VHANG"
-logged "hung --version" "$S_VHANG" version-timeout 1
-logged "exit 3" "$S_EX3" canary
-logged "oversize" "$S_BIG" over-cap
-logged "zero-byte" "$S_ZERO" empty
-logged "malformed" "$S_MALF" malformed
-logged "wrong protocol" "$S_WVER" protocol-mismatch
-logged "--version rc!=0" "$S_VFAIL" version-fail
-logged "helper absent" "$TMP/no-such-helper" helper-absent
+logged "hung --version" "$S_VHANG" version-timeout 1 - -
+logged "exit 3" "$S_EX3" canary "" unknown -
+logged "oversize" "$S_BIG" over-cap "" unknown -
+logged "zero-byte" "$S_ZERO" empty "" unknown -
+logged "malformed" "$S_MALF" malformed "" unknown -
+logged "wrong protocol" "$S_WVER" protocol-mismatch "" - -
+logged "--version rc!=0" "$S_VFAIL" version-fail "" - -
+logged "helper absent" "$TMP/no-such-helper" helper-absent "" - -
 # The PAYLOAD run timing out (version answers, payload hangs) is the one a hot
 # tree actually hits — distinct from a hung --version.
-logged "payload timeout" "$S_HANG" timeout 1
+logged "payload timeout" "$S_HANG" timeout 1 unknown -
 S_RC5="$TMP/stub-rc5.sh"
 printf '#!/usr/bin/env bash\n[ "${1:-}" = "--version" ] && { echo "dhx-who protocol 1"; exit 0; }\nexit 5\n' > "$S_RC5"
 chmod +x "$S_RC5"
-logged "other nonzero exit" "$S_RC5" exit-5
+logged "other nonzero exit" "$S_RC5" exit-5 "" unknown -
 N=$(wc -l < "$LOGF")
 DHX_DIRTY_TREE_LOG="$LOGF" DHX_DIRTY_TREE_ALLOWLIST="/nonexistent-shared-tree" \
   DHX_DIRTY_TREE_WHO="$S_GOOD" run_hook "$STDIN_JSON" >/dev/null
 check_eq "outcome log: a non-allowlisted repo logs nothing" "$(wc -l < "$LOGF")" "$N"
+
+# ---- 12b. BUDGET COLUMNS (2026-11-23): dhx-who's own budget report, per row ----------
+# A run whose work budget expired exits 0 with a well-formed payload, so column 2 says ok;
+# columns 7-8 carry what dhx-who reported on its DHX_WHO_STATS=1 stderr line. The stand-ins
+# print that line on the PAYLOAD run only and only when the hook sets the variable (it is
+# unset for the whole probe above), so a hook that stops setting it reads unknown here.
+# Mutation controls, run 2026-11-23 through DHX_DIRTY_TREE_HOOK_UNDER_TEST on scratch copies:
+# the `DHX_WHO_STATS=1 ` prefix deleted → 7 RED (the ok/expired/none rows, the spy); the
+# read_budget call replaced by `:` → 17 RED (budget stays `-`); the exit-124 branch dropped so a
+# killed run's stderr is read → 2 RED (the timeout row reads `ok 0`); the /dev/null fallback
+# dropped → 2 RED (a failed second mktemp shows the bare count and logs exit-1). Null mutant 141/0.
+mk_stats_stub() { # name, payload-mode (full|pending), stats-line ('' = none), [trailing stderr]
+  local f="$TMP/stub-st-$1.sh"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'if [ "${1:-}" = "--version" ]; then echo "dhx-who protocol 1"; exit 0; fi\n'
+    printf "printf '[shared-tree state] fixture-repo: 2 uncommitted (1 modified, 1 untracked). Snapshot 07-28 00:00Z\\\\n'\n"
+    if [ "$2" = pending ]; then
+      printf "printf '  M a.txt — attribution pending — the evidence scan did not finish inside the budget\\\\n'\n"
+      printf "printf '  ?? b.txt — attribution pending — the evidence scan did not finish inside the budget\\\\n'\n"
+    else
+      printf "printf 'peer \"probe peer\" (CCS a) - LIVE, session busy\\\\n  M a.txt (mtime 07-28 00:00Z)\\\\n'\n"
+    fi
+    if [ -n "$3" ]; then printf '[ "${DHX_WHO_STATS:-}" = "1" ] && printf "%%s\\n" %q >&2\n' "$3"; fi
+    if [ -n "${4:-}" ]; then printf 'printf "%%s\\n" %q >&2\n' "$4"; fi
+    printf 'exit 0\n'
+  } > "$f"
+  chmod +x "$f"; echo "$f"
+}
+ST_HEAD="dhx-who stats: expanded=3 dir_gate_skips=0 cache_hits=2"
+S_ST_OK=$(mk_stats_stub ok full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=0 refresh=none")
+S_ST_PEND=$(mk_stats_stub pend pending "$ST_HEAD budget_ms=6000 elapsed_ms=4600 budget=expired:rg-scan pending=2 refresh=queued")
+S_ST_EXP0=$(mk_stats_stub exp0 full "$ST_HEAD budget_ms=6000 elapsed_ms=4550 budget=expired:verification pending=0 refresh=not-queued")
+S_ST_NOBUD=$(mk_stats_stub nobud full "$ST_HEAD")
+S_ST_NONE=$(mk_stats_stub nostats full "")
+S_ST_TAB=$(mk_stats_stub tab full "$(printf 'dhx-who stats: expanded=3\tbudget=ok pending=0')")
+S_ST_NONINT=$(mk_stats_stub nonint full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok pending=x refresh=none")
+S_ST_NOPEND=$(mk_stats_stub nopend full "$ST_HEAD budget_ms=6000 elapsed_ms=812 budget=ok refresh=none")
+S_ST_NOISE=$(mk_stats_stub noise pending "$ST_HEAD budget_ms=6000 elapsed_ms=4600 budget=expired:store-walk pending=2 refresh=queued" "Exception ignored in: <function _cleanup at 0x7f>")
+# Positive control on the stand-in itself: without the variable it prints no stats line,
+# so the rows below can only carry an outcome if the HOOK set it.
+check_eq "budget: stand-in is silent on stderr without DHX_WHO_STATS" \
+  "$(bash "$S_ST_OK" --repo x 2>&1 >/dev/null)" ""
+logged "budget fully attributed" "$S_ST_OK" ok "" ok 0
+logged "budget expired, rows pending" "$S_ST_PEND" ok "" "expired:rg-scan" 2
+logged "budget expired, nothing pending" "$S_ST_EXP0" ok "" "expired:verification" 0
+logged "unbudgeted run" "$S_ST_NOBUD" ok "" none -
+logged "no stats line" "$S_ST_NONE" ok "" unknown -
+logged "stats line with a tab" "$S_ST_TAB" ok "" unknown -
+logged "non-integer pending" "$S_ST_NONINT" ok "" unknown -
+logged "budget without pending" "$S_ST_NOPEND" ok "" unknown -
+logged "stats line then trailing stderr" "$S_ST_NOISE" ok "" "expired:store-walk" 2
+# The three rows the brief's criterion names differ in the recorded outcome, using only the row.
+check_eq "budget: full / expired / timeout rows are told apart by column 7" \
+  "$(awk -F'\t' '$3=="ok"&&$7=="ok"{a=1} $3=="ok"&&$7~/^expired:/{b=1} $3=="timeout"&&$7=="unknown"{c=1} END{print a+0 b+0 c+0}' "$LOGF")" "111"
+# The variable reaches the payload run only — never the --version probe.
+SPY="$TMP/stub-spy.sh"
+cat > "$SPY" <<EOF
+#!/usr/bin/env bash
+echo "\$1 stats=\${DHX_WHO_STATS:-unset}" >> "$TMP/spy.log"
+[ "\${1:-}" = "--version" ] && { echo "dhx-who protocol 1"; exit 0; }
+printf '[shared-tree state] fixture-repo\n'
+EOF
+chmod +x "$SPY"; : > "$TMP/spy.log"
+DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$SPY" DHX_DIRTY_TREE_LOG= run_hook "$STDIN_JSON" >/dev/null
+check_eq "budget: DHX_WHO_STATS=1 reaches the payload run only" "$(cat "$TMP/spy.log")" "--version stats=unset
+--repo stats=1"
+# stdout is the helper's payload, byte for byte, with a stats line on stderr (saved files,
+# so a trailing-newline difference cannot hide behind $( )).
+DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" DHX_DIRTY_TREE_WHO="$S_ST_PEND" DHX_DIRTY_TREE_LOG="$LOGF" \
+  run_hook "$STDIN_JSON" > "$TMP/hook-out.bin"
+DHX_WHO_STATS=1 bash "$S_ST_PEND" --repo x > "$TMP/want-out.bin" 2>/dev/null
+if cmp -s "$TMP/hook-out.bin" "$TMP/want-out.bin"; then ok "budget: stdout is the payload byte for byte, stats line kept off it"; \
+  else bad "budget: stdout differs from the payload: $(od -c "$TMP/hook-out.bin" | head -3)"; fi
+# A stats capture that cannot be made never costs the payload: the second mktemp fails,
+# stderr goes to /dev/null, the map is still shown and the row reads unknown.
+MKBIN="$TMP/mkfail-bin"; mkdir -p "$MKBIN"; REAL_MKTEMP=$(command -v mktemp)
+cat > "$MKBIN/mktemp" <<EOF
+#!/usr/bin/env bash
+n=\$(( \$(cat "$TMP/mk.count" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$TMP/mk.count"
+[ "\$n" -ge 2 ] && exit 1
+exec "$REAL_MKTEMP" "\$@"
+EOF
+chmod +x "$MKBIN/mktemp"; rm -f "$TMP/mk.count"
+OUT=$(PATH="$MKBIN:$PATH" DHX_DIRTY_TREE_LOG="$LOGF" DHX_DIRTY_TREE_ALLOWLIST="$REPO_TOP" \
+      DHX_DIRTY_TREE_WHO="$S_ST_OK" run_hook "$STDIN_JSON"); RC=$?
+check_eq "budget: failed stats capture — the mktemp stand-in was reached twice" "$(cat "$TMP/mk.count" 2>/dev/null)" "2"
+check_eq "budget: failed stats capture — exit 0" "$RC" "0"
+check_eq "budget: failed stats capture — payload still shown" "$(echo "$OUT" | head -1 | cut -c1-19)" "[shared-tree state]"
+check_eq "budget: failed stats capture — row reads ok / unknown" "$(tail -1 "$LOGF" | cut -f3,7,8)" "ok	unknown	-"
 
 # The log is not a voice: stdout is byte-identical with and without it.
 for stub in "$S_GOOD" "$S_EX3" "$S_BIG" "$S_ZERO"; do

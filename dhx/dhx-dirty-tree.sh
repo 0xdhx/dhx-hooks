@@ -72,9 +72,26 @@
 # OUTCOME LOG (2026-09-18) — the silent degrades are silent to the SESSION, not
 # to the operator. Every allowlisted run appends one TSV line to
 # ${XDG_STATE_HOME:-~/.local/state}/dhx/dirty-tree-who.tsv:
-#   utc  toplevel  outcome  elapsed_ms  payload_bytes  session_id
+#   utc  toplevel  outcome  elapsed_ms  payload_bytes  session_id  budget  pending
 # outcome ∈ ok | timeout | canary | exit-N | empty | over-cap | malformed |
 #           protocol-mismatch | version-timeout | version-fail | helper-absent
+# budget, pending (appended 2026-11-23; rows before that have six columns, and the
+# first six never move or change meaning — cross-repo's shipped-trigger evaluator
+# reads columns 0 and 2): dhx-who's own report of its work budget, read from the
+# `dhx-who stats: ` line it writes to stderr under DHX_WHO_STATS=1 (a contract since
+# this date; skills scripts/dhx-history/dhx-who.sh header). outcome stays `ok` for a
+# run whose budget expired — a run that rendered rows "attribution pending" is told
+# apart by THIS column, never by column 2.
+#   budget  ok | expired:<phase> | none (the line carries no budget fields: dhx-who
+#           ran unbudgeted) | unknown (the payload run started but left no valid
+#           line: killed by the timeout — never read, so a late line from the
+#           orphaned python cannot land — exited before printing, or a malformed
+#           line) | - (no payload run: helper-absent, version-*, protocol-mismatch)
+#   pending rows dhx-who classified pending, counted BEFORE the session-start cap
+#           (so it can exceed what the session saw); `-` unless budget is ok/expired
+# The stats capture is a second temp FILE for the same reason as the payload's (see
+# the capture-to-FILE comment below); if it cannot be made, stderr goes to /dev/null,
+# the payload run is unchanged and budget reads unknown.
 # Successes are logged too — a degrade RATE needs its denominator. Why: a timeout
 # was the one degrade nobody could count, so "are SessionStart maps going
 # missing?" had no answer but a hunch (skills DEC-2026-09-17-dhx-who-attribution-
@@ -145,6 +162,12 @@
 #   DHX_DIRTY_TREE_LOG          outcome-log path; set-but-empty = off
 #                               (default: see OUTCOME LOG — off under any seam)
 
+# The budget/pending columns carry out this decision (/dhx:discuss mini pre-steer release; a no-op
+# here-doc so the record line stands on its own, as the commit-time evidence gate reads it):
+: <<'PRESTEER_EVIDENCE'
+presteer-evidence: reports/2026-11-23-presteer-dirty-tree-budget-column-evidence/presteer-release-1.json
+PRESTEER_EVIDENCE
+
 set -uo pipefail
 
 # Parse cwd from stdin (graceful — degrades to env var / pwd)
@@ -202,6 +225,8 @@ now_us() { local t="${EPOCHREALTIME:-}"; if [ -n "$t" ]; then echo "${t//[.,]/}"
 T0=$(now_us)
 # HP-015: session_id is on SessionStart stdin; own files label "this session"
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
+# Budget columns: `-` until the payload run starts (see OUTCOME LOG).
+BUDGET_COL="-"; PENDING_COL="-"
 log_outcome() { # outcome, payload-bytes — fail-open: never touches stdout or rc
   [ -n "$LOG" ] || return 0
   {
@@ -210,9 +235,27 @@ log_outcome() { # outcome, payload-bytes — fail-open: never touches stdout or 
     if [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
       mv -f "$LOG" "$LOG.1"
     fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TOPLEVEL" \
-      "$1" "$ms" "${2:-0}" "$SESSION_ID" >> "$LOG"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TOPLEVEL" \
+      "$1" "$ms" "${2:-0}" "$SESSION_ID" "$BUDGET_COL" "$PENDING_COL" >> "$LOG"
   } >/dev/null 2>&1
+  return 0
+}
+# Read dhx-who's budget report from the captured stderr into BUDGET_COL/PENDING_COL.
+# The last `dhx-who stats: ` line wins; it must be space-separated key=value tokens of
+# safe characters, so a tab, a newline fragment or a truncated line reads unknown.
+read_budget() { # stats-file
+  BUDGET_COL=unknown; PENDING_COL="-"
+  [ -f "$1" ] || return 0
+  local line
+  line=$(grep -a '^dhx-who stats: ' "$1" 2>/dev/null | tail -n 1)
+  [[ "$line" =~ ^dhx-who\ stats:(\ [a-z_]+=[A-Za-z0-9_.:-]+)+$ ]] || return 0
+  if [[ "$line" =~ \ budget=(ok|expired:[A-Za-z0-9_.-]+)(\ |$) ]]; then
+    local b="${BASH_REMATCH[1]}"
+    [[ "$line" =~ \ pending=([0-9]{1,9})(\ |$) ]] || return 0
+    BUDGET_COL="$b"; PENDING_COL="${BASH_REMATCH[1]}"
+  elif [[ "$line" != *" budget="* && "$line" != *" budget_ms="* && "$line" != *" pending="* ]]; then
+    BUDGET_COL=none
+  fi
   return 0
 }
 
@@ -263,8 +306,13 @@ if [ -n "$BUDGET_MS" ]; then SELF_ARGS+=(--budget-ms "$BUDGET_MS"); fi
 SELF_ARGS+=(--max-bytes "$CAP")
 
 : > "$TMPOUT"
-timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>/dev/null
+# dhx-who's stderr, for its budget report only (OUTCOME LOG). A FILE like TMPOUT; a
+# failed mktemp must never stop the payload run, so it falls back to /dev/null.
+STATSF=$(mktemp 2>/dev/null) || STATSF=""
+if [ -n "$STATSF" ]; then trap 'rm -f "$TMPOUT" "$STATSF"' EXIT; else STATSF=/dev/null; fi
+DHX_WHO_STATS=1 timeout "$TIMEOUT_S" bash "$WHO" --repo "$TOPLEVEL" "${SELF_ARGS[@]}" > "$TMPOUT" 2>"$STATSF"
 RC=$?
+if [ "$RC" -eq 124 ]; then BUDGET_COL=unknown; PENDING_COL="-"; else read_budget "$STATSF"; fi
 
 if [ "$RC" -eq 3 ]; then
   # dhx-who's serialization canary — the one loud degrade (see header)
