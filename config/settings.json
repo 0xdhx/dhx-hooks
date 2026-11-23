@@ -267,6 +267,36 @@
     },
     {
       "serverName": "claude.ai Remote Desktop Commander"
+    },
+    {
+      "serverUrl": "https://mcp.desktopcommander.app/mcp"
+    },
+    {
+      "serverUrl": "https://drivemcp.googleapis.com/mcp/v1"
+    },
+    {
+      "serverUrl": "https://chatgpt.mermaid.ai/anthropic/mcp"
+    },
+    {
+      "serverUrl": "https://gmailmcp.googleapis.com/mcp/v1"
+    },
+    {
+      "serverUrl": "https://calendarmcp.googleapis.com/mcp/v1"
+    },
+    {
+      "serverUrl": "https://mcp.deepwiki.com/mcp"
+    },
+    {
+      "serverUrl": "https://mcp.supermemory.ai/mcp"
+    },
+    {
+      "serverUrl": "https://microsoft365.mcp.claude.com/mcp"
+    },
+    {
+      "serverUrl": "https://mcp.mail.superhuman.com/mcp"
+    },
+    {
+      "serverUrl": "https://mcp.figma.com/mcp"
     }
   ],
   "hooks": {
