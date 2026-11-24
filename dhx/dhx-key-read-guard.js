@@ -76,6 +76,20 @@
 // `ansi-c-undecodable`. The manifest entry carries onFailure: "block" and launches through
 // dhx-node-run.sh, so a timeout or a node that cannot start denies too (HP-088).
 //
+// FILLED VALUES (dhx, 2026-11-24 — hooks docs/decisions.md row of that date; vendor transform K13).
+// Bash expands a parameter before the command runs, so the operand text the scan reads is not
+// always the file opened: `cat ${x:-<secret>}`, `cat ${x:+<secret>}`, `x=<secret>; cat $x`,
+// `cat < $x`. When the scan above finds nothing, dhx/lib/shell-commands.js extracts the command
+// with every reference it can compute filled in (fillTopLevel; altValues reads `${x+w}` /
+// `${x:+w}`; srcWords keeps each filled command's words as written; readTargets lists each filled
+// input-redirect target). Each filled command is rebuilt as quoted words and scanned with this
+// guard's own rules, and it denies only when the as-written rebuild does not: the deny is the
+// value's, never a wrapper or keyword the extractor strips and this parser does not. A filled
+// one-word input-redirect value is checked like a written one. A reference with no computable
+// value is not denied; an extraction past its work budget adds nothing (the scan above ran).
+// Residuals: a name the string assigns twice offers both values (the table is order-blind),
+// and inside one command already deniable as written the value's deny is not reported.
+//
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
 // (`$(printf '\x2essh')`) defeats it, exactly as it defeats Claude Code's own parser. A
@@ -1069,6 +1083,8 @@ const {
 } = require('./lib/shell-tokenize.js');
 // The deny re-evaluator (see header) runs on the same tokenizer.
 const denyRules = require('./lib/deny-rules.js');
+// The FILLED VALUES pass (K13) reads the same extractor the deny re-evaluator loads.
+const { extractCommands } = require('./lib/shell-commands.js');
 // Bash bracket-expression syntax for globAltToRegex (K10 in the vendor script).
 const { parseBracket, foldCase } = require('./lib/bash-bracket.js');
 
@@ -1784,6 +1800,20 @@ function containerExecBody(operands) {
   return { start: i, words: t.slice(i) };
 }
 
+// Shell reserved words that can stand before a command in command position (`time` is a wrapper
+// resolveCommand already skips; `{` and `(` reach the tokenizer as separators).
+const LEADING_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!']);
+
+// The container command behind leading reserved words (`do docker run …`), or null when the words do not
+// start with one or no container runtime follows (vendor transform K14).
+function keywordContainer(words) {
+  let i = 0;
+  while (i < words.length && words[i].quoted === 'none' && !words[i].frags && LEADING_KEYWORDS.has(words[i].text)) i++;
+  if (i === 0) return null;
+  const cmd = resolveCommand(words.slice(i));
+  return cmd && CONTAINER_RUNTIMES.has(runtimeBase(cmd.base)) ? cmd : null;
+}
+
 function shQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
 // Returns the offending operand text (setting containerHitCode) or null. A throw here is
@@ -1895,15 +1925,18 @@ function scanCommand(command, depth, reading) {
     // values are then checked on their host side only (scanContainerSegment), and an exec
     // body is re-scanned as the in-container command it is.
     let containerSkip = null;
-    if (CONTAINER_RUNTIMES.has(runtimeBase(base))) {
-      const hit = scanContainerSegment(runtimeBase(base), operands);
+    // K14: behind a leading reserved word the container command is a suffix of `operands`, at `off`.
+    const ctr = CONTAINER_RUNTIMES.has(runtimeBase(base)) ? { base, operands } : keywordContainer(words);
+    if (ctr !== null) {
+      const off = operands.length - ctr.operands.length;
+      const hit = scanContainerSegment(runtimeBase(ctr.base), ctr.operands);
       if (hit !== null) return secretRead(hit);
-      containerSkip = containerMountIndexes(operands);
-      const exec = containerExecBody(operands);
+      containerSkip = new Set([...containerMountIndexes(ctr.operands)].map((i) => i + off));
+      const exec = containerExecBody(ctr.operands);
       if (exec !== null && depth < MAX_NESTING_DEPTH) {
         const inner = findKeyRead(exec.words.map(shQuote).join(' '), depth + 1);
         if (inner) return inner;
-        for (let i = exec.start; i < operands.length; i++) containerSkip.add(i);
+        for (let i = exec.start + off; i < operands.length; i++) containerSkip.add(i);
       }
     }
 
@@ -2235,6 +2268,29 @@ function normalizeKimiPayload(data) {
   return data;
 }
 
+// FILLED VALUES (see header; vendor transform K13). The first deny a filled value makes, or null.
+function filledValueRead(command) {
+  if (!command.includes('$')) return null;
+  const ex = extractCommands(command, { fillTopLevel: true, altValues: true, srcWords: true, readTargets: true });
+  for (const r of ex.reads || []) {
+    if (namesKeyOperand(r.src)) continue;
+    for (const v of r.vals) if (namesKeyOperand(v)) return { code: 'key-read', text: v };
+  }
+  for (const c of ex.commands) {
+    if (!Array.isArray(c.src) || !Array.isArray(c.words) || !c.words.length) continue;
+    const hit = scanBashCommand(c.words.map(shQuote).join(' '));
+    if (hit === null) continue;
+    // The deny text is chosen from these two (emitBlock); the as-written rescan may reset them.
+    const code = hit.code === 'key-read' ? (containerHitCode || 'key-read') : hit.code;
+    const secret = secretHit;
+    if (scanBashCommand(c.src.map(shQuote).join(' ')) === null) {
+      secretHit = secret;
+      return { code, text: hit.text };
+    }
+  }
+  return null;
+}
+
 // The PreToolUse entry. Tests load the scanners in-process (module.exports
 // below); the hook body runs only when the file is executed as the hook.
 function main() {
@@ -2297,6 +2353,8 @@ function main() {
       if (command.length > MAX_COMMAND_LENGTH) emitBlock('command-too-large', tool, '');
       const hit = scanBashCommand(command);
       if (hit !== null) emitBlock(hit.code === 'key-read' ? (containerHitCode || 'key-read') : hit.code, tool, hit.text);
+      const filled = filledValueRead(command);
+      if (filled !== null) emitBlock(filled.code, tool, filled.text);
       if (readingBug !== null) deny('Key read guard: internal error (a shell reading of the command failed)');
       allow(undefined);
     } catch (e) {

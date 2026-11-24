@@ -33,6 +33,8 @@ K9 adds the heredoc token's `tagEscaped` (a backslash in the tag; `quoted` uncha
 K11 adds per-word `braceBare` / `braceQuoted` / `braceEsc` brace flags (set only when true).
 K10 swaps the glob translator for bash's bracket rules (dhx/lib/bash-bracket.js).
 K12 adds a per-word, non-enumerable `frags` record of quoted fragments (set only when a word has one).
+K13 adds the FILLED VALUES pass: a rescan of each command whose words dhx/lib/shell-commands.js fills in.
+K14 runs the container rules on the container command behind a leading unquoted reserved word (`do docker run …`).
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -43,6 +45,10 @@ dollar-run / dq-element keep those per-word records where #5255 reads a word thr
 The 2026-11-22 re-sync's design calls (two landings, tokenizer contract, upstream extras dropped,
 replay bar) were operator-decided; their brief, pass and resolution:
 presteer-evidence: reports/2026-11-22-presteer-key-guard-resync-evidence/presteer-release-1.json
+
+The 2026-11-24 FILLED VALUES transform (K13: reuse the shared extractor, compare as written, redirect targets
+included) was operator-decided on a released brief:
+presteer-evidence: reports/2026-11-24-presteer-key-read-guard-param-expansion-evidence/presteer-release-1.json
 """
 import argparse, hashlib, pathlib, subprocess
 
@@ -148,6 +154,20 @@ HEADER = f"""#!/usr/bin/env node
 // `command-too-complex`, a `$'…'` that never closes or does not decode `ansi-c-unterminated` /
 // `ansi-c-undecodable`. The manifest entry carries onFailure: "block" and launches through
 // dhx-node-run.sh, so a timeout or a node that cannot start denies too (HP-088).
+//
+// FILLED VALUES (dhx, 2026-11-24 — hooks docs/decisions.md row of that date; vendor transform K13).
+// Bash expands a parameter before the command runs, so the operand text the scan reads is not
+// always the file opened: `cat ${{x:-<secret>}}`, `cat ${{x:+<secret>}}`, `x=<secret>; cat $x`,
+// `cat < $x`. When the scan above finds nothing, dhx/lib/shell-commands.js extracts the command
+// with every reference it can compute filled in (fillTopLevel; altValues reads `${{x+w}}` /
+// `${{x:+w}}`; srcWords keeps each filled command's words as written; readTargets lists each filled
+// input-redirect target). Each filled command is rebuilt as quoted words and scanned with this
+// guard's own rules, and it denies only when the as-written rebuild does not: the deny is the
+// value's, never a wrapper or keyword the extractor strips and this parser does not. A filled
+// one-word input-redirect value is checked like a written one. A reference with no computable
+// value is not denied; an extraction past its work budget adds nothing (the scan above ran).
+// Residuals: a name the string assigns twice offers both values (the table is order-blind),
+// and inside one command already deniable as written the value's deny is not reported.
 //
 // RESIDUALS (stated, accepted): every rule here matches command TEXT, not the files a
 // command opens — a symlink, a copy made earlier, or a fully encoded path
@@ -2487,6 +2507,100 @@ out = once(out, """      // A stack overflow is a limit, not a bug: failing open
       if (e instanceof RangeError && tool === 'Bash') emitBlock('command-too-complex', tool, '');
       // Any other error fails closed (dhx K7): ON_CRASH is declared DENY at module top (#3911).
 """, 'K7-catch')
+# K13: FILLED VALUES (2026-11-24; hooks docs/decisions.md row of that date; brief
+# 2026-11-24-key-read-guard-misses-a-protected-path-reached-through-parameter-expansion). The scan reads
+# each operand as written, so a value bash fills in by parameter expansion passed: `cat ${x:-<secret>}`,
+# `x=<secret>; cat $x`, `cat < $x`. After the scan finds nothing, the shared extractor's filled forms are
+# rescanned with this guard's rules; a deny counts only when the same command rebuilt as written is not
+# denied (operator pick 2026-11-24, "Compare as written": reports/2026-11-24-presteer-key-read-guard-
+# param-expansion-evidence/). A throw here reaches main's catch and denies (K7).
+FILLED = """// FILLED VALUES (see header; vendor transform K13). The first deny a filled value makes, or null.
+function filledValueRead(command) {
+  if (!command.includes('$')) return null;
+  const ex = extractCommands(command, { fillTopLevel: true, altValues: true, srcWords: true, readTargets: true });
+  for (const r of ex.reads || []) {
+    if (namesKeyOperand(r.src)) continue;
+    for (const v of r.vals) if (namesKeyOperand(v)) return { code: 'key-read', text: v };
+  }
+  for (const c of ex.commands) {
+    if (!Array.isArray(c.src) || !Array.isArray(c.words) || !c.words.length) continue;
+    const hit = scanBashCommand(c.words.map(shQuote).join(' '));
+    if (hit === null) continue;
+    // The deny text is chosen from these two (emitBlock); the as-written rescan may reset them.
+    const code = hit.code === 'key-read' ? (containerHitCode || 'key-read') : hit.code;
+    const secret = secretHit;
+    if (scanBashCommand(c.src.map(shQuote).join(' ')) === null) {
+      secretHit = secret;
+      return { code, text: hit.text };
+    }
+  }
+  return null;
+}
+
+"""
+out = once(out, "// The PreToolUse entry. Tests load the scanners in-process (module.exports\n",
+           FILLED + "// The PreToolUse entry. Tests load the scanners in-process (module.exports\n", 'K13-fn')
+out = once(out, "const denyRules = require('./lib/deny-rules.js');\n",
+           "const denyRules = require('./lib/deny-rules.js');\n"
+           "// The FILLED VALUES pass (K13) reads the same extractor the deny re-evaluator loads.\n"
+           "const { extractCommands } = require('./lib/shell-commands.js');\n", 'K13-require')
+out = once(out, "      if (hit !== null) emitBlock(hit.code === 'key-read' ? (containerHitCode || 'key-read') : hit.code, tool, hit.text);\n"
+                "      if (readingBug !== null) deny(",
+           "      if (hit !== null) emitBlock(hit.code === 'key-read' ? (containerHitCode || 'key-read') : hit.code, tool, hit.text);\n"
+           "      const filled = filledValueRead(command);\n"
+           "      if (filled !== null) emitBlock(filled.code, tool, filled.text);\n"
+           "      if (readingBug !== null) deny(", 'K13-call')
+# K14: container rules after a shell keyword (2026-11-24; hooks docs/decisions.md row of that date; brief
+# 2026-11-24-key-read-guard-container-rules-miss-a-runtime-after-a-shell-keyword). The container branch keys
+# on resolveCommand's base, which is the reserved word itself in `for …; do docker run -v /:/h …; done`, so no
+# container rule ran. Only the container branch changes: resolveCommand, and every operand role keyed on its
+# base, keep reading the keyword as the head. A keyword counts only as an unquoted word with no quoted
+# fragment (K12 `frags`): bash runs a quoted `'do'` as a command (operator pick F5, "Separate fix, same
+# session": reports/2026-11-24-presteer-key-read-guard-param-expansion-evidence/).
+KEYWORD_CTR = """// Shell reserved words that can stand before a command in command position (`time` is a wrapper
+// resolveCommand already skips; `{` and `(` reach the tokenizer as separators).
+const LEADING_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!']);
+
+// The container command behind leading reserved words (`do docker run …`), or null when the words do not
+// start with one or no container runtime follows (vendor transform K14).
+function keywordContainer(words) {
+  let i = 0;
+  while (i < words.length && words[i].quoted === 'none' && !words[i].frags && LEADING_KEYWORDS.has(words[i].text)) i++;
+  if (i === 0) return null;
+  const cmd = resolveCommand(words.slice(i));
+  return cmd && CONTAINER_RUNTIMES.has(runtimeBase(cmd.base)) ? cmd : null;
+}
+
+"""
+out = once(out, "function shQuote(s) { return \"'\" + String(s).replace(/'/g, \"'\\\\''\") + \"'\"; }\n",
+           KEYWORD_CTR + "function shQuote(s) { return \"'\" + String(s).replace(/'/g, \"'\\\\''\") + \"'\"; }\n", 'K14-fn')
+out = once(out, "    let containerSkip = null;\n"
+                "    if (CONTAINER_RUNTIMES.has(runtimeBase(base))) {\n"
+                "      const hit = scanContainerSegment(runtimeBase(base), operands);\n"
+                "      if (hit !== null) return secretRead(hit);\n"
+                "      containerSkip = containerMountIndexes(operands);\n"
+                "      const exec = containerExecBody(operands);\n"
+                "      if (exec !== null && depth < MAX_NESTING_DEPTH) {\n"
+                "        const inner = findKeyRead(exec.words.map(shQuote).join(' '), depth + 1);\n"
+                "        if (inner) return inner;\n"
+                "        for (let i = exec.start; i < operands.length; i++) containerSkip.add(i);\n"
+                "      }\n"
+                "    }\n",
+           "    let containerSkip = null;\n"
+           "    // K14: behind a leading reserved word the container command is a suffix of `operands`, at `off`.\n"
+           "    const ctr = CONTAINER_RUNTIMES.has(runtimeBase(base)) ? { base, operands } : keywordContainer(words);\n"
+           "    if (ctr !== null) {\n"
+           "      const off = operands.length - ctr.operands.length;\n"
+           "      const hit = scanContainerSegment(runtimeBase(ctr.base), ctr.operands);\n"
+           "      if (hit !== null) return secretRead(hit);\n"
+           "      containerSkip = new Set([...containerMountIndexes(ctr.operands)].map((i) => i + off));\n"
+           "      const exec = containerExecBody(ctr.operands);\n"
+           "      if (exec !== null && depth < MAX_NESTING_DEPTH) {\n"
+           "        const inner = findKeyRead(exec.words.map(shQuote).join(' '), depth + 1);\n"
+           "        if (inner) return inner;\n"
+           "        for (let i = exec.start + off; i < operands.length; i++) containerSkip.add(i);\n"
+           "      }\n"
+           "    }\n", 'K14-hook')
 TOK_DST = DST.parent / 'lib' / 'shell-tokenize.js'
 
 TOK_DST.parent.mkdir(parents=True, exist_ok=True)

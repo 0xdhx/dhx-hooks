@@ -9,7 +9,7 @@
 //     resolved `$NAME` head as not-fully-known. A NEW unwrap that appends arguments or turns one
 //     written command into several non-`alt` commands must be added to that hook's verdict too.
 //
-// extractCommands(str, opts?) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, unknown?, revParse?, out?, dups? }], joins, cdpath, opaque, markers, redirects }
+// extractCommands(str, opts?) → { commands: [{ words, via, scope, alt?, unresolvedAt?, subst?, unknown?, revParse?, out?, dups?, src? }], joins, cdpath, opaque, markers, redirects, reads? }
 // `subst`: the indices of the words that held a `$( )`, backtick or `<( )` substitution in an
 // unquoted or double-quoted part (a single-quoted part never holds one; the word's first quote
 // style is irrelevant, so `'--'$(printf force)` is marked); the word's text keeps only the
@@ -72,6 +72,17 @@
 //             directory a skipped cd leaves; a stretch that never moves a directory leaves the output exactly as
 //             with the option off. Only the `--scoped` CLI sets it; the deny check, the scope guard and the
 //             worktree analyser keep reading such a cd as run (filed for them).
+//   altValues (2026-11-24) the alternate operators are filled as the defaults are: `${N+w}` gives w when N is
+//             set, `${N:+w}` when N is set and non-empty, else ''; a name the string never assigns gives both
+//             (it may come from the environment either way), a known value picks one. Off, such a reference
+//             stays unknown, as before. Only the key-read guard sets it (its FILLED VALUES pass).
+//   srcWords  (2026-11-24) a command record whose words were filled in (`via` ends 'expanded') also carries
+//             `src`: the same command's words as written, so a consumer can tell what the values added.
+//             Only the key-read guard sets it.
+//   readTargets (2026-11-24) the result carries `reads`: one record { op, scope, src, vals } per input redirect
+//             (`<`, `0<`, a redirect with no command such as `$(< $f)`, here-strings, `<>` and process
+//             substitution excluded) whose target a reference fills in, `vals` every one-word value (a value
+//             that splits is an ambiguous redirect bash never opens). Only the key-read guard sets it.
 //   writeInfo (2026-10-13) each `redirects` target record also carries `scope`, `at` and `unknown`
 //             (Extractor.redirectRecord below), so dhx/lib/worktree-write-targets.js can resolve
 //             it in the directory its shell is in, plus `append` (its operator is `>>`, `N>>` or
@@ -545,6 +556,8 @@ const HINT_LIST_SEPS = new Set(['&&', '||', '|', '|&']);
 // A variable / positional reference inside a word: `${NAME}`, `${NAME:-lit}` / `${NAME-lit}`,
 // `$NAME`, `$1`, `$@`, `$*` (and the braced positional forms).
 const REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9@*])(?:(:?[-=])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*])/g;
+// altValues (EXTRACTOR OPTIONS): REF_RE plus the alternate operators `${NAME+w}` / `${NAME:+w}`.
+const REF_ALT_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9@*])(?:(:?[-=+])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*])/g;
 // expandWord: what a default stands in for when it is not computed (REFERENCE DEFAULTS).
 const DEFAULT_USED = '\u0003';
 // Any expansion still left in a word after REF_RE substitution.
@@ -1655,6 +1668,7 @@ class Extractor {
     this.scope = '0';
     this.scopeSeq = 0;
     this.redirects = [];
+    this.reads = [];
     // pathHints: NAME → { expr, chain, cond } from its latest top-level assignment, or HINT_BAD.
     // hintCtx is the top-level segment being walked (its chain and whether it can dominate).
     this.hints = new Map();
@@ -2313,8 +2327,26 @@ class Extractor {
     }
   }
 
+  // readTargets: an input redirect target whose value a reference fills in. Only a value that is ONE word
+  // names a file: bash refuses a redirect whose target expands to several (ambiguous redirect) and opens
+  // nothing, so such an alternative adds no record.
+  readRecord(op, tg) {
+    const vals = [...new Set(this.expandWord(tg).filter((a) => a.changed && a.parts.length === 1).map((a) => a.parts[0]))];
+    if (vals.length) this.reads.push({ op, scope: this.scope, src: tg.text, vals });
+  }
+
+  // altValues: `${N+w}` gives w when N is set, `${N:+w}` when N is set and non-empty, else ''. A name this
+  // string never assigns may be either, so both values; so may a positional.
+  altRefValues(name, op, alt) {
+    const vals = /^[0-9@*]$/.test(name) ? null : this.vars.get(name);
+    if (!vals || !vals.length) return [alt, ''];
+    if (vals.some((v) => v.subs.length)) return null;
+    return [...new Set(vals.map((v) => (op === ':+' && v.text === '' ? '' : alt)))];
+  }
+
   // Every same-string value of a reference, or null when one is not knowable here.
   refValues(name, op, dflt) {
+    if (op && op.endsWith('+')) return this.altRefValues(name, op, dflt);
     if (/^[0-9@*]$/.test(name)) {
       const pos = this.positionals.length ? this.positionals[this.positionals.length - 1] : null;
       if (!pos) return null;
@@ -2540,7 +2572,7 @@ class Extractor {
     if (mixed && x.quoted === 'single') return [{ parts: [x.text], unknown: true, changed: false }];
     if (x.quoted === 'single' || !x.text.includes('$')) return [{ parts: [x.text], unknown: sub, changed: false }];
     if ((x.quoted === 'none' || x.expBare) && this.vars.has('IFS')) return [{ parts: [x.text], unknown: true, changed: false }];
-    const re = new RegExp(REF_RE.source, 'g');
+    const re = new RegExp((this.opts.altValues ? REF_ALT_RE : REF_RE).source, 'g');
     let alts = [{ t: '', unknown: false }];
     let changed = false;
     let capped = false;
@@ -4295,6 +4327,7 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
           const tg = bt && bt.length === 1 ? bt[0] : target;
           if (!t.read || t.text.endsWith('<>')) { outs.push(tg.text); this.redirects.push(this.redirectRecord(tg.text, Boolean((tg.subs && tg.subs.length) || tg.expBare || tg.expDouble || tg.braceUnknown), t.text, tg)); }
           else if (/^0?<$/.test(t.text) && target.procsub !== undefined) stdinProc = target.procsub;
+          if (this.opts.readTargets && t.read && !t.text.endsWith('<>') && target.procsub === undefined) this.readRecord(t.text, tg);
         }
         continue;
       }
@@ -4485,6 +4518,7 @@ presteer-evidence: reports/2026-11-11-presteer-git-guard-missing-directory-first
       this.hintInBody = inBody;
       this.argForms(w).forEach((f, k) => {
         const entry = { words: f.words, via: f.changed ? via.concat('expanded') : via, scope: this.scope };
+        if (this.opts.srcWords && f.changed) entry.src = w.map((x) => x.text);
         if (w[0] && w[0].noRun) entry.noRun = true;
         if (k > 0 || poisonAlt) entry.alt = true;
         if (f.unresolvedAt !== undefined) entry.unresolvedAt = f.unresolvedAt;
@@ -6346,7 +6380,9 @@ function extractOnce(str, opts) {
     }
     if (ex.poisoned('CDPATH') || ex.poisonAll) cdpath.push(null);
   }
-  return { commands, joins, cdpath, opaque: ex.opaque, markers: ex.markers, redirects, overflow: ex.overflow };
+  const r = { commands, joins, cdpath, opaque: ex.opaque, markers: ex.markers, redirects, overflow: ex.overflow };
+  if (ex.opts.readTargets) r.reads = ex.reads;
+  return r;
 }
 
 // The `--scoped` stream: per command `<argc>\0<scope>[+][@i,j…[,#<b64>]]\0<word>\0…`. `+` marks
