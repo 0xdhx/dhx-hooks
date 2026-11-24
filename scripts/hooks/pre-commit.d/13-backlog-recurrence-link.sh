@@ -15,7 +15,8 @@
 # recorded search instead.
 #
 # What it checks, on each staged brief whose BASENAME is in none of the four
-# buckets (open, shipped/, superseded/, rejected/) at HEAD:
+# buckets (open, shipped/, superseded/, rejected/) in any parent — HEAD and, during a
+# merge, every MERGE_HEAD sha:
 #   - frontmatter parses; `recurs_with` is present and is a list;
 #   - the body has a `## Recurrence` section outside any code fence; each of its
 #     paragraphs that opens with an R4 shape ("Shares the invariant", "No brief
@@ -33,7 +34,12 @@
 #
 # NEW is by basename, never `--diff-filter=A`: with --no-renames a close, reopen
 # or supersede `git mv` shows as an add at the new path, and those briefs were
-# filed before this gate existed. Briefs already at HEAD are never re-checked.
+# filed before this gate existed. Briefs already filed in any parent are never
+# re-checked. Every parent, not HEAD alone: on a merge HEAD is only the first
+# parent, so a brief the merged-in side already filed read as new and refused the
+# merge (.planning/backlog/2026-10-15-recurrence-link-gate-reads-merge-parent-briefs-as-new.md;
+# the same mechanism as DEC-2026-08-05 in the ledger gate). A brief new to every
+# parent is still judged.
 #
 # This leaf is REPO-NEUTRAL and is installed byte-identical across the fleet by
 # ~/repos/skills/scripts/recurrence-gate-install.sh. Do not add repo-local claims
@@ -66,9 +72,16 @@ for p in "${all_staged[@]}"; do
 done
 [ "${#candidates[@]}" -eq 0 ] && exit 0
 
-# Basenames already filed in any bucket at HEAD. No HEAD (first commit) -> none.
+# Basenames already filed in any bucket in any parent: HEAD plus, during a merge,
+# every MERGE_HEAD sha. No HEAD (first commit) and no merge -> none.
+parents=()
+git rev-parse -q --verify HEAD >/dev/null 2>&1 && parents+=(HEAD)
+merge_head="$(git rev-parse --git-path MERGE_HEAD 2>/dev/null)"
+if [ -n "$merge_head" ] && [ -f "$merge_head" ]; then
+  while read -r sha _; do [ -n "$sha" ] && parents+=("$sha"); done < "$merge_head"
+fi
 declare -A at_head=()
-if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+for parent in "${parents[@]}"; do
   while IFS= read -r -d '' q; do
     # Same ordered filter as the candidates: `*` matches `/` in a case glob, so
     # deeper paths and non-bucket dirs (archive/, ledgers) are peeled off first.
@@ -78,8 +91,8 @@ if git rev-parse -q --verify HEAD >/dev/null 2>&1; then
       .planning/backlog/*/*) : ;;
       .planning/backlog/*.md) at_head["${q##*/}"]=1 ;;
     esac
-  done < <(git ls-tree -r -z --name-only HEAD -- .planning/backlog/)
-fi
+  done < <(git ls-tree -r -z --name-only "$parent" -- .planning/backlog/)
+done
 
 new=()
 for p in "${candidates[@]}"; do
@@ -222,7 +235,7 @@ if violations:
       "    Not a defect — no causal invariant to match.\n"
       "  `git add` the brief and commit again.\n"
       "\n"
-      "Only briefs new to every bucket are checked; moves of filed briefs are not.\n"
+      "Only briefs new to every bucket in every parent are checked; moves of filed briefs are not.\n"
       "Escape hatch: git commit --no-verify\n")
     sys.exit(1)
 sys.exit(0)
