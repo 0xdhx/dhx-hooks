@@ -1,7 +1,7 @@
 {
   "name": "dhx",
   "description": "dhx hooks (every registered dhx hook but the settings-registered load-assert), read from the commit-bound deploy at ~/.local/share/dhx-guards/current. Carries no skills or agents: the dhx:* skills ship as dhx@dhx-skills from ~/repos/skills' own marketplace (Claude Code 2.1.317+ refuses plugin links that resolve outside the plugin and its marketplace folder).",
-  "version": "0.1.41",
+  "version": "0.1.42",
   "author": {
     "name": "dhx",
     "email": "20852323+0xdhx@users.noreply.github.com"

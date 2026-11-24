@@ -296,6 +296,11 @@
             "type": "command",
             "command": "bash \"$HOME/.claude/hooks/dhx-backlog-vocab-check.sh\"",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/dhx-todo-worth-row-check.sh\"",
+            "timeout": 5
           }
         ]
       },
