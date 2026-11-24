@@ -1,6 +1,6 @@
 {
   "mod": "opsband",
-  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, and the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
+  "about": "Negative controls for mods/opsband's folded band, owner codes and header wrap, its repo folds, here count and watch-events group (operator rulings 2026-11-23), its PR block of actionable rows (docs/decisions.md 2026-10-27 opsband rows), the owed strip and its request-time fallback, the watch-event toasts it reads from the history CLI (operator ruling 2026-11-21), and its hub alert rows (operator rulings 2026-11-24: an untrusted status, the exact-epoch due match, Ack's exact targets). Each mutant removes one check; scripts/check-mods.sh runs scripts/lib/mod-mutants.py over this file and fails unless every mutant reds `claude plugin test`. A fragment that is not exactly once in its file fails the gate: re-cut it, never drop it.",
   "mutants": [
     {
       "name": "band starts open",
@@ -487,6 +487,24 @@
       "file": "hooks/register.tsx",
       "old": " + revise.length + activity.length",
       "new": ""
+    },
+    {
+      "name": "an untrusted hub status reads as its alerts, not the degraded line",
+      "file": "hooks/parse.ts",
+      "old": "if (o.trusted !== true) return { ok: false, error: 'hub logs damaged, status untrusted' }",
+      "new": "if (o.trusted === 'never') return { ok: false, error: 'hub logs damaged, status untrusted' }"
+    },
+    {
+      "name": "a schedule alert is dropped by its item, not its exact epoch",
+      "file": "hooks/parse.ts",
+      "old": "if (a.producer === 'signals' && s && dueEpochs.has(s[1]!)) continue",
+      "new": "if (a.producer === 'signals' && s && [...dueEpochs].some((x) => x.split(':')[0] === s[1]!.split(':')[0])) continue"
+    },
+    {
+      "name": "hub Ack takes every open alert, not the row's",
+      "file": "hooks/register.tsx",
+      "old": "openPicker($, { kind: 'ack', ids: [...r.keys], label, busy: false })",
+      "new": "openPicker($, { kind: 'ack', ids: alerts.flatMap((x) => x.keys), label, busy: false })"
     }
   ]
 }
