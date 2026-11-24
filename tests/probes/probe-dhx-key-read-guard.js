@@ -354,6 +354,10 @@ for (const [v, re, cls] of [[FP, S, 'secret'], [FK, KEYTXT, 'key']]) {
   expect(`${cls}: x=<v>; cat "\${x}"`, sbash(`x=${v}; cat "\${x}"`), 'block', re);
 }
 expect('key: default holding a leading $HOME', bash('cat ${x:-$HOME/.ssh/work_key}'), 'block', KEYTXT);
+// The loop's quoted-default key cell keeps its `~` literal (no tilde expansion inside double quotes), so
+// its value is the relative `./~/.ssh/work_key`, not the IdentityFile target. This cell's value IS the
+// target: `$HOME` expands inside the quotes. Control: exits 0 on c05ce698 (measured 2026-11-24).
+expect('key: cat "${x:-$HOME/.ssh/work_key}" (quoted default = the IdentityFile target)', bash('cat "${x:-$HOME/.ssh/work_key}"'), 'block', KEYTXT);
 expect('alternate with x set non-empty', sbash(`x=1; cat \${x:+${FP}}`), 'block', S);
 expect('`+` alternate with x set empty (set is enough)', sbash(`x=; cat \${x+${FP}}`), 'block', S);
 expect('export x=<v>; cat $x', sbash(`export x=${FP}; cat $x`), 'block', S);
