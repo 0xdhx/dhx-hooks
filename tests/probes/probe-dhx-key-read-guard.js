@@ -96,7 +96,10 @@ expect('Read ~/.ssh/id_ed25519', read('/home/u/.ssh/id_ed25519'), 'block');
 expect('Read Windows-side id_ed25519_github', read('/mnt/c/Users/WINUSER/.ssh/id_ed25519_github'), 'block');
 expect('Read ~/.aws/credentials', read('/home/u/.aws/credentials'), 'block');
 expect('Read configured IdentityFile (work_key)', read('/home/u/.ssh/work_key'), 'block');
-expect('Bash cat ~/.ssh/id_rsa', bash('cat ~/.ssh/id_rsa'), 'block');
+// PIN (2026-11-24, brief 2026-10-27-vendor-script-global-rename-makes-every-ssh-key-deny-say-con):
+// a key read prints the KEY-class text, never the configured-secret one; the secret cells pin `S` below.
+expect('Bash cat ~/.ssh/id_rsa (key-class text)', bash('cat ~/.ssh/id_rsa'), 'block',
+  /^(?![\s\S]*configured secret file)[\s\S]*protected credential[\s\S]*pass it with -i to ssh\/scp or load it with ssh-add/);
 expect("Bash ANSI-C escaped quote, then cat a key", bash("echo $'x\\'y'; cat ~/.ssh/id_ed25519"), 'block');
 expect("Bash ANSI-C hex escape in the key name", bash("cat $'/home/u/.ssh/id_\\x65d25519'"), 'block');
 expect('Bash key read in a case arm inside $( ) (shell oracle 2026-10-08)', bash('echo "$(case x in x) cat ~/.ssh/id_ed25519;; esac)"'), 'block');
