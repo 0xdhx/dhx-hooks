@@ -13,6 +13,7 @@
 #   [tracked: REQ-ID]                        — tracked against a requirement
 #   [note]          or [note: detail]        — non-actionable decision-trail commentary
 #   [preserved-in]  or [preserved-in: phase] — content folded into another phase/decision
+#   [declined: worth bar — …]               — considered decline with its recorded row (worth-bar.md)
 #   ~~item~~                                 — strikethrough (legacy compat)
 #
 # Filter logic is canonical at ~/.claude/dhx-tools/dhx-classify-deferred.sh —
