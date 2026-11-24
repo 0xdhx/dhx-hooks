@@ -247,6 +247,24 @@ for (const [label, cmd] of [['after do', `for v in 1; do ${BROAD}; done`], ['as 
   expect(`broad mount ${label}`, cbash(cmd), 'block', /broad host directory/);
 }
 expect('docker compose config after do', cbash('for v in 1; do docker compose config; done'), 'block', /compose config/);
+// A secret --env-file behind the same keywords. Control: each exits 0 on the K13 build (5687387b) and on
+// main c05ce698, measured 2026-11-24 when these cells were added after the fix landed.
+const ENVF = `docker run --env-file ${E} alpine env`;
+for (const [label, cmd] of [['after do', `for v in 1; do ${ENVF}; done`], ['as an if condition', `if ${ENVF}; then :; fi`],
+  ['after then', `if true; then ${ENVF}; fi`], ['after else', `if false; then :; else ${ENVF}; fi`],
+  ['after elif', `if false; then :; elif ${ENVF}; then :; fi`], ['as a while condition', `while ${ENVF}; do break; done`],
+  ['as an until condition', `until ${ENVF}; do :; done`], ['after !', `! ${ENVF}`]]) {
+  expect(`secret --env-file ${label}`, cbash(cmd), 'block', /hands '\.env' to a container/);
+}
+// `{` and `time` in front of a runtime: a separator and a wrapper, so the container rules already ran there
+// before K14 — these exit 2 on c05ce698, 5687387b and the fixed build alike (measured 2026-11-24). Regression
+// cells with no allowed pre-fix control: there was no bug to control for.
+for (const [label, cmd] of [['in a { } group', `{ ${BROAD}; }`], ['after time', `time ${BROAD}`]]) {
+  expect(`broad mount ${label}`, cbash(cmd), 'block', /broad host directory/);
+}
+for (const [label, cmd] of [['in a { } group', `{ ${ENVF}; }`], ['after time', `time ${ENVF}`]]) {
+  expect(`secret --env-file ${label}`, cbash(cmd), 'block', /hands '\.env' to a container/);
+}
 
 console.log('--- container rules after a shell keyword: must ALLOW ---');
 expect("a quoted 'do' is a command name, not a keyword", cbash(`'do' ${BROAD}`), 'allow');
