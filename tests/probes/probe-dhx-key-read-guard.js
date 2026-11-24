@@ -257,6 +257,13 @@ expect('docker exec cat /run/secrets/<x>', sbash('docker exec web cat /run/secre
 expect("docker exec sh -lc 'cat /run/secrets/<x>'", sbash("docker exec -it web sh -lc 'cat /run/secrets/meili_config'"), 'block', S);
 expect('docker compose exec -T cat /run/secrets/<x>', sbash('docker compose -f a.yml exec -T web cat /run/secrets/x'), 'block', S);
 expect('docker cp <ctr>:/run/secrets/<x>', sbash('docker cp web:/run/secrets/x /tmp/x'), 'block', S);
+// GSD #4639 exempts a container runtime's --env-file operand; the re-sync keeps that exemption out
+// (docs/decisions.md 2026-11-23 rows). The cells above use .env; these hand the runtime a CONFIGURED
+// secret (secret_files / a secret_dirs member). Control: `--env-file app.env` allows (container section).
+expect('docker run --env-file <configured secret file>', sbash('docker run --env-file docker/.karakeep-api-key alpine env'), 'block', S);
+expect('docker run --env-file=<file in a configured secret dir>', sbash('docker run --env-file=docker/secrets/openai_api_key alpine env'), 'block', S);
+expect('podman run --env-file <file in a configured secret dir>', sbash('podman run --env-file docker/secrets/openai_api_key alpine env'), 'block', S);
+expect('docker compose --env-file <configured secret file> (global flag)', sbash('docker compose --env-file docker/.karakeep-api-key up'), 'block', S);
 expect('docker exec cat a key (key class through exec)', sbash('docker exec web cat /root/.ssh/id_rsa'), 'block');
 expect('docker run -v <secret dir>:/run/secrets (hands secrets over)', sbash('docker run -v ./docker/secrets:/run/secrets alpine ls'), 'block', /hands/);
 
