@@ -2556,11 +2556,14 @@ class Extractor {
       // used as bash uses it (the default is never read), and a default bash would use leaves the word unknown.
       let ref = m[0];
       let vals;
-      const close = m[2] ? shellTokenize.findBraceClose(x.text, m.index + 2) : -1;
-      if (m[2] && (close !== m.index + m[0].length - 1 || /\$\{|["'\\]/.test(x.text.slice(m.index + 2 + m[1].length + m[2].length, close)))) {
-        ref = x.text.slice(m.index, close + 1);
-        re.lastIndex = close + 1;
-        vals = this.refValues(m[1], m[2], DEFAULT_USED);
+      // The end is bash's (refBraceEnd: a `$'…'` span's `\'` does not close it, close review round 1, 2026-11-24);
+      // a span left open, or an ANSI-C span inside a double-quoted word (not modelled), makes the word unknown.
+      const close = m[2] ? refBraceEnd(x.text, m.index + 2) : -1;
+      const operand = m[2] ? x.text.slice(m.index + 2 + m[1].length + m[2].length, close === -1 ? x.text.length : close) : '';
+      if (m[2] && (close !== m.index + m[0].length - 1 || /\$\{|["'\\`]/.test(operand))) {
+        ref = x.text.slice(m.index, close === -1 ? x.text.length : close + 1);
+        re.lastIndex = close === -1 ? x.text.length : close + 1;
+        vals = close === -1 || (x.quoted !== 'none' && operand.includes("$'")) ? null : this.refValues(m[1], m[2], DEFAULT_USED);
         if (vals && vals.some((v) => v.includes(DEFAULT_USED))) vals = null;
       } else vals = this.refValues(m[1] || m[4], m[2], m[3]);
       if (vals !== null) changed = true;
@@ -5873,6 +5876,50 @@ function splitReplace(t, op) {
 // A heredoc's raw text with its line continuations joined (a newline behind an odd run of backslashes):
 // bash joins them before it expands the body (pass 6, F6.1: `$\<nl>X` is $X).
 const joinContinuations = (t) => t.replace(/(\\+)\n/g, (m, b) => (b.length % 2 ? b.slice(1) : m));
+
+// REFERENCE DEFAULTS (expandWord): the index of the `}` that closes a `${` opened just before `i`, as bash reads
+// it outside double quotes, or -1 when none does. Like the tokenizer's findBraceClose, plus what bash also honours
+// there: a `$'…'` span, where `\'` does not end the quote, and backquotes. A nested `${`, `$(`, quote or backslash
+// is skipped as findBraceClose skips it.
+function refBraceEnd(str, i) {
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === '}') return i;
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === "'" || ch === '`') { const j = str.indexOf(ch, i + 1); if (j === -1) return -1; i = j + 1; continue; }
+    if (ch === '"') {
+      i++;
+      while (i < str.length && str[i] !== '"') {
+        if (str[i] === '\\') { i += 2; continue; }
+        if (str[i] === '$' && str[i + 1] === '(') { i = shellTokenize.findParenClose(str, i + 2, false) + 1; continue; }
+        if (str[i] === '$' && str[i + 1] === '{') { const e = refBraceEnd(str, i + 2); if (e === -1) return -1; i = e + 1; continue; }
+        i++;
+      }
+      if (i >= str.length) return -1;
+      i++;
+      continue;
+    }
+    if (ch !== '$') { i++; continue; }
+    let e = i;
+    while (str[e] === '$') e++;
+    const odd = (e - i) % 2 === 1;
+    if (odd && str[e] === "'") {
+      let k = e + 1;
+      while (k < str.length && str[k] !== "'") k += str[k] === '\\' ? 2 : 1;
+      if (k >= str.length) return -1;
+      i = k + 1;
+    } else if (odd && str[e] === '(') {
+      const c = shellTokenize.findParenClose(str, e + 1, false);
+      if (c >= str.length) return -1;
+      i = c + 1;
+    } else if (odd && str[e] === '{') {
+      const c = refBraceEnd(str, e + 1);
+      if (c === -1) return -1;
+      i = c + 1;
+    } else i = e;
+  }
+  return -1;
+}
 
 // ARGUMENT SPLICES: every `$NAME`, `${NAME}`, positional (`$1`, `${10}`, `$@`, `$*`) and default form
 // (`${N:-w}`, `${N-w}`, `${N:=w}`, `${N=w}`, `${N:+w}`, `${N:?w}`) and operator form (`${N#p}`, `${N%%p}`,
