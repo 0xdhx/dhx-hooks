@@ -34,6 +34,7 @@ K11 adds per-word `braceBare` / `braceQuoted` / `braceEsc` brace flags (set only
 K10 swaps the glob translator for bash's bracket rules (dhx/lib/bash-bracket.js).
 K12 adds a per-word, non-enumerable `frags` record of quoted fragments (set only when a word has one).
 K13 adds the FILLED VALUES pass: a rescan of each command whose words dhx/lib/shell-commands.js fills in.
+K14 runs the container rules on the container command behind a leading unquoted reserved word (`do docker run …`).
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
 
@@ -2549,6 +2550,57 @@ out = once(out, "      if (hit !== null) emitBlock(hit.code === 'key-read' ? (co
            "      const filled = filledValueRead(command);\n"
            "      if (filled !== null) emitBlock(filled.code, tool, filled.text);\n"
            "      if (readingBug !== null) deny(", 'K13-call')
+# K14: container rules after a shell keyword (2026-11-24; hooks docs/decisions.md row of that date; brief
+# 2026-11-24-key-read-guard-container-rules-miss-a-runtime-after-a-shell-keyword). The container branch keys
+# on resolveCommand's base, which is the reserved word itself in `for …; do docker run -v /:/h …; done`, so no
+# container rule ran. Only the container branch changes: resolveCommand, and every operand role keyed on its
+# base, keep reading the keyword as the head. A keyword counts only as an unquoted word with no quoted
+# fragment (K12 `frags`): bash runs a quoted `'do'` as a command (operator pick F5, "Separate fix, same
+# session": reports/2026-11-24-presteer-key-read-guard-param-expansion-evidence/).
+KEYWORD_CTR = """// Shell reserved words that can stand before a command in command position (`time` is a wrapper
+// resolveCommand already skips; `{` and `(` reach the tokenizer as separators).
+const LEADING_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!']);
+
+// The container command behind leading reserved words (`do docker run …`), or null when the words do not
+// start with one or no container runtime follows (vendor transform K14).
+function keywordContainer(words) {
+  let i = 0;
+  while (i < words.length && words[i].quoted === 'none' && !words[i].frags && LEADING_KEYWORDS.has(words[i].text)) i++;
+  if (i === 0) return null;
+  const cmd = resolveCommand(words.slice(i));
+  return cmd && CONTAINER_RUNTIMES.has(runtimeBase(cmd.base)) ? cmd : null;
+}
+
+"""
+out = once(out, "function shQuote(s) { return \"'\" + String(s).replace(/'/g, \"'\\\\''\") + \"'\"; }\n",
+           KEYWORD_CTR + "function shQuote(s) { return \"'\" + String(s).replace(/'/g, \"'\\\\''\") + \"'\"; }\n", 'K14-fn')
+out = once(out, "    let containerSkip = null;\n"
+                "    if (CONTAINER_RUNTIMES.has(runtimeBase(base))) {\n"
+                "      const hit = scanContainerSegment(runtimeBase(base), operands);\n"
+                "      if (hit !== null) return secretRead(hit);\n"
+                "      containerSkip = containerMountIndexes(operands);\n"
+                "      const exec = containerExecBody(operands);\n"
+                "      if (exec !== null && depth < MAX_NESTING_DEPTH) {\n"
+                "        const inner = findKeyRead(exec.words.map(shQuote).join(' '), depth + 1);\n"
+                "        if (inner) return inner;\n"
+                "        for (let i = exec.start; i < operands.length; i++) containerSkip.add(i);\n"
+                "      }\n"
+                "    }\n",
+           "    let containerSkip = null;\n"
+           "    // K14: behind a leading reserved word the container command is a suffix of `operands`, at `off`.\n"
+           "    const ctr = CONTAINER_RUNTIMES.has(runtimeBase(base)) ? { base, operands } : keywordContainer(words);\n"
+           "    if (ctr !== null) {\n"
+           "      const off = operands.length - ctr.operands.length;\n"
+           "      const hit = scanContainerSegment(runtimeBase(ctr.base), ctr.operands);\n"
+           "      if (hit !== null) return secretRead(hit);\n"
+           "      containerSkip = new Set([...containerMountIndexes(ctr.operands)].map((i) => i + off));\n"
+           "      const exec = containerExecBody(ctr.operands);\n"
+           "      if (exec !== null && depth < MAX_NESTING_DEPTH) {\n"
+           "        const inner = findKeyRead(exec.words.map(shQuote).join(' '), depth + 1);\n"
+           "        if (inner) return inner;\n"
+           "        for (let i = exec.start + off; i < operands.length; i++) containerSkip.add(i);\n"
+           "      }\n"
+           "    }\n", 'K14-hook')
 TOK_DST = DST.parent / 'lib' / 'shell-tokenize.js'
 
 TOK_DST.parent.mkdir(parents=True, exist_ok=True)

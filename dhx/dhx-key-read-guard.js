@@ -1800,6 +1800,20 @@ function containerExecBody(operands) {
   return { start: i, words: t.slice(i) };
 }
 
+// Shell reserved words that can stand before a command in command position (`time` is a wrapper
+// resolveCommand already skips; `{` and `(` reach the tokenizer as separators).
+const LEADING_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!']);
+
+// The container command behind leading reserved words (`do docker run …`), or null when the words do not
+// start with one or no container runtime follows (vendor transform K14).
+function keywordContainer(words) {
+  let i = 0;
+  while (i < words.length && words[i].quoted === 'none' && !words[i].frags && LEADING_KEYWORDS.has(words[i].text)) i++;
+  if (i === 0) return null;
+  const cmd = resolveCommand(words.slice(i));
+  return cmd && CONTAINER_RUNTIMES.has(runtimeBase(cmd.base)) ? cmd : null;
+}
+
 function shQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
 // Returns the offending operand text (setting containerHitCode) or null. A throw here is
@@ -1911,15 +1925,18 @@ function scanCommand(command, depth, reading) {
     // values are then checked on their host side only (scanContainerSegment), and an exec
     // body is re-scanned as the in-container command it is.
     let containerSkip = null;
-    if (CONTAINER_RUNTIMES.has(runtimeBase(base))) {
-      const hit = scanContainerSegment(runtimeBase(base), operands);
+    // K14: behind a leading reserved word the container command is a suffix of `operands`, at `off`.
+    const ctr = CONTAINER_RUNTIMES.has(runtimeBase(base)) ? { base, operands } : keywordContainer(words);
+    if (ctr !== null) {
+      const off = operands.length - ctr.operands.length;
+      const hit = scanContainerSegment(runtimeBase(ctr.base), ctr.operands);
       if (hit !== null) return secretRead(hit);
-      containerSkip = containerMountIndexes(operands);
-      const exec = containerExecBody(operands);
+      containerSkip = new Set([...containerMountIndexes(ctr.operands)].map((i) => i + off));
+      const exec = containerExecBody(ctr.operands);
       if (exec !== null && depth < MAX_NESTING_DEPTH) {
         const inner = findKeyRead(exec.words.map(shQuote).join(' '), depth + 1);
         if (inner) return inner;
-        for (let i = exec.start; i < operands.length; i++) containerSkip.add(i);
+        for (let i = exec.start + off; i < operands.length; i++) containerSkip.add(i);
       }
     }
 

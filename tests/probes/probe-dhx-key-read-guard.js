@@ -232,6 +232,30 @@ expect('git show <branch named like a key>:<path> (colon scope)', cbash('git sho
 expect('ls <dotenv> (non-container, a name not contents)', cbash(`ls -l ${E}`), 'allow');
 expect('chmod 600 <dotenv> (non-container)', cbash(`chmod 600 ${E}`), 'allow');
 
+// Container rules after a shell keyword (docs/decisions.md 2026-11-24 K14 row; brief
+// 2026-11-24-key-read-guard-container-rules-miss-a-runtime-after-a-shell-keyword). The container branch
+// keyed on the first word, so `do docker run -v /:/h …` got no container rule. Control: every BLOCK cell
+// here exits 0 on the K13 build, and the two `/run/secrets` ALLOW cells exit 2 there (the plain operand
+// check saw the names); both recorded in that row.
+console.log('--- container rules after a shell keyword: must BLOCK ---');
+const BROAD = 'docker run -v /:/h alpine true';
+for (const [label, cmd] of [['after do', `for v in 1; do ${BROAD}; done`], ['as an if condition', `if ${BROAD}; then :; fi`],
+  ['after then', `if true; then ${BROAD}; fi`], ['after else', `if false; then :; else ${BROAD}; fi`],
+  ['as an elif condition', `if false; then :; elif ${BROAD}; then :; fi`], ['as a while condition', `while ${BROAD}; do break; done`],
+  ['as an until condition', `until ${BROAD}; do :; done`], ['after !', `! ${BROAD}`], ['after ! time', `! time ${BROAD}`],
+  ['after do and a timeout wrapper', `for v in 1; do timeout -s KILL 60 ${BROAD}; done`]]) {
+  expect(`broad mount ${label}`, cbash(cmd), 'block', /broad host directory/);
+}
+expect('docker compose config after do', cbash('for v in 1; do docker compose config; done'), 'block', /compose config/);
+
+console.log('--- container rules after a shell keyword: must ALLOW ---');
+expect("a quoted 'do' is a command name, not a keyword", cbash(`'do' ${BROAD}`), 'allow');
+expect('a keyword with a quoted fragment (d"o") is a command name', cbash(`d"o" ${BROAD}`), 'allow');
+expect('a named subdirectory mount after do', cbash('for v in 1; do docker run -v ./data:/d alpine true; done'), 'allow');
+expect('docker exec ls /run/secrets after do (the container exemption now applies)', cbash('for v in 1; do docker exec web ls /run/secrets; done'), 'allow');
+expect('docker run -e K_FILE=/run/secrets/k after do (an env value, not a read)', cbash('for v in 1; do docker run -e K_FILE=/run/secrets/k alpine true; done'), 'allow');
+expect('echo of a docker command after do', cbash('for v in 1; do echo docker run -v /:/h; done'), 'allow');
+
 console.log('--- configured secret files: must BLOCK ---');
 const sbash = (command, cwd) => ({ tool_name: 'Bash', cwd: cwd || repo, tool_input: { command } });
 const S = /configured secret file/;
