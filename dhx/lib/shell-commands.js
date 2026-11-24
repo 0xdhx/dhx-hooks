@@ -419,7 +419,9 @@
 // script is not single-quoted (the enclosing shell expands it first), or under xargs / find
 // -exec (which append arguments). A same-string IFS assignment leaves unquoted words unknown; a chdir
 // wrapper's directory word is also split per IFS, and under judgeHead a `$NAME` command word, still listed
-// unknown, gains readings beside it (LITERAL IFS).
+// unknown, gains readings beside it (LITERAL IFS). A default holding `${`, a quote or a backslash is not computed: the
+// reference ends at its balancing `}`, a value the string sets is used and a default bash would use is unknown
+// (REFERENCE DEFAULTS, at expandWord; 2026-11-24).
 // A value still unknown — or one past the 16-form cap — is marked `unresolvedAt`, the index of
 // its word, and deny-rules.js refuses it only when a wildcard / prefix rule could still match
 // at that position. Residual (stated): xargs `-I {}` / find `{}` placeholders are literal.
@@ -543,6 +545,8 @@ const HINT_LIST_SEPS = new Set(['&&', '||', '|', '|&']);
 // A variable / positional reference inside a word: `${NAME}`, `${NAME:-lit}` / `${NAME-lit}`,
 // `$NAME`, `$1`, `$@`, `$*` (and the braced positional forms).
 const REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*|[0-9@*])(?:(:?[-=])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*])/g;
+// expandWord: what a default stands in for when it is not computed (REFERENCE DEFAULTS).
+const DEFAULT_USED = '\u0003';
 // Any expansion still left in a word after REF_RE substitution.
 const LEFT_EXPANSION_RE = /\$[{A-Za-z_0-9@*#?!$-]/;
 const MAX_VARIANTS = 16;
@@ -2544,18 +2548,32 @@ class Extractor {
     let m;
     let homeRef = '';
     while ((m = re.exec(x.text))) {
-      let vals = this.refValues(m[1] || m[4], m[2], m[3]);
+      // REFERENCE DEFAULTS (brief 2026-11-04-extractor-reference-default-ends-at-first-close-brace, operator pick
+      // 2026-11-24 (b′)). REF_RE's `[^}]*` ends a default at the first `}`; bash ends the reference at the `}`
+      // that balances its `${`, past a nested `${…}` and anything quoted, which the tokenizer kept as written
+      // (findBraceClose). A default holding `${`, a quote or a backslash, or one whose first `}` is not the
+      // balancing one, is not computed: the reference is read to its balancing `}`, a value this string sets is
+      // used as bash uses it (the default is never read), and a default bash would use leaves the word unknown.
+      let ref = m[0];
+      let vals;
+      const close = m[2] ? shellTokenize.findBraceClose(x.text, m.index + 2) : -1;
+      if (m[2] && (close !== m.index + m[0].length - 1 || /\$\{|["'\\]/.test(x.text.slice(m.index + 2 + m[1].length + m[2].length, close)))) {
+        ref = x.text.slice(m.index, close + 1);
+        re.lastIndex = close + 1;
+        vals = this.refValues(m[1], m[2], DEFAULT_USED);
+        if (vals && vals.some((v) => v.includes(DEFAULT_USED))) vals = null;
+      } else vals = this.refValues(m[1] || m[4], m[2], m[3]);
       if (vals !== null) changed = true;
       // homeKnown: a word-LEADING `$HOME` / `${HOME}` with no operator that this string never
       // assigns stays as written and is not unknown by itself (the git guard expands it).
       if (vals === null && this.opts.homeKnown && m.index === 0 && (m[1] || m[4]) === 'HOME' && !m[2]) {
-        vals = [m[0]];
-        homeRef = m[0];
+        vals = [ref];
+        homeRef = ref;
       }
       const lit = x.text.slice(last, m.index);
       const next = [];
       for (const a of alts) {
-        if (vals === null) next.push({ t: a.t + lit + m[0], unknown: true });
+        if (vals === null) next.push({ t: a.t + lit + ref, unknown: true });
         else for (const v of vals) next.push({ t: a.t + lit + v, unknown: a.unknown });
       }
       if (next.length > MAX_VARIANTS) capped = true;

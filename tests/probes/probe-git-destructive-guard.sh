@@ -4599,6 +4599,31 @@ _run_in "$_D/shared" "$_ln=--forc; git push \"\$$_ln\"e origin main"
 _assert_block "QN-G19: FIX a 258-character name ends at its quote too (push --force)"
 unset _ln
 
+# ── A reference's default ends at its balancing `}` (brief 2026-11-04-extractor-reference-default-ends-at-first-close-brace) ──
+# bash ends `${X:-…}` at the `}` that balances its `${`, past a nested `${…}` and anything quoted; the extractor's REF_RE
+# ended it at the first `}`, so the word read as the KNOWN `--hard}` / `--hard"}` and the reset ran (bash: `git reset
+# --hard` for every shape below, shell oracle 2026-11-24).
+_run "$CWD" 'X=--hard; git reset ${X:-a}'
+_assert_block "RD-G1: PIN control: the unnested default form resets --hard"
+_run "$CWD" 'X=--hard; git reset ${X:-${Y:-a}}'
+_assert_block "RD-G2: FIX a nested default does not end the reference at its inner }"
+_run "$CWD" 'X=--hard; git reset ${X:-"}"}'
+_assert_block "RD-G3: FIX a quoted } in the default does not end the reference"
+_run "$CWD" 'X=--hard; git reset ${X:-\}}'
+_assert_block "RD-G4: FIX an escaped } in the default does not end the reference"
+_run "$CWD" 'X=--hard; git reset "${X:-'"'"'}'"'"'}"'
+_assert_block "RD-G5: FIX a single-quoted } in a double-quoted word's default does not end the reference"
+# Such a default bash would use is unknown (operator pick 2026-11-24, (b′)); a value the string sets is used, as bash
+# never reads the default then.
+_run "$CWD" 'git reset ${X:-"--hard"}'
+_assert_block "RD-G6: FIX a quoted default bash uses is unknown (bash: git reset --hard; read as the known \"--hard\" before)"
+_run "$CWD" 'F=--force; git push origin ${F:-"}"}'
+_assert_block "RD-G7: FIX a set value is read past a quoted } (push --force; the known --force\"} before)"
+_run "$CWD" 'X=--soft; git reset ${X:-${Y:-a}}'
+_assert_allow "RD-G8: PIN negative control: a set --soft keeps its value past a nested default"
+_run "$CWD" 'X=--soft; git reset ${X:-"}"}'
+_assert_allow "RD-G9: PIN negative control: a set --soft keeps its value past a quoted }"
+
 # ── Summary ──────────────────────────────────────────────────────────────
 echo ""
 echo "$PASSED passed, $FAILED failed"

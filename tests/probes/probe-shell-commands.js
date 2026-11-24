@@ -2382,5 +2382,29 @@ console.log('--- a $NAME head under a literal IFS (2026-11-11) ---');
   ok('TK12 FIX a spent tokenizer budget is the extractor\'s step budget: opaque, and the deny re-evaluator refuses', op.includes('step budget') && dv.length === 2 && dv.every((v) => v && /more steps/.test(v.reason)), JSON.stringify({ op, dv: dv.map((v) => v && v.reason.slice(0, 40)) }));
 }
 
+console.log('--- a reference default ends at its balancing } (brief 2026-11-04-extractor-reference-default-ends-at-first-close-brace) ---');
+// bash ends `${X:-…}` at the `}` that balances its `${`, past a nested `${…}` and anything quoted (shell oracle 2026-11-24:
+// `git reset --hard` for every shape). The word is either bash's value or unknown, never a known word ending in `}`.
+for (const [id, s] of [['RD1', 'X=--hard; git reset ${X:-${Y:-a}}'], ['RD2', 'X=--hard; git reset ${X:-"}"}'],
+  ['RD3', 'X=--hard; git reset ${X:-\\}}'], ['RD4', "X=--hard; git reset ${X:-'}'}"], ['RD5', 'X=--hard; git reset "${X:-"}"}"'],
+  ['RD6', 'X=--hard; git reset ${X-${Y}}']]) {
+  let rec = null;
+  try { rec = sc.extractCommands(s, SCOPED).commands.find((c) => c.words[0] === 'git'); } catch (e) { rec = { threw: e.message }; }
+  const w = rec && rec.words ? rec.words[2] : undefined;
+  const unk = !!(rec && rec.unknown && rec.unknown.includes(2));
+  ok(`${id} FIX ${s}: the reset word is bash's --hard or unknown, never a known word ending in }`, !!rec && rec.words && (w === '--hard' || unk), JSON.stringify(rec));
+}
+// (b′), operator pick 2026-11-24: a value the string sets is used (RD7, RD8 fail under a reading that leaves every such
+// default unknown, the negative controls); a default bash would use is unknown; a default with
+// none of `${`, a quote or a backslash is still computed.
+for (const [id, tag, s, want, wantUnk] of [['RD7', 'FIX', 'X=--soft; git reset ${X:-${Y:-a}}', '--soft', false],
+  ['RD8', 'FIX', 'X=--soft; git reset "${X:-\'}\'}"x', '--softx', false], ['RD9', 'FIX', 'git reset ${X:-"--hard"}', null, true],
+  ['RD10', 'PIN', 'git reset ${X:-${Y:---hard}}', null, true], ['RD11', 'PIN', 'git reset ${X:-a}', 'a', false]]) {
+  let rec = null;
+  try { rec = sc.extractCommands(s, SCOPED).commands.find((c) => c.words[0] === 'git'); } catch (e) { rec = { threw: e.message }; }
+  const unk = !!(rec && rec.unknown && rec.unknown.includes(2));
+  ok(`${id} ${tag} ${s}: ${wantUnk ? 'unknown' : `the known ${want}`}`, !!rec && rec.words && unk === wantUnk && (want === null || rec.words[2] === want), JSON.stringify(rec));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
