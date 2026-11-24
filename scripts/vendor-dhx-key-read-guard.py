@@ -33,7 +33,8 @@ K9 adds the heredoc token's `tagEscaped` (a backslash in the tag; `quoted` uncha
 K11 adds per-word `braceBare` / `braceQuoted` / `braceEsc` brace flags (set only when true).
 K10 swaps the glob translator for bash's bracket rules (dhx/lib/bash-bracket.js).
 K12 adds a per-word, non-enumerable `frags` record of quoted fragments (set only when a word has one).
-K13 adds the FILLED VALUES pass: a rescan of each command whose words dhx/lib/shell-commands.js fills in.
+K13 adds the FILLED VALUES pass: a rescan of each command whose words dhx/lib/shell-commands.js fills in;
+its extractor options are exported as FILLED_OPTIONS (the extractor battery's check 4 selects by them).
 K14 runs the container rules on the container command behind a leading unquoted reserved word (`do docker run …`).
 dollar-run / dq-element keep those per-word records where #5255 reads a word through its own code.
 2026-11-22: re-synced from v1.19.0 to v1.22.0; K3 (dhx `$'…'` decoding) removed, #5255's bash reading does it.
@@ -2514,10 +2515,14 @@ out = once(out, """      // A stack overflow is a limit, not a bug: failing open
 # rescanned with this guard's rules; a deny counts only when the same command rebuilt as written is not
 # denied (operator pick 2026-11-24, "Compare as written": reports/2026-11-24-presteer-key-read-guard-
 # param-expansion-evidence/). A throw here reaches main's catch and denies (K7).
-FILLED = """// FILLED VALUES (see header; vendor transform K13). The first deny a filled value makes, or null.
+FILLED = """// The extractor options the FILLED VALUES pass reads. Exported: scripts/extractor-candidate-verify.sh
+// check 4 selects this guard's replays by the extraction they give (scripts/extractor-stream-split.js).
+const FILLED_OPTIONS = Object.freeze({ fillTopLevel: true, altValues: true, srcWords: true, readTargets: true });
+
+// FILLED VALUES (see header; vendor transform K13). The first deny a filled value makes, or null.
 function filledValueRead(command) {
   if (!command.includes('$')) return null;
-  const ex = extractCommands(command, { fillTopLevel: true, altValues: true, srcWords: true, readTargets: true });
+  const ex = extractCommands(command, { ...FILLED_OPTIONS });
   for (const r of ex.reads || []) {
     if (namesKeyOperand(r.src)) continue;
     for (const v of r.vals) if (namesKeyOperand(v)) return { code: 'key-read', text: v };
@@ -2550,6 +2555,9 @@ out = once(out, "      if (hit !== null) emitBlock(hit.code === 'key-read' ? (co
            "      const filled = filledValueRead(command);\n"
            "      if (filled !== null) emitBlock(filled.code, tool, filled.text);\n"
            "      if (readingBug !== null) deny(", 'K13-call')
+out = once(out, "  findKeyRead, findKeyReadUnderOtherReadings, scanBashCommand, workSpent, MAX_SCAN_SEPARATORS, MAX_SCAN_CHARACTERS,\n};\n",
+           "  findKeyRead, findKeyReadUnderOtherReadings, scanBashCommand, workSpent, MAX_SCAN_SEPARATORS, MAX_SCAN_CHARACTERS,\n"
+           "  FILLED_OPTIONS,\n};\n", 'K13-exports')
 # K14: container rules after a shell keyword (2026-11-24; hooks docs/decisions.md row of that date; brief
 # 2026-11-24-key-read-guard-container-rules-miss-a-runtime-after-a-shell-keyword). The container branch keys
 # on resolveCommand's base, which is the reserved word itself in `for …; do docker run -v /:/h …; done`, so no

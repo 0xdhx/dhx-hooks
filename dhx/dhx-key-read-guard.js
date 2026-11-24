@@ -2268,10 +2268,14 @@ function normalizeKimiPayload(data) {
   return data;
 }
 
+// The extractor options the FILLED VALUES pass reads. Exported: scripts/extractor-candidate-verify.sh
+// check 4 selects this guard's replays by the extraction they give (scripts/extractor-stream-split.js).
+const FILLED_OPTIONS = Object.freeze({ fillTopLevel: true, altValues: true, srcWords: true, readTargets: true });
+
 // FILLED VALUES (see header; vendor transform K13). The first deny a filled value makes, or null.
 function filledValueRead(command) {
   if (!command.includes('$')) return null;
-  const ex = extractCommands(command, { fillTopLevel: true, altValues: true, srcWords: true, readTargets: true });
+  const ex = extractCommands(command, { ...FILLED_OPTIONS });
   for (const r of ex.reads || []) {
     if (namesKeyOperand(r.src)) continue;
     for (const v of r.vals) if (namesKeyOperand(v)) return { code: 'key-read', text: v };
@@ -2370,6 +2374,7 @@ function main() {
 
 module.exports = {
   findKeyRead, findKeyReadUnderOtherReadings, scanBashCommand, workSpent, MAX_SCAN_SEPARATORS, MAX_SCAN_CHARACTERS,
+  FILLED_OPTIONS,
 };
 
 if (require.main === module) main();
