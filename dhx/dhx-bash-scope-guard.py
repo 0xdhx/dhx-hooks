@@ -58,9 +58,13 @@ wrappers, `command`, `builtin`, `nohup`, `exec` and `env`, and with each its own
 coreutils read them: `command -p`, `exec -c` / `-l` / `-a NAME`, `env -i` / `-u NAME` / `--unset=NAME` and
 env's `NAME=v` operands, then one `--` (`command -- rm -rf src` is judged as `rm -rf src`). Any other option
 word ends the strip and the command is judged from it (`command -v`, `env -C`: as before). A cd verb reached
-only past such a word ran no cd in the pre-change walk, so: behind `env`, `nohup` or `exec` (a program, whose
-cd cannot move this shell) it takes no step; behind `command` / `builtin` it moves the model's directories
-and the ones before it stay candidates beside them, as Dirs.old does. Every other wrapper (sudo, nice, timeout, setsid …) is a stated residual,
+only past such a word ran no cd in the pre-change walk, so: behind `env` or `nohup` (a program, whose cd
+cannot move this shell) it takes no step; behind `command`, `builtin` and `exec` it takes the step its form
+without the option words takes (`builtin -- cd /tmp` moves as `builtin cd /tmp` does, Dirs.old included; past a
+top-level `exec` bash runs nothing more unless `execfail` is set): a ruled departure from never-less-strict, so the
+plain form's residuals (a cd in a pipe or in the background, a cd that fails, `execfail`) hold for these forms too
+(docs/decisions.md 2026-11-24, "A cd past command / builtin / exec option words").
+Every other wrapper (sudo, nice, timeout, setsid …) is a stated residual,
 .planning/backlog/2026-11-24-scope-guard-top-level-walk-misses-a-recursive-rm-behind-most-wrappers.md.
 
 CD MODEL (2026-11-06, brief 2026-11-05-scope-guard-cd-model-…). Both walks keep,
@@ -1423,7 +1427,7 @@ ENV_OPERAND = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 def strip_wrappers(ws):
     """Leading wrappers and their own option words (WRAPPER OPTIONS in the header) → (words, skipped, external):
-    `skipped` when any option word or `--` was passed over, `external` when env, nohup or exec was stripped."""
+    `skipped` when any option word or `--` was passed over, `external` when env or nohup was stripped."""
     skipped = external = False
     while ws and ws[0] in WRAPPERS:
         w, ws, i = ws[0], ws[1:], 0
@@ -1453,7 +1457,7 @@ def strip_wrappers(ws):
             while i < n and ENV_OPERAND.match(ws[i]):
                 i += 1
         skipped = skipped or i > 0
-        external = external or w in ("env", "nohup", "exec")
+        external = external or w in ("env", "nohup")
         ws = ws[i:]
     return ws, skipped, external
 
@@ -1507,9 +1511,9 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
                 for d in dirs.old:
                     env.cwd = d
                     top_one(ws, env, cfg_for, pend_by_top, reasons)
-            if ws[0] in ("cd", "pushd") and not skipped:
-                # The pre-change reading, kept as a candidate (never less strict). Past a wrapper's
-                # option word (WRAPPER OPTIONS in the header) the pre-change walk ran no cd: Dirs.old stays.
+            if ws[0] in ("cd", "pushd"):
+                # The pre-change reading, kept as a candidate (never less strict). Behind command / builtin
+                # past an option word it is the reading of the form without it (WRAPPER OPTIONS in the header).
                 tgt = ws[1] if len(ws) > 1 else "~"
                 live = lambda d: _abs(d, env.expand(tgt)) if tgt != "-" else UNKNOWN
             else:
@@ -1517,13 +1521,8 @@ def walk(cmd, cwd, cfg_for, pend_by_top, cdpath=None, commands=()):
             if not MODEL[0]:  # the first pass: the pre-change model's step alone
                 dirs = Dirs(_merge([live(d) for d in dirs.old]))
                 continue
-            before = dirs
             dirs, why = safe_step(dirs, vals, live, lambda: cdpath_entries(env, cdpath, facts), homes,
                                   lambda: oldpwd_of(env, oldpwd, facts), not dirstack)
-            if skipped:
-                # Past a wrapper's option word the pre-change walk ran no cd: its directories stay candidates.
-                dirs = Dirs(_merge(dirs.cwds, before.cwds), _merge(dirs.prevs, before.prevs),
-                            _stack_union(dirs.stack, before.stack), old=dirs.old)
             over = over or why
             continue
         if ws[0] in SOURCE_VERBS and len(ws) > 1:

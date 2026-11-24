@@ -905,15 +905,36 @@ _expect deny  "WO-S10 FIX env NAME=v rm -rf src" "$R" 'env X=1 rm -rf src'
 _expect deny  "WO-S11 FIX wrappers chained: exec -- env -i X=1 rm -rf src" "$R" 'exec -- env -i X=1 rm -rf src'
 _expect deny  "WO-S12 FIX rule A behind command --" /tmp 'command -- rm -rf "$ZZ_PROBE_UNSET"/x'
 _expect deny  "WO-S13 FIX a cd behind builtin -- moves the model: from outside the repo into it" "$T" "builtin -- cd $R; rm -rf src"
-_expect deny  "WO-S14 PIN a cd behind builtin -- keeps the pre-change directory beside it" "$R" 'builtin -- cd /tmp; rm -rf src'
+_expect allow "WO-S14 FIX a cd behind builtin -- takes its plain form's step (denied before: the repo stayed a candidate)" "$R" 'builtin -- cd /tmp; rm -rf src'
 _expect allow "WO-S15 PIN command -v / -V / -pv look rm up and run nothing" "$R" 'command -v rm -rf src; command -V rm -rf src; command -pv rm -rf src'
 _expect allow "WO-S16 PIN exec -x is an invalid option and runs nothing" "$R" 'exec -x rm -rf src'
 _expect allow "WO-S17 PIN env -C is not skipped (as before)" "$R" 'env -C /tmp rm -rf src'
 _expect allow "WO-S18 PIN env NAME=v -- runs a command named --" "$R" 'env X=1 -- rm -rf src'
 _expect allow "WO-S19 PIN an artifact behind command -- stays allowed" "$R" 'command -- rm -rf build; env -i rm -rf build'
 _expect deny  "WO-S20 PIN a cd behind env -i / nohup -- runs in a program and moves nothing (the models disagree after pushd; popd)" "$R" 'pushd /tmp; popd; env -i cd /tmp; nohup -- cd /tmp; rm -rf src'
-_expect deny  "WO-S21 PIN a cd behind builtin -- keeps the directories before it as candidates" "$R" 'pushd /tmp; popd; builtin -- cd /tmp; rm -rf src'
+_expect allow "WO-S21 FIX a cd behind builtin -- after pushd; popd takes its plain form's step" "$R" 'pushd /tmp; popd; builtin -- cd /tmp; rm -rf src'
 _expect allow "WO-S22 PIN a cd behind env -i from outside the repo moves nothing, as bash" "$T" "env -i cd $R; rm -rf src"
+# A cd past command / builtin / exec option words takes the step its form without them takes (ruled departure,
+# docs/decisions.md 2026-11-24 "a cd past command / builtin / exec option words"): each FIX beside its plain twin (PIN).
+_expect allow "WO-S23 PIN plain twin of WO-S14" "$R" 'builtin cd /tmp; rm -rf src'
+_expect allow "WO-S24 PIN plain twin of WO-S21" "$R" 'pushd /tmp; popd; builtin cd /tmp; rm -rf src'
+_expect allow "WO-S25 FIX command -- cd takes the plain step" "$R" 'command -- cd /tmp; rm -rf src'
+_expect allow "WO-S26 FIX command -p cd && rm takes the plain step" "$R" 'command -p cd /tmp && rm -rf src'
+_expect allow "WO-S27 FIX command -p -- pushd takes the plain step" "$R" 'command -p -- pushd /tmp; rm -rf src'
+_expect allow "WO-S28 PIN plain twin of WO-S25" "$R" 'command cd /tmp; rm -rf src'
+_expect allow "WO-S29 PIN plain twin of WO-S26" "$R" 'command cd /tmp && rm -rf src'
+_expect allow "WO-S30 PIN plain twin of WO-S27" "$R" 'command pushd /tmp; rm -rf src'
+_expect allow "WO-S31 FIX exec -- cd takes the plain step (bash runs nothing after exec)" "$R" 'exec -- cd /tmp; rm -rf src'
+_expect allow "WO-S32 FIX exec -a NAME cd takes the plain step" "$R" 'exec -a x cd /tmp; rm -rf src'
+_expect allow "WO-S33 PIN plain twin of WO-S31 / WO-S32" "$R" 'exec cd /tmp; rm -rf src'
+_expect deny  "WO-S34 FIX exec -- cd from outside into the repo takes the plain step (allowed before: no step)" "$T" "exec -- cd $R; rm -rf src"
+_expect deny  "WO-S35 PIN plain twin of WO-S34" "$T" "exec cd $R; rm -rf src"
+_expect deny  "WO-S36 PIN command -- cd from outside into the repo (moved before too)" "$T" "command -- cd $R; rm -rf src"
+_expect deny  "WO-S37 PIN plain twin of WO-S36" "$T" "command cd $R; rm -rf src"
+_expect deny  "WO-S38 PIN a cd behind builtin -- into the repo's src stays refused" "$R" 'builtin -- cd src; rm -rf x'
+_expect deny  "WO-S39 PIN plain twin of WO-S38" "$R" 'builtin cd src; rm -rf x'
+_expect deny  "WO-S40 PIN env -- cd still takes no step (outside the ruled class; the filed program-wrapper residual)" "$R" 'env -- cd /tmp; rm -rf src'
+_expect deny  "WO-S41 PIN a cd behind command -- env takes no step (env's cd is a program's, as bash)" "$R" 'command -- env cd /tmp; rm -rf src'
 
 echo
 echo "$PASSED passed, $FAILED failed"

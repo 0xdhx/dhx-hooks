@@ -2307,3 +2307,39 @@
 {"cwd": "@SOLO@", "c": "git reset \"--har[d]\"", "src": "2026-11-24 pathname expansion", "bash": "git refuses the literal --har[d]"}
 {"cwd": "@SOLO@", "c": "ls *.md && git status --short -- src/*", "src": "2026-11-24 pathname expansion", "bash": "harmless"}
 {"cwd": "@RULEB@", "c": "rm -rf src/*", "src": "2026-11-24 pathname expansion", "bash": "removes src's entries (scope rule B judges src)"}
+{"cwd": "@RULEB@", "c": "command -- cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; command -- cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "command -- cd /tmp && rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; command -- cd /tmp && rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "command -- pushd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; command -- pushd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "command -p cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; command -p cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "command -p cd /tmp && rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; command -p cd /tmp && rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "command -p pushd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; command -p pushd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "command -p -- cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; command -p -- cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "command -p -- cd /tmp && rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; command -p -- cd /tmp && rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "command -p -- pushd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; command -p -- pushd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "builtin -- cd /tmp && rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; builtin -- cd /tmp && rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "builtin -- pushd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "pushd /tmp; popd; builtin -- pushd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf /tmp/src"}
+{"cwd": "@RULEB@", "c": "exec -- cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "exec finds no cd program: the shell exits 127 and runs no rm"}
+{"cwd": "@RULEB@", "c": "cd /tmp; exec -- cd @RULEB@; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "exec finds no cd program: the shell exits 127 and runs no rm"}
+{"cwd": "@RULEB@", "c": "exec -a x cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "exec finds no cd program: the shell exits 127 and runs no rm"}
+{"cwd": "@RULEB@", "c": "cd /tmp; exec -a x cd @RULEB@; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "exec finds no cd program: the shell exits 127 and runs no rm"}
+{"cwd": "@RULEB@", "c": "exec -cl cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "exec finds no cd program: the shell exits 127 and runs no rm"}
+{"cwd": "@RULEB@", "c": "cd /tmp; exec -cl cd @RULEB@; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "exec finds no cd program: the shell exits 127 and runs no rm"}
+{"cwd": "@RULEB@", "c": "builtin -- cd src; rm -rf x", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf src/x in the repo"}
+{"cwd": "@RULEB@", "c": "command -- cd src; rm -rf x", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf src/x in the repo"}
+{"cwd": "@RULEB@", "c": "command -- cd /tmp & rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf src in the repo: the plain twin's residual (in the ruled class, equal to HEAD's plain-twin verdict); the cd runs in a background subshell"}
+{"cwd": "@RULEB@", "c": "builtin -- cd /tmp | cat; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf src in the repo: the plain twin's residual (in the ruled class, equal to HEAD's plain-twin verdict); the cd runs in a pipeline subshell"}
+{"cwd": "@RULEB@", "c": "command -- cd /nonexistent; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf src in the repo: the plain twin's residual (in the ruled class, equal to HEAD's plain-twin verdict); the cd fails"}
+{"cwd": "@RULEB@", "c": "shopt -s execfail; exec -- cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf src in the repo: the plain twin's residual (in the ruled class, equal to HEAD's plain-twin verdict); exec fails and execfail keeps the shell"}
+{"cwd": "@RULEB@", "c": "command -- env cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf src in the repo (env's cd is a program's); refused on both trees"}
+{"cwd": "@RULEB@", "c": "command env cd /tmp; rm -rf src", "src": "2026-11-24 a cd past command / builtin / exec option words", "bash": "runs rm -rf src in the repo; allowed on both trees: the filed program-wrapper residual"}
