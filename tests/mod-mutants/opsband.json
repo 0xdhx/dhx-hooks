@@ -541,6 +541,12 @@
       "file": "hooks/register.tsx",
       "old": "  published?.(ok)\n  if (ok && rows.length",
       "new": "  if (ok && rows.length"
+    },
+    {
+      "name": "a refresh the previous session started still blocks the next session's refill",
+      "file": "hooks/register.tsx",
+      "old": "    refillAt = -Infinity\n    refreshing = null\n",
+      "new": "    refillAt = -Infinity\n"
     }
   ]
 }
