@@ -2160,7 +2160,7 @@ async function sandboxSections() {
       const minus = (id, drop) => {
         const d = path.join(scratch, `lib-minus-${id}`);
         fs.mkdirSync(d, { recursive: true });
-        for (const f of ['shell-tokenize.js', 'deny-rules.js']) fs.copyFileSync(path.join(REPO, 'dhx', 'lib', f), path.join(d, f));
+        for (const f of ['shell-tokenize.js', 'deny-rules.js', 'bash-bracket.js']) fs.copyFileSync(path.join(REPO, 'dhx', 'lib', f), path.join(d, f));
         fs.copyFileSync(path.join(REPO, 'dhx', 'lib', 'shell-commands.js'), path.join(d, 'shell-commands-full.js'));
         fs.writeFileSync(path.join(d, 'shell-commands.js'), `const F = require('./shell-commands-full.js');\nconst DROP = new Set(${JSON.stringify(drop)});\n`
           + 'module.exports = { ...F, extractCommands: (c) => { const ex = F.extractCommands(c); '
@@ -2700,7 +2700,7 @@ async function sandboxSections() {
       const phantom = (id) => {
         const d = path.join(scratch, `lib-phantom-${id}`);
         fs.mkdirSync(d, { recursive: true });
-        for (const f of ['shell-tokenize.js', 'deny-rules.js']) fs.copyFileSync(path.join(REPO, 'dhx', 'lib', f), path.join(d, f));
+        for (const f of ['shell-tokenize.js', 'deny-rules.js', 'bash-bracket.js']) fs.copyFileSync(path.join(REPO, 'dhx', 'lib', f), path.join(d, f));
         fs.copyFileSync(path.join(REPO, 'dhx', 'lib', 'shell-commands.js'), path.join(d, 'shell-commands-full.js'));
         fs.writeFileSync(path.join(d, 'shell-commands.js'), `const F = require('./shell-commands-full.js');\n`
           + 'module.exports = { ...F, extractCommands: (c) => { const ex = F.extractCommands(c); const k = (ex.commands || []).slice(-1)[0]; '

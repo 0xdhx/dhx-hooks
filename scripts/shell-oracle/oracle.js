@@ -47,7 +47,9 @@ const SB = require('./sandbox.js');
 
 const HERE = __dirname;
 const REPO = path.resolve(HERE, '..', '..');
-const LIB_FILES = ['shell-commands.js', 'shell-tokenize.js', 'deny-rules.js'];
+// bash-bracket.js: shell-commands.js reads bash's bracket rules for a glob command name (PATHNAME EXPANSION,
+// 2026-11-24); a revision older than that has none, and only the files it holds are copied.
+const LIB_FILES = ['shell-commands.js', 'shell-tokenize.js', 'deny-rules.js', 'bash-bracket.js'];
 const IN_LIB = '/tmp/oracle-lib';
 const IN_HARNESS = '/tmp/oracle-harness';
 // The startup files an interactive or login bash reads before any other (a login shell
